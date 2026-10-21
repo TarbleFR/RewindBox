@@ -8,7 +8,7 @@ The app title, onboarding/help translations, in-game return labels, JIT permissi
 
 ## Deliberately retained legacy identities
 
-The bundle identifier, Dart package name/imports, URL schemes, method channels, preferences, keychain/access-group identifiers, databases, internal storage roots, native ABI names and staging filenames remain stable. Changing them without a migration could lose access to existing data or break JIT/native integration. NeoSwap and NeoPlay remain feature names. Original third-party license files and upstream asset names are not relabeled as RewindBox-owned work. Historical source archives, signed binaries, evidence receipts, immutable tags and old screenshots are not rewritten. The exact permitted display-only changes in locked baseline files are reversed before their original hash checks.
+The bundle identifier, Dart package name/imports, URL schemes, method channels, preferences, keychain/access-group identifiers, databases, internal storage roots, native ABI names and staging filenames remain stable. Changing them without a migration could lose access to existing data or break JIT/native integration. NeoSwap and NeoPlay remain feature names. Original third-party license files and upstream asset names are not relabeled as RewindBox-owned work. The banner replaces the old README screenshot. Signed binaries and original build receipts are unchanged. The exact permitted display-only changes in locked baseline files are reversed before their original hash checks.
 
 ## Existing releases 0.0.1–0.0.8
 
@@ -17,3 +17,9 @@ Release presentation and downloadable filenames are renamed; original binary/sou
 ## Scope
 
 The GitHub repository and source are updated. This task does not redeploy the external Vercel installer or alter its environment overrides, rename external community accounts, or redesign the app icon. The startup/onboarding/default-display wordmark is now rendered as RewindBox text; original upstream artwork remains in its credited assets. Those surfaces must not be represented as already deployed or visually redesigned.
+
+## Follow-up audit and README banner
+
+The README displays the original RewindBox iOS banner supplied by the maintainer at `assets/readme/rewindbox-banner.png`. The second pass catches escaped-newline ROM help, uppercase fallback titles, generated motion privacy strings, the BIOS checker display prefix, and current provenance/helper repository endpoints. Existing storage paths and database rows are not migrated. Obsolete installer branch claims are removed; the live installer is still not redeployed. Historical recipes, original source notices and immutable identity evidence retain their recorded names. The original baseline digests remain unchanged; additional display-only substitutions are exactly reversible by the baseline check.
+
+The package-source audit is extended on the development branch with the original declaration hashes and independently verified branding-only replacements. Dependency versions, license fields and source revisions are unchanged; the strict packaging preflight remains enabled. The public main snapshot is promoted through a pull request with real required lint/Flutter analysis and affected tests, without overriding branch rules. No IPA job is part of that validation.
