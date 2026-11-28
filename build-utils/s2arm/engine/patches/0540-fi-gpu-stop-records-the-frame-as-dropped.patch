@@ -1,0 +1,13 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index d5ce5b4..9b58e4d 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -496,7 +496,7 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+     int dup = fi_dup();   // 拆账用：每个游戏帧原图上屏两次
+     // 图层已归显示链（正在切过去）：两张都不取，只记票完成；这一帧没进输入图，下一帧不跟它配对
+     pthread_mutex_lock(&g_pq_mu); int mine = fi_may_take_drawable(); pthread_mutex_unlock(&g_pq_mu);
+-    if (mtl_gpu_halted()) { f->last_seq = UINT64_MAX; fi_ticket_done(ticket); fi_inflight_add(-1); return; }
++    if (mtl_gpu_halted()) { f->last_seq = UINT64_MAX; present_store(ticket, -1); fi_ticket_done(ticket); fi_inflight_add(-1); return; }   // RewindBox (patch 0540): recorded as dropped (-1), as the Metal 4 present path of 0515 does, not as unknown (0)
+     if (!mine) { static _Atomic int said; if (!atomic_fetch_add(&said, 1)) MLOG("present frame interpolation: the display link owns the layer; this frame takes no drawable (frame %llu dropped, no two presenters)", (unsigned long long)seq);
+                  f->last_seq = UINT64_MAX; fi_ticket_done(ticket); fi_inflight_add(-1); return; }
+     int cont = good && seq > 0 && f->last_seq == seq - 1;   // 上一帧也写进了输入图（k ^ 1）

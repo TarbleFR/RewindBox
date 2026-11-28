@@ -1,0 +1,37 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index de90e2c..346ccc9 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -21407,7 +21407,7 @@ static int rb_cover_const_on(void) {
+ static uint64_t g_rb_cov_const;   // first draws whose positions came from a position table (the cover test then decides)
+ static int rb_cover_const(const NvShader *vs, const p_draw *dw, const p_draw_idx *di, int n) {
+     return vs->rf.pos_attr < 0 && vs->rf.pos_const_n >= 3 && dw && !di && !dw->ind && !dw->mdi_cnt && !dw->tfc && dw->first >= 0 &&
+-           dw->first + n <= vs->rf.pos_const_n && dw->instances <= 1 && dw->base_instance == 0 && g_wd <= 0 && rb_cover_const_on();
++           dw->first <= (int)vs->rf.pos_const_n - n &&   /* RewindBox (patch 0535): no int overflow on a game's first vertex */ dw->instances <= 1 && dw->base_instance == 0 && g_wd <= 0 && rb_cover_const_on();
+ }
+ static int first_draw_covers(int i, id<MTLTexture> t, NSUInteger level) {
+     const p_draw *dw = g_fd_dw; const p_draw_idx *di = g_fd_di;
+diff --git a/graphics/tools/direct/dsh/Dsh.cs b/graphics/tools/direct/dsh/Dsh.cs
+index c72ca0d..9892154 100644
+--- a/graphics/tools/direct/dsh/Dsh.cs
++++ b/graphics/tools/direct/dsh/Dsh.cs
+@@ -508,7 +508,8 @@ namespace S2A.Dsh
+                     //   effects): its positions for vertex indices 0..5, instance 0, evaluated once here. The host proves from them that a first draw covers its colour target, as it
+                     //   does from a position attribute (nvn_mtl.m first_draw_covers), and the pass opens without loading that target. A read of a constant or an attribute, an unknown
+                     //   branch or the step limit ends the table there; fewer than 3 vertices: no table. S2A_RB_COVER_CONST=0 on the host ignores it
+-                    if (refl["vertex_inputs"] is List<object> vin && vin.Count == 0)
++                    // RewindBox (patch 0535): not for a shader that writes clip or cull distances: the rasterizer drops part of what its positions cover (as RasterFacts refuses them)
++                    if (refl["vertex_inputs"] is List<object> vin && vin.Count == 0 && !Search(@"clip_distance|ClipDistance|cull_distance|CullDistance", src).Success)
+                     {
+                         var pc = new List<object>(); var env = new ConstPosEnv();
+                         for (uint v = 0; v < 6; v++)
+@@ -2947,6 +2948,8 @@ sealed class ConstPosEnv : S2Arm.Gfx.Widen.IPosEnv
+ {
+     public uint Vid; public bool Read;
+     public bool Attr(int location, int lane, out uint bits) { bits = 0; Read = true; return false; }
+-    public uint Builtin(uint builtIn) => builtIn is 42 or 5 ? Vid : 0;   // VertexIndex / VertexId; the instance and the bases are 0 (the host uses the table for one instance, base 0)
++    // VertexIndex / VertexId: the index; InstanceIndex / InstanceId: 0 (the host uses the table for one instance from base 0). RewindBox (patch 0535): any other builtin
++    //   (BaseVertex, BaseInstance, DrawIndex: the GPU's value depends on the draw) ends the table, as a constant read does
++    public uint Builtin(uint builtIn) { if (builtIn is 42 or 5) return Vid; if (builtIn is 43 or 6) return 0; Read = true; return 0; }
+     public bool Ubo(int binding, int byteOffset, out uint bits) { bits = 0; Read = true; return false; }
+ }

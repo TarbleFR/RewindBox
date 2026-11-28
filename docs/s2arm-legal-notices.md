@@ -449,3 +449,8 @@ Patches 0528–0529 revise recovery and GPU probe ownership in the Apache-2.0 S2
 RewindBox patches 0530 through 0533 modify heap diagnostic scheduling,
 registered-texture traversal, frame-interpolation safe-stop admission and
 drawable timing in the Apache-2.0 S2Arm runtime and iOS shell.
+
+RewindBox patches 0534 through 0540 correct and extend patches 0471, 0504, 0513,
+0520, 0524, 0526, 0531 and 0532 in the Apache-2.0 S2Arm NVN runtime
+(`graphics/nvn/gfx/nvn`, `graphics/nvn/tests`) and its shader compiler
+`graphics/tools/direct/dsh/Dsh.cs`.

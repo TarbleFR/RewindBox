@@ -944,3 +944,23 @@ Un mot de 64 bits par fichier réunit la position et la longueur du chemin. La l
 - **0533** comptabilise les deux `nextDrawable` FI dans le compteur atomique existant.
 
 [Revue par patch, mesures physiques et limites](../../../docs/evidence/s2arm-849-counteraudit/README.md). Aucun gain sur A18 Pro annoncé, aucun cache invalidé, aucune IPA.
+
+### 0534–0540 — relecture de 0470–0533 et corrections
+
+Relecture complète des patchs `0470` à `0533` (arbre entièrement patché, lecture du code, tests C et .NET relancés sur Linux quand ils compilent hors Apple). Sans défaut trouvé : `0470`, `0472`–`0480`, `0482`, `0484`, `0485`, `0490`–`0503`, `0505`–`0511`, `0514`–`0519`, `0521`–`0523`, `0525`–`0530`, `0533`. Corrections :
+
+- **0534 (`nvn_session.inc`, `nvn_mtl.m`)**, correctif de `0531` (grave) : la fin de session libérait le registre des textures mais pas son index par numéro de série. Le parcours de `0531` visitait alors, dans la session suivante, des identifiants de l’ancienne (lecture hors du registre, plantage possible ou vues retenues à tort). L’index est vidé avec le registre, et le parcours ignore tout identifiant hors registre.
+- **0535 (`Dsh.cs`, `nvn_mtl.m`)**, correctif de `0471` : pas de table `pos_const` pour un vertex shader qui écrit des distances de découpe (la cible n’est alors pas entièrement couverte) ; toute lecture d’un builtin autre que l’index de sommet ou d’instance (`BaseVertex`, `BaseInstance`, `DrawIndex`) arrête la table ; plus de débordement d’entier sur un premier sommet très grand.
+- **0536 (`nvn_mtl.m`, test `t_nvn_feedback_snapshot --shadow-atlas`)**, amélioration de `0520` : un dessin qui échantillonne des niveaux ou une couche de sa propre texture de profondeur que la passe n’écrit pas (chaîne de profondeur hiérarchique, atlas ou cascades d’ombres) ne ferme plus la passe pour copier toute la vue, comme pour une cible couleur. Compteur `disjoint` dans `[rb-depth]`. `S2A_RB_DEPTH_FB_DISJOINT=0` : copie comme avant.
+- **0537 (`rb_spec_gate.h`, test `t_rb_spec_gate`)**, correctif de `0504` : en mode `energy_one`, la libération d’une place réveille aussi les travailleurs de premier plan au-delà du premier, qui attendaient jusqu’à 2 s (réveil mesuré en 0,1 ms ; témoin négatif rouge sur l’ancien en-tête).
+- **0538 (`nvn_mtl.m`)**, correctifs de `0524` et `0513` : `S2A_RB_ENERGY_PREDICT` ou `_DIAG` seuls prennent la cadence de sonde adaptative de `0525` (sinon la calibration expirait avant chaque sonde à 30 images/s et la prédiction n’agissait jamais) ; une image à 0 ms (tampon sans horodatage) ne compte plus comme image légère dans le garde v1.
+- **0539 (`nvn_mtl.m`, `pso_archive.h`)**, correctif de `0526` (`S2A_RB_ARCHIVE_EVENT_WAKE=1`) : une libération de place du gate ne réveille l’écrivain d’archives que s’il attend une place (pas une pause mémoire ni une reprise de sérialisation) ; le mode d’admission n’est plus figé si l’écrivain tourne avant que la portée énergie du titre soit connue.
+- **0540 (`nvn_present_fi.inc`)**, correctif de `0532` : une image interpolée écartée après arrêt GPU est enregistrée comme écartée (−1), comme le chemin Metal 4 de `0515`, et non comme inconnue.
+
+Points relevés sans correction (documentés) :
+
+- `0483` : `g_rt_merged = 1` après un effacement vide coupe les indices de stockage de la passe suivante (`rb_adjacent_clear_mask`, `rb_sealed_clear`, `rb_raster_clear_proof`) ; effet en octets à mesurer, pas de risque de pixels.
+- `0481` : sur repli `whole_level`, la zone de staging déjà prise est perdue jusqu’au vidage (mémoire, pas de défaut fonctionnel).
+- `0504`/`0524` (opt-in) : sous un ralentissement GPU soutenu entre 1,25× et 1,6×, le travail optionnel reste sur une voie sans limite de durée. Choix énergétique conservé.
+- `0512` : une capture de cadence interrompue empêche une relance immédiate jusqu’au point d’étape suivant.
+- `0474` : `S2A_RB_PHYS_MARK_BULK=0` ne rétablit plus l’ancienne règle du pic mémoire, corrigée par `0484`.
