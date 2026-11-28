@@ -1,0 +1,13 @@
+diff --git a/runtime/src/thread.c b/runtime/src/thread.c
+--- a/runtime/src/thread.c
++++ b/runtime/src/thread.c
+@@ -1048,6 +1048,7 @@
+ void s2a_guest_frame_qos_protect(void) {
+-    if (!rb_heat_role.secondary) return;
++    // RewindBox 0542: frame ownership also excludes the idle-event sleep
++    // path. Record it even when the optional thermal QoS policy is off.
+     if (!rb_frame_role) rb_qos_retry = 0;
+     rb_frame_role = 1;
+-    rb_guest_heat_apply(0);
++    if (rb_heat_role.secondary) rb_guest_heat_apply(0);
+ }
