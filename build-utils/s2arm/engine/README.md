@@ -964,3 +964,5 @@ Points relevés sans correction (documentés) :
 - `0504`/`0524` (opt-in) : sous un ralentissement GPU soutenu entre 1,25× et 1,6×, le travail optionnel reste sur une voie sans limite de durée. Choix énergétique conservé.
 - `0512` : une capture de cadence interrompue empêche une relance immédiate jusqu’au point d’étape suivant.
 - `0474` : `S2A_RB_PHYS_MARK_BULK=0` ne rétablit plus l’ancienne règle du pic mémoire, corrigée par `0484`.
+
+Série `0534–0540` compilée sur `macos-15` et `macos-26` (run [`46153553053`](https://github.com/TarbleFR/RewindBox/actions/runs/46153553053), commit `a29a3a865`, 100 % vert) : `t_rb_spec_gate` (réveil `energy_one` en 0,0 ms), `t_nvn_feedback_snapshot --shadow-atlas` (échantillonnage du niveau 1 en dessinant le niveau 0 : 0 copie, 1 avec `S2A_RB_DEPTH_FB_DISJOINT=0`, profondeur et stencil exacts), `test_pos_const` 3/3, corpus shaders 33/33 identiques sur GPU, rejeu NVN 14 variantes au même condensé de pixels et d’état par dessin, homebrew 3×6 relectures Metal exactes. Non mesuré sur iPhone.
