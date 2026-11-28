@@ -1,0 +1,93 @@
+diff --git a/runtime/src/thread.c b/runtime/src/thread.c
+--- a/runtime/src/thread.c
++++ b/runtime/src/thread.c
+@@ -132,4 +132,7 @@
+     // RewindBox (patch 0074): yields (owner writes), CPU ns in them (one in 16 timed), ns slept by their backoff; *_rep / pw_cpu = what dm_yield_top / dm_thread_cpu last saw (under G)
+     uint64_t ny, ny_k, ny_cpu, ny_sl, ny_rep, ny_cpu_rep, pw_cpu;
++    // One writer per guest thread; folded into process totals under G at free.
++    uint64_t rb_yb_local[4];
++    int rb_yb_local_mode;
+     uint64_t nsl, nsl_bo, sl_bo_ns, sl_up[2]; int is_main;   // sl_up：抽样记的上两层返回地址（帧指针回溯，定游戏哪段代码在轮询）   // 本线程短睡次数、被退避拉长次数、多睡纳秒（收局按线程列，s2a_yield_stat_log）；is_main = 游戏主线程   // 短睡轮询退避：上一次短睡的调用点、当时的 nsvc_all、这一轮起点、上一次醒来时刻
+     uint64_t srun_seq, srun_t0, spin_ret;   // 自旋闸：上一次过闸时的 nsvc_all、这一轮等待的起点、上一次出闸的时刻
+@@ -198,4 +201,5 @@
+ }
+ static thr_t *g_all, *g_wait;
++static uint64_t rb_yb_retired[4]; // protected by G, includes every unlinked thread
+ static pthread_key_t g_keythr;
+ // Key zero can already belong to the host before guest initialization (Darwin
+@@ -1195,5 +1199,9 @@
+     if (s2a_test_thr_freed) s2a_test_thr_freed(t);
+ #endif
+-    for (thr_t **p = &g_all; *p; p = &(*p)->all) if (*p == t) { *p = t->all; break; }
++    for (thr_t **p = &g_all; *p; p = &(*p)->all) if (*p == t) {
++        for (int k = 0; k < 4; ++k)
++            rb_yb_retired[k] += __atomic_load_n(&t->rb_yb_local[k], __ATOMIC_RELAXED);
++        *p = t->all; break;
++    }
+     pthread_cond_destroy(&t->cv); free(t);
+ }
+@@ -2295,4 +2303,23 @@
+ static int64_t g_yb_cap = -1, g_yb_start = 2000000, g_yb_ystart = 2000000;
+ static _Atomic uint64_t g_yb_yields, g_yb_sleeps, g_yb_sleep_ns;
++static inline void rb_yb_count(thr_t *me, unsigned index, _Atomic uint64_t *global, uint64_t value) {
++#if defined(__APPLE__) && !defined(S2A_UNIT_TEST)
++    if (!me->rb_yb_local_mode) {
++        const char *e = getenv("S2A_RB_YIELD_LOCAL_STATS");
++        me->rb_yb_local_mode = s2a_rb_guest_on() && (!e || strcmp(e,"0")) ? 1 : -1;
++    }
++    if (me->rb_yb_local_mode > 0) {
++        // Observers load atomically; the owner is the only writer. Avoid a
++        // contended RMW on a shared cache line on every guest yield.
++        __atomic_store_n(&me->rb_yb_local[index],
++                         __atomic_load_n(&me->rb_yb_local[index],__ATOMIC_RELAXED)+value,
++                         __ATOMIC_RELAXED);
++        return;
++    }
++#else
++    (void)me; (void)index;
++#endif
++    atomic_fetch_add_explicit(global,value,memory_order_relaxed);
++}
+ static int yb_on(void) {
+     if (g_yb_cap < 0) { const char *e = getenv("S2A_YIELD_BACKOFF"); g_yb_cap = 0;   // 10-24 缺省开（S2A_YIELD_BACKOFF=0 关）：虚拟核改按需后，让步自旋的能耗由它管
+@@ -2380,7 +2407,7 @@
+     if (fresh) me->yrun_t0 = now;
+     me->yrun_blk = me->nblk; me->yrun_sig = sig; me->y_lr = regs[30];
+-    atomic_fetch_add_explicit(&g_yb_yields, 1, memory_order_relaxed);
++    rb_yb_count(me,0,&g_yb_yields,1);
+     uint64_t run = now - me->yrun_t0;
+-    if (fresh && yf_on()) { atomic_fetch_add_explicit(&g_yf_n, 1, memory_order_relaxed); me->y_ret = (uint64_t)now_mono_ns(); return; }
++    if (fresh && yf_on()) { rb_yb_count(me,3,&g_yf_n,1); me->y_ret = (uint64_t)now_mono_ns(); return; }
+     uint64_t ystart = (uint64_t)g_yb_ystart; int hot = ystart > 50000 && rb_yield_hot(now); if (hot) ystart = 50000;   // RewindBox (patch 0087)
+     if (ystart == 250000 && run >= 125000 && run < ystart && same_poll &&
+@@ -2424,6 +2451,6 @@
+             if (initial) atomic_fetch_add_explicit(&rb_yield_event_early_waits,1,memory_order_relaxed);
+             uint64_t elapsed=rb_yield_event_sleep(sl);
+-            atomic_fetch_add_explicit(&g_yb_sleeps,1,memory_order_relaxed);
+-            atomic_fetch_add_explicit(&g_yb_sleep_ns,elapsed,memory_order_relaxed);
++            rb_yb_count(me,1,&g_yb_sleeps,1);
++            rb_yb_count(me,2,&g_yb_sleep_ns,elapsed);
+             __atomic_store_n(&me->ny_sl,me->ny_sl+elapsed,__ATOMIC_RELAXED);
+             if (rb_sample) rb_latency_add(1,elapsed>sl ? elapsed-sl : 0);
+@@ -2435,5 +2462,5 @@
+     struct timespec ts = {0, (long)sl}; RB_WAKE_SYSCALL("svc.sleep", s2a_rb_wake_relative(&ts), nanosleep(&ts, NULL));
+     if (rb_sample) { uint64_t elapsed=rb_latency_now()-rb_before; rb_latency_add(1,elapsed>sl ? elapsed-sl : 0); }
+-    atomic_fetch_add_explicit(&g_yb_sleeps, 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_yb_sleep_ns, sl, memory_order_relaxed);
++    rb_yb_count(me,1,&g_yb_sleeps,1); rb_yb_count(me,2,&g_yb_sleep_ns,sl);
+     __atomic_store_n(&me->ny_sl, me->ny_sl + sl, __ATOMIC_RELAXED);   // RewindBox (patch 0074)
+     me->y_ret = (uint64_t)now_mono_ns();
+@@ -2626,5 +2653,13 @@
+ #endif
+     if (g_yb_cap <= 0) return;
+-    LOG("让步退避 [%s]：让步 %llu 次，其中退避睡 %llu 次、共 %.1f ms；有进展直接返回 %llu 次", when, (unsigned long long)atomic_load(&g_yb_yields), (unsigned long long)atomic_load(&g_yb_sleeps), atomic_load(&g_yb_sleep_ns) / 1e6, (unsigned long long)atomic_load(&g_yf_n));
++    uint64_t totals[4] = {atomic_load(&g_yb_yields),atomic_load(&g_yb_sleeps),
++                          atomic_load(&g_yb_sleep_ns),atomic_load(&g_yf_n)};
++    glock();
++    for (int k = 0; k < 4; ++k) totals[k] += rb_yb_retired[k];
++    for (thr_t *t = g_all; t; t = t->all)
++        for (int k = 0; k < 4; ++k)
++            totals[k] += __atomic_load_n(&t->rb_yb_local[k],__ATOMIC_RELAXED);
++    pthread_mutex_unlock(&G);
++    LOG("让步退避 [%s]：让步 %llu 次，其中退避睡 %llu 次、共 %.1f ms；有进展直接返回 %llu 次", when, (unsigned long long)totals[0], (unsigned long long)totals[1], totals[2] / 1e6, (unsigned long long)totals[3]);
+     LOG("RewindBox (patch 0087): yields [%s]: %llu backoff sleeps while the thermal state was serious or critical (S2A_RB_YIELD_THERMAL)", when, (unsigned long long)atomic_load(&g_yb_hot_sleeps));
+     if (rb_yield_worker_idle())
