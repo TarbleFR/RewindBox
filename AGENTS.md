@@ -13,7 +13,7 @@ Aller jusqu’au résultat demandé, sans élargir la mission.
 
 ## 2. Corriger sans détour
 
-- Lire uniquement les sources, [contraintes](docs/PROJECT_RULES.md) et [preuves](docs/AI_TASK_BOARD.md) pertinentes.
+- Commencer par la [section utile de l'état courant](docs/AI_TASK_BOARD.md), puis le code et les [contraintes ciblées](docs/PROJECT_RULES.md). Le [guide documentaire](docs/README.md) indique les autres lectures ; ne pas ouvrir récursivement les anciens rapports, README de moteurs ou registres de patches.
 - Corriger la cause par le changement le plus simple, sans refonte hors sujet.
 - Cores et IPA : aucun nouveau test ni suite approfondie automatique ; compiler les derniers ajouts.
 - Conserver les contrôles indispensables ; marquer les tests non exécutés, sans masquer erreurs ni limites.
@@ -43,9 +43,9 @@ Aller jusqu’au résultat demandé, sans élargir la mission.
 
 ## 5. Garder les preuves utiles
 
-- Conserver causes, pistes réfutées, résultats et limites dans les preuves techniques et l’historique ; consulter les archives au besoin, vérifier leurs statuts sans réactiver leurs procédures.
+- Un état courant par composant dans le [tableau de bord](docs/AI_TASK_BOARD.md) ; mettre à jour la section existante, ne pas créer un MD par correctif, reprise ou agent. Conserver causes, pistes réfutées, résultats et limites dans les preuves et l’historique. Lire les archives uniquement sur besoin ciblé ; leurs anciennes branches, statuts et procédures ne sont pas actifs.
 - Préserver données utilisateur, rendu, synchronisation, compatibilité, crédits et licences.
 - Distinguer corrigé, testé, compilé, livré et observé sur appareil ; aucun gain non mesuré.
 - Une compilation réussie ne prouve pas que le jeu fonctionne sur iPhone.
 - À chaque mise à jour de S2Arm, actualiser le [suivi graphique](docs/AI_TASK_BOARD.md#s2arm) dans le même lot : jalons pondérés, historique daté par IPA ou commit moteur, graphique et mesures sourcées ; conserver les anciens points, distinguer estimation et FPS mesurés, signaler « non mesuré » et ne jamais augmenter la note pour une compilation seule.
-- Bilan court : changement, vérification, résultat et éventuel blocage.
+- Bilan court : changement, vérification, résultat et éventuel blocage. Pas de second rapport duplicatif ni de reprise automatique.
