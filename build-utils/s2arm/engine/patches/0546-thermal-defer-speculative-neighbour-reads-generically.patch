@@ -1,0 +1,74 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -7527,4 +7527,5 @@
+ static _Atomic uint64_t g_rb_probe_interval_ns, g_rb_energy_sensor_ns;
+ static _Atomic int g_rb_energy_mode;
++static _Atomic uint64_t g_rb_energy_optional_pressure_ns;
+ static pthread_mutex_t g_rb_energy_mu = PTHREAD_MUTEX_INITIALIZER;
+ static rb_energy_guard g_rb_energy_guard;
+@@ -7778,4 +7779,7 @@
+         int was = rb_spec_publish_energy_plan(&g_spec_gate, level, strict ? 2 : 0, startupFloor,
+                                              why == RB_SPEC_GPU_PRESSURE, prediction_limit);
++        atomic_store_explicit(&g_rb_energy_optional_pressure_ns,
++                              prediction_limit == 1 || why == RB_SPEC_GPU_PRESSURE ? now : 0,
++                              memory_order_relaxed);
+         if (plan_ticket != atomic_load_explicit(&g_spec_gate.epoch, memory_order_relaxed))
+             rb_archive_notify_admission();
+@@ -7862,4 +7866,17 @@
+     return 1;
+ }
++// Only neighbour hints, never the texture's own required page reads.
++// Expire predictive pressure if there is no longer a fresh governor sample.
++static _Atomic int g_pa_thermal_option;
++static _Atomic uint64_t g_pa_thermal_held, g_pa_thermal_cancelled;
++static int rb_pa_thermal_hold(void) {
++    if (!nvn_rb_thermal_scope() ||
++        !rb_pacing_setting(&g_pa_thermal_option,"S2A_RB_THERMAL_NEIGHBOURS")) return 0;
++    if (rb_cached_thermal() >= 2) return 1;
++    uint64_t sample = atomic_load_explicit(&g_rb_energy_optional_pressure_ns,memory_order_relaxed);
++    if (!sample) return 0;
++    uint64_t now = bp_now();
++    return now >= sample && now - sample < RB_ENERGY_PRED_GAP_NS;
++}
+ static void rb_pa_post(dispatch_queue_t q, uintptr_t lo, uintptr_t hi, uintptr_t a, uintptr_t e, int bounded, int cup, uint64_t backingEpoch) {
+     for (int i = 0; i < 2; i++) {
+@@ -7869,5 +7886,7 @@
+         atomic_fetch_add_explicit(&g_pa_runs, 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_pa_bytes, n, memory_order_relaxed);
+         dispatch_async(q, ^{
+-            if (cup && (dm_gfx_session_stopping() || !rb_spec_may(0))) {
++            if (rb_pa_thermal_hold()) {
++                atomic_fetch_add_explicit(&g_pa_thermal_cancelled, n, memory_order_relaxed);
++            } else if (cup && (dm_gfx_session_stopping() || !rb_spec_may(0))) {
+                 atomic_fetch_add_explicit(&g_pa_cup_skipped_bytes, n, memory_order_relaxed);
+             } else {
+@@ -7889,4 +7908,8 @@
+     // and 11400 at serious thermal pressure. The upload already requested its
+     // own pages. Hold only the neighbouring work under the shared governor.
++    if (rb_pa_thermal_hold()) {
++        atomic_fetch_add_explicit(&g_pa_thermal_held, 1, memory_order_relaxed);
++        return;
++    }
+     int cup = rb_course_exact();
+     if (cup && !rb_spec_may(0)) {
+@@ -7996,4 +8019,9 @@
+         MLOG("RewindBox Cup pool read-ahead frame=%llu held_requests=%llu cancelled_queued_bytes=%llu",
+              frame, (unsigned long long)held, (unsigned long long)skipped);
++    uint64_t th_held = atomic_exchange_explicit(&g_pa_thermal_held,0,memory_order_relaxed);
++    uint64_t th_cancelled = atomic_exchange_explicit(&g_pa_thermal_cancelled,0,memory_order_relaxed);
++    if (th_held || th_cancelled)
++        MLOG("[RB-THERMAL-NEIGHBOURS] frame=%llu held_requests=%llu cancelled_queued_bytes=%llu",
++             frame,(unsigned long long)th_held,(unsigned long long)th_cancelled);
+ }
+ // RewindBox (patch 0016): whether a texture's storage, as the host may read it, holds page for page the bytes of its last upload (ph, as pkg_upload_ took
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -468,4 +468,7 @@
+     g_rb_energy_sample = (typeof(g_rb_energy_sample)){0};
+     atomic_store(&g_rb_energy_mode,0);
++    atomic_store(&g_rb_energy_optional_pressure_ns,0);
++    atomic_store(&g_pa_thermal_option,0);
++    atomic_store(&g_pa_thermal_held,0); atomic_store(&g_pa_thermal_cancelled,0);
+     pthread_mutex_unlock(&g_rb_energy_mu);
+     rb_gpudiag_emit();
