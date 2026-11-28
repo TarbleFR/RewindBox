@@ -17,12 +17,13 @@
 - Points ouverts : staging perdu au repli 0481 corrigé en source par 0549 ; indices de stockage après clear vide 0483 ; uploads de plusieurs niveaux, MSAA/resolve, ombres multi-passes. Les profils 843/844 montrent environ 120 passes, 150 dispatchs et 2 000 dessins par image, ~1 cœur en attente active des travailleurs et ~0,24 cœur de soumission. [Profils](evidence/s2arm-profiles-843-844.md).
 - Conserver les 14 dépendances du premier rejeu. Vidage des tables et variations de coupure 0/4/16/64 écartés. Le runner Metal 3 ne valide pas les gains sur Metal 4 A18 Pro ; le temps mural bruité ne suffit pas.
 
-## CPU, runtime et IPC — lot terminé, mesure appareil ouverte
+## CPU, runtime et IPC — corrections source 0550–0554, mesure appareil ouverte
 
 - 0472–0476 : comptage de pages, répertoire distant, handles et quotas. 64 Mio neufs 23,79 → 5,71 µs ; 512 handles actifs 161,91 → 10,04 ns ; comptage seul 4,67 µs → 2,21 ns sur hôte. [0472–0473](evidence/s2arm-runtime-0472-0473.md), [0474–0475](evidence/s2arm-runtime-0474-0475.md), [0476](evidence/s2arm-runtime-0476.md).
 - 0479 : parcours circulaire IPC sans modulo, 65 000 opérations identiques, 1 882 → 653 ns presque plein, 23,02 → 20,57 ns à vide ; 128 000 allocations concurrentes vérifiées. [Preuves](evidence/s2arm-runtime-0479.md).
 - 0480/0484 : quota de transfert concurrent corrigé, pic mémoire actualisé ; 300 courses, 3 400 créations et 26 432 plages par mode vérifiées. [Audit](evidence/s2arm-cpu-counteraudit-0480.md).
 - 0490–0494 : quota CreateThread à l'insertion, échecs d'allocation/condition, instantanés mémoire sous verrou, replis 0476/0479. [Contre-expertise](evidence/s2arm-cpu-counterreview-0490/README.md) et [CI](https://github.com/TarbleFR/RewindBox/actions/runs/46021383946) : mémoire 213/213, pages distantes 111/111, fixture threads réussie.
+- 0550–0554 : raccourcir les notifications désarmées sans perdre l'époque ; compteurs yield locaux agrégés à la libération ; lookup pthread unique et séquence SVC à écrivain unique ; sondes de spin moins fréquentes après échecs ; backoff secondaire à 125 us sur signature stable (rendu/main exclus). Banc POSIX existant : 800 réveils utiles par mode, 200 broadcasts par mode et 4 168 acquisitions de mutex évitées dans le candidat. Les mesures de CPU, p95/p99, audio et énergie sur A18 Pro restent ouvertes ; 0551–0554 non testés sur iPhone. [Registre et interrupteurs](../build-utils/s2arm/engine/README.md#05500554--charge-cpu-du-runtime-et-des-attentes-invitées). Compilation iPhoneOS à vérifier, pas de nouvelle IPA.
 - RomFS : double curseur écarté ; accès aléatoires et quatre flux ralentis. Un futur chantier CPU pourrait mesurer les appels fichiers et les copies séparément, ainsi que les cas courts. Ne pas reprendre les pistes rejetées sans preuve nouvelle. Aucun gain iPhone mesuré.
 
 ## RAM, thermique, parallélisme et ombres — état et limites
