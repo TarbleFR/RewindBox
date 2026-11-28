@@ -617,6 +617,9 @@ jobs:
             NXGAL_BE=mtl3 DM_NVN_ENC_THREAD=1 S2A_RB_SHADOW_MIP_CACHE=$mode build/tests/t_nvn_feedback_snapshot --shadow-atlas \
               | tee "$GITHUB_WORKSPACE/proof/shadow-atlas-$mode.txt"
           done
+          # RewindBox (patch 0536): the disjoint-level depth sampling copied again with the switch off
+          NXGAL_BE=mtl3 DM_NVN_ENC_THREAD=1 S2A_RB_DEPTH_FB_DISJOINT=0 build/tests/t_nvn_feedback_snapshot --shadow-atlas \
+            | tee "$GITHUB_WORKSPACE/proof/shadow-atlas-disjoint-off.txt"
       - name: Verify hosted render options and sparse tile decode
         if: matrix.os == 'macos-26' && contains(github.event.head_commit.message, '[s2arm-render-stream]')
         working-directory: ${{ runner.temp }}/s2arm

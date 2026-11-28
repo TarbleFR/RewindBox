@@ -1,0 +1,25 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 8a6645b..de90e2c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -14022,7 +14022,7 @@ static CFMutableSetRef rb_alias_held_ids_for(CFSetRef cands) {
+     const int indexed = !(value && !strcmp(value, "0"));
+     if (indexed && g_treg_ser.cap < (uint32_t)g_ntreg) {
+         for (uint32_t slot = 0; slot < g_treg_ser.cap; ++slot)
+-            for (int h = (int)(uintptr_t)g_treg_ser.vals[slot]; h; h = g_treg[h - 1].ser_next) {
++            for (int h = (int)(uintptr_t)g_treg_ser.vals[slot]; h > 0 && h <= g_ntreg; h = g_treg[h - 1].ser_next) {   // RewindBox (patch 0534): an ID of the registry
+                 rb_alias_hold_id(&g_treg[h - 1], cands, held);
+                 if (cands && CFSetGetCount(held) == CFSetGetCount(cands)) return held;
+             }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 66fe35e..c54b322 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -151,6 +151,7 @@ int nvn_be_shutdown_session(void) {
+     rb_range_reset();
+     rb_tx_reset();
+     free(g_treg); g_treg = NULL; g_ntreg = g_tpool_n = 0;
++    nvn_hm_clear(&g_treg_ser, NULL);   // RewindBox (patch 0534): the serial index holds IDs + 1 of the registry just freed; patch 0531 walks every slot of it
+     for (int i = 0; i < g_nsreg; i++) if (g_sview[i]) CFRelease(g_sview[i]);
+     free(g_sreg); free(g_sreg_ok); free(g_sview); free(g_srid);
+     g_sreg = NULL; g_sreg_ok = NULL; g_sview = NULL; g_srid = NULL; g_nsreg = 0;

@@ -1,0 +1,72 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 346ccc9..6106882 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -21568,6 +21568,7 @@ static int state_op(uint32_t op, const void *a, uint32_t size) {
+ }
+ 
+ static void rt_sub(const p_set_rt *r, int k, uint64_t *ser, int *lv, int *sl);
++static uint64_t g_rb_dfb_disjoint;   // RewindBox (patch 0536): same-pass depth samplings of levels / layers the depth attachment does not write (no copy)
+ 
+ // The lookahead's program lookup: the resolved program when every stage's shader is already loaded, nil otherwise. It never loads, waits for a prefetch or compiles: prog_get would
+ //   (shader_get), and on the submit thread at that. Super Mario Party (11-02, pso_1102, frame 953): a lookahead through prog_get loaded the libraries of the rest of the submission
+@@ -24150,14 +24151,14 @@ static int rb_depth_option(_Atomic int *mode, const char *name) {
+ 
+ static void fb_report(uint64_t frame) {   // every 300 frames: hits per layer and what the copies cost
+     static uint64_t h0, a0, b0, c0, d0, y0;
+-    static uint64_t depth0, reused0, bytes0;
++    static uint64_t depth0, reused0, bytes0, disj0;
+     static _Atomic int mode;
+     if (rb_depth_option(&mode, "S2A_RB_SHADOW_TRACE") &&
+-        (depth0 != g_fb_depth || reused0 != g_fb_depth_reuse)) {
+-        MLOG("[rb-depth] frame=%llu snapshots=%llu reused=%llu logical_bytes=%llu",
+-             frame, g_fb_depth - depth0, g_fb_depth_reuse - reused0, g_fb_depth_bytes - bytes0);
++        (depth0 != g_fb_depth || reused0 != g_fb_depth_reuse || disj0 != g_rb_dfb_disjoint)) {
++        MLOG("[rb-depth] frame=%llu snapshots=%llu reused=%llu logical_bytes=%llu disjoint=%llu",
++             frame, g_fb_depth - depth0, g_fb_depth_reuse - reused0, g_fb_depth_bytes - bytes0, g_rb_dfb_disjoint - disj0);   // RewindBox (patch 0536): disjoint
+     }
+-    depth0 = g_fb_depth; reused0 = g_fb_depth_reuse; bytes0 = g_fb_depth_bytes;
++    depth0 = g_fb_depth; reused0 = g_fb_depth_reuse; bytes0 = g_fb_depth_bytes; disj0 = g_rb_dfb_disjoint;
+     if (g_fb_hits == h0) return;
+     static uint64_t e0, f0;
+     MLOG("same-pass feedback sampling up to frame %llu: %llu draws sampled their own pass's attachment: ① narrowed view %llu, ② read memory as it was %llu, ③ pass ended first %llu, ④ snapshot %llu (%.1f MB copied), ⑤ read on-chip, pass kept %llu (of them before the pass drew the slot, read as loaded %llu; widen push dropped on %llu)",
+@@ -24408,6 +24409,18 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+             int dup = 0; for (int q = 0; q < g_fb_n; q++) dup |= g_fb_src[q] == t;
+             if (!t || dup) continue;
+             id<MTLTexture> base = t.parentTexture ? t.parentTexture : t; NSUInteger tl = t.parentTexture ? t.parentRelativeLevel : 0, ts = t.parentTexture ? t.parentRelativeSlice : 0;
++            {   // RewindBox (patch 0536): as for a colour attachment below, a sampled view whose levels or layer leave out the depth attachment's subresource reads no texel this
++                //   pass writes (a hierarchical-depth chain reading level n - 1 while drawing level n, a shadow atlas or cascade array reading another layer): no copy, the pass
++                //   stays open. Patch 0520 sends depth-only draws here: each such draw ended the pass and copied the whole view. S2A_RB_DEPTH_FB_DISJOINT=0: copied as before
++                static _Atomic int disjoint_on;
++                uint64_t dser_; int dlv = 0, dsl = 0; rt_sub(&R.rt, 8, &dser_, &dlv, &dsl);
++                const int layers_known = !g_pass.layered && (t.textureType == MTLTextureType2D || t.textureType == MTLTextureType2DArray);
++                const NSUInteger nv = t.textureType == MTLTextureType2DArray ? (NSUInteger)t.arrayLength : 1;
++                if (rb_pacing_setting(&disjoint_on, "S2A_RB_DEPTH_FB_DISJOINT") &&
++                    (tl + t.mipmapLevelCount <= (NSUInteger)dlv || tl > (NSUInteger)dlv || (layers_known && ((NSUInteger)dsl < ts || (NSUInteger)dsl >= ts + nv)))) {
++                    g_rb_dfb_disjoint++; continue;
++                }
++            }
+             if (t.textureType != MTLTextureType2D || t.sampleCount != 1 || base.parentTexture) { RED_ONCE(179, "same-pass depth sampling: the sampled view cannot be copied whole (type %lu samples %lu, shader %s); left as is", (unsigned long)t.textureType, (unsigned long)t.sampleCount, fs->key); continue; }
+             NSUInteger nl = t.mipmapLevelCount;
+             const int want_st = rb_dsnap_pf_is_stencil(t.pixelFormat);
+diff --git a/graphics/nvn/tests/t_nvn_feedback_snapshot.m b/graphics/nvn/tests/t_nvn_feedback_snapshot.m
+index 4a04a22..de976b9 100644
+--- a/graphics/nvn/tests/t_nvn_feedback_snapshot.m
++++ b/graphics/nvn/tests/t_nvn_feedback_snapshot.m
+@@ -294,6 +294,16 @@ static void shadow_atlas(id<MTLLibrary> library, NvProg *reader, tex_t *depth, t
+     CHECK(g_fb_depth-copies==(precise ? 1 : 17),
+           "depth copies=%llu logical_snapshot_bytes=%llu after 16 disjoint clears",
+           (unsigned long long)(g_fb_depth-copies),(unsigned long long)(g_fb_depth_bytes-bytes));
++    {   // RewindBox (patch 0536): a depth-only draw into level 0 that samples level 1 of the same texture reads no texel it writes: no copy (S2A_RB_DEPTH_FB_DISJOINT=0: one)
++        view_t level1={.set_levels=1,.base_level=1,.nlevels=1};
++        nvn_be_reg_tex(4,depth,&level1);
++        const char *dj=getenv("S2A_RB_DEPTH_FB_DISJOINT"); const int dj_off=dj && !strcmp(dj,"0");
++        uint64_t before_disjoint=g_fb_depth;
++        draw(triangle,NULL);
++        CHECK(g_fb_depth-before_disjoint==(dj_off ? 1u : 0u),"sampling level 1 while drawing level 0: copies=%llu (expected %d)",
++              (unsigned long long)(g_fb_depth-before_disjoint),dj_off ? 1 : 0);
++        nvn_be_reg_tex(4,depth,&view);
++    }
+     clear_mip(depth,0,0.375f,0x42);
+     uint64_t before_overlap=g_fb_depth;
+     draw(triangle,NULL);
