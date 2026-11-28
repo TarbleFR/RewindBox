@@ -1,5 +1,8 @@
 # Reprise manuelle · Thermique S2Arm · A18 Pro
 
+> Référence de banc et de protocole uniquement. État courant unique : [fiche S2Arm](../../docs/s2arm-manual-status.md). Ne pas lire ce document comme un chantier actif ni une instruction de relance.
+
+
 > État documentaire du 28 novembre 2026 : reprise exclusivement manuelle, à la demande du mainteneur. Aucun enchaînement automatique. Référence livrée : IPA 850 / moteur 0540. [État commun](../../docs/s2arm-manual-status.md). Mesures A18 Pro de cette IPA non disponibles.
 
 

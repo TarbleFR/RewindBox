@@ -1,7 +1,7 @@
 # RewindBox — component rules
 
-Read only the sections relevant to the current task, together with the latest
-source and receipts linked from [AGENTS.md](../AGENTS.md). These are retained
+Read only the section relevant to the current task, together with the latest
+source and receipts linked from the [current dashboard](AI_TASK_BOARD.md). For navigation see [README](README.md). These are retained
 engineering constraints, not new build/publication permissions. The complete
 pre-cleanup record is preserved in [history](history/README.md).
 

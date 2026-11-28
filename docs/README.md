@@ -1,37 +1,37 @@
-# RewindBox documentation
+# Documentation RewindBox — point d'entrée
 
-Start with the document for the question you need to answer. The only active working instructions are in AGENTS.md; dated reports preserve their original
-evidence and are not additional instructions to build, publish or restore a feature.
+**Lire uniquement ce qui est nécessaire à la demande.** Les consignes de travail sont exclusivement dans [AGENTS.md](../AGENTS.md). Les autres documents sont des références, jamais des autorisations de lancer une mission. Reprise manuelle uniquement.
 
-## Active entry points
+## Parcours court (par défaut)
 
-| Question | Authoritative entry |
+| Besoin | Lecture |
 | --- | --- |
-| Working instructions and preserved technical evidence | [AGENTS.md](../AGENTS.md) → [preserved evidence](AI_TASK_BOARD.md) |
-| Current public release and its exact source | [Public README](../README.md#build-from-source), then its linked manifest and receipt |
-| Common private IPA preparation, freeze and delivery | [Standard delivery recipe](standard-delivery-recipe.md) |
-| S2Arm: current CPU/GPU status and manual resumption | [Manual status, IPA 850 / 0540](s2arm-manual-status.md) — reference only, no scheduled restart |
-| Component behavior and constraints | [Component rules](PROJECT_RULES.md), then the active task's direct evidence |
-| Three branches and recovery of historical work | [Historical branch archive](https://github.com/TarbleFR/RewindBox/blob/1a734455b8162ed70c7cf8e7a7fc76f85e5af69e/docs/branch-archive.md) |
-| Engine build acceleration | [Producer caches](engine-build-caches.md) |
-| Optional app build acceleration | [Encrypted host cache](ipa-incremental-build.md) |
-| Current Actions history triage | [Reviewed cleanup scope](actions-history-triage-2026-11-13.md) |
+| Règles de travail | [AGENTS.md](../AGENTS.md) ; [CLAUDE.md](../CLAUDE.md) n'est qu'un renvoi |
+| Dernière IPA, état des moteurs, points ouverts | [AI_TASK_BOARD.md](AI_TASK_BOARD.md), section concernée |
+| Architecture Flutter/iOS | [ARCHITECTURE.md](../ARCHITECTURE.md), section concernée |
+| Contraintes fonctionnelles | [PROJECT_RULES.md](PROJECT_RULES.md), section concernée |
+| S2Arm : CPU, GPU, RAM, thermique, parallélisme, ombres | [s2arm-manual-status.md](s2arm-manual-status.md), axe concerné |
+| Mesures sur iPhone | [s2arm-benchmark-protocol.md](s2arm-benchmark-protocol.md) si S2Arm, sinon protocole lié à la fiche moteur |
+| Compilation / IPA | [Recette standard, règle](standard-delivery-recipe.md#1-la-règle), [mode d'emploi](standard-delivery-recipe.md#3-mode-demploi) et manifeste courant |
+| Release publique et source exacte | [README public](../README.md#build-from-source), manifestes et reçus liés |
 
-Producer caches accelerate the engine workflows that supply verified components;
-the encrypted host cache accelerates the standard IPA recipe. Both preserve their
-existing verification boundaries and final delivery checks.
+Les neuf documents de pilotage sont AGENTS, le renvoi CLAUDE, ce guide, AI_TASK_BOARD, ARCHITECTURE, PROJECT_RULES, s2arm-manual-status, s2arm-benchmark-protocol et standard-delivery-recipe. Le README public et les documents techniques locaux ont leur propre rôle. **Une tâche ordinaire commence avec AGENTS et la section utile du tableau de bord, pas neuf fichiers ni l'intégralité de docs/.**
 
-## Historical records
+## Archives et preuves sur demande
 
-| Record | How to use it |
-| --- | --- |
-| [Instruction snapshots and index](history/README.md) | Read the dated decision and its exact source; active instructions remain in AGENTS.md; historical results are evidence only. |
-| `build*.md`, `rpcs3-core*.md`, `melonx-*.md` and delivery receipts under `evidence/` | Treat build numbers, “pending”, “current” and next actions as statements at that source/date. Follow them only when the active task explicitly selects that work. |
-| [606 delivery recipe](rewind606-delivery-recipe.md) | Historical producer verification; do not trigger an old launcher for a new common IPA. |
-| [NeoPlay prototype](neoplay/README.md) and [Build397](neoplay/BUILD397.md) | Historical prototype/branch instructions, not a current remote-branch or build request. |
-| [Source-access record](SOURCE_CODE_ACCESS.md) and [legal/credits record](LEGAL_AND_CREDITS.md) | Their version labels describe older releases. Use the public README's exact release manifest for current source identity; preserve all applicable attribution and license obligations. |
-| [RELEASE_NEXT](RELEASE_NEXT.md) and [its license review](RELEASE_NEXT_LICENSE_REVIEW.md) | Already historical release snapshots despite the filenames; they do not define the next private IPA. |
+Les rapports datés, anciens plans `build*.md`, `rpcs3-core*.md`, `melonx-*.md`, documents d'expérience, `docs/evidence/`, `docs/history/` et fiches `tools/s2arm_a18pro/NEXT_*.md` restent consultables à leur emplacement pour ne pas casser les références. Ils ne constituent pas une seconde feuille de route. Dates, branches, propriétaires, statuts « current », « pending » et procédures de ces rapports sont historiques. Vérifier la source et le reçu actuels avant toute action.
 
-Preserve source/legal notices, failed-attempt evidence and hash-bound records.
-Do not delete or move them merely because their build is old. Correct active
-navigation and conflicting instructions in place, without rewriting past results.
+- [Instantané intégral du tableau de bord avant refonte](https://github.com/TarbleFR/RewindBox/blob/dfd6197cd3c22d8542a39f3e9dd57f4b1a914bb6/docs/AI_TASK_BOARD.md) : résultats et tableau historique S2Arm ; [historique des décisions](history/README.md).
+- [Recette et reçus historiques](https://github.com/TarbleFR/RewindBox/blob/dfd6197cd3c22d8542a39f3e9dd57f4b1a914bb6/docs/standard-delivery-recipe.md) ; sections datées 4 et suivantes décrivent des livraisons passées, pas la prochaine.
+- [Caches des producteurs](engine-build-caches.md) et [cache hôte chiffré](ipa-incremental-build.md) seulement si la demande porte sur la compilation.
+- [Archives de branches](https://github.com/TarbleFR/RewindBox/blob/1a734455b8162ed70c7cf8e7a7fc76f85e5af69e/docs/branch-archive.md) et [tri Actions historique](actions-history-triage-2026-11-13.md), sans opération automatique.
+- [Licences et crédits](LEGAL_AND_CREDITS.md), [accès aux sources](SOURCE_CODE_ACCESS.md), [licences racine](../LICENSE.md), [notices](../NOTICE.md) et `assets/legal/` : références obligatoires lorsque concernées. Ne pas les retirer ni les condenser au détriment des obligations.
+- `RELEASE_NEXT.md`, `RELEASE_NEXT_LICENSE_REVIEW.md`, `releases/NEXT.md` sont des états historiques ; ne pas les lire comme la prochaine IPA.
+
+## Rangement durable
+
+1. Un fait actuel a un seul emplacement : statut dans AI_TASK_BOARD, contraintes dans PROJECT_RULES, règles dans AGENTS, mécanique de livraison dans la recette, état détaillé S2Arm dans sa fiche. Les JSON de provenance priment sur les résumés.
+2. Mettre à jour la section existante, pas créer un nouveau MD par essai, reprise, agent ou petite correction. Ajouter un rapport de preuve seulement si des résultats substantiels et reproductibles ne tiennent pas dans la fiche.
+3. Ne pas parcourir récursivement les archives pour une tâche courante. Une preuve ancienne est lue uniquement si elle répond à la question technique ou justifie une décision.
+4. Ne supprimer ou déplacer un document historique que si ses données sont préservées et ses références entrantes, scripts, licences et reçus contrôlés. Les liens Git immuables remplacent les doublons documentaires lorsque c'est sûr.
+5. Documentation seule : contrôler les liens modifiés, utiliser `[skip ci]`, aucun test moteur, aucune IPA, aucune relance.
