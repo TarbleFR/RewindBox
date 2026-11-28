@@ -1,0 +1,52 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -8027,9 +8027,37 @@
+ // RewindBox (patch 0016): whether a texture's storage, as the host may read it, holds page for page the bytes of its last upload (ph, as pkg_upload_ took
+ //   them). Only for storage that cannot all be read (0 otherwise: readable storage is left to what it had before). No write-tracked pool holds such storage
+ //   whole, so the tracking cannot say whether it changed and it would be uploaded again at every use, from a copy each time; comparing costs the copy alone
++static _Atomic int g_rb_pkg_compare_page;
+ static int rb_pkg_same(const tex_t *t, const uint64_t *ph, uint32_t nph) {
+     uint32_t n = page_count(t);
+     if (!ph || n != nph) return 0;
++    // The full snapshot was needed for upload, not for this comparison.
++    // With identical host/dirty page boundaries, rb_span_copy's zero-on-error
++    // chunks and the hash inputs are exactly the same as in rb_pkg_bytes.
++    // Stop reading at the first mismatch; keep the old path for other layouts.
++    if (rb_pacing_setting(&g_rb_pkg_compare_page, "S2A_RB_PKG_COMPARE_PAGE")) {
++        size_t pg = nvn_dirty_page_size();
++        if (pg && pg == (size_t)getpagesize() && !(pg & (pg - 1)) &&
++            t->mem && t->L.size > pg && n > 1) {
++            if (rb_span_readable((uintptr_t)t->mem, t->L.size)) return 0;
++            uint8_t *page = malloc(pg);
++            if (page) {
++                int same = 1;
++                uint64_t copied = 0;
++                for (uint32_t k = 0; k < n && same; k++) {
++                    const uint8_t *lo; size_t m;
++                    page_span(t, k, &lo, &m);
++                    rb_span_copy(page, (uintptr_t)lo, m, NULL);
++                    copied += m;
++                    same = span_hash(page, m) == ph[k];
++                }
++                free(page);
++                g_rb_cmp_n++;
++                g_rb_cmp_bytes += copied;
++                return same;
++            }
++        }
++    }
+     uint8_t *c = rb_pkg_bytes(t, 0); int same = c != NULL;
+     if (c) { g_rb_cmp_n++; g_rb_cmp_bytes += t->L.size; }
+     for (uint32_t k = 0; k < n && same; k++) { const uint8_t *lo; size_t m; page_span(t, k, &lo, &m); same = span_hash(c + (lo - t->mem), m) == ph[k]; }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -512,6 +512,7 @@
+     atomic_store(&g_spec_wake_option,0);
+     atomic_store(&g_rb_thermal_guess_qos,0);
+     atomic_store(&g_rb_rect_staging_reclaim,0);
++    atomic_store(&g_rb_pkg_compare_page,0);
+     atomic_store(&rb_gov_next,0);
+     for (unsigned i=0; i<RB_KART_OPTIONS; i++) atomic_store(&rb_kart_settings[i],0);
+     atomic_store_explicit(&rb_pso_session_mode, 0, memory_order_relaxed);
