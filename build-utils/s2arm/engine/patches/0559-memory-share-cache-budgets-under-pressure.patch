@@ -1,0 +1,162 @@
+diff --git a/graphics/nvn/gfx/nvn/rb_gov_plan.h b/graphics/nvn/gfx/nvn/rb_gov_plan.h
+--- a/graphics/nvn/gfx/nvn/rb_gov_plan.h
++++ b/graphics/nvn/gfx/nvn/rb_gov_plan.h
+@@ -3,6 +3,18 @@
+ #include <stdint.h>
+ enum { RB_GOV_PREFETCH, RB_GOV_UPLOAD, RB_GOV_TEXTURE, RB_GOV_PIPELINE };
+ enum { RB_GOV_NORMAL, RB_GOV_WARN, RB_GOV_CRITICAL };
++enum { RB_CACHE_REUSE, RB_CACHE_DEPTH, RB_CACHE_COLOR, RB_CACHE_SPARE, RB_CACHE_COLD };
++// Preserve the established normal-state caps. Under memory pressure the
++// optional pools share one budget, not 24/16 of it. Prefer useful snapshots
++// and alternating upload destinations to never-bound speculative copies.
++static inline unsigned rb_gov_cache_units(unsigned plan, unsigned owner, int enabled) {
++    static const unsigned normal[] = {8, 8, 4, 3, 1};
++    static const unsigned warn[] = {4, 6, 3, 3, 0};
++    static const unsigned critical[] = {0, 8, 4, 3, 0};
++    unsigned tier = plan & 3u;
++    return !enabled || tier == RB_GOV_NORMAL ? normal[owner] :
++           tier == RB_GOV_CRITICAL ? critical[owner] : warn[owner];
++}
+ // The pressure counter is TASK_VM_INFO.compressed in logical bytes for this process.
+ // Heat is not a memory reading: the speculative gate (rb_spec_gate.h) holds
+ // optional work for it, and smaller caches only add rebuilds to a warm device.
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -5707,16 +5707,22 @@
+ // new limit every 30 presented frames; the pressure handler can still drain now.
+ static _Atomic uint64_t rb_texture_budget = 192ull << 20;
+ static uint64_t rb_texture_sample_frame = UINT64_MAX;
+-static uint64_t rb_texture_share(unsigned sixteenths) {
++static _Atomic int g_rb_cache_pressure_budget;
++static int rb_cache_pressure_on(void) {
++    return rb_gov_on() && rb_pacing_setting(&g_rb_cache_pressure_budget, "S2A_RB_CACHE_PRESSURE_BUDGET");
++}
++static uint64_t rb_texture_share(unsigned owner) {
+     uint64_t budget = atomic_load_explicit(&rb_texture_budget,memory_order_relaxed);
+-    if (rb_gov_on()) budget = MIN(budget,rb_gov_quota(RB_GOV_TEXTURE));
+-    return budget / 16 * sixteenths;
++    int governor = rb_gov_on();
++    unsigned plan = governor ? atomic_load_explicit(&rb_gov_plan,memory_order_acquire) : RB_GOV_NORMAL;
++    if (governor) budget = MIN(budget,rb_gov_share(plan,RB_GOV_TEXTURE));
++    return budget / 16 * rb_gov_cache_units(plan, owner, governor && rb_pacing_setting(&g_rb_cache_pressure_budget, "S2A_RB_CACHE_PRESSURE_BUDGET"));
+ }
+ static uint64_t txr_bytes_cap(void) {
+     uint64_t cap = rb_txr_small_on() ? (48ull << 20) : TXR_BYTES;
+     // RewindBox (patch 0424): keep reuse pool bounded within the memory governor's texture share.
+     if (rb_gov_on()) {
+-        uint64_t share = rb_texture_share(8);
++        uint64_t share = rb_texture_share(RB_CACHE_REUSE);
+         if (share < cap) cap = share;
+     }
+     return cap;
+@@ -5750,6 +5756,27 @@
+     int l = --g_txr_n; g_txr_t[i] = g_txr_t[l]; memmove(&g_txr[i], &g_txr[l], sizeof g_txr[i]); g_txr_t[l] = nil;   // memmove: the key's padding is hashed and compared as bytes
+ }
+ static void txr_let_go(void) { while (g_txr_n) txr_out(g_txr_n - 1, 1); }   // caller holds g_smu: memory pressure
++// Run at the existing budget maintenance boundary, even if the game never
++// inserts another reusable texture. Keep the newest entries within the cap.
++// txr_out retains the original fence, serial invalidation and deferred release.
++static void rb_txr_budget_tend(void) {
++    if (!rb_cache_pressure_on()) return;
++    pthread_mutex_lock(&g_smu);
++    uint64_t cap = txr_bytes_cap(), before = g_txr_bytes;
++    unsigned dropped = 0;
++    int pressure = (atomic_load_explicit(&rb_gov_plan,memory_order_acquire) & 3u) != RB_GOV_NORMAL;
++    while (g_txr_n && g_txr_bytes > cap) {
++        int oldest = 0;
++        for (int i = 1; i < g_txr_n; i++)
++            if (g_txr[i].tick < g_txr[oldest].tick) oldest = i;
++        txr_out(oldest, pressure);
++        dropped++;
++    }
++    uint64_t after = g_txr_bytes;
++    pthread_mutex_unlock(&g_smu);
++    if (dropped) MLOG("[RB-CACHE-PRESSURE] reuse_dropped=%u before_bytes=%llu after_bytes=%llu cap_bytes=%llu",
++                      dropped, (unsigned long long)before, (unsigned long long)after, (unsigned long long)cap);
++}
+ static int txr_press(void) {   // RewindBox (patch 0071 review), caller holds g_smu: in a low state or after an event since the last look all go; 1 = keep nothing new (a low state)
+     int low = rb_mem_low(); uint64_t g = atomic_load(&g_rb_press);
+     if ((low || g != g_txr_seen) && g_txr_n) txr_let_go();
+@@ -6257,7 +6284,7 @@
+         if (slot->bytes && (!slot->owner || (frame >= slot->frame && frame - slot->frame >= 180)))
+             rb_spare_forget(i, YES);
+     }
+-    while (rb_spare_held > rb_texture_share(3)) {
++    while (rb_spare_held > rb_texture_share(RB_CACHE_SPARE)) {
+         int oldest = -1;
+         for (int i = 0; i < RB_SPARE_SLOTS; ++i)
+             if (rb_spares[i].bytes && (oldest < 0 || rb_spares[i].frame < rb_spares[oldest].frame)) oldest = i;
+@@ -6280,7 +6307,7 @@
+     rb_spares[i].bytes = owner->spare.allocatedSize;
+     rb_spare_held += rb_spares[i].bytes;
+     if (!rb_spares[i].bytes) rb_spare_forget(i, YES);
+-    if (rb_spare_held > rb_texture_share(3)) rb_spare_tend(frame);
++    if (rb_spare_held > rb_texture_share(RB_CACHE_SPARE)) rb_spare_tend(frame);
+ }
+ static _Atomic uint64_t rb_tex_full, rb_tex_partial, rb_tex_staging;
+ static _Atomic uint64_t rb_tex_volatile_bytes;
+@@ -24119,7 +24146,7 @@
+     uint64_t f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+     snp_tend(p, 0, f - p->swept >= 300);   // review: snp_tend
+     uint64_t budget = rb_mem_low() ? p->budget >> 2 : p->budget;   // review: a quarter while memory is low (none made a texture at each such draw)
+-    if (rb_tex_budget_on()) budget = MIN(budget, rb_texture_share(p == &g_snp_depth ? 8 : 4));
++    if (rb_tex_budget_on()) budget = MIN(budget, rb_texture_share(p == &g_snp_depth ? RB_CACHE_DEPTH : RB_CACHE_COLOR));
+     const uint32_t key[6] = {(uint32_t)tt, (uint32_t)pf, (uint32_t)w, (uint32_t)h, (uint32_t)nl, (uint32_t)ns};
+     for (int i = 0; i < p->n; i++) if (p->draw[i] != g_draw_seq && !memcmp(p->key[i], key, sizeof key)) { p->used[i] = ++p->tick; p->draw[i] = g_draw_seq; p->frame[i] = f; p->taken++; return p->t[i]; }
+     MTLTextureDescriptor *d = [MTLTextureDescriptor new];
+@@ -24163,12 +24190,13 @@
+     applied = plan;
+     atomic_store_explicit(&rb_texture_budget, budget, memory_order_relaxed);
+ #endif
++    rb_txr_budget_tend();
+     rb_spare_tend(frame);
+     rb_cold_maintain(frame);
+     snp_pool_t *pools[] = {&g_snp_depth, &g_snp_color};
+     for (unsigned k = 0; k < 2; ++k) {
+         snp_pool_t *p = pools[k];
+-        uint64_t cap = MIN(p->budget, rb_texture_share(k ? 4 : 8));
++        uint64_t cap = MIN(p->budget, rb_texture_share(k ? RB_CACHE_COLOR : RB_CACHE_DEPTH));
+         for (int i = p->n - 1; i >= 0; --i)
+             if (p->draw[i] != g_draw_seq && frame >= p->frame[i] && frame - p->frame[i] >= 300)
+                 snp_drop(p, i, 0);
+@@ -24511,6 +24539,7 @@
+ // RewindBox (patch 0071): nvn_be_shutdown_session (the GPU idle, no submit thread): the kept shared textures, the finalized-texture ring and its notes, and the snapshot pools go with
+ //   the session (their keys name its memory pools and serials)
+ static void rb_reuse_session_reset(void) {
++    atomic_store(&g_rb_cache_pressure_budget, 0);
+     if (rb_tex_budget_on()) {
+         os_unfair_lock_lock(&rb_tex_census_lock);
+         rb_tex_census_ns = rb_tex_census_textures = rb_tex_census_heaps = 0;
+diff --git a/graphics/nvn/gfx/nvn/rb_cold_upload.inc b/graphics/nvn/gfx/nvn/rb_cold_upload.inc
+--- a/graphics/nvn/gfx/nvn/rb_cold_upload.inc
++++ b/graphics/nvn/gfx/nvn/rb_cold_upload.inc
+@@ -21,7 +21,7 @@
+     return &rb_cold[(serial ^ (serial >> 32)) % RB_COLD_SLOTS];
+ }
+ static BOOL rb_cold_room(const tex_t *t) {
+-    uint64_t cap = rb_texture_share(1);
++    uint64_t cap = rb_texture_share(RB_CACHE_COLD);
+     return !rb_cold_slot(t->serial)->serial && rb_cold_held < cap && t->L.size <= cap - rb_cold_held;
+ }
+ static void rb_cold_store(NvPkg *pk, const tex_t *t) {
+@@ -43,7 +43,18 @@
+     // up_flush increments pending before clearing the open batch and only the
+     // upload completion decrements it. Never wait, evict or purge an open upload.
+     if (g_up_cb || atomic_load(&g_up_pending)) return;
+-    uint64_t cap = rb_texture_share(1);
++    uint64_t cap = rb_texture_share(RB_CACHE_COLD);
++    // No speculative retention budget: do not make a texture volatile and
++    // commit residency just before discarding it. Keep unsafe/busy entries.
++    if (!cap && rb_cache_pressure_on()) {
++        for (int i = 0; i < RB_COLD_SLOTS; ++i) {
++            rb_cold_entry *e = &rb_cold[i];
++            if (!e->copy || !rb_cold_rebuildable(e)) continue;
++            rb_cold_detach(e, YES);
++            atomic_fetch_add_explicit(&rb_cold_evictions, 1, memory_order_relaxed);
++        }
++        return;
++    }
+     rb_cold_entry *pending[4];
+     unsigned count = 0;
+     for (int i = 0; i < RB_COLD_SLOTS; ++i) {
