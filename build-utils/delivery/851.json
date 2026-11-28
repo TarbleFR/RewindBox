@@ -2,7 +2,7 @@
   "schema": 1,
   "build": 851,
   "status": "draft",
-  "note": "Private test IPA 851: S2Arm 0541-0543 (coalesced idle-worker notifications, frame-owner protection, earlier bounded event waits). Base verified IPA 850; retain every other engine and its authenticated inputs. No physical thermal or FPS claim.",
+  "note": "Private test IPA 851: S2Arm 0541-0543 (coalesced idle-worker notifications, frame-owner protection, earlier bounded event waits). Base verified IPA 850; retain every other engine and its authenticated inputs. No physical thermal or FPS claim. Build-only path normalization in the legal inventory checker preserves every original source digest and makes the same guard work on Windows.",
   "s2armAsyncPSOTestDefault": true,
   "components": {
     "rpcs3": {
@@ -254,7 +254,8 @@
           "path": "S2ArmSystemData/SHA256SUMS",
           "binary": "sysdata/SHA256SUMS"
         }
-      ]
+      ],
+      "pinSha256": "0a1d504d44d7145c9e425085bf4fc735b35e02da92708a184cfd9e7e3f1b60e5"
     }
   },
   "recipient": {
@@ -333,6 +334,18 @@
       {
         "commit": "4374dc11beea5653e54cf16dc886b8fd6d62b6c0",
         "note": "s2arm: reduce idle worker wake overhead and protect frame owners [s2arm-engine]"
+      },
+      {
+        "commit": "5db3ebd2a68cbea51023abdf14ab9384fef34c15",
+        "note": "chore(delivery): prepare private IPA 851 for S2Arm thermal 0541-0543 [skip ci]"
+      },
+      {
+        "commit": "e3f0eb9322605e5987d6b9fc063029aa1dde83ca",
+        "note": "fix(build): compare legal inventory paths in portable POSIX form [skip ci]"
+      },
+      {
+        "commit": "17875c55255c34b96db00d55a091da0dbba95674",
+        "note": "build(s2arm): pin authenticated thermal 0543 iPhoneOS framework [skip ci]"
       }
     ],
     "sourceOnly": []
