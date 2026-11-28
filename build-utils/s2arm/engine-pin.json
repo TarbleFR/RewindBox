@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "cc7e40cc3fcd0f82690d6bc6594e3e3f3d2aa7b65d173c97fa8db6af880504e8",
+  "packagedFingerprint": "65d7b242e03f258cddbe259f8918eea3b713d28dfd90b702399992773db4d8a8",
   "producers": {
     "engine": {
-      "run": 46153553053,
+      "run": 46193598742,
       "attempt": 1,
-      "artifact": 15267640100,
-      "name": "s2arm-engine-framework-a29a3a8656ab76aabcde1f04d2d5dc4db20c80f7",
-      "bytes": 25744833,
-      "sha256": "299f349d2dd95779d9a60b25058b49272a3130699555df934068e873b716ce6e",
-      "headSha": "a29a3a8656ab76aabcde1f04d2d5dc4db20c80f7",
+      "artifact": 15282883052,
+      "name": "s2arm-engine-framework-4374dc11beea5653e54cf16dc886b8fd6d62b6c0",
+      "bytes": 25746624,
+      "sha256": "bc5dae44b9522b6bcd5d0b4f09d15100fee3a129b7dfd9e7cd1eb5bea653ea0c",
+      "headSha": "4374dc11beea5653e54cf16dc886b8fd6d62b6c0",
       "headBranch": "Claude",
-      "expiresAt": "2026-12-28T14:30:13Z",
+      "expiresAt": "2026-12-28T22:03:15Z",
       "members": {
-        "S2ArmEngine.framework.zip": "73f420d9cd6cec37a8249acfea1019487fcfb50e21f8e4d24420bc5253b9a2d8",
-        "NS2Pro.framework.zip": "e5d776af42e5bdda67ee2331d26af6d5cab19c0d441780d74a4f50adcabffe19"
+        "S2ArmEngine.framework.zip": "5e8c9c471300f96be6ea56a677a581954619b7319a0f64df596897cf51af3528",
+        "NS2Pro.framework.zip": "1ea092a3310568015711d448737bf174c671d59e11d034d9c638b8ff01515676"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "299f349d2dd95779d9a60b25058b49272a3130699555df934068e873b716ce6e",
+    "engine": "bc5dae44b9522b6bcd5d0b4f09d15100fee3a129b7dfd9e7cd1eb5bea653ea0c",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "391d6010319a4df89a33045cb35574261ff7731b4b62e5c29142c64af44f03c8",
-      "bytes": 116880336,
-      "fingerprint": "cc7e40cc3fcd0f82690d6bc6594e3e3f3d2aa7b65d173c97fa8db6af880504e8"
+      "sha256": "d542de2d07a65fa18cc4434eefed78da6ec6a4dfe2ef98c771005caa427d82a6",
+      "bytes": 116880616,
+      "fingerprint": "65d7b242e03f258cddbe259f8918eea3b713d28dfd90b702399992773db4d8a8"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "53fdec3ca202e9176b0aa9973476b1802096931845cd78ae8a3e1a66333d2014",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 46153553053,
+      "run": 46193598742,
       "attempt": 1,
-      "head_sha": "a29a3a8656ab76aabcde1f04d2d5dc4db20c80f7",
+      "head_sha": "4374dc11beea5653e54cf16dc886b8fd6d62b6c0",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -2278,11 +2278,23 @@
         {
           "name": "0540-fi-gpu-stop-records-the-frame-as-dropped.patch",
           "sha256": "5aa0b1f8a9bd9901b573f90ab46ead68f51d314216d7d6e61c2bba05c61153d1"
+        },
+        {
+          "name": "0541-thermal-coalesce-redundant-idle-worker-broadcasts.patch",
+          "sha256": "fede0629ea9ebfb331851ccd1bcb04e318078f13f79287354608e4a7a2e19ea1"
+        },
+        {
+          "name": "0542-thermal-protect-frame-owners-without-qos-opt-in.patch",
+          "sha256": "3f6ee6ebd50272285dffa249afb520ae23a9eb3bc60a7f32d0eea9942e1d6705"
+        },
+        {
+          "name": "0543-thermal-park-repeated-secondary-polls-earlier.patch",
+          "sha256": "6504b30e1fdba12fdb7d083191fa0e6bd5783cae805d71ca099e9de9f113665a"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "73f420d9cd6cec37a8249acfea1019487fcfb50e21f8e4d24420bc5253b9a2d8",
-        "NS2Pro.framework.zip": "e5d776af42e5bdda67ee2331d26af6d5cab19c0d441780d74a4f50adcabffe19"
+        "S2ArmEngine.framework.zip": "5e8c9c471300f96be6ea56a677a581954619b7319a0f64df596897cf51af3528",
+        "NS2Pro.framework.zip": "1ea092a3310568015711d448737bf174c671d59e11d034d9c638b8ff01515676"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
