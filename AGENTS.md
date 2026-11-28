@@ -19,6 +19,7 @@ Aller jusqu’au résultat demandé, sans élargir la mission.
 - Conserver les contrôles indispensables ; marquer les tests non exécutés, sans masquer erreurs ni limites.
 - Signaler une limite réelle sans la contourner ; poursuivre ce qui reste réalisable.
 - Ne pas redemander une autorisation acquise ni imposer de procédure de suivi.
+- Reprise exclusivement manuelle sur demande du mainteneur : ne créer, réactiver ni prolonger aucune boucle d'agent, tâche planifiée de relance ou relance T3. Les anciennes reprises GPU/CPU sont remplacées par un [état technique de référence](docs/s2arm-manual-status.md), sans ordre d'exécution. Arrêter au résultat demandé ; ne pas enchaîner un autre axe sans demande explicite.
 
 ## 3. Compiler et livrer les tests
 

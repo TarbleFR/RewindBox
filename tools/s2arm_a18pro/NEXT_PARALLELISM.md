@@ -1,5 +1,8 @@
 # Parallélisme S2Arm NVN2 · A18 Pro
 
+> État documentaire du 28 novembre 2026 : reprise exclusivement manuelle, à la demande du mainteneur. Aucun enchaînement automatique. Référence livrée : IPA 850 / moteur 0540. [État commun](../../docs/s2arm-manual-status.md). Mesures A18 Pro de cette IPA non disponibles.
+
+
 ## État au 27 novembre 2026
 
 Le rendu peut déjà employer plusieurs command buffers et trois jeux de ressources de présentation. Le travail sur cette branche avance la remise des commandes à l’encodeur et permet certains calculs invités pendant un rejeu en cours. Les options de performance restent désactivées au démarrage. Le refus de présentation Metal 3 doit rendre immédiatement la réservation correspondante, quel que soit le profil.
@@ -31,3 +34,7 @@ Ouvrir `timeline.json` avec Perfetto. Une piste montre la fenêtre murale de pr�
 4. Vérifier les quatre circuits MKW 150 cc, Zelda et Fire Emblem sur trois répétitions de 30 minutes par configuration admissible. Rapporter minutes 1, 5, 10, 20 et 30, interruptions audio, progression au-delà de la frame 3234 et incidents de fermeture.
 
 [Preuves, commandes et limites](../../docs/evidence/s2arm-parallelism/README.md) · [Architecture, compteurs et protocole physique](../../docs/evidence/s2arm-parallelism/architecture.md)
+
+
+## Mise à jour 28 novembre
+- 0532–0533 étendent la garde d'arrêt Metal 4 et les compteurs drawable FI ; 0540 marque comme écartée une image FI refusée après arrêt GPU. La relance immédiate de capture 0512 reste un point ouvert. [CI moteur 0540](https://github.com/TarbleFR/RewindBox/actions/runs/46153553053). Aucun gain physique attribué.

@@ -10,6 +10,7 @@ evidence and are not additional instructions to build, publish or restore a feat
 | Working instructions and preserved technical evidence | [AGENTS.md](../AGENTS.md) → [preserved evidence](AI_TASK_BOARD.md) |
 | Current public release and its exact source | [Public README](../README.md#build-from-source), then its linked manifest and receipt |
 | Common private IPA preparation, freeze and delivery | [Standard delivery recipe](standard-delivery-recipe.md) |
+| S2Arm: current CPU/GPU status and manual resumption | [Manual status, IPA 850 / 0540](s2arm-manual-status.md) — reference only, no scheduled restart |
 | Component behavior and constraints | [Component rules](PROJECT_RULES.md), then the active task's direct evidence |
 | Three branches and recovery of historical work | [Historical branch archive](https://github.com/TarbleFR/RewindBox/blob/1a734455b8162ed70c7cf8e7a7fc76f85e5af69e/docs/branch-archive.md) |
 | Engine build acceleration | [Producer caches](engine-build-caches.md) |
