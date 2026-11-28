@@ -1,0 +1,73 @@
+{
+  "flutter": {
+    "result": "not-run",
+    "evidenceMode": "not-run",
+    "kind": "flutter",
+    "execution": {
+      "source": "7658e75c1240f478dbffd78b76ebf6559cfda97a",
+      "tree": "761050cc101563737c589dbded58bcb7ca605bc4",
+      "run": 46163092475,
+      "attempt": 1
+    },
+    "job": 141035164426,
+    "commands": [],
+    "reason": "Compilation des derniers ajouts demand\u00e9e ; suites Flutter/natives non ex\u00e9cut\u00e9es conform\u00e9ment \u00e0 AGENTS.md, contr\u00f4les de livraison conserv\u00e9s.",
+    "fullRegressionSuiteExecuted": false
+  },
+  "native": {
+    "result": "not-run",
+    "evidenceMode": "not-run",
+    "kind": "native",
+    "execution": {
+      "source": "7658e75c1240f478dbffd78b76ebf6559cfda97a",
+      "tree": "761050cc101563737c589dbded58bcb7ca605bc4",
+      "run": 46163092475,
+      "attempt": 1
+    },
+    "job": 141035164229,
+    "commands": [],
+    "reason": "Compilation des derniers ajouts demand\u00e9e ; suites Flutter/natives non ex\u00e9cut\u00e9es conform\u00e9ment \u00e0 AGENTS.md, contr\u00f4les de livraison conserv\u00e9s.",
+    "fullRegressionSuiteExecuted": false
+  },
+  "deliveryContract": {
+    "result": "authenticated",
+    "evidenceMode": "fresh",
+    "command": "python3 -B test/standard_delivery_contract_test.py",
+    "rerunInThisRun": true,
+    "job": 141034553671,
+    "artifact": 15270730822,
+    "archiveSHA256": "9788438250a28b72e85680a5346f3b88ca9f90cde3e7ea3a06d6e314eed4d3ff",
+    "logSHA256": "406cf23154ff91487598a5c796f34d3f9d1684facf112af1b2f7cd719a72996c",
+    "execution": {
+      "source": "7658e75c1240f478dbffd78b76ebf6559cfda97a",
+      "tree": "761050cc101563737c589dbded58bcb7ca605bc4",
+      "run": 46163092475,
+      "attempt": 1
+    }
+  },
+  "testsExecutedInThisRun": [
+    "delivery-contract"
+  ],
+  "testsRun": {
+    "flutter": {
+      "mode": "not-run",
+      "run": 46163092475,
+      "attempt": 1,
+      "job": 141035164426,
+      "source": "7658e75c1240f478dbffd78b76ebf6559cfda97a"
+    },
+    "native": {
+      "mode": "not-run",
+      "run": 46163092475,
+      "attempt": 1,
+      "job": 141035164229,
+      "source": "7658e75c1240f478dbffd78b76ebf6559cfda97a"
+    },
+    "delivery-contract": {
+      "mode": "fresh",
+      "run": 46163092475,
+      "attempt": 1,
+      "job": 141034553671
+    }
+  }
+}
