@@ -163,7 +163,7 @@ def check_ra_disc_reader(root: Path, pubspec_lock_sha256: str, declarations: dic
     declarations[LIBRETRO_PODSPEC] = update["after"]
     vendored_root = vendored.get("path", "")
     vendored_files = vendored.get("files_sha256", {})
-    actual = sorted(str(path.relative_to(root)) for path in (root / vendored_root).rglob("*")
+    actual = sorted(path.relative_to(root).as_posix() for path in (root / vendored_root).rglob("*")
                     if path.is_file()) if vendored_root else []
     if (vendored_root != "packages/libretro_internal_bridge/ios/ThirdParty/libchdr" or
             not vendored.get("license") or sorted(vendored_files) != actual or vendored.get("files") != len(actual)):
@@ -344,7 +344,7 @@ def check_review_chain(root: Path, package_audit: dict, declarations: dict) -> N
         declarations[name] = update["after"]
     vendored_root = vendored.get("path", "")
     vendored_files = vendored.get("files_sha256", {})
-    actual_files = sorted(str(path.relative_to(root)) for path in (root / vendored_root).rglob("*")
+    actual_files = sorted(path.relative_to(root).as_posix() for path in (root / vendored_root).rglob("*")
                           if path.is_file()) if vendored_root else []
     if (vendored_root != "packages/rpcs3_internal_bridge/ios/ThirdParty/rcheevos" or
             vendored.get("license") != "MIT" or sorted(vendored_files) != actual_files or
@@ -799,7 +799,7 @@ def repository_inputs(root: Path) -> dict[str, str]:
     paths = set(required)
     for pattern in patterns:
         paths.update(root.glob(pattern))
-    return {str(path.relative_to(root)): sha256(read_input(root, path))
+    return {path.relative_to(root).as_posix(): sha256(read_input(root, path))
             for path in sorted(paths)}
 
 
@@ -842,7 +842,7 @@ def collect(root: Path, host_commit: str, app: Path | None = None) -> tuple[dict
         ):
             raise SystemExit("CocoaPods dependency acknowledgements contain no notices")
         for path in (pod_lock, sandbox_lock, acknowledgements):
-            retain(str(path.relative_to(root)))
+            retain(path.relative_to(root).as_posix())
         cocoa_status = "matching_locks_and_notices_captured"
         if (root / "ios/Podfile").is_file():
             retain("ios/Podfile")
@@ -856,7 +856,7 @@ def collect(root: Path, host_commit: str, app: Path | None = None) -> tuple[dict
                 raise SystemExit(f"Invalid resolved podspec: {path.name}") from exc
             if not isinstance(spec, dict) or not spec.get("name") or not spec.get("version"):
                 raise SystemExit(f"Incomplete resolved podspec: {path.name}")
-            retain(str(path.relative_to(root)))
+            retain(path.relative_to(root).as_posix())
         if not specs:
             cocoa_gaps.append("No resolved local podspec snapshots were available")
 
