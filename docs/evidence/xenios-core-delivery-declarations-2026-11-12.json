@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "review_date": "2026-11-14",
+ "review_date": "2026-11-28",
  "scope": "Delivery that ships XeniaCore (docs/xenios-playlist.md), chained after the Xbox 360 playlist review, whose engine_binaries_bundled is empty. It binds the engine pin (build-utils/xenia/core-pin.json: XeniOS revision, binary, packaged fingerprint, producing run), the RewindBox files compiled into that binary, and the two statically linked LGPL libraries of XeniOS, FFmpeg and libmspack: their exact sources, configuration and the relinking means chosen. Apple's Metal Shader Converter runtime ships beside it, not built from source, under Apple's EA1844 (assets/legal/metal-shader-converter; open points 1-3 of the maintainer's dossier stay open). No package, dependency or source declaration changes. This review does not attest complete corresponding source and is not a legal clearance.",
  "baseline_inventory": "docs/evidence/xenios-playlist-declarations-2026-11-11.json",
  "baseline_inventory_sha256": "0e90ab79d4cd76762137babb3933dde42fc24c0e1f475a46b9ce4d5001f2742b",
@@ -21,14 +21,14 @@
   "revision": "5533fbfd19d45f32b40283de2382e7f54248bea9",
   "license": "BSD-3-Clause (assets/legal/XeniOS-BSD-3-Clause.txt); third-party notices in assets/legal/xenios",
   "core_pin": "build-utils/xenia/core-pin.json",
-  "core_pin_sha256": "efe5d6e1a0afa5a6b7346725de20e534c4247caa892f58583df5d1d0e7479300",
+  "core_pin_sha256": "97a942d5baa80d64c2e3f654a18100072cc4836a09a5e4e5f02ab4460a8c23d0",
   "producer": {
    "workflow": ".github/workflows/xenia-core.yml",
-   "run": 43541935099,
-   "artifact": 14093641913
+   "run": 46159563396,
+   "artifact": 15269697583
   },
-  "binary_sha256": "e21881c7880d7e50fbc8e41e8145d7a8ba561983df76d5ed024ad02a35783577",
-  "packaged_fingerprint": "5adfe13dde3c681773d4f1be915f8a7d03fad5db2d6db23fd8ac040d3b23b613",
+  "binary_sha256": "2c5af77bc56841a7279fbfd5c935bd5b092d84db7538ff6e24c50e1d58649f31",
+  "packaged_fingerprint": "d143b5a10f7a98dd37154ad1bb5885991eed153cde6565101a4d145cba197eb1",
   "recipe_sha256": {
    "build-utils/xenia/build_core.sh": "c21d3f3ea6141d61923392fc443d0b225bebfab05304c421f5db2df6f196e7c3",
    "build-utils/xenia/prepare_source.py": "7f0d94e507a731136625842827962770e6fd201753e64e5365a28575762409d5",

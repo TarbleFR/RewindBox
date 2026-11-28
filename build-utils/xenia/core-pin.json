@@ -1,23 +1,23 @@
 {
   "status": "verified",
   "source": "5533fbfd19d45f32b40283de2382e7f54248bea9",
-  "run": 43541935099,
-  "job": 132284244132,
+  "run": 46159563396,
+  "job": 141023595333,
   "attempt": 1,
   "workflow": ".github/workflows/xenia-core.yml",
-  "artifact": 14093641913,
-  "name": "XeniaCore-b6d006dd9629bff07be699ce67707c37d37f6c86",
-  "bytes": 9883816,
-  "sha256": "baa41bf434863fd306612db2968add3f9e8ff3c23af097fe7b005abff679e929",
-  "expiresAt": "2026-11-28T02:13:43Z",
+  "artifact": 15269697583,
+  "name": "XeniaCore-2b42c21cc7b9ce4747ecec11893169fd47192ddf",
+  "bytes": 9900501,
+  "sha256": "74ffe8d45e12c524aaa37d5966a1f4f8d9b1966d4d381b8dc1bf6993d7cc1468",
+  "expiresAt": "2026-12-12T15:56:33Z",
   "image": "Frameworks/XeniaCore.framework/XeniaCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "e21881c7880d7e50fbc8e41e8145d7a8ba561983df76d5ed024ad02a35783577",
-      "bytes": 38482640
+      "sha256": "2c5af77bc56841a7279fbfd5c935bd5b092d84db7538ff6e24c50e1d58649f31",
+      "bytes": 38499024
     }
   },
-  "packagedFingerprint": "5adfe13dde3c681773d4f1be915f8a7d03fad5db2d6db23fd8ac040d3b23b613",
+  "packagedFingerprint": "d143b5a10f7a98dd37154ad1bb5885991eed153cde6565101a4d145cba197eb1",
   "minimumOS": "26.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -154,9 +154,9 @@
   },
   "replaces": {
     "source": "5533fbfd19d45f32b40283de2382e7f54248bea9",
-    "run": 43533984227,
-    "artifact": 14089907731,
-    "packagedFingerprint": "eca849a5e11d781d39449ac8c1832154abd361120cb3723ccdf3abfc956ffea2",
-    "reason": "XeniOS online features made accessible (System Link relay policy, room, gamertag, hide my IP address), the owner's request; replaces the 2.3.2 Core of 738 (run 43533984227)"
+    "run": 43541935099,
+    "artifact": 14093641913,
+    "packagedFingerprint": "5adfe13dde3c681773d4f1be915f8a7d03fad5db2d6db23fd8ac040d3b23b613",
+    "reason": "artifact 14093641913 of run 43541935099 purged on 28 Nov 2026 (never republished); same XeniOS revision and recipe rebuilt for IPA 850"
   }
 }
