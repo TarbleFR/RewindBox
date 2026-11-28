@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "61adff953931c98c1497ef2a7ed436f4617f2d59366a65968e75f085a442dfbe",
+  "packagedFingerprint": "cc7e40cc3fcd0f82690d6bc6594e3e3f3d2aa7b65d173c97fa8db6af880504e8",
   "producers": {
     "engine": {
-      "run": 46114963229,
+      "run": 46153553053,
       "attempt": 1,
-      "artifact": 15251238355,
-      "name": "s2arm-engine-framework-05c10b54a86107525a01be686ab7a9ed400a697f",
-      "bytes": 25741760,
-      "sha256": "5865c2ffb682a1798f48a462445b68dc6e8a7718c20ef89951c6bfe748cfbbe3",
-      "headSha": "05c10b54a86107525a01be686ab7a9ed400a697f",
+      "artifact": 15267640100,
+      "name": "s2arm-engine-framework-a29a3a8656ab76aabcde1f04d2d5dc4db20c80f7",
+      "bytes": 25744833,
+      "sha256": "299f349d2dd95779d9a60b25058b49272a3130699555df934068e873b716ce6e",
+      "headSha": "a29a3a8656ab76aabcde1f04d2d5dc4db20c80f7",
       "headBranch": "Claude",
-      "expiresAt": "2026-12-28T06:16:13Z",
+      "expiresAt": "2026-12-28T14:30:13Z",
       "members": {
-        "S2ArmEngine.framework.zip": "c9c197ee09c9dfaad117cc62f754d8bb12edac7ecb374018a3dc6233645bbc60",
-        "NS2Pro.framework.zip": "9f66f8ad217415d33e607803baa6e32f9540b0b10015aaf386da55428a4e01df"
+        "S2ArmEngine.framework.zip": "73f420d9cd6cec37a8249acfea1019487fcfb50e21f8e4d24420bc5253b9a2d8",
+        "NS2Pro.framework.zip": "e5d776af42e5bdda67ee2331d26af6d5cab19c0d441780d74a4f50adcabffe19"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "5865c2ffb682a1798f48a462445b68dc6e8a7718c20ef89951c6bfe748cfbbe3",
+    "engine": "299f349d2dd95779d9a60b25058b49272a3130699555df934068e873b716ce6e",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -106,12 +106,12 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "725da81de999db0df632d722d362494fe2b150616e94a56a3b7ee7e923f33dce",
-      "bytes": 116879936,
-      "fingerprint": "61adff953931c98c1497ef2a7ed436f4617f2d59366a65968e75f085a442dfbe"
+      "sha256": "391d6010319a4df89a33045cb35574261ff7731b4b62e5c29142c64af44f03c8",
+      "bytes": 116880336,
+      "fingerprint": "cc7e40cc3fcd0f82690d6bc6594e3e3f3d2aa7b65d173c97fa8db6af880504e8"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
-      "sha256": "4a267500efb1e22c5a514925e6418c252c6cd1a1c4744f5c667727ed09b6c1e4",
+      "sha256": "53fdec3ca202e9176b0aa9973476b1802096931845cd78ae8a3e1a66333d2014",
       "bytes": 17
     },
     "S2ArmEngine.framework/en.lproj/InfoPlist.strings": {
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 46114963229,
+      "run": 46153553053,
       "attempt": 1,
-      "head_sha": "05c10b54a86107525a01be686ab7a9ed400a697f",
+      "head_sha": "a29a3a8656ab76aabcde1f04d2d5dc4db20c80f7",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -2250,11 +2250,39 @@
         {
           "name": "0533-account-for-frame-interpolation-drawable-waits.patch",
           "sha256": "052a406a4168755fe65ea70c020618c0b841f9564509c12ff3eff536f9654b6e"
+        },
+        {
+          "name": "0534-rb-orphan-index-cleared-with-the-session.patch",
+          "sha256": "cc680e7a21748ab9615f7f50a7c736ce8f92ef1dd7ca8dbaeecf61cb40fcb96d"
+        },
+        {
+          "name": "0535-rb-pos-const-refuses-clip-distances-and-draw-parameters.patch",
+          "sha256": "9376e7d49ff9173994ba36f1322bbed21b155ac66a152962381b084ef081396f"
+        },
+        {
+          "name": "0536-rb-depth-feedback-skips-disjoint-levels-and-layers.patch",
+          "sha256": "b6638c12a0aed286b6a5a944b7ec148ff7e870b2ce238b7ba517bf0466e5ba87"
+        },
+        {
+          "name": "0537-thermal-energy-one-release-wakes-every-foreground-worker.patch",
+          "sha256": "9df94459070800cb0aa8b771014a61d44e36e6ab91c0762e3fb859d6f167561f"
+        },
+        {
+          "name": "0538-thermal-predictor-probe-cadence-and-untimed-frames.patch",
+          "sha256": "b3270ed2281c58c1f3fc0ead2e0b207dab31e3438f019e83a6f514362190cec7"
+        },
+        {
+          "name": "0539-thermal-archive-writer-wakes-on-gate-release-only-when-gated.patch",
+          "sha256": "34d3e454f59c0d501822f226042d1e42d9556d87398438e105501d09a6b9a3f0"
+        },
+        {
+          "name": "0540-fi-gpu-stop-records-the-frame-as-dropped.patch",
+          "sha256": "5aa0b1f8a9bd9901b573f90ab46ead68f51d314216d7d6e61c2bba05c61153d1"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "c9c197ee09c9dfaad117cc62f754d8bb12edac7ecb374018a3dc6233645bbc60",
-        "NS2Pro.framework.zip": "9f66f8ad217415d33e607803baa6e32f9540b0b10015aaf386da55428a4e01df"
+        "S2ArmEngine.framework.zip": "73f420d9cd6cec37a8249acfea1019487fcfb50e21f8e4d24420bc5253b9a2d8",
+        "NS2Pro.framework.zip": "e5d776af42e5bdda67ee2331d26af6d5cab19c0d441780d74a4f50adcabffe19"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
