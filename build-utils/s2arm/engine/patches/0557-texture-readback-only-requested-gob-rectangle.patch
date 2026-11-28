@@ -1,0 +1,59 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -27484,4 +27484,6 @@
+ }
+ // CPU texture read (ReadTexels): for packaged textures the pool memory is the ground truth, de-layout and read directly; the rest are read back from the MTLTexture by blit (the caller has already waited for the GPU per NVN rules)
++static _Atomic int g_rb_tex_rect_read;
++static _Atomic uint64_t g_rb_tex_rect_read_n,g_rb_tex_rect_read_saved;
+ void nvn_be_read_texels(const tex_t *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst, size_t row, size_t img) {
+     xv_check(t->serial, level, layer0, "CPU readback");
+@@ -27498,4 +27500,38 @@
+         uint32_t lw = MAX(t->d.width >> level, 1u), lh = MAX(t->d.height >> level, 1u), lz = is3d ? MAX(t->d.depth >> level, 1u) : 1;
+         size_t lp = (size_t)((lw + bw - 1) / bw) * bpb, lr = (lh + bh - 1) / bh;
++        // Stage only the requested rectangle if the existing GOB decoder
++        // proves it safe. Keep a tight snapshot before writing dst: guest
++        // virtual ranges may alias physically, even when disjoint.
++        if (rb_pacing_setting(&g_rb_tex_rect_read,"S2A_RB_TEXTURE_RECT_READ") &&
++            t->d.target==1 && t->d.levels<=1 && !(t->d.flags&0x70) && t->d.samples<=1 &&
++            !level && !layer0 && !r->zoffset && nz==1 && lz==1 &&
++            !(t->pool && nvn_sparse_pool(t->pool)) &&
++            r->xoffset>=0 && r->yoffset>=0 && r->width>0 && r->height>0 &&
++            bw>0 && bh>0 && bpb>0 && !(r->xoffset%bw) && !(r->yoffset%bh) &&
++            (uint64_t)r->xoffset+(uint64_t)r->width<=lw &&
++            (uint64_t)r->yoffset+(uint64_t)r->height<=lh &&
++            !(x0%64) && !(y0%8) && x0<=UINT32_MAX && y0<=UINT32_MAX &&
++            wb && hb && wb<=UINT32_MAX && hb<=UINT32_MAX && wb<=SIZE_MAX/hb &&
++            lp && lr && lp<=SIZE_MAX/lr && wb*hb<lp*lr && row>=wb &&
++            (hb==1 || row<=(SIZE_MAX-wb)/(hb-1)) &&
++            rb_span_readable((uintptr_t)t->mem,t->L.size)) {
++            uint8_t *rect=malloc(wb*hb);
++            if (rect) {
++                int rc=nvn_deswizzle_rect_2d(&t->d,t->mem,t->L.size,
++                    (uint32_t)x0,(uint32_t)y0,(uint32_t)wb,(uint32_t)hb,rect);
++                if (!rc) {
++                    for (size_t y=0;y<hb;++y) memcpy(dst+y*row,rect+y*wb,wb);
++                    free(rect);
++                    uint64_t saved=lp*lr-wb*hb;
++                    uint64_t bytes=atomic_fetch_add_explicit(&g_rb_tex_rect_read_saved,saved,memory_order_relaxed)+saved;
++                    uint64_t count=atomic_fetch_add_explicit(&g_rb_tex_rect_read_n,1,memory_order_relaxed)+1;
++                    if (!(count&(count-1)))
++                        MLOG("[RB-TEX-COPY] rect_read=%llu scratch_bytes=%zu full_mip_bytes=%zu temporary_bytes_avoided_total=%llu",
++                             (unsigned long long)count,wb*hb,lp*lr,(unsigned long long)bytes);
++                    return;
++                }
++                free(rect);
++            }
++        }
+         uint8_t *lin = malloc(lp * lr * lz);
+         uint8_t *rb = rb_pkg_bytes(t, 0);   // RewindBox (patch 0016): on the caller's thread; what the game holds no readable memory for reads 0, nothing is noted here
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -442,4 +442,6 @@
+     atomic_store(&g_rb_tex_direct_bands,0);
+     g_rb_tex_bands_saved=g_rb_tex_bands_levels=0;
++    atomic_store(&g_rb_tex_rect_read,0);
++    atomic_store(&g_rb_tex_rect_read_n,0); atomic_store(&g_rb_tex_rect_read_saved,0);
+     atomic_store_explicit(&g_rb_ds_compress_mode, -1, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_ds_compressed, 0, memory_order_relaxed);

@@ -1,0 +1,71 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -8541,4 +8541,22 @@
+ //   addresses, where the largest free range was 1453 MB): it is one window of one layer, reused, read with layer index 0 (a layer's levels are at the
+ //   same offsets in every layer: nvn_deswizzle_geom's base = layer x layer_size + level offset) and copied to slice y
++static _Atomic int g_rb_tex_direct_bands;
++static uint64_t g_rb_tex_bands_saved, g_rb_tex_bands_levels;
++// Prove the entire subresource has exact dense GOB geometry before
++// publishing any band. Each destination is its own existing staging slice.
++static int rb_up_direct_band_geom(const tex_t *t, unsigned level, unsigned layer,
++                                 size_t storage, size_t pitch, size_t rows,
++                                 nvn_rect_level *geom) {
++    if (!rb_pacing_setting(&g_rb_tex_direct_bands,"S2A_RB_TEXTURE_DIRECT_BANDS") ||
++        !pitch || !rows || pitch > UINT32_MAX || rows > UINT32_MAX ||
++        pitch > SIZE_MAX / rows) return 0;
++    uint32_t gp, gr, slices, bpb;
++    uint64_t base;
++    unsigned th, td;
++    if (nvn_deswizzle_geom(&t->d,level,layer,&gp,&gr,&slices,&base,&th,&td,&bpb) ||
++        td || slices!=1 || gp!=pitch || gr!=rows || base>storage ||
++        pitch*rows>storage-base) return 0;
++    return !nvn_rect_level_span(&t->d,storage,level,layer,base,base+pitch*rows,0,geom);
++}
+ static void rb_up_pieces(const tex_t *t, id<MTLTexture> mt, const uint8_t *src, unsigned levels, unsigned layers, int unp, int ubpp, int bw, int bh, int bpb, size_t total) {
+     uint8_t *gath = NULL; uint64_t lsz = t->L.layer_size ? t->L.layer_size : t->L.size, gsz = 0;
+@@ -8569,4 +8587,34 @@
+             int whole = piece <= chunk || z > 1 || !flat;
+             size_t start=0;
++            // Do not infer dense geometry for sparse or converted data.
++            // A failed proof changes no command or allocation.
++            nvn_rect_level geom;
++            size_t direct_rows = rowb && chunk >= rowb ? (chunk / rowb) & ~(size_t)7 : 0;
++            if (!whole && !unp && !gath && direct_rows &&
++                !(t->pool && nvn_sparse_pool(t->pool)) &&
++                rb_up_direct_band_geom(t,l,sy,t->L.size,rowb,nrows,&geom)) {
++                uint64_t saved = 0;
++                for (size_t r0=0; r0<nrows;) {
++                    size_t nr=MIN(nrows-r0,direct_rows);
++                    id<MTLBuffer> b=rb_up_staging_at(nr*rowb,&start);
++                    if (!b) rb_up_refused(t,l,y,nr*rowb,total);
++                    else if (nvn_deswizzle_rect_level(&geom,src,t->L.size,0,(uint32_t)r0,
++                                 (uint32_t)rowb,(uint32_t)nr,(uint8_t *)b.contents+start)) {
++                        RED_ONCE(9,"direct texture band deswizzle failed");
++                        break;
++                    } else {
++                        uint32_t y0=(uint32_t)(r0*rh), hh=(uint32_t)MIN((size_t)h-y0,nr*rh);
++                        if (up_blit_add_at(b,start,rowb,rowb*nr,MTLSizeMake(w,hh,1),mt,y,l,0,y0))
++                            saved+=nr*rowb;
++                    }
++                    r0+=nr;
++                }
++                g_rb_tex_bands_saved+=saved;
++                uint64_t count=++g_rb_tex_bands_levels;
++                if (!(count & (count-1)))
++                    MLOG("[RB-TEX-COPY] direct_band_levels=%llu temporary_bytes_avoided=%zu copy_bytes_avoided_total=%llu",
++                         (unsigned long long)count,piece,(unsigned long long)g_rb_tex_bands_saved);
++                continue;
++            }
+             id<MTLBuffer> stg = whole ? rb_up_staging_at(piece,&start) : nil;
+             uint8_t *lin = whole ? (stg ? (uint8_t *)stg.contents+start : NULL) : malloc(piece);
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -440,4 +440,6 @@
+     atomic_store_explicit(&g_rb_co_sub_slow_n, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_co_sub_slow_ns, 0, memory_order_relaxed);
++    atomic_store(&g_rb_tex_direct_bands,0);
++    g_rb_tex_bands_saved=g_rb_tex_bands_levels=0;
+     atomic_store_explicit(&g_rb_ds_compress_mode, -1, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_ds_compressed, 0, memory_order_relaxed);
