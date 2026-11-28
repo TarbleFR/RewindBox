@@ -5,6 +5,8 @@ run-name: XeniOS native core • ${{ github.sha }}
 # Claude owns the integrated producers after component branches are archived.
 # Relevant pushes require [xenia-checks], [xenia-core] or [xenia-pin run=<id>].
 # Normal Core builds do not run the optional [xenia-checks] development suites.
+# A pinned XeniaCore artifact purged by GitHub (never republished) is rebuilt from the
+# unchanged pinned recipe by a [xenia-core] push, then pinned again (IPA 850, 28 Nov 2026).
 on:
   push:
     branches: [Claude]
