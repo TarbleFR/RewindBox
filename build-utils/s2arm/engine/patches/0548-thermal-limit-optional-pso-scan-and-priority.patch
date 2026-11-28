@@ -1,0 +1,44 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -16765,7 +16765,29 @@
+     g_ppq_lanes--; pthread_mutex_unlock(&g_pp_mu);
+ }
++static _Atomic int g_rb_thermal_guess_qos;
+ static void ppq_pump_locked(void) {   // caller holds g_pp_mu: one lane per waiting build, up to rb_pso_lanes()
+-    int w = 0; for (int i = 0; i < PSO_PEND_MAX; i++) w += ppq_waiting(i);
+-    for (; w > 0 && g_ppq_lanes < rb_pso_lanes(); w--) { g_ppq_lanes++; dispatch_async(dispatch_get_global_queue(rb_kart_option(RB_KART_WORKERS) ? QOS_CLASS_UTILITY : QOS_CLASS_USER_INITIATED, 0), ^{ ppq_lane(); }); }
++    int limit = rb_pso_lanes();
++    if (g_ppq_lanes >= limit) return;
++    int w = 0;
++    for (int i = 0; i < PSO_PEND_MAX && w < limit - g_ppq_lanes; i++) w += ppq_waiting(i);
++    if (!w) return;
++    // Only the optional lookahead queue: promoted foreground builds keep
++    // their dedicated urgent lane. Darwin, not this code, selects the core.
++    int utility = rb_kart_option(RB_KART_WORKERS);
++    if (!utility && nvn_rb_thermal_scope() && rb_kart_thermal_workers() &&
++        rb_pacing_setting(&g_rb_thermal_guess_qos,"S2A_RB_THERMAL_GUESS_QOS")) {
++        // Keep nominal compilation throughput until there is actual pressure.
++        utility = rb_cached_thermal() >= 1;
++        if (!utility) {
++            uint64_t sample = atomic_load_explicit(&g_rb_energy_optional_pressure_ns,memory_order_relaxed);
++            uint64_t now = sample ? bp_now() : 0;
++            utility = sample && now >= sample && now - sample < RB_ENERGY_PRED_GAP_NS;
++        }
++    }
++    qos_class_t qos = utility ? QOS_CLASS_UTILITY : QOS_CLASS_USER_INITIATED;
++    for (; w > 0 && g_ppq_lanes < limit; w--) {
++        g_ppq_lanes++;
++        dispatch_async(dispatch_get_global_queue(qos, 0), ^{ ppq_lane(); });
++    }
+ }
+ static void pso_predict_rest(const pso_key *current);
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -511,4 +511,5 @@
+     atomic_store(&g_spec_event_option,0);
+     atomic_store(&g_spec_wake_option,0);
++    atomic_store(&g_rb_thermal_guess_qos,0);
+     atomic_store(&rb_gov_next,0);
+     for (unsigned i=0; i<RB_KART_OPTIONS; i++) atomic_store(&rb_kart_settings[i],0);
