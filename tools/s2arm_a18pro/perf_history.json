@@ -7185,7 +7185,7 @@
     "Presentation queue scheduling, native frame pacing and physical iPhone 16 Pro Max 1x 60 FPS / thermal validation (unmeasured)",
     "In-pass cut (upstream sub_cut_pass, DM_NVN_CUT=64 by default, only when the GPU is idle): bytes bounded on the synthetic frame (one store + one reload of the open pass's attachments per cut, run 45991888494); its time balance against GPU idle is below the runner's noise and stays unmeasured on A18 Pro"
   ],
-  "next_axis": "(a) continued: remaining attachment traffic in the synthetic frame is stores (1 654 784 B/frame), including depth targets never read later; store elision needs reader proofs that hosted titles keep off (0296). Evaluate a hosted-safe proof for depth/stencil planes cleared at their next use within the same submission (no reader can observe), with exact counters; coordinate with the parallel M3 binding work (0477/0478) and runtime work (0472-0476) to avoid duplicate runs.",
+  "next_axis": "Representative synthetic replay: scale t_rb_replay_metrics toward the measured NVN2 frame shape (about 120 passes, 150 dispatches, 2000 draws, interleaved compute between passes) and measure pass/cut/load/store/encoder counts on Metal 3; then a fresh device profile (not available to the loop) to verify 0424 against the 0.95-core yield spin seen in IPA 843.",
   "legacy_note": "First 21 entries are original host summaries. Their draft patch numbers describe historical experiments; numbers may differ from integrated engine patches. Cachegrind counters are on x86. The uncalibrated projections were withdrawn. No legacy entry establishes fidelity, A18 Pro frametime, GPU time, energy, RAM or FPS.",
   "initial_reference": "0426",
   "intermediate_reference": "0436 (8be902ac0)",
@@ -7539,5 +7539,34 @@
       "resource-table flush axis (withdrawn)",
       "other engines, IPA, PR, branches/worktrees, force-push, cache flush"
     ]
-  }
+  },
+  "reviews": [
+    {
+      "date": "2026-11-28",
+      "scope": "0470-0533 (64 patches, fully patched tree, code reading, Linux C/.NET tests and fuzz where buildable)",
+      "defects": {
+        "high": [
+          "0531 stale serial index across sessions -> fixed by 0534"
+        ],
+        "medium": [
+          "0471 pos_const ignores clip distances -> 0535",
+          "0520 depth-only feedback copies disjoint levels/layers -> 0536 (S2A_RB_DEPTH_FB_DISJOINT)",
+          "0504 energy_one release does not wake foreground workers >0 (up to 2 s) -> 0537",
+          "0524 predictor inert without ADAPT_PROBE at <=30 fps -> 0538",
+          "0526 writer woken by every gate release during memory pause -> 0539"
+        ],
+        "low": [
+          "0471 int overflow / base-vertex builtins -> 0535",
+          "0513 0 ms frame counted light -> 0538",
+          "0532 FI drop recorded as unknown -> 0540",
+          "0512 restart after interruption (open)",
+          "0481 staging lost on fallback (open)",
+          "0483 storage hints disabled after merged empty clear (to measure)"
+        ]
+      },
+      "fixes": "0534-0540",
+      "ci_run": "46153553053 (pending at write time)",
+      "profiles": "profiles.zip (user-provided, IPA 843/844, pre-0418): real frames 900-3100 draws, 100-132 passes, 90-190 dispatches; game workers 1.72 cores incl. 0.95 in yield_bo; submit thread 0.24 core. See docs/evidence/s2arm-profiles-843-844.md"
+    }
+  ]
 }
