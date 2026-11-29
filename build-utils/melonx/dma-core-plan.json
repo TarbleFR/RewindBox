@@ -183,7 +183,8 @@
   "native/melonx/EmbeddedOnline.cs",
   "native/melonx/EmbeddedShaderMetadataReader.cs",
   "build-utils/melonx/adapt_array_snapshot_classes.py",
-  "build-utils/melonx/adapt_tracking_delegates.py"
+  "build-utils/melonx/adapt_tracking_delegates.py",
+  "build-utils/melonx/adapt_replay_budget_accounting.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
