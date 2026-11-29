@@ -1117,3 +1117,33 @@ IPA 853 (moteur 0592, run 46260556297, source 5a56a536) compilee et validee hors
 - 0603 : reveiller le pacer existant sur un burst de page-ins observe par le watchdog, sans accroissement de la reserve silencieuse ni credit PCM fictif. S2A_RB_AUDIO_PAGE_WAKE=0.
 
 NoBC branche no-bc relue a 79c90d217ebdff354f211f534d64b4981d00749f, identique a la revision precedemment verifiee. Les adaptations ci-dessus completent celles deja appliquees (0560-0588). Pas de port integral : 41b4ed95 corrige ua_sync_tex/g_ua_wr, absents de ce moteur, 6cba6201 exige une preuve de compatibilite placement sparse 16 KiB, aucune activation du transcodage NoBC sur A18 Pro sans besoin. Les autres changements restent a analyser si une preuve de compatibilite et de cout le justifie. Aucune condition par titre ajoutee. Toutes les sauvegardes, reglages et caches compatibles conserves. Le lot applique/inverse/reapplique sur la reconstitution exacte des fichiers modifies de 0592 ; compilation iPhoneOS et mesures physiques a confirmer. Pas de nouveau test profond ni IPA automatique.
+
+### 0604-0618 - audit 0370-0603, memoire unifiee et correctifs (29 novembre)
+
+Audit intégral des 230 patches 0370-0603 sur l'arbre amont `6b6a5715` + 595 patches, celui de l'IPA 854 (moteur 0603, `ff24461d`). Les numéros 0486-0489 n'existent pas dans la série. [Inventaire par familles, défauts, cartographie mémoire, politique et plan de validation](../../../docs/evidence/s2arm-memory-audit-0370-0603.md). Avec un interrupteur à `0`, chaque patch redonne le comportement de 0603. Aucune condition par titre, aucun changement de traducteur (xfp inchangé), de JIT ni d'autre moteur.
+
+**Politique mémoire :**
+- 0604 : l'état du gouverneur ne survit plus à la session dans le processus invité. Il s'agit du palier, de l'horloge de récupération, du stress de compression, de l'empreinte et de la marge. Chaque session repart du plan d'attente et sa première mesure publie ce qu'elle lit. Les échéances des événements système (15 s / 30 s) sont conservées. `S2A_RB_GOV_SESSION_RESET=0`.
+- 0605 : seconde sortie de WARN, plus lente. Les entrées doivent lire NORMAL au-dessus de 2112 Mio, sans événement système ni stress, pendant 30 s ininterrompues. Les courses MKW 853 (≈ 2296 Mio) restaient dans la bande 2048-2304 Mio et WARN pouvait tenir toute la session. L'entrée reste immédiate, et la sortie à 2304 Mio pendant 10 s ainsi que CRITICAL sont inchangées. La règle pure `rb_gov_recover_step` est dans `rb_gov_plan.h`, avec la fixture hôte `t_rb_gov_recovery.c` (équivalence exhaustive interrupteur coupé). Compteur `soft_exits` dans `[RB-MEM-GOV]`. `S2A_RB_GOV_SOFT_RECOVERY=0`.
+- 0606 : sous une part d'upload inférieure à 4 Mio par slot (WARN, CRITICAL), le bloc conservé du slot est repris s'il contient la demande. Auparavant, il était refusé alors que le trim le gardait résident, et chaque lot créait puis retirait un bloc neuf. Compteur `kept_slot_batches`. `S2A_RB_UPLOAD_KEPT_SLOT=0`.
+- 0607 : ligne `[RB-MEM-CLASS]`, émise à chaque changement de plan et toutes les 600 images. Elle donne palier, marge, empreinte et octets Metal logiques à part, puis les ledgers `held/cap` par classe : blocs de slot, keep, anneau (allocations/retraits), en vol, caches facultatifs, lectures anticipées en attente. Ces vues ne s'additionnent pas. `S2A_RB_MEM_CLASS_LOG=0`.
+
+**Correctifs de l'audit :**
+- 0608 (0424) : `snp_drop` retire derrière les fences les vues `g_fit_snap` du snapshot abandonné, qui gardaient jusqu'à 8 snapshots hors comptage. `S2A_RB_FIT_SNAP_RETIRE=0`, `[RB-FIT-SNAP]`.
+- 0609 (0424) : `vseq0` n'est plus calculé quand `S2A_RB_VIEW_SCOPE` est coupé. Il démarrait un journal de mappage de 64 Kio par pool virtuel.
+- 0610 (0452) : une liste de rectangles vide d'un format RGB à 3 composantes (64 % bpb ≠ 0) ne vaut plus succès. Elle laissait une texture hôte périmée ; la texture est désormais rechargée entière, comme avant 0452.
+- 0611 (0539, Metal 3) : la reprise de sérialisation refusée faute de place du gate se réveille à la libération suivante, au lieu d'attendre le secours de 1,5 s.
+- 0612 (0405) : l'arrêt de session retire et complète les tickets de présentation en file. Un fil invité qui en attendait un dans `WindowAcquireTexture` bloquait la jointure, et la session ne se terminait pas.
+- 0613 (0409) : l'éviction d'un plan Stencil8 passe derrière la soumission ouverte (`defer_obj_release`), dans la limite de 8 Mio différés par soumission. Le plan pouvait encore être lié par les chemins rapides. `S2A_RB_STENCIL_DEFER_EVICT=0`, `deferred_evictions`.
+- 0614 (0421) : `S2A_RB_SCALE_RETAIN` est lu une fois par session. Le `getenv` à chaque dessin et dispatch coûtait 40-107 ns par appel sur l'hôte Linux ; iOS n'est pas mesuré.
+- 0615 (0379/0393) : la table de diagnostic GPU (247 384 o de BSS) n'est plus effacée entière quand le diagnostic n'a pas tourné.
+- 0616 (0397/0433) : les lectures anticipées à court terme suivent les conditions mémoire de la voie texture-bind : fermées en CRITICAL et quand la marge est inconnue ou inférieure à 1 Gio. `S2A_RB_NEAR_AHEAD_GOV=0`, `[RB-NEAR-AHEAD]`.
+- 0617 (0433) : une table de pools restée courte après un refus Metal retente sa croissance une fois par image, au lieu de servir la texture factice jusqu'à la fin de la session. `S2A_RB_POOL_GROW_RETRY=0`, `[RB-POOL-GROW]`.
+- 0618 (0436) : les dessins tessellés appliquent la règle d'invalidation des snapshots de profondeur des dessins ordinaires. `S2A_RB_TESS_DSNAP_STALE=0`.
+
+Le harnais `tests/test_metal_archive.m` déclare `g_par_wait_gate`, écrit par `pso_archive.h` depuis 0539 : sans cette déclaration, les contrôles d'archive ne compileraient pas. Contrôles faits ici :
+- série 0001-0618 appliquée sur l'amont épinglé, arbre identique ;
+- identifiants des lignes ajoutées déclarés en amont dans l'unité aplatie de `nvn_mtl.m` ;
+- tests hôtes `t_rb_gov_recovery`, `t_rb_gov_stress`, `t_rb_working_set`, `t_rb_spec_gate`, `t_rb_dsnap_rule`, `t_rb_upload_budget`, `t_rb_thermal_pacing`, `t_rb_promotion` et `t_rb_present_profile`, verts sous clang 18 et gcc 13 avec `-Werror`.
+
+Compilation iPhoneOS demandée à la CI moteur. Pin inchangé, aucune IPA, aucune mesure physique, aucun gain revendiqué.

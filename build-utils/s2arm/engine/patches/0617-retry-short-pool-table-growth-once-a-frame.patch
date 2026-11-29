@@ -1,0 +1,46 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -19941,6 +19941,7 @@ static void pool_dirty(int samp, int id_) { if (atomic_load_explicit(&g_ptab_any
+ // view_pkg): what nothing retires or registers still reaches what shaders read within a submission. Shaders read a few hundred of the tens of thousands of IDs
+ static uint64_t g_seen_dirty = ~0ull, g_seen_ser = ~0ull, g_seen_ser_mut = ~0ull;
+ static int g_pool_ntreg_seen = -1, g_pool_nsreg_seen = -1, g_pool_last_ti[2] = {-1, -1};   // RewindBox (patch 0433): O(1) pool_gpu fast-path caches
++static _Atomic int g_rb_pool_grow_retry; static uint64_t g_rb_pool_grow_frame = UINT64_MAX, g_rb_pool_grow_retries;   // RewindBox (patch 0617)
+ static uint64_t g_seen_vgen, g_seen_spframe, g_seen_sp_rechecks;   // RewindBox (patch 0031): g_sub_vgen at the last scan that compared it; frame of the last TREG_SP_RELOOK recheck; scans a sparse mapping alone sent to the recheck (log line). Reset with the session
+ // RewindBox (patch 0397): issue batched MADV_WILLNEED hints across all textures about to be uploaded synchronously
+ //   by pool_seen_scan / pool_left_scan (when >= 2 textures qualify), overlapping kernel flash page-ins with CPU deswizzle.
+@@ -20192,8 +20193,24 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
+     uint64_t t0 = mach_absolute_time(); g_pool_calls++;
+     if (ptab_any) {
+         if (g_ntreg != g_pool_ntreg_seen || g_nsreg != g_pool_nsreg_seen) {
+-            for (int k = 0; k < POOL_TABS; k++) if (g_ptab[k].used) { int n = (g_ptab[k].samp ? g_nsreg : g_ntreg) - g_ptab[k].base; if (n > (int)g_ptab[k].n) pool_tab_put_n(&g_ptab[k], (uint32_t)n); }
+-            g_pool_ntreg_seen = g_ntreg; g_pool_nsreg_seen = g_nsreg;
++            // RewindBox (patch 0617): pool_tab_put_n leaves a table short when Metal refuses the larger
++            //   buffer (memory pressure). 0433 recorded the counts as seen all the same, so nothing grew the
++            //   table again until another registration: the IDs past it read the dummy for the session.
++            //   A short table keeps the counts unseen and is tried again at most once a frame (the fast
++            //   path stays off meanwhile, as for any pending growth). S2A_RB_POOL_GROW_RETRY=0: as before.
++            const uint64_t rb_frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
++            const int rb_retry = rb_pacing_setting(&g_rb_pool_grow_retry, "S2A_RB_POOL_GROW_RETRY");
++            if (!rb_retry || rb_frame != g_rb_pool_grow_frame) {
++                int rb_short = 0;
++                for (int k = 0; k < POOL_TABS; k++) if (g_ptab[k].used) { int n = (g_ptab[k].samp ? g_nsreg : g_ntreg) - g_ptab[k].base; if (n > (int)g_ptab[k].n) pool_tab_put_n(&g_ptab[k], (uint32_t)n); if (n > (int)g_ptab[k].n) rb_short = 1; }
++                if (rb_short && rb_retry) {
++                    g_rb_pool_grow_frame = rb_frame; g_rb_pool_grow_retries++;
++                    if (!(g_rb_pool_grow_retries & (g_rb_pool_grow_retries - 1)))
++                        MLOG("[RB-POOL-GROW] a pool table stayed short (larger buffer refused), growth tried again next frame: retries=%llu",
++                             (unsigned long long)g_rb_pool_grow_retries);
++                }
++                else { g_pool_ntreg_seen = g_ntreg; g_pool_nsreg_seen = g_nsreg; g_rb_pool_grow_frame = UINT64_MAX; }
++            }
+         }
+         // retired while pinned: their entries are looked up again (the lookup finds what replaced them), which unpins them
+         if (atomic_load_explicit(&g_pin_nnew_a, memory_order_acquire)) {
+@@ -20241,6 +20258,7 @@ static void pool_session_reset(void) {
+     pthread_mutex_unlock(&g_pin_mu);
+     atomic_store(&g_ptab_any, 0);
+     g_pool_ntreg_seen = -1; g_pool_nsreg_seen = -1; g_pool_last_ti[0] = -1; g_pool_last_ti[1] = -1;
++    atomic_store(&g_rb_pool_grow_retry, 0); g_rb_pool_grow_frame = UINT64_MAX; g_rb_pool_grow_retries = 0;   // RewindBox (patch 0617)
+     for (int s = 0; s < 2; s++) pool_dset_clear(&g_pdirty[s]);
+     pool_dset_clear(&g_pleft);
+     memset(g_seen_done, 0, sizeof g_seen_done); memset(g_seen_todo, 0, sizeof g_seen_todo); g_seen_sub = ~0ull;

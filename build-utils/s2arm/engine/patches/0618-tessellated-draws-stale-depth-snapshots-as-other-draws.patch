@@ -1,0 +1,53 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -25085,6 +25085,30 @@ static void rb_reuse_session_reset(void) {
+         g_dsnap.m[di] = (rb_dsnap_slot){0};
+     }
+ }
++// RewindBox (patch 0618): the depth / stencil write rule of fb_prepare_ below, for the tessellated draws that
++//   return before it (draw_impl, prim 14): a cached snapshot of the bound depth stays valid across their
++//   writes, and since 0436 also across the passes on other depth targets, so a later draw sampling that
++//   depth got the copy from before them. Same conditions, same slots, same "after" mark as an ordinary draw,
++//   and, as there, the previous draw's "after" mark is applied first, with or without a bound depth.
++//   S2A_RB_TESS_DSNAP_STALE=0: as before.
++static _Atomic int g_rb_tess_dsnap;
++static void rb_dsnap_tess_writes(void) {
++    if (!rb_pacing_setting(&g_rb_tess_dsnap, "S2A_RB_TESS_DSNAP_STALE")) return;
++    dsnap_flush_after();
++    if (!R.rt.depth) return;
++    const int strict = rb_dsnap_strict();
++    const rb_dsnap_draw dd = {S.ds.dt, S.ds.dw, S.ds.st, S.st_wmask[0], S.st_wmask[1], {S.ds.fail_f, S.ds.zfail_f, S.ds.zpass_f, S.ds.fail_b, S.ds.zfail_b, S.ds.zpass_b}};
++    const uint64_t dser = R.rt.depth->serial;
++    const uint64_t dlo = R.rt.depth->mem ? (uint64_t)(uintptr_t)R.rt.depth->mem : 0;
++    const uint64_t dsz = R.rt.depth->L.size;
++    if (rb_dsnap_stales(&dd, strict, 0)) {
++        rb_dsnap_cache_stale_tex(g_dsnap.m, dser, dlo, dsz, 1, 1);
++        g_dsnap.after_d = 1; g_dsnap.after_s = 1; g_dsnap.after_ser = dser; g_dsnap.after_lo = dlo; g_dsnap.after_size = dsz;
++    } else if (rb_dsnap_stencil_writes(&dd, strict)) {
++        rb_dsnap_cache_stale_tex(g_dsnap.m, dser, dlo, dsz, 0, 1);
++        g_dsnap.after_d = 0; g_dsnap.after_s = 1; g_dsnap.after_ser = dser; g_dsnap.after_lo = dlo; g_dsnap.after_size = dsz;
++    }
++}
+ static _Atomic int g_rb_fb_negative_option;
+ static uint64_t g_rb_fb_negative_hits, g_rb_fb_negative_proofs;
+ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_prepare (below) follows it with the fragment stage's mark
+@@ -27215,6 +27239,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+       if (prim == 14) {   // S2Arm tessellation: patches（曲面细分）
+           { int u = 0; if (g_rt_merged && rb_cont_mode() && rb_cont_reads_rt(pr, &u)) { if (u) g_rb_cont_split_unknown++; else g_rb_cont_split_read++;   // RewindBox (patch 0342 review): tess_draw continues the open pass without the split below
+                 PD("M %llu a tessellation draw in the continued pass may sample an attachment; split here", g_stat_pass); rb_rp_end_at(__func__, __LINE__); } }
++          rb_dsnap_tess_writes();   // RewindBox (patch 0618)
+           draw_widen(pr, dw, di); tess_draw(pr, dw, di); return;
+       }
+       if (!(prim == 0 || prim == 1 || (prim >= 3 && prim <= 7))) {
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -286,6 +286,7 @@ int nvn_be_shutdown_session(void) {
+     atomic_store(&g_rb_ubd_range_option,0); g_rb_ubd_hash_option=-1; g_rb_ubd_outside=g_rb_ubd_memo_hits=0;
+     atomic_store(&g_rb_ubd_shader_option,0); g_rb_ubd_shader_hits=0;
+     atomic_store(&g_rb_fb_negative_option,0); g_rb_fb_negative_hits=g_rb_fb_negative_proofs=0;
++    atomic_store(&g_rb_tess_dsnap,0);   // RewindBox (patch 0618)
+     atomic_store(&g_rb_sampler_same_option,0); g_rb_sampler_same=0;
+     atomic_store(&g_rb_pf_revalidate_option,0); atomic_store(&g_rb_pf_retryable,0);
+     atomic_store(&g_rb_uma_probe_option,0);
