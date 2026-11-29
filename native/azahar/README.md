@@ -437,8 +437,17 @@ Vérifié pour la cinquième série (29 novembre 2026, hôte Linux x86-64, 4 cœ
   `OpImageFetch` Lod 0 sur `floor(texcoord)`, binding 0 du jeu 0 comme `SINGLE_TEXTURE_BINDINGS` ;
 - correspondance des texels du blit par passe et de `vkCmdBlitImage` NEAREST recalculée en float32 pour 2400,
   3200, 3600 et 4000 lignes, retourné ou non : identique, échantillons au centre des texels (0,5 texel de marge).
-Non vérifié : compilation iOS (job `source-cores` de ce commit), pont iOS (compilé pour iPhone par
-`libretro-checks`, aucune IPA), image et FPS sur iPhone.
+Compilation iOS de la cinquième série : run
+[46281642069](https://github.com/TarbleFR/RewindBox/actions/runs/46281642069) (commit `b98023dd`, Xcode 26.3, job
+`source-cores`), réussi ; artefact `LibretroCores-b98023ddb2752ace1b4ff3a8ae726306b95c0fd1` (id 15318647919,
+56 488 888 octets, `sha256:916b0628…d35d`, expire le 13 décembre). `azahar_libretro` :
+`262711a9add4c416a2e1d83422d51fc8eb8e02af2c7d548499ef17fe3e073818`, 17 088 472 octets, arm64 iOS 14.0, interface
+JIT 1 (`-Werror` du projet, donc aucun avertissement dans `src/`). Pont iOS : étape « Compile every bridge and
+rcheevos source for iPhone » du run [46281641905](https://github.com/TarbleFR/RewindBox/actions/runs/46281641905)
+réussie ; dans ce même workflow, les jobs `dart` (2 tests Flutter) et `skin-press` (artefact épinglé introuvable),
+comme toute la sonde simulateur (run 46281641894, même téléchargement), échouaient déjà de la même façon au
+commit `61561686`, avant tout code de cette série.
+Non vérifié : image et FPS sur iPhone (aucune IPA pour l'instant).
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
