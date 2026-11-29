@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "e3c25a2d098ac2f00bed1c88b6b06fc646fa07ce",
-  "run": 46254455325,
-  "job": 141320491329,
+  "source": "fe002c79079ad2df003328cda3c2595dc07cbe3a",
+  "run": 46272589450,
+  "job": 141376589902,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 15308141499,
-  "name": "MeloNX-engine-e3c25a2d098ac2f00bed1c88b6b06fc646fa07ce",
-  "bytes": 101415133,
-  "sha256": "c0f00beef615721f7ddde9349949f351e8a009119a380e9cd7824b6de98db685",
-  "expiresAt": "2027-02-27T10:52:43Z",
+  "artifact": 15314729214,
+  "name": "MeloNX-engine-fe002c79079ad2df003328cda3c2595dc07cbe3a",
+  "bytes": 101428336,
+  "sha256": "6519d8dc117ab8a1b184061e51cb1f865b615d067d6c34d3b6d179f66e11d459",
+  "expiresAt": "2027-02-27T14:23:43Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "c45dfa2bbfd2a55928e2fa3e2db6c935aac02281099e55501d4153f6b8884800",
+      "sha256": "dc18b0871e5a1341848a3831b07d90ebd59c27f69fb815dba1254ea089a89b38",
       "bytes": 39261480
     },
     "iossimulator-arm64": {
-      "sha256": "07b806f05946a60806772ac555229e38524fe716cd1e5de1bf0294377192ece2",
+      "sha256": "29e65d71ae55c7ccdf8d0511fe79511271743a874465f9c69095601cddfde41d",
       "bytes": 39584824
     }
   },
   "identities": {
-    "ios-arm64": "3e792b452994d0ca7f498741619a4dcf016c36296a8c2d45141f2976bc414d1a",
-    "iossimulator-arm64": "bc4075515e6ac5729d032e781b1f294ff3ea4cfc682476967983e52c16ea6a45"
+    "ios-arm64": "d5efb8a4b44a2c3fa57c8e9056eaba4923e54a4727de73106485a95ba3eeda19",
+    "iossimulator-arm64": "5ecc59bbeecd696ec55adf2f14802f7db84661c93959901650d75edb267c8a42"
   },
-  "contractSha256": "0ea83e28c1e7256665667b1a5143e7e22d2e1b096ae977bef1d7ffad139639c5",
-  "resultSha256": "ead79e4193399b76bd39178dfa672ebc3624492ae5e40fbcf675820aaf50edff",
-  "packagedFingerprint": "0e136e2120902dc9715cef43c06490b1f63d8b94bddb50736a00ddb7e6e4bfac",
+  "contractSha256": "c20f9f0a7ff6428d6b8ddbf016c1f6c1ffa78df454556547ac7913d827510fce",
+  "resultSha256": "4e2486d9ff19dac91f215027df2a23b84615c983ea0179c21951acbb69a251e5",
+  "packagedFingerprint": "e0d6da811f820fe6a48eaa441a8b1175511b2b23206fb0cf850d97d5b03f4b31",
   "replaces": {
-    "source": "693c9c94103b5ce3dd80f8208c6c4be61b39c4cf",
-    "run": 45494772118,
-    "artifact": 14970020761,
-    "packagedFingerprint": "1f344f3cc0e58c01b2ec4d9af93520209bcfd4713e8588288ca7c21ff0905be4",
-    "reason": "Cumulative Hogwarts cache/fence optimizations, authenticated build-smoke. Two simulator sessions, no physical gameplay or FPS claim."
+    "source": "e3c25a2d098ac2f00bed1c88b6b06fc646fa07ce",
+    "run": 46254455325,
+    "artifact": 15308141499,
+    "packagedFingerprint": "0e136e2120902dc9715cef43c06490b1f63d8b94bddb50736a00ddb7e6e4bfac",
+    "reason": "Restore Hogwarts replay warmup and seven stability bottlenecks after IPA 853; authenticated build-smoke only."
   }
 }
