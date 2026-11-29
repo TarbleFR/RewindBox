@@ -167,10 +167,12 @@ abstract final class MelonxInternalService {
     String? filePath,
     String? titleId,
     String? expandedPath,
+    bool loadedOnly = false,
   }) async {
     _installDiagnostics();
     final report = await channel.invokeMapMethod<String, dynamic>(method, {
       'path': filePath ?? '',
+      if (loadedOnly) 'loadedOnly': true,
       if (titleId != null) 'titleId': titleId,
       if (expandedPath != null) 'expandedPath': expandedPath,
     });
@@ -227,8 +229,17 @@ abstract final class MelonxInternalService {
   /// the engine's refresh (`vsyncFps`, only for an engine that takes it; see
   /// MelonxEnhancementAdapter.launchRefresh). That key is never stored: off,
   /// the player's VSync choice applies again.
-  static Future<Map<String, dynamic>> graphicsForGame(String gamePath, {bool forLaunch = false}) async {
-    final settings = Map<String, dynamic>.from(await _storedGraphics(gamePath))
+  static Future<Map<String, dynamic>> graphicsForGame(
+    String gamePath, {
+    bool forLaunch = false,
+    String? verifiedTitleId,
+    bool loadedOnly = false,
+  }) async {
+    final settings = Map<String, dynamic>.from(await _storedGraphics(
+      gamePath,
+      verifiedTitleId: verifiedTitleId,
+      loadedOnly: loadedOnly,
+    ))
       ..remove(MelonxEnhancementAdapter.refreshKey);
     if (!forLaunch) return settings;
     final refresh = await engineRefresh(gamePath);
@@ -242,7 +253,11 @@ abstract final class MelonxInternalService {
   /// The engine refresh of a launch (tests replace it).
   static Future<int?> Function(String gamePath) engineRefresh = MelonxEnhancementAdapter.launchRefresh;
 
-  static Future<Map<String, dynamic>> _storedGraphics(String gamePath) async {
+  static Future<Map<String, dynamic>> _storedGraphics(
+    String gamePath, {
+    String? verifiedTitleId,
+    bool loadedOnly = false,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
     final key = _graphicsKey(gamePath);
     var text = prefs.getString(key);
@@ -278,8 +293,13 @@ abstract final class MelonxInternalService {
         );
       }
       if (await configurations.exists()) {
-        final info = await content('metadata', filePath: gamePath);
-        final title = info['titleId']?.toString();
+        // Discovery already validated this title's metadata. Do not reopen
+        // its old file or start the runtime just to preserve its settings.
+        var title = verifiedTitleId;
+        if (title == null && !loadedOnly) {
+          final info = await content('metadata', filePath: gamePath);
+          title = info['titleId']?.toString();
+        }
         if (title != null && RegExp(r'^[a-fA-F0-9]{16}$').hasMatch(title)) {
           final file = File(
             path.join(configurations.path, '${title}_config.json'),

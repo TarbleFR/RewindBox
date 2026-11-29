@@ -159,7 +159,7 @@ class _MelonxInternalPlaylistActionsState
     if (state == AppLifecycleState.resumed && !_busy) unawaited(_discover());
   }
 
-  Future<void> _discover() async {
+  Future<void> _discover({bool allowRuntimeLoad = false}) async {
     if (!mounted ||
         MelonxInternalService.libraryEditing.value ||
         StorageImportActivity.active)
@@ -179,6 +179,7 @@ class _MelonxInternalPlaylistActionsState
       if (!mounted) return;
       final changed = await MelonxLibraryScanner.refresh(
         context.read<SqliteConfigProvider>(),
+        allowRuntimeLoad: allowRuntimeLoad,
       );
       if (changed > 0 && mounted) await widget.onLibraryChanged();
     } catch (error) {
@@ -371,7 +372,7 @@ class _MelonxInternalPlaylistActionsState
           discoverAfterImport = true;
           changed = await showMelonxTransfer(context, config, savesOnly: false);
         case 'discover':
-          await _discover();
+          await _discover(allowRuntimeLoad: true);
         case 'delete':
           await widget.onDelete?.call();
         case 'update':
