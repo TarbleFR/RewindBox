@@ -1,0 +1,16 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -18591,8 +18591,11 @@
+             t->fromUser=hotPhase && [path isEqual:userPath];
+             // Exact previously used rows with a measured first-use wait
+             // belong to bounded known preparation even outside recent history.
++            // The bounded .rb-priority history contains exact R recipes
++            // that actually waited, including titles with no course reference.
++            // Promote them before the ordinary recent list, not just next to it.
+             t->knownPriority=hotPhase && rb_known_prepare_on() && t->kind &&
+-                (rb_recent_task(t,recent,legacy) ||
++                ([hot containsObject:line] || rb_recent_task(t,recent,legacy) ||
+                  (t->fromUser && t->drawSeen && t->drawWait >= 50000000ull));
+             t->known=t->knownPriority;
+             if (rb_pso_cap_on() && t->kind)

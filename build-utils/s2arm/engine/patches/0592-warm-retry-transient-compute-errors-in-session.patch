@@ -1,0 +1,71 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -27420,6 +27420,12 @@
+ }
+ static nvn_hmap g_cps = {.klen = sizeof(void *)};
+ typedef struct { const void *cs; uintptr_t fc; } cps_se_key;
++// A temporary compiler service outage must not poison compute until relaunch.
++// Time is monotonic rather than frame-based: a game stalled before its first
++// present can still retry on a subsequent dispatch.
++static nvn_hmap g_rb_cps_retry={.klen=sizeof(cps_se_key)};
++static _Atomic int g_rb_cps_retry_option;
++static uint64_t g_rb_cps_retry_count;
+ static nvn_hmap g_cps_se = {.klen = sizeof(cps_se_key)};   // S2Arm #800: compute pipelines of the sampler-emulation variant (se_want), by shader and SE_* bits: keyed apart from main0's
+ // Only replay edits the registry. Each worker owns one retained, immutable function and
+ // archive key. It publishes into its own slot, never into the replay-owned compute map.
+@@ -27657,7 +27663,10 @@
+         } else {
+             const void *key = (__bridge const void *)item->shader; cps_se_key fk = {key, (uintptr_t)item->fc};   // S2Arm #800: an emulation variant's pipeline goes where dispatch looks for it
+             nvn_hmap *cps = item->fc ? &g_cps_se : &g_cps; const void *ck = item->fc ? (const void *)&fk : (const void *)&key;
+-            if (!hm_get_id(cps, ck)) { hm_put_id(cps, ck, item->object); g_warm_claim_cps++; }
++            if (!hm_get_id(cps, ck)) {
++                hm_put_id(cps,ck,item->object); g_warm_claim_cps++;
++                if (g_rb_cps_retry.n) hm_del_id(&g_rb_cps_retry,&fk);
++            }
+         }
+     }
+ }
+@@ -27723,6 +27732,11 @@
+         if (ps && (id)ps!=NSNull.null) rb_warm_demand_hit(1);
+     }
+     if ((id)ps == (id)NSNull.null) return;   // remembered compiler failure
++    if (!ps && g_rb_cps_retry.n) {
++        NSNumber *retry=hm_get_id(&g_rb_cps_retry,&fk);
++        if (retry && retry.unsignedLongLongValue>bp_now()) return;
++        if (retry) hm_del_id(&g_rb_cps_retry,&fk);
++    }
+     const int async=rb_async_pso() || rb_observed_workers_on();
+     if (ps && rb_pso_mode()) rb_async_note(RB_ASYNC_HIT);
+     if (!ps) {
+@@ -27739,7 +27753,17 @@
+         { uint64_t d_ = bp_now() - bt; g_bp_pso_n++; g_bp_pso_ns += d_; fe_sync_note(d_); }
+         // A failure is remembered like a success: it was rebuilt at every dispatch (Monster Hunter Rise's 36,880-byte threadgroup memory, over Apple's 32,768: 2,472–6,450 builds in one
+         // Mac run; on the test device the compiles kept the frame from ending for 45 s, 10-26 cold run, frame 1150)
+-        if (!ps) { MLOG("【红】 failed to create compute pipeline %s%s: %s", cs->key, fc ? " (sampler-emulation variant)" : "", e.localizedDescription.UTF8String); hm_put_id(cps, ck, NSNull.null); return; }
++        if (!ps) {
++            if (nvn_rb_thermal_scope() &&
++                rb_pacing_setting(&g_rb_cps_retry_option,"S2A_RB_COMPUTE_RETRY") && pso_err_transient(e)) {
++                hm_put_id(&g_rb_cps_retry,&fk,@(bp_now()+1000000000ull));
++                uint64_t n=++g_rb_cps_retry_count;
++                if (!(n&(n-1))) MLOG("[RB-COMPUTE-RETRY] temporary compiler failure %s, retry in 1000 ms, count=%llu: %s",
++                    cs->key,(unsigned long long)n,e.localizedDescription.UTF8String);
++                return;
++            }
++            MLOG("【红】 failed to create compute pipeline %s%s: %s", cs->key, fc ? " (sampler-emulation variant)" : "", e.localizedDescription.UTF8String); hm_put_id(cps, ck, NSNull.null); return;
++        }
+         pso_record("C\t%s\n", cs->key);
+         if (cs->key[0]) { if (fc) pso_user_record("C\t%s\t%x\n", cs->key, fc); else pso_user_record("C\t%s\n", cs->key); }   // a reduction variant's: its bits (warm_parse masks them per GPU)
+         hm_put_id(cps, ck, ps);
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -239,6 +239,8 @@
+     nvn_hm_clear(&g_pso, hm_rel);
+     if (rb_heap_measure()) atomic_store_explicit(&g_rb_pso_objects, 0, memory_order_relaxed);
+     nvn_hm_clear(&g_cps, hm_rel);
++    nvn_hm_clear(&g_rb_cps_retry,hm_rel);
++    atomic_store(&g_rb_cps_retry_option,0); g_rb_cps_retry_count=0;
+     rb_pso_retirement_end();
+     if (g_mtk_group) dispatch_group_wait(g_mtk_group, DISPATCH_TIME_FOREVER);   // task / mesh pipelines (nvn_geometry.inc mtk_pso): the background builds write the map
+     g_cur_mtk_ps = nil; g_enc_mtk_tab = 0;

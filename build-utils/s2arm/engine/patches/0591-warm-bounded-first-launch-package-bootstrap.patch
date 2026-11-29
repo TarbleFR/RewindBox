@@ -1,0 +1,105 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -18474,10 +18474,12 @@
+ static int rb_warm_first_use_on(void) {   // RewindBox (patch 0313): S2A_RB_WARM_FIRST_USE=0 keeps the earlier order
+     static int v=-1; if (v<0) { const char *e=getenv("S2A_RB_WARM_FIRST_USE"); v=!(e && !strcmp(e,"0")); } return v;
+ }
+-static NSArray<WarmTask *> *warm_parse_list(NSArray<NSString *> *paths, long *lines,
+-        NSMutableSet<NSString *> *seen, NSString *requestedReference, BOOL hotPhase, BOOL coldPhase) {
++// A bootstrap pass selects a bounded prefix of validated pipeline recipes
++// from the existing package seed, not speculative unknown shader variants.
++static NSArray<WarmTask *> *warm_parse_list_limited(NSArray<NSString *> *paths, long *lines,
++        NSMutableSet<NSString *> *seen, NSString *requestedReference, BOOL hotPhase, BOOL coldPhase, long bootstrapLimit) {
+     NSMutableArray<WarmTask *> *tasks = [NSMutableArray array];
+-    NSMutableOrderedSet<NSString *> *hot = !coldPhase && rb_pso_hot_on() ? rb_pso_hot_read(rb_pso_hot_path()) : nil;
++    NSMutableOrderedSet<NSString *> *hot = !bootstrapLimit && !coldPhase && rb_pso_hot_on() ? rb_pso_hot_read(rb_pso_hot_path()) : nil;
+     NSMutableArray<WarmTask *> *priority = hot.count ? [NSMutableArray array] : nil;
+     NSMutableSet<NSString *> *stale = [NSMutableSet set]; long n = 0;
+     NSSet *legacy=nil, *recent=rb_pso_cap_on() ? rb_warm_recent(&legacy) : nil;
+@@ -18519,6 +18521,12 @@
+         id<NSFastEnumeration> rows=fromHistory ? (id<NSFastEnumeration>)history : fromPriority ? (id<NSFastEnumeration>)hot : manifestRows;
+         BOOL tagged=NO; unsigned cupOrdinal=0;
+         for (NSString *line in rows) {
++            if (bootstrapLimit) {
++                if (n>=bootstrapLimit) break;
++                // Do not mark the other rows seen. The ordinary cold phase
++                // still owns them, including standalone shader rows.
++                if (![line hasPrefix:@"R\t"] && ![line hasPrefix:@"C\t"] && ![line hasPrefix:@"M\t"]) continue;
++            }
+             if (externalList && [line isEqual:@"# rb-kart-cup-row-v1"]) { tagged=YES; continue; }
+             uint8_t rank=tagged && cupOrdinal<128 && [line hasPrefix:@"R\t"] ? (uint8_t)++cupOrdinal : 0;
+             tagged=NO;
+@@ -18601,6 +18609,7 @@
+             if (rb_pso_cap_on() && t->kind)
+                 t->recent=(hotPhase && ([path isEqual:userPath] || [path isEqual:referenceList] || [hot containsObject:line])) ||
+                           rb_recent_task(t,recent,legacy);
++            if (bootstrapLimit) { t->known=t->knownPriority=YES; t->recent=YES; }
+             if (required) { t->reference=reference; atomic_fetch_add(&reference->remaining,1); }
+             if (required || (t->referenceIdentity && !t->externalOnly)) [referenceTasks addObject:t];
+             else if (t->drawRank && t->drawWait) [foreground addObject:t];
+@@ -18659,6 +18668,10 @@
+     if (!priority.count) return tasks;
+     [priority addObjectsFromArray:tasks];
+     return priority;
++}
++static NSArray<WarmTask *> *warm_parse_list(NSArray<NSString *> *paths,long *lines,
++        NSMutableSet<NSString *> *seen,NSString *reference,BOOL hot,BOOL cold) {
++    return warm_parse_list_limited(paths,lines,seen,reference,hot,cold,0);
+ }
+ static NSArray<WarmTask *> *warm_parse(NSArray<NSString *> *paths,long *lines) {
+     return warm_parse_list(paths,lines,[NSMutableSet set],nil,NO,NO);
+@@ -19336,6 +19349,11 @@
+     int r = s2a_front_warm_tick(0, n);
+     MLOG("pipeline prepare: announced before the first frame (%ld list lines; front end %s)", n, r < 0 ? "absent" : "told");
+ }
++static int rb_first_bootstrap_on(void) {
++    const char *explicitList=getenv("DM_PSO_MANIFEST"), *e=getenv("S2A_RB_FIRST_BOOTSTRAP");
++    return rb_known_prepare_on() && rb_promoted_on() &&
++        (!explicitList || !*explicitList) && (!e || strcmp(e,"0"));
++}
+ static void rb_split_manifests(NSArray<NSString *> *paths, NSMutableArray *hot, NSMutableArray *cold) {
+     for (NSString *path in paths) {
+         if ([path.lastPathComponent isEqual:@"pso_external.tsv"]) [cold addObject:path];
+@@ -19344,7 +19362,7 @@
+     // Pack manifests can be as large as the external catalogue. Personal and
+     // reference rows, when available, start first.
+     for (NSString *path in [hot copy]) {
+-        if (hot.count>1 && [path.lastPathComponent isEqual:@"pso_manifest.tsv"]) {
++        if ((hot.count>1 || (rb_first_bootstrap_on() && atomic_load(&g_rb_known_active))) && [path.lastPathComponent isEqual:@"pso_manifest.tsv"]) {
+             [hot removeObject:path]; [cold insertObject:path atIndex:0];
+         }
+     }
+@@ -19365,7 +19383,31 @@
+         long count=0;
+         NSArray *list=phase ? cold : hot;
+         if (phase && !list.count) break;
+-        NSArray *tasks=warm_parse_list(list,&count,seen,reference,!phase,phase);
++        NSArray<WarmTask *> *tasks=warm_parse_list(list,&count,seen,reference,!phase,phase);
++        if (!phase && rb_first_bootstrap_on() && atomic_load(&g_rb_known_active)) {
++            BOOL known=NO, pipeline=NO;
++            for (WarmTask *t in tasks) { known|=t->known; pipeline|=t->kind!=0; }
++            if (!known && !pipeline) {
++                // A missing/empty/stale personal manifest must not force a
++                // first playthrough of the package seed. The rest remains
++                // in the cold catalogue and shares the same exact seen set.
++                for (NSString *path in cold) if ([path.lastPathComponent isEqual:@"pso_manifest.tsv"]) {
++                    long added=0;
++                    NSArray *prefix=warm_parse_list_limited(@[path],&added,seen,nil,YES,NO,RB_PSO_HOT_LIMIT);
++                    if (added) {
++                        tasks=[prefix arrayByAddingObjectsFromArray:tasks]; count+=added;
++                        MLOG("[RB-WARM-BOOTSTRAP] package_priority=%ld (remaining seed stays cold)",added);
++                    }
++                    break;
++                }
++            } else if (!known) {
++                long selected=0;
++                for (WarmTask *t in tasks) if (t->kind && selected<RB_PSO_HOT_LIMIT) {
++                    t->known=t->knownPriority=YES; t->recent=YES; ++selected;
++                }
++                if (selected) MLOG("[RB-WARM-BOOTSTRAP] personal_priority=%ld",selected);
++            }
++        }
+         [all addObjectsFromArray:tasks];
+         if ((phase || !cold.count) && !nvn_be_stopping()) { rb_disk_launch(all,NO); all=nil; }
+         warm_urgent_index(tasks);
