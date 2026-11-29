@@ -290,7 +290,7 @@ inchangée (synchro A/V : à vérifier en cinématique).
 | D allocations | arrayDelta 458,8 Mio | instantanés −96,9 à −100 % ; texture neuve −6,5 % | conservé, effet GC à mesurer |
 | E audio | p50 39,8 ms (v1) | 32,6–33,6 ms, 81–87 % du gain gardé | conservé (v2) |
 | F thermique | 43/199 relevés `serious` | admission thermique du 2e worker ; rien revendiqué | bloqué : appareil |
-| G stabilité | — | arrêt du worker garé 1 ms, contrats 561 contrôles, 164 adaptateurs en ordre | build-smoke ci-dessous |
+| G stabilité | — | arrêt du worker garé 1 ms, contrats 561 contrôles, 164 adaptateurs en ordre ; build-smoke [46298413800](https://github.com/TarbleFR/RewindBox/actions/runs/46298413800) réussi (NativeAOT, ABI exportée, deux sessions SVC invitées dans une app iOS ARM64 sur simulateur iOS 26.5, fermeture et support libéré ; binaires iOS arm64 `3821e2cd…` et simulateur `c73f8e83…`, artefact `15325661292`) | épinglé (`a6d6613b`) ; à valider iPhone + SSBU |
 
 ### 5.10 Validation iPhone (en plus du §4) et non-régression SSBU
 
