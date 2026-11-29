@@ -1146,4 +1146,4 @@ Le harnais `tests/test_metal_archive.m` déclare `g_par_wait_gate`, écrit par `
 - identifiants des lignes ajoutées déclarés en amont dans l'unité aplatie de `nvn_mtl.m` ;
 - tests hôtes `t_rb_gov_recovery`, `t_rb_gov_stress`, `t_rb_working_set`, `t_rb_spec_gate`, `t_rb_dsnap_rule`, `t_rb_upload_budget`, `t_rb_thermal_pacing`, `t_rb_promotion` et `t_rb_present_profile`, verts sous clang 18 et gcc 13 avec `-Werror`.
 
-Compilation iPhoneOS demandée à la CI moteur. Pin inchangé, aucune IPA, aucune mesure physique, aucun gain revendiqué.
+Moteur iPhoneOS compilé : [run 46287773748](https://github.com/TarbleFR/RewindBox/actions/runs/46287773748), macOS 15 et 26, framework `s2arm-engine-framework-cfcb7e17…` (sha256 `7529e935…`). Pin inchangé, aucune IPA, aucune mesure physique, aucun gain revendiqué.
