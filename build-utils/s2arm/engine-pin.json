@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "9994a497cec59417528c5bec2090878e6e3956b1daa72cad336e2afed23c2909",
+  "packagedFingerprint": "c1f75fda76803480f250645ffce0296aff7ca67f4415883a58b50e5e40a07118",
   "producers": {
     "engine": {
-      "run": 46256969446,
+      "run": 46274321049,
       "attempt": 1,
-      "artifact": 15309086249,
-      "name": "s2arm-engine-framework-581ad2a3fecfda0627e70b824d37ef76c11fbf3b",
-      "bytes": 25765933,
-      "sha256": "ba107203a523e3d811e015a219f06450a9d5147579dbb833ac91020b67450e78",
-      "headSha": "581ad2a3fecfda0627e70b824d37ef76c11fbf3b",
+      "artifact": 15315966519,
+      "name": "s2arm-engine-framework-ff24461dc70e2182439ccbb9f7357cf2b16b1ed0",
+      "bytes": 25769272,
+      "sha256": "842a072dc85a033ac08d0ac6407db1af399512f79a876a5caf4681839c29d9fa",
+      "headSha": "ff24461dc70e2182439ccbb9f7357cf2b16b1ed0",
       "headBranch": "Claude",
-      "expiresAt": "2026-12-29T11:33:34Z",
+      "expiresAt": "2026-12-29T14:56:13Z",
       "members": {
-        "S2ArmEngine.framework.zip": "f2ac0d8237a808f874c1130e80e820aa15b42931c0ce875fb75a5178b55ba3fb",
-        "NS2Pro.framework.zip": "4b074c27086599767b806f99914e7d18864a2a044822cb7f8e2607023c9b7d76"
+        "S2ArmEngine.framework.zip": "bc774a11f7de72c4dc33b6edbeca31b7dc4fa0302a00d6b4e89045709cd0f202",
+        "NS2Pro.framework.zip": "f6d3ea2cb0e972e74dfb4dea1a27a138a44e5f8af572115a15effba848d445c3"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "ba107203a523e3d811e015a219f06450a9d5147579dbb833ac91020b67450e78",
+    "engine": "842a072dc85a033ac08d0ac6407db1af399512f79a876a5caf4681839c29d9fa",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "67d3c8f1a63ba50b734da06ce874bb210f3612239f79e7f02859cfbe641f0f76",
-      "bytes": 116935408,
-      "fingerprint": "9994a497cec59417528c5bec2090878e6e3956b1daa72cad336e2afed23c2909"
+      "sha256": "0a4ca2ff495621d2f9176fa9c958698621b6f20599d62f13771fd7e8472cbfdb",
+      "bytes": 116936640,
+      "fingerprint": "c1f75fda76803480f250645ffce0296aff7ca67f4415883a58b50e5e40a07118"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "53fdec3ca202e9176b0aa9973476b1802096931845cd78ae8a3e1a66333d2014",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 46256969446,
+      "run": 46274321049,
       "attempt": 1,
-      "head_sha": "581ad2a3fecfda0627e70b824d37ef76c11fbf3b",
+      "head_sha": "ff24461dc70e2182439ccbb9f7357cf2b16b1ed0",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -2486,11 +2486,55 @@
         {
           "name": "0592-warm-retry-transient-compute-errors-in-session.patch",
           "sha256": "0c9373a60a504e0396935b9d12ee05b6316c5fde5ebfbecee34abe76fa17062b"
+        },
+        {
+          "name": "0593-fi-native-only-presents-use-guest-period.patch",
+          "sha256": "c59721a9b52f10fd52c0e5e253386642b2a59e0f6e5e81bbde43742a1d7644b1"
+        },
+        {
+          "name": "0594-fi-protect-native-rendering-with-measured-gpu-budget.patch",
+          "sha256": "9cc08bb920449abe5913e09052635765d877c61897cb1059c7352de2ab5db79a"
+        },
+        {
+          "name": "0595-fps-retain-range-rejection-disable-zero-yield-ubd-hash.patch",
+          "sha256": "6da79d3c946dbe786362b5c15f23555daa589b50876bb899f0fa5b8b1c48b487"
+        },
+        {
+          "name": "0596-correct-continuation-proof-on-full-stage-restore.patch",
+          "sha256": "d4060e9d34203e12644b06aa2b6748d07a1643220d2063d0032ee77f9f9a18f7"
+        },
+        {
+          "name": "0597-nobc-exact-negative-feedback-proof.patch",
+          "sha256": "b1730989b61c72f197b0a598cbb0c98ecce5cb36cf6ccf5875f27addc44b86a4"
+        },
+        {
+          "name": "0598-nobc-preserve-identical-immutable-sampler-registrations.patch",
+          "sha256": "73f8e578069fae6c18a3dead54ce4aec3a2003a7ca625ef5a5719b1b2c535fd6"
+        },
+        {
+          "name": "0599-uma-revalidate-stale-optional-texture-read-ahead.patch",
+          "sha256": "88ddcabd7e654e9882eac8ed5d060c711b79a448129aa1d146b1acf8fe2addb8"
+        },
+        {
+          "name": "0600-uma-batch-near-term-texture-page-probes.patch",
+          "sha256": "099bc0154ab18c980819c89776bb649366214c167431ba52a4e8c8d91713414a"
+        },
+        {
+          "name": "0601-uma-merge-overlapping-near-term-texture-read-spans.patch",
+          "sha256": "fae48db13483eb9f28b09da20df686bb875f8285524a62fde64b1075d0ca1c55"
+        },
+        {
+          "name": "0602-gpu-admit-proven-native-tile-savings-before-thermal-warning.patch",
+          "sha256": "e5832c61b1456ece88b0d7a1886976c4bd34a2d47b7e8e6ccb2bad6a11dc0ce0"
+        },
+        {
+          "name": "0603-audio-wake-existing-reserve-on-observed-page-in-burst.patch",
+          "sha256": "ade343c34d0fe9f6930c5748338bc4d83ef0c199e618f3609a2cf49dd79ee6a8"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "f2ac0d8237a808f874c1130e80e820aa15b42931c0ce875fb75a5178b55ba3fb",
-        "NS2Pro.framework.zip": "4b074c27086599767b806f99914e7d18864a2a044822cb7f8e2607023c9b7d76"
+        "S2ArmEngine.framework.zip": "bc774a11f7de72c4dc33b6edbeca31b7dc4fa0302a00d6b4e89045709cd0f202",
+        "NS2Pro.framework.zip": "f6d3ea2cb0e972e74dfb4dea1a27a138a44e5f8af572115a15effba848d445c3"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
