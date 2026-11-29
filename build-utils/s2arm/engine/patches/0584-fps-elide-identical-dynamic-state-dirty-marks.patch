@@ -1,0 +1,85 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -21849,9 +21849,14 @@
+ void nvn_be_cover_stats(uint64_t v[5]) { v[0] = g_rb_cov_n; v[1] = g_rb_cov_bytes; v[2] = g_rb_cov_kept; v[3] = g_rb_cov_undrawn; v[4] = g_rb_cov_vp_kept; }   // RewindBox (patch 0343)
+
+ int nvn_dpool_base(const void *pool, int tex);   // hle_nvn.c: where a descriptor pool's IDs start in the host table
++static _Atomic int g_rb_state_dedup;
++static uint64_t g_rb_state_repeated;
++static inline int rb_state_dedup(void) { return rb_pacing_setting(&g_rb_state_dedup,"S2A_RB_STATE_DEDUP"); }
+ static int state_op(uint32_t op, const void *a, uint32_t size) {
+     switch (op) {
+-        case OP_SCISSOR: R.sc = *(const p_scissor *)a; R.has_sc = 1; g_rb_ed_dirty |= ED_SC; break;
++        case OP_SCISSOR: {
++            if (R.has_sc && rb_state_dedup() && !memcmp(&R.sc,a,sizeof R.sc)) { ++g_rb_state_repeated; break; }
++            R.sc=*(const p_scissor *)a; R.has_sc=1; g_rb_ed_dirty|=ED_SC; break; }
+         // The pool bound when the draw runs, as on the GPU (a command buffer that binds none keeps the queue's): handles a shader reads from a uniform buffer are resolved only here,
+         // so they take this base. Dark Souls Remastered keeps 12 sampler pools with different samplers under the same IDs and its map materials read their handles from uniform
+         // memory; resolved in the first pool, the walls' tiling textures took a clamp-to-edge sampler and smeared sideways
+@@ -21912,17 +21917,45 @@
+         case OP_BIND_IMG: { const p_bind_handles *b = a; bh_fresh(b); if (b->stage < 6 && b->first >= 0 && b->first + b->n <= 32) { if (memcmp(&S.img[b->stage][b->first], b->h, 8 * b->n)) { memcpy(&S.img[b->stage][b->first], b->h, 8 * b->n); g_args_dirty[b->stage] = 1; rb_args_cause(b->stage, RB_ARGS_C_HANDLES); rb_args_mod_mark_other(&g_rb_mod[b->stage]); rb_args_stage_bump_other(&g_rb_stage_gens[b->stage]); g_rb_cont_img_gen[b->stage]++; } } else RED_ONCE(31, "image slots out of range stage %d first %d count %d", b->stage, b->first, b->n); break; }   // RewindBox (patch 0325/0424/0425/0464)
+         case OP_STENCIL: {
+             const p_stencil *b = a;
+-            if (b->which != 2) g_dss_dirty = 1;
+-            else g_rb_ed_dirty |= ED_SREF;
+-            for (int f = 0; f < 2; f++) if (b->face & (1 << f)) { if (b->which == 0) S.st_vmask[f] = b->value_mask; else if (b->which == 1) S.st_wmask[f] = b->mask; else S.st_ref[f] = b->ref; }
++            int changed=!rb_state_dedup() || b->which>2;
++            for (int f=0;f<2;f++) if (b->face&(1<<f)) {
++                if (b->which==0) { changed|=S.st_vmask[f]!=b->value_mask; S.st_vmask[f]=b->value_mask; }
++                else if (b->which==1) { changed|=S.st_wmask[f]!=b->mask; S.st_wmask[f]=b->mask; }
++                else { changed|=S.st_ref[f]!=b->ref; S.st_ref[f]=b->ref; }
++            }
++            if (changed) { if (b->which!=2) g_dss_dirty=1; else g_rb_ed_dirty|=ED_SREF; }
++            else ++g_rb_state_repeated;
+             break;
+         }
+-        case OP_POLY_OFFSET: S.po = *(const p_poly_offset *)a; g_rb_ed_dirty |= ED_BIAS; break;
+-        case OP_VIEWPORTS: { const p_viewports *b = a; for (int i = 0; i < b->n; i++) { memcpy(S.vp[b->first + i], b->v[i], 16); if (b->first + i > 0 && b->first + i < 16) S.rb_vp_set |= (uint16_t)(1u << (b->first + i)); } S.has_vp = 1; g_rb_ed_dirty |= ED_VP; break; }   // RewindBox (patch 0343 review/0455): rb_vp_set
+-        case OP_DEPTH_RANGE: { const p_depth_range *b = a; S.dr[0] = b->n; S.dr[1] = b->f; g_rb_ed_dirty |= ED_VP; break; }
+-        case OP_DEPTH_CLAMP: S.depth_clamp = ((const p_depth_clamp *)a)->on; g_rb_ed_dirty |= ED_CLIP; break;
+-        case OP_VP_SWIZZLE: { const p_vp_swizzle *b = a; memcpy(S.vp_sw[b->first], b->sw, 4 * (size_t)b->n); g_rb_ed_dirty |= ED_VP; break; }
+-        case OP_BLEND_COLOR: memcpy(S.blend_color, ((const p_blend_color *)a)->rgba, 16); g_rb_ed_dirty |= ED_BLEND; break;
++        case OP_POLY_OFFSET:
++            if (rb_state_dedup() && !memcmp(&S.po,a,sizeof S.po)) { ++g_rb_state_repeated; break; }
++            S.po=*(const p_poly_offset *)a; g_rb_ed_dirty|=ED_BIAS; break;
++        case OP_VIEWPORTS: {
++            const p_viewports *b=a; int changed=!S.has_vp || !rb_state_dedup(); uint16_t old=S.rb_vp_set;
++            for (int i=0;i<b->n;i++) {
++                int k=b->first+i;
++                if (memcmp(S.vp[k],b->v[i],16)) { memcpy(S.vp[k],b->v[i],16); changed=1; }
++                if (k>0 && k<16) S.rb_vp_set|=(uint16_t)(1u<<k);
++            }
++            S.has_vp=1;
++            if (changed || old!=S.rb_vp_set) g_rb_ed_dirty|=ED_VP; else ++g_rb_state_repeated;
++            break; }   // RewindBox (patch 0343 review/0455): rb_vp_set
++        case OP_DEPTH_RANGE: {
++            const p_depth_range *b=a;
++            __typeof__(S.dr[0]) vals[2]={b->n,b->f};
++            if (rb_state_dedup() && !memcmp(S.dr,vals,sizeof vals)) { ++g_rb_state_repeated; break; }
++            S.dr[0]=b->n; S.dr[1]=b->f; g_rb_ed_dirty|=ED_VP; break; }
++        case OP_DEPTH_CLAMP: {
++            const p_depth_clamp *b=a;
++            if (rb_state_dedup() && S.depth_clamp==b->on) { ++g_rb_state_repeated; break; }
++            S.depth_clamp=b->on; g_rb_ed_dirty|=ED_CLIP; break; }
++        case OP_VP_SWIZZLE: {
++            const p_vp_swizzle *b=a; size_t bytes=4*(size_t)b->n;
++            if (rb_state_dedup() && !memcmp(S.vp_sw[b->first],b->sw,bytes)) { ++g_rb_state_repeated; break; }
++            memcpy(S.vp_sw[b->first],b->sw,bytes); g_rb_ed_dirty|=ED_VP; break; }
++        case OP_BLEND_COLOR:
++            if (rb_state_dedup() && !memcmp(S.blend_color,((const p_blend_color *)a)->rgba,16)) { ++g_rb_state_repeated; break; }
++            memcpy(S.blend_color,((const p_blend_color *)a)->rgba,16); g_rb_ed_dirty|=ED_BLEND; break;
+         case OP_TF_BIND: { const p_tf_bind *b = a; if (b->index >= 0 && b->index < 4) S.tf[b->index] = *b; break; }
+         case OP_TF_STATE: { const p_tf_state *b = a;   // Begin writes from the start of each buffer; Pause / Resume keep the offsets (the host keeps them itself, the game's control buffer is not used)
+             if (b->what == 0) { S.tf_on = 1; S.tf_gpu = 0; S.tf_ctl = b->ctl; memset(S.tf_off, 0, sizeof S.tf_off); } else S.tf_on = b->what == 3; break; }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -272,6 +272,7 @@
+     atomic_store(&g_rb_ubd_range_option,0); g_rb_ubd_outside=g_rb_ubd_memo_hits=0;
+     atomic_store(&g_rb_ubd_shader_option,0); g_rb_ubd_shader_hits=0;
+     atomic_store(&g_rb_ubd_merge_option,0); g_rb_ubd_merged=0;
++    atomic_store(&g_rb_state_dedup,0); g_rb_state_repeated=0;
+     memset(g_ubpc, 0, sizeof g_ubpc); g_ubpc_i = 0;
+     memset(g_ubc, 0, sizeof g_ubc); // counters stay monotonic for the idle host worker
+     memset(g_gw, 0, sizeof g_gw); g_gw_all = 0; g_gwr_live.n = 0;   // RewindBox (patch 0348): the live ranges with the page table
