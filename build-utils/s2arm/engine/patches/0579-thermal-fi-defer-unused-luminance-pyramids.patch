@@ -1,0 +1,65 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -40,6 +40,8 @@
+     id alloc[3], cb[3];   // Metal 4 分配器 / 命令缓冲（MTL4 棘轮：用 id，经 nvn_mtl.m 的 m4_* 包装）
+     dispatch_semaphore_t slot_free[3];
+     uint64_t last_seq, last_pair_seq, jobs;
++    uint8_t luma_ready[2];
++    uint64_t luma_deferred,luma_rebuilt;
+     unsigned consec_declined;   // RewindBox (patch 0432): consecutive declined frames (bounds history priming)
+     uint64_t made, shown_mid, declined, last_in_ns, made_win0;   // declined：按规则不补的帧（60 帧档 / 跑不满），原图直接上屏
+     uint64_t unpaired, gpu_n, cuts; double gpu_sum, gpu_max; _Atomic uint64_t cut_seq;   // cuts / cut_seq：判成切镜头的次数 / 最近一次的帧号（完成回调里写；下一次插值据此重置历史）   // unpaired：上一帧没进输入图 / 没取到画布，这一帧只当下一帧的前一帧；gpu_*：插值那一槽（缩拷 + 运动矢量 + MetalFX + 画进画布）的 GPU 时间，完成回调里在 g_pq_mu 下累计（每 300 帧一行）
+@@ -49,6 +51,7 @@
+ @end
+
+ __attribute__((weak)) int s2a_fps_source(void) { return 1; }   // runtime/src/caps.c 给强定义（2 = 社区帧率补丁开着）；图形单测不链宿主时按「补帧」
++static _Atomic int g_rb_fi_idle_luma;
+ static int g_fi_state = -1;   // -1 没读开关；0 关 / 已回退；1 开
+ static id g_fi;               // NvPresentFI
+ // 和显示链互斥（11-15 #ee56e7 / #1155：补帧开着时出图切到显示链模式，补帧任务在自己队列里照样 nextDrawable，Core Animation 抛
+@@ -510,6 +513,12 @@
+     if (good) {
+         id<CAMetalDrawable> dm = pair && !mtl_gpu_halted() ? rb_fi_next_drawable(layer) : nil;
+         int use_fx = ((pair && dm) || prime) && !dup && !novt;
++        const int mv=fi_mv_mode();
++        const int lazy=nvn_rb_thermal_scope() && !dup && !novt &&
++            rb_pacing_setting(&g_rb_fi_idle_luma,"S2A_RB_FI_IDLE_LUMA");
++        // Preserve the copied input; postpone only unused luminance pyramids.
++        const int want_luma=mv && (!lazy || use_fx || f->consec_declined<2);
++        const int restore_previous=mv && use_fx && cont && !f->luma_ready[k^1];
+         id<MTLTexture> mid = novt ? f->in_tex[k ^ 1] : f->mid_tex;
+         // 补出帧的摆放比例要和真帧一致（#1165：自适应满屏补丁开着时真帧走 present_blit_m4 按 s2a_cpatch_present_aspect 拉满到屏幕画幅，补出帧按输入图 16:9 摆，
+         //   两侧黑边隔一帧一有，看着闪）：有补丁画幅就按它，没有照旧按输入图比例
+@@ -519,7 +528,8 @@
+ #endif
+         input_submitted = fi_commit(f, ticket, 1, dm, ^int(id cb) {
+             if (!fi_pass(cb, f->psoCopy, f->tab[0], f->uv[0], src, nil, f->in_tex[k], crop, flip, 0, 0)) return 0;
+-            if (fi_mv_mode()) fi_mv_encode(f, cb, k, use_fx, fi_mv_mode() < 0 ? -1.f : 1.f);   // 亮度每帧都缩（下一帧配对要用）；匹配只在要插值时做
++            if (restore_previous) fi_mv_encode(f,cb,k^1,0,mv<0 ? -1.f : 1.f);
++            if (want_luma) fi_mv_encode(f,cb,k,use_fx,mv<0 ? -1.f : 1.f);   // 亮度每帧都缩（下一帧配对要用）；匹配只在要插值时做
+             if (use_fx) {
+                 id<MTLFXFrameInterpolatorBase> fx = f->mfx;
+                 fx.colorTexture = f->in_tex[k]; fx.prevColorTexture = f->in_tex[k ^ 1]; fx.outputTexture = f->mid_tex;
+@@ -548,6 +558,10 @@
+             if (cut) atomic_store(&f->cut_seq, seq); } : nil);
+ #endif
+         if (input_submitted) {
++            f->luma_ready[k]=want_luma!=0;
++            if (mv && !want_luma) ++f->luma_deferred;
++            if (restore_previous) { f->luma_ready[k^1]=1; ++f->luma_rebuilt; }
++            if (lazy && f->jobs%300==0) MLOG("[RB-FI-ENERGY] luma_deferred=%llu rebuilt=%llu",(unsigned long long)f->luma_deferred,(unsigned long long)f->luma_rebuilt);
+             f->last_seq = seq;
+             if (use_fx) { f->last_pair_seq = seq; if (dm) f->made++; }
+             if (dm) {
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -477,6 +477,7 @@
+     }
+     g_rb_energy_last_applied = 0;
+     g_rb_energy_sample = (typeof(g_rb_energy_sample)){0};
++    atomic_store(&g_rb_fi_idle_luma,0);
+     atomic_store(&g_rb_registered_energy,0); atomic_store(&g_rb_registered_energy_denied,0);
+     atomic_store(&g_rb_energy_mode,0);
+     atomic_store(&g_rb_energy_optional_pressure_ns,0);

@@ -1,0 +1,63 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -6684,6 +6684,22 @@
+     NSUInteger slice, level, x0, y0;   // x0 / y0: where in the level the region goes (a partial re-upload, pkg_upload_rects); 0 for a whole level
+ } up_blit;
+ static up_blit *g_up_blits; static int g_nup_blits, g_up_blitcap;
++static _Atomic int g_rb_upload_merge;
++static _Atomic uint64_t g_rb_upload_merged;
++static int rb_upload_join(up_blit *a,const up_blit *b) {
++    if (a->src!=b->src || a->dst!=b->dst || a->row!=b->row || a->slice!=b->slice ||
++        a->level!=b->level || a->x0!=b->x0 || a->size.width!=b->size.width ||
++        a->size.depth!=1 || b->size.depth!=1 || !a->row || !a->size.height || !b->size.height ||
++        a->size.height>SIZE_MAX/a->row || b->size.height>SIZE_MAX/b->row ||
++        a->image!=a->row*a->size.height || b->image!=b->row*b->size.height ||
++        a->off>SIZE_MAX-a->image || a->off+a->image!=b->off ||
++        a->y0>SIZE_MAX-a->size.height || a->y0+a->size.height!=b->y0 ||
++        a->size.height>SIZE_MAX-b->size.height || a->image>SIZE_MAX-b->image) return 0;
++    MTLPixelFormat pf=a->dst.pixelFormat;
++    if (pf!=MTLPixelFormatR8Unorm && pf!=MTLPixelFormatRG8Unorm &&
++        pf!=MTLPixelFormatRGBA8Unorm && pf!=MTLPixelFormatBGRA8Unorm) return 0;
++    a->size.height+=b->size.height; a->image+=b->image; return 1;
++}
+ static NSMutableArray *g_up_texs;   // Target textures in the batch: before the flush, textures may be replaced / released within the same submission
+ static id<MTLBuffer> g_up_block;
+ static size_t g_up_block_off, g_up_block_size;
+@@ -6750,9 +6766,14 @@
+     uint64_t copy_cpu = g_nup_blits && rb_upload_trace_on() ? rb_upload_clock() : 0;
+     id b = g_nup_blits ? g_up_ce = g_m3 ? [g_up_cb blitCommandEncoder] : [g_up_cb computeCommandEncoder] : nil;
+     if (b) { if (g_m3) [b waitForFence:g_fence3]; else enc_full_barrier_begin(b); }   // Metal 3: the fence stands in for the queue barrier
++    // Coalesce only on emission: original append/rollback indices stay intact.
++    int merge=nvn_rb_thermal_scope() && rb_pacing_setting(&g_rb_upload_merge,"S2A_RB_UPLOAD_MERGE_BANDS");
+     for (int i = 0; b && i < g_nup_blits; i++) {
+-        up_blit *x = &g_up_blits[i];
+-        enc_b_copy_buffer_texture(b, x->src, x->off, x->row, x->image, x->size, x->dst, x->slice, x->level, MTLOriginMake(x->x0, x->y0, 0));
++        up_blit x=g_up_blits[i];
++        if (merge) while (i+1<g_nup_blits && rb_upload_join(&x,&g_up_blits[i+1])) {
++            ++i; atomic_fetch_add_explicit(&g_rb_upload_merged,1,memory_order_relaxed);
++        }
++        enc_b_copy_buffer_texture(b, x.src, x.off, x.row, x.image, x.size, x.dst, x.slice, x.level, MTLOriginMake(x.x0, x.y0, 0));
+     }
+     if (b) { m4_end(b); g_up_ce = nil; }   // Metal 3: m4_end updates the fence
+     if (copy_cpu && b) {
+@@ -10840,6 +10861,8 @@
+     alias_orphan_pass();   // #357: before the line cap below, which only limits the readout
+     }
+     if (rb_parts & RB_REPORT_MEM_COUNTS) {   // RewindBox (patch 0326)
++    uint64_t joined=atomic_load_explicit(&g_rb_upload_merged,memory_order_relaxed);
++    if (joined) MLOG("[RB-UPLOAD] merged_blits=%llu",(unsigned long long)joined);
+     s2a_rb_wake_report(frame, rb_wake_emit);
+     MLOG("[rb-tile-raster-clear] cumulative frame=%llu candidates=%llu stores_saved=%llu logical_store_bytes_saved=%llu",
+          frame,(unsigned long long)g_rb_raster_clear_candidates,(unsigned long long)g_rb_raster_clear_saved,(unsigned long long)g_rb_raster_clear_bytes);
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -305,6 +305,7 @@
+     g_up_texs = nil; g_up_keep = nil; g_up_lost = nil; g_up_old = nil;
+     g_nup_blits = g_nup_decs = 0;
+     free(g_up_blits); g_up_blits = NULL; g_up_blitcap = 0;
++    atomic_store(&g_rb_upload_merge,0); atomic_store(&g_rb_upload_merged,0);
+     free(g_up_decs); g_up_decs = NULL; g_up_deccap = 0;
+     for (NvArena *a in g_arenas) res_remove(a->buf);
+     for (NvArena *a in g_sub_arenas) res_remove(a->buf);

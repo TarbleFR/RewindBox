@@ -1,0 +1,16 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_geometry.inc b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+--- a/graphics/nvn/gfx/nvn/nvn_geometry.inc
++++ b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+@@ -186,6 +186,12 @@
+     id<MTLFunction> pf = nil;
+     if (pad && !(pf = vp_fn(ms, pad))) return nil;   // the padded variant is made at its first use on this device (vp_ask); not yet: the draw builds it then
+     mtk_key mk; mtk_warm_key(sk, ts, ms, fs, pad, &mk);
++    // A foreground draw may have already published the exact mesh pipeline.
++    os_unfair_lock_lock(&g_pso_mtk_lock);
++    id ready=hm_get_id(&g_pso_mtk,&mk);
++    if (ready==NSNull.null || ready==g_pso_mtk_building) ready=nil;
++    os_unfair_lock_unlock(&g_pso_mtk_lock);
++    if (ready) { *key=[NSData dataWithBytes:&mk length:sizeof mk]; return ready; }
+     if (mk.k.fc && fs && !se_warm(fs, mk.k.fc)) return nil;   // a sampler-emulation variant this device has not made yet (as R rows)
+     NSError *e = nil; uint64_t t0 = bp_now();
+     id<MTLRenderPipelineState> p = [g_dev newRenderPipelineStateWithMeshDescriptor:mtk_desc(&mk.k, ts, ms, fs, pf, 0, nil) options:MTLPipelineOptionNone reflection:nil error:&e];
