@@ -69,7 +69,9 @@ final class ProbeScene:UIResponder,UIWindowSceneDelegate {
                            "availability never constructs the runtime nor marks the process")
                 self.call("configureLaunchJournal",["path":self.legacy.path]) { result in
                     self.check(result["success"] as? Bool == true,"journal configuration through actual plugin")
-                    self.check(Probe.journalPath == self.diagnostics.appendingPathComponent("MeloNX-core.log").path,"native Core canonical path")
+                    self.check(result["deferred"] as? Bool == true &&
+                               MeloNXRuntimeAPI.constructed == 0 && coreMarkedLoading == 0 &&
+                               Probe.journalPath.isEmpty,"journal setup leaves runtime unloaded")
                     self.noWindow()
                 }
             }
@@ -95,6 +97,7 @@ final class ProbeScene:UIResponder,UIWindowSceneDelegate {
                 if !self.old {
                     // "diagnostics" and the launch keep loading the engine they use, once; the probe then reports it.
                     self.check(MeloNXRuntimeAPI.constructed == 1 && coreMarkedLoading == 1,"the launch path loads the runtime once")
+                    self.check(Probe.journalPath == self.diagnostics.appendingPathComponent("MeloNX-core.log").path,"deferred journal applied on first actual load")
                     self.call("availability") { availability in
                         self.check(availability["coreLoaded"] as? Bool == true && MeloNXRuntimeAPI.constructed == 1,
                                    "availability reports the loaded engine without a second load")

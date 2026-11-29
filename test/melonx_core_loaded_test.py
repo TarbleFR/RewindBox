@@ -56,7 +56,12 @@ check(all(token not in probe for token in ('ensureRuntime', 'MeloNXRuntimeAPI', 
       'rb_melonx_core_loaded() != 0' in probe and 'privateFrameworksURL' in probe and '"MeloNXCore.framework/MeloNXCore"' in probe and
       '"rb_s2arm_engine_loaded"' in probe and '.rewindbox-transfer.json' in probe and 'MeloNXMemoryEntitlements()' in probe,
       'the probe reads the bundle, the recovery marker and both engine flags, and loads nothing')
-# The four loading paths: the launch journal's configuration, diagnostics, the content operations and the launch.
+# Four ensureRuntime call sites; the journal only reaches its resident instance.
+journal = handle[handle.index('case "configureLaunchJournal":'):handle.index('case "diagnostics":')]
+check('guard runtime != nil else' in journal and journal.index('guard runtime != nil else') < journal.index('try ensureRuntime()') and '"deferred":true' in journal,
+      'passive journal setup does not load NativeAOT')
+check('if let path = pendingCoreJournalPath' in ensure and 'runtime.content(path:path,operation:9)' in ensure,
+      'first real load applies the deferred journal')
 check(plugin.count('try ensureRuntime()') == 4 and handle.count('case "availability"') == 1 and
       handle[handle.index('case "diagnostics":'):handle.index('case "metadata"')].count('try ensureRuntime()') == 1,
       '"diagnostics" still loads the engine; no new path reaches ensureRuntime')
