@@ -1,4 +1,6 @@
-# Wiimmfi dans Dolphin — 27 novembre 2026
+# Wiimmfi dans Dolphin — 29 novembre 2026
+
+[Étapes observées dans le jeu, ABI 6](evidence/wiimmfi-session-diagnostic.md#abi-6--étapes-observées-dans-le-jeu-29-novembre-2026) : le Core classe le trafic du jeu (authentification, profil, recherche, autres joueurs) sans exporter d’hôte ni d’adresse. Une déclaration survit au déplacement du conteneur iOS ; une copie non déclarée est signalée hors ligne ; le diagnostic sépare Internet de l’iPhone, service et jeu. IPA 850 à 854 : Core ABI 5 `d65376e07`. Source ABI 6 `1be29a94`, non livrée.
 
 [Revue supplémentaire de l’import et du diagnostic](evidence/wiimmfi-import-refresh-counteraudit.md) — contrôle TLS avant remplacement de NAND, invalidation des anciennes preuves de chargement et mesure réseau renouvelée à la demande.
 
@@ -25,14 +27,14 @@ Branche `Claude`, DolphiniOS `7cac54161659421ed95c2cd1c0b0746539a4cd38` inchang�
 | Hors ligne | ABI 3 : réseau IP IOS Wii et requêtes WiiConnect24 bloqués hors ligne ; banc IP/IOCTL/IOCTLV/création de socket : 27 requêtes ×100 sans activité hôte ; gardes WiiConnect24 relus, non exécutés par ce banc | Non testé |
 | Interruptions | Menu sans pause du guest, arrêt arrière-plan et perte/changement Wi-Fi/cellulaire, aucune reconnexion automatique | Non testées |
 | Interface | Menu d’import Wii → Wiimmfi, comme Nextendo sur Switch ; accès paramètres système et propriétés du jeu conservés ; 12 langues, désactivé par défaut | Non testée |
-| Réseau | Diagnostic explicite DNS/site HTTPS avec TLS normal, cache 5 min, aucun poll réseau désactivé | Ni auth ni matchmaking prouvés |
+| Réseau | Diagnostic explicite DNS/site HTTPS avec TLS normal, cache 5 min, aucun poll réseau désactivé ; ABI 6 : Internet de l’iPhone (IPv4) et étapes observées du jeu | Ni auth ni matchmaking prouvés |
 
 ## Limites explicites
 
 - ECC/HMAC du dump et authenticité cryptographique Nintendo non certifiées. « Structure reconnue » ne signifie jamais « authentifié ».
 - Aucun patch automatique certifié : WIT générique ne démontre pas le bootstrap/updater MKW. Port WSTRT à auditer séparément ; aucun payload tiers redistribué.
 - `wiimmfi.de/stat`, `/patcher`, `/error` refusés par HTTP 403 durant la recherche ; les neuf candidats restent non vérifiés, compteurs joueurs et serveurs inconnus, jamais zéro inventé.
-- Le diagnostic ne lit pas le protocole Nintendo WFC. Les codes saisis restent visibles et renvoient à la documentation officielle ; le jeu demeure l’autorité pour ses erreurs.
+- Le diagnostic ne lit pas le protocole Nintendo WFC : depuis l’ABI 6, il classe seulement les noms résolus et les ports du jeu, sans contenu. « Réponse reçue » ne signifie pas connexion acceptée. Les codes saisis restent visibles et renvoient à la documentation officielle ; le jeu demeure l’autorité pour ses erreurs.
 - Aucune mesure comparative CPU/RAM/thermique ni preuve de salon public/privé sur iPhone 16 Pro Max. Un manque de vitesse est affiché, sans prétendre empêcher tout bannissement.
 - Une session interrompue est arrêtée ; la reconnexion se fait depuis le jeu après relance. Le monitor détecte les interfaces/disponibilité, pas chaque changement de point d’accès Wi-Fi.
 
@@ -48,7 +50,7 @@ Premier candidat cœur/bridge : `d473517b` (ABI 2), remplacé par la contre-expe
 2. Fermer toute session Dolphin. Ouvrir **Wii → menu d’import → Wiimmfi** (également accessible par Paramètres système → Émulateurs) ; choisir **Préparer ma Wii**, confirmer l’import puis choisir votre `nand.bin` BootMii, avec `keys.bin` si séparé.
 3. Vérifier la fin de l’import et retrouver votre sauvegarde Wii actuelle. « Structure reconnue » ne valide pas l’identité côté Wiimmfi ; ne pas utiliser l’identité d’une autre console.
 4. Importer votre copie de Mario Kart Wii préparée avec le patcher officiel actuel. Dans **Propriétés du jeu → Gérer → Wiimmfi**, déclarer cette image après lecture de la confirmation ; activer Wiimmfi, puis **Lancer avec Wiimmfi**. Le pairing/JIT et Local Dev VPN habituels restent nécessaires.
-5. En Wi-Fi, sélectionner Nintendo WFC dans le jeu ; noter le code exact et respecter tout délai serveur. Vérifier votre profil et code ami, rejoindre de vrais adversaires et terminer une course publique complète ; répéter en salon privé avec un ami.
+5. En Wi-Fi, sélectionner Nintendo WFC dans le jeu ; noter le code exact et respecter tout délai serveur. Avec l’ABI 6, la ligne « Wiimmfi · » montre l’étape restée en attente (…) ou en échec (✗) ; [interprétation](evidence/wiimmfi-session-diagnostic.md#validation-iphone-16-pro-max). Vérifier votre profil et code ami, rejoindre de vrais adversaires et terminer une course publique complète ; répéter en salon privé avec un ami.
 6. Observer la vitesse réelle pendant les courses. Arrêter en cas de vitesse durablement insuffisante. Refaire le parcours après déconnexion/reconnexion, arrière-plan, relance et changement Wi-Fi/cellulaire ; vérifier le profil conservé et l’absence de boucle automatique.
 7. Désactiver Wiimmfi, relancer hors ligne, vérifier sauvegarde/réglages/triches antérieurs, puis un jeu GameCube. Comparer deux séquences identiques (en ligne/hors ligne) pour CPU, mémoire et chauffe. Ne transmettre aucun dump, clé ni identité dans les journaux.
 

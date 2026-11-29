@@ -1,5 +1,28 @@
 # Wiimmfi et Mario Kart Wii sur iPhone
 
+## ABI 6 — étapes observées dans le jeu (29 novembre 2026)
+
+**Identité livrée vérifiée.** Les IPA privées 850 à 854 embarquent le Core `d65376e07`, ABI 5 ([run 46042143656](https://github.com/TarbleFR/RewindBox/actions/runs/46042143656), archive `15221387049`, Core `34e322f6…c8ebb`). Ses neuf entrées source sont identiques octet pour octet à celles de `Claude` jusqu’à `912da80e`. Le bridge et le parcours Flutter Wiimmfi n’ont pas changé entre-temps. Le code 50130 reste une observation antérieure, non revérifiée.
+
+| Défaut confirmé | Reproduction | Correction, source `1be29a94` |
+| --- | --- | --- |
+| Déclaration de l’image indexée par son chemin absolu. iOS peut déplacer le conteneur de l’application lors d’une mise à jour, cas déjà traité par `IosLibraryRootRelocation`. Le lancement normal repartait alors hors ligne sans le dire, services en ligne toujours activés. Hors ligne, le réseau Wii est bloqué et Nintendo WFC ne peut pas répondre. | Ancien code : image déclarée, clé déplacée dans un autre conteneur, `prepareLaunch` rend hors ligne au lieu d’en ligne. | Correspondance par le chemin relatif à la bibliothèque Wii privée. Empreinte SHA-256, ID, région et révision restent revérifiées avant le mode en ligne. |
+| Lancement normal d’une copie non déclarée d’un jeu déclaré, souvent l’image d’origine : hors ligne silencieux. | Même ID disque, autre fichier : aucun signal. | Mention « Hors ligne : cette copie n’est pas déclarée pour Wiimmfi » pendant la session ; `lastLaunch` dans le diagnostic. |
+| Diagnostic : authentification et recherche toujours « non observées », compteurs globaux, site Wiimmfi au même niveau que la connexion. La ligne « Wiimmfi · 100 % » n’indiquait que la vitesse. | Lecture du code ABI 5 livré. | Étapes observées par le Core, diagnostic en trois parties, ligne d’état en jeu. |
+
+**Observation ABI 6.** Le Core classe le seul trafic du jeu. Étapes : réglages réseau Wii lus, noms Wiimmfi résolus, serveur d’authentification (`nas`/`naswii`, HTTP), serveur de profil (`gpcm`, TCP 29900, et recherche `gpsp`, 29901), recherche d’adversaires (QR2 UDP 27900, liste TCP 28910, NAT UDP 27901), autres joueurs (datagrammes vers une adresse qu’aucune résolution n’a produite). États : non observé, en attente de réponse, réponse reçue, échec ; une nouvelle tentative après un échec redevient « en attente ». Une réponse ne prouve ni l’authentification ni le matchmaking. Seuls ces états et des compteurs sortent du Core. Noms d’hôte, adresses et contenus restent en mémoire du processus, sans journal ni export. La résolution d’un domaine Nintendo ou GameSpy d’origine, test de connexion exclu, signale une image probablement non préparée pour Wiimmfi.
+
+Cette topologie est celle du protocole WFC. Elle a été vérifiée dans une implémentation serveur ouverte, [WiiLink24/wfc-server `f0825bf8`](https://github.com/WiiLink24/wfc-server/tree/f0825bf89a28de560de99006802e065e17b9e038) : ports ci-dessus, et le serveur de profil n’accepte qu’un jeton émis par l’authentification et signé par la console. Les pages Wiimmfi refusent toujours l’accès automatisé (HTTP 403) ; le guide réseau Dolphin ne traite que les certificats.
+
+Le diagnostic sépare l’Internet de l’iPhone (chemin réseau, IPv4 requis par la pile Wii), le service Wiimmfi (DNS et site HTTPS, sur demande) et les étapes du dernier lancement en ligne. L’export, schéma 2, ne contient que des états, des compteurs, l’ID disque, la région, la révision, le mode du dernier lancement et le code saisi.
+
+**Contrôles sur hôte.**
+- Flutter 3.47.2, `pubspec.lock` inchangé : 10 tests Wiimmfi réussis, dont déplacement de conteneur, copie non déclarée, export sans champ privé et 12 langues ; 66 tests de contrats Dolphin, 12 de navigation/menus, 7 parcours de lancement et 15 parcours MeloNX réussis. Analyse Dart ciblée sans problème.
+- Natif, sur le Dolphin épinglé patché : classification réelle et étapes ×100, sans effet hors ligne ; 20 alternances Wii/GameCube avec réinitialisation à chaque tentative et conservation après l’arrêt ; 27 requêtes IP ×100 sans activité hôte hors ligne ; profil réseau de session ; contrôles cheats, HTTPS, mémoire, arrêt Metal, catalogue GameCube/Wii, succès, stockage et politique IPA réussis. `Top.cpp` et `Socket.cpp` patchés compilent (`-DIPHONEOS`, syntaxe seule).
+- Non exécutés ici : lecteur BootMii sous ASan, runtime absent sur cet hôte et code inchangé ; compilation iPhoneOS du canal d’import, SDK Apple requis. Les deux tournent dans le producteur Dolphin. Application iOS complète non compilée, aucune IPA demandée.
+
+**Compilation.** Core ABI 6 iPhoneOS arm64 : [run 46286221261](https://github.com/TarbleFR/RewindBox/actions/runs/46286221261), en cours lors de cette rédaction.
+
 ## Défauts confirmés
 
 - ABI 4 contrôlait `User/Wii` mais l’amont peut modifier `D_WIIROOT_IDX` via `NANDRootPath`. IOS charge les clés depuis ce chemin, tandis que les certificats viennent de `D_SESSION_WIIROOT_IDX`. Le Core ABI 5 utilise la NAND importée pour toute la session Wiimmfi, vérifie les chemins avant la libération du jeu, observe l’identité réellement chargée par IOS et rétablit le chemin précédent après l’arrêt.
@@ -43,11 +66,23 @@ Le format Riivolution est prévu dans le Core pour des modifications de disque s
 
 ## Validation iPhone 16 Pro Max
 
-1. Avec une IPA autorisée intégrant le Core et l’interface de cette version, fermer Dolphin. Ouvrir **Wii → Wiimmfi → Préparer ma Wii**. Sélectionner son `nand.bin` BootMii et le `keys.bin` associé si séparé. Vérifier que la sauvegarde et les Mii sont présents.
-2. Dans **Propriétés de Mario Kart Wii → Gérer → Wiimmfi**, déclarer la copie préparée, activer **Services en ligne** puis **Lancer avec Wiimmfi**. Conserver le pairing et la configuration Local Dev VPN utilisés pour le JIT. Démarrer sur un Wi-Fi stable.
-3. Choisir **Nintendo WFC**. Noter le premier code affiché, même si une seconde tentative donne un autre résultat. À la fermeture du jeu, retourner dans **Aide et paramètres avancés → Code d’erreur Wiimmfi**, saisir le code puis **Exporter le diagnostic Wiimmfi**. Envoyer seulement ce JSON, sans dump ni clé. Les compteurs portent sur la dernière tentative de l’application ouverte.
-4. Si le jeu s’authentifie, vérifier son profil et son code ami. Lancer une recherche mondiale et terminer une course. Refaire dans un salon privé avec un ami, puis plusieurs courses consécutives. Vérifier le retour au menu Nintendo WFC et quitter/reconnecter après relance. Enregistrer la vitesse affichée lors d’une désynchronisation.
-5. Désactiver Wiimmfi. Relancer le jeu hors ligne et vérifier la sauvegarde, le profil, les Mii, les réglages et la manette. Lancer un jeu GameCube et vérifier un second démarrage de Mario Kart Wii.
+Une future IPA autorisée doit contenir le Core ABI 6 et ce bridge/Flutter ; un push Git ne modifie pas l’application installée.
+
+1. Fermer Dolphin. **Wii → Wiimmfi** doit afficher « Console Wii préparée » ; **Propriétés de Mario Kart Wii → Gérer → Wiimmfi**, « Jeu préparé enregistré ». Sinon, déclarer à nouveau la copie préparée avec le patcher officiel.
+2. **Lancer avec Wiimmfi** sur un Wi-Fi stable, avec le pairing/JIT et Local Dev VPN habituels. La ligne en haut doit commencer par « Wiimmfi · ». « Hors ligne : cette copie n’est pas déclarée… » signifie que la copie lancée n’est pas l’image préparée.
+3. Choisir Nintendo WFC et lire la ligne : chaque étape porte ✓ (réponse reçue), … (en attente) ou ✗ (échec). La première étape restée sur … ou ✗ est celle où le jeu bloque. « Domaine Nintendo d’origine contacté » : image non patchée pour Wiimmfi.
+4. Noter le premier code d’erreur affiché. Après la fermeture du jeu : **Aide et réglages avancés → Lancer le diagnostic réseau**, puis saisir le code et **Exporter le diagnostic Wiimmfi**. Transmettre seulement le code et ce JSON, jamais un dump, une clé ou un journal.
+5. Si l’authentification et le profil répondent, vérifier le profil et le code ami, une recherche mondiale et une course complète, puis un salon privé et plusieurs courses consécutives. Retourner au menu WFC, relancer et se reconnecter ; noter la vitesse affichée.
+6. Désactiver Wiimmfi et relancer hors ligne : sauvegarde, profil, Mii, réglages et manette. Lancer ensuite un jeu GameCube, puis un second démarrage de Mario Kart Wii.
+
+| Ligne en jeu | Étape bloquante | Information utile |
+| --- | --- | --- |
+| Aucune activité réseau du jeu | Le jeu n’a pas encore utilisé le réseau | Code éventuel |
+| DNS✗ | Résolution des noms Wiimmfi | Internet de l’iPhone, IPv4 |
+| Auth… ou Auth✗ | Serveur d’authentification sans réponse | Code, export |
+| Auth✓ Profil… ou Profil✗ | Connexion au profil après l’authentification | Code, export |
+| Recherche… | Recherche d’adversaires | Code, type de Wi-Fi |
+| Joueurs… | Liaison directe avec les autres joueurs (NAT) | Code, type de Wi-Fi |
 
 Le succès DNS ou TLS, y compris côté jeu, ne démontre ni le login Nintendo WFC ni l’accès à un salon. ECC/HMAC du dump, chaîne cryptographique de l’identité Wii, NAT et courses réelles restent à vérifier sur appareil. Un dossier reconstruit manuellement n’est pas la voie prise en charge par le guide Dolphin pour Wiimmfi.
 
