@@ -126,6 +126,9 @@ public static class ReplayBench
     static double _now;
     static readonly LinkedList<Item> _demandQ = new(), _highQ = new(), _prebuildQ = new(), _lowQ = new();
     static int _highSincePrebuild;
+    // The tree's own scheduler rule, read from its constants: WorkerQueue.PrebuildBurst (adapt_replay_budget_accounting) when
+    // present, the low priority queue's turn after that many prebuild jobs in a row; absent, 0 (no such turn).
+    static int _prebuildBurst, _prebuildSinceLow;
     static bool _demandWaiting = true;
     static Item _demandItem;
     static double _demandFree;
@@ -144,7 +147,66 @@ public static class ReplayBench
     static double _replayBusyMs, _computeBusyMs, _warmupBusyMs, _demandBusyMs;
     static int _warmupJoins; static double _warmupJoinMs;
 
+    // Host time of the journal's own code per call, the model's callbacks (Schedule) excluded: the journal holds its lock
+    // for most of it (Offer sorts the ready list, Pump removes its first entry, a first draw's Activate scans it). Host
+    // microseconds of this machine, single-threaded: an order of magnitude for the iPhone's, not a measurement of it.
+    static readonly Dictionary<string, List<double>> _hostUs = new();
+    static long _modelTicks;
+    static ulong _scheduleDigest = 14695981039346656037UL;
+
+    // A call during which the host collected garbage is counted apart (gcCalls), its time left out of the figures: the
+    // bench's own allocations trigger those collections. So are the first WarmupCalls calls of each method: they run its
+    // paths' callees for the first time (JIT; the journal's own methods are compiled before the run), slow on the host
+    // only (the iPhone's build is AOT): calls 1, 2, 4 and 7 of NoteLate took 0.4 to 2.2 ms, none after.
+    static readonly Dictionary<string, int> _gcCalls = new(), _warmupCalls = new();
+    const int WarmupCalls = 8;
+
+    static object Call(string name, MethodInfo method, object[] args)
+    {
+        int collections = GC.CollectionCount(0);
+        long model = _modelTicks, start = System.Diagnostics.Stopwatch.GetTimestamp();
+        object result = method.Invoke(_journal, args);
+        long ticks = System.Diagnostics.Stopwatch.GetTimestamp() - start - (_modelTicks - model);
+        if (GC.CollectionCount(0) != collections)
+        {
+            _gcCalls[name] = _gcCalls.GetValueOrDefault(name) + 1;
+            return result;
+        }
+        if (_warmupCalls.GetValueOrDefault(name) < WarmupCalls)
+        {
+            _warmupCalls[name] = _warmupCalls.GetValueOrDefault(name) + 1;
+            return result;
+        }
+        if (!_hostUs.TryGetValue(name, out List<double> list)) _hostUs[name] = list = new List<double>();
+        list.Add(ticks * 1e6 / System.Diagnostics.Stopwatch.Frequency);
+        return result;
+    }
+
+    static Dictionary<string, object> HostUs()
+    {
+        var report = new Dictionary<string, object>();
+        foreach ((string name, List<double> list) in _hostUs.OrderBy(p => p.Key))
+        {
+            list.Sort();
+            double Q(double q) => list[Math.Min(list.Count - 1, (int)Math.Ceiling(q * list.Count) - 1)];
+            report[name] = new Dictionary<string, object>
+            {
+                ["calls"] = list.Count, ["gcCalls"] = _gcCalls.GetValueOrDefault(name), ["warmupCalls"] = _warmupCalls.GetValueOrDefault(name),
+                ["totalMs"] = Math.Round(list.Sum() / 1000, 2), ["p50"] = Math.Round(Q(0.5), 2), ["p95"] = Math.Round(Q(0.95), 2),
+                ["p99"] = Math.Round(Q(0.99), 2), ["max"] = Math.Round(list[^1], 2),
+            };
+        }
+        return report;
+    }
+
     static Task<long> Schedule(object record)
+    {
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { return ScheduleModel(record); }
+        finally { _modelTicks += System.Diagnostics.Stopwatch.GetTimestamp() - start; }
+    }
+
+    static Task<long> ScheduleModel(object record)
     {
         lock (_scheduleLock)
         {
@@ -155,6 +217,7 @@ public static class ReplayBench
             }
             v.Record = record;
             _byRecord[record] = v;
+            _scheduleDigest = (_scheduleDigest ^ id) * 1099511628211UL; // the order the journal schedules its states in
             bool high = _activeHigh && record.GetType().GetField("Active") is FieldInfo active && (bool)active.GetValue(record);
             var item = new Item { Kind = Kind.Replay, Variant = v, Program = v.Program, Lane = high ? Lane.High : Lane.Prebuild, Source = new() };
             v.Queued = item;
@@ -173,10 +236,13 @@ public static class ReplayBench
             node = _prebuildQ.First != null && (_highQ.First == null || _highSincePrebuild >= 4)
                 ? _prebuildQ.First
                 : _highQ.First ?? _prebuildQ.First ?? _lowQ.First;
+            if (_prebuildBurst > 0 && node != null && node.List == _prebuildQ && _lowQ.First != null && _prebuildSinceLow >= _prebuildBurst)
+                node = _lowQ.First;
         }
         if (demandOnly) _demandWaiting = node == null;
         if (node == null) return null;
-        if (node.List == _prebuildQ) _highSincePrebuild = 0;
+        if (node.List == _prebuildQ) { _highSincePrebuild = 0; _prebuildSinceLow = Math.Min(Math.Max(1, _prebuildBurst), _prebuildSinceLow + 1); }
+        else if (node.List == _lowQ) _prebuildSinceLow = 0;
         else if (node.List == _highQ && _prebuildQ.First != null) _highSincePrebuild = Math.Min(4, _highSincePrebuild + 1);
         node.List.Remove(node);
         node.Value.Node = null;
@@ -263,7 +329,7 @@ public static class ReplayBench
         Variant v = item.Variant;
         v.Queued = null;
         if (compileMs >= 0) { v.Created = true; v.ByReplay = true; v.ReplayMs = compileMs; }
-        _completed.Invoke(_journal, new object[] { v.Record, Task.FromResult(compileMs), Environment.TickCount64 });
+        Call("Completed", _completed, new object[] { v.Record, Task.FromResult(compileMs), Environment.TickCount64 });
         Drain();
     }
 
@@ -300,10 +366,39 @@ public static class ReplayBench
         }
     }
 
+    // mode=queue-order: the tree's own BackgroundCompilationScheduler.WorkerQueue (one background worker and its demand
+    // thread) runs a first job that holds the worker while ten prebuild jobs (P) and three low priority jobs (L) are queued,
+    // then releases it; prints the order the worker took them in. The production TryTake, not the model's copy of it.
+    static int QueueOrder(Assembly vulkan)
+    {
+        const BindingFlags all = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        Type type = vulkan.GetType("Ryujinx.Graphics.Vulkan.BackgroundCompilationScheduler", true).GetNestedType("WorkerQueue", all);
+        object queue = Activator.CreateInstance(type, all, null, new object[] { "bench", 1 }, null);
+        MethodInfo schedule = type.GetMethod("Schedule", all);
+        var order = new List<string>();
+        using var started = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        Task Queue(string label, bool high, bool prebuild, Action<int> action = null) => (Task)schedule.Invoke(queue,
+            new object[] { action ?? (_ => { lock (order) order.Add(label); }), high, false, null, prebuild, false });
+        var tasks = new List<Task> { Queue("H", true, false, _ => { started.Set(); release.Wait(); lock (order) order.Add("H"); }) };
+        started.Wait();
+        for (int i = 1; i <= 10; i++) tasks.Add(Queue("P" + i, false, true));
+        for (int i = 1; i <= 3; i++) tasks.Add(Queue("L" + i, false, false));
+        release.Set();
+        bool done = Task.WaitAll(tasks.ToArray(), 60_000);
+        ((IDisposable)queue).Dispose();
+        Console.WriteLine(JsonSerializer.Serialize(new Dictionary<string, object> { ["order"] = string.Join(",", order), ["completed"] = done }));
+        return done ? 0 : 1;
+    }
+
     public static int Main(string[] args)
     {
         var a = args.Select(x => x.Split('=', 2)).ToDictionary(x => x[0], x => x[1]);
         string dll = a["vulkan"];
+        if (a.GetValueOrDefault("mode") == "queue-order")
+        {
+            return QueueOrder(Assembly.LoadFrom(dll));
+        }
         int seed = int.Parse(a["seed"]);
         _bg = double.Parse(a.GetValueOrDefault("bg", "2"), System.Globalization.CultureInfo.InvariantCulture);
         _readyAt = double.Parse(a.GetValueOrDefault("ready", "0"), System.Globalization.CultureInfo.InvariantCulture) * 1000;
@@ -350,6 +445,15 @@ public static class ReplayBench
         _noteLate = _journalType.GetMethod("NoteLate", all);
         _noteReplayUsed = _journalType.GetMethod("NoteReplayUsed", all);
         _summary = _journalType.GetMethod("Summary", all);
+        // The journal's methods are compiled before the run, so its host times hold no JIT (the iPhone's build is AOT).
+        foreach (Type type in new[] { _journalType }.Concat(_journalType.GetNestedTypes(all)))
+            foreach (MethodInfo method in type.GetMethods(all | BindingFlags.DeclaredOnly))
+                if (!method.IsAbstract && !method.ContainsGenericParameters)
+                    System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(method.MethodHandle);
+        Type queue = vulkan.GetType("Ryujinx.Graphics.Vulkan.BackgroundCompilationScheduler", true)
+            .GetNestedType("WorkerQueue", BindingFlags.NonPublic | BindingFlags.Public);
+        _prebuildBurst = queue?.GetField("PrebuildBurst", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public) is FieldInfo burst
+            ? (int)burst.GetValue(null) : 0;
         Type policy = vulkan.GetType("Ryujinx.Graphics.Vulkan.EncodingPolicy", true);
         policy.GetProperty("IncrementalArrayDescriptors").SetValue(null, true); // Hogwarts Legacy's policy
         ulong schema = (ulong)_journalType.GetProperty("Schema", all).GetValue(null);
@@ -482,7 +586,7 @@ public static class ReplayBench
         _now = 0;
         foreach (Program p in progs)
         {
-            _offer.Invoke(_journal, new object[] { p.Hash, p.Target });
+            Call("Offer", _offer, new object[] { p.Hash, p.Target });
             Drain();
         }
         bool pumpedAtReady = _readyAt <= 0;
@@ -502,7 +606,7 @@ public static class ReplayBench
             {
                 RunThreadsUntil(_readyAt);
                 pumpedAtReady = true;
-                _pump.Invoke(_journal, null); // PipelineCacheManager.PublishPrimaryCacheReady
+                Call("Pump", _pump, null); // PipelineCacheManager.PublishPrimaryCacheReady
                 Drain();
             }
             RunThreadsUntil(t);
@@ -527,7 +631,7 @@ public static class ReplayBench
                     if (v.ByReplay && !v.UsedReplay)
                     {
                         v.UsedReplay = true; readyUsed++;
-                        _noteReplayUsed.Invoke(_journal, new[] { v.Record });
+                        Call("NoteReplayUsed", _noteReplayUsed, new[] { v.Record });
                         Drain();
                     }
                 }
@@ -541,7 +645,7 @@ public static class ReplayBench
                     stall = item.DoneAt - t;
                     joinMs += stall;
                     v.UsedReplay = true;
-                    _noteLate.Invoke(_journal, new object[] { v.Program.Hash, v.Bytes, (long)Math.Round(stall), true, true, false, false });
+                    Call("NoteLate", _noteLate, new object[] { v.Program.Hash, v.Bytes, (long)Math.Round(stall), true, true, false, false });
                     Drain();
                 }
                 else
@@ -551,7 +655,7 @@ public static class ReplayBench
                     v.Created = true;
                     stall = cost;
                     lateMs += cost;
-                    _noteLate.Invoke(_journal, new object[] { v.Program.Hash, v.Bytes, (long)Math.Round(cost), false, false, false, false });
+                    Call("NoteLate", _noteLate, new object[] { v.Program.Hash, v.Bytes, (long)Math.Round(cost), false, false, false, false });
                     Drain();
                 }
             }
@@ -596,6 +700,8 @@ public static class ReplayBench
             ["memoryHolds"] = JournalLong("MemoryHolds"),
             ["activePrograms"] = JournalLong("ActivePrograms"),
             ["creditedReplays"] = JournalLong("CreditedReplays"),
+            ["prebuildBurst"] = _prebuildBurst,
+            ["scheduleDigest"] = _scheduleDigest.ToString("x16"),
             ["renderStallMs"] = Math.Round(stallMs),
             ["renderStalls33"] = stalls33,
             ["renderStalls100"] = stalls100,
@@ -613,6 +719,7 @@ public static class ReplayBench
             ["conserved"] = conserved,
             ["planned"] = planned,
             ["summary"] = text,
+            ["hostUs"] = HostUs(),
         };
         Console.WriteLine(JsonSerializer.Serialize(result));
         try { Directory.Delete(dir, true); } catch { }
