@@ -511,6 +511,10 @@
       {
         "commit": "f5dc1538fcbf7543883e92105b491f2cd68085bf",
         "note": "build: pin authenticated MeloNX 853 stability core [skip ci]"
+      },
+      {
+        "commit": "28ed49523de3f51a7618c155bff7431a64508a78",
+        "note": "build: pin authenticated S2Arm 0603 UMA and native pacing [skip ci]"
       }
     ],
     "sourceOnly": []
