@@ -3,27 +3,51 @@
  "physicalDeviceTested": false,
  "decisionsCompared": 20000,
  "skipsCompared": 3408,
+ "targetCap": 3,
  "model": {
-  "starvedMsPerMin": [
-   866.9950738916258,
-   346.79802955665025
-  ],
-  "dspSkipped": [
-   644,
-   239
-  ],
-  "adaptiveLatencyMaxMs": 52.66571474363445
+  "independent": {
+   "starvedMsPerMin": [
+    866.9950738916258,
+    416.15763546798036
+   ],
+   "dspSkipped": [
+    644,
+    288
+   ],
+   "adaptiveLatencyMaxMs": 51.66571474354714,
+   "latencyP50ControlCappedUncapped": [
+    18.620640127919614,
+    32.57137878317735,
+    39.769279202853795
+   ]
+  },
+  "bursts": {
+   "starvedMsPerMin": [
+    988.3743842364529,
+    517.0443349753693
+   ],
+   "dspSkipped": [
+    727,
+    361
+   ],
+   "adaptiveLatencyMaxMs": 52.98366064747097,
+   "latencyP50ControlCappedUncapped": [
+    18.11355992822064,
+    33.63675186508044,
+    40.37962819194945
+   ]
+  }
  },
  "sourceBaseline": {
   "src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs": "508ae3106a3c746d51ea850e737f4428fa170893985ac08f274481055fa5f6b8"
  },
  "inputs": {
-  "build-utils/melonx/adapt_audio_catchup_bounds.py": "ad0bdf710d76fe9d07c37306f6cd6067e600e807962c0f1f595afdc154a13568",
-  "tools/melonx/audio_cushion_sim.py": "d17e4567f707d0fa09e4b35be0ba5ba3921cd7c8e9b4f113b006295947461b2f",
-  "test/melonx_audio_catchup_bounds_test.py": "4cb8db4b6bd4eca725030eba7ea4e4a2c636ef9d608da197eaea0d7e360c7da0",
-  "test/melonx_adapter_control.py": "ab5b067ffbedc83e5f4668632539a8143d14a08a64a8148d420961253d63d07e"
+  "build-utils/melonx/adapt_audio_catchup_bounds.py": "ca05187d4d46784da86dc80d33f5edddbc2846c6a29987e53102cc9df8d23e26",
+  "tools/melonx/audio_cushion_sim.py": "d45e8d5dd64ea2802868ba1da83c9427820afa48fce4b4b2b7b74c89a361b1c7",
+  "test/melonx_audio_catchup_bounds_test.py": "624d7cae8790a3c43aa6c1ccc2a8e747d285194516ac640c4f40045ffe490998",
+  "test/melonx_adapter_control.py": "62a2d3881b21c3050821c029a75f53d43449f5c0023563062bdf97c69bfc316e"
  },
  "postimages": {
-  "src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs": "495f3591ab7cd133bf8398ea817624a75e8d2ef9fb910c09e6d196d0b2cf0a17"
+  "src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs": "087e526bd7e77f7367071f3aaba05ee6be5de200700d46ceb3c4ea1780b7f9ad"
  }
 }

@@ -121,7 +121,7 @@ entrées et exige les mêmes décisions et le même état que le modèle à chaq
 | F thermique | 43/199 relevés en serious | aucun gain revendiqué ; travail déplacé vers le worker d'arrière-plan | bloqué : mesure appareil |
 | G stabilité | aucun VK_ERROR relevé (sous-ensemble) | conservation du journal vérifiée, fermeture (`Stop`) et formats inchangés ; build-smoke 46285921932 réussi (NativeAOT, ABI, sessions simulateur), cœur non épinglé | à valider iPhone + SSBU |
 
-### Outillage de test : défaut préexistant (constaté, non corrigé ici)
+### Outillage de test : défaut préexistant (constaté en phase 1, corrigé en phase 2, §5.1)
 
 Depuis `c500a6e9`, `adapt_restore_hogwarts_warmup` épingle ses fichiers dans `PREIMAGES` sans exposer `BASELINE` :
 `melonx_adapter_control.later_sharing()` et `test/melonx_adapter_preimages.py` échouent donc pour tout adaptateur qui
@@ -153,3 +153,153 @@ Outils : `frame_budget.py`, `frame_report.py`, `playability_verdict.py`, `memory
 
 L'objectif jouable (25–30 FPS soutenus) reste **à confirmer sur iPhone** ; ces lots visent les gels de compilation et
 la continuité audio, pas le débit par image.
+
+## 5. Phase 2 — reprise depuis `e01545e6` (29 novembre 2026)
+
+Données nouvelles du mainteneur (agrégats, portées inclusives qui se recouvrent) : `gpuWork` bindings 857,5 Mio /
+4 232 263 appels, compute 723,4 / 185 603, texSync 523,7 / 188 814, arrayDelta 458,8 / 10 853, shader 247,9 / 1 022,
+draw 80,8 / 56 754, dma 26,1 / 111 997, bufLoad 1,4 / 3 649 892 ; profils `[MeloNX:hot]` t=103/123/152 s (13 / 18,8 /
+22,3 FPS : Render 178/122 → 131/169 → 39/261 actifs/attentes, GPU.MainThread 140/160 → 94/206 → 18/282 ; attentes dans
+MeloNXCore et MoltenVK). Lots : `ac09fe2e` (allocations, outillage), `ba834246` (rejeu), `da6c1221` (deuxième worker),
+`b12a041f` (audio). Reçus compacts : [synthèse des bancs](melonx-854-proxy-loop/phase2-summary.json) et un reçu par test
+(dossier [melonx-854-proxy-loop](melonx-854-proxy-loop/)). Rien mesuré sur iPhone, aucune IPA lancée.
+
+### 5.1 Outillage réparé (causes démontrées)
+
+- `adapt_restore_hogwarts_warmup` : `BASELINE = PREIMAGES` (l'absence bloquait `later_sharing()` et le magasin de
+  préimages pour tout adaptateur antérieur).
+- `melonx_variant_replay_all_test` : l'égalité textuelle du `Pump` final, périmée depuis `adapt_replay_active_programs`,
+  remplacée par l'invariant (borne `MaxReplaysPerSession` en vol compris).
+- `melonx_pipeline_variant_replay_test` : préimage `adapt_draw_wait_lanes` du magasin et indentation tolérée.
+- `melonx_display_native_test` : `adapt_streaming_memory`, appliqué après la garde de drain, réécrit sa paire 4 dans
+  `EmbeddedMemory.cs` et lit `HostMemoryBudget.AvailableBytes` ; le test l'inverse d'abord et complète le stub
+  (89 cas réussis, dont `secondCompileWorker`).
+- Tests de rejeu : le sous-arbre copie les fichiers des adaptateurs ultérieurs qui partagent les leurs.
+
+### 5.2 Allocations (priorité critique) — bancs sur le code de production
+
+| Site | Témoin → candidat | Statut |
+| --- | --- | --- |
+| arrayDelta : instantanés des runs delta (`adapt_array_snapshot_classes`, tranches 8192 comptées par référence, ≤ 8 libres) | 3087–19 539 → 0–96 octets par passe sur 5 configurations (−96,9 à −100 %), consommateur 0 o, mêmes appels et contenus backend ; stress 2 M régions, 0 erreur | conservé |
+| texture neuve, suivi mémoire (`adapt_tracking_delegates`) | 2975 → 2783 o par texture (−6,5 %) : fabrique de régions et délégué de handle créés une fois | conservé |
+| bindings : commits stables et changement de handle (moteur réel) | 0 o par paire compute+graphique dans les deux arbres | rien à retirer |
+| compute (≈ 4,1 Ko/appel), texSync | portées inclusives : arrayDelta et texSync y sont imbriqués ; octets **exclusifs** par portée absents des extraits | attribution requise |
+
+Les instantanés retirés sont des objets de vie moyenne (tenus jusqu'à la consommation par le fil de rendu) : candidats
+naturels aux promotions gen1 (86 gen1 pour 132 gen0 en 854). Effet sur la fréquence GC à mesurer sur iPhone.
+
+### 5.3 Rejeu : contre-expertise (`adapt_replay_budget_accounting`)
+
+- Budget total : **rejeté**. Une borne « tout le rejeu ≤ 50 % du temps » ne s'est déclenchée dans aucune des 30
+  exécutions ; un rejeu utilisé remplace la compilation que son draw aurait faite sur le fil de rendu : l'énergie non
+  utilisée reste bornée par `ReplayWorkBudgetMs`.
+- Coût en vol : les rejeux en vol comptent au coût moyen des construits (dépassement du budget spéculatif supprimé).
+- Warm-ups en file : tour de la file basse après `PrebuildBurst` = 2 rejeux (balayage 1–4). queued-warmups, médianes
+  appariées, 5 graines : contre la phase 1 −13 blocages >100 ms, −12 >33 ms, −594 ms, −27 jointures, −61 s de rejeu
+  non utilisé ; contre `fe002c79` **−7 blocages >100 ms (chaque graine −12 à −1 ; phase 1 : +6)**, −2470 ms. Les cinq
+  régimes sans warm-up en file sont identiques par graine. Ordre vérifié sur la `WorkerQueue` de production.
+- Structure sous verrou : `Offer` triait toute la liste prête à chaque programme (95 % du temps du journal sur l'hôte) :
+  fusion ordonnée, 254 → 27 ms par session, p50 322 → 35 µs, ordre identique (empreinte de planification) ; `Activate`
+  (fil de rendu) lisait chaque `Record` (un défaut de cache par entrée) : appariement par cible, p95 de `NoteLate`
+  74 → 48 µs (hôte, appels JIT exclus). Garde 300 ms (`CostlyReplayMs`) : jamais atteinte dans les régimes (≤ 252 ms
+  de moyenne en worker lent) ; réveils : complétions, crédits, activations et résumé par minute relancent `Pump`.
+
+### 5.4 Deuxième worker adaptatif (`adapt_adaptive_compile_worker`, **OFF par défaut**)
+
+Option `secondCompileWorker` de `neostation_melonx_configure_graphics` (Hogwarts seul, identité réelle du contenu).
+OFF : un worker, deux caches worker, ordre de file identique. ON : un second worker qui ne prend un job que s'il est
+admis (suspendu en `serious`/`critical` ou sous 1 Gio de marge, repris après 60 s avec ≥ 1,5 Gio), si le premier est
+occupé, si aucune compilation attendue ne tourne ni n'attend, et dès 8 jobs en file jusqu'à 2 ; arrêt avec la file ;
+ligne `compileWorkers`. Modèle de contention (n compilations à 1/(1+c(n−1))), blocage du fil de rendu contre un
+worker, calibré : c = 0 −47 % (+4 % de CPU de compilation), 0,3 −28 %, 0,6 −18 %, 1,0 +1 % (sans la règle de charge
++33 %), coûts plus dispersés −7 % (sans : +10 %), worker lent −1 % (sans : +7 %). La contention réelle de l'A18 Pro
+(cœurs, `MTLCompilerService`) est inconnue : **à mesurer avant toute activation**. L'interrupteur n'est pas exposé dans
+l'interface Flutter (pas de SDK Flutter ici pour en tester l'ajout) ; le pont Swift transmet la clé.
+
+### 5.5 GPU / MoltenVK : analyse, pas de changement
+
+L'encodage asynchrone (33 735 × 1,71 ms ≈ 57,7 s, ≈ 15 ms/image) coûte du CPU et retarde le départ GPU. Le cœur
+journalise déjà, toutes les 5 s, préparations draw/compute (pipelines, barrières, descripteurs), passes commencées et
+reprises sur le même framebuffer, passes terminées par un dispatch, soumissions et leurs causes, attentes de fences ;
+`RenderDetail` ajoute barrières différées, écritures de descripteurs et **temps GPU réel** (`MetalGpuTimer`,
+`GPUStartTime`/`GPUEndTime` fusionnés), distinct du temps de soumission ; MoltenVK publie ses statistiques toutes les
+300 images. Leviers déjà en place : états de pipeline partagés, écritures de descripteurs mémorisées (patch MoltenVK),
+barrières en passe différées, soumissions strictes espacées de 4 ms, descripteurs de tableaux incrémentaux. Sans ces
+lignes de la session 854 ni Metal ici (Linux), aucun gain d'encodage ne peut être classé : **données manquantes**
+ci-dessous.
+
+### 5.6 Persistance des bibliothèques Metal : audit (MoltenVK v1.4.2 + patch RewindBox)
+
+- Chaîne : shader invité → cache disque Ryujinx (traduction et SPIR-V persistés) → MSL (SPIRV-Cross ; persisté
+  **compressé** dans le `VkPipelineCache` avec la clé du module, la configuration et le résultat de conversion) →
+  `MTLLibrary` (`newLibraryWithSource`, **jamais persistée** par MoltenVK) → état de pipeline.
+- Patch RewindBox déjà actif : bibliothèques lues compilées au **premier usage** (et non au chargement), MSL référencé
+  dans le fichier mappé, états de pipeline identiques partagés. Les 2301 compilations × 86,8 ms de 854 sont donc des
+  premiers usages de la session.
+- Mécanismes réels : `MTLBinaryArchive` conserve les binaires GPU des états de pipeline, pas l'étape MSL → AIR ;
+  `MTLDynamicLibrary` sérialisable exige des sources de type bibliothèque dynamique (non produites par MoltenVK).
+  Le seul réemploi inter-session de `newLibraryWithSource` est le **cache Metal du système**, opaque : le patch
+  consigne 1,3–2,3 s pour charger tout le cache principal avec le cache Metal chaud (IPA 786) contre 49–169 s à froid
+  (816–820) ; 86,8 ms de moyenne en 854 indiquent un cache système froid.
+- Compatibilité : en-tête vendor/device + `pipelineCacheUUID` = révision MoltenVK + iOS majeur/mineur + familles GPU +
+  arguments buffers : une mise à jour mineure d'iOS ou une autre révision MoltenVK invalide le MSL (reconverti depuis
+  SPIR-V). Unicité : par `VkPipelineCache`, clé module + configuration ; les caches worker sont fusionnés dans le
+  principal (bibliothèque compilée conservée).
+- Mesure décisive : deux sessions consécutives sur la **même IPA installée** (lignes `RewindBox lazy cache libraries`
+  et `mslCompile` nombre/moyenne/min). Aucun changement de code justifié avant elle.
+
+### 5.7 Audio : latence ajoutée réduite (`adapt_audio_catchup_bounds` révisé, non encore livré)
+
+Modèle étendu (blocages en rafales, part de chaque cause). La décroissance (5–20 s) ne change rien au rythme de 854
+(≈ 1 GC/s garde les bornes hautes) ; retirer 95 % des réveils tardifs du DSP ne change presque rien ; −20 % de GC
+réduit la famine de 18 % : la latence paie la couverture des pauses gen1 (48,9 ms). Correctif : seuil de saut
+inchangé (jusqu'à 10 périodes, 50 ms), cible plafonnée à 6 (était 8) :
+
+| Modèle (5 graines) | Famine ms/min témoin → v1 → v2 | Latence p50 v1 → v2 | p99 / max |
+| --- | --- | --- | --- |
+| indépendant | 867 → 347 → 416 | 39,8 → 32,6 ms | inchangés (≤ 52 ms) |
+| rafales 70 % / 15 % | 988 → 430 → 517 | 40,4 → 33,6 ms | inchangés |
+| rafales 85 % / 10 % | 988 → 382 → 457 | 40,3 → 32,0 ms | inchangés |
+
+81 à 87 % du gain de famine conservés pour un tiers de latence ajoutée en moins ; tampon borné, cadence du DSP
+inchangée (synchro A/V : à vérifier en cinématique).
+
+### 5.8 Symboles et données manquantes (précis)
+
+- Symboles exacts disponibles : artefact `15314729214` (run 46272589450, moteur `fe002c79`, expire le 27/02/2027),
+  `Ryujinx.Library.symbols.txt.gz` du binaire MeloNXCore de l'IPA 854. MoltenVK reconstruit : artefact `14955866403`
+  (run 45466266941, binaire `4887c9b7…`, expire le 24/12/2026) ; l'identité MoltenVK embarquée dans l'IPA 854 reste à
+  lire dans son `MeloNX-native-identity.json`.
+- **Non symbolisé** : les extraits ne donnent que des comptes par fil. Requis : les lignes brutes L4454–4460,
+  L4525–4531 et L4871–4877 avec leurs paires `module+offset`. Aucun binaire différent ne sera utilisé.
+- GPU : les lignes « Vulkan render stages », `RenderDetail` et temps GPU de toutes les fenêtres 854, les blocs de
+  statistiques MoltenVK (encodage par command buffer, soumissions).
+- Mémoire : octets exclusifs par portée `gpuWork`, gen0/gen1 par fenêtre après les lots.
+
+### 5.9 Synthèse phase 2
+
+| Axe | Avant (854 / phase 1) | Après (proxy hôte) | Statut |
+| --- | --- | --- | --- |
+| A shaders/PSO | queued-warmups +6 blocages >100 ms | −7 contre `fe002c79` (−13 contre phase 1) ; autres régimes identiques | conservé, à valider iPhone |
+| A persistance | 2301 × 86,8 ms MSL → MTLLibrary | audit : seul le cache Metal système persiste ; compilation au premier usage déjà active | bloqué : 2 sessions même IPA |
+| B GPU | encodage ≈ 15 ms/image | instrumentation existante recensée ; aucun levier classable | bloqué : lignes GPU 854 |
+| C CPU/runtime | `Offer` 254 ms/session sous verrou | 27 ms ; `NoteLate` p95 −35 % | conservé |
+| C 2e worker | 1 worker (6 cœurs) | modèle −47 % (c=0) à +1 % (c=1) | expérimental OFF |
+| D allocations | arrayDelta 458,8 Mio | instantanés −96,9 à −100 % ; texture neuve −6,5 % | conservé, effet GC à mesurer |
+| E audio | p50 39,8 ms (v1) | 32,6–33,6 ms, 81–87 % du gain gardé | conservé (v2) |
+| F thermique | 43/199 relevés `serious` | admission thermique du 2e worker ; rien revendiqué | bloqué : appareil |
+| G stabilité | — | arrêt du worker garé 1 ms, contrats 561 contrôles, 164 adaptateurs en ordre | build-smoke ci-dessous |
+
+### 5.10 Validation iPhone (en plus du §4) et non-régression SSBU
+
+- A/B `secondCompileWorker` OFF/ON, mêmes conditions : ligne `compileWorkers` (jobs, temps admis, suspensions),
+  durée moyenne des rejeux (contention : +50 % ou plus avec deux workers ⇒ laisser OFF), temps en `serious`, FPS à
+  15–20 min.
+- Rejeu : ligne `Pipeline variants` (warm-ups joints, prêts avant draw) ; warm-ups en file seulement si le cache disque
+  est froid.
+- Audio : famines/min, latence (`audio` de `MeloNX-performance.log`), ligne `catchUpBounds` ≤ 10/6.
+- Persistance : deux lancements consécutifs sans réinstaller.
+- SSBU (non-régression) : le worker adaptatif ne s'applique pas (Hogwarts seul) ; le tour des warm-ups n'agit que si
+  des warm-ups attendent derrière des rejeux ; un titre sans blocage garde les bornes audio 5/3 ; allocations : mêmes
+  appels et contenus. À contrôler : famines et latence audio, blocages de compilation >100 ms, temps du premier
+  lancement.

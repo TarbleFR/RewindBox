@@ -1,0 +1,1680 @@
+{
+ "result": "passed",
+ "physicalDeviceTested": false,
+ "sourceKind": "finalPreparationWithReversedControl",
+ "model": "tools/melonx/replay_bench (virtual time; host timings of the journal; not iPhone timings)",
+ "seeds": [
+  1,
+  2,
+  3
+ ],
+ "scenarios": {
+  "calibrated": "bg=3,ready=20,launch=25",
+  "slow-worker": "bg=8,ready=20",
+  "queued-warmups": "bg=3,ready=20,warmups=queued"
+ },
+ "queueOrder": {
+  "control": "H,P1,P2,P3,P4,P5,P6,P7,P8,P9,P10,L1,L2,L3",
+  "candidate": "H,P1,P2,L1,P3,P4,L2,P5,P6,L3,P7,P8,P9,P10"
+ },
+ "prebuildBurst": 2,
+ "results": {
+  "calibrated": {
+   "medianStallDeltaMs": 0,
+   "medianStalls100Delta": 0,
+   "offerHostMs": {
+    "control": 230.6,
+    "candidate": 31.54
+   },
+   "runs": {
+    "control": [
+     {
+      "replayed": 1431,
+      "readyBeforeUse": 170,
+      "joinedReplay": 4,
+      "latePlanned": 168,
+      "lateNew": 16,
+      "lateMs": 7330,
+      "renderStallMs": 7361,
+      "renderStalls33": 57,
+      "renderStalls100": 21,
+      "replayMs": 134723,
+      "replayUnusedMs": 119990,
+      "replaysUnused": 1257,
+      "warmupJoins": 0,
+      "skipped": 168,
+      "scheduleDigest": "99265f66fa9b2d7e",
+      "hostUs": {
+       "Completed": {
+        "calls": 1423,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 4.33,
+        "p50": 2.65,
+        "p95": 5.52,
+        "p99": 10.24,
+        "max": 33.17
+       },
+       "NoteLate": {
+        "calls": 180,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 5.19,
+        "p50": 9.53,
+        "p95": 64.23,
+        "p99": 144,
+        "max": 159.38
+       },
+       "NoteReplayUsed": {
+        "calls": 162,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 1.59,
+        "p50": 2.54,
+        "p95": 47.69,
+        "p99": 75.09,
+        "max": 113.7
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 230.6,
+        "p50": 290.33,
+        "p95": 687.08,
+        "p99": 771.3,
+        "max": 1064.77
+       }
+      }
+     },
+     {
+      "replayed": 1543,
+      "readyBeforeUse": 173,
+      "joinedReplay": 7,
+      "latePlanned": 170,
+      "lateNew": 16,
+      "lateMs": 8140,
+      "renderStallMs": 8221,
+      "renderStalls33": 75,
+      "renderStalls100": 20,
+      "replayMs": 136572,
+      "replayUnusedMs": 119944,
+      "replaysUnused": 1363,
+      "warmupJoins": 0,
+      "skipped": 170,
+      "scheduleDigest": "4d08987bb555276f",
+      "hostUs": {
+       "Completed": {
+        "calls": 1535,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 4.95,
+        "p50": 2.88,
+        "p95": 5.85,
+        "p99": 12.02,
+        "max": 53.53
+       },
+       "NoteLate": {
+        "calls": 185,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 6.62,
+        "p50": 45.93,
+        "p95": 78.9,
+        "p99": 134.23,
+        "max": 500.37
+       },
+       "NoteReplayUsed": {
+        "calls": 165,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 1.61,
+        "p50": 2.63,
+        "p95": 50.15,
+        "p99": 98,
+        "max": 109.57
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 235.99,
+        "p50": 306.91,
+        "p95": 672.15,
+        "p99": 782.08,
+        "max": 948.3
+       }
+      }
+     },
+     {
+      "replayed": 1433,
+      "readyBeforeUse": 216,
+      "joinedReplay": 13,
+      "latePlanned": 138,
+      "lateNew": 16,
+      "lateMs": 5349,
+      "renderStallMs": 5607,
+      "renderStalls33": 48,
+      "renderStalls100": 14,
+      "replayMs": 137809,
+      "replayUnusedMs": 120166,
+      "replaysUnused": 1204,
+      "warmupJoins": 0,
+      "skipped": 138,
+      "scheduleDigest": "ff827c9bdd890b77",
+      "hostUs": {
+       "Completed": {
+        "calls": 1425,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 5.57,
+        "p50": 3.65,
+        "p95": 6.66,
+        "p99": 15.89,
+        "max": 54.22
+       },
+       "NoteLate": {
+        "calls": 159,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 5.24,
+        "p50": 36.61,
+        "p95": 69.47,
+        "p99": 349.77,
+        "max": 378.29
+       },
+       "NoteReplayUsed": {
+        "calls": 208,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 1.83,
+        "p50": 2.63,
+        "p95": 40.85,
+        "p99": 68.72,
+        "max": 101.7
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 229.61,
+        "p50": 299.47,
+        "p95": 652.29,
+        "p99": 781.16,
+        "max": 939.87
+       }
+      }
+     }
+    ],
+    "candidate": [
+     {
+      "replayed": 1430,
+      "readyBeforeUse": 170,
+      "joinedReplay": 4,
+      "latePlanned": 168,
+      "lateNew": 16,
+      "lateMs": 7330,
+      "renderStallMs": 7361,
+      "renderStalls33": 57,
+      "renderStalls100": 21,
+      "replayMs": 134704,
+      "replayUnusedMs": 119971,
+      "replaysUnused": 1256,
+      "warmupJoins": 0,
+      "skipped": 168,
+      "scheduleDigest": "f4e509c10413467e",
+      "hostUs": {
+       "Completed": {
+        "calls": 1422,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 5.77,
+        "p50": 3.65,
+        "p95": 6.76,
+        "p99": 15.23,
+        "max": 90.7
+       },
+       "NoteLate": {
+        "calls": 180,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 4.4,
+        "p50": 5.23,
+        "p95": 68.46,
+        "p99": 107.06,
+        "max": 125.5
+       },
+       "NoteReplayUsed": {
+        "calls": 162,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 1.17,
+        "p50": 2.85,
+        "p95": 29.31,
+        "p99": 38.8,
+        "max": 48.4
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 35.73,
+        "p50": 42.7,
+        "p95": 94.61,
+        "p99": 119,
+        "max": 1942.64
+       }
+      }
+     },
+     {
+      "replayed": 1542,
+      "readyBeforeUse": 173,
+      "joinedReplay": 7,
+      "latePlanned": 170,
+      "lateNew": 16,
+      "lateMs": 8140,
+      "renderStallMs": 8221,
+      "renderStalls33": 75,
+      "renderStalls100": 20,
+      "replayMs": 136553,
+      "replayUnusedMs": 119925,
+      "replaysUnused": 1362,
+      "warmupJoins": 0,
+      "skipped": 170,
+      "scheduleDigest": "af71d52da88779c6",
+      "hostUs": {
+       "Completed": {
+        "calls": 1534,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 4.29,
+        "p50": 2.5,
+        "p95": 4.25,
+        "p99": 7.78,
+        "max": 23.79
+       },
+       "NoteLate": {
+        "calls": 185,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 5.31,
+        "p50": 40.52,
+        "p95": 48.52,
+        "p99": 96.82,
+        "max": 330.82
+       },
+       "NoteReplayUsed": {
+        "calls": 165,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 1.08,
+        "p50": 2.47,
+        "p95": 34.73,
+        "p99": 39.34,
+        "max": 39.77
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 31.54,
+        "p50": 39.97,
+        "p95": 84.45,
+        "p99": 107.09,
+        "max": 1366.93
+       }
+      }
+     },
+     {
+      "replayed": 1434,
+      "readyBeforeUse": 216,
+      "joinedReplay": 13,
+      "latePlanned": 138,
+      "lateNew": 16,
+      "lateMs": 5349,
+      "renderStallMs": 5607,
+      "renderStalls33": 48,
+      "renderStalls100": 14,
+      "replayMs": 137842,
+      "replayUnusedMs": 120199,
+      "replaysUnused": 1205,
+      "warmupJoins": 0,
+      "skipped": 138,
+      "scheduleDigest": "b8736f2468a4c8c9",
+      "hostUs": {
+       "Completed": {
+        "calls": 1426,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 6.84,
+        "p50": 3.74,
+        "p95": 6.38,
+        "p99": 15.1,
+        "max": 665.96
+       },
+       "NoteLate": {
+        "calls": 159,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 3.93,
+        "p50": 31.2,
+        "p95": 51.42,
+        "p99": 167.03,
+        "max": 342.16
+       },
+       "NoteReplayUsed": {
+        "calls": 208,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 1.7,
+        "p50": 2.6,
+        "p95": 30.52,
+        "p99": 38.45,
+        "max": 365.54
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 27.67,
+        "p50": 35.58,
+        "p95": 64.92,
+        "p99": 122.62,
+        "max": 1220.01
+       }
+      }
+     }
+    ],
+    "ranked": [
+     {
+      "replayed": 1430,
+      "readyBeforeUse": 170,
+      "joinedReplay": 4,
+      "latePlanned": 168,
+      "lateNew": 16,
+      "lateMs": 7330,
+      "renderStallMs": 7361,
+      "renderStalls33": 57,
+      "renderStalls100": 21,
+      "replayMs": 134704,
+      "replayUnusedMs": 119971,
+      "replaysUnused": 1256,
+      "warmupJoins": 0,
+      "skipped": 168,
+      "scheduleDigest": "f4e509c10413467e",
+      "hostUs": {
+       "Completed": {
+        "calls": 1422,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 7.88,
+        "p50": 2.9,
+        "p95": 11.11,
+        "p99": 17.09,
+        "max": 1907.54
+       },
+       "NoteLate": {
+        "calls": 180,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 8.09,
+        "p50": 29.77,
+        "p95": 122.75,
+        "p99": 388.13,
+        "max": 759.31
+       },
+       "NoteReplayUsed": {
+        "calls": 162,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 2.29,
+        "p50": 2.76,
+        "p95": 70.59,
+        "p99": 117.38,
+        "max": 215.6
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 296.68,
+        "p50": 300.83,
+        "p95": 1097.44,
+        "p99": 2353.08,
+        "max": 3481.16
+       }
+      }
+     },
+     {
+      "replayed": 1542,
+      "readyBeforeUse": 173,
+      "joinedReplay": 7,
+      "latePlanned": 170,
+      "lateNew": 16,
+      "lateMs": 8140,
+      "renderStallMs": 8221,
+      "renderStalls33": 75,
+      "renderStalls100": 20,
+      "replayMs": 136553,
+      "replayUnusedMs": 119925,
+      "replaysUnused": 1362,
+      "warmupJoins": 0,
+      "skipped": 170,
+      "scheduleDigest": "af71d52da88779c6",
+      "hostUs": {
+       "Completed": {
+        "calls": 1534,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 5.38,
+        "p50": 3.31,
+        "p95": 6.72,
+        "p99": 14.09,
+        "max": 80.58
+       },
+       "NoteLate": {
+        "calls": 185,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 7.42,
+        "p50": 45.85,
+        "p95": 101.06,
+        "p99": 299.04,
+        "max": 361.26
+       },
+       "NoteReplayUsed": {
+        "calls": 165,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 1.92,
+        "p50": 2.71,
+        "p95": 54.93,
+        "p99": 137.44,
+        "max": 219.54
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 325.37,
+        "p50": 431.44,
+        "p95": 910.6,
+        "p99": 1107.35,
+        "max": 1871.31
+       }
+      }
+     },
+     {
+      "replayed": 1434,
+      "readyBeforeUse": 216,
+      "joinedReplay": 13,
+      "latePlanned": 138,
+      "lateNew": 16,
+      "lateMs": 5349,
+      "renderStallMs": 5607,
+      "renderStalls33": 48,
+      "renderStalls100": 14,
+      "replayMs": 137842,
+      "replayUnusedMs": 120199,
+      "replaysUnused": 1205,
+      "warmupJoins": 0,
+      "skipped": 138,
+      "scheduleDigest": "b8736f2468a4c8c9",
+      "hostUs": {
+       "Completed": {
+        "calls": 1426,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 6.29,
+        "p50": 3.35,
+        "p95": 8.67,
+        "p99": 19.06,
+        "max": 145.14
+       },
+       "NoteLate": {
+        "calls": 159,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 7.82,
+        "p50": 61.94,
+        "p95": 113.52,
+        "p99": 183.35,
+        "max": 490.83
+       },
+       "NoteReplayUsed": {
+        "calls": 208,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 2.73,
+        "p50": 3.2,
+        "p95": 75.01,
+        "p99": 100.44,
+        "max": 102.83
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 314.1,
+        "p50": 420.66,
+        "p95": 905.14,
+        "p99": 1031.98,
+        "max": 1202.81
+       }
+      }
+     }
+    ]
+   }
+  },
+  "slow-worker": {
+   "medianStallDeltaMs": 0,
+   "medianStalls100Delta": 0,
+   "offerHostMs": {
+    "control": 246.18,
+    "candidate": 32.41
+   },
+   "runs": {
+    "control": [
+     {
+      "replayed": 372,
+      "readyBeforeUse": 31,
+      "joinedReplay": 2,
+      "latePlanned": 344,
+      "lateNew": 16,
+      "lateMs": 11923,
+      "renderStallMs": 11977,
+      "renderStalls33": 96,
+      "renderStalls100": 28,
+      "replayMs": 132078,
+      "replayUnusedMs": 119562,
+      "replaysUnused": 339,
+      "warmupJoins": 0,
+      "skipped": 0,
+      "scheduleDigest": "2e83c7c870c2ffe4",
+      "hostUs": {
+       "Completed": {
+        "calls": 364,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 1.24,
+        "p50": 3.64,
+        "p95": 4.98,
+        "p99": 9.96,
+        "max": 16.34
+       },
+       "NoteLate": {
+        "calls": 354,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 6.54,
+        "p50": 3.69,
+        "p95": 52.16,
+        "p99": 73.2,
+        "max": 118.24
+       },
+       "NoteReplayUsed": {
+        "calls": 23,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 0.22,
+        "p50": 2.58,
+        "p95": 44.43,
+        "p99": 44.45,
+        "max": 44.45
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 220.24,
+        "p50": 286.79,
+        "p95": 636.18,
+        "p99": 727.51,
+        "max": 833.95
+       }
+      }
+     },
+     {
+      "replayed": 557,
+      "readyBeforeUse": 142,
+      "joinedReplay": 12,
+      "latePlanned": 268,
+      "lateNew": 16,
+      "lateMs": 9598,
+      "renderStallMs": 10521,
+      "renderStalls33": 97,
+      "renderStalls100": 18,
+      "replayMs": 133527,
+      "replayUnusedMs": 107773,
+      "replaysUnused": 403,
+      "warmupJoins": 0,
+      "skipped": 267,
+      "scheduleDigest": "9e7f47371806f301",
+      "hostUs": {
+       "Completed": {
+        "calls": 549,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 2.34,
+        "p50": 3.7,
+        "p95": 8.36,
+        "p99": 16.54,
+        "max": 54.27
+       },
+       "NoteLate": {
+        "calls": 288,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 11.57,
+        "p50": 7.52,
+        "p95": 98.48,
+        "p99": 142.33,
+        "max": 516.19
+       },
+       "NoteReplayUsed": {
+        "calls": 134,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 0.75,
+        "p50": 3.18,
+        "p95": 13.45,
+        "p99": 78.6,
+        "max": 84.54
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 266.3,
+        "p50": 290.45,
+        "p95": 879.24,
+        "p99": 1035.65,
+        "max": 1779.31
+       }
+      }
+     },
+     {
+      "replayed": 576,
+      "readyBeforeUse": 122,
+      "joinedReplay": 12,
+      "latePlanned": 235,
+      "lateNew": 16,
+      "lateMs": 10127,
+      "renderStallMs": 11440,
+      "renderStalls33": 92,
+      "renderStalls100": 33,
+      "replayMs": 139152,
+      "replayUnusedMs": 117260,
+      "replaysUnused": 442,
+      "warmupJoins": 0,
+      "skipped": 235,
+      "scheduleDigest": "e31f56e1eb961a1f",
+      "hostUs": {
+       "Completed": {
+        "calls": 568,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 2.32,
+        "p50": 3.6,
+        "p95": 6.19,
+        "p99": 11.35,
+        "max": 169.88
+       },
+       "NoteLate": {
+        "calls": 255,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 6.78,
+        "p50": 5.04,
+        "p95": 77.26,
+        "p99": 121.87,
+        "max": 224.89
+       },
+       "NoteReplayUsed": {
+        "calls": 114,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 0.53,
+        "p50": 2.7,
+        "p95": 7.97,
+        "p99": 34.09,
+        "max": 153.59
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 246.18,
+        "p50": 308.17,
+        "p95": 775.37,
+        "p99": 902.69,
+        "max": 1035.79
+       }
+      }
+     }
+    ],
+    "candidate": [
+     {
+      "replayed": 372,
+      "readyBeforeUse": 31,
+      "joinedReplay": 2,
+      "latePlanned": 344,
+      "lateNew": 16,
+      "lateMs": 11923,
+      "renderStallMs": 11977,
+      "renderStalls33": 96,
+      "renderStalls100": 28,
+      "replayMs": 132078,
+      "replayUnusedMs": 119562,
+      "replaysUnused": 339,
+      "warmupJoins": 0,
+      "skipped": 0,
+      "scheduleDigest": "2e83c7c870c2ffe4",
+      "hostUs": {
+       "Completed": {
+        "calls": 364,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 1.54,
+        "p50": 3.84,
+        "p95": 7.27,
+        "p99": 13.61,
+        "max": 25.84
+       },
+       "NoteLate": {
+        "calls": 354,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 7.35,
+        "p50": 4.64,
+        "p95": 60.5,
+        "p99": 82.78,
+        "max": 150.01
+       },
+       "NoteReplayUsed": {
+        "calls": 23,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 0.22,
+        "p50": 2.66,
+        "p95": 40.95,
+        "p99": 51.22,
+        "max": 51.22
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 34.31,
+        "p50": 42.89,
+        "p95": 91.04,
+        "p99": 108.15,
+        "max": 1744.67
+       }
+      }
+     },
+     {
+      "replayed": 557,
+      "readyBeforeUse": 142,
+      "joinedReplay": 12,
+      "latePlanned": 268,
+      "lateNew": 16,
+      "lateMs": 9598,
+      "renderStallMs": 10521,
+      "renderStalls33": 97,
+      "renderStalls100": 18,
+      "replayMs": 133527,
+      "replayUnusedMs": 107773,
+      "replaysUnused": 403,
+      "warmupJoins": 0,
+      "skipped": 267,
+      "scheduleDigest": "9e7f47371806f301",
+      "hostUs": {
+       "Completed": {
+        "calls": 549,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 2.23,
+        "p50": 3.47,
+        "p95": 7.71,
+        "p99": 16.36,
+        "max": 56.89
+       },
+       "NoteLate": {
+        "calls": 288,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 8.55,
+        "p50": 6.13,
+        "p95": 64.12,
+        "p99": 101.35,
+        "max": 400.72
+       },
+       "NoteReplayUsed": {
+        "calls": 134,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 0.58,
+        "p50": 2.97,
+        "p95": 3.83,
+        "p99": 52.9,
+        "max": 54.07
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 32.41,
+        "p50": 41.4,
+        "p95": 85.54,
+        "p99": 97.67,
+        "max": 1606.17
+       }
+      }
+     },
+     {
+      "replayed": 576,
+      "readyBeforeUse": 122,
+      "joinedReplay": 12,
+      "latePlanned": 235,
+      "lateNew": 16,
+      "lateMs": 10127,
+      "renderStallMs": 11440,
+      "renderStalls33": 92,
+      "renderStalls100": 33,
+      "replayMs": 139152,
+      "replayUnusedMs": 117260,
+      "replaysUnused": 442,
+      "warmupJoins": 0,
+      "skipped": 235,
+      "scheduleDigest": "e31f56e1eb961a1f",
+      "hostUs": {
+       "Completed": {
+        "calls": 568,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 1.77,
+        "p50": 2.91,
+        "p95": 5.73,
+        "p99": 8.86,
+        "max": 12.06
+       },
+       "NoteLate": {
+        "calls": 255,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 5.55,
+        "p50": 4.23,
+        "p95": 48.71,
+        "p99": 69.41,
+        "max": 123.59
+       },
+       "NoteReplayUsed": {
+        "calls": 114,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 0.4,
+        "p50": 2.48,
+        "p95": 2.98,
+        "p99": 39.6,
+        "max": 57.49
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 25.2,
+        "p50": 30.6,
+        "p95": 67.19,
+        "p99": 79.18,
+        "max": 1232.52
+       }
+      }
+     }
+    ],
+    "ranked": [
+     {
+      "replayed": 372,
+      "readyBeforeUse": 31,
+      "joinedReplay": 2,
+      "latePlanned": 344,
+      "lateNew": 16,
+      "lateMs": 11923,
+      "renderStallMs": 11977,
+      "renderStalls33": 96,
+      "renderStalls100": 28,
+      "replayMs": 132078,
+      "replayUnusedMs": 119562,
+      "replaysUnused": 339,
+      "warmupJoins": 0,
+      "skipped": 0,
+      "scheduleDigest": "2e83c7c870c2ffe4",
+      "hostUs": {
+       "Completed": {
+        "calls": 364,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 1.28,
+        "p50": 3.66,
+        "p95": 5.77,
+        "p99": 9.45,
+        "max": 34.65
+       },
+       "NoteLate": {
+        "calls": 354,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 7.05,
+        "p50": 3.96,
+        "p95": 59.78,
+        "p99": 86.54,
+        "max": 245.04
+       },
+       "NoteReplayUsed": {
+        "calls": 23,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 0.24,
+        "p50": 2.58,
+        "p95": 45.7,
+        "p99": 53.27,
+        "max": 53.27
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 268.68,
+        "p50": 380.36,
+        "p95": 704.24,
+        "p99": 853.82,
+        "max": 1056.36
+       }
+      }
+     },
+     {
+      "replayed": 557,
+      "readyBeforeUse": 142,
+      "joinedReplay": 12,
+      "latePlanned": 268,
+      "lateNew": 16,
+      "lateMs": 9598,
+      "renderStallMs": 10521,
+      "renderStalls33": 97,
+      "renderStalls100": 18,
+      "replayMs": 133527,
+      "replayUnusedMs": 107773,
+      "replaysUnused": 403,
+      "warmupJoins": 0,
+      "skipped": 267,
+      "scheduleDigest": "9e7f47371806f301",
+      "hostUs": {
+       "Completed": {
+        "calls": 549,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 2.38,
+        "p50": 3.33,
+        "p95": 7.36,
+        "p99": 19.71,
+        "max": 269.19
+       },
+       "NoteLate": {
+        "calls": 288,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 8.2,
+        "p50": 7.53,
+        "p95": 74.4,
+        "p99": 134.96,
+        "max": 397.13
+       },
+       "NoteReplayUsed": {
+        "calls": 134,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 0.79,
+        "p50": 2.61,
+        "p95": 18.32,
+        "p99": 97.54,
+        "max": 106.88
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 252.46,
+        "p50": 345.71,
+        "p95": 687.53,
+        "p99": 777.49,
+        "max": 899.72
+       }
+      }
+     },
+     {
+      "replayed": 576,
+      "readyBeforeUse": 122,
+      "joinedReplay": 12,
+      "latePlanned": 235,
+      "lateNew": 16,
+      "lateMs": 10127,
+      "renderStallMs": 11440,
+      "renderStalls33": 92,
+      "renderStalls100": 33,
+      "replayMs": 139152,
+      "replayUnusedMs": 117260,
+      "replaysUnused": 442,
+      "warmupJoins": 0,
+      "skipped": 235,
+      "scheduleDigest": "e31f56e1eb961a1f",
+      "hostUs": {
+       "Completed": {
+        "calls": 568,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 2.5,
+        "p50": 3.78,
+        "p95": 7.76,
+        "p99": 14.28,
+        "max": 43.36
+       },
+       "NoteLate": {
+        "calls": 255,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 9.02,
+        "p50": 6.27,
+        "p95": 85.29,
+        "p99": 115.4,
+        "max": 216.78
+       },
+       "NoteReplayUsed": {
+        "calls": 114,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 0.5,
+        "p50": 3.13,
+        "p95": 4.74,
+        "p99": 45.54,
+        "max": 73.63
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 299.07,
+        "p50": 368.18,
+        "p95": 884.94,
+        "p99": 1061.88,
+        "max": 1460.13
+       }
+      }
+     }
+    ]
+   }
+  },
+  "queued-warmups": {
+   "medianStallDeltaMs": -594,
+   "medianStalls100Delta": -8,
+   "offerHostMs": {
+    "control": 221.44,
+    "candidate": 25.99
+   },
+   "runs": {
+    "control": [
+     {
+      "replayed": 625,
+      "readyBeforeUse": 139,
+      "joinedReplay": 7,
+      "latePlanned": 231,
+      "lateNew": 16,
+      "lateMs": 10435,
+      "renderStallMs": 22277,
+      "renderStalls33": 194,
+      "renderStalls100": 129,
+      "replayMs": 138121,
+      "replayUnusedMs": 120335,
+      "replaysUnused": 479,
+      "warmupJoins": 121,
+      "skipped": 231,
+      "scheduleDigest": "c1cb4251cb0ddc6f",
+      "hostUs": {
+       "Completed": {
+        "calls": 617,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 2.98,
+        "p50": 3.93,
+        "p95": 10.76,
+        "p99": 21.56,
+        "max": 34.9
+       },
+       "NoteLate": {
+        "calls": 246,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 13.69,
+        "p50": 12.09,
+        "p95": 148.23,
+        "p99": 243.32,
+        "max": 276.85
+       },
+       "NoteReplayUsed": {
+        "calls": 131,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 0.95,
+        "p50": 3.57,
+        "p95": 9.7,
+        "p99": 107.75,
+        "max": 140.63
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 231.07,
+        "p50": 291.2,
+        "p95": 682.23,
+        "p99": 869.65,
+        "max": 1096.39
+       }
+      }
+     },
+     {
+      "replayed": 661,
+      "readyBeforeUse": 166,
+      "joinedReplay": 7,
+      "latePlanned": 249,
+      "lateNew": 16,
+      "lateMs": 9689,
+      "renderStallMs": 23338,
+      "renderStalls33": 217,
+      "renderStalls100": 135,
+      "replayMs": 133822,
+      "replayUnusedMs": 118412,
+      "replaysUnused": 488,
+      "warmupJoins": 131,
+      "skipped": 248,
+      "scheduleDigest": "4255df383a79e9c1",
+      "hostUs": {
+       "Completed": {
+        "calls": 653,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 2.2,
+        "p50": 3.32,
+        "p95": 5.33,
+        "p99": 8.38,
+        "max": 12
+       },
+       "NoteLate": {
+        "calls": 264,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 6.56,
+        "p50": 12.98,
+        "p95": 53.98,
+        "p99": 82.26,
+        "max": 329.99
+       },
+       "NoteReplayUsed": {
+        "calls": 158,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 0.56,
+        "p50": 2.49,
+        "p95": 6.96,
+        "p99": 35.99,
+        "max": 51.23
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 220.58,
+        "p50": 286.32,
+        "p95": 630.86,
+        "p99": 733.87,
+        "max": 863.74
+       }
+      }
+     },
+     {
+      "replayed": 615,
+      "readyBeforeUse": 137,
+      "joinedReplay": 6,
+      "latePlanned": 226,
+      "lateNew": 16,
+      "lateMs": 11205,
+      "renderStallMs": 22580,
+      "renderStalls33": 200,
+      "renderStalls100": 133,
+      "replayMs": 132850,
+      "replayUnusedMs": 120980,
+      "replaysUnused": 472,
+      "warmupJoins": 116,
+      "skipped": 222,
+      "scheduleDigest": "47331e82065f5de6",
+      "hostUs": {
+       "Completed": {
+        "calls": 607,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 1.81,
+        "p50": 2.72,
+        "p95": 4.98,
+        "p99": 10.68,
+        "max": 24.36
+       },
+       "NoteLate": {
+        "calls": 240,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 6.01,
+        "p50": 8.64,
+        "p95": 52.4,
+        "p99": 64.21,
+        "max": 125.67
+       },
+       "NoteReplayUsed": {
+        "calls": 129,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 0.46,
+        "p50": 2.4,
+        "p95": 9.5,
+        "p99": 43.3,
+        "max": 44.08
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 221.44,
+        "p50": 279.11,
+        "p95": 641.88,
+        "p99": 738.8,
+        "max": 967.47
+       }
+      }
+     }
+    ],
+    "candidate": [
+     {
+      "replayed": 427,
+      "readyBeforeUse": 88,
+      "joinedReplay": 1,
+      "latePlanned": 288,
+      "lateNew": 16,
+      "lateMs": 11649,
+      "renderStallMs": 21931,
+      "renderStalls33": 189,
+      "renderStalls100": 122,
+      "replayMs": 71505,
+      "replayUnusedMs": 59684,
+      "replaysUnused": 338,
+      "warmupJoins": 102,
+      "skipped": 288,
+      "scheduleDigest": "1ec435f71d25da27",
+      "hostUs": {
+       "Completed": {
+        "calls": 419,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 1.45,
+        "p50": 2.95,
+        "p95": 7.09,
+        "p99": 10.05,
+        "max": 40.2
+       },
+       "NoteLate": {
+        "calls": 297,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 5.84,
+        "p50": 3.86,
+        "p95": 47.69,
+        "p99": 74.81,
+        "max": 109.9
+       },
+       "NoteReplayUsed": {
+        "calls": 80,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 0.27,
+        "p50": 2.44,
+        "p95": 7.45,
+        "p99": 43.74,
+        "max": 43.74
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 26.58,
+        "p50": 30.98,
+        "p95": 66.77,
+        "p99": 120.63,
+        "max": 1366.4
+       }
+      }
+     },
+     {
+      "replayed": 456,
+      "readyBeforeUse": 124,
+      "joinedReplay": 10,
+      "latePlanned": 288,
+      "lateNew": 16,
+      "lateMs": 10908,
+      "renderStallMs": 22148,
+      "renderStalls33": 205,
+      "renderStalls100": 121,
+      "replayMs": 65248,
+      "replayUnusedMs": 55598,
+      "replaysUnused": 322,
+      "warmupJoins": 102,
+      "skipped": 287,
+      "scheduleDigest": "49c52c14ca5e26c6",
+      "hostUs": {
+       "Completed": {
+        "calls": 448,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 1.45,
+        "p50": 2.86,
+        "p95": 6.34,
+        "p99": 9.67,
+        "max": 18.67
+       },
+       "NoteLate": {
+        "calls": 306,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 6.55,
+        "p50": 3.89,
+        "p95": 45.87,
+        "p99": 54.54,
+        "max": 315.95
+       },
+       "NoteReplayUsed": {
+        "calls": 116,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 0.4,
+        "p50": 2.32,
+        "p95": 3.26,
+        "p99": 40.39,
+        "max": 40.73
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 25.99,
+        "p50": 32.39,
+        "p95": 66.87,
+        "p99": 84.48,
+        "max": 1171.26
+       }
+      }
+     },
+     {
+      "replayed": 456,
+      "readyBeforeUse": 123,
+      "joinedReplay": 7,
+      "latePlanned": 239,
+      "lateNew": 16,
+      "lateMs": 12125,
+      "renderStallMs": 21986,
+      "renderStalls33": 187,
+      "renderStalls100": 125,
+      "replayMs": 70744,
+      "replayUnusedMs": 60363,
+      "replaysUnused": 326,
+      "warmupJoins": 93,
+      "skipped": 239,
+      "scheduleDigest": "9a0cd68d44bcdd50",
+      "hostUs": {
+       "Completed": {
+        "calls": 448,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 1.53,
+        "p50": 2.9,
+        "p95": 7.03,
+        "p99": 10.77,
+        "max": 18.46
+       },
+       "NoteLate": {
+        "calls": 254,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 4.67,
+        "p50": 4.12,
+        "p95": 41.74,
+        "p99": 61.11,
+        "max": 124.26
+       },
+       "NoteReplayUsed": {
+        "calls": 115,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 0.37,
+        "p50": 2.41,
+        "p95": 6.68,
+        "p99": 31.47,
+        "max": 43.23
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 25.46,
+        "p50": 30.67,
+        "p95": 67.74,
+        "p99": 79.27,
+        "max": 1307.4
+       }
+      }
+     }
+    ],
+    "ranked": [
+     {
+      "replayed": 427,
+      "readyBeforeUse": 88,
+      "joinedReplay": 1,
+      "latePlanned": 288,
+      "lateNew": 16,
+      "lateMs": 11649,
+      "renderStallMs": 21931,
+      "renderStalls33": 189,
+      "renderStalls100": 122,
+      "replayMs": 71505,
+      "replayUnusedMs": 59684,
+      "replaysUnused": 338,
+      "warmupJoins": 102,
+      "skipped": 288,
+      "scheduleDigest": "1ec435f71d25da27",
+      "hostUs": {
+       "Completed": {
+        "calls": 419,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 1.55,
+        "p50": 3.24,
+        "p95": 7.83,
+        "p99": 14.84,
+        "max": 25.03
+       },
+       "NoteLate": {
+        "calls": 297,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 7.25,
+        "p50": 4.76,
+        "p95": 77.03,
+        "p99": 121.28,
+        "max": 132.27
+       },
+       "NoteReplayUsed": {
+        "calls": 80,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 0.27,
+        "p50": 2.51,
+        "p95": 3.65,
+        "p99": 58.23,
+        "max": 58.23
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 224.86,
+        "p50": 291.81,
+        "p95": 663.23,
+        "p99": 725.51,
+        "max": 816.25
+       }
+      }
+     },
+     {
+      "replayed": 456,
+      "readyBeforeUse": 124,
+      "joinedReplay": 10,
+      "latePlanned": 288,
+      "lateNew": 16,
+      "lateMs": 10908,
+      "renderStallMs": 22148,
+      "renderStalls33": 205,
+      "renderStalls100": 121,
+      "replayMs": 65248,
+      "replayUnusedMs": 55598,
+      "replaysUnused": 322,
+      "warmupJoins": 102,
+      "skipped": 287,
+      "scheduleDigest": "49c52c14ca5e26c6",
+      "hostUs": {
+       "Completed": {
+        "calls": 448,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 1.59,
+        "p50": 3.17,
+        "p95": 7.66,
+        "p99": 11.52,
+        "max": 19.62
+       },
+       "NoteLate": {
+        "calls": 306,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 7.07,
+        "p50": 4.18,
+        "p95": 52.24,
+        "p99": 78.87,
+        "max": 327.35
+       },
+       "NoteReplayUsed": {
+        "calls": 116,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 0.43,
+        "p50": 2.52,
+        "p95": 5.32,
+        "p99": 45.76,
+        "max": 49.06
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 230.78,
+        "p50": 300.63,
+        "p95": 668.26,
+        "p99": 764.58,
+        "max": 884.51
+       }
+      }
+     },
+     {
+      "replayed": 456,
+      "readyBeforeUse": 123,
+      "joinedReplay": 7,
+      "latePlanned": 239,
+      "lateNew": 16,
+      "lateMs": 12125,
+      "renderStallMs": 21986,
+      "renderStalls33": 187,
+      "renderStalls100": 125,
+      "replayMs": 70744,
+      "replayUnusedMs": 60363,
+      "replaysUnused": 326,
+      "warmupJoins": 93,
+      "skipped": 239,
+      "scheduleDigest": "9a0cd68d44bcdd50",
+      "hostUs": {
+       "Completed": {
+        "calls": 448,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 1.63,
+        "p50": 3.22,
+        "p95": 6.51,
+        "p99": 14.54,
+        "max": 22.53
+       },
+       "NoteLate": {
+        "calls": 254,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 7.23,
+        "p50": 6.41,
+        "p95": 84.62,
+        "p99": 127.88,
+        "max": 183.95
+       },
+       "NoteReplayUsed": {
+        "calls": 115,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 0.44,
+        "p50": 2.51,
+        "p95": 7.99,
+        "p99": 52.95,
+        "max": 55.7
+       },
+       "Offer": {
+        "calls": 727,
+        "gcCalls": 0,
+        "warmupCalls": 8,
+        "totalMs": 277.13,
+        "p50": 388.04,
+        "p95": 726.5,
+        "p99": 799.67,
+        "max": 910.5
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ "sourceBaseline": {
+  "src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs": "20093e91b02566db5beedf0db17bb63208d55af636163d9477c80f9972526591",
+  "src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs": "581ea99edbad6295cc29fa4d2748287337d85e8ec3a9592d449028a747f912d3"
+ },
+ "inputs": {
+  "build-utils/melonx/adapt_replay_budget_accounting.py": "47811e3e93f0256b1df89376c96b2db101e9cd4de19d70563689f54f5e8c53eb",
+  "tools/melonx/replay_bench.py": "eccd00a7cc54d26bddd070783fd0640511158aa7851183c4feb6e7b2757d2f32",
+  "tools/melonx/replay_bench/ReplayBench.cs": "26f8a54e459e185efc6eb2ab328a8475887cf5cf56ad5dcc7d24e971d32d3c98",
+  "test/melonx_adapter_control.py": "62a2d3881b21c3050821c029a75f53d43449f5c0023563062bdf97c69bfc316e",
+  "test/melonx_replay_active_programs_test.py": "58f6e362cfe090c4b619194a80549ee0b982971924aa22d9572ffd0e280eacd5",
+  "test/melonx_replay_budget_accounting_test.py": "e9ade29325727a442bc8b77b939335bc767278c3f2ed8fd94ee0d0c714693075"
+ },
+ "postimages": {
+  "src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs": "19698b362a9af0dff23435c942dd5c855ce99b90728811d07e5c29e7bc3d3eee",
+  "src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs": "c2b10bd4fd2dbbe976e939a4cb7771e5ad3642f575e5005d7e66d4b76b130195"
+ }
+}
