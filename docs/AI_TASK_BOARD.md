@@ -4,9 +4,9 @@
 
 ## Dernière livraison vérifiée
 
-**IPA privée 850**, version interne 0.0.8, source `7658e75c1`, [run 46163092475](https://github.com/TarbleFR/RewindBox/actions/runs/46163092475), 338 125 687 octets, 98 images, 11 bundles. S2Arm jusqu'à 0540 ; XeniaCore reconstruit après purge de son artefact. Autres moteurs réutilisés ; Runner et deux ponts reliés à nouveau. Vérifications hors ligne réussies ; suites Flutter/natives non exécutées. **Aucune validation iPhone de cette IPA, aucun gain FPS établi.**
+**IPA privée 854**, version interne 0.0.8, source `f154be1bf`, [run 46276515267](https://github.com/TarbleFR/RewindBox/actions/runs/46276515267), 338 194 934 octets, 98 images, 11 bundles. S2Arm jusqu’à 0603, MeloNX correctifs Hogwarts 853 ; autres moteurs authentifiés et conservés ou remplacés conformément au manifeste. Six validateurs hors ligne réussis, aucun changement d’image non déclaré. Suites Flutter/natives non exécutées. **Aucune validation iPhone de cette IPA, aucun gain FPS établi.**
 
-Sources de vérité : [reçu 850](evidence/rewind850/delivery.json), [identités embarquées](evidence/rewind850/standard-embedded.json), [manifeste](../build-utils/delivery/850.json). Ces références décrivent la livraison privée, pas une version publique ni une promesse de compatibilité. Pour le code après livraison, vérifier la tête et les pins de `Claude`. Ne pas déduire une livraison d'un commit. La documentation ne change pas la base de livraison.
+Sources de vérité : [reçu 854](evidence/rewind854/delivery.json), [identités embarquées](evidence/rewind854/standard-embedded.json), [manifeste](../build-utils/delivery/854.json). Ces références décrivent la livraison privée, pas une version publique ni une promesse de compatibilité. Pour le code après livraison, vérifier la tête et les pins de `Claude`. Ne pas déduire une livraison d’un commit. La documentation ne change pas la base de livraison.
 
 ## Choisir un moteur
 
@@ -24,7 +24,7 @@ Sources de vérité : [reçu 850](evidence/rewind850/delivery.json), [identités
 
 **Objectif : 60 FPS natifs stables à 1× sur A18 Pro**, notamment MKW 1.0.0, Coupe Champignon 150 cc, quatre circuits, sans effacer les caches ni sacrifier le rendu. Plafond de puissance soutenu : IPA 830, sonde GPU fixe 0,24 → 0,82 ms et ~24 i/s après 15–38 s ; [diagnostic historique](evidence/s2arm-power-wall.md), pas une mesure de 850.
 
-- [Etat CPU/GPU/RAM/thermique/parallellisme/ombres](s2arm-manual-status.md) : IPA 853/moteur 0592 compilee (46260556297), verifiee hors ligne et remise ; nouvelles traces 29/11. Lots 0560-0592 compiles. Contre-expertise 0593-0603 : FI budget GPU, preuve feedback, memoire unifiee et audio, source en attente de compilation. Dernier recu complet 850. Alternance Switch 1/2 et entre titres Switch 2 toujours bloquee. Pistes NoBC non portees documentees.
+- [Etat CPU/GPU/RAM/thermique/parallellisme/ombres](s2arm-manual-status.md) : IPA 854/moteur 0603 compilee (46274321049), livree et verifiee hors ligne (46276515267). Lots 0593-0603 : FI budget GPU, preuve feedback, memoire unifiee et audio. Dernier recu complet 854. Mesures physiques 854 ouvertes ; les observations anterieures concernent 853. Alternance Switch 1/2 et entre titres Switch 2 toujours bloquee. Pistes NoBC non portees documentees.
 - [Pin](../build-utils/s2arm/engine-pin.json) · [registre des patches](../build-utils/s2arm/engine/README.md) · [protocole physique](s2arm-benchmark-protocol.md). Lire le seul axe demandé.
 - Validation physique ouverte : trois fenêtres appariées, scènes identiques, FPS moteur/affichés distincts, p95/p99, pauses >100/500 ms, GPU, mémoire, énergie et chauffe. Endurance 1/5/10/20/30 min ; interpolation écartée pour les mesures natives.
 
