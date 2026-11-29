@@ -16,7 +16,7 @@ dans la mémoire de l'hôte.
    `emit_core.cpp` et `arm64_emit.cpp` de
    [TASEmulators/desmume@b549f71b](https://github.com/TASEmulators/desmume/tree/b549f71b83287f265b6d74b9e77ef5d98a617190),
    pris à cette révision et vérifiés par SHA-256. `arm_emit.cpp` (ARM 32 bits) n'est pas pris.
-2. **Correctif** `arm64-jit-abi.patch` (34 fichiers, +6 363/−396 depuis la cinquième série), un `git diff` contre l'arbre libretro plus ces
+2. **Correctif** `arm64-jit-abi.patch` (34 fichiers, +6 442/−400 depuis la cinquième série), un `git diff` contre l'arbre libretro plus ces
    trois fichiers d'origine. Il crée `utils/arm_jit/rb_cached.cpp`, `rb_a64.h`, `rb_jit.cpp`, `utils/rb_perf.h`,
    `utils/rb_sse2neon.h` et `utils/rb_metal_raster.h`/`.mm`, et modifie aussi le rendu (`rasterize.cpp`, `rasterize.h`, `render3D.cpp`, `render3D.h`,
    `GPU.cpp`, `GPU.h`, `gfx3d.cpp`, `types.h`, les trois fichiers `colorspacehandler`) et la sortie du frontend.
@@ -75,6 +75,7 @@ dans la mémoire de l'hôte.
 | Couche 3D en NEON, tous les modes (`GPU.cpp`) | Copie avec fenêtre, luminosité ±, mode par pixel avec et sans fenêtre (cibles de mélange, effets de BG0) en NEON direct (`RbCompose3DLineNEON`), au lieu de la voie SSE2 traduite ; les blocs opaques ne calculent aucun mélange. Mêmes pixels (cinquième série). |
 | Élargissement et composition en une passe (`GPU.cpp`) | Une ligne native couverte par ces modes est élargie une fois dans une ligne de travail ; chaque pixel du bloc agrandi est écrit une seule fois. Mêmes pixels. |
 | Élargissement en NEON, ×5 à ×10 (`GPU.cpp`) | `CopyLineExpand` par `vqtbl1q_u8` sur les tables de la voie SSSE3, au lieu d'une écriture par pixel. Mêmes pixels. |
+| Écran natif converti directement (`libretro.cpp`) | En 16 bits, hors hybride, à échelle entière : un écran entièrement natif n'est plus agrandi en fin d'image ; la sortie le convertit et le répète depuis son tampon natif (`SwapScreenNative`). Mêmes pixels. |
 
 ## Vérification hors appareil
 
@@ -411,36 +412,44 @@ Changements (`GPU.cpp`, `utils/rb_perf.h`, `frontend/libretro/libretro.cpp`) :
   était vectorielle ; AArch64 copiait pixel par pixel. La même voie en `vqtbl1q_u8` (le `pshufb` d'index < 16 de
   ces tables) élargit les lignes avant la 3D, les tables de fenêtres, la composition différée des BG et, en fin
   d'image, l'écran resté natif (`end`).
+- **Écran resté natif converti directement** (`libretro.cpp`, `SwapScreenNative`) : en 16 bits, hors disposition
+  hybride et à échelle entière, un écran entièrement dessiné à la taille native (souvent l'écran 2D du bas) n'est
+  plus agrandi dans le tampon personnalisé en fin d'image (`SetWillAutoResolveToCustomBuffer(false)`) : la sortie le
+  convertit depuis son tampon 256×192 (même conversion 555 → 565), répète chaque pixel et chaque ligne, et écrit
+  les mêmes pixels. En ×10 : 9,8 Mo écrits en fin d'image et 9,8 Mo relus par la sortie en moins. Les écrans
+  agrandis, les dispositions hybrides, le 32 bits et OpenGL gardent l'agrandissement d'avant ; l'état sauvegardé
+  lit déjà le tampon natif d'un écran non agrandi.
 - **Mesures** ajoutées en fin de ligne `[rb-perf]` : `l3dmode=a/b/c/d/e/f` (lignes natives par voie : copie simple
   — cache packed —, copie avec fenêtre, luminosité, mode par pixel, mode par pixel avec fenêtre, voie SSE2/C++ :
   autre format ou décalage horizontal), `l3dblend` (blocs de 16 pixels qui ont demandé le mélange 3D) et
-  `l3dfused` (lignes élargies et composées en une passe), puis `p50`, `p95` et `p99` de `run` sur les images de la
-  fenêtre. `REWINDBOX_PERF_FRAMES` (600 par défaut) peut être redéfini à la compilation pour un banc.
+  `l3dfused` (lignes élargies et composées en une passe), `p50`, `p95` et `p99` de `run` sur les images de la
+  fenêtre, et `native` (écrans convertis directement depuis la taille native). `REWINDBOX_PERF_FRAMES` (600 par
+  défaut) peut être redéfini à la compilation pour un banc.
 
 Vérification (banc manuel non livré, AGENTS) : cœur de la série précédente (correctif de `70aa2881`) et nouveau
 cœur compilés à l'identique pour Linux AArch64 et exécutés sous qemu-aarch64, interpréteur, 3D synchrone ; ROM DS
 écrite pour l'occasion (C nu ARMv5) qui change à chaque image la 3D (alpha, textures des sept formats, toon et
 surbrillance, ombres, brouillard, contours, fil de fer, W-buffer, perspective, alpha d'effacement) et la 2D autour
 (priorités, cibles de mélange, EVA/EVB/EVY, fenêtres avec et sans effets, décalage de BG0, sprites des quatre modes,
-luminosité maîtresse, captures, changements en milieu d'image) ; canaux PSG et bruit sur l'ARM7.
+luminosité maîtresse, captures, changements en milieu d'image, écrans inversés) ; canaux PSG et bruit sur l'ARM7.
 
-| Réglage | Images | Résultat |
+| Réglage (arbre final, GCC sauf mention) | Images | Résultat |
 |---|---|---|
-| ×1, 4 fils | 200 | images et son identiques |
-| ×2, 2 fils, mémoire de l'hôte | 160 | identiques |
-| ×3, 3 fils | 160 | identiques |
-| ×5, 4 fils, état sauvegardé (image 50) puis rechargé (image 90) | 120 | identiques |
-| ×7, 4 fils, mémoire de l'hôte (cache packed actif) | 96 | identiques |
-| ×4 + 3D 2x | 64 | identiques |
+| ×1, 4 fils, mémoire de l'hôte | 200 | images et son identiques |
+| ×2, 2 fils ; ×3, 3 fils et mémoire de l'hôte | 96 ; 160 | identiques |
+| ×4 + 3D 2x, mémoire de l'hôte | 64 | identiques |
+| ×5, état sauvegardé (image 50) puis rechargé (image 90), mémoire de l'hôte | 120 | identiques |
+| ×7, mémoire de l'hôte (cache packed actif) | 96 | identiques |
 | ×10, 6 fils, mémoire de l'hôte | 48 | identiques |
-| ×6, 4 fils | 64 | identiques |
-| x86-64 (voies SSE2, inchangées), ×4 | 400 | identiques |
-| AArch64 compilé par clang (comme iOS) : ×2 1 fil, ×4, ×8, ×10 6 fils (mémoire de l'hôte de ×4 à ×10) | 160, 128, 64, 40 | identiques |
+| clang (comme iOS) : ×2 1 fil, ×8, ×10 6 fils (mémoire de l'hôte à ×8 et ×10) | 160, 64, 40 | identiques |
+| x86-64 (voies SSE2 inchangées, conversion native sans NEON), ×4, mémoire de l'hôte | 300 | identiques |
 
 Le rendu logiciel sort toujours en 15 bits (`desmume_color_depth` ne s'applique qu'au mode OpenGL, absent du build
 iOS) : hors décalage horizontal de BG0, la couche 3D passe donc toujours par une voie NEON. Les six voies de
-`l3dmode` sont toutes empruntées par la ROM (par exemple ×3 : 258/324/280/1376/1509/2205 lignes,
-18 274 blocs mélangés, 2 632 lignes fusionnées sur 32 images). Temps sous qemu, à titre indicatif seulement (qemu
+`l3dmode` sont toutes empruntées par la ROM (par exemple ×3 : 253/658/66/1997/1354/1816 lignes,
+84 620 blocs mélangés, 3 092 lignes fusionnées et 32 écrans natifs convertis directement sur 32 images). Avant
+l'ajout de la conversion directe, une série équivalente (×1 à ×10, clang ×4) avait déjà donné des images
+identiques pour la composition seule. Temps sous qemu, à titre indicatif seulement (qemu
 émule mal NEON et la mémoire ; ce n'est pas une mesure iPhone) : ×10 `l3d` 116 → 90 ms et `engA` 175 → 123 ms ;
 ×7 `l3d` 54–59 → 34–36 ms et `engA` 102–111 → 56–70 ms. Non vérifié ici : compilation iOS (la CI
 `[libretro-source-cores]` la fait), rendu sur iPhone, 3D asynchrone (non déterministe sur ce banc). Aucun gain de
@@ -466,9 +475,12 @@ scène. Repli : l'IPA précédente.
   plafonnés à 24 Mio, puis oubliés.
 - **Haute résolution interne.** Le rendu reste logiciel par défaut ; le chemin Metal expérimental ne couvre qu'une partie des scènes. En ×10, la 3D, sa composition et la sortie traitent
   4,9 millions de pixels par écran et par image : la fluidité dépend de la scène, et rien n'est mesuré sur iPhone.
-  Restent sur le fil d'émulation : la composition de la couche 3D et des couches 2D au-dessus d'elle, et
-  l'agrandissement de l'écran sans 3D. Un rendu 3D par le GPU demanderait le moteur OpenGL ES 3 de T
-  (`OGLRender_ES3.cpp`), que le fork libretro n'a pas.
+  Restent sur le fil d'émulation : la composition de la couche 3D (en NEON depuis la cinquième série) et des
+  couches 2D au-dessus d'elle, et la conversion des deux écrans vers la mémoire de l'hôte (l'écran resté natif
+  directement depuis sa taille native). Le rastériseur (`rcpu` 39–51 ms par image dans le journal Suikoden ×10)
+  n'a pas changé : chaque bande reparcourt les arêtes depuis le haut de chaque polygone qui la croise (quelques %
+  en ×10, estimation) et ses calculs par fragment restent scalaires. Un rendu 3D par le GPU demanderait le moteur
+  OpenGL ES 3 de T (`OGLRender_ES3.cpp`), que le fork libretro n'a pas.
 
 ## Licences
 
