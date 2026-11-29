@@ -25,8 +25,29 @@ import 'melonx_file_transaction.dart';
 /// MeloNX session (builds 575-576 app.log).
 abstract final class MelonxLibraryScanner {
   static Future<int>? _pending;
-  static Future<int> refresh(SqliteConfigProvider config) =>
-      _pending ??= _refresh(config).whenComplete(() => _pending = null);
+  static bool _pendingAllowsLoad = false;
+
+  /// Automatic browsing must not claim the process's one NativeAOT engine.
+  /// A manual discovery is not swallowed by a passive scan in flight.
+  static Future<int> refresh(
+    SqliteConfigProvider config, {
+    bool allowRuntimeLoad = true,
+  }) {
+    final pending = _pending;
+    if (pending != null) {
+      if (allowRuntimeLoad && !_pendingAllowsLoad) {
+        return pending.then((count) async =>
+            count + await refresh(config, allowRuntimeLoad: true));
+      }
+      return pending;
+    }
+    _pendingAllowsLoad = allowRuntimeLoad;
+    return _pending = _refresh(config, allowRuntimeLoad: allowRuntimeLoad)
+        .whenComplete(() {
+      _pending = null;
+      _pendingAllowsLoad = false;
+    });
+  }
 
   /// Whole-file SHA-256 (lowercase hex), off the root isolate.
   static Future<String> fingerprint(File file) =>
@@ -129,7 +150,10 @@ abstract final class MelonxLibraryScanner {
     await temporary.rename(cache.path);
   }
 
-  static Future<int> _refresh(SqliteConfigProvider config) async {
+  static Future<int> _refresh(
+    SqliteConfigProvider config, {
+    required bool allowRuntimeLoad,
+  }) async {
     if (!_gateRegistered) {
       _gateRegistered = true;
       FrontendMediaGate.instance.register(_gateOwner, _stop);
@@ -235,6 +259,7 @@ abstract final class MelonxLibraryScanner {
                 : await MelonxInternalService.content(
                     'metadata',
                     filePath: location,
+                    loadedOnly: !allowRuntimeLoad,
                   );
             // Native metadata rejects NSPs without a main program; updates and
             // DLC are not games. Never infer a title from an archive filename.
@@ -310,6 +335,8 @@ abstract final class MelonxLibraryScanner {
               // play time and emulator settings continue to refer to this row.
               final oldSettings = await MelonxInternalService.graphicsForGame(
                 moved['rom_path'] as String,
+                verifiedTitleId: info['titleId']?.toString(),
+                loadedOnly: !allowRuntimeLoad,
               );
               if (oldSettings.isNotEmpty)
                 await MelonxInternalService.saveGraphics(location, oldSettings);
@@ -341,6 +368,8 @@ abstract final class MelonxLibraryScanner {
           } on _DiscoveryInterrupted {
             interrupted = true;
           } catch (error) {
+            // Deferred inspection is not an invalid ROM.
+            if (error is PlatformException && error.code == 'runtimeDeferred') continue;
             // A launch refuses content calls: stop, not a per-file failure.
             if (error is PlatformException && error.code == 'busy') {
               interrupted = true;

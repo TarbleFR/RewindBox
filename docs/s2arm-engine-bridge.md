@@ -83,6 +83,22 @@ ARMSX2 bridges are `.mm`, where a comparison is a C++ `bool`. Not observed on a 
 - The plugin can resume the same Switch 2 title after session retirement (patch 0010). A second title requires a new
   process (`engineRestartRequired`). The pinned launch context and the executable pages belong to the original title.
 
+### Host session handoff and passive discovery (29 Nov 2026)
+
+Automatic Switch playlist discovery requests loaded-only metadata on MeloNX's owner queue; uncached titles are deferred
+until explicit discovery or an already resident engine. Cached metadata and file fingerprints remain reusable, and a
+deferred file is not marked invalid. Journal configuration no longer initializes MeloNXCore by itself. A manual discovery
+still loads the Switch engine when necessary, and may therefore reserve the NativeAOT slot for the process.
+
+The shared GameLaunchManager owns a session generation, cancels the initial polling delay and ignores stale callbacks
+and poll replies. No overlapping periodic native checks. On a confirmed normal end, controller reclaim completes before
+the next launch; the existing audio/quarantine handoff remains in place. Native engines and their safety gates are not
+changed by this host update.
+
+This does not implement switching between different Switch 2 titles or unloading/replacing either NativeAOT runtime.
+Those require title-independent executable mappings, a resettable launch context and a proven compatible runtime
+architecture. The same-title park/resume path and the one-runtime-per-process restrictions remain. No iPhone validation.
+
 ### Launch sequence (`launchGame`)
 
 1. Refuse if MeloNX loaded or the active session is still closing. Resume the original title if parked, otherwise

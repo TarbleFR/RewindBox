@@ -21,6 +21,8 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
     // Resolve it from the registrar at launch, never freeze its initial nil value.
     private var registrar: FlutterPluginRegistrar?
     private var runtime: MeloNXRuntimeAPI?
+    // libraryQueue only: configuring host logging must not load NativeAOT.
+    private var pendingCoreJournalPath: String?
     private var host: MeloNXSessionHost?
     private var sessionView: MeloNXMetalSessionViewController?
     private var starting = false
@@ -220,6 +222,14 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
             throw error
         }
         self.runtime = runtime
+        if let path = pendingCoreJournalPath {
+            do {
+                _ = try runtime.content(path:path,operation:9)
+                pendingCoreJournalPath = nil
+            } catch {
+                MeloNXLaunchJournal.record("journal","deferred",detail:String(describing:error))
+            }
+        }
         DispatchQueue.main.async { [weak self] in self?.contentProgress = { runtime.contentProgress() }; self?.contentCancellation = { runtime.cancelContent() } }
         return runtime
     }
@@ -289,7 +299,15 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                     let diagnostics = documents.appendingPathComponent("Diagnostics/Switch",isDirectory:true)
                     try MeloNXLaunchJournal.configureDiagnostics(directory:diagnostics)
                     try MeloNXStdioCapture.configureDiagnostics(directory:diagnostics)
-                    let response = try ensureRuntime().content(path:MeloNXStdioCapture.coreJournalPath ?? path,operation:9)
+                    let journal = MeloNXStdioCapture.coreJournalPath ?? path
+                    pendingCoreJournalPath = journal
+                    guard runtime != nil else {
+                        DispatchQueue.main.async { result(["success":true,"deferred":true]) }
+                        return
+                    }
+                    // The resident-instance check above prevents a passive load.
+                    let response = try ensureRuntime().content(path:journal,operation:9)
+                    pendingCoreJournalPath = nil
                     DispatchQueue.main.async { result(response) }
                 } catch { DispatchQueue.main.async { result(FlutterError(code:"journalUnavailable",message:String(describing:error),details:nil)) } }
             }
@@ -368,7 +386,15 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                 path = request
             }
             let requestPath = path
+            let loadedOnly = arguments["loadedOnly"] as? Bool == true
             libraryQueue.async { [self] in
+                // Decide on the runtime's owner queue, not from stale status.
+                if loadedOnly && runtime == nil {
+                    DispatchQueue.main.async {
+                        result(FlutterError(code:"runtimeDeferred",message:"Switch metadata needs an explicit discovery or an already loaded engine.",details:nil))
+                    }
+                    return
+                }
                 do { let response = try ensureRuntime().content(path:requestPath,operation:operation); DispatchQueue.main.async { result(response) } }
                 catch { DispatchQueue.main.async { result(FlutterError(code:"contentFailed",message:String(describing:error),details:nil)) } }
             }
