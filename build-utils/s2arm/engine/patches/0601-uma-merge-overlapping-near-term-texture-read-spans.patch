@@ -1,0 +1,98 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -19922,18 +19922,53 @@
+ // RewindBox (patch 0397): issue batched MADV_WILLNEED hints across all textures about to be uploaded synchronously
+ //   by pool_seen_scan / pool_left_scan (when >= 2 textures qualify), overlapping kernel flash page-ins with CPU deswizzle.
+ enum { RB_POOL_AHEAD_MAX = 64 };
++typedef struct { const void *mem; uint64_t size; } rb_uma_span;
++static _Atomic int g_rb_uma_spans_option;
++static uint64_t g_rb_uma_spans_saved;
++static uint64_t rb_uma_ahead(const rb_uma_span *spans,int count,int *advised) {
++    uint64_t pages=0; *advised=0;
++    int merge=nvn_rb_thermal_scope() && rb_pacing_setting(&g_rb_uma_spans_option,"S2A_RB_UMA_SPAN_MERGE");
++    for (int i=0;i<count;) {
++        uintptr_t lo=(uintptr_t)spans[i].mem;
++        uint64_t size=spans[i].size;
++        uintptr_t hi=lo+size;
++        int j=i+1;
++        if (merge && hi>lo) for (;j<count;j++) {
++            uintptr_t a=(uintptr_t)spans[j].mem,b=a+spans[j].size;
++            if (b<=a || a>hi || b<lo || MAX(hi,b)-MIN(lo,a)>RB_WN_MAX) break;
++            lo=MIN(lo,a);hi=MAX(hi,b);
++        }
++        uint64_t p=rb_wn_((const void *)lo,(uint64_t)(hi-lo),NULL,NULL,0,0);
++        if (p!=RB_WN_NONE) {
++            pages+=p; *advised+=j-i;
++            if (j-i>1) {
++                uint64_t old=g_rb_uma_spans_saved;
++                g_rb_uma_spans_saved+=(uint64_t)(j-i-1);
++                if (!old || (old>>10)!=(g_rb_uma_spans_saved>>10))
++                    MLOG("[RB-UMA-AHEAD] spans_saved=%llu",(unsigned long long)g_rb_uma_spans_saved);
++            }
++        } else if (j-i>1) {
++            for (int k=i;k<j;k++) {
++                p=rb_wn_(spans[k].mem,spans[k].size,NULL,NULL,0,0);
++                if (p!=RB_WN_NONE) { pages+=p; ++*advised; }
++            }
++        }
++        i=j;
++    }
++    return pages;
++}
+ static void rb_pool_ahead_batch(const int *ids, int count) {
+     if (count < 2 || !rb_pool_scan_ahead_on() || !rb_wn_on() || s2a_guest_fd() < 0 || rb_mem_low()) return;
+-    uint64_t pages = 0;
+-    int advised = 0;
+-    for (int k = 0; k < count; k++) {
++    rb_uma_span spans[RB_POOL_AHEAD_MAX]; int nspans=0;
++    for (int k = 0; k < count && nspans<RB_POOL_AHEAD_MAX; k++) {
+         int id_ = ids[k];
+         if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok) continue;
+         const tex_t *t = &g_treg[id_].t;
+         if (!t->has_layout || !t->mem || !t->L.size || t->d.flags || (t->pool && nvn_sparse_pool(t->pool))) continue;
+-        uint64_t p = rb_wn_(t->mem, t->L.size, NULL, NULL, 0, 0);
+-        if (p != RB_WN_NONE) { advised++; pages += p; }
+-    }
++        spans[nspans++]=(rb_uma_span){t->mem,t->L.size};
++    }
++    int advised=0;
++    uint64_t pages=rb_uma_ahead(spans,nspans,&advised);
+     if (advised) {
+         atomic_fetch_add_explicit(&g_rb_pool_ahead_batches, 1, memory_order_relaxed);
+         atomic_fetch_add_explicit(&g_rb_pool_ahead_tex, (uint64_t)advised, memory_order_relaxed);
+@@ -29064,7 +29099,7 @@
+         cur += h.size;
+     }
+     if (ntid < 2) return;
+-    struct { const void *mem; uint64_t size; } spans[RB_SUB_AHEAD_MAX_TEX];
++    rb_uma_span spans[RB_SUB_AHEAD_MAX_TEX];
+     int nspans = 0;
+     uint64_t total_bytes = 0;
+     pthread_mutex_lock(&g_rmu);
+@@ -29088,12 +29123,8 @@
+     }
+     pthread_mutex_unlock(&g_rmu);
+     if (nspans < 2) return;
+-    uint64_t pages = 0;
+-    int advised = 0;
+-    for (int i = 0; i < nspans; i++) {
+-        uint64_t pg = rb_wn_(spans[i].mem, spans[i].size, NULL, NULL, 0, 0);
+-        if (pg != RB_WN_NONE) { advised++; pages += pg; }
+-    }
++    int advised=0;
++    uint64_t pages=rb_uma_ahead(spans,nspans,&advised);
+     if (advised) {
+         atomic_fetch_add_explicit(&g_rb_sub_ahead_batches, 1, memory_order_relaxed);
+         atomic_fetch_add_explicit(&g_rb_sub_ahead_tex, (uint64_t)advised, memory_order_relaxed);
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -279,6 +279,7 @@
+     atomic_store(&g_rb_sampler_same_option,0); g_rb_sampler_same=0;
+     atomic_store(&g_rb_pf_revalidate_option,0); atomic_store(&g_rb_pf_retryable,0);
+     atomic_store(&g_rb_uma_probe_option,0);
++    atomic_store(&g_rb_uma_spans_option,0); g_rb_uma_spans_saved=0;
+     atomic_store(&g_rb_ubd_merge_option,0); g_rb_ubd_merged=0;
+     atomic_store(&g_rb_state_dedup,0); g_rb_state_repeated=0;
+     atomic_store(&g_rb_push_dedup,0); g_rb_push_repeated=0;

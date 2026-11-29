@@ -1,0 +1,48 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -23213,7 +23213,8 @@
+ // use native attachments if neither the consumer bind nor the original bind
+ // can replace any storage while landing. Query only already published roots;
+ // tex_mtl() may prepare an upload and cannot be used for this lookahead.
+-static _Atomic int g_rb_fair_native_tiles;
++static _Atomic int g_rb_fair_native_tiles,g_rb_nominal_native_tiles;
++static uint64_t g_rb_nominal_tile_proofs;
+ static int rb_tile_native_bind(const p_set_rt *rt) {
+     if (rt->n < 0 || rt->n > 8 || rt->has_dview) return 0;
+     for (int i = 0; i <= rt->n; ++i) {
+@@ -23238,14 +23239,21 @@
+ }
+ static int rb_tile_scale_safe(const p_set_rt *first, const p_set_rt *second) {
+     if (!rs_on()) return 1;
+-    if (!atomic_load_explicit(&rb_fair_seen, memory_order_relaxed) ||
++    const int fair=atomic_load_explicit(&rb_fair_seen,memory_order_relaxed);
++    if ((!fair && !(nvn_rb_thermal_scope() &&
++        rb_pacing_setting(&g_rb_nominal_native_tiles,"S2A_RB_NOMINAL_NATIVE_TILES"))) ||
+         !nvn2_on() || !rb_pacing_setting(&g_rb_fair_native_tiles, "S2A_RB_FAIR_NATIVE_TILES") ||
+         rs_setting() != 1. || rb_drs_enabled() || g_rs_native_draw || (g_enc && g_pass.rs != 1.) ||
+         g_rb_shadow_native || atomic_load_explicit(&g_rb_shadow_pass, memory_order_relaxed)) return 0;
+     pthread_mutex_lock(&g_rs_mu);
+     int pending = g_rs_nbad;
+     pthread_mutex_unlock(&g_rs_mu);
+-    return !pending && rb_tile_native_bind(first) && rb_tile_native_bind(second);
++    int proven=!pending && rb_tile_native_bind(first) && rb_tile_native_bind(second);
++    if (proven && !fair) {
++        uint64_t n=++g_rb_nominal_tile_proofs;
++        if (!(n&(n-1))) MLOG("[RB-NATIVE-TILES] nominal attachment proofs=%llu",(unsigned long long)n);
++    }
++    return proven;
+ }
+ // The normal renderer closes this encoder on SetRT. Inspect only the next
+ // clear and its landing boundary. No submission index is needed.
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -204,6 +204,7 @@
+     for (int i=0; i<RB_BATCH_REASON_COUNT; ++i) atomic_store(&g_rb_mrt_reason[i], 0);
+     atomic_store(&g_rb_tile_options, 0);
+     atomic_store(&g_rb_fair_native_tiles, 0);
++    atomic_store(&g_rb_nominal_native_tiles,0); g_rb_nominal_tile_proofs=0;
+     atomic_store(&g_rb_producer_mode, 0);
+     g_rb_producer_override = -1;
+     atomic_store(&g_rb_pass_stats_mode, 0);
