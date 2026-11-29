@@ -357,6 +357,17 @@ Journal Suikoden Tierkreis du 24/11, iPhone A18 Pro : ×9 (2304×1728), moteur l
 
 Vérification des sources : empreintes des fichiers amont et du patch précédent, reconstruction des contextes et réapplication du nouveau patch vérifiées. La compilation iOS, les images de référence et le ×10 physique stable restent à vérifier ; aucun gain en FPS annoncé.
 
+## Metal 3D — premier backend expérimental iOS ARM64 (29 novembre 2026)
+
+Le fork libretro 95b4d798 ne contient pas le moteur OpenGL ES 3 du DeSmuME récent ; celui-ci dérive de classes et interfaces différentes. RewindBox ajoute une voie de rastérisation native Metal compute plutôt que d'importer directement un renderer incompatible.
+
+- Les listes de polygones, le clipping et les interpolants de lignes proviennent du rastériseur existant. Les spans sont regroupés par tuiles horizontales de 32 pixels dans l'ordre des polygones. Un thread Metal par pixel effectue les tests de profondeur Z, les modes modulation/décalque, les lectures et répétitions de textures et le mélange alpha. Le résultat RGB6665 complet est copié dans le tampon 3D existant ; le rendu 2D et les captures continuent d'utiliser ce tampon.
+- Seules les scènes compatibles en ×7 à ×10, avec effacement uniforme et sans suréchantillonnage, sont candidates. Ombres, toon, fog, edge marking, W-buffer, clear image, texture scaling et texture sampling hack restent sur le CPU. Budgets bornés : 48 Mio de spans, 16 Mio de texels, au plus 96 spans par tuile ; refus d'une allocation, erreur Metal ou valeurs numériques non supportées reviennent au CPU.
+- Option de cœur `desmume_rb_metal_3d` (Metal 3D Experimental, désactivée par défaut en attente de vérification physique). En `auto`, deux candidats ne modifient pas l'image visible ; le CPU dessine les images de référence. Le premier vérifie les pixels et amorce shaders et tampons, sans critère de temps à froid. Adoption uniquement si les deux comparaisons byte à byte sont égales et si le second coût Metal total est inférieur à 6 ms et à 75 % du temps mural du CPU parallèle. Si un rendu adopté dépasse 8 ms, les rendus suivants reviennent au CPU. Un changement de taille ou reset invalide la décision. Ce test ponctuel n'est pas une preuve de parité pour toutes les scènes.
+- Les compteurs `metal_attempt`, `metal_ok`, `metal_frames`, `metal_reject`, `metal_ms` permettent de distinguer essai, validation, vrai rendu Metal, refus et coût total. La première version attend la fin de la commande Metal avant de rendre le tampon au moteur 2D ; une synchronisation asynchrone reste une amélioration à mesurer.
+
+Vérification : empreintes des fichiers amont et reconstruction/réapplication du patch contrôlées. Compilation iOS et exécution du shader, couverture des jeux et comparaison ×10 non encore démontrées. Aucun gain de FPS annoncé.
+
 ## Limites connues
 
 - **`jit` (T).** Temps du fetch non compté et entrelacement des deux CPU par bloc : le temps émulé diffère un peu
@@ -368,7 +379,7 @@ Vérification des sources : empreintes des fichiers amont et du patch précéden
   sépare encore du JIT de T.
 - **Mémoire.** Table d'environ 32 Kio par page de 16 Kio où du code a tourné ; blocs de l'interpréteur en cache
   plafonnés à 24 Mio, puis oubliés.
-- **Haute résolution interne.** Le rendu reste logiciel. En ×10, la 3D, sa composition et la sortie traitent
+- **Haute résolution interne.** Le rendu reste logiciel par défaut ; le chemin Metal expérimental ne couvre qu'une partie des scènes. En ×10, la 3D, sa composition et la sortie traitent
   4,9 millions de pixels par écran et par image : la fluidité dépend de la scène, et rien n'est mesuré sur iPhone.
   Restent sur le fil d'émulation : la composition de la couche 3D et des couches 2D au-dessus d'elle, et
   l'agrandissement de l'écran sans 3D. Un rendu 3D par le GPU demanderait le moteur OpenGL ES 3 de T

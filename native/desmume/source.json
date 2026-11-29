@@ -23,7 +23,7 @@
     }
   },
   "patch": "native/desmume/arm64-jit-abi.patch",
-  "patchSHA256": "d0759da8c59d277194b83ba96103af2e4a6717963c0eec83f17634cb323b23bf",
+  "patchSHA256": "c1150739db1858b081cb99062fb71f179c3850bdf0cacd77c8a0431e7b7ec0a5",
   "abiHeader": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
   "abiHeaderSHA256": "84c59f2484336fa3c64bc68b51177211094083fd411f0b488fee6b79bda6bc22",
   "abiHeaderInTree": "desmume/src/frontend/libretro/rewindbox/RewindBoxLibretroJit.h",
@@ -119,7 +119,8 @@
     "engB=%.2f end=%.2f over16=%llu",
     "rcpu=%.2f t3d=%.2f defer=%llu direct=%llu",
     "desmume_rb_raster_cores",
-    "l3d=%.2f lbg=%.2f lobj=%.2f engAd=%.2f engAn=%.2f runD=%.2f runN=%.2f rqos=%d"
+    "l3d=%.2f lbg=%.2f lobj=%.2f engAd=%.2f engAn=%.2f runD=%.2f runN=%.2f rqos=%d",
+    "desmume_rb_metal_3d"
   ],
   "forbiddenImports": [
     "_vm_protect",
