@@ -1,0 +1,54 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -6725,6 +6725,8 @@ static unsigned g_up_seq;
+ // not fit after that continues in fresh blocks of UP_BLOCK_SIZE as before
+ #define UP_SLOT_BLOCK (4u * 1024u * 1024u)
+ static __strong id<MTLBuffer> g_up_slot_blk[RB_UP_MAX]; static unsigned g_up_cur_slot;   // RewindBox (patch 0082): RB_UP_MAX (3 before)
++static _Atomic int g_rb_up_kept_slot;
++static uint64_t g_rb_up_kept_slot_n;   // RewindBox (patch 0606): batches served by a kept slot block under a small upload share
+ typedef struct {
+     __unsafe_unretained id<MTLBuffer> src;
+     size_t off, row, image;
+@@ -6995,8 +6997,8 @@ static void rb_gov_trim_uploads(void) {
+         g_up_slot_blk[i] = nil;
+         res_remove(buf);
+     }
+-    if (observed != plan) MLOG("[RB-MEM-GOV] owner=upload cap_bytes=%llu slot_bytes=%llu retired_bytes=%llu",
+-        (unsigned long long)cap,(unsigned long long)held,(unsigned long long)freed);
++    if (observed != plan) MLOG("[RB-MEM-GOV] owner=upload cap_bytes=%llu slot_bytes=%llu retired_bytes=%llu kept_slot_batches=%llu",
++        (unsigned long long)cap,(unsigned long long)held,(unsigned long long)freed,(unsigned long long)g_rb_up_kept_slot_n);   // RewindBox (patch 0606)
+     observed = plan; last = frame;
+ }
+ static void rb_up_slots_maint(unsigned next) {
+@@ -7041,6 +7043,19 @@ static id<MTLBuffer> up_alloc(size_t n, size_t *off) {
+     if (ring) return ring;
+     size_t need = (n + 255u) & ~((size_t)255u);
+     uint64_t retainPerSlot = rb_gov_on() ? rb_gov_quota(RB_GOV_UPLOAD)/(unsigned)rb_up_n() : UINT64_MAX;
++    // RewindBox (patch 0606): below a per-slot share of UP_SLOT_BLOCK (governor WARN/CRITICAL), the
++    //   slot's own block was refused here while rb_gov_trim_uploads kept the slot blocks that fit the
++    //   whole upload quota: those stayed resident and idle, and every batch made and retired a new
++    //   block instead. Take the slot's block as it is when it already holds the request: no growth and
++    //   no new allocation, the slot's ownership unchanged (up_begin waited for its previous batch; the
++    //   trim never takes the open batch's slot). Other cases keep the rule below.
++    //   S2A_RB_UPLOAD_KEPT_SLOT=0: as before.
++    if (!g_up_block && rb_gov_on() && MAX(need,(size_t)UP_SLOT_BLOCK) > retainPerSlot &&
++        g_up_slot_blk[g_up_cur_slot] && g_up_slot_blk[g_up_cur_slot].length >= need &&
++        rb_pacing_setting(&g_rb_up_kept_slot,"S2A_RB_UPLOAD_KEPT_SLOT")) {
++        g_up_block = g_up_slot_blk[g_up_cur_slot]; g_up_block_size = g_up_block.length; g_up_block_off = 0;
++        g_rb_up_kept_slot_n++;
++    }
+     if (!g_up_block && need <= UP_BLOCK_SIZE && MAX(need,(size_t)UP_SLOT_BLOCK) <= retainPerSlot) {   // first allocation of the batch: the slot's own block, grown to the next power of two that holds it (a movie frame re-uploaded every frame, 8 MB in Link's Awakening)
+         __strong id<MTLBuffer> *sb = &g_up_slot_blk[g_up_cur_slot];
+         size_t want = UP_SLOT_BLOCK; while (want < need) want <<= 1;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -323,6 +323,7 @@ int nvn_be_shutdown_session(void) {
+     g_up_texs = nil; g_up_keep = nil; g_up_lost = nil; g_up_old = nil;
+     g_nup_blits = g_nup_decs = 0;
+     free(g_up_blits); g_up_blits = NULL; g_up_blitcap = 0;
++    atomic_store(&g_rb_up_kept_slot,0); g_rb_up_kept_slot_n=0;   // RewindBox (patch 0606)
+     atomic_store(&g_rb_upload_merge,0); atomic_store(&g_rb_upload_merged,0);
+     free(g_up_decs); g_up_decs = NULL; g_up_deccap = 0;
+     for (NvArena *a in g_arenas) res_remove(a->buf);

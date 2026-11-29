@@ -51,6 +51,9 @@ static const int control_793 = 0;
 enum { RB_RENDER, RB_COMPUTE };
 static int rb_heap_on(void) { return 1; }
 static int nvn_be_stopping(void) { return 0; }   // patch 0300: archive jobs stand down for a session that is ending; this fixture never ends one
+// The renderer's flag (nvn_mtl.m) that pso_archive.h writes since patch 0539 (and 0611): whether a gate
+// release must wake the writer. This fixture's rb_spec_done does not read it, as before 0539.
+static _Atomic int g_par_wait_gate = 1;
 static int rb_pso_cap_on(void) { return 0; }
 static void rb_pso_track(id ps, unsigned kind, NSString *key, BOOL hit) { (void)ps; (void)kind; (void)key; (void)hit; }
 static void rb_recreated(NSString *key, id ps, uint64_t start) { (void)key; (void)ps; (void)start; }

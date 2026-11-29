@@ -1,0 +1,19 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -10213,9 +10213,14 @@ static void rb_rect_staging_cancel(id<MTLBuffer> stg, BOOL fromRing, int previou
+ }
+ static int pkg_upload_rects_body(const tex_t *t, id<MTLTexture> mt, const rect_list *L) {   // 0 = done
+     if (L->oom) return 1;
+-    if (!L->n) return 0;
+     int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh); if (!bpb) return 1;
+     { uint32_t upf; int ubpp; if (fmt_unpack(t->d.format, &upf, &ubpp)) return 1; }   // stored in another format (fmt_unpack): the caller re-uploads it whole
++    // RewindBox (patch 0610): an empty list is done only for a format tex_bytes_rects can cut into
++    //   rectangles (pages that hold padding alone). 0452 returned done before the two tests above, so the
++    //   expanded 3-component formats (RGB8 / RGB16F / RGB32F: 3, 6 or 12 bytes, never a divisor of 64),
++    //   whose dirty runs give no rectangle at all, had their CPU pages accepted as uploaded: the caller
++    //   committed their page hashes and the host texture kept stale texels for good. As before 0452: whole.
++    if (!L->n) return 64 % bpb ? 1 : 0;
+     uint8_t *rb = rb_pkg_bytes(t, 1);   // RewindBox (patch 0016): a level is read whole below; as pkg_upload_, from a copy when the storage cannot all be read
+     // RewindBox (patch 0452): tight rect-only staging for single-level 2D linear textures avoids
+     // allocating and copying the entire level when only a subset of pages changed.

@@ -1,0 +1,61 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -549,6 +549,7 @@ void nvn_be_begin_session(void) {
+     atomic_store(&g_rb_rect_staging_reclaim,0);
+     atomic_store(&g_rb_pkg_compare_page,0);
+     atomic_store(&rb_gov_next,0);
++    rb_gov_session_reset();   // RewindBox (patch 0604): the next session's first sample publishes its own tier
+     for (unsigned i=0; i<RB_KART_OPTIONS; i++) atomic_store(&rb_kart_settings[i],0);
+     atomic_store_explicit(&rb_pso_session_mode, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_shader_stats_option, 0, memory_order_relaxed);
+diff --git a/graphics/nvn/gfx/nvn/rb_memory_governor.inc b/graphics/nvn/gfx/nvn/rb_memory_governor.inc
+--- a/graphics/nvn/gfx/nvn/rb_memory_governor.inc
++++ b/graphics/nvn/gfx/nvn/rb_memory_governor.inc
+@@ -29,6 +29,7 @@ static _Atomic unsigned rb_gov_plan = (128u << 2) | RB_GOV_WARN;
+ static _Atomic uint64_t rb_gov_next, rb_gov_room = UINT64_MAX;
+ static pthread_mutex_t rb_gov_mu = PTHREAD_MUTEX_INITIALIZER;
+ static uint64_t rb_gov_warn_until, rb_gov_critical_until, rb_gov_recover_since;
++static int rb_gov_measured; // rb_gov_mu: the current session has published a measured tier
+ static _Atomic int rb_gov_all_titles, rb_gov_floor_option;
+ static int rb_gov_all_nvn2(void) {
+     return nvn_rb_thermal_scope() && rb_pacing_setting(&rb_gov_all_titles,"S2A_RB_NVN2_PSO_BUDGET");
+@@ -121,8 +122,7 @@ static void rb_gov_sample(unsigned long event) {
+     // The plan a process starts with is a placeholder for readers that come
+     // before any sample: the first sample publishes what it measured, and the
+     // ten seconds of recovery apply to tiers a sample set.
+-    static int measured; // rb_gov_mu
+-    if (!measured) { measured = 1; before = tier; }
++    if (!rb_gov_measured) { rb_gov_measured = 1; before = tier; }   // RewindBox (patch 0604): once per session
+     if (tier < before) {
+         uint64_t floor = before == RB_GOV_CRITICAL ? (1024ull << 20) : (2304ull << 20);
+         if ((room == UINT64_MAX && !valid) || room < floor || (protect_ws && metal_room < 256 * RB_WS_MIB)) rb_gov_recover_since = 0;
+@@ -154,3 +154,28 @@ static void rb_gov_sample(unsigned long event) {
+         thermal,compressed == UINT64_MAX ? -1ll : (long long)compressed,stressed);
+     pthread_mutex_unlock(&rb_gov_mu);
+ }
++// RewindBox (patch 0604): a RewindBox guest process runs one session after another, and this file's
++//   state outlived the session it measured: the first sample of the next session took the closed
++//   session's tier as its previous one and kept it until ten seconds of recovery (prefetch held, upload
++//   and pipeline quotas of that tier, during the next launch's heaviest streaming). The next session
++//   starts as a process does: placeholder plan, no recovery or compression stress in progress, footprint,
++//   compression and room unknown until sampled, and its first sample publishes what it measures. The
++//   system's pressure events keep their own deadlines (rb_gov_warn_until / rb_gov_critical_until), which
++//   are facts about the device, not about the closed session. S2A_RB_GOV_SESSION_RESET=0: as before.
++static _Atomic int rb_gov_session_option;
++static void rb_gov_session_reset(void) {
++    atomic_store(&rb_gov_session_option, 0);   // the switch is read again for each session, as the other options
++    if (!rb_pacing_setting(&rb_gov_session_option, "S2A_RB_GOV_SESSION_RESET")) return;
++    pthread_mutex_lock(&rb_gov_mu);
++    rb_gov_measured = 0;
++    rb_gov_recover_since = 0;
++#if TARGET_OS_IPHONE
++    rb_gov_stress = (rb_gov_stress_state){0};
++    rb_gov_next_probe = 0;
++    atomic_store_explicit(&rb_gov_compressed, UINT64_MAX, memory_order_release);
++#endif
++    atomic_store_explicit(&rb_gov_footprint, UINT64_MAX, memory_order_release);
++    atomic_store_explicit(&rb_gov_room, UINT64_MAX, memory_order_relaxed);
++    atomic_store_explicit(&rb_gov_plan, (128u << 2) | RB_GOV_WARN, memory_order_release);
++    pthread_mutex_unlock(&rb_gov_mu);
++}

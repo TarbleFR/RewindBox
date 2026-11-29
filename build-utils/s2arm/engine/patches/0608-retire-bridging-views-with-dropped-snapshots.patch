@@ -1,0 +1,42 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -24480,6 +24480,8 @@ typedef struct { __strong id<MTLTexture> t[SNAP_KEEP]; uint64_t used[SNAP_KEEP],
+ static snp_pool_t g_snp_depth = {.budget = 96ull << 20}, g_snp_color = {.budget = 48ull << 20};
+ static void rb_dsnap_forget_storage(id<MTLTexture> tex);
+ static int rb_dsnap_cached_storage(id<MTLTexture> tex);
++static _Atomic int g_rb_fit_snap_retire;
++static uint64_t g_rb_fit_snap_retired;
+ static void snp_drop(snp_pool_t *p, int i, int press) {   // entry i goes, released once the submissions that used it are done
+     // A cached view owns its base. Retire that reference with the same fence
+     // so dropped snapshots really leave their pool's memory budget.
+@@ -24489,6 +24491,21 @@ static void snp_drop(snp_pool_t *p, int i, int press) {   // entry i goes, relea
+         g_fb_view[v] = nil;
+         g_fb_view_base[v] = nil;
+     }
++    // RewindBox (patch 0608): tex_fit's ring of type-bridging views of same-pass snapshots (0424) holds
++    //   strong views, and a view keeps its base: a pool drop (the pressure release drops them all) left up
++    //   to eight snapshot textures allocated and out of the pool's count until eight newer views or the
++    //   session's end. Retire the ring's views of this base with the same fence as the base. The ring is
++    //   touched by the submit thread only (the pressure release runs with no submission open), as
++    //   g_fb_view above. S2A_RB_FIT_SNAP_RETIRE=0: as before.
++    if (rb_pacing_setting(&g_rb_fit_snap_retire, "S2A_RB_FIT_SNAP_RETIRE"))
++        for (int k = 0; k < 8; k++) {
++            id<MTLTexture> view = g_fit_snap[k].view;
++            if (!view || view.parentTexture != p->t[i]) continue;
++            defer_obj_unref(view);
++            g_fit_snap[k].view = nil; g_fit_snap[k].src = nil; g_fit_snap[k].rid = 0; g_fit_snap[k].want = 0;
++            uint64_t n = ++g_rb_fit_snap_retired;
++            if (!(n & (n - 1))) MLOG("[RB-FIT-SNAP] bridging views retired with their dropped snapshot=%llu", (unsigned long long)n);
++        }
+     if (p == &g_snp_depth) rb_dsnap_forget_storage(p->t[i]);
+     defer_obj_release(p->t[i]); p->held -= p->bytes[i]; if (press) p->press++; else p->out++;
+     int l = --p->n; p->t[i] = p->t[l]; p->used[i] = p->used[l]; p->draw[i] = p->draw[l]; p->frame[i] = p->frame[l]; p->bytes[i] = p->bytes[l]; memmove(p->key[i], p->key[l], sizeof p->key[i]); p->t[l] = nil;
+@@ -25008,6 +25025,7 @@ static void rb_reuse_session_reset(void) {
+     g_rb_depth_direct = 0;
+     g_rb_dsnap_pool_hits=g_rb_dsnap_pool_forget=0;
+     rb_fit_snap_reset();   // RewindBox (patch 0424)
++    atomic_store(&g_rb_fit_snap_retire, 0); g_rb_fit_snap_retired = 0;   // RewindBox (patch 0608)
+     snp_pool_t *sp[2] = {&g_snp_depth, &g_snp_color};
+     for (int k = 0; k < 2; k++) { while (sp[k]->n) { int i = --sp[k]->n; res_remove(sp[k]->t[i]); sp[k]->t[i] = nil; } sp[k]->held = 0; }
+     dsnap_stale();
