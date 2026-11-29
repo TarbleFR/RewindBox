@@ -967,7 +967,8 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_shader_cache_parallel_read.py',
                                                      'build-utils/melonx/adapt_descriptor_pool_capacity.py',
                                                      'build-utils/melonx/adapt_pipeline_probe_contention.py',
-                                                     'build-utils/melonx/adapt_hogwarts_steady_path.py'} and
+                                                     'build-utils/melonx/adapt_hogwarts_steady_path.py',
+                                                     'build-utils/melonx/adapt_cache_fence_efficiency.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1045,7 +1046,7 @@ if not args.helpers_only:
     # (249), the nine other files they edit are members already.
     # Second lot after IPA 821: four adapters join them (289); DiskCacheGuestStorage.cs joins the members (250), the
     # seven other files they edit are members already.
-    check(len(frozen['preparationInputs']) == 292 and len(frozen['preparedMembers']) == 250, 'Wrong final composition')
+    check(len(frozen['preparationInputs']) == 293 and len(frozen['preparedMembers']) == 250, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
