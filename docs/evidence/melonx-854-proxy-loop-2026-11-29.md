@@ -305,3 +305,141 @@ inchangée (synchro A/V : à vérifier en cinématique).
   des warm-ups attendent derrière des rejeux ; un titre sans blocage garde les bornes audio 5/3 ; allocations : mêmes
   appels et contenus. À contrôler : famines et latence audio, blocages de compilation >100 ms, temps du premier
   lancement.
+
+## 6. Phase 3 — IPA 855 : énergie par image et 30 FPS (29 novembre 2026)
+
+Reprise depuis `017f3ca7`. Journaux privés (hors dépôt) : `MeloNX-performance`, `-core`, `-launch`, `-stderr`.
+Trois sessions Hogwarts Legacy y sont isolées par PID : IPA 853 (4069, cœur `c45dfa2b`), **854** (5211, `dc18b087`),
+**855** (1370, binaire `3821e2cd…`, source `e335f9f1`). **Aucune mesure iPhone du lot ci-dessous** : tout ce qui est
+« vérifié » l'est par le code, la compilation et des bancs hôtes.
+
+### 6.1 Ce que 854 et 855 permettent de dire
+
+854 et 855 ne sont **pas un A/B** : 203 relevés contre 128, 854 part en `nominal` (`fair` à t=22, `serious` à t=172),
+855 part déjà en `fair` (`serious` à t=124) ; trajets et durées diffèrent. Médianes des relevés par seconde :
+
+| Régime | FPS | CPU processus | W CPU (dont cœurs P) | mJ CPU / image | Horloge moy. / cœurs P | Part sur cœurs P | Attente d'un cœur | Pages décompressées /s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 854 menus (t=20–40) | 22,8 | 162 % | 1,25 (1,19) | 37 | 2,6 / 2,7 GHz | 72 % | 21 % | 165 |
+| 854 jeu (t≥60) | 18,8 | 302 % | 1,10 (0,85) | 56 | 2,0 / 1,8 GHz | 48 % | 84 % | 3 910 |
+| 855 menus (t=20–50) | 27,0 | 177 % | 1,00 (0,93) | 31 | 2,5 / 2,5 GHz | 69 % | 20 % | 181 |
+| 855 jeu (t≥84) | 20,9 | 319 % | 1,12 (0,88) | 51 | 1,9 / 1,6 GHz | 50 % | 71 % | 3 955 |
+
+Définitions vérifiées dans `MeloNXPerfJournal.swift` (`proc_pid_rusage`, `RUSAGE_INFO_V6`) :
+- `hw`, premier champ : cycles ÷ temps CPU du processus, soit l'horloge **moyenne pondérée par le temps CPU, cœurs P
+  et E confondus**, pas la fréquence instantanée des cœurs P (5ᵉ champ) ni E (6ᵉ). Une baisse de ce champ vient
+  autant du glissement vers les cœurs E (3ᵉ champ) que d'une réduction de fréquence.
+- `en` : watts du **travail CPU** du processus (tous cœurs / cœurs P). **L'énergie GPU n'y est pas.** Les mJ par
+  image du tableau sont donc un proxy CPU (`en` ÷ FPS), pas des joules par image.
+- `vm` : pages de 16 Kio décompressées, fautes, pageins ; `sw` : changements de contexte, appels système, réveils.
+- Temps des phases et « GPU busy » : inclusifs et recouvrants ; « GPU busy » (13,6–19,6 ms/image, 32–39 %) est le
+  temps entre `GPUStartTime` et `GPUEndTime`, pas le chemin critique de l'image.
+
+Lecture : la puissance CPU reste ≈ 1,0–1,25 W des menus au jeu alors que le temps CPU triple à horloge plus basse.
+Le jeu coûte ≈ 150–160 ms de temps CPU par image (319 % ÷ 20,9 FPS) : à puissance bornée, le débit s'achète en
+temps CPU par image et en attentes supprimées, pas en fréquence.
+
+### 6.2 Où va une image (855, fenêtres de 5 s en jeu, t=84–151)
+
+| Mesure par image | Valeur | Source |
+| --- | --- | --- |
+| Fil de rendu hôte occupé | 30–33 ms (63 %) | `LogRenderWork` |
+| dont descripteurs des draws / des dispatchs | 10,6 ms / 3,1–3,3 ms (45–70 k descripteurs, ≈ 2 850 sets) | `Vulkan render stages` |
+| dont soumissions | ≈ 4,9 ms (7–8,5 soumissions : sync stricte ≈ 4, attente d'un lecteur 0,4–0,9, présentation 1) | idem |
+| Passes de rendu / reprises du même framebuffer | 78–83 / 14–21 | idem |
+| **Attente d'un sync hôte par les fils invités** | **9–18 ms** (854 : 7–22 ; 853 : 4–17 ; menus : 0) | `sync waits` |
+| GPU occupé | 13,6–19,6 ms | `GPU busy` |
+| Pauses GC éphémères | 40–108 ms toutes les 2–3 s | `gcPause` |
+
+Profil chaud symbolisé de 855 (t=102, 300 échantillons, symboles exacts de l'artefact 15325661292) : le fil
+`<RenderThread_1>` du jeu passe 16 % du temps dans `MultiFenceHolder.WaitForFencesImpl` (≈ 7 ms/image), 40 % de
+son temps d'exécution dans le noyau ; le fil de rendu hôte tourne 49 % du temps, attend le verrou de création de
+pipeline 19 % (profil pris en phase lente, biaisé) et une fence 12 % ; le fil GPU tourne 36 %, attend le fil de
+rendu 37 %, n'a rien à faire 25 %. **Aucun étage n'est saturé** : le débit est borné par des chaînes d'attentes.
+
+Chaîne de l'attente côté jeu (instantanés de gel symbolisés) : lecture mémoire suivie → `RegionHandle.Signal` →
+`BufferModifiedRangeList.WaitForAndFlushRanges` → `SyncManager.Wait`. Le tampon est la destination de la relecture
+d'exposition du jeu (16 octets, `R32G32B32A32Float` 1×1, une par image), copiée sur le GPU depuis
+`adapt_hogwarts_dma_copies`. Trois fois sur quatre, le tampon de commandes de la copie n'est même pas encore soumis
+(soumissions « sync wait » : 27–90 par fenêtre).
+
+### 6.3 Cause retenue et lot livré : `adapt_readback_fence_queue`
+
+Sur la console, la fence posée après la copie se signale quand le GPU l'a exécutée, et le jeu l'interroge avant de
+lire (`FRHIGPUTextureReadback` d'Unreal : `IsReady`, `Lock`, puis copie suivante). Ici l'incrément du syncpoint est
+publié dès que le fil GPU l'a traité : le test réussit trop tôt et la lecture bloque le fil de rendu du jeu jusqu'à
+la fin du travail GPU de l'image.
+
+Changement (politique Hogwarts existante, option `readBackFences`, **vraie par défaut**, `false` rétablit l'état
+antérieur et sert de référence sur le même binaire) :
+- l'incrément qui suit la relecture rejoint la file des incréments (`QueueSyncpointBehindReports`) et n'est publié
+  qu'une fois le sync hôte de la copie signalé, **demandé sans attendre** (`IRenderer.IsSyncSignaled` →
+  `SyncManager.IsSignaled`, essai du verrou au lieu d'attente active, au plus toutes les 0,1 ms) ;
+- borne inchangée de 50 ms, puis publication comme avant ; ordre des incréments et rapports avant incrément
+  inchangés ; tout vidage (attente côté GPU, rapport remplacé, canal retiré, arrêt) publie sans attendre ;
+- **repli automatique** : 8 publications de suite par l'âge coupent le mécanisme pendant 30 s (une ligne de journal
+  à chaque fois), puis il est réessayé : un passage difficile ne le coupe pas pour la session ;
+- **le compositeur garde son instant** : le fence de présentation est sur le même compteur, donc derrière la
+  relecture. Les incréments que la file aurait déjà publiés sont comptés tout de suite pour les attentes de l'hôte
+  (`RegisterHostCallbackOnSyncpoint`, `WaitOnSyncpointForHost`), que `SurfaceFlinger` utilise pour le fence d'image
+  et pour l'acquisition faite par `Window.Present` sur le fil GPU ; seul le jeu voit l'incrément à sa publication.
+
+Contre-expertise du lot pendant son écriture (trois défauts corrigés avant livraison) :
+1. première version : le fence de présentation attendait aussi la fin de la copie — présentation et libération
+   du tampon d'image retardées de la latence GPU, ce qui annulait le gain dans un pipeline borné par ses latences ;
+2. vue « hôte » ajoutée pour le rappel d'image seul : `Window.Present` attend ce même fence de façon bloquante sur
+   le fil GPU, qui est le seul à publier — 3 s de gel par image, évités par `WaitOnSyncpointForHost` ;
+3. une réponse « signalé » n'était pas mémorisée entre deux interrogations rapprochées (publication retardée d'un tour).
+
+Vérifié sur l'hôte (`test/melonx_readback_fence_queue_test.py`, reçu
+[readback-fence-queue-checks.json](melonx-854-proxy-loop/readback-fence-queue-checks.json), préparation finale
+prouvée égale au contrôle plus l'adaptateur) :
+- file : 21 scénarios, 159 contrôles sur les régions compilées de `GpuContext`, `CounterCache`, `GPFifo`,
+  `ThreedClass` (ordre, rapports, borne d'âge, repli, vidages, soumission bornée à 4 ms, vue hôte, journal) et sur
+  les deux blocs écrits dans `SurfaceFlinger.cs` ;
+- gestionnaire : 18 contrôles sur le vrai `SynchronizationManager` de l'assemblage GPU préparé (vues hôte et invité) ;
+- fences : 45 contrôles sur un **périphérique Vulkan réel** (llvmpipe) avec l'assemblage Vulkan préparé — fence non
+  soumise, signalée, tenue par un lecteur (réponse immédiate, jamais d'attente), consommée ; ≈ 125–170 ns par
+  question sur l'hôte ;
+- 17 contrôles de source ; `test/melonx_display_native_test.py` 90 cas (option) ; contrat 561 contrôles, 165
+  adaptateurs en ordre ; `test/melonx_readback_receivers_test.py` 55 contrôles (corrigé : il appliquait les
+  adaptateurs ultérieurs sur un arbre partiel).
+
+**Non vérifié, à mesurer** : que le jeu interroge bien son fence sans bloquer dessus (indice : la lecture arrive
+moins de 4 ms après le traitement de la copie dans trois images sur quatre), l'effet sur les FPS, la latence et
+l'exposition. Attendu si l'hypothèse tient : « sync waits » et soumissions « sync wait » proches de 0 en jeu,
+relectures une image sur deux quand l'hôte a plus d'une image de retard, ≈ 7–10 ms de blocage en moins par image
+sur le fil de rendu du jeu. Si le jeu bloque sur son fence : effet neutre (même attente, déplacée).
+
+### 6.4 Leviers classés (preuve, impact, vérifiabilité sans appareil)
+
+| Levier | Preuve | Décision |
+| --- | --- | --- |
+| Fence de relecture fidèle au matériel | 9–18 ms/image, 3 sessions, chaîne d'appels symbolisée | **livré** (§6.3) |
+| Réutiliser les sets de descripteurs identiques (≈ 14 ms/image de fil de rendu) | volume mesuré ; taux de répétition inconnu | non livré : il faut un compteur de répétition sur appareil |
+| Références des tableaux de textures (2,7 ms/image) | déjà une passe par tableau et par tampon de commandes | rien à retirer sans réduire les soumissions |
+| Espacement des syncs strictes (≈ 4 soumissions/image) | coût connu, effet sur la latence GPU inconnu | réglage à faire sur appareil |
+| Régime lent 855 (t≈90–123 : une lecture de texture synchrone par image, 7–10 ms au fil de rendu, 11–18 ms d'attente du fil GPU) | compteurs DMA : le récepteur n'est jamais « modifié » à la copie suivante | **non expliqué** ; il manque un compteur du chemin de vidage (tampon importé / tampon / lecture de texture, par fil) |
+| Pauses GC 40–108 ms | journal `gcPause` | réglages déjà faits (phases 1–2) ; durée non décomposée |
+| Verrou noyau HLE, `Thread.Yield`, 26–36 k changements de contexte/s | profil chaud | aucun banc hôte représentatif |
+| Pression mémoire (4,3–4,75 Go, 6–10 % libres, ≈ 61 Mio/s décompressés) | `vm`, inventaire mémoire | coût réel (CPU noyau hors comptage du processus) non mesurable ici |
+| Descripteurs dynamiques | — | écarté : invaliderait les caches de pipelines |
+
+Coût de l'instrumentation : lignes toutes les 5 s et profils chauds déclenchés seulement sous 26 FPS ; aucune
+mesure n'en isole le coût, estimé faible (horodatages par draw ≈ 1 % d'un cœur).
+
+### 6.5 Validation iPhone comparative
+
+Même sauvegarde, même trajet (jardins et espace ouvert), mêmes réglages, caches conservés, luminosité et charge
+identiques, appareil refroidi jusqu'à `nominal` avant chaque passe.
+1. **Référence et candidat sur le même binaire** : `readBackFences` à `false` puis à `true` (défaut), sinon IPA 855
+   contre la suivante.
+2. Trois fenêtres comparables par passe : t=2–5 min (à froid, compilations), 14–17 min et 29–32 min (à chaud).
+3. Relever par fenêtre : FPS médian et p10, intervalles >50 ms et >100 ms, `sync waits` et soumissions « sync wait »
+   par image, ligne `Queued syncpoints` (« behind a read-back … published once it completed », « by age »,
+   « stood down N »), `gpuFifoWait`, `en` ÷ FPS (proxy CPU), temps avant `fair` et `serious`, empreinte et pages
+   décompressées.
+4. Énergie complète (GPU inclus) : niveau de batterie sur 30 min à luminosité fixe, ou Instruments « Energy Log » ;
+   le journal ne donne pas de joules par image.
+5. Réfuté, et l'option remise à `false` : FPS inchangés avec `gpuFifoWait` en hausse, « by age » fréquent ou
+   replis répétés, exposition visiblement en retard, latence d'entrée accrue.

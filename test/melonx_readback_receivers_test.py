@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = Path(sys.argv[sys.argv.index('--candidate-source') + 1] if '--candidate-source' in sys.argv else sys.argv[1]).resolve()
 sys.path.insert(0, str(ROOT / 'build-utils/melonx'))
 sys.path.insert(0, str(ROOT / 'test'))
-from melonx_adapter_control import control_source, later_sharing  # noqa: E402
+from melonx_adapter_control import apply_present, control_source, later_sharing  # noqa: E402
 import importlib  # noqa: E402
 _HOLD = []
 FINAL_SOURCE = SOURCE
@@ -80,8 +80,10 @@ with tempfile.TemporaryDirectory(prefix='melonx-readback-receivers-') as tempora
                 forward = Path(temporary).resolve() / 'forward'
                 (forward / DMA).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(work / DMA, forward / DMA)
+                # apply_present: a later adapter may edit other files too (adapt_readback_fence_queue), which this
+                # composition lacks; DmaClass.cs must be its pinned preparation bytes first.
                 for later in later_sharing('adapt_readback_receivers'):
-                    importlib.import_module(later).apply(forward)
+                    check(apply_present(forward, later) == [DMA], 'later adapter not applied to DmaClass.cs: ' + later)
                 check((forward / DMA).read_bytes() == (FINAL_SOURCE / DMA).read_bytes(), 'final preparation is the adapter')
         text = (work / DMA).read_text(encoding='utf-8-sig')
         built[variant] = text
