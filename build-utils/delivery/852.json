@@ -2,7 +2,7 @@
   "schema": 1,
   "build": 852,
   "status": "draft",
-  "note": "Private test IPA 852: S2Arm 0541-0559, thermal, CPU scheduling, intermediate texture copies and memory-pressure cache budget. Use the last committed fully recorded receipt 850; replay all reviewed changes through 851 and subsequent S2Arm patches. IPA 851 offline verification passed, but its three changed rebuilt bridge images have not completed section-level review for recording a new base receipt. No new gameplay or physical performance claim.",
+  "note": "Private test IPA 852: S2Arm 0541-0559, thermal, CPU scheduling, intermediate texture copies and memory-pressure cache budget. Use the last committed fully recorded receipt 850; replay all reviewed changes through 851 and subsequent S2Arm patches. IPA 851 offline verification passed, but its three changed rebuilt bridge images have not completed section-level review for recording a new base receipt. No new gameplay or physical performance claim. The engine 0559, preparation library and system data passed the existing pin verification job 46239942426; NS2Pro payload unchanged. Final manifest freeze is not yet executed.",
   "s2armAsyncPSOTestDefault": true,
   "components": {
     "rpcs3": {
@@ -254,7 +254,8 @@
           "path": "S2ArmSystemData/SHA256SUMS",
           "binary": "sysdata/SHA256SUMS"
         }
-      ]
+      ],
+      "pinSha256": "d29c2f6351a978d89b62423827c2acfacfbb8510565fa70928e6fcd6faa5ca70"
     }
   },
   "recipient": {
@@ -373,6 +374,18 @@
       {
         "commit": "10cf667aa0e9ff43eb46a63f448f81373fa033a4",
         "note": "[s2arm-engine] Share texture cache budgets under memory pressure (0559)"
+      },
+      {
+        "commit": "c367efb8c1a2372c4c98559259015b78be9d5969",
+        "note": "chore(delivery): prepare private IPA 852 for S2Arm through 0559 [skip ci]"
+      },
+      {
+        "commit": "167ebca762e2d7de90e1239cf6f2c54c64104329",
+        "note": "[s2arm-pin engine=46201011339 prepare=44555747908 sysdata=43038032448] Verify the existing 0559 framework for private IPA 852"
+      },
+      {
+        "commit": "090f6dab61c2a11ae54213024393df741b5cc5f5",
+        "note": "build(s2arm): pin authenticated 0559 framework [skip ci]"
       }
     ],
     "sourceOnly": []
