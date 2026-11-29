@@ -8,6 +8,7 @@ source=Path(sys.argv[1])
 # Core gate form (Core 661): <control> --candidate-source <final preparation>. The final EmbeddedMemory.cs (the native
 # file plus adapt_safe_point_compaction's EmbeddedHeapCompaction class) is compiled instead of the native copy, and its
 # digest is bound; the class's two dependencies are stubbed (HostMemoryBudget, EmbeddedLaunchDiagnostics.Record).
+# adapt_streaming_memory (after it) reads HostMemoryBudget.AvailableBytes too: stubbed at 0 (no process limit).
 CANDIDATE=Path(sys.argv[sys.argv.index('--candidate-source')+1]) if '--candidate-source' in sys.argv else None
 FINAL_MEMORY='src/Ryujinx.Library/EmbeddedMemory.cs'
 if CANDIDATE:
@@ -24,6 +25,14 @@ if CANDIDATE:
  # compared without it (each once, exactly, first); the final file is compiled against the collector's accessor (stubbed).
  sys.path.insert(0,str(ROOT/'test'))
  from melonx_adapter_control import ORDER
+ # adapt_streaming_memory (after the drain guard) rewrites the gap compaction's admission and drain test in
+ # EmbeddedMemory.cs: reversed first (the latest edit first), with melonx_adapter_control on that file alone.
+ if 'adapt_streaming_memory' in ORDER:
+  from melonx_adapter_control import reverse_present
+  with tempfile.TemporaryDirectory(prefix='melonx-display-streaming-') as t:
+   (Path(t)/FINAL_MEMORY).parent.mkdir(parents=True);(Path(t)/FINAL_MEMORY).write_text(final,encoding='utf-8')
+   assert reverse_present(Path(t),'adapt_streaming_memory',only=[FINAL_MEMORY])==[FINAL_MEMORY]
+   final=(Path(t)/FINAL_MEMORY).read_text(encoding='utf-8-sig')
  DRAIN_GUARD='adapt_stall_compaction_drain_guard' in ORDER
  if DRAIN_GUARD:
   from adapt_stall_compaction_drain_guard import FILE_PAIRS as GUARD_PAIRS,MEMORY as GUARD_MEMORY
@@ -61,7 +70,7 @@ with tempfile.TemporaryDirectory(prefix='melonx-display-') as d:
   fields.append('public '+m[1]+' '+name+' {get;set;}')
  (w/'test.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><AllowUnsafeBlocks>true</AllowUnsafeBlocks></PropertyGroup></Project>')
  (w/'Stubs.cs').write_text('''using System;using Ryujinx.Common.Configuration;
-namespace Ryujinx.Memory {static class MemoryBlock {public static ulong GetPageSize()=>16384;}'''+('''static class HostMemoryBudget {public static bool IsConstrained=>false;public static ulong FootprintBytes=>0;public static int DeviceAvailablePercent=>100;}''' if CANDIDATE else '')+'''}
+namespace Ryujinx.Memory {static class MemoryBlock {public static ulong GetPageSize()=>16384;}'''+('''static class HostMemoryBudget {public static bool IsConstrained=>false;public static ulong FootprintBytes=>0;public static int DeviceAvailablePercent=>100;public static ulong AvailableBytes=>0;}''' if CANDIDATE else '')+'''}
 namespace Ryujinx.Common.Logging {enum LogClass {Cpu} class Log {public void Print(LogClass c,string s){}} static class Logger {public static Log Warning=new();}}
 namespace Ryujinx.Common.Configuration {'''+''.join(enums)+'''}
 namespace Ryujinx.Common {static class EmbeddedLaunchDiagnostics {public static void Fail(string a,string b,Exception e){}'''+('''public static void Record(string stage,string status,int code=0,string detail="",long performanceGeneration=0){}''' if CANDIDATE else '')+'''}'''+('''static class EmbeddedPerformanceDiagnostics {public static long RenderDrainInFlightMs()=>-1;}''' if CANDIDATE and DRAIN_GUARD else '')+'''}'''+('''
@@ -91,6 +100,9 @@ unsafe class Program {static void Main(){
 int checks=0;void Check(bool v){if(!v)throw new Exception("display assertion "+checks);checks++;}
 var defaults=EmbeddedGraphicsSettings.Parse("{}");Check(!defaults.OcclusionQuerySync&&!defaults.RelaxQueryFlushing);
 var experiments=EmbeddedGraphicsSettings.Parse("{\"occlusionQuerySync\":true,\"relaxQueryFlushing\":true}");Check(experiments.OcclusionQuerySync&&experiments.RelaxQueryFlushing);
+// adapt_adaptive_compile_worker: the second compile worker is off by default and only an explicit true turns it on.
+Check(!defaults.SecondCompileWorker&&!experiments.SecondCompileWorker);
+Check(EmbeddedGraphicsSettings.Parse("{\"secondCompileWorker\":true}").SecondCompileWorker&&!EmbeddedGraphicsSettings.Parse("{\"secondCompileWorker\":false}").SecondCompileWorker);
 Check(!EmbeddedGraphicsSettings.Parse("{}").OcclusionQuerySync);
 string identityFile=System.IO.Path.GetTempFileName();try{
 GameInfoLoader.NextTitle="0100f7e00c70e000";Check(Library.TestHogwarts(identityFile));

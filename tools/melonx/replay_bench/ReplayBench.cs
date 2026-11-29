@@ -67,6 +67,7 @@ public static class ReplayBench
         public Lane Lane;
         public bool Started, Done;
         public double DoneAt, CostMs, StartedAt;
+        public double Work, UpdatedAt; // contention > 0: own work left (ms at full speed) as of UpdatedAt
         public int Worker = -1;
         public LinkedListNode<Item> Node;
         public TaskCompletionSource<long> Source;
@@ -140,6 +141,19 @@ public static class ReplayBench
     // boost lets a draw waiting for a compile a background worker runs finish it at the demand thread's speed.
     static bool _activeHigh, _boost;
     static int _workerCount = 1;
+    // Model-only, a second background worker (workers=2) and what it costs the others:
+    // contention=c: n compiles running at once (background workers and the demand thread) each progress at 1 / (1 + c(n - 1))
+    //   of their speed (the cores and the Metal compiler service they share); 0: independent (as before).
+    // second=busy: a worker after the first takes a job only while the first is busy (it never takes work the first would
+    //   take at once); yield: also only while no demanded compile runs or waits (it never slows an awaited compile by
+    //   starting beside it); always (default): as any worker. secondUntil=s: it takes no job after s seconds (a suspension).
+    //   backlog=H/L: it starts taking jobs once H or more wait in the high, prebuild and low queues and stops once L or
+    //   fewer do (load admission with hysteresis; H alone: L = H - 1).
+    // sigma=k: the spread of the states' and libraries' compile costs (log-normal sigma) times k (1: the IPA 854 lot).
+    static double _contention, _secondUntilMs = double.PositiveInfinity;
+    static bool _secondWhenBusy, _secondYields, _backlogOn;
+    static int _backlogHigh, _backlogLow = -1;
+    static double _bothBusyMs, _lastConcurrencyAt; static int _peakRunning;
     static double _readyAt;
     static readonly Dictionary<object, Variant> _byRecord = new(ReferenceEqualityComparer.Instance);
     static Dictionary<ulong, Variant> _byId;
@@ -290,6 +304,14 @@ public static class ReplayBench
         {
             if (_workerItems[w] == null && _workerFrees[w] <= _now)
             {
+                if (w > 0 && _backlogHigh > 0)
+                {
+                    int waiting = _highQ.Count + _prebuildQ.Count + _lowQ.Count;
+                    _backlogOn = waiting >= _backlogHigh || (_backlogOn && waiting > _backlogLow);
+                    if (!_backlogOn) continue;
+                }
+                if (w > 0 && (_now >= _secondUntilMs || (_secondWhenBusy && _workerItems[0] == null) ||
+                    (_secondYields && (_demandItem != null || _demandQ.First != null)))) continue;
                 Item item = TryTake(false);
                 if (item != null) Start(item, demand: false, w);
             }
@@ -309,21 +331,73 @@ public static class ReplayBench
             return;
         }
         double cost = CostOf(item, demand ? 1 : _bg);
+        NoteConcurrency();
         item.CostMs = cost;
         item.DoneAt = _now + cost;
-        if (demand) { _demandItem = item; _demandFree = item.DoneAt; _demandBusyMs += cost; }
+        if (_contention > 0) { Advance(); item.Work = cost; item.UpdatedAt = _now; }
+        if (demand) { _demandItem = item; _demandFree = item.DoneAt; if (_contention == 0) _demandBusyMs += cost; }
         else
         {
             _workerItems[worker] = item; _workerFrees[worker] = item.DoneAt;
-            if (item.Kind == Kind.Replay) _replayBusyMs += cost; else if (item.Kind == Kind.ComputeWarmup) _computeBusyMs += cost; else _warmupBusyMs += cost;
+            if (_contention == 0) { if (item.Kind == Kind.Replay) _replayBusyMs += cost; else if (item.Kind == Kind.ComputeWarmup) _computeBusyMs += cost; else _warmupBusyMs += cost; }
+        }
+        if (_contention > 0) Reschedule();
+        _peakRunning = Math.Max(_peakRunning, Running().Count());
+    }
+
+    static IEnumerable<Item> Running()
+    {
+        foreach (Item w in _workerItems) if (w != null) yield return w;
+        if (_demandItem != null) yield return _demandItem;
+    }
+
+    // Time with two background workers or more running (workers=2).
+    static void NoteConcurrency()
+    {
+        if (_workerItems.Count(w => w != null) >= 2) _bothBusyMs += _now - _lastConcurrencyAt;
+        _lastConcurrencyAt = _now;
+    }
+
+    // contention > 0: the running compiles' work done since their last update, at the rate their number gave.
+    static void Advance()
+    {
+        int n = Running().Count();
+        double rate = 1 / (1 + _contention * Math.Max(0, n - 1));
+        foreach (Item item in Running())
+        {
+            item.Work = Math.Max(0, item.Work - (_now - item.UpdatedAt) * rate);
+            item.UpdatedAt = _now;
+        }
+    }
+
+    // contention > 0: completion times at the rate the current number of running compiles gives.
+    static void Reschedule()
+    {
+        int n = Running().Count();
+        double rate = 1 / (1 + _contention * Math.Max(0, n - 1));
+        foreach (Item item in Running())
+        {
+            item.DoneAt = _now + item.Work / rate;
+            item.CostMs = item.DoneAt - item.StartedAt;
+            if (item == _demandItem) _demandFree = item.DoneAt;
+            else _workerFrees[item.Worker] = item.DoneAt;
         }
     }
 
     static void Finish(Item item, long compileMs)
     {
         item.Done = true;
+        NoteConcurrency();
+        if (_contention > 0 && item.Started)
+        {
+            Advance();
+            double elapsed = _now - item.StartedAt;
+            if (item == _demandItem) _demandBusyMs += elapsed;
+            else if (item.Kind == Kind.Replay) _replayBusyMs += elapsed; else if (item.Kind == Kind.ComputeWarmup) _computeBusyMs += elapsed; else _warmupBusyMs += elapsed;
+        }
         for (int w = 0; w < _workerItems.Length; w++) if (_workerItems[w] == item) _workerItems[w] = null;
         if (_demandItem == item) _demandItem = null;
+        if (_contention > 0) Reschedule();
         if (item.Kind == Kind.GraphicsWarmup) { item.Program.WarmupDone = true; return; }
         if (item.Kind != Kind.Replay) return;
         Variant v = item.Variant;
@@ -373,7 +447,7 @@ public static class ReplayBench
     {
         const BindingFlags all = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
         Type type = vulkan.GetType("Ryujinx.Graphics.Vulkan.BackgroundCompilationScheduler", true).GetNestedType("WorkerQueue", all);
-        object queue = Activator.CreateInstance(type, all, null, new object[] { "bench", 1 }, null);
+        object queue = NewQueue(type, 1, false);
         MethodInfo schedule = type.GetMethod("Schedule", all);
         var order = new List<string>();
         using var started = new ManualResetEventSlim(false);
@@ -391,6 +465,145 @@ public static class ReplayBench
         return done ? 0 : 1;
     }
 
+    // A WorkerQueue(name, workerCount[, adaptive]) of the tree (adapt_adaptive_compile_worker adds the last parameter).
+    static object NewQueue(Type type, int workers, bool adaptive)
+    {
+        const BindingFlags all = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        ConstructorInfo ctor = type.GetConstructors(all).Single();
+        object[] values = ctor.GetParameters().Select((p, i) => i == 0 ? "bench" : i == 1 ? workers : i == 2 ? (object)adaptive : p.DefaultValue).ToArray();
+        if (adaptive && values.Length < 3) throw new InvalidOperationException("this tree has no adaptive worker");
+        return ctor.Invoke(values);
+    }
+
+    // mode=adaptive-worker: the tree's AdaptiveCompileWorker and WorkerQueue (adapt_adaptive_compile_worker) in real
+    // threads, its signals and clock replaced: who runs which job while the first worker, the demand thread or the
+    // admission hold it back, how its suspensions and resumptions follow the thermal state and the memory headroom, and
+    // that a parked worker stops with the queue. Prints the observations; tools' callers judge them.
+    static int AdaptiveStart(Type policy) => (int)policy.GetField("StartBacklog", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public).GetValue(null);
+    static int AdaptiveStop(Type policy) => (int)policy.GetField("StopBacklog", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public).GetValue(null);
+
+    static int AdaptiveWorker(Assembly vulkan)
+    {
+        const BindingFlags all = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        Type scheduler = vulkan.GetType("Ryujinx.Graphics.Vulkan.BackgroundCompilationScheduler", true);
+        Type type = scheduler.GetNestedType("WorkerQueue", all);
+        Type policy = vulkan.GetType("Ryujinx.Graphics.Vulkan.AdaptiveCompileWorker", true);
+        PropertyInfo enabled = policy.GetProperty("Enabled", all), available = policy.GetProperty("AvailableBytes", all);
+        FieldInfo thermalField = policy.GetField("ThermalState", all), clockField = policy.GetField("Clock", all);
+        MethodInfo summary = policy.GetMethod("Summary", all);
+        var report = new Dictionary<string, object>();
+        int Count() => (int)scheduler.GetProperty("PipelineWorkerCount", all).GetValue(null);
+        int baseCount = Math.Max(1, Math.Min(2, Environment.ProcessorCount / 4));
+        enabled.SetValue(null, false);
+        report["workersOff"] = Count();
+        enabled.SetValue(null, true);
+        report["workersOn"] = Count();
+        report["defaultWorkers"] = baseCount;
+        enabled.SetValue(null, false);
+
+        int thermal = 0; ulong memory = 0; long clock = 1_000_000;
+        thermalField.SetValue(null, (Func<int>)(() => Volatile.Read(ref thermal)));
+        available.SetValue(null, (Func<ulong>)(() => Volatile.Read(ref memory)));
+        clockField.SetValue(null, (Func<long>)(() => Interlocked.Read(ref clock)));
+        MethodInfo schedule = type.GetMethod("Schedule", all);
+        object queue = NewQueue(type, 2, true);
+        var runs = new System.Collections.Concurrent.ConcurrentQueue<(string Label, int Worker)>();
+        Task Queue(string label, bool high, bool demanded, bool prebuild, ManualResetEventSlim hold = null, ManualResetEventSlim started = null) =>
+            (Task)schedule.Invoke(queue, new object[] { (Action<int>)(worker => { started?.Set(); hold?.Wait(); runs.Enqueue((label, worker)); }),
+                high, demanded, null, prebuild, false });
+        string Ran(string prefix) => string.Join(",", runs.Where(r => r.Label.StartsWith(prefix)).Select(r => r.Label + "@" + r.Worker));
+        bool WaitAll(IEnumerable<Task> tasks, int ms) => Task.WaitAll(tasks.ToArray(), ms);
+
+        // While the first worker holds a job, `count` prebuild jobs are queued: until `release`, the adaptive worker (index
+        // 1) runs those the rules let it take, and the first worker runs the rest once released. `between` runs while
+        // the first worker is held, before the wait for the adaptive worker's share.
+        int start = AdaptiveStart(policy), stop = AdaptiveStop(policy);
+        string Held(string prefix, int count, Action between = null, int expectAdaptive = -1, Action before = null)
+        {
+            var hold = new ManualResetEventSlim(false); var started = new ManualResetEventSlim(false);
+            Task first = Queue("H" + prefix, true, false, false, hold, started);
+            started.Wait(10_000);
+            before?.Invoke();
+            var tasks = Enumerable.Range(1, count).Select(i => Queue(prefix + i, false, false, true)).ToList();
+            between?.Invoke();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (expectAdaptive > 0 && runs.Count(r => r.Label.StartsWith(prefix)) < expectAdaptive && watch.ElapsedMilliseconds < 10_000) Thread.Sleep(10);
+            Thread.Sleep(200);
+            string share = Ran(prefix);
+            hold.Set(); first.Wait(10_000);
+            report[prefix + "Done"] = WaitAll(tasks, 10_000);
+            report[prefix + "All"] = Ran(prefix);
+            return share;
+        }
+        report["startBacklog"] = start; report["stopBacklog"] = stop;
+
+        // 1. Admitted: ten jobs wait (StartBacklog 8) with the first worker held: the adaptive worker runs them until
+        // StopBacklog are left; a backlog below StartBacklog it leaves to the first worker.
+        report["heldFirst"] = Held("A", 10, expectAdaptive: 10 - stop);
+        report["heldFirstSmall"] = Held("S", start - 1);
+
+        // 2. The first worker free: one job at a time, each taken by it (index 0). The next is queued once the first worker
+        // is waiting again (a job's task completes just before its worker marks itself free).
+        for (int i = 1; i <= 5; i++) { Queue("B" + i, false, false, true).Wait(10_000); Thread.Sleep(50); }
+        report["freeFirst"] = Ran("B");
+
+        // 3. A demanded compile running on the demand thread (index 2): the adaptive worker starts nothing beside it, and
+        // goes on once it ends.
+        var holdDemand = new ManualResetEventSlim(false); var demandStarted = new ManualResetEventSlim(false);
+        Task d = null;
+        report["afterDemandEnds"] = Held("C", 10, before: () =>
+        {
+            d = Queue("D1", true, true, false, holdDemand, demandStarted);
+            demandStarted.Wait(10_000);
+        }, between: () =>
+        {
+            Thread.Sleep(1500);
+            report["whileDemandRuns"] = Ran("C");
+            holdDemand.Set(); d.Wait(10_000);
+        }, expectAdaptive: 10 - stop);
+        report["demandRanOn"] = Ran("D");
+
+        // 4. Thermal state serious: suspended; fair again: resumed only after ResumeAfterMs (60 s of the clock).
+        long recheck = Convert.ToInt64(policy.GetField("RecheckMs", all).GetValue(null)), resume = (long)policy.GetField("ResumeAfterMs", all).GetValue(null);
+        Volatile.Write(ref thermal, 2); Interlocked.Add(ref clock, recheck);
+        report["afterResume"] = Held("T", 10, between: () =>
+        {
+            Thread.Sleep(2500);
+            report["whileSerious"] = Ran("T");
+            Volatile.Write(ref thermal, 1); Interlocked.Add(ref clock, recheck);
+            Thread.Sleep(2500);
+            report["fairBeforeResume"] = Ran("T");
+            Interlocked.Add(ref clock, resume);
+        }, expectAdaptive: 10 - stop);
+
+        // 5. Memory headroom: 512 MiB suspends; 1.2 GiB (between the bounds) does not resume; 2 GiB does after the dwell.
+        Volatile.Write(ref memory, 512UL << 20); Interlocked.Add(ref clock, recheck);
+        report["roomy"] = Held("M", 10, between: () =>
+        {
+            Thread.Sleep(2500);
+            report["whileShort"] = Ran("M");
+            Volatile.Write(ref memory, 1200UL << 20); Interlocked.Add(ref clock, recheck + resume);
+            Thread.Sleep(2500);
+            report["betweenBounds"] = Ran("M");
+            Volatile.Write(ref memory, 2048UL << 20); Interlocked.Add(ref clock, recheck);
+            Thread.Sleep(1500);
+            report["roomyBeforeDwell"] = Ran("M");
+            Interlocked.Add(ref clock, resume);
+        }, expectAdaptive: 10 - stop);
+        report["summary"] = (string)summary.Invoke(null, null);
+
+        // 6. Parked (thermal state critical), then the queue stops: Dispose joins every thread.
+        Volatile.Write(ref thermal, 3); Interlocked.Add(ref clock, recheck);
+        Queue("E1", false, false, true).Wait(10_000);
+        Thread.Sleep(1500);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        ((IDisposable)queue).Dispose();
+        report["disposeMs"] = watch.ElapsedMilliseconds;
+        report["summaryAfter"] = (string)summary.Invoke(null, null);
+        Console.WriteLine(JsonSerializer.Serialize(report));
+        return 0;
+    }
+
     public static int Main(string[] args)
     {
         var a = args.Select(x => x.Split('=', 2)).ToDictionary(x => x[0], x => x[1]);
@@ -398,6 +611,10 @@ public static class ReplayBench
         if (a.GetValueOrDefault("mode") == "queue-order")
         {
             return QueueOrder(Assembly.LoadFrom(dll));
+        }
+        if (a.GetValueOrDefault("mode") == "adaptive-worker")
+        {
+            return AdaptiveWorker(Assembly.LoadFrom(dll));
         }
         int seed = int.Parse(a["seed"]);
         _bg = double.Parse(a.GetValueOrDefault("bg", "2"), System.Globalization.CultureInfo.InvariantCulture);
@@ -425,6 +642,18 @@ public static class ReplayBench
         _activeHigh = a.GetValueOrDefault("activeHigh", "0") == "1";
         _boost = a.GetValueOrDefault("boost", "0") == "1";
         _workerCount = int.Parse(a.GetValueOrDefault("workers", "1"));
+        _contention = double.Parse(a.GetValueOrDefault("contention", "0"), System.Globalization.CultureInfo.InvariantCulture);
+        _secondWhenBusy = a.GetValueOrDefault("second", "always") is "busy" or "yield";
+        _secondYields = a.GetValueOrDefault("second", "always") == "yield";
+        if (a.TryGetValue("backlog", out string backlog))
+        {
+            string[] bounds = backlog.Split('/');
+            _backlogHigh = int.Parse(bounds[0]);
+            _backlogLow = bounds.Length > 1 ? int.Parse(bounds[1]) : _backlogHigh - 1;
+        }
+        if (a.TryGetValue("secondUntil", out string until)) _secondUntilMs = double.Parse(until, System.Globalization.CultureInfo.InvariantCulture) * 1000;
+        double sigmaScale = double.Parse(a.GetValueOrDefault("sigma", "1"), System.Globalization.CultureInfo.InvariantCulture);
+        if (_contention > 0 && _boost) { Console.Error.WriteLine("boost=1 is not modelled with contention"); return 2; }
         _workerItems = new Item[_workerCount];
         _workerFrees = new double[_workerCount];
         if (Environment.ProcessorCount != 1 || !ThreadPool.SetMinThreads(1, 1) || !ThreadPool.SetMaxThreads(1, 1))
@@ -499,9 +728,9 @@ public static class ReplayBench
                 v.Id = Fnv(v.Bytes);
                 v.Vertex = random.Next(vertexKeys);
                 v.Fragment = random.Next(fragmentKeys);
-                v.VertexMs = Math.Min(4400, LogNormal(40, 0.85));
-                v.FragmentMs = Math.Min(4400, LogNormal(50, 0.85));
-                v.StateMs = Math.Min(400, LogNormal(10, 0.8));
+                v.VertexMs = Math.Min(4400, LogNormal(40, 0.85 * sigmaScale));
+                v.FragmentMs = Math.Min(4400, LogNormal(50, 0.85 * sigmaScale));
+                v.StateMs = Math.Min(400, LogNormal(10, 0.8 * sigmaScale));
                 if (!double.IsNaN(p.SessionStart) && random.NextDouble() < use)
                 {
                     double t = p.SessionStart + Exp(spreadMs);
@@ -519,7 +748,7 @@ public static class ReplayBench
             BitConverter.TryWriteBytes(v.Bytes.AsSpan(8, 4), 100000 + k);
             BitConverter.TryWriteBytes(v.Bytes.AsSpan(12, 4), seed);
             v.Id = Fnv(v.Bytes);
-            v.VertexMs = LogNormal(40, 0.85); v.FragmentMs = LogNormal(50, 0.85); v.StateMs = LogNormal(10, 0.8);
+            v.VertexMs = LogNormal(40, 0.85 * sigmaScale); v.FragmentMs = LogNormal(50, 0.85 * sigmaScale); v.StateMs = LogNormal(10, 0.8 * sigmaScale);
             v.Vertex = 0; v.Fragment = random.Next(3);
             v.SessionUse = bootMs + random.NextDouble() * (sessionMs - bootMs);
             vars.Add(v);
@@ -701,6 +930,10 @@ public static class ReplayBench
             ["activePrograms"] = JournalLong("ActivePrograms"),
             ["creditedReplays"] = JournalLong("CreditedReplays"),
             ["prebuildBurst"] = _prebuildBurst,
+            ["workers"] = _workerCount,
+            ["bothBusyMs"] = Math.Round(_bothBusyMs),
+            ["peakRunning"] = _peakRunning,
+            ["compileBusyMs"] = Math.Round(_replayBusyMs + _computeBusyMs + _warmupBusyMs + _demandBusyMs),
             ["scheduleDigest"] = _scheduleDigest.ToString("x16"),
             ["renderStallMs"] = Math.Round(stallMs),
             ["renderStalls33"] = stalls33,
