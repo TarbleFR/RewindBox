@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:path/path.dart' as p;
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -36,6 +35,68 @@ class WiimmfiPanel extends StatefulWidget {
     );
     await Navigator.of(context, rootNavigator: true).push(route);
     await route.completed;
+  }
+
+  /// Three facts kept apart: the iPhone's Internet path, the service website
+  /// and the steps the Core observed in the game's last online launch.
+  static List<String> diagnosticLines(
+    Map<String, dynamic> result,
+    String Function(String key) t,
+  ) {
+    final path = result['networkPath'];
+    final steps = WiimmfiService.gameSteps(result['gameNetwork']);
+    const stepLabels = {
+      'networkSettings': 'stepNetworkSettings',
+      'dns': 'dns',
+      'authentication': 'authentication',
+      'profile': 'stepProfile',
+      'matchmaking': 'matchmaking',
+      'players': 'stepPlayers',
+    };
+    const stateLabels = {
+      'notObserved': 'stateNotObserved',
+      'waiting': 'stateWaiting',
+      'replyReceived': 'stateReply',
+      'failed': 'failed',
+    };
+    return [
+      '${t('nand')}: ${t(result['nandRecognized'] == true ? 'recognized' : 'nandMissing')}',
+      if (result['tlsFilesValid'] case final bool valid)
+        t(valid ? 'tlsFilesAccepted' : 'tlsFilesRejected'),
+      if (result['bootNand'] == 3) t('identityLoaded'),
+      if (result['bootNand'] == -3 || result['bootNand'] == -4)
+        t('identityNotLoaded'),
+      if (result['supported'] != true) t('engineUnavailable'),
+      '',
+      t('internetSection'),
+      if (path is Map) ...[
+        '· ${t(path['status'] == 'satisfied' ? 'reachable' : path['status'] == 'unsatisfied' ? 'failed' : 'unknown')}',
+        if (path['ipv4'] case final bool ipv4)
+          '· ${t('ipv4')}: ${t(ipv4 ? 'present' : 'absent')}',
+      ] else
+        '· ${t('unknown')}',
+      '',
+      t('serviceSection'),
+      for (final key in ['dns', 'website'])
+        '· ${t(key)}: ${t(result[key]?.toString() ?? 'unknown')}',
+      '· TLS: ${t(result['websiteTls']?.toString() ?? 'unknown')}',
+      if (result['httpStatus'] != null) '· HTTP ${result['httpStatus']}',
+      if (result['checkedAt'] != null) '· ${result['checkedAt']}',
+      '',
+      t('gameSection'),
+      if (result['lastLaunch'] == 'offlineUndeclaredCopy')
+        '· ${t('wiimmfiOfflineCopy')}',
+      if (WiimmfiService.imageDomain(result['gameNetwork']) ==
+          'originalNintendo')
+        '· ${t('wiimmfiStagePatch')}',
+      if (steps == null)
+        '· ${t('stateNotObserved')}'
+      else
+        for (final entry in steps.entries)
+          '· ${t(stepLabels[entry.key]!)}: ${t(stateLabels[entry.value]!)}',
+      '',
+      t('stepsHelp'),
+    ];
   }
 
   @override
@@ -74,11 +135,8 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
   bool get _nandReady => _status?['nandRecognized'] == true;
   bool get _tlsRejected => _status?['tlsFilesValid'] == false;
   bool get _declared {
-    final images = _settings?['images'];
     final path = widget.gamePath;
-    return path != null &&
-        images is Map &&
-        images[p.normalize(p.absolute(path))] is Map;
+    return path != null && WiimmfiService.declarationFor(_settings, path) != null;
   }
 
   bool get _current => mounted && ModalRoute.of(context)?.isCurrent == true;
@@ -408,27 +466,7 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
     if (!mounted) return;
     await _showMessage(
       t('diagnose'),
-      [
-        '${t('nand')}: ${t(result['nandRecognized'] == true ? 'recognized' : 'nandMissing')}',
-        if (result['tlsFilesValid'] case final bool valid)
-          t(valid ? 'tlsFilesAccepted' : 'tlsFilesRejected'),
-        if (result['bootNand'] == 3) t('identityLoaded'),
-        if (result['bootNand'] == -3 || result['bootNand'] == -4)
-          t('identityNotLoaded'),
-        if (result['supported'] != true) t('engineUnavailable'),
-        for (final key in [
-          'dns',
-          'website',
-          'servers',
-          'players',
-          'authentication',
-          'matchmaking',
-        ])
-          '${t(key)}: ${t(result[key]?.toString() ?? 'unknown')}',
-        'TLS: ${t(result['websiteTls']?.toString() ?? 'unknown')}',
-        if (result['httpStatus'] != null) 'HTTP ${result['httpStatus']}',
-        result['checkedAt']?.toString() ?? '',
-      ].join('\n'),
+      WiimmfiPanel.diagnosticLines(result, t).join('\n'),
     );
   });
 
@@ -644,7 +682,8 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
           'offline',
           t('offline'),
           Icons.videogame_asset,
-          (supported || _status?['abi'] == 4) && widget.onLaunch != null
+          (supported || (_status?['abi'] is int && _status!['abi'] >= 4)) &&
+                  widget.onLaunch != null
               ? () => _launch(false)
               : null,
         ),

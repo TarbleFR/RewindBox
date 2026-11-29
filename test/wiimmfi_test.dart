@@ -473,6 +473,46 @@ void main() {
       expect(await image.readAsString(), 'public test bytes, no game');
       await WiimmfiService.setEnabled(true);
       expect(await WiimmfiService.prepareLaunch(image.path), true);
+      expect(WiimmfiService.lastLaunchMode, 'online');
+      // iOS can move the app container on update: the same library file keeps
+      // its declaration, and its fingerprint is still verified before launch.
+      final declared = await store.load();
+      final receipt = (declared['images'] as Map).values.single;
+      await store.save({
+        ...declared,
+        'images': {
+          '/var/mobile/Containers/Data/Application/00000000-0000-0000-0000-000000000000/'
+              'Library/Application Support/NeoStation/Dolphin/Library/wii/synthetic.iso':
+              receipt,
+        },
+      });
+      expect(
+        WiimmfiService.declarationFor(await store.load(), image.path),
+        isNotNull,
+      );
+      expect(
+        WiimmfiService.declarationFor(
+          await store.load(),
+          p.join(p.dirname(image.path), 'other.iso'),
+        ),
+        isNull,
+      );
+      expect(await WiimmfiService.prepareLaunch(image.path), true);
+      // Another copy of the same declared game stays offline, with a notice.
+      final original = await write(
+        'NeoStation/Dolphin/Library/wii/original.iso',
+        'other public test bytes',
+      );
+      final plan = await WiimmfiService.launchPlan(original.path);
+      expect(plan.online, false);
+      expect(plan.notice, 'undeclaredCopy');
+      expect(WiimmfiService.lastLaunchMode, 'offlineUndeclaredCopy');
+      await expectLater(
+        WiimmfiService.launchPlan(original.path, requested: true),
+        throwsA(
+          isA<WiimmfiException>().having((e) => e.code, 'code', 'patchRequired'),
+        ),
+      );
       tlsFilesValid = false;
       await expectLater(
         WiimmfiService.prepareLaunch(image.path, requested: true),
@@ -683,7 +723,72 @@ void main() {
     expect(exported['authentication'], 'notObserved');
     expect(exported['gameNetwork'], {'dnsFailed': 1, 'tlsHandshakes': 2});
     expect(exported['gameCodeReportedByUser'], '86420');
+    expect(exported['gameSteps'], isNull);
     expect(exported.toString(), isNot(contains('private')));
+    // Internet, service and game steps stay distinct; only coarse states leave.
+    final observed = WiimmfiService.diagnosticReport({
+      'abi': 6,
+      'lastLaunch': 'online',
+      'networkPath': {
+        'status': 'satisfied',
+        'ipv4': true,
+        'wifi': true,
+        'cellular': false,
+        'interface': 'private',
+      },
+      'dns': 'resolved',
+      'website': 'reachable',
+      'httpStatus': 200,
+      'gameNetwork': {
+        'steps': [2, 2, 2, 1, 0, 0],
+        'wiimmfiLookups': 3,
+        'originalDomainLookups': 0,
+        'host': 'private',
+      },
+    });
+    expect(observed['schema'], 2);
+    expect(observed['internet'], {
+      'path': 'satisfied',
+      'ipv4': true,
+      'wifi': true,
+      'cellular': false,
+    });
+    expect(observed['service'], {
+      'websiteHttpStatus': 200,
+      'dns': 'resolved',
+      'website': 'reachable',
+    });
+    expect(observed['gameSteps'], {
+      'networkSettings': 'replyReceived',
+      'dns': 'replyReceived',
+      'authentication': 'replyReceived',
+      'profile': 'waiting',
+      'matchmaking': 'notObserved',
+      'players': 'notObserved',
+    });
+    expect(observed['authentication'], 'replyReceived');
+    expect(observed['imageDomain'], 'wiimmfi');
+    expect(observed['lastLaunch'], 'online');
+    expect(observed.toString(), isNot(contains('private')));
+    expect(
+      WiimmfiService.imageDomain({'originalDomainLookups': 1}),
+      'originalNintendo',
+    );
+    final lines = WiimmfiPanel.diagnosticLines({
+      'nandRecognized': true,
+      'lastLaunch': 'offlineUndeclaredCopy',
+      'networkPath': {'status': 'satisfied', 'ipv4': false},
+      'gameNetwork': {'steps': [2, 2, 3, 0, 0, 0], 'originalDomainLookups': 2},
+    }, (key) => '<$key>');
+    expect(
+      lines.indexOf('<internetSection>') < lines.indexOf('<serviceSection>') &&
+          lines.indexOf('<serviceSection>') < lines.indexOf('<gameSection>'),
+      true,
+    );
+    expect(lines, contains('· <ipv4>: <absent>'));
+    expect(lines, contains('· <authentication>: <failed>'));
+    expect(lines, contains('· <wiimmfiOfflineCopy>'));
+    expect(lines, contains('· <wiimmfiStagePatch>'));
   });
 
   Future<File> selectSparseBackup() async {
