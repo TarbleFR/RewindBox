@@ -257,6 +257,7 @@ from adapt_pipeline_probe_contention import apply as adapt_pipeline_probe_conten
 from adapt_hogwarts_steady_path import apply as adapt_hogwarts_steady_path
 from adapt_cache_fence_efficiency import apply as adapt_cache_fence_efficiency
 from adapt_restore_hogwarts_warmup import apply as adapt_restore_hogwarts_warmup
+from adapt_hogwarts_853_stability import apply as adapt_hogwarts_853_stability
 
 
 def replace_once(path, old, new):
@@ -815,6 +816,7 @@ def main():
     adapted += adapt_hogwarts_steady_path(source)
     adapted += adapt_cache_fence_efficiency(source)
     adapted += adapt_restore_hogwarts_warmup(source)
+    adapted += adapt_hogwarts_853_stability(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -984,7 +986,7 @@ def main():
                  'adapt_deferred_release_roots.py', 'adapt_render_thread_compile_relief.py',
                  'adapt_guest_start_during_shader_load.py', 'adapt_shader_code_table_load.py',
                  'adapt_variant_journal_capacity.py', 'adapt_jit_arena_usage_journal.py',
-                 'adapt_bgc_suspension_pending.py', 'adapt_shader_cache_parallel_read.py', 'adapt_descriptor_pool_capacity.py', 'adapt_pipeline_probe_contention.py', 'adapt_hogwarts_steady_path.py', 'adapt_cache_fence_efficiency.py', 'adapt_restore_hogwarts_warmup.py']:
+                 'adapt_bgc_suspension_pending.py', 'adapt_shader_cache_parallel_read.py', 'adapt_descriptor_pool_capacity.py', 'adapt_pipeline_probe_contention.py', 'adapt_hogwarts_steady_path.py', 'adapt_cache_fence_efficiency.py', 'adapt_restore_hogwarts_warmup.py', 'adapt_hogwarts_853_stability.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'
