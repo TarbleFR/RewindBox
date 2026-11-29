@@ -89,7 +89,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='melonx-replay-budget-') as tmp:
         root = Path(tmp)
         (root / 'final').mkdir()
-        subset(final, root / 'final')
+        subset(final, root / 'final', 'adapt_replay_budget_accounting')
         holders = []
         control, bound = control_source(root / 'final', 'adapt_replay_budget_accounting', holders)
         assert bound and all(sha(control / name) == digest for name, digest in adapter.BASELINE.items())

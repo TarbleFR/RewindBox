@@ -31,6 +31,9 @@ internal sealed class EmbeddedGraphicsSettings
     // Core-only experimental controls, off for every fresh configuration.
     internal bool OcclusionQuerySync;
     internal bool RelaxQueryFlushing;
+    // A second background pipeline compile worker, admitted by thermal state, memory headroom and load (Hogwarts Legacy
+    // only; adapt_adaptive_compile_worker). Off until a device session shows its thermal and frame-time effect.
+    internal bool SecondCompileWorker;
 
     internal static EmbeddedGraphicsSettings Parse(string text)
     {
@@ -44,6 +47,7 @@ internal sealed class EmbeddedGraphicsSettings
             {
                 case "occlusionQuerySync": settings.OcclusionQuerySync = property.Value.GetBoolean(); break;
                 case "relaxQueryFlushing": settings.RelaxQueryFlushing = property.Value.GetBoolean(); break;
+                case "secondCompileWorker": settings.SecondCompileWorker = property.Value.GetBoolean(); break;
                 case "aspectRatio":
                     settings.Aspect = (AspectRatio)property.Value.GetInt32();
                     if (!Enum.IsDefined(settings.Aspect.Value)) throw new ArgumentException("Unsupported aspect ratio.");

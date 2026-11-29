@@ -38,8 +38,10 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def subset(final, destination):
-    """The projects the Vulkan backend builds from, with the repository files their build reads."""
+def subset(final, destination, adapter_name=None):
+    """The projects the Vulkan backend builds from, with the repository files their build reads; with `adapter_name`,
+    also the files of that adapter and of every later adapter sharing one of them (melonx_adapter_control reverses them
+    in the subset: adapt_adaptive_compile_worker, after the replay adapters, edits Library.cs too)."""
     for name in ('Directory.Build.props', 'Directory.Packages.props', 'global.json', 'nuget.config', 'Ryujinx.sln'):
         if (final / name).exists():
             shutil.copyfile(final / name, destination / name)
@@ -49,6 +51,14 @@ def subset(final, destination):
                             ignore=shutil.ignore_patterns('bin', 'obj'))
     for props in (final / 'src').glob('Directory.*.props'):
         shutil.copyfile(props, destination / 'src' / props.name)
+    if adapter_name:
+        import importlib
+        from melonx_adapter_control import later_sharing
+        for name in [adapter_name] + later_sharing(adapter_name):
+            for relative in importlib.import_module(name).BASELINE:
+                if not (destination / relative).exists():
+                    (destination / relative).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(final / relative, destination / relative)
 
 
 def main():
@@ -61,7 +71,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='melonx-replay-active-') as tmp:
         root = Path(tmp)
         (root / 'final').mkdir()
-        subset(final, root / 'final')
+        subset(final, root / 'final', 'adapt_replay_active_programs')
         holders = []
         control, bound = control_source(root / 'final', 'adapt_replay_active_programs', holders)
         assert bound
