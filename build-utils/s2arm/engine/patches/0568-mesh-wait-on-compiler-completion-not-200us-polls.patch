@@ -1,0 +1,55 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_geometry.inc b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+--- a/graphics/nvn/gfx/nvn/nvn_geometry.inc
++++ b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+@@ -226,9 +226,10 @@
+         else if (hm_get_id(&g_pso_mtk, &kk) == g_pso_mtk_building) hm_put_id(&g_pso_mtk, &kk, p ?: NSNull.null);   // the prewarm may have handed one over meanwhile: keep that one
+         os_unfair_lock_unlock(&g_pso_mtk_lock);
+-        if (rb_course_exact()) {
+-            pthread_mutex_lock(&g_mtk_finish_mu);
+-            RB_WAKE_CALL("compile.signal", -2, pthread_cond_broadcast(&g_mtk_finish_cv));
+-            pthread_mutex_unlock(&g_mtk_finish_mu);
+-        }
++        // Publish first, then wake the exact or bounded foreground waiter.
++        // Lock order: finish mutex -> table in the waiter; the publisher
++        // has already released the table lock before taking finish_mu.
++        pthread_mutex_lock(&g_mtk_finish_mu);
++        RB_WAKE_CALL("compile.signal", -2, pthread_cond_broadcast(&g_mtk_finish_cv));
++        pthread_mutex_unlock(&g_mtk_finish_mu);
+     } });
+ }
+@@ -257,9 +258,30 @@
+         pthread_mutex_unlock(&g_mtk_finish_mu);
+         DM_BLOCK_END();
+-    } else while (!mtk_pace()) {
+-        os_unfair_lock_lock(&g_pso_mtk_lock); p = hm_get_id(&g_pso_mtk, mk); os_unfair_lock_unlock(&g_pso_mtk_lock);
+-        if (p != g_pso_mtk_building) { done = 1; break; }
+-        if (g_mtk_wait_frame_ns + (bp_now() - t0) >= budget) break;
+-        usleep(200);
++    } else if (!mtk_pace()) {
++        // Preserve the per-frame mesh budget, but sleep on the completion
++        // event instead of waking five thousand times/s while Metal builds.
++        pthread_mutex_lock(&g_mtk_finish_mu);
++        while (!dm_gfx_session_stopping()) {
++            os_unfair_lock_lock(&g_pso_mtk_lock);
++            p = hm_get_id(&g_pso_mtk, mk);
++            os_unfair_lock_unlock(&g_pso_mtk_lock);
++            if (p != g_pso_mtk_building) { done=1; break; }
++            uint64_t spent=bp_now()-t0;
++            if (g_mtk_wait_frame_ns >= budget || spent >= budget-g_mtk_wait_frame_ns) break;
++            uint64_t left=budget-g_mtk_wait_frame_ns-spent;
++            struct timespec deadline;
++            clock_gettime(CLOCK_REALTIME,&deadline);
++            deadline.tv_sec+=(time_t)(left/1000000000ull);
++            deadline.tv_nsec+=(long)(left%1000000000ull);
++            if (deadline.tv_nsec>=1000000000L) { deadline.tv_sec++; deadline.tv_nsec-=1000000000L; }
++            if (RB_WAKE_CALL("backend.timed", s2a_rb_wake_absolute(&deadline),
++                pthread_cond_timedwait(&g_mtk_finish_cv,&g_mtk_finish_mu,&deadline))==ETIMEDOUT) break;
++        }
++        // A completion concurrent with timeout still wins.
++        os_unfair_lock_lock(&g_pso_mtk_lock);
++        p=hm_get_id(&g_pso_mtk,mk);
++        os_unfair_lock_unlock(&g_pso_mtk_lock);
++        done=p!=g_pso_mtk_building;
++        pthread_mutex_unlock(&g_mtk_finish_mu);
+     }
+     uint64_t dt = bp_now() - t0; g_mtk_wait_frame_ns += dt; g_mtk_waits++; g_mtk_wait_ns += dt; if (dt > g_mtk_wait_max) g_mtk_wait_max = dt;

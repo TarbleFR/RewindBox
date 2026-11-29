@@ -1,0 +1,41 @@
+diff --git a/compat/tree/src/Ryujinx.Common/S2ARealtime.cs b/compat/tree/src/Ryujinx.Common/S2ARealtime.cs
+--- a/compat/tree/src/Ryujinx.Common/S2ARealtime.cs
++++ b/compat/tree/src/Ryujinx.Common/S2ARealtime.cs
+@@ -58,4 +58,15 @@
+         private const uint QosClassUtility = 0x11;
+         private const uint QosClassUserInteractive = 0x21;
++        private const uint QosClassUserInitiated = 0x19;
++
++        // A mailbox consumer waiting for CoreAudio handbacks is latency
++        // sensitive, but does not need another Mach real-time reservation.
++        public static void PromoteAudioPacer()
++        {
++            if (!OperatingSystem.IsIOS() || !string.IsNullOrEmpty(Sched) ||
++                Environment.GetEnvironmentVariable("S2A_RB_AUDIO_PACE_QOS") == "0") return;
++            int rc=pthread_set_qos_class_self_np(QosClassUserInitiated,0);
++            Console.Error.WriteLine($"[RB-AUDIO-SCHED] pacer user-initiated rc={rc}");
++        }
+
+         // S2A_AUDIO_SCHED=utility / interactive：不设实时调度，只给该档 QoS（10-25 Spare-host 马车8 直连：utility 每 10 秒断供 25–30 次、渲染丢 285 周期，不可用）
+@@ -97,4 +108,12 @@
+             int rc = thread_policy_set(self, ThreadTimeConstraintPolicy, ref p, ThreadTimeConstraintPolicyCount);
+             mach_port_deallocate(task_self_trap(), self);
++            // A refused RT policy must not leave the renderer at ordinary
++            // priority while the guest and GPU submission threads compete.
++            if (rc != 0 && OperatingSystem.IsIOS() && string.IsNullOrEmpty(Sched) &&
++                Environment.GetEnvironmentVariable("S2A_RB_AUDIO_PACE_QOS") != "0")
++            {
++                int qrc=pthread_set_qos_class_self_np(QosClassUserInteractive,0);
++                Console.Error.WriteLine($"[RB-AUDIO-SCHED] renderer RT rc={rc}; interactive fallback rc={qrc}");
++            }
+
+             Console.Error.WriteLine($"[S2A 声音] {who}：实时调度{(rc == 0 ? "已设" : $"没设上（rc {rc}）")}（周期 {periodNs / 1e6:F1} ms、计算 {computationNs / 1e6:F1} ms、期限 {constraintNs / 1e6:F1} ms）");
+diff --git a/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs b/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs
+--- a/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs
++++ b/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs
+@@ -900,4 +900,5 @@
+         private void PaceLoop()
+         {
++            if (Guard) Ryujinx.Common.S2ARealtime.PromoteAudioPacer();
+             while (!Volatile.Read(ref _disposed))
+             {
