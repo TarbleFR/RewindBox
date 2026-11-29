@@ -66,7 +66,7 @@
    ],
    "candidate": [
     {
-     "replayed": 1431,
+     "replayed": 1430,
      "readyBeforeUse": 170,
      "joinedReplay": 4,
      "latePlanned": 168,
@@ -75,14 +75,14 @@
      "renderStallMs": 7361,
      "renderStalls33": 57,
      "renderStalls100": 21,
-     "replayMs": 134723,
-     "replayUnusedMs": 119990,
-     "replaysUnused": 1257,
+     "replayMs": 134704,
+     "replayUnusedMs": 119971,
+     "replaysUnused": 1256,
      "warmupJoins": 0,
      "skipped": 168
     },
     {
-     "replayed": 1543,
+     "replayed": 1542,
      "readyBeforeUse": 173,
      "joinedReplay": 7,
      "latePlanned": 170,
@@ -91,14 +91,14 @@
      "renderStallMs": 8221,
      "renderStalls33": 75,
      "renderStalls100": 20,
-     "replayMs": 136572,
-     "replayUnusedMs": 119944,
-     "replaysUnused": 1363,
+     "replayMs": 136553,
+     "replayUnusedMs": 119925,
+     "replaysUnused": 1362,
      "warmupJoins": 0,
      "skipped": 170
     },
     {
-     "replayed": 1433,
+     "replayed": 1434,
      "readyBeforeUse": 216,
      "joinedReplay": 13,
      "latePlanned": 138,
@@ -107,9 +107,9 @@
      "renderStallMs": 5607,
      "renderStalls33": 48,
      "renderStalls100": 14,
-     "replayMs": 137809,
-     "replayUnusedMs": 120166,
-     "replaysUnused": 1204,
+     "replayMs": 137842,
+     "replayUnusedMs": 120199,
+     "replaysUnused": 1205,
      "warmupJoins": 0,
      "skipped": 138
     }
@@ -226,11 +226,11 @@
  "inputs": {
   "build-utils/melonx/adapt_replay_active_programs.py": "aa10422c9860c8baefcd2d67552f63f637ee1b9170974ad73c99af5d6fb94225",
   "tools/melonx/replay_bench.py": "eccd00a7cc54d26bddd070783fd0640511158aa7851183c4feb6e7b2757d2f32",
-  "tools/melonx/replay_bench/ReplayBench.cs": "63e2710dff1176ea83d8c9659b150647d7c34cea76b56fb2bfdc1b07ec7106ba",
-  "test/melonx_adapter_control.py": "ab5b067ffbedc83e5f4668632539a8143d14a08a64a8148d420961253d63d07e",
-  "test/melonx_replay_active_programs_test.py": "bc70f840edee4a8b077bef1dd70e2f05a4d4c6723d957d5ab49ce36143c1e6e1"
+  "tools/melonx/replay_bench/ReplayBench.cs": "26f8a54e459e185efc6eb2ab328a8475887cf5cf56ad5dcc7d24e971d32d3c98",
+  "test/melonx_adapter_control.py": "62a2d3881b21c3050821c029a75f53d43449f5c0023563062bdf97c69bfc316e",
+  "test/melonx_replay_active_programs_test.py": "58f6e362cfe090c4b619194a80549ee0b982971924aa22d9572ffd0e280eacd5"
  },
  "postimages": {
-  "src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs": "20093e91b02566db5beedf0db17bb63208d55af636163d9477c80f9972526591"
+  "src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs": "19698b362a9af0dff23435c942dd5c855ce99b90728811d07e5c29e7bc3d3eee"
  }
 }

@@ -1,0 +1,109 @@
+{
+ "result": "passed",
+ "physicalDeviceTested": false,
+ "sourceKind": "finalPreparationWithReversedControl",
+ "model": "tools/melonx/replay_bench (virtual time) and host threads; not iPhone measurements",
+ "queueOrder": {
+  "control": "H,P1,P2,L1,P3,P4,L2,P5,P6,L3,P7,P8,P9,P10",
+  "candidate": "H,P1,P2,L1,P3,P4,L2,P5,P6,L3,P7,P8,P9,P10"
+ },
+ "observed": {
+  "workersOff": 1,
+  "workersOn": 2,
+  "defaultWorkers": 1,
+  "startBacklog": 8,
+  "stopBacklog": 2,
+  "ADone": true,
+  "AAll": "A1@1,A2@1,A3@1,A4@1,A5@1,A6@1,A7@1,A8@1,A9@0,A10@0",
+  "heldFirst": "A1@1,A2@1,A3@1,A4@1,A5@1,A6@1,A7@1,A8@1",
+  "SDone": true,
+  "SAll": "S1@0,S2@0,S3@0,S4@0,S5@0,S6@0,S7@0",
+  "heldFirstSmall": "",
+  "freeFirst": "B1@0,B2@0,B3@0,B4@0,B5@0",
+  "whileDemandRuns": "",
+  "CDone": true,
+  "CAll": "C1@1,C2@1,C3@1,C4@1,C5@1,C6@1,C7@1,C8@1,C9@0,C10@0",
+  "afterDemandEnds": "C1@1,C2@1,C3@1,C4@1,C5@1,C6@1,C7@1,C8@1",
+  "demandRanOn": "D1@2",
+  "whileSerious": "",
+  "fairBeforeResume": "",
+  "TDone": true,
+  "TAll": "T1@1,T2@1,T3@1,T4@1,T5@1,T6@1,T7@1,T8@1,T9@0,T10@0",
+  "afterResume": "T1@1,T2@1,T3@1,T4@1,T5@1,T6@1,T7@1,T8@1",
+  "whileShort": "",
+  "betweenBounds": "",
+  "roomyBeforeDwell": "",
+  "MDone": true,
+  "MAll": "M1@1,M2@1,M3@1,M4@1,M5@1,M6@1,M7@1,M8@1,M9@0,M10@0",
+  "roomy": "M1@1,M2@1,M3@1,M4@1,M5@1,M6@1,M7@1,M8@1",
+  "summary": "Second compile worker (experimental): jobs 32 (0 ms busy), admitted 2000 of 185000 ms, suspended 1 times for the thermal state and 1 for memory, resumed 2 times; now admitted, thermal state 1, 2048 MiB to the memory limit (adapt_adaptive_compile_worker).",
+  "disposeMs": 1,
+  "summaryAfter": "Second compile worker (experimental): jobs 32 (0 ms busy), admitted 3000 of 186000 ms, suspended 2 times for the thermal state and 1 for memory, resumed 2 times; now suspended, thermal state 3, 2048 MiB to the memory limit (adapt_adaptive_compile_worker)."
+ },
+ "contentionModel": {
+  "0": {
+   "stallDelta": -0.463,
+   "one": [
+    7361,
+    8221,
+    5607
+   ],
+   "two": [
+    5069,
+    4417,
+    2158
+   ],
+   "compileBusyOne": [
+    224366,
+    233762,
+    232195
+   ],
+   "compileBusyTwo": [
+    231118,
+    245493,
+    239793
+   ]
+  },
+  "1": {
+   "stallDelta": 0.026,
+   "one": [
+    7383,
+    8292,
+    5835
+   ],
+   "two": [
+    8239,
+    8504,
+    5936
+   ],
+   "compileBusyOne": [
+    224441,
+    233834,
+    232047
+   ],
+   "compileBusyTwo": [
+    315956,
+    334590,
+    330161
+   ]
+  }
+ },
+ "sourceBaseline": {
+  "src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs": "92a77700adcc4ebbbb089292af0e4ecd58b60c0bcdddf7f1bb67871fc63fdcf7",
+  "src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs": "18ccad556282982a48a598a24e17d2fb4bf6003544db5691002f6af595b02186",
+  "src/Ryujinx.Library/Library.cs": "7ee2fb60d82347e794ce8a975e1822e98b551b5d0d59d7d35c4fc85d63b84a35"
+ },
+ "inputs": {
+  "build-utils/melonx/adapt_adaptive_compile_worker.py": "595db02949635d4850aa2944ac74ca54054b306d7ee88b014f9973eeddaeeb1e",
+  "native/melonx/EmbeddedGraphicsSettings.cs": "acd70f677bfb1faaa60dba9901dd116c5f8f8386aad6b4ff8b5978bbba069c3a",
+  "tools/melonx/replay_bench.py": "eccd00a7cc54d26bddd070783fd0640511158aa7851183c4feb6e7b2757d2f32",
+  "tools/melonx/replay_bench/ReplayBench.cs": "26f8a54e459e185efc6eb2ab328a8475887cf5cf56ad5dcc7d24e971d32d3c98",
+  "test/melonx_adapter_control.py": "62a2d3881b21c3050821c029a75f53d43449f5c0023563062bdf97c69bfc316e",
+  "test/melonx_adaptive_compile_worker_test.py": "f2bb71a23a194bc2b6d6b50110516325d134bf106054509e313097210d1435f5"
+ },
+ "postimages": {
+  "src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs": "c2b10bd4fd2dbbe976e939a4cb7771e5ad3642f575e5005d7e66d4b76b130195",
+  "src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs": "19698b362a9af0dff23435c942dd5c855ce99b90728811d07e5c29e7bc3d3eee",
+  "src/Ryujinx.Library/Library.cs": "c8a121d611088e287d976df52cd29f25b64b1f7fa65412f6182dbec271ad2c52"
+ }
+}

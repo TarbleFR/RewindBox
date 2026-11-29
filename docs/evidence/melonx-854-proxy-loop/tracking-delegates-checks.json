@@ -1,0 +1,55 @@
+{
+ "result": "passed",
+ "physicalDeviceTested": false,
+ "sourceKind": "finalPreparationWithReversedControl",
+ "bytesPerNewTexture": {
+  "control": 2975.288,
+  "candidate": 2783.288
+ },
+ "steadyBytesPerPair": 0,
+ "handleChangeBytesPerPair": 0,
+ "controlTypes": {
+  "System.Byte[]": 13819544,
+  "Ryujinx.Graphics.Gpu.Image.Texture": 1278344,
+  "Ryujinx.Memory.Tracking.VirtualRegion[]": 1001632,
+  "System.Collections.Generic.List`1[Ryujinx.Memory.Tracking.VirtualRegion]": 954792,
+  "System.Int32[]": 859344,
+  "Ryujinx.Memory.Tracking.VirtualRegion": 849984,
+  "Ryujinx.Common.Collections.IntervalTreeNode`2[System.UInt64,Ryujinx.Graphics.Gpu.Image.Texture]": 742824,
+  "Ryujinx.Graphics.Gpu.Image.ShortTextureCacheEntry": 637296,
+  "Ryujinx.Graphics.Gpu.Image.TextureGroup": 534960,
+  "System.Func`3[System.UInt64,System.UInt64,Ryujinx.Memory.Tracking.VirtualRegion]": 531720,
+  "Ryujinx.Memory.Tracking.RegionHandle[]": 425120,
+  "System.Collections.Generic.List`1[Ryujinx.Graphics.Gpu.Image.TextureIncompatibleOverlap]": 425120
+ },
+ "candidateTypes": {
+  "System.Byte[]": 15286296,
+  "Ryujinx.Graphics.Gpu.Image.Texture": 2547304,
+  "Ryujinx.Memory.Tracking.RegionHandle": 957064,
+  "Ryujinx.Memory.Tracking.VirtualRegion[]": 769448,
+  "Ryujinx.Memory.Tracking.VirtualRegion": 745280,
+  "Ryujinx.Memory.Tracking.RegionHandle[]": 744408,
+  "Ryujinx.Graphics.Gpu.Image.TextureGroupHandle": 743640,
+  "RecordingTexture": 741072,
+  "System.Collections.Generic.List`1[Ryujinx.Memory.Tracking.VirtualRegion]": 637552,
+  "TexturePoolOwner[]": 637040,
+  "System.Collections.Generic.List`1[Ryujinx.Graphics.Gpu.Image.Texture]": 636784,
+  "System.Int32[]": 530952
+ },
+ "sourceBaseline": {
+  "src/Ryujinx.Memory/Tracking/MemoryTracking.cs": "67a1b2e6daadc2dcc663428ddc3960222e848e62930967981e25bfed3fa6f433",
+  "src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs": "f09f38507f6db569cd657459c8e6ab402076b4463f5030057f72925a6865bf5a"
+ },
+ "inputs": {
+  "build-utils/melonx/adapt_tracking_delegates.py": "999da51bbc5d8d3df25d538b917cb4f7a47ce44acf326209d7c335409e103173",
+  "tools/melonx/bindings_alloc_bench.py": "0336db28d861edb2ad7b933690795acf20f4d46623882adb59f926451a9eb951",
+  "test/melonx_compute_switch_bindings/Program.cs": "0c37e585ea665db2101599b3b9cb8d40de77a452abee79de34e05a43f8be2dce",
+  "test/melonx_gpu_teardown/Fakes.cs": "03cd63fdfbae9f8745f8a58fed05ecbb6434acfc48d737261a45a8be1d06519a",
+  "test/melonx_tracking_delegates_test.py": "a7c390f631564344ea0ba7b822329250cdcfca4151f8398556dfaeafff622fc6",
+  "test/melonx_adapter_control.py": "62a2d3881b21c3050821c029a75f53d43449f5c0023563062bdf97c69bfc316e"
+ },
+ "postimages": {
+  "src/Ryujinx.Memory/Tracking/MemoryTracking.cs": "7bc3723e2a7e9b0f56e221b7af77ae54ed29735f488e940c8645466c9f6735cd",
+  "src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs": "815ea44e3263b8c7d49aee6dace4b629f30eb5a0d00d5d4d1bd350ed2e479853"
+ }
+}
