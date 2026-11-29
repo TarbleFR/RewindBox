@@ -216,6 +216,27 @@ partagée n'est pas touchée.
   d'exceptions que l'intégration iOS a remplacé. Écartés.
 - *Agrandir les caches de code* : sans preuve de saturation. Écarté pour l'instant.
 
+## Performances à 10× : troisième série (29 novembre 2026)
+
+Le journal Mario Kart 7 du 27 novembre confirme Dynarmic, shader JIT et le passage direct vers Metal à 6×.
+À la reprise en 10×, la première fenêtre indique 55,2 i/s, p95 25,46 ms ; à 9× la fenêtre
+contient le menu (max 11 530 ms) et les deux fenêtres mêlent des résolutions : pas de preuve de 60 i/s en course.
+Empreinte échantillonnée après rotation : 2,65 Go ; état thermique 2 dès le lancement.
+
+- Intégration du correctif amont [#2850](https://github.com/azahar-emu/azahar/pull/2850) :
+  les images dupliquées soumettent par Flush au lieu de bloquer par Finish ; les vraies lectures restent synchronisées.
+- Recyclage des surfaces, d'après [#2889](https://github.com/azahar-emu/azahar/pull/2889) :
+  neuf images de grâce au maximum, budget estimé de 96 Mio pour les surfaces déjà libérées par le GPU,
+  hors textures personnalisées, et pas de rétention supplémentaire lors d'un changement de configuration.
+  Les surfaces encore en vol ne sont jamais libérées prématurément.
+- Copie Vulkan native pour les blits RGBA8 de même taille, sans retournement, sans MSAA, sans alias ni texture personnalisée ;
+  conserve les conversions, redimensionnements et autres cas sur le chemin existant.
+- Le compteur 600 images redémarre quand la résolution ou les dimensions de sortie changent ;
+  les pauses et blocages réels restent dans le temps mur. Exclure les fenêtres avec ouverture du menu lors de la comparaison.
+
+Vérification : correctif reconstruit sur la révision rc5 épinglée, contextes et relecture aller-retour contrôlés.
+Compilation iOS et mesure physique ×10 restent à établir ; aucun gain en FPS annoncé.
+
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 
 1. Collection compilée par le job `source-cores` de ce commit, adoptée par une IPA privée (autre session).

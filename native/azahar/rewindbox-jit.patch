@@ -1508,10 +1508,86 @@ index 55d6e20..e11b000 100644
      Common::Rectangle<u32> draw_rect;
      ViewportInfo viewport;
 diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core/rasterizer_cache/rasterizer_cache.h
-index 7313f0d..4aa01a2 100644
 --- a/src/video_core/rasterizer_cache/rasterizer_cache.h
 +++ b/src/video_core/rasterizer_cache/rasterizer_cache.h
-@@ -751,11 +751,18 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -130,20 +130,51 @@
+ }
+ 
+ template <class T>
+-void RasterizerCache<T>::RunGarbageCollector() {
++void RasterizerCache<T>::SentenceSurface(SurfaceId surface_id) {
++    sentenced.push_back({
++        .surface_id = surface_id,
++        .resource_tick = runtime.GetResourceTick(),
++        .frame = renderer.GetCurrentFrame(),
++    });
++}
++
++template <class T>
++void RasterizerCache<T>::RunGarbageCollector(bool allow_recycling) {
+     const u64 resource_free_tick = runtime.GetResourceFreeTick();
++    const u64 current_frame = renderer.GetCurrentFrame();
++    // RewindBox: retain only a bounded estimate of completed GPU surfaces for reuse.
++    // In-flight surfaces are still protected regardless of the budget.
++    constexpr u64 recycle_budget = 96ull * 1024 * 1024;
++    u64 recycled_bytes = 0;
+     for (auto it = sentenced.begin(); it != sentenced.end();) {
+-        const auto [surface_id, resource_last_used_tick] = *it;
+         // Tick-values less than or equal to the current resource-tick are possibly still in-use.
+         // Tick-values larger than the current resource-tick are not being utilized anymore and can
+         // be safely deleted.
+-        if (resource_free_tick <= resource_last_used_tick) {
+-            // Resource is still in-use, skip deletion
+-            it++;
++        const bool in_use = resource_free_tick <= it->resource_tick;
++        if (in_use) {
++            ++it;
+             continue;
+         }
+-        RemoveFramebuffers(surface_id);
+-        slot_surfaces.erase(surface_id);
++        if (allow_recycling && current_frame - it->frame < RECYCLE_FRAMES) {
++            const Surface& surface = slot_surfaces[it->surface_id];
++            // Base, scaled and multisampled images, with conservative mip/cube factors.
++            if (!surface.IsCustom()) {
++                const u64 scaled_pixels = u64{surface.GetScaledWidth()} * surface.GetScaledHeight();
++                const u64 bytes = u64{surface.GetInternalBytesPerPixel()} *
++                    (u64{surface.width} * surface.height +
++                     (surface.res_scale != 1 ? scaled_pixels : 0) +
++                     (surface.sample_count > 1 ? scaled_pixels * surface.sample_count : 0)) *
++                    (surface.levels > 1 ? 2 : 1) *
++                    (surface.texture_type == TextureType::CubeMap ? 6 : 1);
++                if (bytes > 0 && bytes <= recycle_budget - recycled_bytes) {
++                    recycled_bytes += bytes;
++                    ++it;
++                    continue;
++                }
++            }
++        }
++        RemoveFramebuffers(it->surface_id);
++        slot_surfaces.erase(it->surface_id);
+         it = sentenced.erase(it);
+     }
+ }
+@@ -176,7 +207,7 @@
+         }
+         if (std::none_of(cube.face_ids.begin(), cube.face_ids.end(),
+                          [](SurfaceId id) { return id; })) {
+-            sentenced.emplace_back(cube.surface_id, runtime.GetResourceTick());
++            SentenceSurface(cube.surface_id);
+             it = texture_cube_cache.erase(it);
+         } else {
+             it++;
+@@ -612,7 +643,7 @@
+         SurfaceId tmp_surface_id = CreateSurface(params, initial_flags);
+         Surface& src_surface = slot_surfaces[src_surface_id];
+         Surface& tmp_surface = slot_surfaces[tmp_surface_id];
+-        sentenced.emplace_back(tmp_surface_id, runtime.GetResourceTick());
++        SentenceSurface(tmp_surface_id);
+ 
+         const TextureBlit blit = {
+             .src_level = src_surface.LevelOf(params.addr),
+@@ -751,11 +782,18 @@
      auto color_vp_interval = color_params.GetSubRectInterval(viewport_clamped);
      auto depth_vp_interval = depth_params.GetSubRectInterval(viewport_clamped);
  
@@ -1531,7 +1607,7 @@ index 7313f0d..4aa01a2 100644
  
      Common::Rectangle<u32> depth_rect{};
      SurfaceId depth_id{};
-@@ -769,7 +776,7 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -769,7 +807,7 @@
          // Color and Depth surfaces must have the same dimensions and offsets
          if (color_rect.bottom != depth_rect.bottom || color_rect.top != depth_rect.top ||
              color_rect.left != depth_rect.left || color_rect.right != depth_rect.right) {
@@ -1540,7 +1616,7 @@ index 7313f0d..4aa01a2 100644
              depth_id = GetSurface(depth_params, ScaleMatch::Exact, false);
              fb_rect = slot_surfaces[color_id].GetScaledRect();
          }
-@@ -796,12 +803,19 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -796,12 +834,19 @@
                          boost::icl::length(depth_vp_interval));
      }
  
@@ -1561,7 +1637,16 @@ index 7313f0d..4aa01a2 100644
      };
  
      auto [it, new_framebuffer] = framebuffers.try_emplace(fb_params);
-@@ -1451,6 +1465,14 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
+@@ -1225,7 +1270,7 @@
+             if (!replaced.IsCustom()) {
+                 replaced.flags &= ~SurfaceFlagBits::Custom;
+             }
+-            sentenced.emplace_back(old_id, runtime.GetResourceTick());
++            SentenceSurface(old_id);
+         }
+ 
+         // swap_and_insert can grow slot_surfaces, so the reference above may be dangling
+@@ -1451,6 +1496,14 @@
          region_owner.MarkValid(invalid_interval);
      }
  
@@ -1576,7 +1661,7 @@ index 7313f0d..4aa01a2 100644
      boost::container::small_vector<SurfaceId, 4> remove_surfaces;
      ForEachSurfaceInRegion(addr, size, [&](SurfaceId surface_id, Surface& surface) {
          if (surface_id == region_owner_id) {
-@@ -1468,6 +1490,11 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
+@@ -1468,6 +1521,11 @@
          if (!surface.IsFullyInvalid()) {
              return;
          }
@@ -1588,6 +1673,99 @@ index 7313f0d..4aa01a2 100644
          remove_surfaces.push_back(surface_id);
      });
  
+@@ -1486,23 +1544,24 @@
+ SurfaceId RasterizerCache<T>::CreateSurface(const SurfaceParams& params,
+                                             const SurfaceFlagBits& initial_flags) {
+     const SurfaceId surface_id = [&] {
+-        const u64 resource_free_tick = runtime.GetResourceFreeTick();
++        const u64 resource_recycle_tick = runtime.GetResourceRecycleTick();
+         // Try to find a matching texture in the deletion queue
+-        const auto it = std::find_if(sentenced.begin(), sentenced.end(), [&](const auto& pair) {
++        const auto it = std::find_if(sentenced.begin(), sentenced.end(), [&](const auto& entry) {
++            const Surface& surface = slot_surfaces[entry.surface_id];
+             return
+                 // Only recycle the texture if:
+-                // The texture-runtime is completely done with it
+-                (resource_free_tick > pair.second)
++                // The texture-runtime allows it to be reused
++                (resource_recycle_tick > entry.resource_tick)
+                 // The surface parameters match the incoming texture
+-                && (slot_surfaces[pair.first] == params)
++                && (surface == params)
+                 // Its resolution scale is equal or less than the incoming texture
+-                && (slot_surfaces[pair.first].res_scale <= params.res_scale)
++                && (surface.res_scale <= params.res_scale)
+                 // Its sample count is equal or less than the incoming texture
+-                && (slot_surfaces[pair.first].sample_count <= params.sample_count);
++                && (surface.sample_count <= params.sample_count);
+         });
+         // If a matching texture was found in the deletion queue, recycle it.
+         if (it != sentenced.end()) {
+-            const SurfaceId surface_id = it->first;
++            const SurfaceId surface_id = it->surface_id;
+             sentenced.erase(it);
+             return surface_id;
+         }
+@@ -1556,7 +1615,7 @@
+ 
+     if (surface.type != SurfaceType::Fill) {
+         RemoveTextureCubeFace(surface_id);
+-        sentenced.emplace_back(surface_id, runtime.GetResourceTick());
++        SentenceSurface(surface_id);
+         return;
+     }
+ 
+@@ -1572,7 +1631,8 @@
+         }
+     }
+     runtime.Finish();
+-    RunGarbageCollector();
++    // Do not retain completed surfaces across resolution/filter/sample-count changes.
++    RunGarbageCollector(false);
+ }
+ 
+ template <class T>
+diff --git a/src/video_core/rasterizer_cache/rasterizer_cache_base.h b/src/video_core/rasterizer_cache/rasterizer_cache_base.h
+--- a/src/video_core/rasterizer_cache/rasterizer_cache_base.h
++++ b/src/video_core/rasterizer_cache/rasterizer_cache_base.h
+@@ -164,8 +164,11 @@
+     SurfaceId FindMatch(const SurfaceParams& params, ScaleMatch match_scale_type,
+                         std::optional<SurfaceInterval> validate_interval = std::nullopt);
+ 
++    /// Queues a surface for deletion. It can be recycled until the garbage collector deletes it.
++    void SentenceSurface(SurfaceId surface_id);
++
+     /// Unregisters sentenced surfaces that have surpassed the destruction threshold.
+-    void RunGarbageCollector();
++    void RunGarbageCollector(bool allow_recycling = true);
+ 
+     /// Removes any framebuffers that reference the provided surface_id.
+     void RemoveFramebuffers(SurfaceId surface_id);
+@@ -211,6 +214,15 @@
+     void UpdatePagesCachedCount(PAddr addr, u32 size, int delta);
+ 
+ private:
++    /// Frames a sentenced surface is kept for recycling after the runtime is done with it.
++    static constexpr u64 RECYCLE_FRAMES = 9;
++
++    struct SentencedSurface {
++        SurfaceId surface_id;
++        u64 resource_tick; ///< Runtime resource tick when the surface was sentenced.
++        u64 frame;         ///< Renderer frame when the surface was sentenced.
++    };
++
+     Memory::MemorySystem& memory;
+     CustomTexManager& custom_tex_manager;
+     Runtime& runtime;
+@@ -220,7 +232,7 @@
+     tsl::robin_pg_map<u64, std::vector<SurfaceId>, Common::IdentityHash<u64>> page_table;
+     std::unordered_map<FramebufferParams, FramebufferId> framebuffers;
+     std::unordered_map<SamplerParams, SamplerId> samplers;
+-    std::list<std::pair<SurfaceId, u64>> sentenced;
++    std::list<SentencedSurface> sentenced;
+     Common::SlotVector<Surface> slot_surfaces;
+     Common::SlotVector<Sampler> slot_samplers;
+     Common::SlotVector<Framebuffer> slot_framebuffers;
 diff --git a/src/video_core/rasterizer_cache/surface_base.h b/src/video_core/rasterizer_cache/surface_base.h
 index c73ec2c..d4d520c 100644
 --- a/src/video_core/rasterizer_cache/surface_base.h
@@ -1616,10 +1794,28 @@ index c73ec2c..d4d520c 100644
  
  } // namespace VideoCore
 diff --git a/src/video_core/renderer_opengl/gl_texture_runtime.h b/src/video_core/renderer_opengl/gl_texture_runtime.h
-index 985fe18..f136043 100644
 --- a/src/video_core/renderer_opengl/gl_texture_runtime.h
 +++ b/src/video_core/renderer_opengl/gl_texture_runtime.h
-@@ -54,6 +54,9 @@ public:
+@@ -4,6 +4,8 @@
+ 
+ #pragma once
+ 
++#include <limits>
++
+ #include "video_core/rasterizer_cache/framebuffer_base.h"
+ #include "video_core/rasterizer_cache/rasterizer_cache_base.h"
+ #include "video_core/rasterizer_cache/surface_base.h"
+@@ -51,9 +53,19 @@
+         return GetResourceTick();
+     }
+ 
++    /// Gets an opaque tick-value used to indicate to the garbage collector what surfaces can be
++    /// recycled. OpenGL runs all work on a texture in submission order, so a surface can be
++    /// recycled while the GPU still uses it.
++    u64 GetResourceRecycleTick() {
++        return std::numeric_limits<u64>::max();
++    }
++
      /// Submits and waits for current GPU work.
      void Finish();
  
@@ -1630,7 +1826,6 @@ index 985fe18..f136043 100644
      bool NeedsConversion(const Surface& surface) const;
  
 diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
-index 219d11c..cc734f6 100644
 --- a/src/video_core/renderer_vulkan/renderer_vulkan.cpp
 +++ b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
 @@ -2,6 +2,7 @@
@@ -1649,7 +1844,7 @@ index 219d11c..cc734f6 100644
  #include "video_core/renderer_vulkan/vk_shader_util.h"
  
  #include "video_core/host_shaders/vulkan_present_anaglyph_frag.h"
-@@ -238,7 +240,9 @@ void RendererVulkan::RenderToWindow(PresentWindow& window, const Layout::Framebu
+@@ -238,7 +240,9 @@
                                      bool flipped) {
      if (!Settings::values.use_skip_duplicate_frames.GetValue() ||
          Core::PerfStats::game_frames_updated) {
@@ -1659,7 +1854,7 @@ index 219d11c..cc734f6 100644
  
          if (layout.width != frame->width || layout.height != frame->height) {
              window.WaitPresent();
-@@ -253,7 +257,9 @@ void RendererVulkan::RenderToWindow(PresentWindow& window, const Layout::Framebu
+@@ -253,7 +257,9 @@
  
          DrawScreens(frame, layout, flipped);
          scheduler.Flush(frame->render_ready);
@@ -1669,7 +1864,15 @@ index 219d11c..cc734f6 100644
          if ((secondaryWindowEnabled && isSecondaryWindow) || (!secondaryWindowEnabled)) {
              Core::PerfStats::game_frames_updated = false;
              screenRendered = true;
-@@ -1180,9 +1186,70 @@ void RendererVulkan::SwapBuffers() {
+@@ -1174,15 +1180,86 @@
+         secondary_window->PollEvents();
+     }
+ #endif
++    // Submit the work of a skipped frame without waiting for the GPU.
+     if (!screenRendered) {
+-        scheduler.Finish();
++        scheduler.Flush();
+     }
  
      system.perf_stats->EndSwap();
      rasterizer.TickFrame();
@@ -1679,9 +1882,18 @@ index 219d11c..cc734f6 100644
  
 +void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& layout) {
 +    const u64 now = RewindBoxPerf::NowNs();
-+    if (rb_perf_start_ns == 0) {
++    const u32 scale = Settings::values.resolution_factor.GetValue();
++    // Do not mix resolutions/layouts in a single 600-frame performance window.
++    // Wall time still includes real stalls and frontend pauses; none are filtered out.
++    if (rb_perf_start_ns == 0 || scale != rb_perf_scale ||
++        layout.width != rb_perf_width || layout.height != rb_perf_height) {
 +        rb_perf_start_ns = rb_perf_last_ns = now;
++        rb_perf_scale = scale;
++        rb_perf_width = layout.width;
++        rb_perf_height = layout.height;
 +        RewindBoxPerf::counters = {};
++        rb_perf_frames = 0;
++        rb_perf_frame_us.clear();
 +        rb_perf_frame_us.reserve(RewindBoxPerf::kFramesPerLine);
 +        return;
 +    }
@@ -1741,7 +1953,6 @@ index 219d11c..cc734f6 100644
      if (previous_game_frame_tick != 0) {
          scheduler.Wait(previous_game_frame_tick);
 diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.h b/src/video_core/renderer_vulkan/renderer_vulkan.h
-index 7b921e5..fae1464 100644
 --- a/src/video_core/renderer_vulkan/renderer_vulkan.h
 +++ b/src/video_core/renderer_vulkan/renderer_vulkan.h
 @@ -4,6 +4,7 @@
@@ -1752,7 +1963,7 @@ index 7b921e5..fae1464 100644
  #include "common/common_types.h"
  #include "common/math_util.h"
  #include "video_core/renderer_base.h"
-@@ -119,7 +120,17 @@ private:
+@@ -119,7 +120,20 @@
                              bool right_eye);
      void FillScreen(Common::Vec3<u8> color, const TextureInfo& texture);
  
@@ -1764,6 +1975,9 @@ index 7b921e5..fae1464 100644
 +    u64 rb_perf_frames{};
 +    u64 rb_perf_start_ns{};
 +    u64 rb_perf_last_ns{};
++    u32 rb_perf_scale{};
++    u32 rb_perf_width{};
++    u32 rb_perf_height{};
 +    /// Wall time between two SwapBuffers, in microseconds, for the percentiles of the line.
 +    std::vector<u32> rb_perf_frame_us;
 +
@@ -2610,7 +2824,6 @@ index 2179143..918c538 100644
      std::mutex reserve_mutex;
      std::mutex queue_mutex;
 diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_core/renderer_vulkan/vk_texture_runtime.cpp
-index 62c577d..06f97c3 100644
 --- a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp
 +++ b/src/video_core/renderer_vulkan/vk_texture_runtime.cpp
 @@ -26,6 +26,7 @@
@@ -2621,7 +2834,7 @@ index 62c577d..06f97c3 100644
  #include "video_core/renderer_vulkan/vk_scheduler.h"
  #include "video_core/renderer_vulkan/vk_texture_runtime.h"
  
-@@ -339,6 +340,8 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
+@@ -339,6 +340,8 @@
      }
  
      if (src_format == PixelFormat::D24S8 && dst_format == PixelFormat::RGBA8) {
@@ -2630,7 +2843,7 @@ index 62c577d..06f97c3 100644
          return blit_helper.ConvertDS24S8ToRGBA8(source, dest, copy);
      }
  
-@@ -362,7 +365,33 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
+@@ -362,7 +365,33 @@
      // texture at the same time
  
      if (clear.texture_rect == surface.GetScaledRect() && (surface.GetSampleCount() == 1)) {
@@ -2665,7 +2878,7 @@ index 62c577d..06f97c3 100644
              const vk::ImageSubresourceRange range = {
                  .aspectMask = params.aspect,
                  .baseMipLevel = clear.texture_level,
-@@ -419,6 +448,7 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
+@@ -419,6 +448,7 @@
  
  void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
                                                  const VideoCore::TextureClear& clear) {
@@ -2673,7 +2886,7 @@ index 62c577d..06f97c3 100644
      const bool is_color = surface.type != VideoCore::SurfaceType::Depth &&
                            surface.type != VideoCore::SurfaceType::DepthStencil;
  
-@@ -438,7 +468,11 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
+@@ -438,7 +468,11 @@
      const vk::Framebuffer framebuffer =
          surface.Framebuffer((surface.GetSampleCount() > 1) ? Type::MultiSampled : Type::Current);
  
@@ -2686,7 +2899,7 @@ index 62c577d..06f97c3 100644
          const vk::AccessFlags access_flag =
              is_color ? vk::AccessFlagBits::eColorAttachmentRead |
                             vk::AccessFlagBits::eColorAttachmentWrite
-@@ -508,6 +542,7 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
+@@ -508,6 +542,7 @@
  bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
                                    std::span<const VideoCore::TextureCopy> copies) {
      renderpass_cache.EndRendering();
@@ -2694,7 +2907,7 @@ index 62c577d..06f97c3 100644
  
      const RecordParams params = {
          .aspect = source.Aspect(),
-@@ -542,7 +577,8 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
+@@ -542,7 +577,8 @@
          };
      });
  
@@ -2704,15 +2917,39 @@ index 62c577d..06f97c3 100644
          const bool self_copy = params.src_image == params.dst_image;
          const vk::ImageLayout new_src_layout =
              self_copy ? vk::ImageLayout::eGeneral : vk::ImageLayout::eTransferSrcOptimal;
-@@ -609,6 +645,7 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
+@@ -609,6 +645,31 @@
  
  bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
                                    const VideoCore::TextureBlit& blit) {
++    // RewindBox: a nearest, unflipped, equal-size RGBA8 transfer does not need a
++    // render-based blit. A native image copy is lossless and avoids fragment work on Metal.
++    // Keep conversion, custom textures, MSAA, flips, scaling and self-blits on the old path.
++    const auto& src = blit.src_rect;
++    const auto& dst = blit.dst_rect;
++    if (source.sample_count == 1 && dest.sample_count == 1 &&
++        source.pixel_format == dest.pixel_format && !source.IsCustom() && !dest.IsCustom() &&
++        source.traits.native == vk::Format::eR8G8B8A8Unorm &&
++        dest.traits.native == source.traits.native && source.Image() != dest.Image() &&
++        src.right > src.left && src.top > src.bottom &&
++        dst.right > dst.left && dst.top > dst.bottom &&
++        src.right - src.left == dst.right - dst.left &&
++        src.top - src.bottom == dst.top - dst.bottom) {
++        const VideoCore::TextureCopy copy = {
++            .src_level = blit.src_level,
++            .dst_level = blit.dst_level,
++            .src_layer = blit.src_layer,
++            .dst_layer = blit.dst_layer,
++            .src_offset = {src.left, src.bottom},
++            .dst_offset = {dst.left, dst.bottom},
++            .extent = {src.right - src.left, src.top - src.bottom},
++        };
++        return CopyTextures(source, dest, std::span<const VideoCore::TextureCopy>{&copy, 1});
++    }
 +    RewindBoxPerf::counters.blits++;
      const bool is_depth_stencil = source.type == VideoCore::SurfaceType::DepthStencil;
      const auto& depth_traits = instance.GetTraits(source.pixel_format);
      if (is_depth_stencil && !depth_traits.blit_support) {
-@@ -636,7 +673,8 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
+@@ -636,7 +697,8 @@
          .dst_image = dest.Image(),
      };
  
@@ -2722,7 +2959,7 @@ index 62c577d..06f97c3 100644
          const std::array source_offsets = {
              vk::Offset3D{static_cast<s32>(blit.src_rect.left),
                           static_cast<s32>(blit.src_rect.bottom), 0},
-@@ -759,6 +797,202 @@ bool TextureRuntime::NeedsConversion(const Surface& surface) const {
+@@ -759,6 +821,202 @@
             traits.aspect != (vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil);
  }
  
@@ -2925,7 +3162,7 @@ index 62c577d..06f97c3 100644
  Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& params,
                   const VideoCore::SurfaceFlagBits& initial_flag_bits)
      : SurfaceBase{params, initial_flag_bits}, runtime{runtime_}, instance{runtime_.GetInstance()},
-@@ -769,17 +1003,20 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
+@@ -769,17 +1027,20 @@
          return;
      }
  
@@ -2949,7 +3186,7 @@ index 62c577d..06f97c3 100644
      const vk::Format format = traits.native;
  
      ASSERT_MSG(format != vk::Format::eUndefined && levels >= 1,
-@@ -787,28 +1024,9 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
+@@ -787,28 +1048,9 @@
  
      boost::container::static_vector<vk::Image, 3> raw_images;
  
@@ -2981,7 +3218,7 @@ index 62c577d..06f97c3 100644
      handles[Type::Base].Create(width, height, levels, texture_type, format,
                                 vk::SampleCountFlagBits::e1, usage, flags, traits.aspect,
                                 need_format_list, DebugName(false));
-@@ -826,15 +1044,23 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
+@@ -826,15 +1068,23 @@
      if (sample_count > 1) {
          handles[Type::MultiSampled].Create(
              GetScaledWidth(), GetScaledHeight(), levels, texture_type, format,
@@ -3007,7 +3244,7 @@ index 62c577d..06f97c3 100644
          std::array<vk::ImageMemoryBarrier, 4> barriers;
          MakeInitBarriers(aspect, raw_images, barriers);
          cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe,
-@@ -893,7 +1119,7 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
+@@ -893,7 +1143,7 @@
      current = res_scale != 1 ? Type::Scaled : Type::Base;
  
      runtime.renderpass_cache.EndRendering();
@@ -3016,7 +3253,7 @@ index 62c577d..06f97c3 100644
          std::array<vk::ImageMemoryBarrier, 4> barriers;
          MakeInitBarriers(aspect, raw_images, barriers);
          cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe,
-@@ -909,6 +1135,8 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
+@@ -909,6 +1159,8 @@
  void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                       const VideoCore::StagingData& staging) {
      runtime.renderpass_cache.EndRendering();
@@ -3025,7 +3262,7 @@ index 62c577d..06f97c3 100644
  
      const RecordParams params = {
          .aspect = Aspect(),
-@@ -917,8 +1145,9 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
+@@ -917,8 +1169,9 @@
          .src_image = Image(Type::Base),
      };
  
@@ -3037,7 +3274,7 @@ index 62c577d..06f97c3 100644
          boost::container::static_vector<vk::BufferImageCopy, 2> buffer_image_copies;
  
          const auto rect = upload.texture_rect;
-@@ -1070,6 +1299,7 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
+@@ -1070,6 +1323,7 @@
  
  void Surface::Download(const VideoCore::BufferTextureCopy& download,
                         const VideoCore::StagingData& staging) {
@@ -3045,7 +3282,7 @@ index 62c577d..06f97c3 100644
      SCOPE_EXIT({
          scheduler.Finish();
          runtime.download_buffer.Commit(staging.size);
-@@ -1155,26 +1385,27 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
+@@ -1155,26 +1409,27 @@
  }
  
  void Surface::ScaleUp(u32 new_scale, u8 new_sample_count) {
@@ -3085,7 +3322,7 @@ index 62c577d..06f97c3 100644
  
          runtime.renderpass_cache.EndRendering();
          scheduler.Record(
-@@ -1199,9 +1430,14 @@ void Surface::ScaleUp(u32 new_scale, u8 new_sample_count) {
+@@ -1199,9 +1454,14 @@
  
      if ((res_scale_modified || sample_count != new_sample_count) && new_sample_count > 1) {
          sample_count = new_sample_count;
@@ -3101,7 +3338,7 @@ index 62c577d..06f97c3 100644
              DebugName(res_scale != 1, false, sample_count));
  
          // The multi-sampled image is just a transient image that is almost always immediately
-@@ -1266,8 +1502,11 @@ vk::ImageView Surface::CopyImageView() noexcept {
+@@ -1266,8 +1526,11 @@
          if (texture_type == VideoCore::TextureType::CubeMap) {
              flags |= vk::ImageCreateFlagBits::eCubeCompatible;
          }
@@ -3114,7 +3351,7 @@ index 62c577d..06f97c3 100644
          copy_layout = vk::ImageLayout::eUndefined;
      }
  
-@@ -1281,8 +1520,11 @@ vk::ImageView Surface::CopyImageView() noexcept {
+@@ -1281,8 +1544,11 @@
          .dst_image = copy_handle.image,
      };
  
@@ -3128,7 +3365,7 @@ index 62c577d..06f97c3 100644
          std::array pre_barriers = {
              vk::ImageMemoryBarrier{
                  .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
-@@ -1444,8 +1686,10 @@ void Surface::BlitScale(const VideoCore::TextureBlit& blit, bool up_scale) {
+@@ -1444,8 +1710,10 @@
      const auto src_type = up_scale ? Type::Base : Type::Scaled;
      const auto dst_type = up_scale ? Type::Scaled : Type::Base;
  
@@ -3142,7 +3379,6 @@ index 62c577d..06f97c3 100644
              vk::Offset3D{static_cast<s32>(blit.src_rect.left),
                           static_cast<s32>(blit.src_rect.bottom), 0},
 diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.h b/src/video_core/renderer_vulkan/vk_texture_runtime.h
-index b10fd4d..79ef1bf 100644
 --- a/src/video_core/renderer_vulkan/vk_texture_runtime.h
 +++ b/src/video_core/renderer_vulkan/vk_texture_runtime.h
 @@ -4,7 +4,11 @@
@@ -3157,7 +3393,20 @@ index b10fd4d..79ef1bf 100644
  #include "video_core/rasterizer_cache/framebuffer_base.h"
  #include "video_core/rasterizer_cache/rasterizer_cache_base.h"
  #include "video_core/rasterizer_cache/surface_base.h"
-@@ -167,6 +171,24 @@ public:
+@@ -138,6 +142,12 @@
+     /// safely deleted.
+     u64 GetResourceFreeTick();
+ 
++    /// Gets an opaque tick-value used to indicate to the garbage collector what surfaces can be
++    /// recycled.
++    u64 GetResourceRecycleTick() {
++        return GetResourceFreeTick();
++    }
++
+     /// Submits and waits for current GPU work.
+     void Finish();
+ 
+@@ -167,6 +177,24 @@
      /// Returns true if the provided pixel format needs convertion
      bool NeedsConversion(const Surface& surface) const;
  
@@ -3182,7 +3431,7 @@ index b10fd4d..79ef1bf 100644
  private:
      /// Clears a partial texture rect using a clear rectangle
      void ClearTextureWithRenderpass(Surface& surface, const VideoCore::TextureClear& clear);
-@@ -179,6 +201,10 @@ private:
+@@ -179,6 +207,10 @@
      StreamBuffer upload_buffer;
      StreamBuffer download_buffer;
      u32 num_swapchain_images;
@@ -3193,7 +3442,7 @@ index b10fd4d..79ef1bf 100644
  };
  
  class Surface : public VideoCore::SurfaceBase {
-@@ -248,10 +274,25 @@ public:
+@@ -248,10 +280,25 @@
  
      /// Returns the R32 image view used for atomic load/store.
      vk::ImageView StorageView() noexcept {
@@ -3219,7 +3468,7 @@ index b10fd4d..79ef1bf 100644
      /// Uploads pixel data in staging to a rectangle region of the surface texture
      void Upload(const VideoCore::BufferTextureCopy& upload, const VideoCore::StagingData& staging);
  
-@@ -275,6 +316,10 @@ public:
+@@ -275,6 +322,10 @@
      vk::PipelineStageFlags PipelineStageFlags() const noexcept;
  
  private:
@@ -3230,7 +3479,7 @@ index b10fd4d..79ef1bf 100644
      /// Performs blit between the scaled/unscaled images
      void BlitScale(const VideoCore::TextureBlit& blit, bool up_scale);
  
-@@ -294,6 +339,7 @@ public:
+@@ -294,6 +345,7 @@
      vk::UniqueImageView storage_view;
      bool is_framebuffer{};
      bool is_storage{};
@@ -3238,7 +3487,7 @@ index b10fd4d..79ef1bf 100644
  };
  
  class Framebuffer : public VideoCore::FramebufferParams {
-@@ -369,6 +415,15 @@ public:
+@@ -369,6 +421,15 @@
          return sample_count;
      }
  
