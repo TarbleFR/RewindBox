@@ -347,6 +347,16 @@ Le rastériseur demande 8 à 15 % de temps CPU en moins. `engA` ne bouge pas sur
 presque tout (`l3d` 6,0–6,4 ms) et la voie NEON ne se mesure pas sur ce banc x86 ; les couches BG et les sprites y
 pèsent 0,15 ms. Rien n'est mesuré sur l'iPhone.
 
+## Haute résolution native ×10 — quatrième série (29 novembre 2026)
+
+Journal Suikoden Tierkreis du 24/11, iPhone A18 Pro : ×9 (2304×1728), moteur logiciel, 6 fils, JIT actif sans vidage ni échec. La dernière fenêtre de 600 images atteint 46,1 i/s, run 21,25 ms, 2d 15,35 ms, l3d 12,60 ms, rcpu 60,70 ms et t3d 27,06 ms ; thermique 1 depuis 94,8 s. Le cache JIT occupait 11,93 Mo sur 64 Mio, la sortie était directe (600/600) ; pas de mesure ×10 dans ce journal.
+
+- Sur AArch64, pour la copie simple 3D → 2D en RGB555, sans fenêtre, décalage ni capture, aux facteurs entiers ×7 à ×10, un cache de lignes converties est réutilisable uniquement pour une génération de tampon 3D immuable. Chaque pixel transparent vaut zéro, les autres gardent leur bit de présence et leurs 15 bits de couleur. Le masque et les identifiants de couche de la destination restent recalculés ; aucun effet ni capture n'est mis en cache. Les tampons encore dessinés reviennent à la voie normale. Invalidation à chaque nouvelle écriture du tampon (rendu, reset, resize, état de sauvegarde) ; mémoire supplémentaire maximale 9,83 Mo à ×10, allouée à la demande, libérée au resize et à la destruction.
+- Le rastériseur calcule les modulations et décalques ARM64 par les expressions entières exactes des tables d'origine, conserve les mêmes arrondis et réduit les lectures dépendantes du cache. Les inverses exacts des dimensions de texture (puissances de deux) sont calculés une fois par texture ; la division de perspective du Z-buffer n'est requise qu'après le rejet profondeur/ombre. W-buffer, profondeur, alpha et mélange restent inchangés.
+- Les fenêtres de mesure redémarrent lors d'un changement de résolution ou de suréchantillonnage. Les compteurs `packed_hit` et `packed_fill` mesurent les lignes réutilisées et converties ; comparer `l3d`, `rcpu`, `t3d`, `run` et `over33` à résolution et scène égales.
+
+Vérification des sources : empreintes des fichiers amont et du patch précédent, reconstruction des contextes et réapplication du nouveau patch vérifiées. La compilation iOS, les images de référence et le ×10 physique stable restent à vérifier ; aucun gain en FPS annoncé.
+
 ## Limites connues
 
 - **`jit` (T).** Temps du fetch non compté et entrelacement des deux CPU par bloc : le temps émulé diffère un peu

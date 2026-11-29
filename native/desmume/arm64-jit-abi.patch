@@ -1,5 +1,4 @@
 diff --git a/desmume/src/GPU.cpp b/desmume/src/GPU.cpp
-index 026bf14c..889a598a 100644
 --- a/desmume/src/GPU.cpp
 +++ b/desmume/src/GPU.cpp
 @@ -38,6 +38,9 @@
@@ -12,43 +11,43 @@ index 026bf14c..889a598a 100644
  
  
  #ifdef FASTBUILD
-@@ -242,7 +245,7 @@ static FORCEINLINE void CopyLineExpand_C(void *__restrict dst, const void *__res
+@@ -242,7 +245,7 @@
  	}
  }
  
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  template <s32 INTEGERSCALEHINT, bool SCALEVERTICAL, size_t ELEMENTSIZE>
  static FORCEINLINE void CopyLineExpand_SSE2(void *__restrict dst, const void *__restrict src, size_t dstWidth, size_t dstLineCount)
  {
-@@ -708,7 +711,7 @@ static FORCEINLINE void CopyLineExpand(void *__restrict dst, const void *__restr
+@@ -708,7 +711,7 @@
  	// - Passing any positive value greater than 1 causes CopyLineExpand() to expand the line
  	//   using the integer scaling value.
  	
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  	CopyLineExpand_SSE2<INTEGERSCALEHINT, SCALEVERTICAL, ELEMENTSIZE>(dst, src, dstWidth, dstLineCount);
  #else
  	CopyLineExpand_C<INTEGERSCALEHINT, SCALEVERTICAL, NEEDENDIANSWAP, ELEMENTSIZE>(dst, src, dstWidth, dstLineCount);
-@@ -877,7 +880,7 @@ static FORCEINLINE void CopyLineReduce_C(void *__restrict dst, const void *__res
+@@ -877,7 +880,7 @@
  	}
  }
  
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  template <s32 INTEGERSCALEHINT, size_t ELEMENTSIZE>
  static FORCEINLINE void CopyLineReduce_SSE2(void *__restrict dst, const void *__restrict src, size_t srcWidth)
  {
-@@ -1176,7 +1179,7 @@ static FORCEINLINE void CopyLineReduce(void *__restrict dst, const void *__restr
+@@ -1176,7 +1179,7 @@
  	// - Passing any positive value greater than 1 causes CopyLineReduce() to expand the line
  	//   using the integer scaling value.
  	
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  	CopyLineReduce_SSE2<INTEGERSCALEHINT, ELEMENTSIZE>(dst, src, srcWidth);
  #else
  	CopyLineReduce_C<INTEGERSCALEHINT, NEEDENDIANSWAP, ELEMENTSIZE>(dst, src, srcWidth);
-@@ -1410,6 +1413,8 @@ GPUEngineBase::GPUEngineBase()
+@@ -1410,6 +1413,8 @@
  	_sprColorCustom = NULL;
  	_sprAlphaCustom = NULL;
  	_sprTypeCustom = NULL;
@@ -57,7 +56,7 @@ index 026bf14c..889a598a 100644
  	
  	if (CommonSettings.num_cores > 1)
  	{
-@@ -1468,6 +1473,8 @@ GPUEngineBase::~GPUEngineBase()
+@@ -1468,6 +1473,8 @@
  	this->_sprAlphaCustom = NULL;
  	free_aligned(this->_sprTypeCustom);
  	this->_sprTypeCustom = NULL;
@@ -66,61 +65,61 @@ index 026bf14c..889a598a 100644
  	
  	free_aligned(this->_didPassWindowTestCustomMasterPtr);
  	this->_didPassWindowTestCustomMasterPtr = NULL;
-@@ -1620,7 +1627,7 @@ void GPUEngineBase::_Reset_Base()
+@@ -1620,7 +1627,7 @@
  	renderState.dstBlendEnable[GPULayerID_Backdrop] = false;
  	renderState.dstAnyBlendEnable = false;
  	
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  	renderState.srcEffectEnable_SSE2[GPULayerID_BG0] = _mm_setzero_si128();
  	renderState.srcEffectEnable_SSE2[GPULayerID_BG1] = _mm_setzero_si128();
  	renderState.srcEffectEnable_SSE2[GPULayerID_BG2] = _mm_setzero_si128();
-@@ -1667,7 +1674,7 @@ void GPUEngineBase::_Reset_Base()
+@@ -1667,7 +1674,7 @@
  	renderState.WINOBJ_enable[GPULayerID_OBJ] = 0;
  	renderState.WINOBJ_enable[WINDOWCONTROL_EFFECTFLAG] = 0;
  	
--#if defined(ENABLE_SSE2)
 +#if defined(RB_GPU_SSE2)
+-#if defined(ENABLE_SSE2)
  	renderState.WIN0_enable_SSE2[GPULayerID_BG0] = _mm_setzero_si128();
  	renderState.WIN0_enable_SSE2[GPULayerID_BG1] = _mm_setzero_si128();
  	renderState.WIN0_enable_SSE2[GPULayerID_BG2] = _mm_setzero_si128();
-@@ -1956,7 +1963,7 @@ FORCEINLINE FragmentColor GPUEngineBase::_ColorEffectDecreaseBrightness(const Fr
+@@ -1956,7 +1963,7 @@
  	return newColor;
  }
  
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  
  template <NDSColorFormat COLORFORMAT>
  FORCEINLINE __m128i GPUEngineBase::_ColorEffectIncreaseBrightness(const __m128i &col, const __m128i &blendEVY)
-@@ -3344,7 +3351,7 @@ FORCEINLINE void GPUEngineBase::_PixelComposite(GPUEngineCompositorInfo &compInf
+@@ -3344,7 +3351,7 @@
  	}
  }
  
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  
  template <NDSColorFormat OUTPUTFORMAT, bool ISDEBUGRENDER>
  FORCEINLINE void GPUEngineBase::_PixelCopy16_SSE2(GPUEngineCompositorInfo &compInfo,
-@@ -4146,7 +4153,7 @@ void GPUEngineBase::_PrecompositeNativeToCustomLineBG(GPUEngineCompositorInfo &c
+@@ -4146,7 +4153,7 @@
  {
  	if (MOSAIC)
  	{
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  		for (size_t x = 0; x < GPU_FRAMEBUFFER_NATIVE_WIDTH; x+=8)
  		{
  			__m128i mosaicColor_vec128;
-@@ -4219,7 +4226,7 @@ void GPUEngineBase::_CompositeNativeLineOBJ(GPUEngineCompositorInfo &compInfo, c
+@@ -4219,7 +4226,7 @@
  	compInfo.target.lineColor32 = (FragmentColor *)compInfo.target.lineColorHead;
  	compInfo.target.lineLayerID = compInfo.target.lineLayerIDHead;
  	
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  	const __m128i srcEffectEnableMask = compInfo.renderState.srcEffectEnable_SSE2[GPULayerID_OBJ];
  	
  	for (size_t i = 0; i < GPU_FRAMEBUFFER_NATIVE_WIDTH; i+=16, srcColorNative16+=16, srcColorNative32+=16, compInfo.target.xNative+=16, compInfo.target.lineColor16+=16, compInfo.target.lineColor32+=16, compInfo.target.lineLayerID+=16)
-@@ -4325,6 +4332,181 @@ void GPUEngineBase::_CompositeNativeLineOBJ(GPUEngineCompositorInfo &compInfo, c
+@@ -4325,6 +4332,181 @@
  #endif
  }
  
@@ -302,7 +301,7 @@ index 026bf14c..889a598a 100644
  template<GPUCompositorMode COMPOSITORMODE, NDSColorFormat OUTPUTFORMAT, GPULayerType LAYERTYPE, bool WILLPERFORMWINDOWTEST>
  void GPUEngineBase::_CompositeLineDeferred(GPUEngineCompositorInfo &compInfo, const u16 *__restrict srcColorCustom16, const u8 *__restrict srcIndexCustom)
  {
-@@ -4333,10 +4515,19 @@ void GPUEngineBase::_CompositeLineDeferred(GPUEngineCompositorInfo &compInfo, co
+@@ -4333,10 +4515,19 @@
  	compInfo.target.lineColor16 = (u16 *)compInfo.target.lineColorHead;
  	compInfo.target.lineColor32 = (FragmentColor *)compInfo.target.lineColorHead;
  	compInfo.target.lineLayerID = compInfo.target.lineLayerIDHead;
@@ -318,48 +317,48 @@ index 026bf14c..889a598a 100644
  	
  	size_t i = 0;
  	
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  	const size_t ssePixCount = (compInfo.line.pixelCount - (compInfo.line.pixelCount % 16));
  	const __m128i srcEffectEnableMask = compInfo.renderState.srcEffectEnable_SSE2[compInfo.renderState.selectedLayerID];
  	
-@@ -4428,7 +4619,7 @@ void GPUEngineBase::_CompositeLineDeferred(GPUEngineCompositorInfo &compInfo, co
+@@ -4428,7 +4619,7 @@
  	}
  #endif
  	
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  #pragma LOOPVECTORIZE_DISABLE
  #endif
  	for (; i < compInfo.line.pixelCount; i++, compInfo.target.xCustom++, compInfo.target.lineColor16++, compInfo.target.lineColor32++, compInfo.target.lineLayerID++)
-@@ -4464,7 +4655,7 @@ void GPUEngineBase::_CompositeVRAMLineDeferred(GPUEngineCompositorInfo &compInfo
+@@ -4464,7 +4655,7 @@
  	
  	size_t i = 0;
  	
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  	const size_t ssePixCount = (compInfo.line.pixelCount - (compInfo.line.pixelCount % 16));
  	const __m128i srcEffectEnableMask = compInfo.renderState.srcEffectEnable_SSE2[compInfo.renderState.selectedLayerID];
  	
-@@ -4575,7 +4766,7 @@ void GPUEngineBase::_CompositeVRAMLineDeferred(GPUEngineCompositorInfo &compInfo
+@@ -4575,7 +4766,7 @@
  	}
  #endif
  	
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  #pragma LOOPVECTORIZE_DISABLE
  #endif
  	for (; i < compInfo.line.pixelCount; i++, compInfo.target.xCustom++, compInfo.target.lineColor16++, compInfo.target.lineColor32++, compInfo.target.lineLayerID++)
-@@ -4991,7 +5182,7 @@ void GPUEngineBase::_RenderSpriteBMP(GPUEngineCompositorInfo &compInfo,
+@@ -4991,7 +5182,7 @@
  	const u16 *__restrict vramBuffer = (u16 *)MMU_gpu_map(objAddress);
  	size_t i = 0;
  	
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  	if (readXStep == 1)
  	{
  		if (ISDEBUGRENDER)
-@@ -5537,6 +5728,9 @@ void GPUEngineBase::_RenderLine_Layers(GPUEngineCompositorInfo &compInfo)
+@@ -5537,6 +5728,9 @@
  					{
  						if ( (layerID == GPULayerID_BG0) && GPU->GetEngineMain()->WillRender3DLayer() )
  						{
@@ -369,7 +368,7 @@ index 026bf14c..889a598a 100644
  #ifndef DISABLE_COMPOSITOR_FAST_PATHS
  							if ( !compInfo.renderState.dstAnyBlendEnable && (  (compInfo.renderState.colorEffect == ColorEffect_Disable) ||
  																			   !compInfo.renderState.srcEffectEnable[GPULayerID_BG0] ||
-@@ -5557,10 +5751,16 @@ void GPUEngineBase::_RenderLine_Layers(GPUEngineCompositorInfo &compInfo)
+@@ -5557,10 +5751,16 @@
  							{
  								GPU->GetEngineMain()->RenderLine_Layer3D<GPUCompositorMode_Unknown, OUTPUTFORMAT, WILLPERFORMWINDOWTEST>(compInfo);
  							}
@@ -379,15 +378,15 @@ index 026bf14c..889a598a 100644
  							continue;
  						}
  					}
--										
 +
 +#ifdef REWINDBOX_PERF
 +					const u64 rbPerfLayerBG = rb_perf_now();
 +#endif
+-										
  #ifndef DISABLE_COMPOSITOR_FAST_PATHS
  					if ( (compInfo.renderState.colorEffect == ColorEffect_Disable) ||
  						 !compInfo.renderState.srcEffectEnable[compInfo.renderState.selectedLayerID] ||
-@@ -5582,6 +5782,12 @@ void GPUEngineBase::_RenderLine_Layers(GPUEngineCompositorInfo &compInfo)
+@@ -5582,6 +5782,12 @@
  					{
  						this->_RenderLine_LayerBG<GPUCompositorMode_Unknown, OUTPUTFORMAT, WILLPERFORMWINDOWTEST>(compInfo);
  					}
@@ -400,19 +399,19 @@ index 026bf14c..889a598a 100644
  					
  					compInfo.renderState.previouslyRenderedLayerID = layerID;
  				} //layer enabled
-@@ -5593,7 +5799,10 @@ void GPUEngineBase::_RenderLine_Layers(GPUEngineCompositorInfo &compInfo)
+@@ -5593,7 +5799,10 @@
  		{
  			compInfo.renderState.selectedLayerID = GPULayerID_OBJ;
  			compInfo.renderState.selectedBGLayer = NULL;
--			
 +#ifdef REWINDBOX_PERF
 +			const u64 rbPerfLayerOBJ = rb_perf_now();
 +#endif
 +
+-			
  #ifndef DISABLE_COMPOSITOR_FAST_PATHS
  			if ( !compInfo.renderState.dstAnyBlendEnable && (  (compInfo.renderState.colorEffect == ColorEffect_Disable) ||
  															   !compInfo.renderState.srcEffectEnable[GPULayerID_OBJ] ||
-@@ -5614,6 +5823,12 @@ void GPUEngineBase::_RenderLine_Layers(GPUEngineCompositorInfo &compInfo)
+@@ -5614,6 +5823,12 @@
  			{
  				this->_RenderLine_LayerOBJ<GPUCompositorMode_Unknown, OUTPUTFORMAT, WILLPERFORMWINDOWTEST>(compInfo, item);
  			}
@@ -425,7 +424,7 @@ index 026bf14c..889a598a 100644
  			
  			compInfo.renderState.previouslyRenderedLayerID = GPULayerID_OBJ;
  		}
-@@ -5625,6 +5840,7 @@ void GPUEngineBase::_RenderLine_SetupSprites(GPUEngineCompositorInfo &compInfo)
+@@ -5625,6 +5840,7 @@
  	itemsForPriority_t *item;
  	
  	this->_needExpandSprColorCustom = false;
@@ -433,7 +432,7 @@ index 026bf14c..889a598a 100644
  	
  	//n.b. - this is clearing the sprite line buffer to the background color,
  	memset_u16_fast<GPU_FRAMEBUFFER_NATIVE_WIDTH>(this->_sprColor, compInfo.renderState.backdropColor16);
-@@ -5831,6 +6047,13 @@ void GPUEngineBase::_RenderLine_LayerOBJ(GPUEngineCompositorInfo &compInfo, item
+@@ -5831,6 +6047,13 @@
  					dstLayerIDPtr += compInfo.line.widthCustom;
  				}
  			}
@@ -447,124 +446,124 @@ index 026bf14c..889a598a 100644
  			else
  			{
  				for (size_t line = 0; line < compInfo.line.renderCount; line++)
-@@ -5963,7 +6186,7 @@ void GPUEngineBase::ApplyMasterBrightness(void *dst, const size_t pixCount, cons
+@@ -5963,7 +6186,7 @@
  				{
  					case NDSColorFormat_BGR555_Rev:
  					{
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  						const __m128i intensity_vec128 = _mm_set1_epi16(intensityClamped);
  						
  						const size_t ssePixCount = pixCount - (pixCount % 8);
-@@ -5976,7 +6199,7 @@ void GPUEngineBase::ApplyMasterBrightness(void *dst, const size_t pixCount, cons
+@@ -5976,7 +6199,7 @@
  						}
  #endif
  						
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  #pragma LOOPVECTORIZE_DISABLE
  #endif
  						for (; i < pixCount; i++)
-@@ -5989,7 +6212,7 @@ void GPUEngineBase::ApplyMasterBrightness(void *dst, const size_t pixCount, cons
+@@ -5989,7 +6212,7 @@
  					case NDSColorFormat_BGR666_Rev:
  					case NDSColorFormat_BGR888_Rev:
  					{
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  						const __m128i intensity_vec128 = _mm_set1_epi16(intensityClamped);
  						
  						const size_t ssePixCount = pixCount - (pixCount % 4);
-@@ -6002,7 +6225,7 @@ void GPUEngineBase::ApplyMasterBrightness(void *dst, const size_t pixCount, cons
+@@ -6002,7 +6225,7 @@
  						}
  #endif
  						
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  #pragma LOOPVECTORIZE_DISABLE
  #endif
  						for (; i < pixCount; i++)
-@@ -6051,7 +6274,7 @@ void GPUEngineBase::ApplyMasterBrightness(void *dst, const size_t pixCount, cons
+@@ -6051,7 +6274,7 @@
  				{
  					case NDSColorFormat_BGR555_Rev:
  					{
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  						const __m128i intensity_vec128 = _mm_set1_epi16(intensityClamped);
  						
  						const size_t ssePixCount = pixCount - (pixCount % 8);
-@@ -6064,7 +6287,7 @@ void GPUEngineBase::ApplyMasterBrightness(void *dst, const size_t pixCount, cons
+@@ -6064,7 +6287,7 @@
  						}
  #endif
  						
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  #pragma LOOPVECTORIZE_DISABLE
  #endif
  						for (; i < pixCount; i++)
-@@ -6077,7 +6300,7 @@ void GPUEngineBase::ApplyMasterBrightness(void *dst, const size_t pixCount, cons
+@@ -6077,7 +6300,7 @@
  					case NDSColorFormat_BGR666_Rev:
  					case NDSColorFormat_BGR888_Rev:
  					{
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  						const __m128i intensity_vec128 = _mm_set1_epi16(intensityClamped);
  						
  						const size_t ssePixCount = pixCount - (pixCount % 4);
-@@ -6090,7 +6313,7 @@ void GPUEngineBase::ApplyMasterBrightness(void *dst, const size_t pixCount, cons
+@@ -6090,7 +6313,7 @@
  						}
  #endif
  						
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  #pragma LOOPVECTORIZE_DISABLE
  #endif
  						for (; i < pixCount; i++)
-@@ -6204,7 +6427,7 @@ void GPUEngineBase::_PerformWindowTesting(GPUEngineCompositorInfo &compInfo)
+@@ -6204,7 +6427,7 @@
  			continue;
  		}
  		
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  		for (size_t i = 0; i < GPU_FRAMEBUFFER_NATIVE_WIDTH; i+=16)
  		{
  			__m128i win_vec128;
-@@ -6512,7 +6735,7 @@ void GPUEngineBase::ParseReg_WININ()
+@@ -6512,7 +6735,7 @@
  	renderState.WIN1_enable[GPULayerID_OBJ] = this->_IORegisterMap->WIN1IN.OBJ_Enable;
  	renderState.WIN1_enable[WINDOWCONTROL_EFFECTFLAG] = this->_IORegisterMap->WIN1IN.Effect_Enable;
  	
--#if defined(ENABLE_SSE2)
 +#if defined(RB_GPU_SSE2)
+-#if defined(ENABLE_SSE2)
  	renderState.WIN0_enable_SSE2[GPULayerID_BG0] = _mm_set1_epi8((this->_IORegisterMap->WIN0IN.BG0_Enable != 0) ? 0xFF : 0x00);
  	renderState.WIN0_enable_SSE2[GPULayerID_BG1] = _mm_set1_epi8((this->_IORegisterMap->WIN0IN.BG1_Enable != 0) ? 0xFF : 0x00);
  	renderState.WIN0_enable_SSE2[GPULayerID_BG2] = _mm_set1_epi8((this->_IORegisterMap->WIN0IN.BG2_Enable != 0) ? 0xFF : 0x00);
-@@ -6547,7 +6770,7 @@ void GPUEngineBase::ParseReg_WINOUT()
+@@ -6547,7 +6770,7 @@
  	renderState.WINOBJ_enable[GPULayerID_OBJ] = this->_IORegisterMap->WINOBJ.OBJ_Enable;
  	renderState.WINOBJ_enable[WINDOWCONTROL_EFFECTFLAG] = this->_IORegisterMap->WINOBJ.Effect_Enable;
  	
--#if defined(ENABLE_SSE2)
 +#if defined(RB_GPU_SSE2)
+-#if defined(ENABLE_SSE2)
  	renderState.WINOUT_enable_SSE2[GPULayerID_BG0] = _mm_set1_epi8((this->_IORegisterMap->WINOUT.BG0_Enable != 0) ? 0xFF : 0x00);
  	renderState.WINOUT_enable_SSE2[GPULayerID_BG1] = _mm_set1_epi8((this->_IORegisterMap->WINOUT.BG1_Enable != 0) ? 0xFF : 0x00);
  	renderState.WINOUT_enable_SSE2[GPULayerID_BG2] = _mm_set1_epi8((this->_IORegisterMap->WINOUT.BG2_Enable != 0) ? 0xFF : 0x00);
-@@ -6605,7 +6828,7 @@ void GPUEngineBase::ParseReg_BLDCNT()
+@@ -6605,7 +6828,7 @@
  	                                renderState.dstBlendEnable[GPULayerID_OBJ] ||
  	                                renderState.dstBlendEnable[GPULayerID_Backdrop];
  	
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  	const __m128i one_vec128 = _mm_set1_epi8(1);
  	
  	renderState.srcEffectEnable_SSE2[GPULayerID_BG0] = _mm_cmpeq_epi8(_mm_set1_epi8(BLDCNT.BG0_Target1), one_vec128);
-@@ -6632,7 +6855,7 @@ void GPUEngineBase::ParseReg_BLDCNT()
+@@ -6632,7 +6855,7 @@
  	renderState.dstBlendEnable_SSE2[GPULayerID_Backdrop] = _mm_cmpeq_epi8(_mm_set1_epi8(BLDCNT.Backdrop_Target2), one_vec128);
  #endif
  	
--#endif // ENABLE_SSE2
 +#endif // RB_GPU_SSE2
+-#endif // ENABLE_SSE2
  }
  
  void GPUEngineBase::ParseReg_BLDALPHA()
-@@ -6719,6 +6942,7 @@ void GPUEngineBase::SetCustomFramebufferSize(size_t w, size_t h)
+@@ -6719,6 +6942,7 @@
  	u16 *oldSprColorCustom = this->_sprColorCustom;
  	u8 *oldSprAlphaCustom = this->_sprAlphaCustom;
  	u8 *oldSprTypeCustom = this->_sprTypeCustom;
@@ -572,7 +571,7 @@ index 026bf14c..889a598a 100644
  	u8 *oldDidPassWindowTestCustomMasterPtr = this->_didPassWindowTestCustomMasterPtr;
  	
  	this->_internalRenderLineTargetCustom = malloc_alignedPage(w * h * GPU->GetDisplayInfo().pixelBytes);
-@@ -6729,6 +6953,8 @@ void GPUEngineBase::SetCustomFramebufferSize(size_t w, size_t h)
+@@ -6729,6 +6953,8 @@
  	this->_sprColorCustom = (u16 *)malloc_alignedPage(w * sizeof(u16));
  	this->_sprAlphaCustom = (u8 *)malloc_alignedPage(w * sizeof(u8));
  	this->_sprTypeCustom = (u8 *)malloc_alignedPage(w * sizeof(u8));
@@ -581,7 +580,7 @@ index 026bf14c..889a598a 100644
  	
  	const NDSDisplayInfo &dispInfo = GPU->GetDisplayInfo();
  	this->_nativeBuffer = (this->_targetDisplayID == NDSDisplayID_Main) ? dispInfo.nativeBuffer[NDSDisplayID_Main] : dispInfo.nativeBuffer[NDSDisplayID_Touch];
-@@ -6779,6 +7005,7 @@ void GPUEngineBase::SetCustomFramebufferSize(size_t w, size_t h)
+@@ -6779,6 +7005,7 @@
  	free_aligned(oldSprColorCustom);
  	free_aligned(oldSprAlphaCustom);
  	free_aligned(oldSprTypeCustom);
@@ -589,11 +588,45 @@ index 026bf14c..889a598a 100644
  	free_aligned(oldDidPassWindowTestCustomMasterPtr);
  }
  
-@@ -7342,7 +7569,101 @@ void GPUEngineA::RenderLine_Layer3D(GPUEngineCompositorInfo &compInfo)
+@@ -7002,6 +7229,9 @@
+ 
+ GPUEngineA::~GPUEngineA()
+ {
++#ifdef RB_GPU_SSE2_NEON
++	free_aligned(this->_rbPacked3D);
++#endif
+ 	free_aligned(this->_3DFramebufferMain);
+ 	free_aligned(this->_3DFramebuffer16);
+ 	free_aligned(this->_captureWorkingDisplay16);
+@@ -7024,6 +7254,10 @@
+ 
+ void GPUEngineA::Reset()
+ {
++#ifdef RB_GPU_SSE2_NEON
++	this->_rbPacked3DToken = 0;
++	memset(this->_rbPacked3DValid, 0, sizeof(this->_rbPacked3DValid));
++#endif
+ 	const NDSDisplayInfo &dispInfo = GPU->GetDisplayInfo();
+ 	this->_Reset_Base();
+ 	
+@@ -7142,6 +7376,13 @@
+ 
+ void GPUEngineA::SetCustomFramebufferSize(size_t w, size_t h)
+ {
++#ifdef RB_GPU_SSE2_NEON
++	free_aligned(this->_rbPacked3D);
++	this->_rbPacked3D = NULL;
++	this->_rbPacked3DPixels = 0;
++	this->_rbPacked3DToken = 0;
++	memset(this->_rbPacked3DValid, 0, sizeof(this->_rbPacked3DValid));
++#endif
+ 	this->GPUEngineBase::SetCustomFramebufferSize(w, h);
+ 	
+ 	FragmentColor *old3DFramebufferMain = this->_3DFramebufferMain;
+@@ -7342,7 +7583,190 @@
  	{
  		size_t i = 0;
  		
--#ifdef ENABLE_SSE2
 +#ifndef RB_GPU_SSE2
 +		// RewindBox: the usual case (plain copy to the 15-bit picture, no window test) as one loop without
 +		// branches or calls, which the compiler vectorizes (this build has no SIMD path of its own). It
@@ -640,7 +673,73 @@ index 026bf14c..889a598a 100644
 +			const uint8x16_t layerID = vdupq_n_u8((u8)compInfo.renderState.selectedLayerID);
 +			const uint8x16_t field = vdupq_n_u8(0x1F);
 +			const uint16x8_t alphaBit = vdupq_n_u16(0x8000);
-+			
++
++			// Reuse a packed scanline only if the renderer guarantees an immutable
++			// displayed generation. Destination color and layer IDs are never cached.
++			u16 *packedLine = NULL;
++			bool packedHit = false;
++			const u64 token = CurrentRenderer->GetDisplayCacheToken();
++			const size_t fw = CurrentRenderer->GetFramebufferWidth();
++			const size_t fh = CurrentRenderer->GetFramebufferHeight();
++			const size_t nativeLine = compInfo.line.indexNative;
++			const size_t scale = fw / GPU_FRAMEBUFFER_NATIVE_WIDTH;
++			if (token != 0 && scale >= 7 && scale <= 10 &&
++			    fw == scale * GPU_FRAMEBUFFER_NATIVE_WIDTH &&
++			    fh == scale * GPU_FRAMEBUFFER_NATIVE_HEIGHT &&
++			    compInfo.line.widthCustom == fw && nativeLine < GPU_FRAMEBUFFER_NATIVE_HEIGHT &&
++			    compInfo.line.renderCount == scale && compInfo.line.pixelCount == fw * scale &&
++			    compInfo.line.blockOffsetCustom == nativeLine * fw * scale &&
++			    neonPixCount == compInfo.line.pixelCount && !this->WillDisplayCapture(nativeLine))
++			{
++				const size_t pixels = fw * fh;
++				if (this->_rbPacked3DPixels != pixels)
++				{
++					free_aligned(this->_rbPacked3D);
++					this->_rbPacked3D = (u16 *)malloc_alignedPage(pixels * sizeof(u16));
++					this->_rbPacked3DPixels = pixels;
++					this->_rbPacked3DToken = 0;
++				}
++				if (this->_rbPacked3D != NULL)
++				{
++					if (this->_rbPacked3DToken != token)
++					{
++						this->_rbPacked3DToken = token;
++						memset(this->_rbPacked3DValid, 0, sizeof(this->_rbPacked3DValid));
++					}
++					packedLine = this->_rbPacked3D + compInfo.line.blockOffsetCustom;
++					packedHit = this->_rbPacked3DValid[nativeLine];
++				}
++			}
++
++			if (packedHit)
++			{
++#ifdef REWINDBOX_PERF
++				rb_perf.packed3DHitLines++;
++#endif
++				for (; i < neonPixCount; i+=16, dstColor16+=16, dstLayerID+=16)
++				{
++					const uint16x8_t c0 = vld1q_u16(packedLine + i);
++					const uint16x8_t c1 = vld1q_u16(packedLine + i + 8);
++					// Transparent sources are zero; passing colors have bit 15 set.
++					if (vmaxvq_u16(vorrq_u16(c0, c1)) == 0) continue;
++					if (vminvq_u16(vandq_u16(c0, c1)) >= 0x8000)
++					{
++						vst1q_u16(dstColor16, c0);
++						vst1q_u16(dstColor16 + 8, c1);
++						vst1q_u8(dstLayerID, layerID);
++					}
++					else
++					{
++						const uint16x8_t p0 = vreinterpretq_u16_s16(vshrq_n_s16(vreinterpretq_s16_u16(c0), 15));
++						const uint16x8_t p1 = vreinterpretq_u16_s16(vshrq_n_s16(vreinterpretq_s16_u16(c1), 15));
++						const uint8x16_t p = vcombine_u8(vmovn_u16(p0), vmovn_u16(p1));
++						vst1q_u16(dstColor16, vbslq_u16(p0, c0, vld1q_u16(dstColor16)));
++						vst1q_u16(dstColor16 + 8, vbslq_u16(p1, c1, vld1q_u16(dstColor16 + 8)));
++						vst1q_u8(dstLayerID, vbslq_u8(p, layerID, vld1q_u8(dstLayerID)));
++					}
++				}
++			}
++
 +			for (; i < neonPixCount; i+=16, src8+=64, dstColor16+=16, dstLayerID+=16)
 +			{
 +				const uint8x16x4_t px = vld4q_u8(src8); // FragmentColor: r, g, b, a
@@ -648,6 +747,11 @@ index 026bf14c..889a598a 100644
 +				
 +				if (vmaxvq_u8(pass) == 0)
 +				{
++					if (packedLine != NULL)
++					{
++						vst1q_u16(packedLine + i, vdupq_n_u16(0));
++						vst1q_u16(packedLine + i + 8, vdupq_n_u16(0));
++					}
 +					continue;
 +				}
 +				
@@ -664,6 +768,11 @@ index 026bf14c..889a598a 100644
 +				
 +				if (vminvq_u8(pass) == 0xFF)
 +				{
++					if (packedLine != NULL)
++					{
++						vst1q_u16(packedLine + i, color0);
++						vst1q_u16(packedLine + i + 8, color1);
++					}
 +					vst1q_u16(dstColor16 + 0, color0);
 +					vst1q_u16(dstColor16 + 8, color1);
 +					vst1q_u8(dstLayerID, layerID);
@@ -672,12 +781,25 @@ index 026bf14c..889a598a 100644
 +				{
 +					const uint16x8_t pass0 = vreinterpretq_u16_s16(vmovl_s8(vreinterpret_s8_u8(vget_low_u8(pass))));
 +					const uint16x8_t pass1 = vreinterpretq_u16_s16(vmovl_s8(vreinterpret_s8_u8(vget_high_u8(pass))));
++					if (packedLine != NULL)
++					{
++						vst1q_u16(packedLine + i, vandq_u16(pass0, color0));
++						vst1q_u16(packedLine + i + 8, vandq_u16(pass1, color1));
++					}
 +					vst1q_u16(dstColor16 + 0, vbslq_u16(pass0, color0, vld1q_u16(dstColor16 + 0)));
 +					vst1q_u16(dstColor16 + 8, vbslq_u16(pass1, color1, vld1q_u16(dstColor16 + 8)));
 +					vst1q_u8(dstLayerID, vbslq_u8(pass, layerID, vld1q_u8(dstLayerID)));
 +				}
 +			}
 +			
++			if (packedLine != NULL && !packedHit)
++			{
++				this->_rbPacked3DValid[nativeLine] = true;
++#ifdef REWINDBOX_PERF
++				rb_perf.packed3DFillLines++;
++#endif
++			}
++
 +			// The state the SSE2 loop below leaves after the same pixels (it wraps xCustom before each vector)
 +			const size_t w = compInfo.line.widthCustom;
 +			srcLinePtr += i;
@@ -689,181 +811,182 @@ index 026bf14c..889a598a 100644
 +#endif
 +
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  		const size_t ssePixCount = (compInfo.line.pixelCount - (compInfo.line.pixelCount % 16));
  		const __m128i srcEffectEnableMask = compInfo.renderState.srcEffectEnable_SSE2[GPULayerID_BG0];
  		
-@@ -7408,7 +7729,7 @@ void GPUEngineA::RenderLine_Layer3D(GPUEngineCompositorInfo &compInfo)
+@@ -7408,7 +7832,7 @@
  		}
  #endif
  		
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  #pragma LOOPVECTORIZE_DISABLE
  #endif
  		for (; i < compInfo.line.pixelCount; i++, srcLinePtr++, compInfo.target.xCustom++, compInfo.target.lineColor16++, compInfo.target.lineColor32++, compInfo.target.lineLayerID++)
-@@ -7845,7 +8166,7 @@ void GPUEngineA::_RenderLine_DisplayCapture(const GPUEngineCompositorInfo &compI
+@@ -7845,7 +8269,7 @@
  		}
  	}
  	
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  	MACRODO_N( CAPTURELENGTH / (sizeof(__m128i) / sizeof(u16)), _mm_stream_si128((__m128i *)(this->_VRAMNativeBlockCaptureCopyPtr[DISPCAPCNT.VRAMWriteBlock] + dstNativeOffset) + (X), _mm_load_si128((__m128i *)dstNative16 + (X))) );
  #else
  	memcpy(this->_VRAMNativeBlockCaptureCopyPtr[DISPCAPCNT.VRAMWriteBlock] + dstNativeOffset, dstNative16, CAPTURELENGTH * sizeof(u16));
-@@ -7865,7 +8186,7 @@ void GPUEngineA::_RenderLine_DisplayCapture(const GPUEngineCompositorInfo &compI
+@@ -7865,7 +8289,7 @@
  
  void GPUEngineA::_RenderLine_DispCapture_FIFOToBuffer(u16 *fifoLineBuffer)
  {
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  	for (size_t i = 0; i < GPU_FRAMEBUFFER_NATIVE_WIDTH * sizeof(u16) / sizeof(__m128i); i++)
  	{
  		const u32 srcA = DISP_FIFOrecv();
-@@ -7889,7 +8210,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
+@@ -7889,7 +8313,7 @@
  	const u16 alphaBit16 = (SOURCESWITCH == 0) ? 0x8000 : 0x0000;
  	const u32 alphaBit32 = (SOURCESWITCH == 0) ? ((COLORFORMAT == NDSColorFormat_BGR888_Rev) ? 0xFF000000 : 0x1F000000) : 0x00000000;
  	
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  	const __m128i alpha_vec128 = (COLORFORMAT == NDSColorFormat_BGR555_Rev) ? _mm_set1_epi16(alphaBit16) : _mm_set1_epi32(alphaBit32);
  #endif
  	
-@@ -7897,7 +8218,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
+@@ -7897,7 +8321,7 @@
  	{
  		if (CAPTUREFROMNATIVESRC)
  		{
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  			switch (COLORFORMAT)
  			{
  				case NDSColorFormat_BGR555_Rev:
-@@ -7988,7 +8309,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
+@@ -7988,7 +8412,7 @@
  				const size_t pixCountExt = captureLengthExt * lineInfo.renderCount;
  				size_t i = 0;
  				
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  				switch (COLORFORMAT)
  				{
  					case NDSColorFormat_BGR555_Rev:
-@@ -8014,7 +8335,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
+@@ -8014,7 +8438,7 @@
  				}
  #endif
  				
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  #pragma LOOPVECTORIZE_DISABLE
  #endif
  				for (; i < pixCountExt; i++)
-@@ -8042,7 +8363,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
+@@ -8042,7 +8466,7 @@
  					{
  						case NDSColorFormat_BGR555_Rev:
  						{
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  							const size_t ssePixCount = captureLengthExt - (captureLengthExt % 8);
  							for (; i < ssePixCount; i += 8)
  							{
-@@ -8050,7 +8371,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
+@@ -8050,7 +8474,7 @@
  							}
  #endif
  							
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  #pragma LOOPVECTORIZE_DISABLE
  #endif
  							for (; i < captureLengthExt; i++)
-@@ -8066,7 +8387,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
+@@ -8066,7 +8490,7 @@
  						case NDSColorFormat_BGR666_Rev:
  						case NDSColorFormat_BGR888_Rev:
  						{
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  							const size_t ssePixCount = captureLengthExt - (captureLengthExt % 4);
  							for (; i < ssePixCount; i += 4)
  							{
-@@ -8074,7 +8395,7 @@ void GPUEngineA::_RenderLine_DispCapture_Copy(const GPUEngineLineInfo &lineInfo,
+@@ -8074,7 +8498,7 @@
  							}
  #endif
  							
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  #pragma LOOPVECTORIZE_DISABLE
  #endif
  							for (; i < captureLengthExt; i++)
-@@ -8177,7 +8498,7 @@ FragmentColor GPUEngineA::_RenderLine_DispCapture_BlendFunc(const FragmentColor
+@@ -8177,7 +8601,7 @@
  	return outColor;
  }
  
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  template <NDSColorFormat COLORFORMAT>
  __m128i GPUEngineA::_RenderLine_DispCapture_BlendFunc_SSE2(const __m128i &srcA, const __m128i &srcB, const __m128i &blendEVA, const __m128i &blendEVB)
  {
-@@ -8293,7 +8614,7 @@ __m128i GPUEngineA::_RenderLine_DispCapture_BlendFunc_SSE2(const __m128i &srcA,
+@@ -8293,7 +8717,7 @@
  template <NDSColorFormat OUTPUTFORMAT>
  void GPUEngineA::_RenderLine_DispCapture_BlendToCustomDstBuffer(const void *srcA, const void *srcB, void *dst, const u8 blendEVA, const u8 blendEVB, const size_t length)
  {
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  	const __m128i blendEVA_vec128 = _mm_set1_epi16(blendEVA);
  	const __m128i blendEVB_vec128 = _mm_set1_epi16(blendEVB);
  #endif
-@@ -8306,7 +8627,7 @@ void GPUEngineA::_RenderLine_DispCapture_BlendToCustomDstBuffer(const void *srcA
+@@ -8306,7 +8730,7 @@
  		const FragmentColor *srcB_32 = (const FragmentColor *)srcB;
  		FragmentColor *dst32 = (FragmentColor *)dst;
  		
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  		const size_t ssePixCount = length - (length % 4);
  		for (; i < ssePixCount; i+=4)
  		{
-@@ -8317,7 +8638,7 @@ void GPUEngineA::_RenderLine_DispCapture_BlendToCustomDstBuffer(const void *srcA
+@@ -8317,7 +8741,7 @@
  		}
  #endif
  		
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  #pragma LOOPVECTORIZE_DISABLE
  #endif
  		for (; i < length; i++)
-@@ -8334,7 +8655,7 @@ void GPUEngineA::_RenderLine_DispCapture_BlendToCustomDstBuffer(const void *srcA
+@@ -8334,7 +8758,7 @@
  		const u16 *srcB_16 = (const u16 *)srcB;
  		u16 *dst16 = (u16 *)dst;
  		
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  		const size_t ssePixCount = length - (length % 8);
  		for (; i < ssePixCount; i+=8)
  		{
-@@ -8345,7 +8666,7 @@ void GPUEngineA::_RenderLine_DispCapture_BlendToCustomDstBuffer(const void *srcA
+@@ -8345,7 +8769,7 @@
  		}
  #endif
  		
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  #pragma LOOPVECTORIZE_DISABLE
  #endif
  		for (; i < length; i++)
-@@ -8366,7 +8687,7 @@ void GPUEngineA::_RenderLine_DispCapture_Blend(const GPUEngineLineInfo &lineInfo
+@@ -8366,7 +8790,7 @@
  	
  	if (CAPTURETONATIVEDST)
  	{
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  		const __m128i blendEVA_vec128 = _mm_set1_epi16(blendEVA);
  		const __m128i blendEVB_vec128 = _mm_set1_epi16(blendEVB);
  		
-@@ -8534,7 +8855,7 @@ void GPUEngineA::_HandleDisplayModeMainMemory(const GPUEngineLineInfo &lineInfo)
+@@ -8534,7 +8958,7 @@
  	// Displays video using color data directly read from main memory.
  	// Doing this should always result in an output line that is at the native size (192px x 1px).
  	
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  	switch (OUTPUTFORMAT)
  	{
  		case NDSColorFormat_BGR555_Rev:
-@@ -9622,6 +9943,9 @@ void GPUSubsystem::AsyncSetupEngineBuffersFinish()
+@@ -9622,6 +10046,9 @@
  template <NDSColorFormat OUTPUTFORMAT>
  void GPUSubsystem::RenderLine(const size_t l)
  {
@@ -873,7 +996,7 @@ index 026bf14c..889a598a 100644
  	if (!this->_frameNeedsFinish)
  	{
  		this->_event->DidApplyGPUSettingsBegin();
-@@ -9635,6 +9959,20 @@ void GPUSubsystem::RenderLine(const size_t l)
+@@ -9635,6 +10062,20 @@
  	
  	const bool isDisplayCaptureNeeded = this->_engineMain->WillDisplayCapture(l);
  	const bool isFramebufferRenderNeeded[2]	= { this->_engineMain->GetEnableStateApplied(), this->_engineSub->GetEnableStateApplied() };
@@ -894,7 +1017,7 @@ index 026bf14c..889a598a 100644
  	
  	if (l == 0)
  	{
-@@ -9659,6 +9997,23 @@ void GPUSubsystem::RenderLine(const size_t l)
+@@ -9659,6 +10100,23 @@
  		this->_engineSub->UpdateRenderStates<OUTPUTFORMAT>(l);
  	}
  	
@@ -918,7 +1041,7 @@ index 026bf14c..889a598a 100644
  	if ( (isFramebufferRenderNeeded[GPUEngineID_Main] || isDisplayCaptureNeeded) && !this->_willFrameSkip )
  	{
  		// GPUEngineA:WillRender3DLayer() and GPUEngineA:WillCapture3DLayerDirect() both rely on register
-@@ -9673,21 +10028,55 @@ void GPUSubsystem::RenderLine(const size_t l)
+@@ -9673,21 +10131,55 @@
  		
  		const bool need3DCaptureFramebuffer = this->_engineMain->WillCapture3DLayerDirect(l);
  		const bool need3DDisplayFramebuffer = this->_engineMain->WillRender3DLayer() || ((OUTPUTFORMAT == NDSColorFormat_BGR888_Rev) && need3DCaptureFramebuffer);
@@ -930,14 +1053,11 @@ index 026bf14c..889a598a 100644
 +		}
 +#endif
  		
--		if (need3DCaptureFramebuffer || need3DDisplayFramebuffer)
 +		if ( (need3DCaptureFramebuffer || need3DDisplayFramebuffer) && !CurrentRenderer->IsDisplayDeferred() )
+-		if (need3DCaptureFramebuffer || need3DDisplayFramebuffer)
  		{
  			if (CurrentRenderer->GetRenderNeedsFinish())
  			{
--				CurrentRenderer->RenderFinish();
--				CurrentRenderer->SetRenderNeedsFinish(false);
--				this->_event->DidRender3DEnd();
 +				// RewindBox: with a 15- or 18-bit output this line waits for its own 3D lines only, and the
 +				// rasterizer threads keep drawing the lines below.
 +				// A direct capture of the 3D reads the 15-bit copy of its own lines, converted once they are drawn.
@@ -962,6 +1082,9 @@ index 026bf14c..889a598a 100644
 +					CurrentRenderer->SetRenderNeedsFinish(false);
 +					this->_event->DidRender3DEnd();
 +				}
+-				CurrentRenderer->RenderFinish();
+-				CurrentRenderer->SetRenderNeedsFinish(false);
+-				this->_event->DidRender3DEnd();
  			}
  			
  			CurrentRenderer->RenderFlush(need3DDisplayFramebuffer && CurrentRenderer->GetRenderNeedsFlushMain(),
@@ -978,7 +1101,7 @@ index 026bf14c..889a598a 100644
  	}
  	else
  	{
-@@ -9696,7 +10085,13 @@ void GPUSubsystem::RenderLine(const size_t l)
+@@ -9696,7 +10188,13 @@
  	
  	if (isFramebufferRenderNeeded[GPUEngineID_Sub] && !this->_willFrameSkip)
  	{
@@ -992,7 +1115,7 @@ index 026bf14c..889a598a 100644
  	}
  	else
  	{
-@@ -9705,6 +10100,9 @@ void GPUSubsystem::RenderLine(const size_t l)
+@@ -9705,6 +10203,9 @@
  	
  	if (l == 191)
  	{
@@ -1002,7 +1125,7 @@ index 026bf14c..889a598a 100644
  		this->_engineMain->LastLineProcess();
  		this->_engineSub->LastLineProcess();
  		
-@@ -9769,7 +10167,13 @@ void GPUSubsystem::RenderLine(const size_t l)
+@@ -9769,7 +10270,13 @@
  			this->_displayInfo.sequenceNumber++;
  			this->_event->DidFrameEnd(this->_willFrameSkip, this->_displayInfo);
  		}
@@ -1017,16 +1140,15 @@ index 026bf14c..889a598a 100644
  
  void GPUSubsystem::UpdateAverageBacklightIntensityTotal()
 diff --git a/desmume/src/GPU.h b/desmume/src/GPU.h
-index 5807cef1..4a529749 100644
 --- a/desmume/src/GPU.h
 +++ b/desmume/src/GPU.h
 @@ -27,8 +27,10 @@
  #include "types.h"
  #include "./utils/colorspacehandler/colorspacehandler.h"
  
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
 +#ifndef RB_GPU_SSE2_NEON
+-#ifdef ENABLE_SSE2
  #include <emmintrin.h>
 +#endif
  #include "./utils/colorspacehandler/colorspacehandler_SSE2.h"
@@ -1036,8 +1158,8 @@ index 5807cef1..4a529749 100644
  // Note: Technically, the shift count of palignr can be any value of [0-255]. But practically speaking, the
  // shift count should be a value of [0-15]. If we assume that the value range will always be [0-15], we can
  // then substitute the palignr instruction with an SSE2 equivalent.
--#if defined(ENABLE_SSE2) && !defined(ENABLE_SSSE3)
 +#if defined(RB_GPU_SSE2) && !defined(ENABLE_SSSE3)
+-#if defined(ENABLE_SSE2) && !defined(ENABLE_SSSE3)
  	#define _mm_alignr_epi8(a, b, immShiftCount) _mm_or_si128(_mm_slli_si128(a, 16-(immShiftCount)), _mm_srli_si128(b, (immShiftCount)))
  #endif
  
@@ -1045,37 +1167,37 @@ index 5807cef1..4a529749 100644
  // pass the b byte through. However, our SSE2 substitute of pblendvb requires that all of the bits of the 8-bit
  // mask vector are set. So when using this intrinsic in practice, just set/clear all mask bits together, and it
  // should work fine for both SSE4.1 and SSE2.
--#if defined(ENABLE_SSE2) && !defined(ENABLE_SSE4_1)
 +#if defined(RB_GPU_SSE2) && !defined(ENABLE_SSE4_1)
+-#if defined(ENABLE_SSE2) && !defined(ENABLE_SSE4_1)
  	#define _mm_blendv_epi8(a, b, fullmask) _mm_or_si128(_mm_and_si128((fullmask), (b)), _mm_andnot_si128((fullmask), (a)))
  #endif
  
-@@ -1274,21 +1276,21 @@ typedef struct
+@@ -1274,21 +1276,21 @@
  	
  	bool srcEffectEnable[6];
  	bool dstBlendEnable[6];
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  	__m128i srcEffectEnable_SSE2[6];
  #ifdef ENABLE_SSSE3
  	__m128i dstBlendEnable_SSSE3;
  #else
  	__m128i dstBlendEnable_SSE2[6];
  #endif
--#endif // ENABLE_SSE2
 +#endif // RB_GPU_SSE2
+-#endif // ENABLE_SSE2
  	bool dstAnyBlendEnable;
  	
  	u8 WIN0_enable[6];
  	u8 WIN1_enable[6];
  	u8 WINOUT_enable[6];
  	u8 WINOBJ_enable[6];
--#if defined(ENABLE_SSE2)
 +#if defined(RB_GPU_SSE2)
+-#if defined(ENABLE_SSE2)
  	__m128i WIN0_enable_SSE2[6];
  	__m128i WIN1_enable_SSE2[6];
  	__m128i WINOUT_enable_SSE2[6];
-@@ -1387,6 +1389,8 @@ protected:
+@@ -1387,6 +1389,8 @@
  	u16 *_sprColorCustom;
  	u8 *_sprAlphaCustom;
  	u8 *_sprTypeCustom;
@@ -1084,7 +1206,7 @@ index 5807cef1..4a529749 100644
  	
  	u8 *_didPassWindowTestCustomMasterPtr;
  	u8 *_enableColorEffectCustomMasterPtr;
-@@ -1469,6 +1473,10 @@ protected:
+@@ -1469,6 +1473,10 @@
  	template<bool MOSAIC> void _PrecompositeNativeToCustomLineBG(GPUEngineCompositorInfo &compInfo);
  	template<GPUCompositorMode COMPOSITORMODE, NDSColorFormat OUTPUTFORMAT, bool WILLPERFORMWINDOWTEST> void _CompositeNativeLineOBJ(GPUEngineCompositorInfo &compInfo, const u16 *__restrict srcColorNative16, const FragmentColor *__restrict srcColorNative32);
  	template<GPUCompositorMode COMPOSITORMODE, NDSColorFormat OUTPUTFORMAT, GPULayerType LAYERTYPE, bool WILLPERFORMWINDOWTEST> void _CompositeLineDeferred(GPUEngineCompositorInfo &compInfo, const u16 *__restrict srcColorCustom16, const u8 *__restrict srcIndexCustom);
@@ -1095,21 +1217,35 @@ index 5807cef1..4a529749 100644
  	template<GPUCompositorMode COMPOSITORMODE, NDSColorFormat OUTPUTFORMAT, GPULayerType LAYERTYPE, bool WILLPERFORMWINDOWTEST> void _CompositeVRAMLineDeferred(GPUEngineCompositorInfo &compInfo, const void *__restrict vramColorPtr);
  	
  	template<GPUCompositorMode COMPOSITORMODE, NDSColorFormat OUTPUTFORMAT, bool MOSAIC, bool WILLPERFORMWINDOWTEST, bool WILLDEFERCOMPOSITING> void _RenderLine_BGText(GPUEngineCompositorInfo &compInfo, const u16 XBG, const u16 YBG);
-@@ -1521,7 +1529,7 @@ protected:
+@@ -1521,7 +1529,7 @@
  	FORCEINLINE u16 _ColorEffectDecreaseBrightness(const u16 col, const u16 blendEVY);
  	FORCEINLINE FragmentColor _ColorEffectDecreaseBrightness(const FragmentColor col, const u16 blendEVY);
  	
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  	template<NDSColorFormat COLORFORMAT, bool USECONSTANTBLENDVALUESHINT> FORCEINLINE __m128i _ColorEffectBlend(const __m128i &colA, const __m128i &colB, const __m128i &blendEVA, const __m128i &blendEVB);
  	template<NDSColorFormat COLORFORMATB> FORCEINLINE __m128i _ColorEffectBlend3D(const __m128i &colA_Lo, const __m128i &colA_Hi, const __m128i &colB);
  	template<NDSColorFormat COLORFORMAT> FORCEINLINE __m128i _ColorEffectIncreaseBrightness(const __m128i &col, const __m128i &blendEVY);
-@@ -1713,7 +1721,7 @@ protected:
+@@ -1677,6 +1685,13 @@
+ 	
+ 	FragmentColor *_3DFramebufferMain;
+ 	u16 *_3DFramebuffer16;
++#ifdef RB_GPU_SSE2_NEON
++	// RewindBox: packed RGB5551 view of immutable 3D scanlines (plain copy only).
++	u16 *_rbPacked3D = NULL;
++	size_t _rbPacked3DPixels = 0;
++	u64 _rbPacked3DToken = 0;
++	bool _rbPacked3DValid[GPU_FRAMEBUFFER_NATIVE_HEIGHT] = {};
++#endif
+ 	
+ 	u16 *_VRAMNativeBlockPtr[4];
+ 	void *_VRAMCustomBlockPtr[4];
+@@ -1713,7 +1728,7 @@
  	u16 _RenderLine_DispCapture_BlendFunc(const u16 srcA, const u16 srcB, const u8 blendEVA, const u8 blendEVB);
  	template<NDSColorFormat COLORFORMAT> FragmentColor _RenderLine_DispCapture_BlendFunc(const FragmentColor srcA, const FragmentColor srcB, const u8 blendEVA, const u8 blendEVB);
  	
--#ifdef ENABLE_SSE2
 +#ifdef RB_GPU_SSE2
+-#ifdef ENABLE_SSE2
  	template<NDSColorFormat COLORFORMAT> __m128i _RenderLine_DispCapture_BlendFunc_SSE2(const __m128i &srcA, const __m128i &srcB, const __m128i &blendEVA, const __m128i &blendEVB);
  #endif
  	
@@ -1616,7 +1752,6 @@ index 95592125..caa71976 100644
     CXXFLAGS += -DHAVE_JIT
  endif
 diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/libretro/libretro.cpp
-index 2314af93..73cbc069 100644
 --- a/desmume/src/frontend/libretro/libretro.cpp
 +++ b/desmume/src/frontend/libretro/libretro.cpp
 @@ -18,8 +18,20 @@
@@ -1640,7 +1775,7 @@ index 2314af93..73cbc069 100644
  #include "streams/file_stream.h"
  
  #ifdef HAVE_OPENGL
-@@ -69,6 +81,203 @@ enum {
+@@ -69,6 +81,220 @@
  };
  
  retro_log_printf_t log_cb = NULL;
@@ -1749,6 +1884,8 @@ index 2314af93..73cbc069 100644
 +   u64 deferredFrames, directFrames;
 +   u64 gpuLayer3D, gpuLayerBG, gpuLayerOBJ;
 +   u64 gpuMainDeferred, runDeferred;
++   u64 packed3DHitLines, packed3DFillLines;
++   unsigned width, height, supersampling;
 +} rewindbox_perf;
 +
 +static void rewindbox_perf_frame(u64 runStart, u64 emu, u64 out, u64 host, const RbPerf &before, u64 cpuStart,
@@ -1756,8 +1893,19 @@ index 2314af93..73cbc069 100644
 +{
 +   const u64 now = rb_perf_now();
 +   const u64 run = now - runStart;
++   const unsigned width = GPU_LR_FRAMEBUFFER_NATIVE_WIDTH, height = GPU_LR_FRAMEBUFFER_NATIVE_HEIGHT;
++   const unsigned ss = (unsigned)SoftRasterizer_GetActiveSupersampling();
++   if (rewindbox_perf.frames != 0 &&
++       (rewindbox_perf.width != width || rewindbox_perf.height != height ||
++        rewindbox_perf.supersampling != ss))
++      memset(&rewindbox_perf, 0, sizeof(rewindbox_perf));
 +   if (rewindbox_perf.frames == 0)
++   {
 +      rewindbox_perf.start = runStart;
++      rewindbox_perf.width = width;
++      rewindbox_perf.height = height;
++      rewindbox_perf.supersampling = ss;
++   }
 +   rewindbox_perf.frames++;
 +   rewindbox_perf.run += run;
 +   if (run > rewindbox_perf.runMax)
@@ -1794,6 +1942,8 @@ index 2314af93..73cbc069 100644
 +   rewindbox_perf.gpuLayer3D += rb_perf.gpuLayer3D - before.gpuLayer3D;
 +   rewindbox_perf.gpuLayerBG += rb_perf.gpuLayerBG - before.gpuLayerBG;
 +   rewindbox_perf.gpuLayerOBJ += rb_perf.gpuLayerOBJ - before.gpuLayerOBJ;
++   rewindbox_perf.packed3DHitLines += rb_perf.packed3DHitLines - before.packed3DHitLines;
++   rewindbox_perf.packed3DFillLines += rb_perf.packed3DFillLines - before.packed3DFillLines;
 +   if (direct)
 +      rewindbox_perf.directFrames++;
 +   if (rewindbox_perf.frames < REWINDBOX_PERF_FRAMES)
@@ -1821,7 +1971,7 @@ index 2314af93..73cbc069 100644
 +             "run=%.2f max=%.2f emu=%.2f cpu=%.2f 2d=%.2f 3d=%.2f wait=%.2f out=%.2f host=%.2f raster=%.2f "
 +             "resolve=%.2f engA=%.2f engB=%.2f end=%.2f over16=%llu over33=%llu r3d=%llu bands=%llu bwait=%llu "
 +             "cap=%llu cap3d=%llu ecpu=%.2f rcpu=%.2f t3d=%.2f defer=%llu direct=%llu l3d=%.2f lbg=%.2f lobj=%.2f "
-+             "engAd=%.2f engAn=%.2f runD=%.2f runN=%.2f rqos=%d\n",
++             "engAd=%.2f engAn=%.2f runD=%.2f runN=%.2f rqos=%d packed_hit=%llu packed_fill=%llu\n",
 +             (unsigned long long)rewindbox_perf.frames, wall > 0 ? rewindbox_perf.frames / wall : 0.0,
 +             (unsigned)GPU_LR_FRAMEBUFFER_NATIVE_WIDTH, (unsigned)GPU_LR_FRAMEBUFFER_NATIVE_HEIGHT,
 +             (unsigned)SoftRasterizer_GetActiveSupersampling(), (unsigned)CommonSettings.num_cores,
@@ -1836,7 +1986,9 @@ index 2314af93..73cbc069 100644
 +             rewindbox_perf.bandRenders ? rewindbox_perf.render3dWall / (rewindbox_perf.bandRenders * 1e6) : 0.0,
 +             (unsigned long long)rewindbox_perf.deferredFrames, (unsigned long long)rewindbox_perf.directFrames,
 +             rewindbox_perf.gpuLayer3D / n, rewindbox_perf.gpuLayerBG / n, rewindbox_perf.gpuLayerOBJ / n,
-+             engAd, engAn, runD, runN, (int)SoftRasterizer_GetWorkerCores());
++             engAd, engAn, runD, runN, (int)SoftRasterizer_GetWorkerCores(),
++             (unsigned long long)rewindbox_perf.packed3DHitLines,
++             (unsigned long long)rewindbox_perf.packed3DFillLines);
 +   }
 +   memset(&rewindbox_perf, 0, sizeof(rewindbox_perf));
 +}
@@ -1844,7 +1996,7 @@ index 2314af93..73cbc069 100644
  static retro_video_refresh_t video_cb = NULL;
  static retro_input_poll_t poll_cb = NULL;
  static retro_input_state_t input_cb = NULL;
-@@ -310,6 +519,13 @@ void conv_0rgb1555_rb_swapped_rgb565(void * __restrict output_, const void * __r
+@@ -310,6 +536,13 @@
     const __m128i g_mask = _mm_set1_epi16(0x07c0);
     const __m128i r_mask = _mm_set1_epi16(0xf800);
     const __m128i a_mask = _mm_set1_epi16(0x0020);
@@ -1858,7 +2010,7 @@ index 2314af93..73cbc069 100644
  #elif defined(HOST_64)
     max_width = width - 3;
     const uint64_t b_mask = 0x001f001f001f001f;
-@@ -339,6 +555,16 @@ void conv_0rgb1555_rb_swapped_rgb565(void * __restrict output_, const void * __r
+@@ -339,6 +572,16 @@
           _mm_storeu_si128((__m128i*)(output + w),
                            _mm_or_si128(r, _mm_or_si128(g, _mm_or_si128(b, a))));
        }
@@ -1875,7 +2027,7 @@ index 2314af93..73cbc069 100644
  #elif defined(HOST_64)
        for (; w < max_width; w += 4)
        {
-@@ -369,14 +595,89 @@ void conv_0rgb1555_rb_swapped_rgb565(void * __restrict output_, const void * __r
+@@ -369,14 +612,89 @@
     }
  }
  
@@ -1920,12 +2072,6 @@ index 2314af93..73cbc069 100644
 +
  static void SwapScreen(uint16_t *dst, const uint16_t *src, uint32_t pitch)
  {
--   conv_0rgb1555_rb_swapped_rgb565(dst,
--                                   src,
--                                   GPU_LR_FRAMEBUFFER_NATIVE_WIDTH,
--                                   GPU_LR_FRAMEBUFFER_NATIVE_HEIGHT,
--                                   pitch,
--                                   GPU_LR_FRAMEBUFFER_NATIVE_WIDTH);
 +   const int width  = GPU_LR_FRAMEBUFFER_NATIVE_WIDTH;
 +   const int height = GPU_LR_FRAMEBUFFER_NATIVE_HEIGHT;
 +   int wanted = (int)CommonSettings.num_cores - 1;
@@ -1968,10 +2114,16 @@ index 2314af93..73cbc069 100644
 +   swap_part_run(&parts[wanted]);
 +   for (int i = 0; i < wanted; i++)
 +      swap_helpers[i].finish();
+-   conv_0rgb1555_rb_swapped_rgb565(dst,
+-                                   src,
+-                                   GPU_LR_FRAMEBUFFER_NATIVE_WIDTH,
+-                                   GPU_LR_FRAMEBUFFER_NATIVE_HEIGHT,
+-                                   pitch,
+-                                   GPU_LR_FRAMEBUFFER_NATIVE_WIDTH);
  }
  
  static void SwapScreen_32(uint32_t *dst, const uint32_t *src, uint32_t pitch)
-@@ -731,6 +1032,20 @@ static void check_variables(bool first_boot)
+@@ -731,6 +1049,20 @@
                CommonSettings.use_jit = true;
            else if (!strcmp(var.value, "interpreter"))
                CommonSettings.use_jit = false;
@@ -1992,7 +2144,7 @@ index 2314af93..73cbc069 100644
        }
       else
       {
-@@ -741,6 +1056,32 @@ static void check_variables(bool first_boot)
+@@ -741,6 +1073,32 @@
  #endif
       }
  
@@ -2025,7 +2177,7 @@ index 2314af93..73cbc069 100644
  #ifdef HAVE_JIT
        var.key = "desmume_jit_block_size";
  
-@@ -889,10 +1230,56 @@ static void check_variables(bool first_boot)
+@@ -889,10 +1247,56 @@
  
     }
  
@@ -2068,7 +2220,6 @@ index 2314af93..73cbc069 100644
     var.key = "desmume_num_cores";
  
     if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
--       CommonSettings.num_cores = var.value ? strtol(var.value, 0, 10) : 1;
 +   {
 +       if (!strcmp(var.value, "auto"))
 +       {
@@ -2080,10 +2231,11 @@ index 2314af93..73cbc069 100644
 +       else
 +           CommonSettings.num_cores = strtol(var.value, 0, 10);
 +   }
+-       CommonSettings.num_cores = var.value ? strtol(var.value, 0, 10) : 1;
     else
         CommonSettings.num_cores = 1;
  
-@@ -1576,6 +1963,7 @@ void retro_deinit(void)
+@@ -1576,6 +1980,7 @@
         tex = 0;
      }
  #endif
@@ -2091,7 +2243,7 @@ index 2314af93..73cbc069 100644
      NDS_DeInit();
  
  #ifdef PERF_TEST
-@@ -2079,7 +2467,21 @@ void retro_run (void)
+@@ -2079,7 +2484,21 @@
     if (skipped)
        NDS_SkipNextFrame();
  
@@ -2113,7 +2265,7 @@ index 2314af93..73cbc069 100644
  
     SPU_Emulate_user();
  
-@@ -2097,6 +2499,37 @@ void retro_run (void)
+@@ -2097,6 +2516,37 @@
            previous_showbothscreens = hybrid_layout_showbothscreens;
     }
  
@@ -2151,11 +2303,10 @@ index 2314af93..73cbc069 100644
     if (!skipped)
     {
            if (colorMode == RETRO_PIXEL_FORMAT_XRGB8888)
-@@ -2284,7 +2717,19 @@ void retro_run (void)
+@@ -2284,7 +2734,19 @@
  #endif
     }
     else
--      video_cb(skipped ? 0 : screen_buf, layout.width, layout.height, layout.pitch * 2);
 +   {
 +#ifdef REWINDBOX_PERF
 +      const u64 rbPerfHost = rb_perf_now();
@@ -2169,10 +2320,11 @@ index 2314af93..73cbc069 100644
 +                           rbPerfCpu, frame_buf != screen_buf);
 +#endif
 +   }
+-      video_cb(skipped ? 0 : screen_buf, layout.width, layout.height, layout.pitch * 2);
  
     frameIndex = skipped ? frameIndex : 0;
  }
-@@ -2463,6 +2908,10 @@ bool retro_load_game_special(unsigned game_type, const struct retro_game_info *i
+@@ -2463,6 +2925,10 @@
  
  void retro_unload_game (void)
  {
@@ -2335,7 +2487,6 @@ index 2535f04f..d3100222 100644
  	switch (deviceInfo.renderID)
  	{
 diff --git a/desmume/src/rasterize.cpp b/desmume/src/rasterize.cpp
-index e42ef256..c5aaa062 100644
 --- a/desmume/src/rasterize.cpp
 +++ b/desmume/src/rasterize.cpp
 @@ -64,6 +64,43 @@
@@ -2382,34 +2533,137 @@ index e42ef256..c5aaa062 100644
  #include "filter/filter.h"
  #include "filter/xbrz.h"
  
-@@ -423,7 +460,8 @@ FORCEINLINE void RasterizerUnit<RENDERER>::_shade(const PolygonMode polygonMode,
+@@ -83,6 +120,29 @@
+ 
+ static u8 modulate_table[64][64];
+ static u8 decal_table[32][64][64];
++
++// Exact expressions from the original table initializers. ARM64 avoids dependent
++// data-cache lookups (decal_table alone is 128 KiB).
++static FORCEINLINE u8 rb_modulate(const u8 a, const u8 b)
++{
++#if defined(__aarch64__)
++	return (u8)((((unsigned)a + 1) * ((unsigned)b + 1) - 1) >> 6);
++#else
++	return modulate_table[a][b];
++#endif
++}
++
++static FORCEINLINE u8 rb_decal(const u8 alpha, const u8 tex, const u8 vertex)
++{
++#if defined(__aarch64__)
++	return (u8)(((unsigned)tex * alpha + (unsigned)vertex * (31 - alpha)) >> 5);
++#else
++	return decal_table[alpha][tex][vertex];
++#endif
++}
++
++// Only the emulation thread assigns framebuffer content tokens.
++static u64 rb_display_token = 0;
+ 
+ ////optimized float floor useful in limited cases
+ ////from http://www.stereopsis.com/FPU.html#convert
+@@ -363,6 +423,12 @@
+ 	}
+ 	
+ 	this->_textureWrapMode = thePoly.texParam.TextureWrapMode;
++	// TextureStore sizes are 8 << SizeShift{S,T}: their reciprocals are exact powers of two.
++	// Keep the original multiply-then-scale order; do not approximate a divide.
++	this->_rbTexRenderWidth = (float)theTexture->GetRenderWidth();
++	this->_rbTexRenderHeight = (float)theTexture->GetRenderHeight();
++	this->_rbTexInvWidth = 1.0f / (float)theTexture->GetWidth();
++	this->_rbTexInvHeight = 1.0f / (float)theTexture->GetHeight();
+ 	
+ 	theTexture->ResetCacheAge();
+ 	theTexture->IncreaseCacheUsageCount(1);
+@@ -375,8 +441,8 @@
+ {
+ 	//finally, we can use floor here. but, it is slower than we want.
+ 	//the best solution is probably to wait until the pipeline is full of fixed point
++	const float fu = (u * this->_rbTexRenderWidth) * this->_rbTexInvWidth;
++	const float fv = (v * this->_rbTexRenderHeight) * this->_rbTexInvHeight;
+-	const float fu = u * (float)this->_currentTexture->GetRenderWidth()  / (float)this->_currentTexture->GetWidth();
+-	const float fv = v * (float)this->_currentTexture->GetRenderHeight() / (float)this->_currentTexture->GetHeight();
+ 	s32 iu = 0;
+ 	s32 iv = 0;
+ 	
+@@ -423,16 +489,17 @@
  		return;
  	}
  	
--	static const FragmentColor colorWhite = MakeFragmentColor(0x3F, 0x3F, 0x3F, 0x1F);
 +	// RewindBox: not static (its initialisation guard was tested for every pixel); the compiler folds it
 +	const FragmentColor colorWhite = MakeFragmentColor(0x3F, 0x3F, 0x3F, 0x1F);
+-	static const FragmentColor colorWhite = MakeFragmentColor(0x3F, 0x3F, 0x3F, 0x1F);
  	const FragmentColor mainTexColor = (this->_currentTexture->IsSamplingEnabled()) ? this->_sample(texCoordU, texCoordV) : colorWhite;
  	
  	switch (polygonMode)
-@@ -499,19 +537,19 @@ FORCEINLINE void RasterizerUnit<RENDERER>::_shade(const PolygonMode polygonMode,
+ 	{
+ 		case POLYGON_MODE_MODULATE:
++			dst.r = rb_modulate(mainTexColor.r, src.r);
++			dst.g = rb_modulate(mainTexColor.g, src.g);
++			dst.b = rb_modulate(mainTexColor.b, src.b);
++			dst.a = rb_modulate(GFX3D_5TO6_LOOKUP(mainTexColor.a), GFX3D_5TO6_LOOKUP(src.a))>>1;
+-			dst.r = modulate_table[mainTexColor.r][src.r];
+-			dst.g = modulate_table[mainTexColor.g][src.g];
+-			dst.b = modulate_table[mainTexColor.b][src.b];
+-			dst.a = modulate_table[GFX3D_5TO6_LOOKUP(mainTexColor.a)][GFX3D_5TO6_LOOKUP(src.a)]>>1;
+ 			//dst.a = 28;
+ 			//#ifdef _MSC_VER
+ 			//if(GetAsyncKeyState(VK_SHIFT)) {
+@@ -451,9 +518,9 @@
+ 		{
+ 			if (this->_currentTexture->IsSamplingEnabled())
+ 			{
++				dst.r = rb_decal(mainTexColor.a, mainTexColor.r, src.r);
++				dst.g = rb_decal(mainTexColor.a, mainTexColor.g, src.g);
++				dst.b = rb_decal(mainTexColor.a, mainTexColor.b, src.b);
+-				dst.r = decal_table[mainTexColor.a][mainTexColor.r][src.r];
+-				dst.g = decal_table[mainTexColor.a][mainTexColor.g][src.g];
+-				dst.b = decal_table[mainTexColor.a][mainTexColor.b][src.b];
+ 				dst.a = src.a;
+ 			}
+ 			else
+@@ -472,10 +539,10 @@
+ 				// Tested in the "Shadows of Almia" logo in the Pokemon Ranger: Shadows of Almia title screen.
+ 				// Also tested in Advance Wars: Dual Strike and Advance Wars: Days of Ruin when tiles highlight
+ 				// during unit selection.
++				dst.r = rb_modulate(mainTexColor.r, src.r);
++				dst.g = rb_modulate(mainTexColor.g, src.r);
++				dst.b = rb_modulate(mainTexColor.b, src.r);
++				dst.a = rb_modulate(GFX3D_5TO6_LOOKUP(mainTexColor.a), GFX3D_5TO6_LOOKUP(src.a)) >> 1;
+-				dst.r = modulate_table[mainTexColor.r][src.r];
+-				dst.g = modulate_table[mainTexColor.g][src.r];
+-				dst.b = modulate_table[mainTexColor.b][src.r];
+-				dst.a = modulate_table[GFX3D_5TO6_LOOKUP(mainTexColor.a)][GFX3D_5TO6_LOOKUP(src.a)] >> 1;
+ 				
+ 				dst.r = min<u8>(0x3F, (dst.r + toonColor.r));
+ 				dst.g = min<u8>(0x3F, (dst.g + toonColor.g));
+@@ -483,10 +550,10 @@
+ 			}
+ 			else
+ 			{
++				dst.r = rb_modulate(mainTexColor.r, toonColor.r);
++				dst.g = rb_modulate(mainTexColor.g, toonColor.g);
++				dst.b = rb_modulate(mainTexColor.b, toonColor.b);
++				dst.a = rb_modulate(GFX3D_5TO6_LOOKUP(mainTexColor.a), GFX3D_5TO6_LOOKUP(src.a)) >> 1;
+-				dst.r = modulate_table[mainTexColor.r][toonColor.r];
+-				dst.g = modulate_table[mainTexColor.g][toonColor.g];
+-				dst.b = modulate_table[mainTexColor.b][toonColor.b];
+-				dst.a = modulate_table[GFX3D_5TO6_LOOKUP(mainTexColor.a)][GFX3D_5TO6_LOOKUP(src.a)] >> 1;
+ 			}
+ 		}
+ 			break;
+@@ -499,19 +566,19 @@
  }
  
  template<bool RENDERER> template<bool ISFRONTFACING, bool ISSHADOWPOLYGON>
++FORCEINLINE void RasterizerUnit<RENDERER>::_pixel(const RbFragmentTargets &target, const POLYGON_ATTR polyAttr, const bool isTranslucent, const size_t fragmentIndex, FragmentColor &dstColor, float r, float g, float b, float invu, float invv, float z, float invw)
 -FORCEINLINE void RasterizerUnit<RENDERER>::_pixel(const POLYGON_ATTR polyAttr, const bool isTranslucent, const size_t fragmentIndex, FragmentColor &dstColor, float r, float g, float b, float invu, float invv, float z, float w)
-+FORCEINLINE void RasterizerUnit<RENDERER>::_pixel(const RbFragmentTargets &target, const POLYGON_ATTR polyAttr, const bool isTranslucent, const size_t fragmentIndex, FragmentColor &dstColor, float r, float g, float b, float invu, float invv, float z, float w)
  {
  	FragmentColor newDstColor32;
  	FragmentColor shaderOutput;
  	bool isOpaquePixel;
  	
--	u32 &dstAttributeDepth				= this->_softRender->_framebufferAttributes->depth[fragmentIndex];
--	u8 &dstAttributeOpaquePolyID		= this->_softRender->_framebufferAttributes->opaquePolyID[fragmentIndex];
--	u8 &dstAttributeTranslucentPolyID	= this->_softRender->_framebufferAttributes->translucentPolyID[fragmentIndex];
--	u8 &dstAttributeStencil				= this->_softRender->_framebufferAttributes->stencil[fragmentIndex];
--	u8 &dstAttributeIsFogged			= this->_softRender->_framebufferAttributes->isFogged[fragmentIndex];
--	u8 &dstAttributeIsTranslucentPoly	= this->_softRender->_framebufferAttributes->isTranslucentPoly[fragmentIndex];
--	u8 &dstAttributePolyFacing			= this->_softRender->_framebufferAttributes->polyFacing[fragmentIndex];
 +	u32 &dstAttributeDepth				= target.depth[fragmentIndex];
 +	u8 &dstAttributeOpaquePolyID		= target.opaquePolyID[fragmentIndex];
 +	u8 &dstAttributeTranslucentPolyID	= target.translucentPolyID[fragmentIndex];
@@ -2417,32 +2671,48 @@ index e42ef256..c5aaa062 100644
 +	u8 &dstAttributeIsFogged			= target.isFogged[fragmentIndex];
 +	u8 &dstAttributeIsTranslucentPoly	= target.isTranslucentPoly[fragmentIndex];
 +	u8 &dstAttributePolyFacing			= target.polyFacing[fragmentIndex];
+-	u32 &dstAttributeDepth				= this->_softRender->_framebufferAttributes->depth[fragmentIndex];
+-	u8 &dstAttributeOpaquePolyID		= this->_softRender->_framebufferAttributes->opaquePolyID[fragmentIndex];
+-	u8 &dstAttributeTranslucentPolyID	= this->_softRender->_framebufferAttributes->translucentPolyID[fragmentIndex];
+-	u8 &dstAttributeStencil				= this->_softRender->_framebufferAttributes->stencil[fragmentIndex];
+-	u8 &dstAttributeIsFogged			= this->_softRender->_framebufferAttributes->isFogged[fragmentIndex];
+-	u8 &dstAttributeIsTranslucentPoly	= this->_softRender->_framebufferAttributes->isTranslucentPoly[fragmentIndex];
+-	u8 &dstAttributePolyFacing			= this->_softRender->_framebufferAttributes->polyFacing[fragmentIndex];
  	
  	// not sure about the w-buffer depth value: this value was chosen to make the skybox, castle window decals, and water level render correctly in SM64
  	//
-@@ -521,7 +559,7 @@ FORCEINLINE void RasterizerUnit<RENDERER>::_pixel(const POLYGON_ATTR polyAttr, c
+@@ -521,7 +588,9 @@
  
  	// Note that an IEEE-754 single-precision float uses a 23-bit significand. Therefore, we will multiply the
  	// Z-depth by a 22-bit significand for safety.
++	// Z-buffer rejection does not need the perspective reciprocal; W-buffer keeps the exact division.
++	const float wDepth = target.wbuffer ? 1.0f / invw : 0.0f;
++	const u32 newDepth = target.wbuffer ? u32floor(wDepth * 4096.0f) : u32floor(z * 4194303.0f) << 2;
 -	const u32 newDepth = (gfx3d.renderState.wbuffer) ? u32floor(w * 4096.0f) : u32floor(z * 4194303.0f) << 2;
-+	const u32 newDepth = (target.wbuffer) ? u32floor(w * 4096.0f) : u32floor(z * 4194303.0f) << 2;
  	
  	// run the depth test
  	bool depthFail = false;
-@@ -615,7 +653,7 @@ FORCEINLINE void RasterizerUnit<RENDERER>::_pixel(const POLYGON_ATTR polyAttr, c
+@@ -598,6 +667,7 @@
+ 	}
+ 
+ 	//perspective-correct the colors
++	const float w = target.wbuffer ? wDepth : 1.0f / invw;
+ 	r = (r * w) + 0.5f;
+ 	g = (g * w) + 0.5f;
+ 	b = (b * w) + 0.5f;
+@@ -615,7 +685,7 @@
  	
  	// handle alpha test
  	if ( shaderOutput.a == 0 ||
--		(this->_softRender->currentRenderState->enableAlphaTest && shaderOutput.a < this->_softRender->currentRenderState->alphaTestRef) )
 +		(target.enableAlphaTest && shaderOutput.a < target.alphaTestRef) )
+-		(this->_softRender->currentRenderState->enableAlphaTest && shaderOutput.a < this->_softRender->currentRenderState->alphaTestRef) )
  	{
  		return;
  	}
-@@ -720,7 +758,22 @@ FORCEINLINE void RasterizerUnit<RENDERER>::_drawscanline(const POLYGON_ATTR poly
+@@ -720,7 +790,22 @@
  	}
  
  	int x = XStart;
--
 +	
 +	// RewindBox: read once for the whole scanline (RbFragmentTargets)
 +	const FragmentAttributesBuffer *attributes = this->_softRender->_framebufferAttributes;
@@ -2459,32 +2729,32 @@ index e42ef256..c5aaa062 100644
 +		this->_softRender->currentRenderState->alphaTestRef
 +	};
 +	
+-
  	if (x < 0)
  	{
  		if (RENDERER && !USELINEHACK)
-@@ -757,7 +810,7 @@ FORCEINLINE void RasterizerUnit<RENDERER>::_drawscanline(const POLYGON_ATTR poly
+@@ -757,7 +842,7 @@
  	
  	while (width-- > 0)
  	{
++		this->_pixel<ISFRONTFACING, ISSHADOWPOLYGON>(target, polyAttr, isTranslucent, adr, dstColor[adr], color[0], color[1], color[2], coord[0], coord[1], coord[2], coord[3]);
 -		this->_pixel<ISFRONTFACING, ISSHADOWPOLYGON>(polyAttr, isTranslucent, adr, dstColor[adr], color[0], color[1], color[2], coord[0], coord[1], coord[2], 1.0f/coord[3]);
-+		this->_pixel<ISFRONTFACING, ISSHADOWPOLYGON>(target, polyAttr, isTranslucent, adr, dstColor[adr], color[0], color[1], color[2], coord[0], coord[1], coord[2], 1.0f/coord[3]);
  		adr++;
  		x++;
  
-@@ -1036,7 +1089,7 @@ void RasterizerUnit<RENDERER>::_runscanlines(const POLYGON_ATTR polyAttr, const
+@@ -1036,7 +1121,7 @@
  	//HACK: special handling for horizontal line poly
  	if ( USELINEHACK && (left->Height == 0) && (right->Height == 0) && (left->Y < framebufferHeight) && (left->Y >= 0) )
  	{
--		const bool draw = ( !SLI || ((left->Y >= this->_SLI_startLine) && (left->Y < this->_SLI_endLine)) );
 +		const bool draw = ( !SLI || ((left->Y >= this->_SLI_startLine) && (left->Y < this->_SLI_endLine) && ((this->_sliceOfLine == NULL) || (this->_sliceOfLine[left->Y] == this->_sliceIndex))) );
+-		const bool draw = ( !SLI || ((left->Y >= this->_SLI_startLine) && (left->Y < this->_SLI_endLine)) );
  		if (draw)
  		{
  #ifdef ENABLE_SSE2
-@@ -1049,7 +1102,14 @@ void RasterizerUnit<RENDERER>::_runscanlines(const POLYGON_ATTR polyAttr, const
+@@ -1049,7 +1134,14 @@
  
  	while (Height--)
  	{
--		const bool draw = ( !SLI || ((left->Y >= this->_SLI_startLine) && (left->Y < this->_SLI_endLine)) );
 +		// RewindBox: below the lines of this pass nothing more of the polygon is drawn here
 +		if (SLI && (left->Y >= (int)this->_SLI_endLine))
 +		{
@@ -2493,10 +2763,11 @@ index e42ef256..c5aaa062 100644
 +		}
 +		
 +		const bool draw = ( !SLI || ((left->Y >= this->_SLI_startLine) && (left->Y < this->_SLI_endLine) && ((this->_sliceOfLine == NULL) || (this->_sliceOfLine[left->Y] == this->_sliceIndex))) );
+-		const bool draw = ( !SLI || ((left->Y >= this->_SLI_startLine) && (left->Y < this->_SLI_endLine)) );
  		if (draw)
  		{
  #ifdef ENABLE_SSE2
-@@ -1209,6 +1269,7 @@ void RasterizerUnit<RENDERER>::_shape_engine(const POLYGON_ATTR polyAttr, const
+@@ -1209,6 +1301,7 @@
  
  	edge_fx_fl left, right;
  	bool step_left = true, step_right = true;
@@ -2504,7 +2775,7 @@ index e42ef256..c5aaa062 100644
  	for (;;)
  	{
  		//generate new edges if necessary. we must avoid regenerating edges when they are incomplete
-@@ -1225,6 +1286,10 @@ void RasterizerUnit<RENDERER>::_shape_engine(const POLYGON_ATTR polyAttr, const
+@@ -1225,6 +1318,10 @@
  
  		const bool isHorizontal = (left.Y == right.Y);
  		this->_runscanlines<SLI, ISFRONTFACING, ISSHADOWPOLYGON, USELINEHACK>(polyAttr, isTranslucent, dstColor, framebufferWidth, framebufferHeight, isHorizontal, &left, &right);
@@ -2515,7 +2786,7 @@ index e42ef256..c5aaa062 100644
  		
  		//if we ran out of an edge, step to the next one
  		if (right.Height == 0)
-@@ -1249,6 +1314,8 @@ void RasterizerUnit<RENDERER>::SetSLI(u32 startLine, u32 endLine, bool debug)
+@@ -1249,6 +1346,8 @@
  	this->_debug_thisPoly = debug;
  	this->_SLI_startLine = startLine;
  	this->_SLI_endLine = endLine;
@@ -2524,20 +2795,20 @@ index e42ef256..c5aaa062 100644
  }
  
  template<bool RENDERER>
-@@ -1266,9 +1333,9 @@ FORCEINLINE void RasterizerUnit<RENDERER>::Render()
+@@ -1266,9 +1365,9 @@
  		return;
  	}
  	
--	FragmentColor *dstColor = this->_softRender->GetFramebuffer();
--	const size_t dstWidth = this->_softRender->GetFramebufferWidth();
--	const size_t dstHeight = this->_softRender->GetFramebufferHeight();
 +	FragmentColor *dstColor = this->_softRender->GetRenderFramebuffer();
 +	const size_t dstWidth = this->_softRender->GetRenderWidth();
 +	const size_t dstHeight = this->_softRender->GetRenderHeight();
+-	FragmentColor *dstColor = this->_softRender->GetFramebuffer();
+-	const size_t dstWidth = this->_softRender->GetFramebufferWidth();
+-	const size_t dstHeight = this->_softRender->GetFramebufferHeight();
  	
  	const CPoly &firstClippedPoly = this->_softRender->GetClippedPolyByIndex(0);
  	const POLY &firstPoly = *firstClippedPoly.poly;
-@@ -1283,6 +1350,8 @@ FORCEINLINE void RasterizerUnit<RENDERER>::Render()
+@@ -1283,6 +1382,8 @@
  	{
  		if (!RENDERER) _debug_thisPoly = (i == this->_softRender->_debug_drawClippedUserPoly);
  		if (!this->_softRender->polyVisible[i]) continue;
@@ -2546,7 +2817,7 @@ index e42ef256..c5aaa062 100644
  		this->_polynum = i;
  
  		const CPoly &clippedPoly = this->_softRender->GetClippedPolyByIndex(i);
-@@ -1367,11 +1436,64 @@ void* _HACK_Viewer_ExecUnit(void *arg)
+@@ -1367,11 +1468,64 @@
  	return 0;
  }
  
@@ -2607,12 +2878,12 @@ index e42ef256..c5aaa062 100644
  void* SoftRasterizer_RunRasterizerUnit(void *arg)
  {
  	RasterizerUnit<true> *unit = (RasterizerUnit<true> *)arg;
--	unit->Render<true, USELINEHACK>();
 +	unit->RenderSlices<USELINEHACK>();
+-	unit->Render<true, USELINEHACK>();
  	
  	return 0;
  }
-@@ -1420,6 +1542,53 @@ static void* SoftRasterizer_RunRenderEdgeMarkAndFog(void *arg)
+@@ -1420,6 +1574,53 @@
  	return NULL;
  }
  
@@ -2666,7 +2937,7 @@ index e42ef256..c5aaa062 100644
  static void* SoftRasterizer_RunClearUsingValues(void *arg)
  {
  	SoftRasterizerClearParam *param = (SoftRasterizerClearParam *)arg;
-@@ -1748,6 +1917,44 @@ SoftRasterizerRenderer::SoftRasterizerRenderer()
+@@ -1748,6 +1949,44 @@
  	
  	_HACK_viewer_rasterizerUnit.SetSLI(0, _framebufferHeight, false);
  	
@@ -2711,7 +2982,7 @@ index e42ef256..c5aaa062 100644
  	const size_t coreCount = CommonSettings.num_cores;
  	_threadCount = coreCount;
  	
-@@ -1841,10 +2048,385 @@ SoftRasterizerRenderer::~SoftRasterizerRenderer()
+@@ -1841,10 +2080,385 @@
  	delete[] this->_task;
  	this->_task = NULL;
  	
@@ -3097,18 +3368,18 @@ index e42ef256..c5aaa062 100644
  Render3DError SoftRasterizerRenderer::InitTables()
  {
  	static bool needTableInit = true;
-@@ -1874,8 +2456,8 @@ ClipperMode SoftRasterizerRenderer::GetPreferredPolygonClippingMode() const
+@@ -1874,8 +2488,8 @@
  
  void SoftRasterizerRenderer::performViewportTransforms()
  {
--	const float wScalar = (float)this->_framebufferWidth  / (float)GPU_FRAMEBUFFER_NATIVE_WIDTH;
--	const float hScalar = (float)this->_framebufferHeight / (float)GPU_FRAMEBUFFER_NATIVE_HEIGHT;
 +	const float wScalar = (float)this->_renderWidth  / (float)GPU_FRAMEBUFFER_NATIVE_WIDTH;
 +	const float hScalar = (float)this->_renderHeight / (float)GPU_FRAMEBUFFER_NATIVE_HEIGHT;
+-	const float wScalar = (float)this->_framebufferWidth  / (float)GPU_FRAMEBUFFER_NATIVE_WIDTH;
+-	const float hScalar = (float)this->_framebufferHeight / (float)GPU_FRAMEBUFFER_NATIVE_HEIGHT;
  	
  	//viewport transforms
  	for (size_t i = 0; i < this->_clippedPolyCount; i++)
-@@ -2022,6 +2604,22 @@ Render3DError SoftRasterizerRenderer::BeginRender(const GFX3D &engine)
+@@ -2022,6 +2636,22 @@
  	{
  		this->_task[i].finish();
  	}
@@ -3131,16 +3402,16 @@ index e42ef256..c5aaa062 100644
  	
  	// Keep the current render states for later use
  	this->currentRenderState = (GFX3D_State *)&engine.renderState;
-@@ -2029,7 +2627,7 @@ Render3DError SoftRasterizerRenderer::BeginRender(const GFX3D &engine)
+@@ -2029,7 +2659,7 @@
  	this->_clippedPolyOpaqueCount = engine.clippedPolyOpaqueCount;
  	this->_clippedPolyList = engine.clippedPolyList;
  	
--	const bool doMultithreadedStateSetup = (this->_threadCount >= 2);
 +	const bool doMultithreadedStateSetup = (this->_threadCount >= 2) && !this->_drawInline;
+-	const bool doMultithreadedStateSetup = (this->_threadCount >= 2);
  	
  	if (doMultithreadedStateSetup)
  	{
-@@ -2069,19 +2667,59 @@ Render3DError SoftRasterizerRenderer::BeginRender(const GFX3D &engine)
+@@ -2069,19 +2699,59 @@
  
  Render3DError SoftRasterizerRenderer::RenderGeometry(const GFX3D_State &renderState, const POLYLIST *polyList, const INDEXLIST *indexList)
  {
@@ -3169,8 +3440,8 @@ index e42ef256..c5aaa062 100644
 +	}
 +	
  	// Render the geometry
--	if (this->_threadCount > 0)
 +	if ( (this->_threadCount > 0) && !this->_drawInline )
+-	if (this->_threadCount > 0)
  	{
 +		this->_UpdateSlices();
 +		this->_PrepareBands();
@@ -3190,20 +3461,20 @@ index e42ef256..c5aaa062 100644
 +		
  		if (this->_enableLineHack)
  		{
--			for (size_t i = 0; i < this->_threadCount; i++)
 +			for (size_t i = 0; i < activeThreads; i++)
+-			for (size_t i = 0; i < this->_threadCount; i++)
  			{
  				this->_task[i].execute(&SoftRasterizer_RunRasterizerUnit<true>, &this->_rasterizerUnit[i]);
  			}
  		}
  		else
  		{
--			for (size_t i = 0; i < this->_threadCount; i++)
 +			for (size_t i = 0; i < activeThreads; i++)
+-			for (size_t i = 0; i < this->_threadCount; i++)
  			{
  				this->_task[i].execute(&SoftRasterizer_RunRasterizerUnit<false>, &this->_rasterizerUnit[i]);
  			}
-@@ -2101,6 +2739,7 @@ Render3DError SoftRasterizerRenderer::RenderGeometry(const GFX3D_State &renderSt
+@@ -2101,6 +2771,7 @@
  		}
  		
  		this->_renderGeometryNeedsFinish = false;
@@ -3211,95 +3482,90 @@ index e42ef256..c5aaa062 100644
  		texCache.Evict(); // Since we're finishing geometry rendering here and now, also check the texture cache now.
  	}
  	
-@@ -2195,11 +2834,11 @@ Render3DError SoftRasterizerRenderer::UpdateFogTable(const u8 *fogDensityTable)
+@@ -2195,11 +2866,11 @@
  
  Render3DError SoftRasterizerRenderer::RenderEdgeMarkingAndFog(const SoftRasterizerPostProcessParams &param)
  {
--	for (size_t i = param.startLine * this->_framebufferWidth, y = param.startLine; y < param.endLine; y++)
 +	for (size_t i = param.startLine * this->_renderWidth, y = param.startLine; y < param.endLine; y++)
+-	for (size_t i = param.startLine * this->_framebufferWidth, y = param.startLine; y < param.endLine; y++)
  	{
--		for (size_t x = 0; x < this->_framebufferWidth; x++, i++)
 +		for (size_t x = 0; x < this->_renderWidth; x++, i++)
+-		for (size_t x = 0; x < this->_framebufferWidth; x++, i++)
  		{
--			FragmentColor &dstColor = this->_framebufferColor[i];
 +			FragmentColor &dstColor = this->_renderColor[i];
+-			FragmentColor &dstColor = this->_framebufferColor[i];
  			const u32 depth = this->_framebufferAttributes->depth[i];
  			const u8 polyID = this->_framebufferAttributes->opaquePolyID[i];
  			
-@@ -2214,25 +2853,25 @@ Render3DError SoftRasterizerRenderer::RenderEdgeMarkingAndFog(const SoftRasteriz
+@@ -2214,25 +2885,25 @@
  				{
  					const bool isEdgeMarkingClearValues = ((polyID != this->_clearAttributes.opaquePolyID) && (depth < this->_clearAttributes.depth));
  					
--					const bool right = (x >= this->_framebufferWidth-1)  ? isEdgeMarkingClearValues : ((polyID != this->_framebufferAttributes->opaquePolyID[i+1])                       && (depth >= this->_framebufferAttributes->depth[i+1]));
--					const bool down  = (y >= this->_framebufferHeight-1) ? isEdgeMarkingClearValues : ((polyID != this->_framebufferAttributes->opaquePolyID[i+this->_framebufferWidth]) && (depth >= this->_framebufferAttributes->depth[i+this->_framebufferWidth]));
 +					const bool right = (x >= this->_renderWidth-1)  ? isEdgeMarkingClearValues : ((polyID != this->_framebufferAttributes->opaquePolyID[i+1])                       && (depth >= this->_framebufferAttributes->depth[i+1]));
 +					const bool down  = (y >= this->_renderHeight-1) ? isEdgeMarkingClearValues : ((polyID != this->_framebufferAttributes->opaquePolyID[i+this->_renderWidth]) && (depth >= this->_framebufferAttributes->depth[i+this->_renderWidth]));
+-					const bool right = (x >= this->_framebufferWidth-1)  ? isEdgeMarkingClearValues : ((polyID != this->_framebufferAttributes->opaquePolyID[i+1])                       && (depth >= this->_framebufferAttributes->depth[i+1]));
+-					const bool down  = (y >= this->_framebufferHeight-1) ? isEdgeMarkingClearValues : ((polyID != this->_framebufferAttributes->opaquePolyID[i+this->_framebufferWidth]) && (depth >= this->_framebufferAttributes->depth[i+this->_framebufferWidth]));
  					const bool left  = (x < 1)                           ? isEdgeMarkingClearValues : ((polyID != this->_framebufferAttributes->opaquePolyID[i-1])                       && (depth >= this->_framebufferAttributes->depth[i-1]));
--					const bool up    = (y < 1)                           ? isEdgeMarkingClearValues : ((polyID != this->_framebufferAttributes->opaquePolyID[i-this->_framebufferWidth]) && (depth >= this->_framebufferAttributes->depth[i-this->_framebufferWidth]));
 +					const bool up    = (y < 1)                           ? isEdgeMarkingClearValues : ((polyID != this->_framebufferAttributes->opaquePolyID[i-this->_renderWidth]) && (depth >= this->_framebufferAttributes->depth[i-this->_renderWidth]));
+-					const bool up    = (y < 1)                           ? isEdgeMarkingClearValues : ((polyID != this->_framebufferAttributes->opaquePolyID[i-this->_framebufferWidth]) && (depth >= this->_framebufferAttributes->depth[i-this->_framebufferWidth]));
  					
  					FragmentColor edgeMarkColor = this->edgeMarkTable[this->_framebufferAttributes->opaquePolyID[i] >> 3];
  					
  					if (right)
  					{
--						if (x < this->_framebufferWidth - 1)
 +						if (x < this->_renderWidth - 1)
+-						if (x < this->_framebufferWidth - 1)
  						{
  							edgeMarkColor = this->edgeMarkTable[this->_framebufferAttributes->opaquePolyID[i+1] >> 3];
  						}
  					}
  					else if (down)
  					{
--						if (y < this->_framebufferHeight - 1)
 +						if (y < this->_renderHeight - 1)
+-						if (y < this->_framebufferHeight - 1)
  						{
--							edgeMarkColor = this->edgeMarkTable[this->_framebufferAttributes->opaquePolyID[i+this->_framebufferWidth] >> 3];
 +							edgeMarkColor = this->edgeMarkTable[this->_framebufferAttributes->opaquePolyID[i+this->_renderWidth] >> 3];
+-							edgeMarkColor = this->edgeMarkTable[this->_framebufferAttributes->opaquePolyID[i+this->_framebufferWidth] >> 3];
  						}
  					}
  					else if (left)
-@@ -2246,7 +2885,7 @@ Render3DError SoftRasterizerRenderer::RenderEdgeMarkingAndFog(const SoftRasteriz
+@@ -2246,7 +2917,7 @@
  					{
  						if (y > 0)
  						{
--							edgeMarkColor = this->edgeMarkTable[this->_framebufferAttributes->opaquePolyID[i-this->_framebufferWidth] >> 3];
 +							edgeMarkColor = this->edgeMarkTable[this->_framebufferAttributes->opaquePolyID[i-this->_renderWidth] >> 3];
+-							edgeMarkColor = this->edgeMarkTable[this->_framebufferAttributes->opaquePolyID[i-this->_framebufferWidth] >> 3];
  						}
  					}
  					
-@@ -2318,18 +2957,18 @@ Render3DError SoftRasterizerRenderer::UpdateToonTable(const u16 *toonTableBuffer
+@@ -2318,18 +2989,18 @@
  
  Render3DError SoftRasterizerRenderer::ClearUsingImage(const u16 *__restrict colorBuffer, const u32 *__restrict depthBuffer, const u8 *__restrict fogBuffer, const u8 opaquePolyID)
  {
--	const size_t xRatio = (size_t)((GPU_FRAMEBUFFER_NATIVE_WIDTH << 16) / this->_framebufferWidth) + 1;
--	const size_t yRatio = (size_t)((GPU_FRAMEBUFFER_NATIVE_HEIGHT << 16) / this->_framebufferHeight) + 1;
 +	const size_t xRatio = (size_t)((GPU_FRAMEBUFFER_NATIVE_WIDTH << 16) / this->_renderWidth) + 1;
 +	const size_t yRatio = (size_t)((GPU_FRAMEBUFFER_NATIVE_HEIGHT << 16) / this->_renderHeight) + 1;
+-	const size_t xRatio = (size_t)((GPU_FRAMEBUFFER_NATIVE_WIDTH << 16) / this->_framebufferWidth) + 1;
+-	const size_t yRatio = (size_t)((GPU_FRAMEBUFFER_NATIVE_HEIGHT << 16) / this->_framebufferHeight) + 1;
  	
--	for (size_t y = 0, iw = 0; y < this->_framebufferHeight; y++)
 +	for (size_t y = 0, iw = 0; y < this->_renderHeight; y++)
+-	for (size_t y = 0, iw = 0; y < this->_framebufferHeight; y++)
  	{
  		const size_t readLine = (size_t)(((y * yRatio) >> 16) * GPU_FRAMEBUFFER_NATIVE_WIDTH);
  		
--		for (size_t x = 0; x < this->_framebufferWidth; x++, iw++)
 +		for (size_t x = 0; x < this->_renderWidth; x++, iw++)
+-		for (size_t x = 0; x < this->_framebufferWidth; x++, iw++)
  		{
  			const size_t ir = readLine + ((x * xRatio) >> 16);
  			
--			this->_framebufferColor[iw].color = COLOR555TO6665(colorBuffer[ir] & 0x7FFF, (colorBuffer[ir] >> 15) * 0x1F);
 +			this->_renderColor[iw].color = COLOR555TO6665(colorBuffer[ir] & 0x7FFF, (colorBuffer[ir] >> 15) * 0x1F);
+-			this->_framebufferColor[iw].color = COLOR555TO6665(colorBuffer[ir] & 0x7FFF, (colorBuffer[ir] >> 15) * 0x1F);
  			this->_framebufferAttributes->depth[iw] = depthBuffer[ir];
  			this->_framebufferAttributes->isFogged[iw] = fogBuffer[ir];
  			this->_framebufferAttributes->opaquePolyID[iw] = opaquePolyID;
-@@ -2345,16 +2984,36 @@ Render3DError SoftRasterizerRenderer::ClearUsingImage(const u16 *__restrict colo
+@@ -2345,16 +3016,36 @@
  
  void SoftRasterizerRenderer::ClearUsingValues_Execute(const size_t startPixel, const size_t endPixel)
  {
--	for (size_t i = startPixel; i < endPixel; i++)
--	{
--		this->_framebufferColor[i] = this->_clearColor6665;
--		this->_framebufferAttributes->SetAtIndex(i, this->_clearAttributes);
--	}
 +	// RewindBox: each of the eight planes is filled in one go (the compiler and the C library vectorize
 +	// these fills) instead of one call a pixel writing to all of them: at 2560x1920 the clear of the
 +	// 4.9 million pixels was the longest wait of the emulation thread.
@@ -3313,11 +3579,15 @@ index e42ef256..c5aaa062 100644
 +	memset(attr->isFogged + startPixel, this->_clearAttributes.isFogged, count);
 +	memset(attr->isTranslucentPoly + startPixel, this->_clearAttributes.isTranslucentPoly, count);
 +	memset(attr->polyFacing + startPixel, this->_clearAttributes.polyFacing, count);
+-	for (size_t i = startPixel; i < endPixel; i++)
+-	{
+-		this->_framebufferColor[i] = this->_clearColor6665;
+-		this->_framebufferAttributes->SetAtIndex(i, this->_clearAttributes);
+-	}
  }
  
  Render3DError SoftRasterizerRenderer::ClearUsingValues(const FragmentColor &clearColor6665, const FragmentAttributes &clearAttributes)
  {
--	const bool doMultithreadedClear = (this->_threadCount > 0);
 +	const bool doMultithreadedClear = (this->_threadCount > 0) && !this->_drawInline;
 +	
 +	if (doMultithreadedClear)
@@ -3331,19 +3601,20 @@ index e42ef256..c5aaa062 100644
 +			return RENDER3DERROR_NOERR;
 +		}
 +	}
+-	const bool doMultithreadedClear = (this->_threadCount > 0);
  	
  	if (doMultithreadedClear)
  	{
-@@ -2365,7 +3024,7 @@ Render3DError SoftRasterizerRenderer::ClearUsingValues(const FragmentColor &clea
+@@ -2365,7 +3056,7 @@
  	}
  	else
  	{
--		this->ClearUsingValues_Execute(0, this->_framebufferPixCount);
 +		this->ClearUsingValues_Execute(0, this->_renderPixCount);
+-		this->ClearUsingValues_Execute(0, this->_framebufferPixCount);
  	}
  	
  	if (doMultithreadedClear)
-@@ -2390,6 +3049,9 @@ Render3DError SoftRasterizerRenderer::Reset()
+@@ -2390,6 +3081,9 @@
  	}
  	
  	this->_renderGeometryNeedsFinish = false;
@@ -3353,7 +3624,7 @@ index e42ef256..c5aaa062 100644
  	
  	texCache.Reset();
  	
-@@ -2398,6 +3060,9 @@ Render3DError SoftRasterizerRenderer::Reset()
+@@ -2398,6 +3092,9 @@
  
  Render3DError SoftRasterizerRenderer::Render(const GFX3D &engine)
  {
@@ -3363,7 +3634,7 @@ index e42ef256..c5aaa062 100644
  	Render3DError error = RENDER3DERROR_NOERR;
  	this->_isPoweredOn = true;
  	
-@@ -2420,10 +3085,16 @@ Render3DError SoftRasterizerRenderer::Render(const GFX3D &engine)
+@@ -2420,10 +3117,16 @@
  	{
  		return error;
  	}
@@ -3380,14 +3651,10 @@ index e42ef256..c5aaa062 100644
  	return error;
  }
  
-@@ -2434,12 +3105,16 @@ Render3DError SoftRasterizerRenderer::EndRender(const u64 frameCount)
+@@ -2434,12 +3137,16 @@
  	{
  		if (this->_enableEdgeMark || this->_enableFog)
  		{
--			this->_threadPostprocessParam[0].enableEdgeMarking = this->_enableEdgeMark;
--			this->_threadPostprocessParam[0].enableFog = this->_enableFog;
--			this->_threadPostprocessParam[0].fogColor = this->currentRenderState->fogColor;
--			this->_threadPostprocessParam[0].fogAlphaOnly = this->currentRenderState->enableFogAlphaOnly;
 +			// RewindBox: every line (with threads, the first parameters only cover the first band)
 +			SoftRasterizerPostProcessParams param = this->_threadPostprocessParam[0];
 +			param.startLine = 0;
@@ -3396,13 +3663,17 @@ index e42ef256..c5aaa062 100644
 +			param.enableFog = this->_enableFog;
 +			param.fogColor = this->currentRenderState->fogColor;
 +			param.fogAlphaOnly = this->currentRenderState->enableFogAlphaOnly;
+-			this->_threadPostprocessParam[0].enableEdgeMarking = this->_enableEdgeMark;
+-			this->_threadPostprocessParam[0].enableFog = this->_enableFog;
+-			this->_threadPostprocessParam[0].fogColor = this->currentRenderState->fogColor;
+-			this->_threadPostprocessParam[0].fogAlphaOnly = this->currentRenderState->enableFogAlphaOnly;
  			
--			this->RenderEdgeMarkingAndFog(this->_threadPostprocessParam[0]);
 +			this->RenderEdgeMarkingAndFog(param);
+-			this->RenderEdgeMarkingAndFog(this->_threadPostprocessParam[0]);
  		}
  	}
  	
-@@ -2453,6 +3128,9 @@ Render3DError SoftRasterizerRenderer::RenderFinish()
+@@ -2453,6 +3160,9 @@
  		return RENDER3DERROR_NOERR;
  	}
  	
@@ -3412,19 +3683,19 @@ index e42ef256..c5aaa062 100644
  	if (this->_renderGeometryNeedsFinish)
  	{
  		// Allow for the geometry rendering to finish.
-@@ -2465,8 +3143,9 @@ Render3DError SoftRasterizerRenderer::RenderFinish()
+@@ -2465,8 +3175,9 @@
  		// Now that geometry rendering is finished on all threads, check the texture cache.
  		texCache.Evict();
  		
--		// Do multithreaded post-processing.
--		if (this->_enableEdgeMark || this->_enableFog)
 +		// Do multithreaded post-processing (RewindBox: drawn by bands, each band was post-processed and
 +		// resolved by the threads as soon as it could be).
 +		if (!this->_bandsActive && (this->_enableEdgeMark || this->_enableFog))
+-		// Do multithreaded post-processing.
+-		if (this->_enableEdgeMark || this->_enableFog)
  		{
  			for (size_t i = 0; i < this->_threadCount; i++)
  			{
-@@ -2486,6 +3165,18 @@ Render3DError SoftRasterizerRenderer::RenderFinish()
+@@ -2486,6 +3197,18 @@
  		}
  	}
  	
@@ -3443,12 +3714,10 @@ index e42ef256..c5aaa062 100644
  	this->_renderNeedsFlushMain = true;
  	this->_renderNeedsFlush16 = true;
  	
-@@ -2500,12 +3191,225 @@ Render3DError SoftRasterizerRenderer::RenderFlush(bool willFlushBuffer32, bool w
+@@ -2500,12 +3223,254 @@
  	}
  	
  	FragmentColor *framebufferMain = (willFlushBuffer32 && (this->_outputFormat == NDSColorFormat_BGR888_Rev)) ? GPU->GetEngineMain()->Get3DFramebufferMain() : NULL;
--	u16 *framebuffer16 = (willFlushBuffer16) ? GPU->GetEngineMain()->Get3DFramebuffer16() : NULL;
--	this->FlushFramebuffer(this->_framebufferColor, framebufferMain, framebuffer16);
 +	this->FlushFramebuffer(this->_framebufferColor, framebufferMain, NULL);
 +	
 +	// RewindBox: the 15-bit copy of the lines a direct capture did not already convert while this render was
@@ -3459,6 +3728,8 @@ index e42ef256..c5aaa062 100644
 +		this->_flushed16Lines = this->_framebufferHeight;
 +		this->_renderNeedsFlush16 = false;
 +	}
+-	u16 *framebuffer16 = (willFlushBuffer16) ? GPU->GetEngineMain()->Get3DFramebuffer16() : NULL;
+-	this->FlushFramebuffer(this->_framebufferColor, framebufferMain, framebuffer16);
  	
  	return RENDER3DERROR_NOERR;
  }
@@ -3504,6 +3775,8 @@ index e42ef256..c5aaa062 100644
 +// buffer, sized for the old output, is made again when a render needs it.
 +void SoftRasterizerRenderer::_AsyncSetPrimary()
 +{
++	this->_rbPrimaryToken = ++rb_display_token;
++	this->_rbAsyncToken = 0;
 +	this->_primaryColor = this->_framebufferColor;
 +	this->_displayColor = this->_framebufferColor;
 +	this->_displayDeferred = false;
@@ -3516,6 +3789,8 @@ index e42ef256..c5aaa062 100644
 +// The main engine's buffer is drawn into and shown again (reset, 3D powered off); no render is in flight.
 +void SoftRasterizerRenderer::_AsyncReset()
 +{
++	this->_rbPrimaryToken = ++rb_display_token;
++	this->_rbAsyncToken = 0;
 +	this->_displayDeferred = false;
 +	if (this->_primaryColor != NULL)
 +	{
@@ -3571,6 +3846,7 @@ index e42ef256..c5aaa062 100644
 +		this->_framebufferColor = this->_primaryColor;
 +		this->_displayColor = this->_primaryColor;
 +	}
++	this->_RbInvalidateDrawBuffer();
 +	
 +	if (this->_supersampling < 2)
 +	{
@@ -3652,8 +3928,32 @@ index e42ef256..c5aaa062 100644
 +void SoftRasterizerRenderer::ShowLatestRender()
 +{
 +	this->RenderFinish();
++	// Save/load-state code receives a writable pointer after this call.
++	this->_RbInvalidateDrawBuffer();
 +	this->_displayDeferred = false;
 +	this->_displayColor = this->_framebufferColor;
++}
++
++void SoftRasterizerRenderer::_RbInvalidateDrawBuffer()
++{
++	const u64 token = ++rb_display_token;
++	if (this->_framebufferColor == this->_primaryColor)
++		this->_rbPrimaryToken = token;
++	else if (this->_framebufferColor == this->_asyncColorOwned)
++		this->_rbAsyncToken = token;
++}
++
++u64 SoftRasterizerRenderer::GetDisplayCacheToken() const
++{
++	// Never cache a target still being written, even if its first bands are ready.
++	if (this->_displayColor == NULL || this->_outputFormat != NDSColorFormat_BGR666_Rev ||
++	    (this->_displayColor == this->_framebufferColor && this->_renderNeedsFinish))
++		return 0;
++	if (this->_displayColor == this->_primaryColor)
++		return this->_rbPrimaryToken;
++	if (this->_displayColor == this->_asyncColorOwned)
++		return this->_rbAsyncToken;
++	return 0;
 +}
 +
 +FragmentColor* SoftRasterizerRenderer::GetFramebuffer()
@@ -3671,12 +3971,10 @@ index e42ef256..c5aaa062 100644
  Render3DError SoftRasterizerRenderer::SetFramebufferSize(size_t w, size_t h)
  {
  	Render3DError error = Render3D::SetFramebufferSize(w, h);
-@@ -2514,10 +3418,15 @@ Render3DError SoftRasterizerRenderer::SetFramebufferSize(size_t w, size_t h)
+@@ -2514,10 +3479,15 @@
  		return RENDER3DERROR_NOERR;
  	}
  	
--	delete this->_framebufferAttributes;
--	this->_framebufferAttributes = new FragmentAttributesBuffer(w * h);
 +	// RewindBox: the main engine's new buffer, shown (asynchronous 3D), then what the rasterizer draws (the
 +	// output times the supersampling factor) and its attributes
 +	this->_AsyncSetPrimary();
@@ -3684,26 +3982,27 @@ index e42ef256..c5aaa062 100644
 +	this->_flushed16Lines = 0;
 +	w = this->_renderWidth;
 +	h = this->_renderHeight;
+-	delete this->_framebufferAttributes;
+-	this->_framebufferAttributes = new FragmentAttributesBuffer(w * h);
  	
--	const size_t pixCount = (this->_framebufferSIMDPixCount > 0) ? this->_framebufferSIMDPixCount : this->_framebufferPixCount;
 +	const size_t pixCount = this->_renderPixCount;
+-	const size_t pixCount = (this->_framebufferSIMDPixCount > 0) ? this->_framebufferSIMDPixCount : this->_framebufferPixCount;
  	
  	if (this->_threadCount == 0)
  	{
-@@ -2622,8 +3531,9 @@ Render3DError SoftRasterizer_SIMD<SIMDBYTES>::SetFramebufferSize(size_t w, size_
+@@ -2622,8 +3592,9 @@
  		return RENDER3DERROR_NOERR;
  	}
  	
--	delete this->_framebufferAttributes;
--	this->_framebufferAttributes = new FragmentAttributesBuffer(w * h);
 +	// RewindBox: the SIMD clears work on the output buffer: no supersampling in these builds
 +	this->_AsyncSetPrimary();
 +	this->_SetRenderView(1);
+-	delete this->_framebufferAttributes;
+-	this->_framebufferAttributes = new FragmentAttributesBuffer(w * h);
  	
  	const size_t pixCount = (this->_framebufferSIMDPixCount > 0) ? this->_framebufferSIMDPixCount : this->_framebufferPixCount;
  	
 diff --git a/desmume/src/rasterize.h b/desmume/src/rasterize.h
-index becafc0e..70149283 100644
 --- a/desmume/src/rasterize.h
 +++ b/desmume/src/rasterize.h
 @@ -26,6 +26,7 @@
@@ -3714,7 +4013,7 @@ index becafc0e..70149283 100644
  
  extern GPU3DInterface gpu3DRasterize;
  
-@@ -40,6 +41,44 @@ struct SoftRasterizerClearParam
+@@ -40,6 +41,44 @@
  	size_t endPixel;
  };
  
@@ -3759,7 +4058,7 @@ index becafc0e..70149283 100644
  struct SoftRasterizerPostProcessParams
  {
  	SoftRasterizerRenderer *renderer;
-@@ -96,6 +135,22 @@ public:
+@@ -96,6 +135,22 @@
  	void SetScalingFactor(size_t scalingFactor);
  };
  
@@ -3782,7 +4081,7 @@ index becafc0e..70149283 100644
  template <bool RENDERER>
  class RasterizerUnit
  {
-@@ -103,6 +158,12 @@ protected:
+@@ -103,9 +158,17 @@
  	bool _debug_thisPoly;
  	u32 _SLI_startLine;
  	u32 _SLI_endLine;
@@ -3795,16 +4094,21 @@ index becafc0e..70149283 100644
  	
  	SoftRasterizerRenderer *_softRender;
  	SoftRasterizerTexture *_currentTexture;
-@@ -115,7 +176,7 @@ protected:
++	float _rbTexRenderWidth, _rbTexRenderHeight;
++	float _rbTexInvWidth, _rbTexInvHeight;
+ 	const VERT *_verts[MAX_CLIPPED_VERTS];
+ 	size_t _polynum;
+ 	u8 _textureWrapMode;
+@@ -115,7 +178,7 @@
  	FORCEINLINE float _round_s(double val);
  	
  	template<bool ISSHADOWPOLYGON> FORCEINLINE void _shade(const PolygonMode polygonMode, const FragmentColor src, FragmentColor &dst, const float texCoordU, const float texCoordV);
++	template<bool ISFRONTFACING, bool ISSHADOWPOLYGON> FORCEINLINE void _pixel(const RbFragmentTargets &target, const POLYGON_ATTR polyAttr, const bool isTranslucent, const size_t fragmentIndex, FragmentColor &dstColor, float r, float g, float b, float invu, float invv, float z, float invw);
 -	template<bool ISFRONTFACING, bool ISSHADOWPOLYGON> FORCEINLINE void _pixel(const POLYGON_ATTR polyAttr, const bool isTranslucent, const size_t fragmentIndex, FragmentColor &dstColor, float r, float g, float b, float invu, float invv, float z, float w);
-+	template<bool ISFRONTFACING, bool ISSHADOWPOLYGON> FORCEINLINE void _pixel(const RbFragmentTargets &target, const POLYGON_ATTR polyAttr, const bool isTranslucent, const size_t fragmentIndex, FragmentColor &dstColor, float r, float g, float b, float invu, float invv, float z, float w);
  	template<bool ISFRONTFACING, bool ISSHADOWPOLYGON, bool USELINEHACK> FORCEINLINE void _drawscanline(const POLYGON_ATTR polyAttr, const bool isTranslucent, FragmentColor *dstColor, const size_t framebufferWidth, const size_t framebufferHeight, edge_fx_fl *pLeft, edge_fx_fl *pRight);
  	template<bool SLI, bool ISFRONTFACING, bool ISSHADOWPOLYGON, bool USELINEHACK> void _runscanlines(const POLYGON_ATTR polyAttr, const bool isTranslucent, FragmentColor *dstColor, const size_t framebufferWidth, const size_t framebufferHeight, const bool isHorizontal, edge_fx_fl *left, edge_fx_fl *right);
  	
-@@ -132,6 +193,7 @@ public:
+@@ -132,6 +195,7 @@
  	void SetSLI(u32 startLine, u32 endLine, bool debug);
  	void SetRenderer(SoftRasterizerRenderer *theRenderer);
  	template<bool SLI, bool USELINEHACK> FORCEINLINE void Render();
@@ -3812,7 +4116,7 @@ index becafc0e..70149283 100644
  };
  
  #if defined(ENABLE_AVX2)
-@@ -158,6 +220,84 @@ protected:
+@@ -158,6 +222,87 @@
  	size_t _customLinesPerThread;
  	size_t _customPixelsPerThread;
  	
@@ -3885,6 +4189,9 @@ index becafc0e..70149283 100644
 +	FragmentColor *_asyncColorOwned;
 +	FragmentColor *_displayColor;
 +	bool _displayDeferred;
++	u64 _rbPrimaryToken = 0;
++	u64 _rbAsyncToken = 0;
++	void _RbInvalidateDrawBuffer();
 +	u64 _frameCounter;     // frames begun (BeginFrame3D)
 +	u64 _lastCaptureFrame; // the last of them with a display capture
 +	u32 _asyncAutoRenders; // AUTO: renders still drawn asynchronously after the last slow one
@@ -3897,7 +4204,7 @@ index becafc0e..70149283 100644
  	u8 fogTable[32768];
  	FragmentColor edgeMarkTable[8];
  	bool edgeMarkDisabled[8];
-@@ -191,6 +331,23 @@ public:
+@@ -191,6 +336,23 @@
  	SoftRasterizerRenderer();
  	virtual ~SoftRasterizerRenderer();
  	
@@ -3921,7 +4228,7 @@ index becafc0e..70149283 100644
  	virtual ClipperMode GetPreferredPolygonClippingMode() const;
  	
  	void performViewportTransforms();
-@@ -209,9 +366,20 @@ public:
+@@ -209,9 +371,21 @@
  	virtual Render3DError ApplyRenderingSettings(const GFX3D_State &renderState);
  	virtual Render3DError Render(const GFX3D &engine);
  	virtual Render3DError RenderFinish();
@@ -3936,6 +4243,7 @@ index becafc0e..70149283 100644
 +	virtual FragmentColor* GetFramebuffer();
 +	virtual bool BeginFrame3D(const bool willDisplayCapture);
 +	virtual bool IsDisplayDeferred() const;
++	virtual u64 GetDisplayCacheToken() const;
 +	virtual void EndDisplayDeferral();
 +	virtual bool CanRenderStayInFlight() const;
 +	virtual void ShowLatestRender();
@@ -3943,10 +4251,9 @@ index becafc0e..70149283 100644
  
  template <size_t SIMDBYTES>
 diff --git a/desmume/src/render3D.cpp b/desmume/src/render3D.cpp
-index cd37ded2..2ed84377 100644
 --- a/desmume/src/render3D.cpp
 +++ b/desmume/src/render3D.cpp
-@@ -148,11 +148,6 @@ void Render3DTexture::_Upscale(const u32 *__restrict src, u32 *__restrict dst)
+@@ -148,11 +148,6 @@
  	}
  }
  
@@ -3958,7 +4265,7 @@ index cd37ded2..2ed84377 100644
  void Render3DTexture::SetSamplingEnabled(bool isEnabled)
  {
  	this->_isSamplingEnabled = isEnabled;
-@@ -747,6 +742,40 @@ Render3DError Render3D::RenderFinish()
+@@ -747,6 +742,45 @@
  	return RENDER3DERROR_NOERR;
  }
  
@@ -3975,6 +4282,11 @@ index cd37ded2..2ed84377 100644
 +bool Render3D::BeginFrame3D(const bool willDisplayCapture)
 +{
 +	return false;
++}
++
++u64 Render3D::GetDisplayCacheToken() const
++{
++	return 0;
 +}
 +
 +bool Render3D::IsDisplayDeferred() const
@@ -4000,19 +4312,18 @@ index cd37ded2..2ed84377 100644
  {
  	return RENDER3DERROR_NOERR;
 diff --git a/desmume/src/render3D.h b/desmume/src/render3D.h
-index d5fad8d7..d7b95a78 100644
 --- a/desmume/src/render3D.h
 +++ b/desmume/src/render3D.h
-@@ -136,7 +136,7 @@ protected:
+@@ -136,7 +136,7 @@
  public:
  	Render3DTexture(TEXIMAGE_PARAM texAttributes, u32 palAttributes);
  	
--	bool IsSamplingEnabled() const;
 +	bool IsSamplingEnabled() const { return this->_isSamplingEnabled; } // RewindBox: inline, read for every pixel
+-	bool IsSamplingEnabled() const;
  	void SetSamplingEnabled(bool isEnabled);
  		
  	bool IsUsingDeposterize() const;
-@@ -239,6 +239,26 @@ public:
+@@ -239,6 +239,28 @@
  														// and only release the block when 3D rendering is finished. (Before reading the 3D layer, be
  														// sure to always call this function.)
  	
@@ -4027,6 +4338,8 @@ index d5fad8d7..d7b95a78 100644
 +																	// finished the render in flight (as RenderFinish()). Otherwise the
 +																	// renderer may show its last finished render for the whole frame
 +																	// (IsDisplayDeferred()) while it draws the new one.
++	// Nonzero only for an immutable displayed 3D buffer, unique across writes and renderer instances.
++	virtual u64 GetDisplayCacheToken() const;
 +	virtual bool IsDisplayDeferred() const;							// RewindBox: this frame shows the last finished render; nothing waits for
 +																	// the render in flight.
 +	virtual void EndDisplayDeferral();								// RewindBox: a display capture begins on this line: from it on, the frame
@@ -7025,10 +7338,9 @@ index ca2aa14a..09251b13 100644
  
 diff --git a/desmume/src/utils/rb_perf.h b/desmume/src/utils/rb_perf.h
 new file mode 100644
-index 00000000..cb4adc4d
 --- /dev/null
 +++ b/desmume/src/utils/rb_perf.h
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,118 @@
 +/*
 +	Copyright (C) 2026 RewindBox
 +
@@ -7084,6 +7396,8 @@ index 00000000..cb4adc4d
 +	u64 gpuLayer3D;      // part of gpuMain: the 3D layer composed into the main engine's lines
 +	u64 gpuLayerBG;      // part of gpuMain: its BG layers (drawn and composed)
 +	u64 gpuLayerOBJ;     // part of gpuMain: its sprite layer composed (the sprites are drawn before, in gpuMain)
++	u64 packed3DHitLines;  // immutable 3D scanlines reused by 2D composition
++	u64 packed3DFillLines; // immutable 3D scanlines converted into the packed cache
 +};
 +
 +extern RbPerf rb_perf;
@@ -7139,6 +7453,8 @@ index 00000000..cb4adc4d
 +	s.gpuLayer3D = rb_perf.gpuLayer3D;
 +	s.gpuLayerBG = rb_perf.gpuLayerBG;
 +	s.gpuLayerOBJ = rb_perf.gpuLayerOBJ;
++	s.packed3DHitLines = rb_perf.packed3DHitLines;
++	s.packed3DFillLines = rb_perf.packed3DFillLines;
 +	return s;
 +}
 +
