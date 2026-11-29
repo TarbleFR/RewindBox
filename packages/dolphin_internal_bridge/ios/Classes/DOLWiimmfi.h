@@ -9,7 +9,7 @@ static inline int32_t DOLWiimmfiABI() {
   return abi ? abi() : 0;
 }
 static inline bool DOLWiimmfiSupported() {
-  return DOLWiimmfiABI() == 6 &&
+  return DOLWiimmfiABI() == 7 &&
       dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_import") &&
       dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_nand_ready") &&
       dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_tls_ready") &&
@@ -26,6 +26,9 @@ static inline int32_t DOLWiimmfiDiagnostic(int32_t field) {
       dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_diagnostic"));
   return fn ? fn(field) : 0;
 }
+// ABI 7, field 12: Wii network requests refused because the session is
+// offline (0 with an older Core). The game then reports a network start
+// failure; the session line says why.
 // ABI 6 steps of the game's own traffic, observed by the Core: 0 Wii network
 // settings read, 1 Wiimmfi names resolved, 2 authentication server, 3 profile
 // server, 4 matchmaking, 5 other players. States: 0 not observed, 1 waiting

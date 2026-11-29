@@ -1,5 +1,24 @@
 # Wiimmfi et Mario Kart Wii sur iPhone
 
+## Code 50130 expliqué : session hors ligne (29 novembre 2026, ABI 7)
+
+**Observation sur iPhone**, reçue après la livraison de l’IPA 855 (Core ABI 6 `07e24de3`, `f43e3f25…ccddcb` ; version installée non précisée). Deux captures du mainteneur : le panneau Wiimmfi **global** affiche « Console Wii préparée » et l’interrupteur activé ; en jeu, Nintendo WFC affiche « Impossible de se connecter à Internet » avec le code 50130. La capture en jeu ne porte aucune ligne « Wiimmfi · … », que le bridge ajoute au-dessus du jeu et du skin dans toute session en ligne depuis l’IPA 850 : la session était hors ligne.
+
+**Cause.** Services activés et console prête, mais image non déclarée : « Jouer » démarrait hors ligne sans rien dire. Hors ligne, la barrière réseau répond `-SO_ENETUNREACH` à toute requête de `/dev/net/ip/top`. Le démarrage réseau de Mario Kart Wii passe par ce périphérique : `SOStartupEx` → `SOiWaitForDHCPEx` → `SOGetInterfaceOpt(0xfffe, 0x1003)` ([décompilation publique `riidefi/mkw` `78572c95`, `lib/rvl/so/soCommon.c`](https://github.com/riidefi/mkw/blob/78572c95c41dbf6cbb7dd251a567e538560ce1d8/lib/rvl/so/soCommon.c)). Le refus fait donc échouer le démarrage, et le jeu affiche son erreur de démarrage réseau. En ligne, le Dolphin épinglé répond 0 à cette requête et renvoie une adresse d’hôte : cette étape ne peut pas échouer. La correspondance exacte entre l’erreur SO et le nombre 50130 n’est pas dans la décompilation ; la page Nintendo des codes 50100–50199 n’est plus accessible (404). Le profil réseau de session ajouté en ABI 5 n’était pas la cause.
+
+| Défaut confirmé | Correction |
+| --- | --- |
+| « Jouer » sur un jeu Wii non déclaré, services activés et console prête : hors ligne silencieux, puis 50130 dans le jeu. | Le lancement ouvre le panneau du jeu sur l’étape manquante. Déclarer la copie préparée poursuit en ligne ; « Lancer hors ligne » est mémorisé pour ce jeu ; fermer annule le lancement. |
+| Panneau global lu comme un état connecté alors qu’aucun jeu n’est déclaré. | La ligne compte les jeux enregistrés ; zéro est signalé comme incomplet, avec la marche à suivre. |
+| Aucune explication en jeu quand le réseau est refusé. | Core ABI 7 : chaque requête refusée hors ligne est comptée. Le bridge affiche alors la raison (jeu non enregistré, services désactivés, lancé sans Wiimmfi, copie non déclarée) pendant que le jeu insiste, puis 20 s. |
+| Empreinte SHA-256 de l’image lue deux fois de suite (déclaration puis lancement), sans progression la seconde fois. | Une empreinte complète calculée dans la même session de l’application est réutilisée tant que taille et dates du fichier sont inchangées ; sinon elle est recalculée. Rien n’est persisté. |
+
+L’export ajoute `lastLaunch` (`offlineNotDeclared`, `offlineChosen`…), `registeredGames` et `offlineNetworkRefusals` : un 50130 avec des refus comptés désigne une session hors ligne, sans autre donnée. L’aide du code 501xx le dit dans les douze langues. Aucun contrôle d’authentification ni règle du service n’est modifié ; la déclaration reste une confirmation explicite du joueur.
+
+**Contrôles sur hôte.** 10 tests Wiimmfi réussis, renforcés : question posée seulement si services activés, console prête et image non déclarée ; réponse hors ligne mémorisée par jeu ; panneau ouvert par « Jouer » (fermer annule, hors ligne, déclaration puis lancement en ligne) ; export sans champ privé. 78 tests de contrats Dolphin, navigation et menus, 7 parcours de lancement, 15 parcours MeloNX et le contrat des routes embarquées réussis ; analyse Dart ciblée sans problème, `pubspec.lock` inchangé. Natif sur le Dolphin épinglé patché : 27 requêtes ×100 refusées hors ligne, sans activité hôte et toutes comptées ; 20 alternances Wii/GameCube avec remise à zéro du compteur à chaque lancement ; sources réseau patchées valides (`-DIPHONEOS`, syntaxe). Bridge Objective-C++ non compilable sur cet hôte ; application iOS non compilée, aucune IPA demandée.
+
+**Compilation.** Core ABI 7 : à compiler par le producteur Dolphin au push de cette source.
+
 ## ABI 6 — étapes observées dans le jeu (29 novembre 2026)
 
 **Identité livrée vérifiée.** Les IPA privées 850 à 854 embarquent le Core `d65376e07`, ABI 5 ([run 46042143656](https://github.com/TarbleFR/RewindBox/actions/runs/46042143656), archive `15221387049`, Core `34e322f6…c8ebb`). Ses neuf entrées source sont identiques octet pour octet à celles de `Claude` jusqu’à `912da80e`. Le bridge et le parcours Flutter Wiimmfi n’ont pas changé entre-temps. Le code 50130 reste une observation antérieure, non revérifiée.
@@ -68,10 +87,10 @@ Le format Riivolution est prévu dans le Core pour des modifications de disque s
 
 ## Validation iPhone 16 Pro Max
 
-Une future IPA autorisée doit contenir le Core ABI 6 et ce bridge/Flutter ; un push Git ne modifie pas l’application installée.
+Une future IPA autorisée doit contenir le Core ABI 7 et ce bridge/Flutter ; un push Git ne modifie pas l’application installée.
 
-1. Fermer Dolphin. **Wii → Wiimmfi** doit afficher « Console Wii préparée » ; **Propriétés de Mario Kart Wii → Gérer → Wiimmfi**, « Jeu préparé enregistré ». Sinon, déclarer à nouveau la copie préparée avec le patcher officiel.
-2. **Lancer avec Wiimmfi** sur un Wi-Fi stable, avec le pairing/JIT et Local Dev VPN habituels. La ligne en haut doit commencer par « Wiimmfi · ». « Hors ligne : cette copie n’est pas déclarée… » signifie que la copie lancée n’est pas l’image préparée.
+1. Fermer Dolphin. Ouvrir la fiche de Mario Kart Wii et appuyer sur **Jouer**. Services activés, console prête et jeu non enregistré : le panneau Wiimmfi s’ouvre sur « Déclarer cette image préparée ». La copie doit avoir été préparée avec le patcher officiel ; confirmer, attendre l’empreinte, le jeu démarre en ligne. « Lancer hors ligne » démarre sans réseau et n’est plus demandé pour ce jeu ; **Paramètres du Jeu → Gérer → Wiimmfi** reste disponible.
+2. En jeu, la ligne du haut commence par « Wiimmfi · ». Une ligne « Hors ligne : … » qui apparaît quand le jeu tente Nintendo WFC donne la raison ; le code du jeu est alors 50130.
 3. Choisir Nintendo WFC et lire la ligne : chaque étape porte ✓ (réponse reçue), … (en attente) ou ✗ (échec). La première étape restée sur … ou ✗ est celle où le jeu bloque. « Domaine Nintendo d’origine contacté » : image non patchée pour Wiimmfi.
 4. Noter le premier code d’erreur affiché. Après la fermeture du jeu : **Aide et réglages avancés → Lancer le diagnostic réseau**, puis saisir le code et **Exporter le diagnostic Wiimmfi**. Transmettre seulement le code et ce JSON, jamais un dump, une clé ou un journal.
 5. Si l’authentification et le profil répondent, vérifier le profil et le code ami, une recherche mondiale et une course complète, puis un salon privé et plusieurs courses consécutives. Retourner au menu WFC, relancer et se reconnecter ; noter la vitesse affichée.
@@ -79,6 +98,7 @@ Une future IPA autorisée doit contenir le Core ABI 6 et ce bridge/Flutter ; un 
 
 | Ligne en jeu | Étape bloquante | Information utile |
 | --- | --- | --- |
+| Hors ligne : jeu non enregistré, services désactivés ou lancé sans Wiimmfi | Session hors ligne, code 50130 | Enregistrer le jeu ou activer les services |
 | Aucune activité réseau du jeu | Le jeu n’a pas encore utilisé le réseau | Code éventuel |
 | DNS✗ | Résolution des noms Wiimmfi | Internet de l’iPhone, IPv4 |
 | Auth… ou Auth✗ | Serveur d’authentification sans réponse | Code, export |

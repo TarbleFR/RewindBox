@@ -159,7 +159,7 @@ jobs:
               'sha256': hashlib.sha256(core.read_bytes()).hexdigest(),
               'architectures': ['arm64'],
               'abi': 'NeoStation Dolphin internal v3 + cheat manager',
-              'wiimmfi_abi': 6,
+              'wiimmfi_abi': 7,
               'cheat_catalogues': ['Gecko/WiiRD', 'Action Replay/local INI'],
               'device_runtime_tested': False,
               'achievement_presenter': 1,
