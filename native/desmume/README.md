@@ -451,9 +451,12 @@ iOS) : hors décalage horizontal de BG0, la couche 3D passe donc toujours par un
 l'ajout de la conversion directe, une série équivalente (×1 à ×10, clang ×4) avait déjà donné des images
 identiques pour la composition seule. Temps sous qemu, à titre indicatif seulement (qemu
 émule mal NEON et la mémoire ; ce n'est pas une mesure iPhone) : ×10 `l3d` 116 → 90 ms et `engA` 175 → 123 ms ;
-×7 `l3d` 54–59 → 34–36 ms et `engA` 102–111 → 56–70 ms. Non vérifié ici : compilation iOS (la CI
-`[libretro-source-cores]` la fait), rendu sur iPhone, 3D asynchrone (non déterministe sur ce banc). Aucun gain de
-FPS n'est annoncé : à mesurer.
+×7 `l3d` 54–59 → 34–36 ms et `engA` 102–111 → 56–70 ms. Compilation iOS (Xcode 26.3, `platform=ios-arm64`,
+contrôles d'empreintes, d'exports, d'imports interdits et de chaînes attendues) : [run 46282407577](https://github.com/TarbleFR/RewindBox/actions/runs/46282407577)
+pour `a1eeb086` (`desmume` `7d3bd1ea…`, 4 937 128 octets) et [run 46283873570](https://github.com/TarbleFR/RewindBox/actions/runs/46283873570)
+pour `93baaef2` (`desmume` `77820235…`, 4 937 136 octets, artefact privé `LibretroCores-93baaef2…`), réussies. Non
+vérifié : rendu sur iPhone, 3D asynchrone (non déterministe sur ce banc). Aucun gain de FPS n'est annoncé : à
+mesurer.
 
 Protocole physique proposé (même sauvegarde, même parcours, sans pause menu ni changement de résolution dans les
 fenêtres, cache JIT chaud) : trois fenêtres de 600 images en scène 3D chargée de Suikoden Tierkreis à ×8, ×9 et
