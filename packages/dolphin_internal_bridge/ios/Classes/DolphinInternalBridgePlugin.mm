@@ -1116,6 +1116,9 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
 @property(nonatomic, assign) BOOL wiimmfiLastCoreConfigured;
 @property(nonatomic, strong) nw_path_monitor_t wiimmfiNetworkMonitor;
 @property(nonatomic, strong) UILabel* wiimmfiSpeedLabel;
+// Wiimmfi is enabled, but this offline launch uses an undeclared copy of a
+// declared game: say so in the session instead of a silent offline WFC.
+@property(atomic, assign) BOOL wiimmfiOfflineNotice;
 @property(nonatomic, assign) BOOL systemMenuSession;
 @property(nonatomic, copy, nullable) NSString* saveSessionToken;
 @property(nonatomic, copy) NSDictionary<NSString*, NSString*>* menuLabels;
@@ -1352,11 +1355,19 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         if (supported && self.wiimmfiLastCoreConfigured) {
           NSArray<NSString*>* fields = @[@"dnsResolved", @"dnsFailed", @"socketsOpened", @"socketErrors",
             @"tlsHandshakes", @"tlsCertificateErrors", @"tlsOtherErrors", @"timeouts", @"networkProfiles"];
-          NSMutableDictionary* events = [NSMutableDictionary dictionaryWithCapacity:fields.count];
+          NSMutableDictionary* events = [NSMutableDictionary dictionaryWithCapacity:fields.count + 4];
           for (NSUInteger index = 0; index < fields.count; index++)
             events[fields[index]] = @(DOLWiimmfiDiagnostic(static_cast<int32_t>(index)));
+          // Steps and coarse counters only: never names, addresses or payloads.
+          events[@"steps"] = DOLWiimmfiSteps();
+          events[@"wiimmfiLookups"] = @(DOLWiimmfiDiagnostic(24));
+          events[@"wiimmfiLookupFailures"] = @(DOLWiimmfiDiagnostic(25));
+          events[@"originalDomainLookups"] = @(DOLWiimmfiOriginalDomainLookups());
           status[@"gameNetwork"] = events;
         }
+        // The iPhone's own Internet path, distinct from the service and the
+        // game: the Wii stack needs IPv4. Coarse booleans only, on request.
+        if ([args[@"includeNetworkPath"] boolValue]) status[@"networkPath"] = DOLWiimmfiNetworkPath();
         dispatch_async(dispatch_get_main_queue(), ^{ result(status); });
         return;
       }
@@ -1485,6 +1496,8 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   self.systemMenuSession = wiiMenu;
   self.wiimmfiInterrupted = NO;
   self.wiimmfiSession = [arguments[@"wiimmfi"] boolValue] && [system isEqual:@"wii"] && !wiiMenu;
+  self.wiimmfiOfflineNotice = !self.wiimmfiSession && [system isEqual:@"wii"] && !wiiMenu &&
+      [arguments[@"wiimmfiNotice"] isEqual:@"undeclaredCopy"];
   if (self.wiimmfiSession) {
     self.wiimmfiLastGame = nil;
     self.wiimmfiLastCoreConfigured = NO;
@@ -2364,11 +2377,17 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
 
 - (void)startRunningMonitor {
   dispatch_async(dispatch_get_main_queue(), ^{
-    if (self.wiimmfiSession) {
+    if (self.wiimmfiSession || self.wiimmfiOfflineNotice) {
       DOLDolphinViewController* owner = self.dolphinController;
       UILabel* label = [UILabel new];
-      label.text = @"Wiimmfi · ?";
+      // Online: the game's own observed steps. Offline notice: this copy is
+      // not the declared one, so Nintendo WFC cannot connect in this session.
+      label.text = self.wiimmfiSession
+          ? [@"Wiimmfi · " stringByAppendingString:DOLWiimmfiStageLine(self.menuLabels)]
+          : (self.menuLabels[@"wiimmfiOfflineCopy"] ?: @"Offline: this copy is not registered for Wiimmfi");
       label.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
+      label.adjustsFontSizeToFitWidth = YES;
+      label.minimumScaleFactor = 0.6;
       label.textColor = UIColor.whiteColor;
       label.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.6];
       label.layer.cornerRadius = 6;
@@ -2378,8 +2397,13 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       [NSLayoutConstraint activateConstraints:@[
         [label.topAnchor constraintEqualToAnchor:owner.view.safeAreaLayoutGuide.topAnchor constant:6],
         [label.centerXAnchor constraintEqualToAnchor:owner.view.centerXAnchor],
+        [label.widthAnchor constraintLessThanOrEqualToAnchor:owner.view.safeAreaLayoutGuide.widthAnchor
+                                                    constant:-16],
       ]];
       self.wiimmfiSpeedLabel = label;
+    }
+    if (self.wiimmfiSession) {
+      DOLDolphinViewController* owner = self.dolphinController;
       nw_path_monitor_t network = nw_path_monitor_create();
       self.wiimmfiNetworkMonitor = network;
       __weak DolphinInternalBridgePlugin* weakNetworkOwner = self;
@@ -2462,7 +2486,9 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           if (strongSelf.wiimmfiSession && performance) {
             const double speed = [performance[@"speedPercent"] respondsToSelector:@selector(doubleValue)] ? [performance[@"speedPercent"] doubleValue] : NAN;
             NSString* observed = std::isfinite(speed) ? [NSString stringWithFormat:@"%.0f%%", speed] : @"?";
-            strongSelf.wiimmfiSpeedLabel.text = [NSString stringWithFormat:@"Wiimmfi · %@%@", observed,
+            // Steps the Core observed in the game's own traffic, then speed.
+            strongSelf.wiimmfiSpeedLabel.text = [NSString stringWithFormat:@"Wiimmfi · %@ · %@%@",
+                DOLWiimmfiStageLine(strongSelf.menuLabels), observed,
                 std::isfinite(speed) && speed < 98 ? [@" · " stringByAppendingString:(strongSelf.menuLabels[@"wiimmfiSlow"] ?: @"Slow emulation")] : @""];
           }
           if (layout && strongSelf.wiiSession) {
@@ -2608,6 +2634,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     if (self.wiimmfiNetworkMonitor) nw_path_monitor_cancel(self.wiimmfiNetworkMonitor);
     self.wiimmfiNetworkMonitor = nil;
     self.wiimmfiSession = NO;
+    self.wiimmfiOfflineNotice = NO;
     [self.wiimmfiSpeedLabel removeFromSuperview];
     self.wiimmfiSpeedLabel = nil;
     DOLDolphinViewController* controller = self.dolphinController;

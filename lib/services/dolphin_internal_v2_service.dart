@@ -567,15 +567,16 @@ class DolphinInternalV2Service {
         throw const DolphinSystemFilesException('busy');
       }
       await ensureLayout();
-      final online = !wiiSystemMenu && folderName.toLowerCase() == 'wii'
-          ? await WiimmfiService.prepareLaunch(gamePath!, requested: wiimmfi)
-          : false;
+      final plan = !wiiSystemMenu && folderName.toLowerCase() == 'wii'
+          ? await WiimmfiService.launchPlan(gamePath!, requested: wiimmfi)
+          : (online: false, notice: null);
       return await _launch(
         folderName: folderName,
         gamePath: gamePath,
         gameTitle: gameTitle,
         wiiSystemMenu: wiiSystemMenu,
-        wiimmfi: online,
+        wiimmfi: plan.online,
+        wiimmfiNotice: plan.notice,
       );
     } catch (_) {
       rethrow;
@@ -590,6 +591,7 @@ class DolphinInternalV2Service {
     String? gameTitle,
     required bool wiiSystemMenu,
     bool wiimmfi = false,
+    String? wiimmfiNotice,
   }) async {
     final system = _normalizeSystem(folderName);
     await ensureLayout();
@@ -722,9 +724,23 @@ class DolphinInternalV2Service {
           'system': system,
           'bootKind': wiiSystemMenu ? 'wiiSystemMenu' : 'game',
           'wiimmfi': wiimmfi,
+          'wiimmfiNotice': ?wiimmfiNotice,
           'menuLabels': {
             ...DolphinImportLocale.labelsFor(FlutterLocalization.instance.currentLocale),
-            for (final key in ['wiimmfiMenuHelp', 'wiimmfiSlow'])
+            // In-session Wiimmfi line: observed game steps or the offline notice.
+            for (final key in [
+              'wiimmfiMenuHelp',
+              'wiimmfiSlow',
+              'wiimmfiStageDns',
+              'wiimmfiStageAuth',
+              'wiimmfiStageProfile',
+              'wiimmfiStageMatch',
+              'wiimmfiStagePlayers',
+              'wiimmfiStageSettings',
+              'wiimmfiStageIdle',
+              'wiimmfiStagePatch',
+              'wiimmfiOfflineCopy',
+            ])
               key: WiimmfiLocale.labels(FlutterLocalization.instance.currentLocale)[key]!,
           },
           if (!wiiSystemMenu) 'gamePath': normalizedGame,

@@ -199,10 +199,47 @@ extern "C" bool neostation_dolphin_wiimmfi_tls_files_valid(const std::string& ro
     sock = 'Core/IOS/Network/Socket.cpp'
     for relative in (top, sock):
         declaration(relative, 'namespace IOS::HLE\n{', 'void neostation_dolphin_wiimmfi_observe(s32 event)')
-    observe(top, '  hostent* remoteHost = gethostbyname(hostname.c_str());',
-            'remoteHost && remoteHost->h_addr_list && remoteHost->h_addr_list[0] ? 0 : 1', 2)
-    observe(top, '  int ret = getaddrinfo(pNodeName, pServiceName, hints_valid ? &hints : nullptr, &result);',
-            'ret == 0 && result ? 0 : 1')
+    # ABI 6: classify the game's own endpoints by service role (authentication,
+    # profile, matchmaking, players). Names and addresses stay in the Core.
+    declaration(top, 'namespace IOS::HLE\n{',
+                'void neostation_dolphin_wiimmfi_observe_lookup(const char* host, const u32* addresses, u32 count)')
+    for signature in (
+            'void neostation_dolphin_wiimmfi_observe_connect(s32 fd, u32 address, u16 port, bool tcp, s32 status)',
+            'void neostation_dolphin_wiimmfi_observe_transfer(s32 fd, u32 address, u16 port, bool tcp, bool sent, '
+            's32 result)',
+            'void neostation_dolphin_wiimmfi_observe_socket_failure(s32 fd)'):
+        declaration(sock, 'namespace IOS::HLE\n{', signature)
+    anchor = '  hostent* remoteHost = gethostbyname(hostname.c_str());'
+    insert(top, anchor, anchor + '''
+#ifdef IPHONEOS
+  {
+    std::array<u32, 8> addresses{};
+    u32 count = 0;
+    if (remoteHost && remoteHost->h_addrtype == AF_INET && remoteHost->h_length == 4 &&
+        remoteHost->h_addr_list)
+    {
+      for (; count < addresses.size() && remoteHost->h_addr_list[count]; ++count)
+        std::memcpy(&addresses[count], remoteHost->h_addr_list[count], sizeof(u32));
+    }
+    neostation_dolphin_wiimmfi_observe_lookup(hostname.c_str(), addresses.data(), count);
+  }
+#endif''', 2)
+    anchor = '  int ret = getaddrinfo(pNodeName, pServiceName, hints_valid ? &hints : nullptr, &result);'
+    insert(top, anchor, anchor + '''
+#ifdef IPHONEOS
+  {
+    // The Wii stack is IPv4-only: an answer without IPv4 is a failed lookup for it.
+    std::array<u32, 8> addresses{};
+    u32 count = 0;
+    for (const addrinfo* entry = ret == 0 ? result : nullptr; entry && count < addresses.size();
+         entry = entry->ai_next)
+    {
+      if (entry->ai_family == AF_INET && entry->ai_addr)
+        addresses[count++] = reinterpret_cast<const sockaddr_in*>(entry->ai_addr)->sin_addr.s_addr;
+    }
+    neostation_dolphin_wiimmfi_observe_lookup(pNodeName, addresses.data(), count);
+  }
+#endif''')
     # Darwin requires output-only members of getaddrinfo hints to be zero.
     # Copy only the four input fields from the Wii request.
     insert(top, '  addrinfo hints;\n  const bool hints_valid = request.in_vectors.size() > 2 && request.in_vectors[2].size;',
@@ -240,7 +277,62 @@ extern "C" bool neostation_dolphin_wiimmfi_tls_files_valid(const std::string& ro
            return_value != -SO_EINPROGRESS && return_value != -SO_EISCONN)
     neostation_dolphin_wiimmfi_observe(3);
 #endif''')
-    observe(sock, '            connecting_state = ConnectingState::Error;', '7')
+    anchor = '            connecting_state = ConnectingState::Error;'
+    insert(sock, anchor, anchor + '''
+#ifdef IPHONEOS
+  neostation_dolphin_wiimmfi_observe(7);
+  neostation_dolphin_wiimmfi_observe_socket_failure(fd);
+#endif''')
+    anchor = ('        const int ret = connect(fd, (sockaddr*)&local_name, sizeof(local_name));\n'
+              '        ReturnValue = m_socket_manager.GetNetErrorCode(ret, "SO_CONNECT", false);\n'
+              '        UpdateConnectingState(ReturnValue);')
+    insert(sock, anchor, anchor + '''
+#ifdef IPHONEOS
+        if (neostation_dolphin_wiimmfi_network_allowed())
+        {
+          neostation_dolphin_wiimmfi_observe_connect(
+              fd, local_name.sin_addr.s_addr, ntohs(local_name.sin_port), IsTCP(),
+              ReturnValue >= 0 || ReturnValue == -SO_EISCONN ? 0 :
+              ReturnValue == -SO_EINPROGRESS || ReturnValue == -SO_EALREADY ||
+                      ReturnValue == -SO_EAGAIN ?
+                  1 :
+                  2);
+        }
+#endif''')
+    # A connected stream keeps the role recorded at connect; a datagram names
+    # its endpoint. Payload bytes are never inspected or copied. IsTCP() is a
+    # syscall: evaluate it once, online, and only when bytes or an error moved.
+    anchor = '          ReturnValue = m_socket_manager.GetNetErrorCode(ret, "SO_SENDTO", true);'
+    insert(sock, anchor, anchor + '''
+#ifdef IPHONEOS
+          if (const s32 moved = ret > 0 ? ret : ret == 0 || ReturnValue == -SO_EAGAIN ? 0 : -1;
+              moved && neostation_dolphin_wiimmfi_network_allowed())
+          {
+            const bool tcp = IsTCP();
+            neostation_dolphin_wiimmfi_observe_transfer(
+                fd, has_destaddr && !tcp ? local_name.sin_addr.s_addr : 0,
+                has_destaddr && !tcp ? ntohs(local_name.sin_port) : 0, tcp, true, moved);
+          }
+#endif''')
+    anchor = ('          ReturnValue = m_socket_manager.GetNetErrorCode(\n'
+              '              ret, BufferOutSize2 ? "SO_RECVFROM" : "SO_RECV", true);')
+    insert(sock, anchor, anchor + '''
+#ifdef IPHONEOS
+          if (const s32 moved = ret > 0 ? ret : ret == 0 || ReturnValue == -SO_EAGAIN ? 0 : -1;
+              moved && neostation_dolphin_wiimmfi_network_allowed())
+          {
+            const bool tcp = IsTCP();
+            neostation_dolphin_wiimmfi_observe_transfer(
+                fd, from && ret > 0 && !tcp ? local_name.sin_addr.s_addr : 0,
+                from && ret > 0 && !tcp ? ntohs(local_name.sin_port) : 0, tcp, false, moved);
+          }
+#endif''')
+    for anchor, sent in (('                  memory.GetPointerForRange(BufferOut2, ret), ret, ssl->hostfd);', 'true'),
+                         ('                  memory.GetPointerForRange(BufferIn2, ret), ret, ssl->hostfd);', 'false')):
+        insert(sock, anchor, anchor + f'''
+#ifdef IPHONEOS
+              neostation_dolphin_wiimmfi_observe_transfer(ssl->hostfd, 0, 0, true, {sent}, ret);
+#endif''')
     anchor = '            const int ret = mbedtls_ssl_handshake(ctx);'
     insert(sock, anchor, anchor + '''
 #ifdef IPHONEOS

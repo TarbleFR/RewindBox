@@ -35,14 +35,19 @@ class DolphinProcessLifecycleTests(unittest.TestCase):
             self.skipTest('C++ compiler required')
         source = bridge_source()
         harness = r'''
+#include <algorithm>
 #include <atomic>
 #include <array>
 #include <cassert>
+#include <cctype>
 #include <cstdint>
+#include <cstring>
+#include <initializer_list>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 int ui_init=0, controllers_init=0, process_shutdown=0, joins=0, host_depth=0, achievement_clears=0;
@@ -64,6 +69,7 @@ std::atomic<int> g_wiimmfi_progress{0};
 std::string g_wiimmfi_previous_nand_root;
 std::atomic<int32_t> g_wiimmfi_nand_stage{0};
 std::array<std::atomic<uint32_t>, 9> g_wiimmfi_network_events{};
+// WIIMMFI_ENDPOINT_ROLES
 constexpr int D_WIIROOT_IDX=0;
 constexpr int D_SESSION_WIIROOT_IDX=1;
 namespace File {
@@ -150,6 +156,9 @@ template<class F> void DOLHostQueueRunSync(F block) { ++host_depth; block(); --h
                           'int32_t neostation_dolphin_stop(',
                           'bool neostation_dolphin_wiimmfi_network_allowed()',
                           'void neostation_dolphin_wiimmfi_observe(int32_t',
+                          'void neostation_dolphin_wiimmfi_observe_lookup(',
+                          'void neostation_dolphin_wiimmfi_observe_connect(',
+                          'void neostation_dolphin_wiimmfi_observe_transfer(',
                           'int32_t neostation_dolphin_wiimmfi_diagnostic(',
                           'int32_t neostation_dolphin_wiimmfi_configure(',
                           'bool neostation_dolphin_wiimmfi_validate_boot_nand(',
@@ -157,6 +166,10 @@ template<class F> void DOLHostQueueRunSync(F block) { ++host_depth; block(); --h
                           'int32_t neostation_dolphin_wiimmfi_import(',
                           'void neostation_dolphin_wiimmfi_interrupt_boot()'):
             harness += '\n' + function(source, signature)
+        # The shipped endpoint classifier and its tables, extracted verbatim.
+        begin = source.index('// WIIMMFI_ENDPOINT_ROLES_BEGIN')
+        harness = harness.replace('// WIIMMFI_ENDPOINT_ROLES',
+                                  source[begin:source.index('// WIIMMFI_ENDPOINT_ROLES_END', begin)], 1)
         harness += r'''
 int main() {
  neostation_dolphin_wiimmfi_interrupt_boot();
@@ -180,10 +193,15 @@ int main() {
    tls_files_valid=true;
    assert(neostation_dolphin_wiimmfi_import("backup.bin","keys.bin","stage")==0);
    if (cycle%2==0) {
+     // Steps of the previous online attempt stay readable until a new setup.
+     assert(cycle==0 || neostation_dolphin_wiimmfi_diagnostic(18)==2);
+     assert(cycle==0 || neostation_dolphin_wiimmfi_diagnostic(19)==1);
      File::wii_root="OtherNand/";
      tls_files_valid=false;
      assert(!neostation_dolphin_wiimmfi_configure(1));
      assert(!g_wiimmfi_network_allowed && neostation_dolphin_wiimmfi_diagnostic(-1)==-2);
+     for (int step=16; step<22; ++step) assert(neostation_dolphin_wiimmfi_diagnostic(step)==0);
+     assert(!g_wiimmfi_endpoint_cursor && !g_wiimmfi_socket_cursor);
      tls_files_valid=true;
      assert(neostation_dolphin_wiimmfi_configure(1)==1 && g_wiimmfi_network_allowed);
      assert(File::wii_root=="User/Wii" && g_wiimmfi_previous_nand_root=="OtherNand/");
@@ -214,6 +232,16 @@ int main() {
      assert(neostation_dolphin_wiimmfi_diagnostic(-1)==3);
      neostation_dolphin_wiimmfi_observe(5);
      assert(neostation_dolphin_wiimmfi_diagnostic(5)==1);
+     // Synthetic public endpoint: authentication replied, profile still waiting.
+     const uint32_t server=0x0100000a;
+     neostation_dolphin_wiimmfi_observe_lookup("NASWII.wiimmfi.de.",&server,1);
+     neostation_dolphin_wiimmfi_observe_connect(40,server,80,true,1);
+     neostation_dolphin_wiimmfi_observe_transfer(40,0,0,true,true,120);
+     neostation_dolphin_wiimmfi_observe_transfer(40,0,0,true,false,240);
+     neostation_dolphin_wiimmfi_observe_connect(41,server,29900,true,1);
+     assert(neostation_dolphin_wiimmfi_diagnostic(0)==1 && neostation_dolphin_wiimmfi_diagnostic(17)==2);
+     assert(neostation_dolphin_wiimmfi_diagnostic(18)==2 && neostation_dolphin_wiimmfi_diagnostic(19)==1);
+     assert(neostation_dolphin_wiimmfi_diagnostic(24)==1);
    }
    g_validated_system=cycle%2 ? "gc" : "wii";
    g_validated_game="game";
@@ -237,6 +265,9 @@ int main() {
    assert(File::wii_root=="OtherNand/" && g_wiimmfi_previous_nand_root.empty());
    neostation_dolphin_wiimmfi_observe(5);
    assert(neostation_dolphin_wiimmfi_diagnostic(5)==1);
+   // Offline/GameCube traffic after the stop never changes the last attempt.
+   neostation_dolphin_wiimmfi_observe_transfer(41,0,0,true,false,64);
+   assert(neostation_dolphin_wiimmfi_diagnostic(19)==1);
    assert(g_initialized && process_shutdown==0);
    assert(g_metal_surface==nullptr && g_validated_game.empty());
    assert(current_scale==0 && !g_capture_previous_scale);
