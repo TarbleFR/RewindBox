@@ -54,6 +54,8 @@ typedef struct {
 /// get_proc_address in `callback`.
 - (BOOL)coreHost:(LibretroCoreHost *)host prepareHardwareRender:(struct retro_hw_render_callback *)callback;
 - (unsigned)preferredHardwareContextForCoreHost:(LibretroCoreHost *)host;
+/// Private RewindBox Azahar composition-scale query v1. Zero preserves full output.
+- (unsigned)azaharCompositionScaleForCoreHost:(LibretroCoreHost *)host;
 - (const struct retro_hw_render_interface *_Nullable)hardwareRenderInterfaceForCoreHost:(LibretroCoreHost *)host;
 - (BOOL)coreHost:(LibretroCoreHost *)host
     setNegotiationInterface:(const struct retro_hw_render_context_negotiation_interface *)negotiation;

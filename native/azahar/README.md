@@ -237,6 +237,35 @@ Empreinte échantillonnée après rotation : 2,65 Go ; état thermique 2 dès le
 Vérification : correctif reconstruit sur la révision rc5 épinglée, contextes et relecture aller-retour contrôlés.
 Compilation iOS et mesure physique ×10 restent à établir ; aucun gain en FPS annoncé.
 
+## Composition adaptée à l'affichage (29 novembre 2026)
+
+Le rendu invité reste au facteur sélectionné (×10 = cibles 3D ×10). En Vulkan iOS,
+pour la disposition 2D empilée standard non inversée à partir de ×7, le cœur demande
+au frontend RewindBox le facteur de **composition** via la commande privée v1
+`RETRO_ENVIRONMENT_PRIVATE | 0x5241` (unsigned, zéro = chemin d'origine).
+Le présentateur calcule, sous son verrou de layout, la résolution nécessaire à chaque
+partie d'image affichée, sur les deux axes, rotation et écran externe inclus.
+Il garde 25 % de marge, arrondit au facteur entier supérieur (minimum ×4) et ne
+dépasse jamais le facteur interne. Pas de cap sans layout valide, sans hand-off
+Metal, en stéréo, avec disposition alternative ou preset Metal/slang.
+Le cœur augmente la composition immédiatement et attend 12 images stables pour
+la réduire hors changement explicite d'options. Le tactile utilise les mêmes
+dimensions de composition que le callback vidéo ; aucun changement de facteur invité.
+
+Le redimensionnement recrée uniquement l'image et le framebuffer du slot déjà
+récupéré par le frontend et synchronisé par le scheduler. Le pool, le pointeur Frame,
+les sémaphores et l'autre image prêtée à Metal restent intacts. Le Frame indépendant
+des captures d'écran est également alloué sans toucher au pool.
+
+Exemple théorique ×10 interne et ×5 composition : sortie 2000×2400 contre 4000×4800,
+19,2 Mo contre 76,8 Mo par image RGBA8 ; deux sorties économisent 115,2 Mo.
+Le facteur réel dépend des zones d'écran, et le filtrage à la composition peut
+modifier légèrement l'échantillonnage : pas de garantie d'identité pixel par pixel.
+Le journal `[rb-perf] azahar composition internal=10 output=…` distingue les deux.
+Les shaders actifs retrouvent le chemin de composition intégrale à la reprise.
+Source et contextes contrôlés ; compilation iOS, captures, tactile, rotation,
+écran externe, qualité d'image et FPS physiques restent à vérifier.
+
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 
 1. Collection compilée par le job `source-cores` de ce commit, adoptée par une IPA privée (autre session).

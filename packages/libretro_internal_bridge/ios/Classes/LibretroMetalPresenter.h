@@ -65,6 +65,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// mixes a new size with an old layout (rotation).
 - (void)setDrawableSize:(CGSize)size screens:(NSArray<LibretroPresenterScreen *> *)screens;
 
+/// Emulation thread, standard 3DS stacked 400x480 source. The smallest
+/// integer composition scale with 25% headroom for every drawn screen.
+/// Zero when layout is unknown or a shader needs the full-resolution source.
+- (unsigned)azaharCompositionScale;
+
 /// Where each screen was drawn for the last presented frame, normalized to
 /// the drawable (output) with its source and the rotation: input for touch
 /// mapping. Same order as the screens.
