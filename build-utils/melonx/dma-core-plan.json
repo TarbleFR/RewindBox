@@ -181,7 +181,9 @@
   "native/melonx/EmbeddedDeliveryCache.cs",
   "native/melonx/EmbeddedNsz.cs",
   "native/melonx/EmbeddedOnline.cs",
-  "native/melonx/EmbeddedShaderMetadataReader.cs"
+  "native/melonx/EmbeddedShaderMetadataReader.cs",
+  "build-utils/melonx/adapt_array_snapshot_classes.py",
+  "build-utils/melonx/adapt_tracking_delegates.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -334,7 +336,12 @@
   "src/Ryujinx.Cpu/LightningJit/Translator.cs",
   "src/Ryujinx.Cpu/LightningJit/Cache/DualMappedNoWxCache.cs",
   "src/Ryujinx.Memory/DualMappedJitAllocator.cs",
-  "src/Ryujinx.Graphics.Gpu/Shader/DiskCache/DiskCacheGuestStorage.cs"
+  "src/Ryujinx.Graphics.Gpu/Shader/DiskCache/DiskCacheGuestStorage.cs",
+  "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetTexturesCommand.cs",
+  "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetSamplersCommand.cs",
+  "src/Ryujinx.Graphics.GAL/Multithreading/Commands/ImageArray/ImageArraySetImagesCommand.cs",
+  "src/Ryujinx.Memory/Tracking/MemoryTracking.cs",
+  "src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs"
  ],
  "productionAdditions": [
   "src/Ryujinx.HLE/EmbeddedOnline.cs",
@@ -797,7 +804,12 @@
     "src/Ryujinx.Cpu/LightningJit/Translator.cs",
     "src/Ryujinx.Cpu/LightningJit/Cache/DualMappedNoWxCache.cs",
     "src/Ryujinx.Memory/DualMappedJitAllocator.cs",
-    "src/Ryujinx.Graphics.Gpu/Shader/DiskCache/DiskCacheGuestStorage.cs"
+    "src/Ryujinx.Graphics.Gpu/Shader/DiskCache/DiskCacheGuestStorage.cs",
+    "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetTexturesCommand.cs",
+    "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetSamplersCommand.cs",
+    "src/Ryujinx.Graphics.GAL/Multithreading/Commands/ImageArray/ImageArraySetImagesCommand.cs",
+    "src/Ryujinx.Memory/Tracking/MemoryTracking.cs",
+    "src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs"
    ],
    "compiledBindings": [
     {
@@ -1726,6 +1738,51 @@
       "src/Ryujinx.Graphics.Gpu/Shader/DiskCache/DiskCacheGuestStorage.cs"
      ],
      "productionPath": "src/Ryujinx.Graphics.Gpu/Shader/DiskCache/DiskCacheGuestStorage.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetTexturesCommand.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetTexturesCommand.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetSamplersCommand.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetSamplersCommand.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.GAL/Multithreading/Commands/ImageArray/ImageArraySetImagesCommand.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.GAL/Multithreading/Commands/ImageArray/ImageArraySetImagesCommand.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Memory/Tracking/MemoryTracking.cs"
+     ],
+     "productionPath": "src/Ryujinx.Memory/Tracking/MemoryTracking.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs"
     }
    ]
   },
@@ -5788,6 +5845,54 @@
    "requiredPostimages": [
     "src/Ryujinx.Graphics.Vulkan/DescriptorSetManager.cs",
     "src/Ryujinx.Graphics.Vulkan/MemoryAllocator.cs"
+   ]
+  },
+  {
+   "name": "array-snapshot-classes",
+   "script": "test/melonx_array_snapshot_classes_test.py",
+   "report": "array-snapshot-classes-checks.json",
+   "control": "delivered",
+   "arguments": [
+    "{baseline}",
+    "--candidate-source",
+    "{candidate}"
+   ],
+   "timeoutSeconds": 1800,
+   "assertions": {
+    "result": "passed",
+    "sourceKind": "finalPreparationWithReversedControl",
+    "physicalDeviceTested": false
+   },
+   "requiredPostimages": [
+    "src/Ryujinx.Graphics.GAL/Multithreading/Commands/ImageArray/ImageArraySetImagesCommand.cs",
+    "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetSamplersCommand.cs",
+    "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetTexturesCommand.cs",
+    "src/Ryujinx.Graphics.GAL/Multithreading/Model/ThreadedArrayPool.cs",
+    "src/Ryujinx.Graphics.GAL/Multithreading/Resources/ThreadedImageArray.cs",
+    "src/Ryujinx.Graphics.GAL/Multithreading/Resources/ThreadedTextureArray.cs",
+    "src/Ryujinx.Graphics.Vulkan/ImageArray.cs",
+    "src/Ryujinx.Graphics.Vulkan/TextureArray.cs"
+   ]
+  },
+  {
+   "name": "tracking-delegates",
+   "script": "test/melonx_tracking_delegates_test.py",
+   "report": "tracking-delegates-checks.json",
+   "control": "delivered",
+   "arguments": [
+    "{baseline}",
+    "--candidate-source",
+    "{candidate}"
+   ],
+   "timeoutSeconds": 2400,
+   "assertions": {
+    "result": "passed",
+    "sourceKind": "finalPreparationWithReversedControl",
+    "physicalDeviceTested": false
+   },
+   "requiredPostimages": [
+    "src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs",
+    "src/Ryujinx.Memory/Tracking/MemoryTracking.cs"
    ]
   }
  ]
