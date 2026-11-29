@@ -1,0 +1,56 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -27962,8 +27962,11 @@
+ //   (a whole-source scaling copy put the frame into the lower-left 2/3 of the screen with the rest black: Mac quick run dg_qt2). Metal's resolve needs equal sizes: resolve into a
+ //   single-sample scratch of the source's size, then copy the corner of the destination's game size (each side in its own storage, i.e. widened alike) onto the whole destination.
+ //   0 = not done (the caller reports it)
++static id<MTLTexture> g_rb_resolve_tmp;
++static _Atomic int g_rb_msaa_crop;
++static uint64_t g_rb_msaa_crop_count, g_rb_msaa_crop_bytes;
+ static int copy_resolve_scaled(const p_copy_t2t *c, id<MTLTexture> s, id<MTLTexture> d0, unsigned sl, unsigned sz0, unsigned dl, unsigned dz0) {
+-    static id<MTLTexture> tmp;
++    id<MTLTexture> tmp=g_rb_resolve_tmp;
+     MTLPixelFormat pf = s.pixelFormat;
+     int depth = pf == MTLPixelFormatDepth32Float || pf == MTLPixelFormatDepth16Unorm || pf == MTLPixelFormatDepth32Float_Stencil8;
+     if (!depth && (fmt_int_or_ds(pf) || mtl_fmt_block(pf))) return 0;
+@@ -27975,6 +27978,7 @@
+         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:s.width height:s.height mipmapped:NO];
+         td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead; td.storageMode = MTLStorageModePrivate;
+         tmp = [g_dev newTextureWithDescriptor:td];
++        g_rb_resolve_tmp=tmp;
+         if (!tmp) return 0;
+         res_add(tmp);
+     }
+@@ -27993,7 +27997,18 @@
+     int rx = (int)MIN((unsigned long)lround((double)MAX(c->sr.xoffset, 0) * tmp.width / gsw), tmp.width - (unsigned long)rw);
+     int ry = (int)MIN((unsigned long)lround((double)MAX(c->sr.yoffset, 0) * tmp.height / gsh), tmp.height - (unsigned long)rh);
+     NVNcopyRegion sr = {rx, ry, 0, rw, rh, 1}, dr = {0, 0, 0, (int)dw, (int)dh, 1};
+-    if (!copy_t2t_draw(tmp, d, 0, 0, dl, dz0, &sr, &dr, 1, 0)) return 0;
++    // Exact 1:1 native colour crop: copy the resolved texels, not a second raster pass.
++    // Preserve the multisample source store, the resolve and the original scaled fallback.
++    if (nvn_rb_thermal_scope() && rb_pacing_setting(&g_rb_msaa_crop,"S2A_RB_MSAA_NATIVE_CROP") &&
++        c->flags == DM_COPY_RESOLVE && !depth && dl==0 && dz0==0 &&
++        d.textureType==MTLTextureType2D && d.sampleCount==1 && !d.framebufferOnly &&
++        !d.parentTexture && !d.isSparse && !d.heap && !d.buffer && d.storageMode!=MTLStorageModeMemoryless &&
++        (pf==MTLPixelFormatRGBA8Unorm || pf==MTLPixelFormatBGRA8Unorm) &&
++        d.pixelFormat==tmp.pixelFormat && rw>0 && rh>0 && (unsigned)rw==dw && (unsigned)rh==dh) {
++        enc_b_copy_texture(blit(),tmp,0,0,MTLOriginMake(rx,ry,0),MTLSizeMake(dw,dh,1),d,0,0,MTLOriginMake(0,0,0));
++        uint64_t n=++g_rb_msaa_crop_count; g_rb_msaa_crop_bytes+=(uint64_t)dw*dh*4;
++        if (!(n & (n-1))) MLOG("[RB-MSAA] native_crops=%llu bytes=%llu",(unsigned long long)n,(unsigned long long)g_rb_msaa_crop_bytes);
++    } else if (!copy_t2t_draw(tmp, d, 0, 0, dl, dz0, &sr, &dr, 1, 0)) return 0;
+     static int once; if (!once++) MLOG("Downsample: first resolve of another size %lux%lu %lu samples → %ux%u format %lu (resolve, then the corner %dx%d onto the destination)", (unsigned long)s.width,
+                                       (unsigned long)s.height, (unsigned long)s.sampleCount, dw, dh, (unsigned long)pf, rw, rh);
+     return 1;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -210,6 +210,8 @@
+     g_rb_clear_legacy = -1;
+     g_rb_next_clear_mask = g_rb_sealed_clear_mask = 0;
+     rb_stencil_retire();
++    if (g_rb_resolve_tmp) { res_remove(g_rb_resolve_tmp); g_rb_resolve_tmp=nil; }
++    atomic_store(&g_rb_msaa_crop,0); g_rb_msaa_crop_count=g_rb_msaa_crop_bytes=0;
+     rb_reuse_session_reset();   // RewindBox (patch 0071): the textures kept for reuse, the ring of finalized textures, the snapshot pools (nvn_mtl.m)
+     nvn_hm_clear(&g_alias_seen, NULL); nvn_hm_clear(&g_tex_live, NULL);
+     pthread_mutex_lock(&g_gpw_mu);

@@ -1,0 +1,45 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2224,14 +2224,17 @@
+     os_unfair_lock_unlock(&g_rb_exposure_lock);
+ }
+ enum { RB_LIVE_UNEXPOSED, RB_LIVE_DESCRIPTOR, RB_LIVE_UNKNOWN };
+-static int rb_live_class(const tex_t *t) {
++static int rb_live_class_locked(const tex_t *t) {
+     rb_attachment_span span;
+     if (!rb_guest_span(t, &span) || !t->pool || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||
+         (t->d.flags & (NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE | NVN_TEXTURE_FLAGS_LINEAR |
+                        NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE))) return RB_LIVE_UNKNOWN;
++    return g_rb_descriptor_bytes.unknown || rb_range_hits(&g_rb_virtual_bytes, span) ? RB_LIVE_UNKNOWN :
++            rb_range_hits(&g_rb_descriptor_bytes, span) ? RB_LIVE_DESCRIPTOR : RB_LIVE_UNEXPOSED;
++}
++static int rb_live_class(const tex_t *t) {
+     os_unfair_lock_lock(&g_rb_exposure_lock);
+-    int c = g_rb_descriptor_bytes.unknown || rb_range_hits(&g_rb_virtual_bytes, span) ? RB_LIVE_UNKNOWN :
+-            rb_range_hits(&g_rb_descriptor_bytes, span) ? RB_LIVE_DESCRIPTOR : RB_LIVE_UNEXPOSED;
++    int c=rb_live_class_locked(t);
+     os_unfair_lock_unlock(&g_rb_exposure_lock);
+     return c;
+ }
+@@ -12091,10 +12094,16 @@
+                       (!pd.stencilAttachment.texture || pd.stencilAttachment.loadAction == MTLLoadActionLoad);
+     if (natt && nload == natt) g_pass_full_rw++;
+     if (rb_live_on() || (rb_tile_enabled(RB_TILE_LIVE) && rb_tile_enabled(RB_TILE_STATS))) {
+-        for (int i = 0; i < R.rt.n && i < 8; ++i) if (pd.colorAttachments[i].texture)
+-            atomic_fetch_add_explicit(&g_rb_live_classes[rb_live_class(R.rt.color[i])], 1, memory_order_relaxed);
+-        if (pd.depthAttachment.texture || pd.stencilAttachment.texture)
+-            atomic_fetch_add_explicit(&g_rb_live_classes[rb_live_class(R.rt.depth)], 1, memory_order_relaxed);
++        const tex_t *sampled[9]; unsigned count=0, classes[3]={0};
++        for (int i=0;i<R.rt.n && i<8;i++) if (pd.colorAttachments[i].texture) sampled[count++]=R.rt.color[i];
++        if (pd.depthAttachment.texture || pd.stencilAttachment.texture) sampled[count++]=R.rt.depth;
++        if (count) {
++            os_unfair_lock_lock(&g_rb_exposure_lock);
++            for (unsigned i=0;i<count;i++) ++classes[rb_live_class_locked(sampled[i])];
++            os_unfair_lock_unlock(&g_rb_exposure_lock);
++            for (unsigned i=0;i<3;i++) if (classes[i])
++                atomic_fetch_add_explicit(&g_rb_live_classes[i],classes[i],memory_order_relaxed);
++        }
+     }
+     g_nsd = 0; g_pass_geo = 0;
+     if (!g_rb_clear_expected) {
