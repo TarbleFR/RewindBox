@@ -66,7 +66,8 @@ public static class ReplayBench
         public double ComputeMs;
         public Lane Lane;
         public bool Started, Done;
-        public double DoneAt, CostMs;
+        public double DoneAt, CostMs, StartedAt;
+        public int Worker = -1;
         public LinkedListNode<Item> Node;
         public TaskCompletionSource<long> Source;
     }
@@ -126,9 +127,16 @@ public static class ReplayBench
     static readonly LinkedList<Item> _demandQ = new(), _highQ = new(), _prebuildQ = new(), _lowQ = new();
     static int _highSincePrebuild;
     static bool _demandWaiting = true;
-    static Item _workerItem, _demandItem;
-    static double _workerFree, _demandFree;
+    static Item _demandItem;
+    static double _demandFree;
+    static Item[] _workerItems = new Item[1];
+    static double[] _workerFrees = new double[1];
     static double _bg;
+    // Model-only options (no production counterpart unless a tree implements it): activeHigh routes a replay whose
+    // record is Active (adapt_replay_active_programs) to the high priority queue; workers is the background worker count;
+    // boost lets a draw waiting for a compile a background worker runs finish it at the demand thread's speed.
+    static bool _activeHigh, _boost;
+    static int _workerCount = 1;
     static double _readyAt;
     static readonly Dictionary<object, Variant> _byRecord = new(ReferenceEqualityComparer.Instance);
     static Dictionary<ulong, Variant> _byId;
@@ -147,9 +155,10 @@ public static class ReplayBench
             }
             v.Record = record;
             _byRecord[record] = v;
-            var item = new Item { Kind = Kind.Replay, Variant = v, Program = v.Program, Lane = Lane.Prebuild, Source = new() };
+            bool high = _activeHigh && record.GetType().GetField("Active") is FieldInfo active && (bool)active.GetValue(record);
+            var item = new Item { Kind = Kind.Replay, Variant = v, Program = v.Program, Lane = high ? Lane.High : Lane.Prebuild, Source = new() };
             v.Queued = item;
-            item.Node = _prebuildQ.AddLast(item);
+            item.Node = high ? _highQ.AddLast(item) : _prebuildQ.AddLast(item);
             _replays.Add(item);
             return item.Source.Task; // never completed: the bench calls Completed itself, in virtual time
         }
@@ -211,16 +220,21 @@ public static class ReplayBench
             Item item = TryTake(true);
             if (item != null) Start(item, demand: true);
         }
-        if (_workerItem == null && _workerFree <= _now)
+        for (int w = 0; w < _workerItems.Length; w++)
         {
-            Item item = TryTake(false);
-            if (item != null) Start(item, demand: false);
+            if (_workerItems[w] == null && _workerFrees[w] <= _now)
+            {
+                Item item = TryTake(false);
+                if (item != null) Start(item, demand: false, w);
+            }
         }
     }
 
-    static void Start(Item item, bool demand)
+    static void Start(Item item, bool demand, int worker = -1)
     {
         item.Started = true;
+        item.StartedAt = _now;
+        item.Worker = demand ? -1 : worker;
         if (item.Kind == Kind.Replay && item.Variant.Created)
         {
             // A draw created it while this waited: the replay returns at once (compileMs = -2).
@@ -234,7 +248,7 @@ public static class ReplayBench
         if (demand) { _demandItem = item; _demandFree = item.DoneAt; _demandBusyMs += cost; }
         else
         {
-            _workerItem = item; _workerFree = item.DoneAt;
+            _workerItems[worker] = item; _workerFrees[worker] = item.DoneAt;
             if (item.Kind == Kind.Replay) _replayBusyMs += cost; else if (item.Kind == Kind.ComputeWarmup) _computeBusyMs += cost; else _warmupBusyMs += cost;
         }
     }
@@ -242,7 +256,7 @@ public static class ReplayBench
     static void Finish(Item item, long compileMs)
     {
         item.Done = true;
-        if (_workerItem == item) _workerItem = null;
+        for (int w = 0; w < _workerItems.Length; w++) if (_workerItems[w] == item) _workerItems[w] = null;
         if (_demandItem == item) _demandItem = null;
         if (item.Kind == Kind.GraphicsWarmup) { item.Program.WarmupDone = true; return; }
         if (item.Kind != Kind.Replay) return;
@@ -253,10 +267,21 @@ public static class ReplayBench
         Drain();
     }
 
+    // Model-only (boost=1): the waited compile a background worker runs finishes its remaining work at the demand thread's
+    // speed (a QoS override of that worker for the wait, assumed to reach the Metal compiler service fully).
+    static void Boost(Item item)
+    {
+        if (!_boost || item.Worker < 0 || item.Done) return;
+        double remaining = (item.DoneAt - _now) / _bg;
+        item.DoneAt = _now + remaining;
+        item.CostMs = item.DoneAt - item.StartedAt;
+        _workerFrees[item.Worker] = item.DoneAt;
+    }
+
     static double NextThreadEvent()
     {
         double t = double.PositiveInfinity;
-        if (_workerItem != null) t = Math.Min(t, _workerItem.DoneAt);
+        foreach (Item w in _workerItems) if (w != null) t = Math.Min(t, w.DoneAt);
         if (_demandItem != null) t = Math.Min(t, _demandItem.DoneAt);
         return t;
     }
@@ -270,7 +295,7 @@ public static class ReplayBench
             double t = NextThreadEvent();
             if (t > until) { _now = Math.Max(_now, until); StartThreads(); return; }
             _now = t;
-            Item done = _workerItem != null && _workerItem.DoneAt == t ? _workerItem : _demandItem;
+            Item done = _demandItem != null && _demandItem.DoneAt == t ? _demandItem : _workerItems.First(w => w != null && w.DoneAt == t);
             Finish(done, (long)Math.Round(done.CostMs));
         }
     }
@@ -302,6 +327,11 @@ public static class ReplayBench
         bool warmupsQueued = a.GetValueOrDefault("warmups", "done") == "queued";
 
         double corr = double.Parse(a.GetValueOrDefault("corr", "1"), System.Globalization.CultureInfo.InvariantCulture);
+        _activeHigh = a.GetValueOrDefault("activeHigh", "0") == "1";
+        _boost = a.GetValueOrDefault("boost", "0") == "1";
+        _workerCount = int.Parse(a.GetValueOrDefault("workers", "1"));
+        _workerItems = new Item[_workerCount];
+        _workerFrees = new double[_workerCount];
         if (Environment.ProcessorCount != 1 || !ThreadPool.SetMinThreads(1, 1) || !ThreadPool.SetMaxThreads(1, 1))
         {
             Console.Error.WriteLine("run with DOTNET_PROCESSOR_COUNT=1 (one pool thread)");
@@ -506,6 +536,7 @@ public static class ReplayBench
                     // The draw joins the queued replay (demanded, ahead of other demanded work) and waits for it.
                     Item item = v.Queued;
                     if (!item.Started) { item.Node.List.Remove(item.Node); item.Lane = Lane.Demand; item.Node = _demandQ.AddFirst(item); }
+                    else Boost(item);
                     while (!item.Done) { StartThreads(); RunThreadsUntil(NextThreadEvent()); }
                     stall = item.DoneAt - t;
                     joinMs += stall;
