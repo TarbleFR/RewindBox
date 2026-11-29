@@ -106,7 +106,7 @@ Entretien : ajouter une ligne datée par évolution S2Arm, preuve, statut et mes
 
 - Collection `d2838526` via [run 46032835264](https://github.com/TarbleFR/RewindBox/actions/runs/46032835264), identité d'archive dans le [manifeste](../build-utils/delivery/850.json).
 - Azahar 2127.0-rc5 : objectif ×10. Journal MK7 du 27/11 : fenêtre mixte 55,2 i/s à ×10, p95 25,46 ms ; GPU direct confirmé à ×6, thermique 2. Série 3 : Flush des doublons (#2850), recyclage borné des surfaces (#2889), copie RGBA8 exacte et fenêtres par résolution ; série 4 : composition adaptée aux pixels réels sans changer le rendu ×10, redimensionnement par slot et repli shaders ; compilations et ×10 fluide non démontrés. [Mesures et protocole](../native/azahar/README.md#composition-adaptée-à-laffichage-29-novembre-2026).
-- DeSmuME : JIT AArch64, composition NEON et rendu parallèle ; ancien banc Galaxy ×5 + 3D 2×, 42–48 → 57–65 i/s, pas une mesure iPhone. [Architecture et bancs](desmume-arm64-jit-architecture.md) · [source native](../native/desmume/README.md). ×10 stable à mesurer.
+- DeSmuME : JIT AArch64, rendu logiciel parallèle. Journal Suikoden ×9 : 46,1 i/s en fin de session, run 21,25 ms, l3d 12,60 ms, JIT non saturé. Nouvelle série : cache RGB555 des lignes 3D immuables, calculs de fragments exacts, mesures par résolution ; ×10 physique non démontré. [Source et mesures](../native/desmume/README.md).
 - PSP, PS1 et autres cœurs : manifeste et métadonnées intégrées ; [contraintes contenus](PROJECT_RULES.md#catalogs-shaders-and-content). Pas de gain inventé.
 
 ## Application et autres chantiers
