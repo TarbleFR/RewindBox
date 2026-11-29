@@ -119,7 +119,18 @@ entrées et exige les mêmes décisions et le même état que le modèle à chaq
 | D RAM/GC | ≈62 Mo/s, 35 pauses >33,3 ms ; « 293 MB » | 293 MB = `currentAllocatedSize` processus (source MoltenVK) | audit fait ; attribution bloquée |
 | E pacing/audio | 272 famines (≈1530 ms/min), 821 sautées | modèle : silence 867 → 347 ms/min [301–486], sautées 644 → 239, latence max 29 → 53 ms ; 5 graines | conservé (E2) ; E1 rejeté |
 | F thermique | 43/199 relevés en serious | aucun gain revendiqué ; travail déplacé vers le worker d'arrière-plan | bloqué : mesure appareil |
-| G stabilité | aucun VK_ERROR relevé (sous-ensemble) | conservation du journal vérifiée, fermeture (`Stop`) et formats inchangés ; build-smoke demandé | à valider iPhone + SSBU |
+| G stabilité | aucun VK_ERROR relevé (sous-ensemble) | conservation du journal vérifiée, fermeture (`Stop`) et formats inchangés ; build-smoke 46285921932 réussi (NativeAOT, ABI, sessions simulateur), cœur non épinglé | à valider iPhone + SSBU |
+
+### Outillage de test : défaut préexistant (constaté, non corrigé ici)
+
+Depuis `c500a6e9`, `adapt_restore_hogwarts_warmup` épingle ses fichiers dans `PREIMAGES` sans exposer `BASELINE` :
+`melonx_adapter_control.later_sharing()` et `test/melonx_adapter_preimages.py` échouent donc pour tout adaptateur qui
+le précède (vérifié sur `03143b8e`). Avec un alias local `BASELINE = PREIMAGES` (copie jetable, préparation identique),
+sur la préparation finale contenant les deux lots : `melonx_variant_journal_capacity_test` (197 contrôles) et
+`melonx_worker_library_share_test` (61) réussissent ; `melonx_variant_replay_all_test` et
+`melonx_pipeline_variant_replay_test` échouent **à l'identique sur la préparation 854** (préexistant) ;
+`melonx_setprogram_warmup_test` exige `Ryujinx.Library` (LibHac) et n'a pas été exécuté. L'alias est une entrée de
+préparation : à joindre au prochain lot moteur (nouveau gel et build-smoke), pas après le build demandé ici.
 
 ## 4. Validation iPhone requise (aucune ici)
 
