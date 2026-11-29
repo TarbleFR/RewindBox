@@ -1,0 +1,27 @@
+diff --git a/compat/tree/src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs b/compat/tree/src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs
+--- a/compat/tree/src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs
++++ b/compat/tree/src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs
+@@ -174,4 +174,10 @@
+
+             long timeNow = PerformanceCounter.ElapsedNanoseconds;
++            // IPA 852 Fire Emblem: 235 dropped periods with reported peak
++            // lateness only 19 ms. Measure the missed deadline before
++            // moving _lastTime to catch up, not after erasing the backlog.
++            long s2aLate = timeNow - (_lastTime + increment);
++            if (s2aLate > Volatile.Read(ref S2AMaxLateNs))
++                Volatile.Write(ref S2AMaxLateNs,s2aLate);
+
+             if (timeNow > _playbackEnds)
+@@ -200,10 +206,6 @@
+             }
+
+-            long s2aLate = timeNow - (_lastTime + increment);
+-
+-            if (s2aLate > Volatile.Read(ref S2AMaxLateNs))
+-            {
+-                Volatile.Write(ref S2AMaxLateNs, s2aLate);
+-            }
++            // Lateness above is captured before catch-up. Playback and
++            // dropped-period accounting retain their previous semantics.
+
+             // S2Arm: one sleep to the end of the period instead of polling WaitOne(1) (3.4 wakeups per 5 ms period → 1)
