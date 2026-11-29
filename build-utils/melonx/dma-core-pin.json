@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "fe002c79079ad2df003328cda3c2595dc07cbe3a",
-  "run": 46272589450,
-  "job": 141376589902,
+  "source": "e335f9f1839345083dfb3c34d2b0e661e50d1be1",
+  "run": 46298413800,
+  "job": 141457558845,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 15314729214,
-  "name": "MeloNX-engine-fe002c79079ad2df003328cda3c2595dc07cbe3a",
-  "bytes": 101428336,
-  "sha256": "6519d8dc117ab8a1b184061e51cb1f865b615d067d6c34d3b6d179f66e11d459",
-  "expiresAt": "2027-02-27T14:23:43Z",
+  "artifact": 15325661292,
+  "name": "MeloNX-engine-e335f9f1839345083dfb3c34d2b0e661e50d1be1",
+  "bytes": 101479263,
+  "sha256": "03773d2f4baeb7fbfafc8ef2e51b7622872c680a7ae1740a68fab2e790d944c9",
+  "expiresAt": "2027-02-27T19:00:39Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "dc18b0871e5a1341848a3831b07d90ebd59c27f69fb815dba1254ea089a89b38",
-      "bytes": 39261480
+      "sha256": "3821e2cd68361176220bb1786db0f1f87aec9605956ad38420474c2d657510aa",
+      "bytes": 39294336
     },
     "iossimulator-arm64": {
-      "sha256": "29e65d71ae55c7ccdf8d0511fe79511271743a874465f9c69095601cddfde41d",
-      "bytes": 39584824
+      "sha256": "c73f8e834d08f66b6746c06fa072c22f745f5d24c998ffdfd73a4ed864608075",
+      "bytes": 39617944
     }
   },
   "identities": {
-    "ios-arm64": "d5efb8a4b44a2c3fa57c8e9056eaba4923e54a4727de73106485a95ba3eeda19",
-    "iossimulator-arm64": "5ecc59bbeecd696ec55adf2f14802f7db84661c93959901650d75edb267c8a42"
+    "ios-arm64": "821d972291b4bacfaeb487ff5d0e0846c584b5bcd9c8b95c115bff1ccc393979",
+    "iossimulator-arm64": "74286b9ea55f111e6fc706cb73452d78c8b2113e4aaf50adf128bfd657e39af5"
   },
-  "contractSha256": "c20f9f0a7ff6428d6b8ddbf016c1f6c1ffa78df454556547ac7913d827510fce",
-  "resultSha256": "4e2486d9ff19dac91f215027df2a23b84615c983ea0179c21951acbb69a251e5",
-  "packagedFingerprint": "e0d6da811f820fe6a48eaa441a8b1175511b2b23206fb0cf850d97d5b03f4b31",
+  "contractSha256": "49da1024d4810df1058a7c2f517080f0c74133725e40dd6a44d085bb9925c504",
+  "resultSha256": "f8677260c33f2a7303531d08f27e489cfd53d50d6c783063b3098ec9edc8889f",
+  "packagedFingerprint": "09408e62f5ce9e56b19188a25ff2aba632422eef0128b1b71a9291fcec8d7589",
   "replaces": {
-    "source": "e3c25a2d098ac2f00bed1c88b6b06fc646fa07ce",
-    "run": 46254455325,
-    "artifact": 15308141499,
-    "packagedFingerprint": "0e136e2120902dc9715cef43c06490b1f63d8b94bddb50736a00ddb7e6e4bfac",
-    "reason": "Restore Hogwarts replay warmup and seven stability bottlenecks after IPA 853; authenticated build-smoke only."
+    "source": "fe002c79079ad2df003328cda3c2595dc07cbe3a",
+    "run": 46272589450,
+    "artifact": 15314729214,
+    "packagedFingerprint": "e0d6da811f820fe6a48eaa441a8b1175511b2b23206fb0cf850d97d5b03f4b31",
+    "reason": "Cumulative post-854 replay prioritization, snapshot allocations, delegates, adaptive audio and compile worker experiment disabled by default; authenticated build-smoke only."
   }
 }
