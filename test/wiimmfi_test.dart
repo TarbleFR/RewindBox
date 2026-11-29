@@ -623,6 +623,14 @@ void main() {
           isA<WiimmfiException>().having((e) => e.code, 'code', 'patchRequired'),
         ),
       );
+      // Kept offline by choice: no notice at start, only the reason when the
+      // game asks for the Wii network.
+      await WiimmfiService.rememberOffline(original.path);
+      expect(
+        (await WiimmfiService.launchPlan(original.path)).notice,
+        'notDeclared',
+      );
+      expect(WiimmfiService.lastLaunchMode, 'offlineNotDeclared');
       tlsFilesValid = false;
       await expectLater(
         WiimmfiService.prepareLaunch(image.path, requested: true),
