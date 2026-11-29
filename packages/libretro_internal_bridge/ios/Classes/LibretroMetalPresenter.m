@@ -1107,6 +1107,42 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(id<MTLDevice> device, C
   if (validSize) _layer.drawableSize = size;
 }
 
+- (unsigned)azaharCompositionScale {
+  // Presets (including provisional slang) may depend on exact input texels.
+  if (_presetPipeline != nil || _slangProgram != nil) return 0;
+  os_unfair_lock_lock(&_lock);
+  const CGSize size = _screensSize;
+  NSArray<LibretroPresenterScreen *> *screens = _screens;
+  os_unfair_lock_unlock(&_lock);
+  if (!isfinite(size.width) || !isfinite(size.height) ||
+      size.width < 1.0 || size.height < 1.0 || screens.count == 0) return 0;
+  const unsigned rotation = self.rotation % 4;
+  const BOOL quarterTurn = (rotation % 2) != 0;
+  double required = 0.0;
+  for (LibretroPresenterScreen *screen in screens) {
+    const LibretroRect source = LibretroRectIntersection(screen.source, LibretroRectUnit);
+    const LibretroRect container = screen.container;
+    if (!RectIsUsable(source) || !RectIsUsable(container)) return 0;
+    const LibretroRect pixels = LibretroRectMake(container.x * size.width, container.y * size.height,
+                                                 container.w * size.width, container.h * size.height);
+    const LibretroRect output =
+        LibretroFitScreen(pixels, LibretroSourceAspect(400.0 / 480.0, source, rotation), screen.format);
+    if (!RectIsUsable(output)) return 0;
+    // A cropped source needs at least as many texels as its actual destination
+    // along both axes. Preserve extra supersampling headroom; include a pixel
+    // for the presenter's rounding. The same layout covers an external TV.
+    const double outputX = quarterTurn ? output.h : output.w;
+    const double outputY = quarterTurn ? output.w : output.h;
+    const double need = fmax((outputX + 1.0) / (400.0 * source.w),
+                             (outputY + 1.0) / (480.0 * source.h));
+    if (!isfinite(need) || need <= 0.0) return 0;
+    required = fmax(required, need);
+  }
+  const double scale = ceil(required * 1.25);
+  if (!isfinite(scale) || scale > 10.0) return 0;
+  return (unsigned)fmax(4.0, scale);
+}
+
 - (NSArray<NSValue *> *)screenMappings {
   os_unfair_lock_lock(&_lock);
   NSArray<NSValue *> *mappings = _mappings;

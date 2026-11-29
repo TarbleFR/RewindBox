@@ -1819,6 +1819,13 @@ static BOOL LibretroExtendedControllerConnected(void) {
   return [LibretroVulkanRenderer negotiationVersionForType:type];
 }
 
+- (unsigned)azaharCompositionScaleForCoreHost:(LibretroCoreHost *)host {
+  // Emulation thread. No other core or legacy Vulkan presentation is affected.
+  if (host != _host || ![_configuration.coreId isEqualToString:@"azahar"] ||
+      _vulkan == nil || !_vulkan.handsOffFrames || _presenter == nil) return 0;
+  return [_presenter azaharCompositionScale];
+}
+
 - (void)coreHost:(LibretroCoreHost *)host geometryChanged:(struct retro_game_geometry)geometry {
   [self applyGeometry:geometry];
 }

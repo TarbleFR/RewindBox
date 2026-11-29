@@ -507,9 +507,17 @@ static void SetOutputString(void *data, const char *value) {
 
 static bool HostEnvironment(unsigned command, void *data) {
   LibretroCoreHost *host = gActiveHost;
-  if (host == nil || (command & RETRO_ENVIRONMENT_PRIVATE) != 0) return false;
-  [host enforceManagedFBNeoCheatPath];
+  if (host == nil) return false;
   id<LibretroCoreHostDelegate> delegate = host->_delegate;
+  // Versioned RewindBox private request: one unsigned output, zero = full resolution.
+  // Never expose arbitrary private commands to the shared frontend.
+  if (command == (RETRO_ENVIRONMENT_PRIVATE | 0x5241u)) {
+    if (data == NULL || ![delegate respondsToSelector:@selector(azaharCompositionScaleForCoreHost:)]) return false;
+    *(unsigned *)data = [delegate azaharCompositionScaleForCoreHost:host];
+    return true;
+  }
+  if ((command & RETRO_ENVIRONMENT_PRIVATE) != 0) return false;
+  [host enforceManagedFBNeoCheatPath];
   switch (ENV_BASE(command)) {
     case RETRO_ENVIRONMENT_SET_ROTATION:
       if (data == NULL) return false;

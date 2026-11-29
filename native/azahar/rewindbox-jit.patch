@@ -651,7 +651,6 @@ index 0000000..fa70a90
 +
 +#endif /* REWINDBOX_LIBRETRO_JIT_H */
 diff --git a/src/citra_libretro/citra_libretro.cpp b/src/citra_libretro/citra_libretro.cpp
-index 54df4dc..7968ca2 100644
 --- a/src/citra_libretro/citra_libretro.cpp
 +++ b/src/citra_libretro/citra_libretro.cpp
 @@ -32,6 +32,9 @@
@@ -664,7 +663,7 @@ index 54df4dc..7968ca2 100644
  
  #include "common/arch.h"
  #if CITRA_ARCH(x86_64)
-@@ -100,6 +103,11 @@ void retro_deinit() {
+@@ -100,6 +103,11 @@
  
      delete emu_instance;
  
@@ -676,7 +675,20 @@ index 54df4dc..7968ca2 100644
      Common::Log::Stop();
  }
  
-@@ -522,6 +530,9 @@ bool retro_load_game(const struct retro_game_info* info) {
+@@ -270,6 +278,12 @@
+         screen_swap_button_state = screen_swap_btn;
+     }
+ 
++#ifdef IOS
++    // Read the current display/skin demand on the emulation thread. Do not
++    // reapply guest settings or invalidate the high-resolution rasterizer.
++    emu_instance->emu_window->RefreshCompositionLayout();
++#endif
++
+ #ifdef ENABLE_OPENGL
+     if (Settings::values.graphics_api.GetValue() == Settings::GraphicsAPI::OpenGL) {
+         // We can't assume that the frontend has been nice and preserved all OpenGL settings. Reset.
+@@ -522,6 +536,9 @@
      }
  #endif
  
@@ -822,6 +834,166 @@ index ecb695f..b74b75a 100644
 +#endif
  
  } // namespace LibRetro
+diff --git a/src/citra_libretro/emu_window/libretro_window.cpp b/src/citra_libretro/emu_window/libretro_window.cpp
+--- a/src/citra_libretro/emu_window/libretro_window.cpp
++++ b/src/citra_libretro/emu_window/libretro_window.cpp
+@@ -6,6 +6,7 @@
+ #include <glad/glad.h>
+ #endif
+ #include <libretro.h>
++#include <algorithm>
+ 
+ #include "audio_core/audio_types.h"
+ #include "citra_libretro/citra_libretro.h"
+@@ -241,6 +242,21 @@
+ 
+     float scaling = Settings::values.resolution_factor.GetValue();
+     bool swapped = Settings::values.swap_screen.GetValue();
++#ifdef IOS
++    // Keep Settings::values.resolution_factor intact: it controls all guest
++    // rasterizer targets. Only the standard, upright=false, unswapped 2D
++    // Vulkan composition may use the frontend's physical screen requirement.
++    if (scaling >= 7 && Settings::values.graphics_api.GetValue() == Settings::GraphicsAPI::Vulkan &&
++        Settings::values.layout_option.GetValue() == Settings::LayoutOption::Default &&
++        Settings::values.render_3d.GetValue() == Settings::StereoRenderOption::Off &&
++        !Settings::values.upright_screen.GetValue() && !swapped &&
++        Settings::values.pp_shader_name.GetValue() == "None (builtin)") {
++        const unsigned cap = LibRetro::RewindBoxCompositionScale();
++        if (cap != 0) {
++            scaling = std::min(scaling, static_cast<float>(cap));
++        }
++    }
++#endif
+ 
+     switch (Settings::values.layout_option.GetValue()) {
+     case Settings::LayoutOption::SingleScreen:
+@@ -293,7 +309,42 @@
+ }
+ 
+ void EmuWindow_LibRetro::UpdateLayout() {
+-    auto geom = ComputeLayoutGeometry();
++#ifdef IOS
++    pending_composition_frames = 0;
++#endif
++    ApplyLayout(ComputeLayoutGeometry());
++}
++
++#ifdef IOS
++void EmuWindow_LibRetro::RefreshCompositionLayout() {
++    const auto geom = ComputeLayoutGeometry();
++    if (geom.width == static_cast<unsigned>(width) &&
++        geom.height == static_cast<unsigned>(height) &&
++        geom.emulated_pointer == enableEmulatedPointer) {
++        pending_composition_frames = 0;
++        return;
++    }
++    // A larger display or a shader restoring full resolution gets its pixels
++    // immediately. Shrink only after 12 stable frames, not on every animation
++    // step of a rotation or skin transition.
++    const bool grow = geom.width > static_cast<unsigned>(width) ||
++                      geom.height > static_cast<unsigned>(height);
++    if (!grow) {
++        if (geom.width != pending_composition.width || geom.height != pending_composition.height ||
++            geom.emulated_pointer != pending_composition.emulated_pointer) {
++            pending_composition = geom;
++            pending_composition_frames = 0;
++        }
++        if (++pending_composition_frames < 12) {
++            return;
++        }
++    }
++    pending_composition_frames = 0;
++    ApplyLayout(geom);
++}
++#endif
++
++void EmuWindow_LibRetro::ApplyLayout(const LayoutGeometry& geom) {
+     unsigned baseX = geom.width;
+     unsigned baseY = geom.height;
+     enableEmulatedPointer = geom.emulated_pointer;
+@@ -311,6 +362,12 @@
+         LOG_CRITICAL(Frontend, "Failed to update 3DS layout in frontend!");
+     }
+ 
++#ifdef IOS
++    if (baseX != static_cast<unsigned>(width) || baseY != static_cast<unsigned>(height)) {
++        LOG_INFO(Frontend, "[rb-perf] azahar composition internal={} output={}x{}",
++                 Settings::values.resolution_factor.GetValue(), baseX, baseY);
++    }
++#endif
+     width = baseX;
+     height = baseY;
+ 
+diff --git a/src/citra_libretro/emu_window/libretro_window.h b/src/citra_libretro/emu_window/libretro_window.h
+--- a/src/citra_libretro/emu_window/libretro_window.h
++++ b/src/citra_libretro/emu_window/libretro_window.h
+@@ -41,6 +41,10 @@
+ 
+     /// Prepares the window for rendering
+     void UpdateLayout();
++#ifdef IOS
++    /// Re-evaluates the frontend's physical composition requirement once per tick.
++    void RefreshCompositionLayout();
++#endif
+ 
+     /// States whether a frame has been submitted. Resets after call.
+     bool HasSubmittedFrame();
+@@ -64,9 +68,15 @@
+     /// Called when a configuration change affects the minimal size of the window
+     void OnMinimalClientAreaChangeRequest(std::pair<u32, u32> minimal_size) override;
+ 
+-    int width;
+-    int height;
++    void ApplyLayout(const LayoutGeometry& geom);
+ 
++    int width{};
++    int height{};
++#ifdef IOS
++    LayoutGeometry pending_composition{};
++    unsigned pending_composition_frames{};
++#endif
++
+     bool submittedFrame = false;
+ 
+     // Hack to ensure stuff runs on the main thread
+diff --git a/src/citra_libretro/environment.cpp b/src/citra_libretro/environment.cpp
+--- a/src/citra_libretro/environment.cpp
++++ b/src/citra_libretro/environment.cpp
+@@ -148,6 +148,19 @@
+     return environ_cb(RETRO_ENVIRONMENT_SET_FRAME_TIME_CALLBACK, cb);
+ }
+ 
++#ifdef IOS
++unsigned RewindBoxCompositionScale() {
++    // RewindBox private environment protocol v1. A frontend that does not
++    // implement it returns false, retaining the original full-size output.
++    unsigned scale = 0;
++    constexpr unsigned command = RETRO_ENVIRONMENT_PRIVATE | 0x5241u;
++    if (!environ_cb(command, &scale) || scale < 4 || scale > 10) {
++        return 0;
++    }
++    return scale;
++}
++#endif
++
+ bool SetGeometry(retro_system_av_info* cb) {
+     return environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, cb);
+ }
+diff --git a/src/citra_libretro/environment.h b/src/citra_libretro/environment.h
+--- a/src/citra_libretro/environment.h
++++ b/src/citra_libretro/environment.h
+@@ -87,6 +87,11 @@
+ /// Sets the frame time callback.
+ bool SetFrameTimeCallback(retro_frame_time_callback* cb);
+ 
++#ifdef IOS
++/// Requested presentation scale (not the GPU rendering scale); 0 = full-size fallback.
++unsigned RewindBoxCompositionScale();
++#endif
++
+ /// Set the size of the new screen buffer.
+ bool SetGeometry(retro_system_av_info* cb);
+ 
 diff --git a/src/citra_libretro/libretro.osx.def b/src/citra_libretro/libretro.osx.def
 index 53a556a..c8efb3d 100644
 --- a/src/citra_libretro/libretro.osx.def
@@ -832,13 +1004,17 @@ index 53a556a..c8efb3d 100644
  _retro_get_memory_size
 +_rewindbox_libretro_jit_install
 diff --git a/src/citra_libretro/libretro_vk.cpp b/src/citra_libretro/libretro_vk.cpp
-index 0a4c66e..2503a53 100644
 --- a/src/citra_libretro/libretro_vk.cpp
 +++ b/src/citra_libretro/libretro_vk.cpp
-@@ -408,26 +408,27 @@ void PresentWindow::CreateOutputTexture(u32 width, u32 height) {
+@@ -408,26 +408,27 @@
          LOG_ERROR(Render_Vulkan, "Invalid output texture dimensions: {}x{}", width, height);
          return;
      }
+-
+-    // Destroy existing texture if dimensions changed
+-    if (output_image && (output_width != width || output_height != height)) {
+-        DestroyOutputTexture();
+-    }
 +    // RewindBox: every frame of the pool owns its output image, created with the frame
 +    // (CreateFrameResources). With a single shared image the frontend had to copy each
 +    // frame before the next one was drawn into the same image; with one image per frame
@@ -847,11 +1023,6 @@ index 0a4c66e..2503a53 100644
 +    output_height = height;
 +}
  
--    // Destroy existing texture if dimensions changed
--    if (output_image && (output_width != width || output_height != height)) {
--        DestroyOutputTexture();
--    }
--
 -    // Skip if already created with correct dimensions
 -    if (output_image && output_width == width && output_height == height) {
 -        return;
@@ -871,11 +1042,11 @@ index 0a4c66e..2503a53 100644
          .imageType = vk::ImageType::e2D,
          .format = output_format,
 -        .extent = {width, height, 1},
-+        .extent = {output_width, output_height, 1},
++        .extent = {frame.width, frame.height, 1},
          .mipLevels = 1,
          .arrayLayers = 1,
          .samples = vk::SampleCountFlagBits::e1,
-@@ -448,18 +449,16 @@ void PresentWindow::CreateOutputTexture(u32 width, u32 height) {
+@@ -448,18 +449,16 @@
      VkImage vk_image;
      const VkResult result = vmaCreateImage(instance.GetAllocator(),
                                             reinterpret_cast<const VkImageCreateInfo*>(&image_info),
@@ -898,7 +1069,7 @@ index 0a4c66e..2503a53 100644
          .viewType = vk::ImageViewType::e2D,
          .format = output_format,
          .components =
-@@ -478,32 +477,26 @@ void PresentWindow::CreateOutputTexture(u32 width, u32 height) {
+@@ -478,32 +477,26 @@
                  .layerCount = 1,
              },
      };
@@ -906,7 +1077,7 @@ index 0a4c66e..2503a53 100644
 +    frame.image_view = device.createImageView(frame.view_info);
  
 -    LOG_DEBUG(Render_Vulkan, "Created LibRetro output texture: {}x{}", width, height);
-+    LOG_DEBUG(Render_Vulkan, "Created LibRetro output image: {}x{}", output_width, output_height);
++    LOG_DEBUG(Render_Vulkan, "Created LibRetro output image: {}x{}", frame.width, frame.height);
  }
  
 -void PresentWindow::DestroyOutputTexture() {
@@ -942,7 +1113,7 @@ index 0a4c66e..2503a53 100644
  }
  
  vk::RenderPass PresentWindow::CreateRenderpass() {
-@@ -573,9 +566,8 @@ void PresentWindow::CreateFrameResources() {
+@@ -573,9 +566,8 @@
          Frame& frame = frame_pool[i];
          frame.width = output_width;
          frame.height = output_height;
@@ -954,7 +1125,7 @@ index 0a4c66e..2503a53 100644
          frame.cmdbuf = command_buffers[i];
          frame.render_ready = device.createSemaphore({});
          frame.present_done = device.createFence({.flags = vk::FenceCreateFlagBits::eSignaled});
-@@ -584,7 +576,7 @@ void PresentWindow::CreateFrameResources() {
+@@ -584,7 +576,7 @@
          const vk::FramebufferCreateInfo fb_info = {
              .renderPass = present_renderpass,
              .attachmentCount = 1,
@@ -963,7 +1134,7 @@ index 0a4c66e..2503a53 100644
              .width = output_width,
              .height = output_height,
              .layers = 1,
-@@ -612,6 +604,7 @@ void PresentWindow::DestroyFrameResources() {
+@@ -612,6 +604,7 @@
          if (frame.present_done) {
              device.destroyFence(frame.present_done);
          }
@@ -971,7 +1142,52 @@ index 0a4c66e..2503a53 100644
      }
  
      frame_pool.clear();
-@@ -701,8 +694,7 @@ void PresentWindow::Present(Frame* frame) {
+@@ -672,16 +665,35 @@
+     LOG_DEBUG(Render_Vulkan, "Recreating LibRetro frame: {}x{} -> {}x{}", frame->width,
+               frame->height, width, height);
+ 
+-    // Wait for frame to be idle
++    // GetRenderFrame waited for the frontend's current sync index, and the
++    // renderer drained its recorded work. Do not destroy/rebuild the pool:
++    // another slot may still be lent to Metal, and 'frame' must stay valid.
++    // The screenshot path passes a zero-initialized, independent Frame.
++    if (width == 0 || height == 0) {
++        return;
++    }
+     const vk::Device device = instance.GetDevice();
+-    [[maybe_unused]] const vk::Result wait_result =
+-        device.waitForFences(frame->present_done, VK_TRUE, UINT64_MAX);
+-
+-    // Recreate output texture with new dimensions
+-    CreateOutputTexture(width, height);
+-
+-    // Recreate frame resources
+-    CreateFrameResources();
++    if (frame->present_done) {
++        [[maybe_unused]] const vk::Result wait_result =
++            device.waitForFences(frame->present_done, VK_TRUE, UINT64_MAX);
++    }
++    if (frame->framebuffer) {
++        device.destroyFramebuffer(frame->framebuffer);
++        frame->framebuffer = nullptr;
++    }
++    DestroyFrameImage(*frame);
++    frame->width = width;
++    frame->height = height;
++    CreateFrameImage(*frame);
++    const vk::FramebufferCreateInfo fb_info = {
++        .renderPass = present_renderpass,
++        .attachmentCount = 1,
++        .pAttachments = &frame->image_view,
++        .width = width,
++        .height = height,
++        .layers = 1,
++    };
++    frame->framebuffer = device.createFramebuffer(fb_info);
+ 
+     LOG_INFO(Render_Vulkan, "LibRetro frame recreated for {}x{}", width, height);
+ }
+@@ -701,8 +713,7 @@
      // RetroArch may cache this pointer for frame duping during pause
      persistent_libretro_image.image_view = static_cast<VkImageView>(frame->image_view);
      persistent_libretro_image.image_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -1952,6 +2168,27 @@ diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core
  void RendererVulkan::LimitFramesAheadOfGpu() {
      if (previous_game_frame_tick != 0) {
          scheduler.Wait(previous_game_frame_tick);
+@@ -1324,9 +1401,9 @@
+ 
+     // Destroy allocated resources
+     vmaDestroyBuffer(instance.GetAllocator(), staging_buffer, allocation);
+-    vmaDestroyImage(instance.GetAllocator(), frame.image, frame.allocation);
+     device.destroyFramebuffer(frame.framebuffer);
+     device.destroyImageView(frame.image_view);
++    vmaDestroyImage(instance.GetAllocator(), frame.image, frame.allocation);
+ }
+ 
+ bool RendererVulkan::TryRenderScreenshotWithHostMemory() {
+@@ -1489,6 +1566,9 @@
+     // Image data has been copied directly to host memory
+     device.destroyFramebuffer(frame.framebuffer);
+     device.destroyImageView(frame.image_view);
++#ifdef HAVE_LIBRETRO
++    vmaDestroyImage(instance.GetAllocator(), frame.image, frame.allocation);
++#endif
+ 
+     return true;
+ }
 diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.h b/src/video_core/renderer_vulkan/renderer_vulkan.h
 --- a/src/video_core/renderer_vulkan/renderer_vulkan.h
 +++ b/src/video_core/renderer_vulkan/renderer_vulkan.h
