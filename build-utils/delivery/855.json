@@ -404,8 +404,8 @@
       }
     ],
     "sourceOnly": [],
-    "freezeCommit": "a6d6613b572d53622f8d7e95286302f34480b65e",
-    "freezeTree": "b0ba2ab8dd5d5a913e7fff3e0c8a0b6bf068d2a3",
+    "freezeCommit": "ff8c55ec9080e2848a43e4b7d3cf05778ee5b31e",
+    "freezeTree": "40c694997ccd310b1c61f54772c12e4825b37152",
     "baseEffectiveDigest": "bceb8baf3b4455938a73b76df9822f04d4f8d5f7ab879ba9c46c43935bac7122",
     "inheritedDeferredPaths": [
       "build-utils/maintenance/actions-cleanup-2026-11-10-followup.json",
@@ -743,6 +743,19 @@
         "subject": "build: pin authenticated MeloNX phase 2 replay and audio [skip ci]",
         "role": "recipe",
         "productPaths": 0
+      },
+      {
+        "commit": "0402725499fad74ecc22da6a4805a7ef97e4a0ed",
+        "subject": "[ipa-delivery:855] build(delivery): request the private IPA855 delivery",
+        "role": "recipe",
+        "productPaths": 0
+      },
+      {
+        "commit": "ff8c55ec9080e2848a43e4b7d3cf05778ee5b31e",
+        "subject": "Merge the IPA 855 delivery line back onto the first-parent line",
+        "role": "recipe",
+        "productPaths": 0,
+        "merge": true
       }
     ],
     "deferred": {},
@@ -1552,8 +1565,8 @@
     ]
   },
   "frozen": {
-    "at": "2026-11-29T19:19:42Z",
-    "commit": "a6d6613b572d53622f8d7e95286302f34480b65e",
+    "at": "2026-11-29T19:46:12Z",
+    "commit": "ff8c55ec9080e2848a43e4b7d3cf05778ee5b31e",
     "tool": "standard_delivery.py freeze",
     "inCI": false
   }
