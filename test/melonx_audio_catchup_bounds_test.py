@@ -6,9 +6,11 @@
 Builds the prepared tree's Ryujinx.Audio (the final preparation; the control is the same file with this adapter's
 replacements reversed and must be the pinned preimage), calls the production CatchUp by reflection on 20 000 seeded
 (frames not yet played, time) inputs, including stalls, quiet stretches and decay, and requires the same skips and the
-same bound state at every step as tools/melonx/audio_cushion_sim.catch_up with adaptive=5. Then, in that model
-(5 seeds, IPA 854 stall counts), the adaptive bounds must remove at least 40 % of the starved time and of the skipped
-periods against the upstream bounds, with an output latency (max) under 60 ms. A model, not an iPhone measurement.
+same bound state at every step as tools/melonx/audio_cushion_sim.catch_up with adaptive=5 and the tree's target cap
+(MaxTargetExtraFrames, read from the compiled class; absent: all the extra frames). Then, in that model (5 seeds, IPA
+854 stall counts, independent and in bursts), the adaptive bounds must remove at least 40 % of the starved time and of
+the skipped periods against the upstream bounds, with an output latency (max) under 60 ms; with the cap, the latency p50
+at least 5 ms under the uncapped bounds'. A model, not an iPhone measurement.
 """
 import argparse
 import hashlib
@@ -38,6 +40,8 @@ public static class Probe
     {
         var type = Assembly.LoadFrom(args[0]).GetType("Ryujinx.Audio.Renderer.Dsp.AudioProcessor", true);
         var catchUp = type.GetMethod("CatchUp", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var cap = type.GetField("MaxTargetExtraFrames", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        Console.WriteLine(cap == null ? "cap none" : $"cap {cap.GetValue(null)}");
         int extra = 0; long changed = 0;
         foreach (string line in File.ReadAllLines(args[1]))
         {
@@ -100,26 +104,35 @@ def main():
         (root / 'inputs.txt').write_text(''.join(f'{b} {t * 1_000_000}\n' for b, t in rows))
         out = subprocess.check_output([DOTNET, str(probe / 'bin/Release/net10.0/Probe.dll'), str(dll), str(root / 'inputs.txt')],
                                       text=True).split('\n')
+    head = out.pop(0).split()
+    target_cap = None if head[1] == 'none' else int(head[1])
     state = (0, 0)
     skips = raised = 0
     for (buffered, now_ms), line in zip(rows, out):
-        skip, state = model.catch_up(buffered, now_ms, state, adaptive=5)
+        skip, state = model.catch_up(buffered, now_ms, state, adaptive=5, target_cap=target_cap)
         got = tuple(int(x) for x in line.split())
         assert got == (skip, state[0], state[1] * 1_000_000), (buffered, now_ms, got, skip, state)
         skips += skip > 0
         raised = max(raised, state[0])
     assert len(out) >= len(rows) and raised == 5 and skips > 0
-    control_rows = [model.run(seed, 203, 0.0) for seed in range(1, 6)]
-    adaptive_rows = [model.run(seed, 203, 0.0, adaptive=5) for seed in range(1, 6)]
     median = lambda rows, key: statistics.median(r[key] for r in rows)  # noqa: E731
-    starved = (median(control_rows, 'starvedMsPerMin'), median(adaptive_rows, 'starvedMsPerMin'))
-    skipped = (median(control_rows, 'dspSkipped'), median(adaptive_rows, 'dspSkipped'))
-    latency = median(adaptive_rows, 'latencyMax')
-    assert starved[1] <= 0.6 * starved[0] and skipped[1] <= 0.6 * skipped[0] and latency < 60, (starved, skipped, latency)
+    models = {}
+    for name, correlated in (('independent', None), ('bursts', (0.7, 0.15, 8))):
+        control_rows = [model.run(seed, 203, 0.0, correlated=correlated) for seed in range(1, 6)]
+        adaptive_rows = [model.run(seed, 203, 0.0, adaptive=5, correlated=correlated, target_cap=target_cap) for seed in range(1, 6)]
+        uncapped_rows = [model.run(seed, 203, 0.0, adaptive=5, correlated=correlated) for seed in range(1, 6)]
+        starved = (median(control_rows, 'starvedMsPerMin'), median(adaptive_rows, 'starvedMsPerMin'))
+        skipped = (median(control_rows, 'dspSkipped'), median(adaptive_rows, 'dspSkipped'))
+        latency = median(adaptive_rows, 'latencyMax')
+        p50 = (median(control_rows, 'latencyP50'), median(adaptive_rows, 'latencyP50'), median(uncapped_rows, 'latencyP50'))
+        assert starved[1] <= 0.6 * starved[0] and skipped[1] <= 0.6 * skipped[0] and latency < 60, (name, starved, skipped, latency)
+        assert target_cap is None or p50[1] <= p50[2] - 5, (name, p50)
+        models[name] = {'starvedMsPerMin': starved, 'dspSkipped': skipped, 'adaptiveLatencyMaxMs': latency,
+                        'latencyP50ControlCappedUncapped': p50}
     files = ['build-utils/melonx/adapt_audio_catchup_bounds.py', 'tools/melonx/audio_cushion_sim.py',
              'test/melonx_audio_catchup_bounds_test.py', 'test/melonx_adapter_control.py']
     receipt = dict(result='passed', physicalDeviceTested=False, decisionsCompared=len(rows), skipsCompared=skips,
-                   model={'starvedMsPerMin': starved, 'dspSkipped': skipped, 'adaptiveLatencyMaxMs': latency},
+                   targetCap=target_cap, model=models,
                    sourceBaseline=adapter.BASELINE, inputs={p: sha(ROOT / p) for p in files},
                    postimages={adapter.PROCESSOR: sha(final / adapter.PROCESSOR)})
     args.output.parent.mkdir(parents=True, exist_ok=True)
