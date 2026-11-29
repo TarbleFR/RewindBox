@@ -1,0 +1,236 @@
+{
+ "result": "passed",
+ "physicalDeviceTested": false,
+ "sourceKind": "finalPreparationWithReversedControl",
+ "model": "tools/melonx/replay_bench (virtual time; not iPhone timings)",
+ "seeds": [
+  1,
+  2,
+  3
+ ],
+ "scenarios": {
+  "calibrated": "bg=3,ready=20,launch=25",
+  "slow-worker": "bg=8,ready=20"
+ },
+ "results": {
+  "calibrated": {
+   "control": [
+    {
+     "replayed": 1254,
+     "readyBeforeUse": 121,
+     "joinedReplay": 2,
+     "latePlanned": 219,
+     "lateNew": 16,
+     "lateMs": 8803,
+     "renderStallMs": 8840,
+     "renderStalls33": 66,
+     "renderStalls100": 23,
+     "replayMs": 120275,
+     "replayUnusedMs": 110450,
+     "replaysUnused": 1131,
+     "warmupJoins": 0,
+     "skipped": 219
+    },
+    {
+     "replayed": 1313,
+     "readyBeforeUse": 105,
+     "joinedReplay": 1,
+     "latePlanned": 244,
+     "lateNew": 16,
+     "lateMs": 9948,
+     "renderStallMs": 9979,
+     "renderStalls33": 85,
+     "renderStalls100": 24,
+     "replayMs": 120364,
+     "replayUnusedMs": 109310,
+     "replaysUnused": 1207,
+     "warmupJoins": 0,
+     "skipped": 244
+    },
+    {
+     "replayed": 1236,
+     "readyBeforeUse": 144,
+     "joinedReplay": 3,
+     "latePlanned": 220,
+     "lateNew": 16,
+     "lateMs": 7044,
+     "renderStallMs": 7083,
+     "renderStalls33": 58,
+     "renderStalls100": 15,
+     "replayMs": 120054,
+     "replayUnusedMs": 107710,
+     "replaysUnused": 1089,
+     "warmupJoins": 0,
+     "skipped": 220
+    }
+   ],
+   "candidate": [
+    {
+     "replayed": 1431,
+     "readyBeforeUse": 170,
+     "joinedReplay": 4,
+     "latePlanned": 168,
+     "lateNew": 16,
+     "lateMs": 7330,
+     "renderStallMs": 7361,
+     "renderStalls33": 57,
+     "renderStalls100": 21,
+     "replayMs": 134723,
+     "replayUnusedMs": 119990,
+     "replaysUnused": 1257,
+     "warmupJoins": 0,
+     "skipped": 168
+    },
+    {
+     "replayed": 1543,
+     "readyBeforeUse": 173,
+     "joinedReplay": 7,
+     "latePlanned": 170,
+     "lateNew": 16,
+     "lateMs": 8140,
+     "renderStallMs": 8221,
+     "renderStalls33": 75,
+     "renderStalls100": 20,
+     "replayMs": 136572,
+     "replayUnusedMs": 119944,
+     "replaysUnused": 1363,
+     "warmupJoins": 0,
+     "skipped": 170
+    },
+    {
+     "replayed": 1433,
+     "readyBeforeUse": 216,
+     "joinedReplay": 13,
+     "latePlanned": 138,
+     "lateNew": 16,
+     "lateMs": 5349,
+     "renderStallMs": 5607,
+     "renderStalls33": 48,
+     "renderStalls100": 14,
+     "replayMs": 137809,
+     "replayUnusedMs": 120166,
+     "replaysUnused": 1204,
+     "warmupJoins": 0,
+     "skipped": 138
+    }
+   ],
+   "medianStallDeltaMs": -1479
+  },
+  "slow-worker": {
+   "control": [
+    {
+     "replayed": 361,
+     "readyBeforeUse": 29,
+     "joinedReplay": 2,
+     "latePlanned": 346,
+     "lateNew": 16,
+     "lateMs": 12107,
+     "renderStallMs": 12293,
+     "renderStalls33": 99,
+     "renderStalls100": 31,
+     "replayMs": 120654,
+     "replayUnusedMs": 109423,
+     "replaysUnused": 330,
+     "warmupJoins": 0,
+     "skipped": 95
+    },
+    {
+     "replayed": 394,
+     "readyBeforeUse": 38,
+     "joinedReplay": 4,
+     "latePlanned": 380,
+     "lateNew": 16,
+     "lateMs": 11654,
+     "renderStallMs": 11744,
+     "renderStalls33": 112,
+     "renderStalls100": 17,
+     "replayMs": 120086,
+     "replayUnusedMs": 108958,
+     "replaysUnused": 352,
+     "warmupJoins": 0,
+     "skipped": 99
+    },
+    {
+     "replayed": 403,
+     "readyBeforeUse": 35,
+     "joinedReplay": 3,
+     "latePlanned": 331,
+     "lateNew": 16,
+     "lateMs": 11265,
+     "renderStallMs": 12244,
+     "renderStalls33": 94,
+     "renderStalls100": 33,
+     "replayMs": 121507,
+     "replayUnusedMs": 107872,
+     "replaysUnused": 365,
+     "warmupJoins": 0,
+     "skipped": 85
+    }
+   ],
+   "candidate": [
+    {
+     "replayed": 372,
+     "readyBeforeUse": 31,
+     "joinedReplay": 2,
+     "latePlanned": 344,
+     "lateNew": 16,
+     "lateMs": 11923,
+     "renderStallMs": 11977,
+     "renderStalls33": 96,
+     "renderStalls100": 28,
+     "replayMs": 132078,
+     "replayUnusedMs": 119562,
+     "replaysUnused": 339,
+     "warmupJoins": 0,
+     "skipped": 0
+    },
+    {
+     "replayed": 557,
+     "readyBeforeUse": 142,
+     "joinedReplay": 12,
+     "latePlanned": 268,
+     "lateNew": 16,
+     "lateMs": 9598,
+     "renderStallMs": 10521,
+     "renderStalls33": 97,
+     "renderStalls100": 18,
+     "replayMs": 133527,
+     "replayUnusedMs": 107773,
+     "replaysUnused": 403,
+     "warmupJoins": 0,
+     "skipped": 267
+    },
+    {
+     "replayed": 576,
+     "readyBeforeUse": 122,
+     "joinedReplay": 12,
+     "latePlanned": 235,
+     "lateNew": 16,
+     "lateMs": 10127,
+     "renderStallMs": 11440,
+     "renderStalls33": 92,
+     "renderStalls100": 33,
+     "replayMs": 139152,
+     "replayUnusedMs": 117260,
+     "replaysUnused": 442,
+     "warmupJoins": 0,
+     "skipped": 235
+    }
+   ],
+   "medianStallDeltaMs": -804
+  }
+ },
+ "sourceBaseline": {
+  "src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs": "b9583a80c0b66456e24579bdb690f78f62c05737826763e8dac554b87b495438"
+ },
+ "inputs": {
+  "build-utils/melonx/adapt_replay_active_programs.py": "aa10422c9860c8baefcd2d67552f63f637ee1b9170974ad73c99af5d6fb94225",
+  "tools/melonx/replay_bench.py": "eccd00a7cc54d26bddd070783fd0640511158aa7851183c4feb6e7b2757d2f32",
+  "tools/melonx/replay_bench/ReplayBench.cs": "63e2710dff1176ea83d8c9659b150647d7c34cea76b56fb2bfdc1b07ec7106ba",
+  "test/melonx_adapter_control.py": "ab5b067ffbedc83e5f4668632539a8143d14a08a64a8148d420961253d63d07e",
+  "test/melonx_replay_active_programs_test.py": "bc70f840edee4a8b077bef1dd70e2f05a4d4c6723d957d5ab49ce36143c1e6e1"
+ },
+ "postimages": {
+  "src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs": "20093e91b02566db5beedf0db17bb63208d55af636163d9477c80f9972526591"
+ }
+}
