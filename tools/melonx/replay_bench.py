@@ -12,6 +12,12 @@ iPhone's background worker) and one demand thread take the production scheduler 
 once per program and key. The workload is a pure function of the seed and of the scenario (735 programs, 3235 recorded
 states, 570 cached compute warm-ups and 16 new states by default, the IPA 854 counts); a run is repeated to check that.
 
+Model-only scenario keys (no production counterpart): workers=N background compile workers (production: 1 on a 6-core
+A18 Pro, Math.Max(1, Math.Min(2, cores / 4))), boost=1 a draw's wait for a running background compile finishing at the
+demand thread's speed (an upper bound of a QoS override), activeHigh=1 active replays in the high priority queue. IPA 854
+lot, 3 seeds: activeHigh worse than the candidate (rejected), boost 0 % (calibrated) / -9 % (slow worker), workers=2
+-47 % (control) and -64 % (candidate) of the calibrated render-thread stall: device experiments, not defaults.
+
 Reported per scenario: median [min-max] over the seeds of the journal's own counters (replays built, ready before their
 first draw, joined, late creations planned/new and their ms) and of the model's render-thread stall (ms, stalls over
 33.3 and 100 ms) and of replay work no draw used. The figures rank two journals under one model; they are not iPhone
