@@ -89,8 +89,72 @@ abstract final class WiimmfiService {
   }
 
   /// Mode of the most recent Dolphin Wii launch in this app session, for the
-  /// diagnostic: 'online', 'offline' or 'offlineUndeclaredCopy'.
+  /// diagnostic: 'online', or the reason it stayed offline ('offline' when
+  /// the services are off, 'offlineNotDeclared', 'offlineUndeclaredCopy',
+  /// 'offlineChosen').
   static String? lastLaunchMode;
+
+  /// Number of registered prepared images. Zero while services are enabled
+  /// means every Wii game still starts offline.
+  static int registeredGames(Map<String, dynamic>? settings) {
+    final images = settings?['images'];
+    return images is Map ? images.values.whereType<Map>().length : 0;
+  }
+
+  // Games the player chose to keep offline when a plain launch asked once.
+  // Keyed like declarations, so the answer survives a container move.
+  static String _offlineKey(String gamePath) {
+    final key = p.normalize(p.absolute(gamePath));
+    return _libraryRelative(key) ?? key;
+  }
+
+  static bool _offlineRemembered(Map<String, dynamic> state, String gamePath) {
+    final games = state['offlineGames'];
+    return games is List && games.contains(_offlineKey(gamePath));
+  }
+
+  /// A plain launch (the Play button) of a Wii game while online services are
+  /// enabled and the console is prepared, but this image is not registered:
+  /// it would start offline and Nintendo WFC would fail inside the game
+  /// (error 50130). The launcher then asks once instead of failing silently.
+  static Future<bool> needsLaunchChoice(String gamePath) async {
+    try {
+      final state = await settings();
+      if (state['enabled'] != true ||
+          declarationFor(state, gamePath) != null ||
+          _offlineRemembered(state, gamePath)) {
+        return false;
+      }
+      final readiness = await status();
+      return readiness['supported'] == true &&
+          readiness['nandRecognized'] == true &&
+          readiness['tlsFilesValid'] != false;
+    } catch (_) {
+      // An unreadable configuration or an unavailable engine keeps the
+      // ordinary launch, which reports its own errors.
+      return false;
+    }
+  }
+
+  /// The player answered the launch question with "offline" for this game:
+  /// later plain launches start offline without asking again. Registering
+  /// the game from its Wiimmfi settings still takes it online.
+  static Future<void> rememberOffline(String gamePath) =>
+      DolphinInternalV2Service.withSystemMutation(() async {
+        final store = await _store();
+        final state = await store.load();
+        final key = _offlineKey(gamePath);
+        final games = [
+          ...(state['offlineGames'] is List
+              ? (state['offlineGames'] as List).whereType<String>()
+              : const <String>[]),
+        ];
+        if (games.contains(key)) return;
+        await store.save({
+          ...state,
+          'offlineGames': [...games, key],
+        });
+      });
 
   static Future<void> setEnabled(bool value) =>
       DolphinInternalV2Service.withSystemMutation(() async {
@@ -292,13 +356,52 @@ abstract final class WiimmfiService {
       'registeredAt': DateTime.now().toUtc().toIso8601String(),
     };
     await store.save({...state, 'images': images});
+    _rememberVerified(gamePath, after, digest);
   });
+
+  // A complete fingerprint computed by this app process, with the file's size
+  // and dates at that moment. While they are all unchanged, the launch check
+  // does not read the whole image again; any write or replacement changes
+  // them and the complete fingerprint is computed again. Never persisted.
+  static final _verifiedImages =
+      <String, ({int size, DateTime modified, DateTime changed, String sha256})>{};
+
+  static void _rememberVerified(String gamePath, FileStat stat, String sha256) {
+    _verifiedImages[p.normalize(p.absolute(gamePath))] = (
+      size: stat.size,
+      modified: stat.modified,
+      changed: stat.changed,
+      sha256: sha256,
+    );
+  }
+
+  static Future<String> _fingerprint(String gamePath) async {
+    final file = File(gamePath);
+    final before = await file.stat();
+    final known = _verifiedImages[p.normalize(p.absolute(gamePath))];
+    if (known != null &&
+        before.type == FileSystemEntityType.file &&
+        known.size == before.size &&
+        known.modified == before.modified &&
+        known.changed == before.changed) {
+      return known.sha256;
+    }
+    final digest = (await sha256.bind(file.openRead()).first).toString();
+    final after = await file.stat();
+    if (after.size == before.size &&
+        after.modified == before.modified &&
+        after.changed == before.changed) {
+      _rememberVerified(gamePath, after, digest);
+    }
+    return digest;
+  }
 
   static Future<bool> prepareLaunch(String gamePath, {bool? requested}) async =>
       (await launchPlan(gamePath, requested: requested)).online;
 
-  /// Whether this Wii launch goes online and, when it stays offline although
-  /// Wiimmfi is enabled for another copy of the same game, the session notice.
+  /// Whether this Wii launch goes online and, when it stays offline, why:
+  /// 'servicesOff', 'notDeclared', 'undeclaredCopy' or 'offlineChosen'. The
+  /// session shows that reason when the game then asks for the Wii network.
   static Future<({bool online, String? notice})> launchPlan(
     String gamePath, {
     bool? requested,
@@ -310,27 +413,33 @@ abstract final class WiimmfiService {
       if (readiness['supported'] != true && !(abi is int && abi >= 4)) {
         throw const WiimmfiException('engineUnavailable');
       }
-      lastLaunchMode = 'offline';
-      return (online: false, notice: null);
+      lastLaunchMode = 'offlineChosen';
+      return (online: false, notice: 'offlineChosen');
     }
     final state = await settings();
     if (state['enabled'] != true) {
       if (requested == true) throw const WiimmfiException('disabled');
       lastLaunchMode = 'offline';
-      return (online: false, notice: null);
+      return (online: false, notice: 'servicesOff');
     }
     final receipt = declarationFor(state, gamePath);
     if (receipt == null) {
       if (requested == true) throw const WiimmfiException('patchRequired');
-      // A normal launch keeps the ordinary offline route, but an undeclared
-      // copy of a declared game (often the original image) must not look
-      // like an online session that silently fails in Nintendo WFC.
-      final undeclaredCopy = await _undeclaredCopyOfDeclaredGame(
-        state,
-        gamePath,
+      // A normal launch keeps the ordinary offline route, but it must never
+      // look like an online session that silently fails in Nintendo WFC: an
+      // undeclared copy of a declared game (often the original image) says so
+      // at once, any other unregistered game when it asks for the network.
+      // A game the player chose to keep offline only says it on that request.
+      final undeclaredCopy =
+          !_offlineRemembered(state, gamePath) &&
+          await _undeclaredCopyOfDeclaredGame(state, gamePath);
+      lastLaunchMode = undeclaredCopy
+          ? 'offlineUndeclaredCopy'
+          : 'offlineNotDeclared';
+      return (
+        online: false,
+        notice: undeclaredCopy ? 'undeclaredCopy' : 'notDeclared',
       );
-      lastLaunchMode = undeclaredCopy ? 'offlineUndeclaredCopy' : 'offline';
-      return (online: false, notice: undeclaredCopy ? 'undeclaredCopy' : null);
     }
     final readiness = await status();
     if (readiness['supported'] != true) {
@@ -346,8 +455,7 @@ abstract final class WiimmfiService {
     if (meta['gameId'] != receipt['gameId'] ||
         meta['revision'] != receipt['revision'] ||
         meta['region'] != receipt['region'] ||
-        (await sha256.bind(File(gamePath).openRead()).first).toString() !=
-            receipt['sha256']) {
+        await _fingerprint(gamePath) != receipt['sha256']) {
       throw const WiimmfiException('imageChanged');
     }
     lastLaunchMode = 'online';
@@ -378,11 +486,21 @@ abstract final class WiimmfiService {
   // the steps the Core observed in the game's last online launch.
   static Future<Map<String, dynamic>> _withStatus(
     Map<String, dynamic>? network,
-  ) async => {
-    ...?network,
-    ...await status(includeNetworkPath: true),
-    'lastLaunch': ?lastLaunchMode,
-  };
+  ) async {
+    int? games;
+    try {
+      games = registeredGames(await settings());
+    } on WiimmfiException {
+      // An unreadable configuration is reported by the panel itself.
+    }
+    return {
+      ...?network,
+      ...await status(includeNetworkPath: true),
+      'lastLaunch': ?lastLaunchMode,
+      'registeredGames': ?games,
+    };
+  }
+
   static Future<Map<String, dynamic>> diagnosticSnapshot() =>
       _withStatus(_diagnostic);
   static Future<Map<String, dynamic>> diagnose({bool refresh = false}) async {
@@ -519,9 +637,17 @@ abstract final class WiimmfiService {
       if (const {
         'online',
         'offline',
+        'offlineNotDeclared',
         'offlineUndeclaredCopy',
+        'offlineChosen',
       }.contains(result['lastLaunch']))
         'lastLaunch': result['lastLaunch'],
+      if (result['registeredGames'] is int)
+        'registeredGames': result['registeredGames'],
+      // The game asked for the Wii network while the session was offline:
+      // the usual meaning of error 50130 in RewindBox.
+      if (result['offlineNetworkRefusals'] is int)
+        'offlineNetworkRefusals': result['offlineNetworkRefusals'],
       if (path is Map)
         'internet': {
           'path': const {'satisfied', 'unsatisfied'}.contains(path['status'])

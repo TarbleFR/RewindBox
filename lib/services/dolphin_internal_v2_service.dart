@@ -727,7 +727,8 @@ class DolphinInternalV2Service {
           'wiimmfiNotice': ?wiimmfiNotice,
           'menuLabels': {
             ...DolphinImportLocale.labelsFor(FlutterLocalization.instance.currentLocale),
-            // In-session Wiimmfi line: observed game steps or the offline notice.
+            // In-session Wiimmfi line: observed game steps online, or why the
+            // Wii network is refused when an offline game asks for it.
             for (final key in [
               'wiimmfiMenuHelp',
               'wiimmfiSlow',
@@ -739,9 +740,18 @@ class DolphinInternalV2Service {
               'wiimmfiStageSettings',
               'wiimmfiStageIdle',
               'wiimmfiStagePatch',
-              'wiimmfiOfflineCopy',
             ])
               key: WiimmfiLocale.labels(FlutterLocalization.instance.currentLocale)[key]!,
+            if (system == 'wii' && !wiimmfi)
+              'wiimmfiOfflineReason': WiimmfiLocale.labels(
+                FlutterLocalization.instance.currentLocale,
+              )[switch (wiimmfiNotice) {
+                'undeclaredCopy' => 'wiimmfiOfflineCopy',
+                'notDeclared' => 'wiimmfiOfflineNotDeclared',
+                'servicesOff' => 'wiimmfiOfflineServicesOff',
+                // The Wii Menu and an explicit offline launch.
+                _ => 'wiimmfiOfflineChosen',
+              }]!,
           },
           if (!wiiSystemMenu) 'gamePath': normalizedGame,
           'gameTitle': gameTitle?.trim().isNotEmpty == true

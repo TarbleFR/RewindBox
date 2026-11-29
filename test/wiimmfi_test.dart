@@ -193,6 +193,13 @@ void main() {
     await tester.runAsync(
       () => WiimmfiService.registerPatchedImage(image.path),
     );
+    final unregistered = (await tester.runAsync(
+      () => write(
+        'NeoStation/Dolphin/Library/wii/unregistered.iso',
+        'another public fixture',
+      ),
+    ))!;
+    final prepared = <bool?>[];
     Future<void> settle() async {
       // Imports deliberately keep an indeterminate progress animation alive.
       // Draw bounded frames and let real file/asset I/O finish between them.
@@ -277,6 +284,15 @@ void main() {
                     TextButton(
                       onPressed: () => WiimmfiPanel.open(context),
                       child: const Text('open-global-wiimmfi'),
+                    ),
+                    TextButton(
+                      onPressed: () async => prepared.add(
+                        await WiimmfiPanel.prepareLaunch(
+                          context,
+                          unregistered.path,
+                        ),
+                      ),
+                      child: const Text('prepare-launch'),
                     ),
                   ],
                 ),
@@ -423,9 +439,12 @@ void main() {
       expect(parentActive, true);
       await tester.tap(find.text('open-global-wiimmfi'));
       await until(controlsReady);
+      // The console line counts registered games: it is not a connection state.
       expect(
         find.text(
-          WiimmfiLocale.labels(const Locale('en'))['servicesConsolePrepared']!,
+          WiimmfiLocale.labels(
+            const Locale('en'),
+          )['servicesConsolePrepared']!.replaceFirst('{count}', '1'),
         ),
         findsOneWidget,
       );
@@ -439,6 +458,60 @@ void main() {
       );
       await pad('button-1');
       expect(find.byType(WiimmfiPanel), findsNothing);
+      expect(parentActive, true);
+
+      // A plain launch of an unregistered game opens the panel on its missing
+      // step instead of starting offline in silence. Closing cancels.
+      expect(
+        await tester.runAsync(
+          () => WiimmfiService.needsLaunchChoice(unregistered.path),
+        ),
+        true,
+      );
+      await tester.tap(find.text('prepare-launch'));
+      await until(controlsReady);
+      expect(find.byKey(const ValueKey('wiimmfi-needs-game')), findsOneWidget);
+      await pad('button-1');
+      await until(() => prepared.length == 1);
+      expect(prepared, [null]);
+      expect(find.byType(WiimmfiPanel), findsNothing);
+
+      // "Offline" answers the pending launch and is remembered for this game.
+      await tester.tap(find.text('prepare-launch'));
+      await until(controlsReady);
+      await tapLabel(WiimmfiLocale.labels(const Locale('en'))['offline']!);
+      await until(() => prepared.length == 2);
+      expect(prepared, [null, false]);
+      expect(find.byType(WiimmfiPanel), findsNothing);
+      expect(launched, [false, true]);
+      expect(
+        await tester.runAsync(
+          () => WiimmfiService.needsLaunchChoice(unregistered.path),
+        ),
+        false,
+      );
+
+      // Registering the prepared copy continues the launch online at once.
+      await tester.tap(find.text('prepare-launch'));
+      await until(controlsReady);
+      await tapLabel(WiimmfiLocale.labels(const Locale('en'))['patch']!);
+      expect(
+        find.text(WiimmfiLocale.labels(const Locale('en'))['continue']!),
+        findsOneWidget,
+      );
+      await pad('button-0');
+      await until(() => prepared.length == 3);
+      expect(prepared, [null, false, true]);
+      expect(find.byType(WiimmfiPanel), findsNothing);
+      expect(
+        await tester.runAsync(
+          () async => WiimmfiService.declarationFor(
+            await store.load(),
+            unregistered.path,
+          ),
+        ),
+        isNotNull,
+      );
       expect(parentActive, true);
       expect(tester.takeException(), isNull);
     } finally {
@@ -464,6 +537,40 @@ void main() {
         'NeoStation/Dolphin/Library/wii/synthetic.iso',
         'public test bytes, no game',
       );
+      // Services enabled and console prepared, nothing registered: a plain
+      // launch would start offline and Nintendo WFC would fail in the game
+      // (error 50130). The launcher asks instead, once per game.
+      final other = p.join(p.dirname(image.path), 'other-game.iso');
+      expect(await WiimmfiService.needsLaunchChoice(image.path), false);
+      expect(
+        (await WiimmfiService.launchPlan(image.path)).notice,
+        'servicesOff',
+      );
+      expect(WiimmfiService.lastLaunchMode, 'offline');
+      await WiimmfiService.setEnabled(true);
+      expect(WiimmfiService.registeredGames(await store.load()), 0);
+      expect(await WiimmfiService.needsLaunchChoice(image.path), true);
+      final silent = await WiimmfiService.launchPlan(image.path);
+      expect(silent.online, false);
+      expect(silent.notice, 'notDeclared');
+      expect(WiimmfiService.lastLaunchMode, 'offlineNotDeclared');
+      nandRecognized = false;
+      expect(await WiimmfiService.needsLaunchChoice(image.path), false);
+      nandRecognized = true;
+      await WiimmfiService.rememberOffline(image.path);
+      await WiimmfiService.rememberOffline(image.path);
+      expect((await store.load())['offlineGames'], ['synthetic.iso']);
+      expect(await WiimmfiService.needsLaunchChoice(image.path), false);
+      expect(await WiimmfiService.needsLaunchChoice(other), true);
+      expect(
+        (await WiimmfiService.launchPlan(image.path, requested: false)).notice,
+        'offlineChosen',
+      );
+      expect(WiimmfiService.lastLaunchMode, 'offlineChosen');
+      await WiimmfiService.setEnabled(false);
+      expect(await WiimmfiService.needsLaunchChoice(other), false);
+      expect((await store.load())['offlineGames'], ['synthetic.iso']);
+
       final progress = <double>[];
       await WiimmfiService.registerPatchedImage(
         image.path,
@@ -472,6 +579,9 @@ void main() {
       expect(progress, [0.0, 1.0]);
       expect(await image.readAsString(), 'public test bytes, no game');
       await WiimmfiService.setEnabled(true);
+      expect(WiimmfiService.registeredGames(await store.load()), 1);
+      // Registered: online without a question, whatever was answered before.
+      expect(await WiimmfiService.needsLaunchChoice(image.path), false);
       expect(await WiimmfiService.prepareLaunch(image.path), true);
       expect(WiimmfiService.lastLaunchMode, 'online');
       // iOS can move the app container on update: the same library file keeps
@@ -513,6 +623,14 @@ void main() {
           isA<WiimmfiException>().having((e) => e.code, 'code', 'patchRequired'),
         ),
       );
+      // Kept offline by choice: no notice at start, only the reason when the
+      // game asks for the Wii network.
+      await WiimmfiService.rememberOffline(original.path);
+      expect(
+        (await WiimmfiService.launchPlan(original.path)).notice,
+        'notDeclared',
+      );
+      expect(WiimmfiService.lastLaunchMode, 'offlineNotDeclared');
       tlsFilesValid = false;
       await expectLater(
         WiimmfiService.prepareLaunch(image.path, requested: true),
@@ -789,6 +907,36 @@ void main() {
     expect(lines, contains('· <authentication>: <failed>'));
     expect(lines, contains('· <wiimmfiOfflineCopy>'));
     expect(lines, contains('· <wiimmfiStagePatch>'));
+    // Error 50130: the session was offline and the game asked for the network.
+    final offline = {
+      'abi': 7,
+      'nandRecognized': true,
+      'lastLaunch': 'offlineNotDeclared',
+      'registeredGames': 0,
+      'offlineNetworkRefusals': 3,
+    };
+    final offlineLines = WiimmfiPanel.diagnosticLines(
+      offline,
+      (key) => '<$key>',
+    );
+    expect(offlineLines, contains('· <wiimmfiOfflineNotDeclared>'));
+    expect(offlineLines, contains('· <offlineRefused>'));
+    final offlineExport = WiimmfiService.diagnosticReport(
+      offline,
+      enteredCode: '50130',
+    );
+    expect(offlineExport['lastLaunch'], 'offlineNotDeclared');
+    expect(offlineExport['registeredGames'], 0);
+    expect(offlineExport['offlineNetworkRefusals'], 3);
+    expect(offlineExport['gameCodeReportedByUser'], '50130');
+    expect(offlineExport['gameSteps'], isNull);
+    expect(
+      WiimmfiPanel.diagnosticLines({
+        'lastLaunch': 'online',
+        'offlineNetworkRefusals': 0,
+      }, (key) => '<$key>'),
+      isNot(contains('· <offlineRefused>')),
+    );
   });
 
   Future<File> selectSparseBackup() async {

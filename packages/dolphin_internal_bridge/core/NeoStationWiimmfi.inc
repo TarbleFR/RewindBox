@@ -19,6 +19,11 @@ std::atomic<int32_t> g_wiimmfi_nand_stage{0}; // 1 armed, 2 verified before IOS,
 std::array<std::atomic<uint32_t>, 9> g_wiimmfi_network_events{};
 
 // WIIMMFI_ENDPOINT_ROLES_BEGIN
+// Wii network requests refused because this session is offline. The game then
+// reports a network start failure (Mario Kart Wii: error 50130); the session
+// can say why instead of leaving a bare code. Reset by each new launch setup.
+std::atomic<uint32_t> g_wiimmfi_offline_refusals{0};
+
 // Coarse roles of the game's own Nintendo WFC endpoints. Host names and
 // addresses stay in this process; only these roles and counters are exported.
 constexpr int32_t kWiimmfiRoleNone = 0;
@@ -252,7 +257,7 @@ bool DOLWiimmfiNANDReady(const std::string& root)
 }
 
 extern "C" __attribute__((visibility("default")))
-int32_t neostation_dolphin_wiimmfi_abi() { return 6; }
+int32_t neostation_dolphin_wiimmfi_abi() { return 7; }
 
 extern "C" __attribute__((visibility("default")))
 const char* neostation_dolphin_wiimmfi_core_revision() { return Common::GetScmRevGitStr().c_str(); }
@@ -260,6 +265,15 @@ const char* neostation_dolphin_wiimmfi_core_revision() { return Common::GetScmRe
 extern "C" bool neostation_dolphin_wiimmfi_network_allowed()
 {
   return g_wiimmfi_network_allowed.load();
+}
+
+// The offline gate of the Wii IP stack: same decision, and a refusal is
+// counted so that the session can explain the game's network error.
+extern "C" bool neostation_dolphin_wiimmfi_network_request()
+{
+  if (neostation_dolphin_wiimmfi_network_allowed()) return true;
+  g_wiimmfi_offline_refusals.fetch_add(1, std::memory_order_relaxed);
+  return false;
 }
 
 extern "C" __attribute__((visibility("default")))
@@ -336,6 +350,9 @@ extern "C" __attribute__((visibility("default")))
 int32_t neostation_dolphin_wiimmfi_diagnostic(int32_t field)
 {
   if (field == -1) return g_wiimmfi_nand_stage.load();
+  // ABI 7: 12 Wii network requests refused while this session is offline.
+  if (field == 12)
+    return static_cast<int32_t>(g_wiimmfi_offline_refusals.load(std::memory_order_relaxed));
   // ABI 6: 16-21 step states, 24-29 lookups by provider, 32-79 role counters.
   if (field >= 16 && field < 22) return DOLWiimmfiStepState(field - 16);
   if (field >= 24 && field < 24 + static_cast<int32_t>(g_wiimmfi_lookup_events.size()))
@@ -392,6 +409,8 @@ int32_t neostation_dolphin_wiimmfi_configure(int32_t enabled)
   // Return the previous NAND ownership before saving a new session override.
   g_wiimmfi_network_allowed = false;
   g_wiimmfi_session = false;
+  // Every launch, online or not, starts its own count of refused requests.
+  g_wiimmfi_offline_refusals = 0;
   if (!g_wiimmfi_previous_nand_root.empty())
   {
     DOLHostQueueRunSync(^{
