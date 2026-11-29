@@ -50,6 +50,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// Linear (YES) or nearest (NO) sampling when no preset is active; a preset
 /// uses its own filter.
 @property(atomic, assign) BOOL smooth;
+/// NO (the default): `smooth` decides for every screen. YES (Azahar): a
+/// screen of the standard picture drawn smaller than its texels along both
+/// of its axes is sampled linearly whatever `smooth`, which then decides
+/// enlargements only. Nearest sampling would keep one internal-resolution
+/// pixel out of several and drop the others instead of averaging them.
+@property(atomic, assign) BOOL linearMinification;
 /// Display aspect of the whole core image (retro_game_geometry).
 @property(atomic, assign) float aspectRatio;
 @property(atomic, assign) unsigned rotation;
@@ -235,6 +241,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// YES when the last frame came from presentTexture (OpenGL IOSurface):
 /// the session must hold its GL frame semaphore while re-presenting it.
 @property(atomic, readonly) BOOL lastFrameIsSharedTexture;
+
+/// Emulation thread. Releases the upload textures that do not hold the kept
+/// frame (frames now arrive as the core's own textures); a later uploaded
+/// frame recreates them. Returns the bytes released.
+- (NSUInteger)releaseIdleUploadTextures;
 
 /// Clears the layer, for instance while content is loading.
 - (void)presentBlack;
