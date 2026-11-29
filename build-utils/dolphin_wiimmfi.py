@@ -13,6 +13,10 @@ def patch_wfc_offline_gate(root: Path) -> None:
     All gates are iPhone-only, fail closed, and belong to this Core session.
     """
     declaration = '#ifdef IPHONEOS\nextern "C" bool neostation_dolphin_wiimmfi_network_allowed();\n#endif\n'
+    # ABI 7: the IP stack asks through a counting gate. A refused request makes
+    # the game report a network start failure (Mario Kart Wii: error 50130);
+    # the count lets the session say that it is offline, and why.
+    request = '#ifdef IPHONEOS\nextern "C" bool neostation_dolphin_wiimmfi_network_request();\n#endif\n'
     for relative, signatures, refusal in [
         ('Source/Core/Core/IOS/Network/IP/Top.cpp', [
             'std::optional<IPCReply> NetIPTopDevice::IOCtl(const IOCtlRequest& request)',
@@ -26,9 +30,11 @@ def patch_wfc_offline_gate(root: Path) -> None:
         text = path.read_text()
         if declaration not in text:
             text = declaration + text
+        if request not in text:
+            text = request + text
         for signature in signatures:
             anchor = signature + '\n{'
-            guarded = anchor + '\n#ifdef IPHONEOS\n  if (!neostation_dolphin_wiimmfi_network_allowed()) ' + refusal + '\n#endif'
+            guarded = anchor + '\n#ifdef IPHONEOS\n  if (!neostation_dolphin_wiimmfi_network_request()) ' + refusal + '\n#endif'
             if guarded in text:
                 continue
             if text.count(anchor) != 1:

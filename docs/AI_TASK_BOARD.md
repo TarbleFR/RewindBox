@@ -99,10 +99,11 @@ Entretien : ajouter une ligne datée par évolution S2Arm, preuve, statut et mes
 
 ## Dolphin
 
-- Livré dans les IPA 850 à 854 : Core Wii/GC `d65376e0` ABI 5, [run 46042143656](https://github.com/TarbleFR/RewindBox/actions/runs/46042143656) ; entrées source, bridge et Flutter Wiimmfi inchangés jusqu’à `912da80e`.
-- Source ABI 6 `1be29a94`, non livrée : étapes du trafic du jeu observées par le Core (DNS, authentification, profil, recherche, autres joueurs), sans hôte, adresse ni contenu exportés ; déclaration retrouvée après déplacement du conteneur iOS (défaut reproduit) ; copie non déclarée signalée hors ligne ; diagnostic séparant Internet de l’iPhone, service et jeu. Core compilé : [run 46286221261](https://github.com/TarbleFR/RewindBox/actions/runs/46286221261), SHA-256 `f43e3f25…ccddcb`, artefact `15320745101`, bancs natifs du producteur réussis. [Intégration](wiimmfi-integration.md) · [preuve ABI 6](evidence/wiimmfi-session-diagnostic.md#abi-6--étapes-observées-dans-le-jeu-29-novembre-2026).
-- Le bridge exige l’ABI 6 : la prochaine IPA autorisée doit sélectionner ce Core ; le validateur refuse le Core ABI 5 avec ce bridge.
-- Nintendo WFC, identité Wii, courses réelles et commandes physiques à valider sur iPhone ([protocole](evidence/wiimmfi-session-diagnostic.md#validation-iphone-16-pro-max)). Ne pas confondre intégrité locale, réponse d’un serveur et authentification.
+- Livré dans l’IPA 855 : Core Wii/GC `07e24de3` ABI 6, [run 46286221261](https://github.com/TarbleFR/RewindBox/actions/runs/46286221261), `f43e3f25…ccddcb` ; étapes du trafic du jeu observées, déclaration retrouvée après déplacement du conteneur, diagnostic séparant Internet, service et jeu.
+- Observé sur iPhone après la livraison 855 : code 50130 dans Nintendo WFC. Cause établie : session **hors ligne**, jeu non déclaré, « Jouer » silencieux. La barrière hors ligne fait échouer le démarrage réseau du jeu. [Analyse](evidence/wiimmfi-session-diagnostic.md#code-50130-expliqué--session-hors-ligne-29-novembre-2026-abi-7).
+- Source ABI 7, non livrée : « Jouer » propose d’enregistrer le jeu préparé puis démarre en ligne ; choix hors ligne mémorisé par jeu ; panneau global comptant les jeux enregistrés ; raison affichée en session quand le réseau Wii est refusé ; export `lastLaunch`, `registeredGames`, `offlineNetworkRefusals`. Core compilé : [run 46310614914](https://github.com/TarbleFR/RewindBox/actions/runs/46310614914), SHA-256 `4ef7362e…2ce437`, artefact `15329812909`, bancs natifs du producteur réussis. [Intégration](wiimmfi-integration.md).
+- Le bridge exige l’ABI 7 : la prochaine IPA autorisée doit sélectionner ce Core ; le validateur refuse le Core ABI 6 avec ce bridge.
+- Connexion réelle, identité Wii, courses et commandes physiques toujours à valider sur iPhone ([protocole](evidence/wiimmfi-session-diagnostic.md#validation-iphone-16-pro-max)). L’image doit être préparée avec le patcher officiel. Ne pas confondre intégrité locale, réponse d’un serveur et authentification.
 
 ## ARMSX2
 

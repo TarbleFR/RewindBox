@@ -18,10 +18,45 @@ import 'online_service_widgets.dart';
 import 'wiimmfi_dialog_controls.dart';
 
 class WiimmfiPanel extends StatefulWidget {
-  const WiimmfiPanel({super.key, this.gamePath, this.onLaunch});
+  const WiimmfiPanel({
+    super.key,
+    this.gamePath,
+    this.onLaunch,
+    this.launchPreparation = false,
+  });
 
   final String? gamePath;
   final Future<String?> Function(bool online)? onLaunch;
+
+  /// Opened by a plain launch that would otherwise start offline: the panel
+  /// closes itself once the player chose online or offline.
+  final bool launchPreparation;
+
+  /// A plain launch found online services enabled and the console prepared,
+  /// but this image is not registered. Returns true to launch online (the
+  /// image was registered here), false to launch offline (remembered for this
+  /// game), or null when the player closed the panel: the launch is cancelled.
+  static Future<bool?> prepareLaunch(
+    BuildContext context,
+    String gamePath,
+  ) async {
+    bool? choice;
+    final route = DialogRoute<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => WiimmfiPanel(
+        gamePath: gamePath,
+        launchPreparation: true,
+        onLaunch: (online) async {
+          choice = online;
+          return null;
+        },
+      ),
+    );
+    await Navigator.of(context, rootNavigator: true).push(route);
+    await route.completed;
+    return choice;
+  }
 
   static Future<void> open(
     BuildContext context, {
@@ -59,6 +94,13 @@ class WiimmfiPanel extends StatefulWidget {
       'replyReceived': 'stateReply',
       'failed': 'failed',
     };
+    // Why the last launch stayed offline: the usual cause of error 50130.
+    const offlineLabels = {
+      'offline': 'wiimmfiOfflineServicesOff',
+      'offlineNotDeclared': 'wiimmfiOfflineNotDeclared',
+      'offlineUndeclaredCopy': 'wiimmfiOfflineCopy',
+      'offlineChosen': 'wiimmfiOfflineChosen',
+    };
     return [
       '${t('nand')}: ${t(result['nandRecognized'] == true ? 'recognized' : 'nandMissing')}',
       if (result['tlsFilesValid'] case final bool valid)
@@ -84,8 +126,11 @@ class WiimmfiPanel extends StatefulWidget {
       if (result['checkedAt'] != null) '· ${result['checkedAt']}',
       '',
       t('gameSection'),
-      if (result['lastLaunch'] == 'offlineUndeclaredCopy')
-        '· ${t('wiimmfiOfflineCopy')}',
+      if (offlineLabels[result['lastLaunch']] case final String reason)
+        '· ${t(reason)}',
+      if (result['offlineNetworkRefusals'] case final int refused
+          when refused > 0)
+        '· ${t('offlineRefused')}',
       if (WiimmfiService.imageDomain(result['gameNetwork']) ==
           'originalNintendo')
         '· ${t('wiimmfiStagePatch')}',
@@ -129,6 +174,7 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
   Map<String, dynamic>? _identity;
   String? _message;
   bool _messageIsError = false;
+  bool _gameStepShown = false;
   Timer? _timer;
 
   String t(String key) => WiimmfiLocale.text(context, key);
@@ -225,6 +271,10 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
     setState(() {
       _selected = enabled[index < 0 ? 0 : (index + delta) % enabled.length];
     });
+    _revealSelected();
+  }
+
+  void _revealSelected() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final itemContext = _itemKeys[_selected]?.currentContext;
@@ -237,6 +287,16 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
       }
     });
   }
+
+  /// Console prepared and services enabled, but this image is not registered:
+  /// the only missing step, and the one a small screen hides below the fold.
+  bool _needsGame(Map<String, dynamic>? settings, Map<String, dynamic>? status) =>
+      widget.gamePath != null &&
+      settings?['enabled'] == true &&
+      status?['supported'] == true &&
+      status?['nandRecognized'] == true &&
+      status?['tlsFilesValid'] != false &&
+      WiimmfiService.declarationFor(settings, widget.gamePath!) == null;
 
   void _select() {
     if (_current) _actions[_selected]?.call();
@@ -266,11 +326,17 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
         }
       }
       if (mounted && generation == _loadGeneration) {
+        final showGameStep = !_gameStepShown && _needsGame(settings, status);
         setState(() {
           _settings = settings;
           _status = status;
           _identity = identity;
+          if (showGameStep) {
+            _gameStepShown = true;
+            _selected = 'patch';
+          }
         });
+        if (showGameStep) _revealSelected();
       }
     } catch (error) {
       if (mounted && generation == _loadGeneration) {
@@ -429,7 +495,14 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
     if (!_nandReady) return t('servicesPrepareConsole');
     if (_tlsRejected) return t('tlsFilesRejected');
     if (!enabled) return t('servicesOff');
-    if (widget.gamePath == null) return t('servicesConsolePrepared');
+    if (widget.gamePath == null) {
+      // Not a connection state: without a registered game every Wii launch
+      // stays offline, however ready the console looks.
+      final games = WiimmfiService.registeredGames(_settings);
+      return games == 0
+          ? t('servicesNoGame')
+          : t('servicesConsolePrepared').replaceFirst('{count}', '$games');
+    }
     if (widget.gamePath != null && !_declared) return t('servicesPrepareGame');
     return t('servicesPrepared');
   }
@@ -449,10 +522,40 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
     }
   }
 
-  Future<void> _launch(bool online) => _run(() async {
-    final message = await widget.onLaunch!(online);
-    if (mounted && message != null) setState(() => _message = message);
-  });
+  Future<void> _launch(bool online) async {
+    var chosen = false;
+    await _run(() async {
+      if (widget.launchPreparation && !online) {
+        try {
+          await WiimmfiService.rememberOffline(widget.gamePath!);
+        } catch (_) {
+          // The question is only asked again at the next plain launch.
+        }
+      }
+      final message = await widget.onLaunch!(online);
+      if (message == null) {
+        chosen = true;
+      } else if (mounted) {
+        setState(() => _message = message);
+      }
+    });
+    // The pending launch continues with this choice.
+    if (chosen && widget.launchPreparation && mounted) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  /// Registers the prepared image. A plain launch waiting for this answer
+  /// then continues online without a second question.
+  Future<void> _declare() async {
+    var declared = false;
+    await _run(() async {
+      declared = await _declareGame();
+    });
+    if (declared && widget.launchPreparation && mounted && _declared) {
+      await _launch(true);
+    }
+  }
 
   Future<void> _showMessage(String title, String message) => showWiimmfiMessage(
     context,
@@ -581,7 +684,25 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
     final declared = _declared;
     _actions.clear();
     final controls = <Widget>[
-      Text(t('simpleIntro')),
+      if (_needsGame(_settings, _status))
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.errorContainer,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Text(
+              t('launchNeedsGame'),
+              key: const ValueKey('wiimmfi-needs-game'),
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onErrorContainer,
+              ),
+            ),
+          ),
+        )
+      else
+        Text(t('simpleIntro')),
       const SizedBox(height: 12),
       if (_loading && _message == null)
         const Center(child: CircularProgressIndicator()),
@@ -612,7 +733,9 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
               (!supported ||
                   !_nandReady ||
                   _tlsRejected ||
-                  (widget.gamePath != null && !declared)),
+                  (widget.gamePath != null && !declared) ||
+                  (widget.gamePath == null &&
+                      WiimmfiService.registeredGames(_settings) == 0)),
           onChanged: callback == null ? null : (_) => callback(),
         ),
       ),
@@ -658,11 +781,7 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
             'patch',
             t('patch'),
             Icons.verified_user_outlined,
-            supported
-                ? () => _run(() async {
-                    await _declareGame();
-                  })
-                : null,
+            supported ? () => unawaited(_declare()) : null,
             subtitle: t('gameSetup'),
           ),
         _button(
@@ -675,7 +794,7 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
                   _nandReady &&
                   !_tlsRejected &&
                   widget.onLaunch != null
-              ? () => _launch(true)
+              ? () => unawaited(_launch(true))
               : null,
         ),
         _button(
@@ -684,7 +803,7 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
           Icons.videogame_asset,
           (supported || (_status?['abi'] is int && _status!['abi'] >= 4)) &&
                   widget.onLaunch != null
-              ? () => _launch(false)
+              ? () => unawaited(_launch(false))
               : null,
         ),
       ],
@@ -731,11 +850,7 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
             'patch',
             t('patch'),
             Icons.verified_user_outlined,
-            supported
-                ? () => _run(() async {
-                    await _declareGame();
-                  })
-                : null,
+            supported ? () => unawaited(_declare()) : null,
           ),
         ],
         _button(
@@ -812,12 +927,16 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
             title: const Text('Wiimmfi'),
             content: SizedBox(
               width: 480,
-              child: SingleChildScrollView(
+              child: Scrollbar(
                 controller: _scroll,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: controls,
+                thumbVisibility: true,
+                child: SingleChildScrollView(
+                  controller: _scroll,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: controls,
+                  ),
                 ),
               ),
             ),

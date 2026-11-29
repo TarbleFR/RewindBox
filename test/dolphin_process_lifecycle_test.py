@@ -155,6 +155,7 @@ template<class F> void DOLHostQueueRunSync(F block) { ++host_depth; block(); --h
                           'int32_t neostation_dolphin_initialize(',
                           'int32_t neostation_dolphin_stop(',
                           'bool neostation_dolphin_wiimmfi_network_allowed()',
+                          'bool neostation_dolphin_wiimmfi_network_request()',
                           'void neostation_dolphin_wiimmfi_observe(int32_t',
                           'void neostation_dolphin_wiimmfi_observe_lookup(',
                           'void neostation_dolphin_wiimmfi_observe_connect(',
@@ -205,6 +206,10 @@ int main() {
      tls_files_valid=true;
      assert(neostation_dolphin_wiimmfi_configure(1)==1 && g_wiimmfi_network_allowed);
      assert(File::wii_root=="User/Wii" && g_wiimmfi_previous_nand_root=="OtherNand/");
+     // A new launch setup starts its own count; online requests are not refused.
+     assert(neostation_dolphin_wiimmfi_diagnostic(12)==0);
+     assert(neostation_dolphin_wiimmfi_network_request());
+     assert(neostation_dolphin_wiimmfi_diagnostic(12)==0);
      // A second setup before boot must not replace the original NAND owner.
      assert(neostation_dolphin_wiimmfi_configure(1)==1);
      assert(g_wiimmfi_previous_nand_root=="OtherNand/");
@@ -243,6 +248,13 @@ int main() {
      assert(neostation_dolphin_wiimmfi_diagnostic(18)==2 && neostation_dolphin_wiimmfi_diagnostic(19)==1);
      assert(neostation_dolphin_wiimmfi_diagnostic(24)==1);
    }
+   if (cycle%2) {
+     assert(neostation_dolphin_wiimmfi_configure(0)==1);
+     assert(neostation_dolphin_wiimmfi_diagnostic(12)==0);
+     assert(!neostation_dolphin_wiimmfi_network_request());
+     assert(!neostation_dolphin_wiimmfi_network_request());
+     assert(neostation_dolphin_wiimmfi_diagnostic(12)==2);
+   }
    g_validated_system=cycle%2 ? "gc" : "wii";
    g_validated_game="game";
    g_running=true; uninitialized=false;
@@ -268,6 +280,11 @@ int main() {
    // Offline/GameCube traffic after the stop never changes the last attempt.
    neostation_dolphin_wiimmfi_observe_transfer(41,0,0,true,false,64);
    assert(neostation_dolphin_wiimmfi_diagnostic(19)==1);
+   // Stopped means offline: a Wii network request is refused and counted,
+   // and the count stays readable until the next launch setup.
+   const int32_t refused=neostation_dolphin_wiimmfi_diagnostic(12);
+   assert(!neostation_dolphin_wiimmfi_network_request());
+   assert(neostation_dolphin_wiimmfi_diagnostic(12)==refused+1);
    assert(g_initialized && process_shutdown==0);
    assert(g_metal_surface==nullptr && g_validated_game.empty());
    assert(current_scale==0 && !g_capture_previous_scale);
