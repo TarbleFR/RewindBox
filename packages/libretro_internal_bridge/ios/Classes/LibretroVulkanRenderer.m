@@ -32,6 +32,9 @@
 #define LIBRETRO_VK_HANDOFF_LOG_INTERVAL 600
 /// Frames of one image per sync index seen before that image is lent itself.
 #define LIBRETRO_VK_DIRECT_STREAK 8
+/// Frames lent directly in a row before the copy resources are released
+/// (copyResourcesIdleHandler), about 2 s.
+#define LIBRETRO_VK_TRIM_DIRECT_FRAMES 120
 
 /// MoltenVK's vkGetMTLTextureMVK (exported by the embedded MoltenVK 1.2.8):
 /// the MTLTexture of a VkImage, not retained. Declared with void ** so that
@@ -111,6 +114,8 @@ typedef struct {
 @interface LibretroVulkanRenderer ()
 /// Waits until the slot lent to a handler is released (2 s at most).
 - (void)reclaimSlot:(uint32_t)index;
+/// Releases the idle slot's copy resources once frames are lent directly.
+- (void)releaseCopyResourcesOfIdleSlot:(uint32_t)index;
 @end
 
 @implementation LibretroVulkanRenderer {
@@ -216,6 +221,17 @@ typedef struct {
   uint64_t _statWaitTicks;
   uint64_t _statHandlerTicks;
   uint64_t _statMaxTicks;
+  // Waits at the start of endHandOffFrame (the slot's fence, then Metal's
+  // release of what it was lent) and how the frames of the window left.
+  uint32_t _statSlotFrames;
+  uint64_t _statSlotTicks;
+  uint32_t _statDirect;
+  uint32_t _statCopied;
+  // Frames lent directly in a row, slots whose copy resources were released
+  // since then, and whether copyResourcesIdleHandler ran for this run.
+  uint32_t _directRun;
+  uint32_t _trimmedSlots;
+  BOOL _copyResourcesIdle;
 
   // Legacy presentation (fallback).
   VkSwapchainKHR _swapchain;
@@ -1386,12 +1402,19 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
   if (_device == VK_NULL_HANDLE) return;
   uint32_t index = _slot;
   LibretroVkSlot *slot = &_slots[index];
+  const uint64_t slotStart = mach_absolute_time();
   if (slot->submitted) {
     _waitForFences(_device, 1, &slot->fence, VK_TRUE, UINT64_MAX);
     slot->submitted = NO;
   }
   // Its previous frame may still be copied by Metal: not overwritten before.
   [self reclaimSlot:index];
+  _statSlotTicks += mach_absolute_time() - slotStart;
+  _statSlotFrames++;
+  // Idle now (fence waited, nothing lent): its copy resources can go.
+  if (_directRun >= LIBRETRO_VK_TRIM_DIRECT_FRAMES && self.copyResourcesIdleHandler != nil) {
+    [self releaseCopyResourcesOfIdleSlot:index];
+  }
   // Still pending only if it was never handed off; a newer frame has been.
   slot->pending = NO;
   _resetFences(_device, 1, &slot->fence);
@@ -1620,6 +1643,8 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
       _loggedDirect = YES;
       NSLog(@"[Libretro] Vulkan frames reach Metal directly (core image, no copy), %ux%u", slot->width, slot->height);
     }
+    if (_directRun < UINT32_MAX) _directRun++;
+    _statDirect++;
     dispatch_semaphore_t released = _slotReleased[index];
     _slotLent[index] = YES;
     __block BOOL once = NO;
@@ -1631,6 +1656,11 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
     [self noteReadBackWait:waited - start handOff:mach_absolute_time() - waited];
     return;
   }
+  // A copied frame: the copy resources are in use again.
+  _directRun = 0;
+  _trimmedSlots = 0;
+  _copyResourcesIdle = NO;
+  _statCopied++;
   LibretroVulkanBufferHandler bufferHandler = self.bufferHandler;
   id<MTLBuffer> metal = _slotMetal[index];
   if (bufferHandler != nil && metal != nil) {
@@ -1659,6 +1689,28 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
   [self noteReadBackWait:waited - start handOff:mach_absolute_time() - waited];
 }
 
+/// Releases the read-back buffer and conversion image of the idle slot
+/// `index` once frames are lent directly; when both slots are done, runs
+/// copyResourcesIdleHandler once for this run of direct frames.
+- (void)releaseCopyResourcesOfIdleSlot:(uint32_t)index {
+  if (_copyResourcesIdle || (_trimmedSlots & (1u << index)) != 0) return;
+  LibretroVkSlot *slot = &_slots[index];
+  VkDeviceSize bytes = slot->capacity;
+  if (slot->convertImage != VK_NULL_HANDLE) bytes += (VkDeviceSize)slot->convertWidth * slot->convertHeight * 4;
+  [self releaseBufferOfSlot:index];
+  [self releaseConvertImageOfSlot:index];
+  _trimmedSlots |= 1u << index;
+  void (^diagnostic)(NSString *) = self.diagnosticHandler;
+  if (diagnostic != nil && bytes > 0) {
+    diagnostic([NSString stringWithFormat:@"vulkan: copy resources of slot %u released after %u direct frames (%.1f MB)",
+                                          index, _directRun, (double)bytes / 1e6]);
+  }
+  if (_trimmedSlots != _slotMask) return;
+  _copyResourcesIdle = YES;
+  dispatch_block_t idle = self.copyResourcesIdleHandler;
+  if (idle != nil) idle();
+}
+
 - (void)flushPendingFrame {
   if (!_handOff || _device == VK_NULL_HANDLE) return;
   // Oldest first: `_slot` is the next slot to be recorded.
@@ -1679,10 +1731,28 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
         @"%.3f ms at most",
         _statFrames, (double)_statWaitTicks * milliseconds / _statFrames,
         (double)_statHandlerTicks * milliseconds / _statFrames, (double)_statMaxTicks * milliseconds);
+  void (^diagnostic)(NSString *) = self.diagnosticHandler;
+  if (diagnostic != nil) {
+    // slot_wait: start of the frame's hand-off (GPU two frames behind, then
+    // Metal still reading that slot); fence_wait: the previous frame's GPU
+    // work, the wait that shows a GPU-bound frame; handoff: the presenter.
+    diagnostic([NSString
+        stringWithFormat:@"[rb-perf] vulkan hand-off frames=%u direct=%u copied=%u slot_wait_ms=%.3f "
+                         @"fence_wait_ms=%.3f handoff_ms=%.3f max_ms=%.3f",
+                         _statFrames, _statDirect, _statCopied,
+                         _statSlotFrames > 0 ? (double)_statSlotTicks * milliseconds / _statSlotFrames : 0.0,
+                         (double)_statWaitTicks * milliseconds / _statFrames,
+                         (double)_statHandlerTicks * milliseconds / _statFrames,
+                         (double)_statMaxTicks * milliseconds]);
+  }
   _statFrames = 0;
   _statWaitTicks = 0;
   _statHandlerTicks = 0;
   _statMaxTicks = 0;
+  _statSlotFrames = 0;
+  _statSlotTicks = 0;
+  _statDirect = 0;
+  _statCopied = 0;
 }
 
 #pragma mark - Teardown

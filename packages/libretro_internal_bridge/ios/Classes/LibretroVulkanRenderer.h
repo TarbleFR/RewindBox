@@ -102,6 +102,24 @@ typedef void (^LibretroVulkanTextureHandler)(id<MTLTexture> texture, unsigned wi
 /// Preferred over both when the core keeps one image per sync index.
 @property(nonatomic, copy, nullable) LibretroVulkanTextureHandler textureHandler;
 
+/// Diagnostics for the session journal (nil: none, the default): every
+/// LIBRETRO_VK_HANDOFF_LOG_INTERVAL handed-off frames, a "[rb-perf] vulkan
+/// hand-off" line with how the frames reached Metal and the waits of the
+/// emulation thread after retro_run (the current slot's fence and Metal's
+/// release of its image, then the previous slot's fence: the GPU time the
+/// core's own counters cannot see), and a line when the copy resources are
+/// released. Emulation thread.
+@property(nonatomic, copy, nullable) void (^diagnosticHandler)(NSString *line);
+
+/// nil (the default): the copy path keeps its resources for the session.
+/// Set: once LIBRETRO_VK_TRIM_DIRECT_FRAMES frames in a row have been lent
+/// directly, each slot's read-back buffer (grown to the frame size by the
+/// first copied frames: 62 MB each for Azahar's 3600x4320 at launch) and
+/// conversion image are released when the slot is idle, then this block runs
+/// once, on the emulation thread, for the receiver to release its own copy
+/// resources. The copy path recreates them if a frame needs it again.
+@property(nonatomic, copy, nullable) dispatch_block_t copyResourcesIdleHandler;
+
 /// Instance, device, then hand-off resources (or the legacy surface and
 /// swapchain); call before context_reset.
 - (BOOL)prepare:(NSError *_Nullable *_Nullable)error;

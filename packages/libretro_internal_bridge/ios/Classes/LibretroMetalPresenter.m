@@ -79,6 +79,12 @@ static BOOL RectIsUsable(LibretroRect rect) {
          isfinite(rect.h);
 }
 
+/// A part of `texels` (along the picture's axes) drawn on fewer pixels along
+/// both of them (a pixel of tolerance for the fitted, rounded output).
+static BOOL MinifiedPart(LibretroSize texels, double outputAlongX, double outputAlongY) {
+  return texels.w > outputAlongX + 1.0 && texels.h > outputAlongY + 1.0;
+}
+
 /// `size` (layer drawable size, possibly fractional) describes a texture of
 /// width x height pixels.
 static BOOL SizeMatches(CGSize size, NSUInteger width, NSUInteger height) {
@@ -1433,6 +1439,19 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(id<MTLDevice> device, C
   return shared;
 }
 
+- (NSUInteger)releaseIdleUploadTextures {
+  NSUInteger released = 0;
+  for (NSInteger slot = 0; slot < LIBRETRO_UPLOAD_SLOTS; slot++) {
+    id<MTLTexture> texture = _uploads[slot];
+    // The kept frame stays for redraws; command buffers retain the others
+    // until they complete.
+    if (texture == nil || slot == _lastSlot || texture == _lastTexture) continue;
+    released += texture.allocatedSize;
+    _uploads[slot] = nil;
+  }
+  return released;
+}
+
 - (void)invalidateLastFrame {
   _lastTexture = nil;
   _lastWidth = 0;
@@ -1969,7 +1988,11 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(id<MTLDevice> device, C
       const LibretroRect source = LibretroRectIntersection(screens[index].source, LibretroRectUnit);
       SetPartUniforms(&uniforms, source, frameWidth, frameHeight, textureWidth, textureHeight, flipped);
       [encoder setFragmentTexture:texture atIndex:0];
-      [encoder setFragmentSamplerState:smooth ? _linear : _nearest atIndex:0];
+      // Azahar: a screen MetalFX refused because it is minified is averaged.
+      const LibretroSize texels = {source.w * frameWidth, source.h * frameHeight};
+      const BOOL minified = self.linearMinification &&
+                            MinifiedPart(texels, quarterTurn ? output.h : output.w, quarterTurn ? output.w : output.h);
+      [encoder setFragmentSamplerState:(smooth || minified) ? _linear : _nearest atIndex:0];
     }
     [encoder setVertexBytes:quad length:sizeof(quad) atIndex:0];
     [encoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
@@ -2032,6 +2055,8 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(id<MTLDevice> device, C
   [encoder setRenderPipelineState:pipeline];
   [encoder setFragmentTexture:texture atIndex:0];
   [encoder setFragmentSamplerState:(linear ? _linear : _nearest) atIndex:0];
+  // Azahar: per screen below, linear where the screen is minified.
+  const BOOL minifyLinear = self.linearMinification && _presetPipeline == nil;
 
   const unsigned rotation = self.rotation % 4;
   const BOOL quarterTurn = (rotation % 2) == 1;
@@ -2129,6 +2154,10 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(id<MTLDevice> device, C
       uniforms.parameters[index] = flatten ? 0.0f : parameters[index];
     }
 
+    if (minifyLinear) {
+      [encoder setFragmentSamplerState:(linear || MinifiedPart(texels, outputAlongX, outputAlongY)) ? _linear : _nearest
+                                atIndex:0];
+    }
     [encoder setVertexBytes:quad length:sizeof(quad) atIndex:0];
     [encoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
     [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];

@@ -1355,6 +1355,10 @@ static BOOL LibretroExtendedControllerConnected(void) {
   [self applyGeometry:av.geometry];
   _presenter.rotation = _host.rotation;
   _presenter.coreFPS = (float)(av.timing.fps > 1.0 ? av.timing.fps : 60.0);
+  // Azahar's internal resolution is usually above the screen's: its minified
+  // screens are averaged rather than decimated (the smoothing setting still
+  // decides enlargements). Other cores keep their sampling.
+  _presenter.linearMinification = [_configuration.coreId isEqualToString:@"azahar"];
   BOOL shadersAvailable = YES;
   if (_host.usesHardwareRendering) {
     BOOL prepared = NO;
@@ -1379,7 +1383,22 @@ static BOOL LibretroExtendedControllerConnected(void) {
       // Preferred: the read-back memory is copied to the texture on the GPU
       // (Azahar at 7x: 37.6 MB per frame never copied by the CPU).
       LibretroSessionJournal *handOffJournal = _journal;
+      // Azahar: every change of path or size is noted (a resolution or
+      // composition change falls back to the copy for a few frames), not only
+      // the first frame of each path; the size is the frame's own, handed
+      // off one frame after the core drew it.
+      const BOOL azahar = [_configuration.coreId isEqualToString:@"azahar"];
       __block BOOL noted = NO;
+      __block unsigned notedPath = 0;
+      __block unsigned notedWidth = 0;
+      __block unsigned notedHeight = 0;
+      BOOL (^handOffChanged)(unsigned, unsigned, unsigned) = ^BOOL(unsigned path, unsigned width, unsigned height) {
+        if (notedPath == path && notedWidth == width && notedHeight == height) return NO;
+        notedPath = path;
+        notedWidth = width;
+        notedHeight = height;
+        return YES;
+      };
       _vulkan.bufferHandler = ^(id<MTLBuffer> buffer, unsigned width, unsigned height, size_t bytesPerRow,
                                 MTLPixelFormat pixelFormat, dispatch_block_t released) {
         LibretroMetalPresenter *presenter = weakPresenter;
@@ -1387,7 +1406,7 @@ static BOOL LibretroExtendedControllerConnected(void) {
           released();
           return;
         }
-        if (!noted) {
+        if (azahar ? handOffChanged(1, width, height) : !noted) {
           noted = YES;
           [handOffJournal note:[NSString stringWithFormat:@"vulkan: frames reach Metal by a GPU copy (%ux%u)", width,
                                                           height]];
@@ -1408,19 +1427,37 @@ static BOOL LibretroExtendedControllerConnected(void) {
           released();
           return;
         }
-        if (!notedDirect) {
+        if (azahar ? handOffChanged(2, width, height) : !notedDirect) {
           notedDirect = YES;
           [handOffJournal note:[NSString stringWithFormat:@"vulkan: frames reach Metal directly, no copy (%ux%u)", width,
                                                           height]];
         }
         [presenter presentTexture:texture width:width height:height flipped:NO completion:released];
       };
+      if (azahar) {
+        // Waits of the emulation thread on the GPU and on Metal after
+        // retro_run, beside the core's [rb-perf] line.
+        _vulkan.diagnosticHandler = ^(NSString *line) {
+          [handOffJournal note:line];
+        };
+        // The first frames (before the skin's layout gives the composition
+        // scale) are copied at full size; once frames are lent directly,
+        // the copy buffers and the upload textures they grew are released.
+        _vulkan.copyResourcesIdleHandler = ^{
+          LibretroMetalPresenter *presenter = weakPresenter;
+          const NSUInteger released = presenter != nil ? [presenter releaseIdleUploadTextures] : 0;
+          [handOffJournal note:[NSString stringWithFormat:@"vulkan: copy path idle, %.1f MB of upload textures released",
+                                                          (double)released / 1e6]];
+        };
+      }
       prepared = [_vulkan prepare:&error];
       if (prepared && !_vulkan.handsOffFrames) {
         // Legacy presentation on the layer: no screens, format or shaders.
         _vulkan.frameHandler = nil;
         _vulkan.bufferHandler = nil;
         _vulkan.textureHandler = nil;
+        _vulkan.diagnosticHandler = nil;
+        _vulkan.copyResourcesIdleHandler = nil;
         shadersAvailable = NO;
         NSLog(@"[Libretro] Vulkan frames cannot reach Metal: legacy presentation without screens or shaders");
         __weak LibretroSession *weakSelf = self;
@@ -1640,6 +1677,8 @@ static BOOL LibretroExtendedControllerConnected(void) {
       vulkan.frameHandler = nil;
       vulkan.bufferHandler = nil;
       vulkan.textureHandler = nil;
+      vulkan.diagnosticHandler = nil;
+      vulkan.copyResourcesIdleHandler = nil;
       [vulkan waitIdle];
       // The last frame may be the core's own image, about to be destroyed.
       [presenter invalidateLastFrame];
