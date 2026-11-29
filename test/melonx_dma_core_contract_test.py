@@ -154,7 +154,7 @@ parser.add_argument('--archive', type=Path, help='Delivered 614 Core artifact (a
 args = parser.parse_args()
 checks = 0
 ARGS = ['{baseline}', '--candidate-source', '{candidate}']
-CONTROLS = {'bindless-array-deltas': 'delivered611', 'fragmented-reads': 'delivered609', 'performance-diagnostics': 'ada',
+CONTROLS = {'array-snapshot-classes': 'delivered', 'tracking-delegates': 'delivered', 'bindless-array-deltas': 'delivered611', 'fragmented-reads': 'delivered609', 'performance-diagnostics': 'ada',
             'binding-data-snapshots': 'delivered611', 'hogwarts-dma-copies': 'delivered', 'pipeline-checkpoint': 'ada',
             # Build 631: the fixtures whose receipts declare DescriptorSetUpdater.cs or TextureArray.cs, on the final source.
             'scalar-texture-descriptors': 'delivered', 'fallback-descriptor-scratch': 'delivered',
@@ -785,7 +785,9 @@ if not args.helpers_only:
     # storage (adapt_shader_cache_parallel_read).
     CHANGES.update({'src/Ryujinx.Cpu/LightningJit/Translator.cs', 'src/Ryujinx.Cpu/LightningJit/Cache/DualMappedNoWxCache.cs',
                     'src/Ryujinx.Memory/DualMappedJitAllocator.cs', C826_GUEST_STORAGE})
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 151 and
+    # IPA 854 phase 2: the three array set commands, the memory tracker and the texture group handle (156).
+    CHANGES.update({'src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs', 'src/Ryujinx.Graphics.GAL/Multithreading/Commands/ImageArray/ImageArraySetImagesCommand.cs', 'src/Ryujinx.Memory/Tracking/MemoryTracking.cs', 'src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetTexturesCommand.cs', 'src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetSamplersCommand.cs'})
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 156 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -973,7 +975,10 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_hogwarts_853_stability.py',
                                                      # IPA 854: replay of drawn programs, audio catch-up bounds.
                                                      'build-utils/melonx/adapt_replay_active_programs.py',
-                                                     'build-utils/melonx/adapt_audio_catchup_bounds.py'} and
+                                                     'build-utils/melonx/adapt_audio_catchup_bounds.py',
+                                                     # IPA 854 phase 2: delta run slabs, tracking delegates.
+                                                     'build-utils/melonx/adapt_array_snapshot_classes.py',
+                                                     'build-utils/melonx/adapt_tracking_delegates.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1052,7 +1057,8 @@ if not args.helpers_only:
     # Second lot after IPA 821: four adapters join them (289); DiskCacheGuestStorage.cs joins the members (250), the
     # seven other files they edit are members already.
     # After IPA 854: two adapters join them (297); the two files they edit are members already.
-    check(len(frozen['preparationInputs']) == 297 and len(frozen['preparedMembers']) == 250, 'Wrong final composition')
+    # IPA 854 phase 2: two adapters join them (299); the ten files they edit are members already.
+    check(len(frozen['preparationInputs']) == 299 and len(frozen['preparedMembers']) == 250, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and

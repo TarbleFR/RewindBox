@@ -17,6 +17,9 @@ STATE = probe.STATE
 SCHEDULER = "src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs"
 
 PREIMAGES = {'src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs': 'f8edb075d47dc0f58a424ebfe0a4c3f37d07b7aa96353a57fcf770b9b6e7502b', 'src/Ryujinx.Graphics.Vulkan/PipelineState.cs': '2d1442ee6d825ff56f4789bc817fa13ea7e6e711d970517c2a0dd510bd601011', 'src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs': '345b6fd3a444bfdc5f3e1f4184cf105b0d223a7ab43a45bb0b9f5ad2502ad2c2'}
+# The files this adapter pins before it runs, under the name every other adapter uses (melonx_adapter_control,
+# test/melonx_adapter_preimages.py and the composition of later fixtures read BASELINE).
+BASELINE = PREIMAGES
 RESTORED = {'src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs': '0520e1157fa71a50fa064620f20d095b9f973dd0a2cb48cc088a5e562ff9a856', 'src/Ryujinx.Graphics.Vulkan/PipelineState.cs': '7ad152350e51618bf6bb0fae4778659068a212192fa06ee499ccd3dda4ccdbf7', 'src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs': '77c30aedcb3f058e0af27ef19ed1ff08e602ff7389c186379dcd9257bed54efc'}
 
 FAIRNESS = (

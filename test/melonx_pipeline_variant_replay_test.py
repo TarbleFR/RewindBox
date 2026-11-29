@@ -227,17 +227,25 @@ if 'adapt_compute_warmup_demand' in LOT_PRESENT:
     demand_scheduler = final_scheduler
     if 'adapt_draw_wait_lanes' in control_tools.ORDER:
         import adapt_draw_wait_lanes as draw_wait  # noqa: E402
-        for path, old, new in reversed(draw_wait.PAIRS):
-            if path == SCHEDULER:
-                check(demand_scheduler.count(new) == 1, 'adapt_draw_wait_lanes: each replacement once in ' + SCHEDULER)
-                demand_scheduler = demand_scheduler.replace(new, old)
+        # Since IPA 853, adapt_restore_hogwarts_warmup rewrites parts of this file after adapt_draw_wait_lanes (TryTake's
+        # fallback chain, BeginDrawWait), so its replacements can no longer be undone in the final text. The file as
+        # adapt_draw_wait_lanes found it is taken from the recorded preimages when they hold its pinned bytes.
+        stored = control_tools.PREIMAGES / 'adapt_draw_wait_lanes' / SCHEDULER
+        if stored.is_file() and sha(stored) == draw_wait.BASELINE[SCHEDULER]:
+            demand_scheduler = stored.read_text(encoding='utf-8-sig')
+        else:
+            for path, old, new in reversed(draw_wait.PAIRS):
+                if path == SCHEDULER:
+                    check(demand_scheduler.count(new) == 1, 'adapt_draw_wait_lanes: each replacement once in ' + SCHEDULER)
+                    demand_scheduler = demand_scheduler.replace(new, old)
     check(demand_scheduler.count(compute_demand.TAKE_NEW) == 1 and demand_scheduler.count(compute_demand.FIELD_NEW) == 1 and
           final_scheduler.count('_demandThreadWaiting') == (compute_demand.FIELD_NEW + compute_demand.TAKE_NEW).count('_demandThreadWaiting'),
           'compute warm-up demand: the demand-queue rule is the final scheduler\'s TryTake (the flag is read and set there only)')
 if 'adapt_queued_variant_record' in LOT_PRESENT:
+    # adapt_render_thread_compile_relief (later) nests this block one level deeper: the indentation is not compared.
     check(final_draws.count('RenderStageTimer.AsyncQueuedSkips++;') == 1 and final_draws.count('RenderStageTimer.AsyncSkips++;') == 3 and
-          ('RenderStageTimer.AsyncSkips++; // RewindBox (adapt_pipeline_failure_identity)\n'
-           '                                RenderStageTimer.AsyncQueuedSkips++;') in final_draws,
+          re.search(r'RenderStageTimer\.AsyncSkips\+\+; // RewindBox \(adapt_pipeline_failure_identity\)\n +'
+                    r'RenderStageTimer\.AsyncQueuedSkips\+\+;', final_draws) is not None,
           'queued record: the queued-state skip is counted with its async skip, the two other skips are shader modules not ready')
     compile_queued = member(final_program, 'private async Task CompileQueuedGraphicsPipeline(')
     check(compile_queued.count('NoteQueuedVariant(ref state, pipeline, colorSlots, compileTicks);') == 1 and

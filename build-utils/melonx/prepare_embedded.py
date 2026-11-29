@@ -260,6 +260,8 @@ from adapt_restore_hogwarts_warmup import apply as adapt_restore_hogwarts_warmup
 from adapt_hogwarts_853_stability import apply as adapt_hogwarts_853_stability
 from adapt_replay_active_programs import apply as adapt_replay_active_programs
 from adapt_audio_catchup_bounds import apply as adapt_audio_catchup_bounds
+from adapt_array_snapshot_classes import apply as adapt_array_snapshot_classes
+from adapt_tracking_delegates import apply as adapt_tracking_delegates
 
 
 def replace_once(path, old, new):
@@ -821,6 +823,8 @@ def main():
     adapted += adapt_hogwarts_853_stability(source)
     adapted += adapt_replay_active_programs(source)
     adapted += adapt_audio_catchup_bounds(source)
+    adapted += adapt_array_snapshot_classes(source)
+    adapted += adapt_tracking_delegates(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -990,7 +994,7 @@ def main():
                  'adapt_deferred_release_roots.py', 'adapt_render_thread_compile_relief.py',
                  'adapt_guest_start_during_shader_load.py', 'adapt_shader_code_table_load.py',
                  'adapt_variant_journal_capacity.py', 'adapt_jit_arena_usage_journal.py',
-                 'adapt_bgc_suspension_pending.py', 'adapt_shader_cache_parallel_read.py', 'adapt_descriptor_pool_capacity.py', 'adapt_pipeline_probe_contention.py', 'adapt_hogwarts_steady_path.py', 'adapt_cache_fence_efficiency.py', 'adapt_restore_hogwarts_warmup.py', 'adapt_hogwarts_853_stability.py', 'adapt_replay_active_programs.py', 'adapt_audio_catchup_bounds.py']:
+                 'adapt_bgc_suspension_pending.py', 'adapt_shader_cache_parallel_read.py', 'adapt_descriptor_pool_capacity.py', 'adapt_pipeline_probe_contention.py', 'adapt_hogwarts_steady_path.py', 'adapt_cache_fence_efficiency.py', 'adapt_restore_hogwarts_warmup.py', 'adapt_hogwarts_853_stability.py', 'adapt_replay_active_programs.py', 'adapt_audio_catchup_bounds.py', 'adapt_array_snapshot_classes.py', 'adapt_tracking_delegates.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'

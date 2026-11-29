@@ -90,8 +90,12 @@ control_text = (CONTROL / adapter.MANAGER).read_text(encoding='utf-8-sig')
 POST = WORK / 'post'
 postimage('adapt_variant_replay_all', FINAL_SOURCE, POST)
 candidate_text = (POST / adapter.MANAGER).read_text(encoding='utf-8-sig')
-check(member(candidate_text, 'internal void Pump()') == member((FINAL_SOURCE / adapter.MANAGER).read_text(encoding='utf-8-sig'), 'internal void Pump()'),
-      'the final preparation keeps this adapter\'s Pump')
+# Later adapters edit Pump itself (adapt_hogwarts_pipeline_replay: the primary cache gate; adapt_replay_active_programs:
+# the active list and the used-replay credit), so the final Pump is no longer this adapter's text: what must remain is
+# this adapter's effect, the session cap read where it left it.
+check('Replayed + ReplayFailed + _inFlight >= MaxReplaysPerSession' in
+      member((FINAL_SOURCE / adapter.MANAGER).read_text(encoding='utf-8-sig'), 'internal void Pump()'),
+      'the final preparation\'s Pump still applies this adapter\'s cap')
 check(sha(CONTROL / adapter.MANAGER) == adapter.BASELINE[adapter.MANAGER], 'control is the Core 723 preparation')
 rebuilt = control_text
 for old, new in adapter.PAIRS:
