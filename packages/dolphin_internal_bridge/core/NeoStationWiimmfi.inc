@@ -4,7 +4,10 @@
 #include "Common/IOFile.h"
 #include "Common/SettingsHandler.h"
 #include "Common/Version.h"
+#include <cctype>
+#include <initializer_list>
 #include <stdexcept>
+#include <string_view>
 
 extern "C" bool neostation_dolphin_wiimmfi_tls_files_valid(const std::string& root);
 
@@ -14,6 +17,201 @@ std::atomic<bool> g_wiimmfi_cancel{false};
 std::atomic<int> g_wiimmfi_progress{0}; // reading 0..100, extracting 1000..1100
 std::atomic<int32_t> g_wiimmfi_nand_stage{0}; // 1 armed, 2 verified before IOS, negative: refused
 std::array<std::atomic<uint32_t>, 9> g_wiimmfi_network_events{};
+
+// WIIMMFI_ENDPOINT_ROLES_BEGIN
+// Coarse roles of the game's own Nintendo WFC endpoints. Host names and
+// addresses stay in this process; only these roles and counters are exported.
+constexpr int32_t kWiimmfiRoleNone = 0;
+constexpr int32_t kWiimmfiRoleConnectionTest = 1;
+constexpr int32_t kWiimmfiRoleAuthentication = 2;  // NAS: nas/naswii
+constexpr int32_t kWiimmfiRoleProfile = 3;         // GameSpy presence and login: gpcm
+constexpr int32_t kWiimmfiRoleSearch = 4;          // GameSpy profile search: gpsp
+constexpr int32_t kWiimmfiRolePresence = 5;        // QR2 availability and heartbeats
+constexpr int32_t kWiimmfiRoleNatNegotiation = 6;
+constexpr int32_t kWiimmfiRoleBrowser = 7;         // room/server list
+constexpr int32_t kWiimmfiRoleStatistics = 8;
+constexpr int32_t kWiimmfiRoleStorage = 9;
+constexpr int32_t kWiimmfiRoleOtherServer = 10;
+constexpr int32_t kWiimmfiRolePeer = 11;           // datagram address no lookup produced: another player
+constexpr int32_t kWiimmfiRoleCount = 12;
+constexpr int32_t kWiimmfiMetricAttempt = 0;
+constexpr int32_t kWiimmfiMetricFailure = 1;
+constexpr int32_t kWiimmfiMetricSent = 2;
+constexpr int32_t kWiimmfiMetricReceived = 3;
+constexpr int32_t kWiimmfiMetricCount = 4;
+// Name lookups by provider: Wiimmfi, original Nintendo/GameSpy service, other.
+constexpr int32_t kWiimmfiProviderWiimmfi = 0;
+constexpr int32_t kWiimmfiProviderOriginal = 1;
+constexpr int32_t kWiimmfiProviderOther = 2;
+constexpr int32_t kWiimmfiProviderCount = 3;
+std::array<std::atomic<uint32_t>, kWiimmfiRoleCount * kWiimmfiMetricCount> g_wiimmfi_role_events{};
+// Latest outcome before any reply: 1 contacted (a retry waits again), 3 failed.
+std::array<std::atomic<int32_t>, kWiimmfiRoleCount> g_wiimmfi_role_last{};
+std::array<std::atomic<uint32_t>, kWiimmfiProviderCount * 2> g_wiimmfi_lookup_events{};
+// role << 32 | IPv4 address in network order: one atomic word, never a torn pair.
+std::array<std::atomic<uint64_t>, 32> g_wiimmfi_endpoints{};
+std::atomic<uint32_t> g_wiimmfi_endpoint_cursor{0};
+// 1 << 63 | role << 32 | host socket, recorded when the game connects it.
+std::array<std::atomic<uint64_t>, 32> g_wiimmfi_socket_roles{};
+std::atomic<uint32_t> g_wiimmfi_socket_cursor{0};
+
+void DOLWiimmfiResetEndpoints()
+{
+  for (auto& counter : g_wiimmfi_role_events) counter = 0;
+  for (auto& last : g_wiimmfi_role_last) last = 0;
+  for (auto& counter : g_wiimmfi_lookup_events) counter = 0;
+  for (auto& entry : g_wiimmfi_endpoints) entry = 0;
+  for (auto& entry : g_wiimmfi_socket_roles) entry = 0;
+  g_wiimmfi_endpoint_cursor = 0;
+  g_wiimmfi_socket_cursor = 0;
+}
+
+void DOLWiimmfiCount(int32_t role, int32_t metric)
+{
+  if (role <= kWiimmfiRoleNone || role >= kWiimmfiRoleCount) return;
+  g_wiimmfi_role_events[role * kWiimmfiMetricCount + metric].fetch_add(1, std::memory_order_relaxed);
+  if (metric != kWiimmfiMetricReceived)
+    g_wiimmfi_role_last[role].store(metric == kWiimmfiMetricFailure ? 3 : 1, std::memory_order_relaxed);
+}
+
+bool DOLWiimmfiInDomain(std::string_view host, std::string_view domain)
+{
+  return host == domain ||
+         (host.size() > domain.size() &&
+          host.compare(host.size() - domain.size(), domain.size(), domain) == 0 &&
+          host[host.size() - domain.size() - 1] == '.');
+}
+
+int32_t DOLWiimmfiHostRole(const char* name, int32_t* provider)
+{
+  std::string host = name ? std::string(name, strnlen(name, 255)) : std::string{};
+  for (char& c : host) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  while (!host.empty() && host.back() == '.') host.pop_back();
+  *provider = DOLWiimmfiInDomain(host, "wiimmfi.de") ? kWiimmfiProviderWiimmfi :
+      DOLWiimmfiInDomain(host, "nintendowifi.net") || DOLWiimmfiInDomain(host, "gamespy.com") ?
+      kWiimmfiProviderOriginal : kWiimmfiProviderOther;
+  if (host.empty()) return kWiimmfiRoleNone;
+  const std::string_view view(host);
+  for (size_t start = 0, index = 0;; ++index)
+  {
+    const size_t end = view.find('.', start);
+    const std::string_view label =
+        view.substr(start, end == std::string_view::npos ? std::string_view::npos : end - start);
+    if (index == 0 && label == "conntest") return kWiimmfiRoleConnectionTest;
+    if (label == "nas" || label == "naswii") return kWiimmfiRoleAuthentication;
+    if (label == "gpcm") return kWiimmfiRoleProfile;
+    if (label == "gpsp") return kWiimmfiRoleSearch;
+    if (label == "available" || label == "master") return kWiimmfiRolePresence;
+    if (label.substr(0, 6) == "natneg") return kWiimmfiRoleNatNegotiation;
+    if (label.size() > 2 && label.substr(0, 2) == "ms" &&
+        std::all_of(label.begin() + 2, label.end(), [](char c) { return c >= '0' && c <= '9'; }))
+      return kWiimmfiRoleBrowser;
+    if (label == "gamestats" || label == "gamestats2") return kWiimmfiRoleStatistics;
+    if (label == "sake") return kWiimmfiRoleStorage;
+    if (end == std::string_view::npos) break;
+    start = end + 1;
+  }
+  return kWiimmfiRoleOtherServer;
+}
+
+// Port in host order. GameSpy services keep fixed ports even when several
+// names share one address.
+int32_t DOLWiimmfiPortRole(uint16_t port, bool tcp)
+{
+  if (tcp)
+  {
+    if (port == 29900) return kWiimmfiRoleProfile;
+    if (port == 29901) return kWiimmfiRoleSearch;
+    if (port == 28910) return kWiimmfiRoleBrowser;
+    if (port == 29920) return kWiimmfiRoleStatistics;
+  }
+  else
+  {
+    if (port == 27900) return kWiimmfiRolePresence;
+    if (port == 27901) return kWiimmfiRoleNatNegotiation;
+  }
+  return kWiimmfiRoleNone;
+}
+
+// IPv4 address in network order, port in host order.
+int32_t DOLWiimmfiEndpointRole(uint32_t address, uint16_t port, bool tcp)
+{
+  if (const int32_t by_port = DOLWiimmfiPortRole(port, tcp)) return by_port;
+  if (!address) return kWiimmfiRoleNone;
+  // The newest lookup that produced this address names the service.
+  const uint32_t newest = g_wiimmfi_endpoint_cursor.load(std::memory_order_relaxed);
+  for (uint32_t back = 1; back <= g_wiimmfi_endpoints.size(); ++back)
+  {
+    const uint64_t entry =
+        g_wiimmfi_endpoints[(newest - back) % g_wiimmfi_endpoints.size()].load(std::memory_order_relaxed);
+    if (entry && static_cast<uint32_t>(entry) == address) return static_cast<int32_t>(entry >> 32);
+  }
+  // Datagrams to an address that no lookup produced are peer-to-peer play.
+  return tcp ? kWiimmfiRoleOtherServer : kWiimmfiRolePeer;
+}
+
+void DOLWiimmfiRememberSocket(int32_t fd, int32_t role)
+{
+  const uint64_t entry = (uint64_t{1} << 63) |
+      (static_cast<uint64_t>(static_cast<uint32_t>(role)) << 32) | static_cast<uint32_t>(fd);
+  for (auto& slot : g_wiimmfi_socket_roles)
+  {
+    const uint64_t value = slot.load(std::memory_order_relaxed);
+    if (value && static_cast<uint32_t>(value) == static_cast<uint32_t>(fd))
+    {
+      slot.store(entry, std::memory_order_relaxed);
+      return;
+    }
+  }
+  g_wiimmfi_socket_roles[g_wiimmfi_socket_cursor.fetch_add(1, std::memory_order_relaxed) %
+                         g_wiimmfi_socket_roles.size()].store(entry, std::memory_order_relaxed);
+}
+
+int32_t DOLWiimmfiSocketRole(int32_t fd)
+{
+  for (const auto& slot : g_wiimmfi_socket_roles)
+  {
+    const uint64_t value = slot.load(std::memory_order_relaxed);
+    if (value && static_cast<uint32_t>(value) == static_cast<uint32_t>(fd))
+      return static_cast<int32_t>((value >> 32) & 0x7fffffff);
+  }
+  return kWiimmfiRoleNone;
+}
+
+// Ordered steps: 0 Wii network settings read, 1 Wiimmfi names resolved,
+// 2 authentication server, 3 profile server, 4 matchmaking, 5 other players.
+// State: 0 not observed, 1 contacted and waiting for a reply, 2 reply
+// received, 3 latest attempt failed without any reply. A reply is not a login
+// or matchmaking success.
+int32_t DOLWiimmfiStepState(int32_t step)
+{
+  const auto state = [](std::initializer_list<int32_t> roles) {
+    bool waiting = false, failed = false;
+    for (const int32_t role : roles)
+    {
+      if (g_wiimmfi_role_events[role * kWiimmfiMetricCount + kWiimmfiMetricReceived].load(
+              std::memory_order_relaxed))
+        return 2;
+      const int32_t last = g_wiimmfi_role_last[role].load(std::memory_order_relaxed);
+      waiting = waiting || last == 1;
+      failed = failed || last == 3;
+    }
+    return waiting ? 1 : failed ? 3 : 0;
+  };
+  switch (step)
+  {
+  case 0: return g_wiimmfi_network_events[8].load(std::memory_order_relaxed) ? 2 : 0;
+  case 1:
+    return g_wiimmfi_lookup_events[kWiimmfiProviderWiimmfi * 2].load(std::memory_order_relaxed) ? 2 :
+           g_wiimmfi_lookup_events[kWiimmfiProviderWiimmfi * 2 + 1].load(std::memory_order_relaxed) ? 3 : 0;
+  case 2: return state({kWiimmfiRoleAuthentication});
+  case 3: return state({kWiimmfiRoleProfile, kWiimmfiRoleSearch});
+  case 4: return state({kWiimmfiRolePresence, kWiimmfiRoleBrowser, kWiimmfiRoleNatNegotiation});
+  case 5: return state({kWiimmfiRolePeer});
+  default: return 0;
+  }
+}
+// WIIMMFI_ENDPOINT_ROLES_END
 
 bool DOLWiimmfiNANDReady(const std::string& root)
 {
@@ -54,7 +252,7 @@ bool DOLWiimmfiNANDReady(const std::string& root)
 }
 
 extern "C" __attribute__((visibility("default")))
-int32_t neostation_dolphin_wiimmfi_abi() { return 5; }
+int32_t neostation_dolphin_wiimmfi_abi() { return 6; }
 
 extern "C" __attribute__((visibility("default")))
 const char* neostation_dolphin_wiimmfi_core_revision() { return Common::GetScmRevGitStr().c_str(); }
@@ -83,10 +281,67 @@ extern "C" void neostation_dolphin_wiimmfi_observe(int32_t event)
     g_wiimmfi_network_events[event].fetch_add(1, std::memory_order_relaxed);
 }
 
+// Name lookups made by the game. The name and its addresses are classified
+// here and are neither logged nor exported.
+extern "C" void neostation_dolphin_wiimmfi_observe_lookup(const char* host, const uint32_t* addresses,
+                                                          uint32_t count)
+{
+  if (!neostation_dolphin_wiimmfi_network_allowed()) return;
+  neostation_dolphin_wiimmfi_observe(count ? 0 : 1);
+  int32_t provider = kWiimmfiProviderOther;
+  const int32_t role = DOLWiimmfiHostRole(host, &provider);
+  if (role == kWiimmfiRoleNone) return;
+  if (role != kWiimmfiRoleConnectionTest)
+    g_wiimmfi_lookup_events[provider * 2 + (count ? 0 : 1)].fetch_add(1, std::memory_order_relaxed);
+  if (!count) DOLWiimmfiCount(role, kWiimmfiMetricFailure);
+  for (uint32_t index = 0; addresses && index < count && index < 8; ++index)
+  {
+    if (!addresses[index]) continue;
+    const uint32_t slot = g_wiimmfi_endpoint_cursor.fetch_add(1, std::memory_order_relaxed);
+    g_wiimmfi_endpoints[slot % g_wiimmfi_endpoints.size()].store(
+        (static_cast<uint64_t>(static_cast<uint32_t>(role)) << 32) | addresses[index],
+        std::memory_order_relaxed);
+  }
+}
+
+// status: 0 connected, 1 still connecting, 2 refused or failed.
+extern "C" void neostation_dolphin_wiimmfi_observe_connect(int32_t fd, uint32_t address, uint16_t port,
+                                                           bool tcp, int32_t status)
+{
+  if (!neostation_dolphin_wiimmfi_network_allowed()) return;
+  const int32_t role = DOLWiimmfiEndpointRole(address, port, tcp);
+  DOLWiimmfiRememberSocket(fd, role);
+  DOLWiimmfiCount(role, kWiimmfiMetricAttempt);
+  if (status == 2) DOLWiimmfiCount(role, kWiimmfiMetricFailure);
+}
+
+// result: bytes moved, 0 when nothing moved, negative after a socket error.
+// A datagram address names its endpoint; 0 uses the connected socket's role.
+extern "C" void neostation_dolphin_wiimmfi_observe_transfer(int32_t fd, uint32_t address, uint16_t port,
+                                                            bool tcp, bool sent, int32_t result)
+{
+  if (!result || !neostation_dolphin_wiimmfi_network_allowed()) return;
+  const int32_t role = address ? DOLWiimmfiEndpointRole(address, port, tcp) : DOLWiimmfiSocketRole(fd);
+  DOLWiimmfiCount(role, result < 0 ? kWiimmfiMetricFailure :
+                        sent ? kWiimmfiMetricSent : kWiimmfiMetricReceived);
+}
+
+extern "C" void neostation_dolphin_wiimmfi_observe_socket_failure(int32_t fd)
+{
+  if (neostation_dolphin_wiimmfi_network_allowed())
+    DOLWiimmfiCount(DOLWiimmfiSocketRole(fd), kWiimmfiMetricFailure);
+}
+
 extern "C" __attribute__((visibility("default")))
 int32_t neostation_dolphin_wiimmfi_diagnostic(int32_t field)
 {
   if (field == -1) return g_wiimmfi_nand_stage.load();
+  // ABI 6: 16-21 step states, 24-29 lookups by provider, 32-79 role counters.
+  if (field >= 16 && field < 22) return DOLWiimmfiStepState(field - 16);
+  if (field >= 24 && field < 24 + static_cast<int32_t>(g_wiimmfi_lookup_events.size()))
+    return static_cast<int32_t>(g_wiimmfi_lookup_events[field - 24].load(std::memory_order_relaxed));
+  if (field >= 32 && field < 32 + static_cast<int32_t>(g_wiimmfi_role_events.size()))
+    return static_cast<int32_t>(g_wiimmfi_role_events[field - 32].load(std::memory_order_relaxed));
   if (field < 0 || static_cast<size_t>(field) >= g_wiimmfi_network_events.size()) return 0;
   return static_cast<int32_t>(g_wiimmfi_network_events[field].load(std::memory_order_relaxed));
 }
@@ -146,6 +401,7 @@ int32_t neostation_dolphin_wiimmfi_configure(int32_t enabled)
   if (enabled)
   {
     for (auto& counter : g_wiimmfi_network_events) counter = 0;
+    DOLWiimmfiResetEndpoints();
     g_wiimmfi_nand_stage = 0;
     const std::string root = g_user_directory + "/Wii";
     if (!g_initialized || !DOLWiimmfiNANDReady(root)) { g_wiimmfi_nand_stage = -1; return 0; }

@@ -31,17 +31,66 @@ abstract final class WiimmfiService {
   static Future<Map<String, dynamic>> settings() async =>
       (await _store()).load();
 
-  static Future<Map<String, dynamic>> status() async {
+  static Future<Map<String, dynamic>> status({
+    bool includeNetworkPath = false,
+  }) async {
     try {
       final root = await DolphinInternalV2Service.rootDirectory();
       return await _channel.invokeMapMethod<String, dynamic>('wiimmfiStatus', {
             'nandDirectory': p.join(root.path, 'User', 'Wii'),
+            if (includeNetworkPath) 'includeNetworkPath': true,
           }) ??
           {'supported': false, 'nandRecognized': false};
     } on MissingPluginException {
       return {'supported': false, 'nandRecognized': false};
     }
   }
+
+  // Wii images live in the app container, whose path iOS can change when the
+  // app is updated or reinstalled (see IosLibraryRootRelocation). The part
+  // below the private Dolphin library identifies the same declared image.
+  static const _libraryMarker = '/NeoStation/Dolphin/Library/wii/';
+
+  static String? _libraryRelative(String path) {
+    final normalized = p.posix.normalize(path.replaceAll(r'\', '/'));
+    final index = normalized.lastIndexOf(_libraryMarker);
+    if (index < 0) return null;
+    final relative = normalized.substring(index + _libraryMarker.length);
+    return relative.isEmpty ? null : relative;
+  }
+
+  /// The declaration of [gamePath]: its exact key, or the same library file
+  /// declared before iOS moved the app container. The fingerprint and native
+  /// identity are still verified before any online launch.
+  static Map<String, dynamic>? declarationFor(
+    Map<String, dynamic>? settings,
+    String gamePath,
+  ) {
+    final images = settings?['images'];
+    if (images is! Map) return null;
+    final key = p.normalize(p.absolute(gamePath));
+    final exact = images[key];
+    if (exact is Map) return Map<String, dynamic>.from(exact);
+    final relative = _libraryRelative(key);
+    if (relative == null) return null;
+    Map<String, dynamic>? newest;
+    for (final entry in images.entries) {
+      final value = entry.value;
+      if (value is! Map || _libraryRelative('${entry.key}') != relative) {
+        continue;
+      }
+      if (newest == null ||
+          '${value['registeredAt']}'.compareTo('${newest['registeredAt']}') >
+              0) {
+        newest = Map<String, dynamic>.from(value);
+      }
+    }
+    return newest;
+  }
+
+  /// Mode of the most recent Dolphin Wii launch in this app session, for the
+  /// diagnostic: 'online', 'offline' or 'offlineUndeclaredCopy'.
+  static String? lastLaunchMode;
 
   static Future<void> setEnabled(bool value) =>
       DolphinInternalV2Service.withSystemMutation(() async {
@@ -245,23 +294,43 @@ abstract final class WiimmfiService {
     await store.save({...state, 'images': images});
   });
 
-  static Future<bool> prepareLaunch(String gamePath, {bool? requested}) async {
+  static Future<bool> prepareLaunch(String gamePath, {bool? requested}) async =>
+      (await launchPlan(gamePath, requested: requested)).online;
+
+  /// Whether this Wii launch goes online and, when it stays offline although
+  /// Wiimmfi is enabled for another copy of the same game, the session notice.
+  static Future<({bool online, String? notice})> launchPlan(
+    String gamePath, {
+    bool? requested,
+  }) async {
     if (requested == false) {
       final readiness = await status();
-      if (readiness['supported'] != true && readiness['abi'] != 4) {
+      final abi = readiness['abi'];
+      // Every Core from ABI 4 blocks the Wii network offline.
+      if (readiness['supported'] != true && !(abi is int && abi >= 4)) {
         throw const WiimmfiException('engineUnavailable');
       }
-      return false;
+      lastLaunchMode = 'offline';
+      return (online: false, notice: null);
     }
     final state = await settings();
     if (state['enabled'] != true) {
       if (requested == true) throw const WiimmfiException('disabled');
-      return false;
+      lastLaunchMode = 'offline';
+      return (online: false, notice: null);
     }
-    final receipt = (state['images'] as Map)[p.normalize(p.absolute(gamePath))];
-    if (receipt is! Map) {
+    final receipt = declarationFor(state, gamePath);
+    if (receipt == null) {
       if (requested == true) throw const WiimmfiException('patchRequired');
-      return false;
+      // A normal launch keeps the ordinary offline route, but an undeclared
+      // copy of a declared game (often the original image) must not look
+      // like an online session that silently fails in Nintendo WFC.
+      final undeclaredCopy = await _undeclaredCopyOfDeclaredGame(
+        state,
+        gamePath,
+      );
+      lastLaunchMode = undeclaredCopy ? 'offlineUndeclaredCopy' : 'offline';
+      return (online: false, notice: undeclaredCopy ? 'undeclaredCopy' : null);
     }
     final readiness = await status();
     if (readiness['supported'] != true) {
@@ -281,16 +350,41 @@ abstract final class WiimmfiService {
             receipt['sha256']) {
       throw const WiimmfiException('imageChanged');
     }
-    return true;
+    lastLaunchMode = 'online';
+    return (online: true, notice: null);
+  }
+
+  static Future<bool> _undeclaredCopyOfDeclaredGame(
+    Map<String, dynamic> state,
+    String gamePath,
+  ) async {
+    final images = state['images'];
+    if (images is! Map || images.isEmpty) return false;
+    try {
+      final gameId = (await identity(gamePath))['gameId'];
+      return images.values.any(
+        (value) => value is Map && value['gameId'] == gameId,
+      );
+    } catch (_) {
+      // An unreadable identity keeps the ordinary offline route.
+      return false;
+    }
   }
 
   static DateTime? _diagnosticDate;
   static Map<String, dynamic>? _diagnostic;
   static Future<Map<String, dynamic>>? _diagnosticInFlight;
-  static Future<Map<String, dynamic>> diagnosticSnapshot() async => {
-    ...?_diagnostic,
-    ...await status(),
+  // The service probe, then the console, the iPhone's own Internet path and
+  // the steps the Core observed in the game's last online launch.
+  static Future<Map<String, dynamic>> _withStatus(
+    Map<String, dynamic>? network,
+  ) async => {
+    ...?network,
+    ...await status(includeNetworkPath: true),
+    'lastLaunch': ?lastLaunchMode,
   };
+  static Future<Map<String, dynamic>> diagnosticSnapshot() =>
+      _withStatus(_diagnostic);
   static Future<Map<String, dynamic>> diagnose({bool refresh = false}) async {
     if ((await settings())['enabled'] != true) {
       throw const WiimmfiException('disabled');
@@ -302,12 +396,12 @@ abstract final class WiimmfiService {
         age != null &&
         !age.isNegative &&
         age < const Duration(minutes: 5)) {
-      return {..._diagnostic!, ...await status()};
+      return _withStatus(_diagnostic);
     }
     final network = await (_diagnosticInFlight ??= _probe().whenComplete(
       () => _diagnosticInFlight = null,
     ));
-    return {...network, ...await status()};
+    return _withStatus(network);
   }
 
   static Future<Map<String, dynamic>> _probe() async {
@@ -361,16 +455,59 @@ abstract final class WiimmfiService {
     return _diagnostic = result;
   }
 
+  /// Ordered steps of the game's own traffic, as observed by the Core (ABI 6).
+  static const gameStepKeys = [
+    'networkSettings',
+    'dns',
+    'authentication',
+    'profile',
+    'matchmaking',
+    'players',
+  ];
+  static const _stepStates = ['notObserved', 'waiting', 'replyReceived', 'failed'];
+
+  /// Step states of the last online launch, or null before any such launch
+  /// in this app session. A reply is never a login or matchmaking success.
+  static Map<String, String>? gameSteps(Object? network) {
+    final steps = network is Map ? network['steps'] : null;
+    if (steps is! List) return null;
+    return {
+      for (final (index, key) in gameStepKeys.indexed)
+        key: switch (index < steps.length ? steps[index] : null) {
+          final int state when state >= 0 && state < _stepStates.length =>
+            _stepStates[state],
+          _ => 'notObserved',
+        },
+    };
+  }
+
+  /// Which service names the game itself looked up: 'originalNintendo' means
+  /// the image still contacts the retired Nintendo/GameSpy service.
+  static String imageDomain(Object? network) {
+    if (network is! Map) return 'notObserved';
+    final original = network['originalDomainLookups'];
+    if (original is int && original > 0) return 'originalNintendo';
+    final wiimmfi = network['wiimmfiLookups'];
+    final failures = network['wiimmfiLookupFailures'];
+    return (wiimmfi is int && wiimmfi > 0) || (failures is int && failures > 0)
+        ? 'wiimmfi'
+        : 'notObserved';
+  }
+
   /// Explicitly select public or coarse fields. Never export Core log text,
-  /// paths, addresses, keys, certificates or data provided by a remote peer.
+  /// paths, addresses, host names, keys, certificates or data provided by a
+  /// remote peer. Three distinct parts: the iPhone's Internet path, the
+  /// service website, and the steps observed in the game.
   static Map<String, Object?> diagnosticReport(
     Map<String, dynamic> result, {
     String? enteredCode,
   }) {
     final game = result['lastGame'];
     final net = result['gameNetwork'];
+    final path = result['networkPath'];
+    final steps = gameSteps(net);
     return {
-      'schema': 1,
+      'schema': 2,
       if (result['abi'] is int) 'wiimmfiAbi': result['abi'],
       if (result['coreRevision'] is String &&
           RegExp(r'^[a-f0-9]{7,40}$').hasMatch('${result['coreRevision']}'))
@@ -379,8 +516,38 @@ abstract final class WiimmfiService {
       if (result['tlsFilesValid'] is bool)
         'tlsFilesValid': result['tlsFilesValid'],
       if (result['bootNand'] is int) 'bootNand': result['bootNand'],
-      'authentication': 'notObserved',
-      'matchmaking': 'notObserved',
+      if (const {
+        'online',
+        'offline',
+        'offlineUndeclaredCopy',
+      }.contains(result['lastLaunch']))
+        'lastLaunch': result['lastLaunch'],
+      if (path is Map)
+        'internet': {
+          'path': const {'satisfied', 'unsatisfied'}.contains(path['status'])
+              ? path['status']
+              : 'unknown',
+          for (final key in ['ipv4', 'wifi', 'cellular'])
+            if (path[key] is bool) key: path[key],
+        },
+      'service': {
+        if (result['httpStatus'] is int)
+          'websiteHttpStatus': result['httpStatus'],
+        for (final key in ['dns', 'websiteTls', 'website'])
+          if (const {
+            'resolved',
+            'reachable',
+            'failed',
+            'timeout',
+            'unknown',
+          }.contains(result[key]))
+            key: result[key],
+      },
+      // Kept for schema 1 readers; now observed instead of a fixed value.
+      'authentication': steps?['authentication'] ?? 'notObserved',
+      'matchmaking': steps?['matchmaking'] ?? 'notObserved',
+      'gameSteps': ?steps,
+      if (net is Map) 'imageDomain': imageDomain(net),
       if (game is Map && RegExp(r'^[A-Z0-9]{6}$').hasMatch('${game['gameId']}'))
         'game': {
           'gameId': game['gameId'],
@@ -405,17 +572,6 @@ abstract final class WiimmfiService {
           ])
             if (net[key] is int) key: net[key],
         },
-      if (result['httpStatus'] is int)
-        'websiteHttpStatus': result['httpStatus'],
-      for (final key in ['dns', 'websiteTls', 'website'])
-        if (const {
-          'resolved',
-          'reachable',
-          'failed',
-          'timeout',
-          'unknown',
-        }.contains(result[key]))
-          key: result[key],
       if (enteredCode != null && RegExp(r'^\d{5,6}$').hasMatch(enteredCode))
         'gameCodeReportedByUser': enteredCode,
     };
