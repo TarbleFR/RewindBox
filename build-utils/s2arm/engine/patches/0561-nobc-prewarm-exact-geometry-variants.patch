@@ -1,0 +1,41 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -17763,5 +17763,25 @@
+     return rb_translation_available(getenv("DM_MSL_FALLBACK"), pc, fb_xfp(), 1, NULL);
+ }
+-static int shader_loadable(NSString *pc) { return mtl_shlib_has(pc.UTF8String) || fb_loadable(pc); }
++// Adapt nxnative 9ef8c65e (MIT, Copyright (c) 2026 seedds) to the
++// S2Arm packed-library and persistent fallback paths. A geometry reader's
++// reflection may exist without the ordinary _b entry, or vice versa.
++static int shader_loadable(NSString *pc) {
++    const char *name = pc.UTF8String;
++    if (!name) return 0;
++    int kind = lp_kind_of(name, 1);
++    if (kind >= 0 && kind != LP_K_BJSON) {
++        lp_pack *p = lp_pack_get();
++        if (p) {
++            int ok; uint64_t k = lp_key(name, &ok);
++            if (ok && p->idx && lp_find(p, k, (unsigned)kind)) return 1;
++        } else if (!g_libpack_ok && g_msl_dir) {
++            struct stat st;
++            if (!stat([NSString stringWithFormat:@"%@/%s.json", g_msl_dir, name].fileSystemRepresentation, &st)) return 1;
++        }
++        // Keep the translator fingerprint/chain checks in fb_loadable.
++        return fb_loadable(pc);
++    }
++    return mtl_shlib_has(name) || fb_loadable(pc);
++}
+ static NvShader *warm_shader(NSString *key, int stage) {
+     // A published exact variant already passed the loader's reflection and translator checks.
+@@ -18403,5 +18423,9 @@
+                 }
+                 NSString *vkey = warm_key(sk.vs, sizeof sk.vs), *fkey = warm_key(sk.fs, sizeof sk.fs);
+-                if (!vkey.length || warm_stale(vkey, stale) || (fkey.length && warm_stale(fkey, stale))) continue;
++                // _bgv is the vertex reader of a geometry program, never
++                // a fragment or domain stage. Keep current fallback rows.
++                if (!vkey.length || ([vkey hasSuffix:@"_bgv"] && sk.vs_stage != 0) ||
++                    ([fkey hasSuffix:@"_bgv"]) || warm_stale(vkey, stale) ||
++                    (fkey.length && warm_stale(fkey, stale))) continue;
+                 // One task per R line (11-06, Xenoblade 3 on 测试设备1): lines used to be grouped per (vertex, fragment) pair and a pair's pipelines built one after another on one
+                 //   worker; its list has a pair with 73 lines, so the prepare step's last lines ran on one core while the rest idled and the first frame waited the whole 15 s cap with

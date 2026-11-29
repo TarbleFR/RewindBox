@@ -1,0 +1,25 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -5761,14 +5761,17 @@
+ // txr_out retains the original fence, serial invalidation and deferred release.
+ static void rb_txr_budget_tend(void) {
+-    if (!rb_cache_pressure_on()) return;
++    if (!rb_cache_pressure_on() ||
++        (atomic_load_explicit(&rb_gov_plan,memory_order_acquire) & 3u) == RB_GOV_NORMAL) return;
+     pthread_mutex_lock(&g_smu);
++    // NORMAL retains the historical insertion cap and OS memory-pressure
++    // drain. Do not proactively evict on ordinary room-estimate oscillations.
+     uint64_t cap = txr_bytes_cap(), before = g_txr_bytes;
+     unsigned dropped = 0;
+-    int pressure = (atomic_load_explicit(&rb_gov_plan,memory_order_acquire) & 3u) != RB_GOV_NORMAL;
+-    while (g_txr_n && g_txr_bytes > cap) {
++    while (g_txr_n && g_txr_bytes > cap &&
++           (atomic_load_explicit(&rb_gov_plan,memory_order_acquire) & 3u) != RB_GOV_NORMAL) {
+         int oldest = 0;
+         for (int i = 1; i < g_txr_n; i++)
+             if (g_txr[i].tick < g_txr[oldest].tick) oldest = i;
+-        txr_out(oldest, pressure);
++        txr_out(oldest, 1);
+         dropped++;
+     }
