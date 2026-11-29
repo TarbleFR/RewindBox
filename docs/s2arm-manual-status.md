@@ -27,6 +27,8 @@
 - Contre-expertise 853 : MKW thermal 0 sur 17 fenetres ; GPU p50 10,67 -> 32,79 ms (2700 -> 3000), sonde fixe 0,452 -> 0,829 ms ; FI 15,82-17,25 ms par interpolation. Zelda 3706 : 625 ms d'uploads / 366,1 MB sur 1129,2 ms. Fire Emblem : 422,4 ms manque PCM / 95 periodes renderer perdues dans la pire fenetre. Scenes et temperatures non appariees, aucun gain ou recul causal attribue a un seul patch.
 - Suite 0593-0603 : FI cadence native et admission sur cout GPU, retrait de la table UBD sans hit, preuve continuation/feedback resserree, samplers immuables, read-ahead UMA avec backing epoch et fusion de spans, sondages 256 pages, preuve tuiles 1x des nominal et reveil audio sur page-ins. [Registre du lot](../build-utils/s2arm/engine/README.md#0593-0603---contre-expertise-853-gpu-natif-memoire-unifiee-et-audio-29-novembre). NoBC verifie a 79c90d21, adaptations compatibles seulement. Source appliquee/repli/reapplication verifies, compilation et mesures appareil ouvertes. Pas d'IPA automatique.
 
+- IPA 854 / moteur 0603 : compilee (46274321049), livree et verifiee hors ligne (46276515267), six validateurs, aucun changement binaire non declare. Recu complet 854 ; aucune mesure physique nouvelle. Les observations et le score anterieurs restent inchanges.
+
 ## GPU — état et points ouverts
 
 - 0477/0478 : sur rejeu Metal 3, 677 recherches évitées, 668 liaisons par décalage, 32 liaisons complètes, zéro liaison identique sautée ; débit réel inconnu.
