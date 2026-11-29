@@ -37,6 +37,8 @@ aucune fréquence et aucun watt A18 Pro n'en sont déduits.
   `AVAudioPlayerNode`, sous blocages calibrés sur 854 (132 gen0, 86 gen1, 1085 retards). La décision `catch_up` est
   comparée à la méthode C# compilée.
 
+Reçus compacts (sans journal privé) : [banc de rejeu 6 × 5 × 2](melonx-854-proxy-loop/replay-bench.json), [test A1](melonx-854-proxy-loop/replay-active-programs-checks.json), [test E2](melonx-854-proxy-loop/audio-catchup-bounds-checks.json).
+
 ## 3. Lots
 
 ### A1 — conservé : rejeu des programmes dessinés d'abord, rejeux utilisés recrédités (`adapt_replay_active_programs`)
@@ -59,7 +61,7 @@ Clés, formats de cache, budgets mémoire, files et fairness inchangés.
 
 Blocages >33,3 ms : −1 à −15 selon le régime ; >100 ms : −2 à +1, sauf `queued-warmups` +6 (régime peu réaliste : le
 journal 854 n'a que 2 attentes d'une autre compilation). Coût : +8 à +11 s de rejeu spéculatif par session, toujours
-≤ budget de 120 s. Sans la garde, `slow-worker` régressait (+7 %). Test : `test/melonx_replay_active_programs_test.py`
+≤ budget de 120 s. Sans la garde, `slow-worker` régressait (+7 %, graine 1, avant la garde). Test : `test/melonx_replay_active_programs_test.py`
 (contrôle reconstruit par inversion, 3 graines, calibré −1479 ms, worker lent −804 ms).
 
 Variantes évaluées (3 graines) : **A2 rejeux actifs en haute priorité — rejetée** (calibré 8023 vs 7361 ms ; lent 12553
@@ -106,6 +108,18 @@ entrées et exige les mêmes décisions et le même état que le modèle à chaq
   régime établi) ; l'attribution exige les octets par sous-système des fenêtres core-performance.
 - **F** : aucun gain thermique revendiqué ; A1 déplace des créations du fil de rendu (P-core, QoS interactive) vers le
   worker d'arrière-plan, E2 ne change pas le travail du DSP.
+
+### Synthèse par axe
+
+| Axe | Avant (journal 854) | Après (*proxy*, médiane [min–max], échantillons) | Statut |
+| --- | --- | --- | --- |
+| A shaders/PSO | 222 tardifs prévus, 10867 ms ; 114 prêts | calibré : tardifs prévus 220 → 167, blocage 8840 → 7361 ms [5058–8221] ; 5 graines × 6 régimes | conservé (A1), à valider iPhone |
+| B GPU | encodage 15 ms/image (file MoltenVK) | levier « soumissions asynchrones » déjà actif ; pas de temps GPU | bloqué : temps GPU appareil |
+| C CPU/runtime | rendu ≈31 ms/image, GPU ≈23 ms/image | A1 retire des créations du fil de rendu ; JIT non désigné | bloqué : profils `[MeloNX:hot]` |
+| D RAM/GC | ≈62 Mo/s, 35 pauses >33,3 ms ; « 293 MB » | 293 MB = `currentAllocatedSize` processus (source MoltenVK) | audit fait ; attribution bloquée |
+| E pacing/audio | 272 famines (≈1530 ms/min), 821 sautées | modèle : silence 867 → 347 ms/min [301–486], sautées 644 → 239, latence max 29 → 53 ms ; 5 graines | conservé (E2) ; E1 rejeté |
+| F thermique | 43/199 relevés en serious | aucun gain revendiqué ; travail déplacé vers le worker d'arrière-plan | bloqué : mesure appareil |
+| G stabilité | aucun VK_ERROR relevé (sous-ensemble) | conservation du journal vérifiée, fermeture (`Stop`) et formats inchangés ; build-smoke demandé | à valider iPhone + SSBU |
 
 ## 4. Validation iPhone requise (aucune ici)
 
