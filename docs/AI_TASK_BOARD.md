@@ -74,6 +74,7 @@ Entretien : ajouter une ligne datée par évolution S2Arm, preuve, statut et mes
 
 - [Pin](../build-utils/melonx/dma-core-pin.json), `693c9c94`, run 45494772118 ; Vulkan/MoltenVK et NativeAOT.
 - Hogwarts Legacy, IPA 833 : arrêts sous pression mémoire (~5,2 Gio, ~4 % libre), ~1,5 Go Metal, 5 032 pipelines et 4 088 bibliothèques. Partage d'objets pipeline mesuré sur macOS (192 → 11, 168 → 91 ms dans son banc) ; pas de gain mémoire ou FPS iPhone établi. [Mesures et correctifs](evidence/melonx-833-memoire-pipelines-2026-11-24.md).
+- IPA 840 Hogwarts (261 ?chantillons non paus?s, chargements inclus) : 23,18 FPS de moyenne arithm?tique, gel maximal 5733,9 ms, 4805 Mo de footprint max rapport?, thermique serious. Candidat : probes optionnelles du cache pipeline sans verrou secondaire lors d?un checkpoint ; pas d?attente du cache si cache-control indisponible. Aucun gain physique valid? ; conserver le pin pr?c?dent jusqu?au build-smoke r?ussi.
 - Nextendo : NEX généralisé, NPLN non couvert ; connexion et matchmaking réels non validés par les preuves de compilation. [État](evidence/nextendo-online-all-games-2026-11-23.md).
 - Points ouverts pour demande ciblée : mémoire, saccades et liveness Hogwarts ; validation SSBU. Préserver JIT, sauvegardes et isolation des moteurs. [Contraintes](PROJECT_RULES.md#melonx).
 

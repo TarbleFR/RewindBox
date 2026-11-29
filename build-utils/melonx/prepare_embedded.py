@@ -253,6 +253,7 @@ from adapt_jit_arena_usage_journal import apply as adapt_jit_arena_usage_journal
 from adapt_bgc_suspension_pending import apply as adapt_bgc_suspension_pending
 from adapt_shader_cache_parallel_read import apply as adapt_shader_cache_parallel_read
 from adapt_descriptor_pool_capacity import apply as adapt_descriptor_pool_capacity
+from adapt_pipeline_probe_contention import apply as adapt_pipeline_probe_contention
 
 
 def replace_once(path, old, new):
@@ -807,6 +808,7 @@ def main():
     adapted += adapt_bgc_suspension_pending(source)
     adapted += adapt_shader_cache_parallel_read(source)
     adapted += adapt_descriptor_pool_capacity(source)
+    adapted += adapt_pipeline_probe_contention(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -976,7 +978,7 @@ def main():
                  'adapt_deferred_release_roots.py', 'adapt_render_thread_compile_relief.py',
                  'adapt_guest_start_during_shader_load.py', 'adapt_shader_code_table_load.py',
                  'adapt_variant_journal_capacity.py', 'adapt_jit_arena_usage_journal.py',
-                 'adapt_bgc_suspension_pending.py', 'adapt_shader_cache_parallel_read.py', 'adapt_descriptor_pool_capacity.py']:
+                 'adapt_bgc_suspension_pending.py', 'adapt_shader_cache_parallel_read.py', 'adapt_descriptor_pool_capacity.py', 'adapt_pipeline_probe_contention.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'
