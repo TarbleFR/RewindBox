@@ -199,7 +199,8 @@ naturels aux promotions gen1 (86 gen1 pour 132 gen0 en 854). Effet sur la fréqu
   non utilisé ; contre `fe002c79` **−7 blocages >100 ms (chaque graine −12 à −1 ; phase 1 : +6)**, −2470 ms. Les cinq
   régimes sans warm-up en file sont identiques par graine. Ordre vérifié sur la `WorkerQueue` de production.
 - Structure sous verrou : `Offer` triait toute la liste prête à chaque programme (95 % du temps du journal sur l'hôte) :
-  fusion ordonnée, 254 → 27 ms par session, p50 322 → 35 µs, ordre identique (empreinte de planification) ; `Activate`
+  fusion ordonnée, 259 → 27 ms par session, p50 326 → 35 µs (banc complet, régime calibré, médiane de 5 graines), ordre
+  identique (empreinte de planification) ; `Activate`
   (fil de rendu) lisait chaque `Record` (un défaut de cache par entrée) : appariement par cible, p95 de `NoteLate`
   74 → 48 µs (hôte, appels JIT exclus). Garde 300 ms (`CostlyReplayMs`) : jamais atteinte dans les régimes (≤ 252 ms
   de moyenne en worker lent) ; réveils : complétions, crédits, activations et résumé par minute relancent `Pump`.
@@ -213,8 +214,9 @@ occupé, si aucune compilation attendue ne tourne ni n'attend, et dès 8 jobs en
 ligne `compileWorkers`. Modèle de contention (n compilations à 1/(1+c(n−1))), blocage du fil de rendu contre un
 worker, calibré : c = 0 −47 % (+4 % de CPU de compilation), 0,3 −28 %, 0,6 −18 %, 1,0 +1 % (sans la règle de charge
 +33 %), coûts plus dispersés −7 % (sans : +10 %), worker lent −1 % (sans : +7 %). La contention réelle de l'A18 Pro
-(cœurs, `MTLCompilerService`) est inconnue : **à mesurer avant toute activation**. L'interrupteur n'est pas exposé dans
-l'interface Flutter (pas de SDK Flutter ici pour en tester l'ajout) ; le pont Swift transmet la clé.
+(cœurs, `MTLCompilerService`) est inconnue : **à mesurer avant toute activation**. Comme les expériences d'occlusion à
+leur première livraison, l'interrupteur n'est pas encore exposé dans l'écran Hogwarts de l'application : le pont Swift
+transmet déjà la clé ; l'ajout du réglage (OFF) est l'étape suivante, avant l'essai iPhone.
 
 ### 5.5 GPU / MoltenVK : analyse, pas de changement
 
@@ -283,7 +285,7 @@ inchangée (synchro A/V : à vérifier en cinématique).
 | A shaders/PSO | queued-warmups +6 blocages >100 ms | −7 contre `fe002c79` (−13 contre phase 1) ; autres régimes identiques | conservé, à valider iPhone |
 | A persistance | 2301 × 86,8 ms MSL → MTLLibrary | audit : seul le cache Metal système persiste ; compilation au premier usage déjà active | bloqué : 2 sessions même IPA |
 | B GPU | encodage ≈ 15 ms/image | instrumentation existante recensée ; aucun levier classable | bloqué : lignes GPU 854 |
-| C CPU/runtime | `Offer` 254 ms/session sous verrou | 27 ms ; `NoteLate` p95 −35 % | conservé |
+| C CPU/runtime | `Offer` 259 ms/session sous verrou | 27 ms ; `NoteLate` p95 −35 % | conservé |
 | C 2e worker | 1 worker (6 cœurs) | modèle −47 % (c=0) à +1 % (c=1) | expérimental OFF |
 | D allocations | arrayDelta 458,8 Mio | instantanés −96,9 à −100 % ; texture neuve −6,5 % | conservé, effet GC à mesurer |
 | E audio | p50 39,8 ms (v1) | 32,6–33,6 ms, 81–87 % du gain gardé | conservé (v2) |
