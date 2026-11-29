@@ -651,6 +651,7 @@ index 0000000..fa70a90
 +
 +#endif /* REWINDBOX_LIBRETRO_JIT_H */
 diff --git a/src/citra_libretro/citra_libretro.cpp b/src/citra_libretro/citra_libretro.cpp
+index 54df4dc..aabf984 100644
 --- a/src/citra_libretro/citra_libretro.cpp
 +++ b/src/citra_libretro/citra_libretro.cpp
 @@ -32,6 +32,9 @@
@@ -663,7 +664,7 @@ diff --git a/src/citra_libretro/citra_libretro.cpp b/src/citra_libretro/citra_li
  
  #include "common/arch.h"
  #if CITRA_ARCH(x86_64)
-@@ -100,6 +103,11 @@
+@@ -100,6 +103,11 @@ void retro_deinit() {
  
      delete emu_instance;
  
@@ -675,7 +676,7 @@ diff --git a/src/citra_libretro/citra_libretro.cpp b/src/citra_libretro/citra_li
      Common::Log::Stop();
  }
  
-@@ -270,6 +278,12 @@
+@@ -270,6 +278,12 @@ void retro_run() {
          screen_swap_button_state = screen_swap_btn;
      }
  
@@ -688,7 +689,7 @@ diff --git a/src/citra_libretro/citra_libretro.cpp b/src/citra_libretro/citra_li
  #ifdef ENABLE_OPENGL
      if (Settings::values.graphics_api.GetValue() == Settings::GraphicsAPI::OpenGL) {
          // We can't assume that the frontend has been nice and preserved all OpenGL settings. Reset.
-@@ -522,6 +536,9 @@
+@@ -522,6 +536,9 @@ bool retro_load_game(const struct retro_game_info* info) {
      }
  #endif
  
@@ -835,6 +836,7 @@ index ecb695f..b74b75a 100644
  
  } // namespace LibRetro
 diff --git a/src/citra_libretro/emu_window/libretro_window.cpp b/src/citra_libretro/emu_window/libretro_window.cpp
+index 307e14a..b7e319a 100644
 --- a/src/citra_libretro/emu_window/libretro_window.cpp
 +++ b/src/citra_libretro/emu_window/libretro_window.cpp
 @@ -6,6 +6,7 @@
@@ -845,7 +847,7 @@ diff --git a/src/citra_libretro/emu_window/libretro_window.cpp b/src/citra_libre
  
  #include "audio_core/audio_types.h"
  #include "citra_libretro/citra_libretro.h"
-@@ -241,6 +242,21 @@
+@@ -241,6 +242,21 @@ LayoutGeometry ComputeLayoutGeometry() {
  
      float scaling = Settings::values.resolution_factor.GetValue();
      bool swapped = Settings::values.swap_screen.GetValue();
@@ -867,7 +869,7 @@ diff --git a/src/citra_libretro/emu_window/libretro_window.cpp b/src/citra_libre
  
      switch (Settings::values.layout_option.GetValue()) {
      case Settings::LayoutOption::SingleScreen:
-@@ -293,7 +309,42 @@
+@@ -293,7 +309,42 @@ LayoutGeometry ComputeLayoutGeometry() {
  }
  
  void EmuWindow_LibRetro::UpdateLayout() {
@@ -911,7 +913,7 @@ diff --git a/src/citra_libretro/emu_window/libretro_window.cpp b/src/citra_libre
      unsigned baseX = geom.width;
      unsigned baseY = geom.height;
      enableEmulatedPointer = geom.emulated_pointer;
-@@ -311,6 +362,12 @@
+@@ -311,6 +362,12 @@ void EmuWindow_LibRetro::UpdateLayout() {
          LOG_CRITICAL(Frontend, "Failed to update 3DS layout in frontend!");
      }
  
@@ -925,9 +927,10 @@ diff --git a/src/citra_libretro/emu_window/libretro_window.cpp b/src/citra_libre
      height = baseY;
  
 diff --git a/src/citra_libretro/emu_window/libretro_window.h b/src/citra_libretro/emu_window/libretro_window.h
+index 4579107..dfbd84d 100644
 --- a/src/citra_libretro/emu_window/libretro_window.h
 +++ b/src/citra_libretro/emu_window/libretro_window.h
-@@ -41,6 +41,10 @@
+@@ -41,6 +41,10 @@ public:
  
      /// Prepares the window for rendering
      void UpdateLayout();
@@ -938,28 +941,28 @@ diff --git a/src/citra_libretro/emu_window/libretro_window.h b/src/citra_libretr
  
      /// States whether a frame has been submitted. Resets after call.
      bool HasSubmittedFrame();
-@@ -64,9 +68,15 @@
+@@ -64,8 +68,14 @@ private:
      /// Called when a configuration change affects the minimal size of the window
      void OnMinimalClientAreaChangeRequest(std::pair<u32, u32> minimal_size) override;
  
 -    int width;
 -    int height;
 +    void ApplyLayout(const LayoutGeometry& geom);
- 
++
 +    int width{};
 +    int height{};
 +#ifdef IOS
 +    LayoutGeometry pending_composition{};
 +    unsigned pending_composition_frames{};
 +#endif
-+
+ 
      bool submittedFrame = false;
  
-     // Hack to ensure stuff runs on the main thread
 diff --git a/src/citra_libretro/environment.cpp b/src/citra_libretro/environment.cpp
+index 01ffecf..b8e1dfd 100644
 --- a/src/citra_libretro/environment.cpp
 +++ b/src/citra_libretro/environment.cpp
-@@ -148,6 +148,19 @@
+@@ -148,6 +148,19 @@ bool SetFrameTimeCallback(retro_frame_time_callback* cb) {
      return environ_cb(RETRO_ENVIRONMENT_SET_FRAME_TIME_CALLBACK, cb);
  }
  
@@ -980,9 +983,10 @@ diff --git a/src/citra_libretro/environment.cpp b/src/citra_libretro/environment
      return environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, cb);
  }
 diff --git a/src/citra_libretro/environment.h b/src/citra_libretro/environment.h
+index a6a29c4..17e530b 100644
 --- a/src/citra_libretro/environment.h
 +++ b/src/citra_libretro/environment.h
-@@ -87,6 +87,11 @@
+@@ -87,6 +87,11 @@ bool SetAudioCallback(retro_audio_callback* cb);
  /// Sets the frame time callback.
  bool SetFrameTimeCallback(retro_frame_time_callback* cb);
  
@@ -1004,17 +1008,21 @@ index 53a556a..c8efb3d 100644
  _retro_get_memory_size
 +_rewindbox_libretro_jit_install
 diff --git a/src/citra_libretro/libretro_vk.cpp b/src/citra_libretro/libretro_vk.cpp
+index 0a4c66e..3a950fa 100644
 --- a/src/citra_libretro/libretro_vk.cpp
 +++ b/src/citra_libretro/libretro_vk.cpp
-@@ -408,26 +408,27 @@
+@@ -15,6 +15,7 @@
+ #include "common/logging/log.h"
+ #include "common/settings.h"
+ #include "core/frontend/emu_window.h"
++#include "video_core/renderer_vulkan/vk_rewindbox_perf.h"
+ #include "video_core/renderer_vulkan/vk_scheduler.h"
+ 
+ #include <vk_mem_alloc.h>
+@@ -408,26 +409,27 @@ void PresentWindow::CreateOutputTexture(u32 width, u32 height) {
          LOG_ERROR(Render_Vulkan, "Invalid output texture dimensions: {}x{}", width, height);
          return;
      }
--
--    // Destroy existing texture if dimensions changed
--    if (output_image && (output_width != width || output_height != height)) {
--        DestroyOutputTexture();
--    }
 +    // RewindBox: every frame of the pool owns its output image, created with the frame
 +    // (CreateFrameResources). With a single shared image the frontend had to copy each
 +    // frame before the next one was drawn into the same image; with one image per frame
@@ -1023,6 +1031,11 @@ diff --git a/src/citra_libretro/libretro_vk.cpp b/src/citra_libretro/libretro_vk
 +    output_height = height;
 +}
  
+-    // Destroy existing texture if dimensions changed
+-    if (output_image && (output_width != width || output_height != height)) {
+-        DestroyOutputTexture();
+-    }
+-
 -    // Skip if already created with correct dimensions
 -    if (output_image && output_width == width && output_height == height) {
 -        return;
@@ -1046,7 +1059,7 @@ diff --git a/src/citra_libretro/libretro_vk.cpp b/src/citra_libretro/libretro_vk
          .mipLevels = 1,
          .arrayLayers = 1,
          .samples = vk::SampleCountFlagBits::e1,
-@@ -448,18 +449,16 @@
+@@ -448,18 +450,16 @@ void PresentWindow::CreateOutputTexture(u32 width, u32 height) {
      VkImage vk_image;
      const VkResult result = vmaCreateImage(instance.GetAllocator(),
                                             reinterpret_cast<const VkImageCreateInfo*>(&image_info),
@@ -1069,7 +1082,7 @@ diff --git a/src/citra_libretro/libretro_vk.cpp b/src/citra_libretro/libretro_vk
          .viewType = vk::ImageViewType::e2D,
          .format = output_format,
          .components =
-@@ -478,32 +477,26 @@
+@@ -478,32 +478,26 @@ void PresentWindow::CreateOutputTexture(u32 width, u32 height) {
                  .layerCount = 1,
              },
      };
@@ -1113,7 +1126,7 @@ diff --git a/src/citra_libretro/libretro_vk.cpp b/src/citra_libretro/libretro_vk
  }
  
  vk::RenderPass PresentWindow::CreateRenderpass() {
-@@ -573,9 +566,8 @@
+@@ -573,9 +567,8 @@ void PresentWindow::CreateFrameResources() {
          Frame& frame = frame_pool[i];
          frame.width = output_width;
          frame.height = output_height;
@@ -1125,7 +1138,7 @@ diff --git a/src/citra_libretro/libretro_vk.cpp b/src/citra_libretro/libretro_vk
          frame.cmdbuf = command_buffers[i];
          frame.render_ready = device.createSemaphore({});
          frame.present_done = device.createFence({.flags = vk::FenceCreateFlagBits::eSignaled});
-@@ -584,7 +576,7 @@
+@@ -584,7 +577,7 @@ void PresentWindow::CreateFrameResources() {
          const vk::FramebufferCreateInfo fb_info = {
              .renderPass = present_renderpass,
              .attachmentCount = 1,
@@ -1134,7 +1147,7 @@ diff --git a/src/citra_libretro/libretro_vk.cpp b/src/citra_libretro/libretro_vk
              .width = output_width,
              .height = output_height,
              .layers = 1,
-@@ -612,6 +604,7 @@
+@@ -612,6 +605,7 @@ void PresentWindow::DestroyFrameResources() {
          if (frame.present_done) {
              device.destroyFence(frame.present_done);
          }
@@ -1142,7 +1155,7 @@ diff --git a/src/citra_libretro/libretro_vk.cpp b/src/citra_libretro/libretro_vk
      }
  
      frame_pool.clear();
-@@ -672,16 +665,35 @@
+@@ -672,16 +666,35 @@ void PresentWindow::RecreateFrame(Frame* frame, u32 width, u32 height) {
      LOG_DEBUG(Render_Vulkan, "Recreating LibRetro frame: {}x{} -> {}x{}", frame->width,
                frame->height, width, height);
  
@@ -1187,7 +1200,7 @@ diff --git a/src/citra_libretro/libretro_vk.cpp b/src/citra_libretro/libretro_vk
  
      LOG_INFO(Render_Vulkan, "LibRetro frame recreated for {}x{}", width, height);
  }
-@@ -701,8 +713,7 @@
+@@ -701,8 +714,7 @@ void PresentWindow::Present(Frame* frame) {
      // RetroArch may cache this pointer for frame duping during pause
      persistent_libretro_image.image_view = static_cast<VkImageView>(frame->image_view);
      persistent_libretro_image.image_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -1197,11 +1210,79 @@ diff --git a/src/citra_libretro/libretro_vk.cpp b/src/citra_libretro/libretro_vk
  
      vulkan_intf->set_image(vulkan_intf->handle, &persistent_libretro_image, 0, nullptr,
                             instance.GetGraphicsQueueFamilyIndex());
+@@ -825,7 +837,7 @@ void MasterSemaphoreLibRetro::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore
+     // Enqueue fence for wait thread to process
+     {
+         std::scoped_lock lock{wait_mutex};
+-        wait_queue.emplace(fence, signal_value);
++        wait_queue.push(Waitable{fence, signal_value, RewindBoxPerf::NowNs()});
+         wait_cv.notify_one();
+     }
+ }
+@@ -836,6 +848,7 @@ void MasterSemaphoreLibRetro::WaitThread(std::stop_token token) {
+     while (!token.stop_requested()) {
+         vk::Fence fence;
+         u64 signal_value;
++        u64 submit_ns;
+ 
+         // Wait for work
+         {
+@@ -844,7 +857,10 @@ void MasterSemaphoreLibRetro::WaitThread(std::stop_token token) {
+             if (token.stop_requested()) {
+                 return;
+             }
+-            std::tie(fence, signal_value) = wait_queue.front();
++            const Waitable& front = wait_queue.front();
++            fence = front.fence;
++            signal_value = front.signal_value;
++            submit_ns = front.submit_ns;
+             wait_queue.pop();
+         }
+ 
+@@ -853,6 +869,15 @@ void MasterSemaphoreLibRetro::WaitThread(std::stop_token token) {
+         if (result != vk::Result::eSuccess) {
+             LOG_ERROR(Render_Vulkan, "Fence wait failed: {}", vk::to_string(result));
+         }
++        // RewindBox: one queue runs its submissions in order, so this one kept the GPU busy from
++        // the later of its submission and the end of the previous one until now (the wake-up of
++        // this thread included). Summed per window as gpu_ms of the "[rb-perf] azahar" line.
++        const u64 done_ns = RewindBoxPerf::NowNs();
++        const u64 busy_from = std::max(submit_ns, last_done_ns);
++        if (done_ns > busy_from) {
++            RewindBoxPerf::gpu_busy_ns.fetch_add(done_ns - busy_from, std::memory_order_relaxed);
++        }
++        last_done_ns = done_ns;
+ 
+         // Reset fence and return to pool
+         device.resetFences(fence);
 diff --git a/src/citra_libretro/libretro_vk.h b/src/citra_libretro/libretro_vk.h
-index d8a4f07..956d123 100644
+index d8a4f07..75205be 100644
 --- a/src/citra_libretro/libretro_vk.h
 +++ b/src/citra_libretro/libretro_vk.h
-@@ -91,6 +91,9 @@ struct Frame {
+@@ -56,7 +56,12 @@ class MasterSemaphore;
+ 
+ /// LibRetro-specific MasterSemaphore implementation
+ class MasterSemaphoreLibRetro : public MasterSemaphore {
+-    using Waitable = std::pair<vk::Fence, u64>;
++    /// RewindBox: with the time of its submission, for the GPU time of the "[rb-perf]" line.
++    struct Waitable {
++        vk::Fence fence;
++        u64 signal_value;
++        u64 submit_ns;
++    };
+ 
+ public:
+     explicit MasterSemaphoreLibRetro(const Instance& instance);
+@@ -78,6 +83,8 @@ private:
+     std::mutex wait_mutex;
+     std::condition_variable free_cv;
+     std::condition_variable_any wait_cv;
++    /// RewindBox: completion time of the previous submission (wait thread only).
++    u64 last_done_ns{};
+     std::jthread wait_thread;
+ };
+ 
+@@ -91,6 +98,9 @@ struct Frame {
      vk::Framebuffer framebuffer;
      vk::Image image;
      vk::ImageView image_view;
@@ -1211,7 +1292,7 @@ index d8a4f07..956d123 100644
      vk::Semaphore render_ready;
      vk::Fence present_done;
      vk::CommandBuffer cmdbuf;
-@@ -134,12 +137,18 @@ private:
+@@ -134,12 +144,18 @@ private:
      /// Creates the render pass for LibRetro output
      vk::RenderPass CreateRenderpass();
  
@@ -1232,7 +1313,7 @@ index d8a4f07..956d123 100644
      /// Creates frame resources
      void CreateFrameResources();
  
-@@ -151,12 +160,8 @@ private:
+@@ -151,12 +167,8 @@ private:
      const Instance& instance;
      [[maybe_unused]] Scheduler& scheduler;
  
@@ -1522,7 +1603,7 @@ index 1d8e0f3..2a3fd9a 100644
      SwitchableSetting<bool> is_new_3ds{true, Keys::is_new_3ds};
      SwitchableSetting<bool> lle_applets{true, Keys::lle_applets};
 diff --git a/src/core/arm/dynarmic/arm_dynarmic.cpp b/src/core/arm/dynarmic/arm_dynarmic.cpp
-index 216b409..0ef7d38 100644
+index 216b409..7cd3404 100644
 --- a/src/core/arm/dynarmic/arm_dynarmic.cpp
 +++ b/src/core/arm/dynarmic/arm_dynarmic.cpp
 @@ -2,12 +2,15 @@
@@ -1541,7 +1622,7 @@ index 216b409..0ef7d38 100644
  #include "core/arm/dynarmic/arm_dynarmic.h"
  #include "core/arm/dynarmic/arm_dynarmic_cp15.h"
  #include "core/arm/dynarmic/arm_exclusive_monitor.h"
-@@ -197,6 +200,63 @@ void ARM_Dynarmic::Run() {
+@@ -197,6 +200,66 @@ void ARM_Dynarmic::Run() {
      }
  
      jit->Run();
@@ -1560,10 +1641,13 @@ index 216b409..0ef7d38 100644
 +        rb_stats_ns = now;
 +        return;
 +    }
-+    constexpr u64 interval_ns = 60'000'000'000;
++    // The first line after 10 s, so a short session (a resolution test) still shows the code
++    // cache and the dispatcher; then one a minute.
++    const u64 interval_ns = rb_stats_lines == 0 ? 10'000'000'000ull : 60'000'000'000ull;
 +    if (now - rb_stats_ns < interval_ns) {
 +        return;
 +    }
++    rb_stats_lines++;
 +    // Every instance of this core (one per process page table), summed.
 +    Dynarmic::A32::Jit::CacheStats total{};
 +    std::size_t used = 0;
@@ -1605,7 +1689,7 @@ index 216b409..0ef7d38 100644
  }
  
  void ARM_Dynarmic::Step() {
-@@ -338,6 +398,14 @@ void ARM_Dynarmic::SetPageTable(const std::shared_ptr<Memory::PageTable>& page_t
+@@ -338,6 +401,14 @@ void ARM_Dynarmic::SetPageTable(const std::shared_ptr<Memory::PageTable>& page_t
          SaveContext(ctx);
      }
  
@@ -1620,7 +1704,7 @@ index 216b409..0ef7d38 100644
      auto iter = jits.find(current_page_table);
      if (iter != jits.end()) {
          jit = iter->second.get();
-@@ -370,7 +438,25 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
+@@ -370,7 +441,25 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
      config.processor_id = GetID();
      config.global_monitor = &exclusive_monitor.monitor;
  
@@ -1648,17 +1732,19 @@ index 216b409..0ef7d38 100644
  
  } // namespace Core
 diff --git a/src/core/arm/dynarmic/arm_dynarmic.h b/src/core/arm/dynarmic/arm_dynarmic.h
-index bde9956..468b17d 100644
+index bde9956..e388679 100644
 --- a/src/core/arm/dynarmic/arm_dynarmic.h
 +++ b/src/core/arm/dynarmic/arm_dynarmic.h
-@@ -79,6 +79,12 @@ private:
+@@ -79,6 +79,14 @@ private:
      Dynarmic::A32::Jit* jit = nullptr;
      std::shared_ptr<Memory::PageTable> current_page_table = nullptr;
      std::map<std::shared_ptr<Memory::PageTable>, std::unique_ptr<Dynarmic::A32::Jit>> jits;
 +
-+    /// RewindBox: writes a "[rb-jit] azahar cpu" line of code cache statistics every minute.
++    /// RewindBox: writes a "[rb-jit] azahar cpu" line of code cache statistics after 10 s, then
++    /// every minute.
 +    void NoteRewindBoxJitStats();
 +    u32 rb_run_calls = 0;
++    u32 rb_stats_lines = 0;
 +    u64 rb_stats_ns = 0;
 +    Dynarmic::A32::Jit::CacheStats rb_stats{};
  };
@@ -1676,6 +1762,41 @@ index 528072c..8d3747d 100644
          renderer_vulkan/vk_shader_disk_cache.cpp
          renderer_vulkan/vk_shader_disk_cache.h
          renderer_vulkan/vk_shader_util.cpp
+diff --git a/src/video_core/host_shaders/CMakeLists.txt b/src/video_core/host_shaders/CMakeLists.txt
+index 939c06c..5fd8f75 100644
+--- a/src/video_core/host_shaders/CMakeLists.txt
++++ b/src/video_core/host_shaders/CMakeLists.txt
+@@ -27,6 +27,7 @@ set(SHADER_FILES
+     vulkan_present_anaglyph.frag
+     vulkan_present_interlaced.frag
+     vulkan_blit_depth_stencil.frag
++    vulkan_blit_color.frag
+     vulkan_cursor.frag
+     vulkan_cursor.vert
+ )
+diff --git a/src/video_core/host_shaders/vulkan_blit_color.frag b/src/video_core/host_shaders/vulkan_blit_color.frag
+new file mode 100644
+index 0000000..7eafe38
+--- /dev/null
++++ b/src/video_core/host_shaders/vulkan_blit_color.frag
+@@ -0,0 +1,17 @@
++// Copyright 2026 RewindBox contributors
++// Licensed under GPLv2 or any later version
++// Refer to the misc/licenses/gplv2.txt file included.
++
++#version 450 core
++
++// RewindBox: same-size copy of a color image, flips included (BlitHelper::BlitColor). texcoord is
++// in source texels (full_screen_triangle.vert with the texel offset and signed texel extent of the
++// source rectangle), so each pixel reads exactly the texel vkCmdBlitImage with NEAREST would.
++layout(binding = 0) uniform sampler2D source_tex;
++
++layout(location = 0) in vec2 texcoord;
++layout(location = 0) out vec4 color;
++
++void main() {
++    color = texelFetch(source_tex, ivec2(floor(texcoord)), 0);
++}
 diff --git a/src/video_core/rasterizer_cache/framebuffer_base.h b/src/video_core/rasterizer_cache/framebuffer_base.h
 index 55d6e20..e11b000 100644
 --- a/src/video_core/rasterizer_cache/framebuffer_base.h
@@ -1724,9 +1845,10 @@ index 55d6e20..e11b000 100644
      Common::Rectangle<u32> draw_rect;
      ViewportInfo viewport;
 diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core/rasterizer_cache/rasterizer_cache.h
+index 7313f0d..7bfac71 100644
 --- a/src/video_core/rasterizer_cache/rasterizer_cache.h
 +++ b/src/video_core/rasterizer_cache/rasterizer_cache.h
-@@ -130,20 +130,51 @@
+@@ -130,20 +130,51 @@ void RasterizerCache<T>::TickFrame() {
  }
  
  template <class T>
@@ -1785,7 +1907,7 @@ diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core
          it = sentenced.erase(it);
      }
  }
-@@ -176,7 +207,7 @@
+@@ -176,7 +207,7 @@ void RasterizerCache<T>::RemoveTextureCubeFace(SurfaceId surface_id) {
          }
          if (std::none_of(cube.face_ids.begin(), cube.face_ids.end(),
                           [](SurfaceId id) { return id; })) {
@@ -1794,7 +1916,7 @@ diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core
              it = texture_cube_cache.erase(it);
          } else {
              it++;
-@@ -612,7 +643,7 @@
+@@ -612,7 +643,7 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
          SurfaceId tmp_surface_id = CreateSurface(params, initial_flags);
          Surface& src_surface = slot_surfaces[src_surface_id];
          Surface& tmp_surface = slot_surfaces[tmp_surface_id];
@@ -1803,7 +1925,7 @@ diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core
  
          const TextureBlit blit = {
              .src_level = src_surface.LevelOf(params.addr),
-@@ -751,11 +782,18 @@
+@@ -751,11 +782,18 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
      auto color_vp_interval = color_params.GetSubRectInterval(viewport_clamped);
      auto depth_vp_interval = depth_params.GetSubRectInterval(viewport_clamped);
  
@@ -1823,7 +1945,7 @@ diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core
  
      Common::Rectangle<u32> depth_rect{};
      SurfaceId depth_id{};
-@@ -769,7 +807,7 @@
+@@ -769,7 +807,7 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
          // Color and Depth surfaces must have the same dimensions and offsets
          if (color_rect.bottom != depth_rect.bottom || color_rect.top != depth_rect.top ||
              color_rect.left != depth_rect.left || color_rect.right != depth_rect.right) {
@@ -1832,7 +1954,7 @@ diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core
              depth_id = GetSurface(depth_params, ScaleMatch::Exact, false);
              fb_rect = slot_surfaces[color_id].GetScaledRect();
          }
-@@ -796,12 +834,19 @@
+@@ -796,12 +834,19 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
                          boost::icl::length(depth_vp_interval));
      }
  
@@ -1853,7 +1975,7 @@ diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core
      };
  
      auto [it, new_framebuffer] = framebuffers.try_emplace(fb_params);
-@@ -1225,7 +1270,7 @@
+@@ -1225,7 +1270,7 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
              if (!replaced.IsCustom()) {
                  replaced.flags &= ~SurfaceFlagBits::Custom;
              }
@@ -1862,7 +1984,7 @@ diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core
          }
  
          // swap_and_insert can grow slot_surfaces, so the reference above may be dangling
-@@ -1451,6 +1496,14 @@
+@@ -1451,6 +1496,14 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
          region_owner.MarkValid(invalid_interval);
      }
  
@@ -1877,7 +1999,7 @@ diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core
      boost::container::small_vector<SurfaceId, 4> remove_surfaces;
      ForEachSurfaceInRegion(addr, size, [&](SurfaceId surface_id, Surface& surface) {
          if (surface_id == region_owner_id) {
-@@ -1468,6 +1521,11 @@
+@@ -1468,6 +1521,11 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
          if (!surface.IsFullyInvalid()) {
              return;
          }
@@ -1889,7 +2011,7 @@ diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core
          remove_surfaces.push_back(surface_id);
      });
  
-@@ -1486,23 +1544,24 @@
+@@ -1486,23 +1544,24 @@ template <class T>
  SurfaceId RasterizerCache<T>::CreateSurface(const SurfaceParams& params,
                                              const SurfaceFlagBits& initial_flags) {
      const SurfaceId surface_id = [&] {
@@ -1922,7 +2044,7 @@ diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core
              sentenced.erase(it);
              return surface_id;
          }
-@@ -1556,7 +1615,7 @@
+@@ -1556,7 +1615,7 @@ void RasterizerCache<T>::UnregisterSurface(SurfaceId surface_id) {
  
      if (surface.type != SurfaceType::Fill) {
          RemoveTextureCubeFace(surface_id);
@@ -1931,7 +2053,7 @@ diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core
          return;
      }
  
-@@ -1572,7 +1631,8 @@
+@@ -1572,7 +1631,8 @@ void RasterizerCache<T>::UnregisterAll() {
          }
      }
      runtime.Finish();
@@ -1942,9 +2064,10 @@ diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core
  
  template <class T>
 diff --git a/src/video_core/rasterizer_cache/rasterizer_cache_base.h b/src/video_core/rasterizer_cache/rasterizer_cache_base.h
+index 0f5883f..458696a 100644
 --- a/src/video_core/rasterizer_cache/rasterizer_cache_base.h
 +++ b/src/video_core/rasterizer_cache/rasterizer_cache_base.h
-@@ -164,8 +164,11 @@
+@@ -164,8 +164,11 @@ private:
      SurfaceId FindMatch(const SurfaceParams& params, ScaleMatch match_scale_type,
                          std::optional<SurfaceInterval> validate_interval = std::nullopt);
  
@@ -1957,7 +2080,7 @@ diff --git a/src/video_core/rasterizer_cache/rasterizer_cache_base.h b/src/video
  
      /// Removes any framebuffers that reference the provided surface_id.
      void RemoveFramebuffers(SurfaceId surface_id);
-@@ -211,6 +214,15 @@
+@@ -211,6 +214,15 @@ private:
      void UpdatePagesCachedCount(PAddr addr, u32 size, int delta);
  
  private:
@@ -1973,7 +2096,7 @@ diff --git a/src/video_core/rasterizer_cache/rasterizer_cache_base.h b/src/video
      Memory::MemorySystem& memory;
      CustomTexManager& custom_tex_manager;
      Runtime& runtime;
-@@ -220,7 +232,7 @@
+@@ -220,7 +232,7 @@ private:
      tsl::robin_pg_map<u64, std::vector<SurfaceId>, Common::IdentityHash<u64>> page_table;
      std::unordered_map<FramebufferParams, FramebufferId> framebuffers;
      std::unordered_map<SamplerParams, SamplerId> samplers;
@@ -2010,6 +2133,7 @@ index c73ec2c..d4d520c 100644
  
  } // namespace VideoCore
 diff --git a/src/video_core/renderer_opengl/gl_texture_runtime.h b/src/video_core/renderer_opengl/gl_texture_runtime.h
+index 985fe18..61777e1 100644
 --- a/src/video_core/renderer_opengl/gl_texture_runtime.h
 +++ b/src/video_core/renderer_opengl/gl_texture_runtime.h
 @@ -4,6 +4,8 @@
@@ -2021,7 +2145,7 @@ diff --git a/src/video_core/renderer_opengl/gl_texture_runtime.h b/src/video_cor
  #include "video_core/rasterizer_cache/framebuffer_base.h"
  #include "video_core/rasterizer_cache/rasterizer_cache_base.h"
  #include "video_core/rasterizer_cache/surface_base.h"
-@@ -51,9 +53,19 @@
+@@ -51,9 +53,19 @@ public:
          return GetResourceTick();
      }
  
@@ -2042,9 +2166,10 @@ diff --git a/src/video_core/renderer_opengl/gl_texture_runtime.h b/src/video_cor
      bool NeedsConversion(const Surface& surface) const;
  
 diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
+index 219d11c..c32ca1f 100644
 --- a/src/video_core/renderer_vulkan/renderer_vulkan.cpp
 +++ b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
-@@ -2,6 +2,7 @@
+@@ -2,17 +2,20 @@
  // Licensed under GPLv3 or any later version
  // Refer to the LICENSE.txt file included.
  
@@ -2052,7 +2177,12 @@ diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core
  #include "common/assert.h"
  #include "common/logging/log.h"
  #include "common/memory_detect.h"
-@@ -13,6 +14,7 @@
+ #include "common/microprofile.h"
+ #include "common/settings.h"
++#include "core/3ds.h"
+ #include "core/core.h"
+ #include "core/frontend/emu_window.h"
+ #include "video_core/gpu.h"
  #include "video_core/pica/pica_core.h"
  #include "video_core/renderer_vulkan/renderer_vulkan.h"
  #include "video_core/renderer_vulkan/vk_memory_util.h"
@@ -2060,7 +2190,41 @@ diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core
  #include "video_core/renderer_vulkan/vk_shader_util.h"
  
  #include "video_core/host_shaders/vulkan_present_anaglyph_frag.h"
-@@ -238,7 +240,9 @@
+@@ -186,7 +189,32 @@ void RendererVulkan::PrepareRendertarget() {
+ }
+ 
+ void RendererVulkan::PrepareDraw(Frame* frame, const Layout::FramebufferLayout& layout) {
+-    const auto sampler = present_samplers[!Settings::values.filter_mode.GetValue()];
++    auto sampler = present_samplers[!Settings::values.filter_mode.GetValue()];
++#if defined(HAVE_LIBRETRO) && defined(IOS)
++    // RewindBox: the libretro core forces nearest sampling (filter_mode), exact while every
++    // screen is drawn at its internal size. When the frontend's composition scale draws a screen
++    // smaller than its internal resolution (EmuWindow_LibRetro::RefreshCompositionLayout), nearest
++    // sampling would keep one guest pixel out of each 1.7x1.7 at 10x into 6x and drop the others:
++    // the linear sampler averages them instead. The render targets are unchanged.
++    const u64 factor = Settings::values.resolution_factor.GetValue();
++    const auto drawn_smaller = [factor](const Common::Rectangle<u32>& rect, u64 width,
++                                        u64 height) {
++        return u64{rect.GetWidth()} * rect.GetHeight() < width * factor * height * factor;
++    };
++    const bool minified =
++        (layout.top_screen_enabled &&
++         drawn_smaller(layout.top_screen, Core::kScreenTopWidth, Core::kScreenTopHeight)) ||
++        (layout.bottom_screen_enabled &&
++         drawn_smaller(layout.bottom_screen, Core::kScreenBottomWidth, Core::kScreenBottomHeight));
++    if (minified) {
++        sampler = present_samplers[0];
++    }
++    if (static_cast<int>(minified) != rb_composition_linear) {
++        rb_composition_linear = static_cast<int>(minified);
++        LOG_INFO(Render_Vulkan, "[rb-perf] azahar composition filter={} internal={} output={}x{}",
++                 minified ? "linear" : "nearest", factor, layout.width, layout.height);
++    }
++#endif
+     const auto present_set = present_heap.Commit();
+     for (u32 index = 0; index < screen_infos.size(); index++) {
+         update_queue.AddImageSampler(present_set, 0, index, screen_infos[index].image_view,
+@@ -238,7 +266,9 @@ void RendererVulkan::RenderToWindow(PresentWindow& window, const Layout::Framebu
                                      bool flipped) {
      if (!Settings::values.use_skip_duplicate_frames.GetValue() ||
          Core::PerfStats::game_frames_updated) {
@@ -2070,7 +2234,7 @@ diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core
  
          if (layout.width != frame->width || layout.height != frame->height) {
              window.WaitPresent();
-@@ -253,7 +257,9 @@
+@@ -253,7 +283,9 @@ void RendererVulkan::RenderToWindow(PresentWindow& window, const Layout::Framebu
  
          DrawScreens(frame, layout, flipped);
          scheduler.Flush(frame->render_ready);
@@ -2080,7 +2244,7 @@ diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core
          if ((secondaryWindowEnabled && isSecondaryWindow) || (!secondaryWindowEnabled)) {
              Core::PerfStats::game_frames_updated = false;
              screenRendered = true;
-@@ -1174,15 +1180,86 @@
+@@ -1174,15 +1206,106 @@ void RendererVulkan::SwapBuffers() {
          secondary_window->PollEvents();
      }
  #endif
@@ -2108,6 +2272,9 @@ diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core
 +        rb_perf_width = layout.width;
 +        rb_perf_height = layout.height;
 +        RewindBoxPerf::counters = {};
++        RewindBoxPerf::worker_cpu_ns.store(0, std::memory_order_relaxed);
++        RewindBoxPerf::gpu_busy_ns.store(0, std::memory_order_relaxed);
++        rb_perf_last_cpu_ns = RewindBoxPerf::ThreadCpuNs();
 +        rb_perf_frames = 0;
 +        rb_perf_frame_us.clear();
 +        rb_perf_frame_us.reserve(RewindBoxPerf::kFramesPerLine);
@@ -2116,10 +2283,21 @@ diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core
 +    rb_perf_frame_us.push_back(
 +        static_cast<u32>(std::min<u64>((now - rb_perf_last_ns) / 1000, 0xffffffffu)));
 +    rb_perf_last_ns = now;
++    // CPU time of this thread since the previous frame: the emulation, the recording of the
++    // Vulkan commands and the frontend's own work after retro_run (waits use no CPU time).
++    const u64 cpu_now = RewindBoxPerf::ThreadCpuNs();
++    if (cpu_now >= rb_perf_last_cpu_ns) {
++        RewindBoxPerf::counters.cpu_ns += cpu_now - rb_perf_last_cpu_ns;
++    }
++    rb_perf_last_cpu_ns = cpu_now;
 +    if (++rb_perf_frames < RewindBoxPerf::kFramesPerLine) {
 +        return;
 +    }
 +    const RewindBoxPerf::Counters c = RewindBoxPerf::counters;
++    // Vulkan worker thread (command buffers, MoltenVK's Metal encoding at submission) and GPU
++    // busy time of the submissions (MasterSemaphoreLibRetro), totals of about this window.
++    const u64 worker_cpu = RewindBoxPerf::worker_cpu_ns.exchange(0, std::memory_order_relaxed);
++    const u64 gpu_busy = RewindBoxPerf::gpu_busy_ns.exchange(0, std::memory_order_relaxed);
 +    const double frames = static_cast<double>(rb_perf_frames);
 +    const double seconds = static_cast<double>(now - rb_perf_start_ns) / 1e9;
 +    const auto per_frame = [frames](u64 value) { return static_cast<double>(value) / frames; };
@@ -2143,7 +2321,9 @@ diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core
 +             "present_ms={:.2f} deferred={:.2f} replaced={:.2f} touched={:.2f} held={:.2f} "
 +             "missed={:.2f} retained={:.2f} created={:.2f} created_mb={:.1f} migrated={:.2f} "
 +             "fb_copies={:.2f} worker_ms={:.2f} frame_ms_p50={:.2f} p95={:.2f} p99={:.2f} "
-+             "max={:.2f}",
++             "max={:.2f} rp_blits={:.2f} propagated={:.2f} discarded={:.2f} cpu_ms={:.2f} "
++             "vk_cpu_ms={:.2f} gpu_ms={:.2f} rt_mpx={:.1f} rt={}x{} disp={}x{}/{}x{} "
++             "disp_scale={}",
 +             rb_perf_frames, seconds > 0.0 ? frames / seconds : 0.0,
 +             Settings::values.resolution_factor.GetValue(), layout.width, layout.height,
 +             per_frame(c.passes), per_frame(c.folded), per_frame(c.flushed),
@@ -2158,7 +2338,11 @@ diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core
 +             per_frame(c.migrated), per_frame(c.fb_copies), ms_per_frame(c.worker_ns),
 +             percentile_ms(0.50), percentile_ms(0.95), percentile_ms(0.99),
 +             rb_perf_frame_us.empty() ? 0.0
-+                                      : static_cast<double>(rb_perf_frame_us.back()) / 1000.0);
++                                      : static_cast<double>(rb_perf_frame_us.back()) / 1000.0,
++             per_frame(c.rp_blits), per_frame(c.propagated), per_frame(c.discarded),
++             ms_per_frame(c.cpu_ns), ms_per_frame(worker_cpu), ms_per_frame(gpu_busy),
++             per_frame(c.rt_pixels) / 1e6, c.rt_width, c.rt_height, c.disp_width, c.disp_height,
++             c.disp_min_width, c.disp_min_height, c.disp_scale);
 +    RewindBoxPerf::counters = {};
 +    rb_perf_frames = 0;
 +    rb_perf_frame_us.clear();
@@ -2168,7 +2352,7 @@ diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core
  void RendererVulkan::LimitFramesAheadOfGpu() {
      if (previous_game_frame_tick != 0) {
          scheduler.Wait(previous_game_frame_tick);
-@@ -1324,9 +1401,9 @@
+@@ -1324,9 +1447,9 @@ void RendererVulkan::RenderScreenshotWithStagingCopy() {
  
      // Destroy allocated resources
      vmaDestroyBuffer(instance.GetAllocator(), staging_buffer, allocation);
@@ -2179,7 +2363,7 @@ diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core
  }
  
  bool RendererVulkan::TryRenderScreenshotWithHostMemory() {
-@@ -1489,6 +1566,9 @@
+@@ -1489,6 +1612,9 @@ bool RendererVulkan::TryRenderScreenshotWithHostMemory() {
      // Image data has been copied directly to host memory
      device.destroyFramebuffer(frame.framebuffer);
      device.destroyImageView(frame.image_view);
@@ -2190,6 +2374,7 @@ diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core
      return true;
  }
 diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.h b/src/video_core/renderer_vulkan/renderer_vulkan.h
+index 7b921e5..8a82981 100644
 --- a/src/video_core/renderer_vulkan/renderer_vulkan.h
 +++ b/src/video_core/renderer_vulkan/renderer_vulkan.h
 @@ -4,6 +4,7 @@
@@ -2200,7 +2385,7 @@ diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.h b/src/video_core/r
  #include "common/common_types.h"
  #include "common/math_util.h"
  #include "video_core/renderer_base.h"
-@@ -119,7 +120,20 @@
+@@ -119,7 +120,26 @@ private:
                              bool right_eye);
      void FillScreen(Common::Vec3<u8> color, const TextureInfo& texture);
  
@@ -2212,6 +2397,12 @@ diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.h b/src/video_core/r
 +    u64 rb_perf_frames{};
 +    u64 rb_perf_start_ns{};
 +    u64 rb_perf_last_ns{};
++    /// CPU time of the emulation thread at the previous frame (RewindBoxPerf::ThreadCpuNs).
++    u64 rb_perf_last_cpu_ns{};
++#if defined(HAVE_LIBRETRO) && defined(IOS)
++    /// Composition sampler last logged: -1 none yet, 0 nearest, 1 linear (PrepareDraw).
++    int rb_composition_linear{-1};
++#endif
 +    u32 rb_perf_scale{};
 +    u32 rb_perf_width{};
 +    u32 rb_perf_height{};
@@ -2221,8 +2412,214 @@ diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.h b/src/video_core/r
      Memory::MemorySystem& memory;
      Pica::PicaCore& pica;
  
+diff --git a/src/video_core/renderer_vulkan/vk_blit_helper.cpp b/src/video_core/renderer_vulkan/vk_blit_helper.cpp
+index 957ce2e..51e440e 100644
+--- a/src/video_core/renderer_vulkan/vk_blit_helper.cpp
++++ b/src/video_core/renderer_vulkan/vk_blit_helper.cpp
+@@ -16,6 +16,7 @@
+ #include "video_core/host_shaders/format_reinterpreter/vulkan_d24s8_to_rgba8_comp.h"
+ #include "video_core/host_shaders/format_reinterpreter/vulkan_d24s8_to_rgba8_ms_comp.h"
+ #include "video_core/host_shaders/full_screen_triangle_vert.h"
++#include "video_core/host_shaders/vulkan_blit_color_frag.h"
+ #include "video_core/host_shaders/vulkan_blit_depth_stencil_frag.h"
+ #include "video_core/host_shaders/vulkan_depth_to_buffer_comp.h"
+ 
+@@ -256,6 +257,8 @@ BlitHelper::BlitHelper(const Instance& instance_, Scheduler& scheduler_,
+       depth_to_buffer_comp{Compile(HostShaders::VULKAN_DEPTH_TO_BUFFER_COMP,
+                                    vk::ShaderStageFlagBits::eCompute, device)},
+       blit_depth_stencil_frag{VK_NULL_HANDLE},
++      blit_color_frag{
++          Compile(HostShaders::VULKAN_BLIT_COLOR_FRAG, vk::ShaderStageFlagBits::eFragment, device)},
+       // Texture filtering shader modules
+       bicubic_frag{Compile(HostShaders::BICUBIC_FRAG, vk::ShaderStageFlagBits::eFragment, device)},
+       scale_force_frag{
+@@ -333,6 +336,7 @@ BlitHelper::~BlitHelper() {
+     if (blit_depth_stencil_frag) {
+         device.destroyShaderModule(blit_depth_stencil_frag);
+     }
++    device.destroyShaderModule(blit_color_frag);
+     // Destroy texture filtering shader modules
+     device.destroyShaderModule(bicubic_frag);
+     device.destroyShaderModule(scale_force_frag);
+@@ -421,6 +425,149 @@ bool BlitHelper::BlitDepthStencil(Surface& source, Surface& dest,
+     return true;
+ }
+ 
++bool BlitHelper::BlitColor(Surface& source, Surface& dest, const VideoCore::TextureBlit& blit) {
++    const u32 width = dest.GetScaledWidth();
++    const u32 height = dest.GetScaledHeight();
++    // Pipelines depend only on the formats of the attachment, not on its load operation.
++    const vk::Pipeline pipeline =
++        MakeFilterPipeline(blit_color_frag, single_texture_pipeline_layout, dest.pixel_format);
++    const vk::RenderPass render_pass =
++        renderpass_cache.GetRenderpass(dest.pixel_format, PixelFormat::Invalid, true);
++    const vk::Framebuffer framebuffer = dest.Framebuffer();
++    // From now on the image is also a color attachment: later barriers cover that use.
++    dest.is_framebuffer = true;
++
++    const auto descriptor_set = single_texture_provider.Commit();
++    update_queue.AddImageSampler(descriptor_set, 0, 0, source.ImageView(ViewType::Sample),
++                                 nearest_sampler, vk::ImageLayout::eGeneral);
++
++    // Texel coordinates: source corner (left, bottom) and signed extent towards (right, top),
++    // the offsets vkCmdBlitImage receives (TextureRuntime::BlitTextures).
++    const FilterPushConstants push_constants{
++        .tex_scale = {static_cast<float>(static_cast<s64>(blit.src_rect.right) -
++                                         static_cast<s64>(blit.src_rect.left)),
++                      static_cast<float>(static_cast<s64>(blit.src_rect.top) -
++                                         static_cast<s64>(blit.src_rect.bottom))},
++        .tex_offset = {static_cast<float>(blit.src_rect.left),
++                       static_cast<float>(blit.src_rect.bottom)},
++        .res_scale = 1.0f,
++    };
++
++    scheduler.RecordIndependent([this, pipeline, render_pass, framebuffer, descriptor_set,
++                                 push_constants, width, height, src_image = source.Image(),
++                                 dst_image = dest.Image(),
++                                 src_stages = source.PipelineStageFlags(),
++                                 src_access = source.AccessFlags(),
++                                 dst_stages = dest.PipelineStageFlags(),
++                                 dst_access = dest.AccessFlags()](vk::CommandBuffer cmdbuf) {
++        const vk::ImageSubresourceRange src_range = {
++            .aspectMask = vk::ImageAspectFlagBits::eColor,
++            .baseMipLevel = 0,
++            .levelCount = VK_REMAINING_MIP_LEVELS,
++            .baseArrayLayer = 0,
++            .layerCount = VK_REMAINING_ARRAY_LAYERS,
++        };
++        const vk::ImageSubresourceRange dst_range = {
++            .aspectMask = vk::ImageAspectFlagBits::eColor,
++            .baseMipLevel = 0,
++            .levelCount = 1,
++            .baseArrayLayer = 0,
++            .layerCount = 1,
++        };
++        // Not by region: a flipped read is not framebuffer-local.
++        const std::array pre_barriers = {
++            vk::ImageMemoryBarrier{
++                .srcAccessMask = src_access,
++                .dstAccessMask = vk::AccessFlagBits::eShaderRead,
++                .oldLayout = vk::ImageLayout::eGeneral,
++                .newLayout = vk::ImageLayout::eGeneral,
++                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++                .image = src_image,
++                .subresourceRange = src_range,
++            },
++            vk::ImageMemoryBarrier{
++                .srcAccessMask = dst_access,
++                .dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
++                .oldLayout = vk::ImageLayout::eGeneral,
++                .newLayout = vk::ImageLayout::eGeneral,
++                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++                .image = dst_image,
++                .subresourceRange = dst_range,
++            },
++        };
++        const std::array post_barriers = {
++            vk::ImageMemoryBarrier{
++                .srcAccessMask = vk::AccessFlagBits::eNone,
++                .dstAccessMask = src_access,
++                .oldLayout = vk::ImageLayout::eGeneral,
++                .newLayout = vk::ImageLayout::eGeneral,
++                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++                .image = src_image,
++                .subresourceRange = src_range,
++            },
++            vk::ImageMemoryBarrier{
++                .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
++                .dstAccessMask = dst_access,
++                .oldLayout = vk::ImageLayout::eGeneral,
++                .newLayout = vk::ImageLayout::eGeneral,
++                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++                .image = dst_image,
++                .subresourceRange = dst_range,
++            },
++        };
++        cmdbuf.pipelineBarrier(src_stages | dst_stages,
++                               vk::PipelineStageFlagBits::eFragmentShader |
++                                   vk::PipelineStageFlagBits::eColorAttachmentOutput,
++                               {}, {}, {}, pre_barriers);
++
++        // Every pixel is drawn: the attachment starts cleared in tile memory, never loaded.
++        const vk::ClearValue clear{};
++        const vk::RenderPassBeginInfo begin_info = {
++            .renderPass = render_pass,
++            .framebuffer = framebuffer,
++            .renderArea{
++                .offset = {0, 0},
++                .extent = {width, height},
++            },
++            .clearValueCount = 1,
++            .pClearValues = &clear,
++        };
++        cmdbuf.beginRenderPass(begin_info, vk::SubpassContents::eInline);
++        cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
++        cmdbuf.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, single_texture_pipeline_layout,
++                                  0, descriptor_set, {});
++        cmdbuf.pushConstants(single_texture_pipeline_layout, FILTER_PUSH_CONSTANT_RANGE.stageFlags,
++                             FILTER_PUSH_CONSTANT_RANGE.offset, FILTER_PUSH_CONSTANT_RANGE.size,
++                             &push_constants);
++        const vk::Viewport viewport = {
++            .x = 0.0f,
++            .y = 0.0f,
++            .width = static_cast<float>(width),
++            .height = static_cast<float>(height),
++            .minDepth = 0.0f,
++            .maxDepth = 1.0f,
++        };
++        const vk::Rect2D scissor = {
++            .offset = {0, 0},
++            .extent = {width, height},
++        };
++        cmdbuf.setViewport(0, viewport);
++        cmdbuf.setScissor(0, scissor);
++        cmdbuf.draw(3, 1, 0, 0);
++        cmdbuf.endRenderPass();
++
++        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eFragmentShader |
++                                   vk::PipelineStageFlagBits::eColorAttachmentOutput,
++                               src_stages | dst_stages, {}, {}, {}, post_barriers);
++    });
++    scheduler.MakeDirty(StateFlags::Pipeline);
++    return true;
++}
++
+ bool BlitHelper::ConvertDS24S8ToRGBA8(Surface& source, Surface& dest,
+                                       const VideoCore::TextureCopy& copy) {
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_blit_helper.h b/src/video_core/renderer_vulkan/vk_blit_helper.h
+index 3020f61..b22600c 100644
+--- a/src/video_core/renderer_vulkan/vk_blit_helper.h
++++ b/src/video_core/renderer_vulkan/vk_blit_helper.h
+@@ -34,6 +34,14 @@ public:
+ 
+     bool BlitDepthStencil(Surface& source, Surface& dest, const VideoCore::TextureBlit& blit);
+ 
++    /// RewindBox (tiled GPUs): same-size copy of a color rectangle, flips included, into the
++    /// whole first level of `dest`, drawn by a render pass that clears its attachment on load
++    /// instead of loading it (MoltenVK draws a flipped or converting vkCmdBlitImage with a render
++    /// pass that loads and stores the whole destination). Reads the texels vkCmdBlitImage with
++    /// NEAREST reads. The caller checked the rectangles, formats and samples
++    /// (TextureRuntime::BlitTextures) and resolved the held clears of `source`.
++    bool BlitColor(Surface& source, Surface& dest, const VideoCore::TextureBlit& blit);
++
+     bool ConvertDS24S8ToRGBA8(Surface& source, Surface& dest, const VideoCore::TextureCopy& copy);
+ 
+     bool DepthToBuffer(Surface& source, vk::Buffer buffer,
+@@ -88,6 +96,7 @@ private:
+     vk::ShaderModule d24s8_to_rgba8_ms_comp;
+     vk::ShaderModule depth_to_buffer_comp;
+     vk::ShaderModule blit_depth_stencil_frag;
++    vk::ShaderModule blit_color_frag;
+     vk::ShaderModule bicubic_frag;
+     vk::ShaderModule scale_force_frag;
+     vk::ShaderModule xbrz_frag;
 diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
-index 6b753b8..847134d 100644
+index 6b753b8..6e4ff1f 100644
 --- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 +++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 @@ -16,6 +16,7 @@
@@ -2363,6 +2760,16 @@ index 6b753b8..847134d 100644
      return res_cache.AccelerateFill(config);
  }
  
+@@ -873,6 +935,9 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
+     Surface& src_surface = res_cache.GetSurface(src_surface_id);
+     const u32 scaled_width = src_surface.GetScaledWidth();
+     const u32 scaled_height = src_surface.GetScaledHeight();
++    // RewindBox: the guest pixels each screen really shows (disp, disp_scale of the line): a
++    // framebuffer the game wrote with the CPU is shown at 1x whatever the internal resolution.
++    RewindBoxPerf::NoteDisplay(src_rect.GetWidth(), src_rect.GetHeight(), src_surface.res_scale);
+ 
+     screen_info.texcoords = Common::Rectangle<f32>(
+         (float)src_rect.bottom / (float)scaled_height, (float)src_rect.left / (float)scaled_width,
 diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.h b/src/video_core/renderer_vulkan/vk_rasterizer.h
 index 3c7ebb5..1e886d2 100644
 --- a/src/video_core/renderer_vulkan/vk_rasterizer.h
@@ -2398,7 +2805,7 @@ index 3c7ebb5..1e886d2 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_render_manager.cpp b/src/video_core/renderer_vulkan/vk_render_manager.cpp
-index 4ac6928..0e128c4 100644
+index 4ac6928..492e04f 100644
 --- a/src/video_core/renderer_vulkan/vk_render_manager.cpp
 +++ b/src/video_core/renderer_vulkan/vk_render_manager.cpp
 @@ -2,12 +2,14 @@
@@ -2458,7 +2865,7 @@ index 4ac6928..0e128c4 100644
          },
      };
      const RenderPass new_pass = {
-@@ -42,12 +58,225 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer,
+@@ -42,12 +58,246 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer,
          .clears = {},
          .do_clear = false,
      };
@@ -2468,6 +2875,7 @@ index 4ac6928..0e128c4 100644
 +    }
 +    // The open render pass ends with the barriers of its own attachments, not of the next ones.
 +    EndRendering();
++    RewindBoxPerf::NoteRenderArea(render_area.extent.width, render_area.extent.height);
      images = framebuffer->Images();
      aspects = framebuffer->Aspects();
      shadow_rendering = framebuffer->shadow_rendering;
@@ -2573,6 +2981,26 @@ index 4ac6928..0e128c4 100644
 +    pass = new_pass;
 +    RewindBoxPerf::counters.passes++;
 +    RewindBoxPerf::counters.folded += static_cast<u64>(std::popcount(clear_mask));
++    return true;
++}
++
++const DeferredClear* RenderManager::FindDeferredClear(vk::Image image) const noexcept {
++    const auto it = std::find_if(deferred_clears.begin(), deferred_clears.end(),
++                                 [image](const DeferredClear& clear) { return clear.image == image; });
++    return it != deferred_clears.end() ? &*it : nullptr;
++}
++
++bool RenderManager::DiscardDeferredClear(vk::Image image) {
++    const auto it = std::find_if(deferred_clears.begin(), deferred_clears.end(),
++                                 [image](const DeferredClear& clear) { return clear.image == image; });
++    if (it == deferred_clears.end()) {
++        return false;
++    }
++    deferred_clears.erase(it);
++    if (deferred_clears.empty()) {
++        scheduler.CancelBeforeRecord();
++    }
++    RewindBoxPerf::counters.discarded++;
 +    return true;
 +}
 +
@@ -2684,7 +3112,7 @@ index 4ac6928..0e128c4 100644
  void RenderManager::BeginRendering(const RenderPass& new_pass) {
      if (pass == new_pass) [[likely]] {
          num_draws++;
-@@ -55,6 +284,7 @@ void RenderManager::BeginRendering(const RenderPass& new_pass) {
+@@ -55,6 +305,7 @@ void RenderManager::BeginRendering(const RenderPass& new_pass) {
      }
  
      EndRendering();
@@ -2692,7 +3120,7 @@ index 4ac6928..0e128c4 100644
      scheduler.Record([info = new_pass](vk::CommandBuffer cmdbuf) {
          const vk::RenderPassBeginInfo renderpass_begin_info = {
              .renderPass = info.render_pass,
-@@ -160,7 +390,7 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
+@@ -160,7 +411,7 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
      const u32 samples_index = static_cast<u32>(std::bit_width(sample_count) - 1);
  
      vk::UniqueRenderPass& renderpass =
@@ -2701,7 +3129,7 @@ index 4ac6928..0e128c4 100644
      if (!renderpass) {
          const vk::Format color_format = instance.GetTraits(color).native;
          const vk::Format depth_format = instance.GetTraits(depth).native;
-@@ -176,8 +406,44 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
+@@ -176,8 +427,44 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
      return *renderpass;
  }
  
@@ -2746,7 +3174,7 @@ index 4ac6928..0e128c4 100644
  
      boost::container::static_vector<vk::AttachmentDescription, 2> attachments{};
      bool use_color = false;
-@@ -189,7 +455,7 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
+@@ -189,7 +476,7 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
          attachments.emplace_back(vk::AttachmentDescription{
              .format = color,
              .samples = vk::SampleCountFlagBits::e1,
@@ -2755,7 +3183,7 @@ index 4ac6928..0e128c4 100644
              .storeOp = vk::AttachmentStoreOp::eStore,
              .stencilLoadOp = vk::AttachmentLoadOp::eDontCare,
              .stencilStoreOp = vk::AttachmentStoreOp::eDontCare,
-@@ -209,9 +475,9 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
+@@ -209,9 +496,9 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
          attachments.emplace_back(vk::AttachmentDescription{
              .format = depth,
              .samples = vk::SampleCountFlagBits::e1,
@@ -2768,7 +3196,7 @@ index 4ac6928..0e128c4 100644
              .initialLayout = vk::ImageLayout::eGeneral,
              .finalLayout = vk::ImageLayout::eGeneral,
 diff --git a/src/video_core/renderer_vulkan/vk_render_manager.h b/src/video_core/renderer_vulkan/vk_render_manager.h
-index 8d6270d..73e8b42 100644
+index 8d6270d..d403d68 100644
 --- a/src/video_core/renderer_vulkan/vk_render_manager.h
 +++ b/src/video_core/renderer_vulkan/vk_render_manager.h
 @@ -6,6 +6,8 @@
@@ -2811,7 +3239,7 @@ index 8d6270d..73e8b42 100644
  
      /// Begins a new renderpass with the provided render state.
      void BeginRendering(const RenderPass& new_pass);
-@@ -54,15 +71,54 @@ public:
+@@ -54,15 +71,65 @@ public:
      /// Exits from any currently active renderpass instance
      void EndRendering();
  
@@ -2828,6 +3256,17 @@ index 8d6270d..73e8b42 100644
 +    /// tiles (Apple through MoltenVK). Any other command first records the clear as before
 +    /// (Scheduler's before-record callback), so the order of the GPU work does not change.
 +    void DeferClear(const DeferredClear& clear);
++
++    /// RewindBox: the held clear of the whole of `image` (level 0, layer 0), nullptr when none.
++    /// No command touching the image has been recorded since that clear was asked: the image
++    /// holds nothing but its clear value until it is recorded. The pointer is valid until the
++    /// next call that changes the held clears.
++    [[nodiscard]] const DeferredClear* FindDeferredClear(vk::Image image) const noexcept;
++
++    /// RewindBox: drops the held clear of `image`, for a transfer that writes every pixel of its
++    /// level 0, layer 0 (what the clear would have written) before anything reads it. False when
++    /// none was held.
++    bool DiscardDeferredClear(vk::Image image);
 +
 +    /// RewindBox: records the deferred clears no render pass took, as separate clears.
 +    void FlushDeferredClears();
@@ -2866,7 +3305,7 @@ index 8d6270d..73e8b42 100644
      /// Creates an MSAA renderpass configured appropriately and stores it in cached_renderpasses
      vk::UniqueRenderPass CreateRenderPassMSAA(vk::Format color, vk::Format depth,
                                                vk::AttachmentLoadOp load_op,
-@@ -71,14 +127,16 @@ private:
+@@ -71,14 +138,16 @@ private:
  private:
      const Instance& instance;
      Scheduler& scheduler;
@@ -2886,17 +3325,20 @@ index 8d6270d..73e8b42 100644
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_rewindbox_perf.h b/src/video_core/renderer_vulkan/vk_rewindbox_perf.h
 new file mode 100644
-index 0000000..aae5f48
+index 0000000..cebea05
 --- /dev/null
 +++ b/src/video_core/renderer_vulkan/vk_rewindbox_perf.h
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,110 @@
 +// Copyright 2026 RewindBox contributors
 +// Licensed under GPLv2 or any later version
 +// Refer to the misc/licenses/gplv2.txt file included.
 +
 +#pragma once
 +
++#include <algorithm>
++#include <atomic>
 +#include <chrono>
++#include <ctime>
 +#include "common/common_types.h"
 +
 +namespace Vulkan::RewindBoxPerf {
@@ -2915,7 +3357,7 @@ index 0000000..aae5f48
 +    u64 upload_bytes{}; ///< bytes of those uploads
 +    u64 downloads{};    ///< surfaces read back to guest memory
 +    u64 copies{};       ///< image copies
-+    u64 blits{};        ///< image blits (scaling, display transfers)
++    u64 blits{};        ///< image blits recorded as vkCmdBlitImage (scaling, conversions)
 +    u64 transfers{};    ///< display transfers asked by the game (one per screen and eye)
 +    u64 fills{};        ///< memory fills asked by the game (clears of its buffers)
 +    u64 submits{};      ///< queue submissions
@@ -2934,9 +3376,26 @@ index 0000000..aae5f48
 +    u64 migrated{};     ///< surfaces given storage usage after their creation (shadows)
 +    u64 fb_copies{};    ///< copies of a whole render target for a feedback loop or blending
 +    u64 worker_ns{};    ///< time the emulation thread waited for the Vulkan worker (TickFrame)
++    // Fifth series (29 November 2026).
++    u64 rp_blits{};   ///< same-size color blits of a whole image drawn without loading it
++    u64 propagated{}; ///< transfers of a held whole-image clear, held as the destination's clear
++    u64 discarded{};  ///< held clears dropped because a transfer overwrote their whole image
++    u64 cpu_ns{};     ///< CPU time of the emulation thread (CLOCK_THREAD_CPUTIME_ID)
++    u64 rt_pixels{};  ///< pixels of the render areas of the render passes begun on guest targets
++    u32 rt_width{};   ///< largest render area of a guest target (scaled pixels)
++    u32 rt_height{};
++    u32 disp_width{}; ///< largest guest framebuffer shown (scaled pixels, portrait storage)
++    u32 disp_height{};
++    u32 disp_min_width{}; ///< smallest guest framebuffer shown
++    u32 disp_min_height{};
++    u32 disp_scale{}; ///< smallest resolution scale of a shown framebuffer (0: none shown)
 +};
 +
 +inline Counters counters;
++
++/// Measured on other threads, read and reset by the line (relaxed: totals of a window).
++inline std::atomic<u64> worker_cpu_ns{0}; ///< CPU time of the Vulkan worker thread
++inline std::atomic<u64> gpu_busy_ns{0};   ///< GPU time of the submissions (fence completions)
 +
 +inline constexpr u64 kFramesPerLine = 600;
 +
@@ -2946,9 +3405,42 @@ index 0000000..aae5f48
 +                                .count());
 +}
 +
++/// CPU time consumed by the calling thread, in nanoseconds (0 when unavailable).
++[[nodiscard]] inline u64 ThreadCpuNs() {
++    timespec ts{};
++    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) {
++        return 0;
++    }
++    return static_cast<u64>(ts.tv_sec) * 1'000'000'000ull + static_cast<u64>(ts.tv_nsec);
++}
++
++/// A render pass begins on a guest target with this render area.
++inline void NoteRenderArea(u32 width, u32 height) {
++    counters.rt_pixels += u64{width} * height;
++    if (u64{width} * height > u64{counters.rt_width} * counters.rt_height) {
++        counters.rt_width = width;
++        counters.rt_height = height;
++    }
++}
++
++/// A guest framebuffer of width x height scaled pixels, at `scale`, is shown.
++inline void NoteDisplay(u32 width, u32 height, u32 scale) {
++    const u64 area = u64{width} * height;
++    if (area > u64{counters.disp_width} * counters.disp_height) {
++        counters.disp_width = width;
++        counters.disp_height = height;
++    }
++    if (counters.disp_min_width == 0 ||
++        area < u64{counters.disp_min_width} * counters.disp_min_height) {
++        counters.disp_min_width = width;
++        counters.disp_min_height = height;
++    }
++    counters.disp_scale = counters.disp_scale == 0 ? scale : std::min(counters.disp_scale, scale);
++}
++
 +} // namespace Vulkan::RewindBoxPerf
 diff --git a/src/video_core/renderer_vulkan/vk_scheduler.cpp b/src/video_core/renderer_vulkan/vk_scheduler.cpp
-index e7d3085..0114486 100644
+index e7d3085..e1229d7 100644
 --- a/src/video_core/renderer_vulkan/vk_scheduler.cpp
 +++ b/src/video_core/renderer_vulkan/vk_scheduler.cpp
 @@ -7,6 +7,7 @@
@@ -2970,7 +3462,28 @@ index e7d3085..0114486 100644
  }
  
  void Scheduler::WaitWorker() {
-@@ -179,6 +183,7 @@ void Scheduler::AllocateWorkerCommandBuffers() {
+@@ -150,12 +154,20 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
+             // Perform the work, tracking whether the chunk was a submission
+             // before executing.
+             const bool has_submit = work->HasSubmit();
++            // RewindBox: CPU time of this thread for the "[rb-perf] azahar" line (vk_cpu_ms):
++            // the recorded commands and, at a submission, MoltenVK's encoding of the frame.
++            const u64 cpu_start = RewindBoxPerf::ThreadCpuNs();
+             work->ExecuteAll(current_cmdbuf);
+ 
+             // If the chunk was a submission, reallocate the command buffer.
+             if (has_submit) {
+                 AllocateWorkerCommandBuffers();
+             }
++            const u64 cpu_end = RewindBoxPerf::ThreadCpuNs();
++            if (cpu_end >= cpu_start) {
++                RewindBoxPerf::worker_cpu_ns.fetch_add(cpu_end - cpu_start,
++                                                       std::memory_order_relaxed);
++            }
+         }
+ 
+         {
+@@ -179,6 +191,7 @@ void Scheduler::AllocateWorkerCommandBuffers() {
  void Scheduler::SubmitExecution(vk::Semaphore signal_semaphore, vk::Semaphore wait_semaphore) {
      state = StateFlags::AllDirty;
      const u64 signal_value = master_semaphore->NextTick();
@@ -3061,6 +3574,7 @@ index 2179143..918c538 100644
      std::mutex reserve_mutex;
      std::mutex queue_mutex;
 diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_core/renderer_vulkan/vk_texture_runtime.cpp
+index 62c577d..6dde4d6 100644
 --- a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp
 +++ b/src/video_core/renderer_vulkan/vk_texture_runtime.cpp
 @@ -26,6 +26,7 @@
@@ -3071,7 +3585,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
  #include "video_core/renderer_vulkan/vk_scheduler.h"
  #include "video_core/renderer_vulkan/vk_texture_runtime.h"
  
-@@ -339,6 +340,8 @@
+@@ -339,6 +340,8 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
      }
  
      if (src_format == PixelFormat::D24S8 && dst_format == PixelFormat::RGBA8) {
@@ -3080,7 +3594,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
          return blit_helper.ConvertDS24S8ToRGBA8(source, dest, copy);
      }
  
-@@ -362,7 +365,33 @@
+@@ -362,7 +365,33 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
      // texture at the same time
  
      if (clear.texture_rect == surface.GetScaledRect() && (surface.GetSampleCount() == 1)) {
@@ -3115,7 +3629,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
              const vk::ImageSubresourceRange range = {
                  .aspectMask = params.aspect,
                  .baseMipLevel = clear.texture_level,
-@@ -419,6 +448,7 @@
+@@ -419,6 +448,7 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
  
  void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
                                                  const VideoCore::TextureClear& clear) {
@@ -3123,7 +3637,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
      const bool is_color = surface.type != VideoCore::SurfaceType::Depth &&
                            surface.type != VideoCore::SurfaceType::DepthStencil;
  
-@@ -438,7 +468,11 @@
+@@ -438,7 +468,11 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
      const vk::Framebuffer framebuffer =
          surface.Framebuffer((surface.GetSampleCount() > 1) ? Type::MultiSampled : Type::Current);
  
@@ -3136,36 +3650,63 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
          const vk::AccessFlags access_flag =
              is_color ? vk::AccessFlagBits::eColorAttachmentRead |
                             vk::AccessFlagBits::eColorAttachmentWrite
-@@ -508,6 +542,7 @@
+@@ -507,7 +541,17 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
+ 
  bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
                                    std::span<const VideoCore::TextureCopy> copies) {
++    // RewindBox: one copy that writes the whole first level of the destination.
++    const bool whole_dest =
++        copies.size() == 1 &&
++        CoversWholeImage(dest, copies[0].dst_level, copies[0].dst_layer, copies[0].dst_offset.x,
++                         copies[0].dst_offset.y, copies[0].extent.width,
++                         copies[0].extent.height);
++    if (whole_dest && PropagateClear(source, dest, copies[0].src_level, copies[0].src_layer)) {
++        return true;
++    }
      renderpass_cache.EndRendering();
 +    RewindBoxPerf::counters.copies++;
  
      const RecordParams params = {
          .aspect = source.Aspect(),
-@@ -542,7 +577,8 @@
+@@ -542,7 +586,11 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
          };
      });
  
 -    scheduler.Record([params, copies = std::move(vk_copies)](vk::CommandBuffer cmdbuf) {
++    if (whole_dest) {
++        DiscardOverwrittenClear(source, dest, params.aspect);
++    }
 +    ResolveClears({&source, &dest});
 +    scheduler.RecordIndependent([params, copies = std::move(vk_copies)](vk::CommandBuffer cmdbuf) {
          const bool self_copy = params.src_image == params.dst_image;
          const vk::ImageLayout new_src_layout =
              self_copy ? vk::ImageLayout::eGeneral : vk::ImageLayout::eTransferSrcOptimal;
-@@ -609,6 +645,31 @@
+@@ -609,6 +657,64 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
  
  bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
                                    const VideoCore::TextureBlit& blit) {
-+    // RewindBox: a nearest, unflipped, equal-size RGBA8 transfer does not need a
-+    // render-based blit. A native image copy is lossless and avoids fragment work on Metal.
-+    // Keep conversion, custom textures, MSAA, flips, scaling and self-blits on the old path.
 +    const auto& src = blit.src_rect;
 +    const auto& dst = blit.dst_rect;
-+    if (source.sample_count == 1 && dest.sample_count == 1 &&
-+        source.pixel_format == dest.pixel_format && !source.IsCustom() && !dest.IsCustom() &&
-+        source.traits.native == vk::Format::eR8G8B8A8Unorm &&
++    const u32 src_width = src.right > src.left ? src.right - src.left : src.left - src.right;
++    const u32 src_height = src.top > src.bottom ? src.top - src.bottom : src.bottom - src.top;
++    // RewindBox: an unflipped destination rectangle that is the whole first level.
++    const bool whole_dest = dst.right > dst.left && dst.top > dst.bottom &&
++                            CoversWholeImage(dest, blit.dst_level, blit.dst_layer, dst.left,
++                                             dst.bottom, dst.right - dst.left,
++                                             dst.top - dst.bottom);
++    // RewindBox: a source holding nothing but a held whole-image clear (a buffer the game filled
++    // and transfers without drawing into it) gives the destination the same held clear: no read,
++    // no write now, and the destination's render pass may still take it as its load operation.
++    if (whole_dest && PropagateClear(source, dest, blit.src_level, blit.src_layer)) {
++        return true;
++    }
++    // RewindBox: a nearest, unflipped, equal-size RGBA8 transfer does not need a
++    // render-based blit. A native image copy is lossless and avoids fragment work on Metal.
++    // The same R8G8B8A8 storage is copied bit for bit whatever the guest formats (RGBA8 to the
++    // RGBA8-backed RGB8 of a display transfer, as vkCmdBlitImage with NEAREST does).
++    // Keep conversion, custom textures, MSAA, flips, scaling and self-blits on the old path.
++    if (source.sample_count == 1 && dest.sample_count == 1 && !source.IsCustom() &&
++        !dest.IsCustom() && source.traits.native == vk::Format::eR8G8B8A8Unorm &&
 +        dest.traits.native == source.traits.native && source.Image() != dest.Image() &&
 +        src.right > src.left && src.top > src.bottom &&
 +        dst.right > dst.left && dst.top > dst.bottom &&
@@ -3182,21 +3723,43 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
 +        };
 +        return CopyTextures(source, dest, std::span<const VideoCore::TextureCopy>{&copy, 1});
 +    }
++    // RewindBox (tiled GPUs): an equal-size RGBA8 transfer with a flip (every tiled-to-linear
++    // display transfer) or between guest formats, into the whole first level of its destination,
++    // is drawn by a render pass that never loads the destination: MoltenVK's own vkCmdBlitImage
++    // loads and stores the whole destination around its draw (38.4 MB more per top screen at
++    // 10x). Same texels as vkCmdBlitImage with NEAREST.
++    if (whole_dest && source.sample_count == 1 && dest.sample_count == 1 &&
++        !source.IsCustom() && !dest.IsCustom() && source.Image() != dest.Image() &&
++        source.traits.native == vk::Format::eR8G8B8A8Unorm &&
++        dest.traits.native == vk::Format::eR8G8B8A8Unorm && blit.src_level == 0 &&
++        blit.src_layer == 0 && source.texture_type != VideoCore::TextureType::CubeMap &&
++        src_width == dst.right - dst.left && src_height == dst.top - dst.bottom &&
++        std::max(src.left, src.right) <= source.GetScaledWidth() &&
++        std::max(src.bottom, src.top) <= source.GetScaledHeight()) {
++        renderpass_cache.EndRendering();
++        DiscardOverwrittenClear(source, dest, vk::ImageAspectFlagBits::eColor);
++        ResolveClears({&source});
++        RewindBoxPerf::counters.rp_blits++;
++        return blit_helper.BlitColor(source, dest, blit);
++    }
 +    RewindBoxPerf::counters.blits++;
      const bool is_depth_stencil = source.type == VideoCore::SurfaceType::DepthStencil;
      const auto& depth_traits = instance.GetTraits(source.pixel_format);
      if (is_depth_stencil && !depth_traits.blit_support) {
-@@ -636,7 +697,8 @@
+@@ -636,7 +742,11 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
          .dst_image = dest.Image(),
      };
  
 -    scheduler.Record([params, blit](vk::CommandBuffer cmdbuf) {
++    if (whole_dest && source.sample_count == 1 && dest.sample_count == 1) {
++        DiscardOverwrittenClear(source, dest, params.aspect);
++    }
 +    ResolveClears({&source, &dest});
 +    scheduler.RecordIndependent([params, blit](vk::CommandBuffer cmdbuf) {
          const std::array source_offsets = {
              vk::Offset3D{static_cast<s32>(blit.src_rect.left),
                           static_cast<s32>(blit.src_rect.bottom), 0},
-@@ -759,6 +821,202 @@
+@@ -759,6 +869,252 @@ bool TextureRuntime::NeedsConversion(const Surface& surface) const {
             traits.aspect != (vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil);
  }
  
@@ -3213,6 +3776,56 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
 +        }
 +    }
 +    renderpass_cache.FlushDeferredClears(images);
++}
++
++bool TextureRuntime::CoversWholeImage(const Surface& surface, u32 level, u32 layer, u32 x, u32 y,
++                                      u32 width, u32 height) noexcept {
++    return level == 0 && layer == 0 && x == 0 && y == 0 && width == surface.GetScaledWidth() &&
++           height == surface.GetScaledHeight() &&
++           surface.texture_type != VideoCore::TextureType::CubeMap;
++}
++
++bool TextureRuntime::PropagateClear(Surface& source, Surface& dest, u32 src_level,
++                                    u32 src_layer) {
++    if (!scheduler.IsBeforeRecordPending() || src_level != 0 || src_layer != 0 ||
++        source.Image() == dest.Image() || source.sample_count != 1 || dest.sample_count != 1 ||
++        source.IsCustom() || dest.IsCustom() ||
++        source.Aspect() != vk::ImageAspectFlagBits::eColor ||
++        dest.Aspect() != vk::ImageAspectFlagBits::eColor ||
++        source.traits.native != dest.traits.native) {
++        return false;
++    }
++    // Held, hence nothing recorded on the image since the clear was asked: its whole first level
++    // still holds only the clear value. The same Vulkan format encodes that value as the same
++    // bits in the destination, which a copy or a nearest blit of it would write there.
++    const DeferredClear* const held = renderpass_cache.FindDeferredClear(source.Image());
++    if (held == nullptr || held->aspect != vk::ImageAspectFlagBits::eColor ||
++        held->width != source.GetScaledWidth() || held->height != source.GetScaledHeight()) {
++        return false;
++    }
++    const vk::ClearValue value = held->value; // DeferClear may move the held clears
++    renderpass_cache.DeferClear(DeferredClear{
++        .image = dest.Image(),
++        .aspect = dest.Aspect(),
++        .pipeline_flags = dest.PipelineStageFlags(),
++        .src_access = dest.AccessFlags(),
++        .value = value,
++        .width = dest.GetScaledWidth(),
++        .height = dest.GetScaledHeight(),
++    });
++    RewindBoxPerf::counters.propagated++;
++    return true;
++}
++
++void TextureRuntime::DiscardOverwrittenClear(const Surface& source, const Surface& dest,
++                                             vk::ImageAspectFlags aspect) {
++    if (!scheduler.IsBeforeRecordPending() || source.Image() == dest.Image()) {
++        return;
++    }
++    const DeferredClear* const held = renderpass_cache.FindDeferredClear(dest.Image());
++    if (held != nullptr && held->aspect == aspect) {
++        renderpass_cache.DiscardDeferredClear(dest.Image());
++    }
 +}
 +
 +void TextureRuntime::NoteRetainedSurface() noexcept {
@@ -3399,7 +4012,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
  Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& params,
                   const VideoCore::SurfaceFlagBits& initial_flag_bits)
      : SurfaceBase{params, initial_flag_bits}, runtime{runtime_}, instance{runtime_.GetInstance()},
-@@ -769,17 +1027,20 @@
+@@ -769,17 +1125,20 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
          return;
      }
  
@@ -3423,7 +4036,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
      const vk::Format format = traits.native;
  
      ASSERT_MSG(format != vk::Format::eUndefined && levels >= 1,
-@@ -787,28 +1048,9 @@
+@@ -787,28 +1146,9 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
  
      boost::container::static_vector<vk::Image, 3> raw_images;
  
@@ -3455,7 +4068,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
      handles[Type::Base].Create(width, height, levels, texture_type, format,
                                 vk::SampleCountFlagBits::e1, usage, flags, traits.aspect,
                                 need_format_list, DebugName(false));
-@@ -826,15 +1068,23 @@
+@@ -826,15 +1166,23 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
      if (sample_count > 1) {
          handles[Type::MultiSampled].Create(
              GetScaledWidth(), GetScaledHeight(), levels, texture_type, format,
@@ -3481,7 +4094,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
          std::array<vk::ImageMemoryBarrier, 4> barriers;
          MakeInitBarriers(aspect, raw_images, barriers);
          cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe,
-@@ -893,7 +1143,7 @@
+@@ -893,7 +1241,7 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
      current = res_scale != 1 ? Type::Scaled : Type::Base;
  
      runtime.renderpass_cache.EndRendering();
@@ -3490,7 +4103,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
          std::array<vk::ImageMemoryBarrier, 4> barriers;
          MakeInitBarriers(aspect, raw_images, barriers);
          cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe,
-@@ -909,6 +1159,8 @@
+@@ -909,6 +1257,8 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
  void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                       const VideoCore::StagingData& staging) {
      runtime.renderpass_cache.EndRendering();
@@ -3499,7 +4112,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
  
      const RecordParams params = {
          .aspect = Aspect(),
-@@ -917,8 +1169,9 @@
+@@ -917,8 +1267,9 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
          .src_image = Image(Type::Base),
      };
  
@@ -3511,7 +4124,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
          boost::container::static_vector<vk::BufferImageCopy, 2> buffer_image_copies;
  
          const auto rect = upload.texture_rect;
-@@ -1070,6 +1323,7 @@
+@@ -1070,6 +1421,7 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
  
  void Surface::Download(const VideoCore::BufferTextureCopy& download,
                         const VideoCore::StagingData& staging) {
@@ -3519,7 +4132,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
      SCOPE_EXIT({
          scheduler.Finish();
          runtime.download_buffer.Commit(staging.size);
-@@ -1155,26 +1409,27 @@
+@@ -1155,26 +1507,27 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
  }
  
  void Surface::ScaleUp(u32 new_scale, u8 new_sample_count) {
@@ -3559,7 +4172,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
  
          runtime.renderpass_cache.EndRendering();
          scheduler.Record(
-@@ -1199,9 +1454,14 @@
+@@ -1199,9 +1552,14 @@ void Surface::ScaleUp(u32 new_scale, u8 new_sample_count) {
  
      if ((res_scale_modified || sample_count != new_sample_count) && new_sample_count > 1) {
          sample_count = new_sample_count;
@@ -3575,7 +4188,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
              DebugName(res_scale != 1, false, sample_count));
  
          // The multi-sampled image is just a transient image that is almost always immediately
-@@ -1266,8 +1526,11 @@
+@@ -1266,8 +1624,11 @@ vk::ImageView Surface::CopyImageView() noexcept {
          if (texture_type == VideoCore::TextureType::CubeMap) {
              flags |= vk::ImageCreateFlagBits::eCubeCompatible;
          }
@@ -3588,7 +4201,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
          copy_layout = vk::ImageLayout::eUndefined;
      }
  
-@@ -1281,8 +1544,11 @@
+@@ -1281,8 +1642,11 @@ vk::ImageView Surface::CopyImageView() noexcept {
          .dst_image = copy_handle.image,
      };
  
@@ -3602,7 +4215,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
          std::array pre_barriers = {
              vk::ImageMemoryBarrier{
                  .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
-@@ -1444,8 +1710,10 @@
+@@ -1444,8 +1808,10 @@ void Surface::BlitScale(const VideoCore::TextureBlit& blit, bool up_scale) {
      const auto src_type = up_scale ? Type::Base : Type::Scaled;
      const auto dst_type = up_scale ? Type::Scaled : Type::Base;
  
@@ -3616,6 +4229,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_c
              vk::Offset3D{static_cast<s32>(blit.src_rect.left),
                           static_cast<s32>(blit.src_rect.bottom), 0},
 diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.h b/src/video_core/renderer_vulkan/vk_texture_runtime.h
+index b10fd4d..9535e73 100644
 --- a/src/video_core/renderer_vulkan/vk_texture_runtime.h
 +++ b/src/video_core/renderer_vulkan/vk_texture_runtime.h
 @@ -4,7 +4,11 @@
@@ -3630,7 +4244,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.h b/src/video_cor
  #include "video_core/rasterizer_cache/framebuffer_base.h"
  #include "video_core/rasterizer_cache/rasterizer_cache_base.h"
  #include "video_core/rasterizer_cache/surface_base.h"
-@@ -138,6 +142,12 @@
+@@ -138,6 +142,12 @@ public:
      /// safely deleted.
      u64 GetResourceFreeTick();
  
@@ -3643,7 +4257,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.h b/src/video_cor
      /// Submits and waits for current GPU work.
      void Finish();
  
-@@ -167,6 +177,24 @@
+@@ -167,6 +177,39 @@ public:
      /// Returns true if the provided pixel format needs convertion
      bool NeedsConversion(const Surface& surface) const;
  
@@ -3653,6 +4267,21 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.h b/src/video_cor
 +
 +    /// RewindBox: a render target stayed registered across a memory fill (RasterizerCache).
 +    void NoteRetainedSurface() noexcept;
++
++    /// RewindBox: true when the rectangle (x, y, width, height) of `level` and `layer` is the
++    /// whole first level of the surface's current image.
++    [[nodiscard]] static bool CoversWholeImage(const Surface& surface, u32 level, u32 layer, u32 x,
++                                               u32 y, u32 width, u32 height) noexcept;
++
++    /// RewindBox: a transfer from the first level of `source` into the whole first level of
++    /// `dest`, while `source` still holds only a held whole-image clear, becomes the same held
++    /// clear of `dest` (exact: same Vulkan format). False when it does not apply.
++    bool PropagateClear(Surface& source, Surface& dest, u32 src_level, u32 src_layer);
++
++    /// RewindBox: drops the held clear of `dest` that a transfer about to write its whole first
++    /// level would overwrite (`aspect`: the aspects the transfer writes).
++    void DiscardOverwrittenClear(const Surface& source, const Surface& dest,
++                                 vk::ImageAspectFlags aspect);
 +
 +    /// RewindBox: keeps replaced images alive until the GPU is done with them.
 +    void Retire(Handle&& handle);
@@ -3668,7 +4297,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.h b/src/video_cor
  private:
      /// Clears a partial texture rect using a clear rectangle
      void ClearTextureWithRenderpass(Surface& surface, const VideoCore::TextureClear& clear);
-@@ -179,6 +207,10 @@
+@@ -179,6 +222,10 @@ private:
      StreamBuffer upload_buffer;
      StreamBuffer download_buffer;
      u32 num_swapchain_images;
@@ -3679,7 +4308,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.h b/src/video_cor
  };
  
  class Surface : public VideoCore::SurfaceBase {
-@@ -248,10 +280,25 @@
+@@ -248,10 +295,25 @@ public:
  
      /// Returns the R32 image view used for atomic load/store.
      vk::ImageView StorageView() noexcept {
@@ -3705,7 +4334,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.h b/src/video_cor
      /// Uploads pixel data in staging to a rectangle region of the surface texture
      void Upload(const VideoCore::BufferTextureCopy& upload, const VideoCore::StagingData& staging);
  
-@@ -275,6 +322,10 @@
+@@ -275,6 +337,10 @@ public:
      vk::PipelineStageFlags PipelineStageFlags() const noexcept;
  
  private:
@@ -3716,7 +4345,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.h b/src/video_cor
      /// Performs blit between the scaled/unscaled images
      void BlitScale(const VideoCore::TextureBlit& blit, bool up_scale);
  
-@@ -294,6 +345,7 @@
+@@ -294,6 +360,7 @@ public:
      vk::UniqueImageView storage_view;
      bool is_framebuffer{};
      bool is_storage{};
@@ -3724,7 +4353,7 @@ diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.h b/src/video_cor
  };
  
  class Framebuffer : public VideoCore::FramebufferParams {
-@@ -369,6 +421,15 @@
+@@ -369,6 +436,15 @@ public:
          return sample_count;
      }
  

@@ -1,6 +1,6 @@
 # Azahar 2127.0-rc5 avec le JIT de RewindBox
 
-Correctif `rewindbox-jit.patch` (43 fichiers, +1781/−192) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
+Correctif `rewindbox-jit.patch` (52 fichiers, +2492/−232) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
 (tête de `master` au 21 novembre 2026).
 
 - **Source.** Archive « unified source » de la release, avec tous les sous-modules, vérifiée par son SHA-256 :
@@ -266,23 +266,108 @@ Les shaders actifs retrouvent le chemin de composition intégrale à la reprise.
 Source et contextes contrôlés ; compilation iOS, captures, tactile, rotation,
 écran externe, qualité d'image et FPS physiques restent à vérifier.
 
+## Performances à 10× : cinquième série (29 novembre 2026)
+
+**Journal analysé.** `session(2).log` du 29 novembre (Mario Kart 7 EUR Rev 2, iOS 27.0 24A5380h, A18 Pro, 8 Go),
+collection `70aa2881` (séries 3 et 4) des IPA 853/854. Faits du journal : Dynarmic et JIT de shaders actifs (arène
+128 Mio, `cpu=dynarmic shader=jit`), lancement à ×9 composé en 3600×4320, composition ramenée à 2400×2880 à
++3,29 s, passage ×9 → ×10 à +11,92 s, reprise à +14,44 s, seule fenêtre `[rb-perf]` à +27,11 s : `fps=47.5 res=10
+out=2400x2880`, `frame_ms_p50=19.44 p95=33.03 p99=41.83`, `blits=2.7 transfers=2.73 deferred=0.80 touched=0.80
+folded=0.00 retained=0.00 created=0.23 created_mb=0.4 sync_ms=1.11 worker_ms=0.75 present_ms=0.00`, `thermal=1`,
+empreinte 2 539 179 336 octets à +34,3 s. Le compteur redémarre au changement d'échelle : la fenêtre couvre donc les
+12,7 s qui suivent la reprise, recréation des surfaces ×10 comprise (≈ 138 surfaces, ≈ 240 Mo). Ce n'est ni une
+mesure stable de ×10 seul ni une preuve de saturation GPU : le cœur ne mesurait ni le temps GPU, ni le temps CPU,
+ni les attentes du frontend après `retro_run` (`present_ms` vaut 0 par construction : le frontend attend ses
+fences après le retour de `retro_run`).
+
+**Chaîne de résolution (lecture du code de la rc5 corrigée et de MoltenVK 1.2.8).**
+
+| Étape | Constat | Suite donnée |
+| --- | --- | --- |
+| Cibles PICA | `GetFramebufferSurfaces` crée couleur et profondeur à `res_scale` = facteur : écran du haut 240×400 → 2400×4000 (stockage portrait, 4000×2400 à l'écran), bas 2400×3200 ; le transfert d'affichage garde l'échelle de sa source ; `AccelerateDisplay` prend la surface de plus haute échelle. Pas de baisse cachée dans le code ; une image écrite par le CPU invité reste affichée à 1×. | Nouveaux champs `rt=`, `disp=`, `disp_scale=` pour le prouver sur appareil. |
+| Transfert d'affichage | Toujours retourné (source tuilée, destination linéaire) et RGBA8 → RGB8 stocké en RGBA8 : jamais la copie rapide. MoltenVK le dessine par une passe `LoadActionLoad` + `Store` de toute la destination (`MVKCmdBlitImage::encode`). | Passe exacte sans chargement (ci-dessous). |
+| Composition du cœur | Le cœur libretro force `filter_mode=false` : échantillonnage **au plus proche**. Avec la composition ×6 de la série 4, ×10 → ×6 garde un pixel rendu sur ≈ 2,8 et jette les autres (décimation irrégulière des colonnes et lignes : 0, 2, 4, 5, 7, 9…). | Linéaire dès qu'un écran est dessiné sous sa taille interne ; 1:1 inchangé. |
+| Présentation Metal | Image standard en plus proche voisin par défaut (`libretro.smooth` à NON) : seconde décimation ×6 → écran. MetalFX refusé (`METALFX_RATIO`), donc ni MetalFX ni génération d'images dans les FPS. | Azahar seul : réduction linéaire ; l'agrandissement suit toujours le réglage. |
+| Journal « direct 3600x4320 » | La remise décrit l'image qu'elle prête, une image après celle que le cœur vient de dessiner, et n'était notée qu'une fois par session. | Azahar : chaque changement de voie ou de taille est noté. |
+| Changement ×9 → ×10 | `UnregisterAll` (vidage puis destruction des surfaces ×9), recréation ×10 au fil des images ; la première fenêtre après le changement contient cette recréation. | Protocole : écarter cette fenêtre. |
+
+**Coûts GPU par image à ×10 (estimations à partir du code, tailles non compressées, non mesurées).** Couleur haut
+38,4 Mo, profondeur D32S8 48 Mo ; bas 30,7 / 38,4 Mo. Passes des cibles (chargement + écriture des deux
+attachements, `folded=0`) ≈ 311 Mo ; transferts d'affichage ≈ 291 Mo (115 Mo pour le haut, 92 Mo pour le bas,
+0,73 de plus) ; effacements écrits à part ≈ 31 Mo ; composition ≈ 97 Mo ; présentation ≈ 42 Mo : ≈ 770 Mo par
+image, 46 Go/s à 60 i/s avant la compression sans perte d'Apple, un ordre de grandeur où la mémoire peut limiter
+un GPU de téléphone (non mesuré). Après cette série : ≈ 650 à 675 Mo selon que la propagation s'applique ou non
+(−13 à −16 %, estimation). `touched =
+deferred = 0,80` : chaque effacement reporté a été écrit parce qu'un transfert touchait sa propre image, alors
+que `retained=0` montre que les cibles elles-mêmes ne sont pas effacées par remplissage. Cela correspond à un
+tampon rempli puis transféré sans dessin (hypothèse, vérifiée par `propagated`).
+
+**Changements du cœur (`rewindbox-jit.patch`).**
+
+| Chantier | Fichiers | Effet attendu (estimation) |
+| --- | --- | --- |
+| Blit exact sans chargement | `vk_blit_helper` (`BlitColor`), `vk_texture_runtime` (`BlitTextures`), `host_shaders/vulkan_blit_color.frag` | Transfert RGBA8 de même taille, retourné ou entre formats invités, vers tout le premier niveau de la destination : passe dont l'attachement est effacé au chargement (aucune lecture), `texelFetch` des texels qu'aurait lus `vkCmdBlitImage` NEAREST, barrières explicites hors « by region ». ≈ −69 Mo par image (haut + bas). |
+| Copie exacte élargie | `vk_texture_runtime` | Même stockage R8G8B8A8 quels que soient les formats invités (RGBA8 → RGB8) : `vkCmdCopyImage` bit à bit au lieu d'un rendu. |
+| Propagation des effacements | `vk_texture_runtime` (`PropagateClear`), `vk_render_manager` (`FindDeferredClear`) | Source qui ne contient qu'un effacement retenu, transférée vers toute une destination de même format Vulkan : la destination reçoit le même effacement retenu, ni lecture ni blit. Exact (aucune commande enregistrée sur la source depuis l'effacement). ≈ −77 Mo par occurrence si l'hypothèse se vérifie. |
+| Effacements morts | `vk_texture_runtime` (`DiscardOverwrittenClear`), `vk_render_manager` (`DiscardDeferredClear`) | Effacement retenu d'une image qu'un transfert va réécrire entièrement : abandonné au lieu d'être écrit. |
+| Composition linéaire | `renderer_vulkan` (`PrepareDraw`) | iOS libretro seulement, écran dessiné sous sa taille interne : échantillonneur linéaire ; ligne `[rb-perf] azahar composition filter=… internal=… output=…` à chaque changement. Les cibles ×10 sont inchangées. |
+| Mesures | `vk_rewindbox_perf.h`, `renderer_vulkan`, `vk_scheduler` (fil worker), `libretro_vk` (`MasterSemaphoreLibRetro`), `vk_rasterizer`, `vk_render_manager`, `arm_dynarmic` | Champs ajoutés à la fin de `[rb-perf]` ; première ligne `[rb-jit] azahar cpu` après 10 s puis chaque minute. |
+
+**Champs ajoutés à `[rb-perf] azahar`** (moyennes par image) : `rp_blits` (blits par passe sans chargement ; `blits`
+ne compte plus que les `vkCmdBlitImage`), `propagated`, `discarded`, `cpu_ms` (temps CPU du fil d'émulation,
+`CLOCK_THREAD_CPUTIME_ID`, travail du frontend après `retro_run` compris), `vk_cpu_ms` (fil worker Vulkan :
+enregistrement et encodage Metal de MoltenVK à la soumission), `gpu_ms` (temps GPU des soumissions déduit des
+complétions de fences, réveil du fil d'attente compris : une borne haute), `rt_mpx` (mégapixels des zones de rendu
+des passes sur cibles invitées), `rt=L×H` (plus grande zone), `disp=L×H/L×H` (plus grand et plus petit tampon
+invité affiché, pixels mis à l'échelle, stockage portrait), `disp_scale` (plus petite échelle affichée).
+
+**Pont iOS, Azahar seulement** (`LibretroVulkanRenderer`, `LibretroMetalPresenter`, `LibretroSession`) :
+- ligne `[rb-perf] vulkan hand-off frames=600 direct= copied= slot_wait_ms= fence_wait_ms= handoff_ms= max_ms=` :
+  `fence_wait_ms` est l'attente du fil d'émulation sur le travail GPU de l'image précédente, invisible du cœur ;
+- les premières images (avant que la peau donne l'échelle de composition) passent par la copie GPU en 3600×4320 :
+  elles faisaient grandir deux tampons de relecture Vulkan et trois textures d'envoi Metal à ≈ 62 Mo chacun, gardés
+  toute la session alors que la remise directe ne s'en sert plus (≈ 313 Mo estimés). Après 120 images prêtées
+  directement, ils sont libérés (lignes `vulkan: copy resources … released`, `vulkan: copy path idle, … MB`) et
+  recréés seulement si une image doit de nouveau être copiée ;
+- réduction linéaire des écrans dessinés sous leur taille de texels (`linearMinification`) ;
+- notes `vulkan: frames reach Metal …` à chaque changement de voie ou de taille.
+Les autres cœurs gardent leur échantillonnage, leurs ressources et leurs notes.
+
+**Écartés ou laissés, faute de preuve ou d'équivalence démontrée :** transfert d'affichage paresseux (échantillonner
+la cible au lieu de la copier : tout écrit sur la source devrait d'abord matérialiser la copie, ordre des images du
+jeu inconnu) ; ne plus écrire la profondeur en fin de passe ; composition sans marge ni second rééchantillonnage
+(un seul bilinéaire à ≈ 2,2:1 crénèlerait davantage que deux passes ≤ 1,7:1) ; taille des caches de code et
+nombre de fils (aucune ligne `[rb-jit] azahar cpu` dans une session de 35 s : désormais mesurés dès 10 s) ;
+`WaitWorker` de chaque image (`worker_ms=0,75`).
+
+**Ce qui reste à établir.** Aucun gain d'image par seconde n'est mesuré. Si `gpu_ms` reste proche du temps d'image
+après ces changements, la limite est le GPU (bande passante des passes ×10 et ombrage des fragments, que l'on ne
+réduit pas sans perte de qualité) ; si `cpu_ms` approche 16,7 ms, c'est le fil d'émulation ; `vk_cpu_ms` élevé
+désigne l'encodage MoltenVK.
+
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 
-1. Collection compilée par le job `source-cores` de ce commit, adoptée par une IPA privée (autre session).
-2. Mario Kart 7, même circuit et même départ (contre-la-montre 150 cc, Circuit Mario par exemple), MetalFX laissé
-   tel quel, appareil froid (`thermal=0` en début de journal), luminosité et Mode économie identiques.
-3. Pour chaque facteur 1×, 6×, 8×, 9×, 10× : changer la résolution au menu, reprendre, attendre une ligne
-   `[rb-perf]` complète (600 images, environ 10 s), puis courir 3 tours ; cinq répétitions par facteur.
-4. Relever dans `session.log` : `fps`, `frame_ms_p50/p95/p99/max`, `sync_ms`, `worker_ms`, `folded` contre
-   `deferred`, `flushed`, `missed`, `created`/`created_mb`, `retained`, `fb_copies`, `transfers`, et les lignes
-   `[rb-jit] azahar cpu` (`full`, `compile_ms`, `dispatch_per_s`) ; `thermal=` et `footprint=` des lignes `system:`.
-5. 60 images/s à 10× : `fps` ≥ 59,5 et `frame_ms_p99` ≤ 20 sur toutes les lignes d'une course, sans montée de
-   `thermal` au-delà de 1 sur 3 tours. Le journal doit garder `vulkan: frames reach Metal directly` après chaque
-   changement de résolution et chaque retour du menu.
-6. Lecture : `sync_ms` haut avec `fps` bas = GPU ou présentation ; `worker_ms` haut = encodage Vulkan/MoltenVK sur le
-   fil du cœur ; `compile_ms` ou `full` non nuls en course = cache de code ; `fps` à 10× proche de 8× = limite CPU.
-7. Contrôle d'image : HUD, carte de l'écran du bas, ombres, rétroviseur, menus ; un ou deux autres jeux 3DS (un jeu
-   à ombres PICA, un jeu qui relit la profondeur) pour les surfaces passées au stockage (`migrated`).
+1. Collection compilée par le job `source-cores` de ce commit, adoptée par une IPA privée (autre session) ; la
+   même IPA pour tous les facteurs.
+2. Mario Kart 7, même circuit et même départ (contre-la-montre 150 cc, Circuit Mario par exemple), même peau et
+   orientation, MetalFX laissé tel quel, appareil froid (`thermal=0` en début de journal si possible), luminosité,
+   charge et Mode économie identiques.
+3. Pour chaque facteur 8×, 9× puis 10× : changer la résolution au menu, reprendre, **écarter la première ligne
+   `[rb-perf]`** (recréation des surfaces, `created_mb` non nul), puis garder trois fenêtres complètes de 600 images
+   en course sans ouvrir le menu ; recommencer la série dans l'ordre inverse si le temps le permet.
+4. Relever dans `session.log` : `fps`, `frame_ms_p50/p95/p99/max`, `gpu_ms`, `cpu_ms`, `vk_cpu_ms`, `sync_ms`,
+   `worker_ms`, `rp_blits`, `blits`, `propagated`, `touched`, `folded`, `discarded`, `transfers`, `rt=`, `disp=`,
+   `disp_scale`, la ligne `[rb-perf] vulkan hand-off` (`fence_wait_ms`, `slot_wait_ms`, `direct`), la ligne
+   `composition filter=`, les lignes `[rb-jit] azahar cpu` (`full`, `compile_ms`, `dispatch_per_s`), `thermal=` et
+   `footprint=` des lignes `system:` ; noter à l'oreille tout craquement audio.
+5. 60 images/s à 10× : `fps` ≥ 59,5, `frame_ms_p95` ≤ 17,5 et `p99` ≤ 20 sur les trois fenêtres, `direct` = 600,
+   `disp=2400x4000/2400x3200` et `disp_scale=10`, sans montée de `thermal` au-delà de 1.
+6. Lecture : `gpu_ms` proche du temps d'image avec `fence_wait_ms` élevé = GPU ; `cpu_ms` proche de 16,7 = fil
+   d'émulation ; `vk_cpu_ms` élevé = MoltenVK ; `compile_ms` ou `full` non nuls en course = cache de code ;
+   `propagated` > 0 et `touched` en baisse confirment l'hypothèse des tampons remplis puis transférés.
+7. Contrôle d'image : HUD, carte de l'écran du bas, ombres, menus, écran tactile (toucher au bord et au centre),
+   rotation ; comparer une capture ×10 avant/après (composition linéaire attendue : contours lissés, plus de
+   pixels sautés) ; un ou deux autres jeux 3DS (ombres PICA, relecture de profondeur) pour `migrated`.
 
 ## Arène demandée
 
@@ -339,6 +424,30 @@ artefact `LibretroCores-d2838526a76a4a9770e36e7558002d768dae0ae4` (id 1521643626
 17 072 016 octets (16 408 de plus que `edd641bd`), arm64 iOS 14.0, interface JIT 1, contrôles d'exports, de chaînes
 et d'imports interdits du script passés ; aucun avertissement de compilation dans les fichiers changés. DeSmuME
 `9adc00f2…` identique à la collection `57b47ff2` ; les deux Beetle PSX recompilés depuis les mêmes sources.
+
+Vérifié pour la cinquième série (29 novembre 2026, hôte Linux x86-64, 4 cœurs) :
+- correctif régénéré par `git diff --abbrev=7` ; appliqué (`git apply --check` puis `git apply`) sur l'archive rc5
+  téléchargée (SHA-256 contrôlé, `GIT-COMMIT` = `6f293a24`), arbre identique à l'arbre compilé ; l'arbre de
+  l'ancien correctif n'en diffère que par les 16 fichiers de cette série et `vulkan_blit_color.frag` ; en-tête ABI
+  inchangé (`84c59f24…`) ;
+- compilation hôte complète de `video_core` et `citra_libretro` (clang 18, `-Wall -Werror` du projet, aucun
+  avertissement), édition de liens d'`azahar_libretro.so` ; fichiers changés recompilés avec `-DIOS`
+  (vérification syntaxique des chemins réservés à iOS) ;
+- `vulkan_blit_color.frag` compilé par le même `CompileGLSL` qu'au lancement, SPIR-V validé (Vulkan 1.1) :
+  `OpImageFetch` Lod 0 sur `floor(texcoord)`, binding 0 du jeu 0 comme `SINGLE_TEXTURE_BINDINGS` ;
+- correspondance des texels du blit par passe et de `vkCmdBlitImage` NEAREST recalculée en float32 pour 2400,
+  3200, 3600 et 4000 lignes, retourné ou non : identique, échantillons au centre des texels (0,5 texel de marge).
+Compilation iOS de la cinquième série : run
+[46281642069](https://github.com/TarbleFR/RewindBox/actions/runs/46281642069) (commit `b98023dd`, Xcode 26.3, job
+`source-cores`), réussi ; artefact `LibretroCores-b98023ddb2752ace1b4ff3a8ae726306b95c0fd1` (id 15318647919,
+56 488 888 octets, `sha256:916b0628…d35d`, expire le 13 décembre). `azahar_libretro` :
+`262711a9add4c416a2e1d83422d51fc8eb8e02af2c7d548499ef17fe3e073818`, 17 088 472 octets, arm64 iOS 14.0, interface
+JIT 1 (`-Werror` du projet, donc aucun avertissement dans `src/`). Pont iOS : étape « Compile every bridge and
+rcheevos source for iPhone » du run [46281641905](https://github.com/TarbleFR/RewindBox/actions/runs/46281641905)
+réussie ; dans ce même workflow, les jobs `dart` (2 tests Flutter) et `skin-press` (artefact épinglé introuvable),
+comme toute la sonde simulateur (run 46281641894, même téléchargement), échouaient déjà de la même façon au
+commit `61561686`, avant tout code de cette série.
+Non vérifié : image et FPS sur iPhone (aucune IPA pour l'instant).
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
