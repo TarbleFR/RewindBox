@@ -2218,7 +2218,7 @@ diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/l
  #include "streams/file_stream.h"
  
  #ifdef HAVE_OPENGL
-@@ -69,6 +82,272 @@
+@@ -69,6 +82,275 @@
  };
  
  retro_log_printf_t log_cb = NULL;
@@ -2322,6 +2322,7 @@ diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/l
 +   with the window test, then the SSE2 or C++ path (other output formats, BG0 horizontal offset). l3dblend:
 +   16-pixel blocks that needed the 3D blend (translucent 3D over a second target); l3dfused: lines widened from
 +   the native size and composed in one pass. p50, p95, p99: percentiles of run over the window's frames.
++   native: screens drawn entirely at the native size and converted straight from it (SwapScreenNative).
 +   REWINDBOX_PERF_FRAMES may be redefined for a bench. */
 +#ifndef REWINDBOX_PERF_FRAMES
 +#define REWINDBOX_PERF_FRAMES 600
@@ -2349,12 +2350,12 @@ diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/l
 +   u64 gpuMainDeferred, runDeferred;
 +   u64 packed3DHitLines, packed3DFillLines;
 +   u64 metalAttempts, metalApproved, metalRenders, metalRejects, metalNs;
-+   u64 layer3DModeLines[6], layer3DBlendBlocks, layer3DFusedLines;
++   u64 layer3DModeLines[6], layer3DBlendBlocks, layer3DFusedLines, nativeScreens;
 +   unsigned width, height, supersampling;
 +} rewindbox_perf;
 +
 +static void rewindbox_perf_frame(u64 runStart, u64 emu, u64 out, u64 host, const RbPerf &before, u64 cpuStart,
-+                                 bool direct)
++                                 bool direct, u64 nativeScreens)
 +{
 +   const u64 now = rb_perf_now();
 +   const u64 run = now - runStart;
@@ -2422,6 +2423,7 @@ diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/l
 +   rewindbox_perf.layer3DFusedLines += rb_perf.layer3DFusedLines - before.layer3DFusedLines;
 +   if (direct)
 +      rewindbox_perf.directFrames++;
++   rewindbox_perf.nativeScreens += nativeScreens;
 +   if (rewindbox_perf.frames < REWINDBOX_PERF_FRAMES)
 +      return;
 +
@@ -2453,7 +2455,7 @@ diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/l
 +             "resolve=%.2f engA=%.2f engB=%.2f end=%.2f over16=%llu over33=%llu r3d=%llu bands=%llu bwait=%llu "
 +             "cap=%llu cap3d=%llu ecpu=%.2f rcpu=%.2f t3d=%.2f defer=%llu direct=%llu l3d=%.2f lbg=%.2f lobj=%.2f "
 +             "engAd=%.2f engAn=%.2f runD=%.2f runN=%.2f rqos=%d packed_hit=%llu packed_fill=%llu metal_attempt=%llu metal_ok=%llu metal_frames=%llu metal_reject=%llu metal_ms=%.2f "
-+             "l3dmode=%llu/%llu/%llu/%llu/%llu/%llu l3dblend=%llu l3dfused=%llu p50=%.2f p95=%.2f p99=%.2f\n",
++             "l3dmode=%llu/%llu/%llu/%llu/%llu/%llu l3dblend=%llu l3dfused=%llu p50=%.2f p95=%.2f p99=%.2f native=%llu\n",
 +             (unsigned long long)rewindbox_perf.frames, wall > 0 ? rewindbox_perf.frames / wall : 0.0,
 +             (unsigned)GPU_LR_FRAMEBUFFER_NATIVE_WIDTH, (unsigned)GPU_LR_FRAMEBUFFER_NATIVE_HEIGHT,
 +             (unsigned)SoftRasterizer_GetActiveSupersampling(), (unsigned)CommonSettings.num_cores,
@@ -2483,7 +2485,8 @@ diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/l
 +             (unsigned long long)rewindbox_perf.layer3DModeLines[4],
 +             (unsigned long long)rewindbox_perf.layer3DModeLines[5],
 +             (unsigned long long)rewindbox_perf.layer3DBlendBlocks,
-+             (unsigned long long)rewindbox_perf.layer3DFusedLines, p50, p95, p99);
++             (unsigned long long)rewindbox_perf.layer3DFusedLines, p50, p95, p99,
++             (unsigned long long)rewindbox_perf.nativeScreens);
 +   }
 +   memset(&rewindbox_perf, 0, sizeof(rewindbox_perf));
 +}
@@ -2491,7 +2494,7 @@ diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/l
  static retro_video_refresh_t video_cb = NULL;
  static retro_input_poll_t poll_cb = NULL;
  static retro_input_state_t input_cb = NULL;
-@@ -310,6 +589,13 @@
+@@ -310,6 +592,13 @@
     const __m128i g_mask = _mm_set1_epi16(0x07c0);
     const __m128i r_mask = _mm_set1_epi16(0xf800);
     const __m128i a_mask = _mm_set1_epi16(0x0020);
@@ -2505,7 +2508,7 @@ diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/l
  #elif defined(HOST_64)
     max_width = width - 3;
     const uint64_t b_mask = 0x001f001f001f001f;
-@@ -339,6 +625,16 @@
+@@ -339,6 +628,16 @@
           _mm_storeu_si128((__m128i*)(output + w),
                            _mm_or_si128(r, _mm_or_si128(g, _mm_or_si128(b, a))));
        }
@@ -2522,7 +2525,7 @@ diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/l
  #elif defined(HOST_64)
        for (; w < max_width; w += 4)
        {
-@@ -369,14 +665,89 @@
+@@ -369,14 +668,135 @@
     }
  }
  
@@ -2615,10 +2618,56 @@ diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/l
 +   swap_part_run(&parts[wanted]);
 +   for (int i = 0; i < wanted; i++)
 +      swap_helpers[i].finish();
++}
++
++/* RewindBox: screens converted by SwapScreenNative since the core started (native=, [rb-perf]) */
++static u64 rewindbox_native_screens = 0;
++
++/* RewindBox: a screen the 2D engines drew entirely at the native size (no 3D layer, no custom-size layer: the
++   GPU left it unresolved, see rewindbox_native_out in retro_run), converted straight from its 256x192 buffer.
++   Each native pixel is converted by conv_0rgb1555_rb_swapped_rgb565, then repeated scale times along the line,
++   and the line scale times: exactly the pixels the custom buffer would hold after
++   GPUEngineBase::ResolveToCustomFramebuffer at an integer scale, converted by SwapScreen. At 2560x1920 the core
++   neither writes that 9.8 MB widened screen at the end of the frame nor reads it back here. */
++static void SwapScreenNative(uint16_t *dst, const uint16_t *src, uint32_t pitch)
++{
++   const int width = GPU_LR_FRAMEBUFFER_NATIVE_WIDTH;
++   const int scale = width / GPU_FRAMEBUFFER_NATIVE_WIDTH;
++   uint16_t line[GPU_FRAMEBUFFER_NATIVE_WIDTH];
++#if defined(__ARM_NEON) || defined(__ARM_NEON__)
++   /* byte j of output vector k (8 pixels) takes byte (j & 1) of native pixel (k * 8 + j / 2) / scale */
++   uint8_t index[16 * 16];
++   for (int k = 0; k < scale; k++)
++      for (int j = 0; j < 16; j++)
++         index[k * 16 + j] = (uint8_t)(2 * ((k * 8 + j / 2) / scale) + (j & 1));
++#endif
++
++   for (int y = 0; y < GPU_FRAMEBUFFER_NATIVE_HEIGHT; y++)
++   {
++      conv_0rgb1555_rb_swapped_rgb565(line, src + (size_t)y * GPU_FRAMEBUFFER_NATIVE_WIDTH,
++                                      GPU_FRAMEBUFFER_NATIVE_WIDTH, 1, GPU_FRAMEBUFFER_NATIVE_WIDTH,
++                                      GPU_FRAMEBUFFER_NATIVE_WIDTH);
++      uint16_t *row = dst + (size_t)y * scale * pitch;
++#if defined(__ARM_NEON) || defined(__ARM_NEON__)
++      for (int x = 0; x < GPU_FRAMEBUFFER_NATIVE_WIDTH; x += 8)
++      {
++         const uint8x16_t pixels = vld1q_u8((const uint8_t *)(line + x));
++         uint8_t *out = (uint8_t *)(row + (size_t)x * scale);
++         for (int k = 0; k < scale; k++)
++            vst1q_u8(out + k * 16, vqtbl1q_u8(pixels, vld1q_u8(index + k * 16)));
++      }
++#else
++      for (int x = 0; x < GPU_FRAMEBUFFER_NATIVE_WIDTH; x++)
++         for (int k = 0; k < scale; k++)
++            row[x * scale + k] = line[x];
++#endif
++      for (int r = 1; r < scale; r++)
++         memcpy(row + (size_t)r * pitch, row, (size_t)width * sizeof(uint16_t));
++   }
  }
  
  static void SwapScreen_32(uint32_t *dst, const uint32_t *src, uint32_t pitch)
-@@ -731,6 +1102,20 @@
+@@ -731,6 +1151,20 @@
                CommonSettings.use_jit = true;
            else if (!strcmp(var.value, "interpreter"))
                CommonSettings.use_jit = false;
@@ -2639,7 +2688,7 @@ diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/l
        }
       else
       {
-@@ -741,6 +1126,32 @@
+@@ -741,6 +1175,32 @@
  #endif
       }
  
@@ -2672,7 +2721,7 @@ diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/l
  #ifdef HAVE_JIT
        var.key = "desmume_jit_block_size";
  
-@@ -889,10 +1300,63 @@
+@@ -889,10 +1349,63 @@
  
     }
  
@@ -2737,7 +2786,7 @@ diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/l
     else
         CommonSettings.num_cores = 1;
  
-@@ -1576,6 +2040,7 @@
+@@ -1576,6 +2089,7 @@
         tex = 0;
      }
  #endif
@@ -2745,7 +2794,7 @@ diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/l
      NDS_DeInit();
  
  #ifdef PERF_TEST
-@@ -2079,7 +2544,21 @@
+@@ -2079,7 +2593,31 @@
     if (skipped)
        NDS_SkipNextFrame();
  
@@ -2754,6 +2803,16 @@ diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/l
 +   const u64 rbPerfCpu = rb_perf_thread_cpu();
 +   const RbPerf rbPerfBefore = rb_perf_snapshot();
 +#endif
++   /* RewindBox: with a 16-bit picture, a layout that is not hybrid and an integer scale, a screen drawn entirely at
++      the native size is not resolved into the custom buffer at the end of the frame: the output below converts
++      it straight from the native buffer (SwapScreenNative). Elsewhere the GPU resolves it as before. */
++   const unsigned rewindbox_scale = GPU_LR_FRAMEBUFFER_NATIVE_WIDTH / GPU_FRAMEBUFFER_NATIVE_WIDTH;
++   const bool rewindbox_native_out = !opengl_mode && (colorMode == RETRO_PIXEL_FORMAT_RGB565) &&
++         (current_layout != LAYOUT_HYBRID_TOP_ONLY) && (current_layout != LAYOUT_HYBRID_BOTTOM_ONLY) &&
++         (rewindbox_scale >= 2) && (rewindbox_scale <= 16) &&
++         (GPU_LR_FRAMEBUFFER_NATIVE_WIDTH == rewindbox_scale * GPU_FRAMEBUFFER_NATIVE_WIDTH) &&
++         (GPU_LR_FRAMEBUFFER_NATIVE_HEIGHT == rewindbox_scale * GPU_FRAMEBUFFER_NATIVE_HEIGHT);
++   GPU->SetWillAutoResolveToCustomBuffer(!rewindbox_native_out);
     NDS_exec<false>();
 +#ifdef REWINDBOX_PERF
 +   const u64 rbPerfEmu = rb_perf_now() - rbPerfRun;
@@ -2767,7 +2826,7 @@ diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/l
  
     SPU_Emulate_user();
  
-@@ -2097,6 +2576,37 @@
+@@ -2097,6 +2635,38 @@
            previous_showbothscreens = hybrid_layout_showbothscreens;
     }
  
@@ -2801,11 +2860,45 @@ diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/l
 +#ifdef REWINDBOX_PERF
 +   const u64 rbPerfFrameBuf = rb_perf_now() - rbPerfFrameBufStart;
 +   const u64 rbPerfOutStart = rb_perf_now();
++   const u64 rbPerfNativeScreens = rewindbox_native_screens;
 +#endif
     if (!skipped)
     {
            if (colorMode == RETRO_PIXEL_FORMAT_XRGB8888)
-@@ -2284,7 +2794,19 @@
+@@ -2194,13 +2764,28 @@
+           //This is for every layout except Hybrid - same as before
+               else
+               {
+-                  u16 *screen = (u16 *)(GPU->GetDisplayInfo().masterCustomBuffer);
++                  const NDSDisplayInfo &displayInfo = GPU->GetDisplayInfo();
++                  u16 *screen = (u16 *)(displayInfo.masterCustomBuffer);
+                   if (layout.draw_screen1)
+-                      SwapScreen (layout.dst,  screen, layout.pitch);
++                  {
++                      if (rewindbox_native_out && !displayInfo.didPerformCustomRender[NDSDisplayID_Main])
++                      {
++                          SwapScreenNative(layout.dst, (const uint16_t *)displayInfo.nativeBuffer[NDSDisplayID_Main], layout.pitch);
++                          rewindbox_native_screens++;
++                      }
++                      else
++                          SwapScreen (layout.dst,  screen, layout.pitch);
++                  }
+                   if (layout.draw_screen2)
+                   {
+-                      screen = (u16 *) ((u8 *)(GPU->GetDisplayInfo().masterCustomBuffer) + GPU_LR_FRAMEBUFFER_NATIVE_WIDTH * GPU_LR_FRAMEBUFFER_NATIVE_HEIGHT * bpp);
+-                      SwapScreen (layout.dst2, screen, layout.pitch);
++                      screen = (u16 *) ((u8 *)(displayInfo.masterCustomBuffer) + GPU_LR_FRAMEBUFFER_NATIVE_WIDTH * GPU_LR_FRAMEBUFFER_NATIVE_HEIGHT * bpp);
++                      if (rewindbox_native_out && !displayInfo.didPerformCustomRender[NDSDisplayID_Touch])
++                      {
++                          SwapScreenNative(layout.dst2, (const uint16_t *)displayInfo.nativeBuffer[NDSDisplayID_Touch], layout.pitch);
++                          rewindbox_native_screens++;
++                      }
++                      else
++                          SwapScreen (layout.dst2, screen, layout.pitch);
+                       DrawPointer(layout.dst2, layout.pitch);
+                   }
+               }
+@@ -2284,7 +2869,19 @@
  #endif
     }
     else
@@ -2820,13 +2913,13 @@ diff --git a/desmume/src/frontend/libretro/libretro.cpp b/desmume/src/frontend/l
 +      video_cb(skipped ? 0 : frame_buf, layout.width, layout.height, layout.pitch * 2);
 +#ifdef REWINDBOX_PERF
 +      rewindbox_perf_frame(rbPerfRun, rbPerfEmu, rbPerfOut, rb_perf_now() - rbPerfHost + rbPerfFrameBuf, rbPerfBefore,
-+                           rbPerfCpu, frame_buf != screen_buf);
++                           rbPerfCpu, frame_buf != screen_buf, rewindbox_native_screens - rbPerfNativeScreens);
 +#endif
 +   }
  
     frameIndex = skipped ? frameIndex : 0;
  }
-@@ -2463,6 +2985,10 @@
+@@ -2463,6 +3060,10 @@
  
  void retro_unload_game (void)
  {
