@@ -97,6 +97,11 @@ COLLECTIONS = {
                       name='LibretroCores-d2838526a76a4a9770e36e7558002d768dae0ae4', bytes=56456825,
                       sha256='2ba5b65e3432d4e31a93230bf01927af33ac21807739ec0a59fa866550ab218f',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar and DeSmuME updates through 70aa28815; remaining payloads match build 850.
+    15309046692: dict(run=46257051616, source='70aa28815578d5f3d6c6b5220f0a63214cbce701',
+                      name='LibretroCores-70aa28815578d5f3d6c6b5220f0a63214cbce701', bytes=56487749,
+                      sha256='a107d87a8ed53cf83afadfed40024072c69f60e8870ff66a6ab5a01431fd20f1',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 

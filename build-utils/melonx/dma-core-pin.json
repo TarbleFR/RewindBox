@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "693c9c94103b5ce3dd80f8208c6c4be61b39c4cf",
-  "run": 45494772118,
-  "job": 138802226305,
+  "source": "e3c25a2d098ac2f00bed1c88b6b06fc646fa07ce",
+  "run": 46254455325,
+  "job": 141320491329,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 14970020761,
-  "name": "MeloNX-engine-693c9c94103b5ce3dd80f8208c6c4be61b39c4cf",
-  "bytes": 101407961,
-  "sha256": "9693562db67d1e6ecc9fa3471abf74b02a331045dd42e68b6fec8ccc7d46fa37",
-  "expiresAt": "2027-02-22T21:48:26Z",
+  "artifact": 15308141499,
+  "name": "MeloNX-engine-e3c25a2d098ac2f00bed1c88b6b06fc646fa07ce",
+  "bytes": 101415133,
+  "sha256": "c0f00beef615721f7ddde9349949f351e8a009119a380e9cd7824b6de98db685",
+  "expiresAt": "2027-02-27T10:52:43Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "719d2df54bac902c712c142a17f187ac2a4bb3820a48ef72507b588cb87477ed",
-      "bytes": 39261456
+      "sha256": "c45dfa2bbfd2a55928e2fa3e2db6c935aac02281099e55501d4153f6b8884800",
+      "bytes": 39261480
     },
     "iossimulator-arm64": {
-      "sha256": "8dc6ccea1e301582c28c621eaa4059bc1acbbc7ad93330152535ff03ff44e200",
-      "bytes": 39584808
+      "sha256": "07b806f05946a60806772ac555229e38524fe716cd1e5de1bf0294377192ece2",
+      "bytes": 39584824
     }
   },
   "identities": {
-    "ios-arm64": "218ecc4f1bfb7f5f9b3b3835942dae18fa0975172b421c9dd9a6693afa0ea867",
-    "iossimulator-arm64": "e69cf68d1ae7a8b3a5b6d6b30fda094cc813d8a94fb62d4cc04270a0e732b972"
+    "ios-arm64": "3e792b452994d0ca7f498741619a4dcf016c36296a8c2d45141f2976bc414d1a",
+    "iossimulator-arm64": "bc4075515e6ac5729d032e781b1f294ff3ea4cfc682476967983e52c16ea6a45"
   },
-  "contractSha256": "d192c43789334ef9a98d35e85f26af791641b0c5d036750d11c1d95d8ea7f097",
-  "resultSha256": "36bc82a50bd63f457811f7127fcbeada3cb769351279795a091375abb5abcd48",
-  "packagedFingerprint": "1f344f3cc0e58c01b2ec4d9af93520209bcfd4713e8588288ca7c21ff0905be4",
+  "contractSha256": "0ea83e28c1e7256665667b1a5143e7e22d2e1b096ae977bef1d7ffad139639c5",
+  "resultSha256": "ead79e4193399b76bd39178dfa672ebc3624492ae5e40fbcf675820aaf50edff",
+  "packagedFingerprint": "0e136e2120902dc9715cef43c06490b1f63d8b94bddb50736a00ddb7e6e4bfac",
   "replaces": {
-    "source": "f26781221555af86ae55caf7ecbbc0237cf719af",
-    "run": 45471263838,
-    "artifact": 14956948854,
-    "packagedFingerprint": "e06d712487a551c36839e8ea2813de574d84bc1388fac1e90019a838ecef5454",
-    "reason": "After private IPA 838, grow repeated small Vulkan descriptor pools when one set consumes their full per-type budget. The producer built for ios-arm64 and iossimulator-arm64 and ran the focused comparison (65 sets, 65 pools in the control and 9 in the candidate) plus two simulator sessions. Physical-device performance and memory have not been measured."
+    "source": "693c9c94103b5ce3dd80f8208c6c4be61b39c4cf",
+    "run": 45494772118,
+    "artifact": 14970020761,
+    "packagedFingerprint": "1f344f3cc0e58c01b2ec4d9af93520209bcfd4713e8588288ca7c21ff0905be4",
+    "reason": "Cumulative Hogwarts cache/fence optimizations, authenticated build-smoke. Two simulator sessions, no physical gameplay or FPS claim."
   }
 }

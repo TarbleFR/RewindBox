@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "9e480b57133ba3f3b23a80b66b9a080783668e81e05dc2be72a22e8eb60a24ec",
+  "packagedFingerprint": "9994a497cec59417528c5bec2090878e6e3956b1daa72cad336e2afed23c2909",
   "producers": {
     "engine": {
-      "run": 46201011339,
+      "run": 46256969446,
       "attempt": 1,
-      "artifact": 15286115815,
-      "name": "s2arm-engine-framework-10cf667aa0e9ff43eb46a63f448f81373fa033a4",
-      "bytes": 25755166,
-      "sha256": "f27af368c8f9bc493d9eb523133e20b692f698d6295aad9e3b2faecd67150586",
-      "headSha": "10cf667aa0e9ff43eb46a63f448f81373fa033a4",
+      "artifact": 15309086249,
+      "name": "s2arm-engine-framework-581ad2a3fecfda0627e70b824d37ef76c11fbf3b",
+      "bytes": 25765933,
+      "sha256": "ba107203a523e3d811e015a219f06450a9d5147579dbb833ac91020b67450e78",
+      "headSha": "581ad2a3fecfda0627e70b824d37ef76c11fbf3b",
       "headBranch": "Claude",
-      "expiresAt": "2026-12-28T23:31:55Z",
+      "expiresAt": "2026-12-29T11:33:34Z",
       "members": {
-        "S2ArmEngine.framework.zip": "1bd8ac2b24b43b3aa27675e2b3fce53742c0596592195130fecb320ba73f037c",
-        "NS2Pro.framework.zip": "9039f657b351674f894669938ca685ebaf25744bee4542a42aa57f4175528cd5"
+        "S2ArmEngine.framework.zip": "f2ac0d8237a808f874c1130e80e820aa15b42931c0ce875fb75a5178b55ba3fb",
+        "NS2Pro.framework.zip": "4b074c27086599767b806f99914e7d18864a2a044822cb7f8e2607023c9b7d76"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "f27af368c8f9bc493d9eb523133e20b692f698d6295aad9e3b2faecd67150586",
+    "engine": "ba107203a523e3d811e015a219f06450a9d5147579dbb833ac91020b67450e78",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "c4dfced36fbf1317aeb74a335b1757f41789815dbd87ca00109cd2a26b0a1cda",
-      "bytes": 116881856,
-      "fingerprint": "9e480b57133ba3f3b23a80b66b9a080783668e81e05dc2be72a22e8eb60a24ec"
+      "sha256": "67d3c8f1a63ba50b734da06ce874bb210f3612239f79e7f02859cfbe641f0f76",
+      "bytes": 116935408,
+      "fingerprint": "9994a497cec59417528c5bec2090878e6e3956b1daa72cad336e2afed23c2909"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "53fdec3ca202e9176b0aa9973476b1802096931845cd78ae8a3e1a66333d2014",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 46201011339,
+      "run": 46256969446,
       "attempt": 1,
-      "head_sha": "10cf667aa0e9ff43eb46a63f448f81373fa033a4",
+      "head_sha": "581ad2a3fecfda0627e70b824d37ef76c11fbf3b",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -2354,11 +2354,143 @@
         {
           "name": "0559-memory-share-cache-budgets-under-pressure.patch",
           "sha256": "aa10e8969ca6ea2c562c57e431e0ba968c467c3a0eea8a7a9052b46543fa8e63"
+        },
+        {
+          "name": "0560-nobc-vertex-format-direct-lookup.patch",
+          "sha256": "b581c99c67ff31cef37e4dc922be2ef2f7d84a96e8873c48940b9a6f62e526ac"
+        },
+        {
+          "name": "0561-nobc-prewarm-exact-geometry-variants.patch",
+          "sha256": "0f349d5bab22f65f318b0ab10535646a9afe8cb9e4c631eec28cff5943c37adb"
+        },
+        {
+          "name": "0562-prewarm-known-rows-cursor-and-slow-history-priority.patch",
+          "sha256": "003282e870dad9eba4d54c6df550ad6ebc127291b853ce43d574095a1be4926b"
+        },
+        {
+          "name": "0563-memory-trim-reuse-only-under-actual-pressure.patch",
+          "sha256": "23a3155f74f20d7c0cb4cf5aa31b01cd03350d7f80555b07b7af05183eb255d6"
+        },
+        {
+          "name": "0564-nobc-audio-route-aware-recovery.patch",
+          "sha256": "4fe7f55ffaa88879b2c096fe7ef8799739476f413b3821df875d9491cf07e842"
+        },
+        {
+          "name": "0565-audio-recover-rejected-enqueue-without-fake-return.patch",
+          "sha256": "5af768fc6a77794990e240fbea70152b97bd7c347a17b018f6618251a8bc53ad"
+        },
+        {
+          "name": "0566-nobc-depth-usage-reset-per-active-device.patch",
+          "sha256": "92e5c7feaed1b2c5213b8a41cb860dc992d87e144781cdfc43d27dca96df5f39"
+        },
+        {
+          "name": "0567-pso-preserve-visibility-and-depth-prepass-draws.patch",
+          "sha256": "a28a19c7002e37a386b7abed6cf805f278167461f1275dfcf41c66f6ce3f3048"
+        },
+        {
+          "name": "0568-mesh-wait-on-compiler-completion-not-200us-polls.patch",
+          "sha256": "b3b4e939ec683dc0a51d9ae228348c9320c39113f91e86a82abdf66792d2173e"
+        },
+        {
+          "name": "0569-mesh-retry-transient-metal-service-errors.patch",
+          "sha256": "4cce6975785bfc91b3b1377269f9cdf239a6092a908a68e594c958e62b4a02fe"
+        },
+        {
+          "name": "0570-audio-honour-start-result-and-backoff-retry.patch",
+          "sha256": "1346a9a65a5c2649a324a2a51d4ff37c7a979459eff1c6af0804072007fca4e0"
+        },
+        {
+          "name": "0571-audio-pacer-qos-and-realtime-fallback.patch",
+          "sha256": "4232b10ad3122b5a13b30a818934535754926881fdf80f5fff4986b298b9a75d"
+        },
+        {
+          "name": "0572-audio-report-real-lateness-before-catchup.patch",
+          "sha256": "fa3845f669e12843c3239f11f02925e84a108822bd079ac048c349cff4d0940b"
+        },
+        {
+          "name": "0573-thermal-depth-snapshot-lifetime-and-reuse.patch",
+          "sha256": "ce4566d852f0176e7ede65123f6ca614fb054e340bc5b7c762341475353d2394"
+        },
+        {
+          "name": "0574-thermal-msaa-exact-crop-and-scratch-retirement.patch",
+          "sha256": "b6854913819d3f0fd442bd1fa84b372c2a4316537c8d00d48ad68f405c6effa9"
+        },
+        {
+          "name": "0575-thermal-merge-contiguous-upload-bands.patch",
+          "sha256": "94fe01936635a35de43a85f0fa841b7b9e1ad92891d136b20a78fa5836b01318"
+        },
+        {
+          "name": "0576-thermal-fit-upload-ring-to-available-quota.patch",
+          "sha256": "b104949ee226031b0d45d113cd4839ecea50c1d98b2b17e0fcae9a09f9e38487"
+        },
+        {
+          "name": "0577-thermal-share-optional-registered-warm-energy-gate.patch",
+          "sha256": "c12d13b657762f4be8396780aaed9ee22bd912edfa619966039a0ef2a8a3e6eb"
+        },
+        {
+          "name": "0578-thermal-mesh-prewarm-reuse-exact-ready-pso.patch",
+          "sha256": "39f6c26e780013e345914c3781707ae41cfe71fcca2bcdf159d495b1c5573ee5"
+        },
+        {
+          "name": "0579-thermal-fi-defer-unused-luminance-pyramids.patch",
+          "sha256": "d998e4300e98ca23cc81df0d36b728bcd75758d31882d1ca0894a479645a97fd"
+        },
+        {
+          "name": "0580-thermal-batch-attachment-diagnostic-classification.patch",
+          "sha256": "55bde18f71129e57cf07c736dd1302f2273321e6f16da280a06b0a85e4c17d81"
+        },
+        {
+          "name": "0581-fps-constant-buffer-range-negative-index.patch",
+          "sha256": "0879faeac2a50989b7799b6895086aa4ddb35658dc2b58d9bd4c44186c456337"
+        },
+        {
+          "name": "0582-fps-reuse-proven-disjoint-shader-buffer-walk.patch",
+          "sha256": "4c11c53cc2df048d7313f9a44e42d9d84ca608b122e46e17701c4dbdc89e731f"
+        },
+        {
+          "name": "0583-fps-coalesce-exact-contiguous-deferred-uniform-copies.patch",
+          "sha256": "d86306623b148383bbe35c2ffdac688198d95d6ae78a4661ac549b3485224909"
+        },
+        {
+          "name": "0584-fps-elide-identical-dynamic-state-dirty-marks.patch",
+          "sha256": "d519a78ddc1a8fa369c717de25f0672d7c72e359d4c3019f9dc9917ff5a4f306"
+        },
+        {
+          "name": "0585-fps-preserve-argument-versions-for-identical-inline-pushes.patch",
+          "sha256": "1f861f48d6cc5bbc9b0ecf4a5b07d6622acf8990fc2450f9e3ebc9b150a73fd2"
+        },
+        {
+          "name": "0586-fps-cache-four-exact-negative-continuation-proofs.patch",
+          "sha256": "d2525e90ed159b13bf880bb62197b9f08c10eeaaad8f48e30035ad10f6f9a8f7"
+        },
+        {
+          "name": "0587-fps-avoid-artificial-pass-split-before-target-boundary.patch",
+          "sha256": "4b4e45a88c6b31a5765fbfea9233d9990ad326db568dac8c34e3f00ef951d310"
+        },
+        {
+          "name": "0588-fps-retain-render-pass-on-proven-empty-color-clear.patch",
+          "sha256": "cef43fc779ae26c958ae4df7720a0fcaea7eb792ae747fdc1ad9450c558a5c23"
+        },
+        {
+          "name": "0589-warm-publish-completed-pipelines-at-live-demand.patch",
+          "sha256": "4ef1d6911f854a2df138bf4ec14357950cee4341747bd0e82e194e961fd84821"
+        },
+        {
+          "name": "0590-warm-prioritize-recorded-slow-pipelines-on-all-titles.patch",
+          "sha256": "0b9cc31f5564a5d8e2b1c515045ffd996caec545bd17be1e8042b684245c63da"
+        },
+        {
+          "name": "0591-warm-bounded-first-launch-package-bootstrap.patch",
+          "sha256": "026bbbedaf54e91bf95b4af93e2c7eebe1477644a0d0e15fc67fa1a8ea03b34b"
+        },
+        {
+          "name": "0592-warm-retry-transient-compute-errors-in-session.patch",
+          "sha256": "0c9373a60a504e0396935b9d12ee05b6316c5fde5ebfbecee34abe76fa17062b"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "1bd8ac2b24b43b3aa27675e2b3fce53742c0596592195130fecb320ba73f037c",
-        "NS2Pro.framework.zip": "9039f657b351674f894669938ca685ebaf25744bee4542a42aa57f4175528cd5"
+        "S2ArmEngine.framework.zip": "f2ac0d8237a808f874c1130e80e820aa15b42931c0ce875fb75a5178b55ba3fb",
+        "NS2Pro.framework.zip": "4b074c27086599767b806f99914e7d18864a2a044822cb7f8e2607023c9b7d76"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
