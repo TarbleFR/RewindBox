@@ -1,0 +1,185 @@
+{
+ "schema": 1,
+ "build": 855,
+ "version": "0.0.8",
+ "result": "delivered-and-verified",
+ "deliveryType": "private",
+ "recipe": {
+  "workflow": ".github/workflows/standard-delivery.yml",
+  "manifest": "build-utils/delivery/855.json",
+  "manifestSHA256": "3fd6dacafb89ce92ff6496d67c6754f4bf9a2e031c01fc99a9a94a3ec2cf113e"
+ },
+ "execution": {
+  "source": "078bb2463d2b7c93a13588153ab3c25bda2fa2cc",
+  "tree": "0ab67ff353a60b354a25d66d0fd0b921e7ff6274",
+  "run": 46302870125,
+  "attempt": 1,
+  "branch": "Claude",
+  "jobs": {
+   "application": {
+    "id": 141472147567,
+    "conclusion": "success",
+    "started": "2026-11-29T19:49:55Z",
+    "completed": "2026-11-29T20:16:52Z"
+   },
+   "flutter": {
+    "id": 141472148500,
+    "conclusion": "skipped",
+    "started": "2026-11-29T19:49:52Z",
+    "completed": "2026-11-29T19:49:52Z"
+   },
+   "native": {
+    "id": 141472148963,
+    "conclusion": "skipped",
+    "started": "2026-11-29T19:49:52Z",
+    "completed": "2026-11-29T19:49:52Z"
+   },
+   "preflight": {
+    "id": 141471520149,
+    "conclusion": "success",
+    "started": "2026-11-29T19:47:43Z",
+    "completed": "2026-11-29T19:49:52Z"
+   },
+   "republish": {
+    "id": 141472147534,
+    "conclusion": "success",
+    "started": "2026-11-29T19:49:53Z",
+    "completed": "2026-11-29T19:51:49Z"
+   }
+  },
+  "runConclusion": "success",
+  "startedUTC": "2026-11-29T19:47:41Z",
+  "completedUTC": "2026-11-29T20:16:52Z"
+ },
+ "baseline": {
+  "build": 854,
+  "source": "f154be1bf36a1a8e7a4f57f92900b8a8babd8ac3",
+  "ipaSHA256": "f72b1ee8b0fc53162afde508c1d0a508ff4c5420388bfa49af364b29291ec164"
+ },
+ "ipa": {
+  "name": "RewindBox-855.ipa",
+  "producerName": "RewindBox-Build855-078bb2463d2b7c93a13588153ab3c25bda2fa2cc-cold.ipa",
+  "bytes": 338245724,
+  "sha256": "799f5a198252f62496a047ddb3bac0e4f6d64933716af28e56fdb2cab970b5d8"
+ },
+ "delta": {
+  "freezeCommit": "ff8c55ec9080e2848a43e4b7d3cf05778ee5b31e",
+  "effectiveDigest": "e8dc7492e7fd7af6c3aab6f40cb5957bb0295058d91e294f369de7d489ca8573",
+  "reviewedCommits": [
+   "e01545e6542e68bdf66601d48681077e6a9d9c71",
+   "5c081fce10c475ddcc06670ff5041467d6c1203a",
+   "7d36e64631c6f517aa87f3744d915e89f7638150",
+   "bf92fd29afd795ffd258a843038a58102ce8bbce",
+   "912da80e29b91a79492cfe209042755c2c80d2ae",
+   "7318e60f252fb272765e94ac5f1a6bad264e818d",
+   "6ffd1d54d5798b6b9909d70d2e6d1d338fb63316",
+   "cfcb7e17c24f91dda76c15ea0a58c6d58cf5386f",
+   "ac09fe2e397a4cd962d0b46170121da6d7fc2b2a",
+   "45f1baefa9e247b6100c6554c59fb996b2bd30b3",
+   "ba834246a9309230171faa7faa2b3ea7aedeec05",
+   "da6c1221c1ca5e30c61e363a19e1deffaeec2dd5",
+   "b12a041fc5b25ce46fc3cc34badcddafc630f968",
+   "2e5335fd885e3c2b9e7e7885e17a18326ac60ee4"
+  ],
+  "sourceOnly": [],
+  "promotedCommits": [],
+  "restoredPaths": 171
+ },
+ "components": {
+  "rpcs3": {
+   "mode": "replace"
+  },
+  "melonx": {
+   "mode": "replace"
+  },
+  "dolphin": {
+   "mode": "replace"
+  },
+  "armsx2": {
+   "mode": "retain"
+  },
+  "libretro": {
+   "mode": "retain-archive"
+  },
+  "melonx-dependencies": {
+   "mode": "retain-archive"
+  },
+  "melonx-upstream": {
+   "mode": "pinned-source"
+  },
+  "stikjit": {
+   "mode": "pinned-source"
+  },
+  "donor": {
+   "mode": "pinned-release"
+  },
+  "xenia": {
+   "mode": "pinned-engine"
+  },
+  "s2arm": {
+   "mode": "pinned-engine"
+  }
+ },
+ "verification": {
+  "result": "passed-offline-checks",
+  "nativeImageCount": 98,
+  "bundles": 11,
+  "imagesChangedFromBase": [
+   "Frameworks/App.framework/App",
+   "Frameworks/DolphinCore.framework/DolphinCore",
+   "Frameworks/MeloNXCore.framework/MeloNXCore",
+   "Frameworks/S2ArmEngine.framework/S2ArmEngine",
+   "Frameworks/armsx2_internal_bridge.framework/armsx2_internal_bridge",
+   "Frameworks/azahar_libretro.framework/azahar_libretro",
+   "Frameworks/desmume_libretro.framework/desmume_libretro",
+   "Frameworks/dolphin_internal_bridge.framework/dolphin_internal_bridge",
+   "Frameworks/libretro_internal_bridge.framework/libretro_internal_bridge",
+   "Frameworks/melonx_internal_bridge.framework/melonx_internal_bridge",
+   "Frameworks/rpcs3_internal_bridge.framework/rpcs3_internal_bridge",
+   "Runner"
+  ],
+  "offlineValidators": {
+   "melonx": 0,
+   "neoplay": 0,
+   "shaders": 0,
+   "legal": 0,
+   "no-kartpad": 0,
+   "no-dusklight": 0
+  },
+  "signerReceiptIPASHA256Matched": true,
+  "cryptographicSignatureVerificationPerformedOffline": false
+ },
+ "testEvidence": {
+  "testsRun": {
+   "flutter": "not-run",
+   "native": "not-run",
+   "delivery-contract": "fresh"
+  },
+  "testsExecutedInThisRun": [
+   "delivery-contract"
+  ],
+  "deliveryContractJob": 141471520149
+ },
+ "limits": {
+  "physicalDeviceTested": false,
+  "gameplayTested": false,
+  "fpsGainProven": false,
+  "appleProvisioningVerified": false,
+  "directAppleInstallationReady": false
+ },
+ "privateRecipientKeyDeletedAfterVerifiedDelivery": false,
+ "proofFiles": {
+  "api/artifacts.json": "67f03e7d1d5447515d1349378c931b41ff4de59c5c36c897b7b6836b97c9e8bb",
+  "api/jobs.json": "9f0892b7a2e6a9aaca2e97b552bfa11e510aab60f43cc9cd4c6099edf4b98fec",
+  "api/run-attempt.json": "87df8097ecd8e2e714ee64e928deabc7ab0964d897da70fd636b6248fbab64df",
+  "download855-verification.json": "1bb73ba5f765c878bca9089f08fbad2036fc0d67d882ae038df348bf4971ad12",
+  "environment.json": "13bab103c4322eaff2a1aabf9981ff9be3eba344841c8ceff59b5b5a5de4e36b",
+  "observed-timings.json": "642297f4b5d11645360facdabfc485f4ab37b9efcca102fc067a31d309b6a6ab",
+  "signature.json": "94cae4d1f507be3e4805bfbb1df6c179395976ab587e55e2a066cb91513b806e",
+  "signed-payload-identity.json": "bb7173a1e7bdbe7c7e6fe3b0330d81263a15125aa934ae3fc4cfef2342d83469",
+  "standard-embedded.json": "38aad1e549e8a44b09c7fa3965c34920d7ceff1c3ccea759b2d6878937b66582",
+  "standard-ipa-validation.json": "b1195ebc3c47a886d934fa0238115a501111b6cb70af351ad5af41f9deab0a17",
+  "standard-tests.json": "538d63eb4c20da46ae24bc23a1e7d3f08d539a6d395c99b50bd22f8443688bf8",
+  "version-validation.json": "01c224789f240043d1e44a35da0d22845a1c7ca85473aabfcb821101808bd57f"
+ }
+}

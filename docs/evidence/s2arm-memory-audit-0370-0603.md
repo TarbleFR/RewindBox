@@ -1,6 +1,6 @@
 # S2Arm — audit 0370–0603 et politique mémoire unifiée (29 novembre 2026)
 
-**Statut :** correctifs source 0604–0618. La série complète s'applique et les tests hôtes passent. Le moteur iPhoneOS compile sur macOS 15 et 26 ([run 46287773748](https://github.com/TarbleFR/RewindBox/actions/runs/46287773748)). Aucune IPA, aucun pin modifié, **aucune mesure sur iPhone**. Les chiffres d'appareil cités viennent des journaux 852/853 déjà analysés dans le [registre](../../build-utils/s2arm/engine/README.md#0593-0603---contre-expertise-853-gpu-natif-memoire-unifiee-et-audio-29-novembre). Aucun gain n'est revendiqué.
+**Statut :** correctifs source 0604–0618. La série complète s'applique et les tests hôtes passent. Le moteur iPhoneOS compile sur macOS 15 et 26 ([run 46287773748](https://github.com/TarbleFR/RewindBox/actions/runs/46287773748)). Il est épinglé et livré dans l'IPA privée 855 ([run 46302870125](https://github.com/TarbleFR/RewindBox/actions/runs/46302870125)). **Aucune mesure sur iPhone**. Les chiffres d'appareil cités viennent des journaux 852/853 déjà analysés dans le [registre](../../build-utils/s2arm/engine/README.md#0593-0603---contre-expertise-853-gpu-natif-memoire-unifiee-et-audio-29-novembre). Aucun gain n'est revendiqué.
 
 Ce document réunit en une seule preuve l'inventaire, les défauts, la cartographie mémoire, la politique après correctifs et le plan de validation. Il ne crée ni chantier ni reprise automatique.
 
@@ -422,8 +422,8 @@ Le staging reste donc nécessaire pour ces cas. Les correctifs en réduisent la 
 | Inspection source | 15 patches relus en entier dans le diff final. Contrôle scripté des 300 lignes ajoutées dans l'unité de compilation aplatie de `nvn_mtl.m` (inclusions locales développées) : chaque identifiant existant est déclaré plus haut, dans une branche `#if` qui englobe son usage. | aucun identifiant non déclaré ; 3 faux positifs (deux blocs `TARGET_OS_IPHONE` distincts) |
 | Série | 610 patches appliqués sur `6b6a5715` comme la CI | sans erreur, arbre identique à l'arbre de travail |
 | Tests hôtes | Linux, clang 18.1.3 et gcc 13.3, `-std=gnu11 -O2 -Wall -Wextra -Werror` : `t_rb_gov_recovery` (nouveau, 6 scénarios, dont l'équivalence exhaustive avec l'ancienne règle interrupteur coupé), `t_rb_gov_stress`, `t_rb_working_set`, `t_rb_spec_gate`, `t_rb_dsnap_rule`, `t_rb_upload_budget`, `t_rb_thermal_pacing`, `t_rb_promotion`, `t_rb_present_profile` | tous verts ; `t_rb_present_mach` non exécuté (en-têtes Mach absents sous Linux) |
-| Compilation iPhoneOS | Objective-C et Metal impossibles ici ; CI moteur (`[s2arm-engine]`) | réussie : [run 46287773748](https://github.com/TarbleFR/RewindBox/actions/runs/46287773748), `make ios` sur macOS 15 et 26, framework `s2arm-engine-framework-cfcb7e17…` (sha256 `7529e935…`), non épinglé |
-| Appareil | aucune IPA, aucun pin modifié | **non mesuré** |
+| Compilation iPhoneOS | Objective-C et Metal impossibles ici ; CI moteur (`[s2arm-engine]`) | réussie : [run 46287773748](https://github.com/TarbleFR/RewindBox/actions/runs/46287773748), `make ios` sur macOS 15 et 26, framework `s2arm-engine-framework-cfcb7e17…` (sha256 `7529e935…`), épinglé ensuite (`2e5335fd`) |
+| Appareil | IPA privée 855 ([run 46302870125](https://github.com/TarbleFR/RewindBox/actions/runs/46302870125)) vérifiée hors ligne et remise ; aucun essai sur iPhone | **non mesuré** |
 
 `t_rb_gov_recovery` n'est pas ajouté aux suites automatiques ([AGENTS](../../AGENTS.md) : pas de nouvelle suite automatique pour les moteurs) ; c'est une fixture hôte reproductible. La correction du harnais d'archive ne sera exercée qu'à la prochaine demande `[s2arm-archive-check]` ou `[s2arm-check-delivery]`.
 
