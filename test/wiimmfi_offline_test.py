@@ -255,6 +255,7 @@ def main():
     core = (Path(__file__).resolve().parents[1] /
             'packages/dolphin_internal_bridge/core/NeoStationWiimmfi.inc').read_text()
     policy = function(core, 'extern "C" bool neostation_dolphin_wiimmfi_network_allowed()')
+    policy += '\n' + function(core, 'extern "C" bool neostation_dolphin_wiimmfi_network_request()')
     program = r'''
 #include <atomic>
 #include <optional>
@@ -270,6 +271,9 @@ extern "C" void neostation_dolphin_wiimmfi_observe(s32 event) {
   assert(event==2); ++socket_observations;
 }
 std::atomic<bool> g_wiimmfi_network_allowed{false};
+// Defined with the real counting gate in the policy translation unit.
+extern std::atomic<uint32_t> g_wiimmfi_offline_refusals;
+extern "C" bool neostation_dolphin_wiimmfi_network_request();
 constexpr int SO_ENETUNREACH=28,SO_EAFNOSUPPORT=5,SO_EPROTONOSUPPORT=6,SO_EPROTOTYPE=7;
 constexpr int AF_INET=2,AF_INET6=10,IPC_SUCCESS=0,IPC_EACCES=-1;
 namespace Core { bool WantsDeterminism() {return false;} }
@@ -348,6 +352,7 @@ struct LogManager {
 '''
     program += function(logger, 'bool LogManager::IsEnabled(') + '\n'
     program += function(logger, 'void LogManager::LogWithFullPath(') + '\n'
+    program += f'constexpr unsigned REFUSED_PER_CYCLE={len(constants) + 1};\n'
     program += 'int main(){NetIPTopDevice top;WiiSockMan sockets;for(unsigned size:{0, 8, 15, 16, 32}) CheckResolverHints(size);\n'
     program += 'for(int cycle=0;cycle<100;++cycle){g_wiimmfi_network_allowed=false;int before=host_work;\n'
     for constant in constants:
@@ -356,11 +361,15 @@ struct LogManager {
     program += '''
   assert(sockets.NewSocket(2,1,0)==-SO_ENETUNREACH);assert(host_work==before);
   assert(socket_observations==cycle);
+  // Every refused request is counted: the session can then say why the game
+  // reports a network start failure (Mario Kart Wii: error 50130).
+  assert(g_wiimmfi_offline_refusals==unsigned(cycle+1)*REFUSED_PER_CYCLE);
   g_wiimmfi_network_allowed=true;
   assert(top.IOCtl(Request{IOCTL_SO_GETHOSTBYNAME})->value==77);
   assert(sockets.NewSocket(2,1,0)==43);assert(host_work==before+2);
   assert(socket_observations==cycle+1);
   assert(sockets.NewSocket(99,1,0)==-SO_EAFNOSUPPORT);
+  assert(g_wiimmfi_offline_refusals==unsigned(cycle+1)*REFUSED_PER_CYCLE);
 }
   LogManager logger;
   for(int cycle=0;cycle<100;++cycle) {
@@ -380,13 +389,14 @@ struct LogManager {
         binary = Path(temp) / 'offline'
         source.write_text(program)
         policy_source = Path(temp) / 'policy.cpp'
-        policy_source.write_text('#include <atomic>\n'
-                                 'extern std::atomic<bool> g_wiimmfi_network_allowed;\n' + policy)
+        policy_source.write_text('#include <atomic>\n#include <cstdint>\n'
+                                 'extern std::atomic<bool> g_wiimmfi_network_allowed;\n'
+                                 'std::atomic<uint32_t> g_wiimmfi_offline_refusals{0};\n' + policy)
         compiler = shutil.which('clang++') or shutil.which('c++')
         subprocess.run([compiler, '-std=c++20', '-Werror', '-DIPHONEOS',
                         str(source), str(policy_source), '-o', str(binary)], check=True)
         subprocess.run([str(binary)], check=True)
-    print(f'PASS: real IOS IP/IOCtlV/NewSocket offline gates, {len(constants)} requests x100; zero host work offline')
+    print(f'PASS: real IOS IP/IOCtlV/NewSocket offline gates, {len(constants)} requests x100; zero host work offline, every refusal counted')
     print('PASS: actual logger entry points suppress formatting/listeners online and restore offline x100')
     print('PASS: Wii resolver hints initialize Darwin output-only members and read only the four input fields')
 

@@ -1116,9 +1116,12 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
 @property(nonatomic, assign) BOOL wiimmfiLastCoreConfigured;
 @property(nonatomic, strong) nw_path_monitor_t wiimmfiNetworkMonitor;
 @property(nonatomic, strong) UILabel* wiimmfiSpeedLabel;
-// Wiimmfi is enabled, but this offline launch uses an undeclared copy of a
-// declared game: say so in the session instead of a silent offline WFC.
+// An offline Wii session says why the Wii network is refused, instead of a
+// bare game error (Mario Kart Wii: 50130): at once for an undeclared copy of
+// a declared game, otherwise when the game first asks for the network.
 @property(atomic, assign) BOOL wiimmfiOfflineNotice;
+@property(nonatomic, assign) int32_t wiimmfiOfflineRefusals;
+@property(nonatomic, assign) CFTimeInterval wiimmfiOfflineShownAt;
 @property(nonatomic, assign) BOOL systemMenuSession;
 @property(nonatomic, copy, nullable) NSString* saveSessionToken;
 @property(nonatomic, copy) NSDictionary<NSString*, NSString*>* menuLabels;
@@ -1365,6 +1368,9 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           events[@"originalDomainLookups"] = @(DOLWiimmfiOriginalDomainLookups());
           status[@"gameNetwork"] = events;
         }
+        // Wii network requests the Core refused because the last launch was
+        // offline: the usual meaning of the game's error 50130. A count only.
+        if (supported) status[@"offlineNetworkRefusals"] = @(DOLWiimmfiDiagnostic(12));
         // The iPhone's own Internet path, distinct from the service and the
         // game: the Wii stack needs IPv4. Coarse booleans only, on request.
         if ([args[@"includeNetworkPath"] boolValue]) status[@"networkPath"] = DOLWiimmfiNetworkPath();
@@ -2375,32 +2381,68 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   return state;
 }
 
+// The session's single Wiimmfi line, above the game and any controller skin.
+- (void)showWiimmfiLine:(NSString*)text {
+  DOLDolphinViewController* owner = self.dolphinController;
+  if (!owner) return;
+  UILabel* label = self.wiimmfiSpeedLabel;
+  if (!label) {
+    label = [UILabel new];
+    label.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
+    label.adjustsFontSizeToFitWidth = YES;
+    label.minimumScaleFactor = 0.6;
+    label.numberOfLines = 2;
+    label.textAlignment = NSTextAlignmentCenter;
+    label.textColor = UIColor.whiteColor;
+    label.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.6];
+    label.layer.cornerRadius = 6;
+    label.clipsToBounds = YES;
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    [owner.view addSubview:label];
+    [NSLayoutConstraint activateConstraints:@[
+      [label.topAnchor constraintEqualToAnchor:owner.view.safeAreaLayoutGuide.topAnchor constant:6],
+      [label.centerXAnchor constraintEqualToAnchor:owner.view.centerXAnchor],
+      [label.widthAnchor constraintLessThanOrEqualToAnchor:owner.view.safeAreaLayoutGuide.widthAnchor
+                                                  constant:-16],
+    ]];
+    self.wiimmfiSpeedLabel = label;
+  }
+  label.text = text;
+  label.hidden = NO;
+  [owner.view bringSubviewToFront:label];
+}
+
+- (NSString*)wiimmfiOfflineReason {
+  return self.menuLabels[@"wiimmfiOfflineReason"] ?: @"Offline: the Wii network is blocked in this session";
+}
+
+// Offline Wii session: when the game asks for the Wii network, the Core
+// refuses and counts. Show why for as long as it keeps asking, then 20 s.
+- (void)refreshWiimmfiOfflineLine {
+  if (self.wiimmfiSession || !self.wiiSession) return;
+  const int32_t refused = DOLWiimmfiDiagnostic(12);
+  const CFTimeInterval now = CACurrentMediaTime();
+  if (refused > self.wiimmfiOfflineRefusals) {
+    self.wiimmfiOfflineRefusals = refused;
+    self.wiimmfiOfflineShownAt = now;
+    [self showWiimmfiLine:[self wiimmfiOfflineReason]];
+  } else if (self.wiimmfiSpeedLabel && !self.wiimmfiSpeedLabel.hidden &&
+             now - self.wiimmfiOfflineShownAt > 20.0) {
+    self.wiimmfiSpeedLabel.hidden = YES;
+  }
+}
+
 - (void)startRunningMonitor {
   dispatch_async(dispatch_get_main_queue(), ^{
-    if (self.wiimmfiSession || self.wiimmfiOfflineNotice) {
-      DOLDolphinViewController* owner = self.dolphinController;
-      UILabel* label = [UILabel new];
-      // Online: the game's own observed steps. Offline notice: this copy is
-      // not the declared one, so Nintendo WFC cannot connect in this session.
-      label.text = self.wiimmfiSession
-          ? [@"Wiimmfi · " stringByAppendingString:DOLWiimmfiStageLine(self.menuLabels)]
-          : (self.menuLabels[@"wiimmfiOfflineCopy"] ?: @"Offline: this copy is not registered for Wiimmfi");
-      label.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
-      label.adjustsFontSizeToFitWidth = YES;
-      label.minimumScaleFactor = 0.6;
-      label.textColor = UIColor.whiteColor;
-      label.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.6];
-      label.layer.cornerRadius = 6;
-      label.clipsToBounds = YES;
-      label.translatesAutoresizingMaskIntoConstraints = NO;
-      [owner.view addSubview:label];
-      [NSLayoutConstraint activateConstraints:@[
-        [label.topAnchor constraintEqualToAnchor:owner.view.safeAreaLayoutGuide.topAnchor constant:6],
-        [label.centerXAnchor constraintEqualToAnchor:owner.view.centerXAnchor],
-        [label.widthAnchor constraintLessThanOrEqualToAnchor:owner.view.safeAreaLayoutGuide.widthAnchor
-                                                    constant:-16],
-      ]];
-      self.wiimmfiSpeedLabel = label;
+    self.wiimmfiOfflineRefusals = 0;
+    self.wiimmfiOfflineShownAt = 0;
+    // Online: the game's own observed steps. Offline notice: this copy is not
+    // the declared one, so Nintendo WFC cannot connect in this session.
+    if (self.wiimmfiSession) {
+      [self showWiimmfiLine:[@"Wiimmfi · " stringByAppendingString:DOLWiimmfiStageLine(self.menuLabels)]];
+    } else if (self.wiimmfiOfflineNotice) {
+      [self showWiimmfiLine:[self wiimmfiOfflineReason]];
+      self.wiimmfiOfflineShownAt = CACurrentMediaTime();
     }
     if (self.wiimmfiSession) {
       DOLDolphinViewController* owner = self.dolphinController;
@@ -2440,7 +2482,10 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     dispatch_source_set_event_handler(timer, ^{
       DolphinInternalBridgePlugin* strongSelf = weakSelf;
       if (!strongSelf || strongSelf.launchInProgress || strongSelf.stopInProgress ||
-          strongSelf.monitorPollInProgress || !strongSelf.dolphinController) return;
+          !strongSelf.dolphinController) return;
+      // One atomic read; independent of the runtime-queue poll below.
+      [strongSelf refreshWiimmfiOfflineLine];
+      if (strongSelf.monitorPollInProgress) return;
       strongSelf.monitorPollInProgress = YES;
       DOLDolphinViewController* owner = strongSelf.dolphinController;
       const NSUInteger performanceGeneration = owner.performanceGeneration;
@@ -2635,6 +2680,8 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     self.wiimmfiNetworkMonitor = nil;
     self.wiimmfiSession = NO;
     self.wiimmfiOfflineNotice = NO;
+    self.wiimmfiOfflineRefusals = 0;
+    self.wiimmfiOfflineShownAt = 0;
     [self.wiimmfiSpeedLabel removeFromSuperview];
     self.wiimmfiSpeedLabel = nil;
     DOLDolphinViewController* controller = self.dolphinController;

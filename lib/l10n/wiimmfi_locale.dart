@@ -12,7 +12,7 @@ abstract final class WiimmfiLocale {
         : locale?.languageCode],
   };
   static const _en = {
-    "networkStartup": "The Wii network connection is unavailable or was interrupted. Check the Wii network diagnostic.",
+    "networkStartup": "The Wii network did not start. In RewindBox this code appears when the session is offline: game not registered for Wiimmfi, online services off, or launched offline. Check the line shown at the top of the game.",
     "officialPatcher": "Open the official patcher",
     "prepareGameHelp": "On a computer, patch a copy of your ISO or WBFS. If you have an RVZ, convert a separate copy to ISO in Dolphin first. Import the patcher output into RewindBox and register that copy.",
     "tlsFilesAccepted": "Wii TLS files recognized by Dolphin",
@@ -27,8 +27,7 @@ abstract final class WiimmfiLocale {
     "maintenance": "Wiimmfi reports scheduled maintenance. Try again when it ends.",
     "simpleIntro":
         "Prepare your Wii console once and your game with the official patcher, then enable online services.",
-    "servicesConsolePrepared":
-        "Console ready · patch your game with the official tool, then register it in its Wiimmfi settings.",
+    "servicesConsolePrepared": "Console ready · registered games: {count} · the connection takes place in the game",
     "prepareConsole": "Prepare my Wii",
     "consolePrepared": "Wii console prepared",
     "consolePreparedDetail": "Console data imported · connect from the game",
@@ -122,6 +121,12 @@ abstract final class WiimmfiLocale {
     "wiimmfiStageIdle": "No game network activity yet",
     "wiimmfiStagePatch": "Original Nintendo domain contacted: image not patched for Wiimmfi?",
     "wiimmfiOfflineCopy": "Offline: this copy is not registered for Wiimmfi",
+    "servicesNoGame": "Console ready · no game registered yet. Open your prepared game and press Play: RewindBox offers to register it. Until then it starts offline and Nintendo WFC shows error 50130.",
+    "launchNeedsGame": "Online services are on, but this game is not registered for Wiimmfi: it would start offline and Nintendo WFC would show error 50130. Register your prepared copy below, or launch offline.",
+    "wiimmfiOfflineNotDeclared": "Offline: game not registered for Wiimmfi (Game Settings → Manage → Wiimmfi)",
+    "wiimmfiOfflineServicesOff": "Offline: Wiimmfi online services are off (Wii → Wiimmfi)",
+    "wiimmfiOfflineChosen": "Offline: this session was launched without Wiimmfi",
+    "offlineRefused": "The game asked for the Wii network during this offline session: this is what error 50130 means here.",
     "internetSection": "iPhone Internet",
     "serviceSection": "Wiimmfi service (website, not the game)",
     "gameSection": "Steps observed in the game (last online launch)",
@@ -138,7 +143,7 @@ abstract final class WiimmfiLocale {
   };
   static const _values = <String, Map<String, String>>{
     'fr': {
-      "networkStartup": "La connexion réseau de la Wii est indisponible ou a été interrompue. Consulte le diagnostic réseau Wii.",
+      "networkStartup": "Le réseau de la Wii n’a pas démarré. Dans RewindBox, ce code apparaît quand la session est hors ligne : jeu non enregistré pour Wiimmfi, services en ligne désactivés ou lancement hors ligne. Regardez la ligne affichée en haut du jeu.",
       "officialPatcher": "Ouvrir le patcher officiel",
       "prepareGameHelp": "Sur ordinateur, applique le patch à une copie ISO ou WBFS. Pour un RVZ, convertis d’abord une copie en ISO dans Dolphin. Importe dans RewindBox le fichier produit par le patcher, puis déclare cette copie.",
       "tlsFilesAccepted": "Fichiers TLS Wii reconnus par Dolphin",
@@ -153,8 +158,7 @@ abstract final class WiimmfiLocale {
       "maintenance": "Wiimmfi signale une maintenance. Réessaie après sa fin.",
       "simpleIntro":
           "Préparez votre console Wii une seule fois et votre jeu avec le patcher officiel, puis activez les services en ligne.",
-      "servicesConsolePrepared":
-          "Console prête · préparez votre jeu avec le patcher officiel, puis déclarez-le dans ses réglages Wiimmfi.",
+      "servicesConsolePrepared": "Console prête · jeux enregistrés : {count} · la connexion se fait dans le jeu",
       "prepareConsole": "Préparer ma Wii",
       "consolePrepared": "Console Wii préparée",
       "consolePreparedDetail":
@@ -255,6 +259,12 @@ abstract final class WiimmfiLocale {
       "wiimmfiStageIdle": "Aucune activité réseau du jeu pour l’instant",
       "wiimmfiStagePatch": "Domaine Nintendo d’origine contacté : image non patchée pour Wiimmfi ?",
       "wiimmfiOfflineCopy": "Hors ligne : cette copie n’est pas déclarée pour Wiimmfi",
+      "servicesNoGame": "Console prête · aucun jeu enregistré. Ouvrez votre jeu préparé et appuyez sur Jouer : RewindBox propose de l’enregistrer. D’ici là, il démarre hors ligne et Nintendo WFC affiche l’erreur 50130.",
+      "launchNeedsGame": "Les services en ligne sont activés, mais ce jeu n’est pas enregistré pour Wiimmfi : il démarrerait hors ligne et Nintendo WFC afficherait l’erreur 50130. Enregistrez votre copie préparée ci-dessous, ou lancez hors ligne.",
+      "wiimmfiOfflineNotDeclared": "Hors ligne : jeu non enregistré pour Wiimmfi (Paramètres du Jeu → Gérer → Wiimmfi)",
+      "wiimmfiOfflineServicesOff": "Hors ligne : services en ligne Wiimmfi désactivés (Wii → Wiimmfi)",
+      "wiimmfiOfflineChosen": "Hors ligne : cette session a été lancée sans Wiimmfi",
+      "offlineRefused": "Le jeu a demandé le réseau Wii pendant cette session hors ligne : c’est ce que signifie ici l’erreur 50130.",
       "internetSection": "Internet de l’iPhone",
       "serviceSection": "Service Wiimmfi (site web, pas le jeu)",
       "gameSection": "Étapes observées dans le jeu (dernier lancement en ligne)",
@@ -270,7 +280,7 @@ abstract final class WiimmfiLocale {
       "stepsHelp": "Une réponse ne prouve pas une connexion réussie. Ne transmettez que le code d’erreur et ces états, jamais de NAND, de clé ni de journal.",
     },
     "de": {
-      "networkStartup": "Die Wii-Netzwerkverbindung ist nicht verfügbar oder wurde unterbrochen. Prüfe die Wii-Netzwerkdiagnose.",
+      "networkStartup": "Das Wii-Netzwerk wurde nicht gestartet. In RewindBox erscheint dieser Code, wenn die Sitzung offline ist: Spiel nicht für Wiimmfi registriert, Online-Dienste deaktiviert oder offline gestartet. Beachte die Zeile oben im Spiel.",
       "officialPatcher": "Offiziellen Patcher öffnen",
       "prepareGameHelp": "Patche am Computer eine ISO- oder WBFS-Kopie. Konvertiere bei RVZ zuerst eine Kopie in Dolphin zu ISO. Importiere das Ergebnis in RewindBox und registriere diese Kopie.",
       "tlsFilesAccepted": "Dolphin erkennt die Wii-TLS-Dateien",
@@ -285,8 +295,7 @@ abstract final class WiimmfiLocale {
       "maintenance": "Wiimmfi meldet Wartungsarbeiten. Versuche es danach erneut.",
       "simpleIntro":
           "Bereite deine Wii-Konsole einmal vor und patche dein Spiel mit dem offiziellen Patcher. Aktiviere dann die Online-Dienste.",
-      "servicesConsolePrepared":
-          "Konsole bereit · patche dein Spiel mit dem offiziellen Tool und registriere es dann in seinen Wiimmfi-Einstellungen.",
+      "servicesConsolePrepared": "Konsole bereit · registrierte Spiele: {count} · die Verbindung erfolgt im Spiel",
       "prepareConsole": "Meine Wii vorbereiten",
       "consolePrepared": "Wii-Konsole vorbereitet",
       "consolePreparedDetail":
@@ -389,6 +398,12 @@ abstract final class WiimmfiLocale {
       "wiimmfiStageIdle": "Noch keine Netzwerkaktivität des Spiels",
       "wiimmfiStagePatch": "Original-Nintendo-Domain kontaktiert: Image nicht für Wiimmfi gepatcht?",
       "wiimmfiOfflineCopy": "Offline: Diese Kopie ist nicht für Wiimmfi registriert",
+      "servicesNoGame": "Konsole bereit · noch kein Spiel registriert. Öffne dein vorbereitetes Spiel und drücke auf Spielen: RewindBox bietet an, es zu registrieren. Bis dahin startet es offline und Nintendo WFC zeigt Fehler 50130.",
+      "launchNeedsGame": "Die Online-Dienste sind aktiv, aber dieses Spiel ist nicht für Wiimmfi registriert: Es würde offline starten und Nintendo WFC würde Fehler 50130 anzeigen. Registriere unten deine vorbereitete Kopie oder starte offline.",
+      "wiimmfiOfflineNotDeclared": "Offline: Spiel nicht für Wiimmfi registriert (Spieleinstellungen → Verwalten → Wiimmfi)",
+      "wiimmfiOfflineServicesOff": "Offline: Wiimmfi-Online-Dienste sind deaktiviert (Wii → Wiimmfi)",
+      "wiimmfiOfflineChosen": "Offline: Diese Sitzung wurde ohne Wiimmfi gestartet",
+      "offlineRefused": "Das Spiel hat in dieser Offline-Sitzung das Wii-Netzwerk angefordert: Das bedeutet Fehler 50130 hier.",
       "internetSection": "Internet des iPhone",
       "serviceSection": "Wiimmfi-Dienst (Website, nicht das Spiel)",
       "gameSection": "Im Spiel beobachtete Schritte (letzter Online-Start)",
@@ -404,7 +419,7 @@ abstract final class WiimmfiLocale {
       "stepsHelp": "Eine Antwort beweist keine erfolgreiche Anmeldung. Teile nur den Fehlercode und diese Zustände, niemals NAND, Schlüssel oder Protokolle.",
     },
     "es": {
-      "networkStartup": "La conexión de red de Wii no está disponible o se interrumpió. Consulta el diagnóstico de red Wii.",
+      "networkStartup": "La red de Wii no se inició. En RewindBox este código aparece cuando la sesión está sin conexión: juego no registrado para Wiimmfi, servicios en línea desactivados o inicio sin conexión. Mira la línea que aparece en la parte superior del juego.",
       "officialPatcher": "Abrir el parcheador oficial",
       "prepareGameHelp": "En un ordenador, parchea una copia ISO o WBFS. Si tienes un RVZ, convierte primero una copia a ISO en Dolphin. Importa el resultado en RewindBox y registra esa copia.",
       "tlsFilesAccepted": "Dolphin reconoce los archivos TLS de Wii",
@@ -419,8 +434,7 @@ abstract final class WiimmfiLocale {
       "maintenance": "Wiimmfi indica que está en mantenimiento. Inténtalo de nuevo cuando termine.",
       "simpleIntro":
           "Prepara tu consola Wii una vez y tu juego con el parcheador oficial; después activa los servicios en línea.",
-      "servicesConsolePrepared":
-          "Consola lista · prepara tu juego con la herramienta oficial y regístralo en sus ajustes de Wiimmfi.",
+      "servicesConsolePrepared": "Consola lista · juegos registrados: {count} · la conexión se realiza en el juego",
       "prepareConsole": "Preparar mi Wii",
       "consolePrepared": "Consola Wii preparada",
       "consolePreparedDetail":
@@ -523,6 +537,12 @@ abstract final class WiimmfiLocale {
       "wiimmfiStageIdle": "Aún no hay actividad de red del juego",
       "wiimmfiStagePatch": "Se contactó el dominio original de Nintendo: ¿imagen sin parche de Wiimmfi?",
       "wiimmfiOfflineCopy": "Sin conexión: esta copia no está registrada para Wiimmfi",
+      "servicesNoGame": "Consola lista · ningún juego registrado. Abre tu juego preparado y pulsa Jugar: RewindBox te propondrá registrarlo. Hasta entonces se inicia sin conexión y Nintendo WFC muestra el error 50130.",
+      "launchNeedsGame": "Los servicios en línea están activados, pero este juego no está registrado para Wiimmfi: se iniciaría sin conexión y Nintendo WFC mostraría el error 50130. Registra abajo tu copia preparada o inicia sin conexión.",
+      "wiimmfiOfflineNotDeclared": "Sin conexión: juego no registrado para Wiimmfi (Ajustes del Juego → Administrar → Wiimmfi)",
+      "wiimmfiOfflineServicesOff": "Sin conexión: los servicios en línea de Wiimmfi están desactivados (Wii → Wiimmfi)",
+      "wiimmfiOfflineChosen": "Sin conexión: esta sesión se inició sin Wiimmfi",
+      "offlineRefused": "El juego solicitó la red de Wii durante esta sesión sin conexión: eso es lo que significa aquí el error 50130.",
       "internetSection": "Internet del iPhone",
       "serviceSection": "Servicio Wiimmfi (sitio web, no el juego)",
       "gameSection": "Pasos observados en el juego (último inicio en línea)",
@@ -538,7 +558,7 @@ abstract final class WiimmfiLocale {
       "stepsHelp": "Una respuesta no prueba un inicio de sesión correcto. Comparte solo el código de error y estos estados, nunca una NAND, una clave ni un registro.",
     },
     "it": {
-      "networkStartup": "La connessione di rete Wii è assente o è stata interrotta. Controlla la diagnostica di rete Wii.",
+      "networkStartup": "La rete Wii non si è avviata. In RewindBox questo codice compare quando la sessione è offline: gioco non registrato per Wiimmfi, servizi online disattivati o avvio offline. Guarda la riga mostrata in alto nel gioco.",
       "officialPatcher": "Apri il patcher ufficiale",
       "prepareGameHelp": "Su un computer, applica la patch a una copia ISO o WBFS. Per un RVZ, converti prima una copia in ISO con Dolphin. Importa il risultato in RewindBox e registra quella copia.",
       "tlsFilesAccepted": "Dolphin riconosce i file TLS Wii",
@@ -553,8 +573,7 @@ abstract final class WiimmfiLocale {
       "maintenance": "Wiimmfi segnala una manutenzione. Riprova al termine.",
       "simpleIntro":
           "Prepara la tua console Wii una volta e il gioco con il patcher ufficiale, poi attiva i servizi online.",
-      "servicesConsolePrepared":
-          "Console pronta · prepara il gioco con lo strumento ufficiale, poi registralo nelle sue impostazioni Wiimmfi.",
+      "servicesConsolePrepared": "Console pronta · giochi registrati: {count} · la connessione avviene nel gioco",
       "prepareConsole": "Prepara la mia Wii",
       "consolePrepared": "Console Wii preparata",
       "consolePreparedDetail":
@@ -660,6 +679,12 @@ abstract final class WiimmfiLocale {
       "wiimmfiStageIdle": "Ancora nessuna attività di rete del gioco",
       "wiimmfiStagePatch": "Contattato il dominio Nintendo originale: immagine non patchata per Wiimmfi?",
       "wiimmfiOfflineCopy": "Offline: questa copia non è registrata per Wiimmfi",
+      "servicesNoGame": "Console pronta · nessun gioco registrato. Apri il tuo gioco preparato e premi Gioca: RewindBox propone di registrarlo. Fino ad allora si avvia offline e Nintendo WFC mostra l’errore 50130.",
+      "launchNeedsGame": "I servizi online sono attivi, ma questo gioco non è registrato per Wiimmfi: si avvierebbe offline e Nintendo WFC mostrerebbe l’errore 50130. Registra qui sotto la tua copia preparata oppure avvia offline.",
+      "wiimmfiOfflineNotDeclared": "Offline: gioco non registrato per Wiimmfi (Impostazioni Gioco → Gestisci → Wiimmfi)",
+      "wiimmfiOfflineServicesOff": "Offline: i servizi online Wiimmfi sono disattivati (Wii → Wiimmfi)",
+      "wiimmfiOfflineChosen": "Offline: questa sessione è stata avviata senza Wiimmfi",
+      "offlineRefused": "Il gioco ha richiesto la rete Wii durante questa sessione offline: è ciò che significa qui l’errore 50130.",
       "internetSection": "Internet dell’iPhone",
       "serviceSection": "Servizio Wiimmfi (sito web, non il gioco)",
       "gameSection": "Passaggi osservati nel gioco (ultimo avvio online)",
@@ -675,7 +700,7 @@ abstract final class WiimmfiLocale {
       "stepsHelp": "Una risposta non prova un accesso riuscito. Condividi solo il codice di errore e questi stati, mai NAND, chiavi o registri.",
     },
     "pt": {
-      "networkStartup": "A ligação de rede da Wii está indisponível ou foi interrompida. Consulta o diagnóstico de rede Wii.",
+      "networkStartup": "A rede da Wii não arrancou. No RewindBox este código aparece quando a sessão está offline: jogo não registado para o Wiimmfi, serviços online desativados ou arranque offline. Veja a linha mostrada no topo do jogo.",
       "officialPatcher": "Abrir o patcher oficial",
       "prepareGameHelp": "Num computador, aplica o patch a uma cópia ISO ou WBFS. Se tens um RVZ, converte primeiro uma cópia para ISO no Dolphin. Importa o resultado no RewindBox e regista essa cópia.",
       "tlsFilesAccepted": "O Dolphin reconhece os ficheiros TLS da Wii",
@@ -690,8 +715,7 @@ abstract final class WiimmfiLocale {
       "maintenance": "O Wiimmfi está em manutenção. Tenta novamente quando terminar.",
       "simpleIntro":
           "Prepare a sua consola Wii uma vez e o jogo com a ferramenta oficial de patches; depois ative os serviços online.",
-      "servicesConsolePrepared":
-          "Consola pronta · prepare o jogo com a ferramenta oficial e registe-o nas respetivas definições do Wiimmfi.",
+      "servicesConsolePrepared": "Consola pronta · jogos registados: {count} · a ligação é feita no jogo",
       "prepareConsole": "Preparar a minha Wii",
       "consolePrepared": "Consola Wii preparada",
       "consolePreparedDetail":
@@ -792,6 +816,12 @@ abstract final class WiimmfiLocale {
       "wiimmfiStageIdle": "Ainda sem atividade de rede do jogo",
       "wiimmfiStagePatch": "Domínio original da Nintendo contactado: imagem sem patch Wiimmfi?",
       "wiimmfiOfflineCopy": "Offline: esta cópia não está registada para o Wiimmfi",
+      "servicesNoGame": "Consola pronta · nenhum jogo registado. Abra o seu jogo preparado e prima Jogar: o RewindBox propõe registá-lo. Até lá, arranca offline e a Nintendo WFC mostra o erro 50130.",
+      "launchNeedsGame": "Os serviços online estão ativos, mas este jogo não está registado para o Wiimmfi: arrancaria offline e a Nintendo WFC mostraria o erro 50130. Registe abaixo a sua cópia preparada ou inicie offline.",
+      "wiimmfiOfflineNotDeclared": "Offline: jogo não registado para o Wiimmfi (Configurações do Jogo → Gerenciar → Wiimmfi)",
+      "wiimmfiOfflineServicesOff": "Offline: os serviços online do Wiimmfi estão desativados (Wii → Wiimmfi)",
+      "wiimmfiOfflineChosen": "Offline: esta sessão foi iniciada sem o Wiimmfi",
+      "offlineRefused": "O jogo pediu a rede da Wii durante esta sessão offline: é o que o erro 50130 significa aqui.",
       "internetSection": "Internet do iPhone",
       "serviceSection": "Serviço Wiimmfi (site, não o jogo)",
       "gameSection": "Etapas observadas no jogo (último arranque online)",
@@ -807,7 +837,7 @@ abstract final class WiimmfiLocale {
       "stepsHelp": "Uma resposta não prova um início de sessão bem-sucedido. Partilhe apenas o código de erro e estes estados, nunca uma NAND, chave ou registo.",
     },
     "ru": {
-      "networkStartup": "Сетевое подключение Wii недоступно или было прервано. Проверьте диагностику сети Wii.",
+      "networkStartup": "Сеть Wii не запустилась. В RewindBox этот код появляется, когда сеанс офлайн: игра не зарегистрирована для Wiimmfi, сетевые службы отключены или запуск был офлайн. Смотрите строку в верхней части игры.",
       "officialPatcher": "Открыть официальный патчер",
       "prepareGameHelp": "На компьютере примените патч к копии ISO или WBFS. Для RVZ сначала преобразуйте копию в ISO в Dolphin. Импортируйте результат в RewindBox и зарегистрируйте эту копию.",
       "tlsFilesAccepted": "Dolphin распознал файлы TLS Wii",
@@ -822,8 +852,7 @@ abstract final class WiimmfiLocale {
       "maintenance": "Wiimmfi сообщает о технических работах. Повторите попытку после их окончания.",
       "simpleIntro":
           "Подготовьте консоль Wii один раз и обработайте игру официальным патчером, затем включите сетевые службы.",
-      "servicesConsolePrepared":
-          "Консоль готова · обработайте игру официальным инструментом, затем зарегистрируйте её в настройках Wiimmfi этой игры.",
+      "servicesConsolePrepared": "Консоль готова · зарегистрировано игр: {count} · подключение выполняется в игре",
       "prepareConsole": "Подготовить мою Wii",
       "consolePrepared": "Консоль Wii подготовлена",
       "consolePreparedDetail":
@@ -927,6 +956,12 @@ abstract final class WiimmfiLocale {
       "wiimmfiStageIdle": "Игра ещё не обращалась к сети",
       "wiimmfiStagePatch": "Обращение к исходному домену Nintendo: образ не пропатчен для Wiimmfi?",
       "wiimmfiOfflineCopy": "Офлайн: эта копия не зарегистрирована для Wiimmfi",
+      "servicesNoGame": "Консоль готова · игра ещё не зарегистрирована. Откройте подготовленную игру и нажмите «Играть»: RewindBox предложит её зарегистрировать. До этого она запускается офлайн, а Nintendo WFC показывает ошибку 50130.",
+      "launchNeedsGame": "Сетевые службы включены, но эта игра не зарегистрирована для Wiimmfi: она запустится офлайн, и Nintendo WFC покажет ошибку 50130. Зарегистрируйте ниже подготовленную копию или запустите офлайн.",
+      "wiimmfiOfflineNotDeclared": "Офлайн: игра не зарегистрирована для Wiimmfi (Настройки игры → Управление → Wiimmfi)",
+      "wiimmfiOfflineServicesOff": "Офлайн: сетевые службы Wiimmfi отключены (Wii → Wiimmfi)",
+      "wiimmfiOfflineChosen": "Офлайн: этот сеанс запущен без Wiimmfi",
+      "offlineRefused": "Игра запросила сеть Wii во время этого офлайн-сеанса: именно это здесь означает ошибка 50130.",
       "internetSection": "Интернет iPhone",
       "serviceSection": "Сервис Wiimmfi (сайт, а не игра)",
       "gameSection": "Этапы, замеченные в игре (последний онлайн-запуск)",
@@ -942,7 +977,7 @@ abstract final class WiimmfiLocale {
       "stepsHelp": "Ответ не доказывает успешный вход. Передавайте только код ошибки и эти состояния, никогда NAND, ключи или журналы.",
     },
     "id": {
-      "networkStartup": "Koneksi jaringan Wii tidak tersedia atau terputus. Lihat diagnostik jaringan Wii.",
+      "networkStartup": "Jaringan Wii tidak dimulai. Di RewindBox kode ini muncul saat sesi luring: game belum terdaftar untuk Wiimmfi, layanan daring nonaktif, atau dijalankan luring. Lihat baris yang tampil di bagian atas game.",
       "officialPatcher": "Buka patcher resmi",
       "prepareGameHelp": "Di komputer, terapkan patch pada salinan ISO atau WBFS. Untuk RVZ, konversikan salinan ke ISO di Dolphin terlebih dahulu. Impor hasilnya ke RewindBox dan daftarkan salinan tersebut.",
       "tlsFilesAccepted": "Dolphin mengenali berkas TLS Wii",
@@ -957,8 +992,7 @@ abstract final class WiimmfiLocale {
       "maintenance": "Wiimmfi sedang dalam pemeliharaan. Coba lagi setelah selesai.",
       "simpleIntro":
           "Siapkan konsol Wii Anda sekali dan game dengan patcher resmi, lalu aktifkan layanan daring.",
-      "servicesConsolePrepared":
-          "Konsol siap · siapkan game dengan alat resmi, lalu daftarkan di pengaturan Wiimmfi game tersebut.",
+      "servicesConsolePrepared": "Konsol siap · game terdaftar: {count} · koneksi dilakukan di dalam game",
       "prepareConsole": "Siapkan Wii saya",
       "consolePrepared": "Konsol Wii telah disiapkan",
       "consolePreparedDetail":
@@ -1057,6 +1091,12 @@ abstract final class WiimmfiLocale {
       "wiimmfiStageIdle": "Belum ada aktivitas jaringan dari game",
       "wiimmfiStagePatch": "Domain asli Nintendo dihubungi: image belum di-patch untuk Wiimmfi?",
       "wiimmfiOfflineCopy": "Luring: salinan ini tidak terdaftar untuk Wiimmfi",
+      "servicesNoGame": "Konsol siap · belum ada game terdaftar. Buka game yang sudah disiapkan lalu tekan Main: RewindBox akan menawarkan untuk mendaftarkannya. Sebelum itu, game berjalan luring dan Nintendo WFC menampilkan kesalahan 50130.",
+      "launchNeedsGame": "Layanan daring aktif, tetapi game ini belum terdaftar untuk Wiimmfi: game akan berjalan luring dan Nintendo WFC menampilkan kesalahan 50130. Daftarkan salinan yang sudah disiapkan di bawah, atau jalankan luring.",
+      "wiimmfiOfflineNotDeclared": "Luring: game belum terdaftar untuk Wiimmfi (Pengaturan Game → Kelola → Wiimmfi)",
+      "wiimmfiOfflineServicesOff": "Luring: layanan daring Wiimmfi nonaktif (Wii → Wiimmfi)",
+      "wiimmfiOfflineChosen": "Luring: sesi ini dijalankan tanpa Wiimmfi",
+      "offlineRefused": "Game meminta jaringan Wii selama sesi luring ini: itulah arti kesalahan 50130 di sini.",
       "internetSection": "Internet iPhone",
       "serviceSection": "Layanan Wiimmfi (situs web, bukan game)",
       "gameSection": "Langkah yang teramati di game (peluncuran daring terakhir)",
@@ -1072,7 +1112,7 @@ abstract final class WiimmfiLocale {
       "stepsHelp": "Balasan bukan bukti login berhasil. Bagikan hanya kode kesalahan dan status ini, jangan pernah NAND, kunci, atau log.",
     },
     "ja": {
-      "networkStartup": "Wiiのネットワーク接続が利用できないか、切断されました。Wiiネットワーク診断を確認してください。",
+      "networkStartup": "Wiiのネットワークが開始されませんでした。RewindBoxでは、セッションがオフラインのとき（Wiimmfi未登録のゲーム、オンラインサービス無効、オフライン起動）にこのコードが表示されます。ゲーム上部に表示される行を確認してください。",
       "officialPatcher": "公式パッチャーを開く",
       "prepareGameHelp": "PCでISOまたはWBFSのコピーにパッチを適用してください。RVZは先にDolphinでコピーをISOに変換し、作成されたファイルをRewindBoxにインポートして登録してください。",
       "tlsFilesAccepted": "DolphinがWiiのTLSファイルを認識しました",
@@ -1086,8 +1126,7 @@ abstract final class WiimmfiLocale {
       "matchmakingDns": "ゲームがマッチメイクサーバーの名前を解決できませんでした。Wiiネットワーク診断を確認してください。",
       "maintenance": "Wiimmfiはメンテナンス中です。終了後に再試行してください。",
       "simpleIntro": "Wii本体を一度準備し、公式パッチャーでゲームを準備してから、オンラインサービスを有効にしてください。",
-      "servicesConsolePrepared":
-          "本体の準備完了 · 公式ツールでゲームにパッチを適用し、そのゲームのWiimmfi設定で登録してください。",
+      "servicesConsolePrepared": "本体は準備完了 · 登録済みゲーム：{count} · 接続はゲーム内で行います",
       "prepareConsole": "自分のWiiを準備",
       "consolePrepared": "Wii本体の準備完了",
       "consolePreparedDetail": "本体データをインポート済み · ゲーム内で接続してください",
@@ -1172,6 +1211,12 @@ abstract final class WiimmfiLocale {
       "wiimmfiStageIdle": "ゲームの通信はまだありません",
       "wiimmfiStagePatch": "元のNintendoドメインに接続：Wiimmfi用パッチ未適用のイメージ？",
       "wiimmfiOfflineCopy": "オフライン：このコピーはWiimmfi用に登録されていません",
+      "servicesNoGame": "本体は準備完了 · 登録済みのゲームがありません。準備済みのゲームを開いて「プレイ」を押すと、RewindBoxが登録を案内します。登録するまではオフラインで起動し、Nintendo WFCにエラー50130が表示されます。",
+      "launchNeedsGame": "オンラインサービスは有効ですが、このゲームはWiimmfi用に登録されていません。このままではオフラインで起動し、Nintendo WFCにエラー50130が表示されます。下で準備済みのコピーを登録するか、オフラインで起動してください。",
+      "wiimmfiOfflineNotDeclared": "オフライン：このゲームはWiimmfi未登録です（ゲーム設定 → 管理 → Wiimmfi）",
+      "wiimmfiOfflineServicesOff": "オフライン：Wiimmfiのオンラインサービスが無効です（Wii → Wiimmfi）",
+      "wiimmfiOfflineChosen": "オフライン：このセッションはWiimmfiなしで起動されました",
+      "offlineRefused": "このオフラインセッション中にゲームがWiiのネットワークを要求しました。ここでのエラー50130はこれを意味します。",
       "internetSection": "iPhoneのインターネット",
       "serviceSection": "Wiimmfiサービス（ウェブサイト。ゲームではありません）",
       "gameSection": "ゲーム内で確認された段階（前回のオンライン起動）",
@@ -1187,7 +1232,7 @@ abstract final class WiimmfiLocale {
       "stepsHelp": "応答はログイン成功の証明ではありません。共有するのはエラーコードとこれらの状態だけにし、NAND・キー・ログは共有しないでください。",
     },
     "ko": {
-      "networkStartup": "Wii 네트워크 연결을 사용할 수 없거나 연결이 끊겼습니다. Wii 네트워크 진단을 확인하세요.",
+      "networkStartup": "Wii 네트워크가 시작되지 않았습니다. RewindBox에서는 세션이 오프라인일 때(Wiimmfi 미등록 게임, 온라인 서비스 꺼짐, 오프라인 실행) 이 코드가 표시됩니다. 게임 상단에 표시되는 줄을 확인하세요.",
       "officialPatcher": "공식 패처 열기",
       "prepareGameHelp": "컴퓨터에서 ISO 또는 WBFS 사본에 패치를 적용하세요. RVZ는 먼저 Dolphin에서 사본을 ISO로 변환하세요. 결과를 RewindBox로 가져와 해당 사본을 등록하세요.",
       "tlsFilesAccepted": "Dolphin이 Wii TLS 파일을 인식했습니다",
@@ -1201,8 +1246,7 @@ abstract final class WiimmfiLocale {
       "matchmakingDns": "게임이 매치메이킹 서버 주소를 확인하지 못했습니다. Wii 네트워크 진단을 확인하세요.",
       "maintenance": "Wiimmfi 점검 중입니다. 점검이 끝난 후 다시 시도하세요.",
       "simpleIntro": "Wii 본체를 한 번 준비하고 공식 패치 도구로 게임을 준비한 다음 온라인 서비스를 활성화하세요.",
-      "servicesConsolePrepared":
-          "본체 준비 완료 · 공식 도구로 게임을 패치한 다음 해당 게임의 Wiimmfi 설정에서 등록하세요.",
+      "servicesConsolePrepared": "본체 준비 완료 · 등록된 게임: {count} · 연결은 게임에서 이루어집니다",
       "prepareConsole": "내 Wii 준비하기",
       "consolePrepared": "Wii 본체 준비 완료",
       "consolePreparedDetail": "본체 데이터 가져오기 완료 · 게임 안에서 접속하세요",
@@ -1288,6 +1332,12 @@ abstract final class WiimmfiLocale {
       "wiimmfiStageIdle": "아직 게임의 네트워크 활동이 없습니다",
       "wiimmfiStagePatch": "원래 Nintendo 도메인에 접속함: Wiimmfi 패치가 안 된 이미지?",
       "wiimmfiOfflineCopy": "오프라인: 이 사본은 Wiimmfi용으로 등록되지 않았습니다",
+      "servicesNoGame": "본체 준비 완료 · 등록된 게임이 없습니다. 준비한 게임을 열고 플레이를 누르면 RewindBox가 등록을 안내합니다. 그 전까지는 오프라인으로 시작되며 Nintendo WFC에 오류 50130이 표시됩니다.",
+      "launchNeedsGame": "온라인 서비스가 켜져 있지만 이 게임은 Wiimmfi용으로 등록되지 않았습니다. 이대로는 오프라인으로 시작되어 Nintendo WFC에 오류 50130이 표시됩니다. 아래에서 준비한 사본을 등록하거나 오프라인으로 실행하세요.",
+      "wiimmfiOfflineNotDeclared": "오프라인: Wiimmfi에 등록되지 않은 게임입니다(게임 설정 → 관리 → Wiimmfi)",
+      "wiimmfiOfflineServicesOff": "오프라인: Wiimmfi 온라인 서비스가 꺼져 있습니다(Wii → Wiimmfi)",
+      "wiimmfiOfflineChosen": "오프라인: 이 세션은 Wiimmfi 없이 실행되었습니다",
+      "offlineRefused": "이 오프라인 세션 중에 게임이 Wii 네트워크를 요청했습니다. 여기서 오류 50130은 이를 뜻합니다.",
       "internetSection": "iPhone 인터넷",
       "serviceSection": "Wiimmfi 서비스(웹사이트, 게임 아님)",
       "gameSection": "게임에서 관찰된 단계(마지막 온라인 실행)",
@@ -1303,7 +1353,7 @@ abstract final class WiimmfiLocale {
       "stepsHelp": "응답은 로그인 성공의 증거가 아닙니다. 오류 코드와 이 상태만 공유하고 NAND, 키, 로그는 절대 공유하지 마세요.",
     },
     "zh": {
-      "networkStartup": "Wii 网络连接不可用或已中断。请查看 Wii 网络诊断。",
+      "networkStartup": "Wii 网络未能启动。在 RewindBox 中，会话处于离线状态（游戏未登记用于 Wiimmfi、在线服务已停用或离线启动）时会出现此代码。请查看游戏顶部显示的提示行。",
       "officialPatcher": "打开官方补丁工具",
       "prepareGameHelp": "在电脑上给 ISO 或 WBFS 副本打补丁。如果是 RVZ，先在 Dolphin 中将副本转换为 ISO。把补丁工具生成的文件导入 RewindBox 并登记该副本。",
       "tlsFilesAccepted": "Dolphin 已识别 Wii 的 TLS 文件",
@@ -1317,8 +1367,7 @@ abstract final class WiimmfiLocale {
       "matchmakingDns": "游戏无法解析匹配服务器。请查看 Wii 网络诊断。",
       "maintenance": "Wiimmfi 正在维护。请在维护结束后重试。",
       "simpleIntro": "首次准备好您的 Wii 主机，并使用官方补丁工具准备游戏，然后启用在线服务。",
-      "servicesConsolePrepared":
-          "主机已准备好 · 请使用官方工具为游戏打补丁，然后在该游戏的 Wiimmfi 设置中登记。",
+      "servicesConsolePrepared": "主机已就绪 · 已登记游戏：{count} · 连接在游戏内进行",
       "prepareConsole": "准备我的 Wii",
       "consolePrepared": "Wii 主机准备完成",
       "consolePreparedDetail": "主机数据已导入 · 请从游戏内连接",
@@ -1401,6 +1450,12 @@ abstract final class WiimmfiLocale {
       "wiimmfiStageIdle": "游戏尚未进行网络通信",
       "wiimmfiStagePatch": "访问了原 Nintendo 域名：镜像未打 Wiimmfi 补丁？",
       "wiimmfiOfflineCopy": "离线：此副本未登记用于 Wiimmfi",
+      "servicesNoGame": "主机已就绪 · 尚未登记任何游戏。打开已准备好的游戏并按“开始游戏”，RewindBox 会提示登记。在此之前游戏将离线启动，Nintendo WFC 会显示错误 50130。",
+      "launchNeedsGame": "在线服务已启用，但此游戏尚未登记用于 Wiimmfi：它将离线启动，Nintendo WFC 会显示错误 50130。请在下方登记已准备好的副本，或选择离线启动。",
+      "wiimmfiOfflineNotDeclared": "离线：此游戏未登记用于 Wiimmfi（游戏设置 → 管理 → Wiimmfi）",
+      "wiimmfiOfflineServicesOff": "离线：Wiimmfi 在线服务已停用（Wii → Wiimmfi）",
+      "wiimmfiOfflineChosen": "离线：本次会话未使用 Wiimmfi 启动",
+      "offlineRefused": "游戏在本次离线会话中请求了 Wii 网络：这就是此处错误 50130 的含义。",
       "internetSection": "iPhone 网络连接",
       "serviceSection": "Wiimmfi 服务（网站，并非游戏）",
       "gameSection": "在游戏中观察到的步骤（上次在线启动）",
@@ -1416,7 +1471,7 @@ abstract final class WiimmfiLocale {
       "stepsHelp": "收到回复并不代表登录成功。只分享错误代码和这些状态，切勿分享 NAND、密钥或日志。",
     },
     "zhHant": {
-      "networkStartup": "Wii 網路連線無法使用或已中斷。請查看 Wii 網路診斷。",
+      "networkStartup": "Wii 網路未能啟動。在 RewindBox 中，工作階段處於離線狀態（遊戲未登記用於 Wiimmfi、線上服務已停用或離線啟動）時會出現此代碼。請查看遊戲頂部顯示的提示行。",
       "officialPatcher": "開啟官方修補工具",
       "prepareGameHelp": "在電腦上修補 ISO 或 WBFS 副本。如果是 RVZ，先在 Dolphin 將副本轉為 ISO。將修補工具產生的檔案匯入 RewindBox 並登記該副本。",
       "tlsFilesAccepted": "Dolphin 已識別 Wii 的 TLS 檔案",
@@ -1430,8 +1485,7 @@ abstract final class WiimmfiLocale {
       "matchmakingDns": "遊戲無法解析配對伺服器。請查看 Wii 網路診斷。",
       "maintenance": "Wiimmfi 正在維護。請在維護結束後重試。",
       "simpleIntro": "首次準備好您的 Wii 主機，並使用官方修補工具準備遊戲，然後啟用線上服務。",
-      "servicesConsolePrepared":
-          "主機已準備好 · 請使用官方工具為遊戲套用修補程式，然後在該遊戲的 Wiimmfi 設定中登記。",
+      "servicesConsolePrepared": "主機已就緒 · 已登記遊戲：{count} · 連線在遊戲內進行",
       "prepareConsole": "準備我的 Wii",
       "consolePrepared": "Wii 主機準備完成",
       "consolePreparedDetail": "主機資料已匯入 · 請從遊戲內連線",
@@ -1515,6 +1569,12 @@ abstract final class WiimmfiLocale {
       "wiimmfiStageIdle": "遊戲尚未進行網路通訊",
       "wiimmfiStagePatch": "連線至原 Nintendo 網域：映像未套用 Wiimmfi 修補？",
       "wiimmfiOfflineCopy": "離線：此副本未登記用於 Wiimmfi",
+      "servicesNoGame": "主機已就緒 · 尚未登記任何遊戲。開啟已準備好的遊戲並按「開始遊戲」，RewindBox 會提示登記。在此之前遊戲將離線啟動，Nintendo WFC 會顯示錯誤 50130。",
+      "launchNeedsGame": "線上服務已啟用，但此遊戲尚未登記用於 Wiimmfi：它將離線啟動，Nintendo WFC 會顯示錯誤 50130。請在下方登記已準備好的副本，或選擇離線啟動。",
+      "wiimmfiOfflineNotDeclared": "離線：此遊戲未登記用於 Wiimmfi（遊戲設定 → 管理 → Wiimmfi）",
+      "wiimmfiOfflineServicesOff": "離線：Wiimmfi 線上服務已停用（Wii → Wiimmfi）",
+      "wiimmfiOfflineChosen": "離線：本次工作階段未使用 Wiimmfi 啟動",
+      "offlineRefused": "遊戲在本次離線工作階段中要求了 Wii 網路：這就是此處錯誤 50130 的含義。",
       "internetSection": "iPhone 網路連線",
       "serviceSection": "Wiimmfi 服務（網站，並非遊戲）",
       "gameSection": "在遊戲中觀察到的步驟（上次線上啟動）",

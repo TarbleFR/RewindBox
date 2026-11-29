@@ -35,7 +35,9 @@ import '../../l10n/switch2_library_locale.dart';
 import '../../widgets/s2arm_internal_playlist_actions.dart';
 // DOLPHIN_ISOLATION_BEGIN: launcher_import
 import '../dolphin_internal_v2_service.dart';
-import '../wiimmfi/wiimmfi_service.dart' show WiimmfiException;
+import '../wiimmfi/wiimmfi_service.dart'
+    show WiimmfiException, WiimmfiService;
+import '../../widgets/wiimmfi_panel.dart';
 import '../../l10n/wiimmfi_locale.dart';
 // DOLPHIN_ISOLATION_END: launcher_import
 import 'package:neostation/services/launch_prerequisites.dart';
@@ -358,13 +360,31 @@ class GameLaunchService {
             system.folderName,
           );
         }
+        // Wiimmfi: online services are enabled and the console is prepared,
+        // but this Wii image is not registered. A plain launch would start
+        // offline and Nintendo WFC would then fail inside the game (error
+        // 50130) with nothing said here. Ask once and complete the missing
+        // step first; closing the panel cancels the launch.
+        var wiimmfi = dolphinWiimmfi;
+        if (wiimmfi == null &&
+            system.folderName.toLowerCase() == 'wii' &&
+            await WiimmfiService.needsLaunchChoice(gamePath)) {
+          if (!context.mounted) return GameLaunchResult.failure('', '');
+          final choice = await WiimmfiPanel.prepareLaunch(context, gamePath);
+          if (choice == null) return GameLaunchResult.cancelled();
+          // Closing the panel handed the inputs back to the page below; the
+          // launch owns them again until the game closes.
+          GamepadNavigationManager.deactivateAll();
+          if (!context.mounted) return GameLaunchResult.failure('', '');
+          wiimmfi = choice;
+        }
         final DolphinLaunchReport report;
         try {
           report = await DolphinInternalV2Service.launch(
             folderName: system.folderName,
             gamePath: gamePath,
             gameTitle: game.name,
-            wiimmfi: dolphinWiimmfi,
+            wiimmfi: wiimmfi,
           );
         } on WiimmfiException catch (error) {
           GamepadNavigationManager.reactivate();
