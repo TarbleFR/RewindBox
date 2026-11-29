@@ -1,6 +1,6 @@
 # Wiimmfi dans Dolphin — 29 novembre 2026
 
-[Étapes observées dans le jeu, ABI 6](evidence/wiimmfi-session-diagnostic.md#abi-6--étapes-observées-dans-le-jeu-29-novembre-2026) : le Core classe le trafic du jeu (authentification, profil, recherche, autres joueurs) sans exporter d’hôte ni d’adresse. Une déclaration survit au déplacement du conteneur iOS ; une copie non déclarée est signalée hors ligne ; le diagnostic sépare Internet de l’iPhone, service et jeu. IPA 850 à 854 : Core ABI 5 `d65376e07`. Source ABI 6 `1be29a94`, non livrée.
+[Étapes observées dans le jeu, ABI 6](evidence/wiimmfi-session-diagnostic.md#abi-6--étapes-observées-dans-le-jeu-29-novembre-2026) : le Core classe le trafic du jeu (authentification, profil, recherche, autres joueurs) sans exporter d’hôte ni d’adresse. Une déclaration survit au déplacement du conteneur iOS ; une copie non déclarée est signalée hors ligne ; le diagnostic sépare Internet de l’iPhone, service et jeu. IPA 850 à 854 : Core ABI 5 `d65376e07`. Source ABI 6 `1be29a94`, Core compilé ([run 46286221261](https://github.com/TarbleFR/RewindBox/actions/runs/46286221261), `f43e3f25…ccddcb`), non livré.
 
 [Revue supplémentaire de l’import et du diagnostic](evidence/wiimmfi-import-refresh-counteraudit.md) — contrôle TLS avant remplacement de NAND, invalidation des anciennes preuves de chargement et mesure réseau renouvelée à la demande.
 
