@@ -1,0 +1,101 @@
+diff --git a/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs b/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs
+--- a/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs
++++ b/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs
+@@ -192,4 +192,10 @@
+         private const int StallMs = 1000;
+         private const int HealBackoffMs = 2000;
++        // Adapt nxnative e30aca5e (MIT, Copyright (c) 2026 seedds):
++        // keep queued PCM during a route change; recover only if callbacks
++        // remain absent after the device has had time to settle.
++        private const int RouteSettleMs = 250, RouteStallMs = 500;
++        private long _routeChangedTicks;
++        private static readonly bool _routeHealOn = Environment.GetEnvironmentVariable("S2A_RB_AUDIO_ROUTE_HEAL") != "0";
+         // RewindBox (patch 0106): IPA 785 caught two timeline recoveries with 960 and 1200
+         // frames in flight (20–25 ms at 48 kHz). Prime again after a successful timeline reset.
+@@ -316,4 +322,9 @@
+                     else
+                     {
++                        if (_routeHealOn && OperatingSystem.IsIOS() &&
++                            (notes & S2AAudioNotes.Route) != 0 && s._started && s._queueRunning)
++                        {
++                            s._routeChangedTicks = now;
++                        }
+                         s.S2ACheckStall(now);
+                     }
+@@ -390,4 +401,5 @@
+             {
+                 _timeline.Reset();
++                _routeChangedTicks = 0;
+
+                 return;
+@@ -404,7 +416,16 @@
+             }
+
+-            long stall = now - Volatile.Read(ref _lastCallbackTicks);
+-
+-            if (stall < (long)StallMs * Stopwatch.Frequency / 1000 || _pump.InFlightBytes == 0)
++            long callback = Volatile.Read(ref _lastCallbackTicks);
++            long stall = now - callback;
++            long route = _routeChangedTicks;
++            if (route != 0 && (callback >= route + (long)RouteSettleMs * Stopwatch.Frequency / 1000 ||
++                now - route >= 2 * Stopwatch.Frequency))
++            {
++                _routeChangedTicks = route = 0;
++            }
++            bool routeStalled = route != 0 && !S2AAudioNotes.Interrupted &&
++                now - route >= (long)RouteSettleMs * Stopwatch.Frequency / 1000 &&
++                stall >= (long)RouteStallMs * Stopwatch.Frequency / 1000;
++            if ((!routeStalled && stall < (long)StallMs * Stopwatch.Frequency / 1000) || _pump.InFlightBytes == 0)
+             {
+                 return;
+@@ -444,5 +465,7 @@
+             }
+
+-            S2ARecover($"兜底：设备 {stall * 1000 / Stopwatch.Frequency} ms 没有回调{(S2AAudioNotes.Interrupted ? "（系统中断中）" : "")}，最近系统通知 {S2AAudioNotes.Last}", false, now, true);
++            _routeChangedTicks = 0;
++            S2ARecover($"[RB-AUDIO] {(routeStalled ? "route callback stall" : "device callback stall")} {stall * 1000 / Stopwatch.Frequency} ms; last note {S2AAudioNotes.Last}",
++                       false, now, true, expectedCallback: callback);
+         }
+
+@@ -454,5 +477,5 @@
+
+         // 恢复输出流：iOS 重新激活会话 → 同步停队列（重置时重建）→ 收回在途 → 重新排进去 → 开播
+-        private void S2ARecover(string why, bool rebuild, long now, bool red, bool reprime = false)
++        private void S2ARecover(string why, bool rebuild, long now, bool red, bool reprime = false, long expectedCallback = -1)
+         {
+             if (!_healOn)
+@@ -465,9 +488,15 @@
+             lock (_lock)
+             {
+-                if (_audioQueue == nint.Zero)
++                if (_disposed || _audioQueue == nint.Zero)
+                 {
+                     return;
+                 }
+
++                // A callback or a Stop may have arrived after the watchdog
++                // sample, while it waited for the session lock.
++                if (expectedCallback >= 0 && (!_started || !_queueRunning ||
++                    _pump.InFlightBytes == 0 ||
++                    Volatile.Read(ref _lastCallbackTicks) != expectedCallback)) return;
++                _routeChangedTicks = 0;
+                 _lastHealTicks = now;
+                 long inFlightFrames = _pump.InFlightBytes / _bytesPerFrame;
+@@ -766,13 +795,11 @@
+                 return;
+             }
+-            Ryujinx.Common.S2AThreadAlloc.Tick("CoreAudio 回调"); // S2Arm: per-thread allocation accounting
+-            Volatile.Write(ref _lastCallbackTicks, Stopwatch.GetTimestamp()); // S2Arm: 停播看门狗（S2ACheckStall）
+-
+-            if (bufferPtr == nint.Zero)
+-                return;
+-
++            if (bufferPtr == nint.Zero || audioQueue != Volatile.Read(ref _audioQueue))
++                return;
+             int bufferIndex = Array.IndexOf(_audioQueueBuffers, bufferPtr);
+             if (bufferIndex < 0)
+                 return;
++            Ryujinx.Common.S2AThreadAlloc.Tick("CoreAudio 回调");
++            Volatile.Write(ref _lastCallbackTicks, Stopwatch.GetTimestamp());
+
+             // S2Arm: recycle every returned device buffer, but advance guest progress only for its queued-sample bytes,

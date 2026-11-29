@@ -4,10 +4,17 @@
 
 ## Référence vérifiée
 
-- Branche `Claude`, amont moteur `6b6a5715`, moteur 0543 compilé sur macOS 15 et 26 : [CI 46193598742](https://github.com/TarbleFR/RewindBox/actions/runs/46193598742), source `4374dc11`. Dernière IPA test 851 compilée et déchiffrée, contrôle taille/SHA-256 et remise sur PC effectués ; [CI 46194979238](https://github.com/TarbleFR/RewindBox/actions/runs/46194979238). Reçu hors ligne complet de 851 non enregistré ; dernier reçu complet 850. Aucun relevé de jeu 851.
+- Branche Claude, amont moteur 6b6a5715, derniere IPA privee **852** (moteur 0559) [CI 46242761817](https://github.com/TarbleFR/RewindBox/actions/runs/46242761817), [moteur compile](https://github.com/TarbleFR/RewindBox/actions/runs/46201011339). IPA dechiffree, SHA-256 c7dca68928722fdd8ac89e72018007ef4bad62214deec6dfcba6421f8154fe1c, 98 images, six validateurs hors ligne reussis ; deux ponts reconstruits a revoir avant enregistrement du recu complet. Base officielle enregistree 850. Tests physiques 852 : utilisateur rapporte chauffe reduite, Zelda plus souvent a 30 fps, MKW enchaine mieux les courses ; RAM jugee convenable, gels residuels, herbes clignotantes Zelda et perte du son Fire Emblem. Pas d'essai A/B controle.
 - [IPA privée 850](evidence/rewind850/delivery.json), source `7658e75c1`, [livraison vérifiée](https://github.com/TarbleFR/RewindBox/actions/runs/46163092475). XeniaCore également reconstruit, aucun résultat de jeu de cette IPA sur iPhone.
 - Estimation S2Arm : **50 %**, jalons I/R/C/P/S 50/60/65/35/25 ; [suivi complet et historique](AI_TASK_BOARD.md#s2arm). Ne pas confondre banc hôte, compilation et performances sur A18 Pro.
 - Les objectifs restent cadence native stable, 1× sans baisse de qualité, moindre énergie par image et conservation des sauvegardes, réglages et caches. Le [protocole physique](s2arm-benchmark-protocol.md) est une référence de mesure, pas une demande de lancement.
+
+## Mesures 852 et port NoBC (29 novembre)
+
+- Zelda : frame 4745 3954 ms (3711,9 ms pipelines/bibliotheques, 2134,2 ms MSL synchrone) ; 1739 bibliotheques compilees depuis source, 760385 ms cumules, 545 lignes de preparation restantes sur 1719 a la liberation du chargement. Glitch herbes signale, cause non localisee.
+- MKW : frame 33403 3923,7 ms dont 3776,3 ms MSL ; frame 35542 10046,4 ms, dont 10035,8 ms attente invitee et erreurs Metal 4 concomitantes. Le waker reveille le thread en 0,008 ms apres selection ; ne pas modifier la semantique des signaux/fences sur cette seule preuve.
+- Fire Emblem : 1295,8 ms de vrai manque audio dans 10 s, callbacks espaces jusqu'a 853,1 ms ; 772 premiers uploads (241,3 Mo) en 158,8 ms dans une image de 408,5 ms. Pas de preuve que route ou enqueue ait cause cette coupure. Profils joints plus anciens que 852 ; ne pas les presenter comme mesures de cette build.
+- 0560-0566 : table vertex, variantes geometriques, prewarm exact priorise, cache normal sans purge proactive, reprise audio sur preuve, suivi par device de la profondeur. [Registre du lot, limites et sources NoBC](../build-utils/s2arm/engine/README.md#0560-0566---nobc-et-stabilite-apres-ipa-852-29-novembre). Compilation iPhoneOS et mesures physiques de ce lot non encore disponibles. Import partiel de NoBC, pas de transcodage ou de refonte d'encodeur sans preuve. Aucun gain chiffre revendique.
 
 ## GPU — état et points ouverts
 
