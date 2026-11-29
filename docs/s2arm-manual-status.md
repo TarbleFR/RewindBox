@@ -23,6 +23,10 @@
 
 - Transition hote (29/11) : decouverte automatique Switch sans chargement NativeAOT, journal differe, surveillance par generation et restitution des manettes avant le lancement suivant sur fermeture confirmee. Les caches de jeux restent intacts. Le moteur 0592 est conserve. [Contrat et limites](s2arm-engine-bridge.md#host-session-handoff-and-passive-discovery-29-nov-2026). Alternance de deux titres Switch 2 et Switch 1/2 non realisee ; aucune mesure ni validation iPhone, pas d'IPA.
 
+- IPA 853 / moteur 0592 : compilee (46260556297), verifiee hors ligne et remise. Dernier recu complet 850 ; ecarts binaires ponts ARMSX2/RPCS3 a examiner, pas de nouvelle base de livraison declaree.
+- Contre-expertise 853 : MKW thermal 0 sur 17 fenetres ; GPU p50 10,67 -> 32,79 ms (2700 -> 3000), sonde fixe 0,452 -> 0,829 ms ; FI 15,82-17,25 ms par interpolation. Zelda 3706 : 625 ms d'uploads / 366,1 MB sur 1129,2 ms. Fire Emblem : 422,4 ms manque PCM / 95 periodes renderer perdues dans la pire fenetre. Scenes et temperatures non appariees, aucun gain ou recul causal attribue a un seul patch.
+- Suite 0593-0603 : FI cadence native et admission sur cout GPU, retrait de la table UBD sans hit, preuve continuation/feedback resserree, samplers immuables, read-ahead UMA avec backing epoch et fusion de spans, sondages 256 pages, preuve tuiles 1x des nominal et reveil audio sur page-ins. [Registre du lot](../build-utils/s2arm/engine/README.md#0593-0603---contre-expertise-853-gpu-natif-memoire-unifiee-et-audio-29-novembre). NoBC verifie a 79c90d21, adaptations compatibles seulement. Source appliquee/repli/reapplication verifies, compilation et mesures appareil ouvertes. Pas d'IPA automatique.
+
 ## GPU — état et points ouverts
 
 - 0477/0478 : sur rejeu Metal 3, 677 recherches évitées, 668 liaisons par décalage, 32 liaisons complètes, zéro liaison identique sautée ; débit réel inconnu.

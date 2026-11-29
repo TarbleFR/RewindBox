@@ -1,0 +1,61 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -42,6 +42,7 @@
+     uint64_t last_seq, last_pair_seq, jobs;
+     uint8_t luma_ready[2];
+     uint64_t luma_deferred,luma_rebuilt;
++    double rb_native_period;
+     unsigned consec_declined;   // RewindBox (patch 0432): consecutive declined frames (bounds history priming)
+     uint64_t made, shown_mid, declined, last_in_ns, made_win0;   // declined：按规则不补的帧（60 帧档 / 跑不满），原图直接上屏
+     uint64_t unpaired, gpu_n, cuts; double gpu_sum, gpu_max; _Atomic uint64_t cut_seq;   // cuts / cut_seq：判成切镜头的次数 / 最近一次的帧号（完成回调里写；下一次插值据此重置历史）   // unpaired：上一帧没进输入图 / 没取到画布，这一帧只当下一帧的前一帧；gpu_*：插值那一槽（缩拷 + 运动矢量 + MetalFX + 画进画布）的 GPU 时间，完成回调里在 g_pq_mu 下累计（每 300 帧一行）
+@@ -51,7 +52,7 @@
+ @end
+
+ __attribute__((weak)) int s2a_fps_source(void) { return 1; }   // runtime/src/caps.c 给强定义（2 = 社区帧率补丁开着）；图形单测不链宿主时按「补帧」
+-static _Atomic int g_rb_fi_idle_luma;
++static _Atomic int g_rb_fi_idle_luma, g_rb_fi_native_pace;
+ static int g_fi_state = -1;   // -1 没读开关；0 关 / 已回退；1 开
+ static id g_fi;               // NvPresentFI
+ // 和显示链互斥（11-15 #ee56e7 / #1155：补帧开着时出图切到显示链模式，补帧任务在自己队列里照样 nextDrawable，Core Animation 抛
+@@ -506,7 +507,11 @@
+     int pair = cont && allow;
+     // RewindBox (patch 0432): allow history priming only on an isolated single late frame;
+     // consecutive declined frames skip MetalFX so the GPU exits overload instead of spiraling.
+-    int prime = dm_fi_should_prime(cont, allow, period, fi_all_on(), &f->consec_declined);
++    const int native_pace = nvn_rb_thermal_scope() && rb_pacing_setting(&g_rb_fi_native_pace,"S2A_RB_FI_NATIVE_PACE");
++    // Adaptive cadence is inferred from host delivery gaps. It must not
++    // turn a native 60 Hz frame into a synthetic 30 Hz history prime.
++    const double native_period = native_pace && f->rb_native_period>0 ? f->rb_native_period : period;
++    int prime = dm_fi_should_prime(cont, allow, native_period, fi_all_on(), &f->consec_declined);
+     if (seq > 0 && !allow) f->declined++;
+     else if (seq > 0 && good && !pair) f->unpaired++;
+     int mid_shown = 0, input_submitted = 0;
+@@ -592,7 +597,7 @@
+ #else
+         fi_count_on(dr, &g_fi_on_real);
+ #endif
+-        if (mid_shown) [dr presentAfterMinimumDuration:half]; else if (period > 0) [dr presentAfterMinimumDuration:period]; else [dr present];   // RewindBox (patch 0345 review): no frame in between: held a period, as the classic path
++        if (mid_shown) [dr presentAfterMinimumDuration:half]; else if (native_period > 0) [dr presentAfterMinimumDuration:native_period]; else [dr present];   // RewindBox (patch 0345 review): no frame in between: held a period, as the classic path
+ #else
+         [dr present];
+ #endif
+@@ -614,6 +619,7 @@
+     NSUInteger cw = crop && (crop[2] || crop[3]) ? (NSUInteger)crop[2] : src.width, ch = crop && (crop[2] || crop[3]) ? (NSUInteger)crop[3] : src.height;
+     NvPresentFI *f = fi_get(layer, cw, ch); if (!f) return -1;
+     uint64_t now = FI_NOW_NS(); double gap = f->last_in_ns ? (now - f->last_in_ns) / 1e9 : 0; f->last_in_ns = now;
++    f->rb_native_period=period;
+     double eff_period = period;
+     int allow = fi_all_on() ? dm_fi_adaptive_should_interp(&g_fi_adapt, period, gap, &eff_period) : dm_fi_should_interp(period, gap);   // RewindBox (patch 0421): adaptive mode or classic 30-Hz-only rule
+     uint64_t seq = f->n++; BOOL flip = atomic_load_explicit(&g_origin_ll, memory_order_relaxed) != 0;   // RewindBox (patch 0345): the window origin present_encode_m4 flips with
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -492,6 +492,7 @@
+     g_rb_energy_last_applied = 0;
+     g_rb_energy_sample = (typeof(g_rb_energy_sample)){0};
+     atomic_store(&g_rb_fi_idle_luma,0);
++    atomic_store(&g_rb_fi_native_pace,0);
+     atomic_store(&g_rb_registered_energy,0); atomic_store(&g_rb_registered_energy_denied,0);
+     atomic_store(&g_rb_energy_mode,0);
+     atomic_store(&g_rb_energy_optional_pressure_ns,0);
