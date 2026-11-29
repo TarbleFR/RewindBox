@@ -110,11 +110,139 @@ int main() {
         subprocess.run([str(binary)],check=True)
     print('PASS: real Wii network config, session-only DHCP, 100 offline/online cycles and guest writes/reset stay in memory')
 
+def check_endpoint_roles():
+    """Run the shipped endpoint classifier: roles and steps only, no names out."""
+    core = (Path(__file__).resolve().parents[1] /
+            'packages/dolphin_internal_bridge/core/NeoStationWiimmfi.inc').read_text()
+    begin = core.index('// WIIMMFI_ENDPOINT_ROLES_BEGIN')
+    block = core[begin:core.index('// WIIMMFI_ENDPOINT_ROLES_END', begin)]
+    program = r"""
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cassert>
+#include <cctype>
+#include <cstdint>
+#include <cstring>
+#include <initializer_list>
+#include <string>
+#include <string_view>
+bool online=true;
+extern "C" bool neostation_dolphin_wiimmfi_network_allowed() { return online; }
+std::array<std::atomic<uint32_t>, 9> g_wiimmfi_network_events{};
+extern "C" void neostation_dolphin_wiimmfi_observe(int32_t event) {
+  if (online) g_wiimmfi_network_events[event].fetch_add(1);
+}
+""" + block
+    for signature in ('void neostation_dolphin_wiimmfi_observe_lookup(',
+                      'void neostation_dolphin_wiimmfi_observe_connect(',
+                      'void neostation_dolphin_wiimmfi_observe_transfer(',
+                      'void neostation_dolphin_wiimmfi_observe_socket_failure('):
+        program += function(core, 'extern "C" ' + signature) + '\n'
+    program += r"""
+int role(const char* host, int expected_provider) {
+  int32_t provider=-1;
+  const int32_t result=DOLWiimmfiHostRole(host,&provider);
+  assert(provider==expected_provider);
+  return result;
+}
+uint32_t count(int32_t r, int32_t metric) {
+  return g_wiimmfi_role_events[r*kWiimmfiMetricCount+metric].load();
+}
+int main() {
+  // Public service names only: a trailing dot and case are normalized.
+  assert(role("NASWII.wiimmfi.de.",0)==kWiimmfiRoleAuthentication);
+  assert(role("main.nas.wiimmfi.de",0)==kWiimmfiRoleAuthentication);
+  assert(role("gpcm.gs.wiimmfi.de",0)==kWiimmfiRoleProfile);
+  assert(role("gpsp.gs.wiimmfi.de",0)==kWiimmfiRoleSearch);
+  assert(role("mariokartwii.available.gs.wiimmfi.de",0)==kWiimmfiRolePresence);
+  assert(role("mariokartwii.master.gs.wiimmfi.de",0)==kWiimmfiRolePresence);
+  assert(role("mariokartwii.natneg2.gs.wiimmfi.de",0)==kWiimmfiRoleNatNegotiation);
+  assert(role("mariokartwii.ms19.gs.wiimmfi.de",0)==kWiimmfiRoleBrowser);
+  assert(role("gamestats2.gs.wiimmfi.de",0)==kWiimmfiRoleStatistics);
+  assert(role("mariokartwii.sake.gs.wiimmfi.de",0)==kWiimmfiRoleStorage);
+  assert(role("wiimmfi.de",0)==kWiimmfiRoleOtherServer);
+  assert(role("conntest.nintendowifi.net",1)==kWiimmfiRoleConnectionTest);
+  assert(role("naswii.nintendowifi.net",1)==kWiimmfiRoleAuthentication);
+  assert(role("gpcm.gs.gamespy.com",1)==kWiimmfiRoleProfile);
+  assert(role("notwiimmfi.de",2)==kWiimmfiRoleOtherServer);
+  assert(role("msx.example.org",2)==kWiimmfiRoleOtherServer);
+  assert(role("",2)==kWiimmfiRoleNone && role(nullptr,2)==kWiimmfiRoleNone);
+  const uint32_t nas=0x0100000a, profile=0x0200000a, peer=0x0300000a;
+  for (int cycle=0; cycle<100; ++cycle) {
+    DOLWiimmfiResetEndpoints();
+    for (auto& counter : g_wiimmfi_network_events) counter=0;
+    online=false;
+    neostation_dolphin_wiimmfi_observe_lookup("naswii.wiimmfi.de",&nas,1);
+    neostation_dolphin_wiimmfi_observe_connect(40,nas,80,true,0);
+    neostation_dolphin_wiimmfi_observe_transfer(40,0,0,true,false,64);
+    for (int step=0; step<6; ++step) assert(DOLWiimmfiStepState(step)==0);
+    assert(!g_wiimmfi_endpoint_cursor && !g_wiimmfi_socket_cursor);
+    online=true;
+    // A failed Wiimmfi lookup with no success is a DNS failure step.
+    neostation_dolphin_wiimmfi_observe_lookup("naswii.wiimmfi.de",nullptr,0);
+    assert(DOLWiimmfiStepState(1)==3 && DOLWiimmfiStepState(2)==3);
+    neostation_dolphin_wiimmfi_observe_lookup("naswii.wiimmfi.de",&nas,1);
+    neostation_dolphin_wiimmfi_observe_lookup("conntest.nintendowifi.net",&nas,1);
+    assert(DOLWiimmfiStepState(1)==2 && g_wiimmfi_lookup_events[2]==0);
+    // The newest lookup names an address shared by several HTTP services.
+    neostation_dolphin_wiimmfi_observe_lookup("naswii.wiimmfi.de",&nas,1);
+    neostation_dolphin_wiimmfi_observe_connect(40,nas,80,true,1);
+    assert(DOLWiimmfiStepState(2)==1);
+    neostation_dolphin_wiimmfi_observe_transfer(40,0,0,true,true,300);
+    neostation_dolphin_wiimmfi_observe_transfer(40,0,0,true,false,0);
+    assert(DOLWiimmfiStepState(2)==1);
+    neostation_dolphin_wiimmfi_observe_transfer(40,0,0,true,false,512);
+    assert(DOLWiimmfiStepState(2)==2 && count(kWiimmfiRoleAuthentication,kWiimmfiMetricReceived)==1);
+    // Fixed GameSpy ports identify services even by address literal.
+    neostation_dolphin_wiimmfi_observe_connect(41,profile,29900,true,2);
+    assert(DOLWiimmfiStepState(3)==3);
+    neostation_dolphin_wiimmfi_observe_connect(41,profile,29900,true,0);
+    neostation_dolphin_wiimmfi_observe_transfer(41,0,0,true,false,96);
+    assert(DOLWiimmfiStepState(3)==2);
+    neostation_dolphin_wiimmfi_observe_socket_failure(41);
+    assert(DOLWiimmfiStepState(3)==2);
+    neostation_dolphin_wiimmfi_observe_transfer(42,profile,27901,false,true,20);
+    assert(DOLWiimmfiStepState(4)==1);
+    neostation_dolphin_wiimmfi_observe_transfer(42,profile,27901,false,false,20);
+    assert(DOLWiimmfiStepState(4)==2);
+    // Datagrams to an address no lookup produced are another player.
+    neostation_dolphin_wiimmfi_observe_transfer(42,peer,51234,false,true,40);
+    assert(DOLWiimmfiStepState(5)==1);
+    neostation_dolphin_wiimmfi_observe_transfer(42,peer,51234,false,false,40);
+    assert(DOLWiimmfiStepState(5)==2);
+    neostation_dolphin_wiimmfi_observe_transfer(43,peer,80,true,true,40);
+    assert(count(kWiimmfiRoleOtherServer,kWiimmfiMetricSent)==1 && DOLWiimmfiStepState(5)==2);
+    // The original Nintendo/GameSpy domains reveal an image not patched for Wiimmfi.
+    neostation_dolphin_wiimmfi_observe_lookup("naswii.nintendowifi.net",nullptr,0);
+    assert(g_wiimmfi_lookup_events[3]==1);
+    assert(g_wiimmfi_network_events[0]==3 && g_wiimmfi_network_events[1]==2);
+  }
+  // A reused descriptor takes its new role; the bounded table recycles slots.
+  DOLWiimmfiResetEndpoints();
+  for (int fd=100; fd<140; ++fd) DOLWiimmfiRememberSocket(fd,kWiimmfiRoleStorage);
+  assert(DOLWiimmfiSocketRole(139)==kWiimmfiRoleStorage && DOLWiimmfiSocketRole(100)==kWiimmfiRoleNone);
+  DOLWiimmfiRememberSocket(139,kWiimmfiRoleProfile);
+  assert(DOLWiimmfiSocketRole(139)==kWiimmfiRoleProfile);
+}
+"""
+    with tempfile.TemporaryDirectory() as temp:
+        cpp = Path(temp) / 'roles.cpp'
+        cpp.write_text(program)
+        binary = Path(temp) / 'roles'
+        compiler = shutil.which('clang++') or shutil.which('c++')
+        subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', str(cpp), '-o', str(binary)],
+                       check=True)
+        subprocess.run([str(binary)], check=True)
+    print('PASS: shipped endpoint roles, steps and offline no-op x100; names and addresses stay unexported')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--upstream', type=Path, required=True)
     root = parser.parse_args().upstream
     check_session_network_config(root)
+    check_endpoint_roles()
     top = (root / 'Source/Core/Core/IOS/Network/IP/Top.cpp').read_text()
     socket = (root / 'Source/Core/Core/IOS/Network/Socket.cpp').read_text()
     ioctl = function(top, 'std::optional<IPCReply> NetIPTopDevice::IOCtl(')
