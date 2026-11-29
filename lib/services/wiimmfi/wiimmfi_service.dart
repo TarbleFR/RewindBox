@@ -429,10 +429,10 @@ abstract final class WiimmfiService {
       // look like an online session that silently fails in Nintendo WFC: an
       // undeclared copy of a declared game (often the original image) says so
       // at once, any other unregistered game when it asks for the network.
-      final undeclaredCopy = await _undeclaredCopyOfDeclaredGame(
-        state,
-        gamePath,
-      );
+      // A game the player chose to keep offline only says it on that request.
+      final undeclaredCopy =
+          !_offlineRemembered(state, gamePath) &&
+          await _undeclaredCopyOfDeclaredGame(state, gamePath);
       lastLaunchMode = undeclaredCopy
           ? 'offlineUndeclaredCopy'
           : 'offlineNotDeclared';
