@@ -102,7 +102,7 @@ Entretien : ajouter une ligne datée par évolution S2Arm, preuve, statut et mes
 ## Libretro
 
 - Collection `d2838526` via [run 46032835264](https://github.com/TarbleFR/RewindBox/actions/runs/46032835264), identité d'archive dans le [manifeste](../build-utils/delivery/850.json).
-- Azahar 2127.0-rc5 : objectif ×10. Journal MK7 à ×9 : 57,8 i/s avant dernière série, `folded=0`. Correctifs rendu tuilé, clear et JIT indirect, tests hôte et compilation iOS réussis ; ×10 fluide non démontré. [Mesures et protocole](../native/azahar/README.md#performances-à-10--deuxième-série-27-novembre-2026).
+- Azahar 2127.0-rc5 : objectif ×10. Journal MK7 du 27/11 : fenêtre mixte 55,2 i/s à ×10, p95 25,46 ms ; GPU direct confirmé à ×6, thermique 2. Série 3 : Flush des doublons (#2850), recyclage borné des surfaces (#2889), copie RGBA8 exacte et fenêtres par résolution ; code préparé, compilation iOS et ×10 fluide non démontrés. [Mesures et protocole](../native/azahar/README.md#performances-à-10--troisième-série-29-novembre-2026).
 - DeSmuME : JIT AArch64, composition NEON et rendu parallèle ; ancien banc Galaxy ×5 + 3D 2×, 42–48 → 57–65 i/s, pas une mesure iPhone. [Architecture et bancs](desmume-arm64-jit-architecture.md) · [source native](../native/desmume/README.md). ×10 stable à mesurer.
 - PSP, PS1 et autres cœurs : manifeste et métadonnées intégrées ; [contraintes contenus](PROJECT_RULES.md#catalogs-shaders-and-content). Pas de gain inventé.
 
