@@ -541,7 +541,9 @@ Temps sous qemu, à titre indicatif seulement (ce n'est pas une mesure iPhone) :
 1 152 lignes sur 6 144 sont réutilisées, `l3d` 43,1 → 39,3 ms. Non vérifié : rendu et gain sur iPhone, part de
 lignes réutilisables dans Suikoden (sprites animés à chaque image, fondus), jeux qui dessinent leur 3D à chaque
 image (aucune ligne réutilisable : le coût de leurs images différées ne change pas). Aucun gain de FPS n'est
-annoncé.
+annoncé. Compilation iOS (Xcode 26.3, `platform=ios-arm64`, contrôles d'empreintes, d'exports, d'imports interdits
+et de chaînes attendues) : [run 46315840790](https://github.com/TarbleFR/RewindBox/actions/runs/46315840790) pour
+`49712f63` (`desmume` `8d7b9236…`, 4 970 216 octets, artefact privé `LibretroCores-49712f63…`), réussie ; aucune IPA.
 
 Protocole physique proposé : téléphone refroidi (état thermique 0 au lancement ; le journal le note), même
 sauvegarde et même parcours, sans pause menu ni changement de résolution dans les fenêtres, cache JIT chaud.
