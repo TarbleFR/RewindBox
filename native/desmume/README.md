@@ -16,9 +16,9 @@ dans la mémoire de l'hôte.
    `emit_core.cpp` et `arm64_emit.cpp` de
    [TASEmulators/desmume@b549f71b](https://github.com/TASEmulators/desmume/tree/b549f71b83287f265b6d74b9e77ef5d98a617190),
    pris à cette révision et vérifiés par SHA-256. `arm_emit.cpp` (ARM 32 bits) n'est pas pris.
-2. **Correctif** `arm64-jit-abi.patch` (30 fichiers, +4 696/−337), un `git diff` contre l'arbre libretro plus ces
-   trois fichiers d'origine. Il crée `utils/arm_jit/rb_cached.cpp`, `rb_a64.h`, `rb_jit.cpp`, `utils/rb_perf.h` et
-   `utils/rb_sse2neon.h`, et modifie aussi le rendu (`rasterize.cpp`, `rasterize.h`, `render3D.cpp`, `render3D.h`,
+2. **Correctif** `arm64-jit-abi.patch` (34 fichiers, +6 363/−396 depuis la cinquième série), un `git diff` contre l'arbre libretro plus ces
+   trois fichiers d'origine. Il crée `utils/arm_jit/rb_cached.cpp`, `rb_a64.h`, `rb_jit.cpp`, `utils/rb_perf.h`,
+   `utils/rb_sse2neon.h` et `utils/rb_metal_raster.h`/`.mm`, et modifie aussi le rendu (`rasterize.cpp`, `rasterize.h`, `render3D.cpp`, `render3D.h`,
    `GPU.cpp`, `GPU.h`, `gfx3d.cpp`, `types.h`, les trois fichiers `colorspacehandler`) et la sortie du frontend.
    `types.h` et `render3D.h` gardent leurs fins de ligne CRLF d'origine (la 831 les convertissait en entier).
 3. **En-tête ABI** hors du correctif, copié par la compilation dans
@@ -72,6 +72,9 @@ dans la mémoire de l'hôte.
 | Couche 3D en NEON (`GPU.cpp`) | Sur AArch64, le cas courant (copie simple, image 15 bits, sans fenêtre) en NEON direct : `vld4` sépare les octets de 16 pixels, l'octet alpha donne le masque, la couleur 15 bits est assemblée par insertions décalées. Mêmes pixels que la voie SSE2 traduite. |
 | Rastériseur (`rasterize.cpp`, `rasterize.h`, `texcache.h`, `texcache.cpp`, `render3D.h`, `render3D.cpp`) | Accesseurs de texture (`GetWidth`, `GetHeight`, `IsSamplingEnabled`) dans les en-têtes : plus d'appel de fonction par pixel texturé. Adresses des sept tampons d'attributs, mode de profondeur et test alpha lus une fois par ligne de balayage (`RbFragmentTargets`) : une écriture d'octet pouvant tout aliaser, le compilateur les relisait à chaque pixel. Blanc d'un pixel sans texture en constante simple, sans garde d'initialisation testée à chaque pixel. Calculs inchangés, mêmes images. |
 | Cœurs du rastériseur (`desmume_rb_raster_cores`, `rasterize.cpp`) | `performance` (défaut) : comme avant, `QOS_CLASS_USER_INITIATED`. `efficiency` : `QOS_CLASS_UTILITY`, que le système place d'abord sur les cœurs économes ; les cœurs performants et leur cache restent au fil d'émulation pendant qu'il compose l'image. Appliqué par chaque fil à sa passe suivante. |
+| Couche 3D en NEON, tous les modes (`GPU.cpp`) | Copie avec fenêtre, luminosité ±, mode par pixel avec et sans fenêtre (cibles de mélange, effets de BG0) en NEON direct (`RbCompose3DLineNEON`), au lieu de la voie SSE2 traduite ; les blocs opaques ne calculent aucun mélange. Mêmes pixels (cinquième série). |
+| Élargissement et composition en une passe (`GPU.cpp`) | Une ligne native couverte par ces modes est élargie une fois dans une ligne de travail ; chaque pixel du bloc agrandi est écrit une seule fois. Mêmes pixels. |
+| Élargissement en NEON, ×5 à ×10 (`GPU.cpp`) | `CopyLineExpand` par `vqtbl1q_u8` sur les tables de la voie SSSE3, au lieu d'une écriture par pixel. Mêmes pixels. |
 
 ## Vérification hors appareil
 
@@ -367,6 +370,88 @@ Le fork libretro 95b4d798 ne contient pas le moteur OpenGL ES 3 du DeSmuME réce
 - Les compteurs `metal_attempt`, `metal_ok`, `metal_frames`, `metal_reject`, `metal_ms` permettent de distinguer essai, validation, vrai rendu Metal, refus et coût total. La première version attend la fin de la commande Metal avant de rendre le tampon au moteur 2D ; une synchronisation asynchrone reste une amélioration à mesurer.
 
 Vérification : empreintes des fichiers amont et reconstruction/réapplication du patch contrôlées. Compilation iOS et exécution du shader, couverture des jeux et comparaison ×10 non encore démontrées. Aucun gain de FPS annoncé.
+
+## Couche 3D en NEON pour tous les modes — cinquième série (29 novembre 2026)
+
+Journal Suikoden Tierkreis du 29/11 (iOS 27.0, A18 Pro, ×10 = 2560×1920 par écran, 6 fils, JIT actif sans vidage
+ni échec, 11,15 Mio de cache sur 64) : scènes chargées à 52,9–56,0 i/s, `run` 16,31–18,51 ms, `2d` 11,07–13,27 ms,
+`l3d` 9,60–11,53 ms (la composition de la couche 3D : 9,64 sur 10,62 et 11,53 sur 12,36 ms de `engA`), `engAd`
+14,5–17,4 ms contre `engAn` 5,2–5,4 ms, `runD` 21,2–24,0 ms. Les fenêtres sans 3D (`r3d` 0) tiennent 59,9–60,1 i/s.
+`packed_hit` et `packed_fill` restent à 0 dans tout le journal, `metal_*` aussi.
+
+- **Pourquoi le cache `packed` ne sert pas.** La voie NEON de la quatrième série (et son cache) ne couvre que la
+  copie simple sans fenêtre. Le moteur 2D ne la choisit que si aucune couche n'est seconde cible de mélange
+  (`BLDCNT`, `dstAnyBlendEnable`) et que BG0 ne prend pas d'effet de couleur ; sinon la couche 3D passe par le mode
+  par pixel (`GPUCompositorMode_Unknown`), avec fenêtre ou luminosité par d'autres modes. Ce jeu ne prend jamais la
+  copie simple (aucune ligne remplie, alors que la 3D asynchrone rend le jeton valide et qu'aucune capture n'a
+  lieu dans ces fenêtres). Ces modes passaient par la voie SSE2 traduite en NEON (`rb_sse2neon.h`) : environ
+  200 instructions par bloc de 16 pixels dans le mode par pixel (estimation sur le code, non mesurée).
+- **Pourquoi Metal ne sert pas.** `desmume_rb_metal_3d` vaut `disabled` par défaut : `_TryMetalGeometry` sort avant
+  tout compteur. Activé, il refuse aussi brouillard, contours, image d'effacement, W-buffer, toon et ombres, et
+  sa première version tourne sur le fil d'émulation (collecte des segments, attente de la commande Metal, copie
+  de 19,7 Mo) : elle n'allège pas la composition, le vrai goulot de ce journal. Aucune activation par défaut.
+
+Changements (`GPU.cpp`, `utils/rb_perf.h`, `frontend/libretro/libretro.cpp`) :
+
+- **Couche 3D en NEON pour les autres modes** (`RbCompose3DLineNEON`) : copie avec fenêtre, luminosité ±, mode par
+  pixel avec et sans fenêtre, sortie 15 bits, sans décalage horizontal. Chaque pixel reçoit ce qu'écrit la voie
+  SSE2 : passage si alpha ≠ 0 (et fenêtre), couleur `((r & 0x3E) >> 1) | ((g & 0x3E) << 4) | ((b & 0x3E) << 9)`,
+  mélange 3D `(src6 × (a + 1) + dst5 × 2 × (31 − a)) >> 6` là où la couche dessous est seconde cible (autre que
+  BG0), sinon l'effet de luminosité que `BLDCNT` et la fenêtre activent, puis le bit 15 et l'identifiant de BG0.
+  Les cibles de mélange sont lues par `vqtbl1q_u8` dans une table de 16 octets. Un pixel opaque (alpha 31, le
+  rastériseur écrit du RGBA6665) donne la même couleur mélangée ou non : un bloc dont tous les pixels passants
+  sont opaques ne fait aucun calcul de mélange. Environ 40 instructions par bloc opaque (estimation).
+- **Élargissement et composition en une passe** (`FUSED`) : une ligne encore à la taille native que la 3D va couvrir
+  par ces modes est élargie une seule fois dans une ligne de travail (`rbFuseColor`, `rbFuseLayerID`, 12 Kio
+  statiques), au lieu de chacune des dix lignes de son bloc, puis chaque pixel du bloc est écrit une fois avec ce
+  que l'élargissement puis la composition y auraient laissé. En ×10 : 14,7 Mo par image écrits puis relus en
+  moins. Le reste de `_TransitionLineNativeToCustom` (fin du nettoyage asynchrone, ligne marquée non native) est
+  fait dans le même ordre ; la copie simple sans fenêtre (cache `packed`) et le cas « fond seul » restent tels quels.
+- **Élargissement natif → taille interne en NEON** (`CopyLineExpand`) : aux échelles ×5 à ×10, seule la voie SSSE3
+  était vectorielle ; AArch64 copiait pixel par pixel. La même voie en `vqtbl1q_u8` (le `pshufb` d'index < 16 de
+  ces tables) élargit les lignes avant la 3D, les tables de fenêtres, la composition différée des BG et, en fin
+  d'image, l'écran resté natif (`end`).
+- **Mesures** ajoutées en fin de ligne `[rb-perf]` : `l3dmode=a/b/c/d/e/f` (lignes natives par voie : copie simple
+  — cache packed —, copie avec fenêtre, luminosité, mode par pixel, mode par pixel avec fenêtre, voie SSE2/C++ :
+  autre format ou décalage horizontal), `l3dblend` (blocs de 16 pixels qui ont demandé le mélange 3D) et
+  `l3dfused` (lignes élargies et composées en une passe), puis `p50`, `p95` et `p99` de `run` sur les images de la
+  fenêtre. `REWINDBOX_PERF_FRAMES` (600 par défaut) peut être redéfini à la compilation pour un banc.
+
+Vérification (banc manuel non livré, AGENTS) : cœur de la série précédente (correctif de `70aa2881`) et nouveau
+cœur compilés à l'identique pour Linux AArch64 et exécutés sous qemu-aarch64, interpréteur, 3D synchrone ; ROM DS
+écrite pour l'occasion (C nu ARMv5) qui change à chaque image la 3D (alpha, textures des sept formats, toon et
+surbrillance, ombres, brouillard, contours, fil de fer, W-buffer, perspective, alpha d'effacement) et la 2D autour
+(priorités, cibles de mélange, EVA/EVB/EVY, fenêtres avec et sans effets, décalage de BG0, sprites des quatre modes,
+luminosité maîtresse, captures, changements en milieu d'image) ; canaux PSG et bruit sur l'ARM7.
+
+| Réglage | Images | Résultat |
+|---|---|---|
+| ×1, 4 fils | 200 | images et son identiques |
+| ×2, 2 fils, mémoire de l'hôte | 160 | identiques |
+| ×3, 3 fils | 160 | identiques |
+| ×5, 4 fils, état sauvegardé (image 50) puis rechargé (image 90) | 120 | identiques |
+| ×7, 4 fils, mémoire de l'hôte (cache packed actif) | 96 | identiques |
+| ×4 + 3D 2x | 64 | identiques |
+| ×10, 6 fils, mémoire de l'hôte | 48 | identiques |
+| ×6, 4 fils | 64 | identiques |
+| x86-64 (voies SSE2, inchangées), ×4 | 400 | identiques |
+| AArch64 compilé par clang (comme iOS) : ×2 1 fil, ×4, ×8, ×10 6 fils (mémoire de l'hôte de ×4 à ×10) | 160, 128, 64, 40 | identiques |
+
+Le rendu logiciel sort toujours en 15 bits (`desmume_color_depth` ne s'applique qu'au mode OpenGL, absent du build
+iOS) : hors décalage horizontal de BG0, la couche 3D passe donc toujours par une voie NEON. Les six voies de
+`l3dmode` sont toutes empruntées par la ROM (par exemple ×3 : 258/324/280/1376/1509/2205 lignes,
+18 274 blocs mélangés, 2 632 lignes fusionnées sur 32 images). Temps sous qemu, à titre indicatif seulement (qemu
+émule mal NEON et la mémoire ; ce n'est pas une mesure iPhone) : ×10 `l3d` 116 → 90 ms et `engA` 175 → 123 ms ;
+×7 `l3d` 54–59 → 34–36 ms et `engA` 102–111 → 56–70 ms. Non vérifié ici : compilation iOS (la CI
+`[libretro-source-cores]` la fait), rendu sur iPhone, 3D asynchrone (non déterministe sur ce banc). Aucun gain de
+FPS n'est annoncé : à mesurer.
+
+Protocole physique proposé (même sauvegarde, même parcours, sans pause menu ni changement de résolution dans les
+fenêtres, cache JIT chaud) : trois fenêtres de 600 images en scène 3D chargée de Suikoden Tierkreis à ×8, ×9 et
+×10, puis deux autres jeux 3D (un qui dessine la 3D à chaque image, un avec captures) ; relever `fps`, `run`,
+`max`, `over16`, `over33`, `l3d`, `engAd`/`engAn`, `runD`/`runN`, `l3dmode`, `l3dblend`, `l3dfused`, `t3d`, `rcpu`,
+`p50`/`p95`/`p99`, l'état thermique et le son ; comparer `desmume_rb_raster_cores` `performance` et `efficiency` à ×10 sur la même
+scène. Repli : l'IPA précédente.
 
 ## Limites connues
 
