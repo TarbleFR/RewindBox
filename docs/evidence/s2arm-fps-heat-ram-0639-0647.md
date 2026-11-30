@@ -353,3 +353,58 @@ Les trois journaux portent la même ligne : `vnode counts not readable (kern.max
 - MKW (`plumber-racer-2`, iPhone 18 Pro) : 60 i/s pendant 53-70 s, puis GPU à 21 ms (38 i/s) ou CPU à 2,1 GHz (46 i/s). Même plafond de puissance que le [diagnostic 830](s2arm-power-wall.md), avec un étalement moindre que la 857. `DM_PRESENT_INTERVAL=display` y est signalé sans mesure et fausse la vitesse du jeu à l'intervalle 2 : non repris.
 - Fire Emblem (`nxnative`) : 60 i/s par écriture du champ de cadence du jeu, sur Mac. Sur A18 Pro le GPU prend déjà 31-34 ms par image à 30 i/s : non repris.
 - Donkey Kong Bananza : titre non fourni dans les journaux, rien de repris.
+
+## 7. IPA 859 : journaux du 30 novembre, lot 0662
+
+Journaux fournis le 30 novembre : MKW (`0400C3F00006E000`, 6 952 images), Zelda (`0400486024DEC000`, 4 200), Fire Emblem (`04007EF01F8AE000`, 1 900), moteur 0661 (lignes `[rb-commit-batch]`, fichiers de 256 Mo, sonde hors Nominal), A18 Pro, Metal 4. Les profils joints sont ceux des 21-26 novembre (IPA 843-844) : ils ne mesurent pas la 859. Une session par titre, non appariée : constats, pas mesures de gain. Les journaux bruts ne sont pas versionnés ; les agrégats ci-dessous en sont tirés par fenêtre de 300 images.
+
+### 7.1 Ce que le lot 0658-0661 a donné
+
+| Attendu de la 859 | Lu dans les journaux |
+| --- | --- |
+| Fichiers de 256 Mo pris (0660) | Oui, les trois sessions : `guest memory in 156 / 236 files of 256 MB`. Écrit sur la flash : 0-10 Mo par 10 s dans les trois sessions (857 : jusqu'à 3,7 Go par 10 s). Le mécanisme de 0650 est confirmé. |
+| Essai des envois par lots (0658) | **Jamais ouvert** : `batches=0 phase=0` à chaque fenêtre des trois titres. La mesure du patch donne la raison : un envoi mis en file démarre 0,01-0,06 ms après la fin du précédent (maximum 1-10 ms), loin des 3 ms par image que l'essai exige. Le temps que `[rb-overlap]` appelle `held` n'est pas dans Metal entre deux envois. `held_ms` vaut 3,0-4,0 ms par image en course MKW (857 : 13,9-17,6) sans qu'aucun lot ait été envoyé. |
+| Sonde GPU hors Nominal (0661) | Oui : mesurée aux états 1 et 2 dans les trois sessions. |
+| `check_gpu_hold.py` | Sans objet : aucune fenêtre ne remplit plus son critère d'attente. |
+
+### 7.2 Où est la limite, par titre
+
+| Partie jouée, 859 | MKW, course (images 2100-4500) | MKW, après l'image 4600 | Zelda | Fire Emblem |
+| --- | ---: | ---: | ---: | ---: |
+| Présentations par seconde | 37-54 | 25-31 (le jeu passe à l'intervalle 2) | 20-30 | 21-26 |
+| Image p50 | 17,5-21,9 ms | 34,6-40,0 ms | 28-47 ms | 36-45 ms |
+| Soumission et présentation p50 | 10,8-16,6 ms | 6,6-8,7 ms | 9,9-27,8 ms | 16,8-21,0 ms |
+| CPU du fil de soumission par image | 10,5-16,3 ms | 7,1-8,2 ms | 10,2-20,1 ms | 12,7-18,7 ms |
+| Instructions de soumission par image | 38-68 M (27-34 k par dessin) | 41-61 M | 37-75 M (24-36 k par dessin) | 48-66 M |
+| GPU p50 | 10,5-14,5 ms | 31,2-37,0 ms | 25,2-36,1 ms | 24,9-35,9 ms |
+| GPU occupé | 470-630 ms/s | 860-920 ms/s | 555-893 ms/s | 537-894 ms/s |
+| Sonde GPU fixe | 0,27-0,52 ms | 0,80-1,07 ms (0,30 encore dans la fenêtre 4800) | 0,18-0,36 ms | 0,36-0,64 ms |
+| État thermique | 2 | 2 | 1 puis 2 | 2 dès la première image |
+| Horloge des cœurs de performance | 1,26-1,6 GHz | 2,2-3,7 GHz | 1,22-1,44 GHz | 1,26-1,34 GHz |
+| Horloge des cœurs d'efficacité | 1,8-2,0 GHz | 2,2-2,4 GHz | 1,7-2,4 GHz | 1,6-1,8 GHz |
+| Puissance CPU du processus | 0,80-0,90 W pour 224-300 % d'un cœur | 0,89-1,56 W pour 123-178 % (1,29-1,56 W à partir de l'image 5400) | 0,44-0,90 W | 0,34-0,45 W |
+| Réveils par seconde | 4 500-6 600 | 2 950-3 700 | 11 200-12 300 (4 400-5 700 avant l'état 2) | 2 250-2 300 |
+
+- **MKW en course : la soumission borne l'image, pas le GPU.** Le GPU n'est pas bridé (sonde 0,27-0,52 ms) et n'est occupé qu'à 57-63 %. Le fil de soumission prend 10,5-16,3 ms de CPU par image sur des cœurs de performance tenus à 1,26-1,6 GHz par l'état thermique ; à 3,2-3,7 GHz le même travail (52-61 M d'instructions) prend 7,1-8,2 ms, plus loin dans la même session. Dans ce régime, chaque instruction retirée du chemin de soumission est du temps d'image.
+- **MKW après l'image 4600 : le GPU est bridé d'un facteur trois** (sonde 0,30 → 0,92 ms, GPU 10,5 → 31-37 ms pour un nombre de dessins et de passes comparable) et le jeu tombe à l'intervalle 2. Dans le même temps les cœurs de performance remontent à 3,2-3,7 GHz et le processus dépense 1,3-1,6 W de CPU à partir de l'image 5400 pour deux fois moins de travail CPU qu'en course (0,80-0,90 W). Le fil de soumission de MKW est aussi le fil de cadence, qui garde sa contrainte de temps réel à tous les états thermiques (`[rb-rt] owner=acquire`, lignes présentes à l'état 2) ; la limite thermique de 0639 ne porte que sur un fil de soumission distinct du fil de cadence. Que cette puissance CPU pèse sur le budget du GPU bridé est une hypothèse : rien dans le journal ne donne la puissance du GPU. Essai possible sans nouvelle compilation : `DM_RT=0` dans `Documents/env.txt`, même course, à lire dans `[能耗]` (W, horloges), la sonde et les présentations par seconde de la seconde phase.
+- **Zelda et Fire Emblem : le GPU travaille, il n'est pas bridé** (sonde 0,18-0,36 et 0,36-0,64 ms pour 25-36 ms de GPU par image), et la soumission prend en plus 10-20 ms de CPU par image à 1,22-1,44 GHz. Sans temps GPU par passe, le travail à retirer n'est pas localisé. Fire Emblem tient son fil de soumission à 25-29 % sur les cœurs de performance.
+- **Chauffe** : état 2 atteint en une trentaine de secondes dans MKW (parti de l'état 1), dès la première image dans Fire Emblem (téléphone déjà chaud des sessions précédentes). L'horloge des cœurs de performance cède la première, le GPU ensuite.
+
+### 7.3 Mémoire unifiée
+
+- MKW en course : empreinte 4,2-4,65 Go, dont 2,4-2,8 Go de mémoire Metal résidente et 1,1-1,2 Go compressés (taille logique) ; 3,7-3,9 Go de contenu invité sur fichier, dont 0,77-1,0 Go en mémoire ; 2,2-2,5 Go de marge sous le plafond du processus.
+- **Les pages relues de la flash restent la première cause des longues images** : MKW 171 longues images sur 343 (11,6 s sur 18,2 s) avec au moins 50 pages lues du stockage, 1,74 Go lus pendant les longues images ; Zelda 144 sur 769 (19,1 s sur 55,2 s) ; Fire Emblem 63 sur 119 (6,9 s sur 10,5 s). Dans les longues images détaillées, ces pages sont lues hors soumission et présentation (code du jeu), pas par les téléversements de textures.
+- En course MKW (images 2700-4550) il reste 67-238 Mo relus et 2 500-11 900 pages par 10 s, 503-519 Mo vers l'image 2000 (857 : 294-613 Mo) ; au début de session 0,9-1,6 Go par 10 s.
+- Le conseil de lecture anticipée des plages du jeu (0593, 0644) est refusé pour chaleur dès l'état 2 : 23 969 refus dans la session MKW, 10 073 dans Fire Emblem où **rien n'a été conseillé de toute la session**. Son juge (MKW, avant l'état 2) : 629 pages jugées, 337 présentes ensuite, 178 référencées (28 %). Lever ce refus ferait lire trois pages sur quatre pour rien d'après ce seul échantillon : non changé.
+
+### 7.4 Lot 0662 et expériences écartées
+
+Méthode : boucle modifier, vérifier, garder ou écarter sur l'arbre du moteur 0661 (amont `6b6a5715` et 653 patchs), dans un conteneur Linux. Vérification : le banc `tools/s2arm_a18pro/c_benches/bench_core.c` compilé contre l'arbre de référence et l'arbre candidat, sommes de contrôle identiques par module, ASan et UBSan, puis instructions et défauts de cache comptés par cachegrind (déterministe ; indice 1000 pour la référence) ; garde : les 59 tests C portables du moteur ; contrôle tenu à l'écart obligatoire avant de garder. Les mesures sont des comptes d'instructions x86-64 sur un hôte : **rien n'est mesuré sur iPhone**.
+
+| Itération | Expérience | Résultat | Décision |
+| ---: | --- | --- | --- |
+| 1 | Un dispatch ne périme que les copies de profondeur qu'il peut écrire (0662) | Règle prouvée sur l'hôte (test unitaire, colle compilée contre des doublures). Le premier modèle du banc créditait 3,0 → 0,06 copie par image ; il ne réécrivait pas la profondeur d'une image à l'autre. Recalibré sur le journal (3,0 copies par image pour trois attaches) : aucun gain dans le cas calibré, 6,0 → 3,0 dans la borne haute. | Gardé comme candidat sans gain hôte mesurable, avec compteur ; crédit d'indice retiré |
+| 2 | Seau à une multiplication pour les clés de 8 octets (`nvn_hmap.h`) | Banc : M02 −18,4 %. Contrôle tenu à l'écart (15 familles de clés, 5 tailles) : pointeurs espacés de 48 octets 1,34 → 3,39 sondages, pages de 16 Kio à 1,5 M d'entrées 2,25 → 19,1. | Écarté, retiré |
+| 3 | Correctifs de la relecture indépendante de 0662 et recalibrage du modèle | Indice 1000,2 (bruit du banc : ±0,3) | Correction, pas un gain |
+
+Ce que les journaux ne permettent pas de décider, et la donnée qui le permettrait : un profil CPU du moteur courant (la capture `cpuprof.txt` existe ; les dernières datent de l'IPA 844, avant le mémo de `prog_get` et la série 0470-0661) pour répartir les 27-34 k instructions par dessin ; un temps GPU par passe pour Zelda et Fire Emblem ; la part des copies de profondeur qu'un dispatch force seul (`[rb-dsnap-dispatch]`, patch 0662).
