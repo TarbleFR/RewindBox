@@ -1148,7 +1148,7 @@ Le harnais `tests/test_metal_archive.m` déclare `g_par_wait_gate`, écrit par `
 
 Moteur iPhoneOS compilé : [run 46287773748](https://github.com/TarbleFR/RewindBox/actions/runs/46287773748), macOS 15 et 26, framework `s2arm-engine-framework-cfcb7e17…` (sha256 `7529e935…`). Épinglé (`2e5335fd`) et livré dans l'IPA privée 855 ([run 46302870125](https://github.com/TarbleFR/RewindBox/actions/runs/46302870125), [reçu](../../../docs/evidence/rewind855/delivery.json)). Aucune mesure physique, aucun gain revendiqué.
 
-### 0619-0637 - contre-analyse IPA 855, amont S2Arm et NoBC (30 novembre)
+### 0619-0638 - contre-analyse IPA 855, amont S2Arm et NoBC (30 novembre)
 
 Contre-analyse des trois journaux de l'IPA 855 (moteur 0618), du journal du pont et des profils. Revue de l'amont S2Arm (1 620 commits depuis l'épingle `6b6a5715`) et de 181 commits NoBC. [Rapport de preuves](../../../docs/evidence/s2arm-855-counter-analysis.md). Chaque patch a son interrupteur : à `0`, il redonne le comportement de 0618. Aucune condition par titre. Aucun changement du traducteur (empreinte inchangée), du JIT ni d'un autre moteur. Aucune baisse de résolution ou de fréquence d'images.
 
@@ -1212,6 +1212,9 @@ Contre-analyse des trois journaux de l'IPA 855 (moteur 0618), du journal du pont
   - Avant, chaque période sautée par le rattrapage était retirée de la marge pour de bon. Fire Emblem 855 : marge de 70-75 ms dans les six premières fenêtres, puis 0-15 ms, et les retards de 20-55 ms devenaient des coupures. Zelda : marge nulle dans les 14 fenêtres.
   - Ligne `[声] RewindBox (patch 0636)` une fois par passe de 10 s quand des périodes ont été rendues en plus. `S2A_RB_AUDIO_REFILL=0`.
 - 0637 : la ligne `[声]` de 10 s compte à part le silence de synthèse de la garde (`守护静音`), toujours inclus dans `交设备`. Zelda 855 : 5,5-6,6 s de ce silence en 130 s pour 64 ms de `真缺口`, sans que rien ne le signale. Diagnostic seul, sans interrupteur.
+- 0638 (amont `b54c89986`, #761) : une sortie alimentée par le renderer (audren) ne lève plus l'événement « mise à jour requise » à chaque bloc de 5 ms joué. Son seul lecteur, `AudioManager.Worker`, ne sert que les sorties audout et les entrées audin ; le jeu audren est réveillé par le renderer lui-même.
+  - Environ 200 réveils par seconde en moins pendant une session audio. Gain d'énergie non mesuré.
+  - Les tampons du jeu (audout) réveillent toujours. Une ligne `[RB-AUDIO-WAKE]` par sortie dit laquelle des deux elle est. `S2A_RB_AUDIO_RENDERER_WAKE_GATE=0`.
 
 Relecture indépendante du lot :
 - Une première relecture de 0619-0635 a relevé neuf défauts. Chacun a ensuite été vérifié à part : soit par un vérificateur chargé de le réfuter et un autre chargé de le reproduire, soit par un relecteur indépendant.
@@ -1226,12 +1229,12 @@ Relecture indépendante du lot :
 Différés, avec raison, dans le [rapport](../../../docs/evidence/s2arm-855-counter-analysis.md#3-audit-amont-s2arm-et-nobc) : `a403e14cd` (cadence du renderer par la profondeur de sortie : 0636 en garde une forme restreinte, le port complet est à adapter à la garde audio de RewindBox), `f50f16488` (verrouillage des pools audio, RAM non bornée), `ca0b68d5f`, `295327bf5`, `2ee0918da`, `e2bb9905c`, `6ba6f4ba0`, le mélange programmable (`e65d5eed0`, changement du traducteur), NoBC 050 (plan prêt) et 100 (port différé). La quarantaine GPU n'expire toujours pas : son réapprentissage pourrait déclencher un arrêt de sécurité.
 
 Contrôles faits ici :
-- série 0001-0637 appliquée sur l'épingle, arbre identique à la branche de travail ;
+- série 0001-0638 appliquée sur l'épingle, arbre identique à la branche de travail ;
 - identifiants des lignes ajoutées déclarés avant usage dans l'unité aplatie de `nvn_mtl.m`, sans incohérence de branche du préprocesseur ;
 - tests hôtes `t_rb_promotion`, `t_rb_thermal_pacing`, `t_rb_working_set`, `t_rb_registration_plan`, `t_rb_spec_gate` et `t_gclimit` verts sous gcc 13 et clang 18 avec `-Werror` ;
 - règles pures nouvelles (`rb_lane_duty.h`, `rb_promotion_hold_step`) et test amont `t_tex3d_bridge` (16/16) vérifiés hors arbre, sans nouveau test commité.
 
-Le C# touché (0633-0637) compile ici sans erreur en build managé .NET 10 : `Ryujinx.Audio`, `Ryujinx.Audio.Backends.Apple`, `S2A.Services` et les tests amont `S2A.Services.Tests`. NativeAOT iOS et Objective-C en CI seulement. 0636 a aussi tourné ici sur un banc local, non commité : le vrai `AudioProcessor.Wait`, la chaîne de l'hôte (compatibilité, `AudioPeakDriver`) et une sortie simulée.
+Le C# touché (0633-0638) compile ici sans erreur en build managé .NET 10 : `Ryujinx.Audio`, `Ryujinx.Audio.Backends.Apple`, `S2A.Services` et les tests amont `S2A.Services.Tests`. NativeAOT iOS et Objective-C en CI seulement. 0636 a aussi tourné ici sur un banc local, non commité : le vrai `AudioProcessor.Wait`, la chaîne de l'hôte (compatibilité, `AudioPeakDriver`) et une sortie simulée.
   - Par la chaîne de l'hôte : 11 périodes de plus en 300 ms.
   - Aucune quand la sortie alimentée ne joue pas, quand rien n'est rendu, ou avec l'interrupteur à 0.
   - 16 au plus face à une sortie qui ne se remplit jamais.
