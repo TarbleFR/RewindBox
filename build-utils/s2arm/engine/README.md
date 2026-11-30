@@ -1248,3 +1248,53 @@ Moteur iPhoneOS compilé sur macOS 15 et 26 à chaque étape :
 - version finale (`bc21d74d`) : [run 46388641490](https://github.com/TarbleFR/RewindBox/actions/runs/46388641490), framework `s2arm-engine-framework-bc21d74d…` (sha256 `8951d99e…`).
 
 Patch 0638 compilé ensuite : [run 46401398217](https://github.com/TarbleFR/RewindBox/actions/runs/46401398217), framework sha256 `591cdd0d…`. Ce moteur est épinglé (`cb84febb`) et livré dans l'IPA privée 856 ([run 46404657439](https://github.com/TarbleFR/RewindBox/actions/runs/46404657439), [reçu](../../../docs/evidence/rewind856/delivery.json)). Aucune mesure physique, aucun gain revendiqué.
+
+### 0639-0646 - leviers FPS, chaleur et RAM (30 novembre)
+
+Les quatre leviers relevés après la contre-analyse 855, la suite du chantier mémoire unifiée, puis la chaleur et la RAM. [Leviers, estimations, écarts et plan de validation](../../../docs/evidence/s2arm-fps-heat-ram-0639-0646.md). Chaque patch a son interrupteur : à `0`, il redonne le comportement de 0638. Aucune condition par titre. Aucun changement du traducteur (empreinte inchangée), du JIT ni d'un autre moteur. Aucune baisse de résolution ou de fréquence d'images.
+
+**CPU et GPU en parallèle :**
+- 0641 : registre de chevauchement. Pour chaque tampon de commandes de la file principale, le temps où le GPU n'avait rien depuis la fin du précédent se partage au moment de la remise (horloge de `gpu_tag_begin`) : avant, le GPU était affamé (traduction en retard) ; après, le travail était retenu (fil d'encodage, ordre de la file, présentation). L'écart avant le premier tampon d'une image est compté à part. Ligne `[rb-overlap]` à chaque rapport de 300 images, moyennes par image, avec les coupes faites et retenues. Observation seule. `S2A_RB_OVERLAP_LINE=0`.
+- 0642 : une coupe de segment due entre deux passes part même si un tampon tourne encore ; elle reste retenue à partir de deux tampons en vol (au plus un tampon attend derrière celui qui tourne, la borne que demandait le commentaire amont). MKW 855 : 3 à 5 coupes par 300 images pour 19 à 33 frontières par image ; l'image 4082 envoyait d'un bloc environ 560 dessins et 11,5 ms de GPU, une fois toute la pièce traduite. Les coupes dans une passe (une écriture et une relecture d'attachement de plus) gardent l'ancienne règle ; copies et mémoire d'image commitent comme avant ; fences, rapports et horodatages ne bougent pas. Metal 3 inchangé. `S2A_RB_CUT_AHEAD=0`.
+
+**Gel des changements de scène :**
+- 0640 (amont `46182dfcd`, adapté) : liste des premiers usages par appareil et téléversements en avance (`rb_texture_prelist.inc`). Une image dont les premiers usages atteignent 32 Mio est gardée pour la session suivante (fichier `pso_user.tsv.rb-texpre-v1`, écrit hors des fils du jeu). Ensuite, les textures enregistrées sous une clé listée deviennent candidates ; prêtes après deux empreintes égales, elles sont téléversées en fin de soumission par le chemin normal (`tex_mtl`), au plus 3 ms et 32 Mio par image, jamais en image longue ni si l'image a déjà 16 Mio de premiers uploads.
+  - Le fil de soumission n'attend jamais le stockage : une page absente est demandée au pager et l'essai revient plus tard.
+  - Porte mémoire du gouverneur : palier NORMAL, pas de mémoire basse, au moins 2 304 Mio restants après la texture, 512 Mio d'avance non utilisée au plus (la moitié du chiffre amont, pour la RAM) ; arrêt pour la session si moins de 60 % des 256 premiers Mio jugés servent. Rien en avance en état thermique Serious ou Critical, comme les autres travaux facultatifs.
+  - Non repris : la réserve de staging (déjà tenue par `rb_stage_ring.inc`), `DM_NVN_UP_KEEP_MB`, les minuteurs par étape.
+  - Zelda 855, images 3537-3562 : 1 026 premiers uploads (648 Mo, 1 827,6 ms), pages présentes à l'enregistrement puis évincées. La première session d'un titre enregistre seulement.
+  - `[rb-texpre]`. `S2A_RB_TEX_PRELIST=0` ; `S2A_RB_TEX_PRELIST_AHEAD=0` : enregistrement seul.
+
+**Priorité temps réel du fil de soumission :**
+- 0639 (amont `3bacbf201` et `a8696f33d`, adaptés) : le fil qui rejoue sans être le fil d'acquisition reçoit, après 120 images de soumission d'affilée, le tuple hébergé du fil d'acquisition (`rb_mach_present_tuple` : 2 ms de calcul, contrainte min(période, 4 ms)), vérifié comme lui et libéré par lui seul. Pas le calcul mesuré de l'amont : l'audit de course n'a vu aucune différence d'horloge entre 15 ms et 2 ms déclarés. Volet encodage de l'amont non repris (0073 le couvre).
+  - Arbitrage chaleur : le tuple n'est tenu que jusqu'à l'état thermique Fair, relu deux fois par seconde ; au-delà, le fil revient en temps partagé avec sa QoS, et redéclare au retour. `S2A_RB_SUBMIT_RT_MAX_THERMAL` (0 à 3, défaut 1 ; 3 = tous les états, comme l'amont).
+  - Zelda 855 : « politique temps réel non effective » 16 fois sur 16 ; 13,0 ms de soumission à 46 % sur cœurs P contre 8,8 ms à 85 % pour un nombre d'instructions voisin. MKW rejoue sur son fil d'acquisition : rien ne change.
+  - `[rb-rt] owner=submit`. `S2A_RB_SUBMIT_RT=0`.
+
+**Travail GPU par image :**
+- 0643 : sans mode tuile pour les titres hébergés, seules deux économies de chargement restent (effacement repris comme action de chargement, premier dessin prouvé couvrant). Ligne `[rb-attach-why]` : code de l'opération qui fait atterrir les effacements en attente dans une passe à part, et raison d'échec de la preuve de recouvrement avec les octets de chargement couleur gardés. Observation seule ; la prochaine étape élargira la règle la plus fréquente sur cette preuve. `S2A_RB_ATTACH_WHY=0`.
+
+**Mémoire unifiée :**
+- 0644 : la voie de lecture anticipée des plages du jeu (`RA_BIND`, `rb_guest_range.inc`) est jugée sur la résidence de ses pages, 60 images après l'ouverture de sa cohorte : présente, utile ; absente, inutile ; question en échec, inconnue. Aucune lecture de texture ne regardait ces pages : chaque cohorte expirait à 0 utile et la voie s'arrêtait pour la session au premier essai. Une voie arrêtée réessaie 3 600 images plus tard, comme celle des textures liées (0329). Les refus du travailleur de pages sont comptés par raison (périmé, chaleur, mémoire basse, voie fermée, marge Metal, mémoire anonyme, budget), dans le même ordre de tests qu'avant. `[rb-guest-pages]`, `S2A_RB_RANGE_ORACLE=0`.
+
+**Chaleur :**
+- 0645 : en état Serious ou Critical (`rb_yield_hot`, relu deux fois par seconde), les fils secondaires du jeu (ni le fil principal, ni celui qui présente) scrutent avec moins de réveils. Zelda 855 en Serious : environ 2,5 à 4 fois les réveils de minuterie du chemin froid pour les mêmes scrutations (0087 y fait reculer les `yield` dès 50 µs, mais par sommeils de 10 à 60 µs).
+  - `yield` répété d'un ouvrier de basse priorité au même point d'appel : attente du progrès de l'hôte (attente de 0543, 250 µs au plus) dès 50 µs, au lieu d'une série de micro-sommeils ; réveil immédiat sur un événement, un réveil ou un verrou de l'invité, et au plus 250 µs de retard pour une scrutation de mémoire pure, comme déjà au-delà de 250 µs.
+  - Boucles de petits `SleepThread` (moins de 1 ms, même point d'appel) et boucles d'attente réécrites (`s2a_spin_wait`) : le recul commence après 250 µs d'un tour au lieu de 2 ms ; chaque délai garde sa règle (tour / 8, au plus 250 µs).
+  - Compteurs en fin de session (`polls while hot`). `S2A_RB_HOT_POLL=0` ; `S2A_RB_YIELD_THERMAL=0` coupe l'état chaud lui-même.
+- 0639 rend aussi son tuple temps réel au-delà de l'état Fair, et 0640 ne fait rien en avance en Serious.
+
+**RAM :**
+- 0646 : au-dessus de leur cible, les tas de tuiles « sparse » donnent les tuiles libres de leur dernier tas en dernier. Seul le dernier tas peut sortir de la résidence (numéros de tuiles stables) et seulement entièrement libre ; or la liste libre se prend par sa fin, où arrivent les tuiles que le GPU a finies : une tuile démappée du dernier tas était la première remappée, et ce tas ne se vidait jamais. MKW 855 : 15 tas, 960 Mo de l'ensemble de résidence (3 023 Mo), environ 208 Mio au-dessus de la cible toute la course, aucun tas rendu. Chaque balayage au-dessus de la cible place les tuiles libres du dernier tas en tête de liste (une passe, sans allocation) ; la règle de retrait existante rend le tas une fois vide. Champ `tail_tiles_moved` dans `[RB-MEM-GOV] sparse`. `S2A_RB_SPARSE_TAIL_LAST=0`.
+- 0640 plafonne son avance à 512 Mio (ci-dessus).
+
+Écartés (voir le document de preuves) : déclaration temps réel dimensionnée à la rafale, présentation hors de la file du jeu (à rouvrir seulement si `[rb-overlap]` montre du temps retenu), traduction avant l'appel de soumission, sortie anticipée de WARN et hystérésis du plan mémoire (aucun coût mesuré).
+
+Contrôles faits ici :
+- série 0001-0646 appliquée sur l'épingle, arbre identique à la branche de travail ;
+- identifiants des lignes ajoutées déclarés avant usage dans l'unité aplatie de `nvn_mtl.m` (seul écart signalé : `rb_ios_headroom`, déclaré et utilisé dans deux blocs `TARGET_OS_IPHONE` distincts) ;
+- 0639 extrait et compilé hors arbre (gcc 13 et clang 18, `-Werror`) contre les vrais `rb_present_mach.h` et `rb_thermal_pacing.h`, avec un noyau Mach simulé : déclaration après 120 images, redéclaration sur changement de période, libérations (période nulle, 120 images sans soumission, refus du noyau, chaleur au-delà de la limite), reprise au retour de Fair, interrupteur coupé inerte ;
+- 39 tests hôtes `t_rb_*` existants verts sous gcc 13 et clang 18 (`-Werror`) ; quatre autres demandent des options de build propres et n'ont pas tourné ;
+- `runtime/src/thread.c` (0645) ne se compile pas sous Linux x86 : vérifié en compilation iPhoneOS seulement.
+
+Compilation iPhoneOS en cours ; relectures indépendantes en cours. Aucune mesure physique, aucun gain revendiqué.
