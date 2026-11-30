@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory(prefix='melonx-readback-receivers-') as tempora
                 forward = Path(temporary).resolve() / 'forward'
                 (forward / DMA).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(work / DMA, forward / DMA)
-                # apply_present: a later adapter may edit other files too (adapt_readback_fence_queue), which this
+                # apply_present: a later adapter may edit other files too (adapt_gpu_flush_attribution), which this
                 # composition lacks; DmaClass.cs must be its pinned preparation bytes first.
                 for later in later_sharing('adapt_readback_receivers'):
                     check(apply_present(forward, later) == [DMA], 'later adapter not applied to DmaClass.cs: ' + later)

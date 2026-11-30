@@ -73,7 +73,7 @@ with tempfile.TemporaryDirectory(prefix='melonx-occupied-readback-buffers-') as 
             changed = apply(work)
             check([str(p.relative_to(work)) for p in changed] == [DMA], 'adapter changed other files')
             if FINAL_PREPARATION:
-                # Later adapters editing DmaClass.cs (adapt_readback_fence_queue) are re-applied forward on a copy.
+                # Later adapters editing DmaClass.cs (adapt_gpu_flush_attribution) are re-applied forward on a copy.
                 forward = Path(temporary).resolve() / 'forward'
                 (forward / DMA).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(work / DMA, forward / DMA)

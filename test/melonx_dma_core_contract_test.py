@@ -982,10 +982,8 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_tracking_delegates.py',
                                                      'build-utils/melonx/adapt_replay_budget_accounting.py',
                                                      'build-utils/melonx/adapt_adaptive_compile_worker.py',
-                                                     # IPA 855: the syncpoint increment after a read-back into a buffer
-                                                     # waits for it (the host's waiters keep their instant).
-                                                     'build-utils/melonx/adapt_readback_fence_queue.py',
-                                                     # IPA 855: attribution of the texture flushes the GPU thread waits for.
+                                                     # IPA 855: attribution of the texture flushes the GPU thread waits for
+                                                     # (adapt_readback_fence_queue, delivered with it, withdrawn on IPA 856).
                                                      'build-utils/melonx/adapt_gpu_flush_attribution.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
@@ -1066,7 +1064,9 @@ if not args.helpers_only:
     # seven other files they edit are members already.
     # After IPA 854: two adapters join them (297); the two files they edit are members already.
     # IPA 854 phase 2: two adapters join them (299); the ten files they edit are members already.
-    check(len(frozen['preparationInputs']) == 303 and len(frozen['preparedMembers']) == 250, 'Wrong final composition')
+    # IPA 855 (phase 3): two adapters join them (303). IPA 856 (phase 4): adapt_readback_fence_queue leaves them (302);
+    # its ten files are back to the bytes the adapters before it leave, still members (other adapters edit them).
+    check(len(frozen['preparationInputs']) == 302 and len(frozen['preparedMembers']) == 250, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
