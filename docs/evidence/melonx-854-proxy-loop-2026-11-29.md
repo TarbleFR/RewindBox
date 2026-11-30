@@ -1074,3 +1074,7 @@ graphique du titre.
   contrôles, 309 entrées ; artefact `15431333530`, empreinte empaquetée `18fd3939…`) ; épinglé à la place de `dde7f046`
   pour l'IPA 861 (860 + ce diagnostic). Lecture attendue : des lectures = latence de la chaîne hôte ; des écritures à
   côté de données GPU = partage de page, cas où l'attente pourrait être évitée.
+- **IPA 861** (base 859, Core `9540bdcf` : lots A et B et diagnostic) : manifeste gelé sans blocage (`cb2f101e…`),
+  build [46535363364](https://github.com/TarbleFR/RewindBox/actions/runs/46535363364) réussie (preflight, application,
+  republication). À tester de préférence à la 860 (même jeu, diagnostic en plus). **Ni vérifiée hors ligne ni remise**
+  depuis cette session.
