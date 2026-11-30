@@ -1,0 +1,65 @@
+diff --git a/graphics/nvn/gfx/nvn/rb_guest_range.inc b/graphics/nvn/gfx/nvn/rb_guest_range.inc
+--- a/graphics/nvn/gfx/nvn/rb_guest_range.inc
++++ b/graphics/nvn/gfx/nvn/rb_guest_range.inc
+@@ -88,12 +88,13 @@ static void rb_range_reset(void) {
+     atomic_store(&rb_ranges_advised,0); atomic_store(&rb_ranges_option,0);
+     for (unsigned i=0;i<RB_RW_N;++i) atomic_store(&rb_ranges_why[i],0);   // RewindBox (patch 0644)
+     atomic_store(&g_rb_range_oracle_option,0); atomic_store(&g_rb_ra_bind_judged,0); atomic_store(&g_rb_ra_bind_resident,0); atomic_store(&g_rb_ra_bind_retests,0);
++    atomic_store(&g_rb_ra_bind_referenced,0);   // RewindBox (patch 0651)
+ }
+ static void rb_range_report(uint64_t frame) {
+     if (frame%300 || !nvn_be_guest_hint_on()) return;
+     MLOG("[rb-guest-pages] frame=%llu flush=%llu map=%llu record=%llu replay=%llu duplicate=%llu held=%llu file_bytes_advised=%llu"
+         " refused_stale=%llu refused_heat=%llu refused_low=%llu refused_lane=%llu refused_room=%llu refused_anonymous=%llu refused_budget=%llu"
+-        " judged_pages=%llu resident_pages=%llu lane_retests=%llu",   // RewindBox (patch 0644)
++        " judged_pages=%llu resident_pages=%llu lane_retests=%llu referenced_pages=%llu",   // RewindBox (patches 0644, 0651)
+         (unsigned long long)frame,(unsigned long long)atomic_load(&rb_ranges_queued[RB_RANGE_FLUSH]),
+         (unsigned long long)atomic_load(&rb_ranges_queued[RB_RANGE_MAP]),(unsigned long long)atomic_load(&rb_ranges_queued[RB_RANGE_VERTEX]),
+         (unsigned long long)atomic_load(&rb_ranges_queued[RB_RANGE_REPLAY]),(unsigned long long)atomic_load(&rb_ranges_duplicate),
+@@ -102,5 +103,6 @@ static void rb_range_report(uint64_t frame) {
+         (unsigned long long)atomic_load(&rb_ranges_why[RB_RW_LOW]),(unsigned long long)atomic_load(&rb_ranges_why[RB_RW_LANE]),
+         (unsigned long long)atomic_load(&rb_ranges_why[RB_RW_ROOM]),(unsigned long long)atomic_load(&rb_ranges_why[RB_RW_ANON]),
+         (unsigned long long)atomic_load(&rb_ranges_why[RB_RW_BUDGET]),(unsigned long long)atomic_load(&g_rb_ra_bind_judged),
+-        (unsigned long long)atomic_load(&g_rb_ra_bind_resident),(unsigned long long)atomic_load(&g_rb_ra_bind_retests));
++        (unsigned long long)atomic_load(&g_rb_ra_bind_resident),(unsigned long long)atomic_load(&g_rb_ra_bind_retests),
++        (unsigned long long)atomic_load(&g_rb_ra_bind_referenced));
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc b/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc
+--- a/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc
++++ b/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc
+@@ -120,6 +120,16 @@ static void rb_ra_confirm(const void *bytes,size_t count) {
+ enum { RB_RA_BIND_JUDGE = 60 };
+ static _Atomic int g_rb_range_oracle_option;
+ static _Atomic uint64_t g_rb_ra_bind_judged, g_rb_ra_bind_resident, g_rb_ra_bind_retests;
++// RewindBox (patch 0651): of the resident pages, how many mincore also reports referenced (MINCORE_REFERENCED or _OTHER: the VM saw an access through a mapping since it
++//   last cleared the bit). Resident says the page is in memory, not that anyone read it: the advice itself brings it in. A referenced page was touched, so the read-ahead
++//   was at least partly consumed; an unreferenced one was not touched by the CPU (the GPU reading a wired buffer need not set the bit), so the split is a lower bound of use.
++//   Counted only: the verdict is unchanged. In [rb-guest-pages], referenced_pages
++static _Atomic uint64_t g_rb_ra_bind_referenced;
++#ifdef MINCORE_REFERENCED_OTHER
++#define RB_RA_REFERENCED (MINCORE_REFERENCED | MINCORE_REFERENCED_OTHER)
++#else
++#define RB_RA_REFERENCED MINCORE_REFERENCED
++#endif
+ static int rb_ra_bind_oracle_on(void) { return rb_pacing_setting(&g_rb_range_oracle_option, "S2A_RB_RANGE_ORACLE"); }
+ static void rb_ra_bind_judge(uint64_t frame) {   // the submission owner (rb_ra_sweep), mincore outside rb_ra_lock
+     static struct { uint32_t slot; uint64_t seq; uintptr_t address; int in; } c[RA_TRIAL]; unsigned n = 0;   // the submission owner only (rb_ra_sweep's callers)
+@@ -132,14 +142,15 @@ static void rb_ra_bind_judge(uint64_t frame) {   // the submission owner (rb_ra_
+     os_unfair_lock_unlock(&rb_ra_lock);
+     if (!n) return;
+     const size_t pg = (size_t)getpagesize();
+-    for (unsigned k = 0; k < n; k++) { char v = 0; c[k].in = mincore((void *)c[k].address, pg, &v) ? -1 : (v & MINCORE_INCORE) ? 1 : 0; }
+-    unsigned judged = 0, resident = 0;
++    for (unsigned k = 0; k < n; k++) { char v = 0; c[k].in = mincore((void *)c[k].address, pg, &v) ? -1 : (v & MINCORE_INCORE) ? ((v & RB_RA_REFERENCED) ? 2 : 1) : 0; }   // 2: referenced too (patch 0651)
++    unsigned judged = 0, resident = 0, referenced = 0;
+     os_unfair_lock_lock(&rb_ra_lock);
+     for (unsigned k = 0; k < n; k++) { rb_ra_page *p = &rb_ra_pages[c[k].slot];
+         if (p->owner != RA_BIND || p->seq != c[k].seq || p->address != c[k].address || p->pending || p->observer) continue;   // resolved or reused meanwhile
+-        rb_ra_done(p, c[k].in > 0 ? 1 : !c[k].in ? 0 : -3); judged++; resident += c[k].in > 0; }
++        rb_ra_done(p, c[k].in > 0 ? 1 : !c[k].in ? 0 : -3); judged++; resident += c[k].in > 0; referenced += c[k].in == 2; }
+     os_unfair_lock_unlock(&rb_ra_lock);
+     atomic_fetch_add_explicit(&g_rb_ra_bind_judged, judged, memory_order_relaxed); atomic_fetch_add_explicit(&g_rb_ra_bind_resident, resident, memory_order_relaxed);
++    atomic_fetch_add_explicit(&g_rb_ra_bind_referenced, referenced, memory_order_relaxed);
+ }
+ // Called at most once per cohort deadline or completion from the submission owner.
+ static void rb_ra_sweep(uint64_t frame,BOOL end) {
