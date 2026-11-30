@@ -1,4 +1,4 @@
-# S2Arm — leviers FPS, chaleur et RAM, patches 0639-0653 (30 novembre 2026)
+# S2Arm — leviers FPS, chaleur et RAM, patches 0639-0657 (30 novembre 2026)
 
 Base : moteur 0638 (IPA privée 856). Ce lot reprend les quatre leviers relevés après la contre-analyse 855 ([rapport](s2arm-855-counter-analysis.md)), poursuit le chantier mémoire unifiée ([audit 0370-0603](s2arm-memory-audit-0370-0603.md)), puis vise la chaleur et la RAM (0645, 0646). Chaque patch a son interrupteur : à `0`, il redonne le comportement de 0638. Aucune condition par titre, aucun changement du traducteur (empreinte inchangée), du JIT ni d'un autre moteur. Aucune baisse de résolution ou de fréquence d'images. **Rien n'est mesuré sur iPhone** : les ordres de grandeur ci-dessous sont des estimations tirées des journaux 855, pas des gains.
 
@@ -130,3 +130,145 @@ MKW 855 en course (images 3 000-4 200, par 300 images) : 222 000 à 292 000 reco
 - **0650 en premier** : écritures par 10 s des deux premières minutes de Zelda et de FE (attendu : de 1,5-3,2 Go vers quelques dizaines de Mo tant que la machine ne sort pas de pages), ligne « guest memory in 156 files of 256 MB » avec `kern.maxvnodes` et `kern.num_vnodes` (si la garde a gardé 1 024, la raison y est), « window files MiB » (0652), pageouts de la machine, part du CPU système, images longues des chargements. Contrôle : `S2A_RB_GUEST_FILE_DRT=0` doit redonner les 2-3 Go. L'interrupteur n'est lu qu'à la réservation de la fenêtre : le poser dans l'environnement du processus ou l'`env.txt` du conteneur, pas dans celui d'un jeu, et vérifier la ligne. Sur Mac, forcer 256 Mo par `S2A_GUEST_FILE_CHUNK_MB` peut buter sur la limite de descripteurs (256) avant qu'elle soit relevée, et laisser la fenêtre anonyme.
 - **0640 et 0649** : `[rb-texpre]` (`ahead`, `first_used_MiB`, `gate_mem`, `stopped`) et `[RB-MEM-CLASS]` (`uploads_ahead`, qui doit redescendre après un arrêt), à la deuxième session de Zelda : donnée d'entrée d'une part TEXTURE pour l'avance.
 - **Lignes d'observation** (0648, 0651, 0652, 0653) : relevées dans toutes les sessions ; elles n'agissent pas sur le rendu.
+
+## 5. Lot 0654-0657 : Pareto du travail obligatoire, copies de profondeur
+
+Base : moteur 0653 compilé (run 46435829813). Mandat : la même image avec moins de travail GPU, CPU, mémoire et énergie, sans baisse de résolution, de fréquence d'images ni de rendu. Le nombre de patches n'est pas un critère. Chaque patch a son interrupteur `S2A_RB_*` ; à `0`, il redonne le comportement de 0653. **Rien n'est mesuré sur iPhone** : les chiffres viennent des journaux 855 (moteur 0618), les potentiels sont des bornes calculées, pas des gains.
+
+### 5.1 Pareto des coûts (journaux 855)
+
+| Poste | Donnée 855 | Chemin critique | Part évitable visée | Classement |
+| --- | --- | --- | --- | --- |
+| GPU en régime lent (cadre) | MKW en course, image 4200 : GPU p50 30,1 ms pour 43,2 ms d'image, 121 passes par image ; GPU occupé 800 ms/s contre 457 en régime rapide ([mur de puissance](s2arm-power-wall.md)) | oui, le GPU limite | le travail par image (lignes suivantes) ; la fréquence ne se règle pas | — |
+| Copies de profondeur lue dans sa propre passe (#387) | MKW 1 667 à 7 418 par 300 images (5,6 à 24,7 par image) ; Zelda 2 994 à 3 628 (10 à 12) ; FE 557 à 971 (1,9 à 3,2) | oui : copie dans la file et fin de la passe ouverte | les copies refaites alors que la profondeur n'a pas été écrite | **MAJEUR**, 0654-0657 |
+| Effacements atterris dans une passe à part | MKW 2 735 par 300 images (9,1 par image) contre 594 repris par la passe suivante ; FE environ 17 par image | oui | écriture puis relecture de la cible quand la passe suivante aurait pu reprendre l'effacement | **STRUCTURANT**, données `[rb-attach-why]` (0643) |
+| Chargements et écritures d'attachements | MKW 275 Mo chargés, 304 Mo écrits par image (logiques) ; passe principale rouverte 6 à 11 fois | oui | `dontCare` ou mémoire sans stockage là où la vivacité est prouvée | **STRUCTURANT** ; mode tuile global **REJETÉ** |
+| CPU de soumission | MKW 6 à 8 ms par image pour 1 225 à 1 495 dessins ; 750 à 970 blocs d'arguments reconstruits entièrement par image | quand le GPU attend du travail non traduit | réutilisation d'un bloc entre soumissions | **STRUCTURANT** |
+| Écritures flash au début de Zelda et FE | 1,5 à 3,2 Go par 10 s, CPU système 37 à 51 % | CPU, chaleur | réécritures forcées | **MAJEUR**, fait (0650, § 4.1) |
+| CPU des menus | MKW 2,21 W, 2,5 cœurs | non | travail des fils du jeu | **SECONDAIRE**, profil `S2A_CPUPROF` |
+| Mémoire compressée | MKW 1 161 à 1 308 Mo | indirect | à attribuer | **SECONDAIRE**, `S2A_RB_HEAP_CENSUS=1` (§ 4.4) |
+
+Recalcul du potentiel d'attachements, en octets logiques par image de MKW (la mémoire réelle en voit moins : compression sans perte, tuiles partielles) :
+- copies de profondeur : 5,6 à 24,7 copies × (lecture + écriture de la profondeur copiée : 7,0 Mo à 1248×700 en 32 bits, 1,7 Mo à 624×350, 0,4 Mo à 312×175) = 2 à 173 Mo, plus, pour chaque copie faite dans une passe ouverte, l'écriture et le rechargement des attachements de cette passe ;
+- effacements atterris seuls : 9,1 × (écriture puis relecture de la cible, 7,0 Mo pour une cible de 1248×700 en 32 bits par pixel) = jusqu'à 64 Mo.
+
+Ces deux postes suffisent à couvrir l'ordre de grandeur de 65 à 130 Mio par image visé. La part réellement évitable dépend des raisons comptées par `[rb-dsnap-why]` (0654) et `[rb-attach-why]` (0643) sur l'appareil.
+
+### 5.2 Fiches
+
+**A1. Copies de profondeur (MAJEUR ; 0654-0657).**
+- **Cause.** Metal laisse indéfinie la lecture d'une texture attachée à la passe ouverte. Un dessin qui lit la profondeur de sa passe ferme donc la passe, copie la profondeur et lit la copie (#387). Un cache garde la copie tant que rien n'écrit la profondeur. Trois règles le vidaient sans écriture :
+  - chaque début de pièce de soumission : MKW en ouvre environ 33 par image (9 920 pièces par 300 images, pour une dizaine d'appels de soumission par image : 6 920 pièces suivent une autre pièce du même appel) ;
+  - chaque mouvement des tables de sérials, même d'une autre texture (MKW 17 par image, Zelda 89) ;
+  - un cache de deux places, alors que MKW lit trois profondeurs (1248×700, 624×350, 312×175).
+- **Preuve.**
+  - Journaux 855 (comptes ci-dessus et lignes « same-pass depth sampling »).
+  - Simulation hôte de la règle de remplacement, trois profondeurs lues tour à tour : 90 copies sur 90 lectures avec deux places, 3 avec quatre.
+  - La part de chaque cause sur l'appareil n'est pas connue : 0654 la compte.
+- **Part du chemin critique.** La copie est encodée dans la file du jeu, et la passe fermée doit écrire puis recharger ses attachements : tout est sur le GPU, qui limite en course.
+- **Potentiel quantifié.** Borne : 2 à 173 Mo logiques par image de MKW, plus les fermetures de passe (§ 5.1). Part évitable : les copies classées `submission`, `table_moves` et `evicted`.
+- **Modification.**
+  - 0654 compte la raison de chaque copie.
+  - 0655 garde les copies d'une pièce de soumission à l'autre.
+  - 0656 garde une copie quand seuls les sérials d'autres textures ont bougé.
+  - 0657 passe le cache à quatre places.
+  - Interrupteurs : `S2A_RB_DSNAP_WHY`, `S2A_RB_DSNAP_KEEP_SUBMIT`, `S2A_RB_DSNAP_SCOPED`, `S2A_RB_DSNAP_WIDE`.
+- **Coût secondaire.**
+  - Deux copies résidentes de plus : 0,2 à 4,4 Mo chacune aux tailles de MKW.
+  - La texture source d'une copie gardée reste tenue tant que la copie est valide et lue. Elle est rendue au plus tard après 64 pièces de soumission sans lecture (environ 2 images en MKW, raison `aged`), ou dès un événement de pression mémoire.
+  - Une vue de la copie est refaite à la première lecture de chaque soumission.
+  - Une lecture atomique par recherche.
+- **Risque.** Une copie périmée donnerait un artefact (halos, particules douces, brouillard, ombres).
+  - Ordre GPU : tout passe par la file Metal unique, et la première passe d'un nouveau tampon de commandes ouvre par une barrière complète.
+  - Écritures rejouées (dessins, effacements, copies, écritures de tampons sur son stockage, cibles couleur sur son stockage, dispatchs, attentes) : elles rendent toujours la copie périmée.
+  - Écritures hors du rejeu d'une texture de format profondeur ou stencil (téléversement entier ou par régions, report de texels d'une texture devenue empaquetée) : elles avancent un compteur, et la copie d'une soumission antérieure est refaite.
+  - Plan stencil séparé (`rb_stencil_plane.inc`, actif par défaut sur A18 Pro), rafraîchi depuis sa profondeur sans écriture rejouée : il périme les copies faites de lui.
+  - Tampon de commandes en erreur, même non fatale (victime d'une autre faute, soumissions ignorées en arrière-plan) : toutes les copies sont périmées.
+  - Textures de profondeur partagées avec GL, que GL dessine sur sa propre file : la règle est coupée dès la première.
+  - Mode tuile (effacements hissés hors du rejeu), `S2A_RB_TESS_DSNAP_STALE=0`, pool de copies non partagé, `DM_NVN_DSNAP_STRICT` : règle coupée.
+  - Profondeur dans un pool sparse ou virtuel : la copie ne passe pas d'une soumission à l'autre.
+  - Identité de la source : elle est tenue, donc aucune texture créée plus tard ne peut prendre son adresse.
+  - Vues : elles sont recréées à la première lecture de chaque soumission.
+  - À l'intérieur d'une soumission, rien ne change par rapport à avant.
+  - Course acceptée : un téléversement fait entre la recherche dans le cache et l'ouverture de la passe suivante ne vient que d'une écriture du jeu postérieure au travail qu'il a déjà soumis ; ce travail ne pouvait pas compter la voir.
+- **Validation.** Voir § 5.3.
+- **Résultat.** Non mesuré.
+
+**A2. Effacements atterris dans une passe à part (STRUCTURANT, sans patch).**
+- **Cause.** Un effacement en attente atterrit dans une passe à lui dès qu'arrive une opération que `lc_keeps` ne garde pas (40 codes gardés). Les autres sont : dispatch, copies de textures, effacement et dessin de texture, attentes et signaux, fin de liste, compteurs, et constantes poussées hors `S2A_RB_LC_KEEP_PUSH`.
+- **Preuve.** MKW : 9,1 par image ; FE : environ 17. Ni l'opération qui les fait atterrir ni sa fréquence ne sont connues.
+- **Potentiel.** Jusqu'à 64 Mo logiques par image en MKW (§ 5.1).
+- **Décision.** Chaque code à garder demande sa preuve d'ordre :
+  - une attente ou un signal publie l'effacement à un autre lecteur ;
+  - une copie ou un dispatch peut lire la cible.
+  - `[rb-attach-why]` (0643) dit lequel domine ; on n'élargit rien avant cette mesure.
+
+**A3. Vivacité des attachements (STRUCTURANT ; mode tuile global REJETÉ).**
+- Les poignées NVN2 sans liaison, lues en mémoire du jeu, empêchent de prouver qu'une cible ne sera plus lue.
+- Retirer une écriture sans cette preuve peut effacer une image lue plus tard.
+- Il faudrait résoudre, côté CPU, les poignées stockées en mémoire uniforme, sans changer la sortie du traducteur.
+- Données d'entrée : `[rb-pass-cuts]` (0648) et `[rb-attach-why]` (0643).
+
+**B. Mémoire unifiée (SECONDAIRE pour ce lot).**
+- Les duplications établies par l'audit 0370-0603 ont été traitées : 0604-0618, puis 0640, 0646, 0649 et 0650.
+- Les journaux 855 n'en montrent pas d'autre qui soit dominante.
+- Effets de ce lot :
+  - les copies évitées retirent aussi leur trafic mémoire ;
+  - le coût mémoire de 0655 et 0657 est borné (fiche A1).
+
+**C. Parallélisme CPU/GPU (SECONDAIRE jusqu'à mesure).**
+- `[rb-overlap]` (0641) sépare le GPU « affamé » du GPU « retenu » ; 0642 coupe plus tôt.
+- Sans cette ligne mesurée, plus de coupes ou une présentation hors file restent des paris.
+- Aucun patch.
+
+**D. Blocs d'arguments entre soumissions (STRUCTURANT).**
+- **Coût actuel.** 750 à 970 reconstructions complètes par image en course, sur 6 à 8 ms de CPU de soumission.
+- **Ce qu'il faudrait.** Une architecture de réutilisation demande :
+  - une arène persistante, retirée par fences de la file unique ;
+  - des blocs immuables indexés par contenu ;
+  - une version par ressource référencée, contrôlée à chaque réutilisation (protections de 0627) ;
+  - des générations de session ;
+  - une mémoire bornée.
+- **Risque.** Un bloc périmé (interdit).
+- **Décision.** Non fait : la part de la reconstruction dans les 6 à 8 ms n'est pas mesurée, et le gain ne dépasse pas cette part.
+
+**E. Mémoire compressée et écritures.**
+- Écritures : traitées par 0650.
+- Mémoire compressée : le recensement existant est à activer (§ 4.4).
+- Le stockage adossé aux fichiers reste en place (risque de terminaison iOS sans lui).
+
+**F. Énergie du travail obligatoire.**
+- Le régime lent (GPU p50 de 12 à 34,2 ms en MKW) est le premier poste d'énergie.
+- Le seul levier sans compromis est de retirer du travail par image (A1, puis A2 et A3 après mesure).
+- Menus à 2 W : travail des fils du jeu (§ 4.6).
+- Aucune fréquence forcée, aucun état thermique masqué.
+
+**Rejetés.**
+- Mode tuile global.
+- Baisse de résolution ou plafond de fréquence d'images.
+- Retrait du fichier de sauvegarde de la mémoire invitée.
+- `MADV_FREE` des pages rendues (alias non exclus).
+
+### 5.3 Validation de 0654-0657
+
+- **Lecture des causes.** `[rb-dsnap-why]` à chaque rapport de 300 images (`S2A_RB_DSNAP_WHY=0` la coupe). Elle donne les copies par raison (dont `out_of_band` et `aged`) et les lectures :
+  - d'une copie d'une soumission antérieure (0655) ;
+  - d'une copie gardée malgré les mouvements d'autres sérials (0656) ;
+  - d'une place qu'un cache de deux places avait perdue (0657 ; borne basse, les places périmées entre-temps n'étant pas vues).
+- **A/B en fenêtres appariées** (§ 4.10), pour chaque interrupteur seul puis pour les trois :
+  - `S2A_RB_DSNAP_KEEP_SUBMIT=0` ;
+  - `S2A_RB_DSNAP_SCOPED=0` ;
+  - `S2A_RB_DSNAP_WIDE=0`.
+- **Scènes.**
+  - MKW Coupe Champignon 150cc (trois profondeurs lues).
+  - Zelda en exploration (mouvements de tables).
+  - Fire Emblem en combat.
+- **Relevés.**
+  - Copies par image et leurs raisons.
+  - Passes par image ; fins de passe de `fb_prepare_` (`[rb-pass-cuts]`).
+  - GPU p50/p95, FPS natifs et affichés séparés, temps avant le régime lent.
+  - Énergie par image (`[能耗]`).
+- **Attendu.** `submission` proche de 0, sauf profondeur sparse ou virtuelle ; `table_moves` et `evicted` en baisse.
+- **Image.** Les effets qui lisent la profondeur (halos, particules, brouillard, ombres) sont comparés de près entre A et B.
+  - Au moindre écart, couper l'interrupteur en cause et relever la scène.
+  - `S2A_RB_DSNAP_WHY` n'agit pas sur le rendu.

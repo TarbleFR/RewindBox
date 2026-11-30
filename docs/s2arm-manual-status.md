@@ -58,6 +58,21 @@
 - Sans patch, avec raison : mémoire compressée (recensement existant `S2A_RB_HEAP_CENSUS=1` à activer), prédicteur thermique (pas de trace), CPU des menus (travail du jeu, à profiler), blocs d'arguments entre soumissions (risque de bloc périmé), pages rendues mortes (alias non exclus).
 - [Axes, mécanisme, données et protocole](evidence/s2arm-fps-heat-ram-0639-0647.md#4-lot-0648-0653--contre-expertise-architecturale-a18-pro) · [registre](../build-utils/s2arm/engine/README.md#0648-0653---contre-expertise-architecturale-a18-pro--écritures-flash-budgets-facultatifs-compteurs-30-novembre). Trois relectures indépendantes (un défaut moyen de 0649, couplage retiré ; garde des vnodes ajoutée à 0650), compilation iPhoneOS verte (run 46435829813). Aucune mesure iPhone ; score inchangé.
 
+## Travail GPU obligatoire, lot 0654-0657 (30 novembre)
+
+- Pareto des journaux 855 : le GPU limite en course. Son premier poste évitable sans compromis est la copie de profondeur qu'un dessin lit dans sa propre passe : fin de passe et copie, 5,6 à 24,7 fois par image dans MKW.
+- Le cache de ces copies se vidait à chaque pièce de soumission (environ 33 par image en MKW), à chaque mouvement des tables de sérials (17 par image en MKW, 89 dans Zelda) et dès une troisième profondeur lue.
+  - Désormais, les copies restent valides d'une pièce à l'autre (0655) et malgré les mouvements d'autres sérials (0656), sur quatre places (0657).
+  - Les écritures hors rejeu d'une texture de profondeur, les pools sparse ou virtuels et l'identité de la texture source sont contrôlés.
+  - 0654 compte la raison de chaque copie (`[rb-dsnap-why]`).
+- Sans patch, avec raison :
+  - effacements atterris seuls (attend `[rb-attach-why]`) ;
+  - vivacité des attachements (poignées NVN2, mode tuile global rejeté) ;
+  - blocs d'arguments entre soumissions (risque de bloc périmé) ;
+  - parallélisme (attend `[rb-overlap]`).
+- [Pareto, fiches, classement et protocole](evidence/s2arm-fps-heat-ram-0639-0647.md#5-lot-0654-0657--pareto-du-travail-obligatoire-copies-de-profondeur) · [registre](../build-utils/s2arm/engine/README.md#0654-0657---travail-gpu-obligatoire--copies-de-profondeur-gardées-30-novembre).
+- Deux relectures indépendantes : un défaut bloquant de compilation (0654) et des défauts de sûreté de 0655 (GL, plan stencil, tampon en erreur, pool non partagé), tous corrigés. Vérification des corrections et compilation iPhoneOS à consigner. Aucune mesure iPhone ; score inchangé.
+
 ## GPU — état et points ouverts
 
 - 0477/0478 : sur rejeu Metal 3, 677 recherches évitées, 668 liaisons par décalage, 32 liaisons complètes, zéro liaison identique sautée ; débit réel inconnu.
