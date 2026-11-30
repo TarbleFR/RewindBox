@@ -273,7 +273,7 @@ Ces deux postes suffisent à couvrir l'ordre de grandeur de 65 à 130 Mio par im
   - Au moindre écart, couper l'interrupteur en cause et relever la scène.
   - `S2A_RB_DSNAP_WHY` n'agit pas sur le rendu.
 
-## 6. IPA 857 : course MKW à 30 i/s, lot 0658-0659
+## 6. IPA 857 : course MKW à 30 i/s, lot 0658-0660
 
 Journaux fournis le 30 novembre : MKW (`0400C3F00006E000`, 4 422 images), Zelda (`0400486024DEC000`, 7 200), Fire Emblem (`04007EF01F8AE000`, 3 000), moteur 0657 (lignes `[rb-overlap]`, `[rb-dsnap-why]`), A18 Pro, Metal 4. Les profils joints sont ceux du 28 novembre (même taille au bit près) : ils ne mesurent pas la 857. Référence de comparaison : un journal MKW du 28 novembre, moteur antérieur à 0524 (pas de `[RB-ENERGY-V2]`), état thermique 2 du début à la fin. Sessions non appariées, une par version : constat, pas mesure de gain.
 
@@ -299,7 +299,7 @@ Journaux fournis le 30 novembre : MKW (`0400C3F00006E000`, 4 422 images), Zelda 
 
 ### 6.2 Correctif et preuve attendue
 
-0658 regroupe en un envoi les tampons soumis derrière du travail en cours, et laisse l'appareil décider par essai alterné ; 0659 allège le gestionnaire d'achèvement. Détail, interrupteurs et limites : [registre](../../build-utils/s2arm/engine/README.md#0658-0659---course-mkw-de-lipa-857--le-gpu-attend-du-travail-déjà-soumis-30-novembre).
+0658 regroupe en un envoi les tampons soumis derrière du travail en cours, et laisse l'appareil décider par essai alterné ; 0659 allège le gestionnaire d'achèvement. Détail, interrupteurs et limites : [registre](../../build-utils/s2arm/engine/README.md#0658-0660---ipa-857--le-gpu-attend-du-travail-déjà-soumis-les-fichiers-de-256-mo-jamais-pris-30-novembre).
 
 Borne du gain, sous l'hypothèse d'un délai par envoi : avec 2 à 4 envois par image au lieu de 9, l'étalement GPU passerait de 25 à 16-20 ms, soit 45-55 présentations par seconde dans cette scène. **60 i/s tenus en course ne sont pas attendus de ce seul lot** : le GPU y prend 11,7-12,8 ms au p50 et 16,5-34 ms au p95.
 
@@ -311,7 +311,22 @@ Borne du gain, sous l'hypothèse d'un délai par envoi : avec 2 à 4 envois par 
 
 Si l'essai coupe les lots, la ligne 2 dit quelle étape prend le temps, et le correctif suivant vise cette étape.
 
-### 6.3 Fiches de jeux communiquées (nxnative, plumber-racer-2)
+### 6.3 Écritures flash et pages relues : 0650 n'avait pas agi (0660)
+
+Les trois journaux portent la même ligne : `vnode counts not readable (kern.maxvnodes 14000, kern.num_vnodes -1): 1024 as before`. La garde de 0650 demandait les deux compteurs ; iOS n'en donne qu'un à une application. Les fichiers de la fenêtre invitée sont restés à 1 024 Mo.
+
+| Session 857 | Écrit sur la flash | Par 10 s au plus | Relu pendant le jeu, par 10 s | Défauts relus par 10 s |
+| --- | ---: | ---: | ---: | ---: |
+| Zelda | 24,9 Go | 3,7 Go | 4-132 Mo | 277-4 116 |
+| Fire Emblem | 15,8 Go | 3,4 Go | 10-643 Mo | 2 152-59 594 |
+| MKW | 2,5 Go | 2,1 Go | 294-613 Mo en course (657-1 022 Mo à l'approche) | 14 808-28 307 en course |
+
+- Les débuts de Zelda et de Fire Emblem écrivent autant qu'en 855 (17,3 et 15,3 Go) : même cause, non corrigée.
+- En course MKW, 4,3 Go de contenu invité sont sur fichier pour 0,8-1,1 Go en mémoire : chaque accès hors mémoire est une lecture flash sur un fil du jeu. Les longues images de la course (231 sur 1 700, 13,9 s cumulées) sont à 77 % sans cause GPU ni soumission, avec 25 977 défauts lus du stockage (667 Mo).
+- 0660 fait prendre les fichiers de 256 Mo quand le compte est illisible (règle des 2 % de la cible). Attendu d'après le mécanisme de 0650 : plus d'écriture par le fil qui salit une page, donc moins de pages rendues propres puis évincées. **Non vérifié sur appareil : c'est la première exécution réelle de ce chemin.** À lire : la ligne de mappage (256 Mo), puis `[写盘]` (Mo écrits et relus par 10 s) sur les mêmes débuts de session.
+- Ce que 0660 ne règle pas : la mémoire physique de MKW (empreinte 4,5 Go, plus le contenu sur fichier). Les fiches communiquées nomment deux leviers absents de ce moteur : `tex_release` (tuiles de terrain gardées deux fois, environ 2,5 Go) et `mem_map_limit` (blocs que le jeu ne rend pas). À porter dans un lot mémoire dédié.
+
+### 6.4 Fiches de jeux communiquées (nxnative, plumber-racer-2)
 
 - MKW (`plumber-racer-2`, iPhone 18 Pro) : 60 i/s pendant 53-70 s, puis GPU à 21 ms (38 i/s) ou CPU à 2,1 GHz (46 i/s). Même plafond de puissance que le [diagnostic 830](s2arm-power-wall.md), avec un étalement moindre que la 857. `DM_PRESENT_INTERVAL=display` y est signalé sans mesure et fausse la vitesse du jeu à l'intervalle 2 : non repris.
 - Fire Emblem (`nxnative`) : 60 i/s par écriture du champ de cadence du jeu, sur Mac. Sur A18 Pro le GPU prend déjà 31-34 ms par image à 30 i/s : non repris.
