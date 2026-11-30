@@ -1062,3 +1062,15 @@ graphique du titre.
   binaire iOS arm64 `dc0ad75f…`. La carte des symboles contient `RecordDynamicDepthStencilCull`, `SetDynamicStencilTest`,
   `SetBlitDepthStencilCull`, `ResolveScheduledCompile`, `DrawWaitPolicy` et `CompileThreadQos`. Épinglé à la place de
   `ad4bc65a`. Aucune partie, ni FPS, mesurés.
+- **IPA 860** (base 859, seul le Core `dde7f046` change) : manifeste gelé sans blocage (`4dfb73e3…`), build
+  [46529261114](https://github.com/TarbleFR/RewindBox/actions/runs/46529261114) réussie (preflight, application,
+  republication ; groupes Flutter et natif non lancés). **Ni vérifiée hors ligne avec la clé du destinataire, ni remise** :
+  l'accès au PC du mainteneur n'était pas attaché à la session.
+- **Diagnostic des relectures** `adapt_guest_flush_access_kind` (`9540bdcf`, tous titres, diagnostic seul) :
+  `MemoryTracking.VirtualMemoryEvent` note par fil si l'accès signalé est une écriture, `Buffer` garde l'étape de sa
+  dernière modification GPU, la ligne « Guest flush waits » compte les attentes de tampons par nature d'accès
+  (« buffer accesses written/read ») et chaque signature lourde ajoute « written/read W/R, last GPU writer <étape> ».
+  Build-smoke [46530913986](https://github.com/TarbleFR/RewindBox/actions/runs/46530913986) réussi (contrat 562
+  contrôles, 309 entrées ; artefact `15431333530`, empreinte empaquetée `18fd3939…`) ; épinglé à la place de `dde7f046`
+  pour l'IPA 861 (860 + ce diagnostic). Lecture attendue : des lectures = latence de la chaîne hôte ; des écritures à
+  côté de données GPU = partage de page, cas où l'attente pourrait être évitée.
