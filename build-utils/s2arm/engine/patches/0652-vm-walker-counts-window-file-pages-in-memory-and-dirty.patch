@@ -1,0 +1,32 @@
+diff --git a/runtime/src/vawin.c b/runtime/src/vawin.c
+--- a/runtime/src/vawin.c
++++ b/runtime/src/vawin.c
+@@ -1377,6 +1377,9 @@ void s2a_rb_mem_tags_wide(char *out, size_t cap, uint64_t *resume, unsigned *sli
+     const uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+     uint64_t host[RB_VM_TAGS] = {0}, guest[RB_VM_TAGS] = {0};
+     uint64_t h_file = 0, g_file = 0, crossing = 0;
++    // RewindBox (patch 0652): the window files' pages in memory and dirty, from the same vm_region answers. After patch 0650 a file's dirty pages wait in memory
++    //   until the system needs it or a sync asks; this says how many wait (what a pageout or a sync would write), per mapping, like the other counts here
++    uint64_t g_file_res = 0, g_file_dirty = 0;
+     unsigned regions = 0, skipped = 0;
+     const char *status = "region-limit";
+     vm_address_t cursor = resume ? (vm_address_t)*resume : 0;
+@@ -1406,7 +1409,7 @@ void s2a_rb_mem_tags_wide(char *out, size_t cap, uint64_t *resume, unsigned *sli
+                 if (info.external_pager) h_file += compressed;
+                 else host[tag] += compressed;
+             } else if (address >= guest_start && next <= guest_end) {
+-                if (info.external_pager) g_file += compressed;
++                if (info.external_pager) { g_file += compressed; g_file_res += info.pages_resident; g_file_dirty += info.pages_dirtied; }
+                 else guest[tag] += compressed;
+             } else {
+                 crossing += compressed;
+@@ -1421,6 +1424,9 @@ void s2a_rb_mem_tags_wide(char *out, size_t cap, uint64_t *resume, unsigned *sli
+                         status, regions, skipped, (unsigned long long)(h_anon * page_bytes >> 20),
+                         (unsigned long long)(h_file * page_bytes >> 20), (unsigned long long)(g_anon * page_bytes >> 20),
+                         (unsigned long long)(g_file * page_bytes >> 20), (unsigned long long)(crossing * page_bytes >> 20));
++    if (used > 0 && (size_t)used < cap)   // RewindBox (patch 0652)
++        used += snprintf(out + used, cap - (size_t)used, "; window files MiB: in memory %llu, dirty %llu", (unsigned long long)(g_file_res * page_bytes >> 20),
++                         (unsigned long long)(g_file_dirty * page_bytes >> 20));
+     if (resume) {
+         const int continued = (regions == RB_VM_REGIONS || strcmp(status, "time-limit") == 0) && cursor > *resume;
+         if (used > 0 && (size_t)used < cap)

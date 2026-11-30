@@ -1307,4 +1307,40 @@ Contrôles faits ici :
 - 39 tests hôtes `t_rb_*` existants verts sous gcc 13 et clang 18 (`-Werror`) ; quatre autres demandent des options de build propres et n'ont pas tourné ;
 - `runtime/src/thread.c` (0645, 0647) ne se compile pas sous Linux x86 : vérifié en compilation iPhoneOS seulement.
 
-Compilation iPhoneOS de la version corrigée en cours. Aucune mesure physique, aucun gain revendiqué.
+Compilation iPhoneOS de la version corrigée : premier essai en échec (`9d356364`, run 46419438131 : `ln` redéfini avec un autre type dans `rb_texture_prelist.inc`), corrigé par des noms propres (`list_n`, `list_b`) et l'enregistrement `弱链接[host]` du crochet `weak_import` de 0639 ; run 46421088519 vert sous macOS 15 et 26 (`9b130d41`, artefact `s2arm-engine-framework` 15378689586, empreinte sha256 `00627a60235a…`). Aucune mesure physique, aucun gain revendiqué.
+
+### 0648-0653 - contre-expertise architecturale A18 Pro : écritures flash, budgets facultatifs, compteurs (30 novembre)
+
+Mandat : énergie par image, pression mémoire, transferts inutiles et ralentissement des longues sessions sur iPhone 16 Pro Max (A18 Pro, 8 Go). [Axes, mécanismes, données 855, limites et protocole de validation](../../../docs/evidence/s2arm-fps-heat-ram-0639-0647.md#4-lot-0648-0653--contre-expertise-architecturale-a18-pro). Base : moteur 0647 compilé (run 46421088519). Chaque patch a son interrupteur ; à `0`, il redonne le comportement de 0647. Aucune condition par titre, aucun changement du traducteur (empreinte inchangée), du JIT, des caches ni d'un autre moteur. Aucune baisse de résolution ou de fréquence d'images.
+
+**Écritures sur la mémoire flash (axe 4) :**
+- 0650 : sur iOS, les fichiers de la fenêtre invitée font 256 Mo au lieu de 1 024. Cause établie dans les sources XNU (`apple-oss-distributions/xnu`) : chaque faute d'écriture sur une page de fichier mappée prévient la couche cluster (`vm_fault` → `vnode_pager_dirtied` → `cluster_update_state`) ; au-delà de huit grappes, les pages sales d'un fichier passent dans sa table de régions sales (DRT), des régions de 256 Kio dont la table tient au plus 2 039 quand `max_mem` est sous 8 Gio (la table de 8 179 régions exige 8 Gio, que l'iPhone17,2 et ses 7 619 Mo n'atteignent pas), soit environ 510 Mo d'un fichier. Pleine, chaque nouvelle région salie fait écrire une région au fil fautif lui-même (`sparse_cluster_add` → `sparse_cluster_push` → `cluster_push_now` → `vnode_pageout`, `UPL_MSYNC`) : des écritures dans les fils du jeu, imputées au processus, sans aucun pageout.
+  - IPA 855, lignes `[写盘]` : 1,5 à 3,2 Go écrits par 10 s dans cinq fenêtres consécutives au début de Zelda et de Fire Emblem (13,2 et 11,5 Go ; 17,3 et 15,3 Go sur leurs journaux), 1,9 Go dans la première fenêtre de MKW. Dans ces dix fenêtres, la machine sortait 0 à 589 pages, 10 054 (157 Mio) dans une seule ; les blocs alloués des fichiers grandissaient de 2,2 et 2,6 Go et les écritures logiques faisaient 2,0 et 2,1 Go : les mêmes régions écrites, resalies et réécrites. CPU système de la machine 37 à 51 %.
+  - Un fichier de 256 Mo couvre 1 024 régions : sa table ne peut plus déborder. Ses pages sales restent en mémoire jusqu'à ce que le système ait besoin de la mémoire (le fil de pageout les écrit alors) ou qu'une synchronisation les demande. Le stockage adossé aux fichiers reste en place : ces pages ne comptent pas dans `phys_footprint`.
+  - 156 à 236 fichiers au lieu de 39 à 59 (fenêtres de 39 et 59 Go ; limite de descripteurs relevée au lancement, 2 560 au moins) ; une table de 32 Kio du noyau par fichier très sali. Mac inchangé (sa table garde 8 179 régions dès 4 Gio). `S2A_GUEST_FILE_CHUNK_MB`, s'il est posé, l'emporte ; `S2A_RB_GUEST_FILE_DRT=0` : 1 024 Mo comme avant.
+- 0652 : le parcours VM large (`s2a_rb_mem_tags_wide`, ligne « memory by VM tag across the process ») ajoute les pages des fichiers de la fenêtre en mémoire et sales (Mio), lues dans les mêmes réponses `vm_region` : ce qu'un pageout ou une synchronisation écrirait après 0650.
+- 0651 : le juge de résidence de 0644 compte aussi les pages résidentes « référencées » (`MINCORE_REFERENCED`) : présente ne veut pas dire lue, le conseil lui-même amène la page. Borne basse de consommation (un accès du GPU par un tampon câblé peut ne pas poser le bit). Verdict inchangé. Champ `referenced_pages` de `[rb-guest-pages]`.
+
+**Admission coordonnée du travail facultatif (axe 2) :**
+- 0649 : les téléversements en avance de 0640 et la lecture anticipée des voisins (`rb_pa_reserve`) partagent le quota `RB_GOV_PREFETCH` du gouverneur existant, sans second gouverneur : la réservation des voisins est bornée par min(quota / 2, quota − avance détenue), l'avance par quota − réservations en attente. Chaque côté rend sa part par ses chemins existants (texture utilisée ou disparue, lecture terminée). Compteur d'avance à un seul écrivain, lu atomiquement. `[RB-MEM-CLASS]` ajoute `uploads_ahead` et `stencil_planes`. `S2A_RB_AHEAD_GOVERNED=0`.
+
+**Attachements et passes (axe 1) :**
+- 0648 : ligne `[rb-pass-cuts]` à chaque rapport de 300 images : fins de passe par site d'appel (fonction et ligne de `rb_rp_end_at`) et continuations sur la même cible refusées (0342) par première condition en échec. Avec `[rb-attach-why]` de 0643, la donnée d'entrée du prochain lot GPU. Observation seule ; mode tuile toujours coupé pour les titres hébergés. `S2A_RB_PASS_CUTS_LINE=0`.
+
+**Fragmentation des tas sparse (axe 8) :**
+- 0653 : `[RB-MEM-GOV] sparse` ajoute `free_tiles`, `tail_free_tiles`, `tail_tiles` et `heap_tiles`, lus sous le verrou du balayage existant : des tuiles libres pour au moins un tas, avec un dernier tas encore occupé, sont une fragmentation que la règle de retrait ne défait pas. Observation seule.
+
+**Sans patch, avec raison (détail dans le document de preuves) :**
+- axe 3, mémoire compressée de MKW : le recensement existant suffit (`S2A_RB_HEAP_CENSUS=1` : zones malloc et propriétaires instrumentés ; `[RB-VM-LEDGER]` ; parcours par étiquette VM) ; il n'était pas activé en 855 ;
+- axe 5 : la sonde GPU adaptative (0525, 0538) et le prédicteur (0544) existent ; une seule transition dans les journaux 855, aucune donnée pour régler. La plus grosse source de chaleur trouvée est l'écriture forcée (0650) ;
+- axe 6, menus : MKW 855, images 300-600 : 2,21 W, 2,5 cœurs, 3 430 réveils/s, mais les `yield` ne coûtent que 22 ms de CPU par 5 s ; c'est le travail des fils du jeu, à profiler (`S2A_CPUPROF`) ;
+- axe 7, blocs d'arguments : réutiliser un bloc d'une soumission à l'autre demande une arène persistante retirée par fences, avec contrôle de chaque ressource référencée ; risque de bloc périmé, gain estimé à quelques pour cent du CPU de soumission (6-8 ms par image en course) ; non fait ;
+- pages rendues par le jeu et non perforées (FE : 548 132 pages de 16 Kio en attente à la fin de session) : leur contenu mort pourrait être jeté sans écriture (`MADV_FREE`), mais un alias d'une page rendue (alias d'émulation d'écriture) ne peut pas être exclu d'ici ; non fait.
+
+Contrôles faits ici :
+- série 0001-0653 appliquée sur l'épingle (645 fichiers), arbre identique à la branche de travail ; 0639-0647 régénérés à l'identique ;
+- identifiants des lignes ajoutées déclarés avant usage dans l'unité aplatie de `nvn_mtl.m` (101 lignes ; seul écart signalé, la paire `#ifdef`/`#else` qui définit `RB_RA_REFERENCED`) ;
+- mécanisme de 0650 relu dans `vm_fault.c`, `vnode_pager.c`, `vfs_cluster.c`, `spec_vnops.c`, `thread.c` et `bsd_kern.c` (XNU `main`) ; le verdict des pages nulles de 0060 ne lit la carte des blocs que pour les pages absentes de la mémoire, donc une page sale en attente reste lue ;
+- `runtime/src/vawin.c` (0650, 0652) ne se compile pas sous Linux : vérifié en compilation iPhoneOS seulement.
+
+Relectures indépendantes et compilation iPhoneOS en cours. Aucune mesure physique, aucun gain revendiqué.
