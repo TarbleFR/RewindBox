@@ -62,7 +62,16 @@ diff --git a/graphics/nvn/gfx/nvn/rb_guest_range.inc b/graphics/nvn/gfx/nvn/rb_g
 diff --git a/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc b/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc
 --- a/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc
 +++ b/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc
-@@ -109,11 +109,44 @@ static void rb_ra_confirm(const void *bytes,size_t count) {
+@@ -8,7 +8,7 @@
+ //   S2A_RB_BIND_LANE=0: nothing is ever asked on RA_TEXBIND, and texture binds use RA_BIND as before.
+ enum { RA_REGISTER=1, RA_NEIGHBOUR, RA_BIND, RA_LANES=4, RA_TEXBIND=RA_LANES, RA_ALL, RA_SLOTS=8192, RA_TRIAL=256 };
+ static const char *const rb_ra_names[RA_ALL]={"none","registration","pool-neighbour","recorded-bind","texture-bind"};
+-typedef struct { uintptr_t address; uint64_t seq, observer; unsigned owner; BOOL pending, raced; } rb_ra_page;
++typedef struct { uintptr_t address; uint64_t seq, observer, issued; unsigned owner; BOOL pending, raced; } rb_ra_page;   // issued: the frame the kernel took the advice (RewindBox patch 0644)
+ typedef struct { uint64_t issued, hit, absent, expired, duplicate, refused, unconfirmed, invalidated, censoredEnd;
+     uint64_t firstFrame, cohorts, stopFrame; unsigned pending, opened, resolved, successes, unknown, level, stopReason; BOOL stopped; } rb_ra_lane;   // stopFrame: RA_TEXBIND's (patch 0329)
+ static rb_ra_page rb_ra_pages[RA_SLOTS];
+@@ -109,11 +109,45 @@ static void rb_ra_confirm(const void *bytes,size_t count) {
          if (c->address>=lo && (c->address<=start || c->address-start<count)) c->read=YES;
      }
  }
@@ -84,7 +93,8 @@ diff --git a/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc b/graphics/nvn/gfx/
 +    const rb_ra_lane *l = &rb_ra_lanes[RA_BIND];
 +    if (l->opened && !l->stopped && frame >= l->firstFrame && frame - l->firstFrame >= RB_RA_BIND_JUDGE)
 +        for (uint32_t i = 0; i < RA_SLOTS && n < RA_TRIAL; i++) { const rb_ra_page *p = &rb_ra_pages[i];
-+            if (p->owner == RA_BIND && !p->pending && !p->observer) { c[n].slot = i; c[n].seq = p->seq; c[n].address = p->address; c[n].in = -1; n++; } }
++            if (p->owner == RA_BIND && !p->pending && !p->observer && frame >= p->issued && frame - p->issued >= RB_RA_BIND_JUDGE) {   // old enough to have been read
++                c[n].slot = i; c[n].seq = p->seq; c[n].address = p->address; c[n].in = -1; n++; } }
 +    os_unfair_lock_unlock(&rb_ra_lock);
 +    if (!n) return;
 +    const size_t pg = (size_t)getpagesize();
@@ -102,12 +112,12 @@ diff --git a/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc b/graphics/nvn/gfx/
      static uint64_t last;
      if (!end && frame>=last && frame-last<30) return;
      last=end ? 0 : frame;
-+    const int rb_bind_oracle = rb_ra_bind_oracle_on();   // RewindBox (patch 0644)
++    const int rb_bind_oracle = !end && rb_ra_bind_oracle_on();   // RewindBox (patch 0644); not read at a session's end, whose reset reads it again next session
 +    if (!end && rb_bind_oracle) rb_ra_bind_judge(frame);
      os_unfair_lock_lock(&rb_ra_lock);
      for (unsigned owner=1;owner<RA_ALL;owner++) {
          rb_ra_lane *l=&rb_ra_lanes[owner];
-@@ -127,6 +160,10 @@ static void rb_ra_sweep(uint64_t frame,BOOL end) {
+@@ -127,10 +161,15 @@ static void rb_ra_sweep(uint64_t frame,BOOL end) {
                  atomic_fetch_add_explicit(&rb_bl_retests,1,memory_order_relaxed);
              }
          }
@@ -118,7 +128,13 @@ diff --git a/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc b/graphics/nvn/gfx/
          if (!l->opened || l->pending) continue;
          BOOL expired=end || (frame>=l->firstFrame && frame-l->firstFrame>=300);
          if (!expired && (l->opened<rb_ra_cohort(owner,l->level) || l->resolved<l->opened)) continue;
-@@ -146,6 +183,7 @@ static void rb_ra_sweep(uint64_t frame,BOOL end) {
+-        if (expired) for (unsigned i=0;i<RA_SLOTS;i++) if (rb_ra_pages[i].owner==owner) rb_ra_done(&rb_ra_pages[i],end ? -4 : -1);
++        if (expired) for (unsigned i=0;i<RA_SLOTS;i++) if (rb_ra_pages[i].owner==owner)
++            rb_ra_done(&rb_ra_pages[i],end || (owner==RA_BIND && rb_bind_oracle) ? -4 : -1);   // RewindBox (patch 0644): a page too young to judge is unknown, not useless
+         unsigned total=l->opened,hits=l->successes;
+         if (owner==RA_TEXBIND) {
+             // RewindBox (patch 0329): the texture-bind lane's verdict (rb_bind_lane.h rb_bl_verdict): the rule below on a cohort of at least 32 pages, and a
+@@ -146,6 +185,7 @@ static void rb_ra_sweep(uint64_t frame,BOOL end) {
              if (2u*(hits+l->unknown)>total || !hits || l->level>=2) {
                  l->stopped=YES;
                  l->stopReason=2u*(hits+l->unknown)>total ? 3 : !hits ? 1 : 2;
@@ -126,3 +142,11 @@ diff --git a/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc b/graphics/nvn/gfx/
              } else l->level++;
          }
          l->cohorts++;
+@@ -200,6 +240,7 @@ static void rb_ra_advise(uintptr_t a,size_t pages,size_t pg,unsigned source) {
+             l->pending--;p->pending=NO;
+             if (ok) {
+                 if (!l->opened) l->firstFrame=atomic_load(&g_cur_frame);
++                p->issued=atomic_load(&g_cur_frame);   // RewindBox (patch 0644): each page is judged on its own age
+                 l->opened++;l->issued++;
+                 if (p->raced) rb_ra_done(p,0);
+             } else { l->refused++;p->owner=0;atomic_fetch_sub(&rb_ra_open,1); }

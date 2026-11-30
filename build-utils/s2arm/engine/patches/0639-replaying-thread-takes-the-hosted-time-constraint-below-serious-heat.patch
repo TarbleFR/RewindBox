@@ -15,7 +15,7 @@ diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
      rb_call_enter(0);
      if (pthread_mutex_trylock(&g_sub_mu)) { int phase=rb_lf_switch(RB_LOCK); uint64_t w0 = now_ns(); pthread_mutex_lock(&g_sub_mu); t_rb_lock_ns += now_ns() - w0; if (phase>=0) rb_lf_switch(phase); }   // RewindBox (patch 0068): a contended submit lock is timed
      if (dm_gfx_session_stopping()) { pthread_mutex_unlock(&g_sub_mu); rb_call_leave(); return; }
-@@ -4394,6 +4396,81 @@ static void rt_comp_tick(uint64_t period_ns) {
+@@ -4394,6 +4396,99 @@ static void rt_comp_tick(uint64_t period_ns) {
          set_time_constraint_comp(period_ns, (uint64_t)(comp * 1e6));
      }
  }
@@ -49,23 +49,29 @@ diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
 +    kern_return_t set_kr = 0, read_kr = 0;
 +    int ok = rb_mach_timeshare(pthread_mach_thread_np(pthread_self()), &set_kr, &read_kr);
 +    int qrc = render_qos_on() ? s2a_qos_set_self(S2A_QOS_SUBMIT) : 0;
-+    t_rb_sub_rt.period_ns = 0;
++    t_rb_rt.gate = (rb_rt_gate){0};   // this thread's acquire-owner cache no longer holds (it declares again if it becomes the pacing owner)
++    if (ok) t_rb_sub_rt.period_ns = 0;   // an unconfirmed time-share is tried again at the next tick
 +    if (rb_submit_rt_log_due()) LOG("%s[rb-rt] owner=submit released (%s): time-share %s set_kr=%d read_kr=%d, submit QoS rc=%d (S2A_RB_SUBMIT_RT)",
 +                                    ok ? "" : "【红】 ", why, ok ? "verified" : "unconfirmed", set_kr, read_kr, qrc);
 +}
 +static void rb_submit_rt_tick(void) {
 +    if (!rb_pacing_setting(&g_rb_submit_rt_option, "S2A_RB_SUBMIT_RT") || !nvn_rb_thermal_scope()) return;
 +    unsigned gen = atomic_load_explicit(&rb_rt_generation, memory_order_relaxed);
-+    if (t_rb_sub_rt.generation != gen) t_rb_sub_rt = (__typeof__(t_rb_sub_rt)){.generation = gen};
-+    uintptr_t owner = atomic_load_explicit(&g_present_thr, memory_order_relaxed);
-+    if (t_rb_sub_rt.blocked || !owner || owner == (uintptr_t)pthread_self()) return;   // the pacing owner keeps its own declaration (set_time_constraint_comp)
++    if (t_rb_sub_rt.generation != gen) {   // a new session: a tuple still held is given back first
++        if (t_rb_sub_rt.period_ns) rb_submit_rt_drop("new session");
++        t_rb_sub_rt = (__typeof__(t_rb_sub_rt)){.generation = gen};
++    }
++    if (t_rb_sub_rt.blocked) return;
 +    uint64_t f = dm_nvn_frame_count();
-+    if (f != t_rb_sub_rt.last_frame) {
++    if (f != t_rb_sub_rt.last_frame) {   // counted on every submission, the pacing owner's included (a thread that leaves that role keeps its run)
 +        uint64_t gap = f - t_rb_sub_rt.last_frame;   // the frame count restarts only with a new session, whose generation reset the state above
 +        if (t_rb_sub_rt.period_ns && t_rb_sub_rt.last_frame && gap > 120) rb_submit_rt_drop("no submission for 120 frames");
 +        t_rb_sub_rt.run = t_rb_sub_rt.last_frame && gap <= 2 ? t_rb_sub_rt.run + 1 : 1;
 +        t_rb_sub_rt.last_frame = f;
 +    }
++    uintptr_t owner = atomic_load_explicit(&g_present_thr, memory_order_relaxed);
++    if (!owner) return;
++    if (owner == (uintptr_t)pthread_self()) { t_rb_sub_rt.period_ns = 0; return; }   // the pacing owner's own declaration holds the policy now (set_time_constraint_comp)
 +    uint64_t now = now_ns();
 +    if (!t_rb_sub_rt.heat_at || now - t_rb_sub_rt.heat_at >= 500000000ull) { t_rb_sub_rt.heat_at = now; t_rb_sub_rt.heat = dm_thermal_now(); }
 +    if (t_rb_sub_rt.heat > rb_submit_rt_heat_max()) { if (t_rb_sub_rt.period_ns) rb_submit_rt_drop("thermal state above S2A_RB_SUBMIT_RT_MAX_THERMAL"); return; }
@@ -91,13 +97,25 @@ diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
 +    t_rb_sub_rt.blocked = 1;
 +    if (kr == KERN_SUCCESS || t_rb_sub_rt.period_ns) rb_submit_rt_drop("the kernel did not hold the tuple");   // nor an older tuple of a previous period
 +}
++// Before a guest thread blocks (runtime/src/thread.c: SleepThread, WaitSynchronization, ArbitrateLock, WaitProcessWideKeyAtomic, WaitForAddress): a thread
++//   that holds the tuple but stopped replaying (the replay moved to another thread) gives it back after 120 frames, and above the thermal limit, even if
++//   it never submits again. One thread-local load for every other thread
++void nvn_rb_submit_rt_idle_check(void) {
++    if (!t_rb_sub_rt.period_ns) return;
++    if (t_rb_sub_rt.generation != atomic_load_explicit(&rb_rt_generation, memory_order_relaxed)) { rb_submit_rt_drop("new session"); return; }
++    if (dm_nvn_frame_count() - t_rb_sub_rt.last_frame > 120) { rb_submit_rt_drop("no submission for 120 frames"); return; }
++    uint64_t now = now_ns();
++    if (!t_rb_sub_rt.heat_at || now - t_rb_sub_rt.heat_at >= 500000000ull) { t_rb_sub_rt.heat_at = now; t_rb_sub_rt.heat = dm_thermal_now(); }
++    if (t_rb_sub_rt.heat > rb_submit_rt_heat_max()) rb_submit_rt_drop("thermal state above S2A_RB_SUBMIT_RT_MAX_THERMAL");
++}
 +#else
 +static void rb_submit_rt_tick(void) {}
++void nvn_rb_submit_rt_idle_check(void) {}
 +#endif
  static void sleep_until_ns(uint64_t dl) {   // absolute time on the monotonic clock
      static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);
      uint64_t now = now_ns(); if (dl <= now) return;
-@@ -6736,6 +6813,7 @@ int dm_nvn_shutdown_session(void) {
+@@ -6736,6 +6831,7 @@ int dm_nvn_shutdown_session(void) {
      atomic_store(&rb_rt_same,0); atomic_store(&rb_rt_deferred,0);
      atomic_store(&rb_rt_calls,0); atomic_store(&rb_rt_failures,0);
      g_rt_comp_ms = g_rt_period_ms = 0;
@@ -105,3 +123,24 @@ diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
      atomic_store(&g_rb_interval_debounce, 0);
      g_frame = 0; g_hz = -1; g_display_mode = 0; g_game_itv = 1;
      atomic_store(&g_rb_itv2_run, 0);   // RewindBox (patch 0327)
+diff --git a/runtime/src/thread.c b/runtime/src/thread.c
+--- a/runtime/src/thread.c
++++ b/runtime/src/thread.c
+@@ -2361,6 +2361,7 @@ static void sleep_hist(int64_t ns) { atomic_fetch_add_explicit(&g_sl_hist[ns < 1
+ //   their share of the power the game's own work and the GPU need. While ProcessInfo's state is serious or critical (dm_thermal_now >= 2, read twice a second at
+ //   most), a round past 50 µs sleeps run / 8 (10 µs at first, as before past 250 µs): a worker sees its next task at most that much later. S2A_RB_YIELD_THERMAL=0: as before
+ __attribute__((weak)) int dm_thermal_now(void) { return -1; }   // strong in ios/app.m and runtime/src/host_main.c; the same weak default as fps.c and qladder_host.c (-1 without them)
++__attribute__((weak)) void nvn_rb_submit_rt_idle_check(void);   // RewindBox (patch 0639): graphics/nvn/gfx/nvn/hle_nvn.c; absent (null) where the graphics unit is not linked
+ static _Atomic int g_yb_hot; static _Atomic uint64_t g_yb_hot_at, g_yb_hot_sleeps;
+ static int rb_yield_hot(uint64_t now) {
+     static _Atomic int setting = -1;
+@@ -3151,6 +3152,9 @@ int svc_thread(int num, uint64_t *regs) {
+     //   调度计数采成「不持核在跑」，别的线程恰好拿到这个核时同核计成 2（10-23 Mac 塞尔达 4 次 / 暗黑3 13 次，违规线程 last_svc 全是 0x0B / 0x1A / 0x1C 这类）
+     svc_enter(me, regs, num);
+     if (num == 0x0B || num == 0x18 || num == 0x1A || num == 0x1C || num == 0x34 || num == 0x0A) core_release(me);   // 会阻塞 / 让出 / 退出：放开核（svc_exit 返回游戏前重取）
++#if defined(__APPLE__)
++    if ((num == 0x0B || num == 0x18 || num == 0x1A || num == 0x1C || num == 0x34) && nvn_rb_submit_rt_idle_check) nvn_rb_submit_rt_idle_check();   // RewindBox (patch 0639): a replaying thread's time constraint, given back once it stops replaying or runs hot
++#endif
+     me->wake_t = 0;
+     int diag = wait_diag_on(), source_svc = 0;
+     int wait_trace = diag && (num == 0x18 || num == 0x1a || num == 0x1c || num == 0x34);
