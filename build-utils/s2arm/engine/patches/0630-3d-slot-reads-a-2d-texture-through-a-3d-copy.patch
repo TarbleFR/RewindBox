@@ -42,7 +42,15 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      treg_drop_ar(r);
  }
  // Texture views by texture serial and view parameters, beside the per-ID view: KTGL (Age of Calamity) registers a texture into the next ID of a ring before every bind (about 21,000
-@@ -15161,6 +15165,7 @@ static void rb_fit_snap_reset(void) {
+@@ -15044,6 +15048,7 @@ static id<MTLTexture> tex_by_id(int tid) {   // Caller holds g_rmu
+         g_rb_view_changed++;
+         if (rb_vmeta_forget(rb_view_meta_on(), rp->view, &rp->view_tt, &rp->view_pf)) rb_vmeta_bump(g_rb_vmeta, RB_VMETA_DROP);   // RewindBox (patch 0352): a new view below writes its own
+         defer_obj_unref(v); CFRelease(rp->view); rp->view = rp->view_parent = rp->view_root = NULL; rp->alt_source_rid = rp->view_rid = 0; rp->view_vseq = TREG_SP_UNSEEN; v = nil;
++        if (rp->alt_copy) treg_drop_alt(rp);   // RewindBox (patch 0630): a 3D copy is of the view just let go, which it does not hold (alt_of is only its address)
+     }
+     treg_t r = *rp;
+     id<MTLTexture> base = resolved ?: tex_mtl(&rp->t);
+@@ -15161,6 +15166,7 @@ static void rb_fit_snap_reset(void) {
      g_fit_snap_next = 0;
      pthread_mutex_unlock(&g_rmu);
  }
@@ -50,7 +58,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
  static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, int dpf, uint64_t *rid) {   // dpf: the declared numeric class (the zero cube below is of it)
      treg_t *r = tid >= 0 && tid < g_ntreg ? &g_treg[tid] : NULL;
      int registered = r && r->view_rid && r->view == (__bridge void *)t && nvn2_on() && rb_fit_fast_on();
-@@ -15193,8 +15198,13 @@ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, in
+@@ -15193,8 +15199,13 @@ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, in
      if (!ns && (want == MTLTextureTypeCube || want == MTLTextureTypeCubeArray) && (have == MTLTextureType2D || (have == MTLTextureType2DArray && t.arrayLength < 6))) {
          { static int once; if (!once++) MLOG("shader declares a cube, texture is 2D (texture ID %d): bound as the zero cube, as Ryujinx binds no texture there", tid); }
          id<MTLTexture> z = dummy_tex((int)want, dpf); *rid = g_dummy_tex_rid[want & 15][dpf & 3]; return z; }   // of the declared class (a uint cube sampler got a float zero cube, PR #490)
@@ -65,7 +73,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      // RewindBox (patch 0424): transient snapshot views (t != r->view) use a small ring instead of evicting r->alt.
      const int is_own_view = r->view == (__bridge void *)t;
      id<MTLTexture> base = t.parentTexture ? t.parentTexture : t;
-@@ -15227,7 +15237,7 @@ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, in
+@@ -15227,7 +15238,7 @@ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, in
          g_fit_snap[slot].src = t; g_fit_snap[slot].view = v; g_fit_snap[slot].want = (uint8_t)want; g_fit_snap[slot].rid = v.gpuResourceID._impl;
          *rid = g_fit_snap[slot].rid; return v;
      }
@@ -74,7 +82,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      r->alt = (void *)CFBridgingRetain(v); r->alt_of = (__bridge void *)t; r->alt_root = rb_tex_root(v, NULL); r->alt_type = (uint8_t)want; r->alt_rid = v.gpuResourceID._impl;
      r->alt_source_rid = registered ? r->view_rid : 0;
      *rid = r->alt_rid; return v;
-@@ -25227,6 +25237,57 @@ static void rb_dsnap_tess_writes(void) {
+@@ -25232,6 +25243,58 @@ static void rb_dsnap_tess_writes(void) {
  }
  static _Atomic int g_rb_fb_negative_option;
  static uint64_t g_rb_fb_negative_hits, g_rb_fb_negative_proofs;
@@ -105,6 +113,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
 +            if (t && r->alt && r->alt_copy && r->alt_of == (__bridge void *)t) { have = (__bridge id<MTLTexture>)r->alt; made = r->alt_made; } }
 +        pthread_mutex_unlock(&g_rmu);
 +        unsigned depth = t ? t3b_depth((int)t.textureType, T3B_TYPE_3D, (unsigned)t.sampleCount, (unsigned)t.arrayLength, t3b_pf_plain(t.pixelFormat)) : 0;
++        if (have && (have.width != t.width || have.height != t.height || have.depth != depth || have.pixelFormat != t.pixelFormat)) { have = nil; made = 0; }   // alt_of holds no reference: a later texture can take a dropped view's address. A copy of another shape is not this one's (made anew below; the old one leaves through treg_drop_alt)
 +        if (!depth || (have && t3b_action(made, frame, g_enc != nil) == T3B_USE)) continue;
 +        if (!have) { MTLTextureDescriptor *d = [MTLTextureDescriptor new]; d.textureType = MTLTextureType3D; d.pixelFormat = t.pixelFormat; d.width = t.width; d.height = t.height; d.depth = depth;
 +            d.mipmapLevelCount = 1; d.storageMode = MTLStorageModePrivate; d.usage = MTLTextureUsageShaderRead;
@@ -114,11 +123,11 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
 +                                      (unsigned long)t.width, (unsigned long)t.height, depth, depth == 1 ? "" : "s", (unsigned long)t.pixelFormat, fs->key, b->reg, (unsigned long long)g_t3b_made, (unsigned long long)g_t3b_copies); }
 +        pthread_mutex_lock(&g_rmu);
 +        int keep = 0; if (tid < g_ntreg && g_treg[tid].ok) { void *tv = NULL; tex_fast_rid(tid, &tv); treg_t *r = &g_treg[tid];
-+            if (tv == (__bridge void *)t) { if (r->alt != (__bridge void *)have) { treg_drop_alt(r); r->alt = (void *)CFBridgingRetain(have); r->alt_of = (__bridge void *)t; r->alt_root = rb_tex_root(have, NULL);
++            if (tv == (__bridge void *)t && (!made || r->alt == (__bridge void *)have)) { if (r->alt != (__bridge void *)have) { treg_drop_alt(r); r->alt = (void *)CFBridgingRetain(have); r->alt_of = (__bridge void *)t; r->alt_root = rb_tex_root(have, NULL);
 +                    r->alt_type = (uint8_t)MTLTextureType3D; r->alt_rid = have.gpuResourceID._impl; r->alt_source_rid = 0; r->alt_copy = 1; }
 +                r->alt_made = frame + 1; keep = 1; } }
 +        pthread_mutex_unlock(&g_rmu);
-+        if (!keep) { defer_obj_release(have); continue; }   // the ID was registered again meanwhile: the next draw looks again
++        if (!keep) { if (!made) defer_obj_release(have); continue; }   // the ID was registered again or took another view meanwhile: the next draw looks again. Only a copy made here (made 0) leaves the residency set; one taken from the ID's alt stays the ID's until treg_drop_alt retires it
 +        src[n] = t; dst[n] = have; n++; }
 +    if (!n) return;
 +    { int pend = g_nlc || R.clear_d || R.clear_s; for (int c = 0; c < 8; c++) pend |= R.clear_c[c]; if (pend) { lc_land(); rp_flush(); memset(g_fb_dirty, 0, sizeof g_fb_dirty); } }   // a clear still waiting has not reached the source (as fb_prepare's copies)
@@ -132,7 +141,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
  static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_prepare (below) follows it with the fragment stage's mark
      g_draw_seq++; g_fb_n = 0; g_fbt.on = 0; g_fbt.fn = nil; g_fb_want_load = 0;
      fsig_tex_reset();   // RewindBox (patch 0067): the textures this draw samples are noted from here (fsig_tex_note)
-@@ -25250,7 +25311,8 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+@@ -25255,7 +25318,8 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
          } }
      if (!g_enc) memset(g_fb_dirty, 0, sizeof g_fb_dirty);   // no pass open: the last one ended and its writes are in memory (g_fb_dirty is only reset when a pass opens; a stale 1 sent the first self-sampling draw of the next pass to ④)
      if (g_fbc.forcing) { g_fbt.on = 1; memcpy(g_fbt.fx, g_fbc.fx, sizeof g_fbt.fx); g_fbt.fbmask = g_fbc.fbmask; memcpy(g_fbt.lmap, g_fbc.lmap, 8); g_fbt.fn = g_fbc.fn; return; }   // 双画检查的第二遍：强制 ⑤

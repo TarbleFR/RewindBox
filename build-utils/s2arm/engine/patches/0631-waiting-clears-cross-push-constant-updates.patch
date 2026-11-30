@@ -1,7 +1,7 @@
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
-@@ -26631,8 +26631,15 @@ static void lc_take(NvProg *pr) {
+@@ -26638,8 +26638,15 @@ static void lc_take(NvProg *pr) {
              g_lc_taken++; } }
      lc_land();
  }
