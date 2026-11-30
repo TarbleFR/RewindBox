@@ -1,0 +1,24 @@
+{
+  "result": "passed",
+  "sdk": "10.0.100",
+  "finalPreparationBound": true,
+  "physicalDeviceTested": false,
+  "sourceChecks": 19,
+  "probe": {
+    "checks": 18,
+    "failed": [],
+    "exit": 0
+  },
+  "postimages": {
+    "src/Ryujinx.Graphics.Vulkan/PipelineState.cs": "181e877d60df1a2c919e9cc855c9c36618e46896ec1b8f84685d7efc4ca0a8fa",
+    "src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs": "38a053da82b368b0d008c9a3176ebda49514d71c53a76545fce1ce5fc63739a0"
+  },
+  "inputs": {
+    "test/melonx_demand_main_lock_wait_test.py": "b37123d55d365f5ea7ab069c737d0459379e55687e993da565a47ca9f4fe63d3",
+    "test/melonx_demand_main_lock_wait/Probe.cs": "ba8d89431599c92698192aa2a9a307dc6c35545e0de12d90744387d36f18956b",
+    "build-utils/melonx/adapt_demand_main_lock_wait.py": "a89ca7f56aee91983d09155774005fdb545c134dfedc1267b083c229ace4949d",
+    "test/melonx_adapter_control.py": "accf71c5078671989b1101d2f25f2eaffd2be38dcc840b7adc81003765d5c0bc",
+    "tools/melonx/frame_report.py": "d7e1d9d5ea5f90b35c3b03920f17918872a891e3cb99227d37df8bb5ccb9031c"
+  },
+  "limitation": "Source structure of the final files, the wait against a real lock and the manager glue of the built assembly without a device. How often the main lock is busy for the demand thread in Hogwarts Legacy, and what the waits give, is known only from a device run."
+}

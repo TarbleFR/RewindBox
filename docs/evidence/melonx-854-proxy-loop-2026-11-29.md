@@ -696,3 +696,143 @@ simulateur `017b78a9…`. La carte des symboles du binaire iOS contient le nouve
 (`ReleaseQueuedSyncpointsToHost`, `CallHostWaiters`, `IsSignaledNoWait` : 0). Le run 46428604837 (`2d3c65b2`,
 même code sans l'écriture par le pool) a été annulé, remplacé par celui-ci. **Non épinglé** : le pin reste
 `1621cc90` (IPA 856) jusqu'à la prochaine livraison.
+
+## 8. Phase 5 — compilations Metal répétées : le fil Demand recompilait ce que le cache principal contient (30 novembre 2026)
+
+Données : les journaux privés déjà reçus de l'IPA 856 (PID 4389, cœur `bf244dc5`, source `1621cc90`) et le journal
+`MeloNX-stderr` précédent, qui contient aussi 840 (PID 30187), 853 (4069), 854 (5211) et 855 (1370). Le journal de
+performance reçu est celui de 856, inchangé : **aucune nouvelle session** ; le cœur de la phase 4 (`e1cc3485`)
+n'a pas encore tourné sur l'iPhone. Rien ci-dessous n'est mesuré sur l'appareil après changement.
+
+### 8.1 Chaque session recompile des centaines de shaders
+
+Statistiques MoltenVK (toutes les 300 images, totaux de la session ; temps = durées murales cumulées) :
+
+| Session | Conversions SPIR-V → MSL | Bibliothèques Metal compilées (nombre, s) | Pipelines Metal compilés (nombre, s) | Cache principal au chargement |
+| --- | --- | --- | --- | --- |
+| 853 (4069) | 1 031 | 2 142, 467,5 | 1 194, 106,0 | 106,62 Mio + 2 instantanés worker (752,72 Kio) |
+| 854 (5211) | 719 | 2 301, 199,7 | 1 262, 43,2 | 106,62 Mio + les mêmes 752,72 Kio |
+| 855 (1370) | 632 | 2 846, 120,5 | 1 425, 23,0 | 108,17 Mio, aucun worker |
+| 856 (4389) | 565 | 2 876, 148,3 | 1 651, 30,7 | 108,35 Mio, aucun worker |
+
+En jeu (856, après les 300 premières images) : 529 conversions et 780 bibliothèques compilées pour 124,8 s cumulées,
+228 pipelines pour 25,2 s ; dans les fenêtres stables (t > 85 s) 250 à 580 ms par bibliothèque et 183 ms par
+pipeline. Ces compilations tournent dans `MTLCompilerService`, un autre processus : absentes des lignes CPU du
+moteur, elles prennent pourtant des cœurs et de l'énergie (chauffe). Le fil de rendu passe 7,2 s dans l'obtention de
+pipelines sur 155 s de jeu (4,6 %), par pics de 0,7 à 1,2 s par fenêtre de 5 s, et jusqu'à 563 dessins par fenêtre
+sont différés faute de pipeline (« not ready »).
+
+### 8.2 Pas une perte de persistance : des doublons
+
+- **855, fermeture propre** : la fusion des deux caches worker (551,58 Kio et 8,30 Mio) dans le principal donne un
+  fichier de 108,35 Mio, la taille déjà mesurée à la pause juste avant (+178,49 Kio sur le fichier chargé). MoltenVK
+  ne copie que les bibliothèques que le principal n'a pas (`MVKShaderLibraryCache::merge`) : les 8,30 Mio étaient des
+  bibliothèques **déjà présentes**. Le retrait des fichiers worker qui suit (« main's file holds it ») est donc juste.
+- **856** : le fichier du cache du fil Demand passe de 4,96 Mio (12:10:02 UTC) à 7,38 Mio (12:11:29), celui du worker
+  d'arrière-plan reste à 125 Kio, soit ≈ 13 Kio par conversion de la session ; le principal mesure « +0,00 Kio » au
+  point de sauvegarde de 90 s (12:10:28). Les recherches worker qui atteignent le principal y trouvent 2 624 pipelines
+  et en manquent 5.
+- **Mécanisme** (préparation finale, `PipelineState.TryCreateFromMainCache`) : un worker essaie d'abord le principal
+  sans attendre son verrou. Si une autre création le tient (création ou recherche du fil de rendu, recherche du worker
+  d'arrière-plan), l'essai rend `PipelineCompileRequired` sur-le-champ, **sans atteindre MoltenVK ni être compté**, et
+  le pipeline est créé dans le cache propre du fil : conversion de chaque étage, compilation de son MSL, puis du
+  pipeline. Une création dans le principal tient ce verrou pendant tout `vkCreate*Pipelines`, compilation à la première
+  utilisation d'une bibliothèque comprise (98 ms en moyenne pour les 256 froides du démarrage de 856) et compilation du
+  pipeline Metal. Le fil Demand (dernier cache worker, priorité interactive) compile ce qui manque à un dessin au moment
+  même où le fil de rendu crée et cherche les pipelines de la même zone : il trouve souvent le verrou pris.
+- Révision de l'hypothèse de départ : la persistance n'est pas en cause. Seules les deux sessions de l'IPA 853 (3977,
+  4069) ont perdu leur croissance propre du principal (+630 Kio et +1,01 Mio, sessions tuées après une pause qui
+  n'écrivait qu'au-delà de 8 Mio) ; depuis 854, une pause écrit un principal de 128 Mio au plus dès 512 Kio de
+  croissance après 180 s (854 : 108,14 Mio écrits à la pause). C'est quelques dizaines de bibliothèques, contre plus
+  de 500 doublons par session.
+
+### 8.3 Changement : `adapt_demand_main_lock_wait` (tous titres)
+
+- Un essai worker qui trouve le verrou principal tenu par une autre création est compté (tous les workers).
+- Le fil Demand attend alors ce verrou **300 ms au plus** (environ une création dans le principal : bibliothèque froide
+  98 ms + pipeline 183 ms ; recompiler coûte au moins une conversion et une bibliothèque de 250 à 580 ms avant le même
+  pipeline), en l'essayant chaque milliseconde ; il cesse aussitôt si un point de sauvegarde ou un partage s'annonce
+  (la recherche va alors au cache annexe, comme `EnterMainCreation` l'y envoie) ou si le gestionnaire est libéré.
+  Avec le verrou : la même recherche qu'avant (`VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED`, aucune
+  bibliothèque compilée). Au-delà de 300 ms : création dans son propre cache, comme avant. Le worker d'arrière-plan
+  n'attend jamais.
+- L'attente n'est pas une compilation : le journal des compilations l'exclut, comme l'attente du chargement.
+- Ligne « Main pipeline cache busy at a worker lookup's first try » au premier essai occupé puis tous les 64, et le même
+  bilan dans le journal du moteur à chaque pause (`pipelineCache mainLookupWaits`) ; `tools/melonx/frame_report.py` la
+  liste.
+- Inchangés : le verrou, les chemins du fil de rendu, le cache annexe et le protocole des sauvegardes, les partages,
+  la persistance. Retour arrière : retirer l'adaptateur de `prepare_embedded.py` et d'`ORDER`.
+
+Effet attendu (non mesuré) : conversions et compilations de bibliothèques d'une session en baisse de quelques
+centaines (jusqu'à ≈ 500 en 856), fichier du cache Demand petit, moins de travail pour `MTLCompilerService` donc
+moins de chauffe et de cœurs pris au jeu, moins de renouvellement du cache Metal du système. Coût : le fil Demand
+attend au plus 300 ms là où il recompilait ; pendant sa création dans le principal, les essais sans attente du fil de
+rendu trouvent le verrou pris (dessin différé puis demandé, comme avec toute création dans le principal) et ses
+créations bloquantes attendent cette création-là. Aucun gain de FPS n'est revendiqué.
+
+### 8.4 Examiné, non livré
+
+| Levier | Gain attendu | Pourquoi pas maintenant |
+| --- | --- | --- |
+| Créations concurrentes dans le cache principal (créé sans `VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT`, MoltenVK verrouillant ses propres recherches ; verrou partagé pour les créations, exclusif pour l'entretien) | sort les compilations du verrou : le fil de rendu n'attend plus les compilations des workers, plus aucun doublon | `MVKShaderLibrary::getMTLFunction` modifie `_specializationVariants` sans verrou (MoltenVK v1.4.2) : deux fils sur une même bibliothèque du principal exigent d'abord un correctif MoltenVK (verrou par bibliothèque), sa recompilation et son épinglage |
+| `MTLBinaryArchive` (prototype du lot 7, MoltenVK v1.4.2 nu) | compilations de pipelines froides en jeu (856 : 228 pour 25,2 s) | ne traite pas `newLibraryWithSource` ; à rebaser sur le correctif RewindBox (états de pipeline partagés dans les mêmes fonctions), recompiler et épingler MoltenVK ; à décider après la mesure du § 8.6 |
+
+### 8.5 Mémoire Metal (chantier D)
+
+Recensement MoltenVK (fin de session) : 856 — appareil 1 474 Mio, tas Vulkan 1 022 Mio (16 838), tampons de pools de
+descripteurs 147 Mio (8 429, jamais libérés : leur compte égale les ajouts ; 17,9 Kio chacun), textures et tampons
+rendus résidents ≈ 49 Mio, reste 256 Mio (constant depuis le démarrage). Les pools saturent sur une longue session :
+13 665 tampons, 200 Mio en 840 ; 10 419 (183 Mio) en 854. Des ≈ 700 Mo hors Vulkan de l'IPA 833, il reste en fin de
+856 452 Mio hors tas, dont 147 Mio d'argument buffers de pools qui croissent avec le jeu et 256 Mio fixes. Ce n'est
+pas une fuite : MoltenVK libère le tampon d'un pool à sa destruction (recensement : retrait dans
+`~MVKDescriptorPool`), et Ryujinx ne détruit un pool (8 ensembles au plus, `DescriptorSetManager.MaxSets`) qu'une
+fois retiré et ses 8 ensembles libérés ; les ensembles restant en cache, aucun pool n'est détruit en 856 (compte =
+ajouts). Un pool retiré qui ne garde qu'un ensemble vivant garde tout son tampon (17,9 Kio) : la fragmentation est
+possible mais non mesurée. Il manque l'occupation des pools retirés (ensembles vivants par pool) pour décider d'un
+compactage, sans couper de cache à l'aveugle.
+
+### 8.6 Validation iPhone demandée (prochaine IPA)
+
+Même sauvegarde et trajet qu'en 855/856, deux sessions sur la même installation (froide puis chaude), journaux
+performance, core, launch et stderr ; une session d'endurance de 30 min si possible :
+1. Conversions et bibliothèques compilées par session (statistiques MoltenVK), et taille du cache du fil Demand
+   (« pipelineCache written worker 1 ») : attendu bien moins que 565 conversions et 7,38 Mio à trajet comparable.
+2. Ligne « Main pipeline cache busy… » : essais occupés, attentes, issues (principal / cache annexe / au-delà de
+   300 ms), plus longue attente. Si plus de 30 % des attentes dépassent 300 ms, le verrou est tenu par de longues
+   compilations : le levier « créations concurrentes » du § 8.4 devient la suite.
+3. Fil de rendu : temps « pipelines » par fenêtre, dessins « not ready », créations tardives et dessins qui attendent ;
+   régression si l'un monte de plus de 20 % à trajet comparable.
+4. Chauffe et FPS : état thermique dans le temps, champs `en`/`hw`, FPS médian et p10, intervalles > 50 et > 100 ms.
+5. Diagnostic de la phase 4 : lignes « Guest flush waits over » (§ 7.5).
+
+### 8.7 Vérification (hôte uniquement)
+
+| Contrôle | Résultat |
+| --- | --- |
+| Contrat DMA-core | 562 contrôles ; 304 entrées de préparation (+1), 250 membres, 157 changements revus (les deux fichiers l'étaient déjà) |
+| `test/melonx_demand_main_lock_wait_test.py` | 19 contrôles de source et 18 de l'assemblage Vulkan préparé (verrou réel tenu par d'autres fils : libre, libéré à temps, au-delà de la borne, détenteur annoncé avant et pendant l'attente, compteurs, ligne ; colle du gestionnaire sans appareil : cache Demand, worker sans attente, attente puis principal, cache annexe, borne, gestionnaire libéré), trois exécutions — [reçu](melonx-854-proxy-loop/demand-main-lock-wait-checks.json) |
+| Ordre des adaptateurs | 167, chacun importé et entrée de la préparation |
+| 23 tests des adaptateurs partageant `PipelineState.cs` ou `PipelineCacheManager.cs` | 19 réussis ; `variant_replay_all` a échoué une fois sous quatre tests parallèles (scénario minuté du rejeu, non modifié) puis réussi deux fois seul ; 4 échecs identiques sur la tête `a8dc94a6` sans l'adaptateur (préexistants) : `pause_checkpoint_growth` (méthode de décision), `pipeline_variant_replay` (sonde `JournalRoom`), `pipeline_cache_compact` (`EncodingPolicy` absent du banc), `teardown_cache` (paquet LibHac privé) |
+
+### 8.8 Autres chantiers : aucune donnée nouvelle depuis la phase 4
+
+La seule session reçue étant 856, déjà analysée au § 7, rien de mesurable ne justifie un autre changement :
+- A et B (chaînes d'attente, fausses dépendances mémoire) : l'attribution des attentes avant relecture
+  (`adapt_guest_flush_wait_attribution`, § 7.3) n'a pas encore tourné sur l'iPhone ; ses lignes décident du lot
+  suivant (partage de page de 16 Kio, retard des syncs attendues, ressource et fil). Le § 8.3 traite la chaîne
+  fil Demand → verrou principal → fil de rendu côté compilation.
+- C (allocations .NET) : mécanisme du § 7.2 (budget gen0 ramené à 16 Mio après chaque gen1 au-delà de 85 % de charge
+  appareil) ; pas de GC recompilé. Les 147–200 Mio des pools de descripteurs (§ 8.5) pèsent sur cette charge.
+- E (ordonnancement) : pas d'attribution des réveils par fil ; le § 8.3 retire surtout du travail à
+  `MTLCompilerService`, hors des compteurs du processus.
+- G et H (descripteurs, temps GPU) : rien de nouveau ; références de tableaux par bail toujours écartées (§ 7.8).
+
+### 8.9 Compilation standard du cœur (build-smoke)
+
+Build-smoke [46462459559](https://github.com/TarbleFR/RewindBox/actions/runs/46462459559) réussi sur `76ef7dde` en
+11 min : contrat et entrées vérifiés (304 adaptations, 250 membres), NativeAOT iOS et simulateur, ABI exportée,
+exécution invitée fraîche dans une app iOS ARM64 (simulateur), fermeture et support libéré ; artefact `15399104182`
+(`8769c327…`, expire le 28/02/2027), binaire iOS arm64 `834337ab…` (39 327 216 octets), simulateur `45e5fb49…`. La
+carte des symboles du binaire iOS contient le nouveau code (`MainLookupLockWait`, `EnterMainLookupAfterBusy`,
+`IsDemandCache`) et celui de la phase 4 (`GuestFlushWaits`). **Non épinglé** : le pin reste `1621cc90` (IPA 856)
+jusqu'à la prochaine livraison ; aucune IPA produite.
