@@ -1358,3 +1358,80 @@ Relectures indépendantes, trois lecteurs (code fourni sans conclusion) :
 - vérifiés corrects par les lecteurs : verdict de 0644 inchangé (512 cas), ordre des raisons de 0648 conforme à `rb_cont_gate_ok` (512 combinaisons), aucun sous-dépassement ni course, formats et déclarations ; extraits compilés sans avertissement (clang 18, gcc 13).
 
 Garde extraite telle quelle et compilée hors arbre (clang 18 et gcc 13, `-Werror`) avec un `sysctlbyname` simulé : 11 cas, dont lecture impossible, 2 % de la cible, compte à la cible et interrupteur. Compilations iPhoneOS des versions corrigées : run 46434028741 vert (`3a1efda7`, correctifs de 0648, 0649, 0651 et 0653 ; artefact `s2arm-engine-framework` 15386088424, sha256 `45a976698d67…`) ; run 46435829813 vert, version finale du lot (`77650f24`, avec la garde des vnodes ; artefact 15387423998, sha256 `97c118a477cd…`), sous macOS 15 et 26 à chaque fois. Aucune mesure physique, aucun gain revendiqué ; aucune IPA produite.
+
+### 0654-0657 - travail GPU obligatoire : copies de profondeur gardées (30 novembre)
+
+Mandat : la même image avec moins de travail GPU, CPU, mémoire et énergie sur iPhone 16 Pro Max (A18 Pro), Pareto d'abord. [Pareto, fiches, classement et protocole](../../../docs/evidence/s2arm-fps-heat-ram-0639-0647.md#5-lot-0654-0657--pareto-du-travail-obligatoire-copies-de-profondeur). Base : moteur 0653 compilé (run 46435829813). Chaque patch a son interrupteur ; à `0`, il redonne le comportement de 0653. Aucune condition par titre, aucun changement du traducteur (empreinte inchangée), du JIT, des caches ni d'un autre moteur.
+
+Le premier poste GPU évitable des journaux 855 est la copie de profondeur. Quand un dessin lit la profondeur de sa propre passe, la passe se ferme, la profondeur est copiée et le dessin lit la copie (#387) : MKW 5,6 à 24,7 copies par image, Zelda 10 à 12, FE 1,9 à 3,2. Le cache des copies se vidait sans qu'aucune écriture ne l'exige, pour trois raisons traitées ici.
+
+- **0654** : ligne `[rb-dsnap-why]` à chaque rapport de 300 images (fonction à part, définie après ses compteurs). Elle donne les copies par raison :
+  - absente, évincée, début de pièce de soumission, mouvement des tables de sérials ;
+  - écriture d'un dessin, dispatch, attente, effacement, copie (copies de textures comprises), cible couleur, stockage parti ;
+  - écriture hors rejeu, copie vieillie, autre.
+
+  Une clé périmée qui quitte le cache garde la raison de sa péremption. Les compteurs ne font que croître (aucune remise à zéro en fin de session). Observation seule. `S2A_RB_DSNAP_WHY=0`.
+- **0655** : les copies restent valides d'une pièce de soumission à l'autre. MKW en ouvre environ 33 par image, et chacune vidait tout le cache.
+  - Ordre GPU : tout passe par l'unique file Metal ; l'encodeur de copie se ferme par une barrière productrice complète (`g_fence3` sur Metal 3), et un nouveau tampon de commandes ouvre par une barrière.
+  - Écritures rejouées : elles rendent la copie périmée comme avant.
+  - Écritures hors rejeu : celles d'une texture de format profondeur ou stencil (téléversement entier ou par régions, report de texels) avancent un compteur atomique, et une copie d'une pièce antérieure est refaite. Un plan stencil séparé rafraîchi depuis sa profondeur périme les copies faites de lui.
+  - Erreur d'un tampon de commandes : elle périme toutes les copies.
+  - Profondeur dans un pool sparse ou virtuel : elle ne garde pas sa copie d'une pièce à l'autre.
+  - Source tenue : la copie tient sa texture source, et aucune texture créée plus tard ne peut prendre son adresse. La source est rendue quand la copie est périmée, après 64 pièces sans lecture (raison `aged`) ou sous pression mémoire.
+  - Vues : celles de la copie sont refaites à la première lecture de chaque pièce. À l'intérieur d'une pièce, rien ne change.
+  - Règle coupée :
+    - avec `DM_NVN_DSNAP_STRICT` ;
+    - en mode tuile ;
+    - avec `S2A_RB_TESS_DSNAP_STALE=0` ;
+    - avec un pool de copies non partagé (`S2A_RB_SNAP_POOL=0`, `S2A_RB_SNAP_SHARE=0`) ;
+    - dès qu'une texture de profondeur est partagée avec GL, qui dessine sur sa propre file.
+  - `S2A_RB_DSNAP_KEEP_SUBMIT=0` : tout est périmé à chaque pièce, comme avant.
+- **0656** : une copie manquée seulement parce que les tables de sérials ont bougé est gardée quand la règle de portée des vues (`rb_vs_moves`) classe les mouvements comme ceux d'autres sérials ou de simples ajouts. Les générations sont lues une fois, sous verrou, avant l'encodage de la copie ; une lecture n'est comptée que si la copie est vraiment lue. MKW 855 : 17 mouvements par image ; Zelda : 89. Coupé avec `DM_NVN_DSNAP_STRICT`. `S2A_RB_DSNAP_SCOPED=0`.
+- **0657** : le cache passe de deux à quatre places, avec remplacement de la moins récente. `rb_dsnap_cache_pick` garde sa signature et la règle à deux places pour le banc A18 Pro (`tools/s2arm_a18pro`) ; le moteur appelle `rb_dsnap_cache_pick_n`.
+  - MKW lit trois profondeurs (1248×700, 624×350, 312×175). Simulation hôte de la règle, trois profondeurs lues tour à tour : 90 copies pour 90 lectures avec deux places, 3 avec quatre.
+  - Coût : environ 5,7 Mo pour les trois formes de MKW en `Depth32Float_Stencil8`, 10 Mo avec une quatrième pleine taille, dans le pool des copies (budget 96 Mo).
+  - `S2A_RB_DSNAP_WIDE=0`.
+
+**Sans patch, avec raison (fiches dans le document de preuves) :**
+- effacements atterris dans une passe à part (MKW 9,1 par image) : chaque opération à garder demande sa preuve d'ordre ; `[rb-attach-why]` (0643) dira laquelle domine ;
+- vivacité des attachements : improuvable avec les poignées NVN2 sans liaison ; mode tuile global rejeté ;
+- blocs d'arguments entre soumissions : architecture décrite, risque de bloc périmé ;
+- parallélisme CPU/GPU : attend `[rb-overlap]` (0641) ;
+- menus et mémoire compressée : profils existants à activer.
+
+Contrôles faits ici :
+- série 0001-0657 appliquée sur l'épingle (649 fichiers), arbre identique à la branche de travail ; 0639-0653 régénérés à l'identique ;
+- nouveau contrôle d'ordre de déclaration sur chaque commit, commentaires et chaînes neutralisés :
+  - aucun identifiant ajouté n'est utilisé avant sa déclaration ;
+  - aucune ligne ajoutée n'utilise un identifiant déclaré plus bas ;
+  - l'ancien contrôle avait laissé passer le défaut de `fb_report` ;
+- `t_rb_dsnap_rule.c` passe sous gcc et clang (`-Wall -Wextra -Werror`) ; `bench_core.c` du banc A18 Pro se compile avec clang (`-Werror`) contre les nouveaux en-têtes.
+
+Relectures indépendantes, deux lecteurs (code fourni sans conclusion), puis une vérification des corrections :
+- 0654 (bloquant) : la ligne `[rb-dsnap-why]` de `fb_report` nommait des compteurs déclarés plus bas dans le fichier, une erreur de compilation sur les deux cibles. Elle est désormais écrite par `rb_dsnap_why_line`, définie après eux ; le nouveau contrôle d'ordre ci-dessus passe sur chaque commit.
+- 0657 (moyen) : la nouvelle signature de `rb_dsnap_cache_pick` cassait `bench_core.c` du banc A18 Pro. La signature d'origine reste, avec sa règle à deux places ; le moteur appelle `rb_dsnap_cache_pick_n`.
+- 0655 (moyens), chacun traité en coupant la règle ou en périmant la copie :
+  - textures de profondeur partagées avec GL, qui dessine sur sa propre file ;
+  - plan stencil séparé rafraîchi sans invalidation ;
+  - copie issue d'un tampon de commandes en erreur non fatale ;
+  - pool de copies non partagé : texture rendue hors résidence, faute de page possible sur Metal 4 ;
+  - mode tuile et `S2A_RB_TESS_DSNAP_STALE=0`.
+- 0655 (mineurs) :
+  - une source tenue n'était pas rendue sous pression mémoire ; elle l'est désormais avec sa place ;
+  - la raison `submission` mêlait le vieillissement, désormais compté à part (`aged`).
+- 0654 (mineurs) :
+  - les clés périmées écrasées étaient comptées `cold` ;
+  - les copies de textures étaient comptées comme des effacements ;
+  - les bases du rapport n'étaient pas remises avec les compteurs ; les compteurs sont désormais monotones ;
+  - une fenêtre de lectures gardées sans copie n'était pas imprimée.
+
+  Tous corrigés.
+- 0656 (mineurs) : les lectures gardées étaient comptées à la revalidation, le verrou était pris à chaque copie même avec la règle coupée, et les générations étaient lues à deux moments. Corrigés : une seule lecture verrouillée, faite avant l'encodage de la copie, sert à la publication comme à la revalidation.
+- `DM_NVN_DSNAP_STRICT` coupe aussi 0655 et 0656 ; les tailles du commentaire de 0657 sont corrigées.
+- Vérifiés sains par les lecteurs :
+  - ordre GPU sur Metal 4 (barrière productrice en fin d'encodeur de copie) et sur Metal 3 (`g_fence3`) ;
+  - toutes les écritures rejouées invalident ;
+  - durées de vie ARC et Metal 4, et fils d'exécution ;
+  - interrupteurs à `0` identiques à 0653 : placement à deux places comparé exhaustivement (3 888 cas) et sur 2 000 000 états tirés au hasard, aucun écart.
+- Course acceptée : un téléversement fait entre la recherche dans le cache et l'ouverture de la passe suivante ne vient que d'une écriture du jeu postérieure au travail qu'il a déjà soumis.
+- Vérification des corrections par un troisième lecteur : résultat consigné à son retour.
