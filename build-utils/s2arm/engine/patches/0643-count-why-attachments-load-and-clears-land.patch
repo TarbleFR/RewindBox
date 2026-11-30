@@ -43,7 +43,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
          int cov = rb_cov || (tbdr_on() && !R.clear_c[i] && !(g_fb_want_load >> i & 1) && (g_fd_dw || g_fd_di) && fz_load_covers(i, ca.texture, ca.level));   // 开遍的这一笔要片上读它（g_fb_want_load）：不能跳过载入
          if (!R.clear_c[i] && (g_fd_dw || g_fd_di) && !cov) PD("Q %llu c%d load cannot be skipped why=%d", g_stat_pass + 1, i, g_fd_why);
          if (cov) {
-@@ -29584,7 +29605,7 @@ void nvn_be_exec(const uint8_t *p) {
+@@ -29587,7 +29608,7 @@ void nvn_be_exec(const uint8_t *p) {
              p += h.size;
              continue;
          }
