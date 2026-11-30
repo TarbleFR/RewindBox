@@ -1,4 +1,4 @@
-# S2Arm — contre-analyse IPA 855 et patches 0619-0637 (30 novembre 2026)
+# S2Arm — contre-analyse IPA 855 et patches 0619-0638 (30 novembre 2026)
 
 Sources : les trois `host.log` de la 855 (Zelda `0400486024DEC000`, Mario Kart World `0400C3F00006E000`, Fire Emblem `04007EF01F8AE000`), le journal du pont et les profils fournis par le mainteneur. Aucun extrait brut n'est recopié ici : seuls des chiffres agrégés et des repères de code.
 
@@ -73,7 +73,7 @@ Vérification proposée : la même scène avec `S2A_RB_TEX3D_BRIDGE=0` puis `=1`
 
 | Statut | Commits |
 | --- | --- |
-| Portés dans cette vague | `bd513eb4b` + partie de `2c6f42b27` (0627), `c4752f8eb` (0628), `9f1302b89` (0629, adapté), `16b0cd3c1` (0630), `d873b4eee` (0632), `f397ab9c9` (0633), `1ee7de252` (0635) |
+| Portés dans cette vague | `bd513eb4b` + partie de `2c6f42b27` (0627), `c4752f8eb` (0628), `9f1302b89` (0629, adapté), `16b0cd3c1` (0630), `d873b4eee` (0632), `f397ab9c9` (0633), `1ee7de252` (0635), `b54c89986` (0638) |
 | Différés, avec raison | `a403e14cd` : renderer cadencé par la profondeur de sortie, sans période sautée. Même diagnostic que 0636, qui en garde une forme restreinte : remontée de la marge jusqu'à la profondeur de démarrage, plafonnée. Le port complet remplace la boucle du renderer autour de la garde audio propre à RewindBox (0088, 0106, 0564, 0565, 0571, 0603), donc à adapter. |
 | | `f50f16488` : verrouillage des pools audio en mémoire. Coût en RAM non borné sur iPhone. |
 | | `ca0b68d5f` (348 lignes), `295327bf5`, `2ee0918da` et `e2bb9905c`. |
@@ -91,9 +91,9 @@ Vérification proposée : la même scène avec `S2A_RB_TEX3D_BRIDGE=0` puis `=1`
 | 113 | Rejeté. |
 | Autres | Hors périmètre (formats d'autres titres, outils hors ligne, Vulkan/GL) ou déjà présents. |
 
-## 4. Patches 0619-0637
+## 4. Patches 0619-0638
 
-Chaque interrupteur à `0` redonne le comportement de 0618. Aucune condition par titre, aucune baisse de résolution ou de fréquence. Le traducteur, le JIT et les autres moteurs ne changent pas. Détail dans le [registre](../../build-utils/s2arm/engine/README.md#0619-0637---contre-analyse-ipa-855-amont-s2arm-et-nobc-30-novembre).
+Chaque interrupteur à `0` redonne le comportement de 0618. Aucune condition par titre, aucune baisse de résolution ou de fréquence. Le traducteur, le JIT et les autres moteurs ne changent pas. Détail dans le [registre](../../build-utils/s2arm/engine/README.md#0619-0638---contre-analyse-ipa-855-amont-s2arm-et-nobc-30-novembre).
 
 | Patch | Effet | Interrupteur | Ligne à lire |
 | --- | --- | --- | --- |
@@ -116,6 +116,7 @@ Chaque interrupteur à `0` redonne le comportement de 0618. Aucune condition par
 | 0635 | Flush audout par l'anneau de restitution | aucun (correction de plantage) | — |
 | 0636 | Marge de sortie audio remontée vers la profondeur de démarrage après un retard du renderer (une période de plus au milieu du créneau, sorties alimentées seulement, au plus 80 ms d'avance) | `S2A_RB_AUDIO_REFILL` | `[声] RewindBox (patch 0636)：… 补回深度 N 个周期`, `回调后最少在途`, `[RB-AUDIO-REFILL]` |
 | 0637 | Silence de garde compté à part dans la ligne audio de 10 s | aucun (diagnostic) | `[声] … 守护静音 N 帧` |
+| 0638 | Sorties du renderer : plus de réveil du gestionnaire audio à chaque bloc de 5 ms (amont `b54c89986`) | `S2A_RB_AUDIO_RENDERER_WAKE_GATE` | `[RB-AUDIO-WAKE]` |
 
 Relecture indépendante :
 - Deux relectures ont visé le lot, puis chaque défaut a été contre-vérifié à part. Neuf défauts sur 0619-0635 sont confirmés et corrigés dans leur patch : 0619, 0623, 0624, 0627 et 0630.
@@ -128,12 +129,12 @@ Relecture indépendante :
 - Les défauts de 0630 et la relecture des blocs d'arguments existent aussi dans l'amont.
 
 Contrôles faits ici :
-- série 0001-0637 appliquée sur l'épingle : arbre identique à la branche de travail ;
+- série 0001-0638 appliquée sur l'épingle : arbre identique à la branche de travail ;
 - identifiants des lignes ajoutées déclarés avant usage dans l'unité aplatie de `nvn_mtl.m`, sans incohérence de branche du préprocesseur ;
 - tests hôtes verts sous gcc 13 et clang 18 avec `-Werror` : `t_rb_promotion`, `t_rb_thermal_pacing`, `t_rb_working_set`, `t_rb_registration_plan`, `t_rb_spec_gate` et `t_gclimit` ;
 - vérifications locales, non commitées, des nouvelles règles pures (`rb_lane_duty.h`, `rb_promotion_hold_step`) et du test amont `t_tex3d_bridge` (16/16).
 
-Le C# touché (0633-0637) compile ici sans erreur en build managé .NET 10 (SDK 10.0.115) : `Ryujinx.Audio`, `Ryujinx.Audio.Backends.Apple`, `S2A.Services` et les tests amont `S2A.Services.Tests`. La compilation NativeAOT iOS et l'Objective-C ne se font qu'en CI. Moteur iPhoneOS compilé sur macOS 15 et 26 pour la version finale : [run 46388641490](https://github.com/TarbleFR/RewindBox/actions/runs/46388641490), framework sha256 `8951d99e…`. Non épinglé, non livré.
+Le C# touché (0633-0638) compile ici sans erreur en build managé .NET 10 (SDK 10.0.115) : `Ryujinx.Audio`, `Ryujinx.Audio.Backends.Apple`, `S2A.Services` et les tests amont `S2A.Services.Tests`. La compilation NativeAOT iOS et l'Objective-C ne se font qu'en CI. Moteur iPhoneOS compilé sur macOS 15 et 26 pour la version finale : [run 46388641490](https://github.com/TarbleFR/RewindBox/actions/runs/46388641490), framework sha256 `8951d99e…`. Non épinglé, non livré.
 
 0636 a été corrigé après une relecture indépendante : dans l'app, le compteur de crête de l'hôte ne transmettait pas la profondeur, et la reconstitution ne se déclenchait jamais. Un banc local, non commité, fait tourner le vrai `AudioProcessor.Wait` à travers la chaîne de l'hôte avec une sortie simulée :
 - 11 périodes rendues en plus en 300 ms ;
