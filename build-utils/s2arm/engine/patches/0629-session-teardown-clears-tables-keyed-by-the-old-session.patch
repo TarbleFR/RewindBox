@@ -25,7 +25,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_ses
      pool_session_reset();   // before the owners below: its pins would keep what they remove resident
      // No callbacks can touch these objects now. Drop descriptors first, then
      // texture/program owners, then no-copy memory-pool buffers.
-@@ -224,11 +234,17 @@ int nvn_be_shutdown_session(void) {
+@@ -225,11 +235,17 @@ int nvn_be_shutdown_session(void) {
      atomic_store(&g_rb_msaa_crop,0); g_rb_msaa_crop_count=g_rb_msaa_crop_bytes=0;
      rb_reuse_session_reset();   // RewindBox (patch 0071): the textures kept for reuse, the ring of finalized textures, the snapshot pools (nvn_mtl.m)
      nvn_hm_clear(&g_alias_seen, NULL); nvn_hm_clear(&g_tex_live, NULL);

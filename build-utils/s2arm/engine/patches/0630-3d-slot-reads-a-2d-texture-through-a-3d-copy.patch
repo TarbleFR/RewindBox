@@ -74,7 +74,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      r->alt = (void *)CFBridgingRetain(v); r->alt_of = (__bridge void *)t; r->alt_root = rb_tex_root(v, NULL); r->alt_type = (uint8_t)want; r->alt_rid = v.gpuResourceID._impl;
      r->alt_source_rid = registered ? r->view_rid : 0;
      *rid = r->alt_rid; return v;
-@@ -25224,6 +25234,57 @@ static void rb_dsnap_tess_writes(void) {
+@@ -25227,6 +25237,57 @@ static void rb_dsnap_tess_writes(void) {
  }
  static _Atomic int g_rb_fb_negative_option;
  static uint64_t g_rb_fb_negative_hits, g_rb_fb_negative_proofs;
@@ -132,7 +132,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
  static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_prepare (below) follows it with the fragment stage's mark
      g_draw_seq++; g_fb_n = 0; g_fbt.on = 0; g_fbt.fn = nil; g_fb_want_load = 0;
      fsig_tex_reset();   // RewindBox (patch 0067): the textures this draw samples are noted from here (fsig_tex_note)
-@@ -25247,7 +25308,8 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+@@ -25250,7 +25311,8 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
          } }
      if (!g_enc) memset(g_fb_dirty, 0, sizeof g_fb_dirty);   // no pass open: the last one ended and its writes are in memory (g_fb_dirty is only reset when a pass opens; a stale 1 sent the first self-sampling draw of the next pass to ④)
      if (g_fbc.forcing) { g_fbt.on = 1; memcpy(g_fbt.fx, g_fbc.fx, sizeof g_fbt.fx); g_fbt.fbmask = g_fbc.fbmask; memcpy(g_fbt.lmap, g_fbc.lmap, 8); g_fbt.fn = g_fbc.fn; return; }   // 双画检查的第二遍：强制 ⑤
@@ -142,6 +142,18 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      if (!pr || !pr->sh[1] || g_fz.active || g_defer_replaying) return;
      static _Atomic int depth_only_feedback;
      if (!R.rt.n && (!R.rt.depth ||
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -164,7 +164,7 @@ int nvn_be_shutdown_session(void) {
+     // texture/program owners, then no-copy memory-pool buffers.
+     for (int i = 0; i < g_ntreg; i++) {
+         treg_t *t = &g_treg[i];
+-        if (t->view) CFRelease(t->view); if (t->alt) CFRelease(t->alt);
++        if (t->view) CFRelease(t->view); if (t->alt) { if (t->alt_copy) res_remove((__bridge id)t->alt); CFRelease(t->alt); }   // RewindBox (patch 0630, as upstream S2Arm cfcbe629b): a 3D copy of its own is in the residency set
+         if (t->ar) CFRelease(t->ar); if (t->im) CFRelease(t->im);
+     }
+     rb_range_reset();
 diff --git a/graphics/nvn/gfx/nvn/nvn_tex3d_bridge.h b/graphics/nvn/gfx/nvn/nvn_tex3d_bridge.h
 new file mode 100644
 --- /dev/null

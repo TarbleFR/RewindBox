@@ -57,3 +57,14 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      }
      free(cache); free(wr);
      {   // RewindBox (patch 0312): what the registered IDs kept and the near misses, when they moved (every 300 frames at most: the frame hook)
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -168,6 +168,7 @@ int nvn_be_shutdown_session(void) {
+     nvn_hm_clear(&g_vc, vc_set_free);
+     nvn_hm_clear(&g_by_serial, session_resource_release);
+     nvn_hm_clear(&g_alias, session_resource_release);
++    g_rb_orph_skip = g_rb_orph_backoff = 0;   // RewindBox (patch 0623): the next session's first orphan passes run, whatever this one's last passes let go
+     nvn_hm_clear(&g_ghost, hm_rel);
+     // A subsequent hosted session may select different render options. Keep
+     // cumulative store counters monotonic for the 300-frame sampler.

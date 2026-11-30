@@ -30,7 +30,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
 diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
 --- a/graphics/nvn/gfx/nvn/nvn_session.inc
 +++ b/graphics/nvn/gfx/nvn/nvn_session.inc
-@@ -514,6 +514,7 @@ void nvn_be_begin_session(void) {
+@@ -515,6 +515,7 @@ void nvn_be_begin_session(void) {
      atomic_store(&g_rb_fi_native_pace,0);
      atomic_store(&g_rb_fi_budget_option,0); g_rb_fi_native_until=g_rb_fi_budget_holds=0;
      atomic_store(&g_rb_fi_backoff_option,0); g_rb_fi_hold_streak=0; g_rb_fi_ok_since=0;   // RewindBox (patch 0624)
