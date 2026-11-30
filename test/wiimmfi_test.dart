@@ -30,6 +30,8 @@ void main() {
   bool nandRecognized = true;
   bool? tlsFilesValid;
   bool cancelOnProtect = false;
+  // Answer of the Core's probe for RewindBox's patcher (ABI 8).
+  int? patchProbe;
   Future<int> Function(Map<dynamic, dynamic>)? nativeImport;
   List<Map<String, dynamic>>? picks;
   final calls = <String>[];
@@ -71,6 +73,7 @@ void main() {
           'revision': 0,
           'region': 'EUR',
         },
+        'wiimmfiPatchProbe' => patchProbe,
         _ => throw PlatformException(code: 'unexpected_call'),
       };
     });
@@ -91,6 +94,7 @@ void main() {
     nandRecognized = true;
     tlsFilesValid = null;
     cancelOnProtect = false;
+    patchProbe = null;
     nativeImport = null;
     picks = null;
     await store.clear();
@@ -199,6 +203,12 @@ void main() {
         'another public fixture',
       ),
     ))!;
+    final originalKart = (await tester.runAsync(
+      () => write(
+        'NeoStation/Dolphin/Library/wii/original-kart.iso',
+        'public fixture the mock Core calls original',
+      ),
+    ))!;
     final prepared = <bool?>[];
     Future<void> settle() async {
       // Imports deliberately keep an indeterminate progress animation alive.
@@ -293,6 +303,15 @@ void main() {
                         ),
                       ),
                       child: const Text('prepare-launch'),
+                    ),
+                    TextButton(
+                      onPressed: () async => prepared.add(
+                        await WiimmfiPanel.prepareLaunch(
+                          context,
+                          originalKart.path,
+                        ),
+                      ),
+                      child: const Text('prepare-original'),
                     ),
                   ],
                 ),
@@ -399,9 +418,10 @@ void main() {
       );
 
       await tapLabel(WiimmfiLocale.labels(const Locale('en'))['games']!);
-      expect(find.textContaining('Mario Kart Wii'), findsOneWidget);
+      // The catalog entry itself: the introduction also names the game.
+      expect(find.text('Mario Kart Wii'), findsOneWidget);
       await pad('button-0');
-      expect(find.textContaining('Mario Kart Wii'), findsNothing);
+      expect(find.text('Mario Kart Wii'), findsNothing);
       expect(find.byType(WiimmfiPanel), findsOneWidget);
 
       await tapLabel(WiimmfiLocale.labels(const Locale('en'))['advanced']!);
@@ -511,6 +531,35 @@ void main() {
           ),
         ),
         isNotNull,
+      );
+
+      // An original Mario Kart Wii: RewindBox prepares it itself, selected
+      // first, without the declaration of a patched copy or a computer, and
+      // the pending launch continues online.
+      patchProbe = 1;
+      final en = WiimmfiLocale.labels(const Locale('en'));
+      await tester.tap(find.text('prepare-original'));
+      await until(controlsReady);
+      expect(find.text(en['rewindboxPatch']!), findsOneWidget);
+      expect(find.text(en['rewindboxPatchSubtitle']!), findsOneWidget);
+      expect(find.text(en['patch']!), findsNothing);
+      expect(find.text(en['officialPatcher']!), findsNothing);
+      await pad('button-0');
+      expect(find.text(en['rewindboxPatchHelp']!), findsOneWidget);
+      await pad('button-0');
+      await until(() => prepared.length == 4);
+      expect(prepared, [null, false, true, true]);
+      expect(find.byType(WiimmfiPanel), findsNothing);
+      expect(
+        await tester.runAsync(
+          () async => WiimmfiService.preparedByRewindBox(
+            WiimmfiService.declarationFor(
+              await store.load(),
+              originalKart.path,
+            ),
+          ),
+        ),
+        true,
       );
       expect(parentActive, true);
       expect(tester.takeException(), isNull);
@@ -647,6 +696,10 @@ void main() {
         false,
       );
       tlsFilesValid = true;
+      // A declared copy launches online without RewindBox's patch.
+      final declaredPlan = await WiimmfiService.launchPlan(image.path);
+      expect((declaredPlan.online, declaredPlan.patch), (true, false));
+      expect(WiimmfiService.lastLaunchPreparation, 'declared');
       await image.writeAsString('modified public test bytes');
       await expectLater(
         WiimmfiService.prepareLaunch(image.path),
@@ -654,6 +707,62 @@ void main() {
       );
       // A different, undeclared game retains the ordinary offline launch route.
       expect(await WiimmfiService.prepareLaunch('undeclared.iso'), false);
+
+      // RewindBox's own patcher registers only what the Core recognizes as an
+      // original Mario Kart Wii; the image is never written.
+      for (final (answer, code) in [
+        (2, 'patchAlreadyWiimmfi'),
+        (-2, 'patchModified'),
+        (0, 'patchUnsupported'),
+        (-1, 'gameUnknown'),
+        (null, 'gameUnknown'),
+      ]) {
+        patchProbe = answer;
+        final refused = await write(
+          'NeoStation/Dolphin/Library/wii/refused-$answer.iso',
+          'public test bytes $answer',
+        );
+        await expectLater(
+          WiimmfiService.registerRewindBoxPatch(refused.path),
+          throwsA(isA<WiimmfiException>().having((e) => e.code, 'code', code)),
+        );
+        expect(WiimmfiService.declarationFor(await store.load(), refused.path), isNull);
+      }
+      patchProbe = 1;
+      final kart = await write(
+        'NeoStation/Dolphin/Library/wii/kart.iso',
+        'public original test bytes',
+      );
+      calls.clear();
+      expect(await WiimmfiService.patchProbe(kart.path), 'original');
+      // The answer for an unchanged file is reused: the Core reads ~8 MiB.
+      expect(await WiimmfiService.patchProbe(kart.path), 'original');
+      expect(calls.where((call) => call == 'wiimmfiPatchProbe').length, 1);
+      final kartProgress = <double>[];
+      await WiimmfiService.registerRewindBoxPatch(
+        kart.path,
+        onProgress: kartProgress.add,
+      );
+      expect(kartProgress, [0.0, 1.0]);
+      expect(await kart.readAsString(), 'public original test bytes');
+      final kartReceipt = WiimmfiService.declarationFor(await store.load(), kart.path)!;
+      expect(kartReceipt['patchVerification'], 'rewindboxOnTheFly');
+      expect(kartReceipt['patchRevision'], 1);
+      expect(kartReceipt['sha256'], isA<String>());
+      expect(WiimmfiService.preparedByRewindBox(kartReceipt), true);
+      final kartPlan = await WiimmfiService.launchPlan(kart.path);
+      expect((kartPlan.online, kartPlan.patch, kartPlan.notice), (true, true, null));
+      expect(WiimmfiService.lastLaunchMode, 'online');
+      expect(WiimmfiService.lastLaunchPreparation, 'rewindbox');
+      // The fingerprint still guards the registration.
+      await kart.writeAsString('replaced public test bytes');
+      await expectLater(
+        WiimmfiService.launchPlan(kart.path),
+        throwsA(isA<WiimmfiException>().having((e) => e.code, 'code', 'imageChanged')),
+      );
+      expect(WiimmfiService.lastLaunchPreparation, isNull);
+      final offlinePlan = await WiimmfiService.launchPlan(kart.path, requested: false);
+      expect((offlinePlan.online, offlinePlan.patch), (false, false));
     },
   );
 
@@ -937,6 +1046,39 @@ void main() {
       }, (key) => '<$key>'),
       isNot(contains('· <offlineRefused>')),
     );
+    // ABI 8: RewindBox's patch at the last online launch, named as such.
+    final patched = {
+      'abi': 8,
+      'nandRecognized': true,
+      'lastLaunch': 'online',
+      'lastPreparation': 'rewindbox',
+      'patchState': 3,
+      'lastGame': {'gameId': 'RMCP01', 'region': 'PAL'},
+    };
+    final patchedExport = WiimmfiService.diagnosticReport(patched);
+    expect(patchedExport['rewindboxPatch'], 'applied');
+    expect(patchedExport['lastPreparation'], 'rewindbox');
+    expect((patchedExport['game'] as Map)['patchVerification'], 'rewindboxOnTheFly');
+    expect(
+      WiimmfiPanel.diagnosticLines(patched, (key) => '<$key>'),
+      contains('· <patchApplied>'),
+    );
+    final refusedExport = WiimmfiService.diagnosticReport({
+      ...patched,
+      'patchState': -2,
+    });
+    expect(refusedExport['rewindboxPatch'], 'refused');
+    expect(
+      WiimmfiPanel.diagnosticLines({...patched, 'patchState': -2}, (key) => '<$key>'),
+      contains('· <patchRefused>'),
+    );
+    final declaredExport = WiimmfiService.diagnosticReport({
+      ...patched,
+      'lastPreparation': 'declared',
+      'patchState': 0,
+    });
+    expect(declaredExport['rewindboxPatch'], 'notRequested');
+    expect((declaredExport['game'] as Map)['patchVerification'], 'userDeclaredOfficial');
   });
 
   Future<File> selectSparseBackup() async {

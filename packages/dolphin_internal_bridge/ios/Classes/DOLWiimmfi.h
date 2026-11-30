@@ -9,7 +9,7 @@ static inline int32_t DOLWiimmfiABI() {
   return abi ? abi() : 0;
 }
 static inline bool DOLWiimmfiSupported() {
-  return DOLWiimmfiABI() == 7 &&
+  return DOLWiimmfiABI() == 8 &&
       dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_import") &&
       dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_nand_ready") &&
       dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_tls_ready") &&
@@ -18,7 +18,9 @@ static inline bool DOLWiimmfiSupported() {
       dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_configure") &&
       dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_import_progress") &&
       dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_cancel_import") &&
-      dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_interrupt_boot");
+      dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_interrupt_boot") &&
+      dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_patch_probe") &&
+      dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_request_patch");
 }
 static inline int32_t DOLWiimmfiDiagnostic(int32_t field) {
   // The linked Core cannot change in a process; the in-game line polls this.
@@ -61,6 +63,18 @@ static inline NSString* DOLWiimmfiStageLine(NSDictionary<NSString*, NSString*>* 
   if (parts.count) return [parts componentsJoinedByString:@" "];
   return steps[0].intValue == 2 ? (labels[@"wiimmfiStageSettings"] ?: @"Wii network settings read")
                                 : (labels[@"wiimmfiStageIdle"] ?: @"No game network activity yet");
+}
+// ABI 8, RewindBox's built-in Wiimmfi patch for Mario Kart Wii: 1 original
+// image RewindBox can patch, 2 already patched for Wiimmfi, 0 another game,
+// -1 unreadable, -2 Mario Kart Wii with modified files. Reads, never writes.
+static inline int32_t DOLWiimmfiPatchProbe(NSString* path) {
+  auto fn = reinterpret_cast<int32_t (*)(const char*)>(dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_patch_probe"));
+  return fn && path.length ? fn(path.fileSystemRepresentation) : -1;
+}
+// After a successful online configuration: boot the patched virtual disc.
+static inline int32_t DOLWiimmfiRequestPatch(bool enabled) {
+  auto fn = reinterpret_cast<int32_t (*)(int32_t)>(dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_request_patch"));
+  return fn ? fn(enabled ? 1 : 0) : 0;
 }
 static inline void DOLWiimmfiInterruptBoot() {
   auto fn = reinterpret_cast<void (*)()>(dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_interrupt_boot"));

@@ -237,12 +237,265 @@ int main() {
     print('PASS: shipped endpoint roles, steps and offline no-op x100; names and addresses stay unexported')
 
 
+def check_patch_engine():
+    """Run RewindBox's shipped Wiimmfi patcher on synthetic Mario Kart Wii files.
+
+    No game data: each region's main.dol is rebuilt from the shipped layout
+    with filler bytes and the original strings at the shipped offsets, and its
+    section hashes are computed here. The shipped tables are also checked
+    against addresses the Priiloader patch of Leseratte (a Wiimmfi developer)
+    writes, an independent source of the same patch.
+    """
+    core = (Path(__file__).resolve().parents[1] /
+            'packages/dolphin_internal_bridge/core/NeoStationWiimmfiPatch.inc').read_text()
+    begin = core.index('// WIIMMFI_PATCH_ENGINE_BEGIN')
+    block = core[begin:core.index('// WIIMMFI_PATCH_ENGINE_END', begin)]
+    program = r"""
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cctype>
+#include <cstdint>
+#include <cstring>
+#include <iterator>
+#include <string>
+#include <string_view>
+#include <vector>
+""" + block + r"""
+// Plain SHA-1 (FIPS 180-1) for the synthetic sections.
+std::array<uint8_t, 20> Sha1(const uint8_t* data, size_t size) {
+  uint32_t h[5] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0};
+  std::vector<uint8_t> m(data, data + size);
+  m.push_back(0x80);
+  while (m.size() % 64 != 56) m.push_back(0);
+  const uint64_t bits = uint64_t(size) * 8;
+  for (int i = 7; i >= 0; --i) m.push_back(uint8_t(bits >> (8 * i)));
+  const auto rol = [](uint32_t v, int n) { return (v << n) | (v >> (32 - n)); };
+  for (size_t chunk = 0; chunk < m.size(); chunk += 64) {
+    uint32_t w[80];
+    for (int i = 0; i < 16; ++i)
+      w[i] = uint32_t(m[chunk + 4 * i]) << 24 | uint32_t(m[chunk + 4 * i + 1]) << 16 |
+             uint32_t(m[chunk + 4 * i + 2]) << 8 | m[chunk + 4 * i + 3];
+    for (int i = 16; i < 80; ++i) w[i] = rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    for (int i = 0; i < 80; ++i) {
+      const uint32_t f = i < 20 ? (b & c) | (~b & d) : i < 40 ? b ^ c ^ d
+                       : i < 60 ? (b & c) | (b & d) | (c & d) : b ^ c ^ d;
+      const uint32_t k = i < 20 ? 0x5a827999 : i < 40 ? 0x6ed9eba1 : i < 60 ? 0x8f1bbcdc : 0xca62c1d6;
+      const uint32_t t = rol(a, 5) + f + e + k + w[i];
+      e = d; d = c; c = rol(b, 30); b = a; a = t;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+  }
+  std::array<uint8_t, 20> out{};
+  for (int i = 0; i < 20; ++i) out[i] = uint8_t(h[i / 4] >> (24 - 8 * (i % 4)));
+  return out;
+}
+uint32_t Target(uint32_t from, uint32_t instruction) {
+  assert((instruction & 0xfc000003u) == 0x48000000u);
+  uint32_t offset = instruction & 0x03fffffcu;
+  if (offset & 0x02000000u) offset |= 0xfc000000u;
+  return from + offset;
+}
+uint32_t AddressOf(const WiimmfiPatchRegion& r, uint32_t offset) {
+  for (const auto& s : r.sections)
+    if (s[2] && offset >= s[0] && offset < s[0] + s[2]) return s[1] + (offset - s[0]);
+  return 0;
+}
+bool Holds(const std::vector<uint8_t>& d, uint32_t offset, std::string_view text, size_t span) {
+  for (size_t i = 0; i < span; ++i)
+    if (d[offset + i] != (i < text.size() ? uint8_t(text[i]) : 0)) return false;
+  return true;
+}
+struct Expected { char id; uint32_t login, https, hooks[2], store; };
+// The probe's answers, as the bridge (DOLWiimmfiPatchProbe) and Dart read them.
+static_assert(kWiimmfiPatchOriginal == 1 && kWiimmfiPatchAlreadyWiimmfi == 2 &&
+              kWiimmfiPatchUnsupported == 0 && kWiimmfiPatchUnreadable == -1 &&
+              kWiimmfiPatchModified == -2 && kWiimmfiPatchFailed == -3 && kWiimmfiPatchApplied == 3);
+int main() {
+  // Independent facts: login URLs, kept "https://", hooks and store per region.
+  const Expected expected[] = {
+    {'P', 0x8027a400, 0x802a1468, {0x800ee3a0, 0x801d4efc}, 0x800ecaac},
+    {'E', 0x802760c0, 0x8029d128, {0x800ee300, 0x801d4e5c}, 0x800eca0c},
+    {'J', 0x80279da0, 0x802a0e08, {0x800ee2c0, 0x801d4e1c}, 0x800ec9cc},
+    {'K', 0x802682b0, 0x8028f470, {0x800ee418, 0x801d5258}, 0x800ecb24},
+  };
+  assert(WiimmfiPatchRegionFor("RMCP01") == &kWiimmfiRegionPal);
+  assert(WiimmfiPatchRegionFor("RMCK01") == &kWiimmfiRegionKor);
+  assert(!WiimmfiPatchRegionFor("RMCX01") && !WiimmfiPatchRegionFor("RSBE01") && !WiimmfiPatchRegionFor("RMCP"));
+  const WiimmfiPatchRegion& pal = kWiimmfiRegionPal;
+  for (size_t index = 0; index < std::size(kWiimmfiPatchRegions); ++index) {
+    const WiimmfiPatchRegion& shipped = *kWiimmfiPatchRegions[index];
+    const Expected& e = expected[index];
+    assert(shipped.letter == e.id && shipped.store_address == e.store);
+    assert(shipped.hooks[0] == e.hooks[0] && shipped.hooks[1] == e.hooks[1]);
+    // The update code differs from PAL only in its region addresses.
+    size_t differences = 0;
+    for (int i = 0; i < 64; ++i) differences += shipped.code[i] != pal.code[i];
+    assert(differences == (e.id == 'P' ? 0u : e.id == 'K' ? 9u : 3u));
+    assert(shipped.code[19] == 0 && shipped.code[63] == 0);
+    for (int i = 2; i < 7; ++i) assert(shipped.sections[i][2] == 0);  // T2-T6 free
+    // Rebuild a main.dol with the shipped layout; filler, then the strings.
+    size_t end = 0x100;
+    for (const auto& s : shipped.sections) if (s[2]) end = std::max<size_t>(end, s[0] + s[2]);
+    std::vector<uint8_t> dol(end);
+    for (size_t i = 0x100; i < end; ++i) dol[i] = uint8_t((i * 2654435761u) >> 13);
+    for (size_t i = 0; i < 18; ++i) {
+      WiimmfiWrite32(dol, i * 4, shipped.sections[i][0]);
+      WiimmfiWrite32(dol, 0x48 + i * 4, shipped.sections[i][1]);
+      WiimmfiWrite32(dol, 0x90 + i * 4, shipped.sections[i][2]);
+    }
+    WiimmfiWrite32(dol, 0xd8, shipped.bss[0]);
+    WiimmfiWrite32(dol, 0xdc, shipped.bss[1]);
+    WiimmfiWrite32(dol, 0xe0, shipped.entry);
+    size_t rel_end = 0, dol_sites = 0, login = 0, kept = 0;
+    for (size_t i = 0; i < shipped.site_count; ++i) {
+      const WiimmfiPatchSite& site = shipped.sites[i];
+      const std::string original = WiimmfiSiteOriginal(site);
+      assert(original.size() == site.length);
+      assert(WiimmfiSiteReplacement(site, shipped.letter).size() <= site.length);
+      if (site.flags & 1) {
+        ++dol_sites;
+        const uint32_t address = AddressOf(shipped, site.offset);
+        assert(address && AddressOf(shipped, site.offset + site.length) == address + site.length);
+        std::copy(original.begin(), original.end(), dol.begin() + site.offset);
+        dol[site.offset + site.length] = 0;
+        if (site.flags & 4) {
+          ++login;
+          assert(address == e.login + (site.server == 3 ? 0 : site.server == 1 ? 0x28 : 0x4c));
+        }
+        if ((site.flags & 8) && (address == e.https || address == e.https + 0xe20)) ++kept;
+      } else {
+        rel_end = std::max<size_t>(rel_end, site.offset + site.length + 1);
+      }
+    }
+    assert(login == 3 && kept == 2 && dol_sites > 30);
+    size_t second = 0, id = 0, store = 0, hook0 = 0, hook1 = 0;
+    assert(WiimmfiDolOffset(shipped, shipped.second_host, 4, &second));
+    assert(WiimmfiDolOffset(shipped, shipped.id_address, kWiimmfiIdSize, &id));
+    assert(WiimmfiDolOffset(shipped, shipped.store_address, 4, &store));
+    assert(WiimmfiDolOffset(shipped, shipped.hooks[0], 4, &hook0));
+    assert(WiimmfiDolOffset(shipped, shipped.hooks[1], 4, &hook1));
+    WiimmfiWrite32(dol, second, shipped.second_host_original);
+    WiimmfiPatchRegion region = shipped;  // the synthetic sections' own hashes
+    for (size_t i = 0; i < 18; ++i)
+      if (region.sections[i][2]) {
+        const auto digest = Sha1(dol.data() + region.sections[i][0], region.sections[i][2]);
+        std::copy(digest.begin(), digest.end(), region.sha1[i]);
+      }
+    // The shipped hashes are not the synthetic ones: refused, input untouched.
+    std::vector<uint8_t> untouched = dol;
+    assert(WiimmfiPatchDol(untouched, shipped, Sha1) == kWiimmfiPatchModified && untouched == dol);
+    // One changed byte anywhere in a section, a URL or the header: refused.
+    size_t url = 0;
+    for (size_t i = 0; i < shipped.site_count && !url; ++i)
+      if (shipped.sites[i].flags & 1) url = shipped.sites[i].offset + 2;
+    for (const size_t offset : {size_t{0x100}, end - 1, url, size_t{0xdc}}) {
+      assert(offset < dol.size());
+      std::vector<uint8_t> changed = dol;
+      changed[offset] ^= 1;
+      const std::vector<uint8_t> before = changed;
+      assert(WiimmfiPatchDol(changed, region, Sha1) == kWiimmfiPatchModified && changed == before);
+    }
+    std::vector<uint8_t> patched = dol;
+    assert(WiimmfiPatchDol(patched, region, Sha1) == kWiimmfiPatchApplied);
+    const size_t section = (end + 31) & ~size_t{31};
+    assert(patched.size() == section + 256);
+    assert(WiimmfiRead32(patched, 8) == section && WiimmfiRead32(patched, 0x50) == 0x80001000 &&
+           WiimmfiRead32(patched, 0x98) == 256);
+    assert(WiimmfiRead32(patched, second) == 0x60000000);
+    assert(Holds(patched, uint32_t(id), "RewindBox Wiimmfi patch r1                ", 42));
+    assert(WiimmfiRead32(patched, store) == 0x3bc00000);
+    assert(Target(shipped.hooks[0], WiimmfiRead32(patched, hook0)) == 0x80001000);
+    assert(Target(shipped.hooks[1], WiimmfiRead32(patched, hook1)) == 0x80001050);
+    for (int i = 0; i < 64; ++i) {
+      const uint32_t word = WiimmfiRead32(patched, section + 4 * i);
+      if (i == 19) assert(Target(0x80001000 + 4 * 19, word) == shipped.hooks[0] + 4);
+      else if (i == 63) assert(Target(0x80001000 + 4 * 63, word) == shipped.hooks[1] + 4);
+      else assert(word == shipped.code[i]);
+    }
+    for (size_t i = 0; i < shipped.site_count; ++i) {
+      const WiimmfiPatchSite& site = shipped.sites[i];
+      if (!(site.flags & 1)) continue;
+      assert(Holds(patched, site.offset, WiimmfiSiteReplacement(site, shipped.letter), site.length + 1u));
+    }
+    const char payload[] = {'h','t','t','p','s',':','/','/','m','a','i','n','.','n','a','s','.',
+                            'w','i','i','m','m','f','i','.','d','e','/','p', char(std::tolower(e.id))};
+    bool payload_found = false;
+    for (size_t i = 0; i < shipped.site_count; ++i)
+      if (shipped.sites[i].server == 2 && (shipped.sites[i].flags & 4))
+        payload_found = Holds(patched, shipped.sites[i].offset, std::string_view(payload, sizeof(payload)), 31);
+    assert(payload_found);
+    // Nothing else changed outside the patched places.
+    size_t other = 0;
+    for (size_t i = 0x100; i < end; ++i) other += patched[i] != dol[i];
+    assert(other > 0 && other < 2000);
+    // A patched main.dol reads as already prepared for Wiimmfi.
+    std::vector<uint8_t> again = patched;
+    assert(WiimmfiPatchDol(again, region, Sha1) == kWiimmfiPatchAlreadyWiimmfi && again == patched);
+    // StaticR.rel: the original strings at the shipped offsets.
+    std::vector<uint8_t> rel(rel_end + 64, 0x5a);
+    for (size_t i = 0; i < shipped.site_count; ++i) {
+      const WiimmfiPatchSite& site = shipped.sites[i];
+      if (site.flags & 1) continue;
+      const std::string original = WiimmfiSiteOriginal(site);
+      std::copy(original.begin(), original.end(), rel.begin() + site.offset);
+      rel[site.offset + site.length] = 0;
+    }
+    std::vector<uint8_t> rel_patched = rel;
+    assert(WiimmfiPatchRel(rel_patched, shipped) == kWiimmfiPatchApplied);
+    for (size_t i = 0; i < shipped.site_count; ++i) {
+      const WiimmfiPatchSite& site = shipped.sites[i];
+      if (site.flags & 1) continue;
+      assert(Holds(rel_patched, site.offset, WiimmfiSiteReplacement(site, shipped.letter), site.length + 1u));
+      if (site.server == 0) assert(Holds(rel_patched, site.offset, "http", site.length + 1u));
+    }
+    std::vector<uint8_t> rel_again = rel_patched;
+    assert(WiimmfiPatchRel(rel_again, shipped) == kWiimmfiPatchAlreadyWiimmfi && rel_again == rel_patched);
+    // wstrt --wc24 keeps the two WC24 URLs: still prepared for Wiimmfi.
+    std::vector<uint8_t> wc24 = rel_patched;
+    for (size_t i = 0; i < shipped.site_count; ++i) {
+      const WiimmfiPatchSite& site = shipped.sites[i];
+      if ((site.flags & 1) || !(site.flags & 2)) continue;
+      const std::string original = WiimmfiSiteOriginal(site);
+      std::fill(wc24.begin() + site.offset, wc24.begin() + site.offset + site.length + 1, 0);
+      std::copy(original.begin(), original.end(), wc24.begin() + site.offset);
+    }
+    assert(WiimmfiPatchRel(wc24, shipped) == kWiimmfiPatchAlreadyWiimmfi);
+    // A partly patched or foreign StaticR.rel is refused unchanged.
+    std::vector<uint8_t> mixed = rel;
+    for (size_t i = 0; i < shipped.site_count; ++i)
+      if (!(shipped.sites[i].flags & 1)) { WiimmfiWriteSite(mixed, shipped.sites[i], shipped.letter); break; }
+    const std::vector<uint8_t> mixed_before = mixed;
+    assert(WiimmfiPatchRel(mixed, shipped) == kWiimmfiPatchModified && mixed == mixed_before);
+    std::vector<uint8_t> short_rel(64, 0);
+    assert(WiimmfiPatchRel(short_rel, shipped) == kWiimmfiPatchModified);
+    assert(WiimmfiPatchClassify(kWiimmfiPatchApplied, kWiimmfiPatchApplied) == kWiimmfiPatchOriginal);
+    assert(WiimmfiPatchClassify(kWiimmfiPatchAlreadyWiimmfi, kWiimmfiPatchAlreadyWiimmfi) == kWiimmfiPatchAlreadyWiimmfi);
+    assert(WiimmfiPatchClassify(kWiimmfiPatchApplied, kWiimmfiPatchAlreadyWiimmfi) == kWiimmfiPatchModified);
+    assert(WiimmfiPatchClassify(kWiimmfiPatchAlreadyWiimmfi, kWiimmfiPatchApplied) == kWiimmfiPatchModified);
+  }
+}
+"""
+    with tempfile.TemporaryDirectory() as temp:
+        cpp = Path(temp) / 'patch.cpp'
+        cpp.write_text(program)
+        binary = Path(temp) / 'patch'
+        compiler = shutil.which('clang++') or shutil.which('c++')
+        subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', str(cpp), '-o', str(binary)],
+                       check=True)
+        subprocess.run([str(binary)], check=True)
+    print('PASS: shipped Wiimmfi patcher on synthetic main.dol/StaticR.rel x4 regions; '
+          'all-or-nothing, already-patched detection, tables match independent addresses')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--upstream', type=Path, required=True)
     root = parser.parse_args().upstream
     check_session_network_config(root)
     check_endpoint_roles()
+    check_patch_engine()
     top = (root / 'Source/Core/Core/IOS/Network/IP/Top.cpp').read_text()
     socket = (root / 'Source/Core/Core/IOS/Network/Socket.cpp').read_text()
     ioctl = function(top, 'std::optional<IPCReply> NetIPTopDevice::IOCtl(')

@@ -1371,6 +1371,8 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         // Wii network requests the Core refused because the last launch was
         // offline: the usual meaning of the game's error 50130. A count only.
         if (supported) status[@"offlineNetworkRefusals"] = @(DOLWiimmfiDiagnostic(12));
+        // RewindBox's patch at the last online launch: 3 applied, negative refused.
+        if (supported && self.wiimmfiLastCoreConfigured) status[@"patchState"] = @(DOLWiimmfiDiagnostic(13));
         // The iPhone's own Internet path, distinct from the service and the
         // game: the Wii stack needs IPv4. Coarse booleans only, on request.
         if ([args[@"includeNetworkPath"] boolValue]) status[@"networkPath"] = DOLWiimmfiNetworkPath();
@@ -1404,6 +1406,16 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         }
       }
       dispatch_async(dispatch_get_main_queue(), ^{ result(@(outcome)); });
+    });
+    return;
+  }
+  if ([call.method isEqualToString:@"wiimmfiPatchProbe"]) {
+    NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
+    NSString* gamePath = [args[@"gamePath"] isKindOfClass:NSString.class] ? args[@"gamePath"] : @"";
+    // Serial with launches: the image is read while no game owns the Core.
+    dispatch_async(_runtimeQueue, ^{
+      NSNumber* outcome = DOLWiimmfiSupported() && !self.dolphinController ? @(DOLWiimmfiPatchProbe(gamePath)) : nil;
+      dispatch_async(dispatch_get_main_queue(), ^{ result(outcome); });
     });
     return;
   }
@@ -1620,6 +1632,12 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       fail(@"wiimmfi.configuration_failed", @"Wiimmfi requires a recognized console NAND and an idle compatible Core.");
       return [self finishFailedLaunch:state];
     }
+    // An image registered for RewindBox's patch: the Core patches main.dol and
+    // StaticR.rel in a virtual disc, or refuses the online boot.
+    if (self.wiimmfiSession && [arguments[@"wiimmfiPatch"] boolValue] && DOLWiimmfiRequestPatch(true) != 1) {
+      fail(@"wiimmfi.patch_unavailable", @"The Dolphin Core could not prepare RewindBox's Wiimmfi patch.");
+      return [self finishFailedLaunch:state];
+    }
     // Wii/GameCube hash selection and award callbacks remain the authority.
     const BOOL raConfigured = neostation_dolphin_configure_achievements_session(
         raEnabled ? 1 : 0, raEnabled && [raConfiguration[@"hardcore"] boolValue] ? 1 : 0,
@@ -1831,6 +1849,10 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     }
     if ((launchFlags & 0x10) != 0) {
       fail(@"wiimmfi.identity_not_loaded", @"Dolphin did not load the imported console identity in the Wii session.");
+      return [self finishFailedLaunch:state];
+    }
+    if ((launchFlags & 0x20) != 0) {
+      fail(@"wiimmfi.patch_refused", @"RewindBox's Wiimmfi patch does not match this image; the online launch did not start.");
       return [self finishFailedLaunch:state];
     }
     if ((launchFlags & 0x1) != 0) state[@"jitArm64Initialized"] = @YES;

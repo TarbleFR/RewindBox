@@ -354,6 +354,23 @@ packages/dolphin_internal_bridge/ and related native helper code.
 
 ---
 
+WIIMMS SZS TOOLS (WSTRT) — MARIO KART WII WIIMMFI PATCH DATA
+
+Copyright Dirk Clemens (Wiimm) and contributors.
+
+Source (SZS 2.42a):
+https://github.com/Wiimm/wiimms-szs-tools/tree/246fdb38d7c2fb3054b8f8528e11dc8f17691750
+
+GPL-2.0-or-later ("either version 2 of the License, or (at your option) any
+later version"). packages/dolphin_internal_bridge/core/NeoStationWiimmfiPatch.inc
+contains data derived from project/src/lib-staticr.c: the server URL table,
+the original main.dol layout and section SHA-1 values, the second NAS host and
+patcher field addresses, and Wiimm's per-region Wiimmfi update code. RewindBox
+applies them in memory to the player's own Mario Kart Wii image at an online
+launch; it redistributes no game data and no update sent by the Wiimmfi server.
+
+---
+
 RPCS3 / XITRIX RPCS3 IOS — EMBEDDED PLAYSTATION 3 ENGINE
 
 NeoStation's canonical RPCS3 materialization path uses the XITRIX RPCS3 fork
