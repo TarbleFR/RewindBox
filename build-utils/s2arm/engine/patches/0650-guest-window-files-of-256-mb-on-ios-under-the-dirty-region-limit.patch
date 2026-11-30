@@ -1,0 +1,71 @@
+diff --git a/runtime/src/vawin.c b/runtime/src/vawin.c
+--- a/runtime/src/vawin.c
++++ b/runtime/src/vawin.c
+@@ -113,16 +113,36 @@ uint64_t s2a_guest_file_alloc(int *files, int *bad) {
+     if (bad) *bad = nb;
+     return sum;
+ }
+-// Each window file's size for a window of span bytes from S2A_GUEST_FILE_CHUNK_MB's value e (unset or empty: 1024): 0 = one file; at least GF_MIN_CHUNK, raised in whole MB so
+-//   that at most GF_MAX files make the window; not under span = one file (the result is then span). *bad = 1 when e is not a whole number of MB (the default is taken)
+-uint64_t s2a_guest_file_chunk(const char *e, uint64_t span, int *bad) {
+-    uint64_t mb = 1024; *bad = 0;
++// Each window file's size for a window of span bytes from S2A_GUEST_FILE_CHUNK_MB's value e (unset or empty: def_mb): 0 = one file; at least GF_MIN_CHUNK, raised in whole MB
++//   so that at most GF_MAX files make the window; not under span = one file (the result is then span). *bad = 1 when e is not a whole number of MB (the default is taken)
++uint64_t s2a_guest_file_chunk_def(const char *e, uint64_t span, uint64_t def_mb, int *bad) {
++    uint64_t mb = def_mb; *bad = 0;
+     if (e && *e) { char *end; errno = 0; unsigned long long v = strtoull(e, &end, 10); if (*end || errno || *e == '-') *bad = 1; else mb = v; }
+     if (!mb || !span || mb >= span >> 20) return span;
+     uint64_t c = mb << 20; if (c < GF_MIN_CHUNK) c = GF_MIN_CHUNK;
+     if ((span + c - 1) / c > GF_MAX) c = ((span + GF_MAX - 1) / GF_MAX + (1ull << 20) - 1) & ~((1ull << 20) - 1);
+     return c >= span ? span : c;
+ }
++uint64_t s2a_guest_file_chunk(const char *e, uint64_t span, int *bad) { return s2a_guest_file_chunk_def(e, span, 1024, bad); }   // patch 0036's default
++// RewindBox (patch 0650): the window files are 256 MB each on iOS, so that a file's dirty-region map can never fill. A write fault on a page of a mapped file tells the
++//   kernel's cluster layer (vm_fault -> vnode_pager_dirtied -> cluster_update_state, XNU bsd/vfs/vfs_cluster.c); past 8 clusters a file's dirty pages are kept in its sparse
++//   map, a hash of 256 KiB regions that holds at most 2,039 of them on an iOS kernel whose max_mem is under 8 GiB (DRT_HASH_LARGE_MODULUS; the 8,179-region table needs
++//   8 GiB, which iPhone17,2's 7,619 MB do not reach): 510 MB of one file. A 1 GB file whose dirty pages spread wider fills it, and from then on every newly dirtied region
++//   makes the faulting thread itself write one region to storage (sparse_cluster_add -> sparse_cluster_push -> cluster_push_now -> vnode_pageout with UPL_MSYNC), in the
++//   game's threads and counted in the process's own disk writes, with no pageout. IPA 855, 10-s [写盘] lines: 1.5 to 3.2 GB written per 10 s in five consecutive windows
++//   at the start of Zelda and of Fire Emblem (17.3 and 15.3 GB over their logs), 1.9 GB in Mario Kart World's first window. In those ten windows the machine paged out 0 to
++//   589 pages (10,054 in one), and the logical writes, which count a mapped file page once at its first write mapping (vm_fault.c, vmp_wpmapped), were 2.0 and 2.1 GB for
++//   13.2 and 11.5 GB written: the same regions written, dirtied again and written again. A 256 MB file spans 1,024 regions, under the limit
++//   whatever the game dirties: its dirty pages stay in memory until the system needs the memory (the pageout thread writes them then) or a sync asks for them. On a Mac the
++//   map keeps 8,179 regions from 4 GiB of memory (2 GB of a file): unchanged there. S2A_GUEST_FILE_CHUNK_MB, when set, wins; S2A_RB_GUEST_FILE_DRT=0: 1,024 MB as before
++static uint64_t rb_gf_default_mb(void) {
++#ifdef __IPHONE_OS_VERSION_MIN_REQUIRED
++    const char *e = getenv("S2A_RB_GUEST_FILE_DRT");
++    return e && !strcmp(e, "0") ? 1024 : 256;
++#else
++    return 1024;
++#endif
++}
+ // 开不开（纯函数，t_guest_file_auto 测）：e = S2A_GUEST_FILE；pool = 本款应用内存池；room = 起局时离系统给本进程的内存上限还剩多少（os_proc_available_memory，
+ //   0 = 不知道上限，Mac 恒传 0）；host = 宿主自身开销估计；margin = 余量。设了按设的（"0" 关、其余开）；没设 → 上限已知且「池 + 宿主开销 + 余量」装不下才开。
+ //   11-06 维护者：原先只比「池 > 剩余」，漏算宿主开销——DOOM Eternal 池 3285 MB、宿主约 2258 MB（Mac 同局足迹 5543 MB），足迹按池算装得下、实际已逼近上限。
+@@ -337,9 +357,10 @@ static void guest_file_map(void) {
+     //   Every file is made, unlinked and sized before any is mapped; any failure closes them all and leaves the window anonymous, as one file's did
+     //   (ported from nxnative guest_files_map, hle_svc.c:234-265)
+     const char *dir = td && *td ? td : "/tmp", *ce = getenv("S2A_GUEST_FILE_CHUNK_MB"); int cbad = 0, made = 0;
+-    uint64_t chunk = s2a_guest_file_chunk(ce, g_size, &cbad); int n = chunk ? (int)((g_size + chunk - 1) / chunk) : 0;
++    const uint64_t cdef = rb_gf_default_mb(); char cdesc[64]; snprintf(cdesc, sizeof cdesc, "unset, %llu", (unsigned long long)cdef);   // RewindBox (patch 0650)
++    uint64_t chunk = s2a_guest_file_chunk_def(ce, g_size, cdef, &cbad); int n = chunk ? (int)((g_size + chunk - 1) / chunk) : 0;
+     if (!n) { LOG("【红】RewindBox: guest files for a window of %llu bytes: nothing to map, the guest stays anonymous", (unsigned long long)g_size); return; }
+-    if (cbad) LOG("【红】RewindBox: S2A_GUEST_FILE_CHUNK_MB=%s is not a whole number of MB: the guest files take the default, 1024 MB each", ce);
++    if (cbad) LOG("【红】RewindBox: S2A_GUEST_FILE_CHUNK_MB=%s is not a whole number of MB: the guest files take the default, %llu MB each", ce, (unsigned long long)cdef);
+     char which[96] = "";
+     for (int k = 0; k < n; k++) {
+         uint64_t sz = k == n - 1 ? g_size - (uint64_t)k * chunk : chunk;
+@@ -366,9 +387,10 @@ static void guest_file_map(void) {
+     atomic_store_explicit(&g_gf_n, n, memory_order_release);
+     g_gfd = g_gf_fd[0];
+     LOG("客体内存文件后备：窗口 %#llx +%llu MB 映射到临时文件（已 unlink，稀疏），脏页不计进程实占（S2A_GUEST_FILE）", (unsigned long long)g_base, (unsigned long long)(g_size >> 20));
+-    if (n > 1) LOG("RewindBox: guest memory in %d files of %llu MB (the last %llu MB) in %s, one mapping each at contiguous addresses; S2A_GUEST_FILE_CHUNK_MB=%s (0 = one file)",
+-                   n, (unsigned long long)(chunk >> 20), (unsigned long long)((g_size - (uint64_t)(n - 1) * chunk) >> 20), dir, ce && *ce ? ce : "unset, 1024");
+-    else LOG("RewindBox: guest memory in one file (S2A_GUEST_FILE_CHUNK_MB=%s)", ce && *ce ? ce : "unset, 1024: not under the window");
++    if (n > 1) LOG("RewindBox: guest memory in %d files of %llu MB (the last %llu MB) in %s, one mapping each at contiguous addresses; S2A_GUEST_FILE_CHUNK_MB=%s (0 = one file; "
++                   "patch 0650: 256 on iOS, each file under the kernel's dirty-region limit; S2A_RB_GUEST_FILE_DRT=0: 1024)",
++                   n, (unsigned long long)(chunk >> 20), (unsigned long long)((g_size - (uint64_t)(n - 1) * chunk) >> 20), dir, ce && *ce ? ce : cdesc);
++    else LOG("RewindBox: guest memory in one file (S2A_GUEST_FILE_CHUNK_MB=%s)", ce && *ce ? ce : "unset: not under the window");
+     return;
+ undo:
+     for (int k = 0; k < made; k++) close(g_gf_fd[k]);

@@ -1,0 +1,124 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -8065,6 +8065,14 @@ int rb_spec_take_optional(void) {
+         rb_spec_park(ticket);
+     }
+ }
++// RewindBox (patch 0649): the optional work that reads or uploads ahead shares one budget, the governor's prefetch share. The neighbour read-ahead took at most
++//   half of it (rb_pa_reserve's limit), while the uploads ahead of patch 0640 had a cap of their own (512 MiB, beside a governor plan of at most 512 MiB in
++//   all): together they could hold more optional memory than the whole plan. Now the bytes uploaded ahead and not used yet are reserved in the same share,
++//   given back when the texture is used or finalized: the uploads ahead take what the pending neighbour reads leave of it, and the neighbour reads what the
++//   uploads ahead leave of their half. Required uploads and reads are never refused by it. S2A_RB_AHEAD_GOVERNED=0: the two caps as before
++static uint64_t rb_tp_held_bytes(void);   // rb_texture_prelist.inc
++static _Atomic int g_rb_ahead_gov_option;
++static int rb_ahead_governed(void) { return rb_pacing_setting(&g_rb_ahead_gov_option, "S2A_RB_AHEAD_GOVERNED"); }
+ static int rb_pa_reserve(uint64_t bytes, uint64_t limit) {
+     uint64_t old = atomic_load_explicit(&g_pa_pending, memory_order_relaxed), count;
+     do {
+@@ -8139,7 +8147,8 @@ static void rb_pool_ahead(const tex_t *t) {   // pkg_upload_'s thread, after its
+     dispatch_once(&once, ^{ g_rb_pool_ahead_q = dispatch_queue_create("rb.pool.ahead", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_DEFAULT, 0)); });
+     int bounded = rb_gov_on() || rb_pa_queue_budget_on();
+     uint64_t limit = bounded ? rb_pa_queue_limit() : 0;
+-    if (rb_gov_on()) { limit = MIN(limit,rb_gov_quota(RB_GOV_PREFETCH)/2); if (!limit) return; }
++    if (rb_gov_on()) { const uint64_t q = rb_gov_quota(RB_GOV_PREFETCH), held = rb_ahead_governed() ? rb_tp_held_bytes() : 0;   // RewindBox (patch 0649): less what the uploads ahead hold
++        limit = MIN(limit, MIN(q / 2, q > held ? q - held : 0)); if (!limit) return; }
+     atomic_fetch_add_explicit(&g_pa_tex, 1, memory_order_relaxed);
+     for (uintptr_t c = (uintptr_t)wb + ((lo - (uintptr_t)wb) & ~pm); c < hi; c += pm + 1) {
+         uintptr_t s = MAX(c, lo), x = MIN(c + pm + 1, hi);
+@@ -24869,7 +24878,7 @@ static void rb_mem_class_report(uint64_t frame, unsigned plan, int changed) {
+     MLOG("[RB-MEM-CLASS] frame=%llu tier=%u room_bytes=%lld footprint_bytes=%lld metal_logical_bytes=%llu "
+          "upload_cap=%llu slot_blocks=%llu keep=%llu ring_held=%llu ring_allocs=%llu ring_trims=%llu inflight_other=%llu kept_slot_batches=%llu "
+          "reuse=%llu/%llu depth=%llu/%llu colour=%llu/%llu spare=%llu/%llu speculative=%llu/%llu "
+-         "prefetch_pending=%llu/%llu registration_pending=%lld; owner ledgers, not footprint or Metal logical bytes",
++         "prefetch_pending=%llu/%llu registration_pending=%lld uploads_ahead=%llu stencil_planes=%llu; owner ledgers, not footprint or Metal logical bytes",
+          (unsigned long long)frame, plan & 3u, room == UINT64_MAX ? -1ll : (long long)room,
+          footprint == UINT64_MAX ? -1ll : (long long)footprint, (unsigned long long)rb_device_allocated_bytes(g_dev),
+          (unsigned long long)rb_gov_share(plan,RB_GOV_UPLOAD), (unsigned long long)slots, (unsigned long long)g_up_keep_bytes,
+@@ -24882,7 +24891,8 @@ static void rb_mem_class_report(uint64_t frame, unsigned plan, int changed) {
+          (unsigned long long)rb_cold_held, (unsigned long long)rb_texture_share(RB_CACHE_COLD),
+          (unsigned long long)atomic_load_explicit(&g_pa_pending,memory_order_relaxed),
+          (unsigned long long)rb_gov_share(plan,RB_GOV_PREFETCH),
+-         (long long)atomic_load_explicit(&g_pf_pend,memory_order_relaxed));
++         (long long)atomic_load_explicit(&g_pf_pend,memory_order_relaxed),
++         (unsigned long long)rb_tp_held_bytes(), (unsigned long long)g_rb_stencil_bytes);   // RewindBox (patch 0649)
+ }
+ static void rb_tex_budget_maintain(void) {
+     uint64_t frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -318,6 +318,7 @@ int nvn_be_shutdown_session(void) {
+     atomic_store(&g_rb_tail_cut_option,0); g_rb_tail_cut_saved=0;
+     atomic_store(&g_rb_cut_ahead_option,0); g_rb_cut_ahead=0;   // RewindBox (patch 0642)
+     atomic_store(&g_rb_attach_why_option,0);   // RewindBox (patch 0643): the counts of the ended session
++    atomic_store(&g_rb_ahead_gov_option,0);   // RewindBox (patch 0649)
+     atomic_store(&g_rb_pcut_option,0); os_unfair_lock_lock(&g_rb_pcut_lk); g_rb_pcut_n = 0; g_rb_pcut_total = g_rb_pcut_other = 0; memset(g_rb_cont_why, 0, sizeof g_rb_cont_why); os_unfair_lock_unlock(&g_rb_pcut_lk);   // RewindBox (patch 0648)
+     for (int i = 0; i < RB_LCW_OPS; i++) atomic_store(&g_rb_lcw_op[i], 0);
+     for (int i = 0; i < RB_COVW_N; i++) { atomic_store(&g_rb_covw_n[i], 0); atomic_store(&g_rb_covw_b[i], 0); }
+diff --git a/graphics/nvn/gfx/nvn/rb_texture_prelist.inc b/graphics/nvn/gfx/nvn/rb_texture_prelist.inc
+--- a/graphics/nvn/gfx/nvn/rb_texture_prelist.inc
++++ b/graphics/nvn/gfx/nvn/rb_texture_prelist.inc
+@@ -46,6 +46,8 @@ static rb_tp_key *g_rb_tp_fr, *g_rb_tp_run; static uint32_t g_rb_tp_nfr, g_rb_tp
+ static uint64_t g_rb_tp_fr_frame = UINT64_MAX, g_rb_tp_fr_b, g_rb_tp_sync_b, g_rb_tp_done_b, g_rb_tp_held_b, g_rb_tp_jb, g_rb_tp_jh, g_rb_tp_saved_ns;
+ static uint64_t g_rb_tp_lastf = UINT64_MAX, g_rb_tp_last_ns, g_rb_tp_last_cmp, g_rb_tp_gov_seen, g_rb_tp_gov_since, g_rb_tp_active_fp, g_rb_tp_line_at;
+ static double g_rb_tp_ema = 33.3; static int g_rb_tp_active, g_rb_tp_stopped, g_rb_tp_dirty, g_rb_tp_mem_held;
++static void rb_tp_held_move(uint64_t add, uint64_t sub) {   // RewindBox (patch 0649): g_rb_tp_held_b has one writer, the submit thread; the neighbour read-ahead reads it
++    uint64_t v = __atomic_load_n(&g_rb_tp_held_b, __ATOMIC_RELAXED) + add; v -= MIN(v, sub); __atomic_store_n(&g_rb_tp_held_b, v, __ATOMIC_RELAXED); }
+ enum { TPN_LOOK, TPN_UNLISTED, TPN_COLD, TPN_MADE, TPN_MADE_B, TPN_HIT_B, TPN_WAIT, TPN_DROP, TPN_G_MEM, TPN_G_LONG, TPN_G_SYNC, TPN_G_CMP, TPN_KEPT, TPN_N };
+ static uint64_t g_rb_tp_n[TPN_N];
+ 
+@@ -151,6 +153,7 @@ static void rb_tp_save(void) {   // submit thread or session end: this session's
+         free(seen.keys); free(seen.vals); free(run); free(prev);
+     } });
+ }
++static uint64_t rb_tp_held_bytes(void) { return __atomic_load_n(&g_rb_tp_held_b, __ATOMIC_RELAXED); }   // RewindBox (patch 0649): uploaded ahead, not used yet (the submit thread writes it)
+ static void rb_tp_line(uint64_t f) {   // every 300 frames, when anything moved (counts since the last line)
+     rb_tp_list *L = atomic_load_explicit(&g_rb_tp_list, memory_order_acquire); uint64_t any = g_rb_tp_nc | g_rb_tp_nr;
+     for (int i = 0; i < TPN_N; i++) any |= g_rb_tp_n[i];
+@@ -191,7 +194,7 @@ static void rb_tp_first_upload(const tex_t *t, NvPkg *pk) {   // tex_mtl_for_pas
+         if (g_rb_tp_nu == g_rb_tp_uc) { uint32_t c = g_rb_tp_uc ? g_rb_tp_uc * 2 : 1024; rb_tp_up *q = realloc(g_rb_tp_u, c * sizeof *q); if (q) { g_rb_tp_u = q; g_rb_tp_uc = c; } }
+         if (g_rb_tp_nu < g_rb_tp_uc) { g_rb_tp_u[g_rb_tp_nu] = (rb_tp_up){t->serial, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), t->L.size, 0, 0, 0};
+             nvn_hm_put(&g_rb_tp_uix, &t->serial, (void *)(uintptr_t)(g_rb_tp_nu + 1)); g_rb_tp_nu++; }
+-        g_rb_tp_held_b += t->L.size; g_rb_tp_done_b += t->L.size; g_rb_tp_n[TPN_MADE]++; g_rb_tp_n[TPN_MADE_B] += t->L.size;
++        rb_tp_held_move(t->L.size, 0); g_rb_tp_done_b += t->L.size; g_rb_tp_n[TPN_MADE]++; g_rb_tp_n[TPN_MADE_B] += t->L.size;
+         return;
+     }
+     uint64_t fp; if (rb_tp_fp(t, &fp)) rb_tp_demand(t, fp);   // its pages were just read: in memory
+@@ -201,7 +204,7 @@ static void rb_tp_hit(const tex_t *t, NvPkg *pk) {   // tex_mtl_for_pass (submit
+     pk->rb_pre = 2; rb_tp_demand(t, pk->rb_pre_fp);   // keeps the list alive: the frame's demand counts it as before
+     uintptr_t ix = (uintptr_t)nvn_hm_get(&g_rb_tp_uix, &t->serial);
+     if (ix && ix <= g_rb_tp_nu) { rb_tp_up *u = &g_rb_tp_u[ix - 1];
+-        if (!u->hit && !u->gone) { u->hit = 1; g_rb_tp_held_b -= MIN(g_rb_tp_held_b, u->bytes); g_rb_tp_n[TPN_HIT_B] += u->bytes; if (u->judged) g_rb_tp_jh += u->bytes; } }
++        if (!u->hit && !u->gone) { u->hit = 1; rb_tp_held_move(0, u->bytes); g_rb_tp_n[TPN_HIT_B] += u->bytes; if (u->judged) g_rb_tp_jh += u->bytes; } }
+ }
+ static void rb_tp_reg(const tex_t *t) {   // nvn_be_tex_init (the game's threads): no I/O, at most one copy under the lock
+     if (!rb_tp_on() || !rb_tp_eligible(t)) return;
+@@ -250,7 +253,7 @@ static void rb_tp_tick(void) {   // nvn_be_sub_commit, before the submission's u
+     if (g_rb_tp_jb >= RB_TP_JUDGE && g_rb_tp_jh * 10 < g_rb_tp_jb * 6) { __atomic_store_n(&g_rb_tp_stopped, 1, __ATOMIC_RELAXED);   // read by rb_tp_reg on the game's threads
+         MLOG("[rb-texpre] stopped: of %llu MiB uploaded ahead over %.0f s ago, %llu MiB were used; nothing more is uploaded ahead this session", (unsigned long long)(g_rb_tp_jb >> 20), RB_TP_AGE / 1e9, (unsigned long long)(g_rb_tp_jh >> 20)); return; }
+     for (uint32_t n = 0; n < RB_TP_SWEEP && g_rb_tp_nu; n++) { if (g_rb_tp_sweep >= g_rb_tp_nu) g_rb_tp_sweep = 0; rb_tp_up *u = &g_rb_tp_u[g_rb_tp_sweep++];
+-        if (!u->hit && !u->gone && !nvn_be_tex_is_live(u->ser)) { u->gone = 1; g_rb_tp_held_b -= MIN(g_rb_tp_held_b, u->bytes); } }
++        if (!u->hit && !u->gone && !nvn_be_tex_is_live(u->ser)) { u->gone = 1; rb_tp_held_move(0, u->bytes); } }
+     // looks: a candidate is ready once two looks found the same listed fingerprint (upstream); a look whose pages are not in memory waits
+     for (uint32_t n = 0; n < RB_TP_LOOKS && g_rb_tp_nc && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - now < RB_TP_LOOK_NS; n++) {
+         if (g_rb_tp_cur >= g_rb_tp_nc) g_rb_tp_cur = 0;
+@@ -281,6 +284,9 @@ static void rb_tp_tick(void) {   // nvn_be_sub_commit, before the submission's u
+     if (room == UINT64_MAX) { g_rb_tp_n[TPN_G_MEM]++; return; }   // not known yet: wait
+ #endif
+     uint64_t cap = MIN(L->bytes, (uint64_t)RB_TP_HELD), t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), b = 0, asked = 0; uint32_t i = 0, w = 0;
++    if (rb_gov_on() && rb_ahead_governed()) {   // RewindBox (patch 0649): within the governor's prefetch share, less the neighbour reads pending
++        const uint64_t q = rb_gov_quota(RB_GOV_PREFETCH), pend = atomic_load_explicit(&g_pa_pending, memory_order_relaxed);
++        cap = MIN(cap, q > pend ? q - pend : 0); }
+     for (; i < g_rb_tp_nr && b < RB_TP_MB && (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6 < RB_TP_MS && g_rb_tp_done_b < L->bytes; i++) {
+         rb_tp_cand *c = &g_rb_tp_r[i]; const tex_t *t = &c->t; uint64_t need = t->L.size;
+         if (!rb_tp_storage_ok(t)) continue;   // finalized, made by its use or its pool went: dropped
+@@ -316,7 +322,7 @@ static void rb_tp_session_end(void) {   // nvn_be_shutdown_session, after sessio
+     g_rb_tp_nfr = g_rb_tp_frc = g_rb_tp_nrun = g_rb_tp_runc = 0;
+     free(g_rb_tp_uix.keys); free(g_rb_tp_uix.vals); g_rb_tp_uix = (nvn_hmap){.klen = 8};
+     g_rb_tp_fr_frame = g_rb_tp_lastf = UINT64_MAX;
+-    g_rb_tp_fr_b = g_rb_tp_sync_b = g_rb_tp_done_b = g_rb_tp_held_b = g_rb_tp_jb = g_rb_tp_jh = g_rb_tp_saved_ns = 0;
++    g_rb_tp_fr_b = g_rb_tp_sync_b = g_rb_tp_done_b = g_rb_tp_jb = g_rb_tp_jh = g_rb_tp_saved_ns = 0; __atomic_store_n(&g_rb_tp_held_b, 0, __ATOMIC_RELAXED);
+     g_rb_tp_last_ns = g_rb_tp_last_cmp = g_rb_tp_gov_seen = g_rb_tp_gov_since = g_rb_tp_active_fp = g_rb_tp_line_at = 0; g_rb_tp_ema = 33.3;
+     g_rb_tp_active = g_rb_tp_stopped = g_rb_tp_dirty = g_rb_tp_mem_held = 0; memset(g_rb_tp_n, 0, sizeof g_rb_tp_n);
+     atomic_store(&g_rb_tp_asked, 0); atomic_store(&g_rb_tp_option, 0); atomic_store(&g_rb_tp_ahead_option, 0);   // read again by the next session
