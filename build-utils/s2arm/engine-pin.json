@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "065b26d10e84aec7a3a21777f3b5ebd3d0a03f391302992b64f141e226fdfacf",
+  "packagedFingerprint": "c4a2b7552fd3f2babb385a805eb197cf62626241bb33df4ea34053d80aa73348",
   "producers": {
     "engine": {
-      "run": 46287773748,
+      "run": 46401398217,
       "attempt": 1,
-      "artifact": 15321184407,
-      "name": "s2arm-engine-framework-cfcb7e17c24f91dda76c15ea0a58c6d58cf5386f",
-      "bytes": 25773057,
-      "sha256": "7529e93509ab6b29a5a2839cce18cffa81df218d458beab672033ab02af62cf5",
-      "headSha": "cfcb7e17c24f91dda76c15ea0a58c6d58cf5386f",
+      "artifact": 15371391543,
+      "name": "s2arm-engine-framework-a8e65b2d9fbece8e7dc79a333d00fe89eb226883",
+      "bytes": 25786765,
+      "sha256": "591cdd0d177092160fdf8379febcefedd7e43f0331373adb7d30d19d3b4585ab",
+      "headSha": "a8e65b2d9fbece8e7dc79a333d00fe89eb226883",
       "headBranch": "Claude",
-      "expiresAt": "2026-12-29T17:27:09Z",
+      "expiresAt": "2026-12-30T10:47:00Z",
       "members": {
-        "S2ArmEngine.framework.zip": "ff001470da6800eeb7a2a7403bb03407fc82f9522daf93eab7deb6d53668edc0",
-        "NS2Pro.framework.zip": "e7db16d7c0d3e205dc62fc596e1ab8933dc1f34ea9ff26a6cfc3c2147f7b52b3"
+        "S2ArmEngine.framework.zip": "79f9f5f24e5b23388cbd195b34c135dfa82ea7496018e735453684d6f6629923",
+        "NS2Pro.framework.zip": "c7471cdbc2b28a53b9b8d9e20bd12fc3370a756d39f5a05e3d2d5c7cb33e3292"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "7529e93509ab6b29a5a2839cce18cffa81df218d458beab672033ab02af62cf5",
+    "engine": "591cdd0d177092160fdf8379febcefedd7e43f0331373adb7d30d19d3b4585ab",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "65fe03288948ea9727d7fabbba58eb24ffb57b423971c12d676ea823ee1d77e2",
-      "bytes": 116937472,
-      "fingerprint": "065b26d10e84aec7a3a21777f3b5ebd3d0a03f391302992b64f141e226fdfacf"
+      "sha256": "679e4f76bb18d5f572149ac4f406f245519005841928224be1620e42948a194e",
+      "bytes": 116961112,
+      "fingerprint": "c4a2b7552fd3f2babb385a805eb197cf62626241bb33df4ea34053d80aa73348"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "53fdec3ca202e9176b0aa9973476b1802096931845cd78ae8a3e1a66333d2014",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 46287773748,
+      "run": 46401398217,
       "attempt": 1,
-      "head_sha": "cfcb7e17c24f91dda76c15ea0a58c6d58cf5386f",
+      "head_sha": "a8e65b2d9fbece8e7dc79a333d00fe89eb226883",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -2590,11 +2590,91 @@
         {
           "name": "0618-tessellated-draws-stale-depth-snapshots-as-other-draws.patch",
           "sha256": "f27a93ff002c9ed971153c9ed4f6ad330a520b14d11cc8da263464e5276a629e"
+        },
+        {
+          "name": "0619-shader-lanes-recheck-policy-and-rest-while-the-game-draws.patch",
+          "sha256": "0f6a2df971adb7a959cccf2c040e3ee1bb5e51552021ee5f75edbc7e6f404769"
+        },
+        {
+          "name": "0620-gc-generation-zero-budget-holds-a-translation.patch",
+          "sha256": "9856ce287b4d791f049214bdda3ac8fee31cbd7af54ff7619aa06da770f00749"
+        },
+        {
+          "name": "0621-metal-working-set-test-on-the-graphics-ledger.patch",
+          "sha256": "97d343b863b98226448dd0de78f7e72c59085df57fc51ce72d5d74e56168a1e4"
+        },
+        {
+          "name": "0622-snapshot-pools-keep-the-last-two-frames-working-set.patch",
+          "sha256": "1b2df7a718181e9619a653042e18a604f33b3b328be3d78182c209d8a281b2de"
+        },
+        {
+          "name": "0623-unproductive-orphan-texture-passes-back-off.patch",
+          "sha256": "7958ca5fc6572bc802361baf670b48ab6587aa767dec015b0cc1d6a768defe5d"
+        },
+        {
+          "name": "0624-interpolation-budget-hold-keeps-cost-and-backs-off.patch",
+          "sha256": "d223e40c219d86cf18cae772dcbff198a0d98873ebb3212a9d5d701646af5f69"
+        },
+        {
+          "name": "0625-exact-30hz-link-only-while-the-game-holds-30.patch",
+          "sha256": "f6c5b8d2e845786bdf916dfe46c157559a75ca9521c19f257b634090b56d40e3"
+        },
+        {
+          "name": "0626-player-list-rows-take-vertex-padding-at-prewarm.patch",
+          "sha256": "b25b6f35e507c104949993be9b697229566c2c7998deb2f4b404478934fb05f7"
+        },
+        {
+          "name": "0627-pool-tables-copy-on-write-and-unwritten-target-refresh.patch",
+          "sha256": "7da4876faf28f2846031d9452adb12fbcb345dd332845a3944ee0c82ad921e3f"
+        },
+        {
+          "name": "0628-ios-archive-writer-takes-no-file-lock.patch",
+          "sha256": "a1d45c531d9ac510ff260cdfdf3f302d01f7fc996f41e38c6c51247139e5eecc"
+        },
+        {
+          "name": "0629-session-teardown-clears-tables-keyed-by-the-old-session.patch",
+          "sha256": "e70d0cf8a1595050a7a9de0ce6fe03da48500ca2b1b54b76b9c9de76e715fce5"
+        },
+        {
+          "name": "0630-3d-slot-reads-a-2d-texture-through-a-3d-copy.patch",
+          "sha256": "06494172023745848a11ff40d1d070d3eadf18aa9e56d9e7cf9c4c0e59cbede0"
+        },
+        {
+          "name": "0631-waiting-clears-cross-push-constant-updates.patch",
+          "sha256": "4a77d39068c52984bb3684deb18ae470ddb2a59ba53f62f72703be54ef79c340"
+        },
+        {
+          "name": "0632-span-unprotect-claims-a-page-after-waiting-out-its-busy-state.patch",
+          "sha256": "0678d893ee968b1799f1511f5907c48239515a2b1ee3d9a2980d9b470077b36e"
+        },
+        {
+          "name": "0633-audio-renderer-work-buffer-wired.patch",
+          "sha256": "4793cec49aca466ad52e05e1a9077dd9c69a18b5e00d5a730e07988b19fffedc"
+        },
+        {
+          "name": "0634-audio-scheduling-lines-reach-host-log.patch",
+          "sha256": "a332fa8ad71cfa61e5975f39c18713768e9ccd642a5b97d35d5fcbbcc7b630aa"
+        },
+        {
+          "name": "0635-audio-flush-hands-playing-buffers-back-through-the-release-ring.patch",
+          "sha256": "b0b399d7f9cc353f3b53e88d71aedb443e6d39bd695b8e6f46bd2c37f8e5f179"
+        },
+        {
+          "name": "0636-audio-renderer-refills-output-cushion-after-stall.patch",
+          "sha256": "7b4d99d026e2b99467dae34eb343501a756576eb61ce6cd1c1769093e8722cb0"
+        },
+        {
+          "name": "0637-audio-report-counts-guard-silence-apart.patch",
+          "sha256": "7227b79b2ff1f1a5ee7cfa109e6e5478599de10bc1cb8612291f012ec71928b6"
+        },
+        {
+          "name": "0638-renderer-output-sessions-no-longer-wake-the-audio-manager.patch",
+          "sha256": "f4505a698604af75876656a05c68913ca332d3a4c32f4b55f493c5302b0268af"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "ff001470da6800eeb7a2a7403bb03407fc82f9522daf93eab7deb6d53668edc0",
-        "NS2Pro.framework.zip": "e7db16d7c0d3e205dc62fc596e1ab8933dc1f34ea9ff26a6cfc3c2147f7b52b3"
+        "S2ArmEngine.framework.zip": "79f9f5f24e5b23388cbd195b34c135dfa82ea7496018e735453684d6f6629923",
+        "NS2Pro.framework.zip": "c7471cdbc2b28a53b9b8d9e20bd12fc3370a756d39f5a05e3d2d5c7cb33e3292"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
