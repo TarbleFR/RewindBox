@@ -419,8 +419,16 @@ exportée, deux sessions SVC invitées dans une app iOS ARM64 (simulateur iOS 26
 artefact `15331104133` (`fac994e8…`), binaire iOS arm64 `e7cfaef7…`, simulateur `0159ae9b…`. La carte des
 symboles de l'artefact contient le nouveau code, y compris la partie HLE que Linux ne compile pas
 (`SurfaceFlinger.WaitFrameFence`, `SynchronizationManager.RegisterHostCallbackOnSyncpoint`,
-`SyncManager.IsSignaled`, `FenceHolder.IsSignaledNoWait`). Non épinglé : le pin reste `e335f9f1` (IPA 855).
-Tests des adaptateurs antérieurs qui partagent un fichier avec le lot, avant et après : voir §6.6.
+`SyncManager.IsSignaled`, `FenceHolder.IsSignaledNoWait`). Tests des adaptateurs antérieurs qui partagent un
+fichier avec le lot, avant et après : voir §6.6.
+
+**G — candidat de la phase 3** : build-smoke
+[46367413965](https://github.com/TarbleFR/RewindBox/actions/runs/46367413965) réussi sur `1621cc90` (les deux lots et
+la correction de la course, §6.3 point 4) : mêmes étapes (NativeAOT iOS et simulateur, ABI exportée, deux sessions
+SVC invitées dans une app iOS ARM64 sur simulateur iOS 26.5, fermeture et support libéré) ; artefact `15354260158`
+(`b933dc21…`), binaire iOS arm64 `bf244dc5…` (39 310 840 octets), simulateur `ba984f0c…` ; les symboles des deux lots
+y sont (`CallHostWaiters`, `ReleaseQueuedSyncpointsToHost`, `TextureGroup.NoteGpuThreadFlush`, …). Le build
+46315399219 (premier lot seul) est remplacé par celui-ci. Non épinglé : le pin reste `e335f9f1` (IPA 855).
 
 **Non vérifié, à mesurer** : que le jeu interroge bien son fence sans bloquer dessus (indice : dans plus d'une
 image sur deux, sa lecture arrive avant même la soumission du tampon de commandes de la copie, donc juste après le
