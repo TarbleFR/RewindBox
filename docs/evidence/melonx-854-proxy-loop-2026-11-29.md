@@ -965,5 +965,6 @@ configuration graphique du titre.
   binaire iOS contient `HostFrameConstraint.Update/Hold/Release`, `TextureArray.SwapMember/TakeByHolders/OnMemberViewDisposed`,
   `TextureStorage.UsedThroughArrays`, `MainLookupLockWait` et `GuestFlushWaits`. Épinglé pour l'IPA 858 (remplace `1621cc90`) ;
   vérification locale du composant par la recette : producteur authentifié, identité (306 adaptations) et preuves conformes.
-  Aucune partie, ni FPS, mesurés.
+  Aucune partie, ni FPS, mesurés. **Livré dans l'IPA privée 858** ([run 46496552902](https://github.com/TarbleFR/RewindBox/actions/runs/46496552902),
+  [reçu](rewind858/delivery.json)) ; la validation iPhone du § 9.7 reste à faire.
 
