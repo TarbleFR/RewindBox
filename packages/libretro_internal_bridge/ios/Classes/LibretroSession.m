@@ -1357,8 +1357,11 @@ static BOOL LibretroExtendedControllerConnected(void) {
   _presenter.coreFPS = (float)(av.timing.fps > 1.0 ? av.timing.fps : 60.0);
   // Azahar's internal resolution is usually above the screen's: its minified
   // screens are averaged rather than decimated (the smoothing setting still
-  // decides enlargements). Other cores keep their sampling.
-  _presenter.linearMinification = [_configuration.coreId isEqualToString:@"azahar"];
+  // decides enlargements). DeSmuME likewise: at 2560x1920 a screen is drawn
+  // 1.5 to 2 times smaller on the phone, and nearest sampling kept one of its
+  // pixels out of two to four. Other cores keep their sampling.
+  _presenter.linearMinification = [_configuration.coreId isEqualToString:@"azahar"] ||
+                                  [_configuration.coreId isEqualToString:@"desmume"];
   BOOL shadersAvailable = YES;
   if (_host.usesHardwareRendering) {
     BOOL prepared = NO;

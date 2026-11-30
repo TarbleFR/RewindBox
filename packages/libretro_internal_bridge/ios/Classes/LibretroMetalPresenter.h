@@ -50,10 +50,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// Linear (YES) or nearest (NO) sampling when no preset is active; a preset
 /// uses its own filter.
 @property(atomic, assign) BOOL smooth;
-/// NO (the default): `smooth` decides for every screen. YES (Azahar): a
-/// screen of the standard picture drawn smaller than its texels along both
-/// of its axes is sampled linearly whatever `smooth`, which then decides
-/// enlargements only. Nearest sampling would keep one internal-resolution
+/// NO (the default): `smooth` decides for every screen. YES (Azahar and
+/// DeSmuME): a screen of the standard picture drawn smaller than its texels
+/// along both of its axes is sampled linearly whatever `smooth`, which then
+/// decides enlargements only. Nearest sampling would keep one internal-resolution
 /// pixel out of several and drop the others instead of averaging them.
 @property(atomic, assign) BOOL linearMinification;
 /// Display aspect of the whole core image (retro_game_geometry).
