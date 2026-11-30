@@ -968,3 +968,97 @@ configuration graphique du titre.
   Aucune partie, ni FPS, mesurés. **Livré dans l'IPA privée 858** ([run 46496552902](https://github.com/TarbleFR/RewindBox/actions/runs/46496552902),
   [reçu](rewind858/delivery.json)) ; la validation iPhone du § 9.7 reste à faire.
 
+
+## 10. Phase 7 — IPA 858 : gels de compilation et variantes d'état dynamique (30 novembre 2026)
+
+Données : journaux privés de l'IPA 858 (Hogwarts Legacy, PID 6707, 200 s ; cœur `ad4bc65a`, phases 4 à 6). Retour du
+mainteneur : jeu lent dans certains environnements, saccades et gels pendant l'exploration ou après des actions,
+améliorations insuffisamment perceptibles. Piles des gels symbolisées avec la carte de l'artefact `15414740305`.
+**Aucune mesure iPhone des changements ci-dessous.**
+
+### 10.1 Ce que dit 858
+
+| Relevé (zones lourdes, t ≥ 60 s sauf mention) | 857 | 858 |
+| --- | --- | --- |
+| FPS du jeu, médiane | 18,25 | 18,1 (session : moyenne 19,1 ; p50/p95/p99 33/100/217 ms ; gels de 6,4 et 4,8 s) |
+| Fil de rendu hôte occupé par image | ≈ 18,4 ms | 14,7 ms (21,7 dans les fenêtres lentes) : lot C efficace |
+| Part sur cœurs P : fils de rendu et GPU hôtes / fils du jeu | 52–60 % / 41–52 % | 100 % (priorité 97) / 35–50 % : lot B actif, FPS inchangés |
+| GPU occupé | 29–30 % | 31 % (17 ms par image) ; 85 passes de rendu et ≈ 36 000 descripteurs écrits par image |
+| Mémoire | 4,0–4,7 Go, 4–9 % libres | 4,4–4,8 Go, 5 % libres, 9 000–22 000 pages décompressées/s, attente d'un cœur 147–223 % |
+
+- **Le goulot est la chaîne du jeu**, pas le fil de rendu : le fil GPU hôte attend le jeu 39,7 ms par image. Le
+  `<RenderThread 1>` du jeu attend des relectures de tampons écrits par le GPU (`BufferModifiedRangeList.WaitForAndFlushRanges`)
+  1,0 à 3,5 s par fenêtre de 5 s, soit ≈ 10–20 ms par image : la plage attendue partage la page de 4 Kio de l'accès
+  (pas seulement la page suivie de 16 Kio), 3 à 4 attentes réelles par image de 5 à 25 ms chacune.
+- **Gels** : F2 (6,1 s) — le fil de rendu attend dans `WaitForPipelineAtDraw` (un dessin dans une cible que l'image ne
+  régénère pas, qui ne peut pas être sauté), le worker de pipelines (QoS par défaut, 31) attend Metal dans
+  `TryCreateFromMainCache` sous le verrou du cache principal, le fil Demand attend ce verrou, le fil GPU dort sur la file
+  pleine et les fils du jeu attendent le GPU. En fin de session, une compilation de worker prend 1 à 16 s (13 en 12,2 s
+  sur une minute), sous 5 % de mémoire libre.
+- **Variantes** : 22 états nouveaux en jeu, dont 18 (3 920 ms de création) ne diffèrent de l'état le plus proche de leur
+  programme que par le cull, l'écriture ou la comparaison de profondeur ou le stencil (2/2/4/11) ; 16 ont été compilés
+  pour un dessin sauté (trou dans l'image), 6 par un dessin qui les a attendus. Le critère de la phase 6 (§ 9.6 : « à
+  reprendre si les créations tardives persistent après la phase 5 ») est rempli.
+- **GC** : gen1 de 60 à 180 ms toutes les 4–6 s, gen0 de 20 à 40 ms, un GC de fond avec 548 ms de pause initiale ;
+  ≈ 11,4 Mo/s alloués (fil GPU 5,5, fil de rendu 3,1).
+- Correction de lecture : les 1 263 ms/s de `graphicsPipelineBuild` comprennent l'attente en file des rejeux (201 s
+  cumulées), pas 1,26 cœur de compilation ; les compilations réelles font ≈ 16 s sur la session.
+
+### 10.2 Lots du cœur suivant (`460545af`)
+
+**A — `adapt_extended_dynamic_state`** (Hogwarts Legacy, clé `extendedDynamicState`, vraie par défaut) : chaque pipeline
+graphique déclare dynamiques `CULL_MODE`, `FRONT_FACE`, `DEPTH_TEST_ENABLE`, `DEPTH_WRITE_ENABLE`, `DEPTH_COMPARE_OP`,
+`STENCIL_TEST_ENABLE` et `STENCIL_OP` (`VK_EXT_extended_dynamic_state`, déjà activée pour le pas des tampons de sommets ;
+Metal garde aussi ces états hors de l'objet pipeline). Leurs bits de clé (Id6 24–52, 56, 58, 59, 61) restent à 0 chez
+tous les producteurs sous un seul prédicat fixé à la création du périphérique : dessins, préchauffages
+(`ToVulkanPipelineState`) et rejeux du journal (`Schedule` : les anciens enregistrements qui ne différaient que par ces
+états ne donnent plus qu'une clé). `PipelineBase` garde les valeurs vivantes et les enregistre par les points d'entrée
+EXT avant la liaison quand elles changent, et dans chaque tampon de commandes ; écriture profondeur/stencil de la passe et
+`DrawTexture` lisent les valeurs vivantes. Attendu : plus aucun état nouveau « cull, depth, stencil » dans la ligne des
+causes de variantes, moins de dessins sautés et d'attentes de compilation à l'exploration et après les actions.
+
+**B — `adapt_draw_wait_priority`** (Hogwarts Legacy, clé `drawWaitPriority`, vraie par défaut) : la tâche du
+planificateur derrière l'enveloppe qu'un dessin attend (compilation d'un dessin sauté, préchauffage) est retrouvée, et
+l'attente la place en tête de la file « demand » (elle gardait sa place FIFO derrière toutes les compilations demandées
+avant elle) ; tant qu'un dessin attend un élément que le planificateur tient, les workers ne prennent que des
+compilations demandées et le fil Demand ne démarre rien d'avance ; un worker qui exécute une compilation demandée passe
+en QoS interactive le temps de celle-ci (la requête au compilateur Metal porte cette QoS). Ligne des étapes de rendu :
+« awaited compiles moved first », « worker turns held for a draw », « worker compiles raised ». Attendu : une attente de
+dessin dure une compilation, pas la file devant elle ; gels plus rares et plus courts.
+
+### 10.3 Examinés, non livrés
+
+| Levier | Constat | Raison |
+| --- | --- | --- |
+| Compilation de la tâche attendue sur le fil de rendu (vol) | le verrou du cache principal est tenu pendant la compilation Metal d'un worker (F2) | même attente ; le cache d'un worker n'est pas utilisable hors de son fil |
+| Allocations du fil GPU (liaisons ≈ 82 o par appel, deltas de tableaux ≈ 25 Ko par appel) | les deltas créent surtout des textures (flux de la zone) | sources des liaisons non localisées sans profil d'allocation |
+| Attentes de relecture du jeu (10–20 ms par image) | plage écrite par le GPU dans la page de l'accès | écrivain (copie, stockage compute/fragment, effacement) et nature de l'accès (lecture ou écriture) non journalisés : diagnostic à ajouter |
+| Contrainte de temps des fils hôtes (lot B de la phase 6) | FPS inchangés, parts P des fils du jeu −2 à −7 points | ni gain ni perte établis ; conservée, essai A/B par `"hostFrameConstraint": false` |
+| Budgets GC (`GCgen0size`, limite dure du tas) | gen0 déjà à 64 Mio, borne de 85 % non réglable (§ 7.2) | pas de nouveau levier sans GC recompilé |
+| Préremplissage des tampons Metal par MoltenVK | encodage déplacé sur le fil de rendu | charge accrue sur un maillon de la chaîne |
+
+### 10.4 Validation iPhone demandée (prochaine IPA)
+
+Même sauvegarde et même trajet que 858 (zone lourde après le chargement de t ≈ 57 s), journaux performance, core, launch
+et stderr :
+1. A : ligne « Pipeline variant causes » sans groupe cull/depth/stencil ; « states new to their program in play » et
+   « compiled for a skipped draw » en baisse ; **aucune surface en trop ou manquante** (ombres, décalcomanies, interface
+   masquée, effets au stencil) par rapport à 858.
+2. B : « draws that waited for a compile » et leurs millisecondes, « awaited compiles moved first », « worker compiles
+   raised » ; gels (`[MeloNX:freeze]`, `[MeloNX:stall]`) plus courts.
+3. FPS des zones lourdes, intervalles > 50 et > 100 ms, à comparer à 858 (18,1 FPS médians, 167 intervalles > 100 ms).
+Retour arrière sans nouveau binaire : `"extendedDynamicState": false`, `"drawWaitPriority": false` dans la configuration
+graphique du titre.
+
+### 10.5 Compilation standard du cœur (build-smoke)
+
+- `460545af` : run [46521927764](https://github.com/TarbleFR/RewindBox/actions/runs/46521927764) arrêté à la compilation
+  NativeAOT iOS (CS0122 : le drapeau du lot B était déclaré dans `BackgroundCompilationScheduler`, classe interne au
+  backend). Corrigé par `dde7f046` (classe publique `DrawWaitPolicy`), vérifié d'abord sur l'hôte en compilant
+  `Ryujinx.Library` et `Ryujinx.Graphics.Vulkan`.
+- **Lots A et B** : build-smoke [46523546591](https://github.com/TarbleFR/RewindBox/actions/runs/46523546591) réussi sur
+  `dde7f046` : contrat (562 contrôles, 308 entrées de préparation), NativeAOT iOS et simulateur, ABI exportée, sessions
+  invitées dans une app iOS ARM64 (simulateur) ; artefact `15429756071` (`9c546087…`), empreinte empaquetée `40be9495…`,
+  binaire iOS arm64 `dc0ad75f…`. La carte des symboles contient `RecordDynamicDepthStencilCull`, `SetDynamicStencilTest`,
+  `SetBlitDepthStencilCull`, `ResolveScheduledCompile`, `DrawWaitPolicy` et `CompileThreadQos`. Épinglé à la place de
+  `ad4bc65a`. Aucune partie, ni FPS, mesurés.
