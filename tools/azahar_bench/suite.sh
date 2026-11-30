@@ -1,0 +1,16 @@
+#!/bin/bash
+# suite.sh CORE RUNDIR HBDIR: the fixed workload set. HBDIR holds rbstress/, rbstress_mk7c/ and the
+# citro3d examples built with devkitARM (examples/3ds/graphics/gpu/*). Compare two run dirs with
+# report.py (fidelity: every image of every deterministic workload; work: windows aligned on content).
+D=$(dirname "$0"); CORE=$1; R=$2; HB=$3; mkdir -p "$R"
+one() { "$D/run_one.sh" "$CORE" "$@"; }
+one $HB/rbstress/rbstress.3dsx 1 92 30 $R/rbstress-x1 --dump 89
+one $HB/rbstress/rbstress.3dsx 10 38 24 $R/rbstress-x10 --dump 35
+one $HB/rbstress/rbstress.3dsx 8 38 24 $R/rbstress-x8
+one $HB/rbstress/rbstress.3dsx 9 38 24 $R/rbstress-x9
+one $HB/rbstress_mk7c/rbstress_mk7c.3dsx 1 92 30 $R/mk7c-x1 --dump 89
+one $HB/rbstress_mk7c/rbstress_mk7c.3dsx 10 38 24 $R/mk7c-x10
+for e in lenny textured_cube fragment_light toon_shading mipmap_fog particles proctex both_screens gpusprites cubemap normal_mapping composite_scene loop_subdivision geoshader immediate simple_tri 2d_shapes stereoscopic_2d wide_mode_3d multiple_buf; do
+  one $HB/$e/$e.3dsx 1 62 30 $R/$e-x1
+done
+for e in lenny fragment_light toon_shading particles composite_scene; do one $HB/$e/$e.3dsx 8 26 16 $R/$e-x8; done
