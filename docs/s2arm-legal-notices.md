@@ -173,7 +173,7 @@ package assembly, and the final link's map):
 
 | Component | Version / identity | Licence | Licence text (at the S2Arm pin) | In the IPA (S2Arm's table) |
 | --- | --- | --- | --- | --- |
-| S2Arm runtime, services, graphics, iOS guest (with RewindBox patches 0001–0646) | `6b6a5715` | Apache-2.0; keep `NOTICE` | `LICENSE`, `NOTICE` | yes |
+| S2Arm runtime, services, graphics, iOS guest (with RewindBox patches 0001–0647) | `6b6a5715` | Apache-2.0; keep `NOTICE` | `LICENSE`, `NOTICE` | yes |
 | ns2pro-bridge | baseline `4d7ce092` | MIT | `runtime/ns2pro/LICENSE` | yes (`NS2Pro.framework`) |
 | Ryujinx tree | `compat/tree` | MIT | `compat/tree/LICENSE.txt` | yes |
 | Ryujinx NuGet packages kept in the engine: Gommon 2.8.1.2, Open.Nat.V2 3.2.1, Ryujinx.LibHac 0.21.0-alpha.133 (MIT; LibHac also the ISC hactool and XTSSharp notices), System.IO.Hashing 10.0.9, Humanizer.Core 3.0.10, Microsoft.IO.RecyclableMemoryStream 3.0.1, NetCoreServer 8.0.7 (MIT), MsgPack.Cli 1.0.1 (Apache-2.0) | `compat/tree/Directory.Packages.props` | as listed | the package archive or the pinned source commit of its nuspec (table above) | kept (inventory of runs 43119291210, 43122083170) |
@@ -470,8 +470,8 @@ commits `bd513eb4b` (with part of `2c6f42b27`), `c4752f8eb`, `9f1302b89`
 (adapted), `16b0cd3c1`, `d873b4eee`, `f397ab9c9`, `1ee7de252` and
 `b54c89986`, under the same licences.
 
-RewindBox patches 0639 through 0646 modify the Apache-2.0 S2Arm NVN
+RewindBox patches 0639 through 0647 modify the Apache-2.0 S2Arm NVN
 implementation (`graphics/nvn/gfx/nvn`) and runtime (`runtime/src`). Patch 0639 adapts the S2Arm
 commits `3bacbf201` and `a8696f33d`, and patch 0640 adapts `46182dfcd`
-(new file `graphics/nvn/gfx/nvn/rb_texture_prelist.inc`), under the same
-licence.
+(new file `graphics/nvn/gfx/nvn/rb_texture_prelist.inc`), and patch 0647
+adapts `6674b7feb`, under the same licence.
