@@ -40,7 +40,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
 diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
 --- a/graphics/nvn/gfx/nvn/nvn_session.inc
 +++ b/graphics/nvn/gfx/nvn/nvn_session.inc
-@@ -314,6 +314,7 @@ int nvn_be_shutdown_session(void) {
+@@ -316,6 +316,7 @@ int nvn_be_shutdown_session(void) {
      atomic_store(&g_rb_state_dedup,0); g_rb_state_repeated=0;
      atomic_store(&g_rb_push_dedup,0); g_rb_push_repeated=0;
      atomic_store(&g_rb_tail_cut_option,0); g_rb_tail_cut_saved=0;

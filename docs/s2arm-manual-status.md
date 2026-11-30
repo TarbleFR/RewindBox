@@ -48,7 +48,7 @@
 - Mémoire unifiée : la lecture anticipée des plages du jeu est jugée sur sa propre résidence et réessayée après un arrêt ; refus comptés par raison (0644).
 - Chaleur : en Serious, les fils secondaires qui scrutent attendent un progrès de l'hôte au lieu de micro-sommeils, et leurs boucles de sommeil ou d'attente reculent dès 250 µs (0645). `ArbitrateLock` rend la main sans le verrou global G quand le mot de verrou a changé (0647, amont `6674b7feb`). Le tuple temps réel de 0639, les téléversements en avance de 0640 et les coupes anticipées de 0642 s'arrêtent aussi en Serious.
 - RAM : les tas de tuiles sparse donnent leur dernier tas en dernier, pour qu'il se vide et soit rendu (0646, sans gain attendu sur MKW 855 dont les tas sont pleins) ; l'avance de 0640 est plafonnée à 512 Mio.
-- [Leviers, estimations et plan de validation](evidence/s2arm-fps-heat-ram-0639-0647.md) · [registre](../build-utils/s2arm/engine/README.md#0639-0646---leviers-fps-chaleur-et-ram-30-novembre). Compilation iPhoneOS en cours, relectures en cours. Aucune mesure iPhone ; score inchangé.
+- [Leviers, estimations et plan de validation](evidence/s2arm-fps-heat-ram-0639-0647.md) · [registre](../build-utils/s2arm/engine/README.md#0639-0646---leviers-fps-chaleur-et-ram-30-novembre). Trois relectures indépendantes : un défaut majeur de 0640 et des mineurs, corrigés. Compilation iPhoneOS en cours. Aucune mesure iPhone ; score inchangé.
 
 ## GPU — état et points ouverts
 

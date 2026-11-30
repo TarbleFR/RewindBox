@@ -14,52 +14,56 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
 +//   loads kept and their logical bytes. Observation only; no load, store or pass changes. S2A_RB_ATTACH_WHY=0: nothing counted, no line
 +enum { RB_LCW_OPS = 64, RB_COVW_N = 16 };
 +static _Atomic int g_rb_attach_why_option;
-+static uint64_t g_rb_lcw_op[RB_LCW_OPS], g_rb_covw_n[RB_COVW_N], g_rb_covw_b[RB_COVW_N];   // the replaying thread; read and cleared by the 300-frame report
++static _Atomic uint64_t g_rb_lcw_op[RB_LCW_OPS], g_rb_covw_n[RB_COVW_N], g_rb_covw_b[RB_COVW_N];   // the replaying thread adds; the 300-frame report (another thread) takes them
 +static int rb_attach_why_on(void) { return rb_pacing_setting(&g_rb_attach_why_option, "S2A_RB_ATTACH_WHY"); }
  static _Atomic uint64_t g_gpu_start_early;
  static _Atomic uint64_t g_gpu_qend[2];   // 各队列已回报的最晚 GPU 结束（ns）：0 = 主回放 / 分段提交（g_q4 / g_q3），1 = 旧队列（gpu_tag_f）
  uint64_t mtl_gpu_start_early(void) { return atomic_load(&g_gpu_start_early); }
-@@ -11050,6 +11061,14 @@ void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
+@@ -11050,6 +11061,15 @@ void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
                       (unsigned long long)(cuts - cuts0), (unsigned long long)(kept - held0), (unsigned long long)(pass - pass0));
          cuts0 = cuts; held0 = kept; pass0 = pass;
      }
 +    if (rb_attach_why_on()) {   // RewindBox (patch 0643): since the last line
 +        char lb[480], cb[480]; size_t lo = 0, co = 0; lb[0] = cb[0] = 0;
-+        for (int i = 0; i < RB_LCW_OPS; i++) if (g_rb_lcw_op[i] && lo < sizeof lb) { int w = snprintf(lb + lo, sizeof lb - lo, " %d:%llu", i, (unsigned long long)g_rb_lcw_op[i]); if (w > 0) lo += (size_t)w; }
-+        for (int i = 0; i < RB_COVW_N; i++) if (g_rb_covw_n[i] && co < sizeof cb) { int w = snprintf(cb + co, sizeof cb - co, " %d:%llu/%lluMiB", i, (unsigned long long)g_rb_covw_n[i], (unsigned long long)(g_rb_covw_b[i] >> 20)); if (w > 0) co += (size_t)w; }
++        for (int i = 0; i < RB_LCW_OPS; i++) { const uint64_t v = atomic_exchange_explicit(&g_rb_lcw_op[i], 0, memory_order_relaxed);
++            if (v && lo < sizeof lb) { int w = snprintf(lb + lo, sizeof lb - lo, " %d:%llu", i, (unsigned long long)v); if (w > 0) lo += (size_t)w; } }
++        for (int i = 0; i < RB_COVW_N; i++) { const uint64_t v = atomic_exchange_explicit(&g_rb_covw_n[i], 0, memory_order_relaxed), b = atomic_exchange_explicit(&g_rb_covw_b[i], 0, memory_order_relaxed);
++            if (v && co < sizeof cb) { int w = snprintf(cb + co, sizeof cb - co, " %d:%llu/%lluMiB", i, (unsigned long long)v, (unsigned long long)(b >> 20)); if (w > 0) co += (size_t)w; } }
 +        if (lo || co) MLOG("[rb-attach-why] frame=%llu clear_landings_by_opcode=%s colour_loads_kept_by_cover_reason=%s (opcode:count; reason:count/logical MiB; S2A_RB_ATTACH_WHY)",
 +                           frame, lo ? lb + 1 : "-", co ? cb + 1 : "-");
-+        memset(g_rb_lcw_op, 0, sizeof g_rb_lcw_op); memset(g_rb_covw_n, 0, sizeof g_rb_covw_n); memset(g_rb_covw_b, 0, sizeof g_rb_covw_b);
 +    }
      if (rb_alloc_frame_on() && !g_m3) {
          uint64_t bytes = 0;
          for (int i = 0; i < g_alloc_n; i++) bytes += [g_alloc4[i] allocatedSize];
-@@ -12121,6 +12140,8 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex_(int clear_only) {
+@@ -12121,6 +12141,9 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex_(int clear_only) {
          // RewindBox (patch 0343): with the tile mode off, rb_cover_load (not loaded already as proven unwritten: that slot has its own rule)
          const int rb_cov = !tbdr_on() && !R.clear_c[i] && !(g_noload_mask >> i & 1) && !(g_fb_want_load >> i & 1) && (g_fd_dw || g_fd_di) && rb_cover_load(i, ca.texture, ca.level);
          if (rb_cov) { g_rb_cov_mask |= 1u << i; g_rb_cov_n++; g_rb_cov_bytes += att_bytes(ca.texture, ca.level); }
 +        else if (!tbdr_on() && !R.clear_c[i] && !(g_noload_mask >> i & 1) && !(g_fb_want_load >> i & 1) && (g_fd_dw || g_fd_di) && rb_attach_why_on()) {   // RewindBox (patch 0643): the proof ran and failed
-+            const unsigned w = g_fd_why > 0 && g_fd_why < RB_COVW_N ? (unsigned)g_fd_why : 0; g_rb_covw_n[w]++; g_rb_covw_b[w] += att_bytes(ca.texture, ca.level); }
++            const unsigned w = g_fd_why > 0 && g_fd_why < RB_COVW_N ? (unsigned)g_fd_why : 0; atomic_fetch_add_explicit(&g_rb_covw_n[w], 1, memory_order_relaxed);
++            atomic_fetch_add_explicit(&g_rb_covw_b[w], att_bytes(ca.texture, ca.level), memory_order_relaxed); }
          int cov = rb_cov || (tbdr_on() && !R.clear_c[i] && !(g_fb_want_load >> i & 1) && (g_fd_dw || g_fd_di) && fz_load_covers(i, ca.texture, ca.level));   // 开遍的这一笔要片上读它（g_fb_want_load）：不能跳过载入
          if (!R.clear_c[i] && (g_fd_dw || g_fd_di) && !cov) PD("Q %llu c%d load cannot be skipped why=%d", g_stat_pass + 1, i, g_fd_why);
          if (cov) {
-@@ -29587,7 +29608,7 @@ void nvn_be_exec(const uint8_t *p) {
+@@ -29587,7 +29610,7 @@ void nvn_be_exec(const uint8_t *p) {
              p += h.size;
              continue;
          }
 -        if (g_nlc && !lc_keeps(h.op) && !(h.op == OP_END && g_ret_n)) lc_land();   // see lc_keeps (a sub-list's end returns to its caller)
-+        if (g_nlc && !lc_keeps(h.op) && !(h.op == OP_END && g_ret_n)) { if (rb_attach_why_on()) g_rb_lcw_op[h.op < RB_LCW_OPS ? h.op : RB_LCW_OPS - 1]++; lc_land(); }   // see lc_keeps (a sub-list's end returns to its caller). RewindBox (patch 0643): the operation counted
++        if (g_nlc && !lc_keeps(h.op) && !(h.op == OP_END && g_ret_n)) { if (rb_attach_why_on()) atomic_fetch_add_explicit(&g_rb_lcw_op[h.op < RB_LCW_OPS ? h.op : RB_LCW_OPS - 1], 1, memory_order_relaxed); lc_land(); }   // see lc_keeps (a sub-list's end returns to its caller). RewindBox (patch 0643): the operation counted
          if (g_gr.active && !geo_run_keeps(h.op)) geo_run_flush();   // only state settings and draws stay inside a geometry run (nvn_geometry.inc ①)
          switch (h.op) {
              case OP_END: g_exec_cur = NULL;
 diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
 --- a/graphics/nvn/gfx/nvn/nvn_session.inc
 +++ b/graphics/nvn/gfx/nvn/nvn_session.inc
-@@ -315,6 +315,7 @@ int nvn_be_shutdown_session(void) {
+@@ -317,6 +317,9 @@ int nvn_be_shutdown_session(void) {
      atomic_store(&g_rb_push_dedup,0); g_rb_push_repeated=0;
      atomic_store(&g_rb_tail_cut_option,0); g_rb_tail_cut_saved=0;
      atomic_store(&g_rb_cut_ahead_option,0); g_rb_cut_ahead=0;   // RewindBox (patch 0642)
-+    atomic_store(&g_rb_attach_why_option,0); memset(g_rb_lcw_op, 0, sizeof g_rb_lcw_op); memset(g_rb_covw_n, 0, sizeof g_rb_covw_n); memset(g_rb_covw_b, 0, sizeof g_rb_covw_b);   // RewindBox (patch 0643)
++    atomic_store(&g_rb_attach_why_option,0);   // RewindBox (patch 0643): the counts of the ended session
++    for (int i = 0; i < RB_LCW_OPS; i++) atomic_store(&g_rb_lcw_op[i], 0);
++    for (int i = 0; i < RB_COVW_N; i++) { atomic_store(&g_rb_covw_n[i], 0); atomic_store(&g_rb_covw_b[i], 0); }
      atomic_store(&g_rb_empty_color_option,0); g_rb_empty_color_saved=0;
      memset(g_ubpc, 0, sizeof g_ubpc); g_ubpc_i = 0;
      memset(g_ubc, 0, sizeof g_ubc); // counters stay monotonic for the idle host worker

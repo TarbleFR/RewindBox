@@ -68,3 +68,15 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
  // The count starts with the submission (nvn_be_sub_begin; upstream reference implementation, MIT). It used to start at the submission's first sub_cut, which only a render target change reaches (OP_SET_RT):
  // the draws a submission makes into the target it inherited, before its first target change, were never counted, and the first segment came that many draws late
  static int rb_next_draw_may_cut(void) {
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -170,6 +170,8 @@ int nvn_be_shutdown_session(void) {
+     rb_range_reset();
+     rb_tx_reset();
+     rb_tp_session_end();   // RewindBox (patch 0640): the first-use list written, its tables freed (S2A_RB_TEX_PRELIST read again)
++    atomic_store(&g_rb_ov_option,0); atomic_store(&g_rb_ov_starved,0); atomic_store(&g_rb_ov_held,0); atomic_store(&g_rb_ov_lead,0);   // RewindBox (patch 0641): this session's ledger
++    atomic_store(&g_rb_ov_busy,0); atomic_store(&g_rb_ov_gaps,0); atomic_store(&g_rb_ov_cbs,0); atomic_store(&g_rb_ov_frames,0); atomic_store(&g_rb_ov_last_frame,UINT64_MAX);
+     free(g_treg); g_treg = NULL; g_ntreg = g_tpool_n = 0;
+     nvn_hm_clear(&g_treg_ser, NULL);   // RewindBox (patch 0534): the serial index holds IDs + 1 of the registry just freed; patch 0531 walks every slot of it
+     for (int i = 0; i < g_nsreg; i++) if (g_sview[i]) CFRelease(g_sview[i]);

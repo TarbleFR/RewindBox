@@ -1291,6 +1291,15 @@ Les quatre leviers relevés après la contre-analyse 855, la suite du chantier m
 
 Écartés (voir le document de preuves) : déclaration temps réel dimensionnée à la rafale, présentation hors de la file du jeu (à rouvrir seulement si `[rb-overlap]` montre du temps retenu), traduction avant l'appel de soumission, sortie anticipée de WARN et hystérésis du plan mémoire (aucun coût mesuré).
 
+Relectures indépendantes (trois lecteurs, code fourni sans conclusion) : aucun défaut critique ; un défaut majeur et des défauts mineurs, tous corrigés dans leur patch :
+- 0640 (majeur) : le téléversement en avance suit désormais la règle de la voie d'avance existante (`rb_tx_eligible`) : disposition empaquetée ou stockage écrit par le CPU, aucun drapeau de texture (ni cible de rendu, ni image, ni linéaire), écritures CPU suivies, pool jamais donné au jeu comme tampon GPU (une copie ou une écriture de shader encore en vol tomberait après l'avance, sans être vue). Avant, une texture pouvait être créée par le chemin GPU et rester périmée ; une texture faite autrement compte quand même dans le budget de l'image ;
+- 0640 (mineurs) : la liste chargée n'est plus lue après son verrou (l'arrêt de session pouvait la libérer), pas d'écriture du fichier avant la fin du chargement de la liste précédente (elle aurait effacé ses entrées), rien n'est mis en file quand rien ne sera téléversé en avance (enregistrement seul, arrêt, liste vide), et les demandes au pager entrent dans le budget de 32 Mio par image ;
+- 0639 : la course des 120 images est comptée aussi quand le fil est propriétaire de cadence (plus de fausse libération après) ; libérer remet à zéro le cache de déclaration du fil d'acquisition, une libération non confirmée est retentée, une nouvelle session rend d'abord le tuple ; un fil qui a cessé de rejouer rend le tuple à son prochain appel bloquant (`nvn_rb_submit_rt_idle_check`, appelé par `runtime/src/thread.c` avant `SleepThread`, `WaitSynchronization`, `ArbitrateLock`, `WaitProcessWideKeyAtomic` et `WaitForAddress`), après 120 images ou dès que l'état thermique dépasse la limite. Banc hôte étendu à ces cas, vert sous gcc et clang ;
+- 0641 et 0643 : compteurs remis à zéro à chaque session ; ceux de 0643, écrits par le fil de rejeu et lus par le rapport, deviennent atomiques ;
+- 0644 : chaque page est jugée sur son propre âge (60 images après que le noyau a pris le conseil), une page trop jeune à l'expiration de sa cohorte compte « inconnue » et non « inutile », et l'option n'est plus relue pendant l'arrêt de session ;
+- 0645 : l'attente chaude reste bornée à 250 µs quand un départ de 2 ms est imposé (`S2A_RB_YIELD_EARLY=0`), et ses attentes ne se mêlent plus au compteur `early_waits` de 0543 ;
+- 0646 et les réglages de 0640 (plafond, arrêt en Serious) : aucun défaut (boucle de partition vérifiée sur 200 000 tirages aléatoires par le lecteur).
+
 Contrôles faits ici :
 - série 0001-0647 appliquée sur l'épingle, arbre identique à la branche de travail ;
 - identifiants des lignes ajoutées déclarés avant usage dans l'unité aplatie de `nvn_mtl.m` (seul écart signalé : `rb_ios_headroom`, déclaré et utilisé dans deux blocs `TARGET_OS_IPHONE` distincts) ;
@@ -1298,4 +1307,4 @@ Contrôles faits ici :
 - 39 tests hôtes `t_rb_*` existants verts sous gcc 13 et clang 18 (`-Werror`) ; quatre autres demandent des options de build propres et n'ont pas tourné ;
 - `runtime/src/thread.c` (0645, 0647) ne se compile pas sous Linux x86 : vérifié en compilation iPhoneOS seulement.
 
-Compilation iPhoneOS en cours ; relectures indépendantes en cours. Aucune mesure physique, aucun gain revendiqué.
+Compilation iPhoneOS de la version corrigée en cours. Aucune mesure physique, aucun gain revendiqué.
