@@ -1,0 +1,39 @@
+diff --git a/graphics/nvn/gfx/nvn/rb_sparse_reclaim.inc b/graphics/nvn/gfx/nvn/rb_sparse_reclaim.inc
+--- a/graphics/nvn/gfx/nvn/rb_sparse_reclaim.inc
++++ b/graphics/nvn/gfx/nvn/rb_sparse_reclaim.inc
+@@ -89,14 +89,20 @@ static void rb_sparse_maintain(void) {
+     // pending unmaps. A trailing heap leaves residency only when every physical
+     // page (including unmaps on the queue) is on the completed free list.
+     id<MTLHeap> retired = nil;
++    // RewindBox (patch 0653): where the free tiles are, read under the lock by this sweep. Only the last heap can leave residency, and only whole: free tiles
++    //   at least one heap's worth with the last heap still holding mapped tiles is fragmentation the retirement rule cannot undo (0646 moves the last heap's
++    //   free tiles to the front so that it drains; these say whether it does). Counted only. In [RB-MEM-GOV] sparse: free_tiles, tail_free_tiles, heap_tiles
++    size_t rb_sp_free_now = 0, rb_sp_tail_free = 0, rb_sp_tail_tiles = 0;
+     pthread_mutex_lock(&g_sp_mu);
+     sp_reap_slots(done);
+     rb_sp_tail_last();   // RewindBox (patch 0646)
+     id<MTLHeap> tail = g_sp_heaps.lastObject;
++    rb_sp_free_now = g_sp_nfree;   // RewindBox (patch 0653)
+     if (tail) {
+         uint32_t first = (uint32_t)(g_sp_heaps.count - 1) * g_sp_ht;
+         size_t free_pages = 0;
+         for (size_t i = 0; i < g_sp_nfree; ++i) free_pages += g_sp_free[i] >= first;
++        rb_sp_tail_free = free_pages; rb_sp_tail_tiles = tail.size / SP_TILE;   // RewindBox (patch 0653)
+         if (free_pages == tail.size / SP_TILE) {
+             size_t keep = 0;
+             for (size_t i = 0; i < g_sp_nfree; ++i)
+@@ -115,10 +121,12 @@ static void rb_sparse_maintain(void) {
+     if (last_report == UINT64_MAX || frame < last_report || frame - last_report >= 180 || retired) {
+         last_report = frame;
+         uint64_t allocated = rb_device_allocated_bytes(g_dev);
+-        MLOG("[RB-MEM-GOV] sparse active_heaps=%u heap_MiB=%llu target_MiB=%llu metal_MiB=%lld mandatory_overflow=%llu retired_heaps=%llu reclaimed_tiles=%llu refaulted_textures=%llu tail_tiles_moved=%llu",
++        MLOG("[RB-MEM-GOV] sparse active_heaps=%u heap_MiB=%llu target_MiB=%llu metal_MiB=%lld mandatory_overflow=%llu retired_heaps=%llu reclaimed_tiles=%llu refaulted_textures=%llu tail_tiles_moved=%llu"
++             " free_tiles=%llu tail_free_tiles=%llu tail_tiles=%llu heap_tiles=%llu",   // RewindBox (patch 0653)
+              atomic_load(&g_sp_heap_n), (unsigned long long)(rb_sp_heap_bytes >> 20),
+              (unsigned long long)(budget >> 20), allocated == UINT64_MAX ? -1LL : (long long)(allocated / RB_WS_MIB),
+              (unsigned long long)rb_sp_overflow, (unsigned long long)rb_sp_retired,
+-             (unsigned long long)rb_sp_reclaimed, (unsigned long long)rb_sp_refaults, (unsigned long long)g_rb_sp_tail_moves);   // RewindBox (patch 0646)
++             (unsigned long long)rb_sp_reclaimed, (unsigned long long)rb_sp_refaults, (unsigned long long)g_rb_sp_tail_moves,   // RewindBox (patch 0646)
++             (unsigned long long)rb_sp_free_now, (unsigned long long)rb_sp_tail_free, (unsigned long long)rb_sp_tail_tiles, (unsigned long long)g_sp_ht);
+     }
+ }

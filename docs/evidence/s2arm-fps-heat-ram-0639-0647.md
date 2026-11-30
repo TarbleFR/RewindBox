@@ -1,4 +1,4 @@
-# S2Arm — leviers FPS, chaleur et RAM, patches 0639-0647 (30 novembre 2026)
+# S2Arm — leviers FPS, chaleur et RAM, patches 0639-0653 (30 novembre 2026)
 
 Base : moteur 0638 (IPA privée 856). Ce lot reprend les quatre leviers relevés après la contre-analyse 855 ([rapport](s2arm-855-counter-analysis.md)), poursuit le chantier mémoire unifiée ([audit 0370-0603](s2arm-memory-audit-0370-0603.md)), puis vise la chaleur et la RAM (0645, 0646). Chaque patch a son interrupteur : à `0`, il redonne le comportement de 0638. Aucune condition par titre, aucun changement du traducteur (empreinte inchangée), du JIT ni d'un autre moteur. Aucune baisse de résolution ou de fréquence d'images. **Rien n'est mesuré sur iPhone** : les ordres de grandeur ci-dessous sont des estimations tirées des journaux 855, pas des gains.
 
@@ -26,10 +26,10 @@ Les titres NVN2 hébergés tournent sans mode tuile (`rb_current_tile_policy` : 
 - traduction avant l'appel de soumission (O6) : refonte, hors de ce lot ;
 - sortie anticipée de WARN après un événement système, et hystérésis du total du plan mémoire : aucun coût mesuré (journaux 855), donc rien changé ;
 - reconstruction des blocs d'arguments (MKW : environ 973 reconstructions complètes par image, dont 407 au premier usage dans une pièce) : un bloc vit dans la mémoire d'image de sa soumission, rendue au GPU quand elle se termine ; le garder d'une pièce à l'autre demande d'allonger cette durée de vie, une refonte ;
-- menus qui chauffent (environ 2 W de CPU avec le GPU au repos) : boucles du jeu non identifiées ; les identifier demande un échantillonnage des fils sur iPhone, et la correction touche le JIT, hors de ce lot ;
-- écriture de la mémoire invitée sur la mémoire flash (2 à 3 Go par 10 s) : le déclencheur côté noyau n'est pas établi, et la sauvegarde sur fichier évite l'arrêt du processus par iOS ; rien changé sans mesure ;
+- menus qui chauffent (environ 2 W de CPU avec le GPU au repos) : boucles du jeu non identifiées ; les identifier demande un échantillonnage des fils sur iPhone, et la correction touche le JIT, hors de ce lot (chiffres et capture au § 4.6) ;
+- écriture de la mémoire invitée sur la mémoire flash (2 à 3 Go par 10 s) : le déclencheur côté noyau n'était pas établi dans ce lot ; il l'est au § 4.1 (table de régions sales du noyau pleine), corrigé par 0650 sans abandonner la sauvegarde sur fichier ;
 - passe des textures orphelines (5-56 ms toutes les 300 images) : déjà espacée par 0623 ; réduire sa carte de pages nulles à une page ferait lire des pages absentes (lectures disque) ;
-- RAM compressée de MKW (1 209 Mo logiques sur 4 181 Mo d'empreinte) : non attribuée dans les journaux 855 (lignes « memory by VM tag » à relever).
+- RAM compressée de MKW (1 209 Mo logiques sur 4 181 Mo d'empreinte) : non attribuée dans les journaux 855 (procédure au § 4.4).
 
 ## 3. Plan de validation iPhone (A/B, même sauvegarde, téléphone refroidi)
 
@@ -43,3 +43,85 @@ Les titres NVN2 hébergés tournent sans mode tuile (`rb_current_tile_policy` : 
 7. **RAM** (MKW, `S2A_RB_SPARSE_TAIL_LAST=1` contre `=0`) : `[RB-MEM-GOV] sparse` (`active_heaps`, `heap_MiB`, `retired_heaps`, `tail_tiles_moved`), empreinte et `[RB-MEM-CLASS]`.
 
 Les compteurs des patches 0641, 0643 et 0644 n'agissent pas sur le rendu.
+
+## 4. Lot 0648-0653 : contre-expertise architecturale A18 Pro
+
+Base : moteur 0647 compilé (run 46421088519). Mandat : énergie par image, pression mémoire, transferts inutiles et ralentissement des longues sessions sur iPhone 16 Pro Max (A18 Pro, 8 Go), sans baisse de résolution, de fréquence d'images ni de rendu. Chaque patch a son interrupteur `S2A_RB_*` ; à `0`, il redonne le comportement de 0647. **Rien n'est mesuré sur iPhone** : les chiffres ci-dessous viennent des journaux 855 et des sources du noyau, pas d'une mesure du lot. `phys_footprint`, `currentAllocatedSize` et les ledgers Metal sont des vues qui se recouvrent : aucune n'est additionnée aux autres.
+
+### 4.1 Axe 4 : écritures sur la mémoire flash (0650, 0652, 0651)
+
+**Mécanisme**, établi dans les sources XNU publiques (`apple-oss-distributions/xnu`, branche `main`) :
+
+1. Une faute d'écriture sur une page d'un objet externe (fichier mappé) appelle `vnode_pager_dirtied`, qui prévient la couche cluster (`vm_fault.c`, `vnode_pager.c` → `cluster_update_state`, écriture différée).
+2. Au-delà de huit grappes, les pages sales d'un fichier passent dans sa table de régions sales (DRT, `vfs_cluster.c`) : des régions de 256 Kio (`DRT_BITVECTOR_PAGES`, quelle que soit la taille de page), au plus 251, puis 2 039 entrées sur iOS ; la table de 8 179 entrées exige `max_mem` ≥ 8 Gio, que l'iPhone17,2 (7 619 Mo) n'atteint pas. Soit environ 510 Mo d'un même fichier.
+3. Table pleine : `sparse_cluster_add` fait écrire une région par `sparse_cluster_push` → `cluster_push_now` → `vnode_pageout` (`UPL_MSYNC`), dans le fil qui a fait la faute. Les entrées-sorties sont imputées à la tâche du fil courant (`thread_update_io_stats(current_thread())`, `spec_vnops.c`), d'où `ri_diskio_byteswritten`, sans aucun pageout.
+
+Avec des fichiers de 1 Go (patch 0036), la table d'un fichier déborde dès que ses pages sales s'étalent sur plus de ~510 Mo, ce qui arrive quand un jeu remplit son tas.
+
+**Données 855** (lignes `[写盘]`, fenêtres de 10 s consécutives) :
+
+| Titre | Fenêtres | Écrit par 10 s | Pageouts machine par fenêtre | Écritures logiques | Blocs alloués des fichiers | CPU système machine |
+| --- | --- | --- | --- | --- | --- | --- |
+| Zelda | 2 à 6 (images 142-3 116, 60 i/s) | 2 054 à 2 954 Mo (13,2 Go) | 0 à 144, une fois 10 054 | 2,0 Go | +2,2 Go | 46 à 51 % |
+| Fire Emblem | 2 à 6 | 1 461 à 3 176 Mo (11,5 Go) | 0 à 589 | 2,1 Go | +2,6 Go | 37 à 51 % |
+| MKW | 2 | 1 880 Mo | 63 117 (pression réelle) | 0,5 Go | +1,3 Go | 42 % |
+
+Les écritures logiques comptent, pour un fichier mappé, chaque page une seule fois à sa première écriture mappée (`vm_fault.c`, `vmp_wpmapped`) : 13,2 Go écrits pour 2,0 Go de pages nouvellement salies (Zelda), 11,5 pour 2,1 (FE), soit chaque page écrite plus de cinq fois en moyenne. Sur tout le journal : 17,3 Go (Zelda) et 15,3 Go (FE) écrits par le processus. En course MKW, 0 Mo par 10 s : le jeu resalit alors des pages déjà sales, qui ne passent plus par la faute. Les écritures retombent quand le remplissage du tas s'arrête.
+
+**0650** : sur iOS, fichiers de 256 Mo (1 024 régions, sous la limite quoi que le jeu salisse). Coût retiré attendu : les écritures forcées pendant les remplissages (1,5 à 3,2 Go par 10 s), les attentes d'entrée-sortie des fils du jeu qui font la faute, une part du CPU système. Inchangé : le stockage adossé aux fichiers (pages hors `phys_footprint`, donc aucun risque supplémentaire de terminaison), Mac (table de 8 179 entrées dès 4 Gio), Android. Risques : les pages sales attendent en mémoire et le fil de pageout les écrit sous vraie pression (au plus les mêmes octets, une seule fois par éviction, au lieu de réécritures répétées) ; 156 à 236 fichiers au lieu de 39 à 59 ; une table noyau de 32 Kio par fichier très sali ; les tampons sans copie traversent une frontière de fichier tous les 256 Mo au lieu de tous les Go (déjà le cas à chaque Go). Limite : une synchronisation périodique du système, s'il en fait une, écrit toujours les pages sales. `S2A_RB_GUEST_FILE_DRT=0` ; `S2A_GUEST_FILE_CHUNK_MB` posé l'emporte.
+
+**0652** : « window files MiB: in memory, dirty » dans la ligne « memory by VM tag across the process » : ce qui attend un pageout ou une synchronisation après 0650.
+
+**0651** : `referenced_pages` dans `[rb-guest-pages]` : pages lues d'avance par 0644, résidentes et référencées (`MINCORE_REFERENCED`). Borne basse de consommation : la lecture anticipée amène elle-même la page, et un accès du GPU par un tampon câblé peut ne pas poser le bit.
+
+**Pages rendues par le jeu** (#258, rendues sans perforation) : en fin de session, 548 132 pages de 16 Kio en attente pour FE, 82 675 pour Zelda. Leur contenu est mort, mais reste sale : le fil de pageout l'écrira sous pression. Le jeter (`MADV_FREE`, qui sous XNU nettoie la page sans l'écrire) exige qu'aucun alias d'une page rendue ne survive : le tas et `UnmapPhysicalMemory` refusent les pages prêtées (`attr_any`), mais les alias d'émulation d'écriture ne sont pas exclus d'ici. Non fait ; 0652 dira combien de pages sales attendent.
+
+### 4.2 Axe 2 : admission coordonnée du travail facultatif (0649)
+
+Les téléversements en avance (0640) et la lecture anticipée des voisins (`rb_pa_reserve`) puisent dans le même quota `RB_GOV_PREFETCH` du gouverneur existant : réservation des voisins ≤ min(quota / 2, quota − avance détenue) ; avance ≤ quota − réservations en attente. Chaque côté rend sa part par ses chemins existants (texture utilisée ou disparue, lecture terminée). Les autres travaux facultatifs ont déjà leur porte : réarmement FI et lecture anticipée retenus en état thermique ≥ 2 ou sous pression prédite (`rb_pa_thermal_hold`), coupes anticipées de 0642 arrêtées en Serious, avance de 0640 plafonnée à 512 Mio. Les trois allocateurs MTL4 (~51 Mo) ne sont pas une cible. `[RB-MEM-CLASS]` : `uploads_ahead`, `stencil_planes`. Risque : moins d'avance quand les voisins réservent beaucoup (au pire, comportement d'avant 0640). `S2A_RB_AHEAD_GOVERNED=0`.
+
+### 4.3 Axe 1 : trafic d'attachements (0648)
+
+`[rb-pass-cuts]` : fins de passe par site d'appel et continuations refusées par première condition en échec, à côté de `[rb-attach-why]` (0643). MKW 830/855 : la passe principale 1248×700 rouverte 6 à 11 fois par image, environ 100 passes par image qui chargent et écrivent tous leurs attachements. Aucune règle élargie et aucun mode tuile réactivé sans ces chiffres : la vivacité d'un attachement reste improuvable avec les poignées NVN2 sans liaison en mémoire du jeu.
+
+### 4.4 Axe 3 : mémoire compressée de MKW
+
+1 161 à 1 308 Mo compressés (`TASK_VM_INFO`) en 855 ; le parcours par étiquette VM attribuait environ 816 Mio à `MALLOC_SMALL`. Le recensement existant suffit pour aller plus loin et n'était pas activé : `S2A_RB_HEAP_CENSUS=1` écrit, toutes les 5 minutes, les zones malloc (`size_in_use`, `size_allocated`) et les propriétaires instrumentés (tables de traduction, enregistrements de pages, vues de textures, table des pipelines, enregistrements de commandes) ; `S2A_RB_HEAP_CENSUS_GUARD=0` passe à une minute, plus coûteux. Aucun patch.
+
+### 4.5 Axe 5 : coordination thermique anticipée
+
+La sonde GPU à cadence adaptative (0525, 0538) et le prédicteur (0544, actif par défaut sur le chemin Metal 4 hébergé) existent. Journaux 855 : une seule transition (MKW, « watch » puis « normal » vers les images 1 333-1 454), aucune pour Zelda et FE. Rien à régler sans trace : `S2A_RB_ENERGY_PREDICT_DIAG=1` journalise chaque sonde. La plus grosse source de chaleur évitable trouvée est l'écriture forcée de l'axe 4 (CPU système de la machine à 37-51 % ; Zelda passait de Nominal à Fair dans sa première demi-minute). Aucune fréquence forcée, aucun état thermique masqué.
+
+### 4.6 Axe 6 : CPU des menus
+
+MKW 855, images 300-600 : 2,21 W, 2,5 cœurs (60 % sur cœurs P), 3 430 réveils par seconde ; le fil qui cède le plus (nx-81) cède 30 321 fois pour 22 ms de CPU en 5 s. Les fils les plus coûteux (nx-89, nx-90, nx-91 à ~0,26 cœur chacun, nx-93 à 0,21) font du travail, pas des scrutations. Capture : `S2A_CPUPROF=<début s>:<durée s>` et `S2A_CPUPROF_THREAD=<nom>`, 20 s dans un menu. Aucun patch.
+
+### 4.7 Axe 7 : durée de vie des blocs d'arguments
+
+MKW 855 en course (images 3 000-4 200, par 300 images) : 222 000 à 292 000 reconstructions complètes (750 à 970 par image), dont 90 000 à 122 000 au premier usage dans une pièce, 71 000 à 95 000 pour un shader qui ne garde rien ou lit une table par dessin, 36 000 à 45 000 hors sommets et fragments ; 264 000 à 569 000 partielles, 90 000 à 129 000 réutilisations. Soumission : 6,0 à 8,0 ms de CPU par image pour 1 225 à 1 495 dessins. Un bloc vit dans la mémoire d'image de sa soumission, rendue au GPU à la fin de celle-ci ; le réutiliser plus tard demande une arène persistante retirée par fences et la preuve que chaque ressource référencée est inchangée (protections de 0627). Risque de bloc périmé ; enjeu estimé à quelques pour cent du CPU de soumission. Non fait.
+
+### 4.8 Axe 8 : fragmentation des tas sparse (0653)
+
+`[RB-MEM-GOV] sparse` ajoute `free_tiles`, `tail_free_tiles`, `tail_tiles`, `heap_tiles`. Lecture : `free_tiles ≥ heap_tiles` avec `tail_free_tiles < tail_tiles` est une fragmentation que la règle de retrait ne défait pas ; 0646 doit la faire disparaître si le jeu démappe des tuiles. MKW 855 n'en a pas (16 tas pleins).
+
+### 4.9 Axe 9 : coordination des mécanismes
+
+| Mécanisme | Ressource partagée | Porte | Interaction surveillée par |
+| --- | --- | --- | --- |
+| 0640 avance de textures, voisins lus d'avance | quota `RB_GOV_PREFETCH` | 0649 | `[RB-MEM-CLASS]`, `[rb-texpre]` |
+| 0642 coupes anticipées | génération de mémoire d'image (blocs d'arguments) | arrêt en Serious | `[rb-overlap]`, `[rb-args]` |
+| 0639 tuple temps réel | énergie CPU | rendu au-delà de Fair | `[rb-rt]`, `[能耗]` |
+| 0645 scrutations chaudes | latence des fils secondaires | ≤ 250 µs | `polls while hot` |
+| 0650 fichiers de 256 Mo | pages sales en mémoire | pageout du système | `[写盘]`, ligne VM (0652) |
+| FI, lecture anticipée | énergie, mémoire | `rb_pa_thermal_hold` | `[RB-ENERGY-V2]` |
+
+`[rb-overlap]` dit si le GPU attend du travail non traduit (« affamé ») ou retenu ; c'est lui qui décide entre plus de coupes (0642) et une présentation hors file.
+
+### 4.10 Axe 10 : protocole de validation
+
+- **Trois fenêtres appariées** par interrupteur : A (activé), B (`=0`), A, même sauvegarde, même scène, même durée depuis le lancement, téléphone revenu à l'état thermique 0 avant chaque fenêtre.
+- **Endurance** : une session de 30 minutes par titre, relevés à 1, 5, 10, 20 et 30 minutes : FPS natifs et affichés séparés, durées d'image p50/p95/p99, temps par état thermique, puissance CPU (`[能耗]`), GPU occupé, écritures par 10 s (`[写盘]`), page-ins, mémoire compressée, empreinte, `os_proc_available_memory`, continuité audio.
+- **Courses de référence** : MKW Coupe Champignon 150cc (4 circuits) ; Zelda chargements, changements de scène et exploration ; Fire Emblem rendu, stabilité et continuité audio.
+- **0650 en premier** : écritures par 10 s des deux premières minutes de Zelda et de FE (attendu : de 1,5-3,2 Go vers quelques dizaines de Mo tant que la machine ne sort pas de pages), « guest memory in 156 files of 256 MB », « window files MiB » (0652), pageouts de la machine, part du CPU système, images longues des chargements. Contrôle : `S2A_RB_GUEST_FILE_DRT=0` doit redonner les 2-3 Go.
+- **0649** : `[RB-MEM-CLASS]` (`uploads_ahead` jamais au-dessus du quota moins les réservations), `[rb-texpre]` (`ahead`, `gate_mem`) contre `S2A_RB_AHEAD_GOVERNED=0`.
+- **Lignes d'observation** (0648, 0651, 0652, 0653) : relevées dans toutes les sessions ; elles n'agissent pas sur le rendu.
