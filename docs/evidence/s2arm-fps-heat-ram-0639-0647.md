@@ -273,7 +273,7 @@ Ces deux postes suffisent à couvrir l'ordre de grandeur de 65 à 130 Mio par im
   - Au moindre écart, couper l'interrupteur en cause et relever la scène.
   - `S2A_RB_DSNAP_WHY` n'agit pas sur le rendu.
 
-## 6. IPA 857 : course MKW à 30 i/s, lot 0658-0660
+## 6. IPA 857 : course MKW à 30 i/s, lot 0658-0661
 
 Journaux fournis le 30 novembre : MKW (`0400C3F00006E000`, 4 422 images), Zelda (`0400486024DEC000`, 7 200), Fire Emblem (`04007EF01F8AE000`, 3 000), moteur 0657 (lignes `[rb-overlap]`, `[rb-dsnap-why]`), A18 Pro, Metal 4. Les profils joints sont ceux du 28 novembre (même taille au bit près) : ils ne mesurent pas la 857. Référence de comparaison : un journal MKW du 28 novembre, moteur antérieur à 0524 (pas de `[RB-ENERGY-V2]`), état thermique 2 du début à la fin. Sessions non appariées, une par version : constat, pas mesure de gain.
 
@@ -299,7 +299,7 @@ Journaux fournis le 30 novembre : MKW (`0400C3F00006E000`, 4 422 images), Zelda 
 
 ### 6.2 Correctif et preuve attendue
 
-0658 regroupe en un envoi les tampons soumis derrière du travail en cours, et laisse l'appareil décider par essai alterné ; 0659 allège le gestionnaire d'achèvement. Détail, interrupteurs et limites : [registre](../../build-utils/s2arm/engine/README.md#0658-0660---ipa-857--le-gpu-attend-du-travail-déjà-soumis-les-fichiers-de-256-mo-jamais-pris-30-novembre).
+0658 regroupe en un envoi les tampons soumis derrière du travail en cours, et laisse l'appareil décider par essai alterné ; 0659 allège le gestionnaire d'achèvement. Détail, interrupteurs et limites : [registre](../../build-utils/s2arm/engine/README.md#0658-0661---ipa-857--le-gpu-attend-du-travail-déjà-soumis-les-fichiers-de-256-mo-jamais-pris-30-novembre).
 
 Borne du gain, sous l'hypothèse d'un délai par envoi : avec 2 à 4 envois par image au lieu de 9, l'étalement GPU passerait de 25 à 16-20 ms, soit 45-55 présentations par seconde dans cette scène. **60 i/s tenus en course ne sont pas attendus de ce seul lot** : le GPU y prend 11,7-12,8 ms au p50 et 16,5-34 ms au p95.
 
@@ -326,7 +326,29 @@ Les trois journaux portent la même ligne : `vnode counts not readable (kern.max
 - 0660 fait prendre les fichiers de 256 Mo quand le compte est illisible (règle des 2 % de la cible). Attendu d'après le mécanisme de 0650 : plus d'écriture par le fil qui salit une page, donc moins de pages rendues propres puis évincées. **Non vérifié sur appareil : c'est la première exécution réelle de ce chemin.** À lire : la ligne de mappage (256 Mo), puis `[写盘]` (Mo écrits et relus par 10 s) sur les mêmes débuts de session.
 - Ce que 0660 ne règle pas : la mémoire physique de MKW (empreinte 4,5 Go, plus le contenu sur fichier). Les fiches communiquées nomment deux leviers absents de ce moteur : `tex_release` (tuiles de terrain gardées deux fois, environ 2,5 Go) et `mem_map_limit` (blocs que le jeu ne rend pas). À porter dans un lot mémoire dédié.
 
-### 6.4 Fiches de jeux communiquées (nxnative, plumber-racer-2)
+### 6.4 GPU de Zelda et de Fire Emblem : saturé à la taille minimale (0661)
+
+| Partie jouée, 857 | Zelda | Fire Emblem | MKW (course) |
+| --- | ---: | ---: | ---: |
+| Taille de la scène | 854x480 (plancher du jeu) | 960x540 | 1248x700 à 1920x1080 |
+| Dessins par image | 2 200 | 2 486 | 1 388-2 369 |
+| Passes par image | 108 | 113 | 129 |
+| GPU p50 | 28,6-37,8 ms | 18,1-34,6 ms | 11,7-12,8 ms |
+| GPU occupé | 853-903 ms/s | 895 ms/s | 325-416 ms/s |
+| État thermique | 1 | 0 puis 1 | 1 |
+| Sonde GPU fixe | non mesurée | 0,283 ms à l'état 0, puis non mesurée | non mesurée |
+| Écrit sur la flash dans la session | 24,9 Go | 15,8 Go | 2,5 Go |
+| CPU pris par d'autres processus | 18 % de 6 cœurs | 26 % | — |
+
+- Zelda est à la taille de scène la plus basse du jeu et le GPU prend quand même 29-38 ms : ce temps ne dépend pas des pixels de la scène. Avec autant de dessins et une scène plus grande, MKW prend 12 ms.
+- Le [diagnostic 830](s2arm-power-wall.md) donne pour une même course MKW 12,0 ms de GPU avec la sonde à 0,24 ms et 34,2 ms avec la sonde à 0,82 ms : le GPU bridé par le plafond de puissance est 2,85 fois plus lent. Les 29-38 ms de Zelda et les 31-35 ms de Fire Emblem sont dans cette seconde plage. Fire Emblem prenait 18-23 ms avec la sonde à 0,283 ms, une minute plus tôt.
+- **Ce n'est pas prouvé** : 0544 avait coupé la sonde dès l'état Fair, donc aucune fenêtre jouée de ces deux titres ne dit la vitesse du GPU. 0661 la reprend, une fois par ligne.
+- Ces deux sessions sont aussi celles qui écrivent 15,8 et 24,9 Go sur la flash avant et pendant le début du jeu, avec un à un cœur et demi pris par d'autres processus (noyau : pagination, écritures). MKW, 2,5 Go, garde son GPU à 12 ms. Trois sessions, une par titre : indice, pas mesure.
+- Ce que ce lot fait pour ces deux titres : plus d'écritures forcées (0660), tampons envoyés par lots (0658 : le GPU de Zelda attend encore 3,7-6,1 ms par image du travail déjà soumis, 10 à 15 % de l'image), vitesse du GPU mesurée en jeu (0661).
+- Ce qu'il ne fait pas : retirer du travail GPU par passe. Les journaux n'ont aucun temps GPU par passe pour ces titres ; les réductions de l'amont postérieures au pin (`753058809`, `275773709`, `40d24f6d6`, `22f7535c4`, 26 novembre, pipelines et passes de maillage) ne sont ni relues ni portées.
+- Lecture du prochain journal : si la sonde reste vers 0,25 ms pendant que le GPU prend 30 ms et plus, c'est du travail GPU à retirer (profil par passe nécessaire) ; si elle monte vers 0,8 ms, c'est le plafond de puissance, et le levier est l'énergie par image.
+
+### 6.5 Fiches de jeux communiquées (nxnative, plumber-racer-2)
 
 - MKW (`plumber-racer-2`, iPhone 18 Pro) : 60 i/s pendant 53-70 s, puis GPU à 21 ms (38 i/s) ou CPU à 2,1 GHz (46 i/s). Même plafond de puissance que le [diagnostic 830](s2arm-power-wall.md), avec un étalement moindre que la 857. `DM_PRESENT_INTERVAL=display` y est signalé sans mesure et fausse la vitesse du jeu à l'intervalle 2 : non repris.
 - Fire Emblem (`nxnative`) : 60 i/s par écriture du champ de cadence du jeu, sur Mac. Sur A18 Pro le GPU prend déjà 31-34 ms par image à 30 i/s : non repris.

@@ -1,0 +1,57 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -32504,8 +32504,17 @@ static int rb_probe_every(void) {
+ }
+ static _Atomic int g_probe_state, g_probe_busy;   // state: 0 not made, 1 being made, 2 ready, -1 failed; busy: a probe in flight
+ static __strong id<MTLComputePipelineState> g_probe_pso; static __strong id<MTLCommandQueue> g_probe_q; static __strong id<MTLBuffer> g_probe_buf;
++// RewindBox (patch 0661): the fixed probe is taken again when the phone is not Nominal, once a timing line. Patch 0544 stopped the automatic probes from the
++//   Fair state on, so the timing line said "not measured" for every window of play: IPA 857, Zelda and Fire Emblem, GPU busy 853-903 ms a second with the
++//   scene at the game's lowest size (854x480, 960x540) and 31-40 ms of GPU a frame, and nothing to tell a GPU held at a low clock (IPA 830: the probe went
++//   from 0.24 to 0.82 ms as a race's GPU time went from 12 to 34 ms) from more work. Fire Emblem's last probe, still Nominal, read 0.283 ms with 22.7 ms of
++//   GPU a frame. One dispatch of the same kernel per 300 frames is under a millisecond of GPU in about ten seconds. Such a sample only sets the time the line
++//   prints (the previous window's, "not measured" until one was taken in this state): it is not given to the predictor, which stays for Nominal.
++//   S2A_RB_PROBE_HOT=0: no probe from Fair on, as before
++static _Atomic int g_rb_probe_hot_option; static _Atomic uint64_t g_rb_probe_hot_done; static __thread int t_rb_probe_plain;
+ static double rb_gpu_probe_sample(uint64_t frame) {
+     if (!rb_gpu_probe() || !g_dev) return -1;
++    const int plain = t_rb_probe_plain;   // RewindBox (patch 0661)
+     uint64_t last = atomic_load(&g_probe_ns); int st = atomic_load_explicit(&g_probe_state, memory_order_acquire);
+     if (!st && atomic_compare_exchange_strong(&g_probe_state, &st, 1)) {
+         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+@@ -32548,7 +32557,8 @@ static double rb_gpu_probe_sample(uint64_t frame) {
+                 // Guard both consumers against unavailable/malformed timestamps.
+                 if (start > 0 && span_ns > 0 && span_ns < 0x1p64 && end <= CACurrentMediaTime() + 0.001) {
+                     uint64_t elapsed = (uint64_t)span_ns;
+-                    if (advanced) {
++                    if (plain) { if (rb_energy_observe(generation, frame, elapsed, 0)) atomic_fetch_add_explicit(&g_rb_probe_hot_done, 1, memory_order_relaxed); }   // RewindBox (patch 0661): the line's time only
++                    else if (advanced) {
+                         if (rb_energy_probe_valid(elapsed) && rb_energy_observe(generation, frame, elapsed, energy_submitted) && trace) {
+                             int64_t queue = start >= issued ? (int64_t)((start - issued) * 1e9) : -1;
+                             MLOG("[RB-ENERGY-PROBE] observed_ns=%llu completed_ns=%llu frame=%llu gpu_ns=%llu enqueue_to_gpu_ns=%lld encode_cpu_ns=%llu",
+@@ -32589,7 +32599,13 @@ static void rb_gpu_probe_frame(uint64_t frame) {
+ }
+ double nvn_be_gpu_probe_ms(void) {
+     if (!rb_gpu_probe() || rb_probe_every()==0) return -1;
+-    if (rb_probe_every()<0 && (rb_energy_mode() & RB_ENERGY_AUTO) && rb_cached_thermal() >= 1) return -1;
++    if (rb_probe_every()<0 && (rb_energy_mode() & RB_ENERGY_AUTO) && rb_cached_thermal() >= 1) {
++        if (!rb_pacing_setting(&g_rb_probe_hot_option, "S2A_RB_PROBE_HOT")) return -1;
++        const uint64_t done = atomic_load_explicit(&g_rb_probe_hot_done, memory_order_relaxed);   // RewindBox (patch 0661): this call is the timing line's, once every 300 frames
++        t_rb_probe_plain = 1; const double ms = rb_gpu_probe_sample(atomic_load(&g_cur_frame)); t_rb_probe_plain = 0;
++        return done ? ms : -1;
++    }
++    atomic_store_explicit(&g_rb_probe_hot_done, 0, memory_order_relaxed);   // Nominal again: the next hot line waits for its own sample
+     if (rb_probe_every()<0 && !(rb_energy_mode() & RB_ENERGY_PROBE_CADENCE))   // RewindBox (patch 0538)
+         return rb_gpu_probe_sample(atomic_load(&g_cur_frame));
+     uint64_t ns=atomic_load(&g_probe_ns); return ns ? ns/1e6 : -1;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -318,6 +318,7 @@ int nvn_be_shutdown_session(void) {
+     atomic_store(&g_rb_tail_cut_option,0); g_rb_tail_cut_saved=0;
+     atomic_store(&g_rb_cut_ahead_option,0); g_rb_cut_ahead=0;   // RewindBox (patch 0642)
+     atomic_store(&g_rb_ts_pair_option,0);   // RewindBox (patch 0659)
++    atomic_store(&g_rb_probe_hot_option,0); atomic_store(&g_rb_probe_hot_done,0);   // RewindBox (patch 0661)
+     atomic_store(&g_rb_bt_option,0); atomic_store(&g_rb_bt_trial_option,0); atomic_store(&g_rb_bt_mode,0); atomic_store(&g_rb_btg_phase,0); atomic_store(&g_rb_btg_reset,1);   // RewindBox (patch 0658): the next session decides again
+     atomic_store(&g_rb_attach_why_option,0);   // RewindBox (patch 0643): the counts of the ended session
+     atomic_store(&g_rb_pcut_option,0); os_unfair_lock_lock(&g_rb_pcut_lk); g_rb_pcut_n = 0; g_rb_pcut_total = g_rb_pcut_other = 0; memset(g_rb_cont_why, 0, sizeof g_rb_cont_why); os_unfair_lock_unlock(&g_rb_pcut_lk);   // RewindBox (patch 0648)
