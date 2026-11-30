@@ -7,8 +7,8 @@ preparation plus this adapter exactly. Two parts:
 1. Source (the final files): Buffer.ExternalFlush records the access before the page alignment and clears it in a
    finally around the same WaitForAndFlushRanges call; WaitForAndFlushRanges times the same WaitSync and attributes it
    between the wait and the same RemoveRangesAndFlush; TextureGroupHandle.Sync times its same WaitSync; the wait that
-   ends a window takes its line under the lock and writes it after; the wait and flush calls themselves are those of
-   the preparation before the adapter; GpuContext.cs is not edited.
+   ends a window takes its line under the lock and a pool thread writes it; the wait and flush calls themselves are
+   those of the preparation before the adapter; GpuContext.cs is not edited.
 2. Assembly: Ryujinx.Graphics.Gpu built from the source given, GuestFlushWaits called by reflection
    (test/melonx_guest_flush_wait_attribution/Probe.cs): already-signalled waits, true and page sharing, syncs behind,
    the four heaviest signatures, the 64-signature table, per-thread signatures and access, a texture wait, exact counts
@@ -110,7 +110,9 @@ def source_part(control, tree):
                    'NoteGuestFlushWaits(line);') and note.count('Logger') == 0,
           'the wait that ends a window takes its line under the lock and writes it after')
     write = member(ranges, 'private static void NoteGuestFlushWaits(string line)')
-    check('if (line != null)' in write and write.count('Logger.Warning?.Print(') == 1, 'a line only when the window had waits')
+    check('if (line != null)' in write and write.count('Logger.Warning?.Print(') == 1 and
+          in_order(write, 'System.Threading.ThreadPool.UnsafeQueueUserWorkItem(', 'Logger.Warning?.Print(', 'preferLocal: false'),
+          'a line only when the window had waits, written by a pool thread (not under the range list\'s lock)')
     check(set(adapter.BASELINE) == {adapter.RANGES, adapter.HANDLE, adapter.BUFFER}, 'three files only (GpuContext.cs untouched)')
     report = read(ROOT / 'tools/melonx/frame_report.py')
     check("'Guest flush waits over '" in report, 'tools/melonx/frame_report.py lists the new lines')

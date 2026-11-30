@@ -25,8 +25,9 @@ Change (diagnostics only; no wait, flush, range or sync is changed):
   copies), how many syncs behind the newest of them is, and whether any of them overlaps the bytes accessed ("page
   sharing" when none does: the wait was paid for a neighbour in the same tracked page).
 - TextureGroupHandle.Sync times its WaitSync and attributes it to the texture (format, size, handle offset and size).
-- One line per window of about 5 s, written by the thread whose wait ends the window (after its wait, outside the
-  lock): "Guest flush waits over N ms": waits and time, those that found the sync already signalled (under 50 us, not
+- One line per window of about 5 s, taken by the thread whose wait ends the window (after its wait) and written to
+  the engine journal by a pool thread (the journal writes its file under its own lock; the waiting thread may still
+  hold its buffer's range-list lock): "Guest flush waits over N ms": waits and time, those that found the sync already signalled (under 50 us, not
   attributed), buffer waits on page sharing alone (count, ms), texture waits, syncs behind 1/2/3+, then the four
   signatures (kind, thread, resource) with the most time: waits, ms, longest, fewest syncs behind, page-sharing
   waits, the last access and waited range relative to the resource, and its offset in the tracked page. At most 64
@@ -100,8 +101,8 @@ CLASS_NEW = '''            Lock.ExitWriteLock();
     /// <summary>
     /// RewindBox (adapt_guest_flush_wait_attribution): the waits a thread made for the GPU before reading back what the
     /// GPU wrote (buffers: BufferModifiedRangeList.WaitForAndFlushRanges; textures: TextureGroupHandle.Sync), timed and
-    /// attributed per resource and thread; one line per window of about 5 s, written by the thread whose wait ends the
-    /// window, after the wait and outside the lock. Diagnostics only.
+    /// attributed per resource and thread; one line per window of about 5 s, taken by the thread whose wait ends the
+    /// window and written by a pool thread. Diagnostics only.
     /// </summary>
     static class GuestFlushWaits
     {
@@ -238,11 +239,15 @@ CLASS_NEW = '''            Lock.ExitWriteLock();
             NoteGuestFlushWaits(line);
         }
 
+        // The engine journal writes its file synchronously, under its own lock: the line is written by a pool thread,
+        // not by the waiting thread, which may still hold the lock of a buffer's range list.
         private static void NoteGuestFlushWaits(string line)
         {
             if (line != null)
             {
-                Ryujinx.Common.Logging.Logger.Warning?.Print(Ryujinx.Common.Logging.LogClass.Gpu, line);
+                System.Threading.ThreadPool.UnsafeQueueUserWorkItem(
+                    static text => Ryujinx.Common.Logging.Logger.Warning?.Print(Ryujinx.Common.Logging.LogClass.Gpu, text),
+                    line, preferLocal: false);
             }
         }
 
