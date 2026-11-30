@@ -1335,10 +1335,10 @@
     "build-utils/melonx/adapt_host_frame_constraint.py": "b592b8380499fb11f1d340ddcec60f90a337af48669858f2dc2b7ad7c92f545c",
     "build-utils/melonx/adapt_array_reference_leases.py": "83ea8d69196d073d547cd8d69d98cb4caeccbc59474b14927f55723e5da396e1",
     "build-utils/melonx/adapt_extended_dynamic_state.py": "686036e8e8b5bdea0a4bed0cdbbf536bef41e5fede074a3a813b7f82814305dc",
-    "build-utils/melonx/adapt_draw_wait_priority.py": "5587e6a381c462cf47b2adc9aac92a17baec7adcad7b7d6705f727cc3717ab81"
+    "build-utils/melonx/adapt_draw_wait_priority.py": "e1d4d826ccbb857f7bdb9f43a5b8403fc300a50d21fdd3aa05a46bc39333f717"
   },
   "preparedMembers": {
-    "src/Ryujinx.Library/Library.cs": "c6f9871699b9e44eb3d397ace3bf6177b9812529a782e7c3dcbb4894162d5deb",
+    "src/Ryujinx.Library/Library.cs": "810f16884f8e9362093ccc99dea741bee26ce6c77cfb0834f71a32019f18f489",
     "src/Ryujinx.Library/Window/WindowBase.cs": "862e0d8ec1dce83fd22175c40cad565802ce20b0eb43f813e7bf4c3be14c8f57",
     "src/Ryujinx.Library/Native/NativeTouchDriver.cs": "357c7f7343a7a0312d0722707a47ea502b540df2c723ec18d6edfe82044e2fd2",
     "src/Ryujinx.HLE/Loaders/Processes/ProcessLoader.cs": "5cf045fecd9ac668da1607bbe7e1e5d2bc3b4a67422240233869f6ffe0723bdb",
@@ -1363,7 +1363,7 @@
     "src/Ryujinx.Audio.Backends.Apple/Native/AVFoundation.cs": "903a2bc03fd2cf582bb2a3ebd98948c79e798848d3ba36fe7db42316903b3580",
     "src/Ryujinx.HLE/FileSystem/ContentManager.cs": "27d466e63beaad5f51bc07844946c49eaa3f811607507a111ef1a476d72faf34",
     "src/Ryujinx.Memory/DonatedMemory.cs": "7f4764cd515429b5981ec35d6f901b55aa8ff3915eee81a1c21e1736f339bce8",
-    "src/Ryujinx.Graphics.Vulkan/ShaderCollection.cs": "7acb2518e4fd0a147b0cd3f10dd07b4940d02d65addd42bc90fe7137cb8e6a92",
+    "src/Ryujinx.Graphics.Vulkan/ShaderCollection.cs": "a599cb37ebd621068b5157d3bf02fe02e50fea96df57e82638930ae127e08c4a",
     "src/Ryujinx.Graphics.Vulkan/VulkanException.cs": "6a889a31001fa3973eebcaafe9eb82615a840a791edb823ef0379c5db1120294",
     "src/Ryujinx.Graphics.Vulkan/PipelineState.cs": "11f46ca8ebe9ec5ec2ea2eaf2608787a6ea3610d001de127a7ce30b7b216c713",
     "src/Ryujinx.Graphics.Gpu/Image/AutoDeleteCache.cs": "3c5c445f8a6961b800056c509b74b5a2c00ef655fed670842e452c75d1688411",
@@ -1377,7 +1377,7 @@
     "src/Ryujinx.Graphics.Gpu/Image/TexturePool.cs": "50a61fbe658928195d9ce835b6892cac953d0efc7a90de2deadc936c7ed027ae",
     "src/Ryujinx.Graphics.Gpu/Memory/MemoryManager.cs": "3db0afeb682306d66703377223d3b61f006e2be1795089584cb9312f3bba604f",
     "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Decoder.cs": "7992fab438db8defc8df32d89e76ec8a76696324713afe21d7855e3abb7e7780",
-    "src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs": "402e38ed64967a609a62dcbb27cc8032149b86eacfe03eb363ad2e4e963561e9",
+    "src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs": "9a9885935f7d7c67adcbc26509f2b56cd766abacd05f02e23b9f925b9180b652",
     "src/Ryujinx.Graphics.Vulkan/FramebufferParams.cs": "b37a2d560ef54814d349f7b5598eb03e21c3bc2488881b3701e9df01b2518216",
     "src/Ryujinx.Graphics.Vulkan/PipelineBase.cs": "2d922d13f412975de895ddb164f44d09d5f60f1bba7071e16b694746dba917d7",
     "src/Ryujinx.HLE/HOS/Kernel/Threading/KThread.cs": "50efd0a7fbad1d809b142375796b045004282f10592d5d43f8f01bd5ddae3ed3",

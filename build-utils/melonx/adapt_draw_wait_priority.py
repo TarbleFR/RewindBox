@@ -20,7 +20,7 @@ What the code did (BackgroundCompilationScheduler, ShaderCollection):
 - a background worker that took a demanded compile (the demand thread busy) ran it, and asked Metal for it, at the
   worker's default QoS, below the guest's and the host threads' user-interactive work.
 
-Change, under BackgroundCompilationScheduler.DrawWaitPriority (Hogwarts Legacy, graphics key "drawWaitPriority", true by
+Change, under DrawWaitPolicy.Enabled (Hogwarts Legacy, graphics key "drawWaitPriority", true by
 default; false gives the previous scheduling on the same binary):
 - ShaderCollection resolves the scheduler task behind the wrapper a draw waits for: the queued compile's (registered by
   key when QueueBackgroundGraphicsPipeline queues it, removed when it leaves the queue) or the warm-up's pipeline compile
@@ -134,15 +134,19 @@ QOS_NEW = '''    /// <summary>
         }
     }
 
+    /// <summary>
+    /// RewindBox (adapt_draw_wait_priority): the compile a draw waits for is moved first even behind a wrapper (resolved by
+    /// the caller), nothing speculative starts while it runs, and a background worker runs a demanded compile at
+    /// user-interactive QoS (BackgroundCompilationScheduler, ShaderCollection). Off: the scheduling as delivered. Set by the
+    /// embedding layer before the renderer starts.
+    /// </summary>
+    public static class DrawWaitPolicy
+    {
+        public static bool Enabled { get; set; }
+    }
+
     sealed class BackgroundCompilationScheduler : IDisposable
     {
-        /// <summary>
-        /// RewindBox (adapt_draw_wait_priority): the compile a draw waits for is moved first even behind a wrapper (resolved
-        /// by the caller), nothing speculative starts while it runs, and a background worker runs a demanded compile at
-        /// user-interactive QoS. Off: the scheduling as delivered. Set before the renderer starts.
-        /// </summary>
-        public static bool DrawWaitPriority { get; set; }
-
 '''
 
 WAIT_OLD = '''        public void WaitForPipelineAtDraw(Task task)
@@ -195,7 +199,7 @@ BEGIN_NEW = '''            public void BeginDrawWait(Task task, Task head = null
                     _awaitedAtDraw = task;
 
                     // RewindBox (adapt_draw_wait_priority): a wrapper's own compile, resolved by the caller.
-                    Task scheduled = DrawWaitPriority && head != null ? head : task;
+                    Task scheduled = DrawWaitPolicy.Enabled && head != null ? head : task;
 
                     // When the waiter names an actual queued worker task, put THAT exact
                     // pipeline ahead of other demanded jobs. Wrapped tasks keep the old path.
@@ -206,14 +210,14 @@ BEGIN_NEW = '''            public void BeginDrawWait(Task task, Task head = null
                         waited.Node = _demandQueue.AddFirst(waited);
                         Monitor.PulseAll(_queueLock);
 
-                        if (DrawWaitPriority)
+                        if (DrawWaitPolicy.Enabled)
                         {
                             DrawWaitCounters.NoteMovedFirst();
                         }
                     }
 
                     // RewindBox (adapt_draw_wait_priority): held, queued first or running: nothing speculative starts meanwhile.
-                    _awaitedItem = DrawWaitPriority && !_stopping && _scheduled.TryGetValue(scheduled, out WorkItem awaited)
+                    _awaitedItem = DrawWaitPolicy.Enabled && !_stopping && _scheduled.TryGetValue(scheduled, out WorkItem awaited)
                         ? awaited
                         : null;
 '''
@@ -272,7 +276,7 @@ EXECUTE_NEW = '''                    long started = adaptive ? System.Diagnostic
 
                     // RewindBox (adapt_draw_wait_priority): a demanded compile (a draw waits for it or needs it next) taken by a
                     // background worker runs at the demand thread's user-interactive QoS, which its Metal request carries.
-                    bool raised = DrawWaitPriority && !demandOnly && item.Demanded && CompileThreadQos.Raise();
+                    bool raised = DrawWaitPolicy.Enabled && !demandOnly && item.Demanded && CompileThreadQos.Raise();
 
                     if (raised)
                     {
@@ -342,7 +346,7 @@ SC_RUN_NEW = '''        private Task RunBackgroundPipelineCompile(Action<Pipelin
         // for a replay; null while a warm-up's shader modules still compile).
         private Task ResolveScheduledCompile(ref PipelineUid key, Task task)
         {
-            if (!BackgroundCompilationScheduler.DrawWaitPriority || task == null)
+            if (!DrawWaitPolicy.Enabled || task == null)
             {
                 return null;
             }
@@ -375,7 +379,7 @@ SC_QUEUE_NEW = '''                _lastScheduledPipelineCompile = null; // Rewin
 
                 // RewindBox (adapt_draw_wait_priority): its scheduler task, while the wrapper is queued (a compile that ended at
                 // once has removed its entries already).
-                if (BackgroundCompilationScheduler.DrawWaitPriority && _lastScheduledPipelineCompile != null && !task.IsCompleted)
+                if (DrawWaitPolicy.Enabled && _lastScheduledPipelineCompile != null && !task.IsCompleted)
                 {
                     _graphicsPipelineScheduledCompiles ??= new();
                     _graphicsPipelineScheduledCompiles.Remove(ref key);
@@ -441,7 +445,7 @@ LIBRARY_OLD = '''            Ryujinx.Graphics.Vulkan.EncodingPolicy.ExtendedDyna
 LIBRARY_NEW = '''            Ryujinx.Graphics.Vulkan.EncodingPolicy.ExtendedDynamicState = EmbeddedGraphics.ExtendedDynamicState && hogwarts;
             // RewindBox (adapt_draw_wait_priority): the compile a draw waits for runs next, alone, at user-interactive QoS
             // ("drawWaitPriority", on by default for this title).
-            Ryujinx.Graphics.Vulkan.BackgroundCompilationScheduler.DrawWaitPriority = EmbeddedGraphics.DrawWaitPriority && hogwarts;
+            Ryujinx.Graphics.Vulkan.DrawWaitPolicy.Enabled = EmbeddedGraphics.DrawWaitPriority && hogwarts;
 '''
 
 PAIRS = (
