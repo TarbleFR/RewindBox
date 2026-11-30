@@ -272,3 +272,47 @@ Ces deux postes suffisent à couvrir l'ordre de grandeur de 65 à 130 Mio par im
 - **Image.** Les effets qui lisent la profondeur (halos, particules, brouillard, ombres) sont comparés de près entre A et B.
   - Au moindre écart, couper l'interrupteur en cause et relever la scène.
   - `S2A_RB_DSNAP_WHY` n'agit pas sur le rendu.
+
+## 6. IPA 857 : course MKW à 30 i/s, lot 0658-0659
+
+Journaux fournis le 30 novembre : MKW (`0400C3F00006E000`, 4 422 images), Zelda (`0400486024DEC000`, 7 200), Fire Emblem (`04007EF01F8AE000`, 3 000), moteur 0657 (lignes `[rb-overlap]`, `[rb-dsnap-why]`), A18 Pro, Metal 4. Les profils joints sont ceux du 28 novembre (même taille au bit près) : ils ne mesurent pas la 857. Référence de comparaison : un journal MKW du 28 novembre, moteur antérieur à 0524 (pas de `[RB-ENERGY-V2]`), état thermique 2 du début à la fin. Sessions non appariées, une par version : constat, pas mesure de gain.
+
+### 6.1 Ce que montrent les journaux
+
+| Course MKW, par image | Ancien moteur (thermique 2, fenêtres 2400-3600 et 4500-6300) | 857 (thermique 1, fenêtres 2700-4200) |
+| --- | ---: | ---: |
+| Image p50 | 18,3-24,6 ms | 26,6-29,4 ms |
+| Présentations par seconde | 38-52 | 27,6-33,6 |
+| Soumission et présentation p50 | 12,8-18,3 ms | 7,8-11,6 ms |
+| Horloge du fil de soumission | 1,36-1,41 GHz | 2,05-2,48 GHz |
+| GPU p50 | 11,0-15,9 ms | 11,7-12,8 ms |
+| Sommeil du jeu sur une barrière GPU | 3,9 ms | 15,6 ms |
+| Premier travail GPU après le début d'image (médiane `[rb-itv]`) | 4,5-5,8 ms | 17,6 ms |
+| Fin du travail GPU après la présentation | 4,0-4,7 ms | 16,9 ms |
+| GPU sans travail déjà remis (`held_ms`) | non mesuré | 13,9-17,6 ms |
+
+- Le jeu attend la barrière de l'image précédente avant de soumettre la suivante : la durée de l'image est celle de l'étalement GPU. En 857 le travail d'une image s'étale sur 25,1 ms (médiane de 139 images) pour 12,0-14,4 ms de calcul.
+- Le CPU n'est pas en cause : la fin de chaque appel de soumission attend le fil d'encodage 0,05 ms en moyenne (`[rb-piece]`), tous les tampons sont donc soumis à Metal avant la présentation. L'attente est entre l'envoi et le démarrage GPU.
+- Le fil de soumission étant devenu deux fois plus rapide que dans l'ancien journal (état thermique meilleur, lots CPU), les tampons arrivent plus vite que le GPU ne les démarre : avant, chaque tampon trouvait le GPU libre.
+- Zelda et Fire Emblem ne sont pas dans ce cas : GPU saturé, 31-40 ms de calcul par image, 3,7-6 ms d'attente pour 8,7-9,3 tampons. Leur plafond est le travail GPU.
+- La cause exacte de l'attente (retour d'achèvement, opération de file entre deux envois, réveil du GPU) n'est pas lisible dans ces journaux. La ligne `[rb-commit-batch]` de 0658 la mesure.
+
+### 6.2 Correctif et preuve attendue
+
+0658 regroupe en un envoi les tampons soumis derrière du travail en cours, et laisse l'appareil décider par essai alterné ; 0659 allège le gestionnaire d'achèvement. Détail, interrupteurs et limites : [registre](../../build-utils/s2arm/engine/README.md#0658-0659---course-mkw-de-lipa-857--le-gpu-attend-du-travail-déjà-soumis-30-novembre).
+
+Borne du gain, sous l'hypothèse d'un délai par envoi : avec 2 à 4 envois par image au lieu de 9, l'étalement GPU passerait de 25 à 16-20 ms, soit 45-55 présentations par seconde dans cette scène. **60 i/s tenus en course ne sont pas attendus de ce seul lot** : le GPU y prend 11,7-12,8 ms au p50 et 16,5-34 ms au p95.
+
+À lire dans le prochain journal MKW, même course :
+
+1. `[rb-commit-batch] trial 1 ended …` : durées d'image avec et sans lots, et le verdict `kept` ou `left off`.
+2. `[rb-commit-batch] frame=…` : délai moyen entre la fin d'un envoi et le début du suivant déjà soumis, et s'il suit les gestionnaires ; délai de démarrage sur GPU libre.
+3. `python3 tools/s2arm_a18pro/check_gpu_hold.py host.log` : 857 = 7 fenêtres chargées sur 7 retenues (échec). Attendu : moins d'un quart.
+
+Si l'essai coupe les lots, la ligne 2 dit quelle étape prend le temps, et le correctif suivant vise cette étape.
+
+### 6.3 Fiches de jeux communiquées (nxnative, plumber-racer-2)
+
+- MKW (`plumber-racer-2`, iPhone 18 Pro) : 60 i/s pendant 53-70 s, puis GPU à 21 ms (38 i/s) ou CPU à 2,1 GHz (46 i/s). Même plafond de puissance que le [diagnostic 830](s2arm-power-wall.md), avec un étalement moindre que la 857. `DM_PRESENT_INTERVAL=display` y est signalé sans mesure et fausse la vitesse du jeu à l'intervalle 2 : non repris.
+- Fire Emblem (`nxnative`) : 60 i/s par écriture du champ de cadence du jeu, sur Mac. Sur A18 Pro le GPU prend déjà 31-34 ms par image à 30 i/s : non repris.
+- Donkey Kong Bananza : titre non fourni dans les journaux, rien de repris.
