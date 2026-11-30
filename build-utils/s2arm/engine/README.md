@@ -1247,4 +1247,4 @@ Moteur iPhoneOS compilé sur macOS 15 et 26 à chaque étape :
 - premiers correctifs de relecture : [run 46384788558](https://github.com/TarbleFR/RewindBox/actions/runs/46384788558) ;
 - version finale (`bc21d74d`) : [run 46388641490](https://github.com/TarbleFR/RewindBox/actions/runs/46388641490), framework `s2arm-engine-framework-bc21d74d…` (sha256 `8951d99e…`).
 
-Non épinglé, non livré. Aucune mesure physique, aucun gain revendiqué.
+Patch 0638 compilé ensuite : [run 46401398217](https://github.com/TarbleFR/RewindBox/actions/runs/46401398217), framework sha256 `591cdd0d…`. Ce moteur est épinglé (`cb84febb`) et livré dans l'IPA privée 856 ([run 46404657439](https://github.com/TarbleFR/RewindBox/actions/runs/46404657439), [reçu](../../../docs/evidence/rewind856/delivery.json)). Aucune mesure physique, aucun gain revendiqué.
