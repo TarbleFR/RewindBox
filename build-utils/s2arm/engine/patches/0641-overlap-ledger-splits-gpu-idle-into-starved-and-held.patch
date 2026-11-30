@@ -1,0 +1,70 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -4113,6 +4113,31 @@ static void gpu_frame_over(uint64_t f, uint64_t busy, double at) {   // at = 这
+ //   主因：同一队列上的提交按序执行，回报的跨度里含排队等前面几份的时间——一帧切成多段提交（每 64 笔一段）时各段跨度层层包含，相加就重复计；
+ //   GPU 跟不上 CPU（作者 M4：帧 GPU 中位 21.8 ms，屏上约 20 帧/秒）时积压越深跨度越长。帧 GPU 时间改记每份的独占时间：
+ //   结束 − max(开始, 本队列上一份结束)，每个时刻在一条队列上只算一次。真挂死（GPU 真跑满 1 秒以上）独占时间同样过门，照停、不更慢
++// RewindBox (patch 0641): overlap ledger. The IPA 855 analysis (Mario Kart World, Zelda) found frames close to "submit burst + GPU time", not to the longer of
++//   the two: the next frame's work reaches the GPU within a millisecond of the last one's end, and inside a frame the GPU went without the frame's work for
++//   12-22 ms (MKW windows 3000-3900) while its command buffers held 11-14 ms of GPU time. Whether that idle time is the CPU still translating (the work was
++//   not handed over yet: starved) or work handed over and waiting (the encode thread, queue order, the present's own GPU time on the shared queue: held) the
++//   log could not tell. For each main command buffer on the main queue, the GPU idle time since the end of the queue's previous work splits at the moment
++//   it was handed over (gpu_tag_begin's clock, before rec_commit): before it, starved; after it, held. The gap before a frame's first command buffer is also
++//   counted apart (lead). One [rb-overlap] line a 300-frame report, per-frame means since the last one. Observation only.
++//   S2A_RB_OVERLAP_LINE=0: nothing counted, no line
++static _Atomic int g_rb_ov_option;
++uint64_t nvn_be_pass_cut_count(void); static uint64_t rb_cut_held_count(void);   // the segment cuts' counts (defined with sub_cut)
++static _Atomic uint64_t g_rb_ov_starved, g_rb_ov_held, g_rb_ov_lead, g_rb_ov_busy, g_rb_ov_gaps, g_rb_ov_cbs, g_rb_ov_frames, g_rb_ov_last_frame = UINT64_MAX;
++static void rb_ov_note(uint64_t f, double sub, uint64_t s0, uint64_t prev, uint64_t excl) {   // a completion handler of a main command buffer (gpu_tag_done)
++    if (!rb_pacing_setting(&g_rb_ov_option, "S2A_RB_OVERLAP_LINE")) return;
++    const int first = atomic_exchange_explicit(&g_rb_ov_last_frame, f, memory_order_relaxed) != f;
++    if (first) atomic_fetch_add_explicit(&g_rb_ov_frames, 1, memory_order_relaxed);
++    atomic_fetch_add_explicit(&g_rb_ov_cbs, 1, memory_order_relaxed);
++    atomic_fetch_add_explicit(&g_rb_ov_busy, excl, memory_order_relaxed);
++    if (!prev || s0 <= prev || s0 - prev > 1000000000ull) return;   // no idle time before it, or none to judge (the first, or a pause of over a second)
++    const uint64_t handed = sub > 0 ? (uint64_t)(sub * 1e9) : s0, ready = handed < s0 ? handed : s0;
++    const uint64_t starved = ready > prev ? ready - prev : 0, held = s0 - prev - starved;
++    atomic_fetch_add_explicit(&g_rb_ov_starved, starved, memory_order_relaxed);
++    atomic_fetch_add_explicit(&g_rb_ov_held, held, memory_order_relaxed);
++    atomic_fetch_add_explicit(&g_rb_ov_gaps, 1, memory_order_relaxed);
++    if (first) atomic_fetch_add_explicit(&g_rb_ov_lead, s0 - prev, memory_order_relaxed);
++}
+ static _Atomic uint64_t g_gpu_start_early;
+ static _Atomic uint64_t g_gpu_qend[2];   // 各队列已回报的最晚 GPU 结束（ns）：0 = 主回放 / 分段提交（g_q4 / g_q3），1 = 旧队列（gpu_tag_f）
+ uint64_t mtl_gpu_start_early(void) { return atomic_load(&g_gpu_start_early); }
+@@ -4139,6 +4164,7 @@ static void gpu_tag_done(uint64_t f, int qi, double sub, double g0, double g1) {
+         _Atomic uint64_t *qe = &g_gpu_qend[qi & 1]; uint64_t prev = atomic_load(qe);
+         while (s1 > prev && !atomic_compare_exchange_weak(qe, &prev, s1)) {}
+         uint64_t from = s0 > prev ? s0 : prev, excl = s1 > from ? s1 - from : 0;   // 本队列上一份结束之前的那段是排队，不算
++        if (!qi) rb_ov_note(f, sub, s0, prev, excl);   // RewindBox (patch 0641): the main queue's idle time before it, starved or held
+         uint64_t busy = atomic_fetch_add(&g_gpu[k].ns, excl) + excl;
+         for (v = atomic_load(&g_gpu[k].t0); s0 < v && !atomic_compare_exchange_weak(&g_gpu[k].t0, &v, s0);) {}
+         for (v = atomic_load(&g_gpu[k].t1); s1 > v && !atomic_compare_exchange_weak(&g_gpu[k].t1, &v, s1);) {}
+@@ -11012,6 +11038,18 @@ void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
+          (unsigned long long)atomic_load_explicit(&g_rb_vis_waits, memory_order_relaxed),
+          atomic_load_explicit(&g_rb_vis_wait_ns, memory_order_relaxed) / 1e6,
+          (unsigned long long)atomic_load_explicit(&g_rb_vis_failed, memory_order_relaxed));
++    if (rb_pacing_setting(&g_rb_ov_option, "S2A_RB_OVERLAP_LINE")) {   // RewindBox (patch 0641): the overlap ledger since the last line
++        static uint64_t cuts0, held0, pass0;
++        const uint64_t fr = atomic_exchange_explicit(&g_rb_ov_frames, 0, memory_order_relaxed), cbs = atomic_exchange_explicit(&g_rb_ov_cbs, 0, memory_order_relaxed);
++        const uint64_t busy = atomic_exchange_explicit(&g_rb_ov_busy, 0, memory_order_relaxed), st = atomic_exchange_explicit(&g_rb_ov_starved, 0, memory_order_relaxed);
++        const uint64_t hd = atomic_exchange_explicit(&g_rb_ov_held, 0, memory_order_relaxed), ld = atomic_exchange_explicit(&g_rb_ov_lead, 0, memory_order_relaxed);
++        const uint64_t gaps = atomic_exchange_explicit(&g_rb_ov_gaps, 0, memory_order_relaxed);
++        const uint64_t cuts = nvn_be_cut_count(), kept = rb_cut_held_count(), pass = nvn_be_pass_cut_count(); const double n = fr ? (double)fr : 1.0;
++        if (fr) MLOG("[rb-overlap] frame=%llu frames=%llu command_buffers=%.1f gpu_busy_ms=%.2f idle_gaps=%.1f starved_ms=%.2f held_ms=%.2f lead_ms=%.2f cuts=%llu cuts_held=%llu pass_cuts=%llu (per frame; S2A_RB_OVERLAP_LINE)",
++                     frame, (unsigned long long)fr, cbs / n, busy / 1e6 / n, gaps / n, st / 1e6 / n, hd / 1e6 / n, ld / 1e6 / n,
++                     (unsigned long long)(cuts - cuts0), (unsigned long long)(kept - held0), (unsigned long long)(pass - pass0));
++        cuts0 = cuts; held0 = kept; pass0 = pass;
++    }
+     if (rb_alloc_frame_on() && !g_m3) {
+         uint64_t bytes = 0;
+         for (int i = 0; i < g_alloc_n; i++) bytes += [g_alloc4[i] allocatedSize];
+@@ -29035,6 +29073,7 @@ int nvn_be_fps_target(void) { int env = fps_override(); return env > 0 ? env : n
+ // copy only at its end, so the subtitle band's gradient (BC3, 32x512) came out as the next texture's blocks. Committed at the first pass boundary, the copies run while the host encodes the rest
+ static int cut_draws(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_CUT"); v = e ? atoi(e) : 64; MLOG("segmented submission: a segment is submitted between passes every %d draws (DM_NVN_CUT, 0 = off)", v); } return v; }
+ static uint64_t g_cut_draw0, g_cuts, g_copy_cuts, g_cut_busy;   // g_cut_busy: boundaries kept without a commit (GPU still busy)
++static uint64_t rb_cut_held_count(void) { return g_cut_busy; }   // RewindBox (patch 0641): [rb-overlap]
+ // The count starts with the submission (nvn_be_sub_begin; upstream reference implementation, MIT). It used to start at the submission's first sub_cut, which only a render target change reaches (OP_SET_RT):
+ // the draws a submission makes into the target it inherited, before its first target change, were never counted, and the first segment came that many draws late
+ static int rb_next_draw_may_cut(void) {

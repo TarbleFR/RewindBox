@@ -39,6 +39,17 @@
 - Deux relectures indépendantes ; dix défauts confirmés et corrigés dans leur patch. Moteur 0638 compilé ([run 46401398217](https://github.com/TarbleFR/RewindBox/actions/runs/46401398217)), épinglé et livré dans l'IPA privée 856 ([run 46404657439](https://github.com/TarbleFR/RewindBox/actions/runs/46404657439), [reçu](evidence/rewind856/delivery.json)).
 - Aucune mesure iPhone de ce lot ; [plan de validation](evidence/s2arm-855-counter-analysis.md#5-plan-de-validation-iphone).
 
+## Leviers FPS, chaleur et RAM, lot 0639-0646 (30 novembre)
+
+- CPU et GPU en parallèle : registre « affamé / retenu » du temps où le GPU attend (0641, `[rb-overlap]`) et coupes de segment entre passes qui partent avec un tampon encore en vol (0642).
+- Changements de scène : liste des premiers usages par appareil, textures téléversées en avance quand leurs pages sont en mémoire et la marge ample (0640, amont `46182dfcd`). Utile dès la deuxième session d'un titre.
+- Fil qui rejoue : tuple temps réel du fil d'acquisition jusqu'à l'état thermique Fair, rendu au-delà (0639, amont `3bacbf201`).
+- Travail GPU : compteurs des chargements d'attachements gardés et des effacements atterris (0643) ; aucune écriture retirée sans preuve de vivacité.
+- Mémoire unifiée : la lecture anticipée des plages du jeu est jugée sur sa propre résidence et réessayée après un arrêt ; refus comptés par raison (0644).
+- Chaleur : en Serious, les fils secondaires qui scrutent attendent un progrès de l'hôte au lieu de micro-sommeils, et leurs boucles de sommeil ou d'attente reculent dès 250 µs (0645). Le tuple temps réel de 0639 et les téléversements en avance de 0640 s'arrêtent aussi en Serious.
+- RAM : les tas de tuiles sparse donnent leur dernier tas en dernier, pour qu'il se vide et soit rendu (0646) ; l'avance de 0640 est plafonnée à 512 Mio.
+- [Leviers, estimations et plan de validation](evidence/s2arm-fps-heat-ram-0639-0646.md) · [registre](../build-utils/s2arm/engine/README.md#0639-0646---leviers-fps-chaleur-et-ram-30-novembre). Compilation iPhoneOS en cours, relectures en cours. Aucune mesure iPhone ; score inchangé.
+
 ## GPU — état et points ouverts
 
 - 0477/0478 : sur rejeu Metal 3, 677 recherches évitées, 668 liaisons par décalage, 32 liaisons complètes, zéro liaison identique sautée ; débit réel inconnu.
