@@ -1,6 +1,15 @@
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -5737,7 +5737,7 @@ static int rb_view_range_on(void) {
+     return v;
+ }
+ static uint64_t g_rb_vs_kept[RB_VS_GLOBAL + 1], g_rb_vs_kept_range, g_rb_vs_why[RB_VS_WHY_N];   // g_rmu (tex_by_id): views this patch kept by table class, those of them by their pool's write count, slow paths by cause
+-static uint64_t g_rb_ser_final, g_rb_put_other;   // g_smu: texture serials a Finalize took out of the table (serial_del_kind), tex_put calls that were not an addition (a held or finalized serial)
++static uint64_t g_rb_ser_final; static _Atomic uint64_t g_rb_put_other;   // g_smu: texture serials a Finalize took out of the table (serial_del_kind), tex_put calls that were not an addition (a held or finalized serial; atomic: pool_gpu reads it without g_smu, patch 0627)
+ static _Thread_local uint64_t t_rb_vs_clean;      // the serial of the CPU-written texture tex_mtl last walked the pages of and found clean (tex_mtl_for_pass); tex_by_id zeroes it before it asks
+ enum { TXR_MAX = 256, TXR_SERS = 4, TXR_IDLE = 900 };
+ #define TXR_BYTES (192ull << 20)   // a model (the scene sizes of the 765 profiles, the 19 colour targets of a size in the frame 2976 capture) takes back 38% of them with 64 MB, 71% with 128, 88% with 192
 @@ -19781,6 +19781,7 @@ typedef struct {
      __strong id<MTLBuffer> buf; uint64_t gpu, dummy; uint32_t cap, n;   // n IDs from base (entry n the dummy); cap: entries the buffer has room for
      int used, samp, dtt, dpf, base;
@@ -18,7 +27,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
 +//   while a submission that bound the table may still run changed what that submission's draws sample (another texture,
 +//   or the dummy, whose reads are 0); the table now takes a fresh buffer first (copy on write) and the draws in flight
 +//   keep the table they were encoded with. And a render target left on the dummy because no pass had written it yet
-+//   (pool_unwritten_target) is looked up again as soon as the serial generation moves in the same submission, not at
++//   (pool_unwritten_target) is looked up again as soon as a texture is put (tex_put) in the same submission, not at
 +//   the next one. Zelda, IPA 855, is the one title of the three logs whose shaders address these tables (155,841
 +//   lookups of re-registered IDs, 999 of retired ones, 84,566 of IDs shaders read). S2A_RB_POOL_COW=0: as before.
 +static int rb_pool_cow_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_POOL_COW"); v = !(e && !strcmp(e, "0")); } return v; }
@@ -79,17 +88,21 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
  static int pool_tex_update(int id_, uint64_t limit) {
      int any = 0, want = 0; uint8_t tt1 = id_ > 0 && id_ < g_ntreg && g_treg[id_].ok ? g_treg[id_].tt1 : 0;
      for (int k = 0; k < POOL_TABS; k++) { const pool_tab *t = &g_ptab[k]; if (!t->samp && pool_covers(t, id_)) { any = 1; want |= !tt1 || tt1 - 1 == t->dtt; } }
-@@ -19950,7 +19991,8 @@ static void pool_samp_update(int id_) {
+@@ -19950,7 +19991,12 @@ static void pool_samp_update(int id_) {
  }
  // ----- What changed. Dirty IDs: registration paths mark them (under g_rmu) while a table exists; each is looked up again once at the next pool_gpu
  typedef struct { uint32_t *bits, *list; uint32_t n, cap, nbits; } pool_dset;
 -static pool_dset g_pdirty[2], g_pleft;   // [0] texture IDs, [1] sampler IDs; g_pleft: texture IDs the budget left out
 +static pool_dset g_pdirty[2], g_pleft, g_punwritten;   // [0] texture IDs, [1] sampler IDs; g_pleft: texture IDs the budget left out; g_punwritten (patch 0627): targets left on the dummy until a pass writes them
-+static uint64_t g_punwritten_ser = ~0ull;   // RewindBox (patch 0627): g_ser_gen at the last pool_unwritten_scan
++static uint64_t g_punwritten_ser = ~0ull;   // RewindBox (patch 0627): rb_unw_puts() at the last pool_unwritten_scan
++// RewindBox (patch 0627): the tex_put calls so far, additions or not. Only a put gives a serial its texture (tex_get) or the sharing table a key (tex_mtl_ puts the new
++//   key's serial right after), the two things pool_unwritten_target reads; the other moves of g_ser_gen (Finalizes, re-uploads, evictions) cannot fill an unwritten target.
++//   Zelda, IPA 855: 136 to 248 moves a frame, 47 to 52 of them puts; keyed on g_ser_gen, each move cut the fast path (0433) and walked g_punwritten while it was not empty
++static inline uint64_t rb_unw_puts(void) { return atomic_load_explicit(&g_rb_ser_add, memory_order_relaxed) + atomic_load_explicit(&g_rb_put_other, memory_order_relaxed); }
  static void pool_dset_add(pool_dset *d, int id_) {
      if (id_ < 0 || id_ >= (1 << 20)) return;
      if (!d->bits) { d->bits = calloc((1u << 20) / 32, 4); if (!d->bits) MDIE("pool dirty set: out of memory"); }
-@@ -20093,7 +20135,7 @@ static void pool_seen_scan(void) {
+@@ -20093,7 +20139,7 @@ static void pool_seen_scan(void) {
          for (uint32_t bits = g_seen_todo[i]; bits; bits &= bits - 1) {
              int b = __builtin_ctz(bits), id_ = (int)i * 32 + b;
              if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok || (!g_treg[id_].view && !tex_storage_live(&g_treg[id_]))) { g_seen_todo[i] &= ~(1u << b); continue; }
@@ -98,7 +111,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
              if (!g_treg[id_].view && !tex_get(g_treg[id_].t.serial)) { if (g_walk_req >= POOL_REQ_BYTES) break; }
              g_seen_todo[i] &= ~(1u << b);
              pool_tex_update(id_, 0); g_pool_upd_seen++;
-@@ -20102,7 +20144,8 @@ static void pool_seen_scan(void) {
+@@ -20102,7 +20148,8 @@ static void pool_seen_scan(void) {
              int id_ = (int)i * 32 + __builtin_ctz(bits);
              if (id_ < g_ntreg && g_treg[id_].ok) {
                  if (recheck_mode == RB_POOL_RECHECK_PKG_ONLY && g_treg[id_].view && !g_treg[id_].view_pkg) continue;
@@ -108,7 +121,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
              }
          }
      }
-@@ -20127,7 +20170,25 @@ static void pool_left_scan(void) {
+@@ -20127,7 +20174,25 @@ static void pool_left_scan(void) {
          }
          rb_pool_ahead_batch(ahead, nahead);
      }
@@ -117,10 +130,10 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
 +    free(ids);
 +}
 +// RewindBox (patch 0627, upstream bd513eb4b): a target a lookup left on the dummy because no pass had written it is looked up
-+//   again once the serial generation moves (a pass made its texture), in the same submission
++//   again once a texture is put (a pass made its texture: rb_unw_puts), in the same submission
 +static void pool_unwritten_scan(void) {
 +    if (!g_punwritten.n) return;
-+    const uint64_t sg = atomic_load_explicit(&g_ser_gen, memory_order_relaxed);
++    const uint64_t sg = rb_unw_puts();
 +    if (sg == g_punwritten_ser) return;
 +    g_punwritten_ser = sg;
 +    uint32_t m = g_punwritten.n, *ids = malloc(m * sizeof *ids); if (!ids) return;
@@ -135,7 +148,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      free(ids);
  }
  // ----- Tables
-@@ -20143,7 +20204,7 @@ static void pool_tab_put_n(pool_tab *t, uint32_t n) {   // the IDs a table cover
+@@ -20143,7 +20208,7 @@ static void pool_tab_put_n(pool_tab *t, uint32_t n) {   // the IDs a table cover
                                                          //   fell short of t->cap, a later growth within the room skipped the realloc and pool_ent_put read past it (11-06 第47版 SIGSEGV objc_retain 0x1f7)
          void **o = realloc(t->obj, (size_t)cap * sizeof *o); if (!o) MDIE("pool table: out of memory");
          memset(o + t->n, 0, (size_t)(cap - t->n) * sizeof *o); t->obj = o;
@@ -144,7 +157,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      } else if (t->cap < n + 1) { void **o = realloc(t->obj, (size_t)(n + 1) * sizeof *o); if (!o) MDIE("pool table: out of memory"); memset(o + t->n, 0, (size_t)(n + 1 - t->n) * sizeof *o); t->obj = o; t->cap = n + 1; }
      uint64_t *e = (uint64_t *)((uint8_t *)t->buf.contents + DMSH_POOL_HEAD);
      for (uint32_t i = t->n; i <= n; i++) e[i] = t->dummy;
-@@ -20179,7 +20240,7 @@ static int pool_tab_new(int samp, int dtt, int dpf, int base) {   // the one who
+@@ -20179,7 +20244,7 @@ static int pool_tab_new(int samp, int dtt, int dpf, int base) {   // the one who
          if (samp) o = pool_samp_obj(id_, &rid);
          else if (id_ > 0 && id_ < g_ntreg && g_treg[id_].ok && g_treg[id_].tt1 && g_treg[id_].tt1 - 1 != dtt) {}   // an ID of another texture type, seen before: nothing to look up or charge
          else { o = pool_tex_obj(id_, limit, &lft, &rid); if (o && (int)((__bridge id<MTLTexture>)o).textureType != dtt) o = NULL; }
@@ -153,17 +166,17 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
          if (o) { pool_ent_put(ti, (uint32_t)i, o, rid); real++; }
      }
      g_psnap_gen++;
-@@ -20197,7 +20258,8 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
+@@ -20197,7 +20262,8 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
      //   (Zelda IPA 845: 6,569,984 calls / ~1,000 per frame spent 2,108 ms cumulative taking mach_absolute_time() twice and locking g_pin_mu on empty g_pin_nnew).
      const int ptab_any = atomic_load_explicit(&g_ptab_any, memory_order_relaxed);
      const uint32_t pin_nnew = ptab_any ? atomic_load_explicit(&g_pin_nnew_a, memory_order_acquire) : 0u;
 -    if (rb_pool_gpu_fast_ok(ptab_any, g_ntreg == g_pool_ntreg_seen, g_nsreg == g_pool_nsreg_seen,
-+    const int rb_unw_due = g_punwritten.n && atomic_load_explicit(&g_ser_gen, memory_order_relaxed) != g_punwritten_ser;   // RewindBox (patch 0627)
++    const int rb_unw_due = g_punwritten.n && rb_unw_puts() != g_punwritten_ser;   // RewindBox (patch 0627): a texture put since the last pool_unwritten_scan
 +    if (!rb_unw_due && rb_pool_gpu_fast_ok(ptab_any, g_ntreg == g_pool_ntreg_seen, g_nsreg == g_pool_nsreg_seen,
                              pin_nnew, g_pdirty[0].n, g_pdirty[1].n,
                              !g_seen_buf || g_seen_sub == g_sub_serial,
                              !g_pleft.n || g_left_frame == atomic_load_explicit(&g_cur_frame, memory_order_relaxed),
-@@ -20205,12 +20267,12 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
+@@ -20205,12 +20271,12 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
          const int sk = samp != 0;
          int ti = g_pool_last_ti[sk];
          if (ti >= 0 && g_ptab[ti].used && g_ptab[ti].samp == samp && g_ptab[ti].dtt == dtt && g_ptab[ti].dpf == dpf && g_ptab[ti].base == base) {
@@ -178,7 +191,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
              }
          }
      }
-@@ -20243,7 +20305,7 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
+@@ -20243,7 +20309,7 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
              for (uint32_t j = 0; j < nr; j++) {
                  pthread_mutex_lock(&g_pin_mu); pin_list *l = nvn_hm_get(&g_pin, &rs[j]); uint32_t m = l ? l->n : 0; uint32_t *codes = m ? malloc(m * 4) : NULL; if (codes) memcpy(codes, l->e, m * 4); else m = 0; pthread_mutex_unlock(&g_pin_mu);
                  for (uint32_t q = 0; q < m; q++) { const pool_tab *t = &g_ptab[codes[q] >> 20]; uint32_t i = codes[q] & 0xfffff; if (!t->used || i >= t->n) continue;
@@ -187,7 +200,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
                  free(codes);
              }
              free(rs);
-@@ -20253,9 +20315,10 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
+@@ -20253,9 +20319,10 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
              uint32_t *ids = m <= 64 ? stack_ids : malloc(m * sizeof *ids); if (!ids) break;
              memcpy(ids, g_pdirty[s].list, m * sizeof *ids); pool_dset_clear(&g_pdirty[s]);
              uint64_t room = s ? 0 : pool_room();
@@ -199,7 +212,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
          pool_seen_scan();
          pool_left_scan();
      }
-@@ -20269,6 +20332,7 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
+@@ -20269,6 +20336,7 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
               (unsigned long long)g_pool_calls, (unsigned long long)g_pool_walks, g_pool_walk_ms, (unsigned long long)g_pool_made, (unsigned long long)g_pool_upd_dirty, (unsigned long long)g_pool_upd_ret,
               (unsigned long long)g_pool_upd_seen, (unsigned long long)g_pool_upd_left, g_pool_ms, nseen, (unsigned long long)(bseen >> 20), g_pleft.n, (unsigned long long)(g_dev.currentAllocatedSize >> 20)); }
      if (ti < 0) { *out = dummy_buf(); return dummy_buf_gpu(); }
@@ -207,7 +220,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      *out = g_ptab[ti].buf; return g_ptab[ti].gpu;
  }
  // New session (nvn_be_shutdown_session, the GPU idle): the tables and their pins go, before the owners below remove what they hold from the residency set
-@@ -20286,6 +20350,8 @@ static void pool_session_reset(void) {
+@@ -20286,6 +20354,8 @@ static void pool_session_reset(void) {
      atomic_store(&g_rb_pool_grow_retry, 0); g_rb_pool_grow_frame = UINT64_MAX; g_rb_pool_grow_retries = 0;   // RewindBox (patch 0617)
      for (int s = 0; s < 2; s++) pool_dset_clear(&g_pdirty[s]);
      pool_dset_clear(&g_pleft);
@@ -216,3 +229,20 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      memset(g_seen_done, 0, sizeof g_seen_done); memset(g_seen_todo, 0, sizeof g_seen_todo); g_seen_sub = ~0ull;
      g_seen_dirty = ~0ull; g_seen_ser = ~0ull; g_seen_ser_mut = ~0ull;
      g_seen_vgen = g_seen_spframe = g_seen_sp_rechecks = 0; g_sub_vgen = 0; g_treg_sp_any = 0; g_treg_sp_ids = g_treg_sp_moved = g_treg_sp_off = g_treg_sp_twin = 0;   // RewindBox (patch 0031, check C6): with the session
+@@ -21218,6 +21288,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     if (bl) { bl_pass[nvn_stage] = g_stat_pass; PD("K %llu st%d key=%s nb=%d", g_stat_pass, nvn_stage, sh->key[0] ? sh->key : sh->builtin ? sh->builtin : "?", sh->rf.nb); cap_key_note(sh->key); }   // RewindBox (patch 0051): cap_key_note
+     const int rb_need_rmu = rb_args_needs_rmu_lock(rb_masks, rb_part, rb_handle_partial);   // RewindBox (patch 0434): skip g_rmu when no executed binding touches texture/sampler/pool tables
+     if (rb_need_rmu) pthread_mutex_lock(&g_rmu);   // The texture / sampler registration tables may be being grown or rewritten by the game thread
++    const uint64_t rb_pgen0 = g_psnap_gen;   // RewindBox (patch 0627): the pool table generation before this walk's first pool_gpu: a later pool_gpu of the walk may copy a table an earlier one handed out (a pin retired by the completion handler in between)
+     for (int i = 0; i < sh->rf.nb; i++) {
+         const nvn_rbind *b = &sh->rf.b[i];
+         if (rb_part && (rb_use_diff ? rb_args_kept_diff(b->kind, b->f1d, b->dtt, b->reg, &rb_diff, &g_rb_stage_gens[nvn_stage], &sh->rb_ab_snap)
+@@ -21556,7 +21627,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     id<MTLBuffer> ab; size_t off = arena_alloc(arg_len, &ab);
+     memcpy(g_cur_arena->cpu + off, slots, arg_len);
+     bind_args(en, nvn_stage, metal_vertex, ab, g_cur_arena->gpu + off, off, sh->rf.abi);
+-    sh->ab_buf = ab; sh->ab_gpu = g_cur_arena->gpu + off; sh->ab_off = off; sh->ab_pass = g_pass.serial; sh->ab_binst = g_draw_binst; sh->ab_size_sub = g_sub_serial; sh->ab_pgen = g_psnap_gen; sh->ab_ub = (uint8_t)ub_on; g_args_dirty[nvn_stage] = 0;
++    sh->ab_buf = ab; sh->ab_gpu = g_cur_arena->gpu + off; sh->ab_off = off; sh->ab_pass = g_pass.serial; sh->ab_binst = g_draw_binst; sh->ab_size_sub = g_sub_serial; sh->ab_pgen = rb_pool_cow_on() ? rb_pgen0 : g_psnap_gen; sh->ab_ub = (uint8_t)ub_on; g_args_dirty[nvn_stage] = 0;
+     // RewindBox (patch 0325/0434/0464): what the next rebuild in part needs of this block, and whose encode cleared the stage's mark
+     sh->rb_ab_cpu = g_cur_arena->cpu + off; sh->rb_ab_agen = g_arena_gen; sh->rb_ab_ser = rb_ser0; sh->rb_ab_pkg = rb_pkg0; sh->rb_ab_mem_gen = g_rb_cont_mem_gen; sh->rb_ab_pool_gen = rb_cur_pool_gen; sh->rb_ab_stage = (uint8_t)nvn_stage;
+     sh->rb_ab_had_fb = (uint8_t)(nvn_stage == 1 && g_fb_n && g_fb_seq == g_draw_seq); sh->rb_ab_had_ubd = (uint8_t)(g_nubd != 0);

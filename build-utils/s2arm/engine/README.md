@@ -1179,8 +1179,13 @@ Contre-analyse des trois journaux de l'IPA 855 (moteur 0618), du journal du pont
 - 0626 : les lignes des listes du joueur prennent le rembourrage de sommet au préchauffage, comme une ligne de référence. Zelda : 9 lignes connues échouaient, puis 9 pipelines étaient compilés au premier dessin (attentes de 12,9 à 45,0 ms). `S2A_RB_WARM_PAD_ALL=0`.
 
 **Rendu :**
-- 0627 (amont `bd513eb4b`, #674, et le recyclage de `2c6f42b27`) : une entrée de table de pool qui nommait une texture et change pendant qu'une soumission liée à la table peut encore tourner fait d'abord copier la table (copie sur écriture). Les copies remplacées restent résidentes dans un anneau de 32, réutilisé une fois leur fence passée ; il est vidé à l'arrêt de session. Une cible laissée sur la texture factice faute de passe d'écriture est relue dès que la génération des séries bouge, dans la même soumission. Zelda est le seul des trois titres dont les shaders lisent ces tables. `[RB-POOL-COW]`, `S2A_RB_POOL_COW=0`.
+- 0627 (amont `bd513eb4b`, #674, et le recyclage de `2c6f42b27`) : une entrée de table de pool qui nommait une texture et change pendant qu'une soumission liée à la table peut encore tourner fait d'abord copier la table (copie sur écriture). Les copies remplacées restent résidentes dans un anneau de 32, réutilisé une fois leur fence passée ; il est vidé à l'arrêt de session. Une cible laissée sur la texture factice faute de passe d'écriture est relue dans la même soumission dès qu'une texture est posée (`tex_put`), seul événement qui puisse lui en donner une. Zelda est le seul des trois titres dont les shaders lisent ces tables. `[RB-POOL-COW]`, `S2A_RB_POOL_COW=0`.
+  - Relecture : le déclencheur était d'abord chaque mouvement de la génération des séries. Zelda 855 en compte 136-248 par image, dont 47-52 `tex_put`, et chaque mouvement coupait le chemin rapide de 0433 tant qu'une cible restait non écrite. Sur un banc local, le chemin rapide est coupé 39-51 fois par image au lieu de 122-230.
+  - Le bloc d'arguments mis en cache garde la génération des tables relevée avant son parcours. Une copie sur écriture survenue pendant le parcours (un épinglage retiré par le gestionnaire de fin de soumission) ne laisse plus un bloc réutilisé lire l'ancienne table, ce qui donnait une texture fausse ou un échantillonnage à zéro sur une image. L'amont a le même défaut.
 - 0630 (amont `16b0cd3c1`, #674) : une texture 2D ou tableau 2D posée dans un emplacement que le shader de fragment déclare 3D est copiée dans une texture 3D du même format, une tranche par couche, avant la liaison du dessin. Metal n'a pas de vue 2D → 3D : l'emplacement lisait la texture nulle. Zelda : 244 liaisons sans pont à l'image 4800. La copie est rafraîchie au plus une fois par image, hors passe ouverte. Règles pures dans `nvn_tex3d_bridge.h`. À l'arrêt de session, la copie 3D sort du jeu de résidence, comme dans l'amont `cfcbe629b`. `S2A_RB_TEX3D_BRIDGE=0`.
+  - Relecture (défaut aussi présent dans l'amont) : la copie était reprise sur la seule adresse de la vue, qui n'est pas retenue. Après un remplacement de vue et un recyclage d'adresse, elle pouvait servir à une texture d'une autre taille, et la copie GPU sortait de ses limites, ce qui peut causer une faute GPU, que le moteur traite comme fatale.
+  - Désormais, une vue remplacée emporte sa copie, et une copie n'est reprise que si sa taille, ses couches et son format sont ceux de la vue. Seule une copie faite dans l'appel quitte le jeu de résidence quand l'ID a changé entre-temps, et une copie retirée par un autre fil n'est pas réinstallée.
+  - Points ouverts, hérités de l'amont : la copie ne reprend pas le swizzle de la vue, et une vue qui change de format est remplie depuis sa base.
 - 0631 : les effacements en attente traversent les mises à jour de constantes poussées (`OP_PUSH_CONST`, `OP_PUSH_CONST_PTR`), qui ne lisent ni n'écrivent de texture ; la passe du dessin suivant les prend comme action de chargement. Fire Emblem : environ 17 effacements par image tombaient dans une passe à part (5 100 par 300 images), pour 404-418 Mo de stockages d'attachements par image. Annexe propre à S2Arm de l'évaluation NoBC 100. `S2A_RB_LC_KEEP_PUSH=0`.
 
 **Stabilité :**
@@ -1207,6 +1212,16 @@ Contre-analyse des trois journaux de l'IPA 855 (moteur 0618), du journal du pont
   - Avant, chaque période sautée par le rattrapage était retirée de la marge pour de bon. Fire Emblem 855 : marge de 70-75 ms dans les six premières fenêtres, puis 0-15 ms, et les retards de 20-55 ms devenaient des coupures. Zelda : marge nulle dans les 14 fenêtres.
   - Ligne `[声] RewindBox (patch 0636)` une fois par passe de 10 s quand des périodes ont été rendues en plus. `S2A_RB_AUDIO_REFILL=0`.
 - 0637 : la ligne `[声]` de 10 s compte à part le silence de synthèse de la garde (`守护静音`), toujours inclus dans `交设备`. Zelda 855 : 5,5-6,6 s de ce silence en 130 s pour 64 ms de `真缺口`, sans que rien ne le signale. Diagnostic seul, sans interrupteur.
+
+Relecture indépendante du lot :
+- Une première relecture de 0619-0635 a relevé neuf défauts. Chacun a ensuite été vérifié à part : soit par un vérificateur chargé de le réfuter et un autre chargé de le reproduire, soit par un relecteur indépendant.
+- Les neuf sont confirmés et corrigés dans leur patch :
+  - 0619 : option relue à chaque session ;
+  - 0623 : espacement remis à zéro à chaque session ;
+  - 0624 : réarmement anticipé et coût remesuré ;
+  - 0627 : déclencheur sur les `tex_put`, génération du bloc d'arguments, compteur sans comportement indéfini ;
+  - 0630 : copie 3D retirée de la résidence à l'arrêt, et reprise sûre.
+- Une seconde relecture a montré que 0636 ne se déclenchait jamais dans l'app. Il a été refait (voir 0636).
 
 Différés, avec raison, dans le [rapport](../../../docs/evidence/s2arm-855-counter-analysis.md#3-audit-amont-s2arm-et-nobc) : `a403e14cd` (cadence du renderer par la profondeur de sortie : 0636 en garde une forme restreinte, le port complet est à adapter à la garde audio de RewindBox), `f50f16488` (verrouillage des pools audio, RAM non bornée), `ca0b68d5f`, `295327bf5`, `2ee0918da`, `e2bb9905c`, `6ba6f4ba0`, le mélange programmable (`e65d5eed0`, changement du traducteur), NoBC 050 (plan prêt) et 100 (port différé). La quarantaine GPU n'expire toujours pas : son réapprentissage pourrait déclencher un arrêt de sécurité.
 

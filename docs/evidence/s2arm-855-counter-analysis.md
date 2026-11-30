@@ -117,6 +117,16 @@ Chaque interrupteur à `0` redonne le comportement de 0618. Aucune condition par
 | 0636 | Marge de sortie audio remontée vers la profondeur de démarrage après un retard du renderer (une période de plus au milieu du créneau, sorties alimentées seulement, au plus 80 ms d'avance) | `S2A_RB_AUDIO_REFILL` | `[声] RewindBox (patch 0636)：… 补回深度 N 个周期`, `回调后最少在途`, `[RB-AUDIO-REFILL]` |
 | 0637 | Silence de garde compté à part dans la ligne audio de 10 s | aucun (diagnostic) | `[声] … 守护静音 N 帧` |
 
+Relecture indépendante :
+- Deux relectures ont visé le lot, puis chaque défaut a été contre-vérifié à part. Neuf défauts sur 0619-0635 sont confirmés et corrigés dans leur patch : 0619, 0623, 0624, 0627 et 0630.
+- Les plus lourds :
+  - le réarmement anticipé de 0624 ne se déclenchait jamais ;
+  - le coût d'interpolation de 0624 restait figé ;
+  - 0630 réutilisait sa copie 3D pour une texture d'une autre forme, avec une copie GPU hors limites possible ;
+  - un bloc d'arguments de 0627 pouvait relire l'ancienne table de pool, avec une texture fausse sur une image ;
+  - le déclencheur de 0627 coupait le chemin rapide de 0433 jusqu'à 230 fois par image dans Zelda.
+- Les défauts de 0630 et la relecture des blocs d'arguments existent aussi dans l'amont.
+
 Contrôles faits ici :
 - série 0001-0637 appliquée sur l'épingle : arbre identique à la branche de travail ;
 - identifiants des lignes ajoutées déclarés avant usage dans l'unité aplatie de `nvn_mtl.m`, sans incohérence de branche du préprocesseur ;
