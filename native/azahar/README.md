@@ -1,6 +1,6 @@
 # Azahar 2127.0-rc5 avec le JIT de RewindBox
 
-Correctif `rewindbox-jit.patch` (52 fichiers, +2492/−232) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
+Correctif `rewindbox-jit.patch` (53 fichiers, +2747/−232) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
 (tête de `master` au 21 novembre 2026).
 
 - **Source.** Archive « unified source » de la release, avec tous les sous-modules, vérifiée par son SHA-256 :
@@ -345,6 +345,83 @@ après ces changements, la limite est le GPU (bande passante des passes ×10 et 
 réduit pas sans perte de qualité) ; si `cpu_ms` approche 16,7 ms, c'est le fil d'émulation ; `vk_cpu_ms` élevé
 désigne l'encodage MoltenVK.
 
+## Performances à 10× : sixième série (30 novembre 2026)
+
+**Journal analysé.** `session.log` de la session Azahar de l'IPA 855 (Mario Kart 7, A18 Pro) : lancement à ×10,
+×9 à +7,6 s, ×8 à +88,6 s, fin à +128,9 s. Fenêtres de 600 images en course (mesures du journal) :
+
+| Fin de fenêtre | Échelle | `thermal` | fps | `gpu_ms` | `cpu_ms` | `vk_cpu_ms` | `fence_wait_ms` | `rt_mpx` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| +41,5 s | 9 | 0 | 57,3 | 16,85 | 5,45 | 1,39 | 5,8 | 20,2 |
+| +53,0 s | 9 | 1 (+50,9 s) | 52,5 | 19,02 | 5,92 | 1,44 | 9,3 | 22,2 |
+| +64,4 s | 9 | 1 | 52,7 | 18,99 | 6,19 | 1,15 | 10,4 | 21,6 |
+| +77,5 s | 9 | 2 (+75,9 s) | 45,8 | 21,82 | 6,44 | 1,46 | 11,5 | 21,7 |
+| +111,3 s | 8 | 2 | 60,0 | 14,50 | 5,51 | 1,28 | 0,8 | 17,2 |
+| +124,1 s | 8 | 2 | 47,1 | 20,92 | 6,18 | 1,54 | 9,2 | 17,2 |
+
+Lecture : le GPU est le goulet (temps GPU ≈ temps d'image, attente du fil d'émulation après `retro_run` de 9 à
+11,5 ms, CPU d'émulation à 5,5–6,4 ms et fil Vulkan à 1,2–1,5 ms). À ×8, le même travail (`rt_mpx=17.2`, mêmes
+passes et transferts) passe de 14,5 à 20,9 ms de GPU entre deux fenêtres consécutives sous `thermal=2` (+44 %,
+après une pause de menu de 12 s qui avait refroidi l'appareil) : c'est la baisse de fréquence thermique, pas le
+jeu. La composition linéaire (`filter=linear internal=10 output=2400x2880`), la libération des ressources de copie
+(235,4 puis 85,6 Mo) et `direct=600` sont confirmées. En revanche `rp_blits=0.00` et `copies=0.0` dans toutes les
+fenêtres de course, avec `blits = transfers = 2,3 à 2,5` : **aucun transfert d'affichage n'a pris la passe sans
+chargement de la cinquième série**, tous sont restés des `vkCmdBlitImage`.
+
+**Cause (lecture du code, non observée directement).** Pour un transfert RGBA8 → RGB8 (stocké en RGBA8) retourné,
+de même taille, toutes les conditions de la passe tiennent sauf `whole_dest` : le rectangle de destination n'est pas
+tout le premier niveau de la surface trouvée par `GetSurfaceSubRect`. La surface de destination est donc plus grande
+que le tampon d'écran (une surface du cache qui contient la région ; `FindMatch<SubRect>` la préfère à une surface
+exacte). MoltenVK dessine alors le blit par une passe `LoadActionLoad` + `Store` de **toute** cette surface
+(`MVKCmdBlitImage::encode`, aucune `renderTargetWidth`), soit au moins le rectangle chargé et réécrit pour rien, et
+toute la partie hors rectangle en plus. Les nouvelles lignes `[rb-perf] azahar blit path=…` donneront les tailles
+réelles.
+
+**Changements du cœur (`rewindbox-jit.patch`).**
+
+| Chantier | Fichiers | Effet attendu (estimation) |
+| --- | --- | --- |
+| Blit par calcul d'un rectangle | `host_shaders/vulkan_blit_color.comp`, `vk_blit_helper` (`BlitColorCompute`), `vk_texture_runtime` (`BlitTextures`) | Copie de même taille, retournée ou non, vers un rectangle d'une destination RGBA8 plus grande : un dispatch de calcul écrit les seuls texels du rectangle (lecture du rectangle source + écriture du rectangle). La destination prend l'usage stockage une fois (`EnsureShaderStorage`, une copie de son contenu, `migrated`), les surfaces suivantes de la même région l'ont dès leur création. À ×10, au moins −38,4 Mo par écran du haut et −30,7 Mo par écran du bas (le chargement inutile), davantage si la surface dépasse le tampon. |
+| Passe sans chargement pour tout format | `vk_texture_runtime` | Destination entière de n'importe quel format couleur invité (RGB565, RGB5A1, RGBA4 compris), source couleur ou texture : `BlitColor` comme avant, au lieu de la seule paire RGBA8. |
+| Copie exacte pour tout format | `vk_texture_runtime` | Transfert non retourné de même taille entre images du même format Vulkan : `vkCmdCopyImage`, comme avant pour RGBA8. |
+| Mesures | `vk_rewindbox_perf.h`, `renderer_vulkan.cpp`, `vk_render_manager`, `vk_rasterizer.cpp`, `vk_texture_runtime` | Champs `cs_blits`, `blit_mpx`, `drawn_mpx` en fin de ligne `[rb-perf] azahar` ; une ligne par forme de blit distincte (32 au plus par session). |
+
+**Nouveaux champs.** `cs_blits` : blits par calcul par image ; `blit_mpx` : mégapixels des niveaux de destination
+que les `vkCmdBlitImage` restants font charger et réécrire à MoltenVK ; `drawn_mpx` : mégapixels de l'union des
+rectangles de dessin de chaque passe invitée, à comparer à `rt_mpx` (Metal charge et écrit toutes les tuiles de la
+zone de rendu, dessinées ou non). Ligne `[rb-perf] azahar blit path=copy|pass|compute|blit src=FORMAT LxH
+rect=(g,b)-(d,h) level=N dst=FORMAT LxH rect=… level=N` : chemin pris, formats invités, tailles des surfaces et
+rectangles en pixels mis à l'échelle.
+
+**Preuves disponibles.**
+- Compilation hôte Linux du cœur complet (`azahar_libretro`, clang 18) ; SPIR-V du nouveau shader produit par le
+  `CompileGLSL` d'Azahar et validé par SPIRV-Tools (constantes poussées aux décalages 0, 8 et 16, image de stockage
+  `Rgba8` non lisible en liaison 2, image échantillonnée en liaison 0).
+- Banc Vulkan sur lavapipe (llvmpipe, LLVM 20) avec les SPIR-V réels d'Azahar et les constantes calculées comme dans
+  `vk_blit_helper.cpp` : 170 cas (10 fixes, 160 aléatoires sur les tailles, décalages et retournements des deux axes)
+  **identiques au bit près** à `vkCmdBlitImage` NEAREST, y compris RGB565 → RGBA8, RGBA8 → RGB565 et RGBA8 →
+  RGB5A1 ; le chemin par calcul ne modifie aucun texel hors du rectangle. RGBA4 n'est pas pris en charge par lavapipe
+  (deux cas non exécutés).
+- Correctif régénéré, appliqué à l'archive rc5 vierge : arbre identique à l'arbre de travail.
+
+**Bande passante par image à ×10 (estimation à partir des compteurs et du code, non mesurée).** Passes des cibles :
+`rt_mpx` ×10 ≈ 25 à 27 Mpx, chargées et écrites en couleur (8 o/px aller-retour) et en profondeur D32S8 (10 o/px),
+≈ 450 à 490 Mo avant compression de la couleur. Transferts : au moins ≈ 257 Mo par l'ancien chemin, ≈ 173 Mo par le
+calcul. Composition ≈ 97 Mo, présentation ≈ 42 Mo. Soit ≈ 850 à 890 Mo avant cette série (51 à 53 Go/s à 60 i/s,
+plus que ce qu'un téléphone tient en continu) et ≈ 760 à 800 Mo après, moins si les destinations sont plus grandes
+que les tampons. La profondeur reste non compressée : MoltenVK donne `MTLTextureUsagePixelFormatView` à toute
+image profondeur-pochoir combinée échantillonnée ou copiée (vues de pochoir), et Apple ne compresse aucune texture
+qui a cet usage sur les GPU de famille 5 et suivantes ; retirer ces usages casserait la relecture de la profondeur,
+et MoltenVK, commun aux autres moteurs, n'est pas modifié.
+
+**Limites.** Gain d'images par seconde non mesuré. Le temps GPU par mégapixel de passe (`gpu_ms / rt_mpx`, tout
+compris) vaut ≈ 0,83 ms à froid et ≈ 1,0 à 1,2 sous `thermal=2` ; extrapolé à ×10 (25 à 27 Mpx), il donne ≈ 21 à
+22,5 ms à froid avant cette série. Si les destinations ont la taille des tampons, le calcul n'en retire qu'environ
+1,7 ms (86 Mo à ≈ 50 Go/s, si la mémoire est bien le goulet) : ×10 à 60 i/s ne serait pas atteint par ce seul
+changement ; il ne le serait que si `blit_mpx` révèle des destinations bien plus grandes. La baisse thermique de
+l'A18 Pro sous charge continue (+44 % de temps GPU mesuré) ne se contourne pas sans réduire le travail : le levier
+restant sans perte est le nombre d'octets par image (zone de rendu réellement dessinée, `drawn_mpx`, à mesurer).
+
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 
 1. Collection compilée par le job `source-cores` de ce commit, adoptée par une IPA privée (autre session) ; la
@@ -356,15 +433,19 @@ désigne l'encodage MoltenVK.
    `[rb-perf]`** (recréation des surfaces, `created_mb` non nul), puis garder trois fenêtres complètes de 600 images
    en course sans ouvrir le menu ; recommencer la série dans l'ordre inverse si le temps le permet.
 4. Relever dans `session.log` : `fps`, `frame_ms_p50/p95/p99/max`, `gpu_ms`, `cpu_ms`, `vk_cpu_ms`, `sync_ms`,
-   `worker_ms`, `rp_blits`, `blits`, `propagated`, `touched`, `folded`, `discarded`, `transfers`, `rt=`, `disp=`,
-   `disp_scale`, la ligne `[rb-perf] vulkan hand-off` (`fence_wait_ms`, `slot_wait_ms`, `direct`), la ligne
+   `worker_ms`, `rp_blits`, `cs_blits`, `blits`, `blit_mpx`, `propagated`, `touched`, `folded`, `discarded`,
+   `transfers`, `rt=`, `rt_mpx`, `drawn_mpx`, `disp=`, `disp_scale`, les lignes `[rb-perf] azahar blit path=`
+   (chemin, formats, tailles), la ligne `[rb-perf] vulkan hand-off` (`fence_wait_ms`, `slot_wait_ms`, `direct`), la ligne
    `composition filter=`, les lignes `[rb-jit] azahar cpu` (`full`, `compile_ms`, `dispatch_per_s`), `thermal=` et
    `footprint=` des lignes `system:` ; noter à l'oreille tout craquement audio.
 5. 60 images/s à 10× : `fps` ≥ 59,5, `frame_ms_p95` ≤ 17,5 et `p99` ≤ 20 sur les trois fenêtres, `direct` = 600,
    `disp=2400x4000/2400x3200` et `disp_scale=10`, sans montée de `thermal` au-delà de 1.
 6. Lecture : `gpu_ms` proche du temps d'image avec `fence_wait_ms` élevé = GPU ; `cpu_ms` proche de 16,7 = fil
    d'émulation ; `vk_cpu_ms` élevé = MoltenVK ; `compile_ms` ou `full` non nuls en course = cache de code ;
-   `propagated` > 0 et `touched` en baisse confirment l'hypothèse des tampons remplis puis transférés.
+   `propagated` > 0 et `touched` en baisse confirment l'hypothèse des tampons remplis puis transférés ;
+   `cs_blits + rp_blits` ≈ `transfers` avec `blits` et `blit_mpx` proches de 0 confirment que les transferts
+   d'affichage ne passent plus par le rendu de MoltenVK (sinon, la ligne `blit path=blit` dit pourquoi) ;
+   `drawn_mpx` nettement sous `rt_mpx` chiffre ce qu'une zone de rendu ajustée au dessin économiserait.
 7. Contrôle d'image : HUD, carte de l'écran du bas, ombres, menus, écran tactile (toucher au bord et au centre),
    rotation ; comparer une capture ×10 avant/après (composition linéaire attendue : contours lissés, plus de
    pixels sautés) ; un ou deux autres jeux 3DS (ombres PICA, relecture de profondeur) pour `migrated`.
@@ -448,6 +529,17 @@ réussie ; dans ce même workflow, les jobs `dart` (2 tests Flutter) et `skin-pr
 comme toute la sonde simulateur (run 46281641894, même téléchargement), échouaient déjà de la même façon au
 commit `61561686`, avant tout code de cette série.
 Non vérifié : image et FPS sur iPhone (aucune IPA pour l'instant).
+
+Vérifié pour la sixième série (30 novembre 2026, hôte Linux x86-64) :
+- correctif régénéré (`git diff --abbrev=7`), appliqué sur l'archive rc5 vierge : arbre identique à l'arbre
+  compilé (53 fichiers, le shader `vulkan_blit_color.comp` en plus) ;
+- compilation hôte complète d'`azahar_libretro` (clang 18, options du projet) ;
+- `vulkan_blit_color.comp` compilé par le `CompileGLSL` d'Azahar, SPIR-V validé par SPIRV-Tools ;
+- banc Vulkan sur lavapipe (Mesa 25.2, llvmpipe) avec les SPIR-V réels (`blit_color.comp`, `blit_color.frag`,
+  `full_screen_triangle.vert`) : 170 cas identiques au bit près à `vkCmdBlitImage` NEAREST, aucun texel modifié
+  hors du rectangle par le calcul ; RGBA4 non exécuté (format absent de lavapipe).
+Non vérifié : compilation iOS de cette série (job `source-cores` du commit), traduction MSL par MoltenVK du shader
+de calcul (mêmes constructions que `vulkan_d24s8_to_rgba8.comp`, déjà traduit sur iPhone), image et FPS sur iPhone.
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
