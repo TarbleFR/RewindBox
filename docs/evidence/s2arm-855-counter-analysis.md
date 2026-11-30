@@ -114,7 +114,7 @@ Chaque interrupteur à `0` redonne le comportement de 0618. Aucune condition par
 | 0633 | Tampon de travail du renderer audio verrouillé en mémoire | `S2A_RB_AUDIO_WIRE` | `[声] 渲染器工作缓冲 …` |
 | 0634 | Lignes d'ordonnancement audio dans `host.log` | `S2A_RB_AUDIO_LOG` | `[S2A 声音]`, `[RB-AUDIO-SCHED]` |
 | 0635 | Flush audout par l'anneau de restitution | aucun (correction de plantage) | — |
-| 0636 | Marge de sortie audio remontée jusqu'à la profondeur de démarrage après un retard du renderer (une période de plus une fois sur deux, au plus 80 ms d'avance) | `S2A_RB_AUDIO_REFILL` | `[声] … 补回深度 N 个周期`, `回调后最少在途` |
+| 0636 | Marge de sortie audio remontée vers la profondeur de démarrage après un retard du renderer (une période de plus au milieu du créneau, sorties alimentées seulement, au plus 80 ms d'avance) | `S2A_RB_AUDIO_REFILL` | `[声] RewindBox (patch 0636)：… 补回深度 N 个周期`, `回调后最少在途`, `[RB-AUDIO-REFILL]` |
 | 0637 | Silence de garde compté à part dans la ligne audio de 10 s | aucun (diagnostic) | `[声] … 守护静音 N 帧` |
 
 Contrôles faits ici :
@@ -125,6 +125,12 @@ Contrôles faits ici :
 
 Le C# touché (0633-0637) compile ici sans erreur en build managé .NET 10 (SDK 10.0.115) : `Ryujinx.Audio`, `Ryujinx.Audio.Backends.Apple`, `S2A.Services` et les tests amont `S2A.Services.Tests`. La compilation NativeAOT iOS et l'Objective-C ne se font qu'en CI.
 
+0636 a été corrigé après une relecture indépendante : dans l'app, le compteur de crête de l'hôte ne transmettait pas la profondeur, et la reconstitution ne se déclenchait jamais. Un banc local, non commité, fait tourner le vrai `AudioProcessor.Wait` à travers la chaîne de l'hôte avec une sortie simulée :
+- 11 périodes rendues en plus en 300 ms ;
+- aucune quand la sortie alimentée ne joue pas, quand rien n'est rendu, ou avec l'interrupteur à 0 ;
+- 16 au plus face à une sortie qui ne se remplit jamais ;
+- aucun retard d'attente.
+
 ## 5. Plan de validation iPhone
 
 Mêmes sauvegardes, téléphone refroidi (FE et la première session MKW de la 855 démarraient en Serious). Trois fenêtres appariées, interrupteur à 1 puis à 0 :
@@ -133,7 +139,7 @@ Mêmes sauvegardes, téléphone refroidi (FE et la première session MKW de la 8
 | --- | --- |
 | Zelda | Herbe à l'arrêt (A/B de 0630 et 0627) ; ligne GC .NET (collectes et pause par 10 s) ; `[rb-bind-ahead]` ; images ≥ 100 ms ; périodes audio perdues, `守护静音` et `回调后最少在途` par 10 s |
 | MKW | `[RB-MEM-GOV]` (aucun CRITICAL avec plus de 768 Mio de marge) ; textures de profondeur créées par 300 images ; `[RB-FI-BUDGET]` ; images > 100 ms en course |
-| Fire Emblem | Lignes `[S2A 声音]` / `[RB-AUDIO-SCHED]` (politique temps réel accordée ou non) ; silence réel, `守护静音` et périodes perdues par 10 s ; marge `回调后最少在途` après les retards et `补回深度` (A/B de `S2A_RB_AUDIO_REFILL`) ; effacements tombés dans une passe à part par 300 images ; intervalles à l'écran > 1,5 maintien |
+| Fire Emblem | Lignes `[S2A 声音]` / `[RB-AUDIO-SCHED]` (politique temps réel accordée ou non) ; silence réel, `守护静音` et périodes perdues par 10 s ; marge `回调后最少在途` après les retards (attendue autour de 2 400-2 900 trames, une période sous la cible de 3 072) et `补回深度` (A/B de `S2A_RB_AUDIO_REFILL` ; des périodes rendues en plus ne prouvent pas un retard) ; effacements tombés dans une passe à part par 300 images ; intervalles à l'écran > 1,5 maintien |
 
 ## 6. Limites
 
