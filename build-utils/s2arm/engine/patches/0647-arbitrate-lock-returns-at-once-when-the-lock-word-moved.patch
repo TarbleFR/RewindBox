@@ -1,7 +1,7 @@
 diff --git a/runtime/src/thread.c b/runtime/src/thread.c
 --- a/runtime/src/thread.c
 +++ b/runtime/src/thread.c
-@@ -3405,6 +3405,13 @@ static int svc_thread_impl(thr_t *me, int num, uint64_t *regs) {
+@@ -3406,6 +3406,13 @@ static int svc_thread_impl(thr_t *me, int num, uint64_t *regs) {
          uint64_t addr = regs[1]; int64_t r = 0;
          if (addr & 3) { regs[0] = 0xCC01; return 1; }   // InvalidAddress：锁字要 4 字节对齐（Ryujinx IsAddressNotWordAligned）
          tag_check(me, (uint32_t)regs[2], "ArbitrateLock", addr);
