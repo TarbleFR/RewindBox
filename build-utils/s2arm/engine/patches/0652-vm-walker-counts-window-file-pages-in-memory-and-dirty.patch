@@ -1,7 +1,7 @@
 diff --git a/runtime/src/vawin.c b/runtime/src/vawin.c
 --- a/runtime/src/vawin.c
 +++ b/runtime/src/vawin.c
-@@ -1377,6 +1377,9 @@ void s2a_rb_mem_tags_wide(char *out, size_t cap, uint64_t *resume, unsigned *sli
+@@ -1398,6 +1398,9 @@ void s2a_rb_mem_tags_wide(char *out, size_t cap, uint64_t *resume, unsigned *sli
      const uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
      uint64_t host[RB_VM_TAGS] = {0}, guest[RB_VM_TAGS] = {0};
      uint64_t h_file = 0, g_file = 0, crossing = 0;
@@ -11,7 +11,7 @@ diff --git a/runtime/src/vawin.c b/runtime/src/vawin.c
      unsigned regions = 0, skipped = 0;
      const char *status = "region-limit";
      vm_address_t cursor = resume ? (vm_address_t)*resume : 0;
-@@ -1406,7 +1409,7 @@ void s2a_rb_mem_tags_wide(char *out, size_t cap, uint64_t *resume, unsigned *sli
+@@ -1427,7 +1430,7 @@ void s2a_rb_mem_tags_wide(char *out, size_t cap, uint64_t *resume, unsigned *sli
                  if (info.external_pager) h_file += compressed;
                  else host[tag] += compressed;
              } else if (address >= guest_start && next <= guest_end) {
@@ -20,11 +20,11 @@ diff --git a/runtime/src/vawin.c b/runtime/src/vawin.c
                  else guest[tag] += compressed;
              } else {
                  crossing += compressed;
-@@ -1421,6 +1424,9 @@ void s2a_rb_mem_tags_wide(char *out, size_t cap, uint64_t *resume, unsigned *sli
+@@ -1442,6 +1445,9 @@ void s2a_rb_mem_tags_wide(char *out, size_t cap, uint64_t *resume, unsigned *sli
                          status, regions, skipped, (unsigned long long)(h_anon * page_bytes >> 20),
                          (unsigned long long)(h_file * page_bytes >> 20), (unsigned long long)(g_anon * page_bytes >> 20),
                          (unsigned long long)(g_file * page_bytes >> 20), (unsigned long long)(crossing * page_bytes >> 20));
-+    if (used > 0 && (size_t)used < cap)   // RewindBox (patch 0652)
++    if (g_gfd >= 0 && used > 0 && (size_t)used < cap)   // RewindBox (patch 0652): only with the window in files
 +        used += snprintf(out + used, cap - (size_t)used, "; window files MiB: in memory %llu, dirty %llu", (unsigned long long)(g_file_res * page_bytes >> 20),
 +                         (unsigned long long)(g_file_dirty * page_bytes >> 20));
      if (resume) {
