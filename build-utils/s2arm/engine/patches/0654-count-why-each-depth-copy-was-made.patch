@@ -34,7 +34,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      if (g_fb_hits == h0) return;
      static uint64_t e0, f0;
      MLOG("same-pass feedback sampling up to frame %llu: %llu draws sampled their own pass's attachment: ① narrowed view %llu, ② read memory as it was %llu, ③ pass ended first %llu, ④ snapshot %llu (%.1f MB copied), ⑤ read on-chip, pass kept %llu (of them before the pass drew the slot, read as loaded %llu; widen push dropped on %llu)",
-@@ -25146,6 +25149,58 @@ static struct {
+@@ -25146,6 +25149,59 @@ static struct {
      uint64_t after_ser, after_lo, after_size;
  } g_dsnap;
  static uint64_t g_rb_dsnap_pool_hits, g_rb_dsnap_pool_forget;
@@ -55,7 +55,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
 +static int rb_dsnap_why_on(void) { return rb_pacing_setting(&g_rb_dsnap_why_option, "S2A_RB_DSNAP_WHY"); }
 +static void rb_dsnap_why_line(uint64_t frame) {   // every 300 frames, from fb_report (presenting thread, as the g_fb_* counts beside it); the counts only grow
 +    static uint64_t w0[RB_DSW_N];
-+    if (!rb_dsnap_why_on() || (!memcmp(w0, g_rb_dsw, sizeof w0))) return;
++    if (rb_dsnap_why_on() && !(!memcmp(w0, g_rb_dsw, sizeof w0))) {
 +    uint64_t d[RB_DSW_N]; for (int i = 0; i < RB_DSW_N; i++) d[i] = g_rb_dsw[i] - w0[i];
 +    MLOG("[rb-dsnap-why] frame=%llu depth_copies: cold=%llu evicted=%llu submission=%llu table_moves=%llu draw_write=%llu dispatch=%llu wait=%llu clear=%llu copy=%llu "
 +         "colour_target=%llu storage=%llu other=%llu",
@@ -63,7 +63,8 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
 +         (unsigned long long)d[RB_DSW_MOVES], (unsigned long long)d[RB_DSW_DRAW], (unsigned long long)d[RB_DSW_DISPATCH], (unsigned long long)d[RB_DSW_WAIT],
 +         (unsigned long long)d[RB_DSW_CLEAR], (unsigned long long)d[RB_DSW_COPY], (unsigned long long)d[RB_DSW_SET_RT], (unsigned long long)d[RB_DSW_STORAGE],
 +         (unsigned long long)d[RB_DSW_OTHER]);
-+    memcpy(w0, g_rb_dsw, sizeof w0);
++    }
++    memcpy(w0, g_rb_dsw, sizeof w0);   // the bases follow the counts while the line is off too (the option is read again each session)
 +}
 +static unsigned dsnap_bits(void) {   // two bits a slot: depth valid, stencil valid
 +    unsigned b = 0;
@@ -93,7 +94,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
  static int rb_dsnap_cached_storage(id<MTLTexture> tex) {
      for (int i=0;i<RB_DSNAP_SLOTS;i++) if (g_dsnap.snap[i]==tex &&
          (g_dsnap.m[i].depth_valid || g_dsnap.m[i].stencil_valid)) return 1;
-@@ -25154,6 +25209,7 @@ static int rb_dsnap_cached_storage(id<MTLTexture> tex) {
+@@ -25154,6 +25210,7 @@ static int rb_dsnap_cached_storage(id<MTLTexture> tex) {
  static void rb_dsnap_forget_storage(id<MTLTexture> tex) {
      if (!tex) return;
      for (int i=0;i<RB_DSNAP_SLOTS;i++) if (g_dsnap.snap[i]==tex) {
@@ -101,7 +102,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
          for (int j=0;j<2;j++) {
              id<MTLTexture> use=g_dsnap.v[i][j].use;
              if (g_dsnap.use==use) g_dsnap.use=nil;
-@@ -25185,30 +25241,41 @@ static inline uint64_t rb_dsnap_ser_mut(void) {
+@@ -25185,30 +25242,41 @@ static inline uint64_t rb_dsnap_ser_mut(void) {
  }
  static void dsnap_flush_after(void) {
      if (g_dsnap.after_d || g_dsnap.after_s) {
@@ -146,7 +147,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      uint64_t lo = (uint64_t)(uintptr_t)t->mem;
      for (int i = 0; i < RB_DSNAP_SLOTS; ++i) {
          rb_dsnap_slot *s = &g_dsnap.m[i];
-@@ -25217,14 +25284,15 @@ static void dsnap_stale_depth_clear(const tex_t *t, id<MTLTexture> base,
+@@ -25217,14 +25285,15 @@ static void dsnap_stale_depth_clear(const tex_t *t, id<MTLTexture> base,
          if (rb_dsnap_tex_stales(s->ser, s->lo, s->hi, t->serial, lo, t->L.size))
              s->depth_valid = s->stencil_valid = 0;
      }
@@ -164,7 +165,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      }
  }
  // RewindBox (patch 0057): the storage is one of a few kept by shape, the least recently used one giving way to a new shape. It was one texture, made again whenever the shape
-@@ -25314,6 +25382,8 @@ static void rb_reuse_session_reset(void) {
+@@ -25314,6 +25383,8 @@ static void rb_reuse_session_reset(void) {
      g_fb_view_next = 0;
      g_rb_depth_direct = 0;
      g_rb_dsnap_pool_hits=g_rb_dsnap_pool_forget=0;
@@ -173,7 +174,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      rb_fit_snap_reset();   // RewindBox (patch 0424)
      atomic_store(&g_rb_fit_snap_retire, 0); g_rb_fit_snap_retired = 0;   // RewindBox (patch 0608)
      snp_pool_t *sp[2] = {&g_snp_depth, &g_snp_color};
-@@ -25343,6 +25413,7 @@ static void rb_dsnap_tess_writes(void) {
+@@ -25343,6 +25414,7 @@ static void rb_dsnap_tess_writes(void) {
      const uint64_t dser = R.rt.depth->serial;
      const uint64_t dlo = R.rt.depth->mem ? (uint64_t)(uintptr_t)R.rt.depth->mem : 0;
      const uint64_t dsz = R.rt.depth->L.size;
@@ -181,7 +182,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      if (rb_dsnap_stales(&dd, strict, 0)) {
          rb_dsnap_cache_stale_tex(g_dsnap.m, dser, dlo, dsz, 1, 1);
          g_dsnap.after_d = 1; g_dsnap.after_s = 1; g_dsnap.after_ser = dser; g_dsnap.after_lo = dlo; g_dsnap.after_size = dsz;
-@@ -25350,6 +25421,7 @@ static void rb_dsnap_tess_writes(void) {
+@@ -25350,6 +25422,7 @@ static void rb_dsnap_tess_writes(void) {
          rb_dsnap_cache_stale_tex(g_dsnap.m, dser, dlo, dsz, 0, 1);
          g_dsnap.after_d = 0; g_dsnap.after_s = 1; g_dsnap.after_ser = dser; g_dsnap.after_lo = dlo; g_dsnap.after_size = dsz;
      }
@@ -189,7 +190,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
  }
  static _Atomic int g_rb_fb_negative_option;
  static uint64_t g_rb_fb_negative_hits, g_rb_fb_negative_proofs;
-@@ -25418,6 +25490,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+@@ -25418,6 +25491,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
              const uint64_t dser = R.rt.depth->serial;
              const uint64_t dlo = R.rt.depth->mem ? (uint64_t)(uintptr_t)R.rt.depth->mem : 0;
              const uint64_t dsz = R.rt.depth->L.size;
@@ -197,7 +198,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
              if (rb_dsnap_stales(&dd, strict, 0)) {
                  rb_dsnap_cache_stale_tex(g_dsnap.m, dser, dlo, dsz, 1, 1);
                  g_dsnap.after_d = 1; g_dsnap.after_s = 1; g_dsnap.after_ser = dser; g_dsnap.after_lo = dlo; g_dsnap.after_size = dsz;
-@@ -25425,6 +25498,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+@@ -25425,6 +25499,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
                  rb_dsnap_cache_stale_tex(g_dsnap.m, dser, dlo, dsz, 0, 1);
                  g_dsnap.after_d = 0; g_dsnap.after_s = 1; g_dsnap.after_ser = dser; g_dsnap.after_lo = dlo; g_dsnap.after_size = dsz;
              }
@@ -205,7 +206,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
          } }
      if (!g_enc) memset(g_fb_dirty, 0, sizeof g_fb_dirty);   // no pass open: the last one ended and its writes are in memory (g_fb_dirty is only reset when a pass opens; a stale 1 sent the first self-sampling draw of the next pass to ④)
      if (g_fbc.forcing) { g_fbt.on = 1; memcpy(g_fbt.fx, g_fbc.fx, sizeof g_fbt.fx); g_fbt.fbmask = g_fbc.fbmask; memcpy(g_fbt.lmap, g_fbc.lmap, 8); g_fbt.fn = g_fbc.fn; return; }   // 双画检查的第二遍：强制 ⑤
-@@ -25548,6 +25622,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+@@ -25548,6 +25623,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
                      continue;
                  }
              }
@@ -213,7 +214,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
              id<MTLTexture> snap = dsnap_storage(base.pixelFormat, base.width, base.height, tl, nl); if (!snap) continue;
              // Invalidate before any overwrite, including a failed subsequent view creation.
              rb_dsnap_forget_storage(snap);
-@@ -25580,10 +25655,15 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+@@ -25580,10 +25656,15 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
              if (!use) { RED_ONCE(180, "same-pass depth sampling: cannot create the snapshot view (format %lu); left as is", (unsigned long)t.pixelFormat); continue; }
              if (g_fb_use[g_fb_n] && g_fb_use[g_fb_n] != use) defer_obj_unref(g_fb_use[g_fb_n]);
              g_fb_src[g_fb_n] = t; g_fb_use[g_fb_n] = use; g_fb_rid[g_fb_n] = use.gpuResourceID._impl; g_fb_n++; g_fb_hits++; g_fb_count++; g_fb_depth++;
@@ -229,7 +230,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
              const uint64_t dlo = R.rt.depth && R.rt.depth->mem && R.rt.depth->L.size ? (uint64_t)(uintptr_t)R.rt.depth->mem : 0;
              const uint64_t dhi = dlo ? dlo + R.rt.depth->L.size : 0;
              g_dsnap.snap[dst_slot] = snap;
-@@ -29696,7 +29776,7 @@ void nvn_be_exec(const uint8_t *p) {
+@@ -29696,7 +29777,7 @@ void nvn_be_exec(const uint8_t *p) {
                      fsig_cond(!known ? 2 : g_rc_skip ? 1 : 0, rc->addr);   // RewindBox (patch 0064); RewindBox (patch 0067): rc->addr
                      PD("E %llu conditional render %s addr=%#llx values %llu / %llu%s%s", g_stat_pass, rc->mode ? "draw if not equal" : "draw if equal", (unsigned long long)rc->addr, (unsigned long long)x, (unsigned long long)y, known ? "" : " (unknown, drawn)", g_rc_skip ? " → not drawn" : ""); }
                  break; }
@@ -238,7 +239,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
                  if (s && sync_ext(s, &ev, &v)) queue_wait_event(ev, v);
                  g_pkg_epoch++;   // what the other queue wrote before its fence is visible after the wait: packaged textures are checked again
                  PD("Y wait_sync cmd=%p sync=%p", p, (const void *)s); break; }
-@@ -29785,7 +29865,7 @@ void nvn_be_exec(const uint8_t *p) {
+@@ -29785,7 +29866,7 @@ void nvn_be_exec(const uint8_t *p) {
              }
              case OP_CLEAR_DS: {
                  const p_clear_ds *c = a;
@@ -247,7 +248,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
                  else if (R.rt.depth && (c->depth_mask || (c->stencil_mask & 0xff)))
                      dsnap_stale_tex_planes(R.rt.depth, c->depth_mask != 0, (c->stencil_mask & 0xff) != 0);
                  if (g_rc_skip) { PD("c %llu depth-stencil clear skipped by conditional rendering", g_stat_pass); fsig_cond_skip(0); break; }   // RewindBox (patch 0064): fsig_cond_skip
-@@ -29849,13 +29929,13 @@ void nvn_be_exec(const uint8_t *p) {
+@@ -29849,13 +29930,13 @@ void nvn_be_exec(const uint8_t *p) {
              case OP_PRIM_RESTART: state_op(h.op, a, h.size); break;
              case OP_SET_PATCH_SIZE: case OP_ALPHA_REF: state_op(h.op, a, h.size); break;
              case OP_RAST_DISCARD: PD("Y rasterizer discard %d", ((const p_rast_discard *)a)->on); state_op(h.op, a, h.size); break;
