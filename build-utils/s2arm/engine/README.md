@@ -1322,7 +1322,8 @@ Mandat : énergie par image, pression mémoire, transferts inutiles et ralentiss
 - 0651 : le juge de résidence de 0644 compte aussi les pages résidentes « référencées » (`MINCORE_REFERENCED`, bit de la page physique sous XNU) : présente ne veut pas dire lue, le conseil lui-même amène la page ; référencée veut dire qu'elle a servi, par n'importe quel mapping. C'est une borne basse de la consommation de la lecture anticipée si le conseil laisse ses pages non référencées, ce que fait la lecture générique de XNU mais qui reste à vérifier une fois sur l'appareil pour APFS (`F_RDADVISE` sur une page jamais touchée, puis `mincore` : 0x1 sans 0x2) ; un accès du GPU par un tampon câblé peut ne pas poser le bit. Verdict inchangé. Champ `referenced_pages` de `[rb-guest-pages]`.
 
 **Admission coordonnée du travail facultatif (axe 2) :**
-- 0649 : les téléversements en avance de 0640 et la lecture anticipée des voisins (`rb_pa_reserve`) partagent le quota `RB_GOV_PREFETCH` du gouverneur existant, sans second gouverneur : la réservation des voisins est bornée par min(quota / 2, quota − avance détenue), l'avance par quota − réservations en attente. Chaque côté rend sa part par ses chemins existants (texture utilisée ou disparue, lecture terminée). Compteur d'avance à un seul écrivain, lu atomiquement. `[RB-MEM-CLASS]` ajoute `uploads_ahead` et `stencil_planes`. `S2A_RB_AHEAD_GOVERNED=0`.
+- 0649 : `[RB-MEM-CLASS]` ajoute `uploads_ahead` (octets téléversés en avance par 0640 et pas encore utilisés) et `stencil_planes`, à côté des autres registres de propriétaires. Le registre de l'avance continue de se solder après l'arrêt de son juge (les textures finalisées sans usage sont encore balayées), et il a un seul écrivain, lu atomiquement. Observation seule.
+  - Écarté après relecture : faire puiser l'avance et la lecture anticipée des voisins dans le même quota `RB_GOV_PREFETCH`. Les deux ne consomment pas la même ressource : les textures détenues sont de la mémoire Metal résidente, déjà vue par toute admission facultative à travers la marge mesurée, alors que ce quota borne des lectures anticipées en vol (cache de pages, hors empreinte). Le couplage plafonnait l'avance à un quart du plan (64 à 128 Mio au lieu de 512), sans mesure, et un registre resté périmé après l'arrêt du juge pouvait couper la lecture des voisins jusqu'à la fin de la session. Sa place serait la part « stockage facultatif » du gouverneur (classe TEXTURE), une fois 0640 mesuré sur l'appareil.
 
 **Attachements et passes (axe 1) :**
 - 0648 : ligne `[rb-pass-cuts]` à chaque rapport de 300 images : fins de passe par site d'appel (fonction et ligne de `rb_rp_end_at`) et continuations sur la même cible refusées (0342) par première condition en échec. Avec `[rb-attach-why]` de 0643, la donnée d'entrée du prochain lot GPU. Observation seule ; mode tuile toujours coupé pour les titres hébergés. `S2A_RB_PASS_CUTS_LINE=0`.
@@ -1339,8 +1340,17 @@ Mandat : énergie par image, pression mémoire, transferts inutiles et ralentiss
 
 Contrôles faits ici :
 - série 0001-0653 appliquée sur l'épingle (645 fichiers), arbre identique à la branche de travail ; 0639-0647 régénérés à l'identique ;
-- identifiants des lignes ajoutées déclarés avant usage dans l'unité aplatie de `nvn_mtl.m` (101 lignes ; seul écart signalé, la paire `#ifdef`/`#else` qui définit `RB_RA_REFERENCED`) ;
+- identifiants des lignes ajoutées déclarés avant usage dans l'unité aplatie de `nvn_mtl.m` (104 lignes, aucun écart) ;
 - mécanisme de 0650 relu dans `vm_fault.c`, `vnode_pager.c`, `vfs_cluster.c`, `spec_vnops.c`, `thread.c` et `bsd_kern.c` (XNU `main`) ; le verdict des pages nulles de 0060 ne lit la carte des blocs que pour les pages absentes de la mémoire, donc une page sale en attente reste lue ;
 - `runtime/src/vawin.c` (0650, 0652) ne se compile pas sous Linux : vérifié en compilation iPhoneOS seulement.
 
-Relectures indépendantes et compilation iPhoneOS en cours. Aucune mesure physique, aucun gain revendiqué.
+Compilation iPhoneOS de la version d'avant relecture : run 46431042629 vert sous macOS 15 et 26 (`10a2363b`, artefact `s2arm-engine-framework` 15387195083, empreinte sha256 `fd7135537371…`).
+
+Relectures indépendantes, deux lecteurs sur trois revenus (code fourni sans conclusion) :
+- 0649 (moyen) : le quota commun avec la lecture anticipée gardait, après l'arrêt du juge de 0640, des octets jamais rendus (le balayage des textures finalisées ne tournait plus), qui pouvaient couper la lecture des voisins jusqu'à la fin de la session ; et il plafonnait l'avance à 64-128 Mio au lieu de 512. Couplage retiré (voir ci-dessus), registre soldé après l'arrêt ; le patch devient `0649-memory-class-line-shows-uploads-ahead-and-stencil-planes.patch` ;
+- 0653 (mineur) : la ligne imprimée lors d'un retrait mêlait l'état d'avant et d'après ; les compteurs sont relus à la fin du balayage, et le commentaire donne le bon test de fragmentation (`heap_tiles` est le pas des numéros, pas la taille d'un tas) ;
+- 0651 (commentaire) : `MINCORE_REFERENCED` est un bit de la page physique, posé par tout mapping et par l'activation ; `MINCORE_REFERENCED_OTHER`, jamais posé par XNU, est retiré ; la borne basse de consommation dépend de `F_RDADVISE` sous APFS, à vérifier une fois sur l'appareil ;
+- 0648 (mineurs) : la table des sites se compacte à chaque rapport (84 sites possibles pour 48 places), la fin de passe de `tex3d_prepare` est nommée, et une fenêtre sans fin de passe garde ses refus ;
+- vérifiés corrects par les lecteurs : verdict de 0644 inchangé (512 cas), ordre des raisons de 0648 conforme à `rb_cont_gate_ok` (512 combinaisons), aucun sous-dépassement ni course, formats et déclarations ; extraits compilés sans avertissement (clang 18, gcc 13).
+
+Relecture de 0650 et 0652 et compilation de la version corrigée en cours. Aucune mesure physique, aucun gain revendiqué.
