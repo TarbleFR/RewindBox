@@ -16,7 +16,7 @@ Parcours simplifié, demandé par l’utilisateur :
 - les autres jeux démarrent hors ligne et la session en donne la raison ; une copie préparée avec le patcher officiel se déclare toujours dans les réglages Wiimmfi du jeu ;
 - Core inchangé : l’ABI 8 de l’IPA 856 suffit ; la prochaine IPA doit embarquer ce bridge et ce Flutter.
 
-Contrôles : analyse Flutter sans problème ; tests Wiimmfi (10) et menu Wii (4) réussis, réécrits pour la préparation automatique (import de NAND, lancement, bibliothèque, panneau). Échecs antérieurs inchangés, reproduits sans ces changements : `dolphin_import_ui_test` (2) et `storage_log_rotation_test` (2). Le blocage de l’attente du thread d’émulation n’est pas reproduit ici : quitter le jeu pendant une résolution DNS lente peut encore attendre sa fin.
+Contrôles : analyse Flutter sans problème ; tests Wiimmfi (10) et menu Wii (4) réussis, réécrits pour la préparation automatique (import de NAND, lancement, bibliothèque, panneau). Échecs antérieurs inchangés, reproduits sans ces changements : `dolphin_import_ui_test` (2) et `storage_log_rotation_test` (2). Bridge : compilation et vérification de syntaxe avec le SDK iPhone réussies dans la CI ([run 46415404707](https://github.com/TarbleFR/RewindBox/actions/runs/46415404707), `touch_layout_ios_build`, `unified_native_ios_test`) ; le job échoue seulement sur `dolphin_external_display_test`, déjà en échec avant ces changements. Le blocage de l’attente du thread d’émulation n’est pas reproduit ici : quitter le jeu pendant une résolution DNS lente peut encore attendre sa fin.
 
 ## Patcher intégré pour Mario Kart Wii (30 novembre 2026, ABI 8)
 
