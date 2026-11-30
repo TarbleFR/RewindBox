@@ -345,9 +345,9 @@ temps CPU par image et en attentes supprimées, pas en fréquence.
 | --- | --- | --- |
 | Fil de rendu hôte occupé | 30–33 ms (63 %) | `LogRenderWork` |
 | dont descripteurs des draws / des dispatchs | 10,6 ms / 3,1–3,3 ms (45–70 k descripteurs, ≈ 2 850 sets) | `Vulkan render stages` |
-| dont soumissions | ≈ 4,9 ms (7–8,5 soumissions : sync stricte ≈ 4, attente d'un lecteur 0,4–0,9, présentation 1) | idem |
+| dont soumissions | ≈ 4,9 ms (médiane 7,1 soumissions : sync stricte ≈ 4, pour un lecteur en attente 0,6, présentation 1) | idem |
 | Passes de rendu / reprises du même framebuffer | 78–83 / 14–21 | idem |
-| **Attente d'un sync hôte par les fils invités** | **9–18 ms** (854 : 7–22 ; 853 : 4–17 ; menus : 0) | `sync waits` |
+| **Attente d'un sync hôte par les fils invités** | **médiane 12,7 ms** (quartiles 10,6–15,3 ; 19 fenêtres) ; 854 : 13,3 (10,7–15,1 ; 32 fenêtres) ; 853 : 8,1 (6,7–13,5 ; 37 fenêtres) ; menus : < 1 | `sync waits` |
 | GPU occupé | 13,6–19,6 ms | `GPU busy` |
 | Pauses GC éphémères | 40–108 ms toutes les 2–3 s | `gcPause` |
 
@@ -360,8 +360,9 @@ rendu 37 %, n'a rien à faire 25 %. **Aucun étage n'est saturé** : le débit e
 Chaîne de l'attente côté jeu (instantanés de gel symbolisés) : lecture mémoire suivie → `RegionHandle.Signal` →
 `BufferModifiedRangeList.WaitForAndFlushRanges` → `SyncManager.Wait`. Le tampon est la destination de la relecture
 d'exposition du jeu (16 octets, `R32G32B32A32Float` 1×1, une par image), copiée sur le GPU depuis
-`adapt_hogwarts_dma_copies`. Trois fois sur quatre, le tampon de commandes de la copie n'est même pas encore soumis
-(soumissions « sync wait » : 27–90 par fenêtre).
+`adapt_hogwarts_dma_copies`. Pour une image sur deux à deux sur trois, le tampon de commandes de la copie n'est même
+pas encore soumis quand le jeu lit (soumissions « sync wait » : médiane 0,62 par image en 855, 0,56 en 854, 0,43 en
+853, pour une relecture par image). Fenêtres « en jeu » : au moins 30 images et 10 soumissions de ce type.
 
 ### 6.3 Cause retenue et lot livré : `adapt_readback_fence_queue`
 
@@ -405,21 +406,30 @@ prouvée égale au contrôle plus l'adaptateur) :
   adaptateurs en ordre ; `test/melonx_readback_receivers_test.py` 55 contrôles (corrigé : il appliquait les
   adaptateurs ultérieurs sur un arbre partiel).
 
-**Non vérifié, à mesurer** : que le jeu interroge bien son fence sans bloquer dessus (indice : la lecture arrive
-moins de 4 ms après le traitement de la copie dans trois images sur quatre), l'effet sur les FPS, la latence et
-l'exposition. Attendu si l'hypothèse tient : « sync waits » et soumissions « sync wait » proches de 0 en jeu,
-relectures une image sur deux quand l'hôte a plus d'une image de retard, ≈ 7–10 ms de blocage en moins par image
-sur le fil de rendu du jeu. Si le jeu bloque sur son fence : effet neutre (même attente, déplacée).
+Compilation standard du cœur : build-smoke [46315399219](https://github.com/TarbleFR/RewindBox/actions/runs/46315399219)
+réussi sur `971399db` (fusion de `ee0360e5`) : contrat et entrées vérifiés, NativeAOT iOS et simulateur, ABI
+exportée, deux sessions SVC invitées dans une app iOS ARM64 (simulateur iOS 26.5), fermeture et support libéré ;
+artefact `15331104133` (`fac994e8…`), binaire iOS arm64 `e7cfaef7…`, simulateur `0159ae9b…`. La carte des
+symboles de l'artefact contient le nouveau code, y compris la partie HLE que Linux ne compile pas
+(`SurfaceFlinger.WaitFrameFence`, `SynchronizationManager.RegisterHostCallbackOnSyncpoint`,
+`SyncManager.IsSignaled`, `FenceHolder.IsSignaledNoWait`). Non épinglé : le pin reste `e335f9f1` (IPA 855).
+Tests des adaptateurs antérieurs qui partagent un fichier avec le lot, avant et après : voir §6.6.
+
+**Non vérifié, à mesurer** : que le jeu interroge bien son fence sans bloquer dessus (indice : dans plus d'une
+image sur deux, sa lecture arrive avant même la soumission du tampon de commandes de la copie, donc juste après le
+traitement de l'incrément), l'effet sur les FPS, la latence et l'exposition. Attendu si l'hypothèse tient : « sync waits » et soumissions « sync wait » proches de 0 en jeu,
+relectures une image sur deux quand l'hôte a plus d'une image de retard, ≈ 7 ms de blocage en moins par image
+sur le fil de rendu du jeu (16 % du temps au profil chaud) et une partie des ≈ 13 ms d'attente cumulée. Si le jeu bloque sur son fence : effet neutre (même attente, déplacée).
 
 ### 6.4 Leviers classés (preuve, impact, vérifiabilité sans appareil)
 
 | Levier | Preuve | Décision |
 | --- | --- | --- |
-| Fence de relecture fidèle au matériel | 9–18 ms/image, 3 sessions, chaîne d'appels symbolisée | **livré** (§6.3) |
+| Fence de relecture fidèle au matériel | médiane 13 ms/image d'attente cumulée, 3 sessions, chaîne d'appels symbolisée | **livré** (§6.3) |
 | Réutiliser les sets de descripteurs identiques (≈ 14 ms/image de fil de rendu) | volume mesuré ; taux de répétition inconnu | non livré : il faut un compteur de répétition sur appareil |
 | Références des tableaux de textures (2,7 ms/image) | déjà une passe par tableau et par tampon de commandes | rien à retirer sans réduire les soumissions |
 | Espacement des syncs strictes (≈ 4 soumissions/image) | coût connu, effet sur la latence GPU inconnu | réglage à faire sur appareil |
-| Régime lent 855 (t≈90–123 : une lecture de texture synchrone par image, 7–10 ms au fil de rendu, 11–18 ms d'attente du fil GPU) | compteurs DMA : le récepteur n'est jamais « modifié » à la copie suivante | **non expliqué** ; il manque un compteur du chemin de vidage (tampon importé / tampon / lecture de texture, par fil) |
+| Régime lent 855 (t≈90–123 : une lecture de texture synchrone par image, 7–10 ms au fil de rendu, 11–18 ms d'attente du fil GPU) | fenêtres core-performance : 138–272 `texFlushAction` pour 1 074–1 816 ms par fenêtre, dans la portée `dma` ; lectures source et écritures destination lentes inchangées | **instrumenté** (§6.7) : l'accès DMA et la texture en cause seront nommés à la prochaine session |
 | Pauses GC 40–108 ms | journal `gcPause` | réglages déjà faits (phases 1–2) ; durée non décomposée |
 | Verrou noyau HLE, `Thread.Yield`, 26–36 k changements de contexte/s | profil chaud | aucun banc hôte représentatif |
 | Pression mémoire (4,3–4,75 Go, 6–10 % libres, ≈ 61 Mio/s décompressés) | `vm`, inventaire mémoire | coût réel (CPU noyau hors comptage du processus) non mesurable ici |
@@ -436,10 +446,61 @@ identiques, appareil refroidi jusqu'à `nominal` avant chaque passe.
    contre la suivante.
 2. Trois fenêtres comparables par passe : t=2–5 min (à froid, compilations), 14–17 min et 29–32 min (à chaud).
 3. Relever par fenêtre : FPS médian et p10, intervalles >50 ms et >100 ms, `sync waits` et soumissions « sync wait »
-   par image, ligne `Queued syncpoints` (« behind a read-back … published once it completed », « by age »,
+   par image, `texFlushAction` et `syncInvoke` des fenêtres core-performance (un régime lent plus fréquent avec
+   `readBackFences` serait une interaction à retirer), lignes « GPU-thread texture flush # » et compte
+   « GPU-thread texture flushes » de la ligne DMA, ligne `Queued syncpoints` (« behind a read-back … published once it completed », « by age »,
    « stood down N »), `gpuFifoWait`, `en` ÷ FPS (proxy CPU), temps avant `fair` et `serious`, empreinte et pages
    décompressées.
 4. Énergie complète (GPU inclus) : niveau de batterie sur 30 min à luminosité fixe, ou Instruments « Energy Log » ;
    le journal ne donne pas de joules par image.
 5. Réfuté, et l'option remise à `false` : FPS inchangés avec `gpuFifoWait` en hausse, « by age » fréquent ou
    replis répétés, exposition visiblement en retard, latence d'entrée accrue.
+
+### 6.6 Non-régression des tests voisins (hôte)
+
+Les 49 tests des adaptateurs antérieurs qui partagent un fichier avec `adapt_readback_fence_queue` ont été lancés
+avant (arbre de `017f3ca7` sur sa préparation) et après (arbre courant sur la préparation finale), avec le même
+SDK. Résultat identique pour 46 : 10 réussissent, 36 échouent de la même façon avant et après (paquet LibHac
+privé introuvable sous Linux, jetons de dérive de cœurs antérieurs, `Ryujinx.Library` non compilable ici).
+Trois différences, expliquées :
+- `test/melonx_occupied_readback_buffers_test.py` et `test/melonx_readback_receivers_test.py` comparaient
+  `DmaClass.cs` final au seul résultat de leur adaptateur ; ils réappliquent maintenant les adaptateurs ultérieurs
+  avec `apply_present` (corrigés : 44 et 53 contrôles avant, 46 et 56 avec les deux lots) ;
+- `test/melonx_synced_buffer_reads_test.py` (58 → 57) et `test/melonx_render_thread_compile_relief_test.py` (38 → 37)
+  sautent, par construction, la comparaison d'un fichier qu'un adaptateur ultérieur modifie (`IRenderer.cs`,
+  `VulkanRenderer.cs`) ; la liaison de ces fichiers passe par `control_source` du nouvel adaptateur et le contrat.
+
+### 6.7 Lot 2 : attribution des vidages de texture attendus par le fil GPU (`adapt_gpu_flush_attribution`)
+
+Le régime lent de 855 (t≈90–123) tient en une ligne des fenêtres core-performance : 138–272 `texFlushAction` pour
+1 074–1 816 ms par fenêtre, contenus dans la portée `dma`, et autant d'attentes du fil GPU sur le fil de rendu
+(`syncInvoke` 66–136, 1 073–1 787 ms) ; les autres fenêtres de jeu ont 90–160 actions pour 1–108 ms. Une copie DMA
+touche, environ une fois par image, une mémoire couverte par une texture modifiée par le GPU ; le fil GPU attend
+alors sa relecture après la fin du travail GPU (≈ 13 ms). 854 en montre une fenêtre (15:42:31). Les compteurs DMA
+existants ne disent pas laquelle : lectures source et écritures destination lentes figées (1 et 2 pour la session),
+et la lecture suivie de la destination imposée par la politique Hogwarts, l'écriture directe à disposition
+identique, les copies linéaires et le remplissage ne sont pas chronométrés.
+
+Changement (diagnostic seul, tous titres, aucun comportement modifié) :
+- `TextureGroup.FlushAction` sur le fil GPU est chronométré (compte, durée totale, plus longue) et ses 8 premières
+  formes distinctes sont écrites une fois chacune : accès DMA en cause, format, cible, dimensions, disposition,
+  taille, décalage et taille de l'accès, cible de relecture ou non ;
+- `DmaClass` nomme l'accès avant chaque accès suivi d'une copie (lecture source, lecture destination, écritures
+  destination, copies linéaires, remplissage, sinon « DMA (other) ») sur une variable propre au fil ; `LaunchDma`
+  l'efface après chaque copie, y compris en cas d'exception ;
+- la lecture de destination est chronométrée comme la lecture source (> 2 ms : `slowDestinationReads`) ; la ligne
+  DMA gagne ce compte et « GPU-thread texture flushes N (ms, max ms) » ; `tools/melonx/frame_report.py` liste les
+  nouvelles lignes avec les attributions DMA.
+Coût : une écriture d'entier propre au fil par groupe d'accès (≈ 12 000 copies/s en jeu) et deux horodatages par
+vidage sur le fil GPU (rare) ; 8 lignes au plus par session.
+
+Vérifié sur l'hôte (`test/melonx_gpu_flush_attribution_test.py`, reçu
+[gpu-flush-attribution-checks.json](melonx-854-proxy-loop/gpu-flush-attribution-checks.json)) : 14 contrôles de
+structure sur les fichiers finaux (chaque accès suivi nommé, effacement en `finally`, chronométrage sur le fil GPU
+seulement et après le compte des relectures, ligne de synthèse), 29 contrôles de l'assemblage GPU préparé par
+réflexion (noms, budget de 8 signatures, compteurs exacts sous concurrence, site propre au fil). Les tests des
+quatre adaptateurs antérieurs qui partagent `DmaClass.cs` donnent le même résultat avant et après (trois réussissent,
+trois échouent comme avant sur des jetons de dérive de cœurs antérieurs). Rien n'est
+optimisé ici : la correction (copie côté GPU pour l'accès en cause, ou texture tenue hors du chemin invité) se
+choisira sur les lignes de la prochaine session.
+

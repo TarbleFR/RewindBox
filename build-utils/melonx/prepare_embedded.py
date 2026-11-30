@@ -265,6 +265,7 @@ from adapt_tracking_delegates import apply as adapt_tracking_delegates
 from adapt_replay_budget_accounting import apply as adapt_replay_budget_accounting
 from adapt_adaptive_compile_worker import apply as adapt_adaptive_compile_worker
 from adapt_readback_fence_queue import apply as adapt_readback_fence_queue
+from adapt_gpu_flush_attribution import apply as adapt_gpu_flush_attribution
 
 
 def replace_once(path, old, new):
@@ -831,6 +832,7 @@ def main():
     adapted += adapt_replay_budget_accounting(source)
     adapted += adapt_adaptive_compile_worker(source)
     adapted += adapt_readback_fence_queue(source)
+    adapted += adapt_gpu_flush_attribution(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1000,7 +1002,7 @@ def main():
                  'adapt_deferred_release_roots.py', 'adapt_render_thread_compile_relief.py',
                  'adapt_guest_start_during_shader_load.py', 'adapt_shader_code_table_load.py',
                  'adapt_variant_journal_capacity.py', 'adapt_jit_arena_usage_journal.py',
-                 'adapt_bgc_suspension_pending.py', 'adapt_shader_cache_parallel_read.py', 'adapt_descriptor_pool_capacity.py', 'adapt_pipeline_probe_contention.py', 'adapt_hogwarts_steady_path.py', 'adapt_cache_fence_efficiency.py', 'adapt_restore_hogwarts_warmup.py', 'adapt_hogwarts_853_stability.py', 'adapt_replay_active_programs.py', 'adapt_audio_catchup_bounds.py', 'adapt_array_snapshot_classes.py', 'adapt_tracking_delegates.py', 'adapt_replay_budget_accounting.py', 'adapt_adaptive_compile_worker.py', 'adapt_readback_fence_queue.py']:
+                 'adapt_bgc_suspension_pending.py', 'adapt_shader_cache_parallel_read.py', 'adapt_descriptor_pool_capacity.py', 'adapt_pipeline_probe_contention.py', 'adapt_hogwarts_steady_path.py', 'adapt_cache_fence_efficiency.py', 'adapt_restore_hogwarts_warmup.py', 'adapt_hogwarts_853_stability.py', 'adapt_replay_active_programs.py', 'adapt_audio_catchup_bounds.py', 'adapt_array_snapshot_classes.py', 'adapt_tracking_delegates.py', 'adapt_replay_budget_accounting.py', 'adapt_adaptive_compile_worker.py', 'adapt_readback_fence_queue.py', 'adapt_gpu_flush_attribution.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'
