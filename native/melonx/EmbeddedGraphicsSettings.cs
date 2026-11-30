@@ -34,6 +34,9 @@ internal sealed class EmbeddedGraphicsSettings
     // A second background pipeline compile worker, admitted by thermal state, memory headroom and load (Hogwarts Legacy
     // only; adapt_adaptive_compile_worker). Off until a device session shows its thermal and frame-time effect.
     internal bool SecondCompileWorker;
+    // The host render and GPU threads' Mach time constraint at Nominal or Fair (Hogwarts Legacy only;
+    // adapt_host_frame_constraint). On by default; false keeps the user-interactive class alone, as before.
+    internal bool HostFrameConstraint = true;
 
     internal static EmbeddedGraphicsSettings Parse(string text)
     {
@@ -48,6 +51,7 @@ internal sealed class EmbeddedGraphicsSettings
                 case "occlusionQuerySync": settings.OcclusionQuerySync = property.Value.GetBoolean(); break;
                 case "relaxQueryFlushing": settings.RelaxQueryFlushing = property.Value.GetBoolean(); break;
                 case "secondCompileWorker": settings.SecondCompileWorker = property.Value.GetBoolean(); break;
+                case "hostFrameConstraint": settings.HostFrameConstraint = property.Value.GetBoolean(); break;
                 // Retired with adapt_readback_fence_queue (refuted on IPA 856): still a boolean, so a configuration that names
                 // it keeps loading; it changes nothing.
                 case "readBackFences": _ = property.Value.GetBoolean(); break;
