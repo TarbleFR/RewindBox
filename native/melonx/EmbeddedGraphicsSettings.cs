@@ -40,6 +40,12 @@ internal sealed class EmbeddedGraphicsSettings
     // One lease per texture array and command buffer instead of a reference to each distinct view (Hogwarts Legacy only;
     // adapt_array_reference_leases). On by default; false references every distinct view in every command buffer, as before.
     internal bool ArrayReferenceLeases = true;
+    // Cull mode, front face, depth and stencil test as dynamic states instead of pipeline key fields (Hogwarts Legacy only;
+    // adapt_extended_dynamic_state). On by default; false keeps them in the pipeline keys, as before.
+    internal bool ExtendedDynamicState = true;
+    // The compile a draw waits for runs next, alone and at user-interactive QoS (Hogwarts Legacy only;
+    // adapt_draw_wait_priority). On by default; false keeps the delivered compile scheduling.
+    internal bool DrawWaitPriority = true;
 
     internal static EmbeddedGraphicsSettings Parse(string text)
     {
@@ -56,6 +62,8 @@ internal sealed class EmbeddedGraphicsSettings
                 case "secondCompileWorker": settings.SecondCompileWorker = property.Value.GetBoolean(); break;
                 case "hostFrameConstraint": settings.HostFrameConstraint = property.Value.GetBoolean(); break;
                 case "arrayReferenceLeases": settings.ArrayReferenceLeases = property.Value.GetBoolean(); break;
+                case "extendedDynamicState": settings.ExtendedDynamicState = property.Value.GetBoolean(); break;
+                case "drawWaitPriority": settings.DrawWaitPriority = property.Value.GetBoolean(); break;
                 // Retired with adapt_readback_fence_queue (refuted on IPA 856): still a boolean, so a configuration that names
                 // it keeps loading; it changes nothing.
                 case "readBackFences": _ = property.Value.GetBoolean(); break;

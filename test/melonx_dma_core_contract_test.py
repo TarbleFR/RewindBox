@@ -135,6 +135,8 @@ from adapt_guest_flush_wait_attribution import BASELINE as P856_GUEST_FLUSH_WAIT
 from adapt_demand_main_lock_wait import BASELINE as P856_DEMAND_MAIN_LOCK_WAIT  # noqa: E402
 from adapt_host_frame_constraint import BASELINE as P857_HOST_FRAME_CONSTRAINT  # noqa: E402
 from adapt_array_reference_leases import BASELINE as P857_ARRAY_REFERENCE_LEASES  # noqa: E402
+from adapt_extended_dynamic_state import BASELINE as P858_EXTENDED_DYNAMIC_STATE  # noqa: E402
+from adapt_draw_wait_priority import BASELINE as P858_DRAW_WAIT_PRIORITY  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -433,7 +435,11 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # IPA 857: the host render and GPU threads' Mach time constraint (its three files changed already).
            set(P857_HOST_FRAME_CONSTRAINT) |
            # IPA 857: one lease per texture array and command buffer (its five files changed already).
-           set(P857_ARRAY_REFERENCE_LEASES))
+           set(P857_ARRAY_REFERENCE_LEASES) |
+           # IPA 858: cull, front face, depth and stencil test as dynamic states (its six files changed already).
+           set(P858_EXTENDED_DYNAMIC_STATE) |
+           # IPA 858: the compile a draw waits for runs next, alone and at user-interactive QoS (its three files changed already).
+           set(P858_DRAW_WAIT_PRIORITY))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1010,7 +1016,11 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_host_frame_constraint.py',
                                                      # IPA 857: a command buffer holds one lease per texture array instead
                                                      # of a reference to each distinct view (Hogwarts Legacy).
-                                                     'build-utils/melonx/adapt_array_reference_leases.py'} and
+                                                     'build-utils/melonx/adapt_array_reference_leases.py',
+                                                     # IPA 858: cull, front face, depth and stencil test as dynamic states,
+                                                     # and the compile a draw waits for runs next (Hogwarts Legacy).
+                                                     'build-utils/melonx/adapt_extended_dynamic_state.py',
+                                                     'build-utils/melonx/adapt_draw_wait_priority.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1095,8 +1105,9 @@ if not args.helpers_only:
     # adapt_guest_flush_wait_attribution joins them (303); its four files are members already. Phase 5:
     # adapt_demand_main_lock_wait joins them (304); its two files are members already. IPA 857: adapt_host_frame_constraint
     # joins them (305); its three files are members already. adapt_array_reference_leases joins them (306); its five files
-    # are members already.
-    check(len(frozen['preparationInputs']) == 306 and len(frozen['preparedMembers']) == 250, 'Wrong final composition')
+    # are members already. adapt_extended_dynamic_state and adapt_draw_wait_priority join them (308); their files are
+    # members already.
+    check(len(frozen['preparationInputs']) == 308 and len(frozen['preparedMembers']) == 250, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
