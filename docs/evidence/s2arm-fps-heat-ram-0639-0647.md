@@ -78,7 +78,11 @@ Les écritures logiques comptent, pour un fichier mappé, chaque page une seule 
 
 ### 4.2 Axe 2 : admission coordonnée du travail facultatif (0649)
 
-Les téléversements en avance (0640) et la lecture anticipée des voisins (`rb_pa_reserve`) puisent dans le même quota `RB_GOV_PREFETCH` du gouverneur existant : réservation des voisins ≤ min(quota / 2, quota − avance détenue) ; avance ≤ quota − réservations en attente. Chaque côté rend sa part par ses chemins existants (texture utilisée ou disparue, lecture terminée). Les autres travaux facultatifs ont déjà leur porte : réarmement FI et lecture anticipée retenus en état thermique ≥ 2 ou sous pression prédite (`rb_pa_thermal_hold`), coupes anticipées de 0642 arrêtées en Serious, avance de 0640 plafonnée à 512 Mio. Les trois allocateurs MTL4 (~51 Mo) ne sont pas une cible. `[RB-MEM-CLASS]` : `uploads_ahead`, `stencil_planes`. Risque : moins d'avance quand les voisins réservent beaucoup (au pire, comportement d'avant 0640). `S2A_RB_AHEAD_GOVERNED=0`.
+État des portes : le gouverneur publie des parts par classe (préchargement, staging, stockage facultatif, pipelines) tirées d'un plan de min(512 Mio, marge / 8) ; la lecture anticipée des voisins réserve dans la part de préchargement (`g_pa_pending`) et la rend en s'exécutant ; les caches de textures facultatifs se partagent la part TEXTURE ; le réarmement FI et la lecture anticipée sont retenus en état thermique ≥ 2 ou sous pression prédite (`rb_pa_thermal_hold`) ; les coupes anticipées de 0642 s'arrêtent en Serious ; l'avance de 0640 ne travaille qu'au palier NORMAL, avec au moins 2 304 Mio de marge après chaque texture, 512 Mio au plus, rien en Serious. Les trois allocateurs MTL4 (~51 Mo) ne sont pas une cible.
+
+**0649** : `[RB-MEM-CLASS]` ajoute `uploads_ahead` et `stencil_planes` ; le registre de l'avance se solde aussi après l'arrêt de son juge. Observation seule.
+
+Essai écarté après relecture : faire puiser l'avance et la lecture des voisins dans la même part de préchargement. Ce ne sont pas les mêmes ressources (mémoire Metal résidente, déjà vue par la marge mesurée, contre lectures en vol dans le cache de pages, hors empreinte). Le couplage aurait plafonné l'avance à 64-128 Mio au lieu de 512 sans mesure, et un registre périmé après l'arrêt du juge pouvait couper la lecture des voisins pour la session. La place de l'avance est la part de stockage facultatif (classe TEXTURE), comme nouveau propriétaire à côté des caches de réutilisation ; cela redistribue la part des autres caches et demande d'abord les mesures de 0640 (`[rb-texpre]`, deuxième session d'un titre). Reste aussi ouvert : les demandes de pages de 0640 au pager (32 Mio par image au plus) ne passent par aucune voie de lecture anticipée jugée.
 
 ### 4.3 Axe 1 : trafic d'attachements (0648)
 
@@ -108,7 +112,8 @@ MKW 855 en course (images 3 000-4 200, par 300 images) : 222 000 à 292 000 reco
 
 | Mécanisme | Ressource partagée | Porte | Interaction surveillée par |
 | --- | --- | --- | --- |
-| 0640 avance de textures, voisins lus d'avance | quota `RB_GOV_PREFETCH` | 0649 | `[RB-MEM-CLASS]`, `[rb-texpre]` |
+| 0640 avance de textures | mémoire Metal résidente | palier NORMAL, marge mesurée, 512 Mio, arrêt en Serious | `[RB-MEM-CLASS]` `uploads_ahead` (0649), `[rb-texpre]` |
+| voisins lus d'avance | lectures en vol (cache de pages) | part de préchargement du gouverneur | `[RB-MEM-CLASS]` `prefetch_pending` |
 | 0642 coupes anticipées | génération de mémoire d'image (blocs d'arguments) | arrêt en Serious | `[rb-overlap]`, `[rb-args]` |
 | 0639 tuple temps réel | énergie CPU | rendu au-delà de Fair | `[rb-rt]`, `[能耗]` |
 | 0645 scrutations chaudes | latence des fils secondaires | ≤ 250 µs | `polls while hot` |
@@ -123,5 +128,5 @@ MKW 855 en course (images 3 000-4 200, par 300 images) : 222 000 à 292 000 reco
 - **Endurance** : une session de 30 minutes par titre, relevés à 1, 5, 10, 20 et 30 minutes : FPS natifs et affichés séparés, durées d'image p50/p95/p99, temps par état thermique, puissance CPU (`[能耗]`), GPU occupé, écritures par 10 s (`[写盘]`), page-ins, mémoire compressée, empreinte, `os_proc_available_memory`, continuité audio.
 - **Courses de référence** : MKW Coupe Champignon 150cc (4 circuits) ; Zelda chargements, changements de scène et exploration ; Fire Emblem rendu, stabilité et continuité audio.
 - **0650 en premier** : écritures par 10 s des deux premières minutes de Zelda et de FE (attendu : de 1,5-3,2 Go vers quelques dizaines de Mo tant que la machine ne sort pas de pages), « guest memory in 156 files of 256 MB », « window files MiB » (0652), pageouts de la machine, part du CPU système, images longues des chargements. Contrôle : `S2A_RB_GUEST_FILE_DRT=0` doit redonner les 2-3 Go.
-- **0649** : `[RB-MEM-CLASS]` (`uploads_ahead` jamais au-dessus du quota moins les réservations), `[rb-texpre]` (`ahead`, `gate_mem`) contre `S2A_RB_AHEAD_GOVERNED=0`.
+- **0640 et 0649** : `[rb-texpre]` (`ahead`, `first_used_MiB`, `gate_mem`, `stopped`) et `[RB-MEM-CLASS]` (`uploads_ahead`, qui doit redescendre après un arrêt), à la deuxième session de Zelda : donnée d'entrée d'une part TEXTURE pour l'avance.
 - **Lignes d'observation** (0648, 0651, 0652, 0653) : relevées dans toutes les sessions ; elles n'agissent pas sur le rendu.

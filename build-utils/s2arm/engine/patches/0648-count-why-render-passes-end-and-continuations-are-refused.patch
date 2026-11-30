@@ -30,7 +30,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
  static _Atomic uint64_t g_gpu_start_early;
  static _Atomic uint64_t g_gpu_qend[2];   // 各队列已回报的最晚 GPU 结束（ns）：0 = 主回放 / 分段提交（g_q4 / g_q3），1 = 旧队列（gpu_tag_f）
  uint64_t mtl_gpu_start_early(void) { return atomic_load(&g_gpu_start_early); }
-@@ -11061,6 +11083,22 @@ void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
+@@ -11061,6 +11083,24 @@ void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
                       (unsigned long long)(cuts - cuts0), (unsigned long long)(kept - held0), (unsigned long long)(pass - pass0));
          cuts0 = cuts; held0 = kept; pass0 = pass;
      }
@@ -39,21 +39,23 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
 +        typeof(g_rb_pcut[0]) sites[RB_PCUT_SITES];
 +        os_unfair_lock_lock(&g_rb_pcut_lk);
 +        n = g_rb_pcut_n; memcpy(sites, g_rb_pcut, sizeof sites); memcpy(why, g_rb_cont_why, sizeof why); total = g_rb_pcut_total; other = g_rb_pcut_other;
-+        for (unsigned i = 0; i < g_rb_pcut_n; i++) g_rb_pcut[i].n = 0;
++        { unsigned keep = 0; for (unsigned i = 0; i < g_rb_pcut_n; i++) if (g_rb_pcut[i].n) { g_rb_pcut[keep] = g_rb_pcut[i]; g_rb_pcut[keep].n = 0; keep++; }
++          g_rb_pcut_n = keep; }   // sites not seen in this window leave the table, so that a later one finds room (rb_pcut_note's hint compares function and line)
 +        memset(g_rb_cont_why, 0, sizeof g_rb_cont_why); g_rb_pcut_total = g_rb_pcut_other = 0;
 +        os_unfair_lock_unlock(&g_rb_pcut_lk);
 +        for (unsigned i = 0; i < n; i++) order[i] = i;
 +        for (unsigned i = 0; i < n && i < 10; i++) { unsigned m = i; for (unsigned j = i + 1; j < n; j++) if (sites[order[j]].n > sites[order[m]].n) m = j; unsigned t = order[i]; order[i] = order[m]; order[m] = t;
 +            if (!sites[order[i]].n || so >= sizeof sb) break;
 +            int w = snprintf(sb + so, sizeof sb - so, " %s:%u=%llu", sites[order[i]].function, sites[order[i]].line, (unsigned long long)sites[order[i]].n); if (w > 0) so += (size_t)w; }
-+        if (total) MLOG("[rb-pass-cuts] frame=%llu pass_ends=%llu top_sites=%s other_sites=%llu continuation_refused: clear_only_pass=%llu clears_waiting=%llu upgrades_waiting=%llu layered=%llu widen=%llu external=%llu next_clears=%llu barrier_waiting=%llu rs_revert=%llu other=%llu (S2A_RB_PASS_CUTS_LINE)",
++        uint64_t refused = 0; for (unsigned i = 0; i < RB_CONT_WHY_N; i++) refused += why[i];
++        if (total || refused) MLOG("[rb-pass-cuts] frame=%llu pass_ends=%llu top_sites=%s other_sites=%llu continuation_refused: clear_only_pass=%llu clears_waiting=%llu upgrades_waiting=%llu layered=%llu widen=%llu external=%llu next_clears=%llu barrier_waiting=%llu rs_revert=%llu other=%llu (S2A_RB_PASS_CUTS_LINE)",
 +                        frame, (unsigned long long)total, so ? sb + 1 : "-", (unsigned long long)other, (unsigned long long)why[0], (unsigned long long)why[1], (unsigned long long)why[2],
 +                        (unsigned long long)why[3], (unsigned long long)why[4], (unsigned long long)why[5], (unsigned long long)why[6], (unsigned long long)why[7], (unsigned long long)why[8], (unsigned long long)why[9]);
 +    }
      if (rb_attach_why_on()) {   // RewindBox (patch 0643): since the last line
          char lb[480], cb[480]; size_t lo = 0, co = 0; lb[0] = cb[0] = 0;
          for (int i = 0; i < RB_LCW_OPS; i++) { const uint64_t v = atomic_exchange_explicit(&g_rb_lcw_op[i], 0, memory_order_relaxed);
-@@ -11587,6 +11625,7 @@ static int g_nbcrt; static void bcrt_flush(void);   // shadows of block-compress
+@@ -11587,6 +11627,7 @@ static int g_nbcrt; static void bcrt_flush(void);   // shadows of block-compress
  static const char *g_rb_end_function; static unsigned g_rb_end_line;
  static void rp_end(void) { if (!g_rlane) geo_run_flush(); if (g_enc) { AP_B;
      rb_gpudiag_cut(g_rb_end_function ?: "rp_end",g_rb_end_line);
@@ -61,7 +63,16 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      if (enc_label_on()) { static uint64_t lf = ~0ull, base; uint64_t f = atomic_load(&g_cur_frame); if (f != lf) { lf = f; base = g_stat_pass - 1; }   // Intra-frame serial: the same pass has the same name every frame, so the table can aggregate by name
          [(id)g_enc setLabel:[NSString stringWithFormat:@"p%02llu %dx%d %s d%d", (unsigned long long)(g_stat_pass - base), g_el_w, g_el_h, g_el_key[0] ? g_el_key : "-", g_el_draws]]; }
  #ifdef NVN_RT_RANGE_TEST
-@@ -29431,6 +29470,7 @@ static void wd_p2_self_clear(id en, const uint32_t r5[5]) {
+@@ -25355,7 +25396,7 @@ static void tex3d_prepare(NvProg *pr) {
+         src[n] = t; dst[n] = have; n++; }
+     if (!n) return;
+     { int pend = g_nlc || R.clear_d || R.clear_s; for (int c = 0; c < 8; c++) pend |= R.clear_c[c]; if (pend) { lc_land(); rp_flush(); memset(g_fb_dirty, 0, sizeof g_fb_dirty); } }   // a clear still waiting has not reached the source (as fb_prepare's copies)
+-    if (g_enc) rp_end();
++    if (g_enc) rb_rp_end_at(__func__, __LINE__);   // RewindBox (patch 0648): named for [rb-pass-cuts]; the same rp_end
+     id<MTL4ComputeCommandEncoder> e = blit();
+     for (int i = 0; i < n; i++) { id<MTLTexture> t = src[i], base = t.parentTexture ? t.parentTexture : t;
+         NSUInteger tl = t.parentTexture ? t.parentRelativeLevel : 0, ts = t.parentTexture ? t.parentRelativeSlice : 0, planes = dst[i].depth;
+@@ -29431,6 +29472,7 @@ static void wd_p2_self_clear(id en, const uint32_t r5[5]) {
  static uint64_t g_rb_empty_ds_splits_saved;
  static _Atomic int g_rb_empty_color_option;
  static uint64_t g_rb_empty_color_saved;
@@ -69,7 +80,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
  static int rb_plain_rt_can_continue(const p_set_rt *r, const uint8_t *next, int pending) {
      op_hdr nh; memcpy(&nh, next, sizeof nh);
      const rb_cont_gate gate = {.on = 1, .tile_mode = 0, .encoder_open = 1, .draw_pass = g_enc_mode != 1,
-@@ -29438,8 +29478,15 @@ static int rb_plain_rt_can_continue(const p_set_rt *r, const uint8_t *next, int
+@@ -29438,8 +29480,15 @@ static int rb_plain_rt_can_continue(const p_set_rt *r, const uint8_t *next, int
          .layered = g_pass.layered != 0, .widen = g_wd > 0, .external = (uint8_t)rb_cont_external(r),
          .next_clears = nh.op == OP_CLEAR_COLOR || nh.op == OP_CLEAR_DS, .barrier_waiting = g_game_barrier != 0,
          .rs_revert = g_rs_nbad > 0};
@@ -85,7 +96,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
  static int rb_empty_ds_can_continue(const uint8_t *next) {
      static _Atomic int option;
      // Attachment-less passes derive their physical size from the viewport on open.
-@@ -29683,7 +29730,7 @@ void nvn_be_exec(const uint8_t *p) {
+@@ -29683,7 +29732,7 @@ void nvn_be_exec(const uint8_t *p) {
                  if (rb_cont_mode() && g_enc && R.has_rt && rt_same(&R.rt, r)) {   // RewindBox (patch 0342): with the tile mode off (rb_rt_cont.h)
                      if (rb_plain_rt_can_continue(r, p + h.size, pend)) { g_rt_merged = 1; g_rb_cont_n++; if (!g_rt_merge_n++) MLOG("same-target continuation: first case pass %llu (RewindBox patch 0342, tile mode off)", g_stat_pass);
                          PD("M %llu same-target continuation pass (tile mode off)", g_stat_pass); R.rt = *r; break; }
