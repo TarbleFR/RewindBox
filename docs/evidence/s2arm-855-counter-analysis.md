@@ -133,7 +133,7 @@ Contrôles faits ici :
 - tests hôtes verts sous gcc 13 et clang 18 avec `-Werror` : `t_rb_promotion`, `t_rb_thermal_pacing`, `t_rb_working_set`, `t_rb_registration_plan`, `t_rb_spec_gate` et `t_gclimit` ;
 - vérifications locales, non commitées, des nouvelles règles pures (`rb_lane_duty.h`, `rb_promotion_hold_step`) et du test amont `t_tex3d_bridge` (16/16).
 
-Le C# touché (0633-0637) compile ici sans erreur en build managé .NET 10 (SDK 10.0.115) : `Ryujinx.Audio`, `Ryujinx.Audio.Backends.Apple`, `S2A.Services` et les tests amont `S2A.Services.Tests`. La compilation NativeAOT iOS et l'Objective-C ne se font qu'en CI.
+Le C# touché (0633-0637) compile ici sans erreur en build managé .NET 10 (SDK 10.0.115) : `Ryujinx.Audio`, `Ryujinx.Audio.Backends.Apple`, `S2A.Services` et les tests amont `S2A.Services.Tests`. La compilation NativeAOT iOS et l'Objective-C ne se font qu'en CI. Moteur iPhoneOS compilé sur macOS 15 et 26 pour la version finale : [run 46388641490](https://github.com/TarbleFR/RewindBox/actions/runs/46388641490), framework sha256 `8951d99e…`. Non épinglé, non livré.
 
 0636 a été corrigé après une relecture indépendante : dans l'app, le compteur de crête de l'hôte ne transmettait pas la profondeur, et la reconstitution ne se déclenchait jamais. Un banc local, non commité, fait tourner le vrai `AudioProcessor.Wait` à travers la chaîne de l'hôte avec une sortie simulée :
 - 11 périodes rendues en plus en 300 ms ;
