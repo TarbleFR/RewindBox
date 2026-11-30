@@ -192,7 +192,8 @@
   "build-utils/melonx/adapt_host_frame_constraint.py",
   "build-utils/melonx/adapt_array_reference_leases.py",
   "build-utils/melonx/adapt_extended_dynamic_state.py",
-  "build-utils/melonx/adapt_draw_wait_priority.py"
+  "build-utils/melonx/adapt_draw_wait_priority.py",
+  "build-utils/melonx/adapt_guest_flush_access_kind.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
