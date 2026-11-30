@@ -8,7 +8,8 @@ DeSmuME, que le fork libretro n'a jamais importé, puis corrigé et branché sur
 couche commune, interpréteur en cache, JIT RewindBox à appels puis natif ; puis (section 15) le correctif du gel
 de l'IPA 828 et un rendu plus rapide en haute résolution interne ; enfin (section 16) le suréchantillonnage 3D,
 les mesures `[rb-perf]`, la 3D qui se dessine pendant la composition 2D, puis la 3D asynchrone et l'image écrite
-dans la mémoire de l'hôte.
+dans la mémoire de l'hôte. Les séries suivantes (haute résolution ×10, à partir du 29 novembre 2026) sont décrites
+plus bas ; la septième vectorise le rastériseur et découple le rendu 3D du jeu.
 
 ## Ce que la compilation assemble
 
@@ -16,7 +17,7 @@ dans la mémoire de l'hôte.
    `emit_core.cpp` et `arm64_emit.cpp` de
    [TASEmulators/desmume@b549f71b](https://github.com/TASEmulators/desmume/tree/b549f71b83287f265b6d74b9e77ef5d98a617190),
    pris à cette révision et vérifiés par SHA-256. `arm_emit.cpp` (ARM 32 bits) n'est pas pris.
-2. **Correctif** `arm64-jit-abi.patch` (34 fichiers, +6 654/−399 depuis la sixième série), un `git diff` contre l'arbre libretro plus ces
+2. **Correctif** `arm64-jit-abi.patch` (34 fichiers, +7 993/−507 depuis la septième série), un `git diff` contre l'arbre libretro plus ces
    trois fichiers d'origine. Il crée `utils/arm_jit/rb_cached.cpp`, `rb_a64.h`, `rb_jit.cpp`, `utils/rb_perf.h`,
    `utils/rb_sse2neon.h` et `utils/rb_metal_raster.h`/`.mm`, et modifie aussi le rendu (`rasterize.cpp`, `rasterize.h`, `render3D.cpp`, `render3D.h`,
    `GPU.cpp`, `GPU.h`, `gfx3d.cpp`, `types.h`, les trois fichiers `colorspacehandler`) et la sortie du frontend.
@@ -67,7 +68,7 @@ dans la mémoire de l'hôte.
 | Fils du rastériseur (`rasterize.cpp`) | Sur les plates-formes Apple, `QOS_CLASS_USER_INITIATED` : une classe sous le fil d'émulation de l'hôte. |
 | 3D asynchrone (`desmume_rb_3d_async`, `rasterize.cpp`, `rasterize.h`, `render3D.cpp`, `render3D.h`, `GPU.cpp`, `gfx3d.cpp`) | Un rendu lent se dessine dans un second tampon de couleur pendant que le moteur 2D montre, pour des images entières, le dernier rendu terminé ; la première ligne de chaque image (`BeginFrame3D`) affiche le nouveau dès qu'il est fini. Le fil d'émulation n'attend plus les fils du rastériseur ; un rendu se termine seulement avant le suivant ou avant que le jeu remplace ses listes. `auto` (défaut) : après un rendu de plus de 8 ms, pour 120 rendus au moins ; `enabled` : tout rendu des fils ; `disabled` : comme avant. Jamais dans les 60 images qui suivent une capture d'écran, ni en sortie 24 bits. Logique du jeu inchangée (son identique) ; la 3D s'affiche une ou deux images plus tard. |
 | Image dans la mémoire de l'hôte (`libretro.cpp`) | Les deux écrans sont convertis directement dans la mémoire que l'hôte donne par `RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER`, en RGB565, quand la disposition couvre toute l'image (sans écart, hors hybride) ; sinon, et si l'hôte n'en donne pas, dans le tampon du cœur comme avant. Mêmes pixels. |
-| Mesures `[rb-perf]` (`utils/rb_perf.h`, `GPU.cpp`, `rasterize.cpp`, `libretro.cpp`) | Toutes les 600 images, une ligne du journal du cœur donne le temps moyen par image de chaque étape (voir ci-dessous), dont `defer` et `direct` depuis la section 16.7, `l3d`, `lbg`, `lobj`, `engAd`, `engAn`, `runD`, `runN` et `rqos` depuis la section 16.8, `l3dreuse`, `l3dreuseobj`, `l3dbackdrop`, `fbwait`, `hostD`, `hostN`, `ecpuD`, `ecpuN` et `rcpus` depuis la sixième série. |
+| Mesures `[rb-perf]` (`utils/rb_perf.h`, `GPU.cpp`, `rasterize.cpp`, `libretro.cpp`) | Toutes les 600 images, une ligne du journal du cœur donne le temps moyen par image de chaque étape (voir ci-dessous), dont `defer` et `direct` depuis la section 16.7, `l3d`, `lbg`, `lobj`, `engAd`, `engAn`, `runD`, `runN` et `rqos` depuis la section 16.8, `l3dreuse`, `l3dreuseobj`, `l3dbackdrop`, `fbwait`, `hostD`, `hostN`, `ecpuD`, `ecpuN` et `rcpus` depuis la sixième série, `r3dskip`, `r3dsame`, `held`, `redge`, `rfog`, `polys`, `nkeep` et `simd` depuis la septième. |
 | Composition par colonnes (`GPU.cpp`, `GPU.h`) | En taille personnalisée, chaque colonne de 16 pixels d'une couche 2D est lue et testée (fenêtre, transparence) une seule fois pour toutes les lignes agrandies de sa ligne native (10 à ×10), puis composée dans chacune ; une colonne sans pixel visible est sautée pour toutes. Les sprites qui ne couvrent qu'une partie de la ligne passent par la même voie SIMD au lieu d'être composés pixel par pixel (100 appels par pixel de sprite à ×10). Chaque pixel est composé par la même fonction, avec la même source et le même masque. Mêmes images. |
 | Couche 3D en NEON (`GPU.cpp`) | Sur AArch64, le cas courant (copie simple, image 15 bits, sans fenêtre) en NEON direct : `vld4` sépare les octets de 16 pixels, l'octet alpha donne le masque, la couleur 15 bits est assemblée par insertions décalées. Mêmes pixels que la voie SSE2 traduite. Depuis la sixième série, par `RbCompose3DLineNEON` comme les autres modes ; le cache `packed` de la quatrième série est retiré. |
 | Rastériseur (`rasterize.cpp`, `rasterize.h`, `texcache.h`, `texcache.cpp`, `render3D.h`, `render3D.cpp`) | Accesseurs de texture (`GetWidth`, `GetHeight`, `IsSamplingEnabled`) dans les en-têtes : plus d'appel de fonction par pixel texturé. Adresses des sept tampons d'attributs, mode de profondeur et test alpha lus une fois par ligne de balayage (`RbFragmentTargets`) : une écriture d'octet pouvant tout aliaser, le compilateur les relisait à chaque pixel. Blanc d'un pixel sans texture en constante simple, sans garde d'initialisation testée à chaque pixel. Calculs inchangés, mêmes images. |
@@ -77,6 +78,14 @@ dans la mémoire de l'hôte.
 | Réutilisation des lignes composées (`GPU.cpp`) | Une ligne dont la composition de la 3D et des sprites au-dessus d'elle lirait exactement les mêmes données qu'à l'image précédente (même rendu 3D, mêmes paramètres, même dessous, mêmes pixels de sprites et même état de mélange), et dont rien n'a réécrit le bloc depuis, est laissée telle quelle (sixième série). Mêmes pixels. |
 | Élargissement en NEON, ×5 à ×10 (`GPU.cpp`) | `CopyLineExpand` par `vqtbl1q_u8` sur les tables de la voie SSSE3, au lieu d'une écriture par pixel. Mêmes pixels. |
 | Écran natif converti directement (`libretro.cpp`) | En 16 bits, hors hybride, à échelle entière : un écran entièrement natif n'est plus agrandi en fin d'image ; la sortie le convertit et le répète depuis son tampon natif (`SwapScreenNative`). Mêmes pixels. |
+| Trois plans par fragment (`rasterize.cpp`, `rasterize.h`) | Profondeur, attributs compactés dans un mot de 32 bits (`RB_ATTR_*`) et couleur, au lieu de huit plans : 12 octets par fragment au lieu de 14. Les variantes SSE2, AVX2 et AltiVec du rendu ne sont plus compilées. Mêmes valeurs (septième série). |
+| Quatre fragments à la fois (`rasterize.cpp`) | `_rbSpan4` (NEON) : chaque voie fait les opérations de `_pixel` dans le même ordre ; conversions flottantes d'AArch64 fixées (`rb_f2u`, `rb_floor_s32`), plus de multiplication-addition fusionnée dans ce fichier. Contours et brouillard par quatre (`_RbPostProcessLine4`). Mêmes images que le code scalaire. |
+| Rendu identique non redessiné (`rasterize.cpp`) | Un rendu qui lirait exactement ce que le précédent a lu (listes, état, tables, textures) n'est pas dessiné : l'image précédente est le résultat. Mêmes images. |
+| Rendu découplé (`rasterize.cpp`, `gfx3d.cpp`, `render3D.cpp`, `render3D.h`) | Chaque rendu lit sa copie des listes et de l'état : `gfx3d_doFlush` n'attend plus un rendu asynchrone. Au lancement du suivant, un rendu encore en cours est attendu au plus la marge de l'image, puis le nouveau est reporté (`WaitRenderBeforeNext`). Cadence régulière des images 3D asynchrones ; `auto` reste asynchrone 600 rendus ; un fil de moins pendant un rendu asynchrone avec `desmume_num_cores=auto`. Un rendu répété sans nouvelles listes ne transforme plus deux fois ses sommets. |
+| Fils d'aide des moteurs 2D (`GPU.cpp`) | Classe `user interactive` (ils passaient après les fils du rastériseur) ; identifiants de couche à la taille interne remplis seulement après usage. |
+| Tri en y (`gfx3d.cpp`) | Bornes calculées pour tous les polygones découpés, comme DeSmuME le fait depuis : l'ordre d'une scène fixe n'alterne plus d'une image à l'autre. |
+| Mémoire (`GPU.cpp`, `render3D.cpp`, `libretro.cpp`) | VRAM de capture à la taille interne, cibles de rendu internes, copie 15 bits de la 3D et `screen_buf` en pages à zéro non touchées tant qu'ils ne servent pas ; table d'index réduite à sa ligne lue. Environ 149 Mo de moins à ×10 sans capture (calcul). |
+| Lignes natives laissées en place (`libretro.cpp`) | `SwapScreenNative` ne réécrit pas une ligne native inchangée dont la première rangée de sortie est intacte. Mêmes pixels. |
 
 ## Vérification hors appareil
 
@@ -556,6 +565,186 @@ sauvegarde et même parcours, sans pause menu ni changement de résolution dans 
 4. À l'œil : sprites qui bougent sur la 3D, menus, fondus (luminosité maîtresse), échange d'écrans, chargement
    d'état ; aucun pixel figé. Repli : l'IPA 855.
 
+## Rastériseur par quatre fragments, rendu découplé — septième série (30 novembre 2026)
+
+Journal Suikoden Tierkreis de l'IPA privée 857 (série 6 ; iOS 27.0, A18 Pro, ×10 = 2560×1920 par écran, 6 fils, JIT
+actif sans vidage ni échec, 16,7 Mo de cache sur 64) ; retour du mainteneur : « aucune évolution notable ».
+**État thermique 2 dès l'ouverture** (seuls relevés : 0 s et 2,3 s) ; empreinte mémoire 424 Mo avant le cœur, 948 Mo
+deux secondes après.
+
+- **La série 6 a agi sur ce qu'elle visait, pas sur le débit.** `engAd` 1,79–2,52 ms (11,5–14,0 dans la 855),
+  `engA` 1,0–2,5 ms, `l3dbackdrop` 57 000–84 000 et `l3dreuse` 32 000–58 000 lignes par fenêtre. Les cinq fenêtres
+  chargées restent à 49,7–57,4 i/s (`run` 14,7–20,0 ms, `p95` 24,0–31,7, `p99` 26,0–35,7 ms, `over16` 188–404 sur 600).
+- **Le rastériseur est le goulot.** `rcpu` 64,3–79,1 ms par image pour 255–300 rendus par fenêtre : 130 à 160 ms de
+  temps CPU par rendu, `t3d` 27,2–35,9 ms de bout en bout. Le jeu échange ses listes une image sur deux : le rendu
+  lancé à la ligne 214 (`desmume_advanced_timing`, réglage par défaut) est attendu par `gfx3d_doFlush` à la
+  ligne 192 de l'image où le jeu échange de nouveau, soit 504 lignes (32,0 ms) plus tard. Un rendu plus long retient le fil d'émulation : `wait` 2,2–3,3 ms par image.
+- **Le fil d'émulation est ralenti pendant les rendus.** `cpu` 6,6–9,8 ms dans les fenêtres chargées contre 1,7–2,8
+  dans les fenêtres légères, `ecpu` 7,4–11,9 contre 6,0–6,7 ms ; `rcpus` répartit les tranches du rastériseur à
+  parts égales sur les six cœurs, dont les deux cœurs performants où `ecpuD` place le fil d'émulation (96 à 98 % de
+  ses lignes). `raster` − `rcpu` : 9 à 16 ms par image pendant lesquelles un fil du rastériseur attend un cœur. Le journal
+  ne dit pas quelle part de ce `cpu` vient du jeu lui-même (plus de géométrie dans ces scènes).
+- **Une attente hors des moteurs 2D.** `2d` + `wait` − `engA` − `engB` − `end` vaut 1,2–3,4 ms dans les fenêtres
+  chargées et 0,03–0,04 ms dans les légères. Ce journal ne sépare pas ce qui y relève de `wait` (quand l'attente du
+  rendu tombe dans `RenderLine`) de l'attente, à la ligne 0, du fil d'aide qui prépare les tampons des moteurs 2D.
+  Ce fil, créé sans classe de qualité de service, passait après les six fils du rastériseur (`user initiated`) :
+  inversion de priorité établie par le code, durée non mesurée.
+- **Fenêtres légères** : 60,0 i/s avec `host` 10,1–10,9 ms et `p99` 17,0 ms (deux fenêtres : l'hôte, en retard sur
+  son horloge après les scènes chargées, n'attend plus son échéance et c'est `nextDrawable` qui le cadence), puis
+  59,9 i/s avec `run` 7,0 ms.
+
+Changements (`rasterize.cpp`, `rasterize.h`, `render3D.cpp`, `render3D.h`, `gfx3d.cpp`, `GPU.cpp`, `GPU.h`,
+`utils/rb_perf.h`, `frontend/libretro/libretro.cpp` ; hôte : `LibretroSession.m`) :
+
+- **Trois plans par fragment au lieu de huit** (`_rbDepth`, `_rbAttr`, couleur). Les six attributs autres que la
+  profondeur (identifiants opaque et translucide, face, stencil, brouillard, polygone translucide) tiennent dans un
+  mot de 32 bits (`RB_ATTR_*`). Un fragment lit et écrit trois plans, l'effacement en remplit trois (58,9 Mo par
+  rendu à ×10 contre 68,8), les attributs occupent 39,3 Mo au lieu de 49,2. Mêmes valeurs. Les variantes SSE2,
+  AVX2 et AltiVec du rendu, qui ne différaient que par leurs effacements des six plans, ne sont plus compilées
+  (`RB_LEGACY_RASTER_SIMD`) : un seul `SoftRasterizerRenderer` sur toutes les plates-formes.
+- **Quatre fragments à la fois** (`_rbSpan4`, NEON ; SSE4.1 sur un banc x86 seulement, `RB_RASTER_SIMD_X86`). Chaque
+  voie calcule ce que `_pixel` calcule pour son fragment, avec les mêmes opérations dans le même ordre : profondeur
+  (Z ou W), les trois tests de profondeur, masque et tracé des ombres, division de perspective, couleurs, texture
+  (les seize modes de répétition, lecture par voie), modulation, décalque, toon et surbrillance, test alpha, écriture
+  opaque ou mélange translucide, face et profondeur. Les interpolants des quatre fragments viennent de la même
+  chaîne d'additions que la boucle scalaire, puis sont transposés. Un groupe dont aucun fragment ne passe le test de
+  profondeur s'arrête après la comparaison. Les groupes entiers d'une ligne de balayage passent par ce noyau, le
+  reste (trois fragments au plus) par `_pixel` ; rien n'est lu ni écrit hors de la ligne. Sans le noyau : l'option
+  de lissage des coordonnées de texture (`desmume_gfx_txthack`), qui arrondit autrement.
+- **Conversions flottantes fixées** (`rb_f2u`, `rb_floor_s32`) : celles d'AArch64 (FCVTZU, FCVTMS : saturées, NaN
+  donne 0) sur toutes les plates-formes, pour que le code scalaire, le noyau et un banc x86 s'accordent sur toute
+  entrée. Sur iPhone ce sont les instructions que le compilateur émettait déjà. `#pragma STDC FP_CONTRACT OFF` dans
+  `rasterize.cpp` : plus de multiplication-addition fusionnée dans ce fichier (les deux codes arrondissent chaque
+  produit et chaque somme de la même façon, comme les builds x86 d'où vient ce rendu). Par rapport au binaire de la
+  857, où clang pouvait fusionner `r * w + 0,5` et les calculs d'arêtes, une couleur ou une coordonnée peut différer
+  d'une unité sur de rares fragments : écart d'arrondi, non mesuré sur appareil.
+- **Contours et brouillard par quatre** (`_RbPostProcessLine4`) : même résultat que la boucle scalaire, qui garde
+  les premières et dernières lignes et colonnes. Un groupe sans arête ni fragment embrumé est quitté après trois
+  lectures.
+- **Un rendu identique n'est pas redessiné** (`_RbSameRenderAsLast`). Tout ce qu'un rendu lit hors des texels —
+  réglages, état de rendu avec ses tables (toon, brouillard, couleurs de contour), valeurs d'effacement, et pour
+  chaque polygone découpé ses attributs et la position, les coordonnées de texture et la couleur de ses sommets —
+  est résumé en 128 bits. Clé égale à celle du rendu précédent, aucune image d'arrière-plan (sa VRAM peut changer à
+  tout moment), image précédente intacte et aucune texture rechargée (la recherche des textures est celle de
+  `BeginRender` : une texture que le jeu a modifiée est rechargée là) : le rendu précédent est le résultat. Le
+  jeton du tampon affiché ne change pas, donc les lignes composées restent réutilisées (série 6). Un jeu en pause,
+  un menu sur une scène fixe ou un jeu qui anime sa 3D moins souvent qu'il ne la soumet ne dessinent plus rien.
+- **Chaque rendu lit sa propre copie des listes** (`_RbSnapshot` : polygones découpés, leurs `POLY`, état de rendu).
+  `gfx3d_doFlush` n'attend plus un rendu dessiné dans une image non affichée : le jeu échange ses listes pendant que
+  le rendu se termine, qui a désormais jusqu'à la fin du blanc vertical (ligne 214 ou 262) au lieu de la ligne 192.
+  Les transformations (fenêtre d'affichage, arrondi des coordonnées) s'appliquent à la copie : un rendu répété sans
+  nouvelles listes — image d'arrière-plan active, `forceDraw` — repart des sommets tels que découpés. Avant, il
+  transformait une seconde fois des sommets déjà transformés (polygones de plusieurs centaines de milliers de
+  pixels : 15,9 s pour une image à ×10 sur le banc).
+- **Le jeu n'attend plus le rastériseur au-delà de ce que l'image peut donner** (`WaitRenderBeforeNext`). Quand un
+  rendu asynchrone est encore en cours au moment de lancer le suivant, le fil d'émulation l'attend au plus la
+  période d'une image (16,715 ms) moins le temps CPU de ses dernières images (horloge du fil, relevée à la ligne 0)
+  et une marge de 2,5 ms, 8 ms au plus. Passé ce délai le nouveau rendu n'est pas lancé (`r3dskip`) : l'émulation
+  garde sa vitesse et son rythme audio, l'écran garde la dernière image 3D terminée, et l'image suivante réessaie
+  avec les listes les plus récentes. Les rendus synchrones (capture d'écran, `disabled`) attendent comme avant.
+- **Cadence régulière des images 3D asynchrones.** Un rendu peut s'afficher au plus tôt à la deuxième image après
+  son lancement. Pour un jeu qui dessine une image sur deux ou moins, les rendus terminés à temps s'affichaient à
+  cet âge et les autres une image plus tard : un mélange des deux dès que le rendu dure environ une image, ce qui
+  peut devenir le cas de ce jeu si ses rendus (27–36 ms) durent deux fois moins. Après un rendu en retard, les rendus terminés
+  attendent eux aussi l'image suivante (`held`), jusqu'à 600 rendus de moins de 11 ms d'affilée. `auto` reste
+  asynchrone 600 rendus (au lieu de 120) après un rendu de plus de 8 ms, et le reste tant qu'un rendu dépasse 5 ms :
+  chaque aller-retour avançait ou reculait la 3D d'une image.
+- **Un fil de moins pendant un rendu asynchrone** (`desmume_num_cores=auto`, 4 cœurs et plus) : cinq fils sur
+  l'iPhone, pour que le fil d'émulation, qui compose les images pendant ce temps, garde un cœur au lieu de sept
+  fils occupés sur six cœurs. Un rendu synchrone garde tous les fils (le fil d'émulation attend ses bandes).
+- **Fils d'aide des moteurs 2D** (`GPU.cpp`) : la préparation des tampons entre deux images et l'effacement
+  asynchrone prennent la classe `user interactive` du fil qu'ils servent. Le plan des identifiants de couche à la
+  taille interne (4,9 Mo par moteur à ×10) n'est rempli que si une ligne y a été dessinée depuis son dernier
+  remplissage : l'écran resté natif ne coûte plus ce remplissage à chaque image.
+- **Tri en y sur tous les polygones** (`gfx3d.cpp`), comme DeSmuME le fait depuis (« we process all polys here
+  instead of just the opaque ones »). Avec un tri manuel des translucides, seuls les premiers polygones de la liste
+  recevaient leurs bornes : un polygone opaque soumis après des translucides était trié sur ce que son
+  emplacement gardait d'une scène antérieure, différent dans les deux listes, et l'ordre d'une scène fixe
+  alternait d'une image à l'autre. Sur le banc : 1 image sur 300 et 2 sur 120 changent (ROM de fuzz), aucune dans
+  les démos dsgmLib.
+- **Mémoire.** Alloués en pages à zéro jamais touchées tant qu'ils ne servent pas (au lieu d'être remplis de zéros
+  à l'allocation ou à la réinitialisation) : la VRAM à la taille interne des captures (80,3 Mo à ×10), les cibles
+  de rendu internes des deux moteurs (19,7 Mo, modes d'affichage autres que le normal), la copie 15 bits de la 3D
+  (9,8 Mo, captures seulement) et `screen_buf` (19,7 Mo, inutilisé quand l'image s'écrit dans la mémoire de
+  l'hôte). La table des index destination → source ne garde que sa première ligne, la seule lue (9,8 Mo). Avec les
+  attributs : environ 149 Mo de moins à ×10 dans un jeu sans capture (calcul sur le code, non mesuré sur appareil).
+- **Lignes inchangées de l'écran natif laissées en place** (`SwapScreenNative`) : une ligne native égale à celle
+  écrite au même endroit la fois précédente, et dont la première rangée de sortie contient toujours exactement ce
+  que cette ligne donne (comparée en entier : une mémoire refaite à la même adresse est réécrite), n'est pas
+  réécrite. L'hôte donne tour à tour les mêmes tampons et n'y écrit jamais. Un écran 2D fixe ne coûte plus 9,8 Mo
+  d'écritures par image à ×10. Oubli à chaque autre écriture au même endroit (écran à la taille interne, pointeur,
+  changement de disposition).
+- **Hôte** : la réduction linéaire des écrans dessinés sous leur taille de texels (`linearMinification`, déjà en
+  place pour Azahar) vaut aussi pour DeSmuME. À ×10 un écran est affiché 1,5 à 2 fois plus petit que son image :
+  l'échantillonnage au plus proche n'en gardait qu'un pixel sur deux à quatre.
+- **Mesures** en fin de ligne `[rb-perf]` : `r3dskip` (rendus reportés), `r3dsame` (rendus non redessinés), `held`
+  (images qui ont gardé l'image précédente pour la cadence), `redge` et `rfog` (rendus avec contours, avec
+  brouillard), `polys` (polygones découpés des rendus dessinés), `nkeep` (lignes natives laissées en place) et
+  `simd` (1 : noyau par quatre fragments).
+
+Vérification (banc manuel non livré, AGENTS ; interpréteur, 3D synchrone, 4 fils). Références : le cœur de la
+série 6 compilé à l'identique, et le même avec le seul correctif du tri (pour séparer son effet). ROM de fuzz 3D
+écrite pour l'occasion (C nu ARMv5 : à chaque image une scène pseudo-aléatoire, tous les formats de texture, les
+seize modes de répétition, modulation, décalque, toon, surbrillance, ombres, fil de fer, translucides, test alpha,
+tampon Z et W, test d'égalité, contours, brouillard, image d'arrière-plan, puis une scène fixe où un élément change
+à des images connues — texture, palette, table toon, couleurs de contour, table de brouillard, effacement,
+référence alpha, fenêtre d'affichage — et une scène soumise une image sur deux) et démos dsgmLib. La démo Galaxy,
+qui diffère d'une course à l'autre avec le même cœur, est écartée.
+
+| Comparaison | Réglages | Résultat |
+|---|---|---|
+| AArch64 sous qemu (NEON), arbre final contre la référence au tri corrigé | ×1 (300 images), ×2 avec état sauvegardé puis rechargé (140), ×3 (300), ×3 scène lourde (120), MarioKart et MD2 ×3 (200 chacun), ×5 + 3D 2x (20), ×10 (24), ×10 scène lourde (16) | images et son identiques dans les neuf cas (1 320 images) ; tampons de l'hôte persistants ou remis à zéro (MarioKart, ×3) : identiques |
+| AArch64, étapes intermédiaires contre la série 6 (plans compactés ; noyau ; copie des listes, attente bornée, fils d'aide) | les mêmes | images et son identiques, sauf la ROM de re-rendu (corrigée) |
+| x86-64, noyau SSE4.1 contre le code scalaire du même arbre | ×1, ×2 avec état, ×3, ×3 lourde, ×5 + 3D 2x (130), MarioKart, MD2, ROM de re-rendu | identiques |
+| Rendu non redessiné contre redessiné (x86-64, même arbre) | ×3 (300), ×2 avec état, ×5 + 3D 2x | identiques ; 40 rendus sur 54 non redessinés dans la scène fixe, tous les changements d'un seul élément vus ; MD2 : 50 rendus sur 60 non redessinés |
+| Lignes natives laissées en place : tampons de l'hôte persistants, puis remis à zéro toutes les 23 images, contre tampons brouillés à chaque image | ×3, MarioKart, MD2, ×10 (60) | identiques ; 11 520 lignes sur 11 520 laissées par fenêtre (écran fixe), 10 944 avec les remises à zéro |
+| 3D asynchrone (`enabled` et `auto`) contre synchrone | ×3, ×3 lourde, MarioKart, MD2 | son identique ; chaque image du haut est une image de la course synchrone, au même rang ou une à trois images plus tôt ; rendus reportés sans arrêt de l'émulation |
+| ThreadSanitizer, ce cœur (noyau SSE4.1) contre la série 6, x86-64, 4 fils, ×3 | 3D asynchrone `enabled` et `auto`, état sauvegardé puis rechargé pendant un rendu, option basculée en jeu (9 courses de 130 à 260 images) | les deux mêmes rapports dans les deux cœurs (compteurs d'usage du cache de textures, déjà présents) ; aucun nouveau rapport, ni blocage |
+| Relecture indépendante du lot (lecture du code) | chemins asynchrones, durée de vie de la copie, noyau contre `_pixel`, drapeaux, lignes natives | aucun défaut sur le chemin iOS ; trois remarques mineures corrigées : sortie 24 bits toujours redessinée, copie 15 bits marquée par son accesseur, lignes natives oubliées quand la taille de l'image change |
+
+Temps sur le banc x86-64 (2 processeurs virtuels partagés avec d'autres compilations, 4 fils, scène lourde de la
+ROM de fuzz à 2560×1920, 120 images, deux courses alternées de chaque cœur ; ce ne sont pas des mesures iPhone, et
+le noyau y est en SSE4.1, pas en NEON) :
+
+| Cœur | `rcpu` (ms par image) | Durée des 120 images |
+|---|---|---|
+| série 6 (rastériseur scalaire) | 404–425 | 72–76 s |
+| ce cœur | 203–217 | 41–44 s |
+
+Le temps CPU du rastériseur est divisé par 2,0 sur cette scène, effacement, contours et brouillard compris. À
+comparer en temps CPU (`rcpu`) : la machine était chargée, les images par seconde n'y disent rien.
+
+Non fait, et pourquoi :
+- **Cadence de l'hôte.** L'hôte cadence à 59,826 i/s sur un écran à 60 Hz (une image répétée toutes les 5,75 s,
+  calcul) et, après un retard, ne se recale qu'au-delà de quatre périodes : il tourne alors sans attendre, cadencé
+  par `nextDrawable` (fenêtres légères de ce journal, deux images de latence en plus, estimation). Un cadencement
+  sur l'écran ou un recalage plus court changent le rythme de tous les cœurs libretro et ne se règlent pas sans
+  appareil : `LibretroSession.m` (`runLoop`) est laissé tel quel.
+- **Classe des fils du rastériseur choisie selon la charge** (`efficiency` quand les rendus ont de la marge) :
+  le temps d'un rendu sur les cœurs économes n'est connu que sur l'appareil ; `desmume_rb_raster_cores` reste un
+  réglage manuel.
+- **Rendu 3D par le GPU** : le chemin Metal expérimental (`desmume_rb_metal_3d`) est inchangé, toujours désactivé
+  par défaut et non vérifié sur appareil.
+- **Conversion de l'écran à la taille interne** (9,8 Mo lus et écrits par image) : savoir quelles lignes n'ont pas
+  changé demanderait de suivre chaque écriture du tampon (composition, effacement, luminosité maîtresse).
+- **Tampons de l'hôte** (deux tampons partagés et trois textures de 19,7 Mo) : une texture adossée au tampon
+  supprimerait la copie GPU et 59 Mo, sans vérification possible hors appareil.
+- **CPU émulés** : le cache JIT n'est ni plein ni vidé dans ce journal ; rien n'y désigne le JIT.
+
+Non vérifié : tout sur iPhone (débit, cadence, chauffe, mémoire, aspect de la réduction linéaire). Aucun gain en
+images par seconde n'est annoncé pour l'appareil.
+
+Protocole physique proposé : téléphone refroidi (état thermique 0 au lancement), même sauvegarde et même parcours
+que le journal de la 857, options par défaut, ×10.
+1. Trois fenêtres en scène 3D chargée : `fps`, `run`, `p50`/`p95`/`p99`, `over16`, `over33`, `rcpu`, `t3d`,
+   `wait` (attendu proche de 0), `r3dskip` et `held`, `cpu` et `ecpu`, `rcpus`, `redge`/`rfog`/`polys`, `simd=1`,
+   `nkeep`, l'état thermique et l'empreinte mémoire du journal de l'hôte, le son.
+2. Scène fixe (menu, pause) : `r3dsame` proche de `r3d` + `r3dsame`, `rcpu` proche de 0.
+3. Un jeu qui dessine sa 3D à chaque image et un jeu avec captures d'écran ; `desmume_rb_raster_cores=efficiency`
+   sur la scène chargée.
+4. À l'œil : ombres, contours, brouillard, translucides, textures répétées et en miroir ; régularité du
+   défilement 3D ; netteté de la réduction à ×10 ; écran du bas (menus, stylet, pointeur). Repli : l'IPA 859.
+
 ## Limites connues
 
 - **`jit` (T).** Temps du fetch non compté et entrelacement des deux CPU par bloc : le temps émulé diffère un peu
@@ -572,10 +761,12 @@ sauvegarde et même parcours, sans pause menu ni changement de résolution dans 
   Restent sur le fil d'émulation : la composition de la couche 3D (en NEON depuis la cinquième série ; une ligne
   inchangée depuis l'image précédente n'est plus recomposée depuis la sixième, mais un jeu qui dessine sa 3D à
   chaque image recompose toutes ses lignes) et des couches 2D au-dessus d'elle, et la conversion des deux écrans vers la mémoire de l'hôte (l'écran resté natif
-  directement depuis sa taille native). Le rastériseur (`rcpu` 39–51 ms par image dans le journal Suikoden ×10)
-  n'a pas changé : chaque bande reparcourt les arêtes depuis le haut de chaque polygone qui la croise (quelques %
-  en ×10, estimation) et ses calculs par fragment restent scalaires. Un rendu 3D par le GPU demanderait le moteur
-  OpenGL ES 3 de T (`OGLRender_ES3.cpp`), que le fork libretro n'a pas.
+  directement depuis sa taille native). Le rastériseur (`rcpu` 64–79 ms par image dans le journal Suikoden ×10 de la 857) traite quatre fragments
+  à la fois depuis la septième série, mais reste logiciel : chaque bande reparcourt les arêtes depuis le haut de
+  chaque polygone qui la croise (quelques % en ×10, estimation), les fragments restants d'une ligne de balayage et
+  l'option de lissage des textures passent par le code scalaire. Un rendu 3D par le GPU demanderait le moteur
+  OpenGL ES 3 de T (`OGLRender_ES3.cpp`), que le fork libretro n'a pas. À ×10 un écran dépasse la définition de
+  l'iPhone (2560×1920 pour 1320 pixels de large) : l'hôte le réduit, par moyenne linéaire depuis la septième série.
 
 ## Licences
 
