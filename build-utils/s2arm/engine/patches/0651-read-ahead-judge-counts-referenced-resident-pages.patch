@@ -27,30 +27,28 @@ diff --git a/graphics/nvn/gfx/nvn/rb_guest_range.inc b/graphics/nvn/gfx/nvn/rb_g
 diff --git a/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc b/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc
 --- a/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc
 +++ b/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc
-@@ -120,6 +120,16 @@ static void rb_ra_confirm(const void *bytes,size_t count) {
+@@ -120,6 +120,14 @@ static void rb_ra_confirm(const void *bytes,size_t count) {
  enum { RB_RA_BIND_JUDGE = 60 };
  static _Atomic int g_rb_range_oracle_option;
  static _Atomic uint64_t g_rb_ra_bind_judged, g_rb_ra_bind_resident, g_rb_ra_bind_retests;
-+// RewindBox (patch 0651): of the resident pages, how many mincore also reports referenced (MINCORE_REFERENCED or _OTHER: the VM saw an access through a mapping since it
-+//   last cleared the bit). Resident says the page is in memory, not that anyone read it: the advice itself brings it in. A referenced page was touched, so the read-ahead
-+//   was at least partly consumed; an unreferenced one was not touched by the CPU (the GPU reading a wired buffer need not set the bit), so the split is a lower bound of use.
-+//   Counted only: the verdict is unchanged. In [rb-guest-pages], referenced_pages
++// RewindBox (patch 0651): of the resident pages, how many mincore also reports referenced. Resident says the page is in memory, not that anyone read it: the advice
++//   itself brings it in. MINCORE_REFERENCED is a flag of the physical page (XNU vm_map.c: its reference bit, or the pmap's): set when it is touched through any mapping
++//   (on arm64 every new page-table entry marks it) or put on the active queue, as a demand read does. So referenced means the page was used, not that the advice was
++//   what brought it; unreferenced means nothing touched it through the CPU since the VM last cleared the bit (the GPU reading a wired buffer need not set it). That is a
++//   lower bound of use only if the advice leaves its pages unreferenced: XNU's generic advisory read ages them (CL_AGE, UPL_COMMIT_INACTIVATE), but F_RDADVISE is the
++//   file system's and APFS's handler is not public (one-off device check: advise an untouched window-file page, then mincore: 0x1 without 0x2). XNU's mincore never
++//   sets MINCORE_REFERENCED_OTHER. Counted only: the verdict is unchanged. In [rb-guest-pages], referenced_pages
 +static _Atomic uint64_t g_rb_ra_bind_referenced;
-+#ifdef MINCORE_REFERENCED_OTHER
-+#define RB_RA_REFERENCED (MINCORE_REFERENCED | MINCORE_REFERENCED_OTHER)
-+#else
-+#define RB_RA_REFERENCED MINCORE_REFERENCED
-+#endif
  static int rb_ra_bind_oracle_on(void) { return rb_pacing_setting(&g_rb_range_oracle_option, "S2A_RB_RANGE_ORACLE"); }
  static void rb_ra_bind_judge(uint64_t frame) {   // the submission owner (rb_ra_sweep), mincore outside rb_ra_lock
      static struct { uint32_t slot; uint64_t seq; uintptr_t address; int in; } c[RA_TRIAL]; unsigned n = 0;   // the submission owner only (rb_ra_sweep's callers)
-@@ -132,14 +142,15 @@ static void rb_ra_bind_judge(uint64_t frame) {   // the submission owner (rb_ra_
+@@ -132,14 +140,15 @@ static void rb_ra_bind_judge(uint64_t frame) {   // the submission owner (rb_ra_
      os_unfair_lock_unlock(&rb_ra_lock);
      if (!n) return;
      const size_t pg = (size_t)getpagesize();
 -    for (unsigned k = 0; k < n; k++) { char v = 0; c[k].in = mincore((void *)c[k].address, pg, &v) ? -1 : (v & MINCORE_INCORE) ? 1 : 0; }
 -    unsigned judged = 0, resident = 0;
-+    for (unsigned k = 0; k < n; k++) { char v = 0; c[k].in = mincore((void *)c[k].address, pg, &v) ? -1 : (v & MINCORE_INCORE) ? ((v & RB_RA_REFERENCED) ? 2 : 1) : 0; }   // 2: referenced too (patch 0651)
++    for (unsigned k = 0; k < n; k++) { char v = 0; c[k].in = mincore((void *)c[k].address, pg, &v) ? -1 : (v & MINCORE_INCORE) ? ((v & MINCORE_REFERENCED) ? 2 : 1) : 0; }   // 2: referenced too (patch 0651)
 +    unsigned judged = 0, resident = 0, referenced = 0;
      os_unfair_lock_lock(&rb_ra_lock);
      for (unsigned k = 0; k < n; k++) { rb_ra_page *p = &rb_ra_pages[c[k].slot];

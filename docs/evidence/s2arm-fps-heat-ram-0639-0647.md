@@ -72,7 +72,7 @@ Les écritures logiques comptent, pour un fichier mappé, chaque page une seule 
 
 **0652** : « window files MiB: in memory, dirty » dans la ligne « memory by VM tag across the process » : ce qui attend un pageout ou une synchronisation après 0650.
 
-**0651** : `referenced_pages` dans `[rb-guest-pages]` : pages lues d'avance par 0644, résidentes et référencées (`MINCORE_REFERENCED`). Borne basse de consommation : la lecture anticipée amène elle-même la page, et un accès du GPU par un tampon câblé peut ne pas poser le bit.
+**0651** : `referenced_pages` dans `[rb-guest-pages]` : pages lues d'avance par 0644, résidentes et référencées (`MINCORE_REFERENCED`, bit de la page physique : touchée par n'importe quel mapping, ou placée dans la file active comme le fait une lecture à la demande). Référencée veut dire que la page a servi. C'est une borne basse de la consommation de la lecture anticipée si le conseil laisse ses pages non référencées : la lecture générique de XNU les vieillit (`CL_AGE`), mais `F_RDADVISE` relève du système de fichiers et le code d'APFS n'est pas public ; contrôle unique sur l'appareil : conseiller une page de fichier jamais touchée, puis `mincore` (0x1 sans 0x2 attendu). Un accès du GPU par un tampon câblé peut ne pas poser le bit.
 
 **Pages rendues par le jeu** (#258, rendues sans perforation) : en fin de session, 548 132 pages de 16 Kio en attente pour FE, 82 675 pour Zelda. Leur contenu est mort, mais reste sale : le fil de pageout l'écrira sous pression. Le jeter (`MADV_FREE`, qui sous XNU nettoie la page sans l'écrire) exige qu'aucun alias d'une page rendue ne survive : le tas et `UnmapPhysicalMemory` refusent les pages prêtées (`attr_any`), mais les alias d'émulation d'écriture ne sont pas exclus d'ici. Non fait ; 0652 dira combien de pages sales attendent.
 
@@ -102,7 +102,7 @@ MKW 855 en course (images 3 000-4 200, par 300 images) : 222 000 à 292 000 reco
 
 ### 4.8 Axe 8 : fragmentation des tas sparse (0653)
 
-`[RB-MEM-GOV] sparse` ajoute `free_tiles`, `tail_free_tiles`, `tail_tiles`, `heap_tiles`. Lecture : `free_tiles ≥ heap_tiles` avec `tail_free_tiles < tail_tiles` est une fragmentation que la règle de retrait ne défait pas ; 0646 doit la faire disparaître si le jeu démappe des tuiles. MKW 855 n'en a pas (16 tas pleins).
+`[RB-MEM-GOV] sparse` ajoute `free_tiles`, `tail_free_tiles`, `tail_tiles`, `heap_tiles`, lus à la fin du balayage (après un retrait, ceux du nouveau dernier tas). Lecture : `free_tiles − tail_free_tiles ≥ tail_tiles − tail_free_tiles`, avec `tail_free_tiles < tail_tiles`, est une fragmentation que la règle de retrait ne défait pas seule (`tail_tiles − tail_free_tiles` compte les tuiles mappées et celles que le GPU n'a pas encore rendues) ; 0646 doit la faire disparaître si le jeu démappe des tuiles. `heap_tiles` est le pas des numéros de tuiles, pas la taille d'un tas. MKW 855 n'en a pas (16 tas pleins).
 
 ### 4.9 Axe 9 : coordination des mécanismes
 
