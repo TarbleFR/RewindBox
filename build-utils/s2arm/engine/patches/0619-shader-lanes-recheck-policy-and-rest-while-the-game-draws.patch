@@ -108,17 +108,18 @@ diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_
  // RewindBox (patch 0306): a course load registers programs faster than the
  // lane builds them, and a refusal was not counted.
  // RewindBox (patch 0308): a stage that is loaded, settled by the lane or in
-@@ -78,6 +113,9 @@ static void rb_registration_reset(void) {   // the session is stopped: no regist
+@@ -78,6 +113,10 @@ static void rb_registration_reset(void) {   // the session is stopped: no regist
      atomic_store(&g_rb_registration_dropped, 0); atomic_store(&g_rb_registration_known, 0);
      atomic_store(&g_rb_registration_deferred, 0);
      atomic_store(&g_rb_xlate_queued, 0); atomic_store(&g_rb_xlate_done, 0);
 +    atomic_store(&g_rb_xlate_held, 0); atomic_store(&g_rb_reg_held, 0);   // RewindBox (patch 0619)
 +    atomic_store(&g_rb_reg_translate_only, 0); atomic_store(&g_rb_lane_rest_ms, 0);
 +    g_rb_reg_lane_next_ns = g_rb_xlate_lane_next_ns = g_rb_disk_lane_next_ns = 0;
++    atomic_store(&g_rb_lane_duty_option, 0);   // S2A_RB_LANE_DUTY read again for each session, as the series' other options
  }
  
  static BOOL rb_read_stage_header(const NVNshaderData *sd, uint8_t ctl[NVN2_CTL_COPY],
-@@ -159,7 +197,22 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
+@@ -159,7 +198,22 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
                      uint64_t xid = rb_reg_identity(digest, 0);
                      dispatch_async(g_rb_xlate_q, ^{ @autoreleasepool {
                          if (fu_yield_on() && atomic_load(&g_fu_waiting)) fu_yield_wait();
@@ -142,7 +143,7 @@ diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_
                              const uint8_t *ctl = snapshot.bytes, *code = ctl + nctl;
                              shmap_load_metadata();
                              if ((!shmap_stage(key) || !mtl_shlib_has(key.UTF8String)) &&
-@@ -170,6 +223,7 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
+@@ -170,6 +224,7 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
                                  atomic_fetch_add(&g_rb_xlate_done, 1);
                              }
                          }
@@ -150,7 +151,7 @@ diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_
                          os_unfair_lock_lock(&g_shpre_mu);
                          [g_rb_xlating removeObject:key];
                          g_rb_xlate_bytes -= bytes;
-@@ -199,10 +253,24 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
+@@ -199,10 +254,24 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
          // A first use the submit thread waits for goes first: the lane takes its
          // next stage after it, as a warm worker does (fu_yield_wait).
          if (fu_yield_on() && atomic_load(&g_fu_waiting)) fu_yield_wait();
@@ -176,7 +177,7 @@ diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_
              const uint8_t *ctl = snapshot.bytes, *code = ctl+nctl;
              shmap_load_metadata();
              NSString *stage = shmap_stage(key);
-@@ -210,7 +278,7 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
+@@ -210,7 +279,7 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
                  BOOL translated = dm_shader_prepare_registration(key.UTF8String,ctl,nctl,code,ncode);
                  stage = translated ? shmap_stage(key) : nil;
              }
@@ -185,7 +186,7 @@ diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_
                  int st = stage_of(stage);
                  // Tensor networks use reflection only at dispatch. A successful
                  // speculative build must never substitute for that decision.
-@@ -226,6 +294,7 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
+@@ -226,6 +295,7 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
                  } else settled = st >= 0;
              }
          }
@@ -193,7 +194,7 @@ diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_
          os_unfair_lock_lock(&g_shpre_mu);
          [g_rb_registering removeObject:identity];
          if (settled) rb_reg_known_add(&g_rb_registered,settled_id);
-@@ -244,16 +313,21 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
+@@ -244,16 +314,21 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
  }
  // Every 300 frames when a count moved: what the lane did with the registrations.
  static void rb_registration_report(uint64_t frame) {

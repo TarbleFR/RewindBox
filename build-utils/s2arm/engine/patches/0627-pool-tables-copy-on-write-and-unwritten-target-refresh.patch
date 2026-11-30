@@ -9,7 +9,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
  } pool_tab;
  static pool_tab g_ptab[POOL_TABS]; static unsigned g_ptab_next; static _Atomic int g_ptab_any;
  static uint64_t g_psnap_gen = 1;   // bumped when a table's address changes (made, grown, dropped): an argument block holding a pool address is not reused past it (encode_args_ ab_pgen)
-@@ -19900,10 +19901,46 @@ static int pool_pin_held(void *o) {   // RewindBox (patch 0071): txr_take (g_smu
+@@ -19900,10 +19901,49 @@ static int pool_pin_held(void *o) {   // RewindBox (patch 0071): txr_take (g_smu
      pthread_mutex_lock(&g_pin_mu); int r = g_pin.n && nvn_hm_get(&g_pin, &o) != NULL; pthread_mutex_unlock(&g_pin_mu);
      return r;
  }
@@ -51,13 +51,16 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
 +            uint64_t n = ++g_rb_pool_cow;
 +            if (!(n & (n - 1))) MLOG("[RB-POOL-COW] a pool table entry changed while a submission that bound the table may still run: the table was copied first (%llu so far, %llu into a recycled buffer; %llu entries of unwritten targets filled within their submission)",
 +                                     (unsigned long long)n, (unsigned long long)g_rb_pool_cow_reused, (unsigned long long)g_rb_pool_unwritten_fill);
-+        } else if (!(++g_rb_pool_cow_failed & (g_rb_pool_cow_failed - 1))) MLOG("【黄】 [RB-POOL-COW] no buffer for a pool table copy (%llu times): the entry is rewritten in place, as before", (unsigned long long)g_rb_pool_cow_failed);
++        } else {
++            uint64_t n = ++g_rb_pool_cow_failed;
++            if (!(n & (n - 1))) MLOG("【黄】 [RB-POOL-COW] no buffer for a pool table copy (%llu times): the entry is rewritten in place, as before", (unsigned long long)n);
++        }
 +    }
 +    slot[i] = val;
      if (old == o) return;
      uint32_t code = (uint32_t)ti << 20 | i; void *k[4]; int nk;
      if (o) { CFRetain(o); nk = pool_pin_keys(o, k); for (int j = 0; j < nk; j++) pin_add(k[j], code); }
-@@ -19919,7 +19956,8 @@ static void *pool_tex_obj(int id_, uint64_t limit, int *left, uint64_t *rid) {
+@@ -19919,7 +19959,8 @@ static void *pool_tex_obj(int id_, uint64_t limit, int *left, uint64_t *rid) {
      *left = 0;
      if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok) return NULL;
      treg_t *r = &g_treg[id_];
@@ -67,7 +70,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      int made = r->view || tex_get(r->t.serial);
      if (!made && pool_tex_size(&r->t) > limit && !(pool_seen(id_) && g_walk_req < POOL_REQ_BYTES)) { *left = 1; return NULL; }
      void *tv = NULL; uint64_t tr = tex_fast_rid(id_, &tv);
-@@ -19933,7 +19971,7 @@ static void *pool_samp_obj(int id_, uint64_t *rid) {
+@@ -19933,7 +19974,7 @@ static void *pool_samp_obj(int id_, uint64_t *rid) {
      void *s = samp_fast(id_); if (!s) return NULL;
      *rid = ((__bridge id<MTLSamplerState>)s).gpuResourceID._impl; return s;
  }
@@ -76,7 +79,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
  static int pool_tex_update(int id_, uint64_t limit) {
      int any = 0, want = 0; uint8_t tt1 = id_ > 0 && id_ < g_ntreg && g_treg[id_].ok ? g_treg[id_].tt1 : 0;
      for (int k = 0; k < POOL_TABS; k++) { const pool_tab *t = &g_ptab[k]; if (!t->samp && pool_covers(t, id_)) { any = 1; want |= !tt1 || tt1 - 1 == t->dtt; } }
-@@ -19950,7 +19988,8 @@ static void pool_samp_update(int id_) {
+@@ -19950,7 +19991,8 @@ static void pool_samp_update(int id_) {
  }
  // ----- What changed. Dirty IDs: registration paths mark them (under g_rmu) while a table exists; each is looked up again once at the next pool_gpu
  typedef struct { uint32_t *bits, *list; uint32_t n, cap, nbits; } pool_dset;
@@ -86,7 +89,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
  static void pool_dset_add(pool_dset *d, int id_) {
      if (id_ < 0 || id_ >= (1 << 20)) return;
      if (!d->bits) { d->bits = calloc((1u << 20) / 32, 4); if (!d->bits) MDIE("pool dirty set: out of memory"); }
-@@ -20093,7 +20132,7 @@ static void pool_seen_scan(void) {
+@@ -20093,7 +20135,7 @@ static void pool_seen_scan(void) {
          for (uint32_t bits = g_seen_todo[i]; bits; bits &= bits - 1) {
              int b = __builtin_ctz(bits), id_ = (int)i * 32 + b;
              if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok || (!g_treg[id_].view && !tex_storage_live(&g_treg[id_]))) { g_seen_todo[i] &= ~(1u << b); continue; }
@@ -95,7 +98,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
              if (!g_treg[id_].view && !tex_get(g_treg[id_].t.serial)) { if (g_walk_req >= POOL_REQ_BYTES) break; }
              g_seen_todo[i] &= ~(1u << b);
              pool_tex_update(id_, 0); g_pool_upd_seen++;
-@@ -20102,7 +20141,8 @@ static void pool_seen_scan(void) {
+@@ -20102,7 +20144,8 @@ static void pool_seen_scan(void) {
              int id_ = (int)i * 32 + __builtin_ctz(bits);
              if (id_ < g_ntreg && g_treg[id_].ok) {
                  if (recheck_mode == RB_POOL_RECHECK_PKG_ONLY && g_treg[id_].view && !g_treg[id_].view_pkg) continue;
@@ -105,7 +108,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
              }
          }
      }
-@@ -20127,7 +20167,25 @@ static void pool_left_scan(void) {
+@@ -20127,7 +20170,25 @@ static void pool_left_scan(void) {
          }
          rb_pool_ahead_batch(ahead, nahead);
      }
@@ -132,7 +135,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      free(ids);
  }
  // ----- Tables
-@@ -20143,7 +20201,7 @@ static void pool_tab_put_n(pool_tab *t, uint32_t n) {   // the IDs a table cover
+@@ -20143,7 +20204,7 @@ static void pool_tab_put_n(pool_tab *t, uint32_t n) {   // the IDs a table cover
                                                          //   fell short of t->cap, a later growth within the room skipped the realloc and pool_ent_put read past it (11-06 第47版 SIGSEGV objc_retain 0x1f7)
          void **o = realloc(t->obj, (size_t)cap * sizeof *o); if (!o) MDIE("pool table: out of memory");
          memset(o + t->n, 0, (size_t)(cap - t->n) * sizeof *o); t->obj = o;
@@ -141,7 +144,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      } else if (t->cap < n + 1) { void **o = realloc(t->obj, (size_t)(n + 1) * sizeof *o); if (!o) MDIE("pool table: out of memory"); memset(o + t->n, 0, (size_t)(n + 1 - t->n) * sizeof *o); t->obj = o; t->cap = n + 1; }
      uint64_t *e = (uint64_t *)((uint8_t *)t->buf.contents + DMSH_POOL_HEAD);
      for (uint32_t i = t->n; i <= n; i++) e[i] = t->dummy;
-@@ -20179,7 +20237,7 @@ static int pool_tab_new(int samp, int dtt, int dpf, int base) {   // the one who
+@@ -20179,7 +20240,7 @@ static int pool_tab_new(int samp, int dtt, int dpf, int base) {   // the one who
          if (samp) o = pool_samp_obj(id_, &rid);
          else if (id_ > 0 && id_ < g_ntreg && g_treg[id_].ok && g_treg[id_].tt1 && g_treg[id_].tt1 - 1 != dtt) {}   // an ID of another texture type, seen before: nothing to look up or charge
          else { o = pool_tex_obj(id_, limit, &lft, &rid); if (o && (int)((__bridge id<MTLTexture>)o).textureType != dtt) o = NULL; }
@@ -150,7 +153,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
          if (o) { pool_ent_put(ti, (uint32_t)i, o, rid); real++; }
      }
      g_psnap_gen++;
-@@ -20197,7 +20255,8 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
+@@ -20197,7 +20258,8 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
      //   (Zelda IPA 845: 6,569,984 calls / ~1,000 per frame spent 2,108 ms cumulative taking mach_absolute_time() twice and locking g_pin_mu on empty g_pin_nnew).
      const int ptab_any = atomic_load_explicit(&g_ptab_any, memory_order_relaxed);
      const uint32_t pin_nnew = ptab_any ? atomic_load_explicit(&g_pin_nnew_a, memory_order_acquire) : 0u;
@@ -160,7 +163,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
                              pin_nnew, g_pdirty[0].n, g_pdirty[1].n,
                              !g_seen_buf || g_seen_sub == g_sub_serial,
                              !g_pleft.n || g_left_frame == atomic_load_explicit(&g_cur_frame, memory_order_relaxed),
-@@ -20205,12 +20264,12 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
+@@ -20205,12 +20267,12 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
          const int sk = samp != 0;
          int ti = g_pool_last_ti[sk];
          if (ti >= 0 && g_ptab[ti].used && g_ptab[ti].samp == samp && g_ptab[ti].dtt == dtt && g_ptab[ti].dpf == dpf && g_ptab[ti].base == base) {
@@ -175,7 +178,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
              }
          }
      }
-@@ -20243,7 +20302,7 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
+@@ -20243,7 +20305,7 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
              for (uint32_t j = 0; j < nr; j++) {
                  pthread_mutex_lock(&g_pin_mu); pin_list *l = nvn_hm_get(&g_pin, &rs[j]); uint32_t m = l ? l->n : 0; uint32_t *codes = m ? malloc(m * 4) : NULL; if (codes) memcpy(codes, l->e, m * 4); else m = 0; pthread_mutex_unlock(&g_pin_mu);
                  for (uint32_t q = 0; q < m; q++) { const pool_tab *t = &g_ptab[codes[q] >> 20]; uint32_t i = codes[q] & 0xfffff; if (!t->used || i >= t->n) continue;
@@ -184,7 +187,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
                  free(codes);
              }
              free(rs);
-@@ -20253,9 +20312,10 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
+@@ -20253,9 +20315,10 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
              uint32_t *ids = m <= 64 ? stack_ids : malloc(m * sizeof *ids); if (!ids) break;
              memcpy(ids, g_pdirty[s].list, m * sizeof *ids); pool_dset_clear(&g_pdirty[s]);
              uint64_t room = s ? 0 : pool_room();
@@ -196,7 +199,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
          pool_seen_scan();
          pool_left_scan();
      }
-@@ -20269,6 +20329,7 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
+@@ -20269,6 +20332,7 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
               (unsigned long long)g_pool_calls, (unsigned long long)g_pool_walks, g_pool_walk_ms, (unsigned long long)g_pool_made, (unsigned long long)g_pool_upd_dirty, (unsigned long long)g_pool_upd_ret,
               (unsigned long long)g_pool_upd_seen, (unsigned long long)g_pool_upd_left, g_pool_ms, nseen, (unsigned long long)(bseen >> 20), g_pleft.n, (unsigned long long)(g_dev.currentAllocatedSize >> 20)); }
      if (ti < 0) { *out = dummy_buf(); return dummy_buf_gpu(); }
@@ -204,7 +207,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      *out = g_ptab[ti].buf; return g_ptab[ti].gpu;
  }
  // New session (nvn_be_shutdown_session, the GPU idle): the tables and their pins go, before the owners below remove what they hold from the residency set
-@@ -20286,6 +20347,8 @@ static void pool_session_reset(void) {
+@@ -20286,6 +20350,8 @@ static void pool_session_reset(void) {
      atomic_store(&g_rb_pool_grow_retry, 0); g_rb_pool_grow_frame = UINT64_MAX; g_rb_pool_grow_retries = 0;   // RewindBox (patch 0617)
      for (int s = 0; s < 2; s++) pool_dset_clear(&g_pdirty[s]);
      pool_dset_clear(&g_pleft);

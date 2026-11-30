@@ -1,7 +1,7 @@
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
-@@ -26628,8 +26628,15 @@ static void lc_take(NvProg *pr) {
+@@ -26631,8 +26631,15 @@ static void lc_take(NvProg *pr) {
              g_lc_taken++; } }
      lc_land();
  }
@@ -20,7 +20,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
 diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
 --- a/graphics/nvn/gfx/nvn/nvn_session.inc
 +++ b/graphics/nvn/gfx/nvn/nvn_session.inc
-@@ -531,6 +531,7 @@ void nvn_be_begin_session(void) {
+@@ -532,6 +532,7 @@ void nvn_be_begin_session(void) {
      atomic_store(&g_rb_fi_budget_option,0); g_rb_fi_native_until=g_rb_fi_budget_holds=0;
      atomic_store(&g_rb_fi_backoff_option,0); g_rb_fi_hold_streak=0; g_rb_fi_ok_since=0;   // RewindBox (patch 0624)
      g_rb_promo_hold = (rb_promotion_hold){0}; atomic_store(&g_rb_link30_hold_option,0);   // RewindBox (patch 0625)
