@@ -39,7 +39,7 @@
 - Deux relectures indépendantes ; dix défauts confirmés et corrigés dans leur patch. Moteur 0638 compilé ([run 46401398217](https://github.com/TarbleFR/RewindBox/actions/runs/46401398217)), épinglé et livré dans l'IPA privée 856 ([run 46404657439](https://github.com/TarbleFR/RewindBox/actions/runs/46404657439), [reçu](evidence/rewind856/delivery.json)).
 - Aucune mesure iPhone de ce lot ; [plan de validation](evidence/s2arm-855-counter-analysis.md#5-plan-de-validation-iphone).
 
-## Leviers FPS, chaleur et RAM, lot 0639-0647 (30 novembre)
+## Leviers FPS, chaleur et RAM, lot 0639-0647 (30 novembre, livré dans l'IPA 857)
 
 - CPU et GPU en parallèle : registre « affamé / retenu » du temps où le GPU attend (0641, `[rb-overlap]`) et coupes de segment entre passes qui partent avec un tampon encore en vol (0642).
 - Changements de scène : liste des premiers usages par appareil, textures téléversées en avance quand leurs pages sont en mémoire et la marge ample (0640, amont `46182dfcd`). Utile dès la deuxième session d'un titre.
@@ -50,7 +50,7 @@
 - RAM : les tas de tuiles sparse donnent leur dernier tas en dernier, pour qu'il se vide et soit rendu (0646, sans gain attendu sur MKW 855 dont les tas sont pleins) ; l'avance de 0640 est plafonnée à 512 Mio.
 - [Leviers, estimations et plan de validation](evidence/s2arm-fps-heat-ram-0639-0647.md) · [registre](../build-utils/s2arm/engine/README.md#0639-0647---leviers-fps-chaleur-et-ram-30-novembre). Trois relectures indépendantes : un défaut majeur de 0640 et des mineurs, corrigés. Compilation iPhoneOS verte (run 46421088519, après un nom de variable en conflit corrigé). Aucune mesure iPhone ; score inchangé.
 
-## Contre-expertise architecturale A18 Pro, lot 0648-0653 (30 novembre)
+## Contre-expertise architecturale A18 Pro, lot 0648-0653 (30 novembre, livré dans l'IPA 857)
 
 - Écritures flash : la cause des 1,5 à 3,2 Go écrits par 10 s au début de Zelda et de Fire Emblem (855) est établie dans les sources XNU. Chaque fichier de la fenêtre invitée a une table de régions sales limitée à ~510 Mo sur iPhone ; pleine, elle fait écrire le fil du jeu qui salit une page, sans pression mémoire. Les fichiers passent de 1 024 à 256 Mo sur iOS, sous la limite (0650, `S2A_RB_GUEST_FILE_DRT`), si la cible de vnodes du noyau le permet (garde lue au lancement, sinon 1 024 comme avant) ; la sauvegarde sur fichier reste. Pages de fichier en mémoire et sales dans la ligne VM (0652), pages lues d'avance réellement référencées (0651).
 - Travail facultatif : les octets téléversés en avance et les plans de stencil apparaissent dans `[RB-MEM-CLASS]`, et le registre de l'avance se solde après l'arrêt de son juge (0649). Un quota commun avec la lecture anticipée a été écarté après relecture (ressources différentes, avance plafonnée sans mesure, registre périmé).
@@ -58,7 +58,7 @@
 - Sans patch, avec raison : mémoire compressée (recensement existant `S2A_RB_HEAP_CENSUS=1` à activer), prédicteur thermique (pas de trace), CPU des menus (travail du jeu, à profiler), blocs d'arguments entre soumissions (risque de bloc périmé), pages rendues mortes (alias non exclus).
 - [Axes, mécanisme, données et protocole](evidence/s2arm-fps-heat-ram-0639-0647.md#4-lot-0648-0653--contre-expertise-architecturale-a18-pro) · [registre](../build-utils/s2arm/engine/README.md#0648-0653---contre-expertise-architecturale-a18-pro--écritures-flash-budgets-facultatifs-compteurs-30-novembre). Trois relectures indépendantes (un défaut moyen de 0649, couplage retiré ; garde des vnodes ajoutée à 0650), compilation iPhoneOS verte (run 46435829813). Aucune mesure iPhone ; score inchangé.
 
-## Travail GPU obligatoire, lot 0654-0657 (30 novembre)
+## Travail GPU obligatoire, lot 0654-0657 (30 novembre, livré dans l'IPA 857)
 
 - Pareto des journaux 855 : le GPU limite en course. Son premier poste évitable sans compromis est la copie de profondeur qu'un dessin lit dans sa propre passe : fin de passe et copie, 5,6 à 24,7 fois par image dans MKW.
 - Le cache de ces copies se vidait à chaque pièce de soumission (environ 33 par image en MKW), à chaque mouvement des tables de sérials (17 par image en MKW, 89 dans Zelda) et dès une troisième profondeur lue.
@@ -71,7 +71,7 @@
   - blocs d'arguments entre soumissions (risque de bloc périmé) ;
   - parallélisme (attend `[rb-overlap]`).
 - [Pareto, fiches, classement et protocole](evidence/s2arm-fps-heat-ram-0639-0647.md#5-lot-0654-0657--pareto-du-travail-obligatoire-copies-de-profondeur) · [registre](../build-utils/s2arm/engine/README.md#0654-0657---travail-gpu-obligatoire--copies-de-profondeur-gardées-30-novembre).
-- Deux relectures indépendantes : un défaut bloquant de compilation (0654) et des défauts de sûreté de 0655 (GL, plan stencil, tampon en erreur, pool non partagé), tous corrigés. La vérification des corrections par un troisième lecteur n'a trouvé aucun bloquant ; ses remarques mineures sont corrigées. Reste une fenêtre d'une à deux images après une erreur GPU, documentée. Compilation iPhoneOS verte (run 46469644374), moteur épinglé pour l'IPA privée 857. Aucune mesure iPhone ; score inchangé.
+- Deux relectures indépendantes : un défaut bloquant de compilation (0654) et des défauts de sûreté de 0655 (GL, plan stencil, tampon en erreur, pool non partagé), tous corrigés. La vérification des corrections par un troisième lecteur n'a trouvé aucun bloquant ; ses remarques mineures sont corrigées. Reste une fenêtre d'une à deux images après une erreur GPU, documentée. Compilation iPhoneOS verte (run 46469644374), moteur épinglé et livré dans l'IPA privée 857 ([run 46473373449](https://github.com/TarbleFR/RewindBox/actions/runs/46473373449), [reçu](evidence/rewind857/delivery.json)). Aucune mesure iPhone ; score inchangé.
 
 ## GPU — état et points ouverts
 
