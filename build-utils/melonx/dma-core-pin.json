@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "ad4bc65aa54269b6f45120369ee3976e0433325b",
-  "run": 46491931726,
-  "job": 142106517809,
+  "source": "dde7f046bccb55f9c4b0994f373ad4f706b03193",
+  "run": 46523546591,
+  "job": 142218430696,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 15414740305,
-  "name": "MeloNX-engine-ad4bc65aa54269b6f45120369ee3976e0433325b",
-  "bytes": 101576013,
-  "sha256": "031931b38b17d9a972381f2c89ca6599efea9e9712380a8706e0fa44b25f5641",
-  "expiresAt": "2027-02-28T19:08:26Z",
+  "artifact": 15429756071,
+  "name": "MeloNX-engine-dde7f046bccb55f9c4b0994f373ad4f706b03193",
+  "bytes": 101584278,
+  "sha256": "9c5460873d43fe5e1688104f92e22bac76a3ac0aa08f42e706767e99507b5796",
+  "expiresAt": "2027-02-28T22:05:47Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "4d2b87a886d8e0dd22fe79275847aa45a88fcf85b1c04401634ddedf61692608",
-      "bytes": 39360096
+      "sha256": "dc0ad75f5bb56e5622879b4bd67fb09169504001db68ed75a010b3c2a2a335ba",
+      "bytes": 39376520
     },
     "iossimulator-arm64": {
-      "sha256": "9bca4c56c04df40617b89e509096a81cd78666dbf2f8f0a69a595dd8747b8cbf",
-      "bytes": 39667704
+      "sha256": "6a7ba5f5c68f3d58a76ad55dd53d02659e5c81c1f0b6636937fa0b563b9537e4",
+      "bytes": 39684248
     }
   },
   "identities": {
-    "ios-arm64": "43d742841e6649cf8e70be1a5e48a82a1f684c2f8dd0c01ecdf557f93f255811",
-    "iossimulator-arm64": "5e14d21cabdd93432f083559b55fb47056b594ebfa12a28d4a096dfd8bc6148c"
+    "ios-arm64": "bba7dae9e764d3391484c7d4725f9fde78519e4141587d0ad85f207146ca4307",
+    "iossimulator-arm64": "4fddff577abb4b00ea62925641a748d44f2bebfc37686b46575db3274ff9b5b2"
   },
-  "contractSha256": "ada0da30de08412cbf3e06cc3fafc76c73607aa441f28dc97cfdb1d597713495",
-  "resultSha256": "a077b6b3c3f0f7c963f571838d92cd7a016b850f6bc548a55411cc17c74bdadf",
-  "packagedFingerprint": "5fea99affb15aa181629a0e1430e9a3f1a3fc7f206e374f0d34f40de27088cb5",
+  "contractSha256": "5b5c49d3947d61e33af225f2f8127cd360a751db973ef25d7e4c6e749e173697",
+  "resultSha256": "75a8037c3260f44a57abb138e93e878edb71262ac4f035b71302e01541761412",
+  "packagedFingerprint": "40be9495248bcbfe63f8252ba534b8023cf436097c6ffc4a807820b98f43bc44",
   "replaces": {
-    "source": "1621cc901ff570ca800157cb4db29fa897dff9da",
-    "run": 46367413965,
-    "artifact": 15354260158,
-    "packagedFingerprint": "351ee4bf047a56275ded062a422d824c32da671e2e4278be15e4e1a7b5b8ce09",
-    "reason": "MeloNX phases 4 and 5 (deferred in IPA 857) and the IPA 857 analysis: Hogwarts host render and GPU threads take a Mach time constraint at Nominal or Fair (adapt_host_frame_constraint), a command buffer holds one lease per texture array instead of a reference to each distinct view (adapt_array_reference_leases); authenticated build-smoke only."
+    "source": "ad4bc65aa54269b6f45120369ee3976e0433325b",
+    "run": 46491931726,
+    "artifact": 15414740305,
+    "packagedFingerprint": "5fea99affb15aa181629a0e1430e9a3f1a3fc7f206e374f0d34f40de27088cb5",
+    "reason": "MeloNX phase 7 (IPA 858 analysis, Hogwarts Legacy only, each with its graphics key): cull mode, front face, depth and stencil test as Vulkan dynamic states instead of pipeline key fields (adapt_extended_dynamic_state), and the compile a draw waits for runs next, alone and at user-interactive QoS (adapt_draw_wait_priority); authenticated build-smoke only."
   }
 }
