@@ -133,6 +133,7 @@ from adapt_draw_wait_lanes import BASELINE as C772_DRAW_WAIT_LANES  # noqa: E402
 from adapt_mirror_copy_journal import BASELINE as C772_MIRROR_COPY_JOURNAL  # noqa: E402
 from adapt_guest_flush_wait_attribution import BASELINE as P856_GUEST_FLUSH_WAITS  # noqa: E402
 from adapt_demand_main_lock_wait import BASELINE as P856_DEMAND_MAIN_LOCK_WAIT  # noqa: E402
+from adapt_host_frame_constraint import BASELINE as P857_HOST_FRAME_CONSTRAINT  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -427,7 +428,9 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # this plan; Buffer.cs and TextureGroupHandle.cs changed already).
            set(P856_GUEST_FLUSH_WAITS) |
            # IPA 856 (phase 5): the demand thread waits for a busy main pipeline cache lock (both files changed already).
-           set(P856_DEMAND_MAIN_LOCK_WAIT))
+           set(P856_DEMAND_MAIN_LOCK_WAIT) |
+           # IPA 857: the host render and GPU threads' Mach time constraint (its three files changed already).
+           set(P857_HOST_FRAME_CONSTRAINT))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -998,7 +1001,10 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_guest_flush_wait_attribution.py',
                                                      # IPA 856 (phase 5): the demand thread waits for a busy main pipeline
                                                      # cache lock instead of compiling again what main holds.
-                                                     'build-utils/melonx/adapt_demand_main_lock_wait.py'} and
+                                                     'build-utils/melonx/adapt_demand_main_lock_wait.py',
+                                                     # IPA 857: the host render and GPU threads take a Mach time constraint
+                                                     # at Nominal or Fair (Hogwarts Legacy).
+                                                     'build-utils/melonx/adapt_host_frame_constraint.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1081,8 +1087,9 @@ if not args.helpers_only:
     # IPA 855 (phase 3): two adapters join them (303). IPA 856 (phase 4): adapt_readback_fence_queue leaves them, its ten
     # files back to the bytes the adapters before it leave (still members: other adapters edit them), and
     # adapt_guest_flush_wait_attribution joins them (303); its four files are members already. Phase 5:
-    # adapt_demand_main_lock_wait joins them (304); its two files are members already.
-    check(len(frozen['preparationInputs']) == 304 and len(frozen['preparedMembers']) == 250, 'Wrong final composition')
+    # adapt_demand_main_lock_wait joins them (304); its two files are members already. IPA 857: adapt_host_frame_constraint
+    # joins them (305); its three files are members already.
+    check(len(frozen['preparationInputs']) == 305 and len(frozen['preparedMembers']) == 250, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
