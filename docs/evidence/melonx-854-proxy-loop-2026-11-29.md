@@ -836,3 +836,134 @@ exécution invitée fraîche dans une app iOS ARM64 (simulateur), fermeture et s
 carte des symboles du binaire iOS contient le nouveau code (`MainLookupLockWait`, `EnterMainLookupAfterBusy`,
 `IsDemandCache`) et celui de la phase 4 (`GuestFlushWaits`). **Non épinglé** : le pin reste `1621cc90` (IPA 856)
 jusqu'à la prochaine livraison ; aucune IPA produite.
+
+## 9. Phase 6 — IPA 857 : chaîne d'attentes, cœurs de performance et pression mémoire (30 novembre 2026)
+
+Données : journaux privés de l'IPA 857 (Hogwarts Legacy, PID 5760, 211 s ; cœur `bf244dc5`, source `1621cc90`, le même
+qu'en 856 : les phases 4 et 5 n'y étaient pas). Retour du mainteneur : jeu lent dans certains espaces, beaucoup de
+saccades ou de gels pendant l'exploration ou après des actions. Profils chauds symbolisés avec la carte de l'artefact
+`15354260158`. **Aucune mesure iPhone des changements ci-dessous.**
+
+### 9.1 Deux régimes dans la même session
+
+| Relevés par seconde | t = 26–52 s (scène légère) | t ≥ 53 s (zones lourdes) |
+| --- | --- | --- |
+| FPS du jeu | 30,0 la plupart des secondes | 13–25 (médiane ≈ 18,5) |
+| Dessins par fenêtre de 5 s / fil de rendu occupé | 10–46 k / 0,1–0,4 s | 85–190 k / 2,6–4,6 s |
+| CPU du processus | 45–110 % | 280–360 % |
+| Empreinte / mémoire appareil disponible | 3,42–3,53 Go / 10–11 % | 4,0–4,7 Go / 4–9 % |
+| Pages décompressées par seconde | 0–600 | 5 000–37 000 |
+| Attente d'un cœur (% du temps CPU, `hw` 4ᵉ champ) | 17–23 % | 60–400 % |
+| Horloge des cœurs P | 2,9–3,1 GHz | 1,6–2,3 GHz |
+
+Le passage en zone lourde (t = 53 s, +760 Mo d'empreinte en 1 s, avertissement mémoire) apporte à la fois 2 à 4 fois
+plus de dessins et la compression mémoire : les deux comptent. L'échantillonneur du journal (classe utilitaire) est
+resté jusqu'à 18 s sans tourner (fenêtres `win` de 17,2 et 17,8 s) : les cœurs étaient saturés, par le processus
+(≈ 3 cœurs) et par `MTLCompilerService` et le compresseur du noyau, hors de ses compteurs.
+
+### 9.2 Où va une image en zone lourde
+
+- **Fil de rendu hôte ≈ 28 ms par image** (55–90 % occupé) : descripteurs 10,5 ms (compute 3,8 ms, 69 µs par
+  dispatch), soumissions 4,4 ms (7,3 tampons de commandes par image), `CreateSync` 4 ms. Sur les quatre profils lents
+  (595 échantillons actifs) : `CommandBufferPool.Rent` 131 (dont `FreeConsumed` 99 et ses libérations 58),
+  `TextureArray.AddReferences` 70 (atteint aussi par chaque dispatch via `BindExtraSets`), `SyncManager.Create` 50.
+  Les tableaux de textures font prendre une référence à chaque vue distincte dans chaque tampon de commandes :
+  1 785 448 références en 5 s (≈ 18 800 par image), autant de libérations.
+- **Fil GPU ≈ 21 ms par image** (`gpuDispatch` 418 ms/s) : liaisons 148 ms/s (7 µs et 190 octets alloués par appel),
+  compute 91 ms/s (83 µs et 2,8 Ko par dispatch), deltas de tableaux 48 ms/s (752 µs et 38 Ko par appel), chargements
+  de tampons 48 ms/s. Profils : `ThreedClass.UpdateState` 22 %, `StateUpdater.CommitBindings` 18 %, copies de
+  références avec barrière d'écriture du GC 11 %.
+- **GPU occupé 29–30 %** (15,6–16,9 ms par image) : pas le goulot.
+- **Aucun étage saturé** : fil de rendu 41–57 % des échantillons en cours, fil GPU 31–44 %, `<MainThread>` du jeu
+  31–58 %. Les fils hôtes de rendu et GPU passent 45–60 % de leur temps sur les cœurs P (`pc`) ; l'IPA 725 mesurait
+  80–97 % avant que `adapt_host_thread_class` mette tous les fils invités dans la même classe qu'eux.
+
+### 9.3 Compilations Metal
+
+En jeu : 669 bibliothèques compilées (226 ms en moyenne), 469 conversions SPIR-V → MSL, 187 pipelines (176 ms). Le cache
+du fil Demand atteint 7,38 Mio et la fermeture le retire (« main's file holds it ») : les doublons de la phase 5
+(§ 8.2) se reproduisent, la phase 5 n'étant pas dans ce cœur. Bibliothèques lues du cache principal et compilées à
+leur première utilisation : 2 304 à 0,3 ms (cache Metal du système), puis 256 à 409 ms en moyenne (105 s). Fil de
+rendu : 7 compilations (3,9 s) et 9 créations tardives par un dessin (2,9 s), soit des gels de 0,3 à 0,6 s.
+
+### 9.4 GC et mémoire
+
+- 218 collections arrêtent le moteur pour 5,1 s : 102 gen1 (3,1 s, 70–205 ms chacune, une toutes les 4–5 s), 77 gen0
+  (1,1 s), 14 gen2 de fond dont 12 demandées par le keep-alive (§ 7.2 pour les budgets). Allocations gérées
+  14,9 Mo/s, dont 5,1 Mo/s par le fil GPU et 2,1 Mo/s par le fil de rendu.
+- Empreinte 4,4–4,7 Go ; pages de la tâche dans le compresseur 2,1 → 6,1 Go ; mémoire interne résidente 2,4 → 0,64 Go ;
+  arène JIT 654 Mio au pic ; tas géré ≈ 0,9 Go (LOH 490–540 Mio dont 200–250 Mio libres) ; Metal 1,4 Go (tas Vulkan
+  0,76 Go, tampons des pools de descripteurs 147 Mio) ; textures tenues par le seul pool 233 Mio.
+- La compaction pendant un gel de présentation (`adapt_stall_compaction`) n'a jamais tourné : `MayCompactInGap`
+  (`adapt_streaming_memory`) l'exige avec 256 Mio au plus de marge du processus, et la marge était de 2 Go alors que
+  l'appareil manquait de mémoire. **Examiné, non changé** : sous 4–9 % de mémoire libre, une compaction a coûté 650 ms
+  (SSBU, IPA 767), et le LOH se remplit de nouveau au chargement suivant (15–20 s en 830 et 857) : gain passager, coût
+  certain.
+
+### 9.5 Lots du cœur suivant
+
+**A — phases 4 et 5** (§ 7–8), différées dans l'IPA 857.
+
+**B — `adapt_host_frame_constraint`** (Hogwarts Legacy, clé `hostFrameConstraint`, vraie par défaut) : le fil de rendu et
+le fil GPU prennent chacun, là où ils vont attendre et au plus toutes les 500 ms, une contrainte de temps Mach (forme du
+tuple vérifié de S2Arm : période 33,3 ms, calcul 2 ms, contrainte 4 ms, préemptible), relue par `thread_policy_get`,
+tant que l'état thermique est Nominal ou Fair ; en Serious ou au-delà, retour au temps partagé et à la classe
+interactive, reprise après 10 s en Fair ou moins ; un refus est définitif pour le fil. Chaque transition est journalisée
+(étape `hostFrameConstraint`, 24 lignes au plus). Appui : sur le même iPhone, S2Arm (IPA 855) mesure 13,0 ms par image à
+46 % sur cœurs P contre 8,8 ms à 85 %, et 92–100 % sur cœurs P pour un fil sous contrainte vérifiée.
+
+**C — `adapt_array_reference_leases`** (Hogwarts Legacy, clé `arrayReferenceLeases`, vraie par défaut) : un tampon de
+commandes qui lie un tableau de textures en tient un bail (une dépendance) au lieu d'une référence par vue distincte.
+Une vue comptée vit par sa `TextureView` ; les détenteurs du bail la prennent quand elle quitte le tableau, quand sa
+`TextureView` est libérée pendant qu'elle est comptée (la libération prévient d'abord son stockage) et quand le tableau
+est libéré ; une vue libérée pendant qu'elle est comptée est référencée par chaque tampon qui lie ensuite le tableau,
+comme avant. `TextureStorage.HasCommandBufferDependency` répond aussi vrai quand un tableau qui compte une vue de ce
+stockage (ou d'un stockage qui partage son allocation) a son bail tenu par ce tampon : un téléversement en ligne le
+reste. Inchangés : échantillonneurs, vues factices, tableaux de tampons, valeurs, ensembles, écritures, barrières.
+Vérification hôte (banc ad hoc, non versionné, conformément à AGENTS) : le vrai `TextureArray.cs` et `ResourceArray.cs`
+compilés avec des doubles à comptage de références, deux tableaux, libérations de vues comptées, vues déjà libérées qui
+entrent, grands changements, tableaux libérés pendant que leurs tampons sont en vol, 6 graines (≈ 15 000 contrôles
+chacune) : aucune vue détruite pendant qu'un ensemble lié par un tampon en vol la nomme, aucune fuite, chaque
+téléversement en ligne avant l'est encore ; références par passe 4,7 millions → ≈ 33 000. Au rythme de 857
+(≈ 7 700 éléments changés par seconde), les prises par les détenteurs sont estimées à ≈ 23 000 par seconde contre
+≈ 357 000 références par seconde aujourd'hui ; le fil de rendu devrait perdre l'essentiel de ce qui est sous `Rent` et
+`AddReferences` (≈ 30 % de ses échantillons actifs). Estimation, non mesurée.
+
+### 9.6 Examinés, non livrés
+
+| Levier | Constat | Raison |
+| --- | --- | --- |
+| Compaction en gel sous pression de l'appareil | 0 compaction en 857 (§ 9.4) | gain passager, 650 ms de pause sous pression |
+| État dynamique étendu (cull, profondeur, stencil) | 30 des 43 nouveaux états de jeu ne diffèrent que par cela (2,4 s) | MoltenVK partage déjà l'état Metal (1 536 partagés) ; portage lourd, à reprendre si les créations tardives persistent après la phase 5 |
+| Moins de soumissions par image (syncs strictes) | 7,3 tampons par image, `CreateSync` 4 ms | latence des attentes invitées : réglage à mesurer sur l'appareil |
+| Cadence stable 20 ou 24 i/s en zone lourde | présentations 33/50/67 ms ; le régulateur exige 7 intervalles sur 8 égaux | moins d'images et plus de latence : option utilisateur, pas un défaut |
+| Fil GPU (liaisons, copies de références, allocations) | 18 % `CommitBindings`, 11 % barrières d'écriture | code amont ; un profil par fonction plus fin est requis |
+| Bibliothèques Metal froides (409 ms) | fronts de compilation hors des archives binaires | `MTLBinaryArchive` clos le 9 novembre (ne couvre pas `newLibraryWithSource`) |
+| Copies hôtes des tampons invités (0,3–0,4 Go) | mémoire invitée suivie par pages de 16 Kio (`HostTracked`) | chantier d'architecture ; l'import de la mémoire hôte n'est pas possible dans ce mode |
+
+### 9.7 Validation iPhone demandée (IPA 858)
+
+Même sauvegarde et trajet que 857 (jardins, zone lourde après le chargement de t ≈ 53 s), journaux performance, core,
+launch et stderr :
+1. B : lignes `hostFrameConstraint` (« held … read back »), `cpu=` priorité 97 pour `NeoStation.MeloNX.Render` et
+   `GPU.MainThread`, `pc=` au-delà de 80 %, `th=` et `en=` dans le temps (passage en Serious : « released »).
+2. C : « reference passes … references » ≈ 1 à 3 par passe, « lease takes », fil de rendu occupé par image, parts de
+   `Rent` et `AddReferences` dans les profils chauds ; aucune texture fausse ni noire là où 857 n'en avait pas.
+3. Phase 5 : conversions et bibliothèques compilées, cache Demand, lignes « Main pipeline cache busy ».
+4. FPS des zones lourdes, intervalles > 50 et > 100 ms, gels, à comparer aux 13–25 FPS de 857.
+Retour arrière sans nouveau binaire : `"hostFrameConstraint": false`, `"arrayReferenceLeases": false` dans la
+configuration graphique du titre.
+
+### 9.8 Compilation standard du cœur (build-smoke)
+
+- Lot B seul : build-smoke [46488268824](https://github.com/TarbleFR/RewindBox/actions/runs/46488268824) réussi sur
+  `ca309d29` (contrat, NativeAOT iOS et simulateur, ABI, sessions invitées dans une app iOS ARM64), remplacé par le suivant.
+- **Phases 4 et 5, lots B et C** : build-smoke [46491931726](https://github.com/TarbleFR/RewindBox/actions/runs/46491931726)
+  réussi sur `ad4bc65a` : contrat (562 contrôles, 306 entrées de préparation) et entrées vérifiés, NativeAOT iOS et
+  simulateur, ABI exportée, deux sessions invitées dans une app iOS ARM64 (simulateur), fermeture et support libéré ;
+  artefact `15414740305` (`031931b3…`, expire le 28/02/2027), empreinte empaquetée `5fea99af…`. La carte des symboles du
+  binaire iOS contient `HostFrameConstraint.Update/Hold/Release`, `TextureArray.SwapMember/TakeByHolders/OnMemberViewDisposed`,
+  `TextureStorage.UsedThroughArrays`, `MainLookupLockWait` et `GuestFlushWaits`. Épinglé pour l'IPA 858 (remplace `1621cc90`) ;
+  vérification locale du composant par la recette : producteur authentifié, identité (306 adaptations) et preuves conformes.
+  Aucune partie, ni FPS, mesurés.
+
