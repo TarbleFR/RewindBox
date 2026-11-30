@@ -91,7 +91,11 @@ check(FINAL_PREPARATION, 'the source given is a final preparation containing the
 # members, one line in RemoveBufferTracking, the two lookups). Its replacements are undone here before the comparisons
 # and the fixtures, which read this adapter's own composition; evicted-buffer-recreate executes the memo with evictions.
 import adapt_buffer_last_hit as _hit  # noqa: E402
-check(files_edited_later('adapt_cold_buffer_trim') == {CACHE}, 'the only later edit of these files is adapt_buffer_last_hit\'s, in BufferCache.cs')
+# IPA 856 (phase 4): adapt_guest_flush_wait_attribution edits Buffer.cs after this adapter (ExternalFlush notes the access
+# for the wait attribution); its replacement there is undone before the comparison of Buffer.cs.
+import adapt_guest_flush_wait_attribution as _waits  # noqa: E402
+check(files_edited_later('adapt_cold_buffer_trim') == {CACHE, BUFFER},
+      'the later edits of these files are adapt_buffer_last_hit\'s (BufferCache.cs) and the wait attribution\'s (Buffer.cs)')
 
 
 # IPA 740 lot: adapt_buffer_hit_sets then turns that memo into two-way sets (its replacements undone before the memo's).
@@ -132,6 +136,10 @@ for name, expected in adapter.BASELINE.items():
     check(sha(CONTROL_SOURCE / name) == expected, 'control is the Core 729 preparation: ' + name)
 control_cache, final_cache = text(CONTROL_SOURCE, CACHE), without_later(text(FINAL_SOURCE, CACHE))
 control_buffer, final_buffer = text(CONTROL_SOURCE, BUFFER), text(FINAL_SOURCE, BUFFER)
+for name, old, new in reversed(_waits.PAIRS):
+    if name == BUFFER:
+        check(final_buffer.count(new) == 1, 'the wait attribution\'s replacement in Buffer.cs, once')
+        final_buffer = final_buffer.replace(new, old)
 rebuilt = control_cache
 for name, old, new in adapter.PAIRS:
     if name == CACHE:
