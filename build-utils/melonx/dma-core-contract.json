@@ -1329,7 +1329,7 @@
     "build-utils/melonx/adapt_tracking_delegates.py": "999da51bbc5d8d3df25d538b917cb4f7a47ce44acf326209d7c335409e103173",
     "build-utils/melonx/adapt_replay_budget_accounting.py": "47811e3e93f0256b1df89376c96b2db101e9cd4de19d70563689f54f5e8c53eb",
     "build-utils/melonx/adapt_adaptive_compile_worker.py": "595db02949635d4850aa2944ac74ca54054b306d7ee88b014f9973eeddaeeb1e",
-    "build-utils/melonx/adapt_readback_fence_queue.py": "5c9d80d6fb47fe100bf0d065c24e2369248583ddedf11adb426589d764c54e98",
+    "build-utils/melonx/adapt_readback_fence_queue.py": "e187cd1130b527b2c18986b8280c2b9191dac1847eedb78a3c047e5a651be89b",
     "build-utils/melonx/adapt_gpu_flush_attribution.py": "56995b48e32013fba6b02b8a5fbe2483631476324d16b458f613c5cc82d5fade"
   },
   "preparedMembers": {
@@ -1489,7 +1489,7 @@
     "src/Ryujinx.Graphics.GAL/Multithreading/Resources/ThreadedProgram.cs": "9e4249e32452891484c46f1f79ba9878a4e45f8f70cd38706d86870056fd20e7",
     "src/Ryujinx.Graphics.GAL/Multithreading/Commands/Program/ProgramCheckLinkCommand.cs": "88394379a0b7823e2b05838c3da49b8c7a7437725cbfbc839cf90bbe940ad1de",
     "src/Ryujinx.Graphics.Gpu/Engine/Threed/ComputeDraw/VtgAsComputeState.cs": "4e3c7f9c28186c0870c2a08e2c10d50ea377c51c86f3463e5fada717e00f271b",
-    "src/Ryujinx.Graphics.Gpu/Synchronization/SynchronizationManager.cs": "16dca41243861a61bd168aa69693e0f218d0f753d7d512039b880241e729721d",
+    "src/Ryujinx.Graphics.Gpu/Synchronization/SynchronizationManager.cs": "828b331e3724585726f151db0738b8fa2581463739017aba5c1d25ffbad757e6",
     "src/Ryujinx.HLE/HOS/Services/Nv/NvDrvServices/NvHostCtrl/Types/NvHostEvent.cs": "7565c734034273d5045d85e677db2cbb024f017343a737a66d8c2a9b52c43ef6",
     "src/Ryujinx.HLE/PerformanceStatistics.cs": "631472c1dbd0cf686cca8691c8064a0a4bbaf27cbaa9dc2e82bf55d9156b959c",
     "src/Ryujinx.HLE/HOS/Services/Time/TimeManager.cs": "0bd57f60890ae987090a62f27726557898d9eebf5c73e7038afa7126f54b8007",

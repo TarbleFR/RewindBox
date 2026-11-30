@@ -515,7 +515,7 @@ FIELDS_MANAGER_NEW = '''        /// <summary>
         private readonly int[] _heldIncrements = new int[MaxHardwareSyncpoints];
         private readonly System.Collections.Generic.List<SyncpointWaiterHandle>[] _hostWaiters =
             new System.Collections.Generic.List<SyncpointWaiterHandle>[MaxHardwareSyncpoints];
-        private int _hostWaiterCount;
+        private int _hostWaiterCount; // under the gate (diagnostics: the waiters still registered)
 '''
 
 INCREMENT_MANAGER_OLD = '''            return _syncpoints[id].Increment();
@@ -586,20 +586,18 @@ MANAGER_NEW = '''        /// <summary>
         }
 
         // The host waiters of a syncpoint whose threshold its value and its held increments reach, called outside the gate.
+        // Always under the gate (an uncontended lock per increment, as Syncpoint.Increment takes its own): a registration
+        // reads the value under it, so it either sees this increment or is seen by this pass; an unlocked early-out on
+        // the waiter count could lose that waiter until the syncpoint's next increment.
         private void CallHostWaiters(uint id)
         {
-            if (Volatile.Read(ref _hostWaiterCount) == 0)
-            {
-                return;
-            }
-
             System.Collections.Generic.List<SyncpointWaiterHandle> expired = null;
 
             lock (_hostGate)
             {
                 System.Collections.Generic.List<SyncpointWaiterHandle> waiters = _hostWaiters[id];
 
-                if (waiters == null)
+                if (waiters == null || waiters.Count == 0)
                 {
                     return;
                 }
@@ -636,7 +634,7 @@ UNREGISTER_OLD = '''            _syncpoints[id].UnregisterCallback(waiterInforma
 UNREGISTER_NEW = '''            _syncpoints[id].UnregisterCallback(waiterInformation);
 
             // RewindBox (adapt_readback_fence_queue): a host callback is in the manager's own list.
-            if (waiterInformation != null && Volatile.Read(ref _hostWaiterCount) != 0)
+            if (waiterInformation != null)
             {
                 lock (_hostGate)
                 {

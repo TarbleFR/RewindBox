@@ -77,6 +77,23 @@ static class ManagerProbe
         Check(waiter.Join(2000) && !timedOut, "a blocked host wait ends when the increment is held");
         Publish(Id);
         Check(manager.GetSyncpointValue(Id) == 6, "and the guest sees it once published");
+        // No lost wake-up: a host callback registered while another thread increments the syncpoint is called by that
+        // increment or at its registration, never left for a later increment (the compositor's frame fence).
+        const uint Race = 9;
+        int lost = 0;
+        for (int round = 0; round < 50_000; round++)
+        {
+            uint threshold = manager.GetSyncpointValue(Race) + 1;
+            int called = 0;
+            using var go = new ManualResetEventSlim();
+            var incrementer = new Thread(() => { go.Wait(); manager.IncrementSyncpoint(Race); });
+            incrementer.Start();
+            go.Set();
+            manager.RegisterHostCallbackOnSyncpoint(Race, threshold, _ => Interlocked.Increment(ref called));
+            incrementer.Join();
+            if (Volatile.Read(ref called) != 1) lost++;
+        }
+        Check(lost == 0, "no host callback lost to a concurrent increment (" + lost + " of 50 000)");
         int held = ((int[])typeof(SynchronizationManager).GetField("_heldIncrements", Any).GetValue(manager))[Id];
         int waiting = (int)typeof(SynchronizationManager).GetField("_hostWaiterCount", Any).GetValue(manager);
         Check(held == 0 && waiting == 1, "nothing left held; only the other syncpoint's host callback still waits");
