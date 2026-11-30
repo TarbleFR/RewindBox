@@ -1,0 +1,256 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index bdcf287..4f35ea5 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -25338,10 +25338,30 @@ static _Atomic int g_rb_dsnap_why_option;
+ static uint8_t g_dsnap_why[RB_DSNAP_SLOTS];   // submit thread, with g_dsnap
+ static struct { uint64_t ser; uintptr_t base; uint32_t tl, ts, nl; uint8_t why; } g_dsnap_gone[8]; static unsigned g_dsnap_gone_next;
+ static uint64_t g_rb_dsw[RB_DSW_N];
++// RewindBox (patch 0662): a compute dispatch makes stale only the depth copies it may write (rb_dsnap_rule.h rb_dsnap_cache_stale_dispatch; the writes are listed by
++//   rb_dsnap_dispatch_writes, from dispatch()). pending: set by OP_DISPATCH, taken by the dispatch once its shader is known; a dispatch that returns before that
++//   point makes every copy stale after it, as before. all / kept / unknown: dispatches judged while a copy was valid, those that left one valid, and those whose
++//   writes could not be listed (submit thread; read by the 300-frame line)
++//   S2A_RB_DSNAP_DISPATCH=0: every dispatch makes every copy stale before it runs, as before
++static _Atomic int g_rb_dsnap_disp_option; static int g_rb_dsnap_disp_pending; static uint64_t g_rb_dsnap_disp_all, g_rb_dsnap_disp_kept, g_rb_dsnap_disp_unknown;
++static int rb_dsnap_dispatch_on(void) { return rb_pacing_setting(&g_rb_dsnap_disp_option, "S2A_RB_DSNAP_DISPATCH"); }
++_Static_assert((int)RB_DSNAP_K_CBUF == (int)NVN_RB_CBUF && (int)RB_DSNAP_K_SAMP == (int)NVN_RB_SAMP && (int)RB_DSNAP_K_TEX == (int)NVN_RB_TEX && (int)RB_DSNAP_K_IMG == (int)NVN_RB_IMG &&
++               (int)RB_DSNAP_K_TBUF == (int)NVN_RB_TBUF && (int)RB_DSNAP_K_SBUFP == (int)NVN_RB_SBUFP && (int)RB_DSNAP_K_SUPPORT == (int)NVN_RB_SUPPORT && (int)RB_DSNAP_K_C1 == (int)NVN_RB_C1 &&
++               (int)RB_DSNAP_K_DRV0 == (int)NVN_RB_DRV0 && (int)RB_DSNAP_K_DRV2 == (int)NVN_RB_DRV2 && (int)RB_DSNAP_K_SAMPT == (int)NVN_RB_SAMPT && (int)RB_DSNAP_K_UBOP == (int)NVN_RB_UBOP &&
++               (int)RB_DSNAP_K_TEXU == (int)NVN_RB_TEXU && (int)RB_DSNAP_K_SAMPU == (int)NVN_RB_SAMPU && (int)RB_DSNAP_K_SAMPI == (int)NVN_RB_SAMPI && (int)RB_DSNAP_K_TEXD == (int)NVN_RB_TEXD &&
++               (int)RB_DSNAP_K_SAMPD == (int)NVN_RB_SAMPD && (int)RB_DSNAP_K_TEXA == (int)NVN_RB_TEXA && (int)RB_DSNAP_K_SAMPA == (int)NVN_RB_SAMPA && (int)RB_DSNAP_K_UVX == (int)NVN_RB_UVX &&
++               (int)RB_DSNAP_K_LB == (int)NVN_RB_LB && (int)RB_DSNAP_K_UBOLEN == (int)NVN_RB_UBOLEN && (int)RB_DSNAP_K_SBSZ == (int)NVN_RB_SBSZ && (int)RB_DSNAP_K_PUSH == (int)NVN_RB_PUSH &&
++               (int)RB_DSNAP_K_TBUFU == (int)NVN_RB_TBUFU && (int)RB_DSNAP_K_IMGU == (int)NVN_RB_IMGU && (int)RB_DSNAP_K_TEXP == (int)NVN_RB_TEXP && (int)RB_DSNAP_K_SAMPP == (int)NVN_RB_SAMPP,
++               "rb_dsnap_rule.h binding kinds");
+ static int rb_dsnap_why_on(void) { return rb_pacing_setting(&g_rb_dsnap_why_option, "S2A_RB_DSNAP_WHY"); }
+ static void rb_dsnap_why_line(uint64_t frame) {   // every 300 frames, from fb_report (presenting thread, as the g_fb_* counts beside it); the counts only grow
+     static uint64_t w0[RB_DSW_N];
+     static uint64_t k0, km0, ks0;   // RewindBox (patches 0655, 0656, 0657)
++    static uint64_t da0, dk0, du0;   // RewindBox (patch 0662)
++    if (rb_dsnap_why_on() && g_rb_dsnap_disp_all != da0)
++        MLOG("[rb-dsnap-dispatch] frame=%llu dispatches with a copy valid=%llu left_a_copy_valid=%llu not_listed=%llu (S2A_RB_DSNAP_DISPATCH; patch 0662)", (unsigned long long)frame,
++             (unsigned long long)(g_rb_dsnap_disp_all - da0), (unsigned long long)(g_rb_dsnap_disp_kept - dk0), (unsigned long long)(g_rb_dsnap_disp_unknown - du0));
++    da0 = g_rb_dsnap_disp_all; dk0 = g_rb_dsnap_disp_kept; du0 = g_rb_dsnap_disp_unknown;
+     if (rb_dsnap_why_on() && !(!memcmp(w0, g_rb_dsw, sizeof w0) && g_rb_dsnap_kept_submit == k0 && g_rb_dsnap_kept_moves == km0 && g_rb_dsnap_kept_slots == ks0)) {
+     uint64_t d[RB_DSW_N]; for (int i = 0; i < RB_DSW_N; i++) d[i] = g_rb_dsw[i] - w0[i];
+     MLOG("[rb-dsnap-why] frame=%llu depth_copies: cold=%llu evicted=%llu submission=%llu table_moves=%llu draw_write=%llu dispatch=%llu wait=%llu clear=%llu copy=%llu "
+@@ -25589,6 +25609,7 @@ static void rb_reuse_session_reset(void) {
+     atomic_store(&g_rb_dsnap_scoped_option, 0);
+     atomic_store(&g_rb_dsnap_wide_option, 0);   // RewindBox (patch 0657)
+     atomic_store(&g_rb_dsnap_why_option, 0);
++    atomic_store(&g_rb_dsnap_disp_option, 0); g_rb_dsnap_disp_pending = 0;   // RewindBox (patch 0662)
+     rb_fit_snap_reset();   // RewindBox (patch 0424)
+     atomic_store(&g_rb_fit_snap_retire, 0); g_rb_fit_snap_retired = 0;   // RewindBox (patch 0608)
+     snp_pool_t *sp[2] = {&g_snp_depth, &g_snp_color};
+@@ -28596,6 +28617,51 @@ static void img_wr_prescan(NvShader *sh, int nvn_stage) {
+         if (t && !(t.usage & MTLTextureUsageShaderWrite) && !mtl_fmt_depth(t.pixelFormat)) img_wr_note(tid); }
+     pthread_mutex_unlock(&g_rmu);
+ }
++// RewindBox (patch 0662): the kept depth copies this dispatch may write: the textures in its image slots, the storage buffers and uniform pointers bound to the
++//   slots its shader names, and the storage slots of its first-invocation stores (rb_dsnap_rule.h). Anything else it could write through (a binding kind not
++//   sorted there, an embedded kernel, which has no reflection, a buffer bound without a size, an image of no known size, more writes than the list holds) makes
++//   every copy stale, as every dispatch did. An image slot with no registered texture takes the stores in a stand-in (img_wr_prescan and img_atomic_prepare
++//   skip it the same way). With no copy valid there is nothing to judge and no lock is taken. Submit thread, once per OP_DISPATCH (g_rb_dsnap_disp_pending)
++static void rb_dsnap_dispatch_writes(NvShader *cs) {
++    if (!g_rb_dsnap_disp_pending) return;
++    g_rb_dsnap_disp_pending = 0;
++    dsnap_flush_after();   // a depth or stencil write noted by the draw before comes first, under its own reason
++    const unsigned before = dsnap_bits();
++    if (!before) return;   // no copy is valid
++    rb_dsnap_write w[RB_DSNAP_WRITES]; int n = 0, unknown = !cs || cs->builtin || rb_dsnap_strict();
++    if (!unknown) {
++        pthread_mutex_lock(&g_rmu);
++        for (int i = 0; i < cs->rf.nb && !unknown; i++) { const nvn_rbind *b = &cs->rf.b[i];
++            const int cls = rb_dsnap_bind_class(b->kind);
++            if (cls == RB_DSNAP_BIND_READ) continue;
++            if (n >= RB_DSNAP_WRITES) { unknown = 1; break; }
++            if (cls == RB_DSNAP_BIND_IMAGE && (b->kind == NVN_RB_IMGU || b->reg < 32)) {
++                const int tid = img_tid(b, 5);
++                if (tid < 0 || tid >= g_ntreg || !g_treg[tid].ok) continue;
++                const tex_t *t = &g_treg[tid].t;
++                if (!t->serial || !t->L.size) { unknown = 1; break; }
++                w[n].ser = t->serial; w[n].lo = t->mem ? (uint64_t)(uintptr_t)t->mem : 0; w[n].size = t->L.size; n++;
++            } else if ((cls == RB_DSNAP_BIND_STORAGE || cls == RB_DSNAP_BIND_UNIFORM) && b->reg < 16) {
++                const p_bind_buf *u = cls == RB_DSNAP_BIND_UNIFORM ? &S.ubo[5][b->reg] : &S.ssbo[5][b->reg];
++                if (!u->addr) continue;   // nothing bound to the slot
++                if (!u->size) { unknown = 1; break; }
++                w[n].ser = 0; w[n].lo = (uint64_t)u->addr; w[n].size = (uint64_t)u->size; n++;
++            } else unknown = 1;
++        }
++        pthread_mutex_unlock(&g_rmu);
++        for (int i = 0; i < cs->rf.nfirst && !unknown; i++) {   // the first-invocation stores dispatch() makes itself, into the storage slot whether or not a binding names it
++            const unsigned reg = cs->rf.first[i].reg;
++            if (reg >= 16 || n >= RB_DSNAP_WRITES) { unknown = 1; break; }
++            const p_bind_buf *u = &S.ssbo[5][reg];
++            if (!u->addr) continue;
++            if (!u->size) { unknown = 1; break; }
++            w[n].ser = 0; w[n].lo = (uint64_t)u->addr; w[n].size = (uint64_t)u->size; n++;
++        }
++    }
++    g_rb_dsnap_disp_all++; g_rb_dsnap_disp_unknown += (uint64_t)(unknown != 0);
++    if (rb_dsnap_cache_stale_dispatch(g_dsnap.m, w, n, unknown)) g_rb_dsnap_disp_kept++;
++    dsnap_note(before, RB_DSW_DISPATCH);
++}
+ static void tensor_standin(NvShader *cs);   // nvn_tensor.inc
+ static void dispatch(const p_dispatch *dp) {
+     int descriptor_scope __attribute__((cleanup(rs_descriptor_scope_end))) = rs_descriptor_scope_begin();
+@@ -28689,6 +28755,7 @@ static void dispatch(const p_dispatch *dp) {
+     if (g_nubd && ubd_conflict_cs(cs, dp->ind)) { g_ubd_conflicts++; ubd_land(); }   // see ubd_conflict_cs
+     if (!img_atomic_prepare(cs, 5)) return;
+     img_wr_prescan(cs, 5); if (g_imwr_npend) img_wr_upgrade();   // image textures made without shader writes: upgraded before this dispatch's encoder opens (img_wr_note)
++    rb_dsnap_dispatch_writes(cs);   // RewindBox (patch 0662): the depth copies this dispatch may write go stale here, the others stay (its image slots read as img_wr_prescan just read them)
+     rp_flush();   // a full clear with no draw after it waits for the next pass on its targets, but it comes before this dispatch, which may read or write them as images: land it first, as copy_t2t does (upstream reference implementation, MIT)
+     rs_pre_compute(cs);   // S2Arm internal resolution: scaled textures this dispatch reads / writes go back to 1 first (nvn_rscale_ops.inc)
+     tba_prepare(cs, nil, nil, nil, nil, 1);   // #309: as for draws (see tba_ent)
+@@ -30182,7 +30249,8 @@ void nvn_be_exec(const uint8_t *p) {
+             case OP_DLSS: dlss_eval(a, h.size); break;   // NVN2 EvaluateDlss → MetalFX temporal upscale (nvn_dlss.inc)
+             case OP_PUSH_CONST: case OP_PUSH_CONST_PTR: state_op(h.op, a, h.size); break;
+             case OP_CLEAR_TEX: clear_tex_replay(a); break;
+-            case OP_DISPATCH: dsnap_stale_why(RB_DSW_DISPATCH); g_rb_cont_mem_gen++; dispatch(a); break;
++            case OP_DISPATCH: g_rb_dsnap_disp_pending = rb_dsnap_dispatch_on(); if (!g_rb_dsnap_disp_pending) dsnap_stale_why(RB_DSW_DISPATCH); g_rb_cont_mem_gen++; dispatch(a);
++                              if (g_rb_dsnap_disp_pending) { g_rb_dsnap_disp_pending = 0; dsnap_stale_why(RB_DSW_DISPATCH); } break;   // RewindBox (patch 0662): a dispatch that returned before it listed its writes
+             case OP_BARRIER: { if (!g_m3 && producer_cover_on()) main_barrier_reset(); int32_t bits; memcpy(&bits, a, 4);   // ordered at the next draw pass (barrier_game); inside a pass with shader writes, the pass ends first (swrite_note)
+                 int split = g_enc && g_pass_swrite && (bits & (NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT));
+                 PD("I %llu barrier bits %#x%s", g_stat_pass, bits, split ? ": ends the pass (shader writes)" : g_enc ? " (render pass open)" : "");
+diff --git a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+index 4eec636..6901f75 100644
+--- a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
++++ b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+@@ -146,6 +146,50 @@ static inline void rb_dsnap_cache_stale_tex(rb_dsnap_slot slots[RB_DSNAP_SLOTS],
+     }
+ }
+ 
++// RewindBox (patch 0662): what a compute dispatch may write, for the kept depth copies. Every dispatch made all four copies stale (IPA 859: 2.4 to 3.0 of the
++//   2.6 to 3.5 depth copies an image in a Mario Kart World race, 2.4 to 3.2 of 6 to 8 in Zelda, each one a pass ended, stored and loaded again around a blit
++//   of the whole depth), although a draw's own image stores and storage buffer writes never did: a copy is stale once the depth it was made from changes, and
++//   a dispatch changes it only through an image it binds or a buffer bound to its stage. rb_dsnap_bind_class sorts a reflected binding kind: READ
++//   (nothing written through it), IMAGE (stores into the texture bound to the slot), STORAGE (writes into the storage buffer bound to the slot), UNIFORM
++//   (the compute stage's uniform slot handed to the shader as a device pointer: the translator may mark it written, so its bound range counts), and UNKNOWN
++//   for every kind not listed here (global memory tables, storage buffers named by an address read from uniform memory, image atomics, the geometry
++//   helper buffers, kinds added later):
++//   one such binding and the dispatch makes every copy stale, as before. rb_dsnap_cache_stale_dispatch then applies the writes with the rules a copy and a
++//   buffer write already follow (the same texture, or a backing range that overlaps; an image with no backing address overlaps everything).
++//   The numbers are nvn_refl.h's NVN_RB_* (asserted equal in nvn_mtl.m and in tests/t_rb_dsnap_rule.c).
++enum { RB_DSNAP_BIND_UNKNOWN = 0, RB_DSNAP_BIND_READ, RB_DSNAP_BIND_IMAGE, RB_DSNAP_BIND_STORAGE, RB_DSNAP_BIND_UNIFORM };
++enum { RB_DSNAP_K_CBUF = 1, RB_DSNAP_K_SAMP = 2, RB_DSNAP_K_TEX = 3, RB_DSNAP_K_IMG = 4, RB_DSNAP_K_TBUF = 5, RB_DSNAP_K_SBUFP = 6, RB_DSNAP_K_SUPPORT = 7,
++       RB_DSNAP_K_C1 = 8, RB_DSNAP_K_DRV0 = 9, RB_DSNAP_K_DRV2 = 10, RB_DSNAP_K_SAMPT = 11, RB_DSNAP_K_UBOP = 12, RB_DSNAP_K_TEXU = 13, RB_DSNAP_K_SAMPU = 14,
++       RB_DSNAP_K_SAMPI = 15, RB_DSNAP_K_TEXD = 17, RB_DSNAP_K_SAMPD = 18, RB_DSNAP_K_TEXA = 20, RB_DSNAP_K_SAMPA = 21, RB_DSNAP_K_UBOLEN = 25,
++       RB_DSNAP_K_UVX = 23, RB_DSNAP_K_LB = 24, RB_DSNAP_K_SBSZ = 26, RB_DSNAP_K_PUSH = 27, RB_DSNAP_K_TBUFU = 28, RB_DSNAP_K_IMGU = 29, RB_DSNAP_K_TEXP = 32,
++       RB_DSNAP_K_SAMPP = 33 };
++static inline int rb_dsnap_bind_class(unsigned kind) {
++    switch (kind) {
++    case RB_DSNAP_K_CBUF: case RB_DSNAP_K_SAMP: case RB_DSNAP_K_TEX: case RB_DSNAP_K_TBUF: case RB_DSNAP_K_SUPPORT: case RB_DSNAP_K_C1: case RB_DSNAP_K_DRV0:
++    case RB_DSNAP_K_DRV2: case RB_DSNAP_K_SAMPT: case RB_DSNAP_K_TEXU: case RB_DSNAP_K_SAMPU: case RB_DSNAP_K_SAMPI: case RB_DSNAP_K_TEXD:
++    case RB_DSNAP_K_SAMPD: case RB_DSNAP_K_TEXA: case RB_DSNAP_K_SAMPA: case RB_DSNAP_K_UBOLEN: case RB_DSNAP_K_SBSZ: case RB_DSNAP_K_PUSH: case RB_DSNAP_K_TBUFU:
++    case RB_DSNAP_K_UVX: case RB_DSNAP_K_LB: case RB_DSNAP_K_TEXP: case RB_DSNAP_K_SAMPP:
++        return RB_DSNAP_BIND_READ;
++    case RB_DSNAP_K_IMG: case RB_DSNAP_K_IMGU: return RB_DSNAP_BIND_IMAGE;
++    case RB_DSNAP_K_SBUFP: return RB_DSNAP_BIND_STORAGE;
++    case RB_DSNAP_K_UBOP: return RB_DSNAP_BIND_UNIFORM;
++    default: return RB_DSNAP_BIND_UNKNOWN;
++    }
++}
++enum { RB_DSNAP_WRITES = 48 };   // writes of one dispatch the caller lists; more than that: unknown
++typedef struct { uint64_t ser, lo, size; } rb_dsnap_write;   // ser != 0: an image, the texture's serial and backing range; ser == 0: a buffer range
++// Applies one dispatch's writes; unknown != 0: every copy goes. Returns how many slots still hold a valid plane.
++static inline int rb_dsnap_cache_stale_dispatch(rb_dsnap_slot slots[RB_DSNAP_SLOTS], const rb_dsnap_write *w, int n, int unknown) {
++    if (unknown || n < 0 || n > RB_DSNAP_WRITES || (n && !w)) { rb_dsnap_cache_stale_all(slots); return 0; }
++    for (int i = 0; i < n; i++) {
++        if (!w[i].size || (!w[i].ser && !w[i].lo)) { rb_dsnap_cache_stale_all(slots); return 0; }   // no extent (an image of unknown size, a buffer with no address or no size): not a range
++        if (w[i].ser) rb_dsnap_cache_stale_tex(slots, w[i].ser, w[i].lo, w[i].size, 1, 1);
++        else rb_dsnap_cache_stale_range(slots, w[i].lo, w[i].size);
++    }
++    int kept = 0;
++    for (int i = 0; i < RB_DSNAP_SLOTS; i++) kept += slots[i].depth_valid || slots[i].stencil_valid;
++    return kept;
++}
+ 
+ // Exact write into a known native texture subresource. A different texture
+ // identity still goes through the guest backing-range alias check.
+diff --git a/graphics/nvn/tests/t_rb_dsnap_rule.c b/graphics/nvn/tests/t_rb_dsnap_rule.c
+index df92d27..e9564cd 100644
+--- a/graphics/nvn/tests/t_rb_dsnap_rule.c
++++ b/graphics/nvn/tests/t_rb_dsnap_rule.c
+@@ -2,7 +2,18 @@
+ // RewindBox (patch 0314): host-only checks of the same-pass depth copy's staleness rule (gfx/nvn/rb_dsnap_rule.h, after upstream S2Arm 864e92cf1).
+ #include <assert.h>
+ #include <stdio.h>
++#include <string.h>
+ #include "../gfx/nvn/rb_dsnap_rule.h"
++#include "../gfx/nvn/nvn_refl.h"
++// RewindBox (patch 0662): the binding kinds rb_dsnap_bind_class names are nvn_refl.h's
++_Static_assert((int)RB_DSNAP_K_CBUF == (int)NVN_RB_CBUF && (int)RB_DSNAP_K_SAMP == (int)NVN_RB_SAMP && (int)RB_DSNAP_K_TEX == (int)NVN_RB_TEX && (int)RB_DSNAP_K_IMG == (int)NVN_RB_IMG &&
++               (int)RB_DSNAP_K_TBUF == (int)NVN_RB_TBUF && (int)RB_DSNAP_K_SBUFP == (int)NVN_RB_SBUFP && (int)RB_DSNAP_K_SUPPORT == (int)NVN_RB_SUPPORT && (int)RB_DSNAP_K_C1 == (int)NVN_RB_C1 &&
++               (int)RB_DSNAP_K_DRV0 == (int)NVN_RB_DRV0 && (int)RB_DSNAP_K_DRV2 == (int)NVN_RB_DRV2 && (int)RB_DSNAP_K_SAMPT == (int)NVN_RB_SAMPT && (int)RB_DSNAP_K_UBOP == (int)NVN_RB_UBOP &&
++               (int)RB_DSNAP_K_TEXU == (int)NVN_RB_TEXU && (int)RB_DSNAP_K_SAMPU == (int)NVN_RB_SAMPU && (int)RB_DSNAP_K_SAMPI == (int)NVN_RB_SAMPI && (int)RB_DSNAP_K_TEXD == (int)NVN_RB_TEXD &&
++               (int)RB_DSNAP_K_SAMPD == (int)NVN_RB_SAMPD && (int)RB_DSNAP_K_TEXA == (int)NVN_RB_TEXA && (int)RB_DSNAP_K_SAMPA == (int)NVN_RB_SAMPA && (int)RB_DSNAP_K_UVX == (int)NVN_RB_UVX &&
++               (int)RB_DSNAP_K_LB == (int)NVN_RB_LB && (int)RB_DSNAP_K_UBOLEN == (int)NVN_RB_UBOLEN && (int)RB_DSNAP_K_SBSZ == (int)NVN_RB_SBSZ && (int)RB_DSNAP_K_PUSH == (int)NVN_RB_PUSH &&
++               (int)RB_DSNAP_K_TBUFU == (int)NVN_RB_TBUFU && (int)RB_DSNAP_K_IMGU == (int)NVN_RB_IMGU && (int)RB_DSNAP_K_TEXP == (int)NVN_RB_TEXP && (int)RB_DSNAP_K_SAMPP == (int)NVN_RB_SAMPP,
++               "rb_dsnap_rule.h binding kinds");
+ 
+ enum { KEEP = RB_DSNAP_OP_KEEP, REPLACE = 0x3 };
+ static rb_dsnap_draw draw(int dt, int dw, int st, unsigned wf, unsigned wb, int op) {
+@@ -57,6 +68,64 @@ int main(void) {
+     assert(rb_dsnap_outside_write(&edge, 7, 8, 0, 0, 1));
+     assert(!rb_dsnap_outside_write(&edge, 7, 8, 0, 0, 0));
+     printf("Depth mip and face validation: %u region combinations, two alias controls per combination\n", cases);
++    // RewindBox (patch 0662): a dispatch's writes against the kept copies.
++    //   Kinds: the writable ones and every kind this header does not list are never READ (a new kind is unknown until it is sorted here)
++    assert(rb_dsnap_bind_class(NVN_RB_IMG) == RB_DSNAP_BIND_IMAGE && rb_dsnap_bind_class(NVN_RB_IMGU) == RB_DSNAP_BIND_IMAGE && rb_dsnap_bind_class(NVN_RB_SBUFP) == RB_DSNAP_BIND_STORAGE &&
++           rb_dsnap_bind_class(NVN_RB_UBOP) == RB_DSNAP_BIND_UNIFORM);
++    assert(rb_dsnap_bind_class(NVN_RB_SBUFU) == RB_DSNAP_BIND_UNKNOWN && rb_dsnap_bind_class(NVN_RB_IMGA) == RB_DSNAP_BIND_UNKNOWN && rb_dsnap_bind_class(NVN_RB_GMEM) == RB_DSNAP_BIND_UNKNOWN &&
++           rb_dsnap_bind_class(NVN_RB_GMEML) == RB_DSNAP_BIND_UNKNOWN && rb_dsnap_bind_class(NVN_RB_GEOMETRY) == RB_DSNAP_BIND_UNKNOWN && rb_dsnap_bind_class(0) == RB_DSNAP_BIND_UNKNOWN);
++    for (unsigned k = NVN_RB_SAMPP + 1; k < 256; k++) assert(rb_dsnap_bind_class(k) == RB_DSNAP_BIND_UNKNOWN);
++    { unsigned reads = 0; for (unsigned k = 0; k < 256; k++) reads += rb_dsnap_bind_class(k) == RB_DSNAP_BIND_READ; assert(reads == 24); }
++    {   // two copies kept: depth A (serial 11, backing [0x100000, 0x200000)) and depth B (serial 12, [0x400000, 0x480000))
++        rb_dsnap_slot m[RB_DSNAP_SLOTS], z[RB_DSNAP_SLOTS];
++        #define RB_T_FILL() do { memset(m, 0, sizeof m); rb_dsnap_cache_publish(m, 0, 11, 0x100000, 0x200000, 0xa0, 0xb0, 0, 0, 1, 0, 1); \
++                                 rb_dsnap_cache_publish(m, 1, 12, 0x400000, 0x480000, 0xa1, 0xb1, 0, 0, 1, 0, 2); } while (0)
++        #define RB_T_VALID(i) (m[i].depth_valid || m[i].stencil_valid)
++        // ① nothing written, or writes elsewhere (a colour image, a storage buffer in another pool): both kept
++        RB_T_FILL(); assert(rb_dsnap_cache_stale_dispatch(m, NULL, 0, 0) == 2 && RB_T_VALID(0) && RB_T_VALID(1));
++        rb_dsnap_write far[] = {{21, 0x800000, 0x100000}, {0, 0x900000, 0x4000}, {22, 0x200000, 0x200000}};   // the third one ends where B begins and begins where A ends
++        RB_T_FILL(); assert(rb_dsnap_cache_stale_dispatch(m, far, 3, 0) == 2 && RB_T_VALID(0) && RB_T_VALID(1));
++        // ② an image that is the depth texture itself: that copy goes, the other stays
++        rb_dsnap_write self[] = {{11, 0x100000, 0x100000}};
++        RB_T_FILL(); assert(rb_dsnap_cache_stale_dispatch(m, self, 1, 0) == 1 && !RB_T_VALID(0) && RB_T_VALID(1));
++        // ③ another texture over the same backing bytes (one byte is enough), and a storage buffer range over them
++        rb_dsnap_write alias[] = {{31, 0x1fffff, 1}}, sbuf[] = {{0, 0x47ffff, 0x10}};
++        RB_T_FILL(); assert(rb_dsnap_cache_stale_dispatch(m, alias, 1, 0) == 1 && !RB_T_VALID(0) && RB_T_VALID(1));
++        RB_T_FILL(); assert(rb_dsnap_cache_stale_dispatch(m, sbuf, 1, 0) == 1 && RB_T_VALID(0) && !RB_T_VALID(1));
++        // ④ an image with no backing address overlaps everything; so does a storage buffer with no address or no size, an unknown binding, a list too long or missing
++        rb_dsnap_write nomem[] = {{41, 0, 0x1000}}, noaddr[] = {{0, 0, 0x1000}}, nosize[] = {{0, 0x900000, 0}}, noextent[] = {{41, 0, 0}}, sized0[] = {{42, 0x900000, 0}};
++        RB_T_FILL(); assert(rb_dsnap_cache_stale_dispatch(m, nomem, 1, 0) == 0 && !RB_T_VALID(0) && !RB_T_VALID(1));
++        RB_T_FILL(); assert(rb_dsnap_cache_stale_dispatch(m, noaddr, 1, 0) == 0 && !RB_T_VALID(0) && !RB_T_VALID(1));
++        RB_T_FILL(); assert(rb_dsnap_cache_stale_dispatch(m, nosize, 1, 0) == 0 && !RB_T_VALID(0) && !RB_T_VALID(1));
++        RB_T_FILL(); assert(rb_dsnap_cache_stale_dispatch(m, noextent, 1, 0) == 0 && !RB_T_VALID(0) && !RB_T_VALID(1));   // an image of no known size: no extent to compare
++        RB_T_FILL(); assert(rb_dsnap_cache_stale_dispatch(m, sized0, 1, 0) == 0 && !RB_T_VALID(0) && !RB_T_VALID(1));
++        RB_T_FILL(); assert(rb_dsnap_cache_stale_dispatch(m, far, 3, 1) == 0 && !RB_T_VALID(0) && !RB_T_VALID(1));
++        RB_T_FILL(); assert(rb_dsnap_cache_stale_dispatch(m, far, RB_DSNAP_WRITES + 1, 0) == 0 && !RB_T_VALID(0));
++        RB_T_FILL(); assert(rb_dsnap_cache_stale_dispatch(m, NULL, 1, 0) == 0 && !RB_T_VALID(0));
++        {   // exactly RB_DSNAP_WRITES writes is a list (all elsewhere: both kept); the same serial with its bytes elsewhere still names the texture;
++            //   a copy whose backing range is not known goes with any write that has an extent
++            rb_dsnap_write full[RB_DSNAP_WRITES]; for (int i = 0; i < RB_DSNAP_WRITES; i++) full[i] = (rb_dsnap_write){0, 0x900000ull + 0x1000ull * (unsigned)i, 0x800};
++            RB_T_FILL(); assert(rb_dsnap_cache_stale_dispatch(m, full, RB_DSNAP_WRITES, 0) == 2 && RB_T_VALID(0) && RB_T_VALID(1));
++            rb_dsnap_write moved[] = {{12, 0xc00000, 0x1000}};
++            RB_T_FILL(); assert(rb_dsnap_cache_stale_dispatch(m, moved, 1, 0) == 1 && RB_T_VALID(0) && !RB_T_VALID(1));
++            RB_T_FILL(); m[0].lo = m[0].hi = 0; assert(rb_dsnap_cache_stale_dispatch(m, far, 3, 0) == 1 && !RB_T_VALID(0) && RB_T_VALID(1));
++        }
++        // ⑤ unknown is exactly the rule before this patch (every slot), and the kept case never touches a slot's fields
++        RB_T_FILL(); memcpy(z, m, sizeof z); rb_dsnap_cache_stale_all(z); rb_dsnap_cache_stale_dispatch(m, NULL, 0, 1); assert(!memcmp(m, z, sizeof m));
++        RB_T_FILL(); memcpy(z, m, sizeof z); rb_dsnap_cache_stale_dispatch(m, far, 3, 0); assert(!memcmp(m, z, sizeof m));
++        // ⑥ every list of up to three writes drawn from eight candidates: a slot stays valid exactly when no write names its serial or overlaps its range
++        rb_dsnap_write c[8] = {{11, 0x100000, 0x100000}, {12, 0x400000, 0x80000}, {21, 0x800000, 0x1000}, {0, 0x180000, 0x100}, {0, 0x47f000, 0x2000}, {0, 0xa00000, 0x100}, {51, 0x0ff000, 0x1001}, {52, 0x300000, 0x100000}};
++        const int hits[8][2] = {{1, 0}, {0, 1}, {0, 0}, {1, 0}, {0, 1}, {0, 0}, {1, 0}, {0, 0}};
++        unsigned lists = 0;
++        for (int a = 0; a < 9; a++) for (int b = 0; b < 9; b++) for (int d = 0; d < 9; d++) {
++            rb_dsnap_write wl[3]; int nw = 0, ha = 0, hb = 0, pick[3] = {a, b, d};
++            for (int i = 0; i < 3; i++) if (pick[i] < 8) { wl[nw++] = c[pick[i]]; ha |= hits[pick[i]][0]; hb |= hits[pick[i]][1]; }
++            RB_T_FILL(); assert(rb_dsnap_cache_stale_dispatch(m, wl, nw, 0) == !ha + !hb && RB_T_VALID(0) == !ha && RB_T_VALID(1) == !hb); lists++;
++        }
++        printf("Dispatch writes against two kept depth copies: %u write lists\n", lists);
++        #undef RB_T_FILL
++        #undef RB_T_VALID
++    }
+     puts("t_rb_dsnap_rule: ok");
+     return 0;
+ }
