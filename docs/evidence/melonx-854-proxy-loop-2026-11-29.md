@@ -385,12 +385,18 @@ antérieur et sert de référence sur le même binaire) :
   (`RegisterHostCallbackOnSyncpoint`, `WaitOnSyncpointForHost`), que `SurfaceFlinger` utilise pour le fence d'image
   et pour l'acquisition faite par `Window.Present` sur le fil GPU ; seul le jeu voit l'incrément à sa publication.
 
-Contre-expertise du lot pendant son écriture (trois défauts corrigés avant livraison) :
+Contre-expertise du lot pendant son écriture (trois défauts corrigés avant livraison, un quatrième après sa première
+compilation standard) :
 1. première version : le fence de présentation attendait aussi la fin de la copie — présentation et libération
    du tampon d'image retardées de la latence GPU, ce qui annulait le gain dans un pipeline borné par ses latences ;
 2. vue « hôte » ajoutée pour le rappel d'image seul : `Window.Present` attend ce même fence de façon bloquante sur
    le fil GPU, qui est le seul à publier — 3 s de gel par image, évités par `WaitOnSyncpointForHost` ;
-3. une réponse « signalé » n'était pas mémorisée entre deux interrogations rapprochées (publication retardée d'un tour).
+3. une réponse « signalé » n'était pas mémorisée entre deux interrogations rapprochées (publication retardée d'un tour) ;
+4. `CallHostWaiters` sortait sans verrou quand aucun rappel hôte n'était inscrit : un rappel d'image inscrit pendant
+   un incrément concurrent pouvait être perdu jusqu'à l'incrément suivant (une image de retard). Sonde de
+   concurrence sur l'assemblage GPU préparé : 125 rappels perdus sur 200 000 avant correction, 0 sur 200 000 après ;
+   le test en fait 50 000 (≈ 31 pertes attendues avec le défaut). Corrigé avant tout IPA ; la ligne G ci-dessous
+   donne la compilation standard de la version corrigée.
 
 Vérifié sur l'hôte (`test/melonx_readback_fence_queue_test.py`, reçu
 [readback-fence-queue-checks.json](melonx-854-proxy-loop/readback-fence-queue-checks.json), préparation finale
@@ -398,7 +404,8 @@ prouvée égale au contrôle plus l'adaptateur) :
 - file : 21 scénarios, 159 contrôles sur les régions compilées de `GpuContext`, `CounterCache`, `GPFifo`,
   `ThreedClass` (ordre, rapports, borne d'âge, repli, vidages, soumission bornée à 4 ms, vue hôte, journal) et sur
   les deux blocs écrits dans `SurfaceFlinger.cs` ;
-- gestionnaire : 18 contrôles sur le vrai `SynchronizationManager` de l'assemblage GPU préparé (vues hôte et invité) ;
+- gestionnaire : 19 contrôles sur le vrai `SynchronizationManager` de l'assemblage GPU préparé (vues hôte et invité,
+  aucun rappel hôte perdu sur 50 000 inscriptions concurrentes d'un incrément) ;
 - fences : 45 contrôles sur un **périphérique Vulkan réel** (llvmpipe) avec l'assemblage Vulkan préparé — fence non
   soumise, signalée, tenue par un lecteur (réponse immédiate, jamais d'attente), consommée ; ≈ 125–170 ns par
   question sur l'hôte ;
