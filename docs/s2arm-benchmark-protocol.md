@@ -117,6 +117,12 @@ Appliquer ce protocole à Mario Kart World puis aux jeux `04007EF01F8AE000` et
 aussi vitesse du jeu, commandes, rendu, son, sauvegarde, arrêt et reprise. Une
 compilation seule ne valide aucune de ces observations sur iPhone.
 
+Garde de cadence (moteur 0641 ou plus récent) : `python3 tools/s2arm_a18pro/check_gpu_hold.py host.log`
+échoue quand, dans plus d'un quart des fenêtres chargées, le GPU attend du travail
+déjà soumis sans être saturé (signature de la course MKW de l'IPA 857 : 7 fenêtres
+sur 7). La passer sur chaque journal MKW avant de conclure sur un lot qui touche
+la soumission, la présentation ou les priorités de fils.
+
 Chaque bilan indique **corrigé**, **compilé**, **livré**, **observé** séparément.
 L’IPA reste privée selon la recette standard. Les journaux bruts privés ne sont
 pas ajoutés au dépôt. Seuls des agrégats anonymisés et identités vérifiées y vont.
