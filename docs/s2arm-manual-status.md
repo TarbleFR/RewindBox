@@ -73,7 +73,7 @@
 - [Pareto, fiches, classement et protocole](evidence/s2arm-fps-heat-ram-0639-0647.md#5-lot-0654-0657--pareto-du-travail-obligatoire-copies-de-profondeur) · [registre](../build-utils/s2arm/engine/README.md#0654-0657---travail-gpu-obligatoire--copies-de-profondeur-gardées-30-novembre).
 - Deux relectures indépendantes : un défaut bloquant de compilation (0654) et des défauts de sûreté de 0655 (GL, plan stencil, tampon en erreur, pool non partagé), tous corrigés. La vérification des corrections par un troisième lecteur n'a trouvé aucun bloquant ; ses remarques mineures sont corrigées. Reste une fenêtre d'une à deux images après une erreur GPU, documentée. Compilation iPhoneOS verte (run 46469644374), moteur épinglé et livré dans l'IPA privée 857 ([run 46473373449](https://github.com/TarbleFR/RewindBox/actions/runs/46473373449), [reçu](evidence/rewind857/delivery.json)). Aucune mesure iPhone ; score inchangé.
 
-## IPA 857 observée, lot 0658-0661 (30 novembre, source)
+## IPA 857 observée, lot 0658-0661 (30 novembre, compilé et épinglé pour l'IPA 859)
 
 - Retour du mainteneur sur la 857 : aucun changement perçu, MKW de nouveau à 30 i/s en course.
 - Journaux 857 : en course le GPU calcule 11,7-12,8 ms par image et attend 13,9-17,6 ms du travail déjà soumis ; le jeu dort 15,6 ms sur la barrière de l'image (3,9 ms avec un moteur antérieur à 0524, à 38-52 i/s). Le fil de soumission est devenu plus rapide que le démarrage des tampons sur le GPU. Zelda et Fire Emblem sont limités par le calcul GPU (31-40 ms par image), pas par cette attente.
@@ -82,6 +82,7 @@
 - GPU de Zelda et de Fire Emblem : saturé (853-903 ms/s) à la taille de scène minimale, 29-38 et 31-35 ms par image, dans la plage du GPU bridé du diagnostic 830 ; non prouvé, la sonde étant coupée dès l'état Fair depuis 0544. 0661 la reprend une fois par ligne. Aucun temps GPU par passe dans les journaux ; réductions de l'amont du 26 novembre ni relues ni portées.
 - Mémoire de MKW : `tex_release` et `mem_map_limit` des fiches nxnative sont absents de ce moteur ; lot mémoire à ouvrir sur demande.
 - [Analyse et preuve attendue](evidence/s2arm-fps-heat-ram-0639-0647.md#6-ipa-857--course-mkw-à-30-is-lot-0658-0661) · [registre](../build-utils/s2arm/engine/README.md#0658-0661---ipa-857--le-gpu-attend-du-travail-déjà-soumis-les-fichiers-de-256-mo-jamais-pris-30-novembre) · garde `tools/s2arm_a18pro/check_gpu_hold.py`.
+- Compilation iPhoneOS verte sous macOS 15 et 26 ([run 46504165737](https://github.com/TarbleFR/RewindBox/actions/runs/46504165737), `8a933817`), moteur épinglé (sha256 `9b744ab2f1e6…`).
 - Le mode par lots n'est exécuté par aucun banc ; borne du gain 45-55 i/s dans cette scène, 60 i/s tenus non attendus de ce seul lot. Aucune mesure iPhone ; score inchangé.
 
 ## GPU — état et points ouverts
