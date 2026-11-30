@@ -2476,13 +2476,22 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       nw_path_monitor_set_update_handler(network, ^(nw_path_t path) {
         DolphinInternalBridgePlugin* bridge = weakNetworkOwner;
         if (!bridge || !bridge.wiimmfiSession || bridge.dolphinController != owner || bridge.stopInProgress) return;
-        const int route = nw_path_get_status(path) == nw_path_status_satisfied ?
+        // iOS updates the path while the game connects (a VPN such as
+        // LocalDevVPN, Wi-Fi assist, interface churn). Stopping Dolphin then
+        // waited on an emulation thread blocked in a network call and the app
+        // was terminated on entering Nintendo WFC. The game reports a lost
+        // connection itself; the session only records coarse route states.
+        const BOOL satisfied = nw_path_get_status(path) == nw_path_status_satisfied;
+        const int route = satisfied ?
             1 + (nw_path_uses_interface_type(path, nw_interface_type_wifi) ? 2 : 0) +
-            (nw_path_uses_interface_type(path, nw_interface_type_cellular) ? 4 : 0) : 0;
-        if (route == 0 || (previousRoute >= 0 && previousRoute != route)) {
-          [bridge stopRuntimeWithReason:@"wiimmfi_network_changed"];
-          return;
-        }
+            (nw_path_uses_interface_type(path, nw_interface_type_cellular) ? 4 : 0) +
+            (nw_path_uses_interface_type(path, nw_interface_type_other) ? 8 : 0) +
+            (nw_path_uses_interface_type(path, nw_interface_type_wired) ? 16 : 0) : 0;
+        if (route == previousRoute) return;
+        DOLAppendJSONLog(bridge.activeLogPath ?: @"", @"wiimmfi.network_path",
+            satisfied ? @"Network path updated during the online session; the game keeps running."
+                      : @"No network path during the online session; the game keeps running.",
+            @{ @"route" : @(route), @"previousRoute" : @(previousRoute) });
         previousRoute = route;
       });
       nw_path_monitor_start(network);

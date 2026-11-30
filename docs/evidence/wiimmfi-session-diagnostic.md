@@ -1,5 +1,23 @@
 # Wiimmfi et Mario Kart Wii sur iPhone
 
+## IPA 856 : arrêt en entrant dans Nintendo WFC et parcours simplifié (30 novembre 2026)
+
+Observé sur iPhone avec l’IPA 856 (journaux Dolphin et application fournis) : `wiimmfi.patch_applied` à 11:43:59, jeu soumis à 11:44:00. En validant l’écran Nintendo WFC, 26 s plus tard, le bridge demande l’arrêt (`session.stop_requested`, raison `wiimmfi_network_changed`). Le journal s’arrête ensuite sur `cleanup.core_join.begin` : l’attente du thread d’émulation ne se termine pas. Le journal de l’application montre un nouveau démarrage de RewindBox juste après « Game started » : l’application a été arrêtée puis relancée, et non mise en arrière-plan. Aucun rapport de plantage n’accompagne ces journaux.
+
+Cause : le moniteur `nw_path` de la session en ligne arrêtait Dolphin dès qu’iOS signalait une autre route (bits Wi-Fi/cellulaire) ou une absence de réseau. iOS peut signaler une telle mise à jour quand le jeu commence à se connecter : VPN (LocalDevVPN), assistance Wi-Fi, changement d’interface. L’origine exacte n’est pas dans les journaux. Arrêter Dolphin pendant que le jeu est dans un appel réseau fait attendre le thread d’émulation, appel DNS bloquant par exemple.
+
+Correction du bridge, non livrée : un changement de route est seulement consigné (`wiimmfi.network_path`, bits Wi-Fi, cellulaire, VPN/autre et filaire) ; la session continue et le jeu signale lui-même une perte de connexion. L’arrêt en arrière-plan est inchangé.
+
+Parcours simplifié, demandé par l’utilisateur :
+
+- sans NAND, Wiimmfi reste désactivé ; l’import de la NAND (**Préparer ma Wii**) active les services en ligne et prépare toute la bibliothèque Wii ;
+- un jeu importé dans Dolphin est préparé à l’import ; **Jouer** prépare encore un jeu ajouté autrement, puis démarre en ligne sans aucune question ;
+- préparation automatique : un Mario Kart Wii d’origine reçoit le patch RewindBox en mémoire à chaque lancement en ligne ; une image déjà patchée pour Wiimmfi est reconnue (`detectedWiimmfi`) et démarre telle quelle. Le choix suit le contenu du fichier à chaque lancement ; le Core revérifie l’original avant de patcher, sans empreinte SHA-256 de toute l’image ;
+- les autres jeux démarrent hors ligne et la session en donne la raison ; une copie préparée avec le patcher officiel se déclare toujours dans les réglages Wiimmfi du jeu ;
+- Core inchangé : l’ABI 8 de l’IPA 856 suffit ; la prochaine IPA doit embarquer ce bridge et ce Flutter.
+
+Contrôles : analyse Flutter sans problème ; tests Wiimmfi (10) et menu Wii (4) réussis, réécrits pour la préparation automatique (import de NAND, lancement, bibliothèque, panneau). Échecs antérieurs inchangés, reproduits sans ces changements : `dolphin_import_ui_test` (2) et `storage_log_rotation_test` (2). Le blocage de l’attente du thread d’émulation n’est pas reproduit ici : quitter le jeu pendant une résolution DNS lente peut encore attendre sa fin.
+
 ## Patcher intégré pour Mario Kart Wii (30 novembre 2026, ABI 8)
 
 Demande : installer le patcher dans RewindBox, sans ordinateur. **Préparer avec RewindBox** enregistre un Mario Kart Wii **d’origine** (PAL `RMCP01`, USA `RMCE01`, Japon `RMCJ01`, Corée `RMCK01`). À chaque lancement en ligne, le Core lit `main.dol` et `rel/StaticR.rel`, patche des copies en mémoire et démarre un disque virtuel construit par le `DirectoryBlob` de Dolphin, comme un démarrage Riivolution. Le fichier du joueur n’est jamais écrit ; hors ligne, le jeu reste l’original. Une image déjà patchée par le patcher officiel est reconnue et suit la déclaration existante.
@@ -107,9 +125,9 @@ Le format Riivolution est prévu dans le Core pour des modifications de disque s
 
 ## Validation iPhone 16 Pro Max
 
-Une future IPA autorisée doit contenir le Core ABI 8 et ce bridge/Flutter ; un push Git ne modifie pas l’application installée.
+Une future IPA autorisée doit contenir le Core ABI 8 (celui de l’IPA 856) et ce bridge/Flutter ; un push Git ne modifie pas l’application installée. En entrant dans Nintendo WFC, la session ne doit plus se fermer ; un changement de réseau apparaît seulement dans le journal (`wiimmfi.network_path`).
 
-1. Fermer Dolphin. Ouvrir la fiche de Mario Kart Wii et appuyer sur **Jouer**. Services activés, console prête et jeu non enregistré : avec une image **d’origine**, le panneau Wiimmfi s’ouvre sur **Préparer avec RewindBox** ; confirmer, attendre l’empreinte, le jeu démarre en ligne avec le patch appliqué en mémoire. Avec une copie déjà préparée par le patcher officiel, il s’ouvre sur « Déclarer cette image préparée ». « Lancer hors ligne » démarre sans réseau et n’est plus demandé pour ce jeu ; **Paramètres du Jeu → Gérer → Wiimmfi** reste disponible.
+1. Fermer Dolphin. Importer la NAND (**Wii → Wiimmfi → Préparer ma Wii**) : les services en ligne s’activent et Mario Kart Wii (d’origine ou déjà patché) est préparé ; un jeu importé ensuite l’est à l’import. Appuyer sur **Jouer** : le jeu démarre en ligne sans question, avec le patch appliqué en mémoire pour une image d’origine. **Paramètres du Jeu → Gérer → Wiimmfi** montre « Jeu préparé » ou, pour un autre jeu, permet de déclarer une copie préparée avec le patcher officiel.
 2. En jeu, la ligne du haut commence par « Wiimmfi · ». Une ligne « Hors ligne : … » qui apparaît quand le jeu tente Nintendo WFC donne la raison ; le code du jeu est alors 50130.
 3. Choisir Nintendo WFC et lire la ligne : chaque étape porte ✓ (réponse reçue), … (en attente) ou ✗ (échec). La première étape restée sur … ou ✗ est celle où le jeu bloque. « Domaine Nintendo d’origine contacté » : image non patchée pour Wiimmfi.
 4. Noter le premier code d’erreur affiché. Après la fermeture du jeu : **Aide et réglages avancés → Lancer le diagnostic réseau**, puis saisir le code et **Exporter le diagnostic Wiimmfi**. Transmettre seulement le code et ce JSON, jamais un dump, une clé ou un journal.
