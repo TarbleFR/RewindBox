@@ -103,8 +103,9 @@ var experiments=EmbeddedGraphicsSettings.Parse("{\"occlusionQuerySync\":true,\"r
 // adapt_adaptive_compile_worker: the second compile worker is off by default and only an explicit true turns it on.
 Check(!defaults.SecondCompileWorker&&!experiments.SecondCompileWorker);
 Check(EmbeddedGraphicsSettings.Parse("{\"secondCompileWorker\":true}").SecondCompileWorker&&!EmbeddedGraphicsSettings.Parse("{\"secondCompileWorker\":false}").SecondCompileWorker);
-// adapt_readback_fence_queue: on unless a configuration says false (the escape hatch and same-build reference).
-Check(defaults.ReadBackFences&&EmbeddedGraphicsSettings.Parse("{}").ReadBackFences&&EmbeddedGraphicsSettings.Parse("{\"readBackFences\":true}").ReadBackFences&&!EmbeddedGraphicsSettings.Parse("{\"readBackFences\":false}").ReadBackFences);
+// adapt_readback_fence_queue was withdrawn (IPA 856): "readBackFences" still parses as a boolean and changes nothing.
+EmbeddedGraphicsSettings.Parse("{\"readBackFences\":true}");EmbeddedGraphicsSettings.Parse("{\"readBackFences\":false}");
+try{EmbeddedGraphicsSettings.Parse("{\"readBackFences\":1}");Check(false);}catch(InvalidOperationException){Check(true);}
 Check(!EmbeddedGraphicsSettings.Parse("{}").OcclusionQuerySync);
 string identityFile=System.IO.Path.GetTempFileName();try{
 GameInfoLoader.NextTitle="0100f7e00c70e000";Check(Library.TestHogwarts(identityFile));

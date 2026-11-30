@@ -73,7 +73,7 @@ ORDER = ('adapt_pipeline_warmup_parity', 'adapt_device_short_trim', 'adapt_molte
          'adapt_render_thread_compile_relief', 'adapt_guest_start_during_shader_load', 'adapt_shader_code_table_load',
          'adapt_variant_journal_capacity', 'adapt_jit_arena_usage_journal',
          'adapt_bgc_suspension_pending', 'adapt_shader_cache_parallel_read', 'adapt_descriptor_pool_capacity', 'adapt_pipeline_probe_contention', 'adapt_hogwarts_steady_path', 'adapt_cache_fence_efficiency', 'adapt_restore_hogwarts_warmup', 'adapt_hogwarts_853_stability', 'adapt_replay_active_programs', 'adapt_audio_catchup_bounds', 'adapt_array_snapshot_classes', 'adapt_tracking_delegates', 'adapt_replay_budget_accounting', 'adapt_adaptive_compile_worker',
-         'adapt_readback_fence_queue', 'adapt_gpu_flush_attribution')
+         'adapt_gpu_flush_attribution')
 
 
 def sha(path: Path) -> str:

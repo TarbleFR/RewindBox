@@ -33,9 +33,16 @@ two timestamps per GPU-thread flush action (rare); a log line at most 8 times pe
 
 Expected on the device: in a slow regime, "GPU-thread texture flush #k" lines name the DMA access and the texture,
 and the totals rise with syncInvoke. Then the fix can be chosen (a GPU-side copy for that access, or keeping that
-texture out of the guest path), measured against these counts. Not measured on an iPhone. Applied after
-adapt_readback_fence_queue (DmaClass.cs is its post-image). Rollback: drop this adapter from prepare_embedded.py and
-ORDER. Fail closed on drift.
+texture out of the guest path), measured against these counts. Not measured on an iPhone.
+
+IPA 856 / Core bf244dc5 (private journals, pid 4389): 67 GPU-thread flushes for 250 ms in the whole session (the 855
+slow regime did not recur: texFlushAction 2-205 ms per window). One line printed the access size as an unsigned
+wrap (flush #2, a DMA destination write at +1024 of a 512-byte texture: "size 18446744073709551104"): the tracking
+handed the flush a range that starts past the end it gives, i.e. memory beside the texture that shares its tracked
+page. The size is now printed signed (-512), which names that false sharing as such.
+adapt_readback_fence_queue, after which this adapter was first applied, was withdrawn on IPA 856 (phase 4): DmaClass.cs
+is the file the adapters before it leave, the pre-image that adapter had. Rollback: drop this adapter from
+prepare_embedded.py and ORDER. Fail closed on drift.
 """
 import hashlib
 from adapt_session import once
@@ -44,8 +51,8 @@ GROUP = 'src/Ryujinx.Graphics.Gpu/Image/TextureGroup.cs'
 DMA = 'src/Ryujinx.Graphics.Gpu/Engine/Dma/DmaClass.cs'
 BASELINE = {
     GROUP: '29a97b9d6cba365ad0eaa9e031aedff0fc6003d9424e4e29ad972950d4269616',
-    # adapt_readback_fence_queue's post-image.
-    DMA: '317f07ad4e6c8ab0aceac3a7cf8aad6892fe57c60c1872c2ebb40a4435d92b56',
+    # The preparation before this adapter (the pre-image adapt_readback_fence_queue had; withdrawn on IPA 856).
+    DMA: 'aad588c48efa33612b3b75dbd283fdf73d8b6fe356a9fc636b611749c1724667',
 }
 
 COUNTERS_OLD = '''        public static long ReadBackGpuThreadFlushes;
@@ -123,7 +130,7 @@ COUNTERS_NEW = '''        public static long ReadBackGpuThreadFlushes;
                     $"{elapsed * 1000.0 / System.Diagnostics.Stopwatch.Frequency:F1} ms, {GuestAccessName(site)}; " +
                     $"{info.FormatInfo.Format} {info.Target} {info.Width}x{info.Height}x{info.DepthOrLayers} levels {info.Levels} " +
                     $"{(info.IsLinear ? "linear stride " + info.Stride : "block-linear gobY " + info.GobBlocksInY)} size {Storage.Size}; " +
-                    $"access {offset} size {size}; read-back target {ReadBackTarget} (adapt_gpu_flush_attribution)");
+                    $"access {offset} size {(long)size}; read-back target {ReadBackTarget} (adapt_gpu_flush_attribution)");
             }
         }
 '''

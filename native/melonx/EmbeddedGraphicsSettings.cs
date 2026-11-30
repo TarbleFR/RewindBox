@@ -34,10 +34,6 @@ internal sealed class EmbeddedGraphicsSettings
     // A second background pipeline compile worker, admitted by thermal state, memory headroom and load (Hogwarts Legacy
     // only; adapt_adaptive_compile_worker). Off until a device session shows its thermal and frame-time effect.
     internal bool SecondCompileWorker;
-    // The syncpoint increment that follows a read-back into a buffer waits for that read-back, as the console's fence does
-    // (Hogwarts Legacy only; adapt_readback_fence_queue). On unless a configuration says false: the escape hatch, and the
-    // reference of a same-build comparison.
-    internal bool ReadBackFences = true;
 
     internal static EmbeddedGraphicsSettings Parse(string text)
     {
@@ -52,7 +48,9 @@ internal sealed class EmbeddedGraphicsSettings
                 case "occlusionQuerySync": settings.OcclusionQuerySync = property.Value.GetBoolean(); break;
                 case "relaxQueryFlushing": settings.RelaxQueryFlushing = property.Value.GetBoolean(); break;
                 case "secondCompileWorker": settings.SecondCompileWorker = property.Value.GetBoolean(); break;
-                case "readBackFences": settings.ReadBackFences = property.Value.GetBoolean(); break;
+                // Retired with adapt_readback_fence_queue (refuted on IPA 856): still a boolean, so a configuration that names
+                // it keeps loading; it changes nothing.
+                case "readBackFences": _ = property.Value.GetBoolean(); break;
                 case "aspectRatio":
                     settings.Aspect = (AspectRatio)property.Value.GetInt32();
                     if (!Enum.IsDefined(settings.Aspect.Value)) throw new ArgumentException("Unsupported aspect ratio.");
