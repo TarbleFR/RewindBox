@@ -131,6 +131,7 @@ from adapt_draw_wait_lanes import BASELINE as C772_DRAW_WAIT_LANES  # noqa: E402
 # whole-buffer copies of mirror data are counted in BufferHolder.cs, a file changed already; no gate of its own (the
 # final GPU build of fragmented-reads binds it, as it does every changed GPU file).
 from adapt_mirror_copy_journal import BASELINE as C772_MIRROR_COPY_JOURNAL  # noqa: E402
+from adapt_guest_flush_wait_attribution import BASELINE as P856_GUEST_FLUSH_WAITS  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -420,7 +421,10 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            {'src/Ryujinx.HLE/HOS/Kernel/SupervisorCall/Syscall.cs'} |
            # After IPA 771: the shader cache loader (adapt_shader_load_binary_release; DiskCacheHostStorage.cs is changed already).
            {'src/Ryujinx.Graphics.Gpu/Shader/DiskCache/ParallelDiskCacheLoader.cs'} | set(STREAMING_MEMORY) | set(BUFFER_MIRRORS) | set(CACHED_STAGES) | {DESCRIPTOR_POOL_MANAGER} | set(CHEAT_REPORT) | {'src/Ryujinx.Library/EmbeddedGraphicsSettings.cs'} |
-           {SERVICE_CREATOR, 'src/Ryujinx.Library/EmbeddedAddons.cs', 'src/Ryujinx.Library/EmbeddedSessionCoordinator.cs'})
+           {SERVICE_CREATOR, 'src/Ryujinx.Library/EmbeddedAddons.cs', 'src/Ryujinx.Library/EmbeddedSessionCoordinator.cs'} |
+           # IPA 856 (phase 4): the guest flush wait attribution (BufferModifiedRangeList.cs changed for the first time in
+           # this plan; Buffer.cs and TextureGroupHandle.cs changed already).
+           set(P856_GUEST_FLUSH_WAITS))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -787,7 +791,8 @@ if not args.helpers_only:
                     'src/Ryujinx.Memory/DualMappedJitAllocator.cs', C826_GUEST_STORAGE})
     # IPA 854 phase 2: the three array set commands, the memory tracker and the texture group handle (156).
     CHANGES.update({'src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs', 'src/Ryujinx.Graphics.GAL/Multithreading/Commands/ImageArray/ImageArraySetImagesCommand.cs', 'src/Ryujinx.Memory/Tracking/MemoryTracking.cs', 'src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetTexturesCommand.cs', 'src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetSamplersCommand.cs'})
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 156 and
+    # IPA 856 (phase 4): BufferModifiedRangeList.cs (adapt_guest_flush_wait_attribution) (157).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 157 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -984,7 +989,10 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_adaptive_compile_worker.py',
                                                      # IPA 855: attribution of the texture flushes the GPU thread waits for
                                                      # (adapt_readback_fence_queue, delivered with it, withdrawn on IPA 856).
-                                                     'build-utils/melonx/adapt_gpu_flush_attribution.py'} and
+                                                     'build-utils/melonx/adapt_gpu_flush_attribution.py',
+                                                     # IPA 856: attribution of the waits made before reading back what the
+                                                     # GPU wrote (buffers and textures, per thread; page sharing).
+                                                     'build-utils/melonx/adapt_guest_flush_wait_attribution.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1064,9 +1072,10 @@ if not args.helpers_only:
     # seven other files they edit are members already.
     # After IPA 854: two adapters join them (297); the two files they edit are members already.
     # IPA 854 phase 2: two adapters join them (299); the ten files they edit are members already.
-    # IPA 855 (phase 3): two adapters join them (303). IPA 856 (phase 4): adapt_readback_fence_queue leaves them (302);
-    # its ten files are back to the bytes the adapters before it leave, still members (other adapters edit them).
-    check(len(frozen['preparationInputs']) == 302 and len(frozen['preparedMembers']) == 250, 'Wrong final composition')
+    # IPA 855 (phase 3): two adapters join them (303). IPA 856 (phase 4): adapt_readback_fence_queue leaves them, its ten
+    # files back to the bytes the adapters before it leave (still members: other adapters edit them), and
+    # adapt_guest_flush_wait_attribution joins them (303); its four files are members already.
+    check(len(frozen['preparationInputs']) == 303 and len(frozen['preparedMembers']) == 250, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
