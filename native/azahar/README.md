@@ -538,8 +538,18 @@ Vérifié pour la sixième série (30 novembre 2026, hôte Linux x86-64) :
 - banc Vulkan sur lavapipe (Mesa 25.2, llvmpipe) avec les SPIR-V réels (`blit_color.comp`, `blit_color.frag`,
   `full_screen_triangle.vert`) : 170 cas identiques au bit près à `vkCmdBlitImage` NEAREST, aucun texel modifié
   hors du rectangle par le calcul ; RGBA4 non exécuté (format absent de lavapipe).
-Non vérifié : compilation iOS de cette série (job `source-cores` du commit), traduction MSL par MoltenVK du shader
-de calcul (mêmes constructions que `vulkan_d24s8_to_rgba8.comp`, déjà traduit sur iPhone), image et FPS sur iPhone.
+- traduction SPIR-V → MSL du shader de calcul par SPIRV-Cross à la révision qu'embarque MoltenVK 1.2.8
+  (`de0e72a0`, `--msl --msl-version 20400 --msl-ios`) : réussie, signe entier par l'assistant `sign` de SPIRV-Cross,
+  `source.read(…, 0)` et `dest.write(…)` (la compilation MSL elle-même se fait sur l'iPhone, à la création du
+  pipeline au démarrage du cœur).
+Compilation iOS de la sixième série : run
+[46370113180](https://github.com/TarbleFR/RewindBox/actions/runs/46370113180) (commit `90431ef9`, Xcode 26.3, job
+`source-cores`), réussi ; artefact `LibretroCores-90431ef9fec1db9fd1733b331c54fce48e634cd1` (id 15354269782,
+56 507 595 octets, `sha256:dbb6006e…1542`, expire le 14 décembre). `azahar_libretro` :
+`6317cd09b23f1dc270f518c9985ce864f5640979164d1317106a5af494e4152f`, 17 088 480 octets, arm64 iOS 14.0, interface
+JIT 1. DeSmuME `8d7b9236…`, Beetle PSX HW `fbe2270f…` et Beetle PSX `743ea699…` identiques au bit près au run
+46315840790 (`49712f63`) : les autres cœurs ne changent pas.
+Non vérifié : image et FPS sur iPhone (aucune IPA).
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
