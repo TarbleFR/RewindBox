@@ -4669,6 +4669,161 @@ index b10fd4d..9535e73 100644
  private:
      const Instance& instance;
      // Color, Depth, ColorMSAA, DepthMSAA
+diff --git a/src/video_core/shader/generator/glsl_fs_shader_gen.cpp b/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
+index 972a248..800378b 100644
+--- a/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
++++ b/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
+@@ -183,7 +183,9 @@ vec4 secondary_fragment_color = vec4(0.0);
+     if (config.framebuffer.shadow_rendering) {
+         WriteShadow();
+     } else {
+-        out += "gl_FragDepth = depth;\n";
++        if (config.framebuffer.ReplacesDepth(profile.has_minus_one_to_one_range)) {
++            out += "gl_FragDepth = depth;\n";
++        }
+         // Round the final fragment color to maintain the PICA's 8 bits of precision
+         out += "combiner_output = byteround(combiner_output);\n";
+         WriteBlending();
+diff --git a/src/video_core/shader/generator/pica_fs_config.cpp b/src/video_core/shader/generator/pica_fs_config.cpp
+index 537b9be..773b4af 100644
+--- a/src/video_core/shader/generator/pica_fs_config.cpp
++++ b/src/video_core/shader/generator/pica_fs_config.cpp
+@@ -2,6 +2,7 @@
+ // Licensed under GPLv3 or any later version
+ // Refer to the LICENSE.txt file included.
+ 
++#include "video_core/pica_types.h"
+ #include "video_core/shader/generator/pica_fs_config.h"
+ 
+ namespace Pica::Shader {
+@@ -17,6 +18,9 @@ FramebufferConfig::FramebufferConfig(const Pica::RegsInternal& regs) {
+ 
+     alphablend_enable.Assign(output_merger.alphablend_enable);
+     requested_logic_op = output_merger.logic_op;
++    custom_depth_map.Assign(
++        regs.rasterizer.depthmap_enable == Pica::RasterizerRegs::DepthBuffering::ZBuffering &&
++        !shadow_rendering && !IsIdentityDepthMap(regs.rasterizer));
+ 
+     logic_op.Assign(Pica::FramebufferRegs::LogicOp::Copy);
+ 
+@@ -31,6 +35,12 @@ FramebufferConfig::FramebufferConfig(const Pica::RegsInternal& regs) {
+     }
+ }
+ 
++bool FramebufferConfig::IsIdentityDepthMap(const Pica::RasterizerRegs& regs) {
++    // The same conversions as the uniforms (RasterizerAccelerated::SyncDepthScale/Offset).
++    return Pica::f24::FromRaw(regs.viewport_depth_range).ToFloat32() == -1.0f &&
++           Pica::f24::FromRaw(regs.viewport_depth_near_plane).ToFloat32() == 0.0f;
++}
++
+ void FramebufferConfig::ApplyProfile(const Profile& profile) {
+     // Emulate logic op in the shader if needed and not supported.
+     if (!profile.has_logic_op && !alphablend_enable) {
+diff --git a/src/video_core/shader/generator/pica_fs_config.h b/src/video_core/shader/generator/pica_fs_config.h
+index c5f2436..73a302a 100644
+--- a/src/video_core/shader/generator/pica_fs_config.h
++++ b/src/video_core/shader/generator/pica_fs_config.h
+@@ -73,6 +73,8 @@ struct FramebufferConfig {
+         BitField<6, 4, Pica::FramebufferRegs::LogicOp> logic_op;
+         BitField<10, 1, u32> shadow_rendering;
+         BitField<11, 1, u32> alphablend_enable;
++        // RewindBox: Z-buffering with a depth map other than the identity (ReplacesDepth).
++        BitField<12, 1, u32> custom_depth_map;
+     };
+     BlendConfig requested_rgb_blend{};
+     BlendConfig requested_alpha_blend{};
+@@ -81,6 +83,18 @@ struct FramebufferConfig {
+ 
+     void ApplyProfile(const Profile& profile);
+ 
++    /// RewindBox: the PICA depth map is depth = z/w * scale + offset, divided by w with
++    /// W-buffering. With Z-buffering, scale -1 and offset 0 (the identity map, citro3d's default)
++    /// give exactly the rasterised depth when the depth range is [0, 1]: the shader then does not
++    /// replace the depth, which keeps the early depth test and the hidden-surface removal of
++    /// tile-based GPUs. custom_depth_map is deliberately not in StructHash.
++    [[nodiscard]] static bool IsIdentityDepthMap(const Pica::RasterizerRegs& regs);
++    [[nodiscard]] bool ReplacesDepth(bool minus_one_to_one_range) const {
++        return !shadow_rendering &&
++               (depthmap_enable == Pica::RasterizerRegs::DepthBuffering::WBuffering ||
++                custom_depth_map || minus_one_to_one_range);
++    }
++
+     static consteval u64 StructHash() {
+         constexpr u64 STRUCT_VERSION = 0;
+ 
+diff --git a/src/video_core/shader/generator/spv_fs_shader_gen.cpp b/src/video_core/shader/generator/spv_fs_shader_gen.cpp
+index 62d878e..ae2e8ba 100644
+--- a/src/video_core/shader/generator/spv_fs_shader_gen.cpp
++++ b/src/video_core/shader/generator/spv_fs_shader_gen.cpp
+@@ -22,6 +22,7 @@ FragmentModule::FragmentModule(const FSConfig& config_, const Profile& profile_)
+       use_fragment_shader_barycentric{profile.has_fragment_shader_barycentric &&
+                                       config.lighting.enable} {
+     config.ApplyProfile(profile_);
++    replaces_depth = config.framebuffer.ReplacesDepth(profile.has_minus_one_to_one_range);
+     DefineArithmeticTypes();
+     DefineUniformStructs();
+     DefineInterface();
+@@ -121,7 +122,10 @@ void FragmentModule::WriteDepth() {
+             OpLoad(f32_id, OpAccessChain(input_pointer_id, gl_frag_coord_id, ConstU32(3u)))};
+         depth = OpFDiv(f32_id, depth, gl_frag_coord_w);
+     }
+-    OpStore(gl_frag_depth_id, depth);
++    // The value stays computed for fog; it replaces the fragment depth only when needed.
++    if (replaces_depth) {
++        OpStore(gl_frag_depth_id, depth);
++    }
+ }
+ 
+ void FragmentModule::WriteScissor() {
+@@ -1520,15 +1524,20 @@ void FragmentModule::DefineEntryPoint() {
+ 
+     boost::container::small_vector<Id, 11> interface_ids{
+         primary_color_id, texcoord_id[0], texcoord_id[1], texcoord_id[2],   texcoord0_w_id,
+-        normquat_id,      view_id,        color_id,       gl_frag_coord_id, gl_frag_depth_id,
++        normquat_id,      view_id,        color_id,       gl_frag_coord_id,
+     };
++    if (replaces_depth) {
++        interface_ids.push_back(gl_frag_depth_id);
++    }
+     if (use_fragment_shader_barycentric) {
+         interface_ids.push_back(gl_bary_coord_id);
+     }
+ 
+     AddEntryPoint(spv::ExecutionModel::Fragment, main_func, "main", interface_ids);
+     AddExecutionMode(main_func, spv::ExecutionMode::OriginUpperLeft);
+-    AddExecutionMode(main_func, spv::ExecutionMode::DepthReplacing);
++    if (replaces_depth) {
++        AddExecutionMode(main_func, spv::ExecutionMode::DepthReplacing);
++    }
+ }
+ 
+ void FragmentModule::DefineUniformStructs() {
+@@ -1613,9 +1622,11 @@ void FragmentModule::DefineInterface() {
+ 
+     // Define built-ins
+     gl_frag_coord_id = DefineVar(vec_ids.Get(4), spv::StorageClass::Input);
+-    gl_frag_depth_id = DefineVar(f32_id, spv::StorageClass::Output);
+     Decorate(gl_frag_coord_id, spv::Decoration::BuiltIn, spv::BuiltIn::FragCoord);
+-    Decorate(gl_frag_depth_id, spv::Decoration::BuiltIn, spv::BuiltIn::FragDepth);
++    if (replaces_depth) {
++        gl_frag_depth_id = DefineVar(f32_id, spv::StorageClass::Output);
++        Decorate(gl_frag_depth_id, spv::Decoration::BuiltIn, spv::BuiltIn::FragDepth);
++    }
+     if (use_fragment_shader_barycentric) {
+         gl_bary_coord_id = DefineVar(vec_ids.Get(3), spv::StorageClass::Input);
+         Decorate(gl_bary_coord_id, spv::Decoration::BuiltIn, spv::BuiltIn::BaryCoordKHR);
+diff --git a/src/video_core/shader/generator/spv_fs_shader_gen.h b/src/video_core/shader/generator/spv_fs_shader_gen.h
+index a1636bc..da7fb2a 100644
+--- a/src/video_core/shader/generator/spv_fs_shader_gen.h
++++ b/src/video_core/shader/generator/spv_fs_shader_gen.h
+@@ -252,6 +252,7 @@ private:
+ 
+     Id gl_frag_coord_id{};
+     Id gl_frag_depth_id{};
++    bool replaces_depth{}; ///< RewindBox: FramebufferConfig::ReplacesDepth
+     Id gl_bary_coord_id{};
+     Id depth{};
+ 
 diff --git a/src/video_core/shader/shader_jit.cpp b/src/video_core/shader/shader_jit.cpp
 index 6405635..b02eb24 100644
 --- a/src/video_core/shader/shader_jit.cpp
