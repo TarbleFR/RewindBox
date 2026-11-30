@@ -44,24 +44,24 @@ diff --git a/compat/tree/src/Ryujinx.Audio.Backends.Apple/S2AOutputDiag.cs b/com
              S2ABenchmarkAudio.Submitted(frames);
  
              if (_latW - _latR < LatRing)
-@@ -651,6 +659,7 @@ namespace Ryujinx.Audio.Backends.Apple
+@@ -656,6 +664,7 @@ namespace Ryujinx.Audio.Backends.Apple
+                         continue;
                      }
  
++                    long gf = d._guardFrames;   // RewindBox (patch 0637): read before 交设备, so a window's guard frames are within its submitted frames
                      long cb = d._callbacks, sub = d._framesSubmitted, pl = d._framesPlayed, und = d._underruns, pau = d._pauses, gap = d._gapFrames;
-+                    long gf = d._guardFrames;   // RewindBox (patch 0637)
  
                      // S2Arm (10-27 #495)：空档恢复只打一次（seq 变了才打），不等聚合行、也不会每 10 秒重复。
-                     //   值本身是恢复瞬间的时刻，与打点延迟无关：按 t_audio 与 native 打点对齐，不是按日志出现顺序
-@@ -696,7 +705,7 @@ namespace Ryujinx.Audio.Backends.Apple
+@@ -702,7 +711,7 @@ namespace Ryujinx.Audio.Backends.Apple
                      Console.Error.WriteLine(
                          $"[声] 输出 #{d.Index} 10 秒：回调 {cb - d._repCallbacks} 次，交设备 {sub - d._repSubmitted} 帧、播完 {pl - d._repPlayed} 帧，" +
                          $"账上在途归零 {und - d._repUnderruns} 次（最长 {maxStarveMs:F1} ms；设备交还早于播完，归零时设备内部仍有缓冲，断音看真缺口与交还迟到）、停流 {pau - d._repPauses} 次，回调后最少在途 {(minInFlight == long.MaxValue ? -1 : minInFlight)} 帧，" +
--                        $"回调最长间隔 {maxGapMs:F1} ms；渲染丢周期 {skipped}、周期最晚 {lateNs / 1e6:F1} ms、补回深度 {refill} 个周期；真缺口 {gap - d._repGapFrames} 帧（{(gap - d._repGapFrames) * 1000.0 / d._rate:F1} ms）；放回提前量 {Volatile.Read(ref d._leadFrames)} 帧；交还迟到 {lb - d._repLateBursts} 次（最多比一拉晚 {lateOverMs:F1} ms）{lat}{(d._ring != null ? $"；wav 丢 {d._ringDropped} B" : "")}");
-+                        $"回调最长间隔 {maxGapMs:F1} ms；渲染丢周期 {skipped}、周期最晚 {lateNs / 1e6:F1} ms、补回深度 {refill} 个周期；真缺口 {gap - d._repGapFrames} 帧（{(gap - d._repGapFrames) * 1000.0 / d._rate:F1} ms）；守护静音 {gf - d._repGuardFrames} 帧（{(gf - d._repGuardFrames) * 1000.0 / d._rate:F1} ms，含在交设备内）；放回提前量 {Volatile.Read(ref d._leadFrames)} 帧；交还迟到 {lb - d._repLateBursts} 次（最多比一拉晚 {lateOverMs:F1} ms）{lat}{(d._ring != null ? $"；wav 丢 {d._ringDropped} B" : "")}");
+-                        $"回调最长间隔 {maxGapMs:F1} ms；渲染丢周期 {skipped}、周期最晚 {lateNs / 1e6:F1} ms；真缺口 {gap - d._repGapFrames} 帧（{(gap - d._repGapFrames) * 1000.0 / d._rate:F1} ms）；放回提前量 {Volatile.Read(ref d._leadFrames)} 帧；交还迟到 {lb - d._repLateBursts} 次（最多比一拉晚 {lateOverMs:F1} ms）{lat}{(d._ring != null ? $"；wav 丢 {d._ringDropped} B" : "")}");
++                        $"回调最长间隔 {maxGapMs:F1} ms；渲染丢周期 {skipped}、周期最晚 {lateNs / 1e6:F1} ms；真缺口 {gap - d._repGapFrames} 帧（{(gap - d._repGapFrames) * 1000.0 / d._rate:F1} ms）；守护静音 {gf - d._repGuardFrames} 帧（{(gf - d._repGuardFrames) * 1000.0 / d._rate:F1} ms，含在交设备内）；放回提前量 {Volatile.Read(ref d._leadFrames)} 帧；交还迟到 {lb - d._repLateBursts} 次（最多比一拉晚 {lateOverMs:F1} ms）{lat}{(d._ring != null ? $"；wav 丢 {d._ringDropped} B" : "")}");
  
                      HudAudio(d.Index, gap * 1000 / d._rate, 0);
  
-@@ -714,6 +723,7 @@ namespace Ryujinx.Audio.Backends.Apple
+@@ -720,6 +729,7 @@ namespace Ryujinx.Audio.Backends.Apple
                      d._repPauses = pau;
                      d._repGapFrames = gap;
                      d._repLateBursts = lb;
