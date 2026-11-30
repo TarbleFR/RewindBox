@@ -209,7 +209,6 @@ void main() {
         'public fixture the mock Core calls original',
       ),
     ))!;
-    final prepared = <bool?>[];
     Future<void> settle() async {
       // Imports deliberately keep an indeterminate progress animation alive.
       // Draw bounded frames and let real file/asset I/O finish between them.
@@ -296,22 +295,18 @@ void main() {
                       child: const Text('open-global-wiimmfi'),
                     ),
                     TextButton(
-                      onPressed: () async => prepared.add(
-                        await WiimmfiPanel.prepareLaunch(
-                          context,
-                          unregistered.path,
-                        ),
+                      onPressed: () => WiimmfiPanel.open(
+                        context,
+                        gamePath: unregistered.path,
                       ),
-                      child: const Text('prepare-launch'),
+                      child: const Text('open-unregistered'),
                     ),
                     TextButton(
-                      onPressed: () async => prepared.add(
-                        await WiimmfiPanel.prepareLaunch(
-                          context,
-                          originalKart.path,
-                        ),
+                      onPressed: () => WiimmfiPanel.open(
+                        context,
+                        gamePath: originalKart.path,
                       ),
-                      child: const Text('prepare-original'),
+                      child: const Text('open-original'),
                     ),
                   ],
                 ),
@@ -480,49 +475,18 @@ void main() {
       expect(find.byType(WiimmfiPanel), findsNothing);
       expect(parentActive, true);
 
-      // A plain launch of an unregistered game opens the panel on its missing
-      // step instead of starting offline in silence. Closing cancels.
-      expect(
-        await tester.runAsync(
-          () => WiimmfiService.needsLaunchChoice(unregistered.path),
-        ),
-        true,
-      );
-      await tester.tap(find.text('prepare-launch'));
+      // A game RewindBox does not patch itself (the mock Core answers
+      // nothing): its panel opens on the one remaining step, declaring a copy
+      // prepared with the official patcher.
+      final en = WiimmfiLocale.labels(const Locale('en'));
+      await tester.tap(find.text('open-unregistered'));
       await until(controlsReady);
       expect(find.byKey(const ValueKey('wiimmfi-needs-game')), findsOneWidget);
-      await pad('button-1');
-      await until(() => prepared.length == 1);
-      expect(prepared, [null]);
-      expect(find.byType(WiimmfiPanel), findsNothing);
-
-      // "Offline" answers the pending launch and is remembered for this game.
-      await tester.tap(find.text('prepare-launch'));
-      await until(controlsReady);
-      await tapLabel(WiimmfiLocale.labels(const Locale('en'))['offline']!);
-      await until(() => prepared.length == 2);
-      expect(prepared, [null, false]);
-      expect(find.byType(WiimmfiPanel), findsNothing);
-      expect(launched, [false, true]);
-      expect(
-        await tester.runAsync(
-          () => WiimmfiService.needsLaunchChoice(unregistered.path),
-        ),
-        false,
-      );
-
-      // Registering the prepared copy continues the launch online at once.
-      await tester.tap(find.text('prepare-launch'));
-      await until(controlsReady);
-      await tapLabel(WiimmfiLocale.labels(const Locale('en'))['patch']!);
-      expect(
-        find.text(WiimmfiLocale.labels(const Locale('en'))['continue']!),
-        findsOneWidget,
-      );
+      expect(find.text(en['officialPatcher']!), findsOneWidget);
       await pad('button-0');
-      await until(() => prepared.length == 3);
-      expect(prepared, [null, false, true]);
-      expect(find.byType(WiimmfiPanel), findsNothing);
+      expect(find.text(en['continue']!), findsOneWidget);
+      await pad('button-0');
+      await until(controlsReady);
       expect(
         await tester.runAsync(
           () async => WiimmfiService.declarationFor(
@@ -532,36 +496,30 @@ void main() {
         ),
         isNotNull,
       );
+      expect(find.text(en['declared']!), findsWidgets);
+      await pad('button-1');
+      expect(find.byType(WiimmfiPanel), findsNothing);
 
-      // An original Mario Kart Wii: RewindBox prepares it itself, selected
-      // first, without the declaration of a patched copy or a computer, and
-      // the pending launch continues online.
+      // An original Mario Kart Wii is prepared as soon as its panel opens:
+      // no button, no computer, no declaration and no whole-image hash.
       patchProbe = 1;
-      final en = WiimmfiLocale.labels(const Locale('en'));
-      await tester.tap(find.text('prepare-original'));
+      await tester.tap(find.text('open-original'));
       await until(controlsReady);
-      expect(find.text(en['rewindboxPatch']!), findsOneWidget);
-      expect(find.text(en['rewindboxPatchSubtitle']!), findsOneWidget);
+      await until(() => find.text(en['rewindboxPrepared']!).evaluate().isNotEmpty);
       expect(find.text(en['patch']!), findsNothing);
       expect(find.text(en['officialPatcher']!), findsNothing);
-      await pad('button-0');
-      expect(find.text(en['rewindboxPatchHelp']!), findsOneWidget);
-      await pad('button-0');
-      await until(() => prepared.length == 4);
-      expect(prepared, [null, false, true, true]);
-      expect(find.byType(WiimmfiPanel), findsNothing);
-      expect(
-        await tester.runAsync(
-          () async => WiimmfiService.preparedByRewindBox(
-            WiimmfiService.declarationFor(
-              await store.load(),
-              originalKart.path,
-            ),
-          ),
+      final receipt = await tester.runAsync(
+        () async => WiimmfiService.declarationFor(
+          await store.load(),
+          originalKart.path,
         ),
-        true,
       );
+      expect(receipt!['patchVerification'], 'rewindboxOnTheFly');
+      expect(receipt.containsKey('sha256'), isFalse);
+      await pad('button-1');
+      expect(find.byType(WiimmfiPanel), findsNothing);
       expect(parentActive, true);
+      expect(tester.takeException(), isNull);      expect(parentActive, true);
       expect(tester.takeException(), isNull);
     } finally {
       if (pendingPicker != null && !pendingPicker.isCompleted) {
@@ -586,11 +544,7 @@ void main() {
         'NeoStation/Dolphin/Library/wii/synthetic.iso',
         'public test bytes, no game',
       );
-      // Services enabled and console prepared, nothing registered: a plain
-      // launch would start offline and Nintendo WFC would fail in the game
-      // (error 50130). The launcher asks instead, once per game.
-      final other = p.join(p.dirname(image.path), 'other-game.iso');
-      expect(await WiimmfiService.needsLaunchChoice(image.path), false);
+      // Services off: offline, said in the session when the game asks.
       expect(
         (await WiimmfiService.launchPlan(image.path)).notice,
         'servicesOff',
@@ -598,27 +552,19 @@ void main() {
       expect(WiimmfiService.lastLaunchMode, 'offline');
       await WiimmfiService.setEnabled(true);
       expect(WiimmfiService.registeredGames(await store.load()), 0);
-      expect(await WiimmfiService.needsLaunchChoice(image.path), true);
+      // A game the Core does not recognize (no answer here) is not prepared:
+      // it starts offline without any question.
       final silent = await WiimmfiService.launchPlan(image.path);
       expect(silent.online, false);
       expect(silent.notice, 'notDeclared');
       expect(WiimmfiService.lastLaunchMode, 'offlineNotDeclared');
-      nandRecognized = false;
-      expect(await WiimmfiService.needsLaunchChoice(image.path), false);
-      nandRecognized = true;
-      await WiimmfiService.rememberOffline(image.path);
-      await WiimmfiService.rememberOffline(image.path);
-      expect((await store.load())['offlineGames'], ['synthetic.iso']);
-      expect(await WiimmfiService.needsLaunchChoice(image.path), false);
-      expect(await WiimmfiService.needsLaunchChoice(other), true);
+      expect(WiimmfiService.registeredGames(await store.load()), 0);
       expect(
         (await WiimmfiService.launchPlan(image.path, requested: false)).notice,
         'offlineChosen',
       );
       expect(WiimmfiService.lastLaunchMode, 'offlineChosen');
       await WiimmfiService.setEnabled(false);
-      expect(await WiimmfiService.needsLaunchChoice(other), false);
-      expect((await store.load())['offlineGames'], ['synthetic.iso']);
 
       final progress = <double>[];
       await WiimmfiService.registerPatchedImage(
@@ -629,8 +575,7 @@ void main() {
       expect(await image.readAsString(), 'public test bytes, no game');
       await WiimmfiService.setEnabled(true);
       expect(WiimmfiService.registeredGames(await store.load()), 1);
-      // Registered: online without a question, whatever was answered before.
-      expect(await WiimmfiService.needsLaunchChoice(image.path), false);
+      // Registered: online without a question.
       expect(await WiimmfiService.prepareLaunch(image.path), true);
       expect(WiimmfiService.lastLaunchMode, 'online');
       // iOS can move the app container on update: the same library file keeps
@@ -672,14 +617,6 @@ void main() {
           isA<WiimmfiException>().having((e) => e.code, 'code', 'patchRequired'),
         ),
       );
-      // Kept offline by choice: no notice at start, only the reason when the
-      // game asks for the Wii network.
-      await WiimmfiService.rememberOffline(original.path);
-      expect(
-        (await WiimmfiService.launchPlan(original.path)).notice,
-        'notDeclared',
-      );
-      expect(WiimmfiService.lastLaunchMode, 'offlineNotDeclared');
       tlsFilesValid = false;
       await expectLater(
         WiimmfiService.prepareLaunch(image.path, requested: true),
@@ -708,25 +645,22 @@ void main() {
       // A different, undeclared game retains the ordinary offline launch route.
       expect(await WiimmfiService.prepareLaunch('undeclared.iso'), false);
 
-      // RewindBox's own patcher registers only what the Core recognizes as an
-      // original Mario Kart Wii; the image is never written.
-      for (final (answer, code) in [
-        (2, 'patchAlreadyWiimmfi'),
-        (-2, 'patchModified'),
-        (0, 'patchUnsupported'),
-        (-1, 'gameUnknown'),
-        (null, 'gameUnknown'),
-      ]) {
+      // RewindBox prepares by itself only what the Core recognizes: an
+      // original Mario Kart Wii (patched in memory at launch) or an image
+      // already patched for Wiimmfi. The image is never written.
+      for (final answer in [-2, 0, -1, null]) {
         patchProbe = answer;
         final refused = await write(
           'NeoStation/Dolphin/Library/wii/refused-$answer.iso',
           'public test bytes $answer',
         );
-        await expectLater(
-          WiimmfiService.registerRewindBoxPatch(refused.path),
-          throwsA(isA<WiimmfiException>().having((e) => e.code, 'code', code)),
+        expect(await WiimmfiService.autoPrepare(refused.path), isNull);
+        expect(
+          WiimmfiService.declarationFor(await store.load(), refused.path),
+          isNull,
         );
-        expect(WiimmfiService.declarationFor(await store.load(), refused.path), isNull);
+        final plan = await WiimmfiService.launchPlan(refused.path);
+        expect((plan.online, plan.patch), (false, false));
       }
       patchProbe = 1;
       final kart = await write(
@@ -738,31 +672,55 @@ void main() {
       // The answer for an unchanged file is reused: the Core reads ~8 MiB.
       expect(await WiimmfiService.patchProbe(kart.path), 'original');
       expect(calls.where((call) => call == 'wiimmfiPatchProbe').length, 1);
-      final kartProgress = <double>[];
-      await WiimmfiService.registerRewindBoxPatch(
-        kart.path,
-        onProgress: kartProgress.add,
-      );
-      expect(kartProgress, [0.0, 1.0]);
-      expect(await kart.readAsString(), 'public original test bytes');
-      final kartReceipt = WiimmfiService.declarationFor(await store.load(), kart.path)!;
-      expect(kartReceipt['patchVerification'], 'rewindboxOnTheFly');
-      expect(kartReceipt['patchRevision'], 1);
-      expect(kartReceipt['sha256'], isA<String>());
-      expect(WiimmfiService.preparedByRewindBox(kartReceipt), true);
+      // A plain launch prepares it and goes online with the patch, at once.
       final kartPlan = await WiimmfiService.launchPlan(kart.path);
-      expect((kartPlan.online, kartPlan.patch, kartPlan.notice), (true, true, null));
+      expect(
+        (kartPlan.online, kartPlan.patch, kartPlan.notice),
+        (true, true, null),
+      );
       expect(WiimmfiService.lastLaunchMode, 'online');
       expect(WiimmfiService.lastLaunchPreparation, 'rewindbox');
-      // The fingerprint still guards the registration.
+      expect(await kart.readAsString(), 'public original test bytes');
+      final kartReceipt = WiimmfiService.declarationFor(
+        await store.load(),
+        kart.path,
+      )!;
+      expect(kartReceipt['patchVerification'], 'rewindboxOnTheFly');
+      expect(kartReceipt['patchRevision'], 1);
+      // No whole-image fingerprint: the Core checks the original files
+      // again before every patch.
+      expect(kartReceipt.containsKey('sha256'), isFalse);
+      expect(WiimmfiService.preparedByRewindBox(kartReceipt), true);
+      // The same registration follows the files: once patched for Wiimmfi
+      // the image boots as it is; once replaced, the launch stays offline.
+      await kart.writeAsString('patched public test bytes');
+      patchProbe = 2;
+      final patchedPlan = await WiimmfiService.launchPlan(kart.path);
+      expect((patchedPlan.online, patchedPlan.patch), (true, false));
+      expect(WiimmfiService.lastLaunchPreparation, 'detected');
       await kart.writeAsString('replaced public test bytes');
-      await expectLater(
-        WiimmfiService.launchPlan(kart.path),
-        throwsA(isA<WiimmfiException>().having((e) => e.code, 'code', 'imageChanged')),
-      );
+      patchProbe = 0;
+      final replacedPlan = await WiimmfiService.launchPlan(kart.path);
+      expect((replacedPlan.online, replacedPlan.patch), (false, false));
       expect(WiimmfiService.lastLaunchPreparation, isNull);
-      final offlinePlan = await WiimmfiService.launchPlan(kart.path, requested: false);
+      final offlinePlan = await WiimmfiService.launchPlan(
+        kart.path,
+        requested: false,
+      );
       expect((offlinePlan.online, offlinePlan.patch), (false, false));
+      // Importing games prepares the whole library at once.
+      patchProbe = 2;
+      final copy = await write(
+        'NeoStation/Dolphin/Library/wii/Mario Kart Wii (patched).wbfs',
+        'public already patched test bytes',
+      );
+      expect(await WiimmfiService.autoPrepareLibrary(), greaterThanOrEqualTo(1));
+      expect(
+        WiimmfiService.declarationFor(await store.load(), copy.path)?['patchVerification'],
+        'detectedWiimmfi',
+      );
+      await WiimmfiService.setEnabled(false);
+      expect(await WiimmfiService.autoPrepareLibrary(), 0);
     },
   );
 
@@ -1124,6 +1082,8 @@ void main() {
       release.complete();
       expect(await importing, true);
       expect(StorageImportActivity.active, false);
+      // Importing the console turns online services on by itself.
+      expect((await store.load())['enabled'], true);
       expect(
         await File(p.join(live.path, save)).readAsString(),
         'current racing profile',

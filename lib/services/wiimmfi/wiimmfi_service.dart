@@ -101,61 +101,6 @@ abstract final class WiimmfiService {
     return images is Map ? images.values.whereType<Map>().length : 0;
   }
 
-  // Games the player chose to keep offline when a plain launch asked once.
-  // Keyed like declarations, so the answer survives a container move.
-  static String _offlineKey(String gamePath) {
-    final key = p.normalize(p.absolute(gamePath));
-    return _libraryRelative(key) ?? key;
-  }
-
-  static bool _offlineRemembered(Map<String, dynamic> state, String gamePath) {
-    final games = state['offlineGames'];
-    return games is List && games.contains(_offlineKey(gamePath));
-  }
-
-  /// A plain launch (the Play button) of a Wii game while online services are
-  /// enabled and the console is prepared, but this image is not registered:
-  /// it would start offline and Nintendo WFC would fail inside the game
-  /// (error 50130). The launcher then asks once instead of failing silently.
-  static Future<bool> needsLaunchChoice(String gamePath) async {
-    try {
-      final state = await settings();
-      if (state['enabled'] != true ||
-          declarationFor(state, gamePath) != null ||
-          _offlineRemembered(state, gamePath)) {
-        return false;
-      }
-      final readiness = await status();
-      return readiness['supported'] == true &&
-          readiness['nandRecognized'] == true &&
-          readiness['tlsFilesValid'] != false;
-    } catch (_) {
-      // An unreadable configuration or an unavailable engine keeps the
-      // ordinary launch, which reports its own errors.
-      return false;
-    }
-  }
-
-  /// The player answered the launch question with "offline" for this game:
-  /// later plain launches start offline without asking again. Registering
-  /// the game from its Wiimmfi settings still takes it online.
-  static Future<void> rememberOffline(String gamePath) =>
-      DolphinInternalV2Service.withSystemMutation(() async {
-        final store = await _store();
-        final state = await store.load();
-        final key = _offlineKey(gamePath);
-        final games = [
-          ...(state['offlineGames'] is List
-              ? (state['offlineGames'] as List).whereType<String>()
-              : const <String>[]),
-        ];
-        if (games.contains(key)) return;
-        await store.save({
-          ...state,
-          'offlineGames': [...games, key],
-        });
-      });
-
   static Future<void> setEnabled(bool value) =>
       DolphinInternalV2Service.withSystemMutation(() async {
         if (value) {
@@ -191,8 +136,24 @@ abstract final class WiimmfiService {
     return _channel.invokeMapMethod<String, dynamic>('wiimmfiImportProgress');
   }
 
+  /// Imports the player's own BootMii NAND. Afterwards online services are
+  /// enabled and every compatible Wii game of the library is prepared: the
+  /// console is the only thing the player provides.
+  static Future<bool> importBootMii() async {
+    final imported = await _importBootMii();
+    if (imported) {
+      try {
+        await setEnabled(true);
+        await autoPrepareLibrary();
+      } catch (_) {
+        // The panel shows what is still missing; the import itself succeeded.
+      }
+    }
+    return imported;
+  }
+
   static Future<bool>
-  importBootMii() => DolphinInternalV2Service.withSystemMutation(() async {
+  _importBootMii() => DolphinInternalV2Service.withSystemMutation(() async {
     _cancelRequested = false;
     importPhase.value = 'selecting';
     try {
@@ -365,23 +326,83 @@ abstract final class WiimmfiService {
   static final _probes =
       <String, ({int size, DateTime modified, DateTime changed, String state})>{};
 
-  /// Registers an original Mario Kart Wii for RewindBox's Wiimmfi patch, the
-  /// patch of the official wstrt tool applied at each online launch. The
-  /// image's fingerprint is recorded as for a declared copy.
-  static Future<void> registerRewindBoxPatch(
-    String gamePath, {
-    void Function(double)? onProgress,
-  }) async {
-    final probe = await patchProbe(gamePath);
-    if (probe != 'original') {
-      throw WiimmfiException(switch (probe) {
-        'wiimmfi' => 'patchAlreadyWiimmfi',
-        'modified' => 'patchModified',
-        'unsupported' => 'patchUnsupported',
-        _ => 'gameUnknown',
-      });
+  /// An image RewindBox takes online by itself, registered automatically:
+  /// [rewindboxPatch] for an original Mario Kart Wii, or an image already
+  /// patched for Wiimmfi. Its files are checked again at every launch.
+  static const detectedWiimmfi = 'detectedWiimmfi';
+
+  static bool _automatic(Map<String, dynamic>? receipt) =>
+      receipt?['patchVerification'] == rewindboxPatch ||
+      receipt?['patchVerification'] == detectedWiimmfi;
+
+  /// Registers [gamePath] when RewindBox can take it online by itself: an
+  /// original Mario Kart Wii (patched in memory at each online launch) or an
+  /// image already patched for Wiimmfi. Returns the registration kind, or null
+  /// for a game that needs the official patcher. The image is only read.
+  static Future<String?> autoPrepare(String gamePath) async {
+    final verification = switch (await patchProbe(gamePath)) {
+      'original' => rewindboxPatch,
+      'wiimmfi' => detectedWiimmfi,
+      _ => null,
+    };
+    if (verification == null) return null;
+    await DolphinInternalV2Service.withSystemMutation(() async {
+      final library = await DolphinInternalV2Service.libraryDirectory('wii');
+      final file = File(gamePath);
+      if (!p.isWithin(
+        await library.resolveSymbolicLinks(),
+        await file.resolveSymbolicLinks(),
+      )) {
+        throw const WiimmfiException('unsafePath');
+      }
+      final stat = await file.stat();
+      final meta = await identity(gamePath);
+      final store = await _store();
+      final state = await store.load();
+      final images = Map<String, dynamic>.from(state['images'] as Map);
+      images[p.normalize(p.absolute(gamePath))] = {
+        ...meta,
+        'size': stat.size,
+        'patchVerification': verification,
+        if (verification == rewindboxPatch)
+          'patchRevision': rewindboxPatchRevision,
+        'registeredAt': DateTime.now().toUtc().toIso8601String(),
+      };
+      await store.save({...state, 'images': images});
+    });
+    return verification;
+  }
+
+  /// Prepares every unregistered game of the private Wii library, once the
+  /// console is imported and online services are on. Returns how many games
+  /// were registered; games RewindBox cannot patch stay offline.
+  static Future<int> autoPrepareLibrary() async {
+    final state = await settings();
+    if (state['enabled'] != true) return 0;
+    final readiness = await status();
+    if (readiness['supported'] != true ||
+        readiness['nandRecognized'] != true ||
+        readiness['tlsFilesValid'] == false) {
+      return 0;
     }
-    await _registerImage(gamePath, rewindboxPatch, onProgress: onProgress);
+    final library = await DolphinInternalV2Service.libraryDirectory('wii');
+    if (!await library.exists()) return 0;
+    final extensions = DolphinInternalV2Service.extensionsFor('wii');
+    var prepared = 0;
+    await for (final entry in library.list(recursive: true, followLinks: false)) {
+      if (entry is! File) continue;
+      final extension = p.extension(entry.path).replaceFirst('.', '');
+      if (!extensions.contains(extension.toLowerCase()) ||
+          declarationFor(await settings(), entry.path) != null) {
+        continue;
+      }
+      try {
+        if (await autoPrepare(entry.path) != null) prepared++;
+      } catch (_) {
+        // An unreadable image stays as it is; the next launch tries again.
+      }
+    }
+    return prepared;
   }
 
   /// Explicit user declaration, never a claim that the security patch was
@@ -490,14 +511,17 @@ abstract final class WiimmfiService {
   static Future<bool> prepareLaunch(String gamePath, {bool? requested}) async =>
       (await launchPlan(gamePath, requested: requested)).online;
 
-  /// How the last online launch was prepared, for the diagnostic: 'rewindbox'
-  /// (RewindBox's patch requested) or 'declared' (a copy the player declared).
+  /// How the last online launch was prepared, for the diagnostic:
+  /// 'rewindbox' (RewindBox's patch applied in memory), 'detected' (an image
+  /// already patched for Wiimmfi) or 'declared' (a copy the player declared).
   static String? lastLaunchPreparation;
 
   /// Whether this Wii launch goes online and, when it stays offline, why:
   /// 'servicesOff', 'notDeclared', 'undeclaredCopy' or 'offlineChosen'. The
   /// session shows that reason when the game then asks for the Wii network.
   /// [patch]: the Core boots the image with RewindBox's Wiimmfi patch.
+  /// Nothing is asked: with the console imported and services on, a game
+  /// RewindBox can take online is registered here and starts online.
   static Future<({bool online, String? notice, bool patch})> launchPlan(
     String gamePath, {
     bool? requested,
@@ -513,23 +537,50 @@ abstract final class WiimmfiService {
       lastLaunchMode = 'offlineChosen';
       return (online: false, notice: 'offlineChosen', patch: false);
     }
-    final state = await settings();
+    var state = await settings();
     if (state['enabled'] != true) {
       if (requested == true) throw const WiimmfiException('disabled');
       lastLaunchMode = 'offline';
       return (online: false, notice: 'servicesOff', patch: false);
     }
-    final receipt = declarationFor(state, gamePath);
+    final readiness = await status();
+    final ready =
+        readiness['supported'] == true &&
+        readiness['nandRecognized'] == true &&
+        readiness['tlsFilesValid'] != false;
+    var receipt = declarationFor(state, gamePath);
+    // RewindBox decides from the files themselves: an original Mario Kart
+    // Wii is patched, an image already patched boots as it is. The Core checks
+    // the original files again before it patches.
+    String? automatic;
+    if (ready && (receipt == null || _automatic(receipt))) {
+      final probe = await patchProbe(gamePath);
+      if (probe == 'original' || probe == 'wiimmfi') {
+        if (receipt == null) {
+          try {
+            await autoPrepare(gamePath);
+          } on WiimmfiException {
+            // Not in the private library: the launch stays offline.
+          }
+          state = await settings();
+          receipt = declarationFor(state, gamePath);
+        }
+        if (receipt != null) automatic = probe;
+      } else if (receipt != null) {
+        // The registered image was replaced by one RewindBox cannot patch.
+        receipt = null;
+      }
+    }
     if (receipt == null) {
       if (requested == true) throw const WiimmfiException('patchRequired');
       // A normal launch keeps the ordinary offline route, but it must never
       // look like an online session that silently fails in Nintendo WFC: an
-      // undeclared copy of a declared game (often the original image) says so
-      // at once, any other unregistered game when it asks for the network.
-      // A game the player chose to keep offline only says it on that request.
-      final undeclaredCopy =
-          !_offlineRemembered(state, gamePath) &&
-          await _undeclaredCopyOfDeclaredGame(state, gamePath);
+      // unregistered copy of a registered game says so at once, any other
+      // unregistered game when it asks for the network.
+      final undeclaredCopy = await _undeclaredCopyOfDeclaredGame(
+        state,
+        gamePath,
+      );
       lastLaunchMode = undeclaredCopy
           ? 'offlineUndeclaredCopy'
           : 'offlineNotDeclared';
@@ -539,7 +590,6 @@ abstract final class WiimmfiService {
         patch: false,
       );
     }
-    final readiness = await status();
     if (readiness['supported'] != true) {
       throw const WiimmfiException('engineUnavailable');
     }
@@ -553,12 +603,17 @@ abstract final class WiimmfiService {
     if (meta['gameId'] != receipt['gameId'] ||
         meta['revision'] != receipt['revision'] ||
         meta['region'] != receipt['region'] ||
-        await _fingerprint(gamePath) != receipt['sha256']) {
+        (automatic == null &&
+            await _fingerprint(gamePath) != receipt['sha256'])) {
       throw const WiimmfiException('imageChanged');
     }
-    final patch = preparedByRewindBox(receipt);
+    final patch = automatic == 'original';
     lastLaunchMode = 'online';
-    lastLaunchPreparation = patch ? 'rewindbox' : 'declared';
+    lastLaunchPreparation = patch
+        ? 'rewindbox'
+        : automatic != null
+        ? 'detected'
+        : 'declared';
     return (online: true, notice: null, patch: patch);
   }
 
@@ -745,7 +800,11 @@ abstract final class WiimmfiService {
         'lastLaunch': result['lastLaunch'],
       if (result['registeredGames'] is int)
         'registeredGames': result['registeredGames'],
-      if (const {'rewindbox', 'declared'}.contains(result['lastPreparation']))
+      if (const {
+        'rewindbox',
+        'detected',
+        'declared',
+      }.contains(result['lastPreparation']))
         'lastPreparation': result['lastPreparation'],
       // RewindBox's patch at the last launch (Core ABI 8): applied, or the
       // online boot was refused because the image did not match.
@@ -788,9 +847,11 @@ abstract final class WiimmfiService {
       if (game is Map && RegExp(r'^[A-Z0-9]{6}$').hasMatch('${game['gameId']}'))
         'game': {
           'gameId': game['gameId'],
-          'patchVerification': result['lastPreparation'] == 'rewindbox'
-              ? rewindboxPatch
-              : 'userDeclaredOfficial',
+          'patchVerification': switch (result['lastPreparation']) {
+            'rewindbox' => rewindboxPatch,
+            'detected' => detectedWiimmfi,
+            _ => 'userDeclaredOfficial',
+          },
           if (game['revision'] is int) 'revision': game['revision'],
           if (game['region'] is String &&
               RegExp(r'^[A-Za-z]+$').hasMatch('${game['region']}'))

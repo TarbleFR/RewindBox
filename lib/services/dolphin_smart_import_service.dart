@@ -9,6 +9,7 @@ import 'logger_service.dart';
 import 'storage/file_content_compare.dart';
 import 'storage/storage_import_activity.dart';
 import 'storage/storage_picker_copies.dart';
+import 'wiimmfi/wiimmfi_service.dart';
 
 /// Why one picked file was not imported. [code] is one of the
 /// `DolphinSmartImportService.reason*` codes; the widget shows the localised
@@ -316,6 +317,15 @@ class DolphinSmartImportService {
         copy.key,
         expectedLength: copy.value,
       );
+    }
+    // With the player's console imported and online services on, a Wii game
+    // RewindBox can take online (Mario Kart Wii) is prepared as it arrives.
+    if (changedSystems.contains('wii') || alreadyPresent > 0) {
+      try {
+        await WiimmfiService.autoPrepareLibrary();
+      } catch (error) {
+        _log.w('Wiimmfi preparation after import skipped: $error');
+      }
     }
     return DolphinSmartImportResult(
       imported: imported,
