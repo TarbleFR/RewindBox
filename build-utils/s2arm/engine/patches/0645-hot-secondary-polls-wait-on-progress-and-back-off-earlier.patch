@@ -1,7 +1,7 @@
 diff --git a/runtime/src/thread.c b/runtime/src/thread.c
 --- a/runtime/src/thread.c
 +++ b/runtime/src/thread.c
-@@ -2405,6 +2405,30 @@ static int rb_yield_worker_idle(void) {
+@@ -2406,6 +2406,30 @@ static int rb_yield_worker_idle(void) {
      }
      return value;
  }
@@ -32,7 +32,7 @@ diff --git a/runtime/src/thread.c b/runtime/src/thread.c
  static void yield_bo(thr_t *me, const uint64_t *regs) {
      __atomic_store_n(&me->ny, me->ny + 1, __ATOMIC_RELAXED);   // RewindBox (patch 0074): this thread's yields (only it writes them)
      if (!yb_on()) { yb_sched_yield(me); return; }
-@@ -2464,10 +2488,12 @@ static void yield_bo(thr_t *me, const uint64_t *regs) {
+@@ -2465,10 +2489,12 @@ static void yield_bo(thr_t *me, const uint64_t *regs) {
          // explicit backoff overrides and main/frame owners retain their rules.
          const int early=atomic_load_explicit(&rb_yield_event_early,memory_order_relaxed);
          uint64_t threshold=g_yb_ystart < 2000000 ? (early ? 250000ull : 500000ull) : 2000000ull;
@@ -46,7 +46,7 @@ diff --git a/runtime/src/thread.c b/runtime/src/thread.c
              uint64_t elapsed=rb_yield_event_sleep(sl);
              rb_yb_count(me,1,&g_yb_sleeps,1);
              rb_yb_count(me,2,&g_yb_sleep_ns,elapsed);
-@@ -2522,7 +2548,9 @@ static int64_t sleep_bo(thr_t *me, const uint64_t *regs, int64_t ns) {
+@@ -2523,7 +2549,9 @@ static int64_t sleep_bo(thr_t *me, const uint64_t *regs, int64_t ns) {
      if (me->sl_lr != regs[30] || me->sl_seq + 1 != seq || now - me->sl_ret > SPIN_GAP_NS) me->sl_t0 = now;
      me->sl_lr = regs[30]; me->sl_seq = seq;
      uint64_t run = now - me->sl_t0;
@@ -57,7 +57,7 @@ diff --git a/runtime/src/thread.c b/runtime/src/thread.c
      uint64_t sl = run / 8; if (sl > (uint64_t)sl_cap()) sl = (uint64_t)sl_cap();
  #if defined(__APPLE__)
      if (rb_sustained_sleeps) {
-@@ -2531,6 +2559,7 @@ static int64_t sleep_bo(thr_t *me, const uint64_t *regs, int64_t ns) {
+@@ -2532,6 +2560,7 @@ static int64_t sleep_bo(thr_t *me, const uint64_t *regs, int64_t ns) {
      }
  #endif
      if (sl <= (uint64_t)ns) return ns;
@@ -65,7 +65,7 @@ diff --git a/runtime/src/thread.c b/runtime/src/thread.c
      atomic_fetch_add_explicit(&g_sl_bo, 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_sl_bo_ns, sl - (uint64_t)ns, memory_order_relaxed);
      me->nsl_bo++; me->sl_bo_ns += sl - (uint64_t)ns;
      return (int64_t)sl;
-@@ -2561,7 +2590,10 @@ void s2a_spin_wait(uint64_t site) {
+@@ -2562,7 +2591,10 @@ void s2a_spin_wait(uint64_t site) {
      if (me->srun_seq != sequence || now - me->spin_ret > SPIN_GAP_NS) me->srun_t0 = now;   // 新一轮：中间有系统调用，或游戏代码跑了不止一圈的工夫
      me->srun_seq = sequence;
      uint64_t run = now - me->srun_t0;
@@ -77,7 +77,7 @@ diff --git a/runtime/src/thread.c b/runtime/src/thread.c
          uint64_t sl = run / 8; if (sl < 10000) sl = 10000; if (sl > 250000) sl = 250000;
          int held = cores_on() && atomic_load(&me->held_core);
          if (held) { atomic_store(&me->off_guest, 1); core_release(me); }
-@@ -2684,6 +2716,11 @@ void s2a_yield_stat_log(const char *when) {
+@@ -2685,6 +2717,11 @@ void s2a_yield_stat_log(const char *when) {
      if (rb_yield_worker_idle())
          LOG("RewindBox (patch 0095): yields [%s]: %llu repeated worker polls backed off before 250 µs",
              when, (unsigned long long)atomic_load_explicit(&g_yb_worker_early, memory_order_relaxed));

@@ -191,14 +191,14 @@ new file mode 100644
 +        rb_tp_key k = e.k; k.fp = 0; nvn_hm_put(&L->keys, &k, (void *)1);
 +    }
 +    if (f) fclose(f);
-+    const uint32_t ln = L->n; const uint64_t lb = L->bytes; int ahead = 0;
++    const uint32_t list_n = L->n; const uint64_t list_b = L->bytes; int ahead = 0;
 +    os_unfair_lock_lock(&g_rb_tp_lk);
 +    int live = gen == g_rb_tp_gen && !atomic_load_explicit(&g_rb_tp_list, memory_order_relaxed);
 +    if (live) { ahead = rb_tp_ahead_on(); atomic_store_explicit(&g_rb_tp_list, L, memory_order_release); }   // the session's end frees L and resets the option under this lock's generation
 +    os_unfair_lock_unlock(&g_rb_tp_lk);
 +    if (!live) { rb_tp_list_free(L); return; }   // the session ended meanwhile
-+    MLOG("[rb-texpre] first-use list %s: %u textures, %llu MiB%s (S2A_RB_TEX_PRELIST; patch 0640)", path ? path.UTF8String : "-", ln, (unsigned long long)(lb >> 20),
-+         !ln ? (other ? ": another format, ignored; this session records one" : ": none yet, this session records one")
++    MLOG("[rb-texpre] first-use list %s: %u textures, %llu MiB%s (S2A_RB_TEX_PRELIST; patch 0640)", path ? path.UTF8String : "-", list_n, (unsigned long long)(list_b >> 20),
++         !list_n ? (other ? ": another format, ignored; this session records one" : ": none yet, this session records one")
 +             : ahead ? ", uploading ahead" : " (S2A_RB_TEX_PRELIST_AHEAD=0: recorded only)");
 +}
 +static void rb_tp_save(void) {   // submit thread or session end: this session's kept frames + earlier entries not seen again (age + 1, 3 sessions), written on rb_trace_io
