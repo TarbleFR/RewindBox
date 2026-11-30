@@ -1,0 +1,45 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -118,6 +118,7 @@ static void session_resource_release(void *v) {
+     CFRelease(v);
+ }
+ int nvn_be_drain_session(void) { return session_wait_backend(); }
++static _Atomic int g_rb_session_tables_option;   // RewindBox (patch 0629)
+ int nvn_be_shutdown_session(void) {
+     rb_sub_open(2);   // RewindBox (patch 0071): no idle release by the pressure handler from here to the next session's first submission end (it waits for one under way; nvn_mtl.m rb_press_release)
+     int e = session_wait_backend(); if (e) { MLOG("【红】重启：Metal 工作仍持有旧会话 (%d)", e); return e; }
+@@ -149,6 +150,15 @@ int nvn_be_shutdown_session(void) {
+     rb_ref_abort(); nvn_hm_clear(&g_rb_seed_objects,hm_rel);
+     rb_flush_binds(YES,0);
+     rb_trace_end();
++    // RewindBox (patch 0629, from upstream S2Arm 9f1302b89): process-wide tables keyed by the closed session's addresses, serials
++    //   or fence numbers outlived it, and the next session of an in-process restart (RewindBox's close-and-open of another game,
++    //   a restore) read them: the parked cross-queue records (event addresses in the old guest memory, continuations into its
++    //   command streams, replayed by the watchdog), the last GPU write fence of shared storage and the GPU-written ranges by
++    //   texture serial (numbers restart lower), the raw-pool access bits (bit -> pool index, gmem_scan does not bound-check),
++    //   the conditional-render records and the seen event addresses. S2A_RB_SESSION_TABLES=0: as before.
++    const int rb_tables = rb_pacing_setting(&g_rb_session_tables_option, "S2A_RB_SESSION_TABLES");
++    atomic_store(&g_rb_session_tables_option, 0);   // read again for each session, as the other options
++    if (rb_tables) { while (g_nxq) xq_drop(&g_xq[0]); g_xq_cur = NULL; g_xq_unwind = 0; g_xq_nuc = g_xq_ucover = 0; }
+     pool_session_reset();   // before the owners below: its pins would keep what they remove resident
+     // No callbacks can touch these objects now. Drop descriptors first, then
+     // texture/program owners, then no-copy memory-pool buffers.
+@@ -224,11 +234,17 @@ int nvn_be_shutdown_session(void) {
+     atomic_store(&g_rb_msaa_crop,0); g_rb_msaa_crop_count=g_rb_msaa_crop_bytes=0;
+     rb_reuse_session_reset();   // RewindBox (patch 0071): the textures kept for reuse, the ring of finalized textures, the snapshot pools (nvn_mtl.m)
+     nvn_hm_clear(&g_alias_seen, NULL); nvn_hm_clear(&g_tex_live, NULL);
++    if (rb_tables) nvn_hm_clear(&g_alias_wrote, NULL);   // RewindBox (patch 0629)
+     pthread_mutex_lock(&g_gpw_mu);
+     nvn_hm_clear(&g_gpw, free); nvn_hm_clear(&g_gpw_ser, free);
++    if (rb_tables) nvn_hm_clear(&g_gpw_own, free);   // RewindBox (patch 0629)
+     g_gpw_skips = 0; g_gpw_gen = 1; atomic_store(&g_gpw_nblk, 0);
+     pthread_mutex_unlock(&g_gpw_mu);
+     free(g_gone); g_gone = NULL; g_gone_n = g_gone_cap = 0;
++    if (rb_tables) {   // RewindBox (patch 0629): raw-pool access bits, conditional-render records, seen event addresses
++        g_gslot_hi = g_gslot_nfree = 0; if (g_gbits) memset(g_gbits.contents, 0, GSLOT_MAX / 8);
++        g_rc_nsubmitted = 0; free(g_rc_occ); g_rc_occ = NULL; g_rc_ocap = g_rc_on = 0; g_neva = 0;
++    }
+     if (g_alias_set) CFSetRemoveAllValues(g_alias_set);
+     nvn_hm_clear(&g_cpu_tex, NULL);
+     gws_session_reset();   // RewindBox (patch 0035): the GPU-written storage ranges, the pool marks and the uncompressed textures taken from storage (nvn_mtl.m gws_span)

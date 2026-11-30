@@ -1,0 +1,192 @@
+diff --git a/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs b/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs
+--- a/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs
++++ b/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs
+@@ -1229,6 +1229,22 @@ namespace Ryujinx.Audio.Backends.Apple
+         // S2Arm: the buffer goes back to the game (Stop / FlushBuffers / Dispose) possibly before it was played: keep what it held
+         public override void UnregisterBuffer(AudioBuffer buffer) => _samples.Release(buffer);
+ 
++        // RewindBox (patch 0636): room below the prime floor (PrimeMilliseconds), for the renderer's refill (AudioProcessor.Wait).
++        //   Only while the queue plays: none before Start, in pre-roll, after Stop, or while a timeline recovery primes again.
++        //   Read without _lock on the renderer thread (a heuristic: a stale value only moves one refill by a period).
++        public override long S2ARefillRoomFrames()
++        {
++            Pump pump = _pump;
++            AudioSampleQueue samples = _samples;
++            if (_disposed || !_started || !_queueRunning || _recoveringTimeline || pump == null || samples == null || !pump.PrimedForStart)
++            {
++                return long.MinValue;
++            }
++
++            long target = (long)RequestedSampleRate * PrimeMilliseconds / 1000;
++            return target - (pump.InFlightBytes + samples.Length) / _bytesPerFrame;
++        }
++
+         protected virtual void Dispose(bool disposing)
+         {
+             if (disposing)
+diff --git a/compat/tree/src/Ryujinx.Audio.Backends.Apple/S2AOutputDiag.cs b/compat/tree/src/Ryujinx.Audio.Backends.Apple/S2AOutputDiag.cs
+--- a/compat/tree/src/Ryujinx.Audio.Backends.Apple/S2AOutputDiag.cs
++++ b/compat/tree/src/Ryujinx.Audio.Backends.Apple/S2AOutputDiag.cs
+@@ -638,6 +638,7 @@ namespace Ryujinx.Audio.Backends.Apple
+ 
+                 long skipped = Interlocked.Exchange(ref AudioProcessor.S2ASkippedPeriods, 0);
+                 long lateNs = Interlocked.Exchange(ref AudioProcessor.S2AMaxLateNs, 0);
++                long refill = Interlocked.Exchange(ref AudioProcessor.S2ARefillPeriods, 0);   // RewindBox (patch 0636)
+                 HudAudio(-1, 0, skipped);   // 渲染丢周期是整个渲染器的，不分会话：单报一次
+ 
+                 for (int i = 0; i < MaxSessions; i++)
+@@ -695,7 +696,7 @@ namespace Ryujinx.Audio.Backends.Apple
+                     Console.Error.WriteLine(
+                         $"[声] 输出 #{d.Index} 10 秒：回调 {cb - d._repCallbacks} 次，交设备 {sub - d._repSubmitted} 帧、播完 {pl - d._repPlayed} 帧，" +
+                         $"账上在途归零 {und - d._repUnderruns} 次（最长 {maxStarveMs:F1} ms；设备交还早于播完，归零时设备内部仍有缓冲，断音看真缺口与交还迟到）、停流 {pau - d._repPauses} 次，回调后最少在途 {(minInFlight == long.MaxValue ? -1 : minInFlight)} 帧，" +
+-                        $"回调最长间隔 {maxGapMs:F1} ms；渲染丢周期 {skipped}、周期最晚 {lateNs / 1e6:F1} ms；真缺口 {gap - d._repGapFrames} 帧（{(gap - d._repGapFrames) * 1000.0 / d._rate:F1} ms）；放回提前量 {Volatile.Read(ref d._leadFrames)} 帧；交还迟到 {lb - d._repLateBursts} 次（最多比一拉晚 {lateOverMs:F1} ms）{lat}{(d._ring != null ? $"；wav 丢 {d._ringDropped} B" : "")}");
++                        $"回调最长间隔 {maxGapMs:F1} ms；渲染丢周期 {skipped}、周期最晚 {lateNs / 1e6:F1} ms、补回深度 {refill} 个周期；真缺口 {gap - d._repGapFrames} 帧（{(gap - d._repGapFrames) * 1000.0 / d._rate:F1} ms）；放回提前量 {Volatile.Read(ref d._leadFrames)} 帧；交还迟到 {lb - d._repLateBursts} 次（最多比一拉晚 {lateOverMs:F1} ms）{lat}{(d._ring != null ? $"；wav 丢 {d._ringDropped} B" : "")}");
+ 
+                     HudAudio(d.Index, gap * 1000 / d._rate, 0);
+ 
+diff --git a/compat/tree/src/Ryujinx.Audio/Backends/Common/HardwareDeviceSessionOutputBase.cs b/compat/tree/src/Ryujinx.Audio/Backends/Common/HardwareDeviceSessionOutputBase.cs
+--- a/compat/tree/src/Ryujinx.Audio/Backends/Common/HardwareDeviceSessionOutputBase.cs
++++ b/compat/tree/src/Ryujinx.Audio/Backends/Common/HardwareDeviceSessionOutputBase.cs
+@@ -65,5 +65,12 @@ namespace Ryujinx.Audio.Backends.Common
+         }
+ 
+         public virtual void UnregisterBuffer(AudioBuffer buffer) { }
++
++        /// <summary>
++        /// RewindBox (patch 0636): frames this output can still take before what it holds (in flight plus queued, internal silence
++        /// included) reaches the depth it primed to before it started playing; long.MinValue while it is not playing or does not
++        /// track that depth. The audio renderer refills its outputs up to that depth after a stall (AudioProcessor.Wait).
++        /// </summary>
++        public virtual long S2ARefillRoomFrames() => long.MinValue;
+     }
+ }
+diff --git a/compat/tree/src/Ryujinx.Audio/Backends/CompatLayer/CompatLayerHardwareDeviceSession.cs b/compat/tree/src/Ryujinx.Audio/Backends/CompatLayer/CompatLayerHardwareDeviceSession.cs
+--- a/compat/tree/src/Ryujinx.Audio/Backends/CompatLayer/CompatLayerHardwareDeviceSession.cs
++++ b/compat/tree/src/Ryujinx.Audio/Backends/CompatLayer/CompatLayerHardwareDeviceSession.cs
+@@ -38,6 +38,9 @@ namespace Ryujinx.Audio.Backends.CompatLayer
+             _realSession.Dispose();
+         }
+ 
++        // RewindBox (patch 0636): frames are frames whatever the channel count and format
++        public override long S2ARefillRoomFrames() => _realSession.S2ARefillRoomFrames();
++
+         public override ulong GetPlayedSampleCount()
+         {
+             return _realSession.GetPlayedSampleCount();
+diff --git a/compat/tree/src/Ryujinx.Audio/Integration/HardwareDeviceImpl.cs b/compat/tree/src/Ryujinx.Audio/Integration/HardwareDeviceImpl.cs
+--- a/compat/tree/src/Ryujinx.Audio/Integration/HardwareDeviceImpl.cs
++++ b/compat/tree/src/Ryujinx.Audio/Integration/HardwareDeviceImpl.cs
+@@ -1,3 +1,4 @@
++using Ryujinx.Audio.Backends.Common;
+ using Ryujinx.Audio.Common;
+ using System;
+ using System.Runtime.InteropServices;
+@@ -45,6 +46,9 @@ namespace Ryujinx.Audio.Integration
+             _currentBufferTag %= 4;
+         }
+ 
++        // RewindBox (patch 0636): see HardwareDeviceSessionOutputBase.S2ARefillRoomFrames
++        public long S2ARefillRoomFrames() => _session is HardwareDeviceSessionOutputBase s ? s.S2ARefillRoomFrames() : long.MinValue;
++
+         public void SetVolume(float volume)
+         {
+             _session.SetVolume(volume);
+diff --git a/compat/tree/src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs b/compat/tree/src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs
+--- a/compat/tree/src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs
++++ b/compat/tree/src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs
+@@ -55,6 +55,25 @@ namespace Ryujinx.Audio.Renderer.Dsp
+         public static int S2ABenchmarkActive;
+         public static long S2ABenchmarkSkippedPeriods;
+ 
++        // RewindBox (patch 0636): rebuild the output cushion after a stall. The catch-up in Wait assumes the backend holds no more
++        // than the periods of its timer model, but S2Arm's output primes 64 ms before it starts playing. Every period skipped after
++        // a stall then came out of that cushion for good: the renderer went back to real time and nothing refilled it (PlaybackCredit
++        // only paces audout guests; the pump's cushion needs a device clock the iOS backend does not read). IPA 855: Fire Emblem's
++        // in-flight floor was 70-75 ms in its first six 10-s windows and 0-15 ms after the first stalls, so later stalls of 20-55 ms
++        // became gaps; Zelda's was 0 in all 14 windows. While every playing output is at least a period below its prime depth, one
++        // Wait in two renders the next period in the same slot (twice the real-time rate for a while), outside the timer model, so
++        // the cushion comes back to the depth playback started with, and no further. S2A_RB_AUDIO_REFILL=0 restores the old loop.
++        // Same diagnosis as upstream a403e14cd (pacing by output depth, not ported: it replaces this loop around RewindBox's guard).
++        private static readonly bool S2ARefillOn = Environment.GetEnvironmentVariable("S2A_RB_AUDIO_REFILL") != "0";
++        private bool _s2aRefilled;
++        // At most this many periods ahead net (refills minus periods the catch-up skipped since): an output that hands buffers back
++        // unplayed (an iOS queue timeline ahead, until the watchdog restarts it) never fills, and must not make this loop run ahead
++        // of the wall clock without end. 16 periods = 80 ms, above the 64 ms prime depth
++        private const long S2ARefillCapPeriods = 16;
++        private long _s2aAhead;
++        // Periods rendered ahead by the refill, read (and reset) by the output backend's 10 s reporter
++        public static long S2ARefillPeriods;
++
+         public AudioProcessor()
+         {
+         }
+@@ -200,6 +219,7 @@ namespace Ryujinx.Audio.Renderer.Dsp
+             {
+                 // Skip a few frames so that we're not too far behind. (the target number of frames)
+                 _lastTime += increment * (bufferedFrames - TargetBufferedFrames);
++                _s2aAhead = Math.Max(0, _s2aAhead - (bufferedFrames - TargetBufferedFrames));   // RewindBox (patch 0636)
+                 Interlocked.Add(ref S2ASkippedPeriods, bufferedFrames - TargetBufferedFrames);
+                 if (Volatile.Read(ref S2ABenchmarkActive) != 0)
+                     Interlocked.Add(ref S2ABenchmarkSkippedPeriods, bufferedFrames - TargetBufferedFrames);
+@@ -208,6 +228,21 @@ namespace Ryujinx.Audio.Renderer.Dsp
+             // Lateness above is captured before catch-up. Playback and
+             // dropped-period accounting retain their previous semantics.
+ 
++            // RewindBox (patch 0636): on time and every playing output short of its prime depth: render the next period now, in this
++            // slot. _lastTime stays (the slot is not used up) and the period is taken back out of the playback model, so the skip above
++            // still judges the backlog alone. At most one Wait in two: the renderer runs at twice the real-time rate while it refills.
++            bool s2aRefill = S2ARefillOn && !_s2aRefilled && _s2aAhead < S2ARefillCapPeriods && timeNow < _lastTime + increment && S2AOutputsShort();
++            _s2aRefilled = s2aRefill;
++
++            if (s2aRefill)
++            {
++                _playbackEnds -= increment;
++                _s2aAhead++;
++                Interlocked.Increment(ref S2ARefillPeriods);
++
++                return;
++            }
++
+             // S2Arm: one sleep to the end of the period instead of polling WaitOne(1) (3.4 wakeups per 5 ms period → 1)
+             if (timeNow < _lastTime + increment)
+             {
+@@ -218,6 +253,39 @@ namespace Ryujinx.Audio.Renderer.Dsp
+             _lastTime += increment;
+         }
+ 
++        // RewindBox (patch 0636): every output that plays has room for one more period below its prime depth (outputs that do not
++        // play, or do not track that depth, do not count; with none playing there is nothing to refill)
++        private bool S2AOutputsShort()
++        {
++            IHardwareDevice[] devices = OutputDevices;
++
++            if (devices == null)
++            {
++                return false;
++            }
++
++            bool any = false;
++
++            foreach (IHardwareDevice device in devices)
++            {
++                long room = device is HardwareDeviceImpl impl ? impl.S2ARefillRoomFrames() : long.MinValue;
++
++                if (room == long.MinValue)
++                {
++                    continue;
++                }
++
++                if (room < Constants.TargetSampleCount)
++                {
++                    return false;
++                }
++
++                any = true;
++            }
++
++            return any;
++        }
++
+         private void StartThread()
+         {
+             _workerThread = new Thread(Work)

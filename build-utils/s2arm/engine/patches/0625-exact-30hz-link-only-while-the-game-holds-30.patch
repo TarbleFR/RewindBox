@@ -1,0 +1,73 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -31567,6 +31567,10 @@ static const char *rb_pace_why(int want, int fallback, int inexact) {
+     if (nvn_fps_limit() == 30 && rb_link_cap30()) return nvn_be_fps_target() == 30 ? "the user's 30 FPS limit held at the base rate, the game at 30 fps too" : "the user's 30 FPS limit held at the base rate";
+     return "the base rate";
+ }
++// RewindBox (patch 0625): the exact 30 Hz promotion follows the game's real pace (rb_promotion_hold_step); demoted, the
++//   link stays at the base rate with the 33.3 ms hold. Present thread only. S2A_RB_LINK30_HOLD=0: as before.
++static rb_promotion_hold g_rb_promo_hold;
++static _Atomic int g_rb_link30_hold_option;
+ static void link_sync(double period) {   // Called every frame by the game's present thread: aligns the display link object's state to g_dm_present_link and the power-saving mode (can change at run time)
+     if (atomic_load(&g_link_stop)) return;
+     int applied = g_link_applied; int want = g_dm_present_link;
+@@ -31582,6 +31586,14 @@ static void link_sync(double period) {   // Called every frame by the game's pre
+     }
+     int exact_mode = rb_promotion_on() && want ? rb_promotion_mode(period) : 0;
+     if (exact_mode == 3 && t_rb_fb30_enqueue) exact_mode = 1;   // RewindBox (patch 0349): a frame the fallback holds (33.3 ms) stays on the 60 Hz link, a promotion title's too
++    if (exact_mode == 3 && rb_pacing_setting(&g_rb_link30_hold_option, "S2A_RB_LINK30_HOLD")) {   // RewindBox (patch 0625)
++        const int was = g_rb_promo_hold.demoted;
++        if (!rb_promotion_hold_step(&g_rb_promo_hold, now_ns(), period)) exact_mode = 1;
++        if (was != g_rb_promo_hold.demoted)
++            MLOG("[rb-link] exact 30 Hz %s at frame %llu: the game %s its 33.3 ms period (more than 2 %% of 300 presents later than 1.25 periods demotes, a window with 1 %% or less promotes; patch 0625)",
++                 g_rb_promo_hold.demoted ? "left for the base rate with the 33.3 ms hold" : "taken again",
++                 (unsigned long long)atomic_load_explicit(&g_cur_frame, memory_order_relaxed), g_rb_promo_hold.demoted ? "misses" : "holds");
++    } else if (exact_mode != 3) g_rb_promo_hold.last_ns = 0;   // no interval across another cadence
+     int base = exact_mode ? 1 : want;
+     if (want < 0 || want > 2) { g_dm_present_link = applied >= 3 ? 1 : applied; return; }
+     // Follow the current final period, never permanently lock out low rates
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -514,6 +514,7 @@ void nvn_be_begin_session(void) {
+     atomic_store(&g_rb_fi_native_pace,0);
+     atomic_store(&g_rb_fi_budget_option,0); g_rb_fi_native_until=g_rb_fi_budget_holds=0;
+     atomic_store(&g_rb_fi_backoff_option,0); g_rb_fi_hold_streak=0; g_rb_fi_ok_since=0;   // RewindBox (patch 0624)
++    g_rb_promo_hold = (rb_promotion_hold){0}; atomic_store(&g_rb_link30_hold_option,0);   // RewindBox (patch 0625)
+     atomic_store(&g_rb_registered_energy,0); atomic_store(&g_rb_registered_energy_denied,0);
+     atomic_store(&g_rb_energy_mode,0);
+     atomic_store(&g_rb_energy_optional_pressure_ns,0);
+diff --git a/graphics/nvn/gfx/nvn/rb_promotion.h b/graphics/nvn/gfx/nvn/rb_promotion.h
+--- a/graphics/nvn/gfx/nvn/rb_promotion.h
++++ b/graphics/nvn/gfx/nvn/rb_promotion.h
+@@ -10,6 +10,29 @@ static inline int rb_promotion_mode(double period) {
+     return 0;
+ }
+ 
++// RewindBox (patch 0625): the exact 30 Hz link only while the game holds its 33.3 ms period. A frame that misses a 30 Hz
++//   tick waits for the next one 33.3 ms later (16.7 ms on the base rate): Fire Emblem, IPA 855, frame work 35.7-41.4 ms
++//   p50 in gameplay, 26-101 callbacks of 300 with an empty queue, frames of 36-41 ms shown 66.7 ms instead of 50 ms.
++//   Patches 0068 and 0115 kept the base rate for this reason; the exact-rate promotion brought the case back for a game
++//   below its rate. One step per present: a present more than 1.25 periods after the previous one is late (gaps of a
++//   second or more are not counted: loading, pause). More than 2 % late within a window of 300 presents demotes at once;
++//   a whole window with at most 1 % late promotes again. Returns 1 while the exact low rate may be used.
++typedef struct { uint64_t last_ns; unsigned n, late; int demoted; } rb_promotion_hold;
++enum { RB_PROMOTION_WINDOW = 300 };
++static inline int rb_promotion_hold_step(rb_promotion_hold *h, uint64_t now_ns, double period) {
++    if (h->last_ns && now_ns > h->last_ns && period > 0) {
++        double dt = (now_ns - h->last_ns) / 1e9;
++        if (dt < 1.0) { h->n++; if (dt > period * 1.25) h->late++; }
++    }
++    h->last_ns = now_ns;
++    if (!h->demoted && h->late > RB_PROMOTION_WINDOW / 50) { h->demoted = 1; h->n = h->late = 0; }
++    else if (h->n >= RB_PROMOTION_WINDOW) {
++        if (h->demoted && h->late * 100 <= h->n) h->demoted = 0;
++        h->n = h->late = 0;
++    }
++    return !h->demoted;
++}
++
+ typedef struct { double next; int hz; } rb_display_phase;
+ 
+ // The range is a request. If CA supplies 120 targets/s while a 60/30 request

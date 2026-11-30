@@ -1,0 +1,47 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -24569,11 +24569,30 @@ static void snp_maint(void) {   // RewindBox (patch 0071 review): nvn_be_sub_com
+     int give = atomic_exchange(&g_snp_give, 0), sweep = atomic_exchange(&g_snp_sweep, 0);
+     snp_tend(&g_snp_depth, give, sweep); snp_tend(&g_snp_color, give, sweep);
+ }
++// RewindBox (patch 0622): the snapshots taken in this frame or the last one are the pool's working set, not an option.
++//   Under the governor's CRITICAL share (2 MiB for depth, less than one 1248x700 depth snapshot) and the quarter kept
++//   while memory is low, snp_get made and released a texture, and copied the depth into it, at every depth-sampling
++//   draw: Mario Kart World, IPA 855, 3,457 and 6,201 depth snapshot textures made in two 300-frame windows (0-26 in the
++//   others), 43.9 GB allocated, about 3.8 ms of kernel time a frame on the render thread and 4.4 ms of residency
++//   commits. A texture made and released per draw costs the same memory within the submission and much more time, so
++//   the budget never goes below the bytes of the last two frames' snapshots plus the one asked for, within the pool's
++//   own budget (96 / 48 MB) and SNAP_KEEP. A pressure event still lets the whole pool go (snp_tend), and idle textures
++//   still leave after SNAP_IDLE frames. S2A_RB_SNAP_FLOOR=0: as before.
++static int snap_floor_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_SNAP_FLOOR"); v = !(e && !strcmp(e, "0")); } return v; }
++static uint64_t snp_recent_bytes(const snp_pool_t *p, uint64_t f) {
++    uint64_t b = 0;
++    for (int i = 0; i < p->n; i++) if (p->frame[i] + 1 >= f) b += p->bytes[i];
++    return b;
++}
++static uint64_t g_rb_snap_floor_n;   // submit thread: requests whose budget the floor raised
+ static id<MTLTexture> snp_get(snp_pool_t *p, MTLTextureType tt, MTLPixelFormat pf, NSUInteger w, NSUInteger h, NSUInteger nl, NSUInteger ns, int line) {   // line: the residency line's source line
+     uint64_t f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+     snp_tend(p, 0, f - p->swept >= 300);   // review: snp_tend
+     uint64_t budget = rb_mem_low() ? p->budget >> 2 : p->budget;   // review: a quarter while memory is low (none made a texture at each such draw)
+     if (rb_tex_budget_on()) budget = MIN(budget, rb_texture_share(p == &g_snp_depth ? RB_CACHE_DEPTH : RB_CACHE_COLOR));
++    const int floor_on = snap_floor_on();
++    const uint64_t recent = floor_on ? snp_recent_bytes(p, f) : 0;
++    if (floor_on && budget < MIN(p->budget, recent)) budget = MIN(p->budget, recent);
+     const uint32_t key[6] = {(uint32_t)tt, (uint32_t)pf, (uint32_t)w, (uint32_t)h, (uint32_t)nl, (uint32_t)ns};
+     int reuse = -1, spare_reuse = -1;
+     for (int i = 0; i < p->n; i++) if (p->draw[i] != g_draw_seq && !memcmp(p->key[i], key, sizeof key)) {
+@@ -24597,6 +24616,12 @@ static id<MTLTexture> snp_get(snp_pool_t *p, MTLTextureType tt, MTLPixelFormat p
+     res_add_at(t, line); p->made++;
+     t.label = p == &g_snp_depth ? @"RewindBox depth snapshot" : @"RewindBox same-pass snapshot";   // RewindBox (patch 0071): named in the resident top as patch 0070 names 0057's (res_top)
+     uint64_t b = t.allocatedSize;
++    if (floor_on && budget < MIN(p->budget, recent + b)) {   // RewindBox (patch 0622)
++        budget = MIN(p->budget, recent + b);
++        uint64_t n = ++g_rb_snap_floor_n;
++        if (!(n & (n - 1))) MLOG("[RB-SNAP-FLOOR] snapshot budget raised to the last two frames' snapshots: %llu requests, pool %s held %llu MB, budget %llu MB",
++            (unsigned long long)n, p == &g_snp_depth ? "depth" : "colour", (unsigned long long)(p->held >> 20), (unsigned long long)(budget >> 20));
++    }
+     if (rb_tex_budget_on() && b > budget) { defer_obj_release(t); return t; }
+     while (p->n && (p->n == SNAP_KEEP || p->held + b > budget)) { int o = -1;   // the least recently used one this draw has not taken
+         for (int i = 0; i < p->n; i++) if (p->draw[i] != g_draw_seq && (o < 0 || p->used[i] < p->used[o])) o = i;

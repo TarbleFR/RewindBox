@@ -1,0 +1,19 @@
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -171,7 +171,15 @@ static NSSet<NSString *> *par_ga_list(int own_only) {
+ //   Failed to generate machO: cannot pack / cannot read …/C//…），存档没写成、下一局重编。写存档整段（列目录、建、序列化、再列、删）在这把锁里串行，
+ //   前后两次列目录之间多出的只会是本进程的。锁文件放在第一个 gpuarchiver 目录的上一级（同一用户的宿主看到同一路径）；打不开锁照旧只用进程内锁
+ #include <sys/file.h>
++// RewindBox (patch 0628, from upstream S2Arm c4752f8eb): an iPhone or iPad app container has one host, and g_par_wmu already
++//   serialises this process's writers, so the cross-process file lock has nothing to guard there; but the archive writer runs
++//   in the background at low priority for seconds per batch, and the system kills a suspended app that still holds a file
++//   lock (RunningBoard 0xdead10cc: upstream's symbolicated report has the writer in par_write_batch -> serializeToURL inside
++//   this flock when the player left the game). No lock on iOS; the Mac keeps it. S2A_RB_ARCHIVE_NOLOCK=0: the lock as before.
+ static int par_ga_lock(void) {
++#if TARGET_OS_IPHONE
++    { const char *e = getenv("S2A_RB_ARCHIVE_NOLOCK"); if (!(e && !strcmp(e, "0"))) return -1; }
++#endif
+     static int fd = -2; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+     pthread_mutex_lock(&mu);
+     if (fd == -2) { NSArray *d = par_ga_dirs(); fd = -1;

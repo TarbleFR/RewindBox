@@ -1,0 +1,186 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -34,6 +34,7 @@
+ #include "../../../metal/mtl_slot.h"   // machine-wide Metal client slot
+ #include "nvn_fps.h"
+ #include "rb_promotion.h"
++#include "nvn_tex3d_bridge.h"   // RewindBox (patch 0630, upstream 16b0cd3c1): a 2D / 2D array texture in a 3D slot reads its own texels through a 3D copy (tex3d_prepare)
+ #include "rb_thermal_pacing.h"
+ #include "rb_present_mach.h"
+ #include "nvn_link_backoff.h"   // 低频链路档降档退避（link_sync）
+@@ -12553,7 +12554,7 @@ static void shmap_load_once(void) {
+     int load_depth_zero;   // captured with the identity, also used by its layer variant
+     uint8_t u_mask;   // S2Arm gap 2 A: the colour outputs fn_u returns as uint, bit n = color(n) (json u_mask; dmsh_build.py fs_uint turns only the integer-bit writers)
+     BOOL rb_explicit_bindings;
+-    uint16_t tf_stride[4]; uint32_t cb_ext[16], rb_c1_end, sb_ro; nvn_refl rf; id<MTLArgumentEncoder> ae; NSUInteger arg_len; int stage, range_ro, rb_first_ro, rb_first_storage, afr, layer_out; const char *builtin; uint64_t logged; uint64_t rb_frame_key; BOOL rb_frame_key_ready; char key[24]; id<MTLBuffer> c1buf; uint64_t c1_gpu; size_t c1off;
++    uint16_t tf_stride[4]; uint32_t cb_ext[16], rb_c1_end, sb_ro; nvn_refl rf; uint8_t t3d /* RewindBox (patch 0630): 0 not looked at, 1 no 3D texture slot, 2 has one (tex3d_prepare) */; id<MTLArgumentEncoder> ae; NSUInteger arg_len; int stage, range_ro, rb_first_ro, rb_first_storage, afr, layer_out; const char *builtin; uint64_t logged; uint64_t rb_frame_key; BOOL rb_frame_key_ready; char key[24]; id<MTLBuffer> c1buf; uint64_t c1_gpu; size_t c1off;
+     uint32_t geo_vertices, geo_invocations, geo_output, geo_stride, geo_index_stride;
+     // NVN2 task / mesh shader (json msl_entry_kind object / mesh, at stage 3 / 4; nvn_geometry.inc mesh_tasks_draw): mesh_kind 1 object 2 mesh (0 = neither); its workgroup's threads,
+     //   the payload's bytes (task), a task shader feeds it (mesh), the most vertices / primitives a mesh workgroup emits (Switch2 line's interface contract, item 6)
+@@ -14348,7 +14349,7 @@ typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t alt_
+                  const void *view_span; uint64_t view_wq, view_bcq; uint8_t view_sub;   // RewindBox (patch 0320): view_wq: its pool's write count (nvn_dirty_range_writes through view_span) taken before the look that walked its pages and found them clean, 0 = none; view_bcq: rb_bcal_quiet at its last resolution, 0 = not quiet; view_sub: that resolution ran on the submit thread. All three written at each resolution (rb_view_scope_stamp)
+                  uint64_t view_sp_seq, view_sp_ep, view_sp_frame, view_vseq; uint8_t view_sp;   // RewindBox (patch 0031/0424): view_sp: placement sparse; view_vseq: non-sparse virtual pool nvn_sparse_log_seq at last validation (TREG_SP_UNSEEN = none)
+                  void *view_parent, *view_root;                              // RewindBox (patch 0422): immutable parentTexture / root base cached when view is set (zero ObjC sends in orphan pass)
+-                 void *alt, *alt_of, *alt_root; uint64_t alt_rid; uint8_t alt_type;   // alt: compatible view used when the shader's declared type differs from view (tex_fit), alt_of = the view it was built from
++                 void *alt, *alt_of, *alt_root; uint64_t alt_rid, alt_made; uint8_t alt_type, alt_copy;   // alt: compatible view used when the shader's declared type differs from view (tex_fit), alt_of = the view it was built from; RewindBox (patch 0630): alt_copy, a 3D texture of its own holding a copy (tex3d_prepare), alt_made = frame of its last copy + 1
+                  void *ar, *ar_of, *ar_root; uint64_t ar_rid;                         // ar: the alpha-from-red view for the profile's alpha_from_red shaders (tex_alpha_red), ar_of = the view it was built from
+                  void *im, *im_of, *im_root; uint64_t im_rid;                         // im: the view an image slot reads in the shader's pixel class (img_fit), im_of = the view it was built from
+                  uint8_t tt1, gone;   // tt1: Metal texture type + 1 a pool walk found here (0 = not looked; pool_gpu skips the ID in tables of another type); gone: its memory pool was finalized (treg_drop_pool_views), until registered again
+@@ -14501,10 +14502,13 @@ static inline MTLPixelFormat rb_vmeta_pf(__unsafe_unretained id<MTLTexture> t, i
+ // so a linear texture built directly on a pool kept the whole pool buffer alive (6 to 17 finalized 16 MB pool buffers stayed alive in Engage's title demo). If the ID is still used, the next lookup rebuilds it on the slow path
+ static void treg_drop_ar(treg_t *r) { if (r->ar) { defer_obj_unref((__bridge id)r->ar); CFRelease(r->ar); r->ar = r->ar_of = r->ar_root = NULL; r->ar_rid = 0; }
+                                      if (r->im) { defer_obj_unref((__bridge id)r->im); CFRelease(r->im); r->im = r->im_of = r->im_root = NULL; r->im_rid = 0; } }   // and the image class view (img_fit)
++// RewindBox (patch 0630): alt is a view of the base texture (tex_fit), or a 3D texture of its own holding a copy (alt_copy, tex3d_prepare): the copy is in the residency set and leaves it here
++static void treg_drop_alt(treg_t *r) { if (r->alt) { if (r->alt_copy) defer_obj_release((__bridge id)r->alt); else defer_obj_unref((__bridge id)r->alt);
++                                      CFRelease(r->alt); r->alt = r->alt_of = r->alt_root = NULL; r->alt_rid = r->alt_made = 0; r->alt_copy = 0; } }
+ static void treg_drop_views(treg_t *r) {   // every view the ID caches (view, alt, ar, im): each retains its base texture
+     if (rb_vmeta_forget(rb_view_meta_on(), r->view, &r->view_tt, &r->view_pf)) rb_vmeta_bump(g_rb_vmeta, RB_VMETA_DROP);   // RewindBox (patch 0352): the view's type and format go with it
+     if (r->view) { defer_obj_unref((__bridge id)r->view); CFRelease(r->view); r->view = r->view_parent = r->view_root = NULL; r->alt_source_rid = r->view_rid = 0; r->view_sp = 0; r->view_vseq = ~0ull; }   // RewindBox (patch 0031/0424): view_sp & view_vseq with it
+-    if (r->alt) { defer_obj_unref((__bridge id)r->alt); CFRelease(r->alt); r->alt = r->alt_of = r->alt_root = NULL; r->alt_rid = 0; }
++    treg_drop_alt(r);   // RewindBox (patch 0630)
+     treg_drop_ar(r);
+ }
+ // Texture views by texture serial and view parameters, beside the per-ID view: KTGL (Age of Calamity) registers a texture into the next ID of a ring before every bind (about 21,000
+@@ -15161,6 +15165,7 @@ static void rb_fit_snap_reset(void) {
+     g_fit_snap_next = 0;
+     pthread_mutex_unlock(&g_rmu);
+ }
++static int rb_tex3d_on(void);   // RewindBox (patch 0630): defined with tex3d_prepare
+ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, int dpf, uint64_t *rid) {   // dpf: the declared numeric class (the zero cube below is of it)
+     treg_t *r = tid >= 0 && tid < g_ntreg ? &g_treg[tid] : NULL;
+     int registered = r && r->view_rid && r->view == (__bridge void *)t && nvn2_on() && rb_fit_fast_on();
+@@ -15193,8 +15198,13 @@ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, in
+     if (!ns && (want == MTLTextureTypeCube || want == MTLTextureTypeCubeArray) && (have == MTLTextureType2D || (have == MTLTextureType2DArray && t.arrayLength < 6))) {
+         { static int once; if (!once++) MLOG("shader declares a cube, texture is 2D (texture ID %d): bound as the zero cube, as Ryujinx binds no texture there", tid); }
+         id<MTLTexture> z = dummy_tex((int)want, dpf); *rid = g_dummy_tex_rid[want & 15][dpf & 3]; return z; }   // of the declared class (a uint cube sampler got a float zero cube, PR #490)
++    // RewindBox (patch 0630, upstream 16b0cd3c1, #674): a 2D / 2D array texture read as 3D has no view; tex3d_prepare copied it into a 3D texture before this draw
++    //   (nvn_tex3d_bridge.h). Not copied (another stage's slot, a format a 3D texture cannot take): nil, the caller's zero texture and report as before
++    if (!ns && want == MTLTextureType3D && r && rb_tex3d_on()) {
++        if (r->alt && r->alt_copy && r->alt_made && r->alt_of == (__bridge void *)t) { *rid = r->alt_rid; return (__bridge id<MTLTexture>)r->alt; }
++        return nil; }
+     if (!ns || !r) return nil;   // no view bridges it: the caller reports it (tex_mis_note)
+-    if (r->alt && r->alt_of == (__bridge void *)t && r->alt_type == (uint8_t)want) { *rid = r->alt_rid; return (__bridge id<MTLTexture>)r->alt; }
++    if (r->alt && r->alt_of == (__bridge void *)t && r->alt_type == (uint8_t)want && !r->alt_copy) { *rid = r->alt_rid; return (__bridge id<MTLTexture>)r->alt; }
+     // RewindBox (patch 0424): transient snapshot views (t != r->view) use a small ring instead of evicting r->alt.
+     const int is_own_view = r->view == (__bridge void *)t;
+     id<MTLTexture> base = t.parentTexture ? t.parentTexture : t;
+@@ -15227,7 +15237,7 @@ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, in
+         g_fit_snap[slot].src = t; g_fit_snap[slot].view = v; g_fit_snap[slot].want = (uint8_t)want; g_fit_snap[slot].rid = v.gpuResourceID._impl;
+         *rid = g_fit_snap[slot].rid; return v;
+     }
+-    if (r->alt) { defer_obj_unref((__bridge id)r->alt); CFRelease(r->alt); r->alt = r->alt_of = r->alt_root = NULL; r->alt_rid = 0; }
++    treg_drop_alt(r);   // RewindBox (patch 0630)
+     r->alt = (void *)CFBridgingRetain(v); r->alt_of = (__bridge void *)t; r->alt_root = rb_tex_root(v, NULL); r->alt_type = (uint8_t)want; r->alt_rid = v.gpuResourceID._impl;
+     r->alt_source_rid = registered ? r->view_rid : 0;
+     *rid = r->alt_rid; return v;
+@@ -25224,6 +25234,57 @@ static void rb_dsnap_tess_writes(void) {
+ }
+ static _Atomic int g_rb_fb_negative_option;
+ static uint64_t g_rb_fb_negative_hits, g_rb_fb_negative_proofs;
++// RewindBox (patch 0630, from upstream S2Arm 16b0cd3c1, its issue #674): the fragment shader's 3D texture slots that hold a 2D / 2D array texture get a
++//   3D copy of it (nvn_tex3d_bridge.h), made here, before the draw binds: a blit cannot start inside the open pass, and tex_fit runs while the draw is
++//   being encoded. Metal has no 2D -> 3D view, so such a slot read the zero texture: upstream's Zelda (0400486024DEC000) keeps a small 2D placeholder in
++//   the 3D slots of lighting shaders, the lit surfaces went black in blocks for the frames it was bound and flickered (with a 3D copy, none in 16,500
++//   frames on a Mac). IPA 855's Zelda log counts 244 such unbridged bindings by frame 4800. The copy is the ID's alt (treg_t), dropped with its views;
++//   it is refreshed at most once a frame and only where no pass is open, so content the game changes later is at most a frame behind. Fragment stage
++//   only, single-sample, formats a 3D texture takes; the rest keeps the zero texture and its report. S2A_RB_TEX3D_BRIDGE=0: as before.
++static int rb_tex3d_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_TEX3D_BRIDGE"); v = !(e && !strcmp(e, "0")); } return v; }
++static uint64_t g_t3b_made, g_t3b_copies;
++static int t3b_pf_plain(MTLPixelFormat pf) {
++    switch (pf) { case MTLPixelFormatR8Unorm: case MTLPixelFormatR16Unorm: case MTLPixelFormatR16Float: case MTLPixelFormatRG8Unorm: case MTLPixelFormatR32Float: case MTLPixelFormatRG16Unorm:
++        case MTLPixelFormatRG16Float: case MTLPixelFormatRGBA8Unorm: case MTLPixelFormatRGBA8Unorm_sRGB: case MTLPixelFormatBGRA8Unorm: case MTLPixelFormatBGRA8Unorm_sRGB:
++        case MTLPixelFormatRGB10A2Unorm: case MTLPixelFormatRG11B10Float: case MTLPixelFormatRG32Float: case MTLPixelFormatRGBA16Unorm: case MTLPixelFormatRGBA16Float:
++        case MTLPixelFormatRGBA32Float: return 1; default: return 0; }
++}
++static void tex3d_prepare(NvProg *pr) {
++    NvShader *fs = pr ? pr->sh[1] : nil; if (!fs || g_fz.active || g_defer_replaying || !rb_tex3d_on()) return;
++    if (!fs->t3d) { int any = 0; for (int i = 0; i < fs->rf.nb; i++) any |= fs->rf.b[i].kind == NVN_RB_TEX && fs->rf.b[i].dtt == (uint8_t)MTLTextureType3D; fs->t3d = any ? 2 : 1; }
++    if (fs->t3d != 2) return;
++    uint64_t frame = atomic_load(&g_cur_frame); id<MTLTexture> src[8], dst[8]; int n = 0;
++    for (int i = 0; i < fs->rf.nb && n < 8; i++) { const nvn_rbind *b = &fs->rf.b[i]; if (b->kind != NVN_RB_TEX || b->dtt != (uint8_t)MTLTextureType3D) continue;
++        int tid = (int)(tex_slot_h(S.tex[1], S.img[1], b->reg) & 0xfffff); id<MTLTexture> t = nil, have = nil; uint64_t made = 0;
++        pthread_mutex_lock(&g_rmu);
++        if (tid >= 0 && tid < g_ntreg && g_treg[tid].ok) { void *tv = NULL; tex_fast_rid(tid, &tv); t = (__bridge id<MTLTexture>)tv; treg_t *r = &g_treg[tid];
++            if (t && r->alt && r->alt_copy && r->alt_of == (__bridge void *)t) { have = (__bridge id<MTLTexture>)r->alt; made = r->alt_made; } }
++        pthread_mutex_unlock(&g_rmu);
++        unsigned depth = t ? t3b_depth((int)t.textureType, T3B_TYPE_3D, (unsigned)t.sampleCount, (unsigned)t.arrayLength, t3b_pf_plain(t.pixelFormat)) : 0;
++        if (!depth || (have && t3b_action(made, frame, g_enc != nil) == T3B_USE)) continue;
++        if (!have) { MTLTextureDescriptor *d = [MTLTextureDescriptor new]; d.textureType = MTLTextureType3D; d.pixelFormat = t.pixelFormat; d.width = t.width; d.height = t.height; d.depth = depth;
++            d.mipmapLevelCount = 1; d.storageMode = MTLStorageModePrivate; d.usage = MTLTextureUsageShaderRead;
++            have = [g_dev newTextureWithDescriptor:d]; if (!have) { static int once; if (!once++) MLOG("【红】 cannot create the 3D copy of a %lux%lu texture of format %lu read through a 3D slot (shader %s): the slot reads 0 (first case)", (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.pixelFormat, fs->key); continue; }
++            res_add(have); g_t3b_made++;
++            if (g_t3b_made <= 4 || !(g_t3b_made & (g_t3b_made - 1))) MLOG("RewindBox (patch 0630): 3D slot holding a %s texture (texture ID %d, %lux%lu, %u layer%s, format %lu, shader %s slot %d): bound as a 3D copy of it (%llu made, %llu copies so far)", t.textureType == MTLTextureType2D ? "2D" : "2D array", tid,
++                                      (unsigned long)t.width, (unsigned long)t.height, depth, depth == 1 ? "" : "s", (unsigned long)t.pixelFormat, fs->key, b->reg, (unsigned long long)g_t3b_made, (unsigned long long)g_t3b_copies); }
++        pthread_mutex_lock(&g_rmu);
++        int keep = 0; if (tid < g_ntreg && g_treg[tid].ok) { void *tv = NULL; tex_fast_rid(tid, &tv); treg_t *r = &g_treg[tid];
++            if (tv == (__bridge void *)t) { if (r->alt != (__bridge void *)have) { treg_drop_alt(r); r->alt = (void *)CFBridgingRetain(have); r->alt_of = (__bridge void *)t; r->alt_root = rb_tex_root(have, NULL);
++                    r->alt_type = (uint8_t)MTLTextureType3D; r->alt_rid = have.gpuResourceID._impl; r->alt_source_rid = 0; r->alt_copy = 1; }
++                r->alt_made = frame + 1; keep = 1; } }
++        pthread_mutex_unlock(&g_rmu);
++        if (!keep) { defer_obj_release(have); continue; }   // the ID was registered again meanwhile: the next draw looks again
++        src[n] = t; dst[n] = have; n++; }
++    if (!n) return;
++    { int pend = g_nlc || R.clear_d || R.clear_s; for (int c = 0; c < 8; c++) pend |= R.clear_c[c]; if (pend) { lc_land(); rp_flush(); memset(g_fb_dirty, 0, sizeof g_fb_dirty); } }   // a clear still waiting has not reached the source (as fb_prepare's copies)
++    if (g_enc) rp_end();
++    id<MTL4ComputeCommandEncoder> e = blit();
++    for (int i = 0; i < n; i++) { id<MTLTexture> t = src[i], base = t.parentTexture ? t.parentTexture : t;
++        NSUInteger tl = t.parentTexture ? t.parentRelativeLevel : 0, ts = t.parentTexture ? t.parentRelativeSlice : 0, planes = dst[i].depth;
++        for (NSUInteger sl = 0; sl < planes; sl++) enc_b_copy_texture(e, base, ts + sl, tl, MTLOriginMake(0, 0, 0), MTLSizeMake(t.width, t.height, 1), dst[i], 0, 0, MTLOriginMake(0, 0, sl));
++        g_t3b_copies++; }
++}
+ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_prepare (below) follows it with the fragment stage's mark
+     g_draw_seq++; g_fb_n = 0; g_fbt.on = 0; g_fbt.fn = nil; g_fb_want_load = 0;
+     fsig_tex_reset();   // RewindBox (patch 0067): the textures this draw samples are noted from here (fsig_tex_note)
+@@ -25247,7 +25308,8 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+         } }
+     if (!g_enc) memset(g_fb_dirty, 0, sizeof g_fb_dirty);   // no pass open: the last one ended and its writes are in memory (g_fb_dirty is only reset when a pass opens; a stale 1 sent the first self-sampling draw of the next pass to ④)
+     if (g_fbc.forcing) { g_fbt.on = 1; memcpy(g_fbt.fx, g_fbc.fx, sizeof g_fbt.fx); g_fbt.fbmask = g_fbc.fbmask; memcpy(g_fbt.lmap, g_fbc.lmap, 8); g_fbt.fn = g_fbc.fn; return; }   // 双画检查的第二遍：强制 ⑤
+-    if (g_fb_rebind) { if (!rb_fb_dirty_narrow_on()) args_dirty_all(); g_fb_rebind = 0; }   // the previous draw had a substituted binding: re-encode with the original bindings this time. RewindBox (patch 0324): by fb_prepare, the fragment stage, when the substitution changed
++    if (g_fb_rebind) { if (!rb_fb_dirty_narrow_on()) args_dirty_all(); g_fb_rebind = 0; }
++    tex3d_prepare(pr);   // RewindBox (patch 0630): 3D copies of the 2D textures this draw's fragment shader reads through 3D slots   // the previous draw had a substituted binding: re-encode with the original bindings this time. RewindBox (patch 0324): by fb_prepare, the fragment stage, when the substitution changed
+     if (!pr || !pr->sh[1] || g_fz.active || g_defer_replaying) return;
+     static _Atomic int depth_only_feedback;
+     if (!R.rt.n && (!R.rt.depth ||
+diff --git a/graphics/nvn/gfx/nvn/nvn_tex3d_bridge.h b/graphics/nvn/gfx/nvn/nvn_tex3d_bridge.h
+new file mode 100644
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/nvn_tex3d_bridge.h
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: Apache-2.0
++// Copyright 2026 S2Arm contributors
++// #674 (11-15): a 2D / 2D array texture in a slot the shader declares 3D.
++//   Metal has no texture view from 2D to 3D, so tex_fit found nothing and the slot read the zero texture: a game that
++//   keeps a small 2D placeholder in the 3D slots of its lighting shaders got "no light" there, and the lit surfaces
++//   went black for the frames the placeholder was bound. Hardware samples the bound texture's own texels, so the host
++//   copies them into a 3D texture of the same format (one depth plane per layer) and binds that.
++//   The decisions are here, pure C, so they can be tested offline (graphics/nvn/tests/t_tex3d_bridge.c);
++//   the Metal side is tex3d_prepare / tex_fit in nvn_mtl.m.
++// RewindBox (patch 0630): taken from upstream S2Arm 16b0cd3c1 as is; its Metal side is adapted to this tree's tex_fit and treg_t.
++#ifndef S2A_NVN_TEX3D_BRIDGE_H
++#define S2A_NVN_TEX3D_BRIDGE_H
++#include <stdint.h>
++
++enum { T3B_TYPE_2D = 2, T3B_TYPE_2D_ARRAY = 3, T3B_TYPE_3D = 7 };   // MTLTextureType raw values
++
++// -> the depth of the 3D copy, 0 = no bridge (the caller keeps today's behaviour: the zero texture and a report).
++//   Only a single-sample 2D / 2D array texture read as 3D, of a format a 3D texture can take (pf_plain: not
++//   compressed, not depth / stencil). A 2D texture is one plane, a 2D array one plane per layer.
++static inline unsigned t3b_depth(int have, int want, unsigned samples, unsigned layers, int pf_plain) {
++    if (want != T3B_TYPE_3D || samples != 1 || !pf_plain) return 0;
++    if (have == T3B_TYPE_2D) return 1;
++    if (have == T3B_TYPE_2D_ARRAY) return layers ? layers : 1;
++    return 0;
++}
++
++enum { T3B_USE = 0, T3B_COPY = 1 };
++// What a draw that reads the bridge does before it binds. made = frame of the last copy + 1 (0 = never copied).
++//   Never copied: copy now, even if that ends the open pass (a blit cannot start inside one), or the draw reads 0.
++//   Copied this frame: use it. Copied in an earlier frame: refresh it, but only where no pass is open — ending a
++//   pass to refresh costs a store and a load of its attachments, and the copy is at most a frame old meanwhile.
++static inline int t3b_action(uint64_t made, uint64_t frame, int pass_open) {
++    if (!made) return T3B_COPY;
++    if (made == frame + 1) return T3B_USE;
++    return pass_open ? T3B_USE : T3B_COPY;
++}
++#endif
