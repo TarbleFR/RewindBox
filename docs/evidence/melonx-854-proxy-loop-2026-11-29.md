@@ -430,6 +430,12 @@ SVC invitées dans une app iOS ARM64 sur simulateur iOS 26.5, fermeture et suppo
 y sont (`CallHostWaiters`, `ReleaseQueuedSyncpointsToHost`, `TextureGroup.NoteGpuThreadFlush`, …). Le build
 46315399219 (premier lot seul) est remplacé par celui-ci. Non épinglé : le pin reste `e335f9f1` (IPA 855).
 
+Coût ajouté, à surveiller : tant qu'un incrément attend sa relecture (de l'ordre du temps GPU de l'image), le fil
+GPU inactif se réveille toutes les 1 ms au lieu d'attendre jusqu'à 8 ms (règle existante de la file), soit jusqu'à
+≈ 15 réveils de plus par image ; chaque passage interroge la fence au plus toutes les 0,1 ms (≈ 125–170 ns par
+question sur l'hôte). Estimation hôte : moins de 1 % d'un cœur ; sur l'appareil, le comparer au champ `sw` (réveils
+et changements de contexte par seconde) entre les deux réglages de `readBackFences`.
+
 **Non vérifié, à mesurer** : que le jeu interroge bien son fence sans bloquer dessus (indice : dans plus d'une
 image sur deux, sa lecture arrive avant même la soumission du tampon de commandes de la copie, donc juste après le
 traitement de l'incrément), l'effet sur les FPS, la latence et l'exposition. Attendu si l'hypothèse tient : « sync waits » et soumissions « sync wait » proches de 0 en jeu,
