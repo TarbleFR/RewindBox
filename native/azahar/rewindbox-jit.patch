@@ -2802,7 +2802,7 @@ index 3020f61..ba07f26 100644
      vk::Sampler nearest_sampler;
  
 diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
-index 6b753b8..8b6298d 100644
+index 6b753b8..74196af 100644
 --- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 +++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 @@ -16,7 +16,9 @@
@@ -2933,7 +2933,29 @@ index 6b753b8..8b6298d 100644
  
      // Configure viewport and scissor
      const auto viewport = fb_helper.Viewport();
-@@ -651,6 +722,16 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -625,7 +696,20 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+         viewport.x + viewport.width,
+         viewport.y + viewport.height,
+     };
+-    pipeline_info.dynamic_info.scissor = draw_rect;
++    // RewindBox: the PICA scissor keeping the inside of its box (Include) is applied by the
++    // Vulkan scissor, intersected with the draw rectangle; the fragment shader no longer
++    // discards for it (FragmentModule::WriteScissor). Same pixels, see E03 in the README.
++    Common::Rectangle<u32> scissor = draw_rect;
++    if (regs.rasterizer.scissor_test.mode == Pica::RasterizerRegs::ScissorMode::Include) {
++        const auto clamp_to = [](s32 value, u32 low, u32 high) {
++            return static_cast<u32>(std::clamp<s64>(value, low, high));
++        };
++        scissor.left = clamp_to(scissor_x1, draw_rect.left, draw_rect.right);
++        scissor.right = clamp_to(scissor_x2, scissor.left, draw_rect.right);
++        scissor.bottom = clamp_to(scissor_y1, draw_rect.bottom, draw_rect.top);
++        scissor.top = clamp_to(scissor_y2, scissor.bottom, draw_rect.top);
++    }
++    pipeline_info.dynamic_info.scissor = scissor;
+ 
+     // Draw the vertex batch
+     bool succeeded = true;
+@@ -651,6 +735,16 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      return succeeded;
  }
  
@@ -2950,7 +2972,7 @@ index 6b753b8..8b6298d 100644
  void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
      using TextureType = Pica::TexturingRegs::TextureConfig::TextureType;
  
-@@ -836,6 +917,7 @@ void RasterizerVulkan::ClearAll(bool flush) {
+@@ -836,6 +930,7 @@ void RasterizerVulkan::ClearAll(bool flush) {
  }
  
  bool RasterizerVulkan::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
@@ -2958,7 +2980,7 @@ index 6b753b8..8b6298d 100644
      return res_cache.AccelerateDisplayTransfer(config);
  }
  
-@@ -844,6 +926,7 @@ bool RasterizerVulkan::AccelerateTextureCopy(const Pica::DisplayTransferConfig&
+@@ -844,6 +939,7 @@ bool RasterizerVulkan::AccelerateTextureCopy(const Pica::DisplayTransferConfig&
  }
  
  bool RasterizerVulkan::AccelerateFill(const Pica::MemoryFillConfig& config) {
@@ -2966,7 +2988,7 @@ index 6b753b8..8b6298d 100644
      return res_cache.AccelerateFill(config);
  }
  
-@@ -873,6 +956,9 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
+@@ -873,6 +969,9 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
      Surface& src_surface = res_cache.GetSurface(src_surface_id);
      const u32 scaled_width = src_surface.GetScaledWidth();
      const u32 scaled_height = src_surface.GetScaledHeight();
@@ -4753,7 +4775,7 @@ index b10fd4d..9535e73 100644
      const Instance& instance;
      // Color, Depth, ColorMSAA, DepthMSAA
 diff --git a/src/video_core/shader/generator/glsl_fs_shader_gen.cpp b/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
-index 972a248..800378b 100644
+index 972a248..9d6b50a 100644
 --- a/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
 +++ b/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
 @@ -183,7 +183,9 @@ vec4 secondary_fragment_color = vec4(0.0);
@@ -4767,6 +4789,17 @@ index 972a248..800378b 100644
          // Round the final fragment color to maintain the PICA's 8 bits of precision
          out += "combiner_output = byteround(combiner_output);\n";
          WriteBlending();
+@@ -220,6 +222,10 @@ void FragmentModule::WriteScissor() {
+     if (scissor_mode == RasterizerRegs::ScissorMode::Disabled) {
+         return;
+     }
++    // RewindBox: with Vulkan, Include (keep the inside of the box) is the dynamic scissor.
++    if (profile.is_vulkan && scissor_mode == RasterizerRegs::ScissorMode::Include) {
++        return;
++    }
+ 
+     out += "if (";
+     // Negate the condition if we have to keep only the pixels outside the scissor box
 diff --git a/src/video_core/shader/generator/pica_fs_config.cpp b/src/video_core/shader/generator/pica_fs_config.cpp
 index 537b9be..773b4af 100644
 --- a/src/video_core/shader/generator/pica_fs_config.cpp
@@ -4835,7 +4868,7 @@ index c5f2436..73a302a 100644
          constexpr u64 STRUCT_VERSION = 0;
  
 diff --git a/src/video_core/shader/generator/spv_fs_shader_gen.cpp b/src/video_core/shader/generator/spv_fs_shader_gen.cpp
-index 62d878e..ae2e8ba 100644
+index 62d878e..d70eb67 100644
 --- a/src/video_core/shader/generator/spv_fs_shader_gen.cpp
 +++ b/src/video_core/shader/generator/spv_fs_shader_gen.cpp
 @@ -22,6 +22,7 @@ FragmentModule::FragmentModule(const FSConfig& config_, const Profile& profile_)
@@ -4846,7 +4879,7 @@ index 62d878e..ae2e8ba 100644
      DefineArithmeticTypes();
      DefineUniformStructs();
      DefineInterface();
-@@ -121,7 +122,10 @@ void FragmentModule::WriteDepth() {
+@@ -121,11 +122,16 @@ void FragmentModule::WriteDepth() {
              OpLoad(f32_id, OpAccessChain(input_pointer_id, gl_frag_coord_id, ConstU32(3u)))};
          depth = OpFDiv(f32_id, depth, gl_frag_coord_w);
      }
@@ -4858,7 +4891,14 @@ index 62d878e..ae2e8ba 100644
  }
  
  void FragmentModule::WriteScissor() {
-@@ -1520,15 +1524,20 @@ void FragmentModule::DefineEntryPoint() {
+-    if (config.framebuffer.scissor_test_mode == RasterizerRegs::ScissorMode::Disabled) {
++    // RewindBox: Include (keep the inside of the box) is the Vulkan scissor (RasterizerVulkan).
++    if (config.framebuffer.scissor_test_mode == RasterizerRegs::ScissorMode::Disabled ||
++        config.framebuffer.scissor_test_mode == RasterizerRegs::ScissorMode::Include) {
+         return;
+     }
+ 
+@@ -1520,15 +1526,20 @@ void FragmentModule::DefineEntryPoint() {
  
      boost::container::small_vector<Id, 11> interface_ids{
          primary_color_id, texcoord_id[0], texcoord_id[1], texcoord_id[2],   texcoord0_w_id,
@@ -4881,7 +4921,7 @@ index 62d878e..ae2e8ba 100644
  }
  
  void FragmentModule::DefineUniformStructs() {
-@@ -1613,9 +1622,11 @@ void FragmentModule::DefineInterface() {
+@@ -1613,9 +1624,11 @@ void FragmentModule::DefineInterface() {
  
      // Define built-ins
      gl_frag_coord_id = DefineVar(vec_ids.Get(4), spv::StorageClass::Input);
