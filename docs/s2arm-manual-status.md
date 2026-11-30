@@ -30,12 +30,13 @@
 
 - IPA 854 / moteur 0603 : compilee (46274321049), livree et verifiee hors ligne (46276515267), six validateurs, aucun changement binaire non declare. Recu complet 854 ; aucune mesure physique nouvelle. Les observations et le score anterieurs restent inchanges.
 
-## Contre-analyse 855 et lot 0619-0637 (30 novembre, source seulement)
+## Contre-analyse 855 et lot 0619-0637 (30 novembre, compilé, non livré)
 
 - Zelda : 13,6-24,6 images/s, GPU 25,7-35,5 ms p50 en 854x480, soumission 8,8-19,7 ms. Les pauses .NET (13,66 s en 140 s) viennent du traducteur C# des voies de rafale et de repasse. Le gel de chargement (image 3557, 1 552,6 ms) vient de pages invitées adossées à des fichiers et évincées. L'herbe : texture 2D dans un emplacement 3D lue comme nulle (0630) et tables de pool réécrites en vol (0627) corrigées ; cause exacte à confirmer sur iPhone.
 - MKW : faux CRITICAL sur l'empreinte totale, avec 2 086 Mio de marge réelle. Il entraînait une texture de profondeur créée et libérée par dessin (0621, 0622). Essais d'interpolation sans mémoire du coût (0624). La passe des orphelins pèse 44-57 ms sur deux images (0623).
 - Fire Emblem : coupures dues à la famine du renderer audio sur des cœurs d'efficacité saturés, et non à un arrêt de file. Le pire silence passe de 1 295,8 ms (852) à 159,5 ms (855). Les retards de 20-55 ms devenaient audibles parce que la marge de sortie, 70-75 ms au départ, tombait à 0-15 ms et n'était jamais reconstituée. 0636 la remonte jusqu'à la profondeur de démarrage après chaque retard. 0633-0635 ajoutent le diagnostic, le verrouillage du tampon de travail et la correction du flush ; 0637 compte à part le silence de garde (5,5-6,6 s en 130 s pour Zelda, invisible jusque-là). La cadence complète par profondeur de sortie (amont `a403e14cd`) reste à adapter. Côté GPU : environ 17 effacements par image dans une passe à part (0631) et un lien 30 Hz exact sous un jeu à 36-41 ms (0625).
 - Amont S2Arm (1 620 commits) et NoBC (181) revus ; ports et différés justifiés dans le [rapport](evidence/s2arm-855-counter-analysis.md) et le [registre](../build-utils/s2arm/engine/README.md#0619-0637---contre-analyse-ipa-855-amont-s2arm-et-nobc-30-novembre).
+- Deux relectures indépendantes ; dix défauts confirmés et corrigés dans leur patch. Moteur iPhoneOS compilé ([run 46388641490](https://github.com/TarbleFR/RewindBox/actions/runs/46388641490)), non épinglé ni livré.
 - Aucune mesure iPhone de ce lot ; [plan de validation](evidence/s2arm-855-counter-analysis.md#5-plan-de-validation-iphone).
 
 ## GPU — état et points ouverts

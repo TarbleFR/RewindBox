@@ -1236,4 +1236,12 @@ Le C# touché (0633-0637) compile ici sans erreur en build managé .NET 10 : `Ry
   - Aucune quand la sortie alimentée ne joue pas, quand rien n'est rendu, ou avec l'interrupteur à 0.
   - 16 au plus face à une sortie qui ne se remplit jamais.
   - Aucun retard d'attente pendant la reconstitution.
-  - Une ligne `[RB-AUDIO-REFILL]` quand la profondeur reste inconnue. Aucune mesure physique, aucun gain revendiqué.
+  - Une ligne `[RB-AUDIO-REFILL]` quand la profondeur reste inconnue.
+
+Moteur iPhoneOS compilé sur macOS 15 et 26 à chaque étape :
+- lot initial : [run 46377093052](https://github.com/TarbleFR/RewindBox/actions/runs/46377093052) ;
+- 0636-0637 refaits : [run 46381306785](https://github.com/TarbleFR/RewindBox/actions/runs/46381306785) ;
+- premiers correctifs de relecture : [run 46384788558](https://github.com/TarbleFR/RewindBox/actions/runs/46384788558) ;
+- version finale (`bc21d74d`) : [run 46388641490](https://github.com/TarbleFR/RewindBox/actions/runs/46388641490), framework `s2arm-engine-framework-bc21d74d…` (sha256 `8951d99e…`).
+
+Non épinglé, non livré. Aucune mesure physique, aucun gain revendiqué.
