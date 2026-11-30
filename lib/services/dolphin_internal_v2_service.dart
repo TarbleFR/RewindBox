@@ -569,7 +569,7 @@ class DolphinInternalV2Service {
       await ensureLayout();
       final plan = !wiiSystemMenu && folderName.toLowerCase() == 'wii'
           ? await WiimmfiService.launchPlan(gamePath!, requested: wiimmfi)
-          : (online: false, notice: null);
+          : (online: false, notice: null, patch: false);
       return await _launch(
         folderName: folderName,
         gamePath: gamePath,
@@ -577,6 +577,7 @@ class DolphinInternalV2Service {
         wiiSystemMenu: wiiSystemMenu,
         wiimmfi: plan.online,
         wiimmfiNotice: plan.notice,
+        wiimmfiPatch: plan.online && plan.patch,
       );
     } catch (_) {
       rethrow;
@@ -592,6 +593,7 @@ class DolphinInternalV2Service {
     required bool wiiSystemMenu,
     bool wiimmfi = false,
     String? wiimmfiNotice,
+    bool wiimmfiPatch = false,
   }) async {
     final system = _normalizeSystem(folderName);
     await ensureLayout();
@@ -725,6 +727,8 @@ class DolphinInternalV2Service {
           'bootKind': wiiSystemMenu ? 'wiiSystemMenu' : 'game',
           'wiimmfi': wiimmfi,
           'wiimmfiNotice': ?wiimmfiNotice,
+          // RewindBox's Wiimmfi patch, applied by the Core to a virtual disc.
+          if (wiimmfi && wiimmfiPatch) 'wiimmfiPatch': true,
           'menuLabels': {
             ...DolphinImportLocale.labelsFor(FlutterLocalization.instance.currentLocale),
             // In-session Wiimmfi line: observed game steps online, or why the

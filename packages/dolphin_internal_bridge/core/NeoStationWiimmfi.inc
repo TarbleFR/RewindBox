@@ -257,7 +257,7 @@ bool DOLWiimmfiNANDReady(const std::string& root)
 }
 
 extern "C" __attribute__((visibility("default")))
-int32_t neostation_dolphin_wiimmfi_abi() { return 7; }
+int32_t neostation_dolphin_wiimmfi_abi() { return 8; }
 
 extern "C" __attribute__((visibility("default")))
 const char* neostation_dolphin_wiimmfi_core_revision() { return Common::GetScmRevGitStr().c_str(); }
@@ -353,6 +353,9 @@ int32_t neostation_dolphin_wiimmfi_diagnostic(int32_t field)
   // ABI 7: 12 Wii network requests refused while this session is offline.
   if (field == 12)
     return static_cast<int32_t>(g_wiimmfi_offline_refusals.load(std::memory_order_relaxed));
+  // ABI 8: 13 RewindBox's Wiimmfi patch for the last launch (0 not requested,
+  // 3 applied, negative refused: the online launch then did not start).
+  if (field == 13) return g_wiimmfi_patch_state.load();
   // ABI 6: 16-21 step states, 24-29 lookups by provider, 32-79 role counters.
   if (field >= 16 && field < 22) return DOLWiimmfiStepState(field - 16);
   if (field >= 24 && field < 24 + static_cast<int32_t>(g_wiimmfi_lookup_events.size()))
@@ -409,8 +412,11 @@ int32_t neostation_dolphin_wiimmfi_configure(int32_t enabled)
   // Return the previous NAND ownership before saving a new session override.
   g_wiimmfi_network_allowed = false;
   g_wiimmfi_session = false;
-  // Every launch, online or not, starts its own count of refused requests.
+  // Every launch, online or not, starts its own count of refused requests
+  // and asks for RewindBox's patch again if it needs it.
   g_wiimmfi_offline_refusals = 0;
+  g_wiimmfi_patch_requested = false;
+  g_wiimmfi_patch_state = 0;
   if (!g_wiimmfi_previous_nand_root.empty())
   {
     DOLHostQueueRunSync(^{

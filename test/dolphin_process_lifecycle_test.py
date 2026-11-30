@@ -64,6 +64,8 @@ bool g_validated_wii_menu=false;
 bool g_wiimmfi_session=false;
 std::atomic<bool> g_wiimmfi_network_allowed{false};
 std::atomic<bool> g_wiimmfi_boot_interrupted{false};
+std::atomic<bool> g_wiimmfi_patch_requested{false};
+std::atomic<int32_t> g_wiimmfi_patch_state{0};
 std::atomic<bool> g_wiimmfi_cancel{false};
 std::atomic<int> g_wiimmfi_progress{0};
 std::string g_wiimmfi_previous_nand_root;
@@ -165,6 +167,7 @@ template<class F> void DOLHostQueueRunSync(F block) { ++host_depth; block(); --h
                           'bool neostation_dolphin_wiimmfi_validate_boot_nand(',
                           'void neostation_dolphin_wiimmfi_observe_ios_identity(',
                           'int32_t neostation_dolphin_wiimmfi_import(',
+                          'int32_t neostation_dolphin_wiimmfi_request_patch(',
                           'void neostation_dolphin_wiimmfi_interrupt_boot()'):
             harness += '\n' + function(source, signature)
         # The shipped endpoint classifier and its tables, extracted verbatim.
@@ -206,6 +209,11 @@ int main() {
      tls_files_valid=true;
      assert(neostation_dolphin_wiimmfi_configure(1)==1 && g_wiimmfi_network_allowed);
      assert(File::wii_root=="User/Wii" && g_wiimmfi_previous_nand_root=="OtherNand/");
+     // RewindBox's Wiimmfi patch is asked per online launch; its last state
+     // stays readable until the next setup, which forgets both.
+     assert(neostation_dolphin_wiimmfi_request_patch(1)==1 && g_wiimmfi_patch_requested);
+     g_wiimmfi_patch_state=-2;
+     assert(neostation_dolphin_wiimmfi_diagnostic(13)==-2);
      // A new launch setup starts its own count; online requests are not refused.
      assert(neostation_dolphin_wiimmfi_diagnostic(12)==0);
      assert(neostation_dolphin_wiimmfi_network_request());
@@ -213,8 +221,12 @@ int main() {
      // A second setup before boot must not replace the original NAND owner.
      assert(neostation_dolphin_wiimmfi_configure(1)==1);
      assert(g_wiimmfi_previous_nand_root=="OtherNand/");
+     assert(!g_wiimmfi_patch_requested && neostation_dolphin_wiimmfi_diagnostic(13)==0);
      assert(neostation_dolphin_wiimmfi_configure(0)==1);
      assert(!g_wiimmfi_network_allowed && !g_wiimmfi_session);
+     // Offline, the patch cannot be asked for; clearing it is always allowed.
+     assert(!neostation_dolphin_wiimmfi_request_patch(1) && !g_wiimmfi_patch_requested);
+     assert(neostation_dolphin_wiimmfi_request_patch(0)==1);
      assert(File::wii_root=="OtherNand/" && g_wiimmfi_previous_nand_root.empty());
      assert(neostation_dolphin_wiimmfi_configure(1)==1);
      tls_files_valid=false;
@@ -260,6 +272,9 @@ int main() {
    g_running=true; uninitialized=false;
    g_wiimmfi_session=cycle%2==0;
    g_wiimmfi_network_allowed=g_wiimmfi_session;
+   g_wiimmfi_patch_requested=g_wiimmfi_session;
+   // A running game cannot change its patch.
+   assert(!neostation_dolphin_wiimmfi_request_patch(0) && !neostation_dolphin_wiimmfi_request_patch(1));
    neostation_dolphin_wiimmfi_interrupt_boot();
    assert(g_wiimmfi_boot_interrupted && g_wiimmfi_network_allowed==g_wiimmfi_session);
    achievement_configuration_active=true;
@@ -274,6 +289,7 @@ int main() {
    assert(!g_wiimmfi_session);
    assert(!g_wiimmfi_network_allowed);
    assert(!g_wiimmfi_boot_interrupted);
+   assert(!g_wiimmfi_patch_requested);
    assert(File::wii_root=="OtherNand/" && g_wiimmfi_previous_nand_root.empty());
    neostation_dolphin_wiimmfi_observe(5);
    assert(neostation_dolphin_wiimmfi_diagnostic(5)==1);

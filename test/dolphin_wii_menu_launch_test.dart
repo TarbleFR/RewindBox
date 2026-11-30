@@ -99,6 +99,9 @@ void main() {
     expect(arguments!['system'], 'wii');
     expect(arguments!['bootKind'], 'wiiSystemMenu');
     expect(arguments!.containsKey('gamePath'), isFalse);
+    // The Wii Menu is never online, so RewindBox's Wiimmfi patch is never asked.
+    expect(arguments!['wiimmfi'], isFalse);
+    expect(arguments!.containsKey('wiimmfiPatch'), isFalse);
     expect(arguments!['gameTitle'], isNotEmpty);
     expect(arguments!['pairingFilePath'], endsWith('pairingfile.plist'));
     expect(calls, ['isRunning', 'launchGame']);

@@ -52,6 +52,16 @@ Nestopia and PPSSPP libretro cores. RewindBox's own local packages carry their
 licence in `packages/<name>/LICENSE` (GPL-3.0-or-later; xenia_internal_bridge
 BSD-3-Clause); third-party files inside them keep their own notices.
 
+## Mario Kart Wii Wiimmfi patch data (Wiimms SZS Tools)
+
+The Dolphin core's built-in Wiimmfi patcher (Wiimmfi ABI 8) uses data derived
+from Wiimms SZS Tools 2.42a by Dirk Clemens (Wiimm),
+https://github.com/Wiimm/wiimms-szs-tools, `project/src/lib-staticr.c` at
+`246fdb38d7c2fb3054b8f8528e11dc8f17691750`, GPL-2.0-or-later: the server URL
+offsets, original main.dol layout and hashes, and Wiimm's per-region Wiimmfi
+update code. It is applied in memory to the player's own game at an online
+launch; no game data or update sent by the Wiimmfi server is included.
+
 ## RetroAchievements disc reader (libchdr)
 
 So that RetroAchievements identifies .chd and .cso images, the libretro bridge

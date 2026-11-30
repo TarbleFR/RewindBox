@@ -301,10 +301,99 @@ abstract final class WiimmfiService {
     return value;
   }
 
+  /// Receipt of an original Mario Kart Wii registered for RewindBox's own
+  /// Wiimmfi patch (Core ABI 8). Each online launch boots main.dol and
+  /// StaticR.rel patched in memory; the image itself is never modified.
+  static const rewindboxPatch = 'rewindboxOnTheFly';
+  static const rewindboxPatchRevision = 1;
+
+  static bool preparedByRewindBox(Map<String, dynamic>? receipt) =>
+      receipt?['patchVerification'] == rewindboxPatch;
+
+  /// What RewindBox's built-in patcher can do with this image: 'original'
+  /// (original Mario Kart Wii, PAL/USA/Japan/Korea, that it can patch),
+  /// 'wiimmfi' (already patched for Wiimmfi, e.g. by the official patcher),
+  /// 'unsupported' (another game), 'modified' (Mario Kart Wii whose files are
+  /// not the original ones) or 'unknown' (unreadable, or an older Core).
+  /// The Core only reads the image.
+  static Future<String> patchProbe(String gamePath) async {
+    final key = p.normalize(p.absolute(gamePath));
+    FileStat? before;
+    try {
+      before = await File(gamePath).stat();
+    } on FileSystemException {
+      // The Core reports the unreadable image.
+    }
+    final known = _probes[key];
+    if (before != null &&
+        known != null &&
+        known.size == before.size &&
+        known.modified == before.modified &&
+        known.changed == before.changed) {
+      return known.state;
+    }
+    String state;
+    try {
+      final value = await _channel.invokeMethod<int>('wiimmfiPatchProbe', {
+        'gamePath': gamePath,
+      });
+      state = switch (value) {
+        1 => 'original',
+        2 => 'wiimmfi',
+        0 => 'unsupported',
+        -2 => 'modified',
+        _ => 'unknown',
+      };
+    } on MissingPluginException {
+      state = 'unknown';
+    } on PlatformException {
+      state = 'unknown';
+    }
+    if (before != null && state != 'unknown') {
+      _probes[key] = (
+        size: before.size,
+        modified: before.modified,
+        changed: before.changed,
+        state: state,
+      );
+    }
+    return state;
+  }
+
+  // Probe answers for files whose size and dates are unchanged, in this app
+  // process only: the panel refreshes often and the Core reads ~8 MiB.
+  static final _probes =
+      <String, ({int size, DateTime modified, DateTime changed, String state})>{};
+
+  /// Registers an original Mario Kart Wii for RewindBox's Wiimmfi patch, the
+  /// patch of the official wstrt tool applied at each online launch. The
+  /// image's fingerprint is recorded as for a declared copy.
+  static Future<void> registerRewindBoxPatch(
+    String gamePath, {
+    void Function(double)? onProgress,
+  }) async {
+    final probe = await patchProbe(gamePath);
+    if (probe != 'original') {
+      throw WiimmfiException(switch (probe) {
+        'wiimmfi' => 'patchAlreadyWiimmfi',
+        'modified' => 'patchModified',
+        'unsupported' => 'patchUnsupported',
+        _ => 'gameUnknown',
+      });
+    }
+    await _registerImage(gamePath, rewindboxPatch, onProgress: onProgress);
+  }
+
   /// Explicit user declaration, never a claim that the security patch was
   /// certified by RewindBox. Hash the exact image and bind its native metadata.
   static Future<void> registerPatchedImage(
     String gamePath, {
+    void Function(double)? onProgress,
+  }) => _registerImage(gamePath, 'userDeclaredOfficial', onProgress: onProgress);
+
+  static Future<void> _registerImage(
+    String gamePath,
+    String verification, {
     void Function(double)? onProgress,
   }) => DolphinInternalV2Service.withSystemMutation(() async {
     final library = await DolphinInternalV2Service.libraryDirectory('wii');
@@ -352,7 +441,9 @@ abstract final class WiimmfiService {
       ...meta,
       'sha256': digest,
       'size': bytesRead,
-      'patchVerification': 'userDeclaredOfficial',
+      'patchVerification': verification,
+      if (verification == rewindboxPatch)
+        'patchRevision': rewindboxPatchRevision,
       'registeredAt': DateTime.now().toUtc().toIso8601String(),
     };
     await store.save({...state, 'images': images});
@@ -399,13 +490,19 @@ abstract final class WiimmfiService {
   static Future<bool> prepareLaunch(String gamePath, {bool? requested}) async =>
       (await launchPlan(gamePath, requested: requested)).online;
 
+  /// How the last online launch was prepared, for the diagnostic: 'rewindbox'
+  /// (RewindBox's patch requested) or 'declared' (a copy the player declared).
+  static String? lastLaunchPreparation;
+
   /// Whether this Wii launch goes online and, when it stays offline, why:
   /// 'servicesOff', 'notDeclared', 'undeclaredCopy' or 'offlineChosen'. The
   /// session shows that reason when the game then asks for the Wii network.
-  static Future<({bool online, String? notice})> launchPlan(
+  /// [patch]: the Core boots the image with RewindBox's Wiimmfi patch.
+  static Future<({bool online, String? notice, bool patch})> launchPlan(
     String gamePath, {
     bool? requested,
   }) async {
+    lastLaunchPreparation = null;
     if (requested == false) {
       final readiness = await status();
       final abi = readiness['abi'];
@@ -414,13 +511,13 @@ abstract final class WiimmfiService {
         throw const WiimmfiException('engineUnavailable');
       }
       lastLaunchMode = 'offlineChosen';
-      return (online: false, notice: 'offlineChosen');
+      return (online: false, notice: 'offlineChosen', patch: false);
     }
     final state = await settings();
     if (state['enabled'] != true) {
       if (requested == true) throw const WiimmfiException('disabled');
       lastLaunchMode = 'offline';
-      return (online: false, notice: 'servicesOff');
+      return (online: false, notice: 'servicesOff', patch: false);
     }
     final receipt = declarationFor(state, gamePath);
     if (receipt == null) {
@@ -439,6 +536,7 @@ abstract final class WiimmfiService {
       return (
         online: false,
         notice: undeclaredCopy ? 'undeclaredCopy' : 'notDeclared',
+        patch: false,
       );
     }
     final readiness = await status();
@@ -458,8 +556,10 @@ abstract final class WiimmfiService {
         await _fingerprint(gamePath) != receipt['sha256']) {
       throw const WiimmfiException('imageChanged');
     }
+    final patch = preparedByRewindBox(receipt);
     lastLaunchMode = 'online';
-    return (online: true, notice: null);
+    lastLaunchPreparation = patch ? 'rewindbox' : 'declared';
+    return (online: true, notice: null, patch: patch);
   }
 
   static Future<bool> _undeclaredCopyOfDeclaredGame(
@@ -497,6 +597,7 @@ abstract final class WiimmfiService {
       ...?network,
       ...await status(includeNetworkPath: true),
       'lastLaunch': ?lastLaunchMode,
+      'lastPreparation': ?lastLaunchPreparation,
       'registeredGames': ?games,
     };
   }
@@ -644,6 +745,16 @@ abstract final class WiimmfiService {
         'lastLaunch': result['lastLaunch'],
       if (result['registeredGames'] is int)
         'registeredGames': result['registeredGames'],
+      if (const {'rewindbox', 'declared'}.contains(result['lastPreparation']))
+        'lastPreparation': result['lastPreparation'],
+      // RewindBox's patch at the last launch (Core ABI 8): applied, or the
+      // online boot was refused because the image did not match.
+      if (result['patchState'] case final int state)
+        'rewindboxPatch': state == 3
+            ? 'applied'
+            : state < 0
+            ? 'refused'
+            : 'notRequested',
       // The game asked for the Wii network while the session was offline:
       // the usual meaning of error 50130 in RewindBox.
       if (result['offlineNetworkRefusals'] is int)
@@ -677,7 +788,9 @@ abstract final class WiimmfiService {
       if (game is Map && RegExp(r'^[A-Z0-9]{6}$').hasMatch('${game['gameId']}'))
         'game': {
           'gameId': game['gameId'],
-          'patchVerification': 'userDeclaredOfficial',
+          'patchVerification': result['lastPreparation'] == 'rewindbox'
+              ? rewindboxPatch
+              : 'userDeclaredOfficial',
           if (game['revision'] is int) 'revision': game['revision'],
           if (game['region'] is String &&
               RegExp(r'^[A-Za-z]+$').hasMatch('${game['region']}'))

@@ -111,6 +111,10 @@ bool g_wiimmfi_session = false;
 std::atomic<bool> g_wiimmfi_network_allowed{false};
 std::atomic<bool> g_wiimmfi_boot_interrupted{false};
 std::string g_wiimmfi_previous_nand_root;
+// RewindBox's Wiimmfi patch (NeoStationWiimmfiPatch.inc): requested for the
+// next online launch; diagnostic 13 keeps what that launch did with it.
+std::atomic<bool> g_wiimmfi_patch_requested{false};
+std::atomic<int32_t> g_wiimmfi_patch_state{0};
 
 void Log(const std::string& stage, const std::string& message)
 {
@@ -172,6 +176,7 @@ void ResetSessionFlags()
   g_wiimmfi_session = false;
   g_wiimmfi_network_allowed = false;
   g_wiimmfi_boot_interrupted = false;
+  g_wiimmfi_patch_requested = false;
 }
 
 void ShutdownRuntime(const char* reason)
@@ -628,17 +633,20 @@ static int32_t DOLLaunch(const char* game_path, const char* expected_system,
     std::unique_ptr<BootParameters> boot = wii_menu ?
         std::make_unique<BootParameters>(BootParameters::NANDTitle{0x0000000100000002ULL}) :
         BootParameters::GenerateFromFile(path);
+    // An image registered for RewindBox's Wiimmfi patch boots patched or not at all.
+    if (boot && !wii_menu && !DOLWiimmfiPrepareBoot(*boot)) boot.reset();
     if (boot) booted = BootManager::BootCore(Core::System::GetInstance(), std::move(boot), wsi);
   });
   if (!booted || !WaitForCoreToLeaveStarting(std::chrono::seconds(120)))
   {
     const bool interrupted = g_wiimmfi_session && g_wiimmfi_boot_interrupted.load();
     const bool nand_refused = g_wiimmfi_session && neostation_dolphin_wiimmfi_diagnostic(-1) < 0;
+    const bool patch_refused = g_wiimmfi_session && g_wiimmfi_patch_state.load() < 0;
     Log(interrupted ? "wiimmfi.interrupted" : "core.boot_failed",
         interrupted ? "Online launch interrupted before guest execution."
                     : "BootManager did not start the selected image.");
     ShutdownRuntime(interrupted ? "wiimmfi_interrupted" : "boot_failed");
-    return interrupted ? 0x8 : nand_refused ? 0x10 : 0;
+    return interrupted ? 0x8 : nand_refused ? 0x10 : patch_refused ? 0x20 : 0;
   }
   if (g_wiimmfi_session && g_wiimmfi_boot_interrupted.load())
   {
@@ -1488,6 +1496,7 @@ int32_t neostation_dolphin_stop(const char* log_path)
 
 
 BRIDGE_SOURCE = BRIDGE_SOURCE.replace('// NEOSTATION_WIIMMFI_HELPERS',
+    (Path(__file__).resolve().parents[1] / 'packages/dolphin_internal_bridge/core/NeoStationWiimmfiPatch.inc').read_text() +
     (Path(__file__).resolve().parents[1] / 'packages/dolphin_internal_bridge/core/NeoStationWiimmfi.inc').read_text())
 BRIDGE_SOURCE = BRIDGE_SOURCE.replace('// NEOSTATION_ACHIEVEMENT_SESSION',
     (Path(__file__).resolve().parents[1] / 'packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc').read_text())

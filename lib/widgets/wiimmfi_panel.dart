@@ -131,6 +131,10 @@ class WiimmfiPanel extends StatefulWidget {
       if (result['offlineNetworkRefusals'] case final int refused
           when refused > 0)
         '· ${t('offlineRefused')}',
+      // RewindBox's own patch at the last online launch (Core ABI 8).
+      if (result['patchState'] == 3) '· ${t('patchApplied')}',
+      if (result['patchState'] case final int state when state < 0)
+        '· ${t('patchRefused')}',
       if (WiimmfiService.imageDomain(result['gameNetwork']) ==
           'originalNintendo')
         '· ${t('wiimmfiStagePatch')}',
@@ -172,6 +176,8 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
   Map<String, dynamic>? _status;
   Map<String, dynamic>? _progress;
   Map<String, dynamic>? _identity;
+  // RewindBox's own patcher for this image: 'original' when it can patch it.
+  String? _patchProbe;
   String? _message;
   bool _messageIsError = false;
   bool _gameStepShown = false;
@@ -184,6 +190,16 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
     final path = widget.gamePath;
     return path != null && WiimmfiService.declarationFor(_settings, path) != null;
   }
+
+  bool get _preparedByRewindBox {
+    final path = widget.gamePath;
+    return path != null &&
+        WiimmfiService.preparedByRewindBox(
+          WiimmfiService.declarationFor(_settings, path),
+        );
+  }
+
+  bool get _rewindboxCanPatch => _patchProbe == 'original';
 
   bool get _current => mounted && ModalRoute.of(context)?.isCurrent == true;
   bool get _canCancel =>
@@ -318,12 +334,14 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
       final settings = await WiimmfiService.settings();
       final status = await WiimmfiService.status();
       Map<String, dynamic>? identity;
+      String? probe;
       if (widget.gamePath != null && status['supported'] == true) {
         try {
           identity = await WiimmfiService.identity(widget.gamePath!);
         } catch (_) {
           // Remains unknown.
         }
+        probe = await WiimmfiService.patchProbe(widget.gamePath!);
       }
       if (mounted && generation == _loadGeneration) {
         final showGameStep = !_gameStepShown && _needsGame(settings, status);
@@ -331,9 +349,10 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
           _settings = settings;
           _status = status;
           _identity = identity;
+          _patchProbe = probe;
           if (showGameStep) {
             _gameStepShown = true;
-            _selected = 'patch';
+            _selected = probe == 'original' ? 'rewindbox' : 'patch';
           }
         });
         if (showGameStep) _revealSelected();
@@ -451,10 +470,19 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
     }
   }
 
-  Future<bool> _declareGame() async {
-    if (!await _confirm('patchHelp') || !mounted) return false;
+  /// Registers this image: patched by RewindBox at each online launch
+  /// ([rewindbox], an original Mario Kart Wii), or declared by the player as
+  /// prepared with the official patcher.
+  Future<bool> _declareGame({bool rewindbox = false}) async {
+    if (!await _confirm(rewindbox ? 'rewindboxPatchHelp' : 'patchHelp') ||
+        !mounted) {
+      return false;
+    }
     try {
-      await WiimmfiService.registerPatchedImage(
+      final register = rewindbox
+          ? WiimmfiService.registerRewindBoxPatch
+          : WiimmfiService.registerPatchedImage;
+      await register(
         widget.gamePath!,
         onProgress: (value) {
           if (mounted) setState(() => _imageProgress = value);
@@ -481,7 +509,9 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
       if (readiness['tlsFilesValid'] == false) {
         throw const WiimmfiException('tlsFilesRejected');
       }
-      if (widget.gamePath != null && !_declared && !await _declareGame()) {
+      if (widget.gamePath != null &&
+          !_declared &&
+          !await _declareGame(rewindbox: _rewindboxCanPatch)) {
         return;
       }
     }
@@ -547,10 +577,10 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
 
   /// Registers the prepared image. A plain launch waiting for this answer
   /// then continues online without a second question.
-  Future<void> _declare() async {
+  Future<void> _declare({bool rewindbox = false}) async {
     var declared = false;
     await _run(() async {
-      declared = await _declareGame();
+      declared = await _declareGame(rewindbox: rewindbox);
     });
     if (declared && widget.launchPreparation && mounted && _declared) {
       await _launch(true);
@@ -762,7 +792,29 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
           LinearProgressIndicator(value: value, semanticsLabel: t('gameSetup')),
           Text('${t('gameSetup')} · ${(value * 100).round()}%'),
         ],
-        if (!declared)
+        // An original Mario Kart Wii: RewindBox patches it itself at each
+        // online launch, so nothing is declared and no computer is needed.
+        if (!declared && _rewindboxCanPatch)
+          _button(
+            'rewindbox',
+            t('rewindboxPatch'),
+            Icons.auto_fix_high,
+            supported ? () => unawaited(_declare(rewindbox: true)) : null,
+            subtitle: t('rewindboxPatchSubtitle'),
+          ),
+        if ((declared
+                ? null
+                : const {
+                    'wiimmfi': 'patchAlreadyWiimmfi',
+                    'modified': 'patchModified',
+                    'unsupported': 'patchUnsupported',
+                  }[_patchProbe])
+            case final String key)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Text(t(key), key: const ValueKey('wiimmfi-patch-probe')),
+          ),
+        if (!declared && !_rewindboxCanPatch)
           _button(
             'patcher',
             t('officialPatcher'),
@@ -774,9 +826,11 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.check_circle_outline),
             title: Text(t('gamePrepared')),
-            subtitle: Text(t('declared')),
+            subtitle: Text(
+              t(_preparedByRewindBox ? 'rewindboxPrepared' : 'declared'),
+            ),
           )
-        else
+        else if (!_rewindboxCanPatch)
           _button(
             'patch',
             t('patch'),
@@ -845,13 +899,23 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
             '${_identity!['gameId']} · ${_identity!['region']} · r${_identity!['revision']}',
           ),
         if (declared) ...[
-          Text(t('declared')),
-          _button(
-            'patch',
-            t('patch'),
-            Icons.verified_user_outlined,
-            supported ? () => unawaited(_declare()) : null,
-          ),
+          Text(t(_preparedByRewindBox ? 'rewindboxPrepared' : 'declared')),
+          if (_preparedByRewindBox || _rewindboxCanPatch)
+            _button(
+              'rewindbox',
+              t('rewindboxPatch'),
+              Icons.auto_fix_high,
+              supported && _rewindboxCanPatch
+                  ? () => unawaited(_declare(rewindbox: true))
+                  : null,
+            )
+          else
+            _button(
+              'patch',
+              t('patch'),
+              Icons.verified_user_outlined,
+              supported ? () => unawaited(_declare()) : null,
+            ),
         ],
         _button(
           'diagnose',

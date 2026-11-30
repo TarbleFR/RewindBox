@@ -1,5 +1,23 @@
 # Wiimmfi et Mario Kart Wii sur iPhone
 
+## Patcher intégré pour Mario Kart Wii (30 novembre 2026, ABI 8)
+
+Demande : installer le patcher dans RewindBox, sans ordinateur. **Préparer avec RewindBox** enregistre un Mario Kart Wii **d’origine** (PAL `RMCP01`, USA `RMCE01`, Japon `RMCJ01`, Corée `RMCK01`). À chaque lancement en ligne, le Core lit `main.dol` et `rel/StaticR.rel`, patche des copies en mémoire et démarre un disque virtuel construit par le `DirectoryBlob` de Dolphin, comme un démarrage Riivolution. Le fichier du joueur n’est jamais écrit ; hors ligne, le jeu reste l’original. Une image déjà patchée par le patcher officiel est reconnue et suit la déclaration existante.
+
+Contenu du patch, celui de `wstrt patch --wiimmfi` ([Wiimms SZS Tools 2.42a](https://github.com/Wiimm/wiimms-szs-tools/blob/246fdb38d7c2fb3054b8f8528e11dc8f17691750/project/src/lib-staticr.c), GPL-2.0-or-later) :
+
+- URL des serveurs aux offsets de la table de wstrt (54 à 55 par région, `main.dol` et `StaticR.rel`) : `https` → `http`, `nintendowifi.net` → `wiimmfi.de`, connexions `http://naswii.wiimmfi.de/ac`, `https://main.nas.wiimmfi.de/p<région>` et `http://ca.nas.wiimmfi.de/ca` ; adresses WC24 patchées comme wstrt sans `--wc24` ;
+- appel au second hôte NAS remplacé par `nop` ; champ de 42 octets du patcheur : `RewindBox Wiimmfi patch r1`, une identification honnête plutôt que celle de wstrt ;
+- code de mise à jour Wiimmfi de Wiimm par région (une écriture et deux blocs de 20 et 44 instructions, qui chargent la mise à jour envoyée par le serveur à la connexion). wstrt l’installe par son propre chargeur ; RewindBox place les deux blocs dans la section texte libre T2 à `0x80001000` et les relie par des branchements, l’effet des mêmes insertions Gecko. Le patch générique seul (`wit --wiimmfi`) aboutit à l’erreur 23904 « patcher obsolète » selon le patch Priiloader cité ci-dessous.
+
+Garde-fous : tout ou rien. L’en-tête DOL et le SHA-1 des 10 sections doivent être ceux de l’original listé par wstrt, et chaque URL doit contenir la chaîne d’origine ; sinon rien n’est patché. Au lancement en ligne, un refus arrête le démarrage (code bridge `0x20`, message « Le patch Wiimmfi de RewindBox ne correspond pas à cette image ») au lieu de lancer le jeu non patché. L’empreinte SHA-256 de l’enregistrement reste vérifiée avant chaque lancement en ligne. Le diagnostic ajoute `lastPreparation`, `rewindboxPatch` (`applied`, `refused`, `notRequested`) et le champ Core 13.
+
+Recoupement indépendant : les adresses de la table wstrt (URL de connexion, `https://` conservés, points d’accroche, écriture) et les mots de code propres à chaque région sont identiques à ceux du [patch Priiloader Wiimmfi de Leseratte10](https://github.com/Leseratte10/priiloader-patch-wiimmfi/blob/e51a9d0b6ffd2e20b23e583d4dd17f0ca503dfa8/patch_wiimmfi.S), développeur Wiimmfi, qui applique le même patch en mémoire. Ce dépôt sans licence sert seulement de vérification ; aucun code n’en est copié.
+
+Contrôles exécutés (aucune donnée de jeu) : `test/wiimmfi_offline_test.py` exécute le moteur livré sur un `main.dol` et un `StaticR.rel` synthétiques des quatre régions (disposition livrée, octets de remplissage, chaînes d’origine) : patch complet, branchements et section, refus de toute section, URL ou en-tête modifiés, détection d’une image déjà patchée, y compris avec `--wc24`, recoupement des adresses ; propre sous ASan/UBSan (GCC 13). Moteur compilé contre les en-têtes Dolphin épinglés (`-fsyntax-only`, sans avertissement). Tests Flutter Wiimmfi (10) et menu Wii (4) réussis ; tests du cycle de vie (2) réussis.
+
+Limites : aucune image réelle de Mario Kart Wii n’a été patchée ici ; l’acceptation par le serveur de cette identification et de l’emplacement `0x80001000`, la mise à jour envoyée à la connexion et les courses restent à valider sur iPhone. Seuls les Mario Kart Wii d’origine sont pris en charge ; les autres jeux passent par le patcher officiel.
+
 ## Code 50130 expliqué : session hors ligne (29 novembre 2026, ABI 7)
 
 **Observation sur iPhone**, reçue après la livraison de l’IPA 855 (Core ABI 6 `07e24de3`, `f43e3f25…ccddcb` ; version installée non précisée). Deux captures du mainteneur : le panneau Wiimmfi **global** affiche « Console Wii préparée » et l’interrupteur activé ; en jeu, Nintendo WFC affiche « Impossible de se connecter à Internet » avec le code 50130. La capture en jeu ne porte aucune ligne « Wiimmfi · … », que le bridge ajoute au-dessus du jeu et du skin dans toute session en ligne depuis l’IPA 850 : la session était hors ligne.
@@ -89,9 +107,9 @@ Le format Riivolution est prévu dans le Core pour des modifications de disque s
 
 ## Validation iPhone 16 Pro Max
 
-Une future IPA autorisée doit contenir le Core ABI 7 et ce bridge/Flutter ; un push Git ne modifie pas l’application installée.
+Une future IPA autorisée doit contenir le Core ABI 8 et ce bridge/Flutter ; un push Git ne modifie pas l’application installée.
 
-1. Fermer Dolphin. Ouvrir la fiche de Mario Kart Wii et appuyer sur **Jouer**. Services activés, console prête et jeu non enregistré : le panneau Wiimmfi s’ouvre sur « Déclarer cette image préparée ». La copie doit avoir été préparée avec le patcher officiel ; confirmer, attendre l’empreinte, le jeu démarre en ligne. « Lancer hors ligne » démarre sans réseau et n’est plus demandé pour ce jeu ; **Paramètres du Jeu → Gérer → Wiimmfi** reste disponible.
+1. Fermer Dolphin. Ouvrir la fiche de Mario Kart Wii et appuyer sur **Jouer**. Services activés, console prête et jeu non enregistré : avec une image **d’origine**, le panneau Wiimmfi s’ouvre sur **Préparer avec RewindBox** ; confirmer, attendre l’empreinte, le jeu démarre en ligne avec le patch appliqué en mémoire. Avec une copie déjà préparée par le patcher officiel, il s’ouvre sur « Déclarer cette image préparée ». « Lancer hors ligne » démarre sans réseau et n’est plus demandé pour ce jeu ; **Paramètres du Jeu → Gérer → Wiimmfi** reste disponible.
 2. En jeu, la ligne du haut commence par « Wiimmfi · ». Une ligne « Hors ligne : … » qui apparaît quand le jeu tente Nintendo WFC donne la raison ; le code du jeu est alors 50130.
 3. Choisir Nintendo WFC et lire la ligne : chaque étape porte ✓ (réponse reçue), … (en attente) ou ✗ (échec). La première étape restée sur … ou ✗ est celle où le jeu bloque. « Domaine Nintendo d’origine contacté » : image non patchée pour Wiimmfi.
 4. Noter le premier code d’erreur affiché. Après la fermeture du jeu : **Aide et réglages avancés → Lancer le diagnostic réseau**, puis saisir le code et **Exporter le diagnostic Wiimmfi**. Transmettre seulement le code et ce JSON, jamais un dump, une clé ou un journal.
@@ -101,6 +119,8 @@ Une future IPA autorisée doit contenir le Core ABI 7 et ce bridge/Flutter ; un 
 | Ligne en jeu | Étape bloquante | Information utile |
 | --- | --- | --- |
 | Hors ligne : jeu non enregistré, services désactivés ou lancé sans Wiimmfi | Session hors ligne, code 50130 | Enregistrer le jeu ou activer les services |
+| Lancement refusé : « Le patch Wiimmfi de RewindBox ne correspond pas à cette image » | L’image enregistrée a changé ou n’est plus l’original | Préparer à nouveau avec RewindBox, export (`rewindboxPatch`) |
+| Erreur 23904 du jeu | Code de mise à jour Wiimmfi absent ou refusé | Code, export, version de l’IPA |
 | Aucune activité réseau du jeu | Le jeu n’a pas encore utilisé le réseau | Code éventuel |
 | DNS✗ | Résolution des noms Wiimmfi | Internet de l’iPhone, IPv4 |
 | Auth… ou Auth✗ | Serveur d’authentification sans réponse | Code, export |

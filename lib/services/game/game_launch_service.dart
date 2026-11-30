@@ -406,6 +406,9 @@ class GameLaunchService {
                 ? LaunchPrerequisiteLocale.text(context, prerequisite.key)
                 : report.failedStage == 'wiimmfi.identity_not_loaded'
                 ? WiimmfiLocale.text(context, 'identityNotLoaded')
+                : report.failedStage == 'wiimmfi.patch_refused' ||
+                      report.failedStage == 'wiimmfi.patch_unavailable'
+                ? WiimmfiLocale.text(context, 'patchRefused')
                 : DolphinImportLocale.text(context, 'launchFailed'),
             'Dolphin stage: ${report.failedStage ?? "unknown"}\n'
             'Runtime message: ${report.message}\n'
