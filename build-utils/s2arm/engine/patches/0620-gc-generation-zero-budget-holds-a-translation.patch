@@ -1,0 +1,53 @@
+diff --git a/runtime/src/gclimit.c b/runtime/src/gclimit.c
+--- a/runtime/src/gclimit.c
++++ b/runtime/src/gclimit.c
+@@ -28,6 +28,29 @@ int s2a_gc_limit_pick(uint64_t largest) {
+     return GC_LIMIT_NONE;
+ }
+ 
++// RewindBox (patch 0620): a young-generation budget that holds a shader translation. The workstation GC derives its
++//   generation-0 budget from the processor cache (about 13 MiB on this iPhone class, as RewindBox's MeloNX bridge measured
++//   before giving its own NativeAOT runtime 64 MiB the same way: MeloNXRuntimeAPI.swift), and the on-device C# shader
++//   translator (s2a_dsh_compile) allocates more than that per stage: Zelda, IPA 855, at least 574 translations (476 of
++//   the burst lane, 98 of the kept-stage pass), 714 / 304 / 77 collections and 13,661.5 ms of pause in 140 s (9.8 %;
++//   every pause stops the managed audio renderer, the IPC servers and the file system); Mario Kart World and Fire Emblem,
++//   with no background translation, 5 and 7 collections in their sessions. S2A_RB_GC_GEN0_MB (default 32, at most 96; 0 = not set, as before) is given to
++//   DOTNET_GCgen0size, hexadecimal bytes like every DOTNET_ value, only on the tiers that set a limit (their segment is
++//   the limit; without one the 32 MB segments would cap it at half a segment) and only when DOTNET_GCgen0size is not in
++//   the environment already. The env file cannot carry it (keys are upper case only), so the engine sets it here, before
++//   the runtime starts. Upstream's note stands: a larger budget is a safety valve, not a cure (s2arm_lessons.md, GC):
++//   the default stays at 32 MB, far below the 64 MB that lengthened the worst single pause there.
++static void rb_gc_gen0_apply(void) {
++    if (getenv("DOTNET_GCgen0size")) { LOG("RewindBox: GC generation-0 budget given outside (DOTNET_GCgen0size=%s), kept", getenv("DOTNET_GCgen0size")); return; }
++    const char *v = getenv("S2A_RB_GC_GEN0_MB");
++    long mb = v && *v ? strtol(v, NULL, 10) : 32;
++    if (mb <= 0) { LOG("RewindBox: GC generation-0 budget left to the runtime (S2A_RB_GC_GEN0_MB=0)"); return; }
++    if (mb > 96) mb = 96;
++    char hex[32]; snprintf(hex, sizeof hex, "%llx", (unsigned long long)mb * MB);
++    setenv("DOTNET_GCgen0size", hex, 0);
++    LOG("RewindBox (patch 0620): GC generation-0 budget %ld MB (DOTNET_GCgen0size=%s; S2A_RB_GC_GEN0_MB, 0 = the runtime's own)", mb, hex);
++}
++
+ void s2a_gc_limit_apply(void) {
+     static const char *const vars[] = {"DOTNET_GCHeapHardLimit", "DOTNET_GCHeapHardLimitPercent", "DOTNET_GCHeapHardLimitSOH",
+                                        "DOTNET_GCHeapHardLimitLOH", "DOTNET_GCHeapHardLimitPOH"};
+@@ -49,16 +72,19 @@ void s2a_gc_limit_apply(void) {
+         setenv("DOTNET_GCHeapHardLimit", "80000000", 1);   // DOTNET_ 数值按十六进制
+         LOG("GC 上限：总 2048 MB（低区最大一块 %llu MB ≥ %llu MB；开局一次保留约 %llu MB）",
+             (unsigned long long)(largest / MB), (unsigned long long)((k_total_reserve + k_spare) / MB), (unsigned long long)(k_total_reserve / MB));
++        rb_gc_gen0_apply();
+         break;
+     case GC_LIMIT_HEAPS:
+         setenv("DOTNET_GCHeapHardLimitSOH", "60000000", 1); setenv("DOTNET_GCHeapHardLimitLOH", "20000000", 1); setenv("DOTNET_GCHeapHardLimitPOH", "8000000", 1);
+         LOG("GC 上限：分堆 SOH 1536 / LOH 512 / POH 128 MB（低区最大一块 %llu MB，放不下总上限要的 %llu MB；开局一次保留约 %llu MB）",
+             (unsigned long long)(largest / MB), (unsigned long long)((k_total_reserve + k_spare) / MB), (unsigned long long)(k_heaps_reserve / MB));
++        rb_gc_gen0_apply();
+         break;
+     case GC_LIMIT_NEED:
+         setenv("DOTNET_GCHeapHardLimitSOH", "18000000", 1); setenv("DOTNET_GCHeapHardLimitLOH", "10000000", 1); setenv("DOTNET_GCHeapHardLimitPOH", "4000000", 1);
+         LOG("GC 上限：按需 SOH 384 / LOH 256 / POH 64 MB（低区最大一块 %llu MB，放不下分堆要的 %llu MB；开局一次保留至多约 %llu MB，GC 不再运行中长新段）",
+             (unsigned long long)(largest / MB), (unsigned long long)((k_heaps_reserve + k_spare) / MB), (unsigned long long)(k_need_reserve / MB));
++        rb_gc_gen0_apply();
+         break;
+     default:
+         LOG("【黄】GC 上限：不设（低区最大一块 %llu MB、合计 %llu MB，放不下按需上限要的 %llu MB）——退回不设上限，GC 运行中扩表的那个缺陷没挡住",

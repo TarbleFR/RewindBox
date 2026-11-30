@@ -1147,3 +1147,65 @@ Le harnais `tests/test_metal_archive.m` déclare `g_par_wait_gate`, écrit par `
 - tests hôtes `t_rb_gov_recovery`, `t_rb_gov_stress`, `t_rb_working_set`, `t_rb_spec_gate`, `t_rb_dsnap_rule`, `t_rb_upload_budget`, `t_rb_thermal_pacing`, `t_rb_promotion` et `t_rb_present_profile`, verts sous clang 18 et gcc 13 avec `-Werror`.
 
 Moteur iPhoneOS compilé : [run 46287773748](https://github.com/TarbleFR/RewindBox/actions/runs/46287773748), macOS 15 et 26, framework `s2arm-engine-framework-cfcb7e17…` (sha256 `7529e935…`). Épinglé (`2e5335fd`) et livré dans l'IPA privée 855 ([run 46302870125](https://github.com/TarbleFR/RewindBox/actions/runs/46302870125), [reçu](../../../docs/evidence/rewind855/delivery.json)). Aucune mesure physique, aucun gain revendiqué.
+
+### 0619-0637 - contre-analyse IPA 855, amont S2Arm et NoBC (30 novembre)
+
+Contre-analyse des trois journaux de l'IPA 855 (moteur 0618), du journal du pont et des profils. Revue de l'amont S2Arm (1 620 commits depuis l'épingle `6b6a5715`) et de 181 commits NoBC. [Rapport de preuves](../../../docs/evidence/s2arm-855-counter-analysis.md). Chaque patch a son interrupteur : à `0`, il redonne le comportement de 0618. Aucune condition par titre. Aucun changement du traducteur (empreinte inchangée), du JIT ni d'un autre moteur. Aucune baisse de résolution ou de fréquence d'images.
+
+**Shaders, GC et chaleur :**
+- 0619 : les voies spéculatives relisent leur politique au démarrage de chaque tâche en file, et plus seulement à l'admission. Elles se reposent aussi tant que le jeu dessine des images lourdes (≥ 4 ms de GPU), pour rester près de 20 % du temps.
+  - Voie de traduction en rafale (0435) : rien en Serious, avec peu de mémoire ou pendant un préchauffage. Zelda : au moins 104 traductions après Serious ; 476 traductions pour 13,66 s de pauses .NET en 140 s.
+  - Voie d'enregistrement (0311) : bibliothèques seulement en Nominal, traduction seule en Fair, rien au-delà. Elle garde sa QoS user-initiated : une collecte .NET tourne sur le fil qui la déclenche, tous les fils managés en attente.
+  - Préchauffage du disque d'étages : même repos.
+  - Compteurs `xlate_held`, `lane_held`, `translate_only` et `rest_ms` dans `[rb-bind-ahead]`. `S2A_RB_LANE_DUTY=0`.
+- 0620 : budget de génération 0 du GC de 32 Mio (`DOTNET_GCgen0size`), sur les paliers à limite seulement. Une valeur externe est respectée. Le défaut du runtime est d'environ 13 Mio sur cette classe d'iPhone ; le pont MeloNX en donne 64 au sien de la même façon. `S2A_RB_GC_GEN0_MB` (0 = défaut du runtime, au plus 96).
+
+**Mémoire unifiée :**
+- 0621 : le test du working set Metal compare la recommandation Metal à la charge graphique de la tâche (ledger `TASK_VM_INFO` résident + compressé), et non plus à l'empreinte totale.
+  - Cas MKW : CRITICAL à 59 s avec 2086 Mio de marge. L'empreinte, 4665 Mio dont 1,2 Go compressé, avait dépassé 4642 Mio, alors que la charge graphique était de 2,2-2,95 Go.
+  - La marge sous la limite du processus et les événements système décident toujours de CRITICAL et de WARN.
+  - Champ `charge=` dans `[RB-MEM-GOV]`. `S2A_RB_WS_GRAPHICS=0`.
+- 0622 : les pools de snapshots ne descendent plus sous les octets des snapshots des deux dernières images, plus celui demandé, dans la limite de leur budget propre. Sous la part CRITICAL de 2 Mio, MKW créait et libérait une texture de profondeur par dessin : 9 658 textures et 43,9 Go en deux fenêtres. `[RB-SNAP-FLOOR]`, `S2A_RB_SNAP_FLOOR=0`.
+
+**Rythme d'images et gels :**
+- 0623 : une passe de textures orphelines qui avait des candidats et n'en a libéré aucun est suivie de 1, 2, puis 4 passes sautées. Retour à chaque passe dès qu'une passe libère, que le gouverneur quitte NORMAL ou que la mémoire est basse. Fire Emblem : 7-11,5 ms sur le fil de présentation à chaque passe, pour rien. `S2A_RB_ORPHAN_BACKOFF=0`.
+- 0624 : le gel du budget d'interpolation garde le coût mesuré et double son attente (1,5 s à 48 s). Une scène plus légère réarme tout de suite. Auparavant, chaque essai après 1,5 s coupait le lien d'affichage et coûtait une interpolation de 26-30 ms (MKW : 13 gels). `S2A_RB_FI_BACKOFF=0`.
+- 0625 : le lien d'affichage à 30 Hz exact ne reste que tant que le jeu tient ses 33,3 ms. Plus de 2 % de présentations en retard sur 300 ramènent la fréquence de base avec le maintien à 33,3 ms ; une fenêtre à 1 % ou moins y revient. Fire Emblem : des images de 36-41 ms restaient 66,7 ms à l'écran. `S2A_RB_LINK30_HOLD=0`.
+- 0626 : les lignes des listes du joueur prennent le rembourrage de sommet au préchauffage, comme une ligne de référence. Zelda : 9 lignes connues échouaient, puis 9 pipelines étaient compilés au premier dessin (attentes de 12,9 à 45,0 ms). `S2A_RB_WARM_PAD_ALL=0`.
+
+**Rendu :**
+- 0627 (amont `bd513eb4b`, #674, et le recyclage de `2c6f42b27`) : une entrée de table de pool qui nommait une texture et change pendant qu'une soumission liée à la table peut encore tourner fait d'abord copier la table (copie sur écriture). Les copies remplacées restent résidentes dans un anneau de 32, réutilisé une fois leur fence passée ; il est vidé à l'arrêt de session. Une cible laissée sur la texture factice faute de passe d'écriture est relue dès que la génération des séries bouge, dans la même soumission. Zelda est le seul des trois titres dont les shaders lisent ces tables. `[RB-POOL-COW]`, `S2A_RB_POOL_COW=0`.
+- 0630 (amont `16b0cd3c1`, #674) : une texture 2D ou tableau 2D posée dans un emplacement que le shader de fragment déclare 3D est copiée dans une texture 3D du même format, une tranche par couche, avant la liaison du dessin. Metal n'a pas de vue 2D → 3D : l'emplacement lisait la texture nulle. Zelda : 244 liaisons sans pont à l'image 4800. La copie est rafraîchie au plus une fois par image, hors passe ouverte. Règles pures dans `nvn_tex3d_bridge.h`. `S2A_RB_TEX3D_BRIDGE=0`.
+- 0631 : les effacements en attente traversent les mises à jour de constantes poussées (`OP_PUSH_CONST`, `OP_PUSH_CONST_PTR`), qui ne lisent ni n'écrivent de texture ; la passe du dessin suivant les prend comme action de chargement. Fire Emblem : environ 17 effacements par image tombaient dans une passe à part (5 100 par 300 images), pour 404-418 Mo de stockages d'attachements par image. Annexe propre à S2Arm de l'évaluation NoBC 100. `S2A_RB_LC_KEEP_PUSH=0`.
+
+**Stabilité :**
+- 0628 (amont `c4752f8eb`) : sur iOS, l'écrivain de l'archive de pipelines ne prend plus de verrou de fichier. Une app suspendue qui en tient un est tuée par le système (0xdead10cc). `S2A_RB_ARCHIVE_NOLOCK=0`.
+- 0629 (amont `9f1302b89`, adapté) : l'arrêt de session vide les tables indexées par la session close :
+  - files garées sur une autre file ;
+  - dernière écriture GPU des stockages partagés et plages écrites par série ;
+  - bits d'accès des pools bruts ;
+  - rendus conditionnels ;
+  - adresses d'événements vues.
+  `S2A_RB_SESSION_TABLES=0`.
+- 0632 (amont `d873b4eee`) : `unprotect_span_pages` relit et réclame une page après avoir attendu l'état occupé d'un autre fil. Elle restait sinon non réclamée : un troisième fil pouvait la prendre, puis le `mprotect` de la plage écrasait sa réclamation. La page restait alors marquée protégée tout en étant inscriptible, et ses écritures CPU invitées n'étaient plus vues. Correction de course, sans interrupteur.
+
+**Audio :**
+- 0633 (amont `f397ab9c9`) : le tampon de travail du renderer audio (mélanges, états de voix et d'effets) est aligné sur la page et verrouillé en mémoire (`mlock`), puis déverrouillé avant libération. Le DSP temps réel ne le relit plus depuis la mémoire compressée. Un échec est journalisé, et le tampon sert tel quel. `S2A_RB_AUDIO_WIRE=0`.
+- 0634 : les lignes d'ordonnancement des fils audio (`[S2A 声音]` : politique temps réel du renderer accordée ou refusée ; `[RB-AUDIO-SCHED]` : repli interactif de 0571) arrivent aussi dans `host.log`. Fire Emblem 855 : le renderer tournait à 96-99 % sur les cœurs d'efficacité, et rien ne disait si sa politique avait été accordée. `S2A_RB_AUDIO_LOG=0`.
+- 0635 (amont `1ee7de252`) : `FlushBuffers` rend les tampons en lecture par l'anneau de restitution (`ReleaseBuffer`) et signale l'événement. Avant, la lecture suivante de l'anneau tombait sur un emplacement vidé : `NullReferenceException` sur le fil du service audio, puis fin de l'hôte. Correction de plantage, sans interrupteur.
+- 0636 (même diagnostic que l'amont `a403e14cd`, sous une forme restreinte) : après un retard du renderer, la marge de sortie remonte jusqu'à la profondeur de démarrage (64 ms en vol).
+  - Tant que chaque sortie qui joue est au moins une période sous cette profondeur, une attente sur deux rend la période suivante dans le même créneau, hors du modèle de minuterie : la boucle va deux fois plus vite le temps de remplir.
+  - L'avance nette est plafonnée à 16 périodes (80 ms). Une file iOS qui rend ses tampons sans les jouer ne fait donc pas tourner le renderer à vide en attendant le chien de garde.
+  - Avant, chaque période sautée par le rattrapage était retirée de la marge pour de bon. Fire Emblem 855 : marge de 70-75 ms dans les six premières fenêtres, puis 0-15 ms, et les retards de 20-55 ms devenaient des coupures. Zelda : marge nulle dans les 14 fenêtres.
+  - Compteur `补回深度` dans la ligne `[声]`. `S2A_RB_AUDIO_REFILL=0`.
+- 0637 : la ligne `[声]` de 10 s compte à part le silence de synthèse de la garde (`守护静音`), toujours inclus dans `交设备`. Zelda 855 : 5,5-6,6 s de ce silence en 130 s pour 64 ms de `真缺口`, sans que rien ne le signale. Diagnostic seul, sans interrupteur.
+
+Différés, avec raison, dans le [rapport](../../../docs/evidence/s2arm-855-counter-analysis.md#3-audit-amont-s2arm-et-nobc) : `a403e14cd` (cadence du renderer par la profondeur de sortie : 0636 en garde une forme restreinte, le port complet est à adapter à la garde audio de RewindBox), `f50f16488` (verrouillage des pools audio, RAM non bornée), `ca0b68d5f`, `295327bf5`, `2ee0918da`, `e2bb9905c`, `6ba6f4ba0`, le mélange programmable (`e65d5eed0`, changement du traducteur), NoBC 050 (plan prêt) et 100 (port différé). La quarantaine GPU n'expire toujours pas : son réapprentissage pourrait déclencher un arrêt de sécurité.
+
+Contrôles faits ici :
+- série 0001-0637 appliquée sur l'épingle, arbre identique à la branche de travail ;
+- identifiants des lignes ajoutées déclarés avant usage dans l'unité aplatie de `nvn_mtl.m`, sans incohérence de branche du préprocesseur ;
+- tests hôtes `t_rb_promotion`, `t_rb_thermal_pacing`, `t_rb_working_set`, `t_rb_registration_plan`, `t_rb_spec_gate` et `t_gclimit` verts sous gcc 13 et clang 18 avec `-Werror` ;
+- règles pures nouvelles (`rb_lane_duty.h`, `rb_promotion_hold_step`) et test amont `t_tex3d_bridge` (16/16) vérifiés hors arbre, sans nouveau test commité.
+
+Le C# touché (0633-0637) compile ici sans erreur en build managé .NET 10 : `Ryujinx.Audio`, `Ryujinx.Audio.Backends.Apple`, `S2A.Services` et les tests amont `S2A.Services.Tests`. NativeAOT iOS et Objective-C en CI seulement. Aucune mesure physique, aucun gain revendiqué.

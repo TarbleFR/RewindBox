@@ -1,0 +1,17 @@
+diff --git a/services/S2A.Services/Native.cs b/services/S2A.Services/Native.cs
+--- a/services/S2A.Services/Native.cs
++++ b/services/S2A.Services/Native.cs
+@@ -500,7 +500,12 @@ namespace S2A.Services
+ 
+         public override void WriteLine(string value)
+         {
+-            if (value != null && value.StartsWith("[声]", System.StringComparison.Ordinal))
++            // RewindBox (patch 0634): the audio threads' scheduling lines too ([S2A 声音]: the renderer's real-time policy applied or refused,
++            //   [RB-AUDIO-SCHED]: the interactive fallback of patch 0571), one or two a session: IPA 855 Fire Emblem's renderer ran 96-99 % on the
++            //   efficiency cores and nothing in host.log said whether its time-constraint policy had been granted. S2A_RB_AUDIO_LOG=0: stderr only.
++            if (value != null && (value.StartsWith("[声]", System.StringComparison.Ordinal) ||
++                                  value.StartsWith("[S2A 声音]", System.StringComparison.Ordinal) ||
++                                  value.StartsWith("[RB-AUDIO", System.StringComparison.Ordinal)))
+             {
+                 Native.RbLog(value);
+             }

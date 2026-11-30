@@ -1,0 +1,29 @@
+diff --git a/compat/tree/src/Ryujinx.Audio/Common/AudioDeviceSession.cs b/compat/tree/src/Ryujinx.Audio/Common/AudioDeviceSession.cs
+--- a/compat/tree/src/Ryujinx.Audio/Common/AudioDeviceSession.cs
++++ b/compat/tree/src/Ryujinx.Audio/Common/AudioDeviceSession.cs
+@@ -473,9 +473,23 @@ namespace Ryujinx.Audio.Common
+                 _hardwareDeviceSession.UnregisterBuffer(buffer);
+             }
+ 
+-            while (TryPopPlayingBuffer(out AudioBuffer buffer))
++            // RewindBox (patch 0635, from upstream S2Arm 1ee7de252): playing buffers are handed back through the Stop path's accounting
++            //   (ReleaseBuffer advances _releasedBufferIndex) and the release event is signalled. TryPopPlayingBuffer only lowered
++            //   _bufferRegisteredCount: the release ring's window fell behind the playing one, and the next GetReleasedBuffer or
++            //   ContainsBuffer read a cleared slot (a NullReferenceException on the audio service thread, which ends the host); the flushed
++            //   buffers never came back to the game either. audout, audin and the system mixer's detach share this path.
++            bool flushedPlaying = false;
++
++            while (TryGetPlayingBufferIndex(out uint playingIndex))
+             {
+-                _hardwareDeviceSession.UnregisterBuffer(buffer);
++                _hardwareDeviceSession.UnregisterBuffer(_buffers[playingIndex]);
++                ReleaseBuffer(_buffers[playingIndex]);
++                flushedPlaying = true;
++            }
++
++            if (flushedPlaying)
++            {
++                _bufferEvent.Signal();
+             }
+ 
+             if (_bufferRegisteredCount == 0 || (_bufferReleasedCount + _bufferAppendedCount) > Constants.AudioDeviceBufferCountMax)

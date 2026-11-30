@@ -1,0 +1,89 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -76,6 +76,16 @@ static dm_fi_link_hyst g_fi_link_hyst;   // RewindBox (patch 0432): avoids Displ
+ static uint64_t g_fi_adapt_last_ns;
+ static _Atomic int g_rb_fi_budget_option;
+ static uint64_t g_rb_fi_native_until, g_rb_fi_budget_holds;
++// RewindBox (patch 0624): the budget hold keeps the measured cost of an interpolation and backs off. It zeroed the cost
++//   and retried after a fixed 1.5 s, so the next attempt could not be refused before it had run: Mario Kart World, IPA
++//   855, 13 holds in a race, each retry detaching the display link and running one 26-30 ms interpolation on a GPU that
++//   needed 30 ms a frame (52-76 ms display waits at the first). Now the last cost stays, the trial is refused while the
++//   completed native frame's GPU time plus that cost exceeds the period, and the cooldown doubles with each hold of a
++//   streak (1.5, 3, 6 ... 48 s); 3 s of interpolation without a hold ends the streak. A lighter scene re-arms at once
++//   (its GPU time plus the cost fits), and an interpolation that runs measures the cost again. S2A_RB_FI_BACKOFF=0: as before.
++static _Atomic int g_rb_fi_backoff_option;
++static unsigned g_rb_fi_hold_streak;
++static uint64_t g_rb_fi_ok_since;
+ API_AVAILABLE(macos(26.0), ios(26.0)) static void rb_fi_cost_note(NvPresentFI *f,int ok,double ms) {
+     if (ok && ms>0. && ms<1000.) atomic_store_explicit(&f->rb_fi_cost_us,(uint32_t)(ms*1000.),memory_order_relaxed);
+ }
+@@ -121,9 +131,22 @@ static int fi_wanted_for(double fp) {
+         if (nvn_rb_thermal_scope() &&
+             rb_pacing_setting(&g_rb_fi_budget_option,"S2A_RB_FI_GPU_BUDGET")) {
+             uint64_t now=FI_NOW_NS();
++            const int backoff=rb_pacing_setting(&g_rb_fi_backoff_option,"S2A_RB_FI_BACKOFF");
+             if (now<g_rb_fi_native_until) {
+-                tier=0; dm_fi_link_hyst_reset(&g_fi_link_hyst);
+-            } else if (tier) {
++                int rearm=0;
++                if (backoff && tier && g_rb_fi_hold_streak>1) {   // RewindBox (patch 0624): a lighter scene re-arms before a long cooldown ends
++                    if (@available(macOS 26.0,iOS 26.0,*)) {
++                        NvPresentFI *f=g_fi;
++                        uint32_t cost=f ? atomic_load_explicit(&f->rb_fi_cost_us,memory_order_relaxed) : 0;
++                        uint64_t frame=atomic_load_explicit(&g_cur_frame,memory_order_relaxed);
++                        double gpu=frame>4 ? nvn_be_gpu_ms(frame-4) : -1.;
++                        rearm=cost && gpu>0. && gpu+cost/1000.<=fp*1000.*0.85 && !rb_pa_thermal_hold();
++                    }
++                }
++                if (rearm) g_rb_fi_native_until=now;
++                else { tier=0; dm_fi_link_hyst_reset(&g_fi_link_hyst); g_rb_fi_ok_since=0; }
++            }
++            if (now>=g_rb_fi_native_until && tier) {
+                 if (@available(macOS 26.0,iOS 26.0,*)) {
+                     NvPresentFI *f=g_fi;
+                     uint32_t cost=f ? atomic_load_explicit(&f->rb_fi_cost_us,memory_order_relaxed) : 0;
+@@ -135,12 +158,20 @@ static int fi_wanted_for(double fp) {
+                     int heavy=cost>=8000 && ((gpu>0. && gpu+cost/1000.>fp*1000.) ||
+                         (fi_all_on() && g_fi_adapt.ema_gap>=0.032));
+                     if (pressure || heavy) {
+-                        g_rb_fi_native_until=now+1500000000ull;
+-                        if (f) atomic_store_explicit(&f->rb_fi_cost_us,0,memory_order_relaxed);
++                        uint64_t cool=1500000000ull;
++                        if (backoff) {   // RewindBox (patch 0624)
++                            if (g_rb_fi_hold_streak<6) ++g_rb_fi_hold_streak;
++                            cool<<=g_rb_fi_hold_streak-1;
++                            g_rb_fi_ok_since=0;
++                        } else if (f) atomic_store_explicit(&f->rb_fi_cost_us,0,memory_order_relaxed);
++                        g_rb_fi_native_until=now+cool;
+                         tier=0; dm_fi_link_hyst_reset(&g_fi_link_hyst);
+                         ++g_rb_fi_budget_holds;
+-                        MLOG("[RB-FI-BUDGET] native-only cooldown 1500 ms, cost=%.2f ms gpu=%.2f ms guest=%.2f ms pressure=%d holds=%llu",
+-                            cost/1000.,gpu,fp*1000.,pressure,(unsigned long long)g_rb_fi_budget_holds);
++                        MLOG("[RB-FI-BUDGET] native-only cooldown %llu ms, cost=%.2f ms gpu=%.2f ms guest=%.2f ms pressure=%d holds=%llu streak=%u",
++                            (unsigned long long)(cool/1000000ull),cost/1000.,gpu,fp*1000.,pressure,(unsigned long long)g_rb_fi_budget_holds,g_rb_fi_hold_streak);
++                    } else if (backoff && g_rb_fi_hold_streak) {   // RewindBox (patch 0624): 3 s of interpolation ends the streak
++                        if (!g_rb_fi_ok_since) g_rb_fi_ok_since=now;
++                        else if (now-g_rb_fi_ok_since>=3000000000ull) { g_rb_fi_hold_streak=0; g_rb_fi_ok_since=0; }
+                     }
+                 }
+             }
+@@ -150,6 +181,7 @@ static int fi_wanted_for(double fp) {
+         dm_fi_link_hyst_reset(&g_fi_link_hyst);
+         g_fi_adapt_last_ns = 0;
+         g_rb_fi_native_until=0;
++        g_rb_fi_ok_since=0;   // RewindBox (patch 0624): the streak stays; it ends after 3 s of interpolation
+     }
+     if (g_fi_state == 1) fi_link_follow(tier);
+     if (on && !tier) { if (@available(macOS 26.0, iOS 26.0, *)) { if (g_fi) ((NvPresentFI *)g_fi)->last_seq = UINT64_MAX; } }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -513,6 +513,7 @@ void nvn_be_begin_session(void) {
+     atomic_store(&g_rb_fi_idle_luma,0);
+     atomic_store(&g_rb_fi_native_pace,0);
+     atomic_store(&g_rb_fi_budget_option,0); g_rb_fi_native_until=g_rb_fi_budget_holds=0;
++    atomic_store(&g_rb_fi_backoff_option,0); g_rb_fi_hold_streak=0; g_rb_fi_ok_since=0;   // RewindBox (patch 0624)
+     atomic_store(&g_rb_registered_energy,0); atomic_store(&g_rb_registered_energy_denied,0);
+     atomic_store(&g_rb_energy_mode,0);
+     atomic_store(&g_rb_energy_optional_pressure_ns,0);

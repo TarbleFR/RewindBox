@@ -1,0 +1,104 @@
+diff --git a/compat/tree/src/Ryujinx.Audio/Renderer/Server/AudioRenderSystem.cs b/compat/tree/src/Ryujinx.Audio/Renderer/Server/AudioRenderSystem.cs
+--- a/compat/tree/src/Ryujinx.Audio/Renderer/Server/AudioRenderSystem.cs
++++ b/compat/tree/src/Ryujinx.Audio/Renderer/Server/AudioRenderSystem.cs
+@@ -61,13 +61,16 @@ namespace Ryujinx.Audio.Renderer.Server
+ 
+         // S2Arm: work buffer in native memory owned by this renderer (see AudioRendererManager.OpenAudioRenderer)
+         private unsafe byte* _ownedWorkBuffer;
++        private int _ownedWorkBufferSize;      // RewindBox (patch 0633): S2AWiredBuffer
++        private bool _ownedWorkBufferWired;
+ 
+         // S2Arm: voice slot diagnostics (S2A_AUDIO_VOICE_DIAG=1), read-only; null when off
+         private S2AVoiceSlotDiag _s2aVoiceDiag;
+ 
+         public unsafe Memory<byte> AllocateOwnedWorkBuffer(int size)
+         {
+-            _ownedWorkBuffer = (byte*)System.Runtime.InteropServices.NativeMemory.AllocZeroed((nuint)Math.Max(size, 1));
++            _ownedWorkBuffer = S2AWiredBuffer.Alloc(size, out _ownedWorkBufferWired);   // RewindBox (patch 0633)
++            _ownedWorkBufferSize = size;
+ 
+             return new Ryujinx.Memory.NativeMemoryManager<byte>(_ownedWorkBuffer, size).Memory;
+         }
+@@ -76,7 +79,7 @@ namespace Ryujinx.Audio.Renderer.Server
+         {
+             if (_ownedWorkBuffer != null)
+             {
+-                System.Runtime.InteropServices.NativeMemory.Free(_ownedWorkBuffer);
++                S2AWiredBuffer.Free(_ownedWorkBuffer, _ownedWorkBufferSize, _ownedWorkBufferWired);   // RewindBox (patch 0633)
+                 _ownedWorkBuffer = null;
+             }
+         }
+diff --git a/compat/tree/src/Ryujinx.Audio/Renderer/Server/S2AWiredBuffer.cs b/compat/tree/src/Ryujinx.Audio/Renderer/Server/S2AWiredBuffer.cs
+new file mode 100644
+--- /dev/null
++++ b/compat/tree/src/Ryujinx.Audio/Renderer/Server/S2AWiredBuffer.cs
+@@ -0,0 +1,69 @@
++using System;
++using System.Runtime.InteropServices;
++
++namespace Ryujinx.Audio.Renderer.Server
++{
++    // RewindBox (patch 0633, from upstream S2Arm f397ab9c9): the DSP reads and writes the renderer work buffer (mix buffers, voice and
++    // effect state are all carved from it) on the realtime audio thread. Under memory pressure the system compresses or swaps this
++    // anonymous memory out, and the DSP then faults it back in on the realtime thread: one 5 ms period takes much longer and the
++    // output runs dry. Realtime threads must not touch pageable memory, so the buffer is page aligned and wired (mlock), and unwired
++    // before it is freed. If wiring fails (the system's wired limit) the buffer is used as is and one line is logged.
++    // S2A_RB_AUDIO_WIRE=0: allocated as before, not wired.
++    static unsafe class S2AWiredBuffer
++    {
++        private const nuint Page = 16384;
++
++        [DllImport("libc", SetLastError = true)]
++        private static extern int mlock(void* addr, nuint len);
++
++        [DllImport("libc", SetLastError = true)]
++        private static extern int munlock(void* addr, nuint len);
++
++        private static readonly bool On = Environment.GetEnvironmentVariable("S2A_RB_AUDIO_WIRE") != "0";
++
++        private static bool CanWire => On && (OperatingSystem.IsMacOS() || OperatingSystem.IsIOS() || OperatingSystem.IsTvOS() || OperatingSystem.IsLinux());
++
++        public static nuint Round(int size) => ((nuint)Math.Max(size, 1) + Page - 1) & ~(Page - 1);
++
++        public static byte* Alloc(int size, out bool wired)
++        {
++            wired = false;
++
++            if (!On)
++            {
++                return (byte*)NativeMemory.AllocZeroed((nuint)Math.Max(size, 1));
++            }
++
++            nuint n = Round(size);
++            byte* p = (byte*)NativeMemory.AlignedAlloc(n, Page);
++            NativeMemory.Clear(p, n);
++
++            if (CanWire)
++            {
++                wired = mlock(p, n) == 0;
++                Console.Error.WriteLine(wired
++                    ? $"[声] 渲染器工作缓冲 {n / 1024} KB 已锁进物理内存（实时音频线程不会因内存吃紧缺页；RewindBox 0633）"
++                    : $"[声] 【黄】渲染器工作缓冲 {n / 1024} KB 锁不进物理内存（errno {Marshal.GetLastPInvokeError()}），照常用；内存吃紧时音频可能断续（RewindBox 0633）");
++            }
++
++            return p;
++        }
++
++        public static void Free(byte* p, int size, bool wired)
++        {
++            if (!On)
++            {
++                NativeMemory.Free(p);
++
++                return;
++            }
++
++            if (wired)
++            {
++                munlock(p, Round(size));
++            }
++
++            NativeMemory.AlignedFree(p);
++        }
++    }
++}
