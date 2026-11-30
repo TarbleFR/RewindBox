@@ -56,7 +56,7 @@
 - Travail facultatif : les octets téléversés en avance et les plans de stencil apparaissent dans `[RB-MEM-CLASS]`, et le registre de l'avance se solde après l'arrêt de son juge (0649). Un quota commun avec la lecture anticipée a été écarté après relecture (ressources différentes, avance plafonnée sans mesure, registre périmé).
 - Compteurs : fins de passe par site et continuations refusées par raison (0648, `[rb-pass-cuts]`), répartition des tuiles libres des tas sparse (0653).
 - Sans patch, avec raison : mémoire compressée (recensement existant `S2A_RB_HEAP_CENSUS=1` à activer), prédicteur thermique (pas de trace), CPU des menus (travail du jeu, à profiler), blocs d'arguments entre soumissions (risque de bloc périmé), pages rendues mortes (alias non exclus).
-- [Axes, mécanisme, données et protocole](evidence/s2arm-fps-heat-ram-0639-0647.md#4-lot-0648-0653--contre-expertise-architecturale-a18-pro) · [registre](../build-utils/s2arm/engine/README.md#0648-0653---contre-expertise-architecturale-a18-pro--écritures-flash-budgets-facultatifs-compteurs-30-novembre). Aucune mesure iPhone ; score inchangé.
+- [Axes, mécanisme, données et protocole](evidence/s2arm-fps-heat-ram-0639-0647.md#4-lot-0648-0653--contre-expertise-architecturale-a18-pro) · [registre](../build-utils/s2arm/engine/README.md#0648-0653---contre-expertise-architecturale-a18-pro--écritures-flash-budgets-facultatifs-compteurs-30-novembre). Trois relectures indépendantes (un défaut moyen de 0649, couplage retiré ; garde des vnodes ajoutée à 0650), compilation iPhoneOS verte (run 46435829813). Aucune mesure iPhone ; score inchangé.
 
 ## GPU — état et points ouverts
 
