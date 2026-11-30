@@ -1,7 +1,7 @@
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
-@@ -25193,6 +25193,23 @@ enum { RB_DSW_OTHER, RB_DSW_COLD, RB_DSW_EVICTED, RB_DSW_SUBMIT, RB_DSW_MOVES, R
+@@ -25195,6 +25195,23 @@ enum { RB_DSW_OTHER, RB_DSW_COLD, RB_DSW_EVICTED, RB_DSW_SUBMIT, RB_DSW_MOVES, R
         RB_DSW_SET_RT, RB_DSW_STORAGE, RB_DSW_OOB, RB_DSW_AGE, RB_DSW_N };   // RewindBox (patch 0655): RB_DSW_OOB, a depth texture written outside the replayed
                                                                         //   commands since the copy; RB_DSW_AGE, a kept copy nothing read for RB_DSNAP_KEEP_SUBS pieces
  static uint64_t g_dsnap_oob[RB_DSNAP_SLOTS], g_dsnap_sub[RB_DSNAP_SLOTS], g_rb_dsnap_kept_submit;   // RewindBox (patch 0655): g_rb_tex_oob and g_sub_serial at each slot's copy
@@ -25,14 +25,14 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
  _Static_assert(RB_DSW_SUBMIT == 3, "nvn_be_sub_begin passes 3");
  static _Atomic int g_rb_dsnap_why_option;
  static uint8_t g_dsnap_why[RB_DSNAP_SLOTS];   // submit thread, with g_dsnap
-@@ -25201,17 +25218,17 @@ static uint64_t g_rb_dsw[RB_DSW_N];
+@@ -25203,18 +25220,18 @@ static uint64_t g_rb_dsw[RB_DSW_N];
  static int rb_dsnap_why_on(void) { return rb_pacing_setting(&g_rb_dsnap_why_option, "S2A_RB_DSNAP_WHY"); }
  static void rb_dsnap_why_line(uint64_t frame) {   // every 300 frames, from fb_report (presenting thread, as the g_fb_* counts beside it); the counts only grow
      static uint64_t w0[RB_DSW_N];
 -    static uint64_t k0;   // RewindBox (patch 0655)
--    if (!rb_dsnap_why_on() || (!memcmp(w0, g_rb_dsw, sizeof w0) && g_rb_dsnap_kept_submit == k0)) return;
+-    if (rb_dsnap_why_on() && !(!memcmp(w0, g_rb_dsw, sizeof w0) && g_rb_dsnap_kept_submit == k0)) {
 +    static uint64_t k0, km0;   // RewindBox (patches 0655, 0656)
-+    if (!rb_dsnap_why_on() || (!memcmp(w0, g_rb_dsw, sizeof w0) && g_rb_dsnap_kept_submit == k0 && g_rb_dsnap_kept_moves == km0)) return;
++    if (rb_dsnap_why_on() && !(!memcmp(w0, g_rb_dsw, sizeof w0) && g_rb_dsnap_kept_submit == k0 && g_rb_dsnap_kept_moves == km0)) {
      uint64_t d[RB_DSW_N]; for (int i = 0; i < RB_DSW_N; i++) d[i] = g_rb_dsw[i] - w0[i];
      MLOG("[rb-dsnap-why] frame=%llu depth_copies: cold=%llu evicted=%llu submission=%llu table_moves=%llu draw_write=%llu dispatch=%llu wait=%llu clear=%llu copy=%llu "
 -         "colour_target=%llu storage=%llu other=%llu out_of_band=%llu aged=%llu; reads of an earlier submission's copy=%llu",
@@ -42,13 +42,14 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
           (unsigned long long)d[RB_DSW_CLEAR], (unsigned long long)d[RB_DSW_COPY], (unsigned long long)d[RB_DSW_SET_RT], (unsigned long long)d[RB_DSW_STORAGE],
           (unsigned long long)d[RB_DSW_OTHER], (unsigned long long)d[RB_DSW_OOB],
 -         (unsigned long long)d[RB_DSW_AGE], (unsigned long long)(g_rb_dsnap_kept_submit - k0));
--    memcpy(w0, g_rb_dsw, sizeof w0); k0 = g_rb_dsnap_kept_submit;
 +         (unsigned long long)d[RB_DSW_AGE], (unsigned long long)(g_rb_dsnap_kept_submit - k0), (unsigned long long)(g_rb_dsnap_kept_moves - km0));
-+    memcpy(w0, g_rb_dsw, sizeof w0); k0 = g_rb_dsnap_kept_submit; km0 = g_rb_dsnap_kept_moves;
+     }
+-    memcpy(w0, g_rb_dsw, sizeof w0); k0 = g_rb_dsnap_kept_submit;   // the bases follow the counts while the line is off too (the option is read again each session)
++    memcpy(w0, g_rb_dsw, sizeof w0); k0 = g_rb_dsnap_kept_submit; km0 = g_rb_dsnap_kept_moves;   // the bases follow the counts while the line is off too (the option is read again each session)
  }
  static unsigned dsnap_bits(void) {   // two bits a slot: depth valid, stencil valid
      unsigned b = 0;
-@@ -25443,6 +25460,8 @@ static void rb_reuse_session_reset(void) {
+@@ -25446,6 +25463,8 @@ static void rb_reuse_session_reset(void) {
      memset(g_dsnap_why, 0, sizeof g_dsnap_why); memset(g_dsnap_gone, 0, sizeof g_dsnap_gone); g_dsnap_gone_next = 0;   // RewindBox (patch 0654)
      memset(g_dsnap_oob, 0, sizeof g_dsnap_oob); memset(g_dsnap_sub, 0, sizeof g_dsnap_sub); atomic_store(&g_rb_dsnap_keep_option, 0);   // RewindBox (patch 0655)
      for (int i = 0; i < RB_DSNAP_SLOTS; i++) { g_dsnap_base[i] = nil; g_dsnap_seen[i] = 0; }   // RewindBox (patch 0655): as the slots' own textures below
@@ -57,7 +58,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
      atomic_store(&g_rb_dsnap_why_option, 0);
      rb_fit_snap_reset();   // RewindBox (patch 0424)
      atomic_store(&g_rb_fit_snap_retire, 0); g_rb_fit_snap_retired = 0;   // RewindBox (patch 0608)
-@@ -25654,6 +25673,18 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+@@ -25657,6 +25676,18 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
              int dslot = rb_dsnap_cache_find(g_dsnap.m, ser, (uintptr_t)(__bridge const void *)base,
                                                    (uint32_t)tl, (uint32_t)ts, (uint32_t)nl,
                                                    want_st, cur_ser_mut, ++g_dsnap.tick);
@@ -76,7 +77,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
              if (dslot >= 0 && g_dsnap_sub[dslot] != g_sub_serial) {   // RewindBox (patch 0655): a copy an earlier piece made (a copy made in this one is checked as before):
                  //   a depth texture written outside the replay since, a sparse or virtual depth, not the texture the copy holds, or the rule off since
                  const int moving = R.rt.depth->pool && (nvn_sparse_pool(R.rt.depth->pool) || (R.rt.depth->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL));
-@@ -25697,11 +25728,14 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+@@ -25702,11 +25733,14 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
                      if (!(hits & (hits-1))) MLOG("[RB-DEPTH-POOL] reused=%llu invalidated=%llu", (unsigned long long)hits,(unsigned long long)g_rb_dsnap_pool_forget);
                      g_fb_src[g_fb_n] = t; g_fb_use[g_fb_n] = use; g_fb_rid[g_fb_n] = use.gpuResourceID._impl; g_fb_n++; g_fb_hits++; g_fb_depth_reuse++;
                      if (g_dsnap_sub[dslot] != g_sub_serial) g_rb_dsnap_kept_submit++;   // RewindBox (patch 0655): a copy an earlier submission made, read again
@@ -91,7 +92,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
              id<MTLTexture> snap = dsnap_storage(base.pixelFormat, base.width, base.height, tl, nl); if (!snap) continue;
              // Invalidate before any overwrite, including a failed subsequent view creation.
              rb_dsnap_forget_storage(snap);
-@@ -25748,9 +25782,10 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+@@ -25753,9 +25787,10 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
              g_dsnap.snap[dst_slot] = snap;
              rb_dsnap_cache_publish(g_dsnap.m, dst_slot, ser, dlo, dhi,
                                     (uintptr_t)(__bridge const void *)base, (uintptr_t)(__bridge const void *)snap,

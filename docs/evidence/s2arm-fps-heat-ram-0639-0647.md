@@ -182,8 +182,8 @@ Ces deux postes suffisent à couvrir l'ordre de grandeur de 65 à 130 Mio par im
   - Ordre GPU : tout passe par la file Metal unique, et la première passe d'un nouveau tampon de commandes ouvre par une barrière complète.
   - Écritures rejouées (dessins, effacements, copies, écritures de tampons sur son stockage, cibles couleur sur son stockage, dispatchs, attentes) : elles rendent toujours la copie périmée.
   - Écritures hors du rejeu d'une texture de format profondeur ou stencil (téléversement entier ou par régions, report de texels d'une texture devenue empaquetée) : elles avancent un compteur, et la copie d'une soumission antérieure est refaite.
-  - Plan stencil séparé (`rb_stencil_plane.inc`, actif par défaut sur A18 Pro), rafraîchi depuis sa profondeur sans écriture rejouée : il périme les copies faites de lui.
-  - Tampon de commandes en erreur, même non fatale (victime d'une autre faute, soumissions ignorées en arrière-plan) : toutes les copies sont périmées.
+  - Plan stencil séparé (`rb_stencil_plane.inc`, actif par défaut sur A18 Pro), rafraîchi depuis sa profondeur sans écriture rejouée : il périme les copies faites de lui, quelle que soit la règle (défaut déjà présent dans la base, à l'intérieur d'une pièce).
+  - Tampon de commandes en erreur, même non fatale (victime d'une autre faute, soumissions ignorées en arrière-plan) : toutes les copies sont périmées dès que le gestionnaire de fin du tampon l'a compté (relu à chaque début de pièce et à chaque lecture d'une copie antérieure). Une pièce encodée avant peut encore lire une copie que ce tampon n'a pas écrite, comme elle lit la profondeur que ses dessins n'ont pas écrite : une à deux images après une erreur.
   - Textures de profondeur partagées avec GL, que GL dessine sur sa propre file : la règle est coupée dès la première.
   - Mode tuile (effacements hissés hors du rejeu), `S2A_RB_TESS_DSNAP_STALE=0`, pool de copies non partagé, `DM_NVN_DSNAP_STRICT` : règle coupée.
   - Profondeur dans un pool sparse ou virtuel : la copie ne passe pas d'une soumission à l'autre.

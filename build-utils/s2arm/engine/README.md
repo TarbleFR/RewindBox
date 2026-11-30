@@ -1434,4 +1434,17 @@ Relectures indépendantes, deux lecteurs (code fourni sans conclusion), puis une
   - durées de vie ARC et Metal 4, et fils d'exécution ;
   - interrupteurs à `0` identiques à 0653 : placement à deux places comparé exhaustivement (3 888 cas) et sur 2 000 000 états tirés au hasard, aucun écart.
 - Course acceptée : un téléversement fait entre la recherche dans le cache et l'ouverture de la passe suivante ne vient que d'une écriture du jeu postérieure au travail qu'il a déjà soumis.
-- Vérification des corrections par un troisième lecteur : résultat consigné à son retour.
+- Vérification des corrections par un troisième lecteur : 16 défauts corrigés, 2 partiels, 2 laissés avec raison, aucun bloquant.
+  - Partiel 1, compteur : `submission` réunit encore le début de pièce avec la règle coupée, la profondeur sparse ou virtuelle, le tampon en erreur et la source différente.
+  - Partiel 2, tampon de commandes en erreur : son compteur n'avance qu'au gestionnaire de fin du tampon. Il est désormais relu aussi à chaque lecture d'une copie d'une pièce antérieure. Une pièce encodée avant ce gestionnaire peut encore lire une copie que le tampon n'a pas écrite, comme elle lit la profondeur que ses dessins n'ont pas écrite. Fenêtre d'une à deux images après une erreur, documentée.
+  - Laissés : le libellé de borne basse du journal, et la course acceptée ci-dessus.
+  - Corrigés à cette vérification :
+    - le drapeau GL est posé avant que la texture soit résolvable ;
+    - le plan stencil périme ses copies même avec la règle coupée (un défaut déjà présent dans la base, à l'intérieur d'une pièce) ;
+    - les bases de la ligne avancent aussi quand elle est coupée ;
+    - `DM_NVN_DSNAP_STRICT` remet deux places ;
+    - `g_dsnap.use` est remis à zéro avec les vues ;
+    - les commentaires parlent de quatre places.
+  - Non fait : ne compter que les écritures en place (un premier téléversement d'une texture de profondeur ne peut pas toucher une source tenue). Gain rare, chemin de téléversement chaud.
+
+Compilation iPhoneOS de la version d'avant la vérification : run 46463541004 vert sous macOS 15 et 26 (`e3d34d4a`, artefact `s2arm-engine-framework` 15400936099, empreinte sha256 `cb7573bc1786…`).
