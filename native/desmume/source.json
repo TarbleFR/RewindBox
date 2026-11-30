@@ -23,7 +23,7 @@
     }
   },
   "patch": "native/desmume/arm64-jit-abi.patch",
-  "patchSHA256": "0b9fe5ea8cbebc3096355c8df3f7b8eeda22e9276d329db4c38fcfc024f178c2",
+  "patchSHA256": "590312537851357a2b87a7e7e2fdf13006f6159b8dadf9a7d2245ffda4133c7b",
   "abiHeader": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
   "abiHeaderSHA256": "84c59f2484336fa3c64bc68b51177211094083fd411f0b488fee6b79bda6bc22",
   "abiHeaderInTree": "desmume/src/frontend/libretro/rewindbox/RewindBoxLibretroJit.h",
@@ -121,7 +121,9 @@
     "desmume_rb_raster_cores",
     "l3d=%.2f lbg=%.2f lobj=%.2f engAd=%.2f engAn=%.2f runD=%.2f runN=%.2f rqos=%d",
     "desmume_rb_metal_3d",
-    "l3dmode=%llu/%llu/%llu/%llu/%llu/%llu l3dblend=%llu l3dfused=%llu"
+    "l3dmode=%llu/%llu/%llu/%llu/%llu/%llu l3dblend=%llu l3dfused=%llu",
+    "l3dreuse=%llu l3dreuseobj=%llu l3dbackdrop=%llu fbwait=%.2f hostD=%.2f hostN=%.2f ecpuD=%s ecpuN=%s rcpus=%s",
+    "[rb-perf] desmume cores performance=%d efficiency=%d"
   ],
   "forbiddenImports": [
     "_vm_protect",

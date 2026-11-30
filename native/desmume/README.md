@@ -16,7 +16,7 @@ dans la mémoire de l'hôte.
    `emit_core.cpp` et `arm64_emit.cpp` de
    [TASEmulators/desmume@b549f71b](https://github.com/TASEmulators/desmume/tree/b549f71b83287f265b6d74b9e77ef5d98a617190),
    pris à cette révision et vérifiés par SHA-256. `arm_emit.cpp` (ARM 32 bits) n'est pas pris.
-2. **Correctif** `arm64-jit-abi.patch` (34 fichiers, +6 442/−400 depuis la cinquième série), un `git diff` contre l'arbre libretro plus ces
+2. **Correctif** `arm64-jit-abi.patch` (34 fichiers, +6 654/−399 depuis la sixième série), un `git diff` contre l'arbre libretro plus ces
    trois fichiers d'origine. Il crée `utils/arm_jit/rb_cached.cpp`, `rb_a64.h`, `rb_jit.cpp`, `utils/rb_perf.h`,
    `utils/rb_sse2neon.h` et `utils/rb_metal_raster.h`/`.mm`, et modifie aussi le rendu (`rasterize.cpp`, `rasterize.h`, `render3D.cpp`, `render3D.h`,
    `GPU.cpp`, `GPU.h`, `gfx3d.cpp`, `types.h`, les trois fichiers `colorspacehandler`) et la sortie du frontend.
@@ -67,13 +67,14 @@ dans la mémoire de l'hôte.
 | Fils du rastériseur (`rasterize.cpp`) | Sur les plates-formes Apple, `QOS_CLASS_USER_INITIATED` : une classe sous le fil d'émulation de l'hôte. |
 | 3D asynchrone (`desmume_rb_3d_async`, `rasterize.cpp`, `rasterize.h`, `render3D.cpp`, `render3D.h`, `GPU.cpp`, `gfx3d.cpp`) | Un rendu lent se dessine dans un second tampon de couleur pendant que le moteur 2D montre, pour des images entières, le dernier rendu terminé ; la première ligne de chaque image (`BeginFrame3D`) affiche le nouveau dès qu'il est fini. Le fil d'émulation n'attend plus les fils du rastériseur ; un rendu se termine seulement avant le suivant ou avant que le jeu remplace ses listes. `auto` (défaut) : après un rendu de plus de 8 ms, pour 120 rendus au moins ; `enabled` : tout rendu des fils ; `disabled` : comme avant. Jamais dans les 60 images qui suivent une capture d'écran, ni en sortie 24 bits. Logique du jeu inchangée (son identique) ; la 3D s'affiche une ou deux images plus tard. |
 | Image dans la mémoire de l'hôte (`libretro.cpp`) | Les deux écrans sont convertis directement dans la mémoire que l'hôte donne par `RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER`, en RGB565, quand la disposition couvre toute l'image (sans écart, hors hybride) ; sinon, et si l'hôte n'en donne pas, dans le tampon du cœur comme avant. Mêmes pixels. |
-| Mesures `[rb-perf]` (`utils/rb_perf.h`, `GPU.cpp`, `rasterize.cpp`, `libretro.cpp`) | Toutes les 600 images, une ligne du journal du cœur donne le temps moyen par image de chaque étape (voir ci-dessous), dont `defer` et `direct` depuis la section 16.7, `l3d`, `lbg`, `lobj`, `engAd`, `engAn`, `runD`, `runN` et `rqos` depuis la section 16.8. |
+| Mesures `[rb-perf]` (`utils/rb_perf.h`, `GPU.cpp`, `rasterize.cpp`, `libretro.cpp`) | Toutes les 600 images, une ligne du journal du cœur donne le temps moyen par image de chaque étape (voir ci-dessous), dont `defer` et `direct` depuis la section 16.7, `l3d`, `lbg`, `lobj`, `engAd`, `engAn`, `runD`, `runN` et `rqos` depuis la section 16.8, `l3dreuse`, `l3dreuseobj`, `l3dbackdrop`, `fbwait`, `hostD`, `hostN`, `ecpuD`, `ecpuN` et `rcpus` depuis la sixième série. |
 | Composition par colonnes (`GPU.cpp`, `GPU.h`) | En taille personnalisée, chaque colonne de 16 pixels d'une couche 2D est lue et testée (fenêtre, transparence) une seule fois pour toutes les lignes agrandies de sa ligne native (10 à ×10), puis composée dans chacune ; une colonne sans pixel visible est sautée pour toutes. Les sprites qui ne couvrent qu'une partie de la ligne passent par la même voie SIMD au lieu d'être composés pixel par pixel (100 appels par pixel de sprite à ×10). Chaque pixel est composé par la même fonction, avec la même source et le même masque. Mêmes images. |
-| Couche 3D en NEON (`GPU.cpp`) | Sur AArch64, le cas courant (copie simple, image 15 bits, sans fenêtre) en NEON direct : `vld4` sépare les octets de 16 pixels, l'octet alpha donne le masque, la couleur 15 bits est assemblée par insertions décalées. Mêmes pixels que la voie SSE2 traduite. |
+| Couche 3D en NEON (`GPU.cpp`) | Sur AArch64, le cas courant (copie simple, image 15 bits, sans fenêtre) en NEON direct : `vld4` sépare les octets de 16 pixels, l'octet alpha donne le masque, la couleur 15 bits est assemblée par insertions décalées. Mêmes pixels que la voie SSE2 traduite. Depuis la sixième série, par `RbCompose3DLineNEON` comme les autres modes ; le cache `packed` de la quatrième série est retiré. |
 | Rastériseur (`rasterize.cpp`, `rasterize.h`, `texcache.h`, `texcache.cpp`, `render3D.h`, `render3D.cpp`) | Accesseurs de texture (`GetWidth`, `GetHeight`, `IsSamplingEnabled`) dans les en-têtes : plus d'appel de fonction par pixel texturé. Adresses des sept tampons d'attributs, mode de profondeur et test alpha lus une fois par ligne de balayage (`RbFragmentTargets`) : une écriture d'octet pouvant tout aliaser, le compilateur les relisait à chaque pixel. Blanc d'un pixel sans texture en constante simple, sans garde d'initialisation testée à chaque pixel. Calculs inchangés, mêmes images. |
 | Cœurs du rastériseur (`desmume_rb_raster_cores`, `rasterize.cpp`) | `performance` (défaut) : comme avant, `QOS_CLASS_USER_INITIATED`. `efficiency` : `QOS_CLASS_UTILITY`, que le système place d'abord sur les cœurs économes ; les cœurs performants et leur cache restent au fil d'émulation pendant qu'il compose l'image. Appliqué par chaque fil à sa passe suivante. |
 | Couche 3D en NEON, tous les modes (`GPU.cpp`) | Copie avec fenêtre, luminosité ±, mode par pixel avec et sans fenêtre (cibles de mélange, effets de BG0) en NEON direct (`RbCompose3DLineNEON`), au lieu de la voie SSE2 traduite ; les blocs opaques ne calculent aucun mélange. Mêmes pixels (cinquième série). |
-| Élargissement et composition en une passe (`GPU.cpp`) | Une ligne native couverte par ces modes est élargie une fois dans une ligne de travail ; chaque pixel du bloc agrandi est écrit une seule fois. Mêmes pixels. |
+| Élargissement et composition en une passe (`GPU.cpp`) | Une ligne native couverte par ces modes est élargie une fois dans une ligne de travail ; chaque pixel du bloc agrandi est écrit une seule fois. Depuis la sixième série, pour tous les modes, et une ligne où la 3D recouvre le fond seul est composée sans effacement préalable (le fond est écrit dans la même passe). Mêmes pixels. |
+| Réutilisation des lignes composées (`GPU.cpp`) | Une ligne dont la composition de la 3D et des sprites au-dessus d'elle lirait exactement les mêmes données qu'à l'image précédente (même rendu 3D, mêmes paramètres, même dessous, mêmes pixels de sprites et même état de mélange), et dont rien n'a réécrit le bloc depuis, est laissée telle quelle (sixième série). Mêmes pixels. |
 | Élargissement en NEON, ×5 à ×10 (`GPU.cpp`) | `CopyLineExpand` par `vqtbl1q_u8` sur les tables de la voie SSSE3, au lieu d'une écriture par pixel. Mêmes pixels. |
 | Écran natif converti directement (`libretro.cpp`) | En 16 bits, hors hybride, à échelle entière : un écran entièrement natif n'est plus agrandi en fin d'image ; la sortie le convertit et le répète depuis son tampon natif (`SwapScreenNative`). Mêmes pixels. |
 
@@ -355,9 +356,9 @@ pèsent 0,15 ms. Rien n'est mesuré sur l'iPhone.
 
 Journal Suikoden Tierkreis du 24/11, iPhone A18 Pro : ×9 (2304×1728), moteur logiciel, 6 fils, JIT actif sans vidage ni échec. La dernière fenêtre de 600 images atteint 46,1 i/s, run 21,25 ms, 2d 15,35 ms, l3d 12,60 ms, rcpu 60,70 ms et t3d 27,06 ms ; thermique 1 depuis 94,8 s. Le cache JIT occupait 11,93 Mo sur 64 Mio, la sortie était directe (600/600) ; pas de mesure ×10 dans ce journal.
 
-- Sur AArch64, pour la copie simple 3D → 2D en RGB555, sans fenêtre, décalage ni capture, aux facteurs entiers ×7 à ×10, un cache de lignes converties est réutilisable uniquement pour une génération de tampon 3D immuable. Chaque pixel transparent vaut zéro, les autres gardent leur bit de présence et leurs 15 bits de couleur. Le masque et les identifiants de couche de la destination restent recalculés ; aucun effet ni capture n'est mis en cache. Les tampons encore dessinés reviennent à la voie normale. Invalidation à chaque nouvelle écriture du tampon (rendu, reset, resize, état de sauvegarde) ; mémoire supplémentaire maximale 9,83 Mo à ×10, allouée à la demande, libérée au resize et à la destruction.
+- Sur AArch64, pour la copie simple 3D → 2D en RGB555, sans fenêtre, décalage ni capture, aux facteurs entiers ×7 à ×10, un cache de lignes converties est réutilisable uniquement pour une génération de tampon 3D immuable. Chaque pixel transparent vaut zéro, les autres gardent leur bit de présence et leurs 15 bits de couleur. Le masque et les identifiants de couche de la destination restent recalculés ; aucun effet ni capture n'est mis en cache. Les tampons encore dessinés reviennent à la voie normale. Invalidation à chaque nouvelle écriture du tampon (rendu, reset, resize, état de sauvegarde) ; mémoire supplémentaire maximale 9,83 Mo à ×10, allouée à la demande, libérée au resize et à la destruction. (Retiré par la sixième série : Suikoden ne prend jamais ce mode.)
 - Le rastériseur calcule les modulations et décalques ARM64 par les expressions entières exactes des tables d'origine, conserve les mêmes arrondis et réduit les lectures dépendantes du cache. Les inverses exacts des dimensions de texture (puissances de deux) sont calculés une fois par texture ; la division de perspective du Z-buffer n'est requise qu'après le rejet profondeur/ombre. W-buffer, profondeur, alpha et mélange restent inchangés.
-- Les fenêtres de mesure redémarrent lors d'un changement de résolution ou de suréchantillonnage. Les compteurs `packed_hit` et `packed_fill` mesurent les lignes réutilisées et converties ; comparer `l3d`, `rcpu`, `t3d`, `run` et `over33` à résolution et scène égales.
+- Les fenêtres de mesure redémarrent lors d'un changement de résolution ou de suréchantillonnage. Les compteurs `packed_hit` et `packed_fill` (retirés avec le cache par la sixième série) mesuraient les lignes réutilisées et converties ; comparer `l3d`, `rcpu`, `t3d`, `run` et `over33` à résolution et scène égales.
 
 Vérification des sources : empreintes des fichiers amont et du patch précédent, reconstruction des contextes et réapplication du nouveau patch vérifiées. La compilation iOS, les images de référence et le ×10 physique stable restent à vérifier ; aucun gain en FPS annoncé.
 
@@ -465,6 +466,96 @@ fenêtres, cache JIT chaud) : trois fenêtres de 600 images en scène 3D chargé
 `p50`/`p95`/`p99`, l'état thermique et le son ; comparer `desmume_rb_raster_cores` `performance` et `efficiency` à ×10 sur la même
 scène. Repli : l'IPA précédente.
 
+## Réutilisation exacte des lignes composées — sixième série (29 novembre 2026)
+
+Journal Suikoden Tierkreis de l'IPA privée 855 (série 5 ; A18 Pro, ×10 = 2560×1920 par écran, 6 fils, JIT actif) :
+trois fenêtres de 600 images à 34,4 (démarrage), 55,3 et 53,2 i/s ; `run` 16,31–18,33 ms, `p50` 16,61–16,65,
+`p95` 28,75–38,50, `p99` 36,92–42,18 ms, `over16` 274–290 et `over33` 19–64 sur 600. La série 5 a ramené `engAn`
+à 2,08–2,32 ms (5,2–5,4 avant), mais `engAd` reste à 11,46–13,99 ms et `runD` à 20,13–23,56 ms contre `runN`
+12,88–13,21 ms : les images différées (`defer` 283–297 pour 266–289 rendus, `r3d` : 3D à 30 i/s, une image
+différée par rendu) composent la même couche 3D cinq à six fois plus lentement, pendant que les fils du
+rastériseur dessinent le rendu suivant. `l3dmode` 0/0/0/115200/0/0 : chacune des 192 lignes passe par le mode par
+pixel sans fenêtre ; `l3dblend` 0 ; `l3dfused` 0 hors de la première fenêtre (6 144) : la 3D recouvre le fond
+seul ; `lbg` 0,00 (aucun BG composé), `lobj` 0,05–0,59 ms (des sprites au-dessus de la 3D). `host` 4,17–4,54 ms
+est surtout de l'attente (`ecpu` ≈ `run` − `host`) ; `raster` 58,2–60,9 contre `rcpu` 46,6–47,4 ms : les fils du
+rastériseur attendent un cœur 11 à 14 ms par image. **État thermique 2 de l'ouverture à +46,8 s, puis 1 : les
+trois fenêtres sont prises sous limitation thermique.** Ce journal ne contient pas de mesure ×8.
+
+Dans un jeu qui dessine sa 3D une image sur deux, l'image différée montre le même rendu 3D que l'image précédente
+(le rendu en cours va dans l'autre tampon ; le tampon montré et son jeton ne changent pas). Si la 2D autour n'a
+pas changé non plus, cette image réécrit exactement les mêmes pixels. Changements (`GPU.cpp`, `utils/rb_perf.h`,
+`rasterize.cpp`, `frontend/libretro/libretro.cpp`) :
+
+- **Réutilisation exacte des lignes** (`RbLine3DRecord`). Quand le moteur principal compose la 3D d'une ligne
+  native par `RbCompose3DLineNEON` (sortie 15 bits, sans décalage horizontal, sans fenêtre, affichage normal, sans
+  capture sur la ligne, rendu 3D terminé et immuable : jeton non nul), il note ce que la composition a lu : jeton,
+  adresses du bloc, mode et paramètres (table des cibles de mélange, EVY, luminosité), le dessous (couleur du
+  fond, ou les 256 couleurs et identifiants de couche de la ligne native) et, si seuls des sprites suivent la 3D
+  sur la ligne (aucun BG après elle, aucun sprite lu dans la VRAM agrandie d'une capture), chaque pixel de sprite
+  composé (colonne, couleur, alpha, mode, priorité) avec l'état de mélange (effet de `BLDCNT`, EVA, EVB, EVY,
+  sources et cibles). À l'image suivante, une ligne dont la note de l'image précédente (jamais plus ancienne)
+  concorde en tout, et dont rien n'a réécrit le bloc depuis — pas de nettoyage asynchrone dans l'image, pas de
+  réallocation, reset, chargement d'état, effacement, échange d'écrans ni post-traitement (luminosité maîtresse,
+  écran éteint) —, est laissée telle quelle : ni la 3D ni les sprites ne sont recomposés. Deux jeux de 192 notes
+  (parité de l'image), environ 0,8 Mo statiques, sans copie par ligne. Un jeu à 30 i/s ne recompose, dans l'image
+  différée (celle que les fils du rastériseur ralentissent), que les lignes qui ont changé.
+- **Fond seul en une passe** (`RB_UNDER_BACKDROP`). Une ligne native où la 3D est la première couche (dans ce
+  journal, toutes) n'est plus remplie du fond par le fil de nettoyage asynchrone ou un `memset` avant d'être
+  recomposée : le noyau écrit en une passe le fond là où la 3D ne passe pas, la 3D (ou son mélange avec le fond)
+  ailleurs, identifiants de couche compris. Ces lignes ne comptent plus pour lancer le nettoyage asynchrone de
+  l'image suivante (`_asyncClearTransitionedLineFromBackdropCount`) : dans une telle scène, le fil de nettoyage
+  n'écrit plus 9,8 Mo par image à ×10 que la composition écrasait (estimation sur le code, non mesurée). Si une
+  autre voie lance le nettoyage, une ligne sur le fond attend qu'il l'ait passée, comme avant.
+- **Copie simple par la même voie.** La copie sans fenêtre passe elle aussi par `RbCompose3DLineNEON` et ses deux
+  voies fusionnées ; la copie NEON directe et le cache `packed` de la quatrième série sont retirés (`packed_hit` et
+  `packed_fill` à 0 dans les deux journaux Suikoden : le jeu ne prend jamais ce mode), avec leur tampon de 9,83 Mo
+  à ×10 et ces deux champs de `[rb-perf]`.
+- **Mesures** : `l3dreuse` (lignes laissées telles que l'image précédente les a composées), `l3dreuseobj` (celles
+  dont les sprites ont été laissés aussi), `l3dbackdrop` (lignes sur le fond composées en une passe), `fbwait` (la
+  réponse de l'hôte à `GET_CURRENT_SOFTWARE_FRAMEBUFFER`, partie de `host` : attente que le GPU rende la mémoire),
+  `hostD`/`hostN` (`host` des images différées et des autres), `ecpuD`/`ecpuN` (lignes du fil d'émulation par
+  numéro de CPU, `pthread_cpu_number_np`, dans les images différées et les autres), `rcpus` (tranches des fils du
+  rastériseur par numéro de CPU) et, une fois, `[rb-perf] desmume cores performance=… efficiency=…`
+  (`hw.perflevel0`, `hw.perflevel1`). Ils diront si, dans les images différées, le fil d'émulation quitte les cœurs
+  performants : hypothèse à vérifier, la composition y est cinq à six fois plus lente sans que le fil attende un
+  cœur.
+
+Vérification (banc manuel non livré, AGENTS ; qemu-aarch64, interpréteur, mémoire de l'hôte) : cœur de référence
+compilé depuis le correctif de `70aa2881` (avant les séries 5 et 6), ROM de banc de la série 5 complétée de deux
+phases fixes de 16 images (même 2D, 3D une image sur deux ou sur trois, fond qui change, BLDY, luminosité maîtresse,
+sans fenêtre et un sprite qui bouge dans la seconde). La 3D asynchrone réelle dépend du temps ; pour la vérifier,
+une copie du banc (jamais livrée) diffère chaque rendu d'exactement une image, et le cœur avec réutilisation est
+comparé au même cœur sans (variante de ROM sans capture, l'asynchrone étant refusé 60 images après une capture).
+
+| Réglage (logique GPU de l'arbre final ; ×3 refait sur l'arbre final, compteurs compris) | Images | Résultat |
+|---|---|---|
+| ×1, 3 fils, 3D synchrone | 192 | images et son identiques à la référence |
+| ×2 + 3D 2x ; ×3 | 192 ; 192 | identiques ; 584, 8 et 783 lignes réutilisées par fenêtre de 32 images, dont 424 avec sprites |
+| ×2, état sauvegardé (image 70) puis rechargé (75) | 120 | identiques ; 392 lignes réutilisées |
+| ×10 (2560×1920), 3D synchrone | 96 | identiques ; 584 lignes réutilisées |
+| clang (comme iOS), ×3 | 192 | identiques ; mêmes réutilisations |
+| x86-64 (sans NEON : aucune réutilisation), ×3 | 192 | identiques |
+| 3D différée d'une image, avec contre sans réutilisation, ×3 ; ×10 (même logique GPU, compteurs de placement en moins) | 192 ; 96 | identiques ; 1 152, 192 et 1 323 lignes réutilisées par fenêtre (727 avec sprites) à ×3, 1 152 à ×10 |
+
+Temps sous qemu, à titre indicatif seulement (ce n'est pas une mesure iPhone) : à ×10 différé, sur la fenêtre où
+1 152 lignes sur 6 144 sont réutilisées, `l3d` 43,1 → 39,3 ms. Non vérifié : rendu et gain sur iPhone, part de
+lignes réutilisables dans Suikoden (sprites animés à chaque image, fondus), jeux qui dessinent leur 3D à chaque
+image (aucune ligne réutilisable : le coût de leurs images différées ne change pas). Aucun gain de FPS n'est
+annoncé. Compilation iOS (Xcode 26.3, `platform=ios-arm64`, contrôles d'empreintes, d'exports, d'imports interdits
+et de chaînes attendues) : [run 46315840790](https://github.com/TarbleFR/RewindBox/actions/runs/46315840790) pour
+`49712f63` (`desmume` `8d7b9236…`, 4 970 216 octets, artefact privé `LibretroCores-49712f63…`), réussie ; aucune IPA.
+
+Protocole physique proposé : téléphone refroidi (état thermique 0 au lancement ; le journal le note), même
+sauvegarde et même parcours, sans pause menu ni changement de résolution dans les fenêtres, cache JIT chaud.
+1. Suikoden Tierkreis à ×10, options par défaut : trois fenêtres de 600 images en scène 3D chargée ; relever `fps`,
+   `run`, `p50`/`p95`/`p99`, `over16`, `over33`, `engAd`/`engAn`, `runD`/`runN`, `l3dreuse`/`l3dreuseobj` (attendus
+   non nuls dans les images différées), `l3dbackdrop`, `l3dmode`, `hostD`/`hostN`, `fbwait`, `ecpuD`/`ecpuN`/`rcpus`
+   et la ligne `cores`, `t3d`, `raster`/`rcpu`, l'état thermique et le son.
+2. Même scène avec `desmume_rb_raster_cores=efficiency`.
+3. ×8 et ×9 sur la même scène, puis un jeu qui dessine sa 3D à chaque image et un jeu avec captures.
+4. À l'œil : sprites qui bougent sur la 3D, menus, fondus (luminosité maîtresse), échange d'écrans, chargement
+   d'état ; aucun pixel figé. Repli : l'IPA 855.
+
 ## Limites connues
 
 - **`jit` (T).** Temps du fetch non compté et entrelacement des deux CPU par bloc : le temps émulé diffère un peu
@@ -478,8 +569,9 @@ scène. Repli : l'IPA précédente.
   plafonnés à 24 Mio, puis oubliés.
 - **Haute résolution interne.** Le rendu reste logiciel par défaut ; le chemin Metal expérimental ne couvre qu'une partie des scènes. En ×10, la 3D, sa composition et la sortie traitent
   4,9 millions de pixels par écran et par image : la fluidité dépend de la scène, et rien n'est mesuré sur iPhone.
-  Restent sur le fil d'émulation : la composition de la couche 3D (en NEON depuis la cinquième série) et des
-  couches 2D au-dessus d'elle, et la conversion des deux écrans vers la mémoire de l'hôte (l'écran resté natif
+  Restent sur le fil d'émulation : la composition de la couche 3D (en NEON depuis la cinquième série ; une ligne
+  inchangée depuis l'image précédente n'est plus recomposée depuis la sixième, mais un jeu qui dessine sa 3D à
+  chaque image recompose toutes ses lignes) et des couches 2D au-dessus d'elle, et la conversion des deux écrans vers la mémoire de l'hôte (l'écran resté natif
   directement depuis sa taille native). Le rastériseur (`rcpu` 39–51 ms par image dans le journal Suikoden ×10)
   n'a pas changé : chaque bande reparcourt les arêtes depuis le haut de chaque polygone qui la croise (quelques %
   en ×10, estimation) et ses calculs par fragment restent scalaires. Un rendu 3D par le GPU demanderait le moteur
