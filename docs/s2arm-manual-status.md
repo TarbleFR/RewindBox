@@ -71,7 +71,7 @@
   - blocs d'arguments entre soumissions (risque de bloc périmé) ;
   - parallélisme (attend `[rb-overlap]`).
 - [Pareto, fiches, classement et protocole](evidence/s2arm-fps-heat-ram-0639-0647.md#5-lot-0654-0657--pareto-du-travail-obligatoire-copies-de-profondeur) · [registre](../build-utils/s2arm/engine/README.md#0654-0657---travail-gpu-obligatoire--copies-de-profondeur-gardées-30-novembre).
-- Deux relectures indépendantes : un défaut bloquant de compilation (0654) et des défauts de sûreté de 0655 (GL, plan stencil, tampon en erreur, pool non partagé), tous corrigés. La vérification des corrections par un troisième lecteur n'a trouvé aucun bloquant ; ses remarques mineures sont corrigées. Reste une fenêtre d'une à deux images après une erreur GPU, documentée. Compilation iPhoneOS à consigner. Aucune mesure iPhone ; score inchangé.
+- Deux relectures indépendantes : un défaut bloquant de compilation (0654) et des défauts de sûreté de 0655 (GL, plan stencil, tampon en erreur, pool non partagé), tous corrigés. La vérification des corrections par un troisième lecteur n'a trouvé aucun bloquant ; ses remarques mineures sont corrigées. Reste une fenêtre d'une à deux images après une erreur GPU, documentée. Compilation iPhoneOS verte (run 46469644374), moteur épinglé pour l'IPA privée 857. Aucune mesure iPhone ; score inchangé.
 
 ## GPU — état et points ouverts
 

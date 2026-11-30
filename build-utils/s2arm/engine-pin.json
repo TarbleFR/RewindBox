@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "c4a2b7552fd3f2babb385a805eb197cf62626241bb33df4ea34053d80aa73348",
+  "packagedFingerprint": "0b4bec23eddbf6e8f7f172b52e8d035c8fc36871650ee2d7fcea6954e13a3a4d",
   "producers": {
     "engine": {
-      "run": 46401398217,
+      "run": 46469644374,
       "attempt": 1,
-      "artifact": 15371391543,
-      "name": "s2arm-engine-framework-a8e65b2d9fbece8e7dc79a333d00fe89eb226883",
-      "bytes": 25786765,
-      "sha256": "591cdd0d177092160fdf8379febcefedd7e43f0331373adb7d30d19d3b4585ab",
-      "headSha": "a8e65b2d9fbece8e7dc79a333d00fe89eb226883",
+      "artifact": 15403801566,
+      "name": "s2arm-engine-framework-6245bd3058e99063278fdb92fbfd32e483fe4469",
+      "bytes": 25811127,
+      "sha256": "537712174ab7bd4582076d69aefaa9372edba0655fc9f18bc4d5bd2f50f380aa",
+      "headSha": "6245bd3058e99063278fdb92fbfd32e483fe4469",
       "headBranch": "Claude",
-      "expiresAt": "2026-12-30T10:47:00Z",
+      "expiresAt": "2026-12-30T17:21:30Z",
       "members": {
-        "S2ArmEngine.framework.zip": "79f9f5f24e5b23388cbd195b34c135dfa82ea7496018e735453684d6f6629923",
-        "NS2Pro.framework.zip": "c7471cdbc2b28a53b9b8d9e20bd12fc3370a756d39f5a05e3d2d5c7cb33e3292"
+        "S2ArmEngine.framework.zip": "2683b312d3ed52c280b19a2e959f12aac48ca53745afb4332473721fdea0670e",
+        "NS2Pro.framework.zip": "a041f0848d8bd5ee30ab4a33e169d3695416f90bdf5389bfb598cbdaa1a2816a"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "591cdd0d177092160fdf8379febcefedd7e43f0331373adb7d30d19d3b4585ab",
+    "engine": "537712174ab7bd4582076d69aefaa9372edba0655fc9f18bc4d5bd2f50f380aa",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "679e4f76bb18d5f572149ac4f406f245519005841928224be1620e42948a194e",
-      "bytes": 116961112,
-      "fingerprint": "c4a2b7552fd3f2babb385a805eb197cf62626241bb33df4ea34053d80aa73348"
+      "sha256": "ccfbc059cc7205e79727cbc88a7b048b4bf90aaf59ee86957ba369c35a37ac40",
+      "bytes": 117016048,
+      "fingerprint": "0b4bec23eddbf6e8f7f172b52e8d035c8fc36871650ee2d7fcea6954e13a3a4d"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "53fdec3ca202e9176b0aa9973476b1802096931845cd78ae8a3e1a66333d2014",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 46401398217,
+      "run": 46469644374,
       "attempt": 1,
-      "head_sha": "a8e65b2d9fbece8e7dc79a333d00fe89eb226883",
+      "head_sha": "6245bd3058e99063278fdb92fbfd32e483fe4469",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -2670,11 +2670,87 @@
         {
           "name": "0638-renderer-output-sessions-no-longer-wake-the-audio-manager.patch",
           "sha256": "f4505a698604af75876656a05c68913ca332d3a4c32f4b55f493c5302b0268af"
+        },
+        {
+          "name": "0639-replaying-thread-takes-the-hosted-time-constraint-below-serious-heat.patch",
+          "sha256": "88ad36a80f4a523f72c3cece065742d28a1f6083e065a445391378a7d67e55da"
+        },
+        {
+          "name": "0640-scene-switch-textures-upload-ahead-from-a-first-use-list.patch",
+          "sha256": "174e3f3f96eadfa5a2744b1fe32c9a174997ffc3ac9290193ae75c0679b14100"
+        },
+        {
+          "name": "0641-overlap-ledger-splits-gpu-idle-into-starved-and-held.patch",
+          "sha256": "21213dc60a438dad14a6a4ed016b006970f5dcec1ba5d0f7738ec6a75e6ebc22"
+        },
+        {
+          "name": "0642-segment-cuts-commit-ahead-with-one-buffer-in-flight.patch",
+          "sha256": "2a1752fcdda4ee223ad8e82e2c2ad5252d0203007573b9695f3d93e955d04f4d"
+        },
+        {
+          "name": "0643-count-why-attachments-load-and-clears-land.patch",
+          "sha256": "a7c842bb9e6c006f7c2904ecc4b986dfc2c191066fc4f6b540228fb6f97f0943"
+        },
+        {
+          "name": "0644-guest-range-read-ahead-judged-by-residency-and-retested.patch",
+          "sha256": "82f4cfb876355289aff95983d578d5400aade917f5353fb3b3801836e1475bdd"
+        },
+        {
+          "name": "0645-hot-secondary-polls-wait-on-progress-and-back-off-earlier.patch",
+          "sha256": "efdf03c4880ed121dfa90e06a345326815854a9d9c6fdbdd3d7d13aae4587789"
+        },
+        {
+          "name": "0646-sparse-heaps-hand-out-the-last-heap-last-so-it-can-drain.patch",
+          "sha256": "0540ffb26b135f894f165a9397a365e4c01ff9791681de471f5a9384344d9bc5"
+        },
+        {
+          "name": "0647-arbitrate-lock-returns-at-once-when-the-lock-word-moved.patch",
+          "sha256": "10e71e4ad73646e3a1dd7eb610a65dbd708372b1280fb6b93217f409c3f6db04"
+        },
+        {
+          "name": "0648-count-why-render-passes-end-and-continuations-are-refused.patch",
+          "sha256": "1c4a9ee76a5d65a2002e2af96c70ebad8573cdae08c823fef2322aa0aa0192b9"
+        },
+        {
+          "name": "0649-memory-class-line-shows-uploads-ahead-and-stencil-planes.patch",
+          "sha256": "e7fed8da275bf6b6979da2a4e710a6977071f157a9198dc96ea8928e1c015722"
+        },
+        {
+          "name": "0650-guest-window-files-of-256-mb-on-ios-under-the-dirty-region-limit.patch",
+          "sha256": "0566fdedb8290f5357198c5212523435b05ce08808820e4fff63eece278e03b3"
+        },
+        {
+          "name": "0651-read-ahead-judge-counts-referenced-resident-pages.patch",
+          "sha256": "daed44a2dd765bfda17d20db23490cf6ab891e3ca312e837724c2266d51651fc"
+        },
+        {
+          "name": "0652-vm-walker-counts-window-file-pages-in-memory-and-dirty.patch",
+          "sha256": "985c93ec9eddf7f95090c2ec8e1196d75ab09641b06e568946eec4f2ac71a174"
+        },
+        {
+          "name": "0653-sparse-line-says-where-the-free-tiles-are.patch",
+          "sha256": "35d3b1ba006d090ed74e6025b0fa31788c3e8ac6e2c1225405063280716ff299"
+        },
+        {
+          "name": "0654-count-why-each-depth-copy-was-made.patch",
+          "sha256": "cb0ac851b34c7643694f7aadc281e71b68ea298ccd46fce7dffeeb2edec8a128"
+        },
+        {
+          "name": "0655-depth-copies-stay-valid-across-submissions-of-the-one-queue.patch",
+          "sha256": "12f6737aca5797c895040d573af68cf4c923857eb5040845e4c59d52ff733ddf"
+        },
+        {
+          "name": "0656-depth-copies-follow-their-own-serials-moves.patch",
+          "sha256": "b905d04bf9a1d949546d9c09f68364b06b20f40349da2b98864215133656eb11"
+        },
+        {
+          "name": "0657-four-depth-copy-slots.patch",
+          "sha256": "456aaff85c47f1b45df2e4ede3c430bae81f1abfb24f9c1df871e064b594246f"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "79f9f5f24e5b23388cbd195b34c135dfa82ea7496018e735453684d6f6629923",
-        "NS2Pro.framework.zip": "c7471cdbc2b28a53b9b8d9e20bd12fc3370a756d39f5a05e3d2d5c7cb33e3292"
+        "S2ArmEngine.framework.zip": "2683b312d3ed52c280b19a2e959f12aac48ca53745afb4332473721fdea0670e",
+        "NS2Pro.framework.zip": "a041f0848d8bd5ee30ab4a33e169d3695416f90bdf5389bfb598cbdaa1a2816a"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",

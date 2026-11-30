@@ -1447,4 +1447,4 @@ Relectures indépendantes, deux lecteurs (code fourni sans conclusion), puis une
     - les commentaires parlent de quatre places.
   - Non fait : ne compter que les écritures en place (un premier téléversement d'une texture de profondeur ne peut pas toucher une source tenue). Gain rare, chemin de téléversement chaud.
 
-Compilation iPhoneOS de la version d'avant la vérification : run 46463541004 vert sous macOS 15 et 26 (`e3d34d4a`, artefact `s2arm-engine-framework` 15400936099, empreinte sha256 `cb7573bc1786…`).
+Compilation iPhoneOS de la version d'avant la vérification : run 46463541004 vert sous macOS 15 et 26 (`e3d34d4a`, artefact `s2arm-engine-framework` 15400936099, empreinte sha256 `cb7573bc1786…`). Version vérifiée : run 46469644374 vert sous macOS 15 et 26 (`6245bd30`, artefact `s2arm-engine-framework` 15403801566, empreinte sha256 `537712174ab7…`), épinglée pour l'IPA privée 857 avec les producteurs prepare et sysdata de la 856 (pin `e2567472…`).
