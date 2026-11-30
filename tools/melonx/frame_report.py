@@ -540,7 +540,7 @@ def main():
             stage_lines.append(json.loads(line.split('] ', 1)[1]))
         elif 'Vulkan pass and GPU detail over ' in line:
             detail_lines.append(json.loads(line.split('] ', 1)[1]))
-        elif any(key in line for key in ('DMA slow source read #', 'DMA GPU source copy', 'DMA region upload',
+        elif any(key in line for key in ('DMA slow source read #', 'GPU-thread texture flush #', 'DMA GPU source copy', 'DMA region upload',
                                          'DMA float GPU copy', 'DMA GPU region copy', 'DMA GPU read-back',
                                          'Background pipeline compile missed', 'ServiceNv Wait')):
             attributions.append(line)
