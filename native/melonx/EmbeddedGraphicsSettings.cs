@@ -37,6 +37,8 @@ internal sealed class EmbeddedGraphicsSettings
     // The host render and GPU threads' Mach time constraint at Nominal or Fair (Hogwarts Legacy only;
     // adapt_host_frame_constraint). On by default; false keeps the user-interactive class alone, as before.
     internal bool HostFrameConstraint = true;
+    // RewindBox (adapt_host_constraint_adaptive): the constraint follows the host threads' saturation, every title.
+    internal bool HostFrameConstraintAdaptive = true;
     // One lease per texture array and command buffer instead of a reference to each distinct view (Hogwarts Legacy only;
     // adapt_array_reference_leases). On by default; false references every distinct view in every command buffer, as before.
     internal bool ArrayReferenceLeases = true;
@@ -78,6 +80,7 @@ internal sealed class EmbeddedGraphicsSettings
                 case "relaxQueryFlushing": settings.RelaxQueryFlushing = property.Value.GetBoolean(); break;
                 case "secondCompileWorker": settings.SecondCompileWorker = property.Value.GetBoolean(); break;
                 case "hostFrameConstraint": settings.HostFrameConstraint = property.Value.GetBoolean(); break;
+                case "hostFrameConstraintAdaptive": settings.HostFrameConstraintAdaptive = property.Value.GetBoolean(); break;
                 case "arrayReferenceLeases": settings.ArrayReferenceLeases = property.Value.GetBoolean(); break;
                 case "extendedDynamicState": settings.ExtendedDynamicState = property.Value.GetBoolean(); break;
                 case "drawWaitPriority": settings.DrawWaitPriority = property.Value.GetBoolean(); break;

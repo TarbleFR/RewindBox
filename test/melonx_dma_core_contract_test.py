@@ -145,6 +145,8 @@ from adapt_array_bind_dedup import BASELINE as P861_ARRAY_BIND_DEDUP  # noqa: E4
 from adapt_descriptor_first_pool import BASELINE as P861_DESCRIPTOR_FIRST_POOL  # noqa: E402
 from adapt_render_wake_batching import BASELINE as P861_RENDER_WAKE_BATCHING  # noqa: E402
 from adapt_mapped_size_scan import BASELINE as P866_MAPPED_SIZE_SCAN  # noqa: E402
+from adapt_host_constraint_adaptive import BASELINE as P10_HOST_CONSTRAINT_ADAPTIVE  # noqa: E402
+from adapt_guest_wait_attribution import BASELINE as P10_GUEST_WAIT_ATTRIBUTION  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -457,7 +459,9 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # (ThreadedHelpers.cs joins the production changes; the other files changed already).
            set(P861_ARRAY_BIND_DEDUP) | set(P861_DESCRIPTOR_FIRST_POOL) | set(P861_RENDER_WAKE_BATCHING) |
            # IPA 866 (campaign 3): GetMappedSize per second-level table (its file changed already).
-           set(P866_MAPPED_SIZE_SCAN))
+           set(P866_MAPPED_SIZE_SCAN) |
+           # Phase 10: the adaptive host frame constraint and the game's waits by cause (their files changed already).
+           set(P10_HOST_CONSTRAINT_ADAPTIVE) | set(P10_GUEST_WAIT_ATTRIBUTION))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -630,6 +634,12 @@ for before, after in DIAGNOSTIC_EDITS:
 import adapt_stall_compaction_drain_guard as drain_guard  # noqa: E402
 for before, after in drain_guard.FILE_PAIRS[drain_guard.DIAGNOSTICS]:
     check(prepared.count(before) == 1, 'Collector anchor drift (drain guard)')
+    prepared = prepared.replace(before, after)
+# Phase 10: adapt_guest_wait_attribution inserts the guestWaits section (after every other edit; the payload rows and
+# counters below are unchanged).
+import adapt_guest_wait_attribution as guest_waits  # noqa: E402
+for before, after in guest_waits.COLLECTOR_EDITS:
+    check(prepared.count(before) == 1, 'Collector anchor drift (guest waits)')
     prepared = prepared.replace(before, after)
 
 
@@ -1060,7 +1070,12 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_render_wake_batching.py',
                                                      # IPA 866 campaign 3: GetMappedSize one second-level
                                                      # table at a time (every title).
-                                                     'build-utils/melonx/adapt_mapped_size_scan.py'} and
+                                                     'build-utils/melonx/adapt_mapped_size_scan.py',
+                                                     # Phase 10: the host frame constraint held while the GPU
+                                                     # thread is saturated (every title), and the game's waits by
+                                                     # cause (every title, diagnostics only).
+                                                     'build-utils/melonx/adapt_host_constraint_adaptive.py',
+                                                     'build-utils/melonx/adapt_guest_wait_attribution.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1151,7 +1166,9 @@ if not args.helpers_only:
     # PipelineLayoutCache.cs joins the members (251). Campaign 2: adapt_array_bind_dedup, adapt_descriptor_first_pool and
     # adapt_render_wake_batching join them (315); their files are members already.
     # Campaign 3: adapt_mapped_size_scan joins them (316); MemoryManager.cs is a member already.
-    check(len(frozen['preparationInputs']) == 316 and len(frozen['preparedMembers']) == 251, 'Wrong final composition')
+    # Phase 10: adapt_host_constraint_adaptive and adapt_guest_wait_attribution join them (318); their six files are
+    # members already.
+    check(len(frozen['preparationInputs']) == 318 and len(frozen['preparedMembers']) == 251, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
