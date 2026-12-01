@@ -9,7 +9,8 @@ couche commune, interpréteur en cache, JIT RewindBox à appels puis natif ; pui
 de l'IPA 828 et un rendu plus rapide en haute résolution interne ; enfin (section 16) le suréchantillonnage 3D,
 les mesures `[rb-perf]`, la 3D qui se dessine pendant la composition 2D, puis la 3D asynchrone et l'image écrite
 dans la mémoire de l'hôte. Les séries suivantes (haute résolution ×10, à partir du 29 novembre 2026) sont décrites
-plus bas ; la septième vectorise le rastériseur et découple le rendu 3D du jeu.
+plus bas ; la septième vectorise le rastériseur et découple le rendu 3D du jeu ; la huitième spécialise son noyau
+par cas et relance plus tôt un rendu reporté.
 
 ## Ce que la compilation assemble
 
@@ -17,7 +18,7 @@ plus bas ; la septième vectorise le rastériseur et découple le rendu 3D du je
    `emit_core.cpp` et `arm64_emit.cpp` de
    [TASEmulators/desmume@b549f71b](https://github.com/TASEmulators/desmume/tree/b549f71b83287f265b6d74b9e77ef5d98a617190),
    pris à cette révision et vérifiés par SHA-256. `arm_emit.cpp` (ARM 32 bits) n'est pas pris.
-2. **Correctif** `arm64-jit-abi.patch` (34 fichiers, +7 993/−507 depuis la septième série), un `git diff` contre l'arbre libretro plus ces
+2. **Correctif** `arm64-jit-abi.patch` (35 fichiers, +8 262/−530 depuis la huitième série), un `git diff` contre l'arbre libretro plus ces
    trois fichiers d'origine. Il crée `utils/arm_jit/rb_cached.cpp`, `rb_a64.h`, `rb_jit.cpp`, `utils/rb_perf.h`,
    `utils/rb_sse2neon.h` et `utils/rb_metal_raster.h`/`.mm`, et modifie aussi le rendu (`rasterize.cpp`, `rasterize.h`, `render3D.cpp`, `render3D.h`,
    `GPU.cpp`, `GPU.h`, `gfx3d.cpp`, `types.h`, les trois fichiers `colorspacehandler`) et la sortie du frontend.
@@ -744,6 +745,90 @@ que le journal de la 857, options par défaut, ×10.
    sur la scène chargée.
 4. À l'œil : ombres, contours, brouillard, translucides, textures répétées et en miroir ; régularité du
    défilement 3D ; netteté de la réduction à ×10 ; écran du bas (menus, stylet, pointeur). Repli : l'IPA 859.
+
+## Noyau spécialisé, rendu reporté relancé plus tôt — huitième série (1er décembre 2026)
+
+Journal Mario Kart DS (Europe) de l'IPA privée 862 (série 7 ; iOS 27.0, A18 Pro, ×10 = 2560×1920 par écran, 6 fils,
+JIT actif sans vidage ni échec, 24,2 Mo de cache sur 64), demande du mainteneur : 60 i/s stables et moins de chauffe.
+
+- **Le jeu tourne à 60 i/s, pas sa 3D.** Les fenêtres de course affichent `fps` 59,8–59,9, mais seuls 322 à 476
+  rendus démarrent par fenêtre de 600 images (`r3dskip` 78–278) : la 3D visible est à 32–48 i/s (MKDS dessine sa 3D
+  à chaque image). `t3d` 14,4–17,3 ms, soit la période d'une image : un rendu qui la dépasse fait reporter le
+  suivant, et le rastériseur attendait alors toute une image avant de repartir (`gfx3d_VBlankEndSignal`).
+- **Coût d'un rendu.** `rcpu` 31–46 ms par image, environ 61 ms de CPU par rendu sur six cœurs (les deux
+  performants font deux fois plus de tranches que les quatre économes, `rcpus`), `raster` − `rcpu` = 13 ms par
+  image d'attente d'un cœur. `redge` = `rfog` = 0, 770 à 2 340 polygones découpés par rendu.
+- **Fil d'émulation** : `run` 12,8–14,7 ms (`cpu` 5,9–7,2, `engA` 2,2–3,3 dont `l3d` 1,8–2,7 en mode fenêtre,
+  `out` 1,3–2,6, `host` 0,7–2,7), `p99` 16,8–18,5 ms. État thermique 1 à 81 s, empreinte 938 Mo. La fenêtre à
+  44,2 i/s contient 3,6 s d'application inactive (notification) : écartée.
+
+Changements gardés (`rasterize.cpp`, `rasterize.h`, `gfx3d.cpp`, `gfx3d.h`, `NDSSystem.cpp`, `render3D.cpp`,
+`render3D.h`, `utils/rb_perf.h`, `frontend/libretro/libretro.cpp`, `frontend/libretro/libretro_core_options.h`) :
+
+- **MODULATE texturé sur les octets assemblés** (`rb_modulate_bytes4`) : ((t + 1)(s + 1) − 1) >> 6 sur les trois
+  canaux de quatre fragments en multiplications élargies 8 → 16 bits, au lieu de trois chaînes de 32 bits. Mêmes
+  entiers.
+- **Coordonnées de texture** : `(x × L) × 1/L` vaut x pour une texture dessinée à sa taille (puissance de deux et
+  inverse exact) ; au-delà de 2³¹ ou à l'infini, `rbf4_floor_s32` sature de la même façon. Deux multiplications
+  de moins par coordonnée.
+- **Instances spécialisées du noyau** (`_rbSpan4<…, FAST, WRAPS, WRAPT, MODE>`, `_rbSpan4FastCase`) : sans test
+  d'égalité de profondeur, texture à sa taille ; tampon Z ou W, chaque paire de modes de répétition (bord,
+  répétition, miroir), MODULATE, et une instance pour DECAL et une pour TOON/HIGHLIGHT. Les tests qui ne
+  dépendent que du polygone sortent de la boucle ; les noyaux ne sont plus insérés dans `_runscanlines`
+  (allocation de registres propre à chacun). Les autres cas gardent l'instance générale.
+- **Lectures et masques** : test alpha, référence, mélange et écriture de profondeur translucide lus une fois par
+  segment (une écriture des plans pouvait les aliaser) ; `rb_mask` empêche clang de rétrécir les masques en
+  booléens puis de les rélargir à chaque sélection ; la règle « inférieur ou égal sur un pixel opaque de face
+  arrière » n'est évaluée que si une voie a une profondeur égale.
+- **Rendu reporté relancé plus tôt** (`gfx3d_RetryPendingRender`, `IsRenderDoneInFlight`) : un rendu que la fin du
+  blanc vertical n'a pas pu lancer démarre dès que le précédent est fini, pendant le reste du blanc vertical ou à
+  la ligne 0 avant que les moteurs 2D la dessinent ; jamais pendant les lignes visibles (déchirure de la 3D et
+  attente des bandes, mesurées sur un premier essai et écartées). Mêmes listes et textures que la fin du blanc
+  vertical ; compteur `r3dlate` en fin de ligne `[rb-perf]`.
+- **Classe des fils du rastériseur selon la charge** (`desmume_rb_raster_cores=auto`, nouveau défaut) : après 240
+  rendus de moins de 5 ms d'affilée, classe `utility` (cœurs économes d'abord) ; un rendu de plus de 10 ms ou un
+  rendu reporté les ramène aussitôt en `user initiated`. `rqos` vaut 10 ou 11 en `auto`. Les valeurs
+  `performance` et `efficiency` restent manuelles. L'image ne dépend pas des cœurs.
+
+Vérification (banc manuel non livré, AGENTS) : deux ROM de mesure écrites pour cette série (C nu ARMv5, en-tête NDS
+minimal) — scène de course (sol en perspective, ciel, 150 objets texturés 4 et 8 bits, ombres A3I5 translucides,
+caméra mobile, écran du bas défilant) et la même avec contours, brouillard, tampon W, volumes d'ombre, TOON,
+DECAL, test d'égalité et tri manuel. Références : le cœur de la série 7 compilé à l'identique.
+
+| Contrôle | Réglages | Résultat |
+|---|---|---|
+| x86-64, images et son, 3D synchrone | 2 ROM × (×10, ×1, ×3 un fil, ×5 + 3D 2x, ×7 trois fils) | identiques à la série 7 à chaque étape gardée |
+| AArch64 sous qemu (NEON), images et son | 2 ROM × ×10, puis ×1, ×3, ×5 + 3D 2x, ×7 | identiques (18 cas) |
+| 3D asynchrone, rendus relancés | ×10, 2 fils, 59,83 i/s cadencés, 400 images | chaque écran du haut est une image de la course synchrone (0 à 3 images plus tôt), aucune inconnue |
+| ThreadSanitizer, série 7 contre ce cœur | ×3, 2 fils, asynchrone, cadencé | les six mêmes rapports (compteurs du cache de textures, déjà présents), aucun nouveau |
+
+Mesures sur le banc (pas des mesures iPhone) :
+
+| Mesure | Série 7 | Ce cœur |
+|---|---|---|
+| Instructions AArch64 du rastériseur par image ×10, scène de course (qemu, compte exact) | 340,4 M | 229,3 M (−32,6 %) |
+| Même mesure, ROM d'effets | 401,8 M | 301,3 M (−25,0 %) |
+| Temps CPU du rastériseur par image ×10, x86 SSE4.1 (conversions d'AArch64 émulées), course / effets | 40,6 / 43,7 ms | 39,3 / 40,9 ms |
+| Rendus démarrés pour 100 images, ×10, 2 fils, cadencé, rendus ≈ une image | 68,0–74,7 | 83,2–84,7 (dont 15,7–16,2 relancés) |
+
+Écartés après mesure (journal AutoResearch, 20 itérations) : bandes de 4 ou 16 lignes par fil (−1,3 % ou +4,4 %
+d'instructions, mais dernière bande plus longue sur un cœur économe), relance à n'importe quelle ligne (déchirure,
+`bwait`), comptabilité du cache de textures sur le fil d'émulation, contours et brouillard allégés (−0,5 %),
+volumes d'ombre spécialisés, saut des lignes au-dessus de la bande, préparation des segments hors du noyau
+(37 700 appels par image, plafond 1,7 %).
+
+Estimation, non mesurée : si le temps d'un rendu suit les instructions, `t3d` passerait de 14,4–17,3 à environ
+10–12 ms dans la course du journal, sous la période d'une image ; `r3dskip` tendrait vers 0 et la 3D vers 60 i/s,
+avec un CPU par rendu plus faible d'environ un tiers (moins de chaleur à cadence égale, davantage de rendus si la
+cadence montait). En `auto`, menus et scènes légères (`t3d` 2,1 ms dans le journal) quittent les cœurs performants.
+
+Non fait : texture adossée au tampon de l'hôte (copie GPU de 19,7 Mo par image, non vérifiable hors appareil), taille
+des blocs du JIT (réglage de compatibilité de DeSmuME), file de commandes 3D (temps émulé sensible).
+
+Protocole physique : téléphone refroidi, même course MKDS ×10 que le journal de la 862, options par défaut. Trois
+fenêtres : `fps`, `r3d`, `r3dskip`, `r3dlate`, `held`, `t3d`, `rcpu`, `rcpus`, `run`, `p95`/`p99`, `rqos`, état
+thermique et empreinte ; puis un menu (attendu `rqos=11` après quelques secondes) ; à l'œil, régularité de la 3D.
+Repli : l'IPA 862.
 
 ## Limites connues
 
