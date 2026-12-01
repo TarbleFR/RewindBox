@@ -193,7 +193,13 @@
   "build-utils/melonx/adapt_array_reference_leases.py",
   "build-utils/melonx/adapt_extended_dynamic_state.py",
   "build-utils/melonx/adapt_draw_wait_priority.py",
-  "build-utils/melonx/adapt_guest_flush_access_kind.py"
+  "build-utils/melonx/adapt_guest_flush_access_kind.py",
+  "build-utils/melonx/adapt_descriptor_set_trim.py",
+  "build-utils/melonx/adapt_queue_global_priority.py",
+  "build-utils/melonx/adapt_constraint_release_priority.py",
+  "build-utils/melonx/adapt_array_bind_dedup.py",
+  "build-utils/melonx/adapt_descriptor_first_pool.py",
+  "build-utils/melonx/adapt_render_wake_batching.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -352,7 +358,9 @@
   "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetSamplersCommand.cs",
   "src/Ryujinx.Graphics.GAL/Multithreading/Commands/ImageArray/ImageArraySetImagesCommand.cs",
   "src/Ryujinx.Memory/Tracking/MemoryTracking.cs",
-  "src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs"
+  "src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs",
+  "src/Ryujinx.Graphics.Vulkan/PipelineLayoutCache.cs",
+  "src/Ryujinx.Graphics.GAL/Multithreading/ThreadedHelpers.cs"
  ],
  "productionAdditions": [
   "src/Ryujinx.HLE/EmbeddedOnline.cs",
@@ -821,7 +829,9 @@
     "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetSamplersCommand.cs",
     "src/Ryujinx.Graphics.GAL/Multithreading/Commands/ImageArray/ImageArraySetImagesCommand.cs",
     "src/Ryujinx.Memory/Tracking/MemoryTracking.cs",
-    "src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs"
+    "src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs",
+    "src/Ryujinx.Graphics.Vulkan/PipelineLayoutCache.cs",
+    "src/Ryujinx.Graphics.GAL/Multithreading/ThreadedHelpers.cs"
    ],
    "compiledBindings": [
     {
@@ -1804,6 +1814,24 @@
       "src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs"
      ],
      "productionPath": "src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Vulkan/PipelineLayoutCache.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/PipelineLayoutCache.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.GAL/Multithreading/ThreadedHelpers.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.GAL/Multithreading/ThreadedHelpers.cs"
     }
    ]
   },

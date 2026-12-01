@@ -46,6 +46,23 @@ internal sealed class EmbeddedGraphicsSettings
     // The compile a draw waits for runs next, alone and at user-interactive QoS (Hogwarts Legacy only;
     // adapt_draw_wait_priority). On by default; false keeps the delivered compile scheduling.
     internal bool DrawWaitPriority = true;
+    // Cached descriptor sets a pipeline layout no longer needs are released, so their pools and MoltenVK argument buffers go
+    // (every title; adapt_descriptor_set_trim). On by default; false keeps every cached set for the session, as before.
+    internal bool DescriptorSetTrim = true;
+    // MoltenVK's submission thread (encoding, commits, presents) at the user-interactive QoS of the engine and guest threads,
+    // through the queue's global priority (every title; adapt_queue_global_priority). On by default; false keeps the default
+    // (medium: user-initiated) priority, as before.
+    internal bool QueueGlobalPriority = true;
+    // The render and GPU threads that leave the time constraint are set back to priority 47 through their precedence, the QoS
+    // call being refused to them (Hogwarts Legacy only; adapt_constraint_release_priority). On by default; false leaves them at
+    // the task's base priority, as before.
+    internal bool ConstraintReleasePriority = true;
+    // A bindless array already bound to its separate descriptor set is not sent to the backend again at every draw (every
+    // title; adapt_array_bind_dedup). On by default; false re-sends it at every draw, as before.
+    internal bool ArrayBindDedup = true;
+    // The GPU thread wakes the render thread once per batch of 32 queued commands instead of at every command that finds it
+    // idle (every title; adapt_render_wake_batching). On by default; false wakes it at every 0 -> 1 transition, as before.
+    internal bool RenderWakeBatching = true;
 
     internal static EmbeddedGraphicsSettings Parse(string text)
     {
@@ -64,6 +81,11 @@ internal sealed class EmbeddedGraphicsSettings
                 case "arrayReferenceLeases": settings.ArrayReferenceLeases = property.Value.GetBoolean(); break;
                 case "extendedDynamicState": settings.ExtendedDynamicState = property.Value.GetBoolean(); break;
                 case "drawWaitPriority": settings.DrawWaitPriority = property.Value.GetBoolean(); break;
+                case "descriptorSetTrim": settings.DescriptorSetTrim = property.Value.GetBoolean(); break;
+                case "queueGlobalPriority": settings.QueueGlobalPriority = property.Value.GetBoolean(); break;
+                case "constraintReleasePriority": settings.ConstraintReleasePriority = property.Value.GetBoolean(); break;
+                case "arrayBindDedup": settings.ArrayBindDedup = property.Value.GetBoolean(); break;
+                case "renderWakeBatching": settings.RenderWakeBatching = property.Value.GetBoolean(); break;
                 // Retired with adapt_readback_fence_queue (refuted on IPA 856): still a boolean, so a configuration that names
                 // it keeps loading; it changes nothing.
                 case "readBackFences": _ = property.Value.GetBoolean(); break;
