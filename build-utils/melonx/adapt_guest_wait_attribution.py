@@ -18,10 +18,14 @@ Change (diagnostics only; EmbeddedPerformanceDiagnostics.cs, Syscall.cs, MemoryT
   no owner in the journals);
 - causes: ipc (svcSendSyncRequest, until the reply), waitSync (svcWaitSynchronization), mutex (svcArbitrateLock), condVar
   (svcWaitProcessWideKeyAtomic), address (svcWaitForAddress), sleep (svcSleepThread, yields included), service (an HLE
-  server's ReplyAndReceive: its idle wait for requests, apart from the game's totals in the ranking), tracking (a guest
+  server's ReplyAndReceive, and any of these waits made by a thread of a process other than the application: the
+  services' waits for work, left out of the ranking), tracking (a guest
   write or read caught by memory tracking, the whole handler) and trackingLock (that handler's wait for TrackingLock,
   which the GPU thread also takes);
-- each system call keeps its name, signature and [Svc] attribute; its body moves unchanged into a private ...Core method.
+- each system call keeps its name, signature and [Svc] attribute; its body moves unchanged into a private ...Core method;
+- a wait counts in the window it ends in; the section is written last and only if the sample stays under the
+  collector's 4000 bytes (866 samples: 2 119 bytes median, 2 163 at most), else its per-cause totals alone ("trimmed"),
+  else nothing: the rest of the sample is never dropped for it.
 Not changed: what any call does or returns, the kernel, the tracking, the GPU and render threads.
 
 Expected on the device (diagnostics only): the next journal says what share of the game's threads is spent waiting on
@@ -107,24 +111,65 @@ GUEST_WAITS = '''
             }
         }
 
-        internal static void Write(Utf8JsonWriter json)
+        // The collector drops a sample longer than this whole (Capture): the section is written apart, last, and inserted only
+        // if the sample stays under it (the full section, else the totals alone with "trimmed", else nothing).
+        private const int SampleLimit = 4000;
+
+        internal static void Write(Utf8JsonWriter json, System.IO.MemoryStream stream)
         {
-            Interlocked.Increment(ref _generation);
+            // The swap first, then the generation: a thread that takes a fresh slot in between adds it to the new window.
             var threads = Interlocked.Exchange(ref _threads, new System.Collections.Concurrent.ConcurrentDictionary<string, long[]>());
-            // An atomic snapshot: a thread that read the field before the swap may still add its slot to this dictionary.
-            var ranked = threads.ToArray();
+            Interlocked.Increment(ref _generation);
+            // An atomic snapshot (a thread that read the field before the swap may still add to this dictionary), then each
+            // slot's values once: a thread may still be adding to its slot, and nothing below reads it again.
+            var entries = threads.ToArray();
+            int count = entries.Length;
+            string[] names = new string[count];
+            long[][] values = new long[count][];
+            long[] waited = new long[count], allocatedBytes = new long[count];
             Span<long> ticks = stackalloc long[(int)Kind.Count];
             Span<long> calls = stackalloc long[(int)Kind.Count];
-            foreach (var entry in ranked)
+            for (int t = 0; t < count; t++)
             {
+                long[] slot = entries[t].Value, copy = new long[(int)Kind.Count];
                 for (int i = 0; i < (int)Kind.Count; i++)
                 {
-                    ticks[i] += Volatile.Read(ref entry.Value[i]);
-                    calls[i] += Volatile.Read(ref entry.Value[(int)Kind.Count + i]);
+                    copy[i] = Volatile.Read(ref slot[i]);
+                    ticks[i] += copy[i];
+                    calls[i] += Volatile.Read(ref slot[(int)Kind.Count + i]);
+                    waited[t] += i == (int)Kind.Service || i == (int)Kind.TrackingLock ? 0 : copy[i];
                 }
+
+                long last = Volatile.Read(ref slot[AllocLast]);
+                allocatedBytes[t] = last == 0 ? 0 : Math.Max(0, last - Volatile.Read(ref slot[AllocFirst]));
+                names[t] = ShortName(entries[t].Key);
+                values[t] = copy;
             }
 
-            json.WriteStartObject("guestWaits");
+            json.Flush();
+            long room = SampleLimit - stream.Length - 32; // the property name, the closing brace and a margin
+            var buffer = new System.Buffers.ArrayBufferWriter<byte>(2048);
+            WriteSection(buffer, names, values, waited, allocatedBytes, ticks, calls, full: true);
+            bool fits = buffer.WrittenCount <= room;
+            if (!fits)
+            {
+                buffer.Clear();
+                WriteSection(buffer, names, values, waited, allocatedBytes, ticks, calls, full: false);
+                fits = buffer.WrittenCount <= room;
+            }
+
+            if (fits)
+            {
+                json.WritePropertyName("guestWaits");
+                json.WriteRawValue(buffer.WrittenSpan, skipInputValidation: true);
+            }
+        }
+
+        private static void WriteSection(System.Buffers.ArrayBufferWriter<byte> buffer, string[] names, long[][] values, long[] waited,
+            long[] allocatedBytes, ReadOnlySpan<long> ticks, ReadOnlySpan<long> calls, bool full)
+        {
+            using var json = new Utf8JsonWriter(buffer);
+            json.WriteStartObject();
             for (int i = 0; i < (int)Kind.Count; i++)
             {
                 json.WriteStartArray(KindNames[i]);
@@ -133,64 +178,74 @@ GUEST_WAITS = '''
                 json.WriteEndArray();
             }
 
-            // The four threads that waited longest outside the services' idle waits, with their allocations. Sorted on a
-            // snapshot: a thread may still be adding to its slot, and a comparer reading live values could be inconsistent.
-            long[] keys = new long[ranked.Length];
-            for (int t = 0; t < ranked.Length; t++)
+            if (full)
             {
-                keys[t] = -Total(ranked[t].Value);
-            }
-
-            Array.Sort(keys, ranked);
-            json.WriteStartObject("threads");
-            for (int t = 0; t < Math.Min(4, ranked.Length); t++)
-            {
-                json.WriteStartObject(ranked[t].Key);
-                for (int i = 0; i < (int)Kind.Count; i++)
+                // The four threads that waited longest outside the services' waits, then the six that allocated most.
+                json.WriteStartObject("threads");
+                var written = new System.Collections.Generic.List<string>(6);
+                foreach (int t in Top(waited, 4))
                 {
-                    long value = Volatile.Read(ref ranked[t].Value[i]);
-                    if (value != 0)
+                    json.WriteStartObject(Unique(names[t], written));
+                    for (int i = 0; i < (int)Kind.Count; i++)
                     {
-                        json.WriteNumber(KindNames[i], Math.Round(value * 1000.0 / Stopwatch.Frequency, 1));
+                        if (values[t][i] != 0)
+                        {
+                            json.WriteNumber(KindNames[i], Math.Round(values[t][i] * 1000.0 / Stopwatch.Frequency, 1));
+                        }
                     }
+                    json.WriteNumber("allocKiB", allocatedBytes[t] >> 10);
+                    json.WriteEndObject();
                 }
-                json.WriteNumber("allocKiB", Allocated(ranked[t].Value) >> 10);
                 json.WriteEndObject();
+                json.WriteStartObject("allocKiB");
+                written.Clear();
+                foreach (int t in Top(allocatedBytes, 6))
+                {
+                    json.WriteNumber(Unique(names[t], written), allocatedBytes[t] >> 10);
+                }
+                json.WriteEndObject();
+                json.WriteString("columns", "calls,ms; threads: ms by cause; allocKiB: first to last call");
             }
-            json.WriteEndObject();
-
-            // The six threads that allocated most between their first and last call of the window.
-            for (int t = 0; t < ranked.Length; t++)
+            else
             {
-                keys[t] = -Allocated(ranked[t].Value);
+                json.WriteBoolean("trimmed", true);
             }
 
-            Array.Sort(keys, ranked);
-            json.WriteStartObject("allocKiB");
-            for (int t = 0; t < Math.Min(6, ranked.Length); t++)
-            {
-                json.WriteNumber(ranked[t].Key, Allocated(ranked[t].Value) >> 10);
-            }
             json.WriteEndObject();
-            json.WriteEndObject();
-            json.WriteString("guestWaitsColumns", "calls,wallMs summed over the threads; threads: blocked ms by cause; allocKiB: between a thread's first and last call");
         }
 
-        private static long Total(long[] slot)
+        // The indices of the n largest values, largest first (values are a snapshot: the order is consistent).
+        private static int[] Top(long[] values, int n)
         {
-            long sum = 0;
-            for (int i = 0; i < (int)Kind.TrackingLock; i++)
+            int[] order = new int[values.Length];
+            long[] keys = new long[values.Length];
+            for (int t = 0; t < values.Length; t++)
             {
-                sum += i == (int)Kind.Service ? 0 : Volatile.Read(ref slot[i]);
+                order[t] = t;
+                keys[t] = -values[t];
             }
 
-            return sum;
+            Array.Sort(keys, order);
+            return order.AsSpan(0, Math.Min(n, order.Length)).ToArray();
         }
 
-        private static long Allocated(long[] slot)
+        // Thread names without the angle brackets the writer would escape, at most 24 characters.
+        private static string ShortName(string name)
         {
-            long last = Volatile.Read(ref slot[AllocLast]);
-            return last == 0 ? 0 : Math.Max(0, last - Volatile.Read(ref slot[AllocFirst]));
+            name = name.Replace("<", "").Replace(">", "");
+            return name.Length > 24 ? name[..24] : name;
+        }
+
+        private static string Unique(string name, System.Collections.Generic.List<string> written)
+        {
+            string unique = name;
+            for (int k = 2; written.Contains(unique); k++)
+            {
+                unique = name + "#" + k;
+            }
+
+            written.Add(unique);
+            return unique;
         }
     }
 '''
@@ -200,10 +255,13 @@ COLLECTOR_EDITS = [
     ('''public static partial class EmbeddedPerformanceDiagnostics
 {''', '''public static partial class EmbeddedPerformanceDiagnostics
 {''' + GUEST_WAITS),
-    ('''            json.WriteString("gpuWorkColumns", "completedCalls,wallMs,allocatedKiB");
-''', '''            json.WriteString("gpuWorkColumns", "completedCalls,wallMs,allocatedKiB");
-            GuestWaits.Write(json); // RewindBox (adapt_guest_wait_attribution)
-'''),
+    ('''            json.WriteEndArray(); json.WriteEndObject(); json.WriteEndObject();
+        }
+        // Strings pass through''', '''            json.WriteEndArray(); json.WriteEndObject();
+            GuestWaits.Write(json, stream); // RewindBox (adapt_guest_wait_attribution): last, within the sample's 4000 bytes
+            json.WriteEndObject();
+        }
+        // Strings pass through'''),
 ]
 
 # (header of the [Svc] method, its call to the Core body, the cause, the return kind)
@@ -258,12 +316,24 @@ def apply(source):
             }}
             finally
             {{
-                Ryujinx.Common.EmbeddedPerformanceDiagnostics.GuestWaits.End(Ryujinx.Common.EmbeddedPerformanceDiagnostics.GuestWaits.Kind.{kind}, rbWaitStart);
+                Ryujinx.Common.EmbeddedPerformanceDiagnostics.GuestWaits.End(RbWaitKind(Ryujinx.Common.EmbeddedPerformanceDiagnostics.GuestWaits.Kind.{kind}), rbWaitStart);
             }}
         }}
 
         private {returns} {name}Core({parameters})
         {{''')
+    once(syscall, '''        [Svc(0x21)]
+        public Result SendSyncRequest(int handle)
+        {''', '''        // RewindBox (adapt_guest_wait_attribution): the waits of a thread of an HLE service's process (not the application)
+        // are that service's waits for work (the Horizon services wait through WaitSynchronization), counted apart.
+        private static Ryujinx.Common.EmbeddedPerformanceDiagnostics.GuestWaits.Kind RbWaitKind(Ryujinx.Common.EmbeddedPerformanceDiagnostics.GuestWaits.Kind kind)
+        {
+            return KernelStatic.GetCurrentThread()?.Owner is { IsApplication: false } ? Ryujinx.Common.EmbeddedPerformanceDiagnostics.GuestWaits.Kind.Service : kind;
+        }
+
+        [Svc(0x21)]
+        public Result SendSyncRequest(int handle)
+        {''')
     once(syscall, '''        public Result ReplyAndReceive(out int handleIndex, ReadOnlySpan<int> handles, int replyTargetHandle, long timeout)
         {''', '''        public Result ReplyAndReceive(out int handleIndex, ReadOnlySpan<int> handles, int replyTargetHandle, long timeout)
         {
@@ -294,7 +364,7 @@ def apply(source):
             }
             finally
             {
-                Ryujinx.Common.EmbeddedPerformanceDiagnostics.GuestWaits.End(Ryujinx.Common.EmbeddedPerformanceDiagnostics.GuestWaits.Kind.WaitSync, rbWaitStart);
+                Ryujinx.Common.EmbeddedPerformanceDiagnostics.GuestWaits.End(RbWaitKind(Ryujinx.Common.EmbeddedPerformanceDiagnostics.GuestWaits.Kind.WaitSync), rbWaitStart);
             }
         }
 
@@ -342,12 +412,15 @@ def apply(source):
 
             lock (TrackingLock)
             {
-                if (t_rbEventStart != 0)
+                long rbEventStart = t_rbEventStart;
+                if (rbEventStart != 0)
                 {
-                    // RewindBox (adapt_guest_wait_attribution): the time from the event's start to the lock.
+                    // RewindBox (adapt_guest_wait_attribution): the time from the event's start to the lock, once per event (a
+                    // nested event on this thread is not timed again).
+                    t_rbEventStart = 0;
                     Ryujinx.Common.EmbeddedPerformanceDiagnostics.GuestWaits.Add(
                         Ryujinx.Common.EmbeddedPerformanceDiagnostics.GuestWaits.Kind.TrackingLock,
-                        System.Diagnostics.Stopwatch.GetTimestamp() - t_rbEventStart);
+                        System.Diagnostics.Stopwatch.GetTimestamp() - rbEventStart);
                 }
 
                 NonOverlappingRangeList<VirtualRegion> regions = guest ? _guestVirtualRegions : _virtualRegions;''')

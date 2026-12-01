@@ -1265,7 +1265,7 @@ les pauses GC à coût fixe et la pression mémoire (5 % libres, 5 000–20 000 
 ## 13. Phase 10 — CPU, mémoire unifiée, GC et thermique sur les données de 866 (1er décembre 2026)
 
 Données : journaux privés de l'IPA 866 (PID 9735) et des sessions 853–861 déjà analysées, nombres dérivés seulement ; bancs
-hôtes sur le code de production préparé. Les 32 essais, leur statut et leur preuve sont dans le
+hôtes sur le code de production préparé. Les 33 essais, leur statut et leur preuve sont dans le
 [journal](melonx-phase10-autoresearch.tsv). **Aucune mesure iPhone des deux changements ci-dessous.**
 
 ### 13.1 Ce qui limite 866 (mesuré)
@@ -1309,8 +1309,16 @@ hôtes sur le code de production préparé. Les 32 essais, leur statut et leur p
    ns pour une première version à compteurs partagés, écartée) ; comptes exacts (20 × 5 ms → 102 ms ; 1 856 Kio alloués
    attribués exactement) ; 2 000 fenêtres écrites pendant que 40 fils comptent, 0 erreur ; témoin désactivé à zéro.
 
-Intégration : préparation complète depuis l'amont vierge identique au candidat, `Ryujinx.Library` compilé, contrat 566
-contrôles (318 entrées, 251 membres), ordre 181 appels.
+Relecture indépendante : aucun changement de ce que font les appels, chemin non adaptatif identique ; six défauts du
+diagnostic et du journal corrigés : `guestWaits` est écrit en dernier et seulement s'il tient sous les 4 000 octets d'une
+fenêtre (sinon ses totaux, sinon rien : la fenêtre n'est jamais perdue ; 866 : 2 119 octets médians), échange du
+dictionnaire avant la génération et tri sur instantané, attentes des processus de service HLE classées « service »,
+attente du verrou de suivi comptée une fois par événement, libération adaptative sans l'attente thermique de 10 s (le délai
+de 5 s s'applique), budget de 32 lignes, raison et compteurs sur les lignes adaptatives. Limite connue : l'inactivité du fil
+GPU ne compte que son attente des commandes du jeu (bloqué sur le fil de rendu, il paraît occupé).
+
+Intégration : préparation complète depuis l'amont vierge identique au candidat, `Ryujinx.Library` compilé, répartition
+générée des appels système inchangée, contrat 566 contrôles (318 entrées, 251 membres), ordre 181 appels.
 
 ### 13.3 Examinés, non retenus
 
