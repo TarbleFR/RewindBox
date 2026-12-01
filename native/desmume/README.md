@@ -811,7 +811,7 @@ Mesures sur le banc (pas des mesures iPhone) :
 | Temps CPU du rastériseur par image ×10, x86 SSE4.1 (conversions d'AArch64 émulées), course / effets | 40,6 / 43,7 ms | 39,3 / 40,9 ms |
 | Rendus démarrés pour 100 images, ×10, 2 fils, cadencé, rendus ≈ une image | 68,0–74,7 | 83,2–84,7 (dont 15,7–16,2 relancés) |
 
-Écartés après mesure (journal AutoResearch, 20 itérations) : bandes de 4 ou 16 lignes par fil (−1,3 % ou +4,4 %
+Écartés après mesure ([journal AutoResearch](../../docs/evidence/desmume-s8-autoresearch.tsv), 20 itérations) : bandes de 4 ou 16 lignes par fil (−1,3 % ou +4,4 %
 d'instructions, mais dernière bande plus longue sur un cœur économe), relance à n'importe quelle ligne (déchirure,
 `bwait`), comptabilité du cache de textures sur le fil d'émulation, contours et brouillard allégés (−0,5 %),
 volumes d'ombre spécialisés, saut des lignes au-dessus de la bande, préparation des segments hors du noyau
