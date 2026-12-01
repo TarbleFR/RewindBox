@@ -9,7 +9,9 @@ WINDOWS = {"x1": (30, 59), "x8": (16, 23), "x9": (24, 35), "x10": (24, 35)}
 KEYS = ["proj_ms", "mb_frame", "mb_attach", "mb_depth", "mb_stencil", "passes", "shaded_ms",
         "fs_ginstr", "depth_replacing_draws"]
 # gpusprites seeds rand() with the RTC (host time): its images differ between two runs of one core.
-NONDETERMINISTIC = {"gpusprites"}
+# cubemap: two runs of one core differed in 3-5 startup images on the eighth-series host (x86-64,
+# 4 shared cores, 1 December 2026); its work counters stay identical.
+NONDETERMINISTIC = {"gpusprites", "cubemap"}
 base, cand = Path(sys.argv[1]), Path(sys.argv[2])
 all_ok = True
 for d in sorted(base.iterdir()):
@@ -17,7 +19,7 @@ for d in sorted(base.iterdir()):
         continue
     res = d.name.rsplit("-", 1)[1]
     start, end = WINDOWS[res]
-    if d.name.startswith("rbstress") or d.name.startswith("mk7"):
+    if d.name.startswith(("rbstress", "mk7", "cover")):
         # 92 frames at x1 (window 30-89), 38 at x8/x9/x10 (window 24-35)
         start, end = (30, 89) if res == "x1" else (24, 35)
     text, ok = wm.compare(str(d), str(cand / d.name))

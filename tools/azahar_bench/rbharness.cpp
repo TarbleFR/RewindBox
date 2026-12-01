@@ -9,7 +9,10 @@
 //   frame_N.ppm: selected frames.
 // D24S8 and X8_D24 are hidden from the core, as on an Apple GPU (MoltenVK serves them as D32F + S8
 // and D32F): the core takes the iPhone's fallback formats. RBH_NATIVE_D24=1 keeps them (diagnosis),
-// RBH_PASSLOG=1 prints one line per render pass (framebuffer, render area, scissor union),
+// RBH_PASSLOG=1 prints one line per render pass (framebuffer, render area, scissor union, load
+// operations: L load, C clear, D don't care, stencil after '/'),
+// RBH_POISON=1 turns every DONT_CARE load into a CLEAR and replaces every CLEAR value by values no game
+// draws (compare two cores both under it: what a pass does not load must be entirely overwritten),
 // RBH_DRAWLOG=N[-M] the R, Z and shader size of every draw counted in frames N..M.
 // CPU-side churn: descriptor writes (vkUpdateDescriptorSets), sets allocated and set binds.
 // Known artefact: inside a long render pass, lavapipe can report a much larger R for one W-buffer
@@ -147,6 +150,11 @@ static std::mutex g_mu;
 static std::unordered_map<VkImage, ImageInfo> g_images;
 static std::unordered_map<VkImageView, ViewInfo> g_views;
 static std::unordered_map<VkRenderPass, RenderPassInfo> g_rps;
+// RBH_POISON=1 (adversarial check of passes that do not load an attachment): every DONT_CARE load
+// becomes a CLEAR and every CLEAR value is replaced, to values no game draws. Two cores compared
+// under it give the same images only if what such a pass does not load is entirely overwritten.
+static const bool g_poison = getenv("RBH_POISON") != nullptr;
+static std::unordered_map<VkRenderPass, VkRenderPass> g_poison_rps;
 static std::unordered_map<VkFramebuffer, FramebufferInfo> g_fbs;
 static std::unordered_map<VkShaderModule, ShaderStats> g_shaders;
 static std::unordered_map<VkPipeline, PipelineInfo> g_pipes;
@@ -176,9 +184,10 @@ struct Work {
     uint64_t pass_blit_draws = 0, pass_blit_read_bytes = 0; // full-screen copies drawn by a pass
     uint64_t desc_writes = 0, desc_sets_allocated = 0, desc_binds = 0; // CPU-side descriptor churn
     uint64_t fs_module_instr_executed = 0; // previous count: whole module x runs (overstated)
+    uint64_t desc_binds_same = 0; // binds equal to the previous one of the command buffer
 };
 static Work g_work_frame;
-static const char* kWorkNames[] = {"passes", "pass_pixels", "att_load_bytes", "att_store_bytes", "depth_load_bytes", "depth_store_bytes", "stencil_bytes", "blits", "blit_bytes", "copies", "copy_bytes", "uploads", "upload_bytes", "downloads", "download_bytes", "clears", "clear_bytes", "buffer_copy_bytes", "barriers", "image_barriers", "submits", "fence_waits", "draws", "dispatches", "dispatch_groups", "images_created", "image_bytes_created", "allocations", "alloc_bytes", "pipelines", "shader_modules", "descriptor_pools", "raster_samples", "ztest_samples", "shaded", "shaded_ideal", "draws_depth_replacing", "draws_kill", "draws_blend", "draws_uncounted", "fs_instr_executed", "fs_samples_executed", "draws_stencil", "comp_passes", "comp_bytes", "pass_blit_draws", "pass_blit_read_bytes", "desc_writes", "desc_sets_allocated", "desc_binds", "fs_module_instr_executed"};
+static const char* kWorkNames[] = {"passes", "pass_pixels", "att_load_bytes", "att_store_bytes", "depth_load_bytes", "depth_store_bytes", "stencil_bytes", "blits", "blit_bytes", "copies", "copy_bytes", "uploads", "upload_bytes", "downloads", "download_bytes", "clears", "clear_bytes", "buffer_copy_bytes", "barriers", "image_barriers", "submits", "fence_waits", "draws", "dispatches", "dispatch_groups", "images_created", "image_bytes_created", "allocations", "alloc_bytes", "pipelines", "shader_modules", "descriptor_pools", "raster_samples", "ztest_samples", "shaded", "shaded_ideal", "draws_depth_replacing", "draws_kill", "draws_blend", "draws_uncounted", "fs_instr_executed", "fs_samples_executed", "draws_stencil", "comp_passes", "comp_bytes", "pass_blit_draws", "pass_blit_read_bytes", "desc_writes", "desc_sets_allocated", "desc_binds", "fs_module_instr_executed", "desc_binds_same"};
 
 static std::atomic<uint32_t> g_frame{0};
 static uint32_t g_window_begin = 0;
@@ -193,6 +202,12 @@ struct CmdState {
     VkQueryPool pool = VK_NULL_HANDLE;
     uint32_t used = 0;
     bool in_pass = false;
+    // Last descriptor set bind (redundancy count).
+    VkPipelineBindPoint bind_point{};
+    VkPipelineLayout bind_layout = VK_NULL_HANDLE;
+    uint32_t bind_first = 0;
+    std::vector<VkDescriptorSet> bind_sets;
+    std::vector<uint32_t> bind_dyn;
     uint32_t pass_color_bpp = 0;    // lone colour attachment of the open pass (0: depth or more)
     VkPipeline pipe = VK_NULL_HANDLE;
     std::vector<DrawRec> draws;
@@ -206,7 +221,8 @@ static const long g_drawlog = getenv("RBH_DRAWLOG") ? atol(getenv("RBH_DRAWLOG")
 static const long g_drawlog_end = getenv("RBH_DRAWLOG") && strchr(getenv("RBH_DRAWLOG"), '-')
                                       ? atol(strchr(getenv("RBH_DRAWLOG"), '-') + 1)
                                       : g_drawlog;
-struct PassLog { uint32_t fbw, fbh, ax, ay, aw, ah, sx0 = ~0u, sy0 = ~0u, sx1 = 0, sy1 = 0, draws = 0; };
+struct PassLog { uint32_t fbw, fbh, ax, ay, aw, ah, sx0 = ~0u, sy0 = ~0u, sx1 = 0, sy1 = 0, draws = 0;
+                 char loads[8] = {}; };
 static std::unordered_map<VkCommandBuffer, PassLog> g_passlogs;
 
 
@@ -465,6 +481,27 @@ static VKAPI_ATTR VkResult VKAPI_CALL w_vkCreateRenderPass(VkDevice d,
                                                             VkRenderPass* rp) {
     VkResult r = real_vkCreateRenderPass(d, ci, a, rp);
     if (r == VK_SUCCESS) {
+        VkRenderPass twin = VK_NULL_HANDLE;
+        if (g_poison) {
+            std::vector<VkAttachmentDescription> atts(ci->pAttachments,
+                                                      ci->pAttachments + ci->attachmentCount);
+            bool dont_care = false;
+            for (auto& at : atts) {
+                if (at.loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE) {
+                    at.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                    dont_care = true;
+                }
+                if (at.stencilLoadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE) {
+                    at.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                    dont_care = true;
+                }
+            }
+            if (dont_care) {
+                VkRenderPassCreateInfo tci = *ci;
+                tci.pAttachments = atts.data();
+                if (real_vkCreateRenderPass(d, &tci, a, &twin) != VK_SUCCESS) twin = VK_NULL_HANDLE;
+            }
+        }
         std::lock_guard lk{g_mu};
         RenderPassInfo info;
         for (uint32_t i = 0; i < ci->attachmentCount; i++) {
@@ -473,6 +510,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL w_vkCreateRenderPass(VkDevice d,
                                                       at.storeOp, at.stencilStoreOp});
         }
         g_rps[*rp] = info;
+        if (twin != VK_NULL_HANDLE) g_poison_rps[*rp] = twin;
     }
     return r;
 }
@@ -652,7 +690,18 @@ static VKAPI_ATTR void VKAPI_CALL w_vkCmdBindDescriptorSets(VkCommandBuffer cb, 
                                                             uint32_t dn, const uint32_t* dyn) {
     real_vkCmdBindDescriptorSets(cb, bp, l, first, n, s, dn, dyn);
     std::lock_guard lk{g_mu};
-    g_cmds[cb].work.desc_binds++;
+    CmdState& st = g_cmds[cb];
+    st.work.desc_binds++;
+    const bool same = st.bind_layout == l && st.bind_point == bp && st.bind_first == first &&
+                      st.bind_sets.size() == n && st.bind_dyn.size() == dn &&
+                      std::equal(s, s + n, st.bind_sets.begin()) &&
+                      (dn == 0 || std::equal(dyn, dyn + dn, st.bind_dyn.begin()));
+    if (same) st.work.desc_binds_same++;
+    st.bind_point = bp;
+    st.bind_layout = l;
+    st.bind_first = first;
+    st.bind_sets.assign(s, s + n);
+    st.bind_dyn.assign(dyn, dyn + dn);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL w_vkBeginCommandBuffer(VkCommandBuffer cb,
@@ -663,6 +712,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL w_vkBeginCommandBuffer(VkCommandBuffer cb,
     CmdState& st = g_cmds[cb];
     st.used = 0;
     st.in_pass = false;
+    st.bind_layout = VK_NULL_HANDLE;
+    st.bind_sets.clear();
+    st.bind_dyn.clear();
     st.pipe = VK_NULL_HANDLE;
     st.draws.clear();
     st.work = Work{};
@@ -681,7 +733,42 @@ static VKAPI_ATTR VkResult VKAPI_CALL w_vkBeginCommandBuffer(VkCommandBuffer cb,
 static VKAPI_ATTR void VKAPI_CALL w_vkCmdBeginRenderPass(VkCommandBuffer cb,
                                                           const VkRenderPassBeginInfo* bi,
                                                           VkSubpassContents c) {
-    real_vkCmdBeginRenderPass(cb, bi, c);
+    if (g_poison) {
+        VkRenderPassBeginInfo pbi = *bi;
+        std::vector<VkClearValue> clears;
+        {
+            std::lock_guard lk{g_mu};
+            auto rit = g_rps.find(bi->renderPass);
+            if (rit != g_rps.end()) {
+                const auto& atts = rit->second.attachments;
+                clears.resize(atts.size());
+                bool any = false;
+                for (size_t i = 0; i < atts.size(); i++) {
+                    if (i < bi->clearValueCount && bi->pClearValues) clears[i] = bi->pClearValues[i];
+                    uint32_t cbytes, dbytes, sbytes;
+                    FormatBytes(atts[i].format, cbytes, dbytes, sbytes);
+                    const bool loads_none = atts[i].load != VK_ATTACHMENT_LOAD_OP_LOAD ||
+                                            (sbytes && atts[i].stencil_load != VK_ATTACHMENT_LOAD_OP_LOAD);
+                    if (!loads_none) continue;
+                    any = true;
+                    if (dbytes || sbytes) {
+                        clears[i].depthStencil = VkClearDepthStencilValue{0.37f, 0x5A};
+                    } else {
+                        clears[i].color = VkClearColorValue{{1.0f, 0.0f, 1.0f, 0.5f}};
+                    }
+                }
+                auto tit = g_poison_rps.find(bi->renderPass);
+                if (tit != g_poison_rps.end()) pbi.renderPass = tit->second;
+                if (any) {
+                    pbi.clearValueCount = static_cast<uint32_t>(clears.size());
+                    pbi.pClearValues = clears.data();
+                }
+            }
+        }
+        real_vkCmdBeginRenderPass(cb, &pbi, c);
+    } else {
+        real_vkCmdBeginRenderPass(cb, bi, c);
+    }
     std::lock_guard lk{g_mu};
     CmdState& st = g_cmds[cb];
     st.in_pass = true;
@@ -704,6 +791,21 @@ static VKAPI_ATTR void VKAPI_CALL w_vkCmdBeginRenderPass(VkCommandBuffer cb,
                      bi->renderArea.extent.width, bi->renderArea.extent.height};
     }
     const auto& rp = rit->second;
+    if (g_passlog) {
+        // Load operations of each attachment (L load, C clear, D don't care; stencil after '/').
+        auto& pl = g_passlogs[cb];
+        size_t n = 0;
+        const auto op = [](VkAttachmentLoadOp o) {
+            return o == VK_ATTACHMENT_LOAD_OP_LOAD ? 'L' : o == VK_ATTACHMENT_LOAD_OP_CLEAR ? 'C' : 'D';
+        };
+        for (const auto& at : rp.attachments) {
+            if (n + 4 >= sizeof(pl.loads)) break;
+            pl.loads[n++] = op(at.load);
+            uint32_t c_, d_, s_;
+            FormatBytes(at.format, c_, d_, s_);
+            if (s_) { pl.loads[n++] = '/'; pl.loads[n++] = op(at.stencil_load); }
+        }
+    }
     st.pass_color_bpp = 0;
     if (rp.attachments.size() == 1) {
         uint32_t c, d, s_;
@@ -720,11 +822,13 @@ static VKAPI_ATTR void VKAPI_CALL w_vkCmdBeginRenderPass(VkCommandBuffer cb,
         const auto& at = rp.attachments[i];
         uint32_t cbytes, dbytes, sbytes;
         FormatBytes(at.format, cbytes, dbytes, sbytes);
-        // MoltenVK only clears by load action over the whole attachment; otherwise it loads.
+        // MoltenVK honours a CLEAR or DONT_CARE load action only over the whole attachment
+        // (MVKAttachmentDescription::populateMTLRenderPassAttachmentDescriptor); otherwise it
+        // loads.
         const bool load = at.load == VK_ATTACHMENT_LOAD_OP_LOAD ||
-                          (at.load == VK_ATTACHMENT_LOAD_OP_CLEAR && !whole);
+                          (at.load != VK_ATTACHMENT_LOAD_OP_NONE_EXT && !whole);
         const bool sload = at.stencil_load == VK_ATTACHMENT_LOAD_OP_LOAD ||
-                           (at.stencil_load == VK_ATTACHMENT_LOAD_OP_CLEAR && !whole);
+                           (at.stencil_load != VK_ATTACHMENT_LOAD_OP_NONE_EXT && !whole);
         const bool store = at.store == VK_ATTACHMENT_STORE_OP_STORE;
         const bool sstore = at.stencil_store == VK_ATTACHMENT_STORE_OP_STORE;
         const uint64_t cb_ = cbytes + dbytes;
@@ -762,8 +866,9 @@ static VKAPI_ATTR void VKAPI_CALL w_vkCmdEndRenderPass(VkCommandBuffer cb) {
     if (g_passlog) {
         std::lock_guard lk{g_mu};
         auto& pl = g_passlogs[cb];
-        fprintf(stderr, "pass frame=%u fb=%ux%u area=(%u,%u)+%ux%u scissor_union=(%u,%u)-(%u,%u) draws=%u\n",
-                g_frame.load(), pl.fbw, pl.fbh, pl.ax, pl.ay, pl.aw, pl.ah, pl.sx0, pl.sy0, pl.sx1, pl.sy1, pl.draws);
+        fprintf(stderr, "pass frame=%u fb=%ux%u area=(%u,%u)+%ux%u scissor_union=(%u,%u)-(%u,%u) draws=%u loads=%s\n",
+                g_frame.load(), pl.fbw, pl.fbh, pl.ax, pl.ay, pl.aw, pl.ah, pl.sx0, pl.sy0, pl.sx1, pl.sy1, pl.draws,
+                pl.loads);
         pl = PassLog{};
     }
     std::lock_guard lk{g_mu};
@@ -1371,6 +1476,7 @@ static void WriteWorkJson(const char* path, const Work& w, uint32_t frames) {
     F(draws_blend); F(draws_uncounted); F(fs_instr_executed); F(fs_samples_executed);
     F(draws_stencil); F(comp_passes); F(comp_bytes); F(pass_blit_draws); F(pass_blit_read_bytes);
     F(desc_writes); F(desc_sets_allocated); F(desc_binds); F(fs_module_instr_executed);
+    F(desc_binds_same);
     fprintf(f, "  \"end\": 0\n}\n");
     fclose(f);
 }
