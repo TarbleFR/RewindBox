@@ -272,6 +272,12 @@ from adapt_array_reference_leases import apply as adapt_array_reference_leases
 from adapt_extended_dynamic_state import apply as adapt_extended_dynamic_state
 from adapt_draw_wait_priority import apply as adapt_draw_wait_priority
 from adapt_guest_flush_access_kind import apply as adapt_guest_flush_access_kind
+from adapt_descriptor_set_trim import apply as adapt_descriptor_set_trim
+from adapt_queue_global_priority import apply as adapt_queue_global_priority
+from adapt_constraint_release_priority import apply as adapt_constraint_release_priority
+from adapt_array_bind_dedup import apply as adapt_array_bind_dedup
+from adapt_descriptor_first_pool import apply as adapt_descriptor_first_pool
+from adapt_render_wake_batching import apply as adapt_render_wake_batching
 
 
 def replace_once(path, old, new):
@@ -845,6 +851,12 @@ def main():
     adapted += adapt_extended_dynamic_state(source)
     adapted += adapt_draw_wait_priority(source)
     adapted += adapt_guest_flush_access_kind(source)
+    adapted += adapt_descriptor_set_trim(source)
+    adapted += adapt_queue_global_priority(source)
+    adapted += adapt_constraint_release_priority(source)
+    adapted += adapt_array_bind_dedup(source)
+    adapted += adapt_descriptor_first_pool(source)
+    adapted += adapt_render_wake_batching(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1014,7 +1026,7 @@ def main():
                  'adapt_deferred_release_roots.py', 'adapt_render_thread_compile_relief.py',
                  'adapt_guest_start_during_shader_load.py', 'adapt_shader_code_table_load.py',
                  'adapt_variant_journal_capacity.py', 'adapt_jit_arena_usage_journal.py',
-                 'adapt_bgc_suspension_pending.py', 'adapt_shader_cache_parallel_read.py', 'adapt_descriptor_pool_capacity.py', 'adapt_pipeline_probe_contention.py', 'adapt_hogwarts_steady_path.py', 'adapt_cache_fence_efficiency.py', 'adapt_restore_hogwarts_warmup.py', 'adapt_hogwarts_853_stability.py', 'adapt_replay_active_programs.py', 'adapt_audio_catchup_bounds.py', 'adapt_array_snapshot_classes.py', 'adapt_tracking_delegates.py', 'adapt_replay_budget_accounting.py', 'adapt_adaptive_compile_worker.py', 'adapt_gpu_flush_attribution.py', 'adapt_guest_flush_wait_attribution.py', 'adapt_demand_main_lock_wait.py', 'adapt_host_frame_constraint.py', 'adapt_array_reference_leases.py', 'adapt_extended_dynamic_state.py', 'adapt_draw_wait_priority.py', 'adapt_guest_flush_access_kind.py']:
+                 'adapt_bgc_suspension_pending.py', 'adapt_shader_cache_parallel_read.py', 'adapt_descriptor_pool_capacity.py', 'adapt_pipeline_probe_contention.py', 'adapt_hogwarts_steady_path.py', 'adapt_cache_fence_efficiency.py', 'adapt_restore_hogwarts_warmup.py', 'adapt_hogwarts_853_stability.py', 'adapt_replay_active_programs.py', 'adapt_audio_catchup_bounds.py', 'adapt_array_snapshot_classes.py', 'adapt_tracking_delegates.py', 'adapt_replay_budget_accounting.py', 'adapt_adaptive_compile_worker.py', 'adapt_gpu_flush_attribution.py', 'adapt_guest_flush_wait_attribution.py', 'adapt_demand_main_lock_wait.py', 'adapt_host_frame_constraint.py', 'adapt_array_reference_leases.py', 'adapt_extended_dynamic_state.py', 'adapt_draw_wait_priority.py', 'adapt_guest_flush_access_kind.py', 'adapt_descriptor_set_trim.py', 'adapt_queue_global_priority.py', 'adapt_constraint_release_priority.py', 'adapt_array_bind_dedup.py', 'adapt_descriptor_first_pool.py', 'adapt_render_wake_batching.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'

@@ -75,7 +75,9 @@ ORDER = ('adapt_pipeline_warmup_parity', 'adapt_device_short_trim', 'adapt_molte
          'adapt_bgc_suspension_pending', 'adapt_shader_cache_parallel_read', 'adapt_descriptor_pool_capacity', 'adapt_pipeline_probe_contention', 'adapt_hogwarts_steady_path', 'adapt_cache_fence_efficiency', 'adapt_restore_hogwarts_warmup', 'adapt_hogwarts_853_stability', 'adapt_replay_active_programs', 'adapt_audio_catchup_bounds', 'adapt_array_snapshot_classes', 'adapt_tracking_delegates', 'adapt_replay_budget_accounting', 'adapt_adaptive_compile_worker',
          'adapt_gpu_flush_attribution', 'adapt_guest_flush_wait_attribution', 'adapt_demand_main_lock_wait',
          'adapt_host_frame_constraint', 'adapt_array_reference_leases',
-         'adapt_extended_dynamic_state', 'adapt_draw_wait_priority', 'adapt_guest_flush_access_kind')
+         'adapt_extended_dynamic_state', 'adapt_draw_wait_priority', 'adapt_guest_flush_access_kind',
+         'adapt_descriptor_set_trim', 'adapt_queue_global_priority', 'adapt_constraint_release_priority',
+         'adapt_array_bind_dedup', 'adapt_descriptor_first_pool', 'adapt_render_wake_batching')
 
 
 def sha(path: Path) -> str:
