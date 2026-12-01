@@ -1,6 +1,6 @@
 # Azahar 2127.0-rc5 avec le JIT de RewindBox
 
-Correctif `rewindbox-jit.patch` (58 fichiers, +3258/−243) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
+Correctif `rewindbox-jit.patch` (59 fichiers, +3678/−289) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
 (tête de `master` au 21 novembre 2026).
 
 - **Source.** Archive « unified source » de la release, avec tous les sous-modules, vérifiée par son SHA-256 :
@@ -495,8 +495,26 @@ c'était le décalage de démarrage, pas le changement.
 | 6 | A/B | E07b pochoir abandonné seulement s'il n'a jamais été écrit | aucun changement de travail sur le banc (le pochoir de `rbstress` est réécrit toutes les 40 images) ; supprime la coupure répétée d’E07 quand un jeu reprend son pochoir après une longue pause | identique | gardée : version candidate |
 | 7–12 | B, C, D, E, F, A | audits : mémoire, composition, synchronisation, JIT, shaders/pipelines, coupures par envois | aucune réallocation, création de pipeline ou pool en régime établi ; composition déjà sans relecture ; une soumission et une attente par image ; JIT sans saturation ; coupures par envois : mécanisme exact identifié, laissé (ordonnanceur) | — | aucun changement |
 | 13 | G | garde-fou final | version candidate contre base : 35 charges ×1/×8/×9/×10, aucune hausse de passes, barrières, soumissions, allocations ni pipelines dans les fenêtres ; une passe ponctuelle à la première écriture du pochoir sur une surface virtuelle | images et son identiques (`gpusprites` exclu) | — |
+| 14 | A/D | E10 prologue de passe : envois de texture et créations de surface pendant une passe | `rbstress` ×10 : 468,5 → 334,1 Mo/image (−28,7 %), profondeur et pochoir −41,7 %, passes 6 → 5, une barrière de moins ; MK7c ×10 : 522,2 → 387,8 Mo/image (−25,7 %) | identique (34 charges) ; flux de commandes Vulkan identique hors frontière de passe et place de l'envoi | gardée |
+| 15 | B/F | E11 ensemble de descripteurs relié quand un dessin lie les mêmes images que le précédent | travail GPU inchangé ; écritures de descripteurs 837,7 → 21,2 par image (−97,5 %) sur `rbstress` et MK7c, ensembles alloués sur une exécution 704 → 192 ; callgrind (`rbstress` ×1, 12 images) : `RasterizerVulkan::Draw` −8,0 % d'instructions, `DescriptorHeap::Commit` −69 % | identique | gardée |
+| 16 | E | E12 mesure JIT : instructions invitées des blocs compilés et octets ARM64 par instruction invitée dans `[rb-jit]` | mesure seulement (backend arm64 ; le cœur hôte du banc compile en x86-64) | identique | gardée |
+| 17 | A | E14 étendue de début de passe mémorisée aussi par rectangle du premier dessin (conseiller guidé du 2ᵉ tour) | nouvelle charge `rbstress_mk7d`, fidèle à MK7 (une seule surface pour les deux écrans, haut puis transfert puis bas sur les lignes 0–319) : E08 n'y réduisait pas la passe du bas ; ×10 : 414,7 → 387,8 Mo/image (−6,5 %) | identique (36 charges) | gardée |
+| 18 | mesure | Correction du banc : instructions de fragments comptées sur le code exécutable atteint depuis le point d'entrée (et non tout le module : types, constantes, décorations, fonctions jamais appelées) | correction de modèle, pas un gain : base et candidats recalculés de la même façon ; shader « couleur plate » 281 → 38 instructions, texturé 285 → 82, éclairé 402 → 185 | — | outil gardé |
+| 19 | A/F | E15 LOD constante pour une unité 2D à un seul niveau autorisé et filtres min/mag égaux (conseiller libre du 2ᵉ tour) | instructions de fragments −0,5 % sur mk7d et `rbstress` (leur texture principale est LINEAR/NEAREST), −2,3 % `composite_scene` ×8, −9 % `stereoscopic_2d` ; compteur `lod_free` | identique (37 charges) | gardée |
+| 20 | A/B/D | Audit des interactions E10 × E11 (alias, dépendances GPU, durée de vie des descripteurs) | nouvelle charge `rbstress_hazards` (liaisons A/B/A/A, deux textures par dessin, texture réécrite puis utilisée en milieu de passe, créée en milieu de passe, réécrite entre deux passes) : passes 6,03 → 5,00 | identique à la série 6 (88 images) | — |
+| 21 | A | E16 coupures par transferts comptées selon leur source (`xfer_drawn`, `xfer_other`) | mesure seulement ; mk7d : `xfer_drawn` 1,99/image, `xfer_other` 0 (seuls les transferts d'écran, qui lisent la surface de la passe) | identique | gardée |
+| 22 | A/B | Audit profondeur compressible et pochoir virtuel | image D32F seule pour une surface D24S8 au pochoir virtuel : invisible sur lavapipe, éligibilité de MK7 inconnue (`stencil_dropped`), variantes de pipelines compilées en course | — | laissé, motivé |
+| 23 | D/E/G | Audit parallélisme CPU/GPU, JIT ARM64, énergie | GPU limitant (CPU 4,8–6,1 ms, attente `TickFrame` 1,3–1,4 ms) ; pistes JIT déjà écartées pour de bonnes raisons ; énergie projetée −0,3 à −0,5 W de DRAM | — | laissé, motivé |
+| 24 | G | Garde-fou final, série 6 → E01–E16 | 38 charges ×1/×8/×9/×10 : passes et barrières en baisse, soumissions, allocations, images et pipelines inchangés | identique (37 charges déterministes) | — |
+| 25 | G | Relecture indépendante à contexte neuf, corrections E10b | deux défauts étroits d'E10 corrigés (constructeur des textures personnalisées ; image d'ombre notée avant `StorageView()`) ; rien dans E11, E12, E14, E15 | identique | gardée |
 
-Effet cumulé : `rbstress` ×10 `proj_ms` 20,58 → 19,26 (−6,4 %) ; disposition MK7 (MK7c) ×10 : octets −4,9 %, fragments ombrés −5,2 %, `proj_ms` 24,42 → 22,47 (−8,0 %).
+Effet cumulé, banc corrigé (itération 18 : instructions de fragments exécutables), série 6 → E01–E16, images et
+son identiques sur les 37 charges déterministes : disposition fidèle à MK7 (`rbstress_mk7d`) ×10 549,1 → 387,8
+Mo/image (−29,4 %), `proj_ms` 15,05 → 11,17 (−25,8 %, dont bande passante 12,20 → 8,62 ms) ; `rbstress` ×10 468,5
+→ 334,1 Mo/image (−28,7 %), `proj_ms` 12,99 → 9,86 ; exemples citro3d remplis ×8 : −4 % d'octets ; passes 6 → 5 et
+une barrière de moins par image ; soumissions, allocations, images et pipelines inchangés. Avec l'ancien compteur
+(premier tour), ces mêmes états valaient 24,40 → 20,62 ms sur mk7d : le terme d'ombrage était surestimé d'environ
+quatre fois. `proj_ms` classe les variantes ; ce n'est pas une prédiction iPhone (voir la projection ci-dessous).
 
 **Changements du cœur (`rewindbox-jit.patch`).**
 
@@ -507,6 +525,12 @@ Effet cumulé : `rbstress` ×10 `proj_ms` 20,58 → 19,26 (−6,4 %) ; dispositi
 | Ciseau « intérieur » en ciseau Vulkan | `vk_rasterizer` (`Draw`), `WriteScissor` des deux générateurs | Le mode qui garde l'intérieur de la boîte (Include) jetait les fragments extérieurs dans le shader : il devient le ciseau dynamique, intersecté avec le rectangle du dessin. Mode Exclude inchangé ; profil OpenGL inchangé. | Mêmes pixels (centres x + 0,5 ∈ [x1, x2) ⇔ x ∈ [x1, x2) pour des bornes entières) |
 | Plan de pochoir virtuel | `vk_texture_runtime` (`Surface::stencil_virtual`, `MaterializeStencil`, `ResolveClears`, `ClearTexture`, `Upload`, `Download`, `Reinterpret`, `BlitTextures`, `CopyTextures`), `vk_render_manager` (`StencilPlan`, `GetRenderpassStencilClear`), `vk_rasterizer` | Après un effacement de toute la surface D24S8 ou un envoi d'une seule valeur de pochoir, le plan S8 tient une valeur partout : les passes l'effacent au chargement au lieu de le lire et ne l'écrivent que si un dessin l'écrit (ou l'a écrit dans les 120 dernières images, pour qu'un jeu qui l'écrit à chaque image ne paie pas de coupure). Toute lecture ou écriture partielle hors passe écrit d'abord la valeur dans l'image. | Contenu logique identique, matérialisé avant toute lecture |
 | Étendue réellement dessinée | `vk_render_manager` (`TrimEntry`, `BeginRendering`, `EndRendering`), `vk_texture_runtime` (`Framebuffer::Trimmed`), `vk_rasterizer` | MoltenVK dimensionne la passe Metal de l'origine à la fin de la zone de rendu, et la zone est tout le rectangle des cibles (série 2). L'étendue atteinte par les dessins d'une passe est retenue par framebuffer et rectangle (elle ne fait que croître) ; la passe suivante commence sur un framebuffer de cette taille. Un dessin qui la dépasse ferme la passe et la rouvre sur tout le rectangle, et l'étendue cesse de rétrécir. Exclu : passes qui prennent un effacement retenu, MSAA, ombres, plan de pochoir virtuel stocké. | Pixels hors étendue ni dessinés (chaque ciseau est dans le rectangle du dessin), ni chargés, ni écrits : ils gardent leurs valeurs |
+| Prologue de passe (E10) | `vk_scheduler` (`RecordPrologue`, `AppendToPrologue`, `ClosePrologue`, tronçons retenus), `vk_render_manager` (`CanHoist`, `NoteBound`, `RecordPrologue`), `vk_rasterizer` (images liées par dessin), `vk_texture_runtime` (`Surface::Upload`, constructeur de `Surface` hors textures personnalisées) | Chaque passe d'une cible du jeu enregistre, juste avant son début (après les effacements retenus qu'elle ne prend pas), un emplacement de prologue. Pendant la passe, l'envoi d'une texture couleur qu'aucun dessin de la passe n'a liée et que la passe n'écrit pas, et les barrières d'initialisation d'une surface créée pendant la passe, s'y ajoutent au lieu de fermer la passe. Les tronçons de commandes pleins sont retenus (64 au plus) tant que le prologue est ouvert et partent dans l'ordre à la fin de la passe ; un envoi explicite au fil Vulkan ferme le prologue. Champs `hoisted_uploads`, `hoisted_inits`, `held_chunks` | L'envoi s'exécute avant la passe, comme si le jeu l'avait fait plus tôt : aucun dessin de la passe ne lisait l'image, rien d'autre ne l'a touchée entre les deux places ; textures agrandies, multi-échantillonnées ou profondeur : chemin d'origine |
+| Descripteurs reliés (E11) | `vk_rasterizer` (`SetWrites`, `CommitSet`), `vk_pipeline_cache` (`Rebind`) | Les écritures d'un dessin sont rassemblées ; si elles égalent celles du dernier ensemble de ce tas pris pour la soumission courante, cet ensemble est relié tel quel. Champ `desc_reused` | Mêmes descripteurs, même liaison par dessin ; le tas ne rend un ensemble qu'après la fin du tick sur le GPU |
+| Statistiques JIT (E12) | Dynarmic arm64 (`AddressSpace::GetOrEmit`, `CacheStats`), `arm_dynarmic` | `[rb-jit]` : `guest_insts`, `bytes_per_guest_inst` | Code émis inchangé |
+| Étendue par premier dessin (E14) | `vk_render_manager` (`TrimEntry`, `BeginRendering`, `EndRendering`) | La clé de l'étendue mémorisée comprend les bords droit et haut du dessin qui ouvre la passe : les passes du haut et du bas de MK7, sur la même surface, gardent chacune la leur | Argument d'E08 inchangé |
+| LOD constante (E15) | `pica_fs_config` (`lod_free`, `LodFreeUnits`), `spv_fs_shader_gen`, `glsl_fs_shader_gen`, compteur | Unité 2D activée dont le sampler n'autorise qu'un niveau (`lod.min_level == lod.max_level`) et dont les filtres min et mag sont égaux : échantillonnage à LOD constante, sans requête de taille, dérivées, log2 ni lecture du biais. Champ `lod_free` | Le sampler borne toute LOD à ce niveau et le choix min/mag ne change pas le filtre : mêmes texels, mêmes poids (spécification Vulkan) |
+| Coupures par transferts (E16) | `vk_texture_runtime` (`NoteTransferSplit`), `vk_render_manager` (`RendersInto`) | Champs `xfer_drawn` (le transfert lit une cible de la passe ouverte) et `xfer_other` (il lit une autre surface : candidat au prologue) | Mesure seulement |
 
 **Projections A18 Pro pour MK7 à ×10 (modèle du journal, non mesurées).**
 - Étendue dessinée : passes de l'écran du bas réduites de 416 à 320 lignes, ≈ 2,46 Mpx × 14 o ≈ 34 Mo par passe,
@@ -517,35 +541,54 @@ Effet cumulé : `rbstress` ×10 `proj_ms` 20,58 → 19,26 (−6,4 %) ; dispositi
   fragments ombrés ; l'élimination des surfaces cachées d'Apple peut retirer tous les fragments opaques masqués,
   quel que soit l'ordre. Sur les ≈ 10 ms d'ombrage projetés à ×10, l'ordre de grandeur va de −0,6 à −4 ms selon
   le recouvrement réel de MK7 (inconnu).
-- Total : ≈ 22 ms projetés à froid → ≈ 17–20 ms. ×10 à 60 i/s n'est pas atteint par cette série seule ; sous
+- Second tour (projection, non mesurée) : E10 retire ≈ 134 Mo par reprise de la passe du haut à ×10 (0,1–0,4
+  envoi et 0,02–0,17 création de surface par image dans le journal de MK7) : ≈ 0,3–1,2 ms ; E14 rend à MK7 la
+  réduction de la passe du bas d'E08 (≈ 27 Mo, ≈ 0,6 ms) qu'E08 seul ne lui donnait pas ; E15 dépend de la part
+  de textures à un seul niveau dans MK7 (`lod_free`) ; E11 allège le CPU (écritures de descripteurs −97 %) et
+  supprime la croissance des pools de descripteurs au départ de la course (à-coup de 95 ms dans le journal, en
+  partie lié aux 7 créations de pools : à confirmer).
+- Énergie (projection) : −161 Mo/image sur mk7d ×10, soit −9,7 Go/s de trafic mémoire à 60 i/s, de l'ordre de
+  −0,3 à −0,5 W de DRAM à 35–50 pJ/octet.
+- Total : ≈ 22 ms projetés à froid → ≈ 15–20 ms selon le recouvrement réel de MK7 (élimination des surfaces
+  cachées), son pochoir et ses envois ; ×10 à 60 i/s n'est atteint que dans le haut de la fourchette favorable ; sous
   `thermal=2` le même travail coûte jusqu'à +44 % (mesure IPA 855).
 
 **Pistes laissées, avec leur raison.**
-- *Envois de texture en milieu de passe* (0,3–0,6 passe en trop chez MK7, ≈ 148 Mo à ×10 par reprise) :
-  mécanisme exact identifié (prologue enregistré juste avant le début de la passe, pour les images ni attachées
-  ni lues depuis le début de la passe ; ou second tampon de commandes soumis en premier pour les images non
-  touchées depuis la dernière soumission), mais il modifie l'ordonnanceur ; attendre `resumed` et `split_upload`
-  sur l'iPhone pour savoir si c'est bien la cause.
-- *Profondeur compressée* : un plan de pochoir virtuel permettrait de servir la surface en D32F seul (sans
-  `PixelFormatView`, donc compressible) ; coût : des variantes de pipelines par format, donc des compilations au
-  premier passage.
+- *Transferts en milieu de passe* (E13 du conseiller guidé) : une copie ou un blit qui ne lit rien de ce que la
+  passe a dessiné et n'écrit rien de ce qu'elle a lié pourrait aller dans le prologue (≈ 134 Mo par coupure
+  évitée à ×10) ; seuls les deux transferts d'écran de MK7 sont connus et ils lisent la surface que la passe
+  vient de dessiner. Non fait sans preuve : `xfer_other` (E16) dira si les 0,2–0,5 transferts en trop de MK7
+  lisent une autre surface.
 - *Transfert de l'écran du bas différé jusqu'à la composition* (≈ 33 Mo à ×10) et *composition directe par le
   frontend* (≈ 25 Mo) : changements d'interface ou de suivi des dangers trop larges pour le gain.
-- CPU, JIT, synchronisation, pipelines : rien à gagner pour ×10 d'après le journal (GPU limitant, aucune
-  compilation ni vidage en course, aucune attente active) ; nombre d'instructions ARM64 par instruction invitée non
-  mesuré dans cette session (aucun environnement d'exécution arm64 disponible).
+- *CPU, JIT, synchronisation* : le GPU limite (journal : GPU 17,7–24,4 ms, CPU d'émulation 4,8–6,1 ms, attente
+  du fil Vulkan à `TickFrame` 1,3–1,4 ms). Plus de parallélisme CPU/GPU ne relève pas le débit tant que le GPU
+  limite ; l'attente de `TickFrame` protège le ramassage des surfaces retirées. JIT arm64 : la séquence d'accès
+  mémoire est déjà de 5 instructions en ligne (table de pages, sans appel) ; les pistes restantes ont été
+  écartées pour de bonnes raisons (table à décalage absolu : −1 instruction par accès mais +8 Mio par
+  processus ; fastmem : miroir de 4 Gio et gestionnaire d'exceptions indisponible ; cache non saturé ; liaison
+  de blocs, pile de retour et répartition rapide actives). E12 donnera sur iPhone les octets ARM64 par
+  instruction invitée pour choisir une optimisation mesurée plutôt que supposée.
+- *Profondeur compressible* (plus gros levier restant côté appareil) : servir une surface D24S8 dont le pochoir
+  est virtuel par une image D32F seule (sans `PixelFormatView`, donc compressible sans perte par le GPU Apple),
+  recopiée dans l'image D32F + S8 dès qu'un dessin écrit le pochoir ou qu'un autre usage la lit. ≈ 1,5–2 ms à
+  ×10 si MK7 n'écrit jamais son pochoir et si la compression divise par 2–3 le trafic de profondeur. Non fait :
+  invisible sur lavapipe (aucune compression), variantes de pipelines au format D24 compilées en course à la
+  première session, nombreux chemins de copie ; `stencil_virtual` et `stencil_dropped` du prochain journal
+  disent d'abord si MK7 y a droit.
 
 **Vérifié pour la septième série (30 novembre–1ᵉʳ décembre 2026, hôte Linux x86-64, 2 cœurs partagés).**
-- Correctif régénéré (`git diff --abbrev=7`) à chaque expérience gardée ; la version finale, appliquée à l'archive
-  rc5 vierge (SHA-256 contrôlé), redonne exactement l'arbre compilé : 58 fichiers, +3258/−243,
-  `fcd0a7baec29d5ac88ca0547fd90fe9d2440f3fb92e68480a270c8d4b4b3ad41` ; en-tête ABI inchangé (`84c59f24…`).
+- Correctif régénéré (`git diff --abbrev=7`) à chaque expérience gardée ; la version finale, appliquée à l'arbre rc5
+  de base, redonne exactement l'arbre compilé (`diff -r` vide) : 59 fichiers, +3678/−289,
+  `bc814b86304f35a20c274cc5d3b4c3b03fa5834a32629c0f8c6175f81941ea30` ; en-tête ABI inchangé (`84c59f24…`).
+  Fichiers du backend arm64 de Dynarmic (E12) vérifiés en syntaxe avec le compilateur croisé aarch64.
 - Compilation hôte complète d'`azahar_libretro` (clang 18, `-Wall -Werror` du projet) après chaque expérience ;
   fichiers changés vérifiés avec `-DIOS` (syntaxe, mêmes options).
 - Banc : 35 charges, images et son identiques sur toutes les charges déterministes à chaque étape ; deux exécutions
   de la base identiques une fois alignées.
 
-Non vérifié : compilation iOS (aucun push : le job `source-cores` la fera au prochain envoi), image, FPS,
-mémoire et chaleur sur iPhone ; égalité de `[[position]].z` et de la profondeur rasterisée sur l'A18 Pro
+Non vérifié : image, FPS, mémoire et chaleur sur iPhone (la compilation iOS est faite par le job `source-cores`
+du commit qui livre cette série) ; égalité de `[[position]].z` et de la profondeur rasterisée sur l'A18 Pro
 (garantie par la spécification, à confirmer par capture) ; jeux commerciaux, sauvegardes, fermeture et reprise.
 
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
@@ -565,8 +608,10 @@ mémoire et chaleur sur iPhone ; égalité de `[[position]].z` et de la profonde
    `composition filter=`, les lignes `[rb-jit] azahar cpu` (`full`, `compile_ms`, `dispatch_per_s`), `thermal=` et
    `footprint=` des lignes `system:`, les champs de la septième série (`draws`, `fs_depth`, `stencil`,
    `alpha_test`, `fs_scissor`, `resumed`, `split_upload`, `split_surface`, `split_other`, `stencil_virtual`,
-   `stencil_dropped`, `stencil_materialized`, `stencil_splits`, `trimmed`, `trim_mpx`, `trim_splits`) ; noter à
-   l'oreille tout craquement audio.
+   `stencil_dropped`, `stencil_materialized`, `stencil_splits`, `trimmed`, `trim_mpx`, `trim_splits`, et du second
+   tour : `hoisted_uploads`, `hoisted_inits`, `held_chunks`, `desc_reused`, `lod_free`, `xfer_drawn`, `xfer_other`),
+   les lignes `[rb-jit]` (`guest_insts`, `bytes_per_guest_inst`) et la présence de `Run out of pools` au départ de
+   la course ; noter à l'oreille tout craquement audio.
 5. 60 images/s à 10× : `fps` ≥ 59,5, `frame_ms_p95` ≤ 17,5 et `p99` ≤ 20 sur les trois fenêtres, `direct` = 600,
    `disp=2400x4000/2400x3200` et `disp_scale=10`, sans montée de `thermal` au-delà de 1.
 6. Lecture : `gpu_ms` proche du temps d'image avec `fence_wait_ms` élevé = GPU ; `cpu_ms` proche de 16,7 = fil
@@ -581,7 +626,12 @@ mémoire et chaleur sur iPhone ; égalité de `[[position]].z` et de la profonde
    ≈ 1,6 à ×8 (2,5 à ×10) et `trim_splits` = 0 = passes réduites à l'étendue dessinée, `rt_mpx` en baisse
    d'autant ; `stencil_dropped` > 0 avec `stencil` = 0 = pochoir de MK7 ni chargé ni écrit, `stencil_virtual` = 0
    = le plan n'est jamais devenu virtuel (aucun effacement complet ni envoi uniforme) ; `stencil_materialized` et
-   `stencil_splits` proches de 0.
+   `stencil_splits` proches de 0. Second tour : `split_upload` ≈ 0 et `hoisted_uploads` ≈ l'ancien `split_upload`
+   = les envois ne coupent plus les passes ; `passes` en baisse d'autant ; `desc_reused` ≈ 2 × `draws` = presque
+   aucun ensemble de descripteurs réécrit, plus de `Run out of pools` ; `trimmed` ≈ 1 par image avec `trim_splits`
+   = 0 = passe du bas réduite à ses 320 lignes (E14) ; `lod_free` / `draws` = part des échantillonnages sans calcul
+   de LOD ; `xfer_other` > 0 = transferts qui pourraient passer dans le prologue (piste E13) ; `stencil_dropped`
+   ≈ `passes` = la profondeur pourrait être servie en D32F compressible (piste suivante).
 7. Contrôle d'image : HUD, carte de l'écran du bas, ombres, menus, écran tactile (toucher au bord et au centre),
    rotation ; comparer une capture ×10 avant/après (composition linéaire attendue : contours lissés, plus de
    pixels sautés ; la septième série ne doit changer aucun pixel) ; un ou deux autres jeux 3DS (ombres PICA,
