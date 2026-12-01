@@ -204,8 +204,7 @@
   "build-utils/melonx/adapt_host_constraint_adaptive.py",
   "build-utils/melonx/adapt_guest_wait_attribution.py",
   "build-utils/melonx/adapt_bindless_delta_pages.py",
-  "build-utils/melonx/adapt_pool_id_occupancy.py",
-  "build-utils/melonx/adapt_tracking_page_granularity.py"
+  "build-utils/melonx/adapt_pool_id_occupancy.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
