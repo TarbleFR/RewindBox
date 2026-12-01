@@ -64,6 +64,18 @@ presented as new again. The complete earlier editorial inventory remains in
   bench; iPhone frame rate, heat and battery are not measured yet. Target:
   private IPA 866.
 
+- **S2Arm engine 0663-0709 (`145b20b0`, pin `64aabeb5`):** an experiment loop on
+  the IPA 859 logs: lighter NVN recording on the CPU, fewer texture registry walks
+  and views remade, depth copies kept across queue waits, empty queue resumes
+  skipped, no Objective-C call under the sharing-table lock in the periodic memory
+  line, released guest pages zeroed without a flash read, and the fixes of four
+  independent reviews. Frame generation (MetalFX interpolation) is on by default
+  in the Switch 2 settings and engages only when a game runs at its own target
+  cadence (not in the three logged games); display rate Automatic / 60 Hz /
+  120 Hz. Host work indices only; iPhone frame rate, heat and battery are not
+  measured. Target: private IPA 867, which also carries the MeloNX Core of phases
+  9 to 12 (`f32131dc`) and the Azahar series 8 libretro collection.
+
 ## Latest private deliveries
 
 - **IPA723:** run `42878187148`, [receipt](../evidence/rewind723/delivery.json).
