@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "build": 866,
-  "status": "draft",
+  "status": "frozen",
   "note": "Private IPA 866, based on verified IPA 862. Changes: the libretro collection (DeSmuME series 8, source ea3835fc: span kernel specialised per case, a put-off render started as soon as the last one ends, rasterizer cores by load; Azahar series 7 of IPA 864 rebuilt from the same pins), and the MeloNX Core pinned at dc1799b4 (01eb34f0, phase 8), carried because the MeloNX pin of the checkout is the one the recipe installs. Every other component is kept with its pin; S2Arm 0662 stays source only. Flutter and native groups not run.",
   "s2armAsyncPSOTestDefault": true,
   "components": {
@@ -21,7 +21,7 @@
       "packaging": "build-utils/melonx/package_runtime.py",
       "image": "Frameworks/MeloNXCore.framework/MeloNXCore",
       "producerRoute": ".github/workflows/melonx-core.yml",
-      "pinSha256": "43b35408d2fa446b2fe18c3fd962e94bcbe127cad70e917f7e9c0832497c8505"
+      "pinSha256": "9de0b53c9804f39c1d6fcfb047af47970037c770b17a9b791cc8605f5b44d5b5"
     },
     "dolphin": {
       "mode": "retain",
@@ -583,7 +583,7 @@
       {
         "commit": "01eb34f056bb5b68a2329d308bc104d45c0d8deb",
         "subject": "MeloNX: IPA 861 levers on priorities, descriptors, array re-sends and render-thread wakes [melonx-dma-core]",
-        "role": "sourceOnly",
+        "role": "reviewed",
         "productPaths": 12
       },
       {
@@ -591,25 +591,91 @@
         "subject": "chore(delivery): prepare private IPA 864 with Azahar series 7 [skip ci]",
         "role": "recipe",
         "productPaths": 0
+      },
+      {
+        "commit": "ebd958ac6d5d462df1051335c57af84e36c62f77",
+        "subject": "[ipa-delivery:864] build(delivery): request the private IPA 864 delivery",
+        "role": "recipe",
+        "productPaths": 0
+      },
+      {
+        "commit": "dc1799b456d2d7bcc36f421c302742cdb890ea1a",
+        "subject": "build: pin MeloNX Core 01eb34f0 (run 46566224738, phase 8 levers from the IPA 861 analysis) for IPA 865 [skip ci]",
+        "role": "recipe",
+        "productPaths": 0
+      },
+      {
+        "commit": "ea3835fc05add81f9e3c2ca257123daf7fba0c79",
+        "subject": "DeSmuME: kernel specialised per case, a put-off render started as soon as the last one ends, rasterizer cores by load [libretro-source-cores]",
+        "role": "reviewed",
+        "productPaths": 3
+      },
+      {
+        "commit": "0af404c43ca2b4ab92500a645c7f1555b82a7e3a",
+        "subject": "chore(delivery): prepare private IPA 865 with the MeloNX Core of phase 8 [skip ci]",
+        "role": "recipe",
+        "productPaths": 0
+      },
+      {
+        "commit": "e582eef0d0a76dbc463a4a393d36d3e557126d6d",
+        "subject": "[ipa-delivery:865] build(delivery): request the private IPA 865 delivery",
+        "role": "recipe",
+        "productPaths": 0
+      },
+      {
+        "commit": "02186e3f9f953141f6e2e2b125b5ff24a0407dd2",
+        "subject": "chore(delivery): prepare private IPA 866 with DeSmuME series 8 [skip ci]",
+        "role": "recipe",
+        "productPaths": 0
       }
     ],
-    "deferred": {
-      "01eb34f056bb5b68a2329d308bc104d45c0d8deb": [
-        "build-utils/melonx/adapt_array_bind_dedup.py",
-        "build-utils/melonx/adapt_constraint_release_priority.py",
-        "build-utils/melonx/adapt_descriptor_first_pool.py",
-        "build-utils/melonx/adapt_descriptor_set_trim.py",
-        "build-utils/melonx/adapt_queue_global_priority.py",
-        "build-utils/melonx/adapt_render_wake_batching.py",
-        "build-utils/melonx/dma-core-contract.json",
-        "build-utils/melonx/dma-core-plan.json",
-        "build-utils/melonx/prepare_embedded.py",
-        "native/melonx/EmbeddedGraphicsSettings.cs",
-        "test/melonx_adapter_control.py",
-        "test/melonx_dma_core_contract_test.py"
-      ]
-    },
+    "deferred": {},
     "effective": {
+      "build-utils/melonx/adapt_array_bind_dedup.py": {
+        "mode": "100644",
+        "gitBlob": "2055830693599a73b6f0962815057636ef988098",
+        "sha256": "1956ea9fdd1af1df6693bdcfce3d703642ec648a5fd556e717b486792f40bbd0"
+      },
+      "build-utils/melonx/adapt_constraint_release_priority.py": {
+        "mode": "100644",
+        "gitBlob": "69a5b4d5c1ffe6c878e88ec3baa0d2c50b692f81",
+        "sha256": "3797cd893430d15dbd621e27f379cc677d57b3191041f4e55fe25318fd85ce2c"
+      },
+      "build-utils/melonx/adapt_descriptor_first_pool.py": {
+        "mode": "100644",
+        "gitBlob": "7de1c0831297e46f934ac1cf81c9b9c836256761",
+        "sha256": "43c3efbd110b0d31f3d421cbe399793b443ea98edac9f772e1ceacca209e1040"
+      },
+      "build-utils/melonx/adapt_descriptor_set_trim.py": {
+        "mode": "100644",
+        "gitBlob": "4a10fdb5a7420cde738f02b8bce4438811636e55",
+        "sha256": "a4b32d45d04eb7ba51acdd91906f0fd7567e394e0a0c86fb8b0700cdb30988ae"
+      },
+      "build-utils/melonx/adapt_queue_global_priority.py": {
+        "mode": "100644",
+        "gitBlob": "c309ff8cf5fc6b5751a429297610de58ef234f30",
+        "sha256": "6bd0b760f2e20987ba0cdf98f0dc9cd114e8fb2f1fb6e2b1615b86fc80a6e99d"
+      },
+      "build-utils/melonx/adapt_render_wake_batching.py": {
+        "mode": "100644",
+        "gitBlob": "d3991f7dab5ce5ac45379f6ded1cb5f3b79a3e3e",
+        "sha256": "dacdf92470d322a3c718dc7055750ffba0600bca46019fdff79b7faab766c111"
+      },
+      "build-utils/melonx/dma-core-contract.json": {
+        "mode": "100644",
+        "gitBlob": "7eea5f6c77006b07b114bba63515dfa6293ee262",
+        "sha256": "03414b501b998e3dc36dde485ba0f43bccee70151b8f642945e95804b5f4d9c3"
+      },
+      "build-utils/melonx/dma-core-plan.json": {
+        "mode": "100644",
+        "gitBlob": "3f0688e34269ebbc431af608c7ea93d4868c3522",
+        "sha256": "584523e62db3f6238d9041c1cf18f3f2d90ac9f90281f06cc5ba563466e8526b"
+      },
+      "build-utils/melonx/prepare_embedded.py": {
+        "mode": "100644",
+        "gitBlob": "8ef15e0fe89f745f342f7b2b3d3a2b55a4b7fe9f",
+        "sha256": "a189b4db17d5b760379f3e472497f181fc7e6def481339b2db4e9cb52666a9da"
+      },
       "native/azahar/README.md": {
         "mode": "100644",
         "gitBlob": "87606fdab7c6f7199efdbc090ca37ecf50ac7c40",
@@ -624,6 +690,36 @@
         "mode": "100644",
         "gitBlob": "e56a4c4dbae7048d6a66824b8535008e3d686f82",
         "sha256": "9a09e9c4c786942fa93f8faa86dea52d210577e5a83f14852136dd43b1cc7e08"
+      },
+      "native/desmume/README.md": {
+        "mode": "100644",
+        "gitBlob": "8bd030e623abb15c3480ee22b1a771805a7e4c84",
+        "sha256": "ecf769f7c81b2516c78c0ca50bc4303e19c2d2208961100eced323b81371f803"
+      },
+      "native/desmume/arm64-jit-abi.patch": {
+        "mode": "100644",
+        "gitBlob": "81129f25703c50a43e156e2687ec796ab4cee719",
+        "sha256": "0345df85b3e38763c003c2f4daa2c0a42a98bf4458cf59e0cf4013bb0f3990c7"
+      },
+      "native/desmume/source.json": {
+        "mode": "100644",
+        "gitBlob": "c9cf57612959f7d9dd9340892c26745185b0b0ae",
+        "sha256": "58728ef6b50de849246cdaeb9bd65a15a773616cec33c56fe5c005256925a4e8"
+      },
+      "native/melonx/EmbeddedGraphicsSettings.cs": {
+        "mode": "100644",
+        "gitBlob": "5cf20c597959f1001d077fecf4078e63978ad203",
+        "sha256": "2fbaf813c1fa8abb832a26c5d31600ff367f3836cc4a21ecf7178b1eaed5520a"
+      },
+      "test/melonx_adapter_control.py": {
+        "mode": "100644",
+        "gitBlob": "62da3d7c9978df0c3dd2358aeb4e2ec8a14ce807",
+        "sha256": "f0fdbb869a1c3cf53bdc3467cc9d819fbff0321af2091a0a630713578b82c8d6"
+      },
+      "test/melonx_dma_core_contract_test.py": {
+        "mode": "100644",
+        "gitBlob": "86b0f7bd0f273b63a7a81183913261f36b5129e1",
+        "sha256": "02c137de4c68283505bd4adf1676e9c3d836f304be03552e5274bae98cb5f61c"
       },
       "tools/azahar_bench/build_host.sh": {
         "mode": "100755",
@@ -747,29 +843,8 @@
         "gitBlob": "d9d9eebd0b5f280598442a336aaf958cc9d033b6",
         "sha256": "9e491611b6146032815aac0b8934e6edbdbc14e2f817350c006e7e8541773b97"
       },
-      "build-utils/melonx/adapt_array_bind_dedup.py": null,
-      "build-utils/melonx/adapt_constraint_release_priority.py": null,
-      "build-utils/melonx/adapt_descriptor_first_pool.py": null,
-      "build-utils/melonx/adapt_descriptor_set_trim.py": null,
-      "build-utils/melonx/adapt_queue_global_priority.py": null,
-      "build-utils/melonx/adapt_render_wake_batching.py": null,
-      "build-utils/melonx/dma-core-contract.json": {
-        "mode": "100644",
-        "gitBlob": "bb79c2eef2c5e4407b5a92fba0efb7a7cfa49e3f",
-        "sha256": "13a944f5f5a4a8ce70cf0767c8c012436dfd88db208d2e93ede0aa964c7cdaa1"
-      },
-      "build-utils/melonx/dma-core-plan.json": {
-        "mode": "100644",
-        "gitBlob": "380cfb07d99446e995447f650b555c35c9c37d90",
-        "sha256": "f2e190b6bc82e5b75eb888bee2879c9d95d96a5053ba2fcea70ee65bc6e6b540"
-      },
       "build-utils/melonx/metal-archive/README.md": null,
       "build-utils/melonx/metal-archive/moltenvk-v1.4.2-binary-archives.patch": null,
-      "build-utils/melonx/prepare_embedded.py": {
-        "mode": "100644",
-        "gitBlob": "d65f5d422194f313842f4036e59981f2e9dfae88",
-        "sha256": "1e147a2a20b934c78693b1b9628ed723254183bbc1eaeb98e9058646415b125d"
-      },
       "build-utils/s2arm/engine/README.md": {
         "mode": "100644",
         "gitBlob": "55f8794577d67391f781805efb9d711ed13affc9",
@@ -939,26 +1014,11 @@
       "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-29.json.gz": null,
       "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-30.json.gz": null,
       "native/enhancements/catalogue/r/2026-11-17T1313Z.50379e12bf9d/shards/rpcs3-31.json.gz": null,
-      "native/melonx/EmbeddedGraphicsSettings.cs": {
-        "mode": "100644",
-        "gitBlob": "0ac22568faaad5060cb915660bfd1a3d21f2e9d9",
-        "sha256": "f06e122086bcd5991f9693b34e9cc35430dde3e10c72696685e9ec1c47758a5c"
-      },
       "source.json": null,
       "test/actions_cleanup_test.py": {
         "mode": "100644",
         "gitBlob": "b45856faaeaea9078ae6f1fab4f4dc420b3c2704",
         "sha256": "3436f073837177c60de87fa823bcd4c46a3f06e78e06636713ac7daa2d4b78b0"
-      },
-      "test/melonx_adapter_control.py": {
-        "mode": "100644",
-        "gitBlob": "dc46ebc6012d7cf7bd9fb33c9fcc69d3bc947be3",
-        "sha256": "c96b70e980f2de2c8e7e62898e2e5533ac4d3be3874b4b2b40f83d3c93316d5c"
-      },
-      "test/melonx_dma_core_contract_test.py": {
-        "mode": "100644",
-        "gitBlob": "bfc3da037ebab5657e21417a0878ba8410bb0730",
-        "sha256": "e035658ea831250587142584ba7a7c35cda9cde11ab3190e4b0904ab259b89d5"
       },
       "test/melonx_metal_binary_archive/generate_shaders.py": null,
       "test/melonx_metal_binary_archive/metal_probe.mm": null,
@@ -967,8 +1027,8 @@
       "test/melonx_metal_binary_archive/run_probe.py": null,
       "test/melonx_metal_binary_archive/shaders.spvz": null
     },
-    "effectiveDigest": "353a49df3f8bc6cd7a7f7a6b07a10f495d3dc48131cbc425753b256b5ed43b9f",
-    "productFiles": 10275,
+    "effectiveDigest": "f2309e7cc26a4e7bfcf6372a0bc218acba9a84bee37cd029b98bf3176bc6a419",
+    "productFiles": 10281,
     "embeddedRecipeInputs": {
       "LICENSE.md": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
       "NOTICE.md": "a2d36ebd22e3fab28d6caa75484d992feedddb8a11663b9189a6cb94d4bfc094",
@@ -1006,8 +1066,8 @@
       "docs/licenses/rpcs3-wiki-2026-10-28.md": "6ae6c89711313c17a0f4585b02760688b75114dd76e6e994a40d9acdaadaf075",
       "docs/retroarch-rollback-2026-10-08.md": "0d76d77ba6e51bfeda4c84388cf0fa8eb25af3c221943a4d41999a6692eeea0c"
     },
-    "freezeCommit": "f8364797c08d4c06424010b1a8fd5c57ff7eaac9",
-    "freezeTree": "afee0404bc66c27bccc79d26ffe2d831ed24e618",
+    "freezeCommit": "02186e3f9f953141f6e2e2b125b5ff24a0407dd2",
+    "freezeTree": "fe72313aafdd58e691a1d632fa1a8d5995db15eb",
     "baseEffectiveDigest": "de8f2683e1a714708e46a5ea06d45a18affc706e6f9fedd833f1d17f09ae987f",
     "inheritedDeferredPaths": [
       "build-utils/maintenance/actions-cleanup-2026-11-10-followup.json",
@@ -1365,7 +1425,6 @@
       "Frameworks/DolphinCore.framework/DolphinCore": "17c4eab1de0b93412d05ccbab7e77b92b189bc2d2c51ce7768324cd35f18d78c",
       "Frameworks/MeloNXAvCodec.framework/MeloNXAvCodec": "cad556ba3651eece2068166f1fb61671d33d56ff68444475865a0055d316c01d",
       "Frameworks/MeloNXAvUtil.framework/MeloNXAvUtil": "15acad8827f4dc80c453647c5196c91e393c8eb52e3f6367d1838454f7dee1c9",
-      "Frameworks/MeloNXCore.framework/MeloNXCore": "18fd39395fc71914a377fe340c0df27b6ca4a16cb6422a003bb441a5d00d4f6d",
       "Frameworks/MeloNXJitSupport.framework/MeloNXJitSupport": "b85104bbc6e7464cd949b1cbf51989b6c3d6af16bddc10c33728cacca043700e",
       "Frameworks/MeloNXMoltenVK.framework/MeloNXMoltenVK": "ea81c0e4728457b9e2fa6faf6360232467bda505f5f2c3927376fe7535083aac",
       "Frameworks/MeloNXMoltenVKStandalone.framework/MeloNXMoltenVKStandalone": "38fd2da5cac56fe93580a021008837cf1e72d93a19cfd12263f2a92f0de658d8",
@@ -1376,7 +1435,6 @@
       "Frameworks/XeniaCore.framework/XeniaCore": "d143b5a10f7a98dd37154ad1bb5885991eed153cde6565101a4d145cba197eb1",
       "Frameworks/a5200_libretro.framework/a5200_libretro": "cfa6fedeb2b2ae954565491f0e103c67d62c0168edf3480fc08a301a9ca1a19b",
       "Frameworks/ardens_libretro.framework/ardens_libretro": "5b1b62c69036580263c57d482cb8be16faa793a42614b556b5a32c7ff08ababc",
-      "Frameworks/desmume_libretro.framework/desmume_libretro": "1b28cff856be7da092ff4c9b7f7332b0f8e22444f79683c8578d421086bb43d5",
       "Frameworks/fbneo_libretro.framework/fbneo_libretro": "18102405bbe565cbba25fc822871ba87bee1db7dda5cf1da02302f6904ce5aec",
       "Frameworks/freechaf_libretro.framework/freechaf_libretro": "fd60db6eac893840535a18cf3e025730a5682814120f4aacf339f437c37aab1c",
       "Frameworks/freeintv_libretro.framework/freeintv_libretro": "dcccda5d6ca628c30dea61694cbe3115f4d35e04eef1615875b69ed02d15b9c1",
@@ -1411,7 +1469,15 @@
       "Frameworks/uzem_libretro.framework/uzem_libretro": "ae053a29eff0b1490f7cedd6af8a79d0df45950ef71fd604a93703ceaa039d93",
       "Frameworks/wasm4_libretro.framework/wasm4_libretro": "41dec5ccf2fdb0153db049f027424f42993ae0c83df61e4bd1db24b0cf9a4dde"
     },
-    "replacedFingerprints": {},
+    "replacedFingerprints": {
+      "Frameworks/MeloNXCore.framework/MeloNXCore": "edf853c561b74494585ab4bb07264b40bacea73370c3df414cb2534c8c2a5847"
+    },
     "derivedMustChange": []
+  },
+  "frozen": {
+    "at": "2026-12-01T04:22:30Z",
+    "commit": "02186e3f9f953141f6e2e2b125b5ff24a0407dd2",
+    "tool": "standard_delivery.py freeze",
+    "inCI": false
   }
 }
