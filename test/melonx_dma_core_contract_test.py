@@ -149,6 +149,7 @@ from adapt_host_constraint_adaptive import BASELINE as P10_HOST_CONSTRAINT_ADAPT
 from adapt_guest_wait_attribution import BASELINE as P10_GUEST_WAIT_ATTRIBUTION  # noqa: E402
 from adapt_bindless_delta_pages import BASELINE as P11_BINDLESS_DELTA_PAGES  # noqa: E402
 from adapt_pool_id_occupancy import BASELINE as P11_POOL_ID_OCCUPANCY  # noqa: E402
+from adapt_pool_pages import BASELINE as P12_POOL_PAGES  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -467,7 +468,9 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # Phase 11: the bindless arrays' delta state in pages (its file changed already).
            set(P11_BINDLESS_DELTA_PAGES) |
            # Phase 11: the texture pools' id occupancy (diagnostics only) (its files changed already).
-           set(P11_POOL_ID_OCCUPANCY))
+           set(P11_POOL_ID_OCCUPANCY) |
+           # Campaign 12: the texture and sampler pools' items and descriptor copies in pages (every title) (its files changed already).
+           set(P12_POOL_PAGES))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -844,8 +847,9 @@ if not args.helpers_only:
     # IPA 854 phase 2: the three array set commands, the memory tracker and the texture group handle (156).
     CHANGES.update({'src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs', 'src/Ryujinx.Graphics.GAL/Multithreading/Commands/ImageArray/ImageArraySetImagesCommand.cs', 'src/Ryujinx.Memory/Tracking/MemoryTracking.cs', 'src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetTexturesCommand.cs', 'src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetSamplersCommand.cs'})
     # IPA 856 (phase 4): BufferModifiedRangeList.cs (adapt_guest_flush_wait_attribution) (157). IPA 861: PipelineLayoutCache.cs
-    # (adapt_descriptor_set_trim) (158). ThreadedHelpers.cs (adapt_render_wake_batching) (159).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 159 and
+    # (adapt_descriptor_set_trim) (158). ThreadedHelpers.cs (adapt_render_wake_batching) (159). Campaign 12: Pool.cs
+    # (adapt_pool_pages) (160).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 160 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1086,7 +1090,9 @@ if not args.helpers_only:
                                                      # (every title).
                                                      'build-utils/melonx/adapt_bindless_delta_pages.py',
                                                      # Phase 11: the texture pools' id occupancy (diagnostics only)
-                                                     'build-utils/melonx/adapt_pool_id_occupancy.py'} and
+                                                     'build-utils/melonx/adapt_pool_id_occupancy.py',
+                                                     # Campaign 12: the texture and sampler pools' items and descriptor copies in pages (every title)
+                                                     'build-utils/melonx/adapt_pool_pages.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1181,7 +1187,8 @@ if not args.helpers_only:
     # members already.
     # Phase 11: adapt_bindless_delta_pages joins them (319); its file is a member already.
     # Phase 11: the texture pools' id occupancy (diagnostics only): adapt_pool_id_occupancy joins them (320).
-    check(len(frozen['preparationInputs']) == 320 and len(frozen['preparedMembers']) == 251, 'Wrong final composition')
+    # Campaign 12: the texture and sampler pools' items and descriptor copies in pages (every title): adapt_pool_pages joins them (321).
+    check(len(frozen['preparationInputs']) == 321 and len(frozen['preparedMembers']) == 251, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
