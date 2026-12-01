@@ -2807,7 +2807,7 @@ index 3020f61..ba07f26 100644
      vk::Sampler nearest_sampler;
  
 diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
-index 6b753b8..2f31634 100644
+index 6b753b8..9162684 100644
 --- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 +++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 @@ -16,7 +16,9 @@
@@ -2936,7 +2936,8 @@ index 6b753b8..2f31634 100644
 +    // the draw rectangle staying the scissor (RenderManager::BeginRendering).
 +    // RewindBox: the stencil plane of a D24S8 target holding one value is cleared on load and
 +    // stored only when a draw writes it (Surface::stencil_virtual). A draw that writes it makes the
-+    // plane real; one written in the last 120 frames is stored from the start of the pass.
++    // plane real; once any draw wrote it on this surface, it is stored from the start of every
++    // pass (at most one extra pass per surface, never a spike when a game resumes stencil writes).
 +    StencilPlan stencil_plan{};
 +    if (framebuffer->depth_id && framebuffer->Samples() == 1) {
 +        Surface& depth_surface = res_cache.GetSurface(framebuffer->depth_id);
@@ -2944,11 +2945,10 @@ index 6b753b8..2f31634 100644
 +            const bool writes = pipeline_info.state.depth_stencil.stencil_test_enable &&
 +                                pipeline_info.dynamic_info.stencil_write_mask != 0;
 +            if (depth_surface.stencil_virtual) {
-+                const bool recent = depth_surface.stencil_write_frame != 0 &&
-+                                    frame_counter - depth_surface.stencil_write_frame < 120;
++                const bool written_before = depth_surface.stencil_write_frame != 0;
 +                stencil_plan = StencilPlan{
 +                    .virtual_plane = true,
-+                    .store = writes || recent,
++                    .store = writes || written_before,
 +                    .writes = writes,
 +                    .value = depth_surface.stencil_value,
 +                };
@@ -5024,7 +5024,7 @@ index 62c577d..9a64b1a 100644
      using TextureConfig = VideoCore::SamplerParams::TextureConfig;
  
 diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.h b/src/video_core/renderer_vulkan/vk_texture_runtime.h
-index b10fd4d..899ac4b 100644
+index b10fd4d..54e1f00 100644
 --- a/src/video_core/renderer_vulkan/vk_texture_runtime.h
 +++ b/src/video_core/renderer_vulkan/vk_texture_runtime.h
 @@ -4,7 +4,11 @@
@@ -5156,7 +5156,7 @@ index b10fd4d..899ac4b 100644
 +    /// partly writes the image outside a render pass.
 +    mutable bool stencil_virtual{};
 +    u8 stencil_value{};
-+    u64 stencil_write_frame{}; ///< RasterizerVulkan frame of the last draw writing the stencil
++    u64 stencil_write_frame{}; ///< RasterizerVulkan frame of the last draw writing the stencil (0: none)
  };
  
  class Framebuffer : public VideoCore::FramebufferParams {
