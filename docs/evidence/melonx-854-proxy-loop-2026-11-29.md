@@ -1291,7 +1291,7 @@ hôtes sur le code de production préparé. Les 33 essais, leur statut et leur p
 - **CPU** : le `<MainThread>` du jeu est limité par son propre code (149–167 échantillons sur 300 dans le JIT) et attend un
   cœur ; le fil GPU attend le jeu 49–69 % du temps.
 
-### 13.2 Changements retenus (compilés sur l'hôte, build-smoke à suivre)
+### 13.2 Changements retenus (cœur `fc293b82`, build-smoke réussi, épinglé)
 
 1. **`adapt_host_constraint_adaptive`** (tous titres, `"hostFrameConstraintAdaptive"` vrai par défaut) : les fils hôtes de
    rendu et GPU ne prennent leur contrainte de temps Mach que lorsqu'ils sont l'étage saturé (deux contrôles de 500 ms sous
@@ -1319,6 +1319,8 @@ GPU ne compte que son attente des commandes du jeu (bloqué sur le fil de rendu,
 
 Intégration : préparation complète depuis l'amont vierge identique au candidat, `Ryujinx.Library` compilé, répartition
 générée des appels système inchangée, contrat 566 contrôles (318 entrées, 251 membres), ordre 181 appels.
+Build-smoke [run 46664860450](https://github.com/TarbleFR/RewindBox/actions/runs/46664860450) réussi (deux sessions invitées
+sur simulateur) ; épinglage `dma-core-pin.json` : artefact 15498505351 (`ef2ee72b…`), binaire iOS arm64 `2eada3b0…`. Aucune IPA.
 
 ### 13.3 Examinés, non retenus
 
