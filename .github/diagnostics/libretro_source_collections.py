@@ -120,6 +120,13 @@ COLLECTIONS = {
                       name='LibretroCores-33d9e305b4f84cfd5208f58fc20c931d2f029032', bytes=56533364,
                       sha256='5938e8ee2a53ffb071405e8f0764da1396c9815c996b86318d694dfd2cd4ff9a',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar series 7 (native/azahar at b886f49b: AutoResearch E01-E16, patch bc814b86); compared member by
+    # member with 15436971615, only the Azahar core, identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ:
+    # DeSmuME, both Beetle PSX binaries and every other payload match IPA 862.
+    15448706457: dict(run=46565202865, source='b886f49ba71a9c527ee5ad5d9b36058f967d4480',
+                      name='LibretroCores-b886f49ba71a9c527ee5ad5d9b36058f967d4480', bytes=56547257,
+                      sha256='e3eaf51ed9a70d04ca60a8b3260f723231968e7c6bae3a1801fbae77b81836eb',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
