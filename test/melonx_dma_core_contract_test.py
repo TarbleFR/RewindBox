@@ -144,6 +144,7 @@ from adapt_constraint_release_priority import BASELINE as P861_CONSTRAINT_RELEAS
 from adapt_array_bind_dedup import BASELINE as P861_ARRAY_BIND_DEDUP  # noqa: E402
 from adapt_descriptor_first_pool import BASELINE as P861_DESCRIPTOR_FIRST_POOL  # noqa: E402
 from adapt_render_wake_batching import BASELINE as P861_RENDER_WAKE_BATCHING  # noqa: E402
+from adapt_mapped_size_scan import BASELINE as P866_MAPPED_SIZE_SCAN  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -454,7 +455,9 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            set(P861_DESCRIPTOR_SET_TRIM) | set(P861_QUEUE_GLOBAL_PRIORITY) | set(P861_CONSTRAINT_RELEASE_PRIORITY) |
            # IPA 861 (campaign 2): bindless array re-sends, the first descriptor pool, render-thread wakes per batch
            # (ThreadedHelpers.cs joins the production changes; the other files changed already).
-           set(P861_ARRAY_BIND_DEDUP) | set(P861_DESCRIPTOR_FIRST_POOL) | set(P861_RENDER_WAKE_BATCHING))
+           set(P861_ARRAY_BIND_DEDUP) | set(P861_DESCRIPTOR_FIRST_POOL) | set(P861_RENDER_WAKE_BATCHING) |
+           # IPA 866 (campaign 3): GetMappedSize per second-level table (its file changed already).
+           set(P866_MAPPED_SIZE_SCAN))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1054,7 +1057,10 @@ if not args.helpers_only:
                                                      # render-thread wakes per batch of commands (every title).
                                                      'build-utils/melonx/adapt_array_bind_dedup.py',
                                                      'build-utils/melonx/adapt_descriptor_first_pool.py',
-                                                     'build-utils/melonx/adapt_render_wake_batching.py'} and
+                                                     'build-utils/melonx/adapt_render_wake_batching.py',
+                                                     # IPA 866 campaign 3: GetMappedSize one second-level
+                                                     # table at a time (every title).
+                                                     'build-utils/melonx/adapt_mapped_size_scan.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1144,7 +1150,8 @@ if not args.helpers_only:
     # adapt_descriptor_set_trim, adapt_queue_global_priority and adapt_constraint_release_priority join them (312);
     # PipelineLayoutCache.cs joins the members (251). Campaign 2: adapt_array_bind_dedup, adapt_descriptor_first_pool and
     # adapt_render_wake_batching join them (315); their files are members already.
-    check(len(frozen['preparationInputs']) == 315 and len(frozen['preparedMembers']) == 251, 'Wrong final composition')
+    # Campaign 3: adapt_mapped_size_scan joins them (316); MemoryManager.cs is a member already.
+    check(len(frozen['preparationInputs']) == 316 and len(frozen['preparedMembers']) == 251, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
