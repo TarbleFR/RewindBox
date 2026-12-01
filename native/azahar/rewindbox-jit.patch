@@ -3351,7 +3351,7 @@ index 3c7ebb5..d9cc624 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_render_manager.cpp b/src/video_core/renderer_vulkan/vk_render_manager.cpp
-index 4ac6928..92fa1e5 100644
+index 4ac6928..555fb77 100644
 --- a/src/video_core/renderer_vulkan/vk_render_manager.cpp
 +++ b/src/video_core/renderer_vulkan/vk_render_manager.cpp
 @@ -2,12 +2,14 @@
@@ -3412,15 +3412,17 @@ index 4ac6928..92fa1e5 100644
          },
      };
      const RenderPass new_pass = {
-@@ -42,10 +59,371 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer,
+@@ -42,10 +59,375 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer,
          .clears = {},
          .do_clear = false,
      };
 +    const u32 draw_right = std::max(draw_rect.left, draw_rect.right);
 +    const u32 draw_top = std::max(draw_rect.top, draw_rect.bottom);
-+    const auto find_trim = [this](const RenderPass& key) -> TrimEntry* {
++    const auto find_trim = [this](const RenderPass& key, u32 first_right,
++                                  u32 first_top) -> TrimEntry* {
 +        for (TrimEntry& entry : trim_history) {
-+            if (entry.framebuffer == key.framebuffer && entry.area == key.render_area) {
++            if (entry.framebuffer == key.framebuffer && entry.area == key.render_area &&
++                entry.first_right == first_right && entry.first_top == first_top) {
 +                return &entry;
 +            }
 +        }
@@ -3436,7 +3438,7 @@ index 4ac6928..92fa1e5 100644
 +            // RewindBox: a draw reaches beyond the trimmed extent: the pass begins again on the
 +            // whole area, and this framebuffer and rectangle are no longer trimmed.
 +            RewindBoxPerf::counters.trim_splits++;
-+            if (TrimEntry* entry = find_trim(new_pass)) {
++            if (TrimEntry* entry = find_trim(new_pass, pass_first_right, pass_first_top)) {
 +                entry->width = right;
 +                entry->height = top;
 +            }
@@ -3455,6 +3457,8 @@ index 4ac6928..92fa1e5 100644
      aspects = framebuffer->Aspects();
      shadow_rendering = framebuffer->shadow_rendering;
 -    BeginRendering(new_pass);
++    pass_first_right = draw_right;
++    pass_first_top = draw_top;
 +    if (!deferred_clears.empty() && BeginRenderingWithClears(framebuffer, new_pass, stencil)) {
 +        RewindBoxPerf::NoteRenderArea(render_area.extent.width, render_area.extent.height);
 +        return;
@@ -3464,7 +3468,7 @@ index 4ac6928..92fa1e5 100644
 +    vk::Rect2D begin_area = render_area;
 +    if (draw_right && draw_top && framebuffer->Samples() == 1 && !framebuffer->shadow_rendering &&
 +        !(stencil.virtual_plane && (stencil.store || stencil.writes))) {
-+        if (const TrimEntry* entry = find_trim(new_pass)) {
++        if (const TrimEntry* entry = find_trim(new_pass, draw_right, draw_top)) {
 +            const u32 width = std::min(std::max({entry->width, draw_right, left + 1}), right);
 +            const u32 height = std::min(std::max({entry->height, draw_top, bottom + 1}), top);
 +            if (width < right || height < top) {
@@ -3785,7 +3789,7 @@ index 4ac6928..92fa1e5 100644
  }
  
  void RenderManager::BeginRendering(const RenderPass& new_pass) {
-@@ -54,7 +432,11 @@ void RenderManager::BeginRendering(const RenderPass& new_pass) {
+@@ -54,7 +436,11 @@ void RenderManager::BeginRendering(const RenderPass& new_pass) {
          return;
      }
  
@@ -3798,7 +3802,7 @@ index 4ac6928..92fa1e5 100644
      scheduler.Record([info = new_pass](vk::CommandBuffer cmdbuf) {
          const vk::RenderPassBeginInfo renderpass_begin_info = {
              .renderPass = info.render_pass,
-@@ -125,11 +507,41 @@ void RenderManager::EndRendering() {
+@@ -125,11 +511,46 @@ void RenderManager::EndRendering() {
                                 num_barriers, barriers.data());
      });
  
@@ -3822,14 +3826,19 @@ index 4ac6928..92fa1e5 100644
 +        // RewindBox: the extent these draws reached, for the next pass on the same targets.
 +        TrimEntry* entry = nullptr;
 +        for (TrimEntry& candidate : trim_history) {
-+            if (candidate.framebuffer == last_framebuffer && candidate.area == last_area) {
++            if (candidate.framebuffer == last_framebuffer && candidate.area == last_area &&
++                candidate.first_right == pass_first_right &&
++                candidate.first_top == pass_first_top) {
 +                entry = &candidate;
 +                break;
 +            }
 +        }
 +        if (!entry) {
 +            entry = &trim_history[trim_next++ % trim_history.size()];
-+            *entry = TrimEntry{.framebuffer = last_framebuffer, .area = last_area};
++            *entry = TrimEntry{.framebuffer = last_framebuffer,
++                               .area = last_area,
++                               .first_right = pass_first_right,
++                               .first_top = pass_first_top};
 +        }
 +        entry->width = std::max(entry->width, drawn_x1);
 +        entry->height = std::max(entry->height, drawn_y1);
@@ -3840,7 +3849,7 @@ index 4ac6928..92fa1e5 100644
  
      // The Mali guide recommends flushing at the end of each major renderpass
      // Testing has shown this has a significant effect on rendering performance
-@@ -160,7 +572,7 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
+@@ -160,7 +581,7 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
      const u32 samples_index = static_cast<u32>(std::bit_width(sample_count) - 1);
  
      vk::UniqueRenderPass& renderpass =
@@ -3849,7 +3858,7 @@ index 4ac6928..92fa1e5 100644
      if (!renderpass) {
          const vk::Format color_format = instance.GetTraits(color).native;
          const vk::Format depth_format = instance.GetTraits(depth).native;
-@@ -176,8 +588,77 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
+@@ -176,8 +597,77 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
      return *renderpass;
  }
  
@@ -3927,7 +3936,7 @@ index 4ac6928..92fa1e5 100644
  
      boost::container::static_vector<vk::AttachmentDescription, 2> attachments{};
      bool use_color = false;
-@@ -189,7 +670,7 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
+@@ -189,7 +679,7 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
          attachments.emplace_back(vk::AttachmentDescription{
              .format = color,
              .samples = vk::SampleCountFlagBits::e1,
@@ -3936,7 +3945,7 @@ index 4ac6928..92fa1e5 100644
              .storeOp = vk::AttachmentStoreOp::eStore,
              .stencilLoadOp = vk::AttachmentLoadOp::eDontCare,
              .stencilStoreOp = vk::AttachmentStoreOp::eDontCare,
-@@ -209,10 +690,10 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
+@@ -209,10 +699,10 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
          attachments.emplace_back(vk::AttachmentDescription{
              .format = depth,
              .samples = vk::SampleCountFlagBits::e1,
@@ -3951,7 +3960,7 @@ index 4ac6928..92fa1e5 100644
              .finalLayout = vk::ImageLayout::eGeneral,
          });
 diff --git a/src/video_core/renderer_vulkan/vk_render_manager.h b/src/video_core/renderer_vulkan/vk_render_manager.h
-index 8d6270d..39792fe 100644
+index 8d6270d..e359779 100644
 --- a/src/video_core/renderer_vulkan/vk_render_manager.h
 +++ b/src/video_core/renderer_vulkan/vk_render_manager.h
 @@ -4,8 +4,12 @@
@@ -4131,7 +4140,7 @@ index 8d6270d..39792fe 100644
      /// Creates an MSAA renderpass configured appropriately and stores it in cached_renderpasses
      vk::UniqueRenderPass CreateRenderPassMSAA(vk::Format color, vk::Format depth,
                                                vk::AttachmentLoadOp load_op,
-@@ -71,14 +207,43 @@ private:
+@@ -71,14 +207,49 @@ private:
  private:
      const Instance& instance;
      Scheduler& scheduler;
@@ -4142,13 +4151,19 @@ index 8d6270d..39792fe 100644
 +    // RewindBox: the open render pass does not store the stencil plane of its D24S8 target.
 +    bool stencil_dropped{};
 +    // RewindBox: extent reached by the draws of the last passes on a framebuffer and target
-+    // rectangle (only grows), and the extent of the open pass when trimmed (0: whole area).
++    // rectangle begun by a draw of the same rectangle (right and top edges; only grows), and the
++    // extent of the open pass when trimmed (0: whole area).
 +    struct TrimEntry {
 +        vk::Framebuffer framebuffer{};
 +        vk::Rect2D area{};
++        u32 first_right{};
++        u32 first_top{};
 +        u32 width{};
 +        u32 height{};
 +    };
++    // RewindBox: right and top edges of the draw that began the open pass (TrimEntry key).
++    u32 pass_first_right{};
++    u32 pass_first_top{};
 +    std::array<TrimEntry, 32> trim_history{};
 +    u32 trim_next{};
 +    u32 trim_width{};
