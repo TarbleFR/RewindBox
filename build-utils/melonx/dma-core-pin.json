@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "9540bdcf9020b91cd9a3ec369611a20567bec95a",
-  "run": 46530913986,
-  "job": 142244273444,
+  "source": "01eb34f056bb5b68a2329d308bc104d45c0d8deb",
+  "run": 46566224738,
+  "job": 142365735433,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 15431333530,
-  "name": "MeloNX-engine-9540bdcf9020b91cd9a3ec369611a20567bec95a",
-  "bytes": 101585309,
-  "sha256": "c0e025b595c7aa03c48801af23c6203885964ff81c6f591e5682e72c1392e671",
-  "expiresAt": "2027-02-28T22:49:49Z",
+  "artifact": 15448078449,
+  "name": "MeloNX-engine-01eb34f056bb5b68a2329d308bc104d45c0d8deb",
+  "bytes": 101611157,
+  "sha256": "f7b1468ce65950362ae2dd85643d8a59e7e4fb2ee74114b19ea76b4d15901ae2",
+  "expiresAt": "2027-03-01T03:07:45Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "6d3d75f5e5f25ed49538d195eea23aa41033cf0b5a653e325886734ebd0b3be9",
-      "bytes": 39376520
+      "sha256": "52c3453da21577b86b275275671c8081fcd37747865b46825dc17b9d725aa576",
+      "bytes": 39392936
     },
     "iossimulator-arm64": {
-      "sha256": "487e581c1922cf2f3d7dae0d588a5bb22b17f2d3961d4e4ef87de40ab4e2a55e",
-      "bytes": 39684264
+      "sha256": "f3b37644d35e863b2dc2064d0b8634dd410c05b6a88594e3f3db750420e83e35",
+      "bytes": 39700808
     }
   },
   "identities": {
-    "ios-arm64": "063a1978cfec86febfcca1061e0a0864ca4ae0dc93923f44268e481cea0fa31e",
-    "iossimulator-arm64": "baa53a5f6aa5e6496cdc2e29ceb672a7df30dba3781d04f39aecb94d5a159000"
+    "ios-arm64": "b4751d147cc390783b39fa2d6fb125dc9ae3a3491f95b97d60cab9fba84fb0d2",
+    "iossimulator-arm64": "dee0e6d33444a7efe47f71e1e8c5e9f72f8a1deb9fa7776c80932f396ef5971f"
   },
-  "contractSha256": "13a944f5f5a4a8ce70cf0767c8c012436dfd88db208d2e93ede0aa964c7cdaa1",
-  "resultSha256": "d6af608b17a3e8129f5bc3415329bc616cb59b2a5e2a41bd302bfc50bf8f2ede",
-  "packagedFingerprint": "18fd39395fc71914a377fe340c0df27b6ca4a16cb6422a003bb441a5d00d4f6d",
+  "contractSha256": "03414b501b998e3dc36dde485ba0f43bccee70151b8f642945e95804b5f4d9c3",
+  "resultSha256": "763e5ca58f82d20cf5d6e72612df988d742cfff85d9e03cf61ec4055d32b66f8",
+  "packagedFingerprint": "edf853c561b74494585ab4bb07264b40bacea73370c3df414cb2534c8c2a5847",
   "replaces": {
-    "source": "dde7f046bccb55f9c4b0994f373ad4f706b03193",
-    "run": 46523546591,
-    "artifact": 15429756071,
-    "packagedFingerprint": "40be9495248bcbfe63f8252ba534b8023cf436097c6ffc4a807820b98f43bc44",
-    "reason": "MeloNX phase 7 diagnostics on top of the phase 7 lots: the guest flush wait line tells reads from writes and names the buffer's last GPU writer (adapt_guest_flush_access_kind, every title, diagnostics only); authenticated build-smoke only."
+    "source": "9540bdcf9020b91cd9a3ec369611a20567bec95a",
+    "run": 46530913986,
+    "artifact": 15431333530,
+    "packagedFingerprint": "18fd39395fc71914a377fe340c0df27b6ca4a16cb6422a003bb441a5d00d4f6d",
+    "reason": "MeloNX phase 8 on top of the phase 7 Core (IPA 861 analysis): cached descriptor sets trimmed, first descriptor pool sized for eight sets, Vulkan queue at high global priority, Hogwarts render and GPU threads set back to priority 47 when they leave the time constraint, unchanged bindless arrays not re-sent, render-thread wakes batched; authenticated build-smoke only."
   }
 }
