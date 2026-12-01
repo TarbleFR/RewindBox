@@ -113,6 +113,13 @@ COLLECTIONS = {
                       name='LibretroCores-90431ef9fec1db9fd1733b331c54fce48e634cd1', bytes=56507595,
                       sha256='dbb6006eb71c5521e951f86cd5971a8ed63f36caaf91204504e840b9210b1542',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # DeSmuME series 7 (native/desmume at 33d9e305: rasterizer four fragments at a time, renders decoupled from the
+    # game); compared member by member with 15354269782, only the DeSmuME core, identity.json and
+    # Libretro-Licenses/LIBRETRO_CORES.txt differ: Azahar and every other payload match IPA 861.
+    15436971615: dict(run=46539115596, source='33d9e305b4f84cfd5208f58fc20c931d2f029032',
+                      name='LibretroCores-33d9e305b4f84cfd5208f58fc20c931d2f029032', bytes=56533364,
+                      sha256='5938e8ee2a53ffb071405e8f0764da1396c9815c996b86318d694dfd2cd4ff9a',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
