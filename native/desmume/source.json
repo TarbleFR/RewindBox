@@ -23,7 +23,7 @@
     }
   },
   "patch": "native/desmume/arm64-jit-abi.patch",
-  "patchSHA256": "d256b2f4d2696cb91c533b157effa5e2531b86c964d23059040f9a394ad002f5",
+  "patchSHA256": "0345df85b3e38763c003c2f4daa2c0a42a98bf4458cf59e0cf4013bb0f3990c7",
   "abiHeader": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
   "abiHeaderSHA256": "84c59f2484336fa3c64bc68b51177211094083fd411f0b488fee6b79bda6bc22",
   "abiHeaderInTree": "desmume/src/frontend/libretro/rewindbox/RewindBoxLibretroJit.h",
@@ -52,7 +52,8 @@
     "desmume/src/utils/colorspacehandler/colorspacehandler_SSE2.cpp": "78be1daaae889f028d384d4d80702a30a77f26c8dae8918919868f730be5f9f5",
     "desmume/src/utils/colorspacehandler/colorspacehandler_SSE2.h": "3de3d11193549c0e5f77f7ae25b1934ad79dacdf4d8a6ee5f9c81b863246eab2",
     "desmume/src/texcache.cpp": "0a3fa8067b05c1ea17ce3de692105725cd7093ddcae2951323fb0966ebea8617",
-    "desmume/src/texcache.h": "c8b82f6d897453af2e90499a3d93097964c2770dd9ed7a6442da53f66fdedd4d"
+    "desmume/src/texcache.h": "c8b82f6d897453af2e90499a3d93097964c2770dd9ed7a6442da53f66fdedd4d",
+    "desmume/src/gfx3d.h": "77780cf8042e4ca0ea7495bb96d2b0f7720a9278a82e0e78f8e1040b1ca456bc"
   },
   "sourceDateEpoch": 1795306701,
   "buildCommands": {
@@ -124,7 +125,8 @@
     "l3dmode=%llu/%llu/%llu/%llu/%llu/%llu l3dblend=%llu l3dfused=%llu",
     "l3dreuse=%llu l3dreuseobj=%llu l3dbackdrop=%llu fbwait=%.2f hostD=%.2f hostN=%.2f ecpuD=%s ecpuN=%s rcpus=%s",
     "[rb-perf] desmume cores performance=%d efficiency=%d",
-    "r3dskip=%llu r3dsame=%llu held=%llu redge=%llu rfog=%llu polys=%llu nkeep=%llu simd=%d"
+    "r3dskip=%llu r3dsame=%llu held=%llu redge=%llu rfog=%llu polys=%llu nkeep=%llu simd=%d",
+    "r3dlate=%llu"
   ],
   "forbiddenImports": [
     "_vm_protect",
