@@ -1078,3 +1078,105 @@ graphique du titre.
   build [46535363364](https://github.com/TarbleFR/RewindBox/actions/runs/46535363364) réussie (preflight, application,
   republication). À tester de préférence à la 860 (même jeu, diagnostic en plus). **Ni vérifiée hors ligne ni remise**
   depuis cette session.
+
+## 11. Phase 8 — IPA 861 : causes structurelles de l'effondrement en zone lourde (1er décembre 2026)
+
+Données : journaux privés de l'IPA 861 (Hogwarts Legacy, PID 8383, cœur `9540bdcf` ; comptes seulement) et bancs hôtes
+déterministes sur le code de production préparé (Mesa lavapipe avec la couche de validation Khronos, `ThreadedRenderer` et
+liaisons de textures de production, collecteur .NET 10 calé sur 861). Deux passes AutoResearch : 20 itérations, puis 50
+expériences (E01–E50) sur les quatre priorités du mainteneur (mémoire unifiée, descripteurs et GC, CPU/GPU et MoltenVK,
+thermique). **Aucune mesure iPhone des changements ci-dessous : les effets sur l'appareil sont des projections.**
+
+### 11.1 Ce que dit 861
+
+| Relevé (fenêtres de jeu) | 861 |
+| --- | --- |
+| Cadence | 17,6 FPS médians ; p95/p99 100/213 ms ; 3 gels > 1 s ; 99 intervalles > 100 ms en 1,6 min |
+| Mémoire | empreinte max 4 814 Mio ; 4 % de mémoire appareil libre au minimum |
+| Thermique | Serious 39 s sur 97 s ; à Serious 17,3 FPS médians (aucune seconde ≥ 29), contre 22,5 à Fair |
+
+- **Saut de 935 Mo à t = 53 s** (3 679 → 4 614 Mio, puis 4 216 à t = 54) : changement de zone. En ≈ 5 s, le fil de rendu
+  crée 18 857 textures, en téléverse 7 152 et crée 4 082 accès tampon ; la mémoire Vulkan passe de 3 656 blocs (308 Mio) à
+  14 983 (629 Mio), tous dédiés ; les pools de descripteurs de 1 192 à 8 201 ; le tas managé s'engage de 779 à 917 Mio
+  (LOH 519–531 Mio dont 186–258 libres). La même seconde, la mémoire compressée atteint 961 Mio et 24 630 pages sont décompressées. La
+  baisse de 398 Mio en une seconde désigne des tampons temporaires (téléversements, mise en scène). L'avertissement mémoire
+  de t = 52,9 s ne libère que 32 Mio : les 6 999 textures du pool (155 Mio) sont vivantes, aucune n'est froide.
+- **Pools de descripteurs** : 8 758 créés à t ≈ 109 s, dont 8 182 « agrandis », aucun détruit ; MoltenVK compte 8 797
+  tampons « Descriptor set buffer » (149 Mio). Cause : chaque layout garde, par emplacement de tampon de commandes (16), une
+  liste de jeux qui ne fait que croître ; le premier pool d'un jeu est dimensionné pour un jeu (sous-compte hérité de
+  l'amont), les suivants pour huit. MoltenVK dimensionne le tampon d'arguments d'un pool par ses descripteurs (pas de page
+  par pool) : la mémoire suit la capacité vivante en descripteurs, pas le nombre de pools.
+- **Réveils du fil de rendu** : 563 007 attentes inactives en 80,7 s de zone lourde (≈ 7 000 par seconde, 62 µs chacune) ;
+  `QueueCommand` réveille le fil à chaque passage de 0 à 1 commande ; 29 000–36 000 changements de contexte par seconde.
+- **Fil de soumission MoltenVK** en QoS user-initiated (37), sous les fils du jeu et les fils hôtes (47) : l'attente d'un
+  tampon de commandes libre passe de 0,05–0,26 ms par image (scène légère) à 6–16 ms à Serious, l'encodage Metal de 1,6 à
+  11–25 ms par image, pour un GPU occupé 16–20 ms par image.
+- **Libération de la contrainte de temps** (t = 88 s, Serious) : `pthread_set_qos_class_self_np` refusé (EPERM, le noyau
+  retire la QoS d'un fil qui a reçu une autre politique) ; les fils GPU et de rendu restent à la priorité 31 sous les fils
+  du jeu à 47, et leur temps par dessin passe de 13,0 à 45,5 µs (fil GPU) et de 12,2 à 43,7 µs (fil de rendu).
+- **GC** : un gen0 coûte ≈ 28 ms même pour 1,4 Mio promu, un gen1 51–121 ms (≈ 28 ms + 1,8 ms par Mio promu) ; 1,31 s de
+  pauses ≥ 20 ms en 50 s.
+
+### 11.2 Changements du cœur (`01eb34f0`)
+
+Chaque clé à `false` rend le comportement précédent sur le même binaire (`adapt_descriptor_first_pool` n'a pas de clé).
+
+| Adaptateur (clé, portée) | Changement | Mesuré sur l'hôte | Attendu sur l'appareil (non mesuré) |
+| --- | --- | --- | --- |
+| `adapt_descriptor_set_trim` (`descriptorSetTrim`, tous titres) | environ une fois par seconde, sur le fil qui enregistre les commandes : jeux d'un layout inutilisé 30 s (10 s sous pression) rendus, queue des listes au-delà du pic récent plus une marge ; un pool part avec son dernier jeu | rafales : jeux et pools vivants −63 % ; type Hogwarts (1 500–3 000 layouts) : jeux −13 à −19 %, capacité vivante −19 %, créations +27 à +35 % ; 0 erreur de validation sur 553 386 écritures | −10 à −30 Mio des 149 Mio de tampons d'arguments |
+| `adapt_descriptor_first_pool` (tous titres sur MoltenVK) | le premier pool d'un jeu prend les tailles exactes de huit jeux, comme les suivants | créations −17 %, pools vivants −20 %, capacité −3 % ; 0 erreur | environ un sixième de pools en moins |
+| `adapt_queue_global_priority` (`queueGlobalPriority`, tous titres) | file Vulkan en priorité globale HIGH : le fil de soumission de MoltenVK passe en user-interactive, la classe des fils qu'il sert | création réelle du périphérique avec et sans, 0 erreur ; repli sans la structure en cas de refus | moins d'attente de tampon libre et de présentations décalées sous charge |
+| `adapt_constraint_release_priority` (`constraintReleasePriority`, Hogwarts par la contrainte) | à la libération, priorité de base ramenée à 47 par la précédence Mach ; « priority A -> B » dans la ligne | compilation ; repli sans exception hors Darwin | Serious ≈ 20–22 FPS médians au lieu de 17,3 (estimé d'après 854/855) |
+| `adapt_array_bind_dedup` (`arrayBindDedup`, tous titres) | un tableau sans liaison déjà lié à son jeu « extra » n'est plus renvoyé à chaque dessin | appels au pipeline par dessin 15 → 14 (14 liaisons changées), 1 → 0 sans changement ; tableaux identiques élément par élément (sonde de production) | une commande de moins par dessin dans la file du fil de rendu |
+| `adapt_render_wake_batching` (`renderWakeBatching`, tous titres) | réveil du fil de rendu par lot de 32 commandes ; réveil explicite avant chaque attente du fil de rendu ; attente inactive bornée à 4 ms (filet) | réveils −89 à −95 % ; fil GPU −15 % par dessin (médiane, bruitée) | ≈ 6 600 réveils par seconde évités, moins de changements de contexte |
+
+Audit des interactions (E50) : préparation complète depuis l'amont vierge identique au candidat, `Ryujinx.Library`
+compilé avec les six adaptateurs ; priorité de file, rognage, premier pool exact, dédoublonnage et groupage des réveils
+rejoués ensemble sans erreur de validation ni contenu de tableau faux.
+
+### 11.3 Examinés, non livrés
+
+| Levier | Mesure | Raison |
+| --- | --- | --- |
+| Pools partagés entre layouts (E04, E05, E12) | créations −97 % ; capacité vivante +15 à +45 % en longue session | pools épinglés par quelques jeux chauds, hors du rognage : contraire à la priorité mémoire ; retiré |
+| Pools « pleine page », 16 ou 4 jeux par pool (E03, E15, E16) | −32 % de créations ; 16 jeux : capacité +37 % ; 4 jeux : créations +57 % | inférieurs au rognage avec premier pool exact |
+| Rognage des seuls layouts inactifs (E34) | capacité −14 % au lieu de −19 % | les queues apportent le reste |
+| Budget gen0 128/96 Mio ou 48 Mio (E10, E17, E26) | pauses −16 % pour +64 Mio engagés ; ou +33 % de collections | priorité mémoire, ou pire |
+| ConserveMemory 7, 9 ou 3, GC d'arrière-plan coupé (E17, E18, E27) | gen2 ×1,6 à ×2,6, pauses +5 à +8 %, ou +28 Mio | plus d'à-coups |
+| Fragmentation du LOH par les téléversements (E06, E47) | banc `MemoryOwner` de production : LOH 35–37 Mio, rien de libre | pas la source des 186–258 Mio libres ; composition à lire par un vidage du tas sur l'appareil |
+| Compactage du LOH demandé (E07) | 94 ms de pause pour −254 Mio ; fragmentation revenue en 15 s | gain transitoire, pause certaine |
+| Sous-allocation Vulkan des tampons (E08, E43) | ≈ 48 Mio d'arrondi projetés ; rien pour les images (stockage par `MTLTexture`) | tailles et durées de vie réelles inconnues : bloqué |
+| Budget du cache de textures (E44) | 6 999 textures vivantes du pool (155 Mio) | rien de froid à libérer |
+| 32 tampons de commandes (E29, E46) | non modélisable sur lavapipe | doublerait les caches de jeux par emplacement |
+| Fil GPU interrogé à 1 ms, pointeur consommateur en cache (E45, E49) | ≈ 195 attentes/s ; 5,18 contre 5,60 µs par dessin | gain non mesurable |
+| Fins de passe par barrières, vidages automatiques (E40, E41) | barrières nécessaires sur MoltenVK 1.4.2 ; compromis latence/bande passante | validation visuelle sur appareil requise |
+| Tampons de stockage de taille inconnue (E24, E42) | création : ≈ 88 o gérés et 0,3 µs par page de 4 Kio | fréquence non relue (journaux bruts inaccessibles après le redémarrage de la session) ; risque de lecture hors plage |
+| Arène JIT, MSL conservé, code hôte du cache (E37–E39) | 640 Mio = volume traduit ; LZ4 déjà actif ; déjà libéré | sans objet |
+
+### 11.4 Validation iPhone demandée (prochaine IPA)
+
+Même sauvegarde et même trajet que 861 (zone lourde après le chargement de t ≈ 53 s), journaux performance, core, launch
+et stderr :
+1. Mémoire : « Descriptor set buffer » de la ligne Metal de MoltenVK (149 Mio en fin de 861), totaux de pools avec
+   « destroyed N », lignes « Descriptor set trim over N s », empreinte et décompressions au changement de zone.
+2. Fil de rendu : attentes `renderIdle` (563 007 en 80,7 s de zone lourde en 861) et `sw=` ; aucun palier de 4 ms dans
+   les attentes de sync et d'invocation (le filet ne doit pas servir).
+3. Soumission : part « queue » des lignes d'étapes du rendu à Serious (6–16 ms par image en 861) ; ligne de priorité de file.
+4. Thermique : lignes « released » avec « priority 31 -> 47 » ; FPS médians à Serious (17,3 en 861).
+5. FPS des zones lourdes, intervalles > 50 et > 100 ms, gels ; rendu identique (tableaux de textures).
+Retour arrière sans nouveau binaire : `"descriptorSetTrim"`, `"queueGlobalPriority"`, `"constraintReleasePriority"`,
+`"arrayBindDedup"` ou `"renderWakeBatching"` à `false` dans la configuration graphique.
+
+**Objectif « 30 FPS constants » non démontré** : aucun de ces effets n'est mesuré sur l'appareil. Restent ouverts la chaîne
+d'attentes du jeu (relectures de tampons écrits par le GPU, ≈ 10–20 ms par image en 858), les ressources GPU dédiées de
+chaque zone (images 442–452 Mio) et le coût fixe des pauses du GC.
+
+### 11.5 Compilation standard du cœur (build-smoke)
+
+- `01eb34f0` (les six adaptateurs) : contrat 564 contrôles, 315 entrées de préparation, 251 membres préparés, 178 appels
+  d'adaptateurs en ordre ; build-smoke [46566224738](https://github.com/TarbleFR/RewindBox/actions/runs/46566224738)
+  réussi : NativeAOT iOS et simulateur, ABI exportée, deux sessions invitées dans une app iOS ARM64 (simulateur) ;
+  artefact `15448078449` (`f7b1468c…`), empreinte empaquetée `edf853c5…`, binaire iOS arm64 `52c3453d…`. La carte des
+  symboles contient `RenderWakePolicy`, `ArrayBindDedupPolicy`, `ExtraArrayBindingTable.ShouldSend`,
+  `HostFrameConstraint.RestorePriority`, `DescriptorSetTrimPolicy`, `PipelineLayoutCache.TrimDescriptorSetsIfDue` et
+  `AdaptiveSpinEvent.Wait(int)`. Épinglé à la place de `9540bdcf`. Aucune partie, ni FPS, mesurés.
