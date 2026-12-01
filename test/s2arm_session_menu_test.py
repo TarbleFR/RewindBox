@@ -223,7 +223,7 @@ class GameProfiles(unittest.TestCase):
 
     def test_a_profile_is_made_from_the_global_values_and_holds_every_setting(self):
         snapshot = re.findall(r'^    @"(\w+)" : ', block(SETTINGS, 'NSDictionary<NSString *, id> *S2ArmSettingsSnapshot(void) {'), re.M)
-        self.assertEqual(len(snapshot), 13)
+        self.assertEqual(len(snapshot), 15)   # frameGeneration and displayRate (frame generation for every game)
         valid = block(SETTINGS, 'static NSDictionary<NSString *, id> *ValidProfile(id stored) {')
         lists = re.findall(r'for \(NSString \*name in @\[ ([^\]]*) \]\)', valid)
         self.assertEqual(len(lists), 2)
@@ -286,7 +286,8 @@ class GameProfiles(unittest.TestCase):
         decide = (CLASSES / 'S2ArmGameEnvironment.c').read_text()
         self.assertIn('int ours = current && mine && strcmp(current, mine) == 0;', decide)
         # Frame generation (read once a process) comes from the same profile.
-        self.assertIn('int frameInterpolationProfile = setenv("S2A_RB_FI", S2ArmSettingsFrameInterpolation(gid) ? "1" : "0", 0);', PLUGIN)
+        self.assertIn('int frameInterpolationProfile = setenv("S2A_RB_FI", (S2ArmFrameGenerationLegacy() ? S2ArmSettingsFrameInterpolation(gid) : S2ArmSettingsFrameGeneration(gid)) ? "1" : "0", 0);', PLUGIN)
+        self.assertIn('ExportDisplayRate(gid);\n  ExportGameProfile(gid);', prepare, 'the display rate goes before the profile, which stays last')
         self.assertIn('return [S2ArmSettingsForGame(gid)[@"frameInterpolation"] boolValue];', SETTINGS)
         self.assertIn('@"settings":S2ArmSettingsForGame(gid)}', PLUGIN, 'the benchmark names the settings the game starts with')
 
@@ -336,6 +337,15 @@ class GameProfiles(unittest.TestCase):
         # Stored in the game's profile (else globally), then applied at once where the engine can take it, as before.
         stored = choices.index('S2ArmSettingsApplyForGame(gid, @{setting : value});')
         self.assertLess(stored, choices.index('if (menu.applyNow) (void)menu.applyNow(setting, value);'))
+        # Review C2 (engine fixups of 0708): "at once" for the display rate only after the engine said it takes it now (it refuses on Metal 3 and before the
+        # session's first frame); the bridge asks the setter for the stored rate, which changes nothing when that rate is already in effect
+        self.assertIn('(self.displayRateLive && self.displayRateNow && self.displayRateNow())', choices)
+        self.assertIn('@property(nonatomic, copy, nullable) BOOL (^displayRateNow)(void);', MENU_HEADER)
+        attach_menu = block(PLUGIN, '- (void)attachSessionMenuTo:(UIViewController *)vc stop:(s2a_rb_guest_stop_fn)stop {')
+        probe = attach_menu[attach_menu.index('self.sessionMenu.displayRateNow = ^BOOL(void) {'):]
+        self.assertLess(attach_menu.index('if (self.sessionMenu.displayRateLive) {'), attach_menu.index('self.sessionMenu.displayRateNow = ^BOOL(void) {'))
+        self.assertIn('NSString *stored = S2ArmSettingsDisplayRate(bridge.sessionMenu.gameId);', probe)
+        self.assertIn('return setRate([stored isEqualToString:@"60"] ? 1 : [stored isEqualToString:@"120"] ? 2 : 0) == 0;', probe)
         self.assertIn('BOOL hidden = !S2ArmSettingsPerformanceOverlay(self.gameId);', block(MENU, '- (void)applyOverlay {'))
         menu = block(MENU, '- (void)showMenu {')
         self.assertIn('BOOL overlayOn = S2ArmSettingsPerformanceOverlay(gid);', menu)

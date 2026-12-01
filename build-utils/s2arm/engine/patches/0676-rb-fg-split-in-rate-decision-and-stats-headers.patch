@@ -1,0 +1,279 @@
+diff --git a/graphics/nvn/gfx/nvn/rb_fg.h b/graphics/nvn/gfx/nvn/rb_fg.h
+index 0ee10c3..e60afbd 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg.h
++++ b/graphics/nvn/gfx/nvn/rb_fg.h
+@@ -29,16 +29,17 @@
+ //   Nothing here reads or changes the guest clock, the game's interval, its acquire wait, audio or input. Not measured on a device: every threshold
+ //   below is a choice replayed on the IPA 859 series (harness module M80, holdout/fi), the effect on screen and on heat is a projection.
+ //   S2A_RB_FG=0: the rules of nvn_fi_rule.h and the budget of 0594 / 0624, as before.
++// RewindBox (patch 0676): split in three files with the same decisions (the M80 replay gives the same checksum): the display-rate setting, the grid, the
++//   multiplier and the split of a pair in rb_fg_rate.h; the measures and the [rb-fg] lines in rb_fg_stats.h (included at the end); the controller and
++//   the pacing schedule here. The contract between them and the call points: holdout/fi/INTERFACE.md.
+ #pragma once
+ #include <math.h>
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <string.h>
++#include "rb_fg_rate.h"   // RewindBox (patch 0676): the display-rate setting, the grid, the multiplier and the split of a pair
+ 
+-#define RB_FG_TOL 0.015                // to enter, a native interval this much under the pair's minimum still fits it (clock noise)
+-#define RB_FG_TOL_KEEP 0.04            // ... and this much while generating (the average of a steady 30 moves by a millisecond with its jitter): the most a pair can pass the interval
+ #define RB_FG_GAP_MAX_ENTER 0.0556     // s: under 18 native frames a second nothing is generated
+-#define RB_FG_GAP_MAX_EXIT 0.0625      // s: 16 a second ends it
+ #define RB_FG_JITTER_ENTER 0.30        // mean deviation of the native interval over its mean: above, the cadence is not steady enough to enter
+ #define RB_FG_JITTER_EXIT 0.50
+ #define RB_FG_TIGHT_ENTER 0.20         // the share of recent native frames whose GPU time plus the interpolation's cost does not fit their own interval: above, no entry
+@@ -61,43 +62,6 @@ enum { RB_FG_ENTER_RUN = 20, RB_FG_EXIT_RUN = 8, RB_FG_FAST_RUN = 3, RB_FG_WORSE
+ // ---- switches (pure: the caller reads the environment once) ----
+ // S2A_RB_FG: unset or "1" = these rules whenever frame generation is asked for; anything else = the rules of before
+ static inline int rb_fg_enabled(const char *value, int fi_requested) { return fi_requested && (!value || !strcmp(value, "1")); }
+-// The display-rate setting (S2A_RB_DISPLAY_RATE, RewindBox's "display rate": Automatic, 60 Hz, 120 Hz)
+-enum { RB_FG_RATE_AUTO, RB_FG_RATE_60, RB_FG_RATE_120 };
+-static inline int rb_fg_rate_mode(const char *value) {
+-    if (value && !strcmp(value, "60")) return RB_FG_RATE_60;
+-    if (value && !strcmp(value, "120")) return RB_FG_RATE_120;
+-    return RB_FG_RATE_AUTO;
+-}
+-// The grid of an episode of generation, in Hz. screen_hz: the most the screen refreshes a second (0 = not known: 60). 120 Hz asked: whenever the screen
+-//   has it. Automatic: 120 only when the screen has it, the phone is not hot (thermal state nominal or fair) nor in Low Power Mode, and the native rate
+-//   needs it (twice the rate passes 60) or sits between two 60 Hz cadences (a 40 ms frame is 2.4 refreshes at 60 Hz, 4.8 at 120)
+-static inline int rb_fg_grid_hz(int mode, int screen_hz, double gap, int thermal, int low_power) {
+-    if (mode == RB_FG_RATE_60 || screen_hz < 120) return 60;
+-    if (mode == RB_FG_RATE_120) return 120;
+-    if (thermal > 1 || low_power || !(gap > 0)) return 60;
+-    if (gap < 2.0 / 60 * (1 - RB_FG_TOL)) return 120;
+-    const double s = gap * 60, r = s - floor(s);
+-    return r > 0.2 && r < 0.8 ? 120 : 60;
+-}
+-
+-// ---- the multiplier and the split of a pair ----
+-// The refreshes of a pair on the grid: k for the pair (never more than the native interval holds), h for the generated frame (31/64 of the
+-//   interval, rounded, as the half-frame timer of Apple's present thread; at most half the pair), g = k - h at least for the native frame before it.
+-//   Returns 2 when a generated frame fits (k >= 2), 1 when the native rate is above half the grid
+-static inline int rb_fg_slots_tol(double gap, double refresh, double tol, int *k, int *h, int *g) {
+-    const double ds = refresh > 0 ? gap / refresh : 0;
+-    int kk = (int)floor(ds * (1 + tol) + 1e-9), hh;
+-    if (kk < 2) { if (k) *k = kk < 1 ? 1 : kk; if (h) *h = 0; if (g) *g = 1; return 1; }
+-    hh = (int)floor(ds * 31.0 / 64.0 + 0.5);
+-    if (hh > kk / 2) hh = kk / 2;
+-    if (hh < 1) hh = 1;
+-    if (k) *k = kk;
+-    if (h) *h = hh;
+-    if (g) *g = kk - hh;
+-    return 2;
+-}
+-static inline int rb_fg_slots(double gap, double refresh, int *k, int *h, int *g) { return rb_fg_slots_tol(gap, refresh, RB_FG_TOL, k, h, g); }
+-static inline int rb_fg_multiplier(double gap, double refresh) { return gap > 0 && gap <= RB_FG_GAP_MAX_EXIT ? rb_fg_slots(gap, refresh, NULL, NULL, NULL) : 1; }
+ 
+ // ---- state ----
+ enum { RB_FG_WATCH, RB_FG_GEN, RB_FG_HOLD };
+@@ -344,70 +308,4 @@ static inline void rb_fg_shown(rb_fg *s, int kind, double planned_at, double sen
+     }
+     if (shown_at > s->shown_last) { s->shown_last = shown_at; s->shown_last_kind = kind; s->phase = shown_at; }
+ }
+-// Bytes the GPU writes for one frame of the path (the logical size of the targets: nothing passes through the CPU). w x h: the interpolator's input;
+-//   mw x mh: the motion texture; dw x dh: the drawable. in: the input copy (BGRA8), the quarter and sixteenth luminance (R16F) and the motion vectors
+-//   (RG16F); mid: the generated picture; out: one draw into a drawable
+-static inline void rb_fg_bytes(unsigned w, unsigned h, unsigned mw, unsigned mh, unsigned dw, unsigned dh, int motion, uint64_t *in, uint64_t *mid, uint64_t *out) {
+-    const uint64_t color = (uint64_t)w * h * 4, qw = w / 4, qh = h / 4, sw = (qw + 3) / 4, sh = (qh + 3) / 4;
+-    *in = color + (motion ? qw * qh * 2 + sw * sh * 2 + (uint64_t)mw * mh * 4 : 0);
+-    *mid = color;
+-    *out = (uint64_t)dw * dh * 4;
+-}
+-static inline float rb_fg_pct(float *v, unsigned n, double q) {   // the sample at quantile q (v is sorted here)
+-    if (!n) return 0;
+-    for (unsigned i = 1; i < n; i++) { const float x = v[i]; unsigned j = i; while (j && v[j - 1] > x) { v[j] = v[j - 1]; j--; } v[j] = x; }
+-    unsigned k = (unsigned)(q * (n - 1) + 0.5);
+-    return v[k < n ? k : n - 1];
+-}
+-// One line when the controller changed state at this step (was_state, was_holds: before rb_fg_step); 0: nothing changed
+-static inline int rb_fg_event_line(const rb_fg *s, int was_state, uint64_t was_holds, uint64_t frame, int thermal, char *buf, size_t size) {
+-    int n = 0;
+-    if (s->state == RB_FG_GEN && was_state != RB_FG_GEN) {
+-        int k = 0, h = 0, g = 0; rb_fg_slots_tol(s->gap_ema, s->refresh, RB_FG_TOL_KEEP, &k, &h, &g);
+-        n = snprintf(buf, size, "[rb-fg] frame %llu: generation on (entry %llu): grid %d Hz, native interval %.2f ms (%.1f a second, deviation %.2f ms), "
+-                     "a pair holds %d refreshes: native %d or more, generated %d; interpolation cost %.2f ms (%s), native GPU %.2f ms, thermal %d",
+-                     (unsigned long long)frame, (unsigned long long)s->entries, s->grid_hz, 1e3 * s->gap_ema, s->gap_ema > 0 ? 1 / s->gap_ema : 0.0, 1e3 * s->gap_dev,
+-                     k, g, h, rb_fg_cost_ms(s), s->cost_min > 0 ? "measured" : "prior", s->gpu_ema, thermal);
+-    } else if (s->holds != was_holds) {
+-        n = snprintf(buf, size, "[rb-fg] frame %llu: generation suspended for %.0f s (%s; suspension %llu, streak %d): native interval %.2f ms against %.2f before generation, "
+-                     "interpolation cost %.2f ms, native GPU %.2f ms, thermal %d (%d at entry); presenting as without generation",
+-                     (unsigned long long)frame, s->hold_until - s->last_now, rb_fg_why_name(s->why), (unsigned long long)s->holds, s->streak, 1e3 * s->gap_ema, 1e3 * s->ref_gap,
+-                     s->cost_ema, s->gpu_ema, thermal, s->thermal_in);
+-    } else if (was_state == RB_FG_GEN && s->state != RB_FG_GEN) {
+-        n = snprintf(buf, size, "[rb-fg] frame %llu: generation ended (%s): native interval %.2f ms (%.1f a second), grid %d Hz; presenting as without generation",
+-                     (unsigned long long)frame, rb_fg_why_name(s->why), 1e3 * s->gap_ema, s->gap_ema > 0 ? 1 / s->gap_ema : 0.0, s->grid_hz);
+-    }
+-    return n < 0 ? 0 : n;
+-}
+-// The two [rb-fg] lines of the window that ends at this native frame (every RB_FG_REPORT native frames; 0: not yet). The window starts again
+-static inline int rb_fg_report(rb_fg *s, double now, uint64_t frame, int thermal, char *rates, size_t rates_size, char *display, size_t display_size) {
+-    if (s->w.native < RB_FG_REPORT) return 0;
+-    const double t = now > s->w.t0 ? now - s->w.t0 : 0, per = t > 0 ? 1 / t : 0;
+-    float iv[RB_FG_SAMPLES]; memcpy(iv, s->w.iv, sizeof iv);
+-    const float p50 = rb_fg_pct(iv, s->w.ivn, 0.50), p95 = rb_fg_pct(iv, s->w.ivn, 0.95), p99 = rb_fg_pct(iv, s->w.ivn, 0.99);
+-    const int n = snprintf(rates, rates_size,
+-        "[rb-fg] up to frame %llu: %s (%s), grid %d Hz, entries %llu, suspensions %llu, streak %d; native %.1f a second, generated %.1f shown a second "
+-        "(planned %u, shown %u, lost %u, late %u; native frames of the path %u: shown %u, lost %u, late %u); game speed %.1f %% (declared periods against real time, "
+-        "%u stalls left out; generated frames never count); native frame alone on the path: unpaired %u, late %u, early %u, queue full %u; "
+-        "GPU: native frame %.2f ms mean over %u, interpolation %.2f ms mean / %.2f max over %u, least %.2f; scene cuts %u; "
+-        "native interval %.2f ms (deviation %.2f, before generation %.2f); thermal %d (window %d-%d)",
+-        (unsigned long long)frame, s->state == RB_FG_GEN ? "generating" : s->state == RB_FG_HOLD ? "suspended" : "watching", rb_fg_why_name(s->why), s->grid_hz,
+-        (unsigned long long)s->entries, (unsigned long long)s->holds, s->streak,
+-        s->w.native * per, s->w.shown_gen * per, s->w.planned_gen, s->w.shown_gen, s->w.lost_gen, s->w.late_gen, s->w.on_path, s->w.shown_real, s->w.lost_real, s->w.late_real,
+-        s->w.real > 0 ? 100.0 * s->w.asked / s->w.real : 0.0, s->w.stalls,
+-        s->w.alone_unpaired, s->w.alone_late, s->w.alone_early, s->w.alone_queue,
+-        s->w.gpu_n ? s->w.gpu_sum / s->w.gpu_n : 0.0, s->w.gpu_n, s->w.cost_n ? s->w.cost_sum / s->w.cost_n : 0.0, s->w.cost_max, s->w.cost_n, s->cost_min, s->w.cuts,
+-        1e3 * s->gap_ema, 1e3 * s->gap_dev, 1e3 * s->ref_gap, thermal, s->w.thermal_min > 3 ? thermal : s->w.thermal_min, s->w.thermal_max < 0 ? thermal : s->w.thermal_max);
+-    const int m = snprintf(display, display_size,
+-        "[rb-fg-display] up to frame %llu: on screen on the generation path (system reported, %u intervals): p50 %.2f p95 %.2f p99 %.2f ms; "
+-        "generated frames stayed 1/2/3/4+ refreshes of the grid %u/%u/%u/%u, native ones %u/%u/%u/%u; "
+-        "native hand-over to display %.1f ms mean / %.1f max over %u (measured); latency added by the plan %.1f ms mean / %.1f max over %u (predicted from the grid); "
+-        "GPU bytes written a frame: %.2f MB more for a generated frame, %.2f MB for a native one of the path, none through the CPU",
+-        (unsigned long long)frame, s->w.ivn, (double)p50, (double)p95, (double)p99,
+-        s->w.dur[0][0], s->w.dur[0][1], s->w.dur[0][2], s->w.dur[0][3], s->w.dur[1][0], s->w.dur[1][1], s->w.dur[1][2], s->w.dur[1][3],
+-        s->w.lat_n ? 1e3 * s->w.lat_sum / s->w.lat_n : 0.0, 1e3 * s->w.lat_max, s->w.lat_n,
+-        s->w.added_n ? 1e3 * s->w.added_sum / s->w.added_n : 0.0, 1e3 * s->w.added_max, s->w.added_n,
+-        s->w.planned_gen ? s->w.bytes_gen / 1048576.0 / s->w.planned_gen : 0.0, s->w.on_path ? s->w.bytes_real / 1048576.0 / s->w.on_path : 0.0);
+-    memset(&s->w, 0, sizeof s->w); s->w.t0 = now; s->w.thermal_min = 9; s->w.thermal_max = -1;
+-    return n > 0 && m > 0;
+-}
++#include "rb_fg_stats.h"   // RewindBox (patch 0676): the measures and the [rb-fg] lines
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_rate.h b/graphics/nvn/gfx/nvn/rb_fg_rate.h
+new file mode 100644
+index 0000000..cc77719
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_fg_rate.h
+@@ -0,0 +1,50 @@
++// SPDX-License-Identifier: MIT
++// RewindBox (patch 0676): the display-rate setting, the display grid, the multiplier and the split of a pair of frame generation, moved out of rb_fg.h
++//   (patch 0674) unchanged so that the rate policy, the controller (rb_fg.h) and the measures (rb_fg_stats.h) can change apart. Pure functions of their
++//   arguments: no state, no clock. Included by rb_fg.h; see holdout/fi/INTERFACE.md for the contract. Not measured on a device.
++#pragma once
++#include <math.h>
++#include <stddef.h>
++#include <string.h>
++
++#define RB_FG_TOL 0.015                // to enter, a native interval this much under the pair's minimum still fits it (clock noise)
++#define RB_FG_TOL_KEEP 0.04            // ... and this much while generating (the average of a steady 30 moves by a millisecond with its jitter): the most a pair can pass the interval
++#define RB_FG_GAP_MAX_EXIT 0.0625      // s: 16 a second ends it
++
++// The display-rate setting (S2A_RB_DISPLAY_RATE, RewindBox's "display rate": Automatic, 60 Hz, 120 Hz)
++enum { RB_FG_RATE_AUTO, RB_FG_RATE_60, RB_FG_RATE_120 };
++static inline int rb_fg_rate_mode(const char *value) {
++    if (value && !strcmp(value, "60")) return RB_FG_RATE_60;
++    if (value && !strcmp(value, "120")) return RB_FG_RATE_120;
++    return RB_FG_RATE_AUTO;
++}
++// The grid of an episode of generation, in Hz. screen_hz: the most the screen refreshes a second (0 = not known: 60). 120 Hz asked: whenever the screen
++//   has it. Automatic: 120 only when the screen has it, the phone is not hot (thermal state nominal or fair) nor in Low Power Mode, and the native rate
++//   needs it (twice the rate passes 60) or sits between two 60 Hz cadences (a 40 ms frame is 2.4 refreshes at 60 Hz, 4.8 at 120)
++static inline int rb_fg_grid_hz(int mode, int screen_hz, double gap, int thermal, int low_power) {
++    if (mode == RB_FG_RATE_60 || screen_hz < 120) return 60;
++    if (mode == RB_FG_RATE_120) return 120;
++    if (thermal > 1 || low_power || !(gap > 0)) return 60;
++    if (gap < 2.0 / 60 * (1 - RB_FG_TOL)) return 120;
++    const double s = gap * 60, r = s - floor(s);
++    return r > 0.2 && r < 0.8 ? 120 : 60;
++}
++
++// ---- the multiplier and the split of a pair ----
++// The refreshes of a pair on the grid: k for the pair (never more than the native interval holds), h for the generated frame (31/64 of the
++//   interval, rounded, as the half-frame timer of Apple's present thread; at most half the pair), g = k - h at least for the native frame before it.
++//   Returns 2 when a generated frame fits (k >= 2), 1 when the native rate is above half the grid
++static inline int rb_fg_slots_tol(double gap, double refresh, double tol, int *k, int *h, int *g) {
++    const double ds = refresh > 0 ? gap / refresh : 0;
++    int kk = (int)floor(ds * (1 + tol) + 1e-9), hh;
++    if (kk < 2) { if (k) *k = kk < 1 ? 1 : kk; if (h) *h = 0; if (g) *g = 1; return 1; }
++    hh = (int)floor(ds * 31.0 / 64.0 + 0.5);
++    if (hh > kk / 2) hh = kk / 2;
++    if (hh < 1) hh = 1;
++    if (k) *k = kk;
++    if (h) *h = hh;
++    if (g) *g = kk - hh;
++    return 2;
++}
++static inline int rb_fg_slots(double gap, double refresh, int *k, int *h, int *g) { return rb_fg_slots_tol(gap, refresh, RB_FG_TOL, k, h, g); }
++static inline int rb_fg_multiplier(double gap, double refresh) { return gap > 0 && gap <= RB_FG_GAP_MAX_EXIT ? rb_fg_slots(gap, refresh, NULL, NULL, NULL) : 1; }
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_stats.h b/graphics/nvn/gfx/nvn/rb_fg_stats.h
+new file mode 100644
+index 0000000..615826c
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_fg_stats.h
+@@ -0,0 +1,76 @@
++// SPDX-License-Identifier: MIT
++// RewindBox (patch 0676): the measures of frame generation and its [rb-fg] lines, moved out of rb_fg.h (patch 0674) unchanged so that the lines can
++//   grow without touching the decisions. Reads the controller's state (rb_fg), never changes a decision; included at the end of rb_fg.h only.
++//   See holdout/fi/INTERFACE.md for the contract. Not measured on a device.
++#pragma once
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++
++// Bytes the GPU writes for one frame of the path (the logical size of the targets: nothing passes through the CPU). w x h: the interpolator's input;
++//   mw x mh: the motion texture; dw x dh: the drawable. in: the input copy (BGRA8), the quarter and sixteenth luminance (R16F) and the motion vectors
++//   (RG16F); mid: the generated picture; out: one draw into a drawable
++static inline void rb_fg_bytes(unsigned w, unsigned h, unsigned mw, unsigned mh, unsigned dw, unsigned dh, int motion, uint64_t *in, uint64_t *mid, uint64_t *out) {
++    const uint64_t color = (uint64_t)w * h * 4, qw = w / 4, qh = h / 4, sw = (qw + 3) / 4, sh = (qh + 3) / 4;
++    *in = color + (motion ? qw * qh * 2 + sw * sh * 2 + (uint64_t)mw * mh * 4 : 0);
++    *mid = color;
++    *out = (uint64_t)dw * dh * 4;
++}
++static inline float rb_fg_pct(float *v, unsigned n, double q) {   // the sample at quantile q (v is sorted here)
++    if (!n) return 0;
++    for (unsigned i = 1; i < n; i++) { const float x = v[i]; unsigned j = i; while (j && v[j - 1] > x) { v[j] = v[j - 1]; j--; } v[j] = x; }
++    unsigned k = (unsigned)(q * (n - 1) + 0.5);
++    return v[k < n ? k : n - 1];
++}
++// One line when the controller changed state at this step (was_state, was_holds: before rb_fg_step); 0: nothing changed
++static inline int rb_fg_event_line(const rb_fg *s, int was_state, uint64_t was_holds, uint64_t frame, int thermal, char *buf, size_t size) {
++    int n = 0;
++    if (s->state == RB_FG_GEN && was_state != RB_FG_GEN) {
++        int k = 0, h = 0, g = 0; rb_fg_slots_tol(s->gap_ema, s->refresh, RB_FG_TOL_KEEP, &k, &h, &g);
++        n = snprintf(buf, size, "[rb-fg] frame %llu: generation on (entry %llu): grid %d Hz, native interval %.2f ms (%.1f a second, deviation %.2f ms), "
++                     "a pair holds %d refreshes: native %d or more, generated %d; interpolation cost %.2f ms (%s), native GPU %.2f ms, thermal %d",
++                     (unsigned long long)frame, (unsigned long long)s->entries, s->grid_hz, 1e3 * s->gap_ema, s->gap_ema > 0 ? 1 / s->gap_ema : 0.0, 1e3 * s->gap_dev,
++                     k, g, h, rb_fg_cost_ms(s), s->cost_min > 0 ? "measured" : "prior", s->gpu_ema, thermal);
++    } else if (s->holds != was_holds) {
++        n = snprintf(buf, size, "[rb-fg] frame %llu: generation suspended for %.0f s (%s; suspension %llu, streak %d): native interval %.2f ms against %.2f before generation, "
++                     "interpolation cost %.2f ms, native GPU %.2f ms, thermal %d (%d at entry); presenting as without generation",
++                     (unsigned long long)frame, s->hold_until - s->last_now, rb_fg_why_name(s->why), (unsigned long long)s->holds, s->streak, 1e3 * s->gap_ema, 1e3 * s->ref_gap,
++                     s->cost_ema, s->gpu_ema, thermal, s->thermal_in);
++    } else if (was_state == RB_FG_GEN && s->state != RB_FG_GEN) {
++        n = snprintf(buf, size, "[rb-fg] frame %llu: generation ended (%s): native interval %.2f ms (%.1f a second), grid %d Hz; presenting as without generation",
++                     (unsigned long long)frame, rb_fg_why_name(s->why), 1e3 * s->gap_ema, s->gap_ema > 0 ? 1 / s->gap_ema : 0.0, s->grid_hz);
++    }
++    return n < 0 ? 0 : n;
++}
++// The two [rb-fg] lines of the window that ends at this native frame (every RB_FG_REPORT native frames; 0: not yet). The window starts again
++static inline int rb_fg_report(rb_fg *s, double now, uint64_t frame, int thermal, char *rates, size_t rates_size, char *display, size_t display_size) {
++    if (s->w.native < RB_FG_REPORT) return 0;
++    const double t = now > s->w.t0 ? now - s->w.t0 : 0, per = t > 0 ? 1 / t : 0;
++    float iv[RB_FG_SAMPLES]; memcpy(iv, s->w.iv, sizeof iv);
++    const float p50 = rb_fg_pct(iv, s->w.ivn, 0.50), p95 = rb_fg_pct(iv, s->w.ivn, 0.95), p99 = rb_fg_pct(iv, s->w.ivn, 0.99);
++    const int n = snprintf(rates, rates_size,
++        "[rb-fg] up to frame %llu: %s (%s), grid %d Hz, entries %llu, suspensions %llu, streak %d; native %.1f a second, generated %.1f shown a second "
++        "(planned %u, shown %u, lost %u, late %u; native frames of the path %u: shown %u, lost %u, late %u); game speed %.1f %% (declared periods against real time, "
++        "%u stalls left out; generated frames never count); native frame alone on the path: unpaired %u, late %u, early %u, queue full %u; "
++        "GPU: native frame %.2f ms mean over %u, interpolation %.2f ms mean / %.2f max over %u, least %.2f; scene cuts %u; "
++        "native interval %.2f ms (deviation %.2f, before generation %.2f); thermal %d (window %d-%d)",
++        (unsigned long long)frame, s->state == RB_FG_GEN ? "generating" : s->state == RB_FG_HOLD ? "suspended" : "watching", rb_fg_why_name(s->why), s->grid_hz,
++        (unsigned long long)s->entries, (unsigned long long)s->holds, s->streak,
++        s->w.native * per, s->w.shown_gen * per, s->w.planned_gen, s->w.shown_gen, s->w.lost_gen, s->w.late_gen, s->w.on_path, s->w.shown_real, s->w.lost_real, s->w.late_real,
++        s->w.real > 0 ? 100.0 * s->w.asked / s->w.real : 0.0, s->w.stalls,
++        s->w.alone_unpaired, s->w.alone_late, s->w.alone_early, s->w.alone_queue,
++        s->w.gpu_n ? s->w.gpu_sum / s->w.gpu_n : 0.0, s->w.gpu_n, s->w.cost_n ? s->w.cost_sum / s->w.cost_n : 0.0, s->w.cost_max, s->w.cost_n, s->cost_min, s->w.cuts,
++        1e3 * s->gap_ema, 1e3 * s->gap_dev, 1e3 * s->ref_gap, thermal, s->w.thermal_min > 3 ? thermal : s->w.thermal_min, s->w.thermal_max < 0 ? thermal : s->w.thermal_max);
++    const int m = snprintf(display, display_size,
++        "[rb-fg-display] up to frame %llu: on screen on the generation path (system reported, %u intervals): p50 %.2f p95 %.2f p99 %.2f ms; "
++        "generated frames stayed 1/2/3/4+ refreshes of the grid %u/%u/%u/%u, native ones %u/%u/%u/%u; "
++        "native hand-over to display %.1f ms mean / %.1f max over %u (measured); latency added by the plan %.1f ms mean / %.1f max over %u (predicted from the grid); "
++        "GPU bytes written a frame: %.2f MB more for a generated frame, %.2f MB for a native one of the path, none through the CPU",
++        (unsigned long long)frame, s->w.ivn, (double)p50, (double)p95, (double)p99,
++        s->w.dur[0][0], s->w.dur[0][1], s->w.dur[0][2], s->w.dur[0][3], s->w.dur[1][0], s->w.dur[1][1], s->w.dur[1][2], s->w.dur[1][3],
++        s->w.lat_n ? 1e3 * s->w.lat_sum / s->w.lat_n : 0.0, 1e3 * s->w.lat_max, s->w.lat_n,
++        s->w.added_n ? 1e3 * s->w.added_sum / s->w.added_n : 0.0, 1e3 * s->w.added_max, s->w.added_n,
++        s->w.planned_gen ? s->w.bytes_gen / 1048576.0 / s->w.planned_gen : 0.0, s->w.on_path ? s->w.bytes_real / 1048576.0 / s->w.on_path : 0.0);
++    memset(&s->w, 0, sizeof s->w); s->w.t0 = now; s->w.thermal_min = 9; s->w.thermal_max = -1;
++    return n > 0 && m > 0;
++}

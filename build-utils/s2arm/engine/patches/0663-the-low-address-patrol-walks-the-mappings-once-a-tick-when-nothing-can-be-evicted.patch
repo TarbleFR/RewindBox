@@ -1,0 +1,63 @@
+diff --git a/runtime/src/lowva.c b/runtime/src/lowva.c
+index a2fd3bb..a42ccea 100644
+--- a/runtime/src/lowva.c
++++ b/runtime/src/lowva.c
+@@ -127,13 +127,19 @@ static void ledger(const char *why, const char *stuck) {
+ }
+ 
+ // 叫可腾退使用者腾 want 字节：按账面持有从多到少，一家腾不够轮下一家；返回合计腾出（计入待回落）
++// RewindBox (patch 0663): the scan that gives the level before an eviction is made once a user is about to evict, not before knowing whether one can. The
++//   scan walks every mapping of the process outside the window (vm_region_64, one kernel call a mapping; about 30,000 in a Mario Kart World race), and its
++//   result is read only when something was evicted. IPA 859, the three sessions: the largest hole stays under the 256 MB floor (219-227 MB in Mario Kart
++//   World, 79 MB at the start of Fire Emblem) with nothing to evict (the one evictable user holds 0 MB), so the patrol asked for an eviction every second and
++//   every tick walked the mappings twice, the second time for nothing; s2a-lowva-watch is among the six threads that draw the most (0.03-0.07 W of 0.8-1.5 W).
++//   Same decisions, same order of callbacks, same level read right before the first of them (tests/t_lowva.c counts the scans)
+ static uint64_t evict(uint64_t want) {
+-    uint64_t got = 0, t0, t1, b; int done[NUSER + 1] = {0}, n = atomic_load(&g_nuser);
+-    g_scan(&t0, &b);
++    uint64_t got = 0, t0 = 0, t1, b; int done[NUSER + 1] = {0}, n = atomic_load(&g_nuser), scanned = 0;
+     while (got < want) {
+         int pick = 0;
+         for (int i = 1; i <= n; i++) if (U[i].evict && !done[i] && atomic_load(&U[i].held) > 0 && (!pick || atomic_load(&U[i].held) > atomic_load(&U[pick].held))) pick = i;
+         if (!pick) break;
++        if (!scanned) { g_scan(&t0, &b); scanned = 1; }
+         done[pick] = 1; got += U[pick].evict(U[pick].ctx, want - got);
+     }
+     if (got) {   // 已回落的当场结清，没回落的记待回落（基准取腾后这次扫描）
+diff --git a/runtime/tests/t_lowva.c b/runtime/tests/t_lowva.c
+index 3e259ba..77a2b2e 100644
+--- a/runtime/tests/t_lowva.c
++++ b/runtime/tests/t_lowva.c
+@@ -7,7 +7,8 @@
+ #define MB (1ull << 20)
+ #define SEC 1000000000ull
+ static uint64_t T, B, CLK; static int FDN = 40; static uint64_t FDS = 256; static uint64_t WSIZE = 64ull << 30;
+-void s2a_low_holes(uint64_t *t, uint64_t *b) { *t = T; *b = B; }
++static uint64_t SCANS;   // RewindBox (patch 0663): how many times the mappings were walked
++void s2a_low_holes(uint64_t *t, uint64_t *b) { SCANS++; *t = T; *b = B; }
+ static int g_tags_n;   // 按标签合计被调了几次（峰值快照只在 T 创新低 ≥ 64 MB 时调）
+ void s2a_low_tags(char *o, size_t n) { g_tags_n++; snprintf(o, n, "按标签：（单测桩第 %d 次）", g_tags_n); }
+ void s2a_low_files(const char *w) { (void)w; }
+@@ -187,6 +188,22 @@ int main(void) {
+     WSIZE = 63ull * (1ull << 30) + 258 * MB; T = 200 * MB; B = 200 * MB; setup(0);
+     CK(A->acquire(me, 10 * MB, 10 * MB, 1, "⑮") == -1, "⑮ 缩尾部后仍应设限（余量不够返回 -1）");
+     s2a_lowva_start(); CK(s2a_lowva_test_watching(), "⑮ 缩尾部后仍应起巡检线程"); WSIZE = 64ull << 30;
++    // ㉔ RewindBox (patch 0663): the patrol in the state of the IPA 859 sessions (Mario Kart World: T 324 MB, B 227 MB under the 256 MB floor, the write-tracking
++    //   pool not evictable, the one evictable user holding nothing). Every tick asks for an eviction nobody can make: it walks the mappings once (twice before
++    //   the patch), evicts nothing, and comes back a second later, as before
++    { WSIZE = 64ull << 30; T = 324 * MB; B = 227 * MB; s2a_lowva_test_reset(s2a_low_holes, clk); A = s2a_lowva(); CLK = SEC;
++      int fixed = A->user("写跟踪快照池", NULL, NULL), idle = A->user("unreferenced shared textures", ev, NULL); A->note(fixed, 32 * MB); (void)idle;
++      slices = 0; evicted = 0; lag = 0; me = idle;
++      s2a_lowva_tick(); CLK += SEC;   // the first tick logs the warning once (its ledger line walks the mappings too)
++      uint64_t s0 = SCANS; int period = 0, ticks = 60;
++      for (int i = 0; i < ticks; i++) { period += s2a_lowva_tick(); CLK += SEC; }
++      CK(SCANS - s0 == (uint64_t)ticks, "㉔ 没有可腾的使用者时每拍只该扫一次（%d 拍扫了 %llu 次）", ticks, (unsigned long long)(SCANS - s0));
++      CK(period == ticks && evicted == 0, "㉔ 判定不变：每秒一拍、腾 0 片（间隔合计 %d、腾 %d 片）", period, evicted);
++      // the same state once the evictable user holds something: the level is read right before its callback, the eviction and its settlement are as before
++      //   (per tick: the tick's own scan, the scan before the callback, the scan after it)
++      slices = 3; for (int i = 0; i < 3; i++) A->note(idle, 10 * MB);
++      s0 = SCANS; int before = evicted; s2a_lowva_tick(); CLK += SEC;
++      CK(evicted - before == 3 && SCANS - s0 == 3, "㉔ 有可腾的时照旧腾（腾 %d 片、扫 %llu 次）", evicted - before, (unsigned long long)(SCANS - s0)); }
+     printf("%s t_lowva：%d 处不符\n", bad ? "✗" : "✓", bad);
+     return bad != 0;
+ }

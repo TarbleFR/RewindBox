@@ -5,6 +5,7 @@
 #import "S2ArmLaunchJournal.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 // The engine's keys (S2Arm ios/settings.m:79-108 and ios/Settings.bundle/Root.plist at the pinned commit).
 static NSString *const kResolution = @"S2AResolutionScale";
@@ -17,9 +18,16 @@ static NSString *const kEngineBriefHud = @"S2APerfHUD";   // S2Arm hud.m: the "F
 // RewindBox's own keys.
 static NSString *const kPerformanceOverlay = @"RewindBoxS2ArmPerformanceOverlay";
 static NSString *const kGameLanguage = @"RewindBoxS2ArmGameLanguage";
-// Frame generation (engine patch 0345): the engine reads S2A_RB_FI, never this key; the bridge sets it from this key at the game's start.
+// Frame generation for every game (engine rb_fg.h): the engine reads S2A_RB_FI, never this key; the bridge sets it from this key at the game's start.
+// On unless stored as NO. It replaces the two keys below. Their stored values stay readable and valid, but no longer turn generation on or off:
+// their default was off and S2ArmSettingsGameCreateProfile copied it into every game profile, so a stored NO is mostly not a choice; the one device
+// session that had them on (Mario Kart World, IPA 859, adaptive) maps to on as well.
+static NSString *const kFrameGeneration = @"RewindBoxS2ArmFrameGeneration";
+// The display rate frame generation presents on: "auto" (the engine picks 60 or 120 Hz), "60", "120" (engine S2A_RB_DISPLAY_RATE).
+static NSString *const kDisplayRate = @"RewindBoxS2ArmDisplayRate";
+// Legacy, engine patch 0345: frame generation for games that declare 30 fps (S2A_RB_FI before rb_fg.h). Read, never shown.
 static NSString *const kFrameInterpolation = @"RewindBoxS2ArmFrameInterpolation";
-// Adaptive frame generation for all games (engine patch 0421): S2A_RB_FI_ALL.
+// Legacy, engine patch 0421: adaptive frame generation (S2A_RB_FI_ALL, read by the engine only under S2A_RB_FG=0, the rules of before).
 static NSString *const kFrameInterpolationAll = @"RewindBoxS2ArmFrameInterpolationAll";
 // Universal shadow map scaling (engine patch 0421): S2A_RB_SHADOW_SCALE ("1", "0.75", "0.5").
 static NSString *const kShadowQuality = @"RewindBoxS2ArmShadowScale";
@@ -50,6 +58,7 @@ NSArray<NSString *> *S2ArmSettingsValues(NSString *key) {
   if ([key isEqualToString:@"scalingFilter"]) return @[ @"Bilinear", @"Nearest" ];
   // Engine patch 0319: no 30. Mario Kart World stayed locked at 30 fps in IPA 825 (never from this setting), and 30 is never chosen.
   if ([key isEqualToString:@"frameRateLimit"]) return @[ @"60", @"120", @"0" ];
+  if ([key isEqualToString:@"displayRate"]) return @[ @"auto", @"60", @"120" ];   // engine rb_fg_rate.h rb_fg_rate_mode
   if ([key isEqualToString:@"shadowQuality"]) return @[ @"1", @"0.75", @"0.5" ];
   if ([key isEqualToString:@"pipelineMode"]) return @[ @"fluid", @"strict" ];
   if ([key isEqualToString:@"performanceProfile"]) return @[ @"balanced", @"performance", @"thermalDrs" ];
@@ -70,12 +79,16 @@ NSDictionary<NSString *, id> *S2ArmSettingsSnapshot(void) {
   // Widescreen is on unless it was stored as NO (S2Arm settings.m:137).
   id wide = [defaults objectForKey:kWidescreen];
   BOOL widescreen = wide == nil ? YES : [defaults boolForKey:kWidescreen];  // a BOOL, so Dart gets true / false
+  // Frame generation is on unless it was stored as NO; a BOOL as above (the conditional alone is an int)
+  BOOL frameGeneration = [defaults objectForKey:kFrameGeneration] == nil ? YES : [defaults boolForKey:kFrameGeneration];
   return @{
     @"resolutionScale" : scale,
     @"antiAliasing" : StoredChoice(defaults, kAntiAliasing, @"None", S2ArmSettingsValues(@"antiAliasing")),
     @"scalingFilter" : StoredChoice(defaults, kScalingFilter, @"Bilinear", S2ArmSettingsValues(@"scalingFilter")),
     @"frameRateLimit" : StoredChoice(defaults, kFrameRateLimit, @"0", S2ArmSettingsValues(@"frameRateLimit")),
-    @"frameInterpolation" : @([defaults boolForKey:kFrameInterpolation]),   // off unless stored as YES
+    @"frameGeneration" : @(frameGeneration),   // on unless stored as NO
+    @"displayRate" : StoredChoice(defaults, kDisplayRate, @"auto", S2ArmSettingsValues(@"displayRate")),
+    @"frameInterpolation" : @([defaults boolForKey:kFrameInterpolation]),   // legacy: off unless stored as YES
     @"frameInterpolationAll" : @([defaults boolForKey:kFrameInterpolationAll]),   // off unless stored as YES
     @"shadowQuality" : StoredChoice(defaults, kShadowQuality, @"1", S2ArmSettingsValues(@"shadowQuality")),
     @"pipelineMode" : StoredChoice(defaults, kPipelineMode, @"fluid", S2ArmSettingsValues(@"pipelineMode")),
@@ -108,9 +121,11 @@ NSDictionary<NSString *, id> *S2ArmSettingsApply(NSDictionary *changes) {
     StoreChoice(defaults, changes, @"pipelineMode", kPipelineMode);
     StoreChoice(defaults, changes, @"performanceProfile", kPerformanceProfile);
     StoreChoice(defaults, changes, @"gameLanguage", kGameLanguage);
+    StoreChoice(defaults, changes, @"displayRate", kDisplayRate);
     StoreFlag(defaults, changes, @"docked", kDocked);
     StoreFlag(defaults, changes, @"widescreen", kWidescreen);
     StoreFlag(defaults, changes, @"performanceOverlay", kPerformanceOverlay);
+    StoreFlag(defaults, changes, @"frameGeneration", kFrameGeneration);
     StoreFlag(defaults, changes, @"frameInterpolation", kFrameInterpolation);
     StoreFlag(defaults, changes, @"frameInterpolationAll", kFrameInterpolationAll);
   }
@@ -132,11 +147,12 @@ static NSDictionary<NSString *, id> *ValidProfile(id stored) {
   NSMutableDictionary<NSString *, id> *profile = [NSMutableDictionary dictionary];
   if (![stored isKindOfClass:NSDictionary.class]) return profile;
   NSDictionary *map = stored;
-  for (NSString *name in @[ @"resolutionScale", @"antiAliasing", @"scalingFilter", @"frameRateLimit", @"shadowQuality", @"pipelineMode", @"performanceProfile", @"gameLanguage" ]) {
+  for (NSString *name in @[ @"resolutionScale", @"antiAliasing", @"scalingFilter", @"frameRateLimit", @"shadowQuality", @"pipelineMode", @"performanceProfile", @"gameLanguage",
+                            @"displayRate" ]) {
     id value = map[name];
     if ([value isKindOfClass:NSString.class] && [S2ArmSettingsValues(name) containsObject:value]) profile[name] = value;
   }
-  for (NSString *name in @[ @"frameInterpolation", @"frameInterpolationAll", @"docked", @"widescreen", @"performanceOverlay" ]) {
+  for (NSString *name in @[ @"frameGeneration", @"frameInterpolation", @"frameInterpolationAll", @"docked", @"widescreen", @"performanceOverlay" ]) {
     id value = map[name];
     if ([value isKindOfClass:NSNumber.class]) profile[name] = [value boolValue] ? @YES : @NO;   // a BOOL, so Dart gets true / false
   }
@@ -298,6 +314,16 @@ void S2ArmSettingsSetPerformanceOverlay(NSString *gid, BOOL on) {
   (void)S2ArmSettingsApplyForGame(gid, @{@"performanceOverlay" : on ? @YES : @NO});
 }
 
+BOOL S2ArmSettingsFrameGeneration(NSString *gid) {
+  id value = S2ArmSettingsForGame(gid)[@"frameGeneration"];
+  return [value isKindOfClass:NSNumber.class] ? [value boolValue] : YES;   // a profile made before this key exists: the global value, else on
+}
+
+NSString *S2ArmSettingsDisplayRate(NSString *gid) {
+  id value = S2ArmSettingsForGame(gid)[@"displayRate"];
+  return [value isKindOfClass:NSString.class] && [S2ArmSettingsValues(@"displayRate") containsObject:value] ? value : @"auto";
+}
+
 BOOL S2ArmSettingsFrameInterpolation(NSString *gid) {
   return [S2ArmSettingsForGame(gid)[@"frameInterpolation"] boolValue];
 }
@@ -391,6 +417,19 @@ static void S2ArmSettingsForgetRetiredLimit(void) {
     [defaults removeObjectForKey:kFrameRateLimit];
 }
 
+// The display rate of frame generation (engine S2A_RB_DISPLAY_RATE, read at each session start): this bridge's own value of an earlier start is
+// replaced (a parked game that resumes, another game's profile); a value from the launch environment or env.txt is kept, as for ExportGameProfile.
+static NSString *gDisplayRateGiven;
+static void ExportDisplayRate(NSString *_Nullable gid) {
+  NSString *value = S2ArmSettingsDisplayRate(gid);
+  const char *current = getenv("S2A_RB_DISPLAY_RATE");
+  if (current && !(gDisplayRateGiven && strcmp(current, gDisplayRateGiven.UTF8String) == 0)) {
+    s2arm_journal("displayRate", "kept", NULL);
+    return;
+  }
+  if (setenv("S2A_RB_DISPLAY_RATE", value.UTF8String, 1) == 0) gDisplayRateGiven = value;
+}
+
 void S2ArmSettingsPrepareLaunch(NSString *gid) {
   S2ArmSettingsForgetRetiredLimit();
   KeepProfilesCopy();
@@ -402,5 +441,6 @@ void S2ArmSettingsPrepareLaunch(NSString *gid) {
   }
   // The engine creates its brief overlay only when this key is on at the start; the in-game menu then hides or shows it.
   [NSUserDefaults.standardUserDefaults setBool:YES forKey:kEngineBriefHud];
+  ExportDisplayRate(gid);
   ExportGameProfile(gid);
 }

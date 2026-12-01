@@ -35,8 +35,8 @@ static NSDictionary<NSString *, NSString *> *EnglishStrings(void) {
     @"menu.antiAliasing" : @"Anti-aliasing",
     @"menu.scalingFilter" : @"Scaling filter",
     @"menu.frameRateLimit" : @"Frame rate limit",
-    @"menu.frameInterpolation" : @"Frame Generation",
-    @"menu.frameInterpolationAll" : @"Frame Generation scope",
+    @"menu.frameGeneration" : @"Frame Generation",
+    @"menu.displayRate" : @"Display rate",
     @"menu.shadowQuality" : @"Shadow quality",
     @"menu.pipelineMode" : @"Pipeline compilation",
     @"menu.performanceProfile" : @"Performance profile",
@@ -45,7 +45,7 @@ static NSDictionary<NSString *, NSString *> *EnglishStrings(void) {
     @"menu.gameLanguage" : @"Game language",
     @"menu.nextLaunch" : @"Applies the next time a Switch 2 game starts, after RewindBox is restarted.",
     @"menu.liveNow" : @"Applies at once to this game.",
-    @"menu.frameInterpolationUnavailable" : @"Frame Generation is not available on this device.",
+    @"menu.frameGenerationUnavailable" : @"Frame Generation is not available on this device.",
     @"menu.quit" : @"Quit game",
     @"menu.quitTitle" : @"Quit the game?",
     @"menu.quitMessage" : @"The game saves are written before it closes.",
@@ -62,10 +62,11 @@ static NSDictionary<NSString *, NSString *> *EnglishStrings(void) {
     @"menu.fps60" : @"60 FPS",
     @"menu.fps120" : @"120 FPS",
     @"menu.fpsUnlimited" : @"No limit",
-    @"menu.frameInterpolationOff" : @"Off",
-    @"menu.frameInterpolationOn" : @"On",
-    @"menu.frameInterpolationAllOff" : @"30 FPS games only",
-    @"menu.frameInterpolationAllOn" : @"Adaptive (all games)",
+    @"menu.frameGenerationOff" : @"Off",
+    @"menu.frameGenerationOn" : @"On",
+    @"menu.displayRateAuto" : @"Automatic",
+    @"menu.displayRate60" : @"60 Hz",
+    @"menu.displayRate120" : @"120 Hz",
     @"menu.shadow100" : @"Native (100%)",
     @"menu.shadow075" : @"Medium (75%)",
     @"menu.shadow050" : @"Low (50%, faster)",
@@ -86,7 +87,7 @@ static NSDictionary<NSString *, NSString *> *EnglishStrings(void) {
 static NSArray<NSString *> *SettingKeys(void) {
   return @[
     @"resolutionScale", @"shadowQuality", @"antiAliasing", @"scalingFilter", @"frameRateLimit",
-    @"frameInterpolation", @"frameInterpolationAll", @"pipelineMode", @"performanceProfile",
+    @"frameGeneration", @"displayRate", @"pipelineMode", @"performanceProfile",
     @"docked", @"widescreen", @"gameLanguage"
   ];
 }
@@ -98,8 +99,8 @@ static NSString *TitleKey(NSString *setting) {
     @"antiAliasing" : @"menu.antiAliasing",
     @"scalingFilter" : @"menu.scalingFilter",
     @"frameRateLimit" : @"menu.frameRateLimit",
-    @"frameInterpolation" : @"menu.frameInterpolation",
-    @"frameInterpolationAll" : @"menu.frameInterpolationAll",
+    @"frameGeneration" : @"menu.frameGeneration",
+    @"displayRate" : @"menu.displayRate",
     @"pipelineMode" : @"menu.pipelineMode",
     @"performanceProfile" : @"menu.performanceProfile",
     @"docked" : @"menu.mode",
@@ -112,8 +113,7 @@ static NSString *TitleKey(NSString *setting) {
 static NSArray *Choices(NSString *setting) {
   if ([setting isEqualToString:@"docked"]) return @[ @NO, @YES ];
   if ([setting isEqualToString:@"widescreen"]) return @[ @YES, @NO ];
-  if ([setting isEqualToString:@"frameInterpolation"]) return @[ @NO, @YES ];
-  if ([setting isEqualToString:@"frameInterpolationAll"]) return @[ @NO, @YES ];
+  if ([setting isEqualToString:@"frameGeneration"]) return @[ @YES, @NO ];
   return S2ArmSettingsValues(setting);
 }
 
@@ -387,16 +387,15 @@ static UIView *FindView(UIView *view, NSString *identifier) {
 - (NSString *)label:(NSString *)setting value:(id)value {
   if ([setting isEqualToString:@"docked"]) return [self text:[value boolValue] ? @"menu.modeDocked" : @"menu.modeHandheld"];
   if ([setting isEqualToString:@"widescreen"]) return [self text:[value boolValue] ? @"menu.formatWide" : @"menu.format169"];
-  if ([setting isEqualToString:@"frameInterpolation"])
-    return [self text:[value boolValue] ? @"menu.frameInterpolationOn" : @"menu.frameInterpolationOff"];
-  if ([setting isEqualToString:@"frameInterpolationAll"])
-    return [self text:[value boolValue] ? @"menu.frameInterpolationAllOn" : @"menu.frameInterpolationAllOff"];
+  if ([setting isEqualToString:@"frameGeneration"])
+    return [self text:[value boolValue] ? @"menu.frameGenerationOn" : @"menu.frameGenerationOff"];
   NSDictionary *keys = @{
     @"resolutionScale" : @{@"0.5" : @"menu.res050", @"0.75" : @"menu.res075", @"1" : @"menu.res100"},
     @"shadowQuality" : @{@"1" : @"menu.shadow100", @"0.75" : @"menu.shadow075", @"0.5" : @"menu.shadow050"},
     @"antiAliasing" : @{@"None" : @"menu.aaNone", @"SmaaMedium" : @"menu.aaSmaaMedium", @"SmaaHigh" : @"menu.aaSmaaHigh"},
     @"scalingFilter" : @{@"Bilinear" : @"menu.filterBilinear", @"Nearest" : @"menu.filterNearest"},
     @"frameRateLimit" : @{@"60" : @"menu.fps60", @"120" : @"menu.fps120", @"0" : @"menu.fpsUnlimited"},   // no 30 (engine patch 0319)
+    @"displayRate" : @{@"auto" : @"menu.displayRateAuto", @"60" : @"menu.displayRate60", @"120" : @"menu.displayRate120"},
     @"pipelineMode" : @{@"fluid" : @"menu.pipelineFluid", @"strict" : @"menu.pipelineStrict"},
     @"performanceProfile" : @{@"balanced" : @"menu.profileBalanced", @"performance" : @"menu.profilePerformance", @"thermalDrs" : @"menu.profileThermalDrs"},
   };
@@ -447,10 +446,13 @@ static UIView *FindView(UIView *view, NSString *identifier) {
   id current = S2ArmSettingsForGame(gid)[setting];
   // Patch 0078 / 0419: the frame-rate limit and pipeline compilation mode apply at once when the engine supports them
   BOOL live = self.applyNow != nil && ([setting isEqualToString:@"frameRateLimit"] || [setting isEqualToString:@"pipelineMode"]);
-  // Patch 0345 / 0421: frame generation at once in a session started with it on; the next start otherwise; never where the engine cannot
-  BOOL frameInterpolation = [setting isEqualToString:@"frameInterpolation"] || [setting isEqualToString:@"frameInterpolationAll"];
-  if (frameInterpolation) live = self.applyNow != nil && self.frameInterpolationLive;
-  NSString *message = frameInterpolation && self.frameInterpolationUnavailable ? @"menu.frameInterpolationUnavailable"
+  // Frame generation and its display rate at once in a session started with frame generation on; the next start otherwise; never where the
+  // engine cannot (the engine answers the display rate itself: an engine without s2a_rb_guest_set_display_rate takes it at the next start, and one that
+  // refuses it now, on Metal 3 or before the session's first frame, is not said to take it at once)
+  BOOL frameInterpolation = [setting isEqualToString:@"frameGeneration"] || [setting isEqualToString:@"displayRate"];
+  if (frameInterpolation) live = self.applyNow != nil && self.frameInterpolationLive &&
+                                 ([setting isEqualToString:@"frameGeneration"] || (self.displayRateLive && self.displayRateNow && self.displayRateNow()));
+  NSString *message = frameInterpolation && self.frameInterpolationUnavailable ? @"menu.frameGenerationUnavailable"
                       : live ? @"menu.liveNow" : @"menu.nextLaunch";
   NSString *note = [self text:message];
   if (profile) note = [NSString stringWithFormat:@"%@\n%@", [self text:@"menu.gameSettings"], note];   // the choice is this game's
@@ -480,8 +482,8 @@ static UIView *FindView(UIView *view, NSString *identifier) {
 
 // Patch 0345: the engine answered -2 (this device or its graphics backend cannot interpolate frames). Back returns to the settings.
 - (void)showFrameInterpolationUnavailable {
-  UIAlertController *alert = [UIAlertController alertControllerWithTitle:[self text:@"menu.frameInterpolation"]
-                                                                 message:[self text:@"menu.frameInterpolationUnavailable"]
+  UIAlertController *alert = [UIAlertController alertControllerWithTitle:[self text:@"menu.frameGeneration"]
+                                                                 message:[self text:@"menu.frameGenerationUnavailable"]
                                                           preferredStyle:UIAlertControllerStyleAlert];
   __weak S2ArmSessionMenu *weakSelf = self;
   [alert addAction:[UIAlertAction actionWithTitle:[self text:@"menu.back"]

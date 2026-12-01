@@ -1,0 +1,371 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index be858ee..3d4d2ae 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -6214,6 +6214,52 @@ static _Atomic uint64_t g_rb_treg_holds;   // twice per view a texture ID takes
+ static inline void rb_treg_hold_mark(void) { atomic_fetch_add_explicit(&g_rb_treg_holds, 1, memory_order_seq_cst); }
+ static uint64_t g_rb_orph_rewalk_spared, g_rb_orph_rewalk_made, g_rb_orph_unasked;   // the frame hook's thread
+ static int rb_orph_one_walk_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ORPHAN_ONE_WALK"); v = !(e && !strcmp(e, "0")); } return v; }
++// RewindBox (patch 0684): the walk left (the pass's first, and its second when the store counter moved in between) reads every registered ID to learn that none
++//   holds a candidate. IPA 859, Mario Kart World in a race: 36 to 49 ms "with the tables locked" (wall = CPU in [rb-report]), g_rmu and g_smu held on the presenting
++//   thread, at six of the ten passes from frame 1808 to 4508 (long frames 1808, 2408, 3008, 3308, 3608, 3908: 89 to 113 ms with the second walk patch 0666 now
++//   leaves out); no candidate was held by an ID in any of the three sessions (Zelda in play: 7 to 16 ms). rb_treg_holds.h counts what the IDs hold as they take
++//   it and let it go: rb_th_take beside each of the six stores, between the two marks of patch 0666, and rb_th_let at each release, which counts the pointers down
++//   and clears their fields in one hold of g_rb_th_lock (treg_drop_views, treg_drop_alt, treg_drop_ar, the view tex_by_id replaces, the image view img_fit and
++//   tex_float_fit replace); a session's end, which frees the registry, resets it. The pass takes one answer from the counts, "no ID holds any of these candidates"
++//   (rb_th_ids_for), with the store counter even at rb_holds0, read before, and unmoved after the probes; a counted candidate, a store under way or an unusable
++//   index goes to the walk, which decides as before: the same textures are kept and let go. Each pass also reads a 4,096-ID slice of the registry against the
++//   counts (rb_th_check_slice): a pointer an ID holds that is not counted, seen at two passes, is a store this patch missed: a red line, and the walk for the rest
++//   of the session. g_rb_th_lock is a leaf lock: nothing is called and no lock taken while it is held. Memory: 8 bytes a slot, 1 MiB up to 98,304 distinct
++//   pointers (the race: at most 81,702 views over 4,024 to 5,574 live textures), 2 MiB above. Measured out of the tree (holdout/pso/th_cost.c: ARM64 under qemu,
++//   the cut of treg_t, the race's counts): a pass 15.2 M instructions and 340 k modeled L2 misses walking, 0.52 M and 20 k with the counts; each view an ID
++//   replaces (24,717 to 25,877 per 300 frames in the race, "records that let their view go"; Zelda 29,407 to 31,475) costs 354 instructions and 4.4 L1D misses
++//   more on the thread that stores it. A 300-frame window of the race: 9.1 -> 9.3 M instructions, 204 k -> 12 k L2 misses; of Zelda: 2.4 -> 10.0 M instructions,
++//   75 k -> 12 k L2 misses. Not compiled here, not measured on a device. S2A_RB_ORPHAN_INDEX=0 (or S2A_RB_ORPHAN_ID_HELD=0): nothing counted, the walk as before
++#include "rb_treg_holds.h"
++static rb_treg_holds g_rb_th; static os_unfair_lock g_rb_th_lock = OS_UNFAIR_LOCK_INIT;
++static uint64_t g_rb_th_answers, g_rb_th_counted, g_rb_th_busy, g_rb_th_checked, g_rb_th_missing;   // the frame hook's thread
++static int rb_orph_index_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ORPHAN_INDEX"); v = !(e && !strcmp(e, "0")) && rb_orph_id_held_on(); } return v; }   // the pass asks the IDs only with patch 0312 on
++static void rb_th_take(const void *a, const void *b, const void *c) {   // an ID's store of a view, what it was made from (or its parent) and its root
++    if (!rb_orph_index_on()) return;
++    os_unfair_lock_lock(&g_rb_th_lock); rb_th_hold3(&g_rb_th, a, b, c); os_unfair_lock_unlock(&g_rb_th_lock);
++}
++static void rb_th_let(void **a, void **b, void **c) {   // the same three fields as the ID lets them go: counted down and cleared in one hold of the lock, so the slice check never reads a pointer no longer counted
++    if (!rb_orph_index_on()) return;
++    os_unfair_lock_lock(&g_rb_th_lock); rb_th_drop3(&g_rb_th, *a, *b, *c); *a = *b = *c = NULL; os_unfair_lock_unlock(&g_rb_th_lock);
++}
++static CFMutableSetRef rb_th_ids_for(CFSetRef cands, uint64_t h0) {   // caller holds g_rmu and g_smu; h0: the store counter it read before asking. The empty set: the counts prove that no registered ID holds a candidate. NULL: the registry is to be walked
++    const CFIndex n = rb_orph_index_on() ? CFSetGetCount(cands) : 0;
++    if (n <= 0) return NULL;
++    if (h0 & 1) { g_rb_th_busy++; return NULL; }   // a store under way
++    const void *few[64], **v = n <= 64 ? few : malloc((size_t)n * sizeof *v);
++    if (!v) return NULL;
++    CFSetGetValues(cands, v);
++    os_unfair_lock_lock(&g_rb_th_lock);
++    const int usable = rb_th_usable(&g_rb_th), none = usable && rb_th_none_held(&g_rb_th, (const void *const *)v, (size_t)n);
++    os_unfair_lock_unlock(&g_rb_th_lock);
++    if (v != few) free(v);
++    if (!usable) return NULL;
++    if (!none) { g_rb_th_counted++; return NULL; }
++    if (h0 != atomic_load_explicit(&g_rb_treg_holds, memory_order_seq_cst)) { g_rb_th_busy++; return NULL; }   // a store began since h0
++    g_rb_th_answers++;
++    return CFSetCreateMutable(NULL, 0, NULL);
++}
++static void rb_th_check_slice(void);
+ static int rb_orph_id_kept(CFSetRef ids, uint32_t i) {   // caller holds g_smu: entry i is read by a registered ID (counted)
+     if (!ids || !CFSetContainsValue(ids, g_alias.vals[i])) return 0;
+     atomic_fetch_add_explicit(&g_rb_orph_id_held, 1, memory_order_relaxed); return 1;
+@@ -6305,8 +6351,9 @@ static void alias_orphan_pass(void) {
+             alias_key k0;
+             if (alias_orph_cand(i, held, &k0)) CFSetAddValue(cset, g_alias.vals[i]);
+         }
++        rb_th_check_slice();   // RewindBox (patch 0684): under g_rmu, before the IDs are asked
+         rb_reg0 = atomic_load_explicit(&g_reg_gen, memory_order_relaxed); rb_holds0 = atomic_load_explicit(&g_rb_treg_holds, memory_order_seq_cst);   // under g_rmu, before the walk (patch 0666, second review)
+-        if (CFSetGetCount(cset)) ids = rb_alias_held_ids_for(cset);
++        if (CFSetGetCount(cset)) { ids = rb_th_ids_for(cset, rb_holds0); if (!ids) ids = rb_alias_held_ids_for(cset); }   // RewindBox (patch 0684): the counts answer when they prove that no ID holds a candidate, else the walk
+         rb_asked = cset;   // RewindBox (patch 0666): kept for the loop below (released with held)
+         rb_walked = ids != NULL && !(rb_holds0 & 1);   // a store under way: nothing is left out
+         pthread_mutex_unlock(&g_rmu);
+@@ -6351,7 +6398,7 @@ static void alias_orphan_pass(void) {
+                     void *v = nvn_hm_get(&g_alias, &wr[j].k);
+                     if (v && !CFSetContainsValue(h2, v)) CFSetAddValue(cset2, v);
+                 }
+-                if (CFSetGetCount(cset2)) i2 = rb_alias_held_ids_for(cset2);
++                if (CFSetGetCount(cset2)) { i2 = rb_th_ids_for(cset2, atomic_load_explicit(&g_rb_treg_holds, memory_order_seq_cst)); if (!i2) i2 = rb_alias_held_ids_for(cset2); }   // RewindBox (patch 0684)
+                 CFRelease(cset2);
+             }
+             pthread_mutex_unlock(&g_rmu);
+@@ -6373,6 +6420,17 @@ static void alias_orphan_pass(void) {
+                  (unsigned long long)g_rb_orph_skipped, g_rb_orph_skip, (unsigned long long)g_rb_orph_rewalk_made, (unsigned long long)g_rb_orph_rewalk_spared,
+                  (unsigned long long)g_rb_orph_unasked);
+     }
++    if (ids_on && rb_orph_index_on()) {   // RewindBox (patch 0684): what the counts answered, at the first four passes with candidates, then at every eighth
++        static uint64_t rb_th_lines; const uint64_t k = rb_th_lines++;
++        if (k < 4 || !(k & 7)) {
++            os_unfair_lock_lock(&g_rb_th_lock);
++            const int ok = rb_th_usable(&g_rb_th); const uint64_t kib = rb_th_bytes(&g_rb_th) >> 10, tags = g_rb_th.used, under = g_rb_th.underflows;
++            os_unfair_lock_unlock(&g_rb_th_lock);
++            MLOG("[rb-orph-index] pass=%llu usable=%d answered_without_walk=%llu walked_counted_candidate=%llu walked_store_under_way=%llu checked_ids=%llu uncounted_seen=%llu release_without_hold=%llu tags=%llu kib=%llu (patch 0684; S2A_RB_ORPHAN_INDEX)",
++                 (unsigned long long)g_rb_orph_passes, ok, (unsigned long long)g_rb_th_answers, (unsigned long long)g_rb_th_counted, (unsigned long long)g_rb_th_busy,
++                 (unsigned long long)g_rb_th_checked, (unsigned long long)g_rb_th_missing, (unsigned long long)under, (unsigned long long)tags, (unsigned long long)kib);
++        }
++    }
+     free(cache); free(wr);
+     {   // RewindBox (patch 0312): what the registered IDs kept and the near misses, when they moved (every 300 frames at most: the frame hook)
+         static uint64_t held0 = UINT64_MAX, near0 = UINT64_MAX;
+@@ -14715,6 +14773,38 @@ static CFMutableSetRef rb_alias_held_ids_for(CFSetRef cands) {
+     return held;
+ }
+ static CFMutableSetRef rb_alias_held_ids(void) { return rb_alias_held_ids_for(NULL); }
++// RewindBox (patch 0684): a slice of the registry against the counts of rb_treg_holds.h, at each pass that has candidates (caller holds g_rmu). Every pointer an ID
++//   holds must be counted, whatever the ID's state: a release counts down and clears under g_rb_th_lock, held here, and a store counts between its two marks, so a
++//   look during which no store began reads no pointer that is rightly uncounted. A miss is still believed only when the same field of the same ID holds the same
++//   uncounted pointer at the next check. A check reads 4,096 IDs (Mario Kart World's 131,328 slots in 33 passes), 3 % of what the walk read.
++static void rb_th_check_slice(void) {
++    static int next, sus_id = -1, sus_f; static const void *sus_p;
++    if (!rb_orph_index_on() || g_ntreg <= 0) return;
++    const uint64_t h0 = atomic_load_explicit(&g_rb_treg_holds, memory_order_seq_cst);
++    if (h0 & 1) return;   // a store under way: its pointers are counted between its two marks
++    int confirmed = -1, first_id = -1, first_f = 0; const void *first_p = NULL; uint64_t seen = 0, missing = 0;
++    os_unfair_lock_lock(&g_rb_th_lock);
++    if (rb_th_usable(&g_rb_th)) {
++        if (sus_id >= 0 && sus_id < g_ntreg) { const treg_t *r = &g_treg[sus_id];
++            const void *const f[12] = {r->view, r->view_parent, r->view_root, r->alt, r->alt_of, r->alt_root, r->ar, r->ar_of, r->ar_root, r->im, r->im_of, r->im_root};
++            if (f[sus_f] == sus_p && !rb_th_held(&g_rb_th, sus_p)) confirmed = sus_id; }
++        sus_id = -1;
++        if (next >= g_ntreg) next = 0;
++        const int span = 4096, end = g_ntreg - next < span ? g_ntreg : next + span;
++        for (int i = next; i < end; i++) { const treg_t *r = &g_treg[i];
++            const void *const f[12] = {r->view, r->view_parent, r->view_root, r->alt, r->alt_of, r->alt_root, r->ar, r->ar_of, r->ar_root, r->im, r->im_of, r->im_root};
++            const unsigned m = rb_th_missing(&g_rb_th, f, 12);
++            if (m && first_id < 0) for (int j = 0; j < 12; j++) if (f[j] && !rb_th_held(&g_rb_th, f[j])) { first_id = i; first_f = j; first_p = f[j]; break; }
++            missing += m; }
++        seen = (uint64_t)(end - next); next = end;
++        if (h0 != atomic_load_explicit(&g_rb_treg_holds, memory_order_seq_cst)) { confirmed = first_id = -1; missing = 0; }   // a store began meanwhile: this look says nothing
++        if (confirmed >= 0) rb_th_fail(&g_rb_th);
++        else if (first_id >= 0) { sus_id = first_id; sus_f = first_f; sus_p = first_p; }
++    }
++    os_unfair_lock_unlock(&g_rb_th_lock);
++    g_rb_th_checked += seen; g_rb_th_missing += missing;
++    if (confirmed >= 0) MLOG("【红】 RewindBox (patch 0684): texture ID %d holds a texture the ID holds index does not count: the index is left for this session, the registry is walked as before", confirmed);
++}
+ // RewindBox (patch 0070): for each texture tex[q] (NULL: not asked), the texture IDs that hold it: as their view, the views made from it for another type, alpha from red or an image
+ //   class (alt, ar, im: a view kept after its ID's view was made anew holds the base it was made from), or as the parent of one of those. For the resident top (res_top: "; ..."
+ //   into o[q]). One walk of the IDs for all of them, at most four pointer compares and one parentTexture per view held; takes g_rmu only if free (res_top may run under it)
+@@ -14812,14 +14902,14 @@ static inline MTLTextureType rb_vmeta_tt(__unsafe_unretained id<MTLTexture> t, i
+ static inline MTLPixelFormat rb_vmeta_pf(__unsafe_unretained id<MTLTexture> t, int tid) { return rb_vmeta_rec(t, tid, 0) ? (MTLPixelFormat)g_treg[tid].view_pf : t.pixelFormat; }
+ // Memory pool Finalize: for texture IDs whose registered texture lives on this pool, drop the cached MTLTexture (view or base texture). The cache used to be released only when the ID was registered again,
+ // so a linear texture built directly on a pool kept the whole pool buffer alive (6 to 17 finalized 16 MB pool buffers stayed alive in Engage's title demo). If the ID is still used, the next lookup rebuilds it on the slow path
+-static void treg_drop_ar(treg_t *r) { if (r->ar) { defer_obj_unref((__bridge id)r->ar); CFRelease(r->ar); r->ar = r->ar_of = r->ar_root = NULL; r->ar_rid = 0; }
+-                                     if (r->im) { defer_obj_unref((__bridge id)r->im); CFRelease(r->im); r->im = r->im_of = r->im_root = NULL; r->im_rid = 0; } }   // and the image class view (img_fit)
++static void treg_drop_ar(treg_t *r) { if (r->ar) { defer_obj_unref((__bridge id)r->ar); CFRelease(r->ar); rb_th_let(&r->ar, &r->ar_of, &r->ar_root); r->ar = r->ar_of = r->ar_root = NULL; r->ar_rid = 0; }   // RewindBox (patch 0684): rb_th_let, here and in the two functions below
++                                     if (r->im) { defer_obj_unref((__bridge id)r->im); CFRelease(r->im); rb_th_let(&r->im, &r->im_of, &r->im_root); r->im = r->im_of = r->im_root = NULL; r->im_rid = 0; } }   // and the image class view (img_fit)
+ // RewindBox (patch 0630): alt is a view of the base texture (tex_fit), or a 3D texture of its own holding a copy (alt_copy, tex3d_prepare): the copy is in the residency set and leaves it here
+ static void treg_drop_alt(treg_t *r) { if (r->alt) { if (r->alt_copy) defer_obj_release((__bridge id)r->alt); else defer_obj_unref((__bridge id)r->alt);
+-                                      CFRelease(r->alt); r->alt = r->alt_of = r->alt_root = NULL; r->alt_rid = r->alt_made = 0; r->alt_copy = 0; } }
++                                      CFRelease(r->alt); rb_th_let(&r->alt, &r->alt_of, &r->alt_root); r->alt = r->alt_of = r->alt_root = NULL; r->alt_rid = r->alt_made = 0; r->alt_copy = 0; } }
+ static void treg_drop_views(treg_t *r) {   // every view the ID caches (view, alt, ar, im): each retains its base texture
+     if (rb_vmeta_forget(rb_view_meta_on(), r->view, &r->view_tt, &r->view_pf)) rb_vmeta_bump(g_rb_vmeta, RB_VMETA_DROP);   // RewindBox (patch 0352): the view's type and format go with it
+-    if (r->view) { defer_obj_unref((__bridge id)r->view); CFRelease(r->view); r->view = r->view_parent = r->view_root = NULL; r->alt_source_rid = r->view_rid = 0; r->view_sp = 0; r->view_vseq = ~0ull; }   // RewindBox (patch 0031/0424): view_sp & view_vseq with it
++    if (r->view) { defer_obj_unref((__bridge id)r->view); CFRelease(r->view); rb_th_let(&r->view, &r->view_parent, &r->view_root); r->view = r->view_parent = r->view_root = NULL; r->alt_source_rid = r->view_rid = 0; r->view_sp = 0; r->view_vseq = ~0ull; }   // RewindBox (patch 0031/0424): view_sp & view_vseq with it
+     treg_drop_alt(r);   // RewindBox (patch 0630)
+     treg_drop_ar(r);
+ }
+@@ -15393,7 +15483,7 @@ static id<MTLTexture> tex_by_id(int tid) {   // Caller holds g_rmu
+         if ((cur || !txr_on()) && (cur == v || v.parentTexture == cur)) { rp->view_ser = sg; rp->view_sa = sa; rp->view_local = local; rp->view_dirty = dg; rp->view_ep = g_pkg_epoch; rb_view_scope_stamp(rp, rb_on, rb_wq); g_rb_view_same++; treg_sp_note(tid, rp, cur, spq); rp->view_vseq = rp->view_sp ? TREG_SP_UNSEEN : vseq0; rb_treg_cand_clear_id(&g_rb_treg_cand, (uint32_t)tid); return v; }   // RewindBox (patch 0031/0073/0424/0433)
+         g_rb_view_changed++;
+         if (rb_vmeta_forget(rb_view_meta_on(), rp->view, &rp->view_tt, &rp->view_pf)) rb_vmeta_bump(g_rb_vmeta, RB_VMETA_DROP);   // RewindBox (patch 0352): a new view below writes its own
+-        defer_obj_unref(v); CFRelease(rp->view); rp->view = rp->view_parent = rp->view_root = NULL; rp->alt_source_rid = rp->view_rid = 0; rp->view_vseq = TREG_SP_UNSEEN; v = nil;
++        defer_obj_unref(v); CFRelease(rp->view); rb_th_let(&rp->view, &rp->view_parent, &rp->view_root); rp->view = rp->view_parent = rp->view_root = NULL; rp->alt_source_rid = rp->view_rid = 0; rp->view_vseq = TREG_SP_UNSEEN; v = nil;   // RewindBox (patch 0684): rb_th_let
+         if (rp->alt_copy) treg_drop_alt(rp);   // RewindBox (patch 0630): a 3D copy is of the view just let go, which it does not hold (alt_of is only its address)
+     }
+     treg_t r = *rp;
+@@ -15475,7 +15565,7 @@ static id<MTLTexture> tex_by_id(int tid) {   // Caller holds g_rmu
+         }
+     }
+     rb_treg_hold_mark();   // RewindBox (patch 0666): this ID takes a view (alias_orphan_pass); the second mark follows the store
+-    rp->view = (void *)CFBridgingRetain(v); rp->view_root = rb_tex_root(v, &rp->view_parent); rb_treg_hold_mark(); rp->view_rid = v.gpuResourceID._impl; rp->view_pf = (uint32_t)v.pixelFormat; rp->view_tt = (uint8_t)v.textureType; rp->view_ser = sg; rp->view_dirty = dg; rp->view_ep = g_pkg_epoch;
++    rp->view = (void *)CFBridgingRetain(v); rp->view_root = rb_tex_root(v, &rp->view_parent); rb_th_take(rp->view, rp->view_parent, rp->view_root); rb_treg_hold_mark(); rp->view_rid = v.gpuResourceID._impl; rp->view_pf = (uint32_t)v.pixelFormat; rp->view_tt = (uint8_t)v.textureType; rp->view_ser = sg; rp->view_dirty = dg; rp->view_ep = g_pkg_epoch;
+     rp->view_sa = rb_separate_stencil ? 0 : sa; rp->view_local = local;
+     rb_view_scope_stamp(rp, rb_on, rb_wq);   // RewindBox (patch 0320): as at the kept view above (rb_wq is 0 for an ID that had no view: its first look records none). S2A_RB_VIEW_SCOPE=0: as before
+     treg_sp_note(tid, rp, base, spq);   // RewindBox (patch 0031): a placement sparse base follows its pool's mappings (treg_sp_fresh)
+@@ -15587,7 +15677,7 @@ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, in
+     }
+     treg_drop_alt(r);   // RewindBox (patch 0630)
+     rb_treg_hold_mark();   // RewindBox (patch 0666)
+-    r->alt = (void *)CFBridgingRetain(v); r->alt_of = (__bridge void *)t; r->alt_root = rb_tex_root(v, NULL); rb_treg_hold_mark(); r->alt_type = (uint8_t)want; r->alt_rid = v.gpuResourceID._impl;
++    r->alt = (void *)CFBridgingRetain(v); r->alt_of = (__bridge void *)t; r->alt_root = rb_tex_root(v, NULL); rb_th_take(r->alt, r->alt_of, r->alt_root); rb_treg_hold_mark(); r->alt_type = (uint8_t)want; r->alt_rid = v.gpuResourceID._impl;
+     r->alt_source_rid = registered ? r->view_rid : 0;
+     *rid = r->alt_rid; return v;
+ }
+@@ -15646,7 +15736,7 @@ static id<MTLTexture> tex_alpha_red(int tid, id<MTLTexture> t, uint64_t *rid) {
+     if (!v) { RED_ONCE(82, "cannot create the alpha-from-red view (texture ID %d format %lu)", tid, (unsigned long)pf); return nil; }
+     { static int once; if (!once++) MLOG("single-channel texture alpha from red: first case texture ID %d %lux%lu", tid, (unsigned long)t.width, (unsigned long)t.height); }
+     rb_treg_hold_mark();   // RewindBox (patch 0666)
+-    r->ar = (void *)CFBridgingRetain(v); r->ar_of = (__bridge void *)t; r->ar_root = rb_tex_root(v, NULL); rb_treg_hold_mark(); r->ar_rid = v.gpuResourceID._impl;
++    r->ar = (void *)CFBridgingRetain(v); r->ar_of = (__bridge void *)t; r->ar_root = rb_tex_root(v, NULL); rb_th_take(r->ar, r->ar_of, r->ar_root); rb_treg_hold_mark(); r->ar_rid = v.gpuResourceID._impl;
+     *rid = r->ar_rid; return v;
+ }
+ // Pixel class of a Metal format as a shader's texture type sees it (NVN_DPF_*): the Uint / Sint formats, everything else reads as float
+@@ -15706,14 +15796,14 @@ static id<MTLTexture> img_fit(int tid, id<MTLTexture> t, int dpf, uint64_t *rid)
+         return nil; }
+     treg_t *r = &g_treg[tid];
+     if (r->im && r->im_of == (__bridge void *)t && ((__bridge id<MTLTexture>)r->im).pixelFormat == pf) { *rid = r->im_rid; return (__bridge id<MTLTexture>)r->im; }
+-    if (r->im) { defer_obj_unref((__bridge id)r->im); CFRelease(r->im); r->im = r->im_of = r->im_root = NULL; r->im_rid = 0; }
++    if (r->im) { defer_obj_unref((__bridge id)r->im); CFRelease(r->im); rb_th_let(&r->im, &r->im_of, &r->im_root); r->im = r->im_of = r->im_root = NULL; r->im_rid = 0; }   // RewindBox (patch 0684): rb_th_let
+     NSUInteger l0 = t.parentTexture ? t.parentRelativeLevel : 0, s0 = t.parentTexture ? t.parentRelativeSlice : 0;
+     NSUInteger ns = t.textureType == MTLTextureType3D ? 1 : t.arrayLength * (t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray ? 6 : 1);
+     id<MTLTexture> v = [base newTextureViewWithPixelFormat:pf textureType:t.textureType levels:NSMakeRange(l0, t.mipmapLevelCount) slices:NSMakeRange(s0, ns)];
+     if (!v) { RED_ONCE(107, "cannot create the image view of class %s (texture ID %d, Metal format %lu)", u ? "uint" : "int", tid, (unsigned long)t.pixelFormat); return nil; }
+     { static int once; if (cls && !once++) MLOG("image read in another class than its texture: first case texture ID %d Metal format %lu → %lu", tid, (unsigned long)t.pixelFormat, (unsigned long)pf); }
+     rb_treg_hold_mark();   // RewindBox (patch 0666)
+-    r->im = (void *)CFBridgingRetain(v); r->im_of = (__bridge void *)t; r->im_root = rb_tex_root(v, NULL); rb_treg_hold_mark(); r->im_rid = v.gpuResourceID._impl;
++    r->im = (void *)CFBridgingRetain(v); r->im_of = (__bridge void *)t; r->im_root = rb_tex_root(v, NULL); rb_th_take(r->im, r->im_of, r->im_root); rb_treg_hold_mark(); r->im_rid = v.gpuResourceID._impl;
+     *rid = r->im_rid; return v;
+ }
+ // A 32-bit integer texture in a texture slot the shader declares float (upstream (MIT) f08387336): a shader with no type answer declares float, as only the host knows the texture's format, and
+@@ -15736,14 +15826,14 @@ static id<MTLTexture> tex_float_fit(int tid, id<MTLTexture> t, uint64_t *rid) {
+         return nil; }
+     treg_t *r = &g_treg[tid];
+     if (r->im && r->im_of == (__bridge void *)t && ((__bridge id<MTLTexture>)r->im).pixelFormat == pf) { *rid = r->im_rid; return (__bridge id<MTLTexture>)r->im; }
+-    if (r->im) { defer_obj_unref((__bridge id)r->im); CFRelease(r->im); r->im = r->im_of = r->im_root = NULL; r->im_rid = 0; }
++    if (r->im) { defer_obj_unref((__bridge id)r->im); CFRelease(r->im); rb_th_let(&r->im, &r->im_of, &r->im_root); r->im = r->im_of = r->im_root = NULL; r->im_rid = 0; }   // RewindBox (patch 0684): rb_th_let
+     NSUInteger l0 = t.parentTexture ? t.parentRelativeLevel : 0, s0 = t.parentTexture ? t.parentRelativeSlice : 0;
+     NSUInteger ns = t.textureType == MTLTextureType3D ? 1 : t.arrayLength * (t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray ? 6 : 1);
+     id<MTLTexture> v = [base newTextureViewWithPixelFormat:pf textureType:t.textureType levels:NSMakeRange(l0, t.mipmapLevelCount) slices:NSMakeRange(s0, ns) swizzle:t.swizzle];
+     if (!v) { RED_ONCE(103, "cannot create the float view of an integer texture (texture ID %d, Metal format %lu)", tid, (unsigned long)t.pixelFormat); return nil; }
+     { static int once; if (!once++) MLOG("integer texture sampled as float: first case texture ID %d Metal format %lu read through format %lu", tid, (unsigned long)t.pixelFormat, (unsigned long)pf); }
+     rb_treg_hold_mark();   // RewindBox (patch 0666)
+-    r->im = (void *)CFBridgingRetain(v); r->im_of = (__bridge void *)t; r->im_root = rb_tex_root(v, NULL); rb_treg_hold_mark(); r->im_rid = v.gpuResourceID._impl;
++    r->im = (void *)CFBridgingRetain(v); r->im_of = (__bridge void *)t; r->im_root = rb_tex_root(v, NULL); rb_th_take(r->im, r->im_of, r->im_root); rb_treg_hold_mark(); r->im_rid = v.gpuResourceID._impl;
+     *rid = r->im_rid; return v;
+ }
+ // Only bindings with actual native atomic calls lose texture compression. Do
+@@ -25804,7 +25894,7 @@ static void tex3d_prepare(NvProg *pr) {
+                                       (unsigned long)t.width, (unsigned long)t.height, depth, depth == 1 ? "" : "s", (unsigned long)t.pixelFormat, fs->key, b->reg, (unsigned long long)g_t3b_made, (unsigned long long)g_t3b_copies); }
+         pthread_mutex_lock(&g_rmu);
+         int keep = 0; if (tid < g_ntreg && g_treg[tid].ok) { void *tv = NULL; tex_fast_rid(tid, &tv); treg_t *r = &g_treg[tid];
+-            if (tv == (__bridge void *)t && (!made || r->alt == (__bridge void *)have)) { if (r->alt != (__bridge void *)have) { treg_drop_alt(r); rb_treg_hold_mark(); r->alt = (void *)CFBridgingRetain(have); r->alt_of = (__bridge void *)t; r->alt_root = rb_tex_root(have, NULL); rb_treg_hold_mark();   // RewindBox (patch 0666): the two marks
++            if (tv == (__bridge void *)t && (!made || r->alt == (__bridge void *)have)) { if (r->alt != (__bridge void *)have) { treg_drop_alt(r); rb_treg_hold_mark(); r->alt = (void *)CFBridgingRetain(have); r->alt_of = (__bridge void *)t; r->alt_root = rb_tex_root(have, NULL); rb_th_take(r->alt, r->alt_of, r->alt_root); rb_treg_hold_mark();   // RewindBox (patch 0666): the two marks
+                     r->alt_type = (uint8_t)MTLTextureType3D; r->alt_rid = have.gpuResourceID._impl; r->alt_source_rid = 0; r->alt_copy = 1; }
+                 r->alt_made = frame + 1; keep = 1; } }
+         pthread_mutex_unlock(&g_rmu);
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 8532806..05ba692 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -173,6 +173,7 @@ int nvn_be_shutdown_session(void) {
+     atomic_store(&g_rb_ov_option,0); atomic_store(&g_rb_ov_starved,0); atomic_store(&g_rb_ov_held,0); atomic_store(&g_rb_ov_lead,0);   // RewindBox (patch 0641): this session's ledger
+     atomic_store(&g_rb_ov_busy,0); atomic_store(&g_rb_ov_gaps,0); atomic_store(&g_rb_ov_cbs,0); atomic_store(&g_rb_ov_frames,0); atomic_store(&g_rb_ov_last_frame,UINT64_MAX);
+     free(g_treg); g_treg = NULL; g_ntreg = g_tpool_n = 0;
++    os_unfair_lock_lock(&g_rb_th_lock); rb_th_reset(&g_rb_th); os_unfair_lock_unlock(&g_rb_th_lock);   // RewindBox (patch 0684): the freed registry holds nothing; the next session's counts start from none
+     nvn_hm_clear(&g_treg_ser, NULL);   // RewindBox (patch 0534): the serial index holds IDs + 1 of the registry just freed; patch 0531 walks every slot of it
+     for (int i = 0; i < g_nsreg; i++) if (g_sview[i]) CFRelease(g_sview[i]);
+     free(g_sreg); free(g_sreg_ok); free(g_sview); free(g_srid);
+diff --git a/graphics/nvn/gfx/nvn/rb_treg_holds.h b/graphics/nvn/gfx/nvn/rb_treg_holds.h
+new file mode 100644
+index 0000000..ecc74d4
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_treg_holds.h
+@@ -0,0 +1,121 @@
++// SPDX-License-Identifier: Apache-2.0
++// RewindBox (patch 0684): what the registered texture IDs hold, counted as the registry changes. Pure C: no lock, no platform call (nvn_mtl.m serializes
++//   the calls with its own leaf lock). Tested out of the tree (the project adds no test file for the cores): random registries against the walk, with the stores
++//   and releases in the order nvn_mtl.m makes them.
++//   The unreferenced-texture pass (alias_orphan_pass, every 300 frames on the presenting thread, g_rmu and g_smu held) asks which of its candidates a registered
++//   texture ID still reads, and the only way to know was to read the twelve pointers of every ID (view, its parent and root; the views for another type, alpha
++//   from red and an image class, what each was made from and its root). IPA 859, Mario Kart World in a race: 131,328 ID slots, 76,690 to 81,702 with a view, 36 to
++//   49 ms "with the tables locked" for 1 to 26 candidates, none of them held by an ID in the whole session (Zelda, 33,024 slots: 7 to 16 ms); patch 0666 left this
++//   walk as the pass's only one. Here every pointer a registry field takes is counted and every pointer it lets go is counted down, so "no ID holds any of these
++//   candidates" is a few probes. Only that answer is taken from the counts: a candidate with a count goes to the walk, which decides as before (it leaves out
++//   the IDs that are not registered or whose pool is gone, the counts do not). The counts are kept per 32-bit tag of the pointer, 8 bytes a slot: two pointers
++//   with one tag share a count, which can only send a candidate to the walk. One store sets three pointers (a view, what it was made from or its parent, its
++//   root) and the same pointer twice in them is counted once (the root is the parent for most views): its release counts it down once, as the three fields
++//   do not change in between. A release that finds nothing to release, or memory that cannot be had, makes the index unusable for the rest of the session:
++//   every question goes to the walk again. Not measured on a device.
++#pragma once
++#include <stddef.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++
++enum { RB_TH_MIN_CAP = 1024 };
++typedef struct { uint32_t tag, n; } rb_th_ent;   // tag 0: a free slot (n 0); otherwise the tag of the pointers counted here (never 0) and how many holders hold one (UINT32_MAX: no longer counted, stays held)
++typedef struct {
++    rb_th_ent *s;         // the slots: a tag and its count side by side, one cache line for a probe
++    uint32_t cap, used;   // slots (a power of two, or 0 before the first hold) and slots in use
++    uint32_t bad;         // 1: unusable (rb_th_usable)
++    uint64_t holds, drops, grows, underflows;   // for the report
++} rb_treg_holds;
++
++#ifndef RB_TH_ALLOC   // the tests replace these to make an allocation fail
++#define RB_TH_ALLOC(count, size) calloc((count), (size))
++#define RB_TH_FREE(p) free(p)
++#endif
++
++static inline uint32_t rb_th_tag(const void *p) {   // a pointer's tag: the low half of a 64-bit mix, 0 kept for the free slots
++    uint64_t x = (uint64_t)(uintptr_t)p;
++    x ^= x >> 33; x *= 0xff51afd7ed558ccdull; x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ull; x ^= x >> 33;
++    uint32_t t = (uint32_t)x;
++    return t ? t : 1u;
++}
++static inline int rb_th_usable(const rb_treg_holds *h) { return !h->bad; }
++// The slot of `tag`, or the free slot where it would go. cap must not be 0.
++static inline uint32_t rb_th_slot(const rb_treg_holds *h, uint32_t tag) {
++    const uint32_t mask = h->cap - 1;
++    uint32_t i = tag & mask;
++    while (h->s[i].tag && h->s[i].tag != tag) i = (i + 1) & mask;
++    return i;
++}
++static inline void rb_th_fail(rb_treg_holds *h) { h->bad = 1; }
++static inline int rb_th_grow(rb_treg_holds *h) {   // twice the slots; 0 when the memory cannot be had (nothing changed)
++    const uint32_t cap = h->cap ? h->cap * 2 : RB_TH_MIN_CAP;
++    if (cap <= h->cap) return 0;   // 2^31 slots already
++    rb_th_ent *s = (rb_th_ent *)RB_TH_ALLOC(cap, sizeof *s);
++    if (!s) return 0;
++    const rb_treg_holds old = *h;
++    h->s = s; h->cap = cap;
++    for (uint32_t i = 0; i < old.cap; i++) if (old.s[i].tag) h->s[rb_th_slot(h, old.s[i].tag)] = old.s[i];
++    RB_TH_FREE(old.s);
++    h->grows++;
++    return 1;
++}
++// A holder takes p (NULL: nothing to count).
++static inline void rb_th_hold(rb_treg_holds *h, const void *p) {
++    if (!p || h->bad) return;
++    if ((uint64_t)(h->used + 1) * 4 > (uint64_t)h->cap * 3 && !rb_th_grow(h)) { rb_th_fail(h); return; }   // at most three quarters full
++    const uint32_t tag = rb_th_tag(p);
++    rb_th_ent *e = &h->s[rb_th_slot(h, tag)];
++    if (!e->tag) { e->tag = tag; e->n = 0; h->used++; }
++    if (e->n != UINT32_MAX) e->n++;
++    h->holds++;
++}
++// A holder lets p go (NULL: nothing). A pointer that was never counted makes the index unusable: a store went by without rb_th_hold.
++static inline void rb_th_drop(rb_treg_holds *h, const void *p) {
++    if (!p || h->bad) return;
++    if (!h->cap) { h->underflows++; rb_th_fail(h); return; }
++    const uint32_t tag = rb_th_tag(p), mask = h->cap - 1;
++    uint32_t i = rb_th_slot(h, tag);
++    if (!h->s[i].tag) { h->underflows++; rb_th_fail(h); return; }
++    h->drops++;
++    if (h->s[i].n == UINT32_MAX || --h->s[i].n) return;
++    for (uint32_t j = i;;) {   // the slot is free again: the entries after it that it stood in the way of move back (linear probing without tombstones)
++        j = (j + 1) & mask;
++        if (!h->s[j].tag) break;
++        if (((j - (h->s[j].tag & mask)) & mask) >= ((j - i) & mask)) { h->s[i] = h->s[j]; i = j; }
++    }
++    h->s[i].tag = 0; h->s[i].n = 0; h->used--;
++}
++// 0: no holder holds p; otherwise the count of its tag (p itself, or another pointer of the same tag). Meaningful only while rb_th_usable.
++static inline uint32_t rb_th_held(const rb_treg_holds *h, const void *p) {
++    if (!p || !h->cap) return 0;
++    return h->s[rb_th_slot(h, rb_th_tag(p))].n;
++}
++// The three pointers one store sets (a view, what it was made from or its parent, its root), and the same three when they are let go: a pointer that
++//   appears twice among them is counted once, here and at its release (the three fields do not change in between).
++static inline void rb_th_hold3(rb_treg_holds *h, const void *a, const void *b, const void *c) {
++    rb_th_hold(h, a); if (b != a) rb_th_hold(h, b); if (c != a && c != b) rb_th_hold(h, c);
++}
++static inline void rb_th_drop3(rb_treg_holds *h, const void *a, const void *b, const void *c) {
++    rb_th_drop(h, a); if (b != a) rb_th_drop(h, b); if (c != a && c != b) rb_th_drop(h, c);
++}
++// 1: no registered ID holds any of the n candidates, what a walk of the whole registry would find. 0: not known from here (a candidate's tag is counted, or
++//   the index is unusable): the walk answers.
++static inline int rb_th_none_held(const rb_treg_holds *h, const void *const *cands, size_t n) {
++    if (h->bad) return 0;
++    for (size_t i = 0; i < n; i++) if (rb_th_held(h, cands[i])) return 0;
++    return 1;
++}
++// How many of the n pointers read from registry fields are not counted (NULL ones are not pointers): 0 for an index that saw every store.
++static inline unsigned rb_th_missing(const rb_treg_holds *h, const void *const *fields, size_t n) {
++    unsigned m = 0;
++    for (size_t i = 0; i < n; i++) m += fields[i] && !rb_th_held(h, fields[i]);
++    return m;
++}
++// The registry is freed (the session ends): nothing is held, and the next session starts with a usable index.
++static inline void rb_th_reset(rb_treg_holds *h) {
++    RB_TH_FREE(h->s);
++    memset(h, 0, sizeof *h);
++}
++// The bytes the index keeps.
++static inline uint64_t rb_th_bytes(const rb_treg_holds *h) { return (uint64_t)h->cap * sizeof *h->s; }

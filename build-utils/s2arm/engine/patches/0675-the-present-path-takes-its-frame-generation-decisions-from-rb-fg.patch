@@ -1,0 +1,250 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index beba43a..be858ee 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -31737,6 +31737,7 @@ API_AVAILABLE(macos(26.0), ios(26.0)) static inline void m4_begin_on(id cb, id a
+ API_AVAILABLE(macos(26.0), ios(26.0)) static inline id m4_render_on(id cb, id d) { return [(id<MTL4CommandBuffer>)cb renderCommandEncoderWithDescriptor:d]; }
+ API_AVAILABLE(macos(26.0), ios(26.0)) static inline void m4_commit_one(id cb, id o) { id<MTL4CommandBuffer> b[] = {cb}; [rb_present_queue() commit:b count:1 options:o]; }
+ static __thread double t_rb_present_hold;   // RewindBox (patch 0345 review): the frame's hold (pq_item display_hold), set by present_now's two callers
++static __thread double t_rb_present_tin;    // RewindBox (patch 0675): when the game handed the frame over (pq_item t_in), set with it: the native cadence rb_fg.h measures
+ static __thread int t_rb_fb30_frame;     // RewindBox (patch 0349): the frame was sent while hle_nvn.c's fallback held the game at 30 (pq_item fb30), set with t_rb_present_hold
+ static __thread int t_rb_fb30_enqueue;   // RewindBox (patch 0349): the frame nvn_be_present_with_hold queues is one the fallback holds, for link_sync and the queued item
+ __attribute__((weak)) int nvn_rb_fb30_holding(void) { return 0; }   // RewindBox (patch 0349): hle_nvn.c has the strong definition
+@@ -32209,6 +32210,7 @@ static void rb_release_link_rt(uint64_t now) {
+     ext_wait(it.ev_val);
+     t_rb_present_hold = it.display_hold;   // RewindBox (patch 0345 review)
+     t_rb_fb30_frame = it.fb30;   // RewindBox (patch 0349)
++    t_rb_present_tin = it.t_in;   // RewindBox (patch 0675)
+     @autoreleasepool { submitted = present_now(&it.t, it.period, it.frame, ticket, it.crop, drawable, update.targetPresentationTimestamp, slot, rb_pt_from_ticket(&it)); }
+     pthread_mutex_lock(&g_pq_mu); g_rb_present_encoding--; pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu);
+     if (exact_hz) {
+@@ -32511,6 +32513,7 @@ static void *present_main(void *arg) {
+         uint64_t lv0[2][4], lv1[2][4]; thr_lv_take(lv0);
+         t_rb_present_hold = it.display_hold;   // RewindBox (patch 0345 review)
+         t_rb_fb30_frame = it.fb30;   // RewindBox (patch 0349)
++        t_rb_present_tin = it.t_in;   // RewindBox (patch 0675)
+         @autoreleasepool { submitted = present_now(&it.t, it.period, it.frame, ticket, it.crop, nil, 0, (int)(ticket % 3), rb_pt_from_ticket(&it)); }
+         thr_lv_take(lv1); thr_lv_add(1, lv0, lv1);
+         pthread_mutex_lock(&g_pq_mu); g_classic_busy = 0; g_rb_present_encoding--; RB_WAKE_CALL("present.broadcast", -2, pthread_cond_broadcast(&g_pq_cv)); pthread_mutex_unlock(&g_pq_mu);
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index 245353a..a7bb67c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -112,6 +112,17 @@ static void fi_link_follow(int fi) {
+     int want = fi ? 0 : g_link_base;
+     if (g_dm_present_link != want) { MLOG("present frame interpolation: display link %s", want ? "back on (not interpolating)" : "off (interpolating)"); g_dm_present_link = want; }
+ }
++// RewindBox (patch 0675): the decisions of rb_fg.h (the measured native rate of every game) take the place of the declared-interval rules below when
++//   frame generation is asked for, unless S2A_RB_FG=0. rb_fg_host.inc is plain C (state, lock, lines); the two helpers here are what it cannot write
++#include "rb_fg_host.inc"
++static int rb_fg_low_power_read(void) { return NSProcessInfo.processInfo.isLowPowerModeEnabled ? 1 : 0; }
++static void rb_fg_note(id<CAMetalDrawable> d, int kind, double planned_at, double sent_at) {   // the system's report of a present of the generation path, for the [rb-fg] lines
++#if !TARGET_OS_SIMULATOR
++    [d addPresentedHandler:^(id<MTLDrawable> x) { rb_fg_host_shown(kind, planned_at, sent_at, x.presentedTime); }];
++#else
++    (void)d; (void)kind; (void)planned_at; (void)sent_at;
++#endif
++}
+ static int fi_wanted_now(void);
+ static int fi_wanted(void) { int on = fi_wanted_now(); if (g_fi_state == 1) fi_link_follow(on); return on; }
+ // RewindBox (patch 0345 review): present_now asks this for every frame of the window, the ones the display link supplies too, as upstream asks fi_wanted: it is what moves
+@@ -121,7 +132,8 @@ static int fi_wanted(void) { int on = fi_wanted_now(); if (g_fi_state == 1) fi_l
+ static int fi_wanted_for(double fp) {
+     int on = fi_wanted_now();
+     int tier = 0;
+-    if (on) {
++    if (rb_fg_mode()) tier = rb_fg_tier(fp, on, t_rb_present_tin);   // RewindBox (patch 0675): the controller of rb_fg.h; the link follows it below as it follows the tier
++    else if (on) {
+         if (fi_all_on()) {
+             uint64_t now = FI_NOW_NS();
+             double gap = g_fi_adapt_last_ns ? (now - g_fi_adapt_last_ns) / 1e9 : 0;
+@@ -591,6 +603,7 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+     if (seq > 0 && !allow) f->declined++;
+     else if (seq > 0 && good && !pair) f->unpaired++;
+     int mid_shown = 0, input_submitted = 0;
++    const rb_fg_plan *fgp = rb_fg_mode() ? &g_rb_fg_plan : NULL;   // RewindBox (patch 0675): this frame's plan (fi_frame wrote it on this thread)
+     if (good) {
+         id<CAMetalDrawable> dm = pair && !mtl_gpu_halted() ? rb_fi_next_drawable(layer) : nil;
+         int use_fx = ((pair && dm) || prime) && !dup && !novt;
+@@ -626,6 +639,7 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+ #if S2A_RB_COMPILE_FI_STATS == 1
+         }, (use_fx || observation) ? ^(int gok, double gms) {
+             int cut = use_fx && gok && fi_mv_mode() && f->mvFlag && *(volatile uint32_t *)f->mvFlag.contents;
++            if (use_fx && fgp) rb_fg_host_cost(gok, gms, cut);   // RewindBox (patch 0675)
+             if (use_fx) {
+                 rb_fi_cost_note(f,gok,gms);
+                 pthread_mutex_lock(&g_pq_mu); if (gok && gms >= 0) { f->gpu_n++; f->gpu_sum += gms; if (gms > f->gpu_max) f->gpu_max = gms; } if (cut) f->cuts++; pthread_mutex_unlock(&g_pq_mu);
+@@ -637,6 +651,7 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+         }, use_fx ? ^(int gok, double gms) {
+             rb_fi_cost_note(f,gok,gms);
+             int cut = gok && fi_mv_mode() && f->mvFlag && *(volatile uint32_t *)f->mvFlag.contents;
++            if (fgp) rb_fg_host_cost(gok, gms, cut);   // RewindBox (patch 0675)
+             pthread_mutex_lock(&g_pq_mu); if (gok && gms >= 0) { f->gpu_n++; f->gpu_sum += gms; if (gms > f->gpu_max) f->gpu_max = gms; } if (cut) f->cuts++; pthread_mutex_unlock(&g_pq_mu);
+             if (cut) atomic_store(&f->cut_seq, seq); } : nil);
+ #endif
+@@ -653,7 +668,11 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+ #else
+                 fi_count_on(dm, &g_fi_on_mid);
+ #endif
+-                [dm present]; mid_shown = 1; f->shown_mid++;
++                // RewindBox (patch 0675): under rb_fg.h the generated frame waits until the native frame before it has had its refreshes of the grid
++                //   (it was presented at once, whatever time that frame had had), and its display is reported to the [rb-fg] lines
++                if (fgp && fgp->gen) { rb_fg_note(dm, 0, fgp->g_at, fgp->sent_at); [dm presentAfterMinimumDuration:fgp->g_after]; } else
++                [dm present];
++                mid_shown = 1; f->shown_mid++;
+             }
+         } else {
+ #if S2A_RB_COMPILE_FI_STATS == 1
+@@ -665,11 +684,13 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+     // 真帧（游戏原图直接画进画布）：有补出的帧就隔半个游戏周期再上
+     if (!input_submitted) fi_skip_read(ticket, 1);
+     double half = period > 0 ? period / 2 : 1.0 / 60;
++    if (fgp && fgp->gen) half = fgp->r_after;   // RewindBox (patch 0675): whole refreshes of the grid for the generated frame, never more than the native frame has
+     id<CAMetalDrawable> dr = !mtl_gpu_halted() ? rb_fi_next_drawable(layer) : nil;
+     if (dr && fi_commit(f, ticket, 2, dr, ^int(id cb) {
+             return present_blit_m4(cb, src, dr.texture, crop, f->uv[3], f->tab[3], flip); }, nil)) {
+ #if !TARGET_OS_SIMULATOR
+         present_note(dr, ticket);
++        if (fgp) rb_fg_note(dr, 1, fgp->r_at, fgp->sent_at);   // RewindBox (patch 0675)
+ #if S2A_RB_COMPILE_FI_STATS == 1
+         fi_count_on(dr, &g_fi_on_real, 0);
+ #else
+@@ -701,6 +722,11 @@ static int fi_frame(id<MTLTexture> src, const int crop[4], CAMetalLayer *layer,
+     double eff_period = period;
+     int allow = fi_all_on() ? dm_fi_adaptive_should_interp(&g_fi_adapt, period, gap, &eff_period) : dm_fi_should_interp(period, gap);   // RewindBox (patch 0421): adaptive mode or classic 30-Hz-only rule
+     uint64_t seq = f->n++; BOOL flip = atomic_load_explicit(&g_origin_ll, memory_order_relaxed) != 0;   // RewindBox (patch 0345): the window origin present_encode_m4 flips with
++    if (rb_fg_mode()) {   // RewindBox (patch 0675): whether a generated frame goes before this one, and the interval between the two pictures, from rb_fg.h
++        const rb_fg_plan *plan = rb_fg_frame_plan(seq > 0 && f->last_seq == seq - 1, t_rb_present_tin, (unsigned)f->w, (unsigned)f->h, (unsigned)f->motion.width, (unsigned)f->motion.height,
++                                                  (unsigned)f->hw, (unsigned)f->hh, fi_mv_mode() != 0);
++        allow = plan->gen; if (plan->period > 0) eff_period = plan->period;
++    }
+     fi_crop cr = {0}; if (crop) { cr.has = 1; memcpy(cr.c, crop, sizeof cr.c); }
+     fi_inflight_add(1);   // 出图线程还在 g_classic_busy 里：显示链此刻挂不上
+     fi_job(f, layer, src, cr, flip, (int)(seq & 1), seq, eff_period, ticket, 1, allow);
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 2839699..8532806 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -543,6 +543,7 @@ void nvn_be_begin_session(void) {
+     atomic_store(&g_rb_fi_native_pace,0);
+     atomic_store(&g_rb_fi_budget_option,0); g_rb_fi_native_until=g_rb_fi_budget_holds=0;
+     atomic_store(&g_rb_fi_backoff_option,0); g_rb_fi_hold_streak=0; g_rb_fi_ok_since=0;   // RewindBox (patch 0624)
++    rb_fg_host_session();   // RewindBox (patch 0675): rb_fg.h's switches are read again, nothing pairs with the session before
+     g_rb_promo_hold = (rb_promotion_hold){0}; atomic_store(&g_rb_link30_hold_option,0);   // RewindBox (patch 0625)
+     atomic_store(&g_rb_lc_keep_push,0);   // RewindBox (patch 0631)
+     atomic_store(&g_rb_registered_energy,0); atomic_store(&g_rb_registered_energy_denied,0);
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_host.inc b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+new file mode 100644
+index 0000000..b2911da
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+@@ -0,0 +1,109 @@
++// SPDX-License-Identifier: MIT
++// RewindBox (patch 0675): what nvn_present_fi.inc needs around rb_fg.h, in plain C so that it is compiled and run off the device with stand-ins
++//   (holdout/fi/t_fg_host.c): the switches read once a session, the controller's state under one lock, the lines it writes. No Metal, no Objective-C:
++//   the present calls stay in nvn_present_fi.inc. Included by nvn_present_fi.inc only.
++//   Threads: rb_fg_tier on the thread that presents the frame (the display link's callback or the present thread, never both at once: g_link_owns_layer);
++//   rb_fg_frame_plan on the present thread; rb_fg_host_cost and rb_fg_host_shown from Metal's callbacks, any thread. g_rb_fg_mu covers every access and
++//   is never held across a Metal call or a log line.
++//   Switches: S2A_RB_FG=0, the rules of before (nvn_fi_rule.h, the budget of 0594 / 0624); S2A_RB_DISPLAY_RATE=auto|60|120, the display grid
++//   (RewindBox's display-rate setting; auto when unset); S2A_RB_SCREEN_MAX_HZ, the screen's highest rate given by the app (else nvn_be_display_hz,
++//   else 60); S2A_RB_FG_THERMAL_MAX=0..3, the highest thermal state generation runs at (2, Serious, when unset). Not measured on a device.
++//   Review (fixup of 0675): the screen's rate came from front_screen_max_fps, which only the Mac front end defines (nvn_mtl.m's weak one gives 0 on iOS),
++//   so the iPhone was always taken as a 60 Hz screen and the 120 Hz grid never chosen: nvn_be_display_hz (UIScreen maximumFramesPerSecond, as
++//   hle_nvn.c present_cfg reads it) now. Memory and Low Power Mode are sampled once every RB_FG_HOST_SAMPLE frames, outside the lock: the memory read is a
++//   kernel call (os_proc_available_memory), it was made once a frame on top of the one nvn_mtl.m already makes for its readout
++#include "rb_fg.h"
++int nvn_be_display_hz(void);   // nvn_mtl.m (nvn_obj.h): the screen's highest rate with a window, 0 without one
++static int rb_fg_low_power_read(void);   // nvn_present_fi.inc: Low Power Mode
++enum { RB_FG_HOST_SAMPLE = 32 };   // frames between two reads of the memory left and of Low Power Mode (a second at 30 a second)
++static pthread_mutex_t g_rb_fg_mu = PTHREAD_MUTEX_INITIALIZER;
++static rb_fg g_rb_fg;
++static _Atomic int g_rb_fg_mode;   // 0 not read this session, 1 the rules of before, 2 rb_fg.h
++static rb_fg_plan g_rb_fg_plan;    // the frame being presented: written by rb_fg_frame_plan and read by fi_job, both on the present thread
++static int g_rb_fg_low_power, g_rb_fg_memory;   // sampled every RB_FG_HOST_SAMPLE frames, under the lock
++
++static int rb_fg_mode(void) {
++    int v = atomic_load_explicit(&g_rb_fg_mode, memory_order_relaxed);
++    if (v) return v == 2;
++    const int asked = rb_fi_requested() && !g_m3;
++    const char *sw = getenv("S2A_RB_FG"), *rate = getenv("S2A_RB_DISPLAY_RATE"), *scr = getenv("S2A_RB_SCREEN_MAX_HZ"), *tm = getenv("S2A_RB_FG_THERMAL_MAX");
++    v = rb_fg_enabled(sw, asked) ? 2 : 1;
++    int expected = 0;
++    if (!atomic_compare_exchange_strong_explicit(&g_rb_fg_mode, &expected, v, memory_order_relaxed, memory_order_relaxed)) return expected == 2;
++    if (!asked) return 0;   // frame generation not asked for: nothing changes, nothing is written
++    int screen = scr ? atoi(scr) : 0;
++    if (screen <= 0) screen = nvn_be_display_hz();
++    const int mode = rb_fg_rate_mode(rate), thermal_max = tm && tm[0] >= '0' && tm[0] <= '3' && !tm[1] ? tm[0] - '0' : 2;
++    if (v == 2) {
++        pthread_mutex_lock(&g_rb_fg_mu);
++        const double cost_ema = g_rb_fg.cost_ema, cost_min = g_rb_fg.cost_min;   // the interpolator outlives a session: so does its measured cost
++        rb_fg_init(&g_rb_fg, mode, screen, thermal_max);
++        g_rb_fg.cost_ema = cost_ema; g_rb_fg.cost_min = cost_min;
++        memset(&g_rb_fg_plan, 0, sizeof g_rb_fg_plan);
++        pthread_mutex_unlock(&g_rb_fg_mu);
++        MLOG("[rb-fg] frame generation follows the measured native rate of every game (patch 0674; S2A_RB_FG=0: the declared-interval rules of before): "
++             "one generated frame between two native ones when twice the native rate fits the display grid, never a hold of the game; display rate %s, "
++             "screen %d Hz%s, generation up to thermal state %d",
++             mode == RB_FG_RATE_60 ? "60 Hz" : mode == RB_FG_RATE_120 ? "120 Hz" : "automatic", screen > 0 ? screen : 60, screen > 0 ? "" : " (not known: taken as 60)", thermal_max);
++    } else MLOG("[rb-fg] frame generation by the declared-interval rules of before (S2A_RB_FG=%s)", sw ? sw : "");
++    return v == 2;
++}
++// A new session (nvn_session.inc): the switches are read again, nothing pairs with the session before
++static void rb_fg_host_session(void) {
++    pthread_mutex_lock(&g_rb_fg_mu);
++    rb_fg_break(&g_rb_fg);
++    pthread_mutex_unlock(&g_rb_fg_mu);
++    atomic_store_explicit(&g_rb_fg_mode, 0, memory_order_relaxed);
++}
++// Memory: what the process has left before the system stops it (os_proc_available_memory; 0 where the system does not say). Under 256 MB generation is
++//   suspended, under 512 MB it is not entered (the IPA 859 sessions had 2.2 to 2.6 GB left)
++static int rb_fg_memory_level(void) {
++#if TARGET_OS_IPHONE
++    const size_t left = os_proc_available_memory();
++#else
++    const size_t left = 0;   // the Mac has no such limit to report (os_proc_available_memory is iOS-only, nvn_mtl.m includes <os/proc.h> on iOS only)
++#endif
++    return !left ? 0 : left < ((size_t)256 << 20) ? 2 : left < ((size_t)512 << 20) ? 1 : 0;
++}
++// fi_wanted_for's decision under rb_fg.h. fp: the frame's declared period on screen; on: the session generates and nothing stops it (fi_wanted_now);
++//   handed: when the game handed the frame to the present queue (0: not known, the present time is taken)
++static int rb_fg_tier(double fp, int on, double handed) {
++    char event[512], rates[1280], display[768];
++    const uint64_t frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
++    const int thermal = rb_cached_thermal();
++    rb_fg_in in = { .now = handed > 0 ? handed : CACurrentMediaTime(), .period = fp, .gpu_ms = frame > 4 ? nvn_be_gpu_ms(frame - 4) : -1., .gpu_lag = 4, .thermal = thermal,
++                    .memory = 0, .low_power = 0, .on = on };
++    pthread_mutex_lock(&g_rb_fg_mu);
++    if (!(g_rb_fg.frames % RB_FG_HOST_SAMPLE)) {
++        pthread_mutex_unlock(&g_rb_fg_mu);
++        const int lp = rb_fg_low_power_read(), mem = rb_fg_memory_level();
++        pthread_mutex_lock(&g_rb_fg_mu); g_rb_fg_low_power = lp; g_rb_fg_memory = mem;
++    }
++    in.low_power = g_rb_fg_low_power; in.memory = g_rb_fg_memory;
++    const int was = g_rb_fg.state; const uint64_t held = g_rb_fg.holds;
++    const int tier = rb_fg_step(&g_rb_fg, &in);
++    const int said = rb_fg_event_line(&g_rb_fg, was, held, frame, thermal, event, sizeof event);
++    const int lines = rb_fg_report(&g_rb_fg, in.now, frame, thermal, rates, sizeof rates, display, sizeof display);
++    pthread_mutex_unlock(&g_rb_fg_mu);
++    if (said) MLOG("%s", event);
++    if (lines) { MLOG("%s", rates); MLOG("%s", display); }
++    return tier;
++}
++// fi_frame's plan for the frame it is about to present on the generation path (present thread). paired: the previous native frame is in the
++//   interpolator's input; handed: as rb_fg_tier; the sizes: the interpolator's input, its motion texture, the drawable. The plan stays in g_rb_fg_plan
++//   for fi_job
++static const rb_fg_plan *rb_fg_frame_plan(int paired, double handed, unsigned w, unsigned h, unsigned mw, unsigned mh, unsigned dw, unsigned dh, int motion) {
++    uint64_t in_bytes, mid_bytes, out_bytes;
++    rb_fg_bytes(w, h, mw, mh, dw, dh, motion, &in_bytes, &mid_bytes, &out_bytes);
++    const double now = CACurrentMediaTime();
++    pthread_mutex_lock(&g_rb_fg_mu);
++    g_rb_fg_plan = rb_fg_schedule(&g_rb_fg, now, handed, paired, in_bytes, mid_bytes, out_bytes);
++    pthread_mutex_unlock(&g_rb_fg_mu);
++    return &g_rb_fg_plan;
++}
++static void rb_fg_host_cost(int ok, double gpu_ms, int cut) {
++    pthread_mutex_lock(&g_rb_fg_mu); rb_fg_cost(&g_rb_fg, ok, gpu_ms, cut); pthread_mutex_unlock(&g_rb_fg_mu);
++}
++static void rb_fg_host_shown(int kind, double planned_at, double sent_at, double shown_at) {
++    pthread_mutex_lock(&g_rb_fg_mu); rb_fg_shown(&g_rb_fg, kind, planned_at, sent_at, shown_at); pthread_mutex_unlock(&g_rb_fg_mu);
++}

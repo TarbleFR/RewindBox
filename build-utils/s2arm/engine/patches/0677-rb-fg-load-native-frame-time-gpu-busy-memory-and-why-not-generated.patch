@@ -1,0 +1,156 @@
+diff --git a/graphics/nvn/gfx/nvn/rb_fg.h b/graphics/nvn/gfx/nvn/rb_fg.h
+index e60afbd..00fb5e2 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg.h
++++ b/graphics/nvn/gfx/nvn/rb_fg.h
+@@ -122,6 +122,9 @@ typedef struct {
+         float iv[RB_FG_SAMPLES]; unsigned ivn;               // on-screen intervals, ms
+         uint64_t bytes_gen, bytes_real;                      // bytes the GPU writes for the generated frames and for the native ones (no CPU copy)
+         int thermal_min, thermal_max;
++        float gv[RB_FG_REPORT]; unsigned gvn;                // RewindBox (patch 0677): native intervals, ms (hand-over to the present queue)
++        unsigned whyn[RB_FG_WHY_COUNT], genn;                // ... native frames by the reason they went without generation (a suspension's cooldown under
++                                                             //   RB_FG_WHY_COOLDOWN), and the ones that went through it
+     } w;
+ } rb_fg;
+ 
+@@ -166,13 +169,14 @@ static inline int rb_fg_entry_why(const rb_fg *s, const rb_fg_in *in, int *grid)
+ }
+ // Once a native frame, before its path is chosen. Returns 1 when the frame goes through generation (the display link is left for the frame's own
+ //   drawables, as the interpolation of patch 0345 does), 0 when it is presented as without generation
+-static inline int rb_fg_step(rb_fg *s, const rb_fg_in *in) {
++static inline int rb_fg_step_decide(rb_fg *s, const rb_fg_in *in) {
+     const double now = in->now;
+     const int th = in->thermal < 0 ? 0 : in->thermal;
+     double gap = s->last_now > 0 && now > s->last_now ? now - s->last_now : 0;
+     s->last_now = now; s->gap = gap; s->gaps[s->frames & 7] = gap;
+     if (!s->w.t0) s->w.t0 = now;
+     s->w.native++;
++    if (gap > 0 && s->w.gvn < RB_FG_REPORT) s->w.gv[s->w.gvn++] = (float)(gap * 1e3);   // RewindBox (patch 0677): for the native frame time of [rb-fg-load]
+     if (th < s->w.thermal_min) s->w.thermal_min = th;
+     if (th > s->w.thermal_max) s->w.thermal_max = th;
+     if (gap > 0) {   // the game's speed, as rb_speed_meter.h: the declared period against real time, a present counting RB_FG_SPEED_CLAMP vsyncs at most
+@@ -233,6 +237,13 @@ static inline int rb_fg_step(rb_fg *s, const rb_fg_in *in) {
+     if (s->exit_run >= RB_FG_EXIT_RUN) { s->state = RB_FG_WATCH; s->why = out; s->exits++; s->enter_run = s->exit_run = 0; return 0; }
+     return 1;
+ }
++// RewindBox (patch 0677): the step the callers make; it counts, for [rb-fg-load], the reason each native frame went without generation (decisions unchanged)
++static inline int rb_fg_step(rb_fg *s, const rb_fg_in *in) {
++    const int r = rb_fg_step_decide(s, in);
++    if (r) s->w.genn++;
++    else s->w.whyn[s->state == RB_FG_HOLD ? RB_FG_WHY_COOLDOWN : s->why < RB_FG_WHY_COUNT && s->why >= 0 ? s->why : RB_FG_WHY_NONE]++;
++    return r;
++}
+ // The first instant of the grid at or after t (the phase is the last instant the system reported a frame on screen; none yet: t itself)
+ static inline double rb_fg_slot_up(const rb_fg *s, double t) {
+     if (!(s->phase > 0) || !(s->refresh > 0)) return t;
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_host.inc b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+index b2911da..f24d6bb 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg_host.inc
++++ b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+@@ -21,6 +21,7 @@ static rb_fg g_rb_fg;
+ static _Atomic int g_rb_fg_mode;   // 0 not read this session, 1 the rules of before, 2 rb_fg.h
+ static rb_fg_plan g_rb_fg_plan;    // the frame being presented: written by rb_fg_frame_plan and read by fi_job, both on the present thread
+ static int g_rb_fg_low_power, g_rb_fg_memory;   // sampled every RB_FG_HOST_SAMPLE frames, under the lock
++static double g_rb_fg_mem_mb = -1;               // RewindBox (patch 0677): the memory left at the last sample, MB (< 0: not known), for [rb-fg-load]
+ 
+ static int rb_fg_mode(void) {
+     int v = atomic_load_explicit(&g_rb_fg_mode, memory_order_relaxed);
+@@ -57,18 +58,19 @@ static void rb_fg_host_session(void) {
+ }
+ // Memory: what the process has left before the system stops it (os_proc_available_memory; 0 where the system does not say). Under 256 MB generation is
+ //   suspended, under 512 MB it is not entered (the IPA 859 sessions had 2.2 to 2.6 GB left)
+-static int rb_fg_memory_level(void) {
++static int rb_fg_memory_level(double *mb) {
+ #if TARGET_OS_IPHONE
+     const size_t left = os_proc_available_memory();
+ #else
+     const size_t left = 0;   // the Mac has no such limit to report (os_proc_available_memory is iOS-only, nvn_mtl.m includes <os/proc.h> on iOS only)
+ #endif
++    *mb = left ? left / 1048576.0 : -1;
+     return !left ? 0 : left < ((size_t)256 << 20) ? 2 : left < ((size_t)512 << 20) ? 1 : 0;
+ }
+ // fi_wanted_for's decision under rb_fg.h. fp: the frame's declared period on screen; on: the session generates and nothing stops it (fi_wanted_now);
+ //   handed: when the game handed the frame to the present queue (0: not known, the present time is taken)
+ static int rb_fg_tier(double fp, int on, double handed) {
+-    char event[512], rates[1280], display[768];
++    char event[512]; rb_fg_lines out;
+     const uint64_t frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+     const int thermal = rb_cached_thermal();
+     rb_fg_in in = { .now = handed > 0 ? handed : CACurrentMediaTime(), .period = fp, .gpu_ms = frame > 4 ? nvn_be_gpu_ms(frame - 4) : -1., .gpu_lag = 4, .thermal = thermal,
+@@ -76,17 +78,17 @@ static int rb_fg_tier(double fp, int on, double handed) {
+     pthread_mutex_lock(&g_rb_fg_mu);
+     if (!(g_rb_fg.frames % RB_FG_HOST_SAMPLE)) {
+         pthread_mutex_unlock(&g_rb_fg_mu);
+-        const int lp = rb_fg_low_power_read(), mem = rb_fg_memory_level();
+-        pthread_mutex_lock(&g_rb_fg_mu); g_rb_fg_low_power = lp; g_rb_fg_memory = mem;
++        double mb; const int lp = rb_fg_low_power_read(), mem = rb_fg_memory_level(&mb);
++        pthread_mutex_lock(&g_rb_fg_mu); g_rb_fg_low_power = lp; g_rb_fg_memory = mem; g_rb_fg_mem_mb = mb;
+     }
+     in.low_power = g_rb_fg_low_power; in.memory = g_rb_fg_memory;
+     const int was = g_rb_fg.state; const uint64_t held = g_rb_fg.holds;
+     const int tier = rb_fg_step(&g_rb_fg, &in);
+     const int said = rb_fg_event_line(&g_rb_fg, was, held, frame, thermal, event, sizeof event);
+-    const int lines = rb_fg_report(&g_rb_fg, in.now, frame, thermal, rates, sizeof rates, display, sizeof display);
++    const int lines = rb_fg_report(&g_rb_fg, in.now, frame, thermal, g_rb_fg_mem_mb, &out);
+     pthread_mutex_unlock(&g_rb_fg_mu);
+     if (said) MLOG("%s", event);
+-    if (lines) { MLOG("%s", rates); MLOG("%s", display); }
++    if (lines) { MLOG("%s", out.rates); MLOG("%s", out.display); MLOG("%s", out.load); }
+     return tier;
+ }
+ // fi_frame's plan for the frame it is about to present on the generation path (present thread). paired: the previous native frame is in the
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_stats.h b/graphics/nvn/gfx/nvn/rb_fg_stats.h
+index 615826c..4e0ed62 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg_stats.h
++++ b/graphics/nvn/gfx/nvn/rb_fg_stats.h
+@@ -42,9 +42,29 @@ static inline int rb_fg_event_line(const rb_fg *s, int was_state, uint64_t was_h
+     }
+     return n < 0 ? 0 : n;
+ }
+-// The two [rb-fg] lines of the window that ends at this native frame (every RB_FG_REPORT native frames; 0: not yet). The window starts again
+-static inline int rb_fg_report(rb_fg *s, double now, uint64_t frame, int thermal, char *rates, size_t rates_size, char *display, size_t display_size) {
++// RewindBox (patch 0677): the three lines of a window. rates: what was made and shown, the game's speed, the GPU times; display: what the system
++//   reported on screen; load: what the next device session needs to judge the policy, each figure with how it is known
++typedef struct { char rates[1280], display[768], load[768]; } rb_fg_lines;
++// The reasons most native frames of the window went without generation, as "reason p %, ..." (at most three; "none" when every frame went through it)
++static inline void rb_fg_why_top(const rb_fg *s, char *buf, size_t size) {
++    unsigned all = s->w.genn, used[RB_FG_WHY_COUNT] = {0}; size_t n = 0; buf[0] = 0;
++    for (int i = 0; i < RB_FG_WHY_COUNT; i++) all += s->w.whyn[i];
++    for (int k = 0; k < 3; k++) {
++        int best = -1;
++        for (int i = 0; i < RB_FG_WHY_COUNT; i++) if (!used[i] && s->w.whyn[i] && (best < 0 || s->w.whyn[i] > s->w.whyn[best])) best = i;
++        if (best < 0) break;
++        used[best] = 1;
++        const int m = snprintf(buf + n, size - n, "%s%s %.1f %%", k ? ", " : "", rb_fg_why_name(best), all ? 100.0 * s->w.whyn[best] / all : 0.0);
++        if (m < 0 || (size_t)m >= size - n) break;
++        n += (size_t)m;
++    }
++    if (!n) snprintf(buf, size, "none");
++}
++// The [rb-fg] lines of the window that ends at this native frame (every RB_FG_REPORT native frames; 0: not yet). The window starts again.
++//   mem_left_mb: what the process has left before the system stops it (< 0: not known)
++static inline int rb_fg_report(rb_fg *s, double now, uint64_t frame, int thermal, double mem_left_mb, rb_fg_lines *out) {
+     if (s->w.native < RB_FG_REPORT) return 0;
++    char *rates = out->rates, *display = out->display; const size_t rates_size = sizeof out->rates, display_size = sizeof out->display;
+     const double t = now > s->w.t0 ? now - s->w.t0 : 0, per = t > 0 ? 1 / t : 0;
+     float iv[RB_FG_SAMPLES]; memcpy(iv, s->w.iv, sizeof iv);
+     const float p50 = rb_fg_pct(iv, s->w.ivn, 0.50), p95 = rb_fg_pct(iv, s->w.ivn, 0.95), p99 = rb_fg_pct(iv, s->w.ivn, 0.99);
+@@ -71,6 +91,18 @@ static inline int rb_fg_report(rb_fg *s, double now, uint64_t frame, int thermal
+         s->w.lat_n ? 1e3 * s->w.lat_sum / s->w.lat_n : 0.0, 1e3 * s->w.lat_max, s->w.lat_n,
+         s->w.added_n ? 1e3 * s->w.added_sum / s->w.added_n : 0.0, 1e3 * s->w.added_max, s->w.added_n,
+         s->w.planned_gen ? s->w.bytes_gen / 1048576.0 / s->w.planned_gen : 0.0, s->w.on_path ? s->w.bytes_real / 1048576.0 / s->w.on_path : 0.0);
++    // RewindBox (patch 0677): [rb-fg-load]
++    float gv[RB_FG_REPORT]; memcpy(gv, s->w.gv, sizeof gv);
++    const float f50 = rb_fg_pct(gv, s->w.gvn, 0.50), f95 = rb_fg_pct(gv, s->w.gvn, 0.95), f99 = rb_fg_pct(gv, s->w.gvn, 0.99);
++    const unsigned frames = s->w.native;   // every native frame of the window went through rb_fg_step once: genn plus the reasons add up to it
++    char why[192]; rb_fg_why_top(s, why, sizeof why);
++    char mem[32]; if (mem_left_mb >= 0) snprintf(mem, sizeof mem, "%.0f MB", mem_left_mb); else snprintf(mem, sizeof mem, "not known");
++    const int l = snprintf(out->load, sizeof out->load,
++        "[rb-fg-load] up to frame %llu: native frame time p50 %.2f p95 %.2f p99 %.2f ms over %u (hand-over to the present queue, measured); "
++        "GPU busy a second (completed command buffers, measured; overlapping spans add up): native frames %.0f ms, interpolation %.0f ms; "
++        "memory left %s; on the generation path %.1f %% of the native frames; off it for: %s",
++        (unsigned long long)frame, (double)f50, (double)f95, (double)f99, s->w.gvn, s->w.gpu_sum * per, s->w.cost_sum * per, mem,
++        frames ? 100.0 * s->w.genn / frames : 0.0, why);
+     memset(&s->w, 0, sizeof s->w); s->w.t0 = now; s->w.thermal_min = 9; s->w.thermal_max = -1;
+-    return n > 0 && m > 0;
++    return n > 0 && m > 0 && l > 0;
+ }

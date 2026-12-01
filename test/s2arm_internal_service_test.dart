@@ -500,12 +500,25 @@ void main() {
         'antiAliasing': 'None',
         'scalingFilter': 'Bilinear',
         'frameRateLimit': '0',
+        'frameGeneration': true,
+        'displayRate': 'auto',
         'frameInterpolation': false,
+        'frameInterpolationAll': false,
+        'shadowQuality': '1',
+        'pipelineMode': 'fluid',
+        'performanceProfile': 'balanced',
         'docked': false,
         'widescreen': true,
         'performanceOverlay': false,
         'gameLanguage': 'auto',
       });
+      // The legacy frame interpolation keys stay valid and decide nothing: frame generation is on unless stored off.
+      final legacy = S2ArmSettings.fromMap(const {'frameInterpolation': false, 'frameInterpolationAll': true});
+      expect([legacy.frameGeneration, legacy.frameInterpolation, legacy.frameInterpolationAll], [true, false, true]);
+      expect(S2ArmSettings.fromMap(const {'frameGeneration': false}).frameGeneration, isFalse);
+      expect(S2ArmSettings.displayRates, ['auto', '60', '120']);
+      expect(S2ArmSettings.fromMap(const {'displayRate': '90'}).displayRate, 'auto');
+      expect(S2ArmSettings.fromMap(const {'displayRate': '120'}).displayRate, '120');
       expect(S2ArmSettings.fromMap(const {}), S2ArmSettings.defaults);
       expect(S2ArmSettings.fromMap(const {'antiAliasing': 'Bogus', 'docked': 'yes'}), S2ArmSettings.defaults);
       // A flag boxed from an Objective-C comparison arrives as a number.

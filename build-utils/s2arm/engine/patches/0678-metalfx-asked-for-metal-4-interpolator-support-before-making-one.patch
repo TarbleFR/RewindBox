@@ -1,0 +1,23 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index a7bb67c..3a7df9e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -419,6 +419,18 @@ static NvPresentFI *fi_get(CAMetalLayer *layer, NSUInteger cw, NSUInteger ch) {
+     // 不链 MetalFX 框架（同 nvn_present_fx.inc）：类按名字从运行时取，首次用时 dlopen 系统框架
+     static Class dc; static int looked; if (!looked) { looked = 1; dlopen("/System/Library/Frameworks/MetalFX.framework/MetalFX", RTLD_LAZY); dc = NSClassFromString(@"MTLFXFrameInterpolatorDescriptor"); }
+     if (!dc || ![dc supportsDevice:g_dev]) { fi_off("MetalFX frame interpolation is not supported on this device"); return nil; }
++    // RewindBox (patch 0678): the interpolator made below is the Metal 4 one (newFrameInterpolatorWithDevice:compiler:), whose support Apple asks with
++    //   +[MTLFXFrameInterpolatorDescriptor supportsMetal4FX:], a check distinct from supportsDevice: (the Metal 3 interpolator): game-porting-toolkit
++    //   using-metalfx-frame-interpolation SKILL.md line 203; metal-cpp MetalFX/MTLFXFrameInterpolator.hpp declares both. A device that says no is turned
++    //   off with that reason at its first frame (fi_off: presented as before), not left to fail or misbehave at the creation. Said once with both answers.
++    //   S2A_RB_FX4_CHECK=0: supportsDevice: alone, as before. Not measured on a device (the A18 Pro is expected to say yes to both)
++    static int fx4 = -1; if (fx4 < 0) { const char *e = getenv("S2A_RB_FX4_CHECK"); fx4 = !(e && !strcmp(e, "0")); }
++    if (fx4) {
++        static int said; const int known = [dc respondsToSelector:@selector(supportsMetal4FX:)], ok4 = known && [dc supportsMetal4FX:g_dev];
++        if (!said) { said = 1; MLOG("present frame interpolation: MetalFX support on this device: Metal 3 interpolator yes, Metal 4 interpolator %s (patch 0678; S2A_RB_FX4_CHECK=0: not asked)",
++                                     !known ? "not asked (no supportsMetal4FX: in this system)" : ok4 ? "yes" : "no"); }
++        if (known && !ok4) { fi_off("MetalFX has no Metal 4 frame interpolation on this device (supportsMetal4FX: no)"); return nil; }
++    }
+     if (!f) {
+         f = [NvPresentFI new]; f->w = iw; f->h = ih;
+         MTLFXFrameInterpolatorDescriptor *d = [dc new];

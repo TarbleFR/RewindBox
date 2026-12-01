@@ -1,0 +1,113 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 3fa5bfa..7999686 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -25594,6 +25594,12 @@ static int rb_dsnap_dispatch_on(void) { return rb_pacing_setting(&g_rb_dsnap_dis
+ //   the 300-frame line). Not measured on a device. S2A_RB_DSNAP_SETTLE=0: every waiting clear lands in a pass of its own before the copy, as before
+ static _Atomic int g_rb_dsnap_settle_option; static uint64_t g_rb_dsnap_settle_kept;
+ static int rb_dsnap_settle_on(void) { return rb_pacing_setting(&g_rb_dsnap_settle_option, "S2A_RB_DSNAP_SETTLE"); }
++// RewindBox (patch 0690): a wait on a sync fenced by an NVN queue leaves the depth copies as they are (rb_dsnap_rule.h rb_dsnap_wait_stales, where the device
++//   figures are; rb_dsnap_wait_note below, from OP_WAIT_SYNC). keep / kept / stale: waits the rule let pass, those of them that found a copy still valid once the draw
++//   before's writes were applied (copies the old rule threw away), and waits that made every copy stale as before (submit thread; read by the 300-frame line).
++//   Not measured on a device. S2A_RB_DSNAP_WAIT=0: every wait makes every copy stale, as before
++static _Atomic int g_rb_dsnap_wait_option; static uint64_t g_rb_dsnap_wait_keep, g_rb_dsnap_wait_kept, g_rb_dsnap_wait_stale;
++static int rb_dsnap_wait_on(void) { return rb_pacing_setting(&g_rb_dsnap_wait_option, "S2A_RB_DSNAP_WAIT"); }
+ _Static_assert((int)RB_DSNAP_K_CBUF == (int)NVN_RB_CBUF && (int)RB_DSNAP_K_SAMP == (int)NVN_RB_SAMP && (int)RB_DSNAP_K_TEX == (int)NVN_RB_TEX && (int)RB_DSNAP_K_IMG == (int)NVN_RB_IMG &&
+                (int)RB_DSNAP_K_TBUF == (int)NVN_RB_TBUF && (int)RB_DSNAP_K_SBUFP == (int)NVN_RB_SBUFP && (int)RB_DSNAP_K_SUPPORT == (int)NVN_RB_SUPPORT && (int)RB_DSNAP_K_C1 == (int)NVN_RB_C1 &&
+                (int)RB_DSNAP_K_DRV0 == (int)NVN_RB_DRV0 && (int)RB_DSNAP_K_DRV2 == (int)NVN_RB_DRV2 && (int)RB_DSNAP_K_SAMPT == (int)NVN_RB_SAMPT && (int)RB_DSNAP_K_UBOP == (int)NVN_RB_UBOP &&
+@@ -25612,6 +25618,11 @@ static void rb_dsnap_why_line(uint64_t frame) {   // every 300 frames, from fb_r
+         MLOG("[rb-dsnap-settle] frame=%llu depth copies encoded with the next pass's colour clears left waiting=%llu (S2A_RB_DSNAP_SETTLE; patch 0670)", (unsigned long long)frame,
+              (unsigned long long)(g_rb_dsnap_settle_kept - sk0));
+     sk0 = g_rb_dsnap_settle_kept;
++    static uint64_t wp0, wk0, ws0;   // RewindBox (patch 0690)
++    if (rb_dsnap_why_on() && (g_rb_dsnap_wait_keep != wp0 || g_rb_dsnap_wait_stale != ws0))
++        MLOG("[rb-dsnap-wait] frame=%llu waits on a sync that left the depth copies=%llu of them with a copy still valid=%llu waits that made them stale as before=%llu (S2A_RB_DSNAP_WAIT; patch 0690)",
++             (unsigned long long)frame, (unsigned long long)(g_rb_dsnap_wait_keep - wp0), (unsigned long long)(g_rb_dsnap_wait_kept - wk0), (unsigned long long)(g_rb_dsnap_wait_stale - ws0));
++    wp0 = g_rb_dsnap_wait_keep; wk0 = g_rb_dsnap_wait_kept; ws0 = g_rb_dsnap_wait_stale;
+     if (rb_dsnap_why_on() && g_rb_dsnap_disp_all != da0)
+         MLOG("[rb-dsnap-dispatch] frame=%llu dispatches with a copy valid=%llu left_a_copy_valid=%llu not_listed=%llu (S2A_RB_DSNAP_DISPATCH; patch 0662)", (unsigned long long)frame,
+              (unsigned long long)(g_rb_dsnap_disp_all - da0), (unsigned long long)(g_rb_dsnap_disp_kept - dk0), (unsigned long long)(g_rb_dsnap_disp_unknown - du0));
+@@ -25864,6 +25875,7 @@ static void rb_reuse_session_reset(void) {
+     atomic_store(&g_rb_dsnap_wide_option, 0);   // RewindBox (patch 0657)
+     atomic_store(&g_rb_dsnap_why_option, 0);
+     atomic_store(&g_rb_dsnap_disp_option, 0); g_rb_dsnap_disp_pending = 0;   // RewindBox (patch 0662)
++    atomic_store(&g_rb_dsnap_wait_option, 0);   // RewindBox (patch 0690)
+     rb_fit_snap_reset();   // RewindBox (patch 0424)
+     atomic_store(&g_rb_fit_snap_retire, 0); g_rb_fit_snap_retired = 0;   // RewindBox (patch 0608)
+     snp_pool_t *sp[2] = {&g_snp_depth, &g_snp_color};
+@@ -25907,6 +25919,15 @@ static void rb_dsnap_tess_writes(void) {
+     }
+     dsnap_note(before, RB_DSW_DRAW);
+ }
++// RewindBox (patch 0690): OP_WAIT_SYNC (submit thread, as every g_dsnap change). A wait the rule lets pass applies the draw before's "after" mark now, as the next
++//   stale rule or the next draw would: what it leaves valid is what a copy made after the wait would hold (rb_dsnap_rule.h rb_dsnap_wait_stales)
++static void rb_dsnap_wait_note(const sync_t *s) {
++    void *ev = NULL; uint64_t v = 0;
++    const int fenced = s && sync_published(s, NULL), external = fenced && sync_ext(s, &ev, &v);
++    if (rb_dsnap_wait_stales(rb_dsnap_wait_on(), rb_dsnap_keep_submit_on(), s != NULL, fenced, external)) { g_rb_dsnap_wait_stale++; dsnap_stale_why(RB_DSW_WAIT); return; }
++    dsnap_flush_after();
++    g_rb_dsnap_wait_keep++; if (dsnap_bits()) g_rb_dsnap_wait_kept++;
++}
+ static _Atomic int g_rb_fb_negative_option;
+ static uint64_t g_rb_fb_negative_hits, g_rb_fb_negative_proofs;
+ // RewindBox (patch 0630, from upstream S2Arm 16b0cd3c1, its issue #674): the fragment shader's 3D texture slots that hold a 2D / 2D array texture get a
+@@ -30352,7 +30373,7 @@ void nvn_be_exec(const uint8_t *p) {
+                     fsig_cond(!known ? 2 : g_rc_skip ? 1 : 0, rc->addr);   // RewindBox (patch 0064); RewindBox (patch 0067): rc->addr
+                     PD("E %llu conditional render %s addr=%#llx values %llu / %llu%s%s", g_stat_pass, rc->mode ? "draw if not equal" : "draw if equal", (unsigned long long)rc->addr, (unsigned long long)x, (unsigned long long)y, known ? "" : " (unknown, drawn)", g_rc_skip ? " → not drawn" : ""); }
+                 break; }
+-            case OP_WAIT_SYNC: { g_rb_last_guest_dispatch=0; dsnap_stale_why(RB_DSW_WAIT); if (!g_m3 && producer_cover_on()) main_barrier_reset(); const sync_t *s; memcpy(&s, a, 8); void *ev; uint64_t v;   // another queue's fence: the queue waits for it before this submission commits (hle_nvn.c WaitSync)
++            case OP_WAIT_SYNC: { g_rb_last_guest_dispatch=0; const sync_t *s; memcpy(&s, a, 8); rb_dsnap_wait_note(s); if (!g_m3 && producer_cover_on()) main_barrier_reset(); void *ev; uint64_t v;   // another queue's fence: the queue waits for it before this submission commits (hle_nvn.c WaitSync). RewindBox (patch 0690): rb_dsnap_wait_note, was dsnap_stale_why(RB_DSW_WAIT)
+                 if (s && sync_ext(s, &ev, &v)) queue_wait_event(ev, v);
+                 g_pkg_epoch++;   // what the other queue wrote before its fence is visible after the wait: packaged textures are checked again
+                 PD("Y wait_sync cmd=%p sync=%p", p, (const void *)s); break; }
+diff --git a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+index faf5583..cb4fefe 100644
+--- a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
++++ b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+@@ -215,3 +215,18 @@ static inline int rb_dsnap_copy_lands_clears(int narrow, int encoder_open, int l
+     if (!narrow || encoder_open || lazy_groups || clear_d || clear_s) return 1;
+     return 0;
+ }
++
++// RewindBox (patch 0690): whether a wait on a sync recorded in a command buffer (OP_WAIT_SYNC, nvnCommandBufferWaitSync) makes the kept depth copies stale.
++//   It made all of them stale, for "the other queue may have written the texture". Every NVN queue is replayed here, in the order the game submits, onto the one
++//   Metal queue (nvn_xqueue.inc), so what another NVN queue writes before its fence has already been replayed, and has made stale the copies it touches where it
++//   was replayed (draws writing depth or stencil, clears, copies, buffer writes, colour targets over the storage, dispatches); a queue parked on an event resumes
++//   as a piece of its own, whose copies of earlier pieces patch 0655 checks. The wait itself writes nothing: for a sync fenced by an NVN queue it encodes nothing
++//   at all (hle_nvn.c: the host's one queue runs in order). Only a GL-layer fence (nvnSyncInitializeFromFencedGLSync: an event of another Metal queue, whose
++//   writes the replay never sees) needs the old rule, as does a sync with no fence yet (who fences it is not known) or no sync. IPA 859, Fire Emblem: every
++//   depth copy of the session was made again after such a wait ([rb-dsnap-why] wait=535-598 per 300 frames, all of its 554-601 snapshots, 1,090-1,189 MB
++//   copied per 300 frames, the 960x540 depth). Inputs: rule_on (S2A_RB_DSNAP_WAIT), keep_rule_on (the conditions under which copies are kept across
++//   submissions, rb_dsnap_keep_submit_on: off with a depth texture shared with GL, the tile mode, the strict rule, an unshared snapshot pool), has_sync (the
++//   record names a sync), fenced (it is published), external (a GL-layer fence). Returns 1 when every copy goes stale as before, 0 when the copies stay.
++static inline int rb_dsnap_wait_stales(int rule_on, int keep_rule_on, int has_sync, int fenced, int external) {
++    return !rule_on || !keep_rule_on || !has_sync || !fenced || external;
++}
+diff --git a/graphics/nvn/tests/t_rb_dsnap_rule.c b/graphics/nvn/tests/t_rb_dsnap_rule.c
+index c120cb9..962b2e2 100644
+--- a/graphics/nvn/tests/t_rb_dsnap_rule.c
++++ b/graphics/nvn/tests/t_rb_dsnap_rule.c
+@@ -141,6 +141,23 @@ int main(void) {
+         assert(rb_dsnap_copy_lands_clears(1, 0, 0, 0, 0, 0x100u) == 0 && rb_dsnap_copy_lands_clears(0, 0, 0, 0, 0, 0x100u) == 1);   // a bit past the eight slots is still only colour
+         printf("Clears a depth copy lands first: %u cases, %u left to the pass\n", cases, kept);
+     }
++    {   // RewindBox (patch 0690): a wait on a sync leaves the copies only with the rule and the kept-copy conditions on, for a fenced NVN sync; a GL-layer fence, a sync
++        //   with no fence yet, no sync, either switch off: every copy goes stale as before. Then a kept copy across such a wait, and a GL fence that still stales it
++        unsigned cases = 0, left = 0;
++        for (int on = 0; on < 2; on++) for (int keep = 0; keep < 2; keep++) for (int has = 0; has < 2; has++) for (int fenced = 0; fenced < 2; fenced++) for (int ext = 0; ext < 2; ext++) {
++            const int got = rb_dsnap_wait_stales(on, keep, has, fenced, ext);
++            assert(got == !(on && keep && has && fenced && !ext));
++            left += !got; cases++;
++        }
++        assert(cases == 32 && left == 1);
++        rb_dsnap_slot m[RB_DSNAP_SLOTS]; memset(m, 0, sizeof m);
++        rb_dsnap_cache_publish(m, 0, 7, 0x100000, 0x300000, 0xa0, 0xb0, 0, 0, 1, 5, 1);
++        if (rb_dsnap_wait_stales(1, 1, 1, 1, 0)) rb_dsnap_cache_stale_all(m);   // an NVN fence: the copy stays
++        assert(rb_dsnap_cache_find(m, 7, 0xa0, 0, 0, 1, 0, 5, 2) == 0);
++        if (rb_dsnap_wait_stales(1, 1, 1, 1, 1)) rb_dsnap_cache_stale_all(m);   // a GL fence: it goes
++        assert(rb_dsnap_cache_find(m, 7, 0xa0, 0, 0, 1, 0, 5, 3) < 0);
++        printf("Waits on a sync: %u cases, %u leaving the copies\n", cases, left);
++    }
+     puts("t_rb_dsnap_rule: ok");
+     return 0;
+ }

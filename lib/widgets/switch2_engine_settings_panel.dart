@@ -156,6 +156,11 @@ class _Switch2EngineSettingsPanelState extends State<Switch2EngineSettingsPanel>
     '120': 'fps120',
     '0': 'fpsUnlimited',
   };
+  static const Map<String, String> _displayRateKeys = <String, String>{
+    'auto': 'displayRateAuto',
+    '60': 'displayRate60',
+    '120': 'displayRate120',
+  };
   static const Map<String, String> _pipelineKeys = <String, String>{'fluid': 'pipelineFluid', 'strict': 'pipelineStrict'};
   static const Map<String, String> _profileKeys = <String, String>{
     'balanced': 'profileBalanced',
@@ -283,26 +288,20 @@ class _Switch2EngineSettingsPanelState extends State<Switch2EngineSettingsPanel>
           labels: {for (final entry in _fpsKeys.entries) entry.key: _t(entry.value)},
           onChanged: (value) => _change(settings.copyWith(frameRateLimit: value)),
         ),
+        // Frame generation for every game (engine rb_fg.h), on by default; the legacy frameInterpolation / frameInterpolationAll switches are gone.
         SwitchListTile.adaptive(
-          key: const ValueKey('s2arm-setting-frame-interpolation'),
-          value: settings.frameInterpolation,
-          title: Text(_t('frameInterpolation')),
-          subtitle: Text(_t('frameInterpolationNote')),
-          onChanged: _locked ? null : (value) => _change(settings.copyWith(frameInterpolation: value)),
+          key: const ValueKey('s2arm-setting-frame-generation'),
+          value: settings.frameGeneration,
+          title: Text(_t('frameGeneration')),
+          subtitle: Text(_t('frameGenerationNote')),
+          onChanged: _locked ? null : (value) => _change(settings.copyWith(frameGeneration: value)),
         ),
-        SwitchListTile.adaptive(
-          key: const ValueKey('s2arm-setting-frame-interpolation-all'),
-          value: settings.frameInterpolationAll,
-          title: Text(_t('frameInterpolationAll')),
-          subtitle: Text(_t('frameInterpolationAllNote')),
-          onChanged: _locked
-              ? null
-              : (value) => _change(
-                  settings.copyWith(
-                    frameInterpolationAll: value,
-                    frameInterpolation: value ? true : settings.frameInterpolation,
-                  ),
-                ),
+        _dropdown(
+          key: const ValueKey('s2arm-setting-display-rate'),
+          title: _t('displayRate'),
+          value: settings.displayRate,
+          labels: {for (final entry in _displayRateKeys.entries) entry.key: _t(entry.value)},
+          onChanged: (value) => _change(settings.copyWith(displayRate: value)),
         ),
         _dropdown(
           key: const ValueKey('s2arm-setting-pipeline-mode'),

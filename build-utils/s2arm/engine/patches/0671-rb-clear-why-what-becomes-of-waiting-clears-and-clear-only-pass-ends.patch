@@ -1,0 +1,121 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 9a7bff3..beba43a 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -4293,6 +4293,15 @@ _Static_assert(NVN_COVER_WHY_N <= RB_COVW_N, "every cover reason has its count i
+ static _Atomic int g_rb_attach_why_option;
+ static _Atomic uint64_t g_rb_lcw_op[RB_LCW_OPS], g_rb_covw_n[RB_COVW_N], g_rb_covw_b[RB_COVW_N];   // the replaying thread adds; the 300-frame report (another thread) takes them
+ static int rb_attach_why_on(void) { return rb_pacing_setting(&g_rb_attach_why_option, "S2A_RB_ATTACH_WHY"); }
++// RewindBox (patch 0671): why clears still get passes of their own, the two causes patch 0643 left uncounted. Observation only: no load, store or pass changes.
++//   g_rb_lct: the waiting clear groups at a pass's first draw, by what became of them (rb_clear_batch.h rb_lc_take_class: taken or empty, landed though the draw
++//   reads none of their textures, landed because it reads one, landed with the draw's bindings unresolved); the [rb-clear-why] line prints them every 300 frames.
++//   And a flush that opens a pass itself, for the clears recorded for the next pass (rb_rp_flush_at: before a texture copy, a dispatch, a texture clear, a
++//   same-pass copy), ends it under the site name clear_flush:<line of the flush> in [rb-pass-cuts], apart from the open passes the same line ends.
++//   Not measured on a device. S2A_RB_CLEAR_WHY=0: nothing counted, no line, the sites named as before
++static _Atomic int g_rb_clear_why_option;
++static _Atomic uint64_t g_rb_lct[4];   // RB_LCT_N (asserted where rb_clear_batch.h is included); the replaying thread adds, the 300-frame report takes them
++static int rb_clear_why_on(void) { return rb_pacing_setting(&g_rb_clear_why_option, "S2A_RB_CLEAR_WHY"); }
+ // RewindBox (patch 0648): why render passes end, always counted (S2A_RB_GPUDIAG=1 counts the same sites, with per-draw work besides). The 830 and 855 analyses
+ //   saw the 1248x700 main pass of Mario Kart World reopened 6 to 11 times a frame and about 100 passes a frame load and store every attachment, but in a
+ //   production run nothing said which code ended them: each end of an open pass is counted by its call site (rb_rp_end_at's function and line), and each
+@@ -11293,6 +11302,11 @@ void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
+         if (lo || co) MLOG("[rb-attach-why] frame=%llu clear_landings_by_opcode=%s colour_loads_kept_by_cover_reason=%s (opcode:count; reason:count/logical MiB; S2A_RB_ATTACH_WHY)",
+                            frame, lo ? lb + 1 : "-", co ? cb + 1 : "-");
+     }
++    if (rb_clear_why_on()) {   // RewindBox (patch 0671): since the last line
++        uint64_t lct[4], any = 0; for (int i = 0; i < 4; i++) any |= lct[i] = atomic_exchange_explicit(&g_rb_lct[i], 0, memory_order_relaxed);
++        if (any) MLOG("[rb-clear-why] frame=%llu waiting clear groups at a pass's first draw: taken_or_empty=%llu landed_unrelated=%llu landed_read_by_the_draw=%llu landed_bindings_unresolved=%llu (S2A_RB_CLEAR_WHY; patch 0671)",
++                      frame, (unsigned long long)lct[0], (unsigned long long)lct[1], (unsigned long long)lct[2], (unsigned long long)lct[3]);
++    }
+     if (rb_alloc_frame_on() && !g_m3) {
+         uint64_t bytes = 0;
+         for (int i = 0; i < g_alloc_n; i++) bytes += [g_alloc4[i] allocatedSize];
+@@ -12635,8 +12649,9 @@ static void rt_dims(NSUInteger *tw, NSUInteger *th) {
+ static void rb_rp_flush_at(const char *function, unsigned line) {
+     int pend = R.clear_d || R.clear_s;
+     for (int i = 0; i < 8; i++) pend |= R.clear_c[i];
+-    if (pend && !g_enc && g_cb) rp_begin_ex(1);
+-    rb_rp_end_at(function, line);
++    const int rb_own = pend && !g_enc && g_cb;   // RewindBox (patch 0671): this flush opens the pass, for clears alone: its end is counted apart (observation only)
++    if (rb_own) rp_begin_ex(1);
++    rb_rp_end_at(rb_own && rb_clear_why_on() ? "clear_flush" : function, line);
+ }
+ static int scissor_full(const tex_t *t, const view_t *v, int has_v) {
+     NSUInteger level = has_v && v->set_levels ? v->base_level : 0;
+@@ -26822,6 +26837,7 @@ static int lc_same(const p_set_rt *a, int ka, const p_set_rt *b, int kb) {   //
+     return h1 == h2 && (!h1 || !memcmp(ka == 8 ? &a->dview : &a->cview[ka], kb == 8 ? &b->dview : &b->cview[kb], sizeof(view_t)));
+ }
+ #include "rb_clear_batch.h"
++_Static_assert(RB_LCT_N == 4, "g_rb_lct holds one count per rb_lc_take_class answer");   // RewindBox (patch 0671)
+ static _Atomic uint64_t g_rb_clear_candidates, g_rb_clear_saved, g_rb_clear_rejected, g_rb_clear_same;
+ static int rb_clear_batch_on(void) {
+     return rb_tile_enabled(RB_TILE_BATCH) || rb_a18_option(RB_DEVICE_BATCH, "S2A_RB_GPU_CLEAR_BATCH");
+@@ -27185,7 +27201,7 @@ static void lc_take(NvProg *pr) {
+         }
+     }
+     uint64_t hit_mask = 0;
+-    if (ovf || lc_sampled_mask(pr, &hit_mask, att, na, any_ext)) { lc_land(); return; }
++    if (ovf || lc_sampled_mask(pr, &hit_mask, att, na, any_ext)) { if (rb_clear_why_on()) atomic_fetch_add_explicit(&g_rb_lct[RB_LCT_UNRESOLVED], (uint64_t)g_nlc, memory_order_relaxed); lc_land(); return; }   // RewindBox (patch 0671): counted
+     for (int gi = g_nlc - 1; gi >= 0; gi--) { lc_group *g = &g_lc[gi];
+         for (int i = 0; i < 8; i++) if (g->clear_c[i] && idx_c[gi][i] >= 0 && !((hit_mask >> idx_c[gi][i]) & 1ull))
+             for (int j = 0; j < R.rt.n && j < 8; j++) if (R.rt.color[j] && !rt_dup_slot(&R.rt, j) && !nvn_fmt_bc(R.rt.color[j]->d.format) && lc_same(&g->rt, i, &R.rt, j)) {
+@@ -27195,6 +27211,9 @@ static void lc_take(NvProg *pr) {
+             if (g->clear_d) { if (!R.clear_d) { R.clear_d = 1; R.cd = g->cd; } g->clear_d = 0; }
+             if (g->clear_s) { if (!R.clear_s) { R.clear_s = 1; R.cs = g->cs; } g->clear_s = 0; }
+             g_lc_taken++; } }
++    if (rb_clear_why_on()) for (int gi = 0; gi < g_nlc; gi++) { const lc_group *g = &g_lc[gi]; int8_t ix[9]; unsigned left = g->clear_d || g->clear_s ? 1u << 8 : 0;   // RewindBox (patch 0671): what lands below, and why (observation only)
++        for (int i = 0; i < 8; i++) { ix[i] = idx_c[gi][i]; if (g->clear_c[i]) left |= 1u << i; }
++        ix[8] = idx_d[gi]; atomic_fetch_add_explicit(&g_rb_lct[rb_lc_take_class(left, ix, hit_mask)], 1, memory_order_relaxed); }
+     lc_land();
+ }
+ // RewindBox (patch 0631): a push-constant update (OP_PUSH_CONST, and OP_PUSH_CONST_PTR, whose bytes are read from command memory at replay) only
+diff --git a/graphics/nvn/gfx/nvn/rb_clear_batch.h b/graphics/nvn/gfx/nvn/rb_clear_batch.h
+index 4aea91c..4f93933 100644
+--- a/graphics/nvn/gfx/nvn/rb_clear_batch.h
++++ b/graphics/nvn/gfx/nvn/rb_clear_batch.h
+@@ -35,3 +35,19 @@ static inline int rb_clear_disjoint_masks(unsigned targets, unsigned first, unsi
+     return targets && !(targets & ~0x1ffu) && first && second && !(first & second) &&
+            (first | second)==targets;
+ }
++
++// RewindBox (patch 0671): observation only, no pass changes. What becomes of one waiting clear group when a pass opens on a draw (nvn_mtl.m lc_take), once the
++//   pass has taken the clears of the attachments it shares with the group: EMPTY, nothing left (taken as load actions, or overwritten earlier); UNRELATED, it
++//   lands in a pass of its own although the opening draw reads none of its textures (only the order lands it: what a wait across that pass could save, an upper
++//   bound, the later draws of the pass are not looked at); READ, it lands because the opening draw's program reads one of its textures. UNRESOLVED is counted by
++//   the caller: the draw's bindings could not be resolved and every waiting group lands. IPA 859 counts the landings (9 a frame in a Mario Kart World race,
++//   17 in Fire Emblem, 3 in Zelda: [rb-pass-cuts] lc_land) and not their cause; the [rb-clear-why] line prints these four counts.
++//   left: bit k = clear k of the group still waits (0-7 colours, 8 depth / stencil); idx[k]: that clear's index in the list the draw's bindings were resolved
++//   against, -1 when not listed; hit: the textures the draw reads, one bit per index.
++enum { RB_LCT_EMPTY = 0, RB_LCT_UNRELATED, RB_LCT_READ, RB_LCT_UNRESOLVED, RB_LCT_N };
++static inline int rb_lc_take_class(unsigned left, const int8_t idx[9], uint64_t hit) {
++    left &= 0x1ffu;
++    if (!left) return RB_LCT_EMPTY;
++    for (int k = 0; k < 9; k++) if ((left >> k & 1) && idx[k] >= 0 && idx[k] < 64 && (hit >> idx[k] & 1)) return RB_LCT_READ;
++    return RB_LCT_UNRELATED;
++}
+diff --git a/graphics/nvn/tests/t_rb_clear_batch.c b/graphics/nvn/tests/t_rb_clear_batch.c
+index a1c3af9..8fd2857 100644
+--- a/graphics/nvn/tests/t_rb_clear_batch.c
++++ b/graphics/nvn/tests/t_rb_clear_batch.c
+@@ -57,5 +57,21 @@ int main(void) {
+     assert(!rb_clear_batch_add(&eight,target(8,1)));
+     assert(!rb_clear_batch_add(&eight,(rb_clear_plane){0}));
+     assert(eight.colors==8 && eight.bytes==8);
++    {   // RewindBox (patch 0671): what becomes of a waiting clear group at a pass's first draw (observation). Every left mask of nine clears against a hit set
++        //   over their indices: empty when nothing waits, read when a clear that still waits is read by the draw, unrelated otherwise
++        const int8_t idx[9] = {0, 1, 2, -1, 4, 5, 63, 7, 8};   // clear 3 is not listed; clear 6 sits at the last index
++        unsigned n = 0, counts[RB_LCT_N] = {0};
++        for (unsigned left = 0; left < 512; left++) for (unsigned h = 0; h < 512; h++) {
++            uint64_t hit = 0; int want = left ? RB_LCT_UNRELATED : RB_LCT_EMPTY;
++            for (int k = 0; k < 9; k++) if (h >> k & 1) { if (idx[k] >= 0) hit |= UINT64_C(1) << idx[k]; }
++            for (int k = 0; k < 9; k++) if ((left >> k & 1) && (h >> k & 1) && idx[k] >= 0) want = RB_LCT_READ;
++            const int got = rb_lc_take_class(left, idx, hit);
++            assert(got == want); counts[got]++; n++;
++        }
++        assert(counts[RB_LCT_EMPTY] == 512 && counts[RB_LCT_UNRESOLVED] == 0 && counts[RB_LCT_READ] + counts[RB_LCT_UNRELATED] == 511 * 512);
++        assert(rb_lc_take_class(1u << 9, idx, ~UINT64_C(0)) == RB_LCT_EMPTY);                       // bits past the nine clears are not clears
++        { const int8_t far[9] = {64, 100, -1, -1, -1, -1, -1, -1, -1}; assert(rb_lc_take_class(3, far, ~UINT64_C(0)) == RB_LCT_UNRELATED); }   // an index past the hit set never shifts
++        printf("waiting clear groups at a first draw: %u cases\n", n);
++    }
+     puts("clear batches: disjoint intervals, exact domains, MRT limits and rejected cases passed");
+ }

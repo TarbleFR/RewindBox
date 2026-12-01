@@ -1,0 +1,144 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 5d0a9d1..300f661 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -11317,6 +11317,7 @@ static void rb_pool_ahead_report(unsigned long long frame) {
+          (unsigned long long)atomic_load_explicit(&g_rb_sub_ahead_pages, memory_order_relaxed));
+ }
+ static void rb_compile_origin_report(const char *tag, unsigned long long frame);
++static void rb_pf_line(unsigned long long frame);   // RewindBox (patch 0695): defined with prog_get
+ void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb);
+ void nvn_be_mem_stat_part(unsigned long long frame, unsigned long long real_frame, unsigned long long rss_mb, unsigned parts);
+ void nvn_be_mem_stat_part(unsigned long long frame, unsigned long long real_frame, unsigned long long rss_mb, unsigned parts) {
+@@ -11428,6 +11429,7 @@ void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
+     MLOG("[rb-pso-wait-boost] cumulative frame=%llu attempts=%llu accepted=%llu",
+          frame,(unsigned long long)atomic_load(&g_rb_pso_boost_tries),(unsigned long long)atomic_load(&g_rb_pso_boost_ok));
+     rb_compile_origin_report("periodic", frame);
++    rb_pf_line(frame);   // RewindBox (patch 0695): programs' first uses on the submit thread since the last line
+     if (rb_ds_compress_on() || atomic_load_explicit(&g_rb_ds_compressed, memory_order_relaxed) || atomic_load_explicit(&g_rb_ds_upgrades, memory_order_relaxed))
+         MLOG("[rb-ds-compress] cumulative frame=%llu compressed=%llu sticky_hits=%llu upgrades=%llu",
+              frame,
+@@ -14502,12 +14504,15 @@ static NvShader *shader_load_depth(NSString *pc, int stage, int layer, int depth
+ static NvShader *shader_load(NSString *pc, int stage, int layer) {
+     return shader_load_depth(pc, stage, layer, stage_depth_moded(stage) && atomic_load(&g_depth_zero), NULL, NULL);
+ }
++// RewindBox (patch 0695): prog_get's probe of the stage load it asks for (submit thread): built here (its ns) or waited for (rb_prog_first.h)
++static __thread struct { int armed; uint64_t built_ns, wait_ns; } t_rb_pf;
+ static NvShader *shader_load_submit(NSString *pc, int stage, int layer, int depth_zero) {
+     uint64_t start = bp_now(), wait_ns = 0; int built = 0;
+     NvShader *shader = shader_load_depth(pc, stage, layer, depth_zero, &built, &wait_ns);
+     // A shared load can block this frame even when another thread constructs
+     // it, and a failed attempt still consumed time. Never count a waiter as a
+     // construction; expose its time both in the frame ledger and separately.
++    if (t_rb_pf.armed) { t_rb_pf.built_ns = built ? bp_now() - start : 0; t_rb_pf.wait_ns = built ? 0 : wait_ns; }   // RewindBox (patch 0695)
+     if (built) { if (shader) g_bp_lib_n++; g_bp_lib_ns += bp_now() - start; }
+     else g_bp_lib_ns += wait_ns;
+     g_bp_lib_wait_ns += wait_ns;
+@@ -14688,6 +14693,37 @@ static int rb_program_stage_resident(NSString *key, NSString *stage, int depth)
+ }
+ static const prog_t *g_rb_first_live, *g_rb_first_snap;
+ static int rb_first_still_bound(const prog_t *cp);
++// RewindBox (patch 0695): a program's first use on the submit thread, stage by stage (rb_prog_first.h): what each stage load cost there, built or waited for,
++//   and what starting every built stage at once could have saved (a projection bound). Counted for the 300-frame line; a first use that held the thread
++//   at least 50 ms is named with its stages (at most 32 a session). Observation only: no decision reads it. S2A_RB_PROG_FIRST=0: nothing counted
++#include "rb_prog_first.h"
++enum { RB_PF_MAX = 6 };
++static rb_pf_window g_rb_pf; static os_unfair_lock g_rb_pf_lk = OS_UNFAIR_LOCK_INIT;   // written by the submit thread, read and reset by the 300-frame line
++static int rb_prog_first_on(void) {
++    static _Atomic int v = -1; int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) { const char *e = getenv("S2A_RB_PROG_FIRST"); r = !(e && !strcmp(e, "0")); atomic_store_explicit(&v, r, memory_order_relaxed); }
++    return r;
++}
++static void rb_pf_end(const rb_pf_stage *s, unsigned n, const int *st, char k[][17]) {   // the submit thread, at the end of a first use's stage loop
++    const rb_pf_use u = rb_pf_timeline(s, n); const uint64_t frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
++    os_unfair_lock_lock(&g_rb_pf_lk); rb_pf_note(&g_rb_pf, u, frame); os_unfair_lock_unlock(&g_rb_pf_lk);
++    static unsigned named;
++    if (!rb_pf_named(u) || named >= 32) return;
++    named++;
++    char b[400]; int o = 0;
++    for (unsigned i = 0; i < n && o >= 0 && o < (int)sizeof b - 48; i++)
++        o += snprintf(b + o, sizeof b - (size_t)o, " %s:%s:%c%.1f", k[i], st[i] == 0 ? "vs" : st[i] == 1 ? "fs" : st[i] == 5 ? "cs" : "other",
++                      s[i].built_ns ? 'b' : s[i].wait_ns ? 'w' : 'c', (double)(s[i].built_ns + s[i].wait_ns) / 1e6);
++    MLOG("[rb-prog-first] frame=%llu stages=%s serial_ms=%.1f parallel_ms=%.1f overlappable_ms=%.1f (b built on the submit thread, w waited for another thread's build, c cached; S2A_RB_PROG_FIRST; patch 0695)",
++         (unsigned long long)frame, o > 0 ? b + 1 : "-", (double)u.serial_ns / 1e6, (double)u.parallel_ns / 1e6, (double)u.overlap_ns / 1e6);
++}
++static void rb_pf_line(unsigned long long frame) {   // the 300-frame report (nvn_be_mem_stat, its counts part)
++    if (!rb_prog_first_on()) return;
++    os_unfair_lock_lock(&g_rb_pf_lk); const rb_pf_window w = g_rb_pf; memset(&g_rb_pf, 0, sizeof g_rb_pf); os_unfair_lock_unlock(&g_rb_pf_lk);
++    if (w.uses) MLOG("[rb-prog-first] frame=%llu first_uses=%llu costly=%llu two_or_more_built_here=%llu serial_ms=%.1f overlappable_ms=%.1f worst_ms=%.1f/%.1f@%llu (S2A_RB_PROG_FIRST; patch 0695)",
++                     frame, (unsigned long long)w.uses, (unsigned long long)w.costly, (unsigned long long)w.two_built, (double)w.serial_ns / 1e6, (double)w.overlap_ns / 1e6,
++                     (double)w.worst_serial_ns / 1e6, (double)w.worst_overlap_ns / 1e6, (unsigned long long)w.worst_frame);
++}
+ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only on the submit thread
+     if (cp==g_rb_first_live && cp && g_rb_first_snap &&
+         (cp->serial!=g_rb_first_snap->serial || cp->magic!=MAGIC('P','R','O','G')) &&
+@@ -14699,6 +14735,7 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only
+     if (have) { g_prog_last_ptr = p; g_prog_last_serial = p->serial; g_prog_last_gen = gen; g_prog_last = have; return have; }
+     shmap_load_metadata();
+     NvProg *o = [NvProg new];
++    const int rb_pf_on = rb_prog_first_on(); rb_pf_stage rb_pf_st[RB_PF_MAX]; int rb_pf_s[RB_PF_MAX]; char rb_pf_k[RB_PF_MAX][17]; unsigned rb_pf_n = 0;   // RewindBox (patch 0695)
+     for (unsigned i = 0; i < p->nstage; i++) {
+         // Key = sha256(first 0x880 bytes of the control section + code area): many of Mario's shaders share a control section but differ in code (dm/gfx/tools/shader_split.py). It was computed at SetShaders (hle_nvn.c): by now the game may have freed the control section
+         uint8_t md[8]; prog_key(p, i, md);
+@@ -14737,8 +14774,10 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only
+             if (nh) nsq = nvn2_hsq_count((const void *)(uintptr_t)p->sd[i].data, ncode);   // the network's output domain (nvn_tensor.inc)
+         }
+         t_refl_only = nh > 0;
++        if (rb_pf_on) { t_rb_pf.armed = 1; t_rb_pf.built_ns = t_rb_pf.wait_ns = 0; }   // RewindBox (patch 0695): shader_load_submit notes the load
+         NvShader *sh = st >= 0 ? shader_get([k stringByAppendingString:@"_b"], st) : nil;
+         t_refl_only = 0;
++        if (rb_pf_on) { t_rb_pf.armed = 0; if (st >= 0 && rb_pf_n < RB_PF_MAX) { rb_pf_st[rb_pf_n] = (rb_pf_stage){t_rb_pf.built_ns, t_rb_pf.wait_ns}; rb_pf_s[rb_pf_n] = st; snprintf(rb_pf_k[rb_pf_n], sizeof rb_pf_k[0], "%s", k.UTF8String); rb_pf_n++; } }
+         if (sh && st==1 && rb_gpudiag_on()) {
+             uint8_t control[0x5c];
+             o->rb_diag_guest_early=rb_first_read(p->sd[i].control,control,sizeof control) ? rb_guest_early_nvn2(control,sizeof control) : 0;
+@@ -14752,6 +14791,7 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only
+         }
+         if (!sh && st == 2) strlcpy(o->gs_miss, k.UTF8String, sizeof o->gs_miss);
+     }
++    if (rb_pf_on && rb_pf_n) rb_pf_end(rb_pf_st, rb_pf_n, rb_pf_s, rb_pf_k);   // RewindBox (patch 0695)
+     prog_fold_gs(o);   // a slice-writing geometry shader: the vertex shader's layer entry points instead
+     if (o->sh[0]) warm_bump(o->sh[0]->key, o->sh[1] ? o->sh[1]->key : NULL);   // 预热还在跑：这对着色器的管线插到队头（warm_pick）
+     if (o->sh[0] && atomic_load_explicit(&g_recovered_pairs,memory_order_relaxed)) rb_recovered_program(o->sh[0],o->sh[1]);
+diff --git a/graphics/nvn/gfx/nvn/rb_prog_first.h b/graphics/nvn/gfx/nvn/rb_prog_first.h
+new file mode 100644
+index 0000000..bbea43d
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_prog_first.h
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: Apache-2.0
++// RewindBox (patch 0695): the first use of a program on the submit thread (nvn_mtl.m prog_get), stage by stage: what each stage load cost there (a library
++//   built on that thread, or a wait for one another thread was building) and how much of it a start of every built stage at once could have saved. Pure C,
++//   no decision: the data the choice of building a program's stages side by side needs.
++//   IPA 859: Mario Kart World frame 3058 took 1,527.2 ms, 524.6 of them in 4 MSL compiles on the submit thread and 527.2 waiting for a fragment shader another
++//   thread built ([pso-frame-shaders], first-use wait #11-#13: 3 programs); Zelda frame 3791 1,164.9 ms, 562.9 in 2 compiles there and 154.9 waiting. The logs
++//   do not say which stages of which program were built there, so whether side by side would have helped is unknown.
++// Timeline of one first use (loads in the loop's order, t from its start): a stage built here takes b on the thread and could have run on another from t = 0;
++//   a stage waited for ends at its observed time t + w whatever this thread does (its builder is another thread). serial = the loop's time; parallel = the end
++//   of the last stage had every built one started at t = 0 (max of the b of the built stages and of the end of the waited ones); overlappable = serial -
++//   parallel. A projection bound (the device's compiler is assumed to take builds side by side), not a time measured. Not measured on a device.
++#pragma once
++#include <stdint.h>
++
++typedef struct { uint64_t built_ns, wait_ns; } rb_pf_stage;   // one stage load: built here (built_ns) or waited for (wait_ns), or neither (cached: both 0)
++typedef struct { uint64_t serial_ns, parallel_ns, overlap_ns; unsigned built, waited; } rb_pf_use;
++static inline rb_pf_use rb_pf_timeline(const rb_pf_stage *s, unsigned n) {
++    rb_pf_use u = {0, 0, 0, 0, 0}; uint64_t t = 0;
++    for (unsigned i = 0; i < n; i++) {
++        if (s[i].built_ns) { u.built++; if (s[i].built_ns > u.parallel_ns) u.parallel_ns = s[i].built_ns; }
++        if (s[i].wait_ns) { u.waited++; if (t + s[i].built_ns + s[i].wait_ns > u.parallel_ns) u.parallel_ns = t + s[i].built_ns + s[i].wait_ns; }
++        t += s[i].built_ns + s[i].wait_ns;
++    }
++    u.serial_ns = t; u.overlap_ns = t > u.parallel_ns ? t - u.parallel_ns : 0;
++    return u;
++}
++// What a window of first uses cost there (the submit thread writes, the 300-frame line reads and resets: the caller's atomics or lock)
++typedef struct { uint64_t uses, costly, two_built, serial_ns, overlap_ns, worst_serial_ns, worst_overlap_ns, worst_frame; } rb_pf_window;
++enum { RB_PF_COSTLY_NS = 1000000 };   // a first use that took at least 1 ms there
++static inline void rb_pf_note(rb_pf_window *w, rb_pf_use u, uint64_t frame) {
++    w->uses++;
++    if (u.serial_ns < RB_PF_COSTLY_NS) return;
++    w->costly++; w->two_built += u.built >= 2; w->serial_ns += u.serial_ns; w->overlap_ns += u.overlap_ns;
++    if (u.serial_ns > w->worst_serial_ns) { w->worst_serial_ns = u.serial_ns; w->worst_overlap_ns = u.overlap_ns; w->worst_frame = frame; }
++}
++// A first use worth its own line: the thread stood still at least 50 ms there
++static inline int rb_pf_named(rb_pf_use u) { return u.serial_ns >= 50000000ull; }

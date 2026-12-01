@@ -1,0 +1,96 @@
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 46ca605..6d9a303 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -3261,6 +3261,7 @@ static int nvn_stack_args(const char *n) {
+     return !strcmp(n, "nvnWindowBuilderSetHdrDisplayMetadata") || !strcmp(n, "nvnWindowBuilderGetHdrDisplayMetadata") ||
+            !strcmp(n, "nvnWindowSetHdrDisplayMetadata") || !strcmp(n, "nvnWindowGetHdrDisplayMetadata");
+ }
++#include "rb_leaf_entry.h"   // RewindBox (patch 0681): the entries that stay on the game's stack
+ __attribute__((constructor)) static void nvn_nops_register(void) {
+     // Empty implementations overwrite the unimplemented stubs after the slot table is initialized; a misspelled name (not in main's name table) reports a failure and aborts at startup
+     nvn_init_slots();
+@@ -3275,10 +3276,17 @@ __attribute__((constructor)) static void nvn_nops_register(void) {
+     unsigned nbig = 0;
+ #if !defined(__ANDROID__)
+     // Implemented functions other than command recording (nvnCommandBuffer*, tens of thousands per frame, where the host only appends records) run on the big host stack: submit / present / object creation do Metal work, and a game thread's stack may be too small (see nvn_entry.S nvn_big_entry)
++    // RewindBox (patch 0681): the state-object setters and getters rb_leaf_entry names (rb_leaf_entry.h: bit-field reads and writes of the game's own object, no call, no
++    //   log, no lock) keep their implementation in the slot, as the command recording does: IPA 859, Mario Kart World's frames 1 and 2, 1,022 of 2,023 NVN calls were such
++    //   setters, each entered through nvn_big_entry and the stack-switch stub (75 ARM64 instructions and 27 data accesses around a 9-instruction body; counted in
++    //   emulation, not measured on a device). Read here like DM_NVN_PROF below: the app sets its environment before it loads the engine. S2A_RB_LEAF_ENTRY=0: as before
++    const int rb_leaf_on = rb_leaf_entry_on(getenv("S2A_RB_LEAF_ENTRY")); unsigned rb_nleaf = 0;
+     for (unsigned i = 0; i < NVN_NFUNC; i++)
+         if (nvn_slot[i].fn != (void *)nvn_unimpl_entry && nvn_slot[i].fn != (void *)nvn_nop && strncmp(nvn_names[i], "nvnCommandBuffer", 16) && !nvn_stack_args(nvn_names[i])) {
++            if (rb_leaf_on && rb_leaf_entry(nvn_names[i])) { rb_nleaf++; continue; }   // RewindBox (patch 0681)
+             nvn_big_real[i] = nvn_slot[i].fn; nvn_slot[i].fn = (void *)nvn_big_entry; nbig++;
+         }
++    LOG("[nvn] RewindBox (patch 0681): %u state-object entries stay on the game's stack, %u entries on the host stack (S2A_RB_LEAF_ENTRY %s)", rb_nleaf, nbig, rb_leaf_on ? "on" : "0");
+     // DM_NVN_PROF=1: implemented functions (except unimplemented stubs and present: present includes the display-link wait and is counted separately) get a timing wrapper, used to break down the time spent in the "translation layer recording phase"
+     if (getenv("DM_NVN_PROF"))
+         for (unsigned i = 0; i < NVN_NFUNC; i++)
+diff --git a/graphics/nvn/gfx/nvn/rb_leaf_entry.h b/graphics/nvn/gfx/nvn/rb_leaf_entry.h
+new file mode 100644
+index 0000000..990ac70
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_leaf_entry.h
+@@ -0,0 +1,60 @@
++// RewindBox (patch 0681): the NVN entry points that stay on the game's own stack (hle_nvn.c nvn_nops_register). Pure C.
++//   Every implemented NVN function but the command recording (nvnCommandBuffer*) runs on the thread's host stack: its thunk goes to nvn_big_entry, then through the
++//   stack-switch stub (runtime/src/entry.S xs_entry), which on a game thread opens a frame on the host stack, copies 64 bytes of stack arguments, calls the
++//   implementation and switches back. That is right for what does Metal work (object creation, submit, present) and wasted on the state-object setters, whose whole body
++//   is a few bit-field writes into the game's own object: nvnBlendStateSetBlendFunc is 9 ARM64 instructions and was entered through 75 more than a recording call is.
++//   IPA 859 (iPhone A18 Pro), the three sessions: "547 NVN functions run on the host stack through the stack-switch stub"; Mario Kart World's frames 1 and 2 (the only
++//   frames whose per-function table is printed, DM_NVN_FRAMES): 2,023 NVN calls, of them 1,022 state-object setters (BlendState 447, ColorState 179, ChannelMaskState
++//   144, DepthStencilState 144, PolygonState 92, MultisampleState 16); Zelda's frame 3: 208 of 855; Fire Emblem's frames 1 to 3: none. In a race Mario Kart World
++//   makes 15,233 to 78,954 NVN calls a frame, all threads together (frames 2400 to 6900); the share of setters there is not in the logs.
++//   Rule. The entries named below keep their implementation in the slot table itself, as the command recording and the empty implementations do: the thunk jumps
++//   straight to them. Named one by one, never by prefix: each is a setter or getter of a state object (blend, color, channel mask, multisample, polygon, depth-stencil,
++//   vertex attribute, vertex stream) whose body reads and writes fields of the caller's object and nothing else: no call, no log, no lock, no static, no replay guard
++//   (nvnBlendStateSetAdvancedMode, nvnMultisampleStateSetCoverageTruncationEnable and nvnVertexAttribStateSetFormat log, and are not here; the texture-view and handle
++//   getters take the replay guard, and are not here). A function added to these families later is not covered until it is named.
++//   Counted (clang 18, aarch64, -mcpu=apple-a17, the real hle_nvn.c and entry.S under qemu-aarch64, a caller on a game stack): 75 fewer instructions and 27 fewer
++//   data accesses per call (the stub's ELF spelling reads one word more than Apple's: 74 and 26 there); a frame of Mario Kart World's frame-1 calls, 130,329 ->
++//   53,587 instructions and 1,094 -> 72 stack switches. Not measured on a device: the start-up line "N state-object entries stay on the game's stack" and the
++//   count of host-stack functions (547 before) say it took effect. S2A_RB_LEAF_ENTRY=0: every entry goes through the host stack, as before.
++#pragma once
++#include <string.h>
++
++// Sorted (strcmp) for rb_leaf_entry's binary search.
++static const char *const rb_leaf_entry_names[] = {
++    "nvnBlendStateGetAdvancedMode", "nvnBlendStateGetAdvancedNormalizedDst", "nvnBlendStateGetAdvancedOverlap", "nvnBlendStateGetAdvancedPremultipliedSrc",
++    "nvnBlendStateGetBlendEquation", "nvnBlendStateGetBlendFunc", "nvnBlendStateGetBlendTarget", "nvnBlendStateSetAdvancedNormalizedDst",
++    "nvnBlendStateSetAdvancedOverlap", "nvnBlendStateSetAdvancedPremultipliedSrc", "nvnBlendStateSetBlendEquation", "nvnBlendStateSetBlendFunc",
++    "nvnBlendStateSetBlendTarget", "nvnBlendStateSetDefaults", "nvnChannelMaskStateGetChannelMask", "nvnChannelMaskStateSetChannelMask",
++    "nvnChannelMaskStateSetDefaults", "nvnColorStateGetAlphaTest", "nvnColorStateGetBlendEnable", "nvnColorStateGetLogicOp", "nvnColorStateSetAlphaTest",
++    "nvnColorStateSetBlendEnable", "nvnColorStateSetDefaults", "nvnColorStateSetLogicOp", "nvnDepthStencilStateGetDepthFunc", "nvnDepthStencilStateGetDepthTestEnable",
++    "nvnDepthStencilStateGetDepthWriteEnable", "nvnDepthStencilStateGetStencilFunc", "nvnDepthStencilStateGetStencilOp", "nvnDepthStencilStateGetStencilTestEnable",
++    "nvnDepthStencilStateSetDefaults", "nvnDepthStencilStateSetDepthFunc", "nvnDepthStencilStateSetDepthTestEnable", "nvnDepthStencilStateSetDepthWriteEnable",
++    "nvnDepthStencilStateSetStencilFunc", "nvnDepthStencilStateSetStencilOp", "nvnDepthStencilStateSetStencilTestEnable", "nvnMultisampleStateGetAlphaToCoverageDither",
++    "nvnMultisampleStateGetAlphaToCoverageEnable", "nvnMultisampleStateGetCoverageModulationMode", "nvnMultisampleStateGetCoverageToColorEnable",
++    "nvnMultisampleStateGetCoverageToColorOutput", "nvnMultisampleStateGetCoverageTruncationEnable", "nvnMultisampleStateGetMultisampleEnable",
++    "nvnMultisampleStateGetRasterSamples", "nvnMultisampleStateGetSampleLocationsEnable", "nvnMultisampleStateGetSampleLocationsGrid",
++    "nvnMultisampleStateGetSampleLocationsGridEnable", "nvnMultisampleStateGetSamples", "nvnMultisampleStateSetAlphaToCoverageDither",
++    "nvnMultisampleStateSetAlphaToCoverageEnable", "nvnMultisampleStateSetCoverageModulationMode", "nvnMultisampleStateSetCoverageToColorEnable",
++    "nvnMultisampleStateSetCoverageToColorOutput", "nvnMultisampleStateSetDefaults", "nvnMultisampleStateSetMultisampleEnable", "nvnMultisampleStateSetRasterSamples",
++    "nvnMultisampleStateSetSampleLocations", "nvnMultisampleStateSetSampleLocationsEnable", "nvnMultisampleStateSetSampleLocationsGridEnable",
++    "nvnMultisampleStateSetSamples", "nvnPolygonStateGetCullFace", "nvnPolygonStateGetFrontFace", "nvnPolygonStateGetPolygonMode",
++    "nvnPolygonStateGetPolygonOffsetEnables", "nvnPolygonStateSetCullFace", "nvnPolygonStateSetDefaults", "nvnPolygonStateSetFrontFace", "nvnPolygonStateSetPolygonMode",
++    "nvnPolygonStateSetPolygonOffsetEnables", "nvnVertexAttribStateGetFormat", "nvnVertexAttribStateGetStreamIndex", "nvnVertexAttribStateSetDefaults",
++    "nvnVertexAttribStateSetStreamIndex", "nvnVertexStreamStateGetDivisor", "nvnVertexStreamStateGetStride", "nvnVertexStreamStateSetDefaults",
++    "nvnVertexStreamStateSetDivisor", "nvnVertexStreamStateSetStride",
++};
++enum { RB_LEAF_ENTRY_N = sizeof rb_leaf_entry_names / sizeof rb_leaf_entry_names[0] };
++
++// S2A_RB_LEAF_ENTRY: anything but "0" is on
++static inline int rb_leaf_entry_on(const char *env) { return !(env && !strcmp(env, "0")); }
++// 1 = name is one of the entries above (name may be NULL)
++static inline int rb_leaf_entry(const char *name) {
++    if (!name) return 0;
++    int lo = 0, hi = RB_LEAF_ENTRY_N - 1;
++    while (lo <= hi) {
++        int mid = lo + (hi - lo) / 2, c = strcmp(name, rb_leaf_entry_names[mid]);
++        if (!c) return 1;
++        if (c < 0) hi = mid - 1; else lo = mid + 1;
++    }
++    return 0;
++}

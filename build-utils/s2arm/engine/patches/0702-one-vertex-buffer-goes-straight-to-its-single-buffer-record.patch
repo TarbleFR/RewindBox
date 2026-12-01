@@ -1,0 +1,69 @@
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index e4676fb..143ac92 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -1673,7 +1673,7 @@ NVN(nvnQueueFinish, void, NVNqueue *q) { RB_REPLAY_GUARD(0); xq_lock(); nvn_be_x
+ //   换段时跳转先计入 used 再清零，借宿主段后 used 不清零而 Free 换成宿主段剩余。大乱斗（01006A800016E000）在 libc++ introsort（main+0x3850850）里按 Size 给命令缓冲排序，
+ //   比较前后不一致 → 不查边界的扫描越过数组头，main+0x38509ec 读 0x50 崩
+ // rb_nvn2 (RewindBox patch 0683, draw_elements): 1 + nvn2_on() as Initialize found it; 0 = not taken (the switch at 0), nvn2_on() asked at each indexed draw as before
+-typedef struct { cmd_t c; uint64_t seg_size; uint32_t rb_nvn2; } cmd_seg_t;
++typedef struct { cmd_t c; uint64_t seg_size; uint32_t rb_nvn2, rb_vb_one; } cmd_seg_t;   // rb_vb_one: RewindBox (patch 0702, bind_vbuf_one), S2A_RB_VB_ONE as Initialize found it
+ _Static_assert(sizeof(cmd_seg_t) <= sizeof(NVNcommandBuffer), "cmd_seg_t exceeds the reserved size of NVNcommandBuffer");
+ #define CB_SEG(c) (&((cmd_seg_t *)(c))->seg_size)
+ // used 由录制线程写、可被别的线程读（GetCommandMemoryUsed / Free）：一次原子写，读侧一次原子读拿快照，不出撕裂值
+@@ -1704,6 +1704,12 @@ static uint32_t dev_bytes(uint32_t op, uint32_t size) {
+     return dev_bytes_table(op, size); }
+ #define DEV_LEND (16u << 10)   // device bytes of a host-lent window (the game gave no memory): the callback is asked again only after this many
+ 
++static int g_rb_vb_one = -1;   // RewindBox (patch 0702): S2A_RB_VB_ONE, -1 not read yet (relaxed atomics: the threads initializing command buffers)
++static int rb_vb_one_on(void) {
++    int v = __atomic_load_n(&g_rb_vb_one, __ATOMIC_RELAXED);
++    if (v < 0) { const char *e = getenv("S2A_RB_VB_ONE"); v = !(e && !strcmp(e, "0")); __atomic_store_n(&g_rb_vb_one, v, __ATOMIC_RELAXED); }
++    return v;
++}
+ static int g_rb_rec_platform = -1;   // RewindBox (patch 0683): S2A_RB_REC_PLATFORM, -1 not read yet (relaxed atomics: the threads initializing command buffers)
+ static int rb_rec_platform_on(void) {
+     int v = __atomic_load_n(&g_rb_rec_platform, __ATOMIC_RELAXED);
+@@ -1713,6 +1719,7 @@ static int rb_rec_platform_on(void) {
+ NVN(nvnCommandBufferInitialize, NVNboolean, NVNcommandBuffer *c, NVNdevice *d) {
+     memset(c, 0, sizeof(cmd_seg_t)); CB(c)->magic = MAGIC('C', 'M', 'D', 'B'); CB(c)->dev = d;
+     if (rb_rec_platform_on()) ((cmd_seg_t *)c)->rb_nvn2 = 1u + (nvn2_on() != 0);   // RewindBox (patch 0683): see draw_elements
++    ((cmd_seg_t *)c)->rb_vb_one = (uint32_t)rb_vb_one_on();   // RewindBox (patch 0702): see bind_vbuf_one
+     return 1;
+ }
+ NVN(nvnCommandBufferFinalize, void, NVNcommandBuffer *c) { CB(c)->magic = 0; }
+@@ -2498,7 +2505,22 @@ NVN(nvnCommandBufferBindVertexStreamState, void, NVNcommandBuffer *c, int n, con
+     if (n < 0 || n > 16) { LOG("【红】 BindVertexStreamState n=%d", n); return; }
+     p_bind_vstream *r = RECN(c, OP_BIND_VSTREAM, p_bind_vstream, st, n); r->first = 0; r->n = n; memcpy(r->st, st, 8 * n);
+ }
++// RewindBox (patch 0702): one vertex buffer bound (BindVertexBuffer, or BindVertexBuffers with one range) goes straight to its single-buffer record. It went
++//   through BindVertexBuffers' general path: a 16-range array on the stack filled in a loop, the hints posted in a loop, then the test that picks the
++//   single-buffer form; BindVertexBuffer built a range to call it. IPA 859, Mario Kart World in a race (frames 2100-4500, per frame): vertex address lookups
++//   474-1,431 plus 263-660 reused ([nvn] vertex bindings: the slots a bind changed), among 15,233-62,954 NVN calls; the form the game uses is not logged.
++//   The same record (slot, size, translated address) and the same hint (address, size, 0, size, RB_RANGE_VERTEX) as the general path, whose tests decide
++//   where it goes: a slot from 16 on and a size past UINT32_MAX still take it (a red line, the general record). Counted (clang 18, aarch64 -mcpu=apple-a17,
++//   the real file under qemu-aarch64; module M31: 1,700 BindVertexBuffer a frame among 6,964 records, on the Switch 2 path): 31 instructions a bind less,
++//   M31 282.54 M -> 269.89 M (-4.5 %), the same bytes recorded; held-out (holdout/sys2/vb_run.sh): slots -3 to 17, sizes 0 to 2^40, counts -1 to 17, the
++//   hint on and off, both platforms, x86-64 with ASan/UBSan and aarch64: the same records and hints as the general path. Not measured on a device.
++//   S2A_RB_VB_ONE=0: through the general path, as before (read at each command buffer's Initialize)
++static inline __attribute__((always_inline)) void bind_vbuf_one(NVNcommandBuffer *c, int first, uint64_t ga, uint64_t size) {   // first <= 15, size <= UINT32_MAX, ga translated (GA)
++    if (nvn_be_guest_hint_on()) nvn_be_guest_range_hint((rb_guest_hint){ga, size, 0, size, RB_RANGE_VERTEX});
++    *REC(c, OP_BIND_VBUF, p_bind_vbuf_single) = (p_bind_vbuf_single){first, (uint32_t)size, ga};
++}
+ NVN(nvnCommandBufferBindVertexBuffers, void, NVNcommandBuffer *c, int first, int n, const NVNbufferRange *rg) {
++    if (n == 1 && first <= 15 && rg[0].size <= UINT32_MAX && ((const cmd_seg_t *)c)->rb_vb_one) { bind_vbuf_one(c, first, GA(rg[0].address), rg[0].size); return; }   // RewindBox (patch 0702)
+     if (n < 0 || first + n > 16) { LOG("【红】 BindVertexBuffers first=%d n=%d", first, n); return; }
+     NVNbufferRange rc[16]; for (int i = 0; i < n; i++) rc[i] = (NVNbufferRange){GA(rg[i].address), rg[i].size}; rg = rc;
+     // Recording runs before QueueSubmitCommands. GA above translates either
+@@ -6480,7 +6502,10 @@ NVN_NOPROTO(nvnCommandBufferBindSeparateSamplersDeferred, void, NVNcommandBuffer
+     bind_handles_deferred(c, OP_BIND_SAMP, st, first, n, h, 0, CB(c)->samp_base);
+ }
+ NVN(nvnCommandBufferBindImage, void, NVNcommandBuffer *c, NVNshaderStage st, int i, NVNimageHandle h) { uint64_t v = (uint64_t)h; bind_handles(c, OP_BIND_IMG, st, i, 1, &v); }
+-NVN(nvnCommandBufferBindVertexBuffer, void, NVNcommandBuffer *c, int i, NVNbufferAddress a, size_t n) { NVNbufferRange r = {a, n}; h_nvnCommandBufferBindVertexBuffers(c, i, 1, &r); }
++NVN(nvnCommandBufferBindVertexBuffer, void, NVNcommandBuffer *c, int i, NVNbufferAddress a, size_t n) {
++    if (i <= 15 && n <= UINT32_MAX && ((const cmd_seg_t *)c)->rb_vb_one) { bind_vbuf_one(c, i, GA(a), n); return; }   // RewindBox (patch 0702)
++    NVNbufferRange r = {a, n}; h_nvnCommandBufferBindVertexBuffers(c, i, 1, &r);
++}
+ 
+ // Draws
+ NVN(nvnCommandBufferDrawElements, void, NVNcommandBuffer *c, NVNdrawPrimitive pr, NVNindexType it, int n, NVNbufferAddress ib) { draw_elements(c, pr, it, n, ib, 0, 0, 1, 24); }

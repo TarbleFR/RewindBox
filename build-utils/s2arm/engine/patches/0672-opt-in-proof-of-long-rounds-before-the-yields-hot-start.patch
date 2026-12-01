@@ -1,0 +1,190 @@
+diff --git a/runtime/src/rb_yield_proof.h b/runtime/src/rb_yield_proof.h
+new file mode 100644
+index 0000000..8fa3be7
+--- /dev/null
++++ b/runtime/src/rb_yield_proof.h
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++#include <stdint.h>
++
++// RewindBox (patch 0672): an opt-in limit on the hot start of the yields' backoff (patch 0087). Off by default: S2A_RB_YIELD_PROOF=1 turns it on.
++//   thread.c yield_bo keeps its decision as it was; when the switch is on it passes the hot flag of patch 0087 through rb_yield_proof_gate first.
++//   Device figures (IPA 859, iPhone A18 Pro, Zelda, one session, not an A/B): the energy lines count 5,560 interrupt wake-ups a second in the 10 s that
++//   end just after patch 0087 starts the yields' backoff at 50 us (thermal state 2), and 10,527 to 12,341 in the eleven lines after (power lines: 4,534
++//   to 5,704 a second before, 11,181 to 12,250 after). Over the same 300-frame windows the workers nx-147 to nx-152 keep their number of yields (24,518
++//   to 30,619 per window before, 25,466 to 29,185 after) while the thread CPU timed inside their scheduler yields falls from 36.5-43.9 ms to 17.8-26.4
++//   ms: their rounds look count-bound (spin a few dozen times, then block), and for such a round the hot start shortens nothing: each yield past
++//   50 us becomes a timer sleep and the thread reaches its real wait later.
++//   Rule when on: while hot, a yield between 50 us and the configured start (250 us) takes the hot rule only at a call site whose rounds proved
++//   long: two rounds in a row, run under the cool rule, reached the configured start. The proof then holds for RB_YIELD_PROOF_ROUNDS rounds, after
++//   which one round runs under the cool rule again and renews or ends it. Any other yield in that window takes the cool rule (a scheduler yield, or
++//   the 125 us start of patch 0095): a decision that already ships for the same thread and the same age of the round.
++//   Why off: it trades timer wake-ups for scheduler yields that keep a core busy, at the thermal state where patch 0087 wanted the cores idle; which
++//   of the two costs the A18 Pro more energy is not measured. Measured here (work indicator, module M40 and the held-out patterns): timers armed
++//   and scheduler yields of scripted polling. Not measured on a device: wake-ups, watts, frame time. The [rb-yield] line (patch 0673) gives
++//   per window what an A/B on the phone needs (hot backoffs, yields held by this rule, scheduler yields).
++enum { RB_YIELD_HOT_START = 50000, RB_YIELD_PROOF_NEED = 2, RB_YIELD_PROOF_ROUNDS = 7, RB_YIELD_PROOF_SITES = 4 };
++
++// site: the call site (return address) the proof is about; seen: rounds in a row that reached the configured start under the cool rule;
++// left: rounds that may still take the hot start; early / reached / past: what the current round did (took the hot start; reached the configured
++// start without it; passed 50 us without it). The owner thread alone reads and writes its proofs.
++typedef struct { uint64_t site; uint8_t seen, left, early, reached, past; } rb_yield_proof;
++
++// A thread keeps RB_YIELD_PROOF_SITES proofs, one per call site it polls from (two sites that share a slot take it from each other: both keep
++// the cool rule)
++static inline rb_yield_proof *rb_yield_proof_at(rb_yield_proof *sites, uint64_t site) { return &sites[((site >> 2) ^ (site >> 6)) & (RB_YIELD_PROOF_SITES - 1)]; }
++
++// A new round starts at this call site: the round before it is judged. A round the hot rule shortened proves nothing about its own length; one
++// that ended before 50 us says nothing either (both rules only yield to the scheduler there).
++static inline void rb_yield_proof_round(rb_yield_proof *p, uint64_t site) {
++    if (p->site != site) { p->site = site; p->seen = 0; p->left = 0; }
++    else if (p->early) { if (p->left) p->left--; }
++    else if (p->reached) { if (p->seen < RB_YIELD_PROOF_NEED) p->seen++; if (p->seen >= RB_YIELD_PROOF_NEED) p->left = RB_YIELD_PROOF_ROUNDS; }
++    else if (p->past) { p->seen = 0; p->left = 0; }
++    p->early = 0; p->reached = 0; p->past = 0;
++}
++
++// A yield that continues a round: run = age of the round, start = configured start of the backoff (g_yb_ystart), hot = the flag of patch 0087.
++// Returns the hot flag the decision uses for this yield; *held = 1 when a hot yield was given the cool rule. Records what the round did.
++static inline int rb_yield_proof_gate(rb_yield_proof *p, uint64_t site, uint64_t run, uint64_t start, int hot, int *held) {
++    *held = 0;
++    if (p->site == site) {
++        if (run >= start) { p->reached = 1; return hot; }   // counts only for a round that did not take the hot start (rb_yield_proof_round looks at early first)
++        if (run < RB_YIELD_HOT_START) return hot;
++        if (hot && p->left) { p->early = 1; return hot; }
++        p->past = 1;
++    } else if (run >= start || run < RB_YIELD_HOT_START) return hot;   // another call site inside the round: no proof for it
++    if (hot) *held = 1;
++    return 0;
++}
+diff --git a/runtime/src/thread.c b/runtime/src/thread.c
+index 9fa547f..6684b83 100644
+--- a/runtime/src/thread.c
++++ b/runtime/src/thread.c
+@@ -59,6 +59,7 @@ static uint64_t thread_clock_ns(uint64_t ticks) {
+ #endif
+ }
+ 
++#include "rb_yield_proof.h"   // RewindBox (patch 0672): opt-in proof of long rounds for the hot start of the yields' backoff
+ #define R_TIMEOUT     0xEA01u   // 内核模块 1，描述 117
+ #define R_CANCELLED   0xEC01u   // 118
+ #define R_BAD_HANDLE  0xE401u   // 114
+@@ -122,6 +123,7 @@ typedef struct thr {
+     uint64_t tr_ret_t, tr_cpu_ns, tr_wake_t, tr_waker, tr_lastwake_t; int tr_ret_svc;   // 唤醒追踪（S2A_WAKE_TRACE，见 wt_on）：上次回游戏的时刻与当时的线程 CPU、被唤醒时刻与唤醒方、自己最近一次唤醒别人的时刻
+     _Atomic uint64_t nsvc_all;                 // 全部系统调用次数（svc_thread 入口计；nsvc 只计线程类）：让步退避判「两次让步之间有没有别的系统调用」
+     uint64_t yrun_blk, yrun_sig, yrun_t0, nblk, y_lr, y_ret;   // Yield runs reset after an actual blocking wait, or changed guest state at another call site / after > SPIN_GAP_NS of guest code (y_lr / y_ret).
++    rb_yield_proof rb_yproof[RB_YIELD_PROOF_SITES];   // RewindBox (patch 0672): which call sites' rounds proved long (rb_yield_proof.h); the owner thread alone, and only with S2A_RB_YIELD_PROOF=1
+     uint64_t sl_lr, sl_seq, sl_t0, sl_ret;
+     // RewindBox (patch 0074): uw = how an untimed wait sleeps (block_u: 0 not on t->woke, wakers signal cv; 1 may sleep on t->woke; 2 spinning first, no wake call needed),
+     //   set under G, taken by wake() with an exchange; sp_bud / sp_skip = this thread's spin budget (mach ticks) and its waits since the budget fell to 0, sp_init = budget set
+@@ -2308,6 +2310,7 @@ static int64_t now_mono_ns(void);
+ //   past 250 µs now sleeps run / 8 (31 µs then, 250 µs only past 2 ms): a worker sees its next task at most that much later. S2A_RB_YIELD_EARLY=0 gives 2 ms back;
+ //   S2A_YIELD_BACKOFF=<cap µs>:<start µs> still sets both starts
+ static int64_t g_yb_cap = -1, g_yb_start = 2000000, g_yb_ystart = 2000000;
++static int g_rb_yproof;   // RewindBox (patch 0672): S2A_RB_YIELD_PROOF=1, read once with the backoff settings (yb_on); 0 = off, the default
+ static _Atomic uint64_t g_yb_yields, g_yb_sleeps, g_yb_sleep_ns;
+ static inline void rb_yb_count(thr_t *me, unsigned index, _Atomic uint64_t *global, uint64_t value) {
+ #if defined(__APPLE__) && !defined(S2A_UNIT_TEST)
+@@ -2330,6 +2333,7 @@ static inline void rb_yb_count(thr_t *me, unsigned index, _Atomic uint64_t *glob
+ }
+ static int yb_on(void) {
+     if (g_yb_cap < 0) { const char *e = getenv("S2A_YIELD_BACKOFF"); g_yb_cap = 0;   // 10-24 缺省开（S2A_YIELD_BACKOFF=0 关）：虚拟核改按需后，让步自旋的能耗由它管
++        { const char *v = getenv("S2A_RB_YIELD_PROOF"); g_rb_yproof = v && !strcmp(v, "1"); }   // RewindBox (patch 0672): only 1 turns it on
+         if (!e || !*e) e = "1";
+         if (strcmp(e, "0")) { const char *c = NULL; g_yb_cap = 250000; if (strcmp(e, "1")) { g_yb_cap = atoll(e) * 1000; c = strchr(e, ':'); if (c) g_yb_start = atoll(c + 1) * 1000; }
+             { const char *v = getenv("S2A_RB_YIELD_EARLY"); g_yb_ystart = c || (v && !strcmp(v, "0")) ? g_yb_start : 250000; }   // RewindBox (patch 0074)
+@@ -2430,6 +2434,10 @@ static int rb_hot_secondary(const thr_t *me) {   // not the main thread, not the
+ #endif
+     return !me->is_main;
+ }
++// RewindBox (patch 0672): with S2A_RB_YIELD_PROOF=1 (off by default, g_rb_yproof), while hot, a yield between 50 us and the configured start takes the hot
++//   rule only at a call site whose rounds proved long (rb_yield_proof.h: the rule, the Zelda figures of IPA 859 behind it, why it stays off). Unset or any
++//   other value: yield_bo decides as before. g_rb_yield_held: the yields the rule kept under the cool rule
++static _Atomic uint64_t g_rb_yield_held;
+ static void yield_bo(thr_t *me, const uint64_t *regs) {
+     __atomic_store_n(&me->ny, me->ny + 1, __ATOMIC_RELAXED);   // RewindBox (patch 0074): this thread's yields (only it writes them)
+     if (!yb_on()) { yb_sched_yield(me); return; }
+@@ -2446,8 +2454,14 @@ static void yield_bo(thr_t *me, const uint64_t *regs) {
+     me->yrun_blk = me->nblk; me->yrun_sig = sig; me->y_lr = regs[30];
+     rb_yb_count(me,0,&g_yb_yields,1);
+     uint64_t run = now - me->yrun_t0;
++    if (__builtin_expect(g_rb_yproof, 0) && fresh) rb_yield_proof_round(rb_yield_proof_at(me->rb_yproof, regs[30]), regs[30]);   // RewindBox (patch 0672): the round before this one at this call site is judged (g_rb_yproof: set by yb_on above)
+     if (fresh && yf_on()) { rb_yb_count(me,3,&g_yf_n,1); me->y_ret = (uint64_t)now_mono_ns(); return; }
+-    uint64_t ystart = (uint64_t)g_yb_ystart; int hot = ystart > 50000 && rb_yield_hot(now); if (hot) ystart = 50000;   // RewindBox (patch 0087)
++    uint64_t ystart = (uint64_t)g_yb_ystart; int hot = ystart > 50000 && rb_yield_hot(now);
++    if (__builtin_expect(g_rb_yproof, 0)) {   // RewindBox (patch 0672): the hot start only at a call site whose rounds proved long; otherwise this yield decides as in the cool states
++        int held; hot = rb_yield_proof_gate(rb_yield_proof_at(me->rb_yproof, regs[30]), regs[30], run, ystart, hot, &held);
++        if (held) atomic_fetch_add_explicit(&g_rb_yield_held, 1, memory_order_relaxed);
++    }
++    if (hot) ystart = 50000;   // RewindBox (patch 0087)
+     int idle_worker = !me->is_main && me->prio >= 44;
+ #if defined(__APPLE__)
+     idle_worker = idle_worker && !rb_frame_role;
+@@ -2714,6 +2728,9 @@ void s2a_yield_stat_log(const char *when) {
+     pthread_mutex_unlock(&G);
+     LOG("让步退避 [%s]：让步 %llu 次，其中退避睡 %llu 次、共 %.1f ms；有进展直接返回 %llu 次", when, (unsigned long long)totals[0], (unsigned long long)totals[1], totals[2] / 1e6, (unsigned long long)totals[3]);
+     LOG("RewindBox (patch 0087): yields [%s]: %llu backoff sleeps while the thermal state was serious or critical (S2A_RB_YIELD_THERMAL)", when, (unsigned long long)atomic_load(&g_yb_hot_sleeps));
++    if (g_rb_yproof)
++        LOG("RewindBox (patch 0672): yields [%s]: %llu yields between 50 µs and the backoff start kept the cool rule while hot, their call site not proven long (S2A_RB_YIELD_PROOF=1)",
++            when, (unsigned long long)atomic_load_explicit(&g_rb_yield_held, memory_order_relaxed));
+     if (rb_yield_worker_idle())
+         LOG("RewindBox (patch 0095): yields [%s]: %llu repeated worker polls backed off before 250 µs",
+             when, (unsigned long long)atomic_load_explicit(&g_yb_worker_early, memory_order_relaxed));
+diff --git a/runtime/tests/t_rb_guest_heat.c b/runtime/tests/t_rb_guest_heat.c
+index 2d3588b..77b376a 100644
+--- a/runtime/tests/t_rb_guest_heat.c
++++ b/runtime/tests/t_rb_guest_heat.c
+@@ -1,7 +1,44 @@
+ #include "../src/rb_guest_heat.h"
++#include "../src/rb_yield_proof.h"
+ #include <assert.h>
+ #include <stdio.h>
+ 
++// RewindBox (patch 0672): with S2A_RB_YIELD_PROOF=1, the hot start of the yields' backoff needs a call site whose rounds proved long (rb_yield_proof.h).
++// One round of yields every 3 us at `site` until `length`: returns whether it took the hot start; *held: a hot yield between 50 and 250 us kept the cool rule
++static unsigned hot_round(rb_yield_proof *at, uint64_t site, int hot, uint64_t length, int *held) {
++    unsigned early = 0; *held = 0;
++    rb_yield_proof_round(at, site);
++    for (uint64_t run = 3000; run < length; run += 3000) {
++        int h; const int g = rb_yield_proof_gate(at, site, run, 250000, hot, &h);
++        if (run < 50000 || run >= 250000) assert(g == hot && !h);
++        else if (g) { assert(hot && !h); early = 1; }
++        else { assert(h == hot); *held |= h; }
++    }
++    return early;
++}
++static void hot_start_proof(void) {
++    rb_yield_proof sites[RB_YIELD_PROOF_SITES] = {0};
++    const uint64_t site = 0x7100000040ull, other = 0x7100000044ull;
++    rb_yield_proof *at = rb_yield_proof_at(sites, site);
++    int held;
++    for (unsigned i = 0; i < 20; i++) assert(!hot_round(at, site, 1, 90000, &held) && held);      // 30 polls of 3 us, then a block: never the hot start
++    unsigned early = 0;
++    for (unsigned i = 0; i < 2 + 8 + 8; i++) {                                                    // rounds of 400 us: two prove, seven hot, one under the cool rule, ...
++        const unsigned e = hot_round(at, site, 1, 400000, &held);
++        assert(e == (i >= 2 && (i - 2) % 8 != 7) && held == !e); early += e;
++    }
++    assert(early == 14);
++    assert(!hot_round(at, site, 1, 30000, &held) && !held);                                       // a round that ends before 50 us says nothing
++    assert(hot_round(at, site, 1, 400000, &held));                                                // the first of seven proven rounds
++    for (unsigned i = 0; i < 6; i++) assert(hot_round(at, site, 1, 90000, &held));                // a round the hot rule shortened proves nothing: six more take it
++    for (unsigned i = 0; i < 20; i++) assert(!hot_round(at, site, 1, 90000, &held) && held);      // then one runs under the cool rule, ends short, and the proof is over
++    assert(!hot_round(at, site, 0, 400000, &held) && !held);                                      // cool: the flag passes unchanged, rounds still judged
++    assert(!hot_round(at, site, 0, 400000, &held) && !held);
++    assert(hot_round(at, site, 1, 400000, &held));                                                // proven while cool, used at once when hot
++    assert(rb_yield_proof_at(sites, other) != at && !hot_round(rb_yield_proof_at(sites, other), other, 1, 400000, &held) && held);   // another site has its own proof
++    puts("PASS hot yield start (opt-in): unproven short rounds keep the cool rule, two long rounds prove a site for seven");
++}
++
+ static void sustained_poll(void) {
+     rb_idle_round round = {0};
+     const uint64_t ordinary = 250000, site = 7;
+@@ -21,6 +58,7 @@ static void sustained_poll(void) {
+ 
+ int main(void) {
+     sustained_poll();
++    hot_start_proof();
+     rb_guest_heat_role worker = rb_guest_heat_worker(93, 0, 1, 0);
+     assert(!rb_guest_heat_change(&worker, 0));
+     assert(rb_guest_heat_change(&worker, 1) == 1);

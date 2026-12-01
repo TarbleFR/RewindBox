@@ -1,0 +1,90 @@
+diff --git a/graphics/nvn/gfx/nvn/rb_grange_post.h b/graphics/nvn/gfx/nvn/rb_grange_post.h
+new file mode 100644
+index 0000000..5060bfe
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_grange_post.h
+@@ -0,0 +1,24 @@
++// SPDX-License-Identifier: Apache-2.0
++// RewindBox (patch 0688): a guest range hint that the page worker would refuse for heat is refused where it is posted. Pure C (rb_guest_range.inc
++//   nvn_be_guest_range_hint).
++//   The game's threads and the replay thread post guest range hints (pool flushes, mappings, recorded vertex ranges, replayed vertex buffer binds) to the
++//   page worker, which tests each job in this order: stale (the session stopping, posted 250 ms ago or more, another backing epoch, a first use waiting,
++//   read-ahead off), heat (the serious or critical thermal state), low memory, the lane, the working room, anonymous memory, the budget.
++//   IPA 859 (iPhone A18 Pro), [rb-guest-pages] lines: once the thermal state is serious every job handed to the worker was refused for heat. Mario Kart World
++//   frames 1,500-6,900: 2.9 to 5.5 jobs a frame (23,969 of the session's 28,369; no byte advised after frame 1,200; 17,872 of its jobs come from the replay
++//   thread). Zelda frames 2,100-3,900: 5.8 to 7.6 a frame. Fire Emblem, serious from its first frame: 3.9 to 7.2 a frame, all 10,073 of its jobs (it
++//   advised 0 bytes in the whole session). Each job is a block copied to the heap, an enqueue on the page queue that wakes its worker when it is idle, an
++//   autorelease pool, the range lock taken and the block freed, for a refusal.
++//   Now the post asks the worker's first two questions itself, after the bookkeeping of before (the recent ranges, the posts of the period, the count of
++//   the job's source): when nothing makes the job stale at the post (the session and the epoch were just tested there, the job is new; a first use waiting
++//   or read-ahead off still sends it to the worker, which counts it stale as before) and the thermal state is serious or critical, the job is counted
++//   refused for heat, as the worker counts it, and is not dispatched. What changes: a job posted while hot that the worker would run after the state fell
++//   below serious (the queue's delay, under the 250 ms after which it is stale anyway) is refused instead of judged; and a job the worker would have found
++//   stale because of its age is counted for heat (99 of 28,369 in Mario Kart World were stale). Safe by construction: read-ahead is advice, a page not
++//   asked ahead is read at its use, as before. The pages advised in the windows above stay none.
++//   S2A_RB_GUEST_HEAT_AT_POST=0: every job is dispatched and judged by the worker, as before (read once a session).
++#pragma once
++
++// Whether the job just posted is refused at once for heat: on (the switch), stale_now (what would make the worker call it stale, as known at the post),
++// thermal (the cached thermal state: 2 serious, 3 critical).
++static inline int rb_grange_refuse_at_post(int on, int stale_now, int thermal) { return on && !stale_now && thermal >= 2; }
+diff --git a/graphics/nvn/gfx/nvn/rb_guest_range.inc b/graphics/nvn/gfx/nvn/rb_guest_range.inc
+index a4ae130..f2f4944 100644
+--- a/graphics/nvn/gfx/nvn/rb_guest_range.inc
++++ b/graphics/nvn/gfx/nvn/rb_guest_range.inc
+@@ -12,6 +12,13 @@ static _Atomic uint64_t rb_ranges_queued[RB_RANGE_KINDS],rb_ranges_duplicate,rb_
+ //   budget apart): the same tests in the same order as before, each counted. Observation only
+ enum { RB_RW_STALE, RB_RW_HEAT, RB_RW_LOW, RB_RW_LANE, RB_RW_ROOM, RB_RW_ANON, RB_RW_BUDGET, RB_RW_N };
+ static _Atomic uint64_t rb_ranges_why[RB_RW_N];
++// RewindBox (patch 0688): a job the worker would refuse for heat is refused at its post, not dispatched (rb_grange_post.h has the device figures: 2.9 to 7.6
++//   jobs a frame dispatched and refused for heat once serious, in all three sessions; measured on the replayed lines, not on a device: module M62).
++//   rb_ranges_heat_posted: those refused at the post (also counted in refused and refused_heat, as the worker counts them). S2A_RB_GUEST_HEAT_AT_POST=0: as before
++#include "rb_grange_post.h"
++static _Atomic int rb_ranges_heat_post_option;
++static _Atomic uint64_t rb_ranges_heat_posted;
++static int rb_ranges_heat_post_on(void) { return rb_pacing_setting(&rb_ranges_heat_post_option,"S2A_RB_GUEST_HEAT_AT_POST"); }
+ int nvn_be_guest_hint_on(void) {
+     return g_dev && !g_m3 &&
+         rb_pacing_setting(&rb_ranges_option,"S2A_RB_GUEST_RANGE_PREFETCH");
+@@ -62,8 +69,18 @@ void nvn_be_guest_range_hint(rb_guest_hint h) {
+         return;
+     }
+     rb_ranges[rb_ranges_cursor++%RB_RANGE_RECENT]=(rb_stream_range){addr,addr+length,now};
+-    rb_ranges_pending++; rb_ranges_posts++;
++    rb_ranges_posts++;
+     atomic_fetch_add_explicit(&rb_ranges_queued[h.source],1,memory_order_relaxed);
++    // RewindBox (patch 0688): the worker's first two tests, as they stand at the post (the session, the epoch and the job's age were just tested above):
++    //   refused for heat here, counted as the worker counts it, and not dispatched. S2A_RB_GUEST_HEAT_AT_POST=0: every job goes to the worker, as before
++    if (rb_grange_refuse_at_post(rb_ranges_heat_post_on(),atomic_load(&g_fu_waiting) || !rb_wn_on(),rb_cached_thermal())) {
++        atomic_fetch_add_explicit(&rb_ranges_refused,1,memory_order_relaxed);
++        atomic_fetch_add_explicit(&rb_ranges_why[RB_RW_HEAT],1,memory_order_relaxed);
++        atomic_fetch_add_explicit(&rb_ranges_heat_posted,1,memory_order_relaxed);
++        pthread_mutex_unlock(&rb_ranges_lock);
++        return;
++    }
++    rb_ranges_pending++;
+     rb_ranges_queue=rb_guest_page_queue();
+     dispatch_async(rb_ranges_queue, ^{ @autoreleasepool {
+         rb_range_read(addr,length,epoch,now);
+@@ -89,12 +106,13 @@ static void rb_range_reset(void) {
+     for (unsigned i=0;i<RB_RW_N;++i) atomic_store(&rb_ranges_why[i],0);   // RewindBox (patch 0644)
+     atomic_store(&g_rb_range_oracle_option,0); atomic_store(&g_rb_ra_bind_judged,0); atomic_store(&g_rb_ra_bind_resident,0); atomic_store(&g_rb_ra_bind_retests,0);
+     atomic_store(&g_rb_ra_bind_referenced,0);   // RewindBox (patch 0651)
++    atomic_store(&rb_ranges_heat_posted,0); atomic_store(&rb_ranges_heat_post_option,0);   // RewindBox (patch 0688): read again by the next session
+ }
+ static void rb_range_report(uint64_t frame) {
+     if (frame%300 || !nvn_be_guest_hint_on()) return;
+     MLOG("[rb-guest-pages] frame=%llu flush=%llu map=%llu record=%llu replay=%llu duplicate=%llu held=%llu file_bytes_advised=%llu"
+         " refused_stale=%llu refused_heat=%llu refused_low=%llu refused_lane=%llu refused_room=%llu refused_anonymous=%llu refused_budget=%llu"
+-        " judged_pages=%llu resident_pages=%llu lane_retests=%llu referenced_pages=%llu",   // RewindBox (patches 0644, 0651)
++        " judged_pages=%llu resident_pages=%llu lane_retests=%llu referenced_pages=%llu heat_at_post=%llu",   // RewindBox (patches 0644, 0651, 0688: heat_at_post appended)
+         (unsigned long long)frame,(unsigned long long)atomic_load(&rb_ranges_queued[RB_RANGE_FLUSH]),
+         (unsigned long long)atomic_load(&rb_ranges_queued[RB_RANGE_MAP]),(unsigned long long)atomic_load(&rb_ranges_queued[RB_RANGE_VERTEX]),
+         (unsigned long long)atomic_load(&rb_ranges_queued[RB_RANGE_REPLAY]),(unsigned long long)atomic_load(&rb_ranges_duplicate),
+@@ -104,5 +122,5 @@ static void rb_range_report(uint64_t frame) {
+         (unsigned long long)atomic_load(&rb_ranges_why[RB_RW_ROOM]),(unsigned long long)atomic_load(&rb_ranges_why[RB_RW_ANON]),
+         (unsigned long long)atomic_load(&rb_ranges_why[RB_RW_BUDGET]),(unsigned long long)atomic_load(&g_rb_ra_bind_judged),
+         (unsigned long long)atomic_load(&g_rb_ra_bind_resident),(unsigned long long)atomic_load(&g_rb_ra_bind_retests),
+-        (unsigned long long)atomic_load(&g_rb_ra_bind_referenced));
++        (unsigned long long)atomic_load(&g_rb_ra_bind_referenced),(unsigned long long)atomic_load(&rb_ranges_heat_posted));
+ }

@@ -1,0 +1,105 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_xqueue.inc b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+index a86e2a8..e949bde 100644
+--- a/graphics/nvn/gfx/nvn/nvn_xqueue.inc
++++ b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+@@ -56,12 +56,24 @@ static int rb_xq_resume_on(void) {
+ }
+ static uint64_t rb_xq_saved_scans, rb_xq_fused, rb_xq_rechecks, rb_xq_park_ns;
+ static uint64_t rb_xq_extra_replay_ns, rb_xq_extra_commit_ns, rb_xq_extra_block_ns[4];
++// RewindBox (patch 0696): a resume whose continuation starts with its end record in every stream (rb_xq_resume.h) is not replayed as a submission piece of its own: no
++//   nvn_be_sub_begin / nvn_be_sub_commit, Metal command buffer, completion handler or fence signal for it; the queue hooks run and the parked state is left live as that
++//   piece left it (xq_state_adopt), its owed fences are published with the last fence. IPA 859, Zelda up to submission 3,000: 2,244 such pieces, 0.49 ms of replay in
++//   all. Counted in the [xqueue] line (empty_resumes). Not measured on a device. S2A_RB_XQ_EMPTY_RESUME=0: a piece as before
++#include "rb_xq_resume.h"
++static int rb_xq_empty_option = -1;
++static uint64_t rb_xq_empty_resumes;
++static int rb_xq_empty_on(void) {
++    if (rb_xq_empty_option < 0) { const char *v = getenv("S2A_RB_XQ_EMPTY_RESUME"); rb_xq_empty_option = !(v && !strcmp(v, "0")); }
++    return rb_xq_empty_option;
++}
+ static void rb_xq_resume_reset(void) {
+     rb_xq_override = -2; rb_xq_prefix_option = -1; rb_xq_prefixes = 0;
+     atomic_store(&rb_xq_nested_option,0);
+     rb_xq_saved_scans = rb_xq_fused = rb_xq_rechecks = rb_xq_park_ns = 0;
+     rb_xq_extra_replay_ns = rb_xq_extra_commit_ns = 0;
+     memset(rb_xq_extra_block_ns, 0, sizeof rb_xq_extra_block_ns);
++    rb_xq_empty_option = -1; rb_xq_empty_resumes = 0;   // RewindBox (patch 0696)
+ }
+ 
+ static void xq_state_free(void *p);
+@@ -172,6 +184,14 @@ static void xq_state_load(const void *p) {
+     g_xq_state_active = x;
+     g_pso_dirty = g_dss_dirty = 1; args_dirty_all();
+ }
++// RewindBox (patch 0696): the live replay state a resume with nothing to replay leaves, without its piece: what xq_state_load set and the empty piece kept. The vertex
++//   ranges and the pending reports the state carries served only commands after the wait, and there are none; the state is not made active. Callers check that it holds
++//   no clear waiting for a pass (xq_state_clears), which only a piece can land.
++static int xq_state_clears(const void *p) { const xq_state *x = p; return x && rb_xq_clears_pending(x->r.clear_c, x->r.clear_d, x->r.clear_s); }
++static void xq_state_adopt(const void *p) {
++    const xq_state *x = p; memcpy(&S, &x->s, sizeof S); memcpy(&R, &x->r, sizeof R); g_rc_skip = x->rc_skip;
++    g_pso_dirty = g_dss_dirty = 1; args_dirty_all();
++}
+ static void xq_state_deactivate(void) { g_xq_state_active = NULL; }
+ static void xq_state_free(void *p) {
+     xq_state *x = p; if (!x) return;
+@@ -367,7 +387,11 @@ static void xq_run(xq_t *e, int force) {
+     if (e->parked == 1) rb_xq_park_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - e->parked_at;
+     e->cont = NULL; e->ncont = e->ccap = e->indexed = 0; e->state = NULL; e->parked = 0; e->nsig = e->sigall = 0;
+     if (force) { g_xq_forced++; } else g_xq_resumes++;
+-    if (nc && omitted_prefix) {
++    if (nc && rb_xq_empty_on() && rb_xq_cont_empty(c, nc) && !xq_state_clears(st)) {   // RewindBox (patch 0696): nothing to replay, no piece
++        rb_xq_empty_resumes++;
++        nvn_hle_queue_enter(q); nvn_hle_piece_begun(); xq_state_deactivate(); if (st) xq_state_adopt(st);
++        if ((e = xq_find(q)) && !e->parked) { xq_publish_owed(e, nvn_be_last_fence()); xq_drop(e); }
++    } else if (nc && omitted_prefix) {
+         // This is the only CB for this guest submission, not extra replay.
+         xq_piece(q,c,nc,st);
+     } else if (nc) {
+@@ -393,8 +417,8 @@ static void xq_stats(void) {
+     MLOG("cross-queue event waits up to submission %llu: parked %llu, resumed %llu, kept released (lookahead spans the wait) %llu, cycles %llu, released by force %llu, owed fences %llu, queue waits behind a parked queue %llu, parked now %d; extra pieces %llu (%.1f ms submit thread in them), cycle checks %.1f ms; RewindBox: parks at events the game only sets back %llu, waits on the GPU released by a signal recorded after them %llu",
+          (unsigned long long)g_xq_subs, (unsigned long long)g_xq_parks, (unsigned long long)g_xq_resumes, (unsigned long long)g_xq_busy, (unsigned long long)g_xq_cycles, (unsigned long long)g_xq_forced,
+          (unsigned long long)g_xq_owed_n, (unsigned long long)g_xq_deps, g_nxq, (unsigned long long)g_xq_pieces, g_xq_piece_ns / 1e6, g_xq_check_ns / 1e6, sb, late);
+-    MLOG("RewindBox [xqueue] resume=%d suffix_scans_avoided=%llu late_ready_checks=%llu pieces_avoided=%llu empty_prefixes=%llu park_to_resume_wall_ms=%.2f extra_replay_ms=%.2f extra_commit_ms=%.2f tracked_cpu_wait_ms[fence,encode_or_copy_worker,readback_or_upload,owed]=%.2f,%.2f,%.2f,%.2f (cumulative; CPU waits are within the piece times)",
+-         rb_xq_resume_on(), (unsigned long long)rb_xq_saved_scans, (unsigned long long)rb_xq_rechecks, (unsigned long long)rb_xq_fused, (unsigned long long)rb_xq_prefixes,
++    MLOG("RewindBox [xqueue] resume=%d suffix_scans_avoided=%llu late_ready_checks=%llu pieces_avoided=%llu empty_prefixes=%llu empty_resumes=%llu park_to_resume_wall_ms=%.2f extra_replay_ms=%.2f extra_commit_ms=%.2f tracked_cpu_wait_ms[fence,encode_or_copy_worker,readback_or_upload,owed]=%.2f,%.2f,%.2f,%.2f (cumulative; CPU waits are within the piece times)",
++         rb_xq_resume_on(), (unsigned long long)rb_xq_saved_scans, (unsigned long long)rb_xq_rechecks, (unsigned long long)rb_xq_fused, (unsigned long long)rb_xq_prefixes, (unsigned long long)rb_xq_empty_resumes,   // RewindBox (patch 0696): empty_resumes
+          rb_xq_park_ns / 1e6, rb_xq_extra_replay_ns / 1e6, rb_xq_extra_commit_ns / 1e6,
+          rb_xq_extra_block_ns[0] / 1e6, rb_xq_extra_block_ns[1] / 1e6, rb_xq_extra_block_ns[2] / 1e6, rb_xq_extra_block_ns[3] / 1e6);
+     // RewindBox (patch 0072): the pieces' costs (since the last line) and the signal lists
+diff --git a/graphics/nvn/gfx/nvn/rb_xq_resume.h b/graphics/nvn/gfx/nvn/rb_xq_resume.h
+new file mode 100644
+index 0000000..d785eba
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_xq_resume.h
+@@ -0,0 +1,31 @@
++// RewindBox (patch 0696): what a parked queue's resume still has to replay (nvn_xqueue.inc xq_run). Pure C.
++//   A WaitEvent whose signal was not replayed yet parks the rest of its queue: the continuation is the command streams after the wait (innermost list first, then the
++//   callers after their CALL, then the submission's other handles, then the queue's later submissions), each running to its own OP_END. Every resume used to be a submission
++//   piece of its own: nvn_be_sub_begin, the replay, nvn_be_sub_commit, one Metal command buffer, its completion handler and its fence signal. When the wait was the last
++//   command of everything parked, each stream of the continuation starts with its OP_END and that piece replayed nothing. IPA 859, Zelda, up to submission 3,000 (frames
++//   0-700, title and menus): 2,244 resumed continuations took 0.49 ms of replay in all (0.2 us each) and 21.9 ms of the submit thread (9.8 us each, begin and commit);
++//   [rb-commit-batch] 7.5-8.0 command buffers a frame there, [rb-overlap] 3.8-4.4 of them with GPU time.
++#pragma once
++#include <stdint.h>
++#include <string.h>
++#include "nvn_obj.h"
++
++// 1 when every one of the n continuation streams starts with its end record (OP_END, 8 bytes): resuming would replay no command. 0 for n <= 0 (the caller's
++//   own case), a null stream, or any other first record (a JUMP to another command block included).
++static inline int rb_xq_cont_empty(const uint64_t *streams, int n) {
++    if (!streams || n <= 0) return 0;
++    for (int i = 0; i < n; i++) {
++        const uint8_t *p = (const uint8_t *)(uintptr_t)streams[i];
++        if (!p) return 0;
++        op_hdr h; memcpy(&h, p, sizeof h);
++        if (h.op != OP_END || h.size != sizeof h) return 0;
++    }
++    return 1;
++}
++// 1 when a saved replay state still holds clears waiting for the next render pass (R.clear_c / clear_d / clear_s of nvn_mtl.m): a resume with nothing to replay
++//   would land them in its own piece, so it is not skipped.
++static inline int rb_xq_clears_pending(const uint8_t clear_c[8], uint8_t clear_d, uint8_t clear_s) {
++    unsigned any = (unsigned)clear_d | clear_s;
++    for (int i = 0; i < 8; i++) any |= clear_c[i];
++    return any != 0;
++}

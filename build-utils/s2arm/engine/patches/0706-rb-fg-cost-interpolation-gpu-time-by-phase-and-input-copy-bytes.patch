@@ -1,0 +1,213 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index 3a7df9e..9bd66b9 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -47,6 +47,7 @@ API_AVAILABLE(macos(26.0), ios(26.0))
+     unsigned consec_declined;   // RewindBox (patch 0432): consecutive declined frames (bounds history priming)
+     uint64_t made, shown_mid, declined, last_in_ns, made_win0;   // declined：按规则不补的帧（60 帧档 / 跑不满），原图直接上屏
+     uint64_t unpaired, gpu_n, cuts; double gpu_sum, gpu_max; _Atomic uint64_t cut_seq;   // cuts / cut_seq：判成切镜头的次数 / 最近一次的帧号（完成回调里写；下一次插值据此重置历史）   // unpaired：上一帧没进输入图 / 没取到画布，这一帧只当下一帧的前一帧；gpu_*：插值那一槽（缩拷 + 运动矢量 + MetalFX + 画进画布）的 GPU 时间，完成回调里在 g_pq_mu 下累计（每 300 帧一行）
++    id tsHeap; double tsTickMs;   // RewindBox (patch 0706): a counter heap of RB_FG_PH_TS timestamps for the timed interpolations (slot 1 only), ms per tick; nil: none timed
+ }
+ @end
+ @implementation NvPresentFI
+@@ -123,6 +124,16 @@ static void rb_fg_note(id<CAMetalDrawable> d, int kind, double planned_at, doubl
+     (void)d; (void)kind; (void)planned_at; (void)sent_at;
+ #endif
+ }
++// RewindBox (patch 0706): the [rb-fg-cost] split of a timed interpolation (rb_fg_plan.split). rb_fi_ts writes timestamp i of the slot-1 command buffer between two
++//   of its encoders (the command buffer form nvn_dlss.inc dlss_fx_run uses around MetalFX); rb_fi_split_take reads the RB_FG_PH_TS of them back in the completion
++//   handler, while slot 1 is still held (the next use of the range waits for the slot), as gp_report reads [gpuprof]'s. Measures only
++API_AVAILABLE(macos(26.0), ios(26.0)) static void rb_fi_ts(id cb, NvPresentFI *f, NSUInteger i) { [cb writeTimestampIntoHeap:f->tsHeap atIndex:i]; }
++API_AVAILABLE(macos(26.0), ios(26.0)) static void rb_fi_split_take(NvPresentFI *f, double gpu_ms) {
++    uint64_t ts[RB_FG_PH_TS] = {0};
++    NSData *r = [f->tsHeap resolveCounterRange:NSMakeRange(0, RB_FG_PH_TS)];
++    if (r.bytes && r.length == sizeof ts) memcpy(ts, r.bytes, sizeof ts);
++    rb_fg_host_split(ts, f->tsTickMs, gpu_ms);
++}
+ static int fi_wanted_now(void);
+ static int fi_wanted(void) { int on = fi_wanted_now(); if (g_fi_state == 1) fi_link_follow(on); return on; }
+ // RewindBox (patch 0345 review): present_now asks this for every frame of the window, the ones the display link supplies too, as upstream asks fi_wanted: it is what moves
+@@ -461,6 +472,11 @@ static NvPresentFI *fi_get(CAMetalLayer *layer, NSUInteger cw, NSUInteger ch) {
+         if (!fi_copy_setup(f)) { fi_release(f); fi_off("cannot create the copy pipeline"); return nil; }
+         if (fi_mv_mode() && !fi_mv_setup(f)) { fi_release(f); fi_off("cannot create the motion-vector pipelines"); return nil; }
+         if (f->mvFlag) tab_buf(f->tab[2], f->mvFlag, 0, 1);   // 上补出帧那一遍读切镜头标志
++        if (rb_fg_mode()) {   // RewindBox (patch 0706): the timestamps of [rb-fg-cost]; without a heap nothing is timed (the interpolation is the same)
++            NSError *he = nil; const uint64_t hz = [g_dev queryTimestampFrequency];
++            f->tsHeap = hz ? ts_heap_new(RB_FG_PH_TS, &he) : nil; f->tsTickMs = f->tsHeap ? 1e3 / (double)hz : 0;
++            if (!f->tsHeap) MLOG("present frame interpolation: no counter heap for the [rb-fg-cost] split (%s); the interpolation is not timed by phase", hz ? he.localizedDescription.UTF8String ?: "no reason given" : "no timestamp frequency");
++        }
+         res_commit();
+         MLOG("present frame interpolation: MetalFX, input %dx%d (game picture %lux%lu), constant depth, zero motion", f->w, f->h, (unsigned long)cw, (unsigned long)ch);
+     }
+@@ -632,10 +648,14 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+ #if S2A_RB_COMPILE_FI_STATS == 1
+         uint64_t observation = dm ? rb_fi_stats_reserve() : 0;
+ #endif
++        const int ts_on = fgp && fgp->split && use_fx && dm && f->tsHeap;   // RewindBox (patch 0706): this interpolation is timed by phase ([rb-fg-cost])
+         input_submitted = fi_commit(f, ticket, 1, dm, ^int(id cb) {
++            if (ts_on) { [f->tsHeap invalidateCounterRange:NSMakeRange(0, RB_FG_PH_TS)]; rb_fi_ts(cb, f, 0); }   // slot 1 is held: the range's last reader has completed
+             if (!fi_pass(cb, f->psoCopy, f->tab[0], f->uv[0], src, nil, f->in_tex[k], crop, flip, 0, 0)) return 0;
++            if (ts_on) rb_fi_ts(cb, f, 1);
+             if (restore_previous) fi_mv_encode(f,cb,k^1,0,mv<0 ? -1.f : 1.f);
+             if (want_luma) fi_mv_encode(f,cb,k,use_fx,mv<0 ? -1.f : 1.f);   // 亮度每帧都缩（下一帧配对要用）；匹配只在要插值时做
++            if (ts_on) rb_fi_ts(cb, f, 2);
+             if (use_fx) {
+                 id<MTLFXFrameInterpolatorBase> fx = f->mfx;
+                 fx.colorTexture = f->in_tex[k]; fx.prevColorTexture = f->in_tex[k ^ 1]; fx.outputTexture = f->mid_tex;
+@@ -644,14 +664,18 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+                 fx.jitterOffsetX = fx.jitterOffsetY = 0; fx.depthReversed = NO; fx.shouldResetHistory = f->last_pair_seq == UINT64_MAX || seq - 1 != f->last_pair_seq || atomic_load(&f->cut_seq) == seq - 1;   // 断开过（不补的帧 / 没配上）或上一帧切了镜头就重置历史
+                 [(id)f->mfx encodeToCommandBuffer:cb];   // 同 nvn_present_fx.inc：经 id 发消息（MTL4 棘轮：新代码不直接写 MTL4 类型） fx.outputTexture = fx.prevColorTexture = fx.colorTexture = nil;
+             }
++            if (ts_on) rb_fi_ts(cb, f, 3);
+             if (!dm) return 1;
+             if (dup) return present_blit_m4(cb, src, dm.texture, crop, f->uv[2], f->tab[2], flip);
+             int cut_check = use_fx && fi_mv_mode() && f->mvFlag;   // 切镜头时 GPU 上改画这一帧的输入图
+-            return fi_pass(cb, cut_check ? f->psoMid : f->psoCopy, f->tab[2], f->uv[2], mid, cut_check ? f->in_tex[k] : nil, dm.texture, NULL, NO, vw, vh);
++            const int drawn = fi_pass(cb, cut_check ? f->psoMid : f->psoCopy, f->tab[2], f->uv[2], mid, cut_check ? f->in_tex[k] : nil, dm.texture, NULL, NO, vw, vh);
++            if (ts_on && drawn) rb_fi_ts(cb, f, 4);   // RewindBox (patch 0706)
++            return drawn;
+ #if S2A_RB_COMPILE_FI_STATS == 1
+         }, (use_fx || observation) ? ^(int gok, double gms) {
+             int cut = use_fx && gok && fi_mv_mode() && f->mvFlag && *(volatile uint32_t *)f->mvFlag.contents;
+             if (use_fx && fgp) rb_fg_host_cost(gok, gms, cut);   // RewindBox (patch 0675)
++            if (ts_on && gok) rb_fi_split_take(f, gms);   // RewindBox (patch 0706)
+             if (use_fx) {
+                 rb_fi_cost_note(f,gok,gms);
+                 pthread_mutex_lock(&g_pq_mu); if (gok && gms >= 0) { f->gpu_n++; f->gpu_sum += gms; if (gms > f->gpu_max) f->gpu_max = gms; } if (cut) f->cuts++; pthread_mutex_unlock(&g_pq_mu);
+@@ -664,6 +688,7 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+             rb_fi_cost_note(f,gok,gms);
+             int cut = gok && fi_mv_mode() && f->mvFlag && *(volatile uint32_t *)f->mvFlag.contents;
+             if (fgp) rb_fg_host_cost(gok, gms, cut);   // RewindBox (patch 0675)
++            if (ts_on && gok) rb_fi_split_take(f, gms);   // RewindBox (patch 0706): the phases of this timed interpolation ([rb-fg-cost])
+             pthread_mutex_lock(&g_pq_mu); if (gok && gms >= 0) { f->gpu_n++; f->gpu_sum += gms; if (gms > f->gpu_max) f->gpu_max = gms; } if (cut) f->cuts++; pthread_mutex_unlock(&g_pq_mu);
+             if (cut) atomic_store(&f->cut_seq, seq); } : nil);
+ #endif
+diff --git a/graphics/nvn/gfx/nvn/rb_fg.h b/graphics/nvn/gfx/nvn/rb_fg.h
+index aead7b9..c74b5e8 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg.h
++++ b/graphics/nvn/gfx/nvn/rb_fg.h
+@@ -61,6 +61,9 @@
+ enum { RB_FG_ODD_PROOF = 16 };   // a 120 Hz display shows an odd interval from the first pairs of an odd split; 16 bound the hold a 60 Hz panel causes meanwhile
+ enum { RB_FG_ENTER_RUN = 20, RB_FG_EXIT_RUN = 8, RB_FG_FAST_RUN = 3, RB_FG_WORSE_RUN = 30, RB_FG_WIN = 64, RB_FG_WIN_CUTS = 16, RB_FG_WIN_LOST = 16,
+        RB_FG_REPORT = 300, RB_FG_SAMPLES = 512, RB_FG_SPEED_CLAMP = 4 };
++// RewindBox (patch 0706): the phases of the interpolation's command buffer that GPU timestamps split (input copy, luminance pyramid and motion search, MetalFX,
++//   the draw into the drawable), the timestamps around them, and how often a generated frame is timed (the rest go untimed: no resolve, no allocation)
++enum { RB_FG_PH_COPY, RB_FG_PH_MOTION, RB_FG_PH_FX, RB_FG_PH_DRAW, RB_FG_PH_N, RB_FG_PH_TS = RB_FG_PH_N + 1, RB_FG_SPLIT_EVERY = 8 };
+ 
+ // ---- switches (pure: the caller reads the environment once) ----
+ // S2A_RB_FG: unset or "1" = these rules whenever frame generation is asked for; anything else = the rules of before
+@@ -95,6 +98,7 @@ typedef struct {
+     double native_at;           // s: when the native frame would have been displayed alone
+     double period;              // s: the interval between the two pictures (MetalFX deltaTime)
+     double sent_at;             // s: the hand-over (now), for the measured latency
++    int split;                  // RewindBox (patch 0706): time this interpolation's phases with GPU timestamps (one generated frame in RB_FG_SPLIT_EVERY)
+ } rb_fg_plan;
+ typedef struct {
+     // configuration
+@@ -130,6 +134,9 @@ typedef struct {
+         float gv[RB_FG_REPORT]; unsigned gvn;                // RewindBox (patch 0677): native intervals, ms (hand-over to the present queue)
+         unsigned whyn[RB_FG_WHY_COUNT], genn;                // ... native frames by the reason they went without generation (a suspension's cooldown under
+                                                              //   RB_FG_WHY_COOLDOWN), and the ones that went through it
++        double ph_sum[RB_FG_PH_N], ph_max[RB_FG_PH_N], ph_span; unsigned ph_n, ph_bad, ph_span_n;   // RewindBox (patch 0706): the timed interpolations' phases (ms),
++                                                             //   their command buffers' own GPU span, how many were timed and how many gave no usable timestamps
++        uint64_t copy_bytes; unsigned copy_n;                // RewindBox (patch 0706): bytes of the input copy (the game's picture scaled into the interpolator), native frames of the path
+     } w;
+ } rb_fg;
+ 
+@@ -310,6 +317,7 @@ static inline rb_fg_plan rb_fg_schedule(rb_fg *s, double now, double sent_at, in
+     p.r_at = rb_fg_slot_up(s, p.g_at + p.r_after);
+     s->prev_at[0] = p.g_at; s->prev_at[1] = p.r_at; s->last_at = p.r_at;
+     s->w.planned_gen++; s->w.bytes_gen += mid_bytes + out_bytes;
++    p.split = s->w.planned_gen % RB_FG_SPLIT_EVERY == 1;   // RewindBox (patch 0706): the first generated frame of a window, then one in RB_FG_SPLIT_EVERY
+     if (s->grid_hz == 120 && ((p.h & 1) || (p.g & 1))) s->odd_planned++;   // RewindBox (patch 0679)
+     const double added = p.r_at - p.native_at;
+     s->w.added_sum += added; s->w.added_n++; if (added > s->w.added_max) s->w.added_max = added;
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_host.inc b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+index 9af041f..a886bf2 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg_host.inc
++++ b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+@@ -88,7 +88,7 @@ static int rb_fg_tier(double fp, int on, double handed) {
+     const int lines = rb_fg_report(&g_rb_fg, in.now, frame, thermal, g_rb_fg_mem_mb, &out);
+     pthread_mutex_unlock(&g_rb_fg_mu);
+     if (said) MLOG("%s", event);
+-    if (lines) { MLOG("%s", out.rates); MLOG("%s", out.display); MLOG("%s", out.load); }
++    if (lines) { MLOG("%s", out.rates); MLOG("%s", out.display); MLOG("%s", out.load); if (out.cost[0]) MLOG("%s", out.cost); }   // RewindBox (patch 0706): [rb-fg-cost]
+     return tier;
+ }
+ // fi_frame's plan for the frame it is about to present on the generation path (present thread). paired: the previous native frame is in the
+@@ -100,9 +100,14 @@ static const rb_fg_plan *rb_fg_frame_plan(int paired, double handed, unsigned w,
+     const double now = CACurrentMediaTime();
+     pthread_mutex_lock(&g_rb_fg_mu);
+     g_rb_fg_plan = rb_fg_schedule(&g_rb_fg, now, handed, paired, in_bytes, mid_bytes, out_bytes);
++    rb_fg_note_copy(&g_rb_fg, (uint64_t)w * h * 4);   // RewindBox (patch 0706): the input copy fi_job makes for every native frame of the path (BGRA8)
+     pthread_mutex_unlock(&g_rb_fg_mu);
+     return &g_rb_fg_plan;
+ }
++// RewindBox (patch 0706): the timestamps of a timed interpolation (rb_fg_plan.split), from fi_job's completion handler (any thread): rb_fg_split under the lock
++static void rb_fg_host_split(const uint64_t ts[RB_FG_PH_TS], double tick_ms, double span_ms) {
++    pthread_mutex_lock(&g_rb_fg_mu); rb_fg_split(&g_rb_fg, ts, tick_ms, span_ms); pthread_mutex_unlock(&g_rb_fg_mu);
++}
+ // RewindBox (patch 0680): RewindBox's in-game menu changes the display-rate setting during play (S2ArmEngineBridgePlugin.m, dlsym): 0 Automatic, 1 60 Hz,
+ //   2 120 Hz, as S2A_RB_DISPLAY_RATE. Taken at once by the controller (rb_fg_set_rate: an episode on another grid ends, the next takes the new one). Returns
+ //   0 taken; -1 frame generation does not follow rb_fg.h in this session (not asked for, S2A_RB_FG=0, or no frame yet): the app's value applies at the next start
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_stats.h b/graphics/nvn/gfx/nvn/rb_fg_stats.h
+index 4e0ed62..534d80e 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg_stats.h
++++ b/graphics/nvn/gfx/nvn/rb_fg_stats.h
+@@ -42,9 +42,32 @@ static inline int rb_fg_event_line(const rb_fg *s, int was_state, uint64_t was_h
+     }
+     return n < 0 ? 0 : n;
+ }
++// RewindBox (patch 0706): the GPU timestamps of a timed interpolation (rb_fg_plan.split), read once its command buffer completed: ts[0] before the input
++//   copy, ts[1] after it, ts[2] after the luminance pyramid and the motion search, ts[3] after MetalFX, ts[4] after the draw into the drawable, in ticks of
++//   tick_ms milliseconds; span_ms: the command buffer's own GPU span (GPUStartTime to GPUEndTime). A timestamp not written (0 or all ones), going back, or a
++//   sum of a second or more is not taken (counted as unusable). Returns 1 when taken. Measures only: no decision reads them. Why: the interpolation cost
++//   measured on the A18 Pro (8.39-8.73 ms at 1920x1080, IPA 859 Mario Kart World, one command buffer) keeps generation off in every GPU-bound phase of the
++//   three sessions, and which part of it is the motion search (what the game's own vectors would remove), MetalFX itself, or the two full-screen passes, is
++//   not known; DM_PRESENT_FI_NOVT / DUP split it only by A/B runs. One generated frame in RB_FG_SPLIT_EVERY is timed (five timestamps, one small read in its
++//   completion handler). Not measured on a device: the line is what the next device session measures. No switch of its own: S2A_RB_FG=0 leaves it out with
++//   the rest of rb_fg.h, and without a counter heap nothing is timed
++static inline int rb_fg_split(rb_fg *s, const uint64_t ts[RB_FG_PH_TS], double tick_ms, double span_ms) {
++    double ms[RB_FG_PH_N], sum = 0;
++    int ok = tick_ms > 0 && tick_ms < 1;
++    for (int i = 0; ok && i < RB_FG_PH_TS; i++) ok = ts[i] && ts[i] != UINT64_MAX && (!i || ts[i] >= ts[i - 1]);
++    for (int i = 0; ok && i < RB_FG_PH_N; i++) { ms[i] = (double)(ts[i + 1] - ts[i]) * tick_ms; sum += ms[i]; }
++    if (!ok || !(sum < 1000)) { s->w.ph_bad++; return 0; }
++    for (int i = 0; i < RB_FG_PH_N; i++) { s->w.ph_sum[i] += ms[i]; if (ms[i] > s->w.ph_max[i]) s->w.ph_max[i] = ms[i]; }
++    s->w.ph_n++;
++    if (span_ms > 0 && span_ms < 1000) { s->w.ph_span += span_ms; s->w.ph_span_n++; }
++    return 1;
++}
++// RewindBox (patch 0706): the bytes of a native frame's input copy on the generation path (the game's picture scaled into the interpolator's input), for the line
++static inline void rb_fg_note_copy(rb_fg *s, uint64_t bytes) { s->w.copy_bytes += bytes; s->w.copy_n++; }
+ // RewindBox (patch 0677): the three lines of a window. rates: what was made and shown, the game's speed, the GPU times; display: what the system
+ //   reported on screen; load: what the next device session needs to judge the policy, each figure with how it is known
+-typedef struct { char rates[1280], display[768], load[768]; } rb_fg_lines;
++// RewindBox (patch 0706): cost: the interpolation's GPU time by phase and the input copy's bytes (empty when the window timed nothing and copied nothing)
++typedef struct { char rates[1280], display[768], load[768], cost[768]; } rb_fg_lines;
+ // The reasons most native frames of the window went without generation, as "reason p %, ..." (at most three; "none" when every frame went through it)
+ static inline void rb_fg_why_top(const rb_fg *s, char *buf, size_t size) {
+     unsigned all = s->w.genn, used[RB_FG_WHY_COUNT] = {0}; size_t n = 0; buf[0] = 0;
+@@ -103,6 +126,21 @@ static inline int rb_fg_report(rb_fg *s, double now, uint64_t frame, int thermal
+         "memory left %s; on the generation path %.1f %% of the native frames; off it for: %s",
+         (unsigned long long)frame, (double)f50, (double)f95, (double)f99, s->w.gvn, s->w.gpu_sum * per, s->w.cost_sum * per, mem,
+         frames ? 100.0 * s->w.genn / frames : 0.0, why);
++    // RewindBox (patch 0706): [rb-fg-cost], only for a window that timed or copied something
++    int c = 1; out->cost[0] = 0;
++    if (s->w.ph_n || s->w.ph_bad || s->w.copy_n) {
++        const double k = s->w.ph_n ? 1.0 / s->w.ph_n : 0;
++        c = snprintf(out->cost, sizeof out->cost,
++            "[rb-fg-cost] up to frame %llu: interpolation GPU time by phase (timestamps in its command buffer, measured; %u timed, %u without usable timestamps, "
++            "one generated frame in %d timed): input copy %.2f ms mean / %.2f max, luminance and motion search %.2f / %.2f, MetalFX %.2f / %.2f, "
++            "draw into the drawable %.2f / %.2f; the four %.2f ms against the command buffer's own GPU span %.2f ms; "
++            "input copy %.2f MB a native frame of the path over %u (the game's picture scaled into the interpolator, on the GPU; none through the CPU)",
++            (unsigned long long)frame, s->w.ph_n, s->w.ph_bad, (int)RB_FG_SPLIT_EVERY,
++            s->w.ph_sum[RB_FG_PH_COPY] * k, s->w.ph_max[RB_FG_PH_COPY], s->w.ph_sum[RB_FG_PH_MOTION] * k, s->w.ph_max[RB_FG_PH_MOTION],
++            s->w.ph_sum[RB_FG_PH_FX] * k, s->w.ph_max[RB_FG_PH_FX], s->w.ph_sum[RB_FG_PH_DRAW] * k, s->w.ph_max[RB_FG_PH_DRAW],
++            (s->w.ph_sum[RB_FG_PH_COPY] + s->w.ph_sum[RB_FG_PH_MOTION] + s->w.ph_sum[RB_FG_PH_FX] + s->w.ph_sum[RB_FG_PH_DRAW]) * k,
++            s->w.ph_span_n ? s->w.ph_span / s->w.ph_span_n : 0.0, s->w.copy_n ? s->w.copy_bytes / 1048576.0 / s->w.copy_n : 0.0, s->w.copy_n);
++    }
+     memset(&s->w, 0, sizeof s->w); s->w.t0 = now; s->w.thermal_min = 9; s->w.thermal_max = -1;
+-    return n > 0 && m > 0 && l > 0;
++    return n > 0 && m > 0 && l > 0 && c > 0;
+ }

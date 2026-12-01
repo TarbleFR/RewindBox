@@ -1,0 +1,172 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 17adf75..fa61b73 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -11364,6 +11364,9 @@ void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
+            "%llu made with a partial last row, exact forms that did not fit %llu (tbuf_as_2d); texture type mismatches no view bridges %llu in total (tex_mis_note); scaled-fetch entries on texture buffers %llu, of them with a scale other than 1 %llu (wd_tex_scales)",
+            vn, (unsigned long long)vh, (unsigned long long)vm, (unsigned long long)tb, (unsigned long long)tm, (unsigned long long)tf, (unsigned long long)tt, (unsigned long long)g_tb2_inexact, (unsigned long long)mtl_tex_mis_count(),
+            (unsigned long long)g_wd_ts_tbuf, (unsigned long long)g_wd_ts_tbuf_scaled); }
++    { void mtl_vc_park_stats(uint64_t *); uint64_t pk[4]; mtl_vc_park_stats(pk);   // RewindBox (patch 0669)
++      if (pk[0]) MLOG("RewindBox (patch 0669): view sets of finalized textures: %llu parked, %llu taken up by the texture made next over the same shared texture, %llu let go unclaimed, %llu parked now (S2A_RB_VIEW_PARK)",
++                      (unsigned long long)pk[0], (unsigned long long)pk[1], (unsigned long long)pk[2], (unsigned long long)pk[3]); }
+     if (g_allocprof > 0) { char ab[256]; int o = 0; for (int i = 0; i < g_alloc_n && o < 200; i++) o += snprintf(ab + o, sizeof ab - o, " #%d %llu MB", i, (unsigned long long)(g_alloc4[i].allocatedSize >> 20));
+         for (int i = 0; i < 3 && o < 240; i++) o += snprintf(ab + o, sizeof ab - o, " up%d %llu pres%d %llu", i, (unsigned long long)(g_up_alloc4[i].allocatedSize >> 20), i, (unsigned long long)(g_present_alloc4[i].allocatedSize >> 20));
+         MLOG("command allocator usage:%s", ab);
+@@ -14815,6 +14818,10 @@ typedef struct { const void *pool; unsigned next; vc_key k[VC_WAYS]; void *view[
+                  void *rows, *rows_of; uint64_t rows_rid, rows_n; int rows_exact; } vc_set;   // rows: a texture buffer as 2D rows (tbuf_as_2d; retained, resident), rows_of / rows_n: the buffer texture it was made from and its element count; rows_exact: the exact layout (f1d 2)
+ static nvn_hmap g_vc = {.klen = 8};   // texture serial → vc_set
+ static uint64_t g_vc_hit, g_vc_new;
++#include "rb_view_park.h"   // RewindBox (patch 0669): the view sets of finalized texture objects, for the object made next over the same shared texture
++static rb_vpark g_vc_park;   // under g_rmu, as g_vc
++static uint64_t g_vc_parked, g_vc_adopted, g_vc_park_out;   // sets parked / taken up by a new serial / let go unclaimed
++static int rb_vc_park_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_VIEW_PARK"); v = !(e && !strcmp(e, "0")); } return v; }
+ // The registry lock also guards its allocation/reallocation and destruction.
+ int s2a_rb_heap_views(uint64_t *out)
+ {
+@@ -14840,8 +14847,18 @@ static void vc_set_free(void *p) {
+     vc_rows_drop(s);
+     free(s);
+ }
++// RewindBox (patch 0669): the parked set of this base becomes the set of serial ser (a live texture, as vc_set_for asks; its lock order too: g_smu under g_rmu)
++static vc_set *vc_adopt(uint64_t ser, id<MTLTexture> base) {
++    if (!base || !g_vc_park.n || !rb_vc_park_on() || g_vc.n >= VC_MAX) return NULL;
++    pthread_mutex_lock(&g_smu); int live = nvn_hm_get(&g_tex_live, &ser) != NULL; pthread_mutex_unlock(&g_smu);
++    if (!live) return NULL;
++    vc_set *s = rb_vpark_take(&g_vc_park, (__bridge const void *)base);
++    if (!s) return NULL;
++    nvn_hm_put(&g_vc, &ser, s); g_vc_adopted++;
++    return s;
++}
+ static id<MTLTexture> vc_find(uint64_t ser, const vc_key *k, id<MTLTexture> base) {   // RewindBox (patch 0071): vc_get without its count (tex_fit counts its own)
+-    vc_set *s = nvn_hm_get(&g_vc, &ser); if (!s) return nil;
++    vc_set *s = nvn_hm_get(&g_vc, &ser); if (!s && !(s = vc_adopt(ser, base))) return nil;   // RewindBox (patch 0669): vc_adopt
+     for (int i = 0; i < VC_WAYS; i++) if (s->view[i] && !memcmp(&s->k[i], k, sizeof *k)) {
+         id<MTLTexture> v = (__bridge id<MTLTexture>)s->view[i];
+         if (v.parentTexture == base) return v;
+@@ -14874,7 +14891,14 @@ static void vc_put(uint64_t ser, const void *pool, const vc_key *k, id<MTLTextur
+ static uint64_t *g_gone; static uint32_t g_gone_n, g_gone_cap;
+ void mtl_vc_drop(uint64_t ser) {
+     pthread_mutex_lock(&g_rmu);
+-    vc_set *s = nvn_hm_del(&g_vc, &ser); if (s) vc_set_free(s);
++    vc_set *s = nvn_hm_del(&g_vc, &ser);
++    if (s) {   // RewindBox (patch 0669): parked under the texture its newest view is of (a set with no view, or with the switch off: freed, as before)
++        const void *pbase = NULL;
++        if (rb_vc_park_on()) for (unsigned i = 0; i < VC_WAYS && !pbase; i++) { void *pv = s->view[(s->next + VC_WAYS - 1 - i) % VC_WAYS]; if (pv) pbase = (__bridge const void *)((__bridge id<MTLTexture>)pv).parentTexture; }
++        if (pbase) { pthread_mutex_lock(&g_smu); if (!alias_has((__bridge id)pbase)) pbase = NULL; pthread_mutex_unlock(&g_smu); }   // only a shared texture: the sharing table holds it anyway, so the park keeps nothing alive that would go
++        if (pbase) { vc_rows_drop(s); vc_set *old = rb_vpark_put(&g_vc_park, s, pbase, atomic_load_explicit(&g_cur_frame, memory_order_relaxed)); g_vc_parked++; if (old) { vc_set_free(old); g_vc_park_out++; } }
++        else vc_set_free(s);
++    }
+     if (g_gone_n == g_gone_cap) { uint32_t c = g_gone_cap ? 2 * g_gone_cap : 256; uint64_t *n = realloc(g_gone, c * sizeof *n); if (n) { g_gone = n; g_gone_cap = c; } }
+     if (g_gone_n < g_gone_cap) g_gone[g_gone_n++] = ser;
+     pthread_mutex_unlock(&g_rmu);
+@@ -14889,10 +14913,23 @@ void treg_sweep_gone(void) {
+             if (r->view || r->alt || r->ar || r->im) treg_drop_views(r);
+         }
+     g_gone_n = 0;
++    if (g_vc_park.n) {   // RewindBox (patch 0669): parked view sets no new texture took within RB_VPARK_FRAMES frames
++        void *out[RB_VPARK_N]; const unsigned n = rb_vpark_expire(&g_vc_park, atomic_load_explicit(&g_cur_frame, memory_order_relaxed), out, RB_VPARK_N);
++        for (unsigned i = 0; i < n; i++) vc_set_free(out[i]);
++        g_vc_park_out += n;
++    }
+     pthread_mutex_unlock(&g_rmu);
+ }
+ void mtl_vc_stats(unsigned *n, uint64_t *hit, uint64_t *made) { pthread_mutex_lock(&g_rmu); *n = g_vc.n; *hit = g_vc_hit; *made = g_vc_new; pthread_mutex_unlock(&g_rmu); }
++void mtl_vc_park_stats(uint64_t v[4]) { pthread_mutex_lock(&g_rmu); v[0] = g_vc_parked; v[1] = g_vc_adopted; v[2] = g_vc_park_out; v[3] = g_vc_park.n; pthread_mutex_unlock(&g_rmu); }   // RewindBox (patch 0669)
++static int vc_park_of_pool(const void *set, const void *pool) { return ((const vc_set *)set)->pool == pool; }
++static void vc_park_drop(const void *pool) {   // RewindBox (patch 0669): caller holds g_rmu; the parked sets of this pool, or all of them (pool NULL)
++    void *out[RB_VPARK_N]; const unsigned n = rb_vpark_remove(&g_vc_park, pool ? vc_park_of_pool : NULL, pool, out, RB_VPARK_N);
++    for (unsigned i = 0; i < n; i++) vc_set_free(out[i]);
++    g_vc_park_out += n;
++}
+ static void vc_drop_pool(const void *pool) {   // caller holds g_rmu
++    vc_park_drop(pool);   // RewindBox (patch 0669)
+     for (uint32_t i = 0; i < g_vc.cap;) {   // a deletion shifts later entries back into slot i: look at it again
+         vc_set *s = g_vc.vals[i];
+         if (s && s->pool == pool) { uint64_t ser; memcpy(&ser, g_vc.keys + (size_t)i * 8, 8); nvn_hm_del(&g_vc, &ser); vc_set_free(s); }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index d20864d..2839699 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -179,6 +179,7 @@ int nvn_be_shutdown_session(void) {
+     g_sreg = NULL; g_sreg_ok = NULL; g_sview = NULL; g_srid = NULL; g_nsreg = 0;
+     for (size_t i = 0; i < sizeof g_tser / sizeof *g_tser; i++) atomic_store(&g_tser[i], 0);
+     nvn_hm_clear(&g_vc, vc_set_free);
++    vc_park_drop(NULL);   // RewindBox (patch 0669): the parked view sets go with the session
+     nvn_hm_clear(&g_by_serial, session_resource_release);
+     nvn_hm_clear(&g_alias, session_resource_release);
+     g_rb_orph_skip = g_rb_orph_backoff = 0;   // RewindBox (patch 0623): the next session's first orphan passes run, whatever this one's last passes let go
+diff --git a/graphics/nvn/gfx/nvn/rb_view_park.h b/graphics/nvn/gfx/nvn/rb_view_park.h
+new file mode 100644
+index 0000000..38f2a7a
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_view_park.h
+@@ -0,0 +1,69 @@
++// SPDX-License-Identifier: Apache-2.0
++// RewindBox (patch 0669): the cached views of a texture object that is finalized wait a little for the object made next over the same shared texture.
++//   The view cache (nvn_mtl.m vc_get) is keyed by the texture object's serial and its entry goes when the object is finalized. A game that makes its
++//   render-target objects anew every frame over the same pool storage gets the same shared Metal texture back (the alias table) under a new serial, and
++//   every view of it is made again. IPA 859, Mario Kart World, every 300-frame window of the race: 3,450 to 3,940 texture objects finalized and 3,470 to
++//   4,170 made (11.5 to 13.9 a frame), 25.6 to 27.3 texture views made a frame by vc_put and 6.9 to 7.2 type-bridging views by tex_fit ("0 taken from the
++//   view cache"), with the number of textures holding cached views flat (2,439 to 3,304): 32 to 34 view objects made and let go every frame for views
++//   that existed the frame before.
++//   The park: a finalized object's view set is kept under the Metal texture its views are of, for RB_VPARK_FRAMES frames at most; the first lookup of a
++//   serial that has no set takes the parked set of the same base texture. A view taken this way is a view of the same texture with the same key (the
++//   cache checks parentTexture and the key as before), so the binding reads what a view made anew would read, and its resource ID is the one of the
++//   frame before. Only the sets whose views are of a shared texture are parked (nvn_mtl.m asks the sharing table, alias_has): the sharing table holds that
++//   texture anyway, so the park keeps alive nothing that would otherwise go, and a texture an object owned alone is let go at its Finalize as before (it
++//   could not be taken up: the next object makes its own). A pool that is finalized takes its parked sets with it.
++//   Pure C: the caller (nvn_mtl.m, under g_rmu) owns the sets and frees what these functions hand back. S2A_RB_VIEW_PARK=0: nothing is parked, as before.
++//   Not measured on a device: the "views … made in total" figure of the texture view line and the line of this patch say what it does there.
++#ifndef RB_VIEW_PARK_H
++#define RB_VIEW_PARK_H
++#include <stddef.h>
++#include <stdint.h>
++
++enum { RB_VPARK_N = 64, RB_VPARK_FRAMES = 2 };   // sets parked at most (five frames of Mario Kart World's 12.5 a frame); frames a set waits after the one it was parked in
++typedef struct { void *set; const void *base; uint64_t frame; uint64_t seq; } rb_vpark_ent;
++typedef struct { rb_vpark_ent e[RB_VPARK_N]; unsigned n; uint64_t seq; } rb_vpark;
++
++// Park `set` under `base` at frame `frame`. Returns a set the caller must free: `set` itself when it cannot be parked (no base), the oldest parked
++// one when the park is full, NULL otherwise.
++static inline void *rb_vpark_put(rb_vpark *p, void *set, const void *base, uint64_t frame) {
++    if (!set) return NULL;
++    if (!base) return set;
++    void *out = NULL; unsigned at = p->n;
++    if (p->n == RB_VPARK_N) {
++        at = 0;
++        for (unsigned i = 1; i < RB_VPARK_N; i++) if (p->e[i].seq < p->e[at].seq) at = i;
++        out = p->e[at].set;
++    } else p->n++;
++    p->e[at] = (rb_vpark_ent){set, base, frame, ++p->seq};
++    return out;
++}
++// The set parked last under `base`, taken out of the park; NULL when there is none.
++static inline void *rb_vpark_take(rb_vpark *p, const void *base) {
++    if (!base) return NULL;
++    unsigned at = RB_VPARK_N;
++    for (unsigned i = 0; i < p->n; i++) if (p->e[i].base == base && (at == RB_VPARK_N || p->e[i].seq > p->e[at].seq)) at = i;
++    if (at == RB_VPARK_N) return NULL;
++    void *set = p->e[at].set;
++    p->e[at] = p->e[--p->n];
++    return set;
++}
++// Frame `frame` has begun: the sets parked more than RB_VPARK_FRAMES frames before it leave. They are written to out (cap >= RB_VPARK_N holds them
++// all); returns how many. A frame counter that went back (a new session) empties the park.
++static inline unsigned rb_vpark_expire(rb_vpark *p, uint64_t frame, void **out, unsigned cap) {
++    unsigned n = 0;
++    for (unsigned i = 0; i < p->n && n < cap;) {
++        if (frame < p->e[i].frame || frame - p->e[i].frame > RB_VPARK_FRAMES) { out[n++] = p->e[i].set; p->e[i] = p->e[--p->n]; }
++        else i++;
++    }
++    return n;
++}
++// The parked sets `match` says yes to leave (a pool finalized, the end of a session with match NULL: all of them). Written to out; returns how many.
++static inline unsigned rb_vpark_remove(rb_vpark *p, int (*match)(const void *set, const void *ctx), const void *ctx, void **out, unsigned cap) {
++    unsigned n = 0;
++    for (unsigned i = 0; i < p->n && n < cap;) {
++        if (!match || match(p->e[i].set, ctx)) { out[n++] = p->e[i].set; p->e[i] = p->e[--p->n]; }
++        else i++;
++    }
++    return n;
++}
++#endif

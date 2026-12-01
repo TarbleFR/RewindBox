@@ -1,0 +1,112 @@
+diff --git a/graphics/nvn/gfx/nvn/rb_fg.h b/graphics/nvn/gfx/nvn/rb_fg.h
+index 00fb5e2..4663bdc 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg.h
++++ b/graphics/nvn/gfx/nvn/rb_fg.h
+@@ -56,6 +56,9 @@
+ #define RB_FG_COOL0 3.0                // s: the first cooldown of a streak, doubled by each suspension up to RB_FG_COOL_MAX
+ #define RB_FG_COOL_MAX 48.0
+ #define RB_FG_STREAK_END 10.0          // s of generation without a suspension end the streak
++// RewindBox (patch 0679): presents planned with an odd number of 120 Hz refreshes, and on-screen intervals measured on the 120 Hz grid, before the
++//   display may be judged not to show 8.3 ms steps on this path (presentedTime: a 60 Hz display only moves by even numbers of 120 Hz refreshes)
++enum { RB_FG_ODD_PROOF = 16 };   // a 120 Hz display shows an odd interval from the first pairs of an odd split; 16 bound the hold a 60 Hz panel causes meanwhile
+ enum { RB_FG_ENTER_RUN = 20, RB_FG_EXIT_RUN = 8, RB_FG_FAST_RUN = 3, RB_FG_WORSE_RUN = 30, RB_FG_WIN = 64, RB_FG_WIN_CUTS = 16, RB_FG_WIN_LOST = 16,
+        RB_FG_REPORT = 300, RB_FG_SAMPLES = 512, RB_FG_SPEED_CLAMP = 4 };
+ 
+@@ -67,11 +70,11 @@ static inline int rb_fg_enabled(const char *value, int fi_requested) { return fi
+ enum { RB_FG_WATCH, RB_FG_GEN, RB_FG_HOLD };
+ enum { RB_FG_WHY_NONE, RB_FG_WHY_OFF, RB_FG_WHY_NO_CADENCE, RB_FG_WHY_FASTER, RB_FG_WHY_SLOWER, RB_FG_WHY_UNSTEADY, RB_FG_WHY_NO_SLACK, RB_FG_WHY_THERMAL,
+        RB_FG_WHY_MEMORY, RB_FG_WHY_WARMUP, RB_FG_WHY_COOLDOWN, RB_FG_WHY_HELD_GAME, RB_FG_WHY_NATIVE_SLOWER, RB_FG_WHY_COST, RB_FG_WHY_CUTS, RB_FG_WHY_LOST,
+-       RB_FG_WHY_LATENCY, RB_FG_WHY_COUNT };
++       RB_FG_WHY_LATENCY, RB_FG_WHY_SCREEN60, RB_FG_WHY_COUNT };
+ static inline const char *rb_fg_why_name(int why) {
+     static const char *const n[RB_FG_WHY_COUNT] = { "none", "turned-off", "no-cadence-yet", "native-rate-above-half-the-display", "native-rate-under-18", "cadence-unsteady",
+         "no-gpu-room", "thermal", "memory", "warming-up", "cooldown", "would-hold-the-game", "native-rate-fell", "cost-over-half-the-interval", "scene-cuts", "presents-lost-or-late",
+-        "latency-over-one-interval" };
++        "latency-over-one-interval", "display-not-at-120-hz" };
+     return why >= 0 && why < RB_FG_WHY_COUNT ? n[why] : "?";
+ }
+ typedef struct {
+@@ -107,6 +110,8 @@ typedef struct {
+     uint8_t win[RB_FG_WIN]; unsigned wi, wn, wcuts, wlost;
+     // measured display
+     double shown_last; int shown_last_kind;
++    unsigned odd_planned, odd_seen, iv120; int screen_seen60;   // RewindBox (patch 0679): pairs planned with an odd split on the 120 Hz grid, on-screen intervals
++                                                                //   of an odd number of 120 Hz refreshes, intervals measured on that grid; the display judged at 60 Hz
+     // totals
+     uint64_t frames, entries, holds, exits, hold_by[RB_FG_WHY_COUNT];
+     // the [rb-fg] window
+@@ -218,6 +223,13 @@ static inline int rb_fg_step_decide(rb_fg *s, const rb_fg_in *in) {
+         return 1;
+     }
+     // generating: what ends it, the hardest first
++    // RewindBox (patch 0679): the display never showed an odd number of 120 Hz refreshes although enough presents asked for one: it runs at 60 Hz on this
++    //   path (the iPhone may keep the panel at 60 Hz with no display link asking for more). 60 Hz grids for the rest of the session, said once
++    if (s->grid_hz == 120 && s->odd_planned >= RB_FG_ODD_PROOF && s->iv120 >= RB_FG_ODD_PROOF && !s->odd_seen) {
++        s->screen_hz = 60; s->screen_seen60 = 1; s->state = RB_FG_WATCH; s->why = RB_FG_WHY_SCREEN60; s->exits++;
++        s->enter_run = s->exit_run = s->fast_run = s->worse_run = 0; s->odd_planned = s->iv120 = 0;
++        return 0;
++    }
+     if (s->streak && now - s->entered_at >= RB_FG_STREAK_END) s->streak = 0;
+     if (th > s->thermal_max || th > s->thermal_in) { rb_fg_suspend(s, RB_FG_WHY_THERMAL, now); return 0; }
+     if (in->memory > 1) { rb_fg_suspend(s, RB_FG_WHY_MEMORY, now); return 0; }
+@@ -287,6 +299,7 @@ static inline rb_fg_plan rb_fg_schedule(rb_fg *s, double now, double sent_at, in
+     p.r_at = rb_fg_slot_up(s, p.g_at + p.r_after);
+     s->prev_at[0] = p.g_at; s->prev_at[1] = p.r_at; s->last_at = p.r_at;
+     s->w.planned_gen++; s->w.bytes_gen += mid_bytes + out_bytes;
++    if (s->grid_hz == 120 && ((p.h & 1) || (p.g & 1))) s->odd_planned++;   // RewindBox (patch 0679)
+     const double added = p.r_at - p.native_at;
+     s->w.added_sum += added; s->w.added_n++; if (added > s->w.added_max) s->w.added_max = added;
+     s->added_ema = s->added_ema > 0 ? s->added_ema + (added - s->added_ema) / 8 : added; s->added_run++;
+@@ -313,6 +326,7 @@ static inline void rb_fg_shown(rb_fg *s, int kind, double planned_at, double sen
+     if (kind && sent_at > 0 && shown_at > sent_at) { const double l = shown_at - sent_at; s->w.lat_sum += l; s->w.lat_n++; if (l > s->w.lat_max) s->w.lat_max = l; }
+     if (s->shown_last > 0 && shown_at > s->shown_last && shown_at - s->shown_last < 1.0) {
+         const double d = shown_at - s->shown_last; int n = (int)floor(d / s->refresh + 0.5);
++        if (s->grid_hz == 120) { s->iv120++; s->odd_seen += (int)floor(d * 120 + 0.5) & 1; }   // RewindBox (patch 0679)
+         if (n < 1) n = 1;
+         s->w.dur[s->shown_last_kind][n > 4 ? 3 : n - 1]++;
+         if (s->w.ivn < RB_FG_SAMPLES) s->w.iv[s->w.ivn++] = (float)(d * 1e3);
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_rate.h b/graphics/nvn/gfx/nvn/rb_fg_rate.h
+index cc77719..5ed68ac 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg_rate.h
++++ b/graphics/nvn/gfx/nvn/rb_fg_rate.h
+@@ -18,18 +18,6 @@ static inline int rb_fg_rate_mode(const char *value) {
+     if (value && !strcmp(value, "120")) return RB_FG_RATE_120;
+     return RB_FG_RATE_AUTO;
+ }
+-// The grid of an episode of generation, in Hz. screen_hz: the most the screen refreshes a second (0 = not known: 60). 120 Hz asked: whenever the screen
+-//   has it. Automatic: 120 only when the screen has it, the phone is not hot (thermal state nominal or fair) nor in Low Power Mode, and the native rate
+-//   needs it (twice the rate passes 60) or sits between two 60 Hz cadences (a 40 ms frame is 2.4 refreshes at 60 Hz, 4.8 at 120)
+-static inline int rb_fg_grid_hz(int mode, int screen_hz, double gap, int thermal, int low_power) {
+-    if (mode == RB_FG_RATE_60 || screen_hz < 120) return 60;
+-    if (mode == RB_FG_RATE_120) return 120;
+-    if (thermal > 1 || low_power || !(gap > 0)) return 60;
+-    if (gap < 2.0 / 60 * (1 - RB_FG_TOL)) return 120;
+-    const double s = gap * 60, r = s - floor(s);
+-    return r > 0.2 && r < 0.8 ? 120 : 60;
+-}
+-
+ // ---- the multiplier and the split of a pair ----
+ // The refreshes of a pair on the grid: k for the pair (never more than the native interval holds), h for the generated frame (31/64 of the
+ //   interval, rounded, as the half-frame timer of Apple's present thread; at most half the pair), g = k - h at least for the native frame before it.
+@@ -48,3 +36,21 @@ static inline int rb_fg_slots_tol(double gap, double refresh, double tol, int *k
+ }
+ static inline int rb_fg_slots(double gap, double refresh, int *k, int *h, int *g) { return rb_fg_slots_tol(gap, refresh, RB_FG_TOL, k, h, g); }
+ static inline int rb_fg_multiplier(double gap, double refresh) { return gap > 0 && gap <= RB_FG_GAP_MAX_EXIT ? rb_fg_slots(gap, refresh, NULL, NULL, NULL) : 1; }
++// The grid of an episode of generation, in Hz. screen_hz: the most the screen refreshes a second (0 = not known: 60). 120 Hz asked: whenever the screen
++//   has it. Automatic: 120 only when the screen has it, the phone is not hot (thermal state nominal or fair) nor in Low Power Mode, and the native rate
++//   needs it (twice the rate passes 60) or sits between two 60 Hz cadences (a 40 ms frame is 2.4 refreshes at 60 Hz, 4.8 at 120)
++//   RewindBox (patch 0679): ... or its pair splits unevenly at 60 Hz. MetalFX makes the picture halfway between two native frames, so it is shown at its
++//   time only when the pair splits in two equal halves: a 20 a second game (50 ms, three 60 Hz refreshes) splits one and two at 60 Hz (16.7 ms then
++//   33.3 ms on screen), three and three at 120 Hz (25 ms each). Only an odd split of three refreshes exists below RB_FG_GAP_MAX_ENTER (19 to 20 a
++//   second; 18 already took 120 for its fraction). With the display-rate setting at 60 Hz, or a warm phone, it stays at 60 Hz, as before
++static inline int rb_fg_grid_hz(int mode, int screen_hz, double gap, int thermal, int low_power) {
++    if (mode == RB_FG_RATE_60 || screen_hz < 120) return 60;
++    if (mode == RB_FG_RATE_120) return 120;
++    if (thermal > 1 || low_power || !(gap > 0)) return 60;
++    // RewindBox (patch 0679): "needs it" by the split's own test (it took gap < 2/60 x (1 - RB_FG_TOL), and between 32.83 and 32.84 ms gave 60 Hz to a
++    //   rate that does not pair there), then the odd split
++    int k60 = 0;
++    if (rb_fg_slots(gap, 1.0 / 60, &k60, NULL, NULL) < 2 || (k60 & 1)) return 120;
++    const double s = gap * 60, r = s - floor(s);
++    return r > 0.2 && r < 0.8 ? 120 : 60;
++}

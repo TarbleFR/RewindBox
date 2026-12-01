@@ -166,6 +166,9 @@ check(ordered(resume_method, 'S2ArmSettingsPrepareLaunch(gid);', 'benchmark[@"se
 for name, key in (('applyStoredFrameRateLimit', 'frameRateLimit'), ('applyStoredFrameInterpolation', 'frameInterpolation')):
     check(f'id value = S2ArmSettingsForGame(gid)[@"{key}"];' in between(plugin, f'- (void){name}:(NSString *)gid {{', '\n}\n'),
           f'{name}: the profile\'s value when the game has one')
+stored = between(plugin, '- (void)applyStoredFrameInterpolation:(NSString *)gid {', '\n}\n')
+check('S2ArmSettingsFrameGeneration(gid)' in stored and 'S2ArmSettingsDisplayRate(gid)' in stored and stored.index('S2ArmFrameGenerationLegacy()') < stored.index('S2ArmSettingsFrameGeneration(gid)'),
+      'applyStoredFrameInterpolation: frame generation and its display rate from the profile, the legacy key under the engine kill switch')
 settings_m = (CLASSES / 'S2ArmSettings.m').read_text()
 export = between(settings_m, 'static void ExportGameProfile(NSString *_Nullable gid) {', '\n}\n')
 check('action == S2ARM_GAME_ENV_REPLACE' in export and 'action == S2ARM_GAME_ENV_UNSET' in export and
