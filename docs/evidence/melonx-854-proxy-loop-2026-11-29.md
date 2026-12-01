@@ -1189,3 +1189,75 @@ chaque zone (images 442–452 Mio) et le coût fixe des pauses du GC.
   pièces chiffrées téléchargées concordent avec l'API (taille, empreinte) et avec leurs manifestes (`data.bin`,
   enveloppe de clé). **Ni déchiffrée ni vérifiée hors ligne avec la clé du destinataire, ni remise** depuis cette
   session : aucun dossier de l'ordinateur ou du Codespace du mainteneur n'y était attaché.
+
+## 12. Phase 9 — IPA 866 : effet mesuré de la phase 8 et table des pages GPU (1er décembre 2026)
+
+Données : journaux privés de l'IPA 866 (Hogwarts Legacy, PID 9735, 150 s, cœur `01eb34f0` de la phase 8 ; toute la session
+en Fair, partie déjà chaude) comparés à 861 (PID 8383), non appariés ; bancs hôtes sur le code de production préparé. Les
+25 essais, leur statut et leur preuve sont dans le [journal](melonx-866-autoresearch.tsv). **Aucune mesure iPhone du
+changement ci-dessous.**
+
+### 12.1 Ce que dit 866
+
+| Relevé | 861 | 866 |
+| --- | --- | --- |
+| FPS en jeu (médiane) | 18,8 | 20,3 (26 s ≥ 29 contre 19) |
+| Zone lourde à Fair (médiane) | ≈ 14 (t = 59–78 s) | ≈ 18,5 (t = 57–121 s) |
+| Thermique | Serious à t = 88 s | Fair toute la session (150 s) |
+| Réveils du fil de rendu (zone lourde) | 9 000–16 000/s | 650–1 280/s |
+| Relectures attendues par le jeu | 195–500 ms/s | 140–200 ms/s |
+| Pools de descripteurs vivants | ≈ 8 700 (t = 109 s) | 6 630 (t = 139 s ; 17 476 créés, 10 846 détruits) |
+
+- **La limite est la chaîne du jeu** : le fil GPU attend les commandes du jeu 49–69 % du temps, le fil de rendu est inactif
+  65 %, le GPU occupé 15–20 ms par image (≈ 35 %). Les fils du jeu attendent un cœur 100–450 % de leur temps CPU ; les deux
+  fils hôtes sous contrainte de temps occupent 100 % des cœurs P (deux sur l'A18 Pro) et le `<MainThread>` du jeu n'y passe
+  que 44 % de son temps (51–54 % en 854–857 sans contrainte, 70 % quand 861 les a relâchés), cœurs P à 1,3–1,6 GHz.
+- **Rognage des descripteurs plafonné** : 30 720 jeux rendus par 30 s (1 024 par visite sous pression) alors que le cache
+  croît (6 914 → 48 284 jeux) ; tourniquet et budget plus grand mesurés dans le bruit du banc (essais C10, C11).
+- **GC** : gen1 toutes les 4–6 s (80–194 ms), gen0 à 16 Mio ≈ 1 s après (20–40 ms), gen2 d'arrière-plan toutes les 12–20 s
+  (fil BGC 13–19 % d'un cœur, ≈ 600 Mo vivants, LOH 426–486 Mo dont 160–190 libres). Le coût d'une pause est surtout fixe :
+  gen1 55–77 ms + 0,5–0,9 ms par Mio promu, gen0 31–34 ms. Sur l'hôte, de vieux tableaux de références recevant des références
+  jeunes multiplient par 2–3 la pause médiane (cartes à balayer) ; la saturation du CPU, non (essais C14, C20, C21).
+- **Allocations** : 19,1 Mo/s en zone lourde, surtout le streaming de ressources (le commit des liaisons n'alloue rien sur le
+  banc). Arène JIT : 640 Mio de code traduit (13 % de l'empreinte), à préserver.
+
+### 12.2 Changement candidat (non compilé pour iOS, non poussé) : `adapt_mapped_size_scan`
+
+Dans `SendSignalingPcasB` (compute) et `UpdateStorageBuffers` (graphique, à chaque dessin via `CommitBindings`), un tampon
+de stockage dont la taille ne vient pas de l'emplacement 0 demande `GetMappedSize(adresse, 16 Mio)` (4 096 `GetPte`, un par
+page de 4 Kio), puis sa liaison traduit l'intervalle (`IsContiguous`, 4 096 de plus) quand `VirtualRangeCache` ne l'a pas.
+Le fil GPU de 866 passe 57 µs par dispatch (1 195 par seconde en zone lourde) quand le banc mesure moins de 1 µs pour les
+liaisons.
+
+Changement (`MemoryManager.cs` du GPU, tous titres) : mêmes entrées et mêmes masques que `GetPte`, lus par table de second
+niveau : recherche vectorisée de la première entrée non cartographiée pour `GetMappedSize`, comparaison vectorisée à la suite
+`pte + k × 4 096` pour `IsContiguous` au-delà de 16 pages (boucle d'origine en dessous, aussi rapide). Résultats inchangés.
+
+| Mesure (banc hôte, code de production) | Avant | Après |
+| --- | --- | --- |
+| `GetMappedSize` 16 Mio / 1 Mio | 6,5–7,2 / 0,41 µs | 0,84–1,11 / 0,07 µs |
+| `GetPhysicalRegions` 16 Mio / 64 Kio / 16 Kio / 4 Kio | 7,6–9,6 µs / 34,5 / 12,6 / 7,6–8,0 ns | 0,86–0,91 µs / 17,2 / 12,8 / 7,9 ns |
+| Tampon de stockage graphique mis à jour par dessin | 6,6–8,0 µs | 0,86–0,92 µs |
+
+Vérifié : tests différentiels contre les boucles d'origine (120 000 requêtes sur `GetMappedSize`, 119 068 sur
+`GetPhysicalRegions`, tables aléatoires avec trous et remappages), 0 écart ; témoins volontairement faux détectés (27 918 et
+21 écarts) ; sonde de textures de production : observations identiques ; préparation complète depuis l'amont vierge identique
+au candidat, `Ryujinx.Library` compilé, contrat 564 contrôles, ordre 179 appels. Attendu sur l'appareil (non mesuré) : 15–25 µs
+de moins par tampon de stockage non fiable par dispatch ou par dessin, autant à chaque nouvelle traduction, soit quelques pour
+cent du fil GPU en zone lourde ; effet sur le FPS faible tant que la chaîne du jeu reste la limite.
+
+### 12.3 Examinés, non retenus
+
+Tourniquet et budget du rognage (bruit), compactage du LOH (renouvellement de ≈ 100 Mo par cycle), copies miroir (fenêtre de
+16 Kio), allocations des liaisons (0 sur le banc), comparaison du code de shader (0,42 µs), `GetSpan` côté mémoire invitée
+(≤ 1 µs pour les tailles courantes), budget gen0 de 128 Mio (pauses −40 à −48 % projetées, mais +64 Mio : priorité mémoire).
+
+### 12.4 Validation iPhone demandée
+
+1. Sans nouveau binaire : même trajet avec `"hostFrameConstraint": false` (fils hôtes en partage de temps à 47) : part des
+   cœurs P du `<MainThread>`, FPS et intervalles > 50/100 ms en zone lourde, contre 866.
+2. Avec un cœur contenant `adapt_mapped_size_scan` : travail « compute » par dispatch et « bindings » par appel des fenêtres
+   de performance du cœur (57 µs et ≈ 4,8 µs en 866).
+
+**Objectif « 30 FPS constants » toujours non démontré.** Restent la chaîne du jeu (cœurs E, attente d'un cœur, relectures),
+les pauses GC à coût fixe et la pression mémoire (5 % libres, 5 000–20 000 décompressions/s).
