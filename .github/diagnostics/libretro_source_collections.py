@@ -127,6 +127,14 @@ COLLECTIONS = {
                       name='LibretroCores-b886f49ba71a9c527ee5ad5d9b36058f967d4480', bytes=56547257,
                       sha256='e3eaf51ed9a70d04ca60a8b3260f723231968e7c6bae3a1801fbae77b81836eb',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # DeSmuME series 8 (native/desmume at ea3835fc: span kernel specialised per case, a put-off render started as
+    # soon as the last one ends, rasterizer cores by load) on the Azahar series 7 pins of 15448706457. Not compared
+    # member by member: the session that built it could not download artifacts (no API token); the delivery
+    # authenticates it by its digest and verify() below checks the compiled cores.
+    15450099855: dict(run=46570394882, source='ea3835fc05add81f9e3c2ca257123daf7fba0c79',
+                      name='LibretroCores-ea3835fc05add81f9e3c2ca257123daf7fba0c79', bytes=56560758,
+                      sha256='f4a26f161c06ee7f278150764facd9d6f0f627e4f949cf29a85f451799dbfd2a',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 

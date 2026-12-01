@@ -56,6 +56,14 @@ presented as new again. The complete earlier editorial inventory remains in
   20-minute BO2 observation protocol in board update `c91fe6a`. This post-721
   source work remains outside 0.0.11; confirm its delivery receipt before announcing.
 
+- **DeSmuME series 8 (`ea3835fc`):** faster high-resolution 3D: the software
+  rasterizer's inner loop is specialised per polygon case, a 3D picture that
+  missed its frame is started again as soon as the previous one finishes, and
+  the 3D threads move to the efficiency cores while scenes are light
+  (`3D Rasterizer Cores: Auto`, new default). Pictures are bit-identical on the
+  bench; iPhone frame rate, heat and battery are not measured yet. Target:
+  private IPA 866.
+
 ## Latest private deliveries
 
 - **IPA723:** run `42878187148`, [receipt](../evidence/rewind723/delivery.json).
