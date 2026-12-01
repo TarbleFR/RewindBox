@@ -2204,7 +2204,7 @@ index 985fe18..61777e1 100644
      bool NeedsConversion(const Surface& surface) const;
  
 diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
-index 219d11c..bf4b197 100644
+index 219d11c..a7be65f 100644
 --- a/src/video_core/renderer_vulkan/renderer_vulkan.cpp
 +++ b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
 @@ -2,17 +2,20 @@
@@ -2282,7 +2282,7 @@ index 219d11c..bf4b197 100644
          if ((secondaryWindowEnabled && isSecondaryWindow) || (!secondaryWindowEnabled)) {
              Core::PerfStats::game_frames_updated = false;
              screenRendered = true;
-@@ -1174,15 +1206,119 @@ void RendererVulkan::SwapBuffers() {
+@@ -1174,15 +1206,120 @@ void RendererVulkan::SwapBuffers() {
          secondary_window->PollEvents();
      }
  #endif
@@ -2366,7 +2366,7 @@ index 219d11c..bf4b197 100644
 +             "split_upload={:.2f} split_surface={:.2f} split_other={:.2f} stencil_virtual={:.2f} "
 +             "stencil_dropped={:.2f} stencil_materialized={:.2f} stencil_splits={:.2f} "
 +             "trimmed={:.2f} trim_mpx={:.2f} trim_splits={:.2f} hoisted_uploads={:.2f} "
-+             "hoisted_inits={:.2f} held_chunks={:.2f}",
++             "hoisted_inits={:.2f} held_chunks={:.2f} desc_reused={:.1f}",
 +             rb_perf_frames, seconds > 0.0 ? frames / seconds : 0.0,
 +             Settings::values.resolution_factor.GetValue(), layout.width, layout.height,
 +             per_frame(c.passes), per_frame(c.folded), per_frame(c.flushed),
@@ -2393,7 +2393,8 @@ index 219d11c..bf4b197 100644
 +             per_frame(c.stencil_virtual), per_frame(c.stencil_dropped),
 +             per_frame(c.stencil_materialized), per_frame(c.stencil_splits),
 +             per_frame(c.trimmed), per_frame(c.trim_pixels) / 1e6, per_frame(c.trim_splits),
-+             per_frame(c.hoisted_uploads), per_frame(c.hoisted_inits), per_frame(c.held_chunks));
++             per_frame(c.hoisted_uploads), per_frame(c.hoisted_inits), per_frame(c.held_chunks),
++             per_frame(c.desc_reused));
 +    RewindBoxPerf::counters = {};
 +    rb_perf_frames = 0;
 +    rb_perf_frame_us.clear();
@@ -2403,7 +2404,7 @@ index 219d11c..bf4b197 100644
  void RendererVulkan::LimitFramesAheadOfGpu() {
      if (previous_game_frame_tick != 0) {
          scheduler.Wait(previous_game_frame_tick);
-@@ -1324,9 +1460,9 @@ void RendererVulkan::RenderScreenshotWithStagingCopy() {
+@@ -1324,9 +1461,9 @@ void RendererVulkan::RenderScreenshotWithStagingCopy() {
  
      // Destroy allocated resources
      vmaDestroyBuffer(instance.GetAllocator(), staging_buffer, allocation);
@@ -2414,7 +2415,7 @@ index 219d11c..bf4b197 100644
  }
  
  bool RendererVulkan::TryRenderScreenshotWithHostMemory() {
-@@ -1489,6 +1625,9 @@ bool RendererVulkan::TryRenderScreenshotWithHostMemory() {
+@@ -1489,6 +1626,9 @@ bool RendererVulkan::TryRenderScreenshotWithHostMemory() {
      // Image data has been copied directly to host memory
      device.destroyFramebuffer(frame.framebuffer);
      device.destroyImageView(frame.image_view);
@@ -2808,8 +2809,25 @@ index 3020f61..ba07f26 100644
      vk::Sampler linear_sampler;
      vk::Sampler nearest_sampler;
  
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.h b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
+index 0efcdc5..e123ae6 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.h
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
+@@ -54,6 +54,12 @@ public:
+         return descriptor_set;
+     }
+ 
++    /// RewindBox: binds again a set of `type` taken earlier for the current submission (its
++    /// descriptors are those the draw needs, RasterizerVulkan::CommitSet).
++    void Rebind(DescriptorHeapType type, vk::DescriptorSet set) {
++        bound_descriptor_sets[static_cast<u32>(type)] = set;
++    }
++
+     /// Sets the dynamic offset for the uniform buffer at binding
+     void UpdateRange(u8 binding, u32 offset) {
+         offsets[binding] = offset;
 diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
-index 6b753b8..4d6214d 100644
+index 6b753b8..755b66e 100644
 --- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 +++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 @@ -16,7 +16,9 @@
@@ -2996,7 +3014,7 @@ index 6b753b8..4d6214d 100644
  
      // Draw the vertex batch
      bool succeeded = true;
-@@ -651,6 +766,26 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -651,14 +766,33 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      return succeeded;
  }
  
@@ -3023,15 +3041,67 @@ index 6b753b8..4d6214d 100644
  void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
      using TextureType = Pica::TexturingRegs::TextureConfig::TextureType;
  
-@@ -702,6 +837,7 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
+     const auto pica_textures = regs.texturing.GetTextures();
+-    const bool use_cube_heap =
+-        pica_textures[0].enabled && pica_textures[0].config.type == TextureType::ShadowCube;
+-    const auto texture_set = pipeline_cache.Acquire(use_cube_heap ? DescriptorHeapType::Texture
+-                                                                  : DescriptorHeapType::Texture);
++    // RewindBox: the writes are collected, then bound by CommitSet (a new set, or the last one
++    // when it holds the same descriptors).
++    texture_writes.entries.clear();
+ 
+     for (u32 texture_index = 0; texture_index < pica_textures.size(); ++texture_index) {
+         const auto& texture = pica_textures[texture_index];
+@@ -670,11 +804,11 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
+             case TextureType::ShadowCube: {
+                 const Sampler& null_sampler = res_cache.GetSampler(VideoCore::NULL_SURFACE_CUBE_ID);
+                 if (instance.IsNullDescriptorSupported()) {
+-                    update_queue.AddImageSampler(texture_set, texture_index, 0, vk::ImageView{},
++                    texture_writes.Add(texture_index, 0, vk::ImageView{},
+                                                  null_sampler.Handle());
+                 } else {
+                     Surface& null_surface = res_cache.GetSurface(VideoCore::NULL_SURFACE_CUBE_ID);
+-                    update_queue.AddImageSampler(texture_set, texture_index, 0,
++                    texture_writes.Add(texture_index, 0,
+                                                  null_surface.ImageView(), null_sampler.Handle());
+                 }
+                 break;
+@@ -682,11 +816,11 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
+             default: {
+                 const Sampler& null_sampler = res_cache.GetSampler(VideoCore::NULL_SURFACE_ID);
+                 if (instance.IsNullDescriptorSupported()) {
+-                    update_queue.AddImageSampler(texture_set, texture_index, 0, vk::ImageView{},
++                    texture_writes.Add(texture_index, 0, vk::ImageView{},
+                                                  null_sampler.Handle());
+                 } else {
+                     Surface& null_surface = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
+-                    update_queue.AddImageSampler(texture_set, texture_index, 0,
++                    texture_writes.Add(texture_index, 0,
+                                                  null_surface.ImageView(), null_sampler.Handle());
+                 }
+                 break;
+@@ -702,16 +836,17 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
                  Surface& surface = res_cache.GetTextureSurface(texture);
                  Sampler& sampler = res_cache.GetSampler(texture.config);
                  surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
+-                update_queue.AddImageSampler(texture_set, texture_index, 0, surface.StorageView(),
 +                NoteBound(surface);
-                 update_queue.AddImageSampler(texture_set, texture_index, 0, surface.StorageView(),
++                texture_writes.Add(texture_index, 0, surface.StorageView(),
                                               sampler.Handle());
                  continue;
-@@ -722,6 +858,7 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
+             }
+             case TextureType::ShadowCube: {
+-                BindShadowCube(texture, texture_set);
++                BindShadowCube(texture);
+                 continue;
+             }
+             case TextureType::TextureCube: {
+-                BindTextureCube(texture, texture_set);
++                BindTextureCube(texture);
+                 continue;
+             }
+             default:
+@@ -722,11 +857,12 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
          // Bind the texture provided by the rasterizer cache
          Surface& surface = res_cache.GetTextureSurface(texture);
          Sampler& sampler = res_cache.GetSampler(texture.config);
@@ -3039,39 +3109,114 @@ index 6b753b8..4d6214d 100644
          const vk::ImageView color_view = framebuffer->ImageView(SurfaceType::Color);
          const bool is_feedback_loop = color_view == surface.FramebufferView();
          const vk::ImageView texture_view =
-@@ -736,6 +873,7 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
+             is_feedback_loop ? surface.CopyImageView() : surface.ImageView();
+-        update_queue.AddImageSampler(texture_set, texture_index, 0, texture_view, sampler.Handle());
++        texture_writes.Add(texture_index, 0, texture_view, sampler.Handle());
+     }
+ 
+     if ((pipeline_info.state.blending.rgb_blend_emulation ||
+@@ -734,9 +870,11 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
+         framebuffer->color_id) {
+         const Sampler& null_sampler = res_cache.GetSampler(VideoCore::NULL_SAMPLER_ID);
          Surface& color_surface = res_cache.GetSurface(framebuffer->color_id);
-         update_queue.AddImageSampler(texture_set, 3, 0, color_surface.CopyImageView(),
+-        update_queue.AddImageSampler(texture_set, 3, 0, color_surface.CopyImageView(),
++        texture_writes.Add(3, 0, color_surface.CopyImageView(),
                                       null_sampler.Handle());
 +        NoteBound(color_surface);
      }
++    CommitSet(DescriptorHeapType::Texture, texture_writes, last_texture_set);
  }
  
-@@ -761,6 +899,7 @@ void RasterizerVulkan::SyncUtilityTextures(const Framebuffer* framebuffer) {
+ void RasterizerVulkan::SyncUtilityTextures(const Framebuffer* framebuffer) {
+@@ -749,30 +887,53 @@ void RasterizerVulkan::SyncUtilityTextures(const Framebuffer* framebuffer) {
+         shadow_reading &= shadow_texture.enabled;
+     }
+ 
+-    const auto utility_set = pipeline_cache.Acquire(DescriptorHeapType::Utility);
++    utility_writes.entries.clear();
+ 
+     // Reading and writing are mutually exclusive
+     assert(!(shadow_writing && shadow_reading));
+ 
+     if (shadow_writing) {
+-        update_queue.AddStorageImage(utility_set, 0, framebuffer->ImageView(SurfaceType::Color));
++        utility_writes.AddStorage(0, framebuffer->ImageView(SurfaceType::Color));
+     } else if (shadow_reading) {
+         const u32 shadow_texture_unit = regs.lighting.config0.shadow_selector.Value();
          const auto shadow_texture = regs.texturing.GetTextures()[shadow_texture_unit];
          Surface& shadow_surface = res_cache.GetTextureSurface(shadow_texture);
-         update_queue.AddStorageImage(utility_set, 0, shadow_surface.StorageView());
+-        update_queue.AddStorageImage(utility_set, 0, shadow_surface.StorageView());
++        utility_writes.AddStorage(0, shadow_surface.StorageView());
 +        NoteBound(shadow_surface);
      } else {
          if (instance.IsNullDescriptorSupported()) {
-             update_queue.AddStorageImage(utility_set, 0, vk::ImageView{});
-@@ -789,6 +928,7 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
+-            update_queue.AddStorageImage(utility_set, 0, vk::ImageView{});
++            utility_writes.AddStorage(0, vk::ImageView{});
+         } else {
+             Surface& null_surface = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
+-            update_queue.AddStorageImage(utility_set, 0, null_surface.StorageView());
++            utility_writes.AddStorage(0, null_surface.StorageView());
++        }
++    }
++    CommitSet(DescriptorHeapType::Utility, utility_writes, last_utility_set);
++}
++
++void RasterizerVulkan::CommitSet(DescriptorHeapType type, const SetWrites& writes,
++                                 CachedSet& cached) {
++    const u64 tick = scheduler.CurrentTick();
++    if (cached.set && cached.tick == tick && cached.writes.entries == writes.entries) {
++        pipeline_cache.Rebind(type, cached.set);
++        RewindBoxPerf::counters.desc_reused++;
++        return;
++    }
++    const vk::DescriptorSet set = pipeline_cache.Acquire(type);
++    for (const SetWrites::Entry& entry : writes.entries) {
++        if (entry.storage) {
++            update_queue.AddStorageImage(set, entry.binding, entry.view);
++        } else {
++            update_queue.AddImageSampler(set, entry.binding, entry.array_index, entry.view,
++                                         entry.sampler);
+         }
+     }
++    cached.writes = writes;
++    cached.set = set;
++    cached.tick = tick;
+ }
+ 
+-void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConfig& texture,
+-                                      vk::DescriptorSet texture_set) {
++void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConfig& texture) {
+     using CubeFace = Pica::TexturingRegs::CubeFace;
+     auto info = Pica::Texture::TextureInfo::FromPicaRegister(texture.config, texture.format);
+     constexpr std::array faces = {
+@@ -789,13 +950,13 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
          const VideoCore::SurfaceId surface_id = res_cache.GetTextureSurface(info);
          Surface& surface = res_cache.GetSurface(surface_id);
          surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
+-        update_queue.AddImageSampler(texture_set, 0, binding, surface.StorageView(),
 +        NoteBound(surface);
-         update_queue.AddImageSampler(texture_set, 0, binding, surface.StorageView(),
++        texture_writes.Add(0, binding, surface.StorageView(),
                                       sampler.Handle());
      }
-@@ -812,6 +952,7 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
+ }
+ 
+-void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureConfig& texture,
+-                                       vk::DescriptorSet texture_set) {
++void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureConfig& texture) {
+     using CubeFace = Pica::TexturingRegs::CubeFace;
+     const VideoCore::TextureCubeConfig config = {
+         .px = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveX),
+@@ -811,7 +972,8 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
+ 
      Surface& surface = res_cache.GetTextureCube(config);
      Sampler& sampler = res_cache.GetSampler(texture.config);
-     update_queue.AddImageSampler(texture_set, 0, 0, surface.ImageView(), sampler.Handle());
+-    update_queue.AddImageSampler(texture_set, 0, 0, surface.ImageView(), sampler.Handle());
++    texture_writes.Add(0, 0, surface.ImageView(), sampler.Handle());
 +    NoteBound(surface);
  }
  
  void RasterizerVulkan::FlushAll() {
-@@ -836,6 +977,7 @@ void RasterizerVulkan::ClearAll(bool flush) {
+@@ -836,6 +998,7 @@ void RasterizerVulkan::ClearAll(bool flush) {
  }
  
  bool RasterizerVulkan::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
@@ -3079,7 +3224,7 @@ index 6b753b8..4d6214d 100644
      return res_cache.AccelerateDisplayTransfer(config);
  }
  
-@@ -844,6 +986,7 @@ bool RasterizerVulkan::AccelerateTextureCopy(const Pica::DisplayTransferConfig&
+@@ -844,6 +1007,7 @@ bool RasterizerVulkan::AccelerateTextureCopy(const Pica::DisplayTransferConfig&
  }
  
  bool RasterizerVulkan::AccelerateFill(const Pica::MemoryFillConfig& config) {
@@ -3087,7 +3232,7 @@ index 6b753b8..4d6214d 100644
      return res_cache.AccelerateFill(config);
  }
  
-@@ -873,6 +1016,9 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
+@@ -873,6 +1037,9 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
      Surface& src_surface = res_cache.GetSurface(src_surface_id);
      const u32 scaled_width = src_surface.GetScaledWidth();
      const u32 scaled_height = src_surface.GetScaledHeight();
@@ -3098,10 +3243,54 @@ index 6b753b8..4d6214d 100644
      screen_info.texcoords = Common::Rectangle<f32>(
          (float)src_rect.bottom / (float)scaled_height, (float)src_rect.left / (float)scaled_width,
 diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.h b/src/video_core/renderer_vulkan/vk_rasterizer.h
-index 3c7ebb5..88107ef 100644
+index 3c7ebb5..d9cc624 100644
 --- a/src/video_core/renderer_vulkan/vk_rasterizer.h
 +++ b/src/video_core/renderer_vulkan/vk_rasterizer.h
-@@ -115,6 +115,13 @@ private:
+@@ -81,12 +81,39 @@ private:
+     void SyncUtilityTextures(const Framebuffer* framebuffer);
+ 
+     /// Binds the PICA shadow cube required for shadow mapping
+-    void BindShadowCube(const Pica::TexturingRegs::FullTextureConfig& texture,
+-                        vk::DescriptorSet texture_set);
++    void BindShadowCube(const Pica::TexturingRegs::FullTextureConfig& texture);
+ 
+     /// Binds a texture cube to texture unit 0
+-    void BindTextureCube(const Pica::TexturingRegs::FullTextureConfig& texture,
+-                         vk::DescriptorSet texture_set);
++    void BindTextureCube(const Pica::TexturingRegs::FullTextureConfig& texture);
++
++    /// RewindBox: descriptor writes of the draw being prepared, for one descriptor set.
++    struct SetWrites {
++        struct Entry {
++            vk::ImageView view{};
++            vk::Sampler sampler{};
++            u8 binding{};
++            u8 array_index{};
++            bool storage{};
++            bool operator==(const Entry&) const = default;
++        };
++        boost::container::static_vector<Entry, 16> entries;
++        void Add(u8 binding, u8 array_index, vk::ImageView view, vk::Sampler sampler) {
++            entries.push_back(Entry{view, sampler, binding, array_index, false});
++        }
++        void AddStorage(u8 binding, vk::ImageView view) {
++            entries.push_back(Entry{view, {}, binding, 0, true});
++        }
++    };
++    /// RewindBox: the last set taken from a heap, its writes and the submission it belongs to.
++    struct CachedSet {
++        SetWrites writes;
++        vk::DescriptorSet set{};
++        u64 tick{};
++    };
++
++    /// RewindBox: binds a set holding `writes`: the cached one when it holds the same writes and
++    /// belongs to the current submission, a new one written with them otherwise.
++    void CommitSet(DescriptorHeapType type, const SetWrites& writes, CachedSet& cached);
+ 
+     /// Upload the uniform blocks to the uniform buffer object
+     void UploadUniforms(bool accelerate_draw);
+@@ -115,6 +142,13 @@ private:
      /// Creates the vertex layout struct used for software shader pipelines
      void MakeSoftwareVertexLayout();
  
@@ -3115,7 +3304,7 @@ index 3c7ebb5..88107ef 100644
  private:
      const Instance& instance;
      Scheduler& scheduler;
-@@ -143,6 +150,24 @@ private:
+@@ -143,6 +177,30 @@ private:
      u32 uniform_size_aligned_vs;
      u32 uniform_size_aligned_fs;
      bool async_shaders{false};
@@ -3134,6 +3323,12 @@ index 3c7ebb5..88107ef 100644
 +
 +    /// RewindBox: frames since the start (TickFrame), for Surface::stencil_write_frame.
 +    u64 frame_counter{1};
++
++    /// RewindBox: descriptor writes of the draw being prepared and the last set of each heap.
++    SetWrites texture_writes;
++    SetWrites utility_writes;
++    CachedSet last_texture_set;
++    CachedSet last_utility_set;
 +
 +    /// RewindBox: images bound by the draw being prepared (textures, shadow maps).
 +    boost::container::static_vector<vk::Image, 32> draw_bound;
@@ -3968,10 +4163,10 @@ index 8d6270d..39792fe 100644
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_rewindbox_perf.h b/src/video_core/renderer_vulkan/vk_rewindbox_perf.h
 new file mode 100644
-index 0000000..5b4be45
+index 0000000..324cc9c
 --- /dev/null
 +++ b/src/video_core/renderer_vulkan/vk_rewindbox_perf.h
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,135 @@
 +// Copyright 2026 RewindBox contributors
 +// Licensed under GPLv2 or any later version
 +// Refer to the misc/licenses/gplv2.txt file included.
@@ -4056,6 +4251,7 @@ index 0000000..5b4be45
 +    u64 hoisted_uploads{}; ///< uploads during a pass recorded in its prologue (pass kept open)
 +    u64 hoisted_inits{};   ///< new surfaces during a pass initialised in its prologue
 +    u64 held_chunks{};     ///< full command chunks held back while a prologue was open
++    u64 desc_reused{};     ///< draws binding again the last descriptor set of a heap (no writes)
 +};
 +
 +inline Counters counters;
