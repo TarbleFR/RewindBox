@@ -1,0 +1,69 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index fef07b4..4f0fd29 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2419,6 +2419,7 @@ enum { GP_MAX = 4096 };   // the largest timestamp heap Metal makes
+ typedef struct { char kind; uint16_t w, h; uint8_t nc, depth, loads; uint32_t draws, seg; uint64_t pass; uint32_t gm;
+     const char *render_source;
+     uint64_t cb, submission; uint8_t fx; uint16_t fx_pair; uint32_t in_w, in_h, out_w, out_h;
++    uint8_t entry, entry_full; char fs[20];   // RewindBox (patch 0692): a draw pass's entry class (1 + rb_draw_barriers.h RB_DBAR_*, 0 = not a draw pass) and whether a full barrier was encoded; its first draw's fragment shader
+ } gp_lab;   // gm：本编码器里绑原始内存池表的绘制 / 派发数（gmem_count_draw）
+ static uint64_t g_gmem_draws, g_gmem_draws_all, g_gmem_disp, g_gmem_disp_all;   // 原始内存池表动态占比（gmem_count_draw；提交线程独占）   // seg: the command buffer (segment) of the submission it is in
+ // Encoder samples grow up from zero. Pairs around MetalFX grow down from the end.
+@@ -2431,6 +2432,26 @@ static void ts_write(id e, char kind, MTLRenderStages after, id heap, NSUInteger
+ static __unsafe_unretained id g_gp_enc;   // the encoder g_gp_cur belongs to: gp_end of any other encoder (an upload batch's, through m4_end) leaves the label alone (11-06: it wrote a render pass's end into a compute encoder, NSInvalidArgumentException)
+ static gp_lab g_gp_lab[GP_MAX / 2]; static int g_gp_n, g_gp_cur = -1, g_gp_drop; static _Atomic int g_gp_state; static _Atomic uint64_t g_gp_rearm_frame = UINT64_MAX;   // state: 0 armed, 1 capturing, 2 report pending, 3 closed (frame ended)
+ static int gp_open(void); static long g_gp_f0 = -2, g_gp_f1; static uint64_t g_gp_frame;
++// RewindBox (patch 0692): what orders a captured draw pass after the one before, and which shader its first draw runs. IPA 859, Mario Kart World's two [gpuprof] frames
++//   (1682, 6362): 18 passes with six colour attachments (cube faces, 32x32 down to 1x1, one draw, six loads) cost 78-87 us each from 8x8 down (250-277 us throttled),
++//   back to back, 19-22 % of the frame's GPU time, while the frame's 64x64 passes of the same shape (six colours, six loads, one draw) cost 19-34 us: the floor is not
++//   their loads, stores or encoder, but the per-fragment work of their shader, one pass after the other. Whether the game orders them (a barrier between them: the next
++//   level reads the last) or only the relaxed end barrier does (rb_draw_barriers.h) decides whether anything could overlap; the line did not say. Diagnostic frames
++//   only (the label is written while a capture runs): entry=<class>[+full] fs=<key> at the end of each render pass line. Not measured on a device
++static inline void rb_gp_entry_note(id e, int entry, int full) {
++    if (g_gp_enc != e || g_gp_cur < 0 || atomic_load_explicit(&g_gp_state, memory_order_relaxed) != 1) return;
++    g_gp_lab[g_gp_cur].entry = (uint8_t)(1 + entry); g_gp_lab[g_gp_cur].entry_full = (uint8_t)(full != 0);
++}
++static const char *rb_gp_entry_name(int entry) {   // 1 + RB_DBAR_* (rb_draw_barrier_entry), 0: a pass that is not a draw pass (enc_r_begin: clear, resolve, present...)
++    switch (entry - 1) {
++    case RB_DBAR_RELAXED: return "relaxed";
++    case RB_DBAR_RELAXED_BITS: return "relaxed_after_game_barrier";
++    case RB_DBAR_BITS: return "full_game_barrier";
++    case RB_DBAR_WORK: return "full_after_other_work";
++    case RB_DBAR_MODE: return "full_mode";
++    default: return entry ? "unknown" : "not_a_draw_pass";
++    }
++}
+ static uint64_t g_stat_pass, g_stat_draw; static _Atomic uint64_t g_cur_frame; static uint32_t g_seg; static uint32_t g_gp_copies, g_gp_disp, g_gp_ubd;   // copies / dispatches encoded (for the compute encoders' labels)
+ static uint32_t g_rtw_w, g_rtw_h, g_rtw_fmt;   // 本窗口最大渲染目标（nvn_be_rt_window 读后清零）
+ // RewindBox (patch 0054): frames asked for at run time. A frame capture asks for the GPU time of every encoder of a few frames a little later (cap_end): the first frame not before
+@@ -2633,7 +2654,8 @@ static void gp_print(NSData *r, NSData *fx, int n, int dropped, gp_lab *lab, uin
+         if (!t0 || a < t0) t0 = a; if (b > t1) t1 = b;
+         if (l->kind == 'P' || l->kind == 'K') MLOG("[gpuprof] F%llu %4d %8.1f us geometry run %s, %u geometry draws, after pass %llu start %+.1f seg %u", (unsigned long long)frame, i, us,
+             l->kind == 'P' ? "captures (render)" : "geometry kernels + compaction (compute)", l->draws, (unsigned long long)l->pass, gp_delta_us(origin, a, tick_ns), l->seg);
+-        else if (l->kind == 'R') MLOG("[gpuprof] F%llu %4d %8.1f us render pass %llu %ux%u colors %u depth %u loads %u draws %u start %+.1f seg %u source=%s", (unsigned long long)frame, i, us, (unsigned long long)l->pass, l->w, l->h, l->nc, l->depth, l->loads, l->draws, gp_delta_us(origin, a, tick_ns), l->seg, l->render_source ?: "auxiliary");
++        else if (l->kind == 'R') MLOG("[gpuprof] F%llu %4d %8.1f us render pass %llu %ux%u colors %u depth %u loads %u draws %u start %+.1f seg %u source=%s entry=%s%s fs=%s", (unsigned long long)frame, i, us, (unsigned long long)l->pass, l->w, l->h, l->nc, l->depth, l->loads, l->draws, gp_delta_us(origin, a, tick_ns), l->seg, l->render_source ?: "auxiliary",
++                                      rb_gp_entry_name(l->entry), l->entry && l->entry_full ? "+full" : "", l->fs[0] ? l->fs : "-");   // RewindBox (patch 0692): entry, fs
+         else MLOG("[gpuprof] F%llu %4d %8.1f us compute / copy after pass %llu start %+.1f seg %u copies %u (uniform updates %u) dispatches %u", (unsigned long long)frame, i, us, (unsigned long long)l->pass, gp_delta_us(origin, a, tick_ns), l->seg, l->draws, l->h, l->w); }
+     for (int i = 0; i < n; i++) {
+         const gp_lab *pre = &lab[i];
+@@ -2726,7 +2748,9 @@ static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass_scoped(MTL4RenderPas
+     }
+     if (full) g_bar_full++; else g_bar_skip++;
+     g_game_barrier = 0;
+-    enc_r_table(e, g_vt, MTLRenderStageVertex); enc_r_table(e, g_ft, MTLRenderStageFragment); gp_begin(e, 'R', d); return e;
++    enc_r_table(e, g_vt, MTLRenderStageVertex); enc_r_table(e, g_ft, MTLRenderStageFragment); gp_begin(e, 'R', d);
++    rb_gp_entry_note(e, entry, full);   // RewindBox (patch 0692): diagnostic frames only
++    return e;
+ }
+ static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescriptor *d) {
+     return enc_r_begin_pass_scoped(d, 0, nil);
+@@ -28360,6 +28384,8 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+     fsig_draw((const void *)(uintptr_t)(fsig_shkey(pr->sh[0]) ^ fsig_shkey(pr->sh[3]) * 3 ^ fsig_shkey(pr->sh[4]) * 5), (const void *)(uintptr_t)fsig_shkey(pr->sh[1]),   // RewindBox (patch 0059): vertex, task and mesh stages / fragment stage
+               dw ? dw->ind : di->ind, dw ? dw->mdi_cnt : di->mdi_cnt, (uint32_t)(dw ? dw->count : di->count), (uint32_t)(dw ? dw->instances : di->instances), g_mtk.on, !dw, dw ? dw->mdi_i : di->mdi_i);   // RewindBox (patch 0067): !dw, an indexed draw; its place in a multi-draw
+     if (enc_label_on() && !g_el_draws++ && pr->sh[1]) { memcpy(g_el_key, pr->sh[1]->key, 8); g_el_key[8] = 0; }
++    if (__builtin_expect(atomic_load_explicit(&g_gp_state, memory_order_relaxed) == 1, 0) && g_gp_cur >= 0 && g_gp_enc == g_enc && !g_gp_lab[g_gp_cur].fs[0] && pr->sh[1]) {   // RewindBox (patch 0692): a captured pass's first draw (gpuprof frames only)
++        memcpy(g_gp_lab[g_gp_cur].fs, pr->sh[1]->key, sizeof g_gp_lab[0].fs - 1); g_gp_lab[g_gp_cur].fs[sizeof g_gp_lab[0].fs - 1] = 0; }
+     if (passdump()) {   // Characteristics of a render pass's first draw (to judge whether the load can be omitted: full screen, no blending, writes all channels, does not depend on depth); with DM_NVN_PASSDUMP_ALL every draw is recorded
+         static uint64_t last_pass = ~0ull; static int all = -1; if (all < 0) all = getenv("DM_NVN_PASSDUMP_ALL") != NULL;
+         if (all || g_kd_force || cap_all()) PD("d %llu bv=%d bi=%d first=%d vs=%s fs=%s vc=%d inst=%d blend=%#x b0=%#llx dt=%d dw=%d df=%d cull=%d st=%d sf=%d,%d sop=%d,%d,%d/%d,%d,%d smask=%#x,%#x/%#x,%#x sref=%#x,%#x ib=%#llx it=%d cmask=%#x b1=%#llx b2=%#llx b3=%#llx po=%d/%g,%g,%g dc=%d", g_stat_pass, di ? di->base_vertex : 0, di ? di->base_instance : 0, dw ? dw->first : 0, pr->sh[0] ? pr->sh[0]->key : "-", pr->sh[1] ? pr->sh[1]->key : "-",

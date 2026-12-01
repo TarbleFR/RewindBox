@@ -43,6 +43,9 @@ typedef int (*s2a_rb_guest_benchmark_fn)(int command, const char *metadata_json,
 typedef int (*s2a_rb_guest_set_frame_interp_fn)(int on);
 // patch 0419: 1 fluid (non-blocking render pipelines), 0 strict (synchronous wait); 0 = in effect from the next frame
 typedef int (*s2a_rb_guest_set_fluid_pso_fn)(int on);
+// engine rb_fg_host.inc (frame generation, round 2): the display rate during play, 0 Automatic, 1 60 Hz, 2 120 Hz; 0 = taken from now on,
+// -1 = this session does not follow it (frame generation not on, or the rules of before): S2A_RB_DISPLAY_RATE at the next start
+typedef int (*s2a_rb_guest_set_display_rate_fn)(int mode);
 
 #define S2A_RB_GUEST_CONFIGURE "s2a_rb_guest_configure"
 #define S2A_RB_GUEST_MAKE_VIEW_CONTROLLER "s2a_rb_guest_make_view_controller"
@@ -55,6 +58,7 @@ typedef int (*s2a_rb_guest_set_fluid_pso_fn)(int on);
 #define S2A_RB_GUEST_BENCHMARK "s2a_rb_guest_benchmark"           // patch 0171: status/start/end/invalidate
 #define S2A_RB_GUEST_SET_FRAME_INTERP "s2a_rb_guest_set_frame_interp"   // patch 0345/0421: absent in engines before it
 #define S2A_RB_GUEST_SET_FLUID_PSO "s2a_rb_guest_set_fluid_pso"         // patch 0419: absent in engines before it
+#define S2A_RB_GUEST_SET_DISPLAY_RATE "s2a_rb_guest_set_display_rate"   // engine rb_fg_host.inc: absent in engines before it
 
 // The title profile is processed on the host work queue before game start. GPU
 // status comes from strict probes in the game's own NVN renderer.

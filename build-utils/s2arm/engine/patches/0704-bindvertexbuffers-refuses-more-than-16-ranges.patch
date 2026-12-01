@@ -1,0 +1,17 @@
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index bb64cea..de4950f 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -2545,7 +2545,11 @@ static inline __attribute__((always_inline)) void bind_vbuf_one(NVNcommandBuffer
+ }
+ NVN(nvnCommandBufferBindVertexBuffers, void, NVNcommandBuffer *c, int first, int n, const NVNbufferRange *rg) {
+     if (n == 1 && first <= 15 && rg[0].size <= UINT32_MAX && ((const cmd_seg_t *)c)->rb_vb_one) { bind_vbuf_one(c, first, GA(rg[0].address), rg[0].size); return; }   // RewindBox (patch 0702)
+-    if (n < 0 || first + n > 16) { LOG("【红】 BindVertexBuffers first=%d n=%d", first, n); return; }
++    // RewindBox (patch 0704): more than 16 ranges are refused whatever the first slot. `first + n > 16` let n past 16 through when first was negative (first -3,
++    //   n 17: 14), and the copy below wrote past rc[16] on the stack (AddressSanitizer: stack-buffer-overflow, found by the held-out check of patch 0702); first + n
++    //   could also overflow. A call with n up to 16 passes or is refused as before; the replay skips slots outside 0-15 as it did (state_op). No device figure (no
++    //   game was seen doing it): a robustness fix. No switch: the calls it refuses wrote out of bounds
++    if (n < 0 || n > 16 || first > 16 - n) { LOG("【红】 BindVertexBuffers first=%d n=%d", first, n); return; }
+     NVNbufferRange rc[16]; for (int i = 0; i < n; i++) rc[i] = (NVNbufferRange){GA(rg[i].address), rg[i].size}; rg = rc;
+     // Recording runs before QueueSubmitCommands. GA above translates either
+     // guest address representation. The worker rechecks the actual file mapping.

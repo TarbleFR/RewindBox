@@ -1,12 +1,14 @@
 /// User settings of the Switch 2 (S2Arm) engine, stored by the native host and read and written through
 /// `getSettings` / `setSettings` of the `neostation/s2arm_internal` channel. All of them take effect at the next game start
-/// (the in-game menu also changes the frame-rate limit and frame generation during play).
+/// (the in-game menu also changes the frame-rate limit, frame generation and the display rate during play).
 class S2ArmSettings {
   const S2ArmSettings({
     this.resolutionScale = '1',
     this.antiAliasing = 'None',
     this.scalingFilter = 'Bilinear',
     this.frameRateLimit = '0',
+    this.frameGeneration = true,
+    this.displayRate = 'auto',
     this.frameInterpolation = false,
     this.frameInterpolationAll = false,
     this.shadowQuality = '1',
@@ -27,6 +29,10 @@ class S2ArmSettings {
   static const List<String> pipelineModes = <String>['fluid', 'strict'];
   static const List<String> performanceProfiles = <String>['balanced', 'performance', 'thermalDrs'];
 
+  /// The display rate frame generation presents on (engine S2A_RB_DISPLAY_RATE): 'auto' (the engine picks 60 or 120 Hz from the native rate, the
+  /// screen, the thermal state and Low Power Mode), '60' or '120'. Independent of the game's speed and of [frameRateLimit].
+  static const List<String> displayRates = <String>['auto', '60', '120'];
+
   /// '0' means no limit.
   // No 30 (engine patch 0319): a 30 stored by an earlier build reads as no limit.
   static const List<String> frameRateLimits = <String>['60', '120', '0'];
@@ -43,11 +49,24 @@ class S2ArmSettings {
   final String scalingFilter;
   final String frameRateLimit;
 
-  /// Frame generation (engine patch 0345, MetalFX frame interpolation, iOS 26): 60 frames per second on screen for games
-  /// that ask for 30 or less. Off by default.
+  /// Frame generation for every game (engine rb_fg.h, MetalFX frame interpolation, iOS 26): one generated frame between two native ones when
+  /// twice the game's measured rate fits the display and the game keeps its own target cadence (the present interval it declares): 20 -> 40 and
+  /// 30 -> 60 at 60 Hz, 60 -> 120 at 120 Hz. A game at 25 or 40 a second is under any such target (they are generated only with the engine's
+  /// S2A_RB_FG_SPEED=0). Suspended when the GPU, heat or memory leave no room or the game falls under its target; a slowdown of a few percent
+  /// that generation itself causes can go unseen (the engine leaves at 94 % of the target). On by default (engine S2A_RB_FI). It replaces [frameInterpolation] and [frameInterpolationAll], whose stored values stay
+  /// readable but no longer decide anything: their old default (off) was copied into every game profile, so a stored "off" is not a choice.
+  final bool frameGeneration;
+
+  /// See [displayRates].
+  final String displayRate;
+
+  /// Legacy (engine patch 0345): frame generation for games that declare 30 fps or less. Kept so that stored maps and game profiles stay
+  /// valid; no longer shown, so this page cannot change it. The bridge gives it to the engine (S2A_RB_FI) only under the engine's global
+  /// switch S2A_RB_FG=0, the rules of before, where the in-game switch turns it on and off; otherwise [frameGeneration] decides.
   final bool frameInterpolation;
 
-  /// Adaptive frame generation for all games running below ~42 FPS (engine patch 0421). Off by default.
+  /// Legacy (engine patch 0421): adaptive frame generation. Kept for the same reason; the engine reads it (S2A_RB_FI_ALL) only under its
+  /// global switch S2A_RB_FG=0, the rules of before.
   final bool frameInterpolationAll;
 
   /// Shadow map resolution scale (engine patch 0421): '1' (native), '0.75', or '0.5'.
@@ -81,6 +100,8 @@ class S2ArmSettings {
       antiAliasing: pick('antiAliasing', antiAliasingModes, defaults.antiAliasing),
       scalingFilter: pick('scalingFilter', scalingFilters, defaults.scalingFilter),
       frameRateLimit: pick('frameRateLimit', frameRateLimits, defaults.frameRateLimit),
+      frameGeneration: flag('frameGeneration', defaults.frameGeneration),
+      displayRate: pick('displayRate', displayRates, defaults.displayRate),
       frameInterpolation: flag('frameInterpolation', defaults.frameInterpolation),
       frameInterpolationAll: flag('frameInterpolationAll', defaults.frameInterpolationAll),
       shadowQuality: pick('shadowQuality', shadowQualities, defaults.shadowQuality),
@@ -98,6 +119,8 @@ class S2ArmSettings {
     'antiAliasing': antiAliasing,
     'scalingFilter': scalingFilter,
     'frameRateLimit': frameRateLimit,
+    'frameGeneration': frameGeneration,
+    'displayRate': displayRate,
     'frameInterpolation': frameInterpolation,
     'frameInterpolationAll': frameInterpolationAll,
     'shadowQuality': shadowQuality,
@@ -114,6 +137,8 @@ class S2ArmSettings {
     String? antiAliasing,
     String? scalingFilter,
     String? frameRateLimit,
+    bool? frameGeneration,
+    String? displayRate,
     bool? frameInterpolation,
     bool? frameInterpolationAll,
     String? shadowQuality,
@@ -128,6 +153,8 @@ class S2ArmSettings {
     antiAliasing: antiAliasing ?? this.antiAliasing,
     scalingFilter: scalingFilter ?? this.scalingFilter,
     frameRateLimit: frameRateLimit ?? this.frameRateLimit,
+    frameGeneration: frameGeneration ?? this.frameGeneration,
+    displayRate: displayRate ?? this.displayRate,
     frameInterpolation: frameInterpolation ?? this.frameInterpolation,
     frameInterpolationAll: frameInterpolationAll ?? this.frameInterpolationAll,
     shadowQuality: shadowQuality ?? this.shadowQuality,
@@ -146,6 +173,8 @@ class S2ArmSettings {
       other.antiAliasing == antiAliasing &&
       other.scalingFilter == scalingFilter &&
       other.frameRateLimit == frameRateLimit &&
+      other.frameGeneration == frameGeneration &&
+      other.displayRate == displayRate &&
       other.frameInterpolation == frameInterpolation &&
       other.frameInterpolationAll == frameInterpolationAll &&
       other.shadowQuality == shadowQuality &&
@@ -158,7 +187,7 @@ class S2ArmSettings {
 
   @override
   int get hashCode => Object.hash(
-    resolutionScale, antiAliasing, scalingFilter, frameRateLimit, frameInterpolation, frameInterpolationAll,
+    resolutionScale, antiAliasing, scalingFilter, frameRateLimit, frameGeneration, displayRate, frameInterpolation, frameInterpolationAll,
     shadowQuality, pipelineMode, performanceProfile, docked, widescreen, performanceOverlay, gameLanguage,
   );
 }

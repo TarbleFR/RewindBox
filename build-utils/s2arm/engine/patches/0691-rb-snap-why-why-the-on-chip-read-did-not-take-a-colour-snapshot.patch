@@ -1,0 +1,279 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 7999686..fef07b4 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -25365,6 +25365,22 @@ static id<MTLTexture> fbc_copy(id<MTLTexture> t) {   // 同形私有纹理，拷
+     d.usage = MTLTextureUsageShaderRead; d.storageMode = MTLStorageModePrivate; id<MTLTexture> c = [g_dev newTextureWithDescriptor:d]; if (!c) return nil;
+     enc_b_copy_texture(blit(), t, 0, 0, MTLOriginMake(0, 0, 0), MTLSizeMake(t.width, t.height, 1), c, 0, 0, MTLOriginMake(0, 0, 0)); return c;
+ }
++#include "rb_fb_dirty.h"   // RewindBox (patch 0691): the ⑤ refusal names (rb_fbt_name, rb_fb_untried), before fb_tile_try; patch 0324 includes it again below
++// RewindBox (patch 0691): why the colour snapshots (④) and the cold depth copies were made (rb_fb_dirty.h rb_fbt_name / rb_fb_untried, rb_dsnap_rule.h
++//   rb_dsnap_same_texture_slot, where the device figures are). g_rb_fbt_why: the first failing proof of the last ⑤ attempt, or why none was made (set by fb_prepare_
++//   before the attempts); g_rb_snapw: fresh colour snapshots by that reason; cold / same: cold depth copies, and those a valid slot of the same texture and storage
++//   could have served (submit thread; read by fb_report's [rb-snap-why] line). Observation only. Not measured on a device. S2A_RB_SNAP_WHY=0: nothing counted, no line
++static _Atomic int g_rb_snap_why_option; static int g_rb_fbt_why = RB_FBT_N; static uint64_t g_rb_snapw[RB_FBT_N], g_rb_snapw_cold, g_rb_snapw_same; static unsigned g_rb_snapw_logged;
++static int rb_snap_why_on(void) { return rb_pacing_setting(&g_rb_snap_why_option, "S2A_RB_SNAP_WHY"); }
++static int rb_fbt_no(int why) { g_rb_fbt_why = why; return 0; }   // a refusal of fb_tile_try, named
++static void rb_snapw_colour(NvShader *fs, int reg, int k, id<MTLTexture> base) {   // a fresh colour snapshot (fb_prepare_ ④), by the reason ⑤ did not take its draw
++    if (!rb_snap_why_on()) return;
++    const int why = g_rb_fbt_why >= 0 && g_rb_fbt_why < RB_FBT_N ? g_rb_fbt_why : RB_FBT_STATE;
++    g_rb_snapw[why]++;
++    if (!(g_rb_snapw_logged >> why & 1u)) { g_rb_snapw_logged |= 1u << why;
++        MLOG("[rb-snap-why] first colour snapshot the on-chip read did not take (%s): frame %llu shader %s slot %d attachment %d %lux%lu format %lu", rb_fbt_name(why),
++             (unsigned long long)atomic_load(&g_cur_frame), fs->key, reg, k, (unsigned long)base.width, (unsigned long)base.height, (unsigned long)base.pixelFormat); }
++}
+ static struct { int on; int fx[32]; uint8_t fbmask, lmap[8]; id<MTLFunction> fn; } g_fbt;   // 本笔的片上读取方案（fb_prepare 定，draw 取管线时用，下一笔清）
+ static int fb_tile_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_FB_TILE"); v = !(e && !strcmp(e, "0")); if (!v) MLOG("same-pass feedback sampling: on-chip read off (DM_NVN_FB_TILE=0)"); } return v; }
+ // 颜色格式的分量数（只认能当附件的常见单 / 双 / 三分量格式；其余按 4，即「缺的分量」为空、只认恒等）
+@@ -25390,33 +25406,39 @@ static int swz_ident_for(MTLPixelFormat f, MTLTextureSwizzleChannels s) {
+ }
+ static int fb_tile_try(NvProg *pr, NvShader *fs, int k, int reg, id<MTLTexture> tv, int pre) {   // pre：遍还没开（开遍前定，调用方让这一槽开遍时载入）
+     NvShader *vs = pr->sh[0];
+-    if (!fb_tile_on() || (pre ? g_enc != nil : !g_enc) || !vs || !fs->rf.nfo || k < 0 || k >= 8) return 0;
+-    if (fs->rf.fc_mixed[reg >> 6] >> (reg & 63) & 1) return 0;   // 同一张纹理还有别的读法（如读邻像素）：只能结束遍
++    // RewindBox (patch 0691): each refusal names its proof (rb_fbt_no, for [rb-snap-why]); the conditions, their order and the results are those of before
++    if (!fb_tile_on()) return rb_fbt_no(RB_FBT_OFF);
++    if ((pre ? g_enc != nil : !g_enc) || k < 0 || k >= 8) return rb_fbt_no(RB_FBT_STATE);
++    if (!vs) return rb_fbt_no(RB_FBT_NO_VERTEX);
++    if (!fs->rf.nfo) return rb_fbt_no(RB_FBT_NO_OUTPUT);
++    if (fs->rf.fc_mixed[reg >> 6] >> (reg & 63) & 1) return rb_fbt_no(RB_FBT_MIXED);   // 同一张纹理还有别的读法（如读邻像素）：只能结束遍
+     int fx[32]; memcpy(fx, g_fbt.on ? g_fbt.fx : (int[32]){[0 ... 31] = -1}, sizeof fx); int any = 0;
+     for (int c = 0; c < fs->rf.nfc; c++) if (fs->rf.fc_reg[c] == reg) {
+-        if (!(fs->rf.fc_proj >> c & 1) || !scr_proof(pr, vs, fs->rf.fc_locn[c], 1)) return 0;
++        if (!(fs->rf.fc_proj >> c & 1)) return rb_fbt_no(RB_FBT_NOT_PROJECTED);
++        if (!scr_proof(pr, vs, fs->rf.fc_locn[c], 1)) return rb_fbt_no(RB_FBT_NOT_OWN_PIXEL);
+         fx[c] = k; any = 1; }
+-    if (!any) return 0;
++    if (!any) return rb_fbt_no(RB_FBT_NO_FETCH);
+     uint64_t s_; int lv, sl; rt_sub(&R.rt, k, &s_, &lv, &sl);
+-    if (lv || sl || !R.rt.color[k]) return 0;
++    if (lv || sl || !R.rt.color[k]) return rb_fbt_no(RB_FBT_SUBRESOURCE);
+     if (pre) {   // 遍的画布还没定：要求本遍每个附件游戏尺寸都与它相同（画布 = 它），且不放宽（放宽会改画布）
+         uint32_t w0 = MAX(R.rt.color[k]->d.width, 1u), h0 = MAX(R.rt.color[k]->d.height, 1u);
+-        if (g_wd > 0) return 0;
+-        for (int i = 0; i < R.rt.n && i < 8; i++) if (R.rt.color[i] && (MAX(R.rt.color[i]->d.width, 1u) != w0 || MAX(R.rt.color[i]->d.height, 1u) != h0)) return 0;
+-        if (R.rt.depth && (MAX(R.rt.depth->d.width, 1u) != w0 || MAX(R.rt.depth->d.height, 1u) != h0)) return 0;
+-    } else if (MAX(R.rt.color[k]->d.width, 1u) != g_pass.cw || MAX(R.rt.color[k]->d.height, 1u) != g_pass.ch) return 0;
++        if (g_wd > 0) return rb_fbt_no(RB_FBT_WIDEN);
++        for (int i = 0; i < R.rt.n && i < 8; i++) if (R.rt.color[i] && (MAX(R.rt.color[i]->d.width, 1u) != w0 || MAX(R.rt.color[i]->d.height, 1u) != h0)) return rb_fbt_no(RB_FBT_CANVAS);
++        if (R.rt.depth && (MAX(R.rt.depth->d.width, 1u) != w0 || MAX(R.rt.depth->d.height, 1u) != h0)) return rb_fbt_no(RB_FBT_CANVAS);
++    } else if (MAX(R.rt.color[k]->d.width, 1u) != g_pass.cw || MAX(R.rt.color[k]->d.height, 1u) != g_pass.ch) return rb_fbt_no(RB_FBT_CANVAS);
+     {   // 采样的视图必须就是附件本身（同 fz_p2_draw：起始级 / 层 0、单级、格式同附件实际格式、通道顺序恒等、单采样）
+         uint32_t apf_ = tv.parentTexture ? (uint32_t)tv.parentTexture.pixelFormat : (uint32_t)tv.pixelFormat; uint8_t swz_[4];
+-        if (R.rt.has_cview[k] && R.rt.cview[k].set_format && !(nvn_fmt_to_mtl(R.rt.cview[k].format, &apf_, swz_) && apf_)) return 0;
++        if (R.rt.has_cview[k] && R.rt.cview[k].set_format && !(nvn_fmt_to_mtl(R.rt.cview[k].format, &apf_, swz_) && apf_)) return rb_fbt_no(RB_FBT_VIEW_FORMAT);
+         MTLTextureSwizzleChannels tsw = tv.swizzle;
+-        if (!swz_ident_for(tv.pixelFormat, tsw)) return 0;   // 恒等，或只在格式缺的分量上补 0 / 0 / 1（见 swz_ident_for）
+-        if ((tv.parentTexture && (tv.parentRelativeLevel || tv.parentRelativeSlice)) || tv.pixelFormat != (MTLPixelFormat)apf_ || tv.mipmapLevelCount != 1 || tv.sampleCount != 1) return 0; }
++        if (!swz_ident_for(tv.pixelFormat, tsw)) return rb_fbt_no(RB_FBT_VIEW_SWIZZLE);   // 恒等，或只在格式缺的分量上补 0 / 0 / 1（见 swz_ident_for）
++        if ((tv.parentTexture && (tv.parentRelativeLevel || tv.parentRelativeSlice)) || tv.pixelFormat != (MTLPixelFormat)apf_ || tv.mipmapLevelCount != 1 || tv.sampleCount != 1) return rb_fbt_no(RB_FBT_VIEW); }
+     uint8_t fbmask = (uint8_t)((g_fbt.on ? g_fbt.fbmask : 0) | (1u << k)), lmap[8]; memset(lmap, 0xff, 8);
+     for (int c = 0; c < 8; c++) if (fs->rf.color_mask >> c & 1) lmap[c] = (uint8_t)c;   // 输出不搬位置：第 c 个颜色写附件 c
+     id<MTLFunction> fn = bf_fn(fs, fx, fbmask, lmap);
+-    if (!fn) return 0;
+-    if (pre && fbc_limit()) return 0;   // 双画检查要开着的遍：遍未开的这一笔照 ④
++    if (!fn) return rb_fbt_no(RB_FBT_SPECIALIZE);
++    if (pre && fbc_limit()) return rb_fbt_no(RB_FBT_CHECK);   // 双画检查要开着的遍：遍未开的这一笔照 ④
+     if (fbc_limit() && !g_fbc.forcing) {   // 双画检查：这一笔先按老路（③）画，⑤ 留到 draw_top 里第二遍
++        g_rb_fbt_why = RB_FBT_CHECK;   // RewindBox (patch 0691): every return 0 below
+         uint64_t fr = atomic_load(&g_cur_frame); if (fr != g_fbc.frame) { g_fbc.frame = fr; g_fbc.quota = 0; }
+         if (g_fbc.pending || g_fbt.on || g_fbc.quota >= (uint64_t)fbc_limit()) { g_fbc.pending = 0; return 0; }   // 多命中 / 超额：不比，照老路
+         rb_rp_end_at(__func__, __LINE__); g_fbc.n = 0;
+@@ -25507,6 +25529,16 @@ static void fb_report(uint64_t frame) {   // every 300 frames: hits per layer an
+     MLOG("same-pass feedback sampling up to frame %llu: %llu draws sampled their own pass's attachment: ① narrowed view %llu, ② read memory as it was %llu, ③ pass ended first %llu, ④ snapshot %llu (%.1f MB copied), ⑤ read on-chip, pass kept %llu (of them before the pass drew the slot, read as loaded %llu; widen push dropped on %llu)",
+          (unsigned long long)frame, (unsigned long long)(g_fb_hits - h0), (unsigned long long)(g_fb_l1 - a0), (unsigned long long)(g_fb_l2 - b0), (unsigned long long)(g_fb_l3 - c0),
+          (unsigned long long)(g_fb_count - d0), (g_fb_bytes - y0) / 1048576.0, (unsigned long long)(g_fb_l5 - e0), (unsigned long long)(g_fb_l5ld - f0), (unsigned long long)g_fb_l5_unpush);
++    {   // RewindBox (patch 0691): the colour snapshots of this window by why the on-chip read did not take them, and the cold depth copies
++        static uint64_t sw0[RB_FBT_N], sc0, ss0;
++        char sb[640]; size_t so = 0; uint64_t colour = 0; sb[0] = 0;
++        for (int i = 0; i < RB_FBT_N; i++) { const uint64_t n = g_rb_snapw[i] - sw0[i]; colour += n;
++            if (n && so < sizeof sb) { int w = snprintf(sb + so, sizeof sb - so, " %s:%llu", rb_fbt_name(i), (unsigned long long)n); if (w > 0) so += (size_t)w; } }
++        if (rb_snap_why_on() && (colour || g_rb_snapw_cold != sc0))
++            MLOG("[rb-snap-why] frame=%llu colour_snapshots=%llu by_on_chip_refusal=%s depth_cold_copies=%llu of_them_a_valid_copy_of_the_same_texture_storage=%llu (S2A_RB_SNAP_WHY; patch 0691)",
++                 (unsigned long long)frame, (unsigned long long)colour, so ? sb + 1 : "-", (unsigned long long)(g_rb_snapw_cold - sc0), (unsigned long long)(g_rb_snapw_same - ss0));
++        memcpy(sw0, g_rb_snapw, sizeof sw0); sc0 = g_rb_snapw_cold; ss0 = g_rb_snapw_same;
++    }
+     static uint64_t direct0, named0, other0;
+     if (rb_fb_direct_snap_on() && (named0 != g_fb_named_snap || other0 != g_fb_other_snap)) {
+         MLOG("RewindBox (patch 0107): colour feedback up to frame %llu: reused base %llu, per-game copy rules %llu, other colour copies %llu",
+@@ -25876,6 +25908,7 @@ static void rb_reuse_session_reset(void) {
+     atomic_store(&g_rb_dsnap_why_option, 0);
+     atomic_store(&g_rb_dsnap_disp_option, 0); g_rb_dsnap_disp_pending = 0;   // RewindBox (patch 0662)
+     atomic_store(&g_rb_dsnap_wait_option, 0);   // RewindBox (patch 0690)
++    atomic_store(&g_rb_snap_why_option, 0);   // RewindBox (patch 0691)
+     rb_fit_snap_reset();   // RewindBox (patch 0424)
+     atomic_store(&g_rb_fit_snap_retire, 0); g_rb_fit_snap_retired = 0;   // RewindBox (patch 0608)
+     snp_pool_t *sp[2] = {&g_snp_depth, &g_snp_color};
+@@ -25928,6 +25961,14 @@ static void rb_dsnap_wait_note(const sync_t *s) {
+     dsnap_flush_after();
+     g_rb_dsnap_wait_keep++; if (dsnap_bits()) g_rb_dsnap_wait_kept++;
+ }
++// RewindBox (patch 0691): a cold depth copy (fb_prepare_, before its storage is taken): counted, and whether a valid slot of the same Metal texture, subresource
++//   and storage range, with no serial-table move since, could have served it (rb_dsnap_rule.h rb_dsnap_same_texture_slot). Observation only
++static void rb_snapw_cold(uint64_t ser, id<MTLTexture> base, NSUInteger tl, NSUInteger ts, NSUInteger nl, int want_st, uint64_t cur_ser_mut) {
++    if (!rb_snap_why_on() || !R.rt.depth) return;
++    const uint64_t lo = R.rt.depth->mem && R.rt.depth->L.size ? (uint64_t)(uintptr_t)R.rt.depth->mem : 0, hi = lo ? lo + R.rt.depth->L.size : 0;   // as the copy publishes its slot
++    g_rb_snapw_cold++;
++    if (rb_dsnap_same_texture_slot(g_dsnap.m, ser, (uintptr_t)(__bridge const void *)base, (uint32_t)tl, (uint32_t)ts, (uint32_t)nl, want_st, lo, hi, cur_ser_mut) >= 0) g_rb_snapw_same++;
++}
+ static _Atomic int g_rb_fb_negative_option;
+ static uint64_t g_rb_fb_negative_hits, g_rb_fb_negative_proofs;
+ // RewindBox (patch 0630, from upstream S2Arm 16b0cd3c1, its issue #674): the fragment shader's 3D texture slots that hold a 2D / 2D array texture get a
+@@ -26160,6 +26201,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+                 }
+             }
+             const unsigned rb_dsw = rb_dsnap_why_on() ? dsnap_miss_why(ser, (uintptr_t)(__bridge const void *)base, (uint32_t)tl, (uint32_t)ts, (uint32_t)nl, want_st, cur_ser_mut) : RB_DSW_OTHER;   // RewindBox (patch 0654)
++            if (rb_dsw == RB_DSW_COLD) rb_snapw_cold(ser, base, tl, ts, nl, want_st, cur_ser_mut);   // RewindBox (patch 0691): observation only
+             const uint64_t rb_dsw_oob_at = atomic_load_explicit(&g_rb_tex_oob, memory_order_acquire);   // RewindBox (patch 0655): a write after this makes the copy old
+             const int rb_pub_scoped = rb_dsnap_scoped_on(); uint64_t rb_pub_gen = 0, rb_pub_add = 0, rb_pub_loc = 0, rb_pub_bucket = 0;   // RewindBox (patch 0656): one locked
+             if (rb_pub_scoped) rb_dsnap_counts(ser, &rb_pub_gen, &rb_pub_add, &rb_pub_loc, &rb_pub_bucket);   //   read before the copy is encoded, its ser_mut with it
+@@ -26298,6 +26340,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+             //   - the pass is not open yet (the first draw of the pass): it is opened with this slot loaded (g_fb_want_load; no don't-care load, no covered-load skip), the tile is memory.
+             //   The last two used to go to ④ (#307 Breath of the Wild: the first self-sampling draw of each pass copied a 1600x900 attachment, ~8 copies / ~50 MB a frame; iPhone
+             //   energy per frame +5-26% when hot). Reading the tile costs one load instead of a copy, a snapshot and its sampling, and the pass is not split
++            g_rb_fbt_why = rb_fb_untried(listed, g_enc != nil, g_fb_dirty[k], g_fb_loaded >> k & 1, g_defer_replaying || g_defer_natq || g_fz.active);   // RewindBox (patch 0691): why no attempt below runs, else its refusal
+             if (!listed && g_fb_dirty[k] && g_enc && fb_tile_try(pr, fs, k, b->reg, t, 0)) { PD("N %llu same-pass feedback sampling: attachment %d ser=%llu was drawn in this pass; this draw reads it on-chip (slot %d), the pass stays open", g_stat_pass, k, (unsigned long long)ser, b->reg); continue; }
+             if (!listed && !g_fb_dirty[k] && g_enc && (g_fb_loaded >> k & 1) && fb_tile_try(pr, fs, k, b->reg, t, 0)) { g_fb_l5ld++; PD("N %llu same-pass feedback sampling: attachment %d ser=%llu was loaded and not yet drawn in this pass; this draw reads it on-chip (slot %d)", g_stat_pass, k, (unsigned long long)ser, b->reg); continue; }
+             //   (not with a deferred replay pending: it runs other draws' fb_prepare after the pass opens; not inside a pass merge)
+@@ -26330,7 +26373,8 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+                     NSUInteger w = mip_extent(base.width, tl + l), h = mip_extent(base.height, tl + l);
+                     for (NSUInteger s = 0; s < nsh; s++) enc_b_copy_texture(e, base, ts + s, tl + l, MTLOriginMake(0, 0, 0), MTLSizeMake(w, h, 1), snap, s, l, MTLOriginMake(0, 0, 0));
+                     g_fb_bytes += (uint64_t)w * h * nsh * (uint64_t)MAX(mtl_pf_bytes(base.pixelFormat), 1u); }
+-                cbase[ncopy] = base; csnap[ncopy] = snap; ckey[ncopy][0] = tl; ckey[ncopy][1] = nl; ckey[ncopy][2] = ts; ckey[ncopy][3] = nsh; ncopy++; g_fb_count++; }   // g_fb_count: ④ copies (one per real subresource and draw)
++                cbase[ncopy] = base; csnap[ncopy] = snap; ckey[ncopy][0] = tl; ckey[ncopy][1] = nl; ckey[ncopy][2] = ts; ckey[ncopy][3] = nsh; ncopy++; g_fb_count++;
++                rb_snapw_colour(fs, b->reg, k, base); }   // g_fb_count: ④ copies (one per real subresource and draw). RewindBox (patch 0691): rb_snapw_colour
+             MTLTextureType stp = tt == MTLTextureType2D ? MTLTextureType2D : vt;   // the view the draw needs (cube / cube array on the snapshot's 2D array storage)
+             id<MTLTexture> use = nil;
+             if (direct_snap) {
+diff --git a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+index cb4fefe..3b1528d 100644
+--- a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
++++ b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+@@ -230,3 +230,19 @@ static inline int rb_dsnap_copy_lands_clears(int narrow, int encoder_open, int l
+ static inline int rb_dsnap_wait_stales(int rule_on, int keep_rule_on, int has_sync, int fenced, int external) {
+     return !rule_on || !keep_rule_on || !has_sync || !fenced || external;
+ }
++
++// RewindBox (patch 0691): a depth copy made cold (no slot and no departed key of its serial: rb_dsnap_cache_find missed, nvn_mtl.m dsnap_miss_why) while a slot
++//   holds a valid copy of the same Metal texture and subresource, published over the same known storage range, with no serial-table move since (ser_mut equal):
++//   the copy only its key's serial kept it from reading (a texture object made again over the same shared texture takes a new serial). IPA 859, Zelda: cold
++//   copies 1,000-1,253 per 300 frames (3.3-4.2 a frame), the largest class once dispatches stale only what they write (patch 0662). Observation only
++//   (nvn_mtl.m [rb-snap-why]): whether such a slot exists is what the log cannot say. Returns the slot, or -1.
++static inline int rb_dsnap_same_texture_slot(const rb_dsnap_slot slots[RB_DSNAP_SLOTS], uint64_t ser, uintptr_t base, uint32_t tl, uint32_t ts, uint32_t nl,
++                                             int want_st, uint64_t lo, uint64_t hi, uint64_t cur_ser_mut) {
++    if (!base || !lo || hi <= lo) return -1;
++    for (int i = 0; i < RB_DSNAP_SLOTS; i++) {
++        const rb_dsnap_slot *s = &slots[i];
++        if ((want_st ? s->stencil_valid : s->depth_valid) && s->ser != ser && s->base == base && s->snap && s->tl == tl && s->ts == ts && s->nl == nl &&
++            s->lo == lo && s->hi == hi && s->ser_mut == cur_ser_mut) return i;
++    }
++    return -1;
++}
+diff --git a/graphics/nvn/gfx/nvn/rb_fb_dirty.h b/graphics/nvn/gfx/nvn/rb_fb_dirty.h
+index 21af572..ce0e340 100644
+--- a/graphics/nvn/gfx/nvn/rb_fb_dirty.h
++++ b/graphics/nvn/gfx/nvn/rb_fb_dirty.h
+@@ -28,3 +28,45 @@ static inline unsigned rb_fb_dirty_mask(int narrow, const rb_fb_subst *prev, con
+     if (!narrow) return prev->n || cur->n ? RB_FB_ALL_STAGES : 0;
+     return rb_fb_subst_same(prev, cur) ? 0 : RB_FB_FRAGMENT_STAGE;
+ }
++
++// RewindBox (patch 0691): why the on-chip read (⑤, nvn_mtl.m fb_tile_try) did not take a same-pass colour feedback draw that then copied a snapshot (④).
++//   IPA 859: ⑤ ran 0 times in every 300-frame line of the three sessions, while ④ copied a colour attachment about once a frame in Mario Kart World (252-300
++//   colour copies per 300 frames) and in Zelda (300-326; the first one: shader 888c1068ac8f7043_b, slot 10 reading attachment 0, 1440x810 RG11B10Float), and the
++//   log does not say which of fb_tile_try's proofs failed. A refusal now names its first failing proof, and a snapshot that no attempt preceded names why none was
++//   made (rb_fb_untried). Observation only: nvn_mtl.m counts them for the [rb-snap-why] line, whose names these are.
++enum { RB_FBT_LISTED, RB_FBT_NOT_LOADED, RB_FBT_SPLIT, RB_FBT_DEFERRED, RB_FBT_OFF, RB_FBT_STATE, RB_FBT_NO_VERTEX, RB_FBT_NO_OUTPUT, RB_FBT_MIXED,
++       RB_FBT_NOT_PROJECTED, RB_FBT_NOT_OWN_PIXEL, RB_FBT_NO_FETCH, RB_FBT_SUBRESOURCE, RB_FBT_WIDEN, RB_FBT_CANVAS, RB_FBT_VIEW_FORMAT, RB_FBT_VIEW_SWIZZLE,
++       RB_FBT_VIEW, RB_FBT_SPECIALIZE, RB_FBT_CHECK, RB_FBT_N };
++static inline const char *rb_fbt_name(int why) {
++    switch (why) {
++    case RB_FBT_LISTED: return "listed";                   // a per-game copy rule names the shader
++    case RB_FBT_NOT_LOADED: return "not_loaded";           // the open pass neither drew nor loaded the slot
++    case RB_FBT_SPLIT: return "split";                     // no pass open while the slot is drawn: an earlier copy of the same draw ended the pass
++    case RB_FBT_DEFERRED: return "deferred";               // no pass open during a deferred replay, a deferred pass or a pass merge
++    case RB_FBT_OFF: return "off";                         // DM_NVN_FB_TILE=0
++    case RB_FBT_STATE: return "state";                     // the pass state or the attachment index the caller gave
++    case RB_FBT_NO_VERTEX: return "no_vertex_stage";       // no vertex shader to prove the coordinates from (a task / mesh draw)
++    case RB_FBT_NO_OUTPUT: return "no_output";             // no readable-tile version outputs
++    case RB_FBT_MIXED: return "mixed_reads";               // the slot is read another way too (a neighbour, a gather)
++    case RB_FBT_NOT_PROJECTED: return "not_projected";     // a read of the slot whose coordinate is not a projected varying
++    case RB_FBT_NOT_OWN_PIXEL: return "not_own_pixel";     // the vertex stage does not prove that varying is the pixel's own position
++    case RB_FBT_NO_FETCH: return "no_fetch";               // no redirectable read of the slot
++    case RB_FBT_SUBRESOURCE: return "subresource";         // the attachment is not level 0 layer 0
++    case RB_FBT_WIDEN: return "widen";                     // a widened canvas
++    case RB_FBT_CANVAS: return "canvas";                   // the attachment and the pass's canvas differ in size
++    case RB_FBT_VIEW_FORMAT: return "view_format";         // the attachment view's format has no Metal format
++    case RB_FBT_VIEW_SWIZZLE: return "view_swizzle";       // the sampled view reorders channels
++    case RB_FBT_VIEW: return "view";                       // the sampled view is not the attachment itself (format, level, layer, levels, samples)
++    case RB_FBT_SPECIALIZE: return "specialize";           // the readable-tile function could not be made
++    case RB_FBT_CHECK: return "check";                     // DM_NVN_FB_TILE_CHECK diagnostics
++    default: return "unknown";
++    }
++}
++// Why none of fb_prepare's three ⑤ attempts runs for this draw and attachment, RB_FBT_N when one does (a pass open and the slot drawn or loaded; no pass open,
++//   the slot not drawn, no deferred replay, deferred pass or merge under way). listed comes first: a per-game copy rule skips all three
++static inline int rb_fb_untried(int listed, int encoder_open, int dirty, int loaded, int deferred) {
++    if (listed) return RB_FBT_LISTED;
++    if (encoder_open) return dirty || loaded ? RB_FBT_N : RB_FBT_NOT_LOADED;
++    if (dirty) return RB_FBT_SPLIT;
++    return deferred ? RB_FBT_DEFERRED : RB_FBT_N;
++}
+diff --git a/graphics/nvn/tests/t_rb_dsnap_rule.c b/graphics/nvn/tests/t_rb_dsnap_rule.c
+index 962b2e2..fa1197d 100644
+--- a/graphics/nvn/tests/t_rb_dsnap_rule.c
++++ b/graphics/nvn/tests/t_rb_dsnap_rule.c
+@@ -158,6 +158,25 @@ int main(void) {
+         assert(rb_dsnap_cache_find(m, 7, 0xa0, 0, 0, 1, 0, 5, 3) < 0);
+         printf("Waits on a sync: %u cases, %u leaving the copies\n", cases, left);
+     }
++    {   // RewindBox (patch 0691): a valid slot of the same texture, subresource and storage under another serial is found; each mismatch, a stale plane, an unknown
++        //   storage range, a serial-table move since, or the same serial (that is a hit, not a cold copy) is not
++        rb_dsnap_slot m[RB_DSNAP_SLOTS]; memset(m, 0, sizeof m);
++        rb_dsnap_cache_publish(m, 2, 7, 0x100000, 0x300000, 0xa0, 0xb0, 0, 0, 1, 5, 1);
++        assert(rb_dsnap_same_texture_slot(m, 8, 0xa0, 0, 0, 1, 0, 0x100000, 0x300000, 5) == 2);
++        assert(rb_dsnap_same_texture_slot(m, 8, 0xa0, 0, 0, 1, 1, 0x100000, 0x300000, 5) == 2);   // a stencil view: the stencil plane is valid too
++        assert(rb_dsnap_same_texture_slot(m, 7, 0xa0, 0, 0, 1, 0, 0x100000, 0x300000, 5) < 0);    // its own serial
++        assert(rb_dsnap_same_texture_slot(m, 8, 0xa1, 0, 0, 1, 0, 0x100000, 0x300000, 5) < 0);    // another texture
++        assert(rb_dsnap_same_texture_slot(m, 8, 0xa0, 1, 0, 1, 0, 0x100000, 0x300000, 5) < 0 && rb_dsnap_same_texture_slot(m, 8, 0xa0, 0, 1, 1, 0, 0x100000, 0x300000, 5) < 0 &&
++               rb_dsnap_same_texture_slot(m, 8, 0xa0, 0, 0, 2, 0, 0x100000, 0x300000, 5) < 0);   // another level, layer, level count
++        assert(rb_dsnap_same_texture_slot(m, 8, 0xa0, 0, 0, 1, 0, 0x100000, 0x200000, 5) < 0 && rb_dsnap_same_texture_slot(m, 8, 0xa0, 0, 0, 1, 0, 0, 0, 5) < 0);   // storage
++        assert(rb_dsnap_same_texture_slot(m, 8, 0xa0, 0, 0, 1, 0, 0x100000, 0x300000, 6) < 0);    // a serial-table move since
++        assert(rb_dsnap_same_texture_slot(m, 8, 0, 0, 0, 1, 0, 0x100000, 0x300000, 5) < 0);       // no texture
++        rb_dsnap_cache_stale_tex(m, 9, 0x200000, 0x1000, 0, 1);   // a stencil write over its storage: the depth plane stays, the stencil plane goes
++        assert(rb_dsnap_same_texture_slot(m, 8, 0xa0, 0, 0, 1, 0, 0x100000, 0x300000, 5) == 2 && rb_dsnap_same_texture_slot(m, 8, 0xa0, 0, 0, 1, 1, 0x100000, 0x300000, 5) < 0);
++        rb_dsnap_cache_stale_tex(m, 8, 0, 0x1000, 1, 1);   // a depth write through the other serial with no storage address known: everything it may alias goes
++        assert(rb_dsnap_same_texture_slot(m, 8, 0xa0, 0, 0, 1, 0, 0x100000, 0x300000, 5) < 0);
++        puts("Cold copies with a valid copy of the same texture: 13 cases");
++    }
+     puts("t_rb_dsnap_rule: ok");
+     return 0;
+ }
+diff --git a/graphics/nvn/tests/t_rb_fb_dirty.c b/graphics/nvn/tests/t_rb_fb_dirty.c
+index 679498b..7387c8f 100644
+--- a/graphics/nvn/tests/t_rb_fb_dirty.c
++++ b/graphics/nvn/tests/t_rb_fb_dirty.c
+@@ -69,6 +69,23 @@ int main(void) {
+       }
+       assert(rebuilt_new <= rebuilt_old && reused_new >= reused_old && reused_old > 0 && rebuilt_new > 0);
+       assert(reused_new > 2 * reused_old); }                               // and the narrow rule does reuse through runs of the same substitution
++    {   // RewindBox (patch 0691): rb_fb_untried says "an attempt runs" (RB_FBT_N) exactly when one of fb_prepare_'s three ⑤ conditions holds, and names the rest;
++        //   every reason has its own name for the [rb-snap-why] line, one word with no ':' or space
++        unsigned cases = 0, tried = 0;
++        for (int listed = 0; listed < 2; listed++) for (int enc = 0; enc < 2; enc++) for (int dirty = 0; dirty < 2; dirty++) for (int loaded = 0; loaded < 2; loaded++)
++            for (int deferred = 0; deferred < 2; deferred++) {
++                const int a = !listed && dirty && enc, b = !listed && !dirty && enc && loaded, c = !listed && !dirty && !enc && !deferred;   // nvn_mtl.m fb_prepare_
++                const int why = rb_fb_untried(listed, enc, dirty, loaded, deferred);
++                assert((why == RB_FBT_N) == (a || b || c));
++                if (why != RB_FBT_N) assert(listed ? why == RB_FBT_LISTED : enc ? why == RB_FBT_NOT_LOADED : dirty ? why == RB_FBT_SPLIT : why == RB_FBT_DEFERRED);
++                tried += why == RB_FBT_N; cases++;
++            }
++        assert(cases == 32 && tried == 8);   // a pass open and the slot drawn (4) or loaded (2); no pass open, not drawn, nothing deferred (2)
++        for (int i = 0; i < RB_FBT_N; i++) { const char *n = rb_fbt_name(i); assert(strcmp(n, "unknown") && !strpbrk(n, ": "));
++            for (int j = 0; j < i; j++) assert(strcmp(n, rb_fbt_name(j))); }
++        assert(!strcmp(rb_fbt_name(RB_FBT_N), "unknown") && !strcmp(rb_fbt_name(-1), "unknown"));
++        printf("On-chip read refusals: %u attempt states (%u attempted), %d reason names\n", cases, tried, (int)RB_FBT_N);
++    }
+     puts("t_rb_fb_dirty: ok");
+     return 0;
+ }

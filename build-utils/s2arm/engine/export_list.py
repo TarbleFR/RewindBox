@@ -53,7 +53,9 @@ GUEST_ENTRY_POINTS = ('s2a_rb_guest_prepare_graphics', 's2a_rb_guest_prepare_gpu
                       # patch 0345/0421: the in-game menu switches frame interpolation mode during play (S2ArmEngineBridgePlugin.m applyLiveSetting)
                       's2a_rb_guest_set_frame_interp',
                       # patch 0419: the in-game menu switches fluid vs strict pipeline compilation during play
-                      's2a_rb_guest_set_fluid_pso')
+                      's2a_rb_guest_set_fluid_pso',
+                      # engine rb_fg_host.inc (S2Arm patch 0680): the in-game menu changes the display rate of frame generation during play
+                      's2a_rb_guest_set_display_rate')
 IDENTIFIER = re.compile(rb'[A-Za-z_][A-Za-z0-9_$.]{1,255}')
 UTF16_IDENTIFIER = re.compile(rb'(?:[A-Za-z_]\x00)(?:[A-Za-z0-9_$.]\x00){1,255}')
 # A run of UTF-16LE identifier characters whose last character's high byte is not looked at (see the module text)

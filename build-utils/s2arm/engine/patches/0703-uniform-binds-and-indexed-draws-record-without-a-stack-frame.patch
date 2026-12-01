@@ -1,0 +1,69 @@
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 143ac92..bb64cea 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -2249,6 +2249,30 @@ static inline __attribute__((always_inline)) void *rec(NVNcommandBuffer *c, uint
+     return p + 8;
+ }
+ #define REC(c, OP, T) ((T *)rec((c), (OP), sizeof(T)))
++// RewindBox (patch 0703): the most frequent records without a stack frame on their common path. A recording entry kept the prologue and epilogue of a function
++//   that calls (the frame record, three pairs of saved registers and its arguments moved into them: about 15 instructions) on every record, for the calls of its
++//   rare paths alone: the allocator's slow path (cmd_alloc_slow_entry), GA's translation of an address in the GPU window (nvn_ga2ca), nvn2_on() when the platform
++//   was not taken at Initialize. rec_try is the fast allocation alone (cmd_alloc_fast, which calls nothing), NULL where any of them is needed; an entry that uses it
++//   tests its rare cases inline and tail-calls its slow twin, which records through the path of before. IPA 859, Mario Kart World in a race (frames 2100-4500, per
++//   frame): 1,149-2,507 draws, uniform buffer binds behind 662-2,106 partial argument rebuilds ([rb-args] partial=; a lower bound), 15,233-62,954 NVN calls.
++//   Done for the two most frequent records of that mix: BindUniformBuffer and DrawElements. Not for BindVertexBuffer: its guest range hint is a call on device.
++//   Counted (clang 18, aarch64 -mcpu=apple-a17, the real file under qemu-aarch64; module M31: 3,000 uniform binds and 1,840 indexed draws a frame among 6,964
++//   records): M31 269.89 M -> 255.91 M instructions (-5.2 %; about 12 an indexed draw and 12 a uniform bind, the switch's test included), the same bytes
++//   recorded, the same command memory used. Not measured on a device.
++//   S2A_RB_REC_FRAMELESS=0: every such record through the path of before (read by the first slow twin; until then, the path of before)
++static int g_rb_rec_frameless = -1;   // -1 not read yet, 0 off, 1 on; relaxed atomics: every recording thread reads it, the slow twins write it (the same value)
++static __attribute__((noinline)) void rb_rec_frameless_read(void) {
++    if (__atomic_load_n(&g_rb_rec_frameless, __ATOMIC_RELAXED) < 0) { const char *e = getenv("S2A_RB_REC_FRAMELESS"); __atomic_store_n(&g_rb_rec_frameless, !(e && !strcmp(e, "0")), __ATOMIC_RELAXED); }
++}
++static inline __attribute__((always_inline)) void *rec_try(NVNcommandBuffer *c, uint32_t op, size_t payload) {   // as rec, NULL where its allocation needs the slow path; op neither OP_END nor OP_DRAW_IDX
++    if (__builtin_expect(__atomic_load_n(&g_rb_rec_frameless, __ATOMIC_RELAXED) <= 0, 0)) return NULL;
++    const uint32_t sz = (uint32_t)((8 + payload + 7) & ~(size_t)7);
++    uint8_t *p = cmd_alloc_fast(CB(c), op, sz, dev_bytes_table(op, sz));
++    if (__builtin_expect(p == NULL, 0)) return NULL;
++    memset(p + 8, 0, sz - 8);
++    return p + 8;
++}
++#define REC_TRY(c, OP, T) ((T *)rec_try((c), (OP), sizeof(T)))
+ // Binding records with arrays are allocated by the actual count: prefix fields + n elements (the replay side reads only the first n). Previously they were recorded at fixed length for the maximum count (bind vertex buffers 272 bytes, bind textures / samplers 280 bytes,
+ // while there are usually only 1–2 in practice), and the empty tail took 40–50% of the command bytes per frame; the advanced stats page of the level 88 sorceress recorded 12.5 MB per frame, using up the game's own command memory pool (about 105 segments x 128 KB per frame)
+ #define RECN(c, OP, T, ARR, N) ((T *)rec((c), (OP), offsetof(T, ARR) + sizeof(((T *)0)->ARR[0]) * (size_t)(N)))
+@@ -2533,8 +2557,11 @@ NVN(nvnCommandBufferBindVertexBuffers, void, NVNcommandBuffer *c, int first, int
+     }
+     p_bind_vbuf *r = RECN(c, OP_BIND_VBUF, p_bind_vbuf, r, n); r->first = first; r->n = n; memcpy(r->r, rg, sizeof *rg * n);
+ }
++static __attribute__((noinline)) void bind_ubo_slow(NVNcommandBuffer *c, NVNshaderStage st, int i, NVNbufferAddress a, size_t n) { rb_rec_frameless_read(); *REC(c, OP_BIND_UBO, p_bind_buf) = (p_bind_buf){st, i, GA(a), n}; }   // RewindBox (patch 0703): st already the host's
+ NVN(nvnCommandBufferBindUniformBuffer, void, NVNcommandBuffer *c, NVNshaderStage st, int i, NVNbufferAddress a, size_t n) { st = nvn2_stage_host(st);
+-    *REC(c, OP_BIND_UBO, p_bind_buf) = (p_bind_buf){st, i, GA(a), n};
++    p_bind_buf *r;   // RewindBox (patch 0703): an address outside the GPU window (GA keeps it as it is) and the fast allocation: no call, no frame
++    if (__builtin_expect(a - GVA_LO >= GVA_HI - GVA_LO, 1) && (r = REC_TRY(c, OP_BIND_UBO, p_bind_buf))) { *r = (p_bind_buf){st, i, a, n}; return; }
++    bind_ubo_slow(c, st, i, a, n);
+ }
+ NVN(nvnCommandBufferBindUniformBuffers, void, NVNcommandBuffer *c, NVNshaderStage st, int first, int n, const NVNbufferRange *rg) { st = nvn2_stage_host(st);
+     for (int i = 0; i < n; i++) *REC(c, OP_BIND_UBO, p_bind_buf) = (p_bind_buf){st, first + i, GA(rg[i].address), rg[i].size};
+@@ -6508,7 +6535,19 @@ NVN(nvnCommandBufferBindVertexBuffer, void, NVNcommandBuffer *c, int i, NVNbuffe
+ }
+ 
+ // Draws
+-NVN(nvnCommandBufferDrawElements, void, NVNcommandBuffer *c, NVNdrawPrimitive pr, NVNindexType it, int n, NVNbufferAddress ib) { draw_elements(c, pr, it, n, ib, 0, 0, 1, 24); }
++static __attribute__((noinline)) void draw_elements_slow(NVNcommandBuffer *c, NVNdrawPrimitive pr, NVNindexType it, int n, NVNbufferAddress ib) { rb_rec_frameless_read(); draw_elements(c, pr, it, n, ib, 0, 0, 1, 24); }   // RewindBox (patch 0703)
++NVN(nvnCommandBufferDrawElements, void, NVNcommandBuffer *c, NVNdrawPrimitive pr, NVNindexType it, int n, NVNbufferAddress ib) {
++    // RewindBox (patch 0703): draw_elements' common case without a call: the platform taken at Initialize (patch 0683), the index buffer outside the GPU window, the
++    //   fast allocation; the same single-instance record (prim_quad_strip, then prim, itype, count, base vertex 0, the address) and device bytes (24 on Switch 2)
++    const uint32_t k = ((const cmd_seg_t *)c)->rb_nvn2;
++    if (__builtin_expect(k != 0 && ib - GVA_LO >= GVA_HI - GVA_LO && __atomic_load_n(&g_rb_rec_frameless, __ATOMIC_RELAXED) > 0, 1)) {
++        int32_t prim = pr, count = n; prim_quad_strip(&prim, &count);
++        const uint32_t sz = (uint32_t)((8 + sizeof(p_draw_idx_single) + 7) & ~(size_t)7);
++        uint8_t *p = cmd_alloc_fast(CB(c), OP_DRAW_IDX, sz, k == 2 ? 24u : dev_bytes_table(OP_DRAW_IDX, sz));
++        if (__builtin_expect(p != NULL, 1)) { memset(p + 8, 0, sz - 8); const p_draw_idx_single d = {prim, (int32_t)it, count, 0, ib}; memcpy(p + 8, &d, sizeof d); return; }
++    }
++    draw_elements_slow(c, pr, it, n, ib);
++}
+ NVN(nvnCommandBufferDrawElementsBaseVertex, void, NVNcommandBuffer *c, NVNdrawPrimitive pr, NVNindexType it, int n, NVNbufferAddress ib, int bv) { draw_elements(c, pr, it, n, ib, bv, 0, 1, bv ? 72 : 48); }
+ NVN(nvnCommandBufferDrawArraysInstanced, void, NVNcommandBuffer *c, NVNdrawPrimitive pr, int first, int n, int bi, int inst) {
+     rec_draw(c, (p_draw){pr, first, n, inst, bi});

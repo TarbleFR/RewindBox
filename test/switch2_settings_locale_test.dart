@@ -43,10 +43,9 @@ void main() {
       // The in-game benchmark (b56627d0b, 20 November).
       'menu.benchmark', 'menu.benchmarkFailed', 'menu.benchmarkInstructions', 'menu.benchmarkInterrupted',
       'menu.benchmarkInvalid', 'menu.benchmarkSaved', 'menu.benchmarkScenario', 'menu.benchmarkStart',
-      // Frame generation (engine patch 0345 / 0421) and IPA 845 universal performance levers.
-      'menu.frameInterpolation', 'menu.frameInterpolationOff', 'menu.frameInterpolationOn',
-      'menu.frameInterpolationUnavailable',
-      'menu.frameInterpolationAll', 'menu.frameInterpolationAllOff', 'menu.frameInterpolationAllOn',
+      // Frame generation for every game (engine rb_fg.h) and its display rate, and IPA 845 universal performance levers.
+      'menu.frameGeneration', 'menu.frameGenerationOff', 'menu.frameGenerationOn', 'menu.frameGenerationUnavailable',
+      'menu.displayRate', 'menu.displayRateAuto', 'menu.displayRate60', 'menu.displayRate120',
       'menu.shadowQuality', 'menu.shadow100', 'menu.shadow075', 'menu.shadow050',
       'menu.pipelineMode', 'menu.pipelineFluid', 'menu.pipelineStrict',
       'menu.performanceProfile', 'menu.profileBalanced', 'menu.profilePerformance', 'menu.profileThermalDrs',

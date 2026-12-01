@@ -1,0 +1,36 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_hmap.h b/graphics/nvn/gfx/nvn/nvn_hmap.h
+index 44e5fed..49f048b 100644
+--- a/graphics/nvn/gfx/nvn/nvn_hmap.h
++++ b/graphics/nvn/gfx/nvn/nvn_hmap.h
+@@ -60,6 +60,19 @@ static inline int nvn_hm_eq(const uint8_t *a, const void *b, uint32_t len) {
+     return memcmp(a, b, len) == 0;
+ }
+ static inline void nvn_hm_init(nvn_hmap *m, uint32_t klen) { memset(m, 0, sizeof *m); m->klen = klen; }
++// RewindBox (patch 0664): the lookup of a key that is not 8 bytes, out of line. Same hash, same probes, same answer as before: only where the code lives changes.
++//   nvn_hm_get held both lookups in one body, so the 8-byte one (texture serials, pool and object pointers; nvn_mtl.m tex_by_id makes one at each resolution
++//   of a texture ID that has a kept view) paid for the other's needs at each call: the registers kept across the calls to the hash and to memcmp were saved on entry and restored on exit whatever the key length
++//   (this header alone built for arm64 by clang 18 -O2, not an iPhone measurement: 5 register pairs stored and 5 loaded around a first-probe hit, 54
++//   instructions against 39 now; x86-64: 6 pushes and 6 pops), and the body was too large to be inlined at its call sites. With the long lookup in a function
++//   of its own, reached by a tail call, the 8-byte lookup needs no stack frame. The long lookup carries its hash and its compare in its own body (flatten):
++//   left to the compiler, the hash became one more call per lookup (ARM64 instruction counts of both lookups: tools note of iteration 10).
++__attribute__((noinline, unused, flatten)) static void *nvn_hm_get_long(const nvn_hmap *m, const void *k) {
++    for (uint32_t i = (uint32_t)nvn_hm_slot_hash(k, m->klen) & (m->cap - 1);; i = (i + 1) & (m->cap - 1)) {
++        if (!m->vals[i]) return NULL;
++        if (nvn_hm_eq(m->keys + (size_t)i * m->klen, k, m->klen)) return m->vals[i];
++    }
++}
+ static inline void *nvn_hm_get(const nvn_hmap *m, const void *k) {
+     if (!m->n) return NULL;
+     if (m->klen == 8) {
+@@ -70,10 +83,7 @@ static inline void *nvn_hm_get(const nvn_hmap *m, const void *k) {
+             if (w == kw) return m->vals[i];
+         }
+     }
+-    for (uint32_t i = (uint32_t)nvn_hm_slot_hash(k, m->klen) & (m->cap - 1);; i = (i + 1) & (m->cap - 1)) {
+-        if (!m->vals[i]) return NULL;
+-        if (nvn_hm_eq(m->keys + (size_t)i * m->klen, k, m->klen)) return m->vals[i];
+-    }
++    return nvn_hm_get_long(m, k);
+ }
+ static inline void *nvn_hm_put(nvn_hmap *m, const void *k, void *v);
+ static inline void nvn_hm_grow(nvn_hmap *m) {

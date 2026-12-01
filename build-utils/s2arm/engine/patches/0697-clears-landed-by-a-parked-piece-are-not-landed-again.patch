@@ -1,0 +1,81 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_xqueue.inc b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+index e949bde..585f2c6 100644
+--- a/graphics/nvn/gfx/nvn/nvn_xqueue.inc
++++ b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+@@ -67,6 +67,15 @@ static int rb_xq_empty_on(void) {
+     if (rb_xq_empty_option < 0) { const char *v = getenv("S2A_RB_XQ_EMPTY_RESUME"); rb_xq_empty_option = !(v && !strcmp(v, "0")); }
+     return rb_xq_empty_option;
+ }
++// RewindBox (patch 0697): the clears a parked piece's commit landed are not carried into its continuation (rb_xq_resume.h rb_xq_drop_landed, xq_state_landed). Counted
++//   in the [xqueue] line: parks whose saved state held a clear waiting for a pass (parks_with_clears), clears dropped from it (clears_landed_once); the IPA 859 logs
++//   have no such count. S2A_RB_XQ_CLEARS_ONCE=0: carried, and landed again by the continuation after the other queues' work, as before
++static int rb_xq_once_option = -1;
++static uint64_t rb_xq_clear_parks, rb_xq_clears_once;
++static int rb_xq_once_on(void) {
++    if (rb_xq_once_option < 0) { const char *v = getenv("S2A_RB_XQ_CLEARS_ONCE"); rb_xq_once_option = !(v && !strcmp(v, "0")); }
++    return rb_xq_once_option;
++}
+ static void rb_xq_resume_reset(void) {
+     rb_xq_override = -2; rb_xq_prefix_option = -1; rb_xq_prefixes = 0;
+     atomic_store(&rb_xq_nested_option,0);
+@@ -74,6 +83,7 @@ static void rb_xq_resume_reset(void) {
+     rb_xq_extra_replay_ns = rb_xq_extra_commit_ns = 0;
+     memset(rb_xq_extra_block_ns, 0, sizeof rb_xq_extra_block_ns);
+     rb_xq_empty_option = -1; rb_xq_empty_resumes = 0;   // RewindBox (patch 0696)
++    rb_xq_once_option = -1; rb_xq_clear_parks = rb_xq_clears_once = 0;   // RewindBox (patch 0697)
+ }
+ 
+ static void xq_state_free(void *p);
+@@ -192,6 +202,13 @@ static void xq_state_adopt(const void *p) {
+     const xq_state *x = p; memcpy(&S, &x->s, sizeof S); memcpy(&R, &x->r, sizeof R); g_rc_skip = x->rc_skip;
+     g_pso_dirty = g_dss_dirty = 1; args_dirty_all();
+ }
++// RewindBox (patch 0697): called by xq_piece on a park, after its nvn_be_sub_commit: R is what the replay and the commit left, so a clear the saved state holds and R
++//   no longer does was landed by that commit (rp_flush) and is dropped from the state the continuation restores
++static void xq_state_landed(void *p) {
++    xq_state *x = p; if (!x || !rb_xq_clears_pending(x->r.clear_c, x->r.clear_d, x->r.clear_s)) return;
++    rb_xq_clear_parks++;
++    if (rb_xq_once_on()) rb_xq_clears_once += (uint64_t)rb_xq_drop_landed(x->r.clear_c, &x->r.clear_d, &x->r.clear_s, R.clear_c, R.clear_d, R.clear_s);
++}
+ static void xq_state_deactivate(void) { g_xq_state_active = NULL; }
+ static void xq_state_free(void *p) {
+     xq_state *x = p; if (!x) return;
+@@ -363,6 +380,7 @@ static int xq_piece(void *q, const uint64_t *h, int n, const void *state) {
+     if (follows) { g_rb_pc_follow++; if (g_rb_fsync_n != f0 || (e && e->nowed && !g_xq_unwind)) g_rb_pc_fence++; if (g_rb_qwait_n != w0) g_rb_pc_qwait++; if (g_rb_evwait_n != v0) g_rb_pc_ewait++; if (g_mdi_waits != m0) g_rb_pc_cwait++; }
+     if (!g_xq_unwind) { if (e) { xq_publish_owed(e, fence); if (!e->ncont && !e->parked) xq_drop(e); } return 0; }
+     g_xq_unwind = 0;
++    xq_state_landed(st);   // RewindBox (patch 0697): the clears this piece's commit landed are not restored by the continuation
+     if (g_xq_ucover) MDIE("cross-queue park: CALL nesting deeper than %d", XQ_UNWIND_MAX);
+     if (!e) { if (g_nxq == XQ_MAX) MDIE("cross-queue park: more than %d queues", XQ_MAX); pthread_mutex_lock(&g_xq_mu); e = &g_xq[g_nxq++]; memset(e, 0, sizeof *e); e->q = q; pthread_mutex_unlock(&g_xq_mu); }
+     uint64_t *rest = e->cont; int nrest = e->ncont; e->cont = NULL; e->ncont = e->ccap = e->indexed = 0; e->nsig = e->sigall = 0;   // work queued behind (none on the first park)
+@@ -417,8 +435,8 @@ static void xq_stats(void) {
+     MLOG("cross-queue event waits up to submission %llu: parked %llu, resumed %llu, kept released (lookahead spans the wait) %llu, cycles %llu, released by force %llu, owed fences %llu, queue waits behind a parked queue %llu, parked now %d; extra pieces %llu (%.1f ms submit thread in them), cycle checks %.1f ms; RewindBox: parks at events the game only sets back %llu, waits on the GPU released by a signal recorded after them %llu",
+          (unsigned long long)g_xq_subs, (unsigned long long)g_xq_parks, (unsigned long long)g_xq_resumes, (unsigned long long)g_xq_busy, (unsigned long long)g_xq_cycles, (unsigned long long)g_xq_forced,
+          (unsigned long long)g_xq_owed_n, (unsigned long long)g_xq_deps, g_nxq, (unsigned long long)g_xq_pieces, g_xq_piece_ns / 1e6, g_xq_check_ns / 1e6, sb, late);
+-    MLOG("RewindBox [xqueue] resume=%d suffix_scans_avoided=%llu late_ready_checks=%llu pieces_avoided=%llu empty_prefixes=%llu empty_resumes=%llu park_to_resume_wall_ms=%.2f extra_replay_ms=%.2f extra_commit_ms=%.2f tracked_cpu_wait_ms[fence,encode_or_copy_worker,readback_or_upload,owed]=%.2f,%.2f,%.2f,%.2f (cumulative; CPU waits are within the piece times)",
+-         rb_xq_resume_on(), (unsigned long long)rb_xq_saved_scans, (unsigned long long)rb_xq_rechecks, (unsigned long long)rb_xq_fused, (unsigned long long)rb_xq_prefixes, (unsigned long long)rb_xq_empty_resumes,   // RewindBox (patch 0696): empty_resumes
++    MLOG("RewindBox [xqueue] resume=%d suffix_scans_avoided=%llu late_ready_checks=%llu pieces_avoided=%llu empty_prefixes=%llu empty_resumes=%llu parks_with_clears=%llu clears_landed_once=%llu park_to_resume_wall_ms=%.2f extra_replay_ms=%.2f extra_commit_ms=%.2f tracked_cpu_wait_ms[fence,encode_or_copy_worker,readback_or_upload,owed]=%.2f,%.2f,%.2f,%.2f (cumulative; CPU waits are within the piece times)",
++         rb_xq_resume_on(), (unsigned long long)rb_xq_saved_scans, (unsigned long long)rb_xq_rechecks, (unsigned long long)rb_xq_fused, (unsigned long long)rb_xq_prefixes, (unsigned long long)rb_xq_empty_resumes, (unsigned long long)rb_xq_clear_parks, (unsigned long long)rb_xq_clears_once,   // RewindBox (patch 0696): empty_resumes; (patch 0697): parks_with_clears, clears_landed_once
+          rb_xq_park_ns / 1e6, rb_xq_extra_replay_ns / 1e6, rb_xq_extra_commit_ns / 1e6,
+          rb_xq_extra_block_ns[0] / 1e6, rb_xq_extra_block_ns[1] / 1e6, rb_xq_extra_block_ns[2] / 1e6, rb_xq_extra_block_ns[3] / 1e6);
+     // RewindBox (patch 0072): the pieces' costs (since the last line) and the signal lists
+diff --git a/graphics/nvn/gfx/nvn/rb_xq_resume.h b/graphics/nvn/gfx/nvn/rb_xq_resume.h
+index d785eba..282cbd5 100644
+--- a/graphics/nvn/gfx/nvn/rb_xq_resume.h
++++ b/graphics/nvn/gfx/nvn/rb_xq_resume.h
+@@ -29,3 +29,15 @@ static inline int rb_xq_clears_pending(const uint8_t clear_c[8], uint8_t clear_d
+     for (int i = 0; i < 8; i++) any |= clear_c[i];
+     return any != 0;
+ }
++// RewindBox (patch 0697): the clears a parked piece's commit has landed leave its saved state. A clear recorded with no pass open waits in R for the next pass's
++//   load action; when its queue parks right after it, xq_state_save copies R with the clear still waiting, then the parked piece's nvn_be_sub_commit lands it (rp_flush
++//   opens a pass for it in that piece's command buffer, before the wait, as NVN orders it) and the continuation restored the copy: the attachment was cleared a second
++//   time after the other queues' work replayed in between, which could have drawn into it after the event the wait is for. Each saved clear whose live counterpart is
++//   gone after the commit is dropped (a clear still live was not landed and stays). Returns how many were dropped.
++static inline int rb_xq_drop_landed(uint8_t saved_c[8], uint8_t *saved_d, uint8_t *saved_s, const uint8_t live_c[8], uint8_t live_d, uint8_t live_s) {
++    int n = 0;
++    for (int i = 0; i < 8; i++) if (saved_c[i] && !live_c[i]) { saved_c[i] = 0; n++; }
++    if (*saved_d && !live_d) { *saved_d = 0; n++; }
++    if (*saved_s && !live_s) { *saved_s = 0; n++; }
++    return n;
++}

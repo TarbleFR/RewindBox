@@ -1,0 +1,883 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 95d3ac6..71d7a4d 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -32232,7 +32232,7 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
+     //   BGRA8Unorm one its pipelines draw; it presents the frames itself and completes the ticket (fi_ticket_done). -1: not taken, presented as before. Review: asked for
+     //   every frame before !supplied, as upstream (fi_wanted_for moves the link back), and a frame of the 60 fps tier stays on this path (fi_wanted_for)
+     // RewindBox (patch 0349): a frame hle_nvn.c's fallback holds at 30 is asked for as a 60 fps one: not interpolated (the 30 fps tier would take it), the link back at its base
+-    if (layer.pixelFormat == MTLPixelFormatBGRA8Unorm && fi_wanted_for(t_rb_fb30_frame ? 1.0 / 60 : t_rb_present_hold > 0 ? t_rb_present_hold : period) && !supplied) { if (@available(macOS 26.0, iOS 26.0, *)) { int fr = fi_frame(src, crop, layer, period, ticket); if (fr >= 0) return fr; } }
++    if (layer.pixelFormat == MTLPixelFormatBGRA8Unorm && fi_wanted_for(t_rb_fb30_frame ? 1.0 / 60 : t_rb_present_hold > 0 ? t_rb_present_hold : period, src, crop) && !supplied) { if (@available(macOS 26.0, iOS 26.0, *)) { int fr = fi_frame(src, crop, layer, period, ticket); if (fr >= 0) return fr; } }
+     uint64_t dt0 = now_ns();
+     id<CAMetalDrawable> dr = supplied ? supplied : [layer nextDrawable];
+     if (!supplied) g_drawable_ns += now_ns() - dt0;
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index 809fecf..ab810c7 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -143,16 +143,24 @@ API_AVAILABLE(macos(26.0), ios(26.0)) static void rb_fi_split_take(NvPresentFI *
+ }
+ static int fi_wanted_now(void);
+ API_AVAILABLE(macos(26.0), ios(26.0)) static void fi_retire(NvPresentFI *old);   // RewindBox (patch 0708): below fi_get
++API_AVAILABLE(macos(26.0), ios(26.0)) static int fi_ready_for(id<MTLTexture> src, const int crop[4]);   // RewindBox (fixup of 0708, review C2 N1): below fi_get
++static void fi_bld_released(void);   // RewindBox (fixup of 0708, review C2 N1): below fi_get
++API_AVAILABLE(macos(26.0), ios(26.0)) static void fi_bld_drop_made(const char *why);   // RewindBox (fixup of 0708, review C2 m7): below fi_get
+ static int fi_wanted(void) { int on = fi_wanted_now(); if (g_fi_state == 1) fi_link_follow(on); return on; }
+ // RewindBox (patch 0345 review): present_now asks this for every frame of the window, the ones the display link supplies too, as upstream asks fi_wanted: it is what moves
+ //   the link (fi_link_follow), so interpolation turned back on in the menu takes the layer back. fp: the frame's period on screen, RewindBox's hold (rb_present_hold.h) when
+ //   there is one: a 60 fps game's transient interval-2 frames are held at 16.7 ms and stay on the classic path. A frame of the 60 fps tier is presented as before (SMAA,
+ //   MetalFX upscaling, the minimum duration, the link) and breaks the pair continuity, so the next 30 fps pair resets MetalFX's history
+-static int fi_wanted_for(double fp) {
++static int fi_wanted_for(double fp, id<MTLTexture> src, const int crop[4]) {   // RewindBox (fixup of 0708, review C2 N1): src, crop: the frame's picture
+     int on = fi_wanted_now();
+-    int tier = 0;
++    int tier = 0, unserved = 0;
+     if (rb_fg_mode()) { rb_fg_host_engine(rb_pa_thermal_hold(), 1);   // RewindBox (fixups of 0675, review M4 / item 6): the engine's hold of optional GPU work, as the budget
+                                                                       //   of 0594 / 0624 read it; fp is the game's declared period (the target cadence)
++                        // RewindBox (fixup of 0708, review C2 N1 / m10): whether an interpolator serves this picture (fi_ready_for takes or starts one, off the present
++                        //   thread, while the controller would enter): the controller enters only then; until then the display link stays on
++                        int ready = 0; if (on && g_fi_state == 1) { if (@available(macOS 26.0, iOS 26.0, *)) ready = fi_ready_for(src, crop); }
++                        rb_fg_host_serves(ready);
++                        unserved = !ready;   // RewindBox (fixup of 0708, review C2b NEW-2): see below
+                         tier = rb_fg_tier(fp, on, t_rb_present_tin); }   // RewindBox (patch 0675): the controller of rb_fg.h; the link follows it below as it follows the tier
+     else if (on) {
+         if (fi_all_on()) {
+@@ -227,11 +235,25 @@ static int fi_wanted_for(double fp) {
+         g_rb_fi_ok_since=0;   // RewindBox (patch 0624): the streak stays; it ends after 3 s of interpolation
+     }
+     if (g_fi_state == 1) fi_link_follow(tier);
+-    if (on && !tier) { if (@available(macOS 26.0, iOS 26.0, *)) { if (g_fi) ((NvPresentFI *)g_fi)->last_seq = UINT64_MAX; } }
++    // RewindBox (fixup of 0708, review C2b NEW-2): a frame no interpolator serves, kept in the episode (rb_fg.h presents it as without generation), breaks the pair
++    //   as a frame off the path does: the next served frame paired with the one before it, and MetalFX interpolated across the frame shown between, its generated
++    //   frame shown after it with that interval (a step back at each such frame: review C2b, 120 in 10 min with a 4:3 frame every 5 s, 200 with a refused crop
++    //   every 3 s)
++    if (on && (!tier || unserved)) { if (@available(macOS 26.0, iOS 26.0, *)) { if (g_fi) ((NvPresentFI *)g_fi)->last_seq = UINT64_MAX; } }
+     // RewindBox (patch 0708, review C m4): suspended for memory pressure, the interpolator (about 26.5 MB at 1080p, plus MetalFX's own) is released, off the present
+-    //   thread once its slots are done; the next episode makes another (fi_build_take). Before, it stayed for the process
+-    if (!tier && g_fi && rb_fg_mode() && rb_fg_host_release_wanted()) { if (@available(macOS 26.0, iOS 26.0, *)) {
+-        MLOG("present frame interpolation: interpolator released under memory pressure (patch 0708)"); fi_retire(g_fi); g_fi = nil; } }
++    //   thread once its slots are done; the next episode makes another (fi_ready_for). Before, it stayed for the process
++    //   (fixup, review C2 m2): also once the cost re-probes of the session are given up; (review C2 m7) under memory pressure whatever the state but generating,
++    //   and the one made and not taken goes too; (review C2b NEW-3) once the controller has not wanted one for RB_FG_IDLE_RELEASE s
++    const int release = !tier && rb_fg_mode() ? rb_fg_host_release_wanted() : 0;
++    if (release) { if (@available(macOS 26.0, iOS 26.0, *)) {
++        const char *why = release == 2 ? "for this session: its cost stays over half the native interval after the re-probes (fixup, review C2 m2)" :
++                          release == 4 ? "after a minute unused: frame generation has not wanted it (fixup, review C2b NEW-3)" : "under memory pressure";
++        fi_bld_drop_made(why);   // RewindBox (fixup of 0708, review C2b nit: every reason): reason 2 kept the one made and not taken: taken at the next frame, its input reset the cost and four more probes followed
++        if (g_fi) {
++            MLOG("present frame interpolation: interpolator released %s (patch 0708)", why);
++            fi_retire(g_fi); g_fi = nil;
++            fi_bld_released();   // RewindBox (fixup of 0708, review C2 N1): the build state knows there is none in use
++        } } }
+     return tier;
+ }
+ static int fi_wanted_now(void) {
+@@ -240,7 +262,8 @@ static int fi_wanted_now(void) {
+         if (atomic_load(&g_rb_fi_stats_on) < 0) rb_fi_stats_begin_session();
+ #endif
+         g_fi_state = rb_fi_requested() && !g_m3;   // RewindBox (patch 0345): S2A_RB_FI=1 or DM_PRESENT_FI=1 (nvn_mtl.m rb_fi_requested)
+-        if (g_fi_state) { MLOG("present frame interpolation: on (S2A_RB_FI=1 or DM_PRESENT_FI=1; RewindBox patch 0345, from upstream S2Arm), encoded on the present queue right after the game frame, display link off"); }
++        if (g_fi_state) { MLOG("present frame interpolation: on (S2A_RB_FI=1 or DM_PRESENT_FI=1; RewindBox patch 0345, from upstream S2Arm), encoded on the present queue right after the game frame, %s",
++                               rb_fg_link_at_start() ? "display link on until frame generation starts (rb_fg.h)" : "display link off"); }   // RewindBox (fixup of 0708, review C2 nit)
+         else MLOG("present frame interpolation: off (%s; RewindBox patch 0345)", g_m3 ? "Metal 3 backend" : "S2A_RB_FI=1 turns it on"); }
+     if (g_fi_state != 1) return 0;
+     // 帧率来源（runtime/include/caps.h s2a_fps_source：补丁 > 补帧 > 原帧率）：有开着的社区帧率补丁这一帧就不补、走原出图路径（显示链照常，补丁的 60–120 Hz 才生效）；
+@@ -264,8 +287,8 @@ static int fi_drain(NvPresentFI *f) {   // 1 = 三个槽都做完了、可以出
+         if (!f->slot_free[i]) continue;
+         if (dispatch_semaphore_wait(f->slot_free[i], dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC))) {
+             MLOG("【红】 frame interpolation: command slot %d of the interpolator being replaced did not finish within 2 s; its textures stay resident and are kept (not freed)", i);
+-            if (!graveyard) graveyard = [NSMutableArray array];
+-            [graveyard addObject:f];
++            static pthread_mutex_t grave_mu = PTHREAD_MUTEX_INITIALIZER;   // RewindBox (fixup of 0708, review C2 nit): the build queue (fi_retire) and fi_off
++            pthread_mutex_lock(&grave_mu); if (!graveyard) graveyard = [NSMutableArray array]; [graveyard addObject:f]; pthread_mutex_unlock(&grave_mu);
+             return 0;
+         }
+         dispatch_semaphore_signal(f->slot_free[i]);
+@@ -281,7 +304,8 @@ static void fi_release(NvPresentFI *f) {
+     for (size_t i = 0; i < sizeof rs / sizeof *rs; i++) if (rs[i]) res_remove(rs[i]);
+     res_commit();
+ }
+-static void fi_off(const char *why) { if (@available(macOS 26.0, iOS 26.0, *)) fi_release(g_fi); g_fi_state = 0; g_fi = nil; MLOG("【红】 present frame interpolation turned off: %s; presenting as before", why); fi_link_follow(0); }   // 整段回退：显示链设回（审计 P1-188）
++static void fi_off(const char *why) { if (@available(macOS 26.0, iOS 26.0, *)) fi_release(g_fi); g_fi_state = 0; g_fi = nil; if (why) MLOG("【红】 present frame interpolation turned off: %s; presenting as before", why); fi_link_follow(0); }   // 整段回退：显示链设回（审计 P1-188）
++                                                                                                    //   RewindBox (fixup of 0708, review C2b NEW-5): why NULL: said where it was found (the build queue)
+ 
+ API_AVAILABLE(macos(26.0), ios(26.0))
+ static id<MTLTexture> fi_tex(MTLPixelFormat pf, int w, int h, MTLTextureUsage u) {
+@@ -301,7 +325,9 @@ API_AVAILABLE(macos(26.0), ios(26.0))
+ //   上补出帧那一遍在 GPU 上看标志，切镜头就画这一帧的原图（不上把两个场景混在一起的鬼影），CPU 不等；完成回调读到标志，下一次插值重置历史；
+ //   块位移按块中心双线性铺成整张运动矢量图（输入图像素，当前帧 → 前一帧）；-1 = 取反（MetalFX 方向约定没把握时对照用）。
+ //   11-14 第一版每块一个线程（全画面约 920 线程、每线程串行 7 万次比较）在iPhone 实机 上多花约 5 ms、九成多帧超预算跳过，改成每块一组
+-static int fi_mv_mode(void) { static int v = -2; if (v == -2) { const char *e = getenv("DM_PRESENT_FI_MV"); v = e ? atoi(e) : 1; if (v) MLOG("present frame interpolation: computed motion vectors (DM_PRESENT_FI_MV=%d), two levels: 1/16-size luma +-16 then 1/4-size luma +-16 around it (about +-320 pixels)", v); } return v; }
++//   RewindBox (fixup of 0708, review C2b NEW-5): read once under dispatch_once: under rb_fg.h the first build reads it on the build queue (before, fi_build_start
++//   read it first on the thread that presents, the display link's callback during the warm-up)
++static int fi_mv_mode(void) { static int v; static dispatch_once_t once; dispatch_once(&once, ^{ const char *e = getenv("DM_PRESENT_FI_MV"); v = e ? atoi(e) : 1; if (v) MLOG("present frame interpolation: computed motion vectors (DM_PRESENT_FI_MV=%d), two levels: 1/16-size luma +-16 then 1/4-size luma +-16 around it (about +-320 pixels)", v); }); return v; }
+ API_AVAILABLE(macos(26.0), ios(26.0))
+ static int fi_mv_setup(NvPresentFI *f) {
+     static const char *msl =
+@@ -429,9 +455,8 @@ static int fi_copy_setup(NvPresentFI *f) {
+     return 1;
+ }
+ // 建 / 重建（画布尺寸与格式跟着 layer；画面比例变了整个重建）。返回 nil = 回退
+-API_AVAILABLE(macos(26.0), ios(26.0))
+ // RewindBox (patch 0708, review C M5): what fi_get made in place, now a function that returns nil and the reason instead of turning interpolation off, so that
+-//   it can run off the present thread (fi_build_take) and a transient failure is retried; the 0345 path (S2A_RB_FG=0) still calls it in place and turns off
++//   it can run off the present thread (fi_build_start) and a transient failure is retried; the 0345 path (S2A_RB_FG=0) still calls it in place and turns off
+ #define FI_FAIL(reason) do { *why = (reason); return nil; } while (0)
+ API_AVAILABLE(macos(26.0), ios(26.0))
+ static NvPresentFI *fi_build(Class dc, int iw, int ih, int timed, const char **why) {   // timed: rb_fg.h's [rb-fg-cost] heap (decided by the caller's thread)
+@@ -456,6 +481,9 @@ static NvPresentFI *fi_build(Class dc, int iw, int ih, int timed, const char **w
+         rp.colorAttachments[0].texture = f->depth; rp.colorAttachments[0].loadAction = MTLLoadActionClear; rp.colorAttachments[0].storeAction = MTLStoreActionStore; rp.colorAttachments[0].clearColor = MTLClearColorMake(1, 0, 0, 0);
+         rp.colorAttachments[1].texture = f->motion; rp.colorAttachments[1].loadAction = MTLLoadActionClear; rp.colorAttachments[1].storeAction = MTLStoreActionStore; rp.colorAttachments[1].clearColor = MTLClearColorMake(0, 0, 0, 0);
+         [[c renderCommandEncoderWithDescriptor:rp] endEncoding]; [c commit]; [c waitUntilCompleted];
++        // RewindBox (fixup of 0708, review C2 nit): on the build queue the app can be in the background by now; a clear that did not complete left the depth
++        //   undefined for the interpolator's life
++        if (c.status != MTLCommandBufferStatusCompleted) { fi_release(f); FI_FAIL("the depth and motion clear did not complete"); }
+     }
+     NSError *te = nil;
+     for (int i = 0; i < 4; i++) { f->uv[i] = [g_dev newBufferWithLength:16 * sizeof(float) options:MTLResourceStorageModeShared]; res_add(f->uv[i]); f->tab[i] = tab_new(i == 2 ? 2 : 1, i == 2 ? 2 : 1, 1, &te); if (!f->uv[i] || !f->tab[i]) { fi_release(f); FI_FAIL("cannot create the blit tables"); } }   // PR3b：16 浮点（uv[2]/uv[3] 也喂 present_blit_m4 的共享着色器，Crop 全量读；fi_pass 自家 fsCopy/fsMid 的 32 字节 Crop 不变）
+@@ -476,78 +504,144 @@ static NvPresentFI *fi_build(Class dc, int iw, int ih, int timed, const char **w
+ #undef FI_FAIL
+ // RewindBox (patch 0708, review C M5): under rb_fg.h an interpolator is never made or released on the present thread. Any input-size change made it there: the
+ //   three slots drained (up to 2 s each), MetalFX's interpolator made, a blocking clear, two MSL libraries and 7 pipelines compiled, while the game waited for its
+-//   presents; with frame generation on by default every title met it (#2111: a rebuild a frame during a screen shake). fi_build_take hands over an interpolator made
+-//   on a utility queue for this input, or starts one and returns nil (the frame is presented without generation); a failure is retried after 5 s doubling to 80 s,
+-//   it no longer turns interpolation off for the process (fi_off stays for a device without MetalFX's Metal 4 interpolator). fi_retire releases one there once its
+-//   command slots are done (fi_drain waits there). Not measured on a device: build times
++//   presents; with frame generation on by default every title met it (#2111: a rebuild a frame during a screen shake). An interpolator is made on a utility queue
++//   for the picture's input and taken once made (the frame is presented without generation meanwhile); fi_off stays for a device without MetalFX's Metal 4
++//   interpolator. fi_retire releases one there once its command slots are done (fi_drain waits there). Not measured on a device: build times
++// RewindBox (fixup of 0708, review C2 N1 / m10): what to take, drop or make is rb_fg.h's rb_fg_bld (the inputs of the interpolators, the tries of the session),
++//   asked by fi_ready_for once a frame before the controller's step, on the thread that presents the frame (the display link's or the present thread, never both
++//   at once); fi_get only hands g_fi over. A failure no longer cycles generation: nothing enters without an interpolator, and after RB_FG_BUILD_TRIES failures in
++//   a row the session tries no more, said once
+ static dispatch_queue_t g_fi_build_q;
+ static pthread_mutex_t g_fi_build_mu = PTHREAD_MUTEX_INITIALIZER;
+-static __strong id g_fi_built;   // NvPresentFI made for g_fi_build_w x g_fi_build_h, not taken yet
+-static int g_fi_build_w, g_fi_build_h, g_fi_building; static double g_fi_build_retry_at, g_fi_build_backoff;
+-static dispatch_queue_t fi_build_queue(void) {   // present thread only (fi_get, fi_wanted_for)
++static __strong id g_fi_built;   // NvPresentFI made for g_fi_bld.built_w x built_h, not taken yet
++static rb_fg_bld g_fi_bld;       // RewindBox (fixup of 0708, review C2 N1): under g_fi_build_mu, with g_fi_built
++static dispatch_queue_t fi_build_queue(void) {   // the thread that presents (fi_ready_for, fi_wanted_for, fi_off)
+     if (!g_fi_build_q) g_fi_build_q = dispatch_queue_create("rb.fi.build", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+     return g_fi_build_q;
+ }
+ API_AVAILABLE(macos(26.0), ios(26.0))
+ static void fi_retire(NvPresentFI *old) { if (old) dispatch_async(fi_build_queue(), ^{ fi_release(old); }); }
++static void fi_bld_released(void) { pthread_mutex_lock(&g_fi_build_mu); rb_fg_bld_release(&g_fi_bld); pthread_mutex_unlock(&g_fi_build_mu); }
++API_AVAILABLE(macos(26.0), ios(26.0))
++static void fi_bld_drop_made(const char *why) {   // RewindBox (fixup of 0708, review C2 m7): a release (why: fi_wanted_for's reason): the interpolator made and not taken is released off the present thread
++    pthread_mutex_lock(&g_fi_build_mu); NvPresentFI *m = g_fi_built; g_fi_built = nil; rb_fg_bld_drop(&g_fi_bld); pthread_mutex_unlock(&g_fi_build_mu);
++    if (m) { MLOG("present frame interpolation: the interpolator made for input %dx%d and not taken yet released %s (fixup of 0708)", m->w, m->h, why); fi_retire(m); }
++}
++// 不链 MetalFX 框架（同 nvn_present_fx.inc）：类按名字从运行时取，首次用时 dlopen 系统框架
++// RewindBox (fixup of 0708, review C2b NEW-5): MetalFX's checks, asked once (dispatch_once) by the first build that needs them: under rb_fg.h on the build queue
++//   (fi_build_start's block), no longer on the display link's real-time callback, which presents the warm-up's frames (review C2b: the framework's first dlopen,
++//   supportsDevice:, supportsMetal4FX: and a line ran there); fi_get's in-place path (S2A_RB_FG=0) asks on the present thread as before. MetalFX's descriptor
++//   class when this device has its Metal 4 interpolator, else nil and *why (fi_off's reason). Before, both were asked again at each check: a device's answers
++//   do not change within the process
++API_AVAILABLE(macos(26.0), ios(26.0))
++static Class fi_support(const char **why) {
++    static Class dc; static const char *no; static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        dlopen("/System/Library/Frameworks/MetalFX.framework/MetalFX", RTLD_LAZY); const Class c = NSClassFromString(@"MTLFXFrameInterpolatorDescriptor");
++        if (!c || ![c supportsDevice:g_dev]) { no = "MetalFX frame interpolation is not supported on this device"; return; }
++        // RewindBox (patch 0678): the interpolator made below is the Metal 4 one (newFrameInterpolatorWithDevice:compiler:), whose support Apple asks with
++        //   +[MTLFXFrameInterpolatorDescriptor supportsMetal4FX:], a check distinct from supportsDevice: (the Metal 3 interpolator): game-porting-toolkit
++        //   using-metalfx-frame-interpolation SKILL.md line 203; metal-cpp MetalFX/MTLFXFrameInterpolator.hpp declares both. A device that says no is turned
++        //   off with that reason at its first frame (fi_off: presented as before), not left to fail or misbehave at the creation. Said once with both answers.
++        //   S2A_RB_FX4_CHECK=0: supportsDevice: alone, as before. Not measured on a device (the A18 Pro is expected to say yes to both)
++        const char *e = getenv("S2A_RB_FX4_CHECK");
++        if (!(e && !strcmp(e, "0"))) {
++            const int known = [c respondsToSelector:@selector(supportsMetal4FX:)], ok4 = known && [c supportsMetal4FX:g_dev];
++            MLOG("present frame interpolation: MetalFX support on this device: Metal 3 interpolator yes, Metal 4 interpolator %s (patch 0678; S2A_RB_FX4_CHECK=0: not asked)",
++                 !known ? "not asked (no supportsMetal4FX: in this system)" : ok4 ? "yes" : "no");
++            if (known && !ok4) { no = "MetalFX has no Metal 4 frame interpolation on this device (supportsMetal4FX: no)"; return; }
++        }
++        dc = c;
++    });
++    if (!dc && why) *why = no;
++    return dc;
++}
++// RewindBox (fixup of 0708, review C2 N1): fi_get's checks (its in-place path): nil once fi_off turned interpolation off for the process (the thread that presents)
++API_AVAILABLE(macos(26.0), ios(26.0))
++static Class fi_class(void) {
++    const char *why = NULL; const Class dc = fi_support(&why);
++    if (!dc) fi_off(why);
++    return dc;
++}
++// RewindBox (fixup of 0708, review C2 N1): the interpolator's input for a picture of cw x ch: fi_get's, scaled to DM_PRESENT_FI_MAXH lines (1080), even sizes
++static void fi_input_size(NSUInteger cw, NSUInteger ch, int *iw, int *ih) {
++    static int maxh = -1; if (maxh < 0) { const char *e = getenv("DM_PRESENT_FI_MAXH"); maxh = e && atoi(e) > 0 ? atoi(e) : 1080; }
++    double s = ch > (NSUInteger)maxh ? (double)maxh / ch : 1;
++    *iw = (int)(cw * s) & ~1; *ih = (int)(ch * s) & ~1;
++}
++// RewindBox (fixup of 0675, review C m5): a crop pf_crop_fit refused (-1) keeps its raw value: a zero, negative or out-of-source size; fi_frame presents such a
++//   frame as without interpolation, and (fixup of 0708, review C2) no interpolator is made for it
++static int fi_crop_ok(id<MTLTexture> src, const int crop[4]) {
++    return !(crop && (crop[2] || crop[3]) && (crop[0] < 0 || crop[1] < 0 || crop[2] <= 0 || crop[3] <= 0 || (uint64_t)crop[0] + (uint64_t)crop[2] > src.width ||
++                                              (uint64_t)crop[1] + (uint64_t)crop[3] > src.height));
++}
++// RewindBox (fixup of 0708, review C2b NEW-5): fi_support's reason, set by the build queue when this device has no Metal 4 interpolator (said there); fi_ready_for
++//   turns interpolation off with it on the thread that presents (fi_off: g_fi, g_fi_state and the display link are that thread's)
++static const char *_Atomic g_fi_unsupported;
++API_AVAILABLE(macos(26.0), ios(26.0))
++static void fi_build_start(int iw, int ih) {   // rb_fg_bld_frame asked for an interpolator of input iw x ih: made on the build queue
++    // RewindBox (fixup of 0708, review C2b NEW-5): the thread that presents only queues the build. The first one's setup, MetalFX's checks (fi_support: the
++    //   framework's first dlopen, supportsDevice:, supportsMetal4FX:), its compiler (present_fx_compiler, in fi_build) and fi_mv_mode, now runs on the build queue:
++    //   it ran here, on the display link's real-time callback during the warm-up (under c376a7b on the present thread at the entry). Not measured on a device
++    dispatch_async(fi_build_queue(), ^{ @autoreleasepool {
++        const char *why = NULL; const Class dc = fi_support(&why);
++        NvPresentFI *n = dc ? fi_build(dc, iw, ih, 1, &why) : nil, *stale = nil;   // only under rb_fg.h: timed
++        pthread_mutex_lock(&g_fi_build_mu);
++        if (n) { stale = g_fi_built; g_fi_built = n; }
++        const int last = rb_fg_bld_done(&g_fi_bld, n != nil, CACurrentMediaTime()); const double wait = g_fi_bld.backoff; const unsigned tries = g_fi_bld.fails;
++        if (!dc) g_fi_bld.gave_up = 1;
++        pthread_mutex_unlock(&g_fi_build_mu);
++        if (!dc) { MLOG("【红】 present frame interpolation turned off: %s; presenting as before", why); atomic_store(&g_fi_unsupported, why); return; }   // fi_ready_for: fi_off
++        if (stale) fi_release(stale);
++        if (n) MLOG("present frame interpolation: interpolator for input %dx%d made off the present thread (patch 0708)", iw, ih);
++        else if (last) MLOG("【红】 present frame interpolation: no interpolator for input %dx%d (%s), %u tries in a row; frame generation tries no more this session, presented as before (fixup of 0708)",
++                            iw, ih, why ? why : "no reason", tries);
++        else MLOG("【红】 present frame interpolation: no interpolator for input %dx%d (%s); tried again in %.0f s, presented as before meanwhile (patch 0708)", iw, ih, why ? why : "no reason", wait);
++    } });
++}
++// RewindBox (fixup of 0708, review C2 N1 / m10): once a frame under rb_fg.h, before the controller's step: rb_fg_bld_frame on the picture's input; takes the
++//   interpolator made for it (the old one released off the present thread), drops one made for an input the picture no longer has, starts a build while the
++//   controller wants one. Returns whether an interpolator serves the picture
+ API_AVAILABLE(macos(26.0), ios(26.0))
+-static NvPresentFI *fi_build_take(Class dc, int iw, int ih) {
+-    NvPresentFI *done = nil, *stale = nil; int start = 0; const double now = CACurrentMediaTime();
++static int fi_ready_for(id<MTLTexture> src, const int crop[4]) {
++    // RewindBox (fixup of 0708, review C2b NEW-5): the build queue found no Metal 4 interpolator on this device (said there): off for the process, from here
++    if (atomic_load(&g_fi_unsupported)) { atomic_store(&g_fi_unsupported, NULL); fi_off(NULL); return 0; }
++    int iw = 0, ih = 0;
++    if (src && fi_crop_ok(src, crop)) fi_input_size(crop && (crop[2] || crop[3]) ? (NSUInteger)crop[2] : src.width, crop && (crop[2] || crop[3]) ? (NSUInteger)crop[3] : src.height, &iw, &ih);
++    const int wanted = rb_fg_host_wants();
++    const double afford = rb_fg_host_afford_px();   // RewindBox (fixup of 0708, review C2b NEW-1): taken before g_fi_build_mu (the two locks are never nested)
+     pthread_mutex_lock(&g_fi_build_mu);
+-    if (g_fi_built && g_fi_build_w == iw && g_fi_build_h == ih) { done = g_fi_built; g_fi_built = nil; }
+-    else if (g_fi_built) { stale = g_fi_built; g_fi_built = nil; }   // made for an input the picture no longer has
+-    if (!done && !g_fi_building && now >= g_fi_build_retry_at) { g_fi_building = 1; g_fi_build_w = iw; g_fi_build_h = ih; start = 1; }
++    const rb_fg_bld_do d = rb_fg_bld_frame(&g_fi_bld, iw, ih, CACurrentMediaTime(), wanted, rb_fg_host_session_n(), afford);
++    NvPresentFI *made = d.take || d.drop ? g_fi_built : nil;
++    if (d.take || d.drop) g_fi_built = nil;
+     pthread_mutex_unlock(&g_fi_build_mu);
+-    if (stale) fi_retire(stale);
+-    if (start) {
+-        (void)present_fx_compiler(); (void)fi_mv_mode();   // made here, on the present thread: the build only reads them
+-        dispatch_async(fi_build_queue(), ^{ @autoreleasepool {
+-            const char *why = NULL; NvPresentFI *n = fi_build(dc, iw, ih, 1, &why); double backoff = 0;   // only under rb_fg.h: timed
+-            pthread_mutex_lock(&g_fi_build_mu);
+-            g_fi_building = 0;
+-            if (n) { g_fi_built = n; g_fi_build_backoff = 0; g_fi_build_retry_at = 0; }
+-            else { g_fi_build_backoff = g_fi_build_backoff > 0 ? fmin(g_fi_build_backoff * 2, 80) : 5; g_fi_build_retry_at = CACurrentMediaTime() + g_fi_build_backoff; backoff = g_fi_build_backoff; }
+-            pthread_mutex_unlock(&g_fi_build_mu);
+-            if (n) MLOG("present frame interpolation: interpolator for input %dx%d made off the present thread (patch 0708)", iw, ih);
+-            else MLOG("【红】 present frame interpolation: no interpolator for input %dx%d (%s); tried again in %.0f s, presented as before meanwhile (patch 0708)", iw, ih, why ? why : "no reason", backoff);
+-        } });
++    if (d.drop) fi_retire(made);
++    if (d.take && made) {
++        NvPresentFI *old = g_fi;
++        if (old) MLOG("present frame interpolation: the game picture changed (input %dx%d → %dx%d), the interpolator made for it replaces the old one, released off the present thread", old->w, old->h, made->w, made->h);
++        g_fi = made; fi_retire(old);
++        rb_fg_host_input((unsigned)made->w, (unsigned)made->h);   // RewindBox (fixup of 0675, review M3): a cost measured on another input is forgotten
+     }
+-    return done;
++    if (d.start) fi_build_start(d.w, d.h);
++    if (d.ready && !g_fi) { fi_bld_released(); return 0; }   // none in use after all (released elsewhere): the next frame makes one
++    return d.ready;
+ }
++// RewindBox (fixup of 0708, review C2 m1): fi_get's annotation, which 0708 left doubled on fi_build: it uses NvPresentFI, fi_class, fi_build and fi_release (iOS 26),
++//   and the availability ratchet (graphics/nvn/tools/avail_count.sh, iOS 18 floor) counts every such use in an unannotated function
++API_AVAILABLE(macos(26.0), ios(26.0))
+ static NvPresentFI *fi_get(CAMetalLayer *layer, NSUInteger cw, NSUInteger ch) {
+     NvPresentFI *f = g_fi;
+     NSUInteger hw = (NSUInteger)layer.drawableSize.width, hh = (NSUInteger)layer.drawableSize.height;
+-    static int maxh = -1; if (maxh < 0) { const char *e = getenv("DM_PRESENT_FI_MAXH"); maxh = e && atoi(e) > 0 ? atoi(e) : 1080; }
+-    double s = ch > (NSUInteger)maxh ? (double)maxh / ch : 1;
+-    int iw = (int)(cw * s) & ~1, ih = (int)(ch * s) & ~1;
++    int iw, ih; fi_input_size(cw, ch, &iw, &ih);
+     if (f && f->hw == hw && f->hh == hh && f->hpf == layer.pixelFormat && f->w == iw && f->h == ih) return f;
+-    if (f && rb_fg_mode() && rb_fg_input_keep(f->w, f->h, iw, ih)) { f->hw = hw; f->hh = hh; f->hpf = layer.pixelFormat; return f; }   // RewindBox (patch 0708): within tolerance: kept
+-    if (f && !rb_fg_mode() && (f->w != iw || f->h != ih)) {   // 画面比例变了（11-13 iPhone 实机：开局竖屏、几秒后转横屏）：插值器的输入尺寸是建时定死的，整个重建（旧对象等在途的命令槽做完再出集、放掉，fi_release）
++    if (f && rb_fg_mode() && rb_fg_input_serve(f->w, f->h, iw, ih)) { f->hw = hw; f->hh = hh; f->hpf = layer.pixelFormat; return f; }   // RewindBox (patch 0708; fixup, review C2 N2): it serves the picture
++    if (rb_fg_mode()) return nil;   // RewindBox (fixup of 0708, review C2 N1): taken and made in fi_ready_for before the controller's step; none serves this picture
++    if (f && (f->w != iw || f->h != ih)) {   // 画面比例变了（11-13 iPhone 实机：开局竖屏、几秒后转横屏）：插值器的输入尺寸是建时定死的，整个重建（旧对象等在途的命令槽做完再出集、放掉，fi_release）
+         MLOG("present frame interpolation: the game picture changed to %lux%lu (input %dx%d → %dx%d), rebuilding", (unsigned long)cw, (unsigned long)ch, f->w, f->h, iw, ih);
+         fi_release(f); g_fi = nil; f = nil;
+     }
+-    // 不链 MetalFX 框架（同 nvn_present_fx.inc）：类按名字从运行时取，首次用时 dlopen 系统框架
+-    static Class dc; static int looked; if (!looked) { looked = 1; dlopen("/System/Library/Frameworks/MetalFX.framework/MetalFX", RTLD_LAZY); dc = NSClassFromString(@"MTLFXFrameInterpolatorDescriptor"); }
+-    if (!dc || ![dc supportsDevice:g_dev]) { fi_off("MetalFX frame interpolation is not supported on this device"); return nil; }
+-    // RewindBox (patch 0678): the interpolator made below is the Metal 4 one (newFrameInterpolatorWithDevice:compiler:), whose support Apple asks with
+-    //   +[MTLFXFrameInterpolatorDescriptor supportsMetal4FX:], a check distinct from supportsDevice: (the Metal 3 interpolator): game-porting-toolkit
+-    //   using-metalfx-frame-interpolation SKILL.md line 203; metal-cpp MetalFX/MTLFXFrameInterpolator.hpp declares both. A device that says no is turned
+-    //   off with that reason at its first frame (fi_off: presented as before), not left to fail or misbehave at the creation. Said once with both answers.
+-    //   S2A_RB_FX4_CHECK=0: supportsDevice: alone, as before. Not measured on a device (the A18 Pro is expected to say yes to both)
+-    static int fx4 = -1; if (fx4 < 0) { const char *e = getenv("S2A_RB_FX4_CHECK"); fx4 = !(e && !strcmp(e, "0")); }
+-    if (fx4) {
+-        static int said; const int known = [dc respondsToSelector:@selector(supportsMetal4FX:)], ok4 = known && [dc supportsMetal4FX:g_dev];
+-        if (!said) { said = 1; MLOG("present frame interpolation: MetalFX support on this device: Metal 3 interpolator yes, Metal 4 interpolator %s (patch 0678; S2A_RB_FX4_CHECK=0: not asked)",
+-                                     !known ? "not asked (no supportsMetal4FX: in this system)" : ok4 ? "yes" : "no"); }
+-        if (known && !ok4) { fi_off("MetalFX has no Metal 4 frame interpolation on this device (supportsMetal4FX: no)"); return nil; }
+-    }
+-    if (rb_fg_mode()) {   // RewindBox (patch 0708): made and released off the present thread
+-        NvPresentFI *n = fi_build_take(dc, iw, ih);
+-        if (!n) return nil;   // being made: this frame goes without generation (fi_frame tells rb_fg.h)
+-        if (f) { MLOG("present frame interpolation: the game picture changed to %lux%lu (input %dx%d → %dx%d), the new interpolator replaces the old one, released off the present thread", (unsigned long)cw, (unsigned long)ch, f->w, f->h, iw, ih); fi_retire(f); }
+-        rb_fg_host_input((unsigned)iw, (unsigned)ih);   // RewindBox (fixup of 0675, review M3): a cost measured on another input is forgotten
+-        f = n;
+-    } else if (!f) {   // the rules of before (S2A_RB_FG=0): made in place, as 0345
++    const Class dc = fi_class(); if (!dc) return nil;
++    if (!f) {   // the rules of before (S2A_RB_FG=0): made in place, as 0345
+         const char *why = NULL; f = fi_build(dc, iw, ih, 0, &why);
+         if (!f) { fi_off(why ? why : "cannot create the interpolator"); return nil; }
+     }
+@@ -720,6 +814,7 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+         //   两侧黑边隔一帧一有，看着闪）：有补丁画幅就按它，没有照旧按输入图比例
+         double pa = rb_fi_patch_aspect(); NSUInteger vh = (NSUInteger)f->h, vw = pa > 0 ? (NSUInteger)llround(f->h * pa) : (NSUInteger)f->w;
+         if (fgp && pa <= 0) { vw = cr.has ? (NSUInteger)cr.c[2] : src.width; vh = cr.has ? (NSUInteger)cr.c[3] : src.height; }   // RewindBox (patch 0708): the picture's own aspect, as the native frame
++        unsigned cvw, cvh; rb_fg_copy_view(fgp != NULL, f->w, f->h, &cvw, &cvh);   // RewindBox (fixup of 0708, review C2 N3): the input copy fills the whole input, never letterboxed
+ #if S2A_RB_COMPILE_FI_STATS == 1
+         uint64_t observation = dm ? rb_fi_stats_reserve() : 0;
+ #endif
+@@ -727,7 +822,7 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+         const int ready_on = fgp && fgp->gen && use_fx && dm;   // RewindBox (fixup of 0675, review M1): its commit-to-GPU-end time tells rb_fg.h when such a frame is ready
+         input_submitted = fi_commit(f, ticket, 1, dm, ^int(id cb) {
+             if (ts_on) { [f->tsHeap invalidateCounterRange:NSMakeRange(0, RB_FG_PH_TS)]; rb_fi_ts(cb, f, 0); }   // slot 1 is held: the range's last reader has completed
+-            if (!fi_pass(cb, f->psoCopy, f->tab[0], f->uv[0], src, nil, f->in_tex[k], crop, flip, 0, 0)) return 0;
++            if (!fi_pass(cb, f->psoCopy, f->tab[0], f->uv[0], src, nil, f->in_tex[k], crop, flip, cvw, cvh)) return 0;
+             if (ts_on) rb_fi_ts(cb, f, 1);
+             if (restore_previous) fi_mv_encode(f,cb,k^1,0,mv<0 ? -1.f : 1.f);
+             if (want_luma) fi_mv_encode(f,cb,k,use_fx,mv<0 ? -1.f : 1.f);   // 亮度每帧都缩（下一帧配对要用）；匹配只在要插值时做
+@@ -838,11 +933,11 @@ API_AVAILABLE(macos(26.0), ios(26.0))
+ static int fi_frame(id<MTLTexture> src, const int crop[4], CAMetalLayer *layer, double period, uint64_t ticket) {
+     // RewindBox (fixup of 0675, review C m5): a crop pf_crop_fit refused (-1) kept its raw value and reached fi_get: a zero, negative or out-of-source size made zero
+     //   or huge textures, then fi_off for the process. Such a frame is presented as without interpolation (the classic present fits or refuses the crop itself)
+-    if (crop && (crop[2] || crop[3]) && (crop[0] < 0 || crop[1] < 0 || crop[2] <= 0 || crop[3] <= 0 || (uint64_t)crop[0] + (uint64_t)crop[2] > src.width ||
+-                                         (uint64_t)crop[1] + (uint64_t)crop[3] > src.height)) return -1;
++    if (!fi_crop_ok(src, crop)) return -1;
+     NSUInteger cw = crop && (crop[2] || crop[3]) ? (NSUInteger)crop[2] : src.width, ch = crop && (crop[2] || crop[3]) ? (NSUInteger)crop[3] : src.height;
+     NvPresentFI *f = fi_get(layer, cw, ch);
+-    if (!f) { if (rb_fg_mode()) rb_fg_host_unready(); return -1; }   // RewindBox (patch 0708): no interpolator for this picture yet: the episode ends until it is there
++    if (!f) { if (rb_fg_mode() && !rb_fg_host_said_unready()) rb_fg_host_unready(); return -1; }   // RewindBox (patch 0708): no interpolator for this picture yet: the episode ends until it is there
++                                                                                                  //   (fixup, review C2 N2: unless fi_wanted_for said so before the step, which decided)
+     uint64_t now = FI_NOW_NS(); double gap = f->last_in_ns ? (now - f->last_in_ns) / 1e9 : 0; f->last_in_ns = now;
+     f->rb_native_period=period;
+     double eff_period = period;
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fx.inc b/graphics/nvn/gfx/nvn/nvn_present_fx.inc
+index a2c7ce6..3271422 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fx.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fx.inc
+@@ -35,12 +35,15 @@ static Class present_fx_class(void) {
+ }
+ API_AVAILABLE(macos(26.0), ios(26.0))
+ static id present_fx_compiler(void) {
+-    static id comp; static int tried;
+-    if (!tried) {
+-        tried = 1; NSError *e = nil;
++    // RewindBox (fixup of 0708, review C2b NEW-5): made once under dispatch_once: frame generation's first build asks for it on its build queue
++    //   (nvn_present_fi.inc fi_build_start), the upscalers on the thread that presents; the first caller makes it and a concurrent one waits for it
++    //   (before: an unguarded flag, and frame generation made it on the display link's callback)
++    static id comp; static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        NSError *e = nil;
+         comp = [g_dev newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&e];
+         if (!comp) MLOG("【红】 MetalFX：建 Metal 4 编译器失败 %s", e.localizedDescription.UTF8String);
+-    }
++    });
+     return comp;
+ }
+ // 本槽的放大器与两张图（尺寸 / 后端变了才重建）；nil = 这一帧不用 MetalFX
+diff --git a/graphics/nvn/gfx/nvn/rb_fg.h b/graphics/nvn/gfx/nvn/rb_fg.h
+index 957672c..29e6522 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg.h
++++ b/graphics/nvn/gfx/nvn/rb_fg.h
+@@ -56,12 +56,18 @@
+ #define RB_FG_COOL0 3.0                // s: the first cooldown of a streak, doubled by each suspension up to RB_FG_COOL_MAX
+ #define RB_FG_COOL_MAX 48.0
+ #define RB_FG_STREAK_END 10.0          // s of generation without a suspension end the streak
++#define RB_FG_STREAK_LONG 60.0         // RewindBox (fixup of 0674, review C2 m4): ... unless the same cause suspends again under this many s after the entry
++enum { RB_FG_HOLD_THERMAL = 2 };       // RewindBox (fixup of 0674, review C2 m3): Serious (rb_fg.hold_serious)
+ #define RB_FG_SPEED_ENTER 0.97         // RewindBox (fixup of 0674, review C item 6): the native rate at least this share of the game's target rate to enter
+ #define RB_FG_SPEED_EXIT 0.94          // ... and under this share for RB_FG_WORSE_RUN frames while generating, a suspension
+ #define RB_FG_COST_REPROBE 10.0        // RewindBox (fixup of 0674, review M3): s of entries refused for a measured cost before it is measured again (doubling, at most x16)
++enum { RB_FG_COST_PROBES = 4 };        // RewindBox (fixup of 0674, review C2 m2): re-probes in a row a session makes (after 10, 20, 40, 80 s); then the cost refuses for it
++#define RB_FG_COST_FIT 0.9             // RewindBox (fixup of 0708, review C2b NEW-1): the share of the cost limit a larger interpolator's predicted cost may take
+ // RewindBox (patch 0679): presents planned with an odd number of 120 Hz refreshes, and on-screen intervals measured on the 120 Hz grid, before the
+ //   display may be judged not to show 8.3 ms steps on this path (presentedTime: a 60 Hz display only moves by even numbers of 120 Hz refreshes)
+ enum { RB_FG_ODD_PROOF = 16 };   // a 120 Hz display shows an odd interval from the first pairs of an odd split; 16 bound the hold a 60 Hz panel causes meanwhile
++enum { RB_FG_UNREADY_RUN = 8 };   // RewindBox (fixup of 0708, review C2 N2): frames in a row no interpolator serves that end an episode
++#define RB_FG_UNREADY_HOLD 2.0     // RewindBox (fixup of 0708, review C2b NEW-1): ... and for at least this many seconds
+ enum { RB_FG_ENTER_RUN = 20, RB_FG_EXIT_RUN = 8, RB_FG_FAST_RUN = 3, RB_FG_WORSE_RUN = 30, RB_FG_WIN = 64, RB_FG_WIN_CUTS = 16, RB_FG_WIN_LOST = 16,
+        RB_FG_REPORT = 300, RB_FG_SAMPLES = 512, RB_FG_SPEED_CLAMP = 4 };
+ // RewindBox (patch 0706): the phases of the interpolation's command buffer that GPU timestamps split (input copy, luminance pyramid and motion search, MetalFX,
+@@ -96,6 +102,8 @@ typedef struct {
+                        //   or the energy governor's published GPU pressure): no entry, and generation is suspended
+     int target_rule;   // RewindBox (fixup of 0674, review C item 6): period is the game's own target (its declared present period, 1/60 for a frame the 30 fps
+                        //   fallback holds): generation only while the native rate reaches it
++    int unready;       // RewindBox (fixup of 0708, review C2 N1 / m10): the present path has no interpolator that can serve this picture (being made, or none can
++                       //   be made, rb_fg_bld): no entry, and an episode ends (0: it has one, or the caller does not say)
+ } rb_fg_in;
+ typedef struct {
+     int gen;                    // 1: a generated frame goes before this native frame
+@@ -112,11 +120,16 @@ typedef struct {
+ typedef struct {
+     // configuration
+     int rate_mode, screen_hz, thermal_max;
++    int hold_serious;   // RewindBox (fixup of 0674, review C2 m3): no generation at thermal state RB_FG_HOLD_THERMAL (Serious) or above, whatever thermal_max says
+     // the controller
+     int state, why, grid_hz, thermal_in, streak;
++    int streak_why; unsigned streak_was;   // RewindBox (fixup of 0674, review C2 m4): the cause of the last suspension; the streak an episode of RB_FG_STREAK_END ended
+     double refresh, last_now, gap, gap_ema, gap_dev, gpu_ema, ref_gap, entered_at, hold_until, tight, gaps[8];
+     unsigned enter_run, exit_run, fast_run, worse_run;
+     double reenter_at; unsigned exit_streak;   // RewindBox (fixup of 0674, review C item 5): no entry before reenter_at; short episodes ended by an exit in a row
++    unsigned unready_run;                      // RewindBox (fixup of 0708, review C2 N2): frames in a row of this episode no interpolator served
++    double unready_at;                         // RewindBox (fixup of 0708, review C2b NEW-1): ... since when
++    double wanted_at;                          // RewindBox (fixup of 0708, review C2b NEW-3): the last step that wanted an interpolator (rb_fg_wants_input)
+     double target_ema; unsigned slow_run;      // RewindBox (fixup of 0674, review C item 6): the game's target period (mean of its declared periods), frames under it
+     int low_power;                             // RewindBox (fixup of 0680, review m12): Low Power Mode at the last step, for a display-rate change
+     double cost_ema, cost_min, added_ema; unsigned added_run;
+@@ -175,6 +188,7 @@ static inline void rb_fg_break(rb_fg *s) {
+     if (s->state == RB_FG_GEN) { s->state = RB_FG_WATCH; s->exits++; }
+     s->why = RB_FG_WHY_NO_CADENCE; s->last_now = 0; s->gap = s->gap_ema = s->gap_dev = 0; s->enter_run = s->exit_run = s->fast_run = s->worse_run = 0;
+     s->phase = s->last_at = s->prev_at[0] = s->prev_at[1] = 0; s->shown_last = 0; s->wi = s->wn = s->wcuts = s->wlost = 0;
++    s->wanted_at = 0;   // RewindBox (fixup of 0708, review C2b NEW-3): rb_fg_idle_release's clock starts again at the session's first step
+ }
+ // RewindBox (patch 0680): the display-rate setting changed during play (RB_FG_RATE_AUTO, _60, _120). An episode whose grid the new setting would not give
+ //   ends at once without a cooldown (its pairs were split for that grid); the next entry takes the new one. Returns 1 when the setting changed
+@@ -195,7 +209,25 @@ static inline double rb_fg_cost_ms(const rb_fg *s) { return s->cost_min > 0 ? s-
+ //   refused 60 -> 120 for every later game). Now a refusal for cost that lasts RB_FG_COST_REPROBE seconds (doubling with each re-probe that measures a high
+ //   cost again, up to 16 times, back to the first once an episode lasts RB_FG_STREAK_END) forgets the measure: the next entry measures it again on its first
+ //   pairs (and a cost still too high suspends it at once, as before). A new input size of the interpolator forgets it too (rb_fg_input_size)
+-static inline double rb_fg_cost_reprobe_s(const rb_fg *s) { return RB_FG_COST_REPROBE * (double)(1u << (s->cost_probes < 4 ? s->cost_probes : 4)); }
++// RewindBox (fixup of 0674, review C2 m2): ... but not for ever: a cost always over half the interval entered every 160 s plus the cooldown for the whole session
++//   (review C2, sim_probe: 12 entries in 30 min, each a display-link stop and start and interpolations at the too-high cost; every full-speed 60 a second title
++//   at 1080p input on a cool 120 Hz phone in Automatic: 8.7 ms against 8.35). After RB_FG_COST_PROBES re-probes in a row that measured it too high again the
++//   session refuses for cost (rb_fg_cost_gave_up); a new session, a new input size or an episode of RB_FG_STREAK_END starts the count again
++static inline double rb_fg_cost_reprobe_s(const rb_fg *s) {
++    return s->cost_probes >= RB_FG_COST_PROBES ? INFINITY : RB_FG_COST_REPROBE * (double)(1u << s->cost_probes);
++}
++static inline int rb_fg_cost_gave_up(const rb_fg *s) {
++    return s->cost_probes >= RB_FG_COST_PROBES && s->cost_min > 0 && s->gap_ema > 0 && s->cost_min > RB_FG_COST_SHARE * s->gap_ema * 1e3;
++}
++// RewindBox (fixup of 0708, review C2b NEW-1): the largest interpolator input (pixels) whose interpolation the cost rule would keep, with RB_FG_COST_FIT of margin:
++//   the measured cost on the input in use (else RB_FG_COST_PRIOR_MS at 1920x1080) scaled by pixels, the only scaling known (the device figure is at 1080p; how
++//   MetalFX's time follows the input size on a device is not measured). 0: no native interval yet (no limit). rb_fg_bld makes nothing larger than the one in
++//   use beyond it
++static inline double rb_fg_afford_px(const rb_fg *s) {
++    if (!(s->gap_ema > 0)) return 0;
++    const double per_px = s->cost_ema > 0 && s->in_w && s->in_h ? s->cost_ema / ((double)s->in_w * s->in_h) : RB_FG_COST_PRIOR_MS / (1920.0 * 1080.0);
++    return RB_FG_COST_FIT * RB_FG_COST_SHARE * s->gap_ema * 1e3 / per_px;
++}
+ static inline void rb_fg_input_size(rb_fg *s, unsigned w, unsigned h) {   // the host, when an interpolator of input w x h is made
+     if (w == s->in_w && h == s->in_h) return;
+     if (s->in_w) { s->cost_min = s->cost_ema = 0; s->cost_refused_at = 0; s->cost_probes = 0; s->ready_n = 0; s->ready_ema = s->ready_dev = 0; }
+@@ -224,6 +256,11 @@ static inline void rb_fg_win_push(rb_fg *s, unsigned bits) {
+     s->win[s->wi] = (uint8_t)bits; s->wcuts += bits & 1; s->wlost += bits >> 1 & 1; s->wi = (s->wi + 1) % RB_FG_WIN;
+ }
+ static inline void rb_fg_suspend(rb_fg *s, int why, double now) {
++    // RewindBox (fixup of 0674, review C2 m4): a cause that generation itself brings back RB_FG_STREAK_END or more after each entry (the energy governor's
++    //   GPU-pressure hold, a throttled GPU) ended the streak at every episode: 10 s on, 3 s off, for ever (review C2, sim_probe: 44 suspensions and 8.8 link
++    //   changes a minute in 10 min). The same cause again under RB_FG_STREAK_LONG after the entry takes the streak up where the long episode left it
++    if (!s->streak && s->streak_was && why == s->streak_why && now - s->entered_at < RB_FG_STREAK_LONG) s->streak = (int)s->streak_was;
++    s->streak_was = 0; s->streak_why = why;
+     if (s->streak < 5) s->streak++;
+     double cool = RB_FG_COOL0 * (double)(1u << (s->streak - 1));
+     if (cool > RB_FG_COOL_MAX) cool = RB_FG_COOL_MAX;
+@@ -231,6 +268,20 @@ static inline void rb_fg_suspend(rb_fg *s, int why, double now) {
+     s->enter_run = s->exit_run = s->fast_run = s->worse_run = s->slow_run = 0; s->wi = s->wn = s->wcuts = s->wlost = 0;
+     s->last_at = s->prev_at[0] = s->prev_at[1] = 0;
+ }
++// RewindBox (patch 0708, review C M5): the present path has no interpolator for this picture yet (it is being made off the present thread): the episode ends, no
++//   cooldown streak; the next entry waits RB_FG_UNREADY_WAIT and its RB_FG_ENTER_RUN steady frames, by when the interpolator is usually there
++#define RB_FG_UNREADY_WAIT 0.5
++static inline void rb_fg_unready(rb_fg *s, double now) {
++    if (s->state != RB_FG_GEN) return;
++    s->state = RB_FG_WATCH; s->why = RB_FG_WHY_UNREADY; s->exits++; s->enter_run = s->exit_run = s->fast_run = s->worse_run = s->slow_run = 0;
++    if (s->reenter_at < now + RB_FG_UNREADY_WAIT) s->reenter_at = now + RB_FG_UNREADY_WAIT;
++    // RewindBox (fixup of 0708, review C2 N1): short episodes ended this way in a row wait longer, as the exits of review C item 5 (a picture that keeps going
++    //   back and forth between sizes no interpolator serves at once moved the display link at each change)
++    if (now - s->entered_at < RB_FG_STREAK_END) {
++        if (s->exit_streak < 6) s->exit_streak++;
++        if (s->exit_streak >= 2) s->reenter_at = fmax(s->reenter_at, now + fmin(RB_FG_COOL0 * (double)(1u << (s->exit_streak - 2)), RB_FG_COOL_MAX));
++    } else s->exit_streak = 0;
++}
+ // Why a native cadence cannot be generated on now (RB_FG_WHY_NONE: it can), on the grid the settings give it
+ static inline int rb_fg_entry_why(const rb_fg *s, const rb_fg_in *in, int *grid) {
+     const int th = in->thermal < 0 ? 0 : in->thermal;
+@@ -247,6 +298,7 @@ static inline int rb_fg_entry_why(const rb_fg *s, const rb_fg_in *in, int *grid)
+     if (s->gap_dev > RB_FG_JITTER_ENTER * s->gap_ema) return RB_FG_WHY_UNSTEADY;
+     if (th > s->thermal_max) return RB_FG_WHY_THERMAL;
+     if (in->hold) return RB_FG_WHY_ENERGY;   // RewindBox (fixup of 0674, review M4)
++    if (s->hold_serious && th >= RB_FG_HOLD_THERMAL) return RB_FG_WHY_THERMAL;   // RewindBox (fixup of 0674, review C2 m3)
+     if (in->memory > 0) return RB_FG_WHY_MEMORY;
+     if (s->cost_min > 0 && s->cost_min > RB_FG_COST_SHARE * s->gap_ema * 1e3) return RB_FG_WHY_COST;   // a measured cost only: unknown, the first pairs measure it
+     if (s->tight > RB_FG_TIGHT_ENTER) return RB_FG_WHY_NO_SLACK;
+@@ -302,10 +354,14 @@ static inline int rb_fg_step_decide(rb_fg *s, const rb_fg_in *in) {
+         const int why = rb_fg_entry_why(s, in, &grid);
+         if (why != RB_FG_WHY_NONE) { s->why = why; s->enter_run = 0; return 0; }
+         if (++s->enter_run < RB_FG_ENTER_RUN) { s->why = RB_FG_WHY_WARMUP; return 0; }
++        // RewindBox (fixup of 0708, review C2 N1 / m10): ready to enter but no interpolator for this picture yet: wait for it here, the display link kept and the
++        //   steady run counted (0708 entered, took the link off, ended the episode at its first frame and put the link back)
++        if (in->unready) { s->why = RB_FG_WHY_UNREADY; s->enter_run = RB_FG_ENTER_RUN; return 0; }
+         s->state = RB_FG_GEN; s->why = RB_FG_WHY_NONE; s->entries++; s->grid_hz = grid; s->refresh = 1.0 / grid;
+         s->odd_planned = s->odd_seen = s->iv120 = 0;   // RewindBox (fixup of 0679, review m2): each episode judges the panel afresh (odd_seen was sticky for the session)
+         s->ref_gap = s->gap_ema; s->entered_at = now; s->thermal_in = th; s->added_ema = 0; s->added_run = 0;
+-        s->enter_run = s->exit_run = s->fast_run = s->worse_run = 0; s->last_at = s->prev_at[0] = s->prev_at[1] = 0;
++        s->enter_run = s->exit_run = s->fast_run = s->worse_run = 0; s->last_at = s->prev_at[0] = s->prev_at[1] = 0; s->unready_run = 0;
++        s->shown_last = 0;   // RewindBox (fixup of 0708, review C2 nit): the gap since the last episode is no on-screen interval ([rb-fg-display], 0679's evidence)
+         return 1;
+     }
+     // generating: what ends it, the hardest first
+@@ -320,13 +376,18 @@ static inline int rb_fg_step_decide(rb_fg *s, const rb_fg_in *in) {
+         s->state = RB_FG_WATCH; s->why = RB_FG_WHY_LOW_POWER; s->exits++; s->enter_run = s->exit_run = s->fast_run = s->worse_run = s->slow_run = 0;
+         return 0;
+     }
+-    if (s->streak && now - s->entered_at >= RB_FG_STREAK_END) s->streak = 0;
++    if (s->streak && now - s->entered_at >= RB_FG_STREAK_END) { s->streak_was = (unsigned)s->streak; s->streak = 0; }   // RewindBox (fixup of 0674, review C2 m4): kept aside
++    if (s->streak_was && now - s->entered_at >= RB_FG_STREAK_LONG) s->streak_was = 0;
+     if (s->cost_probes && now - s->entered_at >= RB_FG_STREAK_END) s->cost_probes = 0;   // RewindBox (fixup of 0674, review M3)
+     if (th > s->thermal_max || th > s->thermal_in) { rb_fg_suspend(s, RB_FG_WHY_THERMAL, now); return 0; }
+     // RewindBox (fixup of 0674, review M4): the replaced budget (0594 / 0624) consulted rb_pa_thermal_hold, the engine's hold of optional work at thermal state
+     //   Serious and under the energy governor's GPU pressure; 0675 dropped it, and with S2A_RB_FG_THERMAL_MAX at 2 generation ran on at Serious once re-entered
+     //   (review C, P4: Serious from 20 s on, 17,871 of 18,000 frames on the path in 10 min). The hold suspends it (cooldown as any suspension) and refuses entry
+     if (in->hold) { rb_fg_suspend(s, RB_FG_WHY_ENERGY, now); return 0; }
++    // RewindBox (fixup of 0674, review C2 m3): the engine's hold covers Serious only where rb_pa_thermal_hold is in scope (an NVN2 title on an iOS device with
++    //   S2A_RB_DIRECT_GAME_ID, S2A_RB_THERMAL_NEIGHBOURS not 0): elsewhere generation ran on at Serious (review C2, P4 with hold 0: 17,291 of 17,400 frames
++    //   after Serious). The host sets hold_serious: Serious and above suspend it and refuse entry everywhere, as thermal state (no S2A_RB_FG_THERMAL_MAX lifts it)
++    if (s->hold_serious && th >= RB_FG_HOLD_THERMAL) { rb_fg_suspend(s, RB_FG_WHY_THERMAL, now); return 0; }
+     if (in->memory > 1) { rb_fg_suspend(s, RB_FG_WHY_MEMORY, now); return 0; }
+     if (s->fast_run >= RB_FG_FAST_RUN) { rb_fg_suspend(s, RB_FG_WHY_HELD_GAME, now); return 0; }
+     if (s->cost_ema > RB_FG_COST_SHARE * s->gap_ema * 1e3) { rb_fg_suspend(s, RB_FG_WHY_COST, now); return 0; }
+@@ -357,11 +418,27 @@ static inline int rb_fg_step_decide(rb_fg *s, const rb_fg_in *in) {
+         } else s->exit_streak = 0;
+         return 0;
+     }
++    // RewindBox (fixup of 0708, review C2 N1): no interpolator serves this picture: the episode ends (rb_fg_unready). Review C2 N2: not at the first such frame;
++    //   a few in a row (one frame of another size or aspect, a crop the path refuses) stay in the episode, the display link off, and fi_frame presents each as
++    //   without generation, as an invalid crop (fi_frame returns -1) always was; RB_FG_UNREADY_RUN of them end it. At the first one, a single odd frame every few
++    //   seconds took generation and the link in and out, and the longer waits of short episodes in a row kept it out (sim_build4: 4.3 % generated)
++    // RewindBox (fixup of 0708, review C2b NEW-1): checked after every suspension rule (they were skipped for those frames), and RB_FG_UNREADY_HOLD of them
++    //   end it: a menu of a second at a size the interpolator does not serve passes inside the episode, without a display-link round trip, where its interpolator
++    //   would otherwise be the menu's size
++    if (in->unready) {
++        if (!s->unready_run++) s->unready_at = now;
++        if (s->unready_run >= RB_FG_UNREADY_RUN && now - s->unready_at >= RB_FG_UNREADY_HOLD) { rb_fg_unready(s, now); return 0; }
++        return 1;
++    }
++    s->unready_run = 0;
+     return 1;
+ }
++static inline int rb_fg_wants_input(const rb_fg *s);
+ // RewindBox (patch 0677): the step the callers make; it counts, for [rb-fg-load], the reason each native frame went without generation (decisions unchanged)
+ static inline int rb_fg_step(rb_fg *s, const rb_fg_in *in) {
+     const int r = rb_fg_step_decide(s, in);
++    if (rb_fg_wants_input(s) || !(s->wanted_at > 0)) s->wanted_at = in->now;   // RewindBox (fixup of 0708, review C2b NEW-3): rb_fg_idle_release's clock
++    if (r && in->unready) { s->w.whyn[RB_FG_WHY_UNREADY]++; return r; }   // RewindBox (fixup of 0708, review C2b): kept in the episode, nothing generated
+     if (r) s->w.genn++;
+     else s->w.whyn[s->state == RB_FG_HOLD ? RB_FG_WHY_COOLDOWN : s->why < RB_FG_WHY_COUNT && s->why >= 0 ? s->why : RB_FG_WHY_NONE]++;
+     return r;
+@@ -381,16 +458,198 @@ static inline int rb_fg_input_keep(int w, int h, int nw, int nh) {
+     return fabs(a - b) <= RB_FG_INPUT_ASPECT * a && nw <= w * (1 + RB_FG_INPUT_GROW) && nh <= h * (1 + RB_FG_INPUT_GROW) &&
+            nw >= w * (1 - RB_FG_INPUT_SHRINK) && nh >= h * (1 - RB_FG_INPUT_SHRINK);
+ }
+-// RewindBox (patch 0708, review C M5): the present path has no interpolator for this picture yet (it is being made off the present thread): the episode ends, no
+-//   cooldown streak; the next entry waits RB_FG_UNREADY_WAIT and its RB_FG_ENTER_RUN steady frames, by when the interpolator is usually there
+-#define RB_FG_UNREADY_WAIT 0.5
+-static inline void rb_fg_unready(rb_fg *s, double now) {
+-    if (s->state != RB_FG_GEN) return;
+-    s->state = RB_FG_WATCH; s->why = RB_FG_WHY_UNREADY; s->exits++; s->enter_run = s->exit_run = s->fast_run = s->worse_run = s->slow_run = 0;
+-    if (s->reenter_at < now + RB_FG_UNREADY_WAIT) s->reenter_at = now + RB_FG_UNREADY_WAIT;
++// RewindBox (fixup of 0708, review C2 N2): may an interpolator of input w x h serve a picture of input nw x nh until one of its own size is there? Same aspect within
++//   RB_FG_INPUT_ASPECT, from RB_FG_SERVE_MIN to RB_FG_SERVE_MAX its size: the copy stretches the picture over the input (rb_fg_copy_view), so a smaller picture
++//   costs the larger interpolation and a larger one is interpolated smaller meanwhile. 0708 served only rb_fg_input_keep's band and ended the episode outside it
++//   while another interpolator was made
++#define RB_FG_SERVE_MIN 0.5
++#define RB_FG_SERVE_MAX 1.5
++static inline int rb_fg_input_serve(int w, int h, int nw, int nh) {
++    if (w <= 0 || h <= 0 || nw <= 0 || nh <= 0) return 0;
++    const double a = (double)w / h, b = (double)nw / nh;
++    return fabs(a - b) <= RB_FG_INPUT_ASPECT * a && nw <= w * RB_FG_SERVE_MAX && nh <= h * RB_FG_SERVE_MAX && nw >= w * RB_FG_SERVE_MIN && nh >= h * RB_FG_SERVE_MIN;
++}
++// RewindBox (fixup of 0708, review C2 N3): the viewport of fi_job's input copy (fi_pass's vw x vh; 0 x 0: the picture's own size) into an interpolator of input
++//   w x h. An interpolator serves pictures up to RB_FG_INPUT_ASPECT apart in aspect, and pf_viewport letterboxes from 1 % on: the input's black bars were drawn
++//   into every generated frame, between native frames that have none (review C2, letterbox.c: 52 of #2111's 198 crops, up to 13.7 px a side on a 2556x1179
++//   screen, 40 px at the 4 % limit). Under rb_fg.h the copy stretches the picture over the whole input; fi_job draws the generated frame back at the picture's
++//   own aspect (its vw x vh, the viewport of the native frame), so both show the picture at the same place. fg 0 (S2A_RB_FG=0): 0 x 0, as 0345, whose
++//   interpolator is made for each picture size
++static inline void rb_fg_copy_view(int fg, int w, int h, unsigned *vw, unsigned *vh) {
++    const int full = fg && w > 0 && h > 0;
++    *vw = full ? (unsigned)w : 0; *vh = full ? (unsigned)h : 0;
+ }
+ // RewindBox (patch 0708, review C m4): suspended for memory pressure: the interpolator (about 26.5 MB at 1080p, plus MetalFX's own) is to be released
+ static inline int rb_fg_release_wanted(const rb_fg *s) { return s->state == RB_FG_HOLD && s->why == RB_FG_WHY_MEMORY; }
++// RewindBox (fixup of 0708, review C2 N1 / m10): the interpolators of the present path by their inputs: the one in use (nvn_present_fi.inc g_fi), one made and
++//   not taken yet (g_fi_built), one being made on the build queue. The glue keeps the objects beside this state under one lock (g_fi_build_mu) and asks
++//   rb_fg_bld_frame once a frame, before the controller's step, whether an interpolator serves the picture (otherwise rb_fg_in.unready: no entry, or the episode
++//   ends) and what to take, drop or start making. 0708 entered without one, took the display link off, ended the episode at its first frame and tried again
++//   0.5 s and 20 frames later: each first episode cost a link round trip (review C2 m10, sim_build: a 3 s first build, 3 exits and 7 link switches before the
++//   first generated frame), and a build that always failed (no MTL4Compiler, a shader that does not compile, a size MetalFX refuses) cycled generation and the
++//   link for ever (review C2 N1: 985 link stops and starts and 493 exits in 10 min, a red line every 80 s). Now nothing enters before an interpolator is there,
++//   a build starts only while the controller would enter (rb_fg_wants_input: a title that never qualifies allocates none), a failure is tried again after
++//   RB_FG_BUILD_RETRY0 s doubling up to RB_FG_BUILD_RETRY_MAX, and after RB_FG_BUILD_TRIES failures in a row the session tries no more (the glue says it once);
++//   the next session tries again. Not measured on a device: build times, how often a build fails
++// RewindBox (fixup of 0708, review C2 N2): which input to make. 0708 made the picture's input of the moment and took a build only for exactly that input: by the
++//   time it was there (0.5 s and 20 frames after the episode ended) a crop that keeps moving had another size, so the build was thrown away and another one
++//   started (review C2, sim_build, 10 min: #2111's crop range on every frame 284 builds and 42 % generated, a dynamic resolution of 1440 to 1920 wide by the
++//   crop 314 builds and 36 %, 9 steps of 80 px 73 builds and 85 %). Now the input to make is the largest picture of its aspect seen (rb_fg_bld_want: each
++//   width and height at their largest, the aspect followed once another one lasts RB_FG_ASPECT_RUN frames, and a smaller input once the pictures of the last two
++//   windows of RB_FG_BUILD_WINDOW s all stay RB_FG_BUILD_SHRINK under it); the interpolator in use serves every picture it can (rb_fg_input_serve) while a
++//   better one is made; one made is taken once it serves the picture and fits that input better, dropped once it fits it no better than the one in use. Once
++//   there is one, two builds are RB_FG_BUILD_GAP apart, and while it serves the picture a build waits until the input to make has not changed for
++//   RB_FG_BUILD_SETTLE (a picture that grows step by step makes one more interpolator, not one a step)
++// RewindBox (fixup of 0708, review C2b NEW-1): ... but the largest picture seen sized the input for the rest: a 1 s menu at 1920x1080 every 50 s over a 1152x648
++//   game made a 1080p interpolator that took over, and its cost (the one device figure, 8.4-8.7 ms at 1080p, scaled by pixels) is over half of 16.7 ms: a 60 a
++//   second title on a 120 Hz screen lost 60 -> 120 (review C2b: 8.1 % generated where c376a7b had 71.9 %; a dynamic resolution of 1280 to 1920 wide 16.1 %
++//   against 89.8 %), and a 30 a second one paid 2.4 times the pixels. Now:
++//   - the input to make is the pictures' median by time: the size RB_FG_BUILD_SHARE of the frames of the last two windows of RB_FG_BUILD_WINDOW s are at or
++//     under (each width and height; rb_fg_bld_share), not their largest. Larger shares kept the input over most pictures, whose cost put the generated frame
++//     past a refresh at 120 Hz (review C2b's model, 60 a second, a dynamic resolution of 1280 to 1920 wide: 50 to 58 % generated at 0.7 to 0.9, 76.6 % at the
++//     median, c376a7b 65.7 % on the same draws); the pictures above it are interpolated from a smaller input (at most 1.5 times, rb_fg_input_serve);
++//   - the interpolator in use stays while it serves the picture; another one is taken when the picture is not served, or when it fits the input to make
++//     better and is no larger, or is larger and the picture itself is larger than the one in use, and only when its cost, the measured one (else
++//     RB_FG_COST_PRIOR_MS at 1080p) scaled by its pixels, keeps RB_FG_COST_FIT under the controller's limit (rb_fg_afford_px): none is made larger than that,
++//     so a larger interpolator never takes the place of one whose generation the controller keeps (the smaller one goes on serving a larger picture, smaller
++//     than it; no input is ever made smaller than the pictures' share for the cost);
++//   - while it serves the picture, a build waits until the input to make has not fit it (rb_fg_bld_fits: RB_FG_REBUILD_GROW larger, RB_FG_REBUILD_SHRINK
++//     smaller) for RB_FG_BUILD_SETTLE;
++//   - pictures it does not serve (outside 0.5 to 1.5 times its size, same aspect) for RB_FG_UNSERVED_S in a row start the windows again from them, so a lasting
++//     change is followed within that time (review C2b NEW-6: 854x480 after 1080p waited 30 s for the windows), a menu of a second is not
++#define RB_FG_BUILD_GAP 10.0
++#define RB_FG_BUILD_SETTLE 10.0
++#define RB_FG_BUILD_WINDOW 30.0
++#define RB_FG_BUILD_SHARE 0.5
++#define RB_FG_UNSERVED_S 1.5
++#define RB_FG_REBUILD_GROW 0.10
++#define RB_FG_REBUILD_SHRINK 0.20
++enum { RB_FG_ASPECT_RUN = 8, RB_FG_HIST_BIN = 8, RB_FG_HIST_N = 512 };   // ... the windows count pictures by width and by height in 8 px steps, up to 4096
++#define RB_FG_BUILD_RETRY0 5.0
++#define RB_FG_BUILD_RETRY_MAX 80.0
++enum { RB_FG_BUILD_TRIES = 4 };
++typedef struct {
++    int use_w, use_h, built_w, built_h, bld_w, bld_h;   // inputs of the interpolator in use, of one made and not taken, of one being made (0: none)
++    unsigned session, fails, gave_up, builds;            // the session the counts are for, failures in a row, no more tries this session, builds started
++    double retry_at, backoff;                            // no build before retry_at; the last wait after a failure (s)
++    int want_w, want_h, odd_w, odd_h; unsigned odd_run;  // RewindBox (fixup of 0708, review C2 N2): the input to make; a picture of another aspect, frames in a row
++    double last_start;                                   // ... when the last build started
++    uint16_t hist_w[2][RB_FG_HIST_N], hist_h[2][RB_FG_HIST_N];   // RewindBox (fixup of 0708, review C2b NEW-1): the current and the last window's pictures,
++    unsigned hist_n[2]; int hist_max_w[2], hist_max_h[2];        //   by width and by height; their counts and largest
++    double hist_t0, differs_at, uns_at;                  // ... when the current window began; since when the input to make has not fit the one in use, and
++                                                         //   since when pictures in a row are not served by it (0: not)
++} rb_fg_bld;
++static inline int rb_fg_aspect_near(int w, int h, int nw, int nh) {
++    return w > 0 && h > 0 && nw > 0 && nh > 0 && fabs((double)nw / nh - (double)w / h) <= RB_FG_INPUT_ASPECT * ((double)w / h);
++}
++// RewindBox (fixup of 0708, review C2b NEW-1): does an interpolator of input w x h fit the input to make nw x nh well enough not to make another: same aspect,
++//   the input to make at most RB_FG_REBUILD_GROW larger and RB_FG_REBUILD_SHRINK smaller (rb_fg_input_keep's 2 % and 10 % made one at each step of a dynamic
++//   resolution once the input followed the pictures' share of time)
++static inline int rb_fg_bld_fits(int w, int h, int nw, int nh) {
++    return rb_fg_aspect_near(w, h, nw, nh) && nw <= w * (1 + RB_FG_REBUILD_GROW) && nh <= h * (1 + RB_FG_REBUILD_GROW) &&
++           nw >= w * (1 - RB_FG_REBUILD_SHRINK) && nh >= h * (1 - RB_FG_REBUILD_SHRINK);
++}
++// The size RB_FG_BUILD_SHARE of the frames of both windows are at or under: the start of its 8 px step (the sizes games use are multiples of 8), at most the
++//   largest picture
++static inline int rb_fg_bld_share(const uint16_t a[RB_FG_HIST_N], const uint16_t b[RB_FG_HIST_N], unsigned n, int largest) {
++    const double need = RB_FG_BUILD_SHARE * n; double seen = 0;
++    for (int i = 0; i < RB_FG_HIST_N; i++) {
++        seen += a[i] + b[i];
++        if (seen >= need) { const int low = i * RB_FG_HIST_BIN; return low < 2 ? 2 : low < largest ? low : largest; }
++    }
++    return largest;
++}
++static inline void rb_fg_bld_want(rb_fg_bld *b, int iw, int ih, double now, int served) {
++    if (b->want_w && !rb_fg_aspect_near(b->want_w, b->want_h, iw, ih)) {   // another aspect: followed once it lasts
++        b->odd_run = b->odd_run && rb_fg_aspect_near(b->odd_w, b->odd_h, iw, ih) ? b->odd_run + 1 : 1; b->odd_w = iw; b->odd_h = ih;
++        if (b->odd_run < RB_FG_ASPECT_RUN) return;
++        b->want_w = b->want_h = 0;
++    }
++    b->odd_run = 0;
++    if (served || !b->use_w) b->uns_at = 0;   // review C2b NEW-1 / NEW-6: pictures of this aspect the interpolator in use does not serve, in a row
++    else if (!(b->uns_at > 0)) b->uns_at = now;
++    else if (now - b->uns_at >= RB_FG_UNSERVED_S) { b->want_w = b->want_h = 0; b->uns_at = now; }   // a lasting change: the windows begin again from it
++    if (!b->want_w) { memset(b->hist_w, 0, sizeof b->hist_w); memset(b->hist_h, 0, sizeof b->hist_h); b->hist_n[0] = b->hist_n[1] = 0;
++                      b->hist_max_w[0] = b->hist_max_w[1] = b->hist_max_h[0] = b->hist_max_h[1] = 0; b->hist_t0 = now; }
++    if (now - b->hist_t0 >= RB_FG_BUILD_WINDOW) {   // the current window becomes the last one
++        memcpy(b->hist_w[1], b->hist_w[0], sizeof b->hist_w[0]); memcpy(b->hist_h[1], b->hist_h[0], sizeof b->hist_h[0]);
++        memset(b->hist_w[0], 0, sizeof b->hist_w[0]); memset(b->hist_h[0], 0, sizeof b->hist_h[0]);
++        b->hist_n[1] = b->hist_n[0]; b->hist_max_w[1] = b->hist_max_w[0]; b->hist_max_h[1] = b->hist_max_h[0];
++        b->hist_n[0] = 0; b->hist_max_w[0] = b->hist_max_h[0] = 0; b->hist_t0 = now;
++    }
++    const int bw = iw / RB_FG_HIST_BIN < RB_FG_HIST_N ? iw / RB_FG_HIST_BIN : RB_FG_HIST_N - 1, bh = ih / RB_FG_HIST_BIN < RB_FG_HIST_N ? ih / RB_FG_HIST_BIN : RB_FG_HIST_N - 1;
++    if (b->hist_w[0][bw] < UINT16_MAX) b->hist_w[0][bw]++;
++    if (b->hist_h[0][bh] < UINT16_MAX) b->hist_h[0][bh]++;
++    b->hist_n[0]++;
++    if (iw > b->hist_max_w[0]) b->hist_max_w[0] = iw;
++    if (ih > b->hist_max_h[0]) b->hist_max_h[0] = ih;
++    const unsigned n = b->hist_n[0] + b->hist_n[1];
++    b->want_w = rb_fg_bld_share(b->hist_w[0], b->hist_w[1], n, b->hist_max_w[0] > b->hist_max_w[1] ? b->hist_max_w[0] : b->hist_max_w[1]);
++    b->want_h = rb_fg_bld_share(b->hist_h[0], b->hist_h[1], n, b->hist_max_h[0] > b->hist_max_h[1] ? b->hist_max_h[0] : b->hist_max_h[1]);
++}
++typedef struct { int ready, take, drop, start, w, h; } rb_fg_bld_do;   // serve the picture; take the one made; drop it; start making one of input w x h
++// Does the controller want an interpolator: generating, or about to enter (waiting for one, waiting to re-enter)
++// RewindBox (fixup of 0708, review C2b NEW-3): no longer while it warms up. A title whose steady run starts but never reaches RB_FG_ENTER_RUN frames made one
++//   and kept it for the process (review C2b, sim_build_c: 30 a second with a quarter of the frames 2.2 times late, 0 entries, 1 build kept: about 26.5 MB at
++//   1080p plus MetalFX's own, released only under memory pressure). A build now starts once the controller would enter but for the interpolator (WATCH, why
++//   UNREADY: the steady run complete) or after it entered (GEN; COOLDOWN, which follows exits), as c376a7b built at its first entry; the first entry waits for
++//   that build, the display link kept and no exit (review C2 m10; holdout/fi5 sim_build4, a first build of 3 s: first generated frame at 3.8 s, was 3.2 s)
++static inline int rb_fg_wants_input(const rb_fg *s) {
++    return s->state == RB_FG_GEN || (s->state == RB_FG_WATCH && (s->why == RB_FG_WHY_UNREADY || s->why == RB_FG_WHY_COOLDOWN));
++}
++// RewindBox (fixup of 0708, review C2b NEW-3): the interpolators of the present path (in use and made) are to be released: the controller has not wanted one for
++//   RB_FG_IDLE_RELEASE s (not generating, not waiting for one or to re-enter). A steady run completed once (why UNREADY) started a build; a title that then never
++//   enters kept it for the process (holdout/fi5 sim_build5, the never-entering title: a run completed at 335 s, the interpolator kept to the end with nothing
++//   generated). The next entry makes another (the build's time without generation, the link kept). The glue releases off the present thread (reason 4)
++#define RB_FG_IDLE_RELEASE 60.0
++static inline int rb_fg_idle_release(const rb_fg *s, double now) {
++    return s->state != RB_FG_GEN && !rb_fg_wants_input(s) && s->wanted_at > 0 && now - s->wanted_at >= RB_FG_IDLE_RELEASE;
++}
++// Once a frame of the session, on the thread that presents it: the picture's input iw x ih (fi_get's: scaled to 1080 lines, even; below 2: no picture the path
++//   can take, a crop fi_frame refuses or a degenerate one), now (s), wanted (rb_fg_wants_input), session (the host's count of sessions), afford_px (review C2b
++//   NEW-1: rb_fg_afford_px, the largest input whose interpolation the controller would keep; 0: not known, no limit)
++static inline rb_fg_bld_do rb_fg_bld_frame(rb_fg_bld *b, int iw, int ih, double now, int wanted, unsigned session, double afford_px) {
++    rb_fg_bld_do d; memset(&d, 0, sizeof d);
++    if (b->session != session) { b->session = session; b->fails = b->gave_up = 0; b->retry_at = b->backoff = 0; }
++    if (iw < 2 || ih < 2) return d;
++    rb_fg_bld_want(b, iw, ih, now, rb_fg_input_serve(b->use_w, b->use_h, iw, ih));
++    const double use_px = (double)b->use_w * b->use_h;
++    const int use_fits = rb_fg_bld_fits(b->use_w, b->use_h, b->want_w, b->want_h);
++    if (b->built_w) {
++        const double built_px = (double)b->built_w * b->built_h;
++        const int built_fits = rb_fg_bld_fits(b->built_w, b->built_h, b->want_w, b->want_h);
++        const int cheaper = built_px <= use_px, affordable = !(afford_px > 0) || built_px <= afford_px;
++        const int grown = iw > b->use_w * (1 + RB_FG_INPUT_GROW) || ih > b->use_h * (1 + RB_FG_INPUT_GROW);   // the picture larger than the one in use
++        const int better = built_fits && !use_fits && (cheaper || (affordable && grown));
++        if (rb_fg_input_serve(b->built_w, b->built_h, iw, ih) && (!rb_fg_input_serve(b->use_w, b->use_h, iw, ih) || better)) {
++            d.take = 1; b->use_w = b->built_w; b->use_h = b->built_h; b->built_w = b->built_h = 0;
++        } else if (!built_fits || use_fits || !(cheaper || affordable)) { d.drop = 1; b->built_w = b->built_h = 0; }   // made for an input the pictures no
++                                                                                                                       //   longer have, not needed, or too costly
++    }
++    d.ready = rb_fg_input_serve(b->use_w, b->use_h, iw, ih);
++    const int fits = use_fits || rb_fg_bld_fits(b->built_w, b->built_h, b->want_w, b->want_h);
++    if (!d.ready || fits || !b->use_w) b->differs_at = 0; else if (!(b->differs_at > 0)) b->differs_at = now;
++    if (wanted && !fits && !b->gave_up && !b->bld_w && now >= b->retry_at) {
++        const double want_px = (double)b->want_w * b->want_h;
++        const int first = !(b->use_w || b->built_w);   // nothing made yet: the input to make, whatever its cost (the controller measures it)
++        const int now_ok = first || (now - b->last_start >= RB_FG_BUILD_GAP &&
++                                     (!d.ready ? rb_fg_input_serve(b->want_w, b->want_h, iw, ih) : b->differs_at > 0 && now - b->differs_at >= RB_FG_BUILD_SETTLE) &&
++                                     (want_px <= use_px || !(afford_px > 0) || want_px <= afford_px));
++        if (now_ok) { d.start = 1; d.w = b->bld_w = b->want_w; d.h = b->bld_h = b->want_h; b->builds++; b->last_start = now; }
++    }
++    return d;
++}
++// The build rb_fg_bld_frame started is done (ok: made; any thread, under the glue's lock). Returns 1 when this failure is the session's last try
++static inline int rb_fg_bld_done(rb_fg_bld *b, int ok, double now) {
++    const int w = b->bld_w, h = b->bld_h;
++    b->bld_w = b->bld_h = 0;
++    if (ok) { b->built_w = w; b->built_h = h; b->fails = 0; b->retry_at = b->backoff = 0; return 0; }
++    if (++b->fails >= RB_FG_BUILD_TRIES) { b->gave_up = 1; return 1; }
++    b->backoff = b->backoff > 0 ? fmin(b->backoff * 2, RB_FG_BUILD_RETRY_MAX) : RB_FG_BUILD_RETRY0; b->retry_at = now + b->backoff;
++    return 0;
++}
++static inline void rb_fg_bld_release(rb_fg_bld *b) { b->use_w = b->use_h = 0; }   // the interpolator in use was released (memory pressure)
++static inline void rb_fg_bld_drop(rb_fg_bld *b) { b->built_w = b->built_h = 0; }     // RewindBox (fixup of 0708, review C2 m7): ... the one made and not taken
+ // The first instant of the grid at or after t (the phase is the last instant the system reported a frame on screen; none yet: t itself)
+ static inline double rb_fg_slot_up(const rb_fg *s, double t) {
+     if (!(s->phase > 0) || !(s->refresh > 0)) return t;
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_host.inc b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+index afd5e2d..1b9d40b 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg_host.inc
++++ b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+@@ -7,7 +7,8 @@
+ //   is never held across a Metal call or a log line.
+ //   Switches: S2A_RB_FG=0, the rules of before (nvn_fi_rule.h, the budget of 0594 / 0624); S2A_RB_DISPLAY_RATE=auto|60|120, the display grid
+ //   (RewindBox's display-rate setting; auto when unset); S2A_RB_SCREEN_MAX_HZ, the screen's highest rate given by the app (else nvn_be_display_hz,
+-//   else 60); S2A_RB_FG_THERMAL_MAX=0..3, the highest thermal state generation runs at (2, Serious, when unset). Not measured on a device.
++//   else 60); S2A_RB_FG_THERMAL_MAX=0..3, the highest thermal state generation runs at (2 when unset; fixup, review C2 m3: Serious and above are held all
++//   the same, rb_fg.hold_serious, so 2 and 3 now act as 1). Not measured on a device.
+ //   Review (fixup of 0675): the screen's rate came from front_screen_max_fps, which only the Mac front end defines (nvn_mtl.m's weak one gives 0 on iOS),
+ //   so the iPhone was always taken as a 60 Hz screen and the 120 Hz grid never chosen: nvn_be_display_hz (UIScreen maximumFramesPerSecond, as
+ //   hle_nvn.c present_cfg reads it) now. Memory and Low Power Mode are sampled once every RB_FG_HOST_SAMPLE frames, outside the lock: the memory read is a
+@@ -25,6 +26,8 @@ static double g_rb_fg_mem_mb = -1;               // RewindBox (patch 0677): the
+ static _Atomic int g_rb_fg_hold;                 // RewindBox (fixup of 0675, review M4): the engine's hold of optional GPU work, given by the present path each frame
+ static _Atomic int g_rb_fg_declared;             // RewindBox (fixup of 0675, review C item 6): the present path gives the game's declared period as fp (the target-cadence rule)
+ static int g_rb_fg_speed_rule = 1;               // ... S2A_RB_FG_SPEED (read with the other switches; 0: generation whatever the game's speed, as 0674)
++static _Atomic int g_rb_fg_unready;              // RewindBox (fixup of 0708, review C2 N1): no interpolator serves this frame's picture, given by the present path each frame
++static _Atomic unsigned g_rb_fg_session;         // ... sessions begun (rb_fg_host_session): a new one tries the builds again (rb_fg_bld)
+ 
+ static int rb_fg_mode(void) {
+     int v = atomic_load_explicit(&g_rb_fg_mode, memory_order_relaxed);
+@@ -44,13 +47,15 @@ static int rb_fg_mode(void) {
+         const double cost_ema = g_rb_fg.cost_ema, cost_min = g_rb_fg.cost_min;   // the interpolator outlives a session: so does its measured cost
+         const unsigned in_w = g_rb_fg.in_w, in_h = g_rb_fg.in_h;                 // RewindBox (fixup of 0675, review M3): ... and the input it was measured on
+         rb_fg_init(&g_rb_fg, mode, screen, thermal_max);
++        g_rb_fg.hold_serious = 1;   // RewindBox (fixup of 0675, review C2 m3): no generation at Serious or above, in or out of rb_pa_thermal_hold's scope
+         g_rb_fg.cost_ema = cost_ema; g_rb_fg.cost_min = cost_min; g_rb_fg.in_w = in_w; g_rb_fg.in_h = in_h;
+         memset(&g_rb_fg_plan, 0, sizeof g_rb_fg_plan);
+         pthread_mutex_unlock(&g_rb_fg_mu);
+         MLOG("[rb-fg] frame generation follows the measured native rate of every game (patch 0674; S2A_RB_FG=0: the declared-interval rules of before): "
+              "one generated frame between two native ones when twice the native rate fits the display grid, never a hold of the game; display rate %s, "
+-             "screen %d Hz%s, generation up to thermal state %d%s",
++             "screen %d Hz%s, generation up to thermal state %d%s%s",
+              mode == RB_FG_RATE_60 ? "60 Hz" : mode == RB_FG_RATE_120 ? "120 Hz" : "automatic", screen > 0 ? screen : 60, screen > 0 ? "" : " (not known: taken as 60)", thermal_max,
++             thermal_max >= RB_FG_HOLD_THERMAL ? " (Serious and above held all the same)" : "",
+              g_rb_fg_speed_rule ? ", only while the game runs at its own target cadence" : " (S2A_RB_FG_SPEED=0: whatever the game's speed)");
+     } else MLOG("[rb-fg] frame generation by the declared-interval rules of before (S2A_RB_FG=%s)", sw ? sw : "");
+     return v == 2;
+@@ -66,7 +71,9 @@ static void rb_fg_host_session(void) {
+     rb_fg_break(&g_rb_fg);
+     pthread_mutex_unlock(&g_rb_fg_mu);
+     atomic_store_explicit(&g_rb_fg_mode, 0, memory_order_relaxed);
++    atomic_fetch_add_explicit(&g_rb_fg_session, 1, memory_order_relaxed);   // RewindBox (fixup of 0708, review C2 N1)
+ }
++static unsigned rb_fg_host_session_n(void) { return atomic_load_explicit(&g_rb_fg_session, memory_order_relaxed); }
+ // Memory: what the process has left before the system stops it (os_proc_available_memory; 0 where the system does not say). Under 256 MB generation is
+ //   suspended, under 512 MB it is not entered (the IPA 859 sessions had 2.2 to 2.6 GB left)
+ static int rb_fg_memory_level(double *mb) {
+@@ -102,6 +109,7 @@ static int rb_fg_tier(double fp, int on, double handed) {
+     rb_fg_in in = { .now = handed > 0 ? handed : CACurrentMediaTime(), .period = fp, .gpu_ms = frame > 4 ? nvn_be_gpu_ms(frame - 4) : -1., .gpu_lag = 4, .thermal = thermal,
+                     .memory = 0, .low_power = 0, .on = on, .hold = atomic_load_explicit(&g_rb_fg_hold, memory_order_relaxed),
+                     .target_rule = g_rb_fg_speed_rule && atomic_load_explicit(&g_rb_fg_declared, memory_order_relaxed) };
++    in.unready = atomic_load_explicit(&g_rb_fg_unready, memory_order_relaxed);   // RewindBox (fixup of 0708, review C2 N1 / m10)
+     pthread_mutex_lock(&g_rb_fg_mu);
+     if (!(g_rb_fg.frames % RB_FG_HOST_SAMPLE)) {
+         pthread_mutex_unlock(&g_rb_fg_mu);
+@@ -128,6 +136,19 @@ static int rb_fg_tier(double fp, int on, double handed) {
+ static void rb_fg_host_engine(int hold, int declared) {
+     atomic_store_explicit(&g_rb_fg_hold, hold != 0, memory_order_relaxed); atomic_store_explicit(&g_rb_fg_declared, declared != 0, memory_order_relaxed);
+ }
++// RewindBox (fixup of 0708, review C2 N1 / m10): the present path gives, before each rb_fg_tier, whether an interpolator serves the frame's picture (rb_fg_bld_frame);
++//   and asks, before that, whether the controller wants one (a build starts only then)
++static void rb_fg_host_serves(int ready) { atomic_store_explicit(&g_rb_fg_unready, !ready, memory_order_relaxed); }
++// RewindBox (fixup of 0708, review C2b NEW-1): what the cost rule would keep (rb_fg_afford_px), for rb_fg_bld_frame: no interpolator larger than that is made
++static double rb_fg_host_afford_px(void) {
++    pthread_mutex_lock(&g_rb_fg_mu); const double a = rb_fg_afford_px(&g_rb_fg); pthread_mutex_unlock(&g_rb_fg_mu); return a;
++}
++static int rb_fg_host_said_unready(void) { return atomic_load_explicit(&g_rb_fg_unready, memory_order_relaxed); }   // review C2 N2: ... said for this frame (the step decided)
++//   (fixup, review C2 m7): never while memory is tight or under pressure (only entry looked at it: a build of about 26.5 MB, plus MetalFX's own, could start
++//   with 256-512 MB left)
++static int rb_fg_host_wants(void) {
++    pthread_mutex_lock(&g_rb_fg_mu); const int w = rb_fg_wants_input(&g_rb_fg) && !g_rb_fg_memory; pthread_mutex_unlock(&g_rb_fg_mu); return w;
++}
+ // fi_frame's plan for the frame it is about to present on the generation path (present thread). paired: the previous native frame is in the
+ //   interpolator's input; handed: as rb_fg_tier; the sizes: the interpolator's input, its motion texture, the drawable. The plan stays in g_rb_fg_plan
+ //   for fi_job
+@@ -165,8 +186,17 @@ static void rb_fg_host_unready(void) {
+     const double now = CACurrentMediaTime();
+     pthread_mutex_lock(&g_rb_fg_mu); rb_fg_unready(&g_rb_fg, now); pthread_mutex_unlock(&g_rb_fg_mu);
+ }
++//   (fixup of 0708, review C2 m2): why: 1 memory pressure; 2 its cost stays over half the interval after the session's re-probes (rb_fg_cost_gave_up): the
++//   interpolator made for the probes (about 26.5 MB at 1080p, plus MetalFX's own) stayed for the process although nothing would use it. (review C2 m7) 3:
++//   memory pressure while not generating for another reason (WATCH, or a cooldown of another suspension): only a suspension for memory released it.
++//   (review C2b NEW-3) 4: the controller has not wanted an interpolator for RB_FG_IDLE_RELEASE s (rb_fg_idle_release): a title whose steady run completed once
++//   started a build and, never entering, kept it for the process
+ static int rb_fg_host_release_wanted(void) {
+-    pthread_mutex_lock(&g_rb_fg_mu); const int r = rb_fg_release_wanted(&g_rb_fg); pthread_mutex_unlock(&g_rb_fg_mu); return r;
++    const double now = CACurrentMediaTime();
++    pthread_mutex_lock(&g_rb_fg_mu);
++    const int r = rb_fg_release_wanted(&g_rb_fg) ? 1 : g_rb_fg.state != RB_FG_GEN && rb_fg_cost_gave_up(&g_rb_fg) ? 2 : g_rb_fg.state != RB_FG_GEN && g_rb_fg_memory > 1 ? 3
++                : rb_fg_idle_release(&g_rb_fg, now) ? 4 : 0;
++    pthread_mutex_unlock(&g_rb_fg_mu); return r;
+ }
+ // RewindBox (fixup of 0675, review M3): fi_get made an interpolator of input w x h (present thread): a cost measured on another input is forgotten
+ static void rb_fg_host_input(unsigned w, unsigned h) {

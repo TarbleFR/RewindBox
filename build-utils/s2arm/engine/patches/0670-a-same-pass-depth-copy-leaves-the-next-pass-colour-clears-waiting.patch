@@ -1,0 +1,93 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index fa61b73..9a7bff3 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -25432,6 +25432,11 @@ static uint64_t g_rb_dsw[RB_DSW_N];
+ //   S2A_RB_DSNAP_DISPATCH=0: every dispatch makes every copy stale before it runs, as before
+ static _Atomic int g_rb_dsnap_disp_option; static int g_rb_dsnap_disp_pending; static uint64_t g_rb_dsnap_disp_all, g_rb_dsnap_disp_kept, g_rb_dsnap_disp_unknown;
+ static int rb_dsnap_dispatch_on(void) { return rb_pacing_setting(&g_rb_dsnap_disp_option, "S2A_RB_DSNAP_DISPATCH"); }
++// RewindBox (patch 0670): a depth copy lands the lazy clears and the depth / stencil clear waiting for the pass about to open, not that pass's colour clears
++//   (rb_dsnap_rule.h rb_dsnap_copy_lands_clears, where the device figures are). kept: copies encoded with such colour clears left waiting (submit thread; read by
++//   the 300-frame line). Not measured on a device. S2A_RB_DSNAP_SETTLE=0: every waiting clear lands in a pass of its own before the copy, as before
++static _Atomic int g_rb_dsnap_settle_option; static uint64_t g_rb_dsnap_settle_kept;
++static int rb_dsnap_settle_on(void) { return rb_pacing_setting(&g_rb_dsnap_settle_option, "S2A_RB_DSNAP_SETTLE"); }
+ _Static_assert((int)RB_DSNAP_K_CBUF == (int)NVN_RB_CBUF && (int)RB_DSNAP_K_SAMP == (int)NVN_RB_SAMP && (int)RB_DSNAP_K_TEX == (int)NVN_RB_TEX && (int)RB_DSNAP_K_IMG == (int)NVN_RB_IMG &&
+                (int)RB_DSNAP_K_TBUF == (int)NVN_RB_TBUF && (int)RB_DSNAP_K_SBUFP == (int)NVN_RB_SBUFP && (int)RB_DSNAP_K_SUPPORT == (int)NVN_RB_SUPPORT && (int)RB_DSNAP_K_C1 == (int)NVN_RB_C1 &&
+                (int)RB_DSNAP_K_DRV0 == (int)NVN_RB_DRV0 && (int)RB_DSNAP_K_DRV2 == (int)NVN_RB_DRV2 && (int)RB_DSNAP_K_SAMPT == (int)NVN_RB_SAMPT && (int)RB_DSNAP_K_UBOP == (int)NVN_RB_UBOP &&
+@@ -25445,6 +25450,11 @@ static void rb_dsnap_why_line(uint64_t frame) {   // every 300 frames, from fb_r
+     static uint64_t w0[RB_DSW_N];
+     static uint64_t k0, km0, ks0;   // RewindBox (patches 0655, 0656, 0657)
+     static uint64_t da0, dk0, du0;   // RewindBox (patch 0662)
++    static uint64_t sk0;   // RewindBox (patch 0670)
++    if (rb_dsnap_why_on() && g_rb_dsnap_settle_kept != sk0)
++        MLOG("[rb-dsnap-settle] frame=%llu depth copies encoded with the next pass's colour clears left waiting=%llu (S2A_RB_DSNAP_SETTLE; patch 0670)", (unsigned long long)frame,
++             (unsigned long long)(g_rb_dsnap_settle_kept - sk0));
++    sk0 = g_rb_dsnap_settle_kept;
+     if (rb_dsnap_why_on() && g_rb_dsnap_disp_all != da0)
+         MLOG("[rb-dsnap-dispatch] frame=%llu dispatches with a copy valid=%llu left_a_copy_valid=%llu not_listed=%llu (S2A_RB_DSNAP_DISPATCH; patch 0662)", (unsigned long long)frame,
+              (unsigned long long)(g_rb_dsnap_disp_all - da0), (unsigned long long)(g_rb_dsnap_disp_kept - dk0), (unsigned long long)(g_rb_dsnap_disp_unknown - du0));
+@@ -25980,8 +25990,12 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+             rb_dsnap_forget_storage(snap);
+             // a clear still waiting (the depth clear folded into the next pass's load action, or lazy clears) has not reached the texture: land it first, or the copy holds the depth
+             //   from before the clear, and later draws reuse it (audit P2-247; the colour branch below does the same)
+-            if (!settled) { int pend = g_nlc || R.clear_d || R.clear_s; for (int c = 0; c < 8; c++) pend |= R.clear_c[c];
+-                settled = 1; if (pend) { lc_land(); rp_flush(); memset(g_fb_dirty, 0, sizeof g_fb_dirty); } }
++            // RewindBox (patch 0670): colour clears recorded for the pass about to open do not change the depth being copied: they stay for that pass's load actions
++            //   (rb_dsnap_rule.h rb_dsnap_copy_lands_clears; counted in the [rb-dsnap-why] line). settled stays 0 then: a colour attachment this draw samples as well
++            //   still lands them, in the colour branch below. S2A_RB_DSNAP_SETTLE=0: every waiting clear lands first, as before
++            if (!settled) { int pend = g_nlc || R.clear_d || R.clear_s; unsigned rb_cm = 0; for (int c = 0; c < 8; c++) { pend |= R.clear_c[c]; if (R.clear_c[c]) rb_cm |= 1u << c; }
++                if (pend && !rb_dsnap_copy_lands_clears(rb_dsnap_settle_on(), g_enc != nil, g_nlc, R.clear_d, R.clear_s, rb_cm)) g_rb_dsnap_settle_kept++;
++                else { settled = 1; if (pend) { lc_land(); rp_flush(); memset(g_fb_dirty, 0, sizeof g_fb_dirty); } } }
+             if (g_enc) rb_rp_end_at(__func__, __LINE__);
+             id<MTL4ComputeCommandEncoder> e = blit();
+             for (NSUInteger l = 0; l < nl; l++) { NSUInteger w = mip_extent(base.width, tl + l), h = mip_extent(base.height, tl + l);
+diff --git a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+index 6901f75..faf5583 100644
+--- a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
++++ b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+@@ -199,3 +199,19 @@ static inline int rb_dsnap_outside_write(const rb_dsnap_slot *s, uint64_t ser, u
+            (level < s->tl || level - s->tl >= s->nl ||
+             s->ts < first || s->ts - first >= count);
+ }
++
++// RewindBox (patch 0670): which waiting clears must land, in a pass of their own, before a same-pass depth copy is encoded (nvn_mtl.m fb_prepare_).
++//   The copy path landed every waiting clear first, so that the copy holds the depth the Switch has in memory. That is needed for the lazy clears (g_nlc, whose
++//   textures are not compared here) and for a depth or stencil clear recorded for the pass about to open: they change the texture being copied. A colour clear
++//   recorded for that pass does not: the copy reads the depth texture alone, and the pass the draw opens next takes the colour clear as its load action, as it
++//   does when the copy is found in the cache (that path never landed anything). IPA 859, [rb-pass-cuts]: the landing's own pass (site fb_prepare_:25876) ends
++//   300 times per 300 frames in 9 of Mario Kart World's 17 windows from frame 2100 on (109 to 294 in the other 8) and 300 to 530 times in Zelda's windows 2700-3900;
++//   in both sampled [gpuprof] frames of Mario Kart World (1682, 6362) it is a 312x175 pass with one colour attachment and no depth, opened for the clear alone,
++//   followed by the copy and by the draw's pass with colour and depth both loaded.
++//   encoder_open: a pass is open (a clear cannot be waiting for the next pass then; kept as before). narrow 0 (S2A_RB_DSNAP_SETTLE=0): the rule before.
++//   Returns 1 when the waiting clears must land before the copy, 0 when nothing waits or only colour clears of the pass about to open do.
++static inline int rb_dsnap_copy_lands_clears(int narrow, int encoder_open, int lazy_groups, int clear_d, int clear_s, unsigned clear_c_mask) {
++    if (!(lazy_groups || clear_d || clear_s || clear_c_mask)) return 0;
++    if (!narrow || encoder_open || lazy_groups || clear_d || clear_s) return 1;
++    return 0;
++}
+diff --git a/graphics/nvn/tests/t_rb_dsnap_rule.c b/graphics/nvn/tests/t_rb_dsnap_rule.c
+index e9564cd..c120cb9 100644
+--- a/graphics/nvn/tests/t_rb_dsnap_rule.c
++++ b/graphics/nvn/tests/t_rb_dsnap_rule.c
+@@ -126,6 +126,21 @@ int main(void) {
+         #undef RB_T_FILL
+         #undef RB_T_VALID
+     }
++    {   // RewindBox (patch 0670): what must land before a depth copy. Every input: nothing waiting lands nothing; a lazy clear, a depth clear, a stencil clear or an
++        //   open encoder lands as before; colour clears alone, with no encoder open, stay for the pass (narrow) or land (rule before)
++        unsigned cases = 0, kept = 0;
++        for (int narrow = 0; narrow < 2; narrow++) for (int enc = 0; enc < 2; enc++) for (int lazy = 0; lazy < 4; lazy++) for (int cd = 0; cd < 2; cd++) for (int cs = 0; cs < 2; cs++)
++            for (unsigned cm = 0; cm < 256; cm++) {
++                const int pend = lazy || cd || cs || cm, got = rb_dsnap_copy_lands_clears(narrow, enc, lazy, cd, cs, cm);
++                const int want = !pend ? 0 : !narrow ? 1 : (enc || lazy || cd || cs);
++                assert(got == want);
++                if (pend && !got) { assert(narrow && !enc && !lazy && !cd && !cs && cm); kept++; }
++                cases++;
++            }
++        assert(kept == 255);   // the 255 non-empty colour masks, narrow, no encoder, nothing else waiting
++        assert(rb_dsnap_copy_lands_clears(1, 0, 0, 0, 0, 0x100u) == 0 && rb_dsnap_copy_lands_clears(0, 0, 0, 0, 0, 0x100u) == 1);   // a bit past the eight slots is still only colour
++        printf("Clears a depth copy lands first: %u cases, %u left to the pass\n", cases, kept);
++    }
+     puts("t_rb_dsnap_rule: ok");
+     return 0;
+ }

@@ -270,6 +270,10 @@ static NSString *S2ArmEnginePath(void) {
 - (void)closeSessionViewWithCompletion:(dispatch_block_t)completion;
 @end
 
+// The engine's kill switch of frame generation (S2Arm rb_fg_enabled): S2A_RB_FG unset or "1" = rb_fg.h; anything else = the rules of 0345 / 0421,
+// under which the app gives the legacy keys (frameInterpolation, frameInterpolationAll) exactly as before frame generation for every game
+static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_RB_FG"); return value && strcmp(value, "1") != 0; }
+
 @implementation S2ArmEngineBridgePlugin
 
 + (void)registerWithRegistrar:(NSObject<FlutterPluginRegistrar> *)registrar {
@@ -888,9 +892,10 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   int automaticProbeProfile = setenv("S2A_RB_AUTO_PROBE", "0", 0);
   int saveRestoreProfile = setenv("S2A_RB_SAVE_PROFILE", "1", 0);
   int saveTitleSlots = setenv("S2A_RB_SAVE_TITLE_SLOTS", "1", 0);
-  // Engine patch 0345 / 0421: frame generation (MetalFX frame interpolation, iOS 26), plus adaptive mode for all games,
-  // universal shadow scaling, fluid non-blocking pipeline compilation (patch 0419), and performance/thermal profile.
-  int frameInterpolationProfile = setenv("S2A_RB_FI", S2ArmSettingsFrameInterpolation(gid) ? "1" : "0", 0);
+  // Frame generation for every game (engine rb_fg.h, MetalFX frame interpolation, iOS 26), on unless the player turned it off; its display
+  // rate is exported by S2ArmSettingsPrepareLaunch. S2A_RB_FI_ALL (the legacy adaptive key) is read by the engine only under S2A_RB_FG=0.
+  // Universal shadow scaling, fluid non-blocking pipeline compilation (patch 0419), and performance/thermal profile.
+  int frameInterpolationProfile = setenv("S2A_RB_FI", (S2ArmFrameGenerationLegacy() ? S2ArmSettingsFrameInterpolation(gid) : S2ArmSettingsFrameGeneration(gid)) ? "1" : "0", 0);
   int frameInterpolationAllProfile = setenv("S2A_RB_FI_ALL", S2ArmSettingsFrameInterpolationAll(gid) ? "1" : "0", 0);
   int shadowScaleProfile = setenv("S2A_RB_SHADOW_SCALE", S2ArmSettingsShadowQuality(gid).UTF8String, 0);
   int fluidPsoProfile = setenv("S2A_RB_FLUID_PSO", [S2ArmSettingsPipelineMode(gid) isEqualToString:@"strict"] ? "0" : "1", 0);
@@ -1189,6 +1194,19 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   }
   const char *frameInterpolationAsked = getenv("S2A_RB_FI");
   self.sessionMenu.frameInterpolationLive = frameInterpolation && frameInterpolationAsked && strcmp(frameInterpolationAsked, "1") == 0;
+  // The display rate applies at once only where the engine has its setter (an engine without it, or one whose export list hides it, takes it at the next start)
+  self.sessionMenu.displayRateLive = dlsym(RTLD_DEFAULT, S2A_RB_GUEST_SET_DISPLAY_RATE) != NULL && !S2ArmFrameGenerationLegacy();
+  // Whether it applies now: the engine's setter answers for the stored rate (taken or already in effect: 0; Metal 3, before the first frame, or not under
+  // rb_fg.h: -1). A stored rate the engine had refused earlier in the session is thereby taken once it can be
+  if (self.sessionMenu.displayRateLive) {
+    self.sessionMenu.displayRateNow = ^BOOL(void) {
+      S2ArmEngineBridgePlugin *bridge = weakSelf;
+      s2a_rb_guest_set_display_rate_fn setRate = (s2a_rb_guest_set_display_rate_fn)dlsym(RTLD_DEFAULT, S2A_RB_GUEST_SET_DISPLAY_RATE);
+      if (!bridge || !setRate) return NO;
+      NSString *stored = S2ArmSettingsDisplayRate(bridge.sessionMenu.gameId);
+      return setRate([stored isEqualToString:@"60"] ? 1 : [stored isEqualToString:@"120"] ? 2 : 0) == 0;
+    };
+  }
   [self.sessionMenu attach];
   s2arm_journal("menu", "attached", NULL);
   [self watchGameView:stop];
@@ -1198,7 +1216,33 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
 // Patch 0345 / 0421 (engine): frame generation (classic / adaptive all-games) switched during play.
 // Patch 0419 (engine): fluid vs strict pipeline compilation switched during play.
 - (BOOL)applyLiveSetting:(NSString *)setting value:(id)value {
-  if ([setting isEqualToString:@"frameInterpolation"] || [setting isEqualToString:@"frameInterpolationAll"]) {
+  // Frame generation for every game (engine rb_fg.h): on = mode 2 (the engine follows the measured rate of every game), off = 0. Under the engine's kill
+  // switch S2A_RB_FG=0 (the rules of 0345 / 0421) on is the legacy mode the player chose (adaptive = 2 only with the legacy "all games" key, else 1)
+  if ([setting isEqualToString:@"frameGeneration"]) {
+    if (![value isKindOfClass:NSNumber.class]) return NO;
+    s2a_rb_guest_set_frame_interp_fn interp =
+        (s2a_rb_guest_set_frame_interp_fn)dlsym(RTLD_DEFAULT, S2A_RB_GUEST_SET_FRAME_INTERP);
+    if (!interp) return NO;
+    int on = [value boolValue] ? (S2ArmFrameGenerationLegacy() ? (S2ArmSettingsFrameInterpolationAll(self.sessionMenu.gameId) ? 2 : 1) : 2) : 0;
+    int answer = interp(on);
+    if (answer == 0) [self liveSettingTaken:setting value:@([value boolValue])];
+    if (answer == -2) self.sessionMenu.frameInterpolationUnavailable = YES;
+    s2arm_journal("frameGeneration", answer == 0 ? "now" : answer == -2 ? "unavailable" : "nextStart", "\"on\":%d,\"rc\":%d",
+                  [value boolValue] ? 1 : 0, answer);
+    return answer == 0;
+  }
+  if ([setting isEqualToString:@"displayRate"]) {
+    if (![value isKindOfClass:NSString.class] || ![S2ArmSettingsValues(@"displayRate") containsObject:value]) return NO;
+    s2a_rb_guest_set_display_rate_fn setRate =
+        (s2a_rb_guest_set_display_rate_fn)dlsym(RTLD_DEFAULT, S2A_RB_GUEST_SET_DISPLAY_RATE);
+    if (!setRate) return NO;   // an engine before it: S2A_RB_DISPLAY_RATE at the next start
+    int mode = [value isEqualToString:@"60"] ? 1 : [value isEqualToString:@"120"] ? 2 : 0;
+    int rc = setRate(mode);
+    if (rc == 0) [self liveSettingTaken:setting value:value];
+    s2arm_journal("displayRate", rc == 0 ? "now" : "nextStart", "\"mode\":%d,\"rc\":%d", mode, rc);
+    return rc == 0;
+  }
+  if ([setting isEqualToString:@"frameInterpolation"] || [setting isEqualToString:@"frameInterpolationAll"]) {   // legacy keys (older menus)
     if (![value isKindOfClass:NSNumber.class]) return NO;
     s2a_rb_guest_set_frame_interp_fn interp =
         (s2a_rb_guest_set_frame_interp_fn)dlsym(RTLD_DEFAULT, S2A_RB_GUEST_SET_FRAME_INTERP);
@@ -1258,8 +1302,13 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
 // engine read S2A_RB_FI once, at this process's first game start. A session started without it stays without it (-1); the menu
 // learns of -2 at the player's choice.
 - (void)applyStoredFrameInterpolation:(NSString *)gid {
-  id value = S2ArmSettingsForGame(gid)[@"frameInterpolation"];
-  if (value) (void)[self applyLiveSetting:@"frameInterpolation" value:value];
+  if (S2ArmFrameGenerationLegacy()) {   // the engine's kill switch S2A_RB_FG=0: the legacy key and mode, exactly as before
+    id value = S2ArmSettingsForGame(gid)[@"frameInterpolation"];
+    if (value) (void)[self applyLiveSetting:@"frameInterpolation" value:value];
+    return;
+  }
+  (void)[self applyLiveSetting:@"frameGeneration" value:@(S2ArmSettingsFrameGeneration(gid))];
+  (void)[self applyLiveSetting:@"displayRate" value:S2ArmSettingsDisplayRate(gid)];
 }
 
 // The stored pipeline compilation mode (patch 0419), for a parked game that resumes.

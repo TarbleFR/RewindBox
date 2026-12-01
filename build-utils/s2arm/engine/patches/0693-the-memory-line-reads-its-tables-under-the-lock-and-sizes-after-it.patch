@@ -1,0 +1,164 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 4f0fd29..5d0a9d1 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -11227,6 +11227,24 @@ static void rb_reuse_report(uint64_t frame);   // RewindBox (patch 0071): the re
+ static void samp_report(uint64_t frame);   // sampler IDs registered again with another state (defined with nvn_be_reg_samp)
+ // Metal allocation size of a texture / buffer object held in a table (0 for anything else); for the memory report (#357)
+ static uint64_t res_bytes(id o) { return [o conformsToProtocol:@protocol(MTLResource)] ? (uint64_t)((id<MTLResource>)o).allocatedSize : 0; }
++// RewindBox (patch 0693): the memory line reads its tables under g_smu into a snapshot and asks the objects their size after the lock (rb_mem_tables.h, figures
++//   unchanged). IPA 859: that part of the 300-frame report took 5.49 to 8.76 ms of a Mario Kart World race frame (about 5,900 messages under g_smu). The hooks: an
++//   NvPkg or an NvProg (classes of this file, no protocol) is never asked, res_bytes answering 0 for it; any other object is retained under the lock (objc_retain, no
++//   message to a class without its own retain) and released after it, which may free it then, on this thread with no lock held. Not measured on a device; counted
++//   in module M71. S2A_RB_MEM_TABLES=0: the walk as before
++#include "rb_mem_tables.h"
++static Class g_rb_mt_cls[2];   // NvPkg, NvProg (rb_mt_classes, defined after NvProg); set and read on the memory line's thread
++static void rb_mt_classes(void);
++static int rb_mem_tables_on(void) {   // the memory line's thread, before g_smu is taken
++    static int v = -1;
++    if (v < 0) { const char *e = getenv("S2A_RB_MEM_TABLES"); v = !(e && !strcmp(e, "0")); if (v) rb_mt_classes();
++        MLOG("[rb-mem-tables] memory line %s (S2A_RB_MEM_TABLES; patch 0693)", v ? "reads its tables under g_smu and asks the objects their size after it" : "asks every object its size under g_smu, as before"); }
++    return v;
++}
++static int rb_mt_zero(void *o, void *ctx) { (void)ctx; Class c = object_getClass((__bridge id)o); return c == g_rb_mt_cls[0] || c == g_rb_mt_cls[1]; }   // under g_smu: no message
++static void rb_mt_retain(void *o, void *ctx) { (void)ctx; (void)CFBridgingRetain((__bridge id)o); }   // under g_smu
++static void rb_mt_release(void *o, void *ctx) { (void)ctx; (void)CFBridgingRelease(o); }   // after g_smu
++static uint64_t rb_mt_size(void *o, void *ctx) { (void)ctx; return res_bytes((__bridge id)o); }   // after g_smu, the object retained by the snapshot
+ static uint64_t g_wd_ts_tbuf, g_wd_ts_tbuf_scaled, g_tb2_inexact;   // 取图倍率落在缓冲贴图上的条目数 / 其中倍率不为 1 的（widen_glue.inc wd_tex_scales_locked 计，诊断）；精确 2D 行形式放不下、退回固定行的次数（tbuf_as_2d）
+ static void audit_probe_report(uint64_t frame);   // audit #1534 passive probes P1-65 / P1-23 / P1-20 (defined after encode_args)
+ // 我方按种类的字节（S2A_MEM_SPLIT 跳变行，ios/app.m 的 100 ms 采样线程调；任意线程可调）：驻留集里的对象逐个分类——
+@@ -11436,17 +11454,20 @@ void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
+     pthread_mutex_lock(&g_deferred_mu); unsigned long nd = (unsigned long)g_deferred.count; pthread_mutex_unlock(&g_deferred_mu);
+     pthread_mutex_lock(&g_res_mu); unsigned long nr = (unsigned long)g_res_objects.count; pthread_mutex_unlock(&g_res_mu);
+     int live = 0, peak = 0, cap = 0; nvn_dirty_stat(&live, &peak, &cap);
++    const int rb_mt_on = rb_mem_tables_on(); rb_mt_snap rb_mt;   // RewindBox (patch 0693)
+     pthread_mutex_lock(&g_smu); unsigned ns = g_by_serial.n, ashared = g_alias.n, nghost = g_ghost.n; uint64_t ghost_puts = g_ghost_puts, ghost_kept = g_ghost_kept, ghost_shared = g_ghost_shared;
+     unsigned aorph = 0;   // shared textures no live texture object or finalized serial resolves to: kept only until their storage is taken over or their pool goes (alias_take_over)
+     // #357: their Metal allocation sizes too (iPad 7.5 GB: the low address region Metal allocates in ran out with 339 of 399 shared textures unreferenced, sizes unknown)
+     uint64_t ser_b = 0, ash_b = 0, aorph_b = 0, aorph_w = 0;
+-    { CFMutableSetRef held = CFSetCreateMutable(NULL, 0, NULL);
++    const int rb_mt_taken = rb_mt_on && rb_mt_take(&rb_mt, &g_by_serial, &g_ghost, &g_alias, &g_alias_wrote, rb_mt_zero, rb_mt_retain, NULL);   // RewindBox (patch 0693): 0 when its memory cannot be had: the walk
++    if (!rb_mt_taken) { CFMutableSetRef held = CFSetCreateMutable(NULL, 0, NULL);
+       for (uint32_t i = 0; i < g_by_serial.cap; i++) if (g_by_serial.vals[i] && !CFSetContainsValue(held, g_by_serial.vals[i])) { CFSetAddValue(held, g_by_serial.vals[i]); ser_b += res_bytes((__bridge id)g_by_serial.vals[i]); }
+       for (uint32_t i = 0; i < g_ghost.cap; i++) if (g_ghost.vals[i]) CFSetAddValue(held, g_ghost.vals[i]);
+       for (uint32_t i = 0; i < g_alias.cap; i++) if (g_alias.vals[i]) { uint64_t b = res_bytes((__bridge id)g_alias.vals[i]); ash_b += b;
+           if (!CFSetContainsValue(held, g_alias.vals[i])) { aorph++; aorph_b += b; if (nvn_hm_get(&g_alias_wrote, g_alias.keys + (size_t)i * g_alias.klen)) aorph_w += b; } }   // GPU-written: holds content the pool memory lacks
+       CFRelease(held); }
+     pthread_mutex_unlock(&g_smu);
++    if (rb_mt_taken) { const rb_mt_sums s = rb_mt_finish(&rb_mt, rb_mt_size, rb_mt_release, NULL); ser_b = s.ser_b; ash_b = s.ash_b; aorph = s.aorph; aorph_b = s.aorph_b; aorph_w = s.aorph_w; }   // RewindBox (patch 0693): no lock held
+     unsigned long dead_n = 0; unsigned long long dead_mb = 0;
+     // Objects read from a weak table come back retained + autoreleased: the frame hook runs on a guest thread with no autorelease pool that drains, so without this wrapper every buffer counted would be pinned for good (the readout creating the leak itself)
+     int pres = 0; @autoreleasepool { pthread_mutex_lock(&g_mu); pres = g_pool_res_n; for (id<MTLBuffer> b in g_dead_pools) { dead_n++; dead_mb += b.length; } pthread_mutex_unlock(&g_mu); } dead_mb >>= 20;   // host objects held by serial (textures / packaged textures / programs): if it climbs along with GPU allocated, textures are not being released
+@@ -13044,6 +13065,7 @@ static int rb_first_read(const void *source, void *out, size_t size);
+     uint8_t tess_dom, tess_part, tess_cw, tess_point;   // 从domain shader的tess_mode解出（prog_get时）：域（0等值线1三角2四边形，同 dmsh_build.py TESS_DOM / 寄存器 TessMode 位 0–1）、分区（0整数1奇分数2偶分数）、顺逆、点模式
+ } @end   // gp (S2Arm): the guest program, for its fragment shader's code / control at a typed-output variant (pso_fout_variant)   // geo_raster: GS output reader paired with this program's fragment stage
+ @implementation NvProg @end
++static void rb_mt_classes(void) { g_rb_mt_cls[0] = [NvPkg class]; g_rb_mt_cls[1] = [NvProg class]; }   // RewindBox (patch 0693): the classes rb_mt_zero answers 0 for (rb_mem_tables_on)
+ // RewindBox (patch 0059): what a frame's record hashes of a shader: the 16 characters of its key, the same from one frame, object and session to the next (0 = no shader).
+ //   Patch 0064: as the number those characters spell when they are hexadecimal digits (a translated shader's key), so that a line can print it the way a capture's pass list
+ //   does (vs=0e1b13a4cdeb5733_b); another form of key is mixed as before
+diff --git a/graphics/nvn/gfx/nvn/rb_mem_tables.h b/graphics/nvn/gfx/nvn/rb_mem_tables.h
+new file mode 100644
+index 0000000..afbc75c
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_mem_tables.h
+@@ -0,0 +1,99 @@
++// SPDX-License-Identifier: Apache-2.0
++// RewindBox (patch 0693): the table figures of the 300-frame memory line (nvn_mtl.m nvn_be_mem_stat: textures by serial, shared textures, the unreferenced ones
++//   and their GPU-written part) with no message to an object while g_smu is held. Pure C: the caller's hooks are the only calls into the objects.
++//   IPA 859 [rb-report] memory_ms, the part that writes that line on the presenting thread (wall = CPU): Mario Kart World 5.49 to 8.76 ms in the race windows
++//   of frames 1800 to 3900 (4,014 to 4,780 serial objects, 354 to 379 shared textures, same thread as the submissions: the frame is long when the line is
++//   written, frames 2420 and 3020 of 33.4 and 29.2 ms), 3.17 to 3.93 ms once the performance cores ran at 3.2 to 3.7 GHz; Fire Emblem 3.50 to 6.41 ms (1,788
++//   to 3,225 serial objects); Zelda up to 3.46 ms. The walk asked every distinct object of the serial table conformsToProtocol:MTLResource, and allocatedSize
++//   when it answered yes, then asked every shared texture both again, all under g_smu, which the submit path takes to resolve textures: about 5,900 messages a
++//   line in that race, 4,404 of them to packaged textures and programs whose answer is always 0, and about 10,500 CFSet calls.
++// Here the tables are read under the lock into a private snapshot (an nvn_hmap keyed by object: no CoreFoundation, no message): an object whose size is 0
++//   by its class (zero hook) is never asked; every other distinct object is kept alive by the snapshot (retain hook) and asked its size once, after the lock
++//   (rb_mt_finish), where the snapshot lets it go (release hook). Same figures as the walk by construction, provided only that the zero hook answers 1 only
++//   for objects whose size the walk counts as 0 and that an object's size does not change while the line is made:
++//     ser_b   = sum of the sizes of the distinct values of the serial table;
++//     ash_b   = sum of the sizes of the shared-texture entries (an object named by two entries counts twice, as before);
++//     aorph   = shared-texture entries whose object no serial or finalized serial (ghost) entry holds; aorph_b their sizes; aorph_w the part of those whose key
++//               the GPU-written table holds.
++//   What g_smu protects stays under it: every read of the four tables (their slots, keys and counts) happens in rb_mt_take, called with g_smu held; what
++//   rb_mt_finish reads is the snapshot (private) and the objects it retained. Not measured on a device; the work counted is in module M71.
++#pragma once
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include "nvn_hmap.h"
++
++typedef int (*rb_mt_zero_fn)(void *obj, void *ctx);        // 1: the object's size is 0 by its class (it is never asked)
++typedef void (*rb_mt_ref_fn)(void *obj, void *ctx);        // retain (under the lock, once per object asked) / release (after the lock, once each)
++typedef uint64_t (*rb_mt_size_fn)(void *obj, void *ctx);   // the object's size, asked after the lock
++typedef struct {
++    nvn_hmap seen;       // object -> rb_mt_val(): every distinct value of the serial, ghost and shared tables
++    void **ask;          // objects asked after the lock, each retained once
++    uint64_t *size;      // their sizes (rb_mt_finish)
++    uint8_t *ask_ser;    // 1: a value of the serial table (its size counts in ser_b)
++    uint32_t *al;        // per shared-texture entry: ask index + 1, 0 = size 0 by class
++    uint8_t *al_flag;    // per shared-texture entry: RB_MT_ORPHAN, RB_MT_WRITTEN
++    uint32_t nask, nal;
++} rb_mt_snap;
++typedef struct { uint64_t ser_b, ash_b, aorph_b, aorph_w; unsigned aorph; } rb_mt_sums;
++enum { RB_MT_ORPHAN = 1, RB_MT_WRITTEN = 2 };
++// A seen entry: ask index + 1 (0: not asked), whether the size was decided (the zero hook asked), whether a serial or ghost entry holds the object. Never 0.
++static inline void *rb_mt_val(uint32_t idx1, int decided, int held) { return (void *)(uintptr_t)(((uint64_t)idx1 << 3) | ((uint64_t)!!decided << 2) | 2u | (uint64_t)!!held); }
++static inline void rb_mt_free(rb_mt_snap *s) {
++    free(s->seen.keys); free(s->seen.vals); free(s->ask); free(s->size); free(s->ask_ser); free(s->al); free(s->al_flag);
++    memset(s, 0, sizeof *s);
++}
++// The object is asked once: retained now, its size read by rb_mt_finish. Returns its ask index + 1
++static inline uint32_t rb_mt_ask(rb_mt_snap *s, void *v, int serial, rb_mt_ref_fn retain, void *ctx) {
++    retain(v, ctx); s->ask[s->nask] = v; s->ask_ser[s->nask] = (uint8_t)serial; return ++s->nask;
++}
++// Under the lock of the tables (g_smu). Returns 0 (nothing retained, nothing to free) when its memory cannot be had: the caller then walks as before.
++//   Order as the walk: serial values, then ghost values (held, never sized), then shared-texture entries.
++static inline int rb_mt_take(rb_mt_snap *s, const nvn_hmap *serial, const nvn_hmap *ghost, const nvn_hmap *alias, const nvn_hmap *wrote,
++                             rb_mt_zero_fn zero, rb_mt_ref_fn retain, void *ctx) {
++    memset(s, 0, sizeof *s);
++    const uint64_t distinct = (uint64_t)serial->n + ghost->n + alias->n, asked = (uint64_t)serial->n + alias->n;
++    uint64_t cap = 64; while (cap < distinct * 4 / 3 + 2) cap <<= 1;   // load at most 3/4: nvn_hm_put never grows it
++    if (cap > (1ull << 30)) return 0;
++    s->seen.klen = 8; s->seen.cap = (uint32_t)cap;
++    s->seen.keys = (uint8_t *)malloc((size_t)cap * 8); s->seen.vals = (void **)calloc((size_t)cap, sizeof(void *));
++    s->ask = (void **)malloc((size_t)(asked ? asked : 1) * sizeof(void *)); s->size = (uint64_t *)malloc((size_t)(asked ? asked : 1) * sizeof(uint64_t));
++    s->ask_ser = (uint8_t *)malloc((size_t)(asked ? asked : 1));
++    s->al = (uint32_t *)malloc((size_t)(alias->n ? alias->n : 1) * sizeof(uint32_t)); s->al_flag = (uint8_t *)malloc((size_t)(alias->n ? alias->n : 1));
++    if (!s->seen.keys || !s->seen.vals || !s->ask || !s->size || !s->ask_ser || !s->al || !s->al_flag) { rb_mt_free(s); return 0; }
++    for (uint32_t i = 0; i < serial->cap; i++) {
++        void *v = serial->vals[i]; if (!v) continue;
++        const uint64_t k = (uint64_t)(uintptr_t)v;
++        if (nvn_hm_get(&s->seen, &k)) continue;   // the same object under another serial: counted once
++        nvn_hm_put(&s->seen, &k, rb_mt_val(zero(v, ctx) ? 0 : rb_mt_ask(s, v, 1, retain, ctx), 1, 1));
++    }
++    for (uint32_t i = 0; i < ghost->cap; i++) {
++        void *v = ghost->vals[i]; if (!v) continue;
++        const uint64_t k = (uint64_t)(uintptr_t)v;
++        if (!nvn_hm_get(&s->seen, &k)) nvn_hm_put(&s->seen, &k, rb_mt_val(0, 0, 1));   // held; sized only if a shared-texture entry names it
++    }
++    for (uint32_t i = 0; i < alias->cap; i++) {
++        void *v = alias->vals[i]; if (!v) continue;
++        const uint64_t k = (uint64_t)(uintptr_t)v, e = (uint64_t)(uintptr_t)nvn_hm_get(&s->seen, &k);
++        const int held = (int)(e & 1u);
++        uint32_t idx1 = (uint32_t)(e >> 3);
++        if (!(e & 4u)) { idx1 = zero(v, ctx) ? 0 : rb_mt_ask(s, v, 0, retain, ctx); nvn_hm_put(&s->seen, &k, rb_mt_val(idx1, 1, held)); }
++        uint8_t f = 0;
++        if (!held) { f = RB_MT_ORPHAN; if (nvn_hm_get(wrote, alias->keys + (size_t)i * alias->klen)) f |= RB_MT_WRITTEN; }
++        s->al[s->nal] = idx1; s->al_flag[s->nal++] = f;
++    }
++    return 1;
++}
++// After the lock: each object asked once, the sums made, every reference the snapshot took let go (the release hook may free an object: no lock held here)
++static inline rb_mt_sums rb_mt_finish(rb_mt_snap *s, rb_mt_size_fn size, rb_mt_ref_fn release, void *ctx) {
++    rb_mt_sums r = {0, 0, 0, 0, 0};
++    for (uint32_t i = 0; i < s->nask; i++) { s->size[i] = size(s->ask[i], ctx); if (s->ask_ser[i]) r.ser_b += s->size[i]; }
++    for (uint32_t j = 0; j < s->nal; j++) {
++        const uint64_t b = s->al[j] ? s->size[s->al[j] - 1] : 0;
++        r.ash_b += b;
++        if (s->al_flag[j] & RB_MT_ORPHAN) { r.aorph++; r.aorph_b += b; if (s->al_flag[j] & RB_MT_WRITTEN) r.aorph_w += b; }
++    }
++    for (uint32_t i = 0; i < s->nask; i++) release(s->ask[i], ctx);
++    rb_mt_free(s);
++    return r;
++}
