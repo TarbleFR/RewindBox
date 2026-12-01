@@ -79,7 +79,7 @@ ORDER = ('adapt_pipeline_warmup_parity', 'adapt_device_short_trim', 'adapt_molte
          'adapt_descriptor_set_trim', 'adapt_queue_global_priority', 'adapt_constraint_release_priority',
          'adapt_array_bind_dedup', 'adapt_descriptor_first_pool', 'adapt_render_wake_batching',
          'adapt_mapped_size_scan', 'adapt_host_constraint_adaptive', 'adapt_guest_wait_attribution',
-         'adapt_bindless_delta_pages', 'adapt_pool_id_occupancy', 'adapt_tracking_page_granularity')
+         'adapt_bindless_delta_pages', 'adapt_pool_id_occupancy')
 
 
 def sha(path: Path) -> str:

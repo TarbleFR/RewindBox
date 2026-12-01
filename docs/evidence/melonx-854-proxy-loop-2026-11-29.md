@@ -1382,15 +1382,20 @@ changements ci-dessous.**
 2. **`adapt_pool_id_occupancy`** (diagnostic) : la ligne « Host memory » donne, toutes les 30 s, les identifiants de pool qui
    tiennent une texture, le plus élevé et le nombre de pages de 1 024 touchées. Ce chiffre décide de la pagination des
    tableaux du backend (48 Mio) et des pools (20 Mio par pool), reportée.
-3. **`adapt_tracking_page_granularity`** (tous titres ; aucun effet sur un hôte à pages de 4 Kio) : une région suivie
-   alignée sur la page et sans descripteur hérité prend un descripteur par page de suivi. A/B sur l'hôte (pages de 16 Kio) :
-   descripteurs ÷ 4, tas managé 34,3–34,5 → 12,5–12,7 Mio pour 256 Mio de tampons alignés, requête des pages modifiées
-   8,1–20,5 → 2,7–3,5 ms, mêmes plages modifiées ; tampons non alignés inchangés. Vérité terrain sur 20 000 opérations
-   (1 866 fusions) : 0 écriture manquée, sur-déclarations 883 → 687. Témoin négatif : appliqué aux régions qui héritent, le
-   changement fait planter la fusion, d'où la restriction.
+Relecture indépendante : aucun défaut dans les deux adaptateurs ci-dessus (lectures identiques au tableau dense, mêmes
+indices périmés dans le même ordre, inventaire cohérent ; aucune décision du balayage touchée).
 
 ### 14.3 Examinés, non retenus ou reportés
 
+- **Un descripteur de suivi par page (`adapt_tracking_page_granularity`), retiré après relecture.** Sur l'hôte (pages de 16 Kio,
+  `Ryujinx.Memory` de production) : descripteurs ÷ 4, tas de suivi 34,3–34,5 → 12,5–12,7 Mio pour 256 Mio de tampons alignés,
+  requête 8,1–20,5 → 2,7–3,5 ms, 0 écriture manquée sur une vérité terrain de 20 000 opérations. Mais la relecture montre
+  deux cas que cette vérité terrain ne couvrait pas : une page partiellement mappée à la création naît non mappée et propre
+  (sa partie mappée ne serait jamais chargée) ; et la déduplication par numéro de séquence de `Buffer.SynchronizeMemory`
+  couvrirait 16 Kio au lieu de 4 : le descripteur unique reprotège la page après la première synchronisation, si bien
+  qu'une écriture du CPU invité intercalée dans la même séquence serait sautée, alors que les quatre doublons laissaient la
+  page ouverte. Le chemin sans séquence ne convient pas non plus (il ignore les descripteurs volatils). À reprendre avec
+  des états « sale » et « vérifié » tenus à 4 Kio dans un descripteur de page ; limité aux pools, le gain serait de 1 à 1,5 Mio.
 - Seuil de forte charge du GC, compactage du LOH, budgets de rognage des descripteurs, gen0 provoquée : déjà réfutés ou sans
   effet sur le LOH (voir 14.1 et les phases 9–10), non répétés.
 - GC serveur : le chemin serveur exige aussi `bgc_thread` (`gc.cpp` 24742) ; il faudrait un second correctif en plus du
@@ -1404,8 +1409,8 @@ changements ci-dessous.**
 
 1. « per-element delta state » (30,1 Mio en 866) et la nouvelle occupation des pools : s'ils tombent sous quelques Mio, le
    backend et les pools suivront.
-2. `guestWaits` (phase 10) : coût des événements de suivi par fil, avant et après le suivi par page.
+2. `guestWaits` (phase 10) : coût des événements de suivi par fil, référence pour une version sûre du suivi par page.
 3. Tas managé, LOH et décompressions (`vm=`) dans la même zone lourde que 866.
 
 **Objectif « 30 FPS constants » toujours non démontré ; l'économie de 200–400 Mio n'est pas atteinte par ces changements**
-(projection : quelques dizaines de Mio et quelques pour cent du fil GPU) ; le journal suivant dira où porter la pagination.
+(projection : jusqu'à 28 Mio de LOH et environ 2,5 % du fil GPU si les identifiants sont regroupés) ; le journal suivant dira où porter la pagination.

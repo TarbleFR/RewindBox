@@ -149,7 +149,6 @@ from adapt_host_constraint_adaptive import BASELINE as P10_HOST_CONSTRAINT_ADAPT
 from adapt_guest_wait_attribution import BASELINE as P10_GUEST_WAIT_ATTRIBUTION  # noqa: E402
 from adapt_bindless_delta_pages import BASELINE as P11_BINDLESS_DELTA_PAGES  # noqa: E402
 from adapt_pool_id_occupancy import BASELINE as P11_POOL_ID_OCCUPANCY  # noqa: E402
-from adapt_tracking_page_granularity import BASELINE as P11_TRACKING_PAGE_GRANULARITY  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -468,9 +467,7 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # Phase 11: the bindless arrays' delta state in pages (its file changed already).
            set(P11_BINDLESS_DELTA_PAGES) |
            # Phase 11: the texture pools' id occupancy (diagnostics only) (its files changed already).
-           set(P11_POOL_ID_OCCUPANCY) |
-           # Phase 11: one tracking handle per page for page-aligned regions (every title) (its files changed already).
-           set(P11_TRACKING_PAGE_GRANULARITY))
+           set(P11_POOL_ID_OCCUPANCY))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1089,9 +1086,7 @@ if not args.helpers_only:
                                                      # (every title).
                                                      'build-utils/melonx/adapt_bindless_delta_pages.py',
                                                      # Phase 11: the texture pools' id occupancy (diagnostics only)
-                                                     'build-utils/melonx/adapt_pool_id_occupancy.py',
-                                                     # Phase 11: one tracking handle per page for page-aligned regions (every title)
-                                                     'build-utils/melonx/adapt_tracking_page_granularity.py'} and
+                                                     'build-utils/melonx/adapt_pool_id_occupancy.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1186,8 +1181,7 @@ if not args.helpers_only:
     # members already.
     # Phase 11: adapt_bindless_delta_pages joins them (319); its file is a member already.
     # Phase 11: the texture pools' id occupancy (diagnostics only): adapt_pool_id_occupancy joins them (320).
-    # Phase 11: one tracking handle per page for page-aligned regions (every title): adapt_tracking_page_granularity joins them (321).
-    check(len(frozen['preparationInputs']) == 321 and len(frozen['preparedMembers']) == 251, 'Wrong final composition')
+    check(len(frozen['preparationInputs']) == 320 and len(frozen['preparedMembers']) == 251, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
