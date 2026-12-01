@@ -1343,3 +1343,69 @@ sur simulateur) ; épinglage `dma-core-pin.json` : artefact 15498505351 (`ef2ee7
 
 **Objectif « 30 FPS constants » toujours non démontré.** Le levier principal identifié est la pression mémoire de l'appareil
 (5 % libres, mémoire du jeu compressée), devant l'ordonnancement et le coût propre du GC.
+
+## 14. Phase 11 — réduction structurelle de la mémoire unifiée (1er décembre 2026)
+
+Données : journaux privés de l'IPA 866 (PID 9735) et 861, nombres dérivés seulement ; source de .NET 10.0.0 (`gc.cpp`
+`4d92ead4…`, l'empreinte épinglée par `nativeaot-gc-rebuild.json`) ; bancs hôtes sur le code de production préparé. Les
+essais, leur statut et leur preuve sont dans le [journal](melonx-phase11-autoresearch.tsv). **Aucune mesure iPhone des
+changements ci-dessous.**
+
+### 14.1 Où est le tas managé de 866 (mesuré)
+
+| Relevé (inventaires `memoryInventory`) | Fin du chargement | En jeu (90 s) |
+| --- | --- | --- |
+| Tas managé | 734 Mio | 786–807 Mio |
+| LOH (occupé / libre) | 506 Mio (257 / 249) | 426–501 Mio (238–319 / 166–203) |
+| Gen2 | 204 Mio | 207 → 351 Mio |
+| Tableaux sans liaison (état de delta / éléments du backend) | — | 30,1 Mio (4 entrées) / 48,0 Mio (3 × 524 288) |
+
+- Le LOH vient du chargement, et environ 200 Mio de LOH libre restent engagés. Dans la source de .NET 10.0.0, le GC ne
+  rend jamais au noyau les espaces libres du LOH (`thread_gap` ne le demande que pour la gen2), quel que soit le seuil de
+  forte charge ; le compactage a été écarté par une campagne précédente (650 ms sous 4–9 % de mémoire libre).
+- Les tableaux sans liaison ont la taille du pool de textures du jeu (524 288 identifiants), mais une passe de barrières
+  ne visite que 5 585 textures distinctes : environ 1 % des éléments est occupé. Chaque pool de textures garde en plus
+  `Items` et `DescriptorCache`, 20 Mio par pool, et `DescriptorCache` n'est écrit qu'à la création d'une texture.
+- Suivi de la mémoire invitée : sur l'hôte, le vrai `MemoryTracking` coûte 806–820 octets de tas managé par page de 4 Kio
+  suivie. Sur iOS (pages de 16 Kio), chaque descripteur « de 4 Kio » couvre en fait sa page entière : quatre doublons par
+  page, sans aucune précision gagnée (0 écriture manquée sur 32 après fusion, dans les deux cas).
+
+### 14.2 Changements retenus (compilés sur l'hôte, build-smoke à suivre)
+
+1. **`adapt_bindless_delta_pages`** (tous titres) : l'état de delta par élément d'un tableau sans liaison passe en pages de
+   1 024 éléments, allouées à la première valeur non nulle ; le balayage des éléments périmés ne visite que les pages
+   allouées. Banc de production (524 288 éléments, 6 000 occupés, une texture invalidée par passe) : identifiants
+   regroupés 10 240 → 108 Kio et 402 → 90 µs par passe ; identifiants dispersés (pire cas) même mémoire, +12 % de temps ;
+   octets alloués et contrôles identiques. Les scénarios du fixture des deltas passent ; un mutant qui omet le dernier
+   élément de chaque page échoue (« element 1023 binds a released host »). Sur l'appareil, le compteur existant
+   « per-element delta state » mesurera directement l'occupation.
+2. **`adapt_pool_id_occupancy`** (diagnostic) : la ligne « Host memory » donne, toutes les 30 s, les identifiants de pool qui
+   tiennent une texture, le plus élevé et le nombre de pages de 1 024 touchées. Ce chiffre décide de la pagination des
+   tableaux du backend (48 Mio) et des pools (20 Mio par pool), reportée.
+3. **`adapt_tracking_page_granularity`** (tous titres ; aucun effet sur un hôte à pages de 4 Kio) : une région suivie
+   alignée sur la page et sans descripteur hérité prend un descripteur par page de suivi. A/B sur l'hôte (pages de 16 Kio) :
+   descripteurs ÷ 4, tas managé 34,3–34,5 → 12,5–12,7 Mio pour 256 Mio de tampons alignés, requête des pages modifiées
+   8,1–20,5 → 2,7–3,5 ms, mêmes plages modifiées ; tampons non alignés inchangés. Vérité terrain sur 20 000 opérations
+   (1 866 fusions) : 0 écriture manquée, sur-déclarations 883 → 687. Témoin négatif : appliqué aux régions qui héritent, le
+   changement fait planter la fusion, d'où la restriction.
+
+### 14.3 Examinés, non retenus ou reportés
+
+- Seuil de forte charge du GC, compactage du LOH, budgets de rognage des descripteurs, gen0 provoquée : déjà réfutés ou sans
+  effet sur le LOH (voir 14.1 et les phases 9–10), non répétés.
+- GC serveur : le chemin serveur exige aussi `bgc_thread` (`gc.cpp` 24742) ; il faudrait un second correctif en plus du
+  report de `gcwks.cpp.o` dans `libRuntime.ServerGC.a`.
+- Pipelines Metal : en jeu stabilisé, 3 constructions (37 ms) en 94,6 s de zone lourde ; la mémoire native des bibliothèques
+  que `MVKPipelineCache::readData` compile au chargement relève de MoltenVK, hors du cœur.
+- Alignement des tampons sur 16 Kio (pour étendre le gain du suivi) : change la forme des tampons et leurs fusions, à
+  mesurer avant.
+
+### 14.4 Validation iPhone demandée
+
+1. « per-element delta state » (30,1 Mio en 866) et la nouvelle occupation des pools : s'ils tombent sous quelques Mio, le
+   backend et les pools suivront.
+2. `guestWaits` (phase 10) : coût des événements de suivi par fil, avant et après le suivi par page.
+3. Tas managé, LOH et décompressions (`vm=`) dans la même zone lourde que 866.
+
+**Objectif « 30 FPS constants » toujours non démontré ; l'économie de 200–400 Mio n'est pas atteinte par ces changements**
+(projection : quelques dizaines de Mio et quelques pour cent du fil GPU) ; le journal suivant dira où porter la pagination.
