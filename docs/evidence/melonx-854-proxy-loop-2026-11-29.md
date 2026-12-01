@@ -1085,7 +1085,9 @@ Données : journaux privés de l'IPA 861 (Hogwarts Legacy, PID 8383, cœur `9540
 déterministes sur le code de production préparé (Mesa lavapipe avec la couche de validation Khronos, `ThreadedRenderer` et
 liaisons de textures de production, collecteur .NET 10 calé sur 861). Deux passes AutoResearch : 20 itérations, puis 50
 expériences (E01–E50) sur les quatre priorités du mainteneur (mémoire unifiée, descripteurs et GC, CPU/GPU et MoltenVK,
-thermique). **Aucune mesure iPhone des changements ci-dessous : les effets sur l'appareil sont des projections.**
+thermique) ; chaque essai, son statut (retenu, rejeté, mesuré, bloqué) et sa preuve sont dans le
+[journal](melonx-861-autoresearch.tsv). **Aucune mesure iPhone des changements ci-dessous : les effets sur l'appareil
+sont des projections.**
 
 ### 11.1 Ce que dit 861
 
@@ -1180,3 +1182,10 @@ chaque zone (images 442–452 Mio) et le coût fixe des pauses du GC.
   symboles contient `RenderWakePolicy`, `ArrayBindDedupPolicy`, `ExtraArrayBindingTable.ShouldSend`,
   `HostFrameConstraint.RestorePriority`, `DescriptorSetTrimPolicy`, `PipelineLayoutCache.TrimDescriptorSetsIfDue` et
   `AdaptiveSpinEvent.Wait(int)`. Épinglé à la place de `9540bdcf`. Aucune partie, ni FPS, mesurés.
+- **IPA 865** (base 862 vérifiée ; seul le Core `01eb34f0` change ; Azahar série 7, livrée à part dans l'IPA 864, et
+  DeSmuME série 8 en « source seulement ») : manifeste gelé sans blocage (`4d1ddb36…` ; 12 chemins produit diffèrent de
+  la base, tous ceux du commit MeloNX), build [46572969792](https://github.com/TarbleFR/RewindBox/actions/runs/46572969792)
+  réussie (preflight avec le contrat rejoué, application, republication ; groupes Flutter et natif non lancés). Les quatre
+  pièces chiffrées téléchargées concordent avec l'API (taille, empreinte) et avec leurs manifestes (`data.bin`,
+  enveloppe de clé). **Ni déchiffrée ni vérifiée hors ligne avec la clé du destinataire, ni remise** depuis cette
+  session : aucun dossier de l'ordinateur ou du Codespace du mainteneur n'y était attaché.
