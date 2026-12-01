@@ -20,7 +20,13 @@ Change (ThreadedRenderer.cs, GPFifoDevice.cs, Library.cs; EmbeddedGraphicsSettin
   its user-interactive class and takes the constraint only once saturated;
 - the thermal rule is unchanged (no constraint at Serious or Critical, 10 s at Fair or below before taking it again);
 - every title: the constraint follows the saturation, so it is no longer limited to Hogwarts Legacy when adaptive;
-- the held and released journal lines carry the idle share and the reason.
+- an adaptive release leaves the thermal rule's 10 s recovery out (the state is cool; the 5 s dwell applies), a check
+  that is not cool resets it as before;
+- the held and released journal lines carry the idle share, the reason (adaptive or the thermal rule) and the running
+  counts of adaptive transitions; adaptive transitions have their own budget of 32 lines, so the thermal rule keeps its 24.
+Known limit: the GPU thread's idle share counts its wait for the game's commands only; time it is blocked on the render
+thread (sync invokes, queue backpressure) counts as busy, so it may take the constraint while the render thread is the
+stage that limits (which then takes it too when saturated).
 Not changed: the time constraint's tuple, HostThreadQos, the guest threads, the pipeline workers, every other policy.
 
 Verified on the host (ad hoc harness calling the production AdaptiveDecision, not committed per AGENTS.md): replayed on
@@ -80,10 +86,20 @@ def apply(source):
         [ThreadStatic] private static int t_slackRun;
         [ThreadStatic] private static double t_idleShare;
 
-        // RewindBox (adapt_host_constraint_adaptive): the idle share of the last check on the journal lines.
+        // RewindBox (adapt_host_constraint_adaptive): why this thread's transition happens ("adaptive"; null for the thermal
+        // rule), and the adaptive transitions' own journal budget, so they cannot use up the thermal rule's lines; every line
+        // carries the running counts.
+        [ThreadStatic] private static string t_reason;
+        private const int MaxAdaptiveLines = 32;
+        private static int _adaptiveLines;
+        private static int _adaptiveHolds;
+        private static int _adaptiveReleases;
+
+        // RewindBox (adapt_host_constraint_adaptive): the idle share of the last check and the reason on the journal lines.
         private static string AdaptiveNote()
         {
-            return _adaptive ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"; idle {t_idleShare:0.00} (adaptive)") : "";
+            return _adaptive ? string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"; idle {t_idleShare:0.00}, {t_reason ?? "thermal rule"}; adaptive transitions {Volatile.Read(ref _adaptiveHolds)} held, {Volatile.Read(ref _adaptiveReleases)} released") : "";
         }
 
         /// <summary>RewindBox (adapt_host_constraint_adaptive): start of a wait for work (0 when not measured).</summary>
@@ -153,6 +169,7 @@ def apply(source):
             t_windowStart = stamp;
             t_idleTicks = 0;
             t_idleShare = idleShare;
+            t_reason = null;
             int adaptive = _adaptive ? AdaptiveDecision(t_state == State.Held, idleShare, ref t_saturatedRun, ref t_slackRun, now - t_lastTransition) : 0;
 
             if (t_state == State.Refused || (!OperatingSystem.IsIOS() && !OperatingSystem.IsMacOS() && !OperatingSystem.IsMacCatalyst()))
@@ -198,9 +215,15 @@ def apply(source):
                     }
                     else if (adaptive < 0)
                     {
-                        // RewindBox (adapt_host_constraint_adaptive): the thread waits for the others.
+                        // RewindBox (adapt_host_constraint_adaptive): the thread waits for the others. The thermal state is
+                        // cool, so the thermal rule's 10 s recovery does not apply to taking the constraint again (the dwell
+                        // does); a check that is not cool resets it.
+                        t_reason = "adaptive";
+                        Interlocked.Increment(ref _adaptiveReleases);
                         Release(thermal);
+                        t_reason = null;
                         t_lastTransition = now;
+                        t_coolSince = now - RecoverMs;
                     }
 
                     return;
@@ -231,13 +254,32 @@ def apply(source):
                     return;
                 }
 
+                if (_adaptive)
+                {
+                    t_reason = "adaptive";
+                    Interlocked.Increment(ref _adaptiveHolds);
+                }
+
                 Hold(thermal);
+                t_reason = null;
                 t_lastTransition = now;''')
     once(renderer, '''                    $"constraint {Milliseconds(effective[2]):0.0} ms, preemptible {effective[3]}, read back; thermal state {thermal}"));''',
          '''                    $"constraint {Milliseconds(effective[2]):0.0} ms, preemptible {effective[3]}, read back; thermal state {thermal}") +
                     AdaptiveNote());''')
     once(renderer, '''            Note("released", $"{Thread.CurrentThread.Name}: thermal state {thermal}, time sharing {result}, {t_priorityNote}");''',
          '''            Note("released", $"{Thread.CurrentThread.Name}: thermal state {thermal}, time sharing {result}, {t_priorityNote}" + AdaptiveNote());''')
+    once(renderer, '''        private static void Note(string status, string detail)
+        {
+            if (Interlocked.Increment(ref _lines) > MaxLines)
+            {
+                return;
+            }''', '''        private static void Note(string status, string detail)
+        {
+            // RewindBox (adapt_host_constraint_adaptive): adaptive transitions count against their own budget.
+            if (t_reason != null ? Interlocked.Increment(ref _adaptiveLines) > MaxAdaptiveLines : Interlocked.Increment(ref _lines) > MaxLines)
+            {
+                return;
+            }''')
     once(renderer, '''                using (PD.Measure(PD.Phase.RenderIdle))
                 {
                     if (RenderWakePolicy.Threshold > 0)
