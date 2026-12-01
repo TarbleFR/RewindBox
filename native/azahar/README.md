@@ -724,6 +724,13 @@ Mo/image. Rien si son effacement n'est pas un quad plein écran en premier dessi
 - Coût CPU (callgrind, `RunLoop`, 40 images de rbstress) : +4,6 M instructions par rapport à la série 7, soit
   ≈ 60 k par quad évalué (deux par image ici).
 
+Compilation iOS de la huitième série : run [46642012542](https://github.com/TarbleFR/RewindBox/actions/runs/46642012542)
+(commit `69ef1490`, Xcode 26.3), réussi ; artefact `LibretroCores-69ef1490c0c713cc7b9110d9ed3bf8686512eb63` (id
+15486129901, 56 564 777 octets, `sha256:add8d440…55cbfa`), épinglé dans `COLLECTIONS`. `azahar_libretro` :
+`c45a829a5fa7c2295a733222b59748b5edc1f6be2828d9a717a67f712ef64e00`, 17 137 712 octets (32 784 de plus que la série 7),
+arm64 iOS 14.0, interface JIT 1, export d'installation, `sourcePatchSha256` `6bf08dca…` ; comparée membre par membre à
+la collection 15450099855 de l'IPA 866 : seuls ce cœur, `identity.json` et `LIBRETRO_CORES.txt` diffèrent.
+
 **Non vérifié.** Image, FPS, mémoire, chaleur et énergie sur iPhone (aucune IPA produite) ; que MK7 efface bien par
 un quad plein écran en premier dessin de ses passes (`cover_*` du prochain journal) ; comportement de Metal sur les
 pixels d'une image hors de la zone de rendu sous `CLEAR`/`DONT_CARE` sur l'A18 Pro (attendu : rien, tuiles de la
