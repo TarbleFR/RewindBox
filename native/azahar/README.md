@@ -591,6 +591,144 @@ Non vérifié : image, FPS, mémoire et chaleur sur iPhone (la compilation iOS e
 du commit qui livre cette série) ; égalité de `[[position]].z` et de la profondeur rasterisée sur l'A18 Pro
 (garantie par la spécification, à confirmer par capture) ; jeux commerciaux, sauvegardes, fermeture et reprise.
 
+## Performances : huitième série, effacement par dessin (1er décembre 2026)
+
+**Point de départ mesuré (journal du 1er décembre, série 7 sur iPhone, Mario Kart 7 EUR Rev 2, A18 Pro,
+×8 par profil, portrait 2000×2400 = composition ×5).** `thermal` 0 au lancement, 1 à 37,5 s, jamais 2 (le
+journal de la série 6 était à 2 dès le lancement : comparaison indicative seulement). Fenêtres de course
+(`disp_scale=8`), la fenêtre de 75,8 s contenant 3,8 s d'arrière-plan étant écartée :
+
+| fps | p50 / p95 / p99 | `max` | `gpu_ms` | `cpu_ms` | `worker_ms` | `handoff_ms` | `draws` | `stencil` | `alpha_test` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 58,6 | 16,72 / 19,03 / 24,23 | 167,9 | 7,67 | 5,01 | 1,91 | 7,23 | 305,5 | 48,4 | 73,0 |
+| 46,0 | 19,73 / 31,36 / 88,59 | 370,5 | 12,23 | 7,22 | 3,92 | 6,87 | 243,4 | 43,4 | 45,1 |
+| 52,1 | 16,88 / 25,90 / 39,61 | 442,4 | 13,54 | 6,51 | 3,32 | 5,57 | 247,5 | 87,2 | 42,5 |
+| 59,0 | 16,71 / 18,43 / 21,67 | 113,4 | 9,96 | 5,12 | 1,71 | 7,11 | 315,1 | 64,2 | 51,8 |
+| 58,9 | 16,64 / 18,77 / 26,44 | 117,1 | 9,94 | 5,50 | 1,68 | 8,21 | 300,1 | 67,8 | 57,4 |
+| 58,8 | 16,77 / 18,84 / 21,17 | 232,0 | 7,39 | 5,22 | 1,47 | 7,80 | 283,5 | 54,1 | 67,8 |
+| 59,8 | 16,71 / 18,97 / 20,79 | 35,4 | 8,99 | 5,26 | 1,49 | 9,59 | 318,9 | 50,2 | 62,6 |
+
+Constats (journal ; définitions relues dans le code) :
+- série 7 active (`fs_depth=0`, `trimmed>0`) ; `rt_mpx` = `drawn_mpx` = 14,7 ; `gpu_ms` 7,4–13,5 contre 17,7–24,4
+  pour la série 6, `fence_wait_ms` 0,04–3,0 contre 12,6–13,2 ;
+- la ligne `[rb-perf]` était **coupée à 1023 octets** par `HostLog` (`char buffer[1024]`, `LibretroCoreHost.m`) :
+  aucun champ du second tour de la série 7 (`hoisted_uploads`, `desc_reused`, `lod_free`, `xfer_*`) n'est arrivé ;
+- toutes les coupures de passe viennent des transferts (`split_other` = `rp_blits` = `transfers` = 2,5,
+  `split_upload` = `split_surface` = 0), `resumed` 1,5 ; `fills` = `folded` = 0 en course : **MK7 efface par dessin**,
+  et chaque passe charge la couleur, la profondeur et le pochoir que son premier dessin remplace ;
+- MK7 écrit son pochoir à chaque image (`stencil` 39–87, `stencil_virtual=0`) : la piste « profondeur D32F
+  compressible quand le pochoir est virtuel » est fermée pour MK7 ;
+- fenêtres lentes : GPU (12,2–13,5 ms), CPU d'émulation (6,5–7,2) et attente du fil Vulkan à `TickFrame`
+  (3,3–3,9 contre 1,5–1,9) montent ensemble ; cpu + worker + présentateur ≈ 18 ms > 16,7. Le présentateur attend un
+  drawable (≈ 9,6 ms à 59,8 i/s) : la contre-pression GPU (cœur + Metal) apparaît là, pas dans `fence_wait_ms` ;
+- à-coups de 113–442 ms par fenêtre ; JIT +11 507 blocs et +350 ms de compilation en 60 s de course ; aucune
+  mesure des créations de pipelines (le fil Vulkan attend un pipeline en compilation, puis le fil d'émulation) ;
+- `fs_scissor` = `draws` : le compteur compte aussi le mode Include, devenu ciseau Vulkan (E03) ;
+- après le menu (37–41 s), JIT recréé (+64 741 blocs, 773 ms) et cache de pipelines rechargé : action du frontend.
+
+**Référentiel.** Banc de la série 7 (`tools/azahar_bench`), reconstruit à l'identique : archive rc5
+(`09a441d9…`), correctif `bc814b86` régénéré octet pour octet, cœur hôte (clang 18), devkitARM et exemples
+citro3d `be2001f`. Base reproduite : rbstress ×10 334,09 Mo/image, mk7d ×10 387,85 Mo/image, comme au README de la
+série 7. Ajouts au banc :
+- **poison** (`RBH_POISON=1`) : tout chargement `DONT_CARE` devient un `CLEAR` et toute valeur de `CLEAR` est
+  remplacée, à des valeurs qu'aucun jeu ne dessine ; deux cœurs comparés sous poison ne donnent les mêmes images que
+  si ce qu'une passe ne charge pas est entièrement réécrit (lavapipe garde l'ancien contenu sous `DONT_CARE` et ne
+  verrait rien sans lui) ;
+- `rbstress_cover` (17 cas, plan de pochoir réel) et `rbstress_cover_vs` (mêmes cas, plans virtuels E07) : une
+  cible 64×64 RGB565 + D24S8 par cas, premier dessin = le cas, puis des sondes dont le résultat dépend de ce qui
+  est gardé (cube GREATER, quads à profondeur 0,25 GREATER et 0,75 LESS, pochoir EQUAL, bande mélangée) ; l'écran du
+  haut montre les 17 textures. Cas positifs : quad plein écran au plan lointain, à l'intérieur, en strip, indexé,
+  pochoir remplacé partout ; négatifs : quad partiel, tourné vers l'arrière, test alpha, ciseau plus petit, quad
+  traversant le plan lointain, test de pochoir, viewport plus petit que la cible, masque de pochoir partiel, quad
+  mélangé (couleur), quad texturé (couleur), tests de profondeur GREATER et LEQUAL (cas 15 et 16, ajoutés après
+  la relecture) ;
+- modèle MoltenVK corrigé : un `DONT_CARE` sur une zone partielle charge, comme un `CLEAR` ; compteur
+  `desc_binds_same` ; opérations de chargement dans `RBH_PASSLOG` ;
+- `cubemap` ajouté aux charges non déterministes (deux exécutions de la base diffèrent de 3–5 images au démarrage
+  sur cet hôte) ; `stereoscopic_2d` a différé une fois sous forte charge, identique sur 3 + 6 relances ;
+- défaut noté, laissé pour garder la comparaison : les quads HUD de `rbstress_mk7c`/`mk7d` (OrthoTilt à z = −0,5)
+  sont découpés (0 échantillon).
+
+**Boucle AutoResearch (orchestrateur, 15 itérations budgétées ; journal
+[`azahar-s8-autoresearch.tsv`](../../docs/evidence/azahar-s8-autoresearch.tsv)).** Métrique : octets et
+`proj_ms` (mêmes constantes que la série 7) de mk7d à ×8 (résolution du journal) et ×10. Garde : images et son
+identiques sur toutes les charges déterministes **en mode normal et sous poison** ; passes, barrières,
+soumissions, allocations, images et pipelines jamais en hausse. Sensibilité de la garde prouvée : quatre variantes
+volontairement fausses (couverture géométrique sautée, avant et après G1-V ; rectangle de la zone ignoré ; masque de
+pochoir ignoré) et l'état fautif trouvé par la relecture sont rejetés sous poison (56/56 images), le masque ignoré
+même sans poison.
+
+| # | Axe | Expérience | Travail compté (banc) | Fidélité | Décision |
+| --- | --- | --- | --- | --- | --- |
+| 0 | — | Base série 7 (`bc814b86`) | mk7d ×8 248,23 Mo, `proj_ms` 7,25 ; ×10 387,85 Mo, 11,32 | — | référence |
+| 1 | mesure | M1 : ligne `[rb-perf]` en deux lignes < 1023 octets ; `scissor_excl`, `over20`, `over33`, `pipelines`, `pipeline_ms`, `pipeline_wait_ms` | aucun changement de travail (33 charges) | identique | gardée |
+| 2 | GPU | G1 : premier dessin d'une passe qui couvre tout le viewport → profondeur `CLEAR`(valeur écrite) ou `DONT_CARE`, couleur `DONT_CARE` si aucun sommet n'est près d'un plan de profondeur | mk7d ×10 387,85 → 318,73 Mo (−17,8 %) ; rbstress ×10 −11,5 % | identique, normal + poison | gardée |
+| 3 | CPU | Liaisons d'ensembles de descripteurs redondantes à sauter | `desc_binds_same` = 0 (offsets dynamiques changés à chaque dessin) | — | rejetée, mesurée |
+| 4 | GPU/CPU | G1-S pochoir `CLEAR`(référence) si remplacé partout ; sommets évalués par l'interpréteur PICA | +60 k instructions par quad évalué au lieu d'une compilation JIT de 24 M (à-coup) ; cas 12 : pochoir effacé | identique, normal + poison | gardée |
+| 5 | GPU | G1-C couleur `CLEAR`(couleur du dessin) au plan lointain si TEV = Replace(primaire), sommets d'une couleur, sans brouillard | mk7d : couleur des passes du haut et du bas non chargée | identique, normal + poison | gardée |
+| 6 | GPU | G1-V : G1 aussi sur les plans de pochoir virtuels (même effacement, même store du plan) | `rbstress_cover_vs` : `CC/C`, `DD/C`, `LD/C`, `LC/C` selon le cas | identique, normal + poison | gardée |
+| 7 | garde | Suites complètes (38 charges ×1/×8/×9/×10), normal + poison ; syntaxe `-DIOS` | mk7d ×8 → 181,87 Mo (−26,7 %), `proj_ms` 5,77 (−20,4 %) ; ×10 → 284,17 Mo (−26,7 %), 9,02 (−20,3 %) ; rbstress ×8 −17,2 % ; hazards −19,5 % | identique | état intermédiaire |
+| 8 | revue | Relecture indépendante à contexte neuf (lecture seule) | **défaut critique** : la couleur ignorait le test de profondeur (quad plein écran testé GREATER/LEQUAL en début de passe → couleur abandonnée là où le test échoue) ; corrigé, avec 4 corrections mineures (ci-dessous) | nouveaux cas 15/16 : l'état fautif (`g1i`) est rejeté sous poison (56/56), l'état corrigé identique | corrigée |
+| 9 | garde | Suites complètes finales (40 charges), normal + poison ; syntaxe `-DIOS` et `-DENABLE_FREECAM` | inchangé après corrections : mk7d ×8 248,23 → 181,87 Mo (−26,7 %), `proj_ms` 7,25 → 5,77 ; ×10 387,85 → 284,17 Mo, 11,32 → 9,02 ; rbstress ×8 213,82 → 176,96 Mo (−17,2 %), ×10 334,09 → 276,49 ; hazards −19,5 % | identique, normal + poison | état final |
+
+**Corrections de la relecture.** (1) Couleur abandonnée ou effacée seulement si le test de profondeur ne peut
+pas échouer (sans attachement de profondeur, test inactif ou ALWAYS), aussi dans le préfiltre CPU. (2) Les plages
+d'index et de sommets sont vidées (`FlushRegion`) avant leur lecture sur CPU, comme le fait le chemin GPU ; dessin
+refusé si une plage dépasse la mémoire ou si un attribut serait « retenu » (`VertexLoader::LoadsEveryAttribute`).
+(3) Rien sans `shaders_accurate_mul` (sinon 0 × inf vaut NaN sur le GPU et 0 dans l'interpréteur). (4) Masque RGB
+sans alpha accepté seulement pour un RGB565 stocké en R5G6B5 (pas un repli RGBA8). (5) MoltenVK sur un GPU autre
+qu'Apple : seulement des passes non réduites sur des images de la taille du framebuffer. (6) Compilation avec
+`ENABLE_FREECAM` (typedefs inutilisés sous `-Werror`). Point discuté et gardé : là où un arrondi GPU découperait le
+quad à un plan de profondeur, un `CLEAR` donne la valeur du dessin (ce que fait le matériel) et non l'ancienne
+valeur ; ce cas suppose que le CPU et le GPU tombent de part et d'autre du plan, il n'apparaît sur aucune charge.
+
+**Changements du cœur (`rewindbox-jit.patch`).**
+
+| Chantier | Fichiers | Ce qui change | Exactitude |
+| --- | --- | --- | --- |
+| Mesures M1 | `renderer_vulkan`, `vk_rewindbox_perf.h`, `vk_graphics_pipeline`, `vk_pipeline_cache`, `vk_rasterizer` | Ligne `[rb-perf] azahar` (inchangée jusqu'à `drawn_mpx`) puis `[rb-perf] azahar draws` (champs de la série 7 à partir de `draws`, `scissor_excl`, `over20`/`over33` = images de plus de 20 / 33,4 ms dans la fenêtre, `pipelines`, `pipeline_ms`, `pipeline_wait_ms` = attente du fil Vulkan sur un pipeline en compilation, `cover_*`) | Mesure seule |
+| Couverture sur CPU | `rasterizer_interface.h` (`DrawCover`, `SetDrawCover`, `WantsDrawCover`), `pica_core` (`ComputeDrawCover`, `cover_engine`) | Pour un dessin de deux triangles (liste de 6, strip ou fan de 4, indexé ou non, topologie Shader sans GS) qui écrit la profondeur sans test bloquant ou toutes les couleurs, quand il peut ouvrir une passe (aucune passe ouverte ou autres cibles) : sommets passés par l'interpréteur PICA ; aucun hors du volume de découpage, aucun triangle éliminé (règle de `RasterizerSoftware`), union = rectangle aligné contenant [−1, 1]² à 1e-5 près, deux triangles partageant une diagonale. Indique si z/w est le même partout (`flat`), loin des plans (`inside`), et la couleur commune des sommets | Les centres de pixels sont à ½ pixel du bord du viewport, bien plus que la tolérance |
+| État du dessin | `vk_rasterizer` (`Draw`, `TevReplacesWithPrimary`) | Refus si test alpha, ciseau extérieur, test de pochoir pouvant échouer, ombre, multi-échantillonnage. Profondeur : test toujours vrai et écriture → `DONT_CARE` (`inside`) ou `CLEAR` à −z/w (`flat`, carte identité, tampon Z). Couleur : test de profondeur qui ne peut pas échouer, tous canaux (RGB pour un RGB565 natif), sans mélange ou mélange ADD/ONE/ZERO, opération logique Copy, sans émulation, pas de Gas → `DONT_CARE` (`inside`) ou `CLEAR` à la couleur arrondie (TEV Replace(primaire), sommets d'une couleur, sans brouillard). Pochoir : test ALWAYS, opération REPLACE après une profondeur toujours réussie, masque 0xFF → `CLEAR` à la référence | Ce qu'un `CLEAR` met n'est visible que sur des pixels qu'un arrondi GPU aurait découpés au plan : ils prennent la valeur du dessin au lieu d'un contenu périmé |
+| Début de passe | `vk_render_manager` (`PassCover`, `GetRenderpassCover`, `BeginRendering`, `BeginRenderingVirtualStencil`) | Seulement pour une passe qui commence, zone = framebuffer entier (sinon MoltenVK charge), rectangle du ciseau ⊇ zone : passe compatible aux opérations de chargement réduites ; plans virtuels : même effacement et même store du plan | Passes compatibles (mêmes formats, mêmes échantillons) ; la passe logique reste celle du framebuffer pour la suite |
+
+**Projections A18 Pro (non mesurées), MK7 ×8.** Si MK7 efface par un quad plein écran au premier dessin de ses
+2,5 passes par image (`drawn_mpx` 14,7) : profondeur non chargée ≈ 59 Mo/image (≈ 1,3 ms à 45 Go/s), pochoir
++15 Mo s'il est remplacé, couleur +29 Mo si elle est plate ou loin des plans, soit 59 à 103 Mo/image (−20 à −35 %
+des passes), 3,5 à 6,2 Go/s de trafic DRAM en moins à 60 i/s (≈ 0,12 à 0,31 W à 35–50 pJ/octet). ×10 : 92 à 161
+Mo/image. Rien si son effacement n'est pas un quad plein écran en premier dessin (ciel en maillage, par exemple) :
+`cover_depth`/`cover_color`/`cover_stencil` du prochain journal le disent.
+
+**Pistes laissées, avec leur raison.**
+- *Écritures de profondeur mortes* (la passe suivante efface par dessin) : la preuve n'arrive qu'à la passe ou à
+  l'image suivante, après l'envoi au fil Vulkan ; il faudrait retenir le travail d'une image entière.
+- *Couleur `DONT_CARE` au plan lointain* : un arrondi GPU de z (FMA) pourrait découper le quad et laisser un trou de
+  contenu indéfini ; seule la couleur plate exactement connue est effacée.
+- *Coût CPU par dessin* (≈ 12,5 k instructions x86, dont 42 % dans `GetFramebufferSurfaces` et `~FramebufferHelper`) :
+  ≈ 0,2–0,3 ms par image à gagner, au prix d'une mémorisation risquée des invalidations du cache de surfaces.
+- *Profondeur compressible* : fermée pour MK7 (pochoir écrit à chaque image).
+- *Transferts hors passe (E13)*, *2,5 transferts par image* : `xfer_drawn`/`xfer_other` arrivent enfin dans le journal.
+- *Tampon de `HostLog` (1024 octets) côté application* : laissé ; la ligne du cœur est scindée (aucune IPA).
+
+**Vérifié pour la huitième série (1er décembre 2026, hôte Linux x86-64, 4 cœurs partagés).**
+- Banc reconstruit (archive rc5 `09a441d9…`, correctif `bc814b86` régénéré octet pour octet, base identique au
+  README de la série 7) ; correctif final régénéré (`git diff --abbrev=7`), appliqué sur l'archive rc5 vierge :
+  arbre identique à l'arbre compilé (`diff -r`), 65 fichiers, +4340/−295,
+  `6bf08dca28f7079874058a283a4c9749ba9b15344180adb5f02e5009b64421f3` ; en-tête ABI inchangé (`84c59f24…`).
+- Compilation hôte complète d'`azahar_libretro` (clang 18, options du projet) après chaque expérience ; fichiers
+  changés vérifiés en syntaxe avec `-DIOS` et avec `-DENABLE_FREECAM`.
+- Suites finales (40 charges ×1/×8/×9/×10, état final contre série 7) : images et son identiques en mode normal et
+  sous poison ; aucune hausse de passes, barrières, soumissions, allocations, pipelines (de rares créations d'image
+  en cours d'exécution varient d'une exécution à l'autre, base comprise : minutage du ramasse-miettes de l'hôte).
+- Charges adversariales : état final identique à la base sur `rbstress_cover` et `rbstress_cover_vs`, ×1 et ×8,
+  normal et poison ; opérations de chargement par cas conformes (journal des passes) ; cinq états faux rejetés.
+- Coût CPU (callgrind, `RunLoop`, 40 images de rbstress) : +4,6 M instructions par rapport à la série 7, soit
+  ≈ 60 k par quad évalué (deux par image ici).
+
+**Non vérifié.** Image, FPS, mémoire, chaleur et énergie sur iPhone (aucune IPA produite) ; que MK7 efface bien par
+un quad plein écran en premier dessin de ses passes (`cover_*` du prochain journal) ; comportement de Metal sur les
+pixels d'une image hors de la zone de rendu sous `CLEAR`/`DONT_CARE` sur l'A18 Pro (attendu : rien, tuiles de la
+cible seulement) ; jeux commerciaux autres que la disposition modélisée de MK7.
+
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 
 1. Collection compilée par le job `source-cores` de ce commit, adoptée par une IPA privée (autre session) ; la
@@ -611,7 +749,10 @@ du commit qui livre cette série) ; égalité de `[[position]].z` et de la profo
    `stencil_dropped`, `stencil_materialized`, `stencil_splits`, `trimmed`, `trim_mpx`, `trim_splits`, et du second
    tour : `hoisted_uploads`, `hoisted_inits`, `held_chunks`, `desc_reused`, `lod_free`, `xfer_drawn`, `xfer_other`),
    les lignes `[rb-jit]` (`guest_insts`, `bytes_per_guest_inst`) et la présence de `Run out of pools` au départ de
-   la course ; noter à l'oreille tout craquement audio.
+   la course ; noter à l'oreille tout craquement audio. Huitième série : la ligne `[rb-perf] azahar` s'arrête
+   à `drawn_mpx` ; les champs à partir de `draws` sont sur la ligne suivante `[rb-perf] azahar draws`, avec
+   `scissor_excl`, `over20`, `over33`, `pipelines`, `pipeline_ms`, `pipeline_wait_ms`, `cover_color`,
+   `cover_depth`, `cover_stencil`, `cover_mpx`.
 5. 60 images/s à 10× : `fps` ≥ 59,5, `frame_ms_p95` ≤ 17,5 et `p99` ≤ 20 sur les trois fenêtres, `direct` = 600,
    `disp=2400x4000/2400x3200` et `disp_scale=10`, sans montée de `thermal` au-delà de 1.
 6. Lecture : `gpu_ms` proche du temps d'image avec `fence_wait_ms` élevé = GPU ; `cpu_ms` proche de 16,7 = fil
@@ -631,7 +772,12 @@ du commit qui livre cette série) ; égalité de `[[position]].z` et de la profo
    aucun ensemble de descripteurs réécrit, plus de `Run out of pools` ; `trimmed` ≈ 1 par image avec `trim_splits`
    = 0 = passe du bas réduite à ses 320 lignes (E14) ; `lod_free` / `draws` = part des échantillonnages sans calcul
    de LOD ; `xfer_other` > 0 = transferts qui pourraient passer dans le prologue (piste E13) ; `stencil_dropped`
-   ≈ `passes` = la profondeur pourrait être servie en D32F compressible (piste suivante).
+   ≈ `passes` = la profondeur pourrait être servie en D32F compressible (piste suivante). Huitième série :
+   `cover_depth` proche de `passes` (2,5 sur MK7) et `cover_mpx` proche de `drawn_mpx` = les passes ne chargent
+   plus la profondeur que leur premier dessin remplace ; `cover_color` et `cover_stencil` de même pour la couleur et
+   le pochoir ; `cover_*` = 0 = MK7 n'efface pas par un quad plein écran en premier dessin (piste close pour lui) ;
+   `pipelines` et `pipeline_wait_ms` non nuls dans une fenêtre à `max` élevé = à-coup de compilation de pipeline ;
+   `over33` compte les images qui ont manqué deux échéances.
 7. Contrôle d'image : HUD, carte de l'écran du bas, ombres, menus, écran tactile (toucher au bord et au centre),
    rotation ; comparer une capture ×10 avant/après (composition linéaire attendue : contours lissés, plus de
    pixels sautés ; la septième série ne doit changer aucun pixel) ; un ou deux autres jeux 3DS (ombres PICA,
