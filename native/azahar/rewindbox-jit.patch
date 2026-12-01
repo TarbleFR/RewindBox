@@ -51,7 +51,7 @@ index bbdf925..afa8cb5 100644
          .very_verbose_debugging_output = conf.very_verbose_debugging_output,
      };
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/a32_interface.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/a32_interface.cpp
-index 6b38c41..a34d274 100644
+index 6b38c41..bcf8bf1 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/a32_interface.cpp
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/a32_interface.cpp
 @@ -126,6 +126,10 @@ struct Jit::Impl final {
@@ -65,7 +65,7 @@ index 6b38c41..a34d274 100644
  private:
      void PerformRequestedCacheInvalidation(HaltReason hr) {
          if (Has(hr, HaltReason::CacheInvalidation)) {
-@@ -180,6 +184,22 @@ void Jit::ClearCache() {
+@@ -180,6 +184,23 @@ void Jit::ClearCache() {
      impl->ClearCache();
  }
  
@@ -82,6 +82,7 @@ index 6b38c41..a34d274 100644
 +        .full_clears = stats.full_clears,
 +        .invalidated_blocks = stats.invalidated_blocks,
 +        .dispatcher_lookups = stats.dispatcher_lookups,
++        .compiled_guest_instructions = stats.compiled_guest_instructions,
 +    };
 +}
 +
@@ -89,7 +90,7 @@ index 6b38c41..a34d274 100644
      impl->InvalidateCacheRange(start_address, length);
  }
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
-index 2c7ae77..26efb63 100644
+index 2c7ae77..cb286f6 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
 @@ -3,6 +3,7 @@
@@ -109,15 +110,17 @@ index 2c7ae77..26efb63 100644
          , fastmem_manager(exception_handler) {
      ASSERT_MSG(code_cache_size <= 128 * 1024 * 1024, "code_cache_size > 128 MiB not currently supported");
  
-@@ -65,12 +66,47 @@ CodePtr AddressSpace::GetOrEmit(IR::LocationDescriptor descriptor) {
+@@ -65,12 +66,50 @@ CodePtr AddressSpace::GetOrEmit(IR::LocationDescriptor descriptor) {
          return block_entry;
      }
  
 +    const auto start = std::chrono::steady_clock::now();
      IR::Block ir_block = GenerateIR(descriptor);
++    const u64 guest_instructions = ir_block.CycleCount();
      const EmittedBlockInfo block_info = Emit(std::move(ir_block));
 +    stat_compiled_blocks++;
 +    stat_compiled_bytes += block_info.size;
++    stat_compiled_guest_instructions += guest_instructions;
 +    stat_compile_ns += static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
 +                                            std::chrono::steady_clock::now() - start)
 +                                            .count());
@@ -146,6 +149,7 @@ index 2c7ae77..26efb63 100644
 +        .full_clears = stat_full_clears,
 +        .invalidated_blocks = stat_invalidated_blocks,
 +        .dispatcher_lookups = stat_dispatcher_lookups,
++        .compiled_guest_instructions = stat_compiled_guest_instructions,
 +    };
 +}
 +
@@ -157,7 +161,7 @@ index 2c7ae77..26efb63 100644
      UnprotectCodeMemory();
  
      for (const auto& descriptor : descriptors) {
-@@ -90,6 +126,8 @@ void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescri
+@@ -90,6 +129,8 @@ void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescri
  }
  
  void AddressSpace::ClearCache() {
@@ -166,7 +170,7 @@ index 2c7ae77..26efb63 100644
      block_entries.clear();
      reverse_block_entries.clear();
      block_infos.clear();
-@@ -109,6 +147,7 @@ size_t AddressSpace::GetRemainingSize() {
+@@ -109,6 +150,7 @@ size_t AddressSpace::GetRemainingSize() {
  
  EmittedBlockInfo AddressSpace::Emit(IR::Block block) {
      if (GetRemainingSize() < 1024 * 1024) {
@@ -174,7 +178,7 @@ index 2c7ae77..26efb63 100644
          ClearCache();
      }
  
-@@ -136,7 +175,7 @@ void AddressSpace::Link(EmittedBlockInfo& block_info) {
+@@ -136,7 +178,7 @@ void AddressSpace::Link(EmittedBlockInfo& block_info) {
      using namespace oaknut::util;
  
      for (auto [ptr_offset, target] : block_info.relocations) {
@@ -183,7 +187,7 @@ index 2c7ae77..26efb63 100644
          c.set_xptr(reinterpret_cast<u32*>(block_info.entry_point + ptr_offset));
  
          switch (target) {
-@@ -276,7 +315,7 @@ void AddressSpace::LinkBlockLinks(const CodePtr entry_point, const CodePtr targe
+@@ -276,7 +318,7 @@ void AddressSpace::LinkBlockLinks(const CodePtr entry_point, const CodePtr targe
      using namespace oaknut::util;
  
      for (auto [ptr_offset, type] : block_relocations_list) {
@@ -193,7 +197,7 @@ index 2c7ae77..26efb63 100644
  
          switch (type) {
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h
-index 835566b..775f6c0 100644
+index 835566b..663a8e6 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h
 @@ -6,6 +6,7 @@
@@ -204,7 +208,7 @@ index 835566b..775f6c0 100644
  #include <optional>
  
  #include <mcl/stdint.hpp>
-@@ -45,6 +46,36 @@ public:
+@@ -45,6 +46,37 @@ public:
  
      void DumpDisassembly() const;
  
@@ -235,13 +239,14 @@ index 835566b..775f6c0 100644
 +        u64 full_clears;
 +        u64 invalidated_blocks;
 +        u64 dispatcher_lookups;
++        u64 compiled_guest_instructions;
 +    };
 +    CacheStats GetCacheStats() const;
 +
  protected:
      virtual EmitConfig GetEmitConfig() = 0;
      virtual void RegisterNewBasicBlock(const IR::Block& block, const EmittedBlockInfo& block_info) = 0;
-@@ -83,6 +114,24 @@ protected:
+@@ -83,6 +115,25 @@ protected:
      ExceptionHandler exception_handler;
      FastmemManager fastmem_manager;
  
@@ -258,6 +263,7 @@ index 835566b..775f6c0 100644
 +    u64 stat_compiled_blocks = 0;
 +    u64 stat_compiled_bytes = 0;
 +    u64 stat_compile_ns = 0;
++    u64 stat_compiled_guest_instructions = 0;
 +    u64 stat_clears = 0;
 +    u64 stat_full_clears = 0;
 +    u64 stat_invalidated_blocks = 0;
@@ -438,10 +444,10 @@ index ccf807e..a15f77c 100644
  
  }  // namespace Dynarmic
 diff --git a/externals/dynarmic/src/dynarmic/interface/A32/a32.h b/externals/dynarmic/src/dynarmic/interface/A32/a32.h
-index e1c5b40..e76a99d 100644
+index e1c5b40..b64eb05 100644
 --- a/externals/dynarmic/src/dynarmic/interface/A32/a32.h
 +++ b/externals/dynarmic/src/dynarmic/interface/A32/a32.h
-@@ -40,6 +40,22 @@ public:
+@@ -40,6 +40,23 @@ public:
       */
      void ClearCache();
  
@@ -458,6 +464,7 @@ index e1c5b40..e76a99d 100644
 +        std::uint64_t full_clears = 0;        ///< of which: the cache was full
 +        std::uint64_t invalidated_blocks = 0; ///< blocks invalidated by guest code writes
 +        std::uint64_t dispatcher_lookups = 0; ///< returns to the dispatcher (block lookups)
++        std::uint64_t compiled_guest_instructions = 0; ///< guest instructions of the compiled blocks
 +    };
 +    CacheStats GetCacheStats() const;
 +
@@ -1603,7 +1610,7 @@ index 1d8e0f3..2a3fd9a 100644
      SwitchableSetting<bool> is_new_3ds{true, Keys::is_new_3ds};
      SwitchableSetting<bool> lle_applets{true, Keys::lle_applets};
 diff --git a/src/core/arm/dynarmic/arm_dynarmic.cpp b/src/core/arm/dynarmic/arm_dynarmic.cpp
-index 216b409..7cd3404 100644
+index 216b409..3bdda23 100644
 --- a/src/core/arm/dynarmic/arm_dynarmic.cpp
 +++ b/src/core/arm/dynarmic/arm_dynarmic.cpp
 @@ -2,12 +2,15 @@
@@ -1622,7 +1629,7 @@ index 216b409..7cd3404 100644
  #include "core/arm/dynarmic/arm_dynarmic.h"
  #include "core/arm/dynarmic/arm_dynarmic_cp15.h"
  #include "core/arm/dynarmic/arm_exclusive_monitor.h"
-@@ -197,6 +200,66 @@ void ARM_Dynarmic::Run() {
+@@ -197,6 +200,74 @@ void ARM_Dynarmic::Run() {
      }
  
      jit->Run();
@@ -1664,6 +1671,7 @@ index 216b409..7cd3404 100644
 +        total.full_clears += stats.full_clears;
 +        total.invalidated_blocks += stats.invalidated_blocks;
 +        total.dispatcher_lookups += stats.dispatcher_lookups;
++        total.compiled_guest_instructions += stats.compiled_guest_instructions;
 +    }
 +    // An instance dropped since the last line (SetPageTable) makes a total go down.
 +    const auto delta = [](u64 now_value, u64 then) {
@@ -1671,11 +1679,15 @@ index 216b409..7cd3404 100644
 +    };
 +    const u64 compiled = delta(total.compiled_blocks, rb_stats.compiled_blocks);
 +    const u64 compiled_bytes = delta(total.compiled_bytes, rb_stats.compiled_bytes);
++    // RewindBox: ARM64 code bytes per guest instruction of the blocks compiled in the interval
++    // (4 bytes per ARM64 instruction).
++    const u64 guest_instructions =
++        delta(total.compiled_guest_instructions, rb_stats.compiled_guest_instructions);
 +    const double seconds = static_cast<double>(now - rb_stats_ns) / 1e9;
 +    LOG_INFO(Core_ARM11,
 +             "[rb-jit] azahar cpu core={} jits={} cache_kb={}/{} live_blocks={} compiled=+{} "
 +             "avg_bytes={} compile_ms=+{:.1f} clears=+{} full=+{} invalidated=+{} "
-+             "dispatch_per_s={:.0f} interval_s={:.0f}",
++             "dispatch_per_s={:.0f} interval_s={:.0f} guest_insts=+{} bytes_per_guest_inst={:.1f}",
 +             GetID(), jits.size(), used / 1024, capacity / 1024, total.live_blocks, compiled,
 +             compiled != 0 ? compiled_bytes / compiled : 0,
 +             static_cast<double>(delta(total.compile_ns, rb_stats.compile_ns)) / 1e6,
@@ -1683,13 +1695,16 @@ index 216b409..7cd3404 100644
 +             delta(total.invalidated_blocks, rb_stats.invalidated_blocks),
 +             static_cast<double>(delta(total.dispatcher_lookups, rb_stats.dispatcher_lookups)) /
 +                 seconds,
-+             seconds);
++             seconds, guest_instructions,
++             guest_instructions != 0
++                 ? static_cast<double>(compiled_bytes) / static_cast<double>(guest_instructions)
++                 : 0.0);
 +    rb_stats = total;
 +    rb_stats_ns = now;
  }
  
  void ARM_Dynarmic::Step() {
-@@ -338,6 +401,14 @@ void ARM_Dynarmic::SetPageTable(const std::shared_ptr<Memory::PageTable>& page_t
+@@ -338,6 +409,14 @@ void ARM_Dynarmic::SetPageTable(const std::shared_ptr<Memory::PageTable>& page_t
          SaveContext(ctx);
      }
  
@@ -1704,7 +1719,7 @@ index 216b409..7cd3404 100644
      auto iter = jits.find(current_page_table);
      if (iter != jits.end()) {
          jit = iter->second.get();
-@@ -370,7 +441,25 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
+@@ -370,7 +449,25 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
      config.processor_id = GetID();
      config.global_monitor = &exclusive_monitor.monitor;
  
