@@ -514,6 +514,10 @@
         "note": "docs: S2Arm 0663-0709 registry, evidence section 8, status, task board and AutoResearch journal [skip ci] (documentation only)"
       },
       {
+        "commit": "71be67fe0b17e8c5388cb57ac11fa0ae96b24ff2",
+        "note": "chore(delivery): prepare private IPA 867 with S2Arm 0663-0709, MeloNX phases 9-12 and Azahar series 8 [skip ci] (manifest draft and release note of this build; no product change)"
+      },
+      {
         "commit": "02186e3f9f953141f6e2e2b125b5ff24a0407dd2",
         "note": "chore(delivery): prepare private IPA 866 with DeSmuME series 8 [skip ci] (manifest of IPA 866 only)"
       }
@@ -526,7 +530,22 @@
       },
       {
         "commit": "b8c770457e8c5b3f037a07e4c8a81e154be5b73c",
-        "note": "RPCS3 Core 949 compile request: no product change in this delivery (the RPCS3 pin is kept)",
+        "note": "RPCS3 Core 949 compile request: not part of this delivery (the RPCS3 pin is kept)",
+        "targetBuild": 868
+      },
+      {
+        "commit": "ceb90b356654f6ab91c4315a18659229f8bd3904",
+        "note": "RPCS3 Core 949: MoltenVK dependency rebuild request, not part of this delivery (the RPCS3 pin is kept)",
+        "targetBuild": 868
+      },
+      {
+        "commit": "de7606964d440815de6822b150e6bc5a284464e8",
+        "note": "RPCS3 Core 949 links the rebuilt MoltenVK dependency: not built into this delivery (the RPCS3 pin is kept)",
+        "targetBuild": 868
+      },
+      {
+        "commit": "db2a96a91dc3396520aa50ad8c10a42de318a23e",
+        "note": "RPCS3 Core 949 compile request again: not part of this delivery (the RPCS3 pin is kept)",
         "targetBuild": 868
       }
     ],
