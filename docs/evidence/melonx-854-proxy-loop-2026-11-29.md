@@ -1418,9 +1418,12 @@ indices périmés dans le même ordre, inventaire cohérent ; aucune décision d
 ## 15. Phase 12 — pagination des pools, espaces libres du LOH, alignement et allocations (1er décembre 2026)
 
 Données : journaux de l'IPA 866 et bancs hôtes sur le code de production préparé ; les essais sont dans le
-[journal](melonx-phase12-autoresearch.tsv). Ni IPA ni push pour cette phase (consigne) ; **aucune mesure iPhone.**
+[journal](melonx-phase12-autoresearch.tsv). **Aucune mesure iPhone.** Poussé sur demande explicite avec le cœur des phases 9 à 12 :
+build-smoke de la phase 11 [run 46673726779](https://github.com/TarbleFR/RewindBox/actions/runs/46673726779) puis de la phase 12
+[run 46680624624](https://github.com/TarbleFR/RewindBox/actions/runs/46680624624), réussis (deux sessions invitées sur simulateur) ;
+épinglage `dma-core-pin.json` : artefact 15507945906 (`2120c24d…`), binaire iOS arm64 `16f9f489…`, source `f32131dc`. Aucune IPA.
 
-### 15.1 Changement retenu (compilé sur l'hôte, non poussé) : `adapt_pool_pages`
+### 15.1 Changement retenu (cœur `f32131dc`, build-smoke réussi, épinglé) : `adapt_pool_pages`
 
 Les pools de textures et d'échantillonneurs gardent `Items` et `DescriptorCache` en pages de 1 024 identifiants, allouées
 là où un identifiant est utilisé (`Pool.cs`, `TexturePool.cs` ; `SamplerPool.cs` compile inchangé). Une page absente se lit
