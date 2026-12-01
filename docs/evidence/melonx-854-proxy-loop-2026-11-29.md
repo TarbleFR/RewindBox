@@ -1261,3 +1261,75 @@ Tourniquet et budget du rognage (bruit), compactage du LOH (renouvellement de �
 
 **Objectif « 30 FPS constants » toujours non démontré.** Restent la chaîne du jeu (cœurs E, attente d'un cœur, relectures),
 les pauses GC à coût fixe et la pression mémoire (5 % libres, 5 000–20 000 décompressions/s).
+
+## 13. Phase 10 — CPU, mémoire unifiée, GC et thermique sur les données de 866 (1er décembre 2026)
+
+Données : journaux privés de l'IPA 866 (PID 9735) et des sessions 853–861 déjà analysées, nombres dérivés seulement ; bancs
+hôtes sur le code de production préparé. Les 32 essais, leur statut et leur preuve sont dans le
+[journal](melonx-phase10-autoresearch.tsv). **Aucune mesure iPhone des deux changements ci-dessous.**
+
+### 13.1 Ce qui limite 866 (mesuré)
+
+| Relevé (866, zone lourde) | Valeur |
+| --- | --- |
+| Empreinte / mémoire disponible de l'appareil | 4,7–4,8 Go / 5–6 % ; 5,7 Go (taille d'origine) déjà compressés à t = 150 s |
+| Décompressions / compression par le noyau | 3 679–12 494 pages de 16 Kio/s ; 64–208 Mio/s compressés |
+| Décompressions et FPS (fenêtres de 5 s, n = 13) | r = −0,72 |
+| Arrêts GC et décompressions (secondes de jeu, n = 60) | r = 0,75 ; secondes avec arrêt ≥ 15 ms : 20 010 décompressions/s contre 5 972, plus long écart d'affichage 200 ms contre 100 |
+| Coût d'une collection, tas égal (810 Mio, charge 93–94 %) | 14–21 ms en activité légère, 41–109 ms en jeu lourd |
+| Attente d'un cœur (fenêtres cpu > 200 %) | 150 % (866) et 135 % (858) avec la contrainte de temps ; 63–118 % sans (854–857) |
+| Appels système / commutations / réveils par interruption | 64 730 / 26 343 / 2 715 par s (858 : 92 294 / 27 770 / 3 514) |
+| Puissance CPU du processus | 1,17 W à 19,0 FPS (858 : 1,26 W à 17,2), ≈ −16 % par image, non apparié |
+
+- **Les micro-saccades sont des arrêts GC sur une mémoire compressée.** Ni la taille du tas ni les promotions n'expliquent les
+  41–109 ms : une gen0 seule (3–7 Mio promus) coûte autant en jeu lourd. La mémoire compressée est surtout la mémoire invitée
+  partagée (16 × 256 Mio ; en 861, 0,67–1,19 Go résidents pour jusqu'à 3,3 Go compressés) : le jeu lui-même est poussé hors
+  de la RAM, et chaque page touchée par le GC ou l'allocateur peut être à décompresser.
+- **Caches hôtes déjà petits** : textures 113–158 Mio, tampons 113–167 Mio ; les rognages de 861 libèrent 4–10 Mio. Le tas
+  managé (≈ 800 Mio, dont LOH ≈ 260 Mio occupés et 160–270 Mio libres) est le plus gros poste hôte ; ≈ 8 Mio/s de ses
+  16,5 Mio/s d'allocations n'ont pas de propriétaire dans les journaux.
+- **CPU** : le `<MainThread>` du jeu est limité par son propre code (149–167 échantillons sur 300 dans le JIT) et attend un
+  cœur ; le fil GPU attend le jeu 49–69 % du temps.
+
+### 13.2 Changements retenus (compilés sur l'hôte, build-smoke à suivre)
+
+1. **`adapt_host_constraint_adaptive`** (tous titres, `"hostFrameConstraintAdaptive"` vrai par défaut) : les fils hôtes de
+   rendu et GPU ne prennent leur contrainte de temps Mach que lorsqu'ils sont l'étage saturé (deux contrôles de 500 ms sous
+   25 % d'inactivité), la rendent après quatre contrôles au-dessus de 40 % (partage de temps à 47), au plus une bascule par
+   5 s ; règle thermique inchangée. Banc de rejeu sur la fonction de production : contrainte tenue 0 % des contrôles en 866,
+   3 % en 858, 20 % en 853, 46 % en 861/8383 ; sept cas synthétiques réussis ; sans délai de 5 s, 67 bascules contre 34
+   (témoin) ; seuils ±0,05 et 1–8 contrôles : 866 reste à 0 %. `false` rend le comportement antérieur sur le même binaire.
+   Attendu (projection) : en zone lourde, fils du jeu de nouveau éligibles aux cœurs P (861 relâché : `<MainThread>` 70 %
+   sur cœurs P contre 44 %) ; réfuté si le FPS baisse contre 866 à thermique comparable.
+2. **`adapt_guest_wait_attribution`** (diagnostic seul, tous titres) : dans chaque fenêtre de performance, `guestWaits` donne
+   par cause (IPC, `WaitSynchronization`, mutex, variable de condition, adresse, sommeil, attente des services HLE, événements
+   de suivi mémoire et attente de leur verrou) les appels et le temps bloqué, les quatre fils qui attendent le plus et les six
+   qui allouent le plus. Corps des appels système déplacés sans changement dans des méthodes `…Core` ; répartition générée
+   A32/A64 vérifiée (appels des enveloppes, aucun `…Core`). Banc : 62–67 ns par appel, 98–120 ns à 6 fils sur 4 cœurs (480–510
+   ns pour une première version à compteurs partagés, écartée) ; comptes exacts (20 × 5 ms → 102 ms ; 1 856 Kio alloués
+   attribués exactement) ; 2 000 fenêtres écrites pendant que 40 fils comptent, 0 erreur ; témoin désactivé à zéro.
+
+Intégration : préparation complète depuis l'amont vierge identique au candidat, `Ryujinx.Library` compilé, contrat 566
+contrôles (318 entrées, 251 membres), ordre 181 appels.
+
+### 13.3 Examinés, non retenus
+
+- **Gen0 provoquée tous les 16 Mio en début d'image** (banc GcPacer, 16,5 Mio/s, 600 Mo de vieille génération) : pause par
+  collection médiane 10 → 5,5 ms (max 15 → 8–13) mais pause totale 2,6 → 6,1 ms/s ; gen0 naturelle de 16 Mio : 5,1–5,3 ms/s
+  et quatre fois plus de gen1. Une gen0 de 64 Mio touche 21–28 Mio de pages (16 Mio : 4) : l'effet sur l'appareil dépend de
+  la part décompressée, non démontrée. GC laissé tel quel ; le prochain journal (allocations par fil) d'abord.
+- **GC serveur** : sélectionnable à l'exécution (le `libRuntime.ServerGC.a` du pack iOS contient les GC serveur et station),
+  mais le cœur lie l'archive station recompilée avec le correctif BGC amont ; A/B à préparer en reportant ce correctif.
+- Suspension du GC retardée par le JIT (le code invité tourne en mode préemptif), rognage supplémentaire des caches GPU,
+  import d'hôte Vulkan (masqué sur iOS), liaison de stockage à adresse mouvante (0,013 µs).
+
+### 13.4 Validation iPhone demandée (prochaine IPA, session principale)
+
+1. Zone lourde de 866 avec le nouveau cœur : part des cœurs P du `<MainThread>`, attente d'un cœur, FPS et écarts > 50/100 ms ;
+   lignes `held`/`released` de la contrainte (inactivité et raison).
+2. `guestWaits` : part du temps des fils du jeu bloquée par cause, coût des événements de suivi, fils qui allouent le plus.
+3. Mettre en regard `mgd=`, `vm=` et les échantillons de saccade : si les arrêts GC restent des rafales de décompression, la
+   prochaine étape est l'empreinte (tas managé) avant tout réglage du GC.
+
+**Objectif « 30 FPS constants » toujours non démontré.** Le levier principal identifié est la pression mémoire de l'appareil
+(5 % libres, mémoire du jeu compressée), devant l'ordonnancement et le coût propre du GC.
