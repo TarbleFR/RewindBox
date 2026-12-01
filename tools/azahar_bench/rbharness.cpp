@@ -9,7 +9,11 @@
 //   frame_N.ppm: selected frames.
 // D24S8 and X8_D24 are hidden from the core, as on an Apple GPU (MoltenVK serves them as D32F + S8
 // and D32F): the core takes the iPhone's fallback formats. RBH_NATIVE_D24=1 keeps them (diagnosis),
-// RBH_PASSLOG=1 prints one line per render pass (framebuffer, render area, scissor union).
+// RBH_PASSLOG=1 prints one line per render pass (framebuffer, render area, scissor union),
+// RBH_DRAWLOG=N[-M] the R, Z and shader size of every draw counted in frames N..M.
+// CPU-side churn: descriptor writes (vkUpdateDescriptorSets), sets allocated and set binds.
+// Known artefact: inside a long render pass, lavapipe can report a much larger R for one W-buffer
+// draw than the same command stream split in two passes (Z unchanged, images identical).
 // Work is counted by wrapping the Vulkan entry points the core loads through the frontend's
 // vkGetInstanceProcAddr. Byte counts follow how MoltenVK runs the commands on an Apple GPU
 // (tile load/store of whole attachments, combined depth-stencil stored as D32F + S8).
@@ -94,6 +98,9 @@ REAL(vkGetQueryPoolResults);
 REAL(vkQueueWaitIdle);
 REAL(vkGetPhysicalDeviceFormatProperties);
 REAL(vkCmdSetScissor);
+REAL(vkUpdateDescriptorSets);
+REAL(vkAllocateDescriptorSets);
+REAL(vkCmdBindDescriptorSets);
 
 // ---------------------------------------------------------------------------------------------
 // Tracked objects
@@ -163,9 +170,10 @@ struct Work {
     uint64_t draws_stencil = 0;
     uint64_t comp_passes = 0, comp_bytes = 0;            // passes drawing the image handed over
     uint64_t pass_blit_draws = 0, pass_blit_read_bytes = 0; // full-screen copies drawn by a pass
+    uint64_t desc_writes = 0, desc_sets_allocated = 0, desc_binds = 0; // CPU-side descriptor churn
 };
 static Work g_work_frame;
-static const char* kWorkNames[] = {"passes", "pass_pixels", "att_load_bytes", "att_store_bytes", "depth_load_bytes", "depth_store_bytes", "stencil_bytes", "blits", "blit_bytes", "copies", "copy_bytes", "uploads", "upload_bytes", "downloads", "download_bytes", "clears", "clear_bytes", "buffer_copy_bytes", "barriers", "image_barriers", "submits", "fence_waits", "draws", "dispatches", "dispatch_groups", "images_created", "image_bytes_created", "allocations", "alloc_bytes", "pipelines", "shader_modules", "descriptor_pools", "raster_samples", "ztest_samples", "shaded", "shaded_ideal", "draws_depth_replacing", "draws_kill", "draws_blend", "draws_uncounted", "fs_instr_executed", "fs_samples_executed", "draws_stencil", "comp_passes", "comp_bytes", "pass_blit_draws", "pass_blit_read_bytes"};
+static const char* kWorkNames[] = {"passes", "pass_pixels", "att_load_bytes", "att_store_bytes", "depth_load_bytes", "depth_store_bytes", "stencil_bytes", "blits", "blit_bytes", "copies", "copy_bytes", "uploads", "upload_bytes", "downloads", "download_bytes", "clears", "clear_bytes", "buffer_copy_bytes", "barriers", "image_barriers", "submits", "fence_waits", "draws", "dispatches", "dispatch_groups", "images_created", "image_bytes_created", "allocations", "alloc_bytes", "pipelines", "shader_modules", "descriptor_pools", "raster_samples", "ztest_samples", "shaded", "shaded_ideal", "draws_depth_replacing", "draws_kill", "draws_blend", "draws_uncounted", "fs_instr_executed", "fs_samples_executed", "draws_stencil", "comp_passes", "comp_bytes", "pass_blit_draws", "pass_blit_read_bytes", "desc_writes", "desc_sets_allocated", "desc_binds"};
 
 static std::atomic<uint32_t> g_frame{0};
 static uint32_t g_window_begin = 0;
@@ -188,6 +196,11 @@ struct CmdState {
 static std::unordered_map<VkCommandBuffer, CmdState> g_cmds;
 static constexpr uint32_t kQueries = 16384;
 static const bool g_passlog = getenv("RBH_PASSLOG") != nullptr; // diagnosis: one line per pass
+// Diagnosis: RBH_DRAWLOG=N[-M] prints R, Z and the shader size of every draw counted in frames N..M.
+static const long g_drawlog = getenv("RBH_DRAWLOG") ? atol(getenv("RBH_DRAWLOG")) : -1;
+static const long g_drawlog_end = getenv("RBH_DRAWLOG") && strchr(getenv("RBH_DRAWLOG"), '-')
+                                      ? atol(strchr(getenv("RBH_DRAWLOG"), '-') + 1)
+                                      : g_drawlog;
 struct PassLog { uint32_t fbw, fbh, ax, ay, aw, ah, sx0 = ~0u, sy0 = ~0u, sx1 = 0, sy1 = 0, draws = 0; };
 static std::unordered_map<VkCommandBuffer, PassLog> g_passlogs;
 
@@ -581,6 +594,34 @@ static VKAPI_ATTR VkResult VKAPI_CALL w_vkCreateDescriptorPool(VkDevice d,
     return r;
 }
 
+static VKAPI_ATTR void VKAPI_CALL w_vkUpdateDescriptorSets(VkDevice d, uint32_t wc,
+                                                           const VkWriteDescriptorSet* w,
+                                                           uint32_t cc, const VkCopyDescriptorSet* c) {
+    real_vkUpdateDescriptorSets(d, wc, w, cc, c);
+    std::lock_guard lk{g_mu};
+    for (uint32_t i = 0; i < wc; i++) g_work_frame.desc_writes += w[i].descriptorCount;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL w_vkAllocateDescriptorSets(VkDevice d,
+                                                                  const VkDescriptorSetAllocateInfo* ai,
+                                                                  VkDescriptorSet* s) {
+    VkResult r = real_vkAllocateDescriptorSets(d, ai, s);
+    if (r == VK_SUCCESS) {
+        std::lock_guard lk{g_mu};
+        g_work_frame.desc_sets_allocated += ai->descriptorSetCount;
+    }
+    return r;
+}
+
+static VKAPI_ATTR void VKAPI_CALL w_vkCmdBindDescriptorSets(VkCommandBuffer cb, VkPipelineBindPoint bp,
+                                                            VkPipelineLayout l, uint32_t first,
+                                                            uint32_t n, const VkDescriptorSet* s,
+                                                            uint32_t dn, const uint32_t* dyn) {
+    real_vkCmdBindDescriptorSets(cb, bp, l, first, n, s, dn, dyn);
+    std::lock_guard lk{g_mu};
+    g_cmds[cb].work.desc_binds++;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL w_vkBeginCommandBuffer(VkCommandBuffer cb,
                                                               const VkCommandBufferBeginInfo* bi) {
     VkResult r = real_vkBeginCommandBuffer(cb, bi);
@@ -911,6 +952,10 @@ static VKAPI_ATTR VkResult VKAPI_CALL w_vkQueueSubmit(VkQueue q, uint32_t n, con
                 if (p.fs.kills) st.work.draws_kill++;
                 if (p.blend) st.work.draws_blend++;
                 if (p.stencil_test) st.work.draws_stencil++;
+                if (g_drawlog >= 0 && long(g_frame.load()) >= g_drawlog &&
+                    long(g_frame.load()) <= g_drawlog_end)
+                    fprintf(stderr, "draw frame=%u pipe=%p R=%" PRIu64 " Z=%" PRIu64 " late=%d instr=%u\n",
+                            g_frame.load(), (void*)d.pipe, R, Z, int(late), unsigned(p.fs.instructions));
                 if (d.blit_bpp) {
                     // The copy reads one source texel per written pixel (same-size copies).
                     st.work.pass_blit_draws++;
@@ -955,6 +1000,9 @@ static PFN_vkVoidFunction Intercept(const char* pName, PFN_vkVoidFunction real) 
     WRAP(vkCreateGraphicsPipelines);
     WRAP(vkCreateComputePipelines);
     WRAP(vkCreateDescriptorPool);
+    WRAP(vkUpdateDescriptorSets);
+    WRAP(vkAllocateDescriptorSets);
+    WRAP(vkCmdBindDescriptorSets);
     WRAP(vkBeginCommandBuffer);
     WRAP(vkCmdBeginRenderPass);
     WRAP(vkCmdEndRenderPass);
@@ -1288,6 +1336,7 @@ static void WriteWorkJson(const char* path, const Work& w, uint32_t frames) {
     F(ztest_samples); F(shaded); F(shaded_ideal); F(draws_depth_replacing); F(draws_kill);
     F(draws_blend); F(draws_uncounted); F(fs_instr_executed); F(fs_samples_executed);
     F(draws_stencil); F(comp_passes); F(comp_bytes); F(pass_blit_draws); F(pass_blit_read_bytes);
+    F(desc_writes); F(desc_sets_allocated); F(desc_binds);
     fprintf(f, "  \"end\": 0\n}\n");
     fclose(f);
 }
