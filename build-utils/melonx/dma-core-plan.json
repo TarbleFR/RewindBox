@@ -199,7 +199,8 @@
   "build-utils/melonx/adapt_constraint_release_priority.py",
   "build-utils/melonx/adapt_array_bind_dedup.py",
   "build-utils/melonx/adapt_descriptor_first_pool.py",
-  "build-utils/melonx/adapt_render_wake_batching.py"
+  "build-utils/melonx/adapt_render_wake_batching.py",
+  "build-utils/melonx/adapt_mapped_size_scan.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",

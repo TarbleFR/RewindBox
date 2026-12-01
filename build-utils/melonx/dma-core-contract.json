@@ -1066,7 +1066,7 @@
     "native/melonx/EmbeddedUnrealContent.cs": "57444c034af4b530318562179d9f4889ae7e1b8a386fde5f545cdcc76a7fe8e7",
     "native/melonx/EmbeddedUnrealProjectProbe.cs": "acb035903fa7be136e5a4063d40954a258867028d673a5da3bc7d35b3bc3c797",
     "native/melonx/EmbeddedWindowLifetime.cs": "c2a4e8b87af11aadb158d3ef03298306676f62efe804479cde5dc4c18c321650",
-    "build-utils/melonx/prepare_embedded.py": "a189b4db17d5b760379f3e472497f181fc7e6def481339b2db4e9cb52666a9da",
+    "build-utils/melonx/prepare_embedded.py": "110a23986b53b9054445e484258c1462d5a390d3a3a7eb4b8a6d43ac59148638",
     "build-utils/melonx/adapt_session.py": "2ebaff2e48110d21a8d1bc03d08c7b8ecc6e332b325b11409cb3b791c0b7bf7a",
     "build-utils/melonx/adapt_input.py": "3be49cf1b8a657e40d82fc72c069e60643877249edd977a05a053e60caf5c568",
     "build-utils/melonx/adapt_runtime.py": "4ce4c0889498a030c6a767b5a0ca9190e91f6623f4987614ab0c44b8395fed84",
@@ -1343,7 +1343,8 @@
     "build-utils/melonx/adapt_constraint_release_priority.py": "3797cd893430d15dbd621e27f379cc677d57b3191041f4e55fe25318fd85ce2c",
     "build-utils/melonx/adapt_array_bind_dedup.py": "1956ea9fdd1af1df6693bdcfce3d703642ec648a5fd556e717b486792f40bbd0",
     "build-utils/melonx/adapt_descriptor_first_pool.py": "43c3efbd110b0d31f3d421cbe399793b443ea98edac9f772e1ceacca209e1040",
-    "build-utils/melonx/adapt_render_wake_batching.py": "dacdf92470d322a3c718dc7055750ffba0600bca46019fdff79b7faab766c111"
+    "build-utils/melonx/adapt_render_wake_batching.py": "dacdf92470d322a3c718dc7055750ffba0600bca46019fdff79b7faab766c111",
+    "build-utils/melonx/adapt_mapped_size_scan.py": "ee38b6fadd2742043498bfb5984fe437312f0ba1d97fff6a4e35f5ccca62734f"
   },
   "preparedMembers": {
     "src/Ryujinx.Library/Library.cs": "74e0e86f1942e44450929365d6ed3509670e59b129f1b2dfe6e121567c435c2e",
@@ -1383,7 +1384,7 @@
     "src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs": "087e526bd7e77f7367071f3aaba05ee6be5de200700d46ceb3c4ea1780b7f9ad",
     "src/Ryujinx.HLE/HOS/Horizon.cs": "37ba952f0a41912345713dd22ca3e1349e81f2dc3b126f04fd28d235935c8857",
     "src/Ryujinx.Graphics.Gpu/Image/TexturePool.cs": "50a61fbe658928195d9ce835b6892cac953d0efc7a90de2deadc936c7ed027ae",
-    "src/Ryujinx.Graphics.Gpu/Memory/MemoryManager.cs": "3db0afeb682306d66703377223d3b61f006e2be1795089584cb9312f3bba604f",
+    "src/Ryujinx.Graphics.Gpu/Memory/MemoryManager.cs": "a0ecc351ef8ba2822376128bd73151eeb63678de4f840b6c16d4e415a9eeefb0",
     "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Decoder.cs": "7992fab438db8defc8df32d89e76ec8a76696324713afe21d7855e3abb7e7780",
     "src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs": "9a9885935f7d7c67adcbc26509f2b56cd766abacd05f02e23b9f925b9180b652",
     "src/Ryujinx.Graphics.Vulkan/FramebufferParams.cs": "b37a2d560ef54814d349f7b5598eb03e21c3bc2488881b3701e9df01b2518216",
@@ -1917,7 +1918,8 @@
     "build-utils/melonx/adapt_constraint_release_priority.py",
     "build-utils/melonx/adapt_array_bind_dedup.py",
     "build-utils/melonx/adapt_descriptor_first_pool.py",
-    "build-utils/melonx/adapt_render_wake_batching.py"
+    "build-utils/melonx/adapt_render_wake_batching.py",
+    "build-utils/melonx/adapt_mapped_size_scan.py"
   ],
   "productionChanges": [
     "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -7415,7 +7417,7 @@
     "build-utils/melonx/build_libhac.py": "68519a96e5a2c3e94285bfb65d42ae7c053a3b2a1893fd6509acf1d8080ce9e5",
     "build-utils/melonx/core-baseline.json": "d96aac312ddc17a63a7c80739753ed0079beca284ffe4e82615d4144cf6a1271",
     "build-utils/melonx/core733_native.py": "48e4f9be8505fb1b15965b484a3a95ed5bdf91c448471906bb6caf7a83bf94e3",
-    "build-utils/melonx/dma-core-plan.json": "584523e62db3f6238d9041c1cf18f3f2d90ac9f90281f06cc5ba563466e8526b",
+    "build-utils/melonx/dma-core-plan.json": "44228842e47477f3157fe48b069ae9bb2245a5528df28f303bf6f9defef6fe55",
     "build-utils/melonx/freeze_dma_core.py": "4dbb2a7559dc4d0b0eac28bedf98e380f2ec817731afb16f2e37eb37da29609c",
     "build-utils/melonx/freeze_performance_core.py": "0d686230908524abb8f56b086b070b8ac0f3c876cbf2ba99c048828d45d43703",
     "build-utils/melonx/liveness-core-contract.json": "4e899e791d30ebd8e9f6a7183093aa5d51c6a7414f2b53642c5726c47ed55006",
@@ -7437,7 +7439,7 @@
     "native/melonx/EmbeddedSession.cs": "5b882aff47f53242bb25c2c8fd1906163db92231a460105e79ffd55a2b93fdba",
     "packages/melonx_internal_bridge/ios/Classes/MeloNXRuntimeAPI.swift": "9fc81e7adb5b8532f620041d6356ba2ae134cbe5ea3fe1ad2716cf10f4241a9b",
     "packages/melonx_internal_bridge/ios/Classes/MeloNXSessionHost.swift": "d72c8fcc75b8c9039dbe31b863a962e2cf53a9c921d7dd84fb6bb5de655c6e1b",
-    "test/melonx_adapter_control.py": "f0fdbb869a1c3cf53bdc3467cc9d819fbff0321af2091a0a630713578b82c8d6",
+    "test/melonx_adapter_control.py": "6a682e5d8c1be7a5b680cf2876e33a17f4e426d682b2b3c93651e12a002cb6e5",
     "test/melonx_adapter_control_order_test.py": "92fc03f908022d22deb62065769497d0e890447ec412140cfe65e05b7a3f2085",
     "test/melonx_allocator_blocks/Boundaries.cs": "7b00ad236e58e5335ee51a0abf68d63cf9c896ac56bfc86f456fe79458f01836",
     "test/melonx_allocator_blocks/Program.cs": "7b0e4de8fb8442bd97244f4e87b13e8a2b38ac8e1af28c072d16238318f4a618",
@@ -7526,7 +7528,7 @@
     "test/melonx_diagnostics_snapshot_reuse/Program.cs": "18e422db3a0f6f617f33c5007b9241802c49e2d37b576aabb032887149309fce",
     "test/melonx_diagnostics_snapshot_reuse_test.py": "545915e2ae1329c7b25efbac9368bdd61e9d71cb884e73b9449835485cd10c37",
     "test/melonx_display_native_test.py": "98a1cbc5eaf229ebf45d313709dfd062b8a8ca2c9f07955c2826e0bb0ee04623",
-    "test/melonx_dma_core_contract_test.py": "02c137de4c68283505bd4adf1676e9c3d836f304be03552e5274bae98cb5f61c",
+    "test/melonx_dma_core_contract_test.py": "119943824c248b459d9f6c663ed84587600792a3c19aabd3dad12623e37bc2b0",
     "test/melonx_draw_wait_lanes/Double.cs": "73b1f47bbe4e977b7846ac820b20916a0b1351eec15c6c8797170720a5b90235",
     "test/melonx_draw_wait_lanes/Program.cs": "f8d7ed577245808cbaa37a97c42eaa9ef7c2432f97a6a6fd47bc37ec39ef8ed2",
     "test/melonx_draw_wait_lanes_test.py": "9163170cd4eb4c6610bbb808e5d2123f29edecac1b83ba288db7effcf8a4cb84",
