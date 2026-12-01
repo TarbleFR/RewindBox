@@ -32,6 +32,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -129,6 +130,9 @@ struct FramebufferInfo {
 struct ShaderStats {
     uint32_t words = 0, instructions = 0, arith = 0, samples = 0, fetches = 0, loads = 0,
              stores = 0, branches = 0, kills = 0, image_rw = 0, atomics = 0;
+    // Executable instructions of the entry point and of the functions it calls (each call
+    // expanded); declarations, types, constants, decorations and uncalled functions excluded.
+    uint32_t executed = 0;
     bool depth_replacing = false, fragment = false;
 };
 struct PipelineInfo {
@@ -171,9 +175,10 @@ struct Work {
     uint64_t comp_passes = 0, comp_bytes = 0;            // passes drawing the image handed over
     uint64_t pass_blit_draws = 0, pass_blit_read_bytes = 0; // full-screen copies drawn by a pass
     uint64_t desc_writes = 0, desc_sets_allocated = 0, desc_binds = 0; // CPU-side descriptor churn
+    uint64_t fs_module_instr_executed = 0; // previous count: whole module x runs (overstated)
 };
 static Work g_work_frame;
-static const char* kWorkNames[] = {"passes", "pass_pixels", "att_load_bytes", "att_store_bytes", "depth_load_bytes", "depth_store_bytes", "stencil_bytes", "blits", "blit_bytes", "copies", "copy_bytes", "uploads", "upload_bytes", "downloads", "download_bytes", "clears", "clear_bytes", "buffer_copy_bytes", "barriers", "image_barriers", "submits", "fence_waits", "draws", "dispatches", "dispatch_groups", "images_created", "image_bytes_created", "allocations", "alloc_bytes", "pipelines", "shader_modules", "descriptor_pools", "raster_samples", "ztest_samples", "shaded", "shaded_ideal", "draws_depth_replacing", "draws_kill", "draws_blend", "draws_uncounted", "fs_instr_executed", "fs_samples_executed", "draws_stencil", "comp_passes", "comp_bytes", "pass_blit_draws", "pass_blit_read_bytes", "desc_writes", "desc_sets_allocated", "desc_binds"};
+static const char* kWorkNames[] = {"passes", "pass_pixels", "att_load_bytes", "att_store_bytes", "depth_load_bytes", "depth_store_bytes", "stencil_bytes", "blits", "blit_bytes", "copies", "copy_bytes", "uploads", "upload_bytes", "downloads", "download_bytes", "clears", "clear_bytes", "buffer_copy_bytes", "barriers", "image_barriers", "submits", "fence_waits", "draws", "dispatches", "dispatch_groups", "images_created", "image_bytes_created", "allocations", "alloc_bytes", "pipelines", "shader_modules", "descriptor_pools", "raster_samples", "ztest_samples", "shaded", "shaded_ideal", "draws_depth_replacing", "draws_kill", "draws_blend", "draws_uncounted", "fs_instr_executed", "fs_samples_executed", "draws_stencil", "comp_passes", "comp_bytes", "pass_blit_draws", "pass_blit_read_bytes", "desc_writes", "desc_sets_allocated", "desc_binds", "fs_module_instr_executed"};
 
 static std::atomic<uint32_t> g_frame{0};
 static uint32_t g_window_begin = 0;
@@ -264,10 +269,30 @@ static ShaderStats AnalyzeSpirv(const uint32_t* code, size_t words) {
     ShaderStats st;
     st.words = static_cast<uint32_t>(words);
     if (words < 5 || code[0] != 0x07230203) return st;
+    struct Function {
+        uint32_t executable = 0;
+        std::vector<uint32_t> calls;
+    };
+    std::unordered_map<uint32_t, Function> functions;
+    Function* current = nullptr;
+    uint32_t entry = 0;
     for (size_t i = 5; i < words;) {
         const uint32_t op = code[i] & 0xFFFF, wc = code[i] >> 16;
         if (wc == 0) break;
         st.instructions++;
+        if (op == 15 && entry == 0 && i + 2 < words) entry = code[i + 2]; // OpEntryPoint
+        if (op == 54 && i + 2 < words) {                                   // OpFunction
+            current = &functions[code[i + 2]];
+        } else if (op == 56) {                                             // OpFunctionEnd
+            current = nullptr;
+        } else if (current) {
+            if (op == 57 && i + 3 < words) current->calls.push_back(code[i + 3]); // OpFunctionCall
+            // OpLabel, OpSelectionMerge, OpLoopMerge, OpFunctionParameter, OpVariable, OpLine,
+            // OpNoLine: structure and declarations, not executed.
+            const bool structural = op == 248 || op == 247 || op == 246 || op == 55 || op == 59 ||
+                                    op == 8 || op == 317;
+            if (!structural) current->executable++;
+        }
         switch (op) {
         case 15: // OpEntryPoint
             if (i + 1 < words && code[i + 1] == 4) st.fragment = true;
@@ -290,6 +315,14 @@ static ShaderStats AnalyzeSpirv(const uint32_t* code, size_t words) {
         }
         i += wc;
     }
+    std::function<uint64_t(uint32_t, int)> expand = [&](uint32_t id, int depth) -> uint64_t {
+        const auto it = functions.find(id);
+        if (it == functions.end() || depth > 16) return 0;
+        uint64_t n = it->second.executable;
+        for (const uint32_t callee : it->second.calls) n += expand(callee, depth + 1);
+        return n;
+    };
+    st.executed = entry ? static_cast<uint32_t>(expand(entry, 0)) : st.instructions;
     return st;
 }
 
@@ -946,7 +979,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL w_vkQueueSubmit(VkQueue q, uint32_t n, con
                 const uint64_t runs = late ? R : Z;
                 st.work.shaded += runs;
                 st.work.shaded_ideal += Z;
-                st.work.fs_instr_executed += runs * p.fs.instructions;
+                st.work.fs_instr_executed += runs * p.fs.executed;
+                st.work.fs_module_instr_executed += runs * p.fs.instructions;
                 st.work.fs_samples_executed += runs * (p.fs.samples + p.fs.fetches);
                 if (late) st.work.draws_depth_replacing++;
                 if (p.fs.kills) st.work.draws_kill++;
@@ -955,7 +989,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL w_vkQueueSubmit(VkQueue q, uint32_t n, con
                 if (g_drawlog >= 0 && long(g_frame.load()) >= g_drawlog &&
                     long(g_frame.load()) <= g_drawlog_end)
                     fprintf(stderr, "draw frame=%u pipe=%p R=%" PRIu64 " Z=%" PRIu64 " late=%d instr=%u\n",
-                            g_frame.load(), (void*)d.pipe, R, Z, int(late), unsigned(p.fs.instructions));
+                            g_frame.load(), (void*)d.pipe, R, Z, int(late), unsigned(p.fs.executed));
                 if (d.blit_bpp) {
                     // The copy reads one source texel per written pixel (same-size copies).
                     st.work.pass_blit_draws++;
@@ -1336,7 +1370,7 @@ static void WriteWorkJson(const char* path, const Work& w, uint32_t frames) {
     F(ztest_samples); F(shaded); F(shaded_ideal); F(draws_depth_replacing); F(draws_kill);
     F(draws_blend); F(draws_uncounted); F(fs_instr_executed); F(fs_samples_executed);
     F(draws_stencil); F(comp_passes); F(comp_bytes); F(pass_blit_draws); F(pass_blit_read_bytes);
-    F(desc_writes); F(desc_sets_allocated); F(desc_binds);
+    F(desc_writes); F(desc_sets_allocated); F(desc_binds); F(fs_module_instr_executed);
     fprintf(f, "  \"end\": 0\n}\n");
     fclose(f);
 }
