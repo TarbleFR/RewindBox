@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "6b4e11baef02eda8dd77ca969581630ba463f1601cf5bd5fbe37cfbbc1ac1f17",
+  "packagedFingerprint": "2d981e31cbee4a4f2c2e47ed5fa5411fbd3eeb3f1c0861e1596342eba792dfe6",
   "producers": {
     "engine": {
-      "run": 46504165737,
+      "run": 46716660239,
       "attempt": 1,
-      "artifact": 15420692776,
-      "name": "s2arm-engine-framework-8a933817b22fa5fa7c7d4fd44dad24edc2b8f678",
-      "bytes": 25812929,
-      "sha256": "9b744ab2f1e65fb71369b6282e265d12a84312805051bc5333479b49fbb37baf",
-      "headSha": "8a933817b22fa5fa7c7d4fd44dad24edc2b8f678",
+      "artifact": 15524977971,
+      "name": "s2arm-engine-framework-145b20b07c9c684a265d6dcd372334a71527af0a",
+      "bytes": 25869765,
+      "sha256": "9ee5fe2a7f8a9cb571d840f1232204d6fc53373cd4a919156db20dce8ba7ec74",
+      "headSha": "145b20b07c9c684a265d6dcd372334a71527af0a",
       "headBranch": "Claude",
-      "expiresAt": "2026-12-30T20:30:54Z",
+      "expiresAt": "2026-12-31T18:51:00Z",
       "members": {
-        "S2ArmEngine.framework.zip": "a47559c90a2658fc6f9837df93f731b39e856ea1f9cfa01b752e793f68f36f88",
-        "NS2Pro.framework.zip": "b8438c33045937e76d62fe487b7836e99eebfcd58fa1941be38ba4d0b591ab91"
+        "S2ArmEngine.framework.zip": "5f7b3c96e67bec65a9627244dce77db04c1173655ca26cb9b28dead82dda8999",
+        "NS2Pro.framework.zip": "396d7bafb5fa21175b2abf24abd3856e1ff66c214c0fd9ebec1ee3b649835b5f"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "9b744ab2f1e65fb71369b6282e265d12a84312805051bc5333479b49fbb37baf",
+    "engine": "9ee5fe2a7f8a9cb571d840f1232204d6fc53373cd4a919156db20dce8ba7ec74",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "3ee382d99e1e6f4115053f87a5eef1d1c495f022310c0ea598fdf1b41d500d91",
-      "bytes": 117018008,
-      "fingerprint": "6b4e11baef02eda8dd77ca969581630ba463f1601cf5bd5fbe37cfbbc1ac1f17"
+      "sha256": "5e5be074373738a6d95be9a2aea24c2a3e876b6ed1518bae0a063140909da4d7",
+      "bytes": 117124600,
+      "fingerprint": "2d981e31cbee4a4f2c2e47ed5fa5411fbd3eeb3f1c0861e1596342eba792dfe6"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "53fdec3ca202e9176b0aa9973476b1802096931845cd78ae8a3e1a66333d2014",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 46504165737,
+      "run": 46716660239,
       "attempt": 1,
-      "head_sha": "8a933817b22fa5fa7c7d4fd44dad24edc2b8f678",
+      "head_sha": "145b20b07c9c684a265d6dcd372334a71527af0a",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -2762,11 +2762,203 @@
         {
           "name": "0661-fixed-gpu-probe-once-a-timing-line-when-not-nominal.patch",
           "sha256": "3b102634eda833a2b3a136bd59a30941459e55751d92b66370c00d3f1a94cf7f"
+        },
+        {
+          "name": "0662-a-compute-dispatch-makes-stale-only-the-depth-copies-it-may-write.patch",
+          "sha256": "c517f748297b6a23d34f62bfe7e3f34261b69c1534cac83f3419cbc8ce081415"
+        },
+        {
+          "name": "0663-the-low-address-patrol-walks-the-mappings-once-a-tick-when-nothing-can-be-evicted.patch",
+          "sha256": "2ed74b47f293ac4dbc535dbcedb61069ee03d3f6e2bb65fcb6b4c18fe5b9e221"
+        },
+        {
+          "name": "0664-the-8-byte-hash-map-lookup-needs-no-stack-frame.patch",
+          "sha256": "ff6f3f7e0ac952ec92a4e1a30d66306a4074bbe2e870d3a258169ff44aa9bcea"
+        },
+        {
+          "name": "0665-dirty-range-queries-through-a-kept-handle-take-no-stack-frame.patch",
+          "sha256": "c4f45c854ceaa56f2e91178911397d780768689f75a53a0b20fbca6fd0cf4023"
+        },
+        {
+          "name": "0666-the-orphan-pass-walks-the-id-registry-again-only-when-an-id-took-a-view.patch",
+          "sha256": "75e9f0c79f7fda85439632b343f9526a43c1db9ac06db5f708e3d1915cbbccd1"
+        },
+        {
+          "name": "0667-the-cover-proof-accepts-the-two-triangle-full-target-quad.patch",
+          "sha256": "efc21d8ccae8ca91a9649024e3792e52945f23229f5792387e203e8adad577b5"
+        },
+        {
+          "name": "0668-rb-attach-why-names-what-refused-the-cover-proof.patch",
+          "sha256": "625121cdd7cd00293cd3a9d2ba2edce9efbd1534a53815422f9e50e38c81734c"
+        },
+        {
+          "name": "0669-the-view-sets-of-a-finalized-texture-wait-for-the-next-object-over-the-same-shared-texture.patch",
+          "sha256": "e046e201b3c0923e48365e22c2bbd9aae7b110d6c5f1956f765af65cccb61042"
+        },
+        {
+          "name": "0670-a-same-pass-depth-copy-leaves-the-next-pass-colour-clears-waiting.patch",
+          "sha256": "c70aaf0b4847140ecf726fb86bd7ed32cb14dd35be58963357d43c2c04d91464"
+        },
+        {
+          "name": "0671-rb-clear-why-what-becomes-of-waiting-clears-and-clear-only-pass-ends.patch",
+          "sha256": "fa61876797d7355decec6e66853e82fd9a75642e859afc42bdf8d81fbaafe782"
+        },
+        {
+          "name": "0672-opt-in-proof-of-long-rounds-before-the-yields-hot-start.patch",
+          "sha256": "c4dedb1d8caa3c84211efbdffea3a693e409d93c73aa741143435d4561b3188d"
+        },
+        {
+          "name": "0673-rb-timers-line-yields-sleeps-and-timed-waits.patch",
+          "sha256": "289d6f6c7dae892d9578fe01f21247bad627af6f5bbb29ba366ea324c22487fd"
+        },
+        {
+          "name": "0674-rb-fg-frame-generation-decisions-from-the-measured-native-rate.patch",
+          "sha256": "8efc28d2886a045198acac98d0dfaea683c4fd86f0126d5e940303ce07c06a3a"
+        },
+        {
+          "name": "0675-the-present-path-takes-its-frame-generation-decisions-from-rb-fg.patch",
+          "sha256": "7afd59039de5a2afb8826a59c92a8714f32c6dcf0eb23239c26eed1efbfc6829"
+        },
+        {
+          "name": "0676-rb-fg-split-in-rate-decision-and-stats-headers.patch",
+          "sha256": "39135f11fd8bc1f3c8f11f7849c02dbfffbe92145e9e8d48c6c9e61ebe27b562"
+        },
+        {
+          "name": "0677-rb-fg-load-native-frame-time-gpu-busy-memory-and-why-not-generated.patch",
+          "sha256": "217125194394cfd81963569aeafe787b1c02b47cd0bcf908f4f992d90954cd66"
+        },
+        {
+          "name": "0678-metalfx-asked-for-metal-4-interpolator-support-before-making-one.patch",
+          "sha256": "a916c3790ffa0e9010fd01f0bee711edecafa8c66695e912e21d1aadbc2d3042"
+        },
+        {
+          "name": "0679-the-120-hz-grid-where-a-pair-splits-unevenly-at-60-hz.patch",
+          "sha256": "074bf358fc8b7fe0b95ab1ce828dc633dc54a7f68495e553e4a442392b9e5f59"
+        },
+        {
+          "name": "0680-display-rate-setting-changed-from-the-in-game-menu.patch",
+          "sha256": "0f31e3512babef973bcd6f4bce4ce1a58ec5cf6536b2552c021ea767279b00e4"
+        },
+        {
+          "name": "0681-state-object-setters-and-getters-stay-on-the-game-stack.patch",
+          "sha256": "8fe3212ce2e5529079761192045b06664f683317f54f970a9954b566163c333a"
+        },
+        {
+          "name": "0682-the-common-nvn-record-is-written-without-the-allocator-stack-frame.patch",
+          "sha256": "7b14c23ea4f4769430671d616d8557a827973b8059e60ac384463be0781c26ab"
+        },
+        {
+          "name": "0683-indexed-draws-and-bindings-record-with-no-call-on-their-common-path.patch",
+          "sha256": "983f28e3a76e17739ab94cbe4fe87b09f57eacbd7685f543aede0567b504a91e"
+        },
+        {
+          "name": "0684-the-orphan-pass-answers-from-counts-of-what-texture-ids-hold.patch",
+          "sha256": "87bb0a3098ab42f4681c81dafb0fc33d60c56d54cbefb2b6136f89387107e67f"
+        },
+        {
+          "name": "0685-texture-id-hold-counts-leave-out-views-that-have-a-parent.patch",
+          "sha256": "89302535df98225790d37348eb7d43df8f54dcd3bf7c34d50384d04e957d5dd6"
+        },
+        {
+          "name": "0686-a-pool-finalize-reads-the-texture-ids-registered-on-it.patch",
+          "sha256": "cf779b2028181081e3949b80c4d2347a598b2cb819dcea6d7bd8d0f7b372a0f8"
+        },
+        {
+          "name": "0687-rb-texpre-looks-at-a-candidate-once-a-frame.patch",
+          "sha256": "fe4201f13856022273fa5d373441e9d0d4d18fcff265623bca9b6aff37a3f53d"
+        },
+        {
+          "name": "0688-a-guest-range-hint-refused-for-heat-at-its-post.patch",
+          "sha256": "7e84d89ab574ed832165872d7370c2b06d53ed66f7432c7999f07854d77b7da0"
+        },
+        {
+          "name": "0689-a-spent-period-refuses-guest-range-hints-without-the-lock.patch",
+          "sha256": "a0266ce9d3ca08baed1a447b33c1480f7d34fefd2d8c8dcf2769f5d62f78a161"
+        },
+        {
+          "name": "0690-a-wait-on-an-nvn-queue-sync-keeps-the-depth-copies-valid.patch",
+          "sha256": "222f56a53b43bd63accb95d16c24692912e92a28fa18eaa79e1c255e3ccaf796"
+        },
+        {
+          "name": "0691-rb-snap-why-why-the-on-chip-read-did-not-take-a-colour-snapshot.patch",
+          "sha256": "ba1b43968e49654dd49751b9d14da8ea588cfe2b31993fb3c19b896b548326a7"
+        },
+        {
+          "name": "0692-gpuprof-pass-lines-name-their-ordering-and-first-fragment-shader.patch",
+          "sha256": "072836b6358393d2efb2df9da5425bb605332b72bde735673ca3ad6b7f820da9"
+        },
+        {
+          "name": "0693-the-memory-line-reads-its-tables-under-the-lock-and-sizes-after-it.patch",
+          "sha256": "f02aa7695890ca253331f09f6e7dda376ecc153add078bad9afc318b969d2fa8"
+        },
+        {
+          "name": "0694-rb-xlate-same-what-a-retranslation-changed.patch",
+          "sha256": "b4f6155872a3028a67c6ded7007d896c4676e447d929bb82729789917614c746"
+        },
+        {
+          "name": "0695-rb-prog-first-a-program-first-use-stage-by-stage.patch",
+          "sha256": "41ac3096adce91e926b894f43fea6bc9ace647c76a5219b47b78ad250dc024eb"
+        },
+        {
+          "name": "0696-a-parked-queue-resume-with-nothing-to-replay-is-no-piece.patch",
+          "sha256": "bd4d9272e4c6367cb0124b5fc3315873a410823682f8a6c9a0f0a68ebbbb154f"
+        },
+        {
+          "name": "0697-clears-landed-by-a-parked-piece-are-not-landed-again.patch",
+          "sha256": "35ddd2be22dc5a9c945797d4bdb7457c26f81fd267586dcf8db927a4ec5faa6c"
+        },
+        {
+          "name": "0698-rb-evwait-gpu-waits-on-cpu-signalled-events.patch",
+          "sha256": "640a7682da962aeda8edde15183eaac77c5ce5e2d3f83d3c177a6262de96c495"
+        },
+        {
+          "name": "0699-draws-before-a-cpu-signalled-event-wait-go-first-off-by-default.patch",
+          "sha256": "c1366a308a95b69656e808ea823b553dac672d5c71d95f1435b131f9328c8fa1"
+        },
+        {
+          "name": "0700-rb-texpre-looks-rest-at-serious-or-critical-thermal-state.patch",
+          "sha256": "384f10511599e7a8832542c4deb0de784cc9353bfff6b9cb137b8970cde7dd88"
+        },
+        {
+          "name": "0701-a-released-page-mapped-again-is-zeroed-through-its-file.patch",
+          "sha256": "bcd1cb06b2e484e000aef6e612ae6b8c7fac18fb3569b67102d1179405a68c83"
+        },
+        {
+          "name": "0702-one-vertex-buffer-goes-straight-to-its-single-buffer-record.patch",
+          "sha256": "20ca4b38e12f7f67145efbcfabd36b1bbddb6b0a3e0f0bfe23270088f8cf0c44"
+        },
+        {
+          "name": "0703-uniform-binds-and-indexed-draws-record-without-a-stack-frame.patch",
+          "sha256": "2adfef5d7707bede56ab579ff929c093e0a9368401b6589a62381e44eb6d384f"
+        },
+        {
+          "name": "0704-bindvertexbuffers-refuses-more-than-16-ranges.patch",
+          "sha256": "f12dd97e0bf8f8fc9975ec18641b9bc03452a79c5f50bdaf9b4ffa2ddeca6dfa"
+        },
+        {
+          "name": "0705-fixes-of-the-independent-reviews-of-0666-to-0703.patch",
+          "sha256": "2da2bc69cdba1afff88d2d2d566c0e74fadeac33f8cae21aa9c37075a4eeedb1"
+        },
+        {
+          "name": "0706-rb-fg-cost-interpolation-gpu-time-by-phase-and-input-copy-bytes.patch",
+          "sha256": "4364b2dadac88c212281f5991655d1a5806edd8606a18ec9c75bbdd4502f6e31"
+        },
+        {
+          "name": "0707-frame-generation-fixes-of-its-independent-review.patch",
+          "sha256": "cfb5713d5dd6923e3df9a506f03d912144dc79d79352aad775aca06d9a03f216"
+        },
+        {
+          "name": "0708-interpolators-made-and-released-off-the-present-thread.patch",
+          "sha256": "7b636d371d815cb2c83cd0015d26515ac2547054296ad9cb741b8c86acdae773"
+        },
+        {
+          "name": "0709-frame-generation-fixes-of-its-second-and-third-independent-reviews.patch",
+          "sha256": "47f580dbe529b1fe779cd356218bc94c5dd3ee62a13006a57da86f0394a70545"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "a47559c90a2658fc6f9837df93f731b39e856ea1f9cfa01b752e793f68f36f88",
-        "NS2Pro.framework.zip": "b8438c33045937e76d62fe487b7836e99eebfcd58fa1941be38ba4d0b591ab91"
+        "S2ArmEngine.framework.zip": "5f7b3c96e67bec65a9627244dce77db04c1173655ca26cb9b28dead82dda8999",
+        "NS2Pro.framework.zip": "396d7bafb5fa21175b2abf24abd3856e1ff66c214c0fd9ebec1ee3b649835b5f"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
