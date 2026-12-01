@@ -2219,7 +2219,7 @@ index 985fe18..61777e1 100644
      bool NeedsConversion(const Surface& surface) const;
  
 diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
-index 219d11c..a7be65f 100644
+index 219d11c..230b058 100644
 --- a/src/video_core/renderer_vulkan/renderer_vulkan.cpp
 +++ b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
 @@ -2,17 +2,20 @@
@@ -2381,7 +2381,7 @@ index 219d11c..a7be65f 100644
 +             "split_upload={:.2f} split_surface={:.2f} split_other={:.2f} stencil_virtual={:.2f} "
 +             "stencil_dropped={:.2f} stencil_materialized={:.2f} stencil_splits={:.2f} "
 +             "trimmed={:.2f} trim_mpx={:.2f} trim_splits={:.2f} hoisted_uploads={:.2f} "
-+             "hoisted_inits={:.2f} held_chunks={:.2f} desc_reused={:.1f}",
++             "hoisted_inits={:.2f} held_chunks={:.2f} desc_reused={:.1f} lod_free={:.1f}",
 +             rb_perf_frames, seconds > 0.0 ? frames / seconds : 0.0,
 +             Settings::values.resolution_factor.GetValue(), layout.width, layout.height,
 +             per_frame(c.passes), per_frame(c.folded), per_frame(c.flushed),
@@ -2409,7 +2409,7 @@ index 219d11c..a7be65f 100644
 +             per_frame(c.stencil_materialized), per_frame(c.stencil_splits),
 +             per_frame(c.trimmed), per_frame(c.trim_pixels) / 1e6, per_frame(c.trim_splits),
 +             per_frame(c.hoisted_uploads), per_frame(c.hoisted_inits), per_frame(c.held_chunks),
-+             per_frame(c.desc_reused));
++             per_frame(c.desc_reused), per_frame(c.lod_free));
 +    RewindBoxPerf::counters = {};
 +    rb_perf_frames = 0;
 +    rb_perf_frame_us.clear();
@@ -2842,7 +2842,7 @@ index 0efcdc5..e123ae6 100644
      void UpdateRange(u8 binding, u32 offset) {
          offsets[binding] = offset;
 diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
-index 6b753b8..755b66e 100644
+index 6b753b8..e076b2f 100644
 --- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 +++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 @@ -16,7 +16,9 @@
@@ -2921,7 +2921,7 @@ index 6b753b8..755b66e 100644
  
      const auto draw_rect = fb_helper.DrawRect();
      if (draw_rect.GetArea() == 0) {
-@@ -603,19 +641,83 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -603,19 +641,85 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      }
  
      // Sync and bind the texture surfaces
@@ -2962,6 +2962,8 @@ index 6b753b8..755b66e 100644
 +                            : 0;
 +        c.fs_scissor +=
 +            raster.scissor_test.mode != Pica::RasterizerRegs::ScissorMode::Disabled ? 1 : 0;
++        c.lod_free += static_cast<u64>(
++            std::popcount(Pica::Shader::TextureConfig::LodFreeUnits(regs.texturing)));
 +    }
  
      // Sync the LUTs within the texture buffer
@@ -3007,7 +3009,7 @@ index 6b753b8..755b66e 100644
  
      // Configure viewport and scissor
      const auto viewport = fb_helper.Viewport();
-@@ -625,7 +727,20 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -625,7 +729,20 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
          viewport.x + viewport.width,
          viewport.y + viewport.height,
      };
@@ -3029,7 +3031,7 @@ index 6b753b8..755b66e 100644
  
      // Draw the vertex batch
      bool succeeded = true;
-@@ -651,14 +766,33 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -651,14 +768,33 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      return succeeded;
  }
  
@@ -3067,7 +3069,7 @@ index 6b753b8..755b66e 100644
  
      for (u32 texture_index = 0; texture_index < pica_textures.size(); ++texture_index) {
          const auto& texture = pica_textures[texture_index];
-@@ -670,11 +804,11 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
+@@ -670,11 +806,11 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
              case TextureType::ShadowCube: {
                  const Sampler& null_sampler = res_cache.GetSampler(VideoCore::NULL_SURFACE_CUBE_ID);
                  if (instance.IsNullDescriptorSupported()) {
@@ -3081,7 +3083,7 @@ index 6b753b8..755b66e 100644
                                                   null_surface.ImageView(), null_sampler.Handle());
                  }
                  break;
-@@ -682,11 +816,11 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
+@@ -682,11 +818,11 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
              default: {
                  const Sampler& null_sampler = res_cache.GetSampler(VideoCore::NULL_SURFACE_ID);
                  if (instance.IsNullDescriptorSupported()) {
@@ -3095,7 +3097,7 @@ index 6b753b8..755b66e 100644
                                                   null_surface.ImageView(), null_sampler.Handle());
                  }
                  break;
-@@ -702,16 +836,17 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
+@@ -702,16 +838,17 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
                  Surface& surface = res_cache.GetTextureSurface(texture);
                  Sampler& sampler = res_cache.GetSampler(texture.config);
                  surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
@@ -3116,7 +3118,7 @@ index 6b753b8..755b66e 100644
                  continue;
              }
              default:
-@@ -722,11 +857,12 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
+@@ -722,11 +859,12 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
          // Bind the texture provided by the rasterizer cache
          Surface& surface = res_cache.GetTextureSurface(texture);
          Sampler& sampler = res_cache.GetSampler(texture.config);
@@ -3130,7 +3132,7 @@ index 6b753b8..755b66e 100644
      }
  
      if ((pipeline_info.state.blending.rgb_blend_emulation ||
-@@ -734,9 +870,11 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
+@@ -734,9 +872,11 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
          framebuffer->color_id) {
          const Sampler& null_sampler = res_cache.GetSampler(VideoCore::NULL_SAMPLER_ID);
          Surface& color_surface = res_cache.GetSurface(framebuffer->color_id);
@@ -3143,7 +3145,7 @@ index 6b753b8..755b66e 100644
  }
  
  void RasterizerVulkan::SyncUtilityTextures(const Framebuffer* framebuffer) {
-@@ -749,30 +887,53 @@ void RasterizerVulkan::SyncUtilityTextures(const Framebuffer* framebuffer) {
+@@ -749,30 +889,53 @@ void RasterizerVulkan::SyncUtilityTextures(const Framebuffer* framebuffer) {
          shadow_reading &= shadow_texture.enabled;
      }
  
@@ -3204,7 +3206,7 @@ index 6b753b8..755b66e 100644
      using CubeFace = Pica::TexturingRegs::CubeFace;
      auto info = Pica::Texture::TextureInfo::FromPicaRegister(texture.config, texture.format);
      constexpr std::array faces = {
-@@ -789,13 +950,13 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
+@@ -789,13 +952,13 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
          const VideoCore::SurfaceId surface_id = res_cache.GetTextureSurface(info);
          Surface& surface = res_cache.GetSurface(surface_id);
          surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
@@ -3221,7 +3223,7 @@ index 6b753b8..755b66e 100644
      using CubeFace = Pica::TexturingRegs::CubeFace;
      const VideoCore::TextureCubeConfig config = {
          .px = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveX),
-@@ -811,7 +972,8 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
+@@ -811,7 +974,8 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
  
      Surface& surface = res_cache.GetTextureCube(config);
      Sampler& sampler = res_cache.GetSampler(texture.config);
@@ -3231,7 +3233,7 @@ index 6b753b8..755b66e 100644
  }
  
  void RasterizerVulkan::FlushAll() {
-@@ -836,6 +998,7 @@ void RasterizerVulkan::ClearAll(bool flush) {
+@@ -836,6 +1000,7 @@ void RasterizerVulkan::ClearAll(bool flush) {
  }
  
  bool RasterizerVulkan::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
@@ -3239,7 +3241,7 @@ index 6b753b8..755b66e 100644
      return res_cache.AccelerateDisplayTransfer(config);
  }
  
-@@ -844,6 +1007,7 @@ bool RasterizerVulkan::AccelerateTextureCopy(const Pica::DisplayTransferConfig&
+@@ -844,6 +1009,7 @@ bool RasterizerVulkan::AccelerateTextureCopy(const Pica::DisplayTransferConfig&
  }
  
  bool RasterizerVulkan::AccelerateFill(const Pica::MemoryFillConfig& config) {
@@ -3247,7 +3249,7 @@ index 6b753b8..755b66e 100644
      return res_cache.AccelerateFill(config);
  }
  
-@@ -873,6 +1037,9 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
+@@ -873,6 +1039,9 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
      Surface& src_surface = res_cache.GetSurface(src_surface_id);
      const u32 scaled_width = src_surface.GetScaledWidth();
      const u32 scaled_height = src_surface.GetScaledHeight();
@@ -4193,10 +4195,10 @@ index 8d6270d..e359779 100644
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_rewindbox_perf.h b/src/video_core/renderer_vulkan/vk_rewindbox_perf.h
 new file mode 100644
-index 0000000..324cc9c
+index 0000000..6b1b58a
 --- /dev/null
 +++ b/src/video_core/renderer_vulkan/vk_rewindbox_perf.h
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,136 @@
 +// Copyright 2026 RewindBox contributors
 +// Licensed under GPLv2 or any later version
 +// Refer to the misc/licenses/gplv2.txt file included.
@@ -4282,6 +4284,7 @@ index 0000000..324cc9c
 +    u64 hoisted_inits{};   ///< new surfaces during a pass initialised in its prologue
 +    u64 held_chunks{};     ///< full command chunks held back while a prologue was open
 +    u64 desc_reused{};     ///< draws binding again the last descriptor set of a heap (no writes)
++    u64 lod_free{};        ///< 2D texture units of draws sampled at a constant LOD (one level)
 +};
 +
 +inline Counters counters;
@@ -5743,7 +5746,7 @@ index b10fd4d..54e1f00 100644
      std::array<vk::Image, 4> images{};
      std::array<vk::ImageView, 4> image_views{};
 diff --git a/src/video_core/shader/generator/glsl_fs_shader_gen.cpp b/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
-index 972a248..9d6b50a 100644
+index 972a248..243b6b4 100644
 --- a/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
 +++ b/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
 @@ -183,7 +183,9 @@ vec4 secondary_fragment_color = vec4(0.0);
@@ -5768,8 +5771,40 @@ index 972a248..9d6b50a 100644
  
      out += "if (";
      // Negate the condition if we have to keep only the pixels outside the scissor box
+@@ -1713,6 +1719,11 @@ void FragmentModule::DefineTexUnitSampler(u32 texture_unit) {
+     case 0:
+         switch (config.texture.texture0_type) {
+         case TexturingRegs::TextureConfig::Texture2D:
++            if (config.texture.lod_free & 1) {
++                // RewindBox: the sampler allows a single level (TextureConfig::LodFreeUnits).
++                out += "return textureLod(tex0, texcoord0, 0.0);";
++                break;
++            }
+             out += "return textureLod(tex0, texcoord0, getLod(texcoord0 * "
+                    "vec2(textureSize(tex0, 0))) + tex_lod_bias[0]);";
+             break;
+@@ -1738,10 +1749,19 @@ void FragmentModule::DefineTexUnitSampler(u32 texture_unit) {
+         }
+         break;
+     case 1:
++        if (config.texture.lod_free & 2) {
++            out += "return textureLod(tex1, texcoord1, 0.0);";
++            break;
++        }
+         out += "return textureLod(tex1, texcoord1, getLod(texcoord1 * vec2(textureSize(tex1, "
+                "0))) + tex_lod_bias[1]);";
+         break;
+     case 2:
++        if (config.texture.lod_free & 4) {
++            out += config.texture.texture2_use_coord1 ? "return textureLod(tex2, texcoord1, 0.0);"
++                                                      : "return textureLod(tex2, texcoord2, 0.0);";
++            break;
++        }
+         if (config.texture.texture2_use_coord1) {
+             out += "return textureLod(tex2, texcoord1, getLod(texcoord1 * "
+                    "vec2(textureSize(tex2, 0))) + tex_lod_bias[2]);";
 diff --git a/src/video_core/shader/generator/pica_fs_config.cpp b/src/video_core/shader/generator/pica_fs_config.cpp
-index 537b9be..773b4af 100644
+index 537b9be..6c43a82 100644
 --- a/src/video_core/shader/generator/pica_fs_config.cpp
 +++ b/src/video_core/shader/generator/pica_fs_config.cpp
 @@ -2,6 +2,7 @@
@@ -5803,8 +5838,40 @@ index 537b9be..773b4af 100644
  void FramebufferConfig::ApplyProfile(const Profile& profile) {
      // Emulate logic op in the shader if needed and not supported.
      if (!profile.has_logic_op && !alphablend_enable) {
+@@ -56,6 +66,23 @@ void FramebufferConfig::ApplyProfile(const Profile& profile) {
+     }
+ }
+ 
++u32 TextureConfig::LodFreeUnits(const Pica::TexturingRegs& regs) {
++    const auto textures = regs.GetTextures();
++    u32 units = 0;
++    for (u32 unit = 0; unit < 3; unit++) {
++        const auto& texture = textures[unit];
++        if (!texture.enabled ||
++            (unit == 0 && regs.texture0.type != Pica::TexturingRegs::TextureConfig::Texture2D)) {
++            continue;
++        }
++        if (texture.config.lod.min_level == texture.config.lod.max_level &&
++            texture.config.min_filter == texture.config.mag_filter) {
++            units |= 1u << unit;
++        }
++    }
++    return units;
++}
++
+ TextureConfig::TextureConfig(const Pica::TexturingRegs& regs) {
+     texture0_type.Assign(regs.texture0.type);
+     texture2_use_coord1.Assign(regs.main_config.texture2_use_coord1 != 0);
+@@ -64,6 +91,7 @@ TextureConfig::TextureConfig(const Pica::TexturingRegs& regs) {
+     fog_mode.Assign(regs.fog_mode);
+     fog_flip.Assign(regs.fog_flip != 0);
+     shadow_texture_orthographic.Assign(regs.shadow.orthographic != 0);
++    lod_free.Assign(LodFreeUnits(regs));
+ 
+     const auto pica_textures = regs.GetTextures();
+     for (u32 tex_index = 0; tex_index < 3; tex_index++) {
 diff --git a/src/video_core/shader/generator/pica_fs_config.h b/src/video_core/shader/generator/pica_fs_config.h
-index c5f2436..73a302a 100644
+index c5f2436..92196b3 100644
 --- a/src/video_core/shader/generator/pica_fs_config.h
 +++ b/src/video_core/shader/generator/pica_fs_config.h
 @@ -73,6 +73,8 @@ struct FramebufferConfig {
@@ -5835,8 +5902,30 @@ index c5f2436..73a302a 100644
      static consteval u64 StructHash() {
          constexpr u64 STRUCT_VERSION = 0;
  
+@@ -168,6 +182,8 @@ struct TextureConfig {
+         BitField<12, 3, Pica::TexturingRegs::FogMode> fog_mode;
+         BitField<15, 1, u32> fog_flip;
+         BitField<16, 1, u32> shadow_texture_orthographic;
++        // RewindBox: 2D units sampled at a constant LOD (LodFreeUnits). Not in StructHash.
++        BitField<17, 3, u32> lod_free;
+     };
+     std::array<TextureBorder, 3> texture_border_color{};
+     std::array<TevStageConfigRaw, 6> tev_stages{};
+@@ -193,6 +209,12 @@ struct TextureConfig {
+ 
+     void ApplyProfile(const Profile& profile);
+ 
++    /// RewindBox: enabled 2D units (unit 0 only as Texture2D) whose sampler allows one level
++    /// (lod.min_level == lod.max_level) with equal min and mag filters. The sampler clamps any LOD
++    /// to that level and the min/mag choice cannot change the filter, so a constant LOD selects
++    /// the same texels with the same weights as the PICA formula. Bit i: unit i.
++    [[nodiscard]] static u32 LodFreeUnits(const Pica::TexturingRegs& regs);
++
+     static consteval u64 StructHash() {
+         constexpr u64 STRUCT_VERSION = 0;
+ 
 diff --git a/src/video_core/shader/generator/spv_fs_shader_gen.cpp b/src/video_core/shader/generator/spv_fs_shader_gen.cpp
-index 62d878e..d70eb67 100644
+index 62d878e..fee3eb8 100644
 --- a/src/video_core/shader/generator/spv_fs_shader_gen.cpp
 +++ b/src/video_core/shader/generator/spv_fs_shader_gen.cpp
 @@ -22,6 +22,7 @@ FragmentModule::FragmentModule(const FSConfig& config_, const Profile& profile_)
@@ -5866,7 +5955,19 @@ index 62d878e..d70eb67 100644
          return;
      }
  
-@@ -1520,15 +1526,20 @@ void FragmentModule::DefineEntryPoint() {
+@@ -978,6 +984,11 @@ void FragmentModule::DefineTexSampler(u32 texture_unit) {
+     // (See OpenGL 4.6 spec, 8.14.1 - Scale Factor and Level-of-Detail)
+     const auto sample_lod = [&](Id tex_id) {
+         const Id sampled_image{OpLoad(TypeSampledImage(image2d_id), tex_id)};
++        if ((config.texture.lod_free >> texture_unit) & 1) {
++            // RewindBox: the sampler allows a single level (TextureConfig::LodFreeUnits).
++            return OpImageSampleExplicitLod(vec_ids.Get(4), sampled_image, texcoord,
++                                            spv::ImageOperandsMask::Lod, ConstF32(0.f));
++        }
+         const Id tex_image{OpImage(image2d_id, sampled_image)};
+         const Id tex_size{OpImageQuerySizeLod(ivec_ids.Get(2), tex_image, ConstS32(0))};
+         const Id coord{OpFMul(vec_ids.Get(2), texcoord, OpConvertSToF(vec_ids.Get(2), tex_size))};
+@@ -1520,15 +1531,20 @@ void FragmentModule::DefineEntryPoint() {
  
      boost::container::small_vector<Id, 11> interface_ids{
          primary_color_id, texcoord_id[0], texcoord_id[1], texcoord_id[2],   texcoord0_w_id,
@@ -5889,7 +5990,7 @@ index 62d878e..d70eb67 100644
  }
  
  void FragmentModule::DefineUniformStructs() {
-@@ -1613,9 +1624,11 @@ void FragmentModule::DefineInterface() {
+@@ -1613,9 +1629,11 @@ void FragmentModule::DefineInterface() {
  
      // Define built-ins
      gl_frag_coord_id = DefineVar(vec_ids.Get(4), spv::StorageClass::Input);
