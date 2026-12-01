@@ -17,8 +17,9 @@ for d in sorted(base.iterdir()):
         continue
     res = d.name.rsplit("-", 1)[1]
     start, end = WINDOWS[res]
-    if d.name.startswith("rbstress-x1") or d.name.startswith("mk7"):
-        start, end = (30, 89) if res == "x1" else (start, end)
+    if d.name.startswith("rbstress") or d.name.startswith("mk7"):
+        # 92 frames at x1 (window 30-89), 38 at x8/x9/x10 (window 24-35)
+        start, end = (30, 89) if res == "x1" else (24, 35)
     text, ok = wm.compare(str(d), str(cand / d.name))
     if d.name.rsplit("-", 1)[0] in NONDETERMINISTIC:
         ok = True
