@@ -1414,3 +1414,42 @@ indices périmés dans le même ordre, inventaire cohérent ; aucune décision d
 
 **Objectif « 30 FPS constants » toujours non démontré ; l'économie de 200–400 Mio n'est pas atteinte par ces changements**
 (projection : jusqu'à 28 Mio de LOH et environ 2,5 % du fil GPU si les identifiants sont regroupés) ; le journal suivant dira où porter la pagination.
+
+## 15. Phase 12 — pagination des pools, espaces libres du LOH, alignement et allocations (1er décembre 2026)
+
+Données : journaux de l'IPA 866 et bancs hôtes sur le code de production préparé ; les essais sont dans le
+[journal](melonx-phase12-autoresearch.tsv). Ni IPA ni push pour cette phase (consigne) ; **aucune mesure iPhone.**
+
+### 15.1 Changement retenu (compilé sur l'hôte, non poussé) : `adapt_pool_pages`
+
+Les pools de textures et d'échantillonneurs gardent `Items` et `DescriptorCache` en pages de 1 024 identifiants, allouées
+là où un identifiant est utilisé (`Pool.cs`, `TexturePool.cs` ; `SamplerPool.cs` compile inchangé). Une page absente se lit
+comme un tableau neuf (null, descripteur nul) ; les pages sont publiées par `Interlocked.CompareExchange`, car des
+textures sont retirées depuis d'autres fils ; `DescriptorCache` a un indexeur par référence, comme l'élément de tableau,
+et n'est touché que pour un identifiant qui a eu un élément ; le balayage des textures froides saute les pages absentes.
+
+| Mesure (banc hôte) | Avant | Après |
+| --- | --- | --- |
+| 524 288 identifiants, 6 000 utilisés, regroupés | 20 480 Kio | 248 Kio |
+| Mêmes identifiants dispersés (pire cas) | 20 480 Kio | 20 511 Kio |
+| LOH après remplacements de pool parmi des envois de 1–8 Mio (synthétique) | 122–128 Mio, 49–55 libres | 64–87 Mio, 11–34 libres |
+
+Vérifié : 2 000 000 opérations aléatoires identiques au tableau dense ; balayage avec saut = mêmes identifiants ; 200 tours
+de premières écritures concurrentes sans perte, et un témoin sans `CompareExchange` qui en perd dès le 41e tour ; relecture
+indépendante sans défaut (une remarque appliquée : longueur négative refusée à la construction) ; contrat 566 contrôles
+(`Pool.cs` devient un changement de production, couvert par la porte `fragmented-reads`), ordre 184 appels. Projeté : jusqu'à
+20 Mio de LOH par pool de textures si les identifiants de Hogwarts Legacy sont regroupés, ce que la ligne d'occupation de
+la phase 11 mesurera.
+
+### 15.2 Reportés ou écartés
+
+- **Tableaux du backend Vulkan** (`_textures`, 36 Mio en 866) : un élément vide y vaut le descripteur factice du tableau ; la
+  pagination demande une page absente « tout factice », des écritures découpées par page avec une page factice et la
+  matérialisation du tableau dans le chemin de repli (0 usage en 866). Pas de changement de descripteurs sans banc
+  différentiel des écritures (celui de ce fichier dépend de l'ancienne machinerie du cœur 631). `_views` seul : 12 Mio.
+- **Alignement des tampons sur 16 Kio** : son seul intérêt était le suivi par page retiré en phase 11, dont les risques ne
+  dépendent pas de l'alignement ; il élargirait chaque tampon jusqu'à 24 Kio.
+- **Allocations non attribuées** : `IpcMessage` est déjà réutilisé et les soumissions GPU n'allouent pas ; l'attribution
+  attend le diagnostic par fil de la phase 10.
+
+**30 FPS (et a fortiori 60) constants non démontrés.**
