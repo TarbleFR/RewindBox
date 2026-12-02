@@ -1,0 +1,223 @@
+From 0de428f654ece4b884a9da20bc21d38afd4b9614 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 21:29:25 +0000
+Subject: [PATCH 781/788] rb-fg: eliminate 3-drawable CAMetalLayer half-speed
+ rat-trap in unrestricted FI (0781)
+
+---
+ graphics/nvn/gfx/nvn/nvn_present_fi.inc | 11 +++--
+ graphics/nvn/gfx/nvn/rb_fg.h            | 56 +++++++++++++++----------
+ graphics/nvn/gfx/nvn/rb_fg_host.inc     | 10 ++++-
+ 3 files changed, 51 insertions(+), 26 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index 6a00343..c29d89d 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -786,7 +786,6 @@ static int fi_commit(NvPresentFI *f, uint64_t ticket, int s, id<CAMetalDrawable>
+                                 double gms = gs > 0 && ge >= gs ? (ge - gs) * 1000 : -1;
+                                 // Consume per-slot feedback before another encoder can reuse its buffers.
+                                 int fx_cut = after ? after(good, gms, ge > 0 && t_commit > 0 && ge > t_commit ? ge - t_commit : 0) : -1;
+-                                dispatch_semaphore_signal(fr);
+                                 pthread_mutex_lock(&g_pq_mu);
+                                 if (fx_cut >= 0) {
+                                     if (good && gms >= 0) { f->gpu_n++; f->gpu_sum += gms; if (gms > f->gpu_max) f->gpu_max = gms; }
+@@ -795,7 +794,8 @@ static int fi_commit(NvPresentFI *f, uint64_t ticket, int s, id<CAMetalDrawable>
+                                 fi_finish_read_locked(ticket, s);
+                                 g_pq_inflight--;
+                                 if (g_pq_waiters > 0) RB_WAKE_CALL("present.signal", -2, pthread_cond_broadcast(&g_pq_cv));
+-                                pthread_mutex_unlock(&g_pq_mu); });
++                                pthread_mutex_unlock(&g_pq_mu);
++                                dispatch_semaphore_signal(fr); });
+     pthread_mutex_lock(&g_pq_mu); g_pq_inflight++; pthread_mutex_unlock(&g_pq_mu);
+     if (dr) [rb_present_queue() waitForDrawable:dr];
+     res_commit(); t_commit = CACurrentMediaTime(); m4_commit_one(cb, o);
+@@ -809,7 +809,9 @@ static void fi_ticket_done(uint64_t ticket) { pthread_mutex_lock(&g_pq_mu); rb_p
+ static id<CAMetalDrawable> rb_fi_next_drawable(CAMetalLayer *layer) {
+     uint64_t started = bp_now();
+     id<CAMetalDrawable> drawable = [layer nextDrawable];
+-    atomic_fetch_add(&g_drawable_ns, bp_now() - started);
++    uint64_t waited = bp_now() - started;
++    atomic_fetch_add(&g_drawable_ns, waited);
++    rb_fg_host_note_wait_ns(waited);
+     return drawable;
+ }
+ // 出图线程上的一帧（游戏原图 src 已在上屏队列里画好）：good = 这一帧写进输入图并可能插值（0 = 只上真帧，回退 / 单测用）；allow = 规则允许补这一帧。
+@@ -954,7 +956,8 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+         // RewindBox (fixup of 0675, review M2): under rb_fg.h a native frame with no generated frame before it (the plan sent it alone, or the generated one
+         //   could not be presented) waits the plan's a_after, one refresh as its prediction r_at assumes: held native_period (33.3 ms for an interval-2 game)
+         //   the display never caught up with a game a little faster than the panel (review C, sim_alone2: 30.03 a second, 36 suspensions in 10 min)
+-        if (mid_shown) [dr presentAfterMinimumDuration:half]; else if (fgp && fgp->a_after > 0) [dr presentAfterMinimumDuration:fgp->a_after];
++        if (mid_shown) [dr presentAfterMinimumDuration:half];
++        else if (fgp) { if (fgp->a_after > 0) [dr presentAfterMinimumDuration:fgp->a_after]; else [dr present]; }
+         else if (native_period > 0) [dr presentAfterMinimumDuration:native_period]; else [dr present];   // RewindBox (patch 0345 review): no frame in between: held a period, as the classic path
+ #else
+         [dr present];
+diff --git a/graphics/nvn/gfx/nvn/rb_fg.h b/graphics/nvn/gfx/nvn/rb_fg.h
+index 56bf7c9..c1a9667 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg.h
++++ b/graphics/nvn/gfx/nvn/rb_fg.h
+@@ -89,6 +89,7 @@ static inline const char *rb_fg_why_name(int why) {
+         "latency-over-one-interval", "display-not-at-120-hz", "display-rate-changed", "energy-hold", "below-target-speed", "interpolator-not-ready", "low-power-mode" };
+     return why >= 0 && why < RB_FG_WHY_COUNT ? n[why] : "?";
+ }
++#define RB_FG_HAS_DRAWABLE_WAIT 1
+ typedef struct {
+     double now;        // s, monotonic, the base of the display's presented times (CACurrentMediaTime)
+     double period;     // s: the period the game declares for this frame (its present interval over 60), for the game speed only
+@@ -104,6 +105,7 @@ typedef struct {
+                        //   fallback holds): generation only while the native rate reaches it
+     int unready;       // RewindBox (fixup of 0708, review C2 N1 / m10): the present path has no interpolator that can serve this picture (being made, or none can
+                        //   be made, rb_fg_bld): no entry, and an episode ends (0: it has one, or the caller does not say)
++    double wait_s;     // RewindBox (patch 0781): cumulative CAMetalLayer nextDrawable wait on the previous FI frame (s), subtracted before gap_ema to prevent back-pressure feedback
+ } rb_fg_in;
+ typedef struct {
+     int gen;                    // 1: a generated frame goes before this native frame
+@@ -115,7 +117,7 @@ typedef struct {
+     double sent_at;             // s: the hand-over (now), for the measured latency
+     int split;                  // RewindBox (patch 0706): time this interpolation's phases with GPU timestamps (one generated frame in RB_FG_SPLIT_EVERY)
+     double a_after;             // RewindBox (fixup of 0675, review M2): minimum on-screen time of the previous present before the native frame when no generated
+-                                //   frame goes before it (one refresh less a quarter: what r_at predicts for a frame alone)
++                                //   frame goes before it (one refresh less a quarter: what r_at predicts for a frame alone; 0 when draining CoreAnimation backlog)
+ } rb_fg_plan;
+ typedef struct {
+     // configuration
+@@ -127,6 +129,7 @@ typedef struct {
+     int state, why, grid_hz, thermal_in, streak;
+     int streak_why; unsigned streak_was;   // RewindBox (fixup of 0674, review C2 m4): the cause of the last suspension; the streak an episode of RB_FG_STREAK_END ended
+     double refresh, last_now, gap, gap_ema, gap_dev, gpu_ema, ref_gap, entered_at, hold_until, tight, gaps[8];
++    double last_wait_s;                    // RewindBox (patch 0781): drawable wait observed on previous FI frame (s)
+     int gap_measured;                      // RewindBox: 1 once at least one real frame-to-frame interval has been observed (distinguishes seeded period from measured gap)
+     unsigned enter_run, exit_run, fast_run, worse_run;
+     double reenter_at; unsigned exit_streak;   // RewindBox (fixup of 0674, review C item 5): no entry before reenter_at; short episodes ended by an exit in a row
+@@ -191,7 +194,7 @@ static inline void rb_fg_init(rb_fg *s, int rate_mode, int screen_hz, int therma
+ // A new session, a return from the background: nothing pairs with what came before, the measures of the cost stay
+ static inline void rb_fg_break(rb_fg *s) {
+     if (s->state == RB_FG_GEN) { s->state = RB_FG_WATCH; s->exits++; }
+-    s->why = RB_FG_WHY_NO_CADENCE; s->last_now = 0; s->gap = s->gap_ema = s->gap_dev = 0; s->gap_measured = 0;
++    s->why = RB_FG_WHY_NO_CADENCE; s->last_now = 0; s->gap = s->gap_ema = s->gap_dev = 0; s->last_wait_s = 0; s->gap_measured = 0;
+     s->enter_run = s->exit_run = s->fast_run = s->worse_run = s->slow_run = s->hz_run = 0;
+     s->phase = s->last_at = s->prev_at[0] = s->prev_at[1] = 0; s->shown_last = 0; s->wi = s->wn = s->wcuts = s->wlost = 0;
+     s->wanted_at = 0;   // RewindBox (fixup of 0708, review C2b NEW-3): rb_fg_idle_release's clock starts again at the session's first step
+@@ -316,14 +319,22 @@ static inline int rb_fg_step_decide(rb_fg *s, const rb_fg_in *in) {
+     }
+     s->frames++;
+     if (in->period > 0) { s->target_ema = s->target_ema > 0 ? s->target_ema * 0.85 + in->period * 0.15 : in->period; s->w.period_sum += in->period; }
+-    const double gap_max = s->restricted ? 0.150 : 0.250;
+-    if (gap >= 0.005 && gap <= gap_max) {   // RewindBox: allow slower open-world cadences down to 4 fps in unrestricted mode while preserving 150 ms pause filter in restricted mode
++    const double wait_s = (in->wait_s > 0.0 && in->wait_s < 0.5) ? in->wait_s : 0.0;
++    s->last_wait_s = wait_s;
++    const double gap_max = s->restricted ? 0.150 : 0.120;
++    double eff_gap = gap;
++    if (!s->restricted && wait_s > 0.0 && gap > 0.0) {
++        const double floor_gap = (in->period >= 0.008 && in->period <= 0.120) ? in->period * 0.90 : 0.008;
++        eff_gap = gap - wait_s;
++        if (eff_gap < floor_gap) eff_gap = floor_gap;
++    }
++    if (eff_gap >= 0.005 && eff_gap <= gap_max) {   // RewindBox (patch 0781): exclude >120 ms loading spikes and subtract FI drawable wait so back-pressure never inflates gap_ema
+         if (s->gap_measured && s->gap_ema > 0) {
+-            const double d = fabs(gap - s->gap_ema); s->gap_dev = s->gap_dev * 0.85 + d * 0.15; s->gap_ema = s->gap_ema * 0.85 + gap * 0.15;
++            const double d = fabs(eff_gap - s->gap_ema); s->gap_dev = s->gap_dev * 0.85 + d * 0.15; s->gap_ema = s->gap_ema * 0.85 + eff_gap * 0.15;
+         } else {
+-            s->gap_ema = gap; s->gap_dev = 0; s->gap_measured = 1;
++            s->gap_ema = eff_gap; s->gap_dev = 0; s->gap_measured = 1;
+         }
+-    } else if (!s->restricted && !(s->gap_ema > 0) && in->period >= 0.005 && in->period <= 0.250) {
++    } else if (!s->restricted && !(s->gap_ema > 0) && in->period >= 0.005 && in->period <= 0.120) {
+         // Seed initial cadence on frame 1 from declared period so FI enters without waiting for frame 2+
+         s->gap_ema = in->period; s->gap_dev = 0;
+     }
+@@ -710,24 +721,16 @@ static inline rb_fg_plan rb_fg_schedule(rb_fg *s, double now, double sent_at, in
+     double last = orig_last;
+     const double ready_s = rb_fg_ready_s(s);
+     const double ready = now + ready_s;   // RewindBox (fixup of 0674, review M1): measured readiness, the game's GPU tail included
+-    if (!s->restricted && last > now + 2.0 * ema) {
+-        // RewindBox: smoothly re-anchor drifted prediction clock without letting stale rb_fg_shown corrections sawtooth it back
+-        s->corr_mark = fmax(s->corr_mark, last);
+-        s->corr_from = s->corr_mark;
+-        s->corr_d = 0;
+-        last = 0;
+-        s->last_at = 0;
+-        s->prev_at[0] = s->prev_at[1] = 0;
+-    }
++    const int drifted_far = !s->restricted && last > now + 2.0 * ema;
+     p.a_after = refresh - eps;   // RewindBox (fixup of 0675, review M2)
+-    int alone = 0;   // why the native frame goes alone: 1 unpaired, 2 late, 3 early, 4 the display is behind (two presents waiting, or a refresh of drift)
++    int alone = 0;   // why the native frame goes alone: 1 unpaired, 2 late, 3 early, 4 the display is behind (two presents waiting, drawable wait, or a refresh of drift)
+     if (m < 2) alone = 1;
+     else if (!paired || !(gap > 0)) alone = 1;
+     else if (gap > late_lim * ema) alone = 2;
+     else if (gap < (s->restricted ? RB_FG_EARLY_GAP : 0.35) * pair_min) alone = 3;
+-    else if (s->restricted && queued >= 2) alone = 4;
+-    else if (s->restricted && last > 0 && last + p.g * refresh - eps - ready > refresh) alone = 4;
+-    else if (!s->restricted && queued >= 2 && orig_last > now + 3.0 * ema) alone = 4;   // Core Animation queue relief valve when >3 native periods backed up
++    else if (queued >= 2) alone = 4;
++    else if (last > 0 && last + p.g * refresh - eps - ready > refresh) alone = 4;
++    else if (!s->restricted && (drifted_far || s->last_wait_s >= refresh * 0.75)) alone = 4;
+     s->fast_run = alone >= 3 ? s->fast_run + 1 : 0;   // the game is ready before the display takes its frames: generation would hold it
+     // RewindBox (fixup of 0674, review M1): a native frame alone waits for the game's own GPU work too: the measured readiness less the interpolation's cost
+     const double tail = s->ready_n >= RB_FG_READY_MIN ? fmax(0.001, ready_s - (s->cost_ema > 0 ? s->cost_ema : RB_FG_COST_PRIOR_MS) * 1e-3) : 0.001;
+@@ -735,7 +738,18 @@ static inline rb_fg_plan rb_fg_schedule(rb_fg *s, double now, double sent_at, in
+     s->w.bytes_real += out_bytes + in_bytes;
+     if (alone) {
+         if (alone == 1) s->w.alone_unpaired++; else if (alone == 2) s->w.alone_late++; else if (alone == 3) s->w.alone_early++; else s->w.alone_queue++;
+-        p.r_at = rb_fg_slot_up(s, fmax(now + tail, last > 0 ? last + refresh - eps : 0)); p.g_after = p.r_after = 0;
++        if (alone == 4 && !s->restricted) {
++            // RewindBox (patch 0781): drain CoreAnimation backlog in one refresh instead of holding a minimum duration
++            p.a_after = 0.0;
++            if (drifted_far) {
++                s->corr_mark = fmax(s->corr_mark, last);
++                s->corr_from = s->corr_mark;
++                s->corr_d = 0;
++                last = 0;
++                s->prev_at[0] = s->prev_at[1] = 0;
++            }
++        }
++        p.r_at = rb_fg_slot_up(s, fmax(now + tail, last > 0 ? last + (p.a_after > 0 ? p.a_after : refresh - eps) : 0)); p.g_after = p.r_after = 0;
+         if (s->grid_hz == 120 && last > 0 && ((int)floor((p.r_at - last) * hz + 0.5) & 1)) s->odd_planned++;   // RewindBox (fixup of 0679): see below
+         s->prev_at[0] = s->prev_at[1]; s->prev_at[1] = p.r_at; s->last_at = p.r_at;
+         return p;
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_host.inc b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+index 357b9ab..091c7fe 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg_host.inc
++++ b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+@@ -34,6 +34,11 @@ static _Atomic uint64_t g_rb_fg_afford_bits;     // RewindBox: cached rb_fg_affo
+ static _Atomic int g_rb_fg_rel_static;           // RewindBox: cached release reason (1..3) for lock-free rb_fg_host_release_wanted
+ static _Atomic uint64_t g_rb_fg_idle_until_bits; // RewindBox: cached idle-release deadline (wanted_at + RB_FG_IDLE_RELEASE, or 0)
+ static _Atomic uint64_t g_rb_fg_tier_sample_n;   // RewindBox: frame sample counter so rb_fg_tier samples outside g_rb_fg_mu once
++static _Atomic uint64_t g_rb_fg_wait_ns;         // RewindBox (patch 0781): cumulative CAMetalLayer nextDrawable wait on previous FI frame (ns)
++
++static inline void rb_fg_host_note_wait_ns(uint64_t ns) {
++    if (ns) atomic_fetch_add_explicit(&g_rb_fg_wait_ns, ns, memory_order_relaxed);
++}
+ 
+ static inline uint64_t rb_fg_d2u(double v) { uint64_t u; memcpy(&u, &v, sizeof u); return u; }
+ static inline double rb_fg_u2d(uint64_t u) { double v; memcpy(&v, &u, sizeof v); return v; }
+@@ -82,6 +87,7 @@ static int rb_fg_mode(void) {
+         g_rb_fg.cost_ema = cost_ema; g_rb_fg.cost_min = cost_min; g_rb_fg.in_w = in_w; g_rb_fg.in_h = in_h;
+         memset(&g_rb_fg_plan, 0, sizeof g_rb_fg_plan);
+         atomic_store_explicit(&g_rb_fg_tier_sample_n, 0, memory_order_relaxed);
++        atomic_store_explicit(&g_rb_fg_wait_ns, 0, memory_order_relaxed);
+         rb_fg_host_sync_atomics_locked();
+     }
+     atomic_store_explicit(&g_rb_fg_mode, v, memory_order_release);
+@@ -107,6 +113,7 @@ static void rb_fg_host_session(void) {
+     rb_fg_break(&g_rb_fg);
+     g_rb_fg_low_power = 0; g_rb_fg_memory = 0; g_rb_fg_mem_mb = -1;
+     atomic_store_explicit(&g_rb_fg_tier_sample_n, 0, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_fg_wait_ns, 0, memory_order_relaxed);
+     rb_fg_host_sync_atomics_locked();
+     atomic_store_explicit(&g_rb_fg_mode, 0, memory_order_release);
+     pthread_mutex_unlock(&g_rb_fg_mu);
+@@ -149,9 +156,10 @@ static int rb_fg_tier(double fp, int on, double handed) {
+     int lp = 0, mem = 0; double mb = -1.0;
+     if (do_sample) { lp = rb_fg_low_power_read(); mem = rb_fg_memory_level(&mb); }
+     const int declared = atomic_load_explicit(&g_rb_fg_declared, memory_order_relaxed);
++    const uint64_t wait_ns = atomic_exchange_explicit(&g_rb_fg_wait_ns, 0, memory_order_relaxed);
+     rb_fg_in in = { .now = handed > 0 ? handed : CACurrentMediaTime(), .period = fp, .gpu_ms = frame > 4 ? nvn_be_gpu_ms(frame - 4) : -1., .gpu_lag = 4, .thermal = thermal,
+                     .memory = 0, .low_power = 0, .on = on, .hold = atomic_load_explicit(&g_rb_fg_hold, memory_order_relaxed),
+-                    .target_rule = 0 };
++                    .target_rule = 0, .unready = 0, .wait_s = (double)wait_ns * 1e-9 };
+     in.unready = atomic_load_explicit(&g_rb_fg_unready, memory_order_relaxed);   // RewindBox (fixup of 0708, review C2 N1 / m10)
+     pthread_mutex_lock(&g_rb_fg_mu);
+     if (do_sample) { g_rb_fg_low_power = lp; g_rb_fg_memory = mem; g_rb_fg_mem_mb = mb; }

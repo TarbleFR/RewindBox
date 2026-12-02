@@ -1,0 +1,49 @@
+From 0d18f7eb209984ece004c7ca6f0d2812679c47a6 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 21:31:08 +0000
+Subject: [PATCH 783/788] runtime: restore opt-in S2A_RB_NOMINAL_POLL and reset
+ yield_event waiters (0783)
+
+---
+ runtime/src/rb_yield_event.inc |  1 +
+ runtime/src/thread.c           | 10 +++++-----
+ 2 files changed, 6 insertions(+), 5 deletions(-)
+
+diff --git a/runtime/src/rb_yield_event.inc b/runtime/src/rb_yield_event.inc
+index 648cce8..60bb0e4 100644
+--- a/runtime/src/rb_yield_event.inc
++++ b/runtime/src/rb_yield_event.inc
+@@ -163,6 +163,7 @@ static uint64_t rb_yield_event_sleep_min(uint64_t min_ns, uint64_t budget) {
+ static void rb_yield_event_reset(void) {
+     // Called only after the existing join proof: no sleeping old-session owner.
+     atomic_store(&rb_yield_event_mode,-1); atomic_store(&rb_yield_event_seq,0);
++    atomic_store(&rb_yield_event_waiters,0);
+     rb_yield_event_sleepers=0; rb_yield_event_armed=0;
+     atomic_store(&rb_yield_event_coalesce,0); atomic_store(&rb_yield_event_early,0);
+     atomic_store(&rb_yield_event_fast_notify,0); atomic_store(&rb_yield_event_fast_skipped,0);
+diff --git a/runtime/src/thread.c b/runtime/src/thread.c
+index a73d350..609638f 100644
+--- a/runtime/src/thread.c
++++ b/runtime/src/thread.c
+@@ -2473,16 +2473,16 @@ static int rb_fair_poll_on(void) {
+     if (v < 0) { v = (getenv("S2A_RB_FAIR_POLL_LR") != NULL && !strcmp(getenv("S2A_RB_FAIR_POLL_LR"), "0")) ? 0 : 1; atomic_store_explicit(&g_rb_fair_poll, v, memory_order_relaxed); }
+     return v;
+ }
+-// RewindBox (S2A_RB_NOMINAL_POLL): prevent wakeup storms on secondary low-priority pollers
+-//   (prio >= 44, !is_main, !rb_frame_role) starting at Nominal (thermal == 0) so the A18 Pro
+-//   stays in Nominal state sustainably instead of heating up to Fair first. Preserves thermal == -1
+-//   unit-test behavior; S2A_RB_NOMINAL_POLL=0 restores Fair-only (thermal >= 1).
++// RewindBox (patch 0783, S2A_RB_NOMINAL_POLL): opt-in (=1) Nominal-state secondary poller throttling.
++//   IPA 873 Zelda (thermal == 0 Nominal): default-on throttling pushed ~85 active prio 44-51 workers
++//   into 50 us hot-yield + 250 us event-sleep waits (34,272 waits / 56.8% timeouts / 6.89 s lost in 10 s).
++//   Default (0) keeps Fair+ (thermal >= 1, S2A_RB_FAIR_POLL_LR) active while leaving Nominal unthrottled.
+ static _Atomic int g_rb_nominal_poll = -1;
+ static int rb_nominal_poll_on(void) {
+     int v = atomic_load_explicit(&g_rb_nominal_poll, memory_order_relaxed);
+     if (v < 0) {
+         const char *e = getenv("S2A_RB_NOMINAL_POLL");
+-        v = rb_fair_poll_on() && !(e && !strcmp(e, "0"));
++        v = rb_fair_poll_on() && (e && !strcmp(e, "1"));
+         atomic_store_explicit(&g_rb_nominal_poll, v, memory_order_relaxed);
+     }
+     return v;

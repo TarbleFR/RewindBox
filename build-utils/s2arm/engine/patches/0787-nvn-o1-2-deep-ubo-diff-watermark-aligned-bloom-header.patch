@@ -1,0 +1,117 @@
+From f5082cd041f24c9217c0761249cd6ae5eeb29bdf Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 22:03:03 +0000
+Subject: [PATCH 787/788] nvn: O(1) 2-deep UBO diff watermark and 1-line Bloom
+ header (0787)
+
+---
+ graphics/nvn/gfx/nvn/rb_args_ubo.h         | 34 ++++++++++++++++++----
+ graphics/nvn/gfx/nvn/rb_guest_page_dedup.h | 16 +++++-----
+ 2 files changed, 38 insertions(+), 12 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/rb_args_ubo.h b/graphics/nvn/gfx/nvn/rb_args_ubo.h
+index 3320636..a3f3a78 100644
+--- a/graphics/nvn/gfx/nvn/rb_args_ubo.h
++++ b/graphics/nvn/gfx/nvn/rb_args_ubo.h
+@@ -280,10 +280,15 @@ typedef struct {
+     uint64_t seq;
+     uint64_t other_gen;
+     uint64_t ubo_any;
++    uint64_t ubo_prev1;
++    uint64_t ubo_prev2;
+     uint64_t ssbo_any;
+     uint64_t tex_any;
+     uint64_t samp_any;
+     uint64_t ubo_size_gen;
++    uint16_t ubo_mask1;
++    uint16_t ubo_mask2;
++    uint32_t _pad_ubo;
+     uint64_t ubo[16];
+     uint64_t ssbo[16];
+     uint64_t tex[256];
+@@ -315,9 +320,22 @@ static inline void rb_args_stage_bump_all_other(rb_args_stage_gens g[6]) {
+ }
+ static inline void rb_args_stage_bump_ubo(rb_args_stage_gens *g, unsigned idx) {
+     if (idx < 16u) {
+-        uint64_t s = ++g->seq;
++        const uint64_t s = ++g->seq;
++        const uint16_t bit = (uint16_t)(1u << idx);
+         g->ubo[idx] = s;
+-        g->ubo_any = s;
++        if (bit == g->ubo_mask1) {
++            g->ubo_any = s;
++        } else if (bit & g->ubo_mask2) {
++            g->ubo_prev1 = g->ubo_any;
++            g->ubo_any = s;
++            g->ubo_mask1 = bit;
++        } else {
++            g->ubo_prev2 = g->ubo_prev1;
++            g->ubo_prev1 = g->ubo_any;
++            g->ubo_any = s;
++            g->ubo_mask2 = (uint16_t)(g->ubo_mask1 | bit);
++            g->ubo_mask1 = bit;
++        }
+     } else {
+         rb_args_stage_bump_other(g);
+     }
+@@ -375,9 +393,15 @@ static inline rb_args_diff rb_args_stage_diff(const rb_args_stage_gens *g,
+         return (rb_args_diff){.unchanged = 1, .partial_ok = 1, .tex_unchanged = 1, .samp_unchanged = 1};
+     uint32_t ubo_d = 0, ssbo_d = 0;
+     if (g->ubo_any > seq && sh->ubo) {
+-        for (uint32_t m = sh->ubo; m; m &= m - 1) {
+-            unsigned r = (unsigned)__builtin_ctz(m);
+-            ubo_d |= (uint32_t)(g->ubo[r] > seq) << r;
++        if (__builtin_expect(g->ubo_prev1 <= seq, 1)) {
++            ubo_d = (uint32_t)(sh->ubo & g->ubo_mask1);
++        } else if (__builtin_expect(g->ubo_prev2 <= seq, 1)) {
++            ubo_d = (uint32_t)(sh->ubo & g->ubo_mask2);
++        } else {
++            for (uint32_t m = sh->ubo; m; m &= m - 1) {
++                unsigned r = (unsigned)__builtin_ctz(m);
++                ubo_d |= (uint32_t)(g->ubo[r] > seq) << r;
++            }
+         }
+     }
+     if (__builtin_expect(g->ssbo_any > seq && sh->ssbo, 0)) {
+diff --git a/graphics/nvn/gfx/nvn/rb_guest_page_dedup.h b/graphics/nvn/gfx/nvn/rb_guest_page_dedup.h
+index 291538d..ec45366 100644
+--- a/graphics/nvn/gfx/nvn/rb_guest_page_dedup.h
++++ b/graphics/nvn/gfx/nvn/rb_guest_page_dedup.h
+@@ -47,9 +47,10 @@ static inline int rb_gpage_bloom_seen_or_add(rb_gpage_bloom *b, uint64_t page_ad
+ 
+ typedef struct {
+     _Atomic uint64_t seq;
+-    _Atomic uint64_t words[RB_GPAGE_BLOOM_WORDS];
+     _Atomic uint64_t epoch;
+     _Atomic uint64_t window_ms;
++    uint64_t _pad[5]; /* keeps words[] 64-byte offset from struct base */
++    _Atomic uint64_t words[RB_GPAGE_BLOOM_WORDS];
+ } rb_gpage_atomic_bloom;
+ 
+ static inline void rb_gpage_atomic_reset(rb_gpage_atomic_bloom *b, uint64_t epoch, uint64_t window_ms) {
+@@ -68,18 +69,19 @@ static inline void rb_gpage_atomic_reset(rb_gpage_atomic_bloom *b, uint64_t epoc
+ static inline int rb_gpage_atomic_seen(const rb_gpage_atomic_bloom *b, uint64_t page_addr,
+                                        uint64_t epoch, uint64_t now_ms, uint64_t period_ms) {
+     const uint64_t s1 = atomic_load_explicit(&b->seq, memory_order_acquire);
+-    if (s1 & 1u) return 0;
++    if (__builtin_expect(s1 & 1u, 0)) return 0;
+     const uint64_t w = atomic_load_explicit(&b->window_ms, memory_order_relaxed);
+-    if (!w || now_ms < w || now_ms - w >= period_ms) return 0;
+-    if (atomic_load_explicit(&b->epoch, memory_order_relaxed) != epoch) return 0;
++    if (__builtin_expect(!w || now_ms < w || now_ms - w >= period_ms, 0)) return 0;
++    if (__builtin_expect(atomic_load_explicit(&b->epoch, memory_order_relaxed) != epoch, 0)) return 0;
+     unsigned b1, b2;
+     rb_gpage_bloom_hashes(page_addr, &b1, &b2);
+     const uint64_t m1 = UINT64_C(1) << (b1 & 63u);
+     const uint64_t m2 = UINT64_C(1) << (b2 & 63u);
+-    const int hit = (atomic_load_explicit(&b->words[b1 >> 6], memory_order_relaxed) & m1) != 0 &&
+-                    (atomic_load_explicit(&b->words[b2 >> 6], memory_order_relaxed) & m2) != 0;
++    const uint64_t w1 = atomic_load_explicit(&b->words[b1 >> 6], memory_order_relaxed);
++    const uint64_t w2 = atomic_load_explicit(&b->words[b2 >> 6], memory_order_relaxed);
++    const int hit = ((w1 & m1) != 0) & ((w2 & m2) != 0);
+     atomic_thread_fence(memory_order_acquire);
+-    if (atomic_load_explicit(&b->seq, memory_order_relaxed) != s1) return 0;
++    if (__builtin_expect(atomic_load_explicit(&b->seq, memory_order_relaxed) != s1, 0)) return 0;
+     return hit;
+ }
+ 
