@@ -768,9 +768,19 @@ fidélité visuelle ou audio. Budget : 17 essais réalisés sur un plafond de 50
 - Portabilité syntaxique (`clang++ -fsyntax-only`) : 27/27 unités de traduction modifiées valides avec `-DENABLE_FREECAM` et 27/27 avec `-DIOS`.
 - Profilage CPU `callgrind` (12 images appariées) : gains cohérents sur `mk7d` et `rbstress` sans régression `WorkerThread` (`−0,7 %`).
 
-Compilation iOS de la neuvième série : déclenchée via `source-cores` (`[libretro-source-cores]`) sur ce commit.
+Compilation iOS de la neuvième série : run [46961077675](https://github.com/TarbleFR/RewindBox/actions/runs/46961077675)
+(commit `4507c066`, Xcode 26.3, 17m18s), réussi ; artefact `LibretroCores-4507c066144ccb84b8d2f6a2839e5fdf1ef18365` (id
+`15651215393`, 56 600 211 octets, `sha256:679c55e0…075695e`), épinglé dans `COLLECTIONS`. `azahar_libretro` :
+`d7e577a27aebec23ffc20beb6220d374ee46e0c7d861ac58326285eaac23d011`, 17 186 928 octets (+49 216 par rapport à la série 8),
+arm64 iOS 14.0, interface JIT 1, export `_rewindbox_libretro_jit_install`, `sourcePatchSha256` `35a63678…` ; comparée
+membre par membre à la collection `15486129901` (série 8) : seuls `azahar_libretro`, `mednafen_psx_hw_libretro`
+(Beetle PSX HW ×16), `mednafen_psx_libretro`, `identity.json` et `LIBRETRO_CORES.txt` diffèrent (`desmume_libretro` et
+les 241 autres fichiers sont identiques octet pour octet).
 
-**Non vérifié.** Compilation iOS arm64 (en cours) ; FPS natifs, p95/p99 de temps d'image, `gpu_ms`, `cpu_ms`, `vk_cpu_ms`, réduction réelle de `phys_footprint`/Jetsam, état thermique/watts soutenus (1 à 30 min), effet réel d'`extended_dynamic_state` et de `VkPipelineCache` persistant sur les PSO Metal, et compatibilité de titres commerciaux variés (CRO, ombres, multijeu) sur iPhone 16 Pro Max (A18 Pro).
+**Non vérifié.** Image, FPS natifs, p95/p99 de temps d'image, `gpu_ms`, `cpu_ms`, `vk_cpu_ms`, réduction réelle de
+`phys_footprint`/Jetsam, état thermique/watts soutenus (1 à 30 min), effet réel d'`extended_dynamic_state` et de
+`VkPipelineCache` persistant sur les PSO Metal, et compatibilité de titres commerciaux variés (CRO, ombres, multijeu)
+sur iPhone 16 Pro Max (A18 Pro) — aucune IPA produite.
 
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 
