@@ -1,0 +1,212 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 490fe6c..a2a6e28 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -531,7 +531,7 @@ static _Atomic int g_up_pending;
+ 
+ static pthread_mutex_t g_res_mu = PTHREAD_MUTEX_INITIALIZER;   // Dedicated lock for the residency set: res_add is called on paths that hold g_mu (arena_new), so it cannot share g_mu
+ static id<MTLResidencySet> g_rb_up_res;
+-static NSMutableSet *g_rb_up_res_objects;
++static NSCountedSet *g_rb_up_res_objects;
+ static pthread_mutex_t g_rb_up_res_mu = PTHREAD_MUTEX_INITIALIZER;
+ #include "../../../../runtime/include/s2a_qos.h"   // 全进程线程调度档一张表（11-06 Switch2 线 71）
+ #include "../../../../runtime/include/s2a_docs.h"  // 文档根唯一取法（S2A_DOCS，否则 $HOME/Documents）
+@@ -805,27 +805,29 @@ static int g_rb_up_res_dirty;
+ static _Atomic int g_rb_up_res_opt = -1;
+ static int rb_up_res_on(void) {
+     int v = atomic_load_explicit(&g_rb_up_res_opt, memory_order_relaxed);
+-    if (v < 0) { const char *e = getenv("S2A_RB_UP_RES_SET"); v = !(e && !strcmp(e, "0")); atomic_store_explicit(&g_rb_up_res_opt, v, memory_order_relaxed); }
++    if (v < 0) { const char *e = getenv("S2A_RB_UP_RES_SET"); v = (e && !strcmp(e, "1")); atomic_store_explicit(&g_rb_up_res_opt, v, memory_order_relaxed); }
+     return v && !g_m3 && g_rb_up_res != nil;
+ }
+ static void rb_up_res_add(id<MTLResource> r) {
+     if (!r || !g_rb_up_res) return;
+     pthread_mutex_lock(&g_rb_up_res_mu);
+-    if (!g_rb_up_res_objects) g_rb_up_res_objects = [NSMutableSet set];
+-    if (![g_rb_up_res_objects containsObject:r]) {
++    if (!g_rb_up_res_objects) g_rb_up_res_objects = [NSCountedSet set];
++    if (![g_rb_up_res_objects countForObject:r]) {
+         [g_rb_up_res addAllocation:(id<MTLAllocation>)r];
+-        [g_rb_up_res_objects addObject:r];
+         g_rb_up_res_dirty = 1;
+     }
++    [g_rb_up_res_objects addObject:r];
+     pthread_mutex_unlock(&g_rb_up_res_mu);
+ }
+ static void rb_up_res_remove(id<MTLResource> r) {
+     if (!r || !g_rb_up_res) return;
+     pthread_mutex_lock(&g_rb_up_res_mu);
+-    if (g_rb_up_res_objects && [g_rb_up_res_objects containsObject:r]) {
+-        [g_rb_up_res removeAllocation:(id<MTLAllocation>)r];
++    if (g_rb_up_res_objects && [g_rb_up_res_objects countForObject:r]) {
+         [g_rb_up_res_objects removeObject:r];
+-        g_rb_up_res_dirty = 1;
++        if (![g_rb_up_res_objects countForObject:r]) {
++            [g_rb_up_res removeAllocation:(id<MTLAllocation>)r];
++            g_rb_up_res_dirty = 1;
++        }
+     }
+     pthread_mutex_unlock(&g_rb_up_res_mu);
+ }
+@@ -855,7 +857,7 @@ static void rb_up_res_session_reset(void) {
+     g_rb_up_res_dirty = 0; atomic_store_explicit(&g_rb_up_res_opt, -1, memory_order_relaxed);
+     pthread_mutex_unlock(&g_rb_up_res_mu);
+ }
+-static void res_commit_(int force) {   // RewindBox (patch 0072/0717): force = removals too, whatever their age (session end)
++static void res_commit_(int force) {   // RewindBox (patch 0072/0717/0729): force = removals too, whatever their age (session end)
+     pthread_mutex_lock(&g_res_mu);
+     // RewindBox (patch 0022): the commit in its own pool. It applies the removals of retired staging; on the submit thread, outside a local pool, what it
+     //   autoreleases stayed alive until the submission ended (IPA 741: ~1.3 GB of retired staging, see rb_up_pieces)
+@@ -866,6 +868,7 @@ static void res_commit_(int force) {   // RewindBox (patch 0072/0717): force = r
+     else if (g_res_dirty) { uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); @autoreleasepool { [g_res commit]; } g_res_dirty = 0; g_rs_commits++; uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; g_rs_commit_ns += dt;
+         t_rb_res_ns += dt; if (g_rb_res_add) g_rb_res_c_add++; else g_rb_res_c_rm++; g_rb_res_add = 0; g_rb_res_rm_bytes = 0; g_rb_res_rm_frame = 0; }   // RewindBox (patch 0072)
+     pthread_mutex_unlock(&g_res_mu);
++    if (rb_up_res_on()) rb_up_res_commit_if_empty();
+ }
+ // Since the last call: residency commits (count, time), additions by source line (count, MB; the four largest by bytes) and removals
+ void nvn_be_res_stats(char *out, size_t n) {
+@@ -1183,9 +1186,12 @@ void mtl_init(void) {
+         g_q4 = [g_dev newMTL4CommandQueueWithDescriptor:q4d error:&re];
+         if (!g_q4) MDIE("failed to create the MTL4CommandQueue");
+         [g_q4 addResidencySet:g_res];
+-        { MTLResidencySetDescriptor *urd = [MTLResidencySetDescriptor new]; urd.initialCapacity = RB_UP_RES_INIT_CAP;
+-          g_rb_up_res = [g_dev newResidencySetWithDescriptor:urd error:&re];
+-          if (g_rb_up_res) [g_q4 addResidencySet:g_rb_up_res]; }   // RewindBox (patch 0717)
++        { const char *rb_up_env = getenv("S2A_RB_UP_RES_SET");
++          if (rb_up_env && !strcmp(rb_up_env, "1")) {
++              MTLResidencySetDescriptor *urd = [MTLResidencySetDescriptor new]; urd.initialCapacity = RB_UP_RES_INIT_CAP;
++              g_rb_up_res = [g_dev newResidencySetWithDescriptor:urd error:&re];
++              if (g_rb_up_res) { [g_rb_up_res commit]; [g_q4 addResidencySet:g_rb_up_res]; }
++          } }   // RewindBox (patch 0717/0729): opt-in only, committed before attachment
+         const char *rb_pq_env = getenv("S2A_RB_PRESENT_QUEUE");
+         // RewindBox (patch 0418): dedicated present queue is opt-in only (S2A_RB_PRESENT_QUEUE=1).
+         // Keeping presentation and MetalFX frame interpolation on g_q4 avoids cross-queue GPU
+@@ -1323,9 +1329,9 @@ static int rb_lazy_pool_on(void) {
+     int v = atomic_load_explicit(&g_rb_lazy_pool_opt, memory_order_relaxed);
+     if (v < 0) {
+         const char *e = getenv("S2A_RB_LAZY_POOL_BUF");
+-        v = !(e && !strcmp(e, "0"));
++        v = (e && !strcmp(e, "1"));
+         if (atomic_exchange_explicit(&g_rb_lazy_pool_opt, v, memory_order_relaxed) < 0)
+-            MLOG("RewindBox (patch 0714): lazy MTLBuffer for direct-mapped NVN memory pools: %s (S2A_RB_LAZY_POOL_BUF; 0 cuts)", v ? "on" : "off, as before");
++            MLOG("RewindBox (patch 0714/0729): lazy MTLBuffer for direct-mapped NVN memory pools: %s (S2A_RB_LAZY_POOL_BUF; 1 enables)", v ? "on" : "off, as before");
+     }
+     return v;
+ }
+@@ -6297,7 +6303,7 @@ static void txr_let_go(void) { while (g_txr_n) txr_out(g_txr_n - 1, 1); }   // c
+ #include "rb_txr_policy.h"
+ static int g_rb_txr_policy_opt = -1;
+ static int rb_txr_policy_on(void) {
+-    if (g_rb_txr_policy_opt < 0) { const char *e = getenv("S2A_RB_TXR_POLICY"); g_rb_txr_policy_opt = !(e && !strcmp(e, "0")); }
++    if (g_rb_txr_policy_opt < 0) { const char *e = getenv("S2A_RB_TXR_POLICY"); g_rb_txr_policy_opt = (e && !strcmp(e, "1")); }
+     return g_rb_txr_policy_opt;
+ }
+ // Run at the existing budget maintenance boundary, even if the game never
+@@ -7537,7 +7543,7 @@ static void up_flush_cause(unsigned reason) {
+             ++g_upload_gpu_unavailable;
+         }
+         os_unfair_lock_unlock(&g_upload_timing_lock);
+-        @autoreleasepool { for (id k in kept) res_remove((id<MTLResource>)k); [kept removeAllObjects]; NSUInteger nu = kept_up.count; for (id k in kept_up) rb_up_res_remove((id<MTLResource>)k); [kept_up removeAllObjects]; if (nu) rb_up_res_commit_if_empty(); }
++        @autoreleasepool { for (id k in kept) res_remove((id<MTLResource>)k); [kept removeAllObjects]; for (id k in kept_up) rb_up_res_remove((id<MTLResource>)k); [kept_up removeAllObjects]; }
+         if (ringSlot>=0) {
+             atomic_fetch_add_explicit(&rb_stage_completions,1,memory_order_relaxed);
+             atomic_store_explicit(&rb_stage_busy[ringSlot],0,memory_order_release);
+@@ -11554,7 +11560,7 @@ static id<MTLTexture> tex_mtl_for_pass(const tex_t *ct, id<MTLTexture> __strong
+     if (!g_alias_set) g_alias_set = CFSetCreateMutable(NULL, 0, NULL);
+     alias_take_over(&ak);
+     hm_put_id(&g_alias, &ak, mt); CFSetAddValue(g_alias_set, (__bridge const void *)mt); nvn_hm_put(&g_alias_seen, &ak, (void *)(uintptr_t)(g_fence + 1));
+-    if (atomic_load_explicit(&g_rb_unw_bloom, memory_order_relaxed)) atomic_fetch_add_explicit(&g_rb_unw_hits, 1, memory_order_relaxed);
++    if (atomic_load_explicit(&g_rb_unw_bloom, memory_order_seq_cst)) atomic_fetch_add_explicit(&g_rb_unw_hits, 1, memory_order_release);
+     pthread_mutex_unlock(&g_smu);
+     tex_put(t->serial, mt);
+     return mt;
+@@ -21085,7 +21091,7 @@ static void rb_pool_unw_add(int id_) {
+     if (id_ > 0 && id_ < g_ntreg && g_treg[id_].ok && g_treg[id_].t.serial) {
+         uint64_t ser = g_treg[id_].t.serial;
+         atomic_fetch_or_explicit(&g_rb_unw_bloom, rb_pool_unw_bloom_bit(ser), memory_order_seq_cst);
+-        if (tex_get(ser)) atomic_fetch_add_explicit(&g_rb_unw_hits, 1, memory_order_release);
++        if (tex_get(ser) || !pool_unwritten_target(&g_treg[id_].t)) atomic_fetch_add_explicit(&g_rb_unw_hits, 1, memory_order_release);
+     }
+ }
+ static inline uint64_t rb_pool_unw_key(void) {
+@@ -21313,7 +21319,7 @@ static void pool_unwritten_scan(void) {
+             if (g_treg[id_].t.serial) next_bloom |= rb_pool_unw_bloom_bit(g_treg[id_].t.serial);
+         } else g_rb_pool_unwritten_fill++;
+     }
+-    atomic_store_explicit(&g_rb_unw_bloom, next_bloom, memory_order_release);
++    atomic_store_explicit(&g_rb_unw_bloom, next_bloom, memory_order_seq_cst);
+     if (ids != stack_ids) free(ids);
+ }
+ // ----- Tables
+@@ -21618,7 +21624,8 @@ static void gmem_scan(void) {
+             int i = g_gslot_pool[k * 32 + __builtin_ctz(bits)]; if (i < 0) continue;
+             pool_ent *p = &g_pools[i]; p->gseen = now;
+             if (p->reg || p->gm) continue;
+-            if (!p->res) { if (!pool_ensure_buf(&i)) continue; p = &g_pools[i]; res_add(p->buf); p->res = 1; g_pool_res_n++; added++; }
++            if (!p->res) { if (!pool_ensure_buf(&i)) continue; p = &g_pools[i]; if (!p->res) { res_add(p->buf); p->res = 1; g_pool_res_n++; added++; } }
++            if (p->reg || p->gm) continue;
+             p->gm = 1; changed++; g_gm_in++;
+         }
+     }
+@@ -21696,10 +21703,14 @@ retry_gmem:
+         int pidx = e[k].pool;
+         pool_ent *p = &g_pools[pidx];
+         int usable = p->reg || p->gm, bit = p->reg || p->gm == 2 ? -1 : gslot_get(pidx);   // a bit: not resident, or resident only while reached
+-        if (usable && !p->buf) {
++        if (usable && (!p->buf || !p->res)) {
+             int pe = pool_ensure_buf(&pidx);
+             if (pe == 2) { free(e); free(pi); free(inwin); goto retry_gmem; }
+-            if (!pe) usable = 0; else p = &g_pools[pidx];
++            if (!pe) usable = 0;
++            else {
++                p = &g_pools[pidx];
++                if (!p->res) { res_add(p->buf); p->res = 1; g_pool_res_n++; }
++            }
+         }
+         if (!usable && bit < 0) {
+             int pe = pool_ensure_buf(&pidx);
+@@ -32925,7 +32936,13 @@ static void rl_row(const uint8_t *q, NSUInteger w, NSUInteger h, unsigned long l
+ //   present queue beside the present thread's g_present_cb. The interpolation code uses id throughout (no new Metal 4 type in shared code)
+ API_AVAILABLE(macos(26.0), ios(26.0)) static inline void m4_begin_on(id cb, id alloc) { [(id<MTL4CommandAllocator>)alloc reset]; [cb beginCommandBufferWithAllocator:alloc]; }   // the slot's last commit is done (slot_free)
+ API_AVAILABLE(macos(26.0), ios(26.0)) static inline id m4_render_on(id cb, id d) { return [(id<MTL4CommandBuffer>)cb renderCommandEncoderWithDescriptor:d]; }
+-API_AVAILABLE(macos(26.0), ios(26.0)) static inline void m4_commit_one(id cb, id o) { id<MTL4CommandBuffer> b[] = {cb}; [rb_present_queue() commit:b count:1 options:o]; }
++API_AVAILABLE(macos(26.0), ios(26.0)) static inline void m4_commit_one(id cb, id o) {
++    id<MTL4CommandBuffer> b[] = {cb};
++    const int lk = g_rb_up_res != nil && rb_present_queue() == g_q4;
++    if (lk) pthread_mutex_lock(&g_rb_up_res_mu);
++    [rb_present_queue() commit:b count:1 options:o];
++    if (lk) pthread_mutex_unlock(&g_rb_up_res_mu);
++}
+ static __thread double t_rb_present_hold;   // RewindBox (patch 0345 review): the frame's hold (pq_item display_hold), set by present_now's two callers
+ static __thread double t_rb_present_tin;    // RewindBox (patch 0675): when the game handed the frame over (pq_item t_in), set with it: the native cadence rb_fg.h measures
+ static __thread int t_rb_fb30_frame;     // RewindBox (patch 0349): the frame was sent while hle_nvn.c's fallback held the game at 30 (pq_item fb30), set with t_rb_present_hold
+@@ -33152,7 +33169,10 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
+         id<MTL4CommandQueue> queue = rb_present_queue();
+         [queue waitForDrawable:dr];
+         id<MTL4CommandBuffer> buffers[] = {cb};
++        const int lk = g_rb_up_res != nil && queue == g_q4;
++        if (lk) pthread_mutex_lock(&g_rb_up_res_mu);
+         [queue commit:buffers count:1 options:o];
++        if (lk) pthread_mutex_unlock(&g_rb_up_res_mu);
+     }
+     // The title profile reports after presentation. The legacy summary sorts
+     // two arrays and writes host.log here, between commit and signalDrawable.
+diff --git a/graphics/nvn/gfx/nvn/rb_txr_policy.h b/graphics/nvn/gfx/nvn/rb_txr_policy.h
+index 9d2948e..88f1b7b 100644
+--- a/graphics/nvn/gfx/nvn/rb_txr_policy.h
++++ b/graphics/nvn/gfx/nvn/rb_txr_policy.h
+@@ -11,8 +11,13 @@
+ 
+ #define RB_TXR_POLICY_H 1
+ 
++// RewindBox (patch 0729): restore unconditional cur_fence + 2ull. Present/FI and upload CBs on g_q4 do not
++//   advance g_fence, so g_fence + 1 allowed txr_out/txr_take to evict or overwrite a texture still read by
++//   an in-flight present/upload CB (MKW GPU PageFault 0000000b). S2A_RB_TXR_POLICY is now opt-in (=1).
+ static inline uint64_t rb_txr_release_fence(int enabled, int on_sub_thread, uint64_t cur_fence) {
+-    return cur_fence + ((enabled && on_sub_thread) ? 1ull : 2ull);
++    (void)enabled;
++    (void)on_sub_thread;
++    return cur_fence + 2ull;
+ }
+ 
+ static inline int rb_txr_reuse_ready(int on_sub_thread, uint64_t done, uint64_t release_fence,
