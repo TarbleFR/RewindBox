@@ -1,0 +1,123 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index e21651d..f1f1e0c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -378,19 +378,26 @@ static int fi_mv_setup(NvPresentFI *f) {
+         "      int2 bd = pq + int2(bx_off - rad, by_off - rad); if (zsad <= best * 1.02f + 0.05f) bd = int2(0);\n"
+         "      out[b.y * gm.x + b.x] = float2(bd * L); if (!fine) bs[b.y * gm.x + b.x] = min(best, zsad) * (1.0f / 64.0f); } } }\n"
+         // 切镜头：粗层每块对准后的平均亮度差再取整帧平均，超过阈值写 1（一个线程组，块数不多）
+-        "kernel void cut(device const float* bs [[buffer(0)]], constant uint4& gm [[buffer(1)]], constant float& th [[buffer(2)]], device uint* flag [[buffer(3)]], uint li [[thread_index_in_threadgroup]]) {\n"
+-        "  threadgroup float acc[256]; float s = 0; uint n = gm.x * gm.y; for (uint i = li; i < n; i += 256) s += bs[i]; acc[li] = s;\n"
++        "kernel void cut(device const float* bs [[buffer(0)]], constant uint4& gm [[buffer(1)]], constant float& th [[buffer(2)]], device uint* flag [[buffer(3)]],\n"
++        "                uint li [[thread_index_in_threadgroup]], uint sl [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {\n"
++        "  threadgroup float acc[8]; float s = 0; uint n = gm.x * gm.y; for (uint i = li; i < n; i += 256u) s += bs[i];\n"
++        "  s = simd_sum(s); if (sl == 0u) acc[sg] = s;\n"
+         "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+-        "  for (uint w = 128; w > 0; w >>= 1) { if (li < w) acc[li] += acc[li + w]; threadgroup_barrier(mem_flags::mem_threadgroup); }\n"
+-        "  if (li == 0) flag[0] = acc[0] / float(max(n, 1u)) > th ? 1u : 0u; }\n"
+-        "kernel void spread(device const float2* blk [[buffer(0)]], constant uint2& nb [[buffer(1)]], constant float& sign [[buffer(2)]], constant uint& sc [[buffer(3)]], texture2d<float, access::write> mv [[texture(0)]],\n"
+-        "                   texture2d<float, access::read> cur [[texture(1)]], texture2d<float, access::read> prev [[texture(2)]], uint2 g [[thread_position_in_grid]]) {\n"
++        "  if (sg == 0u) { float tot = simd_sum(sl < 8u ? acc[sl] : 0.0f); if (sl == 0u) flag[0] = tot / float(max(n, 1u)) > th ? 1u : 0u; } }\n"
++        "kernel void spread(device const float2* blk [[buffer(0)]], constant uint2& nb [[buffer(1)]], constant float& sign [[buffer(2)]], constant uint& sc [[buffer(3)]], texture2d<half, access::write> mv [[texture(0)]],\n"
++        "                   texture2d<half, access::read> cur [[texture(1)]], texture2d<half, access::read> prev [[texture(2)]],\n"
++        "                   texture2d<half, access::read> lcur [[texture(3)]], texture2d<half, access::read> lprev [[texture(4)]], uint2 g [[thread_position_in_grid]]) {\n"
+         "  if (g.x >= mv.get_width() || g.y >= mv.get_height()) return;\n"
+-        "  uint2 gp = g * sc + sc / 2; float2 u = (float2(g) + 0.5) * float(sc) / 32.0 - 0.5; int2 i0 = int2(floor(u)); float2 t = u - float2(i0);\n"
++        "  float2 u = (float2(g) + 0.5f) * float(sc) * (1.0f / 32.0f) - 0.5f; int2 i0 = int2(floor(u)); float2 t = u - float2(i0);\n"
+         "  int2 a = clamp(i0, int2(0), int2(nb) - 1), c = clamp(i0 + 1, int2(0), int2(nb) - 1);\n"
+         "  float2 v = mix(mix(blk[a.y * nb.x + a.x], blk[a.y * nb.x + c.x], t.x), mix(blk[c.y * nb.x + a.x], blk[c.y * nb.x + c.x], t.x), t.y);\n"
+-        "  if (all(abs(cur.read(gp).rgb - prev.read(gp).rgb) < 0.004)) v = float2(0);   // 前后两帧这个像素一样（界面、静止物体）：不动，免得跟着背景被搬走\n"
+-        "  mv.write(float4(v * sign, 0, 0), g); }\n";
++        "  if (v.x != 0.0f || v.y != 0.0f) {\n"
++        "    uint2 gp = g * sc + (sc >> 1u);\n"
++        "    uint2 lg = min(gp >> 2u, uint2(lcur.get_width() - 1u, lcur.get_height() - 1u));\n"
++        "    // RewindBox: gate 1080p RGB DRAM reads on L2-hot 1/4 luma diff (moving background skips full-res read; static HUD & iso-luminant chroma confirm exact RGB)\n"
++        "    if (abs(lcur.read(lg).r - lprev.read(lg).r) < 0.015h && all(abs(cur.read(gp).rgb - prev.read(gp).rgb) < 0.004h)) v = float2(0);\n"
++        "  }\n"
++        "  mv.write(half4(half2(v * sign), 0.0h, 0.0h), g); }\n";
+     NSError *e = nil; id<MTLLibrary> lib = rb_compile_auxiliary(g_dev, @(msl), nil, &e);   // RewindBox (patch 0345): this engine's auxiliary shader path
+     if (!lib) { MLOG("【红】 frame interpolation motion shader: %s", e.localizedDescription.UTF8String); return 0; }
+     f->mvDown = [g_dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"down"] error:&e];
+@@ -409,7 +416,7 @@ static int fi_mv_setup(NvPresentFI *f) {
+     // Metal 4 没有 setBytes：常量都在这一块共享缓冲里按偏移绑（建时写一次，方向每帧写）：0 细层块数 uint2（铺开用）、8 方向 float、12 铺开比例 uint、
+     //   16 粗层 gm uint4、32 细层 gm uint4、48 粗层 pn uint2（0 = 没有预测）、56 细层 pn uint2（粗层网格）、64 切镜头阈值 float
+     f->mvArgs = [g_dev newBufferWithLength:80 options:MTLResourceStorageModeShared];
+-    NSError *te = nil; f->mvTab = tab_new(5, 3, 1, &te);   // RewindBox (patch 0345 review): five buffers, match reads [[buffer(4)]] (upstream: 4)
++    NSError *te = nil; f->mvTab = tab_new(5, 5, 1, &te);   // RewindBox: five buffers + five textures (spread binds luma[k] & luma[k^1] at slots 3..4)
+     if (!f->mvDown || !f->mvDown2 || !f->mvMatch || !f->mvSpread || !f->mvCut || !f->luma[0] || !f->luma[1] || !f->luma16[0] || !f->luma16[1] || !f->mvBlocks || !f->mvCoarse || !f->mvSad || !f->mvFlag || !f->mvArgs || !f->mvTab) {
+         MLOG("【红】 frame interpolation motion setup: %s", (e ?: te).localizedDescription.UTF8String ?: "resources"); return 0; }
+     res_add(f->mvBlocks); res_add(f->mvCoarse); res_add(f->mvSad); res_add(f->mvFlag); res_add(f->mvArgs);
+@@ -422,11 +429,12 @@ static int fi_mv_setup(NvPresentFI *f) {
+     return 1;
+ }
+ // 在 MetalFX 之前编进同一条 Metal 4 命令缓冲：这一帧缩成 1/4 亮度（luma[k]；上一帧的 luma[k ^ 1] 上一帧已缩好）；pair 时再逐块匹配 → 铺成运动矢量图（写 f->motion）。
+-//   编码器前后是队列级全屏障（同上屏编码器），与前面的缩拷、后面的 MetalFX 按序；编码器里两步之间是编码器内屏障
++//   RewindBox: preceding fi_pass (input copy) or prior fi_mv_encode already issued enc_full_barrier_end (MTLStageAll -> MTLStageAll, Device) for private FI textures,
++//   so entry barrier is skipped (enc_c_begin_on(cb, NO)) while enc_end_on(e, YES) publishes motion & mvFlag to MetalFX and fsMid.
+ API_AVAILABLE(macos(26.0), ios(26.0))
+ static void fi_mv_encode(NvPresentFI *f, id cb, int k, int pair, float sign) {
+     uint32_t *a = f->mvArgs.contents; memcpy(&a[2], &sign, 4); a[3] = (uint32_t)(f->w / f->motion.width);
+-    id t = f->mvTab; id e = enc_c_begin_on(cb, YES); [e setArgumentTable:t];
++    id t = f->mvTab; id e = enc_c_begin_on(cb, NO); [e setArgumentTable:t];
+     MTLSize tg = MTLSizeMake(8, 8, 1), tm = MTLSizeMake(16, 16, 1);   // RewindBox: 256-thread half4 TG (exact +-16 coarse via 2x2/thread, exact +-8 fine on 24x24 window)
+     [e setComputePipelineState:f->mvDown]; tab_tex(t, f->in_tex[k], 0); tab_tex(t, f->luma[k], 1);
+     [e dispatchThreads:MTLSizeMake((NSUInteger)f->qw, (NSUInteger)f->qh, 1) threadsPerThreadgroup:tg];
+@@ -447,7 +455,7 @@ static void fi_mv_encode(NvPresentFI *f, id cb, int k, int pair, float sign) {
+         [e dispatchThreadgroups:MTLSizeMake((NSUInteger)f->bw, (NSUInteger)f->bh, 1) threadsPerThreadgroup:tm];
+         enc_c_inner_barrier(e);
+         [e setComputePipelineState:f->mvSpread]; tab_buf(t, f->mvBlocks, 0, 0); tab_buf(t, f->mvArgs, 0, 1); tab_buf(t, f->mvArgs, 8, 2); tab_buf(t, f->mvArgs, 12, 3);
+-        tab_tex(t, f->motion, 0); tab_tex(t, f->in_tex[k], 1); tab_tex(t, f->in_tex[k ^ 1], 2);
++        tab_tex(t, f->motion, 0); tab_tex(t, f->in_tex[k], 1); tab_tex(t, f->in_tex[k ^ 1], 2); tab_tex(t, f->luma[k], 3); tab_tex(t, f->luma[k ^ 1], 4);
+         [e dispatchThreads:MTLSizeMake(f->motion.width, f->motion.height, 1) threadsPerThreadgroup:tg];
+     }
+     enc_end_on(e, YES);
+@@ -459,10 +467,10 @@ static int fi_copy_setup(NvPresentFI *f) {
+         "struct V { float4 p [[position]]; float2 uv; };\n"
+         "vertex V vs(uint id [[vertex_id]]) { float2 uv = float2((id << 1) & 2, id & 2); V o; o.p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); o.uv = uv; return o; }\n"
+         "struct Crop { float4 rect; float4 edge; };\n"
+-        "fragment float4 fsCopy(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]]) { return float4(t.sample(s, clamp(in.uv * c.rect.zw + c.rect.xy, c.edge.xy, c.edge.zw)).rgb, 1); }\n"
++        "fragment half4 fsCopy(V in [[stage_in]], texture2d<half> t [[texture(0)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]]) { return half4(t.sample(s, clamp(in.uv * c.rect.zw + c.rect.xy, c.edge.xy, c.edge.zw)).rgb, 1.0h); }\n"
+         // 上补出的帧：切镜头标志为 1 时画这一帧的输入图（t1），不画插值结果
+-        "fragment float4 fsMid(V in [[stage_in]], texture2d<float> t [[texture(0)]], texture2d<float> c1 [[texture(1)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]], device const uint* cut [[buffer(1)]]) {\n"
+-        "  float2 uv = clamp(in.uv * c.rect.zw + c.rect.xy, c.edge.xy, c.edge.zw); return float4((cut[0] ? c1 : t).sample(s, uv).rgb, 1); }\n";
++        "fragment half4 fsMid(V in [[stage_in]], texture2d<half> t [[texture(0)]], texture2d<half> c1 [[texture(1)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]], device const uint* cut [[buffer(1)]]) {\n"
++        "  float2 uv = clamp(in.uv * c.rect.zw + c.rect.xy, c.edge.xy, c.edge.zw); return half4((cut[0] ? c1 : t).sample(s, uv).rgb, 1.0h); }\n";
+     NSError *e = nil; id<MTLLibrary> lib = rb_compile_auxiliary(g_dev, @(msl), nil, &e);   // RewindBox (patch 0345): this engine's auxiliary shader path
+     if (!lib) { MLOG("【红】 frame interpolation shader: %s", e.localizedDescription.UTF8String); return 0; }
+     MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+@@ -698,7 +706,7 @@ static int fi_dup(void) { static int v = -1; if (v < 0) v = getenv("DM_PRESENT_F
+ typedef struct { int has, c[4]; } fi_crop;
+ // 一遍全屏三角：t0（与可选的 t1）经 pso 画进 dst。裁剪 / 翻转同 present_blit_m4；vw x vh 是内容的宽高（定视口：画布上保持比例居中，平面贴图上铺满）
+ API_AVAILABLE(macos(26.0), ios(26.0))
+-static int fi_pass(id cb, id<MTLRenderPipelineState> pso, id table, id<MTLBuffer> uvb, id<MTLTexture> t0, id<MTLTexture> t1, id<MTLTexture> dst, const int *crop, BOOL flip, NSUInteger vw, NSUInteger vh) {
++static int fi_pass(id cb, id<MTLRenderPipelineState> pso, id table, id<MTLBuffer> uvb, id<MTLTexture> t0, id<MTLTexture> t1, id<MTLTexture> dst, const int *crop, BOOL flip, NSUInteger vw, NSUInteger vh, BOOL publish_end) {
+     NSUInteger cx = 0, cy = 0, cw = t0.width, ch = t0.height;
+     if (crop && (crop[2] || crop[3])) { if (crop[0] < 0 || crop[1] < 0 || crop[2] <= 0 || crop[3] <= 0 || (uint64_t)crop[0] + crop[2] > t0.width || (uint64_t)crop[1] + crop[3] > t0.height) return 0;
+         cx = (NSUInteger)crop[0]; cy = (NSUInteger)crop[1]; cw = (NSUInteger)crop[2]; ch = (NSUInteger)crop[3]; }
+@@ -718,7 +726,7 @@ static int fi_pass(id cb, id<MTLRenderPipelineState> pso, id table, id<MTLBuffer
+     tab_buf(table, uvb, 0, 0);
+     [en setViewport:vp]; [en setRenderPipelineState:pso];
+     [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+-    enc_end_on(en, YES);
++    enc_end_on(en, publish_end);
+     return 1;
+ }
+ // Each slot either reads the source until its GPU feedback, or skips it before
+@@ -840,7 +848,7 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+         const int ready_on = fgp && fgp->gen && use_fx && dm;   // RewindBox (fixup of 0675, review M1): its commit-to-GPU-end time tells rb_fg.h when such a frame is ready
+         input_submitted = fi_commit(f, ticket, 1, dm, ^int(id cb) {
+             if (ts_on) { [f->tsHeap invalidateCounterRange:NSMakeRange(0, RB_FG_PH_TS)]; rb_fi_ts(cb, f, 0); }   // slot 1 is held: the range's last reader has completed
+-            if (!fi_pass(cb, f->psoCopy, f->tab[0], f->uv[0], src, nil, f->in_tex[k], crop, flip, cvw, cvh)) return 0;
++            if (!fi_pass(cb, f->psoCopy, f->tab[0], f->uv[0], src, nil, f->in_tex[k], crop, flip, cvw, cvh, YES)) return 0;
+             if (ts_on) rb_fi_ts(cb, f, 1);
+             if (restore_previous) fi_mv_encode(f,cb,k^1,0,mv<0 ? -1.f : 1.f);
+             if (want_luma) fi_mv_encode(f,cb,k,use_fx,mv<0 ? -1.f : 1.f);   // 亮度每帧都缩（下一帧配对要用）；匹配只在要插值时做
+@@ -857,7 +865,7 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+             if (!dm) return 1;
+             if (dup) return present_blit_m4(cb, src, dm.texture, crop, f->uv[2], f->tab[2], flip);
+             int cut_check = use_fx && fi_mv_mode() && f->mvFlag;   // 切镜头时 GPU 上改画这一帧的输入图
+-            const int drawn = fi_pass(cb, cut_check ? f->psoMid : f->psoCopy, f->tab[2], f->uv[2], mid, cut_check ? f->in_tex[k] : nil, dm.texture, NULL, NO, vw, vh);
++            const int drawn = fi_pass(cb, cut_check ? f->psoMid : f->psoCopy, f->tab[2], f->uv[2], mid, cut_check ? f->in_tex[k] : nil, dm.texture, NULL, NO, vw, vh, NO);
+             if (ts_on && drawn) rb_fi_ts(cb, f, 4);   // RewindBox (patch 0706)
+             return drawn;
+         },

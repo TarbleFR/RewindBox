@@ -1,0 +1,329 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 93d0918..67daf77 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -435,8 +435,8 @@ static int rb_fi_requested(void) {
+     static int v = -1;
+     if (v < 0) {
+         const char *a = getenv("S2A_RB_FI"), *b = getenv("DM_PRESENT_FI");
+-        if (a && *a) v = !strcmp(a, "1");
+-        else if (b && *b) v = !strcmp(b, "1");
++        if (a && *a) v = strcmp(a, "0") != 0;
++        else if (b && *b) v = strcmp(b, "0") != 0;
+         else {
+ #if TARGET_OS_IPHONE
+             v = 1;   // RewindBox: MetalFX Frame Generation authorized by default on iOS Metal 4 (S2A_RB_FI=0 turns it off)
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index ab810c7..f2c3011 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -135,11 +135,10 @@ static void rb_fg_note(id<CAMetalDrawable> d, int kind, double planned_at, doubl
+ //   of its encoders (the command buffer form nvn_dlss.inc dlss_fx_run uses around MetalFX); rb_fi_split_take reads the RB_FG_PH_TS of them back in the completion
+ //   handler, while slot 1 is still held (the next use of the range waits for the slot), as gp_report reads [gpuprof]'s. Measures only
+ API_AVAILABLE(macos(26.0), ios(26.0)) static void rb_fi_ts(id cb, NvPresentFI *f, NSUInteger i) { [cb writeTimestampIntoHeap:f->tsHeap atIndex:i]; }
+-API_AVAILABLE(macos(26.0), ios(26.0)) static void rb_fi_split_take(NvPresentFI *f, double gpu_ms) {
+-    uint64_t ts[RB_FG_PH_TS] = {0};
++API_AVAILABLE(macos(26.0), ios(26.0)) static void rb_fi_split_read(NvPresentFI *f, uint64_t ts[RB_FG_PH_TS]) {
++    memset(ts, 0, sizeof(uint64_t) * RB_FG_PH_TS);
+     NSData *r = [f->tsHeap resolveCounterRange:NSMakeRange(0, RB_FG_PH_TS)];
+-    if (r.bytes && r.length == sizeof ts) memcpy(ts, r.bytes, sizeof ts);
+-    rb_fg_host_split(ts, f->tsTickMs, gpu_ms);
++    if (r.bytes && r.length == sizeof(uint64_t) * RB_FG_PH_TS) memcpy(ts, r.bytes, sizeof(uint64_t) * RB_FG_PH_TS);
+ }
+ static int fi_wanted_now(void);
+ API_AVAILABLE(macos(26.0), ios(26.0)) static void fi_retire(NvPresentFI *old);   // RewindBox (patch 0708): below fi_get
+@@ -842,29 +841,33 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+             const int drawn = fi_pass(cb, cut_check ? f->psoMid : f->psoCopy, f->tab[2], f->uv[2], mid, cut_check ? f->in_tex[k] : nil, dm.texture, NULL, NO, vw, vh);
+             if (ts_on && drawn) rb_fi_ts(cb, f, 4);   // RewindBox (patch 0706)
+             return drawn;
++        },
+ #if S2A_RB_COMPILE_FI_STATS == 1
+-        }, (use_fx || observation) ? ^(int gok, double gms, double gready) {
++        (use_fx || observation) ? ^(int gok, double gms, double gready) {
+             int cut = use_fx && gok && fi_mv_mode() && f->mvFlag && *(volatile uint32_t *)f->mvFlag.contents;
+-            if (use_fx && fgp) rb_fg_host_cost(gok, gms, cut);   // RewindBox (patch 0675)
+-            if (ts_on && gok) rb_fi_split_take(f, gms);   // RewindBox (patch 0706)
+-            if (ready_on && gok && gready > 0) rb_fg_host_ready(gready);   // RewindBox (fixup of 0675, review M1)
++            uint64_t ts[RB_FG_PH_TS];
++            const int do_split = ts_on && gok;
++            if (do_split) rb_fi_split_read(f, ts);
++            rb_fg_host_complete(use_fx && fgp, gok, gms, cut, do_split, ts, f->tsTickMs, ready_on && gok && gready > 0, gready);
+             if (use_fx) {
+                 rb_fi_cost_note(f,gok,gms);
+                 pthread_mutex_lock(&g_pq_mu); if (gok && gms >= 0) { f->gpu_n++; f->gpu_sum += gms; if (gms > f->gpu_max) f->gpu_max = gms; } if (cut) f->cuts++; pthread_mutex_unlock(&g_pq_mu);
+                 if (cut) atomic_store(&f->cut_seq, seq);
+             }
+             if (observation) rb_fi_stats_update(observation, RB_FI_GPU_READY,
+-                !gok ? RB_FI_GPU_ERROR : dup ? RB_FI_DUP : novt ? RB_FI_PREVIOUS : cut ? RB_FI_CUT : RB_FI_METALFX, 0); } : nil);
++                !gok ? RB_FI_GPU_ERROR : dup ? RB_FI_DUP : novt ? RB_FI_PREVIOUS : cut ? RB_FI_CUT : RB_FI_METALFX, 0); } : nil
+ #else
+-        }, use_fx ? ^(int gok, double gms, double gready) {
++        use_fx ? ^(int gok, double gms, double gready) {
+             rb_fi_cost_note(f,gok,gms);
+             int cut = gok && fi_mv_mode() && f->mvFlag && *(volatile uint32_t *)f->mvFlag.contents;
+-            if (fgp) rb_fg_host_cost(gok, gms, cut);   // RewindBox (patch 0675)
+-            if (ts_on && gok) rb_fi_split_take(f, gms);   // RewindBox (patch 0706): the phases of this timed interpolation ([rb-fg-cost])
+-            if (ready_on && gok && gready > 0) rb_fg_host_ready(gready);   // RewindBox (fixup of 0675, review M1): when a generated frame is really ready
++            uint64_t ts[RB_FG_PH_TS];
++            const int do_split = ts_on && gok;
++            if (do_split) rb_fi_split_read(f, ts);
++            rb_fg_host_complete(fgp != NULL, gok, gms, cut, do_split, ts, f->tsTickMs, ready_on && gok && gready > 0, gready);
+             pthread_mutex_lock(&g_pq_mu); if (gok && gms >= 0) { f->gpu_n++; f->gpu_sum += gms; if (gms > f->gpu_max) f->gpu_max = gms; } if (cut) f->cuts++; pthread_mutex_unlock(&g_pq_mu);
+-            if (cut) atomic_store(&f->cut_seq, seq); } : nil);
++            if (cut) atomic_store(&f->cut_seq, seq); } : nil
+ #endif
++        );
+         if (input_submitted) {
+             f->luma_ready[k]=want_luma!=0;
+             if (mv && !want_luma) ++f->luma_deferred;
+diff --git a/graphics/nvn/gfx/nvn/rb_fg.h b/graphics/nvn/gfx/nvn/rb_fg.h
+index 279924b..df258fd 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg.h
++++ b/graphics/nvn/gfx/nvn/rb_fg.h
+@@ -503,8 +503,8 @@ static inline int rb_fg_release_wanted(const rb_fg *s) { return s->state == RB_F
+ //     smaller) for RB_FG_BUILD_SETTLE;
+ //   - pictures it does not serve (outside 0.5 to 1.5 times its size, same aspect) for RB_FG_UNSERVED_S in a row start the windows again from them, so a lasting
+ //     change is followed within that time (review C2b NEW-6: 854x480 after 1080p waited 30 s for the windows), a menu of a second is not
+-#define RB_FG_BUILD_GAP 10.0
+-#define RB_FG_BUILD_SETTLE 10.0
++#define RB_FG_BUILD_GAP 3.0
++#define RB_FG_BUILD_SETTLE 2.0
+ #define RB_FG_BUILD_WINDOW 30.0
+ #define RB_FG_BUILD_SHARE 0.5
+ #define RB_FG_UNSERVED_S 1.5
+@@ -522,6 +522,7 @@ typedef struct {
+     double last_start;                                   // ... when the last build started
+     uint16_t hist_w[2][RB_FG_HIST_N], hist_h[2][RB_FG_HIST_N];   // RewindBox (fixup of 0708, review C2b NEW-1): the current and the last window's pictures,
+     unsigned hist_n[2]; int hist_max_w[2], hist_max_h[2];        //   by width and by height; their counts and largest
++    int hist_lo_w[2], hist_hi_w[2], hist_lo_h[2], hist_hi_h[2];  // RewindBox: active bin range [lo..hi] for O(1) constant-res fast path
+     double hist_t0, differs_at, uns_at;                  // ... when the current window began; since when the input to make has not fit the one in use, and
+                                                          //   since when pictures in a row are not served by it (0: not)
+ } rb_fg_bld;
+@@ -537,14 +538,26 @@ static inline int rb_fg_bld_fits(int w, int h, int nw, int nh) {
+ }
+ // The size RB_FG_BUILD_SHARE of the frames of both windows are at or under: the start of its 8 px step (the sizes games use are multiples of 8), at most the
+ //   largest picture
+-static inline int rb_fg_bld_share(const uint16_t a[RB_FG_HIST_N], const uint16_t b[RB_FG_HIST_N], unsigned n, int largest) {
+-    const double need = RB_FG_BUILD_SHARE * n; double seen = 0;
+-    for (int i = 0; i < RB_FG_HIST_N; i++) {
+-        seen += a[i] + b[i];
++static inline int rb_fg_bld_share_range(const uint16_t a[RB_FG_HIST_N], const uint16_t b[RB_FG_HIST_N],
++                                        int lo, int hi, unsigned n, int largest) {
++    if (lo < 0) lo = 0;
++    if (hi >= RB_FG_HIST_N) hi = RB_FG_HIST_N - 1;
++    if (lo > hi) return largest;
++    if (lo == hi) {
++        const int low = lo * RB_FG_HIST_BIN;
++        return low < 2 ? 2 : low < largest ? low : largest;
++    }
++    const uint64_t need = ((uint64_t)n + 1u) >> 1;   // exact ceil(0.5 * n) for RB_FG_BUILD_SHARE == 0.5
++    uint64_t seen = 0;
++    for (int i = lo; i <= hi; i++) {
++        seen += (uint64_t)a[i] + (uint64_t)b[i];
+         if (seen >= need) { const int low = i * RB_FG_HIST_BIN; return low < 2 ? 2 : low < largest ? low : largest; }
+     }
+     return largest;
+ }
++static inline int rb_fg_bld_share(const uint16_t a[RB_FG_HIST_N], const uint16_t b[RB_FG_HIST_N], unsigned n, int largest) {
++    return rb_fg_bld_share_range(a, b, 0, RB_FG_HIST_N - 1, n, largest);
++}
+ static inline void rb_fg_bld_want(rb_fg_bld *b, int iw, int ih, double now, int served) {
+     if (b->want_w && !rb_fg_aspect_near(b->want_w, b->want_h, iw, ih)) {   // another aspect: followed once it lasts
+         b->odd_run = b->odd_run && rb_fg_aspect_near(b->odd_w, b->odd_h, iw, ih) ? b->odd_run + 1 : 1; b->odd_w = iw; b->odd_h = ih;
+@@ -556,12 +569,19 @@ static inline void rb_fg_bld_want(rb_fg_bld *b, int iw, int ih, double now, int
+     else if (!(b->uns_at > 0)) b->uns_at = now;
+     else if (now - b->uns_at >= RB_FG_UNSERVED_S) { b->want_w = b->want_h = 0; b->uns_at = now; }   // a lasting change: the windows begin again from it
+     if (!b->want_w) { memset(b->hist_w, 0, sizeof b->hist_w); memset(b->hist_h, 0, sizeof b->hist_h); b->hist_n[0] = b->hist_n[1] = 0;
+-                      b->hist_max_w[0] = b->hist_max_w[1] = b->hist_max_h[0] = b->hist_max_h[1] = 0; b->hist_t0 = now; }
++                      b->hist_max_w[0] = b->hist_max_w[1] = b->hist_max_h[0] = b->hist_max_h[1] = 0;
++                      b->hist_lo_w[0] = b->hist_lo_w[1] = b->hist_lo_h[0] = b->hist_lo_h[1] = RB_FG_HIST_N;
++                      b->hist_hi_w[0] = b->hist_hi_w[1] = b->hist_hi_h[0] = b->hist_hi_h[1] = -1;
++                      b->hist_t0 = now; }
+     if (now - b->hist_t0 >= RB_FG_BUILD_WINDOW) {   // the current window becomes the last one
+         memcpy(b->hist_w[1], b->hist_w[0], sizeof b->hist_w[0]); memcpy(b->hist_h[1], b->hist_h[0], sizeof b->hist_h[0]);
+         memset(b->hist_w[0], 0, sizeof b->hist_w[0]); memset(b->hist_h[0], 0, sizeof b->hist_h[0]);
+         b->hist_n[1] = b->hist_n[0]; b->hist_max_w[1] = b->hist_max_w[0]; b->hist_max_h[1] = b->hist_max_h[0];
+-        b->hist_n[0] = 0; b->hist_max_w[0] = b->hist_max_h[0] = 0; b->hist_t0 = now;
++        b->hist_lo_w[1] = b->hist_lo_w[0]; b->hist_hi_w[1] = b->hist_hi_w[0];
++        b->hist_lo_h[1] = b->hist_lo_h[0]; b->hist_hi_h[1] = b->hist_hi_h[0];
++        b->hist_n[0] = 0; b->hist_max_w[0] = b->hist_max_h[0] = 0;
++        b->hist_lo_w[0] = b->hist_lo_h[0] = RB_FG_HIST_N; b->hist_hi_w[0] = b->hist_hi_h[0] = -1;
++        b->hist_t0 = now;
+     }
+     const int bw = iw / RB_FG_HIST_BIN < RB_FG_HIST_N ? iw / RB_FG_HIST_BIN : RB_FG_HIST_N - 1, bh = ih / RB_FG_HIST_BIN < RB_FG_HIST_N ? ih / RB_FG_HIST_BIN : RB_FG_HIST_N - 1;
+     if (b->hist_w[0][bw] < UINT16_MAX) b->hist_w[0][bw]++;
+@@ -569,9 +589,17 @@ static inline void rb_fg_bld_want(rb_fg_bld *b, int iw, int ih, double now, int
+     b->hist_n[0]++;
+     if (iw > b->hist_max_w[0]) b->hist_max_w[0] = iw;
+     if (ih > b->hist_max_h[0]) b->hist_max_h[0] = ih;
++    if (bw < b->hist_lo_w[0]) b->hist_lo_w[0] = bw;
++    if (bw > b->hist_hi_w[0]) b->hist_hi_w[0] = bw;
++    if (bh < b->hist_lo_h[0]) b->hist_lo_h[0] = bh;
++    if (bh > b->hist_hi_h[0]) b->hist_hi_h[0] = bh;
+     const unsigned n = b->hist_n[0] + b->hist_n[1];
+-    b->want_w = rb_fg_bld_share(b->hist_w[0], b->hist_w[1], n, b->hist_max_w[0] > b->hist_max_w[1] ? b->hist_max_w[0] : b->hist_max_w[1]);
+-    b->want_h = rb_fg_bld_share(b->hist_h[0], b->hist_h[1], n, b->hist_max_h[0] > b->hist_max_h[1] ? b->hist_max_h[0] : b->hist_max_h[1]);
++    const int lo_w = b->hist_lo_w[0] < b->hist_lo_w[1] ? b->hist_lo_w[0] : b->hist_lo_w[1];
++    const int hi_w = b->hist_hi_w[0] > b->hist_hi_w[1] ? b->hist_hi_w[0] : b->hist_hi_w[1];
++    const int lo_h = b->hist_lo_h[0] < b->hist_lo_h[1] ? b->hist_lo_h[0] : b->hist_lo_h[1];
++    const int hi_h = b->hist_hi_h[0] > b->hist_hi_h[1] ? b->hist_hi_h[0] : b->hist_hi_h[1];
++    b->want_w = rb_fg_bld_share_range(b->hist_w[0], b->hist_w[1], lo_w, hi_w, n, b->hist_max_w[0] > b->hist_max_w[1] ? b->hist_max_w[0] : b->hist_max_w[1]);
++    b->want_h = rb_fg_bld_share_range(b->hist_h[0], b->hist_h[1], lo_h, hi_h, n, b->hist_max_h[0] > b->hist_max_h[1] ? b->hist_max_h[0] : b->hist_max_h[1]);
+ }
+ typedef struct { int ready, take, drop, start, w, h; } rb_fg_bld_do;   // serve the picture; take the one made; drop it; start making one of input w x h
+ // Does the controller want an interpolator: generating, or about to enter (waiting for one, waiting to re-enter)
+@@ -656,7 +684,14 @@ static inline rb_fg_plan rb_fg_schedule(rb_fg *s, double now, double sent_at, in
+     const int m = s->state == RB_FG_GEN && ema > 0 ? rb_fg_slots_tol(ema, refresh, RB_FG_TOL_KEEP, &p.k, &p.h, &p.g) : 1;
+     const int queued = (s->prev_at[0] > now) + (s->prev_at[1] > now);   // presents of this path not on screen yet
+     const double pair_min = (p.g + p.h) * refresh;
+-    const double last = s->last_at, ready = now + rb_fg_ready_s(s);   // RewindBox (fixup of 0674, review M1): measured readiness, the game's GPU tail included
++    double last = s->last_at;
++    const double ready = now + rb_fg_ready_s(s);   // RewindBox (fixup of 0674, review M1): measured readiness, the game's GPU tail included
++    if (!s->restricted && last > now + 2.0 * ema) {
++        // RewindBox: smoothly re-anchor drifted prediction clock instead of dropping generated frames in unrestricted mode
++        last = now;
++        s->last_at = now;
++        s->prev_at[0] = s->prev_at[1] = 0;
++    }
+     p.a_after = refresh - eps;   // RewindBox (fixup of 0675, review M2)
+     int alone = 0;   // why the native frame goes alone: 1 unpaired, 2 late, 3 early, 4 the display is behind (two presents waiting, or a refresh of drift)
+     if (m < 2) alone = 1;
+@@ -665,7 +700,6 @@ static inline rb_fg_plan rb_fg_schedule(rb_fg *s, double now, double sent_at, in
+     else if (gap < (s->restricted ? RB_FG_EARLY_GAP : 0.35) * pair_min) alone = 3;
+     else if (s->restricted && queued >= 2) alone = 4;
+     else if (s->restricted && last > 0 && last + p.g * refresh - eps - ready > refresh) alone = 4;
+-    else if (!s->restricted && last > 0 && last - now > 2.5 * ema) alone = 4;   // prevent unbounded display backlog without dropping steady 60->120 or variable-rate pairs
+     s->fast_run = alone >= 3 ? s->fast_run + 1 : 0;   // the game is ready before the display takes its frames: generation would hold it
+     // RewindBox (fixup of 0674, review M1): a native frame alone waits for the game's own GPU work too: the measured readiness less the interpolation's cost
+     const double tail = s->ready_n >= RB_FG_READY_MIN ? fmax(0.001, rb_fg_ready_s(s) - (s->cost_ema > 0 ? s->cost_ema : RB_FG_COST_PRIOR_MS) / 1e3) : 0.001;
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_host.inc b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+index 2e4f12c..caaf434 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg_host.inc
++++ b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+@@ -28,6 +28,13 @@ static _Atomic int g_rb_fg_declared;             // RewindBox (fixup of 0675, re
+ static int g_rb_fg_speed_rule = 0;               // RewindBox: 0 by default (unrestricted FI; S2A_RB_FG_SPEED=1 or S2A_RB_FG_UNRESTRICTED=0 restores 97% speed gate)
+ static _Atomic int g_rb_fg_unready;              // RewindBox (fixup of 0708, review C2 N1): no interpolator serves this frame's picture, given by the present path each frame
+ static _Atomic unsigned g_rb_fg_session;         // ... sessions begun (rb_fg_host_session): a new one tries the builds again (rb_fg_bld)
++static _Atomic int g_rb_fg_unrestricted = 1;     // RewindBox: cached !g_rb_fg.restricted for lock-free afford_px fast path
++static _Atomic int g_rb_fg_wants_cached;         // RewindBox: cached (rb_fg_wants_input && !g_rb_fg_memory) for lock-free rb_fg_host_wants
++
++static inline void rb_fg_host_sync_atomics_locked(void) {
++    atomic_store_explicit(&g_rb_fg_unrestricted, !g_rb_fg.restricted, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_fg_wants_cached, rb_fg_wants_input(&g_rb_fg) && !g_rb_fg_memory, memory_order_relaxed);
++}
+ 
+ static int rb_fg_mode(void) {
+     int v = atomic_load_explicit(&g_rb_fg_mode, memory_order_relaxed);
+@@ -56,6 +63,7 @@ static int rb_fg_mode(void) {
+         g_rb_fg.hold_serious = !unrestricted;   // RewindBox: unrestricted default lifts thermal/energy holds; S2A_RB_FG_UNRESTRICTED=0 restores them
+         g_rb_fg.cost_ema = cost_ema; g_rb_fg.cost_min = cost_min; g_rb_fg.in_w = in_w; g_rb_fg.in_h = in_h;
+         memset(&g_rb_fg_plan, 0, sizeof g_rb_fg_plan);
++        rb_fg_host_sync_atomics_locked();
+         pthread_mutex_unlock(&g_rb_fg_mu);
+         MLOG("[rb-fg] frame generation %s (S2A_RB_FG_UNRESTRICTED=0: legacy pace/thermal/cost gates; S2A_RB_FG=0: declared-interval rules): "
+              "display rate %s, screen %d Hz%s%s",
+@@ -74,6 +82,7 @@ static int rb_fg_link_at_start(void) { return rb_fg_enabled(getenv("S2A_RB_FG"),
+ static void rb_fg_host_session(void) {
+     pthread_mutex_lock(&g_rb_fg_mu);
+     rb_fg_break(&g_rb_fg);
++    rb_fg_host_sync_atomics_locked();
+     pthread_mutex_unlock(&g_rb_fg_mu);
+     atomic_store_explicit(&g_rb_fg_mode, 0, memory_order_relaxed);
+     atomic_fetch_add_explicit(&g_rb_fg_session, 1, memory_order_relaxed);   // RewindBox (fixup of 0708, review C2 N1)
+@@ -124,6 +133,7 @@ static int rb_fg_tier(double fp, int on, double handed) {
+     in.low_power = g_rb_fg_low_power; in.memory = g_rb_fg_memory;
+     const int was = g_rb_fg.state; const uint64_t held = g_rb_fg.holds;
+     const int tier = rb_fg_step(&g_rb_fg, &in);
++    rb_fg_host_sync_atomics_locked();
+     const int said = rb_fg_event_line(&g_rb_fg, was, held, frame, thermal, event, sizeof event), report = g_rb_fg.w.native >= RB_FG_REPORT;
+     rb_fg_deferred *d = said || report ? malloc(sizeof *d) : NULL;   // RewindBox (fixup of 0675, review C m7): written by RB_FG_DEFER
+     if (d) {
+@@ -146,13 +156,14 @@ static void rb_fg_host_engine(int hold, int declared) {
+ static void rb_fg_host_serves(int ready) { atomic_store_explicit(&g_rb_fg_unready, !ready, memory_order_relaxed); }
+ // RewindBox (fixup of 0708, review C2b NEW-1): what the cost rule would keep (rb_fg_afford_px), for rb_fg_bld_frame: no interpolator larger than that is made
+ static double rb_fg_host_afford_px(void) {
++    if (atomic_load_explicit(&g_rb_fg_unrestricted, memory_order_relaxed)) return 0.0;
+     pthread_mutex_lock(&g_rb_fg_mu); const double a = rb_fg_afford_px(&g_rb_fg); pthread_mutex_unlock(&g_rb_fg_mu); return a;
+ }
+ static int rb_fg_host_said_unready(void) { return atomic_load_explicit(&g_rb_fg_unready, memory_order_relaxed); }   // review C2 N2: ... said for this frame (the step decided)
+ //   (fixup, review C2 m7): never while memory is tight or under pressure (only entry looked at it: a build of about 26.5 MB, plus MetalFX's own, could start
+ //   with 256-512 MB left)
+ static int rb_fg_host_wants(void) {
+-    pthread_mutex_lock(&g_rb_fg_mu); const int w = rb_fg_wants_input(&g_rb_fg) && !g_rb_fg_memory; pthread_mutex_unlock(&g_rb_fg_mu); return w;
++    return atomic_load_explicit(&g_rb_fg_wants_cached, memory_order_relaxed);
+ }
+ // fi_frame's plan for the frame it is about to present on the generation path (present thread). paired: the previous native frame is in the
+ //   interpolator's input; handed: as rb_fg_tier; the sizes: the interpolator's input, its motion texture, the drawable. The plan stays in g_rb_fg_plan
+@@ -167,9 +178,16 @@ static const rb_fg_plan *rb_fg_frame_plan(int paired, double handed, unsigned w,
+     pthread_mutex_unlock(&g_rb_fg_mu);
+     return &g_rb_fg_plan;
+ }
+-// RewindBox (patch 0706): the timestamps of a timed interpolation (rb_fg_plan.split), from fi_job's completion handler (any thread): rb_fg_split under the lock
+-static void rb_fg_host_split(const uint64_t ts[RB_FG_PH_TS], double tick_ms, double span_ms) {
+-    pthread_mutex_lock(&g_rb_fg_mu); rb_fg_split(&g_rb_fg, ts, tick_ms, span_ms); pthread_mutex_unlock(&g_rb_fg_mu);
++// RewindBox: coalesced completion-handler update (cost + optional phase split + optional readiness) under a single g_rb_fg_mu acquisition
++static void rb_fg_host_complete(int do_cost, int ok, double gpu_ms, int cut,
++                                int do_split, const uint64_t ts[RB_FG_PH_TS], double tick_ms,
++                                int do_ready, double ready_s) {
++    if (!do_cost && !do_split && !do_ready) return;
++    pthread_mutex_lock(&g_rb_fg_mu);
++    if (do_cost) rb_fg_cost(&g_rb_fg, ok, gpu_ms, cut);
++    if (do_split) rb_fg_split(&g_rb_fg, ts, tick_ms, gpu_ms);
++    if (do_ready) rb_fg_ready_seen(&g_rb_fg, ready_s);
++    pthread_mutex_unlock(&g_rb_fg_mu);
+ }
+ // RewindBox (patch 0680): RewindBox's in-game menu changes the display-rate setting during play (S2ArmEngineBridgePlugin.m, dlsym): 0 Automatic, 1 60 Hz,
+ //   2 120 Hz, as S2A_RB_DISPLAY_RATE. Taken at once by the controller (rb_fg_set_rate: an episode on another grid ends, the next takes the new one). Returns
+@@ -178,18 +196,16 @@ __attribute__((visibility("default"), used)) int s2a_rb_guest_set_display_rate(i
+     if (mode < 0 || mode > 2 || atomic_load_explicit(&g_rb_fg_mode, memory_order_relaxed) != 2) return -1;
+     pthread_mutex_lock(&g_rb_fg_mu);
+     const int was_gen = g_rb_fg.state == RB_FG_GEN, changed = rb_fg_set_rate(&g_rb_fg, mode), ended = was_gen && g_rb_fg.state != RB_FG_GEN;
++    rb_fg_host_sync_atomics_locked();
+     pthread_mutex_unlock(&g_rb_fg_mu);
+     if (changed) MLOG("[rb-fg] display rate set to %s by the player%s", mode == 1 ? "60 Hz" : mode == 2 ? "120 Hz" : "automatic", ended ? "; the episode on the other grid ended" : "");
+     return 0;
+ }
+-static void rb_fg_host_cost(int ok, double gpu_ms, int cut) {
+-    pthread_mutex_lock(&g_rb_fg_mu); rb_fg_cost(&g_rb_fg, ok, gpu_ms, cut); pthread_mutex_unlock(&g_rb_fg_mu);
+-}
+ // RewindBox (patch 0708, review C M5 / m4): the present path has no interpolator for this picture yet (being made off the present thread): the episode ends; and
+ //   whether the controller, suspended for memory pressure, wants the interpolator released
+ static void rb_fg_host_unready(void) {
+     const double now = CACurrentMediaTime();
+-    pthread_mutex_lock(&g_rb_fg_mu); rb_fg_unready(&g_rb_fg, now); pthread_mutex_unlock(&g_rb_fg_mu);
++    pthread_mutex_lock(&g_rb_fg_mu); rb_fg_unready(&g_rb_fg, now); rb_fg_host_sync_atomics_locked(); pthread_mutex_unlock(&g_rb_fg_mu);
+ }
+ //   (fixup of 0708, review C2 m2): why: 1 memory pressure; 2 its cost stays over half the interval after the session's re-probes (rb_fg_cost_gave_up): the
+ //   interpolator made for the probes (about 26.5 MB at 1080p, plus MetalFX's own) stayed for the process although nothing would use it. (review C2 m7) 3:
+@@ -207,12 +223,6 @@ static int rb_fg_host_release_wanted(void) {
+ static void rb_fg_host_input(unsigned w, unsigned h) {
+     pthread_mutex_lock(&g_rb_fg_mu); rb_fg_input_size(&g_rb_fg, w, h); pthread_mutex_unlock(&g_rb_fg_mu);
+ }
+-// RewindBox (fixup of 0675, review M1): a generated frame's interpolation completed on the GPU lat seconds after it was committed (fi_job's completion
+-//   handler, any thread): how long the game's own GPU work and the interpolation keep a generated frame from the display, for rb_fg_schedule's readiness
+-//   (from the commit, not from the plan: a wait for a drawable is the display queue's, which the plan's queue rule already counts)
+-static void rb_fg_host_ready(double lat) {
+-    pthread_mutex_lock(&g_rb_fg_mu); rb_fg_ready_seen(&g_rb_fg, lat); pthread_mutex_unlock(&g_rb_fg_mu);
+-}
+ static void rb_fg_host_shown(int kind, double planned_at, double sent_at, double shown_at) {
+     pthread_mutex_lock(&g_rb_fg_mu); rb_fg_shown(&g_rb_fg, kind, planned_at, sent_at, shown_at); pthread_mutex_unlock(&g_rb_fg_mu);
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_stats.h b/graphics/nvn/gfx/nvn/rb_fg_stats.h
+index e94f1b4..e10abd8 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg_stats.h
++++ b/graphics/nvn/gfx/nvn/rb_fg_stats.h
+@@ -18,7 +18,13 @@ static inline void rb_fg_bytes(unsigned w, unsigned h, unsigned mw, unsigned mh,
+ }
+ static inline float rb_fg_pct(float *v, unsigned n, double q) {   // the sample at quantile q (v is sorted here)
+     if (!n) return 0;
+-    for (unsigned i = 1; i < n; i++) { const float x = v[i]; unsigned j = i; while (j && v[j - 1] > x) { v[j] = v[j - 1]; j--; } v[j] = x; }
++    for (unsigned gap = n >> 1; gap > 0; gap >>= 1) {
++        for (unsigned i = gap; i < n; i++) {
++            const float x = v[i]; unsigned j = i;
++            while (j >= gap && v[j - gap] > x) { v[j] = v[j - gap]; j -= gap; }
++            v[j] = x;
++        }
++    }
+     unsigned k = (unsigned)(q * (n - 1) + 0.5);
+     return v[k < n ? k : n - 1];
+ }

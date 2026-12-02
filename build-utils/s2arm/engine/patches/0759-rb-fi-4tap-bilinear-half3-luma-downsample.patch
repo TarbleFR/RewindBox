@@ -1,0 +1,33 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index f2c3011..a45b29e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -331,14 +331,20 @@ API_AVAILABLE(macos(26.0), ios(26.0))
+ static int fi_mv_setup(NvPresentFI *f) {
+     static const char *msl =
+         "#include <metal_stdlib>\nusing namespace metal;\n"
+-        "kernel void down(texture2d<float, access::read> src [[texture(0)]], texture2d<float, access::write> dst [[texture(1)]], uint2 g [[thread_position_in_grid]]) {\n"
+-        "  if (g.x >= dst.get_width() || g.y >= dst.get_height()) return; float s = 0;\n"
+-        "  for (uint y = 0; y < 4; y++) for (uint x = 0; x < 4; x++) { float3 c = src.read(uint2(g.x * 4 + x, g.y * 4 + y)).rgb; s += dot(c, float3(0.299, 0.587, 0.114)); }\n"
+-        "  dst.write(float4(s / 16, 0, 0, 0), g); }\n"
+-        "kernel void down2(texture2d<float, access::read> src [[texture(0)]], texture2d<float, access::write> dst [[texture(1)]], uint2 g [[thread_position_in_grid]]) {\n"
+-        "  if (g.x >= dst.get_width() || g.y >= dst.get_height()) return; float s = 0;\n"
+-        "  for (uint y = 0; y < 4; y++) for (uint x = 0; x < 4; x++) s += src.read(min(uint2(g.x * 4 + x, g.y * 4 + y), uint2(src.get_width() - 1, src.get_height() - 1))).r;\n"
+-        "  dst.write(float4(s / 16, 0, 0, 0), g); }\n"
++        "kernel void down(texture2d<half, access::sample> src [[texture(0)]], texture2d<half, access::write> dst [[texture(1)]], uint2 g [[thread_position_in_grid]]) {\n"
++        "  if (g.x >= dst.get_width() || g.y >= dst.get_height()) return;\n"
++        "  constexpr sampler lin(coord::pixel, address::clamp_to_edge, filter::linear);\n"
++        "  float2 p = float2(g * 4u);\n"
++        "  half3 c = src.sample(lin, p + float2(1.0f, 1.0f)).rgb + src.sample(lin, p + float2(3.0f, 1.0f)).rgb\n"
++        "          + src.sample(lin, p + float2(1.0f, 3.0f)).rgb + src.sample(lin, p + float2(3.0f, 3.0f)).rgb;\n"
++        "  dst.write(half4(dot(c, half3(0.07475h, 0.14675h, 0.0285h)), 0, 0, 0), g); }\n"
++        "kernel void down2(texture2d<half, access::sample> src [[texture(0)]], texture2d<half, access::write> dst [[texture(1)]], uint2 g [[thread_position_in_grid]]) {\n"
++        "  if (g.x >= dst.get_width() || g.y >= dst.get_height()) return;\n"
++        "  constexpr sampler lin(coord::pixel, address::clamp_to_edge, filter::linear);\n"
++        "  float2 p = float2(g * 4u);\n"
++        "  half s = src.sample(lin, p + float2(1.0f, 1.0f)).r + src.sample(lin, p + float2(3.0f, 1.0f)).r\n"
++        "         + src.sample(lin, p + float2(1.0f, 3.0f)).r + src.sample(lin, p + float2(3.0f, 3.0f)).r;\n"
++        "  dst.write(half4(s * 0.25h, 0, 0, 0), g); }\n"
+         // gm：块数 x / y、这一层每像素折原图几像素 L、预测网格每格几块；pred / pn：上一层的矢量（原图像素）与网格尺寸，pn.x = 0 没有预测
+         "kernel void match(texture2d<float, access::read> cur [[texture(0)]], texture2d<float, access::read> prev [[texture(1)]], device float2* out [[buffer(0)]], constant uint4& gm [[buffer(1)]],\n"
+         "                  device const float2* pred [[buffer(2)]], constant uint2& pn [[buffer(3)]], device float* bs [[buffer(4)]],\n"

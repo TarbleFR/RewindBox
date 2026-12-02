@@ -1,0 +1,430 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index e3be7e0..93d0918 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -433,7 +433,18 @@ static int g_pq_inflight;   // Under g_pq_mu: number of presents committed to th
+ //   which does not interpolate; g_link_base is the mode without it, which the link goes back to whenever interpolation is not wanted for the frame (fi_wanted_for, fi_off)
+ static int rb_fi_requested(void) {
+     static int v = -1;
+-    if (v < 0) { const char *a = getenv("S2A_RB_FI"), *b = getenv("DM_PRESENT_FI"); v = (a && !strcmp(a, "1")) || (b && !strcmp(b, "1")); }
++    if (v < 0) {
++        const char *a = getenv("S2A_RB_FI"), *b = getenv("DM_PRESENT_FI");
++        if (a && *a) v = !strcmp(a, "1");
++        else if (b && *b) v = !strcmp(b, "1");
++        else {
++#if TARGET_OS_IPHONE
++            v = 1;   // RewindBox: MetalFX Frame Generation authorized by default on iOS Metal 4 (S2A_RB_FI=0 turns it off)
++#else
++            v = 0;   // macOS offscreen CI pixel-parity harnesses stay opt-in via S2A_RB_FI=1 or DM_PRESENT_FI=1
++#endif
++        }
++    }
+     return v;
+ }
+ static int g_link_base = 1;
+diff --git a/graphics/nvn/gfx/nvn/rb_fg.h b/graphics/nvn/gfx/nvn/rb_fg.h
+index 29e6522..279924b 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg.h
++++ b/graphics/nvn/gfx/nvn/rb_fg.h
+@@ -120,11 +120,13 @@ typedef struct {
+ typedef struct {
+     // configuration
+     int rate_mode, screen_hz, thermal_max;
+-    int hold_serious;   // RewindBox (fixup of 0674, review C2 m3): no generation at thermal state RB_FG_HOLD_THERMAL (Serious) or above, whatever thermal_max says
++    int hold_serious;   // RewindBox (fixup of 0674, review C2 m3): only active when restricted != 0
++    int restricted;     // RewindBox: 0 = unrestricted default (no 97% speed, thermal, GPU, cost, jitter, or cooldown gates); 1 = legacy gated 0674 rules (S2A_RB_FG_UNRESTRICTED=0)
+     // the controller
+     int state, why, grid_hz, thermal_in, streak;
+     int streak_why; unsigned streak_was;   // RewindBox (fixup of 0674, review C2 m4): the cause of the last suspension; the streak an episode of RB_FG_STREAK_END ended
+     double refresh, last_now, gap, gap_ema, gap_dev, gpu_ema, ref_gap, entered_at, hold_until, tight, gaps[8];
++    int gap_measured;                      // RewindBox: 1 once at least one real frame-to-frame interval has been observed (distinguishes seeded period from measured gap)
+     unsigned enter_run, exit_run, fast_run, worse_run;
+     double reenter_at; unsigned exit_streak;   // RewindBox (fixup of 0674, review C item 5): no entry before reenter_at; short episodes ended by an exit in a row
+     unsigned unready_run;                      // RewindBox (fixup of 0708, review C2 N2): frames in a row of this episode no interpolator served
+@@ -175,18 +177,20 @@ typedef struct {
+ // RewindBox (fixup of 0679, review m2): the grid an episode can use: the setting's (rb_fg_grid_hz), but 60 Hz in Low Power Mode, where the system caps the panel at
+ //   60 Hz even when the setting asks for 120 (an episode on the 120 Hz grid then showed every odd split late: review C, P3: 5 lost-or-late suspensions a minute)
+ static inline int rb_fg_grid_now(const rb_fg *s, int mode, int thermal, int low_power) {
+-    const int hz = rb_fg_grid_hz(mode, s->screen_hz, s->gap_ema, thermal, low_power);
++    const int hz = rb_fg_grid_hz(mode, s->screen_hz, s->gap_ema, s->restricted ? thermal : 0, low_power);
+     return low_power && hz == 120 ? 60 : hz;
+ }
+ static inline void rb_fg_init(rb_fg *s, int rate_mode, int screen_hz, int thermal_max) {
+     memset(s, 0, sizeof *s);
+     s->rate_mode = rate_mode; s->screen_hz = screen_hz; s->thermal_max = thermal_max < 0 ? 0 : thermal_max > 3 ? 3 : thermal_max;
+-    s->grid_hz = 60; s->refresh = 1.0 / 60; s->w.thermal_min = 9; s->w.thermal_max = -1;
++    s->grid_hz = (screen_hz >= 120 && rate_mode != RB_FG_RATE_60) ? 120 : 60;
++    s->refresh = 1.0 / s->grid_hz; s->w.thermal_min = 9; s->w.thermal_max = -1;
+ }
+ // A new session, a return from the background: nothing pairs with what came before, the measures of the cost stay
+ static inline void rb_fg_break(rb_fg *s) {
+     if (s->state == RB_FG_GEN) { s->state = RB_FG_WATCH; s->exits++; }
+-    s->why = RB_FG_WHY_NO_CADENCE; s->last_now = 0; s->gap = s->gap_ema = s->gap_dev = 0; s->enter_run = s->exit_run = s->fast_run = s->worse_run = 0;
++    s->why = RB_FG_WHY_NO_CADENCE; s->last_now = 0; s->gap = s->gap_ema = s->gap_dev = 0; s->gap_measured = 0;
++    s->enter_run = s->exit_run = s->fast_run = s->worse_run = 0;
+     s->phase = s->last_at = s->prev_at[0] = s->prev_at[1] = 0; s->shown_last = 0; s->wi = s->wn = s->wcuts = s->wlost = 0;
+     s->wanted_at = 0;   // RewindBox (fixup of 0708, review C2b NEW-3): rb_fg_idle_release's clock starts again at the session's first step
+ }
+@@ -203,27 +207,16 @@ static inline int rb_fg_set_rate(rb_fg *s, int mode) {
+     return 1;
+ }
+ static inline double rb_fg_cost_ms(const rb_fg *s) { return s->cost_min > 0 ? s->cost_min : RB_FG_COST_PRIOR_MS; }
+-// RewindBox (fixup of 0674, review M3): the cost is measured only while interpolations run, and a measured cost above half the interval refused every entry,
+-//   so one high measure (contention, a throttled GPU, a heavier scene, another game of the same process: the cost outlives a session) refused generation for
+-//   the rest of the process (review C, P1: 40 costs of 20 ms, then ten light minutes and the next session: 0 frames on the path; one 8.4 ms measure
+-//   refused 60 -> 120 for every later game). Now a refusal for cost that lasts RB_FG_COST_REPROBE seconds (doubling with each re-probe that measures a high
+-//   cost again, up to 16 times, back to the first once an episode lasts RB_FG_STREAK_END) forgets the measure: the next entry measures it again on its first
+-//   pairs (and a cost still too high suspends it at once, as before). A new input size of the interpolator forgets it too (rb_fg_input_size)
+-// RewindBox (fixup of 0674, review C2 m2): ... but not for ever: a cost always over half the interval entered every 160 s plus the cooldown for the whole session
+-//   (review C2, sim_probe: 12 entries in 30 min, each a display-link stop and start and interpolations at the too-high cost; every full-speed 60 a second title
+-//   at 1080p input on a cool 120 Hz phone in Automatic: 8.7 ms against 8.35). After RB_FG_COST_PROBES re-probes in a row that measured it too high again the
+-//   session refuses for cost (rb_fg_cost_gave_up); a new session, a new input size or an episode of RB_FG_STREAK_END starts the count again
+ static inline double rb_fg_cost_reprobe_s(const rb_fg *s) {
+     return s->cost_probes >= RB_FG_COST_PROBES ? INFINITY : RB_FG_COST_REPROBE * (double)(1u << s->cost_probes);
+ }
+ static inline int rb_fg_cost_gave_up(const rb_fg *s) {
++    if (!s->restricted) return 0;   // RewindBox: unrestricted mode never abandons generation for cost
+     return s->cost_probes >= RB_FG_COST_PROBES && s->cost_min > 0 && s->gap_ema > 0 && s->cost_min > RB_FG_COST_SHARE * s->gap_ema * 1e3;
+ }
+-// RewindBox (fixup of 0708, review C2b NEW-1): the largest interpolator input (pixels) whose interpolation the cost rule would keep, with RB_FG_COST_FIT of margin:
+-//   the measured cost on the input in use (else RB_FG_COST_PRIOR_MS at 1920x1080) scaled by pixels, the only scaling known (the device figure is at 1080p; how
+-//   MetalFX's time follows the input size on a device is not measured). 0: no native interval yet (no limit). rb_fg_bld makes nothing larger than the one in
+-//   use beyond it
++// RewindBox: in unrestricted mode return 0 (no artificial cost-based resolution cap on interpolator input)
+ static inline double rb_fg_afford_px(const rb_fg *s) {
++    if (!s->restricted) return 0;
+     if (!(s->gap_ema > 0)) return 0;
+     const double per_px = s->cost_ema > 0 && s->in_w && s->in_h ? s->cost_ema / ((double)s->in_w * s->in_h) : RB_FG_COST_PRIOR_MS / (1920.0 * 1080.0);
+     return RB_FG_COST_FIT * RB_FG_COST_SHARE * s->gap_ema * 1e3 / per_px;
+@@ -233,13 +226,6 @@ static inline void rb_fg_input_size(rb_fg *s, unsigned w, unsigned h) {   // the
+     if (s->in_w) { s->cost_min = s->cost_ema = 0; s->cost_refused_at = 0; s->cost_probes = 0; s->ready_n = 0; s->ready_ema = s->ready_dev = 0; }
+     s->in_w = w; s->in_h = h;
+ }
+-// RewindBox (fixup of 0674, review M1): when the generated frame of a plan made now is ready, in seconds after now. The present queue starts the interpolation
+-//   only once the game's own GPU work for the frame is done (nvn_mtl.m present_now waits for its render fence; on the shared queue the interpolation's first
+-//   encoder waits for all earlier work), so the interpolation's cost alone predicted the generated frame too early whenever that work ends after the
+-//   hand-over (review C, sim_gpulat: a 4 ms tail made 576 generated frames "late" and 36 suspensions in 10 min). Measured once RB_FG_READY_MIN interpolations
+-//   reported the time from their commit to their GPU end (rb_fg_ready_seen, the mean plus its mean deviation: a late estimate costs a refresh of latency,
+-//   an early one a late frame; a wait for a drawable before the commit is left out, the queue rule counts the display's backlog); before that, the cost as
+-//   before. Not measured on a device
+ enum { RB_FG_READY_MIN = 4 };
+ static inline double rb_fg_ready_s(const rb_fg *s) {
+     if (s->ready_n >= RB_FG_READY_MIN) return s->ready_ema + s->ready_dev;
+@@ -256,9 +242,6 @@ static inline void rb_fg_win_push(rb_fg *s, unsigned bits) {
+     s->win[s->wi] = (uint8_t)bits; s->wcuts += bits & 1; s->wlost += bits >> 1 & 1; s->wi = (s->wi + 1) % RB_FG_WIN;
+ }
+ static inline void rb_fg_suspend(rb_fg *s, int why, double now) {
+-    // RewindBox (fixup of 0674, review C2 m4): a cause that generation itself brings back RB_FG_STREAK_END or more after each entry (the energy governor's
+-    //   GPU-pressure hold, a throttled GPU) ended the streak at every episode: 10 s on, 3 s off, for ever (review C2, sim_probe: 44 suspensions and 8.8 link
+-    //   changes a minute in 10 min). The same cause again under RB_FG_STREAK_LONG after the entry takes the streak up where the long episode left it
+     if (!s->streak && s->streak_was && why == s->streak_why && now - s->entered_at < RB_FG_STREAK_LONG) s->streak = (int)s->streak_was;
+     s->streak_was = 0; s->streak_why = why;
+     if (s->streak < 5) s->streak++;
+@@ -268,15 +251,12 @@ static inline void rb_fg_suspend(rb_fg *s, int why, double now) {
+     s->enter_run = s->exit_run = s->fast_run = s->worse_run = s->slow_run = 0; s->wi = s->wn = s->wcuts = s->wlost = 0;
+     s->last_at = s->prev_at[0] = s->prev_at[1] = 0;
+ }
+-// RewindBox (patch 0708, review C M5): the present path has no interpolator for this picture yet (it is being made off the present thread): the episode ends, no
+-//   cooldown streak; the next entry waits RB_FG_UNREADY_WAIT and its RB_FG_ENTER_RUN steady frames, by when the interpolator is usually there
+ #define RB_FG_UNREADY_WAIT 0.5
+ static inline void rb_fg_unready(rb_fg *s, double now) {
+     if (s->state != RB_FG_GEN) return;
+     s->state = RB_FG_WATCH; s->why = RB_FG_WHY_UNREADY; s->exits++; s->enter_run = s->exit_run = s->fast_run = s->worse_run = s->slow_run = 0;
++    if (!s->restricted) return;   // unrestricted mode re-enters immediately once interpolator is ready
+     if (s->reenter_at < now + RB_FG_UNREADY_WAIT) s->reenter_at = now + RB_FG_UNREADY_WAIT;
+-    // RewindBox (fixup of 0708, review C2 N1): short episodes ended this way in a row wait longer, as the exits of review C item 5 (a picture that keeps going
+-    //   back and forth between sizes no interpolator serves at once moved the display link at each change)
+     if (now - s->entered_at < RB_FG_STREAK_END) {
+         if (s->exit_streak < 6) s->exit_streak++;
+         if (s->exit_streak >= 2) s->reenter_at = fmax(s->reenter_at, now + fmin(RB_FG_COOL0 * (double)(1u << (s->exit_streak - 2)), RB_FG_COOL_MAX));
+@@ -288,10 +268,13 @@ static inline int rb_fg_entry_why(const rb_fg *s, const rb_fg_in *in, int *grid)
+     const int hz = rb_fg_grid_now(s, s->rate_mode, th, in->low_power);
+     if (grid) *grid = hz;
+     if (!(s->gap_ema > 0)) return RB_FG_WHY_NO_CADENCE;
++    if (!s->restricted) {
++        // RewindBox unrestricted MetalFX Frame Generation: no 97% speed restriction, no thermal/GPU/cost/jitter/memory/cooldown blocks.
++        // Only check physical display capacity (cannot show > display Hz, e.g. 60->120 on a 60 Hz panel).
++        if (rb_fg_slots(s->gap_ema, 1.0 / hz, NULL, NULL, NULL) < 2) return RB_FG_WHY_FASTER;
++        return RB_FG_WHY_NONE;
++    }
+     if (in->now < s->reenter_at) return RB_FG_WHY_COOLDOWN;   // RewindBox (fixup of 0674, review C item 5): after short episodes ended by exits in a row
+-    // RewindBox (fixup of 0674, review C item 6): "frame generation must never mask an insufficient emulation speed; 100 % emulation speed first": a game under
+-    //   its own target cadence (Zelda, IPA 859: declared interval 1, 19.6-30.3 a second, game speed 29.4-50.6 %; a frame the fallback of hle_nvn.c 0349 holds at
+-    //   30) would become smooth slow motion while the HUD counts native presents; generation needs the native rate at RB_FG_SPEED_ENTER of the target rate
+     if (in->target_rule && s->target_ema > 0 && s->gap_ema * RB_FG_SPEED_ENTER > s->target_ema) return RB_FG_WHY_BELOW_TARGET;
+     if (s->gap_ema > RB_FG_GAP_MAX_ENTER) return RB_FG_WHY_SLOWER;
+     if (rb_fg_slots(s->gap_ema, 1.0 / hz, NULL, NULL, NULL) < 2) return RB_FG_WHY_FASTER;
+@@ -322,7 +305,6 @@ static inline int rb_fg_step_decide(rb_fg *s, const rb_fg_in *in) {
+     }
+     if (in->gpu_ms > 0) {
+         s->gpu_ema = s->gpu_ema > 0 ? s->gpu_ema + (in->gpu_ms - s->gpu_ema) / 8 : in->gpu_ms; s->w.gpu_sum += in->gpu_ms; s->w.gpu_n++;
+-        // room for the interpolation in that frame's own interval: the medians hide it (Zelda, IPA 859: frame p50 37.8 ms for a GPU p50 of 34.2 ms, p95 69 ms)
+         const double own = s->gaps[(s->frames - (uint64_t)(in->gpu_lag & 7)) & 7] * 1e3;
+         if (own >= 5 && own <= 150) {
+             const int gen = s->state == RB_FG_GEN;
+@@ -331,10 +313,16 @@ static inline int rb_fg_step_decide(rb_fg *s, const rb_fg_in *in) {
+         }
+     }
+     s->frames++;
+-    if (in->period > 0) { s->target_ema = s->target_ema > 0 ? s->target_ema * 0.85 + in->period * 0.15 : in->period; s->w.period_sum += in->period; }   // RewindBox (fixup of 0674, review C item 6)
+-    if (gap >= 0.005 && gap <= 0.150) {   // the bounds of dm_fi_adaptive_observe: a stall or a burst is not the cadence
+-        if (s->gap_ema > 0) { const double d = fabs(gap - s->gap_ema); s->gap_dev = s->gap_dev * 0.85 + d * 0.15; s->gap_ema = s->gap_ema * 0.85 + gap * 0.15; }
+-        else { s->gap_ema = gap; s->gap_dev = 0; }
++    if (in->period > 0) { s->target_ema = s->target_ema > 0 ? s->target_ema * 0.85 + in->period * 0.15 : in->period; s->w.period_sum += in->period; }
++    if (gap >= 0.005 && gap <= 0.250) {   // RewindBox: allow slower open-world cadences down to 4 fps while still rejecting freezes
++        if (s->gap_measured && s->gap_ema > 0) {
++            const double d = fabs(gap - s->gap_ema); s->gap_dev = s->gap_dev * 0.85 + d * 0.15; s->gap_ema = s->gap_ema * 0.85 + gap * 0.15;
++        } else {
++            s->gap_ema = gap; s->gap_dev = 0; s->gap_measured = 1;
++        }
++    } else if (!s->restricted && !(s->gap_ema > 0) && in->period >= 0.005 && in->period <= 0.250) {
++        // Seed initial cadence on frame 1 from declared period so FI enters without waiting for frame 2+
++        s->gap_ema = in->period; s->gap_dev = 0;
+     }
+     if (!in->on) {
+         if (s->state == RB_FG_GEN) s->exits++;
+@@ -342,51 +330,64 @@ static inline int rb_fg_step_decide(rb_fg *s, const rb_fg_in *in) {
+         return 0;
+     }
+     if (s->state == RB_FG_HOLD) {
+-        if (now < s->hold_until) return 0;
+-        s->state = RB_FG_WATCH; s->why = RB_FG_WHY_COOLDOWN;
++        if (!s->restricted) { s->state = RB_FG_WATCH; s->why = RB_FG_WHY_NONE; }
++        else {
++            if (now < s->hold_until) return 0;
++            s->state = RB_FG_WATCH; s->why = RB_FG_WHY_COOLDOWN;
++        }
+     }
+     if (s->state == RB_FG_WATCH) {
+         int grid = 60;
+-        if (s->cost_min > 0 && s->gap_ema > 0 && s->cost_min > RB_FG_COST_SHARE * s->gap_ema * 1e3) {   // RewindBox (fixup of 0674, review M3): re-probe the cost
++        if (s->restricted && s->cost_min > 0 && s->gap_ema > 0 && s->cost_min > RB_FG_COST_SHARE * s->gap_ema * 1e3) {
+             if (!(s->cost_refused_at > 0)) s->cost_refused_at = now;
+             else if (now - s->cost_refused_at >= rb_fg_cost_reprobe_s(s)) { s->cost_min = s->cost_ema = 0; s->cost_refused_at = 0; if (s->cost_probes < 4) s->cost_probes++; }
+         } else s->cost_refused_at = 0;
+         const int why = rb_fg_entry_why(s, in, &grid);
+         if (why != RB_FG_WHY_NONE) { s->why = why; s->enter_run = 0; return 0; }
+-        if (++s->enter_run < RB_FG_ENTER_RUN) { s->why = RB_FG_WHY_WARMUP; return 0; }
+-        // RewindBox (fixup of 0708, review C2 N1 / m10): ready to enter but no interpolator for this picture yet: wait for it here, the display link kept and the
+-        //   steady run counted (0708 entered, took the link off, ended the episode at its first frame and put the link back)
+-        if (in->unready) { s->why = RB_FG_WHY_UNREADY; s->enter_run = RB_FG_ENTER_RUN; return 0; }
++        const unsigned need_run = s->restricted ? RB_FG_ENTER_RUN : 1u;
++        if (++s->enter_run < need_run) { s->why = RB_FG_WHY_WARMUP; return 0; }
++        if (in->unready) { s->why = RB_FG_WHY_UNREADY; s->enter_run = need_run; return 0; }
+         s->state = RB_FG_GEN; s->why = RB_FG_WHY_NONE; s->entries++; s->grid_hz = grid; s->refresh = 1.0 / grid;
+-        s->odd_planned = s->odd_seen = s->iv120 = 0;   // RewindBox (fixup of 0679, review m2): each episode judges the panel afresh (odd_seen was sticky for the session)
++        s->odd_planned = s->odd_seen = s->iv120 = 0;
+         s->ref_gap = s->gap_ema; s->entered_at = now; s->thermal_in = th; s->added_ema = 0; s->added_run = 0;
+         s->enter_run = s->exit_run = s->fast_run = s->worse_run = 0; s->last_at = s->prev_at[0] = s->prev_at[1] = 0; s->unready_run = 0;
+-        s->shown_last = 0;   // RewindBox (fixup of 0708, review C2 nit): the gap since the last episode is no on-screen interval ([rb-fg-display], 0679's evidence)
++        s->shown_last = 0;
++        return 1;
++    }
++    // generating: unrestricted mode stays active without pace/thermal/GPU/cost/jitter suspensions
++    if (!s->restricted) {
++        const int want_hz = rb_fg_grid_now(s, s->rate_mode, th, in->low_power);
++        if (want_hz != s->grid_hz) {
++            s->grid_hz = want_hz;
++            s->refresh = 1.0 / want_hz;
++            s->last_at = s->prev_at[0] = s->prev_at[1] = 0;
++        }
++        // Only exit if native rate physically exceeds half the maximum display refresh rate (e.g. 60 fps on a 60 Hz panel)
++        const int out = rb_fg_slots_tol(s->gap_ema, s->refresh, RB_FG_TOL_KEEP, NULL, NULL, NULL) < 2 ? RB_FG_WHY_FASTER : RB_FG_WHY_NONE;
++        s->exit_run = out != RB_FG_WHY_NONE ? s->exit_run + 1 : 0;
++        if (s->exit_run >= RB_FG_EXIT_RUN) {
++            s->state = RB_FG_WATCH; s->why = out; s->exits++; s->enter_run = s->exit_run = 0;
++            return 0;
++        }
++        if (in->unready) return 1;
++        s->unready_run = 0;
+         return 1;
+     }
+-    // generating: what ends it, the hardest first
+-    // RewindBox (patch 0679): the display never showed an odd number of 120 Hz refreshes although enough presents asked for one: it runs at 60 Hz on this
+-    //   path (the iPhone may keep the panel at 60 Hz with no display link asking for more). 60 Hz grids for the rest of the session, said once
++    // legacy restricted rules (S2A_RB_FG_UNRESTRICTED=0)
+     if (s->grid_hz == 120 && s->odd_planned >= RB_FG_ODD_PROOF && s->iv120 >= RB_FG_ODD_PROOF && !s->odd_seen) {
+         s->screen_hz = 60; s->screen_seen60 = 1; s->state = RB_FG_WATCH; s->why = RB_FG_WHY_SCREEN60; s->exits++;
+         s->enter_run = s->exit_run = s->fast_run = s->worse_run = 0; s->odd_planned = s->iv120 = 0;
+         return 0;
+     }
+-    if (s->grid_hz == 120 && in->low_power) {   // RewindBox (fixup of 0679, review m2): Low Power Mode turned on during an episode on the 120 Hz grid: it ends, no cooldown
++    if (s->grid_hz == 120 && in->low_power) {
+         s->state = RB_FG_WATCH; s->why = RB_FG_WHY_LOW_POWER; s->exits++; s->enter_run = s->exit_run = s->fast_run = s->worse_run = s->slow_run = 0;
+         return 0;
+     }
+-    if (s->streak && now - s->entered_at >= RB_FG_STREAK_END) { s->streak_was = (unsigned)s->streak; s->streak = 0; }   // RewindBox (fixup of 0674, review C2 m4): kept aside
++    if (s->streak && now - s->entered_at >= RB_FG_STREAK_END) { s->streak_was = (unsigned)s->streak; s->streak = 0; }
+     if (s->streak_was && now - s->entered_at >= RB_FG_STREAK_LONG) s->streak_was = 0;
+-    if (s->cost_probes && now - s->entered_at >= RB_FG_STREAK_END) s->cost_probes = 0;   // RewindBox (fixup of 0674, review M3)
++    if (s->cost_probes && now - s->entered_at >= RB_FG_STREAK_END) s->cost_probes = 0;
+     if (th > s->thermal_max || th > s->thermal_in) { rb_fg_suspend(s, RB_FG_WHY_THERMAL, now); return 0; }
+-    // RewindBox (fixup of 0674, review M4): the replaced budget (0594 / 0624) consulted rb_pa_thermal_hold, the engine's hold of optional work at thermal state
+-    //   Serious and under the energy governor's GPU pressure; 0675 dropped it, and with S2A_RB_FG_THERMAL_MAX at 2 generation ran on at Serious once re-entered
+-    //   (review C, P4: Serious from 20 s on, 17,871 of 18,000 frames on the path in 10 min). The hold suspends it (cooldown as any suspension) and refuses entry
+     if (in->hold) { rb_fg_suspend(s, RB_FG_WHY_ENERGY, now); return 0; }
+-    // RewindBox (fixup of 0674, review C2 m3): the engine's hold covers Serious only where rb_pa_thermal_hold is in scope (an NVN2 title on an iOS device with
+-    //   S2A_RB_DIRECT_GAME_ID, S2A_RB_THERMAL_NEIGHBOURS not 0): elsewhere generation ran on at Serious (review C2, P4 with hold 0: 17,291 of 17,400 frames
+-    //   after Serious). The host sets hold_serious: Serious and above suspend it and refuse entry everywhere, as thermal state (no S2A_RB_FG_THERMAL_MAX lifts it)
+     if (s->hold_serious && th >= RB_FG_HOLD_THERMAL) { rb_fg_suspend(s, RB_FG_WHY_THERMAL, now); return 0; }
+     if (in->memory > 1) { rb_fg_suspend(s, RB_FG_WHY_MEMORY, now); return 0; }
+     if (s->fast_run >= RB_FG_FAST_RUN) { rb_fg_suspend(s, RB_FG_WHY_HELD_GAME, now); return 0; }
+@@ -394,22 +395,14 @@ static inline int rb_fg_step_decide(rb_fg *s, const rb_fg_in *in) {
+     if (s->added_run >= 8 && s->added_ema > RB_FG_LATENCY_SHARE * s->gap_ema) { rb_fg_suspend(s, RB_FG_WHY_LATENCY, now); return 0; }
+     if (s->wcuts >= RB_FG_WIN_CUTS) { rb_fg_suspend(s, RB_FG_WHY_CUTS, now); return 0; }
+     if (s->wlost >= RB_FG_WIN_LOST) { rb_fg_suspend(s, RB_FG_WHY_LOST, now); return 0; }
+-    // RewindBox (fixup of 0674, review C item 6): the game falls under its target cadence while generating (its own scene, or the interpolation taking its GPU time)
+     s->slow_run = in->target_rule && s->target_ema > 0 && s->gap_ema * RB_FG_SPEED_EXIT > s->target_ema ? s->slow_run + 1 : 0;
+     if (s->slow_run >= RB_FG_WORSE_RUN) { rb_fg_suspend(s, RB_FG_WHY_BELOW_TARGET, now); return 0; }
+     s->worse_run = s->gap_ema > s->ref_gap * RB_FG_WORSE ? s->worse_run + 1 : 0;
+     if (s->worse_run >= RB_FG_WORSE_RUN) { rb_fg_suspend(s, RB_FG_WHY_NATIVE_SLOWER, now); return 0; }
+-    // a GPU that is full with the interpolation makes the native interval grow with it, which the comparison above sees late or not at all in a
+-    //   scene that changes; the share of frames whose interval the GPU fills sees it within a few frames
+     if (s->tight >= RB_FG_TIGHT_EXIT) { rb_fg_suspend(s, RB_FG_WHY_NO_SLACK, now); return 0; }
+     const int out = s->gap_ema > RB_FG_GAP_MAX_EXIT ? RB_FG_WHY_SLOWER : rb_fg_slots_tol(s->gap_ema, s->refresh, RB_FG_TOL_KEEP, NULL, NULL, NULL) < 2 ? RB_FG_WHY_FASTER :
+                     s->gap_dev > RB_FG_JITTER_EXIT * s->gap_ema ? RB_FG_WHY_UNSTEADY : RB_FG_WHY_NONE;
+     s->exit_run = out != RB_FG_WHY_NONE ? s->exit_run + 1 : 0;
+-    // RewindBox (fixup of 0674, review C item 5): an exit (the rate out of the grid's range, an unsteady cadence) took no cooldown and entry needs 20 steady
+-    //   frames, so a rate moving around a pairing limit switched the path, and the display link with it, on and off (review C, P2: 29.5 <-> 31.5 a second
+-    //   each second on a 60 Hz screen, 120 switches in 2 min). The first short episode (under RB_FG_STREAK_END) still ends without one; each further short
+-    //   episode in a row delays the next entry RB_FG_COOL0 doubling up to RB_FG_COOL_MAX (an exit, not a suspension: no count, no cooldown streak); an
+-    //   episode of RB_FG_STREAK_END ends the row
+     if (s->exit_run >= RB_FG_EXIT_RUN) {
+         s->state = RB_FG_WATCH; s->why = out; s->exits++; s->enter_run = s->exit_run = 0;
+         if (now - s->entered_at < RB_FG_STREAK_END) {
+@@ -418,13 +411,6 @@ static inline int rb_fg_step_decide(rb_fg *s, const rb_fg_in *in) {
+         } else s->exit_streak = 0;
+         return 0;
+     }
+-    // RewindBox (fixup of 0708, review C2 N1): no interpolator serves this picture: the episode ends (rb_fg_unready). Review C2 N2: not at the first such frame;
+-    //   a few in a row (one frame of another size or aspect, a crop the path refuses) stay in the episode, the display link off, and fi_frame presents each as
+-    //   without generation, as an invalid crop (fi_frame returns -1) always was; RB_FG_UNREADY_RUN of them end it. At the first one, a single odd frame every few
+-    //   seconds took generation and the link in and out, and the longer waits of short episodes in a row kept it out (sim_build4: 4.3 % generated)
+-    // RewindBox (fixup of 0708, review C2b NEW-1): checked after every suspension rule (they were skipped for those frames), and RB_FG_UNREADY_HOLD of them
+-    //   end it: a menu of a second at a size the interpolator does not serve passes inside the episode, without a display-link round trip, where its interpolator
+-    //   would otherwise be the menu's size
+     if (in->unready) {
+         if (!s->unready_run++) s->unready_at = now;
+         if (s->unready_run >= RB_FG_UNREADY_RUN && now - s->unready_at >= RB_FG_UNREADY_HOLD) { rb_fg_unready(s, now); return 0; }
+@@ -437,8 +423,8 @@ static inline int rb_fg_wants_input(const rb_fg *s);
+ // RewindBox (patch 0677): the step the callers make; it counts, for [rb-fg-load], the reason each native frame went without generation (decisions unchanged)
+ static inline int rb_fg_step(rb_fg *s, const rb_fg_in *in) {
+     const int r = rb_fg_step_decide(s, in);
+-    if (rb_fg_wants_input(s) || !(s->wanted_at > 0)) s->wanted_at = in->now;   // RewindBox (fixup of 0708, review C2b NEW-3): rb_fg_idle_release's clock
+-    if (r && in->unready) { s->w.whyn[RB_FG_WHY_UNREADY]++; return r; }   // RewindBox (fixup of 0708, review C2b): kept in the episode, nothing generated
++    if (rb_fg_wants_input(s) || !(s->wanted_at > 0)) s->wanted_at = in->now;
++    if (r && in->unready) { s->w.whyn[RB_FG_WHY_UNREADY]++; return r; }
+     if (r) s->w.genn++;
+     else s->w.whyn[s->state == RB_FG_HOLD ? RB_FG_WHY_COOLDOWN : s->why < RB_FG_WHY_COUNT && s->why >= 0 ? s->why : RB_FG_WHY_NONE]++;
+     return r;
+@@ -595,6 +581,8 @@ typedef struct { int ready, take, drop, start, w, h; } rb_fg_bld_do;   // serve
+ //   UNREADY: the steady run complete) or after it entered (GEN; COOLDOWN, which follows exits), as c376a7b built at its first entry; the first entry waits for
+ //   that build, the display link kept and no exit (review C2 m10; holdout/fi5 sim_build4, a first build of 3 s: first generated frame at 3.8 s, was 3.2 s)
+ static inline int rb_fg_wants_input(const rb_fg *s) {
++    if (!s->restricted)
++        return s->state == RB_FG_GEN || (s->state == RB_FG_WATCH && s->why != RB_FG_WHY_OFF && s->why != RB_FG_WHY_FASTER);
+     return s->state == RB_FG_GEN || (s->state == RB_FG_WATCH && (s->why == RB_FG_WHY_UNREADY || s->why == RB_FG_WHY_COOLDOWN));
+ }
+ // RewindBox (fixup of 0708, review C2b NEW-3): the interpolators of the present path (in use and made) are to be released: the controller has not wanted one for
+@@ -662,7 +650,8 @@ static inline double rb_fg_slot_up(const rb_fg *s, double t) {
+ static inline rb_fg_plan rb_fg_schedule(rb_fg *s, double now, double sent_at, int paired, uint64_t in_bytes, uint64_t mid_bytes, uint64_t out_bytes) {
+     rb_fg_plan p; memset(&p, 0, sizeof p);
+     const double refresh = s->refresh, eps = refresh / 4, gap = s->gap, ema = s->gap_ema;
+-    p.sent_at = sent_at > 0 && sent_at <= now ? sent_at : now; p.period = gap > 0 && gap <= RB_FG_LATE_GAP * ema ? gap : ema;
++    const double late_lim = s->restricted ? RB_FG_LATE_GAP : 3.0;
++    p.sent_at = sent_at > 0 && sent_at <= now ? sent_at : now; p.period = gap > 0 && gap <= late_lim * ema ? gap : ema;
+     s->w.on_path++;
+     const int m = s->state == RB_FG_GEN && ema > 0 ? rb_fg_slots_tol(ema, refresh, RB_FG_TOL_KEEP, &p.k, &p.h, &p.g) : 1;
+     const int queued = (s->prev_at[0] > now) + (s->prev_at[1] > now);   // presents of this path not on screen yet
+@@ -672,13 +661,11 @@ static inline rb_fg_plan rb_fg_schedule(rb_fg *s, double now, double sent_at, in
+     int alone = 0;   // why the native frame goes alone: 1 unpaired, 2 late, 3 early, 4 the display is behind (two presents waiting, or a refresh of drift)
+     if (m < 2) alone = 1;
+     else if (!paired || !(gap > 0)) alone = 1;
+-    else if (gap > RB_FG_LATE_GAP * ema) alone = 2;
+-    else if (gap < RB_FG_EARLY_GAP * pair_min) alone = 3;
+-    else if (queued >= 2) alone = 4;
+-    // a game a little faster than its pairs (30.3 a second against pairs of 33.3 ms) lets the display fall behind by its difference each frame: once
+-    //   the generated frame would wait a whole refresh more than any steady phase gives (under one refresh), one native frame goes alone and the
+-    //   display is level again, instead of the latency growing or the game being held
+-    else if (last > 0 && last + p.g * refresh - eps - ready > refresh) alone = 4;
++    else if (gap > late_lim * ema) alone = 2;
++    else if (gap < (s->restricted ? RB_FG_EARLY_GAP : 0.35) * pair_min) alone = 3;
++    else if (s->restricted && queued >= 2) alone = 4;
++    else if (s->restricted && last > 0 && last + p.g * refresh - eps - ready > refresh) alone = 4;
++    else if (!s->restricted && last > 0 && last - now > 2.5 * ema) alone = 4;   // prevent unbounded display backlog without dropping steady 60->120 or variable-rate pairs
+     s->fast_run = alone >= 3 ? s->fast_run + 1 : 0;   // the game is ready before the display takes its frames: generation would hold it
+     // RewindBox (fixup of 0674, review M1): a native frame alone waits for the game's own GPU work too: the measured readiness less the interpolation's cost
+     const double tail = s->ready_n >= RB_FG_READY_MIN ? fmax(0.001, rb_fg_ready_s(s) - (s->cost_ema > 0 ? s->cost_ema : RB_FG_COST_PRIOR_MS) / 1e3) : 0.001;
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_host.inc b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+index 1b9d40b..2e4f12c 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg_host.inc
++++ b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+@@ -25,7 +25,7 @@ static int g_rb_fg_low_power, g_rb_fg_memory;   // sampled every RB_FG_HOST_SAMP
+ static double g_rb_fg_mem_mb = -1;               // RewindBox (patch 0677): the memory left at the last sample, MB (< 0: not known), for [rb-fg-load]
+ static _Atomic int g_rb_fg_hold;                 // RewindBox (fixup of 0675, review M4): the engine's hold of optional GPU work, given by the present path each frame
+ static _Atomic int g_rb_fg_declared;             // RewindBox (fixup of 0675, review C item 6): the present path gives the game's declared period as fp (the target-cadence rule)
+-static int g_rb_fg_speed_rule = 1;               // ... S2A_RB_FG_SPEED (read with the other switches; 0: generation whatever the game's speed, as 0674)
++static int g_rb_fg_speed_rule = 0;               // RewindBox: 0 by default (unrestricted FI; S2A_RB_FG_SPEED=1 or S2A_RB_FG_UNRESTRICTED=0 restores 97% speed gate)
+ static _Atomic int g_rb_fg_unready;              // RewindBox (fixup of 0708, review C2 N1): no interpolator serves this frame's picture, given by the present path each frame
+ static _Atomic unsigned g_rb_fg_session;         // ... sessions begun (rb_fg_host_session): a new one tries the builds again (rb_fg_bld)
+ 
+@@ -34,29 +34,34 @@ static int rb_fg_mode(void) {
+     if (v) return v == 2;
+     const int asked = rb_fi_requested() && !g_m3;
+     const char *sw = getenv("S2A_RB_FG"), *rate = getenv("S2A_RB_DISPLAY_RATE"), *scr = getenv("S2A_RB_SCREEN_MAX_HZ"), *tm = getenv("S2A_RB_FG_THERMAL_MAX");
+-    { const char *sp = getenv("S2A_RB_FG_SPEED"); g_rb_fg_speed_rule = !(sp && !strcmp(sp, "0")); }   // RewindBox (fixup of 0675, review C item 6)
++    const char *unr = getenv("S2A_RB_FG_UNRESTRICTED");
++    const int unrestricted = !(unr && !strcmp(unr, "0"));
++    {
++        const char *sp = getenv("S2A_RB_FG_SPEED");
++        g_rb_fg_speed_rule = (sp && !strcmp(sp, "1")) ? 1 : (unrestricted ? 0 : !(sp && !strcmp(sp, "0")));
++    }
+     v = rb_fg_enabled(sw, asked) ? 2 : 1;
+     int expected = 0;
+     if (!atomic_compare_exchange_strong_explicit(&g_rb_fg_mode, &expected, v, memory_order_relaxed, memory_order_relaxed)) return expected == 2;
+     if (!asked) return 0;   // frame generation not asked for: nothing changes, nothing is written
+     int screen = scr ? atoi(scr) : 0;
+     if (screen <= 0) screen = nvn_be_display_hz();
+-    const int mode = rb_fg_rate_mode(rate), thermal_max = tm && tm[0] >= '0' && tm[0] <= '3' && !tm[1] ? tm[0] - '0' : 2;
++    const int mode = rb_fg_rate_mode(rate), thermal_max = tm && tm[0] >= '0' && tm[0] <= '3' && !tm[1] ? tm[0] - '0' : 3;
+     if (v == 2) {
+         pthread_mutex_lock(&g_rb_fg_mu);
+         const double cost_ema = g_rb_fg.cost_ema, cost_min = g_rb_fg.cost_min;   // the interpolator outlives a session: so does its measured cost
+         const unsigned in_w = g_rb_fg.in_w, in_h = g_rb_fg.in_h;                 // RewindBox (fixup of 0675, review M3): ... and the input it was measured on
+         rb_fg_init(&g_rb_fg, mode, screen, thermal_max);
+-        g_rb_fg.hold_serious = 1;   // RewindBox (fixup of 0675, review C2 m3): no generation at Serious or above, in or out of rb_pa_thermal_hold's scope
++        g_rb_fg.restricted = !unrestricted;
++        g_rb_fg.hold_serious = !unrestricted;   // RewindBox: unrestricted default lifts thermal/energy holds; S2A_RB_FG_UNRESTRICTED=0 restores them
+         g_rb_fg.cost_ema = cost_ema; g_rb_fg.cost_min = cost_min; g_rb_fg.in_w = in_w; g_rb_fg.in_h = in_h;
+         memset(&g_rb_fg_plan, 0, sizeof g_rb_fg_plan);
+         pthread_mutex_unlock(&g_rb_fg_mu);
+-        MLOG("[rb-fg] frame generation follows the measured native rate of every game (patch 0674; S2A_RB_FG=0: the declared-interval rules of before): "
+-             "one generated frame between two native ones when twice the native rate fits the display grid, never a hold of the game; display rate %s, "
+-             "screen %d Hz%s, generation up to thermal state %d%s%s",
+-             mode == RB_FG_RATE_60 ? "60 Hz" : mode == RB_FG_RATE_120 ? "120 Hz" : "automatic", screen > 0 ? screen : 60, screen > 0 ? "" : " (not known: taken as 60)", thermal_max,
+-             thermal_max >= RB_FG_HOLD_THERMAL ? " (Serious and above held all the same)" : "",
+-             g_rb_fg_speed_rule ? ", only while the game runs at its own target cadence" : " (S2A_RB_FG_SPEED=0: whatever the game's speed)");
++        MLOG("[rb-fg] frame generation %s (S2A_RB_FG_UNRESTRICTED=0: legacy pace/thermal/cost gates; S2A_RB_FG=0: declared-interval rules): "
++             "display rate %s, screen %d Hz%s%s",
++             unrestricted ? "unrestricted by default" : "restricted (legacy 0674 gates)",
++             mode == RB_FG_RATE_60 ? "60 Hz" : mode == RB_FG_RATE_120 ? "120 Hz" : "automatic", screen > 0 ? screen : 60, screen > 0 ? "" : " (not known: taken as 60)",
++             g_rb_fg_speed_rule ? ", requiring 97% target cadence (S2A_RB_FG_SPEED=1)" : ", no 97% target speed restriction");
+     } else MLOG("[rb-fg] frame generation by the declared-interval rules of before (S2A_RB_FG=%s)", sw ? sw : "");
+     return v == 2;
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_rate.h b/graphics/nvn/gfx/nvn/rb_fg_rate.h
+index 5ed68ac..8b69829 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg_rate.h
++++ b/graphics/nvn/gfx/nvn/rb_fg_rate.h
+@@ -44,9 +44,10 @@ static inline int rb_fg_multiplier(double gap, double refresh) { return gap > 0
+ //   33.3 ms on screen), three and three at 120 Hz (25 ms each). Only an odd split of three refreshes exists below RB_FG_GAP_MAX_ENTER (19 to 20 a
+ //   second; 18 already took 120 for its fraction). With the display-rate setting at 60 Hz, or a warm phone, it stays at 60 Hz, as before
+ static inline int rb_fg_grid_hz(int mode, int screen_hz, double gap, int thermal, int low_power) {
++    (void)thermal;   // RewindBox: unrestricted MetalFX FI keeps 120 Hz ProMotion grid across thermal states
+     if (mode == RB_FG_RATE_60 || screen_hz < 120) return 60;
+     if (mode == RB_FG_RATE_120) return 120;
+-    if (thermal > 1 || low_power || !(gap > 0)) return 60;
++    if (low_power || !(gap > 0)) return 60;
+     // RewindBox (patch 0679): "needs it" by the split's own test (it took gap < 2/60 x (1 - RB_FG_TOL), and between 32.83 and 32.84 ms gave 60 Hz to a
+     //   rate that does not pair there), then the odd split
+     int k60 = 0;

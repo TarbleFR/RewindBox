@@ -1,0 +1,51 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index 25aa7a1..beebe5f 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -331,13 +331,26 @@ API_AVAILABLE(macos(26.0), ios(26.0))
+ static int fi_mv_setup(NvPresentFI *f) {
+     static const char *msl =
+         "#include <metal_stdlib>\nusing namespace metal;\n"
+-        "kernel void down(texture2d<half, access::sample> src [[texture(0)]], texture2d<half, access::write> dst [[texture(1)]], uint2 g [[thread_position_in_grid]]) {\n"
+-        "  if (g.x >= dst.get_width() || g.y >= dst.get_height()) return;\n"
++        "kernel void down(texture2d<half, access::sample> src [[texture(0)]], texture2d<half, access::write> dst [[texture(1)]], texture2d<half, access::write> dst16 [[texture(2)]], uint2 g [[thread_position_in_grid]], uint2 t [[thread_position_in_threadgroup]]) {\n"
++        "  threadgroup half sh[16][16];\n"
+         "  constexpr sampler lin(coord::pixel, address::clamp_to_edge, filter::linear);\n"
+-        "  float2 p = float2(g * 4u);\n"
++        "  uint qw = dst.get_width(), qh = dst.get_height();\n"
++        "  uint2 cg = min(g, uint2(max(qw, 1u) - 1u, max(qh, 1u) - 1u));\n"
++        "  float2 p = float2(cg * 4u);\n"
+         "  half3 c = src.sample(lin, p + float2(1.0f, 1.0f)).rgb + src.sample(lin, p + float2(3.0f, 1.0f)).rgb\n"
+         "          + src.sample(lin, p + float2(1.0f, 3.0f)).rgb + src.sample(lin, p + float2(3.0f, 3.0f)).rgb;\n"
+-        "  dst.write(half4(dot(c, half3(0.07475h, 0.14675h, 0.0285h)), 0, 0, 0), g); }\n"
++        "  half y = dot(c, half3(0.07475h, 0.14675h, 0.0285h));\n"
++        "  if (g.x < qw && g.y < qh) dst.write(half4(y, 0, 0, 0), g);\n"
++        "  sh[t.y][t.x] = y;\n"
++        "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
++        "  if ((t.x & 3u) == 0u && (t.y & 3u) == 0u) {\n"
++        "    uint2 g16 = g >> 2u;\n"
++        "    if (g16.x < dst16.get_width() && g16.y < dst16.get_height()) {\n"
++        "      half4 s = half4(sh[t.y][t.x], sh[t.y][t.x + 1], sh[t.y][t.x + 2], sh[t.y][t.x + 3])\n"
++        "              + half4(sh[t.y + 1][t.x], sh[t.y + 1][t.x + 1], sh[t.y + 1][t.x + 2], sh[t.y + 1][t.x + 3])\n"
++        "              + half4(sh[t.y + 2][t.x], sh[t.y + 2][t.x + 1], sh[t.y + 2][t.x + 2], sh[t.y + 2][t.x + 3])\n"
++        "              + half4(sh[t.y + 3][t.x], sh[t.y + 3][t.x + 1], sh[t.y + 3][t.x + 2], sh[t.y + 3][t.x + 3]);\n"
++        "      dst16.write(half4((s.x + s.y + s.z + s.w) * 0.0625h, 0, 0, 0), g16); } } }\n"
+         "kernel void down2(texture2d<half, access::sample> src [[texture(0)]], texture2d<half, access::write> dst [[texture(1)]], uint2 g [[thread_position_in_grid]]) {\n"
+         "  if (g.x >= dst.get_width() || g.y >= dst.get_height()) return;\n"
+         "  constexpr sampler lin(coord::pixel, address::clamp_to_edge, filter::linear);\n"
+@@ -435,12 +448,9 @@ API_AVAILABLE(macos(26.0), ios(26.0))
+ static void fi_mv_encode(NvPresentFI *f, id cb, int k, int pair, float sign) {
+     uint32_t *a = f->mvArgs.contents; memcpy(&a[2], &sign, 4); a[3] = (uint32_t)(f->w / f->motion.width);
+     id t = f->mvTab; id e = enc_c_begin_on(cb, NO); [e setArgumentTable:t];
+-    MTLSize tg = MTLSizeMake(8, 8, 1), tm = MTLSizeMake(16, 16, 1);   // RewindBox: 256-thread half4 TG (exact +-16 coarse via 2x2/thread, exact +-8 fine on 24x24 window)
+-    [e setComputePipelineState:f->mvDown]; tab_tex(t, f->in_tex[k], 0); tab_tex(t, f->luma[k], 1);
+-    [e dispatchThreads:MTLSizeMake((NSUInteger)f->qw, (NSUInteger)f->qh, 1) threadsPerThreadgroup:tg];
+-    enc_c_inner_barrier(e);
+-    [e setComputePipelineState:f->mvDown2]; tab_tex(t, f->luma[k], 0); tab_tex(t, f->luma16[k], 1);
+-    [e dispatchThreads:MTLSizeMake((NSUInteger)f->cw16, (NSUInteger)f->ch16, 1) threadsPerThreadgroup:tg];
++    MTLSize tg = MTLSizeMake(8, 8, 1), tm = MTLSizeMake(16, 16, 1);   // RewindBox: 256-thread half4 TG (fused 1/4+1/16 down; exact +-16 coarse via 2x2/thread, exact +-8 fine on 24x24 window)
++    [e setComputePipelineState:f->mvDown]; tab_tex(t, f->in_tex[k], 0); tab_tex(t, f->luma[k], 1); tab_tex(t, f->luma16[k], 2);
++    [e dispatchThreadgroups:MTLSizeMake((NSUInteger)((f->cw16 + 3) / 4), (NSUInteger)((f->ch16 + 3) / 4), 1) threadsPerThreadgroup:tm];
+     if (pair) {
+         enc_c_inner_barrier(e);
+         [e setComputePipelineState:f->mvMatch];   // 粗层（1/16，没有预测）

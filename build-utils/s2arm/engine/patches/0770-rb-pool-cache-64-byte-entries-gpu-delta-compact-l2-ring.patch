@@ -1,0 +1,95 @@
+diff --git a/graphics/nvn/gfx/nvn/rb_pool_cache.h b/graphics/nvn/gfx/nvn/rb_pool_cache.h
+index d896e44..4a3f4e1 100644
+--- a/graphics/nvn/gfx/nvn/rb_pool_cache.h
++++ b/graphics/nvn/gfx/nvn/rb_pool_cache.h
+@@ -22,16 +22,25 @@ typedef struct {
+     uint64_t base;
+     uint64_t buf_end;
+     uint64_t gpu_base;
++    uint64_t gpu_delta;   /* gpu_base - base: precomputed for 1-add lookup */
+     uintptr_t host;
+     void *mb;
+ } rb_pool_cache_ent;
++_Static_assert(sizeof(rb_pool_cache_ent) == 64, "rb_pool_cache_ent is 64 bytes");
++
++typedef struct {
++    uint64_t lo;
++    uint64_t hi;
++} rb_pool_cache_rng;
+ 
+ typedef struct {
+     uint64_t gen;
+     uint32_t next;
+     uint32_t count;
+-    rb_pool_cache_ent ring[RB_PC_RING_N];
++    uint64_t _pad[6];     /* keeps tab[] at +64 offset relative to struct base */
+     rb_pool_cache_ent tab[RB_PC_TAB_N];
++    rb_pool_cache_rng ring_rng[RB_PC_RING_N];
++    rb_pool_cache_ent ring[RB_PC_RING_N];
+ } rb_pool_range_cache;
+ 
+ static inline unsigned rb_pool_cache_slot(uint64_t addr) {
+@@ -39,8 +48,9 @@ static inline unsigned rb_pool_cache_slot(uint64_t addr) {
+ }
+ 
+ static inline void rb_pool_cache_reset(rb_pool_range_cache *c, uint64_t gen) {
+-    memset(c->ring, 0, sizeof c->ring);
++    memset(c->ring_rng, 0, sizeof c->ring_rng);
+     memset(c->tab, 0, sizeof c->tab);
++    memset(c->ring, 0, sizeof c->ring);
+     c->gen = gen;
+     c->next = 0;
+     c->count = 0;
+@@ -58,18 +68,22 @@ static inline void rb_pool_cache_insert_ex(rb_pool_range_cache *c, uint64_t gen,
+     ent.base = base;
+     ent.buf_end = buf_end >= hi ? buf_end : hi;
+     ent.gpu_base = gpu_base;
++    ent.gpu_delta = gpu_base - base;
+     ent.host = host;
+     ent.mb = mb;
+     c->tab[rb_pool_cache_slot(hint_addr)] = ent;
+     /* Avoid duplicating the same pool range in the recent ring */
+     const uint32_t n = c->count < RB_PC_RING_N ? c->count : RB_PC_RING_N;
+     for (uint32_t k = 0; k < n; k++) {
+-        if (c->ring[k].lo == lo && c->ring[k].hi == hi) {
++        if (c->ring_rng[k].lo == lo && c->ring_rng[k].hi == hi) {
+             c->ring[k] = ent;
+             return;
+         }
+     }
+-    c->ring[c->next & (RB_PC_RING_N - 1u)] = ent;
++    const uint32_t slot = c->next & (RB_PC_RING_N - 1u);
++    c->ring_rng[slot].lo = lo;
++    c->ring_rng[slot].hi = hi;
++    c->ring[slot] = ent;
+     c->next++;
+     if (c->count < RB_PC_RING_N) c->count++;
+ }
+@@ -81,15 +95,14 @@ static inline void rb_pool_cache_insert(rb_pool_range_cache *c, uint64_t gen,
+ 
+ static inline const rb_pool_cache_ent *rb_pool_cache_find(rb_pool_range_cache *c, uint64_t gen,
+                                                           uint64_t addr, uint64_t size) {
+-    if (__builtin_expect(c->gen != gen || !size || addr > UINT64_MAX - size, 0)) return NULL;
+     const uint64_t end = addr + size;
++    if (__builtin_expect(c->gen != gen || end <= addr, 0)) return NULL;
+     rb_pool_cache_ent *t = &c->tab[rb_pool_cache_slot(addr)];
+     if (__builtin_expect(addr >= t->lo && end <= t->hi, 1)) return t;
+     const uint32_t n = c->count < RB_PC_RING_N ? c->count : RB_PC_RING_N;
+     for (uint32_t k = 0; k < n; k++) {
+-        const rb_pool_cache_ent *r = &c->ring[k];
+-        if (addr >= r->lo && end <= r->hi) {
+-            *t = *r;
++        if (addr >= c->ring_rng[k].lo && end <= c->ring_rng[k].hi) {
++            *t = c->ring[k];
+             return t;
+         }
+     }
+@@ -102,7 +115,7 @@ static inline int rb_pool_cache_lookup(rb_pool_range_cache *c, uint64_t gen,
+     const rb_pool_cache_ent *e = rb_pool_cache_find(c, gen, addr, size);
+     if (!e) return 0;
+     if (mb_out) *mb_out = e->mb;
+-    if (gpu_out) *gpu_out = e->gpu_base + (addr - e->base);
++    if (gpu_out) *gpu_out = addr + e->gpu_delta;
+     if (pav_out) *pav_out = e->buf_end - addr;
+     return 1;
+ }

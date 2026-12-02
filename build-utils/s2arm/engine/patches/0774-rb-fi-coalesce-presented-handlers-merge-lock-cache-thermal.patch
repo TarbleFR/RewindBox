@@ -1,0 +1,207 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 5b93187..0da1ebf 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -6232,7 +6232,7 @@ static int rb_mem_low(void) {
+ #if TARGET_OS_IPHONE
+     static _Atomic uint64_t looked = UINT64_MAX;
+     if (rb_gov_on()) rb_gov_sample(0);
+-    if (atomic_exchange(&looked, f) != f) {   // the headroom once a frame
++    if (atomic_load_explicit(&looked, memory_order_relaxed) != f && atomic_exchange_explicit(&looked, f, memory_order_relaxed) != f) {   // the headroom once a frame
+         if ((rb_gov_on() ? atomic_load(&rb_gov_room) : rb_ios_headroom()) < ((uint64_t)RB_REUSE_ROOM_MB << 20)) rb_low_from(f, 0); }
+ #endif
+     return f < atomic_load(&g_rb_low_until);
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index beebe5f..f41e847 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -124,13 +124,6 @@ static dispatch_queue_t rb_fg_line_queue(void) {
+ #define RB_FG_DEFER(fn, arg) dispatch_async_f(rb_fg_line_queue(), (arg), (fn))
+ #include "rb_fg_host.inc"
+ static int rb_fg_low_power_read(void) { return NSProcessInfo.processInfo.isLowPowerModeEnabled ? 1 : 0; }
+-static void rb_fg_note(id<CAMetalDrawable> d, int kind, double planned_at, double sent_at) {   // the system's report of a present of the generation path, for the [rb-fg] lines
+-#if !TARGET_OS_SIMULATOR
+-    [d addPresentedHandler:^(id<MTLDrawable> x) { rb_fg_host_shown(kind, planned_at, sent_at, x.presentedTime); }];
+-#else
+-    (void)d; (void)kind; (void)planned_at; (void)sent_at;
+-#endif
+-}
+ // RewindBox (patch 0706): the [rb-fg-cost] split of a timed interpolation (rb_fg_plan.split). rb_fi_ts writes timestamp i of the slot-1 command buffer between two
+ //   of its encoders (the command buffer form nvn_dlss.inc dlss_fx_run uses around MetalFX); rb_fi_split_take reads the RB_FG_PH_TS of them back in the completion
+ //   handler, while slot 1 is still held (the next use of the range waits for the slot), as gp_report reads [gpuprof]'s. Measures only
+@@ -689,25 +682,30 @@ static inline double rb_fi_patch_aspect(void) { return 0; }   // RewindBox (patc
+ static _Atomic uint64_t g_fi_on_mid, g_fi_on_real;   // 系统回报真的上了屏的次数（presentedTime > 0）：补出的帧 / 真帧
+ __attribute__((weak)) void s2a_hud_mid_frame(void) {}   // Optional observer. The brief HUD counts guest presents.
+ #if S2A_RB_COMPILE_FI_STATS == 1
+-static void fi_count_on(id<CAMetalDrawable> d, _Atomic uint64_t *c, uint64_t observation) {
++static void fi_present_note(id<CAMetalDrawable> d, _Atomic uint64_t *c, uint64_t observation, int fg_on, int kind, double planned_at, double sent_at) {
+ #if !TARGET_OS_SIMULATOR
+     int mid = c == &g_fi_on_mid;
+     [d addPresentedHandler:^(id<MTLDrawable> x) {
+         double t = x.presentedTime;
+         if (t > 0) { atomic_fetch_add(c, 1); if (mid) s2a_hud_mid_frame(); }
+         if (observation) rb_fi_stats_update(observation, RB_FI_DISPLAY_READY, RB_FI_GPU_ERROR, t);
++        if (fg_on) rb_fg_host_shown(kind, planned_at, sent_at, t);
+     }];
+ #else
+-    (void)d; (void)c; (void)observation;
++    (void)d; (void)c; (void)observation; (void)fg_on; (void)kind; (void)planned_at; (void)sent_at;
+ #endif
+ }
+ #else
+-static void fi_count_on(id<CAMetalDrawable> d, _Atomic uint64_t *c) {
++static void fi_present_note(id<CAMetalDrawable> d, _Atomic uint64_t *c, int fg_on, int kind, double planned_at, double sent_at) {
+ #if !TARGET_OS_SIMULATOR
+     int mid = c == &g_fi_on_mid;
+-    [d addPresentedHandler:^(id<MTLDrawable> x) { if (x.presentedTime > 0) { atomic_fetch_add(c, 1); if (mid) s2a_hud_mid_frame(); } }];
++    [d addPresentedHandler:^(id<MTLDrawable> x) {
++        double t = x.presentedTime;
++        if (t > 0) { atomic_fetch_add(c, 1); if (mid) s2a_hud_mid_frame(); }
++        if (fg_on) rb_fg_host_shown(kind, planned_at, sent_at, t);
++    }];
+ #else
+-    (void)d; (void)c;
++    (void)d; (void)c; (void)fg_on; (void)kind; (void)planned_at; (void)sent_at;
+ #endif
+ }
+ #endif
+@@ -758,7 +756,7 @@ static void fi_skip_read(uint64_t ticket, int slot) {
+ }
+ // 在命令槽 s 上编码并提交（dr 非空 = 这次画进画布）。after 在 GPU 做完的回调里调。槽的分配器要等它上一次提交做完才能重用
+ API_AVAILABLE(macos(26.0), ios(26.0))
+-static int fi_commit(NvPresentFI *f, uint64_t ticket, int s, id<CAMetalDrawable> dr, int (^enc)(id cb), void (^after)(int ok, double gpu_ms, double ready_s)) {   // RewindBox (fixup of 0675, review M1): ready_s, from the commit to the GPU end (s; 0: not known)
++static int fi_commit(NvPresentFI *f, uint64_t ticket, int s, id<CAMetalDrawable> dr, int (^enc)(id cb), int (^after)(int ok, double gpu_ms, double ready_s)) {   // RewindBox (fixup of 0675, review M1): ready_s, from the commit to the GPU end (s; 0: not known)
+     if (mtl_gpu_halted()) return 0;
+     id o = fb_new();
+     if (!o) return 0;  // A submission without feedback cannot release its slot or ticket.
+@@ -785,10 +783,15 @@ static int fi_commit(NvPresentFI *f, uint64_t ticket, int s, id<CAMetalDrawable>
+     fb_add(o, ^(id fbk) { NSError *fe = [fbk error]; int good = fbk && !fe;
+                                 if (fe && !mtl_gpu_cb_error(fe, "frame interpolation", (uint64_t)s)) MLOG("【红】 frame interpolation command buffer error (slot %d): %s", s, fe.description.UTF8String);
+                                 double gs = [fbk GPUStartTime], ge = [fbk GPUEndTime];
++                                double gms = gs > 0 && ge >= gs ? (ge - gs) * 1000 : -1;
+                                 // Consume per-slot feedback before another encoder can reuse its buffers.
+-                                if (after) after(good, gs > 0 && ge >= gs ? (ge - gs) * 1000 : -1, ge > 0 && t_commit > 0 && ge > t_commit ? ge - t_commit : 0);
++                                int fx_cut = after ? after(good, gms, ge > 0 && t_commit > 0 && ge > t_commit ? ge - t_commit : 0) : -1;
+                                 dispatch_semaphore_signal(fr);
+                                 pthread_mutex_lock(&g_pq_mu);
++                                if (fx_cut >= 0) {
++                                    if (good && gms >= 0) { f->gpu_n++; f->gpu_sum += gms; if (gms > f->gpu_max) f->gpu_max = gms; }
++                                    if (fx_cut > 0) f->cuts++;
++                                }
+                                 fi_finish_read_locked(ticket, s);
+                                 g_pq_inflight--;
+                                 if (g_pq_waiters > 0) RB_WAKE_CALL("present.signal", -2, pthread_cond_broadcast(&g_pq_cv));
+@@ -880,7 +883,7 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+             return drawn;
+         },
+ #if S2A_RB_COMPILE_FI_STATS == 1
+-        (use_fx || observation) ? ^(int gok, double gms, double gready) {
++        (use_fx || observation) ? ^int(int gok, double gms, double gready) {
+             int cut = use_fx && gok && fi_mv_mode() && f->mvFlag && *(volatile uint32_t *)f->mvFlag.contents;
+             uint64_t ts[RB_FG_PH_TS];
+             const int do_split = ts_on && gok;
+@@ -888,21 +891,21 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+             rb_fg_host_complete(use_fx && fgp, gok, gms, cut, do_split, ts, f->tsTickMs, ready_on && gok && gready > 0, gready);
+             if (use_fx) {
+                 rb_fi_cost_note(f,gok,gms);
+-                pthread_mutex_lock(&g_pq_mu); if (gok && gms >= 0) { f->gpu_n++; f->gpu_sum += gms; if (gms > f->gpu_max) f->gpu_max = gms; } if (cut) f->cuts++; pthread_mutex_unlock(&g_pq_mu);
+                 if (cut) atomic_store(&f->cut_seq, seq);
+             }
+             if (observation) rb_fi_stats_update(observation, RB_FI_GPU_READY,
+-                !gok ? RB_FI_GPU_ERROR : dup ? RB_FI_DUP : novt ? RB_FI_PREVIOUS : cut ? RB_FI_CUT : RB_FI_METALFX, 0); } : nil
++                !gok ? RB_FI_GPU_ERROR : dup ? RB_FI_DUP : novt ? RB_FI_PREVIOUS : cut ? RB_FI_CUT : RB_FI_METALFX, 0);
++            return use_fx ? (cut ? 1 : 0) : -1; } : nil
+ #else
+-        use_fx ? ^(int gok, double gms, double gready) {
++        use_fx ? ^int(int gok, double gms, double gready) {
+             rb_fi_cost_note(f,gok,gms);
+             int cut = gok && fi_mv_mode() && f->mvFlag && *(volatile uint32_t *)f->mvFlag.contents;
+             uint64_t ts[RB_FG_PH_TS];
+             const int do_split = ts_on && gok;
+             if (do_split) rb_fi_split_read(f, ts);
+             rb_fg_host_complete(fgp != NULL, gok, gms, cut, do_split, ts, f->tsTickMs, ready_on && gok && gready > 0, gready);
+-            pthread_mutex_lock(&g_pq_mu); if (gok && gms >= 0) { f->gpu_n++; f->gpu_sum += gms; if (gms > f->gpu_max) f->gpu_max = gms; } if (cut) f->cuts++; pthread_mutex_unlock(&g_pq_mu);
+-            if (cut) atomic_store(&f->cut_seq, seq); } : nil
++            if (cut) atomic_store(&f->cut_seq, seq);
++            return cut ? 1 : 0; } : nil
+ #endif
+         );
+         if (input_submitted) {
+@@ -913,15 +916,16 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+             f->last_seq = seq;
+             if (use_fx) { f->last_pair_seq = seq; if (dm) f->made++; }
+             if (dm) {
++                const int dm_fg = fgp && fgp->gen;
+ #if S2A_RB_COMPILE_FI_STATS == 1
+-                fi_count_on(dm, &g_fi_on_mid, observation);
++                fi_present_note(dm, &g_fi_on_mid, observation, dm_fg, 0, dm_fg ? fgp->g_at : 0, dm_fg ? fgp->sent_at : 0);
+ #else
+-                fi_count_on(dm, &g_fi_on_mid);
++                fi_present_note(dm, &g_fi_on_mid, dm_fg, 0, dm_fg ? fgp->g_at : 0, dm_fg ? fgp->sent_at : 0);
+ #endif
+                 // RewindBox (patch 0675): under rb_fg.h the generated frame waits until the native frame before it has had its refreshes of the grid
+                 //   (it was presented at once, whatever time that frame had had), and its display is reported to the [rb-fg] lines
+ #if !TARGET_OS_SIMULATOR   // RewindBox (fixup of 0675, review m8): no minimum display duration in the simulator SDK, as the native present below
+-                if (fgp && fgp->gen) { rb_fg_note(dm, 0, fgp->g_at, fgp->sent_at); [dm presentAfterMinimumDuration:fgp->g_after]; } else
++                if (dm_fg) [dm presentAfterMinimumDuration:fgp->g_after]; else
+ #endif
+                 [dm present];
+                 mid_shown = 1; f->shown_mid++;
+@@ -942,11 +946,10 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+             return present_blit_m4(cb, src, dr.texture, crop, f->uv[3], f->tab[3], flip); }, nil)) {
+ #if !TARGET_OS_SIMULATOR
+         present_note(dr, ticket);
+-        if (fgp) rb_fg_note(dr, 1, fgp->r_at, fgp->sent_at);   // RewindBox (patch 0675)
+ #if S2A_RB_COMPILE_FI_STATS == 1
+-        fi_count_on(dr, &g_fi_on_real, 0);
++        fi_present_note(dr, &g_fi_on_real, 0, fgp != NULL, 1, fgp ? fgp->r_at : 0, fgp ? fgp->sent_at : 0);
+ #else
+-        fi_count_on(dr, &g_fi_on_real);
++        fi_present_note(dr, &g_fi_on_real, fgp != NULL, 1, fgp ? fgp->r_at : 0, fgp ? fgp->sent_at : 0);
+ #endif
+         // RewindBox (fixup of 0675, review M2): under rb_fg.h a native frame with no generated frame before it (the plan sent it alone, or the generated one
+         //   could not be presented) waits the plan's a_after, one refresh as its prediction r_at assumes: held native_period (33.3 ms for an interval-2 game)
+diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_registration.inc
+index 2bb5808..54580a2 100644
+--- a/graphics/nvn/gfx/nvn/rb_registration.inc
++++ b/graphics/nvn/gfx/nvn/rb_registration.inc
+@@ -147,7 +147,7 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
+     int xlate_burst_ok = 0;
+     rb_reg_policy(atomic_load_explicit(&g_warm_running, memory_order_relaxed),
+                   atomic_load_explicit(&g_cur_frame, memory_order_relaxed),
+-                  (int)NSProcessInfo.processInfo.thermalState, rb_mem_low(),
++                  rb_cached_thermal(), rb_mem_low(),
+                   &trickle, &limit, &xlate_burst_ok);
+     // The identity comes first: it tells a stage the lane has already served.
+     // The copy is one stage, 8 MiB at most, per registering game thread.
+@@ -208,7 +208,7 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
+                             go = rb_lane_rest(&g_rb_xlate_lane_next_ns);
+                             if (go) rb_reg_policy(atomic_load_explicit(&g_warm_running, memory_order_relaxed),
+                                                   atomic_load_explicit(&g_cur_frame, memory_order_relaxed),
+-                                                  (int)NSProcessInfo.processInfo.thermalState, rb_mem_low(),
++                                                  rb_cached_thermal(), rb_mem_low(),
+                                                   &again_trickle, &again_limit, &again_ok);
+                             if (go && !again_ok) { go = 0; atomic_fetch_add_explicit(&g_rb_xlate_held, 1, memory_order_relaxed); }
+                             if (go) lane_t0 = bp_now();
+@@ -261,7 +261,7 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
+         uint64_t lane_t0 = 0;
+         if (rb_lane_duty_on()) {
+             lane_mode = rb_lane_rest(&g_rb_reg_lane_next_ns)
+-                ? rb_reg_lane_mode((int)NSProcessInfo.processInfo.thermalState, rb_mem_low()) : RB_LANE_SKIP;
++                ? rb_reg_lane_mode(rb_cached_thermal(), rb_mem_low()) : RB_LANE_SKIP;
+             if (lane_mode == RB_LANE_SKIP) atomic_fetch_add_explicit(&g_rb_reg_held, 1, memory_order_relaxed);
+             else {
+                 if (lane_mode == RB_LANE_TRANSLATE) atomic_fetch_add_explicit(&g_rb_reg_translate_only, 1, memory_order_relaxed);
+diff --git a/graphics/nvn/gfx/nvn/rb_stage_disk.inc b/graphics/nvn/gfx/nvn/rb_stage_disk.inc
+index 4dd6543..a884ade 100644
+--- a/graphics/nvn/gfx/nvn/rb_stage_disk.inc
++++ b/graphics/nvn/gfx/nvn/rb_stage_disk.inc
+@@ -126,7 +126,7 @@ static void rb_disk_launch(NSArray<WarmTask *> *tasks, BOOL prime) {
+             int lease = 0, worker = 1;
+             while (!nvn_be_stopping() && !dm_gfx_session_stopping()) {
+                 uint64_t ticket = atomic_load(&g_spec_gate.epoch);
+-                int th = (int)NSProcessInfo.processInfo.thermalState;
++                int th = rb_cached_thermal();
+                 int warm_run = atomic_load_explicit(&g_warm_running, memory_order_relaxed);
+                 int fu_wait = atomic_load_explicit(&g_fu_waiting, memory_order_relaxed);
+                 int gov_ok = !rb_gov_on() || rb_gov_quota(RB_GOV_PREFETCH);

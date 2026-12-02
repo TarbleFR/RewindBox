@@ -1,0 +1,165 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 1929233..17e68b7 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -34056,12 +34056,14 @@ static void *present_main(void *arg) {
+         int submitted;
+         t_rb_render_fence=it.render_fence;
+     ext_wait(it.ev_val);
+-        uint64_t lv0[2][4], lv1[2][4]; thr_lv_take(lv0);
++        static uint64_t present_lv_n;
++        const int lv_on = !(present_lv_n++ & 15u);
++        uint64_t lv0[2][4], lv1[2][4]; if (lv_on) thr_lv_take(lv0);
+         t_rb_present_hold = it.display_hold;   // RewindBox (patch 0345 review)
+         t_rb_fb30_frame = it.fb30;   // RewindBox (patch 0349)
+         t_rb_present_tin = it.t_in;   // RewindBox (patch 0675)
+         @autoreleasepool { submitted = present_now(&it.t, it.period, it.frame, ticket, it.crop, nil, 0, (int)(ticket % 3), rb_pt_from_ticket(&it)); }
+-        thr_lv_take(lv1); thr_lv_add(1, lv0, lv1);
++        if (lv_on) { thr_lv_take(lv1); thr_lv_add_scaled(1, lv0, lv1, 16u); }
+         pthread_mutex_lock(&g_pq_mu);
+         g_classic_busy = 0; g_rb_present_encoding--;
+         if (!submitted) rb_present_complete(ticket);
+diff --git a/graphics/nvn/gfx/nvn/nvn_rec.h b/graphics/nvn/gfx/nvn/nvn_rec.h
+index 1f1034d..d5ede4c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rec.h
++++ b/graphics/nvn/gfx/nvn/nvn_rec.h
+@@ -62,8 +62,9 @@ static int rb_cached_thermal(void);
+ static _Atomic int g_ubc_thermal;
+ static inline int ubc_spin_budget(int state, int worker) {
+     if (state >= 2) return 0;
+-    if (state == 1) return worker ? 128 : 32;
+-    return worker ? 2000 : 200;
++    // RewindBox: keep Nominal P-core spin at the Fair-proven 128/32 budget (~1 us with yield)
++    // instead of burning 2000 un-yielded LDAR spins on an RT time-constraint P-core between bursts.
++    return worker ? 128 : 32;
+ }
+ static void rb_rt_tick(int who, uint64_t *last) {   // after a stretch of work, at most twice a second
+     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now - *last < 500000000ull) return; *last = now;
+@@ -79,7 +80,12 @@ static void *ubc_thread(void *arg) {
+         uint64_t h = atomic_load_explicit(&g_ubc_head, memory_order_acquire);
+         if (t == h) {
+             const int spins = ubc_spin_budget(atomic_load_explicit(&g_ubc_thermal, memory_order_relaxed), 1);
+-            for (int spin = 0; spin < spins && t == h; spin++) h = atomic_load_explicit(&g_ubc_head, memory_order_acquire);   // a submission queues copies in bursts: stay awake a moment
++            for (int spin = 0; spin < spins && t == h; spin++) {
++#if defined(__aarch64__) || defined(__arm64__)
++                __builtin_arm_yield();
++#endif
++                h = atomic_load_explicit(&g_ubc_head, memory_order_acquire);   // a submission queues copies in bursts: stay awake a moment
++            }
+             if (t == h) { pthread_mutex_lock(&g_ubc_mu); atomic_store(&g_ubc_sleeping, 1);
+                 while ((h = atomic_load_explicit(&g_ubc_head, memory_order_seq_cst)) == t) RB_WAKE_CALL("encode.wait", -1, pthread_cond_wait(&g_ubc_cv, &g_ubc_mu));
+                 atomic_store(&g_ubc_sleeping, 0); pthread_mutex_unlock(&g_ubc_mu); }
+@@ -254,7 +260,7 @@ enum { RB_BT_MAX = 12 };
+ static const char g_rb_bt_key = 0;   // an options object's list of its feedback handlers (fb_add)
+ static id g_rb_bt_cb[RB_BT_MAX], g_rb_bt_opt[RB_BT_MAX]; static int g_rb_bt_n;   // held buffers and their options, in order; this thread only
+ static id g_rb_bt_ev; static uint64_t g_rb_bt_ev_val;   // the latest signal recorded behind the held buffers
+-static _Atomic int g_rb_bt_option, g_rb_bt_mode, g_rb_bt_inflight;   // mode: 1 = a buffer committed behind running work is held (rb_bt_gov)
++static _Atomic int g_rb_bt_option, g_rb_bt_mode, g_rb_bt_inflight, g_rb_bt_waiting;   // mode: 1 = a buffer committed behind running work is held (rb_bt_gov)
+ static _Atomic int g_rb_bt_sharing;   // the buffers of the commit whose handlers are running (feedback queue): over 1, its error is not one buffer's (quar_fault)
+ static _Atomic uint64_t g_rb_bt_commits, g_rb_bt_buffers, g_rb_bt_unmerged, g_rb_bt_dry, g_rb_bt_order;
+ static int rb_bt_route(void) { return !g_m3 && rb_pacing_setting(&g_rb_bt_option, "S2A_RB_COMMIT_BATCH"); }
+@@ -267,8 +273,15 @@ static void rb_bt_commit_now(int from, int n) {   // held buffers [from, from +
+     if (!o) o = [MTL4CommitOptions new];
+     const int queued = atomic_fetch_add_explicit(&g_rb_bt_inflight, 1, memory_order_relaxed) > 0;
+     atomic_fetch_add_explicit(&g_rb_bt_commits, 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_rb_bt_buffers, (uint64_t)n, memory_order_relaxed);
+-    // The first handler: the GPU is done with this commit. Buffers held behind it go now, before the reports, fences and releases of the handlers that follow
+-    void (^released)(void) = ^{ if (atomic_fetch_sub_explicit(&g_rb_bt_inflight, 1, memory_order_relaxed) <= 1 && g_rb_sleeping) pthread_cond_signal(&g_rb_work); };   // the encode thread's timed wait covers a missed signal
++    // The first handler: the GPU is done with this commit. Dekker seq_cst with rec_thread's g_rb_bt_waiting avoids 300 us RT timer polling.
++    void (^released)(void) = ^{
++        if (atomic_fetch_sub_explicit(&g_rb_bt_inflight, 1, memory_order_seq_cst) <= 1 &&
++            atomic_load_explicit(&g_rb_bt_waiting, memory_order_seq_cst)) {
++            pthread_mutex_lock(&g_rb_mu);
++            pthread_cond_signal(&g_rb_work);
++            pthread_mutex_unlock(&g_rb_mu);
++        }
++    };
+     if (listed) {
+         [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) { (void)f; released(); atomic_store_explicit(&g_rb_bt_sharing, n, memory_order_relaxed); }];
+         for (int i = 0; i < n; i++) for (MTL4CommitFeedbackHandler h in (NSArray *)objc_getAssociatedObject(g_rb_bt_opt[from + i], &g_rb_bt_key)) [o addFeedbackHandler:h];
+@@ -447,34 +460,50 @@ static void rec_exec(const rec_t *r) {
+ int thread_selfcounts(int type, void *buf, size_t nbytes);
+ static _Atomic uint64_t g_thr_lv[2][2][2];
+ static inline void thr_lv_take(uint64_t v[2][4]) { memset(v, 0, 2 * sizeof v[0]); thread_selfcounts(4, v, 2 * sizeof v[0]); }
+-static inline void thr_lv_add(int who, uint64_t a[2][4], uint64_t b[2][4]) {
++static inline void thr_lv_add_scaled(int who, uint64_t a[2][4], uint64_t b[2][4], uint64_t scale) {
+     for (int k = 0; k < 2; k++) {
+-        atomic_fetch_add_explicit(&g_thr_lv[who][k][0], (b[k][2] + b[k][3]) - (a[k][2] + a[k][3]), memory_order_relaxed);
+-        atomic_fetch_add_explicit(&g_thr_lv[who][k][1], b[k][1] - a[k][1], memory_order_relaxed);
++        atomic_fetch_add_explicit(&g_thr_lv[who][k][0], ((b[k][2] + b[k][3]) - (a[k][2] + a[k][3])) * scale, memory_order_relaxed);
++        atomic_fetch_add_explicit(&g_thr_lv[who][k][1], (b[k][1] - a[k][1]) * scale, memory_order_relaxed);
+     }
+ }
++static inline void thr_lv_add(int who, uint64_t a[2][4], uint64_t b[2][4]) { thr_lv_add_scaled(who, a, b, 1u); }
+ void dm_thread_lv_stats(uint64_t out[2][2][2]) { for (int w = 0; w < 2; w++) for (int k = 0; k < 2; k++) for (int j = 0; j < 2; j++) out[w][k][j] = atomic_load_explicit(&g_thr_lv[w][k][j], memory_order_relaxed); }
+ static void *rec_thread(void *arg) {
+     (void)arg; pthread_setname_np("dm-encode");
+     s2a_qos_set_self(S2A_QOS_ENCODE);
+-    rb_rt_start(0); uint64_t rb_rt_last = 0;   // RewindBox (patch 0073)
++    rb_rt_start(0); uint64_t rb_rt_last = 0, lv_n = 0;   // RewindBox (patch 0073)
+     rec_blk *done_head = NULL, *done_tail = NULL;
+     for (;;) {
+         pthread_mutex_lock(&g_rb_mu);
+         if (done_head) { done_tail->next = g_rb_free; g_rb_free = done_head; done_head = done_tail = NULL; }
+-        // RewindBox (patch 0658): buffers are held and nothing is left to encode. The submit thread is usually still translating the same call: the wait is for
+-        //   its next records or for the commit they are held behind, 0.3 ms at a time. They are committed at once when a thread waits for this one (rec_drain),
+-        //   when that commit has reported back, when the batches were turned off, and after 2 ms in any case (a wait for the GPU that does not come through
+-        //   rec_drain must still find them on the queue). g_rb_busy stays set meanwhile, so rec_drain's waiters stay until they are committed
+-        for (uint64_t held_ns = 0; !g_rb_head && g_rb_bt_n;) {
+-            if (g_rb_idle_waiters > 0 || held_ns >= 2000000ull || !atomic_load_explicit(&g_rb_bt_mode, memory_order_relaxed) || atomic_load_explicit(&g_rb_bt_inflight, memory_order_relaxed) <= 0) {
++        // RewindBox (patch 0658): buffers are held and nothing is left to encode. Dekker seq_cst on
++        //   g_rb_bt_waiting / g_rb_bt_inflight wakes immediately on released() without 300 us RT timer polling,
++        //   keeping the exact 2 ms safety cap and immediate flush on rec_drain or mode off.
++        uint64_t bt_t0 = 0;
++        while (!g_rb_head && g_rb_bt_n) {
++            const uint64_t now = bt_t0 ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
++            const uint64_t elapsed = bt_t0 && now > bt_t0 ? now - bt_t0 : 0;
++            if (g_rb_idle_waiters > 0 || elapsed >= 2000000ull ||
++                !atomic_load_explicit(&g_rb_bt_mode, memory_order_relaxed) ||
++                atomic_load_explicit(&g_rb_bt_inflight, memory_order_seq_cst) <= 0) {
+                 pthread_mutex_unlock(&g_rb_mu);
+                 @autoreleasepool { rb_bt_flush(); }
+                 atomic_fetch_add_explicit(&g_rb_bt_dry, 1, memory_order_relaxed);
+                 pthread_mutex_lock(&g_rb_mu);
+                 break;
+             }
+-            const struct timespec step = {0, 300000}; g_rb_sleeping = 1; pthread_cond_timedwait_relative_np(&g_rb_work, &g_rb_mu, &step); g_rb_sleeping = 0; held_ns += 300000;
++            if (!bt_t0) bt_t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++            atomic_store_explicit(&g_rb_bt_waiting, 1, memory_order_seq_cst);
++            if (atomic_load_explicit(&g_rb_bt_inflight, memory_order_seq_cst) <= 0) {
++                atomic_store_explicit(&g_rb_bt_waiting, 0, memory_order_relaxed);
++                continue;
++            }
++            const uint64_t rem = 2000000ull - elapsed;
++            const struct timespec step = {0, (long)(rem > 0 ? rem : 1)};
++            g_rb_sleeping = 1;
++            pthread_cond_timedwait_relative_np(&g_rb_work, &g_rb_mu, &step);
++            g_rb_sleeping = 0;
++            atomic_store_explicit(&g_rb_bt_waiting, 0, memory_order_relaxed);
+         }
+         if (!g_rb_head) {
+             if (g_rb_busy) {
+@@ -483,20 +512,21 @@ static void *rec_thread(void *arg) {
+             }
+             while (!g_rb_head) { g_rb_sleeping = 1; RB_WAKE_CALL("encode.wait", -1, pthread_cond_wait(&g_rb_work, &g_rb_mu)); g_rb_sleeping = 0; }
+         }
+-        // Drain up to 16 queued blocks per lock / autoreleasepool / thread_selfcounts burst.
++        // Drain up to 16 queued blocks per lock / autoreleasepool burst; sample thread_selfcounts(4) 1-in-16.
+         rec_blk *burst = g_rb_head, *last = burst; int nb = 1;
+         while (last->next && nb < 16) { last = last->next; nb++; }
+         g_rb_head = last->next; if (!g_rb_head) g_rb_tail = NULL;
+         last->next = NULL; g_rb_busy = 1;
+         pthread_mutex_unlock(&g_rb_mu);
+-        uint64_t lv0[2][4], lv1[2][4]; thr_lv_take(lv0);
++        const int lv_on = !(lv_n++ & 15u);
++        uint64_t lv0[2][4], lv1[2][4]; if (lv_on) thr_lv_take(lv0);
+         @autoreleasepool {
+             for (rec_blk *b = burst; b; b = b->next) {
+                 for (int i = 0; i < b->n; i++) rec_exec(&b->r[i]);
+                 b->n = 0;
+             }
+         }
+-        thr_lv_take(lv1); thr_lv_add(0, lv0, lv1);
++        if (lv_on) { thr_lv_take(lv1); thr_lv_add_scaled(0, lv0, lv1, 16u); }
+         done_head = burst; done_tail = last;
+         rb_rt_tick(0, &rb_rt_last);   // RewindBox (patch 0073)
+     }
