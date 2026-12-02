@@ -215,7 +215,8 @@ décalage de deux trames près (minutage du dynarec, déjà présent avant).
   pas exécuté) ; leurs constats sont corrigés ici.
 
 Compilation CI : le premier lot (correctif `ea95d021`) est dans la collection `4507c066` (run 46961077675) ; le
-second (correctif `2a8205aa`) est demandé par le commit `[libretro-source-cores]` qui porte cette ligne.
+second (correctif `2a8205aa`) dans la collection `ad79b5cb` (run 46971727927, artefact 15657945204, seuls les deux
+Beetle changent par rapport à `4507c066`).
 
 Compilation iOS locale du cœur (clang 18, SDK iPhoneOS 16.5, ld64.lld, iOS 14.0) : liée, exports attendus présents,
 aucun import interdit, `_sys_icache_invalidate` importé ; `mmap` reste importé par la réservation mémoire PSX de
