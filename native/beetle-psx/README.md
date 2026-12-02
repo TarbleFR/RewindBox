@@ -214,6 +214,9 @@ décalage de deux trames près (minutage du dynarec, déjà présent avant).
   28,4 → 23,8 M (rendu vers texture), 24,2 → 15,0 M (vidéo 24 bits). Deux relectures indépendantes (code lu,
   pas exécuté) ; leurs constats sont corrigés ici.
 
+Compilation CI : le premier lot (correctif `ea95d021`) est dans la collection `4507c066` (run 46961077675) ; le
+second (correctif `2a8205aa`) est demandé par le commit `[libretro-source-cores]` qui porte cette ligne.
+
 Compilation iOS locale du cœur (clang 18, SDK iPhoneOS 16.5, ld64.lld, iOS 14.0) : liée, exports attendus présents,
 aucun import interdit, `_sys_icache_invalidate` importé ; `mmap` reste importé par la réservation mémoire PSX de
 `libretro.c` (PROT_NONE/RW, inchangée).
