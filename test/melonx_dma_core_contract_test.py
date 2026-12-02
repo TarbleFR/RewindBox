@@ -160,6 +160,18 @@ from adapt_cb_lowest_free_trim import BASELINE as P13_CB_LOWEST_FREE_TRIM  # noq
 from adapt_generic_layout_retention import BASELINE as P13_GENERIC_LAYOUT_RETENTION  # noqa: E402
 from adapt_shader_load_fast_link import BASELINE as P13_SHADER_LOAD_FAST_LINK  # noqa: E402
 from adapt_page_shared_tracking import BASELINE as P13_PAGE_SHARED_TRACKING  # noqa: E402
+from adapt_small_vulkan_suballoc import BASELINE as P14_SMALL_VULKAN_SUBALLOC  # noqa: E402
+from adapt_array_sampler_leases import BASELINE as P14_ARRAY_SAMPLER_LEASES  # noqa: E402
+from adapt_array_incremental_barriers import BASELINE as P14_ARRAY_INCREMENTAL_BARRIERS  # noqa: E402
+from adapt_bindless_lazy_epoch import BASELINE as P14_BINDLESS_LAZY_EPOCH  # noqa: E402
+from adapt_loh_critical_threshold import BASELINE as P14_LOH_CRITICAL_THRESHOLD  # noqa: E402
+from adapt_vertex_input_canonicalize import BASELINE as P14_VERTEX_INPUT_CANONICALIZE  # noqa: E402
+from adapt_descriptor_content_reuse import BASELINE as P14_DESCRIPTOR_CONTENT_REUSE  # noqa: E402
+from adapt_shared_descriptor_pools import BASELINE as P14_SHARED_DESCRIPTOR_POOLS  # noqa: E402
+from adapt_inline_partial_clears import BASELINE as P14_INLINE_PARTIAL_CLEARS  # noqa: E402
+from adapt_zero_alloc_texflush import BASELINE as P14_ZERO_ALLOC_TEXFLUSH  # noqa: E402
+from adapt_tracking_hotpath_batch import BASELINE as P14_TRACKING_HOTPATH_BATCH  # noqa: E402
+from adapt_buffered_pipeline_journals import BASELINE as P14_BUFFERED_PIPELINE_JOURNALS  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -484,7 +496,12 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # Phase 13 (AutoResearch): identical target pass, inline helper clear/blit, all-title pipeline policies,
            # bounded worker main-cache wait, paged TextureArray, stage-mask extra array dedup, lowest-free CB &
            # non-pressure trim, generic layout retention, parallel shader load fast link, and 16 KiB page-shared tracking.
-           set(P13_IDENTICAL_TARGET_PASS) | set(P13_INLINE_HELPER_PASSES) | set(P13_ALL_TITLES_PIPELINE_POLICIES) | set(P13_WORKER_MAIN_LOCK_WAIT) | set(P13_PAGED_TEXTURE_ARRAY) | set(P13_STAGE_MASK_ARRAY_DEDUP) | set(P13_CB_LOWEST_FREE_TRIM) | set(P13_GENERIC_LAYOUT_RETENTION) | set(P13_SHADER_LOAD_FAST_LINK) | set(P13_PAGE_SHARED_TRACKING))
+           set(P13_IDENTICAL_TARGET_PASS) | set(P13_INLINE_HELPER_PASSES) | set(P13_ALL_TITLES_PIPELINE_POLICIES) | set(P13_WORKER_MAIN_LOCK_WAIT) | set(P13_PAGED_TEXTURE_ARRAY) | set(P13_STAGE_MASK_ARRAY_DEDUP) | set(P13_CB_LOWEST_FREE_TRIM) | set(P13_GENERIC_LAYOUT_RETENTION) | set(P13_SHADER_LOAD_FAST_LINK) | set(P13_PAGE_SHARED_TRACKING) |
+           # Phase 14 (AutoResearch): small Vulkan suballocation, array sampler leases, incremental array barriers,
+           # bindless lazy epoch & packed buffer handles, critical LOH threshold, vertex input canonicalization,
+           # descriptor content reuse, shared descriptor pools, inline partial clears, zero-alloc texflush & lazy structs,
+           # tracking hotpath batching, and buffered pipeline journals.
+           set(P14_SMALL_VULKAN_SUBALLOC) | set(P14_ARRAY_SAMPLER_LEASES) | set(P14_ARRAY_INCREMENTAL_BARRIERS) | set(P14_BINDLESS_LAZY_EPOCH) | set(P14_LOH_CRITICAL_THRESHOLD) | set(P14_VERTEX_INPUT_CANONICALIZE) | set(P14_DESCRIPTOR_CONTENT_REUSE) | set(P14_SHARED_DESCRIPTOR_POOLS) | set(P14_INLINE_PARTIAL_CLEARS) | set(P14_ZERO_ALLOC_TEXFLUSH) | set(P14_TRACKING_HOTPATH_BATCH) | set(P14_BUFFERED_PIPELINE_JOURNALS))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -663,6 +680,12 @@ for before, after in drain_guard.FILE_PAIRS[drain_guard.DIAGNOSTICS]:
 import adapt_guest_wait_attribution as guest_waits  # noqa: E402
 for before, after in guest_waits.COLLECTOR_EDITS:
     check(prepared.count(before) == 1, 'Collector anchor drift (guest waits)')
+    prepared = prepared.replace(before, after)
+# Phase 14: adapt_tracking_hotpath_batch optimizes GuestWaits with per-thread lock-free slots and sampled allocation
+# measurement (the payload schema, rows and counters stay identical).
+import adapt_tracking_hotpath_batch as tracking_hotpath_batch  # noqa: E402
+for before, after in tracking_hotpath_batch.PATCHES[DIAGNOSTICS]:
+    check(prepared.count(before) == 1, 'Collector anchor drift (tracking hotpath batch)')
     prepared = prepared.replace(before, after)
 
 
@@ -863,7 +886,7 @@ if not args.helpers_only:
     # IPA 856 (phase 4): BufferModifiedRangeList.cs (adapt_guest_flush_wait_attribution) (157). IPA 861: PipelineLayoutCache.cs
     # (adapt_descriptor_set_trim) (158). ThreadedHelpers.cs (adapt_render_wake_batching) (159). Campaign 12: Pool.cs
     # (adapt_pool_pages) (160).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 166 and
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 176 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1117,7 +1140,20 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_cb_lowest_free_trim.py',
                                                      'build-utils/melonx/adapt_generic_layout_retention.py',
                                                      'build-utils/melonx/adapt_shader_load_fast_link.py',
-                                                     'build-utils/melonx/adapt_page_shared_tracking.py'} and
+                                                     'build-utils/melonx/adapt_page_shared_tracking.py',
+                                                     # Phase 14 (AutoResearch): 12 atomic optimization adapters
+                                                     'build-utils/melonx/adapt_small_vulkan_suballoc.py',
+                                                     'build-utils/melonx/adapt_array_sampler_leases.py',
+                                                     'build-utils/melonx/adapt_array_incremental_barriers.py',
+                                                     'build-utils/melonx/adapt_bindless_lazy_epoch.py',
+                                                     'build-utils/melonx/adapt_loh_critical_threshold.py',
+                                                     'build-utils/melonx/adapt_vertex_input_canonicalize.py',
+                                                     'build-utils/melonx/adapt_descriptor_content_reuse.py',
+                                                     'build-utils/melonx/adapt_shared_descriptor_pools.py',
+                                                     'build-utils/melonx/adapt_inline_partial_clears.py',
+                                                     'build-utils/melonx/adapt_zero_alloc_texflush.py',
+                                                     'build-utils/melonx/adapt_tracking_hotpath_batch.py',
+                                                     'build-utils/melonx/adapt_buffered_pipeline_journals.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1138,6 +1174,14 @@ if not args.helpers_only:
         'src/Ryujinx.Graphics.Vulkan/RenderPassCacheKey.cs',
         'src/Ryujinx.Memory/Range/NonOverlappingRangeList.cs',
         'src/Ryujinx.Memory/Tracking/MultiRegionHandle.cs',
+        'src/Ryujinx.Graphics.Gpu/Memory/BufferManager.cs',
+        'src/Ryujinx.Graphics.Vulkan/BackgroundResources.cs',
+        'src/Ryujinx.Graphics.Vulkan/BitMap.cs',
+        'src/Ryujinx.Graphics.Vulkan/DescriptorSetTemplate.cs',
+        'src/Ryujinx.Graphics.Vulkan/DescriptorSetTemplateUpdater.cs',
+        'src/Ryujinx.Graphics.Vulkan/PipelineLayoutFactory.cs',
+        'src/Ryujinx.Graphics.Vulkan/SamplerHolder.cs',
+        'src/Ryujinx.Memory/Tracking/ConcurrentBitmap.cs',
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1216,7 +1260,7 @@ if not args.helpers_only:
     # Phase 11: adapt_bindless_delta_pages joins them (319); its file is a member already.
     # Phase 11: the texture pools' id occupancy (diagnostics only): adapt_pool_id_occupancy joins them (320).
     # Campaign 12: the texture and sampler pools' items and descriptor copies in pages (every title): adapt_pool_pages joins them (321).
-    check(len(frozen['preparationInputs']) == 331 and len(frozen['preparedMembers']) == 254, 'Wrong final composition')
+    check(len(frozen['preparationInputs']) == 343 and len(frozen['preparedMembers']) == 262, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
