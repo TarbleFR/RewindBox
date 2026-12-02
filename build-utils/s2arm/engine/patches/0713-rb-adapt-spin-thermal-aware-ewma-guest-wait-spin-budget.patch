@@ -1,0 +1,138 @@
+diff --git a/runtime/src/rb_guest_spin.h b/runtime/src/rb_guest_spin.h
+new file mode 100644
+index 0000000..e933b5b
+--- /dev/null
++++ b/runtime/src/rb_guest_spin.h
+@@ -0,0 +1,62 @@
++// RewindBox (patch 0713): adaptive thermal-aware guest-wait spin budget (runtime/src/thread.c block_u).
++//   host.log [收局] (Zelda TOTK S2E, IPA 867 / S2Arm 0709, thermal state 2): 618,991 untimed guest waits,
++//   1,058 spins met vs 16,331 spins in vain (93.9% wasted spin!).
++//   Tracks a per-thread Q8 EWMA hit rate (0..255). When hit rate drops below threshold (~15.6% hot, ~7.8% cool),
++//   skips spinning and goes directly to os_sync_wait_on_address, probing once every 32 (hot) / 16 (cool) waits so
++//   fast producer-consumer lock-handoff bursts immediately re-engage full spinning on a single hit.
++//   S2A_RB_ADAPT_SPIN=0 (or an explicit S2A_RB_WAIT_SPIN override) restores exact 0709 behavior.
++#pragma once
++#include <stdint.h>
++
++#define RB_GUEST_SPIN_H 1
++
++typedef struct {
++    uint16_t ewma;   // Q8 fixed-point hit rate [0..256]
++    uint16_t skip;   // consecutive skipped waits since last probe
++    uint8_t init;    // 0 = uninitialized
++} rb_guest_spin_st;
++
++static inline uint32_t rb_guest_spin_budget(rb_guest_spin_st *st, int enabled, uint32_t base_ticks, int hot) {
++    if (!enabled || !base_ticks) return base_ticks;
++    if (!st->init) { st->init = 1; st->ewma = 128u; st->skip = 0; }
++    const uint16_t thresh = hot ? 40u : 20u;
++    uint32_t half = base_ticks >> 1;
++    if (!half) half = 1u;
++    if (st->ewma >= thresh) {
++        st->skip = 0;
++        if (hot) {
++            // Under thermal throttle, cap active spin at 1.0 us (half) for high hit rates
++            // and 0.67 us (third) for marginal hit rates (still well above ~0.5 us handoff).
++            if (st->ewma >= 128u) return half;
++            uint32_t third = base_ticks / 3u;
++            return third ? third : 1u;
++        }
++        return (st->ewma >= 192u) ? base_ticks : half;
++    }
++    const uint16_t interval = hot ? 32u : 16u;
++    if (st->skip >= interval) {
++        st->skip = 0;
++        if (hot) {
++            uint32_t third = base_ticks / 3u;
++            return third ? third : 1u;
++        }
++        return half;
++    }
++    return 0;
++}
++
++static inline void rb_guest_spin_note(rb_guest_spin_st *st, int hit) {
++    if (!st->init) { st->init = 1; st->ewma = 128u; }
++    if (hit) {
++        st->ewma = (uint16_t)((st->ewma * 3u + 256u) >> 2);
++        st->skip = 0;
++    } else {
++        // Symmetric alpha=1/4 decay yields an unbiased Q8 hit-rate estimate and
++        // cuts consecutive post-burst miss spins in half (~7 vs ~15 misses).
++        st->ewma = (uint16_t)((st->ewma * 3u) >> 2);
++    }
++}
++
++static inline void rb_guest_spin_skipped(rb_guest_spin_st *st) {
++    if (st->skip < 0xffffu) st->skip++;
++}
+diff --git a/runtime/src/thread.c b/runtime/src/thread.c
+index 00816ee..a19c93b 100644
+--- a/runtime/src/thread.c
++++ b/runtime/src/thread.c
+@@ -61,6 +61,7 @@ static uint64_t thread_clock_ns(uint64_t ticks) {
+ 
+ #include "rb_yield_proof.h"   // RewindBox (patch 0672): opt-in proof of long rounds for the hot start of the yields' backoff
+ #include "rb_yield_hot_poll.h"   // RewindBox (patch 0712): hot same-LR secondary worker polling event wait
++#include "rb_guest_spin.h"       // RewindBox (patch 0713): adaptive thermal-aware guest-wait spin budget
+ #define R_TIMEOUT     0xEA01u   // 内核模块 1，描述 117
+ #define R_CANCELLED   0xEC01u   // 118
+ #define R_BAD_HANDLE  0xE401u   // 114
+@@ -131,7 +132,7 @@ typedef struct thr {
+     //   (to the maximum, at its first spin); gw_n = its waits slept on t->woke, spun into a wake-up, spun in vain, fallbacks to cv, wake-ups it issued after G
+     //   (owner writes, relaxed atomic stores, GW_INC; others read them under G with atomic loads; folded into g_gw under G at exit)
+     uint64_t rb_latency_seq, rb_latency_signal_ns; int rb_latency_take;
+-    _Atomic int uw; uint32_t sp_bud, sp_skip; uint8_t sp_init, rb_sp_interval; uint64_t gw_n[5];
++    _Atomic int uw; uint32_t sp_bud, sp_skip; uint8_t sp_init, rb_sp_interval; rb_guest_spin_st rb_gspin; uint64_t gw_n[5];
+     uint64_t rb_tw_n[2];   // RewindBox (patch 0673): this thread's timed guest waits (block_u, ns > 0) that ended on their timer / otherwise (owner writes as gw_n, RB_TW_INC; folded into g_rb_tw at exit)
+     // RewindBox (patch 0074): yields (owner writes), CPU ns in them (one in 16 timed), ns slept by their backoff; *_rep / pw_cpu = what dm_yield_top / dm_thread_cpu last saw (under G)
+     uint64_t ny, ny_k, ny_cpu, ny_sl, ny_rep, ny_cpu_rep, pw_cpu;
+@@ -462,6 +463,18 @@ static uint32_t gw_spin_max(void) {
+         mach_timebase_info_data_t tb; mach_timebase_info(&tb); s = tb.numer ? (int64_t)((uint64_t)us * 1000 * tb.denom / tb.numer) : 0; atomic_store_explicit(&v, s, memory_order_relaxed); }
+     return (uint32_t)s;
+ }
++static int rb_yield_hot(uint64_t now);
++static int rb_adapt_spin_on(void) {
++    static _Atomic int v = -1;
++    int cur = atomic_load_explicit(&v, memory_order_relaxed);
++    if (cur < 0) {
++        const char *e = getenv("S2A_RB_ADAPT_SPIN");
++        const char *custom = getenv("S2A_RB_WAIT_SPIN");
++        cur = (custom && *custom) ? 0 : !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, cur, memory_order_relaxed);
++    }
++    return cur;
++}
+ #else
+ static void wq_flush(void) {}
+ #endif
+@@ -693,7 +706,11 @@ static int64_t block_u(thr_t *t, int kind, int64_t ns, int *unlocked) {
+     if (ns < 0 && rb_gw_on()) {
+         t->rb_latency_take=rb_latency_on() && !(t->rb_latency_seq++ & 63); t->rb_latency_signal_ns=0;
+         uint32_t bud = 0, mx = kind == 1 || kind == 3 ? gw_spin_max() : 0; int probe = 0;
+-        if (mx) { if (!t->sp_init) { t->sp_init = 1; t->sp_bud = mx; }
++        int adapt_spin = mx && rb_adapt_spin_on();
++        if (adapt_spin) {
++            bud = rb_guest_spin_budget(&t->rb_gspin, 1, mx, rb_yield_hot((uint64_t)now_mono_ns()));
++            if (!bud) rb_guest_spin_skipped(&t->rb_gspin);
++        } else if (mx) { if (!t->sp_init) { t->sp_init = 1; t->sp_bud = mx; }
+             bud = t->sp_bud > mx ? mx : t->sp_bud;
+             if (!bud && ++t->sp_skip >= 16) {
+                 int sparse = !t->is_main && !rb_frame_role && t->prio >= 44 &&
+@@ -716,9 +733,13 @@ static int64_t block_u(thr_t *t, int kind, int64_t ns, int *unlocked) {
+ #endif
+             }
+             int two = 2; if (!hit && !atomic_compare_exchange_strong(&t->uw, &two, 1)) hit = 1;
+-            t->sp_bud = hit ? (bud * 2 < mx ? bud * 2 : mx) : probe ? 0 : bud / 2; GW_INC(t, hit ? 1 : 2);
+-            if (hit) t->rb_sp_interval = 0;
+-            else if (probe == 2) t->rb_sp_interval = t->rb_sp_interval ? 64 : 32;
++            if (adapt_spin) { rb_guest_spin_note(&t->rb_gspin, hit); }
++            else {
++                t->sp_bud = hit ? (bud * 2 < mx ? bud * 2 : mx) : probe ? 0 : bud / 2;
++                if (hit) t->rb_sp_interval = 0;
++                else if (probe == 2) t->rb_sp_interval = t->rb_sp_interval ? 64 : 32;
++            }
++            GW_INC(t, hit ? 1 : 2);
+         }
+         int err = 0;
+         while (!__atomic_load_n(&t->woke, __ATOMIC_ACQUIRE)) {

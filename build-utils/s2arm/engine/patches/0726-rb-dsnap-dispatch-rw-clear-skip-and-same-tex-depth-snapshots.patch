@@ -1,0 +1,374 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 9b97fcc..9cb5377 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -26253,6 +26253,14 @@ static uint64_t g_rb_dsw[RB_DSW_N];
+ //   S2A_RB_DSNAP_DISPATCH=0: every dispatch makes every copy stale before it runs, as before
+ static _Atomic int g_rb_dsnap_disp_option; static int g_rb_dsnap_disp_pending; static uint64_t g_rb_dsnap_disp_all, g_rb_dsnap_disp_kept, g_rb_dsnap_disp_unknown;
+ static int rb_dsnap_dispatch_on(void) { return rb_pacing_setting(&g_rb_dsnap_disp_option, "S2A_RB_DSNAP_DISPATCH"); }
++// RewindBox (S2A_RB_DSNAP_DISPATCH_RW / S2A_RB_DSNAP_CLEAR_SKIP / S2A_RB_DSNAP_SAME_TEX):
++//   rw-aware compute dispatch write tracking (read-only GMEM/SBUFP/SBUFU/IMG/IMGU, writable SBUFU/IMGA,
++//   size==0 pool-tail resolution, exact 4-byte first_store, tensor_standin exact output invalidation),
++//   skipping stale on conditionally-dropped OP_CLEAR_DS (g_rc_skip), and validated same-texture reuse across serials.
++static _Atomic int g_rb_dsnap_disp_rw_option, g_rb_dsnap_clear_skip_option, g_rb_dsnap_same_tex_option;
++static uint64_t g_rb_dsnap_disp_ro_gmem, g_rb_dsnap_disp_tensor, g_rb_dsnap_clear_skipped, g_rb_dsnap_same_tex_hits;
++static int rb_dsnap_dispatch_rw_on(void) { return !rb_dsnap_strict() && rb_pacing_setting(&g_rb_dsnap_disp_rw_option, "S2A_RB_DSNAP_DISPATCH_RW"); }
++static int rb_dsnap_clear_skip_on(void) { return !rb_dsnap_strict() && rb_pacing_setting(&g_rb_dsnap_clear_skip_option, "S2A_RB_DSNAP_CLEAR_SKIP"); }
+ // RewindBox (patch 0670): a depth copy lands the lazy clears and the depth / stencil clear waiting for the pass about to open, not that pass's colour clears
+ //   (rb_dsnap_rule.h rb_dsnap_copy_lands_clears, where the device figures are). kept: copies encoded with such colour clears left waiting (submit thread; read by
+ //   the 300-frame line). Not measured on a device. S2A_RB_DSNAP_SETTLE=0: every waiting clear lands in a pass of its own before the copy, as before
+@@ -26280,16 +26288,17 @@ static int rb_dsnap_colour_read(NvProg *pr, unsigned cm) {   // 1: a binding may
+ _Static_assert((int)RB_DSNAP_K_CBUF == (int)NVN_RB_CBUF && (int)RB_DSNAP_K_SAMP == (int)NVN_RB_SAMP && (int)RB_DSNAP_K_TEX == (int)NVN_RB_TEX && (int)RB_DSNAP_K_IMG == (int)NVN_RB_IMG &&
+                (int)RB_DSNAP_K_TBUF == (int)NVN_RB_TBUF && (int)RB_DSNAP_K_SBUFP == (int)NVN_RB_SBUFP && (int)RB_DSNAP_K_SUPPORT == (int)NVN_RB_SUPPORT && (int)RB_DSNAP_K_C1 == (int)NVN_RB_C1 &&
+                (int)RB_DSNAP_K_DRV0 == (int)NVN_RB_DRV0 && (int)RB_DSNAP_K_DRV2 == (int)NVN_RB_DRV2 && (int)RB_DSNAP_K_SAMPT == (int)NVN_RB_SAMPT && (int)RB_DSNAP_K_UBOP == (int)NVN_RB_UBOP &&
+-               (int)RB_DSNAP_K_TEXU == (int)NVN_RB_TEXU && (int)RB_DSNAP_K_SAMPU == (int)NVN_RB_SAMPU && (int)RB_DSNAP_K_SAMPI == (int)NVN_RB_SAMPI && (int)RB_DSNAP_K_TEXD == (int)NVN_RB_TEXD &&
+-               (int)RB_DSNAP_K_SAMPD == (int)NVN_RB_SAMPD && (int)RB_DSNAP_K_TEXA == (int)NVN_RB_TEXA && (int)RB_DSNAP_K_SAMPA == (int)NVN_RB_SAMPA && (int)RB_DSNAP_K_UVX == (int)NVN_RB_UVX &&
+-               (int)RB_DSNAP_K_LB == (int)NVN_RB_LB && (int)RB_DSNAP_K_UBOLEN == (int)NVN_RB_UBOLEN && (int)RB_DSNAP_K_SBSZ == (int)NVN_RB_SBSZ && (int)RB_DSNAP_K_PUSH == (int)NVN_RB_PUSH &&
+-               (int)RB_DSNAP_K_TBUFU == (int)NVN_RB_TBUFU && (int)RB_DSNAP_K_IMGU == (int)NVN_RB_IMGU && (int)RB_DSNAP_K_TEXP == (int)NVN_RB_TEXP && (int)RB_DSNAP_K_SAMPP == (int)NVN_RB_SAMPP,
++               (int)RB_DSNAP_K_TEXU == (int)NVN_RB_TEXU && (int)RB_DSNAP_K_SAMPU == (int)NVN_RB_SAMPU && (int)RB_DSNAP_K_SAMPI == (int)NVN_RB_SAMPI && (int)RB_DSNAP_K_SBUFU == (int)NVN_RB_SBUFU &&
++               (int)RB_DSNAP_K_TEXD == (int)NVN_RB_TEXD && (int)RB_DSNAP_K_SAMPD == (int)NVN_RB_SAMPD && (int)RB_DSNAP_K_IMGA == (int)NVN_RB_IMGA && (int)RB_DSNAP_K_TEXA == (int)NVN_RB_TEXA &&
++               (int)RB_DSNAP_K_SAMPA == (int)NVN_RB_SAMPA && (int)RB_DSNAP_K_UVX == (int)NVN_RB_UVX && (int)RB_DSNAP_K_LB == (int)NVN_RB_LB && (int)RB_DSNAP_K_UBOLEN == (int)NVN_RB_UBOLEN &&
++               (int)RB_DSNAP_K_SBSZ == (int)NVN_RB_SBSZ && (int)RB_DSNAP_K_PUSH == (int)NVN_RB_PUSH && (int)RB_DSNAP_K_TBUFU == (int)NVN_RB_TBUFU && (int)RB_DSNAP_K_IMGU == (int)NVN_RB_IMGU &&
++               (int)RB_DSNAP_K_GMEM == (int)NVN_RB_GMEM && (int)RB_DSNAP_K_GMEML == (int)NVN_RB_GMEML && (int)RB_DSNAP_K_TEXP == (int)NVN_RB_TEXP && (int)RB_DSNAP_K_SAMPP == (int)NVN_RB_SAMPP,
+                "rb_dsnap_rule.h binding kinds");
+ static int rb_dsnap_why_on(void) { return rb_pacing_setting(&g_rb_dsnap_why_option, "S2A_RB_DSNAP_WHY"); }
+ static void rb_dsnap_why_line(uint64_t frame) {   // every 300 frames, from fb_report (presenting thread, as the g_fb_* counts beside it); the counts only grow
+     static uint64_t w0[RB_DSW_N];
+-    static uint64_t k0, km0, ks0;   // RewindBox (patches 0655, 0656, 0657)
+-    static uint64_t da0, dk0, du0;   // RewindBox (patch 0662)
++    static uint64_t k0, km0, ks0, st0, cs0;   // RewindBox (patches 0655, 0656, 0657 + same_tex / clear_skip)
++    static uint64_t da0, dk0, du0, drg0, dt0;   // RewindBox (patch 0662 + rw/tensor)
+     static uint64_t sk0, sr0;   // RewindBox (patch 0670)
+     if (rb_dsnap_why_on() && (g_rb_dsnap_settle_kept != sk0 || g_rb_dsnap_settle_read != sr0))
+         MLOG("[rb-dsnap-settle] frame=%llu depth copies encoded with the next pass's colour clears left waiting=%llu, landed as a binding may read them=%llu (S2A_RB_DSNAP_SETTLE; patch 0670)", (unsigned long long)frame,
+@@ -26301,21 +26310,22 @@ static void rb_dsnap_why_line(uint64_t frame) {   // every 300 frames, from fb_r
+              (unsigned long long)frame, (unsigned long long)(g_rb_dsnap_wait_keep - wp0), (unsigned long long)(g_rb_dsnap_wait_kept - wk0), (unsigned long long)(g_rb_dsnap_wait_stale - ws0));
+     wp0 = g_rb_dsnap_wait_keep; wk0 = g_rb_dsnap_wait_kept; ws0 = g_rb_dsnap_wait_stale;
+     if (rb_dsnap_why_on() && g_rb_dsnap_disp_all != da0)
+-        MLOG("[rb-dsnap-dispatch] frame=%llu dispatches with a copy valid=%llu left_a_copy_valid=%llu not_listed=%llu (S2A_RB_DSNAP_DISPATCH; patch 0662)", (unsigned long long)frame,
+-             (unsigned long long)(g_rb_dsnap_disp_all - da0), (unsigned long long)(g_rb_dsnap_disp_kept - dk0), (unsigned long long)(g_rb_dsnap_disp_unknown - du0));
+-    da0 = g_rb_dsnap_disp_all; dk0 = g_rb_dsnap_disp_kept; du0 = g_rb_dsnap_disp_unknown;
+-    if (rb_dsnap_why_on() && !(!memcmp(w0, g_rb_dsw, sizeof w0) && g_rb_dsnap_kept_submit == k0 && g_rb_dsnap_kept_moves == km0 && g_rb_dsnap_kept_slots == ks0)) {
++        MLOG("[rb-dsnap-dispatch] frame=%llu dispatches with a copy valid=%llu left_a_copy_valid=%llu not_listed=%llu ro_gmem=%llu tensor_kept=%llu (S2A_RB_DSNAP_DISPATCH; patch 0662)", (unsigned long long)frame,
++             (unsigned long long)(g_rb_dsnap_disp_all - da0), (unsigned long long)(g_rb_dsnap_disp_kept - dk0), (unsigned long long)(g_rb_dsnap_disp_unknown - du0),
++             (unsigned long long)(g_rb_dsnap_disp_ro_gmem - drg0), (unsigned long long)(g_rb_dsnap_disp_tensor - dt0));
++    da0 = g_rb_dsnap_disp_all; dk0 = g_rb_dsnap_disp_kept; du0 = g_rb_dsnap_disp_unknown; drg0 = g_rb_dsnap_disp_ro_gmem; dt0 = g_rb_dsnap_disp_tensor;
++    if (rb_dsnap_why_on() && !(!memcmp(w0, g_rb_dsw, sizeof w0) && g_rb_dsnap_kept_submit == k0 && g_rb_dsnap_kept_moves == km0 && g_rb_dsnap_kept_slots == ks0 && g_rb_dsnap_same_tex_hits == st0 && g_rb_dsnap_clear_skipped == cs0)) {
+     uint64_t d[RB_DSW_N]; for (int i = 0; i < RB_DSW_N; i++) d[i] = g_rb_dsw[i] - w0[i];
+     MLOG("[rb-dsnap-why] frame=%llu depth_copies: cold=%llu evicted=%llu submission=%llu table_moves=%llu draw_write=%llu dispatch=%llu wait=%llu clear=%llu copy=%llu "
+-         "colour_target=%llu storage=%llu other=%llu out_of_band=%llu aged=%llu; reads of an earlier submission's copy=%llu, of a copy kept across other serials' moves=%llu, of a slot a two-slot cache had lost=%llu",
++         "colour_target=%llu storage=%llu other=%llu out_of_band=%llu aged=%llu; reads of an earlier submission's copy=%llu, of a copy kept across other serials' moves=%llu, of a slot a two-slot cache had lost=%llu, same_tex_reused=%llu, cond_clear_skipped=%llu",
+          (unsigned long long)frame, (unsigned long long)d[RB_DSW_COLD], (unsigned long long)d[RB_DSW_EVICTED], (unsigned long long)d[RB_DSW_SUBMIT],
+          (unsigned long long)d[RB_DSW_MOVES], (unsigned long long)d[RB_DSW_DRAW], (unsigned long long)d[RB_DSW_DISPATCH], (unsigned long long)d[RB_DSW_WAIT],
+          (unsigned long long)d[RB_DSW_CLEAR], (unsigned long long)d[RB_DSW_COPY], (unsigned long long)d[RB_DSW_SET_RT], (unsigned long long)d[RB_DSW_STORAGE],
+          (unsigned long long)d[RB_DSW_OTHER], (unsigned long long)d[RB_DSW_OOB],
+          (unsigned long long)d[RB_DSW_AGE], (unsigned long long)(g_rb_dsnap_kept_submit - k0), (unsigned long long)(g_rb_dsnap_kept_moves - km0),
+-         (unsigned long long)(g_rb_dsnap_kept_slots - ks0));
++         (unsigned long long)(g_rb_dsnap_kept_slots - ks0), (unsigned long long)(g_rb_dsnap_same_tex_hits - st0), (unsigned long long)(g_rb_dsnap_clear_skipped - cs0));
+     }
+-    memcpy(w0, g_rb_dsw, sizeof w0); k0 = g_rb_dsnap_kept_submit; km0 = g_rb_dsnap_kept_moves; ks0 = g_rb_dsnap_kept_slots;   // the bases follow the counts while the line is off too (the option is read again each session)
++    memcpy(w0, g_rb_dsw, sizeof w0); k0 = g_rb_dsnap_kept_submit; km0 = g_rb_dsnap_kept_moves; ks0 = g_rb_dsnap_kept_slots; st0 = g_rb_dsnap_same_tex_hits; cs0 = g_rb_dsnap_clear_skipped;   // the bases follow the counts while the line is off too (the option is read again each session)
+ }
+ static unsigned dsnap_bits(void) {   // two bits a slot: depth valid, stencil valid
+     unsigned b = 0;
+@@ -26552,6 +26562,8 @@ static void rb_reuse_session_reset(void) {
+     atomic_store(&g_rb_dsnap_wide_option, 0);   // RewindBox (patch 0657)
+     atomic_store(&g_rb_dsnap_why_option, 0);
+     atomic_store(&g_rb_dsnap_disp_option, 0); g_rb_dsnap_disp_pending = 0;   // RewindBox (patch 0662)
++    atomic_store(&g_rb_dsnap_settle_option, 0);   // RewindBox (patch 0670)
++    atomic_store(&g_rb_dsnap_disp_rw_option, 0); atomic_store(&g_rb_dsnap_clear_skip_option, 0); atomic_store(&g_rb_dsnap_same_tex_option, 0);
+     atomic_store(&g_rb_dsnap_wait_option, 0);   // RewindBox (patch 0690)
+     atomic_store(&g_rb_snap_why_option, 0);   // RewindBox (patch 0691)
+     rb_fit_snap_reset();   // RewindBox (patch 0424)
+@@ -26578,6 +26590,9 @@ static int rb_dsnap_keep_submit_on(void) {   // RewindBox (patch 0655): the cond
+     return !rb_dsnap_strict() && !tbdr_on() && snap_pool_on() && snap_share_on() && rb_pacing_setting(&g_rb_tess_dsnap, "S2A_RB_TESS_DSNAP_STALE") &&
+            !atomic_load_explicit(&g_rb_dsnap_gl_depth, memory_order_acquire) && rb_pacing_setting(&g_rb_dsnap_keep_option, "S2A_RB_DSNAP_KEEP_SUBMIT");
+ }
++static int rb_dsnap_same_tex_on(void) {
++    return rb_dsnap_keep_submit_on() && rb_pacing_setting(&g_rb_dsnap_same_tex_option, "S2A_RB_DSNAP_SAME_TEX");
++}
+ static void rb_dsnap_tess_writes(void) {
+     if (!rb_pacing_setting(&g_rb_tess_dsnap, "S2A_RB_TESS_DSNAP_STALE")) return;
+     dsnap_flush_after();
+@@ -26782,7 +26797,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+             int dslot = rb_dsnap_cache_find(g_dsnap.m, ser, (uintptr_t)(__bridge const void *)base,
+                                                   (uint32_t)tl, (uint32_t)ts, (uint32_t)nl,
+                                                   want_st, cur_ser_mut, ++g_dsnap.tick);
+-            int rb_kept_moves = 0;   // RewindBox (patch 0656): counted when the copy is read
++            int rb_kept_moves = 0, rb_same_tex_hit = 0;   // RewindBox (patch 0656 + S2A_RB_DSNAP_SAME_TEX): counted when the copy is read
+             if (dslot < 0 && rb_dsnap_scoped_on()) {   // RewindBox (patch 0656): a slot of this key that only the serial tables' generation made a miss
+                 for (int i = 0; i < RB_DSNAP_SLOTS && dslot < 0; i++) { rb_dsnap_slot *m = &g_dsnap.m[i];
+                     if (!g_dsnap.snap[i] || m->ser != ser || m->base != (uintptr_t)(__bridge const void *)base || m->tl != (uint32_t)tl || m->ts != (uint32_t)ts ||
+@@ -26794,6 +26809,30 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+                     dslot = i; rb_kept_moves = 1;
+                 }
+             }
++            if (dslot < 0 && rb_dsnap_same_tex_on() && R.rt.depth) {   // RewindBox (S2A_RB_DSNAP_SAME_TEX): validated same-texture snapshot reuse across recreated NVNtexture serials
++                const uint64_t lo = R.rt.depth->mem && R.rt.depth->L.size ? (uint64_t)(uintptr_t)R.rt.depth->mem : 0;
++                const uint64_t hi = lo ? lo + R.rt.depth->L.size : 0;
++                const int moving = R.rt.depth->pool && (nvn_sparse_pool(R.rt.depth->pool) || (R.rt.depth->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL));
++                const uint64_t oob_now = atomic_load_explicit(&g_rb_tex_oob, memory_order_acquire);
++                const int err_ok = atomic_load_explicit(&g_commit_error_n, memory_order_relaxed) == g_dsnap_errs;
++                if (!moving && err_ok && lo && hi > lo) {
++                    for (int i = 0; i < RB_DSNAP_SLOTS && dslot < 0; i++) { rb_dsnap_slot *m = &g_dsnap.m[i];
++                        if (!g_dsnap.snap[i] || g_dsnap_base[i] != base || g_dsnap_oob[i] != oob_now) continue;
++                        if (!rb_dsnap_same_texture_match(m, ser, (uintptr_t)(__bridge const void *)base,
++                                                         (uint32_t)tl, (uint32_t)ts, (uint32_t)nl, want_st, lo, hi)) continue;
++                        if (m->ser_mut != cur_ser_mut) {
++                            if (!rb_dsnap_scoped_on() || !g_dsnap_add[i]) continue;
++                            uint64_t gen, add, loc, bucket; rb_dsnap_counts(m->ser, &gen, &add, &loc, &bucket);
++                            const int moves = rb_vs_moves(gen, add, loc, bucket, g_dsnap_gen[i], g_dsnap_add[i], g_dsnap_loc[i]);
++                            if (moves != RB_VS_SAME && moves != RB_VS_ADDS && moves != RB_VS_SCOPED) continue;
++                            m->ser_mut = gen - add; g_dsnap_gen[i] = gen; g_dsnap_add[i] = add; g_dsnap_loc[i] = loc;
++                            rb_kept_moves = 1;
++                        }
++                        m->tick = g_dsnap.tick;
++                        dslot = i; rb_same_tex_hit = 1;
++                    }
++                }
++            }
+             if (dslot >= 0 && g_dsnap_sub[dslot] != g_sub_serial) {   // RewindBox (patch 0655): a copy an earlier piece made (a copy made in this one is checked as before):
+                 //   a depth texture written outside the replay since, a sparse or virtual depth, not the texture the copy holds, or the rule off since
+                 const int moving = R.rt.depth->pool && (nvn_sparse_pool(R.rt.depth->pool) || (R.rt.depth->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL));
+@@ -26840,6 +26879,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+                     g_fb_src[g_fb_n] = t; g_fb_use[g_fb_n] = use; g_fb_rid[g_fb_n] = use.gpuResourceID._impl; g_fb_n++; g_fb_hits++; g_fb_depth_reuse++;
+                     if (g_dsnap_sub[dslot] != g_sub_serial) g_rb_dsnap_kept_submit++;   // RewindBox (patch 0655): a copy an earlier submission made, read again
+                     if (rb_kept_moves) g_rb_dsnap_kept_moves++;   // RewindBox (patch 0656): a copy kept across other serials' moves, read
++                    if (rb_same_tex_hit) g_rb_dsnap_same_tex_hits++;
+                     { int newer = 0; for (int i = 0; i < RB_DSNAP_SLOTS; i++) newer += i != dslot && (g_dsnap.m[i].depth_valid || g_dsnap.m[i].stencil_valid) && rb_ticks[i] > rb_ticks[dslot];
+                       if (newer >= 2) g_rb_dsnap_kept_slots++; }   // RewindBox (patch 0657): two others used since: gone from a two-slot cache
+                     continue;
+@@ -29671,40 +29711,95 @@ static void rb_dsnap_dispatch_writes(NvShader *cs) {
+     dsnap_flush_after();   // a depth or stencil write noted by the draw before comes first, under its own reason
+     const unsigned before = dsnap_bits();
+     if (!before) return;   // no copy is valid
++    const int precise = rb_dsnap_dispatch_rw_on();
+     rb_dsnap_write w[RB_DSNAP_WRITES]; int n = 0, unknown = !cs || cs->builtin || rb_dsnap_strict();
++    uint64_t sz0_addr[RB_DSNAP_WRITES]; int ns0 = 0;
++    int sbufu_idx[RB_DSNAP_WRITES]; int nsu = 0;
++    int had_ro_gmem = 0;
+     if (!unknown) {
+         pthread_mutex_lock(&g_rmu);
+         for (int i = 0; i < cs->rf.nb && !unknown; i++) { const nvn_rbind *b = &cs->rf.b[i];
+-            const int cls = rb_dsnap_bind_class(b->kind);
+-            if (cls == RB_DSNAP_BIND_READ) continue;
+-            if (n >= RB_DSNAP_WRITES) { unknown = 1; break; }
++            const int cls = rb_dsnap_bind_class_rw(b->kind, b->rw || b->atomic_image, precise);
++            if (cls == RB_DSNAP_BIND_READ) { if (b->kind == NVN_RB_GMEM) had_ro_gmem = 1; continue; }
++            if (n + ns0 + nsu >= RB_DSNAP_WRITES) { unknown = 1; break; }
+             if (cls == RB_DSNAP_BIND_IMAGE && (b->kind == NVN_RB_IMGU || b->reg < 32)) {
+                 const int tid = img_tid(b, 5);
+                 if (tid < 0 || tid >= g_ntreg || !g_treg[tid].ok) continue;
+                 const tex_t *t = &g_treg[tid].t;
+                 if (!t->serial || !t->L.size) { unknown = 1; break; }
+                 w[n].ser = t->serial; w[n].lo = t->mem ? (uint64_t)(uintptr_t)t->mem : 0; w[n].size = t->L.size; n++;
++            } else if (cls == RB_DSNAP_BIND_IMGA && b->reg < 32) {
++                const int tid = (int)(S.img[5][b->reg] & 0xfffff);
++                if (tid <= 0 || tid >= g_ntreg || !g_treg[tid].ok) continue;
++                const tex_t *t = &g_treg[tid].t;
++                const int linear = t->d.target == 10 || (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET));
++                if (!linear) continue;   // encode_args binds dummy_buf_gpu() for non-linear image atomics
++                if (!t->serial || !t->mem || !t->L.size) { unknown = 1; break; }
++                w[n].ser = t->serial; w[n].lo = (uint64_t)(uintptr_t)t->mem; w[n].size = t->L.size; n++;
+             } else if ((cls == RB_DSNAP_BIND_STORAGE || cls == RB_DSNAP_BIND_UNIFORM) && b->reg < 16) {
+                 const p_bind_buf *u = cls == RB_DSNAP_BIND_UNIFORM ? &S.ubo[5][b->reg] : &S.ssbo[5][b->reg];
+                 if (!u->addr) continue;   // nothing bound to the slot
+-                if (!u->size) { unknown = 1; break; }
+-                w[n].ser = 0; w[n].lo = (uint64_t)u->addr; w[n].size = (uint64_t)u->size; n++;
++                if (u->size) { w[n].ser = 0; w[n].lo = (uint64_t)u->addr; w[n].size = (uint64_t)u->size; n++; }
++                else if (precise) { sz0_addr[ns0++] = (uint64_t)u->addr; }
++                else { unknown = 1; break; }
++            } else if (cls == RB_DSNAP_BIND_SBUFU && b->reg < 16) {
++                sbufu_idx[nsu++] = i;
+             } else unknown = 1;
+         }
+         pthread_mutex_unlock(&g_rmu);
++        for (int k = 0; k < ns0 && !unknown; k++) {
++            void *mb; uint64_t mo, gpu, avail = 0;
++            const uint64_t addr = nvn_ga2ca_inline(sz0_addr[k]);
++            if (!addr || !gpu_addr_avail(addr, 1, &mb, &mo, &gpu, &avail) || !avail || n >= RB_DSNAP_WRITES) { unknown = 1; break; }
++            w[n].ser = 0; w[n].lo = addr; w[n].size = avail; n++;
++        }
++        for (int k = 0; k < nsu && !unknown; k++) {
++            const nvn_rbind *b = &cs->rf.b[sbufu_idx[k]];
++            uint64_t addr = 0; ubo_read(5, b->reg, b->off, 8, &addr); addr = nvn_ga2ca(addr);
++            if (!addr) continue;   // encode_args binds dummy_buf_gpu()
++            void *mb; uint64_t mo, gpu, avail = 0;
++            if (!gpu_addr_avail(addr, 1, &mb, &mo, &gpu, &avail) || !avail || n >= RB_DSNAP_WRITES) { unknown = 1; break; }
++            w[n].ser = 0; w[n].lo = addr; w[n].size = avail; n++;
++        }
+         for (int i = 0; i < cs->rf.nfirst && !unknown; i++) {   // the first-invocation stores dispatch() makes itself, into the storage slot whether or not a binding names it
+             const unsigned reg = cs->rf.first[i].reg;
+-            if (reg >= 16 || n >= RB_DSNAP_WRITES) { unknown = 1; break; }
++            if (reg >= 16) { unknown = 1; break; }
+             const p_bind_buf *u = &S.ssbo[5][reg];
+-            if (!u->addr) continue;
+-            if (!u->size) { unknown = 1; break; }
+-            w[n].ser = 0; w[n].lo = (uint64_t)u->addr; w[n].size = (uint64_t)u->size; n++;
++            if (precise) {
++                rb_dsnap_write fw;
++                const int fr = rb_dsnap_first_store_write((uint64_t)u->addr, (uint64_t)u->size, (uint32_t)cs->rf.first[i].word, &fw);
++                if (fr < 0 || (fr > 0 && n >= RB_DSNAP_WRITES)) { unknown = 1; break; }
++                if (fr > 0) w[n++] = fw;
++            } else {
++                if (n >= RB_DSNAP_WRITES) { unknown = 1; break; }
++                if (!u->addr) continue;
++                if (!u->size) { unknown = 1; break; }
++                w[n].ser = 0; w[n].lo = (uint64_t)u->addr; w[n].size = (uint64_t)u->size; n++;
++            }
+         }
+     }
+     g_rb_dsnap_disp_all++; g_rb_dsnap_disp_unknown += (uint64_t)(unknown != 0);
++    if (!unknown && had_ro_gmem) g_rb_dsnap_disp_ro_gmem++;
+     if (rb_dsnap_cache_stale_dispatch(g_dsnap.m, w, n, unknown)) g_rb_dsnap_disp_kept++;
+     dsnap_note(before, RB_DSW_DISPATCH);
+ }
++// RewindBox (S2A_RB_DSNAP_DISPATCH_RW): tensor-core stand-in dispatches return before rb_dsnap_dispatch_writes.
++//   Hidden layers (out_tex == NULL) execute no GPU writes at all; exit layers write only out_tex (colour upscale).
++static void rb_dsnap_dispatch_tensor(const tex_t *out_tex) {
++    if (!g_rb_dsnap_disp_pending || !rb_dsnap_dispatch_rw_on()) return;
++    g_rb_dsnap_disp_pending = 0;
++    dsnap_flush_after();
++    const unsigned before = dsnap_bits();
++    if (!before) return;
++    rb_dsnap_write w; int n = 0, unknown = 0;
++    if (out_tex) {
++        if (!out_tex->serial || !out_tex->L.size) unknown = 1;
++        else { w.ser = out_tex->serial; w.lo = out_tex->mem ? (uint64_t)(uintptr_t)out_tex->mem : 0; w.size = out_tex->L.size; n = 1; }
++    }
++    g_rb_dsnap_disp_all++; g_rb_dsnap_disp_unknown += (uint64_t)(unknown != 0);
++    if (rb_dsnap_cache_stale_dispatch(g_dsnap.m, n ? &w : NULL, n, unknown)) { g_rb_dsnap_disp_kept++; g_rb_dsnap_disp_tensor++; }
++    dsnap_note(before, RB_DSW_DISPATCH);
++}
+ static void tensor_standin(NvShader *cs);   // nvn_tensor.inc
+ static void dispatch(const p_dispatch *dp) {
+     int descriptor_scope __attribute__((cleanup(rs_descriptor_scope_end))) = rs_descriptor_scope_begin();
+@@ -29721,7 +29816,7 @@ static void dispatch(const p_dispatch *dp) {
+     NvShader *cs = prog_get(S.cprog)->sh[5];
+     if (!cs) { RED_ONCE(28, "the dispatched program has no compute shader (or it is not mapped)"); return; }
+     FSIG(fc_->disp++; fc_->hash = (fc_->hash ^ fsig_shkey(cs)) * 0x100000001b3ull);   // RewindBox (patch 0059): a dispatch is part of the list
+-    if (cs->tensor == 1) { tensor_standin(cs); return; }   // S2Arm 11-05: the game's own tensor-core upscaling network: not dispatched (nvn_tensor.inc)
++    if (cs->tensor == 1) { tensor_standin(cs); rb_dsnap_dispatch_tensor(NULL); return; }   // S2Arm 11-05: the game's own tensor-core upscaling network: not dispatched (nvn_tensor.inc)
+     g_gmem_disp_all++; if (gmem_uses(cs)) g_gmem_disp++;   // 原始内存池表动态占比（gmem_count_draw）
+     const void *k = (__bridge const void *)cs;
+     int fc = se_want(S.cprog, cs, 5);   // S2Arm #800: this dispatch binds a sampler the GPU cannot reduce natively: the reduction variant (see se_bind)
+@@ -31271,9 +31366,14 @@ void nvn_be_exec(const uint8_t *p) {
+             }
+             case OP_CLEAR_DS: {
+                 const p_clear_ds *c = a;
+-                if (rb_dsnap_strict()) dsnap_stale_why(RB_DSW_CLEAR);
+-                else if (R.rt.depth && (c->depth_mask || (c->stencil_mask & 0xff)))
+-                    dsnap_stale_tex_planes(R.rt.depth, c->depth_mask != 0, (c->stencil_mask & 0xff) != 0);
++                const int clear_skip = rb_dsnap_clear_skip_on();
++                const int clear_strict = rb_dsnap_strict();
++                if (rb_dsnap_clear_ds_stales(clear_skip, clear_strict, g_rc_skip, R.rt.depth != NULL, c->depth_mask != 0, (unsigned)c->stencil_mask)) {
++                    if (clear_strict) dsnap_stale_why(RB_DSW_CLEAR);
++                    else dsnap_stale_tex_planes(R.rt.depth, c->depth_mask != 0, (c->stencil_mask & 0xff) != 0);
++                } else if (g_rc_skip && clear_skip && R.rt.depth && (c->depth_mask || (c->stencil_mask & 0xff))) {
++                    g_rb_dsnap_clear_skipped++;
++                }
+                 if (g_rc_skip) { PD("c %llu depth-stencil clear skipped by conditional rendering", g_stat_pass); fsig_cond_skip(0); break; }   // RewindBox (patch 0064): fsig_cond_skip
+                 if (g_rt_merged) rb_rp_end_at(__func__, __LINE__);
+                 // Load-action clears cannot express a partial rectangle or a
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 8fb2c47..d702471 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -541,6 +541,7 @@ void nvn_be_begin_session(void) {
+     atomic_store(&g_rb_pso_boost_tries,0); atomic_store(&g_rb_pso_boost_ok,0);
+     atomic_store(&g_rb_dispatch_game,-1); g_rb_last_guest_dispatch=0; g_rb_dispatch_bits=0;
+     atomic_store(&g_rb_dispatch_kept,0); atomic_store(&g_rb_dispatch_saved,0);
++    atomic_store(&g_rb_dsnap_disp_rw_option, 0); atomic_store(&g_rb_dsnap_clear_skip_option, 0); atomic_store(&g_rb_dsnap_same_tex_option, 0);
+     atomic_store(&g_rb_gpu_probe_mode,-1); atomic_store(&g_rb_probe_every,-2);
+     atomic_store(&g_rb_probe_last_frame,UINT64_MAX);
+     atomic_store(&g_rb_probe_attempt_ns, 0);
+diff --git a/graphics/nvn/gfx/nvn/nvn_tensor.inc b/graphics/nvn/gfx/nvn/nvn_tensor.inc
+index e2c8392..986e326 100644
+--- a/graphics/nvn/gfx/nvn/nvn_tensor.inc
++++ b/graphics/nvn/gfx/nvn/nvn_tensor.inc
+@@ -186,6 +186,7 @@ static void tensor_standin(NvShader *cs) {
+     zskip_del(to->serial);
+     pkg_gpu_wrote(to, 0, 0, 1, 0, 0, (uint32_t)to->d.width, (uint32_t)to->d.height);
+     if (g_wd > 0) { pthread_mutex_lock(&g_wd_mu); s2a_widen_gpu_wrote((uint32_t)to->serial, (uint32_t)tc->serial); pthread_mutex_unlock(&g_wd_mu); }
++    rb_dsnap_dispatch_tensor(to);   // RewindBox (S2A_RB_DSNAP_DISPATCH_RW): exit layer writes only output texture to
+     rp_flush(); (void)blit(); enc_close_blit();   // 前一侧全屏障（同 dlss_eval）
+     if (in != c) {   // 平方这一遍，之后再一个全屏障，MetalFX 读到写完的临时图
+         if (!tensor_sq_pass(c, in)) { g_tensor_red++; return; }
+diff --git a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+index 3feaab4..650b59a 100644
+--- a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
++++ b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+@@ -249,3 +249,73 @@ static inline int rb_dsnap_same_texture_slot(const rb_dsnap_slot slots[RB_DSNAP_
+     }
+     return -1;
+ }
++
++// RewindBox (S2A_RB_DSNAP_DISPATCH_RW / S2A_RB_DSNAP_CLEAR_SKIP / S2A_RB_DSNAP_SAME_TEX):
++// 1) Precision rw-aware compute dispatch binding classification (keeps patch 0662 rb_dsnap_bind_class intact):
++//    - Read-only GMEM (NVN_RB_GMEM with rw == 0, no NVN_RB_GMEML): Dsh.cs sets gmem_map rw=true iff any
++//      raw Store/Atomic exists, and GlobalToStorage always emits mandatory NVN_RB_GMEML for raw writes.
++//      So GMEM with !rw performs loads only; writable GMEM and any GMEML stay UNKNOWN (never trust speculative gml).
++//    - Read-only IMG / IMGU / SBUFP / SBUFU (!rw): MSL compiler-enforced read-only (access::read / const device).
++//    - Writable SBUFU (rw != 0): resolved via ubo_read + pool tail extent (RB_DSNAP_BIND_SBUFU).
++//    - IMGA (MSL 2.3 image atomics): resolved via S.img[5][reg] linear texture backing (RB_DSNAP_BIND_IMGA).
++//    - UBOP stays RB_DSNAP_BIND_UNIFORM (conservative, as nvn_refl.m does not populate rw on ubo_ptr).
++//    - GEOMETRY and all unknown/future kinds stay RB_DSNAP_BIND_UNKNOWN.
++enum { RB_DSNAP_BIND_IMGA = 5, RB_DSNAP_BIND_SBUFU = 6 };
++enum { RB_DSNAP_K_SBUFU = 16, RB_DSNAP_K_IMGA = 19, RB_DSNAP_K_GMEM = 30, RB_DSNAP_K_GMEML = 31 };
++
++static inline int rb_dsnap_bind_class_rw(unsigned kind, int rw, int precise) {
++    if (!precise) return rb_dsnap_bind_class(kind);
++    switch (kind) {
++    case RB_DSNAP_K_IMG: case RB_DSNAP_K_IMGU:
++        return rw ? RB_DSNAP_BIND_IMAGE : RB_DSNAP_BIND_READ;
++    case RB_DSNAP_K_SBUFP:
++        return rw ? RB_DSNAP_BIND_STORAGE : RB_DSNAP_BIND_READ;
++    case RB_DSNAP_K_UBOP:
++        return RB_DSNAP_BIND_UNIFORM;
++    case RB_DSNAP_K_SBUFU:
++        return rw ? RB_DSNAP_BIND_SBUFU : RB_DSNAP_BIND_READ;
++    case RB_DSNAP_K_IMGA:
++        return RB_DSNAP_BIND_IMGA;
++    case RB_DSNAP_K_GMEM:
++        return rw ? RB_DSNAP_BIND_UNKNOWN : RB_DSNAP_BIND_READ;
++    case RB_DSNAP_K_GMEML:
++        return RB_DSNAP_BIND_UNKNOWN;
++    default:
++        return rb_dsnap_bind_class(kind);
++    }
++}
++
++// Exact 4-byte write extent for a compute shader's first-invocation store (dispatch() mtl_sub_fill).
++// Returns 0 when skipped (unbound or past bound size), 1 with *out set to [addr + 4*word, +4), or -1 on overflow.
++static inline int rb_dsnap_first_store_write(uint64_t addr, uint64_t size, uint32_t word, rb_dsnap_write *out) {
++    if (!addr || !out) return 0;
++    const uint64_t at = 4ull * (uint64_t)word;
++    if (size && (at >= size || size - at < 4ull)) return 0;
++    if (addr > UINT64_MAX - at - 4ull) return -1;
++    out->ser = 0;
++    out->lo = addr + at;
++    out->size = 4ull;
++    return 1;
++}
++
++// 2) Conditional rendering skip for OP_CLEAR_DS (S2A_RB_DSNAP_CLEAR_SKIP):
++//    OP_CLEAR_DS previously invalidated g_dsnap before checking g_rc_skip, spuriously staling depth copies
++//    on conditionally-skipped clears (which never touch depth/stencil).
++static inline int rb_dsnap_clear_ds_stales(int clear_skip_on, int strict, int rc_skip,
++                                           int has_depth, int depth_mask, unsigned stencil_mask) {
++    if (rc_skip && clear_skip_on && !strict) return 0;
++    if (strict) return 1;
++    return has_depth && (depth_mask || (stencil_mask & 0xffu));
++}
++
++// 3) Structural + backing-storage match for same-texture reuse across recreated NVNtexture serials
++//    (S2A_RB_DSNAP_SAME_TEX). Caller additionally validates strong base ownership, OOB depth write counter,
++//    non-sparse/non-virtual pool, zero commit errors, and ser_mut / scoped rb_vs_moves on s->ser.
++static inline int rb_dsnap_same_texture_match(const rb_dsnap_slot *s, uint64_t ser, uintptr_t base,
++                                              uint32_t tl, uint32_t ts, uint32_t nl, int want_st,
++                                              uint64_t lo, uint64_t hi) {
++    if (!s || !base || !lo || hi <= lo) return 0;
++    return (want_st ? s->stencil_valid : s->depth_valid) && s->ser != ser && s->base == base && s->snap != 0 &&
++           s->tl == tl && s->ts == ts && s->nl == nl && s->lo == lo && s->hi == hi;
++}
++

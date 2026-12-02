@@ -1049,3 +1049,56 @@ Données qui débloqueraient la suite :
 - pour les premières utilisations : `[rb-prog-first]` et `[rb-bind-ahead]` sur une session à contenu neuf (compiler dès l'inscription) ; `[rb-xlate-same]` après un changement du traducteur ;
 - pour la mémoire : `S2A_RB_UPLOAD_TRACE=1` (hachage, préparation et encodage CPU des téléversements par image longue) ; les plages invitées que relisent les fils du jeu ; `timed_waits_woken` séparé selon que la minuterie a été livrée ;
 - pour la génération d'images : le coût de l'interpolation par phase (0706) et selon la taille d'entrée, la durée des builds et l'échec éventuel d'un build sur l'appareil, l'aspect d'une image générée après une image non servie, les accrocs d'affichage de 3 rafraîchissements et plus, le délai de réaction du gouverneur d'énergie, les vrais vecteurs DLSS en A/B, le 120 Hz réel sans lien d'affichage, la latence d'entrée.
+
+---
+
+## 9. IPA 867 — boucle d'expériences du 2 décembre (lots 0710-0728)
+
+### 9.1 Observations sur le journal IPA 867 (`host.log`, moteur 0709, Zelda TOTK, 1 327 images)
+
+Session réelle sur iPhone A18 Pro (Metal 4, état thermique `2` / Serious sur toute la capture, 1 327 images) :
+- **Cadence et fluidité** : fenêtres 1–900 en menus/chargement à `56,64–59,80 fps` (GPU p50 `5,92–7,98 ms`, sonde GPU fixe `0,510 ms` à l'image 900) ; bascule en jeu sur la fenêtre 901–1200 à **`18,155 fps`** (temps d'image p50 `34,25 ms`, p95 `147,40 ms`, max `1 290,55 ms` ; soumission+présentation p50 `16,78 ms`, p95 `78,63 ms` ; GPU p50 `28,96 ms`, p95 `62,80 ms`, max `185,51 ms` ; sonde GPU fixe **`0,917 ms`**).
+- **Attentes sur événement CPU (`[rb-evwait]`, image 1200)** : `cpu_event_waits=553`, **`draws_before_the_wait_in_its_command_buffer=0.0`**, `put_on_the_queue_unmet=329`, `released_after_that=327`, **`queue_held_ms=4 849,682 ms`** (max `183,643 ms`), **`released_by[cpu_write]=327/327`** (100 %). Cette mesure répond directement à la question laissée ouverte en § 8.7 : la quasi-totalité de ces attentes arrivent en tête de tampon de commandes sans dessin avant elles, rendant `S2A_RB_EVW_CUT=1` (0699) sans effet et justifiant le garage par file NVN (`0711`).
+- **Mémoire unifiée et résidence** : à l'image 1200, `resident 3 709 MB`, `GPU allocated 7 718 MB`, `headroom 2 946 MB`, `residency set 2 868` ; `4 490` pools NVN (`5 320 MB`) dont **`707` seulement résidents (`826 MB`)** — `3 783` pools (`4 494 MB`) avaient un `MTLBuffer` créé d'office sans jamais être adressés par le GPU (`0714`). `[rb-alloc-frame]` : 3 allocateurs Metal 4 à **`74,2 Mio`** (`77 753 872` octets) après 1 449 rotations (`0715`). `[RB-MEM-CLASS]` image 1327 : `slot_blocks=60 Mio` (`62 914 560` octets, `0724`), `reuse=75,8 / 80,0 Mio` (`0716`).
+- **TBDR, effacements, copies de profondeur et arguments** : `[rb-clear-why]` image 1200 : `taken_or_empty=300`, **`landed_unrelated=695`**, `landed_read_by_the_draw=0`, `landed_bindings_unresolved=0` (`0718`) ; `[rb-dsnap-why]` : `cold=707`, `draw_write=618`, `dispatch=311`, **`clear=215`** ; `[rb-dsnap-dispatch]` : **`not_listed=212`** sur 1 748 (`0726`) ; `[rb-args]` : `reused=79 141`, `partial=879 941`, `full=227 488` dont **`first_in_pass=76 839`** (`0723`) ; `[rb-attach-why]` raison 13 : `6 986` chargements / `6 256 Mio` logiques (`0719`).
+- **Thermique, réveils et verrous** : `7 086` à `9 187` réveils/s (`[能耗]` `0,67–1,47 W` CPU, cœurs P à `1,38 GHz`) ; `[rb-timers]` : `yields=631 939`, `backoff=165 608` (`11 737,9 ms`, 100 % `hot_backoff`), **`sleeps_20us=23 030`** (`0712`, `0727`) ; `[rb-bind-lane]` : `hints=1 026`, `looked=0`, `busy=307` (`0725`) ; `[rb-guest-pages]` : `held=496 314`, `duplicate=15 697`, `refused_heat=3 638`, `file_bytes_advised=0` (`0727`).
+
+### 9.2 Boucle d'expériences (50 itérations) et mesures hôtes
+
+Journal intégral : [`s2arm-867-autoresearch.tsv`](s2arm-867-autoresearch.tsv). Indice composite hôte sur 11 bancs calibrés sur `host.log` IPA 867 (base `0709` = `1 000,000` ; **classe des changements sur l'hôte, ne se lit ni en FPS ni en watts sur iPhone**) :
+- **Progression globale** : `1 000,000` (`I00`, base `0709`) → `319,604` (Vague 1 + Fork-and-Flush R1, `I01`–`I23`) → `317,529` (`I24`–`I28`) → `314,632` (Fork-and-Flush R2 sélection `fork-1`, `I34`–`I38`) → `313,411` (intégration `fork-2`/`fork-3`/`fork-4` + audit, `I40`–`I48`) → **`313,881` (`−686,119`, `I50` final après durcissement de `nvn_hm_hash24` sur les 14 familles adverses)**.
+- **Falsifications et rejets honnêtes** :
+  - `I29` (`crash`, rejeté) : raccourci à une multiplication dans `nvn_hm_hash8` intercepté par `ctrl_b11_hotpaths.c` (`(i+1)<<48`).
+  - `I30` (`crash`, rejeté) : intervalle de sonde trop espacé (`128/64`) dans `rb_guest_spin.h` intercepté par `ctrl_b09_guest_spin.c` (latence de reprise en rafale).
+  - `I31`, `I32` (`discard`, `+1,068` et `+0,487`) : variantes 24 octets de `nvn_hmap.h` ayant dégradé `Ir` sous Callgrind.
+  - `I49` (`discard`, `+0,842`) : première version à deux constantes de `nvn_hm_hash24`, remplacée en `I50` par la version à une constante + rotation (`313,881`, `−0,372` vs `I49`, sonde moyenne max `2,612` sur 14 familles adverses, fusionnable en 1 instruction ARM64 `eor ..., ror #29`).
+
+| Banc | Ce qu'il mesure sur l'hôte | Ratio final (`0728` / `0709`) | Patches associés |
+| --- | --- | ---: | --- |
+| `B01` | Garage des attentes préfixes sur événement CPU (`rb_evwait_park.h`) | `0,0517` | 0711, 0728 |
+| `B02` | Portée locale des alias BC (`rb_view_scope.h`) | `0,0752` | 0710, 0728 |
+| `B03` | Résidence upload dédiée + politique `txr` (`rb_up_residency.h`, `rb_txr_policy.h`) | `0,4177` | 0716, 0717, 0728 |
+| `B04` | Pools NVN paresseux + trim allocateurs + trim upload slots | `0,4124` | 0714, 0715, 0724, 0728 |
+| `B05` | Effacements non aliasés différés + recouvrement homogène `w>0` + tail peek | `0,6833` | 0718, 0719, 0728 |
+| `B06` | Tables bindless SIMD 4×128 bits / pré-test 128 octets L1 + Bloom | `0,1109` | 0720, 0723, 0728 |
+| `B07` | Reconstruction partielle & réutilisation inter-soumissions/passes des blocs d'arguments | `0,8052` | 0723, 0728 |
+| `B08` | Attente de progrès chaude même-LR & sommeils courts | `0,2290` | 0712, 0727, 0728 |
+| `B09` | Spin invité adaptatif EWMA Q8 thermique (`rb_guest_spin.h`) | `0,0580` | 0713, 0728 |
+| `B10` | Suivi des vues à parent + étiquette 31 bits dans `rb_treg_holds.h` | `0,1319` | 0721, 0722 |
+| `B11` | Chemins chauds C (`nvn_hmap.h`, `rb_pool_index.h`, `rb_dsnap_rule.h`) sous Callgrind `Ir` | `0,4310` | 0722, 0726, 0728 |
+
+### 9.3 Relectures adverses indépendantes (A, B, C) et vérifications
+
+Trois relectures indépendantes (`I45`–`I47`) ont audité l'ensemble du diff `0710`–`0727` sans a priori et identifié **8 bloquants, 10 majeurs et 12 mineurs**, tous corrigés et vérifiés dans `0728` (`I48` et `I50`) :
+- **Relecture A (Runtime/Sync/XQueue)** : `rb_sync_fast.h`, `rb_yield_hot_poll.h`, `rb_guest_spin.h`, `rb_bind_lane`, `rb_guest_range` jugés sains ; bloquants/majeurs corrigés : `gfx_enter`/`gfx_leave` autour de `nvn_hle_xq_drain_ready_async`, drainage de `g_rb_xq_wake_q` dans `session_wait_backend`, garde `!g_eva[a].gpu` dans `ev_wait`, chien de garde `g_evw_timeout_ms` sur `RB_XQ_PARK_CPU`, stub non-Apple/Android `nvn_be_xq_drain_ready`, sortie `ETIMEDOUT` de `rb_yield_event_sleep_min`, lecture lock-free `g_yb_hot` sous `G`, déclaration non-Apple de `g_rb_hot_sleep_waits`.
+- **Relecture B (Mémoire/Résidence/Pools)** : `rb_txr_policy.h`, `rb_up_slot_trim`, `rb_pool_seen_any_range` jugés sains ; bloquants/majeurs corrigés : factorisation `API_AVAILABLE` `rb_m4_new_alloc`/`rb_m4_alloc_bytes` (ramène `mtl4_count.sh` de `293` à `288`, `−5` tokens sous `0709`), verrou `g_alloc4_mu` protégeant `g_alloc4[]` contre UAF ARC avec `nvn_be_mem_stat`/`nvn_mem_detail`, compteurs `g_rb_alloc_steady[ALLOC_MAX]` par emplacement, deltas `gmem_map` sans `p->gpu` pré-additionné (corrige le cas multi-fenêtres) avec relâchement de `g_mu` pendant les réessais OOM de `pool_ensure_buf`, verrou `g_rb_up_res_mu` autour des `[g_q4 commit:]`, cache `pool_left_scan` limité au manque de place globale + invalidation dans `defer_drain`, et synchronisation Dekker `seq_cst` de `g_rb_unw_bloom`.
+- **Relecture C (TBDR/Args/Hotpaths)** : `dsh/`, absence d'ID de titre, `nvn_cover.h`, `rb_pass_tail.h`, `rb_dsnap_rule.h`, `rb_treg_holds.h`, `rb_pool_index.h` jugés sains ; bloquants/majeurs corrigés : transtypages `(uint64_t)(uintptr_t)` dans `rb_lc_tex_aliases_rt` (évite `-Wint-conversion` Xcode), gardes `g_nlc` à l'entrée de `fuse_try`/`defer_try`/`tf_draw`/`rp_begin_ex_`, exclusion des pools virtuels et textures linéaires du report `lc_take`, `calloc` sur `s->seen.keys` dans `rb_mem_tables.h:59`, incrément `g_rb_treg_drop_gen` dans `img_fit`/`tex_float_fit`/`tex3d_prepare`, `nvn_hm_hash24` résistant à `(x, 0, -x)` et 13 autres familles adverses, et atomiques pour `g_rb_view_bc_scope_opt`.
+- **Contrôles finaux** : 47/47 tests C S2Arm + 28/28 contrôles tenus à l'écart (x86-64 ASan/UBSan, ARM64 `qemu-aarch64`, Clang Obj-C `-Wall -Wextra -Werror`), compilation ARM64 non-Apple de `thread.c`, application séquentielle des 720 patchs (`0001`–`0728`) sur `6b6a571553f7a687af46e03e2cdbf8ef4d77f335` prouvée **identique octet pour octet** (`dsh/` intact).
+
+### 9.4 Limites et mesures requises sur iPhone A18 Pro (**non mesuré sur appareil**)
+
+Aucune durée, fréquence, consommation (W), mémoire physique (footprint) ni cadence (FPS) n'a été mesurée sur iPhone A18 Pro pour `0710`–`0728`. À vérifier par A/B apparié sur l'appareil (même sauvegarde, même scène, même état thermique) :
+- **Fluidité / synchronisation** : baisse de `[rb-evwait] queue_held_ms` (`4 849,7 ms` en 867) et hausse de `[xqueue] cpu_parks`/`cpu_resumes` avec `cpu_forced=0` (repli : `S2A_RB_EVWAIT_PARK=0`).
+- **Mémoire unifiée** : pools différés dans `memory pools up to frame N` (`S2A_RB_LAZY_POOL_BUF=0`), `allocator_bytes` dans `[rb-alloc-frame]` (`S2A_RB_ALLOC_TRIM=0`), `slot_blocks` dans `[RB-MEM-CLASS]` (`S2A_RB_UP_SLOT_TRIM=0`), `residency commits` (`S2A_RB_UP_RES_SET=0`), et `reuse` (`S2A_RB_TXR_POLICY=0`).
+- **TBDR / GPU / CPU** : `[rb-clear-why] deferred` (`S2A_RB_LC_DEFER_UNRELATED=0`), `[rb-dsnap-dispatch] not_listed` et `[rb-dsnap-why] clear` (`S2A_RB_DSNAP_DISPATCH_RW=0`, `S2A_RB_DSNAP_CLEAR_SKIP=0`, `S2A_RB_DSNAP_SAME_TEX=0`), `[rb-args] first_in_pass` (`S2A_RB_ARGS_EXT=0`, `S2A_RB_ARGS_XSUB=0`), `[rb-attach-why]` raison 13 (`S2A_RB_COVER_HOMOG=0`).
+- **Thermique et réveils** : réveils/s dans `[能耗]`, `[rb-timers] sleeps_20us` et `hot_waits`, `[rb-bind-lane] busy`, `[rb-guest-pages] heat_at_post` (`S2A_RB_HOT_POLL_LR=0`, `S2A_RB_HOT_SLEEP_POLL=0`, `S2A_RB_ADAPT_SPIN=0`, `S2A_RB_SYNC_FAST_SIG=0`, `S2A_RB_BIND_LANE_HEAT_POST=0`, `S2A_RB_GUEST_PAGES_HEAT_POST=0`).

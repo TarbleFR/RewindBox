@@ -1,0 +1,1005 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_geometry.inc b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+index 98dde6d..5171b35 100644
+--- a/graphics/nvn/gfx/nvn/nvn_geometry.inc
++++ b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+@@ -452,9 +452,15 @@ static void mesh_tasks_draw(const p_draw *dw) {
+     draw(&triangle, NULL);
+     g_geo_program = nil; g_mtk.on = 0; g_mtk.ts = g_mtk.ms = nil;
+     // Mesh/task draws write g_vt (shared with vertex stage 0) and g_ot, leaving fragment stage 1 and dynamic render state intact.
+-    g_args_dirty[0] = g_args_dirty[3] = g_args_dirty[4] = 1;
+-    rb_args_mod_mark_other(&g_rb_mod[0]); rb_args_mod_mark_other(&g_rb_mod[3]); rb_args_mod_mark_other(&g_rb_mod[4]);
+-    rb_args_stage_bump_other(&g_rb_stage_gens[0]); rb_args_stage_bump_other(&g_rb_stage_gens[3]); rb_args_stage_bump_other(&g_rb_stage_gens[4]);
++    // Under S2A_RB_ARGS_EXT, stages 3/4 keep their arena argument blocks and slot clocks across mesh draws (bind_args writes g_ot/g_vt on reuse too).
++    g_args_dirty[0] = 1;
++    rb_args_mod_mark_other(&g_rb_mod[0]);
++    rb_args_stage_bump_other(&g_rb_stage_gens[0]);
++    if (!rb_args_ext_on()) {
++        g_args_dirty[3] = g_args_dirty[4] = 1;
++        rb_args_mod_mark_other(&g_rb_mod[3]); rb_args_mod_mark_other(&g_rb_mod[4]);
++        rb_args_stage_bump_other(&g_rb_stage_gens[3]); rb_args_stage_bump_other(&g_rb_stage_gens[4]);
++    }
+     if (g_mtk.miss) { g_mtk_wait++; return; }
+     swrite_note(pr);   // the task / mesh stages' storage writes (draw() saw the pixel stage alone)
+     if (!g_mtk_n++) MLOG("task / mesh: first draw (%s), task %s mesh %s fragment %s, %u workgroups from %u", ind ? "indirect" : "direct", ts ? ts->key : "-", ms->key, pr->sh[1] ? pr->sh[1]->key : "-",
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 58daa0d..88cb407 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2013,6 +2013,9 @@ static id rb_new_main_cb(void) {
+ }
+ static uint64_t g_sub_serial;   // Submission index (used by the parallel precompile's 'predict only once per submission')
+ static uint64_t g_pkg_epoch;   // Packaged-texture check period: a new one at each submission and at each wait on another queue (OP_WAIT_SYNC); see tex_by_id view_ep
++static uint64_t g_rb_pkg_epoch_dirty = UINT64_MAX;   // RewindBox (S2A_RB_ARGS_XSUB): nvn_dirty_now() when g_pkg_epoch began (UINT64_MAX after OP_WAIT_SYNC/reset)
++static uint64_t g_rb_wait_sync_gen;                  // RewindBox (S2A_RB_ARGS_XSUB): bumped on OP_WAIT_SYNC and session reset
++static _Atomic uint64_t g_rb_treg_drop_gen;          // RewindBox (S2A_RB_ARGS_XSUB): bumped whenever any treg/alt/ar/im/vc view is dropped or replaced
+ uint64_t nvn_sparse_gen(void);   // RewindBox (patch 0031): hle_nvn.c (declared again with the sparse pool queries below)
+ static uint64_t g_sub_vgen;   // RewindBox (patch 0031): nvn_sparse_gen when this submission began (pool_seen_scan compares it, so a mapping made during the submission is looked up again in the next one)
+ // Frame scratch generation: bumped when a submission starts (arena_begin) and when a segment of it is handed to the GPU (arena_cut). A cut segment's blocks are reused as soon as
+@@ -2133,7 +2136,7 @@ void nvn_be_sub_begin(void) {
+ #endif
+     rb_fair_sample();
+     rb_audit_sub_begin();   // RewindBox (patch 0322)
+-    g_sub_serial++; g_pkg_epoch++; g_sub_vgen = nvn_sparse_gen(); wd_sub_begin(); g_seg = 0; seg_clk_put(g_sclk); g_sclk = NULL; rc_retire(); g_rc_npend = 0; g_rc_skip = 0;   // RewindBox (patch 0031): g_sub_vgen
++    g_sub_serial++; g_pkg_epoch++; g_rb_pkg_epoch_dirty = nvn_dirty_now(); g_sub_vgen = nvn_sparse_gen(); wd_sub_begin(); g_seg = 0; seg_clk_put(g_sclk); g_sclk = NULL; rc_retire(); g_rc_npend = 0; g_rc_skip = 0;   // RewindBox (patch 0031/S2A_RB_ARGS_XSUB)
+     defer_drain();
+     defer_reset();
+     void treg_sweep_gone(void); treg_sweep_gone();
+@@ -13260,12 +13263,15 @@ static void shmap_load_once(void) {
+     // RewindBox (patch 0325): what a rebuild in part needs of the block below (encode_args_): its bytes in the frame scratch and that scratch's generation, the serial table's
+     //   generation and the check period taken before its walk, the stage it was built for; rb_ab_keeps: 0 not looked at yet, 1 no binding of the shader is kept in a partial rebuild, 2 some are
+     const uint8_t *rb_ab_cpu; uint64_t rb_ab_agen, rb_ab_ser, rb_ab_pkg, rb_ab_mem_gen, rb_ab_pool_gen; uint8_t rb_ab_stage, rb_ab_keeps, rb_ab_had_fb, rb_ab_had_ubd;
++    uint8_t *rb_ab_saved; uint32_t rb_ab_saved_len; uint8_t rb_ab_size_tgt_ok;
++    uint64_t rb_ab_dirty, rb_ab_ep_dirty, rb_ab_drop_gen, rb_ab_wsync;
+     uint64_t rb_ubd_clean_sub, rb_ubd_clean_gen, rb_ubd_clean_bind;
+     uint32_t rb_ubd_clean_seq; uint8_t rb_ubd_clean_stage;
+     uint64_t rb_fb_clean_sub, rb_fb_clean_pass, rb_fb_clean_reg, rb_fb_clean_ser, rb_fb_clean_stage;
+     uint64_t rb_fb_clean_rt[9]; uint8_t rb_fb_clean_valid;
+     rb_args_slot_snap rb_ab_snap;   // RewindBox (patch 0464): per-stage monotonic slot clock snapshot
+     uint64_t rb_ab_ubcap[NVN_UBOLEN_N]; uint16_t rb_ab_ubcap_tight;
++    int32_t rb_ab_size_tgt[4]; const uint8_t *rb_ab_size_cpu;
+     rb_args_masks rb_masks;   // RewindBox (patch 0424): slots read by this shader (masked reuse & per-slot partial rebuild)
+     rb_cont_masks rb_cmasks;  // RewindBox (patch 0425): handle sources read by rb_cont_reads_rt / lc_sampled
+     // The argument buffer encoded last time
+@@ -13280,7 +13286,7 @@ static void shmap_load_once(void) {
+     NSString *rb_msl; id rb_ic_ps[4]; uint64_t rb_ic_mask[4]; uint8_t rb_ic_st[4], rb_bl;   // RewindBox (patch 0073): rb_msl: a compute shader's fallback translation compiled here (shader_build); its image class variants by mask (rb_icls_pick, rb_ic_st SE_* as se_st); rb_bl: 1 + reads textures through handles (rb_sh_bl)
+     uint32_t spill, spill_slot; } @end   // spill: a compute shader's shared memory moved to a device buffer, bytes per threadgroup, bound at spill_slot (dmsh_build.py spill_fix; dispatch)   // vertex: the entry point loaded (by the depth mode); vfn: the same entry of the shadow-input library <key>_bv (vin_fn; state 0 untried, 1 loaded, 2 failed)
+ @implementation NvShader
+-- (void)dealloc { free(rf.c1); free(rf.b); }
++- (void)dealloc { free(rf.c1); free(rf.b); free(rb_ab_saved); }
+ @end
+ // RewindBox (patch 0323): per-shader binding facts (rb_bind_facts.h). IPA 827 (Mario Kart World, iPhone A18 Pro): 1,000 to 2,058 draws a frame in a race at about
+ //   40,000 submit-thread instructions each; every draw walked all the bindings of its stages in tba_prepare, udc_note_draw and swrite_note, and those of its fragment
+@@ -15278,14 +15284,14 @@ static inline MTLTextureType rb_vmeta_tt(__unsafe_unretained id<MTLTexture> t, i
+ static inline MTLPixelFormat rb_vmeta_pf(__unsafe_unretained id<MTLTexture> t, int tid) { return rb_vmeta_rec(t, tid, 0) ? (MTLPixelFormat)g_treg[tid].view_pf : t.pixelFormat; }
+ // Memory pool Finalize: for texture IDs whose registered texture lives on this pool, drop the cached MTLTexture (view or base texture). The cache used to be released only when the ID was registered again,
+ // so a linear texture built directly on a pool kept the whole pool buffer alive (6 to 17 finalized 16 MB pool buffers stayed alive in Engage's title demo). If the ID is still used, the next lookup rebuilds it on the slow path
+-static void treg_drop_ar(treg_t *r) { if (r->ar) { defer_obj_unref((__bridge id)r->ar); CFRelease(r->ar); rb_th_let(&r->ar, &r->ar_of, &r->ar_root); r->ar = r->ar_of = r->ar_root = NULL; r->ar_rid = 0; }   // RewindBox (patch 0684): rb_th_let, here and in the two functions below
+-                                     if (r->im) { defer_obj_unref((__bridge id)r->im); CFRelease(r->im); rb_th_let(&r->im, &r->im_of, &r->im_root); r->im = r->im_of = r->im_root = NULL; r->im_rid = 0; } }   // and the image class view (img_fit)
++static void treg_drop_ar(treg_t *r) { if (r->ar) { atomic_fetch_add_explicit(&g_rb_treg_drop_gen, 1, memory_order_release); defer_obj_unref((__bridge id)r->ar); CFRelease(r->ar); rb_th_let(&r->ar, &r->ar_of, &r->ar_root); r->ar = r->ar_of = r->ar_root = NULL; r->ar_rid = 0; }   // RewindBox (patch 0684): rb_th_let, here and in the two functions below
++                                     if (r->im) { atomic_fetch_add_explicit(&g_rb_treg_drop_gen, 1, memory_order_release); defer_obj_unref((__bridge id)r->im); CFRelease(r->im); rb_th_let(&r->im, &r->im_of, &r->im_root); r->im = r->im_of = r->im_root = NULL; r->im_rid = 0; } }   // and the image class view (img_fit)
+ // RewindBox (patch 0630): alt is a view of the base texture (tex_fit), or a 3D texture of its own holding a copy (alt_copy, tex3d_prepare): the copy is in the residency set and leaves it here
+-static void treg_drop_alt(treg_t *r) { if (r->alt) { if (r->alt_copy) defer_obj_release((__bridge id)r->alt); else defer_obj_unref((__bridge id)r->alt);
++static void treg_drop_alt(treg_t *r) { if (r->alt) { atomic_fetch_add_explicit(&g_rb_treg_drop_gen, 1, memory_order_release); if (r->alt_copy) defer_obj_release((__bridge id)r->alt); else defer_obj_unref((__bridge id)r->alt);
+                                       CFRelease(r->alt); rb_th_let(&r->alt, &r->alt_of, &r->alt_root); r->alt = r->alt_of = r->alt_root = NULL; r->alt_rid = r->alt_made = 0; r->alt_copy = 0; } }
+ static void treg_drop_views(treg_t *r) {   // every view the ID caches (view, alt, ar, im): each retains its base texture
+     if (rb_vmeta_forget(rb_view_meta_on(), r->view, &r->view_tt, &r->view_pf)) rb_vmeta_bump(g_rb_vmeta, RB_VMETA_DROP);   // RewindBox (patch 0352): the view's type and format go with it
+-    if (r->view) { defer_obj_unref((__bridge id)r->view); CFRelease(r->view); rb_th_let(&r->view, &r->view_parent, &r->view_root); r->view = r->view_parent = r->view_root = NULL; r->alt_source_rid = r->view_rid = 0; r->view_sp = 0; r->view_vseq = ~0ull; }   // RewindBox (patch 0031/0424): view_sp & view_vseq with it
++    if (r->view) { atomic_fetch_add_explicit(&g_rb_treg_drop_gen, 1, memory_order_release); defer_obj_unref((__bridge id)r->view); CFRelease(r->view); rb_th_let(&r->view, &r->view_parent, &r->view_root); r->view = r->view_parent = r->view_root = NULL; r->alt_source_rid = r->view_rid = 0; r->view_sp = 0; r->view_vseq = ~0ull; }   // RewindBox (patch 0031/0424): view_sp & view_vseq with it
+     treg_drop_alt(r);   // RewindBox (patch 0630)
+     treg_drop_ar(r);
+ }
+@@ -15329,6 +15335,7 @@ int s2a_rb_heap_views(uint64_t *out)
+ static void vc_rows_drop(vc_set *s) { if (s->rows) { defer_obj_release((__bridge id)s->rows); CFRelease(s->rows); s->rows = s->rows_of = NULL; s->rows_rid = s->rows_n = 0; s->rows_exact = 0; } }
+ static void vc_set_free(void *p) {
+     vc_set *s = p;
++    atomic_fetch_add_explicit(&g_rb_treg_drop_gen, 1, memory_order_release);
+     for (int i = 0; i < VC_WAYS; i++) if (s->view[i]) { defer_obj_unref((__bridge id)s->view[i]); CFRelease(s->view[i]); }
+     vc_rows_drop(s);
+     free(s);
+@@ -15352,6 +15359,7 @@ static id<MTLTexture> vc_find(uint64_t ser, const void *pool, const vc_key *k, i
+     for (int i = 0; i < VC_WAYS; i++) if (s->view[i] && !memcmp(&s->k[i], k, sizeof *k)) {
+         id<MTLTexture> v = (__bridge id<MTLTexture>)s->view[i];
+         if (v.parentTexture == base) return v;
++        atomic_fetch_add_explicit(&g_rb_treg_drop_gen, 1, memory_order_release);
+         defer_obj_unref(v); CFRelease(s->view[i]); s->view[i] = NULL; return nil;   // made from a base texture since replaced
+     }
+     return nil;
+@@ -15371,7 +15379,7 @@ static vc_set *vc_set_for(uint64_t ser, const void *pool) {   // the texture's e
+ static int vc_store(uint64_t ser, const void *pool, const vc_key *k, id<MTLTexture> v) {   // 1 = cached (a live texture). RewindBox (patch 0071): vc_put without its count
+     vc_set *s = vc_set_for(ser, pool); if (!s) return 0;
+     unsigned i = s->next++ % (rb_view_keep_on() ? VC_WAYS : 4);
+-    if (s->view[i]) { defer_obj_unref((__bridge id)s->view[i]); CFRelease(s->view[i]); }
++    if (s->view[i]) { atomic_fetch_add_explicit(&g_rb_treg_drop_gen, 1, memory_order_release); defer_obj_unref((__bridge id)s->view[i]); CFRelease(s->view[i]); }
+     s->k[i] = *k; s->view[i] = (void *)CFBridgingRetain(v);
+     return 1;
+ }
+@@ -15889,6 +15897,7 @@ static id<MTLTexture> tex_by_id(int tid) {   // Caller holds g_rmu
+         id<MTLTexture> cur = resolved = tex_mtl(&rp->t);
+         if ((cur || !txr_on()) && (cur == v || v.parentTexture == cur)) { rp->view_ser = sg; rp->view_sa = sa; rp->view_local = local; rp->view_dirty = dg; rp->view_ep = g_pkg_epoch; rb_view_scope_stamp(rp, rb_on, rb_wq, rb_bcg); g_rb_view_same++; treg_sp_note(tid, rp, cur, spq); rp->view_vseq = rp->view_sp ? TREG_SP_UNSEEN : vseq0; rb_treg_cand_clear_id(&g_rb_treg_cand, (uint32_t)tid); return v; }   // RewindBox (patch 0031/0073/0424/0433)
+         g_rb_view_changed++;
++        atomic_fetch_add_explicit(&g_rb_treg_drop_gen, 1, memory_order_release);
+         if (rb_vmeta_forget(rb_view_meta_on(), rp->view, &rp->view_tt, &rp->view_pf)) rb_vmeta_bump(g_rb_vmeta, RB_VMETA_DROP);   // RewindBox (patch 0352): a new view below writes its own
+         defer_obj_unref(v); CFRelease(rp->view); rb_th_let(&rp->view, &rp->view_parent, &rp->view_root); rp->view = rp->view_parent = rp->view_root = NULL; rp->alt_source_rid = rp->view_rid = 0; rp->view_vseq = TREG_SP_UNSEEN; v = nil;   // RewindBox (patch 0684): rb_th_let
+         if (rp->alt_copy) treg_drop_alt(rp);   // RewindBox (patch 0630): a 3D copy is of the view just let go, which it does not hold (alt_of is only its address)
+@@ -16547,6 +16556,10 @@ static int rb_args_ubo_mode(void) {   // read on the replaying thread (state_op,
+     }
+     return v;
+ }
++static _Atomic int g_rb_args_ext_opt;
++static inline int rb_args_ext_on(void) { return rb_pacing_setting(&g_rb_args_ext_opt, "S2A_RB_ARGS_EXT"); }
++static _Atomic int g_rb_args_xsub_opt;
++static inline int rb_args_xsub_on(void) { return rb_pacing_setting(&g_rb_args_xsub_opt, "S2A_RB_ARGS_XSUB"); }
+ static uint8_t g_rb_args_causes[6];   // RB_ARGS_C_* per stage
+ static rb_args_mod g_rb_mod[6];       // RewindBox (patch 0424): per-stage modified slot masks since last encode
+ static rb_args_stage_gens g_rb_stage_gens[6] = {
+@@ -20985,7 +20998,8 @@ static void pool_seen_scan(void) {
+     int recheck_mode = rb_pool_seen_recheck_mode(ser_mut, g_seen_ser_mut, dg, g_seen_dirty, sparse_recheck);
+     g_seen_dirty = dg; g_seen_ser = sg; g_seen_ser_mut = ser_mut;
+     const int fast = rb_pool_fast_on();
+-    if (rb_pool_scan_ahead_on() && rb_wn_on() && s2a_guest_fd() >= 0 && g_walk_req < POOL_REQ_BYTES) {
++    const int has_work = !fast || rb_pool_seen_any_range(w, g_seen_done, g_seen_todo, words);
++    if (has_work && rb_pool_scan_ahead_on() && rb_wn_on() && s2a_guest_fd() >= 0 && g_walk_req < POOL_REQ_BYTES) {
+         int ahead[RB_POOL_AHEAD_MAX], nahead = 0;
+         uint64_t est = g_walk_req;
+         for (unsigned i = 0; i < words && nahead < RB_POOL_AHEAD_MAX && est < POOL_REQ_BYTES; ) {
+@@ -21012,70 +21026,72 @@ static void pool_seen_scan(void) {
+         rb_pool_ahead_batch(ahead, nahead);
+     }
+     if (fast) {
+-        unsigned i = 0;
+-        for (; i + 15u < words; i += 16u) {
+-            if (__builtin_expect(!rb_pool_seen_chunk_any16(w + i, g_seen_done + i, g_seen_todo + i), 1)) continue;
+-            for (unsigned lane = 0; lane < 16u; lane++) {
+-                unsigned wi = i + lane;
+-                uint32_t fresh = w[wi] & ~g_seen_done[wi];
+-                if (fresh) { g_seen_done[wi] |= fresh; g_seen_todo[wi] |= fresh; rb_pool_seen_set_mark(&g_rb_seen_set, wi); }
+-                for (uint32_t bits = g_seen_todo[wi]; bits; bits &= bits - 1) {
+-                    int b = __builtin_ctz(bits), id_ = (int)wi * 32 + b;
+-                    if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok || (!g_treg[id_].view && !tex_storage_live(&g_treg[id_]))) { g_seen_todo[wi] &= ~(1u << b); continue; }
+-                    if (!g_treg[id_].view && pool_unwritten_target(&g_treg[id_].t)) { if (rb_pool_cow_on()) rb_pool_unw_add(id_); continue; }
+-                    if (!g_treg[id_].view && !tex_get(g_treg[id_].t.serial)) { if (g_walk_req >= POOL_REQ_BYTES) break; }
+-                    g_seen_todo[wi] &= ~(1u << b);
+-                    pool_tex_update(id_, 0); g_pool_upd_seen++;
++        if (has_work) {
++            unsigned i = 0;
++            for (; i + 15u < words; i += 16u) {
++                if (__builtin_expect(!rb_pool_seen_chunk_any16(w + i, g_seen_done + i, g_seen_todo + i), 1)) continue;
++                for (unsigned lane = 0; lane < 16u; lane++) {
++                    unsigned wi = i + lane;
++                    uint32_t fresh = w[wi] & ~g_seen_done[wi];
++                    if (fresh) { g_seen_done[wi] |= fresh; g_seen_todo[wi] |= fresh; rb_pool_seen_set_mark(&g_rb_seen_set, wi); }
++                    for (uint32_t bits = g_seen_todo[wi]; bits; bits &= bits - 1) {
++                        int b = __builtin_ctz(bits), id_ = (int)wi * 32 + b;
++                        if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok || (!g_treg[id_].view && !tex_storage_live(&g_treg[id_]))) { g_seen_todo[wi] &= ~(1u << b); continue; }
++                        if (!g_treg[id_].view && pool_unwritten_target(&g_treg[id_].t)) { if (rb_pool_cow_on()) rb_pool_unw_add(id_); continue; }
++                        if (!g_treg[id_].view && !tex_get(g_treg[id_].t.serial)) { if (g_walk_req >= POOL_REQ_BYTES) break; }
++                        g_seen_todo[wi] &= ~(1u << b);
++                        pool_tex_update(id_, 0); g_pool_upd_seen++;
++                    }
+                 }
+             }
+-        }
+-        for (; i + 7u < words; i += 8u) {
+-            if (__builtin_expect(!rb_pool_seen_chunk_any8(w + i, g_seen_done + i, g_seen_todo + i), 1)) continue;
+-            for (unsigned lane = 0; lane < 8u; lane++) {
+-                unsigned wi = i + lane;
+-                uint32_t fresh = w[wi] & ~g_seen_done[wi];
+-                if (fresh) { g_seen_done[wi] |= fresh; g_seen_todo[wi] |= fresh; rb_pool_seen_set_mark(&g_rb_seen_set, wi); }
+-                for (uint32_t bits = g_seen_todo[wi]; bits; bits &= bits - 1) {
+-                    int b = __builtin_ctz(bits), id_ = (int)wi * 32 + b;
+-                    if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok || (!g_treg[id_].view && !tex_storage_live(&g_treg[id_]))) { g_seen_todo[wi] &= ~(1u << b); continue; }
+-                    if (!g_treg[id_].view && pool_unwritten_target(&g_treg[id_].t)) { if (rb_pool_cow_on()) rb_pool_unw_add(id_); continue; }
+-                    if (!g_treg[id_].view && !tex_get(g_treg[id_].t.serial)) { if (g_walk_req >= POOL_REQ_BYTES) break; }
+-                    g_seen_todo[wi] &= ~(1u << b);
+-                    pool_tex_update(id_, 0); g_pool_upd_seen++;
++            for (; i + 7u < words; i += 8u) {
++                if (__builtin_expect(!rb_pool_seen_chunk_any8(w + i, g_seen_done + i, g_seen_todo + i), 1)) continue;
++                for (unsigned lane = 0; lane < 8u; lane++) {
++                    unsigned wi = i + lane;
++                    uint32_t fresh = w[wi] & ~g_seen_done[wi];
++                    if (fresh) { g_seen_done[wi] |= fresh; g_seen_todo[wi] |= fresh; rb_pool_seen_set_mark(&g_rb_seen_set, wi); }
++                    for (uint32_t bits = g_seen_todo[wi]; bits; bits &= bits - 1) {
++                        int b = __builtin_ctz(bits), id_ = (int)wi * 32 + b;
++                        if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok || (!g_treg[id_].view && !tex_storage_live(&g_treg[id_]))) { g_seen_todo[wi] &= ~(1u << b); continue; }
++                        if (!g_treg[id_].view && pool_unwritten_target(&g_treg[id_].t)) { if (rb_pool_cow_on()) rb_pool_unw_add(id_); continue; }
++                        if (!g_treg[id_].view && !tex_get(g_treg[id_].t.serial)) { if (g_walk_req >= POOL_REQ_BYTES) break; }
++                        g_seen_todo[wi] &= ~(1u << b);
++                        pool_tex_update(id_, 0); g_pool_upd_seen++;
++                    }
+                 }
+             }
+-        }
+-        for (; i + 1u < words; i += 2u) {
+-            uint64_t w64, d64, t64;
+-            memcpy(&w64, w + i, 8); memcpy(&d64, g_seen_done + i, 8); memcpy(&t64, g_seen_todo + i, 8);
+-            uint64_t f64 = w64 & ~d64;
+-            if (__builtin_expect((f64 | t64) == 0, 1)) continue;
+-            for (unsigned lane = 0; lane < 2u; lane++) {
+-                unsigned wi = i + lane;
+-                uint32_t fresh = w[wi] & ~g_seen_done[wi];
+-                if (fresh) { g_seen_done[wi] |= fresh; g_seen_todo[wi] |= fresh; rb_pool_seen_set_mark(&g_rb_seen_set, wi); }
+-                for (uint32_t bits = g_seen_todo[wi]; bits; bits &= bits - 1) {
+-                    int b = __builtin_ctz(bits), id_ = (int)wi * 32 + b;
+-                    if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok || (!g_treg[id_].view && !tex_storage_live(&g_treg[id_]))) { g_seen_todo[wi] &= ~(1u << b); continue; }
++            for (; i + 1u < words; i += 2u) {
++                uint64_t w64, d64, t64;
++                memcpy(&w64, w + i, 8); memcpy(&d64, g_seen_done + i, 8); memcpy(&t64, g_seen_todo + i, 8);
++                uint64_t f64 = w64 & ~d64;
++                if (__builtin_expect((f64 | t64) == 0, 1)) continue;
++                for (unsigned lane = 0; lane < 2u; lane++) {
++                    unsigned wi = i + lane;
++                    uint32_t fresh = w[wi] & ~g_seen_done[wi];
++                    if (fresh) { g_seen_done[wi] |= fresh; g_seen_todo[wi] |= fresh; rb_pool_seen_set_mark(&g_rb_seen_set, wi); }
++                    for (uint32_t bits = g_seen_todo[wi]; bits; bits &= bits - 1) {
++                        int b = __builtin_ctz(bits), id_ = (int)wi * 32 + b;
++                        if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok || (!g_treg[id_].view && !tex_storage_live(&g_treg[id_]))) { g_seen_todo[wi] &= ~(1u << b); continue; }
++                        if (!g_treg[id_].view && pool_unwritten_target(&g_treg[id_].t)) { if (rb_pool_cow_on()) rb_pool_unw_add(id_); continue; }
++                        if (!g_treg[id_].view && !tex_get(g_treg[id_].t.serial)) { if (g_walk_req >= POOL_REQ_BYTES) break; }
++                        g_seen_todo[wi] &= ~(1u << b);
++                        pool_tex_update(id_, 0); g_pool_upd_seen++;
++                    }
++                }
++            }
++            if (i < words) {
++                uint32_t fresh = w[i] & ~g_seen_done[i];
++                if (fresh) { g_seen_done[i] |= fresh; g_seen_todo[i] |= fresh; rb_pool_seen_set_mark(&g_rb_seen_set, i); }
++                for (uint32_t bits = g_seen_todo[i]; bits; bits &= bits - 1) {
++                    int b = __builtin_ctz(bits), id_ = (int)i * 32 + b;
++                    if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok || (!g_treg[id_].view && !tex_storage_live(&g_treg[id_]))) { g_seen_todo[i] &= ~(1u << b); continue; }
+                     if (!g_treg[id_].view && pool_unwritten_target(&g_treg[id_].t)) { if (rb_pool_cow_on()) rb_pool_unw_add(id_); continue; }
+                     if (!g_treg[id_].view && !tex_get(g_treg[id_].t.serial)) { if (g_walk_req >= POOL_REQ_BYTES) break; }
+-                    g_seen_todo[wi] &= ~(1u << b);
++                    g_seen_todo[i] &= ~(1u << b);
+                     pool_tex_update(id_, 0); g_pool_upd_seen++;
+                 }
+             }
+         }
+-        if (i < words) {
+-            uint32_t fresh = w[i] & ~g_seen_done[i];
+-            if (fresh) { g_seen_done[i] |= fresh; g_seen_todo[i] |= fresh; rb_pool_seen_set_mark(&g_rb_seen_set, i); }
+-            for (uint32_t bits = g_seen_todo[i]; bits; bits &= bits - 1) {
+-                int b = __builtin_ctz(bits), id_ = (int)i * 32 + b;
+-                if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok || (!g_treg[id_].view && !tex_storage_live(&g_treg[id_]))) { g_seen_todo[i] &= ~(1u << b); continue; }
+-                if (!g_treg[id_].view && pool_unwritten_target(&g_treg[id_].t)) { if (rb_pool_cow_on()) rb_pool_unw_add(id_); continue; }
+-                if (!g_treg[id_].view && !tex_get(g_treg[id_].t.serial)) { if (g_walk_req >= POOL_REQ_BYTES) break; }
+-                g_seen_todo[i] &= ~(1u << b);
+-                pool_tex_update(id_, 0); g_pool_upd_seen++;
+-            }
+-        }
+         if (recheck_mode != RB_POOL_RECHECK_NONE) {
+             if (!g_rb_seen_set.ovf) {
+                 for (uint32_t k = 0; k < g_rb_seen_set.nw; k++) {
+@@ -22127,49 +22143,79 @@ static int rb_args_shader_keeps(__unsafe_unretained NvShader *sh) {   // some bi
+ }
+ // How this rebuild is made (RB_ARGS_PARTIAL, or in full and why), counted. *ser0 / *pkg0: the serial table's generation and the check period, taken here, before the walk,
+ //   as tex_by_id takes them before its lookup: a move during the walk leaves the block recorded with the older value, and its next rebuild is a full one
+-static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int size_abi, uint64_t *ser0, uint64_t *pkg0, int *handle_partial_out, int *size_abi_kept_out,
+-                          const rb_args_diff *rb_diff, int rb_has_diff, uint64_t rb_cur_pool_gen, int *use_diff_out, int *cbuf_skip_out) {
++static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int size_abi, uint64_t *ser0, uint64_t *pkg0,
++                          uint64_t *dirty0, uint64_t *ep_dirty0, uint64_t *drop0, uint64_t *wsync0,
++                          int *handle_partial_out, int *size_abi_kept_out,
++                          const rb_args_diff *rb_diff, int rb_has_diff, uint64_t rb_cur_pool_gen,
++                          int *use_diff_out, int *cbuf_skip_out, int *xsub_prev_out) {
+     if (__builtin_expect(g_rb_args_report_sub != g_sub_serial, 0)) { g_rb_args_report_sub = g_sub_serial; rb_args_report(); }
+     *ser0 = atomic_load_explicit(&g_ser_gen, memory_order_relaxed); *pkg0 = g_pkg_epoch;
+-    *handle_partial_out = 0; *size_abi_kept_out = 0; *use_diff_out = 0; *cbuf_skip_out = 0;
++    *dirty0 = nvn_dirty_now(); *ep_dirty0 = g_rb_pkg_epoch_dirty;
++    *drop0 = atomic_load_explicit(&g_rb_treg_drop_gen, memory_order_acquire);
++    *wsync0 = g_rb_wait_sync_gen;
++    *handle_partial_out = 0; *size_abi_kept_out = 0; *use_diff_out = 0; *cbuf_skip_out = 0; *xsub_prev_out = 0;
+     rb_args_gate g; memset(&g, 0, sizeof g);
+     g.mode = (uint8_t)rb_args_ubo_mode();
+     const rb_args_masks *masks = rb_args_shader_masks(sh);
+-    int size_abi_ok = 0;
++    const int ext_on = rb_args_ext_on();
++    const int xsub_on = rb_args_xsub_on();
++    const int allow_mesh = ext_on && ((nvn_stage == 3 && sh->mesh_kind == 1) || (nvn_stage == 4 && sh->mesh_kind == 2));
++    const int rb_fb_now = (nvn_stage == 1 && g_fb_n && g_fb_seq == g_draw_seq);
++    int size_abi_ok = 0, size_abi_cp_ok = 0, same_sub_arena = 0, xsub_seed_ok = 0;
+     if (g.mode != RB_ARGS_MODE_OFF) {
+         g.stage = (uint8_t)nvn_stage;
+         g.dirty = g_args_dirty[nvn_stage];
+-        g.causes = (uint8_t)(g_rb_args_causes[nvn_stage] | (nvn_stage == 1 && g_fb_n && g_fb_seq == g_draw_seq ? RB_ARGS_C_FEEDBACK : 0));
++        g.causes = (uint8_t)(g_rb_args_causes[nvn_stage] | (rb_fb_now ? RB_ARGS_C_FEEDBACK : 0));
+         g.walk_all = passdump() || rb_passdiag_on() || g_res_check_on || g_td_frame >= 0 || g_wd > 0 || g_fold_any || (rs_on() && rs_retain_on());
+         g.same_pass = sh->ab_pass == g_pass.serial; g.same_sub = sh->ab_size_sub == g_sub_serial; g.same_arena = sh->rb_ab_agen == g_arena_gen; g.same_stage = sh->rb_ab_stage == nvn_stage;
+-        // RewindBox (patch 0424/0434/0464): sh->rf.pool (TEXP/SAMPP/DRV2) is never kept and always re-walks;
+-        // same-pass size_abi with only uniform/SSBO changes keeps its identical NVN_RB_SUPPORT pointer,
+-        // unless UBO-embedded handles (TEXU/IMGU) or unnorm texture bits could alter texture sizes/flags.
++        g.owner = g_rb_args_owner[nvn_stage] == sh;
++        same_sub_arena = g.same_sub && g.same_arena;
++        const int has_saved = sh->rb_ab_saved != NULL && sh->rb_ab_saved_len == (uint32_t)sh->arg_len &&
++            sh->arg_len <= NVN_REFL_MAXARG * sizeof(uint64_t);
++        xsub_seed_ok = rb_args_xsub_seed_ok(xsub_on, has_saved, g.same_stage, size_abi, sh->ab_ub);
++        // RewindBox (patch 0424/0434/0464 + S2A_RB_ARGS_EXT): sh->rf.pool (TEXP/SAMPP/DRV2) is never kept and always re-walks;
++        // same-pass (or cross-pass with matching target size and no rs/rw/geo/gmem/fb) size_abi with unchanged textures keeps its
++        // identical NVN_RB_SUPPORT pointer, unless UBO-embedded handles (TEXU/IMGU) or unnorm texture bits could alter texture sizes/flags.
+         const int diff_tex_clean = rb_has_diff && rb_diff && rb_diff->partial_ok && rb_diff->tex_unchanged && rb_diff->samp_unchanged;
+-        size_abi_ok = size_abi && g.same_pass && !sh->ab_ub && !masks->has_ubo_handles && !masks->has_unb &&
+-            (diff_tex_clean || g.dirty == RB_ARGS_CLEAN || g.dirty == RB_ARGS_UNIFORM);
++        const int tex_clean_cp = diff_tex_clean || (g.owner && (g.dirty == RB_ARGS_CLEAN || g.dirty == RB_ARGS_UNIFORM));
++        int32_t cur_size_tgt[4] = {0, 0, 0, 0};
++        if (size_abi && nvn_stage != 5 && g_enc) memcpy(cur_size_tgt, g_size_target, sizeof cur_size_tgt);
++        const int same_size_tgt = !size_abi || (sh->rb_ab_size_tgt_ok && !memcmp(sh->rb_ab_size_tgt, cur_size_tgt, sizeof cur_size_tgt));
++        size_abi_cp_ok = size_abi && !g.same_pass && g.same_arena && same_size_tgt &&
++            !(nvn_stage == 1 && rs_on()) && !sh->ab_ub && !sh->rb_shadow_n &&
++            !masks->has_rw && !masks->has_geo && !masks->has_gmem && !rb_fb_now &&
++            !(g.causes & RB_ARGS_C_FEEDBACK) &&
++            rb_args_size_abi_cross_pass_ok(ext_on, g.same_sub, tex_clean_cp, sh->rb_ab_had_fb,
++                                           masks->has_ubo_handles, masks->has_unb);
++        size_abi_ok = size_abi && g.same_sub && g.same_arena && !sh->ab_ub && !masks->has_ubo_handles && !masks->has_unb &&
++            ((g.same_pass && (diff_tex_clean || g.dirty == RB_ARGS_CLEAN || g.dirty == RB_ARGS_UNIFORM)) || size_abi_cp_ok);
+         g.per_draw = (uint8_t)(sh->ab_ub || (size_abi && !size_abi_ok));
+         g.kept = (uint8_t)rb_args_shader_keeps(sh);
+-        g.have = sh->ab_buf != nil && sh->rb_ab_cpu != NULL;
+-        g.same_views = !masks->needs_rmu || (sh->rb_ab_ser == *ser0 && sh->rb_ab_pkg == *pkg0);
+-        g.owner = g_rb_args_owner[nvn_stage] == sh;
+-    }
+-    const int cross_pass_ok = !size_abi && !sh->rb_ab_had_fb && !sh->rb_shadow_n &&
+-        !masks->has_rw && !masks->has_geo && !masks->has_gmem &&
+-        (!masks->has_ubo_handles || sh->rb_ab_mem_gen == g_rb_cont_mem_gen) &&
+-        !(g.causes & RB_ARGS_C_FEEDBACK) && !(nvn_stage == 1 && g_fb_n && g_fb_seq == g_draw_seq);
+-    // RewindBox (patch 0464): per-stage monotonic slot clocks survive A->B->A program alternation
+-    // and cross-pass boundaries, and allow skipping unchanged CBUF slots (including texture-less VS).
++        g.have = (uint8_t)((same_sub_arena && sh->ab_buf != nil && sh->rb_ab_cpu != NULL) || xsub_seed_ok);
++        g.same_views = (uint8_t)rb_args_views_ok_ex(xsub_on, masks->needs_rmu,
++                                                    sh->rb_ab_ser, *ser0, sh->rb_ab_pkg, *pkg0,
++                                                    sh->rb_ab_drop_gen, *drop0, sh->rb_ab_wsync, *wsync0,
++                                                    sh->rb_ab_ep_dirty, sh->rb_ab_dirty, *dirty0, g_treg_sp_any);
++    }
++    const int cross_pass_ok = rb_args_partial_cross_pass_ok(xsub_on, size_abi, size_abi_cp_ok,
++        sh->rb_ab_had_fb, rb_fb_now, g.causes, sh->rb_shadow_n, masks,
++        sh->rb_ab_mem_gen, g_rb_cont_mem_gen);
++    // RewindBox (patch 0464 + S2A_RB_ARGS_XSUB): per-stage monotonic slot clocks survive A->B->A
++    // program alternation, cross-pass boundaries, arena cuts, and clean submission boundaries.
+     if (g.mode != RB_ARGS_MODE_OFF && rb_has_diff && rb_diff && rb_diff->partial_ok &&
+-        (g.stage <= 1 || g.stage == 5) && !g.walk_all && !g.per_draw && g.have &&
+-        (g.same_pass || cross_pass_ok) && g.same_sub && g.same_arena && g.same_stage && g.same_views &&
++        rb_args_stage_ok(g.stage, 1, allow_mesh) && !g.walk_all && !g.per_draw && g.have &&
++        (g.same_pass || cross_pass_ok) && (same_sub_arena || xsub_seed_ok) && g.same_stage && g.same_views &&
+         !(masks->has_unb && !rb_diff->tex_unchanged)) {
+         const int cbuf_skip = (sh->rb_ab_pool_gen == rb_cur_pool_gen) && !g_nubd && !sh->rb_ab_had_ubd &&
+             !g_rb_audit_live && (!masks->has_ubo_handles || sh->rb_ab_mem_gen == g_rb_cont_mem_gen);
+-        const int has_kept_cbuf = cbuf_skip && (masks->ubo & ~rb_diff->ubo_dirty) != 0;
++        const int ubo_subset_kept = cbuf_skip && (masks->ubo & ~rb_diff->ubo_dirty) != 0;
++        const int has_kept_cbuf = ext_on
++            ? rb_args_ubo_only_partial_ok(ext_on, rb_has_diff && rb_diff != NULL, rb_diff->partial_ok, g.per_draw, ubo_subset_kept)
++            : ubo_subset_kept;
+         if (g.kept || has_kept_cbuf) {
+             *use_diff_out = 1;
+             *cbuf_skip_out = cbuf_skip;
++            *xsub_prev_out = !(same_sub_arena && sh->ab_buf != nil && sh->rb_ab_cpu != NULL);
+             if (!rb_diff->tex_unchanged || !rb_diff->samp_unchanged) *handle_partial_out = 1;
+             else if (size_abi_ok) *size_abi_kept_out = 1;
+             g_rb_args_n[RB_ARGS_PARTIAL]++;
+@@ -22178,8 +22224,11 @@ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+         }
+     }
+     const int allow_handle_partial = !g_rb_mod[nvn_stage].other && !size_abi && !sh->ab_ub && !masks->has_unb && !masks->dyn_tex && !masks->dyn_samp;
+-    const int why = rb_args_why_v2(&g, 1, cross_pass_ok, allow_handle_partial);
++    const int why = (ext_on || xsub_on)
++        ? rb_args_why_v4(&g, 1, allow_mesh, cross_pass_ok, allow_handle_partial, xsub_seed_ok)
++        : rb_args_why_v2(&g, 1, cross_pass_ok, allow_handle_partial);
+     if (why == RB_ARGS_PARTIAL) {
++        *xsub_prev_out = !(same_sub_arena && sh->ab_buf != nil && sh->rb_ab_cpu != NULL);
+         if (g.dirty != RB_ARGS_CLEAN && g.dirty != RB_ARGS_UNIFORM) *handle_partial_out = 1;
+         else if (size_abi_ok) *size_abi_kept_out = 1;
+     }
+@@ -22192,6 +22241,7 @@ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+ static void rb_args_check(__unsafe_unretained NvShader *sh, int nvn_stage, const uint64_t *slots, const uint8_t *prev, NSUInteger arg_len, int ub_on,
+                           const rb_args_mod *slot_mod, int check_size_abi, const rb_args_diff *diff, int use_diff, int check_cbuf, const uint64_t *ubcap) {
+     g_rb_args_checked++;
++    const int ext_on = rb_args_ext_on();
+     if (ub_on) MDIE("RewindBox (patch 0325) S2A_RB_ARGS_UBO_ONLY=check: shader %s stage %d: the full walk binds an unnorm support copy, the block before had none (frame %llu, pass %llu)",
+                     sh->key, nvn_stage, (unsigned long long)atomic_load_explicit(&g_cur_frame, memory_order_relaxed), (unsigned long long)g_stat_pass);
+     for (int i = 0; i < sh->rf.nb; i++) {
+@@ -22199,13 +22249,18 @@ static void rb_args_check(__unsafe_unretained NvShader *sh, int nvn_stage, const
+         int kept = (use_diff ? rb_args_kept_diff(b->kind, b->f1d, b->dtt, b->reg, diff, &g_rb_stage_gens[nvn_stage], &sh->rb_ab_snap)
+                              : rb_args_kept_slot(b->kind, b->f1d, b->dtt, b->reg, slot_mod))
+                    || (check_size_abi && b->kind == NVN_RB_SUPPORT)
+-                   || (check_cbuf && b->kind == NVN_RB_CBUF && b->reg < 16 && !(diff->ubo_dirty & (1u << b->reg)));
++                   || (check_cbuf && (b->kind == NVN_RB_CBUF || (ext_on && b->kind == NVN_RB_UBOP)) && b->reg < 16 && !(diff->ubo_dirty & (1u << b->reg)));
+         if (!kept || 8 * ((NSUInteger)b->aid + 1) > arg_len || b->aid >= NVN_REFL_MAXARG) continue;
+         uint64_t was; memcpy(&was, prev + 8 * (size_t)b->aid, sizeof was);
+-        if (was != slots[b->aid])
++        if (was != slots[b->aid]) {
++            if (check_size_abi && b->kind == NVN_RB_SUPPORT && sh->rb_ab_size_cpu &&
++                g_size_cache[nvn_stage].gpu == slots[b->aid] && g_size_cache[nvn_stage].cpu &&
++                !memcmp(sh->rb_ab_size_cpu, g_size_cache[nvn_stage].cpu, NVN_SIZE_ABI_REQUIRED))
++                continue;
+             MDIE("RewindBox (patch 0325/0464) S2A_RB_ARGS_UBO_ONLY=check: shader %s stage %d binding %d (kind %d, register %d, entry %d): the block before holds %#llx, the full walk gives %#llx (frame %llu, pass %llu): a partial rebuild would have kept the old entry",
+                  sh->key, nvn_stage, i, (int)b->kind, (int)b->reg, (int)b->aid, (unsigned long long)was, (unsigned long long)slots[b->aid],
+                  (unsigned long long)atomic_load_explicit(&g_cur_frame, memory_order_relaxed), (unsigned long long)g_stat_pass);
++        }
+         if (check_cbuf && b->kind == NVN_RB_CBUF && b->reg < NVN_UBOLEN_N && !(diff->ubo_dirty & (1u << b->reg)) && ubcap[b->reg] != sh->rb_ab_ubcap[b->reg])
+             MDIE("RewindBox (patch 0464) S2A_RB_ARGS_UBO_ONLY=check: shader %s stage %d cb%d ubcap differs (%llu vs %llu)",
+                  sh->key, nvn_stage, (int)b->reg, (unsigned long long)sh->rb_ab_ubcap[b->reg], (unsigned long long)ubcap[b->reg]);
+@@ -22217,6 +22272,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     // Exact ABI2 reuses on the same conditions as every program (its table follows the bound views, which mark args dirty, and the pass attachments, keyed by
+     //   pass serial), plus one of its own: its support copy lives in this submission's arena (ab_size_sub). 10-31 iPhone A/B: excluding it cost +6–13% instructions per draw
+     const int rb_mode = rb_args_ubo_mode();
++    const int rb_xsub_on = rb_args_xsub_on();
+     const uint64_t rb_cur_ser = atomic_load_explicit(&g_ser_gen, memory_order_relaxed);
+     const uint64_t rb_cur_pool_gen = atomic_load_explicit(&g_pool_gen, memory_order_acquire);
+     const rb_args_masks *const rb_masks = rb_args_shader_masks(sh);
+@@ -22224,8 +22280,15 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     const int rb_views_ok = !rb_masks->needs_rmu || (sh->rb_ab_ser == rb_cur_ser && sh->rb_ab_pkg == g_pkg_epoch);
+     const int rb_whole_ok = rb_args_whole_reuse_safe(nvn_stage, rb_masks, sh->rb_ab_mem_gen, g_rb_cont_mem_gen,
+         sh->ab_ub, sh->rb_shadow_n, sh->rb_ab_had_ubd, g_nubd);
++    int32_t rb_cur_size_tgt[4] = {0, 0, 0, 0};
++    if (sh->size_exact && nvn_stage != 5 && g_enc) memcpy(rb_cur_size_tgt, g_size_target, sizeof rb_cur_size_tgt);
++    const int rb_same_size_tgt = !sh->size_exact || (sh->rb_ab_size_tgt_ok && !memcmp(sh->rb_ab_size_tgt, rb_cur_size_tgt, sizeof rb_cur_size_tgt));
++    const int rb_whole_size_xpass = rb_args_whole_size_xpass_ok(rb_xsub_on, sh->size_abi, sh->size_exact,
++        rb_same_size_tgt, nvn_stage, rs_on());
++    const int rb_same_sub_arena = sh->ab_buf != nil && sh->rb_ab_cpu != NULL &&
++        sh->ab_size_sub == g_sub_serial && sh->rb_ab_agen == g_arena_gen;
+     const int rb_safe_xpass = rb_whole_ok && rb_views_ok && !sh->rb_ab_had_fb &&
+-        !sh->size_abi && !(nvn_stage == 1 && rs_on()) &&
++        rb_whole_size_xpass &&
+         !rb_fb_now && !rb_passdiag_on() && !g_res_check_on &&
+         g_td_frame < 0 && g_wd <= 0 && !g_fold_any && !(rs_on() && rs_retain_on()) &&
+         sh->ab_size_sub == g_sub_serial && sh->rb_ab_agen == g_arena_gen &&
+@@ -22241,17 +22304,19 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+             rb_args_mod_mark_other(&g_rb_mod[nvn_stage]);
+         }
+     }
++    const int rb_has_saved = rb_xsub_on && sh->rb_ab_saved != NULL &&
++        sh->rb_ab_saved_len == (uint32_t)sh->arg_len && sh->arg_len <= NVN_REFL_MAXARG * sizeof(uint64_t);
+     rb_args_diff rb_diff; int rb_has_diff = 0;
+-    if (rb_mode != RB_ARGS_MODE_OFF && (unsigned)nvn_stage < 6 && sh->ab_buf && sh->rb_ab_cpu &&
+-        sh->ab_size_sub == g_sub_serial && sh->rb_ab_agen == g_arena_gen && sh->rb_ab_stage == (uint8_t)nvn_stage) {
++    if (rb_mode != RB_ARGS_MODE_OFF && (unsigned)nvn_stage < 6 && sh->rb_ab_stage == (uint8_t)nvn_stage &&
++        (rb_same_sub_arena || rb_has_saved)) {
+         rb_diff = rb_args_stage_diff(&g_rb_stage_gens[nvn_stage], &sh->rb_ab_snap, rb_masks);
+         rb_has_diff = 1;
+     }
+-    const int rb_slot_reuse = rb_mode == RB_ARGS_MODE_ON && rb_has_diff && rb_diff.unchanged &&
++    const int rb_slot_reuse = rb_mode == RB_ARGS_MODE_ON && rb_same_sub_arena && rb_has_diff && rb_diff.unchanged &&
+         rb_whole_ok && rb_views_ok && sh->rb_ab_pool_gen == rb_cur_pool_gen &&
+         !sh->rb_ab_had_fb && !rb_fb_now && !passdump() && !rb_passdiag_on() && !g_res_check_on &&
+         g_td_frame < 0 && g_wd <= 0 && !g_fold_any && !(rs_on() && rs_retain_on()) &&
+-        (sh->ab_pass == g_pass.serial || (!sh->size_abi && !(nvn_stage == 1 && rs_on()))) &&
++        (sh->ab_pass == g_pass.serial || rb_whole_size_xpass) &&
+         !(sh->rf.drv_read[0] && sh->ab_binst != g_draw_binst) && !(sh->rf.pool && sh->ab_pgen != g_psnap_gen);
+     const int rb_masked_reuse = g_args_dirty[nvn_stage] && rb_mode == RB_ARGS_MODE_ON &&
+         rb_whole_ok && rb_views_ok &&
+@@ -22270,15 +22335,19 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     }
+     NSUInteger arg_len = sh->arg_len;
+     int size_abi = sh->size_abi && sh->size_exact && sh->nts;   // only exact ABI2 programs with texture entries build a per-draw table; without them the table follows the pass (size_abi_pass_support); legacy_1x keeps main's support buffer binding byte for byte (10-31 iPhone A/B: +6–11% CPU otherwise)
+-    // RewindBox (patch 0325/0424/0464): in part (the kept entries from the previous block, the walk below skips their bindings), or in full; =check: in full, then compared
+-    uint64_t rb_ser0, rb_pkg0;
+-    int rb_handle_partial = 0, rb_size_abi_kept = 0, rb_use_diff = 0, rb_cbuf_skip = 0;
+-    const int rb_why = rb_args_decide(sh, nvn_stage, size_abi, &rb_ser0, &rb_pkg0, &rb_handle_partial, &rb_size_abi_kept,
+-                                      rb_has_diff ? &rb_diff : NULL, rb_has_diff, rb_cur_pool_gen, &rb_use_diff, &rb_cbuf_skip);
++    // RewindBox (patch 0325/0424/0464/S2A_RB_ARGS_XSUB): in part (kept entries from previous arena block or CPU slot shadow), or in full; =check: in full, then compared
++    uint64_t rb_ser0, rb_pkg0, rb_dirty0, rb_ep_dirty0, rb_drop0, rb_wsync0;
++    int rb_handle_partial = 0, rb_size_abi_kept = 0, rb_use_diff = 0, rb_cbuf_skip = 0, rb_xsub_prev = 0;
++    const int rb_why = rb_args_decide(sh, nvn_stage, size_abi, &rb_ser0, &rb_pkg0,
++                                      &rb_dirty0, &rb_ep_dirty0, &rb_drop0, &rb_wsync0,
++                                      &rb_handle_partial, &rb_size_abi_kept,
++                                      rb_has_diff ? &rb_diff : NULL, rb_has_diff, rb_cur_pool_gen,
++                                      &rb_use_diff, &rb_cbuf_skip, &rb_xsub_prev);
+     const int rb_chk = rb_why == RB_ARGS_PARTIAL && rb_mode == RB_ARGS_MODE_CHECK, rb_part = rb_why == RB_ARGS_PARTIAL && !rb_chk;
+     const int rb_cbuf_skip_ok = rb_part && rb_use_diff && rb_cbuf_skip;
++    const int rb_ext_on = rb_args_ext_on();
+     const rb_args_mod *const rb_slot_mod = rb_handle_partial ? &g_rb_mod[nvn_stage] : NULL;
+-    const uint8_t *const rb_prev = rb_why == RB_ARGS_PARTIAL ? sh->rb_ab_cpu : NULL;
++    const uint8_t *const rb_prev = rb_why == RB_ARGS_PARTIAL ? (rb_xsub_prev ? sh->rb_ab_saved : sh->rb_ab_cpu) : NULL;
+     if (size_abi && !(rb_part && rb_size_abi_kept)) size_abi_begin(sh, nvn_stage);
+     uint32_t ubw[3] = {0, 0, 0};   // #968: this draw's s2a_flags.y / z / w (ub_note)
+     int p65_ul = 0, p65_hit = 0, p65_reg = 0, p65_k = 0; uint64_t p65_tb = 0, p65_av = 0;
+@@ -22398,7 +22467,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+                 else { tex_mis_note(sh, nvn_stage, b->kind == NVN_RB_TEX ? reg : -1, tid, t, (MTLTextureType)b->dtt, "the slot reads 0 (the zero texture of the declared type, as Ryujinx leaves it unbound)"); t = nil; } }
+             if (t && b->dpf == NVN_DPF_FLOAT && mtl_pf_dpf(rb_pf(t, tid)) != NVN_DPF_FLOAT) { uint64_t r2 = 0; id<MTLTexture> v = tex_float_fit(tid, t, &r2); if (v) { t = v; trid = r2; } }   // see tex_float_fit; RewindBox (patch 0073): rb_pf
+             if (t && nvn_stage == 1 && afr_want(sh)) { uint64_t r2 = 0; id<MTLTexture> v = tex_alpha_red(tid, t, &r2); if (v) { t = v; trid = r2; } }   // see tex_alpha_red
+-            size_abi_texture(sh, nvn_stage, b, tid, size_view, t);
++            if (!(rb_part && rb_size_abi_kept)) size_abi_texture(sh, nvn_stage, b, tid, size_view, t);
+             if (sh->rb_shadow_n && nvn_stage==1) rb_shadow_observe(sh,b,tid,t);
+             rs_bind_check(t, sh, nvn_stage, 0, b, tid, size_view);   // S2Arm internal resolution: read where scaling is not supported → back to 1 at the next safe point
+             if (t && tid >= 0 && tid < g_ntreg && g_treg[tid].ok) { fsig_tex_note(g_treg[tid].t.serial); rb_fresh_read(&g_treg[tid].t, sh->key, nvn_stage); }   // RewindBox (patch 0067): the draw's textures (frames.txt), a new texture read before it was written
+@@ -22427,7 +22496,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+             if (t && rb_vmeta_tt(t, tid) != (MTLTextureType)b->dtt) { RED_ONCE(50, "image slot: shader declares Metal type %lu, texture ID %d is type %lu: the dummy image of the declared type (Ryujinx leaves it unbound)", (unsigned long)b->dtt, tid, (unsigned long)t.textureType); t = nil; }
+             if (t && b->rw && tid < g_ntreg && g_treg[tid].ok) gpw_mark_view(&g_treg[tid].t, &g_treg[tid].v, g_treg[tid].has_v, 1);   // the shader stores to it: its guest bytes go stale (gpw_mark; a load-only image is not)
+             if (t && b->rw && tid < g_ntreg && g_treg[tid].ok) wd_flat_written(g_treg[tid].t.serial);   // S2Arm widen: its content changes, so the horizontal-detail measurement no longer holds
+-            size_abi_texture(sh, nvn_stage, b, tid, size_view, t);
++            if (!(rb_part && rb_size_abi_kept)) size_abi_texture(sh, nvn_stage, b, tid, size_view, t);
+             rs_bind_check(t, sh, nvn_stage, 2, b, tid, nil);   // S2Arm internal resolution
+             if (!t) { t = dummy_img(b->dtt, b->dpf, b->atomic_image); trid = t.gpuResourceID._impl; }   // Unbound: D3D semantics discard the write - write into a dedicated dummy texture so the set that reads 0 is not polluted
+             slots[aid] = trid;
+@@ -22507,6 +22576,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+                 USE(ss ? ss : dummy_samp(), MTLResourceUsageRead);
+             }
+         } else if (b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_UBOP) {   // B: storage buffers / compute-stage uniforms are device pointers; the address is taken by NVN slot
++            if (b->kind == NVN_RB_UBOP && rb_cbuf_skip_ok && rb_ext_on && reg < 16 && !(rb_diff.ubo_dirty & (1u << reg))) continue;   // RewindBox (S2A_RB_ARGS_EXT): unchanged compute UBO pointer kept from previous block
+             const p_bind_buf *u = reg < 16 ? (b->kind == NVN_RB_UBOP ? &S.ubo[nvn_stage][reg] : &S.ssbo[nvn_stage][reg]) : NULL;
+             void *mb; uint64_t mo, gpu;
+             if (u && u->addr && mtl_gpu_addr(u->addr, u->size ? u->size : 1, &mb, &mo, &gpu)) { slots[aid] = gpu; USE((__bridge id<MTLBuffer>)mb, b->rw ? MTLResourceUsageRead | MTLResourceUsageWrite : MTLResourceUsageRead); if (b->rw && b->kind == NVN_RB_SBUFP && !(reg < 32 && (sh->sb_ro >> reg & 1))) sbw_note(u->addr, u->size ? u->size : sbw_to_end(mb, mo), SBW_GPU); }   // cb_extent.tsv: slots the shader never writes
+@@ -22623,22 +22693,44 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+             nvn_stage != 5 && !memcmp((uint8_t *)sh->ab_buf.contents + sh->ab_off, slots, arg_len)) {
+             bind_args(en, nvn_stage, metal_vertex, sh->ab_buf, sh->ab_gpu, sh->ab_off, sh->rf.abi);
+             sh->rb_ab_ser = rb_ser0; sh->rb_ab_pkg = rb_pkg0; sh->rb_ab_mem_gen = g_rb_cont_mem_gen; sh->rb_ab_pool_gen = rb_cur_pool_gen;
++            sh->rb_ab_dirty = rb_dirty0; sh->rb_ab_ep_dirty = rb_ep_dirty0; sh->rb_ab_drop_gen = rb_drop0; sh->rb_ab_wsync = rb_wsync0;
+             sh->rb_ab_had_fb = (uint8_t)rb_fb_now; sh->rb_ab_had_ubd = (uint8_t)(g_nubd != 0);
+             memcpy(sh->rb_ab_ubcap, ubcap, sizeof ubcap); sh->rb_ab_ubcap_tight = rb_ubcap_tight;
++            memset(sh->rb_ab_size_tgt, 0, sizeof sh->rb_ab_size_tgt);
++            if (nvn_stage != 5 && g_enc) memcpy(sh->rb_ab_size_tgt, g_size_target, sizeof sh->rb_ab_size_tgt);
++            sh->rb_ab_size_tgt_ok = 1;
++            sh->rb_ab_size_cpu = g_size_cache[nvn_stage].cpu;
+             if ((unsigned)nvn_stage < 6) rb_args_stage_capture(&sh->rb_ab_snap, &g_rb_stage_gens[nvn_stage]);
+             g_rb_args_owner[nvn_stage] = sh; g_rb_args_causes[nvn_stage] = 0; rb_args_mod_clear(&g_rb_mod[nvn_stage]);   // RewindBox (patch 0325/0424/0464)
+             g_args_dirty[nvn_stage] = 0; g_stat_args_reuse++; return 1;
+         }
+     }
+-    if (rb_chk && sh->rb_ab_agen == g_arena_gen) rb_args_check(sh, nvn_stage, slots, rb_prev, arg_len, ub_on, rb_slot_mod, rb_size_abi_kept, rb_has_diff ? &rb_diff : NULL, rb_use_diff, rb_use_diff && rb_cbuf_skip, ubcap);   // RewindBox (patch 0325/0424/0464)
++    if (rb_chk && rb_prev && (sh->rb_ab_agen == g_arena_gen || rb_xsub_prev)) rb_args_check(sh, nvn_stage, slots, rb_prev, arg_len, ub_on, rb_slot_mod, rb_size_abi_kept, rb_has_diff ? &rb_diff : NULL, rb_use_diff, rb_use_diff && rb_cbuf_skip, ubcap);   // RewindBox (patch 0325/0424/0464/S2A_RB_ARGS_XSUB)
+     id<MTLBuffer> ab; size_t off = arena_alloc(arg_len, &ab);
+     memcpy(g_cur_arena->cpu + off, slots, arg_len);
+     bind_args(en, nvn_stage, metal_vertex, ab, g_cur_arena->gpu + off, off, sh->rf.abi);
+     sh->ab_buf = ab; sh->ab_gpu = g_cur_arena->gpu + off; sh->ab_off = off; sh->ab_pass = g_pass.serial; sh->ab_binst = g_draw_binst; sh->ab_size_sub = g_sub_serial; sh->ab_pgen = rb_pool_cow_on() ? rb_pgen0 : g_psnap_gen; sh->ab_ub = (uint8_t)ub_on; g_args_dirty[nvn_stage] = 0;
+-    // RewindBox (patch 0325/0434/0464): what the next rebuild in part needs of this block, and whose encode cleared the stage's mark
++    // RewindBox (patch 0325/0434/0464/S2A_RB_ARGS_XSUB): what the next rebuild in part needs of this block, and whose encode cleared the stage's mark
+     sh->rb_ab_cpu = g_cur_arena->cpu + off; sh->rb_ab_agen = g_arena_gen; sh->rb_ab_ser = rb_ser0; sh->rb_ab_pkg = rb_pkg0; sh->rb_ab_mem_gen = g_rb_cont_mem_gen; sh->rb_ab_pool_gen = rb_cur_pool_gen; sh->rb_ab_stage = (uint8_t)nvn_stage;
++    sh->rb_ab_dirty = rb_dirty0; sh->rb_ab_ep_dirty = rb_ep_dirty0; sh->rb_ab_drop_gen = rb_drop0; sh->rb_ab_wsync = rb_wsync0;
+     sh->rb_ab_had_fb = (uint8_t)(nvn_stage == 1 && g_fb_n && g_fb_seq == g_draw_seq); sh->rb_ab_had_ubd = (uint8_t)(g_nubd != 0);
+     memcpy(sh->rb_ab_ubcap, ubcap, sizeof ubcap); sh->rb_ab_ubcap_tight = rb_ubcap_tight;
++    if (sh->size_exact && !(size_abi && rb_part && rb_size_abi_kept)) {
++        memset(sh->rb_ab_size_tgt, 0, sizeof sh->rb_ab_size_tgt);
++        if (nvn_stage != 5 && g_enc) memcpy(sh->rb_ab_size_tgt, g_size_target, sizeof sh->rb_ab_size_tgt);
++        sh->rb_ab_size_tgt_ok = 1;
++        if (size_abi) sh->rb_ab_size_cpu = g_size_cache[nvn_stage].cpu;
++    }
++    if (rb_xsub_on && !size_abi && !ub_on && arg_len <= NVN_REFL_MAXARG * sizeof(uint64_t)) {
++        if (!sh->rb_ab_saved || sh->rb_ab_saved_len != (uint32_t)arg_len) {
++            uint8_t *p = (uint8_t *)realloc(sh->rb_ab_saved, (size_t)arg_len);
++            if (p) { sh->rb_ab_saved = p; sh->rb_ab_saved_len = (uint32_t)arg_len; }
++            else { free(sh->rb_ab_saved); sh->rb_ab_saved = NULL; sh->rb_ab_saved_len = 0; }
++        }
++        if (sh->rb_ab_saved) memcpy(sh->rb_ab_saved, slots, (size_t)arg_len);
++    } else {
++        sh->rb_ab_saved_len = 0;
++    }
+     if ((unsigned)nvn_stage < 6) rb_args_stage_capture(&sh->rb_ab_snap, &g_rb_stage_gens[nvn_stage]);
+     g_rb_args_owner[nvn_stage] = sh; g_rb_args_causes[nvn_stage] = 0; rb_args_mod_clear(&g_rb_mod[nvn_stage]);
+     g_stat_args_enc++;
+@@ -31055,7 +31147,7 @@ void nvn_be_exec(const uint8_t *p) {
+                 break; }
+             case OP_WAIT_SYNC: { g_rb_last_guest_dispatch=0; const sync_t *s; memcpy(&s, a, 8); rb_dsnap_wait_note(s); if (!g_m3 && producer_cover_on()) main_barrier_reset(); void *ev; uint64_t v;   // another queue's fence: the queue waits for it before this submission commits (hle_nvn.c WaitSync). RewindBox (patch 0690): rb_dsnap_wait_note, was dsnap_stale_why(RB_DSW_WAIT)
+                 if (s && sync_ext(s, &ev, &v)) queue_wait_event(ev, v);
+-                g_pkg_epoch++;   // what the other queue wrote before its fence is visible after the wait: packaged textures are checked again
++                g_pkg_epoch++; g_rb_wait_sync_gen++; g_rb_pkg_epoch_dirty = UINT64_MAX;   // what the other queue wrote before its fence is visible after the wait: packaged textures are checked again
+                 PD("Y wait_sync cmd=%p sync=%p", p, (const void *)s); break; }
+             case OP_FENCE_SYNC: { g_rb_last_guest_dispatch=0; if (!g_m3 && producer_cover_on()) main_barrier_reset(); sync_t *s; memcpy(&s, a, 8); uint64_t fv = g_fence + 1; sync_publish(s, fv); g_rb_fsync_n++;   // the fence value this submission (segment) commits with. RewindBox (patch 0072): g_rb_fsync_n
+                 PD("Y fence_sync cmd=%p sync=%p fence=%llu", p, (void *)s, (unsigned long long)fv); break; }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index e4f5626..5c99aa5 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -353,6 +353,11 @@ int nvn_be_shutdown_session(void) {
+     memset(&g_rb_fb_prev, 0, sizeof g_rb_fb_prev);   // RewindBox (patch 0324): no substitution carried into the next session (every stage is marked below)
+     g_vt_valid = 0; memset(g_vt_addr, 0, sizeof g_vt_addr); memset(g_args_dirty, 1, sizeof g_args_dirty);
+     rb_args_stage_bump_all_other(g_rb_stage_gens); memset(g_rb_ubolen_fast, 0, sizeof g_rb_ubolen_fast);
++    atomic_store(&g_rb_args_ext_opt, 0);
++    atomic_store(&g_rb_args_xsub_opt, 0);
++    atomic_fetch_add_explicit(&g_rb_treg_drop_gen, 1, memory_order_release);
++    g_rb_wait_sync_gen++;
++    g_rb_pkg_epoch_dirty = UINT64_MAX;
+     rb_vbuf_mark_all(); g_rb_vbuf_gen = 0; g_rb_vbuf_push_was_nz = 0;
+     g_rb_ft_valid = g_rb_ct_valid = 0;   // RewindBox (patch 0073): new tables below (rb_tab_skip)
+     g_args_reg_seen = g_args_dirty_seen = 0; g_c0_dim_buf = nil;
+@@ -412,7 +417,10 @@ int nvn_be_shutdown_session(void) {
+     pthread_mutex_lock(&g_rmu);
+     for (NvShader *sh in shaders.allValues) {
+         sh->wsh = 0; sh->s_rec = 0;
+-        if (sh->size_abi) { sh->ab_buf = nil; sh->ab_gpu = sh->ab_size_sub = 0; }
++        free(sh->rb_ab_saved); sh->rb_ab_saved = NULL; sh->rb_ab_saved_len = 0;
++        sh->rb_ab_dirty = sh->rb_ab_ep_dirty = sh->rb_ab_drop_gen = sh->rb_ab_wsync = 0;
++        sh->rb_ab_size_tgt_ok = 0;
++        if (sh->size_abi) { sh->ab_buf = nil; sh->ab_gpu = sh->ab_size_sub = 0; sh->rb_ab_size_cpu = NULL; memset(sh->rb_ab_size_tgt, 0, sizeof sh->rb_ab_size_tgt); }
+         NSString *key = @(sh->key);
+         if (key.length != 18 || ![key hasSuffix:@"_b"]) continue;
+         NSString *hash = [key substringToIndex:16], *stage = (NSString *)(id)g_shmap[hash];
+diff --git a/graphics/nvn/gfx/nvn/nvn_size_abi.inc b/graphics/nvn/gfx/nvn/nvn_size_abi.inc
+index da95dd8..b36a7c7 100644
+--- a/graphics/nvn/gfx/nvn/nvn_size_abi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_size_abi.inc
+@@ -11,7 +11,7 @@ enum { NVN_SIZE_ABI_TABLE = NVN_SIZE_ABI_REQUIRED - NVN_SIZE_ABI_OFFSET };   //
+ //   their values change (wd_rscale, rs_support_cpu). 10-31 iPhone A/B: the 4 KB clear + copy + 3776-byte compare per draw of exact ABI2 shaders cost +6–11% CPU
+ typedef struct { int n; uint8_t idx[NVN_SIZE_ABI_COUNT]; int32_t v[NVN_SIZE_ABI_COUNT][4]; int32_t tgt[4]; const void *base; } size_cur;
+ static size_cur g_size_cur[6];
+-static struct { uint64_t sub, gpu; size_cur k; } g_size_cache[6];
++static struct { uint64_t sub, gpu; const uint8_t *cpu; size_cur k; } g_size_cache[6];
+ static int size_cur_eq(const size_cur *a, const size_cur *b) {
+     return a->base == b->base && a->n == b->n && !memcmp(a->tgt, b->tgt, sizeof a->tgt) && !memcmp(a->idx, b->idx, (size_t)a->n) && !memcmp(a->v, b->v, sizeof a->v[0] * (size_t)a->n);
+ }
+@@ -100,7 +100,7 @@ static uint64_t size_abi_support(int stage) {
+         memcpy(d, c->base, NVN_SIZE_ABI_OFFSET); memset(d + NVN_SIZE_ABI_OFFSET, 0, NVN_SIZE_ABI_ALLOC - NVN_SIZE_ABI_OFFSET);
+         memcpy(d + NVN_SIZE_ABI_OFFSET, c->tgt, sizeof c->tgt);
+         for (int i = 0; i < c->n; i++) memcpy(d + NVN_SIZE_ABI_OFFSET + c->idx[i] * sizeof c->v[0], c->v[i], sizeof c->v[0]);
+-        g_size_cache[stage].sub = g_arena_gen; g_size_cache[stage].gpu = gpu; g_size_cache[stage].k = *c;
++        g_size_cache[stage].sub = g_arena_gen; g_size_cache[stage].gpu = gpu; g_size_cache[stage].cpu = d; g_size_cache[stage].k = *c;
+     }
+     return g_size_cache[stage].gpu;
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_args_ubo.h b/graphics/nvn/gfx/nvn/rb_args_ubo.h
+index bde6956..547cc34 100644
+--- a/graphics/nvn/gfx/nvn/rb_args_ubo.h
++++ b/graphics/nvn/gfx/nvn/rb_args_ubo.h
+@@ -435,3 +435,168 @@ static inline int rb_args_kept_diff(unsigned kind, unsigned f1d, unsigned dtt, u
+     }
+     return 1; // RB_AK_SAMPI: OP_BIND_IMG bumps other_gen so partial_ok == 0
+ }
++
++// RewindBox (S2A_RB_ARGS_EXT): extend partial argument-block rebuild eligibility to NVN2
++// task/mesh stages (stages 3 and 4 when mesh_kind is object/mesh; geometry stage 2 stays excluded).
++#define RB_ARGS_STAGE_MESH 1
++static inline int rb_args_stage_ok(uint8_t stage, int allow_compute, int allow_mesh) {
++    if (stage <= 1u) return 1;
++    if (allow_compute && stage == 5u) return 1;
++    if (allow_mesh && (stage == 3u || stage == 4u)) return 1;
++    return 0;
++}
++static inline int rb_args_why_mesh(const rb_args_gate *g, int allow_compute, int allow_mesh,
++                                   int cross_pass_ok) {
++    if (g->mode == RB_ARGS_MODE_OFF) return RB_ARGS_WHY_OFF;
++    if (!rb_args_stage_ok(g->stage, allow_compute, allow_mesh)) return RB_ARGS_WHY_STAGE;
++    if (g->walk_all) return RB_ARGS_WHY_MODE;
++    if (g->per_draw || !g->kept) return RB_ARGS_WHY_SHADER;
++    if (!g->have || (!g->same_pass && !cross_pass_ok) || !g->same_sub || !g->same_arena || !g->same_stage) return RB_ARGS_WHY_FIRST;
++    if (!g->same_views) return RB_ARGS_WHY_SERIAL;
++    if (g->dirty != RB_ARGS_CLEAN && g->dirty != RB_ARGS_UNIFORM) {
++        if (g->causes & RB_ARGS_C_PROGRAM) return RB_ARGS_WHY_PROGRAM;
++        if (g->causes & RB_ARGS_C_HANDLES) return RB_ARGS_WHY_HANDLES;
++        if (g->causes & RB_ARGS_C_STORAGE) return RB_ARGS_WHY_STORAGE;
++        if (g->causes & RB_ARGS_C_PUSH) return RB_ARGS_WHY_PUSH;
++        if (g->causes & RB_ARGS_C_FEEDBACK) return RB_ARGS_WHY_FEEDBACK;
++        if (g->causes & RB_ARGS_C_REGISTRY) return RB_ARGS_WHY_REGISTRY;
++        return RB_ARGS_WHY_OTHER;
++    }
++    if (!g->owner) return RB_ARGS_WHY_OWNER;
++    return RB_ARGS_PARTIAL;
++}
++static inline int rb_args_why_v3(const rb_args_gate *g, int allow_compute, int allow_mesh,
++                                 int cross_pass_ok, int allow_handle_partial) {
++    if (!allow_handle_partial) return rb_args_why_mesh(g, allow_compute, allow_mesh, cross_pass_ok);
++    if (!allow_mesh) return rb_args_why_v2(g, allow_compute, cross_pass_ok, allow_handle_partial);
++    if (g->mode == RB_ARGS_MODE_OFF) return RB_ARGS_WHY_OFF;
++    if (!rb_args_stage_ok(g->stage, allow_compute, allow_mesh)) return RB_ARGS_WHY_STAGE;
++    if (g->walk_all) return RB_ARGS_WHY_MODE;
++    if (g->per_draw || !g->kept) return RB_ARGS_WHY_SHADER;
++    if (!g->have || (!g->same_pass && !cross_pass_ok) || !g->same_sub || !g->same_arena || !g->same_stage) return RB_ARGS_WHY_FIRST;
++    if (!g->same_views) return RB_ARGS_WHY_SERIAL;
++    if (g->dirty != RB_ARGS_CLEAN && g->dirty != RB_ARGS_UNIFORM) {
++        const uint8_t non_maskable = (uint8_t)(g->causes & ~(RB_ARGS_C_UNIFORM | RB_ARGS_C_STORAGE | RB_ARGS_C_HANDLES));
++        if (!non_maskable && (g->causes & RB_ARGS_C_HANDLES)) {
++            if (!g->owner) return RB_ARGS_WHY_OWNER;
++            return RB_ARGS_PARTIAL;
++        }
++        if (g->causes & RB_ARGS_C_PROGRAM) return RB_ARGS_WHY_PROGRAM;
++        if (g->causes & RB_ARGS_C_HANDLES) return RB_ARGS_WHY_HANDLES;
++        if (g->causes & RB_ARGS_C_STORAGE) return RB_ARGS_WHY_STORAGE;
++        if (g->causes & RB_ARGS_C_PUSH) return RB_ARGS_WHY_PUSH;
++        if (g->causes & RB_ARGS_C_FEEDBACK) return RB_ARGS_WHY_FEEDBACK;
++        if (g->causes & RB_ARGS_C_REGISTRY) return RB_ARGS_WHY_REGISTRY;
++        return RB_ARGS_WHY_OTHER;
++    }
++    if (!g->owner) return RB_ARGS_WHY_OWNER;
++    return RB_ARGS_PARTIAL;
++}
++
++// RewindBox (S2A_RB_ARGS_EXT): allow exact ABI2 size_abi shaders to keep their
++// NVN_RB_SUPPORT pointer across render passes within the same submission when no
++// texture, feedback snapshot, UBO-embedded handle or unnorm dependency changed.
++#define RB_ARGS_CROSS_PASS_SIZE_ABI 1
++static inline int rb_args_size_abi_cross_pass_ok(int enabled, int same_sub, int tex_unchanged,
++                                                 int had_fb, int ubo_handles, int has_unb) {
++    return enabled && same_sub && tex_unchanged && !had_fb && !ubo_handles && !has_unb;
++}
++
++// RewindBox (S2A_RB_ARGS_EXT): allow texture-less shaders (kept == 0) to take the
++// partial diff path when a subset of UBOs changed and unchanged CBUF/UBOP slots can
++// be kept verbatim from the previous argument block.
++#define RB_ARGS_UBO_ONLY_DIFF 1
++static inline int rb_args_ubo_only_partial_ok(int enabled, int has_diff, int partial_ok,
++                                              int per_draw, int ubo_subset_changed) {
++    return enabled && has_diff && partial_ok && !per_draw && ubo_subset_changed;
++}
++
++// RewindBox (S2A_RB_ARGS_XSUB): decouple cross-pass partial rebuild safety from whole-block
++// reuse exclusions. Partial rebuilds NEVER skip SBUFP/SBUFU/IMG/IMGU/IMGA/GEOMETRY/GMEM/
++// GMEML/TEXU/SAMPU/TBUFU bindings (their full walk & write-tracking always executes), so
++// has_rw / has_geo / has_gmem / has_ubo_handles do not invalidate kept TEX/SAMP/CBUF slots
++// across render-pass boundaries when feedback/shadow/size_abi guards pass.
++#define RB_ARGS_CROSS_PASS_PARTIAL 1
++static inline int rb_args_partial_cross_pass_ok(int xsub_on, int size_abi, int size_abi_cp_ok,
++                                                int had_fb, int fb_now, uint8_t causes,
++                                                int shadow_n, const rb_args_masks *m,
++                                                uint64_t ab_mem_gen, uint64_t cur_mem_gen) {
++    if ((size_abi && !size_abi_cp_ok) || had_fb || fb_now || (causes & RB_ARGS_C_FEEDBACK) || shadow_n)
++        return 0;
++    if (xsub_on) return 1;
++    if (!m || !m->built) return 0;
++    return !m->has_rw && !m->has_geo && !m->has_gmem &&
++           (!m->has_ubo_handles || ab_mem_gen == cur_mem_gen);
++}
++
++// RewindBox (S2A_RB_ARGS_XSUB): cross-arena (arena_cut) and cross-submission (g_pkg_epoch)
++// view-validity predicate for partial rebuilds seeded from a shader's CPU-side slot shadow.
++// Same-epoch (including after arena_cut) requires only g_ser_gen unchanged; cross-epoch
++// additionally requires zero view drops (treg_drop_*/vc_set_free/vc_store), zero OP_WAIT_SYNC,
++// zero placement-sparse views in session, and unchanged nvn_dirty_now since before the previous
++// epoch began (so no packaged texture could have bypassed a dirty check via view_ep == g_pkg_epoch).
++#define RB_ARGS_XSUB_PARTIAL 1
++static inline int rb_args_views_ok_ex(int xsub_on, int needs_rmu,
++                                      uint64_t ab_ser, uint64_t cur_ser,
++                                      uint64_t ab_pkg, uint64_t cur_pkg,
++                                      uint64_t ab_drop, uint64_t cur_drop,
++                                      uint64_t ab_wsync, uint64_t cur_wsync,
++                                      uint64_t ab_ep_dirty, uint64_t ab_dirty, uint64_t cur_dirty,
++                                      int has_sparse) {
++    if (!needs_rmu) return 1;
++    if (ab_ser != cur_ser) return 0;
++    if (ab_pkg == cur_pkg) return 1;
++    if (!xsub_on) return 0;
++    return ab_drop == cur_drop && ab_wsync == cur_wsync && !has_sparse &&
++           cur_dirty != UINT64_MAX && ab_ep_dirty == cur_dirty && ab_dirty == cur_dirty;
++}
++
++// 1 = shader's heap-owned CPU slot shadow (rb_ab_saved) may seed a partial rebuild across
++// arena_cut() or submission boundaries. Strictly excludes size_abi and ab_ub shaders because
++// their kept NVN_RB_SUPPORT pointer lives in g_cur_arena.
++static inline int rb_args_xsub_seed_ok(int xsub_on, int has_saved, int same_stage,
++                                       int size_abi, int ab_ub) {
++    return xsub_on && has_saved && same_stage && !size_abi && !ab_ub;
++}
++
++// RewindBox (S2A_RB_ARGS_XSUB): whole-block reuse cross-pass support-buffer check (same sub/arena).
++// Legacy_1x (!size_exact) binds immutable support_gpu(); exact ABI2 (size_exact) is valid across
++// passes whenever g_size_target matches and !(stage==1 && rs_enabled) (and whole_reuse_safe holds).
++#define RB_ARGS_WHOLE_SIZE_XPASS 1
++static inline int rb_args_whole_size_xpass_ok(int xsub_on, int size_abi, int size_exact,
++                                              int same_size_tgt, int stage, int rs_enabled) {
++    if (stage == 1 && rs_enabled) return 0;
++    if (!size_abi) return 1;
++    if (!xsub_on) return 0;
++    if (!size_exact) return 1;
++    return same_size_tgt != 0;
++}
++
++// Extended gate supporting cross-arena / cross-submission partial rebuilds via saved slot shadow.
++static inline int rb_args_why_v4(const rb_args_gate *g, int allow_compute, int allow_mesh,
++                                 int cross_pass_ok, int allow_handle_partial, int xsub_ok) {
++    if (!xsub_ok) return rb_args_why_v3(g, allow_compute, allow_mesh, cross_pass_ok, allow_handle_partial);
++    if (g->mode == RB_ARGS_MODE_OFF) return RB_ARGS_WHY_OFF;
++    if (!rb_args_stage_ok(g->stage, allow_compute, allow_mesh)) return RB_ARGS_WHY_STAGE;
++    if (g->walk_all) return RB_ARGS_WHY_MODE;
++    if (g->per_draw || !g->kept) return RB_ARGS_WHY_SHADER;
++    if (!g->have || (!g->same_pass && !cross_pass_ok) || !g->same_stage) return RB_ARGS_WHY_FIRST;
++    if (!g->same_views) return RB_ARGS_WHY_SERIAL;
++    if (g->dirty != RB_ARGS_CLEAN && g->dirty != RB_ARGS_UNIFORM) {
++        const uint8_t non_maskable = (uint8_t)(g->causes & ~(RB_ARGS_C_UNIFORM | RB_ARGS_C_STORAGE | RB_ARGS_C_HANDLES));
++        if (allow_handle_partial && !non_maskable && (g->causes & RB_ARGS_C_HANDLES)) {
++            if (!g->owner) return RB_ARGS_WHY_OWNER;
++            return RB_ARGS_PARTIAL;
++        }
++        if (g->causes & RB_ARGS_C_PROGRAM) return RB_ARGS_WHY_PROGRAM;
++        if (g->causes & RB_ARGS_C_HANDLES) return RB_ARGS_WHY_HANDLES;
++        if (g->causes & RB_ARGS_C_STORAGE) return RB_ARGS_WHY_STORAGE;
++        if (g->causes & RB_ARGS_C_PUSH) return RB_ARGS_WHY_PUSH;
++        if (g->causes & RB_ARGS_C_FEEDBACK) return RB_ARGS_WHY_FEEDBACK;
++        if (g->causes & RB_ARGS_C_REGISTRY) return RB_ARGS_WHY_REGISTRY;
++        return RB_ARGS_WHY_OTHER;
++    }
++    if (!g->owner) return RB_ARGS_WHY_OWNER;
++    return RB_ARGS_PARTIAL;
++}
++
+diff --git a/graphics/nvn/gfx/nvn/rb_pool_table_fast.h b/graphics/nvn/gfx/nvn/rb_pool_table_fast.h
+index 12249b5..c14d0a3 100644
+--- a/graphics/nvn/gfx/nvn/rb_pool_table_fast.h
++++ b/graphics/nvn/gfx/nvn/rb_pool_table_fast.h
+@@ -102,82 +102,146 @@ static inline int rb_pool_seen_chunk_any16(const uint32_t *seen_buf, const uint3
+ #endif
+ }
+ 
++// Sound 8x128-bit (128-byte Apple Silicon L1 cache line = 32 uint32_t = 1024 bits) branchless
++// whole-range SIMD check for pool_seen_scan. Accumulates (seen_buf & ~seen_done) | seen_todo
++// across ALL `words` with zero per-chunk branches and a single vector->GPR reduction at the end,
++// eliminating 63/64 NEON->GPR fmov transfers on clean submissions while never truncating `words`.
++static inline int rb_pool_seen_any_range(const uint32_t *seen_buf, const uint32_t *seen_done,
++                                         const uint32_t *seen_todo, uint32_t words) {
++#if defined(__GNUC__) || defined(__clang__)
++    rb_u64x2 acc0 = {0, 0}, acc1 = {0, 0};
++    uint32_t i = 0;
++    for (; i + 31u < words; i += 32u) {
++        rb_u64x2 w0, w1, w2, w3, w4, w5, w6, w7;
++        rb_u64x2 d0, d1, d2, d3, d4, d5, d6, d7;
++        rb_u64x2 t0, t1, t2, t3, t4, t5, t6, t7;
++        memcpy(&w0, seen_buf + i, 16);       memcpy(&w1, seen_buf + i + 4, 16);
++        memcpy(&w2, seen_buf + i + 8, 16);   memcpy(&w3, seen_buf + i + 12, 16);
++        memcpy(&w4, seen_buf + i + 16, 16);  memcpy(&w5, seen_buf + i + 20, 16);
++        memcpy(&w6, seen_buf + i + 24, 16);  memcpy(&w7, seen_buf + i + 28, 16);
++        memcpy(&d0, seen_done + i, 16);      memcpy(&d1, seen_done + i + 4, 16);
++        memcpy(&d2, seen_done + i + 8, 16);  memcpy(&d3, seen_done + i + 12, 16);
++        memcpy(&d4, seen_done + i + 16, 16); memcpy(&d5, seen_done + i + 20, 16);
++        memcpy(&d6, seen_done + i + 24, 16); memcpy(&d7, seen_done + i + 28, 16);
++        memcpy(&t0, seen_todo + i, 16);      memcpy(&t1, seen_todo + i + 4, 16);
++        memcpy(&t2, seen_todo + i + 8, 16);  memcpy(&t3, seen_todo + i + 12, 16);
++        memcpy(&t4, seen_todo + i + 16, 16); memcpy(&t5, seen_todo + i + 20, 16);
++        memcpy(&t6, seen_todo + i + 24, 16); memcpy(&t7, seen_todo + i + 28, 16);
++        acc0 |= (w0 & ~d0) | (w1 & ~d1) | (t0 | t1);
++        acc1 |= (w2 & ~d2) | (w3 & ~d3) | (t2 | t3);
++        acc0 |= (w4 & ~d4) | (w5 & ~d5) | (t4 | t5);
++        acc1 |= (w6 & ~d6) | (w7 & ~d7) | (t6 | t7);
++    }
++    for (; i + 7u < words; i += 8u) {
++        rb_u64x2 w0, w1, d0, d1, t0, t1;
++        memcpy(&w0, seen_buf + i, 16);  memcpy(&w1, seen_buf + i + 4, 16);
++        memcpy(&d0, seen_done + i, 16); memcpy(&d1, seen_done + i + 4, 16);
++        memcpy(&t0, seen_todo + i, 16); memcpy(&t1, seen_todo + i + 4, 16);
++        acc0 |= (w0 & ~d0) | t0;
++        acc1 |= (w1 & ~d1) | t1;
++    }
++    rb_u64x2 acc = acc0 | acc1;
++    uint64_t any = acc[0] | acc[1];
++    for (; i + 1u < words; i += 2u) {
++        uint64_t wb, db, tb;
++        memcpy(&wb, seen_buf + i, 8);
++        memcpy(&db, seen_done + i, 8);
++        memcpy(&tb, seen_todo + i, 8);
++        any |= (wb & ~db) | tb;
++    }
++    if (i < words) any |= (uint64_t)((seen_buf[i] & ~seen_done[i]) | seen_todo[i]);
++    return any != 0;
++#else
++    uint64_t any = 0;
++    uint32_t i = 0;
++    for (; i + 1u < words; i += 2u) {
++        uint64_t wb, db, tb;
++        memcpy(&wb, seen_buf + i, 8);
++        memcpy(&db, seen_done + i, 8);
++        memcpy(&tb, seen_todo + i, 8);
++        any |= (wb & ~db) | tb;
++    }
++    if (i < words) any |= (uint64_t)((seen_buf[i] & ~seen_done[i]) | seen_todo[i]);
++    return any != 0;
++#endif
++}
++
+ static inline uint64_t rb_pool_seen_scan_words(const uint32_t *seen_buf, uint32_t *seen_done,
+                                                uint32_t *seen_todo, uint32_t words,
+                                                uint32_t active_ids, int recheck) {
+-    uint64_t cost = 0;
+-    uint32_t i = 0;
+-    for (; i + 15u < words; i += 16u) {
+-        // 4x128-bit full 64-byte L1 cache-line scan (1 branch + 1 horizontal reduce per 512 bits);
+-        // 3 cost units/line (2.66x vs 64-bit) stays conservative vs measured 3.36x Callgrind Ir reduction.
+-        cost += 3;
+-        if (__builtin_expect(rb_pool_seen_chunk_any16(seen_buf + i, seen_done + i, seen_todo + i), 0)) {
+-            for (uint32_t k = 0; k < 16u; k += 2u) {
+-                uint64_t wb, db, tb;
+-                memcpy(&wb, seen_buf + i + k, 8);
+-                memcpy(&db, seen_done + i + k, 8);
+-                memcpy(&tb, seen_todo + i + k, 8);
+-                uint64_t fresh = wb & ~db;
+-                if ((fresh | tb) == 0) continue;
+-                if (fresh) {
+-                    db |= fresh;
+-                    tb |= fresh;
+-                    memcpy(seen_done + i + k, &db, 8);
+-                    memcpy(seen_todo + i + k, &tb, 8);
+-                    cost += 4;
++    // Branchless 128-byte Apple Silicon L1 cache-line (32 uint32_t = 1024 bits) whole-range SIMD
++    // pre-check: 5 cost units/128B line (3.20x vs 64-bit, 1.20x vs 64B chunk) stays strictly
++    // conservative vs measured ~4.77x (vs 64-bit) and ~1.42x (vs 64B chunk) Callgrind Ir drop.
++    uint64_t cost = (uint64_t)(words >> 5) * 5u + (uint64_t)((words & 31u) >> 4) * 3u +
++                    (uint64_t)((words & 15u) >> 3) * 2u + (uint64_t)(((words & 7u) + 1u) >> 1);
++    if (__builtin_expect(rb_pool_seen_any_range(seen_buf, seen_done, seen_todo, words), 0)) {
++        uint32_t i = 0;
++        for (; i + 15u < words; i += 16u) {
++            if (__builtin_expect(rb_pool_seen_chunk_any16(seen_buf + i, seen_done + i, seen_todo + i), 0)) {
++                for (uint32_t k = 0; k < 16u; k += 2u) {
++                    uint64_t wb, db, tb;
++                    memcpy(&wb, seen_buf + i + k, 8);
++                    memcpy(&db, seen_done + i + k, 8);
++                    memcpy(&tb, seen_todo + i + k, 8);
++                    uint64_t fresh = wb & ~db;
++                    if ((fresh | tb) == 0) continue;
++                    if (fresh) {
++                        db |= fresh;
++                        tb |= fresh;
++                        memcpy(seen_done + i + k, &db, 8);
++                        memcpy(seen_todo + i + k, &tb, 8);
++                        cost += 4;
++                    }
++                    if (tb) cost += 2;
+                 }
+-                if (tb) cost += 2;
+             }
+         }
+-    }
+-    for (; i + 7u < words; i += 8u) {
+-        cost += 2;
+-        if (__builtin_expect(rb_pool_seen_chunk_any8(seen_buf + i, seen_done + i, seen_todo + i), 0)) {
+-            for (uint32_t k = 0; k < 8u; k += 2u) {
+-                uint64_t wb, db, tb;
+-                memcpy(&wb, seen_buf + i + k, 8);
+-                memcpy(&db, seen_done + i + k, 8);
+-                memcpy(&tb, seen_todo + i + k, 8);
+-                uint64_t fresh = wb & ~db;
+-                if ((fresh | tb) == 0) continue;
++        for (; i + 7u < words; i += 8u) {
++            if (__builtin_expect(rb_pool_seen_chunk_any8(seen_buf + i, seen_done + i, seen_todo + i), 0)) {
++                for (uint32_t k = 0; k < 8u; k += 2u) {
++                    uint64_t wb, db, tb;
++                    memcpy(&wb, seen_buf + i + k, 8);
++                    memcpy(&db, seen_done + i + k, 8);
++                    memcpy(&tb, seen_todo + i + k, 8);
++                    uint64_t fresh = wb & ~db;
++                    if ((fresh | tb) == 0) continue;
++                    if (fresh) {
++                        db |= fresh;
++                        tb |= fresh;
++                        memcpy(seen_done + i + k, &db, 8);
++                        memcpy(seen_todo + i + k, &tb, 8);
++                        cost += 4;
++                    }
++                    if (tb) cost += 2;
++                }
++            }
++        }
++        for (; i + 1u < words; i += 2u) {
++            uint64_t wb, db, tb;
++            memcpy(&wb, seen_buf + i, 8);
++            memcpy(&db, seen_done + i, 8);
++            memcpy(&tb, seen_todo + i, 8);
++            uint64_t fresh = wb & ~db;
++            if (__builtin_expect((fresh | tb) != 0, 0)) {
+                 if (fresh) {
+                     db |= fresh;
+                     tb |= fresh;
+-                    memcpy(seen_done + i + k, &db, 8);
+-                    memcpy(seen_todo + i + k, &tb, 8);
++                    memcpy(seen_done + i, &db, 8);
++                    memcpy(seen_todo + i, &tb, 8);
+                     cost += 4;
+                 }
+                 if (tb) cost += 2;
+             }
+         }
+-    }
+-    for (; i + 1u < words; i += 2u) {
+-        uint64_t wb, db, tb;
+-        memcpy(&wb, seen_buf + i, 8);
+-        memcpy(&db, seen_done + i, 8);
+-        memcpy(&tb, seen_todo + i, 8);
+-        cost++;
+-        uint64_t fresh = wb & ~db;
+-        if (__builtin_expect((fresh | tb) != 0, 0)) {
++        if (i < words) {
++            uint32_t fresh = seen_buf[i] & ~seen_done[i];
+             if (fresh) {
+-                db |= fresh;
+-                tb |= fresh;
+-                memcpy(seen_done + i, &db, 8);
+-                memcpy(seen_todo + i, &tb, 8);
++                seen_done[i] |= fresh;
++                seen_todo[i] |= fresh;
+                 cost += 4;
+             }
+-            if (tb) cost += 2;
+-        }
+-    }
+-    if (i < words) {
+-        cost++;
+-        uint32_t fresh = seen_buf[i] & ~seen_done[i];
+-        if (fresh) {
+-            seen_done[i] |= fresh;
+-            seen_todo[i] |= fresh;
+-            cost += 4;
++            if (seen_todo[i]) cost += 2;
+         }
+-        if (seen_todo[i]) cost += 2;
+     }
+     if (recheck && active_ids) cost += (uint64_t)active_ids * 4u;
+     return cost;

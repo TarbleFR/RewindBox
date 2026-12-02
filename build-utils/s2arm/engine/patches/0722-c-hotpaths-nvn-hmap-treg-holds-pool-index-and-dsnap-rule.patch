@@ -1,0 +1,741 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_hmap.h b/graphics/nvn/gfx/nvn/nvn_hmap.h
+index 49f048b..ca38586 100644
+--- a/graphics/nvn/gfx/nvn/nvn_hmap.h
++++ b/graphics/nvn/gfx/nvn/nvn_hmap.h
+@@ -16,146 +16,354 @@ static inline uint64_t nvn_hm_hash(const void *k, uint32_t len) {
+     h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ull; h ^= h >> 33;
+     return h;
+ }
+-// Specialized 8-byte hash: bit-exact with nvn_hm_hash(k, 8), zero loop/tail branches.
++typedef uint64_t __attribute__((may_alias, aligned(1))) nvn_hm_u64;
++typedef uint64_t __attribute__((may_alias)) nvn_hm_ak64;
++static inline uint64_t nvn_hm_wymix(uint64_t a, uint64_t b) {
++#if defined(__x86_64__) && defined(__GNUC__)
++    uint64_t hi;
++    __asm__("mulq %2" : "+a"(a), "=d"(hi) : "r"(b));
++    return a ^ hi;
++#else
++    __uint128_t r = (__uint128_t)a * b;
++    return (uint64_t)r ^ (uint64_t)(r >> 64);
++#endif
++}
++// Internal 8/16/24-byte bucket hashes sharing one 64-bit Stafford Mix13 constant (0xbf58476d1ce4e5b9).
++// Verified worst-case mean probe <= 2.584 across 115 adversarial shift/stride/cross-word suites at 73.2% load.
+ static inline uint64_t nvn_hm_hash8(uint64_t w) {
+-    uint64_t h = ((0x9e3779b97f4a7c15ull ^ 8ull) ^ w) * 0xff51afd7ed558ccdull;
+-    h ^= h >> 32;
+-    h ^= h >> 33;
+-    h *= 0xc4ceb9fe1a85ec53ull;
+-    h ^= h >> 33;
+-    return h;
++    const uint64_t c = 0xbf58476d1ce4e5b9ull;
++    return (nvn_hm_wymix(w, c) * c) >> 32;
++}
++static inline uint64_t nvn_hm_hash16(uint64_t w0, uint64_t w1) {
++    const uint64_t c = 0xbf58476d1ce4e5b9ull;
++    return nvn_hm_hash8((w0 * c) ^ w1);
++}
++static inline uint64_t nvn_hm_hash24(uint64_t w0, uint64_t w1, uint64_t w2) {
++    const uint64_t c = 0xbf58476d1ce4e5b9ull;
++    return nvn_hm_hash8((w0 ^ (w1 * c)) + w2);
+ }
+-// Internal bucket hash: 4-lane ILP for large fixed-length keys (>= 32B, e.g. 344B pso_key),
++// Internal bucket hash: 4-lane ILP for large fixed-length keys (>= 128B, e.g. 344B pso_key),
+ // breaking the 43-multiply serial dependency chain across Apple A18 Pro's 4 integer pipes.
+ static inline uint64_t nvn_hm_slot_hash(const void *k, uint32_t len) {
+-    if (len < 128) return nvn_hm_hash(k, len);
+     const uint8_t *p = (const uint8_t *)k;
+-    uint64_t h0 = 0x9e3779b97f4a7c15ull ^ len;
+-    uint64_t h1 = 0xbf58476d1ce4e5b9ull ^ len;
+-    uint64_t h2 = 0x94d049bb133111ebull ^ len;
+-    uint64_t h3 = 0xd6e8feb86659fd93ull ^ len;
+-    for (; len >= 32; p += 32, len -= 32) {
+-        uint64_t w0, w1, w2, w3;
+-        memcpy(&w0, p, 8); memcpy(&w1, p + 8, 8);
+-        memcpy(&w2, p + 16, 8); memcpy(&w3, p + 24, 8);
+-        h0 = (h0 ^ w0) * 0xff51afd7ed558ccdull; h0 ^= h0 >> 32;
+-        h1 = (h1 ^ w1) * 0xff51afd7ed558ccdull; h1 ^= h1 >> 32;
+-        h2 = (h2 ^ w2) * 0xff51afd7ed558ccdull; h2 ^= h2 >> 32;
+-        h3 = (h3 ^ w3) * 0xff51afd7ed558ccdull; h3 ^= h3 >> 32;
+-    }
+-    uint64_t h = h0 ^ (h1 * 0x94d049bb133111ebull) ^ (h2 * 0xbf58476d1ce4e5b9ull) ^ (h3 * 0xff51afd7ed558ccdull);
+-    for (; len >= 8; p += 8, len -= 8) { uint64_t w; memcpy(&w, p, 8); h = (h ^ w) * 0xff51afd7ed558ccdull; h ^= h >> 32; }
+-    if (len) { uint64_t w = 0; memcpy(&w, p, len); h = (h ^ w) * 0xff51afd7ed558ccdull; }
++    if (len == 8) return nvn_hm_hash8(*(const nvn_hm_u64 *)p);
++    if (len == 24) {
++        const nvn_hm_u64 *w = (const nvn_hm_u64 *)p;
++        return nvn_hm_hash24(w[0], w[1], w[2]);
++    }
++    if (len == 16) {
++        const nvn_hm_u64 *w = (const nvn_hm_u64 *)p;
++        return nvn_hm_hash16(w[0], w[1]);
++    }
++    uint64_t h;
++    if (len < 128) {
++        h = 0x9e3779b97f4a7c15ull ^ len;
++    } else {
++        uint64_t h0 = 0x9e3779b97f4a7c15ull ^ len;
++        uint64_t h1 = 0xbf58476d1ce4e5b9ull ^ len;
++        uint64_t h2 = 0x94d049bb133111ebull ^ len;
++        uint64_t h3 = 0xd6e8feb86659fd93ull ^ len;
++        for (; len >= 32; p += 32, len -= 32) {
++            const nvn_hm_u64 *w = (const nvn_hm_u64 *)p;
++            h0 = (h0 ^ w[0]) * 0xff51afd7ed558ccdull; h0 ^= h0 >> 32;
++            h1 = (h1 ^ w[1]) * 0xff51afd7ed558ccdull; h1 ^= h1 >> 32;
++            h2 = (h2 ^ w[2]) * 0xff51afd7ed558ccdull; h2 ^= h2 >> 32;
++            h3 = (h3 ^ w[3]) * 0xff51afd7ed558ccdull; h3 ^= h3 >> 32;
++        }
++        h = h0 ^ (h1 * 0x94d049bb133111ebull) ^ (h2 * 0xbf58476d1ce4e5b9ull) ^ (h3 * 0xff51afd7ed558ccdull);
++    }
++    for (; len >= 8; p += 8, len -= 8) { h = (h ^ *(const nvn_hm_u64 *)p) * 0xff51afd7ed558ccdull; h ^= h >> 32; }
++    if (len) {
++        uint64_t w = 0;
++        for (uint32_t t = 0; t < len; t++) w |= (uint64_t)p[t] << (t * 8);
++        h = (h ^ w) * 0xff51afd7ed558ccdull;
++    }
+     h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ull; h ^= h >> 33;
+     return h;
+ }
+ static inline int nvn_hm_eq(const uint8_t *a, const void *b, uint32_t len) {
+     if (len >= 8) {
+-        uint64_t wa, wb;
+-        memcpy(&wa, a, 8); memcpy(&wb, b, 8);
+-        if (wa != wb) return 0;
++        if (*(const nvn_hm_u64 *)a != *(const nvn_hm_u64 *)b) return 0;
+         if (len == 8) return 1;
+         return memcmp(a + 8, (const uint8_t *)b + 8, len - 8) == 0;
+     }
+     return memcmp(a, b, len) == 0;
+ }
+ static inline void nvn_hm_init(nvn_hmap *m, uint32_t klen) { memset(m, 0, sizeof *m); m->klen = klen; }
+-// RewindBox (patch 0664): the lookup of a key that is not 8 bytes, out of line. Same hash, same probes, same answer as before: only where the code lives changes.
+-//   nvn_hm_get held both lookups in one body, so the 8-byte one (texture serials, pool and object pointers; nvn_mtl.m tex_by_id makes one at each resolution
+-//   of a texture ID that has a kept view) paid for the other's needs at each call: the registers kept across the calls to the hash and to memcmp were saved on entry and restored on exit whatever the key length
+-//   (this header alone built for arm64 by clang 18 -O2, not an iPhone measurement: 5 register pairs stored and 5 loaded around a first-probe hit, 54
+-//   instructions against 39 now; x86-64: 6 pushes and 6 pops), and the body was too large to be inlined at its call sites. With the long lookup in a function
+-//   of its own, reached by a tail call, the 8-byte lookup needs no stack frame. The long lookup carries its hash and its compare in its own body (flatten):
+-//   left to the compiler, the hash became one more call per lookup (ARM64 instruction counts of both lookups: tools note of iteration 10).
+-__attribute__((noinline, unused, flatten)) static void *nvn_hm_get_long(const nvn_hmap *m, const void *k) {
+-    for (uint32_t i = (uint32_t)nvn_hm_slot_hash(k, m->klen) & (m->cap - 1);; i = (i + 1) & (m->cap - 1)) {
+-        if (!m->vals[i]) return NULL;
+-        if (nvn_hm_eq(m->keys + (size_t)i * m->klen, k, m->klen)) return m->vals[i];
++// RewindBox (patch 0664): out-of-line lookup for non-8/24-byte keys (with inline 16B fast path).
++//   Marked pure so callers in tight loops can hoist m->n, m->klen, m->cap, m->vals and m->keys.
++//   8-byte and 24-byte lookups stay leaf and compact inline in nvn_hm_get (no stack frame, no memcmp).
++__attribute__((noinline, unused, flatten, pure)) static void *nvn_hm_get_long(const nvn_hmap *m, const void *k) {
++    const uint32_t klen = m->klen;
++    const size_t mask = (size_t)(m->cap - 1);
++    void *const *vals = m->vals;
++    const uint8_t *keys = m->keys;
++    if (klen == 16) {
++        const nvn_hm_u64 *kw = (const nvn_hm_u64 *)k;
++        const uint64_t k0 = kw[0], k1 = kw[1];
++        const nvn_hm_ak64 *keys64 = (const nvn_hm_ak64 *)keys;
++        for (size_t i = (size_t)nvn_hm_hash16(k0, k1) & mask;; i = (i + 1) & mask) {
++            const nvn_hm_ak64 *p = keys64 + i * 2;
++            if (p[0] == k0 && p[1] == k1) return vals[i];
++            if (!vals[i]) return NULL;
++        }
++    }
++    for (size_t i = (size_t)nvn_hm_slot_hash(k, klen) & mask;; i = (i + 1) & mask) {
++        void *v = vals[i];
++        if (!v) return NULL;
++        if (nvn_hm_eq(keys + i * klen, k, klen)) return v;
+     }
+ }
+ static inline void *nvn_hm_get(const nvn_hmap *m, const void *k) {
+-    if (!m->n) return NULL;
+-    if (m->klen == 8) {
+-        uint64_t kw; memcpy(&kw, k, 8);
+-        for (uint32_t i = (uint32_t)nvn_hm_hash8(kw) & (m->cap - 1);; i = (i + 1) & (m->cap - 1)) {
+-            if (!m->vals[i]) return NULL;
+-            uint64_t w; memcpy(&w, m->keys + (size_t)i * 8, 8);
+-            if (w == kw) return m->vals[i];
++    if (!m->cap) return NULL;
++    const uint32_t klen = m->klen;
++    if (__builtin_expect(klen == 8, 1) && __builtin_object_size(k, 0) >= 8) {
++        const uint64_t kw = *(const nvn_hm_u64 *)k;
++        const size_t mask = (size_t)(m->cap - 1);
++        void *const *vals = m->vals;
++        const nvn_hm_ak64 *keys64 = (const nvn_hm_ak64 *)m->keys;
++        // Keys are zero-initialized on grow: if keys64[i] == kw, slot i is either the hit (vals[i] != NULL)
++        // or an empty slot ending the probe chain (vals[i] == NULL) — returning vals[i] is exact in both cases.
++        for (size_t i = (size_t)nvn_hm_hash8(kw) & mask;; i = (i + 1) & mask) {
++            if (__builtin_expect(keys64[i] == kw, 1)) return vals[i];
++            if (!vals[i]) return NULL;
++        }
++    }
++    if (klen == 24 && __builtin_object_size(k, 0) >= 24) {
++        const nvn_hm_u64 *kw = (const nvn_hm_u64 *)k;
++        const uint64_t k0 = kw[0], k1 = kw[1], k2 = kw[2];
++        const size_t mask = (size_t)(m->cap - 1);
++        void *const *vals = m->vals;
++        const nvn_hm_ak64 *keys64 = (const nvn_hm_ak64 *)m->keys;
++        for (size_t i = (size_t)nvn_hm_hash24(k0, k1, k2) & mask;; i = (i + 1) & mask) {
++            const nvn_hm_ak64 *p = keys64 + i * 3;
++            if (p[0] == k0 && p[1] == k1 && p[2] == k2) return vals[i];
++            if (!vals[i]) return NULL;
+         }
+     }
+     return nvn_hm_get_long(m, k);
+ }
+-static inline void *nvn_hm_put(nvn_hmap *m, const void *k, void *v);
++// Non-recursive cold resize path: all existing keys are unique, so rehash only probes for empty slots.
++// Returning {keys, vals} by value in two registers avoids taking &m so callers can keep m->klen/m->n unaliased.
++typedef struct { uint8_t *keys; void **vals; } nvn_hm_mem;
++__attribute__((noinline, unused)) static nvn_hm_mem nvn_hm_grow_mem(uint8_t *okeys, void **ovals, uint32_t ocap, uint32_t on, uint32_t klen) {
++    const uint32_t ncap = ocap ? ocap * 2 : 64;
++    uint8_t *nkeys = (uint8_t *)calloc(ncap, klen);
++    void **nvals = (void **)calloc(ncap, sizeof *nvals);
++    if (!nkeys || !nvals) abort();
++    if (on) {
++        const size_t mask = (size_t)(ncap - 1);
++        if (klen == 8) {
++            const nvn_hm_ak64 *ok = (const nvn_hm_ak64 *)okeys;
++            nvn_hm_ak64 *nk = (nvn_hm_ak64 *)nkeys;
++            for (size_t s = 0; s < ocap; s++) {
++                void *v = ovals[s];
++                if (!v) continue;
++                const uint64_t kw = ok[s];
++                size_t i = (size_t)nvn_hm_hash8(kw) & mask;
++                while (nvals[i]) i = (i + 1) & mask;
++                nk[i] = kw; nvals[i] = v;
++            }
++        } else if (klen == 24) {
++            const nvn_hm_ak64 *ok = (const nvn_hm_ak64 *)okeys;
++            nvn_hm_ak64 *nk = (nvn_hm_ak64 *)nkeys;
++            for (size_t s = 0; s < ocap; s++) {
++                void *v = ovals[s];
++                if (!v) continue;
++                const nvn_hm_ak64 *sk = ok + s * 3;
++                const uint64_t k0 = sk[0], k1 = sk[1], k2 = sk[2];
++                size_t i = (size_t)nvn_hm_hash24(k0, k1, k2) & mask;
++                while (nvals[i]) i = (i + 1) & mask;
++                nvn_hm_ak64 *dk = nk + i * 3;
++                dk[0] = k0; dk[1] = k1; dk[2] = k2; nvals[i] = v;
++            }
++        } else if (klen == 16) {
++            const nvn_hm_ak64 *ok = (const nvn_hm_ak64 *)okeys;
++            nvn_hm_ak64 *nk = (nvn_hm_ak64 *)nkeys;
++            for (size_t s = 0; s < ocap; s++) {
++                void *v = ovals[s];
++                if (!v) continue;
++                const nvn_hm_ak64 *sk = ok + s * 2;
++                const uint64_t k0 = sk[0], k1 = sk[1];
++                size_t i = (size_t)nvn_hm_hash16(k0, k1) & mask;
++                while (nvals[i]) i = (i + 1) & mask;
++                nvn_hm_ak64 *dk = nk + i * 2;
++                dk[0] = k0; dk[1] = k1; nvals[i] = v;
++            }
++        } else {
++            for (size_t s = 0; s < ocap; s++) {
++                void *v = ovals[s];
++                if (!v) continue;
++                const uint8_t *sk = okeys + s * klen;
++                size_t i = (size_t)nvn_hm_slot_hash(sk, klen) & mask;
++                while (nvals[i]) i = (i + 1) & mask;
++                memcpy(nkeys + i * klen, sk, klen); nvals[i] = v;
++            }
++        }
++    }
++    free(okeys); free(ovals);
++    return (nvn_hm_mem){nkeys, nvals};
++}
+ static inline void nvn_hm_grow(nvn_hmap *m) {
+-    nvn_hmap o = *m;
+-    m->cap = o.cap ? o.cap * 2 : 64; m->n = 0;
+-    m->keys = (uint8_t *)malloc((size_t)m->cap * m->klen); m->vals = (void **)calloc(m->cap, sizeof *m->vals);
+-    if (!m->keys || !m->vals) abort();
+-    for (uint32_t i = 0; i < o.cap; i++) if (o.vals[i]) nvn_hm_put(m, o.keys + (size_t)i * o.klen, o.vals[i]);
+-    free(o.keys); free(o.vals);
++    const uint32_t ocap = m->cap;
++    nvn_hm_mem nm = nvn_hm_grow_mem(m->keys, m->vals, ocap, m->n, m->klen);
++    m->keys = nm.keys; m->vals = nm.vals; m->cap = ocap ? ocap * 2 : 64;
++}
++// Out-of-line put for non-8-byte keys (returns old non-NULL value on overwrite, NULL on new insert).
++// Takes table fields by value so caller's nvn_hmap struct never escapes (preserving constant klen/n propagation).
++__attribute__((noinline, unused)) static void *nvn_hm_put_long(uint8_t *keys, void **vals, uint32_t cap, uint32_t klen, const void *k, void *v) {
++    const size_t mask = (size_t)(cap - 1);
++    if (klen == 24) {
++        const nvn_hm_u64 *kw = (const nvn_hm_u64 *)k;
++        const uint64_t k0 = kw[0], k1 = kw[1], k2 = kw[2];
++        nvn_hm_ak64 *keys64 = (nvn_hm_ak64 *)keys;
++        for (size_t i = (size_t)nvn_hm_hash24(k0, k1, k2) & mask;; i = (i + 1) & mask) {
++            void *old = vals[i];
++            nvn_hm_ak64 *ki = keys64 + i * 3;
++            if (!old) { ki[0] = k0; ki[1] = k1; ki[2] = k2; vals[i] = v; return NULL; }
++            if (ki[0] != k0) continue;
++            if (ki[1] != k1) continue;
++            if (ki[2] == k2) { vals[i] = v; return old; }
++        }
++    }
++    if (klen == 16) {
++        const nvn_hm_u64 *kw = (const nvn_hm_u64 *)k;
++        const uint64_t k0 = kw[0], k1 = kw[1];
++        nvn_hm_ak64 *keys64 = (nvn_hm_ak64 *)keys;
++        for (size_t i = (size_t)nvn_hm_hash16(k0, k1) & mask;; i = (i + 1) & mask) {
++            void *old = vals[i];
++            nvn_hm_ak64 *ki = keys64 + i * 2;
++            if (!old) { ki[0] = k0; ki[1] = k1; vals[i] = v; return NULL; }
++            if (ki[0] != k0) continue;
++            if (ki[1] == k1) { vals[i] = v; return old; }
++        }
++    }
++    for (size_t i = (size_t)nvn_hm_slot_hash(k, klen) & mask;; i = (i + 1) & mask) {
++        uint8_t *ki = keys + i * klen;
++        void *old = vals[i];
++        if (!old) { memcpy(ki, k, klen); vals[i] = v; return NULL; }
++        if (nvn_hm_eq(ki, k, klen)) { vals[i] = v; return old; }
++    }
+ }
+ // v must not be NULL; returns the old value for the same key (NULL if none)
+ static inline void *nvn_hm_put(nvn_hmap *m, const void *k, void *v) {
+-    if ((m->n + 1) * 4 > m->cap * 3) nvn_hm_grow(m);   // Load factor <= 3/4
+-    if (m->klen == 8) {
+-        uint64_t kw; memcpy(&kw, k, 8);
+-        for (uint32_t i = (uint32_t)nvn_hm_hash8(kw) & (m->cap - 1);; i = (i + 1) & (m->cap - 1)) {
+-            uint8_t *ki = m->keys + (size_t)i * 8;
+-            if (!m->vals[i]) { memcpy(ki, &kw, 8); m->vals[i] = v; m->n++; return NULL; }
+-            uint64_t w; memcpy(&w, ki, 8);
+-            if (w == kw) { void *old = m->vals[i]; m->vals[i] = v; return old; }
++    if (__builtin_expect(m->n >= m->cap - (m->cap >> 2), 0)) nvn_hm_grow(m);   // Load factor <= 3/4
++    const uint32_t klen = m->klen;
++    if (__builtin_expect(klen == 8, 1) && __builtin_object_size(k, 0) >= 8) {
++        const uint64_t kw = *(const nvn_hm_u64 *)k;
++        const size_t mask = (size_t)(m->cap - 1);
++        void **vals = m->vals;
++        nvn_hm_ak64 *keys64 = (nvn_hm_ak64 *)m->keys;
++        for (size_t i = (size_t)nvn_hm_hash8(kw) & mask;; i = (i + 1) & mask) {
++            void *old = vals[i];
++            if (!old) { keys64[i] = kw; vals[i] = v; m->n++; return NULL; }
++            if (keys64[i] == kw) { vals[i] = v; return old; }
+         }
+     }
+-    for (uint32_t i = (uint32_t)nvn_hm_slot_hash(k, m->klen) & (m->cap - 1);; i = (i + 1) & (m->cap - 1)) {
+-        uint8_t *ki = m->keys + (size_t)i * m->klen;
+-        if (!m->vals[i]) { memcpy(ki, k, m->klen); m->vals[i] = v; m->n++; return NULL; }
+-        if (nvn_hm_eq(ki, k, m->klen)) { void *old = m->vals[i]; m->vals[i] = v; return old; }
+-    }
++    void *old = nvn_hm_put_long(m->keys, m->vals, m->cap, klen, k, v);
++    if (!old) m->n++;
++    return old;
+ }
+ // After deletion, shift back later entries on the same probe chain to fill the hole, so that a lookup can stop at the first empty slot
+ static inline void *nvn_hm_del(nvn_hmap *m, const void *k) {
+     if (!m->n) return NULL;
+-    uint32_t mask = m->cap - 1;
+-    uint32_t i;
+-    if (m->klen == 8) {
+-        uint64_t kw; memcpy(&kw, k, 8);
+-        i = (uint32_t)nvn_hm_hash8(kw) & mask;
++    const uint32_t klen = m->klen;
++    const size_t mask = (size_t)(m->cap - 1);
++    void **vals = m->vals;
++    uint8_t *keys = m->keys;
++    size_t i;
++    if (__builtin_expect(klen == 8, 1) && __builtin_object_size(k, 0) >= 8) {
++        const uint64_t kw = *(const nvn_hm_u64 *)k;
++        nvn_hm_ak64 *keys64 = (nvn_hm_ak64 *)keys;
++        i = (size_t)nvn_hm_hash8(kw) & mask;
++        for (;; i = (i + 1) & mask) {
++            if (!vals[i]) return NULL;
++            if (keys64[i] == kw) break;
++        }
++        void *old = vals[i];
++        for (size_t j = i;;) {
++            vals[i] = NULL;
++            for (;;) {
++                j = (j + 1) & mask;
++                if (!vals[j]) { m->n--; return old; }
++                size_t h = (size_t)nvn_hm_hash8(keys64[j]) & mask;
++                if (i <= j ? (i < h && h <= j) : (i < h || h <= j)) continue;
++                break;
++            }
++            keys64[i] = keys64[j]; vals[i] = vals[j];
++            i = j;
++        }
++    }
++    if (klen == 24 && __builtin_object_size(k, 0) >= 24) {
++        const nvn_hm_u64 *kw = (const nvn_hm_u64 *)k;
++        const uint64_t k0 = kw[0], k1 = kw[1], k2 = kw[2];
++        nvn_hm_ak64 *keys64 = (nvn_hm_ak64 *)keys;
++        i = (size_t)nvn_hm_hash24(k0, k1, k2) & mask;
++        for (;; i = (i + 1) & mask) {
++            if (!vals[i]) return NULL;
++            const nvn_hm_ak64 *p = keys64 + i * 3;
++            if (p[0] == k0 && p[1] == k1 && p[2] == k2) break;
++        }
++        void *old = vals[i];
++        for (size_t j = i;;) {
++            vals[i] = NULL;
++            for (;;) {
++                j = (j + 1) & mask;
++                if (!vals[j]) { m->n--; return old; }
++                const nvn_hm_ak64 *pj = keys64 + j * 3;
++                size_t h = (size_t)nvn_hm_hash24(pj[0], pj[1], pj[2]) & mask;
++                if (i <= j ? (i < h && h <= j) : (i < h || h <= j)) continue;
++                break;
++            }
++            nvn_hm_ak64 *di = keys64 + i * 3;
++            const nvn_hm_ak64 *sj = keys64 + j * 3;
++            di[0] = sj[0]; di[1] = sj[1]; di[2] = sj[2]; vals[i] = vals[j];
++            i = j;
++        }
++    }
++    if (klen == 16 && __builtin_object_size(k, 0) >= 16) {
++        const nvn_hm_u64 *kw = (const nvn_hm_u64 *)k;
++        const uint64_t k0 = kw[0], k1 = kw[1];
++        nvn_hm_ak64 *keys64 = (nvn_hm_ak64 *)keys;
++        i = (size_t)nvn_hm_hash16(k0, k1) & mask;
+         for (;; i = (i + 1) & mask) {
+-            if (!m->vals[i]) return NULL;
+-            uint64_t w; memcpy(&w, m->keys + (size_t)i * 8, 8);
+-            if (w == kw) break;
++            if (!vals[i]) return NULL;
++            const nvn_hm_ak64 *p = keys64 + i * 2;
++            if (p[0] == k0 && p[1] == k1) break;
+         }
+-        void *old = m->vals[i];
+-        for (uint32_t j = i;;) {
+-            m->vals[i] = NULL;
++        void *old = vals[i];
++        for (size_t j = i;;) {
++            vals[i] = NULL;
+             for (;;) {
+                 j = (j + 1) & mask;
+-                if (!m->vals[j]) { m->n--; return old; }
+-                uint64_t wj; memcpy(&wj, m->keys + (size_t)j * 8, 8);
+-                uint32_t h = (uint32_t)nvn_hm_hash8(wj) & mask;
++                if (!vals[j]) { m->n--; return old; }
++                const nvn_hm_ak64 *pj = keys64 + j * 2;
++                size_t h = (size_t)nvn_hm_hash16(pj[0], pj[1]) & mask;
+                 if (i <= j ? (i < h && h <= j) : (i < h || h <= j)) continue;
+                 break;
+             }
+-            memcpy(m->keys + (size_t)i * 8, m->keys + (size_t)j * 8, 8); m->vals[i] = m->vals[j];
++            nvn_hm_ak64 *di = keys64 + i * 2;
++            const nvn_hm_ak64 *sj = keys64 + j * 2;
++            di[0] = sj[0]; di[1] = sj[1]; vals[i] = vals[j];
+             i = j;
+         }
+     }
+-    i = (uint32_t)nvn_hm_slot_hash(k, m->klen) & mask;
++    i = (size_t)nvn_hm_slot_hash(k, klen) & mask;
+     for (;; i = (i + 1) & mask) {
+-        if (!m->vals[i]) return NULL;
+-        if (nvn_hm_eq(m->keys + (size_t)i * m->klen, k, m->klen)) break;
++        if (!vals[i]) return NULL;
++        if (nvn_hm_eq(keys + i * klen, k, klen)) break;
+     }
+-    void *old = m->vals[i];
+-    for (uint32_t j = i;;) {
+-        m->vals[i] = NULL;
++    void *old = vals[i];
++    for (size_t j = i;;) {
++        vals[i] = NULL;
+         for (;;) {
+             j = (j + 1) & mask;
+-            if (!m->vals[j]) { m->n--; return old; }
+-            uint32_t h = (uint32_t)nvn_hm_slot_hash(m->keys + (size_t)j * m->klen, m->klen) & mask;
++            if (!vals[j]) { m->n--; return old; }
++            size_t h = (size_t)nvn_hm_slot_hash(keys + j * klen, klen) & mask;
+             if (i <= j ? (i < h && h <= j) : (i < h || h <= j)) continue;   // Ideal position is within (i, j]: cannot move forward
+             break;
+         }
+-        memcpy(m->keys + (size_t)i * m->klen, m->keys + (size_t)j * m->klen, m->klen); m->vals[i] = m->vals[j];
++        memcpy(keys + i * klen, keys + j * klen, klen); vals[i] = vals[j];
+         i = j;
+     }
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+index 42363df..3feaab4 100644
+--- a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
++++ b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+@@ -23,8 +23,8 @@ static inline int rb_dsnap_stales(const rb_dsnap_draw *d, int strict, int copy_r
+ static inline int rb_dsnap_range_overlaps(uint64_t d_lo, uint64_t d_hi, uint64_t w_lo, uint64_t w_size) {
+     if (!w_size) return 0;
+     if (!d_lo || d_hi <= d_lo || !w_lo) return 1;
+-    const uint64_t w_hi = (w_size > UINT64_MAX - w_lo) ? UINT64_MAX : w_lo + w_size;
+-    return w_lo < d_hi && w_hi > d_lo;
++    if (w_lo >= d_hi) return 0;
++    return w_lo >= d_lo || w_size > d_lo - w_lo;
+ }
+ // Returns 1 when a copy/clear to destination texture (t_ser, [t_lo, t_lo+t_size)) may invalidate g_dsnap.
+ static inline int rb_dsnap_tex_stales(uint64_t d_ser, uint64_t d_lo, uint64_t d_hi,
+diff --git a/graphics/nvn/gfx/nvn/rb_pool_index.h b/graphics/nvn/gfx/nvn/rb_pool_index.h
+index be331f7..e93e061 100644
+--- a/graphics/nvn/gfx/nvn/rb_pool_index.h
++++ b/graphics/nvn/gfx/nvn/rb_pool_index.h
+@@ -13,15 +13,36 @@
+ // another pool starts at the same address: equal starts keep the full sort,
+ // whose order among them the lookup's fallback scan does not depend on.
+ static inline int rb_pidx_insert(int *index, int last) {
+-    int lo = 0, hi = last;
+-    uintptr_t address = RB_PIDX_LO(last);
++    if (last <= 0) { index[0] = last; return 1; }
++    const uintptr_t address = RB_PIDX_LO(last);
++    const uintptr_t tail = RB_PIDX_LO(index[last - 1]);
++    if (address > tail) { index[last] = last; return 1; }
++    if (address == tail) return 0;
++    size_t lo = 0, hi = (size_t)(last - 1);
+     while (lo < hi) {
+-        int mid = lo + (hi - lo) / 2;
++        size_t mid = (lo + hi) >> 1;
+         if (RB_PIDX_LO(index[mid]) < address) lo = mid + 1;
+         else hi = mid;
+     }
+-    if (lo < last && RB_PIDX_LO(index[lo]) == address) return 0;
+-    memmove(index + lo + 1, index + lo, (size_t)(last - lo) * sizeof *index);
++    if (RB_PIDX_LO(index[lo]) == address) return 0;
++    size_t n = (size_t)last - lo;
++    if (n <= 16) {
++        size_t k = (size_t)last;
++        while (k >= lo + 4) {
++            int a = index[k - 4], b = index[k - 3], c = index[k - 2], d = index[k - 1];
++            index[k - 3] = a; index[k - 2] = b; index[k - 1] = c; index[k] = d;
++            k -= 4;
++        }
++        if (k > lo) {
++            index[k] = index[k - 1];
++            if (--k > lo) {
++                index[k] = index[k - 1];
++                if (--k > lo) index[k] = index[k - 1];
++            }
++        }
++    } else {
++        memmove(index + lo + 1, index + lo, n * sizeof *index);
++    }
+     index[lo] = last;
+     return 1;
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_treg_holds.h b/graphics/nvn/gfx/nvn/rb_treg_holds.h
+index 1791419..6b6cd5c 100644
+--- a/graphics/nvn/gfx/nvn/rb_treg_holds.h
++++ b/graphics/nvn/gfx/nvn/rb_treg_holds.h
+@@ -33,63 +33,128 @@ typedef struct {
+ #define RB_TH_FREE(p) free(p)
+ #endif
+ 
+-static inline uint32_t rb_th_tag(const void *p) {   // a pointer's tag: the low half of a 64-bit mix, 0 kept for the free slots
+-    uint64_t x = (uint64_t)(uintptr_t)p;
+-    x ^= x >> 33; x *= 0xff51afd7ed558ccdull; x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ull; x ^= x >> 33;
+-    uint32_t t = (uint32_t)x;
+-    return t ? t : 1u;
++static inline uint32_t rb_th_tag(const void *p) {   // a pointer's tag: 31-bit Stafford-wymix with bit 31 set (never 0; cap <= 2^31 so mask never uses bit 31)
++    const uint64_t c = 0xbf58476d1ce4e5b9ull;
++    uint64_t a = (uint64_t)(uintptr_t)p;
++#if defined(__x86_64__) && defined(__GNUC__)
++    uint64_t hi;
++    __asm__("mulq %2" : "+a"(a), "=d"(hi) : "r"(c));
++    a ^= hi;
++#else
++    __uint128_t r = (__uint128_t)a * c;
++    a = (uint64_t)r ^ (uint64_t)(r >> 64);
++#endif
++    return (uint32_t)((a * c) >> 32) | 0x80000000u;
+ }
+ static inline int rb_th_usable(const rb_treg_holds *h) { return !h->bad; }
+ // The slot of `tag`, or the free slot where it would go. cap must not be 0.
+ static inline uint32_t rb_th_slot(const rb_treg_holds *h, uint32_t tag) {
+-    const uint32_t mask = h->cap - 1;
+-    uint32_t i = tag & mask;
+-    while (h->s[i].tag && h->s[i].tag != tag) i = (i + 1) & mask;
+-    return i;
++    const rb_th_ent *const s = h->s;
++    const size_t mask = (size_t)(h->cap - 1);
++    size_t i = (size_t)tag & mask;
++    for (;;) {
++        const uint32_t t = s[i].tag;
++        if (t == tag || !t) return (uint32_t)i;
++        i = (i + 1) & mask;
++    }
+ }
+ static inline void rb_th_fail(rb_treg_holds *h) { h->bad = 1; }
++// Out-of-line growth: all existing tags are unique, so rehash only probes for empty slots.
++// Takes table buffer & caps by value so caller's rb_treg_holds struct does not escape.
++__attribute__((noinline, unused)) static rb_th_ent *rb_th_grow_buf(rb_th_ent *old_s, uint32_t old_cap, uint32_t cap) {
++    rb_th_ent *const s = (rb_th_ent *)RB_TH_ALLOC(cap, sizeof *s);
++    if (!s) return NULL;
++    const size_t mask = (size_t)(cap - 1);
++    for (size_t i = 0; i < (size_t)old_cap; i++) {
++        const rb_th_ent e = old_s[i];
++        if (!e.tag) continue;
++        size_t j = (size_t)e.tag & mask;
++        while (s[j].tag) j = (j + 1) & mask;
++        s[j] = e;
++    }
++    RB_TH_FREE(old_s);
++    return s;
++}
+ static inline int rb_th_grow(rb_treg_holds *h) {   // twice the slots; 0 when the memory cannot be had (nothing changed)
+-    const uint32_t cap = h->cap ? h->cap * 2 : RB_TH_MIN_CAP;
+-    if (cap <= h->cap) return 0;   // 2^31 slots already
+-    rb_th_ent *s = (rb_th_ent *)RB_TH_ALLOC(cap, sizeof *s);
++    const uint32_t old_cap = h->cap;
++    const uint32_t cap = old_cap ? old_cap * 2 : RB_TH_MIN_CAP;
++    if (cap <= old_cap) return 0;   // 2^31 slots already
++    rb_th_ent *const s = rb_th_grow_buf(h->s, old_cap, cap);
+     if (!s) return 0;
+-    const rb_treg_holds old = *h;
+-    h->s = s; h->cap = cap;
+-    for (uint32_t i = 0; i < old.cap; i++) if (old.s[i].tag) h->s[rb_th_slot(h, old.s[i].tag)] = old.s[i];
+-    RB_TH_FREE(old.s);
+-    h->grows++;
++    h->s = s; h->cap = cap; h->grows++;
+     return 1;
+ }
++static inline void rb_th_hold_one(rb_treg_holds *h, rb_th_ent *s, size_t mask, const void *p) {
++    const uint32_t tag = rb_th_tag(p);
++    size_t i = (size_t)tag & mask;
++    for (;;) {
++        const uint32_t t = s[i].tag;
++        if (t == tag) {
++            if (__builtin_expect(s[i].n != UINT32_MAX, 1)) s[i].n++;
++            return;
++        }
++        if (!t) {
++            s[i] = (rb_th_ent){tag, 1u};
++            h->used++;
++            return;
++        }
++        i = (i + 1) & mask;
++    }
++}
+ // A holder takes p (NULL: nothing to count).
+ static inline void rb_th_hold(rb_treg_holds *h, const void *p) {
+     if (!p || h->bad) return;
+-    if ((uint64_t)(h->used + 1) * 4 > (uint64_t)h->cap * 3 && !rb_th_grow(h)) { rb_th_fail(h); return; }   // at most three quarters full
+-    const uint32_t tag = rb_th_tag(p);
+-    rb_th_ent *e = &h->s[rb_th_slot(h, tag)];
+-    if (!e->tag) { e->tag = tag; e->n = 0; h->used++; }
+-    if (e->n != UINT32_MAX) e->n++;
++    if (__builtin_expect(h->used >= h->cap - (h->cap >> 2), 0) && !rb_th_grow(h)) { rb_th_fail(h); return; }   // at most three quarters full
++    rb_th_hold_one(h, h->s, (size_t)(h->cap - 1), p);
+     h->holds++;
+ }
++// Backward-shift deletion when a tag's count reaches 0 (linear probing without tombstones).
++__attribute__((noinline, unused)) static void rb_th_erase_at(rb_th_ent *s, size_t mask, size_t i) {
++    for (size_t j = i;;) {
++        j = (j + 1) & mask;
++        const rb_th_ent ej = s[j];
++        if (!ej.tag) break;
++        if (((j - ((size_t)ej.tag & mask)) & mask) >= ((j - i) & mask)) { s[i] = ej; i = j; }
++    }
++    s[i] = (rb_th_ent){0u, 0u};
++}
++static inline int rb_th_drop_one(rb_treg_holds *h, rb_th_ent *s, size_t mask, const void *p) {
++    const uint32_t tag = rb_th_tag(p);
++    size_t i = (size_t)tag & mask;
++    for (;;) {
++        const uint32_t t = s[i].tag;
++        if (__builtin_expect(t == tag, 1)) {
++            h->drops++;
++            const uint32_t n = s[i].n;
++            if (__builtin_expect(n == UINT32_MAX, 0)) return 1;
++            if (n > 1u) { s[i].n = n - 1u; return 1; }
++            rb_th_erase_at(s, mask, i);
++            h->used--;
++            return 1;
++        }
++        if (__builtin_expect(!t, 0)) { h->underflows++; rb_th_fail(h); return 0; }
++        i = (i + 1) & mask;
++    }
++}
+ // A holder lets p go (NULL: nothing). A pointer that was never counted makes the index unusable: a store went by without rb_th_hold.
+ static inline void rb_th_drop(rb_treg_holds *h, const void *p) {
+     if (!p || h->bad) return;
+-    if (!h->cap) { h->underflows++; rb_th_fail(h); return; }
+-    const uint32_t tag = rb_th_tag(p), mask = h->cap - 1;
+-    uint32_t i = rb_th_slot(h, tag);
+-    if (!h->s[i].tag) { h->underflows++; rb_th_fail(h); return; }
+-    h->drops++;
+-    if (h->s[i].n == UINT32_MAX || --h->s[i].n) return;
+-    for (uint32_t j = i;;) {   // the slot is free again: the entries after it that it stood in the way of move back (linear probing without tombstones)
+-        j = (j + 1) & mask;
+-        if (!h->s[j].tag) break;
+-        if (((j - (h->s[j].tag & mask)) & mask) >= ((j - i) & mask)) { h->s[i] = h->s[j]; i = j; }
+-    }
+-    h->s[i].tag = 0; h->s[i].n = 0; h->used--;
++    if (__builtin_expect(!h->cap, 0)) { h->underflows++; rb_th_fail(h); return; }
++    rb_th_drop_one(h, h->s, (size_t)(h->cap - 1), p);
+ }
+ // 0: no holder holds p; otherwise the count of its tag (p itself, or another pointer of the same tag). Meaningful only while rb_th_usable.
+ static inline uint32_t rb_th_held(const rb_treg_holds *h, const void *p) {
+     if (!p || !h->cap) return 0;
+-    return h->s[rb_th_slot(h, rb_th_tag(p))].n;
++    const rb_th_ent *const s = h->s;
++    const size_t mask = (size_t)(h->cap - 1);
++    const uint32_t tag = rb_th_tag(p);
++    size_t i = (size_t)tag & mask;
++    for (;;) {
++        const uint32_t t = s[i].tag;
++        if (!t) return 0;
++        if (t == tag) return s[i].n;
++        i = (i + 1) & mask;
++    }
+ }
+ // The three pointers one store sets (a view object, what it was made from or its parent, its root: NULL when the object has no parent), and the same three
+ //   when they are let go: a pointer that appears twice among them is counted once, here and at its release (the three fields do not change in between).
+@@ -104,23 +169,30 @@ static inline uint32_t rb_th_held(const rb_treg_holds *h, const void *p) {
+ #define RB_TH_COUNTS_PARENTED_VIEWS 1
+ static inline void rb_th_hold_nogrow(rb_treg_holds *h, const void *p) {
+     if (!p || h->bad) return;
+-    const uint32_t tag = rb_th_tag(p);
+-    rb_th_ent *e = &h->s[rb_th_slot(h, tag)];
+-    if (!e->tag) { e->tag = tag; e->n = 0; h->used++; }
+-    if (e->n != UINT32_MAX) e->n++;
++    rb_th_hold_one(h, h->s, (size_t)(h->cap - 1), p);
+     h->holds++;
+ }
+ static inline void rb_th_hold3_ex(rb_treg_holds *h, const void *a, const void *b, const void *c, int count_parented) {
+     if (!count_parented && c) a = NULL;
+     if (h->bad || (!a && !b && !c)) return;
+-    if ((uint64_t)(h->used + 3u) * 4u > (uint64_t)h->cap * 3u && !rb_th_grow(h)) { rb_th_fail(h); return; }
+-    rb_th_hold_nogrow(h, a);
+-    if (b != a) rb_th_hold_nogrow(h, b);
+-    if (c != a && c != b) rb_th_hold_nogrow(h, c);
++    if (__builtin_expect(h->used + 3u > h->cap - (h->cap >> 2), 0) && !rb_th_grow(h)) { rb_th_fail(h); return; }
++    rb_th_ent *const s = h->s;
++    const size_t mask = (size_t)(h->cap - 1);
++    uint64_t n = 0;
++    if (a) { rb_th_hold_one(h, s, mask, a); n++; }
++    if (b && b != a) { rb_th_hold_one(h, s, mask, b); n++; }
++    if (c && c != a && c != b) { rb_th_hold_one(h, s, mask, c); n++; }
++    h->holds += n;
+ }
+ static inline void rb_th_drop3_ex(rb_treg_holds *h, const void *a, const void *b, const void *c, int count_parented) {
+     if (!count_parented && c) a = NULL;
+-    rb_th_drop(h, a); if (b != a) rb_th_drop(h, b); if (c != a && c != b) rb_th_drop(h, c);
++    if (h->bad || (!a && !b && !c)) return;
++    if (__builtin_expect(!h->cap, 0)) { h->underflows++; rb_th_fail(h); return; }
++    rb_th_ent *const s = h->s;
++    const size_t mask = (size_t)(h->cap - 1);
++    if (a && !rb_th_drop_one(h, s, mask, a)) return;
++    if (b && b != a && !rb_th_drop_one(h, s, mask, b)) return;
++    if (c && c != a && c != b) rb_th_drop_one(h, s, mask, c);
+ }
+ static inline void rb_th_hold3(rb_treg_holds *h, const void *a, const void *b, const void *c) {
+     rb_th_hold3_ex(h, a, b, c, 1);
+@@ -137,7 +209,21 @@ static inline void rb_th_counted12(const void *f[12]) { rb_th_counted12_ex(f, 1)
+ //   the index is unusable): the walk answers.
+ static inline int rb_th_none_held(const rb_treg_holds *h, const void *const *cands, size_t n) {
+     if (h->bad) return 0;
+-    for (size_t i = 0; i < n; i++) if (rb_th_held(h, cands[i])) return 0;
++    if (!h->cap) return 1;
++    const rb_th_ent *const s = h->s;
++    const size_t mask = (size_t)(h->cap - 1);
++    for (size_t k = 0; k < n; k++) {
++        const void *p = cands[k];
++        if (!p) continue;
++        const uint32_t tag = rb_th_tag(p);
++        size_t i = (size_t)tag & mask;
++        for (;;) {
++            const uint32_t t = s[i].tag;
++            if (!t) break;
++            if (t == tag) return 0;
++            i = (i + 1) & mask;
++        }
++    }
+     return 1;
+ }
+ // How many of the n pointers read from registry fields are not counted (NULL ones are not pointers): 0 for an index that saw every store.
