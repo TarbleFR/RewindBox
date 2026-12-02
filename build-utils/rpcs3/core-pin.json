@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 949,
- "note": "RPCS3 Core 949 = Core 948 (delivered in IPA 779 and later) + REWINDBOX_IMPORT_CAPACITY_949 (ISO, ZIP, package, game folder and firmware imports count the purgeable space iOS frees on demand: an 18 GB Grand Theft Auto V ISO was refused with 14.39 GiB missing while Settings showed 70 GB free). Compilation-only route: the Apple host harnesses were not run. Codegen identities unchanged (no codegen input changes). Not run on an iPhone.",
+ "build": 950,
+ "note": "RPCS3 Core 950 = Core 949 (delivered in IPA 868-871) + 10-axis AutoResearch optimization lot (30 files, 41/50 experiments + independent adversarial review: Vulkan depth-feedback WAR barrier & full-frame depth-clear tracking, scoped texture validation & predictor history gate, adaptive idle-revolution stale-texture sweep keeping revisit_frames=64, size-indexed recyclable image pool, deferred Vulkan query reads, background/periodic atomic pipeline cache checkpoint with serial queue and destructor safety, PPU short-wait floor <1000 us backoff, lv2 waiting-suspend slot hint, passive/writer-lock acquire fences, SPU/JIT/GTA V title lever tuning preserving zcull_wait_guard=true and zcull_cond_no_wait=false). Compilation-only route: the Apple host harnesses were not run. Codegen identities unchanged (no codegen input changes). Not run on an iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -15,42 +15,42 @@
     "Read the declared Core build",
     "Select the retained Core toolchain",
     "Restore compiler objects of the same frozen recipe",
-    "Authenticate the Core 949 source closure and the native dependency",
+    "Authenticate the Core 950 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 949",
-    "Verify the actual binary and write its Core 949 identity",
+    "Compile and link the actual iPhone Core 950",
+    "Verify the actual binary and write its Core 950 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 949 without an application delivery",
+    "Upload the verified Core 950 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Preserve real diagnostics including partial failures"
    ],
-   "source": "db2a96a91dc3396520aa50ad8c10a42de318a23e",
-   "run": 46725937739,
+   "source": "5e2138225bf5892eb322d5f8e91ea241c2a6acc9",
+   "run": 46917367966,
    "attempt": 1,
-   "job": 142923802439,
-   "artifact": 15533834884,
-   "name": "RPCS3Core-949-db2a96a91dc3396520aa50ad8c10a42de318a23e",
-   "bytes": 30615714,
-   "sha256": "0115b3ad68e6b761dc65db79f1cc54b0e7fd67c94b1ce40652825746e46e7a93",
-   "expiresAt": "2026-12-31T20:20:20Z"
+   "job": 143588999960,
+   "artifact": 15626972153,
+   "name": "RPCS3Core-950-5e2138225bf5892eb322d5f8e91ea241c2a6acc9",
+   "bytes": 30622011,
+   "sha256": "54e029653a56c58fc0d67e700662eb654356af566c69b9cb2e184c8996e8d956",
+   "expiresAt": "2027-01-01T15:56:05Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core949",
-  "dylibBytes": 81174728,
-  "dylibSha256": "e7c96c59c64e530910ba438207ac58add3afa8ef8a9de8537f8e4453dba72603",
-  "identitySha256": "0b116c285b7f7c24ce2dea70c2ca3a71ead3925126a6b516d9c1cda2b4fdf473",
+  "type": "rpcs3-ios-core950",
+  "dylibBytes": 81195256,
+  "dylibSha256": "833fe44d64e2655a9ec3964079c81d45461552d151244fbe8ceffec1a09be5e7",
+  "identitySha256": "ae339fc5e7c80318cde8a23c1cbc9703ab44f0f5427038d624778eff39005a03",
   "proofMember": "core610-proof.json",
-  "proofSha256": "596c8969f7da5476a7d2b0c375a02ee916bb947eb9d7019b631574f3e1522ccd",
-  "payloadFingerprint": "aa173b4e81b7262481d7d1628d3b4249381a41efa7d09d74355b3e247f729b3f"
+  "proofSha256": "4f78b17047f351f166cf1bcdfba455ebf9d3dd0a5974f0b36adcc66fdc066262",
+  "payloadFingerprint": "7ca532d412ebf243479ab0119db3ad12d318b1bcbc6c63e220e861b858e9557e"
  },
  "canonical": {
-  "patchSha256": "b31d3504a34419789bdeb1cf01a75837a89d467d07f9634f5c0f85b7ff4dce0e",
-  "postimages": 520,
+  "patchSha256": "e5d50e5b3e5aadae6ddcc893b8a9c5442a6ef7803b5ad11ab5dc1eb66aceb5d4",
+  "postimages": 521,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
  "abi": 30,
@@ -297,13 +297,14 @@
   "acks_skipped=%llu",
   "savestate_applied",
   "resumed=%d",
-  "COREPROF CLUSTER947 session=%llu"
+  "COREPROF CLUSTER947 session=%llu",
+  "rpcs3.pipeline-cache-checkpoint"
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "5da69bbd019371793408c4ecd3e0437b8f68256d",
-  "run": 44186662104,
-  "artifact": 14376945131,
-  "payloadFingerprint": "57693835b7c0d41656a6fa6ef98361cc07e1469312242953fd48a6afa0cc92e4"
+  "source": "db2a96a91dc3396520aa50ad8c10a42de318a23e",
+  "run": 46725937739,
+  "artifact": 15533834884,
+  "payloadFingerprint": "aa173b4e81b7262481d7d1628d3b4249381a41efa7d09d74355b3e247f729b3f"
  }
 }
