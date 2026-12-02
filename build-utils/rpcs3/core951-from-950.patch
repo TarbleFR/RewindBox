@@ -1,0 +1,4947 @@
+diff --git a/rpcs3/Emu/Cell/lv2/lv2.cpp b/rpcs3/Emu/Cell/lv2/lv2.cpp
+index 006e89c..f36c85a 100644
+--- a/rpcs3/Emu/Cell/lv2/lv2.cpp
++++ b/rpcs3/Emu/Cell/lv2/lv2.cpp
+@@ -1817,59 +1817,65 @@ bool lv2_obj::awake_unlocked(cpu_thread* cpu, s32 prio)
+ 	usz i = 0;
+ 
+ 	// Suspend threads if necessary
++#ifdef RPCS3_IOS
++	const bool ios_ws_enabled = rpcs3::ios::waiting_suspend944::enabled.load(std::memory_order_relaxed);
++#endif
+ 	for (usz thread_count = g_cfg.core.ppu_threads; target; target = target->next_ppu, i++)
+ 	{
+-		if (i >= thread_count && cpu_flag::suspend - target->state)
++		if (i >= thread_count)
+ 		{
+-			ppu_log.trace("suspend(): %s", target->id);
+-#ifdef RPCS3_IOS
+-			// REWINDBOX_WAITING_SUSPEND_944 (ios/IOSWaitingSuspend944.h): outside guest code and free to stop, the thread
+-			// sees cpu_flag::suspend before it can run guest code again; it owes no acknowledgment.
+-			bool ios_waiting = false;
+-
+-			// REWINDBOX_PASSIVE_SLOT_FAST: check target->state before scanning vm::g_locks across cache lines,
+-			// avoiding passive-slot scans for every actively running or cpu_flag::temp PPU thread.
+-			const auto ios_obs = target->state.load();
+-			if (rpcs3::ios::waiting_suspend944::enabled.load(std::memory_order_relaxed) &&
+-				(ios_obs & cpu_flag::wait) && !(ios_obs & cpu_flag::temp) && !(ios_obs & cpu_flag::suspend) &&
+-				rpcs3::ios::waiting_suspend944::unacked_count < rpcs3::ios::waiting_suspend944::unacked.size() &&
+-				!vm::ios_holds_passive_slot(target))
++			const auto obs_state = target->state.load();
++			if (!(obs_state & cpu_flag::suspend))
+ 			{
+-				target->state.fetch_op([&](bs_t<cpu_flag>& val)
++				ppu_log.trace("suspend(): %s", target->id);
++#ifdef RPCS3_IOS
++				// REWINDBOX_WAITING_SUSPEND_944 (ios/IOSWaitingSuspend944.h): outside guest code and free to stop, the thread
++				// sees cpu_flag::suspend before it can run guest code again; it owes no acknowledgment.
++				bool ios_waiting = false;
++
++				// REWINDBOX_PASSIVE_SLOT_FAST: reuse obs_state before scanning vm::g_locks across cache lines,
++				// avoiding both a second state load and passive-slot scans for actively running or cpu_flag::temp PPU threads.
++				if (ios_ws_enabled &&
++					(obs_state & cpu_flag::wait) && !(obs_state & cpu_flag::temp) &&
++					rpcs3::ios::waiting_suspend944::unacked_count < rpcs3::ios::waiting_suspend944::unacked.size() &&
++					!vm::ios_holds_passive_slot(target))
+ 				{
+-					ios_waiting = (val & cpu_flag::wait) && !(val & cpu_flag::temp) && !(val & cpu_flag::suspend);
+-
+-					if (ios_waiting)
++					target->state.fetch_op([&](bs_t<cpu_flag>& val)
+ 					{
+-						val += cpu_flag::suspend;
+-					}
++						ios_waiting = (val & cpu_flag::wait) && !(val & cpu_flag::temp) && !(val & cpu_flag::suspend);
+ 
+-					return ios_waiting;
+-				});
+-			}
++						if (ios_waiting)
++						{
++							val += cpu_flag::suspend;
++						}
+ 
+-			if (ios_waiting)
+-			{
+-				ensure(rpcs3::ios::waiting_suspend944::mark(target)); // its resume's signal is dropped at its next sleep
+-				rpcs3::ios::sched943::add(rpcs3::ios::sched943::suspensions);
+-				rpcs3::ios::sched943::add(rpcs3::ios::sched943::acks_skipped);
+-			}
+-			else
++						return ios_waiting;
++					});
++				}
++
++				if (ios_waiting)
++				{
++					ensure(rpcs3::ios::waiting_suspend944::mark(target)); // its resume's signal is dropped at its next sleep
++					rpcs3::ios::sched943::add(rpcs3::ios::sched943::suspensions);
++					rpcs3::ios::sched943::add(rpcs3::ios::sched943::acks_skipped);
++				}
++				else
+ #endif
+-			{
+-			target->ack_suspend = true;
+-			g_pending++;
++				{
++				target->ack_suspend = true;
++				g_pending++;
+ #ifdef RPCS3_IOS
+-			// REWINDBOX_SCHED_CENSUS_943 (ios/IOSSchedCensus943.h)
+-			rpcs3::ios::sched943::add(rpcs3::ios::sched943::suspensions);
+-			rpcs3::ios::sched943::pending_changed(g_pending, [] { return utils::get_tsc(); });
++				// REWINDBOX_SCHED_CENSUS_943 (ios/IOSSchedCensus943.h)
++				rpcs3::ios::sched943::add(rpcs3::ios::sched943::suspensions);
++				rpcs3::ios::sched943::pending_changed(g_pending, [] { return utils::get_tsc(); });
+ #endif
+-			ensure(!target->state.test_and_set(cpu_flag::suspend));
+-			}
++				ensure(!target->state.test_and_set(cpu_flag::suspend));
++				}
+ 
+-			if (is_paused(target->state - cpu_flag::suspend))
+-			{
+-				target->state.notify_one();
++				if (is_paused(target->state - cpu_flag::suspend))
++				{
++					target->state.notify_one();
++				}
+ 			}
+ 		}
+ 	}
+@@ -1951,6 +1957,7 @@ void lv2_obj::schedule_all(u64 current_time)
+ 			if (target->state & cpu_flag::suspend)
+ 			{
+ 				held = true;
++				break;
+ 			}
+ 		}
+ 
+diff --git a/rpcs3/Emu/Cell/lv2/sys_rsx.cpp b/rpcs3/Emu/Cell/lv2/sys_rsx.cpp
+index e89ca05..dd23eec 100644
+--- a/rpcs3/Emu/Cell/lv2/sys_rsx.cpp
++++ b/rpcs3/Emu/Cell/lv2/sys_rsx.cpp
+@@ -294,7 +294,11 @@ error_code sys_rsx_context_allocate(cpu_thread& cpu, vm::ptr<u32> context_id, vm
+ 	// REWINDBOX_ZCULL_LABEL_PAGE_624 (ios/IOSZcullLabelPage.h): with the ZCULL on-demand
+ 	// lever, the report array of the block starts on a host page, so a label or notify
+ 	// read of the game never shares a page with a report ZCULL holds locked.
+-	if (rpcs3::ios::get_experimental_policy().zcull_on_demand)
++	// REWINDBOX_EDGE_LABEL_ALIGN_951: ZCULL_control::ios_on_demand_enabled() is off when
++	// rsx_accurate_res_access is set; shifting lpar_reports by +0x2c00 breaks 4 KiB
++	// alignment required by Sony EDGE Geometry (labelEa & 0x0ff0), deadlocking GTA V
++	// on the first 3 MiB ring wrap (IPA 872, BLES01807, RPCS3-freeze-spu.bin 0x0dfe8).
++	if (rpcs3::ios::get_experimental_policy().zcull_on_demand && !g_cfg.core.rsx_accurate_res_access)
+ 	{
+ 		const u32 shift = rpcs3::ios::zcull_label_page::offset(::offset32(&RsxReports::report), static_cast<u32>(utils::get_page_size()));
+ 		ensure(shift + sizeof(RsxReports) <= 0x100000);
+@@ -302,6 +306,10 @@ error_code sys_rsx_context_allocate(cpu_thread& cpu, vm::ptr<u32> context_id, vm
+ 		rpcs3::ios::zcull_label_page::g_applied_shift.store(shift, std::memory_order_relaxed);
+ 		sys_rsx.notice("sys_rsx_context_allocate(): reports block at 0x%x (+0x%x, report array on a host page)", +*lpar_reports, shift);
+ 	}
++	else
++	{
++		rpcs3::ios::zcull_label_page::g_applied_shift.store(0, std::memory_order_relaxed);
++	}
+ #endif
+ 
+ 	auto &reports = *vm::_ptr<RsxReports>(vm::cast(*lpar_reports));
+diff --git a/rpcs3/Emu/Memory/vm.cpp b/rpcs3/Emu/Memory/vm.cpp
+index fafb2aa..459ed9c 100644
+--- a/rpcs3/Emu/Memory/vm.cpp
++++ b/rpcs3/Emu/Memory/vm.cpp
+@@ -495,17 +495,18 @@ namespace vm
+ 		if (!ok || cpu.state & cpu_flag::memory)
+ 		{
+ #ifdef RPCS3_IOS
++			const u64 wait_entry_tsc = utils::get_tsc();
+ 			// One episode may contain thousands of timed wait iterations. These
+ 			// locks protect guest DMA/reservations; never bypass them on a NeoSwap miss.
+ 			struct range_wait_episode
+ 			{
+-				u64 begin = utils::get_tsc();
++				u64 begin;
+ 				u64 waits = 0;
+ 				~range_wait_episode()
+ 				{
+ 					if (waits) rpcs3::ios::record_range_lock_episode(utils::get_tsc() - begin, waits);
+ 				}
+-			} episode;
++			} episode{wait_entry_tsc};
+ 			// CELL571_PASSIVE_LOCK_FAIRNESS: a long wait asks new writers to let this one through.
+ 			rpcs3::ios::passive_gate::waiter_mark fairness;
+ 			// REWINDBOX_WRITER_PARK_SPIN_917: the time a PPU thread spends in this wait, spin included (the episode
+@@ -515,15 +516,15 @@ namespace vm
+ 				const cpu_thread& cpu;
+ 				const bool ppu;
+ 				const u64 begin;
+-				explicit ppu_park_time(const cpu_thread& thread) noexcept
+-					: cpu(thread), ppu(thread.get_class() == thread_class::ppu), begin(ppu ? utils::get_tsc() : 0)
++				explicit ppu_park_time(const cpu_thread& thread, u64 entry_tsc) noexcept
++					: cpu(thread), ppu(thread.get_class() == thread_class::ppu), begin(ppu ? entry_tsc : 0)
+ 				{
+ 				}
+ 				~ppu_park_time()
+ 				{
+ 					if (ppu) rpcs3::ios::writer_park::record_ppu_park(cpu.id == 0x01000000u, utils::get_tsc() - begin);
+ 				}
+-			} ppu_park{cpu};
++			} ppu_park{cpu, wait_entry_tsc};
+ 			const bool ios_event_wait = rpcs3::ios::thermal::event_waits();
+ 			static const u64 ios_spin_ticks = utils::get_tsc_freq() * 67 * 100 / 1'000'000'000;
+ 			u64 ios_spin_until = 0;
+@@ -745,12 +746,16 @@ namespace vm
+ 			}
+ 		}
+ 
++#ifdef RPCS3_IOS
++		const bool is_spu_putllc = (source == static_cast<u8>(writer_lock_source::spu_putllc));
++		u64 acquired_now = 0;
++#endif
+ 		if (range_lock)
+ 		{
+ 			perf_meter<"SUSPEND"_u64> perf0{nullptr};
+ #ifdef RPCS3_IOS
+ 			// REWINDBOX_WRITER_LOCK_PHASES_908: bits | ranges | park (ios/IOSWriterLockPhases.h).
+-			const u64 phase_bits_end = utils::get_tsc();
++			const u64 phase_bits_end = is_spu_putllc ? utils::get_tsc() : 0;
+ 			u64 phase_flagged = 0;
+ #endif
+ 
+@@ -806,7 +811,7 @@ namespace vm
+ 				reservation_lock_wait(wait_iteration);
+ 			}
+ #ifdef RPCS3_IOS
+-			const u64 phase_ranges_end = utils::get_tsc();
++			const u64 phase_ranges_end = is_spu_putllc ? utils::get_tsc() : 0;
+ #endif
+ 
+ #ifdef RPCS3_IOS
+@@ -859,9 +864,10 @@ namespace vm
+ 				}
+ 			}
+ #ifdef RPCS3_IOS
+-			if (source == static_cast<u8>(writer_lock_source::spu_putllc))
++			if (is_spu_putllc)
+ 			{
+ 				const u64 phase_park_end = utils::get_tsc();
++				acquired_now = phase_park_end;
+ 				static const u64 slow_threshold = utils::get_tsc_freq() / 20000; // 50 us
+ 				// REWINDBOX_WRITER_RECORD_AFTER_RELEASE_931 (ios/IOSWriterLockRecord931.h): published after the release.
+ 				rpcs3::ios::writer_lock_record::defer(phase_bits_end - acquire_begin, phase_ranges_end - phase_bits_end,
+@@ -870,7 +876,7 @@ namespace vm
+ #endif
+ 		}
+ #ifdef RPCS3_IOS
+-		acquired_tsc = utils::get_tsc();
++		acquired_tsc = acquired_now ? acquired_now : utils::get_tsc();
+ 		acquire_ticks = acquired_tsc >= acquire_begin ? acquired_tsc - acquire_begin : 0;
+ #endif
+ 	}
+diff --git a/rpcs3/Emu/RSX/VK/VKDraw.cpp b/rpcs3/Emu/RSX/VK/VKDraw.cpp
+index 0587fcf..2fdbe15 100644
+--- a/rpcs3/Emu/RSX/VK/VKDraw.cpp
++++ b/rpcs3/Emu/RSX/VK/VKDraw.cpp
+@@ -203,11 +203,13 @@ void VKGSRender::begin_render_pass()
+ 		{ positionu{0u, 0u}, sizeu{m_draw_fbo->width(), m_draw_fbo->height()} });
+ #ifdef RPCS3_IOS
+ 	// Census v2: count only render passes this call actually began. A draw that finds its
+-	// pass and framebuffer already open (the common case) is not a pass split.
++	// pass and framebuffer already open (the common case) is not a pass split; still populate
++	// open_attachments once if an overlay pass (e.g. attachment_clear_pass) opened m_draw_fbo.
+ 	if (began)
+ 	{
+ 		rpcs3::ios::feedback_census::add(rpcs3::ios::feedback_census::counters.draw_renderpasses);
+ 	}
++	if (began || !vk::renderpass_attachments_noted(*m_current_command_buffer, m_draw_fbo->value))
+ 	{
+ 		// REWINDBOX_IN_PASS_READ_TRANSITION_655: the attachments of the pass now open on m_draw_fbo (images of its views).
+ 		std::array<VkImage, 8> images{};
+@@ -1398,25 +1400,13 @@ void VKGSRender::emit_geometry(u32 sub_index)
+ 	}
+ 
+ 	bool reload_state = (!m_current_draw.subdraw_id++);
+-	vk::renderpass_op(*m_current_command_buffer, [&](const vk::command_buffer& cmd, VkRenderPass pass, VkFramebuffer fbo)
++	if (vk::close_mismatched_renderpass(*m_current_command_buffer, get_render_pass(), m_draw_fbo->value)) [[unlikely]]
+ 	{
+-		if (get_render_pass() == pass && m_draw_fbo->value == fbo)
+-		{
+-			// Nothing to do
+-			return;
+-		}
+-
+-		if (pass)
+-		{
+-			// Subpass mismatch, end it before proceeding
+-			vk::end_renderpass(cmd);
+-		}
+-
+ 		// Starting a new renderpass should clobber dynamic state
+ 		m_current_command_buffer->flags |= vk::command_buffer::cb_reload_dynamic_state;
+ 
+ 		reload_state = true;
+-	});
++	}
+ 
+ 	if (current_fragment_program.ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING)
+ 	{
+@@ -1657,20 +1647,36 @@ void VKGSRender::end()
+ 	m_frame_stats.setup_time += m_profiler.duration();
+ 
+ 	// Apply write memory barriers
++	bool defer_zeta_cyclic_barrier = false;
+ 	if (auto ds = std::get<1>(m_rtts.m_bound_depth_stencil))
+ 	{
+ 		ds->write_barrier(*m_current_command_buffer);
+ 
+ 		if (m_graphics_state.test(rsx::zeta_address_cyclic_barrier) &&
++			!m_graphics_state.test(rsx::zeta_address_is_cyclic) &&
+ 			ds->current_layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+ 		{
+-			// We actually need to end the subpass as a minimum. Without this, early-Z optimiazations in following draws will clobber reads from previous draws and cause flickering.
+-			// Since we're ending the subpass, might as well restore DCC/HiZ for extra performance
+-			ds->change_layout(*m_current_command_buffer, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+-			ds->reset_surface_counters();
++#ifdef RPCS3_IOS
++			if (!m_framebuffer_layout.zeta_write_enabled && ds->is_cyclic_read_only())
++			{
++				// REWINDBOX_DEFER_ZETA_CYCLIC_FALLOUT: this non-cyclic draw writes neither depth nor stencil and
++				// the depth surface is in a read-only cyclic chain. Keep GENERAL layout and the open TBDR render
++				// pass (eliminating the layout ping-pong between read-only cyclic and read-only non-cyclic draws);
++				// keep zeta_address_cyclic_barrier armed so the first zeta-writing non-cyclic draw immediately
++				// restores DEPTH_STENCIL_ATTACHMENT_OPTIMAL (WAR + HiZ/DCC).
++				defer_zeta_cyclic_barrier = true;
++			}
++			else
++#endif
++			{
++				// We actually need to end the subpass as a minimum. Without this, early-Z optimiazations in following draws will clobber reads from previous draws and cause flickering.
++				// Since we're ending the subpass, might as well restore DCC/HiZ for extra performance
++				ds->change_layout(*m_current_command_buffer, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
++				ds->reset_surface_counters();
+ 
+-			// Regenerate render pass key
+-			invalidate_render_pass();
++				// Regenerate render pass key
++				invalidate_render_pass();
++			}
+ 		}
+ 	}
+ 
+@@ -1682,7 +1688,10 @@ void VKGSRender::end()
+ 		}
+ 	}
+ 
+-	m_graphics_state.clear(rsx::zeta_address_cyclic_barrier);
++	if (!defer_zeta_cyclic_barrier)
++	{
++		m_graphics_state.clear(rsx::zeta_address_cyclic_barrier);
++	}
+ 
+ 	m_frame_stats.setup_time += m_profiler.duration();
+ 
+diff --git a/rpcs3/Emu/RSX/VK/VKGSRender.cpp b/rpcs3/Emu/RSX/VK/VKGSRender.cpp
+index 99dbb0e..ea1b0f2 100644
+--- a/rpcs3/Emu/RSX/VK/VKGSRender.cpp
++++ b/rpcs3/Emu/RSX/VK/VKGSRender.cpp
+@@ -1567,10 +1567,11 @@ void VKGSRender::clear_surface(u32 mask)
+ 				ds->write_barrier(*m_current_command_buffer);
+ 			}
+ 		}
+-		else if (depth_stencil_mask)
++		if (depth_stencil_mask)
+ 		{
+-			// REWINDBOX_DEPTH_FEEDBACK_CHAIN: a full-frame depth/stencil clear overwrites the surface; flush and
+-			// disarm any pending read-only cyclic ref chain so the next cyclic read emits its RAW barrier.
++			// REWINDBOX_DEPTH_FEEDBACK_CHAIN: any depth/stencil clear (full or partial) writes the surface
++			// regardless of the previous draw's depth/stencil write registers; flush WAR and disarm any
++			// deferred read-only cyclic ref chain so the next cyclic read emits its RAW barrier.
+ 			ds->on_depth_clear(*m_current_command_buffer);
+ 		}
+ 	}
+diff --git a/rpcs3/Emu/RSX/VK/VKRenderPass.cpp b/rpcs3/Emu/RSX/VK/VKRenderPass.cpp
+index 94fd63a..fbc4ff2 100644
+--- a/rpcs3/Emu/RSX/VK/VKRenderPass.cpp
++++ b/rpcs3/Emu/RSX/VK/VKRenderPass.cpp
+@@ -15,26 +15,69 @@
+ 
+ namespace vk
+ {
++#ifdef RPCS3_IOS
++	// REWINDBOX_IN_PASS_READ_TRANSITION_655: the attachments of the open pass, when the draw path that began it noted them.
++	struct rewindbox_open_attachments
++	{
++		VkFramebuffer fbo = VK_NULL_HANDLE;
++		std::array<VkImage, 8> images{};
++		u32 count = 0;
++
++		void clear() noexcept
++		{
++			fbo = VK_NULL_HANDLE;
++			count = 0;
++		}
++	};
++#endif
++
+ 	struct active_renderpass_info_t
+ 	{
+ 		VkRenderPass pass = VK_NULL_HANDLE;
+ 		VkFramebuffer fbo = VK_NULL_HANDLE;
++#ifdef RPCS3_IOS
++		rpcs3::ios::renderpass_census::last_end last_end{}; // REWINDBOX_RENDERPASS_CENSUS_652
++		rewindbox_open_attachments open_attachments{};      // REWINDBOX_IN_PASS_READ_TRANSITION_655
++#endif
+ 	};
+ 
+ 	atomic_t<u64> g_cached_renderpass_key = 0;
+ 	VkRenderPass  g_cached_renderpass = VK_NULL_HANDLE;
+ 	rsx::unordered_map<VkCommandBuffer, active_renderpass_info_t>  g_current_renderpass;
+-#ifdef RPCS3_IOS
+-	rsx::unordered_map<VkCommandBuffer, rpcs3::ios::renderpass_census::last_end> g_rewindbox_last_end; // REWINDBOX_RENDERPASS_CENSUS_652
+-	// REWINDBOX_IN_PASS_READ_TRANSITION_655: the attachments of the open pass, when the draw path that began it noted them.
+-	struct rewindbox_open_attachments
++	// 1-slot MRU pointer cache for RSX-thread renderpass helpers (not thread-safe by design).
++	// Invalidate before any insertion/clear since rsx::unordered_map (ankerl::unordered_dense::map) may reallocate.
++	VkCommandBuffer g_last_renderpass_cmd = VK_NULL_HANDLE;
++	active_renderpass_info_t* g_last_renderpass_info = nullptr;
++
++	static inline active_renderpass_info_t& get_or_create_renderpass_info(VkCommandBuffer cmd)
+ 	{
+-		VkFramebuffer fbo = VK_NULL_HANDLE;
+-		std::array<VkImage, 8> images{};
+-		u32 count = 0;
+-	};
+-	rsx::unordered_map<VkCommandBuffer, rewindbox_open_attachments> g_rewindbox_open_attachments;
+-#endif
++		if (cmd == g_last_renderpass_cmd && g_last_renderpass_info) [[likely]]
++		{
++			return *g_last_renderpass_info;
++		}
++		g_last_renderpass_cmd = VK_NULL_HANDLE;
++		g_last_renderpass_info = nullptr;
++		auto& info = g_current_renderpass[cmd];
++		g_last_renderpass_cmd = cmd;
++		g_last_renderpass_info = &info;
++		return info;
++	}
++
++	static inline active_renderpass_info_t* find_renderpass_info(VkCommandBuffer cmd)
++	{
++		if (cmd == g_last_renderpass_cmd && g_last_renderpass_info) [[likely]]
++		{
++			return g_last_renderpass_info;
++		}
++		const auto found = g_current_renderpass.find(cmd);
++		if (found == g_current_renderpass.end())
++		{
++			return nullptr;
++		}
++		g_last_renderpass_cmd = cmd;
++		g_last_renderpass_info = &found->second;
++		return g_last_renderpass_info;
++	}
+ 
+ 	shared_mutex g_renderpass_cache_mutex;
+ 	rsx::unordered_map<u64, VkRenderPass> g_renderpass_cache;
+@@ -412,11 +455,9 @@ namespace vk
+ 		// Wipe current status
+ 		g_cached_renderpass_key = 0;
+ 		g_cached_renderpass = VK_NULL_HANDLE;
++		g_last_renderpass_cmd = VK_NULL_HANDLE;
++		g_last_renderpass_info = nullptr;
+ 		g_current_renderpass.clear();
+-#ifdef RPCS3_IOS
+-		g_rewindbox_last_end.clear(); // REWINDBOX_RENDERPASS_CENSUS_652
+-		g_rewindbox_open_attachments.clear(); // REWINDBOX_IN_PASS_READ_TRANSITION_655
+-#endif
+ 
+ 		// Destroy cache
+ 		for (const auto &renderpass : g_renderpass_cache)
+@@ -429,7 +470,7 @@ namespace vk
+ 
+ 	bool begin_renderpass(const vk::command_buffer& cmd, VkRenderPass pass, VkFramebuffer target, const coordu& framebuffer_region)
+ 	{
+-		auto& renderpass_info = g_current_renderpass[cmd];
++		auto& renderpass_info = get_or_create_renderpass_info(cmd);
+ 		if (renderpass_info.pass == pass && renderpass_info.fbo == target)
+ 		{
+ 			return false;
+@@ -449,10 +490,11 @@ namespace vk
+ 		rp_begin.renderArea.extent.height = framebuffer_region.height;
+ 
+ 		vkCmdBeginRenderPass(cmd, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
+-		renderpass_info = { pass, target };
++		renderpass_info.pass = pass;
++		renderpass_info.fbo = target;
+ #ifdef RPCS3_IOS
+-		rpcs3::ios::renderpass_census::on_begin(g_rewindbox_last_end[cmd], target); // REWINDBOX_RENDERPASS_CENSUS_652
+-		g_rewindbox_open_attachments[cmd] = {}; // REWINDBOX_IN_PASS_READ_TRANSITION_655: unknown until the draw path notes them
++		rpcs3::ios::renderpass_census::on_begin(renderpass_info.last_end, target); // REWINDBOX_RENDERPASS_CENSUS_652
++		renderpass_info.open_attachments.clear(); // REWINDBOX_IN_PASS_READ_TRANSITION_655: unknown until the draw path notes them
+ #endif
+ 		return true;
+ 	}
+@@ -462,7 +504,7 @@ namespace vk
+ 	{
+ 		// REWINDBOX_LOAD_OP_CLEAR_907: begun with the CLEAR variant of pass; recorded as pass, so the draws that follow on
+ 		// this framebuffer continue in it instead of beginning it again.
+-		auto& renderpass_info = g_current_renderpass[cmd];
++		auto& renderpass_info = get_or_create_renderpass_info(cmd);
+ 		if (renderpass_info.pass != VK_NULL_HANDLE)
+ 		{
+ 			end_renderpass(cmd);
+@@ -480,16 +522,18 @@ namespace vk
+ 		rp_begin.pClearValues = clear_values;
+ 
+ 		vkCmdBeginRenderPass(cmd, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
+-		renderpass_info = { pass, target };
++		renderpass_info.pass = pass;
++		renderpass_info.fbo = target;
+ #ifdef RPCS3_IOS
+-		rpcs3::ios::renderpass_census::on_begin(g_rewindbox_last_end[cmd], target); // REWINDBOX_RENDERPASS_CENSUS_652
+-		g_rewindbox_open_attachments[cmd] = {}; // REWINDBOX_IN_PASS_READ_TRANSITION_655: unknown until the draw path notes them
++		rpcs3::ios::renderpass_census::on_begin(renderpass_info.last_end, target); // REWINDBOX_RENDERPASS_CENSUS_652
++		renderpass_info.open_attachments.clear(); // REWINDBOX_IN_PASS_READ_TRANSITION_655: unknown until the draw path notes them
+ #endif
+ 	}
+ 
+ 	bool is_renderpass_open_on(const vk::command_buffer& cmd, VkFramebuffer target)
+ 	{
+-		return g_current_renderpass[cmd].pass != VK_NULL_HANDLE && g_current_renderpass[cmd].fbo == target;
++		const auto* info = find_renderpass_info(cmd);
++		return info && info->pass != VK_NULL_HANDLE && info->fbo == target;
+ 	}
+ 
+ 	bool begin_renderpass(VkDevice dev, const vk::command_buffer& cmd, u64 renderpass_key, VkFramebuffer target, const coordu& framebuffer_region)
+@@ -510,28 +554,41 @@ namespace vk
+ #endif
+ 	{
+ 		vkCmdEndRenderPass(cmd);
++		auto& renderpass_info = get_or_create_renderpass_info(cmd);
+ #ifdef RPCS3_IOS
+ 		// REWINDBOX_RENDERPASS_CENSUS_652: the site that ended this pass, and the framebuffer it was on.
+-		rpcs3::ios::renderpass_census::on_end(g_rewindbox_last_end[cmd], g_current_renderpass[cmd].fbo, where.file_name(), where.line());
+-		g_rewindbox_open_attachments[cmd] = {}; // REWINDBOX_IN_PASS_READ_TRANSITION_655
++		rpcs3::ios::renderpass_census::on_end(renderpass_info.last_end, renderpass_info.fbo, where.file_name(), where.line());
++		renderpass_info.open_attachments.clear(); // REWINDBOX_IN_PASS_READ_TRANSITION_655
+ #endif
+-		g_current_renderpass[cmd] = {};
++		renderpass_info.pass = VK_NULL_HANDLE;
++		renderpass_info.fbo = VK_NULL_HANDLE;
+ 	}
+ 
+ 	bool is_renderpass_open(const vk::command_buffer& cmd)
+ 	{
+-		return g_current_renderpass[cmd].pass != VK_NULL_HANDLE;
++		const auto* info = find_renderpass_info(cmd);
++		return info && info->pass != VK_NULL_HANDLE;
+ 	}
+ 
+ #ifdef RPCS3_IOS
+ 	// REWINDBOX_IN_PASS_READ_TRANSITION_655
++	bool renderpass_attachments_noted(const vk::command_buffer& cmd, VkFramebuffer target)
++	{
++		const auto* info = find_renderpass_info(cmd);
++		return info && info->pass != VK_NULL_HANDLE && info->open_attachments.fbo == target && info->open_attachments.count > 0;
++	}
++
+ 	void note_renderpass_attachments(const vk::command_buffer& cmd, VkFramebuffer target, const VkImage* images, u32 count)
+ 	{
+-		const auto& active = g_current_renderpass[cmd];
+-		auto& known = g_rewindbox_open_attachments[cmd];
+-		if (active.pass == VK_NULL_HANDLE || active.fbo != target || count == 0 || count > known.images.size())
++		auto* info = find_renderpass_info(cmd);
++		if (!info)
+ 		{
+-			known = {};
++			return;
++		}
++		auto& known = info->open_attachments;
++		if (info->pass == VK_NULL_HANDLE || info->fbo != target || count == 0 || count > known.images.size())
++		{
++			known.clear();
+ 			return;
+ 		}
+ 		if (known.fbo == target && known.count == count && std::equal(images, images + count, known.images.begin()))
+@@ -545,13 +602,13 @@ namespace vk
+ 
+ 	open_pass_image classify_open_pass_image(const vk::command_buffer& cmd, VkImage image)
+ 	{
+-		const auto& active = g_current_renderpass[cmd];
+-		if (active.pass == VK_NULL_HANDLE)
++		const auto* info = find_renderpass_info(cmd);
++		if (!info || info->pass == VK_NULL_HANDLE)
+ 		{
+ 			return open_pass_image::no_pass;
+ 		}
+-		const auto& known = g_rewindbox_open_attachments[cmd];
+-		if (known.fbo == VK_NULL_HANDLE || known.fbo != active.fbo || known.count == 0)
++		const auto& known = info->open_attachments;
++		if (known.fbo == VK_NULL_HANDLE || known.fbo != info->fbo || known.count == 0)
+ 		{
+ 			return open_pass_image::unknown;
+ 		}
+@@ -562,7 +619,36 @@ namespace vk
+ 
+ 	void renderpass_op(const vk::command_buffer& cmd, const renderpass_op_callback_t& op)
+ 	{
+-		const auto& active = g_current_renderpass[cmd];
+-		op(cmd, active.pass, active.fbo);
++		const auto* info = find_renderpass_info(cmd);
++		if (info)
++		{
++			op(cmd, info->pass, info->fbo);
++		}
++		else
++		{
++			op(cmd, VK_NULL_HANDLE, VK_NULL_HANDLE);
++		}
++	}
++
++#ifdef RPCS3_IOS
++	bool close_mismatched_renderpass(const vk::command_buffer& cmd, VkRenderPass pass, VkFramebuffer fbo, std::source_location where)
++#else
++	bool close_mismatched_renderpass(const vk::command_buffer& cmd, VkRenderPass pass, VkFramebuffer fbo)
++#endif
++	{
++		const auto* info = find_renderpass_info(cmd);
++		if (info && info->pass == pass && info->fbo == fbo) [[likely]]
++		{
++			return false;
++		}
++		if (info && info->pass != VK_NULL_HANDLE)
++		{
++#ifdef RPCS3_IOS
++			end_renderpass(cmd, where);
++#else
++			end_renderpass(cmd);
++#endif
++		}
++		return true;
+ 	}
+ }
+diff --git a/rpcs3/Emu/RSX/VK/VKRenderPass.h b/rpcs3/Emu/RSX/VK/VKRenderPass.h
+index 4ef8f2b..eeed685 100644
+--- a/rpcs3/Emu/RSX/VK/VKRenderPass.h
++++ b/rpcs3/Emu/RSX/VK/VKRenderPass.h
+@@ -42,6 +42,7 @@ namespace vk
+ #ifdef RPCS3_IOS
+ 	// REWINDBOX_IN_PASS_READ_TRANSITION_655: the attachments of the pass open on this command buffer, as the draw path
+ 	// that began it knows them (count 0 or above capacity: unknown). Not thread safe, like the helpers above.
++	bool renderpass_attachments_noted(const vk::command_buffer& cmd, VkFramebuffer target);
+ 	void note_renderpass_attachments(const vk::command_buffer& cmd, VkFramebuffer target, const VkImage* images, u32 count);
+ 	enum class open_pass_image { no_pass, unknown, attachment, not_attachment };
+ 	open_pass_image classify_open_pass_image(const vk::command_buffer& cmd, VkImage image);
+@@ -49,4 +50,10 @@ namespace vk
+ 
+ 	using renderpass_op_callback_t = std::function<void(const vk::command_buffer&, VkRenderPass, VkFramebuffer)>;
+ 	void renderpass_op(const vk::command_buffer& cmd, const renderpass_op_callback_t& op);
++#ifdef RPCS3_IOS
++	// Fast direct check for VKDraw::emit_geometry: returns false if (pass, fbo) is already open; otherwise ends any mismatched pass and returns true.
++	bool close_mismatched_renderpass(const vk::command_buffer& cmd, VkRenderPass pass, VkFramebuffer fbo, std::source_location where = std::source_location::current());
++#else
++	bool close_mismatched_renderpass(const vk::command_buffer& cmd, VkRenderPass pass, VkFramebuffer fbo);
++#endif
+ }
+diff --git a/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp b/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp
+index bf53a21..f63cc2a 100644
+--- a/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp
++++ b/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp
+@@ -868,14 +868,9 @@ namespace vk
+ 	// surface inserted a texture barrier, which ends the render pass (Assassin's Creed IPA 643: 1104 such barriers
+ 	// against 635 skipped in 127 frames, 51 render passes per frame). True only when the draw can write neither
+ 	// depth nor stencil: the stencil rule is RSX's (test on, a write mask and a non-keep op, front or two-sided back).
+-	static bool rewindbox_depth_test_off_zeta_unwritten()
++	static bool rewindbox_stencil_unwritten()
+ 	{
+ 		const auto& regs = rsx::method_registers;
+-		if (regs.depth_test_enabled())
+-		{
+-			return false;
+-		}
+-
+ 		if (!regs.stencil_test_enabled())
+ 		{
+ 			return true;
+@@ -896,6 +891,11 @@ namespace vk
+ 
+ 		return !(mask && active_write_op);
+ 	}
++
++	static bool rewindbox_depth_test_off_zeta_unwritten()
++	{
++		return !rsx::method_registers.depth_test_enabled() && rewindbox_stencil_unwritten();
++	}
+ #endif
+ 
+ 	void render_target::texture_barrier(vk::command_buffer& cmd)
+@@ -904,10 +904,11 @@ namespace vk
+ 		// REWINDBOX_DEPTH_TEST_OFF_READ_ONLY_652: the depth mask is on but the draw writes nothing (depth test off, no stencil write).
+ 		const bool rewindbox_test_off_read_only = is_depth_surface() && rsx::method_registers.depth_write_enabled() &&
+ 			rewindbox_depth_test_off_zeta_unwritten();
++		const auto is_framebuffer_read_only = (is_depth_surface() && !rsx::method_registers.depth_write_enabled() && rewindbox_stencil_unwritten()) || rewindbox_test_off_read_only;
+ #else
+ 		constexpr bool rewindbox_test_off_read_only = false;
+-#endif
+ 		const auto is_framebuffer_read_only = (is_depth_surface() && !rsx::method_registers.depth_write_enabled()) || rewindbox_test_off_read_only;
++#endif
+ 		const auto supports_fbo_loops = cmd.get_command_pool().get_owner().get_framebuffer_loops_support();
+ 		const auto optimal_layout = supports_fbo_loops ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
+ 			: VK_IMAGE_LAYOUT_GENERAL;
+@@ -951,10 +952,11 @@ namespace vk
+ 		// REWINDBOX_DEPTH_TEST_OFF_READ_ONLY_652: same rule as texture_barrier for the draw that follows the chain.
+ 		const bool rewindbox_test_off_read_only = is_depth_surface() && rsx::method_registers.depth_write_enabled() &&
+ 			rewindbox_depth_test_off_zeta_unwritten();
++		const bool is_framebuffer_read_only = (is_depth_surface() && !rsx::method_registers.depth_write_enabled() && rewindbox_stencil_unwritten()) || rewindbox_test_off_read_only;
+ #else
+ 		constexpr bool rewindbox_test_off_read_only = false;
+-#endif
+ 		const bool is_framebuffer_read_only = (is_depth_surface() && !rsx::method_registers.depth_write_enabled()) || rewindbox_test_off_read_only;
++#endif
+ 		if (!force_write && m_cyclic_ref_tracker.can_skip() && is_framebuffer_read_only)
+ 		{
+ 			// REWINDBOX_DEPTH_FEEDBACK_CHAIN: no write occurred in this draw, so the depth surface stays read-only in
+diff --git a/rpcs3/Emu/RSX/VK/VKRenderTargets.h b/rpcs3/Emu/RSX/VK/VKRenderTargets.h
+index 9613096..09f0509 100644
+--- a/rpcs3/Emu/RSX/VK/VKRenderTargets.h
++++ b/rpcs3/Emu/RSX/VK/VKRenderTargets.h
+@@ -133,6 +133,7 @@ namespace vk
+ 		void memory_barrier(vk::command_buffer& cmd, rsx::surface_access access);
+ 		void read_barrier(vk::command_buffer& cmd) { memory_barrier(cmd, rsx::surface_access::shader_read); }
+ 		void write_barrier(vk::command_buffer& cmd) { memory_barrier(cmd, rsx::surface_access::shader_write); }
++		bool is_cyclic_read_only() const { return m_cyclic_ref_tracker.is_enabled() && m_cyclic_ref_tracker.can_skip(); }
+ 	};
+ 
+ 	static inline vk::render_target* as_rtt(vk::image* t)
+diff --git a/rpcs3/ios/IOSGpuTiming.h b/rpcs3/ios/IOSGpuTiming.h
+index 4c301a8..69ac6fa 100644
+--- a/rpcs3/ios/IOSGpuTiming.h
++++ b/rpcs3/ios/IOSGpuTiming.h
+@@ -49,6 +49,9 @@ inline constexpr std::uint64_t queue_delay_tolerance_us = 500;
+ // REWINDBOX_GPU_TIMING_SAMPLED: match RSXFRAME551 1-in-8 frame sampling so 7 of 8 frames avoid
+ // MoltenVK's two one-byte stage-boundary blit passes per command buffer (GTA V: 1,650-2,224/5s).
+ inline constexpr std::uint64_t sample_period = 8;
++static_assert(slot_count > 0 && (slot_count & (slot_count - 1)) == 0, "slot_count must be a power of 2");
++static_assert(frame_capacity > 0 && (frame_capacity & (frame_capacity - 1)) == 0, "frame_capacity must be a power of 2");
++static_assert(sample_period > 0 && (sample_period & (sample_period - 1)) == 0, "sample_period must be a power of 2");
+ 
+ enum class state : std::uint32_t
+ {
+@@ -309,7 +312,7 @@ public:
+ 	// REWINDBOX_GPU_TIMING_SAMPLED: RSX thread only; true for every sample_period-th frame epoch (starting at epoch 1).
+ 	bool should_sample_frame() const noexcept
+ 	{
+-		return sample_period <= 1 || ((m_epoch - 1) % sample_period) == 0;
++		return sample_period <= 1 || ((m_epoch - 1) & (sample_period - 1)) == 0;
+ 	}
+ 
+ 	// ---- RSX thread ----------------------------------------------------
+@@ -325,7 +328,7 @@ public:
+ 		const std::uint64_t target = m_slots[index].serial;
+ 		while (m_oldest_serial <= target)
+ 		{
+-			const std::uint32_t oldest = m_fifo[m_oldest_serial % slot_count];
++			const std::uint32_t oldest = m_fifo[m_oldest_serial & (slot_count - 1)];
+ 			slot& entry = m_slots[oldest];
+ 			if (entry.pending && entry.serial == m_oldest_serial)
+ 			{
+@@ -372,7 +375,7 @@ public:
+ 		entry.epoch = m_epoch;
+ 		entry.session = m_session;
+ 		entry.submit_tsc = submit_tsc;
+-		m_fifo[entry.serial % slot_count] = index;
++		m_fifo[entry.serial & (slot_count - 1)] = index;
+ 		m_pending.fetch_add(1, std::memory_order_relaxed);
+ 		m_counters.submits.fetch_add(1, std::memory_order_relaxed);
+ 		m_counters.timed.fetch_add(1, std::memory_order_relaxed);
+@@ -401,7 +404,7 @@ public:
+ 	{
+ 		for (std::uint32_t done = 0; done < limit && m_oldest_serial < m_next_serial;)
+ 		{
+-			const std::uint32_t oldest = m_fifo[m_oldest_serial % slot_count];
++			const std::uint32_t oldest = m_fifo[m_oldest_serial & (slot_count - 1)];
+ 			slot& entry = m_slots[oldest];
+ 			if (!entry.pending || entry.serial != m_oldest_serial)
+ 			{
+@@ -527,10 +530,18 @@ public:
+ 			{
+ 				const std::uint64_t before = entry.seq.load(std::memory_order_acquire);
+ 				if (before & 1) continue;
++				const std::uint64_t entry_flip = entry.flip.load(std::memory_order_relaxed);
++				const std::uint64_t entry_session = entry.session.load(std::memory_order_relaxed);
++				if (entry_flip != flip + 1 || entry_session != session)
++				{
++					std::atomic_thread_fence(std::memory_order_acquire);
++					if (entry.seq.load(std::memory_order_relaxed) != before) continue;
++					break;
++				}
+ 				frame_shadow copy;
+ 				copy.epoch = entry.epoch.load(std::memory_order_relaxed);
+-				copy.flip = entry.flip.load(std::memory_order_relaxed);
+-				copy.session = entry.session.load(std::memory_order_relaxed);
++				copy.flip = entry_flip;
++				copy.session = entry_session;
+ 				copy.submits = entry.submits.load(std::memory_order_relaxed);
+ 				copy.timed = entry.timed.load(std::memory_order_relaxed);
+ 				copy.untimed = entry.untimed.load(std::memory_order_relaxed);
+@@ -545,7 +556,6 @@ public:
+ 				copy.queue_delay_valid = entry.queue_delay_valid.load(std::memory_order_relaxed);
+ 				std::atomic_thread_fence(std::memory_order_acquire);
+ 				if (entry.seq.load(std::memory_order_relaxed) != before) continue;
+-				if (copy.flip != flip + 1 || copy.session != session) break;
+ 				frame_view found = make_view(copy, scale);
+ 				found.flip = flip;
+ 				return found;
+@@ -608,7 +618,7 @@ private:
+ 
+ 	frame_shadow& shadow(std::uint64_t epoch) noexcept
+ 	{
+-		return m_shadow[epoch % frame_capacity];
++		return m_shadow[epoch & (frame_capacity - 1)];
+ 	}
+ 
+ 	void open_epoch(std::uint64_t epoch) noexcept
+@@ -623,7 +633,7 @@ private:
+ 	void publish(std::uint64_t epoch) noexcept
+ 	{
+ 		const frame_shadow& frame = shadow(epoch);
+-		published_frame& entry = m_frames[epoch % frame_capacity];
++		published_frame& entry = m_frames[epoch & (frame_capacity - 1)];
+ 		const std::uint64_t seq = entry.seq.load(std::memory_order_relaxed);
+ 		entry.seq.store(seq + 1, std::memory_order_relaxed);
+ 		std::atomic_thread_fence(std::memory_order_release);
+diff --git a/rpcs3/ios/IOSLocalProfile933.h b/rpcs3/ios/IOSLocalProfile933.h
+index ce706a8..c2e05de 100644
+--- a/rpcs3/ios/IOSLocalProfile933.h
++++ b/rpcs3/ios/IOSLocalProfile933.h
+@@ -1,12 +1,15 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #pragma once
+ 
++#include <array>
+ #include <charconv>
+ #include <cstddef>
+ #include <cstdint>
++#include <cstring>
+ #include <string>
+ #include <string_view>
+ #include <system_error>
++#include <type_traits>
+ 
+ // REWINDBOX_LOCAL_PROFILE_933 (maintainer audit, 11 Nov 2026, priority 3: keep the decisions validated for a game on
+ // this device for its later launches): what the Core learned about a title, in config/local_profiles/<serial>.txt.
+@@ -114,6 +117,23 @@ constexpr const char* load_status_name(load_status value) noexcept
+ 	}
+ }
+ 
++namespace detail
++{
++// 0: invalid, 1: valid non-digit version char, 2: valid ASCII digit.
++constexpr std::array<std::uint8_t, 256> make_version_char_table() noexcept
++{
++	std::array<std::uint8_t, 256> t{};
++	for (int c = '0'; c <= '9'; ++c) t[static_cast<std::size_t>(c)] = 2;
++	for (int c = 'A'; c <= 'Z'; ++c) t[static_cast<std::size_t>(c)] = 1;
++	for (int c = 'a'; c <= 'z'; ++c) t[static_cast<std::size_t>(c)] = 1;
++	t[static_cast<std::size_t>('.')] = 1;
++	t[static_cast<std::size_t>('-')] = 1;
++	t[static_cast<std::size_t>('_')] = 1;
++	return t;
++}
++inline constexpr auto version_char_table = make_version_char_table();
++} // namespace detail
++
+ // The serial names the file: four capital letters and five digits (BLES01717), nothing else.
+ constexpr bool valid_serial(std::string_view serial) noexcept
+ {
+@@ -121,10 +141,18 @@ constexpr bool valid_serial(std::string_view serial) noexcept
+ 	{
+ 		return false;
+ 	}
+-	for (std::size_t i = 0; i < 9; i++)
++	const char* const p = serial.data();
++	for (std::size_t i = 0; i < 4; ++i)
+ 	{
+-		const char c = serial[i];
+-		if (i < 4 ? !(c >= 'A' && c <= 'Z') : !(c >= '0' && c <= '9'))
++		if (static_cast<unsigned char>(static_cast<unsigned char>(p[i]) - static_cast<unsigned char>('A')) >
++			static_cast<unsigned char>('Z' - 'A'))
++		{
++			return false;
++		}
++	}
++	for (std::size_t i = 4; i < 9; ++i)
++	{
++		if (static_cast<unsigned char>(static_cast<unsigned char>(p[i]) - static_cast<unsigned char>('0')) > 9u)
+ 		{
+ 			return false;
+ 		}
+@@ -141,16 +169,17 @@ constexpr bool valid_version(std::string_view version) noexcept
+ 	{
+ 		return false;
+ 	}
+-	bool digit = false;
++	std::uint8_t seen = 0;
+ 	for (const char c : version)
+ 	{
+-		if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '.' || c == '-' || c == '_'))
++		const std::uint8_t kind = detail::version_char_table[static_cast<unsigned char>(c)];
++		if (!kind)
+ 		{
+ 			return false;
+ 		}
+-		digit = digit || (c >= '0' && c <= '9');
++		seen |= kind;
+ 	}
+-	return digit;
++	return (seen & 2u) != 0;
+ }
+ 
+ namespace detail
+@@ -158,163 +187,339 @@ namespace detail
+ // Splits off the next space-separated token.
+ constexpr std::string_view next_token(std::string_view& rest) noexcept
+ {
+-	while (!rest.empty() && rest.front() == ' ')
++	const char* p = rest.data();
++	const char* const end = p + rest.size();
++	while (p < end && *p == ' ')
++	{
++		++p;
++	}
++	const char* const start = p;
++	while (p < end && *p != ' ')
+ 	{
+-		rest.remove_prefix(1);
++		++p;
+ 	}
+-	const std::size_t end = rest.find(' ');
+-	const std::string_view token = rest.substr(0, end);
+-	rest.remove_prefix(end == std::string_view::npos ? rest.size() : end);
+-	return token;
++	rest = std::string_view{p, static_cast<std::size_t>(end - p)};
++	return std::string_view{start, static_cast<std::size_t>(p - start)};
+ }
+ 
+-template <typename T>
+-bool number(std::string_view text, T& out) noexcept
++inline void append_uint(std::string& text, std::uint64_t value)
+ {
+-	if (text.empty() || text.size() > 20)
++	char buf[24];
++	const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), value);
++	if (ec == std::errc{})
++	{
++		text.append(buf, static_cast<std::size_t>(ptr - buf));
++	}
++}
++
++// Single-pass space-delimited "name=decimal" parser for unsigned integer fields.
++template <typename T, std::size_t N>
++inline bool parse_uint_field(const char*& p, const char* end, const char (&prefix)[N], T& out) noexcept
++{
++	static_assert(std::is_unsigned_v<T>);
++	constexpr std::size_t prefix_len = N - 1;
++	if (p < end && *p == ' ') [[likely]]
++	{
++		++p;
++		while (p < end && *p == ' ') [[unlikely]]
++		{
++			++p;
++		}
++	}
++	if (static_cast<std::size_t>(end - p) <= prefix_len || std::memcmp(p, prefix, prefix_len) != 0) [[unlikely]]
+ 	{
+ 		return false;
+ 	}
+-	T value{};
+-	const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+-	if (error != std::errc{} || end != text.data() + text.size())
++	p += prefix_len;
++	const char* const num_start = p;
++	constexpr std::size_t safe_digits = sizeof(T) == 4 ? 9 : 19;
++	const char* const fast_end = (static_cast<std::size_t>(end - p) > safe_digits) ? (p + safe_digits) : end;
++	T value = 0;
++	while (p < fast_end)
++	{
++		const unsigned digit = static_cast<unsigned>(static_cast<unsigned char>(*p)) - static_cast<unsigned>('0');
++		if (digit > 9u)
++		{
++			break;
++		}
++		value = static_cast<T>(value * 10u + digit);
++		++p;
++	}
++	if (p == num_start) [[unlikely]]
+ 	{
+ 		return false;
+ 	}
++	if (p < end && *p != ' ') [[unlikely]]
++	{
++		constexpr T max_div10 = (~T{0}) / 10;
++		constexpr unsigned max_mod10 = static_cast<unsigned>((~T{0}) % 10);
++		while (p < end && *p != ' ')
++		{
++			const unsigned digit = static_cast<unsigned>(static_cast<unsigned char>(*p)) - static_cast<unsigned>('0');
++			if (digit > 9u || static_cast<std::size_t>(p - num_start) >= 20 || value > max_div10 ||
++				(value == max_div10 && digit > max_mod10))
++			{
++				return false;
++			}
++			value = static_cast<T>(value * 10u + digit);
++			++p;
++		}
++	}
+ 	out = value;
+ 	return true;
+ }
+ 
+-// "name=value" with a decimal value.
+-template <typename T>
+-bool field(std::string_view token, std::string_view name, T& out) noexcept
+-{
+-	return token.size() > name.size() + 1 && token.substr(0, name.size()) == name && token[name.size()] == '=' &&
+-		number(token.substr(name.size() + 1), out);
+-}
+-
+ inline bool parse_prefetch(std::string_view rest, prefetch_record& out) noexcept
+ {
+-	const std::string_view value = next_token(rest);
++	const char* p = rest.data();
++	const char* const end = p + rest.size();
++	while (p < end && *p == ' ')
++	{
++		++p;
++	}
+ 	prefetch_record record{};
+-	if (value == "on")
++	const std::size_t avail = static_cast<std::size_t>(end - p);
++	if (avail >= 2 && p[0] == 'o' && p[1] == 'n' && (avail == 2 || p[2] == ' ')) [[likely]]
+ 	{
+ 		record.value = state::on;
++		p += 2;
+ 	}
+-	else if (value == "withdrawn")
++	else if (avail >= 9 && std::memcmp(p, "withdrawn", 9) == 0 && (avail == 9 || p[9] == ' '))
+ 	{
+ 		record.value = state::withdrawn;
++		p += 9;
+ 	}
+ 	else
+ 	{
+ 		return false;
+ 	}
+-	if (!field(next_token(rest), "validated", record.validated) || !field(next_token(rest), "evidence_reads", record.evidence_reads) ||
+-		!field(next_token(rest), "evidence_ms", record.evidence_ms) || !field(next_token(rest), "withdrawn_planned", record.withdrawn_planned) ||
+-		!field(next_token(rest), "withdrawn_hits", record.withdrawn_hits) || !next_token(rest).empty())
++	if (!parse_uint_field(p, end, "validated=", record.validated) ||
++		!parse_uint_field(p, end, "evidence_reads=", record.evidence_reads) ||
++		!parse_uint_field(p, end, "evidence_ms=", record.evidence_ms) ||
++		!parse_uint_field(p, end, "withdrawn_planned=", record.withdrawn_planned) ||
++		!parse_uint_field(p, end, "withdrawn_hits=", record.withdrawn_hits))
++	{
++		return false;
++	}
++	while (p < end && *p == ' ')
++	{
++		++p;
++	}
++	if (p != end)
+ 	{
+ 		return false;
+ 	}
+ 	out = record;
+ 	return true;
+ }
+-} // namespace detail
+ 
+-inline std::string serialize(const profile& p)
++inline bool bytes_eq_short(const char* a, const char* b, std::size_t n) noexcept
+ {
+-	std::string text{header};
+-	text += "\nserial ";
+-	text += p.serial;
+-	text += "\nversion ";
+-	text += p.version;
+-	text += '\n';
+-	if (p.prefetch.value != state::none)
++	if (n >= 8)
+ 	{
+-		text += "spu_object_prefetch ";
+-		text += state_name(p.prefetch.value);
+-		text += " validated=" + std::to_string(p.prefetch.validated);
+-		text += " evidence_reads=" + std::to_string(p.prefetch.evidence_reads);
+-		text += " evidence_ms=" + std::to_string(p.prefetch.evidence_ms);
+-		text += " withdrawn_planned=" + std::to_string(p.prefetch.withdrawn_planned);
+-		text += " withdrawn_hits=" + std::to_string(p.prefetch.withdrawn_hits);
+-		text += '\n';
++		std::uint64_t a0, b0, a1, b1;
++		std::memcpy(&a0, a, 8);
++		std::memcpy(&b0, b, 8);
++		std::memcpy(&a1, a + n - 8, 8);
++		std::memcpy(&b1, b + n - 8, 8);
++		return ((a0 ^ b0) | (a1 ^ b1)) == 0;
+ 	}
+-	return text;
++	if (n >= 4)
++	{
++		std::uint32_t a0, b0, a1, b1;
++		std::memcpy(&a0, a, 4);
++		std::memcpy(&b0, b, 4);
++		std::memcpy(&a1, a + n - 4, 4);
++		std::memcpy(&b1, b + n - 4, 4);
++		return ((a0 ^ b0) | (a1 ^ b1)) == 0;
++	}
++	for (std::size_t i = 0; i < n; ++i)
++	{
++		if (a[i] != b[i])
++		{
++			return false;
++		}
++	}
++	return true;
+ }
+ 
+-// Reads a profile written for this serial and version. Anything else leaves `out` as an empty profile of this
+-// serial and version, so that the next write replaces the file.
+-inline load_status parse(std::string_view text, std::string_view serial, std::string_view version, profile& out)
++inline bool sv_eq_short(std::string_view a, std::string_view b) noexcept
+ {
+-	out = profile{std::string{serial}, std::string{version}, {}, 0};
+-	if (text.size() > max_bytes)
++	const std::size_t n = a.size();
++	if (n != b.size())
+ 	{
+-		return load_status::too_large;
++		return false;
+ 	}
++	if (n <= 16)
++	{
++		return bytes_eq_short(a.data(), b.data(), n);
++	}
++	return std::memcmp(a.data(), b.data(), n) == 0;
++}
+ 
+-	profile read{std::string{serial}, std::string{version}, {}, 0};
+-	bool have_header = false, have_serial = false, have_version = false, have_prefetch = false;
+-	std::size_t line_number = 0;
++template <std::size_t N>
++inline bool eq_lit(const char* p, const char (&lit)[N]) noexcept
++{
++	constexpr std::size_t L = N - 1;
++	static_assert(L <= 48, "eq_lit supports literals up to 48 bytes");
++	if constexpr (L <= 16)
++	{
++		return std::memcmp(p, lit, L) == 0;
++	}
++	else if constexpr (L <= 32)
++	{
++		return std::memcmp(p, lit, 16) == 0 && std::memcmp(p + (L - 16), lit + (L - 16), 16) == 0;
++	}
++	else
++	{
++		return std::memcmp(p, lit, 16) == 0 && std::memcmp(p + 16, lit + 16, 16) == 0 &&
++			std::memcmp(p + (L - 16), lit + (L - 16), 16) == 0;
++	}
++}
+ 
+-	while (!text.empty())
++inline bool valid_serial_9(const char* p) noexcept
++{
++	std::uint32_t bad = 0;
++	for (int i = 0; i < 4; ++i)
+ 	{
+-		const std::size_t end = text.find('\n');
+-		if (end == std::string_view::npos)
+-		{
+-			return load_status::malformed; // every line ends with a newline: a cut file is not read
+-		}
+-		std::string_view line = text.substr(0, end);
+-		text.remove_prefix(end + 1);
++		bad |= static_cast<std::uint32_t>(
++			static_cast<unsigned>(static_cast<unsigned char>(p[i]) - static_cast<unsigned char>('A')) > 25u);
++	}
++	for (int i = 4; i < 9; ++i)
++	{
++		bad |= static_cast<std::uint32_t>(
++			static_cast<unsigned>(static_cast<unsigned char>(p[i]) - static_cast<unsigned char>('0')) > 9u);
++	}
++	return bad == 0;
++}
+ 
+-		if (line_number++ == 0)
++// Fast canonical single-space field parser for <=9-digit uint32 / <=19-digit uint64 values.
++// Non-canonical inputs (extra spaces, 10/20-digit boundary values, errors) fall back to parse_slow().
++template <typename T, char Delim, std::size_t N>
++#if defined(__clang__) || defined(__GNUC__)
++__attribute__((always_inline))
++#endif
++inline bool parse_uint_canonical(const char*& p, const char* end, const char (&prefix)[N], T& out) noexcept
++{
++	static_assert(std::is_unsigned_v<T>);
++	constexpr std::size_t prefix_len = N - 1;
++	if (static_cast<std::size_t>(end - p) <= prefix_len + 1 || !eq_lit(p, prefix)) [[unlikely]]
++	{
++		return false;
++	}
++	p += prefix_len;
++	const unsigned d0 = static_cast<unsigned>(static_cast<unsigned char>(*p)) - static_cast<unsigned>('0');
++	if (d0 > 9u) [[unlikely]]
++	{
++		return false;
++	}
++	T value = static_cast<T>(d0);
++	++p;
++	constexpr std::size_t safe_rem = (sizeof(T) == 4 ? 9 : 19) - 1;
++	const char* const lim = (static_cast<std::size_t>(end - p) > safe_rem) ? (p + safe_rem) : end;
++	while (p < lim)
++	{
++		const unsigned char ch = static_cast<unsigned char>(*p);
++		const unsigned d = static_cast<unsigned>(ch) - static_cast<unsigned>('0');
++		if (d > 9u)
+ 		{
+-			if (line != header)
++			if (ch == static_cast<unsigned char>(Delim)) [[likely]]
+ 			{
+-				return load_status::malformed;
++				++p;
++				out = value;
++				return true;
+ 			}
+-			have_header = true;
+-			continue;
++			return false;
+ 		}
++		value = static_cast<T>(value * 10u + d);
++		++p;
++	}
++	if (p < end && *p == Delim)
++	{
++		++p;
++		out = value;
++		return true;
++	}
++	return false;
++}
+ 
+-		std::string_view rest = line;
+-		const std::string_view key = detail::next_token(rest);
+-		if (key == "serial")
++#if defined(__clang__) || defined(__GNUC__)
++__attribute__((noinline, cold))
++#endif
++inline load_status parse_slow(std::string_view text, std::string_view serial, std::string_view version, profile& out)
++{
++	out.prefetch = {};
++	out.skipped_lines = 0;
++	if (text.size() <= header.size() || std::memcmp(text.data(), header.data(), header.size()) != 0 || text[header.size()] != '\n')
++	{
++		return load_status::malformed;
++	}
++
++	prefetch_record parsed_prefetch{};
++	std::uint32_t parsed_skipped = 0;
++	bool have_serial = false, have_version = false, have_prefetch = false;
++	const char* p = text.data() + header.size() + 1;
++	const char* const end = text.data() + text.size();
++
++	while (p < end)
++	{
++		const std::size_t rem = static_cast<std::size_t>(end - p);
++		const char* const nl = static_cast<const char*>(std::memchr(p, '\n', rem));
++		if (!nl)
+ 		{
+-			const std::string_view value = detail::next_token(rest);
+-			if (have_serial || !valid_serial(value) || !detail::next_token(rest).empty())
+-			{
+-				return load_status::malformed;
+-			}
+-			if (value != serial)
+-			{
+-				return load_status::malformed; // another title's file under this name
+-			}
+-			have_serial = true;
++			return load_status::malformed; // every line ends with a newline: a cut file is not read
+ 		}
+-		else if (key == "version")
++		std::string_view rest{p, static_cast<std::size_t>(nl - p)};
++		p = nl + 1;
++
++		const std::string_view key = next_token(rest);
++		switch (key.size())
+ 		{
+-			const std::string_view value = detail::next_token(rest);
+-			if (have_version || !valid_version(value) || !detail::next_token(rest).empty())
++		case 6:
++			if (std::memcmp(key.data(), "serial", 6) == 0)
+ 			{
+-				return load_status::malformed;
++				const std::string_view value = next_token(rest);
++				if (have_serial || !valid_serial(value) || !next_token(rest).empty() || value != serial)
++				{
++					return load_status::malformed;
++				}
++				have_serial = true;
++				continue;
+ 			}
+-			if (value != version)
++			break;
++		case 7:
++			if (std::memcmp(key.data(), "version", 7) == 0)
+ 			{
+-				return load_status::other_version;
++				const std::string_view value = next_token(rest);
++				if (have_version || !valid_version(value) || !next_token(rest).empty())
++				{
++					return load_status::malformed;
++				}
++				if (value != version)
++				{
++					return load_status::other_version;
++				}
++				have_version = true;
++				continue;
+ 			}
+-			have_version = true;
+-		}
+-		else if (key == "spu_object_prefetch")
+-		{
+-			if (have_prefetch || !detail::parse_prefetch(rest, read.prefetch))
++			break;
++		case 19:
++			if (std::memcmp(key.data(), "spu_object_prefetch", 19) == 0)
+ 			{
+-				return load_status::malformed;
++				if (have_prefetch || !parse_prefetch(rest, parsed_prefetch))
++				{
++					return load_status::malformed;
++				}
++				have_prefetch = true;
++				continue;
+ 			}
+-			have_prefetch = true;
++			break;
++		default:
++			break;
+ 		}
+-		else if (!key.empty() && key.find('=') == std::string_view::npos)
++		if (!key.empty() && std::memchr(key.data(), '=', key.size()) == nullptr)
+ 		{
+-			read.skipped_lines++;
++			parsed_skipped++;
+ 		}
+ 		else
+ 		{
+@@ -322,13 +527,117 @@ inline load_status parse(std::string_view text, std::string_view serial, std::st
+ 		}
+ 	}
+ 
+-	if (!have_header || !have_serial || !have_version)
++	if (!have_serial || !have_version)
+ 	{
+ 		return load_status::malformed;
+ 	}
+-	out = std::move(read);
++	out.prefetch = parsed_prefetch;
++	out.skipped_lines = parsed_skipped;
+ 	return load_status::loaded;
+ }
++} // namespace detail
++
++inline std::string serialize(const profile& p)
++{
++	std::string text;
++	text.reserve(256);
++	text.append(header);
++	text.append("\nserial ");
++	text.append(p.serial);
++	text.append("\nversion ");
++	text.append(p.version);
++	text.push_back('\n');
++	if (p.prefetch.value != state::none)
++	{
++		text.append("spu_object_prefetch ");
++		text.append(state_name(p.prefetch.value));
++		text.append(" validated=");
++		detail::append_uint(text, p.prefetch.validated);
++		text.append(" evidence_reads=");
++		detail::append_uint(text, p.prefetch.evidence_reads);
++		text.append(" evidence_ms=");
++		detail::append_uint(text, p.prefetch.evidence_ms);
++		text.append(" withdrawn_planned=");
++		detail::append_uint(text, p.prefetch.withdrawn_planned);
++		text.append(" withdrawn_hits=");
++		detail::append_uint(text, p.prefetch.withdrawn_hits);
++		text.push_back('\n');
++	}
++	return text;
++}
++
++// Reads a profile written for this serial and version. Anything else leaves `out` as an empty profile of this
++// serial and version, so that the next write replaces the file.
++inline load_status parse(std::string_view text, std::string_view serial, std::string_view version, profile& out)
++{
++	if (!detail::sv_eq_short(out.serial, serial)) [[unlikely]]
++	{
++		out.serial.assign(serial);
++	}
++	if (!detail::sv_eq_short(out.version, version)) [[unlikely]]
++	{
++		out.version.assign(version);
++	}
++	const std::size_t tlen = text.size();
++	if (tlen > max_bytes) [[unlikely]]
++	{
++		out.prefetch = {};
++		out.skipped_lines = 0;
++		return load_status::too_large;
++	}
++
++	const char* p = text.data();
++	const char* const end = p + tlen;
++	const std::size_t vlen = version.size();
++	// Straight-line fast path for canonical files written by serialize().
++	// Prefix: "rewindbox-local-profile 1\nserial " (33) + serial (9) + "\nversion " (9) + version (vlen) + "\n" (1).
++	if (serial.size() == 9 && vlen > 0 && vlen <= max_version_size && tlen >= 52 + vlen &&
++		detail::eq_lit(p, "rewindbox-local-profile 1\nserial ") &&
++		std::memcmp(p + 33, serial.data(), 9) == 0 &&
++		detail::eq_lit(p + 42, "\nversion ") &&
++		detail::bytes_eq_short(p + 51, version.data(), vlen) &&
++		p[51 + vlen] == '\n' &&
++		detail::valid_serial_9(serial.data()) &&
++		valid_version(version)) [[likely]]
++	{
++		p += 52 + vlen;
++		if (p == end)
++		{
++			out.prefetch = {};
++			out.skipped_lines = 0;
++			return load_status::loaded;
++		}
++		const std::size_t rem = static_cast<std::size_t>(end - p);
++		prefetch_record rec{};
++		bool ok = false;
++		if (rem >= 103 && detail::eq_lit(p, "spu_object_prefetch on ")) [[likely]]
++		{
++			rec.value = state::on;
++			p += 23;
++			ok = true;
++		}
++		else if (rem >= 110 && detail::eq_lit(p, "spu_object_prefetch withdrawn "))
++		{
++			rec.value = state::withdrawn;
++			p += 30;
++			ok = true;
++		}
++		if (ok &&
++			detail::parse_uint_canonical<std::uint32_t, ' '>(p, end, "validated=", rec.validated) &&
++			detail::parse_uint_canonical<std::uint64_t, ' '>(p, end, "evidence_reads=", rec.evidence_reads) &&
++			detail::parse_uint_canonical<std::uint64_t, ' '>(p, end, "evidence_ms=", rec.evidence_ms) &&
++			detail::parse_uint_canonical<std::uint32_t, ' '>(p, end, "withdrawn_planned=", rec.withdrawn_planned) &&
++			detail::parse_uint_canonical<std::uint32_t, '\n'>(p, end, "withdrawn_hits=", rec.withdrawn_hits) &&
++			p == end) [[likely]]
++		{
++			out.prefetch = rec;
++			out.skipped_lines = 0;
++			return load_status::loaded;
++		}
++	}
++
++	return detail::parse_slow(text, serial, version, out);
++}
+ 
+ // One report window, as RPCS3IOSPerformance.cpp reads it.
+ struct window_input
+diff --git a/rpcs3/ios/IOSMoltenVKExec.h b/rpcs3/ios/IOSMoltenVKExec.h
+index cff91d6..be6a1dd 100644
+--- a/rpcs3/ios/IOSMoltenVKExec.h
++++ b/rpcs3/ios/IOSMoltenVKExec.h
+@@ -69,44 +69,75 @@ struct queue_identity
+ 
+ constexpr queue_identity parse_exec_queue_label(std::string_view label) noexcept
+ {
+-	if (!is_exec_queue_label(label))
++	constexpr std::string_view prefix = "MoltenVKQueue-";
++	constexpr std::string_view suffix = "-Dispatch";
++	const std::size_t n = label.size();
++	// Minimum valid body: "0-0-0.0" (7 chars)
++	if (n < prefix.size() + suffix.size() + 7 || !label.starts_with(prefix) || !label.ends_with(suffix))
+ 	{
+ 		return {};
+ 	}
+ 
+-	label.remove_prefix(std::string_view{"MoltenVKQueue-"}.size());
+-	label.remove_suffix(std::string_view{"-Dispatch"}.size());
+-	auto number = [&label](std::uint32_t& value)
++	const char* p = label.data() + prefix.size();
++	const char* const end = label.data() + n - suffix.size();
++	auto parse_num = [&p, end](std::uint32_t& value) constexpr noexcept -> bool
+ 	{
+-		std::size_t count = 0;
+-		while (count < label.size() && label[count] >= '0' && label[count] <= '9')
++		if (p >= end)
++		{
++			return false;
++		}
++		const unsigned d0 = static_cast<unsigned>(static_cast<unsigned char>(*p)) - static_cast<unsigned>('0');
++		if (d0 > 9u)
++		{
++			return false;
++		}
++		++p;
++		if (p < end && *p == '-') [[likely]]
++		{
++			value = d0;
++			++p;
++			return true;
++		}
++		if (d0 == 0u)
+ 		{
+-			const auto digit = static_cast<std::uint32_t>(label[count] - '0');
+-			if (value > (UINT32_MAX - digit) / 10)
++			return false; // leading zero in multi-digit number
++		}
++		constexpr std::uint32_t max_div10 = UINT32_MAX / 10u;
++		constexpr std::uint32_t max_mod10 = UINT32_MAX % 10u;
++		std::uint32_t v = d0;
++		while (p < end && *p != '-')
++		{
++			const unsigned d = static_cast<unsigned>(static_cast<unsigned char>(*p)) - static_cast<unsigned>('0');
++			if (d > 9u || v > max_div10 || (v == max_div10 && d > max_mod10))
+ 			{
+ 				return false;
+ 			}
+-			value = value * 10 + digit;
+-			++count;
++			v = v * 10u + d;
++			++p;
+ 		}
+-		if (!count || count == label.size() || label[count] != '-' || (count > 1 && label[0] == '0'))
++		if (p >= end)
+ 		{
+ 			return false;
+ 		}
+-		label.remove_prefix(count + 1);
++		value = v;
++		++p; // consume '-'
+ 		return true;
+ 	};
+ 
+ 	queue_identity result;
+-	if (!number(result.family) || !number(result.index))
++	if (!parse_num(result.family) || !parse_num(result.index))
+ 	{
+ 		return {};
+ 	}
+ 
+ 	// MVKQueue::initName uses %.1f for a Vulkan priority in [0, 1]. Treat an
+ 	// unfamiliar format as missing identity and retain the existing fallback.
+-	result.valid = label.size() == 3 && label[1] == '.' &&
+-		((label[0] == '0' && label[2] >= '0' && label[2] <= '9') || label == "1.0");
++	if (end - p == 3 && p[1] == '.')
++	{
++		const bool zero_prio = (p[0] == '0' && static_cast<unsigned>(static_cast<unsigned char>(p[2]) - static_cast<unsigned char>('0')) <= 9u);
++		const bool one_prio = (p[0] == '1' && p[2] == '0');
++		result.valid = zero_prio || one_prio;
++	}
+ 	return result;
+ }
+ 
+@@ -121,19 +152,36 @@ constexpr std::chrono::milliseconds wait_limit{2000};
+ // and every earlier one are encoded, whichever thread queued the markers first.
+ class present_tracker
+ {
++	// Producer-side cache line (RSX thread issue()): isolated from consumer-side complete() to prevent false sharing.
++	alignas(64) std::atomic<std::uint64_t> m_issued{0};
++	std::array<std::atomic<std::uint64_t>, 64> m_issue_us{};
++	static_assert((sizeof(m_issue_us) / sizeof(m_issue_us[0]) & (sizeof(m_issue_us) / sizeof(m_issue_us[0]) - 1)) == 0);
++
++	// Consumer/waiter-side cache line (MoltenVK serial GCD queue complete() + wait()):
++	// Dekker seq_cst pair between m_completed_atomic (written in complete(), read in wait()) and
++	// m_waiters (incremented in wait(), read in complete()) avoids taking m_mutex on the 99.9% unwaited path
++	// while guaranteeing zero lost wakeups under C++20 [atomics.order].
++	alignas(64) std::atomic<std::uint64_t> m_completed_atomic{0};
++	std::atomic<std::uint32_t> m_waiters{0};
+ 	std::mutex m_mutex;
+ 	std::condition_variable m_cv;
+-	std::uint64_t m_issued = 0;
+-	std::uint64_t m_completed = 0;
+-	std::atomic<std::uint64_t> m_completed_atomic{0};
+-	std::array<std::uint64_t, 64> m_issue_us{};
++
++#if defined(__GNUC__) || defined(__clang__)
++	__attribute__((noinline))
++#endif
++	void notify_waiters() noexcept
++	{
++		{
++			std::lock_guard lock(m_mutex);
++		}
++		m_cv.notify_all();
++	}
+ 
+ public:
+ 	std::uint64_t issue(std::uint64_t now_us) noexcept
+ 	{
+-		std::lock_guard lock(m_mutex);
+-		const std::uint64_t ticket = ++m_issued;
+-		m_issue_us[ticket % m_issue_us.size()] = now_us;
++		const std::uint64_t ticket = m_issued.fetch_add(1, std::memory_order_relaxed) + 1;
++		m_issue_us[ticket & (m_issue_us.size() - 1)].store(now_us, std::memory_order_release);
+ 		return ticket;
+ 	}
+ 
+@@ -141,27 +189,32 @@ public:
+ 	// ticket that a later one already completed.
+ 	std::uint64_t complete(std::uint64_t ticket, std::uint64_t now_us) noexcept
+ 	{
+-		std::uint64_t lag = 0;
++		std::uint64_t prev = m_completed_atomic.load(std::memory_order_relaxed);
++		while (true)
+ 		{
+-			std::lock_guard lock(m_mutex);
+-			if (ticket <= m_completed)
++			if (ticket <= prev) [[unlikely]]
+ 			{
+ 				return 0;
+ 			}
+-
+-			m_completed = ticket;
+-			m_completed_atomic.store(ticket, std::memory_order_release);
+-			const std::uint64_t issued = m_issue_us[ticket % m_issue_us.size()];
+-			lag = now_us > issued ? now_us - issued : 0;
++			if (m_completed_atomic.compare_exchange_weak(prev, ticket, std::memory_order_seq_cst, std::memory_order_relaxed)) [[likely]]
++			{
++				break;
++			}
+ 		}
+ 
+-		m_cv.notify_all();
++		const std::uint64_t issued = m_issue_us[ticket & (m_issue_us.size() - 1)].load(std::memory_order_acquire);
++		const std::uint64_t lag = now_us > issued ? now_us - issued : 0;
++
++		if (m_waiters.load(std::memory_order_seq_cst) != 0) [[unlikely]]
++		{
++			notify_waiters();
++		}
+ 		return lag;
+ 	}
+ 
+ 	bool completed(std::uint64_t ticket) const noexcept
+ 	{
+-		// REWINDBOX_QUERY_ENCODE_BATCH: lock-free acquire load matches release store in complete().
++		// REWINDBOX_QUERY_ENCODE_BATCH: lock-free acquire load matches seq_cst store in complete().
+ 		return m_completed_atomic.load(std::memory_order_acquire) >= ticket;
+ 	}
+ 
+@@ -174,18 +227,30 @@ public:
+ 
+ 	wait_result wait(std::uint64_t ticket, std::chrono::milliseconds limit = wait_limit) noexcept
+ 	{
+-		if (m_completed_atomic.load(std::memory_order_acquire) >= ticket)
++		if (m_completed_atomic.load(std::memory_order_acquire) >= ticket) [[likely]]
+ 		{
+ 			return wait_result::ready;
+ 		}
+ 
+ 		std::unique_lock lock(m_mutex);
+-		if (m_completed >= ticket)
++		if (m_completed_atomic.load(std::memory_order_acquire) >= ticket)
+ 		{
+ 			return wait_result::ready;
+ 		}
+ 
+-		return m_cv.wait_for(lock, limit, [&] { return m_completed >= ticket; }) ? wait_result::waited : wait_result::timed_out;
++		m_waiters.fetch_add(1, std::memory_order_seq_cst);
++		if (m_completed_atomic.load(std::memory_order_seq_cst) >= ticket)
++		{
++			m_waiters.fetch_sub(1, std::memory_order_relaxed);
++			return wait_result::ready;
++		}
++
++		const bool ok = m_cv.wait_for(lock, limit, [&]
++		{
++			return m_completed_atomic.load(std::memory_order_acquire) >= ticket;
++		});
++		m_waiters.fetch_sub(1, std::memory_order_relaxed);
++		return ok ? wait_result::waited : wait_result::timed_out;
+ 	}
+ };
+ 
+diff --git a/rpcs3/ios/IOSPassiveLockGate.h b/rpcs3/ios/IOSPassiveLockGate.h
+index 15cf472..96cecd3 100644
+--- a/rpcs3/ios/IOSPassiveLockGate.h
++++ b/rpcs3/ios/IOSPassiveLockGate.h
+@@ -40,8 +40,11 @@
+ // waiter wait for is unchanged.
+ namespace rpcs3::ios::passive_gate
+ {
++// Hot read-mostly cache line: polled on every heavy PUTLLC / store128 writer lock (~530K/5s in GTA V).
++alignas(64) inline std::atomic<std::uint32_t> starving{0};
++inline std::atomic<std::int64_t> grace_until{0};
+ inline std::atomic<bool> enabled{false};
+-inline std::atomic<std::uint32_t> starving{0};
++inline std::atomic<bool> grace_enabled{false};
+ 
+ // passive_lock: timed waits (50 us each) before a waiter counts as starving.
+ constexpr std::uint64_t starving_after = 2;
+@@ -50,30 +53,17 @@ constexpr std::chrono::microseconds writer_deferral{500};
+ // CELL579_GATE_SLEEP / REWINDBOX_PPU_GRACE_TUNED: of which it spins at most this long, then sleeps.
+ // 20 us keeps short deferrals spin-only while yielding P-cores sooner when a PPU thread starves or uses its grace window.
+ constexpr std::chrono::microseconds writer_spin{20};
++constexpr std::chrono::microseconds grace_window{100};
+ 
+ // CELL579_GATE_SLEEP: writers asleep in defer_writer(). The waiter that clears
+ // `starving` wakes one of them and each woken writer wakes the next, so the PPU
+ // thread leaving its wait pays for one wake-up at most.
+-inline std::atomic<std::uint32_t> sleepers{0};
+-
+ // REWINDBOX_PPU_GRACE_664: a starving waiter that finally reads the word clear
+ // leaves vm::passive_lock, but cpu_thread::check_state re-parks it at once if a
+-// writer published meanwhile, and the next writer's cpu_flag::memory parks it
+-// again at its next check point. Under a storm of heavy PUTLLC (Black Ops II,
+-// 1.2-1.6 million writer locks per second, the lock held about 87 % of the time)
+-// the PPU then advances a few instructions per starving episode: the 9-40 s
+-// stalls of IPA 624, 657 and 662 (PPU Secondary parked on cpu_flag::memory, the
+-// job queue it feeds never served). When a starving waiter leaves, writers keep
+-// deferring for `grace_window` more, so the PPU runs that long before the next
+-// writer publishes. Nothing is skipped or weakened: every writer still takes the
+-// full writer lock and parks every PPU thread before it stores; it only takes it
+-// later, within the same `writer_deferral` bound.
+-inline std::atomic<bool> grace_enabled{false};
+-// Steady-clock nanoseconds until which writers defer; 0 or past when none.
+-inline std::atomic<std::int64_t> grace_until{0};
+-constexpr std::chrono::microseconds grace_window{100};
+-// Read and reset by the performance window (COREPROF PPUGRACE664): windows opened,
+-// writer locks that deferred while only a window held them, and that deferral time.
++// writer published meanwhile. When a starving waiter leaves, writers keep
++// deferring for `grace_window` more; nothing is skipped or weakened.
++// Cold/write-side cache line: isolated from the hot starving/grace_until line to prevent false sharing.
++alignas(64) inline std::atomic<std::uint32_t> sleepers{0};
+ inline std::atomic<std::uint64_t> grace_opened{0};
+ inline std::atomic<std::uint64_t> grace_deferrals{0};
+ inline std::atomic<std::uint64_t> grace_deferred_ns{0};
+@@ -205,14 +195,24 @@ inline void wake_all(std::atomic<std::uint32_t>& word) noexcept
+ // Before a writer publishes its lock: wait while a waiter starves, or while the
+ // window a starving waiter opened on leaving lasts (REWINDBOX_PPU_GRACE_664),
+ // bounded. Returns true when it deferred at all.
+-inline bool defer_writer() noexcept
++// Cold deferral path: kept out-of-line so ahead_scope() and defer_writer_once() inline only
++// the uncontended 2-load fast check (~530K/5s in GTA V, 1.55M/5s in BO2) without slow-path stack spills.
++#if defined(__GNUC__) || defined(__clang__)
++__attribute__((noinline))
++#endif
++inline bool defer_writer_slow(std::uint32_t seen, std::int64_t grace) noexcept
+ {
+-	std::uint32_t seen = starving.load(std::memory_order_acquire);
+-	std::int64_t grace = grace_until.load(std::memory_order_acquire);
+-
+-	if (!seen && (!grace || grace <= steady_now_ns()))
++	if (!seen)
+ 	{
+-		return false;
++		if (grace <= steady_now_ns())
++		{
++			// Clear the expired deadline once so subsequent writers skip steady_now_ns().
++			// ABA-free with ~waiter_mark(): monotonic timestamps mean a newer window > grace
++			// makes this CAS fail harmlessly.
++			std::int64_t expected = grace;
++			grace_until.compare_exchange_strong(expected, 0, std::memory_order_relaxed, std::memory_order_relaxed);
++			return false;
++		}
+ 	}
+ 
+ 	// REWINDBOX_PPU_GRACE_664: a window this thread opened does not hold it back.
+@@ -293,6 +293,23 @@ inline bool defer_writer() noexcept
+ 	return true;
+ }
+ 
++inline bool defer_writer() noexcept
++{
++	// starving acquire synchronizes-with ~waiter_mark()'s starving.fetch_sub(1, seq_cst),
++	// which is sequenced-after its grace_until.compare_exchange_weak(..., seq_cst).
++	// A relaxed load of grace_until sequenced after starving acquire therefore observes
++	// any grace window opened before starving dropped to 0.
++	const std::uint32_t seen = starving.load(std::memory_order_acquire);
++	const std::int64_t grace = grace_until.load(std::memory_order_relaxed);
++
++	if ((static_cast<std::uint64_t>(seen) | static_cast<std::uint64_t>(grace)) == 0) [[likely]]
++	{
++		return false;
++	}
++
++	return defer_writer_slow(seen, grace);
++}
++
+ // REWINDBOX_GATE_BEFORE_LINE_924: an accurate PUTLLC takes its line's reservation lock
+ // (rsrv_unique_lock) and only then the writer lock, whose deferral above ran with that
+ // line locked. During the window a
+diff --git a/rpcs3/ios/IOSPpuWaitFloor943.h b/rpcs3/ios/IOSPpuWaitFloor943.h
+index eb8dd1c..febe240 100644
+--- a/rpcs3/ios/IOSPpuWaitFloor943.h
++++ b/rpcs3/ios/IOSPpuWaitFloor943.h
+@@ -7,6 +7,7 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <string>
++#include <type_traits>
+ #include <utility>
+ 
+ // REWINDBOX_PPU_WAIT_FLOOR_943: a PPU polling loop's short lv2 timed waits last longer before they time out.
+@@ -41,15 +42,30 @@
+ namespace rpcs3::ios::ppu_wait_floor943
+ {
+ inline constexpr std::uint64_t floor_us = 1000;
++inline constexpr std::uint64_t input_limit_us = 200; // only micro-polls < 200 us are stretched; polite waits (>= 200 us, e.g. GTA V RenderThread usleep(250)) stay responsive
+ inline constexpr std::uint64_t stretch = 4;
+ 
+ inline std::atomic<bool> enabled{false}; // resolved at boot (RPCS3IOSExperimentalPolicy.cpp)
+ 
+ enum counter : std::uint32_t { raised, kept_first, under_20, under_50, under_100, under_200, requested_us, granted_us, count };
+-inline std::array<std::atomic<std::uint64_t>, count> counters{};
+-inline std::array<std::atomic<std::uint32_t>, 1024> by_syscall{}; // lengthened waits by system call number (r11)
++alignas(64) inline std::array<std::atomic<std::uint64_t>, count> counters{};
++alignas(64) inline std::array<std::atomic<std::uint32_t>, 1024> by_syscall{}; // lengthened waits by system call number (r11)
+ 
+-inline constexpr std::uint32_t flush_batch = 16;
++inline constexpr std::uint32_t flush_batch = 64;
++static_assert(flush_batch == 64, "pending_stats uses bit 63 sign flag for flush_batch == 64");
++static_assert((floor_us & 1u) == 0, "floor_us must be even for granted_div2 packing");
++static_assert(input_limit_us <= 65535, "cached short timeout fits in uint32_t");
++static_assert((floor_us >> 1) < 0x40000000u && input_limit_us < 0x40000000u, "granted_div2 fits below armed/raised flags");
++static_assert(flush_batch * (floor_us >> 1) < (1ull << 15), "pending granted_div2 fits in 15 bits");
++static_assert(flush_batch * (input_limit_us - 1) < (1ull << 14), "pending requested_us fits in 14 bits");
++
++#if defined(__GNUC__) || defined(__clang__)
++#define RPCS3_IOS_WF_COLD_NOINLINE [[gnu::noinline, gnu::cold]]
++#define RPCS3_IOS_WF_ALWAYS_INLINE [[gnu::always_inline]]
++#else
++#define RPCS3_IOS_WF_COLD_NOINLINE
++#define RPCS3_IOS_WF_ALWAYS_INLINE
++#endif
+ 
+ inline void add(counter c, std::uint64_t n = 1) noexcept
+ {
+@@ -58,41 +74,82 @@ inline void add(counter c, std::uint64_t n = 1) noexcept
+ 
+ // The polling rule, per host thread: the key of the last short timed wait and how many times in a row that same wait
+ // ran to its bound. A pooled host thread may carry it from one PPU thread to the next; the thread is part of the key.
+-// Telemetry increments for the active streak are batched locally and flushed every flush_batch waits or on streak reset,
+-// eliminating 5 cross-core global atomic RMWs per stretched PPU wait.
++// Telemetry increments are decoupled from the active streak key (requested_us, granted_us, per-bucket counts, and
++// syscall count accumulate across timeout/key resets and signalled wakes) and flushed every flush_batch waits or on
++// thread exit, eliminating cross-core global atomic RMWs on short-streak transitions. All raised-wait telemetry is
++// packed into one 64-bit accumulator (updated by a single add whose sign bit triggers the 64-wait flush), and the
++// active streak holds 32-bit pre-computed granted_us/2 plus armed/raised flags (avoiding partial-width store-to-load
++// forwarding stalls). Trivially destructible and <=64B so TLS access emits zero dynamic init guard checks on the hot path.
+ struct streak_state
+ {
++	static constexpr std::uint32_t flag_armed = 0x80000000u;
++	static constexpr std::uint32_t flag_raised = 0x40000000u;
++	static constexpr std::uint32_t value_mask = 0x3fffffffu;
++	static constexpr std::uint32_t floor_div2 = static_cast<std::uint32_t>(floor_us >> 1);
++
++	// Packed 64-bit raised accumulator (exact fit, zero cross-field carry before flush_batch=64):
++	// [0..14]  15b: pending granted_us / 2 (max 64*500 = 32000 < 32768)
++	// [15..28] 14b: pending requested_us   (max 64*199 = 12736 < 16384)
++	// [29..35]  7b: under_20  (max 64 < 128)
++	// [36..42]  7b: under_50  (max 64 < 128)
++	// [43..49]  7b: under_100 (max 64 < 128)
++	// [50..56]  7b: under_200 (max 64 < 128)
++	// [57..63]  7b: pending_raised (bit 63 sign flips to 1 at exactly 64)
++	alignas(32) static constexpr std::array<std::uint64_t, 4> bucket_raised_inc{
++		(std::uint64_t{1} << 57) | (std::uint64_t{1} << 29),
++		(std::uint64_t{1} << 57) | (std::uint64_t{1} << 36),
++		(std::uint64_t{1} << 57) | (std::uint64_t{1} << 43),
++		(std::uint64_t{1} << 57) | (std::uint64_t{1} << 50),
++	};
++
+ 	const void* thread = nullptr;
+ 	std::uint64_t syscall = 0;
+ 	std::uint64_t object = 0;
+-	std::uint64_t timeout = 0;
+-	std::uint64_t pending_granted_us = 0;
+-	std::uint32_t runs = 0;             // consecutive waits with this key that ran to their bound (saturated at 4)
+-	std::uint32_t pending_raised = 0;   // batched stretched waits for the current key
+-	std::uint32_t pending_kept_first = 0;
+-	counter bucket = under_200;
+-	bool armed = false;                 // the wait now starting has this key (wait_ended updates runs)
++	std::uint64_t pending_stats = 0;
++	std::uint64_t key_inc = 0;
++	std::uint32_t timeout = 0;
++	// bit 31 = armed, bit 30 = raised (runs >= 1), bits 0..29 = granted_us/2 (or timeout while armed at runs==0).
++	std::uint32_t granted_armed = 0;
++	std::uint32_t max_granted_div2 = 0;
++	std::uint16_t pending_syscall_slot = 0;
++	// bit 7 = !exit_registered sentinel, bits 0..6 = pending kept_first (< flush_batch).
++	std::uint8_t pending_kept_first = 0x80u;
++
++	RPCS3_IOS_WF_COLD_NOINLINE void switch_syscall(std::uint64_t next_syscall) noexcept
++	{
++		const std::uint16_t next_slot = next_syscall < by_syscall.size() ? static_cast<std::uint16_t>(next_syscall) : std::uint16_t{0};
++		if (pending_syscall_slot != next_slot)
++		{
++			flush_raised();
++			pending_syscall_slot = next_slot;
++		}
++	}
+ 
+-	void flush_raised() noexcept
++	RPCS3_IOS_WF_COLD_NOINLINE void flush_raised() noexcept
+ 	{
+-		if (const std::uint32_t n = pending_raised)
++		const std::uint64_t stats = pending_stats;
++		if (const std::uint32_t n = static_cast<std::uint32_t>(stats >> 57))
+ 		{
+-			const std::uint64_t total_granted = pending_granted_us;
+-			pending_raised = 0;
+-			pending_granted_us = 0;
++			pending_stats = 0;
+ 			add(raised, n);
+-			add(bucket, n);
+-			add(requested_us, timeout * n);
+-			add(granted_us, total_granted);
+-			by_syscall[syscall < by_syscall.size() ? syscall : 0].fetch_add(n, std::memory_order_relaxed);
++			add(granted_us, (stats & 0x7fffu) << 1);
++			add(requested_us, (stats >> 15) & 0x3fffu);
++			for (std::uint32_t b = 0; b < 4; ++b)
++			{
++				if (const std::uint32_t bn = static_cast<std::uint32_t>((stats >> (29u + b * 7u)) & 0x7fu))
++				{
++					add(static_cast<counter>(under_20 + b), bn);
++				}
++			}
++			by_syscall[pending_syscall_slot].fetch_add(n, std::memory_order_relaxed);
+ 		}
+ 	}
+ 
+-	void flush_kept_first() noexcept
++	RPCS3_IOS_WF_COLD_NOINLINE void flush_kept_first() noexcept
+ 	{
+-		if (const std::uint32_t n = pending_kept_first)
++		if (const std::uint32_t n = pending_kept_first & 0x7fu)
+ 		{
+-			pending_kept_first = 0;
++			pending_kept_first &= 0x80u;
+ 			add(kept_first, n);
+ 		}
+ 	}
+@@ -102,15 +159,35 @@ struct streak_state
+ 		flush_raised();
+ 		flush_kept_first();
+ 	}
+-
+-	~streak_state() noexcept
+-	{
+-		flush_all();
+-	}
+ };
++static_assert(sizeof(streak_state) <= 64, "streak_state should fit in a single 64B cache line");
++static_assert(std::is_trivially_destructible_v<streak_state>, "thread_local streak_state must be trivially destructible");
+ 
+ inline thread_local streak_state tls_streak{};
+ 
++RPCS3_IOS_WF_COLD_NOINLINE inline void register_thread_exit_flush() noexcept
++{
++	struct thread_flusher
++	{
++		~thread_flusher() noexcept { tls_streak.flush_all(); }
++	};
++	static thread_local thread_flusher flusher;
++	(void)&flusher;
++}
++
++RPCS3_IOS_WF_COLD_NOINLINE inline void on_kept_first_slow(streak_state& s) noexcept
++{
++	if (s.pending_kept_first & 0x80u) [[unlikely]]
++	{
++		s.pending_kept_first &= 0x7fu;
++		register_thread_exit_flush();
++	}
++	if (s.pending_kept_first >= flush_batch)
++	{
++		s.flush_kept_first();
++	}
++}
++
+ inline void flush_tls() noexcept
+ {
+ 	tls_streak.flush_all();
+@@ -118,93 +195,85 @@ inline void flush_tls() noexcept
+ 
+ // lv2_obj::sleep_unlocked, on the PPU thread that is about to wait (it called lv2_obj::sleep itself), before the
+ // timeout is registered. `timeout` in guest microseconds (0: no timeout). Returns the timeout to use.
+-inline std::uint64_t apply(std::uint64_t timeout, const void* thread, std::uint64_t syscall, std::uint64_t object) noexcept
++RPCS3_IOS_WF_ALWAYS_INLINE inline std::uint64_t apply(std::uint64_t timeout, const void* thread, std::uint64_t syscall, std::uint64_t object) noexcept
+ {
+ 	streak_state& s = tls_streak;
+ 
+-	if (!timeout || timeout >= floor_us || !enabled.load(std::memory_order_relaxed))
++	if (timeout - std::uint64_t{1} >= input_limit_us - std::uint64_t{1} || !enabled.load(std::memory_order_relaxed))
+ 	{
+-		if (s.thread)
+-		{
+-			s.flush_all();
+-			s.thread = nullptr;
+-			s.runs = 0;
+-			s.armed = false;
+-		}
++		s.timeout = 0;
++		s.granted_armed = 0;
+ 		return timeout;
+ 	}
+ 
+-	if (s.thread != thread || s.syscall != syscall || s.object != object || s.timeout != timeout)
++	const std::uint32_t t32 = static_cast<std::uint32_t>(timeout);
++	if (s.timeout != t32 || s.object != object || s.syscall != syscall || s.thread != thread)
+ 	{
+-		if (s.pending_raised)
+-		{
+-			s.flush_raised();
+-		}
++		s.timeout = t32;
++		s.granted_armed = streak_state::flag_armed | t32;
++		const std::uint32_t max_g2 = t32 << 4;
++		s.max_granted_div2 = max_g2 < streak_state::floor_div2 ? max_g2 : streak_state::floor_div2;
+ 		s.thread = thread;
+ 		s.syscall = syscall;
+ 		s.object = object;
+-		s.timeout = timeout;
+-		s.bucket = timeout < 50 ? (timeout < 20 ? under_20 : under_50) : (timeout < 100 ? under_100 : under_200);
+-		s.runs = 0;
+-		s.armed = true;
+-		if (++s.pending_kept_first >= flush_batch)
++		const std::uint32_t bidx = static_cast<std::uint32_t>(t32 >= 20u) + static_cast<std::uint32_t>(t32 >= 50u) + static_cast<std::uint32_t>(t32 >= 100u);
++		s.key_inc = streak_state::bucket_raised_inc[bidx] | (static_cast<std::uint64_t>(t32) << 15);
++		if (++s.pending_kept_first >= flush_batch) [[unlikely]]
+ 		{
+-			s.flush_kept_first();
++			on_kept_first_slow(s);
+ 		}
+ 		return timeout;
+ 	}
+ 
+-	s.armed = true;
+-
+-	if (!s.runs)
++	const std::uint32_t ga = s.granted_armed;
++	if (!(ga & streak_state::flag_raised))
+ 	{
+-		if (++s.pending_kept_first >= flush_batch)
++		s.granted_armed = streak_state::flag_armed | t32;
++		if (++s.pending_kept_first >= flush_batch) [[unlikely]]
+ 		{
+-			s.flush_kept_first();
++			on_kept_first_slow(s);
+ 		}
+ 		return timeout;
+ 	}
+ 
+ 	// Progressive bounded backoff for consecutive timed-out waits on the same key:
+-	// runs=1 -> 4x, 2 -> 8x, 3 -> 16x, >=4 -> 32x, always strictly <= floor_us (1000 us).
+-	const std::uint64_t granted = std::min<std::uint64_t>(floor_us, timeout << std::min<std::uint32_t>(s.runs + 1u, 5u));
+-	s.pending_granted_us += granted;
+-	if (++s.pending_raised >= flush_batch)
++	// runs=1 -> 4x, 2 -> 8x, 3 -> 16x, 4 -> 32x, always strictly <= floor_us (1000 us).
++	s.granted_armed = ga | streak_state::flag_armed;
++	const std::uint32_t granted_div2 = ga & streak_state::value_mask;
++
++	if (syscall != s.pending_syscall_slot) [[unlikely]]
++	{
++		s.switch_syscall(syscall);
++	}
++	const std::uint64_t stats = s.pending_stats + s.key_inc + granted_div2;
++	s.pending_stats = stats;
++	if (static_cast<std::int64_t>(stats) < 0) [[unlikely]]
+ 	{
+ 		s.flush_raised();
+ 	}
+-	return granted;
++	return static_cast<std::uint64_t>(granted_div2) << 1;
+ }
+ 
+ // lv2_obj::wait_timeout, on the same thread, when its wait is over: whether it ran to its bound (or was given a forced
+ // timeout notification). A wait whose end had already passed when wait_timeout was entered does not come here.
+-inline void wait_ended(bool ran_to_bound) noexcept
++RPCS3_IOS_WF_ALWAYS_INLINE inline void wait_ended(bool ran_to_bound) noexcept
+ {
+ 	streak_state& s = tls_streak;
++	const std::uint32_t ga = s.granted_armed;
+ 
+-	if (!s.armed)
++	if (static_cast<std::int32_t>(ga) >= 0)
+ 	{
+ 		return;
+ 	}
+ 
+-	s.armed = false;
+-	if (ran_to_bound)
+-	{
+-		if (s.runs < 4u)
+-		{
+-			++s.runs;
+-		}
+-	}
+-	else
+-	{
+-		s.runs = 0;
+-		if (s.pending_raised)
+-		{
+-			s.flush_raised();
+-		}
+-	}
++	const std::uint32_t doubled = (ga & streak_state::value_mask) << 1;
++	const std::uint32_t clamped = doubled < s.max_granted_div2 ? doubled : s.max_granted_div2;
++	s.granted_armed = ran_to_bound ? (clamped | streak_state::flag_raised) : std::uint32_t{0};
+ }
+ 
++#undef RPCS3_IOS_WF_COLD_NOINLINE
++#undef RPCS3_IOS_WF_ALWAYS_INLINE
++
+ // Report thread: the line of this window. Reads and resets the counters.
+ inline std::string take_line(std::uint64_t session, std::uint64_t window)
+ {
+diff --git a/rpcs3/ios/IOSRecyclableImagePool.h b/rpcs3/ios/IOSRecyclableImagePool.h
+index d231d05..9b8ef46 100644
+--- a/rpcs3/ios/IOSRecyclableImagePool.h
++++ b/rpcs3/ios/IOSRecyclableImagePool.h
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #pragma once
+ #include <array>
++#include <atomic>
+ #include <cstddef>
+ #include <cstdlib>
+ #include <cstdint>
+@@ -22,8 +23,8 @@ inline constexpr std::size_t item_limit = 256;
+ template <typename Image>
+ class retirement_batch
+ {
+-    std::array<Image*, item_limit> images;
+     std::size_t count = 0;
++    std::array<Image*, item_limit> images;
+ public:
+     retirement_batch() noexcept = default;
+     retirement_batch(const retirement_batch&) = delete;
+@@ -31,15 +32,63 @@ public:
+     ~retirement_batch() { clear(); }
+     void emplace_back(std::unique_ptr<Image>&& image) noexcept
+     {
+-        if (count == images.size()) std::abort(); // broken pool invariant
+-        images[count++] = image.release();
++        const std::size_t n = count;
++        if (n == images.size()) [[unlikely]] std::abort(); // broken pool invariant
++        images[n] = image.release();
++        count = n + 1;
+     }
+     void clear() noexcept
+     {
+-        while (count) delete images[--count];
++        const std::size_t n = count;
++        if (n == 0) [[likely]]
++        {
++            return;
++        }
++        count = 0;
++        for (std::size_t i = n; i-- > 0;)
++        {
++            delete images[i];
++        }
+     }
+ };
+ 
++namespace detail
++{
++template <typename ByteCount>
++inline std::uint64_t load_bytes_locked(const ByteCount& bytes) noexcept
++{
++    if constexpr (requires { bytes.observe(); })
++    {
++        return static_cast<std::uint64_t>(bytes.observe());
++    }
++    else if constexpr (requires { bytes.load(std::memory_order_relaxed); })
++    {
++        return static_cast<std::uint64_t>(bytes.load(std::memory_order_relaxed));
++    }
++    else
++    {
++        return static_cast<std::uint64_t>(bytes);
++    }
++}
++
++template <typename ByteCount>
++inline void store_bytes_locked(ByteCount& bytes, std::uint64_t value) noexcept
++{
++    if constexpr (requires { bytes.release(value); })
++    {
++        bytes.release(value);
++    }
++    else if constexpr (requires { bytes.store(value, std::memory_order_release); })
++    {
++        bytes.store(value, std::memory_order_release);
++    }
++    else
++    {
++        bytes = value;
++    }
++}
++} // namespace detail
++
+ // Caller owns the existing pool mutex. Entries are newest-first and have
+ // already retired from the GPU. A caller-owned retirement batch keeps image
+ // destruction out of the pool critical section. The bounded batch never allocates; no per-frame historical walk is needed.
+@@ -48,20 +97,27 @@ template <typename Pool, typename ByteCount, typename Retired>
+ void trim_to_fit(Pool& pool, ByteCount& bytes, Retired& retired,
+     std::uint64_t incoming_bytes = 0, bool incoming_item = false)
+ {
+-    const auto allowed_bytes = byte_limit - incoming_bytes;
+-    const auto allowed_items = item_limit - static_cast<std::size_t>(incoming_item);
+-    if (pool.size() <= allowed_items && static_cast<std::uint64_t>(bytes) <= allowed_bytes) [[likely]]
++    const std::uint64_t allowed_bytes = byte_limit - incoming_bytes;
++    const std::size_t allowed_items = item_limit - static_cast<std::size_t>(incoming_item);
++    std::uint64_t cur_bytes = detail::load_bytes_locked(bytes);
++    std::size_t cur_items = pool.size();
++    if (cur_bytes <= allowed_bytes && cur_items <= allowed_items) [[likely]]
++    {
++        return;
++    }
++    if (cur_items == 0) [[unlikely]]
+     {
+         return;
+     }
+-    while (!pool.empty() && (pool.size() > allowed_items ||
+-        static_cast<std::uint64_t>(bytes) > allowed_bytes))
++    do
+     {
+         auto& oldest = pool.back();
+-        const auto released_bytes = oldest.data->memory->size();
++        const std::uint64_t released_bytes = oldest.data->memory->size();
+         retired.emplace_back(std::move(oldest.data));
+         pool.pop_back();
+-        bytes -= released_bytes;
+-    }
++        --cur_items;
++        cur_bytes -= released_bytes;
++    } while (cur_items != 0 && (cur_bytes > allowed_bytes || cur_items > allowed_items));
++    detail::store_bytes_locked(bytes, cur_bytes);
+ }
+ }
+diff --git a/rpcs3/ios/IOSRenderPassCensus.h b/rpcs3/ios/IOSRenderPassCensus.h
+index a0001ca..9fcfa40 100644
+--- a/rpcs3/ios/IOSRenderPassCensus.h
++++ b/rpcs3/ios/IOSRenderPassCensus.h
+@@ -74,22 +74,39 @@ inline std::uint64_t take(std::atomic<std::uint64_t>& counter) noexcept
+ 	return counter.exchange(0, std::memory_order_relaxed);
+ }
+ 
++inline std::atomic<std::uint32_t> last_site_index{static_cast<std::uint32_t>(site_capacity)};
++
+ // Slot of a call site (single writer). A std::source_location file name is a string literal of its translation unit,
+ // stable for the life of the program. -1 when the table is full.
+ inline int slot(const char* file, std::uint32_t line) noexcept
+ {
++	if (file != nullptr)
++	{
++		const std::uint32_t hint = last_site_index.load(std::memory_order_relaxed);
++		if (hint < site_capacity)
++		{
++			const auto& entry = counters.sites[hint];
++			if (entry.file.load(std::memory_order_relaxed) == file && entry.line.load(std::memory_order_relaxed) == line)
++			{
++				return static_cast<int>(hint);
++			}
++		}
++	}
++
+ 	for (std::size_t index = 0; index < site_capacity; index++)
+ 	{
+ 		auto& entry = counters.sites[index];
+-		const char* known = entry.file.load(std::memory_order_acquire);
++		const char* known = entry.file.load(std::memory_order_relaxed);
+ 		if (known == nullptr)
+ 		{
+ 			entry.line.store(line, std::memory_order_relaxed);
+ 			entry.file.store(file, std::memory_order_release);
++			last_site_index.store(static_cast<std::uint32_t>(index), std::memory_order_relaxed);
+ 			return static_cast<int>(index);
+ 		}
+ 		if (known == file && entry.line.load(std::memory_order_relaxed) == line)
+ 		{
++			last_site_index.store(static_cast<std::uint32_t>(index), std::memory_order_relaxed);
+ 			return static_cast<int>(index);
+ 		}
+ 	}
+@@ -125,10 +142,6 @@ inline void on_begin(last_end& previous, const void* framebuffer) noexcept
+ {
+ 	add(counters.begins);
+ 	draws_in_pass.store(0, std::memory_order_relaxed);
+-	if (previous.valid && previous.empty && previous.framebuffer == framebuffer)
+-	{
+-		add(shape.same_target_after_empty);
+-	}
+ 	if (!previous.valid)
+ 	{
+ 		add(counters.fresh);
+@@ -136,6 +149,10 @@ inline void on_begin(last_end& previous, const void* framebuffer) noexcept
+ 	}
+ 
+ 	const bool same = previous.framebuffer == framebuffer;
++	if (same && previous.empty)
++	{
++		add(shape.same_target_after_empty);
++	}
+ 	add(same ? counters.same_target : counters.other_target);
+ 	if (previous.site >= 0)
+ 	{
+diff --git a/rpcs3/ios/IOSRsxIdlePark.h b/rpcs3/ios/IOSRsxIdlePark.h
+index 00e0765..4c82b6b 100644
+--- a/rpcs3/ios/IOSRsxIdlePark.h
++++ b/rpcs3/ios/IOSRsxIdlePark.h
+@@ -22,7 +22,7 @@
+ // posted by another thread wakes it at once.
+ namespace rpcs3::ios::rsx_idle_park
+ {
+-inline std::atomic<bool> enabled{false};
++alignas(64) inline std::atomic<bool> enabled{false};
+ 
+ // Short gaps inside a frame keep the yield loop; only a long idle period parks.
+ constexpr std::uint64_t grace_us = 1000;
+@@ -78,13 +78,16 @@ inline bool grace_event_waits_always() noexcept
+ 	return event_wait::wfe_verdict.load(std::memory_order_relaxed) == 1 && thermal::idle_backoff();
+ }
+ 
+-inline std::mutex gate_mutex;
++// Separate hot unparked wake() probe (`parked`) onto its own 64B cache line away from the sleep/wake
++// mutex/cv/generation and RSX-only census writes to eliminate cross-core false sharing on every flush/flip/ZCULL.
++alignas(64) inline std::atomic<std::uint32_t> parked{0};
++
++alignas(64) inline std::mutex gate_mutex;
+ inline std::condition_variable gate;
+-inline std::uint64_t generation = 0;
+-inline std::atomic<std::uint32_t> parked{0};
++alignas(64) inline std::uint64_t generation = 0;
+ 
+ // REWINDBOX_WAKE_CENSUS_936: steady-clock nanoseconds at the end of the last slice (RSX thread only).
+-inline std::int64_t census_last_end_ns = 0;
++alignas(64) inline std::int64_t census_last_end_ns = 0;
+ 
+ // RSX thread only: sleep one slice unless woken. `idle_us`: how long the FIFO has been empty without a break
+ // (REWINDBOX_RSX_LONG_IDLE_938; 0 keeps the 50 us slice).
+@@ -114,18 +117,31 @@ inline void park(std::uint64_t idle_us = 0) noexcept
+ 	wake_census::add(wake_census::rsx_park_ns, census_end_ns > census_begin_ns ? static_cast<std::uint64_t>(census_end_ns - census_begin_ns) : 0);
+ }
+ 
++#if defined(__GNUC__) || defined(__clang__)
++#define RPCS3_IOS_PARK_COLD_NOINLINE [[gnu::noinline, gnu::cold]]
++#else
++#define RPCS3_IOS_PARK_COLD_NOINLINE
++#endif
++
++RPCS3_IOS_PARK_COLD_NOINLINE inline void wake_slow() noexcept
++{
++	{
++		std::lock_guard lock(gate_mutex);
++		generation++;
++	}
++	gate.notify_all();
++}
++
++#undef RPCS3_IOS_PARK_COLD_NOINLINE
++
+ // Any thread, after posting work the RSX thread must service.
+ inline void wake() noexcept
+ {
+-	if (!enabled.load(std::memory_order_relaxed) || !parked.load(std::memory_order_seq_cst))
++	if (!parked.load(std::memory_order_seq_cst) || !enabled.load(std::memory_order_relaxed)) [[likely]]
+ 	{
+ 		return;
+ 	}
+ 
+-	{
+-		std::lock_guard lock(gate_mutex);
+-		generation++;
+-	}
+-	gate.notify_all();
++	wake_slow();
+ }
+ }
+diff --git a/rpcs3/ios/IOSSpuIdleBackoff935.h b/rpcs3/ios/IOSSpuIdleBackoff935.h
+index d0c09fa..5e3636d 100644
+--- a/rpcs3/ios/IOSSpuIdleBackoff935.h
++++ b/rpcs3/ios/IOSSpuIdleBackoff935.h
+@@ -2,7 +2,9 @@
+ #pragma once
+ 
+ #include <atomic>
++#include <bit>
+ #include <cstdint>
++#include <type_traits>
+ 
+ // REWINDBOX_SPU_IDLE_BACKOFF_935 (iPhone logs of IPA 726, 13 Nov 2026, COREPROF ENERGY931): a game that shows a
+ // menu at 60 FPS on about one core still takes 44,000 to 80,000 timer wakeups a second (Black Ops II menus: 0.5 W
+@@ -26,6 +28,9 @@ namespace rpcs3::ios::spu_idle_backoff
+ // REWINDBOX_SPU_IDLE_BACKOFF_TUNED: faster idle entry (4 vs 8 empty bounds) and 1280 us poll ceiling;
+ // notifications still wake immediately and late_finds self-validation holds at reference on polling-sensitive loops.
+ inline constexpr std::uint32_t empty_per_step = 4;        // waits that found nothing before the bound doubles
++static_assert(empty_per_step != 0 && (empty_per_step & (empty_per_step - 1)) == 0, "empty_per_step must be a power of two");
++inline constexpr std::uint32_t empty_step_shift = static_cast<std::uint32_t>(std::countr_zero(empty_per_step));
++inline constexpr std::uint32_t empty_cap = empty_per_step * 8;
+ inline constexpr std::uint32_t event_max_shift = 3;       // event waits: 100 us, 200, 400, 800
+ inline constexpr std::uint32_t poll_max_shift = 3;        // polled queues: 160 us, 320, 640, 1280
+ inline constexpr std::uint32_t first_hold = 256;          // waits kept at the reference after a late find
+@@ -39,42 +44,36 @@ inline std::atomic<std::uint64_t> late_finds{0};
+ 
+ class tracker
+ {
++	std::uint64_t m_lengthened_end = 0; // ticks at the end of a lengthened wait that reached its bound, 0 if none
+ 	std::uint32_t m_empty = 0;          // consecutive waits that reached their bound and found nothing
+ 	std::uint32_t m_hold = 0;           // waits left at the reference bound
+ 	std::uint32_t m_next_hold = first_hold;
+-	std::uint64_t m_lengthened_end = 0; // ticks at the end of a lengthened wait that reached its bound, 0 if none
+ 	bool m_reached_bound = false;       // the last wait reached its bound
+ 
+ public:
+ 	// The bound of the wait about to start. `allowed`: the lever is on and this wait may be lengthened.
+ 	std::uint64_t bound_ns(std::uint64_t reference_ns, std::uint32_t max_shift, bool allowed) noexcept
+ 	{
+-		if (m_reached_bound)
+-		{
+-			// Waiting again: the look after the last bound found nothing.
+-			m_reached_bound = false;
+-
+-			if (m_empty < empty_per_step * 8)
+-			{
+-				m_empty++;
+-			}
+-		}
+-
++		// Waiting again after reaching bound: the look after the last bound found nothing.
++		const std::uint32_t empty = m_empty +
++			(static_cast<std::uint32_t>(m_reached_bound) & static_cast<std::uint32_t>(m_empty < empty_cap));
++		m_empty = empty;
++		m_reached_bound = false;
+ 		m_lengthened_end = 0;
+ 
+-		if (m_hold)
++		if (m_hold) [[unlikely]]
+ 		{
+ 			m_hold--;
+ 			return reference_ns;
+ 		}
+ 
+-		if (!allowed)
++		if (!allowed) [[unlikely]]
+ 		{
+ 			m_empty = 0;
+ 			return reference_ns;
+ 		}
+ 
+-		const std::uint32_t step = m_empty / empty_per_step;
++		const std::uint32_t step = empty >> empty_step_shift;
+ 		return reference_ns << (step < max_shift ? step : max_shift);
+ 	}
+ 
+@@ -91,29 +90,33 @@ public:
+ 			return;
+ 		}
+ 
+-		m_lengthened_end = lengthened ? (now_ticks ? now_ticks : 1) : 0;
+-
+ 		if (lengthened)
+ 		{
++			m_lengthened_end = now_ticks ? now_ticks : 1;
+ 			lengthened_waits.fetch_add(1, std::memory_order_relaxed);
+ 		}
++		else
++		{
++			m_lengthened_end = 0;
++		}
+ 	}
+ 
+ 	// Cheap test for callers on a hot path: found() has something to do.
+ 	bool idle() const noexcept
+ 	{
+-		return m_empty != 0 || m_reached_bound || m_lengthened_end != 0;
++		return (static_cast<std::uint64_t>(m_empty) | static_cast<std::uint64_t>(m_reached_bound) | m_lengthened_end) != 0;
+ 	}
+ 
+ 	// The thread found what it waited for (an event to return, a job to take).
+ 	void found(std::uint64_t now_ticks, std::uint64_t window_ticks) noexcept
+ 	{
+-		if (m_lengthened_end && now_ticks - m_lengthened_end <= window_ticks)
++		if (m_lengthened_end && now_ticks - m_lengthened_end <= window_ticks) [[unlikely]]
+ 		{
+ 			// The bound ended the wait, not a notification: keep the reference bound, longer each time.
+ 			late_finds.fetch_add(1, std::memory_order_relaxed);
+ 			m_hold = m_next_hold;
+-			m_next_hold = m_next_hold < max_hold ? m_next_hold * 2 : max_hold;
++			const std::uint32_t doubled = m_next_hold << 1;
++			m_next_hold = doubled < max_hold ? doubled : max_hold;
+ 		}
+ 
+ 		m_lengthened_end = 0;
+@@ -125,4 +128,6 @@ public:
+ 	std::uint32_t next_hold() const noexcept { return m_next_hold; }
+ 	std::uint32_t empty() const noexcept { return m_empty; }
+ };
++static_assert(sizeof(tracker) <= 24, "spu_idle_backoff::tracker stays compact");
++static_assert(std::is_trivially_destructible_v<tracker>, "thread_local tracker must not trigger __cxa_thread_atexit");
+ }
+diff --git a/rpcs3/ios/IOSSpuNoopSpin.h b/rpcs3/ios/IOSSpuNoopSpin.h
+index 10fe9e2..9b9d1b9 100644
+--- a/rpcs3/ios/IOSSpuNoopSpin.h
++++ b/rpcs3/ios/IOSSpuNoopSpin.h
+@@ -2,8 +2,15 @@
+ #pragma once
+ 
+ #include <array>
++#include <bit>
+ #include <cstddef>
+ #include <cstdint>
++#include <type_traits>
++#if defined(__SSE2__)
++#include <emmintrin.h>
++#elif defined(__aarch64__) && defined(__ARM_NEON)
++#include <arm_neon.h>
++#endif
+ 
+ // REWINDBOX_SPU_NOOP_SPIN_WAIT_627: Build 624 logs (PID 1893, Black Ops II). The six
+ // CellSpursKernel threads take 5.0-5.3 cores in the menus and 3.3-4.0 in a match, on a
+@@ -59,21 +66,30 @@ inline constexpr std::uint64_t first_wait_ns = 20'000;
+ inline constexpr std::uint64_t max_wait_ns = 160'000;
+ 
+ static_assert(polled_lines <= 8, "REWINDBOX_SPU_POLL_IDLE_939: one bit per polled line");
++static_assert(polled_lines == 8, "SIMD 8-lane match expects polled_lines == 8");
+ 
+ class tracker
+ {
+-	struct polled_line
+-	{
+-		std::uint32_t addr = 0;
+-		std::uint64_t rtime = 0;
+-	};
+-
+-	std::array<polled_line, polled_lines> m_lines{};
+-	std::size_t m_line_count = 0;
++	// SoA layout in two 64B halves: first 64B holds m_addrs[8] (32B) + hot control fields (32B);
++	// second 64B holds m_rtimes[8] (64B) without splitting across cache lines. Kept at natural 8B alignment
++	// (alignof(std::max_align_t) == 8 on arm64-apple-ios) so thread_local storage is never over-aligned.
++	std::array<std::uint32_t, polled_lines> m_addrs{};
+ 	std::uint64_t m_last_tick = 0;
+ 	std::uint64_t m_wait_ns = first_wait_ns;
+ 	std::uint32_t m_streak = 0;
++	std::uint32_t m_valid_mask = 0;
++	std::uint8_t m_line_count = 0;
+ 	std::uint8_t m_slept_moved = 0; // REWINDBOX_SPU_POLL_IDLE_939: lines written while this thread slept, not looked at since
++	std::array<std::uint64_t, polled_lines> m_rtimes{};
++
++	static constexpr std::uint32_t valid_mask_for(std::size_t count) noexcept
++	{
++#if defined(__SSE2__)
++		return (std::uint32_t{1} << (count * 2u)) - 1u;
++#else
++		return (std::uint32_t{1} << count) - 1u;
++#endif
++	}
+ 
+ 	void restart() noexcept
+ 	{
+@@ -102,52 +118,80 @@ public:
+ 	// nothing back and completed at `now` (ticks).
+ 	seen on_noop(std::uint64_t now, std::uint64_t gap_ticks, std::uint32_t addr, std::uint64_t rtime) noexcept
+ 	{
+-		seen result = seen::polling;
++		const std::uint64_t elapsed = now - m_last_tick;
++		m_last_tick = now;
+ 
+-		if (now - m_last_tick > gap_ticks)
++		if (elapsed > gap_ticks) [[unlikely]]
+ 		{
+ 			restart();
+-			m_line_count = 0;
++			m_line_count = 1;
++			m_valid_mask = valid_mask_for(1);
++			m_addrs[0] = addr;
++			m_rtimes[0] = rtime;
+ 			m_slept_moved = 0;
+-			result = seen::worked;
++			return seen::worked;
+ 		}
+ 
+-		m_last_tick = now;
++#if defined(__SSE2__)
++		const __m128i target = _mm_set1_epi32(static_cast<int>(addr));
++		const __m128i eq0 = _mm_cmpeq_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(m_addrs.data())), target);
++		const __m128i eq1 = _mm_cmpeq_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(m_addrs.data() + 4)), target);
++		const std::uint32_t match_mask = static_cast<std::uint32_t>(_mm_movemask_epi8(_mm_packs_epi32(eq0, eq1))) & m_valid_mask;
++#elif defined(__aarch64__) && defined(__ARM_NEON)
++		const uint32x4_t target = vdupq_n_u32(addr);
++		const uint32x4_t eq0 = vceqq_u32(vld1q_u32(m_addrs.data()), target);
++		const uint32x4_t eq1 = vceqq_u32(vld1q_u32(m_addrs.data() + 4), target);
++		static constexpr std::uint32_t w0_arr[4] = {1u, 2u, 4u, 8u};
++		static constexpr std::uint32_t w1_arr[4] = {16u, 32u, 64u, 128u};
++		const uint32x4_t bits = vorrq_u32(vandq_u32(eq0, vld1q_u32(w0_arr)), vandq_u32(eq1, vld1q_u32(w1_arr)));
++		const std::uint32_t match_mask = vaddvq_u32(bits) & m_valid_mask;
++#else
++		std::uint32_t match_mask = 0;
++		for (std::size_t i = 0; i < polled_lines; ++i)
++		{
++			match_mask |= static_cast<std::uint32_t>(m_addrs[i] == addr) << i;
++		}
++		match_mask &= m_valid_mask;
++#endif
+ 
+-		for (std::size_t i = 0; i < m_line_count; i++)
++		if (match_mask) [[likely]]
+ 		{
+-			if (m_lines[i].addr != addr)
++#if defined(__SSE2__)
++			const std::size_t i = static_cast<std::size_t>(std::countr_zero(match_mask) >> 1);
++#else
++			const std::size_t i = static_cast<std::size_t>(std::countr_zero(match_mask));
++#endif
++			const std::uint8_t moved = m_slept_moved;
++			if (moved) [[unlikely]]
+ 			{
+-				continue;
++				m_slept_moved = static_cast<std::uint8_t>(moved & ~(1u << i));
+ 			}
+ 
+-			const std::uint8_t bit = static_cast<std::uint8_t>(1u << i);
+-
+-			if (m_lines[i].rtime != rtime)
+-			{
+-				m_lines[i].rtime = rtime; // somebody wrote it, possibly this thread with no PUTLLC seen here
+-				restart();
+-
+-				if (result == seen::polling)
+-				{
+-					result = (m_slept_moved & bit) ? seen::moved_asleep : seen::moved_awake;
+-				}
+-			}
+-			else if (m_streak < streak_threshold)
++			if (m_rtimes[i] == rtime) [[likely]]
+ 			{
+-				m_streak++;
++				m_streak += static_cast<std::uint32_t>(m_streak < streak_threshold);
++				return seen::polling;
+ 			}
+ 
+-			m_slept_moved &= static_cast<std::uint8_t>(~bit);
+-			return result;
++			m_rtimes[i] = rtime; // somebody wrote it, possibly this thread with no PUTLLC seen here
++			restart();
++			return (moved & static_cast<std::uint8_t>(1u << i)) ? seen::moved_asleep : seen::moved_awake;
+ 		}
+ 
+ 		// Not the loop of this streak, or not yet.
+-		m_line_count = m_line_count < polled_lines ? m_line_count + 1 : 1;
+-		m_lines[m_line_count - 1] = {addr, rtime};
+-		m_slept_moved &= static_cast<std::uint8_t>(~(1u << (m_line_count - 1)));
++		const std::size_t count = m_line_count;
++		const std::size_t idx = count < polled_lines ? count : 0;
++		const std::size_t next_count = idx + 1;
++		m_line_count = static_cast<std::uint8_t>(next_count);
++		m_valid_mask = valid_mask_for(next_count);
++		m_addrs[idx] = addr;
++		m_rtimes[idx] = rtime;
++		if (m_slept_moved) [[unlikely]]
++		{
++			m_slept_moved &= static_cast<std::uint8_t>(~(1u << idx));
++		}
+ 		restart();
+-		return result == seen::polling ? seen::moved_awake : result;
++		return seen::moved_awake;
+ 	}
+ 
+ 	// REWINDBOX_SPU_POLL_IDLE_939: right after the wait on `waited_addr`. `time_of(addr)` is the reservation
+@@ -162,18 +206,19 @@ public:
+ 
+ 		for (std::size_t i = 0; i < m_line_count; i++)
+ 		{
+-			const std::uint64_t time = time_of(m_lines[i].addr);
++			const std::uint32_t line_addr = m_addrs[i];
++			const std::uint64_t time = time_of(line_addr);
+ 
+-			if (time == m_lines[i].rtime)
++			if (time == m_rtimes[i])
+ 			{
+ 				continue;
+ 			}
+ 
+-			(m_lines[i].addr == waited_addr ? result.waited : result.others) = true;
++			(line_addr == waited_addr ? result.waited : result.others) = true;
+ 
+ 			if (take_in)
+ 			{
+-				m_lines[i].rtime = time;
++				m_rtimes[i] = time;
+ 			}
+ 			else
+ 			{
+@@ -188,13 +233,17 @@ public:
+ 	// threads of one polling loop have in common.
+ 	std::uint32_t lowest_line() const noexcept
+ 	{
+-		std::uint32_t lowest = 0;
++		if (!m_line_count)
++		{
++			return 0;
++		}
+ 
+-		for (std::size_t i = 0; i < m_line_count; i++)
++		std::uint32_t lowest = m_addrs[0];
++		for (std::size_t i = 1; i < m_line_count; i++)
+ 		{
+-			if (!lowest || m_lines[i].addr < lowest)
++			if (m_addrs[i] < lowest)
+ 			{
+-				lowest = m_lines[i].addr;
++				lowest = m_addrs[i];
+ 			}
+ 		}
+ 
+@@ -249,4 +298,7 @@ public:
+ 		}
+ 	}
+ };
++static_assert(sizeof(tracker) == 128, "tracker occupies two 64B cache lines");
++static_assert(alignof(tracker) <= alignof(std::max_align_t), "tracker must not be over-aligned for thread_local");
++static_assert(std::is_trivially_destructible_v<tracker>, "thread_local tracker must not trigger __cxa_thread_atexit");
+ }
+diff --git a/rpcs3/ios/IOSSpuObjectPrefetch.h b/rpcs3/ios/IOSSpuObjectPrefetch.h
+index 7f207e1..25f3481 100644
+--- a/rpcs3/ios/IOSSpuObjectPrefetch.h
++++ b/rpcs3/ios/IOSSpuObjectPrefetch.h
+@@ -2,8 +2,10 @@
+ #pragma once
+ 
+ #include <algorithm>
++#include <array>
+ #include <atomic>
+ #include <chrono>
++#include <cstddef>
+ #include <cstdint>
+ #include <functional>
+ #include <mutex>
+@@ -49,37 +51,427 @@ struct candidate
+ 	std::int64_t mtime = 0;
+ };
+ 
++namespace detail
++{
++template <unsigned Shift>
++#if defined(__clang__) || defined(__GNUC__)
++__attribute__((always_inline))
++#endif
++inline void scatter_packed_u16(const std::uint64_t* __restrict src, std::uint64_t* __restrict dst,
++	std::size_t n, std::uint16_t* __restrict counts) noexcept
++{
++	std::uint16_t sum = 0;
++	for (std::size_t b = 0; b < 256; ++b)
++	{
++		const std::uint16_t c = counts[b];
++		counts[b] = sum;
++		sum = static_cast<std::uint16_t>(sum + c);
++	}
++	for (std::size_t k = 0; k < n; ++k)
++	{
++		const std::uint64_t v = src[k];
++		dst[counts[(v >> Shift) & 0xffu]++] = v;
++	}
++}
++#if defined(__clang__) || defined(__GNUC__)
++__attribute__((noinline))
++#endif
++inline std::vector<candidate> plan_general(std::vector<candidate>&& entries, std::uint64_t budget,
++	std::uint64_t file_limit)
++{
++	const std::size_t total_entries = entries.size();
++	const std::uint64_t bytes_span = file_limit - min_file_bytes;
++	struct sort_key
++	{
++		// Order-reversing bijection of signed int64 mtime: ascending inv_mtime == descending mtime.
++		std::uint64_t inv_mtime;
++		std::size_t idx;
++	};
++
++	static constexpr std::size_t stack_cap = 64;
++	std::array<sort_key, stack_cap> stack_buf_a;
++	std::array<sort_key, stack_cap> stack_buf_b;
++	std::vector<sort_key> heap_buf_a;
++	std::vector<sort_key> heap_buf_b;
++	sort_key* keys = nullptr;
++	if (total_entries <= stack_cap)
++	{
++		keys = stack_buf_a.data();
++	}
++	else
++	{
++		heap_buf_a.resize(total_entries);
++		keys = heap_buf_a.data();
++	}
++
++	std::size_t key_count = 0;
++	std::uint64_t or_mask = 0;
++	std::uint64_t and_mask = ~std::uint64_t{0};
++	std::uint64_t total_bytes = 0;
++	bool bytes_overflow = false;
++	for (std::size_t i = 0; i < total_entries; ++i)
++	{
++		const candidate& entry = entries[i];
++		const std::size_t sz = entry.name.size();
++		if (((entry.bytes - min_file_bytes) > bytes_span) | (sz <= 3))
++		{
++			continue;
++		}
++		const char* const p = entry.name.data();
++		if (p[sz - 1] != 'z' || p[sz - 2] != 'g' || p[sz - 3] != '.')
++		{
++			continue;
++		}
++		const std::uint64_t ik = static_cast<std::uint64_t>(entry.mtime) ^ 0x7fffffffffffffffull;
++		or_mask |= ik;
++		and_mask &= ik;
++		const std::uint64_t next_total = total_bytes + entry.bytes;
++		bytes_overflow |= (next_total < total_bytes);
++		total_bytes = next_total;
++		keys[key_count++] = {ik, i};
++	}
++
++	if (key_count == 0)
++	{
++		return {};
++	}
++
++	const std::uint64_t diff_mask = or_mask ^ and_mask;
++	sort_key* sorted = keys;
++	if (key_count <= 48)
++	{
++		std::sort(sorted, sorted + key_count, [&entries](const sort_key& a, const sort_key& b)
++		{
++			return a.inv_mtime != b.inv_mtime ? a.inv_mtime < b.inv_mtime : entries[a.idx].name < entries[b.idx].name;
++		});
++	}
++	else
++	{
++		if (diff_mask != 0)
++		{
++			unsigned active_shifts[8];
++			std::size_t num_passes = 0;
++			for (unsigned shift = 0; shift < 64; shift += 8)
++			{
++				if (((diff_mask >> shift) & 0xffu) != 0)
++				{
++					active_shifts[num_passes++] = shift;
++				}
++			}
++
++			sort_key* dst = nullptr;
++			if (key_count <= stack_cap)
++			{
++				dst = stack_buf_b.data();
++			}
++			else
++			{
++				heap_buf_b.resize(key_count);
++				dst = heap_buf_b.data();
++			}
++
++			// Compute histograms for all active bytes in a single sequential pass over keys.
++			std::uint32_t hists[8][256];
++			std::fill_n(&hists[0][0], num_passes * 256, std::uint32_t{0});
++			for (std::size_t i = 0; i < key_count; ++i)
++			{
++				const std::uint64_t ik = sorted[i].inv_mtime;
++				for (std::size_t pass = 0; pass < num_passes; ++pass)
++				{
++					++hists[pass][(ik >> active_shifts[pass]) & 0xffu];
++				}
++			}
++			for (std::size_t pass = 0; pass < num_passes; ++pass)
++			{
++				std::uint32_t* const counts = hists[pass];
++				const unsigned shift = active_shifts[pass];
++				std::uint32_t sum = 0;
++				for (std::size_t b = 0; b < 256; ++b)
++				{
++					const std::uint32_t c = counts[b];
++					counts[b] = sum;
++					sum += c;
++				}
++				for (std::size_t i = 0; i < key_count; ++i)
++				{
++					const sort_key k = sorted[i];
++					dst[counts[(k.inv_mtime >> shift) & 0xffu]++] = k;
++				}
++				std::swap(sorted, dst);
++			}
++		}
++
++		// Break any equal-mtime ties by ascending name.
++		for (std::size_t i = 1; i < key_count;)
++		{
++			if (sorted[i].inv_mtime != sorted[i - 1].inv_mtime)
++			{
++				++i;
++				continue;
++			}
++			const std::size_t run_start = i - 1;
++			const std::uint64_t run_key = sorted[run_start].inv_mtime;
++			do
++			{
++				++i;
++			} while (i < key_count && sorted[i].inv_mtime == run_key);
++			std::sort(sorted + run_start, sorted + i, [&entries](const sort_key& a, const sort_key& b)
++			{
++				return entries[a.idx].name < entries[b.idx].name;
++			});
++		}
++	}
++
++	std::vector<candidate> chosen;
++	if (!bytes_overflow && total_bytes <= budget)
++	{
++		chosen.reserve(key_count);
++		for (std::size_t i = 0; i < key_count; ++i)
++		{
++			chosen.push_back(std::move(entries[sorted[i].idx]));
++		}
++	}
++	else
++	{
++		const std::size_t max_possible = static_cast<std::size_t>(std::min<std::uint64_t>(key_count, budget / min_file_bytes));
++		chosen.reserve(max_possible);
++		std::uint64_t remaining = budget;
++		std::size_t i = 0;
++		for (; i < key_count && remaining >= file_limit; ++i)
++		{
++			candidate& c = entries[sorted[i].idx];
++			remaining -= c.bytes;
++			chosen.push_back(std::move(c));
++		}
++		for (; i < key_count; ++i)
++		{
++			candidate& c = entries[sorted[i].idx];
++			if (c.bytes > remaining)
++			{
++				continue;
++			}
++			remaining -= c.bytes;
++			chosen.push_back(std::move(c));
++			if (remaining < min_file_bytes)
++			{
++				break;
++			}
++		}
++	}
++	return chosen;
++}
++} // namespace detail
++
+ // Compressed objects (".gz") within the per-file bounds, newest first (then by
+ // name), as long as they fit in the budget.
+ inline std::vector<candidate> plan(std::vector<candidate> entries, std::uint64_t budget = max_resident_bytes,
+ 	std::uint64_t file_limit = max_file_bytes)
+ {
+-	std::erase_if(entries, [file_limit](const candidate& entry)
++	const std::size_t total_entries = entries.size();
++	if (total_entries == 0 || budget < min_file_bytes || file_limit < min_file_bytes)
+ 	{
+-		const std::string_view name = entry.name;
+-		return name.size() <= 3 || name.substr(name.size() - 3) != ".gz" || entry.bytes < min_file_bytes || entry.bytes > file_limit;
+-	});
++		return {};
++	}
+ 
+-	std::sort(entries.begin(), entries.end(), [](const candidate& a, const candidate& b)
++	// Fast packed 64-bit path for medium directories (49..65535 entries): halves key buffer footprint
++	// (8 B vs 16 B), uses u16 histograms fused directly into the .gz filter loop, and avoids variable shifts.
++	if (total_entries <= 48 || total_entries > 65535)
+ 	{
+-		return a.mtime != b.mtime ? a.mtime > b.mtime : a.name < b.name;
+-	});
++		return detail::plan_general(std::move(entries), budget, file_limit);
++	}
+ 
+-	std::vector<candidate> chosen;
+-	chosen.reserve(entries.size());
+-	std::uint64_t total = 0;
++	const std::uint64_t bytes_span = file_limit - min_file_bytes;
++	static constexpr std::size_t stack_cap = 256;
++	constexpr std::uint64_t key_mask = 0x0000ffffffffffffull;
++	std::array<std::uint64_t, stack_cap> pstack_a;
++	std::array<std::uint64_t, stack_cap> pstack_b;
++	std::vector<std::uint64_t> pheap_a;
++	std::vector<std::uint64_t> pheap_b;
++	std::uint64_t* buf_a = nullptr;
++	if (total_entries <= stack_cap)
++	{
++		buf_a = pstack_a.data();
++	}
++	else
++	{
++		pheap_a.resize(total_entries);
++		buf_a = pheap_a.data();
++	}
++
++	std::uint16_t hists[3][256]{};
++	std::size_t key_count = 0;
++	std::uint64_t or_mask = 0;
++	std::uint64_t and_mask = ~std::uint64_t{0};
++	std::uint64_t total_bytes = 0;
++	bool bytes_overflow = false;
+ 
+-	for (candidate& entry : entries)
++	for (std::size_t i = 0; i < total_entries; ++i)
+ 	{
+-		if (entry.bytes > budget - total)
++		const candidate& entry = entries[i];
++		const std::size_t sz = entry.name.size();
++		if (((entry.bytes - min_file_bytes) > bytes_span) | (sz <= 3))
+ 		{
+ 			continue;
+ 		}
++		const char* const p = entry.name.data();
++		if (p[sz - 1] != 'z' || p[sz - 2] != 'g' || p[sz - 3] != '.')
++		{
++			continue;
++		}
++		const std::uint64_t next_total = total_bytes + entry.bytes;
++		bytes_overflow |= (next_total < total_bytes);
++		total_bytes = next_total;
++
++		const std::uint64_t ik = static_cast<std::uint64_t>(entry.mtime) ^ 0x7fffffffffffffffull;
++		or_mask |= ik;
++		and_mask &= ik;
++		++hists[0][ik & 0xffu];
++		++hists[1][(ik >> 8) & 0xffu];
++		++hists[2][(ik >> 16) & 0xffu];
++		buf_a[key_count++] = (static_cast<std::uint64_t>(i) << 48) | (ik & key_mask);
++	}
++
++	if (key_count == 0)
++	{
++		return {};
++	}
++
++	const std::uint64_t diff_mask = or_mask ^ and_mask;
++	if ((diff_mask >> 48) != 0) [[unlikely]]
++	{
++		return detail::plan_general(std::move(entries), budget, file_limit);
++	}
++
++	std::uint64_t* sorted = buf_a;
++	if (key_count <= 48)
++	{
++		std::sort(sorted, sorted + key_count, [&entries](std::uint64_t a, std::uint64_t b)
++		{
++			const std::uint64_t ka = a & key_mask;
++			const std::uint64_t kb = b & key_mask;
++			return ka != kb ? ka < kb : entries[a >> 48].name < entries[b >> 48].name;
++		});
++	}
++	else
++	{
++		if (diff_mask != 0)
++		{
++			std::uint64_t* dst = nullptr;
++			if (key_count <= stack_cap)
++			{
++				dst = pstack_b.data();
++			}
++			else
++			{
++				pheap_b.resize(key_count);
++				dst = pheap_b.data();
++			}
++			if (diff_mask & 0x0000ffu)
++			{
++				detail::scatter_packed_u16<0>(sorted, dst, key_count, hists[0]);
++				std::swap(sorted, dst);
++			}
++			if (diff_mask & 0x00ff00u)
++			{
++				detail::scatter_packed_u16<8>(sorted, dst, key_count, hists[1]);
++				std::swap(sorted, dst);
++			}
++			if (diff_mask & 0xff0000u)
++			{
++				detail::scatter_packed_u16<16>(sorted, dst, key_count, hists[2]);
++				std::swap(sorted, dst);
++			}
++			if ((diff_mask >> 24) != 0) [[unlikely]]
++			{
++				if ((diff_mask >> 24) & 0xffu)
++				{
++					std::uint16_t h[256]{};
++					for (std::size_t k = 0; k < key_count; ++k) ++h[(sorted[k] >> 24) & 0xffu];
++					detail::scatter_packed_u16<24>(sorted, dst, key_count, h);
++					std::swap(sorted, dst);
++				}
++				if ((diff_mask >> 32) & 0xffu)
++				{
++					std::uint16_t h[256]{};
++					for (std::size_t k = 0; k < key_count; ++k) ++h[(sorted[k] >> 32) & 0xffu];
++					detail::scatter_packed_u16<32>(sorted, dst, key_count, h);
++					std::swap(sorted, dst);
++				}
++				if ((diff_mask >> 40) & 0xffu)
++				{
++					std::uint16_t h[256]{};
++					for (std::size_t k = 0; k < key_count; ++k) ++h[(sorted[k] >> 40) & 0xffu];
++					detail::scatter_packed_u16<40>(sorted, dst, key_count, h);
++					std::swap(sorted, dst);
++				}
++			}
++		}
+ 
+-		total += entry.bytes;
+-		chosen.push_back(std::move(entry));
++		// Break any equal-mtime ties by ascending name.
++		std::uint64_t prev_k = sorted[0] & key_mask;
++		for (std::size_t k = 1; k < key_count;)
++		{
++			const std::uint64_t cur_k = sorted[k] & key_mask;
++			if (cur_k != prev_k)
++			{
++				prev_k = cur_k;
++				++k;
++				continue;
++			}
++			const std::size_t run_start = k - 1;
++			do
++			{
++				++k;
++			} while (k < key_count && (sorted[k] & key_mask) == cur_k);
++			std::sort(sorted + run_start, sorted + k, [&entries](std::uint64_t a, std::uint64_t b)
++			{
++				return entries[a >> 48].name < entries[b >> 48].name;
++			});
++			if (k < key_count)
++			{
++				prev_k = sorted[k] & key_mask;
++				++k;
++			}
++		}
+ 	}
+ 
++	std::vector<candidate> chosen;
++	if (!bytes_overflow && total_bytes <= budget)
++	{
++		chosen.reserve(key_count);
++		for (std::size_t k = 0; k < key_count; ++k)
++		{
++			chosen.push_back(std::move(entries[sorted[k] >> 48]));
++		}
++	}
++	else
++	{
++		const std::size_t max_possible = static_cast<std::size_t>(std::min<std::uint64_t>(key_count, budget / min_file_bytes));
++		chosen.reserve(max_possible);
++		std::uint64_t remaining = budget;
++		std::size_t k = 0;
++		// While remaining >= file_limit, every valid candidate fits unconditionally.
++		for (; k < key_count && remaining >= file_limit; ++k)
++		{
++			candidate& c = entries[sorted[k] >> 48];
++			remaining -= c.bytes;
++			chosen.push_back(std::move(c));
++		}
++		for (; k < key_count; ++k)
++		{
++			candidate& c = entries[sorted[k] >> 48];
++			if (c.bytes > remaining)
++			{
++				continue;
++			}
++			remaining -= c.bytes;
++			chosen.push_back(std::move(c));
++			if (remaining < min_file_bytes)
++			{
++				break;
++			}
++		}
++	}
+ 	return chosen;
+ }
+ 
+diff --git a/rpcs3/ios/IOSSpuPollIdle939.h b/rpcs3/ios/IOSSpuPollIdle939.h
+index 56ae0af..5fb05b7 100644
+--- a/rpcs3/ios/IOSSpuPollIdle939.h
++++ b/rpcs3/ios/IOSSpuPollIdle939.h
+@@ -2,7 +2,9 @@
+ #pragma once
+ 
+ #include <atomic>
++#include <bit>
+ #include <cstdint>
++#include <type_traits>
+ 
+ #include "IOSSpuIdleBackoff935.h" // the two counters of the existing report line (COREPROF THERMAL931)
+ 
+@@ -59,6 +61,9 @@ namespace rpcs3::ios::spu_poll_idle
+ {
+ // REWINDBOX_SPU_POLL_IDLE_TUNED: faster idle entry (4 vs 8 waits) and 1280 us ceiling; self-validation unchanged.
+ inline constexpr std::uint32_t idle_waits = 4;            // waits in a row without a job: idle, and one more doubling
++static_assert(idle_waits != 0 && (idle_waits & (idle_waits - 1)) == 0, "idle_waits must be a power of two");
++inline constexpr std::uint32_t idle_step_shift = static_cast<std::uint32_t>(std::countr_zero(idle_waits));
++inline constexpr std::uint32_t max_waits = idle_waits * 8;
+ inline constexpr std::uint32_t max_shift = 3;             // 160 us, 320, 640, 1280
+ inline constexpr std::uint32_t first_hold = 256;          // waits under the rule of before after a late find
+ inline constexpr std::uint32_t max_hold = 1u << 20;
+@@ -96,10 +101,10 @@ inline bool looked_within(std::atomic<std::uint64_t>& look, std::uint64_t now_ti
+ 
+ class tracker
+ {
++	std::uint64_t m_late_end = 0;   // ticks at the end of a lengthened wait that may have delayed a job, 0 if none
+ 	std::uint32_t m_waits = 0;      // waits since this thread last took a job (saturates)
+ 	std::uint32_t m_hold = 0;       // waits left under the rule of before
+ 	std::uint32_t m_next_hold = first_hold;
+-	std::uint64_t m_late_end = 0;   // ticks at the end of a lengthened wait that may have delayed a job, 0 if none
+ 	bool m_held = false;            // the wait in progress is one of a hold: it does not count
+ 
+ public:
+@@ -109,7 +114,7 @@ public:
+ 	{
+ 		m_late_end = 0;
+ 
+-		if (m_hold)
++		if (m_hold) [[unlikely]]
+ 		{
+ 			m_hold--;
+ 			m_waits = 0;
+@@ -117,7 +122,7 @@ public:
+ 			return false;
+ 		}
+ 
+-		if (!allowed)
++		if (!allowed) [[unlikely]]
+ 		{
+ 			m_waits = 0;
+ 			return false;
+@@ -126,10 +131,10 @@ public:
+ 		return m_waits >= idle_waits;
+ 	}
+ 
+-	// For an idle thread whose reference is at its maximum: 1 or 2.
++	// For an idle thread whose reference is at its maximum: 1..max_shift.
+ 	std::uint32_t shift() const noexcept
+ 	{
+-		const std::uint32_t steps = m_waits / idle_waits;
++		const std::uint32_t steps = m_waits >> idle_step_shift;
+ 		return steps < max_shift ? steps : max_shift;
+ 	}
+ 
+@@ -137,38 +142,37 @@ public:
+ 	// `unseen`: no thread had looked at the lines for longer than a reference wait when it ended.
+ 	void end_wait(std::uint64_t now_ticks, bool lengthened_to_bound, bool unseen) noexcept
+ 	{
+-		if (m_held)
+-		{
+-			m_held = false;
+-		}
+-		else if (m_waits < idle_waits * 8)
+-		{
+-			m_waits++;
+-		}
+-
+-		m_late_end = lengthened_to_bound && unseen ? (now_ticks ? now_ticks : 1) : 0;
++		const bool held = m_held;
++		m_held = false;
++		m_waits += static_cast<std::uint32_t>(!held) & static_cast<std::uint32_t>(m_waits < max_waits);
+ 
+ 		if (lengthened_to_bound)
+ 		{
++			m_late_end = unseen ? (now_ticks ? now_ticks : 1) : 0;
+ 			spu_idle_backoff::lengthened_waits.fetch_add(1, std::memory_order_relaxed);
+ 		}
++		else
++		{
++			m_late_end = 0;
++		}
+ 	}
+ 
+ 	// Cheap test for callers on a hot path: job() or activity() has something to do.
+ 	bool counting() const noexcept
+ 	{
+-		return m_waits != 0 || m_late_end != 0;
++		return (static_cast<std::uint64_t>(m_waits) | m_late_end) != 0;
+ 	}
+ 
+ 	// This thread took a job.
+ 	void job(std::uint64_t now_ticks, std::uint64_t window_ticks) noexcept
+ 	{
+-		if (m_late_end && now_ticks - m_late_end <= window_ticks)
++		if (m_late_end && now_ticks - m_late_end <= window_ticks) [[unlikely]]
+ 		{
+ 			// The bound ended the wait, not a notification: the rule of before, longer each time.
+ 			spu_idle_backoff::late_finds.fetch_add(1, std::memory_order_relaxed);
+ 			m_hold = m_next_hold;
+-			m_next_hold = m_next_hold < max_hold ? m_next_hold * 2 : max_hold;
++			const std::uint32_t doubled = m_next_hold << 1;
++			m_next_hold = doubled < max_hold ? doubled : max_hold;
+ 		}
+ 
+ 		m_late_end = 0;
+@@ -186,4 +190,6 @@ public:
+ 	std::uint32_t hold() const noexcept { return m_hold; }
+ 	std::uint32_t next_hold() const noexcept { return m_next_hold; }
+ };
++static_assert(sizeof(tracker) <= 24, "spu_poll_idle::tracker stays compact");
++static_assert(std::is_trivially_destructible_v<tracker>, "thread_local tracker must not trigger __cxa_thread_atexit");
+ }
+diff --git a/rpcs3/ios/IOSStaleTextureSweep.h b/rpcs3/ios/IOSStaleTextureSweep.h
+index b4de62d..8f23fe3 100644
+--- a/rpcs3/ios/IOSStaleTextureSweep.h
++++ b/rpcs3/ios/IOSStaleTextureSweep.h
+@@ -40,7 +40,7 @@ constexpr std::uint64_t max_idle_stride = 4;
+ 
+ inline bool revisit_due(std::uint64_t swept_frame, std::uint64_t now) noexcept
+ {
+-	return swept_frame == 0 || swept_frame > now || now - swept_frame >= revisit_frames;
++	return (swept_frame - std::uint64_t{1}) >= now || (now - swept_frame) >= revisit_frames;
+ }
+ 
+ // Read and reset by the 5 s report (COREPROF TEXSWEEP921).
+@@ -74,37 +74,37 @@ struct cursor
+ 
+ 	bool should_skip_pass(std::uint64_t now) const noexcept
+ 	{
+-		return next_pass_frame != 0 && now < next_pass_frame && (next_pass_frame - now) <= max_idle_stride;
++		return now < next_pass_frame && (next_pass_frame - now) <= max_idle_stride;
+ 	}
+ 
+ 	void on_pass_complete(const pass_result& result, std::uint64_t now) noexcept
+ 	{
+-		if (result.released != 0)
++		if (result.released != 0) [[unlikely]]
+ 		{
+ 			quiet_revolutions = 0;
+-			rev_released += result.released;
++			rev_released = result.revolutions != 0 ? 0u : (rev_released + result.released);
+ 			next_pass_frame = 0;
++			return;
+ 		}
+ 		if (result.revolutions != 0)
+ 		{
+-			if (rev_released == 0)
++			if (rev_released != 0) [[unlikely]]
+ 			{
+-				if (quiet_revolutions < 2)
+-				{
+-					++quiet_revolutions;
+-				}
++				quiet_revolutions = 0;
++				rev_released = 0;
++				return;
+ 			}
+-			else
++			if (quiet_revolutions < 2u)
+ 			{
+-				quiet_revolutions = 0;
++				++quiet_revolutions;
+ 			}
+-			rev_released = 0;
+ 		}
+-		if (result.released == 0 && quiet_revolutions != 0)
++		else if (quiet_revolutions == 0)
+ 		{
+-			const std::uint64_t stride = std::uint64_t{1} << quiet_revolutions;
+-			next_pass_frame = now + (stride > max_idle_stride ? max_idle_stride : stride);
++			return;
+ 		}
++		static_assert(max_idle_stride == 4, "stride shortcut assumes max_idle_stride == 4");
++		next_pass_frame = now + (quiet_revolutions == 1u ? std::uint64_t{2} : max_idle_stride);
+ 	}
+ };
+ 
+@@ -117,13 +117,37 @@ struct pass_limits
+ inline void record(const pass_result& result, std::uint64_t ticks) noexcept
+ {
+ 	counters.passes.fetch_add(1, std::memory_order_relaxed);
+-	counters.seen.fetch_add(result.seen, std::memory_order_relaxed);
+-	counters.examined.fetch_add(result.examined, std::memory_order_relaxed);
+-	counters.examined_bytes.fetch_add(result.examined_bytes, std::memory_order_relaxed);
+-	counters.released.fetch_add(result.released, std::memory_order_relaxed);
+-	counters.released_bytes.fetch_add(result.released_bytes, std::memory_order_relaxed);
+-	counters.released_host_bytes.fetch_add(result.released_host_bytes, std::memory_order_relaxed);
+-	counters.revolutions.fetch_add(result.revolutions, std::memory_order_relaxed);
+-	counters.ticks.fetch_add(ticks, std::memory_order_relaxed);
++	if (result.seen)
++	{
++		counters.seen.fetch_add(result.seen, std::memory_order_relaxed);
++	}
++	if (result.examined)
++	{
++		counters.examined.fetch_add(result.examined, std::memory_order_relaxed);
++		if (result.examined_bytes)
++		{
++			counters.examined_bytes.fetch_add(result.examined_bytes, std::memory_order_relaxed);
++		}
++	}
++	if (result.released)
++	{
++		counters.released.fetch_add(result.released, std::memory_order_relaxed);
++		if (result.released_bytes)
++		{
++			counters.released_bytes.fetch_add(result.released_bytes, std::memory_order_relaxed);
++		}
++		if (result.released_host_bytes)
++		{
++			counters.released_host_bytes.fetch_add(result.released_host_bytes, std::memory_order_relaxed);
++		}
++	}
++	if (result.revolutions)
++	{
++		counters.revolutions.fetch_add(result.revolutions, std::memory_order_relaxed);
++	}
++	if (ticks)
++	{
++		counters.ticks.fetch_add(ticks, std::memory_order_relaxed);
++	}
+ }
+ } // namespace rpcs3::ios::stale_texture_sweep
+diff --git a/rpcs3/ios/IOSTextureLookupMemo.h b/rpcs3/ios/IOSTextureLookupMemo.h
+index 9c7e4d7..2406f7f 100644
+--- a/rpcs3/ios/IOSTextureLookupMemo.h
++++ b/rpcs3/ios/IOSTextureLookupMemo.h
+@@ -5,6 +5,7 @@
+ 
+ #include <array>
+ #include <atomic>
++#include <bit>
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstring>
+@@ -265,6 +266,12 @@ struct generations
+ template <typename Descriptor, std::size_t Slots>
+ class table
+ {
++	static constexpr std::size_t total_ways = Slots * ways;
++	static constexpr std::size_t seen_capacity = 4096;
++	static_assert(ways > 0 && ways <= 32 && (ways & (ways - 1)) == 0, "ways must be a power of 2 <= 32");
++	static_assert(ghosts > 0 && (ghosts & (ghosts - 1)) == 0 && ghosts <= 255, "ghosts must be a power of 2 <= 255");
++	static_assert(seen_capacity > 0 && (seen_capacity & (seen_capacity - 1)) == 0, "seen_capacity must be a power of 2");
++
+ 	struct entry
+ 	{
+ 		key k{};
+@@ -273,17 +280,23 @@ class table
+ 		generations gen{};
+ 		bool compressed = false;
+ 		bool valid = false;
+-		std::uint32_t used = 0;
+ 		// REWINDBOX_TEXMEMO_GHOST_910: start | length << 32 of the slot binding at end(); 0: unknown.
+ 		std::uint64_t range = 0;
+ 	};
+ 
+-	std::array<entry, Slots * ways> m_entries{};
+-	texture_validation::sampler_bindings<Slots * ways> m_ranges;
++	// Compact SoA metadata arrays for hot-path find()/begin() scans: 64 B per 16-way slot
++	// (1 cache line on x86_64, half a cache line on Apple Silicon) instead of striding across
++	// 16 full Descriptor entries (~3-4 KiB).
++	// m_find_tags[i]: 0 when invalid; otherwise bit 0 = 1, bit 1 = compressed, bits 2..31 = key tag.
++	// m_key_tags[i]: 0 when untouched; otherwise bit 0 = 1, bit 1 = 0, bits 2..31 = key tag of m_entries[i].k.
++	alignas(64) std::array<std::uint32_t, total_ways> m_find_tags{};
++	alignas(64) std::array<std::uint32_t, total_ways> m_key_tags{};
++	alignas(64) std::array<std::uint32_t, total_ways> m_used{};
++	std::array<entry, total_ways> m_entries{};
++	texture_validation::sampler_bindings<total_ways> m_ranges;
+ 	std::uint32_t m_clock = 0;
+ 	// Hashes of the (slot, key) pairs whose first reuse this table has verified (0: free), filled to half at
+ 	// most; the table lives as long as the texture cache, one boot.
+-	static constexpr std::size_t seen_capacity = 4096;
+ 	std::array<std::uint64_t, seen_capacity> m_seen{};
+ 	std::size_t m_seen_count = 0;
+ 	// REWINDBOX_TEXMEMO_WAYS_908: the last keys each slot evicted by LRU, a ring per slot.
+@@ -291,14 +304,15 @@ class table
+ 	// a key whose entry the next epoch would have dropped anyway as a capacity miss).
+ 	struct ghost
+ 	{
+-		std::uint64_t hash = 0;   // 0: free
+ 		generations gen{};        // the entry's generations
+ 		std::uint64_t memory = 0; // the sampler revision of its validation
+ 		std::uint64_t range = 0;  // its binding range (start | length << 32); 0: unknown
+ 		bool compressed = false;
+ 	};
++	alignas(64) std::array<std::uint64_t, Slots * ghosts> m_ghost_hashes{}; // 0: free
+ 	std::array<ghost, Slots * ghosts> m_ghosts{};
+ 	std::array<std::uint32_t, Slots> m_ghost_next{};
++	std::array<std::uint8_t, Slots> m_ghost_slot_live{};
+ 	std::uint32_t m_ghost_live = 0;
+ 
+ 	static std::uint64_t key_hash(std::size_t slot, const key& k) noexcept
+@@ -315,42 +329,69 @@ class table
+ 		return h ? h : 1;
+ 	}
+ 
++	static constexpr std::uint32_t make_key_tag(const key& k) noexcept
++	{
++		const std::uint32_t h = k.address ^ (k.address << 16) ^ (k.words[1] << 3) ^ (k.words[4] << 11) ^ (k.flags << 2);
++		return (h & ~3u) | 1u;
++	}
++
++	static constexpr std::uint32_t make_find_tag(std::uint32_t key_tag, bool compressed) noexcept
++	{
++		return key_tag | (static_cast<std::uint32_t>(compressed) << 1);
++	}
++
+ 	// Why a present entry does not serve its key now (miss::none: it does). The checks of a hit, in their order.
+ 	miss validity(std::size_t index, const entry& e, bool compressed, bool bound) const noexcept
+ 	{
+-		const auto now = generations::now();
+-		miss reason = miss::none;
+-		if (!now.epoch || e.gen.epoch != now.epoch)
++		const std::uint64_t epoch = texture_validation::current_epoch();
++		if (!epoch || e.gen.epoch != epoch)
+ 		{
+-			reason = miss::epoch;
++			return miss::epoch;
+ 		}
+-		else if (e.stamp.memory != texture_validation::sampler_revision.load(std::memory_order_acquire))
++		if (!e.stamp.memory || e.stamp.memory != texture_validation::sampler_revision.load(std::memory_order_acquire))
+ 		{
+-			reason = miss::revision;
++			return miss::revision;
+ 		}
+-		else if (!m_ranges.matches(index, e.stamp))
++		if (!m_ranges.matches_range(index, e.stamp))
+ 		{
+-			reason = miss::range;
++			return miss::range;
+ 		}
+-		else if (e.gen.context != now.context)
++		if (e.gen.context != context_generation.load(std::memory_order_acquire))
+ 		{
+-			reason = miss::context;
++			return miss::context;
+ 		}
+-		else if (e.gen.local != now.local || (compressed && e.gen.all != now.all))
++		if (e.gen.local != local_generation.load(std::memory_order_acquire) ||
++			(compressed && e.gen.all != all_generation.load(std::memory_order_acquire)))
+ 		{
+-			reason = miss::section;
++			return miss::section;
+ 		}
+-		else if (!compressed && bound)
++		if (!compressed && bound)
+ 		{
+-			reason = miss::bound;
++			return miss::bound;
+ 		}
+-		return reason;
++		return miss::none;
+ 	}
+ 
+ 	// REWINDBOX_TEXMEMO_GHOST_910: the key was evicted while valid and its entry would still serve it now.
+ 	bool evicted_recently(std::size_t slot, const key& k, bool compressed, bool bound) const noexcept
+ 	{
+-		if (!m_ghost_live || (!compressed && bound))
++		if (!m_ghost_slot_live[slot] || (!compressed && bound))
++		{
++			return false;
++		}
++
++		const std::uint64_t h = key_hash(slot, k);
++		const std::size_t base = slot * ghosts;
++		std::size_t first_match = ghosts;
++		for (std::size_t g = 0; g < ghosts; ++g)
++		{
++			if (m_ghost_hashes[base + g] == h)
++			{
++				first_match = g;
++				break;
++			}
++		}
++		if (first_match == ghosts)
+ 		{
+ 			return false;
+ 		}
+@@ -360,13 +401,16 @@ class table
+ 		{
+ 			return false;
+ 		}
++		const std::uint64_t rev = texture_validation::sampler_revision.load(std::memory_order_acquire);
+ 
+-		const std::uint64_t h = key_hash(slot, k);
+-		for (std::size_t g = 0; g < ghosts; ++g)
++		for (std::size_t g = first_match; g < ghosts; ++g)
+ 		{
+-			const ghost& e = m_ghosts[slot * ghosts + g];
+-			if (e.hash == h && e.compressed == compressed && e.gen.epoch == now.epoch &&
+-				e.memory == texture_validation::sampler_revision.load(std::memory_order_acquire) &&
++			if (m_ghost_hashes[base + g] != h)
++			{
++				continue;
++			}
++			const ghost& e = m_ghosts[base + g];
++			if (e.compressed == compressed && e.gen.epoch == now.epoch && e.memory == rev &&
+ 				e.gen.context == now.context && e.gen.local == now.local && (!compressed || e.gen.all == now.all))
+ 			{
+ 				return true;
+@@ -375,11 +419,13 @@ class table
+ 		return false;
+ 	}
+ 
+-	void drop_ghost(ghost& e) noexcept
++	void drop_ghost(std::size_t slot, std::size_t g) noexcept
+ 	{
+-		if (e.hash)
++		const std::size_t gi = slot * ghosts + g;
++		if (m_ghost_hashes[gi])
+ 		{
+-			e.hash = 0;
++			m_ghost_hashes[gi] = 0;
++			--m_ghost_slot_live[slot];
+ 			--m_ghost_live;
+ 		}
+ 	}
+@@ -387,17 +433,18 @@ class table
+ 	// A key stored again is no longer an evicted one: a later miss_empty of it is not a capacity miss.
+ 	void forget_ghost(std::size_t slot, const key& k) noexcept
+ 	{
+-		if (!m_ghost_live)
++		if (!m_ghost_slot_live[slot])
+ 		{
+ 			return;
+ 		}
+ 
+ 		const std::uint64_t h = key_hash(slot, k);
++		const std::size_t base = slot * ghosts;
+ 		for (std::size_t g = 0; g < ghosts; ++g)
+ 		{
+-			if (m_ghosts[slot * ghosts + g].hash == h)
++			if (m_ghost_hashes[base + g] == h)
+ 			{
+-				drop_ghost(m_ghosts[slot * ghosts + g]);
++				drop_ghost(slot, g);
+ 			}
+ 		}
+ 	}
+@@ -417,9 +464,20 @@ public:
+ 			return { nullptr, miss::disabled };
+ 		}
+ 
++		const std::uint32_t tag = make_find_tag(make_key_tag(k), compressed);
++		const std::size_t base = slot * ways;
++		const std::uint32_t* const tags = m_find_tags.data() + base;
++		std::uint32_t match_mask = 0;
+ 		for (std::size_t way = 0; way < ways; ++way)
+ 		{
+-			const std::size_t index = slot * ways + way;
++			match_mask |= static_cast<std::uint32_t>(tags[way] == tag) << way;
++		}
++
++		while (match_mask)
++		{
++			const std::size_t way = static_cast<std::size_t>(std::countr_zero(match_mask));
++			match_mask &= match_mask - 1;
++			const std::size_t index = base + way;
+ 			auto& e = m_entries[index];
+ 			if (!e.valid || !(e.k == k) || e.compressed != compressed)
+ 			{
+@@ -431,11 +489,12 @@ public:
+ 			if (reason != miss::none)
+ 			{
+ 				e.valid = false;
++				m_find_tags[index] = 0;
+ 				m_ranges.forget(index);
+ 				return { nullptr, reason };
+ 			}
+ 
+-			e.used = ++m_clock;
++			m_used[index] = ++m_clock;
+ 			return { &e.value, miss::none };
+ 		}
+ 
+@@ -451,14 +510,16 @@ public:
+ 	// sampled verification remains) and counted.
+ 	bool first_reuse(std::size_t slot, const key& k) noexcept
+ 	{
++		constexpr std::size_t seen_mask = seen_capacity - 1;
+ 		const std::uint64_t h = key_hash(slot, k);
+-		for (std::size_t probe = 0, at = h % seen_capacity; probe < seen_capacity; ++probe, at = (at + 1) % seen_capacity)
++		for (std::size_t probe = 0, at = static_cast<std::size_t>(h) & seen_mask; probe < seen_capacity; ++probe, at = (at + 1) & seen_mask)
+ 		{
+-			if (m_seen[at] == h)
++			const std::uint64_t cur = m_seen[at];
++			if (cur == h)
+ 			{
+ 				return false;
+ 			}
+-			if (!m_seen[at])
++			if (!cur)
+ 			{
+ 				if (m_seen_count >= seen_capacity / 2)
+ 				{
+@@ -485,17 +546,50 @@ public:
+ 	// least recently used one. Its range is unknown until end(): a scoped write in between drops it.
+ 	ticket begin(std::size_t slot, const key& k) noexcept
+ 	{
+-		std::size_t victim = slot * ways;
+-		std::uint32_t best = 0;
++		const std::size_t base = slot * ways;
++		const std::uint32_t kt = make_key_tag(k);
++		const bool zero_key = (k == key{});
++		const std::uint32_t* const ktags = m_key_tags.data() + base;
++		const std::uint32_t* const ftags = m_find_tags.data() + base;
++		std::uint32_t match_mask = 0;
++		std::uint32_t free_mask = 0;
+ 		for (std::size_t way = 0; way < ways; ++way)
+ 		{
+-			const std::size_t index = slot * ways + way;
+-			const auto& e = m_entries[index];
+-			const std::uint32_t rank = e.k == k ? 3 : !e.valid ? 2 : 1;
+-			if (rank > best || (rank == best && rank == 1 && e.used < m_entries[victim].used))
++			const std::uint32_t cur_kt = ktags[way];
++			match_mask |= static_cast<std::uint32_t>(cur_kt == kt || (cur_kt == 0 && zero_key)) << way;
++			free_mask |= static_cast<std::uint32_t>(ftags[way] == 0) << way;
++		}
++
++		std::size_t victim = base;
++		std::uint32_t best = 0;
++		while (match_mask)
++		{
++			const std::size_t way = static_cast<std::size_t>(std::countr_zero(match_mask));
++			match_mask &= match_mask - 1;
++			if (m_entries[base + way].k == k)
++			{
++				best = 3;
++				victim = base + way;
++				break;
++			}
++		}
++		if (best == 0 && free_mask)
++		{
++			best = 2;
++			victim = base + static_cast<std::size_t>(std::countr_zero(free_mask));
++		}
++		else if (best == 0)
++		{
++			best = 1;
++			const std::uint32_t* const used = m_used.data() + base;
++			std::uint32_t victim_used = used[0];
++			for (std::size_t way = 1; way < ways; ++way)
+ 			{
+-				best = rank;
+-				victim = index;
++				if (used[way] < victim_used)
++				{
++					victim_used = used[way];
++					victim = base + way;
++				}
+ 			}
+ 		}
+ 
+@@ -504,13 +598,16 @@ public:
+ 			// A valid entry of another key that would still serve it goes by LRU: remember it (capacity misses).
+ 			const entry& old = m_entries[victim];
+ 			auto& next = m_ghost_next[slot];
+-			ghost& slot_ghost = m_ghosts[slot * ghosts + next];
+-			drop_ghost(slot_ghost);
+-			slot_ghost = { key_hash(slot, old.k), old.gen, old.stamp.memory, old.range, old.compressed };
++			const std::size_t gi = slot * ghosts + next;
++			drop_ghost(slot, next);
++			m_ghost_hashes[gi] = key_hash(slot, old.k);
++			m_ghosts[gi] = { old.gen, old.stamp.memory, old.range, old.compressed };
++			++m_ghost_slot_live[slot];
+ 			++m_ghost_live;
+-			next = (next + 1) % ghosts;
++			next = (next + 1) & (ghosts - 1);
+ 		}
+ 		m_entries[victim].valid = false;
++		m_find_tags[victim] = 0;
+ 		const auto gen = generations::now();
+ 		return { victim, m_ranges.prepare(victim), gen };
+ 	}
+@@ -544,6 +641,8 @@ public:
+ 			return store_result::kind;
+ 		}
+ 
++		const std::size_t slot = t.index / ways;
++		const std::uint32_t kt = make_key_tag(k);
+ 		m_ranges.set_range(t.index, start, length);
+ 		auto& e = m_entries[t.index];
+ 		e.range = (!length || length > 0xffffffffull || start + length > (1ull << 32)) ? 0 : start | (length << 32);
+@@ -553,8 +652,10 @@ public:
+ 		e.gen = t.gen;
+ 		e.compressed = compressed;
+ 		e.valid = true;
+-		e.used = ++m_clock;
+-		forget_ghost(t.index / ways, k);
++		m_key_tags[t.index] = kt;
++		m_find_tags[t.index] = make_find_tag(kt, compressed);
++		m_used[t.index] = ++m_clock;
++		forget_ghost(slot, k);
+ 		return store_result::stored;
+ 	}
+ 
+@@ -571,13 +672,27 @@ public:
+ 		}
+ 
+ 		const bool unknown_write = length > 0xffffffffull || start + length > (1ull << 32);
+-		for (ghost& e : m_ghosts)
++		for (std::size_t s = 0; s < Slots; ++s)
+ 		{
+-			const std::uint64_t ghost_start = static_cast<std::uint32_t>(e.range);
+-			const std::uint64_t ghost_length = e.range >> 32;
+-			if (e.hash && (unknown_write || !e.range || (start < ghost_start + ghost_length && ghost_start < start + length)))
++			if (!m_ghost_slot_live[s])
++			{
++				continue;
++			}
++			const std::size_t base = s * ghosts;
++			for (std::size_t g = 0; g < ghosts; ++g)
+ 			{
+-				drop_ghost(e);
++				const std::size_t gi = base + g;
++				if (!m_ghost_hashes[gi])
++				{
++					continue;
++				}
++				const ghost& e = m_ghosts[gi];
++				const std::uint64_t ghost_start = static_cast<std::uint32_t>(e.range);
++				const std::uint64_t ghost_length = e.range >> 32;
++				if (unknown_write || !e.range || (start < ghost_start + ghost_length && ghost_start < start + length))
++				{
++					drop_ghost(s, g);
++				}
+ 			}
+ 		}
+ 	}
+@@ -588,12 +703,15 @@ public:
+ 		for (std::size_t index = 0; index < m_entries.size(); ++index)
+ 		{
+ 			m_entries[index].valid = false;
++			m_find_tags[index] = 0;
+ 			m_ranges.forget(index);
+ 		}
+ 
+-		for (ghost& e : m_ghosts)
++		if (m_ghost_live)
+ 		{
+-			drop_ghost(e);
++			m_ghost_hashes.fill(0);
++			m_ghost_slot_live.fill(0);
++			m_ghost_live = 0;
+ 		}
+ 	}
+ };
+diff --git a/rpcs3/ios/IOSTexturePrehash.h b/rpcs3/ios/IOSTexturePrehash.h
+index c1bcd3e..f39f017 100644
+--- a/rpcs3/ios/IOSTexturePrehash.h
++++ b/rpcs3/ios/IOSTexturePrehash.h
+@@ -170,7 +170,7 @@ inline std::atomic<std::uint32_t> current_lookahead{static_cast<std::uint32_t>(l
+ // Results kept (direct mapped, power of two).
+ constexpr std::size_t table_size = 4096;
+ 
+-struct result_slot
++struct alignas(64) result_slot
+ {
+ 	// Even: stable; odd: being written. The worker and synchronous validators
+ 	// share completed hashes; a contended publication is simply abandoned.
+@@ -213,27 +213,24 @@ inline bool lookup(std::uint32_t start, std::uint32_t length, std::uint64_t epoc
+ 	const auto& slot = table[slot_of(key)];
+ 	const std::uint64_t seq = slot.seq.load(std::memory_order_acquire);
+ 
+-	if (seq & 1)
++	if (seq & 1) [[unlikely]]
+ 	{
+ 		return false;
+ 	}
+ 
+-	// Acquire loads: a field the next writer stored brings its odd sequence with it.
+-	const std::uint64_t stored_key = slot.key.load(std::memory_order_acquire);
+-	if (stored_key != key)
++	// Seqlock relaxed payload loads ordered by initial seq acquire and trailing acquire fence before seq re-check.
++	if (slot.key.load(std::memory_order_relaxed) != key)
+ 	{
+ 		return false;
+ 	}
+-	const std::uint64_t stored_epoch = slot.epoch.load(std::memory_order_acquire);
+-	if (stored_epoch != epoch)
++	if (slot.epoch.load(std::memory_order_relaxed) != epoch)
+ 	{
+ 		return false;
+ 	}
+-	// Misses do not need the payload or a second sequence read. A successful
+-	// lookup still acquires every field and checks the publication sequence.
+-	const std::uint64_t stored_hash = slot.hash.load(std::memory_order_acquire);
++	const std::uint64_t stored_hash = slot.hash.load(std::memory_order_relaxed);
+ 
+-	if (slot.seq.load(std::memory_order_relaxed) != seq)
++	std::atomic_thread_fence(std::memory_order_acquire);
++	if (slot.seq.load(std::memory_order_relaxed) != seq) [[unlikely]]
+ 	{
+ 		return false;
+ 	}
+@@ -253,17 +250,19 @@ inline void publish(std::uint32_t start, std::uint32_t length, std::uint64_t epo
+ 	// the acquired sequence: a completed writer's epoch is visible; a concurrent
+ 	// writer either rejects us here or changes the sequence and makes the
+ 	// one-shot CAS fail. Epochs are process-monotone.
+-	if ((seq & 1) || slot.epoch.load(std::memory_order_acquire) > epoch ||
++	if ((seq & 1) || slot.epoch.load(std::memory_order_relaxed) > epoch ||
+ 		!slot.seq.compare_exchange_strong(seq, seq + 1,
+ 		std::memory_order_acquire, std::memory_order_relaxed))
+ 	{
+ 		return;
+ 	}
+-	// Release stores: whoever reads one of them also sees the odd sequence before it.
+-	slot.key.store(key, std::memory_order_release);
+-	slot.epoch.store(epoch, std::memory_order_release);
+-	slot.hash.store(hash, std::memory_order_release);
+-	slot.origin.store(origin, std::memory_order_release);
++	// Release fence after publishing odd seq orders subsequent payload writes after the odd seq store;
++	// final release store of seq + 2 orders all payload writes before the even seq becomes visible.
++	std::atomic_thread_fence(std::memory_order_release);
++	slot.key.store(key, std::memory_order_relaxed);
++	slot.epoch.store(epoch, std::memory_order_relaxed);
++	slot.hash.store(hash, std::memory_order_relaxed);
++	slot.origin.store(origin, std::memory_order_relaxed);
+ 	slot.seq.store(seq + 2, std::memory_order_release);
+ }
+ 
+@@ -276,14 +275,27 @@ inline bool claim_worker_result(std::uint32_t start, std::uint32_t length, std::
+ 	auto& slot = table[slot_of(key)];
+ 	const std::uint64_t seq = slot.seq.load(std::memory_order_acquire);
+ 
+-	if ((seq & 1) || slot.key.load(std::memory_order_acquire) != key || slot.epoch.load(std::memory_order_acquire) != epoch)
++	if ((seq & 1) ||
++		slot.key.load(std::memory_order_relaxed) != key ||
++		slot.epoch.load(std::memory_order_relaxed) != epoch ||
++		slot.origin.load(std::memory_order_relaxed) != origin_worker)
++	{
++		return false;
++	}
++
++	std::atomic_thread_fence(std::memory_order_acquire);
++	if (slot.seq.load(std::memory_order_relaxed) != seq)
+ 	{
+ 		return false;
+ 	}
+ 
+ 	std::uint32_t expected = origin_worker;
+-	return slot.origin.compare_exchange_strong(expected, origin_worker_used, std::memory_order_acq_rel, std::memory_order_relaxed) &&
+-		slot.seq.load(std::memory_order_relaxed) == seq;
++	if (!slot.origin.compare_exchange_strong(expected, origin_worker_used, std::memory_order_acq_rel, std::memory_order_relaxed))
++	{
++		return false;
++	}
++	std::atomic_thread_fence(std::memory_order_acquire);
++	return slot.seq.load(std::memory_order_relaxed) == seq;
+ }
+ 
+ // The texture cache's validation hash of guest memory at `src` (Emu/RSX/Common/texture_cache.cpp).
+diff --git a/rpcs3/ios/IOSTextureValidationProfile.h b/rpcs3/ios/IOSTextureValidationProfile.h
+index 1211d39..df8a224 100644
+--- a/rpcs3/ios/IOSTextureValidationProfile.h
++++ b/rpcs3/ios/IOSTextureValidationProfile.h
+@@ -25,15 +25,17 @@ inline std::atomic<std::uint64_t> dirty_releases{0}, dirty_release_bytes{0};
+ // before the semaphore the RSX waits for is released; only an unsynchronized
+ // write racing the RSX can be seen one batch later. Disabled: epoch 0, every
+ // validation hashes as before.
+-inline std::atomic<bool> epoch_enabled{false};
++// Read-mostly epoch/revision cache line: polled on every sampler check and texture validation.
++alignas(64) inline std::atomic<bool> epoch_enabled{false};
+ inline std::atomic<std::uint64_t> validation_epoch{1};
+-inline std::atomic<std::uint64_t> epoch_skips{0}, epoch_skip_bytes{0}, epoch_bumps{0};
+-
+ // A bound sampler must revisit the texture cache after a synchronization point,
+ // including when per-epoch hashing is disabled. This revision never validates
+ // bytes itself: buffered_section::sync() still performs the content check.
+ inline std::atomic<std::uint64_t> sampler_revision{1};
+ 
++// Write-hot counters isolated from validation_epoch/sampler_revision to eliminate false sharing.
++alignas(64) inline std::atomic<std::uint64_t> epoch_skips{0}, epoch_skip_bytes{0}, epoch_bumps{0};
++
+ struct sampler_stamp
+ {
+ 	std::uint64_t memory = 0;
+@@ -52,19 +54,59 @@ class sampler_bindings
+ 	};
+ 
+ 	static constexpr std::uint64_t unknown_range = ~std::uint64_t{0};
++	static constexpr std::size_t mask_words = (Count + 63) / 64;
+ 
+ 	// Conservative bounding box over active known ranges, widened lock-free on
+-	// set_range()/prepare() and lazily tightened during invalidate() under the
+-	// cache exclusive lock.
++	// set_range() and lazily tightened during invalidate() under the cache
++	// exclusive lock. Exact unknown-slot bitset clears immediately on set_range()/
++	// forget() so disjoint RSX writes take the O(1) bbox fast-path.
+ 	alignas(64) std::atomic<std::uint64_t> m_min_start{~std::uint64_t{0}};
+ 	std::atomic<std::uint64_t> m_max_end{0};
+-	std::atomic<bool> m_has_unknown{false};
++	std::array<std::atomic<std::uint64_t>, mask_words> m_unknown_bits{};
+ 
+ 	// SoA layout: invalidate() scans only m_ranges (halving L1D footprint and
+ 	// avoiding false sharing with matches() reading m_revisions).
+ 	alignas(64) std::array<std::atomic<std::uint64_t>, Count> m_ranges{};
+ 	alignas(64) std::array<revision_slot, Count> m_revisions{};
+ 
++	void set_unknown_bit(std::size_t index) noexcept
++	{
++		auto& word = m_unknown_bits[index >> 6];
++		const std::uint64_t bit = std::uint64_t{1} << (index & 63);
++		if (!(word.load(std::memory_order_relaxed) & bit))
++		{
++			word.fetch_or(bit, std::memory_order_release);
++		}
++	}
++
++	void clear_unknown_bit(std::size_t index) noexcept
++	{
++		auto& word = m_unknown_bits[index >> 6];
++		const std::uint64_t bit = std::uint64_t{1} << (index & 63);
++		if (word.load(std::memory_order_relaxed) & bit)
++		{
++			word.fetch_and(~bit, std::memory_order_release);
++		}
++	}
++
++	bool any_unknown() const noexcept
++	{
++		if constexpr (mask_words == 1)
++		{
++			return m_unknown_bits[0].load(std::memory_order_acquire) != 0;
++		}
++		else
++		{
++			std::uint64_t any = 0;
++			for (std::size_t w = 0; w < mask_words; ++w)
++			{
++				any |= m_unknown_bits[w].load(std::memory_order_relaxed);
++			}
++			std::atomic_thread_fence(std::memory_order_acquire);
++			return any != 0;
++		}
++	}
++
+ public:
+ 	bool matches_range(std::size_t index, sampler_stamp stamp) const noexcept
+ 	{
+@@ -73,7 +115,8 @@ public:
+ 
+ 	bool matches(std::size_t index, sampler_stamp stamp) const noexcept
+ 	{
+-		return stamp.memory && stamp.memory == sampler_revision.load(std::memory_order_acquire) &&
++		// sampler_revision starts at 1 and only increments, so stamp.memory == rev implies stamp.memory != 0.
++		return stamp.memory == sampler_revision.load(std::memory_order_acquire) &&
+ 			stamp.range == m_revisions[index].value.load(std::memory_order_acquire);
+ 	}
+ 
+@@ -88,12 +131,9 @@ public:
+ 	// in-progress write whose notification has already been observed.
+ 	void set_range(std::size_t index, std::uint32_t start, std::uint64_t length) noexcept
+ 	{
+-		if (!length || length > 0xffffffffull || std::uint64_t{start} + length > (1ull << 32))
++		if (!length || length > 0xffffffffull || std::uint64_t{start} + length > (1ull << 32)) [[unlikely]]
+ 		{
+-			if (!m_has_unknown.load(std::memory_order_relaxed))
+-			{
+-				m_has_unknown.store(true, std::memory_order_release);
+-			}
++			set_unknown_bit(index);
+ 			m_ranges[index].store(unknown_range, std::memory_order_release);
+ 			return;
+ 		}
+@@ -101,24 +141,28 @@ public:
+ 		const std::uint64_t s = start;
+ 		const std::uint64_t e = s + length;
+ 		std::uint64_t cur_min = m_min_start.load(std::memory_order_relaxed);
+-		while (s < cur_min && !m_min_start.compare_exchange_weak(cur_min, s, std::memory_order_release, std::memory_order_relaxed))
++		if (s < cur_min) [[unlikely]]
+ 		{
++			while (s < cur_min && !m_min_start.compare_exchange_weak(cur_min, s, std::memory_order_release, std::memory_order_relaxed))
++			{
++			}
+ 		}
+ 		std::uint64_t cur_max = m_max_end.load(std::memory_order_relaxed);
+-		while (e > cur_max && !m_max_end.compare_exchange_weak(cur_max, e, std::memory_order_release, std::memory_order_relaxed))
++		if (e > cur_max) [[unlikely]]
+ 		{
++			while (e > cur_max && !m_max_end.compare_exchange_weak(cur_max, e, std::memory_order_release, std::memory_order_relaxed))
++			{
++			}
+ 		}
+ 		m_ranges[index].store(s | (length << 32), std::memory_order_release);
++		clear_unknown_bit(index);
+ 	}
+ 
+ 	sampler_stamp prepare(std::size_t index) noexcept
+ 	{
+ 		// Until the lookup has produced its actual source range, every scoped
+ 		// write must be able to invalidate this in-flight binding.
+-		if (!m_has_unknown.load(std::memory_order_relaxed))
+-		{
+-			m_has_unknown.store(true, std::memory_order_release);
+-		}
++		set_unknown_bit(index);
+ 		m_ranges[index].store(unknown_range, std::memory_order_release);
+ 		return {sampler_revision.load(std::memory_order_acquire), m_revisions[index].value.load(std::memory_order_acquire)};
+ 	}
+@@ -126,45 +170,49 @@ public:
+ 	void forget(std::size_t index) noexcept
+ 	{
+ 		m_ranges[index].store(0, std::memory_order_release);
++		clear_unknown_bit(index);
+ 	}
+ 
+ 	// Called under the cache exclusive lock, alongside reset_validation().
+ 	void invalidate(std::uint32_t start, std::uint64_t length) noexcept
+ 	{
+-		if (!length)
++		if (!length) [[unlikely]]
+ 		{
+ 			return;
+ 		}
+-		const bool unknown_write = length > 0xffffffffull || std::uint64_t{start} + length > (1ull << 32);
+-		const std::uint64_t write_start = start;
+-		const std::uint64_t write_end = write_start + length;
++		std::uint64_t write_start = start;
++		std::uint64_t write_end;
++		if (length > (0x100000000ull - write_start)) [[unlikely]]
++		{
++			// Conservative full-space range overlaps every valid known binding [0, 2^32).
++			write_start = 0;
++			write_end = 0x100000000ull;
++		}
++		else
++		{
++			write_end = write_start + length;
++		}
+ 
+-		const bool has_unknown = m_has_unknown.load(std::memory_order_acquire);
++		const bool has_unknown = any_unknown();
+ 		const std::uint64_t min_start = m_min_start.load(std::memory_order_acquire);
+ 		const std::uint64_t max_end = m_max_end.load(std::memory_order_acquire);
+-		if (!has_unknown)
++		if (!has_unknown && ((max_end <= min_start) | (write_end <= min_start) | (write_start >= max_end))) [[likely]]
+ 		{
+-			if (max_end <= min_start || (!unknown_write && (write_end <= min_start || write_start >= max_end)))
+-			{
+-				return;
+-			}
++			return;
+ 		}
+ 
+ 		std::uint64_t new_min = ~std::uint64_t{0};
+ 		std::uint64_t new_max = 0;
+-		bool new_has_unknown = false;
+ 
+ 		for (std::size_t i = 0; i < Count; ++i)
+ 		{
+ 			const std::uint64_t range = m_ranges[i].load(std::memory_order_relaxed);
+-			if (!range)
+-			{
+-				continue;
+-			}
+-			if (range == unknown_range)
++			if (range + 1 <= 1) [[unlikely]]
+ 			{
+-				new_has_unknown = true;
+-				m_revisions[i].value.fetch_add(1, std::memory_order_acq_rel);
++				if (range)
++				{
++					m_revisions[i].value.fetch_add(1, std::memory_order_acq_rel);
++				}
+ 				continue;
+ 			}
+ 			const std::uint64_t bound_start = static_cast<std::uint32_t>(range);
+@@ -177,7 +225,7 @@ public:
+ 			{
+ 				new_max = bound_end;
+ 			}
+-			if (unknown_write || (write_start < bound_end && bound_start < write_end))
++			if ((write_start < bound_end) & (bound_start < write_end)) [[unlikely]]
+ 			{
+ 				m_revisions[i].value.fetch_add(1, std::memory_order_acq_rel);
+ 			}
+@@ -185,9 +233,11 @@ public:
+ 
+ 		// Acquire fence after relaxed loads (per C++20 [atomics.fences]), replacing Count ARM64 ldar loads.
+ 		std::atomic_thread_fence(std::memory_order_acquire);
+-		m_min_start.store(new_min, std::memory_order_relaxed);
+-		m_max_end.store(new_max, std::memory_order_relaxed);
+-		m_has_unknown.store(new_has_unknown, std::memory_order_release);
++		if (new_min != min_start || new_max != max_end) [[unlikely]]
++		{
++			m_min_start.store(new_min, std::memory_order_relaxed);
++			m_max_end.store(new_max, std::memory_order_release);
++		}
+ 	}
+ };
+ 
+diff --git a/rpcs3/ios/IOSThermalPolicy931.h b/rpcs3/ios/IOSThermalPolicy931.h
+index c10817b..85051db 100644
+--- a/rpcs3/ios/IOSThermalPolicy931.h
++++ b/rpcs3/ios/IOSThermalPolicy931.h
+@@ -26,7 +26,8 @@
+ // window with the two levers of Cores 917 and 918 (IOSWriterParkSpin917.h, compare::event_waits_at).
+ namespace rpcs3::ios::thermal
+ {
+-inline std::atomic<int> state{-1};                // thermalState, -1 until the platform has read it
++// Read-mostly policy atomics isolated onto their own 64B cache line away from state_ledger's mutex/writes.
++alignas(64) inline std::atomic<int> state{-1};    // thermalState, -1 until the platform has read it
+ inline std::atomic<std::uint8_t> setting{0};      // 0 Automatic, 1 Enabled, 2 Disabled (boot policy)
+ inline std::atomic<std::uint64_t> state_changes{0};
+ inline constexpr int automatic_from = 2;          // serious
+@@ -53,15 +54,20 @@ constexpr bool decide(std::uint8_t mode, int thermal_state, int forced) noexcept
+ // lever comparison step (forced). Before the self-test, or if it fails, Automatic is the Core 931 rule (serious).
+ inline bool event_waits() noexcept
+ {
+-	const std::uint8_t mode = setting.load(std::memory_order_relaxed);
+ 	const int forced = writer_park::compare::event_waits_forced.load(std::memory_order_relaxed);
++	if (forced >= 0) [[unlikely]]
++	{
++		return forced != 0;
++	}
+ 
+-	if (mode == 0 && forced < 0 && event_wait::wfe_verdict.load(std::memory_order_relaxed) == 1)
++	const std::uint8_t mode = setting.load(std::memory_order_relaxed);
++	if (mode == 0) [[likely]]
+ 	{
+-		return true;
++		return event_wait::wfe_verdict.load(std::memory_order_relaxed) == 1
++			|| state.load(std::memory_order_relaxed) >= automatic_from;
+ 	}
+ 
+-	return decide(mode, state.load(std::memory_order_relaxed), forced);
++	return mode == 1 ? true : mode == 2 ? false : state.load(std::memory_order_relaxed) >= automatic_from;
+ }
+ 
+ // REWINDBOX_SPU_IDLE_BACKOFF_935 (ios/IOSSpuIdleBackoff935.h): the lengthened idle waits of SPU threads follow the
+@@ -150,7 +156,7 @@ private:
+ 	std::uint64_t m_time_ns[ledger_slots] = {};
+ };
+ 
+-inline ledger state_ledger;
++alignas(64) inline ledger state_ledger;
+ 
+ inline std::uint64_t steady_now_ns() noexcept
+ {
+diff --git a/rpcs3/ios/IOSTitleLevers.h b/rpcs3/ios/IOSTitleLevers.h
+index d3675a3..38054d6 100644
+--- a/rpcs3/ios/IOSTitleLevers.h
++++ b/rpcs3/ios/IOSTitleLevers.h
+@@ -266,8 +266,7 @@ constexpr bool verifies_texture_lookup_memo(std::string_view title_id) noexcept
+ // (min_lead_us): a title that reads its reports right after queueing them learns nothing and submits nothing more.
+ constexpr bool zcull_watched_flush(std::string_view title_id) noexcept
+ {
+-	return is_assassins_creed_title(title_id) || is_black_ops_ii_title(title_id) ||
+-		early_submit_at_pass_boundary(title_id);
++	return is_assassins_creed_title(title_id) || is_black_ops_ii_title(title_id);
+ }
+ 
+ // REWINDBOX_ZCULL_DEPTH_GUARD_660 (ios/IOSZcullWatched.h): at the ZCULL queue-depth limit the same titles
+@@ -275,8 +274,7 @@ constexpr bool zcull_watched_flush(std::string_view title_id) noexcept
+ // of about 140 submissions in windows 3:12-3:13 (ZCULLSYNC613 hint_flushes 2,844 and 2,861 per window).
+ constexpr bool zcull_depth_guard(std::string_view title_id) noexcept
+ {
+-	return is_assassins_creed_title(title_id) || is_black_ops_ii_title(title_id) ||
+-		early_submit_at_pass_boundary(title_id);
++	return is_assassins_creed_title(title_id) || is_black_ops_ii_title(title_id);
+ }
+ 
+ // REWINDBOX_FLIP_DONE_REPLAY_935 (ios/IOSFlipDoneReplay.h): Black Ops II stops for good after a few minutes of play
+diff --git a/rpcs3/ios/IOSWaitingSuspend944.h b/rpcs3/ios/IOSWaitingSuspend944.h
+index f1014cf..e8b4fd5 100644
+--- a/rpcs3/ios/IOSWaitingSuspend944.h
++++ b/rpcs3/ios/IOSWaitingSuspend944.h
+@@ -45,124 +45,143 @@ namespace rpcs3::ios::waiting_suspend944
+ inline std::atomic<bool> enabled{false}; // resolved at boot (RPCS3IOSExperimentalPolicy.cpp)
+ 
+ // The threads suspended without acknowledgment since their last lv2 sleep. Only under lv2_obj::g_mutex. When it is full,
+-// a suspension takes the upstream path.
++// a suspension takes the upstream path. `unacked` retains its 128-slot capacity contract for callers checking unacked.size();
++// lookups/insertions/removals run in O(1) via a 256-slot open-addressed table (<=50% load factor) with backward-shift deletion.
+ inline std::array<const void*, 128> unacked{};
+-inline std::size_t unacked_count = 0;
+-// 64-bit multiplicative Bloom filter + direct-mapped slot hint (under lv2_obj::g_mutex) for O(1) non-duplicate mark(),
+-// O(1) absent take(), and O(1) uncollided present take(). Cleared when unacked_count drops to 0 or on reset().
+-inline std::uint64_t present_mask = 0;
+-inline std::array<std::uint8_t, 64> slot_hint{};
+-static_assert(unacked.size() <= 255, "slot_hint stores indices into unacked");
+-
+-inline unsigned hash_bucket(const void* thread) noexcept
++alignas(64) inline std::size_t unacked_count = 0;
++
++inline constexpr std::size_t table_size = 256;
++inline constexpr std::size_t table_mask = table_size - 1;
++static_assert((table_size & table_mask) == 0 && table_size >= unacked.size() * 2, "table_size must be a power of two >= 2x capacity");
++alignas(64) inline std::array<const void*, table_size> table{};
++
++#if defined(__GNUC__) || defined(__clang__)
++#define RPCS3_IOS_WS_COLD_NOINLINE [[gnu::noinline, gnu::cold]]
++#else
++#define RPCS3_IOS_WS_COLD_NOINLINE
++#endif
++
++inline std::size_t hash_slot(const void* thread) noexcept
+ {
+ 	const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(thread);
+-	const std::uint64_t h = (static_cast<std::uint64_t>(addr) >> 2) * 0x9e3779b97f4a7c15ull;
+-	return static_cast<unsigned>(h >> 58);
++	// Pre-shifted odd golden-ratio multiplier produces identical top-byte distribution to (addr >> 6) * phi
++	// for 64B+ aligned PPU thread pointers while removing the serial shift from the probe latency path.
++	const std::uint64_t h = static_cast<std::uint64_t>(addr) * ((0x9e3779b97f4a7c15ull >> 6) | 1ull);
++	return static_cast<std::size_t>(h >> 56);
+ }
+ 
+-inline bool mark(const void* thread) noexcept
++RPCS3_IOS_WS_COLD_NOINLINE inline bool mark_slow(const void* thread, std::size_t idx, const void* cur) noexcept
+ {
+-	const std::size_t n = unacked_count;
+-	const unsigned bucket = hash_bucket(thread);
+-	const std::uint64_t bit = std::uint64_t{1} << bucket;
+-	const void** data = unacked.data();
+-
+-	if (present_mask & bit)
++	const void** slots = table.data();
++	while (cur)
+ 	{
+-		const std::size_t hint = slot_hint[bucket];
+-		if (hint < n && data[hint] == thread)
++		if (cur == thread)
+ 		{
+ 			return true;
+ 		}
+-		for (std::size_t i = 0; i < n; i++)
+-		{
+-			if (data[i] == thread)
+-			{
+-				slot_hint[bucket] = static_cast<std::uint8_t>(i);
+-				return true;
+-			}
+-		}
++		idx = (idx + 1) & table_mask;
++		cur = slots[idx];
+ 	}
+ 
+-	if (n == unacked.size())
++	if (unacked_count >= unacked.size())
+ 	{
+ 		return false;
+ 	}
+ 
+-	data[n] = thread;
+-	slot_hint[bucket] = static_cast<std::uint8_t>(n);
+-	unacked_count = n + 1;
+-	present_mask |= bit;
++	slots[idx] = thread;
++	++unacked_count;
+ 	return true;
+ }
+ 
+-// Forgets the record of `thread`; true if there was one.
+-inline bool take(const void* thread) noexcept
++inline bool mark(const void* thread) noexcept
+ {
+-	const std::uint64_t mask = present_mask;
+-	if (!mask)
+-	{
+-		return false;
+-	}
+-
+-	const unsigned bucket = hash_bucket(thread);
+-	if (!(mask & (std::uint64_t{1} << bucket)))
++	if (!thread) [[unlikely]]
+ 	{
+ 		return false;
+ 	}
+ 
+-	const std::size_t n = unacked_count;
+-	const void** data = unacked.data();
+-	const std::size_t hint = slot_hint[bucket];
+-	if (hint < n && data[hint] == thread)
++	const void** slots = table.data();
++	const std::size_t idx = hash_slot(thread);
++	const void* cur = slots[idx];
++	// Branchless probe-0 fast path: bitwise | collapses the 50/50 (empty vs already-present) split
++	// into a single ~90%+ predictable branch when no collision occurred and table is below capacity.
++	const bool is_empty = (cur == nullptr);
++	const bool is_same = (cur == thread);
++	if ((is_empty | is_same) & (unacked_count < unacked.size())) [[likely]]
+ 	{
+-		const std::size_t last = n - 1;
+-		if (hint != last)
+-		{
+-			const void* moved = data[last];
+-			data[hint] = moved;
+-			slot_hint[hash_bucket(moved)] = static_cast<std::uint8_t>(hint);
+-		}
+-		data[last] = nullptr;
+-		unacked_count = last;
+-		if (!last)
+-		{
+-			present_mask = 0;
+-		}
++		slots[idx] = thread;
++		unacked_count += static_cast<std::size_t>(is_empty);
+ 		return true;
+ 	}
+ 
+-	for (std::size_t i = 0; i < n; i++)
++	return mark_slow(thread, idx, cur);
++}
++
++RPCS3_IOS_WS_COLD_NOINLINE inline bool take_slow(const void* thread, std::size_t idx, const void* cur) noexcept
++{
++	const void** slots = table.data();
++	while (cur)
+ 	{
+-		if (data[i] == thread)
++		if (cur == thread)
+ 		{
+-			const std::size_t last = n - 1;
+-			if (i != last)
+-			{
+-				const void* moved = data[last];
+-				data[i] = moved;
+-				slot_hint[hash_bucket(moved)] = static_cast<std::uint8_t>(i);
+-			}
+-			data[last] = nullptr;
+-			unacked_count = last;
+-			if (!last)
++			std::size_t hole = idx;
++			std::size_t next = (hole + 1) & table_mask;
++			while (const void* moved = slots[next])
+ 			{
+-				present_mask = 0;
++				const std::size_t home = hash_slot(moved);
++				if (((hole - home) & table_mask) < ((next - home) & table_mask))
++				{
++					slots[hole] = moved;
++					hole = next;
++				}
++				next = (next + 1) & table_mask;
+ 			}
++			slots[hole] = nullptr;
++			--unacked_count;
+ 			return true;
+ 		}
++		idx = (idx + 1) & table_mask;
++		cur = slots[idx];
+ 	}
+ 
+ 	return false;
+ }
+ 
++// Forgets the record of `thread`; true if there was one.
++inline bool take(const void* thread) noexcept
++{
++	if (!unacked_count || !thread) [[unlikely]]
++	{
++		return false;
++	}
++
++	const void** slots = table.data();
++	const std::size_t idx = hash_slot(thread);
++	const void* cur = slots[idx];
++	const void* next_slot = slots[(idx + 1) & table_mask];
++	// Branchless probe-0 fast path: bitwise &/| collapses the 50/50 (empty miss vs direct hit) split
++	// into a single predictable branch whenever no subsequent slot needs backward-shifting.
++	const bool is_empty = (cur == nullptr);
++	const bool is_same = (cur == thread);
++	if ((is_empty | is_same) & (next_slot == nullptr)) [[likely]]
++	{
++		slots[idx] = nullptr;
++		unacked_count -= static_cast<std::size_t>(is_same);
++		return is_same;
++	}
++
++	return take_slow(thread, idx, cur);
++}
++
++#undef RPCS3_IOS_WS_COLD_NOINLINE
++
+ inline void reset() noexcept
+ {
+-	unacked = {};
+-	unacked_count = 0;
+-	present_mask = 0;
+-	slot_hint = {};
++	if (unacked_count)
++	{
++		table = {};
++		unacked_count = 0;
++	}
+ }
+ } // namespace rpcs3::ios::waiting_suspend944
+ 
+diff --git a/rpcs3/ios/IOSWriterLockPhases.h b/rpcs3/ios/IOSWriterLockPhases.h
+index f9df30e..de5e7f9 100644
+--- a/rpcs3/ios/IOSWriterLockPhases.h
++++ b/rpcs3/ios/IOSWriterLockPhases.h
+@@ -33,15 +33,27 @@ inline counters_t counters;
+ inline void record(std::uint64_t bits, std::uint64_t ranges, std::uint64_t park, std::uint64_t flagged, std::uint64_t slow_threshold) noexcept
+ {
+ 	const std::size_t shard = sharded::shard_index();
+-	counters.data.add_at(shard, bits_field, bits);
+-	counters.data.add_at(shard, ranges_field, ranges);
+-	counters.data.add_at(shard, park_field, park);
+-	counters.data.add_at(shard, flagged_field, flagged);
+-	if (park > slow_threshold)
++	if (bits)
+ 	{
+-		counters.data.add_at(shard, slow_field, 1);
++		counters.data.add_at(shard, bits_field, bits);
++	}
++	if (ranges)
++	{
++		counters.data.add_at(shard, ranges_field, ranges);
++	}
++	if (park)
++	{
++		counters.data.add_at(shard, park_field, park);
++		if (park > slow_threshold) [[unlikely]]
++		{
++			counters.data.add_at(shard, slow_field, 1);
++		}
++		counters.data.raise_at(shard, park_max_field, park);
++	}
++	if (flagged)
++	{
++		counters.data.add_at(shard, flagged_field, flagged);
+ 	}
+-	counters.data.raise_at(shard, park_max_field, park);
+ }
+ 
+ using sharded::take;
+diff --git a/rpcs3/ios/IOSWriterParkSpin917.h b/rpcs3/ios/IOSWriterParkSpin917.h
+index c440d2c..32ea42a 100644
+--- a/rpcs3/ios/IOSWriterParkSpin917.h
++++ b/rpcs3/ios/IOSWriterParkSpin917.h
+@@ -60,10 +60,18 @@ struct waiter
+ 		{
+ 			begin = now();
+ 		}
+-		else if ((steps % interval) == 0 && now() - begin >= budget)
++		else
+ 		{
+-			spent = true;
+-			return false;
++			const bool check_clock = interval <= 1
++				? true
++				: ((interval & (interval - 1)) == 0
++					? (steps & (interval - 1)) == 0
++					: (steps % interval) == 0);
++			if (check_clock && now() - begin >= budget)
++			{
++				spent = true;
++				return false;
++			}
+ 		}
+ 
+ 		steps++;
+@@ -78,13 +86,18 @@ constexpr std::uint64_t bucket_upper_ns[buckets - 1] = {500, 1'000, 2'000, 4'000
+ 
+ constexpr std::size_t bucket_of(std::uint64_t park_ns) noexcept
+ {
+-	std::size_t index = 0;
+-
+-	while (index < buckets - 1 && park_ns >= bucket_upper_ns[index])
++	if (park_ns < bucket_upper_ns[0]) [[likely]]
+ 	{
+-		index++;
++		return 0;
+ 	}
+ 
++	std::size_t index = 1;
++	index += static_cast<std::size_t>(park_ns >= bucket_upper_ns[1]);
++	index += static_cast<std::size_t>(park_ns >= bucket_upper_ns[2]);
++	index += static_cast<std::size_t>(park_ns >= bucket_upper_ns[3]);
++	index += static_cast<std::size_t>(park_ns >= bucket_upper_ns[4]);
++	index += static_cast<std::size_t>(park_ns >= bucket_upper_ns[5]);
++	index += static_cast<std::size_t>(park_ns >= bucket_upper_ns[6]);
+ 	return index;
+ }
+ 
+@@ -115,18 +128,33 @@ inline counters_t counters;
+ 
+ inline void record_park(std::uint64_t park_ticks, std::uint64_t ticks_per_second, bool budget_spent) noexcept
+ {
+-	const std::uint64_t park_ns = ticks_per_second == 1'000'000'000 ? park_ticks :
+-		ticks_per_second ? static_cast<std::uint64_t>(static_cast<double>(park_ticks) * 1e9 / static_cast<double>(ticks_per_second)) : 0;
++	std::uint64_t park_ns = 0;
++	if (park_ticks)
++	{
++		if (ticks_per_second == 24'000'000ull && park_ticks <= (~std::uint64_t{0} / 125ull)) [[likely]]
++		{
++			// Exact integer scaling for Apple Silicon 24 MHz CNTVCT_EL0 (1e9 / 24e6 = 125 / 3; zero FP divide).
++			park_ns = (park_ticks * 125ull) / 3ull;
++		}
++		else if (ticks_per_second == 1'000'000'000ull)
++		{
++			park_ns = park_ticks;
++		}
++		else if (ticks_per_second)
++		{
++			park_ns = static_cast<std::uint64_t>(static_cast<double>(park_ticks) * 1e9 / static_cast<double>(ticks_per_second));
++		}
++	}
+ 	const std::size_t bucket = bucket_of(park_ns);
+ 	const std::size_t shard = sharded::shard_index();
+ 	counters.writer.add_at(shard, bucket, 1);
+ 
+-	if (bucket == buckets - 1)
++	if (bucket == buckets - 1) [[unlikely]]
+ 	{
+ 		counters.writer.add_at(shard, slow_field, park_ticks);
+ 	}
+ 
+-	if (budget_spent)
++	if (budget_spent) [[unlikely]]
+ 	{
+ 		counters.writer.add_at(shard, over_budget_field, 1);
+ 	}
+diff --git a/rpcs3/ios/IOSZcullWatched.h b/rpcs3/ios/IOSZcullWatched.h
+index 5c32c08..2399f7c 100644
+--- a/rpcs3/ios/IOSZcullWatched.h
++++ b/rpcs3/ios/IOSZcullWatched.h
+@@ -128,10 +128,11 @@ struct tally
+ 	}
+ };
+ 
++inline tally g_counters{};
++
+ inline tally& counters() noexcept
+ {
+-	static tally s_tally;
+-	return s_tally;
++	return g_counters;
+ }
+ 
+ constexpr std::uint32_t slot_of(std::uint32_t address) noexcept
+@@ -154,27 +155,43 @@ class watched_slots
+ {
+ 	struct entry
+ 	{
+-		std::uint32_t slot = 0;
+ 		std::uint32_t writes = 0;          // reports queued into the slot since its last read
+ 		std::uint32_t per_read = 1;        // ... between its last two reads (1 when just learned)
+ 		std::uint64_t frame = 0;           // frame of the last wait or final read
+ 		std::uint64_t order = 0;           // ... and its rank among them (ties of a frame)
+ 	};
+ 
+-	entry m_entries[capacity]{};
+-	std::uint32_t m_count = 0;
+-	std::uint64_t m_frame = 0;   // the RSX frame (rsx::thread::int_flip_index) at its last report
+-	std::uint64_t m_filter = 0;  // one bit per (slot / slot_bytes) % 64 of the entries
++	// SoA layout + direct 64-bucket slot hint: m_slots fits in 2 cache lines (128 B) instead of 1024 B,
++	// uncollided watched slots resolve in O(1) via m_hint[bucket], and m_multi rejects single-entry
++	// bucket false positives in O(1) without scanning m_slots.
++	std::uint64_t m_filter = 0;                           // one bit per (slot / slot_bytes) & 63 of the entries
++	std::uint64_t m_frame = 0;                            // the RSX frame (rsx::thread::int_flip_index) at its last report
++	std::uint64_t m_multi = 0;                            // one bit per bucket occupied by 2+ watched slots
++	std::uint64_t m_min_expire_frame = ~std::uint64_t{0}; // lower bound on min(e.frame + watch_frames); ~0 when empty
+ 	std::uint64_t m_order = 0;
++	std::uint32_t m_count = 0;
++	std::uint8_t m_hint[64]{};
++	std::uint32_t m_slots[capacity]{};
++	entry m_entries[capacity]{};
++
++	static constexpr std::uint32_t bucket_of(std::uint32_t slot) noexcept
++	{
++		return (slot / slot_bytes) & 63u;
++	}
+ 
+-	static constexpr std::uint64_t bit(std::uint32_t slot) noexcept
++	static constexpr std::uint64_t bit_of(std::uint32_t bucket) noexcept
+ 	{
+-		return std::uint64_t{1} << ((slot / slot_bytes) & 63);
++		return std::uint64_t{1} << bucket;
++	}
++
++	static constexpr std::uint64_t expire_frame_of(std::uint64_t frame) noexcept
++	{
++		return frame <= (~std::uint64_t{0} - watch_frames) ? (frame + watch_frames) : ~std::uint64_t{0};
+ 	}
+ 
+ 	bool live(const entry& e) const noexcept
+ 	{
+-		return m_frame <= e.frame + watch_frames;
++		return m_frame <= expire_frame_of(e.frame);
+ 	}
+ 
+ 	void publish() const noexcept
+@@ -185,56 +202,120 @@ class watched_slots
+ 	void rebuild_filter() noexcept
+ 	{
+ 		m_filter = 0;
++		m_multi = 0;
++		std::uint64_t min_ef = ~std::uint64_t{0};
+ 		for (std::uint32_t i = 0; i < m_count; i++)
+ 		{
+-			m_filter |= bit(m_entries[i].slot);
++			const std::uint32_t b = bucket_of(m_slots[i]);
++			const std::uint64_t bit = bit_of(b);
++			m_multi |= (m_filter & bit);
++			m_filter |= bit;
++			m_hint[b] = static_cast<std::uint8_t>(i);
++			const std::uint64_t ef = expire_frame_of(m_entries[i].frame);
++			if (ef < min_ef)
++			{
++				min_ef = ef;
++			}
+ 		}
++		m_min_expire_frame = min_ef;
+ 	}
+ 
+ 	void remove(std::uint32_t index) noexcept
+ 	{
+-		m_entries[index] = m_entries[--m_count];
++		const std::uint32_t last = --m_count;
++		m_slots[index] = m_slots[last];
++		m_entries[index] = m_entries[last];
+ 		rebuild_filter();
+ 		publish();
+ 	}
+ 
+ 	// Drops the slots not waited for or read for watch_frames frames.
++#if defined(__clang__) || defined(__GNUC__)
++	__attribute__((noinline, cold))
++#endif
+ 	void expire() noexcept
+ 	{
+ 		std::uint32_t kept = 0;
++		std::uint32_t dropped = 0;
++		std::uint64_t min_ef = ~std::uint64_t{0};
+ 		for (std::uint32_t i = 0; i < m_count; i++)
+ 		{
+ 			if (live(m_entries[i]))
+ 			{
+-				m_entries[kept++] = m_entries[i];
++				const std::uint64_t ef = expire_frame_of(m_entries[i].frame);
++				if (ef < min_ef)
++				{
++					min_ef = ef;
++				}
++				if (kept != i)
++				{
++					m_slots[kept] = m_slots[i];
++					m_entries[kept] = m_entries[i];
++				}
++				++kept;
+ 			}
+ 			else
+ 			{
+-				counters().expired.fetch_add(1, std::memory_order_relaxed);
++				++dropped;
+ 			}
+ 		}
+ 
+-		if (kept != m_count)
++		if (dropped)
+ 		{
++			counters().expired.fetch_add(dropped, std::memory_order_relaxed);
+ 			m_count = kept;
+ 			rebuild_filter();
+ 			publish();
+ 		}
++		else
++		{
++			m_min_expire_frame = min_ef;
++		}
+ 	}
+ 
+-	std::uint32_t find(std::uint32_t slot) const noexcept
++#if defined(__clang__) || defined(__GNUC__)
++	__attribute__((noinline, cold))
++#endif
++	std::uint32_t find_collided_and_hint(std::uint32_t slot, std::uint32_t bucket) noexcept
+ 	{
+-		if (m_filter & bit(slot))
++		if (!(m_multi & bit_of(bucket)))
+ 		{
+-			for (std::uint32_t i = 0; i < m_count; i++)
++			return capacity;
++		}
++		for (std::uint32_t i = 0; i < m_count; i++)
++		{
++			if (m_slots[i] == slot)
+ 			{
+-				if (m_entries[i].slot == slot)
+-				{
+-					return i;
+-				}
++				m_hint[bucket] = static_cast<std::uint8_t>(i);
++				return i;
+ 			}
+ 		}
++		return capacity;
++	}
+ 
++	std::uint32_t find(std::uint32_t slot) const noexcept
++	{
++		const std::uint32_t bucket = bucket_of(slot);
++		if (!(m_filter & bit_of(bucket)))
++		{
++			return capacity;
++		}
++		const std::uint32_t h = m_hint[bucket];
++		if (m_slots[h] == slot) [[likely]]
++		{
++			return h;
++		}
++		if (!m_multi || !(m_multi & bit_of(bucket)))
++		{
++			return capacity;
++		}
++		for (std::uint32_t i = 0; i < m_count; i++)
++		{
++			if (m_slots[i] == slot)
++			{
++				return i;
++			}
++		}
+ 		return capacity;
+ 	}
+ 
+@@ -244,6 +325,11 @@ class watched_slots
+ 		e.writes = 0;
+ 		e.frame = m_frame;
+ 		e.order = ++m_order;
++		const std::uint64_t ef = expire_frame_of(m_frame);
++		if (ef < m_min_expire_frame)
++		{
++			m_min_expire_frame = ef;
++		}
+ 		counters().refreshed.fetch_add(1, std::memory_order_relaxed);
+ 	}
+ 
+@@ -253,18 +339,42 @@ public:
+ 	// before the slot's next read.
+ 	bool on_report(std::uint32_t address, std::uint64_t frame) noexcept
+ 	{
+-		if (frame != m_frame)
++		if (frame != m_frame) [[unlikely]]
+ 		{
+ 			m_frame = frame;
+-			expire();
++			if (frame > m_min_expire_frame) [[unlikely]]
++			{
++				expire();
++			}
+ 		}
+ 
+-		const std::uint32_t index = m_count ? find(slot_of(address)) : capacity;
+-		if (index == capacity || !live(m_entries[index]))
++		const std::uint64_t filter = m_filter;
++		if (!filter)
+ 		{
+ 			return false;
+ 		}
+ 
++		const std::uint32_t bucket = bucket_of(address);
++		if (!(filter & bit_of(bucket))) [[likely]]
++		{
++			return false;
++		}
++
++		const std::uint32_t slot = slot_of(address);
++		std::uint32_t index = m_hint[bucket];
++		if (m_slots[index] != slot) [[unlikely]]
++		{
++			if (!m_multi) [[likely]]
++			{
++				return false;
++			}
++			index = find_collided_and_hint(slot, bucket);
++			if (index == capacity)
++			{
++				return false;
++			}
++		}
++
+ 		entry& e = m_entries[index];
+ 		counters().watched_reports.fetch_add(1, std::memory_order_relaxed);
+ 		if (++e.writes < e.per_read)
+@@ -313,8 +423,8 @@ public:
+ 				}
+ 			}
+ 
++			m_slots[oldest] = slot;
+ 			m_entries[oldest] = {};
+-			m_entries[oldest].slot = slot;
+ 			m_entries[oldest].frame = m_frame;
+ 			m_entries[oldest].order = ++m_order;
+ 			rebuild_filter();
+@@ -322,12 +432,22 @@ public:
+ 		}
+ 		else
+ 		{
+-			entry& e = m_entries[m_count++];
++			const std::uint32_t idx = m_count++;
++			m_slots[idx] = slot;
++			entry& e = m_entries[idx];
+ 			e = {};
+-			e.slot = slot;
+ 			e.frame = m_frame;
+ 			e.order = ++m_order;
+-			m_filter |= bit(slot);
++			const std::uint32_t b = bucket_of(slot);
++			const std::uint64_t bit = bit_of(b);
++			m_multi |= (m_filter & bit);
++			m_filter |= bit;
++			m_hint[b] = static_cast<std::uint8_t>(idx);
++			const std::uint64_t ef = expire_frame_of(m_frame);
++			if (ef < m_min_expire_frame)
++			{
++				m_min_expire_frame = ef;
++			}
+ 		}
+ 
+ 		counters().learned.fetch_add(1, std::memory_order_relaxed);
+@@ -404,12 +524,12 @@ enum class depth_verdict : std::uint8_t
+ constexpr depth_verdict decide_depth(std::uint32_t pending, std::uint64_t front_cb, std::uint64_t last_cb,
+ 	std::uint32_t open_cb_skips = 0) noexcept
+ {
+-	if (pending >= depth_hard_cap)
++	if (pending >= depth_hard_cap) [[unlikely]]
+ 	{
+ 		return depth_verdict::hard_cap;
+ 	}
+ 
+-	if (front_cb == cb_unknown)
++	if (front_cb == cb_unknown) [[unlikely]]
+ 	{
+ 		return depth_verdict::unknown;
+ 	}
+diff --git a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
+index 9d879df..6a7db7e 100644
+--- a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
++++ b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
+@@ -367,10 +367,10 @@ void resolve_experimental_policy() noexcept
+ 		!g_cfg.video.vk.asynchronous_texture_streaming);
+ 	// REWINDBOX_MVK_ENCODE_QOS_943 (ios/IOSMoltenVKEncodeQoS943.h): asynchronous submits create the encoding queue;
+ 	// read by rbx_mvk_exec_q_create when the Vulkan device is created, after this.
+-	// Automatic is every title except God of War III (whose SPU threads saturate the efficiency cores);
+-	// boost() still elevates the queue whenever the RSX thread waits on an encode ticket; Disabled restores upstream.
++	// Automatic is every title except God of War III (3.4-3.7 SPU cores) and GTA V (IPA 869: 3.95 med / 4.19 max SPU
++	// cores saturating the 4 E-cores + 93 query_encode_waits = 119 ms/5s); boost() still elevates on wait; Disabled restores upstream.
+ 	resolved.mvk_encode_lowered = resolved.moltenvk_async_submits && resolve_mode(g_cfg.ios_experimental.mvk_encode_lowered,
+-		!is_god_of_war_iii_title(title_id));
++		!is_god_of_war_iii_title(title_id) && !rpcs3::ios::title_levers::is_gta_v_title(title_id));
+ 	rpcs3::ios::mvk_encode_qos943::enabled.store(resolved.mvk_encode_lowered, std::memory_order_relaxed);
+ 	// REWINDBOX_PPU_WAIT_FLOOR_943 (ios/IOSPpuWaitFloor943.h): read by the PPU threads at each lv2 timed wait.
+ 	// Promoted to every title: only repeated identical timed-out polling waits are stretched; first waits and signalled
+@@ -420,12 +420,13 @@ void resolve_experimental_policy() noexcept
+ 			learned::state_name(prefetch.value), prefetch.validated, static_cast<unsigned long long>(prefetch.evidence_reads),
+ 			static_cast<unsigned long long>(prefetch.evidence_ms), profile.skipped_lines());
+ 	}
+-	// REWINDBOX_ZCULL_ON_DEMAND_619: promoted to all pass-boundary titles (with zcull_wait_guard still active for unknown
+-	// titles as a safety fallback; AC/BO2/GTA V disable the wait guard per verified logs; Disabled restores upstream).
+-	const bool zcull_auto = rpcs3::ios::title_levers::requires_zcull_on_demand(title_id) ||
+-		rpcs3::ios::title_levers::early_submit_at_pass_boundary(title_id);
++	// REWINDBOX_ZCULL_ON_DEMAND_619 / REWINDBOX_EDGE_LABEL_ALIGN_951: Automatic stays scoped to verified non-EDGE
++	// titles (Assassin's Creed, Black Ops II). Promoting it to all titles applied REWINDBOX_ZCULL_LABEL_PAGE_624's
++	// +0x2c00 shift to lpar_reports, breaking Sony EDGE Geometry's `labelEa & 0x0ff0` offset mask (4 KiB alignment
++	// assumption) and causing a 100% deadlock on GTA V (IPA 872, BLES01807, frame 1418) and other EDGE titles.
++	const bool zcull_auto = rpcs3::ios::title_levers::requires_zcull_on_demand(title_id);
+ 	resolved.zcull_on_demand = resolve_mode(g_cfg.ios_experimental.zcull_on_demand, zcull_auto);
+-	// REWINDBOX_ZCULL_WAIT_GUARD_627: verified titles run without the guest-wait rules; unknown titles keep the guard on.
++	// REWINDBOX_ZCULL_WAIT_GUARD_627: verified titles run without the guest-wait rules; other titles keep the guard on.
+ 	resolved.zcull_wait_guard = resolve_mode(g_cfg.ios_experimental.zcull_wait_guard,
+ 		!rpcs3::ios::title_levers::requires_zcull_on_demand(title_id));
+ 	// REWINDBOX_ZCULL_COND_NO_WAIT_627: Automatic is the verified title list.
