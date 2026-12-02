@@ -24,9 +24,10 @@
 /// pixel format.
 #define LIBRETRO_FRAMES_IN_FLIGHT 3
 /// Pixel formats of uploaded frames: BGRA8Unorm (software frames, Vulkan),
-/// RGBA8Unorm, RGB10A2Unorm and BGR10A2Unorm (Vulkan), and B5G6R5Unorm
-/// (RGB565 software frames, uploaded as they are: the GPU expands them).
-#define LIBRETRO_UPLOAD_FORMATS 5
+/// RGBA8Unorm, RGB10A2Unorm and BGR10A2Unorm (Vulkan), B5G6R5Unorm
+/// (RGB565 software frames, uploaded as they are: the GPU expands them) and
+/// BGR5A1Unorm (Vulkan A1R5G5B5, copied as its own 2 bytes per pixel).
+#define LIBRETRO_UPLOAD_FORMATS 6
 #define LIBRETRO_UPLOAD_SLOTS (LIBRETRO_UPLOAD_FORMATS * LIBRETRO_FRAMES_IN_FLIGHT)
 /// Window of the GPU time median, and cap of one measurement.
 #define LIBRETRO_GPU_SAMPLES 120
@@ -68,9 +69,16 @@ static NSInteger UploadFormatIndex(MTLPixelFormat format) {
       return 3;
     case MTLPixelFormatB5G6R5Unorm:
       return 4;
+    case MTLPixelFormatBGR5A1Unorm:
+      return 5;
     default:
       return -1;
   }
+}
+
+/// Bytes per pixel of an upload pixel format (UploadFormatIndex >= 0).
+static size_t UploadBytesPerPixel(MTLPixelFormat format) {
+  return format == MTLPixelFormatB5G6R5Unorm || format == MTLPixelFormatBGR5A1Unorm ? 2 : 4;
 }
 
 /// Non-empty rectangle with finite coordinates.
@@ -1364,8 +1372,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(id<MTLDevice> device, C
     }
     return;
   }
-  // Every accepted format has 4 bytes per pixel.
-  if (bytesPerRow < (size_t)width * 4) return;
+  if (bytesPerRow < (size_t)width * UploadBytesPerPixel(pixelFormat)) return;
   dispatch_semaphore_wait(_inFlight, DISPATCH_TIME_FOREVER);
   const NSInteger slot = [self uploadSlotForFormat:pixelFormat width:width height:height];
   if (slot < 0) {
@@ -1389,7 +1396,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(id<MTLDevice> device, C
           pixelFormat:(MTLPixelFormat)pixelFormat
            completion:(dispatch_block_t)completion {
   if (source == nil || width == 0 || height == 0 || UploadFormatIndex(pixelFormat) < 0 ||
-      pixelFormat == MTLPixelFormatB5G6R5Unorm || bytesPerRow < (size_t)width * 4 ||
+      pixelFormat == MTLPixelFormatB5G6R5Unorm || bytesPerRow < (size_t)width * UploadBytesPerPixel(pixelFormat) ||
       (NSUInteger)bytesPerRow * height > source.length) {
     completion();
     return;

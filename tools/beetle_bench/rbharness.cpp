@@ -1655,6 +1655,8 @@ static std::set<int> g_direct_formats = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G
                                          VK_FORMAT_A2R10G10B10_UNORM_PACK32};
 // Formats recordCopyInSlot: copies as raw bytes (HandOffPixelFormat); any other is converted first.
 static std::set<int> g_copy_formats = g_direct_formats;
+// Formats copied as 2 bytes per pixel (--copy-2byte); every other raw copy is 4 bytes per pixel.
+static std::set<int> g_copy_2byte;
 static unsigned g_direct_streak_needed = 8, g_trim_frames = 120;
 static VkImage g_slot_image[2];
 static unsigned g_direct_streak;
@@ -1687,10 +1689,11 @@ static void HandOffModel(uint32_t frame, bool valid, uint32_t fw, uint32_t fh) {
             g_work_frame.handoff_convert_bytes += px * (sb + 4);
             g_host_convert = std::max<uint64_t>(g_host_convert, px * 4);
         }
-        bytes += px * 4 * 2; // vkCmdCopyImageToBuffer into the slot's buffer
-        bytes += px * 4 * 2; // Metal blit of the buffer into the presenter's upload texture
-        g_host_slot_buf = std::max<uint64_t>(g_host_slot_buf, px * 4);
-        g_host_upload = std::max<uint64_t>(g_host_upload, px * 4);
+        const uint64_t cb = (!convert && g_copy_2byte.count(fmt)) ? 2 : 4; // bytes per copied pixel
+        bytes += px * cb * 2; // vkCmdCopyImageToBuffer into the slot's buffer
+        bytes += px * cb * 2; // Metal blit of the buffer into the presenter's upload texture
+        g_host_slot_buf = std::max<uint64_t>(g_host_slot_buf, px * cb);
+        g_host_upload = std::max<uint64_t>(g_host_upload, px * cb);
         g_work_frame.handoff_copied++;
         g_work_frame.handoff_bytes += bytes;
     }
@@ -1748,6 +1751,15 @@ int main(int argc, char** argv) {
                 size_t q = s.find(',', p);
                 if (q == std::string::npos) q = s.size();
                 if (q > p) g_copy_formats.insert(atoi(s.substr(p, q - p).c_str()));
+                p = q + 1;
+            }
+        } else if (a == "--copy-2byte" && i + 1 < argc) {
+            std::string s = argv[++i];
+            size_t p = 0;
+            while (p < s.size()) {
+                size_t q = s.find(',', p);
+                if (q == std::string::npos) q = s.size();
+                if (q > p) g_copy_2byte.insert(atoi(s.substr(p, q - p).c_str()));
                 p = q + 1;
             }
         } else if (a == "--direct-streak" && i + 1 < argc) {
