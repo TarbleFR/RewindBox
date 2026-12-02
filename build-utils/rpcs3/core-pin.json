@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 950,
- "note": "RPCS3 Core 950 = Core 949 (delivered in IPA 868-871) + 10-axis AutoResearch optimization lot (30 files, 41/50 experiments + independent adversarial review: Vulkan depth-feedback WAR barrier & full-frame depth-clear tracking, scoped texture validation & predictor history gate, adaptive idle-revolution stale-texture sweep keeping revisit_frames=64, size-indexed recyclable image pool, deferred Vulkan query reads, background/periodic atomic pipeline cache checkpoint with serial queue and destructor safety, PPU short-wait floor <1000 us backoff, lv2 waiting-suspend slot hint, passive/writer-lock acquire fences, SPU/JIT/GTA V title lever tuning preserving zcull_wait_guard=true and zcull_cond_no_wait=false). Compilation-only route: the Apple host harnesses were not run. Codegen identities unchanged (no codegen input changes). Not run on an iPhone.",
+ "build": 951,
+ "note": "RPCS3 Core 951 = Core 950 (built in IPA 872-873) + GTA V Sony EDGE 4 KiB lpar_reports freeze fix (sys_rsx.cpp +0x2c00 shift gated on zcull_on_demand && !rsx_accurate_res_access, GTA V excluded from Automatic mvk_encode_lowered) + 10-axis AutoResearch optimization lot (32 files, 36 experiments / 38 cycles + independent adversarial review & post-fix sign-off PASS: Vulkan DEFER_ZETA_CYCLIC_FALLOUT, stencil-only WAR/RAW & partial depth-clear barriers, VKRenderPass MRU/post-clear attachment tracking & close_mismatched_renderpass, vm.cpp get_tsc dedup, exact 24 MHz IOSWriterParkSpin917, IOSPpuWaitFloor943 200 us floor & 64-bit packed telemetry, IOSWaitingSuspend944 256-slot open hash with Knuth backward-shift, ABA-free IOSPassiveLockGate, alignof==8 SIMD IOSSpuNoopSpin, trivially destructible SPU trackers, seq_cst Dekker IOSMoltenVKExec, IOSTextureValidationProfile/LookupMemo/Prehash bitset/SoA/seqlock acquire fences, IOSZcullWatched m_multi, IOSRsxIdlePark/IOSThermalPolicy931/lv2 tuning, mutex-locked IOSRecyclableImagePool, packed 64-bit radix IOSSpuObjectPrefetch). Compilation-only route: the Apple host harnesses were not run. Codegen identities unchanged (no codegen input changes). Not run on an iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -15,41 +15,41 @@
     "Read the declared Core build",
     "Select the retained Core toolchain",
     "Restore compiler objects of the same frozen recipe",
-    "Authenticate the Core 950 source closure and the native dependency",
+    "Authenticate the Core 951 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 950",
-    "Verify the actual binary and write its Core 950 identity",
+    "Compile and link the actual iPhone Core 951",
+    "Verify the actual binary and write its Core 951 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 950 without an application delivery",
+    "Upload the verified Core 951 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Preserve real diagnostics including partial failures"
    ],
-   "source": "5e2138225bf5892eb322d5f8e91ea241c2a6acc9",
-   "run": 46917367966,
+   "source": "ebadf01e539eb1f3183b461c41d2c70eb636857b",
+   "run": 46967086138,
    "attempt": 1,
-   "job": 143588999960,
-   "artifact": 15626972153,
-   "name": "RPCS3Core-950-5e2138225bf5892eb322d5f8e91ea241c2a6acc9",
-   "bytes": 30622011,
-   "sha256": "54e029653a56c58fc0d67e700662eb654356af566c69b9cb2e184c8996e8d956",
-   "expiresAt": "2027-01-01T15:56:05Z"
+   "job": 143770965732,
+   "artifact": 15655165630,
+   "name": "RPCS3Core-951-ebadf01e539eb1f3183b461c41d2c70eb636857b",
+   "bytes": 30641021,
+   "sha256": "41e7d5cabde4de08df7e12dab79a6433b8ec56c0ccb1c1298cb714f098cf659e",
+   "expiresAt": "2027-01-01T21:05:11Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core950",
-  "dylibBytes": 81195256,
-  "dylibSha256": "833fe44d64e2655a9ec3964079c81d45461552d151244fbe8ceffec1a09be5e7",
-  "identitySha256": "ae339fc5e7c80318cde8a23c1cbc9703ab44f0f5427038d624778eff39005a03",
+  "type": "rpcs3-ios-core951",
+  "dylibBytes": 81246168,
+  "dylibSha256": "088a9f4dbe7f4eac3d0342ca373a97253d9d7ee46df10d9ced5f69f240e718eb",
+  "identitySha256": "60537a4de964822cc0aad81088d52157e4dfcb2a531621a6e69739c37aab4375",
   "proofMember": "core610-proof.json",
-  "proofSha256": "4f78b17047f351f166cf1bcdfba455ebf9d3dd0a5974f0b36adcc66fdc066262",
-  "payloadFingerprint": "7ca532d412ebf243479ab0119db3ad12d318b1bcbc6c63e220e861b858e9557e"
+  "proofSha256": "1816333a831acb55948d064a4d13265a849e0e494d9136004f14096b46f896f5",
+  "payloadFingerprint": "14efa26b9f5f5120b6d2248502a174b03c39cfbcfb717168fc2653c5653484ae"
  },
  "canonical": {
-  "patchSha256": "e5d50e5b3e5aadae6ddcc893b8a9c5442a6ef7803b5ad11ab5dc1eb66aceb5d4",
+  "patchSha256": "4b3d9b0b78e7af54803ea8dff8ff791e0d6da9c21f0cf874c4ce978d8992ad7a",
   "postimages": 521,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -302,9 +302,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "db2a96a91dc3396520aa50ad8c10a42de318a23e",
-  "run": 46725937739,
-  "artifact": 15533834884,
-  "payloadFingerprint": "aa173b4e81b7262481d7d1628d3b4249381a41efa7d09d74355b3e247f729b3f"
+  "source": "5e2138225bf5892eb322d5f8e91ea241c2a6acc9",
+  "run": 46917367966,
+  "artifact": 15626972153,
+  "payloadFingerprint": "7ca532d412ebf243479ab0119db3ad12d318b1bcbc6c63e220e861b858e9557e"
  }
 }
