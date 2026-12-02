@@ -1,0 +1,268 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 67daf77..5b93187 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -324,6 +324,9 @@ static _Atomic uint64_t g_rb_slot_attempts, g_rb_slot_opportunities, g_rb_slot_s
+ static uint64_t g_present_alloc_fence[3], g_present_slot_done[3];   // Actual GPU completion per slot. The queue watermark can also advance when tickets are merged.
+ static pthread_mutex_t g_pq_mu = PTHREAD_MUTEX_INITIALIZER;
+ static pthread_cond_t g_pq_cv = PTHREAD_COND_INITIALIZER;
++static int g_pq_waiters;   // RewindBox: active waiters on g_pq_cv under g_pq_mu (skips pthread_cond_broadcast when 0)
++static inline int pq_cond_wait_locked(void) { g_pq_waiters++; int r = pthread_cond_wait(&g_pq_cv, &g_pq_mu); g_pq_waiters--; return r; }
++static inline int pq_cond_timedwait_locked(const struct timespec *ts) { g_pq_waiters++; int r = pthread_cond_timedwait(&g_pq_cv, &g_pq_mu, ts); g_pq_waiters--; return r; }
+ static pthread_cond_t g_classic_work = PTHREAD_COND_INITIALIZER; // only the classic presenter waits here
+ static pthread_cond_t g_link_cv = PTHREAD_COND_INITIALIZER;
+ static pthread_mutex_t g_link_mu = PTHREAD_MUTEX_INITIALIZER;
+@@ -474,7 +477,7 @@ static void rb_present_complete(uint64_t ticket) {
+ 
+ static uint64_t g_pq_read;
+ static id<MTLResidencySet> g_res;
+-static int g_res_dirty;
++static _Atomic int g_res_dirty;
+ static id<MTLSharedEvent> g_ev;
+ static uint64_t g_fence;                        // Highest committed fence value (incremented exclusively by the submit thread)
+ static int g_cut_copy;                          // a buffer → texture copy was encoded since the last commit: the next pass boundary commits the segment (sub_cut)
+@@ -676,7 +679,7 @@ static void res_add_at_body(id<MTLAllocation> r, int line) {
+     [g_res addAllocation:(id<MTLAllocation>)r];
+     [g_res_objects addObject:r];
+     if (g_m3 && [r conformsToProtocol:@protocol(MTLBuffer)]) m3_buf_add((id<MTLBuffer>)r);
+-    g_res_dirty = 1; g_rb_res_add = 1;   // RewindBox (patch 0072): an addition never waits (res_commit)
++    atomic_store_explicit(&g_res_dirty, 1, memory_order_release); g_rb_res_add = 1;   // RewindBox (patch 0072): an addition never waits (res_commit)
+     pthread_mutex_unlock(&g_res_mu);
+ }
+ static int pool_pin_retire(void *r);   // a pool table names it (pool_ent_put): it stays resident until no entry does
+@@ -690,7 +693,7 @@ static void res_remove_body(id<MTLAllocation> r) {
+     [g_res removeAllocation:(id<MTLAllocation>)r];
+     [g_res_objects removeObject:r];
+     if (g_m3 && [r conformsToProtocol:@protocol(MTLBuffer)]) m3_buf_del((id<MTLBuffer>)r);
+-    g_res_dirty = 1; g_rs_rm++;
++    atomic_store_explicit(&g_res_dirty, 1, memory_order_release); g_rs_rm++;
+     g_rb_res_rm_bytes += r.allocatedSize; if (!g_rb_res_rm_frame) g_rb_res_rm_frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed) + 1;   // RewindBox (patch 0072)
+     pthread_mutex_unlock(&g_res_mu);
+ }
+@@ -818,10 +821,8 @@ static void res_check(id r, const char *what, int reg) {
+ }
+ static int rb_mem_low(void);
+ static int rb_cached_thermal(void);
+-static void res_commit_(int force);
+-static void res_commit(void) { res_commit_(0); }
+ #include "rb_up_residency.h"
+-static int g_rb_up_res_dirty;
++static _Atomic int g_rb_up_res_dirty;
+ static _Atomic int g_rb_up_res_opt;
+ static int rb_up_res_on(void) {
+     return rb_pacing_setting(&g_rb_up_res_opt, "S2A_RB_UP_RES_SET") && !g_m3 && g_rb_up_res != nil;
+@@ -832,7 +833,7 @@ static void rb_up_res_add(id<MTLResource> r) {
+     if (!g_rb_up_res_objects) g_rb_up_res_objects = [NSCountedSet set];
+     if (![g_rb_up_res_objects countForObject:r]) {
+         [g_rb_up_res addAllocation:(id<MTLAllocation>)r];
+-        g_rb_up_res_dirty = 1;
++        atomic_store_explicit(&g_rb_up_res_dirty, 1, memory_order_release);
+     }
+     [g_rb_up_res_objects addObject:r];
+     pthread_mutex_unlock(&g_rb_up_res_mu);
+@@ -844,50 +845,59 @@ static void rb_up_res_remove(id<MTLResource> r) {
+         [g_rb_up_res_objects removeObject:r];
+         if (![g_rb_up_res_objects countForObject:r]) {
+             [g_rb_up_res removeAllocation:(id<MTLAllocation>)r];
+-            g_rb_up_res_dirty = 1;
++            atomic_store_explicit(&g_rb_up_res_dirty, 1, memory_order_release);
+         }
+     }
+     pthread_mutex_unlock(&g_rb_up_res_mu);
+ }
+ static void rb_up_res_commit(void) {
+     if (!rb_up_res_on()) return;
++    if (!atomic_load_explicit(&g_rb_up_res_dirty, memory_order_acquire)) return;
+     pthread_mutex_lock(&g_rb_up_res_mu);
+-    if (g_rb_up_res_dirty) { @autoreleasepool { [g_rb_up_res commit]; } g_rb_up_res_dirty = 0; }
++    if (atomic_load_explicit(&g_rb_up_res_dirty, memory_order_relaxed)) { @autoreleasepool { [g_rb_up_res commit]; } atomic_store_explicit(&g_rb_up_res_dirty, 0, memory_order_release); }
+     pthread_mutex_unlock(&g_rb_up_res_mu);
+ }
+ static void rb_up_res_commit_if_empty(void) {
+-    if (!g_rb_up_res) return;
++    if (!g_rb_up_res || !atomic_load_explicit(&g_rb_up_res_dirty, memory_order_acquire)) return;
+     pthread_mutex_lock(&g_rb_up_res_mu);
+     uint64_t live = g_rb_up_res_objects ? (uint64_t)g_rb_up_res_objects.count : 0ull;
+-    if (rb_up_res_should_drain_commit(1, g_rb_up_res_dirty, live)) {
++    if (rb_up_res_should_drain_commit(1, atomic_load_explicit(&g_rb_up_res_dirty, memory_order_relaxed), live)) {
+         @autoreleasepool { [g_rb_up_res commit]; }
+-        g_rb_up_res_dirty = 0;
++        atomic_store_explicit(&g_rb_up_res_dirty, 0, memory_order_release);
+     }
+     pthread_mutex_unlock(&g_rb_up_res_mu);
+ }
+ static void rb_up_res_session_reset(void) {
+     pthread_mutex_lock(&g_rb_up_res_mu);
+-    if (g_rb_up_res && (g_rb_up_res_objects.count || g_rb_up_res_dirty)) {
++    if (g_rb_up_res && (g_rb_up_res_objects.count || atomic_load_explicit(&g_rb_up_res_dirty, memory_order_relaxed))) {
+         for (id r in g_rb_up_res_objects) [g_rb_up_res removeAllocation:(id<MTLAllocation>)r];
+         [g_rb_up_res_objects removeAllObjects];
+         @autoreleasepool { [g_rb_up_res commit]; }
+     }
+-    g_rb_up_res_dirty = 0; atomic_store_explicit(&g_rb_up_res_opt, 0, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_up_res_dirty, 0, memory_order_release); atomic_store_explicit(&g_rb_up_res_opt, 0, memory_order_relaxed);
+     pthread_mutex_unlock(&g_rb_up_res_mu);
+ }
+ static void res_commit_(int force) {   // RewindBox (patch 0072/0717/0729): force = removals too, whatever their age (session end)
+-    pthread_mutex_lock(&g_res_mu);
+-    // RewindBox (patch 0022): the commit in its own pool. It applies the removals of retired staging; on the submit thread, outside a local pool, what it
+-    //   autoreleases stayed alive until the submission ended (IPA 741: ~1.3 GB of retired staging, see rb_up_pieces)
+-    // RewindBox (patch 0072 / 0420 / 0717): only removals, under cap, within frame window while memory is not low: defer to coalesce kernel residency commits
+-    uint64_t rb_cur_f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed) + 1;
+-    uint64_t rb_age = (g_rb_res_rm_frame && rb_cur_f >= g_rb_res_rm_frame) ? (rb_cur_f - g_rb_res_rm_frame) : 999ull;
+-    if (g_res_dirty && rb_res_once_on() && rb_res_commit_skip(rb_up_res_on(), force, g_rb_res_add, rb_mem_low(), g_rb_res_rm_bytes, rb_age)) g_rb_res_putoff++;
+-    else if (g_res_dirty) { uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); @autoreleasepool { [g_res commit]; } g_res_dirty = 0; g_rs_commits++; uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; g_rs_commit_ns += dt;
+-        t_rb_res_ns += dt; if (g_rb_res_add) g_rb_res_c_add++; else g_rb_res_c_rm++; g_rb_res_add = 0; g_rb_res_rm_bytes = 0; g_rb_res_rm_frame = 0; }   // RewindBox (patch 0072)
+-    pthread_mutex_unlock(&g_res_mu);
+-    if (rb_up_res_on()) rb_up_res_commit_if_empty();
++    // RewindBox: lock-free clean fast-path avoids g_res_mu + g_rb_up_res_mu lock/unlock on every steady-state FI & GPU commit
++    const int up_on = rb_up_res_on();
++    if (!force && !atomic_load_explicit(&g_res_dirty, memory_order_acquire) &&
++        (!up_on || !atomic_load_explicit(&g_rb_up_res_dirty, memory_order_acquire))) return;
++    if (atomic_load_explicit(&g_res_dirty, memory_order_acquire)) {
++        pthread_mutex_lock(&g_res_mu);
++        // RewindBox (patch 0022): the commit in its own pool. It applies the removals of retired staging; on the submit thread, outside a local pool, what it
++        //   autoreleases stayed alive until the submission ended (IPA 741: ~1.3 GB of retired staging, see rb_up_pieces)
++        // RewindBox (patch 0072 / 0420 / 0717): only removals, under cap, within frame window while memory is not low: defer to coalesce kernel residency commits
++        int dirty = atomic_load_explicit(&g_res_dirty, memory_order_relaxed);
++        uint64_t rb_cur_f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed) + 1;
++        uint64_t rb_age = (g_rb_res_rm_frame && rb_cur_f >= g_rb_res_rm_frame) ? (rb_cur_f - g_rb_res_rm_frame) : 999ull;
++        if (dirty && rb_res_once_on() && rb_res_commit_skip(up_on, force, g_rb_res_add, rb_mem_low(), g_rb_res_rm_bytes, rb_age)) g_rb_res_putoff++;
++        else if (dirty) { uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); @autoreleasepool { [g_res commit]; } atomic_store_explicit(&g_res_dirty, 0, memory_order_release); g_rs_commits++; uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; g_rs_commit_ns += dt;
++            t_rb_res_ns += dt; if (g_rb_res_add) g_rb_res_c_add++; else g_rb_res_c_rm++; g_rb_res_add = 0; g_rb_res_rm_bytes = 0; g_rb_res_rm_frame = 0; }   // RewindBox (patch 0072)
++        pthread_mutex_unlock(&g_res_mu);
++    }
++    if (up_on) rb_up_res_commit_if_empty();
+ }
++static void res_commit(void) { res_commit_(0); }
+ // Since the last call: residency commits (count, time), additions by source line (count, MB; the four largest by bytes) and removals
+ void nvn_be_res_stats(char *out, size_t n) {
+     pthread_mutex_lock(&g_res_mu);
+@@ -33397,12 +33407,12 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
+     present_options();
+     if (g_present_aa || g_present_fx) {
+         pthread_mutex_lock(&g_pq_mu);
+-        while ((g_present_aa_slots[alloc_i] && g_present_aa_slots[alloc_i]->busy) || (g_present_fx_slots[alloc_i] && g_present_fx_slots[alloc_i]->busy)) RB_WAKE_CALL("present.wait", -1, pthread_cond_wait(&g_pq_cv, &g_pq_mu));
++        while ((g_present_aa_slots[alloc_i] && g_present_aa_slots[alloc_i]->busy) || (g_present_fx_slots[alloc_i] && g_present_fx_slots[alloc_i]->busy)) RB_WAKE_CALL("present.wait", -1, pq_cond_wait_locked());
+         pthread_mutex_unlock(&g_pq_mu);
+     }
+     if (g_present_alloc_fence[alloc_i]) {
+         DM_BLOCK_BEGIN(); pthread_mutex_lock(&g_pq_mu);
+-        while (g_present_slot_done[alloc_i] < g_present_alloc_fence[alloc_i]) RB_WAKE_CALL("present.wait", -1, pthread_cond_wait(&g_pq_cv, &g_pq_mu));
++        while (g_present_slot_done[alloc_i] < g_present_alloc_fence[alloc_i]) RB_WAKE_CALL("present.wait", -1, pq_cond_wait_locked());
+         pthread_mutex_unlock(&g_pq_mu); DM_BLOCK_END();
+     }
+     id<MTL4CommandBuffer> cb = nil; id<MTLCommandBuffer> cb3 = nil;
+@@ -33465,7 +33475,7 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
+     fb_add(o, ^(id<MTL4CommitFeedback> f) {
+         if (f.error && !mtl_gpu_cb_error(f.error, "present", ticket)) MLOG("【红】 display command buffer error: %s", f.error.description.UTF8String);
+         if (readback) readback(f);
+-        pthread_mutex_lock(&g_pq_mu); g_present_slot_done[alloc_i] = ticket; if (aa) aa->busy = NO; if (fxs) fxs->busy = NO; rb_present_complete(ticket); g_pq_inflight--; RB_WAKE_CALL("present.broadcast", -2, pthread_cond_broadcast(&g_pq_cv)); pthread_mutex_unlock(&g_pq_mu);
++        pthread_mutex_lock(&g_pq_mu); g_present_slot_done[alloc_i] = ticket; if (aa) aa->busy = NO; if (fxs) fxs->busy = NO; rb_present_complete(ticket); g_pq_inflight--; if (g_pq_waiters > 0) RB_WAKE_CALL("present.broadcast", -2, pthread_cond_broadcast(&g_pq_cv)); pthread_mutex_unlock(&g_pq_mu);
+     });
+     // Metal 3 checks the halt gate in its commit wrapper. Metal 4 must
+     // check before publishing ownership or queuing any drawable work.
+@@ -33844,7 +33854,7 @@ static void *link_main(void *arg) {   // Display link thread: started when switc
+     s2a_qos_set_self(S2A_QOS_PRESENT);
+     @autoreleasepool {
+     CAMetalLayer *layer = (__bridge CAMetalLayer *)front_metal_layer();
+-    pthread_mutex_lock(&g_pq_mu); g_link_owns_layer = 1; while (link_layer_busy()) RB_WAKE_CALL("present.wait", -1, pthread_cond_wait(&g_pq_cv, &g_pq_mu)); pthread_mutex_unlock(&g_pq_mu);   // RewindBox (patch 0345): and an interpolation job still presenting (nvn_present_fi.inc)   // Wait for the present thread to finish handing over the frame it holds
++    pthread_mutex_lock(&g_pq_mu); g_link_owns_layer = 1; while (link_layer_busy()) RB_WAKE_CALL("present.wait", -1, pq_cond_wait_locked()); pthread_mutex_unlock(&g_pq_mu);   // RewindBox (patch 0345): and an interpolation job still presenting (nvn_present_fi.inc)   // Wait for the present thread to finish handing over the frame it holds
+     NvMetalDisplayLinkDelegate *delegate = [NvMetalDisplayLinkDelegate new];
+     CAMetalDisplayLink *link = [[CAMetalDisplayLink alloc] initWithMetalLayer:layer];
+     pthread_mutex_lock(&g_pq_mu);
+@@ -34031,7 +34041,7 @@ static void present_drop_for_suspend(void) {
+     for (uint64_t k=first;k<=end;k++) { present_store(k,-1); rb_present_complete(k); }
+     if (g_link_owns_layer) g_link_dropped+=end+1-first;
+     while (g_rb_present_encoding || g_pq_inflight)
+-        RB_WAKE_CALL("present.wait",-1,pthread_cond_wait(&g_pq_cv,&g_pq_mu));
++        RB_WAKE_CALL("present.wait",-1,pq_cond_wait_locked());
+     pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu);
+ }
+ static void *present_main(void *arg) {
+@@ -34116,7 +34126,7 @@ static uint64_t present_enqueue(const tex_t *t, double period, const int crop[4]
+         DM_BLOCK_BEGIN();
+         pthread_mutex_lock(&g_pq_mu);
+         while (g_pq_in - g_pq_done >= PQ && !atomic_load(&g_present_discard))
+-            RB_WAKE_CALL("present.wait", -1, pthread_cond_wait(&g_pq_cv, &g_pq_mu));
++            RB_WAKE_CALL("present.wait", -1, pq_cond_wait_locked());
+         pthread_mutex_unlock(&g_pq_mu);
+         DM_BLOCK_END();
+         // Another producer may have claimed the available entry during DM_BLOCK_END.
+@@ -34140,21 +34150,21 @@ static uint64_t present_enqueue(const tex_t *t, double period, const int crop[4]
+ void nvn_be_present_wait(uint64_t tk) {
+     pthread_mutex_lock(&g_pq_mu);
+     // S2Arm: a full-window grab of this ticket or an earlier one still copying reads the texture being handed back (grab_present); wait for the copy (GPU time, under a millisecond)
+-    while (g_grab_tk && g_grab_tk <= tk) RB_WAKE_CALL("present.wait", -1, pthread_cond_wait(&g_pq_cv, &g_pq_mu));
++    while (g_grab_tk && g_grab_tk <= tk) RB_WAKE_CALL("present.wait", -1, pq_cond_wait_locked());
+     int blk = g_pq_done < tk; if (blk) { pthread_mutex_unlock(&g_pq_mu); DM_BLOCK_BEGIN(); pthread_mutex_lock(&g_pq_mu); }
+     while (g_pq_done < tk) {
+-        if (!g_link_owns_layer) { RB_WAKE_CALL("present.wait", -1, pthread_cond_wait(&g_pq_cv, &g_pq_mu)); continue; }
+-        if (g_pq_read >= tk) { RB_WAKE_CALL("present.wait", -1, pthread_cond_wait(&g_pq_cv, &g_pq_mu)); continue; }   // This one has already been taken by the display link and is being presented: wait for it to be handed to the GPU (the GPU completion callback will wake us)
++        if (!g_link_owns_layer) { RB_WAKE_CALL("present.wait", -1, pq_cond_wait_locked()); continue; }
++        if (g_pq_read >= tk) { RB_WAKE_CALL("present.wait", -1, pq_cond_wait_locked()); continue; }   // This one has already been taken by the display link and is being presented: wait for it to be handed to the GPU (the GPU completion callback will wake us)
+         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += (long)STALL_NS; if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+         // Already determined to be in a stall (when the display link comes back the callback first clears g_stall_t0, then records the display-link tick time): no longer wait 100 ms in vain every frame, drop directly, and the game proceeds by its own display-link wait timeout (about two ticks)
+-        if (!g_stall_t0 && (RB_WAKE_CALL("present.timed", s2a_rb_wake_absolute(&ts), pthread_cond_timedwait(&g_pq_cv, &g_pq_mu, &ts)) != ETIMEDOUT || g_pq_done >= tk)) continue;
++        if (!g_stall_t0 && (RB_WAKE_CALL("present.timed", s2a_rb_wake_absolute(&ts), pq_cond_timedwait_locked(&ts)) != ETIMEDOUT || g_pq_done >= tk)) continue;
+         uint64_t now = now_ns(), last = __atomic_load_n(&g_link_tick_ns, __ATOMIC_RELAXED);
+         if (g_pq_read >= tk) continue;
+-        if (now - last < STALL_NS) { RB_WAKE_CALL("present.timed", s2a_rb_wake_absolute(&ts), pthread_cond_timedwait(&g_pq_cv, &g_pq_mu, &ts)); continue; }   // The display link is still running, it is just not this one's turn yet: keep waiting (bounded, no busy spinning)
++        if (now - last < STALL_NS) { RB_WAKE_CALL("present.timed", s2a_rb_wake_absolute(&ts), pq_cond_timedwait_locked(&ts)); continue; }   // The display link is still running, it is just not this one's turn yet: keep waiting (bounded, no busy spinning)
+         uint64_t n = tk - g_pq_read;
+         for (uint64_t k = g_pq_read + 1; k <= tk; k++) present_store(k, -1);
+         g_link_dropped += n; g_pq_read = tk;
+-        while (g_pq_inflight || g_rb_present_encoding) RB_WAKE_CALL("present.wait", -1, pthread_cond_wait(&g_pq_cv, &g_pq_mu));
++        while (g_pq_inflight || g_rb_present_encoding) RB_WAKE_CALL("present.wait", -1, pq_cond_wait_locked());
+         for (uint64_t k=g_pq_done+1;k<=tk;k++) rb_present_complete(k);
+         RB_WAKE_CALL("present.broadcast", -2, pthread_cond_broadcast(&g_pq_cv));
+         if (!g_stall_t0) { g_stall_t0 = last ? last : now; g_stall_drop = 0; g_stall_red = 0; g_stall_logged = 0; g_stall_n++; }
+@@ -34212,7 +34222,7 @@ void nvn_be_present_wait_taken(double period) {
+     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); uint64_t ns = (uint64_t)ts.tv_nsec + (uint64_t)(2 * period * 1e9);
+     ts.tv_sec += (time_t)(ns / 1000000000ull); ts.tv_nsec = (long)(ns % 1000000000ull);
+     pthread_mutex_unlock(&g_pq_mu); DM_BLOCK_BEGIN(); pthread_mutex_lock(&g_pq_mu);
+-    while (g_link_owns_layer && g_pq_read < tk && !g_stall_t0 && !atomic_load(&g_present_discard)) if (RB_WAKE_CALL("present.timed", s2a_rb_wake_absolute(&ts), pthread_cond_timedwait(&g_pq_cv, &g_pq_mu, &ts)) == ETIMEDOUT) break;
++    while (g_link_owns_layer && g_pq_read < tk && !g_stall_t0 && !atomic_load(&g_present_discard)) if (RB_WAKE_CALL("present.timed", s2a_rb_wake_absolute(&ts), pq_cond_timedwait_locked(&ts)) == ETIMEDOUT) break;
+     pthread_mutex_unlock(&g_pq_mu); DM_BLOCK_END();
+ }
+ // RewindBox (patch 0068): a fixed GPU speed probe for the 300-frame timing line (hle_nvn.c tsummary, the game's present thread). In the IPA 765 test the GPU took 2.3-2.5 times as long
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index f1f1e0c..25aa7a1 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -65,7 +65,7 @@ static int g_link_owns_layer, g_classic_busy;   // 暂定定义：同 nvn_mtl.m
+ static int g_fi_inflight;                       // 已派出、两张画布还没交完的补帧任务数
+ static int link_layer_busy(void) { return g_classic_busy || g_fi_inflight; }   // 显示链还不能挂图层
+ static int fi_may_take_drawable(void) { return !g_link_owns_layer; }           // 补帧任务这时能不能 nextDrawable
+-static void fi_inflight_add(int d) { pthread_mutex_lock(&g_pq_mu); g_fi_inflight += d; if (d < 0) RB_WAKE_CALL("present.signal", -2, pthread_cond_broadcast(&g_pq_cv)); pthread_mutex_unlock(&g_pq_mu); }
++static void fi_inflight_add(int d) { pthread_mutex_lock(&g_pq_mu); g_fi_inflight += d; if (d < 0 && !g_fi_inflight && (g_link_owns_layer || g_pq_waiters > 0)) RB_WAKE_CALL("present.signal", -2, pthread_cond_broadcast(&g_pq_cv)); pthread_mutex_unlock(&g_pq_mu); }
+ #ifndef FI_NOW_NS
+ #define FI_NOW_NS() now_ns()
+ #endif
+@@ -743,7 +743,7 @@ static void fi_finish_read_locked(uint64_t ticket, int slot) {
+ static void fi_skip_read(uint64_t ticket, int slot) {
+     pthread_mutex_lock(&g_pq_mu);
+     fi_finish_read_locked(ticket, slot);
+-    RB_WAKE_CALL("present.signal", -2, pthread_cond_broadcast(&g_pq_cv));
++    if (g_pq_waiters > 0) RB_WAKE_CALL("present.signal", -2, pthread_cond_broadcast(&g_pq_cv));
+     pthread_mutex_unlock(&g_pq_mu);
+ }
+ // 在命令槽 s 上编码并提交（dr 非空 = 这次画进画布）。after 在 GPU 做完的回调里调。槽的分配器要等它上一次提交做完才能重用
+@@ -781,7 +781,7 @@ static int fi_commit(NvPresentFI *f, uint64_t ticket, int s, id<CAMetalDrawable>
+                                 pthread_mutex_lock(&g_pq_mu);
+                                 fi_finish_read_locked(ticket, s);
+                                 g_pq_inflight--;
+-                                RB_WAKE_CALL("present.signal", -2, pthread_cond_broadcast(&g_pq_cv));
++                                if (g_pq_waiters > 0) RB_WAKE_CALL("present.signal", -2, pthread_cond_broadcast(&g_pq_cv));
+                                 pthread_mutex_unlock(&g_pq_mu); });
+     pthread_mutex_lock(&g_pq_mu); g_pq_inflight++; pthread_mutex_unlock(&g_pq_mu);
+     if (dr) [rb_present_queue() waitForDrawable:dr];
+@@ -790,7 +790,7 @@ static int fi_commit(NvPresentFI *f, uint64_t ticket, int s, id<CAMetalDrawable>
+     pthread_mutex_unlock(&g_fi_enc_mu);
+     return 1;
+ }
+-static void fi_ticket_done(uint64_t ticket) { pthread_mutex_lock(&g_pq_mu); rb_present_complete(ticket); RB_WAKE_CALL("present.signal", -2, pthread_cond_broadcast(&g_pq_cv)); pthread_mutex_unlock(&g_pq_mu); }
++static void fi_ticket_done(uint64_t ticket) { pthread_mutex_lock(&g_pq_mu); rb_present_complete(ticket); if (g_pq_waiters > 0) RB_WAKE_CALL("present.signal", -2, pthread_cond_broadcast(&g_pq_cv)); pthread_mutex_unlock(&g_pq_mu); }
+ // RewindBox (0533): account for both FI drawable requests in the existing
+ // cumulative presentation counter, including nil results and blocked requests.
+ static id<CAMetalDrawable> rb_fi_next_drawable(CAMetalLayer *layer) {

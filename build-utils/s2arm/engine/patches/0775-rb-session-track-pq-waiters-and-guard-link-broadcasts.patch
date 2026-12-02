@@ -1,0 +1,71 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 0da1ebf..1929233 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -33751,7 +33751,7 @@ static void rb_release_link_rt(uint64_t now) {
+     }
+     g_pq_read = ticket; g_rb_present_encoding++;
+     if (ticket > first) { g_link_dropped += ticket - first; for (uint64_t k = first; k < ticket; k++) { present_store(k, -1); rb_present_complete(k); } }   // Old frames merged and dropped are recorded as "not presented", so the present statistics honestly count them as dropped frames
+-    RB_WAKE_CALL("present.broadcast", -2, pthread_cond_broadcast(&g_pq_cv));
++    if (g_pq_waiters > 0) RB_WAKE_CALL("present.broadcast", -2, pthread_cond_broadcast(&g_pq_cv));
+     pthread_mutex_unlock(&g_pq_mu);
+     int submitted;
+     t_rb_render_fence=it.render_fence;
+@@ -33760,7 +33760,11 @@ static void rb_release_link_rt(uint64_t now) {
+     t_rb_fb30_frame = it.fb30;   // RewindBox (patch 0349)
+     t_rb_present_tin = it.t_in;   // RewindBox (patch 0675)
+     @autoreleasepool { submitted = present_now(&it.t, it.period, it.frame, ticket, it.crop, drawable, update.targetPresentationTimestamp, slot, rb_pt_from_ticket(&it)); }
+-    pthread_mutex_lock(&g_pq_mu); g_rb_present_encoding--; pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu);
++    pthread_mutex_lock(&g_pq_mu);
++    g_rb_present_encoding--;
++    if (!submitted) rb_present_complete(ticket);
++    if (g_pq_waiters > 0) RB_WAKE_CALL("present.broadcast", -2, pthread_cond_broadcast(&g_pq_cv));
++    pthread_mutex_unlock(&g_pq_mu);
+     if (exact_hz) {
+         if (submitted) {
+             _window.submitted++;
+@@ -33768,12 +33772,6 @@ static void rb_release_link_rt(uint64_t now) {
+         } else _window.failed++;
+     }
+     g_link_hold_until = rb_link_hold_deadline(submitted, update.targetPresentationTimestamp, it.display_hold);
+-    if (!submitted) {
+-        pthread_mutex_lock(&g_pq_mu);
+-        rb_present_complete(ticket);
+-        RB_WAKE_CALL("present.broadcast", -2, pthread_cond_broadcast(&g_pq_cv));
+-        pthread_mutex_unlock(&g_pq_mu);
+-    }
+ }
+ @end
+ 
+@@ -34064,13 +34062,11 @@ static void *present_main(void *arg) {
+         t_rb_present_tin = it.t_in;   // RewindBox (patch 0675)
+         @autoreleasepool { submitted = present_now(&it.t, it.period, it.frame, ticket, it.crop, nil, 0, (int)(ticket % 3), rb_pt_from_ticket(&it)); }
+         thr_lv_take(lv1); thr_lv_add(1, lv0, lv1);
+-        pthread_mutex_lock(&g_pq_mu); g_classic_busy = 0; g_rb_present_encoding--; RB_WAKE_CALL("present.broadcast", -2, pthread_cond_broadcast(&g_pq_cv)); pthread_mutex_unlock(&g_pq_mu);
+-        if (!submitted) {
+-            pthread_mutex_lock(&g_pq_mu);
+-            rb_present_complete(ticket);
+-            RB_WAKE_CALL("present.broadcast", -2, pthread_cond_broadcast(&g_pq_cv));
+-            pthread_mutex_unlock(&g_pq_mu);
+-        }
++        pthread_mutex_lock(&g_pq_mu);
++        g_classic_busy = 0; g_rb_present_encoding--;
++        if (!submitted) rb_present_complete(ticket);
++        if (g_pq_waiters > 0) RB_WAKE_CALL("present.broadcast", -2, pthread_cond_broadcast(&g_pq_cv));
++        pthread_mutex_unlock(&g_pq_mu);
+     }
+     return NULL;
+ }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index c0c1ced..90b61d9 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -39,7 +39,7 @@ int nvn_be_present_shutdown(void) {
+     pthread_mutex_lock(&g_pq_mu);
+     while (g_link_started || g_classic_busy || g_pq_inflight || g_rb_present_encoding) {
+         link_stop_locked();
+-        if (RB_WAKE_CALL("session.timed", s2a_rb_wake_absolute(&dl), pthread_cond_timedwait(&g_pq_cv, &g_pq_mu, &dl)) == ETIMEDOUT) {
++        if (RB_WAKE_CALL("session.timed", s2a_rb_wake_absolute(&dl), pq_cond_timedwait_locked(&dl)) == ETIMEDOUT) {
+             pthread_mutex_unlock(&g_pq_mu); MLOG("【红】重启：上屏线程/完成回调未排空"); return -ETIMEDOUT;
+         }
+     }

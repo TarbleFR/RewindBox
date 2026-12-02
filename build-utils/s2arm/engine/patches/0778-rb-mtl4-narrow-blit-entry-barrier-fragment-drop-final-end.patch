@@ -1,0 +1,97 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 17e68b7..1a0d501 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2536,6 +2536,11 @@ static inline MTL4VisibilityOptions rb_res_vis(void) { return MTL4VisibilityOpti
+ static inline void enc_full_barrier_begin(id e) {
+     [(id<MTL4CommandEncoder>)e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:rb_res_vis()];   // RewindBox (patch 0028): rb_res_vis, Device without a placement heap
+ }
++// Fullscreen blit/present vertex shaders use vertex_id only (zero GPU memory reads):
++// narrowing the consumer barrier to MTLStageFragment lets A18 Pro overlap vertex/tiler setup.
++static inline void enc_frag_barrier_begin(id e) {
++    [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageFragment visibilityOptions:rb_res_vis()];
++}
+ static inline void enc_full_barrier_end(id e) {
+     [(id<MTL4CommandEncoder>)e barrierAfterStages:MTLStageAll beforeQueueStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice];
+ }
+@@ -33131,7 +33136,7 @@ static int present_blit(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTextu
+     [en endEncoding];
+     return 1;
+ }
+-static int present_blit_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst, const int crop[4], id<MTLBuffer> uvBuffer, id table, BOOL flip) {
++static int present_blit_m4_ex(id cb, id<MTLTexture> src, id<MTLTexture> dst, const int crop[4], id<MTLBuffer> uvBuffer, id table, BOOL flip, BOOL publish_end) {
+     NSUInteger cx = 0, cy = 0, cw = src.width, ch = src.height;
+     if (crop && (crop[2] || crop[3])) {
+         if (crop[0] < 0 || crop[1] < 0 || crop[2] <= 0 || crop[3] <= 0 ||
+@@ -33151,7 +33156,7 @@ static int present_blit_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MTLT
+     rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+     id<MTL4RenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
+     if (!en) { MLOG("【红】 failed to create the M4 present render encoder"); return 0; }
+-    enc_full_barrier_begin(en);
++    enc_frag_barrier_begin(en);
+     enc_r_table(en, table, MTLRenderStageFragment);
+     tab_tex(table, present_raw_src(src), 0);
+     tab_samp(table, g_blit_samp, 0);
+@@ -33162,9 +33167,12 @@ static int present_blit_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MTLT
+     tab_buf(table, uvBuffer, 0, 0);
+     [en setViewport:vp]; [en setRenderPipelineState:g_blit_pso];
+     [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+-    enc_end_on(en, YES);
++    enc_end_on(en, publish_end);
+     return 1;
+ }
++static int present_blit_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst, const int crop[4], id<MTLBuffer> uvBuffer, id table, BOOL flip) {
++    return present_blit_m4_ex(cb, src, dst, crop, uvBuffer, table, flip, YES);
++}
+ #include "nvn_present_fx.inc"
+ #include "nvn_dlss.inc"   // NVN2 EvaluateDlss → MetalFX temporal upscale
+ #include "nvn_tensor.inc"   // Switch 2 tensor-core upscaling networks (HMMA compute) → MetalFX spatial upscale stand-in
+@@ -33200,7 +33208,7 @@ static int present_encode_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MT
+     present_options();
+     BOOL flip = atomic_load_explicit(&g_origin_ll, memory_order_relaxed) != 0;
+     NvPresentFX *fx = present_fx_for(slot, src, dst, crop, YES);
+-    if (!g_present_aa && !fx) return present_blit_m4(cb, src, dst, crop, g_present_uv[slot], g_present_args, flip);
++    if (!g_present_aa && !fx) return present_blit_m4_ex(cb, src, dst, crop, g_present_uv[slot], g_present_args, flip, NO);
+     id<MTLTexture> out;
+     if (g_present_aa) {
+         NvPresentAA *s = present_aa_prepare(slot, src, crop);
+@@ -33219,7 +33227,7 @@ static int present_encode_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MT
+         present_fx_encode(cb, fx, out);
+         out = fx->output;
+     }
+-    return present_blit_m4(cb, out, dst, NULL, g_present_uv[slot], g_present_args, NO);
++    return present_blit_m4_ex(cb, out, dst, NULL, g_present_uv[slot], g_present_args, NO, NO);
+ }
+ static double g_link_it_tin;   // Enqueue time of the frame the display-link callback is presenting (read and written only on the display-link thread)
+ #if !TARGET_OS_SIMULATOR
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index f41e847..2f56843 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -723,7 +723,7 @@ static int fi_pass(id cb, id<MTLRenderPipelineState> pso, id table, id<MTLBuffer
+     id rp = pass_desc(); MTLRenderPassColorAttachmentDescriptor *ca = [rp colorAttachments][0];
+     ca.texture = dst; ca.loadAction = full ? MTLLoadActionDontCare : MTLLoadActionClear; ca.storeAction = MTLStoreActionStore; ca.clearColor = MTLClearColorMake(0, 0, 0, 1);
+     id en = m4_render_on(cb, rp); if (!en) return 0;
+-    enc_full_barrier_begin(en);
++    enc_frag_barrier_begin(en);
+     enc_r_table(en, table, MTLRenderStageFragment);
+     tab_tex(table, present_raw_src(t0), 0); if (t1) tab_tex(table, t1, 1);
+     tab_samp(table, g_blit_samp, 0);
+@@ -876,7 +876,7 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+             }
+             if (ts_on) rb_fi_ts(cb, f, 3);
+             if (!dm) return 1;
+-            if (dup) return present_blit_m4(cb, src, dm.texture, crop, f->uv[2], f->tab[2], flip);
++            if (dup) return present_blit_m4_ex(cb, src, dm.texture, crop, f->uv[2], f->tab[2], flip, NO);
+             int cut_check = use_fx && fi_mv_mode() && f->mvFlag;   // 切镜头时 GPU 上改画这一帧的输入图
+             const int drawn = fi_pass(cb, cut_check ? f->psoMid : f->psoCopy, f->tab[2], f->uv[2], mid, cut_check ? f->in_tex[k] : nil, dm.texture, NULL, NO, vw, vh, NO);
+             if (ts_on && drawn) rb_fi_ts(cb, f, 4);   // RewindBox (patch 0706)
+@@ -943,7 +943,7 @@ static void fi_job(NvPresentFI *f, CAMetalLayer *layer, id<MTLTexture> src, fi_c
+     if (fgp && fgp->gen) half = fgp->r_after;   // RewindBox (patch 0675): whole refreshes of the grid for the generated frame, never more than the native frame has
+     id<CAMetalDrawable> dr = !mtl_gpu_halted() ? rb_fi_next_drawable(layer) : nil;
+     if (dr && fi_commit(f, ticket, 2, dr, ^int(id cb) {
+-            return present_blit_m4(cb, src, dr.texture, crop, f->uv[3], f->tab[3], flip); }, nil)) {
++            return present_blit_m4_ex(cb, src, dr.texture, crop, f->uv[3], f->tab[3], flip, NO); }, nil)) {
+ #if !TARGET_OS_SIMULATOR
+         present_note(dr, ticket);
+ #if S2A_RB_COMPILE_FI_STATS == 1
