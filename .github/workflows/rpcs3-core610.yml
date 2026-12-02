@@ -21,6 +21,7 @@
 # Core compile request: Core 948 (core-build.json build 948, canonical patch 9fea3158), request 1 (Core 947 request 1, compiled by run 44099378298 and pinned, plus no-op PUTLLC keeps reservations for God of War III; no codegen input changes)
 # Core compile request: Core 949 (core-build.json build 949, canonical patch b31d3504), request 1 (Core 948 request 1, compiled by run 44186662104 and pinned, plus imports that count the purgeable space iOS frees on demand; no codegen input changes)
 # Core compile request: Core 949 (core-build.json build 949, canonical patch b31d3504), request 2 (request 1, run 46721902233, stopped before compiling: the MoltenVK dependency artifacts had expired; now the rebuilt dependency run 46723212048)
+# Core compile request: Core 950 (core-build.json build 950, canonical patch e5d50e5b), request 1 (Core 949 request 2, compiled by run 46725937739 and pinned, plus the 10-axis AutoResearch optimization lot: Vulkan depth-feedback WAR/clear safety, scoped texture validation/predictor gate, adaptive stale-texture sweep, recyclable image pool, background/periodic atomic pipeline cache checkpoint, PPU wait floor/waiting-suspend/lock fences, SPU/JIT/GTA V title lever tuning; no codegen input changes)
 name: RPCS3 Core
 # run-name is evaluated before any job and cannot read the spec; the build
 # number is in the step names, the artifact names and the identity type.
