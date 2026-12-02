@@ -69,6 +69,10 @@ static std::map<std::string, std::string> g_vars;
 // Defaults the core declares (SET_VARIABLES: first value; SET_CORE_OPTIONS(_V2): default_value),
 // returned for every key not set with --opt, as a frontend does (RewindBox: LibretroCoreOptions).
 static std::map<std::string, std::string> g_defaults;
+// --opt-at F key=value: the option changes before frame F (GET_VARIABLE_UPDATE then reports it once).
+struct OptAt { uint32_t frame; std::string key, value; };
+static std::vector<OptAt> g_opt_at;
+static bool g_vars_updated;
 static std::string g_sysdir, g_savedir, g_outdir;
 static FILE* g_corelog;
 static std::set<unsigned> g_dump;
@@ -1526,7 +1530,8 @@ static bool env_cb(unsigned cmd, void* data) {
         return true;
     }
     case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
-        *(bool*)data = false;
+        *(bool*)data = g_vars_updated;
+        g_vars_updated = false;
         return true;
     case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
         return true;
@@ -1730,6 +1735,11 @@ int main(int argc, char** argv) {
                 if (q > p) g_direct_formats.insert(atoi(s.substr(p, q - p).c_str()));
                 p = q + 1;
             }
+        } else if (a == "--opt-at" && i + 2 < argc) {
+            const uint32_t at = atoi(argv[++i]);
+            std::string kv = argv[++i];
+            const size_t eq = kv.find('=');
+            if (eq != std::string::npos) g_opt_at.push_back(OptAt{at, kv.substr(0, eq), kv.substr(eq + 1)});
         } else if (a == "--copy-formats" && i + 1 < argc) {
             g_copy_formats.clear();
             std::string s = argv[++i];
@@ -1804,6 +1814,11 @@ int main(int argc, char** argv) {
         g_frame = f;
         g_sync_index = f & 1;
         g_have_image = false;
+        for (const auto& o : g_opt_at)
+            if (o.frame == f) {
+                g_vars[o.key] = o.value;
+                g_vars_updated = true;
+            }
         Work before;
         {
             std::lock_guard lk{g_mu};
