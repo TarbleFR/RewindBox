@@ -1072,7 +1072,7 @@ index 66f58f9..dfe3b79 100644
  }
 -
 diff --git a/runtime/src/thread.c b/runtime/src/thread.c
-index d5aaeec..0591d06 100644
+index d5aaeec..3bdbbcf 100644
 --- a/runtime/src/thread.c
 +++ b/runtime/src/thread.c
 @@ -484,14 +484,14 @@ static uint32_t gw_spin_max(void) {
@@ -1093,7 +1093,15 @@ index d5aaeec..0591d06 100644
      }
      return cur;
  }
-@@ -728,7 +728,7 @@ static int64_t block_u(thr_t *t, int kind, int64_t ns, int *unlocked) {
+@@ -703,6 +703,7 @@ static void cvl_note(uint64_t key, uint64_t sig_id, int woken, int left) {   //
+ static double mach_ms(uint64_t d) { return (double)thread_clock_ns(d) / 1e6; }
+ // RewindBox (patch 0074): block_u = block that, with unlocked non-NULL, may return without G (*unlocked = 1) after an untimed wait on t->woke; the caller then must not
+ //   release G. Only for callers that need nothing more under G after the wait (0x1A, 0x1C, 0x34); block() keeps "returns with G held" for the others (0x18 loops under G)
++static _Atomic int g_yb_hot;   // RewindBox (patch 0087/0713/0728): defined here so block_u (Apple) and rb_yield_hot both read/update it without G
+ static int64_t block_u(thr_t *t, int kind, int64_t ns, int *unlocked) {
+     (void)unlocked;   // unused where the word wait below is compiled out (non-Apple, the Darwin protocol adapter)
+     if (atomic_load(&g_session_stop)) { rb_sync_waiter_leave(&g_rb_sync, &t->sync_bkt_kind, &t->sync_bkt_idx); return R_CANCELLED; }
+@@ -728,7 +729,7 @@ static int64_t block_u(thr_t *t, int kind, int64_t ns, int *unlocked) {
          uint32_t bud = 0, mx = kind == 1 || kind == 3 ? gw_spin_max() : 0; int probe = 0;
          int adapt_spin = mx && rb_adapt_spin_on();
          if (adapt_spin) {
@@ -1102,7 +1110,16 @@ index d5aaeec..0591d06 100644
              if (!bud) rb_guest_spin_skipped(&t->rb_gspin);
          } else if (mx) { if (!t->sp_init) { t->sp_init = 1; t->sp_bud = mx; }
              bud = t->sp_bud > mx ? mx : t->sp_bud;
-@@ -2499,9 +2499,7 @@ static int rb_hot_poll_lr_on(void) {
+@@ -2431,7 +2432,7 @@ static void sleep_hist(int64_t ns) { atomic_fetch_add_explicit(&g_sl_hist[ns < 1
+ __attribute__((weak)) int dm_thermal_now(void) { return -1; }   // strong in ios/app.m and runtime/src/host_main.c; the same weak default as fps.c and qladder_host.c (-1 without them)
+ // 弱链接[host]：nvn_rb_submit_rt_idle_check（RewindBox (patch 0639): graphics/nvn hle_nvn.c, absent from a host built with the native layer alone and from the unit tests）
+ extern void nvn_rb_submit_rt_idle_check(void) __attribute__((weak_import));
+-static _Atomic int g_yb_hot; static _Atomic uint64_t g_yb_hot_at, g_yb_hot_sleeps;
++static _Atomic uint64_t g_yb_hot_at, g_yb_hot_sleeps;
+ static int rb_yield_hot(uint64_t now) {
+     static _Atomic int setting = -1;
+     int on = atomic_load_explicit(&setting, memory_order_relaxed);
+@@ -2499,9 +2500,7 @@ static int rb_hot_poll_lr_on(void) {
      return v;
  }
  static _Atomic int g_rb_hot_sleep_poll = -1;
@@ -1112,7 +1129,7 @@ index d5aaeec..0591d06 100644
  static int rb_hot_sleep_poll_on(void) {
      int v = atomic_load_explicit(&g_rb_hot_sleep_poll, memory_order_relaxed);
      if (v < 0) { const char *e = getenv("S2A_RB_HOT_SLEEP_POLL"); v = rb_hot_poll_on() && !(e && !strcmp(e, "0")); atomic_store_explicit(&g_rb_hot_sleep_poll, v, memory_order_relaxed); }
-@@ -2853,9 +2851,10 @@ void s2a_yield_stat_log(const char *when) {
+@@ -2853,9 +2852,10 @@ void s2a_yield_stat_log(const char *when) {
          LOG("RewindBox (patch 0095): yields [%s]: %llu repeated worker polls backed off before 250 µs",
              when, (unsigned long long)atomic_load_explicit(&g_yb_worker_early, memory_order_relaxed));
      if (rb_hot_poll_on())
@@ -1124,7 +1141,7 @@ index d5aaeec..0591d06 100644
              (unsigned long long)atomic_load_explicit(&g_rb_hot_poll_spins, memory_order_relaxed));
  }
  // RewindBox (patch 0673): the runtime's own timer sources as one line, [rb-timers], printed with the power line every 300 frames (dm_yield_top below), and
-@@ -4186,6 +4185,8 @@ int s2a_thread_session_reset(void) {
+@@ -4186,6 +4186,8 @@ int s2a_thread_session_reset(void) {
      memset(g_cw, 0, sizeof g_cw); g_ncw = 0;
      pthread_mutex_unlock(&g_cmu);
      rb_yield_event_reset();
