@@ -1,0 +1,40 @@
+From 50ba69422c5c7e384ad18380ca3c9242d239d315 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 22:44:25 +0000
+Subject: [PATCH] nvn_mtl: forward-declare rb_mem_low_fast for res_commit_
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index f6be69f..82697a7 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -824,6 +824,7 @@ static void res_check(id r, const char *what, int reg) {
+              t ? [NSString stringWithFormat:@" format %lu %lux%lu type %lu usage %#lx", (unsigned long)t.pixelFormat, (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.textureType, (unsigned long)t.usage].UTF8String : ""); }
+ }
+ static int rb_mem_low(void);
++static int rb_mem_low_fast(uint64_t f);
+ static int rb_cached_thermal(void);
+ static int rb_uma_soft_now(void);
+ #include "rb_up_residency.h"
+@@ -896,7 +897,7 @@ static void res_commit_(int force) {   // RewindBox (patch 0072/0717/0729): forc
+         uint64_t rb_cur_f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed) + 1;
+         uint64_t rb_age = (g_rb_res_rm_frame && rb_cur_f >= g_rb_res_rm_frame) ? (rb_cur_f - g_rb_res_rm_frame) : 999ull;
+         if (dirty && rb_res_once_on() && !force && !g_rb_res_add &&
+-            rb_res_commit_skip(up_on, 0, 0, (rb_cur_f - 1) < atomic_load_explicit(&g_rb_low_until, memory_order_relaxed), g_rb_res_rm_bytes, rb_age)) g_rb_res_putoff++;
++            rb_res_commit_skip(up_on, 0, 0, rb_mem_low_fast(rb_cur_f - 1), g_rb_res_rm_bytes, rb_age)) g_rb_res_putoff++;
+         else if (dirty) { uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); @autoreleasepool { [g_res commit]; } atomic_store_explicit(&g_res_dirty, 0, memory_order_release); g_rs_commits++; uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; g_rs_commit_ns += dt;
+             t_rb_res_ns += dt; if (g_rb_res_add) g_rb_res_c_add++; else g_rb_res_c_rm++; g_rb_res_add = 0; g_rb_res_rm_bytes = 0; g_rb_res_rm_frame = 0; }   // RewindBox (patch 0072)
+         pthread_mutex_unlock(&g_res_mu);
+@@ -6265,6 +6266,9 @@ static int rb_mem_low(void) {
+ #endif
+     return f < atomic_load(&g_rb_low_until);
+ }
++static int rb_mem_low_fast(uint64_t f) {
++    return f < atomic_load_explicit(&g_rb_low_until, memory_order_relaxed);
++}
+ // RewindBox (patch 0071): shared textures a resize lets go wait to be taken back. IPA 765 (Mario Kart World on an iPhone, race): the game holds its dynamic resolution at its
+ //   1248x700 floor and moves it by 4-pixel steps up to 1276x716; the scene size changed in 1,160 of 2,921 race frames, 651 frames made 17 shared textures or more (13,944 in the
+ //   race, about as many evicted over their storage), and the residency set took 1,276 to 2,021 textures (1.6 to 2.6 GB) a window of 300 frames at tex_init_fill: each size's
