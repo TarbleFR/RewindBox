@@ -217,6 +217,7 @@ static uint64_t g_mem_live = 0, g_mem_peak = 0, g_mem_window_peak = 0;
 // Host memory the modelled RewindBox copy path keeps.
 static uint64_t g_host_mem_live = 0, g_host_mem_peak = 0;
 static bool g_host_trim = false; // --host-trim
+static unsigned g_direct_run;      // frames lent directly in a row (hand-off model)
 static const char* kWorkNames[] = {"passes", "pass_pixels", "att_load_bytes", "att_store_bytes", "depth_load_bytes", "depth_store_bytes", "stencil_bytes", "blits", "blit_bytes", "copies", "copy_bytes", "uploads", "upload_bytes", "downloads", "download_bytes", "clears", "clear_bytes", "buffer_copy_bytes", "barriers", "image_barriers", "submits", "fence_waits", "draws", "dispatches", "dispatch_groups", "images_created", "image_bytes_created", "allocations", "alloc_bytes", "pipelines", "shader_modules", "descriptor_pools", "raster_samples", "ztest_samples", "shaded", "shaded_ideal", "draws_depth_replacing", "draws_kill", "draws_blend", "draws_uncounted", "fs_instr_executed", "fs_samples_executed", "draws_stencil", "comp_passes", "comp_bytes", "pass_blit_draws", "pass_blit_read_bytes", "desc_writes", "desc_sets_allocated", "desc_binds", "fs_module_instr_executed", "desc_binds_same", "handoff_direct", "handoff_copied", "handoff_bytes", "handoff_convert_bytes"};
 
 static std::atomic<uint32_t> g_frame{0};
@@ -1601,8 +1602,9 @@ static void WriteWorkJson(const char* path, const Work& w, uint32_t frames) {
     fprintf(f, "  \"mem_peak_bytes\": %llu,\n  \"mem_end_bytes\": %llu,\n  \"mem_window_peak_bytes\": %llu,\n",
             (unsigned long long)g_mem_peak, (unsigned long long)g_mem_live, (unsigned long long)g_mem_window_peak);
     // Steady state of the copy path's host memory: released once frames are lent directly for
-    // --trim-frames frames when the host trims (--host-trim 1); every frame of the window direct.
-    const bool steady_direct = frames && w.handoff_direct == frames;
+    // --trim-frames frames when the host trims (--host-trim 1). A run ends far sooner than
+    // --trim-frames: frames still lent directly at its end (the last 4) are taken to stay so.
+    const bool steady_direct = g_direct_run >= 4;
     const uint64_t host_steady = (g_host_trim && steady_direct) ? 0 : g_host_mem_live;
     fprintf(f, "  \"host_copy_mem_peak_bytes\": %llu,\n  \"host_copy_mem_end_bytes\": %llu,\n",
             (unsigned long long)g_host_mem_peak, (unsigned long long)host_steady);
@@ -1650,7 +1652,7 @@ static std::set<int> g_direct_formats = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G
 static std::set<int> g_copy_formats = g_direct_formats;
 static unsigned g_direct_streak_needed = 8, g_trim_frames = 120;
 static VkImage g_slot_image[2];
-static unsigned g_direct_streak, g_direct_run;
+static unsigned g_direct_streak;
 static uint64_t g_host_slot_buf, g_host_convert, g_host_upload; // grown sizes (bytes, per item)
 static void HandOffModel(uint32_t frame, bool valid, uint32_t fw, uint32_t fh) {
     const uint32_t index = frame & 1, other = index ^ 1;

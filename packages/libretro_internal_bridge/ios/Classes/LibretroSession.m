@@ -1437,15 +1437,20 @@ static BOOL LibretroExtendedControllerConnected(void) {
         }
         [presenter presentTexture:texture width:width height:height flipped:NO completion:released];
       };
-      if (azahar) {
-        // Waits of the emulation thread on the GPU and on Metal after
-        // retro_run, beside the core's [rb-perf] line.
+      {
+        // Every Vulkan core (Azahar first; Beetle PSX HW lends its frames
+        // directly too, up to 10240x7680 at 16x). Waits of the emulation
+        // thread on the GPU and on Metal after retro_run, beside the core's
+        // own [rb-perf] line when it has one.
         _vulkan.diagnosticHandler = ^(NSString *line) {
           [handOffJournal note:line];
         };
         // The first frames (before the skin's layout gives the composition
-        // scale) are copied at full size; once frames are lent directly,
-        // the copy buffers and the upload textures they grew are released.
+        // scale, or before a core keeps one image per sync index) are copied
+        // at full size; once frames are lent directly, the copy buffers and
+        // the upload textures they grew are released (Beetle PSX HW at 16x:
+        // 2 x 79 MB of buffers and 3 x 79 MB of textures at 320x240, four
+        // times that at 640x480).
         _vulkan.copyResourcesIdleHandler = ^{
           LibretroMetalPresenter *presenter = weakPresenter;
           const NSUInteger released = presenter != nil ? [presenter releaseIdleUploadTextures] : 0;
