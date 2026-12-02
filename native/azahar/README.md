@@ -768,7 +768,9 @@ fidélité visuelle ou audio. Budget : 17 essais réalisés sur un plafond de 50
 - Portabilité syntaxique (`clang++ -fsyntax-only`) : 27/27 unités de traduction modifiées valides avec `-DENABLE_FREECAM` et 27/27 avec `-DIOS`.
 - Profilage CPU `callgrind` (12 images appariées) : gains cohérents sur `mk7d` et `rbstress` sans régression `WorkerThread` (`−0,7 %`).
 
-**Non vérifié.** Compilation iOS arm64 (Xcode/MoltenVK) ; FPS natifs, p95/p99 de temps d'image, `gpu_ms`, `cpu_ms`, `vk_cpu_ms`, réduction réelle de `phys_footprint`/Jetsam, état thermique/watts soutenus (1 à 30 min), effet réel d'`extended_dynamic_state` et de `VkPipelineCache` persistant sur les PSO Metal, et compatibilité de titres commerciaux variés (CRO, ombres, multijeu) sur iPhone 16 Pro Max (A18 Pro).
+Compilation iOS de la neuvième série : déclenchée via `source-cores` (`[libretro-source-cores]`) sur ce commit.
+
+**Non vérifié.** Compilation iOS arm64 (en cours) ; FPS natifs, p95/p99 de temps d'image, `gpu_ms`, `cpu_ms`, `vk_cpu_ms`, réduction réelle de `phys_footprint`/Jetsam, état thermique/watts soutenus (1 à 30 min), effet réel d'`extended_dynamic_state` et de `VkPipelineCache` persistant sur les PSO Metal, et compatibilité de titres commerciaux variés (CRO, ombres, multijeu) sur iPhone 16 Pro Max (A18 Pro).
 
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 
