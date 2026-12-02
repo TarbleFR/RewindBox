@@ -870,7 +870,7 @@ index d702471..ed99cd4 100644
      g_rb_pidx_edit = g_rb_pidx_unique = 0; g_rb_pidx_streak = 0;
      atomic_fetch_add(&g_pool_gen, 1); atomic_fetch_add(&g_reg_gen, 1); atomic_fetch_add(&g_ser_gen, 1);
 diff --git a/graphics/nvn/gfx/nvn/nvn_xqueue.inc b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
-index 66d9ad5..a11c17d 100644
+index 66d9ad5..5bdd68b 100644
 --- a/graphics/nvn/gfx/nvn/nvn_xqueue.inc
 +++ b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
 @@ -36,18 +36,37 @@ __attribute__((weak)) void nvn_hle_piece_begun(void) {}   // hle_nvn.c: texture
@@ -916,7 +916,17 @@ index 66d9ad5..a11c17d 100644
      });
  }
  
-@@ -344,7 +363,7 @@ static int rb_xq_park_prefix(void *q, const uint64_t *h, int n) {
+@@ -189,8 +208,7 @@ static void xq_vbuf_save(xq_state *x, int slot) {
+     if (!v.address || !xq_range_end(lo, v.size, &hi)) return;
+     pthread_mutex_lock(&g_mu);
+     int i = pool_find(lo, 1);
+-    if (i >= 0) {
+-        pool_res(i);
++    if (i >= 0 && pool_res(&i)) {
+         uint64_t end = MIN(hi, (uint64_t)g_pools[i].hi);
+         if (end > lo) {
+             x->vb[slot] = (xq_vbuf){lo, end, g_pools[i].base, g_pools[i].gpu, (__bridge void *)g_pools[i].buf};
+@@ -344,7 +362,7 @@ static int rb_xq_park_prefix(void *q, const uint64_t *h, int n) {
      *e = (xq_t){.q=q,.state=snapshot,.parked=cpu_only_p ? RB_XQ_PARK_CPU : 1,.val=word,.mode=mode,.v=value,
                  .since=g_xq_subs,.parked_at=clock_gettime_nsec_np(CLOCK_UPTIME_RAW),.omitted_prefix=1};
      pthread_mutex_unlock(&g_xq_mu);
@@ -925,7 +935,7 @@ index 66d9ad5..a11c17d 100644
      xq_push(e,(uint64_t)(uintptr_t)(p+op.size));
      for (int i=1;i<n;i++) xq_push(e,h[i]);
      g_xq_parks++; rb_xq_fused++; rb_xq_prefixes++;
-@@ -428,7 +447,7 @@ static int xq_piece(void *q, const uint64_t *h, int n, const void *state) {
+@@ -428,7 +446,7 @@ static int xq_piece(void *q, const uint64_t *h, int n, const void *state) {
      for (int k = 0; k < nrest; k++) xq_push(e, rest[k]);
      free(rest); xq_state_free(e->state); e->state = st;
      e->parked = is_cpu_park ? RB_XQ_PARK_CPU : 1; e->val = g_xq_pval; e->mode = g_xq_pmode; e->v = g_xq_pv; e->since = g_xq_subs; e->parked_at = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); g_xq_parks++;
@@ -934,7 +944,7 @@ index 66d9ad5..a11c17d 100644
      { static int n_; if (!n_++) MLOG("cross-queue event waits: queue %p parked at a wait on %p (mode %u, value %u, now %u) until %s (first case)", q, g_xq_pval, g_xq_pmode, g_xq_pv, ev_now(g_xq_pval), is_cpu_park ? "the CPU signals it" : "another queue's signal is replayed"); }
      return 1;
  }
-@@ -481,9 +500,27 @@ static void xq_drain_ready(void) {
+@@ -481,9 +499,27 @@ static void xq_drain_ready(void) {
      for (int again = 1; again;) { again = 0;
          for (int i = 0; i < g_nxq; i++) if (xq_ready(&g_xq[i])) { xq_run(&g_xq[i], 0); again = 1; break; } }
  }
