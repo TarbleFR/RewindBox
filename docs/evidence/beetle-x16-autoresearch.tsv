@@ -1,0 +1,14 @@
+# metric_direction: lower_is_better
+# metric: proj16_ms = mean over 5 workloads at 16x of projected A18 Pro memory-traffic+pass time (core + RewindBox hand-off), tools/beetle_bench/score.py
+# guards: fidelity (RGB+audio every frame, x1/x4/x16), shaded samples not higher, memory (Vulkan+host copies) not higher at x16, x1 proj not higher
+# base: RewindBox Claude fb89c14d, Beetle 10e4b0c6 + lightrec-jit-abi.patch a6801060 (bench tree commit a0acd5f)
+iteration	timestamp	commit	metric	delta	guard	guard-metric	status	description
+0	2026-12-02T18:12:18Z	a0acd5f	24.9638	0.0	pass	mem_w5=3446MiB	baseline	initial state (3 reps identical; w1 15.759 w2 15.759 w3 28.594 w4 8.753 w5 55.954)
+1	2026-12-02T18:15:22Z	8e04579	23.5657	-1.3981	pass	mem_w5=3146MiB	keep	[FPS/GPU/CPU] core: scanout image kept per frontend sync index (no vkCreateImage per frame; RGBA8 frames lent directly: w4 8.753->1.763; device mem -128..-300 MiB)
+2	2026-12-02T18:18:28Z	18d9ad79	13.4731	-10.0926	pass	mem_w5=3146MiB	keep	[FPS/GPU] host: A1R5G5B5 lent directly to Metal (DirectPixelFormat, BGR5A1Unorm) with exp1's per-sync-index scanout; handoff w1 432->108 MB/frame in window (0 once steady), w5 1730->432
+3	2026-12-02T18:20:25Z	8adbc690	13.4731	0.0	pass	mem_w5=1046MiB	keep	[RAM] host: idle copy buffers/upload textures released and hand-off journal for every Vulkan core (was Azahar only); steady 16x memory w5 3146->1046, w1 1335->810 MiB
+4	2026-12-02T18:25:40Z	c3e2bb5	13.4731	0.0	pass	mem_w1=640MiB,w5=876MiB	keep	[RAM] core: scaled fb mip chain only with adaptive smoothing, added in place when turned on (-170 MiB at 16x; on/toggle/4x runs identical to base; one-frame peak 1322 MiB at an in-game toggle)
+5	2026-12-02T18:29:48Z	b26acbc	10.1090	-3.3641	pass	mem_w5=876MiB;heldout_w6_30fps=12.685->3.518ms,1165->640MiB	keep	[FPS/fluidity] core: unchanged frame redrawn into this sync index's scanout image (static/30fps frames no longer break direct hand-off; was copy path every frame at 30 fps)
+6	2026-12-02T18:34:00Z	bc1c4d3	8.9730	-1.1360	pass	poison(w1,w3,w5 x1/x16) identical; neg-control detects 15 diffs	keep	[GPU/FPS] core: origin-anchored main pass gets a framebuffer of its render area (MoltenVK entire-attachment: Metal clear instead of load+clear quad); explicit full-VRAM viewport; w5 17.506->14.011
+7	2026-12-02T18:39:40Z	b6e5984a	8.9730	0.0	pass	host_copy_peak w5 2100->750MiB, w1 525->188MiB; objc -fsyntax-only iOS16.5 OK	keep	[RAM/stability] host: A1R5G5B5 copied raw 2 B/px with BGR5A1Unorm uploads (no conversion images) for frames before direct hand-off
+8	2026-12-02T19:09:31Z	9c9a67f	8.9730	0.0	pass	cpu core+jit Minstr/frame x1: w1 31.52->24.05 (-23.7%) w2 29.14->28.20 w3 28.39->23.57 w4 24.18->20.82; smc adversarial base==e8, == interpreter content (2-frame phase)	keep	[CPU/JIT] Lightrec: C store paths (sb/sh/sw/swu) re-validate code only when the word is cached code (code_walk_map), else clear its LUT word as compiled stores do
