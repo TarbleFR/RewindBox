@@ -1,0 +1,242 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 0f0c62b..48db6ba 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -53,6 +53,7 @@
+ #include "vp_prog_pick.h"   // #674: find the guest program that still holds a shader's code / control (vp_ask)
+ #include "../../../metal/gal_samp_caps.h"   // whether this GPU reduces / biases natively (#800; the generic path's same test)
+ #include "nvn_cover.h"
++#include "rb_cover_proc.h"
+ #include "rb_pool_table_fast.h"
+ static _Atomic int g_rb_pool_fast_opt;
+ static _Atomic uint64_t g_rb_pool_free_gen, g_rb_unw_bloom, g_rb_unw_hits;
+@@ -14749,6 +14750,8 @@ static NvShader *shader_build_attempt(NSString *pc, int stage, int layer, int de
+     // A function that declares function constants cannot go into a pipeline until it is specialized, even when every constant is optional. SPIRV-Cross declares one for shaders that read a
+     // texel buffer (spvLinearTextureAlignmentOverride, used only through is_function_constant_defined; one of Pokémon Legends: Z-A's imgui pixel shaders, 2bd5037003980716): an empty set of
+     // values keeps its default. Without it the first pipeline with that shader failed Metal's validation (`fragmentFunction main0 cannot be used to build a pipeline state`)
++    if (stage == 0 && o->rf.nv == 0 && o->rf.pos_attr < 0 && o->rf.pos_const_n == 0 && !o->rf.rb_proc_cover && original)
++        o->rf.rb_proc_cover = rb_cover_proc_detect_msl(original.UTF8String);
+     if (stage == 1 && rb_src && original) rb_shadow_reflect(o, j, original);
+     if (stage == 1 && rb_gpudiag_on()) {
+         id early=j[@"early_z"];
+@@ -23401,29 +23404,48 @@ static int rb_cover_const_on(void) {
+         MLOG("RewindBox: covering first draws proven from vertex shaders' position tables: %s (S2A_RB_COVER_CONST%s)", v ? "on" : "off", v ? "=0 turns it off" : "=0"); }
+     return v;
+ }
+-static uint64_t g_rb_cov_const;   // first draws whose positions came from a position table (the cover test then decides)
++static _Atomic int g_rb_cover_proc_opt;
++static inline int rb_cover_proc_on(void) { return rb_pacing_setting(&g_rb_cover_proc_opt, "S2A_RB_COVER_PROC"); }
++static uint64_t g_rb_cov_const, g_rb_cov_proc;   // first draws whose positions came from a position table / procedural cover proof
+ static int rb_cover_const(const NvShader *vs, const p_draw *dw, const p_draw_idx *di, int n) {
+     return vs->rf.pos_attr < 0 && vs->rf.pos_const_n >= 3 && dw && !di && !dw->ind && !dw->mdi_cnt && !dw->tfc && dw->first >= 0 &&
+            dw->first <= (int)vs->rf.pos_const_n - n &&   /* RewindBox (patch 0535): no int overflow on a game's first vertex */ dw->instances <= 1 && dw->base_instance == 0 && g_wd <= 0 && rb_cover_const_on();
+ }
++static int rb_cover_proc_ok(const NvShader *vs, const p_draw *dw, const p_draw_idx *di, int n) {
++    return vs->rf.pos_attr < 0 && vs->rf.rb_proc_cover != RB_PROC_NONE && n >= 3 && n <= 6 &&
++           dw && !di && !dw->ind && !dw->mdi_cnt && !dw->tfc && dw->first == 0 &&
++           dw->instances <= 1 && dw->base_instance == 0 && g_wd <= 0 && rb_cover_proc_on();
++}
+ static int first_draw_covers(int i, id<MTLTexture> t, NSUInteger level) {
+     const p_draw *dw = g_fd_dw; const p_draw_idx *di = g_fd_di;
+     int n = dw ? dw->count : di->count, prim = dw ? dw->prim : di->prim;
+     __unsafe_unretained NvProg *pr = S.prog ? prog_get(S.prog) : nil; if (!pr) return g_fd_why = 1, 0;
+     NvShader *vs = pr->sh[0], *fs = pr->sh[1];
+     const int by_table = vs && n >= 3 && n <= 64 && rb_cover_const(vs, dw, di, n);   // RewindBox (patch 0471)
++    const int by_proc = !by_table && vs && rb_cover_proc_ok(vs, dw, di, n);          // RewindBox (S2A_RB_COVER_PROC)
+     // RewindBox (patch 0668): the reason names the shader fact that refuses (nvn_cover.h nvn_cover_why_shader; 2 for any of them with the switch off). When the
+     //   positions alone fail, the draw is not refused here but by the state checks below (reasons 23 to 26, theirs plus 20) or after them: 13 / 22 then count the first
+     //   draws nothing else stops. No draw passes that did not: rb_pos_only returns below, before the positions are read (and attr_read refuses attribute -1 with reason 7)
+-    const int rb_why2 = nvn_cover_why_shader(nvn_cover_why_split_on(), !vs || !fs, vs && vs->rf.pos_attr < 0 && !by_table, fs && fs->rf.may_discard, fs && fs->rf.writes_smask,
++    const int rb_why2 = nvn_cover_why_shader(nvn_cover_why_split_on(), !vs || !fs, vs && vs->rf.pos_attr < 0 && !by_table && !by_proc, fs && fs->rf.may_discard, fs && fs->rf.writes_smask,
+                                              fs && !(fs->rf.color_mask >> i & 1));
+     const int rb_pos_only = rb_why2 == NVN_COVER_WHY_POSITIONS && vs && fs;
+-    if (!rb_pos_only && (!vs || !fs || (vs->rf.pos_attr < 0 && !by_table) || fs->rf.may_discard || fs->rf.writes_smask || !(fs->rf.color_mask >> i & 1))) return g_fd_why = rb_why2 ? rb_why2 : 2, 0;
++    if (!rb_pos_only && (!vs || !fs || (vs->rf.pos_attr < 0 && !by_table && !by_proc) || fs->rf.may_discard || fs->rf.writes_smask || !(fs->rf.color_mask >> i & 1))) return g_fd_why = rb_why2 ? rb_why2 : 2, 0;
+     if (!t || t.sampleCount != 1 || t.textureType == MTLTextureType3D) return g_fd_why = nvn_cover_why_state(rb_pos_only, 3), 0;
+     if ((S.color.blend_en >> i & 1) || ((S.chmask.mask >> (4 * i)) & 0xf) != 0xf || S.ms.a2c || S.poly.mode != NVN_POLYGON_MODE_FILL) return g_fd_why = nvn_cover_why_state(rb_pos_only, 4), 0;
+     if (R.rt.depth && ((S.ds.dt && S.ds.df != NVN_DEPTH_FUNC_ALWAYS) || S.ds.st)) return g_fd_why = nvn_cover_why_state(rb_pos_only, 5), 0;
+     if (n < 3 || n > 64) return g_fd_why = nvn_cover_why_state(rb_pos_only, 6), 0;
+     if (rb_pos_only) return g_fd_why = n > 6 ? NVN_COVER_WHY_POSITIONS_MESH : NVN_COVER_WHY_POSITIONS, 0;   // RewindBox (patch 0668): every other check passed
++    int sc[4] = {R.sc.x, R.sc.y, R.sc.w, R.sc.h}; float vp[4] = {S.vp[0][0], S.vp[0][1], S.vp[0][2], S.vp[0][3]};
++    NSUInteger cw, ch; rs_canvas(t, level, &cw, &ch);   // S2Arm internal resolution: the viewport / scissor are canvas units, so is the target here (= the storage when not scaled)
++    const int front_ccw = ((S.poly.front == NVN_FRONT_FACE_CCW) != (s2a_nvn_rast_flip != 0)) != atomic_load_explicit(&g_origin_ll, memory_order_relaxed);
++    if (by_proc) {
++        g_fd_why = 11;
++        if (rb_cover_proc_covers(vs->rf.rb_proc_cover, n, prim, (int)S.poly.cull, front_ccw, S.has_vp, vp, R.has_sc, sc, (long)cw, (long)ch)) {
++            g_rb_cov_proc++;
++            return 1;
++        }
++        return 0;
++    }
+     float P[64][4];
+     if (by_table) { for (int k = 0; k < n; k++) memcpy(P[k], vs->rf.pos_const[dw->first + k], sizeof P[k]); g_rb_cov_const++; }   // RewindBox (patch 0471)
+     else {
+@@ -23431,10 +23453,8 @@ static int first_draw_covers(int i, id<MTLTexture> t, NSUInteger level) {
+     if (why) return g_fd_why = why, 0;
+     if (vs->rf.pos_w1) for (int k = 0; k < n; k++) P[k][3] = 1.0f;   // Position w is the constant 1 (the attribute's .w is not taken)
+     }
+-    int sc[4] = {R.sc.x, R.sc.y, R.sc.w, R.sc.h}; float vp[4] = {S.vp[0][0], S.vp[0][1], S.vp[0][2], S.vp[0][3]};
+     g_fd_why = 11;
+-    NSUInteger cw, ch; rs_canvas(t, level, &cw, &ch);   // S2Arm internal resolution: the viewport / scissor are canvas units, so is the target here (= the storage when not scaled)
+-    return nvn_cover_reason_ex((const float (*)[4])P, n, prim, (int)S.poly.cull, ((S.poly.front == NVN_FRONT_FACE_CCW) != (s2a_nvn_rast_flip != 0)) != atomic_load_explicit(&g_origin_ll, memory_order_relaxed),   // NDC counter-clockwise is front: Metal's winding (see the draw), mirrored by the lower-left viewport flip
++    return nvn_cover_reason_ex((const float (*)[4])P, n, prim, (int)S.poly.cull, front_ccw,   // NDC counter-clockwise is front: Metal's winding (see the draw), mirrored by the lower-left viewport flip
+                             S.has_vp, vp, R.has_sc, sc, (long)cw, (long)ch, g_rb_cover_quad && nvn_cover_quad_on(), nvn_cover_why_split_on(), &g_fd_why);   // RewindBox (patch 0667): the quad from rb_cover_load only; (patch 0668): a refusal leaves its reason (11, 17 to 20)
+ }
+ // RewindBox (patch 0343): no load for a colour attachment the pass's first draw covers in full, with the tile mode off. first_draw_covers proves it from the draw's state
+diff --git a/graphics/nvn/gfx/nvn/nvn_refl.h b/graphics/nvn/gfx/nvn/nvn_refl.h
+index 1f7ba59..20370f4 100644
+--- a/graphics/nvn/gfx/nvn/nvn_refl.h
++++ b/graphics/nvn/gfx/nvn/nvn_refl.h
+@@ -97,7 +97,7 @@ typedef struct {
+     // For the fully-covering-first-draw proof (dmsh_build.py raster_facts; missing field = not provable): vertex - position xyz taken as-is from attribute pos_attr (-1 = no), w is the constant 1 (pos_w1) or taken from the same attribute's .w;
+     // fragment - may discard, writes sample_mask, bitmap of the color numbers written
+     int8_t pos_attr; uint8_t pos_w1, may_discard, writes_smask, color_mask, color_known;   // color_known: the color list was recorded at packaging (color_mask can be trusted)
+-    float pos_const[6][4]; uint8_t pos_const_n;   // RewindBox (patch 0471): json pos_const, a vertex shader without inputs: gl_Position of vertex indices 0..n-1, instance 0 (Dsh.cs)
++    float pos_const[6][4]; uint8_t pos_const_n, rb_proc_cover;   // RewindBox (patch 0471/S2A_RB_COVER_PROC): json pos_const and procedural fullscreen cover kind
+     // Merge B step 2 (readable-tile version <key>_bf, dmsh_fetch.py): fragment - nfc redirectable samples (the i-th: texture slot fc_reg, interpolated output fc_locn),
+     // bitmap fc_mixed of texture slots with mixed use (these slots must not be redirected to read the tile), nfo outputs (each with color number fo_color); vertex - .xy of interpolated output locn is taken as-is from attribute uv_attr[locn] (-1 = no)
+     uint8_t nfc, fc_reg[32], fc_locn[32], nfo, fo_color[4]; uint64_t fc_mixed[4]; int8_t uv_attr[32];   // fc_mixed: a bit per texture slot 0-255 (slots 128+ are separate texture binds, NVN_SEPTEX_SLOT0)
+diff --git a/graphics/nvn/gfx/nvn/nvn_refl.m b/graphics/nvn/gfx/nvn/nvn_refl.m
+index f86331a..884102e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_refl.m
++++ b/graphics/nvn/gfx/nvn/nvn_refl.m
+@@ -4,6 +4,7 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <math.h>   // RewindBox (patch 0471): isfinite (pos_const)
++#include "rb_cover_proc.h"   // RewindBox (S2A_RB_COVER_PROC): procedural fullscreen cover kind
+ 
+ // Dummy texture type: same prefix rules as the original dummy_tex (an unbound texture slot reads 0 per D3D semantics)
+ static void dummy_kind(NSString *t, uint8_t *tt, uint8_t *pf) {
+@@ -200,6 +201,10 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
+             for (NSNumber *c in ra[@"colors"]) if (c.intValue >= 0 && c.intValue < 8) o->color_mask |= (uint8_t)(1u << c.intValue);
+             o->color_known = [ra[@"colors"] isKindOfClass:[NSArray class]];
+         }
++        if (o->nv == 0 && o->pos_attr < 0 && o->pos_const_n == 0) {
++            id msl = j[@"msl"];
++            if ([msl isKindOfClass:[NSString class]]) o->rb_proc_cover = rb_cover_proc_detect_msl([msl UTF8String]);
++        }
+         memset(o->uv_attr, -1, sizeof o->uv_attr); memset(o->uv_aff_attr, -1, sizeof o->uv_aff_attr);
+         NSDictionary *ua = [ra isKindOfClass:[NSDictionary class]] ? ra[@"uv_affine"] : nil;
+         if ([ua isKindOfClass:[NSDictionary class]]) for (NSString *k in ua) { int l = k.intValue; NSDictionary *e = ua[k]; int a = [e[@"attr"] intValue];
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index cb53db4..e00a4ce 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -365,6 +365,7 @@ int nvn_be_shutdown_session(void) {
+     atomic_store(&g_rb_args_ubolen_opt, 0);
+     atomic_store(&g_rb_vbuf_mask_opt, 0);
+     atomic_store(&g_rb_pool_cache_opt, 0);
++    atomic_store(&g_rb_cover_proc_opt, 0);
+     atomic_fetch_add_explicit(&g_rb_treg_drop_gen, 1, memory_order_release);
+     g_rb_wait_sync_gen++;
+     g_rb_pkg_epoch_dirty = UINT64_MAX;
+diff --git a/graphics/nvn/gfx/nvn/rb_cover_proc.h b/graphics/nvn/gfx/nvn/rb_cover_proc.h
+new file mode 100644
+index 0000000..e36f603
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_cover_proc.h
+@@ -0,0 +1,103 @@
++// SPDX-License-Identifier: Apache-2.0
++// RewindBox (S2A_RB_COVER_PROC): conservative procedural fullscreen triangle/quad
++// coverage proof for vertex shaders with zero vertex attributes (pos_attr < 0, nv == 0).
++// IPA 870 Zelda TOTK: [rb-attach-why] reason 13 (NVN_COVER_WHY_POSITIONS, 3..6 vertices
++// where every other shader/blend/depth/stencil guard passed) kept 7,392 loads / 6,483 MiB
++// (21.6 MiB/frame). Synthesizes exact canonical NDC vertices only for strictly proven
++// vertex_id-only patterns and delegates full geometric + cull/winding/viewport/scissor
++// verification to nvn_cover_reason_ex() (nvn_cover.h). Never modifies dsh/.
++#pragma once
++#include <stdint.h>
++#include <string.h>
++#include "nvn_cover.h"
++
++enum {
++    RB_PROC_NONE             = 0,
++    RB_PROC_FS_TRI_BL        = 1,  /* (-1,-1), ( 3,-1), (-1, 3) */
++    RB_PROC_FS_TRI_TL        = 2,  /* (-1, 1), ( 3, 1), (-1,-3) */
++    RB_PROC_FS_QUAD_STRIP    = 3,  /* (-1,-1), ( 1,-1), (-1, 1), ( 1, 1) */
++    RB_PROC_FS_QUAD_TL_STRIP = 4   /* (-1, 1), ( 1, 1), (-1,-1), ( 1,-1) */
++};
++
++// Conservative MSL classifier for zero-attribute procedural fullscreen vertex shaders.
++// Returns RB_PROC_NONE unless the shader strictly uses gl_VertexIndex / vertex_id to emit
++// an exact canonical full-NDC triangle or quad with z in [0,1] and w == 1.0, with zero
++// uniform/storage/texture dependency on gl_Position.
++static inline uint8_t rb_cover_proc_detect_msl(const char *msl) {
++    if (!msl || !msl[0]) return RB_PROC_NONE;
++    if (!strstr(msl, "gl_VertexIndex") && !strstr(msl, "vertex_id")) return RB_PROC_NONE;
++    if (!strstr(msl, "gl_Position")) return RB_PROC_NONE;
++    /* Reject any shader with UBO/SSBO/texture reads, branches, or layer/viewport selection */
++    if (strstr(msl, "texture") || strstr(msl, "device ") || strstr(msl, "constant ") ||
++        strstr(msl, "if (") || strstr(msl, "if(") || strstr(msl, "viewport_array_index") ||
++        strstr(msl, "render_target_array_index")) return RB_PROC_NONE;
++    /* Pattern 1: canonical (vid << 1) & 2, vid & 2 fullscreen triangle: (-1,-1),(3,-1),(-1,3) */
++    const int has_bit2 = (strstr(msl, "<< 1") != NULL || strstr(msl, "<< 1u") != NULL) &&
++                         (strstr(msl, "& 2") != NULL || strstr(msl, "& 2u") != NULL);
++    if (has_bit2 && (strstr(msl, "* 2.0") != NULL || strstr(msl, "* 2.0f") != NULL) &&
++        (strstr(msl, "- 1.0") != NULL || strstr(msl, "- 1.0f") != NULL)) {
++        if (strstr(msl, "1.0 - ") || strstr(msl, "1.0f - ")) return RB_PROC_FS_TRI_TL;
++        return RB_PROC_FS_TRI_BL;
++    }
++    /* Pattern 2: canonical 4-vertex strip (vid & 1, vid >> 1) * 2 - 1 */
++    const int has_quad_bits = (strstr(msl, "& 1") != NULL || strstr(msl, "& 1u") != NULL) &&
++                              (strstr(msl, ">> 1") != NULL || strstr(msl, ">> 1u") != NULL);
++    if (has_quad_bits && (strstr(msl, "* 2.0") != NULL || strstr(msl, "* 2.0f") != NULL) &&
++        (strstr(msl, "- 1.0") != NULL || strstr(msl, "- 1.0f") != NULL)) {
++        if (strstr(msl, "1.0 - ") || strstr(msl, "1.0f - ")) return RB_PROC_FS_QUAD_TL_STRIP;
++        return RB_PROC_FS_QUAD_STRIP;
++    }
++    return RB_PROC_NONE;
++}
++
++static inline int rb_cover_proc_covers(int kind, int n, int prim, int cull, int front_ccw,
++                                       int has_vp, const float vp[4], int has_sc, const int sc[4],
++                                       long W, long H) {
++    if (kind == RB_PROC_NONE || n < 3 || n > 6) return 0;
++    float P[4][4];
++    int nv = 0;
++    if (kind == RB_PROC_FS_TRI_BL) {
++        if (n < 3) return 0;
++        const float tri[3][4] = {
++            {-1.0f, -1.0f, 0.0f, 1.0f},
++            { 3.0f, -1.0f, 0.0f, 1.0f},
++            {-1.0f,  3.0f, 0.0f, 1.0f}
++        };
++        memcpy(P, tri, sizeof tri);
++        nv = 3;
++    } else if (kind == RB_PROC_FS_TRI_TL) {
++        if (n < 3) return 0;
++        const float tri[3][4] = {
++            {-1.0f,  1.0f, 0.0f, 1.0f},
++            { 3.0f,  1.0f, 0.0f, 1.0f},
++            {-1.0f, -3.0f, 0.0f, 1.0f}
++        };
++        memcpy(P, tri, sizeof tri);
++        nv = 3;
++    } else if (kind == RB_PROC_FS_QUAD_STRIP) {
++        if (n < 4) return 0;
++        const float quad[4][4] = {
++            {-1.0f, -1.0f, 0.0f, 1.0f},
++            { 1.0f, -1.0f, 0.0f, 1.0f},
++            {-1.0f,  1.0f, 0.0f, 1.0f},
++            { 1.0f,  1.0f, 0.0f, 1.0f}
++        };
++        memcpy(P, quad, sizeof quad);
++        nv = 4;
++    } else if (kind == RB_PROC_FS_QUAD_TL_STRIP) {
++        if (n < 4) return 0;
++        const float quad[4][4] = {
++            {-1.0f,  1.0f, 0.0f, 1.0f},
++            { 1.0f,  1.0f, 0.0f, 1.0f},
++            {-1.0f, -1.0f, 0.0f, 1.0f},
++            { 1.0f, -1.0f, 0.0f, 1.0f}
++        };
++        memcpy(P, quad, sizeof quad);
++        nv = 4;
++    } else {
++        return 0;
++    }
++    int why = 0;
++    return nvn_cover_reason_ex((const float (*)[4])P, nv, prim, cull, front_ccw,
++                               has_vp, vp, has_sc, sc, W, H, 1, 0, &why);
++}

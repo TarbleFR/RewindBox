@@ -1,0 +1,96 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 435fea9..dd9bde6 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -23746,14 +23746,28 @@ static int rb_look_again_on(void);
+ static void rb_look_scan(const pso_key *current);
+ static uint64_t g_look_scan_libs;
+ static uint64_t g_look_memo_hits, g_look_refused, g_look_max_ns, g_look_overruns;
++#include "rb_shader_air_cache.h"
++static _Atomic int g_rb_look_steady_opt;
++static uint64_t g_rb_look_clean_subs, g_rb_look_last_sub, g_rb_look_last_libs, g_rb_look_steady_skips;
++static unsigned g_rb_look_recent_misses;
++static inline int rb_look_steady_on(void) { return rb_pacing_setting(&g_rb_look_steady_opt, "S2A_RB_LOOK_STEADY_SKIP"); }
+ static uint64_t g_look_total_ns, g_look_scans_n;   // RewindBox (patch 0315): every bounded scan's time on the submit thread
+ static void pso_predict_rest(const pso_key *current) {
+     if (!g_exec_next) return;
+     uint64_t t0 = bp_now(), x0 = g_tex_mtl_n;
+     if (rb_look_bounded()) {
+         if (!rb_look_begin(&g_look_budget,g_sub_serial,t0,rb_look_again_on())) { g_look_refused++; return; }
++        uint64_t k0 = g_pp_kicked;
+         g_look_scan_libs=atomic_load_explicit(&g_rb_lib_done,memory_order_relaxed);
+         g_look_try_only=1; rb_look_scan(current); g_look_try_only=0;
++        uint64_t libs_after=atomic_load_explicit(&g_rb_lib_done,memory_order_relaxed);
++        if (g_pp_kicked == k0 && libs_after == g_look_scan_libs) {
++            g_rb_look_recent_misses = 0;
++            if (g_sub_serial != g_rb_look_last_sub) { g_rb_look_last_sub = g_sub_serial; g_rb_look_clean_subs++; }
++        } else {
++            g_rb_look_clean_subs = 0;
++            g_rb_look_last_libs = libs_after;
++        }
+         uint64_t t1=bp_now(); g_look_total_ns+=t1-g_look_budget.start; g_look_scans_n++;   // RewindBox (patch 0315)
+         rb_look_finish(&g_look_budget,t1);
+         if (g_look_budget.spent > g_look_max_ns) g_look_max_ns=g_look_budget.spent;
+@@ -25050,6 +25064,7 @@ static void rb_async_probe(const uint8_t *record, uint64_t serial) {
+ }
+ 
+ static void rb_look_at_miss(const pso_key *current) {   // pso_get_vs, at a pipeline miss
++    g_rb_look_clean_subs = 0; g_rb_look_recent_misses = 1;
+     uint64_t libs = atomic_load_explicit(&g_rb_lib_done, memory_order_relaxed);
+     if (rb_look_bounded()) {
+         if (g_look_budget.submission!=g_sub_serial || !g_look_budget.scans ||
+@@ -25069,10 +25084,16 @@ static void rb_look_before_load(const prog_t *p) {   // bind_stages, at a bind t
+         // A new bind can arrive between them (also when early probes are off).
+         // Never walk stages, wait on the shader lock or hash guest bytes here.
+         uint64_t libs=atomic_load_explicit(&g_rb_lib_done,memory_order_relaxed);
++        if (libs != g_rb_look_last_libs) { g_rb_look_clean_subs = 0; g_rb_look_last_libs = libs; }
+         if (g_look_budget.submission==g_sub_serial && g_look_budget.scans &&
+             (libs==g_look_scan_libs || g_look_budget.scans>=2)) return;
+         if (p==g_prog_last_ptr && p->serial==g_prog_last_serial &&
+             g_ser_gen==g_prog_last_gen && g_prog_last) return;
++        unsigned clean = (unsigned)(g_rb_look_clean_subs > 0xffffffffull ? 0xffffffffull : g_rb_look_clean_subs);
++        if (rb_look_steady_skip(rb_look_steady_on(), clean, g_rb_look_recent_misses) && (g_sub_serial & 63ull) != 0) {
++            g_rb_look_steady_skips++;
++            return;
++        }
+         g_exec_next=g_exec_cur; pso_predict_rest(NULL); g_exec_next=NULL;
+         return;
+     }
+@@ -29865,6 +29886,9 @@ static int rb_compute_drain(const struct timespec *deadline) {
+         (unsigned long long)g_look_memo_hits,(unsigned long long)g_look_scans_n,g_look_total_ns/1e6,   // RewindBox (patch 0315): scans and their time, per frame over the session
+         atomic_load(&g_cur_frame) ? g_look_total_ns/1e6/(double)atomic_load(&g_cur_frame) : 0.);
+     atomic_store(&g_look_budget_option,0);
++    atomic_store_explicit(&g_rb_look_steady_opt, 0, memory_order_relaxed);
++    g_rb_look_clean_subs = g_rb_look_last_sub = g_rb_look_last_libs = g_rb_look_steady_skips = 0;
++    g_rb_look_recent_misses = 0;
+     g_look_budget=(rb_look_budget){0};
+     memset(g_look_missing,0,sizeof g_look_missing);
+     memset(g_look_attachment,0,sizeof g_look_attachment);
+diff --git a/graphics/nvn/gfx/nvn/rb_shader_air_cache.h b/graphics/nvn/gfx/nvn/rb_shader_air_cache.h
+new file mode 100644
+index 0000000..a0464ea
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_shader_air_cache.h
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: Apache-2.0
++// RewindBox (S2A_RB_LOOK_STEADY_SKIP): steady-state speculative lookahead scan gate.
++//   IPA 870 Zelda TOTK (frames 1..3900): [rb-look-budget] executed 10,401 bounded
++//   lookahead scans costing 1,779 ms on the submit thread (copying S twice and walking
++//   recorded command buffers on every bind) even during warm gameplay with zero new
++//   pipeline misses. Once RB_LOOK_STEADY_WARMUP (64) consecutive submissions finish
++//   zero-kick scans with no recent misses or new libraries, speculative bind-time
++//   scans pause (with a 1-in-64 heartbeat), while miss-time lookahead (rb_look_at_miss)
++//   remains immediate and resets the counter to 0.
++//   S2A_RB_LOOK_STEADY_SKIP=0 restores unconditional bind-time lookahead scans.
++#pragma once
++#include <stdint.h>
++
++#define RB_SHADER_AIR_CACHE_H 1
++
++enum { RB_LOOK_STEADY_WARMUP = 64 };
++
++static inline int rb_look_steady_skip(int enabled, unsigned consecutive_clean_subs,
++                                      unsigned recent_misses) {
++    if (!enabled || recent_misses > 0) return 0;
++    return consecutive_clean_subs >= RB_LOOK_STEADY_WARMUP ? 1 : 0;
++}

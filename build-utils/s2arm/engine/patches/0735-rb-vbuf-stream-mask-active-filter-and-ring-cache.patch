@@ -1,0 +1,176 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 2367c50..08206e7 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -298,10 +298,13 @@ static id g_vt, g_ft, g_ct, g_up_ct, g_ot;   // a Metal 4 argument table on Meta
+ static int g_mesh_ok;   // the device runs object / mesh pipelines (MTLGPUFamilyMetal3: Apple7+ / Mac2); a task / mesh draw without it is reported red and skipped
+ static int g_vbuf_cache = 1;   // DM_NVN_VBUF_CACHE=0 restores the uncached path for A/B measurements
+ #include "rb_draw_fast_rule.h"   // RewindBox (patch 0465): dirty/bound bitmask for bind_vbufs()
++#include "rb_vbuf_cache.h"       // RewindBox (S2A_RB_VBUF_STREAM_MASK): active-stream filter & 64-entry vbuf cache
+ static uint64_t g_vt_addr[31]; static uint32_t g_vt_valid;
+ static uint16_t g_rb_vbuf_dirty = 0xffffu, g_rb_vbuf_bound = 0;
+ static uint8_t g_rb_vbuf_aux_dirty = 1, g_rb_vbuf_push_was_nz = 0;
+ static uint64_t g_rb_vbuf_gen = 0;
++static rb_vbuf_ring_cache g_rb_vbuf_ring;
++static _Atomic int g_rb_vbuf_mask_opt;
+ static inline void rb_vbuf_mark_all(void) { g_rb_vbuf_dirty = 0xffffu; g_rb_vbuf_bound = 0xffffu; g_rb_vbuf_aux_dirty = 1; }
+ static uint64_t g_vbuf_resolve, g_vbuf_reuse, g_vbuf_set, g_vbuf_skip;
+ // RewindBox (patch 0073): the fragment and compute tables' slots as the vertex table's (g_vt_addr): what the main stream last wrote there (enc_r_args, enc_c_args; rb_tab_skip)
+@@ -16727,21 +16730,38 @@ static void vbuf_zero(id en, int s) {   // en: the render encoder (plain id: MTL
+     if (s >= 0) enc_r_vbuf_raw(en, VB_SLOT(s), g_vbuf_zero_gpu);
+ }
+ _Static_assert(VB_SLOT(13) == 29 && VB_SLOT(14) == 14 && VB_SLOT(15) == 15 && PUSH_SLOT == 13, "rb_draw_fast_rule.h vertex slot mapping");
+-static void bind_vbufs(id<MTL4RenderCommandEncoder> en) {
++static inline int rb_vbuf_stream_mask_on(void) { return rb_pacing_setting(&g_rb_vbuf_mask_opt, "S2A_RB_VBUF_STREAM_MASK"); }
++static uint16_t rb_vbuf_active_streams(__unsafe_unretained NvShader *vs) {
++    if (!vs) return 0xffffu;
++    const nvn_refl *rf = &vs->rf;
++    uint16_t mask = 0;
++    for (int v = 0; v < rf->nv; v++) {
++        int a = rf->v[v].nvn;
++        if (a < S.nattr && a < 16 && S.attr[a].fmt && S.attr[a].stream < 16)
++            mask |= (uint16_t)(1u << S.attr[a].stream);
++    }
++    return mask;
++}
++static void bind_vbufs_masked(id en, uint16_t active_mask) {
+     static struct { uint64_t addr, gpu, gen; } cache[16];
+     uint64_t gen = atomic_load_explicit(&g_pool_gen, memory_order_acquire);
++    const int mask_on = rb_vbuf_stream_mask_on();
+     if (__builtin_expect(g_vbuf_cache && !g_rlane && !g_m3, 1)) {
+-        uint16_t dm = rb_vbuf_dirty_mask_take(&g_rb_vbuf_dirty, g_rb_vbuf_bound, gen, &g_rb_vbuf_gen);
++        uint16_t dm = mask_on
++            ? rb_vbuf_dirty_mask_take_active(&g_rb_vbuf_dirty, g_rb_vbuf_bound, active_mask, gen, &g_rb_vbuf_gen)
++            : rb_vbuf_dirty_mask_take(&g_rb_vbuf_dirty, g_rb_vbuf_bound, gen, &g_rb_vbuf_gen);
+         while (dm) {
+             int s = __builtin_ctz(dm);
+             dm &= (uint16_t)(dm - 1);
+             uint64_t addr = S.vbuf[s].address, gpu;
+             if (!addr) { g_rb_vbuf_bound &= (uint16_t)~(1u << s); continue; }
+-            if (cache[s].addr == addr && cache[s].gen == gen) { gpu = cache[s].gpu; g_vbuf_reuse++; }
++            if (mask_on && rb_vbuf_cache_get(&g_rb_vbuf_ring, gen, addr, &gpu)) { g_vbuf_reuse++; }
++            else if (!mask_on && cache[s].addr == addr && cache[s].gen == gen) { gpu = cache[s].gpu; g_vbuf_reuse++; }
+             else {
+                 void *mb; uint64_t mo; g_vbuf_resolve++;
+                 uint64_t pav; if (!gpu_addr_want(addr, 1, S.vbuf[s].size, &mb, &mo, &gpu, &pav)) { RED_ONCE(162, "vertex buffer slot %d address %#llx is in no memory pool: the slot reads zeros (first case)", s, (unsigned long long)addr); vbuf_zero(en, s); continue; }
+-                cache[s].addr = addr; cache[s].gpu = gpu; cache[s].gen = gen;
++                if (mask_on) rb_vbuf_cache_put(&g_rb_vbuf_ring, gen, addr, gpu);
++                else { cache[s].addr = addr; cache[s].gpu = gpu; cache[s].gen = gen; }
+             }
+             enc_r_vbuf_raw(en, VB_SLOT(s), gpu);
+         }
+@@ -16780,6 +16800,7 @@ static void bind_vbufs(id<MTL4RenderCommandEncoder> en) {
+         size_t po = arena_alloc(sizeof g_wd_push, NULL); memcpy(g_cur_arena->cpu + po, g_wd_push, sizeof g_wd_push); enc_r_vbuf_raw(en, PUSH_SLOT, g_cur_arena->gpu + po);
+     } else enc_r_vbuf_raw(en, PUSH_SLOT, zero_gpu);
+ }
++static inline void bind_vbufs(id en) { bind_vbufs_masked(en, 0xffffu); }
+ // Size of an attachment-less pass (rp_begin_ex_): the far corner of viewport 0, else of the scissor, clamped to Metal's 1..16384
+ static void bare_dims(NSUInteger *w, NSUInteger *h) {
+     double x1 = S.has_vp ? MAX(S.vp[0][0], S.vp[0][0] + S.vp[0][2]) : R.has_sc ? (double)R.sc.x + R.sc.w : 1;
+@@ -29299,7 +29320,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+     enc_r_half_mask(en, cur_ps_round);
+     if (!draw_pass_state(en, pr->sh[1])) { rb_cover_undrawn(rb_cov_wait, en); return; }   // depth-stencil / viewport / scissor / cull / ... (shared with tess_draw ④): 0 = this draw draws nothing
+     alpha_ref_bind(en, pr->sh[1]);   // gap family 34
+-    if (!g_mtk.on) bind_vbufs(en);   // a task / mesh draw fetches no vertices
++    if (!g_mtk.on) bind_vbufs_masked(en, rb_vbuf_active_streams(pr->sh[0]));   // a task / mesh draw fetches no vertices
+     if (pr->sh[0]) vconv_bind(en, pr->sh[0], pso_pair_miss(pr->sh[0],pr->sh[1])!=0, dw, di);   // integer inputs fed float-type formats or 8 / 16-bit integers of the other sign (see vconv_ncomp, vconv_int)
+     g_kd_force = kd_draw(pr, dw, di);
+     if (pr->sh[0]) encode_args(en, pr->sh[0], 0, 1);
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 8028c37..42c13a0 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -361,10 +361,14 @@ int nvn_be_shutdown_session(void) {
+     rb_args_stage_bump_all_other(g_rb_stage_gens); memset(g_rb_ubolen_fast, 0, sizeof g_rb_ubolen_fast);
+     atomic_store(&g_rb_args_ext_opt, 0);
+     atomic_store(&g_rb_args_xsub_opt, 0);
++    atomic_store(&g_rb_args_intra_opt, 0);
++    atomic_store(&g_rb_args_ubolen_opt, 0);
++    atomic_store(&g_rb_vbuf_mask_opt, 0);
+     atomic_fetch_add_explicit(&g_rb_treg_drop_gen, 1, memory_order_release);
+     g_rb_wait_sync_gen++;
+     g_rb_pkg_epoch_dirty = UINT64_MAX;
+     rb_vbuf_mark_all(); g_rb_vbuf_gen = 0; g_rb_vbuf_push_was_nz = 0;
++    rb_vbuf_cache_reset(&g_rb_vbuf_ring, 0);
+     g_rb_ft_valid = g_rb_ct_valid = 0;   // RewindBox (patch 0073): new tables below (rb_tab_skip)
+     g_args_reg_seen = g_args_dirty_seen = 0; g_c0_dim_buf = nil;
+     for (int i = 0; i < 3; i++) { g_m3_sent_enc[i] = nil; g_m3_sent_tab[i] = nil; }
+diff --git a/graphics/nvn/gfx/nvn/rb_vbuf_cache.h b/graphics/nvn/gfx/nvn/rb_vbuf_cache.h
+new file mode 100644
+index 0000000..fdab7c5
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_vbuf_cache.h
+@@ -0,0 +1,73 @@
++// SPDX-License-Identifier: Apache-2.0
++// RewindBox (S2A_RB_VBUF_STREAM_MASK): active-stream vertex-buffer filtering and
++// multi-entry generation-keyed address cache for bind_vbufs() (nvn_mtl.m).
++// IPA 870 Zelda TOTK: 2,276 vertex table writes/frame (only 161 skipped),
++// 663 address lookups/frame with only 59 reused (91% miss on 1-entry cache[16]).
++// Filtering by active shader streams (preserving dirty bits of inactive streams!)
++// and caching 64 recent (addr, pool_gen) -> gpu mappings eliminates redundant
++// gpu_addr_want() calls and redundant Metal vertex-table writes across passes.
++#pragma once
++#include <stdint.h>
++#include <string.h>
++
++enum { RB_VBUF_CACHE_BITS = 6, RB_VBUF_CACHE_N = 1u << RB_VBUF_CACHE_BITS };
++
++typedef struct {
++    uint64_t addr;
++    uint64_t gpu;
++} rb_vbuf_cache_ent;
++
++typedef struct {
++    uint64_t gen;
++    rb_vbuf_cache_ent e[RB_VBUF_CACHE_N];
++} rb_vbuf_ring_cache;
++
++static inline unsigned rb_vbuf_cache_slot(uint64_t addr) {
++    return (unsigned)(((addr >> 4) * 0x9E3779B97F4A7C15ull) >> (64 - RB_VBUF_CACHE_BITS));
++}
++
++static inline void rb_vbuf_cache_reset(rb_vbuf_ring_cache *c, uint64_t gen) {
++    memset(c->e, 0, sizeof c->e);
++    c->gen = gen;
++}
++
++static inline int rb_vbuf_cache_get(const rb_vbuf_ring_cache *c, uint64_t gen,
++                                    uint64_t addr, uint64_t *gpu_out) {
++    if (__builtin_expect(!addr || c->gen != gen, 0)) return 0;
++    const rb_vbuf_cache_ent *ent = &c->e[rb_vbuf_cache_slot(addr)];
++    if (ent->addr == addr) {
++        *gpu_out = ent->gpu;
++        return 1;
++    }
++    return 0;
++}
++
++static inline void rb_vbuf_cache_put(rb_vbuf_ring_cache *c, uint64_t gen,
++                                     uint64_t addr, uint64_t gpu) {
++    if (__builtin_expect(!addr, 0)) return;
++    if (__builtin_expect(c->gen != gen, 0)) {
++        memset(c->e, 0, sizeof c->e);
++        c->gen = gen;
++    }
++    rb_vbuf_cache_ent *ent = &c->e[rb_vbuf_cache_slot(addr)];
++    ent->addr = addr;
++    ent->gpu = gpu;
++}
++
++// Consumes ONLY the dirty bits of bound streams that are active in `active_mask`.
++// CRITICAL INVARIANT: dirty bits of inactive bound streams MUST remain set in
++// `*dirty_mask` so a later draw enabling those streams resolves and binds them.
++static inline uint16_t rb_vbuf_dirty_mask_take_active(uint16_t *dirty_mask,
++                                                      uint16_t bound_mask,
++                                                      uint16_t active_mask,
++                                                      uint64_t cur_pool_gen,
++                                                      uint64_t *last_pool_gen) {
++    uint16_t dm = *dirty_mask;
++    if (__builtin_expect(*last_pool_gen != cur_pool_gen, 0)) {
++        *last_pool_gen = cur_pool_gen;
++        dm |= bound_mask;
++    }
++    const uint16_t take = (uint16_t)(dm & bound_mask & active_mask);
++    *dirty_mask = (uint16_t)(dm & (uint16_t)~take);
++    return take;
++}

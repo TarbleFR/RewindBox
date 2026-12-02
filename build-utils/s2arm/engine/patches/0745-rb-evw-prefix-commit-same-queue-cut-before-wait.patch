@@ -1,0 +1,60 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 879daa2..9fc9884 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -31115,9 +31115,14 @@ static void sub_cut(void) {
+ //   merged). IPA 859: Zelda takes such a wait about once a frame in play (queue_wait_records 257-300 per 300 frames) and its queued command buffers start 0.32-2.04 ms
+ //   late; how long the waits hold the queue and how many draws precede them is not logged. Off by default: what it is worth is in [rb-evwait] (queue_held_ms, draws
+ //   before the wait) on a device; nothing measured here, not measured on a device. S2A_RB_EVW_CUT=1 turns it on
++#include "rb_evwait_policy.h"
++static _Atomic int g_rb_evw_prefix_opt;
+ static void rb_evw_cut(void) {
+-    static int on = -1; if (on < 0) { const char *e = getenv("S2A_RB_EVW_CUT"); on = e && !strcmp(e, "1"); }
+-    if (!on || !g_cb || g_enc || !rb_evq_cb_draws()) return;
++    int on = rb_pacing_setting(&g_rb_evw_prefix_opt, "S2A_RB_EVW_PREFIX_COMMIT");
++    const char *legacy = getenv("S2A_RB_EVW_CUT");
++    if (legacy && !strcmp(legacy, "0")) on = 0;
++    const int has_prior = g_cb != nil && !g_enc && rb_evq_cb_draws() > 0;
++    if (rb_evwait_decide(on, 1, has_prior, 0) != RB_EVW_COMMIT_PRIOR_ONLY) return;
+     int pend = g_nlc || R.clear_d || R.clear_s; for (int i = 0; i < 8; i++) pend |= R.clear_c[i];
+     if (pend) { g_rb_evw_cut_refused++; return; }
+     const uint64_t c0 = g_cuts; g_cut_wait = 1; sub_cut(); g_cut_wait = 0;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index fac06e1..5bebd85 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -508,6 +508,7 @@ int nvn_be_shutdown_session(void) {
+     [g_deferred removeAllObjects]; res_commit_(1); rb_up_res_session_reset(); g_rb_up_keep_res = nil;
+     atomic_store_explicit(&g_rb_lazy_pool_opt, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_lazy_pool_logged, 0, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_evw_prefix_opt, 0, memory_order_relaxed);
+     g_rb_warm_retired = (g_warm_started || g_rb_warm_resume) && g_shmap != nil;
+     g_rb_warm_resume = 0;   // RewindBox (patch 0072): the removals too, whatever their age
+     return 0;
+diff --git a/graphics/nvn/gfx/nvn/rb_evwait_policy.h b/graphics/nvn/gfx/nvn/rb_evwait_policy.h
+new file mode 100644
+index 0000000..f55188b
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_evwait_policy.h
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: Apache-2.0
++// RewindBox (S2A_RB_EVW_PREFIX_COMMIT): same-queue prefix command-buffer commit
++//   before an unmet CPU-signalled GPU event wait. Commits work already encoded
++//   ahead of the wait on the SAME Metal 4 command queue so prior draws/passes
++//   run immediately instead of stalling behind the wait, while NEVER reordering
++//   work from another NVN queue (preserving Zelda frame-686 4096x4096 ordering).
++#pragma once
++
++#define RB_EVWAIT_POLICY_H 1
++
++enum {
++    RB_EVW_WAIT_IN_PLACE = 0,
++    RB_EVW_COMMIT_PRIOR_ONLY = 1,
++    RB_EVW_REORDER_OTHER_QUEUE = 2,
++};
++
++static inline int rb_evwait_decide(int enabled, int unmet, int has_prior_work, int allow_cross_queue) {
++    (void)allow_cross_queue;   /* Cross-queue reorder is unconditionally forbidden. */
++    if (!enabled || !unmet || !has_prior_work) return RB_EVW_WAIT_IN_PLACE;
++    return RB_EVW_COMMIT_PRIOR_ONLY;
++}

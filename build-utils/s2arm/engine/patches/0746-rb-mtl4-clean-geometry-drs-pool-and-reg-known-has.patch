@@ -1,0 +1,123 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_geometry.inc b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+index 2102473..06d501a 100644
+--- a/graphics/nvn/gfx/nvn/nvn_geometry.inc
++++ b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+@@ -45,7 +45,7 @@ static int geo_tf(NvShader *gs, uint64_t rec, uint64_t idx, uint64_t args, uint6
+         pend_add(S.tf[b].addr, S.tf[b].size, 4);   // how far it reaches is known on the GPU only: the whole buffer
+     }
+     size_t ao = arena_alloc(sizeof j, NULL); memcpy(g_cur_arena->cpu + ao, &j, sizeof j); uint64_t jg = g_cur_arena->gpu + ao;
+-    id<MTL4ComputeCommandEncoder> ce = enc_c_begin(NULL); enc_c_pso(ce, g_tf_ps[0]); enc_c_args(ce, jg, 0);
++    id ce = enc_c_begin(NULL); enc_c_pso(ce, g_tf_ps[0]); enc_c_args(ce, jg, 0);
+     enc_c_dispatch(ce, MTLSizeMake((capacity + 63) / 64, 1, 1), MTLSizeMake(64, 1, 1)); enc_c_end(ce);
+     ce = enc_c_begin(NULL); enc_c_pso(ce, g_tf_ps[1]); enc_c_args(ce, jg, 0); enc_c_dispatch(ce, MTLSizeMake(1, 1, 1), MTLSizeMake(1, 1, 1)); enc_c_end(ce);
+     S.tf_gpu = 1;
+@@ -63,7 +63,7 @@ static void tf_state_end(const p_tf_state *b) {
+     lc_land(); rp_flush(); rb_rp_end_at(__func__, __LINE__); ubd_land();
+     nvn_tf_args j = {.cnt = g_tf_cnt_gpu, .args = g_tf_snapbuf.gpuAddress + 16 * (uint64_t)k};
+     size_t ao = arena_alloc(sizeof j, NULL); memcpy(g_cur_arena->cpu + ao, &j, sizeof j); uint64_t jg = g_cur_arena->gpu + ao;
+-    id<MTL4ComputeCommandEncoder> ce = enc_c_begin(NULL); enc_c_pso(ce, g_tf_ps[3]); enc_c_args(ce, jg, 0);
++    id ce = enc_c_begin(NULL); enc_c_pso(ce, g_tf_ps[3]); enc_c_args(ce, jg, 0);
+     enc_c_dispatch(ce, MTLSizeMake(1, 1, 1), MTLSizeMake(1, 1, 1)); enc_c_end(ce);
+ }
+ // DrawTransformFeedback at replay: the indirect arguments (GPU address, 0 = nothing to draw); draw then draws them (g_tfd_args)
+@@ -82,7 +82,7 @@ static uint64_t tfd_args(const p_draw *d) {
+     if (defer_has_active()) defer_fallback();
+     lc_land(); rp_flush(); rb_rp_end_at(__func__, __LINE__); ubd_land();
+     nvn_tf_args j = {.cnt = g_tf_snapbuf.gpuAddress + 16 * (uint64_t)k, .args = g, .b = b, .stride = stride}; memcpy(p + 16, &j, sizeof j);
+-    id<MTL4ComputeCommandEncoder> ce = enc_c_begin(NULL); enc_c_pso(ce, g_tf_ps[2]); enc_c_args(ce, g + 16, 0);
++    id ce = enc_c_begin(NULL); enc_c_pso(ce, g_tf_ps[2]); enc_c_args(ce, g + 16, 0);
+     enc_c_dispatch(ce, MTLSizeMake(1, 1, 1), MTLSizeMake(1, 1, 1)); enc_c_end(ce);
+     return g;
+ }
+@@ -850,7 +850,7 @@ static void geo_draw(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0) {
+     struct { uint64_t src, dst, args; uint32_t groups, stride, topology, capacity; } pj = {raw, packed, args, (uint32_t)groups, gs->geo_index_stride, gs->geo_output, (uint32_t)(packed_size / 4)};
+     memcpy(pjob, &pj, sizeof pj);
+     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+-    id<MTL4RenderCommandEncoder> re;
++    id re;
+     if (run) {
+         if (!g_gr.active) geo_run_begin();
+         geo_runset_add(&g_gr.rs, h_gw, h_ngw, h_gk, h_fr, h_nfr, h_fk); geo_runset_add_fw(&g_gr.rs, h_fw, h_nfw, h_fwk);
+@@ -858,7 +858,7 @@ static void geo_draw(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0) {
+         if (g_gml_on) { geo_runset_note(&g_gr.rs, h_cap, h_ncap); geo_runset_note(&g_gr.rs, h_gr, h_ngr); geo_runset_note(&g_gr.rs, h_gw, h_ngw); geo_runset_note(&g_gr.rs, h_fr, h_nfr); }
+         g_gr.draws++; geo_lane(0); re = g_gr.cap;
+     } else {
+-        MTL4RenderPassDescriptor *rd = pass_desc(); rd.renderTargetWidth = rd.renderTargetHeight = rd.defaultRasterSampleCount = 1;
++        id rd = pass_desc(); ((MTLRenderPassDescriptor *)rd).renderTargetWidth = ((MTLRenderPassDescriptor *)rd).renderTargetHeight = ((MTLRenderPassDescriptor *)rd).defaultRasterSampleCount = 1;
+         re = enc_r_begin(rd);
+     }
+     if (!run || g_gr.cap_pso != capture) { enc_r_pso(re, capture); if (run) g_gr.cap_pso = capture; }   // the capture lane keeps its pipeline across the run's draws
+@@ -872,7 +872,7 @@ static void geo_draw(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0) {
+     if (!run) enc_r_end(re);
+     g_geo_bind[0] = input; g_geo_bind[1] = output; g_geo_bind[2] = raw; g_geo_bind[3] = info; g_geo_bind[4] = map;
+     g_geo_size[0] = input_size; g_geo_size[1] = output_size; g_geo_size[2] = raw_size; g_geo_size[3] = 32; g_geo_size[4] = words * 4;
+-    id<MTL4ComputeCommandEncoder> ce;
++    id ce;
+     if (run && !g_gr.active) MDIE("geometry run ended inside its draw's capture (an encoder or commit from encode_args)");
+     if (run) {
+         geo_lane(1); ce = g_gr.gs;
+@@ -940,8 +940,8 @@ static void vcap_draw(NvProg *pr, const p_draw *dw, const p_draw_idx *di, uint64
+     uint64_t ci[2] = {out.gpuAddress, 0}; uint32_t cc[4] = {(uint32_t)first, (uint32_t)span, first_instance, (uint32_t)instances}; memcpy(ip, ci, 16); memcpy(ip + 16, cc, 16);
+     lc_land(); rp_flush(); rb_rp_end_at(__func__, __LINE__); ubd_land();
+     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+-    MTL4RenderPassDescriptor *rd = pass_desc(); rd.renderTargetWidth = rd.renderTargetHeight = rd.defaultRasterSampleCount = 1;
+-    id<MTL4RenderCommandEncoder> re = enc_r_begin(rd); enc_r_pso(re, capture); bind_vbufs(re);
++    id rd = pass_desc(); ((MTLRenderPassDescriptor *)rd).renderTargetWidth = ((MTLRenderPassDescriptor *)rd).renderTargetHeight = ((MTLRenderPassDescriptor *)rd).defaultRasterSampleCount = 1;
++    id re = enc_r_begin(rd); enc_r_pso(re, capture); bind_vbufs(re);
+     p_draw range = {.first = (int32_t)first, .count = (int32_t)span, .instances = instances, .base_instance = (int32_t)first_instance};
+     vconv_bind(re, vs, 1, &range, NULL);
+     args_dirty_all(); encode_args(re, vs, 0, 1); enc_r_vbuf(re, 13, ib.gpuAddress + io);
+@@ -1001,8 +1001,8 @@ static int sx_draw(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0) {
+     uint64_t ci[2] = {dst, 0}; uint32_t cc[4] = {(uint32_t)first, (uint32_t)span, first_instance, (uint32_t)instances};
+     memcpy(cpu + (info - gpu), ci, 16); memcpy(cpu + (info - gpu) + 16, cc, 16);
+     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+-    MTL4RenderPassDescriptor *rd = pass_desc(); rd.renderTargetWidth = rd.renderTargetHeight = rd.defaultRasterSampleCount = 1;
+-    id<MTL4RenderCommandEncoder> re = enc_r_begin(rd); enc_r_pso(re, capture); bind_vbufs(re);
++    id rd = pass_desc(); ((MTLRenderPassDescriptor *)rd).renderTargetWidth = ((MTLRenderPassDescriptor *)rd).renderTargetHeight = ((MTLRenderPassDescriptor *)rd).defaultRasterSampleCount = 1;
++    id re = enc_r_begin(rd); enc_r_pso(re, capture); bind_vbufs(re);
+     p_draw vertex_range = {.first = (int32_t)first, .count = (int32_t)span, .instances = instances, .base_instance = (int32_t)first_instance};
+     g_draw_binst = first_instance;
+     vconv_bind(re, vs, 1, &vertex_range, NULL);
+diff --git a/graphics/nvn/gfx/nvn/nvn_rb_drs_pool.inc b/graphics/nvn/gfx/nvn/nvn_rb_drs_pool.inc
+index fa8dc17..0b8ffe3 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rb_drs_pool.inc
++++ b/graphics/nvn/gfx/nvn/nvn_rb_drs_pool.inc
+@@ -220,10 +220,11 @@ static BOOL rb_drs_copy(NvRBDrsBank *b, unsigned source, unsigned destination) {
+     id<MTLTexture> src=b->texture[source], dst=b->texture[destination];
+     if (!src || !dst || !tools || !b->enrolled) return NO;
+     BOOL depth=dst.pixelFormat==MTLPixelFormatDepth32Float;
+-    MTL4RenderPassDescriptor *desc=pass_desc();
+-    MTLRenderPassAttachmentDescriptor *attachment=depth ? (MTLRenderPassAttachmentDescriptor *)desc.depthAttachment : desc.colorAttachments[0];
++    id desc=pass_desc();
++    MTLRenderPassDescriptor *rdesc=desc;
++    MTLRenderPassAttachmentDescriptor *attachment=depth ? (MTLRenderPassAttachmentDescriptor *)rdesc.depthAttachment : rdesc.colorAttachments[0];
+     attachment.texture=dst; attachment.loadAction=MTLLoadActionDontCare; attachment.storeAction=MTLStoreActionStore;
+-    ser_gate(); id<MTL4RenderCommandEncoder> enc=enc_r_begin(desc);
++    ser_gate(); id enc=enc_r_begin(desc);
+     if (!enc) return NO;
+     if (depth) [enc setDepthStencilState:tools->writeDepth];
+     enc_r_table(enc,tools->table,MTLRenderStageFragment);
+diff --git a/graphics/nvn/gfx/nvn/rb_registration_plan.h b/graphics/nvn/gfx/nvn/rb_registration_plan.h
+index c939669..79009c9 100644
+--- a/graphics/nvn/gfx/nvn/rb_registration_plan.h
++++ b/graphics/nvn/gfx/nvn/rb_registration_plan.h
+@@ -33,12 +33,15 @@ static inline uint64_t rb_reg_identity(const uint8_t key[8], int depth) {
+     return v ? v : 1;
+ }
+ static inline unsigned rb_reg_slot(uint64_t identity) {
+-    return (unsigned)((identity * UINT64_C(0xff51afd7ed558ccd)) >> 49) & (RB_REG_KNOWN_SLOTS - 1);
++    return (unsigned)((identity * UINT64_C(0xff51afd7ed558ccd)) >> 49);
+ }
+ static inline int rb_reg_known_has(const rb_reg_known *set, uint64_t identity) {
+-    for (unsigned i = rb_reg_slot(identity), n = 0; n < RB_REG_KNOWN_SLOTS; i = (i + 1) & (RB_REG_KNOWN_SLOTS - 1), ++n) {
+-        if (set->slot[i] == identity) return 1;
+-        if (!set->slot[i]) return 0;
++    const uint64_t *slots = set->slot;
++    const unsigned mask = RB_REG_KNOWN_SLOTS - 1;
++    for (unsigned i = rb_reg_slot(identity), n = 0; n < RB_REG_KNOWN_SLOTS; i = (i + 1) & mask, ++n) {
++        const uint64_t v = slots[i];
++        if (__builtin_expect(v == identity, 1)) return 1;
++        if (!v) return 0;
+     }
+     return 0;
+ }

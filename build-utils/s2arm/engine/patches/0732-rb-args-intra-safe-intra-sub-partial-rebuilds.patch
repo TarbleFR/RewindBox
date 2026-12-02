@@ -1,0 +1,115 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index fe0fbc7..969ffa4 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -16685,6 +16685,8 @@ static _Atomic int g_rb_args_ext_opt;
+ static inline int rb_args_ext_on(void) { return rb_opt_in_setting(&g_rb_args_ext_opt, "S2A_RB_ARGS_EXT"); }
+ static _Atomic int g_rb_args_xsub_opt;
+ static inline int rb_args_xsub_on(void) { return rb_opt_in_setting(&g_rb_args_xsub_opt, "S2A_RB_ARGS_XSUB"); }
++static _Atomic int g_rb_args_intra_opt;
++static inline int rb_args_intra_on(void) { return rb_pacing_setting(&g_rb_args_intra_opt, "S2A_RB_ARGS_INTRA"); }
+ static uint8_t g_rb_args_causes[6];   // RB_ARGS_C_* per stage
+ static rb_args_mod g_rb_mod[6];       // RewindBox (patch 0424): per-stage modified slot masks since last encode
+ static rb_args_stage_gens g_rb_stage_gens[6] = {
+@@ -22313,8 +22315,10 @@ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+     g.mode = (uint8_t)rb_args_ubo_mode();
+     const rb_args_masks *masks = rb_args_shader_masks(sh);
+     const int ext_on = rb_args_ext_on();
++    const int intra_on = rb_args_intra_on();
++    const int ext_eff = ext_on || intra_on;
+     const int xsub_on = rb_args_xsub_on();
+-    const int allow_mesh = ext_on && ((nvn_stage == 3 && sh->mesh_kind == 1) || (nvn_stage == 4 && sh->mesh_kind == 2));
++    const int allow_mesh = ext_eff && ((nvn_stage == 3 && sh->mesh_kind == 1) || (nvn_stage == 4 && sh->mesh_kind == 2));
+     const int rb_fb_now = (nvn_stage == 1 && g_fb_n && g_fb_seq == g_draw_seq);
+     int size_abi_ok = 0, size_abi_cp_ok = 0, same_sub_arena = 0, xsub_seed_ok = 0;
+     if (g.mode != RB_ARGS_MODE_OFF) {
+@@ -22328,8 +22332,8 @@ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+         const int has_saved = sh->rb_ab_saved != NULL && sh->rb_ab_saved_len == (uint32_t)sh->arg_len &&
+             sh->arg_len <= NVN_REFL_MAXARG * sizeof(uint64_t);
+         xsub_seed_ok = rb_args_xsub_seed_ok(xsub_on, has_saved, g.same_stage, size_abi, sh->ab_ub);
+-        // RewindBox (patch 0424/0434/0464 + S2A_RB_ARGS_EXT): sh->rf.pool (TEXP/SAMPP/DRV2) is never kept and always re-walks;
+-        // same-pass (or cross-pass with matching target size and no rs/rw/geo/gmem/fb) size_abi with unchanged textures keeps its
++        // RewindBox (patch 0424/0434/0464 + S2A_RB_ARGS_EXT/INTRA): sh->rf.pool (TEXP/SAMPP/DRV2) is never kept and always re-walks;
++        // same-pass (or intra-sub cross-pass with matching target size and no rs/rw/geo/gmem/fb) size_abi with unchanged textures keeps its
+         // identical NVN_RB_SUPPORT pointer, unless UBO-embedded handles (TEXU/IMGU) or unnorm texture bits could alter texture sizes/flags.
+         const int diff_tex_clean = rb_has_diff && rb_diff && rb_diff->partial_ok && rb_diff->tex_unchanged && rb_diff->samp_unchanged;
+         const int tex_clean_cp = diff_tex_clean || (g.owner && (g.dirty == RB_ARGS_CLEAN || g.dirty == RB_ARGS_UNIFORM));
+@@ -22340,7 +22344,7 @@ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+             !(nvn_stage == 1 && rs_on()) && !sh->ab_ub && !sh->rb_shadow_n &&
+             !masks->has_rw && !masks->has_geo && !masks->has_gmem && !rb_fb_now &&
+             !(g.causes & RB_ARGS_C_FEEDBACK) &&
+-            rb_args_size_abi_cross_pass_ok(ext_on, g.same_sub, tex_clean_cp, sh->rb_ab_had_fb,
++            rb_args_size_abi_cross_pass_ok(ext_eff, g.same_sub, tex_clean_cp, sh->rb_ab_had_fb,
+                                            masks->has_ubo_handles, masks->has_unb);
+         size_abi_ok = size_abi && g.same_sub && g.same_arena && !sh->ab_ub && !masks->has_ubo_handles && !masks->has_unb &&
+             ((g.same_pass && (diff_tex_clean || g.dirty == RB_ARGS_CLEAN || g.dirty == RB_ARGS_UNIFORM)) || size_abi_cp_ok);
+@@ -22352,11 +22356,11 @@ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+                                                     sh->rb_ab_drop_gen, *drop0, sh->rb_ab_wsync, *wsync0,
+                                                     sh->rb_ab_ep_dirty, sh->rb_ab_dirty, *dirty0, g_treg_sp_any);
+     }
+-    const int cross_pass_ok = rb_args_partial_cross_pass_ok(xsub_on, size_abi, size_abi_cp_ok,
++    const int cross_pass_ok = rb_args_partial_cross_pass_ok(xsub_on || intra_on, size_abi, size_abi_cp_ok,
+         sh->rb_ab_had_fb, rb_fb_now, g.causes, sh->rb_shadow_n, masks,
+         sh->rb_ab_mem_gen, g_rb_cont_mem_gen);
+-    // RewindBox (patch 0464 + S2A_RB_ARGS_XSUB): per-stage monotonic slot clocks survive A->B->A
+-    // program alternation, cross-pass boundaries, arena cuts, and clean submission boundaries.
++    // RewindBox (patch 0464 + S2A_RB_ARGS_INTRA/XSUB): per-stage monotonic slot clocks survive A->B->A
++    // program alternation and intra-submission cross-pass boundaries (never relaxing ab_pkg/drop/wsync).
+     if (g.mode != RB_ARGS_MODE_OFF && rb_has_diff && rb_diff && rb_diff->partial_ok &&
+         rb_args_stage_ok(g.stage, 1, allow_mesh) && !g.walk_all && !g.per_draw && g.have &&
+         (g.same_pass || cross_pass_ok) && (same_sub_arena || xsub_seed_ok) && g.same_stage && g.same_views &&
+@@ -22364,8 +22368,8 @@ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+         const int cbuf_skip = (sh->rb_ab_pool_gen == rb_cur_pool_gen) && !g_nubd && !sh->rb_ab_had_ubd &&
+             !g_rb_audit_live && (!masks->has_ubo_handles || sh->rb_ab_mem_gen == g_rb_cont_mem_gen);
+         const int ubo_subset_kept = cbuf_skip && (masks->ubo & ~rb_diff->ubo_dirty) != 0;
+-        const int has_kept_cbuf = ext_on
+-            ? rb_args_ubo_only_partial_ok(ext_on, rb_has_diff && rb_diff != NULL, rb_diff->partial_ok, g.per_draw, ubo_subset_kept)
++        const int has_kept_cbuf = ext_eff
++            ? rb_args_ubo_only_partial_ok(ext_eff, rb_has_diff && rb_diff != NULL, rb_diff->partial_ok, g.per_draw, ubo_subset_kept)
+             : ubo_subset_kept;
+         if (g.kept || has_kept_cbuf) {
+             *use_diff_out = 1;
+@@ -22379,7 +22383,7 @@ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+         }
+     }
+     const int allow_handle_partial = !g_rb_mod[nvn_stage].other && !size_abi && !sh->ab_ub && !masks->has_unb && !masks->dyn_tex && !masks->dyn_samp;
+-    const int why = (ext_on || xsub_on)
++    const int why = (ext_eff || xsub_on)
+         ? rb_args_why_v4(&g, 1, allow_mesh, cross_pass_ok, allow_handle_partial, xsub_seed_ok)
+         : rb_args_why_v2(&g, 1, cross_pass_ok, allow_handle_partial);
+     if (why == RB_ARGS_PARTIAL) {
+@@ -22396,7 +22400,7 @@ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+ static void rb_args_check(__unsafe_unretained NvShader *sh, int nvn_stage, const uint64_t *slots, const uint8_t *prev, NSUInteger arg_len, int ub_on,
+                           const rb_args_mod *slot_mod, int check_size_abi, const rb_args_diff *diff, int use_diff, int check_cbuf, const uint64_t *ubcap) {
+     g_rb_args_checked++;
+-    const int ext_on = rb_args_ext_on();
++    const int ext_on = rb_args_ext_on() || rb_args_intra_on();
+     if (ub_on) MDIE("RewindBox (patch 0325) S2A_RB_ARGS_UBO_ONLY=check: shader %s stage %d: the full walk binds an unnorm support copy, the block before had none (frame %llu, pass %llu)",
+                     sh->key, nvn_stage, (unsigned long long)atomic_load_explicit(&g_cur_frame, memory_order_relaxed), (unsigned long long)g_stat_pass);
+     for (int i = 0; i < sh->rf.nb; i++) {
+@@ -22428,6 +22432,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     //   pass serial), plus one of its own: its support copy lives in this submission's arena (ab_size_sub). 10-31 iPhone A/B: excluding it cost +6–13% instructions per draw
+     const int rb_mode = rb_args_ubo_mode();
+     const int rb_xsub_on = rb_args_xsub_on();
++    const int rb_intra_on = rb_args_intra_on();
+     const uint64_t rb_cur_ser = atomic_load_explicit(&g_ser_gen, memory_order_relaxed);
+     const uint64_t rb_cur_pool_gen = atomic_load_explicit(&g_pool_gen, memory_order_acquire);
+     const rb_args_masks *const rb_masks = rb_args_shader_masks(sh);
+@@ -22440,7 +22445,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     int32_t rb_cur_size_tgt[4] = {0, 0, 0, 0};
+     if (sh->size_exact && nvn_stage != 5 && g_enc) memcpy(rb_cur_size_tgt, g_size_target, sizeof rb_cur_size_tgt);
+     const int rb_same_size_tgt = !sh->size_exact || (sh->rb_ab_size_tgt_ok && !memcmp(sh->rb_ab_size_tgt, rb_cur_size_tgt, sizeof rb_cur_size_tgt));
+-    const int rb_whole_size_xpass = rb_args_whole_size_xpass_ok(rb_xsub_on, sh->size_abi, sh->size_exact,
++    const int rb_whole_size_xpass = rb_args_whole_size_xpass_ok(rb_xsub_on || rb_intra_on, sh->size_abi, sh->size_exact,
+         rb_same_size_tgt, nvn_stage, rs_on());
+     const int rb_same_sub_arena = sh->ab_buf != nil && sh->rb_ab_cpu != NULL &&
+         sh->ab_size_sub == g_sub_serial && sh->rb_ab_agen == g_arena_gen;
+@@ -22502,7 +22507,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+                                       &rb_use_diff, &rb_cbuf_skip, &rb_xsub_prev);
+     const int rb_chk = rb_why == RB_ARGS_PARTIAL && rb_mode == RB_ARGS_MODE_CHECK, rb_part = rb_why == RB_ARGS_PARTIAL && !rb_chk;
+     const int rb_cbuf_skip_ok = rb_part && rb_use_diff && rb_cbuf_skip;
+-    const int rb_ext_on = rb_args_ext_on();
++    const int rb_ext_on = rb_args_ext_on() || rb_intra_on;
+     const rb_args_mod *const rb_slot_mod = rb_handle_partial ? &g_rb_mod[nvn_stage] : NULL;
+     const uint8_t *const rb_prev = rb_why == RB_ARGS_PARTIAL ? (rb_xsub_prev ? sh->rb_ab_saved : sh->rb_ab_cpu) : NULL;
+     if (size_abi && !(rb_part && rb_size_abi_kept)) size_abi_begin(sh, nvn_stage);
