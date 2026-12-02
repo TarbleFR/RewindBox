@@ -34,7 +34,7 @@
         "beetle_psx_hw_internal_resolution"
       ],
       "apply": "relaunch",
-      "maxFactor": 8.0,
+      "maxFactor": 16.0,
       "requires": {
         "beetle_psx_hw_renderer": [
           "hardware",

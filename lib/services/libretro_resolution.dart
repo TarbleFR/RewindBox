@@ -210,12 +210,16 @@ abstract final class LibretroResolution {
     // rebuilds itself only on a context reset NeoStation does not make: next
     // launch); OpenGL ES or its software renderer and Beetle PSX (software):
     // "1x(native)" to "16x", applied in retro_run with SET_SYSTEM_AV_INFO.
-    // 16x needs about 600 MiB in software and a 16384-pixel VRAM texture:
-    // NeoStation keeps the 8x limit of the earlier builds.
+    // Vulkan offers 16x (December 2026): a 16384x8192 VRAM image, which the
+    // A-series GPUs and MoltenVK take (the core checks the format's maximum
+    // extent and falls back to 8x otherwise), its scanout lent to Metal
+    // directly and no mip chain unless adaptive smoothing is on
+    // (native/beetle-psx). OpenGL ES and software keep the 8x limit of the
+    // earlier builds (16x needs about 600 MiB in software).
     LibretroResolutionProfile(
       keys: <String>['beetle_psx_hw_internal_resolution'],
       apply: LibretroResolutionApply.relaunch,
-      maxFactor: 8,
+      maxFactor: 16,
       requires: <String, List<String>>{
         'beetle_psx_hw_renderer': <String>['hardware', 'hardware_vk'],
       },

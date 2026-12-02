@@ -110,10 +110,12 @@ void main() {
       for (final value in <String>['1x(native)', '2x', '4x', '8x']) {
         expect(chip(core, value), findsOneWidget, reason: '$core $value');
       }
-      // 16x is declared by the core but needs about 600 MiB.
-      expect(chip(core, '16x'), findsNothing, reason: core);
       expect(selected(tester, core, '1x(native)'), isTrue, reason: core);
     }
+    // 16x: Beetle PSX HW with Vulkan, its default renderer; the software core
+    // keeps the 8x limit (16x needs about 600 MiB in software).
+    expect(chip('mednafen_psx_hw', '16x'), findsOneWidget);
+    expect(chip('mednafen_psx', '16x'), findsNothing);
     expect(find.text('Native'), findsNWidgets(2));
     expect(find.text('×2'), findsNWidgets(2));
     expect(find.text(t('en', 'resolutionInGameHint')), findsOneWidget);
