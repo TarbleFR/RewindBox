@@ -1,6 +1,6 @@
 # Beetle PSX (10e4b0c6) : Lightrec avec l'interface JIT de RewindBox
 
-Correctif `lightrec-jit-abi.patch` (18 fichiers, +1044/−134), un `git diff` contre
+Correctif `lightrec-jit-abi.patch` (18 fichiers, +1066/−135), un `git diff` contre
 [libretro/beetle-psx-libretro@10e4b0c6](https://github.com/libretro/beetle-psx-libretro/tree/10e4b0c6ceae20daa65ddf436a4445dddd0982d2).
 Il active le dynarec Lightrec pour `platform=ios-arm64`, cœurs `mednafen_psx_hw` et `mednafen_psx`, sous le contrat
 de `packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h` : code écrit seulement par la vue RW,
@@ -24,7 +24,7 @@ exécutable par le cœur. Sans interface installée, aucun code n'est généré.
 | Cherry-pick `ed9dabc6` (master, 18 nov. 2026) | +14/−15 | `cpu.c` + `gte.c` seulement : `lightrec_plugin_shutdown` rend le banc GTE et remet `lightrec_state`/`lightrec_regs` à `NULL` (double destruction au second chargement). |
 | Rendu Vulkan à ×16 (`rhi/rhi_lib_vulkan.c`, décembre 2026) | +352/−11 | Voir « Rendu Vulkan à ×16 » : image de sortie gardée par index de synchronisation, trame inchangée redessinée dans l'image de son index, écran noir dessiné dans cette image, mips du tampon agrandi seulement avec le lissage adaptatif, framebuffer à l'étendue d'une passe ancrée à l'origine, passe gardée ouverte au-delà d'une frontière de trame, instantanés de lecture réutilisés. |
 | Invalidation des écritures C de Lightrec (`lightrec.c`, décembre 2026) | +35/−12 | Voir « Écritures par le chemin C ». |
-| Émetteur Lightrec (`emitter.c`, décembre 2026) | +123/−3 | Voir « Lectures gardées et écritures en ligne » : défaut amont du cache de registres corrigé, écritures RAM d'adresse inconnue émises en ligne. |
+| Émetteur Lightrec (`emitter.c`, décembre 2026) | +145/−4 | Voir « Lectures gardées et écritures en ligne » : défaut amont du cache de registres corrigé, écritures RAM d'adresse inconnue émises en ligne. |
 
 ## Compilation (macOS, Xcode)
 
@@ -200,17 +200,19 @@ décalage de deux trames près (minutage du dynarec, déjà présent avant).
   l'exécution, par le wrapper C ; les deux chemins se rejoignaient avec des caches de registres différents : après
   le wrapper, un registre hôte périmé remplaçait le registre invité chargé (et écrasait la bonne valeur à la
   réécriture suivante). Les deux chemins partent d'un cache réécrit et finissent cache réécrit et vidé ; une lecture
-  en créneau de retard prend le wrapper. Programme adverse du banc (`w8` : fonction de lecture utilisée sur la RAM
+  en créneau de retard prend le wrapper, et une lecture `LWC2` aussi (après le wrapper, qui écrit lui-même le
+  registre GTE, `rec_cp2_do_mtc2` le réécrasait avec un `REG_TEMP` périmé : autre défaut amont). Programme adverse du banc (`w8` : fonction de lecture utilisée sur la RAM
   puis sur des registres matériels) : 1 image sur 30 identique à l'interpréteur avant, 30 sur 30 après ; coût
   +0,2 % d'instructions.
 - **Écritures RAM d'adresse inconnue en ligne** (`rec_store_ram_inline`). `SB`/`SH`/`SW` sans région prouvée
-  passaient toutes par le wrapper ; elles écrivent en ligne (même code que les écritures RAM prouvées, contrôle du
-  code en cache compris) quand la base est en KUSEG/KSEG0/KSEG1 (bits 31..29 masqués : registres étendus en signe
+  passaient toutes par le wrapper ; elles écrivent en ligne, avec les contrôles du wrapper qu'elles remplacent
+  (code en cache contrôlé à chaque écriture, même via `$sp`/`$gp`, que l'optimiseur marque sans invalidation ; entrée
+  LUT du mot effacée en mode `full`), quand la base est en KUSEG/KSEG0/KSEG1 (bits 31..29 masqués : registres étendus en signe
   sur hôte 64 bits) et que base et adresse finale restent sous 2 Mio ; sinon le wrapper, comme avant. Pas en
-  créneau de retard ni avec PGXP. Instructions x86 du cœur et du code émis par trame (×1) : −6,1 % (scène 3D),
-  −3,7 % (2D), −1,8 % (rendu vers texture), −27,9 % (vidéo 24 bits). Écart connu, identique aux écritures RAM
-  déjà compilées : une écriture via `$sp`/`$gp` (marquée sans invalidation par l'optimiseur) ne revalide pas le
-  code.
+  créneau de retard ni avec PGXP. Instructions x86 du cœur et du code émis par trame (×1), toutes modifications
+  Lightrec comprises, par rapport au cœur d'origine : 31,5 → 23,2 M (scène 3D, −26 %), 29,1 → 27,3 M (2D),
+  28,4 → 23,8 M (rendu vers texture), 24,2 → 15,0 M (vidéo 24 bits). Deux relectures indépendantes (code lu,
+  pas exécuté) ; leurs constats sont corrigés ici.
 
 Compilation iOS locale du cœur (clang 18, SDK iPhoneOS 16.5, ld64.lld, iOS 14.0) : liée, exports attendus présents,
 aucun import interdit, `_sys_icache_invalidate` importé ; `mmap` reste importé par la réservation mémoire PSX de

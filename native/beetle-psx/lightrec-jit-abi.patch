@@ -232,10 +232,10 @@ index 656e5f7b..53d59bc3 100644
  
  void
 diff --git a/deps/lightrec/emitter.c b/deps/lightrec/emitter.c
-index a1177a17..09b131e0 100644
+index a1177a17..84ec79e1 100644
 --- a/deps/lightrec/emitter.c
 +++ b/deps/lightrec/emitter.c
-@@ -1380,13 +1380,24 @@ static void rec_exit_early(struct lightrec_cstate *state,
+@@ -1380,50 +1380,74 @@ static void rec_exit_early(struct lightrec_cstate *state,
  
  /* Emit a check of the per-page cached-code flags for the target address
   * of a store opcode. If the page contains cached code that has not been
@@ -264,10 +264,23 @@ index a1177a17..09b131e0 100644
 + * The hot path costs a few ALU ops, one load and one normally-not-taken
 + * branch; the cold path only uses the temporaries allocated here, so the
 + * register cache is the same on both paths. */
++static void rec_store_invalidate_blocks_check(struct lightrec_cstate *cstate,
++					      const struct block *block,
++					      u16 offset, bool honor_no_invalidate);
++
  static void rec_store_invalidate_blocks(struct lightrec_cstate *cstate,
  					const struct block *block,
  					u16 offset)
-@@ -1394,9 +1405,8 @@ static void rec_store_invalidate_blocks(struct lightrec_cstate *cstate,
++{
++	rec_store_invalidate_blocks_check(cstate, block, offset, true);
++}
++
++/* RewindBox: honor_no_invalidate false for stores that used to go through
++ * the C wrapper, which checks every store (rec_store_ram_inline). */
++static void rec_store_invalidate_blocks_check(struct lightrec_cstate *cstate,
++					      const struct block *block,
++					      u16 offset, bool honor_no_invalidate)
+ {
  	struct regcache *reg_cache = cstate->reg_cache;
  	union code c = block->opcode_list[offset].c;
  	jit_state_t *_jit = block->_jit;
@@ -279,8 +292,10 @@ index a1177a17..09b131e0 100644
  
  	/* Stores that the optimizer proved can never hit code do not need
  	 * the check. Note that this deliberately does not depend on the
-@@ -1405,25 +1415,26 @@ static void rec_store_invalidate_blocks(struct lightrec_cstate *cstate,
- 	if (op_flag_no_invalidate(block->opcode_list[offset].flags))
+ 	 * DMA-only invalidation mode: this check is what keeps games that
+ 	 * patch their own code working in that mode. */
+-	if (op_flag_no_invalidate(block->opcode_list[offset].flags))
++	if (honor_no_invalidate && op_flag_no_invalidate(block->opcode_list[offset].flags))
  		return;
  
 -	/* Exiting the block from a delay slot would lose the branch;
@@ -313,7 +328,7 @@ index a1177a17..09b131e0 100644
  
  	/* Load the bitmap word */
  	jit_rshi_u(tmp2, tmp, 5);
-@@ -1435,30 +1446,36 @@ static void rec_store_invalidate_blocks(struct lightrec_cstate *cstate,
+@@ -1435,30 +1459,36 @@ static void rec_store_invalidate_blocks(struct lightrec_cstate *cstate,
  	jit_andi(tmp, tmp, 0x1f);
  	jit_rshr_u(tmp2, tmp2, tmp);
  
@@ -329,11 +344,7 @@ index a1177a17..09b131e0 100644
 +	jit_patch(skip);
  
 -	regs_backup = lightrec_regcache_enter_branch(reg_cache);
-+	jit_ldxi_ui(tmp, LIGHTREC_REG_STATE, lightrec_offset(code_inv_hi));
-+	skip = jit_bger_u(tmp, addr);
-+	jit_stxi_i(lightrec_offset(code_inv_hi), LIGHTREC_REG_STATE, addr);
-+	jit_patch(skip);
- 
+-
 -	/* Cold path: record the store opcode and exit the block at the
 -	 * current PC. The end-of-block emission performs the register
 -	 * sync; any spill code it emits lives in this branched-over
@@ -343,7 +354,11 @@ index a1177a17..09b131e0 100644
 -	jit_movi(tmp2, c.opcode);
 -	jit_stxi_i(lightrec_offset(code_inv_op), LIGHTREC_REG_STATE, tmp2);
 -	lightrec_free_reg(reg_cache, tmp2);
--
++	jit_ldxi_ui(tmp, LIGHTREC_REG_STATE, lightrec_offset(code_inv_hi));
++	skip = jit_bger_u(tmp, addr);
++	jit_stxi_i(lightrec_offset(code_inv_hi), LIGHTREC_REG_STATE, addr);
++	jit_patch(skip);
+ 
 -	rec_exit_early(cstate, block, offset, LIGHTREC_EXIT_CODE_INV,
 -		       get_ds_pc(block, offset, 0));
 +	/* ...flag it... */
@@ -367,7 +382,7 @@ index a1177a17..09b131e0 100644
  }
  
  static void rec_store_memory(struct lightrec_cstate *cstate,
-@@ -1824,6 +1841,88 @@ static void rec_store_direct(struct lightrec_cstate *cstate, const struct block
+@@ -1824,6 +1854,93 @@ static void rec_store_direct(struct lightrec_cstate *cstate, const struct block
  	lightrec_free_reg(reg_cache, tmp2);
  }
  
@@ -399,8 +414,7 @@ index a1177a17..09b131e0 100644
 +
 +static void rec_store_ram_inline(struct lightrec_cstate *cstate,
 +				 const struct block *block, u16 offset,
-+				 jit_code_t code, jit_code_t swap_code,
-+				 bool invalidate)
++				 jit_code_t code, jit_code_t swap_code)
 +{
 +	struct regcache *reg_cache = cstate->reg_cache;
 +	const union code c = block->opcode_list[offset].c;
@@ -444,9 +458,15 @@ index a1177a17..09b131e0 100644
 +	lightrec_regcache_reset(reg_cache);
 +	to_end = jit_jmpi();
 +
-+	/* Hot path: inline RAM store. */
++	/* Hot path: inline RAM store, with the checks of the C path it replaces
++	 * (lightrec_default_s*): the cached-code check for every store, the
++	 * optimizer's LIGHTREC_NO_INVALIDATE ($sp/$gp bases) ignored, and the
++	 * LUT entry of the written word cleared in "full" mode. */
 +	jit_patch(to_hot);
-+	rec_store_ram(cstate, block, offset, code, swap_code, invalidate);
++	rec_store_invalidate_blocks_check(cstate, block, offset, false);
++	rec_store_memory(cstate, block, offset, code, swap_code,
++			 cstate->state->offset_ram, rec_ram_mask(cstate->state),
++			 !(cstate->state->opt_flags & LIGHTREC_OPT_INV_DMA_ONLY));
 +	lightrec_storeback_regs(reg_cache, _jit);
 +	lightrec_regcache_reset(reg_cache);
 +
@@ -456,7 +476,7 @@ index a1177a17..09b131e0 100644
  static void rec_store(struct lightrec_cstate *state,
  		      const struct block *block, u16 offset,
  		      jit_code_t code, jit_code_t swap_code)
-@@ -1865,7 +1964,13 @@ static void rec_store(struct lightrec_cstate *state,
+@@ -1865,7 +1982,13 @@ static void rec_store(struct lightrec_cstate *state,
  		/* The guarded store fast path is not yet correct in all cases;
  		 * route stores through the generic wrapper (verified to match the
  		 * unoptimized path exactly). Loads still take the fast guarded
@@ -465,13 +485,13 @@ index a1177a17..09b131e0 100644
 +		 * inline and calls the same wrapper for any other. */
 +		if (rec_store_ram_inline_ok(state, block, offset)) {
 +			rec_store_ram_inline(state, block, offset, code,
-+					     swap_code, !no_invalidate);
++					     swap_code);
 +			return;
 +		}
  		rec_io(state, block, offset, true, false);
  		return;
  	case LIGHTREC_IO_SCRATCH:
-@@ -1891,13 +1996,25 @@ static void rec_store(struct lightrec_cstate *state,
+@@ -1891,13 +2014,25 @@ static void rec_store(struct lightrec_cstate *state,
  		 * faults. The direct emitter cannot tell at compile time whether
  		 * the address stays inside the backed region, so never take the
  		 * direct path: route through the generic wrapper, which resolves
@@ -480,7 +500,7 @@ index a1177a17..09b131e0 100644
 +		 * rec_store_ram_inline tests the address at run time. */
 +		if (rec_store_ram_inline_ok(state, block, offset)) {
 +			rec_store_ram_inline(state, block, offset, code,
-+					     swap_code, !no_invalidate);
++					     swap_code);
 +			return;
 +		}
  		rec_io(state, block, offset, true, false);
@@ -492,13 +512,13 @@ index a1177a17..09b131e0 100644
 +		/* Untagged only: an op tagged IO_HW keeps its direct call. */
 +		if (!mode && rec_store_ram_inline_ok(state, block, offset)) {
 +			rec_store_ram_inline(state, block, offset, code,
-+					     swap_code, !no_invalidate);
++					     swap_code);
 +			return;
 +		}
  		rec_io(state, block, offset, true, false);
  		return;
  	}
-@@ -2064,6 +2181,17 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+@@ -2064,6 +2199,17 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
  
  	_jit_note(block->_jit, __FILE__, __LINE__);
  
@@ -516,7 +536,7 @@ index a1177a17..09b131e0 100644
  	rs  = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rs, 0);
  	tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
  	if (c.i.imm)
-@@ -2094,6 +2222,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+@@ -2094,6 +2240,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
  	 * a cache snapshot so its mutation does not perturb the hot path. */
  	regs_backup = lightrec_regcache_enter_branch(reg_cache);
  	rec_io(cstate, block, offset, false, true);
@@ -525,7 +545,7 @@ index a1177a17..09b131e0 100644
  	to_end = jit_jmpi();
  	lightrec_regcache_leave_branch(reg_cache, regs_backup);
  
-@@ -2101,6 +2231,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+@@ -2101,6 +2249,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
  	jit_patch(to_scratch);
  	jit_patch(to_bios);
  	rec_load_direct(cstate, block, offset, code, swap_code, is_unsigned);
@@ -534,7 +554,7 @@ index a1177a17..09b131e0 100644
  
  	jit_patch(to_end);
  }
-@@ -2408,7 +2540,12 @@ static void rec_load(struct lightrec_cstate *state, const struct block *block,
+@@ -2408,7 +2558,15 @@ static void rec_load(struct lightrec_cstate *state, const struct block *block,
  		 * compile time whether the address will stay inside the backed
  		 * region: on a mirrors_mapped host, recover the fast path with a
  		 * runtime HW-window guard. */
@@ -543,12 +563,15 @@ index a1177a17..09b131e0 100644
 +		 * back and empties it, which a load in a branch delay slot cannot
 +		 * do (the branch keeps registers, the next PC among them, across
 +		 * its slot): such a load takes the wrapper, as untagged ones do. */
-+		if (state->state->mirrors_mapped &&
++		/* LWC2 too: on the wrapper path the GTE register is written by the
++		 * wrapper itself, and the rec_cp2_do_mtc2 after the switch would
++		 * overwrite it with a stale REG_TEMP (upstream defect). */
++		if (state->state->mirrors_mapped && op->i.op != OP_LWC2 &&
 +		    !(offset > 0 && has_delay_slot(block->opcode_list[offset - 1].c))) {
  			rec_load_direct_guarded_io(state, block, offset, code, swap_code, is_unsigned);
  			break;
  		}
-@@ -2489,7 +2626,10 @@ static void rec_exit_early(struct lightrec_cstate *state,
+@@ -2489,7 +2647,10 @@ static void rec_exit_early(struct lightrec_cstate *state,
  
  	tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
  
@@ -560,7 +583,7 @@ index a1177a17..09b131e0 100644
  	jit_stxi_i(lightrec_offset(exit_flags), LIGHTREC_REG_STATE, tmp);
  
  	jit_ldxi_i(tmp, LIGHTREC_REG_STATE, lightrec_offset(target_cycle));
-@@ -3019,11 +3159,14 @@ static void rec_cp0_RFE(struct lightrec_cstate *state,
+@@ -3019,11 +3180,14 @@ static void rec_cp0_RFE(struct lightrec_cstate *state,
  	jit_stxi_i(lightrec_offset(regs.cp0[12]), LIGHTREC_REG_STATE, status);
  
  	/* Exit dynarec in case there's a software interrupt.
