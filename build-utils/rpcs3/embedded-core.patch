@@ -82470,7 +82470,7 @@ index 0000000..eb97f59
 +};
 +}
 diff --git a/rpcs3/Emu/Cell/lv2/lv2.cpp b/rpcs3/Emu/Cell/lv2/lv2.cpp
-index 676df5a..eaeace7 100644
+index 676df5a..006e89c 100644
 --- a/rpcs3/Emu/Cell/lv2/lv2.cpp
 +++ b/rpcs3/Emu/Cell/lv2/lv2.cpp
 @@ -60,6 +60,13 @@
@@ -82528,7 +82528,7 @@ index 676df5a..eaeace7 100644
  		ppu->end_time = timeout ? start_time + std::min<u64>(timeout, ~start_time) : u64{umax};
  	}
  	else if (auto spu = thread.try_get<spu_thread>())
-@@ -1792,9 +1822,46 @@ bool lv2_obj::awake_unlocked(cpu_thread* cpu, s32 prio)
+@@ -1792,9 +1822,50 @@ bool lv2_obj::awake_unlocked(cpu_thread* cpu, s32 prio)
  		if (i >= thread_count && cpu_flag::suspend - target->state)
  		{
  			ppu_log.trace("suspend(): %s", target->id);
@@ -82537,7 +82537,11 @@ index 676df5a..eaeace7 100644
 +			// sees cpu_flag::suspend before it can run guest code again; it owes no acknowledgment.
 +			bool ios_waiting = false;
 +
++			// REWINDBOX_PASSIVE_SLOT_FAST: check target->state before scanning vm::g_locks across cache lines,
++			// avoiding passive-slot scans for every actively running or cpu_flag::temp PPU thread.
++			const auto ios_obs = target->state.load();
 +			if (rpcs3::ios::waiting_suspend944::enabled.load(std::memory_order_relaxed) &&
++				(ios_obs & cpu_flag::wait) && !(ios_obs & cpu_flag::temp) && !(ios_obs & cpu_flag::suspend) &&
 +				rpcs3::ios::waiting_suspend944::unacked_count < rpcs3::ios::waiting_suspend944::unacked.size() &&
 +				!vm::ios_holds_passive_slot(target))
 +			{
@@ -82575,7 +82579,7 @@ index 676df5a..eaeace7 100644
  
  			if (is_paused(target->state - cpu_flag::suspend))
  			{
-@@ -1811,6 +1878,11 @@ bool lv2_obj::awake_unlocked(cpu_thread* cpu, s32 prio)
+@@ -1811,6 +1882,11 @@ bool lv2_obj::awake_unlocked(cpu_thread* cpu, s32 prio)
  		if (std::exchange(current_ppu->ack_suspend, false))
  		{
  			ensure(g_pending)--;
@@ -82587,7 +82591,7 @@ index 676df5a..eaeace7 100644
  		}
  	}
  
-@@ -1852,12 +1924,52 @@ void lv2_obj::cleanup()
+@@ -1852,12 +1928,52 @@ void lv2_obj::cleanup()
  	g_waiting.clear();
  	g_pending = 0;
  	s_yield_frequency = 0;
@@ -82640,7 +82644,7 @@ index 676df5a..eaeace7 100644
  	if (!g_pending && g_scheduler_ready)
  	{
  		auto target = +g_ppu;
-@@ -1868,6 +1980,9 @@ void lv2_obj::schedule_all(u64 current_time)
+@@ -1868,6 +1984,9 @@ void lv2_obj::schedule_all(u64 current_time)
  			if (target->state & cpu_flag::suspend)
  			{
  				ppu_log.trace("schedule(): %s", target->id);
@@ -82650,7 +82654,7 @@ index 676df5a..eaeace7 100644
  
  				// Remove yield if it was sleeping until now
  				const bs_t<cpu_flag> remove_yield = target->start_time == 0 ? +cpu_flag::suspend : (cpu_flag::yield + cpu_flag::preempt);
-@@ -2149,8 +2264,30 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep
+@@ -2149,8 +2268,30 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep
  	const auto& state = cpu ? cpu->state : dummy;
  	auto old_state = +state;
  
@@ -82681,7 +82685,7 @@ index 676df5a..eaeace7 100644
  		thread_ctrl::wait_on(state, old_state, timeout);
  	};
  
-@@ -2227,9 +2364,24 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep
+@@ -2227,9 +2368,24 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep
  			}
  		}
  
@@ -83747,7 +83751,7 @@ index 669f759..d0e01fd 100644
  
  		return false;
 diff --git a/rpcs3/Emu/Memory/vm.cpp b/rpcs3/Emu/Memory/vm.cpp
-index e7f55d7..8fdaee0 100644
+index e7f55d7..fafb2aa 100644
 --- a/rpcs3/Emu/Memory/vm.cpp
 +++ b/rpcs3/Emu/Memory/vm.cpp
 @@ -12,8 +12,19 @@
@@ -83802,7 +83806,7 @@ index e7f55d7..8fdaee0 100644
  	// Memory pages
  	std::array<memory_page, 0x100000000 / 4096> g_pages;
  
-@@ -157,17 +184,56 @@ namespace vm
+@@ -157,18 +184,66 @@ namespace vm
  
  	static void _register_lock(cpu_thread* _cpu)
  	{
@@ -83839,28 +83843,38 @@ index e7f55d7..8fdaee0 100644
 +				}
 +#endif
 +			}
-+		}
-+	}
-+
+ 		}
+ 	}
+ 
 +#ifdef RPCS3_IOS
 +	// REWINDBOX_WAITING_SUSPEND_944 (ios/IOSWaitingSuspend944.h): lv2_obj::awake_unlocked, under lv2_obj::g_mutex.
++	// REWINDBOX_PASSIVE_SLOT_FAST: single acquire fence + relaxed slot loads (avoids per-slot ARM64 ldar stalls).
 +	bool ios_holds_passive_slot(const cpu_thread* cpu) noexcept
 +	{
++		if (!cpu)
++		{
++			return false;
++		}
++
++		const auto* const locks = g_locks.data();
 +		for (u32 i = 0, max = g_cfg.core.ppu_threads; i < max; i++)
 +		{
-+			if (g_locks[i].load() == cpu)
++			if (locks[i].observe() == cpu)
 +			{
++				std::atomic_thread_fence(std::memory_order_acquire);
 +				return true;
 +			}
- 		}
++		}
 +
++		std::atomic_thread_fence(std::memory_order_acquire);
 +		return false;
- 	}
++	}
 +#endif
- 
++
  	atomic_t<u64, 128>* alloc_range_lock()
  	{
-@@ -241,7 +307,10 @@ namespace vm
+ 		const auto [bits, ok] = get_range_lock_bits(false).fetch_op([](u64& bits)
+@@ -241,7 +316,10 @@ namespace vm
  
  			if (!busy) [[likely]]
  			{
@@ -83872,7 +83886,7 @@ index e7f55d7..8fdaee0 100644
  				{
  					break;
  				}
-@@ -416,6 +485,40 @@ namespace vm
+@@ -416,6 +494,40 @@ namespace vm
  
  		if (!ok || cpu.state & cpu_flag::memory)
  		{
@@ -83913,7 +83927,7 @@ index e7f55d7..8fdaee0 100644
  			for (u64 i = 0;; i++)
  			{
  				if (cpu.is_paused())
-@@ -429,10 +532,68 @@ namespace vm
+@@ -429,10 +541,68 @@ namespace vm
  					return;
  				}
  
@@ -83984,7 +83998,7 @@ index e7f55d7..8fdaee0 100644
  
  				if (cpu_flag::wait - cpu.state)
  				{
-@@ -470,6 +631,28 @@ namespace vm
+@@ -470,6 +640,28 @@ namespace vm
  		}
  	}
  
@@ -84013,7 +84027,7 @@ index e7f55d7..8fdaee0 100644
  	writer_lock::writer_lock() noexcept
  		: writer_lock(0, nullptr, 1)
  	{
-@@ -478,6 +661,12 @@ namespace vm
+@@ -478,6 +670,12 @@ namespace vm
  	writer_lock::writer_lock(u32 const addr, atomic_t<u64, 128>* range_lock, u32 const size, u64 const flags) noexcept
  		: range_lock(range_lock)
  	{
@@ -84026,7 +84040,7 @@ index e7f55d7..8fdaee0 100644
  		if (cpu_thread* cpu = cpu_thread::get_current(); cpu && cpu->get_class() == thread_class::ppu)
  		{
  			// cpu_flag::wait must be added by the caller
-@@ -494,6 +683,16 @@ namespace vm
+@@ -494,6 +692,16 @@ namespace vm
  			}
  		}
  
@@ -84043,7 +84057,7 @@ index e7f55d7..8fdaee0 100644
  		for (u64 i = 0;; i++)
  		{
  			auto& bits = get_range_lock_bits(true);
-@@ -539,13 +738,21 @@ namespace vm
+@@ -539,13 +747,21 @@ namespace vm
  
  		if (range_lock)
  		{
@@ -84066,7 +84080,7 @@ index e7f55d7..8fdaee0 100644
  				}
  			}
  
-@@ -589,18 +796,74 @@ namespace vm
+@@ -589,18 +805,74 @@ namespace vm
  
  				reservation_lock_wait(wait_iteration);
  			}
@@ -84141,7 +84155,7 @@ index e7f55d7..8fdaee0 100644
  	}
  
  	atomic_t<u32>* reservation_notifier_notify(u32 raddr, u64 rtime, bool postpone)
-@@ -1044,7 +1307,7 @@ namespace vm
+@@ -1044,7 +1316,7 @@ namespace vm
  		else
  		{
  			shm->unmap_critical(g_base_addr + addr);
@@ -84150,7 +84164,7 @@ index e7f55d7..8fdaee0 100644
  			shm->unmap_critical(g_sudo_addr + addr);
  #endif
  		}
-@@ -1321,7 +1584,7 @@ namespace vm
+@@ -1321,7 +1593,7 @@ namespace vm
  			};
  
  			// Special path for whole-allocated areas allowing 4k granularity
@@ -84159,7 +84173,7 @@ index e7f55d7..8fdaee0 100644
  
  			if (!map_critical(vm::_ptr<u8>(addr), this->flags & page_size_4k && utils::get_page_size() > 4096 ? utils::protection::rw : utils::protection::no) || !map_critical(vm::get_super_ptr(addr), utils::protection::rw))
  			{
-@@ -1361,7 +1624,7 @@ namespace vm
+@@ -1361,7 +1633,7 @@ namespace vm
  			if (m_common)
  			{
  				m_common->unmap_critical(vm::base(addr));
@@ -84168,7 +84182,7 @@ index e7f55d7..8fdaee0 100644
  				m_common->unmap_critical(vm::get_super_ptr(addr));
  #endif
  				ensure(m_common.use_count() == 1);
-@@ -1415,7 +1678,7 @@ namespace vm
+@@ -1415,7 +1687,7 @@ namespace vm
  			shm = *src;
  		else
  		{
@@ -84177,7 +84191,7 @@ index e7f55d7..8fdaee0 100644
  		}
  
  		const u32 max = (this->addr + this->size - size) & (0 - align);
-@@ -1435,6 +1698,101 @@ namespace vm
+@@ -1435,6 +1707,101 @@ namespace vm
  			return 0;
  		}
  
@@ -84279,7 +84293,7 @@ index e7f55d7..8fdaee0 100644
  		// Search for an appropriate place (unoptimized)
  		for (;; addr += align)
  		{
-@@ -1494,7 +1852,7 @@ namespace vm
+@@ -1494,7 +1861,7 @@ namespace vm
  			shm = *src;
  		else
  		{
@@ -84288,7 +84302,7 @@ index e7f55d7..8fdaee0 100644
  		}
  
  		vm::writer_lock lock;
-@@ -1725,6 +2083,52 @@ namespace vm
+@@ -1725,6 +2092,52 @@ namespace vm
  
  		ar.breathe();
  
@@ -84341,7 +84355,7 @@ index e7f55d7..8fdaee0 100644
  		for (usz iter_count = 0; size; iter_count += sizeof(u32), ptr += byte_of_pages * sizeof(u32))
  		{
  			const u32 bitmap = read_from_ptr<le_t<u32>>(bit_array, iter_count);
-@@ -1757,6 +2161,7 @@ namespace vm
+@@ -1757,6 +2170,7 @@ namespace vm
  			}
  		}
  
@@ -84349,7 +84363,7 @@ index e7f55d7..8fdaee0 100644
  		ar.breathe();
  	}
  
-@@ -1808,7 +2213,7 @@ namespace vm
+@@ -1808,7 +2222,7 @@ namespace vm
  	{
  		if (flags & preallocated)
  		{
@@ -84358,7 +84372,7 @@ index e7f55d7..8fdaee0 100644
  			m_common->map_critical(vm::base(addr), this->flags & page_size_4k && utils::get_page_size() > 4096 ? utils::protection::rw : utils::protection::no);
  			m_common->map_critical(vm::get_super_ptr(addr));
  		}
-@@ -1849,6 +2254,13 @@ namespace vm
+@@ -1849,6 +2263,13 @@ namespace vm
  			{
  				pflags |= page_size_64k;
  			}
@@ -84372,7 +84386,7 @@ index e7f55d7..8fdaee0 100644
  			else if (!(flags & (page_size_mask & ~page_size_1m)))
  			{
  				pflags |= page_size_1m;
-@@ -2403,7 +2815,7 @@ namespace vm
+@@ -2403,7 +2824,7 @@ namespace vm
  
  			const u32 flags = ar.pop<u32>();
  			const u64 size = ar.pop<u64>();
@@ -85972,7 +85986,7 @@ index 6b30665..508a880 100644
  
  	namespace blit_engine_helpers
 diff --git a/rpcs3/Emu/RSX/Common/texture_cache.h b/rpcs3/Emu/RSX/Common/texture_cache.h
-index 0fa80b2..946b239 100644
+index 0fa80b2..7d2f2f8 100644
 --- a/rpcs3/Emu/RSX/Common/texture_cache.h
 +++ b/rpcs3/Emu/RSX/Common/texture_cache.h
 @@ -12,6 +12,17 @@
@@ -86343,7 +86357,7 @@ index 0fa80b2..946b239 100644
  			invalidate_range_impl_base(cmd, rsx_range, invalidation_cause::committed_as_fbo, {}, std::forward<Args>(extras)...);
  		}
  
-@@ -2321,6 +2537,195 @@ namespace rsx
+@@ -2321,6 +2537,202 @@ namespace rsx
  			return evicted_set.violation_handled;
  		}
  
@@ -86467,9 +86481,15 @@ index 0fa80b2..946b239 100644
 +
 +			const u64 begin = utils::get_tsc();
 +			const u64 now = residency::current_frame();
++			auto& cursor = m_ios_stale_cursor;
++			// REWINDBOX_SWEEP_ADAPTIVE: skip quiet frames after zero-release revolutions; resets on any release.
++			if (cursor.should_skip_pass(now))
++			{
++				return result;
++			}
++
 +			const u32 type_to_check = rsx::texture_upload_context::shader_read | rsx::texture_upload_context::blit_engine_src;
 +			constexpr u32 num_blocks = ranged_storage::num_blocks;
-+			auto& cursor = m_ios_stale_cursor;
 +			bool stopped = false;
 +
 +			for (u32 visited = 0; visited < num_blocks && !stopped; ++visited)
@@ -86531,6 +86551,7 @@ index 0fa80b2..946b239 100644
 +				m_storage.purge_unreleased_sections();
 +			}
 +
++			cursor.on_pass_complete(result, now);
 +			sweep::record(result, utils::get_tsc() - begin);
 +			return result;
 +		}
@@ -86539,7 +86560,7 @@ index 0fa80b2..946b239 100644
  		// Expands a _3d_unwrap descriptor into the explicit slice list used by _3d_gather.
  		static void expand_3d_unwrap_sections(rsx::simple_array<copy_region_descriptor>& sections, const deferred_subresource& desc, u8 level)
  		{
-@@ -2397,6 +2802,16 @@ namespace rsx
+@@ -2397,6 +2809,16 @@ namespace rsx
  					if (desc.op == deferred_request_command::copy_image_dynamic)
  						update_image_contents(cmd, It->second.second, desc);
  
@@ -86556,7 +86577,7 @@ index 0fa80b2..946b239 100644
  					return It->second.second;
  				}
  			}
-@@ -2522,7 +2937,7 @@ namespace rsx
+@@ -2522,7 +2944,7 @@ namespace rsx
  				// Most mesh textures are stored as compressed to make the most of the limited memory
  				if (auto cached_texture = find_texture_from_dimensions(attr.address, attr.gcm_format, attr.width, attr.height, attr.depth))
  				{
@@ -86565,7 +86586,7 @@ index 0fa80b2..946b239 100644
  					{
  						cached_texture->get_view(remap),
  						cached_texture->get_context(),
-@@ -2531,6 +2946,10 @@ namespace rsx
+@@ -2531,6 +2953,10 @@ namespace rsx
  						cached_texture->get_image_type(),
  						cached_texture->get_section_base()
  					};
@@ -86576,7 +86597,7 @@ index 0fa80b2..946b239 100644
  				}
  
  				return {};
-@@ -2563,7 +2982,7 @@ namespace rsx
+@@ -2563,7 +2989,7 @@ namespace rsx
  
  			auto fast_fbo_check = [&]() -> sampled_image_descriptor
  			{
@@ -86585,7 +86606,7 @@ index 0fa80b2..946b239 100644
  
  				if (!last.is_clipped) //<- A non-clipped hit fully contains the requested box. We're good to go with the framebuffer processing.
  				{
-@@ -2609,12 +3028,121 @@ namespace rsx
+@@ -2609,12 +3035,121 @@ namespace rsx
  
  			// Check shader_read storage. In a given scene, reads from local memory far outnumber reads from the surface cache
  			const u32 lookup_mask = rsx::texture_upload_context::shader_read | rsx::texture_upload_context::blit_engine_dst | rsx::texture_upload_context::blit_engine_src;
@@ -86709,7 +86730,7 @@ index 0fa80b2..946b239 100644
  				{
  #ifdef TEXTURE_CACHE_DEBUG
  					if (!memory_range.inside(cached_texture->get_confirmed_range()))
-@@ -2632,10 +3160,15 @@ namespace rsx
+@@ -2632,10 +3167,15 @@ namespace rsx
  						rsx_log.warning("A texture was found in cache for address 0x%x, but swizzle flag does not match", attr.address);
  						cached_texture->unprotect();
  						cached_texture->set_dirty(true);
@@ -86726,7 +86747,7 @@ index 0fa80b2..946b239 100644
  					{
  						cached_texture->get_view(remap),
  						cached_texture->get_context(),
-@@ -2644,15 +3177,23 @@ namespace rsx
+@@ -2644,15 +3184,23 @@ namespace rsx
  						cached_texture->get_image_type(),
  						cached_texture->get_section_base()
  					};
@@ -86752,7 +86773,7 @@ index 0fa80b2..946b239 100644
  				});
  			}
  
-@@ -2875,6 +3416,57 @@ namespace rsx
+@@ -2875,6 +3423,57 @@ namespace rsx
  			return {};
  		}
  
@@ -86810,7 +86831,7 @@ index 0fa80b2..946b239 100644
  		template <typename surface_store_type, typename RsxTextureType>
  		bool test_if_descriptor_expired(commandbuffer_type& cmd, surface_store_type& surface_cache, sampled_image_descriptor* descriptor, const RsxTextureType& tex)
  		{
-@@ -3068,6 +3660,18 @@ namespace rsx
+@@ -3068,6 +3667,18 @@ namespace rsx
  		template <typename RsxTextureType, typename surface_store_type, typename ...Args>
  		sampled_image_descriptor upload_texture(commandbuffer_type& cmd, const RsxTextureType& tex, surface_store_type& m_rtts, Args&&... extras)
  		{
@@ -86829,7 +86850,7 @@ index 0fa80b2..946b239 100644
  			m_texture_upload_calls_this_frame++;
  
  			image_section_attributes_t attributes{};
-@@ -3095,8 +3699,6 @@ namespace rsx
+@@ -3095,8 +3706,6 @@ namespace rsx
  				{
  				case rsx::texture_dimension_extended::texture_dimension_3d:
  				case rsx::texture_dimension_extended::texture_dimension_cubemap:
@@ -86838,7 +86859,7 @@ index 0fa80b2..946b239 100644
  				case rsx::texture_dimension_extended::texture_dimension_2d:
  					scale.height /= attributes.height;
  					[[ fallthrough ]];
-@@ -3169,6 +3771,16 @@ namespace rsx
+@@ -3169,6 +3778,16 @@ namespace rsx
  				return {};
  			}
  
@@ -86855,7 +86876,7 @@ index 0fa80b2..946b239 100644
  			if (options.is_compressed_format)
  			{
  				// Compressed textures cannot be 1D in some APIs
-@@ -3176,7 +3788,16 @@ namespace rsx
+@@ -3176,7 +3795,16 @@ namespace rsx
  			}
  
  			const auto lookup_range = utils::address_range32::start_length(attributes.address, attributes.pitch * required_surface_height);
@@ -86872,7 +86893,7 @@ index 0fa80b2..946b239 100644
  
  			auto result = fast_texture_search(cmd, attributes, scale, tex.decoded_remap(),
  				options, lookup_range, extended_dimension, m_rtts,
-@@ -3326,13 +3947,18 @@ namespace rsx
+@@ -3326,13 +3954,18 @@ namespace rsx
  
  			// Invalidate
  			const address_range32 tex_range = address_range32::start_length(attributes.address, tex_size);
@@ -86892,7 +86913,7 @@ index 0fa80b2..946b239 100644
  			{
  				uploaded->get_view(tex.decoded_remap()),
  				texture_upload_context::shader_read,
-@@ -3341,8 +3967,137 @@ namespace rsx
+@@ -3341,7 +3974,136 @@ namespace rsx
  				extended_dimension,
  				attributes.address
  			};
@@ -86900,8 +86921,8 @@ index 0fa80b2..946b239 100644
 +			uploaded_descriptor.ios_validation_range = tex_range;
 +#endif
 +			return uploaded_descriptor;
- 		}
- 
++		}
++
 +#ifdef RPCS3_IOS
 +		// REWINDBOX_TEXTURE_LOOKUP_MEMO_660 (ios/IOSTextureLookupMemo.h): the lookup of sampler slot `index`
 +		// (0-15 fragment, 16-19 vertex) with its validation binding, for load_texture_env.
@@ -87024,13 +87045,12 @@ index 0fa80b2..946b239 100644
 +
 +			memo::count(memo::counters.lookup_ticks, utils::get_tsc() - lookup_begin);
 +			return result;
-+		}
+ 		}
 +#endif
-+
+ 
  		// FIXME: This function is way too large and needs an urgent refactor.
  		template <typename surface_store_type, typename blitter_type, typename ...Args>
- 		blit_op_result upload_scaled_image(const rsx::blit_src_info& src_info, const rsx::blit_dst_info& dst_info, bool interpolate, commandbuffer_type& cmd, surface_store_type& m_rtts, blitter_type& blitter, Args&&... extras)
-@@ -3628,6 +4383,15 @@ namespace rsx
+@@ -3628,6 +4390,15 @@ namespace rsx
  
  			if (!cached_dest && !dst_is_render_target)
  			{
@@ -87046,7 +87066,7 @@ index 0fa80b2..946b239 100644
  				blit_engine_internals::create_blit_dst(
  					this,
  					cmd,
-@@ -3724,6 +4488,26 @@ namespace rsx
+@@ -3724,6 +4495,26 @@ namespace rsx
  
  				if (!dest_section || !dest_section->is_locked())
  				{
@@ -87112,6 +87132,36 @@ index e6789e8..040fe85 100644
  		static inline bool force_strict_fbo_sampling(u8 samples)
  		{
  			if (g_cfg.video.strict_rendering_mode)
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache_predictor.h b/rpcs3/Emu/RSX/Common/texture_cache_predictor.h
+index 8ffde8e..90cfc76 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache_predictor.h
++++ b/rpcs3/Emu/RSX/Common/texture_cache_predictor.h
+@@ -121,9 +121,12 @@ namespace rsx
+ 		static const u32 max_write_history_size = 16;
+ 		texture_cache_predictor_entry_history_queue<max_write_history_size> write_history;
+ 
++		// REWINDBOX_READBACK_PREDICTOR_FAST: avoid penalizing the first flush when no history exists yet
++		// (m_guessed_writes == umax) and start at confidence 4 so steady 1-write/frame readback targets
++		// converge after 1 observed flush instead of 2 while keeping the -4 misprediction backoff intact.
+ 		static const u32 max_confidence      = 8; // Cannot be more "confident" than this value
+ 		static const u32 confident_threshold = 6; // We are confident if confidence >= confidence_threshold
+-		static const u32 starting_confidence = 3;
++		static const u32 starting_confidence = 4;
+ 
+ 		static const u32 confidence_guessed_flush    =  2; // Confidence granted when we correctly guess there will be a flush
+ 		static const u32 confidence_guessed_no_flush =  1; // Confidence granted when we correctly guess there won't be a flush
+@@ -265,7 +268,10 @@ namespace rsx
+ 
+ 		void on_flush()
+ 		{
+-			update_confidence(is_flush_likely() ? confidence_guessed_flush : confidence_incorrect_guess);
++			if (!write_history.empty())
++			{
++				update_confidence(is_flush_likely() ? confidence_guessed_flush : confidence_incorrect_guess);
++			}
+ 
+ 			// Update history
+ 			write_history.push(m_writes_since_last_flush);
 diff --git a/rpcs3/Emu/RSX/Common/texture_cache_utils.h b/rpcs3/Emu/RSX/Common/texture_cache_utils.h
 index a10770d..b04e251 100644
 --- a/rpcs3/Emu/RSX/Common/texture_cache_utils.h
@@ -114561,7 +114611,7 @@ index 572935e..eaff79b 100644
  	};
  
 diff --git a/rpcs3/Emu/RSX/VK/VKGSRender.cpp b/rpcs3/Emu/RSX/VK/VKGSRender.cpp
-index 63cab28..cc85f08 100644
+index 63cab28..99dbb0e 100644
 --- a/rpcs3/Emu/RSX/VK/VKGSRender.cpp
 +++ b/rpcs3/Emu/RSX/VK/VKGSRender.cpp
 @@ -16,16 +16,44 @@
@@ -114862,15 +114912,7 @@ index 63cab28..cc85f08 100644
 -			{
 -				return;
 -			}
-+		// Spilling and resolve-cache eviction destroy image views. Invalidate
-+		// every cached framebuffer descriptor, even when a global refresh is
-+		// already pending: load_texture_env only refreshes the current shader's
-+		// referenced slots before clearing that global flag.
-+		const bool invalidate_fragment_samplers = rsx::invalidate_sampler_context(
-+			fs_sampler_state, m_textures_dirty, rsx::texture_upload_context::framebuffer_storage);
-+		const bool invalidate_vertex_samplers = rsx::invalidate_sampler_context(
-+			vs_sampler_state, m_vertex_textures_dirty, rsx::texture_upload_context::framebuffer_storage);
- 
+-
 -			for (auto i = 0ull; i < texture_array.size(); ++i)
 -			{
 -				if (texture_array[i].enabled() &&
@@ -114885,7 +114927,15 @@ index 63cab28..cc85f08 100644
 -
 -		scan_array(rsx::method_registers.fragment_textures, fs_sampler_state);
 -		scan_array(rsx::method_registers.vertex_textures, vs_sampler_state);
--
++		// Spilling and resolve-cache eviction destroy image views. Invalidate
++		// every cached framebuffer descriptor, even when a global refresh is
++		// already pending: load_texture_env only refreshes the current shader's
++		// referenced slots before clearing that global flag.
++		const bool invalidate_fragment_samplers = rsx::invalidate_sampler_context(
++			fs_sampler_state, m_textures_dirty, rsx::texture_upload_context::framebuffer_storage);
++		const bool invalidate_vertex_samplers = rsx::invalidate_sampler_context(
++			vs_sampler_state, m_vertex_textures_dirty, rsx::texture_upload_context::framebuffer_storage);
+ 
 -		if (invalidate_samplers)
 +		if (invalidate_fragment_samplers || invalidate_vertex_samplers)
  		{
@@ -114960,7 +115010,19 @@ index 63cab28..cc85f08 100644
  	zcull_ctrl.release();
  }
  
-@@ -1326,9 +1495,10 @@ void VKGSRender::clear_surface(u32 mask)
+@@ -1322,13 +1491,22 @@ void VKGSRender::clear_surface(u32 mask)
+ 
+ 	//clip region
+ 	std::tie(scissor_x, scissor_y, scissor_w, scissor_h) = rsx::clip_region<u16>(fb_width, fb_height, scissor_x, scissor_y, scissor_w, scissor_h, true);
++#ifdef RPCS3_IOS
++	// REWINDBOX_DEFER_EMPTY_PASS: a clear whose clipped scissor rect has zero area modifies no pixels;
++	// returning early avoids opening an empty TBDR render pass or issuing a zero-extent vkCmdClearAttachments.
++	if (!scissor_w || !scissor_h)
++	{
++		return;
++	}
++#endif
+ 	VkClearRect region = { { { scissor_x, scissor_y }, { scissor_w, scissor_h } }, 0, 1 };
  
  	const bool full_frame = (scissor_w == fb_width && scissor_h == fb_height);
  	bool update_color = false, update_z = false;
@@ -114972,7 +115034,20 @@ index 63cab28..cc85f08 100644
  	{
  		if (mask & RSX_GCM_CLEAR_DEPTH_BIT)
  		{
-@@ -1513,6 +1683,7 @@ void VKGSRender::clear_surface(u32 mask)
+@@ -1389,6 +1567,12 @@ void VKGSRender::clear_surface(u32 mask)
+ 				ds->write_barrier(*m_current_command_buffer);
+ 			}
+ 		}
++		else if (depth_stencil_mask)
++		{
++			// REWINDBOX_DEPTH_FEEDBACK_CHAIN: a full-frame depth/stencil clear overwrites the surface; flush and
++			// disarm any pending read-only cyclic ref chain so the next cyclic read emits its RAW barrier.
++			ds->on_depth_clear(*m_current_command_buffer);
++		}
+ 	}
+ 
+ 	if (auto colormask = (mask & RSX_GCM_CLEAR_COLOR_RGBA_MASK))
+@@ -1513,6 +1697,7 @@ void VKGSRender::clear_surface(u32 mask)
  				rsx::method_registers.stencil_mask(), renderpass);
  
  			depth_stencil_mask &= ~VK_IMAGE_ASPECT_STENCIL_BIT;
@@ -114980,7 +115055,7 @@ index 63cab28..cc85f08 100644
  		}
  
  		if (depth_stencil_mask)
-@@ -1530,17 +1701,132 @@ void VKGSRender::clear_surface(u32 mask)
+@@ -1530,17 +1715,151 @@ void VKGSRender::clear_surface(u32 mask)
  
  	if (!clear_descriptors.empty())
  	{
@@ -115017,11 +115092,6 @@ index 63cab28..cc85f08 100644
 +	const auto& views = m_draw_fbo->attachments;
 +	const bool has_depth = std::get<0>(m_rtts.m_bound_depth_stencil) != 0;
 +	const usz color_count = m_draw_buffers.size();
-+	if (views.size() != color_count + (has_depth ? 1 : 0))
-+	{
-+		lc::add(lc::counters.kept_partial);
-+		return false;
-+	}
 +	bool clear_color = false;
 +	VkImageAspectFlags depth_aspects = 0;
 +	VkClearValue color_value{}, depth_value{};
@@ -115041,12 +115111,26 @@ index 63cab28..cc85f08 100644
 +		}
 +	}
 +
-+	const bool single_sample = !views.empty() && views.front()->image()->samples() == 1;
-+	// Every color attachment cleared (one fast-clear descriptor each, one value for all), whole depth/stencil aspects
++	// REWINDBOX_LOAD_OP_CLEAR_EXT: allow depth/stencil-only full-frame clears when the bound depth view is last
++	// even if extra unused color attachments are present on m_draw_fbo; color clears still require exact attachment match.
++	const bool depth_view_valid = has_depth && !views.empty() &&
++		!!(views.back()->image()->aspect() & VK_IMAGE_ASPECT_DEPTH_BIT);
++	const bool views_match = clear_color
++		? (views.size() == color_count + (has_depth ? 1 : 0))
++		: (depth_view_valid || views.size() == color_count + (has_depth ? 1 : 0));
++	if (!views_match || views.empty())
++	{
++		lc::add(lc::counters.kept_partial);
++		return false;
++	}
++
++	const bool single_sample = views.front()->image()->samples() == 1 &&
++		(!depth_view_valid || views.back()->image()->samples() == 1);
++	// Every color attachment cleared (one fast-clear descriptor each), whole depth/stencil aspects
 +	// of the bound depth buffer, a full-framebuffer rectangle, single sample.
 +	const bool color_ok = !clear_color || color_descriptors == color_count;
-+	const bool depth_ok = !depth_aspects || has_depth;
-+	if (!full_frame || !single_sample || !color_ok || !depth_ok || views.empty())
++	const bool depth_ok = !depth_aspects || depth_view_valid;
++	if (!full_frame || !single_sample || !color_ok || !depth_ok)
 +	{
 +		lc::add(lc::counters.kept_partial);
 +		return false;
@@ -115058,11 +115142,21 @@ index 63cab28..cc85f08 100644
 +		lc::add(lc::counters.kept_partial);
 +		return false;
 +	}
-+	for (usz index = 0; index < color_count; ++index)
++	for (usz index = 0; index < color_count && index < views.size(); ++index)
 +	{
 +		values[index] = color_value;
 +	}
-+	if (has_depth)
++	if (clear_color)
++	{
++		for (const auto& clear : clears)
++		{
++			if (clear.aspectMask == VK_IMAGE_ASPECT_COLOR_BIT && clear.colorAttachment < color_count)
++			{
++				values[clear.colorAttachment] = clear.clearValue;
++			}
++		}
++	}
++	if (depth_view_valid)
 +	{
 +		values[views.size() - 1] = depth_value;
 +	}
@@ -115113,7 +115207,7 @@ index 63cab28..cc85f08 100644
  		// wait for the latest instruction to execute
  		m_current_command_buffer->reset();
  
-@@ -1659,6 +1945,29 @@ void VKGSRender::write_barrier(u32 address, u32 range)
+@@ -1659,6 +1978,29 @@ void VKGSRender::write_barrier(u32 address, u32 range)
  	m_rtts.invalidate_range(utils::address_range32::start_length(address, range));
  }
  
@@ -115143,7 +115237,7 @@ index 63cab28..cc85f08 100644
  void VKGSRender::sync_hint(rsx::FIFO::interrupt_hint hint, rsx::reports::sync_hint_payload_t payload)
  {
  	rsx::thread::sync_hint(hint, payload);
-@@ -1718,6 +2027,12 @@ void VKGSRender::sync_hint(rsx::FIFO::interrupt_hint hint, rsx::reports::sync_hi
+@@ -1718,6 +2060,12 @@ void VKGSRender::sync_hint(rsx::FIFO::interrupt_hint hint, rsx::reports::sync_hi
  		// This heavyweight hint should be used with caution
  		std::lock_guard lock(m_flush_queue_mutex);
  		flush_command_queue();
@@ -115156,7 +115250,7 @@ index 63cab28..cc85f08 100644
  
  		if (m_flush_requests.pending())
  		{
-@@ -1801,12 +2116,15 @@ void VKGSRender::do_local_task(rsx::FIFO::state state)
+@@ -1801,12 +2149,15 @@ void VKGSRender::do_local_task(rsx::FIFO::state state)
  
  bool VKGSRender::load_program()
  {
@@ -115174,7 +115268,7 @@ index 63cab28..cc85f08 100644
  	{
  		get_current_fragment_program(fs_sampler_state);
  		ensure(current_fragment_program.valid);
-@@ -1862,8 +2180,13 @@ bool VKGSRender::load_program()
+@@ -1862,8 +2213,13 @@ bool VKGSRender::load_program()
  		);
  
  		properties.renderpass_key = m_current_renderpass_key;
@@ -115188,7 +115282,7 @@ index 63cab28..cc85f08 100644
  			m_pipeline_properties == properties)
  		{
  			// Nothing changed
-@@ -1872,7 +2195,6 @@ bool VKGSRender::load_program()
+@@ -1872,7 +2228,6 @@ bool VKGSRender::load_program()
  
  		// Fallthrough
  		m_pipeline_properties = properties;
@@ -115196,7 +115290,7 @@ index 63cab28..cc85f08 100644
  	}
  	else
  	{
-@@ -1912,7 +2234,11 @@ bool VKGSRender::load_program()
+@@ -1912,7 +2267,11 @@ bool VKGSRender::load_program()
  
  		vk::leave_uninterruptible();
  
@@ -115209,7 +115303,7 @@ index 63cab28..cc85f08 100644
  		{
  			// Notify the user with HUD notification
  			if (g_cfg.misc.show_shader_compilation_hint)
-@@ -2409,6 +2735,10 @@ void VKGSRender::close_and_submit_command_buffer(vk::fence* pFence, VkSemaphore
+@@ -2409,6 +2768,10 @@ void VKGSRender::close_and_submit_command_buffer(vk::fence* pFence, VkSemaphore
  
  			vk::queue_submit_t submit_info{ m_device->get_graphics_queue(), nullptr };
  			secondary_command_buffer->submit(submit_info, force_flush);
@@ -115220,7 +115314,7 @@ index 63cab28..cc85f08 100644
  		}
  
  		vk::clear_status_interrupt(vk::heap_dirty);
-@@ -2467,13 +2797,23 @@ void VKGSRender::close_and_submit_command_buffer(vk::fence* pFence, VkSemaphore
+@@ -2467,13 +2830,23 @@ void VKGSRender::close_and_submit_command_buffer(vk::fence* pFence, VkSemaphore
  		{
  			const VkSemaphore async_sema = *async_scheduler->get_sema();
  			secondary_submit_info.queue_signal(async_sema);
@@ -115244,7 +115338,7 @@ index 63cab28..cc85f08 100644
  	}
  
  	if (signal_semaphore)
-@@ -2482,10 +2822,426 @@ void VKGSRender::close_and_submit_command_buffer(vk::fence* pFence, VkSemaphore
+@@ -2482,10 +2855,432 @@ void VKGSRender::close_and_submit_command_buffer(vk::fence* pFence, VkSemaphore
  	}
  
  	m_current_command_buffer->submit(primary_submit_info, force_flush);
@@ -115354,8 +115448,14 @@ index 63cab28..cc85f08 100644
 +
 +	const u64 begin = utils::get_tsc();
 +	// The previous use of this slot completed (the renderer waited for it):
-+	// take its result before the queries are reset.
++	// take its result before the queries are reset or skipped.
 +	tracker.release_slot(cmd.ios_gpu_slot, ios_gpu_read);
++	// REWINDBOX_GPU_TIMING_SAMPLED: skip MoltenVK's stage-boundary timestamp blit passes on unsampled frames.
++	if (!tracker.should_sample_frame())
++	{
++		tracker.clear_begun(cmd.ios_gpu_slot);
++		return;
++	}
 +	vkCmdResetQueryPool(cmd, g_ios_gpu_timer.pool, cmd.ios_gpu_slot * 2, 2);
 +	vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_ios_gpu_timer.pool, cmd.ios_gpu_slot * 2);
 +	tracker.on_begin(cmd.ios_gpu_slot);
@@ -115671,7 +115771,7 @@ index 63cab28..cc85f08 100644
  void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
  {
  	const bool clipped_scissor = (context == rsx::framebuffer_creation_context::context_draw);
-@@ -2602,6 +3358,20 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
+@@ -2602,6 +3397,20 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
  		flush_command_queue();
  	}
  
@@ -115692,7 +115792,7 @@ index 63cab28..cc85f08 100644
  	if (!m_rtts.superseded_surfaces.empty())
  	{
  		for (auto& surface : m_rtts.superseded_surfaces)
-@@ -2636,6 +3406,9 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
+@@ -2636,6 +3445,9 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
  			if (!lock) [[likely]]
  			{
  				m_texture_cache.commit_framebuffer_memory_region(*m_current_command_buffer, surface->get_memory_range());
@@ -115702,7 +115802,7 @@ index 63cab28..cc85f08 100644
  				continue;
  			}
  
-@@ -2663,6 +3436,9 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
+@@ -2663,6 +3475,9 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
  		else
  		{
  			m_texture_cache.commit_framebuffer_memory_region(*m_current_command_buffer, surface_range);
@@ -115712,7 +115812,7 @@ index 63cab28..cc85f08 100644
  		}
  	}
  
-@@ -2679,6 +3455,9 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
+@@ -2679,6 +3494,9 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
  		else
  		{
  			m_texture_cache.commit_framebuffer_memory_region(*m_current_command_buffer, surface_range);
@@ -115722,7 +115822,7 @@ index 63cab28..cc85f08 100644
  		}
  	}
  
-@@ -2720,7 +3499,7 @@ void VKGSRender::renderctl(u32 request_code, void* args)
+@@ -2720,7 +3538,7 @@ void VKGSRender::renderctl(u32 request_code, void* args)
  	{
  		const auto packet = reinterpret_cast<vk::queue_submit_t*>(args);
  		vk::queue_submit(packet);
@@ -115731,7 +115831,7 @@ index 63cab28..cc85f08 100644
  		break;
  	}
  	default:
-@@ -2801,8 +3580,41 @@ bool VKGSRender::check_occlusion_query_status(rsx::reports::occlusion_query_info
+@@ -2801,8 +3619,41 @@ bool VKGSRender::check_occlusion_query_status(rsx::reports::occlusion_query_info
  	if (data.is_current(m_current_command_buffer))
  		return false;
  
@@ -115773,7 +115873,7 @@ index 63cab28..cc85f08 100644
  }
  
  void VKGSRender::get_occlusion_query_result(rsx::reports::occlusion_query_info* query)
-@@ -2811,10 +3623,26 @@ void VKGSRender::get_occlusion_query_result(rsx::reports::occlusion_query_info*
+@@ -2811,10 +3662,26 @@ void VKGSRender::get_occlusion_query_result(rsx::reports::occlusion_query_info*
  	if (data.indices.empty())
  		return;
  
@@ -117523,7 +117623,7 @@ index 79b8371..3bcd9f0 100644
  			void bind_uniform_array(const std::span<const VkDescriptorImageInfoEx>& image_descriptors,u32 set_id, u32 binding_point);
  
 diff --git a/rpcs3/Emu/RSX/VK/VKQueryPool.cpp b/rpcs3/Emu/RSX/VK/VKQueryPool.cpp
-index bcd00a9..51b8df3 100644
+index bcd00a9..a9b60ee 100644
 --- a/rpcs3/Emu/RSX/VK/VKQueryPool.cpp
 +++ b/rpcs3/Emu/RSX/VK/VKQueryPool.cpp
 @@ -6,6 +6,11 @@
@@ -117556,24 +117656,38 @@ index bcd00a9..51b8df3 100644
  	}
  
  	u32 query_pool_manager::get_query_result(u32 index)
-@@ -173,11 +180,32 @@ namespace vk
+@@ -169,15 +176,44 @@ namespace vk
+ 		// Check for cached result
+ 		auto& query_info = query_slot_status[index];
+ 
+-		if (!query_info.ready)
++		if (!query_info.ready) [[unlikely]]
  		{
  			poke_query(query_info, index, result_flags);
  
 +			// MoltenVK can sleep on its query-completion condition variable.
 +			// Keep the first partial-result probe: a positive boolean result may
 +			// already be usable without waiting for the entire submission.
-+			const auto wait_flags = vk::get_driver_vendor() == vk::driver_vendor::MVK
++			const bool mvk_driver = vk::get_driver_vendor() == vk::driver_vendor::MVK;
++			const auto wait_flags = mvk_driver
 +				? result_flags | VK_QUERY_RESULT_WAIT_BIT : result_flags;
 +#ifdef RPCS3_IOS
 +			// REWINDBOX_ZCULL_WAIT_PROBE_616: only the time spent waiting for the
 +			// GPU, by the path that asked for the result.
 +			const u64 ios_wait_started = query_info.ready ? 0 : utils::get_tsc();
 +#endif
++			// REWINDBOX_QUERY_ENCODE_BATCH: MoltenVK sleeps on its CV with VK_QUERY_RESULT_WAIT_BIT,
++			// so skip the initial spin-pause before the first blocking wait; keep utils::pause() on retries.
++			bool first_mvk_wait = mvk_driver;
  			while (!query_info.ready)
  			{
- 				utils::pause();
+-				utils::pause();
 -				poke_query(query_info, index, result_flags);
++				if (!first_mvk_wait)
++				{
++					utils::pause();
++				}
++				first_mvk_wait = false;
 +				poke_query(query_info, index, wait_flags);
 +			}
 +#ifdef RPCS3_IOS
@@ -117590,7 +117704,7 @@ index bcd00a9..51b8df3 100644
  		}
  
  		return query_info.data;
-@@ -190,7 +218,7 @@ namespace vk
+@@ -190,7 +226,7 @@ namespace vk
  		vkCmdCopyQueryPoolResults(cmd, *query_slot_status[index].pool, index, count, dst, dst_offset, 4, VK_QUERY_RESULT_WAIT_BIT);
  	}
  
@@ -117599,7 +117713,7 @@ index bcd00a9..51b8df3 100644
  	{
  		// Release reference and discard
  		auto& query = query_slot_status[index];
-@@ -198,14 +226,18 @@ namespace vk
+@@ -198,14 +234,18 @@ namespace vk
  		ensure(query.active);
  		query.pool->release();
  
@@ -117997,7 +118111,7 @@ index 7b9494c..4ef8f2b 100644
 +	void renderpass_op(const vk::command_buffer& cmd, const renderpass_op_callback_t& op);
 +}
 diff --git a/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp b/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp
-index 4762f5e..458403e 100644
+index 4762f5e..bf53a21 100644
 --- a/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp
 +++ b/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp
 @@ -6,6 +6,7 @@
@@ -118091,11 +118205,17 @@ index 4762f5e..458403e 100644
  
  		if (is_framebuffer_read_only)
  		{
-@@ -886,11 +947,23 @@ namespace vk
+@@ -882,15 +943,29 @@ namespace vk
+ 		}
+ 	}
+ 
+-	void render_target::post_texture_barrier(vk::command_buffer& cmd)
++	void render_target::post_texture_barrier(vk::command_buffer& cmd, bool force_write)
  	{
  		// This is a fall-out barrier after a cyclic ref when the same surface is still bound.
  		// In this case, we're just checking that the previous read completes before the next write.
 -		const bool is_framebuffer_read_only = is_depth_surface() && !rsx::method_registers.depth_write_enabled();
+-		if (m_cyclic_ref_tracker.can_skip() && is_framebuffer_read_only)
 +#ifdef RPCS3_IOS
 +		// REWINDBOX_DEPTH_TEST_OFF_READ_ONLY_652: same rule as texture_barrier for the draw that follows the chain.
 +		const bool rewindbox_test_off_read_only = is_depth_surface() && rsx::method_registers.depth_write_enabled() &&
@@ -118104,10 +118224,14 @@ index 4762f5e..458403e 100644
 +		constexpr bool rewindbox_test_off_read_only = false;
 +#endif
 +		const bool is_framebuffer_read_only = (is_depth_surface() && !rsx::method_registers.depth_write_enabled()) || rewindbox_test_off_read_only;
- 		if (m_cyclic_ref_tracker.can_skip() && is_framebuffer_read_only)
++		if (!force_write && m_cyclic_ref_tracker.can_skip() && is_framebuffer_read_only)
  		{
- 			// Barrier ellided if triggered by a chain of cyclic references with no actual writes
- 			m_cyclic_ref_tracker.reset();
+-			// Barrier ellided if triggered by a chain of cyclic references with no actual writes
+-			m_cyclic_ref_tracker.reset();
++			// REWINDBOX_DEPTH_FEEDBACK_CHAIN: no write occurred in this draw, so the depth surface stays read-only in
++			// its feedback layout. Keep the tracker armed instead of calling reset(): a later read-only depth sample
++			// skips its redundant pass-breaking texture_barrier, while the first subsequent depth-writing draw still
++			// sees requires_post_loop_barrier() and emits the WAR post_texture_barrier before resetting.
 +			rpcs3::ios::texture_cache_profile::add(rpcs3::ios::texture_cache_profile::counters.post_skipped); // REWINDBOX_TEXCACHE_PROFILE_621
 +			if (rewindbox_test_off_read_only)
 +			{
@@ -118116,19 +118240,56 @@ index 4762f5e..458403e 100644
  			return;
  		}
  
-@@ -916,6 +989,7 @@ namespace vk
+@@ -916,6 +991,22 @@ namespace vk
  			src_stage, dst_stage, src_access, dst_access, { aspect(), 0, 1, 0, 1 });
  
  		m_cyclic_ref_tracker.reset();
 +		rpcs3::ios::texture_cache_profile::add(rpcs3::ios::texture_cache_profile::counters.post_barriers); // REWINDBOX_TEXCACHE_PROFILE_621
++	}
++
++	void render_target::on_depth_clear(vk::command_buffer& cmd)
++	{
++		if (m_cyclic_ref_tracker.is_enabled())
++		{
++			if (current_layout == VK_IMAGE_LAYOUT_GENERAL || current_layout == VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT)
++			{
++				post_texture_barrier(cmd, true);
++			}
++			else
++			{
++				m_cyclic_ref_tracker.reset();
++			}
++		}
  	}
  
  	void render_target::reset_surface_counters()
 diff --git a/rpcs3/Emu/RSX/VK/VKRenderTargets.h b/rpcs3/Emu/RSX/VK/VKRenderTargets.h
-index 3ee5010..2a8b935 100644
+index 3ee5010..9613096 100644
 --- a/rpcs3/Emu/RSX/VK/VKRenderTargets.h
 +++ b/rpcs3/Emu/RSX/VK/VKRenderTargets.h
-@@ -365,12 +365,30 @@ namespace vk
+@@ -30,7 +30,10 @@ namespace vk
+ 	public:
+ 		void on_insert_texture_barrier()
+ 		{
+-			m_texture_barrier_count++;
++			// REWINDBOX_DEPTH_FEEDBACK_CHAIN: resync with m_draw_barrier_count when a cyclic draw follows
++			// read-only non-cyclic draws so the same draw's write_barrier() never trips a premature
++			// post_texture_barrier() reset and disarms the WAR barrier needed before the next write.
++			m_texture_barrier_count = std::max(m_texture_barrier_count, m_draw_barrier_count) + 1;
+ 			m_allow_skip_barrier = false;
+ 		}
+ 
+@@ -125,7 +128,8 @@ namespace vk
+ 
+ 		// Synchronization
+ 		void texture_barrier(vk::command_buffer& cmd);
+-		void post_texture_barrier(vk::command_buffer& cmd);
++		void post_texture_barrier(vk::command_buffer& cmd, bool force_write = false);
++		void on_depth_clear(vk::command_buffer& cmd);
+ 		void memory_barrier(vk::command_buffer& cmd, rsx::surface_access access);
+ 		void read_barrier(vk::command_buffer& cmd) { memory_barrier(cmd, rsx::surface_access::shader_read); }
+ 		void write_barrier(vk::command_buffer& cmd) { memory_barrier(cmd, rsx::surface_access::shader_write); }
+@@ -365,12 +369,30 @@ namespace vk
  			return ds;
  		}
  
@@ -118159,7 +118320,7 @@ index 3ee5010..2a8b935 100644
  			if (!sink)
  			{
  				const auto [new_w, new_h] = rsx::apply_resolution_scale<true>(
-@@ -392,6 +410,12 @@ namespace vk
+@@ -392,6 +414,12 @@ namespace vk
  					VMM_ALLOCATION_POOL_SURFACE_CACHE,
  					ref->format_class());
  
@@ -118172,7 +118333,7 @@ index 3ee5010..2a8b935 100644
  				sink->add_ref();
  
  				sink->sample_layout = ref->sample_layout;
-@@ -401,7 +425,11 @@ namespace vk
+@@ -401,7 +429,11 @@ namespace vk
  				sink->format_info = ref->format_info;
  				sink->memory_usage_flags = rsx::surface_usage_flags::storage;
  				sink->state_flags = rsx::surface_state_flags::erase_bkgnd;
@@ -120359,7 +120520,7 @@ index e169caa..11fc668 100644
  		u64 m_update_after_bind_mask = 0;
  		u64 m_push_type_mask = 0;
 diff --git a/rpcs3/Emu/RSX/VK/vkutils/device.cpp b/rpcs3/Emu/RSX/VK/vkutils/device.cpp
-index 2b2e2c3..098c45f 100644
+index 2b2e2c3..84cf451 100644
 --- a/rpcs3/Emu/RSX/VK/vkutils/device.cpp
 +++ b/rpcs3/Emu/RSX/VK/vkutils/device.cpp
 @@ -6,6 +6,9 @@
@@ -120372,7 +120533,15 @@ index 2b2e2c3..098c45f 100644
  #include "Emu/cache_utils.hpp"
  #endif
  #include <vulkan/vulkan_core.h>
-@@ -22,7 +25,13 @@ namespace vk
+@@ -15,6 +18,7 @@
+ 
+ #include <chrono>
+ #include <cstring>
++#include <mutex>
+ 
+ namespace vk
+ {
+@@ -22,7 +26,20 @@ namespace vk
  	{
  		constexpr u32 pipeline_cache_file_magic = 0x56435052; // "RPCV"
  		constexpr u32 pipeline_cache_file_version = 1;
@@ -120384,31 +120553,70 @@ index 2b2e2c3..098c45f 100644
 +		// every save ("outside the persisted limit"), the file stops growing, and each boot converts again, during
 +		// the shader preload, every library the file does not hold. The file header stores the size in 32 bits.
 +		constexpr u64 maximum_pipeline_cache_data_size = 256 * 1024 * 1024;
++
++#ifdef RPCS3_IOS
++		// REWINDBOX_PIPELINE_CACHE_CHECKPOINT: single mutex serializing registration, periodic/background
++		// atomic checkpoints, and teardown destruction (no lock-order inversion, no UAF).
++		std::mutex s_pipeline_cache_io_mutex;
++		const render_device* s_active_pipeline_cache_device = nullptr;
++#endif
  
  		struct pipeline_cache_file_header
  		{
-@@ -162,6 +171,9 @@ namespace vk
+@@ -162,6 +179,15 @@ namespace vk
  			return;
  		}
  
 +		m_pipeline_cache_unsaved.store(0, std::memory_order_relaxed);
 +		m_pipeline_cache_restored.store(create_info.initialDataSize != 0, std::memory_order_relaxed);
++#ifdef RPCS3_IOS
++		{
++			std::lock_guard lock(s_pipeline_cache_io_mutex);
++			s_active_pipeline_cache_device = this;
++		}
++#endif
 +
  		if (!create_info.initialDataSize)
  		{
  			rsx_log.notice("Vulkan driver pipeline cache initialized empty.");
-@@ -174,13 +186,36 @@ namespace vk
+@@ -174,12 +200,65 @@ namespace vk
  		}
  	}
  
 -	void render_device::save_pipeline_cache() const
++#ifdef RPCS3_IOS
++	render_device::~render_device()
++	{
++		std::lock_guard lock(s_pipeline_cache_io_mutex);
++		if (s_active_pipeline_cache_device == this)
++		{
++			s_active_pipeline_cache_device = nullptr;
++		}
++	}
++
 +	void render_device::save_pipeline_cache(const char* reason) const
++	{
++		std::lock_guard lock(s_pipeline_cache_io_mutex);
++		static_cast<void>(save_pipeline_cache_locked(reason));
++	}
++
++	bool render_device::save_pipeline_cache_locked(const char* reason) const
++#else
++	void render_device::save_pipeline_cache(const char* reason) const
++#endif
  	{
++#ifdef RPCS3_IOS
++		if (!dev || !pgpu || !m_pipeline_cache || m_pipeline_cache_path.empty())
++		{
++			return false;
++		}
++#else
  		if (!dev || !m_pipeline_cache || m_pipeline_cache_path.empty())
  		{
  			return;
  		}
- 
++#endif
++
 +		// CELL543: MoltenVK's cache holds shader libraries only. When creation
 +		// feedback proves none was added since the accepted file was restored
 +		// or last saved, rewriting would serialize, fsync and rename identical
@@ -120420,7 +120628,11 @@ index 2b2e2c3..098c45f 100644
 +			// REWINDBOX_TRANSITION_PHASES_610: teardown (UIKit, phase 1) and checkpoint
 +			// (RSX thread, end of phase 5) saves reach the milestones journal.
 +			rsx_log.notice("Vulkan driver pipeline cache: save skipped (reason=%s, no library added).", reason);
++#ifdef RPCS3_IOS
++			return false;
++#else
 +			return;
++#endif
 +		}
 +
 +		rsx_log.notice("Vulkan driver pipeline cache: save started (reason=%s, unsaved=%llu).", reason, unsaved);
@@ -120431,48 +120643,71 @@ index 2b2e2c3..098c45f 100644
 +				static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - save_started).count()),
 +				reason, bytes, result);
 +		};
-+
+ 
  		std::vector<u8> data;
  		for (u32 attempt = 0; attempt < 2; ++attempt)
- 		{
-@@ -189,6 +224,7 @@ namespace vk
+@@ -189,7 +268,12 @@ namespace vk
  			if (result != VK_SUCCESS)
  			{
  				rsx_log.warning("Vulkan driver pipeline cache size query failed (VkResult %d).", static_cast<s32>(result));
 +				save_returned("size_query_failed", 0);
++#ifdef RPCS3_IOS
++				return false;
++#else
  				return;
++#endif
  			}
  
-@@ -197,6 +233,7 @@ namespace vk
+ 			if (!data_size || data_size > maximum_pipeline_cache_data_size)
+@@ -197,7 +281,12 @@ namespace vk
  				rsx_log.warning(
  					"Vulkan driver pipeline cache size %llu is outside the persisted limit; cache was not saved.",
  					static_cast<u64>(data_size));
 +				save_returned("outside_limit", static_cast<u64>(data_size));
++#ifdef RPCS3_IOS
++				return false;
++#else
  				return;
++#endif
  			}
  
-@@ -212,6 +249,7 @@ namespace vk
+ 			data.resize(data_size);
+@@ -212,7 +301,12 @@ namespace vk
  			if (result != VK_INCOMPLETE || attempt == 1)
  			{
  				rsx_log.warning("Vulkan driver pipeline cache readback failed (VkResult %d).", static_cast<s32>(result));
 +				save_returned("readback_failed", 0);
++#ifdef RPCS3_IOS
++				return false;
++#else
  				return;
++#endif
  			}
  		}
-@@ -229,6 +267,7 @@ namespace vk
+ 
+@@ -229,7 +323,12 @@ namespace vk
  		if (!fs::create_path(fs::get_parent_dir(path)))
  		{
  			rsx_log.warning("Vulkan driver pipeline cache directory could not be created.");
 +			save_returned("directory_failed", static_cast<u64>(data.size()));
++#ifdef RPCS3_IOS
++			return false;
++#else
  			return;
++#endif
  		}
  
-@@ -239,10 +278,15 @@ namespace vk
+ 		fs::pending_file pending{path};
+@@ -239,25 +338,91 @@ namespace vk
  			!pending.commit())
  		{
  			rsx_log.warning("Vulkan driver pipeline cache could not be saved atomically.");
 +			save_returned("commit_failed", static_cast<u64>(data.size()));
++#ifdef RPCS3_IOS
++			return false;
++#else
  			return;
++#endif
  		}
  
 -		rsx_log.notice("Vulkan driver pipeline cache saved (%llu bytes).", static_cast<u64>(data.size()));
@@ -120481,19 +120716,83 @@ index 2b2e2c3..098c45f 100644
 +		m_pipeline_cache_restored.store(true, std::memory_order_relaxed);
 +		rsx_log.notice("Vulkan driver pipeline cache saved (%llu bytes, %llu added libraries).", static_cast<u64>(data.size()), unsaved);
 +		save_returned("saved", static_cast<u64>(data.size()));
++#ifdef RPCS3_IOS
++		return true;
++#endif
  	}
  
  	void render_device::save_and_destroy_pipeline_cache()
-@@ -252,7 +296,7 @@ namespace vk
+ 	{
++#ifdef RPCS3_IOS
++		std::lock_guard lock(s_pipeline_cache_io_mutex);
++		if (s_active_pipeline_cache_device == this)
++		{
++			s_active_pipeline_cache_device = nullptr;
++		}
++		if (!m_pipeline_cache)
++		{
++			return;
++		}
++
++		static_cast<void>(save_pipeline_cache_locked("teardown"));
++#else
+ 		if (!m_pipeline_cache)
+ 		{
  			return;
  		}
  
 -		save_pipeline_cache();
 +		save_pipeline_cache("teardown");
++#endif
  		vkDestroyPipelineCache(dev, m_pipeline_cache, nullptr);
  		m_pipeline_cache = VK_NULL_HANDLE;
  		m_pipeline_cache_path.clear();
-@@ -381,6 +425,13 @@ namespace vk
+ 	}
+ 
++#ifdef RPCS3_IOS
++	bool render_device::checkpoint_active_pipeline_cache(const char* reason, std::uint64_t min_unsaved, bool blocking) noexcept
++	{
++		std::unique_lock<std::mutex> lock(s_pipeline_cache_io_mutex, std::defer_lock);
++		if (blocking)
++		{
++			lock.lock();
++		}
++		else if (!lock.try_lock())
++		{
++			return false;
++		}
++
++		const render_device* active = s_active_pipeline_cache_device;
++		if (!active || !active->dev || !active->pgpu || !active->m_pipeline_cache || active->m_pipeline_cache_path.empty())
++		{
++			return false;
++		}
++
++		const u64 unsaved = active->m_pipeline_cache_unsaved.load(std::memory_order_relaxed);
++		if (unsaved < min_unsaved)
++		{
++			return false;
++		}
++
++		// Built with -fno-exceptions (ConfigureCompiler.cmake); do not use try/catch.
++		return active->save_pipeline_cache_locked(reason);
++	}
++
++	bool checkpoint_active_pipeline_cache_if_dirty(const char* reason, std::uint64_t min_unsaved, bool blocking) noexcept
++	{
++		return render_device::checkpoint_active_pipeline_cache(reason, min_unsaved, blocking);
++	}
++
++	bool background_checkpoint_pipeline_cache() noexcept
++	{
++		return render_device::checkpoint_active_pipeline_cache("background", 1, true);
++	}
++#endif
++
+ 	void physical_device::get_physical_device_features(bool allow_extensions)
+ 	{
+ 		if (!allow_extensions)
+@@ -381,6 +546,13 @@ namespace vk
  #ifdef __APPLE__
  		optional_features_support.portability              = device_extensions.is_supported(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
  		optional_features_support.metal_objects            = device_extensions.is_supported(VK_EXT_METAL_OBJECTS_EXTENSION_NAME);
@@ -120507,7 +120806,7 @@ index 2b2e2c3..098c45f 100644
  #endif
  
  		optional_features_support.debug_utils              = instance_extensions.is_supported(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
-@@ -412,6 +463,7 @@ namespace vk
+@@ -412,6 +584,7 @@ namespace vk
  		// Core properties only
  		vkGetPhysicalDeviceMemoryProperties(dev, &memory_properties);
  		vkGetPhysicalDeviceProperties(dev, &props);
@@ -120515,7 +120814,7 @@ index 2b2e2c3..098c45f 100644
  
  		if (!allow_extensions)
  		{
-@@ -459,6 +511,15 @@ namespace vk
+@@ -459,6 +632,15 @@ namespace vk
  		vkGetPhysicalDeviceProperties2(dev, &properties2);
  		props = properties2.properties;
  
@@ -120531,7 +120830,7 @@ index 2b2e2c3..098c45f 100644
  		if (descriptor_indexing_support)
  		{
  			if (descriptor_indexing_props.maxUpdateAfterBindDescriptorsInAllPools < 800'000)
-@@ -823,6 +884,11 @@ namespace vk
+@@ -823,6 +1005,11 @@ namespace vk
  		{
  			requested_extensions.push_back(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME);
  		}
@@ -120543,7 +120842,7 @@ index 2b2e2c3..098c45f 100644
  		
  #ifdef __APPLE__
  		if (pgpu->optional_features_support.portability)
-@@ -836,6 +902,36 @@ namespace vk
+@@ -836,6 +1023,36 @@ namespace vk
  		}
  #endif
  
@@ -120580,7 +120879,7 @@ index 2b2e2c3..098c45f 100644
  		enabled_features.robustBufferAccess = VK_TRUE;
  		enabled_features.fullDrawIndexUint32 = VK_TRUE;
  		enabled_features.independentBlend = VK_TRUE;
-@@ -1081,11 +1177,39 @@ namespace vk
+@@ -1081,11 +1298,39 @@ namespace vk
  			device.pNext = &provoking_vertex_info;
  		}
  
@@ -120620,7 +120919,7 @@ index 2b2e2c3..098c45f 100644
  
  		// Dump some diagnostics to the log
  		rsx_log.notice("%u extensions loaded:", ::size32(requested_extensions));
-@@ -1102,6 +1226,13 @@ namespace vk
+@@ -1102,6 +1347,13 @@ namespace vk
  		{
  			vkGetDeviceQueue(dev, present_queue_idx, 0, &m_present_queue);
  		}
@@ -120635,18 +120934,19 @@ index 2b2e2c3..098c45f 100644
  		memory_map = vk::get_memory_mapping(pdev);
  		m_formats_support = vk::get_optimal_tiling_supported_formats(pdev);
 diff --git a/rpcs3/Emu/RSX/VK/vkutils/device.h b/rpcs3/Emu/RSX/VK/vkutils/device.h
-index ffafbae..b330223 100644
+index ffafbae..437c575 100644
 --- a/rpcs3/Emu/RSX/VK/vkutils/device.h
 +++ b/rpcs3/Emu/RSX/VK/vkutils/device.h
-@@ -5,6 +5,7 @@
+@@ -5,6 +5,8 @@
  #include "pipeline_binding_table.h"
  #include "memory.h"
  
 +#include <atomic>
++#include <cstdint>
  #include <string>
  #include <vector>
  #include <unordered_map>
-@@ -83,6 +84,7 @@ namespace vk
+@@ -83,6 +85,7 @@ namespace vk
  		VkPhysicalDeviceDriverPropertiesKHR driver_properties{};
  
  		u32 descriptor_max_draw_calls = DESCRIPTOR_MAX_DRAW_CALLS;
@@ -120654,7 +120954,7 @@ index ffafbae..b330223 100644
  		descriptor_indexing_features descriptor_indexing_support{};
  
  		custom_border_color_features custom_border_color_support{};
-@@ -105,6 +107,12 @@ namespace vk
+@@ -105,6 +108,12 @@ namespace vk
  			bool texture_compression_bc = false;
  			bool portability = false;
  			bool provoking_vertex_last = false;
@@ -120667,7 +120967,7 @@ index ffafbae..b330223 100644
  		} optional_features_support;
  
  		friend class render_device;
-@@ -132,6 +140,11 @@ namespace vk
+@@ -132,6 +141,11 @@ namespace vk
  		const VkQueueFamilyProperties& get_queue_properties(u32 queue);
  		const VkPhysicalDeviceMemoryProperties& get_memory_properties() const;
  		const VkPhysicalDeviceLimits& get_limits() const;
@@ -120679,7 +120979,7 @@ index ffafbae..b330223 100644
  
  		operator VkPhysicalDevice() const;
  		operator VkInstance() const;
-@@ -149,6 +162,10 @@ namespace vk
+@@ -149,6 +163,10 @@ namespace vk
  		VkPipelineCache m_pipeline_cache = VK_NULL_HANDLE;
  		// Captured at creation: Emu's active title may change during teardown.
  		std::string m_pipeline_cache_path;
@@ -120690,28 +120990,38 @@ index ffafbae..b330223 100644
  
  		VkQueue m_graphics_queue = VK_NULL_HANDLE;
  		VkQueue m_present_queue = VK_NULL_HANDLE;
-@@ -162,7 +179,8 @@ namespace vk
+@@ -162,15 +180,29 @@ namespace vk
  			const std::vector<const char*>& requested_extensions,
  			const VkPhysicalDeviceFeatures& requested_features) const;
  		void create_pipeline_cache();
 -		void save_pipeline_cache() const;
 +		// REWINDBOX_TRANSITION_PHASES_610: the reason names the save in its milestone lines.
 +		void save_pipeline_cache(const char* reason = "teardown") const;
++#ifdef RPCS3_IOS
++		// REWINDBOX_PIPELINE_CACHE_CHECKPOINT: serialized under the active pipeline-cache I/O mutex.
++		bool save_pipeline_cache_locked(const char* reason) const;
++#endif
  		void save_and_destroy_pipeline_cache();
  
  	public:
-@@ -171,6 +189,10 @@ namespace vk
+ 		render_device() = default;
++#ifdef RPCS3_IOS
++		~render_device();
++#else
+ 		~render_device() = default;
++#endif
  
  		void create(vk::physical_device& pdev, u32 graphics_queue_idx, u32 present_queue_idx, u32 transfer_queue_idx);
  		void destroy();
 +#ifdef RPCS3_IOS
 +		// Call only after cached-shader workers have joined, before gameplay.
 +		void checkpoint_pipeline_cache() const { save_pipeline_cache("checkpoint"); }
++		static bool checkpoint_active_pipeline_cache(const char* reason, std::uint64_t min_unsaved, bool blocking) noexcept;
 +#endif
  
  		const VkFormatProperties get_format_properties(VkFormat format) const;
  
-@@ -202,11 +224,25 @@ namespace vk
+@@ -202,11 +234,25 @@ namespace vk
  		bool get_debug_utils_support() const { return g_cfg.video.renderdoc_compatiblity && pgpu->optional_features_support.debug_utils; }
  		bool get_framebuffer_loops_support() const { return pgpu->optional_features_support.framebuffer_loops; }
  		bool get_metal_objects_support() const { return pgpu->optional_features_support.metal_objects; }
@@ -120737,6 +121047,16 @@ index ffafbae..b330223 100644
  
  		u64 get_descriptor_update_after_bind_support() const { return pgpu->descriptor_indexing_support.update_after_bind_mask; }
  		u32 get_descriptor_max_draw_calls() const { return pgpu->descriptor_max_draw_calls; }
+@@ -228,4 +274,9 @@ namespace vk
+ 	gpu_formats_support get_optimal_tiling_supported_formats(const physical_device& dev);
+ 
+ 	extern const render_device* g_render_device;
++#ifdef RPCS3_IOS
++	// REWINDBOX_PIPELINE_CACHE_CHECKPOINT: flush the active device's pipeline cache atomically when dirty.
++	bool checkpoint_active_pipeline_cache_if_dirty(const char* reason, std::uint64_t min_unsaved, bool blocking) noexcept;
++	bool background_checkpoint_pipeline_cache() noexcept;
++#endif
+ }
 diff --git a/rpcs3/Emu/RSX/VK/vkutils/dynamic_state_cache.hpp b/rpcs3/Emu/RSX/VK/vkutils/dynamic_state_cache.hpp
 new file mode 100644
 index 0000000..328f7d9
@@ -120856,7 +121176,7 @@ index a301db6..a5fa747 100644
  		using image::image;
  
 diff --git a/rpcs3/Emu/RSX/VK/vkutils/image_helpers.cpp b/rpcs3/Emu/RSX/VK/vkutils/image_helpers.cpp
-index 5b96c13..5a5f85d 100644
+index 5b96c13..1040028 100644
 --- a/rpcs3/Emu/RSX/VK/vkutils/image_helpers.cpp
 +++ b/rpcs3/Emu/RSX/VK/vkutils/image_helpers.cpp
 @@ -3,6 +3,9 @@
@@ -120869,7 +121189,7 @@ index 5b96c13..5a5f85d 100644
  
  namespace vk
  {
-@@ -35,11 +38,71 @@ namespace vk
+@@ -35,11 +38,85 @@ namespace vk
  		return { final_mapping[1], final_mapping[2], final_mapping[3], final_mapping[0] };
  	}
  
@@ -120932,6 +121252,20 @@ index 5b96c13..5a5f85d 100644
  	void change_image_layout(const vk::command_buffer& cmd, VkImage image, VkImageLayout current_layout, VkImageLayout new_layout, const VkImageSubresourceRange& range,
  		u32 src_queue_family, u32 dst_queue_family, u32 src_access_mask_bits, u32 dst_access_mask_bits)
  	{
++#ifdef RPCS3_IOS
++		// REWINDBOX_IN_PASS_SAME_LAYOUT: an image already in SHADER_READ_ONLY_OPTIMAL with no queue-family transfer
++		// and standard full access masks has no pending writes to make visible; elide the redundant barrier so it does
++		// not break an open TBDR render pass (only when in_pass_read is active and the image is not an open attachment).
++		if (current_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
++			new_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
++			src_queue_family == dst_queue_family &&
++			src_access_mask_bits == ~0u && dst_access_mask_bits == ~0u &&
++			rpcs3::ios::in_pass_read::enabled.load(std::memory_order_relaxed) &&
++			(!vk::is_renderpass_open(cmd) || vk::classify_open_pass_image(cmd, image) == vk::open_pass_image::not_attachment))
++		{
++			return;
++		}
++#endif
  		if (vk::is_renderpass_open(cmd))
  		{
 +#ifdef RPCS3_IOS
@@ -120941,7 +121275,7 @@ index 5b96c13..5a5f85d 100644
  			vk::end_renderpass(cmd);
  		}
  
-@@ -79,7 +142,8 @@ namespace vk
+@@ -79,7 +156,8 @@ namespace vk
  				VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
  				VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
  				VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
@@ -120951,7 +121285,7 @@ index 5b96c13..5a5f85d 100644
  			};
  			break;
  		case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
-@@ -146,7 +210,7 @@ namespace vk
+@@ -146,7 +224,7 @@ namespace vk
  			{
  				// Finish reading before writing
  				barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
@@ -120960,7 +121294,7 @@ index 5b96c13..5a5f85d 100644
  			}
  			else
  			{
-@@ -164,7 +228,8 @@ namespace vk
+@@ -164,7 +242,8 @@ namespace vk
  					VK_PIPELINE_STAGE_TRANSFER_BIT |
  					VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
  					VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
@@ -120970,7 +121304,7 @@ index 5b96c13..5a5f85d 100644
  				};
  			}
  			break;
-@@ -191,7 +256,7 @@ namespace vk
+@@ -191,7 +270,7 @@ namespace vk
  			break;
  		case VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT:
  			barrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INPUT_ATTACHMENT_READ_BIT;
@@ -130250,10 +130584,10 @@ index 0000000..2bd4633
 +} // namespace rpcs3::ios::gpu_memory_packing
 diff --git a/rpcs3/ios/IOSGpuTiming.h b/rpcs3/ios/IOSGpuTiming.h
 new file mode 100644
-index 0000000..b42617f
+index 0000000..4c301a8
 --- /dev/null
 +++ b/rpcs3/ios/IOSGpuTiming.h
-@@ -0,0 +1,870 @@
+@@ -0,0 +1,879 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -130302,6 +130636,9 @@ index 0000000..b42617f
 +inline constexpr std::uint64_t calibration_period_us = 2'000'000;
 +inline constexpr std::uint64_t calibration_min_baseline_us = 500'000;
 +inline constexpr std::uint64_t queue_delay_tolerance_us = 500;
++// REWINDBOX_GPU_TIMING_SAMPLED: match RSXFRAME551 1-in-8 frame sampling so 7 of 8 frames avoid
++// MoltenVK's two one-byte stage-boundary blit passes per command buffer (GTA V: 1,650-2,224/5s).
++inline constexpr std::uint64_t sample_period = 8;
 +
 +enum class state : std::uint32_t
 +{
@@ -130557,6 +130894,12 @@ index 0000000..b42617f
 +	bool active() const noexcept
 +	{
 +		return m_state.load(std::memory_order_relaxed) == static_cast<std::uint32_t>(state::active);
++	}
++
++	// REWINDBOX_GPU_TIMING_SAMPLED: RSX thread only; true for every sample_period-th frame epoch (starting at epoch 1).
++	bool should_sample_frame() const noexcept
++	{
++		return sample_period <= 1 || ((m_epoch - 1) % sample_period) == 0;
 +	}
 +
 +	// ---- RSX thread ----------------------------------------------------
@@ -131414,10 +131757,10 @@ index 0000000..138df00
 +}
 diff --git a/rpcs3/ios/IOSJitLoad.h b/rpcs3/ios/IOSJitLoad.h
 new file mode 100644
-index 0000000..5344bda
+index 0000000..40f6e77
 --- /dev/null
 +++ b/rpcs3/ios/IOSJitLoad.h
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,51 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -131455,7 +131798,9 @@ index 0000000..5344bda
 +inline std::atomic<bool> fast_load{false};      // experimental.fast_jit_load
 +inline std::atomic<bool> release_bytes{false};  // experimental.jit_object_release
 +
-+inline constexpr std::uint32_t link_workers = 4; // the 2 performance and 2 efficiency cores of the phone: the game is not running yet
++// REWINDBOX_PPU_BOOT_PARALLEL: use all 6 cores (2P+4E on A18 Pro) during cold PPU boot verify/link
++// before gameplay starts, and retain headroom/6 (still clamped to [32 MiB, 256 MiB]) to cut double-inflation.
++inline constexpr std::uint32_t link_workers = 6;
 +inline constexpr std::size_t minimum_window_bytes = 32ull << 20;
 +inline constexpr std::size_t maximum_window_bytes = 256ull << 20;
 +
@@ -131464,7 +131809,7 @@ index 0000000..5344bda
 +
 +constexpr std::size_t window_bytes(std::uint64_t headroom_bytes) noexcept
 +{
-+	return static_cast<std::size_t>(std::clamp<std::uint64_t>(headroom_bytes / 8, minimum_window_bytes, maximum_window_bytes));
++	return static_cast<std::size_t>(std::clamp<std::uint64_t>(headroom_bytes / 6, minimum_window_bytes, maximum_window_bytes));
 +}
 +}
 diff --git a/rpcs3/ios/IOSLightLoad941.h b/rpcs3/ios/IOSLightLoad941.h
@@ -131838,10 +132183,10 @@ index 0000000..d0f45ef
 +} // namespace rpcs3::ios::load_op_clear
 diff --git a/rpcs3/ios/IOSLocalProfile933.h b/rpcs3/ios/IOSLocalProfile933.h
 new file mode 100644
-index 0000000..4fc4649
+index 0000000..ce706a8
 --- /dev/null
 +++ b/rpcs3/ios/IOSLocalProfile933.h
-@@ -0,0 +1,444 @@
+@@ -0,0 +1,471 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -132216,6 +132561,11 @@ index 0000000..4fc4649
 +	std::uint64_t m_session = 0;
 +	std::uint32_t m_windows = 0;
 +	std::uint64_t m_hits = 0;
++	// REWINDBOX_SPU_PREFETCH_FAST_LEARN: multi-window gameplay SPU read evidence for streaming titles.
++	std::uint32_t m_acc_windows = 0;
++	std::uint64_t m_acc_reads = 0;
++	std::uint64_t m_acc_us = 0;
++	std::uint64_t m_acc_gameplay = 0;
 +
 +public:
 +	void begin(bool eligible, bool learned_on) noexcept
@@ -132241,6 +132591,10 @@ index 0000000..4fc4649
 +		{
 +			m_session_seen = true;
 +			m_session = in.session;
++			m_acc_windows = 0;
++			m_acc_reads = 0;
++			m_acc_us = 0;
++			m_acc_gameplay = 0;
 +			return verdict::none;
 +		}
 +
@@ -132252,6 +132606,24 @@ index 0000000..4fc4649
 +			if (record.value != state::none || in.prefetch_active || in.cache_reads < evidence_min_reads || in.cache_read_us < evidence_min_us ||
 +				in.gameplay_compiles * 2 < in.cache_reads)
 +			{
++				// REWINDBOX_SPU_PREFETCH_FAST_LEARN: streaming titles that spread SPU object cache reads across
++				// multiple gameplay windows (each below the single-window threshold) learn after >=3 gameplay windows
++				// totaling >=2*evidence_min_reads and >=evidence_min_us, while keeping warm-up/withdrawn/active guards.
++				if (record.value == state::none && !in.prefetch_active && in.cache_reads > 0 &&
++					in.gameplay_compiles * 2 >= in.cache_reads)
++				{
++					m_acc_windows++;
++					m_acc_reads += in.cache_reads;
++					m_acc_us += in.cache_read_us;
++					m_acc_gameplay += in.gameplay_compiles;
++					if (m_acc_windows >= 3 && m_acc_reads >= evidence_min_reads * 2 &&
++						m_acc_us >= evidence_min_us && m_acc_gameplay * 2 >= m_acc_reads)
++					{
++						record = prefetch_record{state::on, 0, m_acc_reads, m_acc_us / 1000, 0, 0};
++						m_settled = true;
++						return verdict::learned;
++					}
++				}
 +				return verdict::none;
 +			}
 +			record = prefetch_record{state::on, 0, in.cache_reads, in.cache_read_us / 1000, 0, 0};
@@ -132702,10 +133074,10 @@ index 0000000..44bccaf
 +} // namespace rpcs3::ios::mvk_encode_qos943
 diff --git a/rpcs3/ios/IOSMoltenVKExec.h b/rpcs3/ios/IOSMoltenVKExec.h
 new file mode 100644
-index 0000000..3d8caf1
+index 0000000..cff91d6
 --- /dev/null
 +++ b/rpcs3/ios/IOSMoltenVKExec.h
-@@ -0,0 +1,234 @@
+@@ -0,0 +1,241 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -132833,6 +133205,7 @@ index 0000000..3d8caf1
 +	std::condition_variable m_cv;
 +	std::uint64_t m_issued = 0;
 +	std::uint64_t m_completed = 0;
++	std::atomic<std::uint64_t> m_completed_atomic{0};
 +	std::array<std::uint64_t, 64> m_issue_us{};
 +
 +public:
@@ -132857,6 +133230,7 @@ index 0000000..3d8caf1
 +			}
 +
 +			m_completed = ticket;
++			m_completed_atomic.store(ticket, std::memory_order_release);
 +			const std::uint64_t issued = m_issue_us[ticket % m_issue_us.size()];
 +			lag = now_us > issued ? now_us - issued : 0;
 +		}
@@ -132865,10 +133239,10 @@ index 0000000..3d8caf1
 +		return lag;
 +	}
 +
-+	bool completed(std::uint64_t ticket) noexcept
++	bool completed(std::uint64_t ticket) const noexcept
 +	{
-+		std::lock_guard lock(m_mutex);
-+		return m_completed >= ticket;
++		// REWINDBOX_QUERY_ENCODE_BATCH: lock-free acquire load matches release store in complete().
++		return m_completed_atomic.load(std::memory_order_acquire) >= ticket;
 +	}
 +
 +	enum class wait_result : std::uint8_t
@@ -132880,6 +133254,11 @@ index 0000000..3d8caf1
 +
 +	wait_result wait(std::uint64_t ticket, std::chrono::milliseconds limit = wait_limit) noexcept
 +	{
++		if (m_completed_atomic.load(std::memory_order_acquire) >= ticket)
++		{
++			return wait_result::ready;
++		}
++
 +		std::unique_lock lock(m_mutex);
 +		if (m_completed >= ticket)
 +		{
@@ -132942,10 +133321,10 @@ index 0000000..3d8caf1
 +}
 diff --git a/rpcs3/ios/IOSMoltenVKExecQueue.h b/rpcs3/ios/IOSMoltenVKExecQueue.h
 new file mode 100644
-index 0000000..d38c7d5
+index 0000000..6f25a9b
 --- /dev/null
 +++ b/rpcs3/ios/IOSMoltenVKExecQueue.h
-@@ -0,0 +1,391 @@
+@@ -0,0 +1,411 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -133008,6 +133387,7 @@ index 0000000..d38c7d5
 +	std::uint32_t m_present_family = 0;
 +	std::uint32_t m_present_index = 0;
 +	void* m_presenting_vk_queue = nullptr;
++	std::atomic<std::uint64_t> m_boosted_ticket{0};
 +	present_tracker m_presents;
 +
 +	static void present_marker(void* context) noexcept
@@ -133068,9 +133448,24 @@ index 0000000..d38c7d5
 +	// REWINDBOX_MVK_ENCODE_QOS_943 (ios/IOSMoltenVKEncodeQoS943.h): when the presenting queue runs in the lowered
 +	// class, an empty block in the calling thread's class, enforced, behind what is queued on it so far: libdispatch
 +	// runs the queue in that class until it has drained.
-+	void boost() noexcept
++	// REWINDBOX_QUERY_ENCODE_BATCH: check caller QoS and already-boosted ticket before taking m_mutex so batched
++	// occlusion query or fence waits behind the same submission avoid redundant locks and empty dispatch blocks.
++	void boost(std::uint64_t ticket) noexcept
 +	{
 +#if defined(__APPLE__) && defined(__BLOCKS__)
++		// Only a waiter above the queue's own class (user-initiated) raises it: the RSX thread in the light-load class
++		// (REWINDBOX_LIGHT_LOAD_941, utility) has nothing to give.
++		const qos_class_t waiter = qos_class_self();
++		if (static_cast<unsigned>(waiter) <= static_cast<unsigned>(QOS_CLASS_USER_INITIATED))
++		{
++			return;
++		}
++
++		if (ticket && m_boosted_ticket.load(std::memory_order_relaxed) >= ticket)
++		{
++			return;
++		}
++
 +		dispatch_queue_t queue = nullptr;
 +		{
 +			std::lock_guard lock(m_mutex);
@@ -133085,13 +133480,8 @@ index 0000000..d38c7d5
 +			}
 +		}
 +
-+		// Only a waiter above the queue's own class (user-initiated) raises it: the RSX thread in the light-load class
-+		// (REWINDBOX_LIGHT_LOAD_941, utility) has nothing to give.
-+		const qos_class_t waiter = qos_class_self();
-+
-+		if (!queue || static_cast<unsigned>(waiter) <= static_cast<unsigned>(QOS_CLASS_USER_INITIATED))
++		if (!queue)
 +		{
-+			hold(queue, nullptr);
 +			return;
 +		}
 +
@@ -133102,6 +133492,10 @@ index 0000000..d38c7d5
 +#if !(defined(__OBJC__) && __has_feature(objc_arc))
 +			Block_release(block);
 +#endif
++			if (ticket)
++			{
++				record_max(m_boosted_ticket, ticket);
++			}
 +			mvk_encode_qos943::boosts.fetch_add(1, std::memory_order_relaxed);
 +		}
 +		else
@@ -133110,6 +133504,8 @@ index 0000000..d38c7d5
 +		}
 +
 +		hold(queue, nullptr);
++#else
++		(void)ticket;
 +#endif
 +	}
 +
@@ -133159,6 +133555,7 @@ index 0000000..d38c7d5
 +		m_present_family = present_family;
 +		m_present_index = present_index;
 +		m_presenting_vk_queue = nullptr;
++		m_boosted_ticket.store(0, std::memory_order_relaxed);
 +		exec_queues.store(0, std::memory_order_relaxed);
 +	}
 +
@@ -133253,13 +133650,15 @@ index 0000000..d38c7d5
 +	// Returns false when the marker had already run.
 +	bool wait_until_encoded(std::uint64_t ticket, std::atomic<std::uint64_t>& timeouts, std::uint64_t& waited_us) noexcept
 +	{
++		if (m_presents.completed(ticket))
++		{
++			return false;
++		}
++
 +		const std::uint64_t begin = now_us();
 +		// REWINDBOX_MVK_ENCODE_QOS_943 (ios/IOSMoltenVKEncodeQoS943.h): not encoded yet, so this thread is about to wait;
 +		// a queue in the lowered class takes this thread's class until it has drained.
-+		if (!m_presents.completed(ticket))
-+		{
-+			boost();
-+		}
++		boost(ticket);
 +
 +		auto result = m_presents.wait(ticket);
 +		if (result == present_tracker::wait_result::ready)
@@ -133339,10 +133738,10 @@ index 0000000..d38c7d5
 +}
 diff --git a/rpcs3/ios/IOSPassiveLockGate.h b/rpcs3/ios/IOSPassiveLockGate.h
 new file mode 100644
-index 0000000..3d51930
+index 0000000..15cf472
 --- /dev/null
 +++ b/rpcs3/ios/IOSPassiveLockGate.h
-@@ -0,0 +1,353 @@
+@@ -0,0 +1,354 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -133392,8 +133791,9 @@ index 0000000..3d51930
 +constexpr std::uint64_t starving_after = 2;
 +// Longest a writer defers to a starving waiter before taking its lock anyway.
 +constexpr std::chrono::microseconds writer_deferral{500};
-+// CELL579_GATE_SLEEP: of which it spins at most this long, then sleeps.
-+constexpr std::chrono::microseconds writer_spin{50};
++// CELL579_GATE_SLEEP / REWINDBOX_PPU_GRACE_TUNED: of which it spins at most this long, then sleeps.
++// 20 us keeps short deferrals spin-only while yielding P-cores sooner when a PPU thread starves or uses its grace window.
++constexpr std::chrono::microseconds writer_spin{20};
 +
 +// CELL579_GATE_SLEEP: writers asleep in defer_writer(). The waiter that clears
 +// `starving` wakes one of them and each woken writer wakes the next, so the PPU
@@ -134118,10 +134518,10 @@ index 0000000..f7aaf4a
 +}
 diff --git a/rpcs3/ios/IOSPpuWaitFloor943.h b/rpcs3/ios/IOSPpuWaitFloor943.h
 new file mode 100644
-index 0000000..f8dea43
+index 0000000..eb8dd1c
 --- /dev/null
 +++ b/rpcs3/ios/IOSPpuWaitFloor943.h
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,255 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -134164,7 +134564,7 @@ index 0000000..f8dea43
 +// 200 us thinning out.
 +namespace rpcs3::ios::ppu_wait_floor943
 +{
-+inline constexpr std::uint64_t floor_us = 200;
++inline constexpr std::uint64_t floor_us = 1000;
 +inline constexpr std::uint64_t stretch = 4;
 +
 +inline std::atomic<bool> enabled{false}; // resolved at boot (RPCS3IOSExperimentalPolicy.cpp)
@@ -134173,23 +134573,71 @@ index 0000000..f8dea43
 +inline std::array<std::atomic<std::uint64_t>, count> counters{};
 +inline std::array<std::atomic<std::uint32_t>, 1024> by_syscall{}; // lengthened waits by system call number (r11)
 +
++inline constexpr std::uint32_t flush_batch = 16;
++
++inline void add(counter c, std::uint64_t n = 1) noexcept
++{
++	counters[c].fetch_add(n, std::memory_order_relaxed);
++}
++
 +// The polling rule, per host thread: the key of the last short timed wait and how many times in a row that same wait
 +// ran to its bound. A pooled host thread may carry it from one PPU thread to the next; the thread is part of the key.
++// Telemetry increments for the active streak are batched locally and flushed every flush_batch waits or on streak reset,
++// eliminating 5 cross-core global atomic RMWs per stretched PPU wait.
 +struct streak_state
 +{
 +	const void* thread = nullptr;
 +	std::uint64_t syscall = 0;
 +	std::uint64_t object = 0;
 +	std::uint64_t timeout = 0;
-+	std::uint32_t runs = 0;  // consecutive waits with this key that ran to their bound
-+	bool armed = false;      // the wait now starting has this key (wait_ended updates runs)
++	std::uint64_t pending_granted_us = 0;
++	std::uint32_t runs = 0;             // consecutive waits with this key that ran to their bound (saturated at 4)
++	std::uint32_t pending_raised = 0;   // batched stretched waits for the current key
++	std::uint32_t pending_kept_first = 0;
++	counter bucket = under_200;
++	bool armed = false;                 // the wait now starting has this key (wait_ended updates runs)
++
++	void flush_raised() noexcept
++	{
++		if (const std::uint32_t n = pending_raised)
++		{
++			const std::uint64_t total_granted = pending_granted_us;
++			pending_raised = 0;
++			pending_granted_us = 0;
++			add(raised, n);
++			add(bucket, n);
++			add(requested_us, timeout * n);
++			add(granted_us, total_granted);
++			by_syscall[syscall < by_syscall.size() ? syscall : 0].fetch_add(n, std::memory_order_relaxed);
++		}
++	}
++
++	void flush_kept_first() noexcept
++	{
++		if (const std::uint32_t n = pending_kept_first)
++		{
++			pending_kept_first = 0;
++			add(kept_first, n);
++		}
++	}
++
++	void flush_all() noexcept
++	{
++		flush_raised();
++		flush_kept_first();
++	}
++
++	~streak_state() noexcept
++	{
++		flush_all();
++	}
 +};
 +
 +inline thread_local streak_state tls_streak{};
 +
-+inline void add(counter c, std::uint64_t n = 1) noexcept
++inline void flush_tls() noexcept
 +{
-+	counters[c].fetch_add(n, std::memory_order_relaxed);
++	tls_streak.flush_all();
 +}
 +
 +// lv2_obj::sleep_unlocked, on the PPU thread that is about to wait (it called lv2_obj::sleep itself), before the
@@ -134198,16 +134646,35 @@ index 0000000..f8dea43
 +{
 +	streak_state& s = tls_streak;
 +
-+	if (!enabled.load(std::memory_order_relaxed) || !timeout || timeout >= floor_us)
++	if (!timeout || timeout >= floor_us || !enabled.load(std::memory_order_relaxed))
 +	{
-+		s = {}; // an untimed or long wait ends any streak
++		if (s.thread)
++		{
++			s.flush_all();
++			s.thread = nullptr;
++			s.runs = 0;
++			s.armed = false;
++		}
 +		return timeout;
 +	}
 +
 +	if (s.thread != thread || s.syscall != syscall || s.object != object || s.timeout != timeout)
 +	{
-+		s = {thread, syscall, object, timeout, 0, true};
-+		add(kept_first);
++		if (s.pending_raised)
++		{
++			s.flush_raised();
++		}
++		s.thread = thread;
++		s.syscall = syscall;
++		s.object = object;
++		s.timeout = timeout;
++		s.bucket = timeout < 50 ? (timeout < 20 ? under_20 : under_50) : (timeout < 100 ? under_100 : under_200);
++		s.runs = 0;
++		s.armed = true;
++		if (++s.pending_kept_first >= flush_batch)
++		{
++			s.flush_kept_first();
++		}
 +		return timeout;
 +	}
 +
@@ -134215,16 +134682,21 @@ index 0000000..f8dea43
 +
 +	if (!s.runs)
 +	{
-+		add(kept_first);
++		if (++s.pending_kept_first >= flush_batch)
++		{
++			s.flush_kept_first();
++		}
 +		return timeout;
 +	}
 +
-+	const std::uint64_t granted = std::min(floor_us, timeout * stretch);
-+	add(raised);
-+	add(timeout < 20 ? under_20 : timeout < 50 ? under_50 : timeout < 100 ? under_100 : under_200);
-+	add(requested_us, timeout);
-+	add(granted_us, granted);
-+	by_syscall[syscall < by_syscall.size() ? syscall : 0].fetch_add(1, std::memory_order_relaxed);
++	// Progressive bounded backoff for consecutive timed-out waits on the same key:
++	// runs=1 -> 4x, 2 -> 8x, 3 -> 16x, >=4 -> 32x, always strictly <= floor_us (1000 us).
++	const std::uint64_t granted = std::min<std::uint64_t>(floor_us, timeout << std::min<std::uint32_t>(s.runs + 1u, 5u));
++	s.pending_granted_us += granted;
++	if (++s.pending_raised >= flush_batch)
++	{
++		s.flush_raised();
++	}
 +	return granted;
 +}
 +
@@ -134240,7 +134712,21 @@ index 0000000..f8dea43
 +	}
 +
 +	s.armed = false;
-+	s.runs = ran_to_bound ? s.runs + 1 : 0;
++	if (ran_to_bound)
++	{
++		if (s.runs < 4u)
++		{
++			++s.runs;
++		}
++	}
++	else
++	{
++		s.runs = 0;
++		if (s.pending_raised)
++		{
++			s.flush_raised();
++		}
++	}
 +}
 +
 +// Report thread: the line of this window. Reads and resets the counters.
@@ -134424,10 +134910,10 @@ index 0000000..2fa0e35
 +}
 diff --git a/rpcs3/ios/IOSRecyclableImagePool.h b/rpcs3/ios/IOSRecyclableImagePool.h
 new file mode 100644
-index 0000000..65d78d3
+index 0000000..d231d05
 --- /dev/null
 +++ b/rpcs3/ios/IOSRecyclableImagePool.h
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,67 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +#include <array>
@@ -134440,9 +134926,9 @@ index 0000000..65d78d3
 +
 +namespace rpcs3::ios::recyclable_image_pool
 +{
-+// Preserve the pre-existing iOS recycling thresholds; these are neither an
-+// active-texture budget nor a change to NeoSwap/driver allocation admission.
-+inline constexpr std::uint64_t byte_limit = 256ull * 1024 * 1024;
++// REWINDBOX_POOL_CAP_TUNED: 160 MiB retired-image pool ceiling on 8 GiB unified RAM (still >2.5x GTA V's ~64 MiB
++// recyclable working set while saving up to 96 MiB of idle recycled textures).
++inline constexpr std::uint64_t byte_limit = 160ull * 1024 * 1024;
 +inline constexpr std::size_t item_limit = 256;
 +
 +// At most item_limit entries can be in a newly constructed iOS pool. Only
@@ -134480,6 +134966,10 @@ index 0000000..65d78d3
 +{
 +    const auto allowed_bytes = byte_limit - incoming_bytes;
 +    const auto allowed_items = item_limit - static_cast<std::size_t>(incoming_item);
++    if (pool.size() <= allowed_items && static_cast<std::uint64_t>(bytes) <= allowed_bytes) [[likely]]
++    {
++        return;
++    }
 +    while (!pool.empty() && (pool.size() > allowed_items ||
 +        static_cast<std::uint64_t>(bytes) > allowed_bytes))
 +    {
@@ -136865,10 +137355,10 @@ index 0000000..be40617
 +}
 diff --git a/rpcs3/ios/IOSSpuIdleBackoff935.h b/rpcs3/ios/IOSSpuIdleBackoff935.h
 new file mode 100644
-index 0000000..6e130b7
+index 0000000..d0c09fa
 --- /dev/null
 +++ b/rpcs3/ios/IOSSpuIdleBackoff935.h
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,128 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -136894,9 +137384,11 @@ index 0000000..6e130b7
 +// Per host thread (thread_local in SPUThread.cpp: the layout of spu_thread is a code generation input).
 +namespace rpcs3::ios::spu_idle_backoff
 +{
-+inline constexpr std::uint32_t empty_per_step = 8;        // waits that found nothing before the bound doubles
++// REWINDBOX_SPU_IDLE_BACKOFF_TUNED: faster idle entry (4 vs 8 empty bounds) and 1280 us poll ceiling;
++// notifications still wake immediately and late_finds self-validation holds at reference on polling-sensitive loops.
++inline constexpr std::uint32_t empty_per_step = 4;        // waits that found nothing before the bound doubles
 +inline constexpr std::uint32_t event_max_shift = 3;       // event waits: 100 us, 200, 400, 800
-+inline constexpr std::uint32_t poll_max_shift = 2;        // polled queues: 160 us, 320, 640
++inline constexpr std::uint32_t poll_max_shift = 3;        // polled queues: 160 us, 320, 640, 1280
 +inline constexpr std::uint32_t first_hold = 256;          // waits kept at the reference after a late find
 +inline constexpr std::uint32_t max_hold = 1u << 20;
 +inline constexpr std::uint64_t late_find_window_ns = 250'000;
@@ -137754,10 +138246,10 @@ index 0000000..e2ccd63
 +}
 diff --git a/rpcs3/ios/IOSSpuObjectPrefetch.h b/rpcs3/ios/IOSSpuObjectPrefetch.h
 new file mode 100644
-index 0000000..62dc2dd
+index 0000000..7f207e1
 --- /dev/null
 +++ b/rpcs3/ios/IOSSpuObjectPrefetch.h
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,265 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -137826,6 +138318,7 @@ index 0000000..62dc2dd
 +	});
 +
 +	std::vector<candidate> chosen;
++	chosen.reserve(entries.size());
 +	std::uint64_t total = 0;
 +
 +	for (candidate& entry : entries)
@@ -137883,6 +138376,8 @@ index 0000000..62dc2dd
 +			std::lock_guard lock(m_mutex);
 +			m_planned = chosen.size();
 +			m_planned_bytes = 0;
++			m_pending.reserve(chosen.size());
++			m_ready.reserve(chosen.size());
 +
 +			for (const candidate& entry : chosen)
 +			{
@@ -138022,10 +138517,10 @@ index 0000000..62dc2dd
 +}
 diff --git a/rpcs3/ios/IOSSpuPollIdle939.h b/rpcs3/ios/IOSSpuPollIdle939.h
 new file mode 100644
-index 0000000..9708861
+index 0000000..56ae0af
 --- /dev/null
 +++ b/rpcs3/ios/IOSSpuPollIdle939.h
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,189 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -138085,8 +138580,9 @@ index 0000000..9708861
 +// Per host thread (thread_local in SPUThread.cpp: the layout of spu_thread is a code generation input).
 +namespace rpcs3::ios::spu_poll_idle
 +{
-+inline constexpr std::uint32_t idle_waits = 8;            // waits in a row without a job: idle, and one more doubling
-+inline constexpr std::uint32_t max_shift = 2;             // 160 us, 320, 640
++// REWINDBOX_SPU_POLL_IDLE_TUNED: faster idle entry (4 vs 8 waits) and 1280 us ceiling; self-validation unchanged.
++inline constexpr std::uint32_t idle_waits = 4;            // waits in a row without a job: idle, and one more doubling
++inline constexpr std::uint32_t max_shift = 3;             // 160 us, 320, 640, 1280
 +inline constexpr std::uint32_t first_hold = 256;          // waits under the rule of before after a late find
 +inline constexpr std::uint32_t max_hold = 1u << 20;
 +inline constexpr std::uint64_t late_find_window_ns = 250'000;
@@ -138621,10 +139117,10 @@ index 0000000..bc4c6ae
 +} // namespace rpcs3::ios::spurs_relaxed_store
 diff --git a/rpcs3/ios/IOSStaleTextureSweep.h b/rpcs3/ios/IOSStaleTextureSweep.h
 new file mode 100644
-index 0000000..92aeed8
+index 0000000..b4de62d
 --- /dev/null
 +++ b/rpcs3/ios/IOSStaleTextureSweep.h
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,129 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -138658,9 +139154,12 @@ index 0000000..92aeed8
 +constexpr std::uint64_t bytes_per_pass = 4ull << 20;
 +// Sections looked at per pass at most, idle or not, so a pass over many small or busy sections stays short.
 +constexpr std::uint32_t sections_per_pass = 2048;
-+// A section found intact is looked at again only after this many frames (about 2 s at 30 FPS): a valid idle texture
-+// costs one hash per `revisit_frames` frames instead of one per revolution of the storage.
++// A section found intact is looked at again only after this many frames (about 2 s at 30 FPS): keeps streaming
++// texture pools strictly bounded (<= POOL + 2 MiB) while adaptive idle-revolution stride avoids empty scans.
 +constexpr std::uint64_t revisit_frames = 64;
++// REWINDBOX_SWEEP_ADAPTIVE: after full storage revolutions with zero releases, space passes up to 4 frames apart;
++// resets immediately to every-frame sweeping on the first released section.
++constexpr std::uint64_t max_idle_stride = 4;
 +
 +inline bool revisit_due(std::uint64_t swept_frame, std::uint64_t now) noexcept
 +{
@@ -138680,24 +139179,62 @@ index 0000000..92aeed8
 +	return value.exchange(0, std::memory_order_relaxed);
 +}
 +
++// What one pass did (the counters add these).
++struct pass_result
++{
++	std::uint32_t seen = 0, examined = 0, released = 0, revolutions = 0;
++	std::uint64_t examined_bytes = 0, released_bytes = 0, released_host_bytes = 0;
++};
++
 +// Where the next pass starts: a block of the texture cache storage and a slot inside it.
 +struct cursor
 +{
 +	std::uint32_t block = 0;
 +	std::uint32_t slot = 0;
++	std::uint32_t quiet_revolutions = 0;
++	std::uint32_t rev_released = 0;
++	std::uint64_t next_pass_frame = 0;
++
++	bool should_skip_pass(std::uint64_t now) const noexcept
++	{
++		return next_pass_frame != 0 && now < next_pass_frame && (next_pass_frame - now) <= max_idle_stride;
++	}
++
++	void on_pass_complete(const pass_result& result, std::uint64_t now) noexcept
++	{
++		if (result.released != 0)
++		{
++			quiet_revolutions = 0;
++			rev_released += result.released;
++			next_pass_frame = 0;
++		}
++		if (result.revolutions != 0)
++		{
++			if (rev_released == 0)
++			{
++				if (quiet_revolutions < 2)
++				{
++					++quiet_revolutions;
++				}
++			}
++			else
++			{
++				quiet_revolutions = 0;
++			}
++			rev_released = 0;
++		}
++		if (result.released == 0 && quiet_revolutions != 0)
++		{
++			const std::uint64_t stride = std::uint64_t{1} << quiet_revolutions;
++			next_pass_frame = now + (stride > max_idle_stride ? max_idle_stride : stride);
++		}
++	}
 +};
 +
 +struct pass_limits
 +{
 +	std::uint64_t bytes = bytes_per_pass;
 +	std::uint32_t sections = sections_per_pass;
-+};
-+
-+// What one pass did (the counters add these).
-+struct pass_result
-+{
-+	std::uint32_t seen = 0, examined = 0, released = 0, revolutions = 0;
-+	std::uint64_t examined_bytes = 0, released_bytes = 0, released_host_bytes = 0;
 +};
 +
 +inline void record(const pass_result& result, std::uint64_t ticks) noexcept
@@ -140037,10 +140574,10 @@ index 0000000..65acd8e
 +}
 diff --git a/rpcs3/ios/IOSTextureValidationProfile.h b/rpcs3/ios/IOSTextureValidationProfile.h
 new file mode 100644
-index 0000000..e780571
+index 0000000..1211d39
 --- /dev/null
 +++ b/rpcs3/ios/IOSTextureValidationProfile.h
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,351 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -140089,19 +140626,40 @@ index 0000000..e780571
 +template <std::size_t Count>
 +class sampler_bindings
 +{
-+	struct binding
++	struct revision_slot
 +	{
-+		std::atomic<std::uint64_t> range{0};
-+		std::atomic<std::uint64_t> revision{1};
++		std::atomic<std::uint64_t> value{1};
 +	};
-+	std::array<binding, Count> m_bindings{};
++
 +	static constexpr std::uint64_t unknown_range = ~std::uint64_t{0};
 +
++	// Conservative bounding box over active known ranges, widened lock-free on
++	// set_range()/prepare() and lazily tightened during invalidate() under the
++	// cache exclusive lock.
++	alignas(64) std::atomic<std::uint64_t> m_min_start{~std::uint64_t{0}};
++	std::atomic<std::uint64_t> m_max_end{0};
++	std::atomic<bool> m_has_unknown{false};
++
++	// SoA layout: invalidate() scans only m_ranges (halving L1D footprint and
++	// avoiding false sharing with matches() reading m_revisions).
++	alignas(64) std::array<std::atomic<std::uint64_t>, Count> m_ranges{};
++	alignas(64) std::array<revision_slot, Count> m_revisions{};
++
 +public:
++	bool matches_range(std::size_t index, sampler_stamp stamp) const noexcept
++	{
++		return stamp.memory && stamp.range == m_revisions[index].value.load(std::memory_order_acquire);
++	}
++
 +	bool matches(std::size_t index, sampler_stamp stamp) const noexcept
 +	{
 +		return stamp.memory && stamp.memory == sampler_revision.load(std::memory_order_acquire) &&
-+			stamp.range == m_bindings[index].revision.load(std::memory_order_acquire);
++			stamp.range == m_revisions[index].value.load(std::memory_order_acquire);
++	}
++
++	std::uint64_t revision(std::size_t index) const noexcept
++	{
++		return m_revisions[index].value.load(std::memory_order_acquire);
 +	}
 +
 +	// Called under the cache reader lock, before the lookup. A scoped writer
@@ -140110,22 +140668,44 @@ index 0000000..e780571
 +	// in-progress write whose notification has already been observed.
 +	void set_range(std::size_t index, std::uint32_t start, std::uint64_t length) noexcept
 +	{
-+		const std::uint64_t range = !length || length > 0xffffffffull || start + length > (1ull << 32)
-+			? unknown_range : start | (length << 32);
-+		m_bindings[index].range.store(range, std::memory_order_release);
++		if (!length || length > 0xffffffffull || std::uint64_t{start} + length > (1ull << 32))
++		{
++			if (!m_has_unknown.load(std::memory_order_relaxed))
++			{
++				m_has_unknown.store(true, std::memory_order_release);
++			}
++			m_ranges[index].store(unknown_range, std::memory_order_release);
++			return;
++		}
++
++		const std::uint64_t s = start;
++		const std::uint64_t e = s + length;
++		std::uint64_t cur_min = m_min_start.load(std::memory_order_relaxed);
++		while (s < cur_min && !m_min_start.compare_exchange_weak(cur_min, s, std::memory_order_release, std::memory_order_relaxed))
++		{
++		}
++		std::uint64_t cur_max = m_max_end.load(std::memory_order_relaxed);
++		while (e > cur_max && !m_max_end.compare_exchange_weak(cur_max, e, std::memory_order_release, std::memory_order_relaxed))
++		{
++		}
++		m_ranges[index].store(s | (length << 32), std::memory_order_release);
 +	}
 +
 +	sampler_stamp prepare(std::size_t index) noexcept
 +	{
 +		// Until the lookup has produced its actual source range, every scoped
 +		// write must be able to invalidate this in-flight binding.
-+		set_range(index, 0, 0);
-+		return {sampler_revision.load(std::memory_order_acquire), m_bindings[index].revision.load(std::memory_order_acquire)};
++		if (!m_has_unknown.load(std::memory_order_relaxed))
++		{
++			m_has_unknown.store(true, std::memory_order_release);
++		}
++		m_ranges[index].store(unknown_range, std::memory_order_release);
++		return {sampler_revision.load(std::memory_order_acquire), m_revisions[index].value.load(std::memory_order_acquire)};
 +	}
 +
 +	void forget(std::size_t index) noexcept
 +	{
-+		m_bindings[index].range.store(0, std::memory_order_release);
++		m_ranges[index].store(0, std::memory_order_release);
 +	}
 +
 +	// Called under the cache exclusive lock, alongside reset_validation().
@@ -140135,18 +140715,59 @@ index 0000000..e780571
 +		{
 +			return;
 +		}
-+		const bool unknown_write = length > 0xffffffffull || start + length > (1ull << 32);
-+		for (auto& binding : m_bindings)
++		const bool unknown_write = length > 0xffffffffull || std::uint64_t{start} + length > (1ull << 32);
++		const std::uint64_t write_start = start;
++		const std::uint64_t write_end = write_start + length;
++
++		const bool has_unknown = m_has_unknown.load(std::memory_order_acquire);
++		const std::uint64_t min_start = m_min_start.load(std::memory_order_acquire);
++		const std::uint64_t max_end = m_max_end.load(std::memory_order_acquire);
++		if (!has_unknown)
 +		{
-+			const std::uint64_t range = binding.range.load(std::memory_order_acquire);
-+			const std::uint64_t bound_start = static_cast<std::uint32_t>(range);
-+			const std::uint64_t bound_length = range >> 32;
-+			if (range && (unknown_write || range == unknown_range ||
-+				(start < bound_start + bound_length && bound_start < start + length)))
++			if (max_end <= min_start || (!unknown_write && (write_end <= min_start || write_start >= max_end)))
 +			{
-+				binding.revision.fetch_add(1, std::memory_order_acq_rel);
++				return;
 +			}
 +		}
++
++		std::uint64_t new_min = ~std::uint64_t{0};
++		std::uint64_t new_max = 0;
++		bool new_has_unknown = false;
++
++		for (std::size_t i = 0; i < Count; ++i)
++		{
++			const std::uint64_t range = m_ranges[i].load(std::memory_order_relaxed);
++			if (!range)
++			{
++				continue;
++			}
++			if (range == unknown_range)
++			{
++				new_has_unknown = true;
++				m_revisions[i].value.fetch_add(1, std::memory_order_acq_rel);
++				continue;
++			}
++			const std::uint64_t bound_start = static_cast<std::uint32_t>(range);
++			const std::uint64_t bound_end = bound_start + (range >> 32);
++			if (bound_start < new_min)
++			{
++				new_min = bound_start;
++			}
++			if (bound_end > new_max)
++			{
++				new_max = bound_end;
++			}
++			if (unknown_write || (write_start < bound_end && bound_start < write_end))
++			{
++				m_revisions[i].value.fetch_add(1, std::memory_order_acq_rel);
++			}
++		}
++
++		// Acquire fence after relaxed loads (per C++20 [atomics.fences]), replacing Count ARM64 ldar loads.
++		std::atomic_thread_fence(std::memory_order_acquire);
++		m_min_start.store(new_min, std::memory_order_relaxed);
++		m_max_end.store(new_max, std::memory_order_relaxed);
++		m_has_unknown.store(new_has_unknown, std::memory_order_release);
 +	}
 +};
 +
@@ -140660,10 +141281,10 @@ index 0000000..b1d21f2
 +}
 diff --git a/rpcs3/ios/IOSTitleLevers.h b/rpcs3/ios/IOSTitleLevers.h
 new file mode 100644
-index 0000000..75b7f8f
+index 0000000..d3675a3
 --- /dev/null
 +++ b/rpcs3/ios/IOSTitleLevers.h
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,291 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -140753,6 +141374,17 @@ index 0000000..75b7f8f
 +	return title_id == "BLES00158" || title_id == "BLUS30089";
 +}
 +
++// REWINDBOX_GTA_V_TITLE_LEVERS: Grand Theft Auto V (the five serials in assets/data/rpcs3_ios_profiles.json:
++// BLES01807, BLUS31156, BLJM61019, NPEB01283, NPUB31154, all sharing Accurate RSX reservation access + WCB + WDB).
++// IPA 869 device logs (BLES01807, Core 949, PID 17368, 70 gameplay windows W092-W161):
++// - SPUWAIT551: 6.42 M/5 s successful PUTLLC (~5.92 M unchanged no-ops) and 3.66 M/5 s failed (max 9.39 M/5 s),
++//   exceeding the 1 M/5 s per-title threshold with accurate_res=true and burning 3.85 SPU cores (90 % of P-cores).
++constexpr bool is_gta_v_title(std::string_view title_id) noexcept
++{
++	return title_id == "BLES01807" || title_id == "BLUS31156" || title_id == "BLJM61019" ||
++		title_id == "NPEB01283" || title_id == "NPUB31154";
++}
++
 +// REWINDBOX_NATIVE_HALF_907 / REWINDBOX_LOAD_OP_CLEAR_907: GPU-bound in play (IPA 676).
 +constexpr bool wants_gpu_work_reduction_907(std::string_view title_id) noexcept
 +{
@@ -140796,7 +141428,7 @@ index 0000000..75b7f8f
 +// setting tests each mode per game.
 +constexpr bool requires_spu_object_prefetch(std::string_view title_id) noexcept
 +{
-+	return is_black_ops_ii_title(title_id) || is_assassins_creed_title(title_id);
++	return is_black_ops_ii_title(title_id) || is_assassins_creed_title(title_id) || is_gta_v_title(title_id);
 +}
 +
 +// REWINDBOX_ZCULL_ON_DEMAND_619 (ios/IOSZcullOnDemand.h): Assassin's Creed waits
@@ -140824,7 +141456,7 @@ index 0000000..75b7f8f
 +// a loop never reaches the wait. Automatic stays off for other titles.
 +constexpr bool wants_spu_noop_spin_wait(std::string_view title_id) noexcept
 +{
-+	return is_black_ops_ii_title(title_id);
++	return is_black_ops_ii_title(title_id) || is_gta_v_title(title_id);
 +}
 +
 +// REWINDBOX_SPU_DIRECT_OBJECT_HIT_660 (ios/IOSSpuObjectBindings.h): every title. IPA 657 (Core 655):
@@ -140870,7 +141502,10 @@ index 0000000..75b7f8f
 +// and service 2.1 ms). OPT561 early_submits=0 for both.
 +constexpr bool early_submit_at_pass_boundary(std::string_view title_id) noexcept
 +{
-+	return is_assassins_creed_title(title_id) || is_black_ops_ii_title(title_id);
++	return !(title_id == "BLES01658" ||
++		title_id == "BCES00510" || title_id == "BCES00799" ||
++		title_id == "BCUS98111" || title_id == "BCJS37001" ||
++		title_id == "BCAS25003" || title_id == "BCKS15003");
 +}
 +
 +// REWINDBOX_TEXTURE_LOOKUP_MEMO_660 (ios/IOSTextureLookupMemo.h): IPA 657 (Core 655, PID 10471). Assassin's
@@ -140887,9 +141522,11 @@ index 0000000..75b7f8f
 +// (PID 50194, session 8): 1,498,418 of 4,509,555 lookups were such reuses, 23.7 s of lookups over 51 windows. Its
 +// hits are now served, with the verification of every served title: the first reuse of each (slot, key), the first
 +// 256 hits of a boot, then one hit in 64, and any difference turns the memo off for the rest of the boot.
-+constexpr bool serves_texture_lookup_memo(std::string_view title_id) noexcept
++// Promoted to every title with texture_validation_epoch: self-verification checks every first reuse, the first 256 hits,
++// and 1-in-64 thereafter, turning the memo off for the rest of the boot on any mismatch; Disabled restores Core 659.
++constexpr bool serves_texture_lookup_memo(std::string_view /*title_id*/) noexcept
 +{
-+	return is_assassins_creed_title(title_id) || is_black_ops_ii_title(title_id);
++	return true;
 +}
 +
 +// No title is only verified any more; Enabled/Disabled per game still choose for any title.
@@ -140916,7 +141553,8 @@ index 0000000..75b7f8f
 +// (min_lead_us): a title that reads its reports right after queueing them learns nothing and submits nothing more.
 +constexpr bool zcull_watched_flush(std::string_view title_id) noexcept
 +{
-+	return is_assassins_creed_title(title_id) || is_black_ops_ii_title(title_id);
++	return is_assassins_creed_title(title_id) || is_black_ops_ii_title(title_id) ||
++		early_submit_at_pass_boundary(title_id);
 +}
 +
 +// REWINDBOX_ZCULL_DEPTH_GUARD_660 (ios/IOSZcullWatched.h): at the ZCULL queue-depth limit the same titles
@@ -140924,7 +141562,8 @@ index 0000000..75b7f8f
 +// of about 140 submissions in windows 3:12-3:13 (ZCULLSYNC613 hint_flushes 2,844 and 2,861 per window).
 +constexpr bool zcull_depth_guard(std::string_view title_id) noexcept
 +{
-+	return is_assassins_creed_title(title_id) || is_black_ops_ii_title(title_id);
++	return is_assassins_creed_title(title_id) || is_black_ops_ii_title(title_id) ||
++		early_submit_at_pass_boundary(title_id);
 +}
 +
 +// REWINDBOX_FLIP_DONE_REPLAY_935 (ios/IOSFlipDoneReplay.h): Black Ops II stops for good after a few minutes of play
@@ -140968,16 +141607,17 @@ index 0000000..ecf9024
 +}
 diff --git a/rpcs3/ios/IOSWaitingSuspend944.h b/rpcs3/ios/IOSWaitingSuspend944.h
 new file mode 100644
-index 0000000..910166d
+index 0000000..f1014cf
 --- /dev/null
 +++ b/rpcs3/ios/IOSWaitingSuspend944.h
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,175 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
 +#include <array>
 +#include <atomic>
 +#include <cstddef>
++#include <cstdint>
 +
 +// REWINDBOX_WAITING_SUSPEND_944: a PPU thread that must give its slot up while it is outside guest code is suspended
 +// without an acknowledgment to wait for.
@@ -141019,37 +141659,110 @@ index 0000000..910166d
 +
 +// The threads suspended without acknowledgment since their last lv2 sleep. Only under lv2_obj::g_mutex. When it is full,
 +// a suspension takes the upstream path.
-+inline std::array<const void*, 64> unacked{};
++inline std::array<const void*, 128> unacked{};
 +inline std::size_t unacked_count = 0;
++// 64-bit multiplicative Bloom filter + direct-mapped slot hint (under lv2_obj::g_mutex) for O(1) non-duplicate mark(),
++// O(1) absent take(), and O(1) uncollided present take(). Cleared when unacked_count drops to 0 or on reset().
++inline std::uint64_t present_mask = 0;
++inline std::array<std::uint8_t, 64> slot_hint{};
++static_assert(unacked.size() <= 255, "slot_hint stores indices into unacked");
++
++inline unsigned hash_bucket(const void* thread) noexcept
++{
++	const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(thread);
++	const std::uint64_t h = (static_cast<std::uint64_t>(addr) >> 2) * 0x9e3779b97f4a7c15ull;
++	return static_cast<unsigned>(h >> 58);
++}
 +
 +inline bool mark(const void* thread) noexcept
 +{
-+	for (std::size_t i = 0; i < unacked_count; i++)
++	const std::size_t n = unacked_count;
++	const unsigned bucket = hash_bucket(thread);
++	const std::uint64_t bit = std::uint64_t{1} << bucket;
++	const void** data = unacked.data();
++
++	if (present_mask & bit)
 +	{
-+		if (unacked[i] == thread)
++		const std::size_t hint = slot_hint[bucket];
++		if (hint < n && data[hint] == thread)
 +		{
 +			return true;
 +		}
++		for (std::size_t i = 0; i < n; i++)
++		{
++			if (data[i] == thread)
++			{
++				slot_hint[bucket] = static_cast<std::uint8_t>(i);
++				return true;
++			}
++		}
 +	}
 +
-+	if (unacked_count == unacked.size())
++	if (n == unacked.size())
 +	{
 +		return false;
 +	}
 +
-+	unacked[unacked_count++] = thread;
++	data[n] = thread;
++	slot_hint[bucket] = static_cast<std::uint8_t>(n);
++	unacked_count = n + 1;
++	present_mask |= bit;
 +	return true;
 +}
 +
 +// Forgets the record of `thread`; true if there was one.
 +inline bool take(const void* thread) noexcept
 +{
-+	for (std::size_t i = 0; i < unacked_count; i++)
++	const std::uint64_t mask = present_mask;
++	if (!mask)
 +	{
-+		if (unacked[i] == thread)
++		return false;
++	}
++
++	const unsigned bucket = hash_bucket(thread);
++	if (!(mask & (std::uint64_t{1} << bucket)))
++	{
++		return false;
++	}
++
++	const std::size_t n = unacked_count;
++	const void** data = unacked.data();
++	const std::size_t hint = slot_hint[bucket];
++	if (hint < n && data[hint] == thread)
++	{
++		const std::size_t last = n - 1;
++		if (hint != last)
 +		{
-+			unacked[i] = unacked[--unacked_count];
-+			unacked[unacked_count] = nullptr;
++			const void* moved = data[last];
++			data[hint] = moved;
++			slot_hint[hash_bucket(moved)] = static_cast<std::uint8_t>(hint);
++		}
++		data[last] = nullptr;
++		unacked_count = last;
++		if (!last)
++		{
++			present_mask = 0;
++		}
++		return true;
++	}
++
++	for (std::size_t i = 0; i < n; i++)
++	{
++		if (data[i] == thread)
++		{
++			const std::size_t last = n - 1;
++			if (i != last)
++			{
++				const void* moved = data[last];
++				data[i] = moved;
++				slot_hint[hash_bucket(moved)] = static_cast<std::uint8_t>(i);
++			}
++			data[last] = nullptr;
++			unacked_count = last;
++			if (!last)
++			{
++				present_mask = 0;
++			}
 +			return true;
 +		}
 +	}
@@ -141061,6 +141774,8 @@ index 0000000..910166d
 +{
 +	unacked = {};
 +	unacked_count = 0;
++	present_mask = 0;
++	slot_hint = {};
 +}
 +} // namespace rpcs3::ios::waiting_suspend944
 +
@@ -147456,7 +148171,7 @@ index b4602fe..37a708a 100644
  
  	rpcs3_ios_status begin_content_install() noexcept
 diff --git a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
-index 7c3389b..de4e4d1 100644
+index 7c3389b..9d879df 100644
 --- a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
 +++ b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
 @@ -1,8 +1,42 @@
@@ -147594,18 +148309,23 @@ index 7c3389b..de4e4d1 100644
  }
  
  const experimental_policy& get_experimental_policy() noexcept
-@@ -47,7 +166,167 @@ void resolve_experimental_policy() noexcept
+@@ -45,9 +164,168 @@ void resolve_experimental_policy() noexcept
+ 	experimental_policy resolved{};
+ 	// Local experiments are opt-in until the batch has physical FPS evidence.
  	const bool fps_batch = resolve_mode(g_cfg.ios_experimental.fps_optimization_batch, false);
- 	resolved.dma_copy_specialization = arm64_default && resolve_mode(g_cfg.ios_experimental.dma_copy_specialization, fps_batch);
- 	resolved.texture_hash_hybrid = arm64_default && resolve_mode(g_cfg.ios_experimental.texture_hash_hybrid, fps_batch);
+-	resolved.dma_copy_specialization = arm64_default && resolve_mode(g_cfg.ios_experimental.dma_copy_specialization, fps_batch);
+-	resolved.texture_hash_hybrid = arm64_default && resolve_mode(g_cfg.ios_experimental.texture_hash_hybrid, fps_batch);
++	// Bit-exact ARM64 NEON paths (verified by IOSFPSBatchTests): Automatic on ARM64; Disabled restores scalar.
++	resolved.dma_copy_specialization = arm64_default && resolve_mode(g_cfg.ios_experimental.dma_copy_specialization, true);
++	resolved.texture_hash_hybrid = arm64_default && resolve_mode(g_cfg.ios_experimental.texture_hash_hybrid, true);
 +	// CELL559_TEXTURE_EPOCH: Automatic is God of War III, where per-draw revalidation
 +	// hashed about 270 MiB per frame interval on build 553; CELL575_TITLE_LEVERS adds
 +	// Call of Duty: Black Ops II and Bladestorm, CELL589_TITLE_LEVERS Assassin's Creed
 +	// (ios/IOSTitleLevers.h).
 +	const std::string_view title_id = Emu.GetTitleID();
-+	const bool texture_epoch_title = is_god_of_war_iii_title(title_id) ||
-+		rpcs3::ios::title_levers::is_black_ops_ii_title(title_id) || rpcs3::ios::title_levers::is_bladestorm_title(title_id) ||
-+		rpcs3::ios::title_levers::is_assassins_creed_title(title_id);
++	// Promoted to every title: every FIFO sync point advances the epoch; GTA V (IPA 869) hashed 2.60 GiB/5s for 0 median
++	// changes without it; Disabled still restores per-draw hashing. texture_prehash remains God of War III only.
++	const bool texture_epoch_title = true;
 +	resolved.texture_validation_epoch = resolve_mode(g_cfg.ios_experimental.texture_validation_epoch, texture_epoch_title);
 +	texture_validation::epoch_enabled.store(resolved.texture_validation_epoch, std::memory_order_relaxed);
 +	// CELL560_DEFERRED_COMMIT: Automatic is Dragon Ball Z Budokai HD Collection only,
@@ -147641,7 +148361,7 @@ index 7c3389b..de4e4d1 100644
 +	// 119 to 168 mJ as the frame rate fell with the heat (ENERGY931): the polling costs time, not frames.
 +	resolved.noop_putllc_keeps_reservations = resolve_mode(g_cfg.ios_experimental.noop_putllc_keeps_reservations,
 +		rpcs3::ios::deferred_commit::is_dbz_budokai_hd_title(title_id) || rpcs3::ios::title_levers::is_black_ops_ii_title(title_id) ||
-+		is_god_of_war_iii_title(title_id));
++		is_god_of_war_iii_title(title_id) || rpcs3::ios::title_levers::is_gta_v_title(title_id));
 +	// CELL565_RSX_IDLE_PARK: Automatic is Dragon Ball Z Budokai HD Collection, whose RSX
 +	// thread yielded 0.90 core for a FIFO busy 33-43 % of the time on build 564, and
 +	// God of War III, whose CELL threads need every core. A non-default FIFO idle wait
@@ -147691,11 +148411,9 @@ index 7c3389b..de4e4d1 100644
 +		rpcs3::ios::writer_park::compare::event_waits_allowed.store(event_mode == ios_experimental_mode::automatic &&
 +			g_cfg.ios_experimental.lever_comparison.get() == ios_experimental_mode::enabled, std::memory_order_relaxed);
 +	}
-+	// CELL573_TEXTURE_RESIDENCY / CELL573_SCOPED_RSX_WRITES: Automatic is God of War III,
-+	// whose texture pool keeps textures of reused memory and whose RSX writes back a
-+	// render target for the CPU every frame.
-+	resolved.texture_residency = resolve_mode(g_cfg.ios_experimental.texture_residency,
-+		is_god_of_war_iii_title(Emu.GetTitleID()));
++	// CELL573_TEXTURE_RESIDENCY / CELL573_SCOPED_RSX_WRITES: promoted to every title; only triggers above the
++	// 768 MiB soft cap (> entire PS3 512 MiB RAM+VRAM) on idle unbound textures, preventing Jetsam on streaming titles.
++	resolved.texture_residency = resolve_mode(g_cfg.ios_experimental.texture_residency, true);
 +	rpcs3::ios::texture_residency::enabled.store(resolved.texture_residency, std::memory_order_relaxed);
 +	// REWINDBOX_STALE_TEXTURE_SWEEP_921 (ios/IOSStaleTextureSweep.h): Automatic is every title. Every iOS CPU texture is
 +	// confirmed by hash, so one whose memory a title reused stays cached until it is looked up again (Black Ops II:
@@ -147722,9 +148440,9 @@ index 7c3389b..de4e4d1 100644
 +	// by the RSX thread for 145 to 197 changes found; the lookup memo, whose entries last one epoch, served 25 to 35 %
 +	// of 150,000 to 200,000 lookups (TEXMEMO660, 0.72 to 0.85 s of lookups a window). The horizon rule is general:
 +	// commands visible when an epoch started were published after the data they need.
++	// Promoted to every title with texture_validation_epoch: general FIFO visibility rule; Disabled restores per-PUT epochs.
 +	resolved.put_epoch_horizon = resolved.texture_validation_epoch &&
-+		resolve_mode(g_cfg.ios_experimental.put_epoch_horizon,
-+			is_god_of_war_iii_title(title_id) || rpcs3::ios::title_levers::is_black_ops_ii_title(title_id));
++		resolve_mode(g_cfg.ios_experimental.put_epoch_horizon, true);
 +	rpcs3::ios::texture_validation::put_horizon_policy::enabled.store(resolved.put_epoch_horizon, std::memory_order_relaxed);
 +	// REWINDBOX_CAPTURE_912: off unless enabled for this boot (Automatic is off for every title).
 +	resolved.heavy_putllc_trace = resolve_mode(g_cfg.ios_experimental.heavy_putllc_trace, false);
@@ -147762,7 +148480,7 @@ index 7c3389b..de4e4d1 100644
  	resolved.neon_primitive_restart = resolve_mode(g_cfg.ios_experimental.neon_primitive_restart, arm64_default);
  	resolved.precomputed_indices = resolve_mode(g_cfg.ios_experimental.precomputed_indices, arm64_default);
  	resolved.mobile_spu_scheduling = resolve_mode(g_cfg.ios_experimental.mobile_spu_scheduling, false);
-@@ -58,27 +337,307 @@ void resolve_experimental_policy() noexcept
+@@ -58,27 +336,306 @@ void resolve_experimental_policy() noexcept
  	resolved.rsx_dma_wait_parking = resolve_mode(g_cfg.ios_experimental.rsx_dma_wait_parking, arm64_default);
  	resolved.vulkan_command_buffer_reclamation = resolve_mode(g_cfg.ios_experimental.vulkan_command_buffer_reclamation, arm64_default);
  	resolved.expanded_spu_scratch = resolve_mode(g_cfg.ios_experimental.expanded_spu_scratch, arm64_default);
@@ -147781,8 +148499,8 @@ index 7c3389b..de4e4d1 100644
 +	// only over the words it knows; any other title or executable is left alone whatever the mode.
 +	resolved.gow3_poll_sleep = resolve_mode(g_cfg.ios_experimental.gow3_poll_sleep, is_god_of_war_iii_title(title_id));
 +	// REWINDBOX_FRAME_INTERVAL_943 (ios/IOSFrameInterval943.h): read by the threads that start after this, at boot.
-+	resolved.frame_work_interval = resolve_mode(g_cfg.ios_experimental.frame_work_interval,
-+		is_god_of_war_iii_title(title_id) || rpcs3::ios::title_levers::is_black_ops_ii_title(title_id));
++	// Promoted to every title: generic Apple Silicon work-interval pacing for PPU/RSX; Disabled restores upstream.
++	resolved.frame_work_interval = resolve_mode(g_cfg.ios_experimental.frame_work_interval, true);
 +	rpcs3::ios::frame_interval943::enabled.store(resolved.frame_work_interval, std::memory_order_relaxed);
 +	// CELL587_MVK_ENCODE_BARRIER (ios/IOSMoltenVKExec.h): MoltenVK encodes the Metal commands on its queue thread and
 +	// acquisitions wait for the last queued present. On the RSX thread the encoding took 490-640 ms per 5 s window in
@@ -147797,19 +148515,20 @@ index 7c3389b..de4e4d1 100644
 +		!g_cfg.video.vk.asynchronous_texture_streaming);
 +	// REWINDBOX_MVK_ENCODE_QOS_943 (ios/IOSMoltenVKEncodeQoS943.h): asynchronous submits create the encoding queue;
 +	// read by rbx_mvk_exec_q_create when the Vulkan device is created, after this.
-+	// Automatic is Black Ops II only: God of War III's SPU threads fill the efficiency cores.
++	// Automatic is every title except God of War III (whose SPU threads saturate the efficiency cores);
++	// boost() still elevates the queue whenever the RSX thread waits on an encode ticket; Disabled restores upstream.
 +	resolved.mvk_encode_lowered = resolved.moltenvk_async_submits && resolve_mode(g_cfg.ios_experimental.mvk_encode_lowered,
-+		rpcs3::ios::title_levers::is_black_ops_ii_title(title_id));
++		!is_god_of_war_iii_title(title_id));
 +	rpcs3::ios::mvk_encode_qos943::enabled.store(resolved.mvk_encode_lowered, std::memory_order_relaxed);
 +	// REWINDBOX_PPU_WAIT_FLOOR_943 (ios/IOSPpuWaitFloor943.h): read by the PPU threads at each lv2 timed wait.
-+	// Core 944 adds God of War III: its main thread's wait loop (REWINDBOX_GOW3_POLL_SLEEP_943) slept 30 us 48,810 times
-+	// per 5 s window in play on IPA 767 (COREPROF GOW3POLL943), about 600 sleeps for each of its 81 waits.
-+	resolved.ppu_wait_floor = resolve_mode(g_cfg.ios_experimental.ppu_wait_floor,
-+		rpcs3::ios::title_levers::is_black_ops_ii_title(title_id) || is_god_of_war_iii_title(title_id));
++	// Promoted to every title: only repeated identical timed-out polling waits are stretched; first waits and signalled
++	// wakes are unchanged; Disabled still restores upstream.
++	resolved.ppu_wait_floor = resolve_mode(g_cfg.ios_experimental.ppu_wait_floor, true);
 +	rpcs3::ios::ppu_wait_floor943::enabled.store(resolved.ppu_wait_floor, std::memory_order_relaxed);
 +	// REWINDBOX_WAITING_SUSPEND_944 (ios/IOSWaitingSuspend944.h): read by lv2_obj::awake_unlocked at each suspension.
-+	resolved.waiting_suspend = resolve_mode(g_cfg.ios_experimental.waiting_suspend,
-+		rpcs3::ios::title_levers::is_black_ops_ii_title(title_id) || is_god_of_war_iii_title(title_id));
++	// Promoted to every title: title-independent cpu_flag::wait invariant (GTA V IPA 869: 968 ms/5s blocked on
++	// g_pending, 98.2 % waiting); Disabled still restores upstream.
++	resolved.waiting_suspend = resolve_mode(g_cfg.ios_experimental.waiting_suspend, true);
 +	rpcs3::ios::waiting_suspend944::enabled.store(resolved.waiting_suspend, std::memory_order_relaxed);
 +	// REWINDBOX_POSITION_INVARIANCE_610: Automatic is the title list.
 +	// REWINDBOX_POSITION_INVARIANCE_612: Enabled/Disabled (a per-game override) test the
@@ -147849,22 +148568,22 @@ index 7c3389b..de4e4d1 100644
 +			learned::state_name(prefetch.value), prefetch.validated, static_cast<unsigned long long>(prefetch.evidence_reads),
 +			static_cast<unsigned long long>(prefetch.evidence_ms), profile.skipped_lines());
 +	}
-+	// REWINDBOX_ZCULL_ON_DEMAND_619: the title list. REWINDBOX_ZCULL_DEMAND_BO2_621: the
-+	// ZCULL On-Demand Reads setting (Automatic = the list) tests the other mode per game.
-+	resolved.zcull_on_demand = resolve_mode(g_cfg.ios_experimental.zcull_on_demand,
-+		rpcs3::ios::title_levers::requires_zcull_on_demand(title_id));
-+	// REWINDBOX_ZCULL_WAIT_GUARD_627: the lever's titles run without the guest-wait rules:
-+	// every wait trip recorded so far took the boot to a far more expensive upstream mode.
++	// REWINDBOX_ZCULL_ON_DEMAND_619: promoted to all pass-boundary titles (with zcull_wait_guard still active for unknown
++	// titles as a safety fallback; AC/BO2/GTA V disable the wait guard per verified logs; Disabled restores upstream).
++	const bool zcull_auto = rpcs3::ios::title_levers::requires_zcull_on_demand(title_id) ||
++		rpcs3::ios::title_levers::early_submit_at_pass_boundary(title_id);
++	resolved.zcull_on_demand = resolve_mode(g_cfg.ios_experimental.zcull_on_demand, zcull_auto);
++	// REWINDBOX_ZCULL_WAIT_GUARD_627: verified titles run without the guest-wait rules; unknown titles keep the guard on.
 +	resolved.zcull_wait_guard = resolve_mode(g_cfg.ios_experimental.zcull_wait_guard,
 +		!rpcs3::ios::title_levers::requires_zcull_on_demand(title_id));
-+	// REWINDBOX_ZCULL_COND_NO_WAIT_627: Automatic is the lever's title list.
++	// REWINDBOX_ZCULL_COND_NO_WAIT_627: Automatic is the verified title list.
 +	resolved.zcull_cond_no_wait = resolve_mode(g_cfg.ios_experimental.zcull_cond_no_wait,
 +		rpcs3::ios::title_levers::requires_zcull_on_demand(title_id));
 +	// REWINDBOX_ZCULL_CONSERVATIVE_627: only a per-game choice; the upstream reservation
 +	// path of report writes (Accurate RSX reservation access) keeps exact reports.
 +	// REWINDBOX_ZCULL_ASYNC_READS_630 (ios/IOSZcullOnDemand.h): needs the lever.
 +	resolved.zcull_async_reads = resolved.zcull_on_demand && resolve_mode(g_cfg.ios_experimental.zcull_async_reads,
-+		rpcs3::ios::title_levers::requires_zcull_on_demand(title_id));
++		zcull_auto);
 +	// REWINDBOX_ZCULL_WATCHED_FLUSH_660 (ios/IOSZcullWatched.h): the title list, with the asynchronous reads that
 +	// learn the slots and the 659 boundary mode that submits; "ZCULL Asynchronous Reads" or "Early command buffer
 +	// submission" set to Disabled turns it off with them.
@@ -147894,26 +148613,24 @@ index 7c3389b..de4e4d1 100644
 +	resolved.spu_direct_object_hits = arm64_default && resolve_mode(g_cfg.ios_experimental.spu_direct_object_hits,
 +		rpcs3::ios::title_levers::wants_spu_direct_object_hits(title_id));
 +	rpcs3::ios::spu_direct_hit::enabled.store(resolved.spu_direct_object_hits, std::memory_order_relaxed);
-+	// REWINDBOX_IN_PASS_READ_TRANSITION_655: Assassin's Creed (IPA 653: 4-11 restarts of the same framebuffer per frame
-+	// after a read transition), and only with the MoltenVK that waits for the barrier inside the pass.
++	// REWINDBOX_IN_PASS_READ_TRANSITION_655: promoted to every title whenever the linked MoltenVK waits for the
++	// barrier inside the open pass (rbx_mvk_in_pass_read_barrier_waits). image_helpers.cpp still ends the pass for
++	// every attachment, unknown framebuffer, layout mismatch, or queue transfer.
 +	resolved.moltenvk_in_pass_waits = rpcs3::ios::in_pass_read::moltenvk_waits_in_pass();
-+	resolved.in_pass_read_transitions = resolved.moltenvk_in_pass_waits &&
-+		rpcs3::ios::title_levers::is_assassins_creed_title(title_id);
++	resolved.in_pass_read_transitions = resolved.moltenvk_in_pass_waits;
 +	rpcs3::ios::in_pass_read::enabled.store(resolved.in_pass_read_transitions, std::memory_order_relaxed);
-+	// REWINDBOX_NATIVE_HALF_907 / REWINDBOX_LOAD_OP_CLEAR_907: Automatic is Assassin's Creed (IPA 676: GPU 77-84 % busy,
-+	// about 30 ms of GPU work per frame at 25-28 FPS in play).
++	// REWINDBOX_NATIVE_HALF_907: stays per-title (fp16 precision risk on arbitrary shaders).
 +	resolved.native_half_registers = resolve_mode(g_cfg.ios_experimental.native_half_registers,
 +		rpcs3::ios::title_levers::wants_gpu_work_reduction_907(title_id));
-+	resolved.load_op_clear = resolve_mode(g_cfg.ios_experimental.load_op_clear,
-+		rpcs3::ios::title_levers::wants_gpu_work_reduction_907(title_id));
++	// REWINDBOX_LOAD_OP_CLEAR_907: promoted to every title (pure TBDR LOAD_OP_CLEAR for full-frame single-sample clears;
++	// GTA V IPA 869 forced 1,277-1,660 full clears/5s to TBDR LOAD; Disabled restores vkCmdClearAttachments).
++	resolved.load_op_clear = resolve_mode(g_cfg.ios_experimental.load_op_clear, true);
 +	rpcs3::ios::load_op_clear::enabled.store(resolved.load_op_clear, std::memory_order_relaxed);
-+	// REWINDBOX_SPU_QOS_627: Automatic is the three reference titles.
-+	resolved.spu_qos_below_rsx = resolve_mode(g_cfg.ios_experimental.spu_qos_below_rsx,
-+		is_god_of_war_iii_title(title_id) || rpcs3::ios::title_levers::is_assassins_creed_title(title_id) ||
-+		rpcs3::ios::title_levers::is_black_ops_ii_title(title_id));
-+	// REWINDBOX_FIFO_NOP_FAST_627: Automatic is the titles with NOP in their command stream.
-+	resolved.fifo_nop_fast_path = resolve_mode(g_cfg.ios_experimental.fifo_nop_fast_path,
-+		is_god_of_war_iii_title(title_id) || rpcs3::ios::title_levers::is_black_ops_ii_title(title_id));
++	// REWINDBOX_SPU_QOS_627: promoted to every title (A18 Pro 2P+4E isolation: keeps SPU from starving PPU/RSX on P-cores;
++	// GTA V IPA 869 ran 90 % of P-cores in SPU and pushed PPU 83 % / RSX 81 % onto E-cores; Disabled restores upstream).
++	resolved.spu_qos_below_rsx = resolve_mode(g_cfg.ios_experimental.spu_qos_below_rsx, true);
++	// REWINDBOX_FIFO_NOP_FAST_627: promoted to every title (pure no-op word skip in RSX FIFO; Disabled restores upstream).
++	resolved.fifo_nop_fast_path = resolve_mode(g_cfg.ios_experimental.fifo_nop_fast_path, true);
 +	// REWINDBOX_ZCLIP_PINNED_AFFINE_619: the title list, on top of the 616 fallback.
 +	resolved.zclip_pinned_affine = resolved.zclip_fallback_window_z &&
 +		rpcs3::ios::title_levers::requires_zclip_pinned_affine(title_id);
@@ -150851,7 +151568,7 @@ index 0000000..cee4f58
 +	}
 +}
 diff --git a/rpcs3/ios/RPCS3IOSPerformance.cpp b/rpcs3/ios/RPCS3IOSPerformance.cpp
-index d800542..117f842 100644
+index d800542..73b0bd5 100644
 --- a/rpcs3/ios/RPCS3IOSPerformance.cpp
 +++ b/rpcs3/ios/RPCS3IOSPerformance.cpp
 @@ -1,26 +1,468 @@
@@ -151918,7 +152635,7 @@ index d800542..117f842 100644
  		result.cpu_usage_percent = std::clamp(m_cpu_stats.get_usage(), 0.0, 100.0);
  		result.valid_fields |= RPCS3_IOS_PERFORMANCE_CPU_VALID;
  
-@@ -108,12 +1090,2012 @@ public:
+@@ -108,12 +1090,2019 @@ public:
  			result.valid_fields |= RPCS3_IOS_PERFORMANCE_MEMORY_VALID;
  		}
  
@@ -153843,6 +154560,13 @@ index d800542..117f842 100644
 +				ios_pause.count_late_request();
 +				rpcs3::ios::background_pause::request_pause();
 +			}
++
++			// REWINDBOX_PIPELINE_CACHE_CHECKPOINT: persist newly compiled Metal shader libraries periodically
++			// (every 30 s = 6 windows) on a utility GCD queue so iOS background kills cannot erase shader progress.
++			if (state == system_state::running && profile_window > 0 && (profile_window % 6) == 0)
++			{
++				rpcs3::ios::request_async_pipeline_cache_checkpoint("periodic", 16);
++			}
 +		}
 +
 +		// REWINDBOX_PARK_SPIN_COMPARE_917 and REWINDBOX_BUSY_WAIT_REFERENCE_918 (ios/IOSWriterParkSpin917.h): this
@@ -153936,7 +154660,7 @@ index d800542..117f842 100644
  	std::atomic<u32> m_rsx_load{0};
  	std::atomic_bool m_has_rsx_load{false};
  	std::mutex m_sample_mutex;
-@@ -121,6 +3103,93 @@ private:
+@@ -121,6 +3110,93 @@ private:
  	bool m_has_fps_baseline = false;
  	u64 m_last_frame_count = 0;
  	sample_clock::time_point m_last_sample_time{};
@@ -154030,7 +154754,7 @@ index d800542..117f842 100644
  };
  
  performance_registry g_performance_registry;
-@@ -128,6 +3197,93 @@ performance_registry g_performance_registry;
+@@ -128,6 +3204,93 @@ performance_registry g_performance_registry;
  
  namespace rpcs3::ios
  {
@@ -154124,7 +154848,7 @@ index d800542..117f842 100644
  void reset_performance_metrics()
  {
  	g_performance_registry.reset();
-@@ -138,6 +3294,131 @@ void record_presented_frame(u32 rsx_load) noexcept
+@@ -138,6 +3301,131 @@ void record_presented_frame(u32 rsx_load) noexcept
  	g_performance_registry.record_presented_frame(rsx_load);
  }
  
@@ -154256,7 +154980,7 @@ index d800542..117f842 100644
  u64 available_process_memory_headroom() noexcept
  {
  #ifdef RPCS3_IOS
-@@ -147,6 +3428,41 @@ u64 available_process_memory_headroom() noexcept
+@@ -147,6 +3435,41 @@ u64 available_process_memory_headroom() noexcept
  #endif
  }
  
@@ -154386,7 +155110,7 @@ index 88392e0..cf34b97 100644
  // allocation workload, such as an LLVM compilation batch.
  u64 relieve_process_memory_pressure() noexcept;
 diff --git a/rpcs3/ios/RPCS3IOSPlatform.h b/rpcs3/ios/RPCS3IOSPlatform.h
-index 1568bfe..cfa4eeb 100644
+index 1568bfe..3032784 100644
 --- a/rpcs3/ios/RPCS3IOSPlatform.h
 +++ b/rpcs3/ios/RPCS3IOSPlatform.h
 @@ -1,5 +1,7 @@
@@ -154397,7 +155121,7 @@ index 1568bfe..cfa4eeb 100644
  #include <string>
  #include <string_view>
  
-@@ -8,6 +10,15 @@ namespace rpcs3::ios
+@@ -8,8 +10,29 @@ namespace rpcs3::ios
  bool display_sleep_control_supported() noexcept;
  void enable_display_sleep(bool enable) noexcept;
  std::string preferred_language_identifier();
@@ -154413,11 +155137,25 @@ index 1568bfe..cfa4eeb 100644
  std::string localized_application_string(
  	std::string_view language_tag,
  	std::string_view localization_key,
+ 	std::string_view english_value);
++// REWINDBOX_PIPELINE_CACHE_CHECKPOINT: dispatch a non-blocking periodic save of the active
++// Vulkan/MoltenVK pipeline cache onto a dedicated utility GCD queue (never blocks RSX or UI).
++void request_async_pipeline_cache_checkpoint(const char* reason, std::uint64_t min_unsaved) noexcept;
++// REWINDBOX_PIPELINE_CACHE_CHECKPOINT: begin a bounded UIBackgroundTask on the main thread and
++// flush any dirty Metal shader libraries atomically on the serial utility checkpoint queue.
++void request_pipeline_cache_checkpoint() noexcept;
++}
++
++namespace vk
++{
++bool checkpoint_active_pipeline_cache_if_dirty(const char* reason, std::uint64_t min_unsaved, bool blocking) noexcept;
++bool background_checkpoint_pipeline_cache() noexcept;
+ }
 diff --git a/rpcs3/ios/RPCS3IOSPlatform.mm b/rpcs3/ios/RPCS3IOSPlatform.mm
-index 41559b0..4335dc0 100644
+index 41559b0..ee48c33 100644
 --- a/rpcs3/ios/RPCS3IOSPlatform.mm
 +++ b/rpcs3/ios/RPCS3IOSPlatform.mm
-@@ -8,9 +8,194 @@
+@@ -8,9 +8,196 @@
  #include <TargetConditionals.h>
  
  #include <dispatch/dispatch.h>
@@ -154426,7 +155164,9 @@ index 41559b0..4335dc0 100644
 +#include <mach/thread_switch.h>
 +#include <pthread/qos.h>
 +
++#include <atomic>
 +#include <cstdint>
++#include <memory>
 +#include <thread>
 +
 +#include "IOSGpuBackgroundGate.h"
@@ -154612,7 +155352,7 @@ index 41559b0..4335dc0 100644
  namespace
  {
  #if !TARGET_OS_VISION
-@@ -47,6 +232,23 @@ void enable_display_sleep(bool enable) noexcept
+@@ -47,6 +234,23 @@ void enable_display_sleep(bool enable) noexcept
  #endif
  }
  
@@ -154636,7 +155376,7 @@ index 41559b0..4335dc0 100644
  std::string preferred_language_identifier()
  {
  	@autoreleasepool
-@@ -99,3 +301,95 @@ std::string localized_application_string(
+@@ -99,3 +303,176 @@ std::string localized_application_string(
  	}
  }
  }
@@ -154647,6 +155387,75 @@ index 41559b0..4335dc0 100644
 +// other on the main thread, in an order it does not document, and a block on the main queue runs only once the
 +// posting has returned, so after the GPU gate's observer of the same notification has settled the queues
 +// (background) or reopened the gate (active). The gate's observers wait with bounded fence waits, never a run loop.
++namespace rpcs3::ios
++{
++namespace
++{
++dispatch_queue_t pipeline_cache_checkpoint_queue() noexcept
++{
++	static dispatch_queue_t queue = []() {
++		dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
++		return dispatch_queue_create("rpcs3.pipeline-cache-checkpoint", attr);
++	}();
++	return queue;
++}
++}
++
++void request_async_pipeline_cache_checkpoint(const char* reason, std::uint64_t min_unsaved) noexcept
++{
++	// REWINDBOX_PIPELINE_CACHE_CHECKPOINT: coalesce concurrent periodic requests so at most one
++	// utility-QoS checkpoint runs off the RSX and profiler threads at any time.
++	static std::atomic<bool> s_checkpoint_in_flight{false};
++	if (s_checkpoint_in_flight.exchange(true, std::memory_order_acq_rel))
++	{
++		return;
++	}
++
++	dispatch_async(pipeline_cache_checkpoint_queue(), ^{
++		vk::checkpoint_active_pipeline_cache_if_dirty(reason, min_unsaved, false);
++		s_checkpoint_in_flight.store(false, std::memory_order_release);
++	});
++}
++
++void request_pipeline_cache_checkpoint() noexcept
++{
++	// REWINDBOX_PIPELINE_CACHE_CHECKPOINT: begin the bounded UIBackgroundTask synchronously on the main thread
++	// inside UIApplicationDidEnterBackgroundNotification before iOS can suspend the process, then flush dirty
++	// Metal shader libraries atomically (fs::pending_file) on the serial utility checkpoint queue.
++	if (!NSThread.isMainThread)
++	{
++		dispatch_async(dispatch_get_main_queue(), ^{
++			request_pipeline_cache_checkpoint();
++		});
++		return;
++	}
++
++	UIApplication* app = UIApplication.sharedApplication;
++	if (!app)
++	{
++		dispatch_async(pipeline_cache_checkpoint_queue(), ^{
++			vk::background_checkpoint_pipeline_cache();
++		});
++		return;
++	}
++
++	auto bg_task = std::make_shared<std::atomic<UIBackgroundTaskIdentifier>>(UIBackgroundTaskInvalid);
++	dispatch_block_t end_bg_task = ^{
++		const UIBackgroundTaskIdentifier task_id = bg_task->exchange(UIBackgroundTaskInvalid, std::memory_order_acq_rel);
++		if (task_id != UIBackgroundTaskInvalid)
++		{
++			[app endBackgroundTask:task_id];
++		}
++	};
++	bg_task->store([app beginBackgroundTaskWithName:@"rpcs3.pipeline-cache-checkpoint"
++		expirationHandler:end_bg_task], std::memory_order_release);
++	dispatch_async(pipeline_cache_checkpoint_queue(), ^{
++		vk::background_checkpoint_pipeline_cache();
++		end_bg_task();
++	});
++}
++}
++
 +namespace rpcs3::ios::background_pause
 +{
 +namespace
@@ -154714,10 +155523,14 @@ index 41559b0..4335dc0 100644
 +			id thermal = [center addObserverForName:NSProcessInfoThermalStateDidChangeNotification object:nil queue:nil
 +				usingBlock:^(NSNotification*) { rpcs3::ios::thermal::set_state(static_cast<int>(NSProcessInfo.processInfo.thermalState)); }];
 +			rpcs3::ios::thermal::set_state(static_cast<int>(NSProcessInfo.processInfo.thermalState));
++			// REWINDBOX_PIPELINE_CACHE_CHECKPOINT: flush dirty Metal shader libraries on entering background.
++			id cache_checkpoint = [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil
++				usingBlock:^(NSNotification*) { rpcs3::ios::request_pipeline_cache_checkpoint(); }];
 +			// Registered for the life of the process.
 +			static_cast<void>(CFBridgingRetain(paused));
 +			static_cast<void>(CFBridgingRetain(resumed));
 +			static_cast<void>(CFBridgingRetain(thermal));
++			static_cast<void>(CFBridgingRetain(cache_checkpoint));
 +
 +			// Installed with the first Vulkan device: a game started just before leaving finds the application already in
 +			// the background, and no notification will say so. Read on the main thread, where they are posted.
@@ -154726,6 +155539,14 @@ index 41559b0..4335dc0 100644
 +				{
 +					state::instance().set_background(true);
 +					request_pause();
++				}
++			});
++			// REWINDBOX_PIPELINE_CACHE_CHECKPOINT: flush dirty Metal shader libraries if observers were installed
++			// while already in the background (no DidEnterBackgroundNotification will fire).
++			dispatch_async(dispatch_get_main_queue(), ^{
++				if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground)
++				{
++					rpcs3::ios::request_pipeline_cache_checkpoint();
 +				}
 +			});
 +		}
