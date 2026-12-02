@@ -29,10 +29,15 @@ def vk_formats():
     return values
 
 
-def handoff_formats(source):
-    body = source[source.index('static BOOL HandOffPixelFormat('):]
+def handoff_formats(source, function='HandOffPixelFormat'):
+    """VK_FORMAT_ names a host function accepts (`case X:` or `format == X`), and those of the
+    functions it falls back to."""
+    body = source[source.index('static BOOL ' + function + '('):]
     body = body[:body.index('\n}\n')]
-    return re.findall(r'case (VK_FORMAT_\w+):', body)
+    names = re.findall(r'case (VK_FORMAT_\w+):', body) + re.findall(r'format == (VK_FORMAT_\w+)', body)
+    for callee in re.findall(r'return (\w+PixelFormat)\(format', body):
+        names += handoff_formats(source, callee)
+    return names
 
 
 def define(source, name):
@@ -61,12 +66,17 @@ def model(core='mednafen_psx_hw'):
     renderer = (CLASSES / 'LibretroVulkanRenderer.m').read_text()
     session = (CLASSES / 'LibretroSession.m').read_text()
     values = vk_formats()
-    names = handoff_formats(renderer)
+    copy_names = handoff_formats(renderer)
+    # captureDirectInSlot: the function deciding which formats are lent directly.
+    capture = renderer[renderer.index('- (BOOL)captureDirectInSlot:'):]
+    direct_fn = re.search(r'if \(!(\w+PixelFormat)\(_lastImage', capture).group(1)
+    names = handoff_formats(renderer, direct_fn)
     opener = enclosing_condition(session, '_vulkan.copyResourcesIdleHandler = ^{')
     trim = not re.search(r'\bif\s*\(.*\bazahar\b', opener)
     return {
         'formats': [values[n] for n in names],
         'format_names': names,
+        'copy_formats': [values[n] for n in copy_names],
         'streak': define(renderer, 'LIBRETRO_VK_DIRECT_STREAK'),
         'trim_frames': define(renderer, 'LIBRETRO_VK_TRIM_DIRECT_FRAMES'),
         'trim': trim,
@@ -80,7 +90,8 @@ def main():
         for k, v in m.items():
             print(f'{k}: {v}')
         return
-    print(f"--direct-formats {','.join(str(v) for v in m['formats'])} --direct-streak {m['streak']} "
+    print(f"--direct-formats {','.join(str(v) for v in m['formats'])} "
+          f"--copy-formats {','.join(str(v) for v in m['copy_formats'])} --direct-streak {m['streak']} "
           f"--trim-frames {m['trim_frames']} --host-trim {int(m['trim'])}")
 
 
