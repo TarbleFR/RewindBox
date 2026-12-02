@@ -73,8 +73,11 @@ les envoie au lancement (`resolution` de la requête, `LibretroResolution.native
    taille native du profil ou la plus petite taille déclarée (une taille d'une autre forme est écartée).
 4. **Valeurs offertes** : une par facteur, du natif au facteur maximal du profil, et au plus 8192 px sur le plus
    grand côté de l'image console × facteur. Limites retenues : Azahar 10x (au-delà, l'image dépasse le maximum de
-   7200 × 4800 annoncé par le cœur) ; Beetle PSX 8x, PPSSPP 5x, Mupen64Plus 6x (1920 × 1440), limites des builds
-   précédentes (16x de Beetle : environ 600 Mio et une VRAM de 16384 px). DeSmuME : toutes (10x).
+   7200 × 4800 annoncé par le cœur) ; Beetle PSX HW en Vulkan 16x (décembre 2026 : VRAM de 16384 × 8192, image
+   de sortie prêtée directement à Metal, mips seulement avec le lissage adaptatif, voir
+   [`native/beetle-psx`](../native/beetle-psx/README.md)) ; Beetle en OpenGL ES ou logiciel 8x, PPSSPP 5x,
+   Mupen64Plus 6x (1920 × 1440), limites des builds précédentes (16x de Beetle logiciel : environ 600 Mio).
+   DeSmuME : toutes (10x).
 
 ## 4. Valeur en effet, mémorisation
 
