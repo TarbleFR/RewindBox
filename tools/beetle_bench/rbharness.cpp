@@ -1646,6 +1646,8 @@ static std::set<int> g_direct_formats = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G
                                          VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_SRGB,
                                          VK_FORMAT_A2B10G10R10_UNORM_PACK32,
                                          VK_FORMAT_A2R10G10B10_UNORM_PACK32};
+// Formats recordCopyInSlot: copies as raw bytes (HandOffPixelFormat); any other is converted first.
+static std::set<int> g_copy_formats = g_direct_formats;
 static unsigned g_direct_streak_needed = 8, g_trim_frames = 120;
 static VkImage g_slot_image[2];
 static unsigned g_direct_streak, g_direct_run;
@@ -1670,7 +1672,7 @@ static void HandOffModel(uint32_t frame, bool valid, uint32_t fw, uint32_t fh) {
         uint32_t sb = 4, d_, s_;
         FormatBytes(fmt, sb, d_, s_);
         const uint64_t px = uint64_t(fw) * fh;
-        const bool convert = g_direct_formats.count(fmt) == 0;
+        const bool convert = g_copy_formats.count(fmt) == 0;
         uint64_t bytes = 0;
         if (convert) {
             // vkCmdBlitImage into the slot's B8G8R8A8 image: read the source, write 4 bytes.
@@ -1724,6 +1726,16 @@ int main(int argc, char** argv) {
                 size_t q = s.find(',', p);
                 if (q == std::string::npos) q = s.size();
                 if (q > p) g_direct_formats.insert(atoi(s.substr(p, q - p).c_str()));
+                p = q + 1;
+            }
+        } else if (a == "--copy-formats" && i + 1 < argc) {
+            g_copy_formats.clear();
+            std::string s = argv[++i];
+            size_t p = 0;
+            while (p < s.size()) {
+                size_t q = s.find(',', p);
+                if (q == std::string::npos) q = s.size();
+                if (q > p) g_copy_formats.insert(atoi(s.substr(p, q - p).c_str()));
                 p = q + 1;
             }
         } else if (a == "--direct-streak" && i + 1 < argc) {

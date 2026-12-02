@@ -70,7 +70,9 @@ typedef void (^LibretroVulkanTextureHandler)(id<MTLTexture> texture, unsigned wi
 /// Formats: 8-bit R8G8B8A8 / B8G8R8A8 UNORM or SRGB are copied as raw bytes
 /// (MTLPixelFormatRGBA8Unorm / BGRA8Unorm); A2B10G10R10 -> RGB10A2Unorm;
 /// A2R10G10B10 -> BGR10A2Unorm; any other format is first blitted into an
-/// owned B8G8R8A8_UNORM image of the slot. Read-back time is logged.
+/// owned B8G8R8A8_UNORM image of the slot. Read-back time is logged. The
+/// direct hand-off also lends A1R5G5B5 images (BGR5A1Unorm, Beetle PSX HW's
+/// dithered 15-bit picture), which the copies would have to convert.
 /// VK_EXT_metal_objects is not used (MoltenVK 1.2.8 crashes with it under
 /// ARC).
 ///

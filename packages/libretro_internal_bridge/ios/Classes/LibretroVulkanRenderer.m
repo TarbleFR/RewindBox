@@ -87,6 +87,22 @@ static BOOL HandOffPixelFormat(VkFormat format, MTLPixelFormat *pixelFormat) {
   }
 }
 
+/// Formats the presenter samples where they are (direct hand-off): every
+/// format HandOffPixelFormat copies as raw bytes, plus 16-bit A1R5G5B5
+/// (MoltenVK's MTLPixelFormatBGR5A1Unorm: B in bits 0-4, G 5-9, R 10-14, A 15,
+/// the Vulkan layout). Beetle PSX HW hands its dithered 15-bit picture over
+/// in that format; the copy path would first blit it into a B8G8R8A8 image
+/// (at 16x, 5120x3840: 39 MB read and 79 MB written, then the two copies of
+/// 79 MB). Sampled directly, the shaders read the same normalized values the
+/// converted copy held (5-bit channels exactly, alpha 0 or 1).
+static BOOL DirectPixelFormat(VkFormat format, MTLPixelFormat *pixelFormat) {
+  if (format == VK_FORMAT_A1R5G5B5_UNORM_PACK16) {
+    *pixelFormat = MTLPixelFormatBGR5A1Unorm;
+    return YES;
+  }
+  return HandOffPixelFormat(format, pixelFormat);
+}
+
 /// One hand-off slot: what the GPU may still use for the frame recorded in
 /// it, and the host copy of that frame.
 typedef struct {
@@ -1504,7 +1520,7 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
   const VkImageLayout layout = _lastImage.image_layout;
   if (layout == VK_IMAGE_LAYOUT_UNDEFINED || layout == VK_IMAGE_LAYOUT_PREINITIALIZED) return NO;
   MTLPixelFormat expected = MTLPixelFormatInvalid;
-  if (!HandOffPixelFormat(_lastImage.create_info.format, &expected)) return NO;
+  if (!DirectPixelFormat(_lastImage.create_info.format, &expected)) return NO;
   void *raw = NULL;
   _getMTLTexture(image, &raw);
   id<MTLTexture> texture = (__bridge id<MTLTexture>)raw;
