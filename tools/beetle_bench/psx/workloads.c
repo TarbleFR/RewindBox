@@ -12,6 +12,8 @@
  *   5 hires480 : 640x480 interlaced 3D scene (largest scanout), drawn to one buffer
  *   6 poly3d30 : workload 1 at 30 fps (flip every second vertical blank: every other frame has no
  *                GPU command, the core hands its previous picture over again); held out of the metric
+ *   7 smc      : self-modifying code rewritten by 32/16/8-bit stores after it ran (adversarial check
+ *                of the dynarec's code invalidation against the interpreter); held out of the metric
  */
 #include "psx.h"
 
@@ -338,6 +340,57 @@ static void run_hires480(void) {
 }
 
 #pragma GCC diagnostic ignored "-Wunused-function"
+/* Workload 7 (adversarial, held out of the metric): self-modifying code. A function in RAM
+ * (addiu v0, zero, imm; jr ra; nop), called through its uncached KSEG1 alias so that no
+ * instruction cache is involved, is rewritten many times per frame after it has run (and been
+ * compiled), through a store helper whose pointer is sometimes RAM and sometimes the GPU port
+ * (32-bit stores), and by 16-bit and 8-bit stores of its immediate. Every result feeds the colour
+ * of the frame: a stale compiled copy shows as a different picture than the interpreter's. */
+static u32 g_smc_fn[4] __attribute__((aligned(16)));
+static volatile u32 *g_store_sink;
+__attribute__((noinline)) static void store32(volatile u32 *p, u32 v) { *p = v; }
+typedef u32 (*smc_fn_t)(void);
+static void run_smc(void) {
+  display_init(1, 0, 0);
+  for (;;) {
+    volatile u32 *fn = (volatile u32 *)(((u32)g_smc_fn & 0x1FFFFFFF) | 0xA0000000u);
+    smc_fn_t call = (smc_fn_t)fn;
+    u32 acc = 0;
+    fn[1] = 0x03E00008; /* jr ra */
+    fn[2] = 0;          /* nop */
+    for (int k = 0; k < 96; k++) {
+      u32 imm = (g_frame * 7u + (u32)k * 13u) & 0x7FFF;
+      switch (k % 3) {
+        case 0:
+          store32(fn, 0x24020000u | imm); /* addiu v0, zero, imm (32-bit store, generic helper) */
+          break;
+        case 1:
+          *(volatile u16 *)fn = (u16)imm; /* 16-bit store of the immediate */
+          *(volatile u16 *)((u32)fn + 2) = 0x2402;
+          break;
+        default:
+          *(volatile u8 *)fn = (u8)imm; /* 8-bit stores */
+          *(volatile u8 *)((u32)fn + 1) = (u8)(imm >> 8);
+          *(volatile u8 *)((u32)fn + 2) = 0x02;
+          *(volatile u8 *)((u32)fn + 3) = 0x24;
+          break;
+      }
+      acc = acc * 31u + call();
+      acc += call(); /* run the same code twice */
+    }
+    /* the helper's other use: GPU commands */
+    gpu_wait_idle();
+    store32(&GP0, 0xE1000400u);
+    draw_env(0, 0, 320, 240, 0);
+    fill_rect(0, 0, 320, 240, rgb(acc & 0xFF, (acc >> 8) & 0xFF, (acc >> 16) & 0xFF));
+    fill_rect(16 * (int)(acc & 15), 16, 32, 32, rgb(255, 255, 255));
+    g_store_sink = &GP0;
+    draw_sync();
+    vsync();
+    g_frame++;
+  }
+}
+
 int main(void) {
   sin_init();
 #if WORKLOAD == 1
@@ -352,6 +405,8 @@ int main(void) {
   run_hires480();
 #elif WORKLOAD == 6
   run_poly3d(2);
+#elif WORKLOAD == 7
+  run_smc();
 #else
 #error WORKLOAD
 #endif
