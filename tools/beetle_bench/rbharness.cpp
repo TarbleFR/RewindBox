@@ -73,6 +73,8 @@ static std::map<std::string, std::string> g_defaults;
 struct OptAt { uint32_t frame; std::string key, value; };
 static std::vector<OptAt> g_opt_at;
 static bool g_vars_updated;
+// --serialize-at F: after frame F, a save state round trip (retro_serialize then retro_unserialize).
+static std::set<uint32_t> g_serialize_at;
 static std::string g_sysdir, g_savedir, g_outdir;
 static FILE* g_corelog;
 static std::set<unsigned> g_dump;
@@ -211,6 +213,7 @@ struct Work {
     uint64_t handoff_bytes = 0, handoff_convert_bytes = 0; // copies the hand-off makes (bytes moved)
 };
 static Work g_work_frame;
+static unsigned g_video_w, g_video_h; // size of the last frame the core reported (video_refresh)
 // Live Vulkan device memory (harness read-back buffer excluded: allocated through real entry points).
 static std::unordered_map<VkDeviceMemory, VkDeviceSize> g_mem;
 // Memory bound at offset 0 to a TRANSIENT_ATTACHMENT image: on an iPhone the core gets a
@@ -1371,6 +1374,11 @@ static bool ReadBack(std::vector<uint8_t>& out, uint32_t& w, uint32_t& h) {
     }
     w = info.w;
     h = info.h;
+    // The picture the core reports (video_refresh), from the image's origin, as a frontend shows it.
+    if (g_video_w && g_video_h && g_video_w <= w && g_video_h <= h) {
+        w = g_video_w;
+        h = g_video_h;
+    }
     uint32_t cbytes = 4, dbytes_, sbytes_;
     FormatBytes(info.format, cbytes, dbytes_, sbytes_);
     if (!cbytes) cbytes = 4;
@@ -1577,7 +1585,6 @@ static size_t audio_batch(const int16_t* d, size_t frames) {
 }
 static void input_poll() {}
 static int16_t input_state(unsigned, unsigned, unsigned, unsigned) { return 0; }
-static unsigned g_video_w, g_video_h;
 static bool g_video_hw;
 static void video_cb(const void* data, unsigned w, unsigned h, size_t) {
     g_video_w = w;
@@ -1738,6 +1745,8 @@ int main(int argc, char** argv) {
                 if (q > p) g_direct_formats.insert(atoi(s.substr(p, q - p).c_str()));
                 p = q + 1;
             }
+        } else if (a == "--serialize-at" && i + 1 < argc) {
+            g_serialize_at.insert(atoi(argv[++i]));
         } else if (a == "--opt-at" && i + 2 < argc) {
             const uint32_t at = atoi(argv[++i]);
             std::string kv = argv[++i];
@@ -1790,6 +1799,7 @@ int main(int argc, char** argv) {
     SYM(retro_set_audio_sample_batch); SYM(retro_set_input_poll); SYM(retro_set_input_state);
     SYM(retro_init); SYM(retro_load_game); SYM(retro_run); SYM(retro_unload_game);
     SYM(retro_deinit); SYM(retro_get_system_av_info);
+    SYM(retro_serialize_size); SYM(retro_serialize); SYM(retro_unserialize);
     g_audio = XXH3_createState();
     XXH3_128bits_reset(g_audio);
     p_retro_set_environment(env_cb);
@@ -1851,6 +1861,12 @@ int main(int argc, char** argv) {
             fprintf(fw, "%u", f);
             for (size_t i = 0; i < sizeof(Work) / 8; i++) fprintf(fw, "\t%" PRIu64, a[i] - b[i]);
             fprintf(fw, "\n");
+        }
+        if (g_serialize_at.count(f)) {
+            std::vector<uint8_t> state(p_retro_serialize_size());
+            const bool saved = p_retro_serialize(state.data(), state.size());
+            const bool loaded = saved && p_retro_unserialize(state.data(), state.size());
+            fprintf(stderr, "serialize frame=%u bytes=%zu saved=%d loaded=%d\n", f, state.size(), saved, loaded);
         }
         SampleMemory();
         HandOffModel(f, g_video_hw, g_video_w, g_video_h);

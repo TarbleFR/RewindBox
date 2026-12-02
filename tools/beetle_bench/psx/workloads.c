@@ -14,6 +14,9 @@
  *                GPU command, the core hands its previous picture over again); held out of the metric
  *   7 smc      : self-modifying code rewritten by 32/16/8-bit stores after it ran (adversarial check
  *                of the dynarec's code invalidation against the interpreter); held out of the metric
+ *   8 ioload   : a load helper used on RAM, then on hardware registers (adversarial check of the
+ *                dynarec's guarded loads against the interpreter); held out of the metric
+ *   9 blank    : workload 1 with the display off 4 frames out of 16 (loading screens); held out
  */
 #include "psx.h"
 
@@ -167,6 +170,7 @@ static void scene3d(int w, int h, int frame) {
 }
 
 /* ---------------------------------------------------------------- workloads */
+static int g_blank_period; /* workload 9: display off 4 frames out of every g_blank_period */
 /* vsyncs_per_frame 2: a 30 fps game, whose second vertical blank interval has no GPU command. */
 static void run_poly3d(int vsyncs_per_frame) {
   display_init(1, 0, 0);
@@ -182,6 +186,7 @@ static void run_poly3d(int vsyncs_per_frame) {
     draw_sync();
     for (int v = 0; v < vsyncs_per_frame; v++) vsync();
     display_at(0, by);
+    if (g_blank_period) GP1 = 0x03000000u | ((g_frame % (u32)g_blank_period) >= (u32)g_blank_period - 4u ? 1u : 0u);
     cur ^= 1;
     g_frame++;
   }
@@ -391,6 +396,41 @@ static void run_smc(void) {
   }
 }
 
+/* Workload 8 (adversarial, held out of the metric): one load helper first used on RAM for many
+ * calls (the dynarec compiles its load as a direct memory access), then on hardware registers whose
+ * values are known (DMA control, interrupt mask, a DMA channel address). The value it returns must
+ * equal a plain read; the frame's colour shows every mismatch. */
+static u32 g_buf8[64];
+__attribute__((noinline)) static u32 load32(volatile u32 *p) { return *p; }
+__attribute__((noinline)) static u32 load_sum(volatile u32 *p, u32 n) {
+  u32 s = 0;
+  for (u32 i = 0; i < n; i++) s = s * 3u + load32(p);
+  return s;
+}
+static void run_ioload(void) {
+  display_init(1, 0, 0);
+  for (int i = 0; i < 64; i++) g_buf8[i] = 0x01010101u * (u32)i;
+  for (;;) {
+    u32 acc = 0, bad = 0;
+    for (int k = 0; k < 256; k++) acc = acc * 7u + load32(&g_buf8[(k + (int)g_frame) & 63]);
+    D2_MADR = 0x00012340u + (g_frame & 0xFF) * 16u;
+    u32 v1 = load32(&DPCR), w1 = DPCR;
+    u32 v2 = load32(&I_MASK), w2 = I_MASK;
+    u32 v3 = load32(&D2_MADR), w3 = D2_MADR;
+    u32 v4 = load_sum(&D2_MADR, 5), w4 = 0;
+    for (int i = 0; i < 5; i++) w4 = w4 * 3u + w3;
+    bad = (v1 != w1) | ((v2 != w2) << 1) | ((v3 != w3) << 2) | ((v4 != w4) << 3);
+    for (int k = 0; k < 64; k++) acc = acc * 5u + load32(&g_buf8[k]);
+    draw_env(0, 0, 320, 240, 0);
+    fill_rect(0, 0, 320, 240, bad ? rgb(255, 0, 0) : rgb(0, 160, 0));
+    fill_rect(16 * (int)(bad & 15), 16, 32, 32, rgb(255, 255, 255));
+    fill_rect(16 * (int)(acc & 15), 96, 32, 32, rgb(0, 0, 255));
+    draw_sync();
+    vsync();
+    g_frame++;
+  }
+}
+
 int main(void) {
   sin_init();
 #if WORKLOAD == 1
@@ -407,6 +447,11 @@ int main(void) {
   run_poly3d(2);
 #elif WORKLOAD == 7
   run_smc();
+#elif WORKLOAD == 8
+  run_ioload();
+#elif WORKLOAD == 9
+  g_blank_period = 16;
+  run_poly3d(1);
 #else
 #error WORKLOAD
 #endif
