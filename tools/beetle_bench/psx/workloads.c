@@ -10,6 +10,8 @@
  *                previous frame read back as a semi-transparent texture (framebuffer feedback)
  *   4 fmv24    : 24-bit display, a 320x240 picture uploaded every frame (MDEC-like movie output)
  *   5 hires480 : 640x480 interlaced 3D scene (largest scanout), drawn to one buffer
+ *   6 poly3d30 : workload 1 at 30 fps (flip every second vertical blank: every other frame has no
+ *                GPU command, the core hands its previous picture over again); held out of the metric
  */
 #include "psx.h"
 
@@ -163,7 +165,8 @@ static void scene3d(int w, int h, int frame) {
 }
 
 /* ---------------------------------------------------------------- workloads */
-static void run_poly3d(void) {
+/* vsyncs_per_frame 2: a 30 fps game, whose second vertical blank interval has no GPU command. */
+static void run_poly3d(int vsyncs_per_frame) {
   display_init(1, 0, 0);
   upload_textures();
   int cur = 0;
@@ -175,7 +178,7 @@ static void run_poly3d(void) {
     fill_rect(0, by, 320, 240, rgb(20, 24, 40));
     ot_draw();
     draw_sync();
-    vsync();
+    for (int v = 0; v < vsyncs_per_frame; v++) vsync();
     display_at(0, by);
     cur ^= 1;
     g_frame++;
@@ -338,7 +341,7 @@ static void run_hires480(void) {
 int main(void) {
   sin_init();
 #if WORKLOAD == 1
-  run_poly3d();
+  run_poly3d(1);
 #elif WORKLOAD == 2
   run_sprites2d();
 #elif WORKLOAD == 3
@@ -347,6 +350,8 @@ int main(void) {
   run_fmv24();
 #elif WORKLOAD == 5
   run_hires480();
+#elif WORKLOAD == 6
+  run_poly3d(2);
 #else
 #error WORKLOAD
 #endif
