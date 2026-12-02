@@ -1,0 +1,111 @@
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 0c89482..cffcb95 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -3502,6 +3502,7 @@ NVN(nvnWindowBuilderGetTexture, NVNtexture *, const NVNwindowBuilder *b, int i)
+ // host's private tail without moving any NVN1 or NVN2 window fields.
+ #include "rb_promotion.h"
+ #include "rb_thermal_pacing.h"
++#include "rb_sched_policy.h"
+ #if defined(__APPLE__)
+ #include "rb_present_mach.h"
+ #endif
+@@ -4575,6 +4576,7 @@ static void rt_comp_tick(uint64_t period_ns) {
+ //   above the thermal limit, or when the kernel did not hold the tuple (then not again on this thread this session). Only the owning thread declares and
+ //   releases. S2A_RB_SUBMIT_RT=0: as before
+ static _Atomic int g_rb_submit_rt_option;   // read once a session (dm_nvn_shutdown_session clears it)
++static _Atomic int g_rb_submit_sched_opt;   // RewindBox (S2A_RB_SUBMIT_SCHED): release Mach RT -> QOS_UI on sustained >2x RT-cap overrun
+ static _Atomic int g_rb_submit_rt_heat = -1;   // the highest thermal state the tuple is held at; read once a session
+ static int rb_submit_rt_heat_max(void) {
+     int v = atomic_load_explicit(&g_rb_submit_rt_heat, memory_order_relaxed);
+@@ -4583,7 +4585,7 @@ static int rb_submit_rt_heat_max(void) {
+     return v;
+ }
+ #if defined(__APPLE__)
+-static __thread struct { unsigned generation; int blocked, heat; uint64_t last_frame, run, period_ns, heat_at; } t_rb_sub_rt;
++static __thread struct { unsigned generation; int blocked, heat, qos_ui; uint64_t last_frame, run, period_ns, heat_at, last_cpu_ns, ewma_cpu_ns; unsigned overrun_run, ok_run; } t_rb_sub_rt;
+ static int rb_submit_rt_log_due(void) { static _Atomic unsigned n; unsigned k = atomic_fetch_add(&n, 1) + 1; return k <= 8 || !(k & (k - 1)); }
+ static void rb_submit_rt_drop(const char *why) {
+     kern_return_t set_kr = 0, read_kr = 0;
+@@ -4603,9 +4605,16 @@ static void rb_submit_rt_tick(void) {
+     }
+     if (t_rb_sub_rt.blocked) return;
+     uint64_t f = dm_nvn_frame_count();
+-    if (f != t_rb_sub_rt.last_frame) {   // counted on every submission, the pacing owner's included (a thread that leaves that role keeps its run)
++    int new_frame = (f != t_rb_sub_rt.last_frame);
++    if (new_frame) {   // counted on every submission, the pacing owner's included (a thread that leaves that role keeps its run)
+         uint64_t gap = f - t_rb_sub_rt.last_frame;   // the frame count restarts only with a new session, whose generation reset the state above
+         if (t_rb_sub_rt.period_ns && t_rb_sub_rt.last_frame && gap > 120) rb_submit_rt_drop("no submission for 120 frames");
++        uint64_t cpu_now = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
++        if (t_rb_sub_rt.last_frame && t_rb_sub_rt.last_cpu_ns && cpu_now >= t_rb_sub_rt.last_cpu_ns && gap >= 1 && gap <= 4) {
++            uint64_t per_frame = (cpu_now - t_rb_sub_rt.last_cpu_ns) / gap;
++            t_rb_sub_rt.ewma_cpu_ns = t_rb_sub_rt.ewma_cpu_ns ? (t_rb_sub_rt.ewma_cpu_ns * 7ull + per_frame) / 8ull : per_frame;
++        }
++        t_rb_sub_rt.last_cpu_ns = cpu_now;
+         t_rb_sub_rt.run = t_rb_sub_rt.last_frame && gap <= 2 ? t_rb_sub_rt.run + 1 : 1;
+         t_rb_sub_rt.last_frame = f;
+     }
+@@ -4615,6 +4624,20 @@ static void rb_submit_rt_tick(void) {
+     uint64_t now = now_ns();
+     if (!t_rb_sub_rt.heat_at || now - t_rb_sub_rt.heat_at >= 500000000ull) { t_rb_sub_rt.heat_at = now; t_rb_sub_rt.heat = dm_thermal_now(); }
+     if (t_rb_sub_rt.heat > rb_submit_rt_heat_max()) { if (t_rb_sub_rt.period_ns) rb_submit_rt_drop("thermal state above S2A_RB_SUBMIT_RT_MAX_THERMAL"); return; }
++    int sched_on = rb_pacing_setting(&g_rb_submit_sched_opt, "S2A_RB_SUBMIT_SCHED");
++    int want_sched = rb_submit_sched_pick(sched_on, t_rb_sub_rt.heat, t_rb_sub_rt.ewma_cpu_ns, RB_PRESENT_COMP_NS);
++    if (want_sched == RB_SUBMIT_SCHED_QOS_UI) {
++        if (new_frame) { t_rb_sub_rt.ok_run = 0; if (t_rb_sub_rt.overrun_run < 30) t_rb_sub_rt.overrun_run++; }
++        if (t_rb_sub_rt.overrun_run >= 30) {
++            t_rb_sub_rt.qos_ui = 1;
++            if (t_rb_sub_rt.period_ns) rb_submit_rt_drop("sustained submit CPU > 2x RT cap -> QOS_UI");
++            return;
++        }
++    } else if (new_frame) {
++        t_rb_sub_rt.overrun_run = 0;
++        if (t_rb_sub_rt.qos_ui && ++t_rb_sub_rt.ok_run >= 60) { t_rb_sub_rt.qos_ui = 0; t_rb_sub_rt.ok_run = 0; }
++    }
++    if (t_rb_sub_rt.qos_ui) return;
+     uint64_t period = (uint64_t)(g_rt_period_ms * 1e6 + 0.5);
+     if (period == t_rb_sub_rt.period_ns) return;
+     if (!period) { rb_submit_rt_drop("the acquire thread holds no time constraint"); return; }
+@@ -7009,7 +7032,7 @@ int dm_nvn_shutdown_session(void) {
+     atomic_store(&rb_rt_same,0); atomic_store(&rb_rt_deferred,0);
+     atomic_store(&rb_rt_calls,0); atomic_store(&rb_rt_failures,0);
+     g_rt_comp_ms = g_rt_period_ms = 0;
+-    atomic_store(&g_rb_submit_rt_option, 0); atomic_store(&g_rb_submit_rt_heat, -1);   // RewindBox (patch 0639): read again next session
++    atomic_store(&g_rb_submit_rt_option, 0); atomic_store(&g_rb_submit_sched_opt, 0); atomic_store(&g_rb_submit_rt_heat, -1);   // RewindBox (patch 0639): read again next session
+     atomic_store(&g_rb_interval_debounce, 0);
+     g_frame = 0; g_hz = -1; g_display_mode = 0; g_game_itv = 1;
+     atomic_store(&g_rb_itv2_run, 0);   // RewindBox (patch 0327)
+diff --git a/graphics/nvn/gfx/nvn/rb_sched_policy.h b/graphics/nvn/gfx/nvn/rb_sched_policy.h
+new file mode 100644
+index 0000000..0dac473
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_sched_policy.h
+@@ -0,0 +1,28 @@
++// SPDX-License-Identifier: Apache-2.0
++// RewindBox (S2A_RB_SUBMIT_SCHED): adaptive submit-thread scheduling policy.
++//   IPA 870 Zelda TOTK (A18 Pro, Fair thermal): nx-83 spent 16.6-24.5 ms/frame on CPU
++//   while holding a 2 ms Mach RT computation tuple (rb_mach_present_tuple), exceeding
++//   its declared RT budget by 8x-12x and getting demoted by XNU to E-cores (1-7% P-core
++//   at 1.44 GHz, QoS=0). When sustained submit CPU exceeds 2x the RT computation cap,
++//   releasing the RT tuple back to QOS_CLASS_USER_INTERACTIVE lets XNU schedule the
++//   heavy submit thread on P-cores without RT-overrun penalties, while light submit
++//   threads (<= 2x RT cap, e.g. MKW) retain Mach RT.
++//   S2A_RB_SUBMIT_SCHED=0 restores unconditional Mach RT declaration.
++#pragma once
++#include <stdint.h>
++
++#define RB_SCHED_POLICY_H 1
++
++enum {
++    RB_SUBMIT_SCHED_RT = 0,
++    RB_SUBMIT_SCHED_QOS_UI = 1,
++};
++
++static inline int rb_submit_sched_pick(int enabled, int thermal,
++                                       uint64_t avg_submit_cpu_ns,
++                                       uint64_t rt_cap_ns) {
++    (void)thermal;
++    if (!enabled || !rt_cap_ns) return RB_SUBMIT_SCHED_RT;
++    if (avg_submit_cpu_ns > rt_cap_ns * 2ull) return RB_SUBMIT_SCHED_QOS_UI;
++    return RB_SUBMIT_SCHED_RT;
++}

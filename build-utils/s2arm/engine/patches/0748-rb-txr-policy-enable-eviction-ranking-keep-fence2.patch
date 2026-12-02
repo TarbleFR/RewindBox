@@ -1,0 +1,38 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index bb1dbda..435fea9 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -6337,10 +6337,9 @@ static void txr_out(int i, int press) {   // caller holds g_smu: entry i goes, r
+ }
+ static void txr_let_go(void) { while (g_txr_n) txr_out(g_txr_n - 1, 1); }   // caller holds g_smu: memory pressure
+ #include "rb_txr_policy.h"
+-static int g_rb_txr_policy_opt = -1;
++static _Atomic int g_rb_txr_policy_opt;
+ static int rb_txr_policy_on(void) {
+-    if (g_rb_txr_policy_opt < 0) { const char *e = getenv("S2A_RB_TXR_POLICY"); g_rb_txr_policy_opt = (e && !strcmp(e, "1")); }
+-    return g_rb_txr_policy_opt;
++    return rb_pacing_setting(&g_rb_txr_policy_opt, "S2A_RB_TXR_POLICY");
+ }
+ // Run at the existing budget maintenance boundary, even if the game never
+ // inserts another reusable texture. Keep the newest entries within the cap.
+@@ -6394,7 +6393,7 @@ static int txr_keep(id o, const alias_key *k, const uint64_t *ser, int nser) {
+         txr_out(x, 0);
+     }   // RewindBox (patch 0086/0716)
+     int i = g_txr_n++; txr_ent *e = &g_txr[i]; g_txr_t[i] = t;
+-    memcpy(&e->k, k, sizeof e->k); e->fence = rfence; e->tick = ++g_txr_tick; e->frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed); e->bytes = b;   // RewindBox (patch 0716): exact g_fence+1 on submit thread, g_fence+2 off-thread
++    memcpy(&e->k, k, sizeof e->k); e->fence = rfence; e->tick = ++g_txr_tick; e->frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed); e->bytes = b;   // RewindBox (patch 0716/0729): unconditional g_fence+2 (safe vs present/upload CBs)
+     e->tt = (uint32_t)t.textureType; e->pf = (uint32_t)t.pixelFormat; e->w = (uint32_t)t.width; e->h = (uint32_t)t.height; e->z = (uint32_t)t.depth; e->nl = (uint32_t)t.mipmapLevelCount; e->na = (uint32_t)t.arrayLength; e->use = (uint32_t)t.usage;
+     e->nser = 0; e->ser_ovf = (uint8_t)(nser > TXR_SERS); for (int j = 0; j < nser && j < TXR_SERS; j++) e->ser[e->nser++] = ser[j];
+     g_txr_bytes += b; g_txr_kept++;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 5bebd85..4aa259f 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -509,6 +509,7 @@ int nvn_be_shutdown_session(void) {
+     atomic_store_explicit(&g_rb_lazy_pool_opt, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_lazy_pool_logged, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_evw_prefix_opt, 0, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_txr_policy_opt, 0, memory_order_relaxed);
+     g_rb_warm_retired = (g_warm_started || g_rb_warm_resume) && g_shmap != nil;
+     g_rb_warm_resume = 0;   // RewindBox (patch 0072): the removals too, whatever their age
+     return 0;

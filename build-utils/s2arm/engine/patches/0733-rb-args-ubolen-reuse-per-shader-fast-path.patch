@@ -1,0 +1,51 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 969ffa4..2367c50 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -13394,6 +13394,7 @@ static void shmap_load_once(void) {
+     uint64_t rb_fb_clean_rt[9]; uint8_t rb_fb_clean_valid;
+     rb_args_slot_snap rb_ab_snap;   // RewindBox (patch 0464): per-stage monotonic slot clock snapshot
+     uint64_t rb_ab_ubcap[NVN_UBOLEN_N]; uint16_t rb_ab_ubcap_tight;
++    uint64_t rb_ab_ubolen_gpu, rb_ab_ubolen_agen, rb_ab_ubolen_sgen;
+     int32_t rb_ab_size_tgt[4]; const uint8_t *rb_ab_size_cpu;
+     rb_args_masks rb_masks;   // RewindBox (patch 0424): slots read by this shader (masked reuse & per-slot partial rebuild)
+     rb_cont_masks rb_cmasks;  // RewindBox (patch 0425): handle sources read by rb_cont_reads_rt / lc_sampled
+@@ -16687,6 +16688,8 @@ static _Atomic int g_rb_args_xsub_opt;
+ static inline int rb_args_xsub_on(void) { return rb_opt_in_setting(&g_rb_args_xsub_opt, "S2A_RB_ARGS_XSUB"); }
+ static _Atomic int g_rb_args_intra_opt;
+ static inline int rb_args_intra_on(void) { return rb_pacing_setting(&g_rb_args_intra_opt, "S2A_RB_ARGS_INTRA"); }
++static _Atomic int g_rb_args_ubolen_opt;
++static inline int rb_args_ubolen_reuse_on(void) { return rb_pacing_setting(&g_rb_args_ubolen_opt, "S2A_RB_ARGS_UBOLEN_REUSE"); }
+ static uint8_t g_rb_args_causes[6];   // RB_ARGS_C_* per stage
+ static rb_args_mod g_rb_mod[6];       // RewindBox (patch 0424): per-stage modified slot masks since last encode
+ static rb_args_stage_gens g_rb_stage_gens[6] = {
+@@ -22826,13 +22829,25 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+             g_rb_ubolen_fast[nvn_stage].agen == g_arena_gen &&
+             g_rb_ubolen_fast[nvn_stage].sgen == g_rb_stage_gens[nvn_stage].ubo_size_gen) {
+             slots[ul_aid] = g_rb_ubolen_fast[nvn_stage].gpu;
++        } else if (rb_args_ubolen_reuse_on() && rb_cbuf_skip_ok && (unsigned)nvn_stage < 6 &&
++                   sh->rb_ab_stage == (uint8_t)nvn_stage &&
++                   sh->rb_ab_ubolen_agen == g_arena_gen &&
++                   sh->rb_ab_ubolen_sgen == g_rb_stage_gens[nvn_stage].ubo_size_gen &&
++                   rb_ubcap_tight == sh->rb_ab_ubcap_tight &&
++                   (!rb_ubcap_tight || !memcmp(ubcap, sh->rb_ab_ubcap, sizeof ubcap))) {
++            slots[ul_aid] = sh->rb_ab_ubolen_gpu;
+         } else {
+             uint64_t ulg = len_fill(sh, nvn_stage, NVN_RB_UBOLEN, ubcap);
+             slots[ul_aid] = ulg;
+-            if (!rb_ubcap_tight && (unsigned)nvn_stage < 6) {
+-                g_rb_ubolen_fast[nvn_stage].agen = g_arena_gen;
+-                g_rb_ubolen_fast[nvn_stage].sgen = g_rb_stage_gens[nvn_stage].ubo_size_gen;
+-                g_rb_ubolen_fast[nvn_stage].gpu = ulg;
++            if ((unsigned)nvn_stage < 6) {
++                sh->rb_ab_ubolen_gpu = ulg;
++                sh->rb_ab_ubolen_agen = g_arena_gen;
++                sh->rb_ab_ubolen_sgen = g_rb_stage_gens[nvn_stage].ubo_size_gen;
++                if (!rb_ubcap_tight) {
++                    g_rb_ubolen_fast[nvn_stage].agen = g_arena_gen;
++                    g_rb_ubolen_fast[nvn_stage].sgen = g_rb_stage_gens[nvn_stage].ubo_size_gen;
++                    g_rb_ubolen_fast[nvn_stage].gpu = ulg;
++                }
+             }
+         }
+     }

@@ -1,0 +1,17 @@
+diff --git a/graphics/nvn/gfx/nvn/rb_pool_cache.h b/graphics/nvn/gfx/nvn/rb_pool_cache.h
+index 4d49154..d896e44 100644
+--- a/graphics/nvn/gfx/nvn/rb_pool_cache.h
++++ b/graphics/nvn/gfx/nvn/rb_pool_cache.h
+@@ -10,10 +10,10 @@
+ #include <string.h>
+ 
+ enum {
+-    RB_PC_CHUNK_SHIFT = 16,              /* 64 KB chunk granularity */
++    RB_PC_CHUNK_SHIFT = 18,              /* 256 KB chunk granularity (4x wider than 64 KB; still 3x smaller TLS than legacy 49 KB t_pc) */
+     RB_PC_TAB_BITS    = 8,
+     RB_PC_TAB_N       = 1u << RB_PC_TAB_BITS,
+-    RB_PC_RING_N      = 16
++    RB_PC_RING_N      = 32
+ };
+ 
+ typedef struct {

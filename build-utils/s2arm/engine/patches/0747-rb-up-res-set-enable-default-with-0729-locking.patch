@@ -1,0 +1,41 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 9fc9884..bb1dbda 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -811,11 +811,9 @@ static void res_commit_(int force);
+ static void res_commit(void) { res_commit_(0); }
+ #include "rb_up_residency.h"
+ static int g_rb_up_res_dirty;
+-static _Atomic int g_rb_up_res_opt = -1;
++static _Atomic int g_rb_up_res_opt;
+ static int rb_up_res_on(void) {
+-    int v = atomic_load_explicit(&g_rb_up_res_opt, memory_order_relaxed);
+-    if (v < 0) { const char *e = getenv("S2A_RB_UP_RES_SET"); v = (e && !strcmp(e, "1")); atomic_store_explicit(&g_rb_up_res_opt, v, memory_order_relaxed); }
+-    return v && !g_m3 && g_rb_up_res != nil;
++    return rb_pacing_setting(&g_rb_up_res_opt, "S2A_RB_UP_RES_SET") && !g_m3 && g_rb_up_res != nil;
+ }
+ static void rb_up_res_add(id<MTLResource> r) {
+     if (!r || !g_rb_up_res) return;
+@@ -863,7 +861,7 @@ static void rb_up_res_session_reset(void) {
+         [g_rb_up_res_objects removeAllObjects];
+         @autoreleasepool { [g_rb_up_res commit]; }
+     }
+-    g_rb_up_res_dirty = 0; atomic_store_explicit(&g_rb_up_res_opt, -1, memory_order_relaxed);
++    g_rb_up_res_dirty = 0; atomic_store_explicit(&g_rb_up_res_opt, 0, memory_order_relaxed);
+     pthread_mutex_unlock(&g_rb_up_res_mu);
+ }
+ static void res_commit_(int force) {   // RewindBox (patch 0072/0717/0729): force = removals too, whatever their age (session end)
+@@ -1196,11 +1194,11 @@ void mtl_init(void) {
+         if (!g_q4) MDIE("failed to create the MTL4CommandQueue");
+         [g_q4 addResidencySet:g_res];
+         { const char *rb_up_env = getenv("S2A_RB_UP_RES_SET");
+-          if (rb_up_env && !strcmp(rb_up_env, "1")) {
++          if (!(rb_up_env && !strcmp(rb_up_env, "0"))) {
+               MTLResidencySetDescriptor *urd = [MTLResidencySetDescriptor new]; urd.initialCapacity = RB_UP_RES_INIT_CAP;
+               g_rb_up_res = [g_dev newResidencySetWithDescriptor:urd error:&re];
+               if (g_rb_up_res) { [g_rb_up_res commit]; [g_q4 addResidencySet:g_rb_up_res]; }
+-          } }   // RewindBox (patch 0717/0729): opt-in only, committed before attachment
++          } }   // RewindBox (patch 0717/0729): default ON (S2A_RB_UP_RES_SET=0 disables), committed before attachment
+         const char *rb_pq_env = getenv("S2A_RB_PRESENT_QUEUE");
+         // RewindBox (patch 0418): dedicated present queue is opt-in only (S2A_RB_PRESENT_QUEUE=1).
+         // Keeping presentation and MetalFX frame interpolation on g_q4 avoids cross-queue GPU
