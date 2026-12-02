@@ -1,6 +1,6 @@
 # Beetle PSX (10e4b0c6) : Lightrec avec l'interface JIT de RewindBox
 
-Correctif `lightrec-jit-abi.patch` (18 fichiers, +721/−125), un `git diff` contre
+Correctif `lightrec-jit-abi.patch` (18 fichiers, +1044/−134), un `git diff` contre
 [libretro/beetle-psx-libretro@10e4b0c6](https://github.com/libretro/beetle-psx-libretro/tree/10e4b0c6ceae20daa65ddf436a4445dddd0982d2).
 Il active le dynarec Lightrec pour `platform=ios-arm64`, cœurs `mednafen_psx_hw` et `mednafen_psx`, sous le contrat
 de `packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h` : code écrit seulement par la vue RW,
@@ -22,8 +22,9 @@ exécutable par le cœur. Sans interface installée, aucun code n'est généré.
 | Lightrec (5 fichiers) | +174/−64 | `lightrec_set_code_exec_offset()` avant `lightrec_init()`. Les allocateurs (TLSF, arènes des workers) ne voient que les adresses RW ; `block->function`, LUT, `c_wrapper`, entrées du dispatcher et points d'entrée internes sont en RX ; RX → RW avant chaque libération. `with_32bit_lut` calculé sur RX. `code_inv` obligatoire avec un offset. Sans tampon de code, plus aucune émission. `isb` après l'installation des résultats des workers (recompiler.c). Code auto-modifiant : voir « Défaut amont corrigé » (`emitter.c`, `lightrec.c`, `lightrec-private.h`, +89/−59). |
 | Glue Beetle (`libretro.c`, `cpu.c`, `cpu.h`, `Makefile`) | +263/−18 | `rewindbox_libretro_jit_install()` (exporté) : vérifie version/`structBytes`/pointeurs/page, prend **une seule fois par ouverture** 16 MiB (`LIGHTREC_CODEBUFFER_SIZE`), refuse sinon (valeur ≠ 0, aucune allocation). Le tampon ne fait plus partie de la réservation PSX et n'est jamais mappé ni libéré par le cœur ; il survit aux `retro_unload_game`. `code_inv` → `flush(rx, n)` de l'hôte. Sans interface : `beetle_psx(_hw)_cpu_dynarec` forcé à `disabled` (aussi pour `run_interpreter`, qui émet le dispatcher). Échec de `lightrec_init()`, `EXIT_NOMEM` ou `EXIT_SEGFAULT` : bascule vers l'interpréteur Beetle pour la suite du jeu au lieu de `exit(1)` ; la trame en cours est finie par l'interpréteur. `CPU_AssertIRQ` protégé (`lightrec_regs` nul). `lightrec_map` remis à zéro (miroirs, tampon) entre deux jeux. iOS : vues RAM par Mach VM (`vm_allocate` 2 MiB puis quatre `vm_remap` copy = FALSE, `VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE` dans la réservation, contrôle d'alias), sans `shm_open` ; échec → repli sans miroirs (code plus lent, correct). Makefile iOS : `HAVE_LIGHTREC=1` en ligne de commande ajoute `-DREWINDBOX_LIBRETRO_JIT -DLIGHTREC_CODEBUFFER_SIZE=16777216`. Les autres plateformes gardent leur disposition mémoire. |
 | Cherry-pick `ed9dabc6` (master, 18 nov. 2026) | +14/−15 | `cpu.c` + `gte.c` seulement : `lightrec_plugin_shutdown` rend le banc GTE et remet `lightrec_state`/`lightrec_regs` à `NULL` (double destruction au second chargement). |
-| Rendu Vulkan à ×16 (`rhi/rhi_lib_vulkan.c`, décembre 2026) | +152/−5 | Voir « Rendu Vulkan à ×16 » : image de sortie gardée par index de synchronisation, trame inchangée redessinée dans l'image de son index, mips du tampon agrandi seulement avec le lissage adaptatif, framebuffer à l'étendue d'une passe ancrée à l'origine. |
+| Rendu Vulkan à ×16 (`rhi/rhi_lib_vulkan.c`, décembre 2026) | +352/−11 | Voir « Rendu Vulkan à ×16 » : image de sortie gardée par index de synchronisation, trame inchangée redessinée dans l'image de son index, écran noir dessiné dans cette image, mips du tampon agrandi seulement avec le lissage adaptatif, framebuffer à l'étendue d'une passe ancrée à l'origine, passe gardée ouverte au-delà d'une frontière de trame, instantanés de lecture réutilisés. |
 | Invalidation des écritures C de Lightrec (`lightrec.c`, décembre 2026) | +35/−12 | Voir « Écritures par le chemin C ». |
+| Émetteur Lightrec (`emitter.c`, décembre 2026) | +123/−3 | Voir « Lectures gardées et écritures en ligne » : défaut amont du cache de registres corrigé, écritures RAM d'adresse inconnue émises en ligne. |
 
 ## Compilation (macOS, Xcode)
 
@@ -151,15 +152,29 @@ essais : [`docs/evidence/beetle-x16-autoresearch.tsv`](../../docs/evidence/beetl
   servent qu'au lissage adaptatif (désactivé par défaut) : 170 Mio à ×16. Ils sont alloués si l'option est
   active au lancement, sinon ajoutés en place la première fois qu'elle l'est (nouvelle image, copie du niveau 0,
   vues reconstruites ; pic d'une trame).
+- **Écran noir dans l'image de l'anneau** (`renderer_scanout_to_texture`, `scanout_picture_w/h`). Affichage
+  coupé (chargements) : le noir 64 × 64 est dessiné dans le coin de l'image de l'index (taille 64 × 64 annoncée par
+  `video_refresh`), au lieu d'une image 64 × 64 qui remplaçait l'anneau ; au retour de l'affichage, ni nouvelles
+  images de 157 Mo (640 × 480 à ×16) ni reprise des copies du pont.
+- **Passe gardée ouverte au-delà d'une frontière de trame** (`renderer_scanout_to_texture`). Une passe que la
+  sortie ne lit pas n'est plus enregistrée à chaque fin de trame : un jeu dont la trame chevauche le blanc vertical
+  (rendu vers texture, puis tampon arrière) continue la même passe, qui efface, au lieu d'une seconde passe qui
+  charge et stocke tout depuis l'origine. Elle est enregistrée avant tout changement d'état ou d'option qu'elle
+  utilise (`rhi_vulkan_prepare_frame`, `rhi_vulkan_refresh_variables`) et dès qu'une lecture la recoupe (sortie,
+  sauvegarde d'état, relectures CPU) ; suivi de textures HD, lissage adaptatif et supersampling gardent
+  l'enregistrement à chaque trame.
+- **Instantanés de lecture réutilisés** (`renderer_snapshot_scaled_texture_reads`). Une région déjà copiée n'est
+  pas recopiée tant que le tampon agrandi n'a pas été écrit dessus (16 rectangles, effacés par toute écriture du
+  domaine agrandi).
 - **Passe ancrée à l'origine** (`RenderPassInfo.fb_extent`, `renderer_flush_render_pass`). MoltenVK n'honore un
   effacement que si la zone rendue couvre tout le framebuffer (`_isRenderingEntireAttachment`) ; sinon il charge
   et stocke de l'origine au coin opposé, plus un quad d'effacement. Une passe qui commence en (0,0) reçoit un
   framebuffer de sa propre étendue ; la fenêtre d'affichage est posée explicitement sur toute la VRAM agrandie,
   comme l'était la fenêtre par défaut.
 
-Banc (`proj16_ms`, moyenne des cinq charges à ×16, avec les changements hôte) : 24,964 → 8,973 ms ; mémoire ×16
+Banc (`proj16_ms`, moyenne des cinq charges à ×16, avec les changements hôte) : 24,964 → 8,486 ms ; mémoire ×16
 en régime établi 1 463 → 640 Mio (320 × 240) et 3 446 → 876 Mio (640 × 480i) ; jeu à 30 i/s (charge témoin)
-12,685 → 3,518 ms. Images RGB et son identiques à chaque trame en ×1, ×4 et ×16 ; chargements évités contrôlés
+12,685 → 3,081 ms ; écran coupé 4 trames sur 16 (charge témoin) 8,768 → 5,360 ms. Images RGB et son identiques à chaque trame en ×1, ×4 et ×16 ; chargements évités contrôlés
 en mode poison ; lissage adaptatif actif, activé puis basculé en jeu identique à la référence.
 
 ## Écritures par le chemin C (Lightrec, décembre 2026)
@@ -177,6 +192,25 @@ Mesure (callgrind, recompilateur monofil, instructions x86 du cœur et du code �
 auto-modifiant (programme adverse du banc : fonction réécrite par des écritures 32/16/8 bits via un pointeur
 mixte RAM/E/S, puis appelée) : images identiques avant/après, et égales à celles de l'interpréteur Beetle à un
 décalage de deux trames près (minutage du dynarec, déjà présent avant).
+
+## Lectures gardées et écritures en ligne (émetteur Lightrec, décembre 2026)
+
+- **Défaut amont corrigé** (`rec_load_direct_guarded_io`, présent à `10e4b0c6`, trouvé par une relecture
+  indépendante). Une lecture étiquetée `IO_DIRECT` (premier accès en RAM) passe, si l'adresse est ailleurs à
+  l'exécution, par le wrapper C ; les deux chemins se rejoignaient avec des caches de registres différents : après
+  le wrapper, un registre hôte périmé remplaçait le registre invité chargé (et écrasait la bonne valeur à la
+  réécriture suivante). Les deux chemins partent d'un cache réécrit et finissent cache réécrit et vidé ; une lecture
+  en créneau de retard prend le wrapper. Programme adverse du banc (`w8` : fonction de lecture utilisée sur la RAM
+  puis sur des registres matériels) : 1 image sur 30 identique à l'interpréteur avant, 30 sur 30 après ; coût
+  +0,2 % d'instructions.
+- **Écritures RAM d'adresse inconnue en ligne** (`rec_store_ram_inline`). `SB`/`SH`/`SW` sans région prouvée
+  passaient toutes par le wrapper ; elles écrivent en ligne (même code que les écritures RAM prouvées, contrôle du
+  code en cache compris) quand la base est en KUSEG/KSEG0/KSEG1 (bits 31..29 masqués : registres étendus en signe
+  sur hôte 64 bits) et que base et adresse finale restent sous 2 Mio ; sinon le wrapper, comme avant. Pas en
+  créneau de retard ni avec PGXP. Instructions x86 du cœur et du code émis par trame (×1) : −6,1 % (scène 3D),
+  −3,7 % (2D), −1,8 % (rendu vers texture), −27,9 % (vidéo 24 bits). Écart connu, identique aux écritures RAM
+  déjà compilées : une écriture via `$sp`/`$gp` (marquée sans invalidation par l'optimiseur) ne revalide pas le
+  code.
 
 Compilation iOS locale du cœur (clang 18, SDK iPhoneOS 16.5, ld64.lld, iOS 14.0) : liée, exports attendus présents,
 aucun import interdit, `_sys_icache_invalidate` importé ; `mmap` reste importé par la réservation mémoire PSX de

@@ -232,7 +232,7 @@ index 656e5f7b..53d59bc3 100644
  
  void
 diff --git a/deps/lightrec/emitter.c b/deps/lightrec/emitter.c
-index a1177a17..8c8eaa37 100644
+index a1177a17..09b131e0 100644
 --- a/deps/lightrec/emitter.c
 +++ b/deps/lightrec/emitter.c
 @@ -1380,13 +1380,24 @@ static void rec_exit_early(struct lightrec_cstate *state,
@@ -322,12 +322,16 @@ index a1177a17..8c8eaa37 100644
  	no_code = jit_bmci(tmp2, 1);
  
 -	lightrec_free_reg(reg_cache, tmp2);
--
--	regs_backup = lightrec_regcache_enter_branch(reg_cache);
 +	/* Cold path: widen the range of written cached code... */
 +	jit_ldxi_ui(tmp, LIGHTREC_REG_STATE, lightrec_offset(code_inv_lo));
 +	skip = jit_bler_u(tmp, addr);
 +	jit_stxi_i(lightrec_offset(code_inv_lo), LIGHTREC_REG_STATE, addr);
++	jit_patch(skip);
+ 
+-	regs_backup = lightrec_regcache_enter_branch(reg_cache);
++	jit_ldxi_ui(tmp, LIGHTREC_REG_STATE, lightrec_offset(code_inv_hi));
++	skip = jit_bger_u(tmp, addr);
++	jit_stxi_i(lightrec_offset(code_inv_hi), LIGHTREC_REG_STATE, addr);
 +	jit_patch(skip);
  
 -	/* Cold path: record the store opcode and exit the block at the
@@ -339,11 +343,7 @@ index a1177a17..8c8eaa37 100644
 -	jit_movi(tmp2, c.opcode);
 -	jit_stxi_i(lightrec_offset(code_inv_op), LIGHTREC_REG_STATE, tmp2);
 -	lightrec_free_reg(reg_cache, tmp2);
-+	jit_ldxi_ui(tmp, LIGHTREC_REG_STATE, lightrec_offset(code_inv_hi));
-+	skip = jit_bger_u(tmp, addr);
-+	jit_stxi_i(lightrec_offset(code_inv_hi), LIGHTREC_REG_STATE, addr);
-+	jit_patch(skip);
- 
+-
 -	rec_exit_early(cstate, block, offset, LIGHTREC_EXIT_CODE_INV,
 -		       get_ds_pc(block, offset, 0));
 +	/* ...flag it... */
@@ -367,7 +367,188 @@ index a1177a17..8c8eaa37 100644
  }
  
  static void rec_store_memory(struct lightrec_cstate *cstate,
-@@ -2489,7 +2506,10 @@ static void rec_exit_early(struct lightrec_cstate *state,
+@@ -1824,6 +1841,88 @@ static void rec_store_direct(struct lightrec_cstate *cstate, const struct block
+ 	lightrec_free_reg(reg_cache, tmp2);
+ }
+ 
++/* RewindBox: SB/SH/SW whose address is not known at compile time (IO_DIRECT,
++ * IO_RAM_GUARDED or untagged) all went through the C wrapper (lightrec_rw:
++ * map lookup, lightrec_default_s*), about 150 host instructions a store. When
++ * the address is in the low 2 MiB of RAM at run time, store inline instead,
++ * exactly as a store the optimizer proved to target RAM (rec_store_ram: the
++ * cached-code check and the inline LUT invalidation, the semantics the C
++ * store paths share); any other address takes the wrapper as before.
++ *
++ * Both paths start and end with no guest register cached (stored back, then
++ * the cache reset, as at a branch target), so the wrapper's register use on
++ * the cold path cannot disagree with the hot path's register cache where they
++ * join. Not in branch delay slots (the branch keeps registers across its
++ * slot), nor when RAM has access hooks (PGXP), which only the C path runs. */
++static bool rec_store_ram_inline_ok(const struct lightrec_cstate *state,
++				    const struct block *block, u16 offset)
++{
++	union code c = block->opcode_list[offset].c;
++
++	if (offset > 0 && has_delay_slot(block->opcode_list[offset - 1].c))
++		return false;
++	if (state->state->maps[PSX_MAP_KERNEL_USER_RAM].ops)
++		return false;
++
++	return c.i.op == OP_SB || c.i.op == OP_SH || c.i.op == OP_SW;
++}
++
++static void rec_store_ram_inline(struct lightrec_cstate *cstate,
++				 const struct block *block, u16 offset,
++				 jit_code_t code, jit_code_t swap_code,
++				 bool invalidate)
++{
++	struct regcache *reg_cache = cstate->reg_cache;
++	const union code c = block->opcode_list[offset].c;
++	jit_state_t *_jit = block->_jit;
++	jit_node_t *to_slow, *to_slow_seg, *to_seg_ok, *to_hot, *to_end;
++	u8 rs, tmp;
++
++	_jit_note(block->_jit, __FILE__, __LINE__);
++
++	lightrec_storeback_regs(reg_cache, _jit);
++	lightrec_regcache_reset(reg_cache);
++
++	/* RAM when the base is in KUSEG, KSEG0 or KSEG1 (segment bits 000, 100
++	 * or 101: kunseg() maps the other segments outside RAM) and both the base
++	 * and the final address are below RAM_SIZE once the segment bits are
++	 * cleared: there "(rs & mask) + imm" and "kunseg(rs + imm)" agree (no
++	 * carry or borrow reaches the segment bits). */
++	rs = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rs, 0);
++	tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
++	/* Segment bits 31..29 (a guest register may be held sign-extended in a
++	 * 64-bit host register: keep the three bits only). */
++	jit_rshi_u(tmp, rs, 29);
++	jit_andi(tmp, tmp, 7);
++	to_seg_ok = jit_beqi(tmp, 0);
++	jit_subi(tmp, tmp, 4);
++	to_slow_seg = jit_bgti_u(tmp, 1);
++	jit_patch(to_seg_ok);
++	jit_andi(tmp, rs, 0x1fffffff);
++	lightrec_free_reg(reg_cache, rs);
++	to_slow = jit_bgei_u(tmp, RAM_SIZE);
++	if (c.i.imm)
++		jit_addi(tmp, tmp, (s16)c.i.imm);
++	to_hot = jit_blti_u(tmp, RAM_SIZE);
++	lightrec_free_reg(reg_cache, tmp);
++
++	/* Cold path: the C wrapper, as before. */
++	jit_patch(to_slow);
++	jit_patch(to_slow_seg);
++	rec_io(cstate, block, offset, true, false);
++	lightrec_storeback_regs(reg_cache, _jit);
++	lightrec_regcache_reset(reg_cache);
++	to_end = jit_jmpi();
++
++	/* Hot path: inline RAM store. */
++	jit_patch(to_hot);
++	rec_store_ram(cstate, block, offset, code, swap_code, invalidate);
++	lightrec_storeback_regs(reg_cache, _jit);
++	lightrec_regcache_reset(reg_cache);
++
++	jit_patch(to_end);
++}
++
+ static void rec_store(struct lightrec_cstate *state,
+ 		      const struct block *block, u16 offset,
+ 		      jit_code_t code, jit_code_t swap_code)
+@@ -1865,7 +1964,13 @@ static void rec_store(struct lightrec_cstate *state,
+ 		/* The guarded store fast path is not yet correct in all cases;
+ 		 * route stores through the generic wrapper (verified to match the
+ 		 * unoptimized path exactly). Loads still take the fast guarded
+-		 * path. */
++		 * path. RewindBox: rec_store_ram_inline stores RAM addresses
++		 * inline and calls the same wrapper for any other. */
++		if (rec_store_ram_inline_ok(state, block, offset)) {
++			rec_store_ram_inline(state, block, offset, code,
++					     swap_code, !no_invalidate);
++			return;
++		}
+ 		rec_io(state, block, offset, true, false);
+ 		return;
+ 	case LIGHTREC_IO_SCRATCH:
+@@ -1891,13 +1996,25 @@ static void rec_store(struct lightrec_cstate *state,
+ 		 * faults. The direct emitter cannot tell at compile time whether
+ 		 * the address stays inside the backed region, so never take the
+ 		 * direct path: route through the generic wrapper, which resolves
+-		 * the real map at runtime on every execution. */
++		 * the real map at runtime on every execution. RewindBox:
++		 * rec_store_ram_inline tests the address at run time. */
++		if (rec_store_ram_inline_ok(state, block, offset)) {
++			rec_store_ram_inline(state, block, offset, code,
++					     swap_code, !no_invalidate);
++			return;
++		}
+ 		rec_io(state, block, offset, true, false);
+ 		return;
+ 	case LIGHTREC_IO_DIRECT_HW:
+ 		rec_store_io(state, block, offset, code, swap_code);
+ 		break;
+ 	default:
++		/* Untagged only: an op tagged IO_HW keeps its direct call. */
++		if (!mode && rec_store_ram_inline_ok(state, block, offset)) {
++			rec_store_ram_inline(state, block, offset, code,
++					     swap_code, !no_invalidate);
++			return;
++		}
+ 		rec_io(state, block, offset, true, false);
+ 		return;
+ 	}
+@@ -2064,6 +2181,17 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+ 
+ 	_jit_note(block->_jit, __FILE__, __LINE__);
+ 
++	/* RewindBox: the wrapper (cold path) and rec_load_direct (hot path) end
++	 * with different register caches: the hot path leaves rt in a host
++	 * register marked dirty, the wrapper writes rt in memory and clobbers
++	 * JIT_R1 and temporaries. The code after the join assumed the hot path's
++	 * cache, so after a cold path a stale host register replaced rt (and was
++	 * written back over the value the wrapper loaded). Both paths now start
++	 * with every dirty register written back and end with the cache written
++	 * back and emptied, as at a branch target. */
++	lightrec_storeback_regs(reg_cache, _jit);
++	lightrec_regcache_reset(reg_cache);
++
+ 	rs  = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rs, 0);
+ 	tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
+ 	if (c.i.imm)
+@@ -2094,6 +2222,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+ 	 * a cache snapshot so its mutation does not perturb the hot path. */
+ 	regs_backup = lightrec_regcache_enter_branch(reg_cache);
+ 	rec_io(cstate, block, offset, false, true);
++	lightrec_storeback_regs(reg_cache, _jit);
++	lightrec_regcache_reset(reg_cache);
+ 	to_end = jit_jmpi();
+ 	lightrec_regcache_leave_branch(reg_cache, regs_backup);
+ 
+@@ -2101,6 +2231,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+ 	jit_patch(to_scratch);
+ 	jit_patch(to_bios);
+ 	rec_load_direct(cstate, block, offset, code, swap_code, is_unsigned);
++	lightrec_storeback_regs(reg_cache, _jit);
++	lightrec_regcache_reset(reg_cache);
+ 
+ 	jit_patch(to_end);
+ }
+@@ -2408,7 +2540,12 @@ static void rec_load(struct lightrec_cstate *state, const struct block *block,
+ 		 * compile time whether the address will stay inside the backed
+ 		 * region: on a mirrors_mapped host, recover the fast path with a
+ 		 * runtime HW-window guard. */
+-		if (state->state->mirrors_mapped) {
++		/* RewindBox: rec_load_direct_guarded_io writes the register cache
++		 * back and empties it, which a load in a branch delay slot cannot
++		 * do (the branch keeps registers, the next PC among them, across
++		 * its slot): such a load takes the wrapper, as untagged ones do. */
++		if (state->state->mirrors_mapped &&
++		    !(offset > 0 && has_delay_slot(block->opcode_list[offset - 1].c))) {
+ 			rec_load_direct_guarded_io(state, block, offset, code, swap_code, is_unsigned);
+ 			break;
+ 		}
+@@ -2489,7 +2626,10 @@ static void rec_exit_early(struct lightrec_cstate *state,
  
  	tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
  
@@ -379,7 +560,7 @@ index a1177a17..8c8eaa37 100644
  	jit_stxi_i(lightrec_offset(exit_flags), LIGHTREC_REG_STATE, tmp);
  
  	jit_ldxi_i(tmp, LIGHTREC_REG_STATE, lightrec_offset(target_cycle));
-@@ -3019,11 +3039,14 @@ static void rec_cp0_RFE(struct lightrec_cstate *state,
+@@ -3019,11 +3159,14 @@ static void rec_cp0_RFE(struct lightrec_cstate *state,
  	jit_stxi_i(lightrec_offset(regs.cp0[12]), LIGHTREC_REG_STATE, status);
  
  	/* Exit dynarec in case there's a software interrupt.
@@ -1378,7 +1559,7 @@ index e823abb9..2b2f9152 100644
  
  static INLINE uint8_t Sat5(int16_t cc)
 diff --git a/rhi/rhi_lib_vulkan.c b/rhi/rhi_lib_vulkan.c
-index 0442a38c..bcbc8630 100644
+index 0442a38c..7112e804 100644
 --- a/rhi/rhi_lib_vulkan.c
 +++ b/rhi/rhi_lib_vulkan.c
 @@ -3488,6 +3488,15 @@ static PipelineLayout *program_get_pipeline_layout(const struct Program *self) {
@@ -1397,17 +1578,36 @@ index 0442a38c..bcbc8630 100644
        VkClearColorValue clear_color[VULKAN_NUM_ATTACHMENTS];
        VkClearDepthStencilValue clear_depth_stencil;
  
-@@ -6012,6 +6021,9 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6007,11 +6016,28 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+          OpaqueQueue queue;
+          unsigned primitive_index;
+          bool render_pass_is_feedback;
++         /* RewindBox: renderer_reset_queue calls, and their count when the
++          * scanout last left the queued pass open (kept_pass_valid). */
++         unsigned queue_resets;
++         unsigned kept_pass_resets;
++         bool kept_pass_valid;
++         /* RewindBox: VRAM rects whose scaled pixels the read snapshot holds
++          * as the scaled framebuffer has them, oldest first (see
++          * renderer_snapshot_scaled_texture_reads). */
++         VkRect2D snapshot_rects[16];
++         unsigned snapshot_rect_count;
+          float last_uv_scale_x, last_uv_scale_y;
+ 
  
           ImageHandle last_scanout;
           ImageHandle reuseable_scanout;
 +         /* RewindBox: one scanout image kept per frontend sync index (see
 +          * renderer_new_scanout). */
 +         ImageHandle scanout_ring[4];
++         /* RewindBox: size of the picture in the scanout image when it is
++          * smaller than the image (black screen drawn into a ring image);
++          * 0 when the picture is the whole image. */
++         unsigned scanout_picture_w, scanout_picture_h;
           /* Analog path intermediates. sig holds the modulated signal at the
            * CRTC base clock, sep the separated luma/chroma; both are RG16F and
            * bipolar (composite swings negative and the comb produces negative
-@@ -6103,6 +6115,35 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6103,6 +6129,37 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
  
        ih_assign(&self->last_scanout, &self->reuseable_scanout);
     }
@@ -1426,6 +1626,8 @@ index 0442a38c..bcbc8630 100644
 +   static void renderer_new_scanout(Renderer *self, const ImageCreateInfo *info)
 +   {
 +      ImageHandle *slot = &self->scanout_ring[renderer_scanout_index & 3u];
++      self->scanout_picture_w = 0;
++      self->scanout_picture_h = 0;
 +      if (ih_is_valid(slot))
 +      {
 +         const ImageCreateInfo *have = image_get_create_info(ih_get(slot));
@@ -1443,7 +1645,15 @@ index 0442a38c..bcbc8630 100644
     static ImageHandle renderer_scanout_to_texture(Renderer *self);
     static VkFormat renderer_hdr_scanout_format(Renderer *self);
     static bool renderer_analog_active(Renderer *self);
-@@ -6663,6 +6704,10 @@ static INLINE void fbcolor_to_rgba32f(float *v, uint32_t color)
+@@ -6122,6 +6179,7 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+          const TextureWindow *window);
+    static void renderer_reset_scissor_queue(Renderer *self);
+    static void renderer_reset_queue(Renderer *self);
++   static void renderer_snapshot_invalidate(Renderer *self, const TTRect *rect);
+    static void renderer_preserve_palette(Renderer *self,
+          unsigned x, unsigned y, unsigned width);
+    static void renderer_ensure_command_buffer(Renderer *self)
+@@ -6663,6 +6721,10 @@ static INLINE void fbcolor_to_rgba32f(float *v, uint32_t color)
  }
  
  
@@ -1454,7 +1664,18 @@ index 0442a38c..bcbc8630 100644
  static void renderer_init(Renderer *self,
        Device *device_,
        unsigned scaling_,
-@@ -6816,7 +6861,13 @@ static void renderer_init(Renderer *self,
+@@ -6694,6 +6756,10 @@ static void renderer_init(Renderer *self,
+    self->texture_tracking_enabled = false;
+    self->primitive_index = 0;
+    self->render_pass_is_feedback = false;
++   self->queue_resets = 0;
++   self->kept_pass_resets = 0;
++   self->kept_pass_valid = false;
++   self->snapshot_rect_count = 0;
+    self->quad.data = NULL;
+ 
+    /* ImageHandle is now a plain struct with no default member initializer;
+@@ -6816,7 +6882,13 @@ static void renderer_init(Renderer *self,
              VK_IMAGE_TILING_OPTIMAL))
        self->scaled_fb_format = VK_FORMAT_R16G16B16A16_SFLOAT;
     info.format = self->scaled_fb_format;
@@ -1469,7 +1690,7 @@ index 0442a38c..bcbc8630 100644
     info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
                  VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
-@@ -7403,6 +7454,57 @@ static void renderer_copy_vram_to_cpu_synchronous(Renderer *self,
+@@ -7403,6 +7475,58 @@ static void renderer_copy_vram_to_cpu_synchronous(Renderer *self,
     }
  }
  
@@ -1492,6 +1713,7 @@ index 0442a38c..bcbc8630 100644
 +   if (!ih_is_valid(&fresh))
 +      return;
 +   image_set_layout(ih_get(&fresh), Layout_General);
++   self->snapshot_rect_count = 0;
 +   renderer_ensure_command_buffer(self);
 +   commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&fresh),
 +         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
@@ -1527,7 +1749,7 @@ index 0442a38c..bcbc8630 100644
  static void renderer_mipmap_framebuffer(Renderer *self)
  {
     unsigned levels;
-@@ -7749,7 +7851,7 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
+@@ -7749,7 +7873,7 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
  
     info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -1536,7 +1758,37 @@ index 0442a38c..bcbc8630 100644
  
     render_pass_info_defaults(&rp);
     rp.color_attachments[0] = image_get_view(ih_get(&self->reuseable_scanout));
-@@ -8399,8 +8501,24 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8394,13 +8518,53 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+     * than psx_hdr_active throughout the tail of this function. */
+    const bool analog   = renderer_analog_active(self);
+    const bool hdr_quad = psx_hdr_active && !analog;
+-   fbatlas_flush_render_pass(&self->atlas);
++   /* RewindBox: the queued render pass is recorded here only when the
++    * displayed area needs it (fbatlas_read_* below flush a pass that
++    * intersects what they read, block-aligned). A game whose frame spans a
++    * vertical blank (render-to-texture, then the back buffer) keeps drawing
++    * into the same pass next frame: one pass that clears instead of a
++    * second one that loads and stores everything from the VRAM origin to
++    * its far corner (MoltenVK, partial render area). Its primitives are
++    * recorded with the same state as before (rhi_vulkan_prepare_frame and
++    * rhi_vulkan_refresh_variables flush it before that state changes).
++    * Texture tracking, adaptive smoothing (mips of the whole image) and
++    * supersampling keep the unconditional flush, and a pass is kept over
++    * one frame boundary at most (its queue and depth range stay those of
++    * two frames). */
++   {
++      bool flush = self->texture_tracking_enabled || self->render_state.adaptive_smoothing ||
++            self->render_state.scanout_filter != ScanoutFilter_None ||
++            (self->kept_pass_valid && self->kept_pass_resets == self->queue_resets);
++      if (flush)
++         fbatlas_flush_render_pass(&self->atlas);
++      else if (self->atlas.renderpass.inside)
++      {
++         self->kept_pass_valid = true;
++         self->kept_pass_resets = self->queue_resets;
++      }
++   }
+    if (self->texture_tracking_enabled) {
        texture_tracker_endFrame(self->tracker);
     }
  
@@ -1562,16 +1814,54 @@ index 0442a38c..bcbc8630 100644
  
     self->render_state.display_fb_rect = renderer_compute_vram_framebuffer_rect(self);
     { TTRect *rect = &self->render_state.display_fb_rect;
-@@ -8421,7 +8539,7 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8417,11 +8581,30 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+ 
+       { ImageCreateInfo info = image_create_info_render_target(64u, 64u,
+             psx_hdr_active ? renderer_hdr_scanout_format(self) : VK_FORMAT_R8G8B8A8_UNORM);
++      ImageHandle *slot = &self->scanout_ring[renderer_scanout_index & 3u];
++      const ImageCreateInfo *have = ih_is_valid(slot) ? image_get_create_info(ih_get(slot)) : NULL;
++      bool in_ring_image;
+ 
        info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
        info.usage =
            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 -      ih_move(&self->reuseable_scanout, device_create_image(self->device, &info, NULL));
-+      renderer_new_scanout(self, &info);
++      /* RewindBox: the black 64x64 picture is drawn into the corner of this
++       * sync index's scanout image when it has one (any colour format: the
++       * picture is black), instead of a 64x64 image replacing it. A display
++       * blanked for a loading screen then keeps the frontend's images (and
++       * RewindBox's direct hand-off) unchanged, where it recreated two
++       * scanout images (157 MB each at 16x for 640x480) and restarted the
++       * hand-off's copies when the display came back. */
++      in_ring_image = have && have->width >= 64u && have->height >= 64u &&
++            have->usage == info.usage && have->levels == 1 && have->samples == info.samples;
++      if (in_ring_image)
++      {
++         ih_assign(&self->reuseable_scanout, slot);
++         self->scanout_picture_w = 64u;
++         self->scanout_picture_h = 64u;
++      }
++      else
++         renderer_new_scanout(self, &info);
  
        { RenderPassInfo rp;
        render_pass_info_defaults(&rp);
-@@ -8521,7 +8639,10 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8429,6 +8612,14 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+       rp.num_color_attachments = 1;
+       rp.clear_attachments = 1;
+       rp.store_attachments = 1;
++      if (in_ring_image)
++      {
++         rp.render_area.offset.x = 0;
++         rp.render_area.offset.y = 0;
++         rp.render_area.extent.width = 64u;
++         rp.render_area.extent.height = 64u;
++         rp.fb_extent = rp.render_area.extent;
++      }
+ 
+       commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->reuseable_scanout), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                          VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+@@ -8521,7 +8712,10 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
     }
  
     if (self->render_state.adaptive_smoothing && !bpp24 && !ssaa && self->scaling != 1)
@@ -1582,7 +1872,7 @@ index 0442a38c..bcbc8630 100644
  
     renderer_ensure_command_buffer(self);
  
-@@ -8544,7 +8665,7 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8544,7 +8738,7 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
  
     info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -1591,7 +1881,132 @@ index 0442a38c..bcbc8630 100644
  
     render_pass_info_defaults(&rp);
     rp.color_attachments[0] = image_get_view(ih_get(&self->reuseable_scanout));
-@@ -9930,6 +10051,13 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
+@@ -8978,6 +9172,11 @@ static void renderer_resolve(Renderer *self,
+       unsigned x,
+       unsigned y)
+ {
++   if (target_domain == Domain_Scaled)
++      {
++         TTRect _block = { x, y, BLOCK_WIDTH, BLOCK_HEIGHT };
++         renderer_snapshot_invalidate(self, &_block);
++      }
+    if (target_domain == Domain_Scaled)
+       {
+          VkRect2D _vpush = { { (int)(x), (int)(y) }, { BLOCK_WIDTH, BLOCK_HEIGHT } };
+@@ -9811,15 +10010,89 @@ static void renderer_preserve_palette(Renderer *self,
+          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+ }
+ 
++/* RewindBox: the scaled framebuffer changes over these VRAM pixels (writes
++ * of every domain reach it through fbatlas_write_domain or a resolve). */
++static void renderer_snapshot_invalidate(Renderer *self, const TTRect *rect)
++{
++   unsigned i = 0;
++   if (!rect->width || !rect->height)
++      return;
++   if (rect->x + rect->width > FB_WIDTH || rect->y + rect->height > FB_HEIGHT)
++   {
++      self->snapshot_rect_count = 0; /* wraps: forget everything */
++      return;
++   }
++   while (i < self->snapshot_rect_count)
++   {
++      const VkRect2D *r = &self->snapshot_rects[i];
++      if ((unsigned)r->offset.x < rect->x + rect->width &&
++          rect->x < (unsigned)r->offset.x + r->extent.width &&
++          (unsigned)r->offset.y < rect->y + rect->height &&
++          rect->y < (unsigned)r->offset.y + r->extent.height)
++      {
++         memmove(&self->snapshot_rects[i], &self->snapshot_rects[i + 1],
++               (self->snapshot_rect_count - i - 1) * sizeof(VkRect2D));
++         self->snapshot_rect_count--;
++      }
++      else
++         i++;
++   }
++}
++
++/* A copy rect lies within one the snapshot already holds. */
++static bool renderer_snapshot_rect_valid(const Renderer *self, const VkRect2D *rect)
++{
++   unsigned i;
++   for (i = 0; i < self->snapshot_rect_count; i++)
++   {
++      const VkRect2D *r = &self->snapshot_rects[i];
++      if (r->offset.x <= rect->offset.x && r->offset.y <= rect->offset.y &&
++          (uint64_t)r->offset.x + r->extent.width >= (uint64_t)rect->offset.x + rect->extent.width &&
++          (uint64_t)r->offset.y + r->extent.height >= (uint64_t)rect->offset.y + rect->extent.height)
++         return true;
++   }
++   return false;
++}
++
++/* The snapshot now holds this rect (the oldest entry makes room). */
++static void renderer_snapshot_mark_valid(Renderer *self, const VkRect2D *rect)
++{
++   unsigned n = sizeof(self->snapshot_rects) / sizeof(self->snapshot_rects[0]);
++   if (self->snapshot_rect_count == n)
++   {
++      memmove(&self->snapshot_rects[0], &self->snapshot_rects[1], (n - 1) * sizeof(VkRect2D));
++      self->snapshot_rect_count--;
++   }
++   self->snapshot_rects[self->snapshot_rect_count++] = *rect;
++}
++
+ static void renderer_snapshot_scaled_texture_reads(Renderer *self)
+ {
+    Image *src;
+    Image *dst;
+    unsigned i;
++   bool any = false;
+ 
+    if (Rect2DVec_empty(&self->queue.scaled_texture_reads))
+       return;
+ 
++   /* RewindBox: a rect whose blocks the snapshot already holds, unchanged
++    * in the scaled framebuffer since they were copied, is not copied again
++    * (a texture page sampled in the scaled domain because its CLUT was
++    * rendered, frame after frame). */
++   if (self->msaa > 1)
++      any = true;
++   else
++      for (i = 0; i < Rect2DVec_size(&self->queue.scaled_texture_reads); i++)
++         if (!renderer_snapshot_rect_valid(self, Rect2DVec_at(&self->queue.scaled_texture_reads, i)))
++            any = true;
++   if (!any)
++   {
++      renderer_flush_blits(self);
++      renderer_flush_resolves(self);
++      return;
++   }
++
+    src = self->msaa > 1 ? ih_get(&self->scaled_framebuffer_msaa) :
+          ih_get(&self->scaled_framebuffer);
+    dst = self->msaa > 1 ? ih_get(&self->scaled_framebuffer) :
+@@ -9863,9 +10136,12 @@ static void renderer_snapshot_scaled_texture_reads(Renderer *self)
+       if (self->msaa > 1)
+          commandbuffer_resolve_image(cbh_get(&self->cmd),
+                dst, src, &offset, &offset, &extent);
+-      else
++      else if (!renderer_snapshot_rect_valid(self, rect))
++      {
+          commandbuffer_copy_image(cbh_get(&self->cmd),
+                dst, src, &offset, &offset, &extent);
++         renderer_snapshot_mark_valid(self, rect);
++      }
+    }
+ 
+    commandbuffer_image_barrier(cbh_get(&self->cmd), dst,
+@@ -9885,6 +10161,8 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
+    RenderPassInfo_Subpass subpass;
+    renderer_ensure_command_buffer(self);
+    renderer_snapshot_scaled_texture_reads(self);
++   /* The pass draws over its area after the copies above. */
++   renderer_snapshot_invalidate(self, rect);
+ 
+    { RenderPassInfo info;
+    render_pass_info_defaults(&info);
+@@ -9930,6 +10208,13 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
  
     info.render_area.offset.x = (int)(rect->x * self->scaling); info.render_area.offset.y = (int)(rect->y * self->scaling);
     info.render_area.extent.width = rect->width * self->scaling; info.render_area.extent.height = rect->height * self->scaling;
@@ -1605,7 +2020,7 @@ index 0442a38c..bcbc8630 100644
  
     /* The primitives in this pass may sample the scaled framebuffer as a texture
      * (scaled_read: a primitive that textures from previously-rendered content),
-@@ -9948,6 +10076,16 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
+@@ -9948,6 +10233,16 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
           VK_ACCESS_SHADER_READ_BIT);
  
     commandbuffer_begin_render_pass(cbh_get(&self->cmd), &info, VK_SUBPASS_CONTENTS_INLINE);
@@ -1622,7 +2037,7 @@ index 0442a38c..bcbc8630 100644
     commandbuffer_set_scissor(cbh_get(&self->cmd), &info.render_area);
     self->queue.default_scissor = info.render_area;
     commandbuffer_set_texture_view_stock(cbh_get(&self->cmd), 0, 2, image_get_view(ih_get(&self->dither_lut)), StockSampler_NearestWrap);
-@@ -10860,6 +10998,7 @@ static void renderer_fini(Renderer *self)
+@@ -10860,6 +11155,7 @@ static void renderer_fini(Renderer *self)
     ih_reset(&self->palette_cache);
     ih_reset(&self->last_scanout);
     ih_reset(&self->reuseable_scanout);
@@ -1630,7 +2045,15 @@ index 0442a38c..bcbc8630 100644
     /* Analog path intermediates. These are recreated every frame, so ih_move
      * drops the previous one and nothing accumulates while running - but this
      * list is what releases the last set, and it is maintained by hand. */
-@@ -14066,6 +14205,11 @@ static uint32_t *stackalloc_u32_allocate_cleared(struct StackAllocatorU32 *a,
+@@ -10917,6 +11213,7 @@ static void renderer_reset_queue(Renderer *self)
+    ClearCandidateVec_clear(&self->queue.clear_candidates);
+    Rect2DVec_clear(&self->queue.scaled_texture_reads);
+    self->primitive_index = 0;
++   self->queue_resets++;
+    self->render_pass_is_feedback = false;
+ 
+    renderer_reset_scissor_queue(self);
+@@ -14066,6 +14363,11 @@ static uint32_t *stackalloc_u32_allocate_cleared(struct StackAllocatorU32 *a,
           self->attachments[self->num_attachments++] = att;
        }
  
@@ -1642,7 +2065,7 @@ index 0442a38c..bcbc8630 100644
        { VkFramebufferCreateInfo fb_info = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
        fb_info.renderPass = render_pass_get_render_pass(rp);
        fb_info.attachmentCount = num_views;
-@@ -14112,6 +14256,8 @@ static uint32_t *stackalloc_u32_allocate_cleared(struct StackAllocatorU32 *a,
+@@ -14112,6 +14414,8 @@ static uint32_t *stackalloc_u32_allocate_cleared(struct StackAllocatorU32 *a,
           hasher_u64(&h, info->depth_stencil->cookie_base.cookie);
  
        hasher_u32(&h, info->layer);
@@ -1651,11 +2074,84 @@ index 0442a38c..bcbc8630 100644
  
        hash = hasher_get(&h);
  
-@@ -20713,6 +20859,7 @@ void rhi_vulkan_prepare_frame(void)
+@@ -19271,6 +19575,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+       unsigned xbegin;
+       if (fbatlas_inside_render_pass(self, rect))
+          fbatlas_flush_render_pass(self);
++      if (domain == Domain_Scaled)
++         renderer_snapshot_invalidate(self->listener, rect);
+ 
+       xbegin = rect->x / BLOCK_WIDTH;
+       xend = (rect->x + rect->width - 1) / BLOCK_WIDTH;
+@@ -20313,6 +20619,17 @@ void rhi_vulkan_refresh_variables(void)
+    unsigned old_scaling;
+    struct retro_variable var = {0};
+ 
++   /* RewindBox: a render pass left queued over the last frame boundary (see
++    * renderer_scanout_to_texture) is recorded before any option it reads
++    * changes, as it was when every frame recorded it. Between frames (disc
++    * change) it is submitted at once, as a state load does. */
++   if (device && renderer && renderer->atlas.renderpass.inside)
++   {
++      fbatlas_flush_render_pass(&renderer->atlas);
++      if (!inside_frame)
++         renderer_flush(renderer);
++   }
++
+    var.key = BEETLE_OPT(renderer_software_fb);
+    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+    {
+@@ -20713,6 +21030,7 @@ void rhi_vulkan_prepare_frame(void)
     inside_frame = true;
     device_flush_frame_nolock(device);
     vulkan->wait_sync_index(vulkan->handle);
 +   renderer_scanout_index = vulkan->get_sync_index(vulkan->handle);
     ensure_sync_index_resources();
     device_next_frame_context(device);
+ 
+@@ -20721,6 +21039,17 @@ void rhi_vulkan_prepare_frame(void)
+    if (renderer == NULL)
+       return;
+ 
++   /* RewindBox: a render pass queued over the frame boundary is recorded
++    * with the state latched for the frame that queued it. */
++   if (renderer->atlas.renderpass.inside &&
++       (renderer->scaled_uv_offset != scaled_uv_offset ||
++        renderer->primitive_filter_mode != (FilterMode)(filter_mode) ||
++        renderer->sprite_filter_exclude != (FilterExclude)(filter_exclude_sprites) ||
++        renderer->polygon_2d_filter_exclude != (FilterExclude)(filter_exclude_2d_polygons) ||
++        renderer->render_state.native_color != (!psx_hdr_active && psx_native_color != 0) ||
++        renderer->render_state.dither_native_resolution != (dither_mode == DITHER_NATIVE)))
++      fbatlas_flush_render_pass(&renderer->atlas);
++
+    renderer->scaled_uv_offset = scaled_uv_offset;
+    renderer->primitive_filter_mode = (FilterMode)(filter_mode);
+    renderer->sprite_filter_exclude = (FilterExclude)(filter_exclude_sprites);
+@@ -20911,11 +21240,23 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+    }
+ 
+    ih_assign(&scanout_handles.items[index], &scanout);
+-   video_refresh_cb(RETRO_HW_FRAME_BUFFER_VALID, image_get_width(ih_get(&scanout), 0), image_get_height(ih_get(&scanout), 0), 0);
+-   inside_frame = false;
++   {
++      /* RewindBox: the picture's own size when it fills only a corner of
++       * the scanout image (black screen in a ring image). */
++      unsigned pic_w = image_get_width(ih_get(&scanout), 0);
++      unsigned pic_h = image_get_height(ih_get(&scanout), 0);
++      if (renderer->scanout_picture_w && renderer->scanout_picture_h &&
++            scanout.data == renderer->reuseable_scanout.data)
++      {
++         pic_w = renderer->scanout_picture_w;
++         pic_h = renderer->scanout_picture_h;
++      }
++      video_refresh_cb(RETRO_HW_FRAME_BUFFER_VALID, pic_w, pic_h, 0);
++      inside_frame = false;
+ 
+-   prev_frame_width = image_get_width(ih_get(&scanout), 0);
+-   prev_frame_height = image_get_height(ih_get(&scanout), 0);
++      prev_frame_width = pic_w;
++      prev_frame_height = pic_h;
++   }
+    }
+ }
  
