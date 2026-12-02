@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "ba89889887ae91785994546dc5f98a3f0c9b571f53694f1f035ce96ed51b8683",
+  "packagedFingerprint": "e5f2eae07cf2ffac5292d951a606ff17c146718017b3dbb69be7f04cd0cc72b1",
   "producers": {
     "engine": {
-      "run": 46947723064,
+      "run": 46988386373,
       "attempt": 1,
-      "artifact": 15642044553,
-      "name": "s2arm-engine-framework-bb9c0e4d129f01be06a95475a37e02024d45fb83",
-      "bytes": 25930594,
-      "sha256": "ded489a0bcff28d2993606080d189302241779b339d0bbe3f4c8c78d42c79e1b",
-      "headSha": "bb9c0e4d129f01be06a95475a37e02024d45fb83",
+      "artifact": 15665230041,
+      "name": "s2arm-engine-framework-512d75bd38a025fe08a6a43f9425ba4c4ffb58c1",
+      "bytes": 25933928,
+      "sha256": "e222279e8b81dff22f89ddc44502a597b5aacdf02a28e6d30ba937794c9dcd71",
+      "headSha": "512d75bd38a025fe08a6a43f9425ba4c4ffb58c1",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-01T19:24:37Z",
+      "expiresAt": "2027-01-01T22:57:32Z",
       "members": {
-        "S2ArmEngine.framework.zip": "2c902199b7ff68b075d5682ff32a9e3c1ee07768f1bb4628d7cfc67514d2deaf",
-        "NS2Pro.framework.zip": "db673b5dbd8fa28a35a423da3c2165c8d0e33f3a78f81bf71f3d1e1ead4d3dce"
+        "S2ArmEngine.framework.zip": "74c7a81955a6a7479c2cd2081033c2f8d0917b6b89e3e751096565d0570157bb",
+        "NS2Pro.framework.zip": "a442d0fb705909541d60e073f9b431da7a50ef8050c893f6fd96ead38052d7e1"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "ded489a0bcff28d2993606080d189302241779b339d0bbe3f4c8c78d42c79e1b",
+    "engine": "e222279e8b81dff22f89ddc44502a597b5aacdf02a28e6d30ba937794c9dcd71",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "9fb9919cfa9da611b64019c06a1d66083609b8a859f7c69cd18a0b986ace774a",
-      "bytes": 117217480,
-      "fingerprint": "ba89889887ae91785994546dc5f98a3f0c9b571f53694f1f035ce96ed51b8683"
+      "sha256": "277e1fb7a7a2e9eb5964e2f97e11058039288f0810f43529a99259b8e22b1ca8",
+      "bytes": 117218480,
+      "fingerprint": "e5f2eae07cf2ffac5292d951a606ff17c146718017b3dbb69be7f04cd0cc72b1"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "53fdec3ca202e9176b0aa9973476b1802096931845cd78ae8a3e1a66333d2014",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 46947723064,
+      "run": 46988386373,
       "attempt": 1,
-      "head_sha": "bb9c0e4d129f01be06a95475a37e02024d45fb83",
+      "head_sha": "512d75bd38a025fe08a6a43f9425ba4c4ffb58c1",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -3238,11 +3238,47 @@
         {
           "name": "0780-fixes-of-the-three-adversarial-reviews-of-0757-to-0779.patch",
           "sha256": "a549059b56ae684a6ab9da90a95926af1d113d45c7eef23ba6dfc399ecd939a5"
+        },
+        {
+          "name": "0781-rb-fg-eliminate-3-drawable-cametallayer-half-speed-rat-trap.patch",
+          "sha256": "12d4518a56252bd21e34cf359f7cf7fe73ce09b976f32b07ca8051cb11588b76"
+        },
+        {
+          "name": "0782-hle-nvn-opt-in-submit-sched-guard-nominal-rt-eperm-qos.patch",
+          "sha256": "5c42f4a6888496c30824ecfa4fff6033bae040a6f552bf19856e2e1efc3ee17f"
+        },
+        {
+          "name": "0783-runtime-opt-in-nominal-poll-reset-yield-event-waiters.patch",
+          "sha256": "3b429c022bb343bb19c08a7d4351d05eb60689b39a2b3bb12e2d1835af5dc3b7"
+        },
+        {
+          "name": "0784-nvn-mtl-fix-visual-bindless-pool-regressions-0732-0743.patch",
+          "sha256": "2c1572ff8d86c1667d7bad77e8afcdfc0a9b0c7ba331d4408fc30c2a29cd7534"
+        },
+        {
+          "name": "0785-nvn-mtl-fix-mkw-startup-uma-regressions-surgical-soft-reclaim.patch",
+          "sha256": "11f7c08cdddfb9abf8aea1b25b27f7901313786454123450b49889f07bc88cb4"
+        },
+        {
+          "name": "0786-rb-cover-proc-4-lane-single-pass-msl-evaluator-prefilter.patch",
+          "sha256": "f0a5b38687cd141f640113bed3a89d8c97ae2d2fba533f6a58159f93564f3e9b"
+        },
+        {
+          "name": "0787-nvn-o1-2-deep-ubo-diff-watermark-aligned-bloom-header.patch",
+          "sha256": "f3737a11bda8dfbf7e5795d908c56875fb112ceb44ddb31e9641519152233830"
+        },
+        {
+          "name": "0788-fixes-of-the-three-adversarial-reviews-of-0781-to-0787.patch",
+          "sha256": "5611ebbbb05bc7ef3a4024aa720710e7d5dbc42565c9cdf21e164c92db54baf6"
+        },
+        {
+          "name": "0789-nvn-mtl-forward-declare-rb-mem-low-fast-for-res-commit.patch",
+          "sha256": "ad063ac8b3e4e4c68f823c5ca5527d5b45094de0ca6c9e897513150ce71047a9"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "2c902199b7ff68b075d5682ff32a9e3c1ee07768f1bb4628d7cfc67514d2deaf",
-        "NS2Pro.framework.zip": "db673b5dbd8fa28a35a423da3c2165c8d0e33f3a78f81bf71f3d1e1ead4d3dce"
+        "S2ArmEngine.framework.zip": "74c7a81955a6a7479c2cd2081033c2f8d0917b6b89e3e751096565d0570157bb",
+        "NS2Pro.framework.zip": "a442d0fb705909541d60e073f9b431da7a50ef8050c893f6fd96ead38052d7e1"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
