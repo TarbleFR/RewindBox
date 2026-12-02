@@ -150,6 +150,16 @@ from adapt_guest_wait_attribution import BASELINE as P10_GUEST_WAIT_ATTRIBUTION 
 from adapt_bindless_delta_pages import BASELINE as P11_BINDLESS_DELTA_PAGES  # noqa: E402
 from adapt_pool_id_occupancy import BASELINE as P11_POOL_ID_OCCUPANCY  # noqa: E402
 from adapt_pool_pages import BASELINE as P12_POOL_PAGES  # noqa: E402
+from adapt_identical_target_pass import BASELINE as P13_IDENTICAL_TARGET_PASS  # noqa: E402
+from adapt_inline_helper_passes import BASELINE as P13_INLINE_HELPER_PASSES  # noqa: E402
+from adapt_all_titles_pipeline_policies import BASELINE as P13_ALL_TITLES_PIPELINE_POLICIES  # noqa: E402
+from adapt_worker_main_lock_wait import BASELINE as P13_WORKER_MAIN_LOCK_WAIT  # noqa: E402
+from adapt_paged_texture_array import BASELINE as P13_PAGED_TEXTURE_ARRAY  # noqa: E402
+from adapt_stage_mask_array_dedup import BASELINE as P13_STAGE_MASK_ARRAY_DEDUP  # noqa: E402
+from adapt_cb_lowest_free_trim import BASELINE as P13_CB_LOWEST_FREE_TRIM  # noqa: E402
+from adapt_generic_layout_retention import BASELINE as P13_GENERIC_LAYOUT_RETENTION  # noqa: E402
+from adapt_shader_load_fast_link import BASELINE as P13_SHADER_LOAD_FAST_LINK  # noqa: E402
+from adapt_page_shared_tracking import BASELINE as P13_PAGE_SHARED_TRACKING  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -470,7 +480,11 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # Phase 11: the texture pools' id occupancy (diagnostics only) (its files changed already).
            set(P11_POOL_ID_OCCUPANCY) |
            # Campaign 12: the texture and sampler pools' items and descriptor copies in pages (every title) (its files changed already).
-           set(P12_POOL_PAGES))
+           set(P12_POOL_PAGES) |
+           # Phase 13 (AutoResearch): identical target pass, inline helper clear/blit, all-title pipeline policies,
+           # bounded worker main-cache wait, paged TextureArray, stage-mask extra array dedup, lowest-free CB &
+           # non-pressure trim, generic layout retention, parallel shader load fast link, and 16 KiB page-shared tracking.
+           set(P13_IDENTICAL_TARGET_PASS) | set(P13_INLINE_HELPER_PASSES) | set(P13_ALL_TITLES_PIPELINE_POLICIES) | set(P13_WORKER_MAIN_LOCK_WAIT) | set(P13_PAGED_TEXTURE_ARRAY) | set(P13_STAGE_MASK_ARRAY_DEDUP) | set(P13_CB_LOWEST_FREE_TRIM) | set(P13_GENERIC_LAYOUT_RETENTION) | set(P13_SHADER_LOAD_FAST_LINK) | set(P13_PAGE_SHARED_TRACKING))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -849,7 +863,7 @@ if not args.helpers_only:
     # IPA 856 (phase 4): BufferModifiedRangeList.cs (adapt_guest_flush_wait_attribution) (157). IPA 861: PipelineLayoutCache.cs
     # (adapt_descriptor_set_trim) (158). ThreadedHelpers.cs (adapt_render_wake_batching) (159). Campaign 12: Pool.cs
     # (adapt_pool_pages) (160).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 160 and
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 166 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1092,7 +1106,18 @@ if not args.helpers_only:
                                                      # Phase 11: the texture pools' id occupancy (diagnostics only)
                                                      'build-utils/melonx/adapt_pool_id_occupancy.py',
                                                      # Campaign 12: the texture and sampler pools' items and descriptor copies in pages (every title)
-                                                     'build-utils/melonx/adapt_pool_pages.py'} and
+                                                     'build-utils/melonx/adapt_pool_pages.py',
+                                                     # Phase 13 (AutoResearch): 10 atomic optimization adapters
+                                                     'build-utils/melonx/adapt_identical_target_pass.py',
+                                                     'build-utils/melonx/adapt_inline_helper_passes.py',
+                                                     'build-utils/melonx/adapt_all_titles_pipeline_policies.py',
+                                                     'build-utils/melonx/adapt_worker_main_lock_wait.py',
+                                                     'build-utils/melonx/adapt_paged_texture_array.py',
+                                                     'build-utils/melonx/adapt_stage_mask_array_dedup.py',
+                                                     'build-utils/melonx/adapt_cb_lowest_free_trim.py',
+                                                     'build-utils/melonx/adapt_generic_layout_retention.py',
+                                                     'build-utils/melonx/adapt_shader_load_fast_link.py',
+                                                     'build-utils/melonx/adapt_page_shared_tracking.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1110,6 +1135,9 @@ if not args.helpers_only:
         'src/Ryujinx.Library/GameInfo.cs',
         'src/Ryujinx.Graphics.Vulkan/BufferManager.cs',
         CHANNEL, NV_CHANNEL, PROCESSOR,
+        'src/Ryujinx.Graphics.Vulkan/RenderPassCacheKey.cs',
+        'src/Ryujinx.Memory/Range/NonOverlappingRangeList.cs',
+        'src/Ryujinx.Memory/Tracking/MultiRegionHandle.cs',
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1188,7 +1216,7 @@ if not args.helpers_only:
     # Phase 11: adapt_bindless_delta_pages joins them (319); its file is a member already.
     # Phase 11: the texture pools' id occupancy (diagnostics only): adapt_pool_id_occupancy joins them (320).
     # Campaign 12: the texture and sampler pools' items and descriptor copies in pages (every title): adapt_pool_pages joins them (321).
-    check(len(frozen['preparationInputs']) == 321 and len(frozen['preparedMembers']) == 251, 'Wrong final composition')
+    check(len(frozen['preparationInputs']) == 331 and len(frozen['preparedMembers']) == 254, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
