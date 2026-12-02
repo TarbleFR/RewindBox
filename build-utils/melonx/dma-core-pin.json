@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "f32131dc148ddbf5a5b0a84b75434908535f883f",
-  "run": 46680624624,
-  "job": 142760651438,
+  "source": "9d895f7ff49e646900b714036782cfe3c1041c0c",
+  "run": 46852623954,
+  "job": 143360987202,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 15507945906,
-  "name": "MeloNX-engine-f32131dc148ddbf5a5b0a84b75434908535f883f",
-  "bytes": 101686369,
-  "sha256": "2120c24d6e41b8e1ed03498298ef2058eb7f6cd862755629df7ec04b896efbee",
-  "expiresAt": "2027-03-01T15:34:07Z",
+  "artifact": 15590930782,
+  "name": "MeloNX-engine-9d895f7ff49e646900b714036782cfe3c1041c0c",
+  "bytes": 101737643,
+  "sha256": "7c7cc547435bc332986b7a3e2a9fd4c3d4422a0670aaf0d365e85825d893c613",
+  "expiresAt": "2027-03-02T09:36:04Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "16f9f489f5bf848fbf224086ff5c0255a43051078216463e4de33fc33296c77b",
-      "bytes": 39425808
+      "sha256": "1d5fb8b904c6a6e5723d25af23d0ef71f112136361a25a4d1a34a7a56ed00055",
+      "bytes": 39458640
     },
     "iossimulator-arm64": {
-      "sha256": "56ef93f921e9b11f9accf87da9d6e599cb4dfe0d33083b62f616ebb24f067b96",
-      "bytes": 39750440
+      "sha256": "6c78f93350629ab2774b1073e342bb4d459c279bac15a65adb7307c375c82ca0",
+      "bytes": 39783528
     }
   },
   "identities": {
-    "ios-arm64": "ae610ff8cf874d67d9aa554e52bf0d316454536d6953aa5754ab10b7f0bd842b",
-    "iossimulator-arm64": "1f5bb219886421197903f5748906027df2dcedf8c8d7020f28cd1cd9a7488b0a"
+    "ios-arm64": "591a69c08f51c4a7024c43eb111d2340b85c860509dc609031a0c89ee6d17451",
+    "iossimulator-arm64": "74801756da0e915c649540fc690140862c45e5d53aef80e28483c188c5a78334"
   },
-  "contractSha256": "84619161b17e8e88c780ef4b8c50744b54234295f9792ce9e196746eac17fe57",
-  "resultSha256": "aee2bc3e72a7af8512f6b109f464ec0eb4c71a7297464e108cf05b0fc3fc0d7d",
-  "packagedFingerprint": "f22c2f0f4424d205d73a15886a4e77cdae15baf2e59a72ff69dbffedd06492a2",
+  "contractSha256": "c948dea4dff552b3d0f84823fbb1b2a9b2942c6b890c8b1076a8c4ebd52c0b9f",
+  "resultSha256": "1738749375e0cafbd625b1b8189f7729e70c9acad111ef9bdd37857ef8231bca",
+  "packagedFingerprint": "489c54ebeb8639fe9807dbf5bdcfba2b0b09ecc3c319e56ba67ffa7262dd318f",
   "replaces": {
-    "source": "fc293b82de26f2415aa7d0c7a9908c5872b76b36",
-    "run": 46664860450,
-    "artifact": 15498505351,
-    "packagedFingerprint": "076fa574e978e2bd33b15ea22fb0c474679711fd21aa60fa9e606b5bbe16ec2c",
-    "reason": "MeloNX phase 8 on top of the phase 7 Core (IPA 861 analysis): cached descriptor sets trimmed, first descriptor pool sized for eight sets, Vulkan queue at high global priority, Hogwarts render and GPU threads set back to priority 47 when they leave the time constraint, unchanged bindless arrays not re-sent, render-thread wakes batched; authenticated build-smoke only."
+    "source": "f32131dc148ddbf5a5b0a84b75434908535f883f",
+    "run": 46680624624,
+    "artifact": 15507945906,
+    "packagedFingerprint": "f22c2f0f4424d205d73a15886a4e77cdae15baf2e59a72ff69dbffedd06492a2",
+    "reason": "MeloNX phase 13 on top of the phase 9-12 Core (f32131dc): 10 atomic multi-axis adapters (adapt_identical_target_pass, adapt_inline_helper_passes, adapt_all_titles_pipeline_policies, adapt_worker_main_lock_wait, adapt_paged_texture_array, adapt_stage_mask_array_dedup, adapt_cb_lowest_free_trim, adapt_generic_layout_retention, adapt_shader_load_fast_link, adapt_page_shared_tracking); authenticated build-smoke with two ARM64 simulator sessions only, not measured on iPhone."
   }
 }
