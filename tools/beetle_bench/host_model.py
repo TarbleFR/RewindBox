@@ -20,6 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CLASSES = ROOT / 'packages/libretro_internal_bridge/ios/Classes'
 VK_HEADER = Path('/usr/include/vulkan/vulkan_core.h')
+TWO_BYTE = set()
 
 
 def vk_formats():
@@ -35,6 +36,10 @@ def handoff_formats(source, function='HandOffPixelFormat'):
     body = source[source.index('static BOOL ' + function + '('):]
     body = body[:body.index('\n}\n')]
     names = re.findall(r'case (VK_FORMAT_\w+):', body) + re.findall(r'format == (VK_FORMAT_\w+)', body)
+    # bytes per pixel of the raw copy: 2 for the cases that set *bytesPerPixel = 2
+    for block in re.split(r'\n\s*return YES;', body):
+        if re.search(r'\*bytesPerPixel = 2;', block):
+            TWO_BYTE.update(re.findall(r'case (VK_FORMAT_\w+):', block))
     for callee in re.findall(r'return (\w+PixelFormat)\(format', body):
         names += handoff_formats(source, callee)
     return names
@@ -70,6 +75,7 @@ def model(core='mednafen_psx_hw'):
     # captureDirectInSlot: the function deciding which formats are lent directly.
     capture = renderer[renderer.index('- (BOOL)captureDirectInSlot:'):]
     direct_fn = re.search(r'if \(!(\w+PixelFormat)\(_lastImage', capture).group(1)
+    # Formats recordCopyInSlot: copies as 2 bytes per pixel (raw 16-bit copies).
     names = handoff_formats(renderer, direct_fn)
     opener = enclosing_condition(session, '_vulkan.copyResourcesIdleHandler = ^{')
     trim = not re.search(r'\bif\s*\(.*\bazahar\b', opener)
@@ -77,6 +83,7 @@ def model(core='mednafen_psx_hw'):
         'formats': [values[n] for n in names],
         'format_names': names,
         'copy_formats': [values[n] for n in copy_names],
+        'copy_2byte_formats': sorted(values[n] for n in TWO_BYTE if n in copy_names),
         'streak': define(renderer, 'LIBRETRO_VK_DIRECT_STREAK'),
         'trim_frames': define(renderer, 'LIBRETRO_VK_TRIM_DIRECT_FRAMES'),
         'trim': trim,
@@ -91,7 +98,9 @@ def main():
             print(f'{k}: {v}')
         return
     print(f"--direct-formats {','.join(str(v) for v in m['formats'])} "
-          f"--copy-formats {','.join(str(v) for v in m['copy_formats'])} --direct-streak {m['streak']} "
+          f"--copy-formats {','.join(str(v) for v in m['copy_formats'])} "
+          + (f"--copy-2byte {','.join(str(v) for v in m['copy_2byte_formats'])} " if m['copy_2byte_formats'] else "")
+          + f"--direct-streak {m['streak']} "
           f"--trim-frames {m['trim_frames']} --host-trim {int(m['trim'])}")
 
 

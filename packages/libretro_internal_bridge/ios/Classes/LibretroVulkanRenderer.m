@@ -66,7 +66,8 @@ static BOOL ContainsName(const char *const *names, uint32_t count, const char *n
 
 /// Metal format of a core image whose bytes are handed off unchanged; NO for
 /// formats first converted to B8G8R8A8_UNORM.
-static BOOL HandOffPixelFormat(VkFormat format, MTLPixelFormat *pixelFormat) {
+static BOOL HandOffPixelFormat(VkFormat format, MTLPixelFormat *pixelFormat, size_t *bytesPerPixel) {
+  *bytesPerPixel = 4;
   switch (format) {
     case VK_FORMAT_R8G8B8A8_UNORM:
     case VK_FORMAT_R8G8B8A8_SRGB:
@@ -82,25 +83,21 @@ static BOOL HandOffPixelFormat(VkFormat format, MTLPixelFormat *pixelFormat) {
     case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
       *pixelFormat = MTLPixelFormatBGR10A2Unorm;
       return YES;
+    // 16-bit A1R5G5B5: MoltenVK's MTLPixelFormatBGR5A1Unorm (B in bits 0-4,
+    // G 5-9, R 10-14, A 15, the Vulkan layout). Beetle PSX HW hands its
+    // dithered 15-bit picture over in that format. Lent directly, or copied
+    // as its own 2 bytes per pixel: before, the copy path first blitted it
+    // into a B8G8R8A8 image (at 16x, 10240x7680 for 640x480i: two 315 MB
+    // conversion images, then 4-byte buffers and upload textures). Sampled,
+    // the shaders read the same normalized values (5-bit channels exactly,
+    // alpha 0 or 1) as from the converted copy.
+    case VK_FORMAT_A1R5G5B5_UNORM_PACK16:
+      *pixelFormat = MTLPixelFormatBGR5A1Unorm;
+      *bytesPerPixel = 2;
+      return YES;
     default:
       return NO;
   }
-}
-
-/// Formats the presenter samples where they are (direct hand-off): every
-/// format HandOffPixelFormat copies as raw bytes, plus 16-bit A1R5G5B5
-/// (MoltenVK's MTLPixelFormatBGR5A1Unorm: B in bits 0-4, G 5-9, R 10-14, A 15,
-/// the Vulkan layout). Beetle PSX HW hands its dithered 15-bit picture over
-/// in that format; the copy path would first blit it into a B8G8R8A8 image
-/// (at 16x, 5120x3840: 39 MB read and 79 MB written, then the two copies of
-/// 79 MB). Sampled directly, the shaders read the same normalized values the
-/// converted copy held (5-bit channels exactly, alpha 0 or 1).
-static BOOL DirectPixelFormat(VkFormat format, MTLPixelFormat *pixelFormat) {
-  if (format == VK_FORMAT_A1R5G5B5_UNORM_PACK16) {
-    *pixelFormat = MTLPixelFormatBGR5A1Unorm;
-    return YES;
-  }
-  return HandOffPixelFormat(format, pixelFormat);
 }
 
 /// One hand-off slot: what the GPU may still use for the frame recorded in
@@ -1520,7 +1517,8 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
   const VkImageLayout layout = _lastImage.image_layout;
   if (layout == VK_IMAGE_LAYOUT_UNDEFINED || layout == VK_IMAGE_LAYOUT_PREINITIALIZED) return NO;
   MTLPixelFormat expected = MTLPixelFormatInvalid;
-  if (!DirectPixelFormat(_lastImage.create_info.format, &expected)) return NO;
+  size_t bytesPerPixel = 4;
+  if (!HandOffPixelFormat(_lastImage.create_info.format, &expected, &bytesPerPixel)) return NO;
   void *raw = NULL;
   _getMTLTexture(image, &raw);
   id<MTLTexture> texture = (__bridge id<MTLTexture>)raw;
@@ -1546,17 +1544,19 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
   }
   VkFormat format = _lastImage.create_info.format;
   MTLPixelFormat pixelFormat = MTLPixelFormatInvalid;
-  BOOL convert = !HandOffPixelFormat(format, &pixelFormat);
+  size_t bytesPerPixel = 4;
+  BOOL convert = !HandOffPixelFormat(format, &pixelFormat, &bytesPerPixel);
   if (convert) {
     if (![self canConvertFormat:format]) return NO;
     pixelFormat = MTLPixelFormatBGRA8Unorm;
+    bytesPerPixel = 4;
   }
   if (format != _loggedFormat) {
     _loggedFormat = format;
     NSLog(@"[Libretro] Vulkan core image format %d, %ux%u, %@", (int)format, width, height,
           convert ? @"converted to BGRA8 before read-back" : @"read back unchanged");
   }
-  size_t bytesPerRow = (size_t)width * 4;
+  size_t bytesPerRow = (size_t)width * bytesPerPixel;
   VkDeviceSize bytes = (VkDeviceSize)bytesPerRow * height;
   if (![self ensureBufferOfSlot:index bytes:bytes]) return NO;
   if (convert && ![self ensureConvertImageOfSlot:index width:width height:height]) return NO;
