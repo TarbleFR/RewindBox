@@ -1,6 +1,6 @@
 # Beetle PSX (10e4b0c6) : Lightrec avec l'interface JIT de RewindBox
 
-Correctif `lightrec-jit-abi.patch` (17 fichiers, +534/−108), un `git diff` contre
+Correctif `lightrec-jit-abi.patch` (18 fichiers, +721/−125), un `git diff` contre
 [libretro/beetle-psx-libretro@10e4b0c6](https://github.com/libretro/beetle-psx-libretro/tree/10e4b0c6ceae20daa65ddf436a4445dddd0982d2).
 Il active le dynarec Lightrec pour `platform=ios-arm64`, cœurs `mednafen_psx_hw` et `mednafen_psx`, sous le contrat
 de `packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h` : code écrit seulement par la vue RW,
@@ -22,6 +22,8 @@ exécutable par le cœur. Sans interface installée, aucun code n'est généré.
 | Lightrec (5 fichiers) | +174/−64 | `lightrec_set_code_exec_offset()` avant `lightrec_init()`. Les allocateurs (TLSF, arènes des workers) ne voient que les adresses RW ; `block->function`, LUT, `c_wrapper`, entrées du dispatcher et points d'entrée internes sont en RX ; RX → RW avant chaque libération. `with_32bit_lut` calculé sur RX. `code_inv` obligatoire avec un offset. Sans tampon de code, plus aucune émission. `isb` après l'installation des résultats des workers (recompiler.c). Code auto-modifiant : voir « Défaut amont corrigé » (`emitter.c`, `lightrec.c`, `lightrec-private.h`, +89/−59). |
 | Glue Beetle (`libretro.c`, `cpu.c`, `cpu.h`, `Makefile`) | +263/−18 | `rewindbox_libretro_jit_install()` (exporté) : vérifie version/`structBytes`/pointeurs/page, prend **une seule fois par ouverture** 16 MiB (`LIGHTREC_CODEBUFFER_SIZE`), refuse sinon (valeur ≠ 0, aucune allocation). Le tampon ne fait plus partie de la réservation PSX et n'est jamais mappé ni libéré par le cœur ; il survit aux `retro_unload_game`. `code_inv` → `flush(rx, n)` de l'hôte. Sans interface : `beetle_psx(_hw)_cpu_dynarec` forcé à `disabled` (aussi pour `run_interpreter`, qui émet le dispatcher). Échec de `lightrec_init()`, `EXIT_NOMEM` ou `EXIT_SEGFAULT` : bascule vers l'interpréteur Beetle pour la suite du jeu au lieu de `exit(1)` ; la trame en cours est finie par l'interpréteur. `CPU_AssertIRQ` protégé (`lightrec_regs` nul). `lightrec_map` remis à zéro (miroirs, tampon) entre deux jeux. iOS : vues RAM par Mach VM (`vm_allocate` 2 MiB puis quatre `vm_remap` copy = FALSE, `VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE` dans la réservation, contrôle d'alias), sans `shm_open` ; échec → repli sans miroirs (code plus lent, correct). Makefile iOS : `HAVE_LIGHTREC=1` en ligne de commande ajoute `-DREWINDBOX_LIBRETRO_JIT -DLIGHTREC_CODEBUFFER_SIZE=16777216`. Les autres plateformes gardent leur disposition mémoire. |
 | Cherry-pick `ed9dabc6` (master, 18 nov. 2026) | +14/−15 | `cpu.c` + `gte.c` seulement : `lightrec_plugin_shutdown` rend le banc GTE et remet `lightrec_state`/`lightrec_regs` à `NULL` (double destruction au second chargement). |
+| Rendu Vulkan à ×16 (`rhi/rhi_lib_vulkan.c`, décembre 2026) | +152/−5 | Voir « Rendu Vulkan à ×16 » : image de sortie gardée par index de synchronisation, trame inchangée redessinée dans l'image de son index, mips du tampon agrandi seulement avec le lissage adaptatif, framebuffer à l'étendue d'une passe ancrée à l'origine. |
+| Invalidation des écritures C de Lightrec (`lightrec.c`, décembre 2026) | +35/−12 | Voir « Écritures par le chemin C ». |
 
 ## Compilation (macOS, Xcode)
 
@@ -128,8 +130,63 @@ immédiat par 2.
 
 Aucun retour à l'interpréteur, aucun mauvais `flush` ; un `flush` de plus (le bloc recompilé).
 
+## Rendu Vulkan à ×16 (décembre 2026)
+
+Objectif : jouer en ×16 (VRAM 16384 × 8192) avec Vulkan, sur A18 Pro, sans changer une image. Mesuré sur le banc
+déterministe [`tools/beetle_bench`](../../tools/beetle_bench) (lavapipe, cinq programmes PS1 écrits pour le banc,
+modèle de trafic MoltenVK et de la remise RewindBox ; rien n'est chronométré, iPhone **non mesuré**). Journal des
+essais : [`docs/evidence/beetle-x16-autoresearch.tsv`](../../docs/evidence/beetle-x16-autoresearch.tsv).
+
+- **Image de sortie par index de synchronisation** (`renderer_new_scanout`). Le cœur créait une `VkImage` par
+  trame (sous MoltenVK, une `MTLTexture` neuve de 39 à 157 Mo à ×16) ; il garde désormais une image par index
+  rendu par `get_sync_index`, réutilisée quand taille, format et usage sont les mêmes (après `wait_sync_index`,
+  et chaque passe de sortie efface toute l'image). Le pont RewindBox peut alors prêter l'image à Metal sans copie
+  (`LibretroVulkanRenderer`, qui accepte aussi l'A1R5G5B5 du tramage natif).
+- **Trame inchangée** (`renderer_scanout_to_texture`). Sans commande GPU ni changement d'affichage, le cœur rendait
+  l'image de la trame précédente, donc celle de l'autre index : une même image dans deux créneaux, et le pont
+  revenait à la copie pour 8 trames. Un jeu à 30 ou 20 i/s le fait une trame sur deux. La sortie est redessinée,
+  depuis le même état, dans l'image de l'index courant (le chemin analogique, hors anneau, garde l'ancien
+  comportement).
+- **Mips à la demande** (`renderer_init`, `renderer_ensure_scaled_mips`). Les niveaux 1..n du tampon agrandi ne
+  servent qu'au lissage adaptatif (désactivé par défaut) : 170 Mio à ×16. Ils sont alloués si l'option est
+  active au lancement, sinon ajoutés en place la première fois qu'elle l'est (nouvelle image, copie du niveau 0,
+  vues reconstruites ; pic d'une trame).
+- **Passe ancrée à l'origine** (`RenderPassInfo.fb_extent`, `renderer_flush_render_pass`). MoltenVK n'honore un
+  effacement que si la zone rendue couvre tout le framebuffer (`_isRenderingEntireAttachment`) ; sinon il charge
+  et stocke de l'origine au coin opposé, plus un quad d'effacement. Une passe qui commence en (0,0) reçoit un
+  framebuffer de sa propre étendue ; la fenêtre d'affichage est posée explicitement sur toute la VRAM agrandie,
+  comme l'était la fenêtre par défaut.
+
+Banc (`proj16_ms`, moyenne des cinq charges à ×16, avec les changements hôte) : 24,964 → 8,973 ms ; mémoire ×16
+en régime établi 1 463 → 640 Mio (320 × 240) et 3 446 → 876 Mio (640 × 480i) ; jeu à 30 i/s (charge témoin)
+12,685 → 3,518 ms. Images RGB et son identiques à chaque trame en ×1, ×4 et ×16 ; chargements évités contrôlés
+en mode poison ; lissage adaptatif actif, activé puis basculé en jeu identique à la référence.
+
+## Écritures par le chemin C (Lightrec, décembre 2026)
+
+Les écritures compilées ne revalident le code en cache que si le mot écrit appartient à un bloc (bits
+`code_walk_map`) et, en mode `full`, effacent seulement l'entrée LUT du mot. Les écritures par le chemin C
+(`lightrec_default_sb/sh/sw/swu` : interpréteur de première passe, accès d'adresse générique) invalidaient
+toujours en mode `full` : pour une page contenant du code, parcours de la page et effacement de la LUT de tous
+ses blocs, puis empreinte complète de chacun à son prochain passage, pour de simples données. Elles suivent
+désormais la même règle que le code compilé. Un bloc dont les bits ont été effacés a aussi perdu son entrée LUT :
+son prochain passage compare toujours son empreinte au code en mémoire.
+
+Mesure (callgrind, recompilateur monofil, instructions x86 du cœur et du code émis par trame, ×1) : 31,52 → 24,05 M
+(−23,7 %) sur la scène 3D, −3,2 % à −17 % sur les autres charges ; proxy x86, pas un A18 Pro. Code
+auto-modifiant (programme adverse du banc : fonction réécrite par des écritures 32/16/8 bits via un pointeur
+mixte RAM/E/S, puis appelée) : images identiques avant/après, et égales à celles de l'interpréteur Beetle à un
+décalage de deux trames près (minutage du dynarec, déjà présent avant).
+
+Compilation iOS locale du cœur (clang 18, SDK iPhoneOS 16.5, ld64.lld, iOS 14.0) : liée, exports attendus présents,
+aucun import interdit, `_sys_icache_invalidate` importé ; `mmap` reste importé par la réservation mémoire PSX de
+`libretro.c` (PROT_NONE/RW, inchangée).
+
 ## Non vérifié
 
+- Décembre 2026 (×16 Vulkan, écritures C de Lightrec) : FPS, temps GPU, mémoire réelle, chauffe et énergie sur
+  A18 Pro non mesurés ; prêt direct A1R5G5B5 à Metal et effacement MoltenVK « attachement entier » non exercés
+  sur un GPU Apple ; aucun jeu commercial. Compilation Xcode du cœur (CI) non relancée.
 - Rien n'a tourné sur iPhone : arène réelle, `sys_icache_invalidate`, `isb`, vues Mach VM (adresses accordées par
   iOS, contrôle d'alias), performances, jeux commerciaux, rendu HW avec le dynarec.
 - Compilation Xcode : le job `source-cores` (run 45191228672) échouait sur `___clear_cache`, corrigé ici, pas relancé

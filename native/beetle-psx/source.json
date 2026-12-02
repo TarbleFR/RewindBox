@@ -18,7 +18,7 @@
     }
   ],
   "patch": "native/beetle-psx/lightrec-jit-abi.patch",
-  "patchSHA256": "a6801060db86d2906615e662b0db7e23c349bffce7c8ff9f14bc2dab5b475a0a",
+  "patchSHA256": "ea95d021d729708b2f137cf0ac9c3f791dc857e5141e41cbb8538df0ebd0984e",
   "abiHeader": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
   "abiHeaderSHA256": "84c59f2484336fa3c64bc68b51177211094083fd411f0b488fee6b79bda6bc22",
   "abiHeaderInTree": "rewindbox/RewindBoxLibretroJit.h",
@@ -40,7 +40,8 @@
     "libretro.c": "9923fe0bc41904291b04c378309bb8361114d24042b2f7e46a36d2c5436dbf3d",
     "mednafen/psx/cpu.c": "9ca50b543887aabd8615627aefad733e5a9cdcda61e0d0dbf43f19b7c408d01a",
     "mednafen/psx/cpu.h": "e4dfe0bc1c3809be38869a2c9fc67bbd33d74b189b750e42d151d43525da3f4d",
-    "mednafen/psx/gte.c": "e7ef6b1cd9cbc8030114c8975048863e7e25513147b87bbf06e53705560f5061"
+    "mednafen/psx/gte.c": "e7ef6b1cd9cbc8030114c8975048863e7e25513147b87bbf06e53705560f5061",
+    "rhi/rhi_lib_vulkan.c": "f81445e4285455009686981e00f1beccf180190776899536de3fd69c1290a690"
   },
   "sourceDateEpoch": 1791296138,
   "buildCommands": {

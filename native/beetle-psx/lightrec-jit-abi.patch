@@ -423,10 +423,101 @@ index 16fc2cc2..edae0ce4 100644
  	/* Opcode and guest PC that triggered a LIGHTREC_EXIT_SPGP_SLOW exit:
  	 * an unprovable $sp/$gp access (SP_GP_HIT_RAM opt) whose runtime
 diff --git a/deps/lightrec/lightrec.c b/deps/lightrec/lightrec.c
-index 6a10b3e5..35b6d22b 100644
+index 6a10b3e5..3775ff13 100644
 --- a/deps/lightrec/lightrec.c
 +++ b/deps/lightrec/lightrec.c
-@@ -449,10 +449,6 @@ static void lightrec_rw_helper(struct lightrec_state *state,
+@@ -39,9 +39,15 @@ static u32 lightrec_mfc2(struct lightrec_state *state, u8 reg);
+ static void lightrec_reap_block(struct lightrec_state *state, void *data);
+ 
+ /* True if the written address lies inside a cached block installed in
+- * the code LUT. Used in DMA-only invalidation mode to catch the rare
+- * stores that actually patch cached code, while still skipping the
+- * invalidation work for all other stores. */
++ * the code LUT. The C store paths below re-validate cached code only for
++ * such stores, in both invalidation modes, as the compiled stores do
++ * (rec_store_invalidate_blocks tests the same per-word bits). A block whose
++ * bits were cleared by an earlier invalidation also had its LUT entries
++ * cleared, so its next fetch compares its hash with the code in memory.
++ * RewindBox: in "full" mode these paths invalidated on every RAM store,
++ * which for a store into a page holding code walked the page and cleared
++ * the LUT of every block in it (a full hash check of each on its next
++ * fetch), for plain data words too. */
+ bool lightrec_store_hits_code(struct lightrec_state *state, u32 addr)
+ {
+ 	u32 w = (kunseg(addr) & 0x1FFFFF) >> 2;
+@@ -49,14 +55,26 @@ bool lightrec_store_hits_code(struct lightrec_state *state, u32 addr)
+ 	return state->code_walk_map[w >> 5] & BIT(w & 0x1f);
+ }
+ 
++/* A RAM store that hits no cached code: as a compiled RAM store does in
++ * "full" mode (rec_store_memory's inline invalidation), only the code LUT
++ * entry of the written word is cleared. */
++static void lightrec_store_clear_word(struct lightrec_state *state, u32 addr)
++{
++	u32 kaddr = kunseg(addr);
++
++	if (!(state->opt_flags & LIGHTREC_OPT_INV_DMA_ONLY) && kaddr < 0x800000)
++		lut_write(state, lut_offset(kaddr & ~3), NULL);
++}
++
+ static void lightrec_default_sb(struct lightrec_state *state, u32 opcode,
+ 				void *host, u32 addr, u32 data)
+ {
+ 	*(u8 *)host = (u8)data;
+ 
+-	if (!(state->opt_flags & LIGHTREC_OPT_INV_DMA_ONLY) ||
+-	    lightrec_store_hits_code(state, addr))
++	if (lightrec_store_hits_code(state, addr))
+ 		lightrec_invalidate(state, addr, 1);
++	else
++		lightrec_store_clear_word(state, addr);
+ }
+ 
+ static void lightrec_default_sh(struct lightrec_state *state, u32 opcode,
+@@ -64,9 +82,10 @@ static void lightrec_default_sh(struct lightrec_state *state, u32 opcode,
+ {
+ 	*(u16 *)host = HTOLE16((u16)data);
+ 
+-	if (!(state->opt_flags & LIGHTREC_OPT_INV_DMA_ONLY) ||
+-	    lightrec_store_hits_code(state, addr))
++	if (lightrec_store_hits_code(state, addr))
+ 		lightrec_invalidate(state, addr, 2);
++	else
++		lightrec_store_clear_word(state, addr);
+ }
+ 
+ static void lightrec_default_sw(struct lightrec_state *state, u32 opcode,
+@@ -74,9 +93,10 @@ static void lightrec_default_sw(struct lightrec_state *state, u32 opcode,
+ {
+ 	*(u32 *)host = HTOLE32(data);
+ 
+-	if (!(state->opt_flags & LIGHTREC_OPT_INV_DMA_ONLY) ||
+-	    lightrec_store_hits_code(state, addr))
++	if (lightrec_store_hits_code(state, addr))
+ 		lightrec_invalidate(state, addr, 4);
++	else
++		lightrec_store_clear_word(state, addr);
+ }
+ 
+ static u8 lightrec_default_lb(struct lightrec_state *state,
+@@ -114,10 +134,13 @@ static void lightrec_default_swu(struct lightrec_state *state, u32 opcode,
+ 
+ 	memcpy(host, &data, 4);
+ 
+-	if (!(state->opt_flags & LIGHTREC_OPT_INV_DMA_ONLY) ||
+-	    lightrec_store_hits_code(state, addr) ||
+-	    lightrec_store_hits_code(state, addr + 4))
++	if (lightrec_store_hits_code(state, addr) ||
++	    lightrec_store_hits_code(state, addr + 4)) {
+ 		lightrec_invalidate(state, addr & ~0x3, 8);
++	} else {
++		lightrec_store_clear_word(state, addr);
++		lightrec_store_clear_word(state, addr + 4);
++	}
+ }
+ 
+ static const struct lightrec_mem_map_ops lightrec_default_ops = {
+@@ -449,10 +472,6 @@ static void lightrec_rw_helper(struct lightrec_state *state,
  	}
  }
  
@@ -437,7 +528,7 @@ index 6a10b3e5..35b6d22b 100644
  static void lightrec_handle_spgp_slow(struct lightrec_state *state)
  {
  	union code c;
-@@ -499,18 +495,23 @@ static void lightrec_handle_spgp_slow(struct lightrec_state *state)
+@@ -499,18 +518,23 @@ static void lightrec_handle_spgp_slow(struct lightrec_state *state)
  	state->curr_pc = state->spgp_slow_pc + 4;
  }
  
@@ -469,7 +560,7 @@ index 6a10b3e5..35b6d22b 100644
  }
  
  static void lightrec_rw_cb(struct lightrec_state *state, u32 arg)
-@@ -1166,6 +1167,28 @@ static void * get_next_block_func(struct lightrec_state *state, u32 pc)
+@@ -1166,6 +1190,28 @@ static void * get_next_block_func(struct lightrec_state *state, u32 pc)
  	return func;
  }
  
@@ -498,7 +589,7 @@ index 6a10b3e5..35b6d22b 100644
  /* Threaded: each worker owns a code arena and the emulation thread only
   * frees (routed to the owner), so no lock is needed; see recompiler.c.
   * Non-threaded: one TLSF over the whole code buffer. */
-@@ -1237,6 +1260,14 @@ static void * lightrec_emit_code(struct lightrec_state *state,
+@@ -1237,6 +1283,14 @@ static void * lightrec_emit_code(struct lightrec_state *state,
  	else
  		jit_set_data(NULL, 0, JIT_DISABLE_DATA | JIT_DISABLE_NOTE);
  
@@ -513,7 +604,7 @@ index 6a10b3e5..35b6d22b 100644
  	if (has_code_buffer) {
  		jit_get_code(&code_size);
  
-@@ -1270,6 +1301,10 @@ static void * lightrec_emit_code(struct lightrec_state *state,
+@@ -1270,6 +1324,10 @@ static void * lightrec_emit_code(struct lightrec_state *state,
  		}
  
  		jit_set_code(code, code_size);
@@ -524,7 +615,7 @@ index 6a10b3e5..35b6d22b 100644
  	}
  
  	alloc = code;
-@@ -1287,6 +1322,9 @@ static void * lightrec_emit_code(struct lightrec_state *state,
+@@ -1287,6 +1345,9 @@ static void * lightrec_emit_code(struct lightrec_state *state,
  	if (has_code_buffer) {
  		lightrec_realloc_code(state, arena, code, (size_t) new_code_size);
  
@@ -534,7 +625,7 @@ index 6a10b3e5..35b6d22b 100644
  		pr_debug("Creating code block at address 0x%" PRIxPTR ", "
  			 "code size: %" PRIuPTR " new: %" PRIuPTR "\n",
  			 (uintptr_t) code, code_size, new_code_size);
-@@ -1915,7 +1953,7 @@ static void lightrec_free_function(struct lightrec_state *state, void *fn)
+@@ -1915,7 +1976,7 @@ static void lightrec_free_function(struct lightrec_state *state, void *fn)
  {
  	if (lightrec_has_code_buffer(state)) {
  		pr_debug("Freeing code block at 0x%" PRIxPTR "\n", (uintptr_t) fn);
@@ -543,7 +634,7 @@ index 6a10b3e5..35b6d22b 100644
  	}
  }
  
-@@ -2050,7 +2088,8 @@ int lightrec_compile_block_code(struct lightrec_cstate *cstate,
+@@ -2050,7 +2111,8 @@ int lightrec_compile_block_code(struct lightrec_cstate *cstate,
  	c = lightrec_malloc(state, MEM_FOR_LIGHTREC,
  			    sizeof(*c) + cstate->nb_targets * sizeof(c->targets[0]));
  	if (!c) {
@@ -553,7 +644,7 @@ index 6a10b3e5..35b6d22b 100644
  		lightrec_unregister(MEM_FOR_CODE, new_code_size);
  		block->_jit = oldjit;
  		jit_clear_state();
-@@ -2337,19 +2376,23 @@ u32 lightrec_execute(struct lightrec_state *state, u32 pc, u32 target_cycle)
+@@ -2337,19 +2399,23 @@ u32 lightrec_execute(struct lightrec_state *state, u32 pc, u32 target_cycle)
  			 * it. */
  			lightrec_handle_spgp_slow(state);
  
@@ -571,13 +662,13 @@ index 6a10b3e5..35b6d22b 100644
 +			/* Stores of the block that just ended wrote into cached
 +			 * code: re-validate those blocks before running any. */
 +			lightrec_handle_code_inv(state);
-+
-+			state->exit_flags &= ~LIGHTREC_EXIT_CODE_INV;
-+		}
  
 -		/* A store is about to overwrite cached code; re-validate
 -		 * the affected blocks and resume at the store opcode. */
 -		lightrec_handle_code_inv(state);
++			state->exit_flags &= ~LIGHTREC_EXIT_CODE_INV;
++		}
++
 +		/* Anything else requested meanwhile is for the caller */
 +		if (state->exit_flags != LIGHTREC_EXIT_NORMAL)
 +			break;
@@ -586,7 +677,7 @@ index 6a10b3e5..35b6d22b 100644
  		state->target_cycle = target_cycle;
  	} while (state->current_cycle < state->target_cycle);
  
-@@ -2464,6 +2507,8 @@ struct lightrec_state * lightrec_init(char *argv0,
+@@ -2464,6 +2530,8 @@ struct lightrec_state * lightrec_init(char *argv0,
  	const struct lightrec_mem_map *codebuf_map = &maps[PSX_MAP_CODE_BUFFER];
  	const struct lightrec_mem_map *map;
  	struct lightrec_state *state;
@@ -595,7 +686,7 @@ index 6a10b3e5..35b6d22b 100644
  	uintptr_t addr;
  	void *tlsf = NULL;
  	bool with_32bit_lut = false;
-@@ -2480,8 +2525,22 @@ struct lightrec_state * lightrec_init(char *argv0,
+@@ -2480,8 +2548,22 @@ struct lightrec_state * lightrec_init(char *argv0,
  	else
  		pr_debug("No optional cop2_notify callback in lightrec_ops\n");
  
@@ -620,7 +711,7 @@ index 6a10b3e5..35b6d22b 100644
  		if (!ENABLE_THREADED_COMPILER) {
  			tlsf = tlsf_create_with_pool(codebuf_map->address,
  						     codebuf_map->length);
-@@ -2491,8 +2550,10 @@ struct lightrec_state * lightrec_init(char *argv0,
+@@ -2491,8 +2573,10 @@ struct lightrec_state * lightrec_init(char *argv0,
  			}
  		}
  
@@ -632,7 +723,7 @@ index 6a10b3e5..35b6d22b 100644
  			with_32bit_lut = addr == (u32) addr;
  		}
  	}
-@@ -2511,8 +2572,10 @@ struct lightrec_state * lightrec_init(char *argv0,
+@@ -2511,8 +2595,10 @@ struct lightrec_state * lightrec_init(char *argv0,
  	lightrec_register(MEM_FOR_LIGHTREC, sizeof(*state) + lut_size);
  
  	state->tlsf = tlsf;
@@ -643,7 +734,7 @@ index 6a10b3e5..35b6d22b 100644
  	state->cycles_per_op = 2;
  	state->cycles_per_op_mem = 0;
  
-@@ -2589,6 +2652,11 @@ struct lightrec_state * lightrec_init(char *argv0,
+@@ -2589,6 +2675,11 @@ struct lightrec_state * lightrec_init(char *argv0,
  	if (state->with_32bit_lut)
  		pr_info("Using 32-bit LUT\n");
  
@@ -1286,3 +1377,285 @@ index e823abb9..2b2f9152 100644
  }
  
  static INLINE uint8_t Sat5(int16_t cc)
+diff --git a/rhi/rhi_lib_vulkan.c b/rhi/rhi_lib_vulkan.c
+index 0442a38c..bcbc8630 100644
+--- a/rhi/rhi_lib_vulkan.c
++++ b/rhi/rhi_lib_vulkan.c
+@@ -3488,6 +3488,15 @@ static PipelineLayout *program_get_pipeline_layout(const struct Program *self) {
+       /* Render area will be clipped to the actual framebuffer. */
+       VkRect2D render_area;
+ 
++      /* RewindBox: when non-zero, the framebuffer's extent (at most the
++       * attachments'), so that a render area anchored at the origin covers
++       * the whole framebuffer. MoltenVK honours CLEAR and DONT_CARE load
++       * actions and DONT_CARE stores only for such a pass (MVKCommandBuffer:
++       * _isRenderingEntireAttachment compares the render area with the
++       * framebuffer's extent); otherwise it loads and stores the attachments
++       * from the origin to the render area's far corner. */
++      VkExtent2D fb_extent;
++
+       VkClearColorValue clear_color[VULKAN_NUM_ATTACHMENTS];
+       VkClearDepthStencilValue clear_depth_stencil;
+ 
+@@ -6012,6 +6021,9 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+ 
+          ImageHandle last_scanout;
+          ImageHandle reuseable_scanout;
++         /* RewindBox: one scanout image kept per frontend sync index (see
++          * renderer_new_scanout). */
++         ImageHandle scanout_ring[4];
+          /* Analog path intermediates. sig holds the modulated signal at the
+           * CRTC base clock, sep the separated luma/chroma; both are RG16F and
+           * bipolar (composite swings negative and the comb produces negative
+@@ -6103,6 +6115,35 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+ 
+       ih_assign(&self->last_scanout, &self->reuseable_scanout);
+    }
++   /* RewindBox: the frontend's sync index of the frame being recorded, read
++    * in rhi_vulkan_prepare_frame after wait_sync_index. */
++   static unsigned renderer_scanout_index;
++   /* RewindBox: the scanout image of this frame. The image this sync index
++    * held two frames ago is reused when its size, format and usage match
++    * (wait_sync_index has returned: the frontend no longer reads it, and the
++    * frame context's fences cover the core's own use); otherwise a new one
++    * replaces it. Every scanout pass clears the whole image before drawing,
++    * so its contents never carry over. Before: a new VkImage (and, under
++    * MoltenVK, a new MTLTexture of up to 157 MB at 16x) every frame, and a
++    * frontend that lends one image per sync index directly could never do
++    * so. */
++   static void renderer_new_scanout(Renderer *self, const ImageCreateInfo *info)
++   {
++      ImageHandle *slot = &self->scanout_ring[renderer_scanout_index & 3u];
++      if (ih_is_valid(slot))
++      {
++         const ImageCreateInfo *have = image_get_create_info(ih_get(slot));
++         if (have->width == info->width && have->height == info->height &&
++               have->format == info->format && have->usage == info->usage &&
++               have->levels == 1 && have->samples == info->samples)
++         {
++            ih_assign(&self->reuseable_scanout, slot);
++            return;
++         }
++      }
++      ih_move(&self->reuseable_scanout, device_create_image(self->device, info, NULL));
++      ih_assign(slot, &self->reuseable_scanout);
++   }
+    static ImageHandle renderer_scanout_to_texture(Renderer *self);
+    static VkFormat renderer_hdr_scanout_format(Renderer *self);
+    static bool renderer_analog_active(Renderer *self);
+@@ -6663,6 +6704,10 @@ static INLINE void fbcolor_to_rgba32f(float *v, uint32_t color)
+ }
+ 
+ 
++/* RewindBox: core option (defined with the other renderer options below),
++ * read here to size the scaled framebuffer's mip chain. */
++static bool adaptive_smoothing;
++
+ static void renderer_init(Renderer *self,
+       Device *device_,
+       unsigned scaling_,
+@@ -6816,7 +6861,13 @@ static void renderer_init(Renderer *self,
+             VK_IMAGE_TILING_OPTIMAL))
+       self->scaled_fb_format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    info.format = self->scaled_fb_format;
+-   info.levels = trailing_zeroes(self->scaling) + 1;
++   /* RewindBox: levels 1..n serve adaptive smoothing alone
++    * (renderer_mipmap_framebuffer, then the trilinear resolve). Without it
++    * the chain was never written nor read: 170 MiB at 16x (16384x8192 RGBA8
++    * is 512 MiB, its levels a third more), 42 MiB at 8x. It is allocated
++    * when adaptive smoothing is on, and added in place by
++    * renderer_ensure_scaled_mips if the option is turned on later. */
++   info.levels = adaptive_smoothing ? trailing_zeroes(self->scaling) + 1 : 1;
+    info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
+                 VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+@@ -7403,6 +7454,57 @@ static void renderer_copy_vram_to_cpu_synchronous(Renderer *self,
+    }
+ }
+ 
++/* RewindBox: gives the scaled framebuffer its mip chain when adaptive
++ * smoothing needs it and renderer_init left it out. A new image with every
++ * level replaces it; level 0 is copied over (one copy, the first frame only),
++ * and the views are rebuilt. Commands already recorded keep the previous image
++ * and views alive until they have run (deferred destruction). */
++static void renderer_ensure_scaled_mips(Renderer *self)
++{
++   unsigned want = trailing_zeroes(self->scaling) + 1;
++   ImageCreateInfo info;
++   ImageHandle fresh;
++   if ((unsigned)imageview_vec_size(&self->scaled_views) >= want)
++      return;
++   info = *image_get_create_info(ih_get(&self->scaled_framebuffer));
++   info.levels = want;
++   info.initial_layout = VK_IMAGE_LAYOUT_GENERAL;
++   fresh = device_create_image(self->device, &info, NULL);
++   if (!ih_is_valid(&fresh))
++      return;
++   image_set_layout(ih_get(&fresh), Layout_General);
++   renderer_ensure_command_buffer(self);
++   commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&fresh),
++         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
++         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
++         VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
++   commandbuffer_barrier_simple(cbh_get(&self->cmd),
++         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
++         VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
++   {
++      VkOffset3D origin = { 0, 0, 0 };
++      VkExtent3D extent = { info.width, info.height, 1 };
++      commandbuffer_copy_image(cbh_get(&self->cmd), ih_get(&fresh), ih_get(&self->scaled_framebuffer),
++            &origin, &origin, &extent);
++   }
++   commandbuffer_barrier_simple(cbh_get(&self->cmd),
++         VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT,
++         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
++   ih_move(&self->scaled_framebuffer, fresh);
++   imageview_vec_destroy(&self->scaled_views);
++   imageview_vec_init(&self->scaled_views);
++   {
++      ImageViewCreateInfo view_info = *imageview_get_create_info(image_get_view(ih_get(&self->scaled_framebuffer)));
++      unsigned i;
++      for (i = 0; i < want; i++)
++      {
++         view_info.base_level = i;
++         view_info.levels = 1;
++         imageview_vec_push(&self->scaled_views, device_create_image_view(self->device, &view_info));
++      }
++   }
++}
++
+ static void renderer_mipmap_framebuffer(Renderer *self)
+ {
+    unsigned levels;
+@@ -7749,7 +7851,7 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
+ 
+    info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+-   ih_move(&self->reuseable_scanout, device_create_image(self->device, &info, NULL));
++   renderer_new_scanout(self, &info);
+ 
+    render_pass_info_defaults(&rp);
+    rp.color_attachments[0] = image_get_view(ih_get(&self->reuseable_scanout));
+@@ -8399,8 +8501,24 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+       texture_tracker_endFrame(self->tracker);
+    }
+ 
++   /* RewindBox: nothing changed since the last scanout. It is handed over
++    * again only when it is this sync index's own image (or not a ring image,
++    * as the analog path's); otherwise it was drawn for the other index, and
++    * handing it over again would put one image in two frontend slots: a
++    * frontend lending one image per sync index (RewindBox) then copies the
++    * frame (5120x3840 at 16x) and starts counting again. A game at 30 or
++    * 20 fps does that every other frame. The scanout is drawn again, from
++    * the same unchanged state, into this index's image. */
+    if (ih_is_valid(&self->last_scanout))
+-      return self->last_scanout;
++   {
++      unsigned i;
++      bool ring = false;
++      for (i = 0; i < 4; i++)
++         if (self->last_scanout.data == self->scanout_ring[i].data)
++            ring = true;
++      if (!ring || self->last_scanout.data == self->scanout_ring[renderer_scanout_index & 3u].data)
++         return self->last_scanout;
++   }
+ 
+    self->render_state.display_fb_rect = renderer_compute_vram_framebuffer_rect(self);
+    { TTRect *rect = &self->render_state.display_fb_rect;
+@@ -8421,7 +8539,7 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+       info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+       info.usage =
+           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+-      ih_move(&self->reuseable_scanout, device_create_image(self->device, &info, NULL));
++      renderer_new_scanout(self, &info);
+ 
+       { RenderPassInfo rp;
+       render_pass_info_defaults(&rp);
+@@ -8521,7 +8639,10 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+    }
+ 
+    if (self->render_state.adaptive_smoothing && !bpp24 && !ssaa && self->scaling != 1)
++   {
++      renderer_ensure_scaled_mips(self);
+       renderer_mipmap_framebuffer(self);
++   }
+ 
+    renderer_ensure_command_buffer(self);
+ 
+@@ -8544,7 +8665,7 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+ 
+    info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+-   ih_move(&self->reuseable_scanout, device_create_image(self->device, &info, NULL));
++   renderer_new_scanout(self, &info);
+ 
+    render_pass_info_defaults(&rp);
+    rp.color_attachments[0] = image_get_view(ih_get(&self->reuseable_scanout));
+@@ -9930,6 +10051,13 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
+ 
+    info.render_area.offset.x = (int)(rect->x * self->scaling); info.render_area.offset.y = (int)(rect->y * self->scaling);
+    info.render_area.extent.width = rect->width * self->scaling; info.render_area.extent.height = rect->height * self->scaling;
++   /* RewindBox: a pass anchored at VRAM (0,0) gets a framebuffer of its own
++    * extent (see RenderPassInfo.fb_extent): under MoltenVK its clear is then
++    * a Metal clear instead of a load of the whole area plus a clear draw. The
++    * viewport is set to the whole scaled VRAM below, as the default viewport
++    * (the framebuffer's extent) was before. */
++   if (info.render_area.offset.x == 0 && info.render_area.offset.y == 0)
++      info.fb_extent = info.render_area.extent;
+ 
+    /* The primitives in this pass may sample the scaled framebuffer as a texture
+     * (scaled_read: a primitive that textures from previously-rendered content),
+@@ -9948,6 +10076,16 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
+          VK_ACCESS_SHADER_READ_BIT);
+ 
+    commandbuffer_begin_render_pass(cbh_get(&self->cmd), &info, VK_SUBPASS_CONTENTS_INLINE);
++   {
++      VkViewport vp;
++      vp.x = 0.0f;
++      vp.y = 0.0f;
++      vp.width = (float)(FB_WIDTH * self->scaling);
++      vp.height = (float)(FB_HEIGHT * self->scaling);
++      vp.minDepth = 0.0f;
++      vp.maxDepth = 1.0f;
++      commandbuffer_set_viewport(cbh_get(&self->cmd), &vp);
++   }
+    commandbuffer_set_scissor(cbh_get(&self->cmd), &info.render_area);
+    self->queue.default_scissor = info.render_area;
+    commandbuffer_set_texture_view_stock(cbh_get(&self->cmd), 0, 2, image_get_view(ih_get(&self->dither_lut)), StockSampler_NearestWrap);
+@@ -10860,6 +10998,7 @@ static void renderer_fini(Renderer *self)
+    ih_reset(&self->palette_cache);
+    ih_reset(&self->last_scanout);
+    ih_reset(&self->reuseable_scanout);
++   { unsigned i; for (i = 0; i < 4; i++) ih_reset(&self->scanout_ring[i]); }
+    /* Analog path intermediates. These are recreated every frame, so ih_move
+     * drops the previous one and nothing accumulates while running - but this
+     * list is what releases the last set, and it is maintained by hand. */
+@@ -14066,6 +14205,11 @@ static uint32_t *stackalloc_u32_allocate_cleared(struct StackAllocatorU32 *a,
+          self->attachments[self->num_attachments++] = att;
+       }
+ 
++      if (info->fb_extent.width && info->fb_extent.width < self->width)
++         self->width = info->fb_extent.width;
++      if (info->fb_extent.height && info->fb_extent.height < self->height)
++         self->height = info->fb_extent.height;
++
+       { VkFramebufferCreateInfo fb_info = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+       fb_info.renderPass = render_pass_get_render_pass(rp);
+       fb_info.attachmentCount = num_views;
+@@ -14112,6 +14256,8 @@ static uint32_t *stackalloc_u32_allocate_cleared(struct StackAllocatorU32 *a,
+          hasher_u64(&h, info->depth_stencil->cookie_base.cookie);
+ 
+       hasher_u32(&h, info->layer);
++      hasher_u32(&h, info->fb_extent.width);
++      hasher_u32(&h, info->fb_extent.height);
+ 
+       hash = hasher_get(&h);
+ 
+@@ -20713,6 +20859,7 @@ void rhi_vulkan_prepare_frame(void)
+    inside_frame = true;
+    device_flush_frame_nolock(device);
+    vulkan->wait_sync_index(vulkan->handle);
++   renderer_scanout_index = vulkan->get_sync_index(vulkan->handle);
+    ensure_sync_index_resources();
+    device_next_frame_context(device);
+ 
