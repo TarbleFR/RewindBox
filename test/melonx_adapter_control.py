@@ -79,7 +79,9 @@ ORDER = ('adapt_pipeline_warmup_parity', 'adapt_device_short_trim', 'adapt_molte
          'adapt_descriptor_set_trim', 'adapt_queue_global_priority', 'adapt_constraint_release_priority',
          'adapt_array_bind_dedup', 'adapt_descriptor_first_pool', 'adapt_render_wake_batching',
          'adapt_mapped_size_scan', 'adapt_host_constraint_adaptive', 'adapt_guest_wait_attribution',
-         'adapt_bindless_delta_pages', 'adapt_pool_id_occupancy', 'adapt_pool_pages')
+         'adapt_bindless_delta_pages', 'adapt_pool_id_occupancy', 'adapt_pool_pages',
+         'adapt_identical_target_pass', 'adapt_inline_helper_passes', 'adapt_all_titles_pipeline_policies', 'adapt_worker_main_lock_wait', 'adapt_paged_texture_array',
+         'adapt_stage_mask_array_dedup', 'adapt_cb_lowest_free_trim', 'adapt_generic_layout_retention', 'adapt_shader_load_fast_link', 'adapt_page_shared_tracking')
 
 
 def sha(path: Path) -> str:

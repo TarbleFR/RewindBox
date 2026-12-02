@@ -1456,3 +1456,47 @@ la phase 11 mesurera.
   attend le diagnostic par fil de la phase 10.
 
 **30 FPS (et a fortiori 60) constants non démontrés.**
+
+## 16. Phase 13 — campagne AutoResearch multi-axes (2 décembre 2026)
+
+Données : journaux privés de l'IPA 867 (SSBU + Hogwarts Legacy), banc proxy hôte gelé Round-0 (Mesa `llvmpipe` + `VK_LAYER_KHRONOS_validation`, 3 répétitions, verrouillé `chmod 444` et contrôlé par `sha256sum`) et bancs A/B ciblés par axe sur le code de production préparé ; les 22 essais (sur un budget de 25) et 3 pistes réfutées par preuves sont consignés dans le [journal](melonx-phase13-autoresearch.tsv). **Aucune mesure iPhone, aucun push, aucune compilation CI ni IPA dans ce lot.**
+
+### 16.1 Synthèse quantitative (bancs hôtes uniquement)
+
+| Indicateur (code de production préparé, hôte Linux `llvmpipe` + validation Khronos) | Référence (`f32131dc`) | Phase 13 (préparation fraîche) | Variation |
+| --- | --- | --- | --- |
+| `proxy_frame_work_index` (critère mécanique ≤ 82,00 ; bruit 1,19 %) | 100,0000 | **22,3549** | **−77,65 %** |
+| Pilier 1 (`r1_vk_render_pass_desc`) : `pass_resumes` / `pass_begins` / `helper_submits` Clear | 450 / 513 / 153 | **150 / 213 / 0** | **−66,7 % / −58,5 % / −100 %** |
+| Pilier 2 (`r2_pipeline_sched_cache`) : splits SSBU / draw-wait non priorisés / misses worker | 16 / 7 / 20 | **9 / 1 / 0** | **−43,8 % / −85,7 % / −100 %** |
+| Pilier 3 (`r3_cpu_sync_dispatch`) : `extra_array_sends` / `tracking_handles` / `query_us` | 103 125 / 65 280 / 45 306 µs | **9 377 / 16 384 / 38 456 µs** | **−90,9 % / −74,9 % / −15,1 %** |
+| Pilier 4 (`r4_memory_loh_alloc`) : `backend_array_bytes` / `tracking_heap` / `frame_alloc` | 50,43 Mo / 34,39 Mio / 112,0 Mo | **0,86 Mo / 5,76 Mio / 30,8 Mo** | **−98,3 % / −83,3 % / −72,5 %** |
+| Banc A/B `cb-trim` (3 CB `ReturnAndRent`, hors pression, 3 rép.) : `pools_created` / `live_pools` / `elapsed` | 400 / 248 / 165,0 ms | **256 / 156 / 120,4 ms** | **−36,0 % / −37,1 % / −27,0 %** |
+| Banc A/B `set-program` (`IncrementalArrayDescriptors=false`, 3 rép.) : `dirty` / `prog_switch` / `vb_state` | 2 000 / 560,3 ms / 10 000 | **0 / 244,5 ms / 0** | **−100 % / −56,4 % / −100 %** |
+| Banc A/B `helper-blit` (couleur multi-mip + `clearAlpha` + D24S8, 3 rép.) : `helper_submits` / `elapsed` | 45 / 209,3 ms | **0 / 122,8 ms** | **−100 % / −41,3 %** (hash `8DCB945901DDDF4D` exact) |
+| Banc A/B `shader-load` (600 shaders SPIR-V via `ThreadedRenderer` + `ProgramQueue`, 3 rép.) | 217,97 ms | **107,97 ms** | **−50,5 %** (600/600 liés, `vk_val = 0`) |
+
+### 16.2 Les 10 adaptateurs atomiques intégrés (sources prêtes, non compilées sur macOS CI)
+
+1. **`adapt_identical_target_pass`** (axes 1, 3, 5, 6) : `FramebufferParams.MatchesIdenticalTargets` (couleur+profondeur et MRT sans vues dupliquées), suppression de la garde morte `_activeQueries.Count == 0` dans `PipelineFull.CanKeepIdenticalColorPass` (la requête `SamplesPassed` de `Counters` est toujours active), ajout de la garde `FeedbackLoopHazards` pour MoltenVK.
+2. **`adapt_inline_helper_passes`** (axes 1, 3, 5, 6) : `HelperShader.Clear` (masques partiels couleur et depth/stencil) et `HelperShader.Blit` enregistrés directement sur le `CommandBufferScoped` principal avec pause/reprise des `_activeQueries` (sémantique identique à `SubmitCommands`), barrières 3D-sûres (`DefaultAccessMask`/`AllCommandsBit`) et repli inchangé hors fil principal ou sous rendu conditionnel.
+3. **`adapt_all_titles_pipeline_policies`** (axes 1, 5, 6, 7) : promotion de `ExtendedDynamicState` et `DrawWaitPriority` à tous les titres par défaut dans `Library.cs` (opt-outs JSON `"extendedDynamicState": false` et `"drawWaitPriority": false` conservés).
+4. **`adapt_worker_main_lock_wait`** (axes 1, 5, 6, 7) : attente bornée à 150 ms des workers d'arrière-plan sur le verrou du cache principal (`MainLookupLockWait.WaitWorker`), avec abandon immédiat (`0,07 ms` / `0,43 ms`) si un checkpoint/partage/chargement ou un draw-wait (`ActiveDrawWaits > 0`) est actif ; compteurs worker exposés dans `Summary()`.
+5. **`adapt_paged_texture_array`** (axes 1, 4, 5, 10) : pagination par pages SOH de 1 024 éléments des `TextureArray` incrémentaux (`> 4 096`), page factice partagée 24 Kio, saut O(1) des pages vides, `WriteRuns` découpé par page, et `AddReferences` sans matérialisation sur hit cache (`GetDescriptorSets`). Pire cas dispersé post-`ResolveValues` : ratio `1,0006` ; fuite inventaire : `0`.
+6. **`adapt_stage_mask_array_dedup`** (axes 1, 2, 3, 10) : masque de bits de stages par slot dans `ExtraArrayBindingTable` (reset sur `null`), accumulation `PipelineStageFlags` dans `DescriptorSetUpdater` filtrée par `_program.IsCompute` pour interdire `ComputeShaderBit` dans un render pass graphics.
+7. **`adapt_cb_lowest_free_trim`** (axes 1, 3, 4, 5) : parcours lowest-free (`cursor = 0`) dans `CommandBufferPool.Rent()`, et hors pression mémoire, poursuite de la décroissance `_slotPeak` sans fragmenter les pools `MaxSets=8` des layouts actifs (libération immédiate des layouts inactifs et réclamation dès la 1re visite sous pression : `33` sets sur test adversarial).
+8. **`adapt_generic_layout_retention`** (axes 1, 2, 3, 5, 6, 10) : levée de la restriction Hogwarts-only sur `SameBindings` (`DescriptorSetUpdater.SetProgram`), `BindExtraSets` et le skip `SignalStateChange` dans `PipelineBase.SetVertexBuffers`, plus `RenderPassCacheKey.Equals` sans LINQ.
+9. **`adapt_shader_load_fast_link`** (axes 7, 9, 5) : 2 à 4 workers `Normal` pour `_shaderQueue` (SPIR-V `vkCreateShaderModule` pur ; `_pipelineQueue` Metal PSO inchangé), lecture sans verrou de `_publishedLinkStatus` dans `ThreadedProgram.CheckProgramLink`, `PeekLinkStatus()` dans `ParallelDiskCacheLoader.CheckCompilation`, `ProgramQueue.MaxConcurrentCompilations = 32` et fenêtre Vulkan bornée à 16–32.
+10. **`adapt_page_shared_tracking`** (axes 2, 4, 6, 8, 10) : partage d'un `RegionHandle` par page hôte 16 Kio dans `MultiRegionHandle` avec support aligné `unmap`/`remap` partiel (hôte + reprotection guest), revérification dirty non-volatile dans la même séquence, `RegisterAction` hors `TrackingLock` avant `Dispose` de l'ancien handle, compactage `RegionHandle` (retrait `_regions`/`_guestRegions` morts, 2 slots inline, `_preActionLock` paresseux, `_regionScratch`), `VirtualRegion` / `RegionHandleSnapshot` single-handle inline, et retrait du `ReaderWriterLockSlim` redondant sous `TrackingLock`.
+
+### 16.3 Essais rejetés, pistes réfutées et vérifications indépendantes
+
+- **Rejetés (4 essais)** : E01 (H1a avant correction `_activeQueries`), E11 (vol inter-CB / `vkResetDescriptorPool`, 0 % sur banc), E14 (`_dsCache` plat paresseux, −0,45 Mo dans le bruit), E16 (`ExtraArrayBindingTable` struct[32], dans le bruit).
+- **Réfutés par preuve avant implémentation** : H2b (quad clear in-pass fausserait `SamplesPassed`), H3 (678/683 fins de passe SSBU coïncident avec de vrais `DispatchCompute`), H12 (skip `ExternalFlush` sur fautes mprotect non précises risque la corruption d'octets GPU adjacents), relâchement de `BufferModifiedRangeList.Lock` pendant `WaitSync` (laisserait `GPU.MainThread` écraser les données GPU avant la lecture retour).
+- **Vérifications indépendantes** :
+  - **Relecture de code indépendante à contexte frais** sur le diff complet (23 fichiers, arène JIT intacte) : 7 défauts bloquants (`B1`–`B7`) + 1 fenêtre de protection résiduelle sur `B3` identifiés, tous corrigés et re-validés.
+  - **Suite adversariale (5 volets)** : pagination `TextureArray` aux bornes + ratio post-`ResolveValues` `1,0006` + `allocB1 = 0`, stress concurrent 15 000 écritures + split/merge + unmap/remap partiel 16 Kio + reprotect guest, doublons MRT rejetés + `Clear` depth→color bit-exact, bornes `WaitWorker` (`0,43 ms` / `151,1 ms`), blit 3D sans erreur de barrière, `relFirstPressure = 33`.
+  - **Graines hors échantillon** (`12430`, `99999`) : `0` erreur de validation Vulkan, `0 / 40 000` erreur oracle, hashes pixel (`2241550B9CC564DE`) et descripteurs (`3EE5F0D83BF791F0`) identiques.
+  - **Contrat & reproductibilité** : deux préparations fraîches depuis `13700519` strictement identiques octet pour octet ; `test/melonx_dma_core_contract_test.py` = **572 contrôles PASS** (`331` entrées, `254` membres, `166` changements de production) ; `test/melonx_adapter_control_order_test.py` = **194 appels PASS** ; compilation `.NET 10 Release` réussie sur les 6 assemblages moteur (`Vulkan`, `Gpu`, `GAL`, `Memory`, `Common`, `Shader`) ; `Ryujinx.Library` non compilé sur l'hôte Linux faute de paquet local `Ryujinx.LibHac` (à vérifier par CI macOS `build-smoke`).
+
+**Limites explicites : les gains ci-dessus sont exclusivement mesurés sur bancs proxy hôtes (`llvmpipe` x86_64) ; ni les 60 FPS soutenus, ni les W / l'état thermique, ni `phys_footprint` sur iPhone 16 Pro Max (A18 Pro, MoltenVK/Metal) ne sont démontrés avant compilation CI `build-smoke` et essai A/B physique.**
+
