@@ -1,0 +1,154 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 8abf837..fbb3ee5 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -6159,6 +6159,12 @@ static void txr_out(int i, int press) {   // caller holds g_smu: entry i goes, r
+     int l = --g_txr_n; g_txr_t[i] = g_txr_t[l]; memmove(&g_txr[i], &g_txr[l], sizeof g_txr[i]); g_txr_t[l] = nil;   // memmove: the key's padding is hashed and compared as bytes
+ }
+ static void txr_let_go(void) { while (g_txr_n) txr_out(g_txr_n - 1, 1); }   // caller holds g_smu: memory pressure
++#include "rb_txr_policy.h"
++static int g_rb_txr_policy_opt = -1;
++static int rb_txr_policy_on(void) {
++    if (g_rb_txr_policy_opt < 0) { const char *e = getenv("S2A_RB_TXR_POLICY"); g_rb_txr_policy_opt = !(e && !strcmp(e, "0")); }
++    return g_rb_txr_policy_opt;
++}
+ // Run at the existing budget maintenance boundary, even if the game never
+ // inserts another reusable texture. Keep the newest entries within the cap.
+ // txr_out retains the original fence, serial invalidation and deferred release.
+@@ -6170,12 +6176,16 @@ static void rb_txr_budget_tend(void) {
+     // drain. Do not proactively evict on ordinary room-estimate oscillations.
+     uint64_t cap = txr_bytes_cap(), before = g_txr_bytes;
+     unsigned dropped = 0;
++    const int pol = rb_txr_policy_on();
+     while (g_txr_n && g_txr_bytes > cap &&
+            (atomic_load_explicit(&rb_gov_plan,memory_order_acquire) & 3u) != RB_GOV_NORMAL) {
+-        int oldest = 0;
+-        for (int i = 1; i < g_txr_n; i++)
+-            if (g_txr[i].tick < g_txr[oldest].tick) oldest = i;
+-        txr_out(oldest, 1);
++        int victim = 0;
++        uint64_t best = rb_txr_evict_rank(pol, g_txr_tick, g_txr[0].tick, g_txr[0].bytes, (g_txr[0].use & MTLTextureUsageRenderTarget) != 0);
++        for (int i = 1; i < g_txr_n; i++) {
++            uint64_t r = rb_txr_evict_rank(pol, g_txr_tick, g_txr[i].tick, g_txr[i].bytes, (g_txr[i].use & MTLTextureUsageRenderTarget) != 0);
++            if (r > best) { best = r; victim = i; }
++        }
++        txr_out(victim, 1);
+         dropped++;
+     }
+     uint64_t after = g_txr_bytes;
+@@ -6193,11 +6203,21 @@ static int txr_keep(id o, const alias_key *k, const uint64_t *ser, int nser) {
+     if (!txr_on() || !txr_fits(o)) return 0;
+     if (txr_press()) return 0;   // review: txr_press
+     id<MTLTexture> t = o; uint64_t b = t.allocatedSize; if (b > txr_bytes_cap()) return 0;   // RewindBox (patch 0086): txr_bytes_cap
+-    for (int i = 0; i < g_txr_n; i++) if (g_txr_t[i] == t) { alias_dead_add(ser, nser); g_txr[i].fence = MAX(g_txr[i].fence, g_fence + 2); return 1; }   // one object under two keys: kept once
++    const int pol = rb_txr_policy_on();
++    const uint64_t rfence = rb_txr_release_fence(pol, on_sub_thread(), g_fence);
++    for (int i = 0; i < g_txr_n; i++) if (g_txr_t[i] == t) { alias_dead_add(ser, nser); g_txr[i].fence = MAX(g_txr[i].fence, rfence); return 1; }   // one object under two keys: kept once
+     if (rb_txr_small_on()) { uint64_t f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed); for (int i = g_txr_n - 1; i >= 0; i--) if (f - g_txr[i].frame > txr_idle_frames()) txr_out(i, 0); }   // RewindBox (patch 0086): idle ones go first
+-    while (g_txr_n == TXR_MAX || (g_txr_n && g_txr_bytes + b > txr_bytes_cap())) { int x = 0; for (int i = 1; i < g_txr_n; i++) if (g_txr[i].tick < g_txr[x].tick) x = i; txr_out(x, 0); }   // the oldest first; RewindBox (patch 0086): txr_bytes_cap
++    while (g_txr_n == TXR_MAX || (g_txr_n && g_txr_bytes + b > txr_bytes_cap())) {
++        int x = 0;
++        uint64_t best = rb_txr_evict_rank(pol, g_txr_tick, g_txr[0].tick, g_txr[0].bytes, (g_txr[0].use & MTLTextureUsageRenderTarget) != 0);
++        for (int i = 1; i < g_txr_n; i++) {
++            uint64_t r = rb_txr_evict_rank(pol, g_txr_tick, g_txr[i].tick, g_txr[i].bytes, (g_txr[i].use & MTLTextureUsageRenderTarget) != 0);
++            if (r > best) { best = r; x = i; }
++        }
++        txr_out(x, 0);
++    }   // RewindBox (patch 0086/0716)
+     int i = g_txr_n++; txr_ent *e = &g_txr[i]; g_txr_t[i] = t;
+-    memcpy(&e->k, k, sizeof e->k); e->fence = g_fence + 2; e->tick = ++g_txr_tick; e->frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed); e->bytes = b;   // fence: one submission past the one being encoded (g_fence read off the submit thread may lag by one)
++    memcpy(&e->k, k, sizeof e->k); e->fence = rfence; e->tick = ++g_txr_tick; e->frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed); e->bytes = b;   // RewindBox (patch 0716): exact g_fence+1 on submit thread, g_fence+2 off-thread
+     e->tt = (uint32_t)t.textureType; e->pf = (uint32_t)t.pixelFormat; e->w = (uint32_t)t.width; e->h = (uint32_t)t.height; e->z = (uint32_t)t.depth; e->nl = (uint32_t)t.mipmapLevelCount; e->na = (uint32_t)t.arrayLength; e->use = (uint32_t)t.usage;
+     e->nser = 0; e->ser_ovf = (uint8_t)(nser > TXR_SERS); for (int j = 0; j < nser && j < TXR_SERS; j++) e->ser[e->nser++] = ser[j];
+     g_txr_bytes += b; g_txr_kept++;
+@@ -6207,13 +6227,22 @@ static id<MTLTexture> txr_take(const alias_key *k, MTLTextureDescriptor *d, uint
+     if (!txr_on() || !on_sub_thread()) return nil;
+     pthread_mutex_lock(&g_smu);
+     if (g_txr_n) txr_press();   // review: txr_press
+-    uint64_t done = g_done; int at = -1, same = 0;   // g_done read without the lock as elsewhere: a stale value only refuses more
++    const int pol = rb_txr_policy_on();
++    uint64_t done = g_done, at_rank = 0; int at = -1, same = 0, at_ex = 0;   // g_done read without the lock as elsewhere: a stale value only refuses more
+     for (int i = 0; i < g_txr_n && !same; i++) { const txr_ent *e = &g_txr[i];
+         if (e->fence > done || e->tt != (uint32_t)d.textureType || e->pf != (uint32_t)d.pixelFormat || e->w != (uint32_t)d.width || e->h != (uint32_t)d.height || e->z != (uint32_t)d.depth
+             || e->nl != (uint32_t)d.mipmapLevelCount || e->na != (uint32_t)d.arrayLength || d.sampleCount != 1 || d.storageMode != MTLStorageModePrivate || (e->use & (uint32_t)d.usage) != (uint32_t)d.usage) continue;
+         int s = !memcmp(&e->k, k, sizeof *k);
+-        if (!s && (at >= 0 || pool_pin_held((__bridge void *)g_txr_t[i]))) continue;   // another storage: the first one no pool table entry names
+-        at = i; same = s; }
++        if (!s) {
++            int ex = (e->use == (uint32_t)d.usage);
++            uint64_t rk = rb_txr_evict_rank(pol, g_txr_tick, e->tick, e->bytes, (e->use & MTLTextureUsageRenderTarget) != 0);
++            if (at >= 0 && !rb_txr_take_better(pol, ex, rk, at_ex, at_rank)) continue;
++            if (pool_pin_held((__bridge void *)g_txr_t[i])) continue;   // another storage: skip entries named by a pool table entry
++            at = i; at_ex = ex; at_rank = rk;
++        } else {
++            at = i; same = 1;
++        }
++    }
+     id<MTLTexture> t = nil;
+     if (at >= 0) {
+         txr_ent *e = &g_txr[at]; t = g_txr_t[at];
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 3c16286..55dadb9 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -266,6 +266,7 @@ int nvn_be_shutdown_session(void) {
+     free(g_pools); g_pools = NULL; g_npool = g_cap = g_pool_res_n = 0;
+     g_rb_lazy_pool_opt = -1; g_rb_pool_lazy_def = g_rb_pool_lazy_mat = g_rb_pool_lazy_bytes = 0;
+     g_rb_alloc_trim_opt = -1; g_rb_alloc_steady = g_rb_alloc_trim_floor = g_rb_alloc_trims = 0;
++    g_rb_txr_policy_opt = -1;
+     free(g_pidx); g_pidx = NULL; g_pidx_cap = g_pidx_ok = 0; g_plast = -1;
+     g_rb_pidx_edit = g_rb_pidx_unique = 0; g_rb_pidx_streak = 0;
+     atomic_fetch_add(&g_pool_gen, 1); atomic_fetch_add(&g_reg_gen, 1); atomic_fetch_add(&g_ser_gen, 1);
+diff --git a/graphics/nvn/gfx/nvn/rb_txr_policy.h b/graphics/nvn/gfx/nvn/rb_txr_policy.h
+new file mode 100644
+index 0000000..8a8964a
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_txr_policy.h
+@@ -0,0 +1,47 @@
++// RewindBox (patch 0716): improved shared-texture reuse policy (nvn_mtl.m txr_keep / txr_take).
++//   host.log (Zelda TOTK S2E, IPA 867 / S2Arm 0709, frames 901-1200): txr reuse kept 537 resized/taken-over
++//   shared textures, reused only 23 (4.3%), and evicted 452 while 1,389 new shared textures were created
++//   (1,975 MB added to g_res). Two causes in txr_keep:
++//   1) e->fence = g_fence + 2 even when on_sub_thread() (where g_fence is exact, so the submission being encoded
++//      has fence g_fence + 1): transient render targets returning after 1 finished submission were rejected.
++//   2) Strictly oldest-tick eviction allowed large cold non-RT textures to evict recurring hot render targets.
++//   S2A_RB_TXR_POLICY=0 restores exact 0709 behavior (g_fence + 2 and pure oldest-tick eviction).
++#pragma once
++#include <stdint.h>
++
++#define RB_TXR_POLICY_H 1
++
++static inline uint64_t rb_txr_release_fence(int enabled, int on_sub_thread, uint64_t cur_fence) {
++    return cur_fence + ((enabled && on_sub_thread) ? 1ull : 2ull);
++}
++
++static inline int rb_txr_reuse_ready(int on_sub_thread, uint64_t done, uint64_t release_fence,
++                                     int is_hot_shape, int same_key) {
++    const uint64_t wait_fence = rb_txr_release_fence(1, on_sub_thread, release_fence);
++    if (done < wait_fence) return 0;
++    return (same_key || is_hot_shape) ? 1 : 0;
++}
++
++// Eviction priority: higher score = evict sooner. Protects recurring render-target shapes within a 64-tick window
++// against eviction by cold large (> 4 MiB) non-RT textures, while still respecting age beyond the window.
++static inline uint64_t rb_txr_evict_rank(int enabled, uint64_t cur_tick, uint64_t entry_tick,
++                                         uint64_t entry_bytes, int is_rt) {
++    uint64_t age = (cur_tick >= entry_tick) ? (cur_tick - entry_tick) : 0;
++    if (!enabled) return age;
++    uint64_t bonus = 0;
++    if (!is_rt && entry_bytes > (4ull << 20)) bonus = 64ull;
++    else if (!is_rt) bonus = 16ull;
++    return age + bonus;
++}
++
++// Cross-storage reuse candidate comparison in txr_take:
++// Prefer an exact usage match (avoiding stealing an RT-capable texture for a read-only texture),
++// then prefer the highest eviction rank (coldest / oldest entry, preserving younger entries for same-key hits).
++// S2A_RB_TXR_POLICY=0 (enabled=0) returns 0 to preserve exact 0709 first-match selection.
++static inline int rb_txr_take_better(int enabled, int cand_exact_usage, uint64_t cand_rank,
++                                     int cur_exact_usage, uint64_t cur_rank) {
++    if (!enabled) return 0;
++    if (cand_exact_usage != cur_exact_usage) return cand_exact_usage > cur_exact_usage;
++    return cand_rank > cur_rank;
++}
++

@@ -1,0 +1,259 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index fbb3ee5..2e5ce74 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -776,14 +776,70 @@ static void res_check(id r, const char *what, int reg) {
+ static int rb_mem_low(void);
+ static void res_commit_(int force);
+ static void res_commit(void) { res_commit_(0); }
+-static void res_commit_(int force) {   // RewindBox (patch 0072): force = removals too, whatever their age (session end)
++#include "rb_up_residency.h"
++static id<MTLResidencySet> g_rb_up_res;
++static NSMutableSet *g_rb_up_res_objects;
++static pthread_mutex_t g_rb_up_res_mu = PTHREAD_MUTEX_INITIALIZER;
++static int g_rb_up_res_dirty, g_rb_up_res_opt = -1;
++static int rb_up_res_on(void) {
++    if (g_rb_up_res_opt < 0) { const char *e = getenv("S2A_RB_UP_RES_SET"); g_rb_up_res_opt = !(e && !strcmp(e, "0")); }
++    return g_rb_up_res_opt && !g_m3 && g_rb_up_res != nil;
++}
++static void rb_up_res_add(id<MTLResource> r) {
++    if (!r || !g_rb_up_res) return;
++    pthread_mutex_lock(&g_rb_up_res_mu);
++    if (!g_rb_up_res_objects) g_rb_up_res_objects = [NSMutableSet set];
++    if (![g_rb_up_res_objects containsObject:r]) {
++        [g_rb_up_res addAllocation:(id<MTLAllocation>)r];
++        [g_rb_up_res_objects addObject:r];
++        g_rb_up_res_dirty = 1;
++    }
++    pthread_mutex_unlock(&g_rb_up_res_mu);
++}
++static void rb_up_res_remove(id<MTLResource> r) {
++    if (!r || !g_rb_up_res) return;
++    pthread_mutex_lock(&g_rb_up_res_mu);
++    if (g_rb_up_res_objects && [g_rb_up_res_objects containsObject:r]) {
++        [g_rb_up_res removeAllocation:(id<MTLAllocation>)r];
++        [g_rb_up_res_objects removeObject:r];
++        g_rb_up_res_dirty = 1;
++    }
++    pthread_mutex_unlock(&g_rb_up_res_mu);
++}
++static void rb_up_res_commit(void) {
++    if (!g_rb_up_res) return;
++    pthread_mutex_lock(&g_rb_up_res_mu);
++    if (g_rb_up_res_dirty) { @autoreleasepool { [g_rb_up_res commit]; } g_rb_up_res_dirty = 0; }
++    pthread_mutex_unlock(&g_rb_up_res_mu);
++}
++static void rb_up_res_commit_if_empty(void) {
++    if (!g_rb_up_res) return;
++    pthread_mutex_lock(&g_rb_up_res_mu);
++    uint64_t live = g_rb_up_res_objects ? (uint64_t)g_rb_up_res_objects.count : 0ull;
++    if (rb_up_res_should_drain_commit(1, g_rb_up_res_dirty, live)) {
++        @autoreleasepool { [g_rb_up_res commit]; }
++        g_rb_up_res_dirty = 0;
++    }
++    pthread_mutex_unlock(&g_rb_up_res_mu);
++}
++static void rb_up_res_session_reset(void) {
++    pthread_mutex_lock(&g_rb_up_res_mu);
++    if (g_rb_up_res && g_rb_up_res_objects.count) {
++        for (id r in g_rb_up_res_objects) [g_rb_up_res removeAllocation:(id<MTLAllocation>)r];
++        [g_rb_up_res_objects removeAllObjects];
++        @autoreleasepool { [g_rb_up_res commit]; }
++    }
++    g_rb_up_res_dirty = 0; g_rb_up_res_opt = -1;
++    pthread_mutex_unlock(&g_rb_up_res_mu);
++}
++static void res_commit_(int force) {   // RewindBox (patch 0072/0717): force = removals too, whatever their age (session end)
+     pthread_mutex_lock(&g_res_mu);
+     // RewindBox (patch 0022): the commit in its own pool. It applies the removals of retired staging; on the submit thread, outside a local pool, what it
+     //   autoreleases stayed alive until the submission ended (IPA 741: ~1.3 GB of retired staging, see rb_up_pieces)
+-    // RewindBox (patch 0072 / 0420): only removals, under 32 MB, within 4 frames while memory is not low: defer to coalesce kernel residency commits
++    // RewindBox (patch 0072 / 0420 / 0717): only removals, under cap, within frame window while memory is not low: defer to coalesce kernel residency commits
+     uint64_t rb_cur_f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed) + 1;
+-    if (g_res_dirty && !force && !g_rb_res_add && !rb_mem_low() && g_rb_res_rm_bytes < (32ull << 20) &&
+-        g_rb_res_rm_frame && rb_cur_f >= g_rb_res_rm_frame && rb_cur_f - g_rb_res_rm_frame < 4 && rb_res_once_on()) g_rb_res_putoff++;
++    uint64_t rb_age = (g_rb_res_rm_frame && rb_cur_f >= g_rb_res_rm_frame) ? (rb_cur_f - g_rb_res_rm_frame) : 999ull;
++    if (g_res_dirty && rb_res_once_on() && rb_res_commit_skip(rb_up_res_on(), force, g_rb_res_add, rb_mem_low(), g_rb_res_rm_bytes, rb_age)) g_rb_res_putoff++;
+     else if (g_res_dirty) { uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); @autoreleasepool { [g_res commit]; } g_res_dirty = 0; g_rs_commits++; uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; g_rs_commit_ns += dt;
+         t_rb_res_ns += dt; if (g_rb_res_add) g_rb_res_c_add++; else g_rb_res_c_rm++; g_rb_res_add = 0; g_rb_res_rm_bytes = 0; g_rb_res_rm_frame = 0; }   // RewindBox (patch 0072)
+     pthread_mutex_unlock(&g_res_mu);
+@@ -1103,6 +1159,9 @@ void mtl_init(void) {
+         g_q4 = [g_dev newMTL4CommandQueueWithDescriptor:q4d error:&re];
+         if (!g_q4) MDIE("failed to create the MTL4CommandQueue");
+         [g_q4 addResidencySet:g_res];
++        { MTLResidencySetDescriptor *urd = [MTLResidencySetDescriptor new]; urd.initialCapacity = RB_UP_RES_INIT_CAP;
++          g_rb_up_res = [g_dev newResidencySetWithDescriptor:urd error:&re];
++          if (g_rb_up_res) [g_q4 addResidencySet:g_rb_up_res]; }   // RewindBox (patch 0717)
+         const char *rb_pq_env = getenv("S2A_RB_PRESENT_QUEUE");
+         // RewindBox (patch 0418): dedicated present queue is opt-in only (S2A_RB_PRESENT_QUEUE=1).
+         // Keeping presentation and MetalFX frame interpolation on g_q4 avoids cross-queue GPU
+@@ -7262,6 +7321,7 @@ static NSMutableArray *g_up_texs;   // Target textures in the batch: before the
+ static id<MTLBuffer> g_up_block;
+ static size_t g_up_block_off, g_up_block_size;
+ static NSMutableArray *g_up_keep;
++static NSMutableArray *g_rb_up_keep_res;   // RewindBox (patch 0717): ephemeral one-shot upload buffers resident in g_rb_up_res
+ // Bytes of staging held in g_up_keep for the open batch. Kept staging is retired only after the batch's flush commits, and a batch stays open while a submission is open (uploads flush with the
+ // submission), so one submission that uploads a lot piled up blocks without bound: a frame replay re-uploading every texture held 2729 blocks, 116 GB, and locked ~110 GB of the 128 GB machine.
+ // up_begin flushes the batch once it holds UP_KEEP_CAP: between two texture uploads, where every recorded copy is complete; the upload commits before the open submission, so order is kept
+@@ -7272,6 +7332,11 @@ enum { RB_CPU_UPLOAD_BLOCK = 256 * 1024, RB_CPU_UPLOAD_BATCH = 2 * 1024 * 1024 }
+ static id<MTLBuffer> g_cpu_upload_block;
+ static NSUInteger g_cpu_upload_next;
+ static void up_keep_add(id<MTLBuffer> b) { if (!g_up_keep) g_up_keep = [NSMutableArray array]; [g_up_keep addObject:b]; g_up_keep_bytes += b.length; }
++static void up_keep_add_upres(id<MTLBuffer> b) { if (!g_rb_up_keep_res) g_rb_up_keep_res = [NSMutableArray array]; [g_rb_up_keep_res addObject:b]; g_up_keep_bytes += b.length; }
++static void rb_up_keep_staging(id<MTLBuffer> b) {
++    if (rb_up_res_route(1, rb_up_res_on())) { rb_up_res_add(b); up_keep_add_upres(b); }
++    else { res_add(b); up_keep_add(b); }
++}
+ 
+ 
+ // The upload command buffer was discarded by the system (dropped along during GPU error recovery; the first frame on entering Travincal drops one every run): the objects of this batch of textures are built and the timestamps updated, but the content was never written in,
+@@ -7356,6 +7421,7 @@ static void up_flush_cause(unsigned reason) {
+     // This batch's staging is read only by this upload command buffer: retire it when the upload completes. defer_obj_release waits for the next replay submission's fence, which an
+     // open submission does not reach until it ends, so batches flushed at UP_KEEP_CAP inside one submission still kept every block (a frame replay grew past 37 GB)
+     NSMutableArray *kept = g_up_keep.count ? [g_up_keep mutableCopy] : [NSMutableArray array];
++    NSMutableArray *kept_up = g_rb_up_keep_res.count ? [g_rb_up_keep_res mutableCopy] : nil;   // RewindBox (patch 0717)
+     if (g_up_block && g_up_block != g_up_slot_blk[slot]) [kept addObject:g_up_block];   // the slot's own block stays (UP_SLOT_BLOCK)
+     id o = fb_new();
+     atomic_fetch_add(&g_up_pending, 1);
+@@ -7389,7 +7455,7 @@ static void up_flush_cause(unsigned reason) {
+             ++g_upload_gpu_unavailable;
+         }
+         os_unfair_lock_unlock(&g_upload_timing_lock);
+-        @autoreleasepool { for (id k in kept) res_remove((id<MTLResource>)k); [kept removeAllObjects]; }
++        @autoreleasepool { for (id k in kept) res_remove((id<MTLResource>)k); [kept removeAllObjects]; NSUInteger nu = kept_up.count; for (id k in kept_up) rb_up_res_remove((id<MTLResource>)k); [kept_up removeAllObjects]; if (nu) rb_up_res_commit_if_empty(); }
+         if (ringSlot>=0) {
+             atomic_fetch_add_explicit(&rb_stage_completions,1,memory_order_relaxed);
+             atomic_store_explicit(&rb_stage_busy[ringSlot],0,memory_order_release);
+@@ -7399,13 +7465,14 @@ static void up_flush_cause(unsigned reason) {
+         atomic_fetch_sub(&g_up_pending, 1);
+         up_wake();
+     });
++    rb_up_res_commit();
+     res_commit();
+     if (g_m3) rec_commit_m3(cb, o, nil, 0, 0);
+     else { [cb endCommandBuffer]; rec_commit_upload(cb, o); }
+     g_up_cb = nil; g_up_block = nil; g_up_block_off = g_up_block_size = 0;   // the block and the kept staging are retired by the upload's completion above
+     g_cpu_upload_block = nil;
+     g_cpu_upload_next = 0;
+-    [g_up_keep removeAllObjects]; g_up_keep_bytes = 0;
++    [g_up_keep removeAllObjects]; [g_rb_up_keep_res removeAllObjects]; g_up_keep_bytes = 0;
+     up_diag();
+     g_nup_blits = 0; g_nup_decs = 0;
+     [g_up_texs removeAllObjects];
+@@ -8866,7 +8933,8 @@ static id<MTLBuffer> up_tex_src(uint64_t addr, uint64_t len, uint64_t *off) {
+     uintptr_t pg = (uintptr_t)getpagesize(), a = (uintptr_t)addr & ~(pg - 1), b = ((uintptr_t)addr + len + pg - 1) & ~(pg - 1), ha = host + (a - base);
+     id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)ha length:b - a options:MTLResourceStorageModeShared deallocator:nil];
+     if (!buf) return nil;
+-    res_add(buf); up_keep_add(buf); *off = (uint64_t)addr - a;
++    rb_up_keep_staging(buf);
++    *off = (uint64_t)addr - a;
+     g_up_src_n++; g_up_src_bytes += b - a;
+     return buf;
+ }
+@@ -9166,7 +9234,7 @@ static id<MTLBuffer> rb_up_staging_at(size_t n,size_t *offset) {
+     if (g_up_cb && g_up_keep_bytes + n > RB_UP_INFLIGHT) { up_flush_cause(UP_CAPACITY); rec_drain(); up_wait_zero(&g_up_pending); }   // RewindBox (patch 0021)
+     up_begin();   // flushes the batch once it holds UP_KEEP_CAP: between two pieces, whose copies are recorded whole
+     id<MTLBuffer> b = [g_dev newBufferWithLength:n ? n : 16 options:MTLResourceStorageModeShared];
+-    if (b) { res_add(b); up_keep_add(b); }
++    if (b) rb_up_keep_staging(b);
+     return b;
+ }
+ // The CPU path of pkg_upload_ in pieces: the same deswizzles and conversions as its single buffer, layer by layer and level by level.
+@@ -9425,7 +9493,7 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
+         if (!g_cpu_upload_block || start + total > g_cpu_upload_block.length) {
+             g_cpu_upload_block = [g_dev newBufferWithLength:RB_CPU_UPLOAD_BLOCK options:MTLResourceStorageModeShared];
+             start = 0;
+-            if (g_cpu_upload_block) { res_add(g_cpu_upload_block); up_keep_add(g_cpu_upload_block); }
++            if (g_cpu_upload_block) rb_up_keep_staging(g_cpu_upload_block);
+         }
+         stg = g_cpu_upload_block;
+         if (stg) g_cpu_upload_next = start + total;
+@@ -9471,7 +9539,7 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
+         }
+         return mt;
+     }
+-    if (!pooled && !fromRing) { res_add(stg); up_keep_add(stg); }
++    if (!pooled && !fromRing) rb_up_keep_staging(stg);
+     int first_blit = g_nup_blits;
+     BOOL complete = YES;
+     size_t off = start;
+@@ -10721,6 +10789,10 @@ static void rb_rect_staging_cancel(id<MTLBuffer> stg, BOOL fromRing, int previou
+         g_up_keep_bytes -= stg.length;
+         res_remove(stg);
+         [g_up_keep removeLastObject];
++    } else if (g_rb_up_keep_res.lastObject == stg && g_up_keep_bytes >= stg.length) {
++        g_up_keep_bytes -= stg.length;
++        rb_up_res_remove(stg);
++        [g_rb_up_keep_res removeLastObject];
+     }
+ }
+ static int pkg_upload_rects_body(const tex_t *t, id<MTLTexture> mt, const rect_list *L) {   // 0 = done
+@@ -10786,7 +10858,7 @@ static int pkg_upload_rects_body(const tex_t *t, id<MTLTexture> mt, const rect_l
+             if (!stg) stg = [g_dev newBufferWithLength:total_stg options:MTLResourceStorageModeShared];
+             if (!stg && tiled) goto whole_level;
+             if (!stg) { free(rb); return 1; }
+-            if (!fromRing) { res_add(stg); up_keep_add(stg); }
++            if (!fromRing) rb_up_keep_staging(stg);
+             const uint8_t *src = rb ? rb : t->mem;
+             uint8_t *dst = (uint8_t *)stg.contents + start;
+             size_t pos = 0; uint64_t added_bytes = 0;
+@@ -10843,7 +10915,7 @@ whole_level:
+         BOOL fromRing=stg!=nil;
+         if (!stg) stg=[g_dev newBufferWithLength:pitch * rows * z options:MTLResourceStorageModeShared];
+         if (!stg) { g_nup_blits = saved_blits; g_bp_up_bytes = saved_bytes; free(rb); return 1; }
+-        if (!fromRing) { res_add(stg); up_keep_add(stg); }
++        if (!fromRing) rb_up_keep_staging(stg);
+         if (nvn_deswizzle(&t->d, q->level, q->layer, rb ? rb : t->mem, (uint8_t *)stg.contents+start, pitch)) { RED_ONCE(98, "partial re-upload: deswizzle failed format %#x target %d", t->d.format, t->d.target); g_nup_blits = saved_blits; g_bp_up_bytes = saved_bytes; free(rb); return 1; }
+         // The first texel was read by the completed natural deswizzle. Padding
+         // and the rest of a tiled mip have no proven contiguous read coverage.
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 55dadb9..321ed5f 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -480,7 +480,7 @@ int nvn_be_shutdown_session(void) {
+         d->object = nil;
+     }
+     sp_session_end();   // RewindBox (patch 0028, check C6): the placement heaps and the tile lists, once every texture of the session has gone (above; nvn_sparse_tiles.inc)
+-    [g_deferred removeAllObjects]; res_commit_(1);
++    [g_deferred removeAllObjects]; res_commit_(1); rb_up_res_session_reset(); g_rb_up_keep_res = nil;
+     g_rb_warm_retired = (g_warm_started || g_rb_warm_resume) && g_shmap != nil;
+     g_rb_warm_resume = 0;   // RewindBox (patch 0072): the removals too, whatever their age
+     return 0;
+diff --git a/graphics/nvn/gfx/nvn/rb_up_residency.h b/graphics/nvn/gfx/nvn/rb_up_residency.h
+new file mode 100644
+index 0000000..460d607
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_up_residency.h
+@@ -0,0 +1,32 @@
++// RewindBox (patch 0717): dedicated tiny MTLResidencySet for ephemeral one-shot upload buffers + removal-only commit coalescing.
++//   host.log (Zelda TOTK S2E, IPA 867 / S2Arm 0709, frames 901-1200): 640 global [g_res commit] calls cost
++//   857.4 ms (2.86 ms/frame, ~1.34 ms per commit on 2,868 objects). Line 8781 (up_tex_src) contributed 1,286
++//   ephemeral one-shot buffers (779 MB) added and immediately removed from g_res upon upload completion.
++//   Routing those one-shot upload source buffers to a dedicated 64-slot MTLResidencySet (g_rb_up_res) attached
++//   to g_q4 isolates their churn from the 2,868-object global residency set, while rb_res_commit_skip safely
++//   coalesces removal-only global commits (NEVER skipping additions or low-memory/forced flushes).
++//   S2A_RB_UP_RES_SET=0 restores exact 0709 behavior.
++#pragma once
++#include <stdint.h>
++
++#define RB_UP_RESIDENCY_SEPARATE 1
++enum { RB_UP_RES_INIT_CAP = 256 };
++
++static inline int rb_up_res_route(int is_oneshot_upload_buf, int enabled) {
++    return (enabled && is_oneshot_upload_buf) ? 1 : 0;
++}
++
++// Commit g_rb_up_res immediately when a completion drains it completely empty so ephemeral
++// upload buffers are released from Metal residency during idle gameplay instead of waiting
++// for the next upload batch.
++static inline int rb_up_res_should_drain_commit(int enabled, int dirty, uint64_t live_count) {
++    return (enabled && dirty && live_count == 0) ? 1 : 0;
++}
++
++static inline int rb_res_commit_skip(int enabled, int force, int has_add, int mem_low,
++                                     uint64_t rm_bytes, uint64_t frame_age) {
++    if (force || has_add || mem_low) return 0;   // additions and low-memory/forced commits NEVER wait
++    const uint64_t cap = enabled ? (48ull << 20) : (32ull << 20);
++    const uint64_t age = enabled ? 8ull : 4ull;
++    return (rm_bytes < cap && frame_age < age) ? 1 : 0;
++}

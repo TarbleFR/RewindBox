@@ -1,0 +1,1090 @@
+diff --git a/android/native/nvn/nvn_be_android.c b/android/native/nvn/nvn_be_android.c
+index 9afc0e9..4c5e8a3 100644
+--- a/android/native/nvn/nvn_be_android.c
++++ b/android/native/nvn/nvn_be_android.c
+@@ -105,6 +105,7 @@ int nvn_be_xq_fence(void *q, void *s) { (void)q; (void)s; return 0; }
+ int nvn_be_xq_owed(const void *s, void **q) { (void)s; (void)q; return 0; }
+ int nvn_be_xq_owed_wait(const void *s, uint64_t ns) { (void)s; (void)ns; return 1; }
+ void nvn_be_xq_wait_queue(void *q, void *owner) { (void)q; (void)owner; }
++void nvn_be_xq_drain_ready(void) {}
+ // 脏页轮询的 GPU 归属判定（hle_nvn.c nvn_ft_poll → nvn_mtl.m nvn_be_tex_gpu_owned_since）：安卓后端没有按页的 GPU 写账，照旧按整张贴图判（mtl_tex_gpu_owned）
+ int mtl_tex_gpu_owned(uint64_t serial);
+ int nvn_be_tex_gpu_owned_since(uint64_t serial, uint64_t stamp) { (void)stamp; return mtl_tex_gpu_owned(serial); }
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 44fff35..0c89482 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -3347,14 +3347,18 @@ static void rb_submit_replay(NVNqueue *q, int n, const NVNcommandHandle *h) {
+       for (int k = 0; k < 2; k++) { atomic_fetch_add(&g_cum_sub_lv_t[k], (lv1[k].ut + lv1[k].st) - (lv0[k].ut + lv0[k].st)); atomic_fetch_add(&g_cum_sub_lv_cyc[k], lv1[k].cyc - lv0[k].cyc); } }
+     rb_call_leave();
+ }
+-#if defined(__ANDROID__)
++#if !defined(__APPLE__)
+ __attribute__((weak)) void nvn_be_xq_drain_ready(void) {}
+ #endif
+ void nvn_hle_xq_drain_ready_async(void) {
+     if (dm_gfx_session_stopping()) return;
+-    pthread_mutex_lock(&g_sub_mu);
+-    if (!dm_gfx_session_stopping()) nvn_be_xq_drain_ready();
+-    pthread_mutex_unlock(&g_sub_mu);
++    gfx_enter();
++    if (!dm_gfx_session_stopping()) {
++        pthread_mutex_lock(&g_sub_mu);
++        if (!dm_gfx_session_stopping()) nvn_be_xq_drain_ready();
++        pthread_mutex_unlock(&g_sub_mu);
++    }
++    gfx_leave();
+ }
+ 
+ #include "rb_replay_worker.inc"
+diff --git a/graphics/nvn/gfx/nvn/nvn_hmap.h b/graphics/nvn/gfx/nvn/nvn_hmap.h
+index ca38586..0a25a90 100644
+--- a/graphics/nvn/gfx/nvn/nvn_hmap.h
++++ b/graphics/nvn/gfx/nvn/nvn_hmap.h
+@@ -40,7 +40,7 @@ static inline uint64_t nvn_hm_hash16(uint64_t w0, uint64_t w1) {
+ }
+ static inline uint64_t nvn_hm_hash24(uint64_t w0, uint64_t w1, uint64_t w2) {
+     const uint64_t c = 0xbf58476d1ce4e5b9ull;
+-    return nvn_hm_hash8((w0 ^ (w1 * c)) + w2);
++    return nvn_hm_hash8(((w0 * c) ^ w1) ^ ((w2 >> 29) | (w2 << 35)));
+ }
+ // Internal bucket hash: 4-lane ILP for large fixed-length keys (>= 128B, e.g. 344B pso_key),
+ // breaking the 43-multiply serial dependency chain across Apple A18 Pro's 4 integer pipes.
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 9cb5377..7f467b5 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -269,6 +269,17 @@ static dispatch_queue_t g_feedback_q;
+ static _Atomic uint32_t g_present_qos;
+ #define ALLOC_MAX 8
+ static id<MTL4CommandAllocator> g_alloc4[ALLOC_MAX]; static int g_alloc_n, g_alloc_cur;   // Command allocator pool of the main submission: at start pick one the GPU has finished with, create a new one if there is none (wait only at the cap)
++static os_unfair_lock g_alloc4_mu = OS_UNFAIR_LOCK_INIT;
++API_AVAILABLE(macos(26.0), ios(26.0))
++static id rb_m4_new_alloc(NSString *label, NSError **err) {
++    MTL4CommandAllocatorDescriptor *ad = [MTL4CommandAllocatorDescriptor new];
++    if (label) ad.label = label;
++    return [g_dev newCommandAllocatorWithDescriptor:ad error:err];
++}
++API_AVAILABLE(macos(26.0), ios(26.0))
++static uint64_t rb_m4_alloc_bytes(id alloc) {
++    return alloc ? (uint64_t)[(id<MTL4CommandAllocator>)alloc allocatedSize] : 0ull;
++}
+ // RewindBox (patch 0082): the upload ring has RB_UP_MAX slots, rb_up_n() of them used (3 before). IPA 773 test (Mario Kart World, iPhone17,2, races): a frame is submitted in about 8 pieces and
+ //   each piece's uploads are one batch, so the fourth batch of a frame waited in up_begin for the batch of three pieces before to finish on the GPU, which runs it after the previous frame's
+ //   work: "readbacks and upload slots" took 9.6-14.2 ms of the long race frames (median; 0.2 ms or less in IPA 771) and the CPU translation and the GPU ran one after the other (submit+present
+@@ -774,6 +785,7 @@ static void res_check(id r, const char *what, int reg) {
+     id<MTLResource> a = r; int hops = 0;
+     if (is_tex) { id<MTLTexture> t = (id<MTLTexture>)a; while (t.parentTexture) { t = t.parentTexture; hops++; } a = t.buffer ? (id<MTLResource>)t.buffer : (id<MTLResource>)t; }
+     pthread_mutex_lock(&g_res_mu); int ok = [g_res_objects containsObject:a]; pthread_mutex_unlock(&g_res_mu);
++    if (!ok && g_rb_up_res) { pthread_mutex_lock(&g_rb_up_res_mu); ok = g_rb_up_res_objects && [g_rb_up_res_objects containsObject:a]; pthread_mutex_unlock(&g_rb_up_res_mu); }
+     if (!ok) { nbad++; id<MTLTexture> t = is_tex ? (id<MTLTexture>)r : nil;
+         MLOG("【红】 missing residency #%d: %s slot %d %s %p (parent chain %d deep) allocated %lu B storage mode %lu%s", nbad, what, reg, is_tex ? "texture" : "buffer", (__bridge void *)a, hops, (unsigned long)a.allocatedSize, (unsigned long)a.storageMode,
+              t ? [NSString stringWithFormat:@" format %lu %lux%lu type %lu usage %#lx", (unsigned long)t.pixelFormat, (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.textureType, (unsigned long)t.usage].UTF8String : ""); }
+@@ -785,10 +797,12 @@ static void res_commit(void) { res_commit_(0); }
+ static id<MTLResidencySet> g_rb_up_res;
+ static NSMutableSet *g_rb_up_res_objects;
+ static pthread_mutex_t g_rb_up_res_mu = PTHREAD_MUTEX_INITIALIZER;
+-static int g_rb_up_res_dirty, g_rb_up_res_opt = -1;
++static int g_rb_up_res_dirty;
++static _Atomic int g_rb_up_res_opt = -1;
+ static int rb_up_res_on(void) {
+-    if (g_rb_up_res_opt < 0) { const char *e = getenv("S2A_RB_UP_RES_SET"); g_rb_up_res_opt = !(e && !strcmp(e, "0")); }
+-    return g_rb_up_res_opt && !g_m3 && g_rb_up_res != nil;
++    int v = atomic_load_explicit(&g_rb_up_res_opt, memory_order_relaxed);
++    if (v < 0) { const char *e = getenv("S2A_RB_UP_RES_SET"); v = !(e && !strcmp(e, "0")); atomic_store_explicit(&g_rb_up_res_opt, v, memory_order_relaxed); }
++    return v && !g_m3 && g_rb_up_res != nil;
+ }
+ static void rb_up_res_add(id<MTLResource> r) {
+     if (!r || !g_rb_up_res) return;
+@@ -812,7 +826,7 @@ static void rb_up_res_remove(id<MTLResource> r) {
+     pthread_mutex_unlock(&g_rb_up_res_mu);
+ }
+ static void rb_up_res_commit(void) {
+-    if (!g_rb_up_res) return;
++    if (!rb_up_res_on()) return;
+     pthread_mutex_lock(&g_rb_up_res_mu);
+     if (g_rb_up_res_dirty) { @autoreleasepool { [g_rb_up_res commit]; } g_rb_up_res_dirty = 0; }
+     pthread_mutex_unlock(&g_rb_up_res_mu);
+@@ -829,12 +843,12 @@ static void rb_up_res_commit_if_empty(void) {
+ }
+ static void rb_up_res_session_reset(void) {
+     pthread_mutex_lock(&g_rb_up_res_mu);
+-    if (g_rb_up_res && g_rb_up_res_objects.count) {
++    if (g_rb_up_res && (g_rb_up_res_objects.count || g_rb_up_res_dirty)) {
+         for (id r in g_rb_up_res_objects) [g_rb_up_res removeAllocation:(id<MTLAllocation>)r];
+         [g_rb_up_res_objects removeAllObjects];
+         @autoreleasepool { [g_rb_up_res commit]; }
+     }
+-    g_rb_up_res_dirty = 0; g_rb_up_res_opt = -1;
++    g_rb_up_res_dirty = 0; atomic_store_explicit(&g_rb_up_res_opt, -1, memory_order_relaxed);
+     pthread_mutex_unlock(&g_rb_up_res_mu);
+ }
+ static void res_commit_(int force) {   // RewindBox (patch 0072/0717): force = removals too, whatever their age (session end)
+@@ -906,6 +920,7 @@ static void defer_drain(void) { @autoreleasepool {
+     for (NvDeferredRelease *d in g_deferred) if (d->fence <= done) [ready addObject:d];
+     if (ready.count) { NSMutableArray<NvDeferredRelease *> *keep = [NSMutableArray arrayWithCapacity:g_deferred.count - ready.count]; for (NvDeferredRelease *d in g_deferred) if (d->fence > done) [keep addObject:d]; g_deferred = keep; }
+     pthread_mutex_unlock(&g_deferred_mu);
++    if (ready.count) atomic_fetch_add_explicit(&g_rb_pool_free_gen, 1, memory_order_relaxed);
+     for (NvDeferredRelease *d in ready) {
+         id obj = d->object;
+         if (!d->keep_resident && [obj conformsToProtocol:@protocol(MTLResource)]) {
+@@ -1185,23 +1200,18 @@ void mtl_init(void) {
+         }
+         g_alloc_n = 3;
+         for (int i = 0; i < 3; i++) {
+-            MTL4CommandAllocatorDescriptor *ad = [MTL4CommandAllocatorDescriptor new];
+-            ad.label = [NSString stringWithFormat:@"nvn-mtl allocator %d", i];
++            NSString *al = [NSString stringWithFormat:@"nvn-mtl allocator %d", i];
+             NSError *ae = nil;
+-            g_alloc4[i] = [g_dev newCommandAllocatorWithDescriptor:ad error:&ae];
++            g_alloc4[i] = rb_m4_new_alloc(al, &ae);
+             if (!g_alloc4[i]) MDIE("failed to create MTL4CommandAllocator[%d]: %s", i, ae.localizedDescription.UTF8String);
+-            g_up_alloc4[i] = [g_dev newCommandAllocatorWithDescriptor:ad error:&ae];
++            g_up_alloc4[i] = rb_m4_new_alloc(al, &ae);
+             if (!g_up_alloc4[i]) MDIE("failed to create upload MTL4CommandAllocator[%d]: %s", i, ae.localizedDescription.UTF8String);
+             for (int j = 3; i == 2 && j < rb_up_n(); j++) {   // RewindBox (patch 0082): the upload slots past the first three, made with the last of the three
+-                MTL4CommandAllocatorDescriptor *uad = [MTL4CommandAllocatorDescriptor new];
+-                uad.label = [NSString stringWithFormat:@"nvn-mtl upload allocator %d", j];
+-                g_up_alloc4[j] = [g_dev newCommandAllocatorWithDescriptor:uad error:&ae];
++                g_up_alloc4[j] = rb_m4_new_alloc([NSString stringWithFormat:@"nvn-mtl upload allocator %d", j], &ae);
+                 if (!g_up_alloc4[j]) MDIE("failed to create upload MTL4CommandAllocator[%d]: %s", j, ae.localizedDescription.UTF8String);
+                 if (j == rb_up_n() - 1) MLOG("RewindBox: upload ring of %d slots (3 before; S2A_RB_UP_SLOTS=0 keeps 3; patch 0082)", rb_up_n());
+             }
+-            MTL4CommandAllocatorDescriptor *pad = [MTL4CommandAllocatorDescriptor new];
+-            pad.label = [NSString stringWithFormat:@"nvn-mtl present allocator %d", i];
+-            g_present_alloc4[i] = [g_dev newCommandAllocatorWithDescriptor:pad error:&ae];
++            g_present_alloc4[i] = rb_m4_new_alloc([NSString stringWithFormat:@"nvn-mtl present allocator %d", i], &ae);
+             if (!g_present_alloc4[i]) MDIE("failed to create present MTL4CommandAllocator[%d]: %s", i, ae.localizedDescription.UTF8String);
+             g_present_cb[i] = [g_dev newCommandBuffer];
+             if (!g_present_cb[i]) MDIE("failed to create present MTL4CommandBuffer[%d]", i);
+@@ -1303,19 +1313,21 @@ void nvn_be_pool_addressed(const void *mem, uint64_t size) {
+ // So a pool is not put into the residency set when created; it is put in, and the residency set committed on the spot, the first time the GPU gets its address through nvn_be_addr / mtl_gpu_addr -- these are the only two ways the GPU gets pool addresses,
+ // and committing on the spot is earlier than any command buffer commit that uses it. CPU-side reads of pool contents through nvn_be_addr trigger it too (conservative, never misses). Caller holds g_mu
+ #include "rb_lazy_pool.h"
+-static int g_rb_lazy_pool_opt = -1;
++static _Atomic int g_rb_lazy_pool_opt = -1;
+ static uint64_t g_rb_pool_lazy_def, g_rb_pool_lazy_mat, g_rb_pool_lazy_bytes;
+ static int rb_lazy_pool_on(void) {
+-    if (g_rb_lazy_pool_opt < 0) {
++    int v = atomic_load_explicit(&g_rb_lazy_pool_opt, memory_order_relaxed);
++    if (v < 0) {
+         const char *e = getenv("S2A_RB_LAZY_POOL_BUF");
+-        g_rb_lazy_pool_opt = !(e && !strcmp(e, "0"));
+-        MLOG("RewindBox (patch 0714): lazy MTLBuffer for direct-mapped NVN memory pools: %s (S2A_RB_LAZY_POOL_BUF; 0 cuts)", g_rb_lazy_pool_opt ? "on" : "off, as before");
++        v = !(e && !strcmp(e, "0"));
++        if (atomic_exchange_explicit(&g_rb_lazy_pool_opt, v, memory_order_relaxed) < 0)
++            MLOG("RewindBox (patch 0714): lazy MTLBuffer for direct-mapped NVN memory pools: %s (S2A_RB_LAZY_POOL_BUF; 0 cuts)", v ? "on" : "off, as before");
+     }
+-    return g_rb_lazy_pool_opt;
++    return v;
+ }
+ static inline uint64_t pool_buf_end(uintptr_t hi);
+-static id<MTLBuffer> rb_pool_make_buf(const void *mem, uint64_t size, uintptr_t ha, uintptr_t len, void (^unview)(void *, NSUInteger)) {
+-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)ha length:len options:MTLResourceStorageModeShared deallocator:unview];
++static id<MTLBuffer> rb_pool_make_buf_retry(const void *mem, uint64_t size, uintptr_t ha, uintptr_t len, void (^unview)(void *, NSUInteger), int allow_die) {
++    id<MTLBuffer> buf = nil;
+     // Pokémon Legends: Z-A: twice on the Mac a small pool's buffer was refused although its pages were one read-write VM region, both times while another heavy job (a shader compile,
+     // a second game instance) took the machine's memory; every run on an idle machine created all of them. Wiring the pages may fail under memory pressure: retry for up to about 2 s
+     for (int t = 0; !buf && t < 12; t++) {
+@@ -1323,7 +1335,7 @@ static id<MTLBuffer> rb_pool_make_buf(const void *mem, uint64_t size, uintptr_t
+         buf = [g_dev newBufferWithBytesNoCopy:(void *)ha length:len options:MTLResourceStorageModeShared deallocator:unview];
+         if (buf) MLOG("【红】 memory pool %p+%#llx: the zero-copy buffer was refused, created at retry %d", mem, (unsigned long long)size, t + 1);
+     }
+-    if (!buf) {   // say what the pages looked like: every VM region over the range, with its protection (an unmapped page in the range is the usual cause)
++    if (!buf && allow_die) {   // say what the pages looked like: every VM region over the range, with its protection (an unmapped page in the range is the usual cause)
+         for (vm_address_t r = ha; r < ha + len; ) {
+             vm_size_t rs = 0; vm_region_basic_info_data_64_t vi; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = MACH_PORT_NULL;
+             if (vm_region_64(mach_task_self(), &r, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&vi, &cnt, &obj) != KERN_SUCCESS) { MLOG("【红】   no VM region at or after %#llx", (unsigned long long)r); break; }
+@@ -1334,26 +1346,52 @@ static id<MTLBuffer> rb_pool_make_buf(const void *mem, uint64_t size, uintptr_t
+     }
+     return buf;
+ }
++static id<MTLBuffer> rb_pool_make_buf(const void *mem, uint64_t size, uintptr_t ha, uintptr_t len, void (^unview)(void *, NSUInteger)) {
++    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)ha length:len options:MTLResourceStorageModeShared deallocator:unview];
++    return buf ? buf : rb_pool_make_buf_retry(mem, size, ha, len, unview, 1);
++}
+ // Caller holds g_mu: materialize a lazily-deferred pool's zero-copy MTLBuffer on first GPU buffer demand.
+-static int pool_ensure_buf(int i) {
++// Returns 0 if pool disappeared during retry, 1 if materialized without dropping g_mu, 2 if g_mu was dropped during OOM retry (updates *idx).
++static int pool_ensure_buf(int *idx) {
++    int i = *idx;
+     if (g_pools[i].buf) return 1;
+     uintptr_t a = g_pools[i].base, b = (uintptr_t)pool_buf_end(g_pools[i].hi), ha = g_pools[i].host;
+-    uint64_t sz = (uint64_t)(g_pools[i].hi - g_pools[i].lo);
+-    id<MTLBuffer> buf = rb_pool_make_buf(g_pools[i].key, sz, ha, b - a, nil);
+-    if (!buf) return 0;
++    uintptr_t lo = g_pools[i].lo, hi = g_pools[i].hi;
++    const void *key = g_pools[i].key;
++    uint64_t sz = (uint64_t)(hi - lo);
++    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)ha length:b - a options:MTLResourceStorageModeShared deallocator:nil];
++    if (buf) {
++        [g_keep addObject:buf];
++        g_pools[i].buf = buf;
++        g_pools[i].gpu = buf.gpuAddress;
++        g_rb_pool_lazy_mat++;
++        return 1;
++    }
++    // Release g_mu while sleeping on memory-pressure retries so g_feedback_q can advance g_done and drain deferred releases.
++    pthread_mutex_unlock(&g_mu);
++    buf = rb_pool_make_buf_retry(key, sz, ha, b - a, nil, 0);
++    pthread_mutex_lock(&g_mu);
++    int j = -1;
++    for (int k = 0; k < g_npool; k++) if (g_pools[k].key == key && g_pools[k].lo == lo && g_pools[k].hi == hi) { j = k; break; }
++    if (j < 0) return 0;   // pool was concurrently deleted while retrying
++    *idx = j;
++    if (g_pools[j].buf) return 2;   // another thread materialized it while unlocked
++    if (!buf) MDIE("memory pool %p+%#llx: failed to create the zero-copy buffer over %#lx..%#lx", key, (unsigned long long)sz, (unsigned long)ha, (unsigned long)(ha + (b - a)));
+     [g_keep addObject:buf];
+-    g_pools[i].buf = buf;
+-    g_pools[i].gpu = buf.gpuAddress;
++    g_pools[j].buf = buf;
++    g_pools[j].gpu = buf.gpuAddress;
+     g_rb_pool_lazy_mat++;
+-    return 1;
++    return 2;
+ }
+ static uint64_t g_gmem_rgen = 1;   // the raw pool table's residency generation (gmem_map rebuilds when it moves)
+-static void pool_res(int i) {
+-    if (!pool_ensure_buf(i)) return;
++static int pool_res(int *idx) {
++    if (!pool_ensure_buf(idx)) return 0;
++    int i = *idx;
+     if (!g_pools[i].reg) { g_pools[i].reg = 1; if (g_pools[i].gslot) g_gmem_rgen++; }   // the raw pool table never takes it out (gmem_scan): bindings encoded with its address may be reused;
+                                                                                           //   a table that has its entry cold or tracked is rebuilt with it plainly usable
+-    if (g_pools[i].res) return;
++    if (g_pools[i].res) return 1;
+     res_add(g_pools[i].buf); if (!rb_res_once_on()) res_commit(); g_pools[i].res = 1; g_pool_res_n++;   // RewindBox (patch 0072): committed before the command buffer that uses it
++    return 1;
+ }
+ __attribute__((weak)) uint8_t *s2a_far_g2h(uint64_t a) { (void)a; return NULL; }   // native far.c; graphics unit tests have no far region
+ // The game's address of a memory pool may lie in the far part of the alias region (address-space root fix: the host has no address there, the contents live in
+@@ -1493,11 +1531,11 @@ int nvn_be_addr(uint64_t addr, uint64_t len, void **buf, uint64_t *off) {
+     int ok = 0;
+     pthread_mutex_lock(&g_mu);
+     int i = pool_find(addr, len);
+-    if (i >= 0) { pool_res(i); pc_put(i, addr); *buf = (__bridge void *)g_pools[i].buf; *off = addr - g_pools[i].base; ok = 1; }
++    if (i >= 0 && pool_res(&i)) { pc_put(i, addr); *buf = (__bridge void *)g_pools[i].buf; *off = addr - g_pools[i].base; ok = 1; }
+     pthread_mutex_unlock(&g_mu);
+     if (!ok && nvn_sparse_shadow(addr, len, len)) {   // outside g_mu: it registers pools (g_vp_mu → g_mu)
+         pthread_mutex_lock(&g_mu); i = pool_find(addr, len);
+-        if (i >= 0) { pool_res(i); pc_put(i, addr); *buf = (__bridge void *)g_pools[i].buf; *off = addr - g_pools[i].base; ok = 1; }
++        if (i >= 0 && pool_res(&i)) { pc_put(i, addr); *buf = (__bridge void *)g_pools[i].buf; *off = addr - g_pools[i].base; ok = 1; }
+         pthread_mutex_unlock(&g_mu); }
+     return ok;
+ }
+@@ -1512,7 +1550,7 @@ static inline const uint8_t *addr_cpu(uint64_t addr, uint64_t len) {
+     const uint8_t *r = NULL;
+     pthread_mutex_lock(&g_mu);
+     int i = pool_find(addr, len);
+-    if (i >= 0) { pool_res(i); pc_put(i, addr); r = (const uint8_t *)(g_pools[i].host + (addr - g_pools[i].base)); }
++    if (i >= 0 && pool_res(&i)) { pc_put(i, addr); r = (const uint8_t *)(g_pools[i].host + (addr - g_pools[i].base)); }
+     pthread_mutex_unlock(&g_mu);
+     if (!r) { void *mb; uint64_t mo; if (nvn_be_addr(addr, len, &mb, &mo)) r = (const uint8_t *)[(__bridge id<MTLBuffer>)mb contents] + mo; }   // a sparse shadow registered on the way (nvn_be_addr)
+     return r;
+@@ -1527,11 +1565,11 @@ static inline int gpu_addr_want(uint64_t addr, uint64_t len, uint64_t want, void
+     int ok = 0;
+     pthread_mutex_lock(&g_mu);
+     int i = pool_find(addr, len);
+-    if (i >= 0) { pool_res(i); pc_put(i, addr); *buf = (__bridge void *)g_pools[i].buf; *off = addr - g_pools[i].base; *gpu = g_pools[i].gpu + *off; *avail = pool_buf_end(g_pools[i].hi) - addr; ok = 1; }
++    if (i >= 0 && pool_res(&i)) { pc_put(i, addr); *buf = (__bridge void *)g_pools[i].buf; *off = addr - g_pools[i].base; *gpu = g_pools[i].gpu + *off; *avail = pool_buf_end(g_pools[i].hi) - addr; ok = 1; }
+     pthread_mutex_unlock(&g_mu);
+     if (!ok && nvn_sparse_shadow(addr, len, want > len ? want : len)) {   // as nvn_be_addr
+         pthread_mutex_lock(&g_mu); i = pool_find(addr, len);
+-        if (i >= 0) { pool_res(i); pc_put(i, addr); *buf = (__bridge void *)g_pools[i].buf; *off = addr - g_pools[i].base; *gpu = g_pools[i].gpu + *off; *avail = pool_buf_end(g_pools[i].hi) - addr; ok = 1; }
++        if (i >= 0 && pool_res(&i)) { pc_put(i, addr); *buf = (__bridge void *)g_pools[i].buf; *off = addr - g_pools[i].base; *gpu = g_pools[i].gpu + *off; *avail = pool_buf_end(g_pools[i].hi) - addr; ok = 1; }
+         pthread_mutex_unlock(&g_mu); }
+     if (!ok) ok = xq_addr_want(addr, len, buf, off, gpu, avail);
+     return ok;
+@@ -1890,7 +1928,7 @@ static int rb_alloc_frame_on(void) {
+ }
+ #include "rb_alloc_trim.h"
+ static int g_rb_alloc_trim_opt = -1;
+-static uint64_t g_rb_alloc_steady, g_rb_alloc_trim_floor, g_rb_alloc_trims;
++static uint64_t g_rb_alloc_steady[ALLOC_MAX], g_rb_alloc_trim_floor, g_rb_alloc_trims;
+ static uint64_t g_alloc_fence[ALLOC_MAX]; static uint64_t g_alloc_waits, g_alloc_grown;
+ int nvn_be_wait(uint64_t fence, uint64_t timeout_ns);
+ enum { UP_BOUNDARY, UP_CAPACITY, UP_ISOLATED, UP_BATCH_LIMIT, UP_PIECES, UP_FLUSH_REASONS };
+@@ -2174,11 +2212,17 @@ void nvn_be_sub_begin(void) {
+         uint64_t done = atomic_load_explicit(&g_done, memory_order_acquire);
+         if (same_frame) atomic_fetch_add_explicit(&g_rb_alloc_frame_reuses, 1, memory_order_relaxed);
+         if (!same_frame) for (int i = 0; i < g_alloc_n; i++) if (g_alloc_fence[i] <= done) { alloc_i = i; break; }
+-        if (alloc_i < 0 && g_alloc_n < ALLOC_MAX) { NSError *ae = nil; MTL4CommandAllocatorDescriptor *ad = [MTL4CommandAllocatorDescriptor new];
+-            g_alloc4[g_alloc_n] = [g_dev newCommandAllocatorWithDescriptor:ad error:&ae]; if (!g_alloc4[g_alloc_n]) MDIE("failed to create a new MTL4CommandAllocator: %s", ae.localizedDescription.UTF8String);
+-            alloc_i = g_alloc_n++; g_alloc_grown++; }
++        if (alloc_i < 0 && g_alloc_n < ALLOC_MAX) {
++            NSError *ae = nil; id fresh = nil;
++            if (@available(macOS 26.0, iOS 26.0, *)) fresh = rb_m4_new_alloc(nil, &ae);
++            if (!fresh) MDIE("failed to create a new MTL4CommandAllocator: %s", ae.localizedDescription.UTF8String);
++            os_unfair_lock_lock(&g_alloc4_mu);
++            g_alloc4[g_alloc_n] = fresh; alloc_i = g_alloc_n++;
++            os_unfair_lock_unlock(&g_alloc4_mu);
++            g_alloc_grown++; }
+         if (alloc_i < 0) { alloc_i = 0; for (int i = 1; i < g_alloc_n; i++) if (g_alloc_fence[i] < g_alloc_fence[alloc_i]) alloc_i = i; g_alloc_waits++; uint64_t wait_start = now_ns();
+             can_reset = rb_allocator_can_reset(g_alloc_fence[alloc_i]);
++            done = atomic_load_explicit(&g_done, memory_order_acquire);
+             atomic_fetch_add_explicit(&g_rb_alloc_wait_ns, now_ns() - wait_start, memory_order_relaxed); }   // RewindBox (patch 0337): not reached (session stop): dm-encode may still encode a handed-over piece into it; done with it before the reset
+         if (!same_frame) {
+             g_rb_alloc_frame_id = frame; g_rb_alloc_frame_slot = alloc_i;
+@@ -2187,22 +2231,30 @@ void nvn_be_sub_begin(void) {
+         g_alloc_cur = alloc_i;
+         if (can_reset) {
+             if (g_rb_alloc_trim_opt < 0) { const char *e = getenv("S2A_RB_ALLOC_TRIM"); g_rb_alloc_trim_opt = !(e && !strcmp(e, "0")); }
+-            uint64_t slot_bytes = (uint64_t)[g_alloc4[alloc_i] allocatedSize];
+-            uint64_t tot_bytes = 0;
+-            for (int k = 0; k < g_alloc_n; k++) tot_bytes += (uint64_t)[g_alloc4[k] allocatedSize];
+-            uint64_t floor_est = g_rb_alloc_trim_floor ? g_rb_alloc_trim_floor : (14ull << 20);
+-            if (tot_bytes > (32ull << 20) && slot_bytes > (16ull << 20)) g_rb_alloc_steady++; else g_rb_alloc_steady = 0;
+-            int thermal_hint = rb_gov_on() && (atomic_load_explicit(&rb_gov_plan, memory_order_relaxed) & 3u) >= RB_GOV_WARN ? 2 : 0;
+-            if (g_alloc_fence[alloc_i] <= done && rb_alloc_should_trim(g_rb_alloc_trim_opt, tot_bytes, floor_est, g_rb_alloc_steady, thermal_hint)) {
+-                NSError *te = nil; MTL4CommandAllocatorDescriptor *td = [MTL4CommandAllocatorDescriptor new];
+-                id<MTL4CommandAllocator> fresh = [g_dev newCommandAllocatorWithDescriptor:td error:&te];
+-                if (fresh) {
+-                    g_alloc4[alloc_i] = fresh; g_rb_alloc_steady = 0; g_rb_alloc_trims++;
+-                    if (g_rb_alloc_trims >= 3 && floor_est < (48ull << 20)) g_rb_alloc_trim_floor = floor_est + (4ull << 20);
+-                } else [g_alloc4[alloc_i] reset];
+-            } else {
+-                [g_alloc4[alloc_i] reset];
++            int trimmed = 0;
++            if (g_rb_alloc_trim_opt) {
++                if (@available(macOS 26.0, iOS 26.0, *)) {
++                    uint64_t slot_bytes = (uint64_t)[g_alloc4[alloc_i] allocatedSize];
++                    uint64_t tot_bytes = 0;
++                    for (int k = 0; k < g_alloc_n; k++) tot_bytes += (uint64_t)[g_alloc4[k] allocatedSize];
++                    uint64_t floor_est = g_rb_alloc_trim_floor ? g_rb_alloc_trim_floor : (14ull << 20);
++                    if (tot_bytes > (32ull << 20) && slot_bytes > (16ull << 20)) g_rb_alloc_steady[alloc_i]++; else g_rb_alloc_steady[alloc_i] = 0;
++                    int thermal_hint = rb_gov_on() && (atomic_load_explicit(&rb_gov_plan, memory_order_relaxed) & 3u) >= RB_GOV_WARN ? 2 : 0;
++                    if (g_alloc_fence[alloc_i] <= done && rb_alloc_should_trim(g_rb_alloc_trim_opt, tot_bytes, floor_est, g_rb_alloc_steady[alloc_i], thermal_hint)) {
++                        NSError *te = nil; id fresh = rb_m4_new_alloc(nil, &te);
++                        if (fresh) {
++                            id old = nil;
++                            os_unfair_lock_lock(&g_alloc4_mu);
++                            old = g_alloc4[alloc_i]; g_alloc4[alloc_i] = fresh;
++                            os_unfair_lock_unlock(&g_alloc4_mu);
++                            old = nil;
++                            g_rb_alloc_steady[alloc_i] = 0; g_rb_alloc_trims++; trimmed = 1;
++                            if (g_rb_alloc_trims >= 3 && floor_est < (48ull << 20)) g_rb_alloc_trim_floor = floor_est + (4ull << 20);
++                        }
++                    }
++                }
+             }
++            if (!trimmed) [g_alloc4[alloc_i] reset];
+         }
+         [g_cb beginCommandBufferWithAllocator:g_alloc4[alloc_i]];
+     }
+@@ -3743,7 +3795,7 @@ sample_event: ;
+         g_xq_pval = val; g_xq_pmode = mode; g_xq_pv = v; g_xq_pcpu = 0; g_xq_unwind = 1; pthread_mutex_unlock(&g_evw_mu); return 1; }
+     // RewindBox (patch 0711): unmet prefix CPU-signalled wait parks only this NVN queue (RB_XQ_PARK_CPU) instead of
+     // stalling the single shared Metal 4 command queue behind an event the CPU will write later.
+-    int cpu_written = a >= 0 && g_eva[a].cpu;
++    int cpu_written = a >= 0 && !g_eva[a].gpu && g_eva[a].cpu;
+     int cpu_park = (unmet && !gpu_only && !set_back && cpu_written && next != NULL && rb_evwait_park_on())
+                    ? xq_may_park_cpu(next, val, mode, v) : 0;
+     if (cpu_park < 0) goto sample_event;
+@@ -6156,10 +6208,15 @@ static int rb_view_range_on(void) {
+         MLOG("RewindBox (patch 0320): CPU-written texture views kept across guest writes to other pools: %s (S2A_RB_VIEW_RANGE; 0 cuts, and S2A_RB_VIEW_SCOPE=0)", v ? "on" : "off, as before"); }
+     return v;
+ }
++static _Atomic int g_rb_view_bc_scope_opt = -1;
+ static int rb_view_bc_scope_on(void) {
+-    static int v = -1;
+-    if (v < 0) { const char *e = getenv("S2A_RB_VIEW_BC_SCOPE"); v = rb_view_scope_on() && !(e && !strcmp(e, "0"));
+-        MLOG("RewindBox (patch 0710): scoped BC-alias view invalidation: %s (S2A_RB_VIEW_BC_SCOPE; 0 cuts, and S2A_RB_VIEW_SCOPE=0)", v ? "on" : "off, as before"); }
++    int v = atomic_load_explicit(&g_rb_view_bc_scope_opt, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_VIEW_BC_SCOPE");
++        v = rb_view_scope_on() && !(e && !strcmp(e, "0"));
++        if (atomic_exchange_explicit(&g_rb_view_bc_scope_opt, v, memory_order_relaxed) < 0)
++            MLOG("RewindBox (patch 0710): scoped BC-alias view invalidation: %s (S2A_RB_VIEW_BC_SCOPE; 0 cuts, and S2A_RB_VIEW_SCOPE=0)", v ? "on" : "off, as before");
++    }
+     return v;
+ }
+ static int rb_bcal_forces_global(void) { return !rb_view_bc_scope_on() && rb_bcal_active(); }
+@@ -6808,7 +6865,7 @@ static void tex_put(uint64_t k, id o) {   // serials from 2^62 up are external t
+     }
+     int rb_add = !old && m == &g_by_serial && !hm_get_id(&g_ghost, &k) && !hm_get_id(&g_ghost_active, &k);   // RewindBox (patch 0073): a serial no table held: every other serial resolves as before
+     hm_put_id(m, &k, o); g_ser_gen++; if (rb_add) atomic_fetch_add_explicit(&g_rb_ser_add, 1, memory_order_relaxed); else g_rb_put_other++;   // RewindBox (patch 0320/0434): atomic g_rb_ser_add; a put over a held or finalized serial stays an unclassified move
+-    { uint64_t ub = atomic_load_explicit(&g_rb_unw_bloom, memory_order_relaxed); if (ub && rb_pool_unw_bloom_hit(ub, k)) atomic_fetch_add_explicit(&g_rb_unw_hits, 1, memory_order_relaxed); }
++    { uint64_t ub = atomic_load_explicit(&g_rb_unw_bloom, memory_order_seq_cst); if (ub && rb_pool_unw_bloom_hit(ub, k)) atomic_fetch_add_explicit(&g_rb_unw_hits, 1, memory_order_release); }
+     if (m == &g_ghost && (active || (g_cb && on_sub_thread()))) hm_put_id(&g_ghost_active, &k, o);
+     pthread_mutex_unlock(&g_smu);
+ }
+@@ -11710,11 +11767,18 @@ void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
+                       frame, (unsigned long long)lct[0], (unsigned long long)lct[1], (unsigned long long)lct[2], (unsigned long long)lct[3], (unsigned long long)def, (unsigned long long)ipl);
+     }
+     if (rb_alloc_frame_on() && !g_m3) {
+-        uint64_t bytes = 0;
+-        for (int i = 0; i < g_alloc_n; i++) bytes += [g_alloc4[i] allocatedSize];
++        uint64_t bytes = 0; int an = 0;
++        id a_snap[ALLOC_MAX];
++        os_unfair_lock_lock(&g_alloc4_mu);
++        an = g_alloc_n;
++        for (int i = 0; i < an; i++) a_snap[i] = g_alloc4[i];
++        os_unfair_lock_unlock(&g_alloc4_mu);
++        if (@available(macOS 26.0, iOS 26.0, *)) {
++            for (int i = 0; i < an; i++) bytes += rb_m4_alloc_bytes(a_snap[i]);
++        }
+         MLOG("[rb-alloc-frame] cumulative frame=%llu reused_submissions=%llu rotations=%llu allocators=%d allocator_bytes=%llu",
+              frame, (unsigned long long)atomic_load(&g_rb_alloc_frame_reuses),
+-             (unsigned long long)atomic_load(&g_rb_alloc_frame_rotations), g_alloc_n, (unsigned long long)bytes);
++             (unsigned long long)atomic_load(&g_rb_alloc_frame_rotations), an, (unsigned long long)bytes);
+     }
+     MLOG("[rb-dispatch-order] cumulative frame=%llu mode=%s kept=%llu saved=%llu",
+          frame,rb_dispatch_order_on() ? "game" : "full",(unsigned long long)atomic_load(&g_rb_dispatch_kept),(unsigned long long)atomic_load(&g_rb_dispatch_saved));
+@@ -11747,6 +11811,7 @@ void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
+     if (lines >= 400 || (lines && dr < 64 && dg < 64 && frame - last_frame < 3000)) return; lines++; last_rss = rss_mb; last_gpu = gpu; last_frame = frame;
+     pthread_mutex_lock(&g_deferred_mu); unsigned long nd = (unsigned long)g_deferred.count; pthread_mutex_unlock(&g_deferred_mu);
+     pthread_mutex_lock(&g_res_mu); unsigned long nr = (unsigned long)g_res_objects.count; pthread_mutex_unlock(&g_res_mu);
++    if (g_rb_up_res) { pthread_mutex_lock(&g_rb_up_res_mu); nr += (unsigned long)g_rb_up_res_objects.count; pthread_mutex_unlock(&g_rb_up_res_mu); }
+     int live = 0, peak = 0, cap = 0; nvn_dirty_stat(&live, &peak, &cap);
+     const int rb_mt_on = rb_mem_tables_on(); rb_mt_snap rb_mt;   // RewindBox (patch 0693)
+     pthread_mutex_lock(&g_smu); unsigned ns = g_by_serial.n, ashared = g_alias.n, nghost = g_ghost.n; uint64_t ghost_puts = g_ghost_puts, ghost_kept = g_ghost_kept, ghost_shared = g_ghost_shared;
+@@ -11787,7 +11852,12 @@ void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
+     { void mtl_vc_park_stats(uint64_t *); uint64_t pk[4]; mtl_vc_park_stats(pk);   // RewindBox (patch 0669)
+       if (pk[0]) MLOG("RewindBox (patch 0669): view sets of finalized textures: %llu parked, %llu taken up by the texture made next over the same shared texture, %llu let go unclaimed, %llu parked now (S2A_RB_VIEW_PARK)",
+                       (unsigned long long)pk[0], (unsigned long long)pk[1], (unsigned long long)pk[2], (unsigned long long)pk[3]); }
+-    if (g_allocprof > 0) { char ab[256]; int o = 0; for (int i = 0; i < g_alloc_n && o < 200; i++) o += snprintf(ab + o, sizeof ab - o, " #%d %llu MB", i, (unsigned long long)(g_alloc4[i].allocatedSize >> 20));
++    if (g_allocprof > 0) {
++        char ab[256]; int o = 0, an = 0; id a_snap[ALLOC_MAX];
++        os_unfair_lock_lock(&g_alloc4_mu); an = g_alloc_n; for (int i = 0; i < an; i++) a_snap[i] = g_alloc4[i]; os_unfair_lock_unlock(&g_alloc4_mu);
++        if (@available(macOS 26.0, iOS 26.0, *)) {
++            for (int i = 0; i < an && o < 200; i++) o += snprintf(ab + o, sizeof ab - o, " #%d %llu MB", i, (unsigned long long)(rb_m4_alloc_bytes(a_snap[i]) >> 20));
++        }
+         for (int i = 0; i < 3 && o < 240; i++) o += snprintf(ab + o, sizeof ab - o, " up%d %llu pres%d %llu", i, (unsigned long long)(g_up_alloc4[i].allocatedSize >> 20), i, (unsigned long long)(g_present_alloc4[i].allocatedSize >> 20));
+         MLOG("command allocator usage:%s", ab);
+         MLOG("GPU allocation growth by function: pass end %llu MB, pass begin %llu MB, pipeline fetch %llu MB, argument buffers %llu MB, texture fetch %llu MB", g_ap_fn[0] >> 20, g_ap_fn[1] >> 20, g_ap_fn[2] >> 20, g_ap_fn[3] >> 20, g_ap_fn[4] >> 20); }
+@@ -12739,7 +12809,7 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex_(int clear_only) {
+     //   (11-06 The Legend of Zelda: Skyward Sword HD: full clear to 0 → SetRenderTargets → scissored clear → video quad, the whole screen black). lc_land sets g_nlc to 0 first
+     const int rb_lc_keep = g_rb_lc_draw_open;
+     g_rb_lc_draw_open = 0;
+-    if (g_nlc && (!rb_lc_keep || clear_only || g_imfit_npend || g_imwr_npend || g_wd > 0)) lc_land();
++    if (g_nlc && (!rb_lc_keep || clear_only || g_imfit_npend || g_imwr_npend || g_wd > 0 || g_fz.active || g_defer.active || g_hoist_n)) lc_land();
+     memset(g_zskip_cand_ok, 0, sizeof g_zskip_cand_ok);
+     g_enc_mode = clear_only; g_pass_swrite = 0; memset(g_fb_dirty, 0, sizeof g_fb_dirty); g_fb_loaded = 0;
+     if (!R.has_rt) { RED_ONCE(3, "no render target set before the draw"); return nil; }
+@@ -16249,12 +16319,13 @@ static id<MTLTexture> img_fit(int tid, id<MTLTexture> t, int dpf, uint64_t *rid)
+         return nil; }
+     treg_t *r = &g_treg[tid];
+     if (r->im && r->im_of == (__bridge void *)t && ((__bridge id<MTLTexture>)r->im).pixelFormat == pf) { *rid = r->im_rid; return (__bridge id<MTLTexture>)r->im; }
+-    if (r->im) { defer_obj_unref((__bridge id)r->im); CFRelease(r->im); rb_th_let(&r->im, &r->im_of, &r->im_root); r->im = r->im_of = r->im_root = NULL; r->im_rid = 0; }   // RewindBox (patch 0684): rb_th_let
++    if (r->im) { atomic_fetch_add_explicit(&g_rb_treg_drop_gen, 1, memory_order_release); defer_obj_unref((__bridge id)r->im); CFRelease(r->im); rb_th_let(&r->im, &r->im_of, &r->im_root); r->im = r->im_of = r->im_root = NULL; r->im_rid = 0; }   // RewindBox (patch 0684): rb_th_let
+     NSUInteger l0 = t.parentTexture ? t.parentRelativeLevel : 0, s0 = t.parentTexture ? t.parentRelativeSlice : 0;
+     NSUInteger ns = t.textureType == MTLTextureType3D ? 1 : t.arrayLength * (t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray ? 6 : 1);
+     id<MTLTexture> v = [base newTextureViewWithPixelFormat:pf textureType:t.textureType levels:NSMakeRange(l0, t.mipmapLevelCount) slices:NSMakeRange(s0, ns)];
+     if (!v) { RED_ONCE(107, "cannot create the image view of class %s (texture ID %d, Metal format %lu)", u ? "uint" : "int", tid, (unsigned long)t.pixelFormat); return nil; }
+     { static int once; if (cls && !once++) MLOG("image read in another class than its texture: first case texture ID %d Metal format %lu → %lu", tid, (unsigned long)t.pixelFormat, (unsigned long)pf); }
++    atomic_fetch_add_explicit(&g_rb_treg_drop_gen, 1, memory_order_release);
+     rb_treg_hold_mark();   // RewindBox (patch 0666)
+     rb_th_store(&r->im, &r->im_of, &r->im_root, (void *)CFBridgingRetain(v), (__bridge void *)t, rb_tex_root(v, NULL)); rb_treg_hold_mark(); r->im_rid = v.gpuResourceID._impl;
+     *rid = r->im_rid; return v;
+@@ -16279,12 +16350,13 @@ static id<MTLTexture> tex_float_fit(int tid, id<MTLTexture> t, uint64_t *rid) {
+         return nil; }
+     treg_t *r = &g_treg[tid];
+     if (r->im && r->im_of == (__bridge void *)t && ((__bridge id<MTLTexture>)r->im).pixelFormat == pf) { *rid = r->im_rid; return (__bridge id<MTLTexture>)r->im; }
+-    if (r->im) { defer_obj_unref((__bridge id)r->im); CFRelease(r->im); rb_th_let(&r->im, &r->im_of, &r->im_root); r->im = r->im_of = r->im_root = NULL; r->im_rid = 0; }   // RewindBox (patch 0684): rb_th_let
++    if (r->im) { atomic_fetch_add_explicit(&g_rb_treg_drop_gen, 1, memory_order_release); defer_obj_unref((__bridge id)r->im); CFRelease(r->im); rb_th_let(&r->im, &r->im_of, &r->im_root); r->im = r->im_of = r->im_root = NULL; r->im_rid = 0; }   // RewindBox (patch 0684): rb_th_let
+     NSUInteger l0 = t.parentTexture ? t.parentRelativeLevel : 0, s0 = t.parentTexture ? t.parentRelativeSlice : 0;
+     NSUInteger ns = t.textureType == MTLTextureType3D ? 1 : t.arrayLength * (t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray ? 6 : 1);
+     id<MTLTexture> v = [base newTextureViewWithPixelFormat:pf textureType:t.textureType levels:NSMakeRange(l0, t.mipmapLevelCount) slices:NSMakeRange(s0, ns) swizzle:t.swizzle];
+     if (!v) { RED_ONCE(103, "cannot create the float view of an integer texture (texture ID %d, Metal format %lu)", tid, (unsigned long)t.pixelFormat); return nil; }
+     { static int once; if (!once++) MLOG("integer texture sampled as float: first case texture ID %d Metal format %lu read through format %lu", tid, (unsigned long)t.pixelFormat, (unsigned long)pf); }
++    atomic_fetch_add_explicit(&g_rb_treg_drop_gen, 1, memory_order_release);
+     rb_treg_hold_mark();   // RewindBox (patch 0666)
+     rb_th_store(&r->im, &r->im_of, &r->im_root, (void *)CFBridgingRetain(v), (__bridge void *)t, rb_tex_root(v, NULL)); rb_treg_hold_mark(); r->im_rid = v.gpuResourceID._impl;
+     *rid = r->im_rid; return v;
+@@ -20716,10 +20788,11 @@ enum { POOL_FRAME_BYTES = 32u << 20, POOL_REQ_BYTES = 128u << 20 };
+ static uint64_t g_walk_frame = ~0ull, g_walk_spent, g_walk_req;
+ static uint64_t pool_tex_size(const tex_t *t) { return t->L.size ? t->L.size : 1; }
+ static uint64_t pool_budget(void) { return g_dev.recommendedMaxWorkingSetSize / 20; }
++static uint64_t pool_global_room(void) { uint64_t want = pool_budget(), have = g_dev.currentAllocatedSize; return have < want ? want - have : 0; }
+ static void pool_walk_frame(void) { uint64_t f = atomic_load(&g_cur_frame); if (f != g_walk_frame) { g_walk_frame = f; g_walk_spent = 0; g_walk_req = 0; } }
+ static uint64_t pool_room(void) {   // what may still be made up front this frame
+     pool_walk_frame();
+-    uint64_t want = pool_budget(), have = g_dev.currentAllocatedSize, room = have < want ? want - have : 0;
++    uint64_t room = pool_global_room();
+     uint64_t left = g_walk_spent < POOL_FRAME_BYTES ? POOL_FRAME_BYTES - g_walk_spent : 0;
+     return room < left ? room : left;
+ }
+@@ -21004,11 +21077,14 @@ static void rb_pool_ahead_batch(const int *ids, int count) {
+ static int rb_pool_fast_on(void) { return rb_pacing_setting(&g_rb_pool_fast_opt, "S2A_RB_POOL_FAST"); }
+ static void rb_pool_unw_add(int id_) {
+     pool_dset_add(&g_punwritten, id_);
+-    if (id_ > 0 && id_ < g_ntreg && g_treg[id_].ok && g_treg[id_].t.serial)
+-        atomic_fetch_or_explicit(&g_rb_unw_bloom, rb_pool_unw_bloom_bit(g_treg[id_].t.serial), memory_order_relaxed);
++    if (id_ > 0 && id_ < g_ntreg && g_treg[id_].ok && g_treg[id_].t.serial) {
++        uint64_t ser = g_treg[id_].t.serial;
++        atomic_fetch_or_explicit(&g_rb_unw_bloom, rb_pool_unw_bloom_bit(ser), memory_order_seq_cst);
++        if (tex_get(ser)) atomic_fetch_add_explicit(&g_rb_unw_hits, 1, memory_order_release);
++    }
+ }
+ static inline uint64_t rb_pool_unw_key(void) {
+-    return rb_pool_fast_on() ? atomic_load_explicit(&g_rb_unw_hits, memory_order_relaxed) : rb_unw_puts();
++    return rb_pool_fast_on() ? atomic_load_explicit(&g_rb_unw_hits, memory_order_acquire) : rb_unw_puts();
+ }
+ static void pool_seen_scan(void) {
+     if (!g_seen_buf || g_seen_sub == g_sub_serial) return;
+@@ -21185,7 +21261,8 @@ static void pool_left_scan(void) {
+     if (!g_pleft.n || rb_pool_left_can_skip(rb_pool_fast_on(), f, g_left_frame, &g_rb_left_cache, fg)) return;
+     g_left_frame = f;
+     uint64_t limit = pool_walk_limit(0, (int)g_pleft.n, g_pleft.list);
+-    rb_pool_left_note_room(&g_rb_left_cache, f, limit, fg);
++    uint64_t cache_room = (limit == 0 && (pool_global_room() == 0 || g_walk_spent == 0)) ? 0ull : (limit ? limit : 1ull);
++    rb_pool_left_note_room(&g_rb_left_cache, f, cache_room, fg);
+     if (!limit) return;
+     uint32_t *ids = malloc(g_pleft.n * sizeof *ids), m = g_pleft.n; if (!ids) return;
+     memcpy(ids, g_pleft.list, m * sizeof *ids); pool_dset_clear(&g_pleft);
+@@ -21215,14 +21292,23 @@ static void pool_unwritten_scan(void) {
+     uint32_t *ids = (rb_pool_fast_on() && m <= RB_POOL_UNW_STACK_CAP) ? stack_ids : malloc(m * sizeof *ids);
+     if (!ids) return;
+     memcpy(ids, g_punwritten.list, m * sizeof *ids); pool_dset_clear(&g_punwritten);
+-    atomic_store_explicit(&g_rb_unw_bloom, 0, memory_order_relaxed);
++    uint64_t next_bloom = 0;
+     for (uint32_t j = 0; j < m; j++) {
+         int id_ = (int)ids[j];
+         if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok || g_treg[id_].gone) continue;
+-        if (!g_treg[id_].view && pool_unwritten_target(&g_treg[id_].t)) { rb_pool_unw_add(id_); continue; }
++        if (!g_treg[id_].view && pool_unwritten_target(&g_treg[id_].t)) {
++            rb_pool_unw_add(id_);
++            if (g_treg[id_].t.serial) next_bloom |= rb_pool_unw_bloom_bit(g_treg[id_].t.serial);
++            continue;
++        }
+         int lr = pool_tex_update(id_, 0);
+-        if (lr == 1) pool_dset_add(&g_pleft, id_); else if (lr == 2) rb_pool_unw_add(id_); else g_rb_pool_unwritten_fill++;
++        if (lr == 1) pool_dset_add(&g_pleft, id_);
++        else if (lr == 2) {
++            rb_pool_unw_add(id_);
++            if (g_treg[id_].t.serial) next_bloom |= rb_pool_unw_bloom_bit(g_treg[id_].t.serial);
++        } else g_rb_pool_unwritten_fill++;
+     }
++    atomic_store_explicit(&g_rb_unw_bloom, next_bloom, memory_order_release);
+     if (ids != stack_ids) free(ids);
+ }
+ // ----- Tables
+@@ -21527,7 +21613,7 @@ static void gmem_scan(void) {
+             int i = g_gslot_pool[k * 32 + __builtin_ctz(bits)]; if (i < 0) continue;
+             pool_ent *p = &g_pools[i]; p->gseen = now;
+             if (p->reg || p->gm) continue;
+-            if (!p->res) { if (!pool_ensure_buf(i)) continue; res_add(p->buf); p->res = 1; g_pool_res_n++; added++; }
++            if (!p->res) { if (!pool_ensure_buf(&i)) continue; p = &g_pools[i]; res_add(p->buf); p->res = 1; g_pool_res_n++; added++; }
+             p->gm = 1; changed++; g_gm_in++;
+         }
+     }
+@@ -21560,56 +21646,67 @@ static id<MTLBuffer> gmem_map(void) {
+     uint64_t *gv = malloc(3 * sizeof(uint64_t) * GVA_MAX); int ng = gv ? nvn_gva_snapshot(gv, GVA_MAX) : 0;   // {GPU start, CPU start, bytes} sorted by GPU start (hle_nvn.c)
+     pthread_mutex_lock(&g_mu);
+     gmem_scan();   // bits set on the table this one replaces
+-    gen = atomic_load(&g_pool_gen); uint64_t rgen = g_gmem_rgen;
+-    gmem_ent *e = malloc(sizeof *e * (size_t)(g_npool * 2 + 1)); int ne = 0, cap = g_npool * 2 + 1, *pi = malloc(sizeof *pi * (size_t)(g_npool + 1));
+-    uint8_t *inwin = calloc((size_t)g_npool + 1, 1);
++    NSMutableData *cpu = [NSMutableData dataWithLength:GMEM_ENTRIES * sizeof(uint64_t)]; uint64_t *cp = (uint64_t *)cpu.mutableBytes;
++    gmem_ent *e = NULL; int *pi = NULL; uint8_t *inwin = NULL;
++    int n = 1, over = 0, cold = 0, nobit = 0; uint64_t rgen = 0;
++retry_gmem:
++    memset(t + GMEM_ENTRY, 0, b.length - GMEM_ENTRY);
++    for (int k = 1; k < GMEM_ENTRIES; k++) memset(t + (size_t)k * GMEM_ENTRY, 0xff, 8);
++    memset(cp, 0, GMEM_ENTRIES * sizeof(uint64_t));
++    gen = atomic_load(&g_pool_gen); rgen = g_gmem_rgen;
++    e = malloc(sizeof *e * (size_t)(g_npool * 2 + 1)); int ne = 0, cap = g_npool * 2 + 1; pi = malloc(sizeof *pi * (size_t)(g_npool + 1));
++    inwin = calloc((size_t)g_npool + 1, 1);
+     if (!e || !pi || !inwin) MDIE("raw global memory: out of memory building the pool table (%d pools)", g_npool);
+     for (int i = 0; i < g_npool; i++) pi[i] = i;
+     qsort_b(pi, (size_t)g_npool, sizeof *pi, ^int(const void *x, const void *y) { uintptr_t a = g_pools[*(const int *)x].lo, c = g_pools[*(const int *)y].lo; return a < c ? -1 : a > c; });
+     for (int s = 0; s < ng; s++) {   // each window range: the pools holding its CPU range (a virtual pool's runs are pools of their own)
+-        uint64_t g = gv[3 * s], c = gv[3 * s + 1], n = gv[3 * s + 2];
+-        if (!c || !n) continue;
++        uint64_t g = gv[3 * s], c = gv[3 * s + 1], len_s = gv[3 * s + 2];
++        if (!c || !len_s) continue;
+         int a = 0, z = g_npool;   // the first pool (by start) that ends after c
+         while (a < z) { int m = (a + z) / 2; if (g_pools[pi[m]].lo < c) a = m + 1; else z = m; }
+         if (a > 0 && g_pools[pi[a - 1]].hi > c) a--;
+-        for (int k = a; k < g_npool && g_pools[pi[k]].lo < c + n; k++) {
++        for (int k = a; k < g_npool && g_pools[pi[k]].lo < c + len_s; k++) {
+             pool_ent *p = &g_pools[pi[k]];
+-            uint64_t lo = MAX((uint64_t)p->lo, c), hi = MIN((uint64_t)p->hi, c + n);
++            uint64_t lo = MAX((uint64_t)p->lo, c), hi = MIN((uint64_t)p->hi, c + len_s);
+             if (lo >= hi) continue;
+             inwin[pi[k]] = 1;
+             if (!addr_meets(lo, hi)) continue;
+             if (ne == cap) break;
+-            if ((p->reg || p->gm) && !p->buf) pool_ensure_buf(pi[k]);
+-            e[ne++] = (gmem_ent){g + (lo - c), g + (hi - c), p->gpu - p->base + c - g, lo, pi[k]};
++            e[ne++] = (gmem_ent){g + (lo - c), g + (hi - c), c - g - (uint64_t)p->base, lo, pi[k]};
+         }
+     }
+     for (int k = 0; k < g_npool && ne < cap; k++) {   // pools no window holds: the game was given their CPU address (gva_alloc refused)
+         pool_ent *p = &g_pools[pi[k]];
+         if (!inwin[pi[k]] && addr_meets(p->lo, p->hi)) {
+-            if ((p->reg || p->gm) && !p->buf) pool_ensure_buf(pi[k]);
+-            e[ne++] = (gmem_ent){p->lo, p->hi, p->gpu - p->base, p->lo, pi[k]};
++            e[ne++] = (gmem_ent){p->lo, p->hi, (uint64_t)(0ull - (uint64_t)p->base), p->lo, pi[k]};
+         }
+     }
+     if (!gmem_enabled()) ne = 0;
+     qsort(e, (size_t)ne, sizeof *e, gmem_ent_cmp);
+-    NSMutableData *cpu = [NSMutableData dataWithLength:GMEM_ENTRIES * sizeof(uint64_t)]; uint64_t *cp = (uint64_t *)cpu.mutableBytes;
+-    int n = 1, over = 0, cold = 0, nobit = 0; uint64_t end = 0;
++    n = 1; over = 0; cold = 0; nobit = 0; uint64_t end = 0;
+     for (int k = 0; k < ne; k++) {
+         uint64_t lo = MAX(e[k].lo, end), hi = e[k].hi;
+         if (lo >= hi) continue;
+         if (n == GMEM_ENTRIES) { over++; continue; }
+-        pool_ent *p = &g_pools[e[k].pool];
+-        int usable = p->reg || p->gm, bit = p->reg || p->gm == 2 ? -1 : gslot_get(e[k].pool);   // a bit: not resident, or resident only while reached
++        int pidx = e[k].pool;
++        pool_ent *p = &g_pools[pidx];
++        int usable = p->reg || p->gm, bit = p->reg || p->gm == 2 ? -1 : gslot_get(pidx);   // a bit: not resident, or resident only while reached
++        if (usable && !p->buf) {
++            int pe = pool_ensure_buf(&pidx);
++            if (pe == 2) { free(e); free(pi); free(inwin); goto retry_gmem; }
++            if (!pe) usable = 0; else p = &g_pools[pidx];
++        }
+         if (!usable && bit < 0) {
+-            int had_buf = p->buf != nil;
+-            if (pool_ensure_buf(e[k].pool)) {
+-                if (!had_buf) e[k].delta += p->gpu;   // p->gpu was 0 before materialization
++            int pe = pool_ensure_buf(&pidx);
++            if (pe == 2) { free(e); free(pi); free(inwin); goto retry_gmem; }
++            if (pe) {
++                p = &g_pools[pidx];
+                 if (!p->res) { res_add(p->buf); p->res = 1; g_pool_res_n++; }
+                 p->gm = 2; usable = 1; nobit++;
+             }
+         }   // no bit left to learn whether it is reached: resident for good
+         uint32_t state = bit >= 0 ? (uint32_t)bit + 1 : 0;
+-        uint64_t w[3] = {lo, usable ? hi : lo, usable ? e[k].delta : hi};   // a cold entry: ends where it starts, its true end in the delta words
++        uint64_t w[3] = {lo, usable ? hi : lo, usable ? (p->gpu + e[k].delta) : hi};   // a cold entry: ends where it starts, its true end in the delta words
+         memcpy(t + (size_t)n * GMEM_ENTRY, w, sizeof w); memcpy(t + (size_t)n * GMEM_ENTRY + 28, &state, sizeof state); cp[n++] = e[k].cpu + (lo - e[k].lo); end = hi; cold += !usable;
+     }
+     g_gmem_built_rgen = rgen;
+@@ -25073,7 +25170,7 @@ static int defer_pre(void) {
+     return 1;
+ }
+ static void defer_try(const p_draw *dw, const p_draw_idx *di) {
+-    if (!defer_on() || defer_has_in_p() || g_defer_replaying || g_fz.active || g_fz_checking || !g_exec_next || !R.rt.n) return;
++    if (g_nlc || !defer_on() || defer_has_in_p() || g_defer_replaying || g_fz.active || g_fz_checking || !g_exec_next || !R.rt.n) return;
+     int slot = defer_slot_free(); if (slot < 0) return;
+     g_defer_cur = &g_defer_slots[slot];
+     int ncol = 0; for (int i = 0; i < R.rt.n; i++) ncol += R.rt.color[i] != NULL; if (!ncol) return;   // Render passes with only depth-stencil attached (shadow maps etc.): Q is defined as covering P's colors, so a P without color can never be deferred -- previously the pre-screen let it through idly and the full lookahead scanned dozens of draws for nothing
+@@ -25191,7 +25288,7 @@ static int fz_prefilter(void) {
+ }
+ static void fuse_try(void) {
+     if (rb_tbdr_bl()) return;   // RewindBox (patch 0073): not with bindless readers (tbdr_on)
+-    if (g_fz.active || !g_exec_next || g_hoist_n + 12 > HOIST_MAX || !R.rt.n) return;
++    if (g_nlc || g_fz.active || !g_exec_next || g_hoist_n + 12 > HOIST_MAX || !R.rt.n) return;
+     if (!fz_prefilter()) return;
+     // One: from the earlier pass to the next SetRenderTargets, only draws and state are allowed
+     const uint8_t *p = NULL, *r2op = NULL, *reuse[8]; int nreuse = 0; const p_set_rt *r2 = NULL; p_set_rt r2b; p_scissor sc = R.sc; int has_sc = R.has_sc;
+@@ -26668,7 +26765,7 @@ static void tex3d_prepare(NvProg *pr) {
+                                       (unsigned long)t.width, (unsigned long)t.height, depth, depth == 1 ? "" : "s", (unsigned long)t.pixelFormat, fs->key, b->reg, (unsigned long long)g_t3b_made, (unsigned long long)g_t3b_copies); }
+         pthread_mutex_lock(&g_rmu);
+         int keep = 0; if (tid < g_ntreg && g_treg[tid].ok) { void *tv = NULL; tex_fast_rid(tid, &tv); treg_t *r = &g_treg[tid];
+-            if (tv == (__bridge void *)t && (!made || r->alt == (__bridge void *)have)) { if (r->alt != (__bridge void *)have) { treg_drop_alt(r); rb_treg_hold_mark(); rb_th_store(&r->alt, &r->alt_of, &r->alt_root, (void *)CFBridgingRetain(have), (__bridge void *)t, rb_tex_root(have, NULL)); rb_treg_hold_mark();   // RewindBox (patch 0666): the two marks
++            if (tv == (__bridge void *)t && (!made || r->alt == (__bridge void *)have)) { if (r->alt != (__bridge void *)have) { treg_drop_alt(r); atomic_fetch_add_explicit(&g_rb_treg_drop_gen, 1, memory_order_release); rb_treg_hold_mark(); rb_th_store(&r->alt, &r->alt_of, &r->alt_root, (void *)CFBridgingRetain(have), (__bridge void *)t, rb_tex_root(have, NULL)); rb_treg_hold_mark();   // RewindBox (patch 0666): the two marks
+                     r->alt_type = (uint8_t)MTLTextureType3D; r->alt_rid = have.gpuResourceID._impl; r->alt_source_rid = 0; r->alt_copy = 1; }
+                 r->alt_made = frame + 1; keep = 1; } }
+         pthread_mutex_unlock(&g_rmu);
+@@ -27589,6 +27686,7 @@ static __unsafe_unretained id<MTLRenderPipelineState> tf_pso(NvShader *vs) {
+ // vertex function runs over the index range [lo, hi] into scratch (store slot = vertex id - lo), and a gather kernel (tf_gather) copies the records in index order into the
+ // feedback buffers; Metal gives a vertex function no ordinal of its index and may share one invocation among repeated indices, so the index list cannot drive the stores itself
+ static void tf_draw(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
++    if (g_nlc) lc_land();
+     __unsafe_unretained NvShader *vs = pr ? pr->sh[0] : nil;
+     if (!S.tf_on) { PD("Z %llu draw skipped: rasterizer discard (vertex %s%s)", g_stat_pass + !g_enc, vs ? vs->key : "-", shader_writes(vs) ? ", writes storage" : ""); return; }
+     if (S.tf_gpu) { nvn_be_bad_draw_feat(); RED_ONCE(126, "transform feedback: a vertex shader capture after a geometry shader capture in the same Begin (vertex %s): the offset is on the GPU only, not captured", vs ? vs->key : "-"); return; }
+@@ -28083,11 +28181,19 @@ static int rb_lc_defer_unrelated_on(void) {
+ }
+ static int rb_lc_tex_aliases_rt(const tex_t *t, const p_set_rt *rt) {
+     if (!t || !rt) return 1;
++    if (t->pool && (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL)) return 1;
++    const uint64_t t_mem = (uint64_t)(uintptr_t)t->mem;
+     for (int j = 0; j < rt->n && j < 8; j++) {
+         const tex_t *a = rt->color[j];
+-        if (a && rb_lc_tex_range_alias(t->serial, t->mem, t->L.size, a->serial, a->mem, a->L.size)) return 1;
++        if (!a) continue;
++        if ((a->pool && (a->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL)) ||
++            rb_lc_tex_range_alias(t->serial, t_mem, t->L.size, a->serial, (uint64_t)(uintptr_t)a->mem, a->L.size))
++            return 1;
+     }
+-    if (rt->depth && rb_lc_tex_range_alias(t->serial, t->mem, t->L.size, rt->depth->serial, rt->depth->mem, rt->depth->L.size)) return 1;
++    if (rt->depth && ((rt->depth->pool && (rt->depth->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL)) ||
++                      rb_lc_tex_range_alias(t->serial, t_mem, t->L.size,
++                                            rt->depth->serial, (uint64_t)(uintptr_t)rt->depth->mem, rt->depth->L.size)))
++        return 1;
+     return 0;
+ }
+ static int rb_lc_group_aliases_rt(const lc_group *g, const p_set_rt *rt) {
+@@ -28124,6 +28230,7 @@ static void lc_check_inpass(NvProg *pr) {
+ // The draw about to open a pass: its attachments take the waiting clears of the same subresources (the newest one; the pass's own pending clear is newer still), unrelated non-aliasing groups may stay waiting across this pass (S2A_RB_LC_DEFER_UNRELATED), the rest land first
+ static int lc_take(NvProg *pr) {
+     const unsigned ext = NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE | NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE;
++    const unsigned lin = NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET;
+     rb_cont_tex att[64]; int na = 0, any_ext = 0, ovf = 0;
+     int8_t idx_c[LC_MAX][8], idx_d[LC_MAX];
+     memset(idx_c, -1, sizeof idx_c); memset(idx_d, -1, sizeof idx_d);
+@@ -28149,7 +28256,7 @@ static int lc_take(NvProg *pr) {
+             if (g->clear_d) { if (!R.clear_d) { R.clear_d = 1; R.cd = g->cd; } g->clear_d = 0; }
+             if (g->clear_s) { if (!R.clear_s) { R.clear_s = 1; R.cs = g->cs; } g->clear_s = 0; }
+             g_lc_taken++; } }
+-    int any_read = 0, any_alias = 0, out_n = 0;
++    int any_read = 0, any_alias = 0, any_linear = 0, out_n = 0;
+     for (int gi = 0; gi < g_nlc; gi++) {
+         const lc_group *g = &g_lc[gi]; int8_t ix[9]; unsigned left = g->clear_d || g->clear_s ? 1u << 8 : 0;
+         for (int i = 0; i < 8; i++) { ix[i] = idx_c[gi][i]; if (g->clear_c[i]) left |= 1u << i; }
+@@ -28159,12 +28266,14 @@ static int lc_take(NvProg *pr) {
+         if (cls == RB_LCT_EMPTY) continue;
+         if (cls == RB_LCT_READ) any_read = 1;
+         if (rb_lc_group_aliases_rt(g, &R.rt)) any_alias = 1;
++        for (int i = 0; i < 8; i++) if (g->clear_c[i] && g->rt.color[i] && (g->rt.color[i]->d.flags & lin)) any_linear = 1;
++        if ((g->clear_d || g->clear_s) && g->rt.depth && (g->rt.depth->d.flags & lin)) any_linear = 1;
+         if (out_n != gi) g_lc[out_n] = g_lc[gi];
+         out_n++;
+     }
+     g_nlc = out_n;
+     if (!g_nlc) return 0;
+-    const int can_defer = R.has_rt && !g_mtk.on && !g_geo_program && !g_wd &&
++    const int can_defer = R.has_rt && !any_linear && !g_mtk.on && !g_geo_program && !g_wd &&
+                           !g_imfit_npend && !g_imwr_npend && !g_hoist_n && !g_defer.active && !g_fz.active;
+     if (rb_lc_keep_unrelated(can_defer && rb_lc_defer_unrelated_on(), any_read, any_alias, 0, g_nlc)) {
+         atomic_fetch_add_explicit(&g_rb_lc_deferred, (uint64_t)g_nlc, memory_order_relaxed);
+@@ -31621,13 +31730,16 @@ static void nvn_mem_detail(unsigned long long frame) {
+         for (int i = 0; i < rb_up_n(); i++) if (g_up_slot_blk[i]) [snap[MU_UPLOAD] addObject:g_up_slot_blk[i]];   // RewindBox (patch 0082): every slot
+         if (g_up_block) [snap[MU_UPLOAD] addObject:g_up_block];
+         for (id b in g_up_keep) if (b) [snap[MU_UPLOAD] addObject:b];
++        for (id b in g_rb_up_keep_res) if (b) [snap[MU_UPLOAD] addObject:b];
+         for (NvArena *a in g_arenas) if (a->buf) [snap[MU_ARENAS] addObject:a->buf];
+         for (NvArena *a in g_sub_arenas) if (a->buf) [snap[MU_ARENAS] addObject:a->buf];
+         os_unfair_lock_lock(&g_c1_lock);
+         for (id b in g_c1_banks) if (b) [snap[MU_BANKS] addObject:b];
+         os_unfair_lock_unlock(&g_c1_lock);
+         // Submit-owned main/upload slots; present slots are initialized before the queue starts.
++        os_unfair_lock_lock(&g_alloc4_mu);
+         for (int i = 0; i < g_alloc_n; i++) if (g_alloc4[i]) [snap[MU_ALLOCATORS] addObject:g_alloc4[i]];
++        os_unfair_lock_unlock(&g_alloc4_mu);
+         for (int i = 0; i < 3; i++) { if (g_up_alloc4[i]) [snap[MU_ALLOCATORS] addObject:g_up_alloc4[i]]; if (g_present_alloc4[i]) [snap[MU_ALLOCATORS] addObject:g_present_alloc4[i]]; }
+         for (int i = 3; i < rb_up_n(); i++) if (g_up_alloc4[i]) [snap[MU_ALLOCATORS] addObject:g_up_alloc4[i]];   // RewindBox (patch 0082): the upload slots past three
+         // mincore does not dereference guest memory; an unmapped snapshot range is reported unknown.
+diff --git a/graphics/nvn/gfx/nvn/nvn_rec.h b/graphics/nvn/gfx/nvn/nvn_rec.h
+index ca472a5..1f1034d 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rec.h
++++ b/graphics/nvn/gfx/nvn/nvn_rec.h
+@@ -276,7 +276,9 @@ static void rb_bt_commit_now(int from, int n) {   // held buffers [from, from +
+     __block double committed = 0;   // set once the commit has returned: what follows it is Metal's and the GPU's (0 in the handler: it ran first, not judged)
+     [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) { if (!listed) released(); atomic_store_explicit(&g_rb_bt_sharing, 0, memory_order_relaxed); rb_bt_done(committed, n, queued, f); }];   // the last handler
+     pthread_mutex_lock(&g_res_mu);
++    if (g_rb_up_res) pthread_mutex_lock(&g_rb_up_res_mu);
+     [g_q4 commit:bufs count:(NSUInteger)n options:o];
++    if (g_rb_up_res) pthread_mutex_unlock(&g_rb_up_res_mu);
+     pthread_mutex_unlock(&g_res_mu);
+     committed = CACurrentMediaTime();
+ }
+@@ -310,7 +312,9 @@ static void rec_exec(const rec_t *r) {
+         id<MTL4CommandBuffer> buffers[] = {r->op == RO_COMMIT ? g_rx_cb : rec_id(a[1])}; MTL4CommitOptions *o = rec_id(a[0]);
+         if (gpu_go()) {   // GPU 安全停（nvn_mtl.m mtl_gpu_halt）后不交
+             pthread_mutex_lock(&g_res_mu);
++            if (g_rb_up_res) pthread_mutex_lock(&g_rb_up_res_mu);
+             if (o) [g_q4 commit:buffers count:1 options:o]; else [g_q4 commit:buffers count:1];
++            if (g_rb_up_res) pthread_mutex_unlock(&g_rb_up_res_mu);
+             pthread_mutex_unlock(&g_res_mu);
+         }
+         if (r->op == RO_COMMIT) g_rx_cb = nil;
+@@ -727,7 +731,9 @@ static void rec_commit(id cb, MTL4CommitOptions *o) {
+     ubc_wait(ubc_head());
+     id<MTL4CommandBuffer> buffers[] = {cb};
+     if (!gpu_go()) return;   // GPU 安全停后不交
++    if (g_rb_up_res) pthread_mutex_lock(&g_rb_up_res_mu);
+     if (o) [g_q4 commit:buffers count:1 options:o]; else [g_q4 commit:buffers count:1];
++    if (g_rb_up_res) pthread_mutex_unlock(&g_rb_up_res_mu);
+ }
+ // An upload batch: its place in the queue is after what is recorded so far (it reads no uniform shadow)
+ static void rec_commit_upload(id cb, MTL4CommitOptions *o) {
+@@ -736,7 +742,9 @@ static void rec_commit_upload(id cb, MTL4CommitOptions *o) {
+     if (rec_on() && g_rb_started) { int lane = g_rlane; g_rlane = 0; rec_t *r = rec_put(RO_COMMIT_REAL, 2); r->a[0] = rec_obj(o); r->a[1] = rec_obj(cb); g_rlane = lane; return; }
+     id<MTL4CommandBuffer> buffers[] = {cb};
+     if (!gpu_go()) return;   // GPU 安全停后不交
++    if (g_rb_up_res) pthread_mutex_lock(&g_rb_up_res_mu);
+     if (o) [g_q4 commit:buffers count:1 options:o]; else [g_q4 commit:buffers count:1];
++    if (g_rb_up_res) pthread_mutex_unlock(&g_rb_up_res_mu);
+ }
+ // RewindBox (patch 0027): a queue operation (a placement sparse texture's mapping update, patch 0028): on the encode thread in its place among the recorded commits, so it reaches the
+ //   queue after the command buffers committed before it and before the upload batch committed after it (on iOS, where the encode thread is on by default, the batch that fills the
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index d702471..ed99cd4 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -68,6 +68,7 @@ static int session_wait_backend(void) {
+     if (g_rb_xlate_q) dispatch_group_async(prefetch_done,g_rb_xlate_q,^{});
+     if (g_rb_export_q) dispatch_group_async(prefetch_done,g_rb_export_q,^{});
+     if (g_rb_startup_q) dispatch_group_async(prefetch_done,g_rb_startup_q,^{});
++    if (g_rb_xq_wake_q) dispatch_group_async(prefetch_done,g_rb_xq_wake_q,^{});
+     os_unfair_lock_unlock(&g_shpre_mu);
+     if (!rb_observed_drain(&g_observed,dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_SEC))) return -ETIMEDOUT;
+     if (dispatch_group_wait(prefetch_done, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC))) return -ETIMEDOUT;
+@@ -265,10 +266,12 @@ int nvn_be_shutdown_session(void) {
+     for (id<MTLBuffer> b in g_keep) res_remove(b);
+     [g_keep removeAllObjects]; g_dead_pools = nil;
+     free(g_pools); g_pools = NULL; g_npool = g_cap = g_pool_res_n = 0;
+-    g_rb_lazy_pool_opt = -1; g_rb_pool_lazy_def = g_rb_pool_lazy_mat = g_rb_pool_lazy_bytes = 0;
+-    g_rb_alloc_trim_opt = -1; g_rb_alloc_steady = g_rb_alloc_trim_floor = g_rb_alloc_trims = 0;
+-    g_rb_up_slot_trim_opt = -1; g_rb_up_slot_trim_last = UINT64_MAX;
++    atomic_store_explicit(&g_rb_lazy_pool_opt, -1, memory_order_relaxed); g_rb_pool_lazy_def = g_rb_pool_lazy_mat = g_rb_pool_lazy_bytes = 0;
++    g_rb_alloc_trim_opt = -1; memset(g_rb_alloc_steady, 0, sizeof g_rb_alloc_steady); g_rb_alloc_trim_floor = g_rb_alloc_trims = 0;
++    g_rb_up_slot_trim_opt = -1; g_rb_up_slot_trim_last = UINT64_MAX; memset(g_up_slot_big, 0, sizeof g_up_slot_big);
+     g_rb_txr_policy_opt = -1;
++    atomic_store_explicit(&g_rb_view_bc_scope_opt, -1, memory_order_relaxed);
++    atomic_fetch_add(&g_bcal_gen, 1);
+     free(g_pidx); g_pidx = NULL; g_pidx_cap = g_pidx_ok = 0; g_plast = -1;
+     g_rb_pidx_edit = g_rb_pidx_unique = 0; g_rb_pidx_streak = 0;
+     atomic_fetch_add(&g_pool_gen, 1); atomic_fetch_add(&g_reg_gen, 1); atomic_fetch_add(&g_ser_gen, 1);
+diff --git a/graphics/nvn/gfx/nvn/nvn_xqueue.inc b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+index 66d9ad5..a11c17d 100644
+--- a/graphics/nvn/gfx/nvn/nvn_xqueue.inc
++++ b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+@@ -36,18 +36,37 @@ __attribute__((weak)) void nvn_hle_piece_begun(void) {}   // hle_nvn.c: texture
+ __attribute__((weak)) void nvn_hle_xq_drain_ready_async(void) {}   // RewindBox (patch 0711): hle_nvn.c locks g_sub_mu and calls nvn_be_xq_drain_ready
+ 
+ // RewindBox (patch 0711): prefix CPU-signalled event wait parking (rb_evwait_park.h).
+-static _Atomic int g_rb_xq_wake_pend;
++static _Atomic int g_rb_xq_wake_pend, g_rb_xq_wd_pend;
+ static dispatch_queue_t g_rb_xq_wake_q;
+ static volatile uint32_t *g_xq_force_wait_val;
+ static uint32_t g_xq_force_wait_mode, g_xq_force_wait_v;
+ static uint64_t g_rb_ev_cpu_parks, g_rb_ev_cpu_resumes, g_rb_ev_cpu_forced;
++static dispatch_queue_t rb_xq_wake_queue(void) {
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
++        g_rb_xq_wake_q = dispatch_queue_create("rb.xq.cpu_wake", attr);
++    });
++    return g_rb_xq_wake_q;
++}
+ static void rb_xq_cpu_wake_schedule(void) {
++    if (dm_gfx_session_stopping() || nvn_be_stopping()) return;
+     if (atomic_exchange_explicit(&g_rb_xq_wake_pend, 1, memory_order_acq_rel)) return;
+-    static dispatch_once_t once;
+-    dispatch_once(&once, ^{ g_rb_xq_wake_q = dispatch_queue_create("rb.xq.cpu_wake", DISPATCH_QUEUE_SERIAL); });
+-    dispatch_async(g_rb_xq_wake_q, ^{
++    dispatch_async(rb_xq_wake_queue(), ^{
+         atomic_store_explicit(&g_rb_xq_wake_pend, 0, memory_order_release);
+-        nvn_hle_xq_drain_ready_async();
++        if (dm_gfx_session_stopping() || nvn_be_stopping()) return;
++        @autoreleasepool { nvn_hle_xq_drain_ready_async(); }
++    });
++}
++static void rb_xq_cpu_watchdog_arm(void) {
++    if (dm_gfx_session_stopping() || nvn_be_stopping()) return;
++    if (atomic_exchange_explicit(&g_rb_xq_wd_pend, 1, memory_order_acq_rel)) return;
++    int64_t ms = g_evw_timeout_ms > 0 ? g_evw_timeout_ms : 1000;
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * 1000000ll), rb_xq_wake_queue(), ^{
++        atomic_store_explicit(&g_rb_xq_wd_pend, 0, memory_order_release);
++        if (dm_gfx_session_stopping() || nvn_be_stopping()) return;
++        if (atomic_load_explicit(&g_xq_cpu_parked_n, memory_order_acquire) <= 0) return;
++        @autoreleasepool { nvn_hle_xq_drain_ready_async(); }
+     });
+ }
+ 
+@@ -344,7 +363,7 @@ static int rb_xq_park_prefix(void *q, const uint64_t *h, int n) {
+     *e = (xq_t){.q=q,.state=snapshot,.parked=cpu_only_p ? RB_XQ_PARK_CPU : 1,.val=word,.mode=mode,.v=value,
+                 .since=g_xq_subs,.parked_at=clock_gettime_nsec_np(CLOCK_UPTIME_RAW),.omitted_prefix=1};
+     pthread_mutex_unlock(&g_xq_mu);
+-    if (cpu_only_p) { atomic_fetch_add(&g_xq_cpu_parked_n, 1); g_rb_ev_cpu_parks++; }
++    if (cpu_only_p) { atomic_fetch_add(&g_xq_cpu_parked_n, 1); g_rb_ev_cpu_parks++; rb_xq_cpu_watchdog_arm(); }
+     xq_push(e,(uint64_t)(uintptr_t)(p+op.size));
+     for (int i=1;i<n;i++) xq_push(e,h[i]);
+     g_xq_parks++; rb_xq_fused++; rb_xq_prefixes++;
+@@ -428,7 +447,7 @@ static int xq_piece(void *q, const uint64_t *h, int n, const void *state) {
+     for (int k = 0; k < nrest; k++) xq_push(e, rest[k]);
+     free(rest); xq_state_free(e->state); e->state = st;
+     e->parked = is_cpu_park ? RB_XQ_PARK_CPU : 1; e->val = g_xq_pval; e->mode = g_xq_pmode; e->v = g_xq_pv; e->since = g_xq_subs; e->parked_at = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); g_xq_parks++;
+-    if (is_cpu_park) { atomic_fetch_add(&g_xq_cpu_parked_n, 1); g_rb_ev_cpu_parks++; }
++    if (is_cpu_park) { atomic_fetch_add(&g_xq_cpu_parked_n, 1); g_rb_ev_cpu_parks++; rb_xq_cpu_watchdog_arm(); }
+     { static int n_; if (!n_++) MLOG("cross-queue event waits: queue %p parked at a wait on %p (mode %u, value %u, now %u) until %s (first case)", q, g_xq_pval, g_xq_pmode, g_xq_pv, ev_now(g_xq_pval), is_cpu_park ? "the CPU signals it" : "another queue's signal is replayed"); }
+     return 1;
+ }
+@@ -481,9 +500,27 @@ static void xq_drain_ready(void) {
+     for (int again = 1; again;) { again = 0;
+         for (int i = 0; i < g_nxq; i++) if (xq_ready(&g_xq[i])) { xq_run(&g_xq[i], 0); again = 1; break; } }
+ }
++static void xq_force(xq_t *e, const char *why);
+ void nvn_be_xq_drain_ready(void) {
+     if (!g_nxq) return;
+-    rb_piece_call_begin(); g_rb_pc_call++; xq_drain_ready(); rb_piece_call_end();
++    rb_piece_call_begin(); g_rb_pc_call++;
++    xq_drain_ready();
++    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    uint64_t lim = (uint64_t)(g_evw_timeout_ms > 0 ? g_evw_timeout_ms : 1000) * 1000000ull;
++    int still_cpu = 0;
++    for (int i = 0; i < g_nxq; i++) {
++        if (rb_ev_cpu_is_parked(g_xq[i].parked)) {
++            if (now - g_xq[i].parked_at >= lim) {
++                xq_force(&g_xq[i], "CPU event wait timed out");
++                i = -1; still_cpu = 0;
++                now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++            } else {
++                still_cpu = 1;
++            }
++        }
++    }
++    if (still_cpu) rb_xq_cpu_watchdog_arm();
++    rb_piece_call_end();
+ }
+ static void xq_stats(void) {
+     if (g_xq_subs % 3000 || !(g_xq_parks | g_xq_busy | g_xq_cycles | g_xq_forced | rb_xq_fused)) return;
+diff --git a/graphics/nvn/gfx/nvn/rb_alloc_trim.h b/graphics/nvn/gfx/nvn/rb_alloc_trim.h
+index ed75477..34133ed 100644
+--- a/graphics/nvn/gfx/nvn/rb_alloc_trim.h
++++ b/graphics/nvn/gfx/nvn/rb_alloc_trim.h
+@@ -35,4 +35,3 @@ static inline int rb_up_slot_should_trim(int enabled, uint64_t bytes, uint64_t b
+     const uint64_t min_idle = (thermal >= 2) ? 180ull : 300ull;
+     return idle >= min_idle;
+ }
+-
+diff --git a/graphics/nvn/gfx/nvn/rb_args_ubo.h b/graphics/nvn/gfx/nvn/rb_args_ubo.h
+index 547cc34..7c2fa63 100644
+--- a/graphics/nvn/gfx/nvn/rb_args_ubo.h
++++ b/graphics/nvn/gfx/nvn/rb_args_ubo.h
+@@ -599,4 +599,3 @@ static inline int rb_args_why_v4(const rb_args_gate *g, int allow_compute, int a
+     if (!g->owner) return RB_ARGS_WHY_OWNER;
+     return RB_ARGS_PARTIAL;
+ }
+-
+diff --git a/graphics/nvn/gfx/nvn/rb_clear_batch.h b/graphics/nvn/gfx/nvn/rb_clear_batch.h
+index 114c198..23db654 100644
+--- a/graphics/nvn/gfx/nvn/rb_clear_batch.h
++++ b/graphics/nvn/gfx/nvn/rb_clear_batch.h
+@@ -69,4 +69,3 @@ static inline int rb_lc_tex_range_alias(uint64_t ser_a, uint64_t mem_a, uint64_t
+     if (sz_a > UINT64_MAX - mem_a || sz_b > UINT64_MAX - mem_b) return 1;
+     return mem_a < mem_b + sz_b && mem_b < mem_a + sz_a;
+ }
+-
+diff --git a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+index 650b59a..895b4d8 100644
+--- a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
++++ b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+@@ -318,4 +318,3 @@ static inline int rb_dsnap_same_texture_match(const rb_dsnap_slot *s, uint64_t s
+     return (want_st ? s->stencil_valid : s->depth_valid) && s->ser != ser && s->base == base && s->snap != 0 &&
+            s->tl == tl && s->ts == ts && s->nl == nl && s->lo == lo && s->hi == hi;
+ }
+-
+diff --git a/graphics/nvn/gfx/nvn/rb_grange_post.h b/graphics/nvn/gfx/nvn/rb_grange_post.h
+index 27b966c..22fb1a1 100644
+--- a/graphics/nvn/gfx/nvn/rb_grange_post.h
++++ b/graphics/nvn/gfx/nvn/rb_grange_post.h
+@@ -33,4 +33,3 @@ static inline int rb_grange_refuse_at_post(int on, int stale_now, int thermal) {
+ // and avoids polluting rb_ranges[] / rb_ranges_spent_until if thermal later cools.
+ // S2A_RB_GUEST_PAGES_HEAT_POST=0 (or S2A_RB_GUEST_HEAT_AT_POST=0) restores prior post-lock path.
+ static inline int rb_grange_heat_post_skip(int on, int thermal) { return (on && thermal >= 2) ? 1 : 0; }
+-
+diff --git a/graphics/nvn/gfx/nvn/rb_mem_tables.h b/graphics/nvn/gfx/nvn/rb_mem_tables.h
+index afbc75c..84d1bcd 100644
+--- a/graphics/nvn/gfx/nvn/rb_mem_tables.h
++++ b/graphics/nvn/gfx/nvn/rb_mem_tables.h
+@@ -56,7 +56,7 @@ static inline int rb_mt_take(rb_mt_snap *s, const nvn_hmap *serial, const nvn_hm
+     uint64_t cap = 64; while (cap < distinct * 4 / 3 + 2) cap <<= 1;   // load at most 3/4: nvn_hm_put never grows it
+     if (cap > (1ull << 30)) return 0;
+     s->seen.klen = 8; s->seen.cap = (uint32_t)cap;
+-    s->seen.keys = (uint8_t *)malloc((size_t)cap * 8); s->seen.vals = (void **)calloc((size_t)cap, sizeof(void *));
++    s->seen.keys = (uint8_t *)calloc((size_t)cap, 8); s->seen.vals = (void **)calloc((size_t)cap, sizeof(void *));
+     s->ask = (void **)malloc((size_t)(asked ? asked : 1) * sizeof(void *)); s->size = (uint64_t *)malloc((size_t)(asked ? asked : 1) * sizeof(uint64_t));
+     s->ask_ser = (uint8_t *)malloc((size_t)(asked ? asked : 1));
+     s->al = (uint32_t *)malloc((size_t)(alias->n ? alias->n : 1) * sizeof(uint32_t)); s->al_flag = (uint8_t *)malloc((size_t)(alias->n ? alias->n : 1));
+diff --git a/graphics/nvn/gfx/nvn/rb_txr_policy.h b/graphics/nvn/gfx/nvn/rb_txr_policy.h
+index 8a8964a..9d2948e 100644
+--- a/graphics/nvn/gfx/nvn/rb_txr_policy.h
++++ b/graphics/nvn/gfx/nvn/rb_txr_policy.h
+@@ -44,4 +44,3 @@ static inline int rb_txr_take_better(int enabled, int cand_exact_usage, uint64_t
+     if (cand_exact_usage != cur_exact_usage) return cand_exact_usage > cur_exact_usage;
+     return cand_rank > cur_rank;
+ }
+-
+diff --git a/graphics/nvn/gfx/nvn/rb_view_scope.h b/graphics/nvn/gfx/nvn/rb_view_scope.h
+index 6547747..f83b3c0 100644
+--- a/graphics/nvn/gfx/nvn/rb_view_scope.h
++++ b/graphics/nvn/gfx/nvn/rb_view_scope.h
+@@ -87,4 +87,3 @@ static inline int rb_vs_why_bc(int moves, int data, unsigned kind, uint64_t bcal
+     if ((kind & RB_VS_COMPRESSED) && bcal_gen != seen_bcal_gen) return RB_VS_WHY_BC;
+     return rb_vs_why(moves, data, kind);
+ }
+-
+diff --git a/runtime/src/rb_yield_event.inc b/runtime/src/rb_yield_event.inc
+index 6fc708e..2e864e6 100644
+--- a/runtime/src/rb_yield_event.inc
++++ b/runtime/src/rb_yield_event.inc
+@@ -139,7 +139,7 @@ static uint64_t rb_yield_event_sleep_min(uint64_t min_ns, uint64_t budget) {
+         int rc=RB_WAKE_CALL("yield.event",s2a_rb_wake_relative(&rel),
+                            pthread_cond_timedwait_relative_np(&rb_yield_event_cv,&rb_yield_event_mu,&rel));
+         if (!--rb_yield_event_sleepers) rb_yield_event_armed=0;
+-        if (rc && rc!=EINTR && rc!=ETIMEDOUT) break;
++        if (rc && rc!=EINTR) break;
+     }
+     int changed=saw_progress || atomic_load(&rb_yield_event_seq)!=seq;
+     pthread_mutex_unlock(&rb_yield_event_mu);
+diff --git a/runtime/src/rb_yield_hot_poll.h b/runtime/src/rb_yield_hot_poll.h
+index 66f58f9..dfe3b79 100644
+--- a/runtime/src/rb_yield_hot_poll.h
++++ b/runtime/src/rb_yield_hot_poll.h
+@@ -96,4 +96,3 @@ static inline int rb_hot_sleep_poll_decide(int enabled, int hot, int is_secondar
+     if (budget_ns_out) *budget_ns_out = cap;
+     return 1;
+ }
+-
+diff --git a/runtime/src/thread.c b/runtime/src/thread.c
+index d5aaeec..0591d06 100644
+--- a/runtime/src/thread.c
++++ b/runtime/src/thread.c
+@@ -484,14 +484,14 @@ static uint32_t gw_spin_max(void) {
+     return (uint32_t)s;
+ }
+ static int rb_yield_hot(uint64_t now);
++static _Atomic int g_rb_adapt_spin = -1;
+ static int rb_adapt_spin_on(void) {
+-    static _Atomic int v = -1;
+-    int cur = atomic_load_explicit(&v, memory_order_relaxed);
++    int cur = atomic_load_explicit(&g_rb_adapt_spin, memory_order_relaxed);
+     if (cur < 0) {
+         const char *e = getenv("S2A_RB_ADAPT_SPIN");
+         const char *custom = getenv("S2A_RB_WAIT_SPIN");
+         cur = (custom && *custom) ? 0 : !(e && !strcmp(e, "0"));
+-        atomic_store_explicit(&v, cur, memory_order_relaxed);
++        atomic_store_explicit(&g_rb_adapt_spin, cur, memory_order_relaxed);
+     }
+     return cur;
+ }
+@@ -728,7 +728,7 @@ static int64_t block_u(thr_t *t, int kind, int64_t ns, int *unlocked) {
+         uint32_t bud = 0, mx = kind == 1 || kind == 3 ? gw_spin_max() : 0; int probe = 0;
+         int adapt_spin = mx && rb_adapt_spin_on();
+         if (adapt_spin) {
+-            bud = rb_guest_spin_budget(&t->rb_gspin, 1, mx, rb_yield_hot((uint64_t)now_mono_ns()));
++            bud = rb_guest_spin_budget(&t->rb_gspin, 1, mx, atomic_load_explicit(&g_yb_hot, memory_order_relaxed));
+             if (!bud) rb_guest_spin_skipped(&t->rb_gspin);
+         } else if (mx) { if (!t->sp_init) { t->sp_init = 1; t->sp_bud = mx; }
+             bud = t->sp_bud > mx ? mx : t->sp_bud;
+@@ -2499,9 +2499,7 @@ static int rb_hot_poll_lr_on(void) {
+     return v;
+ }
+ static _Atomic int g_rb_hot_sleep_poll = -1;
+-#if defined(__APPLE__)
+ static _Atomic uint64_t g_rb_hot_sleep_waits;
+-#endif
+ static int rb_hot_sleep_poll_on(void) {
+     int v = atomic_load_explicit(&g_rb_hot_sleep_poll, memory_order_relaxed);
+     if (v < 0) { const char *e = getenv("S2A_RB_HOT_SLEEP_POLL"); v = rb_hot_poll_on() && !(e && !strcmp(e, "0")); atomic_store_explicit(&g_rb_hot_sleep_poll, v, memory_order_relaxed); }
+@@ -2853,9 +2851,10 @@ void s2a_yield_stat_log(const char *when) {
+         LOG("RewindBox (patch 0095): yields [%s]: %llu repeated worker polls backed off before 250 µs",
+             when, (unsigned long long)atomic_load_explicit(&g_yb_worker_early, memory_order_relaxed));
+     if (rb_hot_poll_on())
+-        LOG("RewindBox (patch 0645): polls while hot [%s]: %llu yields waited on progress from 50 µs, %llu short sleeps lengthened and %llu spin-loop sleeps taken between 250 µs and 2 ms (S2A_RB_HOT_POLL)",
++        LOG("RewindBox (patch 0645): polls while hot [%s]: %llu yields waited on progress from 50 µs, %llu short sleeps lengthened, %llu short sleeps waited on progress and %llu spin-loop sleeps taken between 250 µs and 2 ms (S2A_RB_HOT_POLL)",
+             when, (unsigned long long)atomic_load_explicit(&g_rb_hot_poll_waits, memory_order_relaxed),
+             (unsigned long long)atomic_load_explicit(&g_rb_hot_poll_sleeps, memory_order_relaxed),
++            (unsigned long long)atomic_load_explicit(&g_rb_hot_sleep_waits, memory_order_relaxed),
+             (unsigned long long)atomic_load_explicit(&g_rb_hot_poll_spins, memory_order_relaxed));
+ }
+ // RewindBox (patch 0673): the runtime's own timer sources as one line, [rb-timers], printed with the power line every 300 frames (dm_yield_top below), and
+@@ -4186,6 +4185,8 @@ int s2a_thread_session_reset(void) {
+     memset(g_cw, 0, sizeof g_cw); g_ncw = 0;
+     pthread_mutex_unlock(&g_cmu);
+     rb_yield_event_reset();
++    atomic_store_explicit(&g_rb_adapt_spin, -1, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_hot_poll_lr, -1, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_hot_sleep_poll, -1, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_hot_sleep_waits, 0, memory_order_relaxed);
+     rb_sync_table_reset(&g_rb_sync);
