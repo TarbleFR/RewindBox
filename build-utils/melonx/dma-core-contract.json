@@ -329,6 +329,18 @@
     "src/Ryujinx.Common/PreciseSleep/PreciseSleepHelper.cs": "7bbb2e800017795fb6a71e2790c57673ad80f40adbbb7bc3d425e033ba402c0d",
     "src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartition.cs": "ca21f6c2737fb3e74dcdc35601f6471657a9f5951c572d30999121bb999b7d34",
     "src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartitioned.cs": "8c0d31eeda4ccd28d1249aac90dc11b2ceaf44362c2272d383a7db7a16a7b841",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/Block.cs": "be9e6aa5146ad66f23cfebf6929814bf40e16ed25e0f7532b9363e3688ecf7dc",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/InstFlags.cs": "260e4cd3bfb0705a66d2fb7d659409d25845713cb5ae56011755c891a1f9e570",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/MultiBlock.cs": "107c8b401c868a730cd8d850e87afc3bd9e4ea5689257cbf092082c0ebbb89c0",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/RegisterAllocator.cs": "a538f071ff8e224b0ea5b2ef4999de1320b12e12045e3b5b979aac8f12bbbb37",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitSystem.cs": "f1b7e9cda2a16575cf1231da6a7943edc8b732caac0d1e554eadadf746475148",
+    "src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/Assembler.cs": "2d99bd3cfff602f759d8cd302b7287897b070ae22e9fd219c5b5e3c31d99b073",
+    "src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/TailMerger.cs": "de57b8ddb1c0b81491532446a71784f06bec1a626c316258cdcf81e2919a68b4",
+    "src/Ryujinx.Cpu/LightningJit/CodeWriter.cs": "4f3f5530aa8a9d5b6499abe791ed19c84d11423048c2d37f57d7591c2a5c314e",
+    "src/Ryujinx.Cpu/LightningJit/NativeContextOffsets.cs": "5e88dd3434c65affc131734a2801785e8a883e5adfac5ba52445bd5c347439c0",
+    "src/Ryujinx.Cpu/LightningJit/State/ExecutionContext.cs": "85ebd01d10b3064ce4c493efca9c40780e062aee834d98685f3e810f76d4e6b1",
+    "src/Ryujinx.Cpu/LightningJit/State/NativeContext.cs": "e6cc8c1b0d2ed1ecee5f6f19bfb394932e12c3d473708899b0292e2a85d4e69a",
+    "src/Ryujinx.Cpu/TickSource.cs": "463a535323c1701a1de8658821e292146ca9e70c83f693b1331773a9d3e1f222",
     "src/Ryujinx.Graphics.GAL/IProgram.cs": "1213108b8dfe8a766174e3821d2a8109284bde7ff2a746cc6b0f2b275a6ddba3",
     "src/Ryujinx.Graphics.GAL/IRenderer.cs": "7435fb2578c74f645a5d44c269b55afa70ba267dd6c50ce40eb9ad4fe613898a",
     "src/Ryujinx.Graphics.GAL/ITexture.cs": "bebb69971eaf9f1f3947e94e30115a0e6c477e4fed95a188b18aa325fa38369b",
@@ -336,12 +348,14 @@
     "src/Ryujinx.Graphics.GAL/Multithreading/Commands/Program/ProgramCheckLinkCommand.cs": "537127abb5949be9c10e51c2511dc215b922b37c30d184eaffab0adf6afff767",
     "src/Ryujinx.Graphics.GAL/Multithreading/Resources/ThreadedProgram.cs": "300d40dd5b67ed36a7fcc6d2bbf9e1a8b74f34717ac9d4c0e537ab7eba1afaee",
     "src/Ryujinx.Graphics.GAL/ProgramPipelineState.cs": "36c60c35eef0a26949b6da4ad42364e6c614dac22c4e3e4e37ebbec56ab16f68",
+    "src/Ryujinx.Graphics.GAL/ShaderInfo.cs": "e70dbee84c4862f88293b5bf7e28717741c0bbda6d66af404822299c6b5f1439",
     "src/Ryujinx.Graphics.GAL/ShaderSource.cs": "f3fc202c3699761c3e2efee074a1e2e24535be3ddb32548220aac1d5f3e79772",
     "src/Ryujinx.Graphics.Gpu/Engine/GPFifo/GPFifoProcessor.cs": "71b397bdaf2e6972c15ceea79e60c13746fc349a3acb64b9e79d05f93550ba9c",
     "src/Ryujinx.Graphics.Gpu/Engine/Threed/ComputeDraw/VtgAsComputeState.cs": "e6a66e1a7189dfaeccbaab1039470e3c5d7c4f090594adf362af78f53f368d5c",
     "src/Ryujinx.Graphics.Gpu/Engine/Threed/StateUpdater.cs": "93e2c01d9158167d286bb8c98924818caae9a94f9b2c7c801d17ea6e12728653",
     "src/Ryujinx.Graphics.Gpu/GpuChannel.cs": "349a932f6cca03e7a1f99aee33a01f2b9eeb1f1963df37cd6002884994f240c0",
     "src/Ryujinx.Graphics.Gpu/GraphicsConfig.cs": "60eb6588a6706dff805956cc5cbb261faf89189e4af1b3056fc976e04cfe66de",
+    "src/Ryujinx.Graphics.Gpu/Image/PoolCache.cs": "13966f7199f927701be8e8779297cb4e8328a1999f079d6dc739c103b668c900",
     "src/Ryujinx.Graphics.Gpu/Image/TextureBindingsManager.cs": "450aedf92e0d8ca4d5699ab370d40d9589b7f58f2326c77490879b258bce24c2",
     "src/Ryujinx.Graphics.Gpu/Memory/BufferManager.cs": "ff4806b498b540a78bc1fee4793d0ddeb297e0b18b560fffe2d078230ba8540a",
     "src/Ryujinx.Graphics.Gpu/Shader/ComputeShaderCacheHashTable.cs": "323c0f574013646461a04966a506cec6d8826ba1f66257e2cb24ad6f20bd043c",
@@ -382,6 +396,8 @@
     "src/Ryujinx.HLE/HOS/Kernel/KernelContext.cs": "282e985a72b9d4c47e3152900d61936193884ad8b5af32d82807788f183654fc",
     "src/Ryujinx.HLE/HOS/Kernel/KernelStatic.cs": "9fe7ff30e550816e44f8429edf5488767698165a30febe0c598955b7ba8e0471",
     "src/Ryujinx.HLE/HOS/Kernel/Process/KProcess.cs": "eb053785918e3f2967e914ea4a946dbb556ca1796425cb8772be7a62b7661709",
+    "src/Ryujinx.HLE/HOS/Kernel/SupervisorCall/SyscallHandler.cs": "04605335fe2b44e63f2e402fe580f33fa41fc220ffb08c3df32b0bf43ab100e5",
+    "src/Ryujinx.HLE/HOS/Kernel/Threading/KScheduler.cs": "0df2c263f548fa83a7f3a23e0ea7105053d778bc83a8d1f84e75bb30c64e4884",
     "src/Ryujinx.HLE/HOS/Kernel/Threading/KWritableEvent.cs": "6d4224070cae2dc2a5ff6a833c80369c6f67bfb61f5b9733504835d3137d78f5",
     "src/Ryujinx.HLE/HOS/ModLoader.cs": "251427773a6c8cfe0fc02114e7293379ba56f2928eb835012849ee336bdf5c1a",
     "src/Ryujinx.HLE/HOS/Services/Account/Acc/AccountService/IManagerForApplication.cs": "0f573f954008a89053dab8ae8008c7f0b85fc8f30ce889607c81500f4c6b20c3",
@@ -403,11 +419,13 @@
     "src/Ryujinx.HLE/HleConfiguration.cs": "070d81f5d3edff00882bf21c9f8871efc191ca121b483a6508a7ea8fc2d81dc8",
     "src/Ryujinx.HLE/PerformanceStatistics.cs": "843280c9bbc5d7fe206aaf486615894784512164ee2654328b8c714265897c89",
     "src/Ryujinx.Horizon/Bcat/Ipc/ServiceCreator.cs": "672efc94ae16d396a4919045550c02e8060b9512e929cb409f68fa35c445a949",
+    "src/Ryujinx.Horizon/Sdk/Sf/Hipc/ServerManagerBase.cs": "71696cb51de58571e2ff1d4005dffd2f7f114fde57a56f58d270695d1a1bd614",
     "src/Ryujinx.Input/HLE/NpadManager.cs": "0e54f0fad2439e189ad401160228a99da4aedfc2df8a0610e6175daa02409dd5",
     "src/Ryujinx.Library/GameInfo.cs": "754dd993df600c3662224db08bccdfdb5a445043317168223617baba4a1bf74e",
     "src/Ryujinx.Memory/Range/NonOverlappingRangeList.cs": "cecd0546d26c60f64c62ec3438b71bd64bf4981dbd9c92ef6dbae3a9403adf95",
     "src/Ryujinx.Memory/Tracking/ConcurrentBitmap.cs": "2ebaec4da63c612508ca6eca09a8f28f255b4ca1821d020aa94e83755c64adbd",
-    "src/Ryujinx.Memory/Tracking/MultiRegionHandle.cs": "09f5b6505c83f2e3e8823c97d6ef26d0df57ccbe98ea88caf22d3e564def9289"
+    "src/Ryujinx.Memory/Tracking/MultiRegionHandle.cs": "09f5b6505c83f2e3e8823c97d6ef26d0df57ccbe98ea88caf22d3e564def9289",
+    "src/Ryujinx.Memory/VirtualMemoryManagerBase.cs": "f88383293b981d027691f2df7615b03f14d686f3b9accc59b51dfcd9fe55922b"
   },
   "readsControlMembers": {
     "src/Ryujinx.Library/Library.cs": "d2cfc8e3d7aaeb11515116791dc62eae79d64729bd62f7f07a859b835f5a338d",
@@ -1077,7 +1095,7 @@
     "native/melonx/EmbeddedUnrealContent.cs": "57444c034af4b530318562179d9f4889ae7e1b8a386fde5f545cdcc76a7fe8e7",
     "native/melonx/EmbeddedUnrealProjectProbe.cs": "acb035903fa7be136e5a4063d40954a258867028d673a5da3bc7d35b3bc3c797",
     "native/melonx/EmbeddedWindowLifetime.cs": "c2a4e8b87af11aadb158d3ef03298306676f62efe804479cde5dc4c18c321650",
-    "build-utils/melonx/prepare_embedded.py": "2fc58f6f339e2984f48becbd3fdd73f53bc98fc8d5e36c4a19005e58280c7240",
+    "build-utils/melonx/prepare_embedded.py": "9026751c549184350fe395ea47da6da4a8de03a6e8e067521bbc7cbdb747ed21",
     "build-utils/melonx/adapt_session.py": "2ebaff2e48110d21a8d1bc03d08c7b8ecc6e332b325b11409cb3b791c0b7bf7a",
     "build-utils/melonx/adapt_input.py": "3be49cf1b8a657e40d82fc72c069e60643877249edd977a05a053e60caf5c568",
     "build-utils/melonx/adapt_runtime.py": "4ce4c0889498a030c6a767b5a0ca9190e91f6623f4987614ab0c44b8395fed84",
@@ -1382,7 +1400,19 @@
     "build-utils/melonx/adapt_inline_partial_clears.py": "892c5de5a00497643a0ec811640c0b20caa1d149c83375a8a680f3d159d37fa2",
     "build-utils/melonx/adapt_zero_alloc_texflush.py": "c1297564335195560c4606c791da8aafa0fe6cad7b591de60a2d93c78566a15c",
     "build-utils/melonx/adapt_tracking_hotpath_batch.py": "317603739ef6b7f336c8ff349dbebce4e421938927898ff3d98584907343dd1c",
-    "build-utils/melonx/adapt_buffered_pipeline_journals.py": "9c286eee1b89cd3d9819db25fe78bad153661b03528f43a36dd903ff09bb0638"
+    "build-utils/melonx/adapt_buffered_pipeline_journals.py": "9c286eee1b89cd3d9819db25fe78bad153661b03528f43a36dd903ff09bb0638",
+    "build-utils/melonx/adapt_jit_compile_scratch.py": "94ce607419e08a8a52ac9c41386e264fea6ae1a20f6d2c8d2948f53857c632e7",
+    "build-utils/melonx/adapt_jit_arm64_codegen.py": "30bac3d21b98b6362314f9bce16b113b328b38844509b744c6bc2a717f5381d5",
+    "build-utils/melonx/adapt_tracking_reprotect_batch.py": "103755ca7fc164d37a22b09d69c76b4d9ae42b54b46d387402fb35456f7f5db8",
+    "build-utils/melonx/adapt_vmm_kernel_fastpaths.py": "33676693b555a4e2bf00795a02971a33c16a2231be6c1de5e2cd34ca5b4cf5f8",
+    "build-utils/melonx/adapt_bindpoint_descriptor_state.py": "398a2110728ec1bec4a7d2e1e90b6bb277030ea29319ca93111577c06cabedcd",
+    "build-utils/melonx/adapt_bindings_zero_alloc.py": "782521c3c1442a57e06445a7a5684c56e0238eeaabd0469957ab557b4ea64826",
+    "build-utils/melonx/adapt_loh_blocking_compaction.py": "c771e15bda5c028fac1022fc34803ce62e76a786ba30b7b60782ba61dc6a132e",
+    "build-utils/melonx/adapt_buffer_mirror_preload.py": "bcb9d5eab21d72123c50e12ec129552e4054a2b36bc77d8f0fbf957d42de9689",
+    "build-utils/melonx/adapt_hashtableslim_zero_alloc.py": "0d4ebbfc54cc70710fb979f19c36dd7d2fe0a2d74ab39dd30ded319ae19268f4",
+    "build-utils/melonx/adapt_flush_lock_split.py": "42f6c5ac446eb574f7aef292b2c9ed7e23b85bebb93578da26560715cc1b0b12",
+    "build-utils/melonx/adapt_counter_query_blocks.py": "464333f37753121401d2de4dd050d09dfabed065b86331830bfe22f3e9aabeca",
+    "build-utils/melonx/adapt_pipeline_checkpoint_lowram.py": "481771b5475ea96085c4f7694d3e71fab1e3b41317948256285d6781d1de0f6b"
   },
   "preparedMembers": {
     "src/ARMeilleure/Signal/NativeSignalHandlerGenerator.cs": "c839c73e2c9c7f505a02fe294d87f93452ec9631729dd6944806bb87ef4d2bcf",
@@ -1392,7 +1422,7 @@
     "src/Ryujinx.Audio/AudioManager.cs": "60ecc83abd50ebaaf90a2d69894947a6257381ac1fdd733ab513be3ad7fcc2c4",
     "src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs": "087e526bd7e77f7367071f3aaba05ee6be5de200700d46ceb3c4ea1780b7f9ad",
     "src/Ryujinx.Audio/Renderer/Server/AudioRendererManager.cs": "06e8994070cfff8f2c71c3ef219b55704c029e95c79560047d6e4d164ca2434e",
-    "src/Ryujinx.Common/AsyncWorkQueue.cs": "a98b94e95fc5a1a3831de60ed19574a2f1fedbc5ac7019c00184c8dbba3e7162",
+    "src/Ryujinx.Common/AsyncWorkQueue.cs": "46253311c2e9eded7bb4e9c9655cd9bf5c4147ab2c3cf358c13e627f21e9f28f",
     "src/Ryujinx.Common/Collections/IntervalTree.cs": "3443285f0d1a2493519b17524c32d2324f41314578bccd8cf33509c8374097a9",
     "src/Ryujinx.Common/Configuration/AppDataManager.cs": "1c1016fea5c0a1edaa2a3b1eb7fd7550466ee597b2eeb97eb49936bc05a92fca",
     "src/Ryujinx.Common/EmbeddedAudioPacing.cs": "5d653790196980380037c38094731d60403cd34b94a9cfe93f66ed55aabaf492",
@@ -1408,17 +1438,29 @@
     "src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartitioned.cs": "f782a4ed5ddc4821faae8282400cefdcf0ebb8534c28394132ff554b6024461d",
     "src/Ryujinx.Cpu/Jit/HostTracked/NativePageTable.cs": "790d1af6e7b2cb3f83a510b9370b591bd4c87c1841a2ef80b06201e5453d99f0",
     "src/Ryujinx.Cpu/Jit/MemoryManagerHostTracked.cs": "ffd48399d30caa34fec2088122ec6eb78c39c8d4e8305b55ca7e0f5c263bdea6",
-    "src/Ryujinx.Cpu/LightningJit/Arm64/RegisterUtils.cs": "a952396e9d8c654330cd6042e52eeb9762ab4d769451b430024fb84db8046537",
-    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Compiler.cs": "0b5aac1f7b786a88818f131c02c5aea9188bd6c5e993ebbf77a54d5e7f82b249",
-    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Decoder.cs": "7992fab438db8defc8df32d89e76ec8a76696324713afe21d7855e3abb7e7780",
-    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitMemory.cs": "baec1f26f42e46272587c23c6c727762e369ec03daa42f75e5c0f35e98668fee",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/Block.cs": "832aa1fc0f6127bd704d1ec8b387e6d21480a3ed4ec828ba65e1a3e780d4bf42",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/InstFlags.cs": "7b4cd7a330924c3f30cab328c2b4de42d1e965ce8167b8a0acb79a701527f124",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/MultiBlock.cs": "eb186b4359238dd13c4d35f8aedfd6aac4d866015d7f0c8463f6a995b4e9f444",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/RegisterAllocator.cs": "de00c67834d1e3ec022647fef49449348035e8696cdcb7139e9a03e21ace9e9e",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/RegisterUtils.cs": "122aece6ecaf0b2ced9c2edf3ae1d6d1293e2a01ad949c9bbb1b092c5cc2e115",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Compiler.cs": "5cbb72582e98dd3342de9dff622292d1ce6230a8ab09f8ae283cf6d5a1664a25",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Decoder.cs": "93c5a3b703731a3d281062771550ed4bbf8d6427ba94859960d2175d178c903e",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitMemory.cs": "9b9da378099e39c6b57be8739594fddf6489f3c744a7028b949fe95af0018d35",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitSystem.cs": "c0f3a51c5310ee590a487f1a00eaad9b0d3553f98280e8a79bb1c8eace510da5",
     "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstTable.cs": "5514038a1d441ad387498fabffdde73c741dd2a06ae13c73a5b7172a54730d4b",
     "src/Ryujinx.Cpu/LightningJit/Cache/DualMappedNoWxCache.cs": "f238f7c19d7b53d952be81eb06a7ea07f6d1c266e989c87813fc8ea61729987e",
-    "src/Ryujinx.Cpu/LightningJit/Graph/DataFlow.cs": "513b41a8decfcde9b87c414acedf56ee13ac7097bb7658e8d53b6ec41c2a4f22",
-    "src/Ryujinx.Cpu/LightningJit/NativeInterface.cs": "1202cee894cdd8b746dd46aae2600a03c387637bfd8b3cfd79ee183b4c59bbc4",
+    "src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/Assembler.cs": "e5db86961de4516df45cda0658c3de4cc7224bdaea3433941f4ae709e140b0f7",
+    "src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/TailMerger.cs": "68179bc595ed74f870588287da70bdbfdbbe86efb29fef506348cb7b4cb74afe",
+    "src/Ryujinx.Cpu/LightningJit/CodeWriter.cs": "c1b034d1d9f4da539f03b52ea5b1426b6f731c38af1639d738d9b48e9554bff4",
+    "src/Ryujinx.Cpu/LightningJit/Graph/DataFlow.cs": "b8d6e72fcfa976e2ee978beec756a0953a87ba6533b35761abeb97bab7ec335b",
+    "src/Ryujinx.Cpu/LightningJit/NativeContextOffsets.cs": "1123051856ba59ae6ef2bfaed09dae1354a9ad3642840c957a67eefa358c1ad7",
+    "src/Ryujinx.Cpu/LightningJit/NativeInterface.cs": "cc34db3d2d9df52489b7218d8d7f890f994f9d8f05205d655a420af5e9184294",
+    "src/Ryujinx.Cpu/LightningJit/State/ExecutionContext.cs": "086fa369ec5c3c7b4f545d889e5fdf998b450e186372bd841bd5c66df5241562",
+    "src/Ryujinx.Cpu/LightningJit/State/NativeContext.cs": "0a61a0971c3cd0f2cd6200af7b586d4a134fda1793ab4ea5d69ff126f99fa84a",
     "src/Ryujinx.Cpu/LightningJit/Translator.cs": "0e88490156749843129e4f818e1e0d4dfb569ea2863a855668c50128eda0fcc8",
     "src/Ryujinx.Cpu/Signal/NativeSignalHandler.cs": "2bae722ef7cb4b114f83bbcdde0d0fe2e25ec633f2371d3e7c842c9bff08303b",
     "src/Ryujinx.Cpu/Signal/UnixSignalHandlerRegistration.cs": "37c0fda26889ec3d2473b4633ef848ea85b84ad53c24f2649153347a1d7156e9",
+    "src/Ryujinx.Cpu/TickSource.cs": "46c6f9f9168bdb98b2a79595f4431314b522c40a562d395e06913e5f092290a1",
     "src/Ryujinx.Graphics.GAL/IProgram.cs": "c1c06137c67c437189c4835367d0249d1ea0b6c2da9aedaad2b3e8ed54b900d0",
     "src/Ryujinx.Graphics.GAL/IRenderer.cs": "d6c1355eeae0cd421788957ff298f4f9f1e31ce8d82cf61f30bb26905256192d",
     "src/Ryujinx.Graphics.GAL/ITexture.cs": "3657e82adb6678d67d60f5a8fc1ee829473b6e20848a19255d49a1fe5c803995",
@@ -1444,6 +1486,7 @@
     "src/Ryujinx.Graphics.GAL/Multithreading/ThreadedPipeline.cs": "0a0d717b34a646dd744e110c1a08f05b65e5ba2ccbbd15b5f7f613103f1caf07",
     "src/Ryujinx.Graphics.GAL/Multithreading/ThreadedRenderer.cs": "2b3e59d76233b5cd2f67f8c6c1f48e8c513c667eda2a4c6c32fd0fcbc296d441",
     "src/Ryujinx.Graphics.GAL/ProgramPipelineState.cs": "7b426f54e7f0df3c7a0a677de2b684ec58963d7de990ab97edd7573169f68848",
+    "src/Ryujinx.Graphics.GAL/ShaderInfo.cs": "b1068dc6311fcf9252dc3397140d492733d64ac9c7c6df30579f0213e9bab2ec",
     "src/Ryujinx.Graphics.GAL/ShaderSource.cs": "9f10e910bef0bbc3aad38d4525d7fcee4edb698c1779ad314bb98f951fb9a98c",
     "src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs": "a37f908e523180e385dea0b70c42986bbada3dba7693513c1b5a50bb1ea6c437",
     "src/Ryujinx.Graphics.Gpu/Engine/Compute/ComputeClass.cs": "7ebb4526a79018ab2cadf725623d01a65d1451b9be9780f09db8a35922104f17",
@@ -1463,9 +1506,10 @@
     "src/Ryujinx.Graphics.Gpu/GraphicsConfig.cs": "bd948d062548762c35025918817f1929ced0feefd347e56f4c2175e76c52677f",
     "src/Ryujinx.Graphics.Gpu/Image/AutoDeleteCache.cs": "3c5c445f8a6961b800056c509b74b5a2c00ef655fed670842e452c75d1688411",
     "src/Ryujinx.Graphics.Gpu/Image/Pool.cs": "d478af5fbcd80f75366beccdaaf12b4fc8ac5a23209504c575ba603d009643a8",
+    "src/Ryujinx.Graphics.Gpu/Image/PoolCache.cs": "64f6896b7b402dcb03370f0fec558573ebdcf5b15ccdbff5717ac99bc144fb8a",
     "src/Ryujinx.Graphics.Gpu/Image/Texture.cs": "95b0cf5f7a1de43f0322ab5e195c580bee972c0719a4f903bf77e1594559ce4f",
-    "src/Ryujinx.Graphics.Gpu/Image/TextureBindingsArrayCache.cs": "6fc2c2614aea4e81a109ade14339fa633ee8d4de46fc635c3d996cd053a89c21",
-    "src/Ryujinx.Graphics.Gpu/Image/TextureBindingsManager.cs": "1dda6c3dc770bff14443371c82c9d18e2c0a47deb7b843d691fb9926a5c6e6de",
+    "src/Ryujinx.Graphics.Gpu/Image/TextureBindingsArrayCache.cs": "99f00b49f1915df3d18fca440a475e8fe6b8863a1e85afe51e0f6ca1dbd8496d",
+    "src/Ryujinx.Graphics.Gpu/Image/TextureBindingsManager.cs": "d8565f5c509e6c434b79a03ebdb28c5a558e90cb0b3b9386f46789565ec271fb",
     "src/Ryujinx.Graphics.Gpu/Image/TextureCache.cs": "3397541504f81dadfbe35204a1da53df7ff16d1498ce8fcb42048cef41d8b6c0",
     "src/Ryujinx.Graphics.Gpu/Image/TextureGroup.cs": "140f79cca1b8470ea2c7af530c30732e5fd010e5f88cfe694e32e5a9f3304600",
     "src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs": "3062af36110925683b64d0fa0c2199e79ffd6ed5e436b5850cf5580ec2d066ef",
@@ -1475,11 +1519,11 @@
     "src/Ryujinx.Graphics.Gpu/Memory/BufferCache.cs": "5f4a5f51c7c69c4e7e68d11bf0fa3407ae1fce82821660a6886344c71d8926b0",
     "src/Ryujinx.Graphics.Gpu/Memory/BufferManager.cs": "fb4bca52a083e3cd6a05d25683e8994874548efaabb1787fa5f0206d8fbb375f",
     "src/Ryujinx.Graphics.Gpu/Memory/BufferMigration.cs": "ec0ed0907b4b9af9edcf8cf767ade285ffd8267b3e4e630792ec391cac941b4d",
-    "src/Ryujinx.Graphics.Gpu/Memory/BufferModifiedRangeList.cs": "96022ab53d5caff08fbc3b836e7cc92b52d10d2fbaa6a7e50cb80765ab09cef4",
+    "src/Ryujinx.Graphics.Gpu/Memory/BufferModifiedRangeList.cs": "e6b3172b5c71e6c51e769cca0b12ec498bddb63a6f3c00e03298f8f98ca1fdd4",
     "src/Ryujinx.Graphics.Gpu/Memory/CounterCache.cs": "518a1f514a3a61aeaae8459945309cd39c0a6aa574cda550f5dbc92c4a765eb4",
     "src/Ryujinx.Graphics.Gpu/Memory/DeferredCounterReport.cs": "9ce3fbad3e5d7724ccddd6361f697b75ac1174436ec0906f8e609aaac4507c97",
     "src/Ryujinx.Graphics.Gpu/Memory/MemoryManager.cs": "a0ecc351ef8ba2822376128bd73151eeb63678de4f840b6c16d4e415a9eeefb0",
-    "src/Ryujinx.Graphics.Gpu/Memory/PhysicalMemory.cs": "5a282fab614079aede951b0be680e77e00b03ed70403ea7fb1519887b7a16768",
+    "src/Ryujinx.Graphics.Gpu/Memory/PhysicalMemory.cs": "904afc340046c3b375d1b368577da2faf8fe3b3e9bd6db661924254c310c00e0",
     "src/Ryujinx.Graphics.Gpu/Memory/ReadOnlyRegion.cs": "6e795f339912d5e0c83a017fad23f2109bd937ae242b616722a1e90deba8a88a",
     "src/Ryujinx.Graphics.Gpu/Shader/ComputeShaderCacheHashTable.cs": "6d16874e4b6099a4db8b57cae0f64802592c1d25b0ad7dfcfd525d5c456376a4",
     "src/Ryujinx.Graphics.Gpu/Shader/DiskCache/BinarySerializer.cs": "493842ead84c0c59b1762c20c72af2209f1f9a1c169a4fe858e945e955087f75",
@@ -1491,7 +1535,7 @@
     "src/Ryujinx.Graphics.Gpu/Shader/HashTable/PartitionedHashTable.cs": "1577665b8536644cc8e0d0fee7a9038152f116e10ba1a4cf11b04e7c096e1a80",
     "src/Ryujinx.Graphics.Gpu/Shader/ShaderCache.cs": "472c8bff47be41e236e2b05dde07d83222c5b45cbab61f53dbeac443aebf1e21",
     "src/Ryujinx.Graphics.Gpu/Shader/ShaderCacheHashTable.cs": "98f5d598cafb7c132f8971a84b57caef26fedf74fe67f7394461dbafe4d83d06",
-    "src/Ryujinx.Graphics.Gpu/Shader/ShaderInfoBuilder.cs": "3a2ac7f066c6024e9ff577b989949c0720152149444c9b405955ee9d022ec89c",
+    "src/Ryujinx.Graphics.Gpu/Shader/ShaderInfoBuilder.cs": "9c4078ad6e25ab6465e525f91bd8d4bf15fc47869806b14a84353b682d407c4e",
     "src/Ryujinx.Graphics.Gpu/Shader/ShaderSpecializationState.cs": "21365f362b3e27fe75eb79cbc333600c035341087f9aae17083141a001666705",
     "src/Ryujinx.Graphics.Gpu/Synchronization/SynchronizationManager.cs": "cc1e648c9611f537d5fb01a54ae88b895ea20f421cc072abd0a4eddfb1a6f955",
     "src/Ryujinx.Graphics.Gpu/Window.cs": "2447c2eb30bb928253bc22861cc962d7891e5101f6b1e8829b11c5e2778a98df",
@@ -1508,7 +1552,7 @@
     "src/Ryujinx.Graphics.Vulkan/BarrierBatch.cs": "5b7372e16a8b6431b74f8a31c58d10d8c4670d3f3e7f52e05f8d380c11ebac1b",
     "src/Ryujinx.Graphics.Vulkan/BitMap.cs": "c756709901a5d618a4bec3f49e4820e2aa23dd2e0155372e6df7a1992dd0f253",
     "src/Ryujinx.Graphics.Vulkan/BitMapStruct.cs": "87d02ef84e300c1015ebb0f7bde7d0ca0d550dcff9e8c3cfa6924117ef7217e6",
-    "src/Ryujinx.Graphics.Vulkan/BufferHolder.cs": "7b2a7ae26e5928cae5a97e4092158976ae19ddeae3564fd2bb71bf770625065f",
+    "src/Ryujinx.Graphics.Vulkan/BufferHolder.cs": "69bce530a16abf4ebdd01518e46fb95b519a82c803299dac01ca7b85339ad1bb",
     "src/Ryujinx.Graphics.Vulkan/BufferManager.cs": "af816a176df6726e84c51b2d4b877efc4aee174238af49cda45aa3db707116a8",
     "src/Ryujinx.Graphics.Vulkan/BufferUsageBitmap.cs": "852ca92484f2f5b5fd61ca1b3aec9fa9f122fe313405dec7567bdf7126790e2f",
     "src/Ryujinx.Graphics.Vulkan/CacheByRange.cs": "d373e84ad9ca8d9d512588d79f45e2c7e9cbe82d8ec645dfa99e439929a3723f",
@@ -1516,46 +1560,46 @@
     "src/Ryujinx.Graphics.Vulkan/DescriptorSetManager.cs": "ff631f08a7e0c7d1592e0b7c2410f7e73666269b4729585c3b94781e4bcc5370",
     "src/Ryujinx.Graphics.Vulkan/DescriptorSetTemplate.cs": "258891663831cc5863fc285e95dec04038cf8b4487bdead11dfdc6b0375e35c1",
     "src/Ryujinx.Graphics.Vulkan/DescriptorSetTemplateUpdater.cs": "e9365c624a877c2abea03d3ef01f8e2cfc88d7aaa28b82ddf737b92ae60313f0",
-    "src/Ryujinx.Graphics.Vulkan/DescriptorSetUpdater.cs": "137cb78946e9b52cf018674b5b1d7bf7a15595d7cad1a5547ebf808c7f31e216",
+    "src/Ryujinx.Graphics.Vulkan/DescriptorSetUpdater.cs": "08b13d37e4645e5573b985ceaff56be0af441dc646451115c4763039afc623a1",
     "src/Ryujinx.Graphics.Vulkan/FenceHelper.cs": "47f8be10790136853a0fb3ddedeb6452c82fa67ca6469307dee3b5d3882320b2",
     "src/Ryujinx.Graphics.Vulkan/FenceHolder.cs": "c6c791a5cd137fa3db9ce0abab7ce36615eb695bf5a18ef5d1eec67168d7c96f",
     "src/Ryujinx.Graphics.Vulkan/FramebufferParams.cs": "45a4376bb2ba11d9eadfaee481d23904696c0e72e2227e890575824b4daee728",
-    "src/Ryujinx.Graphics.Vulkan/HashTableSlim.cs": "e9fb1db8eac79c9aa8d16eafd4ff6b09f0b555197fad197d71c7adc1140fe624",
-    "src/Ryujinx.Graphics.Vulkan/HelperShader.cs": "c7997e200428863ebf0b80ce2adec307354a9d531cb379644b0d8e52f23e07ce",
+    "src/Ryujinx.Graphics.Vulkan/HashTableSlim.cs": "93bd9c700f16ddc7f06e16a2efce6a1e3b543e8ee32736557f01cdbc6af38b43",
+    "src/Ryujinx.Graphics.Vulkan/HelperShader.cs": "cc579cd0a4f4e62ae7e3c036502983e79f357b9f4c5c6b86833f126914863086",
     "src/Ryujinx.Graphics.Vulkan/ImageArray.cs": "443e653afe4eb8f63080b1570bfe92a3070686bc3defc4af745a4ed18cece4af",
     "src/Ryujinx.Graphics.Vulkan/MemoryAllocator.cs": "5d76c905f115eb472d1131bb8fa85bb405145769609d6c4fe9ba81d5ac3693a0",
     "src/Ryujinx.Graphics.Vulkan/MemoryAllocatorBlockList.cs": "b66aca255f0090c50a2f5849fc8ecd19d99f58d8d101f6dfb416e2cde4d39e30",
     "src/Ryujinx.Graphics.Vulkan/MoltenVK/MVKInitialization.cs": "087fa705f78aec3ae5b2b3ef463d2bb97e96a5feeeb30f611f226eecc5608f95",
     "src/Ryujinx.Graphics.Vulkan/MultiFenceHolder.cs": "a176a5f7b5d3b6978ec4613b358abdd0133927a48f17e66e301ab39f7149e3f5",
     "src/Ryujinx.Graphics.Vulkan/PersistentFlushBuffer.cs": "ba145c9046f8e434557675d114feb9d5e8c8f1244be476a5282a019989dc76da",
-    "src/Ryujinx.Graphics.Vulkan/PipelineBase.cs": "f801fe9bdb7f9132ca5f6c6007738d0fe8cec6386d032bce0bfab1cc99c57cdd",
-    "src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs": "534dff6a5b8fd6049f269db0625ca0b50fb68fe98f869487ae4b56e97138947a",
+    "src/Ryujinx.Graphics.Vulkan/PipelineBase.cs": "0c1f28686c8b80e4cc497cf1ac92ea67b5e0351a053fc106972e5f5136e42148",
+    "src/Ryujinx.Graphics.Vulkan/PipelineCacheManager.cs": "69f883395e76aa99926c2ffb2325b8623d383a105d356bf2c853f19cc30b94a7",
     "src/Ryujinx.Graphics.Vulkan/PipelineConverter.cs": "4b00cc4ebcd971451b95f70f93d7d6152c68d4495df5e0b6ef32497f76899335",
-    "src/Ryujinx.Graphics.Vulkan/PipelineFull.cs": "e12e6f2f907b5799e1854db5773a99500a3127482c45a51c21e24d1b8d7e5f70",
+    "src/Ryujinx.Graphics.Vulkan/PipelineFull.cs": "eadd7a9e10f5a7a0a7713dea805cf4821473ceb985d39f07a719cb586110cc27",
     "src/Ryujinx.Graphics.Vulkan/PipelineLayoutCache.cs": "0c82e02ec2720939ee2feae92005b419d45086ac4aa7e4ef3bc6909aa8bd18db",
     "src/Ryujinx.Graphics.Vulkan/PipelineLayoutCacheEntry.cs": "073304671f56d4ceb64b65f4f6a7bfb57d6057208b3d1145e46246acbd8a4040",
     "src/Ryujinx.Graphics.Vulkan/PipelineLayoutFactory.cs": "9dfd6ad6c1412b8102bc9da498b021f2183e72dca80d49288f6a1544df7160ad",
     "src/Ryujinx.Graphics.Vulkan/PipelineState.cs": "b704ebf1b3c5e9f1617277b5ca11e051402f7489a05b182202af4dcd4d7397e7",
     "src/Ryujinx.Graphics.Vulkan/PipelineUid.cs": "835f6e89910c4ac6ffcce0fd09b74255c9da824b04ea79e9bc431ba922cb8444",
-    "src/Ryujinx.Graphics.Vulkan/Queries/BufferedQuery.cs": "91054f656d99c9439d0a4209b827696c20dba20a03a1fe5445a6f4db7f4ab676",
-    "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueue.cs": "f6334bdfc647399e6d4e5709cf8f00cdc9084a9253fc1dd26ef410c9a7e97bdf",
+    "src/Ryujinx.Graphics.Vulkan/Queries/BufferedQuery.cs": "c64a9422f844d487c88920c008d987f7ff344224ddc13b2e8a3ab2eb06629fad",
+    "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueue.cs": "bc68c907be99de3d9f766f50be25da506f6d7d8274b2fd33361f28a0d17ea9ef",
     "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueueEvent.cs": "ac92c02419acbeaa497fcba89d9e1a8b3a0195af12fd4a55a1f4512560863ef8",
     "src/Ryujinx.Graphics.Vulkan/RenderPassCacheKey.cs": "5c19b8dcf9d0292941a534f801604cf8b1abb2933f0cc48fde619a93421c58b1",
-    "src/Ryujinx.Graphics.Vulkan/RenderPassHolder.cs": "a3b2cdb55d2a22ca1aa6564b6e3220cc8c7c7b360353eadfca3c247a3d5040d6",
+    "src/Ryujinx.Graphics.Vulkan/RenderPassHolder.cs": "c5774cdd92d9263181f130ddd21900bc4ccf66cd298d44a45c54869da425f176",
     "src/Ryujinx.Graphics.Vulkan/ResourceArray.cs": "d5fd75895705a92f8b839ee39b646b2a491e21a5fcf9c16e7c73970090fbcb63",
     "src/Ryujinx.Graphics.Vulkan/SamplerHolder.cs": "e4a2233a6cf4d67df1cb8901efeb650d479473e9ea983e38af6efbcf9e798638",
     "src/Ryujinx.Graphics.Vulkan/Shader.cs": "f5128b2400e7de0023b80dae46b05b2bf0b9cbb5d8e3384911d7b87ef21f7410",
-    "src/Ryujinx.Graphics.Vulkan/ShaderCollection.cs": "724d79159e06a2ea4405b0a90dd0c0f22daa9291eae11921dbe2f472cb14ba06",
+    "src/Ryujinx.Graphics.Vulkan/ShaderCollection.cs": "4c9d024bcf889f9c8c3f7ecc91def1ba3675a49295898ac0fa390462b273a01d",
     "src/Ryujinx.Graphics.Vulkan/StagingBuffer.cs": "9df664492142b5347b431b402ec0866300d8da68829ab716a929a54148798e0a",
     "src/Ryujinx.Graphics.Vulkan/SyncManager.cs": "464c403da1e9fa835f2e640c6dd324bbbfa50e9145e8bf16d595f819de1a53ca",
     "src/Ryujinx.Graphics.Vulkan/TextureArray.cs": "e8e18246f67496d9a998b1f7b9a4ec2b5a5c012203ee64b7e72172d404757768",
     "src/Ryujinx.Graphics.Vulkan/TextureBuffer.cs": "d9605cd8ed55f0bb749dc0390445ccd13540935d10fa5068175ef35a2c043fc5",
     "src/Ryujinx.Graphics.Vulkan/TextureCopy.cs": "029c828de5928117fa6c422017088c19f4a13d8ec50882918e441aecf56811ff",
     "src/Ryujinx.Graphics.Vulkan/TextureStorage.cs": "7a82b75580e8322699a87d978299625484d2f2f0bc0494b1cdf4782d07b0da18",
-    "src/Ryujinx.Graphics.Vulkan/TextureView.cs": "73abbf71f75b3ce493625b4015af7000e46146ec6e2ddfb9cf8ae46647c665f4",
+    "src/Ryujinx.Graphics.Vulkan/TextureView.cs": "3f583187d213b64d61b0a3b5048ea5e2e9ea4c691bacde492d229133baa78293",
     "src/Ryujinx.Graphics.Vulkan/VulkanException.cs": "6a889a31001fa3973eebcaafe9eb82615a840a791edb823ef0379c5db1120294",
     "src/Ryujinx.Graphics.Vulkan/VulkanInitialization.cs": "f61d2a8ce60379c611a881e9bf69f6915da0bf006316bd28969bc9aa420c3557",
-    "src/Ryujinx.Graphics.Vulkan/VulkanRenderer.cs": "8cdd80e1f8b3a03747145d4b979c3ffa9e0e0b76eb37f6c588a670add9d5474f",
+    "src/Ryujinx.Graphics.Vulkan/VulkanRenderer.cs": "3479002800f16008a5118d90adbd120b204f66898c7abb72186fd4941cd072f0",
     "src/Ryujinx.Graphics.Vulkan/Window.cs": "72fb8335e66a126db5311fd6d57dead938e422e3021064d95f3d4049efe7b088",
     "src/Ryujinx.HLE/EmbeddedCheatReport.cs": "de5cdcd1cbf88aad71916b902e57625b47afbff3f811214b54e62b882b1673b0",
     "src/Ryujinx.HLE/EmbeddedFirmwareArchive.cs": "d0f87ab671e8b701c4e986e4b748d1a20686e66069b42f0a46d6deaef2ba287f",
@@ -1567,15 +1611,17 @@
     "src/Ryujinx.HLE/HOS/Horizon.cs": "37ba952f0a41912345713dd22ca3e1349e81f2dc3b126f04fd28d235935c8857",
     "src/Ryujinx.HLE/HOS/Kernel/Common/KSynchronizationObject.cs": "faa0c8b8d9d4a9801a296ed830f68403cd94ef60758e5e2e7c7b33c30c998b1b",
     "src/Ryujinx.HLE/HOS/Kernel/Common/KTimeManager.cs": "39b32940678c7e6814b22ff717c9a4c6a5253220fc9f2c86c0e0eea717f056c2",
-    "src/Ryujinx.HLE/HOS/Kernel/Ipc/KServerSession.cs": "3ef04768f15101df8e025f70bbffbe236aa8f097c3a6ee9db618ba9185317000",
+    "src/Ryujinx.HLE/HOS/Kernel/Ipc/KServerSession.cs": "5e82d9e8d968214de95fff331aba15667cd22c745978d4878257da48410a12c9",
     "src/Ryujinx.HLE/HOS/Kernel/Ipc/KSessionRequest.cs": "09a13c5739521d82cc119e5138636c734a27d04dfcfffe225cf2bbe93e01a565",
     "src/Ryujinx.HLE/HOS/Kernel/KernelContext.cs": "8d8d8163a99549a74d016d9c2b3d6eb5aca05c0ca52541cf837d429f2a99af2a",
     "src/Ryujinx.HLE/HOS/Kernel/KernelStatic.cs": "ee29981d53d9e4d4a321bef3202d1e732bae7531f3afda28a25e74deb02853a9",
     "src/Ryujinx.HLE/HOS/Kernel/Process/KProcess.cs": "c55b1b12b8216b74a0545b8cd8b35a2438f05ba70dfa71f8e58272d988b1d187",
     "src/Ryujinx.HLE/HOS/Kernel/SupervisorCall/Syscall.cs": "dfdaba926729f17ba7169bad376abbcf1ea7c400c5bda5bcc817bab687fcdff9",
+    "src/Ryujinx.HLE/HOS/Kernel/SupervisorCall/SyscallHandler.cs": "4299311e4ad11a479c011745de65456e357841eae5aa1e99d3eddadff2b2f254",
     "src/Ryujinx.HLE/HOS/Kernel/Threading/KAddressArbiter.cs": "422500db44b1e3f88ea8171d7f47f92ccd979766eb5faad0740dbd804a80eab3",
+    "src/Ryujinx.HLE/HOS/Kernel/Threading/KScheduler.cs": "b465f845f9737b77ff4e6535e1e5b8c7197e6bef06f9be4bd18d2e9e2476f807",
     "src/Ryujinx.HLE/HOS/Kernel/Threading/KSynchronization.cs": "7fdbfb507dfabaed0112e4150e3259d27c4aa626241785fec91d554c93988070",
-    "src/Ryujinx.HLE/HOS/Kernel/Threading/KThread.cs": "50efd0a7fbad1d809b142375796b045004282f10592d5d43f8f01bd5ddae3ed3",
+    "src/Ryujinx.HLE/HOS/Kernel/Threading/KThread.cs": "7244b241037b3e650559943cba36d766007f5bd4a450dbd3bf323c77d6a98686",
     "src/Ryujinx.HLE/HOS/Kernel/Threading/KWritableEvent.cs": "62fd6446a01f9ce988b87fa110f09e73d4467c101195ce1b632cf08611ac4b13",
     "src/Ryujinx.HLE/HOS/ModLoader.cs": "9bdafa89f79b2d99de58ed0f5b6ee2d9d078850b314cefa95c07f8ed7b1fad7e",
     "src/Ryujinx.HLE/HOS/Services/Account/Acc/AccountService/IManagerForApplication.cs": "c016dbb50ae428ab7631f97c5cce1ae8b08b12652bae753dc83373e9eeabebcd",
@@ -1598,9 +1644,10 @@
     "src/Ryujinx.HLE/Loaders/Processes/ProcessLoader.cs": "5cf045fecd9ac668da1607bbe7e1e5d2bc3b4a67422240233869f6ffe0723bdb",
     "src/Ryujinx.HLE/Loaders/Processes/ProcessLoaderHelper.cs": "e93c372f42504d982f0cf396b2d39ce1135073c38b593a0f63a1fd23074a88bd",
     "src/Ryujinx.HLE/PerformanceStatistics.cs": "631472c1dbd0cf686cca8691c8064a0a4bbaf27cbaa9dc2e82bf55d9156b959c",
-    "src/Ryujinx.HLE/Switch.cs": "a56e8cd686744bfb88fd63c318cfac56c7fae5d592d9350da1597113eecdc7b1",
+    "src/Ryujinx.HLE/Switch.cs": "1fe8d6e8d8a29dbd9ba1a68486af1562fa2193422dcc72c903db92bd3395a222",
     "src/Ryujinx.Horizon/Bcat/Ipc/ServiceCreator.cs": "02e472b2841e93d2ee4750fc4474c53cb4d15a6e078bf1e1f123124bca2ebdec",
     "src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs": "028a2c3cbd4c82c42217545448df1737c7789c2101ceab3e70155bc648b554da",
+    "src/Ryujinx.Horizon/Sdk/Sf/Hipc/ServerManagerBase.cs": "8f6d56fae8292d786dab993867f757f2254381890900e2e874f69c76cb3eb9ab",
     "src/Ryujinx.Input.Native/EmbeddedNativeGamepadLease.cs": "37d764bec6bc8de819c0d35aa63d5c7c9f76375f7149786f15950788abddc4b3",
     "src/Ryujinx.Input.Native/NativeGamepad.cs": "cd6ddcb7de07ce033c6c55fc24f5dc3d9c3a42bc7dd2a58e340e349267671614",
     "src/Ryujinx.Input.Native/NativeGamepadDriver.cs": "193414e48d5eed7657a63b8d82aae88c8ad16ce7eaa56cacc80bcb39ee60863c",
@@ -1642,11 +1689,12 @@
     "src/Ryujinx.Memory/Range/MultiRangeList.cs": "85ab152b26915b160526a0252dbbc7b27ba21a3f097c0a9c940327da5c6bbf70",
     "src/Ryujinx.Memory/Range/NonOverlappingRangeList.cs": "8ad87759ac24b4adcf5214837906627f6fec31bcb808a5620e8fe90b2f5c14bc",
     "src/Ryujinx.Memory/Tracking/ConcurrentBitmap.cs": "9d5665f533e3ecc4d128d537a21a9c34c3d1110cbd9f9148a5a287a0e98d47c6",
-    "src/Ryujinx.Memory/Tracking/MemoryTracking.cs": "74df5b81a156b1661e2ec143cf9570c05f63e496ead44f357544971f40dcc22f",
-    "src/Ryujinx.Memory/Tracking/MultiRegionHandle.cs": "d23994318f8425c8c07aefd49c7458721ed0e1d9a46b57f9fd0b37d54ddefe8a",
-    "src/Ryujinx.Memory/Tracking/RegionHandle.cs": "d639ce2b633ce6a3ae060d35f58e27c4c3dc733c1ab2e342026fb29e2192ee4f",
+    "src/Ryujinx.Memory/Tracking/MemoryTracking.cs": "1288ef8b4c1a643e2305e8ba6a56b01c2e00ca7a3669c7d784efb2aa41db46f4",
+    "src/Ryujinx.Memory/Tracking/MultiRegionHandle.cs": "5ab7dcc04032798ad07c84623f50f8cde627fa3b1a2047ff11de50156d778dab",
+    "src/Ryujinx.Memory/Tracking/RegionHandle.cs": "0f737fae3f65468c267654b20d62ba3cd9e2422ec48c816d5ea50bcb23e3e598",
     "src/Ryujinx.Memory/Tracking/RegionHandleSnapshot.cs": "a0d96f1e5aa9ccf8751362ad7ba1c487fb01a4672ed6f47dc513925a15cfb7be",
-    "src/Ryujinx.Memory/Tracking/VirtualRegion.cs": "258d4f5ec8477d7e73cc1fde072bf0f90f6807d5f91881864904bd7de00dca57"
+    "src/Ryujinx.Memory/Tracking/VirtualRegion.cs": "eb0505b1fb5c2676d2d432a3eb03fab887816af6ec401494484a7481e08d0f0e",
+    "src/Ryujinx.Memory/VirtualMemoryManagerBase.cs": "d561e9f25e19e61f768f12361edcd07ef0b4af526a071c157fc602f482a4892a"
   },
   "untouchedFixtureMembers": {
     "src/Ryujinx.Common/Memory/IArray.cs": "0b4ba835fe89f680b0e4faff63e2f736727647a68a32f37d6ee0b193498c563b",
@@ -1807,12 +1855,15 @@
     "build-utils/melonx/adapt_bgc_keepalive.py",
     "build-utils/melonx/adapt_bgc_suspension_pending.py",
     "build-utils/melonx/adapt_binder_teardown.py",
+    "build-utils/melonx/adapt_bindings_zero_alloc.py",
     "build-utils/melonx/adapt_bindless_delta_pages.py",
     "build-utils/melonx/adapt_bindless_lazy_epoch.py",
     "build-utils/melonx/adapt_bindless_retention.py",
+    "build-utils/melonx/adapt_bindpoint_descriptor_state.py",
     "build-utils/melonx/adapt_buffer_array_barriers.py",
     "build-utils/melonx/adapt_buffer_hit_sets.py",
     "build-utils/melonx/adapt_buffer_last_hit.py",
+    "build-utils/melonx/adapt_buffer_mirror_preload.py",
     "build-utils/melonx/adapt_buffer_mirror_windows.py",
     "build-utils/melonx/adapt_buffered_pipeline_journals.py",
     "build-utils/melonx/adapt_build_journal_load_wait.py",
@@ -1828,6 +1879,7 @@
     "build-utils/melonx/adapt_compute_switch_bindings.py",
     "build-utils/melonx/adapt_compute_warmup_demand.py",
     "build-utils/melonx/adapt_constraint_release_priority.py",
+    "build-utils/melonx/adapt_counter_query_blocks.py",
     "build-utils/melonx/adapt_darwin_spin_yield.py",
     "build-utils/melonx/adapt_darwin_timed_waits.py",
     "build-utils/melonx/adapt_deferred_release_roots.py",
@@ -1850,6 +1902,7 @@
     "build-utils/melonx/adapt_extra_set_binds.py",
     "build-utils/melonx/adapt_fence_status.py",
     "build-utils/melonx/adapt_fifo_channel_retirement.py",
+    "build-utils/melonx/adapt_flush_lock_split.py",
     "build-utils/melonx/adapt_forced_syncpoint_wait.py",
     "build-utils/melonx/adapt_gc_keepalive_dormant.py",
     "build-utils/melonx/adapt_gc_pause_journal.py",
@@ -1862,6 +1915,7 @@
     "build-utils/melonx/adapt_guest_start_during_shader_load.py",
     "build-utils/melonx/adapt_guest_stop_compile_cancel.py",
     "build-utils/melonx/adapt_guest_wait_attribution.py",
+    "build-utils/melonx/adapt_hashtableslim_zero_alloc.py",
     "build-utils/melonx/adapt_hogwarts_853_stability.py",
     "build-utils/melonx/adapt_hogwarts_dma_copies.py",
     "build-utils/melonx/adapt_hogwarts_frame_budget.py",
@@ -1878,10 +1932,13 @@
     "build-utils/melonx/adapt_inline_helper_passes.py",
     "build-utils/melonx/adapt_inline_partial_clears.py",
     "build-utils/melonx/adapt_jit_arena_usage_journal.py",
+    "build-utils/melonx/adapt_jit_arm64_codegen.py",
+    "build-utils/melonx/adapt_jit_compile_scratch.py",
     "build-utils/melonx/adapt_keepalive_after_ephemeral.py",
     "build-utils/melonx/adapt_keepalive_hold_off.py",
     "build-utils/melonx/adapt_keepalive_memory_hold.py",
     "build-utils/melonx/adapt_layout_used_types.py",
+    "build-utils/melonx/adapt_loh_blocking_compaction.py",
     "build-utils/melonx/adapt_loh_compaction_request.py",
     "build-utils/melonx/adapt_loh_critical_threshold.py",
     "build-utils/melonx/adapt_main_cache_checkpoint.py",
@@ -1913,6 +1970,7 @@
     "build-utils/melonx/adapt_pipeline_cache_mapped_data.py",
     "build-utils/melonx/adapt_pipeline_cache_persist.py",
     "build-utils/melonx/adapt_pipeline_cache_room.py",
+    "build-utils/melonx/adapt_pipeline_checkpoint_lowram.py",
     "build-utils/melonx/adapt_pipeline_failure_identity.py",
     "build-utils/melonx/adapt_pipeline_miss_context.py",
     "build-utils/melonx/adapt_pipeline_probe_contention.py",
@@ -1977,10 +2035,12 @@
     "build-utils/melonx/adapt_timer_earliest_wake.py",
     "build-utils/melonx/adapt_tracking_delegates.py",
     "build-utils/melonx/adapt_tracking_hotpath_batch.py",
+    "build-utils/melonx/adapt_tracking_reprotect_batch.py",
     "build-utils/melonx/adapt_variant_journal_capacity.py",
     "build-utils/melonx/adapt_variant_journal_room.py",
     "build-utils/melonx/adapt_variant_replay_all.py",
     "build-utils/melonx/adapt_vertex_input_canonicalize.py",
+    "build-utils/melonx/adapt_vmm_kernel_fastpaths.py",
     "build-utils/melonx/adapt_vulkan_memory_journal.py",
     "build-utils/melonx/adapt_wait_spin_bound.py",
     "build-utils/melonx/adapt_warmup_key_parity.py",
@@ -2008,8 +2068,26 @@
     "src/Ryujinx.Common/PreciseSleep/PreciseSleepHelper.cs",
     "src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartition.cs",
     "src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartitioned.cs",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/Block.cs",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/InstFlags.cs",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/MultiBlock.cs",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/RegisterAllocator.cs",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/RegisterUtils.cs",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Compiler.cs",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Decoder.cs",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitMemory.cs",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitSystem.cs",
     "src/Ryujinx.Cpu/LightningJit/Cache/DualMappedNoWxCache.cs",
+    "src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/Assembler.cs",
+    "src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/TailMerger.cs",
+    "src/Ryujinx.Cpu/LightningJit/CodeWriter.cs",
+    "src/Ryujinx.Cpu/LightningJit/Graph/DataFlow.cs",
+    "src/Ryujinx.Cpu/LightningJit/NativeContextOffsets.cs",
+    "src/Ryujinx.Cpu/LightningJit/NativeInterface.cs",
+    "src/Ryujinx.Cpu/LightningJit/State/ExecutionContext.cs",
+    "src/Ryujinx.Cpu/LightningJit/State/NativeContext.cs",
     "src/Ryujinx.Cpu/LightningJit/Translator.cs",
+    "src/Ryujinx.Cpu/TickSource.cs",
     "src/Ryujinx.Graphics.GAL/IProgram.cs",
     "src/Ryujinx.Graphics.GAL/IRenderer.cs",
     "src/Ryujinx.Graphics.GAL/ITexture.cs",
@@ -2027,6 +2105,7 @@
     "src/Ryujinx.Graphics.GAL/Multithreading/ThreadedHelpers.cs",
     "src/Ryujinx.Graphics.GAL/Multithreading/ThreadedRenderer.cs",
     "src/Ryujinx.Graphics.GAL/ProgramPipelineState.cs",
+    "src/Ryujinx.Graphics.GAL/ShaderInfo.cs",
     "src/Ryujinx.Graphics.GAL/ShaderSource.cs",
     "src/Ryujinx.Graphics.Gpu/Engine/Dma/DmaClass.cs",
     "src/Ryujinx.Graphics.Gpu/Engine/GPFifo/GPFifoClass.cs",
@@ -2041,6 +2120,7 @@
     "src/Ryujinx.Graphics.Gpu/GraphicsConfig.cs",
     "src/Ryujinx.Graphics.Gpu/Image/AutoDeleteCache.cs",
     "src/Ryujinx.Graphics.Gpu/Image/Pool.cs",
+    "src/Ryujinx.Graphics.Gpu/Image/PoolCache.cs",
     "src/Ryujinx.Graphics.Gpu/Image/Texture.cs",
     "src/Ryujinx.Graphics.Gpu/Image/TextureBindingsArrayCache.cs",
     "src/Ryujinx.Graphics.Gpu/Image/TextureBindingsManager.cs",
@@ -2090,6 +2170,7 @@
     "src/Ryujinx.Graphics.Vulkan/DescriptorSetUpdater.cs",
     "src/Ryujinx.Graphics.Vulkan/FenceHolder.cs",
     "src/Ryujinx.Graphics.Vulkan/FramebufferParams.cs",
+    "src/Ryujinx.Graphics.Vulkan/HashTableSlim.cs",
     "src/Ryujinx.Graphics.Vulkan/HelperShader.cs",
     "src/Ryujinx.Graphics.Vulkan/ImageArray.cs",
     "src/Ryujinx.Graphics.Vulkan/MemoryAllocator.cs",
@@ -2106,7 +2187,10 @@
     "src/Ryujinx.Graphics.Vulkan/PipelineLayoutFactory.cs",
     "src/Ryujinx.Graphics.Vulkan/PipelineState.cs",
     "src/Ryujinx.Graphics.Vulkan/PipelineUid.cs",
+    "src/Ryujinx.Graphics.Vulkan/Queries/BufferedQuery.cs",
+    "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueue.cs",
     "src/Ryujinx.Graphics.Vulkan/RenderPassCacheKey.cs",
+    "src/Ryujinx.Graphics.Vulkan/RenderPassHolder.cs",
     "src/Ryujinx.Graphics.Vulkan/ResourceArray.cs",
     "src/Ryujinx.Graphics.Vulkan/SamplerHolder.cs",
     "src/Ryujinx.Graphics.Vulkan/Shader.cs",
@@ -2122,10 +2206,13 @@
     "src/Ryujinx.HLE/HOS/ArmProcessContext.cs",
     "src/Ryujinx.HLE/HOS/Horizon.cs",
     "src/Ryujinx.HLE/HOS/Kernel/Common/KTimeManager.cs",
+    "src/Ryujinx.HLE/HOS/Kernel/Ipc/KServerSession.cs",
     "src/Ryujinx.HLE/HOS/Kernel/KernelContext.cs",
     "src/Ryujinx.HLE/HOS/Kernel/KernelStatic.cs",
     "src/Ryujinx.HLE/HOS/Kernel/Process/KProcess.cs",
     "src/Ryujinx.HLE/HOS/Kernel/SupervisorCall/Syscall.cs",
+    "src/Ryujinx.HLE/HOS/Kernel/SupervisorCall/SyscallHandler.cs",
+    "src/Ryujinx.HLE/HOS/Kernel/Threading/KScheduler.cs",
     "src/Ryujinx.HLE/HOS/Kernel/Threading/KThread.cs",
     "src/Ryujinx.HLE/HOS/Kernel/Threading/KWritableEvent.cs",
     "src/Ryujinx.HLE/HOS/ModLoader.cs",
@@ -2150,6 +2237,7 @@
     "src/Ryujinx.HLE/PerformanceStatistics.cs",
     "src/Ryujinx.HLE/Switch.cs",
     "src/Ryujinx.Horizon/Bcat/Ipc/ServiceCreator.cs",
+    "src/Ryujinx.Horizon/Sdk/Sf/Hipc/ServerManagerBase.cs",
     "src/Ryujinx.Input/HLE/NpadManager.cs",
     "src/Ryujinx.Library/EmbeddedAddonSelection.cs",
     "src/Ryujinx.Library/EmbeddedAddons.cs",
@@ -2171,7 +2259,8 @@
     "src/Ryujinx.Memory/Tracking/MultiRegionHandle.cs",
     "src/Ryujinx.Memory/Tracking/RegionHandle.cs",
     "src/Ryujinx.Memory/Tracking/RegionHandleSnapshot.cs",
-    "src/Ryujinx.Memory/Tracking/VirtualRegion.cs"
+    "src/Ryujinx.Memory/Tracking/VirtualRegion.cs",
+    "src/Ryujinx.Memory/VirtualMemoryManagerBase.cs"
   ],
   "productionAdditions": [
     "src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs",
@@ -2379,7 +2468,32 @@
         "src/Ryujinx.Graphics.Vulkan/PipelineLayoutFactory.cs",
         "src/Ryujinx.Graphics.Vulkan/PipelineUid.cs",
         "src/Ryujinx.Graphics.Vulkan/SamplerHolder.cs",
-        "src/Ryujinx.Memory/Tracking/ConcurrentBitmap.cs"
+        "src/Ryujinx.Memory/Tracking/ConcurrentBitmap.cs",
+        "src/Ryujinx.Cpu/LightningJit/Arm64/Block.cs",
+        "src/Ryujinx.Cpu/LightningJit/Arm64/InstFlags.cs",
+        "src/Ryujinx.Cpu/LightningJit/Arm64/MultiBlock.cs",
+        "src/Ryujinx.Cpu/LightningJit/Arm64/RegisterAllocator.cs",
+        "src/Ryujinx.Cpu/LightningJit/Arm64/RegisterUtils.cs",
+        "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Compiler.cs",
+        "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Decoder.cs",
+        "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitMemory.cs",
+        "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitSystem.cs",
+        "src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/Assembler.cs",
+        "src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/TailMerger.cs",
+        "src/Ryujinx.Cpu/LightningJit/CodeWriter.cs",
+        "src/Ryujinx.Cpu/LightningJit/Graph/DataFlow.cs",
+        "src/Ryujinx.Cpu/LightningJit/NativeContextOffsets.cs",
+        "src/Ryujinx.Cpu/LightningJit/NativeInterface.cs",
+        "src/Ryujinx.Cpu/LightningJit/State/ExecutionContext.cs",
+        "src/Ryujinx.Cpu/LightningJit/State/NativeContext.cs",
+        "src/Ryujinx.Cpu/TickSource.cs",
+        "src/Ryujinx.Graphics.GAL/ShaderInfo.cs",
+        "src/Ryujinx.Graphics.Gpu/Image/PoolCache.cs",
+        "src/Ryujinx.Graphics.Vulkan/HashTableSlim.cs",
+        "src/Ryujinx.Graphics.Vulkan/Queries/BufferedQuery.cs",
+        "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueue.cs",
+        "src/Ryujinx.Graphics.Vulkan/RenderPassHolder.cs",
+        "src/Ryujinx.Memory/VirtualMemoryManagerBase.cs"
       ],
       "compiledBindings": [
         {
@@ -3524,6 +3638,231 @@
             "src/Ryujinx.Memory/Tracking/ConcurrentBitmap.cs"
           ],
           "productionPath": "src/Ryujinx.Memory/Tracking/ConcurrentBitmap.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Cpu/LightningJit/Arm64/Block.cs"
+          ],
+          "productionPath": "src/Ryujinx.Cpu/LightningJit/Arm64/Block.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Cpu/LightningJit/Arm64/InstFlags.cs"
+          ],
+          "productionPath": "src/Ryujinx.Cpu/LightningJit/Arm64/InstFlags.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Cpu/LightningJit/Arm64/MultiBlock.cs"
+          ],
+          "productionPath": "src/Ryujinx.Cpu/LightningJit/Arm64/MultiBlock.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Cpu/LightningJit/Arm64/RegisterAllocator.cs"
+          ],
+          "productionPath": "src/Ryujinx.Cpu/LightningJit/Arm64/RegisterAllocator.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Cpu/LightningJit/Arm64/RegisterUtils.cs"
+          ],
+          "productionPath": "src/Ryujinx.Cpu/LightningJit/Arm64/RegisterUtils.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Compiler.cs"
+          ],
+          "productionPath": "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Compiler.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Decoder.cs"
+          ],
+          "productionPath": "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Decoder.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitMemory.cs"
+          ],
+          "productionPath": "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitMemory.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitSystem.cs"
+          ],
+          "productionPath": "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitSystem.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/Assembler.cs"
+          ],
+          "productionPath": "src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/Assembler.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/TailMerger.cs"
+          ],
+          "productionPath": "src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/TailMerger.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Cpu/LightningJit/CodeWriter.cs"
+          ],
+          "productionPath": "src/Ryujinx.Cpu/LightningJit/CodeWriter.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Cpu/LightningJit/Graph/DataFlow.cs"
+          ],
+          "productionPath": "src/Ryujinx.Cpu/LightningJit/Graph/DataFlow.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Cpu/LightningJit/NativeContextOffsets.cs"
+          ],
+          "productionPath": "src/Ryujinx.Cpu/LightningJit/NativeContextOffsets.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Cpu/LightningJit/NativeInterface.cs"
+          ],
+          "productionPath": "src/Ryujinx.Cpu/LightningJit/NativeInterface.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Cpu/LightningJit/State/ExecutionContext.cs"
+          ],
+          "productionPath": "src/Ryujinx.Cpu/LightningJit/State/ExecutionContext.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Cpu/LightningJit/State/NativeContext.cs"
+          ],
+          "productionPath": "src/Ryujinx.Cpu/LightningJit/State/NativeContext.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Cpu/TickSource.cs"
+          ],
+          "productionPath": "src/Ryujinx.Cpu/TickSource.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Graphics.GAL/ShaderInfo.cs"
+          ],
+          "productionPath": "src/Ryujinx.Graphics.GAL/ShaderInfo.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Graphics.Gpu/Image/PoolCache.cs"
+          ],
+          "productionPath": "src/Ryujinx.Graphics.Gpu/Image/PoolCache.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Graphics.Vulkan/HashTableSlim.cs"
+          ],
+          "productionPath": "src/Ryujinx.Graphics.Vulkan/HashTableSlim.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Graphics.Vulkan/Queries/BufferedQuery.cs"
+          ],
+          "productionPath": "src/Ryujinx.Graphics.Vulkan/Queries/BufferedQuery.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueue.cs"
+          ],
+          "productionPath": "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueue.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Graphics.Vulkan/RenderPassHolder.cs"
+          ],
+          "productionPath": "src/Ryujinx.Graphics.Vulkan/RenderPassHolder.cs"
+        },
+        {
+          "variant": "candidate",
+          "reportPath": [
+            "compiledSourceInputs",
+            "candidate",
+            "src/Ryujinx.Memory/VirtualMemoryManagerBase.cs"
+          ],
+          "productionPath": "src/Ryujinx.Memory/VirtualMemoryManagerBase.cs"
         }
       ]
     },
@@ -7443,7 +7782,11 @@
       "requiredPostimages": [
         "src/Ryujinx.Graphics.Gpu/GpuContext.cs",
         "src/Ryujinx.Graphics.Gpu/Synchronization/SynchronizationManager.cs",
-        "src/Ryujinx.HLE/HOS/ArmProcessContext.cs"
+        "src/Ryujinx.HLE/HOS/ArmProcessContext.cs",
+        "src/Ryujinx.HLE/HOS/Kernel/Ipc/KServerSession.cs",
+        "src/Ryujinx.HLE/HOS/Kernel/SupervisorCall/SyscallHandler.cs",
+        "src/Ryujinx.HLE/HOS/Kernel/Threading/KScheduler.cs",
+        "src/Ryujinx.Horizon/Sdk/Sf/Hipc/ServerManagerBase.cs"
       ]
     },
     {
@@ -7668,7 +8011,7 @@
     "build-utils/melonx/build_libhac.py": "68519a96e5a2c3e94285bfb65d42ae7c053a3b2a1893fd6509acf1d8080ce9e5",
     "build-utils/melonx/core-baseline.json": "d96aac312ddc17a63a7c80739753ed0079beca284ffe4e82615d4144cf6a1271",
     "build-utils/melonx/core733_native.py": "48e4f9be8505fb1b15965b484a3a95ed5bdf91c448471906bb6caf7a83bf94e3",
-    "build-utils/melonx/dma-core-plan.json": "f1d6ed7e1f22c4626a531f682586d28b52b65647f49cd1578abf54aaeaa033cc",
+    "build-utils/melonx/dma-core-plan.json": "e491cdeec00e09dc2a0538f292b0c512d1ff3f88752e0c6163195be9c3a0aa5c",
     "build-utils/melonx/freeze_dma_core.py": "4dbb2a7559dc4d0b0eac28bedf98e380f2ec817731afb16f2e37eb37da29609c",
     "build-utils/melonx/freeze_performance_core.py": "0d686230908524abb8f56b086b070b8ac0f3c876cbf2ba99c048828d45d43703",
     "build-utils/melonx/liveness-core-contract.json": "4e899e791d30ebd8e9f6a7183093aa5d51c6a7414f2b53642c5726c47ed55006",
@@ -7690,7 +8033,7 @@
     "native/melonx/EmbeddedSession.cs": "5b882aff47f53242bb25c2c8fd1906163db92231a460105e79ffd55a2b93fdba",
     "packages/melonx_internal_bridge/ios/Classes/MeloNXRuntimeAPI.swift": "9fc81e7adb5b8532f620041d6356ba2ae134cbe5ea3fe1ad2716cf10f4241a9b",
     "packages/melonx_internal_bridge/ios/Classes/MeloNXSessionHost.swift": "d72c8fcc75b8c9039dbe31b863a962e2cf53a9c921d7dd84fb6bb5de655c6e1b",
-    "test/melonx_adapter_control.py": "a2459d53ca60418fc7ab3182dfdf32f4cd812e0ff8a392861c3b59683b3bc61b",
+    "test/melonx_adapter_control.py": "08a014b2a92fa4daba10be919ed79e8dcdb673fb3ec125e880de1ed54e589856",
     "test/melonx_adapter_control_order_test.py": "92fc03f908022d22deb62065769497d0e890447ec412140cfe65e05b7a3f2085",
     "test/melonx_allocator_blocks/Boundaries.cs": "7b00ad236e58e5335ee51a0abf68d63cf9c896ac56bfc86f456fe79458f01836",
     "test/melonx_allocator_blocks/Program.cs": "7b0e4de8fb8442bd97244f4e87b13e8a2b38ac8e1af28c072d16238318f4a618",
@@ -7779,7 +8122,7 @@
     "test/melonx_diagnostics_snapshot_reuse/Program.cs": "18e422db3a0f6f617f33c5007b9241802c49e2d37b576aabb032887149309fce",
     "test/melonx_diagnostics_snapshot_reuse_test.py": "545915e2ae1329c7b25efbac9368bdd61e9d71cb884e73b9449835485cd10c37",
     "test/melonx_display_native_test.py": "98a1cbc5eaf229ebf45d313709dfd062b8a8ca2c9f07955c2826e0bb0ee04623",
-    "test/melonx_dma_core_contract_test.py": "afa95f23ed14d210a4b4d90885b3b5884c6ba2682b8d5bf27a90ed2a9a875669",
+    "test/melonx_dma_core_contract_test.py": "e878f4f8fe26ea6940952e1e6dfe2fa94957ddc9c8c6c8d30b62bd18b58dac90",
     "test/melonx_draw_wait_lanes/Double.cs": "73b1f47bbe4e977b7846ac820b20916a0b1351eec15c6c8797170720a5b90235",
     "test/melonx_draw_wait_lanes/Program.cs": "f8d7ed577245808cbaa37a97c42eaa9ef7c2432f97a6a6fd47bc37ec39ef8ed2",
     "test/melonx_draw_wait_lanes_test.py": "9163170cd4eb4c6610bbb808e5d2123f29edecac1b83ba288db7effcf8a4cb84",

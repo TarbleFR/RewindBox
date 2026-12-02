@@ -84,7 +84,10 @@ ORDER = ('adapt_pipeline_warmup_parity', 'adapt_device_short_trim', 'adapt_molte
          'adapt_stage_mask_array_dedup', 'adapt_cb_lowest_free_trim', 'adapt_generic_layout_retention', 'adapt_shader_load_fast_link', 'adapt_page_shared_tracking',
          'adapt_small_vulkan_suballoc', 'adapt_array_sampler_leases', 'adapt_array_incremental_barriers', 'adapt_bindless_lazy_epoch',
          'adapt_loh_critical_threshold', 'adapt_vertex_input_canonicalize', 'adapt_descriptor_content_reuse', 'adapt_shared_descriptor_pools',
-         'adapt_inline_partial_clears', 'adapt_zero_alloc_texflush', 'adapt_tracking_hotpath_batch', 'adapt_buffered_pipeline_journals')
+         'adapt_inline_partial_clears', 'adapt_zero_alloc_texflush', 'adapt_tracking_hotpath_batch', 'adapt_buffered_pipeline_journals',
+         'adapt_jit_compile_scratch', 'adapt_jit_arm64_codegen', 'adapt_tracking_reprotect_batch', 'adapt_vmm_kernel_fastpaths',
+         'adapt_bindpoint_descriptor_state', 'adapt_bindings_zero_alloc', 'adapt_loh_blocking_compaction', 'adapt_buffer_mirror_preload',
+         'adapt_hashtableslim_zero_alloc', 'adapt_flush_lock_split', 'adapt_counter_query_blocks', 'adapt_pipeline_checkpoint_lowram')
 
 
 def sha(path: Path) -> str:
