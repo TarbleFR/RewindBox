@@ -172,6 +172,18 @@ from adapt_inline_partial_clears import BASELINE as P14_INLINE_PARTIAL_CLEARS  #
 from adapt_zero_alloc_texflush import BASELINE as P14_ZERO_ALLOC_TEXFLUSH  # noqa: E402
 from adapt_tracking_hotpath_batch import BASELINE as P14_TRACKING_HOTPATH_BATCH  # noqa: E402
 from adapt_buffered_pipeline_journals import BASELINE as P14_BUFFERED_PIPELINE_JOURNALS  # noqa: E402
+from adapt_jit_compile_scratch import BASELINE as P15_JIT_COMPILE_SCRATCH  # noqa: E402
+from adapt_jit_arm64_codegen import BASELINE as P15_JIT_ARM64_CODEGEN  # noqa: E402
+from adapt_tracking_reprotect_batch import BASELINE as P15_TRACKING_REPROTECT_BATCH  # noqa: E402
+from adapt_vmm_kernel_fastpaths import BASELINE as P15_VMM_KERNEL_FASTPATHS  # noqa: E402
+from adapt_bindpoint_descriptor_state import BASELINE as P15_BINDPOINT_DESCRIPTOR_STATE  # noqa: E402
+from adapt_bindings_zero_alloc import BASELINE as P15_BINDINGS_ZERO_ALLOC  # noqa: E402
+from adapt_loh_blocking_compaction import BASELINE as P15_LOH_BLOCKING_COMPACTION  # noqa: E402
+from adapt_buffer_mirror_preload import BASELINE as P15_BUFFER_MIRROR_PRELOAD  # noqa: E402
+from adapt_hashtableslim_zero_alloc import BASELINE as P15_HASHTABLESLIM_ZERO_ALLOC  # noqa: E402
+from adapt_flush_lock_split import BASELINE as P15_FLUSH_LOCK_SPLIT  # noqa: E402
+from adapt_counter_query_blocks import BASELINE as P15_COUNTER_QUERY_BLOCKS  # noqa: E402
+from adapt_pipeline_checkpoint_lowram import BASELINE as P15_PIPELINE_CHECKPOINT_LOWRAM  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -501,7 +513,14 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # bindless lazy epoch & packed buffer handles, critical LOH threshold, vertex input canonicalization,
            # descriptor content reuse, shared descriptor pools, inline partial clears, zero-alloc texflush & lazy structs,
            # tracking hotpath batching, and buffered pipeline journals.
-           set(P14_SMALL_VULKAN_SUBALLOC) | set(P14_ARRAY_SAMPLER_LEASES) | set(P14_ARRAY_INCREMENTAL_BARRIERS) | set(P14_BINDLESS_LAZY_EPOCH) | set(P14_LOH_CRITICAL_THRESHOLD) | set(P14_VERTEX_INPUT_CANONICALIZE) | set(P14_DESCRIPTOR_CONTENT_REUSE) | set(P14_SHARED_DESCRIPTOR_POOLS) | set(P14_INLINE_PARTIAL_CLEARS) | set(P14_ZERO_ALLOC_TEXFLUSH) | set(P14_TRACKING_HOTPATH_BATCH) | set(P14_BUFFERED_PIPELINE_JOURNALS))
+           set(P14_SMALL_VULKAN_SUBALLOC) | set(P14_ARRAY_SAMPLER_LEASES) | set(P14_ARRAY_INCREMENTAL_BARRIERS) | set(P14_BINDLESS_LAZY_EPOCH) | set(P14_LOH_CRITICAL_THRESHOLD) | set(P14_VERTEX_INPUT_CANONICALIZE) | set(P14_DESCRIPTOR_CONTENT_REUSE) | set(P14_SHARED_DESCRIPTOR_POOLS) | set(P14_INLINE_PARTIAL_CLEARS) | set(P14_ZERO_ALLOC_TEXFLUSH) | set(P14_TRACKING_HOTPATH_BATCH) | set(P14_BUFFERED_PIPELINE_JOURNALS) |
+           # Phase 15 (AutoResearch CPU/JIT + multi-axes): JIT compile scratch & lazy labels, ARM64 codegen & shared
+           # fast-clock calibration, ReprotectBatch & generation-tracked RegionHandle, VMM/kernel fast paths, independent
+           # Graphics/Compute bind-point & resource banks + VB dedup, zero-alloc bindings & PoolCache LRU Touch, critical
+           # blocking LOH compaction, BufferHolder mirror release & TBDR PreloadCbs conversions, HashTableSlim zero-alloc
+           # dispose, 3-phase BufferModifiedRangeList lock split, CounterQueue wake coalescing & 128-slot VkQueryPool
+           # blocks, and low-RAM play-time pipeline checkpoint gate.
+           set(P15_JIT_COMPILE_SCRATCH) | set(P15_JIT_ARM64_CODEGEN) | set(P15_TRACKING_REPROTECT_BATCH) | set(P15_VMM_KERNEL_FASTPATHS) | set(P15_BINDPOINT_DESCRIPTOR_STATE) | set(P15_BINDINGS_ZERO_ALLOC) | set(P15_LOH_BLOCKING_COMPACTION) | set(P15_BUFFER_MIRROR_PRELOAD) | set(P15_HASHTABLESLIM_ZERO_ALLOC) | set(P15_FLUSH_LOCK_SPLIT) | set(P15_COUNTER_QUERY_BLOCKS) | set(P15_PIPELINE_CHECKPOINT_LOWRAM))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -886,7 +905,7 @@ if not args.helpers_only:
     # IPA 856 (phase 4): BufferModifiedRangeList.cs (adapt_guest_flush_wait_attribution) (157). IPA 861: PipelineLayoutCache.cs
     # (adapt_descriptor_set_trim) (158). ThreadedHelpers.cs (adapt_render_wake_batching) (159). Campaign 12: Pool.cs
     # (adapt_pool_pages) (160).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 176 and
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 205 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1153,7 +1172,20 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_inline_partial_clears.py',
                                                      'build-utils/melonx/adapt_zero_alloc_texflush.py',
                                                      'build-utils/melonx/adapt_tracking_hotpath_batch.py',
-                                                     'build-utils/melonx/adapt_buffered_pipeline_journals.py'} and
+                                                     'build-utils/melonx/adapt_buffered_pipeline_journals.py',
+                                                     # Phase 15 (AutoResearch CPU/JIT + multi-axes): 12 atomic optimization adapters
+                                                     'build-utils/melonx/adapt_jit_compile_scratch.py',
+                                                     'build-utils/melonx/adapt_jit_arm64_codegen.py',
+                                                     'build-utils/melonx/adapt_tracking_reprotect_batch.py',
+                                                     'build-utils/melonx/adapt_vmm_kernel_fastpaths.py',
+                                                     'build-utils/melonx/adapt_bindpoint_descriptor_state.py',
+                                                     'build-utils/melonx/adapt_bindings_zero_alloc.py',
+                                                     'build-utils/melonx/adapt_loh_blocking_compaction.py',
+                                                     'build-utils/melonx/adapt_buffer_mirror_preload.py',
+                                                     'build-utils/melonx/adapt_hashtableslim_zero_alloc.py',
+                                                     'build-utils/melonx/adapt_flush_lock_split.py',
+                                                     'build-utils/melonx/adapt_counter_query_blocks.py',
+                                                     'build-utils/melonx/adapt_pipeline_checkpoint_lowram.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1182,6 +1214,25 @@ if not args.helpers_only:
         'src/Ryujinx.Graphics.Vulkan/PipelineLayoutFactory.cs',
         'src/Ryujinx.Graphics.Vulkan/SamplerHolder.cs',
         'src/Ryujinx.Memory/Tracking/ConcurrentBitmap.cs',
+        # Phase 15 (AutoResearch CPU/JIT + multi-axes): 18 upstream members joining the prepared source.
+        'src/Ryujinx.Cpu/LightningJit/Arm64/Block.cs',
+        'src/Ryujinx.Cpu/LightningJit/Arm64/InstFlags.cs',
+        'src/Ryujinx.Cpu/LightningJit/Arm64/MultiBlock.cs',
+        'src/Ryujinx.Cpu/LightningJit/Arm64/RegisterAllocator.cs',
+        'src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitSystem.cs',
+        'src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/Assembler.cs',
+        'src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/TailMerger.cs',
+        'src/Ryujinx.Cpu/LightningJit/CodeWriter.cs',
+        'src/Ryujinx.Cpu/LightningJit/NativeContextOffsets.cs',
+        'src/Ryujinx.Cpu/LightningJit/State/ExecutionContext.cs',
+        'src/Ryujinx.Cpu/LightningJit/State/NativeContext.cs',
+        'src/Ryujinx.Cpu/TickSource.cs',
+        'src/Ryujinx.Graphics.GAL/ShaderInfo.cs',
+        'src/Ryujinx.Graphics.Gpu/Image/PoolCache.cs',
+        'src/Ryujinx.HLE/HOS/Kernel/SupervisorCall/SyscallHandler.cs',
+        'src/Ryujinx.HLE/HOS/Kernel/Threading/KScheduler.cs',
+        'src/Ryujinx.Horizon/Sdk/Sf/Hipc/ServerManagerBase.cs',
+        'src/Ryujinx.Memory/VirtualMemoryManagerBase.cs',
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1260,7 +1311,8 @@ if not args.helpers_only:
     # Phase 11: adapt_bindless_delta_pages joins them (319); its file is a member already.
     # Phase 11: the texture pools' id occupancy (diagnostics only): adapt_pool_id_occupancy joins them (320).
     # Campaign 12: the texture and sampler pools' items and descriptor copies in pages (every title): adapt_pool_pages joins them (321).
-    check(len(frozen['preparationInputs']) == 343 and len(frozen['preparedMembers']) == 262, 'Wrong final composition')
+    # Phase 15: 12 atomic CPU/JIT + multi-axes adapters join them (355); 18 upstream files join the prepared members (280).
+    check(len(frozen['preparationInputs']) == 355 and len(frozen['preparedMembers']) == 280, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
@@ -1435,6 +1487,13 @@ if not args.helpers_only:
     OUTSIDE_GPU.add(NV_CHANNEL)
     # After IPA 821: ArmProcessContext.cs (Ryujinx.HLE) is outside the GPU closure; guest-start-during-shader-load builds it.
     OUTSIDE_GPU.add('src/Ryujinx.HLE/HOS/ArmProcessContext.cs')
+    # Phase 15 (AutoResearch): HLE/Horizon kernel fast paths are outside the GPU/Vulkan/Cpu/Memory closure.
+    OUTSIDE_GPU |= {
+        'src/Ryujinx.HLE/HOS/Kernel/Ipc/KServerSession.cs',
+        'src/Ryujinx.HLE/HOS/Kernel/SupervisorCall/SyscallHandler.cs',
+        'src/Ryujinx.HLE/HOS/Kernel/Threading/KScheduler.cs',
+        'src/Ryujinx.Horizon/Sdk/Sf/Hipc/ServerManagerBase.cs',
+    }
     check(CHANGES - OUTSIDE_GPU <= set(gate['fragmented-reads']['requiredPostimages']) and
           # Library.cs and the two HLE files (Core 647) are outside the GPU/Vulkan closure; their own gates bind them.
           CHANGES - {LIBRARY} - OUTSIDE_GPU <= {b['productionPath'] for b in gate['fragmented-reads']['compiledBindings']},

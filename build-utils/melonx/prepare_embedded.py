@@ -306,6 +306,18 @@ from adapt_inline_partial_clears import apply as adapt_inline_partial_clears
 from adapt_zero_alloc_texflush import apply as adapt_zero_alloc_texflush
 from adapt_tracking_hotpath_batch import apply as adapt_tracking_hotpath_batch
 from adapt_buffered_pipeline_journals import apply as adapt_buffered_pipeline_journals
+from adapt_jit_compile_scratch import apply as adapt_jit_compile_scratch
+from adapt_jit_arm64_codegen import apply as adapt_jit_arm64_codegen
+from adapt_tracking_reprotect_batch import apply as adapt_tracking_reprotect_batch
+from adapt_vmm_kernel_fastpaths import apply as adapt_vmm_kernel_fastpaths
+from adapt_bindpoint_descriptor_state import apply as adapt_bindpoint_descriptor_state
+from adapt_bindings_zero_alloc import apply as adapt_bindings_zero_alloc
+from adapt_loh_blocking_compaction import apply as adapt_loh_blocking_compaction
+from adapt_buffer_mirror_preload import apply as adapt_buffer_mirror_preload
+from adapt_hashtableslim_zero_alloc import apply as adapt_hashtableslim_zero_alloc
+from adapt_flush_lock_split import apply as adapt_flush_lock_split
+from adapt_counter_query_blocks import apply as adapt_counter_query_blocks
+from adapt_pipeline_checkpoint_lowram import apply as adapt_pipeline_checkpoint_lowram
 
 
 def replace_once(path, old, new):
@@ -913,6 +925,18 @@ def main():
     adapted += adapt_zero_alloc_texflush(source)
     adapted += adapt_tracking_hotpath_batch(source)
     adapted += adapt_buffered_pipeline_journals(source)
+    adapted += adapt_jit_compile_scratch(source)
+    adapted += adapt_jit_arm64_codegen(source)
+    adapted += adapt_tracking_reprotect_batch(source)
+    adapted += adapt_vmm_kernel_fastpaths(source)
+    adapted += adapt_bindpoint_descriptor_state(source)
+    adapted += adapt_bindings_zero_alloc(source)
+    adapted += adapt_loh_blocking_compaction(source)
+    adapted += adapt_buffer_mirror_preload(source)
+    adapted += adapt_hashtableslim_zero_alloc(source)
+    adapted += adapt_flush_lock_split(source)
+    adapted += adapt_counter_query_blocks(source)
+    adapted += adapt_pipeline_checkpoint_lowram(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1086,7 +1110,11 @@ def main():
                  'adapt_small_vulkan_suballoc.py', 'adapt_array_sampler_leases.py', 'adapt_array_incremental_barriers.py',
                  'adapt_bindless_lazy_epoch.py', 'adapt_loh_critical_threshold.py', 'adapt_vertex_input_canonicalize.py',
                  'adapt_descriptor_content_reuse.py', 'adapt_shared_descriptor_pools.py', 'adapt_inline_partial_clears.py',
-                 'adapt_zero_alloc_texflush.py', 'adapt_tracking_hotpath_batch.py', 'adapt_buffered_pipeline_journals.py']:
+                 'adapt_zero_alloc_texflush.py', 'adapt_tracking_hotpath_batch.py', 'adapt_buffered_pipeline_journals.py',
+                 'adapt_jit_compile_scratch.py', 'adapt_jit_arm64_codegen.py', 'adapt_tracking_reprotect_batch.py',
+                 'adapt_vmm_kernel_fastpaths.py', 'adapt_bindpoint_descriptor_state.py', 'adapt_bindings_zero_alloc.py',
+                 'adapt_loh_blocking_compaction.py', 'adapt_buffer_mirror_preload.py', 'adapt_hashtableslim_zero_alloc.py',
+                 'adapt_flush_lock_split.py', 'adapt_counter_query_blocks.py', 'adapt_pipeline_checkpoint_lowram.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'

@@ -892,7 +892,32 @@
     "src/Ryujinx.Graphics.Vulkan/PipelineLayoutFactory.cs",
     "src/Ryujinx.Graphics.Vulkan/PipelineUid.cs",
     "src/Ryujinx.Graphics.Vulkan/SamplerHolder.cs",
-    "src/Ryujinx.Memory/Tracking/ConcurrentBitmap.cs"
+    "src/Ryujinx.Memory/Tracking/ConcurrentBitmap.cs",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/Block.cs",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/InstFlags.cs",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/MultiBlock.cs",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/RegisterAllocator.cs",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/RegisterUtils.cs",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Compiler.cs",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Decoder.cs",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitMemory.cs",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitSystem.cs",
+    "src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/Assembler.cs",
+    "src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/TailMerger.cs",
+    "src/Ryujinx.Cpu/LightningJit/CodeWriter.cs",
+    "src/Ryujinx.Cpu/LightningJit/Graph/DataFlow.cs",
+    "src/Ryujinx.Cpu/LightningJit/NativeContextOffsets.cs",
+    "src/Ryujinx.Cpu/LightningJit/NativeInterface.cs",
+    "src/Ryujinx.Cpu/LightningJit/State/ExecutionContext.cs",
+    "src/Ryujinx.Cpu/LightningJit/State/NativeContext.cs",
+    "src/Ryujinx.Cpu/TickSource.cs",
+    "src/Ryujinx.Graphics.GAL/ShaderInfo.cs",
+    "src/Ryujinx.Graphics.Gpu/Image/PoolCache.cs",
+    "src/Ryujinx.Graphics.Vulkan/HashTableSlim.cs",
+    "src/Ryujinx.Graphics.Vulkan/Queries/BufferedQuery.cs",
+    "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueue.cs",
+    "src/Ryujinx.Graphics.Vulkan/RenderPassHolder.cs",
+    "src/Ryujinx.Memory/VirtualMemoryManagerBase.cs"
    ],
    "compiledBindings": [
     {
@@ -2037,6 +2062,231 @@
       "src/Ryujinx.Memory/Tracking/ConcurrentBitmap.cs"
      ],
      "productionPath": "src/Ryujinx.Memory/Tracking/ConcurrentBitmap.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/Arm64/Block.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/Arm64/Block.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/Arm64/InstFlags.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/Arm64/InstFlags.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/Arm64/MultiBlock.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/Arm64/MultiBlock.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/Arm64/RegisterAllocator.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/Arm64/RegisterAllocator.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/Arm64/RegisterUtils.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/Arm64/RegisterUtils.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Compiler.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Compiler.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Decoder.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Decoder.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitMemory.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitMemory.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitSystem.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitSystem.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/Assembler.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/Assembler.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/TailMerger.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/TailMerger.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/CodeWriter.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/CodeWriter.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/Graph/DataFlow.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/Graph/DataFlow.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/NativeContextOffsets.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/NativeContextOffsets.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/NativeInterface.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/NativeInterface.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/State/ExecutionContext.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/State/ExecutionContext.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/State/NativeContext.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/State/NativeContext.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/TickSource.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/TickSource.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.GAL/ShaderInfo.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.GAL/ShaderInfo.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Gpu/Image/PoolCache.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Gpu/Image/PoolCache.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Vulkan/HashTableSlim.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/HashTableSlim.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Vulkan/Queries/BufferedQuery.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/Queries/BufferedQuery.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueue.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueue.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Vulkan/RenderPassHolder.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/RenderPassHolder.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Memory/VirtualMemoryManagerBase.cs"
+     ],
+     "productionPath": "src/Ryujinx.Memory/VirtualMemoryManagerBase.cs"
     }
    ]
   },
@@ -5956,7 +6206,11 @@
    "requiredPostimages": [
     "src/Ryujinx.Graphics.Gpu/GpuContext.cs",
     "src/Ryujinx.Graphics.Gpu/Synchronization/SynchronizationManager.cs",
-    "src/Ryujinx.HLE/HOS/ArmProcessContext.cs"
+    "src/Ryujinx.HLE/HOS/ArmProcessContext.cs",
+    "src/Ryujinx.HLE/HOS/Kernel/Ipc/KServerSession.cs",
+    "src/Ryujinx.HLE/HOS/Kernel/SupervisorCall/SyscallHandler.cs",
+    "src/Ryujinx.HLE/HOS/Kernel/Threading/KScheduler.cs",
+    "src/Ryujinx.Horizon/Sdk/Sf/Hipc/ServerManagerBase.cs"
    ]
   },
   {
