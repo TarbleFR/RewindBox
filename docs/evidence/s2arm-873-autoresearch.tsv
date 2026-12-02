@@ -1,0 +1,11 @@
+exp	commit	composite	ax1_fps	ax2_cpu	ax3_gpu	ax4_ram	ax5_thm	ax6_lat	ax7_shd	ax8_stb	ax9_io	ax10_arc	status	description
+0	base-0780	1000.000	300.00	120.00	100.00	100.00	80.00	80.00	70.00	70.00	40.00	40.00	baseline	IPA 873 (0780) broken baseline (FE 49.5% speed, Zelda 10 FPS/visual bugs, MKW crash risk)
+1	0de428f	737.364	101.01	120.02	100.00	100.00	80.00	25.04	69.65	60.45	41.19	40.00	keep	0781: fix unrestricted FI 3-drawable CAMetalLayer rat-trap + fi_commit sem order
+2	7c9c9e7	637.990	7.26	124.96	100.00	100.00	80.00	25.04	72.47	60.45	43.64	24.16	keep	0782: opt-in S2A_RB_SUBMIT_SCHED + guard Nominal RT & EPERM QoS drop
+3	0d18f7e	636.672	7.26	130.22	100.00	100.00	80.00	25.04	73.88	50.91	45.20	24.16	keep	0783: opt-in S2A_RB_NOMINAL_POLL + reset rb_yield_event_waiters
+4	8b3ad38	530.018	7.26	121.69	28.46	100.00	80.00	25.04	68.50	31.82	43.08	24.16	keep	0784: fix 0732/0735/0740/0741/0742/0743 visual & bindless-pool bugs
+5	2a4828d	392.162	7.26	114.39	28.46	20.00	60.77	25.04	67.14	3.18	41.76	24.16	keep	0785: fix MKW 0744/0747/0768/0774/0779 + surgical rb_uma_reclaim.h
+6	50ce785	357.207	7.26	123.16	28.46	20.00	60.77	25.04	12.23	3.18	52.94	24.16	keep	0786: rb_cover_proc.h 4-lane SoA single-pass evaluator + Pratt parser + 2-byte forbidden prefilter (A7_shader_ns 11599->1668-2027ns, 20/20 diff parity)
+7a	-	340.345	7.26	119.32	28.46	20.00	60.77	25.04	11.69	3.18	40.47	24.16	discard	Falsified: branchy miss-skip in rb_guest_page_dedup.h (+22.2%, 0/10 wins on 50/50 branch mispredict) & 32B rb_vbuf_cache_ent (+1.5%, 4/10 wins)
+7	f5082cd	346.630	7.26	118.52	28.46	20.00	60.77	25.04	10.61	3.18	48.63	24.16	keep	0787: rb_args_ubo.h O(1) 2-deep UBO bump watermark (-65.3%, 10/10 wins, 1M diff exact) + rb_guest_page_dedup.h 1-line header & branchless Bloom (-5.7%, 8/10 wins)
+8	f5192fb	349.648	7.37	119.33	28.46	20.00	60.77	25.27	12.00	3.18	49.12	24.16	keep	0788: fix all 18 findings from 3-way adversarial review (FI B1/B2/M1/M2/m1 + 120Hz Auto >30fps; submit_sched EPERM; UMA RB_GOV_NORMAL txr trim/10GiB/res_commit_ lock-free; g_rb_up_res opt-in; dsnap/lc virtual+sparse; cover_proc UB/depth/LHS; Bloom _Alignas 128/64)
