@@ -1,0 +1,144 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index ddad3d7..e38724c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -13562,7 +13562,7 @@ static void shmap_load_once(void) {
+     rb_args_slot_snap rb_ab_snap;   // RewindBox (patch 0464): per-stage monotonic slot clock snapshot
+     uint64_t rb_ab_ubcap[NVN_UBOLEN_N]; uint16_t rb_ab_ubcap_tight;
+     uint64_t rb_ab_ubolen_gpu, rb_ab_ubolen_agen, rb_ab_ubolen_sgen;
+-    int32_t rb_ab_size_tgt[4]; const uint8_t *rb_ab_size_cpu;
++    int32_t rb_ab_size_tgt[4]; const uint8_t *rb_ab_size_cpu; double rb_ab_pass_rs;
+     rb_args_masks rb_masks;   // RewindBox (patch 0424): slots read by this shader (masked reuse & per-slot partial rebuild)
+     rb_cont_masks rb_cmasks;  // RewindBox (patch 0425): handle sources read by rb_cont_reads_rt / lc_sampled
+     // The argument buffer encoded last time
+@@ -22698,6 +22698,8 @@ static int rb_args_shader_keeps(__unsafe_unretained NvShader *sh) {   // some bi
+ }
+ // How this rebuild is made (RB_ARGS_PARTIAL, or in full and why), counted. *ser0 / *pkg0: the serial table's generation and the check period, taken here, before the walk,
+ //   as tex_by_id takes them before its lookup: a move during the walk leaves the block recorded with the older value, and its next rebuild is a full one
++static _Atomic int g_rb_args_rscale_opt;
++static int rb_args_rscale_on(void) { return rb_pacing_setting(&g_rb_args_rscale_opt, "S2A_RB_ARGS_RSCALE"); }
+ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int size_abi, uint64_t *ser0, uint64_t *pkg0,
+                           uint64_t *dirty0, uint64_t *ep_dirty0, uint64_t *drop0, uint64_t *wsync0,
+                           int *handle_partial_out, int *size_abi_kept_out,
+@@ -22723,7 +22725,8 @@ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+         g.stage = (uint8_t)nvn_stage;
+         g.dirty = g_args_dirty[nvn_stage];
+         g.causes = (uint8_t)(g_rb_args_causes[nvn_stage] | (rb_fb_now ? RB_ARGS_C_FEEDBACK : 0));
+-        g.walk_all = passdump() || rb_passdiag_on() || g_res_check_on || (g_td_frame >= 0 && !g_td_done) || g_wd > 0 || g_fold_any || (rs_on() && rs_retain_on());
++        const int other_walk = passdump() || rb_passdiag_on() || g_res_check_on || (g_td_frame >= 0 && !g_td_done) || g_wd > 0 || g_fold_any;
++        g.walk_all = (uint8_t)rb_args_rscale_walk_all(rb_args_rscale_on(), other_walk, rs_on(), rs_retain_on());
+         g.same_pass = sh->ab_pass == g_pass.serial; g.same_sub = sh->ab_size_sub == g_sub_serial; g.same_arena = sh->rb_ab_agen == g_arena_gen; g.same_stage = sh->rb_ab_stage == nvn_stage;
+         g.owner = g_rb_args_owner[nvn_stage] == sh;
+         same_sub_arena = g.same_sub && g.same_arena;
+@@ -22847,10 +22850,13 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+         rb_same_size_tgt, nvn_stage, rs_on());
+     const int rb_same_sub_arena = sh->ab_buf != nil && sh->rb_ab_cpu != NULL &&
+         sh->ab_size_sub == g_sub_serial && sh->rb_ab_agen == g_arena_gen;
++    const int rb_rs_reuse_ok = !(rs_on() && rs_retain_on()) ||
++        rb_args_rscale_reuse_ok(rb_args_rscale_on(), nvn_stage, sh->ab_pass == g_pass.serial,
++                                sh->rb_ab_pass_rs, g_pass.rs, rb_views_ok, 1);
+     const int rb_safe_xpass = rb_whole_ok && rb_views_ok && !sh->rb_ab_had_fb &&
+         rb_whole_size_xpass &&
+         !rb_fb_now && !rb_passdiag_on() && !g_res_check_on &&
+-        !(g_td_frame >= 0 && !g_td_done) && g_wd <= 0 && !g_fold_any && !(rs_on() && rs_retain_on()) &&
++        !(g_td_frame >= 0 && !g_td_done) && g_wd <= 0 && !g_fold_any && rb_rs_reuse_ok &&
+         sh->ab_size_sub == g_sub_serial && sh->rb_ab_agen == g_arena_gen &&
+         sh->rb_ab_stage == (uint8_t)nvn_stage && g_rb_args_owner[nvn_stage] == sh;
+     if (g_rb_args_prog[nvn_stage]) {
+@@ -22876,7 +22882,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+         rb_whole_ok && rb_views_ok && sh->rb_ab_pool_gen == rb_cur_pool_gen &&
+         !sh->rf.pool &&
+         !sh->rb_ab_had_fb && !rb_fb_now && !passdump() && !rb_passdiag_on() && !g_res_check_on &&
+-        !(g_td_frame >= 0 && !g_td_done) && g_wd <= 0 && !g_fold_any && !(rs_on() && rs_retain_on()) &&
++        !(g_td_frame >= 0 && !g_td_done) && g_wd <= 0 && !g_fold_any && rb_rs_reuse_ok &&
+         (sh->ab_pass == g_pass.serial || rb_whole_size_xpass) &&
+         !(sh->rf.drv_read[0] && sh->ab_binst != g_draw_binst) && !(sh->rf.pool && sh->ab_pgen != g_psnap_gen);
+     const int rb_masked_reuse = g_args_dirty[nvn_stage] && rb_mode == RB_ARGS_MODE_ON &&
+@@ -22885,7 +22891,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+         sh->ab_size_sub == g_sub_serial && sh->rb_ab_agen == g_arena_gen &&
+         sh->rb_ab_stage == (uint8_t)nvn_stage &&
+         !sh->rb_ab_had_fb && !rb_fb_now && !passdump() && !rb_passdiag_on() && !g_res_check_on &&
+-        !(g_td_frame >= 0 && !g_td_done) && g_wd <= 0 && !g_fold_any && !(rs_on() && rs_retain_on()) &&
++        !(g_td_frame >= 0 && !g_td_done) && g_wd <= 0 && !g_fold_any && rb_rs_reuse_ok &&
+         (sh->ab_pass == g_pass.serial || rb_safe_xpass) &&
+         !(sh->rf.drv_read[0] && sh->ab_binst != g_draw_binst) && !(sh->rf.pool && sh->ab_pgen != g_psnap_gen) &&
+         rb_args_can_reuse_masked(&g_rb_mod[nvn_stage], rb_masks);
+@@ -23293,7 +23299,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     bind_args(en, nvn_stage, metal_vertex, ab, g_cur_arena->gpu + off, off, sh->rf.abi);
+     sh->ab_buf = ab; sh->ab_gpu = g_cur_arena->gpu + off; sh->ab_off = off; sh->ab_pass = g_pass.serial; sh->ab_binst = g_draw_binst; sh->ab_size_sub = g_sub_serial; sh->ab_pgen = rb_pool_cow_on() ? rb_pgen0 : g_psnap_gen; sh->ab_ub = (uint8_t)ub_on; g_args_dirty[nvn_stage] = 0;
+     // RewindBox (patch 0325/0434/0464/S2A_RB_ARGS_XSUB): what the next rebuild in part needs of this block, and whose encode cleared the stage's mark
+-    sh->rb_ab_cpu = g_cur_arena->cpu + off; sh->rb_ab_agen = g_arena_gen; sh->rb_ab_ser = rb_ser0; sh->rb_ab_pkg = rb_pkg0; sh->rb_ab_mem_gen = g_rb_cont_mem_gen; sh->rb_ab_pool_gen = rb_cur_pool_gen; sh->rb_ab_stage = (uint8_t)nvn_stage;
++    sh->rb_ab_cpu = g_cur_arena->cpu + off; sh->rb_ab_agen = g_arena_gen; sh->rb_ab_ser = rb_ser0; sh->rb_ab_pkg = rb_pkg0; sh->rb_ab_mem_gen = g_rb_cont_mem_gen; sh->rb_ab_pool_gen = rb_cur_pool_gen; sh->rb_ab_stage = (uint8_t)nvn_stage; sh->rb_ab_pass_rs = g_pass.rs;
+     sh->rb_ab_dirty = rb_dirty0; sh->rb_ab_ep_dirty = rb_ep_dirty0; sh->rb_ab_drop_gen = rb_drop0; sh->rb_ab_wsync = rb_wsync0;
+     sh->rb_ab_had_fb = (uint8_t)(nvn_stage == 1 && g_fb_n && g_fb_seq == g_draw_seq); sh->rb_ab_had_ubd = (uint8_t)(g_nubd != 0);
+     memcpy(sh->rb_ab_ubcap, ubcap, sizeof ubcap); sh->rb_ab_ubcap_tight = rb_ubcap_tight;
+@@ -24338,7 +24344,7 @@ static void rb_look_scan(const pso_key *current) {
+             p_draw_idx idx;
+             rb_look_queue(&k,graphics->sh[0],graphics->sh[1],   // RewindBox (patch 0315): fz_next_until keeps the deadline
+                 next && rb_same_pass_draw(current,&k,draw_idx_rec(a,h.size,&idx),graphics));
+-            if (rb_ds_omit_on() && !tbdr_on() && !rs_on() && (df || sf)) {
++            if (rb_ds_omit_on() && !tbdr_on() && !g_rs_native_draw && (df || sf)) {
+                 const int ds_d = S.ds.dt || S.ds.dw, ds_s = S.ds.st != 0;
+                 uint32_t odf = df, osf = sf;
+                 int any_c = 0; for (int ci = 0; ci < 8; ci++) if (cf[ci]) { any_c = 1; break; }
+@@ -28759,7 +28765,7 @@ static int lc_sampled_mask(NvProg *pr, uint64_t *hit_mask, const rb_lc_att *att,
+     return unknown;
+ }
+ static int rb_lc_defer_unrelated_on(void) {
+-    return rb_opt_in_setting(&g_rb_lc_defer_option, "S2A_RB_LC_DEFER_UNRELATED");
++    return rb_pacing_setting(&g_rb_lc_defer_option, "S2A_RB_LC_DEFER_UNRELATED");
+ }
+ static int rb_lc_tex_aliases_rt(const tex_t *t, const p_set_rt *rt) {
+     if (!t || !rt) return 1;
+@@ -29748,7 +29754,7 @@ static int rb_ds_omit_choose(__unsafe_unretained NvProg *pr, int defer_q_draw) {
+     if (!rb_ds_omit_on() || !R.has_rt || !R.rt.depth) return 0;
+     const int layered = pr && pr->sh[0] && pr->sh[0]->layer_out;
+     const int special_bail = defer_q_draw || g_rb_shadow_native != nil || g_rb_shadow_draw_ok ||
+-        g_fz.active || g_defer.active || layered || g_vis_counting || g_wd > 0 || rs_on() ||
++        g_fz.active || g_defer.active || layered || g_vis_counting || g_wd > 0 || g_rs_native_draw ||
+         g_fb_want_load != 0 || g_geo_program != nil;
+     if (special_bail) return 0;
+     uint32_t dfmt_nvn = R.rt.has_dview && R.rt.dview.set_format ? R.rt.dview.format : R.rt.depth->d.format;
+diff --git a/graphics/nvn/gfx/nvn/rb_args_ubo.h b/graphics/nvn/gfx/nvn/rb_args_ubo.h
+index bcc7622..3fb0670 100644
+--- a/graphics/nvn/gfx/nvn/rb_args_ubo.h
++++ b/graphics/nvn/gfx/nvn/rb_args_ubo.h
+@@ -555,6 +555,7 @@ static inline int rb_args_ubo_only_partial_ok(int enabled, int has_diff, int par
+ // has_rw / has_geo / has_gmem / has_ubo_handles do not invalidate kept TEX/SAMP/CBUF slots
+ // across render-pass boundaries when feedback/shadow/size_abi guards pass.
+ #define RB_ARGS_CROSS_PASS_PARTIAL 1
++#define RB_ARGS_XPASS_SIZE_ABI_OPT 1
+ static inline int rb_args_partial_cross_pass_ok(int xsub_on, int size_abi, int size_abi_cp_ok,
+                                                 int had_fb, int fb_now, uint8_t causes,
+                                                 int shadow_n, const rb_args_masks *m,
+@@ -563,8 +564,28 @@ static inline int rb_args_partial_cross_pass_ok(int xsub_on, int size_abi, int s
+     if ((size_abi && !size_abi_cp_ok) || had_fb || fb_now || (causes & RB_ARGS_C_FEEDBACK) || shadow_n)
+         return 0;
+     if (!m || !m->built) return 0;
+-    return !m->has_rw && !m->has_geo && !m->has_gmem &&
+-           (!m->has_ubo_handles || ab_mem_gen == cur_mem_gen);
++    // Partial rebuilds never skip SBUFP/IMG/GMEM/GMEML/GEOMETRY/TEXU/TBUFU bindings;
++    // keep has_geo excluded and enforce ab_mem_gen for UBO-embedded handles.
++    return !m->has_geo && (!m->has_ubo_handles || ab_mem_gen == cur_mem_gen);
++}
++
++// RewindBox (S2A_RB_ARGS_RSCALE): eliminate diagnostic_mode full rebuilds under rs_on() && rs_retain_on()
++// (IPA 877 Zelda 974,679 & Fire Emblem 832,228 full arg walks per 300 frames).
++// Changed texture slots still run rs_bind_check in partial rebuilds, storage rescaling bumps g_ser_gen
++// (invalidating views_ok), and fragment cross-pass reuse strictly checks saved_rs == cur_rs.
++// S2A_RB_ARGS_RSCALE=0 restores exact walk_all behavior.
++#define RB_ARGS_RSCALE_AWARE 1
++static inline int rb_args_rscale_walk_all(int opt_on, int other_walk_all, int rs_active, int retain_active) {
++    if (other_walk_all) return 1;
++    if (!opt_on && rs_active && retain_active) return 1;
++    return 0;
++}
++static inline int rb_args_rscale_reuse_ok(int opt_on, int stage, int same_pass,
++                                          double saved_rs, double cur_rs,
++                                          int views_ok, int tex_clean) {
++    if (!opt_on || !views_ok || !tex_clean) return 0;
++    if (stage == 1 && !same_pass && saved_rs != cur_rs) return 0;
++    return 1;
+ }
+ 
+ // RewindBox (patch 0730): texture-binding shaders (needs_rmu) must stay within the same

@@ -1,0 +1,496 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_dlss.inc b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+index 4378947..802b4f6 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dlss.inc
++++ b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+@@ -624,7 +624,7 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+     }
+     // 内容尺寸：子矩形大小（0 = 输入图的游戏尺寸），换到存储尺寸（满屏放宽 / 内部分辨率会改存储，与 copy_t2t 同口径）
+     NSUInteger gw = d->in_w > 0 ? (NSUInteger)d->in_w : tc->d.width, gh = d->in_h > 0 ? (NSUInteger)d->in_h : tc->d.height;
+-    NSUInteger cw = MIN(c.width, (NSUInteger)llround((double)gw * c.width / MAX(tc->d.width, 1u))), ch = MIN(c.height, (NSUInteger)llround((double)gh * c.height / MAX(tc->d.height, 1u)));
++    NSUInteger cw = MIN(c.width, (NSUInteger)MAX(1LL, llround((double)gw * c.width / MAX(tc->d.width, 1u)))), ch = MIN(c.height, (NSUInteger)MAX(1LL, llround((double)gh * c.height / MAX(tc->d.height, 1u))));
+     if (d->out_w > 0 && d->out_h > 0 && ((NSUInteger)d->out_w < o.width || (NSUInteger)d->out_h < o.height)) {
+         static int once; if (!once++) MLOG("【红】 DLSS：网络输出 %dx%d 小于输出图 %lux%lu，MetalFX 写满整张输出图", d->out_w, d->out_h, (unsigned long)o.width, (unsigned long)o.height); }
+     NvDlss *f = (prepared || preparedSpatial) ? priorFamily : dlss_scaler(d, c, dp, mv, o, cw, ch, drs || fixed);
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 126d754..939a618 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -278,6 +278,7 @@ int nvn_be_shutdown_session(void) {
+     g_rb_alloc_trim_opt = -1; memset(g_rb_alloc_steady, 0, sizeof g_rb_alloc_steady); g_rb_alloc_trim_floor = g_rb_alloc_trims = 0;
+     g_rb_up_slot_trim_opt = -1; g_rb_up_slot_trim_last = UINT64_MAX; memset(g_up_slot_big, 0, sizeof g_up_slot_big);
+     atomic_store_explicit(&g_rb_upload_uma_opt, 0, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_cold_uma_opt, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_txr_policy_opt, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_view_bc_scope_opt, -1, memory_order_relaxed);
+     atomic_fetch_add(&g_bcal_gen, 1);
+diff --git a/graphics/nvn/gfx/nvn/nvn_tensor.inc b/graphics/nvn/gfx/nvn/nvn_tensor.inc
+index 909e159..44138aa 100644
+--- a/graphics/nvn/gfx/nvn/nvn_tensor.inc
++++ b/graphics/nvn/gfx/nvn/nvn_tensor.inc
+@@ -40,11 +40,12 @@ static int tensor_rect(NvShader *cs, const tex_t *tc, id<MTLTexture> c, const te
+     if (!cs->tensor_sq || slot < 0 || slot >= NVN2_PUSH_SLOTS || ntex != 1 || nimg != 1) return 0;
+     const uint8_t *p = S.push[1][slot]; int32_t x0, y0, w, h; float kx, ky;
+     memcpy(&x0, p + 16, 4); memcpy(&y0, p + 20, 4); memcpy(&w, p + 96, 4); memcpy(&h, p + 100, 4); memcpy(&kx, p + 104, 4); memcpy(&ky, p + 108, 4);
+-    double sx = (double)o.width / MAX(to->d.width, 1u), sy = (double)o.height / MAX(to->d.height, 1u);   // 游戏尺寸 → 宿主存储尺寸（满屏放宽 / 内部分辨率，同 dlss_eval）
+-    long X0 = lround(x0 * sx), Y0 = lround(y0 * sy), W = lround(w * sx), H = lround(h * sy);
++    long X0 = 0, Y0 = 0, W = 0, H = 0;
++    int rect_ok = rb_rscale_map_tensor_rect(to->d.width, to->d.height, (unsigned)o.width, (unsigned)o.height,
++                                            x0, y0, w, h, &X0, &Y0, &W, &H);
+     double iw = (double)w * kx * c.width, ih = (double)h * ky * c.height;
+     (void)tc;
+-    if (x0 < 0 || y0 < 0 || W <= 0 || H <= 0 || X0 + W > (long)o.width || Y0 + H > (long)o.height || !isfinite(kx) || !isfinite(ky) || kx <= 0 || ky <= 0
++    if (!rect_ok || !isfinite(kx) || !isfinite(ky) || kx <= 0 || ky <= 0
+         || iw < 0.5 || ih < 0.5 || iw > c.width + 0.5 || ih > c.height + 0.5) {
+         if (!(cs->tensor_log & 4)) { cs->tensor_log |= 4; MLOG("【红】 张量核网络顶替：%s 推常量槽 %d 的有效区域不成立（输出起点 %d,%d 宽高 %d x %d，步长 %g / %g，输入图 %lux%lu、输出图 %lux%lu），照整张图放大",
+             cs->key, slot, x0, y0, w, h, kx, ky, (unsigned long)c.width, (unsigned long)c.height, (unsigned long)o.width, (unsigned long)o.height); }
+diff --git a/graphics/nvn/gfx/nvn/rb_cold_upload.inc b/graphics/nvn/gfx/nvn/rb_cold_upload.inc
+index 8eba714..da71f6e 100644
+--- a/graphics/nvn/gfx/nvn/rb_cold_upload.inc
++++ b/graphics/nvn/gfx/nvn/rb_cold_upload.inc
+@@ -20,8 +20,11 @@ static _Atomic uint64_t rb_cold_repeat, rb_cold_repeat_bytes, rb_cold_changed_re
+ static rb_cold_entry *rb_cold_slot(uint64_t serial) {
+     return &rb_cold[(serial ^ (serial >> 32)) % RB_COLD_SLOTS];
+ }
++static _Atomic int g_rb_cold_uma_opt;
++static int rb_cold_uma_on(void) { return rb_pacing_setting(&g_rb_cold_uma_opt, "S2A_RB_COLD_UMA_TRIM"); }
+ static BOOL rb_cold_room(const tex_t *t) {
+-    uint64_t cap = rb_texture_share(RB_CACHE_COLD);
++    rb_cold_uma_pol pol = rb_cold_uma_policy(rb_cold_uma_on(), rb_uma_level_now(), rb_texture_share(RB_CACHE_COLD));
++    uint64_t cap = pol.cap;
+     return !rb_cold_slot(t->serial)->serial && rb_cold_held < cap && t->L.size <= cap - rb_cold_held;
+ }
+ static void rb_cold_store(NvPkg *pk, const tex_t *t) {
+@@ -43,10 +46,13 @@ static void rb_cold_maintain(uint64_t frame) {
+     // up_flush increments pending before clearing the open batch and only the
+     // upload completion decrements it. Never wait, evict or purge an open upload.
+     if (g_up_cb || atomic_load(&g_up_pending)) return;
+-    uint64_t cap = rb_texture_share(RB_CACHE_COLD);
++    const int uma_on = rb_cold_uma_on();
++    const int uma_lvl = uma_on ? rb_uma_level_now() : 0;
++    rb_cold_uma_pol pol = rb_cold_uma_policy(uma_on, uma_lvl, rb_texture_share(RB_CACHE_COLD));
++    uint64_t cap = pol.cap;
+     // No speculative retention budget: do not make a texture volatile and
+     // commit residency just before discarding it. Keep unsafe/busy entries.
+-    if (!cap && rb_cache_pressure_on()) {
++    if (!cap && (rb_cache_pressure_on() || (uma_on && uma_lvl >= 2))) {
+         for (int i = 0; i < RB_COLD_SLOTS; ++i) {
+             rb_cold_entry *e = &rb_cold[i];
+             if (!e->copy || !rb_cold_rebuildable(e)) continue;
+@@ -59,12 +65,12 @@ static void rb_cold_maintain(uint64_t frame) {
+     unsigned count = 0;
+     for (int i = 0; i < RB_COLD_SLOTS; ++i) {
+         rb_cold_entry *e = &rb_cold[i];
+-        if (!e->copy || frame < e->born || frame - e->born < 60 ||
+-            (e->isVolatile && frame - e->born < 300) || !rb_cold_rebuildable(e)) continue;
+-        if (frame - e->born >= 300) {
++        if (!e->copy || frame < e->born || frame - e->born < pol.vol_frames ||
++            (e->isVolatile && frame - e->born < pol.evict_frames) || !rb_cold_rebuildable(e)) continue;
++        if (frame - e->born >= pol.evict_frames) {
+             rb_cold_detach(e, YES);
+             atomic_fetch_add_explicit(&rb_cold_evictions, 1, memory_order_relaxed);
+-        } else if (count < 4 && !e->isVolatile && frame - e->born >= 60) {
++        } else if (count < 4 && !e->isVolatile && frame - e->born >= pol.vol_frames) {
+             id<MTLTexture> t = e->copy->tex;
+             if (t.parentTexture || t.buffer || t.heap || t.isSparse || t.storageMode != MTLStorageModePrivate) continue;
+             res_remove(t);
+diff --git a/graphics/nvn/gfx/nvn/rb_grange_post.h b/graphics/nvn/gfx/nvn/rb_grange_post.h
+index 22fb1a1..ae82261 100644
+--- a/graphics/nvn/gfx/nvn/rb_grange_post.h
++++ b/graphics/nvn/gfx/nvn/rb_grange_post.h
+@@ -33,3 +33,12 @@ static inline int rb_grange_refuse_at_post(int on, int stale_now, int thermal) {
+ // and avoids polluting rb_ranges[] / rb_ranges_spent_until if thermal later cools.
+ // S2A_RB_GUEST_PAGES_HEAT_POST=0 (or S2A_RB_GUEST_HEAT_AT_POST=0) restores prior post-lock path.
+ static inline int rb_grange_heat_post_skip(int on, int thermal) { return (on && thermal >= 2) ? 1 : 0; }
++// UMA Level 2 (footprint >= 3,584 MiB && compressed >= 1,024 MiB) also pauses speculative
++// F_RDADVISE page-ins so read-ahead never feeds iOS compressor thrashing. L0/L1 untouched.
++// S2A_RB_GUEST_UMA_GATE=0 disables UMA L2 gating independently of thermal gating.
++static inline int rb_grange_heat_post_skip_uma(int heat_on, int uma_on, int thermal, int uma_level) {
++    return (heat_on && thermal >= 2) || (uma_on && uma_level >= 2);
++}
++static inline int rb_grange_refuse_at_post_uma(int heat_on, int uma_on, int stale_now, int thermal, int uma_level) {
++    return !stale_now && ((heat_on && thermal >= 2) || (uma_on && uma_level >= 2));
++}
+diff --git a/graphics/nvn/gfx/nvn/rb_guest_page_dedup.h b/graphics/nvn/gfx/nvn/rb_guest_page_dedup.h
+index dba925f..a97724d 100644
+--- a/graphics/nvn/gfx/nvn/rb_guest_page_dedup.h
++++ b/graphics/nvn/gfx/nvn/rb_guest_page_dedup.h
+@@ -92,6 +92,10 @@ static inline int rb_gpage_atomic_seen(const rb_gpage_atomic_bloom *b, uint64_t
+ static inline void rb_gpage_atomic_mark(rb_gpage_atomic_bloom *b, uint64_t page_addr) {
+     unsigned b1, b2;
+     rb_gpage_bloom_hashes(page_addr, &b1, &b2);
+-    atomic_fetch_or_explicit(&b->words[b1 >> 6], UINT64_C(1) << (b1 & 63u), memory_order_relaxed);
+-    atomic_fetch_or_explicit(&b->words[b2 >> 6], UINT64_C(1) << (b2 & 63u), memory_order_relaxed);
++    const uint64_t m1 = UINT64_C(1) << (b1 & 63u);
++    const uint64_t m2 = UINT64_C(1) << (b2 & 63u);
++    if ((atomic_load_explicit(&b->words[b1 >> 6], memory_order_relaxed) & m1) == 0)
++        atomic_fetch_or_explicit(&b->words[b1 >> 6], m1, memory_order_relaxed);
++    if ((atomic_load_explicit(&b->words[b2 >> 6], memory_order_relaxed) & m2) == 0)
++        atomic_fetch_or_explicit(&b->words[b2 >> 6], m2, memory_order_relaxed);
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_guest_range.inc b/graphics/nvn/gfx/nvn/rb_guest_range.inc
+index 793e0cd..f16b56f 100644
+--- a/graphics/nvn/gfx/nvn/rb_guest_range.inc
++++ b/graphics/nvn/gfx/nvn/rb_guest_range.inc
+@@ -16,10 +16,11 @@ static _Atomic uint64_t rb_ranges_why[RB_RW_N];
+ //   jobs a frame dispatched and refused for heat once serious, in all three sessions; measured on the replayed lines, not on a device: module M62).
+ //   rb_ranges_heat_posted: those refused at the post (also counted in refused and refused_heat, as the worker counts them). S2A_RB_GUEST_HEAT_AT_POST=0: as before
+ #include "rb_grange_post.h"
+-static _Atomic int rb_ranges_heat_post_option,rb_ranges_heat_early_option;
++static _Atomic int rb_ranges_heat_post_option,rb_ranges_heat_early_option,rb_ranges_uma_gate_option;
+ static _Atomic uint64_t rb_ranges_heat_posted;
+ static int rb_ranges_heat_post_on(void) { return rb_pacing_setting(&rb_ranges_heat_post_option,"S2A_RB_GUEST_HEAT_AT_POST"); }
+ static int rb_ranges_heat_early_on(void) { return rb_ranges_heat_post_on() && rb_pacing_setting(&rb_ranges_heat_early_option,"S2A_RB_GUEST_PAGES_HEAT_POST"); }
++static int rb_ranges_uma_gate_on(void) { return rb_pacing_setting(&rb_ranges_uma_gate_option,"S2A_RB_GUEST_UMA_GATE"); }
+ // RewindBox (patch 0689): a hint that arrives once the period has taken its posts is refused without the range lock (rb_grange_spent.h has the device figures:
+ //   1,095 to 3,309 hints a frame refused by the producer's caps, each after a trylock and an unlock). rb_ranges_spent_until: the end of the period that took its
+ //   posts (written under rb_ranges_lock, read without it); rb_ranges_spent_periods: such periods, for the line. S2A_RB_GUEST_POSTS_SPENT=0: as before
+@@ -37,7 +38,7 @@ static void rb_range_read(uint64_t address,uint64_t bytes,uint64_t epoch,uint64_
+     if (dm_gfx_session_stopping() || nvn_be_stopping() || now-posted>=250 ||
+         epoch!=atomic_load(&rb_ra_backing_epoch) || atomic_load(&g_fu_waiting) || !rb_wn_on()) why=RB_RW_STALE;
+     else if (rb_cached_thermal()>=2) why=RB_RW_HEAT;
+-    else if (rb_mem_low()) why=RB_RW_LOW;
++    else if (rb_mem_low() || (rb_ranges_uma_gate_on() && rb_uma_level_now()>=2)) why=RB_RW_LOW;
+     else if (!rb_ra_scale(RA_BIND)) why=RB_RW_LANE;
+     else if (rb_metal_working_room()<bytes) why=RB_RW_ROOM;
+     else if (!s2a_guest_in_file(address,bytes)) why=RB_RW_ANON;
+@@ -57,7 +58,7 @@ static void rb_range_read(uint64_t address,uint64_t bytes,uint64_t epoch,uint64_
+     atomic_fetch_add_explicit(&rb_ranges_advised,after-before,memory_order_relaxed);
+ }
+ void nvn_be_guest_range_hint(rb_guest_hint h) {
+-    if (rb_grange_heat_post_skip(rb_ranges_heat_early_on(),rb_cached_thermal())) return;
++    if (rb_grange_heat_post_skip_uma(rb_ranges_heat_early_on(),rb_ranges_uma_gate_on(),rb_cached_thermal(),rb_uma_level_now())) return;
+     uint64_t addr,length;
+     if (h.source>=RB_RANGE_KINDS || !rb_stream_window(h.base,h.capacity,h.offset,h.bytes,&addr,&length) ||
+         dm_gfx_session_stopping() || nvn_be_stopping()) return;
+@@ -110,9 +111,9 @@ void nvn_be_guest_range_hint(rb_guest_hint h) {
+     atomic_fetch_add_explicit(&rb_ranges_queued[h.source],1,memory_order_relaxed);
+     // RewindBox (patch 0688): the worker's first two tests, as they stand at the post (the session, the epoch and the job's age were just tested above):
+     //   refused for heat here, counted as the worker counts it, and not dispatched. S2A_RB_GUEST_HEAT_AT_POST=0: every job goes to the worker, as before
+-    if (rb_grange_refuse_at_post(rb_ranges_heat_post_on(),atomic_load(&g_fu_waiting) || !rb_wn_on(),rb_cached_thermal())) {
++    if (rb_grange_refuse_at_post_uma(rb_ranges_heat_post_on(),rb_ranges_uma_gate_on(),atomic_load(&g_fu_waiting) || !rb_wn_on(),rb_cached_thermal(),rb_uma_level_now())) {
+         atomic_fetch_add_explicit(&rb_ranges_refused,1,memory_order_relaxed);
+-        atomic_fetch_add_explicit(&rb_ranges_why[RB_RW_HEAT],1,memory_order_relaxed);
++        atomic_fetch_add_explicit(&rb_ranges_why[rb_cached_thermal()>=2 ? RB_RW_HEAT : RB_RW_LOW],1,memory_order_relaxed);
+         atomic_fetch_add_explicit(&rb_ranges_heat_posted,1,memory_order_relaxed);
+         pthread_mutex_unlock(&rb_ranges_lock);
+         return;
+@@ -146,7 +147,7 @@ static void rb_range_reset(void) {
+     for (unsigned i=0;i<RB_RW_N;++i) atomic_store(&rb_ranges_why[i],0);   // RewindBox (patch 0644)
+     atomic_store(&g_rb_range_oracle_option,0); atomic_store(&g_rb_ra_bind_judged,0); atomic_store(&g_rb_ra_bind_resident,0); atomic_store(&g_rb_ra_bind_retests,0);
+     atomic_store(&g_rb_ra_bind_referenced,0);   // RewindBox (patch 0651)
+-    atomic_store(&rb_ranges_heat_posted,0); atomic_store(&rb_ranges_heat_post_option,0); atomic_store(&rb_ranges_heat_early_option,0);   // RewindBox (patch 0688): read again by the next session
++    atomic_store(&rb_ranges_heat_posted,0); atomic_store(&rb_ranges_heat_post_option,0); atomic_store(&rb_ranges_heat_early_option,0); atomic_store(&rb_ranges_uma_gate_option,0);   // RewindBox (patch 0688): read again by the next session
+     atomic_store(&rb_ranges_spent_until,0); atomic_store(&rb_ranges_spent_periods,0); atomic_store(&rb_ranges_spent_option,0);   // RewindBox (patch 0689)
+ }
+ static void rb_range_report(uint64_t frame) {
+diff --git a/graphics/nvn/gfx/nvn/rb_gw_ranges.h b/graphics/nvn/gfx/nvn/rb_gw_ranges.h
+index dc949c5..ee908ef 100644
+--- a/graphics/nvn/gfx/nvn/rb_gw_ranges.h
++++ b/graphics/nvn/gfx/nvn/rb_gw_ranges.h
+@@ -48,39 +48,69 @@ static inline int rb_gwr_hit(uint64_t lo, uint64_t last, uint64_t qlo, uint64_t
+ }
+ 
+ // The submission's large GPU writes while it is encoded (nvn_mtl.m g_gwr_sub; pend_reset empties it with the page set)
+-typedef struct { int n; rb_gwr_span r[RB_GWR_LIST]; } rb_gwr_list;
+-static inline void rb_gwr_list_reset(rb_gwr_list *l) { l->n = 0; }
++typedef struct { int n; uint64_t hull_p0, hull_p1; rb_gwr_span r[RB_GWR_LIST]; } rb_gwr_list;
++static inline void rb_gwr_list_reset(rb_gwr_list *l) { l->n = 0; l->hull_p0 = UINT64_MAX; l->hull_p1 = 0; }
+ // 1 = kept: a new range, or merged into a kept range it overlaps or touches (both are writes of this submission, so their union, one range, answers as both did);
+ //   0 = no room: the caller notes it page by page
+ static inline int rb_gwr_list_add(rb_gwr_list *l, uint64_t lo, uint64_t last) {
++    const uint64_t p0 = lo >> 12, p1 = last >> 12;
+     for (int i = 0; i < l->n; i++) {
+         rb_gwr_span *s = &l->r[i];
+         if ((lo <= s->last || lo - s->last == 1) && (s->lo <= last || s->lo - last == 1)) {
+             if (lo < s->lo) s->lo = lo;
+             if (last > s->last) s->last = last;
++            // Coalesce any later spans now bridged by the widened union so l->n stays minimal
++            for (int j = i + 1; j < l->n;) {
++                rb_gwr_span *t = &l->r[j];
++                if ((s->lo <= t->last || s->lo - t->last == 1) && (t->lo <= s->last || t->lo - s->last == 1)) {
++                    if (t->lo < s->lo) s->lo = t->lo;
++                    if (t->last > s->last) s->last = t->last;
++                    l->r[j] = l->r[--l->n];
++                } else j++;
++            }
++            if (p0 < l->hull_p0) l->hull_p0 = p0;
++            if (p1 > l->hull_p1) l->hull_p1 = p1;
+             return 1;
+         }
+     }
+     if (l->n == RB_GWR_LIST) return 0;
++    if (l->n == 0) { l->hull_p0 = p0; l->hull_p1 = p1; }
++    else { if (p0 < l->hull_p0) l->hull_p0 = p0; if (p1 > l->hull_p1) l->hull_p1 = p1; }
+     l->r[l->n++] = (rb_gwr_span){lo, last};
+     return 1;
+ }
+ // sbw_hits: a page of [qlo, qhi) that a kept write touches, as the page set answers for the pages of the submission's GPU writes
+ static inline int rb_gwr_list_hits(const rb_gwr_list *l, uint64_t qlo, uint64_t qhi) {
++    if (!l->n) return 0;
+     uint64_t a0 = qlo >> 12, a1 = (qhi - 1) >> 12;
+     if (a0 > a1) return 0;
++    if (a1 < l->hull_p0 || a0 > l->hull_p1) return 0;
+     for (int i = 0; i < l->n; i++) if (l->r[i].lo >> 12 <= a1 && a0 <= l->r[i].last >> 12) return 1;
+     return 0;
+ }
+ 
+ // Committed writes kept whole whose submission was not yet seen completed (nvn_mtl.m g_gwr_live): entries [0, n), each written until its fence completes
+ typedef struct { uint64_t lo, last, fence; } rb_gwr_ent;
+-typedef struct { int n; rb_gwr_ent e[RB_GWR_LIVE]; } rb_gwr_live;
++typedef struct { int n; uint64_t hull_lo, hull_last; rb_gwr_ent e[RB_GWR_LIVE]; } rb_gwr_live;
+ // The bytes the page path marks for a write: all of them with byte ranges in a page (rb_ub_ranges), its whole pages without
+ static inline rb_gwr_span rb_gwr_bounds(rb_gwr_span s, int ranges) { return ranges ? s : (rb_gwr_span){s.lo & ~(uint64_t)4095, s.last | 4095}; }
++static inline void rb_gwr_live_rehull(rb_gwr_live *r) {
++    if (!r->n) { r->hull_lo = UINT64_MAX; r->hull_last = 0; return; }
++    uint64_t lo = r->e[0].lo, last = r->e[0].last;
++    for (int i = 1; i < r->n; i++) {
++        if (r->e[i].lo < lo) lo = r->e[i].lo;
++        if (r->e[i].last > last) last = r->e[i].last;
++    }
++    r->hull_lo = lo; r->hull_last = last;
++}
+ // Frees the entries whose submission has completed (fence <= done), before a commit adds its own
+ static inline void rb_gwr_expire(rb_gwr_live *r, uint64_t done) {
+-    for (int i = 0; i < r->n;) if (r->e[i].fence <= done) r->e[i] = r->e[--r->n]; else i++;
++    int dropped = 0;
++    for (int i = 0; i < r->n;) {
++        if (r->e[i].fence <= done) { r->e[i] = r->e[--r->n]; dropped = 1; }
++        else i++;
++    }
++    if (dropped) rb_gwr_live_rehull(r);
+ }
+ // A committed write of bytes b (rb_gwr_bounds), written until fence completes. 1 = kept: already held as long by an entry over the same bytes or more; or in an entry whose
+ //   bytes all lie in b and whose fence is not later, which it takes over (b's write holds those bytes until fence too); or in a new entry. 0 = no room: the caller puts it page by page
+@@ -88,14 +118,33 @@ static inline int rb_gwr_put(rb_gwr_live *r, rb_gwr_span b, uint64_t fence) {
+     for (int i = 0; i < r->n; i++) {
+         rb_gwr_ent *e = &r->e[i];
+         if (e->lo <= b.lo && b.last <= e->last && e->fence >= fence) return 1;
+-        if (b.lo <= e->lo && e->last <= b.last && e->fence <= fence) { *e = (rb_gwr_ent){b.lo, b.last, fence}; return 1; }
++        if (b.lo <= e->lo && e->last <= b.last && e->fence <= fence) {
++            *e = (rb_gwr_ent){b.lo, b.last, fence};
++            if (b.lo < r->hull_lo) r->hull_lo = b.lo;
++            if (b.last > r->hull_last) r->hull_last = b.last;
++            return 1;
++        }
+     }
+     if (r->n == RB_GWR_LIVE) return 0;
++    if (r->n == 0) { r->hull_lo = b.lo; r->hull_last = b.last; }
++    else { if (b.lo < r->hull_lo) r->hull_lo = b.lo; if (b.last > r->hull_last) r->hull_last = b.last; }
+     r->e[r->n++] = (rb_gwr_ent){b.lo, b.last, fence};
+     return 1;
+ }
+ // gw_check: a range still written (fence > done) that the query meets, as the page path answers for its pages (rb_gwr_hit)
+ static inline int rb_gwr_live_hits(const rb_gwr_live *r, uint64_t qlo, uint64_t qhi, int exact, uint64_t done) {
++    if (!r->n) return 0;
++    if (__builtin_expect(exact && qlo < qhi, 1)) {
++        if (qhi <= r->hull_lo || qlo > r->hull_last) return 0;
++        const rb_gwr_ent *e = r->e;
++        const int n = r->n;
++        for (int i = 0; i < n; i++) {
++            if (qlo <= e[i].last && e[i].lo < qhi && e[i].fence > done) return 1;
++        }
++        return 0;
++    }
++    uint64_t a0 = qlo >> 12, a1 = (qhi - 1) >> 12;
++    if (a0 <= a1 && (a1 < (r->hull_lo >> 12) || a0 > (r->hull_last >> 12))) return 0;
+     for (int i = 0; i < r->n; i++) { const rb_gwr_ent *e = &r->e[i]; if (e->fence > done && rb_gwr_hit(e->lo, e->last, qlo, qhi, exact)) return 1; }
+     return 0;
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_pool_cache.h b/graphics/nvn/gfx/nvn/rb_pool_cache.h
+index 44465cb..0247f4b 100644
+--- a/graphics/nvn/gfx/nvn/rb_pool_cache.h
++++ b/graphics/nvn/gfx/nvn/rb_pool_cache.h
+@@ -39,7 +39,8 @@ typedef struct {
+     uint64_t gen;
+     uint32_t next;
+     uint32_t count;
+-    uint64_t _pad[6];     /* keeps tab[] at +64 offset relative to struct base */
++    uint64_t tab_valid[4]; /* 256-bit valid mask for tab[] (replaces 19 KiB memset on reset) */
++    uint64_t _pad[2];      /* keeps tab[] at exact +64 offset relative to struct base */
+     rb_pool_cache_ent tab[RB_PC_TAB_N];
+     rb_pool_cache_rng ring_rng[RB_PC_RING_N];
+     rb_pool_cache_ent ring[RB_PC_RING_N];
+@@ -50,9 +51,10 @@ static inline unsigned rb_pool_cache_slot(uint64_t addr) {
+ }
+ 
+ static inline void rb_pool_cache_reset(rb_pool_range_cache *c, uint64_t gen) {
+-    memset(c->ring_rng, 0, sizeof c->ring_rng);
+-    memset(c->tab, 0, sizeof c->tab);
+-    memset(c->ring, 0, sizeof c->ring);
++    c->tab_valid[0] = 0;
++    c->tab_valid[1] = 0;
++    c->tab_valid[2] = 0;
++    c->tab_valid[3] = 0;
+     c->gen = gen;
+     c->next = 0;
+     c->count = 0;
+@@ -73,7 +75,9 @@ static inline void rb_pool_cache_insert_ex(rb_pool_range_cache *c, uint64_t gen,
+     ent.gpu_delta = gpu_base - base;
+     ent.host = host;
+     ent.mb = mb;
+-    c->tab[rb_pool_cache_slot(hint_addr)] = ent;
++    const unsigned s = rb_pool_cache_slot(hint_addr);
++    c->tab[s] = ent;
++    c->tab_valid[s >> 6] |= UINT64_C(1) << (s & 63u);
+     /* Avoid duplicating the same pool range in the recent ring */
+     const uint32_t n = c->count < RB_PC_RING_N ? c->count : RB_PC_RING_N;
+     for (uint32_t k = 0; k < n; k++) {
+@@ -99,14 +103,19 @@ static inline const rb_pool_cache_ent *rb_pool_cache_find(rb_pool_range_cache *c
+                                                           uint64_t addr, uint64_t size) {
+     const uint64_t end = addr + size;
+     if (__builtin_expect(c->gen != gen || end <= addr, 0)) return NULL;
+-    rb_pool_cache_ent *t = &c->tab[rb_pool_cache_slot(addr)];
+-    if (__builtin_expect(addr >= t->lo && end <= t->hi, 1)) return t;
++    const unsigned s = rb_pool_cache_slot(addr);
++    const uint64_t bit = UINT64_C(1) << (s & 63u);
++    rb_pool_cache_ent *t = &c->tab[s];
++    if (__builtin_expect((c->tab_valid[s >> 6] & bit) != 0 && addr >= t->lo && end <= t->hi, 1)) return t;
+     const uint32_t n = c->count < RB_PC_RING_N ? c->count : RB_PC_RING_N;
++    uint32_t idx = (c->next - 1u) & (RB_PC_RING_N - 1u);
+     for (uint32_t k = 0; k < n; k++) {
+-        if (addr >= c->ring_rng[k].lo && end <= c->ring_rng[k].hi) {
+-            *t = c->ring[k];
++        if (addr >= c->ring_rng[idx].lo && end <= c->ring_rng[idx].hi) {
++            *t = c->ring[idx];
++            c->tab_valid[s >> 6] |= bit;
+             return t;
+         }
++        idx = (idx - 1u) & (RB_PC_RING_N - 1u);
+     }
+     return NULL;
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_rscale_policy.h b/graphics/nvn/gfx/nvn/rb_rscale_policy.h
+index ddc8eec..29f8395 100644
+--- a/graphics/nvn/gfx/nvn/rb_rscale_policy.h
++++ b/graphics/nvn/gfx/nvn/rb_rscale_policy.h
+@@ -182,3 +182,38 @@ static inline int rb_rscale_preflight_needs_flush(int preflight_fast_on, int liv
+     return lc_has_scene != 0;
+ }
+ 
++// Endpoint-consistent sub-rect mapping for MetalFX spatial stand-in push-constant output rects
++// under internal resolution scaling (S2A_RES_SCALE < 1): avoids lround(x0*sx)+lround(w*sx) == ow+1
++// false rejections on even offsets (e.g. 1280x720 -> 960x540 with x0=2, w=1278 -> 2+959=961 > 960).
++// Exact identity at 1x (ow == gw && oh == gh). Returns 1 if mapped rect is valid and in bounds.
++static inline int rb_rscale_map_tensor_rect(unsigned gw, unsigned gh, unsigned ow, unsigned oh,
++                                            int x0, int y0, int w, int h,
++                                            long *oX0, long *oY0, long *oW, long *oH) {
++    if (x0 < 0 || y0 < 0 || w <= 0 || h <= 0 || !ow || !oh) return 0;
++    if ((long)x0 + (long)w > (long)(gw ? gw : ow) || (long)y0 + (long)h > (long)(gh ? gh : oh))
++        return 0;
++    if (ow == gw && oh == gh) {
++        *oX0 = x0; *oY0 = y0; *oW = w; *oH = h;
++        return 1;
++    }
++    const double sx = (double)ow / (double)(gw ? gw : 1u);
++    const double sy = (double)oh / (double)(gh ? gh : 1u);
++    long X0 = lround((double)x0 * sx);
++    long Y0 = lround((double)y0 * sy);
++    long X1 = lround((double)((long)x0 + (long)w) * sx);
++    long Y1 = lround((double)((long)y0 + (long)h) * sy);
++    if (X0 < 0) X0 = 0;
++    if (Y0 < 0) Y0 = 0;
++    if (X1 > (long)ow) X1 = (long)ow;
++    if (Y1 > (long)oh) Y1 = (long)oh;
++    if (X0 >= (long)ow) X0 = (long)ow - 1;
++    if (Y0 >= (long)oh) Y0 = (long)oh - 1;
++    long W = X1 - X0; if (W < 1) W = 1;
++    long H = Y1 - Y0; if (H < 1) H = 1;
++    if (X0 + W > (long)ow) W = (long)ow - X0;
++    if (Y0 + H > (long)oh) H = (long)oh - Y0;
++    *oX0 = X0; *oY0 = Y0; *oW = W; *oH = H;
++    return W > 0 && H > 0 && X0 + W <= (long)ow && Y0 + H <= (long)oh;
++}
++
++
+diff --git a/graphics/nvn/gfx/nvn/rb_texpre_looks.h b/graphics/nvn/gfx/nvn/rb_texpre_looks.h
+index 10c5296..970891b 100644
+--- a/graphics/nvn/gfx/nvn/rb_texpre_looks.h
++++ b/graphics/nvn/gfx/nvn/rb_texpre_looks.h
+@@ -55,3 +55,9 @@ static inline uint32_t rb_tpl_visits(int once, uint32_t candidates, uint32_t max
+ enum { RB_TP_REST_SWEEP = 16 };   // candidates a resting frame tests for liveness and use
+ // Whether this frame's looks rest: on (the switch), thermal (rb_cached_thermal: 2 serious, 3 critical).
+ static inline int rb_tpl_rest(int on, int thermal) { return on && thermal >= 2; }
++// Also rest speculative texture-prelist looks under UMA Level 2 (footprint >= 3,584 MiB &&
++// compressed >= 1,024 MiB) so pre-uploads never add Metal texture pressure during compressor storms.
++// L0/L1 untouched; S2A_RB_TEXPRE_UMA_REST=0 disables UMA rest independently of thermal rest.
++static inline int rb_tpl_rest_uma(int heat_on, int uma_on, int thermal, int uma_level) {
++    return (heat_on && thermal >= 2) || (uma_on && uma_level >= 2);
++}
+diff --git a/graphics/nvn/gfx/nvn/rb_texture_prelist.inc b/graphics/nvn/gfx/nvn/rb_texture_prelist.inc
+index 98146b1..7eeca12 100644
+--- a/graphics/nvn/gfx/nvn/rb_texture_prelist.inc
++++ b/graphics/nvn/gfx/nvn/rb_texture_prelist.inc
+@@ -44,8 +44,9 @@ static _Atomic int g_rb_tp_once_option;
+ static int rb_tp_once_on(void) { return rb_pacing_setting(&g_rb_tp_once_option, "S2A_RB_TEXPRE_LOOK_ONCE"); }
+ // RewindBox (patch 0700): no look while the thermal state is serious or critical, the state in which nothing is uploaded ahead (rb_texpre_looks.h rb_tpl_rest
+ //   has the device figures). S2A_RB_TEXPRE_HEAT_REST=0: as before. Read again by each session
+-static _Atomic int g_rb_tp_rest_option;
++static _Atomic int g_rb_tp_rest_option, g_rb_tp_uma_rest_option;
+ static int rb_tp_rest_on(void) { return rb_pacing_setting(&g_rb_tp_rest_option, "S2A_RB_TEXPRE_HEAT_REST"); }
++static int rb_tp_uma_rest_on(void) { return rb_pacing_setting(&g_rb_tp_uma_rest_option, "S2A_RB_TEXPRE_UMA_REST"); }
+ static os_unfair_lock g_rb_tp_lk = OS_UNFAIR_LOCK_INIT;   // registrations not taken yet, the list's publication, the session generation
+ static _Atomic(rb_tp_list *) g_rb_tp_list; static _Atomic int g_rb_tp_asked; static uint64_t g_rb_tp_gen;
+ static tex_t *g_rb_tp_in; static uint32_t g_rb_tp_nin, g_rb_tp_inc;   // g_rb_tp_lk
+@@ -287,7 +288,9 @@ static void rb_tp_tick(void) {   // nvn_be_sub_commit, before the submission's u
+     rb_tp_sweep_gone();
+     // RewindBox (patch 0700): serious or critical, the state in which the gate below uploads nothing ahead: no look this frame (rb_texpre_looks.h rb_tpl_rest), only
+     //   the candidates finalized or used meanwhile let go (rb_tp_rest_sweep). S2A_RB_TEXPRE_HEAT_REST=0: the looks as before
+-    const int rest = rb_tpl_rest(rb_tp_rest_on(), rb_cached_thermal());
++    const int uma_rest = rb_tp_uma_rest_on();
++    const int uma_lvl = uma_rest ? rb_uma_level_now() : 0;
++    const int rest = rb_tpl_rest_uma(rb_tp_rest_on(), uma_rest, rb_cached_thermal(), uma_lvl);
+     if (rest) rb_tp_rest_sweep();
+     // looks: a candidate is ready once two looks found the same listed fingerprint (upstream); a look whose pages are not in memory waits
+     const uint32_t visits = rest ? 0 : rb_tpl_visits(rb_tp_once_on(), g_rb_tp_nc, RB_TP_LOOKS);   // RewindBox (patch 0687): the candidates waiting now, when fewer than RB_TP_LOOKS
+@@ -308,6 +311,7 @@ static void rb_tp_tick(void) {   // nvn_be_sub_commit, before the submission's u
+     if (sync >= RB_TP_SYNC) { g_rb_tp_n[TPN_G_SYNC]++; return; }
+     if (cmp > RB_TP_CMP) { g_rb_tp_n[TPN_G_CMP]++; return; }
+     if (rb_cached_thermal() >= 2) return;   // serious or critical: nothing ahead (optional work rests while hot, as the speculative lanes do)
++    if (uma_rest && uma_lvl >= 2) { g_rb_tp_n[TPN_G_MEM]++; return; }
+     uint64_t room = UINT64_MAX;
+ #if TARGET_OS_IPHONE
+     if (rb_gov_on()) {
+@@ -361,4 +365,5 @@ static void rb_tp_session_end(void) {   // nvn_be_shutdown_session, after sessio
+     atomic_store(&g_rb_tp_asked, 0); atomic_store(&g_rb_tp_option, 0); atomic_store(&g_rb_tp_ahead_option, 0);   // read again by the next session
+     atomic_store(&g_rb_tp_once_option, 0);   // RewindBox (patch 0687)
+     atomic_store(&g_rb_tp_rest_option, 0);   // RewindBox (patch 0700)
++    atomic_store(&g_rb_tp_uma_rest_option, 0);
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_upload_budget.h b/graphics/nvn/gfx/nvn/rb_upload_budget.h
+index a12583d..7a047ce 100644
+--- a/graphics/nvn/gfx/nvn/rb_upload_budget.h
++++ b/graphics/nvn/gfx/nvn/rb_upload_budget.h
+@@ -64,3 +64,33 @@ static inline int rb_batch_fits_uma(uint64_t held, uint64_t bytes, uint64_t quot
+ static inline int rb_hash_allow_uma(int uma_level, int uma_on) {
+     return !(uma_on && uma_level >= 2);
+ }
++
++// RewindBox (S2A_RB_COLD_UMA_TRIM): tighten never-bound cold upload retention under UMA pressure
++// without ever evicting non-rebuildable/in-flight entries (strictly preserves rb_cold_rebuildable):
++//   - Level 0: unchanged (base_cap, 60f volatile, 300f evict)
++//   - Level 1: min(base_cap, 20 MiB), 30f volatile, 120f evict
++//   - Level 2: 0 MiB cap (immediate drain of rebuildable never-bound cold copies)
++// S2A_RB_COLD_UMA_TRIM=0 restores exact legacy behavior.
++#define RB_COLD_UMA_POLICY 1
++typedef struct {
++    uint64_t cap;
++    uint64_t vol_frames;
++    uint64_t evict_frames;
++} rb_cold_uma_pol;
++
++static inline rb_cold_uma_pol rb_cold_uma_policy(int on, int uma_level, uint64_t base_cap) {
++    rb_cold_uma_pol p = {base_cap, 60ull, 300ull};
++    if (!on || uma_level <= 0) return p;
++    if (uma_level >= 2) {
++        p.cap = 0ull;
++        p.vol_frames = 15ull;
++        p.evict_frames = 30ull;
++        return p;
++    }
++    const uint64_t c1 = 20ull << 20;
++    p.cap = c1 < base_cap ? c1 : base_cap;
++    p.vol_frames = 30ull;
++    p.evict_frames = 120ull;
++    return p;
++}
++

@@ -1,0 +1,911 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index fc23c52..5bebc70 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -17226,6 +17226,15 @@ static void bind_vbufs_masked(id en, uint16_t active_mask) {
+     } else enc_r_vbuf_raw(en, PUSH_SLOT, zero_gpu);
+ }
+ static inline void bind_vbufs(id en) { bind_vbufs_masked(en, 0xffffu); }
++static inline void bind_vbufs_for_vs(id en, __unsafe_unretained NvShader *vs) {
++    if (__builtin_expect(g_vbuf_cache && !g_rlane && !g_m3 &&
++                         !(g_rb_vbuf_dirty & g_rb_vbuf_bound) &&
++                         g_rb_vbuf_gen == atomic_load_explicit(&g_pool_gen, memory_order_acquire) &&
++                         !g_rb_vbuf_aux_dirty && !g_rb_vbuf_push_was_nz &&
++                         g_wd_push[0] == 0 && g_wd_push[1] == 0 && g_wd_push[2] == 0 && g_wd_push[3] == 0, 1))
++        return;
++    bind_vbufs_masked(en, rb_vbuf_active_streams(vs));
++}
+ // Size of an attachment-less pass (rp_begin_ex_): the far corner of viewport 0, else of the scissor, clamped to Metal's 1..16384
+ static void bare_dims(NSUInteger *w, NSUInteger *h) {
+     double x1 = S.has_vp ? MAX(S.vp[0][0], S.vp[0][0] + S.vp[0][2]) : R.has_sc ? (double)R.sc.x + R.sc.w : 1;
+@@ -21611,16 +21620,17 @@ static void pool_seen_scan(void) {
+     int recheck_mode = rb_pool_seen_recheck_mode(ser_mut, g_seen_ser_mut, dg, g_seen_dirty, sparse_recheck);
+     g_seen_dirty = dg; g_seen_ser = sg; g_seen_ser_mut = ser_mut;
+     const int fast = rb_pool_fast_on();
+-    const int has_work = !fast || rb_pool_seen_any_range(w, g_seen_done, g_seen_todo, words);
++    uint32_t dirty_lo = 0, dirty_hi = words;
++    const int has_work = !fast || rb_pool_seen_dirty_span(w, g_seen_done, g_seen_todo, words, &dirty_lo, &dirty_hi);
+     if (has_work && rb_pool_scan_ahead_on() && rb_wn_on() && s2a_guest_fd() >= 0 && g_walk_req < POOL_REQ_BYTES) {
+         int ahead[RB_POOL_AHEAD_MAX], nahead = 0;
+         uint64_t est = g_walk_req;
+-        for (unsigned i = 0; i < words && nahead < RB_POOL_AHEAD_MAX && est < POOL_REQ_BYTES; ) {
+-            if (fast && i + 15u < words && __builtin_expect(!rb_pool_seen_chunk_any16(w + i, g_seen_done + i, g_seen_todo + i), 1)) {
++        for (unsigned i = dirty_lo; i < dirty_hi && nahead < RB_POOL_AHEAD_MAX && est < POOL_REQ_BYTES; ) {
++            if (fast && i + 15u < dirty_hi && __builtin_expect(!rb_pool_seen_chunk_any16(w + i, g_seen_done + i, g_seen_todo + i), 1)) {
+                 i += 16u;
+                 continue;
+             }
+-            if (fast && i + 7u < words && __builtin_expect(!rb_pool_seen_chunk_any8(w + i, g_seen_done + i, g_seen_todo + i), 1)) {
++            if (fast && i + 7u < dirty_hi && __builtin_expect(!rb_pool_seen_chunk_any8(w + i, g_seen_done + i, g_seen_todo + i), 1)) {
+                 i += 8u;
+                 continue;
+             }
+@@ -21640,8 +21650,8 @@ static void pool_seen_scan(void) {
+     }
+     if (fast) {
+         if (has_work) {
+-            unsigned i = 0;
+-            for (; i + 15u < words; i += 16u) {
++            unsigned i = dirty_lo;
++            for (; i + 15u < dirty_hi; i += 16u) {
+                 if (__builtin_expect(!rb_pool_seen_chunk_any16(w + i, g_seen_done + i, g_seen_todo + i), 1)) continue;
+                 for (unsigned lane = 0; lane < 16u; lane++) {
+                     unsigned wi = i + lane;
+@@ -21657,7 +21667,7 @@ static void pool_seen_scan(void) {
+                     }
+                 }
+             }
+-            for (; i + 7u < words; i += 8u) {
++            for (; i + 7u < dirty_hi; i += 8u) {
+                 if (__builtin_expect(!rb_pool_seen_chunk_any8(w + i, g_seen_done + i, g_seen_todo + i), 1)) continue;
+                 for (unsigned lane = 0; lane < 8u; lane++) {
+                     unsigned wi = i + lane;
+@@ -21673,7 +21683,7 @@ static void pool_seen_scan(void) {
+                     }
+                 }
+             }
+-            for (; i + 1u < words; i += 2u) {
++            for (; i + 1u < dirty_hi; i += 2u) {
+                 uint64_t w64, d64, t64;
+                 memcpy(&w64, w + i, 8); memcpy(&d64, g_seen_done + i, 8); memcpy(&t64, g_seen_todo + i, 8);
+                 uint64_t f64 = w64 & ~d64;
+@@ -21692,7 +21702,7 @@ static void pool_seen_scan(void) {
+                     }
+                 }
+             }
+-            if (i < words) {
++            if (i < dirty_hi) {
+                 uint32_t fresh = w[i] & ~g_seen_done[i];
+                 if (fresh) { g_seen_done[i] |= fresh; g_seen_todo[i] |= fresh; rb_pool_seen_set_mark(&g_rb_seen_set, i); }
+                 for (uint32_t bits = g_seen_todo[i]; bits; bits &= bits - 1) {
+@@ -22839,7 +22849,7 @@ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+         // RewindBox (patch 0424/0434/0464 + S2A_RB_ARGS_EXT/INTRA): sh->rf.pool (TEXP/SAMPP/DRV2) is never kept and always re-walks;
+         // same-pass (or intra-sub cross-pass with matching target size and no rs/rw/geo/gmem/fb) size_abi with unchanged textures keeps its
+         // identical NVN_RB_SUPPORT pointer, unless UBO-embedded handles (TEXU/IMGU) or unnorm texture bits could alter texture sizes/flags.
+-        const int diff_tex_clean = rb_has_diff && rb_diff && rb_diff->partial_ok && rb_diff->tex_unchanged && rb_diff->samp_unchanged;
++        const int diff_tex_clean = rb_has_diff && rb_args_diff_tex_clean(rb_diff);
+         const int tex_clean_cp = diff_tex_clean || (g.owner && (g.dirty == RB_ARGS_CLEAN || g.dirty == RB_ARGS_UNIFORM));
+         int32_t cur_size_tgt[4] = {0, 0, 0, 0};
+         if (size_abi && nvn_stage != 5 && g_enc) memcpy(cur_size_tgt, g_size_target, sizeof cur_size_tgt);
+@@ -22851,7 +22861,7 @@ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+             rb_args_size_abi_cross_pass_ok(ext_eff, g.same_sub, tex_clean_cp, sh->rb_ab_had_fb,
+                                            masks->has_ubo_handles, masks->has_unb);
+         size_abi_ok = size_abi && g.same_sub && g.same_arena && !sh->ab_ub && !masks->has_ubo_handles && !masks->has_unb &&
+-            ((g.same_pass && (diff_tex_clean || g.dirty == RB_ARGS_CLEAN || g.dirty == RB_ARGS_UNIFORM)) || size_abi_cp_ok);
++            ((g.same_pass && (diff_tex_clean || (g.owner && (g.dirty == RB_ARGS_CLEAN || g.dirty == RB_ARGS_UNIFORM)))) || size_abi_cp_ok);
+         g.per_draw = (uint8_t)(sh->ab_ub || (size_abi && !size_abi_ok));
+         g.kept = (uint8_t)rb_args_shader_keeps(sh);
+         g.have = (uint8_t)((same_sub_arena && sh->ab_buf != nil && sh->rb_ab_cpu != NULL) || xsub_seed_ok);
+@@ -22860,7 +22870,7 @@ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+                                                     sh->rb_ab_drop_gen, *drop0, sh->rb_ab_wsync, *wsync0,
+                                                     sh->rb_ab_ep_dirty, sh->rb_ab_dirty, *dirty0, g_treg_sp_any);
+     }
+-    const int cross_pass_ok = rb_args_partial_cross_pass_ok(xsub_on || intra_on, size_abi, size_abi_cp_ok,
++    const int cross_pass_ok = !g.same_pass && rb_args_partial_cross_pass_ok(xsub_on || intra_on, size_abi, size_abi_cp_ok,
+         sh->rb_ab_had_fb, rb_fb_now, g.causes, sh->rb_shadow_n, masks,
+         sh->rb_ab_mem_gen, g_rb_cont_mem_gen);
+     // RewindBox (patch 0464 + S2A_RB_ARGS_INTRA/XSUB): per-stage monotonic slot clocks survive A->B->A
+@@ -22880,7 +22890,7 @@ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+             *cbuf_skip_out = cbuf_skip;
+             *xsub_prev_out = !(same_sub_arena && sh->ab_buf != nil && sh->rb_ab_cpu != NULL);
+             if (!rb_diff->tex_unchanged || !rb_diff->samp_unchanged) *handle_partial_out = 1;
+-            else if (size_abi_ok) *size_abi_kept_out = 1;
++            if (size_abi_ok && rb_diff->tex_unchanged) *size_abi_kept_out = 1;
+             g_rb_args_n[RB_ARGS_PARTIAL]++;
+             if (g.dirty == RB_ARGS_CLEAN) g_rb_args_clean++;
+             return RB_ARGS_PARTIAL;
+@@ -22904,7 +22914,7 @@ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+ static void rb_args_check(__unsafe_unretained NvShader *sh, int nvn_stage, const uint64_t *slots, const uint8_t *prev, NSUInteger arg_len, int ub_on,
+                           const rb_args_mod *slot_mod, int check_size_abi, const rb_args_diff *diff, int use_diff, int check_cbuf, const uint64_t *ubcap) {
+     g_rb_args_checked++;
+-    const int ext_on = rb_args_ext_on();
++    const int ext_eff = rb_args_ext_on() || rb_args_intra_on();
+     if (ub_on) MDIE("RewindBox (patch 0325) S2A_RB_ARGS_UBO_ONLY=check: shader %s stage %d: the full walk binds an unnorm support copy, the block before had none (frame %llu, pass %llu)",
+                     sh->key, nvn_stage, (unsigned long long)atomic_load_explicit(&g_cur_frame, memory_order_relaxed), (unsigned long long)g_stat_pass);
+     for (int i = 0; i < sh->rf.nb; i++) {
+@@ -22912,7 +22922,7 @@ static void rb_args_check(__unsafe_unretained NvShader *sh, int nvn_stage, const
+         int kept = (use_diff ? rb_args_kept_diff(b->kind, b->f1d, b->dtt, b->reg, diff, &g_rb_stage_gens[nvn_stage], &sh->rb_ab_snap)
+                              : rb_args_kept_slot(b->kind, b->f1d, b->dtt, b->reg, slot_mod))
+                    || (check_size_abi && b->kind == NVN_RB_SUPPORT)
+-                   || (check_cbuf && (b->kind == NVN_RB_CBUF || (ext_on && b->kind == NVN_RB_UBOP)) && b->reg < 16 && !(diff->ubo_dirty & (1u << b->reg)));
++                   || (check_cbuf && (b->kind == NVN_RB_CBUF || (ext_eff && b->kind == NVN_RB_UBOP)) && b->reg < 16 && !(diff->ubo_dirty & (1u << b->reg)));
+         if (!kept || 8 * ((NSUInteger)b->aid + 1) > arg_len || b->aid >= NVN_REFL_MAXARG) continue;
+         uint64_t was; memcpy(&was, prev + 8 * (size_t)b->aid, sizeof was);
+         if (was != slots[b->aid]) {
+@@ -22932,6 +22942,19 @@ static void rb_args_check(__unsafe_unretained NvShader *sh, int nvn_stage, const
+ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, int metal_vertex) {
+     if (!sh->arg_len) return 1;   // no argument buffer (shader_args_init)
+     args_sync_dirty();
++    // RewindBox: fast-path clean same-pass reuse before atomic acquire loads, stage diff, and masked checks.
++    if (__builtin_expect(!g_args_dirty[nvn_stage] && !g_rb_args_prog[nvn_stage] &&
++                         sh->ab_buf && g_rb_args_owner[nvn_stage] == sh &&
++                         sh->ab_pass == g_pass.serial && nvn_stage != 5 &&
++                         (!sh->size_exact || sh->ab_size_sub == g_sub_serial) &&
++                         (!sh->ab_ub || sh->ab_size_sub == g_sub_serial) &&
++                         !passdump() &&
++                         !(sh->rf.drv_read[0] && sh->ab_binst != g_draw_binst) &&
++                         !(sh->rf.pool && sh->ab_pgen != g_psnap_gen), 0)) {
++        bind_args(en, nvn_stage, metal_vertex, sh->ab_buf, sh->ab_gpu, sh->ab_off, sh->rf.abi);
++        g_stat_args_reuse++;
++        return 1;
++    }
+     // Exact ABI2 reuses on the same conditions as every program (its table follows the bound views, which mark args dirty, and the pass attachments, keyed by
+     //   pass serial), plus one of its own: its support copy lives in this submission's arena (ab_size_sub). 10-31 iPhone A/B: excluding it cost +6–13% instructions per draw
+     const int rb_mode = rb_args_ubo_mode();
+@@ -22988,17 +23011,18 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+         !(g_td_frame >= 0 && !g_td_done) && g_wd <= 0 && !g_fold_any && rb_rs_reuse_ok &&
+         (sh->ab_pass == g_pass.serial || rb_whole_size_xpass) &&
+         !(sh->rf.drv_read[0] && sh->ab_binst != g_draw_binst) && !(sh->rf.pool && sh->ab_pgen != g_psnap_gen);
+-    const int rb_masked_reuse = g_args_dirty[nvn_stage] && rb_mode == RB_ARGS_MODE_ON &&
+-        rb_whole_ok && rb_views_ok && !sh->rf.pool &&
+-        sh->ab_buf && g_rb_args_owner[nvn_stage] == sh &&
+-        sh->ab_size_sub == g_sub_serial && sh->rb_ab_agen == g_arena_gen &&
+-        sh->rb_ab_stage == (uint8_t)nvn_stage &&
+-        !sh->rb_ab_had_fb && !rb_fb_now && !passdump() && !rb_passdiag_on() && !g_res_check_on &&
+-        !(g_td_frame >= 0 && !g_td_done) && g_wd <= 0 && !g_fold_any && rb_rs_reuse_ok &&
+-        (sh->ab_pass == g_pass.serial || rb_safe_xpass) &&
+-        !(sh->rf.drv_read[0] && sh->ab_binst != g_draw_binst) && !(sh->rf.pool && sh->ab_pgen != g_psnap_gen) &&
+-        rb_args_can_reuse_masked(&g_rb_mod[nvn_stage], rb_masks);
+-    if (rb_slot_reuse || rb_masked_reuse || ((!sh->size_exact || sh->ab_size_sub == g_sub_serial) && (!sh->ab_ub || sh->ab_size_sub == g_sub_serial) && !passdump() && !g_args_dirty[nvn_stage] && sh->ab_buf && g_rb_args_owner[nvn_stage] == sh && ((sh->ab_pass == g_pass.serial && nvn_stage != 5) || rb_safe_xpass) && !(sh->rf.drv_read[0] && sh->ab_binst != g_draw_binst) && !(sh->rf.pool && sh->ab_pgen != g_psnap_gen))) {
++    if (rb_slot_reuse ||
++        (g_args_dirty[nvn_stage] && rb_mode == RB_ARGS_MODE_ON &&
++         rb_whole_ok && rb_views_ok && !sh->rf.pool &&
++         sh->ab_buf && g_rb_args_owner[nvn_stage] == sh &&
++         sh->ab_size_sub == g_sub_serial && sh->rb_ab_agen == g_arena_gen &&
++         sh->rb_ab_stage == (uint8_t)nvn_stage &&
++         !sh->rb_ab_had_fb && !rb_fb_now && !passdump() && !rb_passdiag_on() && !g_res_check_on &&
++         !(g_td_frame >= 0 && !g_td_done) && g_wd <= 0 && !g_fold_any && rb_rs_reuse_ok &&
++         (sh->ab_pass == g_pass.serial || rb_safe_xpass) &&
++         !(sh->rf.drv_read[0] && sh->ab_binst != g_draw_binst) && !(sh->rf.pool && sh->ab_pgen != g_psnap_gen) &&
++         rb_args_can_reuse_masked(&g_rb_mod[nvn_stage], rb_masks)) ||
++        ((!sh->size_exact || sh->ab_size_sub == g_sub_serial) && (!sh->ab_ub || sh->ab_size_sub == g_sub_serial) && !passdump() && !g_args_dirty[nvn_stage] && sh->ab_buf && g_rb_args_owner[nvn_stage] == sh && ((sh->ab_pass == g_pass.serial && nvn_stage != 5) || rb_safe_xpass) && !(sh->rf.drv_read[0] && sh->ab_binst != g_draw_binst) && !(sh->rf.pool && sh->ab_pgen != g_psnap_gen))) {
+         bind_args(en, nvn_stage, metal_vertex, sh->ab_buf, sh->ab_gpu, sh->ab_off, sh->rf.abi);
+         g_stat_args_reuse++;
+         return 1;
+@@ -23015,7 +23039,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+                                       &rb_use_diff, &rb_cbuf_skip, &rb_xsub_prev);
+     const int rb_chk = rb_why == RB_ARGS_PARTIAL && rb_mode == RB_ARGS_MODE_CHECK, rb_part = rb_why == RB_ARGS_PARTIAL && !rb_chk;
+     const int rb_cbuf_skip_ok = rb_part && rb_use_diff && rb_cbuf_skip;
+-    const int rb_ext_on = rb_args_ext_on();
++    const int rb_ext_eff = rb_args_ext_on() || rb_intra_on;
+     const rb_args_mod *const rb_slot_mod = rb_handle_partial ? &g_rb_mod[nvn_stage] : NULL;
+     const uint8_t *const rb_prev = rb_why == RB_ARGS_PARTIAL ? (rb_xsub_prev ? sh->rb_ab_saved : sh->rb_ab_cpu) : NULL;
+     if (size_abi && !(rb_part && rb_size_abi_kept)) size_abi_begin(sh, nvn_stage);
+@@ -23246,7 +23270,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+                 USE(ss ? ss : dummy_samp(), MTLResourceUsageRead);
+             }
+         } else if (b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_UBOP) {   // B: storage buffers / compute-stage uniforms are device pointers; the address is taken by NVN slot
+-            if (b->kind == NVN_RB_UBOP && rb_cbuf_skip_ok && rb_ext_on && reg < 16 && !(rb_diff.ubo_dirty & (1u << reg))) continue;   // RewindBox (S2A_RB_ARGS_EXT): unchanged compute UBO pointer kept from previous block
++            if (b->kind == NVN_RB_UBOP && rb_cbuf_skip_ok && rb_ext_eff && reg < 16 && !(rb_diff.ubo_dirty & (1u << reg))) continue;   // RewindBox (S2A_RB_ARGS_EXT/INTRA): unchanged compute UBO pointer kept from previous block
+             const p_bind_buf *u = reg < 16 ? (b->kind == NVN_RB_UBOP ? &S.ubo[nvn_stage][reg] : &S.ssbo[nvn_stage][reg]) : NULL;
+             void *mb; uint64_t mo, gpu;
+             if (u && u->addr && mtl_gpu_addr(u->addr, u->size ? u->size : 1, &mb, &mo, &gpu)) { slots[aid] = gpu; USE((__bridge id<MTLBuffer>)mb, b->rw ? MTLResourceUsageRead | MTLResourceUsageWrite : MTLResourceUsageRead); if (b->rw && b->kind == NVN_RB_SBUFP && !(reg < 32 && (sh->sb_ro >> reg & 1))) sbw_note(u->addr, u->size ? u->size : sbw_to_end(mb, mo), SBW_GPU); }   // cb_extent.tsv: slots the shader never writes
+@@ -24041,8 +24065,8 @@ static int state_op(uint32_t op, const void *a, uint32_t size) {
+             bh_fresh(b);
+             if (passdump()) for (int k = 0; k < b->n; k++) { int tid = (int)(b->h[k] & 0xfffff); if (tid) PD("T %llu bind st%d slot%d tid=%d sid=%d ser=%llu%s", g_stat_pass + 1, b->stage, b->first + k, tid, (int)(b->h[k] >> 20),
+                 tid < g_ntreg ? g_treg[tid].t.serial : 0ull, b->defer ? " deferred" : ""); }
+-            if (b->stage < 6 && b->first + b->n <= NTEX && memcmp(&S.tex[b->stage][b->first], b->h, 8 * b->n)) { memcpy(&S.tex[b->stage][b->first], b->h, 8 * b->n); g_args_dirty[b->stage] = 1; rb_args_cause(b->stage, RB_ARGS_C_HANDLES); rb_args_mod_tex_range(&g_rb_mod[b->stage], b->first, b->n); rb_args_stage_bump_tex_range(&g_rb_stage_gens[b->stage], b->first, b->n); g_rb_cont_tex_gen[b->stage]++; } break; }   // RewindBox (patch 0325/0424/0425/0464)
+-        case OP_BIND_SAMP: { const p_bind_handles *b = a; bh_fresh(b); if (b->stage < 6 && b->first + b->n <= 128 && memcmp(&S.samp[b->stage][b->first], b->h, 8 * b->n)) { memcpy(&S.samp[b->stage][b->first], b->h, 8 * b->n); g_args_dirty[b->stage] = 1; rb_args_cause(b->stage, RB_ARGS_C_HANDLES); rb_args_mod_samp_range(&g_rb_mod[b->stage], b->first, b->n); rb_args_stage_bump_samp_range(&g_rb_stage_gens[b->stage], b->first, b->n); } break; }   // RewindBox (patch 0325/0424/0464)
++            if (b->stage < 6 && b->first >= 0 && b->first + b->n <= NTEX && rb_args_bind_tex_diff(S.tex[b->stage], b->h, b->first, b->n, &g_rb_mod[b->stage], &g_rb_stage_gens[b->stage])) { g_args_dirty[b->stage] = 1; rb_args_cause(b->stage, RB_ARGS_C_HANDLES); g_rb_cont_tex_gen[b->stage]++; } break; }   // RewindBox (patch 0325/0424/0425/0464/bind-diff)
++        case OP_BIND_SAMP: { const p_bind_handles *b = a; bh_fresh(b); if (b->stage < 6 && b->first >= 0 && b->first + b->n <= 128 && rb_args_bind_samp_diff(S.samp[b->stage], b->h, b->first, b->n, &g_rb_mod[b->stage], &g_rb_stage_gens[b->stage])) { g_args_dirty[b->stage] = 1; rb_args_cause(b->stage, RB_ARGS_C_HANDLES); } break; }   // RewindBox (patch 0325/0424/0464/bind-diff)
+         case OP_BIND_IMG: { const p_bind_handles *b = a; bh_fresh(b); if (b->stage < 6 && b->first >= 0 && b->first + b->n <= 32) { if (memcmp(&S.img[b->stage][b->first], b->h, 8 * b->n)) { memcpy(&S.img[b->stage][b->first], b->h, 8 * b->n); g_args_dirty[b->stage] = 1; rb_args_cause(b->stage, RB_ARGS_C_HANDLES); rb_args_mod_mark_other(&g_rb_mod[b->stage]); rb_args_stage_bump_other(&g_rb_stage_gens[b->stage]); g_rb_cont_img_gen[b->stage]++; } } else RED_ONCE(31, "image slots out of range stage %d first %d count %d", b->stage, b->first, b->n); break; }   // RewindBox (patch 0325/0424/0425/0464)
+         case OP_STENCIL: {
+             const p_stencil *b = a;
+@@ -30235,7 +30259,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+     enc_r_half_mask(en, cur_ps_round);
+     if (!draw_pass_state(en, pr->sh[1])) { rb_cover_undrawn(rb_cov_wait, en); return; }   // depth-stencil / viewport / scissor / cull / ... (shared with tess_draw ④): 0 = this draw draws nothing
+     alpha_ref_bind(en, pr->sh[1]);   // gap family 34
+-    if (!g_mtk.on) bind_vbufs_masked(en, rb_vbuf_active_streams(pr->sh[0]));   // a task / mesh draw fetches no vertices
++    if (!g_mtk.on) bind_vbufs_for_vs(en, pr->sh[0]);   // a task / mesh draw fetches no vertices
+     if (pr->sh[0]) vconv_bind(en, pr->sh[0], pso_pair_miss(pr->sh[0],pr->sh[1])!=0, dw, di);   // integer inputs fed float-type formats or 8 / 16-bit integers of the other sign (see vconv_ncomp, vconv_int)
+     g_kd_force = kd_draw(pr, dw, di);
+     if (pr->sh[0]) encode_args(en, pr->sh[0], 0, 1);
+diff --git a/graphics/nvn/gfx/nvn/rb_args_ubo.h b/graphics/nvn/gfx/nvn/rb_args_ubo.h
+index 3fb0670..6f9c0cf 100644
+--- a/graphics/nvn/gfx/nvn/rb_args_ubo.h
++++ b/graphics/nvn/gfx/nvn/rb_args_ubo.h
+@@ -284,13 +284,22 @@ typedef struct {
+     uint64_t ubo_any;
+     uint64_t ubo_prev1;
+     uint64_t ubo_prev2;
+-    uint64_t ssbo_any;
+     uint64_t tex_any;
++    uint64_t tex_prev1;
++    uint64_t tex_mask1;
+     uint64_t samp_any;
++    uint64_t samp_prev1;
++    uint64_t samp_mask1;
++    uint64_t ssbo_any;
++    uint64_t ssbo_prev1;
+     uint64_t ubo_size_gen;
+     uint16_t ubo_mask1;
+     uint16_t ubo_mask2;
+-    uint32_t _pad_ubo;
++    uint16_t ssbo_mask1;
++    uint8_t tex_w1;
++    uint8_t samp_w1;
++    uint64_t tex_word_any[4];
++    uint64_t samp_word_any[2];
+     uint64_t ubo[16];
+     uint64_t ssbo[16];
+     uint64_t tex[256];
+@@ -348,8 +357,13 @@ static inline void rb_args_stage_bump_ubo(rb_args_stage_gens *g, unsigned idx) {
+ }
+ static inline void rb_args_stage_bump_ssbo(rb_args_stage_gens *g, unsigned idx) {
+     if (idx < 16u) {
+-        uint64_t s = ++g->seq;
++        const uint64_t s = ++g->seq;
++        const uint16_t bit = (uint16_t)(1u << idx);
+         g->ssbo[idx] = s;
++        if (bit != g->ssbo_mask1) {
++            g->ssbo_prev1 = g->ssbo_any;
++            g->ssbo_mask1 = bit;
++        }
+         g->ssbo_any = s;
+     } else {
+         rb_args_stage_bump_other(g);
+@@ -357,8 +371,16 @@ static inline void rb_args_stage_bump_ssbo(rb_args_stage_gens *g, unsigned idx)
+ }
+ static inline void rb_args_stage_bump_tex(rb_args_stage_gens *g, unsigned idx) {
+     if (idx < 256u) {
+-        uint64_t s = ++g->seq;
++        const uint64_t s = ++g->seq;
++        const uint8_t w = (uint8_t)(idx >> 6);
++        const uint64_t bit = UINT64_C(1) << (idx & 63u);
+         g->tex[idx] = s;
++        g->tex_word_any[w] = s;
++        if (w != g->tex_w1 || bit != g->tex_mask1) {
++            g->tex_prev1 = g->tex_any;
++            g->tex_w1 = w;
++            g->tex_mask1 = bit;
++        }
+         g->tex_any = s;
+     } else {
+         rb_args_stage_bump_other(g);
+@@ -370,7 +392,22 @@ static inline void rb_args_stage_bump_tex_range(rb_args_stage_gens *g, int first
+         return;
+     }
+     if (!n) return;
+-    uint64_t s = ++g->seq;
++    const uint64_t s = ++g->seq;
++    const unsigned w0 = (unsigned)first >> 6;
++    const unsigned w1 = (unsigned)(first + n - 1) >> 6;
++    if (w0 == w1) {
++        const uint64_t mask = (~UINT64_C(0) >> (64u - (unsigned)n)) << ((unsigned)first & 63u);
++        g->tex_word_any[w0] = s;
++        if ((uint8_t)w0 != g->tex_w1 || mask != g->tex_mask1) {
++            g->tex_prev1 = g->tex_any;
++            g->tex_w1 = (uint8_t)w0;
++            g->tex_mask1 = mask;
++        }
++    } else {
++        for (unsigned w = w0; w <= w1; w++) g->tex_word_any[w] = s;
++        g->tex_prev1 = s;
++        g->tex_mask1 = 0;
++    }
+     g->tex_any = s;
+     for (int k = 0; k < n; k++) g->tex[(unsigned)(first + k)] = s;
+ }
+@@ -380,28 +417,188 @@ static inline void rb_args_stage_bump_samp_range(rb_args_stage_gens *g, int firs
+         return;
+     }
+     if (!n) return;
+-    uint64_t s = ++g->seq;
++    const uint64_t s = ++g->seq;
++    const unsigned w0 = (unsigned)first >> 6;
++    const unsigned w1 = (unsigned)(first + n - 1) >> 6;
++    if (w0 == w1) {
++        const uint64_t mask = (~UINT64_C(0) >> (64u - (unsigned)n)) << ((unsigned)first & 63u);
++        g->samp_word_any[w0] = s;
++        if ((uint8_t)w0 != g->samp_w1 || mask != g->samp_mask1) {
++            g->samp_prev1 = g->samp_any;
++            g->samp_w1 = (uint8_t)w0;
++            g->samp_mask1 = mask;
++        }
++    } else {
++        g->samp_word_any[0] = s;
++        g->samp_word_any[1] = s;
++        g->samp_prev1 = s;
++        g->samp_mask1 = 0;
++    }
+     g->samp_any = s;
+     for (int k = 0; k < n; k++) g->samp[(unsigned)(first + k)] = s;
+ }
++// RewindBox: exact per-slot diff for OP_BIND_TEX / OP_BIND_SAMP batches.
++// Only slots whose handle actually changed are written, marked in `mod`, and bumped in `g`.
++// Keeps unchanged sibling slots in a batch clean for rb_args_kept_diff and whole-block reuse.
++#define RB_ARGS_BIND_DIFF 1
++static inline int rb_args_bind_tex_diff(uint64_t *dst, const uint64_t *src,
++                                        int first, int n,
++                                        rb_args_mod *mod, rb_args_stage_gens *g) {
++    if (__builtin_expect(first < 0 || n <= 0 || first + n > 256, 0)) {
++        if (first < 0 || n < 0 || first + n > 256) {
++            rb_args_mod_mark_other(mod);
++            rb_args_stage_bump_other(g);
++        }
++        return 0;
++    }
++    uint64_t *d = dst + first;
++    uint64_t *gt = g->tex + first;
++    const unsigned w0 = (unsigned)first >> 6;
++    const unsigned w1 = (unsigned)(first + n - 1) >> 6;
++    if (__builtin_expect(w0 == w1, 1)) {
++        const uint64_t s = g->seq + 1u;
++        uint64_t bit = UINT64_C(1) << ((unsigned)first & 63u);
++        uint64_t w_mask = 0;
++        for (int k = 0; k < n; k++, bit <<= 1) {
++            uint64_t v = src[k];
++            if (d[k] != v) {
++                d[k] = v;
++                gt[k] = s;
++                w_mask |= bit;
++            }
++        }
++        if (!w_mask) return 0;
++        g->seq = s;
++        mod->tex[w0] |= w_mask;
++        g->tex_word_any[w0] = s;
++        if ((uint8_t)w0 != g->tex_w1 || w_mask != g->tex_mask1) {
++            g->tex_prev1 = g->tex_any;
++            g->tex_w1 = (uint8_t)w0;
++            g->tex_mask1 = w_mask;
++        }
++        g->tex_any = s;
++        return 1;
++    }
++    const uint64_t s = g->seq + 1u;
++    unsigned w_first = 4u;
++    uint64_t w_mask = 0;
++    int multi_w = 0;
++    for (int k = 0; k < n; k++) {
++        uint64_t v = src[k];
++        if (d[k] == v) continue;
++        d[k] = v;
++        gt[k] = s;
++        const unsigned r = (unsigned)(first + k);
++        const unsigned w = r >> 6;
++        const uint64_t bit = UINT64_C(1) << (r & 63u);
++        mod->tex[w] |= bit;
++        g->tex_word_any[w] = s;
++        if (w_first == 4u) { w_first = w; w_mask = bit; }
++        else if (w == w_first) w_mask |= bit;
++        else multi_w = 1;
++    }
++    if (w_first == 4u) return 0;
++    g->seq = s;
++    if (!multi_w) {
++        if ((uint8_t)w_first != g->tex_w1 || w_mask != g->tex_mask1) {
++            g->tex_prev1 = g->tex_any;
++            g->tex_w1 = (uint8_t)w_first;
++            g->tex_mask1 = w_mask;
++        }
++    } else {
++        g->tex_prev1 = s;
++        g->tex_mask1 = 0;
++    }
++    g->tex_any = s;
++    return 1;
++}
++static inline int rb_args_bind_samp_diff(uint64_t *dst, const uint64_t *src,
++                                         int first, int n,
++                                         rb_args_mod *mod, rb_args_stage_gens *g) {
++    if (__builtin_expect(first < 0 || n <= 0 || first + n > 128, 0)) {
++        if (first < 0 || n < 0 || first + n > 128) {
++            rb_args_mod_mark_other(mod);
++            rb_args_stage_bump_other(g);
++        }
++        return 0;
++    }
++    uint64_t *d = dst + first;
++    uint64_t *gs = g->samp + first;
++    const unsigned w0 = (unsigned)first >> 6;
++    const unsigned w1 = (unsigned)(first + n - 1) >> 6;
++    if (__builtin_expect(w0 == w1, 1)) {
++        const uint64_t s = g->seq + 1u;
++        uint64_t bit = UINT64_C(1) << ((unsigned)first & 63u);
++        uint64_t w_mask = 0;
++        for (int k = 0; k < n; k++, bit <<= 1) {
++            uint64_t v = src[k];
++            if (d[k] != v) {
++                d[k] = v;
++                gs[k] = s;
++                w_mask |= bit;
++            }
++        }
++        if (!w_mask) return 0;
++        g->seq = s;
++        mod->samp[w0] |= w_mask;
++        g->samp_word_any[w0] = s;
++        if ((uint8_t)w0 != g->samp_w1 || w_mask != g->samp_mask1) {
++            g->samp_prev1 = g->samp_any;
++            g->samp_w1 = (uint8_t)w0;
++            g->samp_mask1 = w_mask;
++        }
++        g->samp_any = s;
++        return 1;
++    }
++    const uint64_t s = g->seq + 1u;
++    unsigned w_first = 4u;
++    uint64_t w_mask = 0;
++    int multi_w = 0;
++    for (int k = 0; k < n; k++) {
++        uint64_t v = src[k];
++        if (d[k] == v) continue;
++        d[k] = v;
++        gs[k] = s;
++        const unsigned r = (unsigned)(first + k);
++        const unsigned w = r >> 6;
++        const uint64_t bit = UINT64_C(1) << (r & 63u);
++        mod->samp[w] |= bit;
++        g->samp_word_any[w] = s;
++        if (w_first == 4u) { w_first = w; w_mask = bit; }
++        else if (w == w_first) w_mask |= bit;
++        else multi_w = 1;
++    }
++    if (w_first == 4u) return 0;
++    g->seq = s;
++    if (!multi_w) {
++        if ((uint8_t)w_first != g->samp_w1 || w_mask != g->samp_mask1) {
++            g->samp_prev1 = g->samp_any;
++            g->samp_w1 = (uint8_t)w_first;
++            g->samp_mask1 = w_mask;
++        }
++    } else {
++        g->samp_prev1 = s;
++        g->samp_mask1 = 0;
++    }
++    g->samp_any = s;
++    return 1;
++}
+ #define RB_ARGS_SNAP_VALID (UINT64_C(1) << 63)
+ static inline void rb_args_stage_capture(rb_args_slot_snap *snap, const rb_args_stage_gens *g) {
+     snap->seq = g->seq;
+     snap->other_gen = g->other_gen | RB_ARGS_SNAP_VALID;
+ }
+-static inline rb_args_diff rb_args_stage_diff(const rb_args_stage_gens *g,
+-                                              const rb_args_slot_snap *snap,
+-                                              const rb_args_masks *sh) {
+-    if (__builtin_expect(!sh || !sh->built || snap->other_gen != (g->other_gen | RB_ARGS_SNAP_VALID) || g->seq < snap->seq, 0))
+-        return (rb_args_diff){.ubo_dirty = 0xffffu, .ssbo_dirty = 0xffffu};
+-    const uint64_t seq = snap->seq;
+-    if (g->seq == seq)
+-        return (rb_args_diff){.unchanged = 1, .partial_ok = 1, .tex_unchanged = 1, .samp_unchanged = 1};
++#if defined(__GNUC__) || defined(__clang__)
++__attribute__((noinline, unused))
++#endif
++static rb_args_diff rb_args_stage_diff_slow(const rb_args_stage_gens *g,
++                                            uint64_t seq,
++                                            const rb_args_masks *sh) {
+     uint32_t ubo_d = 0, ssbo_d = 0;
+     if (g->ubo_any > seq && sh->ubo) {
+-        if (__builtin_expect(g->ubo_prev1 <= seq, 1)) {
++        if (g->ubo_prev1 <= seq) {
+             ubo_d = (uint32_t)(sh->ubo & g->ubo_mask1);
+-        } else if (__builtin_expect(g->ubo_prev2 <= seq, 1)) {
++        } else if (g->ubo_prev2 <= seq) {
+             ubo_d = (uint32_t)(sh->ubo & g->ubo_mask2);
+         } else {
+             for (uint32_t m = sh->ubo; m; m &= m - 1) {
+@@ -410,22 +607,31 @@ static inline rb_args_diff rb_args_stage_diff(const rb_args_stage_gens *g,
+             }
+         }
+     }
+-    if (__builtin_expect(g->ssbo_any > seq && sh->ssbo, 0)) {
+-        for (uint32_t m = sh->ssbo; m; m &= m - 1) {
+-            unsigned r = (unsigned)__builtin_ctz(m);
+-            ssbo_d |= (uint32_t)(g->ssbo[r] > seq) << r;
++    if (g->ssbo_any > seq && sh->ssbo) {
++        if (g->ssbo_prev1 <= seq) {
++            ssbo_d = (uint32_t)(sh->ssbo & g->ssbo_mask1);
++        } else {
++            for (uint32_t m = sh->ssbo; m; m &= m - 1) {
++                unsigned r = (unsigned)__builtin_ctz(m);
++                ssbo_d |= (uint32_t)(g->ssbo[r] > seq) << r;
++            }
+         }
+     }
+     int tex_hit = 0;
+     if (g->tex_any > seq) {
+-        if (__builtin_expect(sh->dyn_tex, 0)) {
++        if (sh->dyn_tex) {
+             tex_hit = 1;
++        } else if (g->tex_prev1 <= seq) {
++            tex_hit = (sh->tex[g->tex_w1] & g->tex_mask1) != 0;
+         } else {
+-            for (uint64_t m = sh->tex[0]; m; m &= m - 1) {
+-                if (g->tex[(unsigned)__builtin_ctzll(m)] > seq) { tex_hit = 1; break; }
++            if (g->tex_word_any[0] > seq) {
++                for (uint64_t m = sh->tex[0]; m; m &= m - 1) {
++                    if (g->tex[(unsigned)__builtin_ctzll(m)] > seq) { tex_hit = 1; break; }
++                }
+             }
+             if (!tex_hit && __builtin_expect((sh->tex[1] | sh->tex[2] | sh->tex[3]) != 0, 0)) {
+                 for (int w = 1; w < 4 && !tex_hit; w++) {
++                    if (g->tex_word_any[w] <= seq) continue;
+                     for (uint64_t m = sh->tex[w]; m; m &= m - 1) {
+                         if (g->tex[(unsigned)w * 64u + (unsigned)__builtin_ctzll(m)] > seq) { tex_hit = 1; break; }
+                     }
+@@ -435,13 +641,17 @@ static inline rb_args_diff rb_args_stage_diff(const rb_args_stage_gens *g,
+     }
+     int samp_hit = 0;
+     if (g->samp_any > seq) {
+-        if (__builtin_expect(sh->dyn_samp, 0)) {
++        if (sh->dyn_samp) {
+             samp_hit = 1;
++        } else if (g->samp_prev1 <= seq) {
++            samp_hit = (sh->samp[g->samp_w1] & g->samp_mask1) != 0;
+         } else {
+-            for (uint64_t m = sh->samp[0]; m; m &= m - 1) {
+-                if (g->samp[(unsigned)__builtin_ctzll(m)] > seq) { samp_hit = 1; break; }
++            if (g->samp_word_any[0] > seq) {
++                for (uint64_t m = sh->samp[0]; m; m &= m - 1) {
++                    if (g->samp[(unsigned)__builtin_ctzll(m)] > seq) { samp_hit = 1; break; }
++                }
+             }
+-            if (!samp_hit && __builtin_expect(sh->samp[1] != 0, 0)) {
++            if (!samp_hit && __builtin_expect(sh->samp[1] != 0 && g->samp_word_any[1] > seq, 0)) {
+                 for (uint64_t m = sh->samp[1]; m; m &= m - 1) {
+                     if (g->samp[64u + (unsigned)__builtin_ctzll(m)] > seq) { samp_hit = 1; break; }
+                 }
+@@ -458,6 +668,46 @@ static inline rb_args_diff rb_args_stage_diff(const rb_args_stage_gens *g,
+         .samp_unchanged = (uint8_t)!samp_hit,
+     };
+ }
++static inline rb_args_diff rb_args_stage_diff(const rb_args_stage_gens *g,
++                                              const rb_args_slot_snap *snap,
++                                              const rb_args_masks *sh) {
++    if (__builtin_expect(!sh || !sh->built || snap->other_gen != (g->other_gen | RB_ARGS_SNAP_VALID) || g->seq < snap->seq, 0))
++        return (rb_args_diff){.ubo_dirty = 0xffffu, .ssbo_dirty = 0xffffu};
++    const uint64_t seq = snap->seq;
++    if (g->seq == seq)
++        return (rb_args_diff){.unchanged = 1, .partial_ok = 1, .tex_unchanged = 1, .samp_unchanged = 1};
++    uint32_t ubo_d = 0, ssbo_d = 0;
++    if (g->ubo_any > seq && sh->ubo) {
++        if (__builtin_expect(g->ubo_prev1 <= seq, 1)) ubo_d = (uint32_t)(sh->ubo & g->ubo_mask1);
++        else if (__builtin_expect(g->ubo_prev2 <= seq, 1)) ubo_d = (uint32_t)(sh->ubo & g->ubo_mask2);
++        else return rb_args_stage_diff_slow(g, seq, sh);
++    }
++    if (__builtin_expect(g->ssbo_any > seq && sh->ssbo, 0)) {
++        if (__builtin_expect(g->ssbo_prev1 <= seq, 1)) ssbo_d = (uint32_t)(sh->ssbo & g->ssbo_mask1);
++        else return rb_args_stage_diff_slow(g, seq, sh);
++    }
++    int tex_hit = 0;
++    if (g->tex_any > seq) {
++        if (__builtin_expect(sh->dyn_tex, 0)) tex_hit = 1;
++        else if (__builtin_expect(g->tex_prev1 <= seq, 1)) tex_hit = (sh->tex[g->tex_w1] & g->tex_mask1) != 0;
++        else return rb_args_stage_diff_slow(g, seq, sh);
++    }
++    int samp_hit = 0;
++    if (__builtin_expect(g->samp_any > seq, 0)) {
++        if (__builtin_expect(sh->dyn_samp, 0)) samp_hit = 1;
++        else if (__builtin_expect(g->samp_prev1 <= seq, 1)) samp_hit = (sh->samp[g->samp_w1] & g->samp_mask1) != 0;
++        else return rb_args_stage_diff_slow(g, seq, sh);
++    }
++    const int push_hit = (g->push_gen > seq && sh->has_push) ? 1 : 0;
++    return (rb_args_diff){
++        .ubo_dirty = (uint16_t)ubo_d,
++        .ssbo_dirty = (uint16_t)ssbo_d,
++        .unchanged = (uint8_t)(!ubo_d && !ssbo_d && !tex_hit && !samp_hit && !push_hit),
++        .partial_ok = 1,
++        .tex_unchanged = (uint8_t)!tex_hit,
++        .samp_unchanged = (uint8_t)!samp_hit,
++    };
++}
+ static inline int rb_args_kept_diff(unsigned kind, unsigned f1d, unsigned dtt, unsigned reg,
+                                     const rb_args_diff *diff, const rb_args_stage_gens *g,
+                                     const rb_args_slot_snap *snap) {
+@@ -535,6 +785,10 @@ static inline int rb_args_why_v3(const rb_args_gate *g, int allow_compute, int a
+ // NVN_RB_SUPPORT pointer across render passes within the same submission when no
+ // texture, feedback snapshot, UBO-embedded handle or unnorm dependency changed.
+ #define RB_ARGS_CROSS_PASS_SIZE_ABI 1
++#define RB_ARGS_SIZE_ABI_SAMP_INDEP 1
++static inline int rb_args_diff_tex_clean(const rb_args_diff *d) {
++    return d && d->partial_ok && d->tex_unchanged;
++}
+ static inline int rb_args_size_abi_cross_pass_ok(int enabled, int same_sub, int tex_unchanged,
+                                                  int had_fb, int ubo_handles, int has_unb) {
+     return enabled && same_sub && tex_unchanged && !had_fb && !ubo_handles && !has_unb;
+diff --git a/graphics/nvn/gfx/nvn/rb_pool_table_fast.h b/graphics/nvn/gfx/nvn/rb_pool_table_fast.h
+index c14d0a3..582fa89 100644
+--- a/graphics/nvn/gfx/nvn/rb_pool_table_fast.h
++++ b/graphics/nvn/gfx/nvn/rb_pool_table_fast.h
+@@ -110,28 +110,33 @@ static inline int rb_pool_seen_any_range(const uint32_t *seen_buf, const uint32_
+                                          const uint32_t *seen_todo, uint32_t words) {
+ #if defined(__GNUC__) || defined(__clang__)
+     rb_u64x2 acc0 = {0, 0}, acc1 = {0, 0};
+-    uint32_t i = 0;
+-    for (; i + 31u < words; i += 32u) {
+-        rb_u64x2 w0, w1, w2, w3, w4, w5, w6, w7;
+-        rb_u64x2 d0, d1, d2, d3, d4, d5, d6, d7;
+-        rb_u64x2 t0, t1, t2, t3, t4, t5, t6, t7;
+-        memcpy(&w0, seen_buf + i, 16);       memcpy(&w1, seen_buf + i + 4, 16);
+-        memcpy(&w2, seen_buf + i + 8, 16);   memcpy(&w3, seen_buf + i + 12, 16);
+-        memcpy(&w4, seen_buf + i + 16, 16);  memcpy(&w5, seen_buf + i + 20, 16);
+-        memcpy(&w6, seen_buf + i + 24, 16);  memcpy(&w7, seen_buf + i + 28, 16);
+-        memcpy(&d0, seen_done + i, 16);      memcpy(&d1, seen_done + i + 4, 16);
+-        memcpy(&d2, seen_done + i + 8, 16);  memcpy(&d3, seen_done + i + 12, 16);
+-        memcpy(&d4, seen_done + i + 16, 16); memcpy(&d5, seen_done + i + 20, 16);
+-        memcpy(&d6, seen_done + i + 24, 16); memcpy(&d7, seen_done + i + 28, 16);
+-        memcpy(&t0, seen_todo + i, 16);      memcpy(&t1, seen_todo + i + 4, 16);
+-        memcpy(&t2, seen_todo + i + 8, 16);  memcpy(&t3, seen_todo + i + 12, 16);
+-        memcpy(&t4, seen_todo + i + 16, 16); memcpy(&t5, seen_todo + i + 20, 16);
+-        memcpy(&t6, seen_todo + i + 24, 16); memcpy(&t7, seen_todo + i + 28, 16);
+-        acc0 |= (w0 & ~d0) | (w1 & ~d1) | (t0 | t1);
+-        acc1 |= (w2 & ~d2) | (w3 & ~d3) | (t2 | t3);
+-        acc0 |= (w4 & ~d4) | (w5 & ~d5) | (t4 | t5);
+-        acc1 |= (w6 & ~d6) | (w7 & ~d7) | (t6 | t7);
++    const uint32_t n32 = words & ~31u;
++    const uint32_t *pb = seen_buf, *pd = seen_done, *pt = seen_todo;
++    const uint32_t *const pb_end = seen_buf + n32;
++    for (; pb < pb_end; pb += 32u, pd += 32u, pt += 32u) {
++        rb_u64x2 w0, w1, d0, d1, t0, t1;
++        memcpy(&w0, pb,      16); memcpy(&w1, pb + 4,  16);
++        memcpy(&d0, pd,      16); memcpy(&d1, pd + 4,  16);
++        memcpy(&t0, pt,      16); memcpy(&t1, pt + 4,  16);
++        acc0 |= (w0 & ~d0) | t0;
++        acc1 |= (w1 & ~d1) | t1;
++        memcpy(&w0, pb + 8,  16); memcpy(&w1, pb + 12, 16);
++        memcpy(&d0, pd + 8,  16); memcpy(&d1, pd + 12, 16);
++        memcpy(&t0, pt + 8,  16); memcpy(&t1, pt + 12, 16);
++        acc0 |= (w0 & ~d0) | t0;
++        acc1 |= (w1 & ~d1) | t1;
++        memcpy(&w0, pb + 16, 16); memcpy(&w1, pb + 20, 16);
++        memcpy(&d0, pd + 16, 16); memcpy(&d1, pd + 20, 16);
++        memcpy(&t0, pt + 16, 16); memcpy(&t1, pt + 20, 16);
++        acc0 |= (w0 & ~d0) | t0;
++        acc1 |= (w1 & ~d1) | t1;
++        memcpy(&w0, pb + 24, 16); memcpy(&w1, pb + 28, 16);
++        memcpy(&d0, pd + 24, 16); memcpy(&d1, pd + 28, 16);
++        memcpy(&t0, pt + 24, 16); memcpy(&t1, pt + 28, 16);
++        acc0 |= (w0 & ~d0) | t0;
++        acc1 |= (w1 & ~d1) | t1;
+     }
++    uint32_t i = n32;
+     for (; i + 7u < words; i += 8u) {
+         rb_u64x2 w0, w1, d0, d1, t0, t1;
+         memcpy(&w0, seen_buf + i, 16);  memcpy(&w1, seen_buf + i + 4, 16);
+@@ -166,6 +171,75 @@ static inline int rb_pool_seen_any_range(const uint32_t *seen_buf, const uint32_
+ #endif
+ }
+ 
++// RewindBox: block-granularity (256 uint32_t = 1 KiB) SIMD dirty-span finder for pool_seen_scan.
++// Scans ALL `words` (never truncating high-index GPU bits) and returns [*first_out, *last_out)
++// tightly bracketing all dirty blocks, eliminating repeated full-array rescans on sparse dirty frames.
++#define RB_POOL_SEEN_SPAN 1
++static inline int rb_pool_seen_dirty_span(const uint32_t *seen_buf, const uint32_t *seen_done,
++                                          const uint32_t *seen_todo, uint32_t words,
++                                          uint32_t *first_out, uint32_t *last_out) {
++    uint32_t first = words, last = 0;
++    uint32_t i = 0;
++#if defined(__GNUC__) || defined(__clang__)
++    const uint32_t n32 = words & ~31u;
++    const uint32_t *pb = seen_buf, *pd = seen_done, *pt = seen_todo;
++    while (i < n32) {
++        const uint32_t blk_start = i;
++        const uint32_t blk_end = (n32 - i >= 256u) ? (i + 256u) : n32;
++        const uint32_t *const pb_end = seen_buf + blk_end;
++        rb_u64x2 acc0 = {0, 0}, acc1 = {0, 0};
++        for (; pb < pb_end; pb += 32u, pd += 32u, pt += 32u) {
++            rb_u64x2 w0, w1, d0, d1, t0, t1;
++            memcpy(&w0, pb,      16); memcpy(&w1, pb + 4,  16);
++            memcpy(&d0, pd,      16); memcpy(&d1, pd + 4,  16);
++            memcpy(&t0, pt,      16); memcpy(&t1, pt + 4,  16);
++            acc0 |= (w0 & ~d0) | t0;
++            acc1 |= (w1 & ~d1) | t1;
++            memcpy(&w0, pb + 8,  16); memcpy(&w1, pb + 12, 16);
++            memcpy(&d0, pd + 8,  16); memcpy(&d1, pd + 12, 16);
++            memcpy(&t0, pt + 8,  16); memcpy(&t1, pt + 12, 16);
++            acc0 |= (w0 & ~d0) | t0;
++            acc1 |= (w1 & ~d1) | t1;
++            memcpy(&w0, pb + 16, 16); memcpy(&w1, pb + 20, 16);
++            memcpy(&d0, pd + 16, 16); memcpy(&d1, pd + 20, 16);
++            memcpy(&t0, pt + 16, 16); memcpy(&t1, pt + 20, 16);
++            acc0 |= (w0 & ~d0) | t0;
++            acc1 |= (w1 & ~d1) | t1;
++            memcpy(&w0, pb + 24, 16); memcpy(&w1, pb + 28, 16);
++            memcpy(&d0, pd + 24, 16); memcpy(&d1, pd + 28, 16);
++            memcpy(&t0, pt + 24, 16); memcpy(&t1, pt + 28, 16);
++            acc0 |= (w0 & ~d0) | t0;
++            acc1 |= (w1 & ~d1) | t1;
++        }
++        i = blk_end;
++        rb_u64x2 acc = acc0 | acc1;
++        if (__builtin_expect((acc[0] | acc[1]) != 0, 0)) {
++            if (blk_start < first) first = blk_start;
++            last = blk_end;
++        }
++    }
++#endif
++    if (i < words) {
++        const uint32_t tail_start = i;
++        uint64_t any = 0;
++        for (; i + 1u < words; i += 2u) {
++            uint64_t wb, db, tb;
++            memcpy(&wb, seen_buf + i, 8);
++            memcpy(&db, seen_done + i, 8);
++            memcpy(&tb, seen_todo + i, 8);
++            any |= (wb & ~db) | tb;
++        }
++        if (i < words) any |= (uint64_t)((seen_buf[i] & ~seen_done[i]) | seen_todo[i]);
++        if (__builtin_expect(any != 0, 0)) {
++            if (tail_start < first) first = tail_start;
++            last = words;
++        }
++    }
++    if (first_out) *first_out = first;
++    if (last_out) *last_out = last;
++    return first < last;
++}
++
+ static inline uint64_t rb_pool_seen_scan_words(const uint32_t *seen_buf, uint32_t *seen_done,
+                                                uint32_t *seen_todo, uint32_t words,
+                                                uint32_t active_ids, int recheck) {
+diff --git a/graphics/nvn/gfx/nvn/rb_ubo_versions.h b/graphics/nvn/gfx/nvn/rb_ubo_versions.h
+index ac3b478..73986f7 100644
+--- a/graphics/nvn/gfx/nvn/rb_ubo_versions.h
++++ b/graphics/nvn/gfx/nvn/rb_ubo_versions.h
+@@ -102,6 +102,7 @@ static inline void rb_ub_mark_valid(rb_ub_page *p, unsigned offset, size_t n) {
+ static rb_ub_frame *rb_ub_begin(rb_ub_versions *ring, uint64_t fence) {
+     unsigned slot = (unsigned)(fence % RB_UB_FRAMES);
+     rb_ub_frame *frame = &ring->frames[slot];
++    const int need_ht_clear = !(frame->ring == ring && frame->page_count == 0);
+     // Fence numbers may restart when a session is reset. A ring-wide monotonic
+     // generation describes this specific opening of the slot.
+     if (++ring->next_gen == 0) {
+@@ -119,7 +120,7 @@ static rb_ub_frame *rb_ub_begin(rb_ub_versions *ring, uint64_t fence) {
+     frame->page_count = 0;
+     frame->slot = (uint16_t)slot;
+     frame->unknown = 0;
+-    memset(ring->page_ht[slot], 0, sizeof ring->page_ht[slot]);
++    if (need_ht_clear) memset(ring->page_ht[slot], 0, sizeof ring->page_ht[slot]);
+     return frame;
+ }
+ 
+@@ -151,6 +152,13 @@ static void rb_ub_record_hazard(rb_ub_frame *f, uint64_t lo, uint64_t size, int
+     if (!transfer) {
+         rb_ub_span *arr = fspans;
+         unsigned n = f->opq_n;
++        if (__builtin_expect(n == 0 || lo > arr[n - 1].hi, 1)) {
++            if (n + 1u + f->trn_n > RB_UB_SPANS) { f->unknown = 1; return; }
++            arr[n].lo = lo;
++            arr[n].hi = hi;
++            f->opq_n = n + 1u;
++            return;
++        }
+         unsigned k = rb_ub_lb_hi_ge(arr, n, lo);
+         if (k < n && arr[k].lo <= lo && hi <= arr[k].hi) return;
+         unsigned m = k;
+@@ -169,6 +177,13 @@ static void rb_ub_record_hazard(rb_ub_frame *f, uint64_t lo, uint64_t size, int
+     } else {
+         unsigned n = f->trn_n;
+         rb_ub_span *arr = fspans + (RB_UB_SPANS - n);
++        if (n == 0 || hi < arr[0].lo) {
++            if (f->opq_n + n + 1u > RB_UB_SPANS) { f->unknown = 1; return; }
++            arr[-1].lo = lo;
++            arr[-1].hi = hi;
++            f->trn_n = n + 1u;
++            return;
++        }
+         unsigned k = rb_ub_lb_hi_ge(arr, n, lo);
+         if (k < n && arr[k].lo <= lo && hi <= arr[k].hi) return;
+         unsigned m = k;
+@@ -347,7 +362,9 @@ static inline size_t rb_ub_count_missing(const uint8_t *have, size_t len) {
+         memcpy(&w, have + i, 8);
+         if (w == 0) { missing += 8; continue; }
+         if (w == UINT64_C(0x0101010101010101)) continue;
+-        for (size_t j = 0; j < 8; ++j) missing += !have[i + j];
++        uint64_t nz = ((w & UINT64_C(0x7f7f7f7f7f7f7f7f)) + UINT64_C(0x7f7f7f7f7f7f7f7f)) | w;
++        uint64_t zbits = ((~nz) >> 7) & UINT64_C(0x0101010101010101);
++        missing += (size_t)((zbits * UINT64_C(0x0101010101010101)) >> 56);
+     }
+     for (; i < len; ++i) missing += !have[i];
+     return missing;
+diff --git a/graphics/nvn/gfx/nvn/rb_vbuf_cache.h b/graphics/nvn/gfx/nvn/rb_vbuf_cache.h
+index 2141e84..ae895c2 100644
+--- a/graphics/nvn/gfx/nvn/rb_vbuf_cache.h
++++ b/graphics/nvn/gfx/nvn/rb_vbuf_cache.h
+@@ -11,7 +11,8 @@
+ #include <string.h>
+ 
+ #define RB_VBUF_CACHE_SIZE_KEYED 1
+-enum { RB_VBUF_CACHE_BITS = 6, RB_VBUF_CACHE_N = 1u << RB_VBUF_CACHE_BITS };
++#define RB_VBUF_CACHE_2WAY 1
++enum { RB_VBUF_CACHE_BITS = 6, RB_VBUF_CACHE_N = 1u << RB_VBUF_CACHE_BITS, RB_VBUF_CACHE_WAYS = 2 };
+ 
+ typedef struct {
+     uint64_t addr;
+@@ -19,9 +20,14 @@ typedef struct {
+     uint64_t gpu;
+ } rb_vbuf_cache_ent;
+ 
++typedef struct {
++    rb_vbuf_cache_ent w[RB_VBUF_CACHE_WAYS];
++} rb_vbuf_cache_set;
++
+ typedef struct {
+     uint64_t gen;
+-    rb_vbuf_cache_ent e[RB_VBUF_CACHE_N];
++    uint64_t lru_mask;
++    rb_vbuf_cache_set s[RB_VBUF_CACHE_N];
+ } rb_vbuf_ring_cache;
+ 
+ static inline unsigned rb_vbuf_cache_slot(uint64_t addr) {
+@@ -29,16 +35,21 @@ static inline unsigned rb_vbuf_cache_slot(uint64_t addr) {
+ }
+ 
+ static inline void rb_vbuf_cache_reset(rb_vbuf_ring_cache *c, uint64_t gen) {
+-    memset(c->e, 0, sizeof c->e);
++    memset(c->s, 0, sizeof c->s);
++    c->lru_mask = 0;
+     c->gen = gen;
+ }
+ 
+ static inline int rb_vbuf_cache_get_sz(const rb_vbuf_ring_cache *c, uint64_t gen,
+                                        uint64_t addr, uint64_t size, uint64_t *gpu_out) {
+     if (__builtin_expect(!addr || c->gen != gen, 0)) return 0;
+-    const rb_vbuf_cache_ent *ent = &c->e[rb_vbuf_cache_slot(addr)];
+-    if (ent->addr == addr && (!size || ent->size >= size)) {
+-        *gpu_out = ent->gpu;
++    const rb_vbuf_cache_set *set = &c->s[rb_vbuf_cache_slot(addr)];
++    if (set->w[0].addr == addr && (!size || set->w[0].size >= size)) {
++        *gpu_out = set->w[0].gpu;
++        return 1;
++    }
++    if (set->w[1].addr == addr && (!size || set->w[1].size >= size)) {
++        *gpu_out = set->w[1].gpu;
+         return 1;
+     }
+     return 0;
+@@ -48,13 +59,27 @@ static inline void rb_vbuf_cache_put_sz(rb_vbuf_ring_cache *c, uint64_t gen,
+                                         uint64_t addr, uint64_t size, uint64_t gpu) {
+     if (__builtin_expect(!addr, 0)) return;
+     if (__builtin_expect(c->gen != gen, 0)) {
+-        memset(c->e, 0, sizeof c->e);
++        memset(c->s, 0, sizeof c->s);
++        c->lru_mask = 0;
+         c->gen = gen;
+     }
+-    rb_vbuf_cache_ent *ent = &c->e[rb_vbuf_cache_slot(addr)];
+-    ent->addr = addr;
+-    ent->size = size;
+-    ent->gpu = gpu;
++    const unsigned idx = rb_vbuf_cache_slot(addr);
++    const uint64_t bit = UINT64_C(1) << idx;
++    rb_vbuf_cache_set *set = &c->s[idx];
++    unsigned way;
++    if (set->w[0].addr == addr) {
++        way = 0;
++        c->lru_mask |= bit;
++    } else if (set->w[1].addr == addr) {
++        way = 1;
++        c->lru_mask &= ~bit;
++    } else {
++        way = (unsigned)((c->lru_mask >> idx) & 1u);
++        c->lru_mask ^= bit;
++    }
++    set->w[way].addr = addr;
++    set->w[way].size = size;
++    set->w[way].gpu = gpu;
+ }
+ 
+ static inline int rb_vbuf_cache_get(const rb_vbuf_ring_cache *c, uint64_t gen,

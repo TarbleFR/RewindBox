@@ -1,0 +1,432 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 2867f50..ddad3d7 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -28930,7 +28930,7 @@ static int draw_pass_state(id en, NvShader *fs) {   // en: the render encoder (t
+         { float y = (float)v.originY, h = (float)v.height; s2a_widen_map_viewport_y(g_wd_mode, &y, &h); v.originY = y; v.height = h; }   // narrower screen: more picture above and below (s2a_widen_ky > 1)
+         if (x + w > (float)(tw / g_pass.rs) + 1.0f && x + w > r0 + 0.5f) RED_ONCE(113, "widen: viewport %.0f+%.0f past the target's storage width %lu (ser=%llu, storage not widened): the right part is clipped (first case)", x, w, (unsigned long)tw,
+                                               (unsigned long long)(R.has_rt && R.rt.n > 0 && R.rt.color[0] ? R.rt.color[0]->serial : 0)); }   // S2Arm widen: the storage is narrower than the widened viewport (tex_widen could not widen it); up to a texel over is level rounding: 391 wide, level 2 is 97, 80 x k = 97.75; only past what the game's own viewport reached (Monster Hunter Rise draws a 156-wide viewport on a 78-wide target, widen off as well)
+-      if (g_pass.rs != 1.0) { rb_scale_viewport(g_pass.rs,&v.originX,&v.originY,&v.width,&v.height); }   // S2Arm internal resolution: canvas → storage (nvn_rscale.inc)
++      if (g_pass.rs != 1.0) { rb_scale_viewport_exact(g_pass.rs, g_pass.cw, g_pass.ch, tw, th, &v.originX, &v.originY, &v.width, &v.height); }   // S2Arm internal resolution: exact canvas → storage (rb_raster_projection.h)
+       if (origin_ll) { v.originY += v.height; v.height = -v.height; }   // lower-left origin (see g_origin_ll)
+       // Viewport swizzle: NEGATIVE_Y negates clip y, the same as the viewport flipped about its centre; facing is decided after it on the GPU as in Metal, so the winding stays.
+       // Other swizzles (axis exchanges, negated x / z / w) are no viewport change and are drawn unswizzled
+@@ -28945,7 +28945,7 @@ static int draw_pass_state(id en, NvShader *fs) {   // en: the render encoder (t
+       if (R.has_sc) {
+           p_scissor rs = R.sc; if (g_wd > 0) { s2a_widen_map_scissor(g_wd_mode, &rs.x, &rs.w); s2a_widen_map_scissor_y(g_wd_mode, &rs.y, &rs.h); }   // S2Arm widen
+           if (g_wd > 0 && wd_tr_on()) MLOG("S2Arm widen trace: frame %llu scissor %d,%d %dx%d -> %d,%d %dx%d mode %d", (unsigned long long)g_wd_frame, R.sc.x, R.sc.y, R.sc.w, R.sc.h, rs.x, rs.y, rs.w, rs.h, g_wd_mode);   // 11-02 怪猎对话框正文被切：剪刀原值 / 换算后对照（追踪行只打视口）
+-          long sx = rs.x, sy = rs.y, sw = rs.w, sh = rs.h; rs_rect(g_pass.rs, &sx, &sy, &sw, &sh);   // S2Arm internal resolution: canvas → storage
++          long sx = rs.x, sy = rs.y, sw = rs.w, sh = rs.h; rb_scale_rect_exact(g_pass.rs, g_pass.cw, g_pass.ch, tw, th, &sx, &sy, &sw, &sh);   // S2Arm internal resolution: exact canvas → storage
+           long x0 = sx < 0 ? 0 : sx, y0 = sy <= 0 ? 0 : sy, x1 = sx + sw, y1 = sy + sh;
+           if (x1 > (long)tw) x1 = tw; if (y1 > (long)th) y1 = th;
+           if (x1 <= x0 || y1 <= y0) { PD("Z %llu draw skipped: empty scissor (%d,%d %dx%d, target %lux%lu)", g_stat_pass, rs.x, rs.y, rs.w, rs.h, (unsigned long)tw, (unsigned long)th); return 0; }
+@@ -31151,10 +31151,10 @@ static int copy_t2t_draw_impl(id<MTLTexture> s, id<MTLTexture> d, unsigned sl, u
+             "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; return t.sample(s, st / p[1].zw, level(0)); }\n"
+             "struct D { float d [[depth(any)]]; };\n"
+             "fragment D fsd(V in [[stage_in]], depth2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant float4 *p [[buffer(0)]]) {\n"
+-            "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; D o; o.d = t.read(uint2(st)); return o; }\n"
++            "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; int2 lim = int2(max(int(p[1].z) - 1, 0), max(int(p[1].w) - 1, 0)); D o; o.d = t.read(uint2(clamp(int2(floor(st)), int2(0), lim))); return o; }\n"
+             "struct DS { float d [[depth(any)]]; uint s [[stencil]]; };\n"
+             "fragment DS fsds(V in [[stage_in]], depth2d<float> t [[texture(0)]], texture2d<uint> ts [[texture(1)]], constant float4 *p [[buffer(0)]]) {\n"
+-            "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; DS o; o.d = t.read(uint2(st)); o.s = ts.read(uint2(st)).r; return o; }\n";
++            "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; int2 lim = int2(max(int(p[1].z) - 1, 0), max(int(p[1].w) - 1, 0)); uint2 tc = uint2(clamp(int2(floor(st)), int2(0), lim)); DS o; o.d = t.read(tc); o.s = ts.read(tc).r; return o; }\n";
+         NSError *e = nil; id<MTLLibrary> lib = rb_compile_auxiliary(g_dev,@(src),nil,&e);
+         vf = rb_library_function(lib,@"vs",nil,NULL); ff = rb_library_function(lib,@"fs",nil,NULL); fd = rb_library_function(lib,@"fsd",nil,NULL); fds = rb_library_function(lib,@"fsds",nil,NULL);
+         MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new]; dd.depthCompareFunction = MTLCompareFunctionAlways; dd.depthWriteEnabled = YES; dss = [g_dev newDepthStencilStateWithDescriptor:dd];
+@@ -31245,15 +31245,8 @@ static void copy_t2t(const p_copy_t2t *c) {
+             // Ryujinx scales both rectangles of a copy by their own texture's scale (TwodClass: srcX × srcScale, dstX × dstScale; TextureCopy); here the scale is the storage's
+             // horizontal widening at that level (stored width ÷ game width). Equal ratios keep a plain copy; unequal ones become a scaling copy (copy_t2t_draw)
+             p_copy_t2t cc = *c;
+-            #define WD_MAPX(x, w0, w1) ((int)lround((double)(x) * (w1) / (w0)))
+-            int sx0 = WD_MAPX(c->sr.xoffset, sw0, sw1), sx1 = WD_MAPX(c->sr.xoffset + c->sr.width, sw0, sw1), dx0 = WD_MAPX(c->dr.xoffset, dw0, dw1), dx1 = WD_MAPX(c->dr.xoffset + c->dr.width, dw0, dw1);
+-            #undef WD_MAPX
+-            cc.sr.xoffset = sx0; cc.sr.width = sx1 - sx0; cc.dr.xoffset = dx0; cc.dr.width = dx1 - dx0;
+-            if (sh1 != sh0 || dh1 != dh0) {   // tall widening / internal resolution: y by each texture's own storage ÷ game height too (Ryujinx scales both rectangles by their texture's scale)
+-                int sy0 = (int)lround((double)c->sr.yoffset * sh1 / sh0), sy1 = (int)lround((double)(c->sr.yoffset + c->sr.height) * sh1 / sh0);
+-                int dy0 = (int)lround((double)c->dr.yoffset * dh1 / dh0), dy1 = (int)lround((double)(c->dr.yoffset + c->dr.height) * dh1 / dh0);
+-                cc.sr.yoffset = sy0; cc.sr.height = sy1 - sy0; cc.dr.yoffset = dy0; cc.dr.height = dy1 - dy0;
+-            }
++            rb_rscale_map_copy_rect(sw0, sh0, sw1, sh1, &cc.sr.xoffset, &cc.sr.yoffset, &cc.sr.width, &cc.sr.height);
++            rb_rscale_map_copy_rect(dw0, dh0, dw1, dh1, &cc.dr.xoffset, &cc.dr.yoffset, &cc.dr.width, &cc.dr.height);
+             if (c->sr.xoffset == 0 && c->sr.width == sw0 && c->dr.xoffset == 0 && c->dr.width == dw0) g_wd_copy_full++;
+             else if (g_wd_copy_part++ < 6) MLOG("widen: texture copy ser=%llu (%d wide, storage %d) x %d+%d → ser=%llu (%d wide, storage %d) x %d+%d mapped to x %d+%d → x %d+%d (%llu so far)",
+                                                  (unsigned long long)c->src->serial, sw0, sw1, c->sr.xoffset, c->sr.width, (unsigned long long)c->dst->serial, dw0, dw1, c->dr.xoffset, c->dr.width,
+@@ -31339,7 +31332,13 @@ static int rb_d32_copy_via_scratch(const p_copy_t2t *c, id<MTLTexture> src, id<M
+     if (!(src.usage & MTLTextureUsageShaderRead)
+         || !rb_d32_copy_plane(src, &c->sr, c->has_sv ? &c->sv : NULL, sl, ss)
+         || !rb_d32_copy_plane(dst, &c->dr, c->has_dv ? &c->dv : NULL, dl, ds)) return 0;
+-    id<MTLTexture> tmp = wd_scratch(MTLPixelFormatDepth32Float, c->dr.width, c->dr.height);
++    if (rb_ds_compress_on() && src.pixelFormat == MTLPixelFormatDepth32Float_Stencil8
++        && !(src.usage & MTLTextureUsagePixelFormatView)) {
++        ds_pfv_sticky_add(c->src);
++        atomic_fetch_add_explicit(&g_rb_ds_upgrades, 1, memory_order_relaxed);
++        src = tex_upgrade_pfv(c->src, src, MTLPixelFormatX32_Stencil8);
++    }
++    id<MTLTexture> tmp = wd_scratch(src.pixelFormat, c->dr.width, c->dr.height);
+     NVNcopyRegion out = {0, 0, 0, c->dr.width, c->dr.height, 1};
+     if (!tmp || !copy_t2t_draw_impl(src, tmp, sl, ss, 0, 0, &c->sr, &out, 0, 0, 1)) return 0;
+     id encoder = blit();
+@@ -31366,17 +31365,19 @@ static void copy_t2t_(const p_copy_t2t *c, const p_copy_t2t *guest) {
+     if (!s || !d) return;
+     unsigned sl = c->has_sv && c->sv.set_levels ? c->sv.base_level : 0, dl = c->has_dv && c->dv.set_levels ? c->dv.base_level : 0;
+     unsigned sz0 = c->has_sv && c->sv.set_layers ? c->sv.min_layer : 0, dz0 = c->has_dv && c->dv.set_layers ? c->dv.min_layer : 0;
+-    if (!g_m3 && c->flags == 0 && (c->sr.width != c->dr.width || c->sr.height != c->dr.height)
+-        && s.pixelFormat == MTLPixelFormatDepth32Float && d.pixelFormat == s.pixelFormat
+-        && s.sampleCount == 1 && d.sampleCount == 1 && !(d.usage & MTLTextureUsageRenderTarget)) {
+-        static _Atomic int mode;
+-        if (rb_direct_option(&mode, "S2A_RB_GPU_D32_COPY")) {
++    {
++        static _Atomic int rb_d32_copy_opt;
++        if (rb_rscale_d32_scratch_copy_ok(rb_pacing_setting(&rb_d32_copy_opt, "S2A_RB_GPU_D32_COPY"),
++                                          g_m3, c->flags, c->sr.width, c->sr.height, c->dr.width, c->dr.height,
++                                          (unsigned)s.pixelFormat, (unsigned)d.pixelFormat,
++                                          (unsigned)s.sampleCount, (unsigned)d.sampleCount,
++                                          !!(d.usage & MTLTextureUsageRenderTarget))) {
+             static uint64_t copied, rejected;
+             if (rb_d32_copy_via_scratch(c, s, d, sl, sz0, dl, dz0)) {
+                 pkg_gpu_wrote(c->dst, dl, dz0 + c->dr.zoffset, 1, guest->dr.xoffset, guest->dr.yoffset,
+                               guest->dr.width, guest->dr.height);
+                 ++copied;
+-                if (!(copied & (copied - 1))) MLOG("[rscale] D32 scratch copies=%llu", (unsigned long long)copied);
++                if (!(copied & (copied - 1))) MLOG("[rscale] D32/D32S8 scratch copies=%llu", (unsigned long long)copied);
+                 return;
+             }
+             ++rejected;
+diff --git a/graphics/nvn/gfx/nvn/nvn_rscale.inc b/graphics/nvn/gfx/nvn/nvn_rscale.inc
+index 682c650..3d317b1 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rscale.inc
++++ b/graphics/nvn/gfx/nvn/nvn_rscale.inc
+@@ -227,6 +227,13 @@ static void rs_canvas(id<MTLTexture> t, NSUInteger level, NSUInteger *w, NSUInte
+ static NSUInteger rs_cw(id<MTLTexture> t) { NSUInteger w, h; if (!t) return 0; rs_canvas(t, 0, &w, &h); return w; }
+ static NSUInteger rs_ch(id<MTLTexture> t) { NSUInteger w, h; if (!t) return 0; rs_canvas(t, 0, &w, &h); return h; }
+ #include "rb_raster_projection.h"
++#include "rb_rscale_policy.h"
++
++static rb_rscale_thrash_guard g_rb_rs_thrash;
++static _Atomic int g_rb_rs_min_filter_opt;
++static _Atomic int g_rb_rs_thrash_opt;
++static int rb_rscale_min_filter_on(void) { return rb_pacing_setting(&g_rb_rs_min_filter_opt, "S2A_RB_RSCALE_MIN_FILTER"); }
++static int rb_rscale_thrash_on(void) { return rb_pacing_setting(&g_rb_rs_thrash_opt, "S2A_RB_RSCALE_THRASH"); }
+ 
+ // Evidence is attached to this Metal allocation and guest generation. Reusing
+ // dimensions or an address after destruction cannot inherit the proof.
+@@ -302,7 +309,8 @@ static int rs_eligible(const tex_t *t, id<MTLTexture> base, const char **why) {
+     else if (tex_widen_why(t)) w = tex_widen_why(t);
+     else if (!depth && fmt_int_or_ds(pf)) w = "格式（整数 / D16 / 只有模板：缩放拷贝画不了）";
+     else if ((t->d.levels ? t->d.levels : 1) > 3) w = "级数 > 3（多半是游戏贴图）";
+-    else if (gw < 8 || gh < 8) w = "太小";
++    else if (!rb_rscale_dim_eligible(rb_rscale_min_filter_on(), (unsigned)gw, (unsigned)gh, depth)) w = "太小（保护 UI / 遮罩 / 图标分辨率）";
++    else if (!rb_rscale_thrash_allow(&g_rb_rs_thrash, rb_rscale_thrash_on(), (unsigned)gw, (unsigned)gh)) w = "该尺寸持续被退回，跳过缩放抖动";
+     else if (!depth && !rs_one_comp(pf) && gw == gh) w = "方形";
+     else if (gh < 360 && fabs((double)gw - gh * 16.0 / 9.0) <= 16) w = "高 < 360 的 16:9（模糊 / 泛光）";
+     else if (gw == gh * gh) w = "宽 = 高²（查色表）";
+diff --git a/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc b/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
+index d1bdd06..caf7322 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
++++ b/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
+@@ -143,7 +143,8 @@ static int rs_rts(int clear_only) {
+         double factor = st == RS_SCALED ? rs_of(b) : rs_target_factor(ts[k], b);
+         if (desired && desired != factor) block = 1;
+         if (!desired) desired = factor;
+-        if (st == RS_BLACK || factor >= 1.0 || (g_rs_native_draw && ts[k]->d.width == 960 && ts[k]->d.height == 540))
++        if (st == RS_BLACK || factor >= 1.0 || (g_rs_native_draw && ts[k]->d.width == 960 && ts[k]->d.height == 540) ||
++            (st == RS_NONE && !rb_rscale_thrash_allow(&g_rb_rs_thrash, rb_rscale_thrash_on(), (unsigned)ts[k]->d.width, (unsigned)ts[k]->d.height)))
+             block = 1;
+         else if (st == RS_NONE) {
+             const char *why = NULL;
+@@ -159,6 +160,8 @@ static int rs_rts(int clear_only) {
+             if (!scaled) { block = 1; break; }
+             rs_info(scaled)->fairScale = desired < 1. && rs_setting() == 1.;
+             if (rs_info(scaled)->fairScale) rb_rs_retire_reduced(&g_rb_rs_retire);   // RewindBox (patch 0321): counted for the retire line
++        } else if (b && rs_state(b) == RS_SCALED) {
++            rb_rscale_thrash_note_kept(&g_rb_rs_thrash, (unsigned)ts[k]->d.width, (unsigned)ts[k]->d.height);
+         }
+     }
+     // Every active plane must agree. Keep the old root and its real factor if
+@@ -184,7 +187,9 @@ static int rs_rts(int clear_only) {
+ // cpu（可空）：同时给出这份支持缓冲的 CPU 字节（ABI2 尺寸表 size_abi_begin 以它为底，内部分辨率下片元倍率不丢）
+ static uint64_t rs_support_cpu(const NvShader *fs, const uint8_t **cpu) {
+     uint64_t wd = g_wd > 0 && g_wd_rs_gpu ? g_wd_rs_gpu : 0;
+-    float f0 = wd ? g_wd_fsc : 1.0f, fy0 = wd ? g_wd_fsyc : 1.0f, f = (float)(f0 * g_pass.rs), fy = (float)(fy0 * g_pass.rs);
++    double rs_rx = g_pass.rs, rs_ry = g_pass.rs;
++    rb_scale_axis_ratios(g_pass.rs, g_pass.cw, g_pass.ch, g_pass.tw, g_pass.th, &rs_rx, &rs_ry);
++    float f0 = wd ? g_wd_fsc : 1.0f, fy0 = wd ? g_wd_fsyc : 1.0f, f = (float)(f0 * rs_rx), fy = (float)(fy0 * rs_ry);
+     uint8_t ix[72]; float v[72], vy[72]; int n = fs && fs->exact == 1 && !fs->ts_lost ? wd_tex_scales_locked(fs, f, ix, v, fy, vy) : 0;
+     int any = f != f0 || fy != fy0; for (int i = 0; i < n; i++) any |= v[i] != 1.0f || vy[i] != 1.0f;
+     if (!any) { if (cpu) *cpu = wd ? g_wd_rs_data : support_buf().contents; return wd ? wd : support_gpu(); }
+@@ -334,9 +339,13 @@ static int rs_prepare_work(const NvProg *pr, int compute) {
+         atomic_fetch_add_explicit(&g_rs_opaque_promotions, roots.count, memory_order_relaxed);
+     for (id<MTLTexture> root in roots) {
+         NvRsInfo *old = rs_info(root);
+-        if (old && old->state == RS_SCALED && !rs_rescale_to(root, 1.0, native ? "opaque-shader-preflight" : "incompatible-direct-reader")) {
+-            MLOG("【红】 [rscale-retain] blocked original GPU operation after a failed preflight promotion");
+-            return 0;
++        if (old && old->state == RS_SCALED) {
++            unsigned ocw = (unsigned)old->cw, och = (unsigned)old->ch;
++            if (!rs_rescale_to(root, 1.0, native ? "opaque-shader-preflight" : "incompatible-direct-reader")) {
++                MLOG("【红】 [rscale-retain] blocked original GPU operation after a failed preflight promotion");
++                return 0;
++            }
++            rb_rscale_thrash_note_revert(&g_rb_rs_thrash, ocw, och);
+         }
+     }
+     return 1;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index c9a6872..06e3bee 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -219,6 +219,7 @@ int nvn_be_shutdown_session(void) {
+     g_rs_native_draw = 0; g_rs = -1; atomic_store(&g_rb_scale_retain_env, 0);   // RewindBox (patch 0614)
+     rb_fair_factor = 0.; rb_fair_current = 1.; rb_fair_sample_at = rb_fair_cool_since = 0; atomic_store(&rb_fair_seen,0);
+     rb_rs_retire_reset(&g_rb_rs_retire);   // RewindBox (patch 0321): a retired Fair scale is armed again with the session (rb_fair_factor above); the counts of live records are the process's
++    rb_rscale_thrash_reset(&g_rb_rs_thrash);
+     rb_gpudiag_emit();
+     if (g_rb_gdiag.ns) rb_gpudiag_shader_batch(g_rb_gdiag.frame);
+     rb_passdiag_unresolved("session-shutdown");
+diff --git a/graphics/nvn/gfx/nvn/nvn_tensor.inc b/graphics/nvn/gfx/nvn/nvn_tensor.inc
+index 8b0483f..909e159 100644
+--- a/graphics/nvn/gfx/nvn/nvn_tensor.inc
++++ b/graphics/nvn/gfx/nvn/nvn_tensor.inc
+@@ -228,7 +228,7 @@ static void tensor_standin(NvShader *cs) {
+     // 两张图的贴图对象在锁里拷成值再用：g_treg 是登记表本身，别的线程登记新编号时在 g_rmu 里 realloc 扩表、旧表释放，出锁后再经 &g_treg[i].t 读就悬空
+     //   （11-05 时之笛 Switch 2 版测试设备2：tex_upgrade 读 t->serial 段错误，单测 t_nvn_tensor_treg）。拷贝同录制时的快照（tex_snap），后面只读它的字段
+     tex_t to_v = g_treg[otid].t, tc_v; const tex_t *to = &to_v; void *ov = NULL; (void)tex_fast_rid(otid, &ov); id<MTLTexture> o = (__bridge id<MTLTexture>)ov;
+-    const tex_t *tc = NULL; id<MTLTexture> c = nil; double ar = o ? (double)o.width / MAX(o.height, 1u) : 0;
++    const tex_t *tc = NULL; id<MTLTexture> c = nil;
+     for (int i = 0; o && i < cs->rf.nb; i++) {
+         const nvn_rbind *b = &cs->rf.b[i];
+         if (b->kind != NVN_RB_TEX && b->kind != NVN_RB_TEXU) continue;
+@@ -236,8 +236,7 @@ static void tensor_standin(NvShader *cs) {
+         if (tid <= 0 || tid >= g_ntreg || !g_treg[tid].ok || tid == otid) continue;
+         void *tv = NULL; (void)tex_fast_rid(tid, &tv); id<MTLTexture> t = (__bridge id<MTLTexture>)tv;
+         if (!t || t.textureType != MTLTextureType2D || !t.width || !t.height) continue;
+-        double s = (double)o.width / t.width, a = (double)t.width / t.height;
+-        if (s < 1.0 - 1e-6 || s > 4.0 + 1e-6 || fabs(a - ar) / ar > 0.02) continue;
++        if (!rb_rscale_tensor_io_ok((unsigned)t.width, (unsigned)t.height, (unsigned)o.width, (unsigned)o.height)) continue;
+         if (!c || t.width * t.height > c.width * c.height) { c = t; tc_v = g_treg[tid].t; tc = &tc_v; }
+     }
+     pthread_mutex_unlock(&g_rmu);
+diff --git a/graphics/nvn/gfx/nvn/rb_raster_projection.h b/graphics/nvn/gfx/nvn/rb_raster_projection.h
+index 43bbf9f..30c1975 100644
+--- a/graphics/nvn/gfx/nvn/rb_raster_projection.h
++++ b/graphics/nvn/gfx/nvn/rb_raster_projection.h
+@@ -2,6 +2,9 @@
+ #pragma once
+ #include <math.h>
+ #include <stddef.h>
++
++#define RB_RASTER_PROJECTION_EXACT 1
++
+ static inline size_t rs_up(size_t v,double scale) {
+     size_t r=(size_t)ceil((double)v * scale - 1e-9);
+     return r ? r : 1;
+@@ -14,3 +17,35 @@ static inline void rs_rect(double s, long *x, long *y, long *w, long *h) {
+     long x0 = (long)floor(*x * s), y0 = (long)floor(*y * s), x1 = (long)ceil((*x + *w) * s - 1e-9), y1 = (long)ceil((*y + *h) * s - 1e-9);
+     *x = x0; *y = y0; *w = x1 - x0; *h = y1 - y0;
+ }
++
++// RewindBox: exact per-axis storage/canvas ratios so non-multiple-of-4 canvases scaled via rs_up()
++// (e.g. 1440x810 -> 1080x608 where sy=608/810=0.750617, or 854x480 -> 641x360 where sx=641/854)
++// cover the exact physical storage without 0.5-1 px bottom/right undrawn seams or gl_FragCoord/texelFetch drift.
++static inline void rb_scale_axis_ratios(double fallback_scale, size_t cw, size_t ch, size_t tw, size_t th,
++                                        double *sx_out, double *sy_out) {
++    double sx = (cw > 0 && tw > 0) ? ((double)tw / (double)cw) : fallback_scale;
++    double sy = (ch > 0 && th > 0) ? ((double)th / (double)ch) : fallback_scale;
++    if (fallback_scale == 1.0 && cw == tw && ch == th) { sx = 1.0; sy = 1.0; }
++    if (sx_out) *sx_out = sx;
++    if (sy_out) *sy_out = sy;
++}
++
++static inline void rb_scale_viewport_exact(double fallback_scale, size_t cw, size_t ch, size_t tw, size_t th,
++                                           double *x, double *y, double *w, double *h) {
++    if (fallback_scale == 1.0 && cw == tw && ch == th) return;
++    double sx = fallback_scale, sy = fallback_scale;
++    rb_scale_axis_ratios(fallback_scale, cw, ch, tw, th, &sx, &sy);
++    *x *= sx; *y *= sy; *w *= sx; *h *= sy;
++}
++
++static inline void rb_scale_rect_exact(double fallback_scale, size_t cw, size_t ch, size_t tw, size_t th,
++                                       long *x, long *y, long *w, long *h) {
++    if (fallback_scale == 1.0 && cw == tw && ch == th) return;
++    double sx = fallback_scale, sy = fallback_scale;
++    rb_scale_axis_ratios(fallback_scale, cw, ch, tw, th, &sx, &sy);
++    long x0 = (long)floor((double)(*x) * sx);
++    long y0 = (long)floor((double)(*y) * sy);
++    long x1 = (long)ceil((double)(*x + *w) * sx - 1e-9);
++    long y1 = (long)ceil((double)(*y + *h) * sy - 1e-9);
++    *x = x0; *y = y0; *w = x1 - x0; *h = y1 - y0;
++}
+diff --git a/graphics/nvn/gfx/nvn/rb_rscale_policy.h b/graphics/nvn/gfx/nvn/rb_rscale_policy.h
+new file mode 100644
+index 0000000..098f8ba
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_rscale_policy.h
+@@ -0,0 +1,155 @@
++// SPDX-License-Identifier: Apache-2.0
++// RewindBox: pure-C internal resolution (0.75x..1.0x) graphical correctness & thrash-prevention policies.
++// Grounded in IPA 877 iPhone 16 Pro Max logs:
++//  - Zelda 0.75x (host_2.log:3063): Depth32Float non-RT copy 1080x608 -> 1440x810 dropped because
++//    rb_d32_copy_via_scratch was gated on Fire Emblem's title ID only.
++//  - Zelda 0.75x (host_2.log:1205,5184) & FE 0.75x (host_3.log:1571): 2,049+ tiny UI/HUD/mask targets
++//    (217x40, 281x104, 39x39, 314x115) were scaled to 0.75x, blurring HUD/effects & churning textures.
++//  - Fire Emblem 0.75x (host_3.log:1097-1139,1348-1522): 960x540 targets scaled to 720x405 and
++//    immediately promoted back to 960x540 by opaque-shader-preflight on every creation.
++//  - copy_t2t sub-rect rounding & MetalFX tensor aspect checks on rounded 0.75x odd dimensions.
++#pragma once
++#include <math.h>
++#include <stdint.h>
++
++#define RB_RSCALE_POLICY_H 1
++
++enum {
++    RB_RSCALE_MIN_W = 512u,
++    RB_RSCALE_MIN_H = 360u,
++    RB_RSCALE_MIN_AREA = 184320u,   // 512 * 360: blocks tiny UI/HUD/glyph/mask targets, keeps 640x360 & 512x512+
++    RB_RSCALE_MIN_SQUARE = 512u,
++    RB_RSCALE_THRASH_SLOTS = 8u,
++    RB_RSCALE_THRASH_LIMIT = 3u,
++    RB_RSCALE_MTL_D32F = 252u,      // MTLPixelFormatDepth32Float
++    RB_RSCALE_MTL_D32F_S8 = 260u,   // MTLPixelFormatDepth32Float_Stencil8
++};
++
++// Generalize D32F / D32F_S8 scratch copy to all Metal 4 titles when destination lacks RenderTarget usage.
++// S2A_RB_GPU_D32_COPY=0 disables completely.
++static inline int rb_rscale_d32_scratch_copy_ok(int enabled, int is_m3, unsigned flags,
++                                                int sw, int sh, int dw, int dh,
++                                                unsigned src_pf, unsigned dst_pf,
++                                                unsigned src_samples, unsigned dst_samples,
++                                                int dst_is_rt) {
++    if (!enabled || is_m3 || flags != 0 || dst_is_rt) return 0;
++    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return 0;
++    if (sw == dw && sh == dh) return 0;
++    if (src_samples != 1u || dst_samples != 1u) return 0;
++    if (src_pf != dst_pf) return 0;
++    return src_pf == RB_RSCALE_MTL_D32F || src_pf == RB_RSCALE_MTL_D32F_S8;
++}
++
++// Map a 2D copy rectangle from game dimensions (gw, gh) to physical storage dimensions (tw, th),
++// guaranteeing non-zero width/height (>= 1) and strict [0, tw] x [0, th] bounds on non-divisible scales.
++static inline void rb_rscale_map_copy_rect(int gw, int gh, int tw, int th,
++                                           int *x, int *y, int *w, int *h) {
++    if (!x || !y || !w || !h || gw <= 0 || gh <= 0 || tw <= 0 || th <= 0) return;
++    if (*w <= 0 || *h <= 0) return;
++    if (gw == tw && gh == th) return;
++    int x0 = (int)lround((double)(*x) * (double)tw / (double)gw);
++    int x1 = (int)lround((double)(*x + *w) * (double)tw / (double)gw);
++    int y0 = (int)lround((double)(*y) * (double)th / (double)gh);
++    int y1 = (int)lround((double)(*y + *h) * (double)th / (double)gh);
++    if (x0 < 0) x0 = 0;
++    if (y0 < 0) y0 = 0;
++    if (x0 >= tw) x0 = tw - 1;
++    if (y0 >= th) y0 = th - 1;
++    if (x1 <= x0) x1 = x0 + 1;
++    if (y1 <= y0) y1 = y0 + 1;
++    if (x1 > tw) x1 = tw;
++    if (y1 > th) y1 = th;
++    *x = x0;
++    *y = y0;
++    *w = x1 - x0;
++    *h = y1 - y0;
++}
++
++// Dimension eligibility filter for internal resolution scaling: protects tiny UI/HUD/text/glyph/mask
++// targets (e.g. 217x40, 281x104, 39x39, 314x115) while admitting all real 3D scene & shadow targets
++// (640x360, 854x480, 960x540, 1248x700, 1280x720, 1440x810, 1604x900, 512x512+ depth).
++// S2A_RB_RSCALE_MIN_FILTER=0 restores legacy >= 8 px behavior.
++static inline int rb_rscale_dim_eligible(int enabled, unsigned gw, unsigned gh, int is_depth) {
++    (void)is_depth;
++    if (gw < 8u || gh < 8u) return 0;
++    if (!enabled) return 1;
++    if (gw == gh && gw < RB_RSCALE_MIN_SQUARE) return 0;
++    if (gw < RB_RSCALE_MIN_W || gh < RB_RSCALE_MIN_H) return 0;
++    if ((uint64_t)gw * (uint64_t)gh < (uint64_t)RB_RSCALE_MIN_AREA) return 0;
++    return 1;
++}
++
++// Per-shape thrash guard: stops repeated scale-then-immediate-revert cycles (e.g. Fire Emblem
++// 960x540 -> 720x405 -> 960x540 under opaque-shader-preflight) after RB_RSCALE_THRASH_LIMIT
++// consecutive immediate reverts for that exact (w, h) shape. A kept/held target decays the streak.
++// S2A_RB_RSCALE_THRASH=0 disables completely.
++typedef struct {
++    unsigned w, h;
++    unsigned streak;
++    uint8_t blocked;
++} rb_rscale_thrash_slot;
++
++typedef struct {
++    rb_rscale_thrash_slot s[RB_RSCALE_THRASH_SLOTS];
++    unsigned count;
++} rb_rscale_thrash_guard;
++
++static inline void rb_rscale_thrash_reset(rb_rscale_thrash_guard *g) {
++    if (!g) return;
++    g->count = 0;
++    for (unsigned i = 0; i < RB_RSCALE_THRASH_SLOTS; i++) {
++        g->s[i].w = g->s[i].h = g->s[i].streak = 0;
++        g->s[i].blocked = 0;
++    }
++}
++
++static inline int rb_rscale_thrash_allow(const rb_rscale_thrash_guard *g, int enabled,
++                                         unsigned w, unsigned h) {
++    if (!enabled || !g || !w || !h) return 1;
++    for (unsigned i = 0; i < g->count && i < RB_RSCALE_THRASH_SLOTS; i++) {
++        if (g->s[i].w == w && g->s[i].h == h) return !g->s[i].blocked;
++    }
++    return 1;
++}
++
++static inline void rb_rscale_thrash_note_revert(rb_rscale_thrash_guard *g, unsigned w, unsigned h) {
++    if (!g || !w || !h) return;
++    unsigned at = RB_RSCALE_THRASH_SLOTS;
++    for (unsigned i = 0; i < g->count && i < RB_RSCALE_THRASH_SLOTS; i++) {
++        if (g->s[i].w == w && g->s[i].h == h) { at = i; break; }
++    }
++    if (at == RB_RSCALE_THRASH_SLOTS) {
++        if (g->count < RB_RSCALE_THRASH_SLOTS) at = g->count++;
++        else at = RB_RSCALE_THRASH_SLOTS - 1u;
++        g->s[at].w = w;
++        g->s[at].h = h;
++        g->s[at].streak = 0;
++        g->s[at].blocked = 0;
++    }
++    if (g->s[at].streak < 255u) g->s[at].streak++;
++    if (g->s[at].streak >= RB_RSCALE_THRASH_LIMIT) g->s[at].blocked = 1;
++}
++
++static inline void rb_rscale_thrash_note_kept(rb_rscale_thrash_guard *g, unsigned w, unsigned h) {
++    if (!g || !w || !h) return;
++    for (unsigned i = 0; i < g->count && i < RB_RSCALE_THRASH_SLOTS; i++) {
++        if (g->s[i].w == w && g->s[i].h == h) {
++            if (!g->s[i].blocked && g->s[i].streak > 0) g->s[i].streak--;
++            return;
++        }
++    }
++}
++
++// MetalFX spatial stand-in input/output compatibility under rounded 0.75x dimensions:
++// allows 0.75x ceil-rounded odd heights (e.g. 1080x608 -> 1920x1080, 641x360 -> 1920x1080)
++// with 2.5% aspect tolerance and [1.0, 4.0] scale range, rejecting wrong-aspect UI textures.
++static inline int rb_rscale_tensor_io_ok(unsigned iw, unsigned ih, unsigned ow, unsigned oh) {
++    if (!iw || !ih || !ow || !oh) return 0;
++    const double s = (double)ow / (double)iw;
++    const double sy = (double)oh / (double)ih;
++    const double a = (double)iw / (double)ih;
++    const double ar = (double)ow / (double)oh;
++    if (s < 1.0 - 1e-6 || s > 4.0 + 1e-6) return 0;
++    if (sy < 1.0 - 1e-6 || sy > 4.0 + 1e-6) return 0;
++    return fabs(a - ar) / ar <= 0.025;
++}
+diff --git a/graphics/nvn/gfx/nvn/rb_scale_retain.h b/graphics/nvn/gfx/nvn/rb_scale_retain.h
+index daec92a..e2226e2 100644
+--- a/graphics/nvn/gfx/nvn/rb_scale_retain.h
++++ b/graphics/nvn/gfx/nvn/rb_scale_retain.h
+@@ -39,5 +39,7 @@ static inline int rb_scale_active_plane(int mode, int depth, int clears, int dup
+ }
+ 
+ static inline int rb_scale_ui_canvas(unsigned width, unsigned height) {
+-    return width == 1920 && height == 1080;
++    return (width == 1920 && height == 1080) ||
++           (width == 2560 && height == 1440) ||
++           (width == 3840 && height == 2160);
+ }

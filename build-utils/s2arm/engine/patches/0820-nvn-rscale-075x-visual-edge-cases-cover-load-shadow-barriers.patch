@@ -1,0 +1,719 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_dlss.inc b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+index 802b4f6..e1a4520 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dlss.inc
++++ b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+@@ -516,20 +516,20 @@ static int rb_dlss_try_bilinear(const p_dlss *d, const tex_t *tc, const tex_t *t
+                                 __strong id<MTLTexture> *cp, __strong id<MTLTexture> *op, int is_fallback) {
+     id<MTLTexture> c = *cp, o = *op;
+     if (!c || !o || !rb_bilinear_tex_ok(c) || !rb_bilinear_tex_ok(o) || !rb_bilinear_ensure_ready()) return 0;
+-    double scx = (double)c.width / MAX(tc->d.width, 1u), scy = (double)c.height / MAX(tc->d.height, 1u);
+-    double sox = (double)o.width / MAX(to->d.width, 1u), soy = (double)o.height / MAX(to->d.height, 1u);
+-    uint32_t sx = d->base[DLB_BASE_COLOR][0] > 0 ? (uint32_t)llround((double)d->base[DLB_BASE_COLOR][0] * scx) : 0u;
+-    uint32_t sy = d->base[DLB_BASE_COLOR][1] > 0 ? (uint32_t)llround((double)d->base[DLB_BASE_COLOR][1] * scy) : 0u;
+-    NSUInteger gw = d->in_w > 0 ? (NSUInteger)d->in_w : tc->d.width;
+-    NSUInteger gh = d->in_h > 0 ? (NSUInteger)d->in_h : tc->d.height;
+-    uint32_t sw = (uint32_t)MAX(1L, MIN((long)c.width - (long)sx, llround((double)gw * scx)));
+-    uint32_t sh = (uint32_t)MAX(1L, MIN((long)c.height - (long)sy, llround((double)gh * scy)));
+-    uint32_t dx = d->base[DLB_BASE_OUTPUT][0] > 0 ? (uint32_t)llround((double)d->base[DLB_BASE_OUTPUT][0] * sox) : 0u;
+-    uint32_t dy = d->base[DLB_BASE_OUTPUT][1] > 0 ? (uint32_t)llround((double)d->base[DLB_BASE_OUTPUT][1] * soy) : 0u;
+-    NSUInteger gow = d->out_w > 0 ? (NSUInteger)d->out_w : to->d.width;
+-    NSUInteger goh = d->out_h > 0 ? (NSUInteger)d->out_h : to->d.height;
+-    uint32_t dw = (uint32_t)MAX(1L, MIN((long)o.width - (long)dx, llround((double)gow * sox)));
+-    uint32_t dh = (uint32_t)MAX(1L, MIN((long)o.height - (long)dy, llround((double)goh * soy)));
++    int rsx = d->base[DLB_BASE_COLOR][0] > 0 ? d->base[DLB_BASE_COLOR][0] : 0;
++    int rsy = d->base[DLB_BASE_COLOR][1] > 0 ? d->base[DLB_BASE_COLOR][1] : 0;
++    int rsw = d->in_w > 0 ? d->in_w : (int)tc->d.width;
++    int rsh = d->in_h > 0 ? d->in_h : (int)tc->d.height;
++    rb_rscale_map_copy_rect((int)MAX(tc->d.width, 1u), (int)MAX(tc->d.height, 1u), (int)c.width, (int)c.height, &rsx, &rsy, &rsw, &rsh);
++    uint32_t sx = (uint32_t)MAX(rsx, 0), sy = (uint32_t)MAX(rsy, 0);
++    uint32_t sw = (uint32_t)MAX(rsw, 1), sh = (uint32_t)MAX(rsh, 1);
++    int rdx = d->base[DLB_BASE_OUTPUT][0] > 0 ? d->base[DLB_BASE_OUTPUT][0] : 0;
++    int rdy = d->base[DLB_BASE_OUTPUT][1] > 0 ? d->base[DLB_BASE_OUTPUT][1] : 0;
++    int rdw = d->out_w > 0 ? d->out_w : (int)to->d.width;
++    int rdh = d->out_h > 0 ? d->out_h : (int)to->d.height;
++    rb_rscale_map_copy_rect((int)MAX(to->d.width, 1u), (int)MAX(to->d.height, 1u), (int)o.width, (int)o.height, &rdx, &rdy, &rdw, &rdh);
++    uint32_t dx = (uint32_t)MAX(rdx, 0), dy = (uint32_t)MAX(rdy, 0);
++    uint32_t dw = (uint32_t)MAX(rdw, 1), dh = (uint32_t)MAX(rdh, 1);
+     rb_bilinear_params bp;
+     int bp_ok = rb_bilinear_build_params((uint32_t)c.width, (uint32_t)c.height, sx, sy, sw, sh,
+                                          (uint32_t)o.width, (uint32_t)o.height, dx, dy, dw, dh, 0u, &bp) ||
+@@ -621,6 +621,19 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+                     mv.height!=tm->d.height) { g_dlss_skips++; return; }
+             }
+         }
++    } else if (rs_on() && rb_rscale_dlss_scale_on() &&
++               (rs_of(c) < .9999 || rs_of(dp) < .9999 || rs_of(mv) < .9999) &&
++               !rb_rscale_dlss_cohort_ok(tc->d.width, tc->d.height, (unsigned)c.width, (unsigned)c.height,
++                                         td->d.width, td->d.height, (unsigned)dp.width, (unsigned)dp.height,
++                                         tm->d.width, tm->d.height, (unsigned)mv.width, (unsigned)mv.height)) {
++        if (!dlss_fixed_native(inputs, textures)) {
++            g_dlss_skips++;
++            MLOG("[rscale] DLSS incoherent scaled inputs rejected: color=%lux%lu depth=%lux%lu motion=%lux%lu",
++                 (unsigned long)c.width, (unsigned long)c.height, (unsigned long)dp.width, (unsigned long)dp.height,
++                 (unsigned long)mv.width, (unsigned long)mv.height);
++            return;
++        }
++        c = textures[0]; dp = textures[1]; mv = textures[2];
+     }
+     // 内容尺寸：子矩形大小（0 = 输入图的游戏尺寸），换到存储尺寸（满屏放宽 / 内部分辨率会改存储，与 copy_t2t 同口径）
+     NSUInteger gw = d->in_w > 0 ? (NSUInteger)d->in_w : tc->d.width, gh = d->in_h > 0 ? (NSUInteger)d->in_h : tc->d.height;
+@@ -755,11 +768,16 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+     uint64_t a[15] = {0};
+     float pe = (d->pre_exposure > 0.0f && isfinite(d->pre_exposure)) ? d->pre_exposure : 1.0f;
+     a[5] = rec_f(d->jitter[0]); a[6] = rec_f(d->jitter[1]); a[7] = rec_f(d->mv_scale[0]); a[8] = rec_f(d->mv_scale[1]); a[9] = rec_f(pe);
+-    if (ts && (prepared || fixedReduced)) {
+-        a[5]=rec_f(rb_fx_physical_pixels(d->jitter[0],(unsigned)c.width,(unsigned)tc->d.width));
+-        a[6]=rec_f(rb_fx_physical_pixels(d->jitter[1],(unsigned)c.height,(unsigned)tc->d.height));
+-        a[7]=rec_f(rb_fx_physical_pixels(d->mv_scale[0],(unsigned)mv.width,(unsigned)tm->d.width));
+-        a[8]=rec_f(rb_fx_physical_pixels(d->mv_scale[1],(unsigned)mv.height,(unsigned)tm->d.height));
++    if (ts && (prepared || fixedReduced ||
++               (rs_on() && rb_rscale_dlss_scale_on() &&
++                (c.width != tc->d.width || c.height != tc->d.height ||
++                 mv.width != tm->d.width || mv.height != tm->d.height)))) {
++        float jx = d->jitter[0], jy = d->jitter[1], mvx = d->mv_scale[0], mvy = d->mv_scale[1];
++        rb_rscale_dlss_scale_params(jx, jy, mvx, mvy,
++                                    (unsigned)c.width, (unsigned)c.height, tc->d.width, tc->d.height,
++                                    (unsigned)mv.width, (unsigned)mv.height, tm->d.width, tm->d.height,
++                                    &jx, &jy, &mvx, &mvy);
++        a[5] = rec_f(jx); a[6] = rec_f(jy); a[7] = rec_f(mvx); a[8] = rec_f(mvy);
+     }
+     a[10] = reset; a[11] = cw; a[12] = ch; a[13] = ss != nil; a[14] = fx_mark;
+     id scaler = ss ? (id)ss : (id)ts;
+diff --git a/graphics/nvn/gfx/nvn/nvn_drs_fx_extent.h b/graphics/nvn/gfx/nvn/nvn_drs_fx_extent.h
+index 91354ed..9c09a44 100644
+--- a/graphics/nvn/gfx/nvn/nvn_drs_fx_extent.h
++++ b/graphics/nvn/gfx/nvn/nvn_drs_fx_extent.h
+@@ -19,6 +19,7 @@ static inline int rb_fx_input_at_tier(unsigned gw,unsigned gh,unsigned w,unsigne
+ // Guest jitter and motion scales describe a displacement in guest input pixels.
+ // A guest-driven change already expressed in its own pixels needs no conversion.
+ static inline float rb_fx_physical_pixels(float guest, unsigned physicalExtent, unsigned guestExtent) {
++    if (!guestExtent || physicalExtent == guestExtent) return guest;
+     return guest * ((float)physicalExtent / (float)guestExtent);
+ }
+ static inline int rb_fx_temporal_ratio(unsigned w,unsigned h,unsigned ow,unsigned oh,float max) {
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 0886b7f..213cd0c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -13276,11 +13276,21 @@ static id rp_begin_ex_(int clear_only) {
+         }
+         pass_dims(pd, (NSUInteger)R.rt.n, &g_pass.tw, &g_pass.th);
+         g_pass.rs = 1.0; g_pass.cw = g_pass.tw; g_pass.ch = g_pass.th;   // S2Arm internal resolution: rs_rts made every attachment of this pass the same scale
+-        if (rs_on()) { id<MTLTexture> a = nil; NSUInteger al = 0;
+-            for (int i = 0; !a && i < R.rt.n && i < 8; i++) if (R.rt.color[i] && pd.colorAttachments[i].texture) { a = pd.colorAttachments[i].texture; al = pd.colorAttachments[i].level; }
+-            if (!a && (dt || stt)) { a = dt ? dt : stt; al = dt ? pd.depthAttachment.level : pd.stencilAttachment.level; }
++        if (rs_on()) { id<MTLTexture> a = nil; NSUInteger min_cw = 0, min_ch = 0;
++            for (int i = 0; i < R.rt.n && i < 8; i++) if (R.rt.color[i] && pd.colorAttachments[i].texture) {
++                id<MTLTexture> ct = pd.colorAttachments[i].texture; NSUInteger cl = pd.colorAttachments[i].level;
++                if (!a) a = ct;
++                NSUInteger aw, ah; rs_canvas(ct, cl, &aw, &ah);
++                min_cw = min_cw ? MIN(min_cw, aw) : aw; min_ch = min_ch ? MIN(min_ch, ah) : ah;
++            }
++            if (dt || stt) {
++                id<MTLTexture> da = dt ? dt : stt; NSUInteger dl = dt ? pd.depthAttachment.level : pd.stencilAttachment.level;
++                if (!a) a = da;
++                NSUInteger aw, ah; rs_canvas(da, dl, &aw, &ah);
++                min_cw = min_cw ? MIN(min_cw, aw) : aw; min_ch = min_ch ? MIN(min_ch, ah) : ah;
++            }
+             g_pass.rs = rs_of(a);
+-            if (g_pass.rs != 1.0) { rs_canvas(a, al, &g_pass.cw, &g_pass.ch); if (g_pass.cw > (NSUInteger)ceil(g_pass.tw / g_pass.rs)) g_pass.cw = (NSUInteger)ceil(g_pass.tw / g_pass.rs); if (g_pass.ch > (NSUInteger)ceil(g_pass.th / g_pass.rs)) g_pass.ch = (NSUInteger)ceil(g_pass.th / g_pass.rs); } }
++            if (g_pass.rs != 1.0 && min_cw && min_ch) { g_pass.cw = min_cw; g_pass.ch = min_ch; } }
+         size_abi_target(pd.colorAttachments, pd.depthAttachment, pd.stencilAttachment, &R.rt);
+         if (rt_range_on()) { g_pass.reg_gen = reg0; g_pass.ser_gen = ser0; }
+         if (rt_range_on()) { g_pass.range_dirty=dirty0; g_pass.range_color=pd.colorAttachments[0].texture; g_pass.range_depth=pd.depthAttachment.texture; }
+@@ -13392,7 +13402,7 @@ static int clear_rect_zero(int i) {
+     long lw = (long)MAX(mt.width >> lv, 1u), lh = (long)MAX(mt.height >> lv, 1u);
+     long x0 = R.sc.x < 0 ? 0 : R.sc.x, y0 = R.sc.y < 0 ? 0 : R.sc.y, x1 = (long)R.sc.x + R.sc.w, y1 = (long)R.sc.y + R.sc.h;
+     wd_clear_x(t, (unsigned)lv, &x0, &x1); wd_clear_y(t, &y0, &y1);   // S2Arm widen (see wd_clear_x / wd_clear_y), on this level
+-    { double s = rs_of(mt); if (s != 1.0) { long w_ = x1 - x0, h_ = y1 - y0; rs_rect(s, &x0, &y0, &w_, &h_); x1 = x0 + w_; y1 = y0 + h_; } }   // S2Arm internal resolution: canvas → storage
++    { double s = rs_of(mt); if (s != 1.0) { NSUInteger cw = (NSUInteger)lw, ch = (NSUInteger)lh; rs_canvas(mt, lv, &cw, &ch); long w_ = x1 - x0, h_ = y1 - y0; rb_scale_rect_exact(s, cw, ch, (size_t)lw, (size_t)lh, &x0, &y0, &w_, &h_); x1 = x0 + w_; y1 = y0 + h_; } }   // S2Arm internal resolution: exact canvas → storage
+     if (x1 > lw) x1 = lw; if (y1 > lh) y1 = lh;
+     if (x1 <= x0 || y1 <= y0) return 1;
+     size_t row = (size_t)(x1 - x0) * bpp, img = row * (size_t)(y1 - y0);
+@@ -24033,7 +24043,22 @@ static int rb_cover_load(int i, id<MTLTexture> t, NSUInteger level) {
+     for (unsigned m = S.rb_vp_set; m; m &= m - 1) if (memcmp(S.vp[__builtin_ctz(m)], S.vp[0], sizeof S.vp[0])) { g_rb_cov_vp_kept++; return g_fd_why = 12, 0; }
+     const double s = rs_of(t);
+     if (s != 1.0) { NSUInteger cw, ch; rs_canvas(t, level, &cw, &ch);
+-        if (fabs((double)cw * s - (double)rs_mip(t.width, level)) > 1e-6 || fabs((double)ch * s - (double)rs_mip(t.height, level)) > 1e-6) return g_fd_why = 3, 0; }
++        NSUInteger tw_lv = rs_mip(t.width, level), th_lv = rs_mip(t.height, level);
++        int same_dims = 1;
++        for (int j = 0; same_dims && j < R.rt.n && j < 8; j++) {
++            if (j == i || !R.rt.color[j]) continue;
++            id<MTLTexture> o = tex_mtl(R.rt.color[j]);
++            NSUInteger ol = R.rt.has_cview[j] && R.rt.cview[j].set_levels ? R.rt.cview[j].base_level : 0;
++            if (o && (rs_mip(o.width, ol) != tw_lv || rs_mip(o.height, ol) != th_lv)) same_dims = 0;
++        }
++        if (same_dims && R.rt.depth) {
++            id<MTLTexture> o = tex_mtl(R.rt.depth);
++            NSUInteger ol = R.rt.has_dview && R.rt.dview.set_levels ? R.rt.dview.base_level : 0;
++            if (o && (rs_mip(o.width, ol) != tw_lv || rs_mip(o.height, ol) != th_lv)) same_dims = 0;
++        }
++        if (!rb_rscale_cover_load_exact_ok(rb_rscale_cover_load_on(), g_wd > 0, same_dims, cw, ch, tw_lv, th_lv) &&
++            (fabs((double)cw * s - (double)tw_lv) > 1e-6 || fabs((double)ch * s - (double)th_lv) > 1e-6))
++            return g_fd_why = 3, 0; }
+     g_rb_cover_quad = 1;   // RewindBox (patch 0667): every guard above passed
+     const int rb_covers = first_draw_covers(i, t, level);
+     g_rb_cover_quad = 0;
+@@ -29249,7 +29274,7 @@ static int draw_pass_state(id en, NvShader *fs) {   // en: the render encoder (t
+     // Viewport / scissor (clamped within the target size)
+     NSUInteger tw = g_pass.tw, th = g_pass.th;
+     if (ed_need & ED_VP) {
+-      MTLViewport v = S.has_vp ? (MTLViewport){S.vp[0][0], S.vp[0][1], S.vp[0][2], S.vp[0][3], S.dr[0], S.dr[1]} : (MTLViewport){0, 0, tw / g_pass.rs, th / g_pass.rs, 0, 1};   // no viewport: the whole target, in canvas units (internal resolution)
++      MTLViewport v = S.has_vp ? (MTLViewport){S.vp[0][0], S.vp[0][1], S.vp[0][2], S.vp[0][3], S.dr[0], S.dr[1]} : (MTLViewport){0, 0, (double)g_pass.cw, (double)g_pass.ch, 0, 1};   // no viewport: the whole target, in exact canvas units (internal resolution)
+       if (g_wd > 0) { float x = (float)v.originX, w = (float)v.width, r0 = x + w; s2a_widen_map_viewport(g_wd_mode, &x, &w); v.originX = x; v.width = w;
+         { float y = (float)v.originY, h = (float)v.height; s2a_widen_map_viewport_y(g_wd_mode, &y, &h); v.originY = y; v.height = h; }   // narrower screen: more picture above and below (s2a_widen_ky > 1)
+         if (x + w > (float)(tw / g_pass.rs) + 1.0f && x + w > r0 + 0.5f) RED_ONCE(113, "widen: viewport %.0f+%.0f past the target's storage width %lu (ser=%llu, storage not widened): the right part is clipped (first case)", x, w, (unsigned long)tw,
+@@ -31265,8 +31290,9 @@ static int wd_copy_xy(const tex_t *ct, id<MTLTexture> mt, unsigned level, const
+     if ((!g_wd_widened && !rs_on()) || !ct || !mt || ct->d.target == 2) return 0;
+     long gw = MAX(ct->d.width >> level, 1u), sw = MAX(mt.width >> level, 1u), gh = MAX(ct->d.height >> level, 1u), sh = rs_on() ? MAX(mt.height >> level, 1u) : gh;
+     if (gw == sw && gh == sh) return 0;
+-    long x0 = lround((double)r->xoffset * sw / gw), x1 = lround((double)(r->xoffset + r->width) * sw / gw), y0 = lround((double)r->yoffset * sh / gh), y1 = lround((double)(r->yoffset + r->height) * sh / gh);
+-    out->xoffset = (int)x0; out->width = (int)(x1 - x0); out->yoffset = (int)y0; out->height = (int)(y1 - y0); return 1;
++    int x = r->xoffset, y = r->yoffset, w = r->width, h = r->height;
++    rb_rscale_map_copy_rect((int)gw, (int)gh, (int)sw, (int)sh, &x, &y, &w, &h);
++    out->xoffset = x; out->width = w; out->yoffset = y; out->height = h; return 1;
+ }
+ // Copies and clears into / out of a folded linear texture (tex_linear) would address its texels at their unfolded places: not done, reported (none seen in a game yet)
+ static int fold_copy_skip(const tex_t *t, const char *what) {
+@@ -31371,8 +31397,12 @@ void nvn_be_read_texels(const tex_t *t, unsigned level, unsigned layer0, const N
+     if (!mt) { memset(dst, 0, img * nz); return; }
+     mtl_finish_gpu();
+     if (!is3d && bw == 1 && bh == 1 && rs_state(mt) == RS_SCALED) {   // S2Arm internal resolution: read the storage rectangle, then take each game texel's nearest storage texel on the CPU
+-        double sc = rs_of(mt); long sx = r->xoffset, sy = r->yoffset, sw = r->width, sh = r->height; rs_rect(sc, &sx, &sy, &sw, &sh);   // (this runs on the caller's thread: no copy draw)
+-        long lw = (long)MAX(mt.width >> level, 1u), lh = (long)MAX(mt.height >> level, 1u); if (sx + sw > lw) sw = lw - sx; if (sy + sh > lh) sh = lh - sy;
++        double sc = rs_of(mt), rsx = sc, rsy = sc;
++        NSUInteger lw_u = MAX(mt.width >> level, 1u), lh_u = MAX(mt.height >> level, 1u), cw_u = lw_u, ch_u = lh_u;
++        rs_canvas(mt, level, &cw_u, &ch_u);
++        rb_scale_axis_ratios(sc, cw_u, ch_u, lw_u, lh_u, &rsx, &rsy);
++        long sx = r->xoffset, sy = r->yoffset, sw = r->width, sh = r->height;
++        rb_scale_clear_rect_exact(sc, cw_u, ch_u, lw_u, lh_u, &sx, &sy, &sw, &sh);   // (this runs on the caller's thread: no copy draw)
+         if (sw <= 0 || sh <= 0) { memset(dst, 0, img * nz); return; }
+         size_t swb = (size_t)sw * bpb;
+         id<MTLBuffer> sb = [g_dev newBufferWithLength:swb * (size_t)sh * nz options:MTLResourceStorageModeShared];
+@@ -31382,9 +31412,9 @@ void nvn_be_read_texels(const tex_t *t, unsigned level, unsigned layer0, const N
+                       toBuffer:sb destinationOffset:z * swb * sh destinationBytesPerRow:swb destinationBytesPerImage:swb * sh];
+         [b endEncoding]; { uint64_t rb_w0 = now_ns(); DM_BLOCK_BEGIN(); cb_run(cb); DM_BLOCK_END(); t_rb_blk[2] += now_ns() - rb_w0; }   // RewindBox (patch 0068): timed
+         for (int z = 0; z < nz; z++) for (int y = 0; y < r->height; y++) {
+-            long ty = (long)floor((r->yoffset + y + 0.5) * sc) - sy; if (ty < 0) ty = 0; if (ty >= sh) ty = sh - 1;
++            long ty = (long)floor((r->yoffset + y + 0.5) * rsy) - sy; if (ty < 0) ty = 0; if (ty >= sh) ty = sh - 1;
+             for (int x = 0; x < r->width; x++) {
+-                long tx = (long)floor((r->xoffset + x + 0.5) * sc) - sx; if (tx < 0) tx = 0; if (tx >= sw) tx = sw - 1;
++                long tx = (long)floor((r->xoffset + x + 0.5) * rsx) - sx; if (tx < 0) tx = 0; if (tx >= sw) tx = sw - 1;
+                 memcpy(dst + z * img + (size_t)y * row + (size_t)x * bpb, (uint8_t *)sb.contents + (size_t)z * swb * sh + (size_t)ty * swb + (size_t)tx * bpb, (size_t)bpb); } }
+         return;
+     }
+@@ -31879,10 +31909,15 @@ static void clear_tex_impl(const p_clear_tex *c, int track_depth) {
+         wd_clear_x(c->tex, lv, &x0, &x1); wd_clear_y(c->tex, &y0, &y1); if (x1 > cw) x1 = cw; if (y1 > ch) y1 = ch;
+         rsc = *c; rsc.r.xoffset = (int)x0; rsc.r.yoffset = (int)y0; rsc.r.width = (int)(x1 - x0); rsc.r.height = (int)(y1 - y0); c = &rsc;
+     }
++    NSUInteger w = MAX(t.width >> lv, 1u), h = MAX(t.height >> lv, 1u);
+     { double rss = rs_of(t); if (rss != 1.0) {   // S2Arm internal resolution: the region in storage texels from here on (the guest-byte bookkeeping above stays in game texels)
+-        long x = c->r.xoffset, y = c->r.yoffset, ww = c->r.width, hh = c->r.height; rs_rect(rss, &x, &y, &ww, &hh);
++        NSUInteger cw = w, ch = h; rs_canvas(t, lv, &cw, &ch);
++        long x = c->r.xoffset, y = c->r.yoffset, ww = c->r.width, hh = c->r.height;
++        if (x >= 0 && y >= 0 && ww >= 0 && hh >= 0 && (uint64_t)x + (uint64_t)ww <= cw && (uint64_t)y + (uint64_t)hh <= ch)
++            rb_scale_clear_rect_exact(rss, cw, ch, w, h, &x, &y, &ww, &hh);
++        else
++            rb_scale_rect_exact(rss, cw, ch, w, h, &x, &y, &ww, &hh);
+         rsc = *c; rsc.r.xoffset = (int)x; rsc.r.yoffset = (int)y; rsc.r.width = (int)ww; rsc.r.height = (int)hh; c = &rsc; } }
+-    NSUInteger w = MAX(t.width >> lv, 1u), h = MAX(t.height >> lv, 1u);
+     int is3d = t.textureType == MTLTextureType3D, nz = c->r.depth ? c->r.depth : 1;
+     NSUInteger slices = is3d ? MAX(t.depth >> lv, 1u) : t.arrayLength * (t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray ? 6 : 1);
+     if (c->r.xoffset < 0 || c->r.yoffset < 0 || c->r.zoffset < 0 || c->r.width < 0 || c->r.height < 0 || nz < 0 ||
+@@ -32119,6 +32154,7 @@ static uint8_t rb_pass_tail_op_class(uint32_t op) {
+         case OP_STENCIL: case OP_POLY_OFFSET: case OP_VIEWPORTS: case OP_DEPTH_RANGE:
+         case OP_DEPTH_CLAMP: case OP_VP_SWIZZLE: case OP_BLEND_COLOR: case OP_ALPHA_REF:
+         case OP_PUSH_CONST: case OP_PUSH_CONST_PTR: case OP_PRIM_RESTART: case OP_RB_DISCARD:
++        case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_SET_PATCH_SIZE: case OP_RAST_DISCARD:
+             return RB_TAIL_PURE_STATE;
+         default:
+             return RB_TAIL_SIDE_EFFECT;
+@@ -32128,11 +32164,16 @@ static int rb_pass_tail_peek(const uint8_t *next) {
+     const int peek_on = rb_pacing_setting(&g_rb_pass_tail_peek_opt, "S2A_RB_PASS_TAIL_PEEK");
+     uint8_t cls[RB_PASS_TAIL_MAX_OPS + 1];
+     const uint8_t *cur = next;
+-    int n = 0;
++    int n = 0, jumps = 0;
+     const int max_steps = peek_on ? (RB_PASS_TAIL_MAX_OPS + 1) : 1;
+     while (cur && n < max_steps) {
+         op_hdr h; memcpy(&h, cur, sizeof h);
+         if (rec_bad(h)) break;
++        if (peek_on && h.op == OP_JUMP && h.size >= 16 && jumps < 2) {
++            const uint8_t *target = NULL; memcpy(&target, cur + 8, 8);
++            if (!target) break;
++            cur = target; jumps++; continue;
++        }
+         uint8_t c = peek_on ? rb_pass_tail_op_class(h.op)
+                             : (h.op == OP_SET_RT ? RB_TAIL_BOUNDARY : RB_TAIL_SIDE_EFFECT);
+         cls[n++] = c;
+@@ -32235,7 +32276,7 @@ static int clr_scissor(MTLScissorRect *sc, const tex_t *t) {   // the clear's sc
+     if (!R.has_sc) return tw && th;
+     long x0 = R.sc.x < 0 ? 0 : R.sc.x, y0 = R.sc.y < 0 ? 0 : R.sc.y, x1 = (long)R.sc.x + R.sc.w, y1 = (long)R.sc.y + R.sc.h;
+     wd_clear_x(t, rt_level(t), &x0, &x1); wd_clear_y(t, &y0, &y1);
+-    if (g_pass.rs != 1.0) { long w_ = x1 - x0, h_ = y1 - y0; rs_rect(g_pass.rs, &x0, &y0, &w_, &h_); x1 = x0 + w_; y1 = y0 + h_; }   // S2Arm internal resolution: canvas → storage
++    if (g_pass.rs != 1.0) { long w_ = x1 - x0, h_ = y1 - y0; rb_scale_rect_exact(g_pass.rs, g_pass.cw, g_pass.ch, tw, th, &x0, &y0, &w_, &h_); x1 = x0 + w_; y1 = y0 + h_; }   // S2Arm internal resolution: exact canvas → storage
+     if (x1 > (long)tw) x1 = (long)tw; if (y1 > (long)th) y1 = (long)th;
+     if (x1 <= x0 || y1 <= y0) return 0;
+     *sc = (MTLScissorRect){(NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0)}; return 1;
+@@ -32331,13 +32372,13 @@ static void wd_page_clear(id en) {
+     const uint32_t v[4] = {0};
+     for (int i = 0; i < 4; i += 2) {
+         long x0 = g_wd_sides[i] < 0 ? 0 : g_wd_sides[i], x1 = g_wd_sides[i + 1];
+-        if (g_pass.rs != 1.0) { long y_ = 0, w_ = x1 - x0, h_ = 1; rs_rect(g_pass.rs, &x0, &y_, &w_, &h_); x1 = x0 + w_; }   // S2Arm internal resolution: the core's canvas columns → storage
++        if (g_pass.rs != 1.0) { long y_ = 0, w_ = x1 - x0, h_ = 1; rb_scale_rect_exact(g_pass.rs, g_pass.cw, g_pass.ch, g_pass.tw, g_pass.th, &x0, &y_, &w_, &h_); x1 = x0 + w_; }   // S2Arm internal resolution: the core's canvas columns → storage
+         if (x1 > (long)g_pass.tw) x1 = (long)g_pass.tw;
+         if (x1 > x0) clr_tri(en, ps, ds, (MTLScissorRect){(NSUInteger)x0, 0, (NSUInteger)(x1 - x0), g_pass.th}, g_pass.tw, g_pass.th, v, 0, 0);
+     }
+     for (int i = 0; rows && i < 4; i += 2) {
+         long y0 = g_wd_rows[i] < 0 ? 0 : g_wd_rows[i], y1 = g_wd_rows[i + 1];
+-        if (g_pass.rs != 1.0) { long x_ = 0, w_ = 1, h_ = y1 - y0; rs_rect(g_pass.rs, &x_, &y0, &w_, &h_); y1 = y0 + h_; }   // S2Arm internal resolution: canvas rows → storage
++        if (g_pass.rs != 1.0) { long x_ = 0, w_ = 1, h_ = y1 - y0; rb_scale_rect_exact(g_pass.rs, g_pass.cw, g_pass.ch, g_pass.tw, g_pass.th, &x_, &y0, &w_, &h_); y1 = y0 + h_; }   // S2Arm internal resolution: canvas rows → storage
+         if (y1 > (long)g_pass.th) y1 = (long)g_pass.th;
+         if (y1 > y0) clr_tri(en, ps, ds, (MTLScissorRect){0, (NSUInteger)y0, g_pass.tw, (NSUInteger)(y1 - y0)}, g_pass.tw, g_pass.th, v, 0, 0);
+     }
+@@ -32750,7 +32791,13 @@ void nvn_be_exec(const uint8_t *p) {
+             case OP_CLEAR_TEX: clear_tex_replay(a); break;
+             case OP_DISPATCH: g_rb_dsnap_disp_pending = rb_dsnap_dispatch_on(); if (!g_rb_dsnap_disp_pending) dsnap_stale_why(RB_DSW_DISPATCH); g_rb_cont_mem_gen++; dispatch(a);
+                               if (g_rb_dsnap_disp_pending) { g_rb_dsnap_disp_pending = 0; dsnap_stale_why(RB_DSW_DISPATCH); } break;   // RewindBox (patch 0662): a dispatch that returned before it listed its writes
+-            case OP_BARRIER: { if (!g_m3 && producer_cover_on()) main_barrier_reset(); int32_t bits; memcpy(&bits, a, 4);   // ordered at the next draw pass (barrier_game); inside a pass with shader writes, the pass ends first (swrite_note)
++            case OP_BARRIER: { int32_t bits; memcpy(&bits, a, 4);   // ordered at the next draw pass (barrier_game); inside a pass with shader writes, the pass ends first (swrite_note)
++                static _Atomic int rb_bar_keep_opt;
++                if (!g_m3 && producer_cover_on() &&
++                    !rb_bar_preserves_producer_cover(rb_pacing_setting(&rb_bar_keep_opt, "S2A_RB_BAR_PRESERVE_COVER"),
++                                                     g_enc != nil || g_blit != nil,
++                                                     g_bar_main_cb == g_cb && g_bar_main_full, (uint32_t)bits))
++                    main_barrier_reset();
+                 int split = g_enc && g_pass_swrite && (bits & (NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT));
+                 PD("I %llu barrier bits %#x%s", g_stat_pass, bits, split ? ": ends the pass (shader writes)" : g_enc ? " (render pass open)" : "");
+                 if (split) { rb_rp_end_at(__func__, __LINE__); static int once; if (!once++) MLOG("a game barrier (bits %#x) after shader writes in a draw pass: the pass ends there (first case pass %llu)", bits, (unsigned long long)g_stat_pass); }
+@@ -34208,8 +34255,9 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
+     //   1920x1080) is shown as the part inside the source, 16:9 with black bars (pf_crop_fit), instead of dropping the frame with "present crop out of bounds";
+     //   once the source covers the crop it is used as given again. Everything below (present, grab, screenshots, fit check, AA) takes the fitted crop
+     int rsc[4]; if (crop && rs_state(src) == RS_SCALED) {   // S2Arm internal resolution: a scaled present source (none expected: display textures are never scaled) takes the crop in storage texels
+-        long x = crop[0], y = crop[1], w = crop[2], h = crop[3]; if (!w && !h) { w = (long)rs_cw(src); h = (long)rs_ch(src); }
+-        rs_rect(rs_of(src), &x, &y, &w, &h); rsc[0] = (int)x; rsc[1] = (int)y; rsc[2] = (int)w; rsc[3] = (int)h; crop = rsc; }
++        NSUInteger pcw = rs_cw(src), pch = rs_ch(src);
++        long x = crop[0], y = crop[1], w = crop[2], h = crop[3]; if (!w && !h) { w = (long)pcw; h = (long)pch; }
++        rb_scale_clear_rect_exact(rs_of(src), pcw, pch, src.width, src.height, &x, &y, &w, &h); rsc[0] = (int)x; rsc[1] = (int)y; rsc[2] = (int)w; rsc[3] = (int)h; crop = rsc; }
+     int fitted[4]; int fit_rc = pf_crop_fit(crop, src.width, src.height, fitted);
+     { static int last; static uint64_t n;
+       if (fit_rc == 1 && (last != 1 || ++n % 600 == 0)) MLOG("present crop %d,%d %dx%d is larger than the source texture %lux%lu: showing %d,%d %dx%d at 16:9 with black bars until the source covers it",
+diff --git a/graphics/nvn/gfx/nvn/nvn_rscale.inc b/graphics/nvn/gfx/nvn/nvn_rscale.inc
+index d52b0d1..c0615d9 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rscale.inc
++++ b/graphics/nvn/gfx/nvn/nvn_rscale.inc
+@@ -233,9 +233,15 @@ static rb_rscale_thrash_guard g_rb_rs_thrash;
+ static _Atomic int g_rb_rs_min_filter_opt;
+ static _Atomic int g_rb_rs_thrash_opt;
+ static _Atomic int g_rb_rs_preflight_fast_opt;
++static _Atomic int g_rb_rs_d32s8_stencil_opt;
++static _Atomic int g_rb_rs_dlss_scale_opt;
++static _Atomic int g_rb_rs_cover_load_opt;
+ static int rb_rscale_min_filter_on(void) { return rb_pacing_setting(&g_rb_rs_min_filter_opt, "S2A_RB_RSCALE_MIN_FILTER"); }
+ static int rb_rscale_thrash_on(void) { return rb_pacing_setting(&g_rb_rs_thrash_opt, "S2A_RB_RSCALE_THRASH"); }
+ static int rb_rscale_preflight_fast_on(void) { return rb_pacing_setting(&g_rb_rs_preflight_fast_opt, "S2A_RB_RSCALE_PREFLIGHT_FAST"); }
++static int rb_rscale_d32s8_stencil_on(void) { return rb_pacing_setting(&g_rb_rs_d32s8_stencil_opt, "S2A_RB_RSCALE_D32S8_STENCIL"); }
++static int rb_rscale_dlss_scale_on(void) { return rb_pacing_setting(&g_rb_rs_dlss_scale_opt, "S2A_RB_RSCALE_DLSS_SCALE"); }
++static int rb_rscale_cover_load_on(void) { return rb_pacing_setting(&g_rb_rs_cover_load_opt, "S2A_RB_COVER_LOAD_RSCALE"); }
+ 
+ // Evidence is attached to this Metal allocation and guest generation. Reusing
+ // dimensions or an address after destruction cannot inherit the proof.
+diff --git a/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc b/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
+index 2779aca..67b4e3c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
++++ b/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
+@@ -31,18 +31,40 @@ static id<MTLTexture> rs_rescale_to(id<MTLTexture> base, double factor, const ch
+     d.storageMode = base.storageMode; d.cpuCacheMode = base.cpuCacheMode; d.hazardTrackingMode = base.hazardTrackingMode; d.resourceOptions = base.resourceOptions;
+     // 新存储一定当渲染目标用（缩放拷贝画进去、之后游戏在上面画）：旧存储没有渲染目标用途时补上（打包贴图建时不带，copy_t2t_draw 见目标没有这一用途就画不了，
+     //   11-09 #312 暗黑地牢2：1280x720 RG11B10Float 颜色目标「缩放拷贝画不了，不缩」，同遍深度却缩了）
+-    d.usage = base.usage | (mtl_fmt_block(base.pixelFormat) ? 0 : MTLTextureUsageRenderTarget);
++    d.usage = base.usage | (mtl_fmt_block(base.pixelFormat) ? 0 : MTLTextureUsageRenderTarget)
++            | (to_scaled && base.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 && rb_rscale_d32s8_stencil_on() ? MTLTextureUsagePixelFormatView : 0);
+     id<MTLTexture> n = [g_dev newTextureWithDescriptor:d];
+     if (!n) { g_rs_fail++; RED_ONCE(114, "内部分辨率：%lux%lu 格式 %lu 的存储换成 %lux%lu 失败（建不出），不缩", (unsigned long)base.width, (unsigned long)base.height, (unsigned long)base.pixelFormat, (unsigned long)w, (unsigned long)h);
+         if (!i || i->state != RS_SCALED) rs_set_info(base, RS_BLACK, 0, 0); return nil; }
+     res_add(n);
++    id<MTLTexture> copy_src = base, pfv_stage = nil;
++    if (rb_rscale_d32s8_needs_pfv_stage(rb_rscale_d32s8_stencil_on(), (unsigned)base.pixelFormat,
++                                        (unsigned)base.usage, (unsigned)MTLTextureUsagePixelFormatView)) {
++        MTLTextureDescriptor *sd = [MTLTextureDescriptor new];
++        sd.textureType = base.textureType; sd.pixelFormat = base.pixelFormat; sd.width = base.width; sd.height = base.height; sd.depth = base.depth;
++        sd.arrayLength = base.arrayLength; sd.mipmapLevelCount = base.mipmapLevelCount; sd.sampleCount = base.sampleCount;
++        sd.storageMode = MTLStorageModePrivate; sd.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
++        pfv_stage = [g_dev newTextureWithDescriptor:sd];
++        if (pfv_stage) {
++            res_add(pfv_stage);
++            id b = blit();
++            for (NSUInteger l = 0; l < base.mipmapLevelCount; l++) {
++                NSUInteger lw = rs_mip(base.width, l), lh = rs_mip(base.height, l);
++                for (NSUInteger s = 0; s < base.arrayLength; s++)
++                    enc_b_copy_texture(b, base, s, l, MTLOriginMake(0, 0, 0), MTLSizeMake(lw, lh, 1), pfv_stage, s, l, MTLOriginMake(0, 0, 0));
++            }
++            copy_src = pfv_stage;
++        }
++    }
+     for (NSUInteger l = 0; l < base.mipmapLevelCount; l++) {
+         NVNcopyRegion sr = {0, 0, 0, (int)rs_mip(base.width, l), (int)rs_mip(base.height, l), (int)base.arrayLength};
+         NVNcopyRegion dr = {0, 0, 0, (int)rs_mip(w, l), (int)rs_mip(h, l), (int)base.arrayLength};
+-        if (!copy_t2t_draw(base, n, (unsigned)l, 0, (unsigned)l, 0, &sr, &dr, 1, 0)) {
++        if (!copy_t2t_draw(copy_src, n, (unsigned)l, 0, (unsigned)l, 0, &sr, &dr, 1, 0)) {
+             g_rs_fail++; RED_ONCE(115, "内部分辨率：%lux%lu 格式 %lu 的缩放拷贝画不了，不缩（首例）", (unsigned long)base.width, (unsigned long)base.height, (unsigned long)base.pixelFormat);
++            if (pfv_stage) defer_obj_release(pfv_stage);
+             defer_obj_release(n); if (!i || i->state != RS_SCALED) rs_set_info(base, RS_BLACK, 0, 0); return nil; }
+     }
++    if (pfv_stage) defer_obj_release(pfv_stage);
+     rs_set_info_at(n, to_scaled ? RS_SCALED : RS_BLACK, cw, ch, factor);
+     int swapped = tex_swap_storage(base, n);
+     if (!swapped && rs_retain_on()) {
+diff --git a/graphics/nvn/gfx/nvn/rb_draw_barriers.h b/graphics/nvn/gfx/nvn/rb_draw_barriers.h
+index dc3b095..f55cb7b 100644
+--- a/graphics/nvn/gfx/nvn/rb_draw_barriers.h
++++ b/graphics/nvn/gfx/nvn/rb_draw_barriers.h
+@@ -28,8 +28,17 @@
+ // The bits the relaxed end barrier covers. The most common barriers: 0x12 (ORDER_FRAGMENTS | INVALIDATE_TEXTURE), 0x32 (and INVALIDATE_SHADER), both in the IPA 836 logs
+ #define RB_BAR_RELAXED_BITS (RB_BAR_ORDER_FRAGMENTS | RB_BAR_ORDER_FRAGMENTS_TILED | RB_BAR_INVALIDATE_TEXTURE | RB_BAR_INVALIDATE_SHADER | \
+                              RB_BAR_INVALIDATE_TEXTURE_DESCRIPTOR | RB_BAR_INVALIDATE_ZCULL)
++// All defined NVNbarrierBits (0x01..0x80); unknown higher bits conservatively fall back to full barrier & producer-cover reset.
++#define RB_BAR_DEFINED_BITS (RB_BAR_ORDER_PRIMITIVES | RB_BAR_ORDER_INDIRECT_DATA | RB_BAR_RELAXED_BITS)
+ // The bits of the game's barriers since the last draw pass began give the next draw pass the full barrier
+ static inline int rb_bar_bits_full(uint32_t bits) { return (bits & ~(uint32_t)RB_BAR_RELAXED_BITS) != 0; }
++// When no encoder is open and the immediately preceding main-CB encoder already emitted a full
++// producer end barrier (MTLStageAll -> MTLStageAll, Device visibility), an intervening OP_BARRIER
++// containing only defined NVN bits is already strictly covered by that producer barrier.
++// Placement-heap alias visibility is still enforced independently by main_barrier_begin (!g_sp_heap_n).
++static inline int rb_bar_preserves_producer_cover(int enabled, int encoder_open, int producer_full, uint32_t bits) {
++    return enabled && !encoder_open && producer_full && (bits & ~(uint32_t)RB_BAR_DEFINED_BITS) == 0;
++}
+ 
+ // The mode, 1 game / 0 full. dm: DM_NVN_BARRIER (upstream: any value that is not empty decides, game, anything else full); rb: S2A_RB_DRAW_BARRIERS (game or full, anything
+ //   else is ignored); profile: the game's draw_barriers key, 1 game, 0 full, -1 not written (or not understood: game_tsv.h). Then the RewindBox default, game.
+diff --git a/graphics/nvn/gfx/nvn/rb_pass_tail.h b/graphics/nvn/gfx/nvn/rb_pass_tail.h
+index f447bc0..d0f397c 100644
+--- a/graphics/nvn/gfx/nvn/rb_pass_tail.h
++++ b/graphics/nvn/gfx/nvn/rb_pass_tail.h
+@@ -10,7 +10,7 @@
+ #define RB_PASS_TAIL_H 1
+ 
+ enum {
+-    RB_PASS_TAIL_MAX_OPS = 28,
++    RB_PASS_TAIL_MAX_OPS = 40,
+     RB_PASS_TAIL_MAX_DRAWS = 2,
+ };
+ 
+diff --git a/graphics/nvn/gfx/nvn/rb_present_hold.h b/graphics/nvn/gfx/nvn/rb_present_hold.h
+index 17fab02..57766da 100644
+--- a/graphics/nvn/gfx/nvn/rb_present_hold.h
++++ b/graphics/nvn/gfx/nvn/rb_present_hold.h
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ #pragma once
++#include <math.h>
+ #include <stdint.h>
+ 
+ // A window starting at 30 Hz is native 30 until it requests a genuine 60 Hz
+@@ -49,5 +50,5 @@ static inline int rb_window_acquire_itv(rb_present_hold *s, int raw_itv, int deb
+ }
+ 
+ static inline double rb_link_hold_deadline(int submitted, double target, double hold) {
+-    return submitted && hold > 0.025 ? target + hold : 0.;
++    return (submitted && target > 0. && isfinite(target) && hold > 0.025 && isfinite(hold)) ? target + hold : 0.;
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_present_mach.h b/graphics/nvn/gfx/nvn/rb_present_mach.h
+index d809c2d..d07c754 100644
+--- a/graphics/nvn/gfx/nvn/rb_present_mach.h
++++ b/graphics/nvn/gfx/nvn/rb_present_mach.h
+@@ -7,7 +7,11 @@
+ #include <stdio.h>
+ 
+ static inline uint32_t rb_mach_ticks(uint64_t ns, mach_timebase_info_data_t tb) {
+-    return (uint32_t)(ns * tb.denom / tb.numer);
++    if (!tb.numer || !tb.denom) return 0u;
++    uint64_t q = ns / tb.numer;
++    uint64_t r = ns % tb.numer;
++    __uint128_t ticks = (__uint128_t)q * tb.denom + ((__uint128_t)r * tb.denom) / tb.numer;
++    return ticks > UINT32_MAX ? UINT32_MAX : (uint32_t)ticks;
+ }
+ 
+ static inline thread_time_constraint_policy_data_t rb_mach_present_tuple(
+diff --git a/graphics/nvn/gfx/nvn/rb_raster_projection.h b/graphics/nvn/gfx/nvn/rb_raster_projection.h
+index 30c1975..0bddc56 100644
+--- a/graphics/nvn/gfx/nvn/rb_raster_projection.h
++++ b/graphics/nvn/gfx/nvn/rb_raster_projection.h
+@@ -45,7 +45,32 @@ static inline void rb_scale_rect_exact(double fallback_scale, size_t cw, size_t
+     rb_scale_axis_ratios(fallback_scale, cw, ch, tw, th, &sx, &sy);
+     long x0 = (long)floor((double)(*x) * sx);
+     long y0 = (long)floor((double)(*y) * sy);
+-    long x1 = (long)ceil((double)(*x + *w) * sx - 1e-9);
+-    long y1 = (long)ceil((double)(*y + *h) * sy - 1e-9);
+-    *x = x0; *y = y0; *w = x1 - x0; *h = y1 - y0;
++    long x1 = (*w <= 0) ? x0 : (long)ceil((double)(*x + *w) * sx - 1e-9);
++    long y1 = (*h <= 0) ? y0 : (long)ceil((double)(*y + *h) * sy - 1e-9);
++    *x = x0; *y = y0; *w = (*w <= 0) ? 0 : (x1 - x0); *h = (*h <= 0) ? 0 : (y1 - y0);
++}
++
++// Level-aware exact canvas -> storage rect projection with strict [0, tw] x [0, th] bounds clamping
++// for mip-level texture clears, scissored clears, and CPU ReadTexels at non-div4 scales.
++// Exact no-op at 1.0x (fallback_scale == 1.0 && cw == tw && ch == th).
++static inline void rb_scale_clear_rect_exact(double fallback_scale, size_t cw, size_t ch, size_t tw, size_t th,
++                                             long *x, long *y, long *w, long *h) {
++    if (!x || !y || !w || !h) return;
++    if (fallback_scale == 1.0 && cw == tw && ch == th) return;
++    if (*w <= 0 || *h <= 0 || !tw || !th) { *w = 0; *h = 0; return; }
++    long orig_x = *x, orig_y = *y, orig_w = *w, orig_h = *h;
++    rb_scale_rect_exact(fallback_scale, cw, ch, tw, th, x, y, w, h);
++    long x0 = *x < 0 ? 0 : *x;
++    long y0 = *y < 0 ? 0 : *y;
++    long x1 = *x + *w;
++    long y1 = *y + *h;
++    if (x1 > (long)tw) x1 = (long)tw;
++    if (y1 > (long)th) y1 = (long)th;
++    if (orig_x >= 0 && orig_x < (long)cw && orig_w > 0 && x0 >= (long)tw) x0 = (long)tw - 1;
++    if (orig_y >= 0 && orig_y < (long)ch && orig_h > 0 && y0 >= (long)th) y0 = (long)th - 1;
++    if (x0 < (long)tw && x1 <= x0 && orig_x < (long)cw && orig_x + orig_w > 0) x1 = x0 + 1;
++    if (y0 < (long)th && y1 <= y0 && orig_y < (long)ch && orig_y + orig_h > 0) y1 = y0 + 1;
++    *x = x0; *y = y0;
++    *w = x1 > x0 ? (x1 - x0) : 0;
++    *h = y1 > y0 ? (y1 - y0) : 0;
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_rscale_policy.h b/graphics/nvn/gfx/nvn/rb_rscale_policy.h
+index 29f8395..f888dcf 100644
+--- a/graphics/nvn/gfx/nvn/rb_rscale_policy.h
++++ b/graphics/nvn/gfx/nvn/rb_rscale_policy.h
+@@ -216,4 +216,46 @@ static inline int rb_rscale_map_tensor_rect(unsigned gw, unsigned gh, unsigned o
+     return W > 0 && H > 0 && X0 + W <= (long)ow && Y0 + H <= (long)oh;
+ }
+ 
++// Preserve stencil plane during rs_rescale_to on Apple9 (rb_ds_compress_on) where D32F_S8
++// textures are created without MTLTextureUsagePixelFormatView: copy_t2t_draw needs an
++// X32_Stencil8 view of the source, otherwise it clears stencil to 0.
++static inline int rb_rscale_d32s8_needs_pfv_stage(int enabled, unsigned pixel_format,
++                                                  unsigned usage, unsigned pfv_bit) {
++    return enabled && pixel_format == RB_RSCALE_MTL_D32F_S8 && pfv_bit != 0u && (usage & pfv_bit) == 0u;
++}
++
++// Verify physical-size coherence across DLSS temporal inputs (color, depth, motion) for any
++// scaled resolution: if guest color & depth (or color & motion) share guest dimensions, their
++// physical storages must share physical dimensions so MetalFX never receives mixed-scale inputs.
++static inline int rb_rscale_dlss_cohort_ok(unsigned gcw, unsigned gch, unsigned cw, unsigned ch,
++                                           unsigned gdw, unsigned gdh, unsigned dw, unsigned dh,
++                                           unsigned gmw, unsigned gmh, unsigned mw, unsigned mh) {
++    if (!cw || !ch || !dw || !dh || !mw || !mh) return 0;
++    if (gcw == gdw && gch == gdh && (cw != dw || ch != dh)) return 0;
++    if (gcw == gmw && gch == gmh && (cw != mw || ch != mh)) return 0;
++    return 1;
++}
++
++// Scale MetalFX temporal jitter & motionVectorScale from guest input pixels to physical storage
++// pixels for any resolution under S2A_RES_SCALE < 1. Exact bit-for-bit identity at 1.0x.
++static inline void rb_rscale_dlss_scale_params(float jx, float jy, float mvx, float mvy,
++                                               unsigned cw, unsigned ch, unsigned gcw, unsigned gch,
++                                               unsigned mw, unsigned mh, unsigned gmw, unsigned gmh,
++                                               float *ox, float *oy, float *omvx, float *omvy) {
++    if (ox) *ox = (gcw && cw != gcw) ? (jx * ((float)cw / (float)gcw)) : jx;
++    if (oy) *oy = (gch && ch != gch) ? (jy * ((float)ch / (float)gch)) : jy;
++    if (omvx) *omvx = (gmw && mw != gmw) ? (mvx * ((float)mw / (float)gmw)) : mvx;
++    if (omvy) *omvy = (gmh && mh != gmh) ? (mvy * ((float)mh / (float)gmh)) : mvy;
++}
++
++// With rb_scale_viewport_exact + rb_scale_rect_exact active, a full-canvas covering draw covers
++// [0, tw] x [0, th] exactly even on non-multiple-of-4 canvases (e.g. 1440x810 -> 1080x608,
++// 854x480 -> 641x360), safely unlocking TBDR MTLLoadActionDontCare when widen is inactive and
++// all pass attachments match dimensions. S2A_RB_COVER_LOAD_RSCALE=0 restores exact-multiple guard.
++static inline int rb_rscale_cover_load_exact_ok(int enabled, int widen_on, int same_att_dims,
++                                                size_t cw, size_t ch, size_t tw, size_t th) {
++    return enabled && !widen_on && same_att_dims && cw > 0 && ch > 0 && tw > 0 && th > 0;
++}
++
++
+ 
+diff --git a/graphics/nvn/gfx/nvn/rb_shadow.h b/graphics/nvn/gfx/nvn/rb_shadow.h
+index 451a3e2..740e129 100644
+--- a/graphics/nvn/gfx/nvn/rb_shadow.h
++++ b/graphics/nvn/gfx/nvn/rb_shadow.h
+@@ -9,67 +9,143 @@ typedef struct { rb_shadow_token texture, sampler; } rb_shadow_call;
+ enum { RB_SHADOW_MAX_CALLS = 8 };
+ 
+ static inline int rb_shadow_word(char c) {
+-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
++    static const uint8_t lut[256] = {
++        ['0']=1,['1']=1,['2']=1,['3']=1,['4']=1,['5']=1,['6']=1,['7']=1,['8']=1,['9']=1,
++        ['A']=1,['B']=1,['C']=1,['D']=1,['E']=1,['F']=1,['G']=1,['H']=1,['I']=1,['J']=1,
++        ['K']=1,['L']=1,['M']=1,['N']=1,['O']=1,['P']=1,['Q']=1,['R']=1,['S']=1,['T']=1,
++        ['U']=1,['V']=1,['W']=1,['X']=1,['Y']=1,['Z']=1,['_']=1,
++        ['a']=1,['b']=1,['c']=1,['d']=1,['e']=1,['f']=1,['g']=1,['h']=1,['i']=1,['j']=1,
++        ['k']=1,['l']=1,['m']=1,['n']=1,['o']=1,['p']=1,['q']=1,['r']=1,['s']=1,['t']=1,
++        ['u']=1,['v']=1,['w']=1,['x']=1,['y']=1,['z']=1,
++    };
++    return lut[(unsigned char)c];
+ }
+ static inline int rb_shadow_is(rb_shadow_token t, const char *name) {
+     return t.n == strlen(name) && !memcmp(t.p, name, t.n);
+ }
++static inline int rb_shadow_is_lit(rb_shadow_token t, const char *lit, size_t len) {
++    return t.n == len && !memcmp(t.p, lit, len);
++}
+ // Read tokens from generated MSL. Comments and quoted text cannot certify an access.
+ static inline rb_shadow_token rb_shadow_next(const char **src) {
+-    const char *p=*src;
++    const char *p = *src;
+     for (;;) {
+-        while (*p && (unsigned char)*p <= ' ') ++p;
+-        if (p[0]=='/' && p[1]=='/') { while (*p && *p!='\n') ++p; continue; }
+-        if (p[0]=='/' && p[1]=='*') {
+-            p+=2; while (*p && !(p[0]=='*' && p[1]=='/')) ++p;
+-            if (*p) p+=2;
+-            continue;
++        unsigned char ch = (unsigned char)*p;
++        while (ch && ch <= ' ') ch = (unsigned char)*++p;
++        if (ch == '/') {
++            if (p[1] == '/') {
++                const char *nl = strchr(p + 2, '\n');
++                p = nl ? nl : p + strlen(p);
++                continue;
++            }
++            if (p[1] == '*') {
++                const char *end = strstr(p + 2, "*/");
++                p = end ? end + 2 : p + strlen(p);
++                continue;
++            }
+         }
+         break;
+     }
+-    const char *start=p;
+-    if (*p=='"' || *p=='\'') {
+-        char quote=*p++;
+-        while (*p && *p!=quote) { if (*p=='\\' && p[1]) ++p; ++p; }
++    const char *start = p;
++    unsigned char c0 = (unsigned char)*p;
++    if (rb_shadow_word((char)c0)) {
++        do { ++p; } while (rb_shadow_word(*p));
++    } else if (c0 == '"' || c0 == '\'') {
++        char quote = (char)c0;
++        ++p;
++        while (*p && *p != quote) { if (*p == '\\' && p[1]) ++p; ++p; }
+         if (*p) ++p;
+-    } else if (rb_shadow_word(*p)) { do { ++p; } while (rb_shadow_word(*p)); }
+-    else if (*p) ++p;
+-    *src=p; return (rb_shadow_token){start,(size_t)(p-start)};
++    } else if (c0) {
++        ++p;
++    }
++    *src = p;
++    return (rb_shadow_token){start, (size_t)(p - start)};
+ }
+ // Only canonical comparisons in the selected fragment entry, with two concrete
+ // argument-buffer members. Separate handles, helper indirection and conditional
+ // preprocessing need additional proof. Over-capacity entries stay at native size.
+-static inline int rb_shadow_calls(const char *src,const char *entry,rb_shadow_call out[RB_SHADOW_MAX_CALLS]) {
++static inline int rb_shadow_calls(const char *src, const char *entry, rb_shadow_call out[RB_SHADOW_MAX_CALLS]) {
+     if (!src || !entry || !*entry) return 0;
+-    int fragment=0, selected=0, depth=0, n=0;
++    // Exact necessary-condition pre-filter: a canonical call requires both
++    // "spvDescriptorSet0" and ("sample_compare" or "gather_compare", both containing "_compare").
++    if (!strstr(src, "_compare") || !strstr(src, "spvDescriptorSet0")) return 0;
++    const size_t entry_len = strlen(entry);
++    const unsigned char entry0 = (unsigned char)entry[0];
++    int fragment = 0, selected = 0, depth = 0, n = 0;
++    const char *p = src;
+     for (;;) {
+-        rb_shadow_token t=rb_shadow_next(&src);
+-        if (!t.n) return 0;
+-        if (!depth) {
+-            if (rb_shadow_is(t,"fragment")) { fragment=1; selected=0; }
+-            else if (fragment && rb_shadow_is(t,entry)) { const char *q=src; selected=rb_shadow_is(rb_shadow_next(&q),"("); }
+-            else if (rb_shadow_is(t,";")) { fragment=selected=0; }
+-            else if (rb_shadow_is(t,"{")) { if (selected) depth=1; fragment=selected=0; }
++        unsigned char c = (unsigned char)*p;
++        while (c && c <= ' ') c = (unsigned char)*++p;
++        if (!c) return 0;
++        if (c == '/') {
++            if (p[1] == '/') {
++                const char *nl = strchr(p + 2, '\n');
++                p = nl ? nl : p + strlen(p);
++                continue;
++            }
++            if (p[1] == '*') {
++                const char *end = strstr(p + 2, "*/");
++                p = end ? end + 2 : p + strlen(p);
++                continue;
++            }
++            ++p;
++            continue;
++        }
++        if (c == '"' || c == '\'') {
++            char quote = (char)c;
++            ++p;
++            while (*p && *p != quote) { if (*p == '\\' && p[1]) ++p; ++p; }
++            if (*p) ++p;
++            continue;
++        }
++        if (rb_shadow_word((char)c)) {
++            const char *start = p;
++            do { ++p; } while (rb_shadow_word(*p));
++            size_t len = (size_t)(p - start);
++            if (!depth) {
++                if (len == 8 && c == 'f' && !memcmp(start, "fragment", 8)) {
++                    fragment = 1; selected = 0;
++                } else if (fragment && len == entry_len && c == entry0 && !memcmp(start, entry, entry_len)) {
++                    const char *q = p;
++                    rb_shadow_token lp = rb_shadow_next(&q);
++                    selected = (lp.n == 1 && lp.p[0] == '(');
++                }
++            } else if (len == 17 && c == 's' && !memcmp(start, "spvDescriptorSet0", 17)) {
++                const char *q = p;
++                rb_shadow_token d1 = rb_shadow_next(&q);
++                if (d1.n != 1 || d1.p[0] != '.') continue;
++                rb_shadow_token tex = rb_shadow_next(&q);
++                if (!tex.n || !rb_shadow_word(*tex.p)) continue;
++                rb_shadow_token d2 = rb_shadow_next(&q);
++                if (d2.n != 1 || d2.p[0] != '.') continue;
++                rb_shadow_token op = rb_shadow_next(&q);
++                if (!(rb_shadow_is_lit(op, "sample_compare", 14) || rb_shadow_is_lit(op, "gather_compare", 14))) continue;
++                rb_shadow_token lp = rb_shadow_next(&q);
++                if (lp.n != 1 || lp.p[0] != '(') continue;
++                rb_shadow_token ds = rb_shadow_next(&q);
++                if (!rb_shadow_is_lit(ds, "spvDescriptorSet0", 17)) continue;
++                rb_shadow_token d3 = rb_shadow_next(&q);
++                if (d3.n != 1 || d3.p[0] != '.') continue;
++                rb_shadow_token samp = rb_shadow_next(&q);
++                if (!samp.n || !rb_shadow_word(*samp.p)) continue;
++                rb_shadow_token cm = rb_shadow_next(&q);
++                if (cm.n != 1 || cm.p[0] != ',') continue;
++                int j = 0;
++                for (; j < n; j++) if (tex.n == out[j].texture.n && samp.n == out[j].sampler.n &&
++                    !memcmp(tex.p, out[j].texture.p, tex.n) && !memcmp(samp.p, out[j].sampler.p, samp.n)) break;
++                if (j == n) { if (n == RB_SHADOW_MAX_CALLS) return 0; out[n++] = (rb_shadow_call){tex, samp}; }
++                p = q;
++            }
+             continue;
+         }
+-        if (rb_shadow_is(t,"#")) return 0;
+-        if (rb_shadow_is(t,"{")) { depth++; continue; }
+-        if (rb_shadow_is(t,"}")) { if (!--depth) return n; continue; }
+-        if (!rb_shadow_is(t,"spvDescriptorSet0")) continue;
+-        const char *q=src;
+-        if (!rb_shadow_is(rb_shadow_next(&q),".")) continue;
+-        rb_shadow_token tex=rb_shadow_next(&q);
+-        if (!tex.n || !rb_shadow_word(*tex.p) || !rb_shadow_is(rb_shadow_next(&q),".")) continue;
+-        rb_shadow_token op=rb_shadow_next(&q);
+-        if (!(rb_shadow_is(op,"sample_compare") || rb_shadow_is(op,"gather_compare")) ||
+-            !rb_shadow_is(rb_shadow_next(&q),"(") || !rb_shadow_is(rb_shadow_next(&q),"spvDescriptorSet0") ||
+-            !rb_shadow_is(rb_shadow_next(&q),".")) continue;
+-        rb_shadow_token samp=rb_shadow_next(&q);
+-        if (!samp.n || !rb_shadow_word(*samp.p) || !rb_shadow_is(rb_shadow_next(&q),",")) continue;
+-        int j=0;
+-        for (;j<n;j++) if (tex.n==out[j].texture.n && samp.n==out[j].sampler.n &&
+-            !memcmp(tex.p,out[j].texture.p,tex.n) && !memcmp(samp.p,out[j].sampler.p,samp.n)) break;
+-        if (j==n) { if (n==RB_SHADOW_MAX_CALLS) return 0; out[n++]=(rb_shadow_call){tex,samp}; }
+-        src=q;
++        ++p;
++        if (!depth) {
++            if (c == ';') { fragment = selected = 0; }
++            else if (c == '{') { if (selected) depth = 1; fragment = selected = 0; }
++        } else {
++            if (c == '#') return 0;
++            if (c == '{') depth++;
++            else if (c == '}') { if (!--depth) return n; }
++        }
+     }
+ }
