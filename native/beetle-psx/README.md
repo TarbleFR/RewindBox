@@ -271,8 +271,13 @@ architecture) sans baisse de résolution ni d'exactitude :
 
 Compilation CI : le premier lot (correctif `ea95d021`) est dans la collection `4507c066` (run 46961077675) ; le
 second (correctif `2a8205aa`) dans la collection `ad79b5cb` (run 46971727927, artefact 15657945204, seuls les deux
-Beetle changent par rapport à `4507c066`) ; le troisième lot (correctif `d794b2b6`) est en cours de compilation CI
-iPhoneOS (collection à épingler après vérification).
+Beetle changent par rapport à `4507c066`) ; le troisième lot (correctif `d794b2b6`, commit `db91ffb5`) est compilé et
+épinglé dans la collection `db91ffb5` ([run 47097861749](https://github.com/TarbleFR/RewindBox/actions/runs/47097861749),
+Xcode 26.3, 16m44s, artefact `15715717488`, `56 571 865` o, SHA-256 `380c8a6f…da1c1eae` ; comparée membre par membre
+à `15702381657`, seuls `mednafen_psx_hw_libretro` `14 155 904` o `96dc9400…` `−179 704` o, `mednafen_psx_libretro`
+`9 658 840` o `8fcf3210…`, `identity.json` et `LIBRETRO_CORES.txt` diffèrent, `azahar_libretro` série 10,
+`desmume_libretro` série 8 et les 241 autres fichiers sont identiques octet pour octet ; contrat Mach-O iPhoneOS 14.0,
+26/26 exports, 0 import interdit et `libretro_source_collections.verify` réussis).
 
 Compilation iOS locale du cœur (clang 18, SDK iPhoneOS 16.5, ld64.lld, iOS 14.0) : liée, exports attendus présents,
 aucun import interdit, `_sys_icache_invalidate` importé ; `mmap` reste importé par la réservation mémoire PSX de
