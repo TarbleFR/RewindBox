@@ -44,7 +44,7 @@ Aller jusqu’au résultat demandé, sans élargir la mission.
 ## 5. Garder les preuves utiles
 
 - Un état courant par composant dans le [tableau de bord](docs/AI_TASK_BOARD.md) ; mettre à jour la section existante, ne pas créer un MD par correctif, reprise ou agent. Conserver causes, pistes réfutées, résultats et limites dans les preuves et l’historique. Lire les archives uniquement sur besoin ciblé ; leurs anciennes branches, statuts et procédures ne sont pas actifs.
-- Préserver données utilisateur, rendu, synchronisation, compatibilité, crédits et licences.
+- Préserver données utilisateur, rendu, synchronisation, compatibilité, crédits et licences. Pour S2Arm, appliquer la [règle d’échelle du rendu interne](docs/PROJECT_RULES.md#s2arm).
 - Distinguer corrigé, testé, compilé, livré et observé sur appareil ; aucun gain non mesuré.
 - Une compilation réussie ne prouve pas que le jeu fonctionne sur iPhone.
 - À chaque mise à jour de S2Arm, actualiser le [suivi graphique](docs/AI_TASK_BOARD.md#s2arm) dans le même lot : jalons pondérés, historique daté par IPA ou commit moteur, graphique et mesures sourcées ; conserver les anciens points, distinguer estimation et FPS mesurés, signaler « non mesuré » et ne jamais augmenter la note pour une compilation seule.

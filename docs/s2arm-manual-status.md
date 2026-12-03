@@ -8,7 +8,7 @@
 - IPA privée **852** (moteur 0559) [CI 46242761817](https://github.com/TarbleFR/RewindBox/actions/runs/46242761817), [moteur compile](https://github.com/TarbleFR/RewindBox/actions/runs/46201011339). IPA dechiffree, SHA-256 c7dca68928722fdd8ac89e72018007ef4bad62214deec6dfcba6421f8154fe1c, 98 images, six validateurs hors ligne reussis ; deux ponts reconstruits a revoir avant enregistrement du recu complet. Base officielle enregistree 850. Tests physiques 852 : utilisateur rapporte chauffe reduite, Zelda plus souvent a 30 fps, MKW enchaine mieux les courses ; RAM jugee convenable, gels residuels, herbes clignotantes Zelda et perte du son Fire Emblem. Pas d'essai A/B controle.
 - [IPA privée 850](evidence/rewind850/delivery.json), source `7658e75c1`, [livraison vérifiée](https://github.com/TarbleFR/RewindBox/actions/runs/46163092475). XeniaCore également reconstruit, aucun résultat de jeu de cette IPA sur iPhone.
 - Estimation S2Arm : **50 %**, jalons I/R/C/P/S 50/60/65/35/25 ; [suivi complet et historique](AI_TASK_BOARD.md#s2arm). Ne pas confondre banc hôte, compilation et performances sur A18 Pro.
-- Les objectifs restent cadence native stable, 1× sans baisse de qualité, moindre énergie par image et conservation des sauvegardes, réglages et caches. Le [protocole physique](s2arm-benchmark-protocol.md) est une référence de mesure, pas une demande de lancement.
+- Les objectifs sont une cadence native stable, une moindre énergie par image et la conservation des sauvegardes, réglages et caches. L’échelle interne de référence est 1×. Les essais peuvent descendre à 0,75× dans les conditions du [protocole physique](s2arm-benchmark-protocol.md#échelle-de-rendu-interne).
 
 ## Mesures 852 et port NoBC (29 novembre)
 
