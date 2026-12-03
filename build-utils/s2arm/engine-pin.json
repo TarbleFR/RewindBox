@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "bdf60021a07237c72a314685c557071125a3a64915d6c3127da229d785fe5128",
+  "packagedFingerprint": "ca732c8d93204dd96fdc71e489c042f5fdfafd785664ac1551d4c5e06bfcd250",
   "producers": {
     "engine": {
-      "run": 47084599154,
+      "run": 47133451593,
       "attempt": 1,
-      "artifact": 15709920804,
-      "name": "s2arm-engine-framework-365395d59dfb6d493c711f1362b63888935e8b48",
-      "bytes": 25954236,
-      "sha256": "dc745f0ee1822933bfbe4693b560340ed2e77edb036a89e8e0fcbb7adfdbe361",
-      "headSha": "365395d59dfb6d493c711f1362b63888935e8b48",
+      "artifact": 15739714325,
+      "name": "s2arm-engine-framework-48ec7cdfd6d78ba9d40598559547d7a34b8fd247",
+      "bytes": 25967170,
+      "sha256": "821d3c4b6dde52375c13b3ccc96072459017e8ea0d591f43e34f0b3d58634bd4",
+      "headSha": "48ec7cdfd6d78ba9d40598559547d7a34b8fd247",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-02T10:34:52Z",
+      "expiresAt": "2027-01-02T15:15:49Z",
       "members": {
-        "S2ArmEngine.framework.zip": "2f68cbeeb60c054b1efcb35d14833afd044941dfa9718965b13c40c6c96bbfc6",
-        "NS2Pro.framework.zip": "d42ffe08cb300d1a529ab842e822b297521cfc3e1a55fc5fa8a06425f88eeaa7"
+        "S2ArmEngine.framework.zip": "47cb2af18ceb24cdf501e5f9cb5eef1540a15b7250f8eeae07dce3afafa0566c",
+        "NS2Pro.framework.zip": "14cf98ee64615c3e0455c53454e63d541682f595ad23cdad65cee0f845476b51"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "dc745f0ee1822933bfbe4693b560340ed2e77edb036a89e8e0fcbb7adfdbe361",
+    "engine": "821d3c4b6dde52375c13b3ccc96072459017e8ea0d591f43e34f0b3d58634bd4",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "1a9bc59c1ce578354f802e1a3a74c32e1344e625be2216ca8354de45cfca4472",
-      "bytes": 117270472,
-      "fingerprint": "bdf60021a07237c72a314685c557071125a3a64915d6c3127da229d785fe5128"
+      "sha256": "f4bb7c0779fe090d60029015ca17f43ad7a67db63dcc950181c53818f22aca52",
+      "bytes": 117289240,
+      "fingerprint": "ca732c8d93204dd96fdc71e489c042f5fdfafd785664ac1551d4c5e06bfcd250"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "53fdec3ca202e9176b0aa9973476b1802096931845cd78ae8a3e1a66333d2014",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 47084599154,
+      "run": 47133451593,
       "attempt": 1,
-      "head_sha": "365395d59dfb6d493c711f1362b63888935e8b48",
+      "head_sha": "48ec7cdfd6d78ba9d40598559547d7a34b8fd247",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -3306,11 +3306,63 @@
         {
           "name": "0797-fixes-of-the-three-adversarial-reviews-of-0790-to-0796.patch",
           "sha256": "f2c1c77ce50461d1f48e3ea65b5c181bf7df37414612e20fe61b77c63ab28e11"
+        },
+        {
+          "name": "0798-nvn-restore-metalfx-defaults-and-fx-barriers.patch",
+          "sha256": "3dddc44383fe86f587876c1d4d62e59573b6a05f73b991ec9c5bd382cef32f33"
+        },
+        {
+          "name": "0799-nvn-mkw-drs-hold-band-and-acquire-debounce.patch",
+          "sha256": "3fec16889e83dcf87f1d9c4e0e4e6a327e067cbacb3c909daa67009152ffbd8c"
+        },
+        {
+          "name": "0800-nvn-ubolen-ro-reflection-and-fluid-shlib-unify.patch",
+          "sha256": "3ee39dc75dd8ee9c1db2a0a635767b047b2488554fb63d22a2a4bb02542c87ab"
+        },
+        {
+          "name": "0801-nvn-aux-msl-prewarm-and-single-flight-cache.patch",
+          "sha256": "0ab10f29b95cc68f235bc245135a3bc73cc45d3c3f114f97806eb4eed26e7e40"
+        },
+        {
+          "name": "0802-nvn-cold-observed-lanes-msl-dedup-and-rt-fresh-clear.patch",
+          "sha256": "fcbf64f034074de817daf445edd54b6ec201cd527aae691e017970d0c31c788b"
+        },
+        {
+          "name": "0803-nvn-td-frame-reset-and-adaptive-encode-rt-budget.patch",
+          "sha256": "f03b538d2956f3e83e9adb386d122b21961c4bf28c568c393c8faef0ed5f4584"
+        },
+        {
+          "name": "0804-runtime-yield-event-spurious-streak-and-sleep-adapt.patch",
+          "sha256": "a49d5c6e0414f0c088e0bbb9314f1aa2b9f9d22b534152ac108835b53023146d"
+        },
+        {
+          "name": "0805-nvn-dsnap-virt-pool-safe-and-ro-dispatch-rmu-skip.patch",
+          "sha256": "156951297a0c96b86d13131ffb0e66f018b6b7508ef5d2b036fe49131892a826"
+        },
+        {
+          "name": "0806-nvn-stage-scoped-push-const-counter-clears-and-cover-quad.patch",
+          "sha256": "de3669fcef3710666ea2340fae7dc18640df53d075dfbaed6323c57a3ce18524"
+        },
+        {
+          "name": "0807-fixes-of-the-three-adversarial-reviews-of-0798-to-0806.patch",
+          "sha256": "61c98ecc01d9c97853aebc86e1a2f1eef6d8201a64e719e3a9584ef3be1d9005"
+        },
+        {
+          "name": "0808-gl-use-memoryless-storage-for-discarded-depth.patch",
+          "sha256": "48314d344864fca85cb1e494aa3da810601b6f795e61a9d08ada64aa9fb3d753"
+        },
+        {
+          "name": "0809-nvn-omit-untouched-msaa-clear-aspect.patch",
+          "sha256": "b917ed9f814c80ad23dc087bdfc4b4ebb6858ca80e3ca992c6d5c601ca28c360"
+        },
+        {
+          "name": "0810-nvn-declare-presentation-state-before-acquire.patch",
+          "sha256": "3616f3f091596d77e9522469052ed2070898305e1b65b7bdbbf1aff8aae30e8a"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "2f68cbeeb60c054b1efcb35d14833afd044941dfa9718965b13c40c6c96bbfc6",
-        "NS2Pro.framework.zip": "d42ffe08cb300d1a529ab842e822b297521cfc3e1a55fc5fa8a06425f88eeaa7"
+        "S2ArmEngine.framework.zip": "47cb2af18ceb24cdf501e5f9cb5eef1540a15b7250f8eeae07dce3afafa0566c",
+        "NS2Pro.framework.zip": "14cf98ee64615c3e0455c53454e63d541682f595ad23cdad65cee0f845476b51"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
