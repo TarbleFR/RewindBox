@@ -133,7 +133,7 @@ def embed(
     subprocess.run(['codesign', '--verify', '--strict', str(executable)], check=True)
     actual = embedded_entitlements(executable.read_bytes())
     require_entitlements(actual, required, owner)
-    if any(actual.get(key) != value for key, value in expected.items()):
+    if any(not entitlement_matches(actual.get(key), value) for key, value in expected.items()):
         raise ValueError('Ad-hoc signing lost existing host capabilities')
     return actual
 

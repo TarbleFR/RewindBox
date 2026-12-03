@@ -1,0 +1,63 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index eba0499..2867f50 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -12938,10 +12938,14 @@ static void rb_shadow_finish(void) {
+         MLOG("【红】[rscale] shadow resolve encoder failed");
+     }
+ }
+-static int rb_clear_private_texture(const tex_t *t, id<MTLTexture> mt) {
++static _Atomic int g_rb_msaa_clear_sibling_opt;
++static int rb_clear_private_texture(const tex_t *t, id<MTLTexture> mt, BOOL allow_msaa) {
++    BOOL single = mt.textureType == MTLTextureType2D && mt.sampleCount == 1;
++    BOOL msaa = allow_msaa && mt.textureType == MTLTextureType2DMultisample && mt.sampleCount > 1;
++    if (!single && !msaa) return 0;
+     return t && mt && !xv_present(t->serial) && !mt.isSparse && !mt.heap && !mt.buffer &&
+            !mt.parentTexture && !mt.iosurface && !mt.framebufferOnly && mt.storageMode == MTLStorageModePrivate &&
+-           mt.sampleCount == 1 && mt.textureType == MTLTextureType2D && !t->has_layout && rb_live_class(t) == RB_LIVE_UNEXPOSED;
++           rb_store_unexposed(t);
+ }
+ static int rb_private_clear_pass(MTL4RenderPassDescriptor *pd) {
+     if (g_rlane || g_rp_layered || pd.visibilityResultBuffer || g_game_barrier ||
+@@ -12953,7 +12957,7 @@ static int rb_private_clear_pass(MTL4RenderPassDescriptor *pd) {
+         if (i < 8) { a = pd.colorAttachments[i]; t = i < R.rt.n ? R.rt.color[i] : NULL; }
+         else { a = i == 8 ? pd.depthAttachment : pd.stencilAttachment; t = R.rt.depth; }
+         if (!a.texture) continue;
+-        if (a.resolveTexture || !rb_clear_private_texture(t, a.texture)) return 0;
++        if (a.resolveTexture || !rb_clear_private_texture(t, a.texture, NO)) return 0;
+         if (a.loadAction == MTLLoadActionClear) { any = 1; continue; }
+         // A load of the untouched packed aspect uses the same non-heap private
+         // Metal object as its cleared sibling. Full prior production still orders
+@@ -13088,12 +13092,19 @@ static id rp_begin_ex_(int clear_only) {
+     if (clear_only == 1 && !R.rt.has_dview && !g_rlane && !g_rp_layered && R.clear_d != R.clear_s &&
+         (rb_live_on() || rb_tile_enabled(RB_TILE_CLEAR_SIBLING))) {
+         id<MTLTexture> ds = pd.depthAttachment.texture;
++        // A 2D MSAA attachment has a single mip and slice. Only omit its untouched
++        // aspect in this clear-only encoder when neither aspect has a resolve.
++        BOOL allow_msaa = ds.textureType == MTLTextureType2DMultisample &&
++            rb_tile_enabled(RB_TILE_CLEAR_SIBLING) &&
++            !pd.depthAttachment.resolveTexture && !pd.stencilAttachment.resolveTexture &&
++            rb_pacing_setting(&g_rb_msaa_clear_sibling_opt, "S2A_RB_MSAA_CLEAR_SIBLING");
+         if (ds && ds == pd.stencilAttachment.texture && ds.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 &&
+-            rb_clear_private_texture(R.rt.depth, ds)) {
++            rb_clear_private_texture(R.rt.depth, ds, allow_msaa)) {
+             uint64_t bytes = att_bytes(ds, pd.depthAttachment.level) / 5;
+             if (R.clear_d) pd.stencilAttachment.texture = nil;
+             else pd.depthAttachment.texture = nil;
+             atomic_fetch_add_explicit(&g_rb_plane_load_bytes, R.clear_d ? bytes : 4 * bytes, memory_order_relaxed);
++            if (allow_msaa) PD("MSAA clear: omitted %s, %lu samples", R.clear_d ? "stencil" : "depth", (unsigned long)ds.sampleCount);
+         }
+     }
+     if (pendingZero && (pd.colorAttachments[0].texture != pendingZero ||
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 444c3ce..c9a6872 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -360,6 +360,7 @@ int nvn_be_shutdown_session(void) {
+     g_rb_lc_draw_open = 0; atomic_store(&g_rb_lc_defer_option, 0);
+     atomic_store(&g_rb_lc_deferred, 0); atomic_store(&g_rb_lc_inpass_land, 0);
+     atomic_store(&g_rb_ds_omit_opt, 0);
++    atomic_store(&g_rb_msaa_clear_sibling_opt, 0);
+     g_rb_ds_omit_neither = g_rb_ds_omit_d_only = g_rb_ds_omit_s_only = g_rb_ds_omit_guarded = 0;
+     memset(&g_mdxc, 0, sizeof g_mdxc);
+     free(g_sdx); free(g_sdx_tmp); free(g_sdx_op); free(g_rtx_seq); free(g_drx_seq);

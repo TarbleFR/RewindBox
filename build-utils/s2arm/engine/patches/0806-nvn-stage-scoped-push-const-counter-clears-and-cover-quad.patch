@@ -1,0 +1,543 @@
+From 40da5ded9030ea68ecd060ed881d1bd728408f07 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 14:00:07 +0000
+Subject: [PATCH 806/807] 0806: stage-scoped OP_PUSH_CONST via
+ push_gen/has_push, keep lazy clears across counter ops (!g_enc), extend
+ rb_cover_proc for float3/clamp/6-vert 2-tri fullscreen quads
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m       |  10 +-
+ graphics/nvn/gfx/nvn/rb_args_ubo.h   |   9 +-
+ graphics/nvn/gfx/nvn/rb_cover_proc.h | 239 +++++++++++++++++++++++----
+ 3 files changed, 218 insertions(+), 40 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 91d9dc6..9d9971b 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -22645,7 +22645,10 @@ static const rb_args_masks *rb_args_shader_masks(__unsafe_unretained NvShader *s
+                     m.has_gmem = 1;
+                     if (b->kind == NVN_RB_GMEML) m.has_rw = 1;
+                     break;
+-                case NVN_RB_C1: case NVN_RB_SUPPORT: case NVN_RB_UBOLEN: case NVN_RB_PUSH:
++                case NVN_RB_PUSH:
++                    m.has_push = 1;
++                    break;
++                case NVN_RB_C1: case NVN_RB_SUPPORT: case NVN_RB_UBOLEN:
+                     break;
+                 default:
+                     m.has_rw = 1; m.needs_rmu = 1; m.needs_rmu_partial = 1;
+@@ -23855,7 +23858,7 @@ static int state_op(uint32_t op, const void *a, uint32_t size) {
+                 break;
+             }
+             memcpy(S.push[c][slot]+pc->offset,src,pc->size); S.push_ver[c][slot]=++g_push_seq;
+-            if (c) { g_args_dirty[5] = 1; rb_args_mod_mark_other(&g_rb_mod[5]); rb_args_stage_bump_other(&g_rb_stage_gens[5]); } else { memset(g_args_dirty, 1, 5); for (int st = 0; st < 5; st++) { rb_args_mod_mark_other(&g_rb_mod[st]); rb_args_stage_bump_other(&g_rb_stage_gens[st]); } }
++            if (c) { g_args_dirty[5] = 1; rb_args_mod_mark_other(&g_rb_mod[5]); rb_args_stage_bump_push(&g_rb_stage_gens[5]); } else { memset(g_args_dirty, 1, 5); for (int st = 0; st < 5; st++) { rb_args_mod_mark_other(&g_rb_mod[st]); rb_args_stage_bump_push(&g_rb_stage_gens[st]); } }
+             for (int st = c ? 5 : 0; st < (c ? 6 : 5); st++) rb_args_cause(st, RB_ARGS_C_PUSH);   // RewindBox (patch 0325/0424)
+             break; }
+         case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: { int tex = op == OP_SET_TEX_POOL, b = nvn_dpool_base(((const p_set_pool *)a)->pool, tex);
+@@ -28844,7 +28847,8 @@ static int lc_keeps(uint32_t op) {
+         case OP_TF_BIND: case OP_TF_STATE: case OP_RAST_DISCARD: case OP_PRIM_RESTART: case OP_SET_PATCH_SIZE: case OP_ALPHA_REF: case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_RENDER_COND:
+             return 1;
+         case OP_BARRIER: case OP_UPDATE_UB: case OP_COPY_B2B: case OP_CLEAR_BUF:
+-            return !g_enc;   // RewindBox (patch 0730): if an unrelated pass is open (S2A_RB_LC_DEFER_UNRELATED=1), land deferred clears before barriers or buffer writes
++        case OP_RESET_COUNTER: case OP_REPORT_COUNTER:
++            return !g_enc;   // RewindBox (patch 0730/0806): land deferred clears if an unrelated pass is open; keep them across counter/buffer ops between passes
+         default: return 0;
+     }
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_args_ubo.h b/graphics/nvn/gfx/nvn/rb_args_ubo.h
+index a3f3a78..bcc7622 100644
+--- a/graphics/nvn/gfx/nvn/rb_args_ubo.h
++++ b/graphics/nvn/gfx/nvn/rb_args_ubo.h
+@@ -139,6 +139,7 @@ typedef struct {
+     uint8_t has_unb;            // 1 = any TEX binding has unb != 0 (per-draw unnorm support bits)
+     uint8_t needs_rmu;          // 1 = full walk touches g_rmu-protected texture/sampler/pool tables
+     uint8_t needs_rmu_partial;  // 1 = UBO/SSBO-only partial walk still has an unkept g_rmu binding
++    uint8_t has_push;           // 1 = reads NVN_RB_PUSH push-constant slots (stage-scoped OP_PUSH_CONST)
+ } rb_args_masks;
+ 
+ typedef struct {
+@@ -279,6 +280,7 @@ static inline int rb_args_needs_rmu_lock(const rb_args_masks *m, int is_partial,
+ typedef struct {
+     uint64_t seq;
+     uint64_t other_gen;
++    uint64_t push_gen;
+     uint64_t ubo_any;
+     uint64_t ubo_prev1;
+     uint64_t ubo_prev2;
+@@ -315,6 +317,10 @@ static inline void rb_args_stage_bump_other(rb_args_stage_gens *g) {
+     g->other_gen = s;
+     g->ubo_size_gen++;
+ }
++static inline void rb_args_stage_bump_push(rb_args_stage_gens *g) {
++    uint64_t s = ++g->seq;
++    g->push_gen = s;
++}
+ static inline void rb_args_stage_bump_all_other(rb_args_stage_gens g[6]) {
+     for (int st = 0; st < 6; st++) rb_args_stage_bump_other(&g[st]);
+ }
+@@ -442,10 +448,11 @@ static inline rb_args_diff rb_args_stage_diff(const rb_args_stage_gens *g,
+             }
+         }
+     }
++    const int push_hit = (g->push_gen > seq && sh->has_push) ? 1 : 0;
+     return (rb_args_diff){
+         .ubo_dirty = (uint16_t)ubo_d,
+         .ssbo_dirty = (uint16_t)ssbo_d,
+-        .unchanged = (uint8_t)(!ubo_d && !ssbo_d && !tex_hit && !samp_hit),
++        .unchanged = (uint8_t)(!ubo_d && !ssbo_d && !tex_hit && !samp_hit && !push_hit),
+         .partial_ok = 1,
+         .tex_unchanged = (uint8_t)!tex_hit,
+         .samp_unchanged = (uint8_t)!samp_hit,
+diff --git a/graphics/nvn/gfx/nvn/rb_cover_proc.h b/graphics/nvn/gfx/nvn/rb_cover_proc.h
+index ec19023..1432d39 100644
+--- a/graphics/nvn/gfx/nvn/rb_cover_proc.h
++++ b/graphics/nvn/gfx/nvn/rb_cover_proc.h
+@@ -21,7 +21,9 @@ enum {
+     RB_PROC_FS_TRI_BL        = 1,  /* (-1,-1), ( 3,-1), (-1, 3) */
+     RB_PROC_FS_TRI_TL        = 2,  /* (-1, 1), ( 3, 1), (-1,-3) */
+     RB_PROC_FS_QUAD_STRIP    = 3,  /* (-1,-1), ( 1,-1), (-1, 1), ( 1, 1) */
+-    RB_PROC_FS_QUAD_TL_STRIP = 4   /* (-1, 1), ( 1, 1), (-1,-1), ( 1,-1) */
++    RB_PROC_FS_QUAD_TL_STRIP = 4,  /* (-1, 1), ( 1, 1), (-1,-1), ( 1,-1) */
++    RB_PROC_FS_QUAD_2TRI_CCW = 5,  /* 6-vertex TRIANGLES covering [-1,1]^2 with CCW winding */
++    RB_PROC_FS_QUAD_2TRI_CW  = 6   /* 6-vertex TRIANGLES covering [-1,1]^2 with CW winding */
+ };
+ 
+ enum {
+@@ -31,10 +33,11 @@ enum {
+     RB_CP_I1  = 3,
+     RB_CP_F2  = 4,
+     RB_CP_F4  = 5,
+-    RB_CP_B1  = 6
++    RB_CP_B1  = 6,
++    RB_CP_F3  = 7
+ };
+ 
+-/* 4-lane SoA value evaluating vid = {0, 1, 2, 3} simultaneously in a single parse pass. */
++/* 4-lane SoA value evaluating 4 vertex_ids simultaneously in a single parse pass. */
+ typedef struct {
+     uint8_t kind;
+     union {
+@@ -53,9 +56,9 @@ typedef struct {
+ typedef struct {
+     const char *name;
+     uint8_t len;
+-    uint8_t kind;     /* RB_CP_F2 or RB_CP_F4 */
+-    uint8_t count;    /* 3 or 4 */
+-    float elem[4][4]; /* [index 0..count-1][comp 0..dim-1] */
++    uint8_t kind;     /* RB_CP_F2, RB_CP_F3, or RB_CP_F4 */
++    uint8_t count;    /* 3, 4, or 6 */
++    float elem[6][4]; /* [index 0..count-1][comp 0..dim-1] */
+ } rb_cp_lut;
+ 
+ typedef struct {
+@@ -213,6 +216,8 @@ static inline void rb_cp_copy_val(rb_cp_val *dst, const rb_cp_val *src) {
+     dst->kind = k;
+     if (k == RB_CP_F4) {
+         memcpy(dst->f, src->f, 64);
++    } else if (k == RB_CP_F3) {
++        memcpy(dst->f, src->f, 48);
+     } else if (k == RB_CP_F2) {
+         memcpy(dst->f, src->f, 32);
+     } else {
+@@ -256,6 +261,35 @@ static __attribute__((noinline, unused)) int rb_cp_parse_call(rb_cp_parser *st,
+         out->kind = RB_CP_F2;
+         return 1;
+     }
++    if (ctor == 9) {
++        int k = 0;
++        for (int a = 0; a < nargs; a++) {
++            if (args[a].kind == RB_CP_F3) {
++                if (k + 3 > 3) return 0;
++                for (int c = 0; c < 3; c++)
++                    for (int l = 0; l < 4; l++) out->f[c][l] = args[a].f[c][l];
++                k += 3;
++            } else if (args[a].kind == RB_CP_F2) {
++                if (k + 2 > 3) return 0;
++                for (int l = 0; l < 4; l++) {
++                    out->f[k][l] = args[a].f[0][l];
++                    out->f[k + 1][l] = args[a].f[1][l];
++                }
++                k += 2;
++            } else {
++                if (k + 1 > 3 || !rb_cp_as_float4(&args[a], out->f[k])) return 0;
++                k++;
++            }
++        }
++        if (k == 1) {
++            for (int c = 1; c < 3; c++)
++                for (int l = 0; l < 4; l++) out->f[c][l] = out->f[0][l];
++        } else if (k != 3) {
++            return 0;
++        }
++        out->kind = RB_CP_F3;
++        return 1;
++    }
+     if (ctor == 5) {
+         int k = 0;
+         for (int a = 0; a < nargs; a++) {
+@@ -264,6 +298,11 @@ static __attribute__((noinline, unused)) int rb_cp_parse_call(rb_cp_parser *st,
+                 for (int c = 0; c < 4; c++)
+                     for (int l = 0; l < 4; l++) out->f[c][l] = args[a].f[c][l];
+                 k += 4;
++            } else if (args[a].kind == RB_CP_F3) {
++                if (k + 3 > 4) return 0;
++                for (int c = 0; c < 3; c++)
++                    for (int l = 0; l < 4; l++) out->f[k + c][l] = args[a].f[c][l];
++                k += 3;
+             } else if (args[a].kind == RB_CP_F2) {
+                 if (k + 2 > 4) return 0;
+                 for (int l = 0; l < 4; l++) {
+@@ -286,7 +325,8 @@ static __attribute__((noinline, unused)) int rb_cp_parse_call(rb_cp_parser *st,
+         return 1;
+     }
+     if (ctor == 6) {
+-        if (nargs != 3 || args[0].kind == RB_CP_F4 || args[1].kind == RB_CP_F4 || args[2].kind == RB_CP_F4)
++        if (nargs != 3 || args[0].kind == RB_CP_F4 || args[1].kind == RB_CP_F4 || args[2].kind == RB_CP_F4 ||
++            args[0].kind == RB_CP_F3 || args[1].kind == RB_CP_F3 || args[2].kind == RB_CP_F3)
+             return 0;
+         int is_v2 = (args[0].kind == RB_CP_F2 || args[1].kind == RB_CP_F2 || args[2].kind == RB_CP_F2);
+         float av[2][4], bv[2][4], cv[2][4];
+@@ -313,6 +353,43 @@ static __attribute__((noinline, unused)) int rb_cp_parse_call(rb_cp_parser *st,
+         }
+         return 1;
+     }
++    if (ctor == 10) {
++        /* clamp(x, lo, hi): supports scalar and float2/float3/float4 (with scalar bounds) */
++        if (nargs != 3) return 0;
++        int vec_kind = RB_CP_F1;
++        int cnt = 1;
++        for (int k = 0; k < 3; k++) {
++            if (args[k].kind == RB_CP_F4 || args[k].kind == RB_CP_F3 || args[k].kind == RB_CP_F2) {
++                if (vec_kind != RB_CP_F1 && vec_kind != args[k].kind) return 0;
++                vec_kind = args[k].kind;
++                cnt = (vec_kind == RB_CP_F4) ? 4 : (vec_kind == RB_CP_F3) ? 3 : 2;
++            }
++        }
++        float xv[4][4], lov[4][4], hiv[4][4];
++        for (int k = 0; k < 3; k++) {
++            float (*dst)[4] = (k == 0) ? xv : (k == 1) ? lov : hiv;
++            if (args[k].kind == vec_kind && cnt > 1) {
++                for (int c = 0; c < cnt; c++)
++                    for (int l = 0; l < 4; l++) {
++                        if (!isfinite(args[k].f[c][l])) return 0;
++                        dst[c][l] = args[k].f[c][l];
++                    }
++            } else {
++                if (!rb_cp_as_float4(&args[k], dst[0])) return 0;
++                for (int c = 1; c < cnt; c++)
++                    for (int l = 0; l < 4; l++) dst[c][l] = dst[0][l];
++            }
++        }
++        out->kind = (uint8_t)vec_kind;
++        for (int c = 0; c < cnt; c++) {
++            for (int l = 0; l < 4; l++) {
++                float x = xv[c][l], lo = lov[c][l], hi = hiv[c][l];
++                if (lo > hi) return 0;
++                out->f[c][l] = x < lo ? lo : (x > hi ? hi : x);
++            }
++        }
++        return 1;
++    }
+     if (ctor == 7) {
+         uint32_t cond[4];
+         if (nargs != 3 || !rb_cp_as_bool4(&args[2], cond)) return 0;
+@@ -323,7 +400,7 @@ static __attribute__((noinline, unused)) int rb_cp_parse_call(rb_cp_parser *st,
+         } else if (out->kind == RB_CP_I1) {
+             for (int l = 0; l < 4; l++) out->i[l] = cond[l] ? args[1].i[l] : args[0].i[l];
+         } else {
+-            int nc = (out->kind == RB_CP_F4) ? 4 : (out->kind == RB_CP_F2) ? 2 : 1;
++            int nc = (out->kind == RB_CP_F4) ? 4 : (out->kind == RB_CP_F3) ? 3 : (out->kind == RB_CP_F2) ? 2 : 1;
+             for (int c = 0; c < nc; c++)
+                 for (int l = 0; l < 4; l++) out->f[c][l] = cond[l] ? args[1].f[c][l] : args[0].f[c][l];
+         }
+@@ -405,7 +482,7 @@ static __attribute__((noinline, unused)) int rb_cp_parse_ternary(rb_cp_parser *s
+         } else if (v->kind == RB_CP_I1) {
+             for (int l = 0; l < 4; l++) v->i[l] = cond[l] ? tval.i[l] : fval.i[l];
+         } else {
+-            int nc = (v->kind == RB_CP_F4) ? 4 : (v->kind == RB_CP_F2) ? 2 : 1;
++            int nc = (v->kind == RB_CP_F4) ? 4 : (v->kind == RB_CP_F3) ? 3 : (v->kind == RB_CP_F2) ? 2 : 1;
+             for (int c = 0; c < nc; c++)
+                 for (int l = 0; l < 4; l++) v->f[c][l] = cond[l] ? tval.f[c][l] : fval.f[c][l];
+         }
+@@ -475,7 +552,7 @@ static __attribute__((noinline, unused)) int rb_cp_parse_lut_idx(rb_cp_parser *s
+         }
+     }
+     out->kind = lut->kind;
+-    const int nc = (lut->kind == RB_CP_F4) ? 4 : 2;
++    const int nc = (lut->kind == RB_CP_F4) ? 4 : (lut->kind == RB_CP_F3) ? 3 : 2;
+     for (int c = 0; c < nc; c++) {
+         for (int l = 0; l < 4; l++) out->f[c][l] = lut->elem[idx[l]][c];
+     }
+@@ -592,7 +669,7 @@ static __attribute__((noinline, unused)) int rb_cp_bin_arith(rb_cp_val *a, const
+         }
+     }
+     if (op == '%') return 0;
+-    if (a->kind == RB_CP_F4 || b->kind == RB_CP_F4) return 0;
++    if (a->kind == RB_CP_F4 || b->kind == RB_CP_F4 || a->kind == RB_CP_F3 || b->kind == RB_CP_F3) return 0;
+     int is_v2 = (a->kind == RB_CP_F2 || b->kind == RB_CP_F2);
+     float av[2][4], bv[2][4];
+     if (a->kind == RB_CP_F2) {
+@@ -626,7 +703,7 @@ static __attribute__((noinline, unused)) int rb_cp_bin_arith(rb_cp_val *a, const
+ 
+ static __attribute__((noinline, unused)) int rb_cp_cmp_vals(rb_cp_val *a, const rb_cp_val *b, int op) {
+     /* op: 1:<, 2:<=, 3:>, 4:>=, 5:==, 6:!= */
+-    if (a->kind == RB_CP_F2 || b->kind == RB_CP_F2 || a->kind == RB_CP_F4 || b->kind == RB_CP_F4)
++    if (a->kind == RB_CP_F2 || b->kind == RB_CP_F2 || a->kind == RB_CP_F3 || b->kind == RB_CP_F3 || a->kind == RB_CP_F4 || b->kind == RB_CP_F4)
+         return 0;
+     uint32_t res[4];
+     if (a->kind == RB_CP_B1 && b->kind == RB_CP_B1) {
+@@ -689,6 +766,10 @@ static inline int rb_cp_apply_unary(char op, rb_cp_val *v) {
+         for (int c = 0; c < 2; c++) for (int l = 0; l < 4; l++) v->f[c][l] = -v->f[c][l];
+         return 1;
+     }
++    if (v->kind == RB_CP_F3) {
++        for (int c = 0; c < 3; c++) for (int l = 0; l < 4; l++) v->f[c][l] = -v->f[c][l];
++        return 1;
++    }
+     if (v->kind == RB_CP_F4) {
+         for (int c = 0; c < 4; c++) for (int l = 0; l < 4; l++) v->f[c][l] = -v->f[c][l];
+         return 1;
+@@ -807,9 +888,11 @@ static inline int rb_cp_parse_primary(rb_cp_parser *st, rb_cp_val *v) {
+                 else if (len == 4 && !memcmp(s, "uint", 4)) ctor = 2;
+                 else if (len == 3 && !memcmp(s, "int", 3)) ctor = 3;
+                 else if (len == 6 && !memcmp(s, "float2", 6)) ctor = 4;
++                else if (len == 6 && !memcmp(s, "float3", 6)) ctor = 9;
+                 else if (len == 6 && !memcmp(s, "float4", 6)) ctor = 5;
+                 else if (len == 3 && !memcmp(s, "fma", 3)) ctor = 6;
+                 else if (len == 6 && !memcmp(s, "select", 6)) ctor = 7;
++                else if (len == 5 && !memcmp(s, "clamp", 5)) ctor = 10;
+                 else if (len == 4 && !memcmp(s, "bool", 4)) ctor = 8;
+                 if (ctor) {
+                     st->p++;
+@@ -845,8 +928,8 @@ static inline int rb_cp_parse_primary(rb_cp_parser *st, rb_cp_val *v) {
+     }
+     if (!ok) return 0;
+ 
+-    /* Optional vector swizzle (.x/.y/.z/.w/.xy) only when v is float2 or float4 */
+-    if (__builtin_expect(v->kind == RB_CP_F2 || v->kind == RB_CP_F4, 0)) {
++    /* Optional vector swizzle (.x/.y/.z/.w/.xy/.xyz) when v is float2/float3/float4 */
++    if (__builtin_expect(v->kind == RB_CP_F2 || v->kind == RB_CP_F3 || v->kind == RB_CP_F4, 0)) {
+         for (;;) {
+             rb_cp_ws(st);
+             if (st->p >= st->end || *st->p != '.') break;
+@@ -854,21 +937,27 @@ static inline int rb_cp_parse_primary(rb_cp_parser *st, rb_cp_val *v) {
+             const char *s = st->p;
+             while (st->p < st->end && rb_cp_is_alpha(*st->p)) st->p++;
+             size_t len = (size_t)(st->p - s);
+-            int dim = (v->kind == RB_CP_F2) ? 2 : (v->kind == RB_CP_F4) ? 4 : 0;
+-            if (!dim || (len != 1 && len != 2)) return 0;
+-            int idx0 = (s[0] == 'x') ? 0 : (s[0] == 'y') ? 1 : (s[0] == 'z') ? 2 : (s[0] == 'w') ? 3 : -1;
+-            if (idx0 < 0 || idx0 >= dim) return 0;
++            int dim = (v->kind == RB_CP_F2) ? 2 : (v->kind == RB_CP_F3) ? 3 : (v->kind == RB_CP_F4) ? 4 : 0;
++            if (!dim || (len < 1 || len > 3)) return 0;
++            int idx[3];
++            for (size_t k = 0; k < len; k++) {
++                idx[k] = (s[k] == 'x') ? 0 : (s[k] == 'y') ? 1 : (s[k] == 'z') ? 2 : (s[k] == 'w') ? 3 : -1;
++                if (idx[k] < 0 || idx[k] >= dim) return 0;
++            }
+             if (len == 1) {
+-                if (idx0 != 0) for (int l = 0; l < 4; l++) v->f[0][l] = v->f[idx0][l];
++                if (idx[0] != 0) for (int l = 0; l < 4; l++) v->f[0][l] = v->f[idx[0]][l];
+                 v->kind = RB_CP_F1;
+                 break;
+-            } else {
+-                int idx1 = (s[1] == 'x') ? 0 : (s[1] == 'y') ? 1 : (s[1] == 'z') ? 2 : (s[1] == 'w') ? 3 : -1;
+-                if (idx1 < 0 || idx1 >= dim) return 0;
++            } else if (len == 2) {
+                 float r0[4], r1[4];
+-                for (int l = 0; l < 4; l++) { r0[l] = v->f[idx0][l]; r1[l] = v->f[idx1][l]; }
++                for (int l = 0; l < 4; l++) { r0[l] = v->f[idx[0]][l]; r1[l] = v->f[idx[1]][l]; }
+                 for (int l = 0; l < 4; l++) { v->f[0][l] = r0[l]; v->f[1][l] = r1[l]; }
+                 v->kind = RB_CP_F2;
++            } else {
++                float r0[4], r1[4], r2[4];
++                for (int l = 0; l < 4; l++) { r0[l] = v->f[idx[0]][l]; r1[l] = v->f[idx[1]][l]; r2[l] = v->f[idx[2]][l]; }
++                for (int l = 0; l < 4; l++) { v->f[0][l] = r0[l]; v->f[1][l] = r1[l]; v->f[2][l] = r2[l]; }
++                v->kind = RB_CP_F3;
+             }
+         }
+     }
+@@ -1004,19 +1093,19 @@ static inline int rb_cp_is_pure_ident(const char *s, const char *end) {
+     return 1;
+ }
+ 
+-/* Single-pass 4-lane straight-line body evaluator for vid = {0, 1, 2, 3}. */
+-static inline int rb_cp_eval_body4(const char *body, const char *body_end,
+-                                   const char *vid_name, size_t vlen,
+-                                   const rb_cp_lut *luts, int nluts,
+-                                   int gp_count,
+-                                   float out_pos[4][4], int *lane3_ok) {
++/* Single-pass 4-lane straight-line body evaluator for 4 arbitrary vertex_ids. */
++static inline int rb_cp_eval_body4_vids(const char *body, const char *body_end,
++                                        const char *vid_name, size_t vlen,
++                                        const rb_cp_lut *luts, int nluts,
++                                        int gp_count, const uint32_t vid_init[4],
++                                        float out_pos[4][4], int *lane3_ok) {
+     rb_cp_var vars[24];
+     int nvars = 0;
+     if (vlen == 0 || vlen >= 32) return 0;
+     vars[0].name = vid_name;
+     vars[0].len = (uint8_t)vlen;
+     vars[0].val.kind = RB_CP_U1;
+-    for (uint32_t l = 0; l < 4; l++) vars[0].val.u[l] = l;
++    for (int l = 0; l < 4; l++) vars[0].val.u[l] = vid_init[l];
+     nvars = 1;
+ 
+     unsigned pos_mask = 0u;
+@@ -1141,6 +1230,7 @@ static inline int rb_cp_eval_body4(const char *body, const char *body_end,
+         }
+         int decl_kind = 0;
+         if ((size_t)(lhs_end - q) > 6 && !memcmp(q, "float4", 6) && rb_cp_is_ws(q[6])) { decl_kind = RB_CP_F4; q += 6; }
++        else if ((size_t)(lhs_end - q) > 6 && !memcmp(q, "float3", 6) && rb_cp_is_ws(q[6])) { decl_kind = RB_CP_F3; q += 6; }
+         else if ((size_t)(lhs_end - q) > 6 && !memcmp(q, "float2", 6) && rb_cp_is_ws(q[6])) { decl_kind = RB_CP_F2; q += 6; }
+         else if ((size_t)(lhs_end - q) > 5 && !memcmp(q, "float", 5) && rb_cp_is_ws(q[5])) { decl_kind = RB_CP_F1; q += 5; }
+         else if ((size_t)(lhs_end - q) > 4 && !memcmp(q, "uint", 4) && rb_cp_is_ws(q[4])) { decl_kind = RB_CP_U1; q += 4; }
+@@ -1174,6 +1264,15 @@ static inline int rb_cp_eval_body4(const char *body, const char *body_end,
+                     for (int l = 0; l < 4; l++) dst->f[1][l] = dst->f[0][l];
+                     dst->kind = RB_CP_F2;
+                 }
++            } else if (decl_kind == RB_CP_F3) {
++                if (v.kind == RB_CP_F3) {
++                    rb_cp_copy_val(dst, &v);
++                } else {
++                    if (!rb_cp_as_float4(&v, dst->f[0])) continue;
++                    for (int c = 1; c < 3; c++)
++                        for (int l = 0; l < 4; l++) dst->f[c][l] = dst->f[0][l];
++                    dst->kind = RB_CP_F3;
++                }
+             } else if (decl_kind == RB_CP_F4) {
+                 if (v.kind == RB_CP_F4) {
+                     rb_cp_copy_val(dst, &v);
+@@ -1455,8 +1554,8 @@ static inline int rb_cp_parse_luts(
+         while (q < preamble_end && rb_cp_is_ws(*q)) q++;
+         uint8_t kind = 0;
+         char ctor_digit = 0;
+-        if (preamble_end - q >= 7 && !memcmp(q, "float", 5) && (q[5] == '2' || q[5] == '4') && rb_cp_is_ws(q[6])) {
+-            kind = (q[5] == '4') ? RB_CP_F4 : RB_CP_F2;
++        if (preamble_end - q >= 7 && !memcmp(q, "float", 5) && (q[5] == '2' || q[5] == '3' || q[5] == '4') && rb_cp_is_ws(q[6])) {
++            kind = (q[5] == '4') ? RB_CP_F4 : (q[5] == '3') ? RB_CP_F3 : RB_CP_F2;
+             ctor_digit = q[5];
+             q += 6;
+         } else { p = hit + 1; continue; }
+@@ -1470,7 +1569,7 @@ static inline int rb_cp_parse_luts(
+         if (q >= preamble_end || *q != '[') { p = hit + 1; continue; }
+         q++;
+         while (q < preamble_end && rb_cp_is_ws(*q)) q++;
+-        if (q >= preamble_end || (*q != '3' && *q != '4')) { p = hit + 1; continue; }
++        if (q >= preamble_end || (*q != '3' && *q != '4' && *q != '6')) { p = hit + 1; continue; }
+         uint8_t count = (uint8_t)(*q++ - '0');
+         while (q < preamble_end && (*q == 'u' || *q == 'U' || rb_cp_is_ws(*q))) q++;
+         if (q >= preamble_end || *q != ']') { p = hit + 1; continue; }
+@@ -1487,7 +1586,7 @@ static inline int rb_cp_parse_luts(
+         dst->kind = kind;
+         dst->count = count;
+         int ok = 1;
+-        const int nc = (kind == RB_CP_F4) ? 4 : 2;
++        const int nc = (kind == RB_CP_F4) ? 4 : (kind == RB_CP_F3) ? 3 : 2;
+         for (int e = 0; e < count; e++) {
+             while (q < preamble_end && rb_cp_is_ws(*q)) q++;
+             if (preamble_end - q < 7 || memcmp(q, "float", 5) != 0 || q[5] != ctor_digit) { ok = 0; break; }
+@@ -1626,9 +1725,10 @@ static inline uint8_t rb_cover_proc_detect_msl(const char *msl) {
+     const char *body_end = p;
+ 
+     /* Concretely evaluate gl_Position for vid = {0, 1, 2, 3} simultaneously in one parse pass */
++    static const uint32_t vid03[4] = {0u, 1u, 2u, 3u};
+     float got[4][4];
+     int lane3_ok = 1;
+-    if (!rb_cp_eval_body4(body, body_end, id_start, vid_len, luts, nluts, gp_count, got, &lane3_ok))
++    if (!rb_cp_eval_body4_vids(body, body_end, id_start, vid_len, luts, nluts, gp_count, vid03, got, &lane3_ok))
+         return RB_PROC_NONE;
+ 
+     static const float tri_bl[3][4] = {
+@@ -1657,6 +1757,49 @@ static inline uint8_t rb_cover_proc_detect_msl(const char *msl) {
+     if (rb_cp_match_verts(got, tri_tl, 3)) return RB_PROC_FS_TRI_TL;
+     if (lane3_ok && rb_cp_match_verts(got, quad_bl, 4)) return RB_PROC_FS_QUAD_STRIP;
+     if (lane3_ok && rb_cp_match_verts(got, quad_tl, 4)) return RB_PROC_FS_QUAD_TL_STRIP;
++    if (lane3_ok) {
++        /* Check if vid = 0..5 forms two non-overlapping full-screen NDC corner triangles with consistent winding */
++        int corners_ok = 1;
++        for (int k = 0; k < 4; k++) {
++            if (fabsf(fabsf(got[k][0]) - 1.0f) > 1e-6f || fabsf(fabsf(got[k][1]) - 1.0f) > 1e-6f ||
++                !(got[k][2] >= 0.0f && got[k][2] <= 1.0f) || fabsf(got[k][3] - 1.0f) > 1e-6f) {
++                corners_ok = 0; break;
++            }
++        }
++        if (corners_ok) {
++            static const uint32_t vid45[4] = {4u, 5u, 0u, 1u};
++            float got2[4][4];
++            int lane5_ok = 1;
++            if (rb_cp_eval_body4_vids(body, body_end, id_start, vid_len, luts, nluts, gp_count, vid45, got2, &lane5_ok) && lane5_ok) {
++                float v6[6][4];
++                memcpy(v6, got, 4 * sizeof(v6[0]));
++                memcpy(&v6[4], got2, 2 * sizeof(v6[0]));
++                unsigned m0 = 0u, m1 = 0u;
++                for (int k = 0; k < 6; k++) {
++                    if (fabsf(fabsf(v6[k][0]) - 1.0f) > 1e-6f || fabsf(fabsf(v6[k][1]) - 1.0f) > 1e-6f ||
++                        !(v6[k][2] >= 0.0f && v6[k][2] <= 1.0f) || fabsf(v6[k][3] - 1.0f) > 1e-6f) {
++                        corners_ok = 0; break;
++                    }
++                    unsigned bit = 1u << ((v6[k][0] > 0.0f ? 1u : 0u) | (v6[k][1] > 0.0f ? 2u : 0u));
++                    if (k < 3) m0 |= bit; else m1 |= bit;
++                }
++                if (corners_ok && (m0 | m1) == 0xFu) {
++                    const unsigned shared = m0 & m1;
++                    /* Both tris must have 3 distinct corners and share a diagonal (BL+TR = 0x9 or BR+TL = 0x6) */
++                    if (__builtin_popcount(m0) == 3 && __builtin_popcount(m1) == 3 &&
++                        (shared == 0x9u || shared == 0x6u)) {
++                        const float c0 = (v6[1][0] - v6[0][0]) * (v6[2][1] - v6[0][1]) -
++                                         (v6[1][1] - v6[0][1]) * (v6[2][0] - v6[0][0]);
++                        const float c1 = (v6[4][0] - v6[3][0]) * (v6[5][1] - v6[3][1]) -
++                                         (v6[4][1] - v6[3][1]) * (v6[5][0] - v6[3][0]);
++                        if (fabsf(fabsf(c0) - 4.0f) <= 1e-5f && fabsf(fabsf(c1) - 4.0f) <= 1e-5f &&
++                            ((c0 > 0.0f && c1 > 0.0f) || (c0 < 0.0f && c1 < 0.0f)))
++                            return c0 > 0.0f ? RB_PROC_FS_QUAD_2TRI_CCW : RB_PROC_FS_QUAD_2TRI_CW;
++                    }
++                }
++            }
++        }
++    }
+     return RB_PROC_NONE;
+ }
+ 
+@@ -1664,7 +1807,7 @@ static inline int rb_cover_proc_covers_ex(int kind, int n, int prim, int cull, i
+                                           int has_vp, const float vp[4], int has_sc, const int sc[4],
+                                           long W, long H, int quad_allowed, int split_why, int *why_out) {
+     if (kind == RB_PROC_NONE || n < 3 || n > 6) return 0;
+-    float P[4][4];
++    float P[6][4];
+     int nv = 0;
+     if (kind == RB_PROC_FS_TRI_BL) {
+         if (n != 3) return 0;
+@@ -1704,6 +1847,30 @@ static inline int rb_cover_proc_covers_ex(int kind, int n, int prim, int cull, i
+         };
+         memcpy(P, quad, sizeof quad);
+         nv = 4;
++    } else if (kind == RB_PROC_FS_QUAD_2TRI_CCW) {
++        if (n != 6 || prim != NVN_COVER_TRIANGLES) return 0;
++        const float q6[6][4] = {
++            {-1.0f, -1.0f, 0.0f, 1.0f},
++            { 1.0f, -1.0f, 0.0f, 1.0f},
++            {-1.0f,  1.0f, 0.0f, 1.0f},
++            {-1.0f,  1.0f, 0.0f, 1.0f},
++            { 1.0f, -1.0f, 0.0f, 1.0f},
++            { 1.0f,  1.0f, 0.0f, 1.0f}
++        };
++        memcpy(P, q6, sizeof q6);
++        nv = 6;
++    } else if (kind == RB_PROC_FS_QUAD_2TRI_CW) {
++        if (n != 6 || prim != NVN_COVER_TRIANGLES) return 0;
++        const float q6[6][4] = {
++            {-1.0f,  1.0f, 0.0f, 1.0f},
++            { 1.0f, -1.0f, 0.0f, 1.0f},
++            {-1.0f, -1.0f, 0.0f, 1.0f},
++            { 1.0f,  1.0f, 0.0f, 1.0f},
++            { 1.0f, -1.0f, 0.0f, 1.0f},
++            {-1.0f,  1.0f, 0.0f, 1.0f}
++        };
++        memcpy(P, q6, sizeof q6);
++        nv = 6;
+     } else {
+         return 0;
+     }
