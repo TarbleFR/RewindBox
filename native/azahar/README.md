@@ -822,6 +822,18 @@ durcissement post-audit), journal complet dans [`docs/evidence/azahar-s10-autore
 - Portabilité syntaxique : 13/13 `.cpp` modifiés valides avec `clang++ -DIOS -fsyntax-only` et 13/13 avec `-DENABLE_FREECAM` ; `fastinterp.cpp` (`fastinterp_arm64.inc`) valide avec `aarch64-linux-gnu-g++ -fsyntax-only`.
 - Profilage CPU `callgrind` (12 images, normalisé par dessin) : `SetupFixedAttribs −35,5 %/−35,7 %`, `SyncDrawState −28,7 %/−28,8 %`, `ProcessCmdList −3,0 %/−1,2 %`, `FastInterp` sans régression (`ExecuteBlock_lambda −100 %`).
 
+Compilation iOS de la dixième série : run [47069427165](https://github.com/TarbleFR/RewindBox/actions/runs/47069427165)
+(commit `265b56de`, Xcode 26.3, 21m37s, job `source-cores`, `cores` ignoré), réussi ; artefact
+`LibretroCores-265b56dea1dfd29e908c97916a28d4d8775b330e` (id `15702381657`, 56 610 652 octets,
+`sha256:4b363897f7e818c560aa53b6f762c63a6de6b74795bebfd799073854802ca602`, vérifié contre l'API GitHub, expire le 17 décembre),
+épinglé dans `COLLECTIONS` (`.github/diagnostics/libretro_source_collections.py`). `azahar_libretro` :
+`06154ead9bc7a2d90fd1211544938afa7b9beab6ea3b4123df9e71e6f661f10b`, 17 203 368 octets (+16 440 par rapport à la série 9),
+Mach-O `arm64`, `platform=2` (iOS `14.0.0`), interface JIT 1 (`jitArenaBytes=134217728`), export `_rewindbox_libretro_jit_install`,
+chaînes attendues présentes, aucun import interdit (`_task_set_exception_ports`, `_mach_msg`), `sourcePatchSha256` `8447cf22…`.
+Comparée membre par membre à la collection `15657945204` (IPA 874, 247 fichiers) : seuls `azahar_libretro`, `identity.json` et
+`Libretro-Licenses/LIBRETRO_CORES.txt` diffèrent ; `desmume_libretro`, `mednafen_psx_hw_libretro`, `mednafen_psx_libretro` et
+les 241 autres fichiers (244 au total) sont identiques octet pour octet. `libretro_source_collections.verify` réussi.
+
 **Non vérifié.** Image, FPS natifs à ×8/×10, `gpu_ms`, `cpu_ms`, `vk_cpu_ms`, réduction réelle de `phys_footprint` au démarrage et après pics, chauffe/état thermique soutenu (1 à 30 min), gain sans-JIT `FastInterp` et désactivation œil droit sur jeux commerciaux sur iPhone 16 Pro Max (A18 Pro) — aucune IPA produite.
 
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
