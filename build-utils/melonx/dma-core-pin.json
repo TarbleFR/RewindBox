@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "39713cdd24375e8ea7c252197acb5c20b52bedf6",
-  "run": 47071174101,
-  "job": 144130685098,
+  "source": "50c8da7f9df65e1e709c40132bd1751531523b07",
+  "run": 47133900115,
+  "job": 144350662689,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 15702777871,
-  "name": "MeloNX-engine-39713cdd24375e8ea7c252197acb5c20b52bedf6",
-  "bytes": 102121932,
-  "sha256": "52eb37480e714bb69736bac9dd7e04e891e20318fee6510f7c55eb142449ec54",
-  "expiresAt": "2027-03-03T08:56:42Z",
+  "artifact": 15738412974,
+  "name": "MeloNX-engine-50c8da7f9df65e1e709c40132bd1751531523b07",
+  "bytes": 102195730,
+  "sha256": "e8367822c11e822b5f15ae093d3c729300d6b06192fef9d865840a4618b9348d",
+  "expiresAt": "2027-03-03T15:03:18Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "e1f8256a5af42272ababf618ad702df8ce8ee42e993ce41801c9d3effbc57334",
-      "bytes": 39688840
+      "sha256": "358d129d72b819628371a55de22066f1269665eb6d836ff5e375e917f268cd9a",
+      "bytes": 39721720
     },
     "iossimulator-arm64": {
-      "sha256": "d0355c228e7855fc9e82fb97191e41178de8977665ab0f6b30d25c474ed7ee65",
-      "bytes": 39999000
+      "sha256": "dbfd91fea1b36d08225ba0054a1898dea342d4d490d438042667110fb7d8a59c",
+      "bytes": 40048664
     }
   },
   "identities": {
-    "ios-arm64": "6293533241a482a1b2c3af2201dcafcc248382bc8f5edb084455d2e34f12c2fd",
-    "iossimulator-arm64": "57b84d824d3edc159bc6b02c46cab39648549f57ddc6d8de095aac065a367044"
+    "ios-arm64": "2b9fcffefb0578d2a6d7f913d21789f4e24a6dce8a592f7458ab182f2ee0c634",
+    "iossimulator-arm64": "e4254d9d878d4a1ffdd6ce718386cbd37aed93c448637d30b889db66bdbd7674"
   },
-  "contractSha256": "a7decfeb5b3ed3a0419eca9997077ee7380631f233a5ce8c84559b063b93ffd2",
-  "resultSha256": "b9bf1a6b5ede95e00e7f40815e6838465fbb172637cfb38704f16f4a8da46a8b",
-  "packagedFingerprint": "0a9e14548251f66c693a079d897f5f99ae874e4840cd847ed1ce85e0c464ec54",
+  "contractSha256": "16b3c447cb055ac44db3f33dbd09ef45c27b6147007453d9083951f8a6fb12e9",
+  "resultSha256": "15544e9fa3f359131bd8268a55e78ed958142733c138447b9383bc71a72be1fb",
+  "packagedFingerprint": "9ee7c371076a54e7805e0c496093b83cabad748819559cfa6617304192d39726",
   "replaces": {
-    "source": "ba94f4444db1ab909ea6c2b4b17cec1fd3d52056",
-    "run": 46959912105,
-    "artifact": 15648737204,
-    "packagedFingerprint": "e33a4839dda87cb456a29018d1860aeec16147112f1fdd2577e4b675f8dc7a25",
-    "reason": "MeloNX phase 16 on top of the phase 15 Core (ba94f444): P0 fix for the IPA 874 t=0s crash (restore ARM64 JIT RegisterAllocator X0-X17 call-spill and X19-X28/V8-V15 callee-save ABI) + 8 disjoint atomic FPS/RAM/Tracking/HLE/Vulkan adapters (adapt_jit_abi_and_codegen_p16, adapt_translator_cache_compact, adapt_tracking_volatile_fastpath, adapt_hle_audio_zero_alloc, adapt_bindless_paged_pressure, adapt_paged_bindless_arrays_vk, adapt_descriptors_and_pools_p16, adapt_renderpass_continuity_p16) + double fresh-context adversarial reviews (5 blocking, 6 major, 9 minor fixed in exp17b); authenticated build-smoke with two ARM64 simulator sessions only, not measured on iPhone."
+    "source": "39713cdd24375e8ea7c252197acb5c20b52bedf6",
+    "run": 47071174101,
+    "artifact": 15702777871,
+    "packagedFingerprint": "0a9e14548251f66c693a079d897f5f99ae874e4840cd847ed1ce85e0c464ec54",
+    "reason": "MeloNX phase 17 on top of the phase 16 Core (39713cdd2): 8 disjoint atomic FPS/RAM/Tracking/HLE/Vulkan/Audio/Fs adapters covering 36 files (adapt_paged_buffer_mirrors_p17, adapt_descriptors_and_arrays_p17, adapt_renderpass_key_and_vb_p17, adapt_fences_barriers_queries_p17, adapt_gpu_bindings_pools_p17, adapt_gpu_memory_shaders_p17, adapt_tracking_partition_p17, adapt_audio_dsp_hle_fs_p17) + double fresh-context adversarial reviews (4 blocking, 5 major, 10 minor fixed) + 12/12 adversarial unit tests (VK validation 0 errors); authenticated build-smoke with two ARM64 simulator sessions only, not measured on iPhone."
   }
 }
