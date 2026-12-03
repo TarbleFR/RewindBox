@@ -19,9 +19,7 @@ static NSString *const kEngineBriefHud = @"S2APerfHUD";   // S2Arm hud.m: the "F
 static NSString *const kPerformanceOverlay = @"RewindBoxS2ArmPerformanceOverlay";
 static NSString *const kGameLanguage = @"RewindBoxS2ArmGameLanguage";
 // Frame generation for every game (engine rb_fg.h): the engine reads S2A_RB_FI, never this key; the bridge sets it from this key at the game's start.
-// On unless stored as NO. It replaces the two keys below. Their stored values stay readable and valid, but no longer turn generation on or off:
-// their default was off and S2ArmSettingsGameCreateProfile copied it into every game profile, so a stored NO is mostly not a choice; the one device
-// session that had them on (Mario Kart World, IPA 859, adaptive) maps to on as well.
+// Off unless stored as YES (pre-IPA-873 gated rules when enabled). It replaces the two legacy keys below, which remain readable for compatibility.
 static NSString *const kFrameGeneration = @"RewindBoxS2ArmFrameGeneration";
 // The display rate frame generation presents on: "auto" (the engine picks 60 or 120 Hz), "60", "120" (engine S2A_RB_DISPLAY_RATE).
 static NSString *const kDisplayRate = @"RewindBoxS2ArmDisplayRate";
@@ -79,14 +77,14 @@ NSDictionary<NSString *, id> *S2ArmSettingsSnapshot(void) {
   // Widescreen is on unless it was stored as NO (S2Arm settings.m:137).
   id wide = [defaults objectForKey:kWidescreen];
   BOOL widescreen = wide == nil ? YES : [defaults boolForKey:kWidescreen];  // a BOOL, so Dart gets true / false
-  // Frame generation is on unless it was stored as NO; a BOOL as above (the conditional alone is an int)
-  BOOL frameGeneration = [defaults objectForKey:kFrameGeneration] == nil ? YES : [defaults boolForKey:kFrameGeneration];
+  // Frame generation is off by default unless it was stored as YES; a BOOL as above
+  BOOL frameGeneration = [defaults boolForKey:kFrameGeneration];
   return @{
     @"resolutionScale" : scale,
     @"antiAliasing" : StoredChoice(defaults, kAntiAliasing, @"None", S2ArmSettingsValues(@"antiAliasing")),
     @"scalingFilter" : StoredChoice(defaults, kScalingFilter, @"Bilinear", S2ArmSettingsValues(@"scalingFilter")),
     @"frameRateLimit" : StoredChoice(defaults, kFrameRateLimit, @"0", S2ArmSettingsValues(@"frameRateLimit")),
-    @"frameGeneration" : @(frameGeneration),   // on unless stored as NO
+    @"frameGeneration" : @(frameGeneration),   // off unless stored as YES
     @"displayRate" : StoredChoice(defaults, kDisplayRate, @"auto", S2ArmSettingsValues(@"displayRate")),
     @"frameInterpolation" : @([defaults boolForKey:kFrameInterpolation]),   // legacy: off unless stored as YES
     @"frameInterpolationAll" : @([defaults boolForKey:kFrameInterpolationAll]),   // off unless stored as YES
@@ -316,7 +314,7 @@ void S2ArmSettingsSetPerformanceOverlay(NSString *gid, BOOL on) {
 
 BOOL S2ArmSettingsFrameGeneration(NSString *gid) {
   id value = S2ArmSettingsForGame(gid)[@"frameGeneration"];
-  return [value isKindOfClass:NSNumber.class] ? [value boolValue] : YES;   // a profile made before this key exists: the global value, else on
+  return [value isKindOfClass:NSNumber.class] ? [value boolValue] : NO;   // a profile made before this key exists: the global value, else off
 }
 
 NSString *S2ArmSettingsDisplayRate(NSString *gid) {

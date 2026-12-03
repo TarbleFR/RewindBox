@@ -1,0 +1,160 @@
+From c9b7667e9489e0380737e75b6ce68d154935c853 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 09:33:12 +0000
+Subject: [PATCH 796/797] 0796: scene-load residency burst coalescing and 64KB
+ NVN pool cache alignment
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m             | 30 ++++++++++++++++++----
+ graphics/nvn/gfx/nvn/rb_guest_page_dedup.h |  7 ++---
+ graphics/nvn/gfx/nvn/rb_pool_cache.h       |  2 +-
+ graphics/nvn/gfx/nvn/rb_up_residency.h     | 22 ++++++++++++++++
+ 4 files changed, 52 insertions(+), 9 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 4dcfe17..cc6b17d 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -638,7 +638,9 @@ static NSHashTable *g_res_objects;
+ enum { RS_SITES = 16 }; static struct { int line; uint64_t n, bytes; } g_rs_site[RS_SITES]; static uint64_t g_rs_rm, g_rs_commits, g_rs_commit_ns;
+ // RewindBox (patch 0072): what the uncommitted changes are (under g_res_mu): additions, bytes removed and the frame + 1 the first removal came in; commits with additions / only
+ //   removals and removal-only commits put off since the last stats line; this thread's commit time, never reset (the cross-queue pieces' line takes its share, nvn_xqueue.inc)
++#include "rb_up_residency.h"
+ static int g_rb_res_add; static uint64_t g_rb_res_rm_bytes, g_rb_res_rm_frame, g_rb_res_c_add, g_rb_res_c_rm, g_rb_res_putoff; static _Thread_local uint64_t t_rb_res_ns;
++static uint64_t g_rb_res_burst_win_f, g_rb_res_burst_until; static uint32_t g_rb_res_burst_adds;   // RewindBox (0796, S2A_RB_RES_BURST): scene-load burst tracker (under g_res_mu)
+ #define res_add(r) res_add_at((r), __LINE__)
+ // 大贴图建立账（S2A_MEM_SPLIT=1，缺省关；11-05 时之笛第二十三版读档进场景：约 0.1 秒私有贴图 417 → 1708 MB，同期随包首传只有约 325 MB，要知道多出来的是哪些）：
+ //   进驻留集的私有贴图 ≥ 4 MB 各打一行（建它的源码行号定是哪条路：GPU 贴图 / 随包上传 / 升级 / 放宽 / 内部分辨率 / 临时图），带 Metal 侧尺寸、格式、级数、层数、用途与累计；
+@@ -678,6 +680,17 @@ static void res_add_at_body(id<MTLAllocation> r, int line) {
+     [g_res_objects addObject:r];
+     if (g_m3 && [r conformsToProtocol:@protocol(MTLBuffer)]) m3_buf_add((id<MTLBuffer>)r);
+     atomic_store_explicit(&g_res_dirty, 1, memory_order_release); g_rb_res_add = 1;   // RewindBox (patch 0072): an addition never waits (res_commit)
++    {
++        uint64_t rb_af = atomic_load_explicit(&g_cur_frame, memory_order_relaxed) + 1;
++        if (!g_rb_res_burst_win_f || rb_af < g_rb_res_burst_win_f || rb_af - g_rb_res_burst_win_f >= (uint64_t)RB_RES_BURST_WINDOW_F) {
++            g_rb_res_burst_win_f = rb_af;
++            g_rb_res_burst_adds = 1;
++        } else {
++            g_rb_res_burst_adds++;
++            if (g_rb_res_burst_adds >= (uint32_t)RB_RES_BURST_ADD_THRESH)
++                g_rb_res_burst_until = rb_af + (uint64_t)RB_RES_BURST_WINDOW_F;
++        }
++    }
+     pthread_mutex_unlock(&g_res_mu);
+ }
+ static int pool_pin_retire(void *r);   // a pool table names it (pool_ent_put): it stays resident until no entry does
+@@ -821,12 +834,15 @@ static int rb_mem_low(void);
+ static int rb_mem_low_fast(uint64_t f);
+ static int rb_cached_thermal(void);
+ static int rb_uma_soft_now(void);
+-#include "rb_up_residency.h"
+ static _Atomic int g_rb_up_res_dirty;
+ static _Atomic int g_rb_up_res_opt;
++static _Atomic int g_rb_res_burst_opt;
+ static int rb_up_res_on(void) {
+     return rb_opt_in_setting(&g_rb_up_res_opt, "S2A_RB_UP_RES_SET") && !g_m3 && g_rb_up_res != nil;
+ }
++static int rb_res_burst_on(void) {
++    return rb_pacing_setting(&g_rb_res_burst_opt, "S2A_RB_RES_BURST") && !g_m3;
++}
+ static void rb_up_res_add(id<MTLResource> r) {
+     if (!r || !g_rb_up_res) return;
+     pthread_mutex_lock(&g_rb_up_res_mu);
+@@ -875,9 +891,10 @@ static void rb_up_res_session_reset(void) {
+         @autoreleasepool { [g_rb_up_res commit]; }
+     }
+     atomic_store_explicit(&g_rb_up_res_dirty, 0, memory_order_release); atomic_store_explicit(&g_rb_up_res_opt, 0, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_res_burst_opt, 0, memory_order_relaxed);
+     pthread_mutex_unlock(&g_rb_up_res_mu);
+ }
+-static void res_commit_(int force) {   // RewindBox (patch 0072/0717/0729): force = removals too, whatever their age (session end)
++static void res_commit_(int force) {   // RewindBox (patch 0072/0717/0729/0796): force = removals too, whatever their age (session end)
+     // RewindBox: lock-free clean fast-path avoids g_res_mu + g_rb_up_res_mu lock/unlock on every steady-state FI & GPU commit
+     const int up_on = rb_up_res_on();
+     if (!force && !atomic_load_explicit(&g_res_dirty, memory_order_acquire) &&
+@@ -886,14 +903,17 @@ static void res_commit_(int force) {   // RewindBox (patch 0072/0717/0729): forc
+         pthread_mutex_lock(&g_res_mu);
+         // RewindBox (patch 0022): the commit in its own pool. It applies the removals of retired staging; on the submit thread, outside a local pool, what it
+         //   autoreleases stayed alive until the submission ended (IPA 741: ~1.3 GB of retired staging, see rb_up_pieces)
+-        // RewindBox (patch 0072 / 0420 / 0717): only removals, under cap, within frame window while memory is not low: defer to coalesce kernel residency commits
++        // RewindBox (patch 0072 / 0420 / 0717 / 0796): only removals, under cap, within frame window while memory is not low: defer to coalesce kernel residency commits
+         int dirty = atomic_load_explicit(&g_res_dirty, memory_order_relaxed);
+         uint64_t rb_cur_f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed) + 1;
+         uint64_t rb_age = (g_rb_res_rm_frame && rb_cur_f >= g_rb_res_rm_frame) ? (rb_cur_f - g_rb_res_rm_frame) : 999ull;
++        if (rb_cur_f + (uint64_t)RB_RES_BURST_WINDOW_F < g_rb_res_burst_until) g_rb_res_burst_until = 0;
++        int burst_active = (g_rb_res_burst_until != 0 && rb_cur_f <= g_rb_res_burst_until);
+         if (dirty && rb_res_once_on() && !force && !g_rb_res_add &&
+-            rb_res_commit_skip(up_on, 0, 0, rb_mem_low_fast(rb_cur_f - 1), g_rb_res_rm_bytes, rb_age)) g_rb_res_putoff++;
++            rb_res_burst_skip(rb_res_burst_on(), up_on, 0, 0, rb_mem_low_fast(rb_cur_f - 1), burst_active, g_rb_res_rm_bytes, rb_age)) g_rb_res_putoff++;
+         else if (dirty) { uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); @autoreleasepool { [g_res commit]; } atomic_store_explicit(&g_res_dirty, 0, memory_order_release); g_rs_commits++; uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; g_rs_commit_ns += dt;
+-            t_rb_res_ns += dt; if (g_rb_res_add) g_rb_res_c_add++; else g_rb_res_c_rm++; g_rb_res_add = 0; g_rb_res_rm_bytes = 0; g_rb_res_rm_frame = 0; }   // RewindBox (patch 0072)
++            t_rb_res_ns += dt; if (g_rb_res_add) g_rb_res_c_add++; else g_rb_res_c_rm++; g_rb_res_add = 0; g_rb_res_rm_bytes = 0; g_rb_res_rm_frame = 0;
++            if (force) { g_rb_res_burst_win_f = 0; g_rb_res_burst_adds = 0; g_rb_res_burst_until = 0; } }   // RewindBox (patch 0072/0796)
+         pthread_mutex_unlock(&g_res_mu);
+     }
+     if (up_on) rb_up_res_commit_if_empty();
+diff --git a/graphics/nvn/gfx/nvn/rb_guest_page_dedup.h b/graphics/nvn/gfx/nvn/rb_guest_page_dedup.h
+index 5c26356..dba925f 100644
+--- a/graphics/nvn/gfx/nvn/rb_guest_page_dedup.h
++++ b/graphics/nvn/gfx/nvn/rb_guest_page_dedup.h
+@@ -79,13 +79,14 @@ static inline int rb_gpage_atomic_seen(const rb_gpage_atomic_bloom *b, uint64_t
+     unsigned b1, b2;
+     rb_gpage_bloom_hashes(page_addr, &b1, &b2);
+     const uint64_t m1 = UINT64_C(1) << (b1 & 63u);
+-    const uint64_t m2 = UINT64_C(1) << (b2 & 63u);
+     const uint64_t w1 = atomic_load_explicit(&b->words[b1 >> 6], memory_order_relaxed);
++    if (__builtin_expect((w1 & m1) == 0, 0)) return 0;
++    const uint64_t m2 = UINT64_C(1) << (b2 & 63u);
+     const uint64_t w2 = atomic_load_explicit(&b->words[b2 >> 6], memory_order_relaxed);
+-    const int hit = ((w1 & m1) != 0) & ((w2 & m2) != 0);
++    if (__builtin_expect((w2 & m2) == 0, 0)) return 0;
+     atomic_thread_fence(memory_order_acquire);
+     if (__builtin_expect(atomic_load_explicit(&b->seq, memory_order_relaxed) != s1, 0)) return 0;
+-    return hit;
++    return 1;
+ }
+ 
+ static inline void rb_gpage_atomic_mark(rb_gpage_atomic_bloom *b, uint64_t page_addr) {
+diff --git a/graphics/nvn/gfx/nvn/rb_pool_cache.h b/graphics/nvn/gfx/nvn/rb_pool_cache.h
+index d375680..19710fe 100644
+--- a/graphics/nvn/gfx/nvn/rb_pool_cache.h
++++ b/graphics/nvn/gfx/nvn/rb_pool_cache.h
+@@ -10,7 +10,7 @@
+ #include <string.h>
+ 
+ enum {
+-    RB_PC_CHUNK_SHIFT = 18,              /* 256 KB chunk granularity (4x wider than 64 KB; still 3x smaller TLS than legacy 49 KB t_pc) */
++    RB_PC_CHUNK_SHIFT = 16,              /* 64 KB chunk granularity matching NVN 64 KB pool alignment (eliminates 4-way L1 thrashing) */
+     RB_PC_TAB_BITS    = 8,
+     RB_PC_TAB_N       = 1u << RB_PC_TAB_BITS,
+     RB_PC_RING_N      = 32
+diff --git a/graphics/nvn/gfx/nvn/rb_up_residency.h b/graphics/nvn/gfx/nvn/rb_up_residency.h
+index d31027e..4a20d2d 100644
+--- a/graphics/nvn/gfx/nvn/rb_up_residency.h
++++ b/graphics/nvn/gfx/nvn/rb_up_residency.h
+@@ -31,3 +31,25 @@ static inline int rb_res_commit_skip(int enabled, int force, int has_add, int me
+     const uint64_t age = 4ull;
+     return (rm_bytes < cap && frame_age < age) ? 1 : 0;
+ }
++
++// RewindBox (0796, S2A_RB_RES_BURST): scene-load residency burst removal-only coalescing.
++//   NEVER defers additions (has_add != 0), forced/idle flushes (force != 0), or low-memory
++//   reclaim (mem_low != 0). When memory headroom is healthy (tier 0) and only removals are
++//   pending, enlarges the coalescing window (32 MiB / 12 frames steady-state; 64 MiB / 24
++//   frames during an active texture-load burst) so removals ride along with the next addition
++//   commit instead of triggering separate synchronous kernel [g_res commit] stalls.
++//   S2A_RB_RES_BURST=0 restores exact rb_res_commit_skip (16 MiB / 4 frames).
++#define RB_RES_BURST_COALESCE 1
++enum {
++    RB_RES_BURST_ADD_THRESH = 4,
++    RB_RES_BURST_WINDOW_F   = 16
++};
++static inline int rb_res_burst_skip(int burst_on, int up_on, int force, int has_add,
++                                    int mem_low, int burst_active,
++                                    uint64_t rm_bytes, uint64_t frame_age) {
++    if (force || has_add || mem_low) return 0;   // hard Metal 4 safety invariant
++    if (!burst_on) return rb_res_commit_skip(up_on, force, has_add, mem_low, rm_bytes, frame_age);
++    const uint64_t cap = burst_active ? (64ull << 20) : (32ull << 20);
++    const uint64_t age = burst_active ? 24ull : 12ull;
++    return (rm_bytes < cap && frame_age < age) ? 1 : 0;
++}

@@ -74,17 +74,17 @@ void main() {
     expect(find.byKey(const ValueKey('s2arm-game-reset')), findsOneWidget);
     expect(locked(tester), isFalse);
 
-    // Frame generation is on by default: the game's profile turns it off
-    tester.widget<SwitchListTile>(find.byKey(frameGeneration)).onChanged!(false);
+    // Frame generation is off by default: the game's profile turns it on
+    tester.widget<SwitchListTile>(find.byKey(frameGeneration)).onChanged!(true);
     await tester.pumpAndSettle();
-    expect(stored.frameGeneration, isFalse);
+    expect(stored.frameGeneration, isTrue);
     expect(stored.resolutionScale, '0.75', reason: 'the other values stay those the profile was made from');
-    expect(tester.widget<SwitchListTile>(find.byKey(frameGeneration)).value, isFalse);
+    expect(tester.widget<SwitchListTile>(find.byKey(frameGeneration)).value, isTrue);
 
     await tester.tap(find.byKey(const ValueKey('s2arm-game-reset')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('s2arm-game-customize')), findsOneWidget);
-    expect(tester.widget<SwitchListTile>(find.byKey(frameGeneration)).value, isTrue, reason: 'the global value again');
+    expect(tester.widget<SwitchListTile>(find.byKey(frameGeneration)).value, isFalse, reason: 'the global value again');
     expect(locked(tester), isTrue);
     expect(calls, ['load $gid', 'customize $gid', 'save $gid', 'reset $gid']);
   });
@@ -104,9 +104,9 @@ void main() {
     expect(find.byKey(const ValueKey('s2arm-global-scope')), findsOneWidget);
     expect(find.text(Switch2SettingsLocale.forLocale(en, 'globalScope')), findsOneWidget);
     expect(locked(tester), isFalse);
-    tester.widget<SwitchListTile>(find.byKey(frameGeneration)).onChanged!(false);
+    tester.widget<SwitchListTile>(find.byKey(frameGeneration)).onChanged!(true);
     await tester.pumpAndSettle();
-    expect(saved?.frameGeneration, isFalse);
+    expect(saved?.frameGeneration, isTrue);
     expect(saved?.resolutionScale, '0.75');
     // The display rate: Automatic by default, 60 Hz or 120 Hz
     expect(tester.widget<DropdownButton<String>>(find.byKey(const ValueKey('s2arm-setting-display-rate'))).value, 'auto');
