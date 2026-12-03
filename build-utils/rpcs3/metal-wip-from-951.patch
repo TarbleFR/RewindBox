@@ -1,0 +1,3154 @@
+diff --git a/rpcs3/Emu/Cell/Modules/cellAudio.cpp b/rpcs3/Emu/Cell/Modules/cellAudio.cpp
+index 820b917..c2aa2c8 100644
+--- a/rpcs3/Emu/Cell/Modules/cellAudio.cpp
++++ b/rpcs3/Emu/Cell/Modules/cellAudio.cpp
+@@ -172,9 +172,10 @@ audio_ringbuffer::audio_ringbuffer(cell_audio_config& _cfg)
+ 	const u32 capacity_frames = static_cast<u32>(cb_ringbuf.get_total_size() / (cfg.backend_ch_cnt * cfg.audio_sample_size));
+ 	const u32 target_frames = static_cast<u32>(cfg.desired_buffer_duration * cfg.audio_sampling_rate / 1'000'000);
+ 	m_refill.configure(cfg.audio_sampling_rate, target_frames, capacity_frames, cfg.buffering_enabled);
++	m_smoother.reset(cfg.audio_sampling_rate, cfg.audio_channels);
+ 	cellAudio.notice("Apple mobile audio recovery: buffer=%llu us capacity=%u frames refill=%u frames fade=3 ms wait_limit=100 ms cooldown=250 ms timeout_rearm=1 s healthy output",
+ 		cfg.desired_buffer_duration, capacity_frames, std::min(target_frames, capacity_frames));
+-	cellAudio.notice("Apple mobile audio producer: measured PCM tempo with bounded slew; missing buffers excluded from stretching; original guest timeouts; no accelerated empty-buffer heartbeat");
++	cellAudio.notice("Apple mobile audio producer: measured PCM tempo with bounded slew; missing buffers excluded from stretching; original guest timeouts; no accelerated empty-buffer heartbeat; 2 ms transition smoothing");
+ #endif
+ 	backend->SetWriteCallback(std::bind(&audio_ringbuffer::backend_write_callback, this, std::placeholders::_1, std::placeholders::_2));
+ 	backend->SetStateCallback(std::bind(&audio_ringbuffer::backend_state_callback, this, std::placeholders::_1));
+@@ -301,6 +302,20 @@ void audio_ringbuffer::enqueue(bool enqueue_silence, bool force)
+ 	}
+ 	else
+ 	{
++#ifdef RPCS3_IOS
++		if (enqueue_silence)
++		{
++			if (m_smoother.is_active())
++			{
++				buf = m_smooth_silence_buf.data();
++				m_smoother.process_block(buf, AUDIO_BUFFER_SAMPLES, true);
++			}
++		}
++		else
++		{
++			m_smoother.process_block(buf, AUDIO_BUFFER_SAMPLES, false);
++		}
++#endif
+ 		// Since time stretching step is skipped, we can commit to buffer directly
+ 		commit_data(buf, AUDIO_BUFFER_SAMPLES);
+ 	}
+@@ -369,7 +384,8 @@ void audio_ringbuffer::update_tempo(u64 timestamp, u64 queued_us, bool active_po
+ 		m_tempo.reset();
+ 	}
+ 	diagnostics.input_rate_ppm = static_cast<u64>(m_tempo.input_rate() * 1'000'000);
+-	if (std::abs(requested - frequency_ratio) > 0.001f)
++	if (std::abs(requested - frequency_ratio) > 0.001f ||
++		(requested == RESAMPLER_MAX_FREQ_VAL && frequency_ratio != RESAMPLER_MAX_FREQ_VAL))
+ 	{
+ 		set_frequency_ratio(requested);
+ 		++diagnostics.tempo_updates;
+@@ -415,6 +431,7 @@ void audio_ringbuffer::flush()
+ 	// Let the callback reset its own state, even if the device fails to stop.
+ 	m_refill_reset_requested.store(true, std::memory_order_relaxed);
+ 	m_tempo.reset();
++	m_smoother.reset(cfg.audio_sampling_rate, cfg.audio_channels);
+ 	if (playing) log_diagnostics(get_timestamp(), true);
+ #endif
+ 	cb_ringbuf.writer_flush();
+@@ -981,11 +998,12 @@ void cell_audio_thread::operator()()
+ 			}
+ 
+ #ifdef RPCS3_IOS
+-			if (cfg.time_stretching_enabled && active_ports && untouched == active_ports && !g_cfg.audio.disable_sampling_skip)
++			if (active_ports && untouched == active_ports && !g_cfg.audio.disable_sampling_skip)
+ 			{
+ 				// Missing PCM must not drive the empty-queue feedback to advance
+-				// guest read indices twice as fast. Keep the normal heartbeat and
+-				// the original bounded waits; tempo never extends guest timeouts.
++				// guest read indices twice as fast, regardless of whether time
++				// stretching is enabled. Keep the normal heartbeat and original
++				// bounded waits; tempo never extends guest timeouts.
+ 				m_dynamic_period = std::max<u64>(m_dynamic_period, cfg.audio_block_period);
+ 			}
+ 			ringbuffer->diagnostics.target_us = static_cast<u64>(desired_duration_adjusted);
+diff --git a/rpcs3/Emu/Cell/Modules/cellAudio.h b/rpcs3/Emu/Cell/Modules/cellAudio.h
+index 5a8d88e..1ef52fd 100644
+--- a/rpcs3/Emu/Cell/Modules/cellAudio.h
++++ b/rpcs3/Emu/Cell/Modules/cellAudio.h
+@@ -11,6 +11,7 @@
+ 
+ #ifdef RPCS3_IOS
+ #include "ios/IOSAudioDiagnostics.h"
++#include "ios/IOSAudioSmooth.h"
+ #include "ios/IOSAudioTempo.h"
+ #endif
+ 
+@@ -304,6 +305,8 @@ private:
+ #ifdef RPCS3_IOS
+ 	rpcs3::ios::audio_detail::refill_controller m_refill;
+ 	rpcs3::ios::audio_detail::tempo_controller m_tempo;
++	rpcs3::ios::audio_detail::block_smoother m_smoother;
++	std::array<float, u32{AUDIO_MAX_CHANNELS_COUNT} * u32{AUDIO_BUFFER_SAMPLES}> m_smooth_silence_buf{};
+ 	std::atomic_bool m_refill_reset_requested = false;
+ 	u64 m_next_diagnostics_us = 0;
+ #endif
+diff --git a/rpcs3/Emu/Memory/vm.cpp b/rpcs3/Emu/Memory/vm.cpp
+index 459ed9c..8aa208f 100644
+--- a/rpcs3/Emu/Memory/vm.cpp
++++ b/rpcs3/Emu/Memory/vm.cpp
+@@ -770,45 +770,46 @@ namespace vm
+ 				}
+ 			}
+ 
+-			u64 addr1 = addr;
+-
+-			if (u64 is_shared = g_shmem[addr >> 16]) [[unlikely]]
++			if (u64 to_clear = get_range_lock_bits(false); to_clear) [[unlikely]]
+ 			{
+-				// Reservation address in shareable memory range
+-				addr1 = static_cast<u16>(addr) | is_shared;
+-			}
++				u64 addr1 = addr;
+ 
+-			utils::prefetch_read(g_range_lock_set + 0);
+-			utils::prefetch_read(g_range_lock_set + 2);
+-			utils::prefetch_read(g_range_lock_set + 4);
++				if (u64 is_shared = g_shmem[addr >> 16]) [[unlikely]]
++				{
++					// Reservation address in shareable memory range
++					addr1 = static_cast<u16>(addr) | is_shared;
++				}
+ 
+-			u64 to_clear = get_range_lock_bits(false);
++				utils::prefetch_read(g_range_lock_set + 0);
++				utils::prefetch_read(g_range_lock_set + 2);
++				utils::prefetch_read(g_range_lock_set + 4);
+ 
+-			u64 point = addr1 / 128;
++				const u64 point = addr1 / 128;
+ 
+-			for (u64 wait_iteration = 0;; wait_iteration++)
+-			{
+-				to_clear = for_all_range_locks(to_clear & ~get_range_lock_bits(true), [&](u64 addr2, u32 size2)
++				for (u64 wait_iteration = 0;; wait_iteration++)
+ 				{
+-					constexpr u32 range_size_loc = vm::range_pos - 32;
+-
+-					if ((size2 >> range_size_loc) == (vm::range_readable >> vm::range_pos))
++					to_clear = for_all_range_locks(to_clear & ~get_range_lock_bits(true), [&](u64 addr2, u32 size2)
+ 					{
+-						return 0;
+-					}
++						constexpr u32 range_size_loc = vm::range_pos - 32;
++
++						if ((size2 >> range_size_loc) == (vm::range_readable >> vm::range_pos))
++						{
++							return 0;
++						}
+ 
+-					return reservation_range_overlaps(point, static_cast<u32>(addr2), size2, [](u64 page)
++						return reservation_range_overlaps(point, static_cast<u32>(addr2), size2, [](u64 page)
++						{
++							return +g_shmem[page];
++						}) ? 1 : 0;
++					});
++
++					if (!to_clear) [[likely]]
+ 					{
+-						return +g_shmem[page];
+-					}) ? 1 : 0;
+-				});
++						break;
++					}
+ 
+-				if (!to_clear) [[likely]]
+-				{
+-					break;
++					reservation_lock_wait(wait_iteration);
+ 				}
+-
+-				reservation_lock_wait(wait_iteration);
+ 			}
+ #ifdef RPCS3_IOS
+ 			const u64 phase_ranges_end = is_spu_putllc ? utils::get_tsc() : 0;
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache.h b/rpcs3/Emu/RSX/Common/texture_cache.h
+index 7d2f2f8..134a17d 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache.h
++++ b/rpcs3/Emu/RSX/Common/texture_cache.h
+@@ -4010,6 +4010,16 @@ namespace rsx
+ 
+ 			// Everything the exact lookup reads from the texture unit, and the address it resolves to now.
+ 			const memo::key key{ rsx::get_address(tex.offset(), tex.location()), tex.lookup_words(), memo_flags };
++			static_assert(
++				memo::is_compressed_gcm_format(CELL_GCM_TEXTURE_COMPRESSED_DXT1) &&
++				memo::is_compressed_gcm_format(CELL_GCM_TEXTURE_COMPRESSED_DXT23) &&
++				memo::is_compressed_gcm_format(CELL_GCM_TEXTURE_COMPRESSED_DXT45) &&
++				memo::is_compressed_gcm_format(CELL_GCM_TEXTURE_COMPRESSED_B8R8_G8R8) &&
++				memo::is_compressed_gcm_format(CELL_GCM_TEXTURE_COMPRESSED_R8B8_R8G8) &&
++				memo::is_compressed_gcm_format(CELL_GCM_TEXTURE_COMPRESSED_HILO8) &&
++				memo::is_compressed_gcm_format(CELL_GCM_TEXTURE_COMPRESSED_HILO_S8) &&
++				!memo::is_compressed_gcm_format(CELL_GCM_TEXTURE_A8R8G8B8) &&
++				!memo::is_compressed_gcm_format(CELL_GCM_TEXTURE_DEPTH24_D8));
+ 			const bool compressed = helpers::is_compressed_gcm_format(tex.format() & ~(CELL_GCM_TEXTURE_LN | CELL_GCM_TEXTURE_UN));
+ 			// The only surface store input of an exact local lookup (fast_texture_search); address 0 is never memoized.
+ 			const bool bound = !compressed && (!key.address || m_rtts.address_is_bound(key.address));
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache_utils.h b/rpcs3/Emu/RSX/Common/texture_cache_utils.h
+index b04e251..ce1abb3 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache_utils.h
++++ b/rpcs3/Emu/RSX/Common/texture_cache_utils.h
+@@ -1280,7 +1280,10 @@ namespace rsx
+ 		// these fields calls it before or while it writes, under the cache lock its caller holds.
+ 		void ios_memo_changed() const noexcept
+ 		{
+-			rpcs3::ios::texture_lookup_memo::section_changed(context == rsx::texture_upload_context::framebuffer_storage);
++			const bool fb_uncompressed =
++				context == rsx::texture_upload_context::framebuffer_storage &&
++				!rpcs3::ios::texture_lookup_memo::is_compressed_gcm_format(gcm_format);
++			rpcs3::ios::texture_lookup_memo::section_changed(fb_uncompressed);
+ 		}
+ #endif
+ 
+@@ -1442,13 +1445,16 @@ namespace rsx
+ 
+ 		void set_dirty(bool new_dirty)
+ 		{
+-#ifdef RPCS3_IOS
+-			ios_memo_changed(); // REWINDBOX_TEXTURE_LOOKUP_MEMO_660
+-#endif
+ 			if (new_dirty == false && !is_locked() && context == texture_upload_context::shader_read)
+ 				return;
+ 
+-			dirty = new_dirty;
++			if (dirty != new_dirty)
++			{
++#ifdef RPCS3_IOS
++				ios_memo_changed(); // REWINDBOX_TEXTURE_LOOKUP_MEMO_660
++#endif
++				dirty = new_dirty;
++			}
+ 
+ 			AUDIT(dirty || exists());
+ 
+@@ -1499,11 +1505,11 @@ namespace rsx
+ 
+ 		void invalidate_range()
+ 		{
++			if (!valid_range())
++				return;
+ #ifdef RPCS3_IOS
+ 			ios_memo_changed(); // REWINDBOX_TEXTURE_LOOKUP_MEMO_660: the block's address index changes
+ #endif
+-			if (!valid_range())
+-				return;
+ 
+ 			// Reset texture_cache m_flush_always_cache
+ 			if (readback_behaviour == memory_read_flags::flush_always)
+@@ -2064,8 +2070,9 @@ namespace rsx
+ 
+ 		void set_view_flags(rsx::component_order flags)
+ 		{
++			if (view_flags == flags) return;
+ #ifdef RPCS3_IOS
+-			ios_memo_changed(); // REWINDBOX_TEXTURE_LOOKUP_MEMO_660: every call, changed or not
++			ios_memo_changed(); // REWINDBOX_TEXTURE_LOOKUP_MEMO_660
+ #endif
+ 			view_flags = flags;
+ 		}
+@@ -2073,6 +2080,7 @@ namespace rsx
+ 		void set_context(rsx::texture_upload_context upload_context)
+ 		{
+ 			AUDIT(!exists() || !is_locked() || context == upload_context);
++			if (context == upload_context) return;
+ #ifdef RPCS3_IOS
+ 			// REWINDBOX_TEXTURE_LOOKUP_MEMO_660: a section leaving or joining framebuffer storage changes
+ 			// the candidates of an uncompressed lookup; decided from the old and the new context.
+@@ -2084,6 +2092,7 @@ namespace rsx
+ 
+ 		void set_image_type(rsx::texture_dimension_extended type)
+ 		{
++			if (image_type == type) return;
+ #ifdef RPCS3_IOS
+ 			ios_memo_changed(); // REWINDBOX_TEXTURE_LOOKUP_MEMO_660
+ #endif
+@@ -2092,14 +2101,20 @@ namespace rsx
+ 
+ 		void set_gcm_format(u32 format)
+ 		{
++			if (gcm_format == format) return;
+ #ifdef RPCS3_IOS
+-			ios_memo_changed(); // REWINDBOX_TEXTURE_LOOKUP_MEMO_660
++			const bool fb_uncompressed =
++				context == rsx::texture_upload_context::framebuffer_storage &&
++				!rpcs3::ios::texture_lookup_memo::is_compressed_gcm_format(gcm_format) &&
++				!rpcs3::ios::texture_lookup_memo::is_compressed_gcm_format(format);
++			rpcs3::ios::texture_lookup_memo::section_changed(fb_uncompressed); // REWINDBOX_TEXTURE_LOOKUP_MEMO_660
+ #endif
+ 			gcm_format = format;
+ 		}
+ 
+ 		void set_swizzled(bool is_swizzled)
+ 		{
++			if (swizzled == is_swizzled) return;
+ #ifdef RPCS3_IOS
+ 			ios_memo_changed(); // REWINDBOX_TEXTURE_LOOKUP_MEMO_660
+ #endif
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+index 1c2d98c..33602f7 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+@@ -51,8 +51,13 @@ namespace mtl
+ 	void cached_texture_section::create(u16 w, u16 h, u16 depth_, u16 mipmaps_, mtl::image* image, u32 rsx_pitch_, bool managed, u32 gcm_format_, bool pack_swap_bytes)
+ 	{
+ #ifdef RPCS3_IOS
+-		// REWINDBOX_TEXTURE_LOOKUP_MEMO_660: image, dimensions, pitch, format and swizzle are written directly below.
+-		ios_memo_changed();
++		// REWINDBOX_TEXTURE_LOOKUP_MEMO_660 / REWINDBOX_TEXMEMO_FB_UNCOMPRESSED_952:
++		// image, dimensions, pitch, format and swizzle are written directly below.
++		const bool fb_uncompressed =
++			context == rsx::texture_upload_context::framebuffer_storage &&
++			!rpcs3::ios::texture_lookup_memo::is_compressed_gcm_format(this->gcm_format) &&
++			!rpcs3::ios::texture_lookup_memo::is_compressed_gcm_format(gcm_format_);
++		rpcs3::ios::texture_lookup_memo::section_changed(fb_uncompressed);
+ #endif
+ 		ensure(!exists() || !is_managed() || vram_texture == image);
+ 
+@@ -186,6 +191,7 @@ namespace mtl
+ 	void cached_texture_section::set_rsx_pitch(u32 pitch)
+ 	{
+ 		ensure(!is_locked());
++		if (rsx_pitch == pitch) return;
+ #ifdef RPCS3_IOS
+ 		ios_memo_changed(); // REWINDBOX_TEXTURE_LOOKUP_MEMO_660: read by pitch_compatible()
+ #endif
+diff --git a/rpcs3/Emu/RSX/VK/VKTextureCache.h b/rpcs3/Emu/RSX/VK/VKTextureCache.h
+index bea9b86..bf9857c 100644
+--- a/rpcs3/Emu/RSX/VK/VKTextureCache.h
++++ b/rpcs3/Emu/RSX/VK/VKTextureCache.h
+@@ -50,9 +50,14 @@ namespace vk
+ 		void create(u16 w, u16 h, u16 depth, u16 mipmaps, vk::image* image, u32 rsx_pitch, bool managed, u32 gcm_format, bool pack_swap_bytes = false)
+ 		{
+ #ifdef RPCS3_IOS
+-			// REWINDBOX_TEXTURE_LOOKUP_MEMO_660: image, dimensions, pitch, format and swizzle are written
+-			// directly below; on_section_resources_created() can return early for a re-created section.
+-			ios_memo_changed();
++			// REWINDBOX_TEXTURE_LOOKUP_MEMO_660 / REWINDBOX_TEXMEMO_FB_UNCOMPRESSED_952:
++			// image, dimensions, pitch, format and swizzle are written directly below;
++			// bump local_generation if either old or new format is compressed.
++			const bool fb_uncompressed =
++				context == rsx::texture_upload_context::framebuffer_storage &&
++				!rpcs3::ios::texture_lookup_memo::is_compressed_gcm_format(this->gcm_format) &&
++				!rpcs3::ios::texture_lookup_memo::is_compressed_gcm_format(gcm_format);
++			rpcs3::ios::texture_lookup_memo::section_changed(fb_uncompressed);
+ #endif
+ 			auto new_texture = static_cast<vk::viewable_image*>(image);
+ 			ensure(!exists() || !is_managed() || vram_texture == new_texture);
+@@ -402,6 +407,7 @@ namespace vk
+ 		void set_rsx_pitch(u32 pitch)
+ 		{
+ 			ensure(!is_locked());
++			if (rsx_pitch == pitch) return;
+ #ifdef RPCS3_IOS
+ 			ios_memo_changed(); // REWINDBOX_TEXTURE_LOOKUP_MEMO_660: read by pitch_compatible()
+ #endif
+diff --git a/rpcs3/Emu/system_config.h b/rpcs3/Emu/system_config.h
+index 6873f85..5210709 100644
+--- a/rpcs3/Emu/system_config.h
++++ b/rpcs3/Emu/system_config.h
+@@ -437,7 +437,14 @@ struct cfg_root : cfg::node
+ 		cfg::_int<0, 200> volume{ this, "Master Volume", 100, true };
+ 		cfg::_bool enable_buffering{ this, "Enable Buffering", true, true };
+ 		cfg::_int <4, 250> desired_buffer_duration{ this, "Desired Audio Buffer Duration", 34, true };
++#ifdef RPCS3_IOS
++		// REWINDBOX_AUDIO_DEFAULT_TIMESTRETCH_952: prevent 36-54% silence-block injection
++		// crackling ("grésillements") on sub-realtime titles such as GTA V on iPhone.
++		// At 100% speed SoundTouch operates at exact tempo=1.0 pass-through.
++		cfg::_bool enable_time_stretching{ this, "Enable Time Stretching", true, true };
++#else
+ 		cfg::_bool enable_time_stretching{ this, "Enable Time Stretching", false, true };
++#endif
+ 		cfg::_bool disable_sampling_skip{ this, "Disable Sampling Skip", false, true };
+ 		cfg::_int<0, 100> time_stretching_threshold{ this, "Time Stretching Threshold", 75, true };
+ 		cfg::_enum<microphone_handler> microphone_type{ this, "Microphone Type", microphone_handler::null };
+diff --git a/rpcs3/ios/IOSAudioSmooth.h b/rpcs3/ios/IOSAudioSmooth.h
+new file mode 100644
+index 0000000..e04e852
+--- /dev/null
++++ b/rpcs3/ios/IOSAudioSmooth.h
+@@ -0,0 +1,122 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <cstring>
++#include <type_traits>
++
++// REWINDBOX_AUDIO_SMOOTH_952: eliminate hard-zero step clicks ("grésillements") on
++// cellAudio mixed <-> silence block boundaries when time-stretching is disabled or
++// during guest dropouts.
++//
++// Build 874 (Core 951) iPhone 16 Pro Max GTA V logs (BLES01807, PID 22106, 142 windows):
++// with Enable Time Stretching off, cellAudio injected 49,172 raw 256-sample (5.33 ms)
++// silence blocks into cb_ringbuf (36.8% overall, 47-54% in serious gameplay), keeping
++// RemoteIO fed (short_reads=7, zero_reads=4) so IOSAudioBackend's stereo_fader never
++// engaged and every mixed<->silence boundary produced an un-ramped step jump at ~94 Hz.
++//
++// Steady-state continuous mixed blocks pass through bit-for-bit unchanged. Only actual
++// active->silence and silence->active block transitions receive a C1-smooth 2 ms cubic
++// Hermite envelope (zero transcendental calls, <= 8B alignment, trivially destructible).
++namespace rpcs3::ios::audio_detail
++{
++class block_smoother final
++{
++public:
++	static constexpr std::uint32_t max_channels = 8;
++
++	void reset(std::uint32_t sample_rate, std::uint32_t channels) noexcept
++	{
++		m_channels = std::min(channels, max_channels);
++		const std::uint64_t target = sample_rate ? (static_cast<std::uint64_t>(sample_rate) * 2u / 1000u) : 96u;
++		m_ramp_frames = static_cast<std::uint32_t>(std::clamp<std::uint64_t>(target, 16u, 128u));
++		m_last = {};
++		m_active = false;
++	}
++
++	bool is_active() const noexcept
++	{
++		return m_active;
++	}
++
++	// Processes one interleaved float PCM block in-place.
++	// - Steady mixed (m_active && !is_silence): bit-exact pass-through, only captures tail frame.
++	// - Mixed -> silence (m_active && is_silence): writes smooth fade-out from m_last to 0.0f
++	//   and zeroes remaining frames. Caller must pass a writable scratch buffer, never a shared
++	//   immutable silence buffer.
++	// - Steady silence (!m_active && is_silence): O(1) no-op (assumes caller buffer is zeroed).
++	// - Silence -> mixed (!m_active && !is_silence): smooth fade-in from 0.0f to incoming PCM.
++	void process_block(float* buf, std::uint32_t frames, bool is_silence) noexcept
++	{
++		const std::uint32_t ch = m_channels;
++		if (!buf || !frames || !ch) [[unlikely]]
++		{
++			return;
++		}
++
++		if (!is_silence)
++		{
++			if (!m_active) [[unlikely]]
++			{
++				const std::uint32_t ramp = std::min(frames, m_ramp_frames);
++				const float inv = 1.0f / static_cast<float>(ramp + 1u);
++				for (std::uint32_t f = 0; f < ramp; ++f)
++				{
++					const float t = static_cast<float>(f + 1u) * inv;
++					const float gain = t * t * (3.0f - 2.0f * t);
++					float* const dst = buf + static_cast<std::size_t>(f) * ch;
++					for (std::uint32_t c = 0; c < ch; ++c)
++					{
++						dst[c] *= gain;
++					}
++				}
++				m_active = true;
++			}
++
++			const float* const tail = buf + static_cast<std::size_t>(frames - 1u) * ch;
++			for (std::uint32_t c = 0; c < ch; ++c)
++			{
++				m_last[c] = tail[c];
++			}
++			return;
++		}
++
++		// Silence block
++		if (!m_active)
++		{
++			return;
++		}
++
++		const std::uint32_t ramp = std::min(frames, m_ramp_frames);
++		const float inv = 1.0f / static_cast<float>(ramp + 1u);
++		for (std::uint32_t f = 0; f < ramp; ++f)
++		{
++			const float t = static_cast<float>(f + 1u) * inv;
++			const float gain = 1.0f - t * t * (3.0f - 2.0f * t);
++			float* const dst = buf + static_cast<std::size_t>(f) * ch;
++			for (std::uint32_t c = 0; c < ch; ++c)
++			{
++				dst[c] = m_last[c] * gain;
++			}
++		}
++		if (ramp < frames)
++		{
++			std::memset(buf + static_cast<std::size_t>(ramp) * ch, 0,
++				static_cast<std::size_t>(frames - ramp) * ch * sizeof(float));
++		}
++		m_last = {};
++		m_active = false;
++	}
++
++private:
++	std::array<float, max_channels> m_last{};
++	std::uint32_t m_channels = 2;
++	std::uint32_t m_ramp_frames = 96;
++	bool m_active = false;
++};
++
++static_assert(alignof(block_smoother) <= 8, "block_smoother stays <= 8B aligned for arm64-apple-ios");
++static_assert(std::is_trivially_destructible_v<block_smoother>, "block_smoother must be trivially destructible");
++} // namespace rpcs3::ios::audio_detail
+diff --git a/rpcs3/ios/IOSEventWait931.h b/rpcs3/ios/IOSEventWait931.h
+index 0b131db..abb786f 100644
+--- a/rpcs3/ios/IOSEventWait931.h
++++ b/rpcs3/ios/IOSEventWait931.h
+@@ -6,7 +6,8 @@
+ #include <cstdint>
+ #include <cstdio>  // REWINDBOX_WFE_PROBE_939
+ #include <string>  // REWINDBOX_WFE_PROBE_939
+-#if !defined(__aarch64__)
++#include <type_traits>
++#if !defined(__aarch64__) && !defined(__arm64__)
+ #include <chrono>
+ #endif
+ 
+@@ -85,14 +86,191 @@ inline std::uint64_t counter_hz() noexcept
+ #endif
+ }
+ 
+-inline void record_latency(std::uint64_t ticks) noexcept
++// REWINDBOX_EVENT_WAIT_BATCH_952: A18 Pro cntfrq_el0 is 1 GHz (older Apple Silicon 24 MHz)
++// and 99.9%+ of iPhone WFEs finish in < 16 us (~900,000 WFEs / 5 s in GTA V, ~3.2M / 5 s in BO2).
++// Compare raw ticks directly against exact frequency-scaled thresholds (zero division ever on the
++// hot path, branchless for < 16 us), track max_ticks in TLS and convert max_ticks -> max_us once
++// per 256-WFE batch in cold flush_latency_batch() (exact by monotonicity of floor(c * ticks)).
++namespace detail
++{
++inline constexpr std::uint16_t latency_flush_batch = 256u;
++inline constexpr std::uint16_t latency_exit_sentinel = 0x8000u;
++
++struct latency_batch
++{
++	std::uint64_t ticks = 0;
++	std::uint64_t max_ticks = 0;
++#if defined(__aarch64__) || defined(__arm64__)
++	std::uint64_t hz = 0;
++	std::uint64_t thresh[4]{}; // exact tick ceilings for 2, 16, 128, 1000 us
++#endif
++	std::uint16_t buckets[latency_buckets]{};
++	// bit 15 = !exit_registered sentinel, bits 0..14 = pending count (< latency_flush_batch).
++	std::uint16_t pending = latency_exit_sentinel;
++};
++static_assert(alignof(latency_batch) <= 8, "latency_batch stays <= 8B aligned for arm64-apple-ios");
++static_assert(std::is_trivially_destructible_v<latency_batch>, "latency_batch must be trivially destructible");
++
++inline thread_local latency_batch tls_latency{};
++
++#if defined(__aarch64__) || defined(__arm64__)
++#if defined(__GNUC__) || defined(__clang__)
++[[gnu::noinline, gnu::cold]]
++#endif
++inline void init_latency_hz(latency_batch& b) noexcept
+ {
+-	static const std::uint64_t hz = counter_hz();
+-	const std::uint64_t us = hz ? ticks * 1'000'000ull / hz : 0;
++	const std::uint64_t hz = counter_hz();
++	b.hz = hz;
++	if (hz == 1'000'000'000ull)
++	{
++		b.thresh[0] = 2'000ull;
++		b.thresh[1] = 16'000ull;
++		b.thresh[2] = 128'000ull;
++		b.thresh[3] = 1'000'000ull;
++	}
++	else if (hz == 24'000'000ull)
++	{
++		b.thresh[0] = 48ull;
++		b.thresh[1] = 384ull;
++		b.thresh[2] = 3'072ull;
++		b.thresh[3] = 24'000ull;
++	}
++	else if (hz)
++	{
++		using u128 = unsigned __int128;
++		b.thresh[0] = static_cast<std::uint64_t>((static_cast<u128>(hz) * 2u + 999'999u) / 1'000'000u);
++		b.thresh[1] = static_cast<std::uint64_t>((static_cast<u128>(hz) * 16u + 999'999u) / 1'000'000u);
++		b.thresh[2] = static_cast<std::uint64_t>((static_cast<u128>(hz) * 128u + 999'999u) / 1'000'000u);
++		b.thresh[3] = static_cast<std::uint64_t>((static_cast<u128>(hz) * 1'000u + 999'999u) / 1'000'000u);
++	}
++	else
++	{
++		b.thresh[0] = ~std::uint64_t{0};
++		b.thresh[1] = ~std::uint64_t{0};
++		b.thresh[2] = ~std::uint64_t{0};
++		b.thresh[3] = ~std::uint64_t{0};
++	}
++}
++#endif
++
++#if defined(__GNUC__) || defined(__clang__)
++[[gnu::noinline, gnu::cold]]
++#endif
++inline void flush_latency_batch(latency_batch& b) noexcept
++{
++	if (!(b.pending & ~latency_exit_sentinel))
++	{
++		return;
++	}
+ 	const std::size_t shard = sharded::shard_index();
+-	latency.add_at(shard, latency_bucket(us), 1);
+-	latency.raise_at(shard, latency_buckets, us);
+-	latency.add_at(shard, latency_ticks_field, ticks); // REWINDBOX_WFE_PROBE_939
++	for (std::size_t i = 0; i < latency_buckets; ++i)
++	{
++		if (const std::uint16_t n = b.buckets[i])
++		{
++			b.buckets[i] = 0;
++			latency.add_at(shard, i, n);
++		}
++	}
++	if (const std::uint64_t mx_ticks = b.max_ticks)
++	{
++		b.max_ticks = 0;
++#if defined(__aarch64__) || defined(__arm64__)
++		const std::uint64_t hz = b.hz;
++		const std::uint64_t mx_us = (hz == 1'000'000'000ull) ? (mx_ticks / 1000ull)
++			: (hz == 24'000'000ull) ? (mx_ticks / 24ull)
++			: (hz ? static_cast<std::uint64_t>((static_cast<unsigned __int128>(mx_ticks) * 1'000'000u) / hz) : 0ull);
++#else
++		const std::uint64_t mx_us = mx_ticks / 1000ull;
++#endif
++		if (mx_us)
++		{
++			latency.raise_at(shard, latency_buckets, mx_us);
++		}
++	}
++	if (const std::uint64_t t = b.ticks)
++	{
++		b.ticks = 0;
++		latency.add_at(shard, latency_ticks_field, t);
++	}
++	b.pending &= latency_exit_sentinel;
++}
++
++#if defined(__GNUC__) || defined(__clang__)
++[[gnu::noinline, gnu::cold]]
++#endif
++inline void register_latency_exit_flush() noexcept
++{
++	struct thread_flusher
++	{
++		~thread_flusher() noexcept { flush_latency_batch(tls_latency); }
++	};
++	static thread_local thread_flusher flusher;
++	(void)&flusher;
++}
++
++#if defined(__GNUC__) || defined(__clang__)
++[[gnu::noinline, gnu::cold]]
++#endif
++inline void on_latency_batch_full(latency_batch& b) noexcept
++{
++	if (b.pending & latency_exit_sentinel) [[unlikely]]
++	{
++		b.pending &= ~latency_exit_sentinel;
++		register_latency_exit_flush();
++	}
++	if (b.pending >= latency_flush_batch)
++	{
++		flush_latency_batch(b);
++	}
++}
++} // namespace detail
++
++inline void flush_latency_tls() noexcept
++{
++	detail::flush_latency_batch(detail::tls_latency);
++}
++
++inline void record_latency(std::uint64_t ticks) noexcept
++{
++	auto& b = detail::tls_latency;
++	std::size_t bucket;
++#if defined(__aarch64__) || defined(__arm64__)
++	if (!b.hz) [[unlikely]]
++	{
++		detail::init_latency_hz(b);
++	}
++	if (ticks < b.thresh[1]) [[likely]]
++	{
++		bucket = static_cast<std::size_t>(ticks >= b.thresh[0]);
++	}
++	else
++	{
++		bucket = 2u
++			+ static_cast<std::size_t>(ticks >= b.thresh[2])
++			+ static_cast<std::size_t>(ticks >= b.thresh[3]);
++	}
++#else
++	if (ticks < 16'000ull) [[likely]]
++	{
++		bucket = static_cast<std::size_t>(ticks >= 2'000ull);
++	}
++	else
++	{
++		bucket = 2u
++			+ static_cast<std::size_t>(ticks >= 128'000ull)
++			+ static_cast<std::size_t>(ticks >= 1'000'000ull);
++	}
++#endif
++	b.buckets[bucket] += 1u;
++	if (ticks > b.max_ticks)
++	{
++		b.max_ticks = ticks;
++	}
++	b.ticks += ticks;
++	if (++b.pending >= detail::latency_flush_batch) [[unlikely]]
++	{
++		detail::on_latency_batch_full(b);
++	}
+ }
+ 
+ // REWINDBOX_WFE_SLEEP_940 (iPhone logs of IPA 756, 16 Nov 2026): the event waits of the thermal policy never rested
+diff --git a/rpcs3/ios/IOSFrameInterval943.h b/rpcs3/ios/IOSFrameInterval943.h
+index 7cae755..ddb9a8c 100644
+--- a/rpcs3/ios/IOSFrameInterval943.h
++++ b/rpcs3/ios/IOSFrameInterval943.h
+@@ -9,8 +9,11 @@
+ #include <cstdio>
+ #include <mutex>
+ #include <string>
++#include <type_traits>
+ #include <utility>
+ 
++#define REWINDBOX_FRAME_INTERVAL_ADAPTIVE_952 1
++
+ // REWINDBOX_FRAME_INTERVAL_943: tell iOS which threads make the frame and when it is due.
+ //
+ // IPA 763 (16 November 2026). The CPU is held to about 2 W once the phone has warmed, and that budget is paid in busy
+@@ -23,9 +26,15 @@
+ // flags 0x47 (joinable, group, unrestricted, finish at deadline), join it, notify it and leave it (CONFIG_LAYERS
+ // part=deadline_probe status=ok). Here the emulator's PPU threads and its RSX thread join one such interval when they
+ // start (one thread group), and the RSX thread notifies it at each guest flip: the frame ran from the previous flip to
+-// this one, and was due one 60 Hz period after the previous flip. A late frame asks iOS for more performance for that
++// this one, and was due one frame period after the previous flip. A late frame asks iOS for more performance for that
+ // group; a frame on time keeps it where it is. The SPU threads, the shader compilers and MoltenVK's encoder stay in the
+ // application's default group. A gap of more than 200 ms between flips (loading, pause) is not reported.
++//
++// REWINDBOX_FRAME_INTERVAL_ADAPTIVE_952: Core 943 hardcoded period_us=16667 (60 Hz), declaring 100% of steady 30 FPS
++// titles (such as GTA V) late and driving unnecessary Apple CLPC DVFS over-boost and thermal pressure. cadence_tracker
++// adapts between 60 Hz (16,667 us) and 30 Hz (33,333 us) with asymmetric hysteresis: 12 consecutive frames >= 26.5 ms
++// lock 30 Hz (never exceeding 33,333 us so drops below 30 FPS still signal CLPC as late), and 3 consecutive frames
++// < 23.0 ms immediately snap back to 60 Hz.
+ // Nothing changes in the emulation; only the scheduler's information. Setting Frame work interval: Automatic is Black
+ // Ops II and God of War III, Enabled every title, Disabled none. COREPROF FRAMEWI943 reports what was done.
+ namespace rpcs3::ios::frame_interval943
+@@ -35,6 +44,76 @@ inline std::atomic<bool> enabled{false}; // resolved at boot (RPCS3IOSExperiment
+ enum counter : std::uint32_t { joins, join_failures, leaves, notifies, notify_failures, late, skipped_gaps, count };
+ inline std::array<std::atomic<std::uint64_t>, count> counters{};
+ inline std::atomic<std::uint32_t> created_flags{0}; // 0 until an interval exists
++inline std::atomic<std::uint32_t> current_period_us{16667};
++
++// Adaptive 60 Hz / 30 Hz cadence tracker. Capped at 30 Hz (33.33 ms) so sub-30 FPS frames
++// always remain late and keep CLPC boost active. Trivially destructible, <= 8B aligned for TLS.
++class cadence_tracker final
++{
++public:
++	static constexpr std::uint64_t period_60hz_ns = 16'666'667ull;
++	static constexpr std::uint64_t period_30hz_ns = 33'333'333ull;
++	static constexpr std::uint64_t enter_30hz_threshold_ns = 26'500'000ull;
++	static constexpr std::uint64_t exit_30hz_threshold_ns = 23'000'000ull;
++	static constexpr std::uint32_t enter_30hz_streak = 12u;
++	static constexpr std::uint32_t exit_30hz_streak = 3u;
++
++	void reset() noexcept
++	{
++		m_slow_streak = 0;
++		m_fast_streak = 0;
++		m_mode_30hz = false;
++	}
++
++	bool is_30hz() const noexcept
++	{
++		return m_mode_30hz;
++	}
++
++	std::uint64_t observe_and_period_ns(std::uint64_t dt_ns) noexcept
++	{
++		if (!m_mode_30hz)
++		{
++			if (dt_ns >= enter_30hz_threshold_ns)
++			{
++				if (++m_slow_streak >= enter_30hz_streak)
++				{
++					m_mode_30hz = true;
++					m_slow_streak = 0;
++					m_fast_streak = 0;
++				}
++			}
++			else
++			{
++				m_slow_streak = 0;
++			}
++		}
++		else
++		{
++			if (dt_ns < exit_30hz_threshold_ns)
++			{
++				if (++m_fast_streak >= exit_30hz_streak)
++				{
++					m_mode_30hz = false;
++					m_fast_streak = 0;
++					m_slow_streak = 0;
++				}
++			}
++			else
++			{
++				m_fast_streak = 0;
++			}
++		}
++		return m_mode_30hz ? period_30hz_ns : period_60hz_ns;
++	}
++
++private:
++	std::uint32_t m_slow_streak = 0;
++	std::uint32_t m_fast_streak = 0;
++	bool m_mode_30hz = false;
++};
++static_assert(alignof(cadence_tracker) <= 8, "cadence_tracker stays <= 8B aligned for arm64-apple-ios");
++static_assert(std::is_trivially_destructible_v<cadence_tracker>, "cadence_tracker must be trivially destructible");
+ 
+ inline void add(counter c) noexcept
+ {
+@@ -55,6 +134,7 @@ inline void* handle = nullptr;           // written once under create_mutex
+ inline bool create_failed = false;       // under create_mutex
+ inline thread_local bool tls_joined = false;
+ inline thread_local std::uint64_t tls_last_flip = 0;
++inline thread_local cadence_tracker tls_cadence{};
+ 
+ // One interval for the process; 0x47 as the probe chose, 0x07 (no deadline flag) if iOS refuses it.
+ inline void* get_or_create() noexcept
+@@ -104,6 +184,7 @@ inline void join_current() noexcept
+ 	{
+ 		tls_joined = true;
+ 		tls_last_flip = 0;
++		tls_cadence.reset();
+ 		add(joins);
+ 	}
+ 	else
+@@ -123,13 +204,26 @@ inline void leave_current() noexcept
+ 	calls().leave();
+ 	tls_joined = false;
+ 	tls_last_flip = 0;
++	tls_cadence.reset();
+ 	add(leaves);
+ }
+ 
+-inline std::uint64_t mach_ticks(std::uint64_t ns) noexcept
++inline const mach_timebase_info_data_t& timebase() noexcept
+ {
+ 	static const mach_timebase_info_data_t tb = [] { mach_timebase_info_data_t t{}; mach_timebase_info(&t); return t; }();
+-	return tb.numer ? ns * tb.denom / tb.numer : ns * 3 / 125;
++	return tb;
++}
++
++inline std::uint64_t mach_ticks(std::uint64_t ns) noexcept
++{
++	const auto& tb = timebase();
++	return tb.numer ? static_cast<std::uint64_t>((static_cast<unsigned __int128>(ns) * tb.denom) / tb.numer) : ns * 3 / 125;
++}
++
++inline std::uint64_t mach_to_ns(std::uint64_t ticks) noexcept
++{
++	const auto& tb = timebase();
++	return tb.denom ? static_cast<std::uint64_t>((static_cast<unsigned __int128>(ticks) * tb.numer) / tb.denom) : ticks * 125 / 3;
+ }
+ 
+ // The RSX thread, at each guest flip (rsx::thread::flip through rpcs3::ios::record_flip).
+@@ -143,20 +237,35 @@ inline void notify_flip() noexcept
+ 	const std::uint64_t now = mach_absolute_time();
+ 	const std::uint64_t previous = std::exchange(tls_last_flip, now);
+ 
+-	if (!previous || now <= previous)
++	if (!previous)
++	{
++		current_period_us.store(16667u, std::memory_order_relaxed);
++		return;
++	}
++	if (now <= previous)
+ 	{
+ 		return;
+ 	}
+ 
+-	static const std::uint64_t period = mach_ticks(16'666'667);
++	static const std::uint64_t period_60 = mach_ticks(cadence_tracker::period_60hz_ns);
++	static const std::uint64_t period_30 = mach_ticks(cadence_tracker::period_30hz_ns);
+ 	static const std::uint64_t gap = mach_ticks(200'000'000);
+ 
+-	if (now - previous > gap)
++	const std::uint64_t dt_ticks = now - previous;
++	if (dt_ticks > gap)
+ 	{
+ 		add(skipped_gaps);
+ 		return;
+ 	}
+ 
++	const bool was_30hz = tls_cadence.is_30hz();
++	const std::uint64_t period_ns = tls_cadence.observe_and_period_ns(mach_to_ns(dt_ticks));
++	const bool now_30hz = tls_cadence.is_30hz();
++	if (now_30hz != was_30hz) [[unlikely]]
++	{
++		current_period_us.store(now_30hz ? 33333u : 16667u, std::memory_order_relaxed);
++	}
++	const std::uint64_t period = (period_ns == cadence_tracker::period_30hz_ns) ? period_30 : period_60;
+ 	const std::uint64_t deadline = previous + period;
+ 
+ 	if (now > deadline)
+@@ -182,13 +291,15 @@ inline std::string take_line(std::uint64_t session, std::uint64_t window)
+ 		v[i] = counters[i].exchange(0, std::memory_order_relaxed);
+ 	}
+ 
++	const bool is_enabled = enabled.load(std::memory_order_relaxed);
++	const unsigned period_us = is_enabled ? current_period_us.load(std::memory_order_relaxed) : 16667u;
+ 	char line[384];
+ 	std::snprintf(line, sizeof(line),
+ 		"COREPROF FRAMEWI943 session=%llu window=%llu enabled=%u flags=0x%x joins=%llu join_failures=%llu leaves=%llu notifies=%llu "
+-		"notify_failures=%llu late=%llu skipped_gaps=%llu period_us=16667 scope=process_window",
+-		static_cast<unsigned long long>(session), static_cast<unsigned long long>(window), enabled.load(std::memory_order_relaxed) ? 1u : 0u,
++		"notify_failures=%llu late=%llu skipped_gaps=%llu period_us=%u scope=process_window",
++		static_cast<unsigned long long>(session), static_cast<unsigned long long>(window), is_enabled ? 1u : 0u,
+ 		created_flags.load(std::memory_order_relaxed), v[joins], v[join_failures], v[leaves], v[notifies], v[notify_failures], v[late],
+-		v[skipped_gaps]);
++		v[skipped_gaps], period_us);
+ 	return line;
+ }
+ } // namespace rpcs3::ios::frame_interval943
+diff --git a/rpcs3/ios/IOSPpuWaitFloor943.h b/rpcs3/ios/IOSPpuWaitFloor943.h
+index febe240..d43a928 100644
+--- a/rpcs3/ios/IOSPpuWaitFloor943.h
++++ b/rpcs3/ios/IOSPpuWaitFloor943.h
+@@ -201,7 +201,8 @@ RPCS3_IOS_WF_ALWAYS_INLINE inline std::uint64_t apply(std::uint64_t timeout, con
+ 
+ 	if (timeout - std::uint64_t{1} >= input_limit_us - std::uint64_t{1} || !enabled.load(std::memory_order_relaxed))
+ 	{
+-		s.timeout = 0;
++		// Clearing granted_armed resets the streak (the next short wait is kept untouched) while keeping
++		// the memoized (timeout, thread, syscall, object) -> (key_inc, max_granted_div2) cache intact.
+ 		s.granted_armed = 0;
+ 		return timeout;
+ 	}
+diff --git a/rpcs3/ios/IOSRsxIdlePark.h b/rpcs3/ios/IOSRsxIdlePark.h
+index 4c82b6b..c562ab7 100644
+--- a/rpcs3/ios/IOSRsxIdlePark.h
++++ b/rpcs3/ios/IOSRsxIdlePark.h
+@@ -48,17 +48,34 @@ constexpr std::uint64_t long_slice_us = 1'000;
+ // windows, a park of 6.6 ms takes about 50 slices instead of 104, one of 8.2 ms about 58 instead of 131. The first guest PUT after a rest of 2 ms is seen at most 100 us later, after 4 ms at most
+ // 200 us later (a PUT is a plain store, never notified); a flush, flip or ZCULL request still wakes the thread at
+ // once. With "Event Waits When Hot" Disabled the slices are those of Core 938.
++// REWINDBOX_RSX_IDLE_952: progressive slice ramp when idle_backoff is active (lengthen=true).
++// Cuts in-frame RSX timer wakeups by >2x on GTA V (4.6 ms mean park) and BO2 (6.6-8.2 ms)
++// while keeping worst-case plain-PUT wake latency strictly bounded: <=100 us at 1-2 ms,
++// <=250 us at 2-4 ms, <=400 us at 4-16 ms, <=800 us at 16-250 ms, <=1000 us >=250 ms.
++// Flush, flip, and ZCULL requests from other threads still wake the RSX thread immediately.
++// With "Event Waits When Hot" Disabled (lengthen=false), Core 938 slices (50 / 1000 us) stay exact.
++constexpr std::uint64_t early_slice_us = 100;
+ constexpr std::uint64_t mid_idle_us = 2'000;
+-constexpr std::uint64_t mid_slice_us = 100;
++constexpr std::uint64_t mid_slice_us = 250;
+ constexpr std::uint64_t far_idle_us = 4'000;
+-constexpr std::uint64_t far_slice_us = 200;
++constexpr std::uint64_t far_slice_us = 400;
++constexpr std::uint64_t deep_idle_us = 16'000;
++constexpr std::uint64_t deep_slice_us = 800;
+ 
+ constexpr std::uint64_t slice_for(std::uint64_t idle_us, bool lengthen = false) noexcept
+ {
+-	return idle_us >= long_idle_us ? long_slice_us
+-		: lengthen && idle_us >= far_idle_us ? far_slice_us
+-		: lengthen && idle_us >= mid_idle_us ? mid_slice_us
+-		: slice_us;
++	if (idle_us >= long_idle_us)
++	{
++		return long_slice_us;
++	}
++	if (!lengthen)
++	{
++		return slice_us;
++	}
++	return idle_us >= deep_idle_us ? deep_slice_us
++		: idle_us >= far_idle_us ? far_slice_us
++		: idle_us >= mid_idle_us ? mid_slice_us
++		: early_slice_us;
+ }
+ 
+ // REWINDBOX_RSX_IDLE_941: during the grace period (the first grace_us of an empty FIFO) the RSX thread yields in a
+diff --git a/rpcs3/ios/IOSSpuIdleBackoff935.h b/rpcs3/ios/IOSSpuIdleBackoff935.h
+index 5e3636d..51bf8ea 100644
+--- a/rpcs3/ios/IOSSpuIdleBackoff935.h
++++ b/rpcs3/ios/IOSSpuIdleBackoff935.h
+@@ -42,6 +42,80 @@ inline constexpr std::uint64_t late_find_window_ns = 250'000;
+ inline std::atomic<std::uint64_t> lengthened_waits{0};
+ inline std::atomic<std::uint64_t> late_finds{0};
+ 
++// REWINDBOX_SPU_IDLE_BATCH_952: batch lengthened_waits in a trivially-destructible <= 8B TLS
++// counter flushed every 64 waits and on thread exit, eliminating cross-core cache-line bouncing
++// across 6 polling SPU threads (38k-80k sleeps/s in menus).
++namespace detail
++{
++inline constexpr std::uint16_t lengthened_flush_batch = 64u;
++inline constexpr std::uint16_t lengthened_exit_sentinel = 0x8000u;
++
++struct lengthened_batch
++{
++	// bit 15 = !exit_registered sentinel, bits 0..14 = pending count (< lengthened_flush_batch).
++	std::uint16_t pending = lengthened_exit_sentinel;
++};
++static_assert(alignof(lengthened_batch) <= 8, "lengthened_batch stays <= 8B aligned for arm64-apple-ios");
++static_assert(std::is_trivially_destructible_v<lengthened_batch>, "lengthened_batch must be trivially destructible");
++
++inline thread_local lengthened_batch tls_lengthened{};
++
++#if defined(__GNUC__) || defined(__clang__)
++[[gnu::noinline, gnu::cold]]
++#endif
++inline void flush_lengthened(lengthened_batch& b) noexcept
++{
++	if (const std::uint16_t n = static_cast<std::uint16_t>(b.pending & ~lengthened_exit_sentinel))
++	{
++		b.pending &= lengthened_exit_sentinel;
++		lengthened_waits.fetch_add(n, std::memory_order_relaxed);
++	}
++}
++
++#if defined(__GNUC__) || defined(__clang__)
++[[gnu::noinline, gnu::cold]]
++#endif
++inline void register_lengthened_exit_flush() noexcept
++{
++	struct thread_flusher
++	{
++		~thread_flusher() noexcept { flush_lengthened(tls_lengthened); }
++	};
++	static thread_local thread_flusher flusher;
++	(void)&flusher;
++}
++
++#if defined(__GNUC__) || defined(__clang__)
++[[gnu::noinline, gnu::cold]]
++#endif
++inline void on_lengthened_batch_full(lengthened_batch& b) noexcept
++{
++	if (b.pending & lengthened_exit_sentinel) [[unlikely]]
++	{
++		b.pending &= ~lengthened_exit_sentinel;
++		register_lengthened_exit_flush();
++	}
++	if (b.pending >= lengthened_flush_batch)
++	{
++		flush_lengthened(b);
++	}
++}
++} // namespace detail
++
++inline void flush_lengthened_tls() noexcept
++{
++	detail::flush_lengthened(detail::tls_lengthened);
++}
++
++inline void record_lengthened_wait() noexcept
++{
++	auto& b = detail::tls_lengthened;
++	if (++b.pending >= detail::lengthened_flush_batch) [[unlikely]]
++	{
++		detail::on_lengthened_batch_full(b);
++	}
++}
++
+ class tracker
+ {
+ 	std::uint64_t m_lengthened_end = 0; // ticks at the end of a lengthened wait that reached its bound, 0 if none
+@@ -93,7 +167,7 @@ public:
+ 		if (lengthened)
+ 		{
+ 			m_lengthened_end = now_ticks ? now_ticks : 1;
+-			lengthened_waits.fetch_add(1, std::memory_order_relaxed);
++			record_lengthened_wait();
+ 		}
+ 		else
+ 		{
+diff --git a/rpcs3/ios/IOSSpuNoopSpin.h b/rpcs3/ios/IOSSpuNoopSpin.h
+index 9b9d1b9..e557741 100644
+--- a/rpcs3/ios/IOSSpuNoopSpin.h
++++ b/rpcs3/ios/IOSSpuNoopSpin.h
+@@ -8,7 +8,7 @@
+ #include <type_traits>
+ #if defined(__SSE2__)
+ #include <emmintrin.h>
+-#elif defined(__aarch64__) && defined(__ARM_NEON)
++#elif (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON)
+ #include <arm_neon.h>
+ #endif
+ 
+@@ -114,22 +114,66 @@ public:
+ 		bool others = false; // another polled line was
+ 	};
+ 
++private:
++#if defined(__GNUC__) || defined(__clang__)
++	[[gnu::noinline, gnu::cold]]
++#endif
++	seen on_gap_slow(std::uint32_t addr, std::uint64_t rtime) noexcept
++	{
++		restart();
++		m_line_count = 1;
++		m_valid_mask = valid_mask_for(1);
++		m_addrs[0] = addr;
++		m_rtimes[0] = rtime;
++		m_slept_moved = 0;
++		return seen::worked;
++	}
++
++#if defined(__GNUC__) || defined(__clang__)
++	[[gnu::noinline, gnu::cold]]
++#endif
++	seen on_rtime_changed_slow(std::size_t i, std::uint64_t rtime, std::uint8_t moved) noexcept
++	{
++		m_rtimes[i] = rtime; // somebody wrote it, possibly this thread with no PUTLLC seen here
++		restart();
++		return (moved & static_cast<std::uint8_t>(1u << i)) ? seen::moved_asleep : seen::moved_awake;
++	}
++
++#if defined(__GNUC__) || defined(__clang__)
++	[[gnu::noinline, gnu::cold]]
++#endif
++	seen on_miss_slow(std::uint32_t addr, std::uint64_t rtime) noexcept
++	{
++		const std::size_t count = m_line_count;
++		const std::size_t idx = count < polled_lines ? count : 0;
++		const std::size_t next_count = idx + 1;
++		m_line_count = static_cast<std::uint8_t>(next_count);
++		m_valid_mask = valid_mask_for(next_count);
++		m_addrs[idx] = addr;
++		m_rtimes[idx] = rtime;
++		if (m_slept_moved) [[unlikely]]
++		{
++			m_slept_moved &= static_cast<std::uint8_t>(~(1u << idx));
++		}
++		restart();
++		return seen::moved_awake;
++	}
++
++public:
++
+ 	// do_putllc(): a PUTLLC on `addr`, whose reservation time the thread read as `rtime`, wrote
+ 	// nothing back and completed at `now` (ticks).
+-	seen on_noop(std::uint64_t now, std::uint64_t gap_ticks, std::uint32_t addr, std::uint64_t rtime) noexcept
++#if defined(__GNUC__) || defined(__clang__)
++	[[gnu::always_inline]]
++#endif
++	inline seen on_noop(std::uint64_t now, std::uint64_t gap_ticks, std::uint32_t addr, std::uint64_t rtime) noexcept
+ 	{
+ 		const std::uint64_t elapsed = now - m_last_tick;
+ 		m_last_tick = now;
+ 
+ 		if (elapsed > gap_ticks) [[unlikely]]
+ 		{
+-			restart();
+-			m_line_count = 1;
+-			m_valid_mask = valid_mask_for(1);
+-			m_addrs[0] = addr;
+-			m_rtimes[0] = rtime;
+-			m_slept_moved = 0;
+-			return seen::worked;
++			return on_gap_slow(addr, rtime);
+ 		}
+ 
+ #if defined(__SSE2__)
+@@ -137,13 +181,13 @@ public:
+ 		const __m128i eq0 = _mm_cmpeq_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(m_addrs.data())), target);
+ 		const __m128i eq1 = _mm_cmpeq_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(m_addrs.data() + 4)), target);
+ 		const std::uint32_t match_mask = static_cast<std::uint32_t>(_mm_movemask_epi8(_mm_packs_epi32(eq0, eq1))) & m_valid_mask;
+-#elif defined(__aarch64__) && defined(__ARM_NEON)
++#elif (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON)
+ 		const uint32x4_t target = vdupq_n_u32(addr);
+ 		const uint32x4_t eq0 = vceqq_u32(vld1q_u32(m_addrs.data()), target);
+ 		const uint32x4_t eq1 = vceqq_u32(vld1q_u32(m_addrs.data() + 4), target);
+ 		static constexpr std::uint32_t w0_arr[4] = {1u, 2u, 4u, 8u};
+-		static constexpr std::uint32_t w1_arr[4] = {16u, 32u, 64u, 128u};
+-		const uint32x4_t bits = vorrq_u32(vandq_u32(eq0, vld1q_u32(w0_arr)), vandq_u32(eq1, vld1q_u32(w1_arr)));
++		const uint32x4_t w0 = vld1q_u32(w0_arr);
++		const uint32x4_t bits = vsliq_n_u32(vandq_u32(eq0, w0), vandq_u32(eq1, w0), 4);
+ 		const std::uint32_t match_mask = vaddvq_u32(bits) & m_valid_mask;
+ #else
+ 		std::uint32_t match_mask = 0;
+@@ -173,25 +217,11 @@ public:
+ 				return seen::polling;
+ 			}
+ 
+-			m_rtimes[i] = rtime; // somebody wrote it, possibly this thread with no PUTLLC seen here
+-			restart();
+-			return (moved & static_cast<std::uint8_t>(1u << i)) ? seen::moved_asleep : seen::moved_awake;
++			return on_rtime_changed_slow(i, rtime, moved);
+ 		}
+ 
+ 		// Not the loop of this streak, or not yet.
+-		const std::size_t count = m_line_count;
+-		const std::size_t idx = count < polled_lines ? count : 0;
+-		const std::size_t next_count = idx + 1;
+-		m_line_count = static_cast<std::uint8_t>(next_count);
+-		m_valid_mask = valid_mask_for(next_count);
+-		m_addrs[idx] = addr;
+-		m_rtimes[idx] = rtime;
+-		if (m_slept_moved) [[unlikely]]
+-		{
+-			m_slept_moved &= static_cast<std::uint8_t>(~(1u << idx));
+-		}
+-		restart();
+-		return seen::moved_awake;
++		return on_miss_slow(addr, rtime);
+ 	}
+ 
+ 	// REWINDBOX_SPU_POLL_IDLE_939: right after the wait on `waited_addr`. `time_of(addr)` is the reservation
+diff --git a/rpcs3/ios/IOSSpuPollIdle939.h b/rpcs3/ios/IOSSpuPollIdle939.h
+index 5fb05b7..a65eea0 100644
+--- a/rpcs3/ios/IOSSpuPollIdle939.h
++++ b/rpcs3/ios/IOSSpuPollIdle939.h
+@@ -149,7 +149,7 @@ public:
+ 		if (lengthened_to_bound)
+ 		{
+ 			m_late_end = unseen ? (now_ticks ? now_ticks : 1) : 0;
+-			spu_idle_backoff::lengthened_waits.fetch_add(1, std::memory_order_relaxed);
++			spu_idle_backoff::record_lengthened_wait();
+ 		}
+ 		else
+ 		{
+diff --git a/rpcs3/ios/IOSSpursRelaxedStore.h b/rpcs3/ios/IOSSpursRelaxedStore.h
+index bc4c6ae..07bbc6a 100644
+--- a/rpcs3/ios/IOSSpursRelaxedStore.h
++++ b/rpcs3/ios/IOSSpursRelaxedStore.h
+@@ -2,9 +2,16 @@
+ #pragma once
+ 
+ #include <atomic>
++#include <bit>
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstring>
++#include <type_traits>
++#if defined(__SSE2__)
++#include <emmintrin.h>
++#elif (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON)
++#include <arm_neon.h>
++#endif
+ 
+ // REWINDBOX_SPURS_RELAXED_STORE_916: the PUTLLC of an SPU on the two header lines of a SPURS instance, when Accurate SPU
+ // Reservations is off.
+@@ -37,6 +44,12 @@
+ // while that lane is being given back (two guest stores inside one PUTLLC).
+ // The caller holds the unique lock of the line's reservation word (other SPUs and PPU reservation stores are excluded
+ // and a GETLLAR retries), as before; only plain guest stores can run beside this.
++//
++// REWINDBOX_SPURS_RELAXED_SIMD_952: single-pass fused 8-lane SIMD 128-byte pre-check + changed-lane bitmask
++// (NEON vpminq_u32 tree + single vaddvq_u32 on Apple ARM64; pure SSE2 pack + single movemask on x86_64) loads
++// getllar once (128 B instead of 256 B) and performs 1 SIMD->GPR crossing instead of 9, iterating only the
++// changed lanes (85.2% single-lane in GTA V PUTLLCTRACE912) in identical ascending address order. Telemetry counters
++// are TLS-batched (64 calls/flush) so the 6 SPU threads stop bouncing a shared cache line on every PUTLLC.
+ namespace rpcs3::ios::spurs_relaxed_store
+ {
+ constexpr std::size_t line_bytes = 128;
+@@ -51,40 +64,256 @@ enum class result : std::uint8_t
+ 	                 // given back. Memory was written: the reservation time must advance
+ };
+ 
+-inline std::atomic<std::uint64_t> stored_count{0}, undone_count{0}, refused_count{0};
++alignas(64) inline std::atomic<std::uint64_t> stored_count{0};
++alignas(64) inline std::atomic<std::uint64_t> undone_count{0};
++alignas(64) inline std::atomic<std::uint64_t> refused_count{0};
+ 
+ struct lane_t
+ {
+ 	unsigned char bytes[lane_bytes];
+ };
+ 
++namespace detail
++{
++inline constexpr std::uint32_t counter_flush_batch = 64u;
++inline constexpr std::uint32_t counter_exit_sentinel = 0x80000000u;
++
++struct counter_batch
++{
++	std::uint32_t stored = 0;
++	std::uint32_t refused = 0;
++	std::uint32_t undone = 0;
++	// bit 31 = !exit_registered sentinel, bits 0..30 = pending count (< counter_flush_batch).
++	std::uint32_t pending = counter_exit_sentinel;
++};
++static_assert(alignof(counter_batch) <= 8, "counter_batch stays <= 8B aligned for arm64-apple-ios");
++static_assert(std::is_trivially_destructible_v<counter_batch>, "counter_batch must be trivially destructible");
++
++inline thread_local counter_batch tls_counters{};
++
++#if defined(__GNUC__) || defined(__clang__)
++[[gnu::noinline, gnu::cold]]
++#endif
++inline void flush_counter_batch(counter_batch& b) noexcept
++{
++	if (!(b.pending & ~counter_exit_sentinel))
++	{
++		return;
++	}
++	if (const std::uint32_t s = b.stored)
++	{
++		b.stored = 0;
++		stored_count.fetch_add(s, std::memory_order_relaxed);
++	}
++	if (const std::uint32_t r = b.refused)
++	{
++		b.refused = 0;
++		refused_count.fetch_add(r, std::memory_order_relaxed);
++	}
++	if (const std::uint32_t u = b.undone)
++	{
++		b.undone = 0;
++		undone_count.fetch_add(u, std::memory_order_relaxed);
++	}
++	b.pending &= counter_exit_sentinel;
++}
++
++#if defined(__GNUC__) || defined(__clang__)
++[[gnu::noinline, gnu::cold]]
++#endif
++inline void register_counter_exit_flush() noexcept
++{
++	struct thread_flusher
++	{
++		~thread_flusher() noexcept { flush_counter_batch(tls_counters); }
++	};
++	static thread_local thread_flusher flusher;
++	(void)&flusher;
++}
++
++#if defined(__GNUC__) || defined(__clang__)
++[[gnu::noinline, gnu::cold]]
++#endif
++inline void on_counter_batch_full(counter_batch& b) noexcept
++{
++	if (b.pending & counter_exit_sentinel) [[unlikely]]
++	{
++		b.pending &= ~counter_exit_sentinel;
++		register_counter_exit_flush();
++	}
++	if (b.pending >= counter_flush_batch)
++	{
++		flush_counter_batch(b);
++	}
++}
++
++inline void record_stored() noexcept
++{
++	auto& b = tls_counters;
++	b.stored += 1u;
++	if (++b.pending >= counter_flush_batch) [[unlikely]]
++	{
++		on_counter_batch_full(b);
++	}
++}
++
++inline void record_refused() noexcept
++{
++	auto& b = tls_counters;
++	b.refused += 1u;
++	if (++b.pending >= counter_flush_batch) [[unlikely]]
++	{
++		on_counter_batch_full(b);
++	}
++}
++
++inline void record_undone() noexcept
++{
++	auto& b = tls_counters;
++	b.undone += 1u;
++	if (++b.pending >= counter_flush_batch) [[unlikely]]
++	{
++		on_counter_batch_full(b);
++	}
++}
++
++// Single-pass 128-byte check (memory == getllar) fused with 8-lane changed mask (to_write != getllar).
++// Loads getllar once (128 B instead of 256 B) and reduces to a single SIMD->GPR crossing.
++inline bool check_and_diff_128(
++	const unsigned char* memory,
++	const unsigned char* getllar,
++	const unsigned char* to_write,
++	std::uint32_t& diff_mask) noexcept
++{
++#if defined(__SSE2__)
++	const auto load = [](const unsigned char* p, std::size_t lane) noexcept -> __m128i {
++		return _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + lane * lane_bytes));
++	};
++	const __m128i g0 = load(getllar, 0), g1 = load(getllar, 1);
++	__m128i md0 = _mm_or_si128(_mm_xor_si128(load(memory, 0), g0), _mm_xor_si128(load(memory, 1), g1));
++	const __m128i p01 = _mm_packs_epi32(_mm_cmpeq_epi32(load(to_write, 0), g0), _mm_cmpeq_epi32(load(to_write, 1), g1));
++
++	const __m128i g2 = load(getllar, 2), g3 = load(getllar, 3);
++	__m128i md1 = _mm_or_si128(_mm_xor_si128(load(memory, 2), g2), _mm_xor_si128(load(memory, 3), g3));
++	const __m128i p23 = _mm_packs_epi32(_mm_cmpeq_epi32(load(to_write, 2), g2), _mm_cmpeq_epi32(load(to_write, 3), g3));
++	const __m128i all_ones = _mm_set1_epi32(-1);
++	const __m128i eq03 = _mm_cmpeq_epi32(_mm_packs_epi16(p01, p23), all_ones);
++
++	const __m128i g4 = load(getllar, 4), g5 = load(getllar, 5);
++	md0 = _mm_or_si128(md0, _mm_or_si128(_mm_xor_si128(load(memory, 4), g4), _mm_xor_si128(load(memory, 5), g5)));
++	const __m128i p45 = _mm_packs_epi32(_mm_cmpeq_epi32(load(to_write, 4), g4), _mm_cmpeq_epi32(load(to_write, 5), g5));
++
++	const __m128i g6 = load(getllar, 6), g7 = load(getllar, 7);
++	md1 = _mm_or_si128(md1, _mm_or_si128(_mm_xor_si128(load(memory, 6), g6), _mm_xor_si128(load(memory, 7), g7)));
++	const __m128i p67 = _mm_packs_epi32(_mm_cmpeq_epi32(load(to_write, 6), g6), _mm_cmpeq_epi32(load(to_write, 7), g7));
++	const __m128i eq47 = _mm_cmpeq_epi32(_mm_packs_epi16(p45, p67), all_ones);
++
++	const __m128i mem_diff = _mm_or_si128(md0, md1);
++	const __m128i eq07_16 = _mm_packs_epi32(eq03, eq47);
++	const __m128i mem_eq = _mm_cmpeq_epi16(mem_diff, _mm_setzero_si128());
++	const std::uint32_t inv = static_cast<std::uint32_t>(_mm_movemask_epi8(_mm_packs_epi16(eq07_16, mem_eq))) ^ 0xffffu;
++	if (inv >= 256u) [[unlikely]]
++	{
++		return false;
++	}
++	diff_mask = inv;
++	return true;
++#elif (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON)
++	const auto load = [](const unsigned char* p, std::size_t lane) noexcept -> uint8x16_t {
++		return vld1q_u8(p + lane * lane_bytes);
++	};
++	const auto lane_eq = [](uint8x16_t w, uint8x16_t g) noexcept -> uint32x4_t {
++		return vceqq_u32(vreinterpretq_u32_u8(w), vreinterpretq_u32_u8(g));
++	};
++
++	const uint8x16_t g0 = load(getllar, 0), g1 = load(getllar, 1);
++	uint8x16_t md0 = vorrq_u8(veorq_u8(load(memory, 0), g0), veorq_u8(load(memory, 1), g1));
++	const uint32x4_t p01 = vpminq_u32(lane_eq(load(to_write, 0), g0), lane_eq(load(to_write, 1), g1));
++
++	const uint8x16_t g2 = load(getllar, 2), g3 = load(getllar, 3);
++	uint8x16_t md1 = vorrq_u8(veorq_u8(load(memory, 2), g2), veorq_u8(load(memory, 3), g3));
++	const uint32x4_t p23 = vpminq_u32(lane_eq(load(to_write, 2), g2), lane_eq(load(to_write, 3), g3));
++	const uint32x4_t eq03 = vpminq_u32(p01, p23);
++
++	const uint8x16_t g4 = load(getllar, 4), g5 = load(getllar, 5);
++	md0 = vorrq_u8(md0, vorrq_u8(veorq_u8(load(memory, 4), g4), veorq_u8(load(memory, 5), g5)));
++	const uint32x4_t p45 = vpminq_u32(lane_eq(load(to_write, 4), g4), lane_eq(load(to_write, 5), g5));
++
++	const uint8x16_t g6 = load(getllar, 6), g7 = load(getllar, 7);
++	md1 = vorrq_u8(md1, vorrq_u8(veorq_u8(load(memory, 6), g6), veorq_u8(load(memory, 7), g7)));
++	const uint32x4_t p67 = vpminq_u32(lane_eq(load(to_write, 6), g6), lane_eq(load(to_write, 7), g7));
++	const uint32x4_t eq47 = vpminq_u32(p45, p67);
++
++	static constexpr std::uint32_t w0_arr[4] = {1u, 2u, 4u, 8u};
++	const uint32x4_t w0 = vld1q_u32(w0_arr);
++	const uint32x4_t bits = vsliq_n_u32(vbicq_u32(w0, eq03), vbicq_u32(w0, eq47), 4);
++	const uint8x16_t mem_diff = vorrq_u8(md0, md1);
++	const uint32x4_t mem_bad = vbicq_u32(
++		vdupq_n_u32(256u),
++		vceqq_u32(vreinterpretq_u32_u8(mem_diff), vdupq_n_u32(0u)));
++	const std::uint32_t res = vaddvq_u32(vorrq_u32(bits, mem_bad));
++	if (res >= 256u) [[unlikely]]
++	{
++		return false;
++	}
++	diff_mask = res;
++	return true;
++#else
++	std::uint64_t mem_diff = 0;
++	std::uint32_t mask = 0;
++	for (std::size_t lane = 0; lane < lanes; ++lane)
++	{
++		const std::size_t at = lane * lane_bytes;
++		std::uint64_t g0, g1, m0, m1, w0, w1;
++		std::memcpy(&g0, getllar + at, 8);
++		std::memcpy(&g1, getllar + at + 8, 8);
++		std::memcpy(&m0, memory + at, 8);
++		std::memcpy(&m1, memory + at + 8, 8);
++		std::memcpy(&w0, to_write + at, 8);
++		std::memcpy(&w1, to_write + at + 8, 8);
++		mem_diff |= (m0 ^ g0) | (m1 ^ g1);
++		mask |= static_cast<std::uint32_t>(((w0 ^ g0) | (w1 ^ g1)) != 0) << lane;
++	}
++	if (mem_diff != 0) [[unlikely]]
++	{
++		return false;
++	}
++	diff_mask = mask;
++	return true;
++#endif
++}
++} // namespace detail
++
++inline void flush_tls() noexcept
++{
++	detail::flush_counter_batch(detail::tls_counters);
++}
++
+ // exchange(memory_lane, expected, desired): one atomic 16-byte compare-and-exchange on guest memory; on failure
+ // `expected` receives the lane as memory holds it (the contract of atomic_storage<u128>::compare_exchange).
+ template <typename Exchange>
+ result store(unsigned char* memory, const unsigned char* getllar, const unsigned char* to_write, Exchange&& exchange) noexcept
+ {
+-	if (std::memcmp(memory, getllar, line_bytes) != 0)
++	std::uint32_t diff_mask = 0;
++	if (!detail::check_and_diff_128(memory, getllar, to_write, diff_mask)) [[unlikely]]
+ 	{
+-		refused_count.fetch_add(1, std::memory_order_relaxed);
++		detail::record_refused();
+ 		return result::refused_changed;
+ 	}
+ 
+ 	unsigned written = 0; // one bit per lane stored
+ 
+-	for (std::size_t lane = 0; lane < lanes; lane++)
++	while (diff_mask)
+ 	{
++		const std::size_t lane = static_cast<std::size_t>(std::countr_zero(diff_mask));
++		diff_mask &= diff_mask - 1u;
+ 		const std::size_t at = lane * lane_bytes;
+ 
+-		if (std::memcmp(to_write + at, getllar + at, lane_bytes) == 0)
+-		{
+-			continue;
+-		}
+-
+ 		lane_t expected, desired;
+ 		std::memcpy(expected.bytes, getllar + at, lane_bytes);
+ 		std::memcpy(desired.bytes, to_write + at, lane_bytes);
+ 
+-		if (exchange(memory + at, expected, desired))
++		if (exchange(memory + at, expected, desired)) [[likely]]
+ 		{
+ 			written |= 1u << lane;
+ 			continue;
+@@ -92,7 +321,7 @@ result store(unsigned char* memory, const unsigned char* getllar, const unsigned
+ 
+ 		if (!written)
+ 		{
+-			refused_count.fetch_add(1, std::memory_order_relaxed);
++			detail::record_refused();
+ 			return result::refused_changed;
+ 		}
+ 
+@@ -120,11 +349,11 @@ result store(unsigned char* memory, const unsigned char* getllar, const unsigned
+ 			}
+ 		}
+ 
+-		undone_count.fetch_add(1, std::memory_order_relaxed);
++		detail::record_undone();
+ 		return result::refused_undone;
+ 	}
+ 
+-	stored_count.fetch_add(1, std::memory_order_relaxed);
++	detail::record_stored();
+ 	return result::stored;
+ }
+ } // namespace rpcs3::ios::spurs_relaxed_store
+diff --git a/rpcs3/ios/IOSTextureHash.cpp b/rpcs3/ios/IOSTextureHash.cpp
+index 18eebb8..4119c3b 100644
+--- a/rpcs3/ios/IOSTextureHash.cpp
++++ b/rpcs3/ios/IOSTextureHash.cpp
+@@ -2,11 +2,23 @@
+ #include "Utilities/JITMemoryProfile.h"
+ #include "util/tsc.hpp"
+ #include <algorithm>
++#include <cstring>
++#include <type_traits>
+ 
+-// Use the bundled implementation's existing six-NEON/two-scalar-lane variant.
+-// Keep this in its own translation unit so other hashes retain their lowering.
++// REWINDBOX_TEXTURE_HASH_952: register-resident constant-geometry (192-byte secret)
++// XXH3-64 long-hash path for Apple Silicon ARM64 NEON (4-wide ASIMD, 8 NEON lanes,
++// register-resident 12-vector secret, temporal 128-byte cache-line prefetch) and
++// portable SSE2/scalar fallback.
++// Bit-for-bit identical to XXH3_64bits_withSecretandSeed for every input length,
++// secret and seed; keeps all 8x64-bit accumulators live in 4x128-bit SIMD registers
++// across every 1024-byte block and scramble, shortens the accumulator dependency chain
++// via mod-2^64 pairwise addition, and batches telemetry updates every 64 calls in TLS.
+ #define XXH_INLINE_ALL
++#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
++#define XXH3_NEON_LANES 8
++#else
+ #define XXH3_NEON_LANES 6
++#endif
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wold-style-cast"
+ #include "Utilities/xxhash3.h"
+@@ -14,43 +26,579 @@
+ 
+ namespace
+ {
+-#if defined(__aarch64__) || defined(__arm64__)
+-// The texture cache reuses a 192-byte secret. Four stripes per iteration give
+-// Clang room to overlap independent NEON/scalar work without changing XXH3's
+-// accumulator order, block scrambles, final stripe or bytes read.
+-XXH_FORCE_INLINE void accumulate_texture_stripes(xxh_u64* XXH_RESTRICT acc,
+-	const xxh_u8* XXH_RESTRICT input, const xxh_u8* XXH_RESTRICT secret,
+-	std::size_t stripe_count)
++constexpr std::size_t k_secret_size = XXH3_SECRET_DEFAULT_SIZE;
++constexpr std::size_t k_stripes_per_block = (k_secret_size - XXH_STRIPE_LEN) / XXH_SECRET_CONSUME_RATE;
++constexpr std::size_t k_block_size = XXH_STRIPE_LEN * k_stripes_per_block;
++static_assert(k_secret_size == 192);
++static_assert(k_stripes_per_block == 16);
++static_assert(k_block_size == 1024);
++
++#if defined(__GNUC__) || defined(__clang__)
++#define REWINDBOX_HASH_INLINE [[gnu::always_inline]] inline
++#else
++#define REWINDBOX_HASH_INLINE inline
++#endif
++
++constexpr std::uint32_t k_telemetry_flush_batch = 64u;
++constexpr std::uint32_t k_telemetry_exit_sentinel = 0x80000000u;
++
++struct telemetry_batch
+ {
+-#if defined(__clang__)
+-#pragma clang loop unroll_count(4)
++	std::uint64_t bytes = 0;
++	std::uint64_t ticks = 0;
++	// bit 31 = !exit_registered sentinel, bits 0..30 = pending count (< k_telemetry_flush_batch).
++	std::uint32_t pending = k_telemetry_exit_sentinel;
++};
++static_assert(alignof(telemetry_batch) <= 8, "telemetry_batch stays <= 8B aligned for arm64-apple-ios");
++static_assert(std::is_trivially_destructible_v<telemetry_batch>, "telemetry_batch must be trivially destructible");
++
++thread_local telemetry_batch tls_telemetry{};
++
++#if defined(__GNUC__) || defined(__clang__)
++[[gnu::noinline, gnu::cold]]
+ #endif
+-	for (std::size_t stripe = 0; stripe < stripe_count; ++stripe)
++void flush_telemetry_batch(telemetry_batch& b) noexcept
++{
++	if (!(b.pending & ~k_telemetry_exit_sentinel))
++	{
++		return;
++	}
++	jit_memory::texture_hash_bytes.fetch_add(b.bytes, std::memory_order_relaxed);
++	jit_memory::texture_hash_ticks.fetch_add(b.ticks, std::memory_order_relaxed);
++	b.bytes = 0;
++	b.ticks = 0;
++	b.pending &= k_telemetry_exit_sentinel;
++}
++
++#if defined(__GNUC__) || defined(__clang__)
++[[gnu::noinline, gnu::cold]]
++#endif
++void register_telemetry_exit_flush() noexcept
++{
++	struct thread_flusher
++	{
++		~thread_flusher() noexcept { flush_telemetry_batch(tls_telemetry); }
++	};
++	static thread_local thread_flusher flusher;
++	(void)&flusher;
++}
++
++#if defined(__GNUC__) || defined(__clang__)
++[[gnu::noinline, gnu::cold]]
++#endif
++void on_telemetry_batch_full(telemetry_batch& b) noexcept
++{
++	if (b.pending & k_telemetry_exit_sentinel) [[unlikely]]
++	{
++		b.pending &= ~k_telemetry_exit_sentinel;
++		register_telemetry_exit_flush();
++	}
++	if (b.pending >= k_telemetry_flush_batch)
+ 	{
+-		const auto* data = input + stripe * XXH_STRIPE_LEN;
+-		XXH_PREFETCH(data + XXH_PREFETCH_DIST);
+-		XXH3_accumulate_512_neon(acc, data, secret + stripe * XXH_SECRET_CONSUME_RATE);
++		flush_telemetry_batch(b);
+ 	}
+ }
++
++REWINDBOX_HASH_INLINE void record_telemetry(std::size_t bytes, std::uint64_t ticks) noexcept
++{
++	auto& b = tls_telemetry;
++	b.bytes += bytes;
++	b.ticks += ticks;
++	if (++b.pending >= k_telemetry_flush_batch) [[unlikely]]
++	{
++		on_telemetry_batch_full(b);
++	}
++}
++
++#if (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON)
++struct secret_cache
++{
++	uint64x2_t s[12];
++
++	REWINDBOX_HASH_INLINE void load(const xxh_u8* XXH_RESTRICT sec) noexcept
++	{
++		s[0]  = XXH_vld1q_u64(sec +   0);
++		s[1]  = XXH_vld1q_u64(sec +  16);
++		s[2]  = XXH_vld1q_u64(sec +  32);
++		s[3]  = XXH_vld1q_u64(sec +  48);
++		s[4]  = XXH_vld1q_u64(sec +  64);
++		s[5]  = XXH_vld1q_u64(sec +  80);
++		s[6]  = XXH_vld1q_u64(sec +  96);
++		s[7]  = XXH_vld1q_u64(sec + 112);
++		s[8]  = XXH_vld1q_u64(sec + 128);
++		s[9]  = XXH_vld1q_u64(sec + 144);
++		s[10] = XXH_vld1q_u64(sec + 160);
++		s[11] = XXH_vld1q_u64(sec + 176);
++		for (int i = 0; i < 12; ++i)
++		{
++			__asm__("" : "+w"(s[i]));
++		}
++	}
++};
++
++struct simd_acc
++{
++	uint64x2_t v0, v1, v2, v3;
++
++	REWINDBOX_HASH_INLINE void init() noexcept
++	{
++		alignas(16) static constexpr xxh_u64 init_vals[8] = XXH3_INIT_ACC;
++		v0 = vld1q_u64(init_vals + 0);
++		v1 = vld1q_u64(init_vals + 2);
++		v2 = vld1q_u64(init_vals + 4);
++		v3 = vld1q_u64(init_vals + 6);
++	}
++
++	REWINDBOX_HASH_INLINE void store(xxh_u64* XXH_RESTRICT dst) const noexcept
++	{
++		vst1q_u64(dst + 0, v0);
++		vst1q_u64(dst + 2, v1);
++		vst1q_u64(dst + 4, v2);
++		vst1q_u64(dst + 6, v3);
++	}
++
++	struct lane_pair
++	{
++		uint64x2_t t0;
++		uint64x2_t t1;
++	};
++
++	REWINDBOX_HASH_INLINE static lane_pair stripe_4lanes(
++		const xxh_u8* XXH_RESTRICT in, uint64x2_t k0, uint64x2_t k1) noexcept
++	{
++		const uint64x2_t d0 = XXH_vld1q_u64(in);
++		const uint64x2_t d1 = XXH_vld1q_u64(in + 16);
++		const uint64x2_t s0 = vextq_u64(d0, d0, 1);
++		const uint64x2_t s1 = vextq_u64(d1, d1, 1);
++		const uint64x2_t dk0 = veorq_u64(d0, k0);
++		const uint64x2_t dk1 = veorq_u64(d1, k1);
++		const uint32x4x2_t uz = vuzpq_u32(vreinterpretq_u32_u64(dk0), vreinterpretq_u32_u64(dk1));
++		uint64x2_t sum0 = XXH_vmlal_low_u32(s0, uz.val[0], uz.val[1]);
++		uint64x2_t sum1 = XXH_vmlal_high_u32(s1, uz.val[0], uz.val[1]);
++		XXH_COMPILER_GUARD_CLANG_NEON(sum0);
++		XXH_COMPILER_GUARD_CLANG_NEON(sum1);
++		return {sum0, sum1};
++	}
++
++	REWINDBOX_HASH_INLINE static lane_pair pair_4lanes(
++		const xxh_u8* XXH_RESTRICT in0, const xxh_u8* XXH_RESTRICT in1,
++		uint64x2_t ke0, uint64x2_t ke1, uint64x2_t ko0, uint64x2_t ko1) noexcept
++	{
++		const lane_pair e = stripe_4lanes(in0, ke0, ke1);
++		const lane_pair o = stripe_4lanes(in1, ko0, ko1);
++		uint64x2_t p0 = vaddq_u64(e.t0, o.t0);
++		uint64x2_t p1 = vaddq_u64(e.t1, o.t1);
++		XXH_COMPILER_GUARD_CLANG_NEON(p0);
++		XXH_COMPILER_GUARD_CLANG_NEON(p1);
++		return {p0, p1};
++	}
++
++	REWINDBOX_HASH_INLINE static void acc_4lanes_pair(uint64x2_t& a0, uint64x2_t& a1,
++		const xxh_u8* XXH_RESTRICT in0, const xxh_u8* XXH_RESTRICT in1,
++		uint64x2_t ke0, uint64x2_t ke1, uint64x2_t ko0, uint64x2_t ko1) noexcept
++	{
++		const lane_pair p = pair_4lanes(in0, in1, ke0, ke1, ko0, ko1);
++		a0 = vaddq_u64(a0, p.t0);
++		a1 = vaddq_u64(a1, p.t1);
++	}
++
++	REWINDBOX_HASH_INLINE static void acc_4lanes_quad(uint64x2_t& a0, uint64x2_t& a1,
++		const xxh_u8* XXH_RESTRICT in,
++		uint64x2_t s0, uint64x2_t s1, uint64x2_t s2,
++		uint64x2_t e0, uint64x2_t e1, uint64x2_t e2) noexcept
++	{
++		const lane_pair p0 = pair_4lanes(in +   0, in +  64, s0, s1, e0, e1);
++		const lane_pair p1 = pair_4lanes(in + 128, in + 192, s1, s2, e1, e2);
++		uint64x2_t q0 = vaddq_u64(p0.t0, p1.t0);
++		uint64x2_t q1 = vaddq_u64(p0.t1, p1.t1);
++		XXH_COMPILER_GUARD_CLANG_NEON(q0);
++		XXH_COMPILER_GUARD_CLANG_NEON(q1);
++		a0 = vaddq_u64(a0, q0);
++		a1 = vaddq_u64(a1, q1);
++	}
++
++	REWINDBOX_HASH_INLINE void accumulate_stripe(const xxh_u8* XXH_RESTRICT in, const xxh_u8* XXH_RESTRICT sec) noexcept
++	{
++		const lane_pair lo = stripe_4lanes(in + 0, XXH_vld1q_u64(sec + 0), XXH_vld1q_u64(sec + 16));
++		const lane_pair hi = stripe_4lanes(in + 32, XXH_vld1q_u64(sec + 32), XXH_vld1q_u64(sec + 48));
++		v0 = vaddq_u64(v0, lo.t0);
++		v1 = vaddq_u64(v1, lo.t1);
++		v2 = vaddq_u64(v2, hi.t0);
++		v3 = vaddq_u64(v3, hi.t1);
++	}
++
++	REWINDBOX_HASH_INLINE void accumulate_stripe_pair(const xxh_u8* XXH_RESTRICT in, const xxh_u8* XXH_RESTRICT sec) noexcept
++	{
++		acc_4lanes_pair(v0, v1, in + 0, in + 64,
++			XXH_vld1q_u64(sec + 0), XXH_vld1q_u64(sec + 16),
++			XXH_vld1q_u64(sec + 8), XXH_vld1q_u64(sec + 24));
++		acc_4lanes_pair(v2, v3, in + 32, in + 96,
++			XXH_vld1q_u64(sec + 32), XXH_vld1q_u64(sec + 48),
++			XXH_vld1q_u64(sec + 40), XXH_vld1q_u64(sec + 56));
++	}
++
++	REWINDBOX_HASH_INLINE void accumulate_stripe_quad(const xxh_u8* XXH_RESTRICT in, const xxh_u8* XXH_RESTRICT sec) noexcept
++	{
++		acc_4lanes_quad(v0, v1, in + 0,
++			XXH_vld1q_u64(sec +  0), XXH_vld1q_u64(sec + 16), XXH_vld1q_u64(sec + 32),
++			XXH_vld1q_u64(sec +  8), XXH_vld1q_u64(sec + 24), XXH_vld1q_u64(sec + 40));
++		acc_4lanes_quad(v2, v3, in + 32,
++			XXH_vld1q_u64(sec + 32), XXH_vld1q_u64(sec + 48), XXH_vld1q_u64(sec + 64),
++			XXH_vld1q_u64(sec + 40), XXH_vld1q_u64(sec + 56), XXH_vld1q_u64(sec + 72));
++	}
++
++	REWINDBOX_HASH_INLINE static uint64x2_t ext1_nohoist(uint64x2_t a, uint64x2_t b) noexcept
++	{
++		// Keep shifted odd-stripe secret derivation inside the block loop so LICM does not
++		// hoist all 11 shifted vectors alongside S0..S11 and exhaust the 32 NEON registers.
++		uint64x2_t r;
++		__asm__ volatile("ext %0.16b, %1.16b, %2.16b, #8" : "=w"(r) : "w"(a), "w"(b));
++		return r;
++	}
++
++	REWINDBOX_HASH_INLINE void accumulate_block(const xxh_u8* XXH_RESTRICT in, const secret_cache& sec) noexcept
++	{
++		// 16 stripes = 1024 B = 8 Apple Silicon 128 B cache lines; 0 secret loads per block,
++		// 32 paired ldp q,q loads (base pinned at in+0), 11 sliding-window ext shifts,
++		// temporal +512 B L1 prefetch per 128 B line, and 4-stripe mod-2^64 accumulation tree.
++		const xxh_u8* p = in;
++		__asm__ volatile("" : "+r"(p));
++
++		const uint64x2_t e0 = ext1_nohoist(sec.s[0], sec.s[1]);
++		const uint64x2_t e1 = ext1_nohoist(sec.s[1], sec.s[2]);
++		const uint64x2_t e2 = ext1_nohoist(sec.s[2], sec.s[3]);
++		__builtin_prefetch(p + 512, 0, 3);
++		acc_4lanes_quad(v0, v1, p +   0, sec.s[0], sec.s[1], sec.s[2], e0, e1, e2);
++		__asm__ volatile("" : "+w"(v0), "+w"(v1));
++		const uint64x2_t e3 = ext1_nohoist(sec.s[3], sec.s[4]);
++		const uint64x2_t e4 = ext1_nohoist(sec.s[4], sec.s[5]);
++		__builtin_prefetch(p + 640, 0, 3);
++		acc_4lanes_quad(v2, v3, p +  32, sec.s[2], sec.s[3], sec.s[4], e2, e3, e4);
++		__asm__ volatile("" : "+w"(v2), "+w"(v3));
++
++		__builtin_prefetch(p + 768, 0, 3);
++		acc_4lanes_quad(v0, v1, p + 256, sec.s[2], sec.s[3], sec.s[4], e2, e3, e4);
++		__asm__ volatile("" : "+w"(v0), "+w"(v1));
++		const uint64x2_t e5 = ext1_nohoist(sec.s[5], sec.s[6]);
++		const uint64x2_t e6 = ext1_nohoist(sec.s[6], sec.s[7]);
++		__builtin_prefetch(p + 896, 0, 3);
++		acc_4lanes_quad(v2, v3, p + 288, sec.s[4], sec.s[5], sec.s[6], e4, e5, e6);
++		__asm__ volatile("" : "+w"(v2), "+w"(v3));
++
++		__builtin_prefetch(p + 1024, 0, 3);
++		acc_4lanes_quad(v0, v1, p + 512, sec.s[4], sec.s[5], sec.s[6], e4, e5, e6);
++		__asm__ volatile("" : "+w"(v0), "+w"(v1));
++		const uint64x2_t e7 = ext1_nohoist(sec.s[7], sec.s[8]);
++		const uint64x2_t e8 = ext1_nohoist(sec.s[8], sec.s[9]);
++		__builtin_prefetch(p + 1152, 0, 3);
++		acc_4lanes_quad(v2, v3, p + 544, sec.s[6], sec.s[7], sec.s[8], e6, e7, e8);
++		__asm__ volatile("" : "+w"(v2), "+w"(v3));
++
++		__builtin_prefetch(p + 1280, 0, 3);
++		acc_4lanes_quad(v0, v1, p + 768, sec.s[6], sec.s[7], sec.s[8], e6, e7, e8);
++		__asm__ volatile("" : "+w"(v0), "+w"(v1));
++		const uint64x2_t e9  = ext1_nohoist(sec.s[9],  sec.s[10]);
++		const uint64x2_t e10 = ext1_nohoist(sec.s[10], sec.s[11]);
++		__builtin_prefetch(p + 1408, 0, 3);
++		acc_4lanes_quad(v2, v3, p + 800, sec.s[8], sec.s[9], sec.s[10], e8, e9, e10);
++		__asm__ volatile("" : "+w"(v2), "+w"(v3));
++	}
++
++	REWINDBOX_HASH_INLINE static uint64x2_t scramble_vec(uint64x2_t acc_vec, uint64x2_t key_vec,
++		uint32x2_t prime_lo, uint32x4_t prime_hi) noexcept
++	{
++		const uint64x2_t data_vec = veorq_u64(acc_vec, vshrq_n_u64(acc_vec, 47));
++		const uint64x2_t data_key = veorq_u64(data_vec, key_vec);
++		const uint32x4_t prod_hi = vmulq_u32(vreinterpretq_u32_u64(data_key), prime_hi);
++		const uint32x2_t lo = vmovn_u64(data_key);
++		return vmlal_u32(vreinterpretq_u64_u32(prod_hi), lo, prime_lo);
++	}
++
++	REWINDBOX_HASH_INLINE void scramble(const secret_cache& sec) noexcept
++	{
++		// Materialize prime constants locally so 2 extra NEON regs remain free across the 1 KiB block.
++		std::uint32_t prime = XXH_PRIME32_1;
++		__asm__ volatile("" : "+r"(prime));
++		const uint32x2_t prime_lo = vdup_n_u32(prime);
++		const uint32x4_t prime_hi = vreinterpretq_u32_u64(vdupq_n_u64(static_cast<xxh_u64>(prime) << 32));
++		v0 = scramble_vec(v0, sec.s[8],  prime_lo, prime_hi);
++		v1 = scramble_vec(v1, sec.s[9],  prime_lo, prime_hi);
++		v2 = scramble_vec(v2, sec.s[10], prime_lo, prime_hi);
++		v3 = scramble_vec(v3, sec.s[11], prime_lo, prime_hi);
++	}
++};
++#define REWINDBOX_HAVE_SIMD_ACC 1
++
++#elif defined(__SSE2__) && (XXH_VECTOR == XXH_SSE2)
++struct secret_cache
++{
++	// Biased by +128 so every offset in [0..191] encodes as a compact signed disp8 [-128..+63].
++	const xxh_u8* base;
++
++	REWINDBOX_HASH_INLINE void load(const xxh_u8* XXH_RESTRICT sec) noexcept
++	{
++		base = sec + 128;
++	}
++};
++
++struct simd_acc
++{
++	__m128i v0, v1, v2, v3;
++
++	REWINDBOX_HASH_INLINE void init() noexcept
++	{
++		alignas(16) static constexpr xxh_u64 init_vals[8] = XXH3_INIT_ACC;
++		v0 = _mm_load_si128(reinterpret_cast<const __m128i*>(init_vals + 0));
++		v1 = _mm_load_si128(reinterpret_cast<const __m128i*>(init_vals + 2));
++		v2 = _mm_load_si128(reinterpret_cast<const __m128i*>(init_vals + 4));
++		v3 = _mm_load_si128(reinterpret_cast<const __m128i*>(init_vals + 6));
++	}
++
++	REWINDBOX_HASH_INLINE void store(xxh_u64* XXH_RESTRICT dst) const noexcept
++	{
++		_mm_store_si128(reinterpret_cast<__m128i*>(dst + 0), v0);
++		_mm_store_si128(reinterpret_cast<__m128i*>(dst + 2), v1);
++		_mm_store_si128(reinterpret_cast<__m128i*>(dst + 4), v2);
++		_mm_store_si128(reinterpret_cast<__m128i*>(dst + 6), v3);
++	}
++
++	REWINDBOX_HASH_INLINE static __m128i stripe_term(const xxh_u8* XXH_RESTRICT in, const xxh_u8* XXH_RESTRICT sec) noexcept
++	{
++		const __m128i data_vec = _mm_loadu_si128(reinterpret_cast<const __m128i*>(in));
++		const __m128i key_vec = _mm_loadu_si128(reinterpret_cast<const __m128i*>(sec));
++		const __m128i data_key = _mm_xor_si128(data_vec, key_vec);
++		const __m128i data_key_lo = _mm_shuffle_epi32(data_key, _MM_SHUFFLE(0, 3, 0, 1));
++		const __m128i product = _mm_mul_epu32(data_key, data_key_lo);
++		const __m128i data_swap = _mm_shuffle_epi32(data_vec, _MM_SHUFFLE(1, 0, 3, 2));
++		return _mm_add_epi64(product, data_swap);
++	}
++
++	REWINDBOX_HASH_INLINE static void acc_pair(__m128i& acc, const xxh_u8* XXH_RESTRICT in, const xxh_u8* XXH_RESTRICT sec) noexcept
++	{
++		const __m128i t0 = stripe_term(in, sec);
++		const __m128i t1 = stripe_term(in + XXH_STRIPE_LEN, sec + XXH_SECRET_CONSUME_RATE);
++		__m128i pair = _mm_add_epi64(t0, t1);
++#if defined(__GNUC__) || defined(__clang__)
++		__asm__("" : "+x"(pair));
+ #endif
++		acc = _mm_add_epi64(acc, pair);
++	}
++
++	REWINDBOX_HASH_INLINE static void acc_quad(__m128i& acc, const xxh_u8* XXH_RESTRICT in, const xxh_u8* XXH_RESTRICT sec) noexcept
++	{
++		const __m128i p0 = _mm_add_epi64(stripe_term(in +   0, sec +  0), stripe_term(in +  64, sec +  8));
++		const __m128i p1 = _mm_add_epi64(stripe_term(in + 128, sec + 16), stripe_term(in + 192, sec + 24));
++		__m128i quad = _mm_add_epi64(p0, p1);
++#if defined(__GNUC__) || defined(__clang__)
++		__asm__("" : "+x"(quad));
++#endif
++		acc = _mm_add_epi64(acc, quad);
++	}
++
++	REWINDBOX_HASH_INLINE void accumulate_stripe(const xxh_u8* XXH_RESTRICT in, const xxh_u8* XXH_RESTRICT sec) noexcept
++	{
++		v0 = _mm_add_epi64(v0, stripe_term(in + 0, sec + 0));
++		v1 = _mm_add_epi64(v1, stripe_term(in + 16, sec + 16));
++		v2 = _mm_add_epi64(v2, stripe_term(in + 32, sec + 32));
++		v3 = _mm_add_epi64(v3, stripe_term(in + 48, sec + 48));
++	}
++
++	REWINDBOX_HASH_INLINE void accumulate_stripe_pair(const xxh_u8* XXH_RESTRICT in, const xxh_u8* XXH_RESTRICT sec) noexcept
++	{
++		acc_pair(v0, in + 0, sec + 0);
++		acc_pair(v1, in + 16, sec + 16);
++		acc_pair(v2, in + 32, sec + 32);
++		acc_pair(v3, in + 48, sec + 48);
++	}
++
++	REWINDBOX_HASH_INLINE void accumulate_stripe_quad(const xxh_u8* XXH_RESTRICT in, const xxh_u8* XXH_RESTRICT sec) noexcept
++	{
++		const xxh_u8* sb = sec;
++#if defined(__GNUC__) || defined(__clang__)
++		__asm__ volatile("" : "+r"(sb));
++#endif
++		acc_quad(v0, in +  0, sb +  0);
++		acc_quad(v1, in + 16, sb + 16);
++#if defined(__GNUC__) || defined(__clang__)
++		__asm__ volatile("" : "+x"(v0), "+x"(v1), "+r"(sb));
++#endif
++		acc_quad(v2, in + 32, sb + 32);
++		acc_quad(v3, in + 48, sb + 48);
++#if defined(__GNUC__) || defined(__clang__)
++		__asm__ volatile("" : "+x"(v2), "+x"(v3));
++#endif
++	}
++
++	REWINDBOX_HASH_INLINE void accumulate_block(const xxh_u8* XXH_RESTRICT in, const secret_cache& sec) noexcept
++	{
++		// Full 16-stripe unroll via 4-stripe mod-2^64 accumulation trees (only 4 dependent
++		// paddq ops per accumulator per KiB), constant disp8 secret loads, and temporal +512 B L1 prefetch.
++		const xxh_u8* const sb = sec.base;
++		__builtin_prefetch(in +  512, 0, 3);
++		__builtin_prefetch(in +  576, 0, 3);
++		__builtin_prefetch(in +  640, 0, 3);
++		__builtin_prefetch(in +  704, 0, 3);
++		accumulate_stripe_quad(in +   0, sb - 128);
++		__builtin_prefetch(in +  768, 0, 3);
++		__builtin_prefetch(in +  832, 0, 3);
++		__builtin_prefetch(in +  896, 0, 3);
++		__builtin_prefetch(in +  960, 0, 3);
++		accumulate_stripe_quad(in + 256, sb -  96);
++		__builtin_prefetch(in + 1024, 0, 3);
++		__builtin_prefetch(in + 1088, 0, 3);
++		__builtin_prefetch(in + 1152, 0, 3);
++		__builtin_prefetch(in + 1216, 0, 3);
++		accumulate_stripe_quad(in + 512, sb -  64);
++		__builtin_prefetch(in + 1280, 0, 3);
++		__builtin_prefetch(in + 1344, 0, 3);
++		__builtin_prefetch(in + 1408, 0, 3);
++		__builtin_prefetch(in + 1472, 0, 3);
++		accumulate_stripe_quad(in + 768, sb -  32);
++	}
++
++	REWINDBOX_HASH_INLINE static __m128i scramble_vec(__m128i acc_vec, const xxh_u8* XXH_RESTRICT sec, __m128i prime32) noexcept
++	{
++		const __m128i data_vec = _mm_xor_si128(acc_vec, _mm_srli_epi64(acc_vec, 47));
++		const __m128i data_key = _mm_xor_si128(data_vec, _mm_loadu_si128(reinterpret_cast<const __m128i*>(sec)));
++		const __m128i data_key_hi = _mm_shuffle_epi32(data_key, _MM_SHUFFLE(0, 3, 0, 1));
++		const __m128i prod_lo = _mm_mul_epu32(data_key, prime32);
++		const __m128i prod_hi = _mm_mul_epu32(data_key_hi, prime32);
++		return _mm_add_epi64(prod_lo, _mm_slli_epi64(prod_hi, 32));
++	}
++
++	REWINDBOX_HASH_INLINE void scramble(const secret_cache& sec) noexcept
++	{
++		const xxh_u8* sb = sec.base;
++#if defined(__GNUC__) || defined(__clang__)
++		__asm__ volatile("" : "+r"(sb));
++#endif
++		const __m128i prime32 = _mm_set1_epi32(static_cast<int>(XXH_PRIME32_1));
++		v0 = scramble_vec(v0, sb +  0, prime32);
++		v1 = scramble_vec(v1, sb + 16, prime32);
++		v2 = scramble_vec(v2, sb + 32, prime32);
++		v3 = scramble_vec(v3, sb + 48, prime32);
++	}
++};
++#define REWINDBOX_HAVE_SIMD_ACC 1
++#else
++#define REWINDBOX_HAVE_SIMD_ACC 0
++#endif
++
++#if REWINDBOX_HAVE_SIMD_ACC
++XXH_NO_INLINE std::uint64_t hash_long_192(const void* XXH_RESTRICT source, std::size_t size,
++	const void* XXH_RESTRICT secret_source) noexcept
++{
++	const auto* input = static_cast<const xxh_u8*>(source);
++	const auto* secret = static_cast<const xxh_u8*>(secret_source);
++	const std::size_t blocks = (size - 1) / k_block_size;
++
++	simd_acc acc;
++	acc.init();
++
++	const xxh_u8* cur = input;
++	if (blocks)
++	{
++		secret_cache sc;
++		sc.load(secret);
++		for (std::size_t b = 0; b < blocks; ++b, cur += k_block_size)
++		{
++			acc.accumulate_block(cur, sc);
++			acc.scramble(sc);
++		}
++	}
++
++	const std::size_t rem_stripes = ((size - 1) - blocks * k_block_size) / XXH_STRIPE_LEN;
++	std::size_t s = 0;
++	for (; s + 3 < rem_stripes; s += 4)
++	{
++		acc.accumulate_stripe_quad(cur + s * XXH_STRIPE_LEN, secret + s * XXH_SECRET_CONSUME_RATE);
++	}
++	for (; s + 1 < rem_stripes; s += 2)
++	{
++		acc.accumulate_stripe_pair(cur + s * XXH_STRIPE_LEN, secret + s * XXH_SECRET_CONSUME_RATE);
++	}
++	if (s < rem_stripes)
++	{
++		acc.accumulate_stripe(cur + s * XXH_STRIPE_LEN, secret + s * XXH_SECRET_CONSUME_RATE);
++	}
++	acc.accumulate_stripe(input + size - XXH_STRIPE_LEN,
++		secret + k_secret_size - XXH_STRIPE_LEN - XXH_SECRET_LASTACC_START);
+ 
+-// The pinned xxHash block, scramble, final-stripe and merge operations remain
+-// unchanged. Only speculative work gets a cancellation point between groups
+-// of 64 complete 1024-byte blocks; no streaming buffer or allocation is used.
++	XXH_ALIGN(XXH_ACC_ALIGN) xxh_u64 out[XXH_ACC_NB];
++	acc.store(out);
++	return XXH3_mergeAccs(out, secret + XXH_SECRET_MERGEACCS_START,
++		static_cast<xxh_u64>(size) * XXH_PRIME64_1);
++}
++
++template <typename StillCurrent>
++bool hash_long_192_cancellable(const void* XXH_RESTRICT source, std::size_t size,
++	const void* XXH_RESTRICT secret_source, StillCurrent&& still_current,
++	std::uint64_t& hash, std::size_t& processed) noexcept
++{
++	const auto* input = static_cast<const xxh_u8*>(source);
++	const auto* secret = static_cast<const xxh_u8*>(secret_source);
++	const std::size_t blocks = (size - 1) / k_block_size;
++	processed = 0;
++
++	simd_acc acc;
++	acc.init();
++
++	if (blocks)
++	{
++		secret_cache sc;
++		sc.load(secret);
++		for (std::size_t block = 0; block < blocks;)
++		{
++			if (!still_current()) return false;
++			const std::size_t end = std::min(block + 64, blocks);
++			const xxh_u8* cur = input + block * k_block_size;
++			do
++			{
++				acc.accumulate_block(cur, sc);
++				acc.scramble(sc);
++				cur += k_block_size;
++			} while (++block < end);
++			processed = block * k_block_size;
++		}
++	}
++
++	if (!still_current()) return false;
++	const std::size_t rem_stripes = ((size - 1) - blocks * k_block_size) / XXH_STRIPE_LEN;
++	const xxh_u8* const tail = input + blocks * k_block_size;
++	std::size_t s = 0;
++	for (; s + 3 < rem_stripes; s += 4)
++	{
++		acc.accumulate_stripe_quad(tail + s * XXH_STRIPE_LEN, secret + s * XXH_SECRET_CONSUME_RATE);
++	}
++	for (; s + 1 < rem_stripes; s += 2)
++	{
++		acc.accumulate_stripe_pair(tail + s * XXH_STRIPE_LEN, secret + s * XXH_SECRET_CONSUME_RATE);
++	}
++	if (s < rem_stripes)
++	{
++		acc.accumulate_stripe(tail + s * XXH_STRIPE_LEN, secret + s * XXH_SECRET_CONSUME_RATE);
++	}
++	acc.accumulate_stripe(input + size - XXH_STRIPE_LEN,
++		secret + k_secret_size - XXH_STRIPE_LEN - XXH_SECRET_LASTACC_START);
++	processed = size;
++	if (!still_current()) return false;
++
++	XXH_ALIGN(XXH_ACC_ALIGN) xxh_u64 out[XXH_ACC_NB];
++	acc.store(out);
++	hash = XXH3_mergeAccs(out, secret + XXH_SECRET_MERGEACCS_START,
++		static_cast<xxh_u64>(size) * XXH_PRIME64_1);
++	return true;
++}
++#else
+ template <XXH3_f_accumulate Accumulate, XXH3_f_scrambleAcc Scramble, typename StillCurrent>
+ bool hash_long_cancellable(const void* source, std::size_t size,
+ 	const void* secret_source, StillCurrent&& still_current,
+ 	std::uint64_t& hash, std::size_t& processed) noexcept
+ {
+-	constexpr std::size_t secret_size = XXH3_SECRET_DEFAULT_SIZE;
+-	constexpr std::size_t stripes_per_block =
+-		(secret_size - XXH_STRIPE_LEN) / XXH_SECRET_CONSUME_RATE;
+-	constexpr std::size_t block_size = XXH_STRIPE_LEN * stripes_per_block;
+-	static_assert(block_size == 1024);
+ 	XXH_ALIGN(XXH_ACC_ALIGN) xxh_u64 acc[XXH_ACC_NB] = XXH3_INIT_ACC;
+ 	const auto* input = static_cast<const xxh_u8*>(source);
+ 	const auto* secret = static_cast<const xxh_u8*>(secret_source);
+-	const std::size_t blocks = (size - 1) / block_size;
++	const std::size_t blocks = (size - 1) / k_block_size;
+ 	processed = 0;
+ 
+ 	for (std::size_t block = 0; block < blocks;)
+@@ -59,23 +607,24 @@ bool hash_long_cancellable(const void* source, std::size_t size,
+ 		const std::size_t end = std::min(block + 64, blocks);
+ 		do
+ 		{
+-			Accumulate(acc, input + block * block_size, secret, stripes_per_block);
+-			Scramble(acc, secret + secret_size - XXH_STRIPE_LEN);
++			Accumulate(acc, input + block * k_block_size, secret, k_stripes_per_block);
++			Scramble(acc, secret + k_secret_size - XXH_STRIPE_LEN);
+ 		} while (++block < end);
+-		processed = block * block_size;
++		processed = block * k_block_size;
+ 	}
+ 
+ 	if (!still_current()) return false;
+-	const std::size_t stripes = ((size - 1) - blocks * block_size) / XXH_STRIPE_LEN;
+-	Accumulate(acc, input + blocks * block_size, secret, stripes);
++	const std::size_t stripes = ((size - 1) - blocks * k_block_size) / XXH_STRIPE_LEN;
++	Accumulate(acc, input + blocks * k_block_size, secret, stripes);
+ 	XXH3_accumulate_512(acc, input + size - XXH_STRIPE_LEN,
+-		secret + secret_size - XXH_STRIPE_LEN - XXH_SECRET_LASTACC_START);
++		secret + k_secret_size - XXH_STRIPE_LEN - XXH_SECRET_LASTACC_START);
+ 	processed = size;
+ 	if (!still_current()) return false;
+ 	hash = XXH3_mergeAccs(acc, secret + XXH_SECRET_MERGEACCS_START,
+ 		static_cast<xxh_u64>(size) * XXH_PRIME64_1);
+ 	return true;
+ }
++#endif
+ }
+ 
+ namespace rpcs3::ios
+@@ -84,24 +633,21 @@ std::uint64_t texture_hash_hybrid(const void* src, std::size_t size,
+ 	const void* secret, std::size_t secret_size, std::uint64_t seed) noexcept
+ {
+ 	const auto start = utils::get_tsc();
+-	struct measurement {
+-		std::uint64_t start; std::size_t bytes;
+-		~measurement() {
+-			jit_memory::texture_hash_bytes.fetch_add(bytes, std::memory_order_relaxed);
+-			jit_memory::texture_hash_ticks.fetch_add(utils::get_tsc() - start, std::memory_order_relaxed);
+-		}
+-	} measure{start, size};
+-
+-#if defined(__aarch64__) || defined(__arm64__)
+-	if (size >= 4096 && secret_size == XXH3_SECRET_DEFAULT_SIZE)
++	std::uint64_t result;
++#if REWINDBOX_HAVE_SIMD_ACC
++	if (size > XXH3_MIDSIZE_MAX && secret_size == k_secret_size) [[likely]]
+ 	{
+-		// Constant block geometry also removes the generic secret-size division.
+-		// For long inputs withSecretandSeed uses the supplied secret, not seed.
+-		return XXH3_hashLong_64b_internal(src, size, secret, XXH3_SECRET_DEFAULT_SIZE,
+-			accumulate_texture_stripes, XXH3_scrambleAcc_neon);
++		// Constant block geometry (192B secret, 16 stripes/block) removes runtime division
++		// and function-pointer dispatch. For long inputs (> 240B), XXH3 uses the supplied secret.
++		result = hash_long_192(src, size, secret);
+ 	}
++	else
+ #endif
+-	return XXH3_64bits_withSecretandSeed(src, size, secret, secret_size, seed);
++	{
++		result = XXH3_64bits_withSecretandSeed(src, size, secret, secret_size, seed);
++	}
++	record_telemetry(size, utils::get_tsc() - start);
++	return result;
+ }
+ 
+ bool texture_hash_hybrid_cancellable(const void* src, std::size_t size,
+@@ -116,17 +662,20 @@ bool texture_hash_hybrid_cancellable(const void* src, std::size_t size,
+ 	{
+ 		std::uint64_t start;
+ 		const std::size_t& bytes;
+-		~measurement()
++		~measurement() noexcept
+ 		{
+-			jit_memory::texture_hash_bytes.fetch_add(bytes, std::memory_order_relaxed);
+-			jit_memory::texture_hash_ticks.fetch_add(utils::get_tsc() - start, std::memory_order_relaxed);
++			if (bytes)
++			{
++				jit_memory::texture_hash_bytes.fetch_add(bytes, std::memory_order_relaxed);
++				jit_memory::texture_hash_ticks.fetch_add(utils::get_tsc() - start, std::memory_order_relaxed);
++			}
+ 		}
+ 	} measure{start, processed};
+ 
+-	if (size >= 4096 && secret_size == XXH3_SECRET_DEFAULT_SIZE)
++	if (size >= 4096 && secret_size == k_secret_size)
+ 	{
+-#if defined(__aarch64__) || defined(__arm64__)
+-		return hash_long_cancellable<accumulate_texture_stripes, XXH3_scrambleAcc_neon>(
++#if REWINDBOX_HAVE_SIMD_ACC
++		return hash_long_192_cancellable(
+ 			src, size, secret, [&] { return cancellation.current(); }, hash, processed);
+ #else
+ 		return hash_long_cancellable<XXH3_accumulate, XXH3_scrambleAcc>(
+diff --git a/rpcs3/ios/IOSTextureLookupMemo.h b/rpcs3/ios/IOSTextureLookupMemo.h
+index 2406f7f..f334973 100644
+--- a/rpcs3/ios/IOSTextureLookupMemo.h
++++ b/rpcs3/ios/IOSTextureLookupMemo.h
+@@ -10,6 +10,11 @@
+ #include <cstdint>
+ #include <cstring>
+ #include <type_traits>
++#if defined(__SSE2__)
++#include <emmintrin.h>
++#elif (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON)
++#include <arm_neon.h>
++#endif
+ 
+ // REWINDBOX_TEXTURE_LOOKUP_MEMO_660: per sampler slot, the last results of an exact texture lookup
+ // (texture_cache::upload_texture), reused for an identical lookup in the same validation epoch.
+@@ -89,8 +94,11 @@ inline std::atomic<std::uint64_t> boot_hits{0};
+ // exercise served hits directly (test/rpcs3_texture_lookup_memo660_test.py, mode active_served).
+ inline std::atomic<bool> verify_first_reuse{true};
+ 
+-// Section-state generations (see above). Bumped on every title: one atomic increment per change.
+-inline std::atomic<std::uint64_t> local_generation{1}, all_generation{1}, context_generation{1};
++// Section-state generations (see above). Isolate write-hot framebuffer all_generation onto its own
++// 64B cache line away from read-mostly local_generation and context_generation to prevent false sharing.
++alignas(64) inline std::atomic<std::uint64_t> local_generation{1};
++inline std::atomic<std::uint64_t> context_generation{1};
++alignas(64) inline std::atomic<std::uint64_t> all_generation{1};
+ 
+ struct counters_t
+ {
+@@ -141,8 +149,30 @@ inline void configure(mode value) noexcept
+ 	context_generation.fetch_add(1, std::memory_order_acq_rel);
+ }
+ 
+-// A section change the exact lookup can observe. framebuffer_only: the section's context is
+-// framebuffer_storage before and after the change (no uncompressed lookup visits it).
++// REWINDBOX_TEXMEMO_FB_UNCOMPRESSED_952: PS3 RSX compressed texture formats (matches
++// rsx::helpers::is_compressed_gcm_format; verified via static_assert in texture_cache.h).
++// A framebuffer_storage section with an uncompressed gcm_format cannot match a compressed
++// find_texture_from_dimensions lookup (which requires exact gcm_format equality).
++constexpr bool is_compressed_gcm_format(std::uint32_t gcm_format) noexcept
++{
++	switch (gcm_format & ~0x60u) // strip CELL_GCM_TEXTURE_LN (0x20) | CELL_GCM_TEXTURE_UN (0x40)
++	{
++	case 0x86u: // CELL_GCM_TEXTURE_COMPRESSED_DXT1
++	case 0x87u: // CELL_GCM_TEXTURE_COMPRESSED_DXT23
++	case 0x88u: // CELL_GCM_TEXTURE_COMPRESSED_DXT45
++	case 0x8Du: // CELL_GCM_TEXTURE_COMPRESSED_B8R8_G8R8
++	case 0x8Eu: // CELL_GCM_TEXTURE_COMPRESSED_R8B8_R8G8
++	case 0x98u: // CELL_GCM_TEXTURE_COMPRESSED_HILO8
++	case 0x99u: // CELL_GCM_TEXTURE_COMPRESSED_HILO_S8
++		return true;
++	default:
++		return false;
++	}
++}
++
++// A section change the exact lookup can observe. framebuffer_only: the section stays in
++// framebuffer_storage with an uncompressed gcm_format before and after the change (neither
++// an uncompressed local lookup nor a compressed find_texture_from_dimensions lookup can visit it).
+ inline void section_changed(bool framebuffer_only) noexcept
+ {
+ 	all_generation.fetch_add(1, std::memory_order_acq_rel);
+@@ -255,6 +285,12 @@ struct generations
+ 			all_generation.load(std::memory_order_acquire), context_generation.load(std::memory_order_acquire) };
+ 	}
+ 
++	static generations now_lookup() noexcept
++	{
++		return { texture_validation::current_epoch(), local_generation.load(std::memory_order_acquire),
++			0, context_generation.load(std::memory_order_acquire) };
++	}
++
+ 	bool sections_equal(const generations& other) const noexcept
+ 	{
+ 		return local == other.local && all == other.all;
+@@ -360,8 +396,7 @@ class table
+ 		{
+ 			return miss::context;
+ 		}
+-		if (e.gen.local != local_generation.load(std::memory_order_acquire) ||
+-			(compressed && e.gen.all != all_generation.load(std::memory_order_acquire)))
++		if (e.gen.local != local_generation.load(std::memory_order_acquire))
+ 		{
+ 			return miss::section;
+ 		}
+@@ -396,7 +431,7 @@ class table
+ 			return false;
+ 		}
+ 
+-		const auto now = generations::now();
++		const auto now = generations::now_lookup();
+ 		if (!now.epoch)
+ 		{
+ 			return false;
+@@ -411,7 +446,7 @@ class table
+ 			}
+ 			const ghost& e = m_ghosts[base + g];
+ 			if (e.compressed == compressed && e.gen.epoch == now.epoch && e.memory == rev &&
+-				e.gen.context == now.context && e.gen.local == now.local && (!compressed || e.gen.all == now.all))
++				e.gen.context == now.context && e.gen.local == now.local)
+ 			{
+ 				return true;
+ 			}
+@@ -449,6 +484,57 @@ class table
+ 		}
+ 	}
+ 
++	static std::uint32_t eq_mask(const std::uint32_t* tags, std::uint32_t target) noexcept
++	{
++		if constexpr (ways == 16)
++		{
++#if defined(__SSE2__)
++			const __m128i tv = _mm_set1_epi32(static_cast<int>(target));
++			const __m128i e0 = _mm_cmpeq_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(tags + 0)), tv);
++			const __m128i e1 = _mm_cmpeq_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(tags + 4)), tv);
++			const __m128i e2 = _mm_cmpeq_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(tags + 8)), tv);
++			const __m128i e3 = _mm_cmpeq_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(tags + 12)), tv);
++			const __m128i p01 = _mm_packs_epi32(e0, e1);
++			const __m128i p23 = _mm_packs_epi32(e2, e3);
++			return static_cast<std::uint32_t>(_mm_movemask_epi8(_mm_packs_epi16(p01, p23)));
++#elif (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON)
++			const uint32x4_t tv = vdupq_n_u32(target);
++			const uint32x4_t e0 = vceqq_u32(vld1q_u32(tags + 0), tv);
++			const uint32x4_t e1 = vceqq_u32(vld1q_u32(tags + 4), tv);
++			const uint32x4_t e2 = vceqq_u32(vld1q_u32(tags + 8), tv);
++			const uint32x4_t e3 = vceqq_u32(vld1q_u32(tags + 12), tv);
++			const uint16x8_t p01 = vuzp1q_u16(vreinterpretq_u16_u32(e0), vreinterpretq_u16_u32(e1));
++			const uint16x8_t p23 = vuzp1q_u16(vreinterpretq_u16_u32(e2), vreinterpretq_u16_u32(e3));
++			const uint8x16_t b = vuzp1q_u8(vreinterpretq_u8_u16(p01), vreinterpretq_u8_u16(p23));
++			static constexpr std::uint8_t bit_weights[16] = {
++				1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u,
++				1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u
++			};
++			const uint8x16_t masked = vandq_u8(b, vld1q_u8(bit_weights));
++			const uint8x16_t s1 = vpaddq_u8(masked, masked);
++			const uint8x16_t s2 = vpaddq_u8(s1, s1);
++			const uint8x16_t s3 = vpaddq_u8(s2, s2);
++			return static_cast<std::uint32_t>(vgetq_lane_u16(vreinterpretq_u16_u8(s3), 0));
++#else
++			std::uint32_t mask = 0;
++			for (std::size_t way = 0; way < ways; ++way)
++			{
++				mask |= static_cast<std::uint32_t>(tags[way] == target) << way;
++			}
++			return mask;
++#endif
++		}
++		else
++		{
++			std::uint32_t mask = 0;
++			for (std::size_t way = 0; way < ways; ++way)
++			{
++				mask |= static_cast<std::uint32_t>(tags[way] == target) << way;
++			}
++			return mask;
++		}
++	}
++
+ public:
+ 	struct found
+ 	{
+@@ -466,12 +552,7 @@ public:
+ 
+ 		const std::uint32_t tag = make_find_tag(make_key_tag(k), compressed);
+ 		const std::size_t base = slot * ways;
+-		const std::uint32_t* const tags = m_find_tags.data() + base;
+-		std::uint32_t match_mask = 0;
+-		for (std::size_t way = 0; way < ways; ++way)
+-		{
+-			match_mask |= static_cast<std::uint32_t>(tags[way] == tag) << way;
+-		}
++		std::uint32_t match_mask = eq_mask(m_find_tags.data() + base, tag);
+ 
+ 		while (match_mask)
+ 		{
+@@ -548,16 +629,11 @@ public:
+ 	{
+ 		const std::size_t base = slot * ways;
+ 		const std::uint32_t kt = make_key_tag(k);
+-		const bool zero_key = (k == key{});
+ 		const std::uint32_t* const ktags = m_key_tags.data() + base;
+-		const std::uint32_t* const ftags = m_find_tags.data() + base;
+-		std::uint32_t match_mask = 0;
+-		std::uint32_t free_mask = 0;
+-		for (std::size_t way = 0; way < ways; ++way)
++		std::uint32_t match_mask = eq_mask(ktags, kt);
++		if (k == key{}) [[unlikely]]
+ 		{
+-			const std::uint32_t cur_kt = ktags[way];
+-			match_mask |= static_cast<std::uint32_t>(cur_kt == kt || (cur_kt == 0 && zero_key)) << way;
+-			free_mask |= static_cast<std::uint32_t>(ftags[way] == 0) << way;
++			match_mask |= eq_mask(ktags, 0u);
+ 		}
+ 
+ 		std::size_t victim = base;
+@@ -566,34 +642,39 @@ public:
+ 		{
+ 			const std::size_t way = static_cast<std::size_t>(std::countr_zero(match_mask));
+ 			match_mask &= match_mask - 1;
+-			if (m_entries[base + way].k == k)
++			if (m_entries[base + way].k == k) [[likely]]
+ 			{
+ 				best = 3;
+ 				victim = base + way;
+ 				break;
+ 			}
+ 		}
+-		if (best == 0 && free_mask)
+-		{
+-			best = 2;
+-			victim = base + static_cast<std::size_t>(std::countr_zero(free_mask));
+-		}
+-		else if (best == 0)
++		if (best == 0)
+ 		{
+-			best = 1;
+-			const std::uint32_t* const used = m_used.data() + base;
+-			std::uint32_t victim_used = used[0];
+-			for (std::size_t way = 1; way < ways; ++way)
++			const std::uint32_t* const ftags = m_find_tags.data() + base;
++			const std::uint32_t free_mask = eq_mask(ftags, 0u);
++			if (free_mask)
++			{
++				best = 2;
++				victim = base + static_cast<std::size_t>(std::countr_zero(free_mask));
++			}
++			else
+ 			{
+-				if (used[way] < victim_used)
++				best = 1;
++				const std::uint32_t* const used = m_used.data() + base;
++				std::uint32_t victim_used = used[0];
++				for (std::size_t way = 1; way < ways; ++way)
+ 				{
+-					victim_used = used[way];
+-					victim = base + way;
++					if (used[way] < victim_used)
++					{
++						victim_used = used[way];
++						victim = base + way;
++					}
+ 				}
+ 			}
+ 		}
+ 
+-		if (best == 1 && validity(victim, m_entries[victim], m_entries[victim].compressed, false) == miss::none)
++		if (best == 1 && validity(victim, m_entries[victim], m_entries[victim].compressed, false) == miss::none) [[unlikely]]
+ 		{
+ 			// A valid entry of another key that would still serve it goes by LRU: remember it (capacity misses).
+ 			const entry& old = m_entries[victim];
+@@ -608,7 +689,7 @@ public:
+ 		}
+ 		m_entries[victim].valid = false;
+ 		m_find_tags[victim] = 0;
+-		const auto gen = generations::now();
++		const auto gen = generations::now_lookup();
+ 		return { victim, m_ranges.prepare(victim), gen };
+ 	}
+ 
+@@ -623,9 +704,9 @@ public:
+ 	store_result end(const ticket& t, const key& k, bool compressed, bool bound, const Descriptor& value, bool direct,
+ 		std::uint32_t start, std::uint64_t length) noexcept
+ 	{
+-		const auto now = generations::now();
++		const auto now = generations::now_lookup();
+ 		if (!t.gen.epoch || now.epoch != t.gen.epoch || now.local != t.gen.local || now.context != t.gen.context ||
+-			(compressed && now.all != t.gen.all) || disabled.load(std::memory_order_relaxed))
++			disabled.load(std::memory_order_relaxed))
+ 		{
+ 			m_ranges.forget(t.index);
+ 			return store_result::changed;
+diff --git a/rpcs3/ios/IOSTextureValidationProfile.h b/rpcs3/ios/IOSTextureValidationProfile.h
+index df8a224..8f29c25 100644
+--- a/rpcs3/ios/IOSTextureValidationProfile.h
++++ b/rpcs3/ios/IOSTextureValidationProfile.h
+@@ -71,11 +71,13 @@ class sampler_bindings
+ 
+ 	void set_unknown_bit(std::size_t index) noexcept
+ 	{
++		// RSX-thread single-writer under the cache reader lock; invalidate() runs under the exclusive lock.
+ 		auto& word = m_unknown_bits[index >> 6];
+ 		const std::uint64_t bit = std::uint64_t{1} << (index & 63);
+-		if (!(word.load(std::memory_order_relaxed) & bit))
++		const std::uint64_t cur = word.load(std::memory_order_relaxed);
++		if (!(cur & bit))
+ 		{
+-			word.fetch_or(bit, std::memory_order_release);
++			word.store(cur | bit, std::memory_order_release);
+ 		}
+ 	}
+ 
+@@ -83,9 +85,10 @@ class sampler_bindings
+ 	{
+ 		auto& word = m_unknown_bits[index >> 6];
+ 		const std::uint64_t bit = std::uint64_t{1} << (index & 63);
+-		if (word.load(std::memory_order_relaxed) & bit)
++		const std::uint64_t cur = word.load(std::memory_order_relaxed);
++		if (cur & bit)
+ 		{
+-			word.fetch_and(~bit, std::memory_order_release);
++			word.store(cur & ~bit, std::memory_order_release);
+ 		}
+ 	}
+ 
+diff --git a/rpcs3/ios/IOSThermalPolicy931.h b/rpcs3/ios/IOSThermalPolicy931.h
+index 85051db..999aac3 100644
+--- a/rpcs3/ios/IOSThermalPolicy931.h
++++ b/rpcs3/ios/IOSThermalPolicy931.h
+@@ -6,6 +6,7 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <mutex>
++#include <type_traits>
+ 
+ #include "IOSShardedCounter931.h"
+ #include "IOSWriterParkSpin917.h" // compare::event_waits_forced, set by the report thread inside a comparison step
+@@ -224,6 +225,12 @@ inline const char* event_waits_window(const window_view& window, std::uint8_t mo
+ 	{
+ 		return mode == 1 ? "on" : "off";
+ 	}
++	// REWINDBOX_EVENT_WAITS_ALWAYS_945: under Automatic (mode == 0), once the WFE
++	// self-test succeeds, event_waits() is active in every thermal state.
++	if (event_wait::wfe_verdict.load(std::memory_order_relaxed) == 1)
++	{
++		return "on";
++	}
+ 	if (!window.known)
+ 	{
+ 		return "unknown";
+@@ -241,13 +248,95 @@ inline const char* event_waits_window(const window_view& window, std::uint8_t mo
+ 	return "off";
+ }
+ 
+-// Waits that took the event path, by site, for COREPROF THERMAL931 (per thread shards: no shared line on hot paths).
++// Waits that took the event path, by site, for COREPROF THERMAL931 (per thread shards + TLS batching).
+ enum site : std::size_t { writer_park, ppu_passive, rsx_idle, site_count };
+ inline sharded::block<site_count> event_wait_counts{};
+ 
++namespace detail
++{
++inline constexpr std::uint16_t site_flush_batch = 256u;
++inline constexpr std::uint16_t site_exit_sentinel = 0x8000u;
++
++struct site_batch
++{
++	std::uint16_t counts[site_count]{};
++	// bit 15 = !exit_registered sentinel, bits 0..14 = pending count (< site_flush_batch).
++	std::uint16_t pending = site_exit_sentinel;
++};
++static_assert(alignof(site_batch) <= 8, "site_batch stays <= 8B aligned for arm64-apple-ios");
++static_assert(std::is_trivially_destructible_v<site_batch>, "site_batch must be trivially destructible");
++
++inline thread_local site_batch tls_site_counts{};
++
++#if defined(__GNUC__) || defined(__clang__)
++[[gnu::noinline, gnu::cold]]
++#endif
++inline void flush_site_batch(site_batch& b) noexcept
++{
++	if (!(b.pending & ~site_exit_sentinel))
++	{
++		return;
++	}
++	const std::size_t shard = sharded::shard_index();
++	for (std::size_t i = 0; i < site_count; ++i)
++	{
++		if (const std::uint16_t n = b.counts[i])
++		{
++			b.counts[i] = 0;
++			event_wait_counts.add_at(shard, i, n);
++		}
++	}
++	b.pending &= site_exit_sentinel;
++}
++
++#if defined(__GNUC__) || defined(__clang__)
++[[gnu::noinline, gnu::cold]]
++#endif
++inline void register_site_exit_flush() noexcept
++{
++	struct thread_flusher
++	{
++		~thread_flusher() noexcept { flush_site_batch(tls_site_counts); }
++	};
++	static thread_local thread_flusher flusher;
++	(void)&flusher;
++}
++
++#if defined(__GNUC__) || defined(__clang__)
++[[gnu::noinline, gnu::cold]]
++#endif
++inline void on_site_batch_full(site_batch& b) noexcept
++{
++	if (b.pending & site_exit_sentinel) [[unlikely]]
++	{
++		b.pending &= ~site_exit_sentinel;
++		register_site_exit_flush();
++	}
++	if (b.pending >= site_flush_batch)
++	{
++		flush_site_batch(b);
++	}
++}
++} // namespace detail
++
++inline void flush_counts_tls() noexcept
++{
++	detail::flush_site_batch(detail::tls_site_counts);
++}
++
+ inline void count(site where) noexcept
+ {
+-	event_wait_counts.add(where, 1);
++	if (where == rsx_idle) [[unlikely]]
++	{
++		event_wait_counts.add_at(sharded::shard_index(), rsx_idle, 1);
++		return;
++	}
++	auto& b = detail::tls_site_counts;
++	b.counts[where] += 1u;
++	if (++b.pending >= detail::site_flush_batch) [[unlikely]]
++	{
++		detail::on_site_batch_full(b);
++	}
+ }
+ 
+ inline const char* state_name(int thermal_state) noexcept
+diff --git a/rpcs3/ios/IOSWriterLockRecord931.h b/rpcs3/ios/IOSWriterLockRecord931.h
+index 320abba..aeddb63 100644
+--- a/rpcs3/ios/IOSWriterLockRecord931.h
++++ b/rpcs3/ios/IOSWriterLockRecord931.h
+@@ -2,6 +2,7 @@
+ #pragma once
+ 
+ #include <cstdint>
++#include <type_traits>
+ 
+ #include "IOSWriterLockPhases.h"
+ #include "IOSWriterParkSpin917.h"
+@@ -12,6 +13,11 @@
+ // reason ("Profiling must not keep guest PPU threads parked"). The constructor now keeps the measured phases in a
+ // thread-local slot, and rpcs3::ios::record_writer_lock, which the destructor calls after releasing the lock on the
+ // same thread, publishes them. Same values, same counters, same report; only the moment of the adds moves.
++//
++// REWINDBOX_WRITER_RECORD_BATCH_952: publishing 6-8 separate sharded atomics on every SPU PUTLLC writer lock
++// (590k/5s in GTA V, 1.55M/5s in BO2) turns telemetry into millions of atomic RMWs per second. Accumulate
++// writer_lock_phases and writer_park counters in a trivially-destructible <= 8B-aligned TLS batch flushed
++// once per 256 locks (one shard_index() lookup + one cold flush) and on thread exit.
+ namespace rpcs3::ios::writer_lock_record
+ {
+ struct pending_t
+@@ -20,14 +26,144 @@ struct pending_t
+ 	bool budget_spent = false;
+ 	bool valid = false;
+ };
++static_assert(alignof(pending_t) <= 8, "pending_t stays <= 8B aligned for arm64-apple-ios");
++static_assert(std::is_trivially_destructible_v<pending_t>, "pending_t must be trivially destructible");
+ 
+-inline thread_local pending_t pending{};
++#if defined(__GNUC__) || defined(__clang__)
++#define RPCS3_IOS_WLR_ALWAYS_INLINE [[gnu::always_inline]]
++#define RPCS3_IOS_WLR_COLD_NOINLINE [[gnu::noinline, gnu::cold]]
++#else
++#define RPCS3_IOS_WLR_ALWAYS_INLINE
++#define RPCS3_IOS_WLR_COLD_NOINLINE
++#endif
++
++namespace detail
++{
++inline constexpr std::uint16_t writer_flush_batch = 256u;
++inline constexpr std::uint16_t writer_exit_sentinel = 0x8000u;
++
++struct writer_batch
++{
++	std::uint64_t bits = 0;
++	std::uint64_t ranges = 0;
++	std::uint64_t park = 0;
++	std::uint64_t park_max = 0;
++	std::uint64_t flagged = 0;
++	std::uint64_t slow_ticks = 0;
++	std::uint16_t hist[writer_park::buckets]{};
++	std::uint16_t slow_parks = 0;
++	std::uint16_t over_budget = 0;
++	// bit 15 = !exit_registered sentinel, bits 0..14 = pending count (< writer_flush_batch).
++	std::uint16_t pending = writer_exit_sentinel;
++};
++
++struct tls_record_state
++{
++	pending_t pending{};
++	writer_batch batch{};
++};
++static_assert(alignof(writer_batch) <= 8, "writer_batch stays <= 8B aligned for arm64-apple-ios");
++static_assert(std::is_trivially_destructible_v<writer_batch>, "writer_batch must be trivially destructible");
++static_assert(alignof(tls_record_state) <= 8, "tls_record_state stays <= 8B aligned for arm64-apple-ios");
++static_assert(std::is_trivially_destructible_v<tls_record_state>, "tls_record_state must be trivially destructible");
++
++inline thread_local tls_record_state tls_state{};
++
++RPCS3_IOS_WLR_COLD_NOINLINE inline void flush_writer_batch(writer_batch& b) noexcept
++{
++	if (!(b.pending & ~writer_exit_sentinel))
++	{
++		return;
++	}
++	const std::size_t shard = sharded::shard_index();
++	auto& pdata = writer_lock_phases::counters.data;
++	if (b.bits)
++	{
++		pdata.add_at(shard, writer_lock_phases::bits_field, b.bits);
++		b.bits = 0;
++	}
++	if (b.ranges)
++	{
++		pdata.add_at(shard, writer_lock_phases::ranges_field, b.ranges);
++		b.ranges = 0;
++	}
++	if (b.park)
++	{
++		pdata.add_at(shard, writer_lock_phases::park_field, b.park);
++		b.park = 0;
++	}
++	if (b.park_max)
++	{
++		pdata.raise_at(shard, writer_lock_phases::park_max_field, b.park_max);
++		b.park_max = 0;
++	}
++	if (b.slow_parks)
++	{
++		pdata.add_at(shard, writer_lock_phases::slow_field, b.slow_parks);
++		b.slow_parks = 0;
++	}
++	if (b.flagged)
++	{
++		pdata.add_at(shard, writer_lock_phases::flagged_field, b.flagged);
++		b.flagged = 0;
++	}
++
++	auto& wdata = writer_park::counters.writer;
++	for (std::size_t i = 0; i < writer_park::buckets; ++i)
++	{
++		if (const std::uint16_t n = b.hist[i])
++		{
++			b.hist[i] = 0;
++			wdata.add_at(shard, i, n);
++		}
++	}
++	if (b.slow_ticks)
++	{
++		wdata.add_at(shard, writer_park::slow_field, b.slow_ticks);
++		b.slow_ticks = 0;
++	}
++	if (b.over_budget)
++	{
++		wdata.add_at(shard, writer_park::over_budget_field, b.over_budget);
++		b.over_budget = 0;
++	}
++	b.pending &= writer_exit_sentinel;
++}
++
++RPCS3_IOS_WLR_COLD_NOINLINE inline void register_writer_exit_flush() noexcept
++{
++	struct thread_flusher
++	{
++		~thread_flusher() noexcept { flush_writer_batch(tls_state.batch); }
++	};
++	static thread_local thread_flusher flusher;
++	(void)&flusher;
++}
++
++RPCS3_IOS_WLR_COLD_NOINLINE inline void on_writer_batch_full(writer_batch& b) noexcept
++{
++	if (b.pending & writer_exit_sentinel) [[unlikely]]
++	{
++		b.pending &= ~writer_exit_sentinel;
++		register_writer_exit_flush();
++	}
++	if (b.pending >= writer_flush_batch)
++	{
++		flush_writer_batch(b);
++	}
++}
++} // namespace detail
++
++inline void flush_tls() noexcept
++{
++	detail::flush_writer_batch(detail::tls_state.batch);
++}
+ 
+ // Constructor of an SPU PUTLLC writer lock, after its park loop: keep the measured phases.
+-inline void defer(std::uint64_t bits, std::uint64_t ranges, std::uint64_t park, std::uint64_t flagged, std::uint64_t slow_threshold,
++RPCS3_IOS_WLR_ALWAYS_INLINE inline void defer(std::uint64_t bits, std::uint64_t ranges, std::uint64_t park, std::uint64_t flagged, std::uint64_t slow_threshold,
+ 	std::uint64_t ticks_per_second, bool budget_spent) noexcept
+ {
+-	pending_t& slot = pending;
++	pending_t& slot = detail::tls_state.pending;
+ 	slot.bits = bits;
+ 	slot.ranges = ranges;
+ 	slot.park = park;
+@@ -39,18 +175,45 @@ inline void defer(std::uint64_t bits, std::uint64_t ranges, std::uint64_t park,
+ }
+ 
+ // After the release, on the thread that held the lock: publish what the constructor kept, if anything.
+-inline bool flush() noexcept
++RPCS3_IOS_WLR_ALWAYS_INLINE inline bool flush() noexcept
+ {
+-	pending_t& slot = pending;
++	auto& st = detail::tls_state;
++	pending_t& slot = st.pending;
+ 
+-	if (!slot.valid)
++	if (!slot.valid) [[unlikely]]
+ 	{
+ 		return false;
+ 	}
+ 
+ 	slot.valid = false;
+-	writer_lock_phases::record(slot.bits, slot.ranges, slot.park, slot.flagged, slot.slow_threshold);
+-	writer_park::record_park(slot.park, slot.ticks_per_second, slot.budget_spent);
++	auto& b = st.batch;
++	b.bits += slot.bits;
++	b.ranges += slot.ranges;
++	b.flagged += slot.flagged;
++
++	const std::uint64_t park = slot.park;
++	b.park += park;
++	if (park > b.park_max)
++	{
++		b.park_max = park;
++	}
++	b.slow_parks += static_cast<std::uint16_t>(park > slot.slow_threshold);
++
++	const std::uint64_t park_ns = writer_park::park_ticks_to_ns(park, slot.ticks_per_second);
++	const std::size_t bucket = writer_park::bucket_of(park_ns);
++	b.hist[bucket] += 1u;
++	if (bucket == writer_park::buckets - 1) [[unlikely]]
++	{
++		b.slow_ticks += park;
++	}
++	b.over_budget += static_cast<std::uint16_t>(slot.budget_spent);
++	if (++b.pending >= detail::writer_flush_batch) [[unlikely]]
++	{
++		detail::on_writer_batch_full(b);
++	}
+ 	return true;
+ }
++
++#undef RPCS3_IOS_WLR_ALWAYS_INLINE
++#undef RPCS3_IOS_WLR_COLD_NOINLINE
+ } // namespace rpcs3::ios::writer_lock_record
+diff --git a/rpcs3/ios/IOSWriterParkSpin917.h b/rpcs3/ios/IOSWriterParkSpin917.h
+index 32ea42a..fec7b38 100644
+--- a/rpcs3/ios/IOSWriterParkSpin917.h
++++ b/rpcs3/ios/IOSWriterParkSpin917.h
+@@ -5,6 +5,7 @@
+ #include <atomic>
+ #include <cstddef>
+ #include <cstdint>
++#include <type_traits>
+ #include <utility>
+ 
+ #include "IOSShardedCounter931.h"
+@@ -51,7 +52,7 @@ struct waiter
+ 	template <typename Clock>
+ 	bool spin(bool enabled, std::uint64_t budget, Clock&& now, std::uint64_t interval = clock_interval) noexcept
+ 	{
+-		if (!enabled || spent)
++		if (!enabled || spent) [[unlikely]]
+ 		{
+ 			return false;
+ 		}
+@@ -62,12 +63,18 @@ struct waiter
+ 		}
+ 		else
+ 		{
+-			const bool check_clock = interval <= 1
+-				? true
+-				: ((interval & (interval - 1)) == 0
+-					? (steps & (interval - 1)) == 0
+-					: (steps % interval) == 0);
+-			if (check_clock && now() - begin >= budget)
++			bool check_clock;
++			if (interval != 0 && (interval & (interval - 1)) == 0) [[likely]]
++			{
++				// Power-of-2 fast path (including interval == 1 where mask == 0 and clock_interval == 16):
++				// avoids udiv on the hot path even when interval is chosen dynamically.
++				check_clock = (steps & (interval - 1)) == 0;
++			}
++			else [[unlikely]]
++			{
++				check_clock = interval == 0 || (steps % interval) == 0;
++			}
++			if (check_clock && now() - begin >= budget) [[unlikely]]
+ 			{
+ 				spent = true;
+ 				return false;
+@@ -86,19 +93,17 @@ constexpr std::uint64_t bucket_upper_ns[buckets - 1] = {500, 1'000, 2'000, 4'000
+ 
+ constexpr std::size_t bucket_of(std::uint64_t park_ns) noexcept
+ {
+-	if (park_ns < bucket_upper_ns[0]) [[likely]]
++	if (park_ns < bucket_upper_ns[3]) [[likely]]
+ 	{
+-		return 0;
++		return static_cast<std::size_t>(park_ns >= bucket_upper_ns[0])
++			+ static_cast<std::size_t>(park_ns >= bucket_upper_ns[1])
++			+ static_cast<std::size_t>(park_ns >= bucket_upper_ns[2]);
+ 	}
+ 
+-	std::size_t index = 1;
+-	index += static_cast<std::size_t>(park_ns >= bucket_upper_ns[1]);
+-	index += static_cast<std::size_t>(park_ns >= bucket_upper_ns[2]);
+-	index += static_cast<std::size_t>(park_ns >= bucket_upper_ns[3]);
+-	index += static_cast<std::size_t>(park_ns >= bucket_upper_ns[4]);
+-	index += static_cast<std::size_t>(park_ns >= bucket_upper_ns[5]);
+-	index += static_cast<std::size_t>(park_ns >= bucket_upper_ns[6]);
+-	return index;
++	return 4u
++		+ static_cast<std::size_t>(park_ns >= bucket_upper_ns[4])
++		+ static_cast<std::size_t>(park_ns >= bucket_upper_ns[5])
++		+ static_cast<std::size_t>(park_ns >= bucket_upper_ns[6]);
+ }
+ 
+ // REWINDBOX_HOT_COUNTERS_931 (IOSShardedCounter931.h): the writer's fields and the PPU threads' fields each keep one
+@@ -126,25 +131,29 @@ struct counters_t
+ 
+ inline counters_t counters;
+ 
+-inline void record_park(std::uint64_t park_ticks, std::uint64_t ticks_per_second, bool budget_spent) noexcept
++constexpr std::uint64_t park_ticks_to_ns(std::uint64_t park_ticks, std::uint64_t ticks_per_second) noexcept
+ {
+-	std::uint64_t park_ns = 0;
+-	if (park_ticks)
++	if (!park_ticks)
+ 	{
+-		if (ticks_per_second == 24'000'000ull && park_ticks <= (~std::uint64_t{0} / 125ull)) [[likely]]
+-		{
+-			// Exact integer scaling for Apple Silicon 24 MHz CNTVCT_EL0 (1e9 / 24e6 = 125 / 3; zero FP divide).
+-			park_ns = (park_ticks * 125ull) / 3ull;
+-		}
+-		else if (ticks_per_second == 1'000'000'000ull)
+-		{
+-			park_ns = park_ticks;
+-		}
+-		else if (ticks_per_second)
+-		{
+-			park_ns = static_cast<std::uint64_t>(static_cast<double>(park_ticks) * 1e9 / static_cast<double>(ticks_per_second));
+-		}
++		return 0;
++	}
++	if (ticks_per_second == 1'000'000'000ull) [[likely]]
++	{
++		return park_ticks;
++	}
++	if (ticks_per_second == 24'000'000ull && park_ticks <= (~std::uint64_t{0} / 125ull))
++	{
++		// Exact integer scaling for Apple Silicon 24 MHz CNTVCT_EL0 (1e9 / 24e6 = 125 / 3; zero FP divide).
++		return (park_ticks * 125ull) / 3ull;
+ 	}
++	return ticks_per_second
++		? static_cast<std::uint64_t>(static_cast<double>(park_ticks) * 1e9 / static_cast<double>(ticks_per_second))
++		: 0;
++}
++
++inline void record_park(std::uint64_t park_ticks, std::uint64_t ticks_per_second, bool budget_spent) noexcept
++{
++	const std::uint64_t park_ns = park_ticks_to_ns(park_ticks, ticks_per_second);
+ 	const std::size_t bucket = bucket_of(park_ns);
+ 	const std::size_t shard = sharded::shard_index();
+ 	counters.writer.add_at(shard, bucket, 1);
+@@ -160,16 +169,105 @@ inline void record_park(std::uint64_t park_ticks, std::uint64_t ticks_per_second
+ 	}
+ }
+ 
+-inline void record_ppu_park(bool first_ppu_thread, std::uint64_t ticks) noexcept
++// REWINDBOX_PPU_PARK_BATCH_952: 27 PPU threads leave a writer-lock park together (~680k-2M unparks/s in BO2/GTA V).
++// Accumulate per-thread park counts and ticks in a trivially-destructible <= 8B-aligned TLS batch flushed once
++// per 64 unparks and on thread exit, cutting hot-path sharded atomic RMWs by ~64x while preserving exact report sums.
++namespace detail
++{
++inline constexpr std::uint32_t ppu_park_flush_batch = 64u;
++inline constexpr std::uint32_t ppu_park_exit_sentinel = 0x80000000u;
++
++struct ppu_park_batch
++{
++	std::uint64_t ppu_ticks = 0;
++	std::uint64_t main_ticks = 0;
++	// bit 31 = !exit_registered sentinel, bits 0..30 = pending count (< ppu_park_flush_batch).
++	std::uint32_t ppu_parks = ppu_park_exit_sentinel;
++	std::uint32_t main_parks = 0;
++};
++static_assert(alignof(ppu_park_batch) <= 8, "ppu_park_batch stays <= 8B aligned for arm64-apple-ios");
++static_assert(std::is_trivially_destructible_v<ppu_park_batch>, "ppu_park_batch must be trivially destructible");
++
++inline thread_local ppu_park_batch tls_ppu_park{};
++
++#if defined(__GNUC__) || defined(__clang__)
++[[gnu::noinline, gnu::cold]]
++#endif
++inline void flush_ppu_park_batch(ppu_park_batch& b) noexcept
+ {
++	const std::uint32_t count = b.ppu_parks & ~ppu_park_exit_sentinel;
++	if (!count)
++	{
++		return;
++	}
+ 	const std::size_t shard = sharded::shard_index();
+-	counters.ppu.add_at(shard, ppu_parks_field, 1);
+-	counters.ppu.add_at(shard, ppu_park_ticks_field, ticks);
++	auto& pdata = counters.ppu;
++	pdata.add_at(shard, ppu_parks_field, count);
++	if (b.ppu_ticks)
++	{
++		pdata.add_at(shard, ppu_park_ticks_field, b.ppu_ticks);
++		b.ppu_ticks = 0;
++	}
++	if (b.main_parks)
++	{
++		pdata.add_at(shard, main_parks_field, b.main_parks);
++		b.main_parks = 0;
++		if (b.main_ticks)
++		{
++			pdata.add_at(shard, main_park_ticks_field, b.main_ticks);
++			b.main_ticks = 0;
++		}
++	}
++	b.ppu_parks &= ppu_park_exit_sentinel;
++}
+ 
++#if defined(__GNUC__) || defined(__clang__)
++[[gnu::noinline, gnu::cold]]
++#endif
++inline void register_ppu_park_exit_flush() noexcept
++{
++	struct thread_flusher
++	{
++		~thread_flusher() noexcept { flush_ppu_park_batch(tls_ppu_park); }
++	};
++	static thread_local thread_flusher flusher;
++	(void)&flusher;
++}
++
++#if defined(__GNUC__) || defined(__clang__)
++[[gnu::noinline, gnu::cold]]
++#endif
++inline void on_ppu_park_batch_full(ppu_park_batch& b) noexcept
++{
++	if (b.ppu_parks & ppu_park_exit_sentinel) [[unlikely]]
++	{
++		b.ppu_parks &= ~ppu_park_exit_sentinel;
++		register_ppu_park_exit_flush();
++	}
++	if (b.ppu_parks >= ppu_park_flush_batch)
++	{
++		flush_ppu_park_batch(b);
++	}
++}
++} // namespace detail
++
++inline void flush_ppu_park_tls() noexcept
++{
++	detail::flush_ppu_park_batch(detail::tls_ppu_park);
++}
++
++inline void record_ppu_park(bool first_ppu_thread, std::uint64_t ticks) noexcept
++{
++	auto& b = detail::tls_ppu_park;
++	b.ppu_ticks += ticks;
+ 	if (first_ppu_thread)
+ 	{
+-		counters.ppu.add_at(shard, main_parks_field, 1);
+-		counters.ppu.add_at(shard, main_park_ticks_field, ticks);
++		b.main_parks += 1u;
++		b.main_ticks += ticks;
++	}
++	if (++b.ppu_parks >= detail::ppu_park_flush_batch) [[unlikely]]
++	{
++		detail::on_ppu_park_batch_full(b);
+ 	}
+ }
+ 
