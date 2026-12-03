@@ -1,0 +1,869 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 5bebc70..0886b7f 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -841,12 +841,17 @@ static int rb_uma_soft_now(void);
+ static _Atomic int g_rb_up_res_dirty;
+ static _Atomic int g_rb_up_res_opt;
+ static _Atomic int g_rb_res_burst_opt;
++static _Atomic int g_rb_res_uma_flush_opt;
++static uint64_t g_rb_up_res_rm_bytes;   // protected by g_rb_up_res_mu
+ static int rb_up_res_on(void) {
+     return rb_opt_in_setting(&g_rb_up_res_opt, "S2A_RB_UP_RES_SET") && !g_m3 && g_rb_up_res != nil;
+ }
+ static int rb_res_burst_on(void) {
+     return rb_pacing_setting(&g_rb_res_burst_opt, "S2A_RB_RES_BURST") && !g_m3;
+ }
++static int rb_res_uma_flush_on(void) {
++    return rb_pacing_setting(&g_rb_res_uma_flush_opt, "S2A_RB_RES_UMA_FLUSH") && !g_m3;
++}
+ static void rb_up_res_add(id<MTLResource> r) {
+     if (!r || !g_rb_up_res) return;
+     pthread_mutex_lock(&g_rb_up_res_mu);
+@@ -865,6 +870,7 @@ static void rb_up_res_remove(id<MTLResource> r) {
+         [g_rb_up_res_objects removeObject:r];
+         if (![g_rb_up_res_objects countForObject:r]) {
+             [g_rb_up_res removeAllocation:(id<MTLAllocation>)r];
++            g_rb_up_res_rm_bytes += r.allocatedSize;
+             atomic_store_explicit(&g_rb_up_res_dirty, 1, memory_order_release);
+         }
+     }
+@@ -874,15 +880,17 @@ static void rb_up_res_commit(void) {
+     if (!rb_up_res_on()) return;
+     if (!atomic_load_explicit(&g_rb_up_res_dirty, memory_order_acquire)) return;
+     pthread_mutex_lock(&g_rb_up_res_mu);
+-    if (atomic_load_explicit(&g_rb_up_res_dirty, memory_order_relaxed)) { @autoreleasepool { [g_rb_up_res commit]; } atomic_store_explicit(&g_rb_up_res_dirty, 0, memory_order_release); }
++    if (atomic_load_explicit(&g_rb_up_res_dirty, memory_order_relaxed)) { @autoreleasepool { [g_rb_up_res commit]; } g_rb_up_res_rm_bytes = 0; atomic_store_explicit(&g_rb_up_res_dirty, 0, memory_order_release); }
+     pthread_mutex_unlock(&g_rb_up_res_mu);
+ }
+-static void rb_up_res_commit_if_empty(void) {
++static void rb_up_res_commit_if_empty_uma(int force, int uma_lvl) {
+     if (!g_rb_up_res || !atomic_load_explicit(&g_rb_up_res_dirty, memory_order_acquire)) return;
+     pthread_mutex_lock(&g_rb_up_res_mu);
+     uint64_t live = g_rb_up_res_objects ? (uint64_t)g_rb_up_res_objects.count : 0ull;
+-    if (rb_up_res_should_drain_commit(1, atomic_load_explicit(&g_rb_up_res_dirty, memory_order_relaxed), live)) {
++    int dirty = atomic_load_explicit(&g_rb_up_res_dirty, memory_order_relaxed);
++    if (rb_up_res_should_commit_uma(1, force, dirty, live, uma_lvl, g_rb_up_res_rm_bytes)) {
+         @autoreleasepool { [g_rb_up_res commit]; }
++        g_rb_up_res_rm_bytes = 0;
+         atomic_store_explicit(&g_rb_up_res_dirty, 0, memory_order_release);
+     }
+     pthread_mutex_unlock(&g_rb_up_res_mu);
+@@ -894,8 +902,10 @@ static void rb_up_res_session_reset(void) {
+         [g_rb_up_res_objects removeAllObjects];
+         @autoreleasepool { [g_rb_up_res commit]; }
+     }
++    g_rb_up_res_rm_bytes = 0;
+     atomic_store_explicit(&g_rb_up_res_dirty, 0, memory_order_release); atomic_store_explicit(&g_rb_up_res_opt, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_res_burst_opt, 0, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_res_uma_flush_opt, 0, memory_order_relaxed);
+     pthread_mutex_unlock(&g_rb_up_res_mu);
+ }
+ static void res_commit_(int force) {   // RewindBox (patch 0072/0717/0729/0796/0797): force = removals too, whatever their age (session end)
+@@ -903,6 +913,7 @@ static void res_commit_(int force) {   // RewindBox (patch 0072/0717/0729/0796/0
+     const int up_on = rb_up_res_on();
+     if (!force && !atomic_load_explicit(&g_res_dirty, memory_order_acquire) &&
+         (!up_on || !atomic_load_explicit(&g_rb_up_res_dirty, memory_order_acquire))) return;
++    const int uma_lvl = rb_res_uma_flush_on() ? rb_uma_level_now() : 0;
+     if (force || atomic_load_explicit(&g_res_dirty, memory_order_acquire)) {
+         pthread_mutex_lock(&g_res_mu);
+         // RewindBox (patch 0022): the commit in its own pool. It applies the removals of retired staging; on the submit thread, outside a local pool, what it
+@@ -914,13 +925,13 @@ static void res_commit_(int force) {   // RewindBox (patch 0072/0717/0729/0796/0
+         if (rb_cur_f + (uint64_t)RB_RES_BURST_WINDOW_F < g_rb_res_burst_until) g_rb_res_burst_until = 0;
+         int burst_active = (g_rb_res_burst_until != 0 && rb_cur_f <= g_rb_res_burst_until);
+         if (dirty && rb_res_once_on() && !force && !g_rb_res_add &&
+-            rb_res_burst_skip(rb_res_burst_on(), up_on, 0, 0, rb_mem_low_fast(rb_cur_f - 1), burst_active, g_rb_res_rm_bytes, rb_age)) g_rb_res_putoff++;
++            rb_res_burst_skip_uma(rb_res_burst_on(), up_on, 0, 0, rb_mem_low_fast(rb_cur_f - 1), uma_lvl, burst_active, g_rb_res_rm_bytes, rb_age)) g_rb_res_putoff++;
+         else if (dirty) { uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); @autoreleasepool { [g_res commit]; } atomic_store_explicit(&g_res_dirty, 0, memory_order_release); g_rs_commits++; uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; g_rs_commit_ns += dt;
+             t_rb_res_ns += dt; if (g_rb_res_add) g_rb_res_c_add++; else g_rb_res_c_rm++; g_rb_res_add = 0; g_rb_res_rm_bytes = 0; g_rb_res_rm_frame = 0; }   // RewindBox (patch 0072/0796)
+         if (force) { g_rb_res_burst_win_f = 0; g_rb_res_burst_adds = 0; g_rb_res_burst_until = 0; }
+         pthread_mutex_unlock(&g_res_mu);
+     }
+-    if (up_on) rb_up_res_commit_if_empty();
++    if (up_on) rb_up_res_commit_if_empty_uma(force, uma_lvl);
+ }
+ static void res_commit(void) { res_commit_(0); }
+ // Since the last call: residency commits (count, time), additions by source line (count, MB; the four largest by bytes) and removals
+@@ -7613,6 +7624,8 @@ static NSMutableArray *g_rb_up_keep_res;   // RewindBox (patch 0717): ephemeral
+ // up_begin flushes the batch once it holds UP_KEEP_CAP: between two texture uploads, where every recorded copy is complete; the upload commits before the open submission, so order is kept
+ #define UP_KEEP_CAP (256ull << 20)
+ #include "rb_upload_budget.h"
++static _Atomic int g_rb_upload_uma_opt;
++static int rb_upload_uma_on(void) { return rb_pacing_setting(&g_rb_upload_uma_opt, "S2A_RB_UPLOAD_UMA_CAP"); }
+ static uint64_t g_up_keep_bytes; static uint64_t g_up_cap_flushes, g_rb_upload_medium;
+ enum { RB_CPU_UPLOAD_BLOCK = 256 * 1024, RB_CPU_UPLOAD_BATCH = 2 * 1024 * 1024 };
+ static id<MTLBuffer> g_cpu_upload_block;
+@@ -7769,6 +7782,7 @@ static void up_begin(void) {
+     up_owner_check("up_begin");
+     uint64_t keep = UP_KEEP_CAP;
+     if (rb_gov_on()) keep = MIN(keep, MAX((uint64_t)UP_SLOT_BLOCK, rb_gov_quota(RB_GOV_UPLOAD) / MAX(1,rb_up_n())));
++    keep = rb_upload_keep_cap_uma(keep, (uint64_t)UP_SLOT_BLOCK, rb_uma_level_now(), rb_upload_uma_on());
+     if (g_up_cb && g_up_keep_bytes < keep) return;
+     if (g_up_cb) { up_flush_cause(UP_CAPACITY); g_up_cap_flushes++; }
+     unsigned slot = g_up_seq++ % (unsigned)rb_up_n();   // RewindBox (patch 0082): rb_up_n() slots
+@@ -8720,7 +8734,8 @@ static uint64_t rb_spec_min_free(void) {
+ }
+ static pthread_mutex_t rb_kart_sample_mu = PTHREAD_MUTEX_INITIALIZER;
+ static _Atomic uint64_t g_spec_published;  // Set after publishing the complete plan.
+-static _Atomic int g_spec_snapshot_option, g_spec_event_option;
++static _Atomic int g_spec_snapshot_option, g_spec_event_option, g_rb_spec_uma_opt;
++static inline int rb_spec_uma_on(void) { return rb_pacing_setting(&g_rb_spec_uma_opt, "S2A_RB_SPEC_UMA_GATE"); }
+ static void rb_archive_notify_admission(void);
+ // RewindBox (patch 0539): 1 while the archive writer waits for an optional slot of the spec gate (or for an unknown reason), 0 while it waits for memory (PAUSE) or a
+ //   serialization retry: a gate release wakes it only in the first case (event wake mode, S2A_RB_ARCHIVE_EVENT_WAKE=1)
+@@ -8787,6 +8802,7 @@ static int rb_spec_level(void) {
+         // budget. Neither speculative rows nor Fair startup leases may grow it.
+         if (why != RB_SPEC_HOT && (!rb_metal_working_room() || now < atomic_load(&g_spec_pressure_until)))
+             why = RB_SPEC_LOW_MEMORY;
++        why = rb_spec_uma_adjust_reason(why, rb_uma_level_now(), rb_spec_uma_on());
+         if (why == RB_SPEC_HOT) atomic_store_explicit(&g_spec_last_hot, now, memory_order_relaxed);
+         why = rb_spec_recovery(why, now, atomic_load_explicit(&g_spec_last_hot, memory_order_relaxed));
+         int energy = rb_energy_mode(), governed = strict || rb_spec_on();
+@@ -9829,8 +9845,9 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
+     // when each needs its own staging buffer. Ordering stays with this submission.
+     BOOL join = !pooled && first && !reuse && g_cb && on_sub_thread() && !sparse &&
+         t->has_layout && !t->d.flags && t->d.target == NVN_TEXTURE_TARGET_2D &&
+-        rb_upload_batch_on() && !rb_mem_low() && rb_batch_fits(g_up_keep_bytes, total,
+-            rb_gov_on() ? rb_gov_quota(RB_GOV_UPLOAD) / (unsigned)rb_up_n() : RB_BATCH_BYTES);
++        rb_upload_batch_on() && !rb_mem_low() && rb_batch_fits_uma(g_up_keep_bytes, total,
++            rb_gov_on() ? rb_gov_quota(RB_GOV_UPLOAD) / (unsigned)rb_up_n() : RB_BATCH_BYTES,
++            rb_uma_level_now(), rb_upload_uma_on());
+     BOOL stageBands=rb_stage_enabled() && total>16*RB_STAGE_MIB;
+     if (!stg && total <= RB_UP_PIECE && !stageBands)
+         stg = [g_dev newBufferWithLength:total ? total : 16 options:MTLResourceStorageModeShared];
+@@ -14213,7 +14230,8 @@ static int rb_archive_enabled(void) {
+ static int rb_archive_mode(void) {
+ #if TARGET_OS_IOS
+     if (rb_archive_enabled())
+-        return rb_archive_write_mode(1, rb_cached_thermal(), rb_ios_headroom());
++        return rb_archive_write_mode_uma(1, rb_cached_thermal(), rb_ios_headroom(),
++                                         rb_uma_level_now(), rb_spec_uma_on());
+ #endif
+     return RB_ARCHIVE_LEGACY;
+ }
+@@ -15354,15 +15372,20 @@ static int rb_first_still_bound(const prog_t *cp);
+ #include "rb_fluid_shlib.h"
+ static int shader_loadable(NSString *pc);
+ static _Atomic int g_rb_fluid_shlib_opt;
++static _Atomic int g_rb_fluid_shlib_adapt_opt;
+ static inline int rb_fluid_shlib_on(void) { return rb_pacing_setting(&g_rb_fluid_shlib_opt, "S2A_RB_FLUID_SHLIB"); }
++static inline int rb_fluid_shlib_adapt_on(void) { return rb_pacing_setting(&g_rb_fluid_shlib_adapt_opt, "S2A_RB_FLUID_SHLIB_ADAPT"); }
+ static dispatch_queue_t g_rb_fluid_shlib_lanes[3];
+ static _Atomic uint32_t g_rb_fluid_shlib_rr;
+ static dispatch_group_t g_rb_fluid_shlib_grp;
+ static NSMutableSet<NSString *> *g_rb_fluid_shlib_pending;   // protected by g_shader_lock
+ static NSMutableSet<NSString *> *g_rb_fluid_shlib_failed;    // protected by g_shader_lock
+ static _Atomic uint64_t g_rb_fluid_shlib_kicks, g_rb_fluid_shlib_defers, g_rb_fluid_shlib_par;
+-static int rb_fluid_shlib_kick(NSString *name, int st, int dz) {
++static int rb_fluid_shlib_kick_ex(NSString *name, int st, int dz, int is_par_req) {
+     if (!name || st < 0 || st == 5 || nvn_be_stopping() || !shader_loadable(name)) return 0;
++    const int adapt = rb_fluid_shlib_adapt_on();
++    const int th = adapt ? rb_cached_thermal() : 0;
++    const int uma = adapt ? rb_uma_level_now() : 0;
+     const int depth = stage_depth_moded(st) && dz;
+     NSString *identity = shader_identity(name, st, 0, depth);
+     os_unfair_lock_lock(&g_shader_lock);
+@@ -15375,6 +15398,10 @@ static int rb_fluid_shlib_kick(NSString *name, int st, int dz) {
+         os_unfair_lock_unlock(&g_shader_lock);
+         return 1;
+     }
++    if (!rb_fluid_shlib_admit_kick(adapt, th, uma, (unsigned)g_rb_fluid_shlib_pending.count, is_par_req)) {
++        os_unfair_lock_unlock(&g_shader_lock);
++        return 0;
++    }
+     if (!g_rb_fluid_shlib_pending) g_rb_fluid_shlib_pending = [NSMutableSet set];
+     [g_rb_fluid_shlib_pending addObject:identity];
+     os_unfair_lock_unlock(&g_shader_lock);
+@@ -15388,7 +15415,10 @@ static int rb_fluid_shlib_kick(NSString *name, int st, int dz) {
+         }
+         g_rb_fluid_shlib_grp = dispatch_group_create();
+     });
+-    uint32_t lane = atomic_fetch_add_explicit(&g_rb_fluid_shlib_rr, 1, memory_order_relaxed) % 3u;
++    uint32_t lanes = (uint32_t)rb_fluid_shlib_lane_count(adapt, th, uma);
++    if (lanes < 1u) lanes = 1u;
++    if (lanes > 3u) lanes = 3u;
++    uint32_t lane = atomic_fetch_add_explicit(&g_rb_fluid_shlib_rr, 1, memory_order_relaxed) % lanes;
+     atomic_fetch_add_explicit(&g_rb_fluid_shlib_kicks, 1, memory_order_relaxed);
+     dispatch_group_enter(g_rb_fluid_shlib_grp);
+     dispatch_async(g_rb_fluid_shlib_lanes[lane], ^{ @autoreleasepool {
+@@ -15405,6 +15435,9 @@ static int rb_fluid_shlib_kick(NSString *name, int st, int dz) {
+     }});
+     return 1;
+ }
++static int rb_fluid_shlib_kick(NSString *name, int st, int dz) {
++    return rb_fluid_shlib_kick_ex(name, st, dz, 0);
++}
+ enum { RB_PF_MAX = 6 };
+ static rb_pf_window g_rb_pf; static os_unfair_lock g_rb_pf_lk = OS_UNFAIR_LOCK_INIT;   // written by the submit thread, read and reset by the 300-frame line
+ static int rb_prog_first_on(void) {
+@@ -15469,7 +15502,8 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only
+             NSString *full = [k stringByAppendingString:@"_b"];
+             NSString *idn = shader_identity(full, st, 0, stage_depth_moded(st) && dz);
+             os_unfair_lock_lock(&g_shader_lock);
+-            BOOL present = (g_shcache[idn] != nil || g_shader_flights[idn] != nil);
++            BOOL present = (g_shcache[idn] != nil || g_shader_flights[idn] != nil ||
++                            [g_rb_fluid_shlib_pending containsObject:idn]);
+             os_unfair_lock_unlock(&g_shader_lock);
+             if (!present) { miss_full[nm] = full; miss_st[nm] = st; nm++; }
+         }
+@@ -15479,7 +15513,7 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only
+             if (f_out.parallel_kick) {
+                 int kicked_par = 0;
+                 for (int m = 1; m < nm; m++) {
+-                    if (rb_fluid_shlib_kick(miss_full[m], miss_st[m], dz)) kicked_par++;
++                    if (rb_fluid_shlib_kick_ex(miss_full[m], miss_st[m], dz, 1)) kicked_par++;
+                 }
+                 if (kicked_par > 0) atomic_fetch_add_explicit(&g_rb_fluid_shlib_par, 1, memory_order_relaxed);
+             }
+@@ -18401,11 +18435,14 @@ static inline int pp_used(unsigned slot) {
+ }
+ // Zero invalidates the lazy tag on every claim, including in-place reuse. Protected by g_pp_mu.
+ static uint64_t g_pp_tags[PSO_PEND_MAX];
++static uint64_t g_pp_fluid_defer_frame[PSO_PEND_MAX];
+ static inline void pp_claim(unsigned slot) {
+     g_pp_tags[slot] = 0;
++    g_pp_fluid_defer_frame[slot] = UINT64_MAX;
+     g_pp_used[slot / 64] |= UINT64_C(1) << (slot % 64);
+ }
+ static inline void pp_release(unsigned slot) {
++    g_pp_fluid_defer_frame[slot] = UINT64_MAX;
+     g_pp_used[slot / 64] &= ~(UINT64_C(1) << (slot % 64));
+ }
+ static struct { pso_key k; id<MTLRenderPipelineState> ps; NSError *error; int done, late, stuck; uint8_t rb_way; uint64_t rb_began, rb_build_ns, rb_compile_ns; pthread_t worker; } g_pp[PSO_PEND_MAX];   // rb_*: RewindBox (patch 0313), set by ppq_build with done   // late: the submit thread already waited its limit for it once (pso_pend_take); stuck: a draw that cannot be skipped waited the unsafe cap for it
+@@ -18710,9 +18747,14 @@ static void pso_pend_kick(const pso_key *k, NvShader *vs, NvShader *fs, int now)
+ //   default 1 on hosted NVN2, live-toggleable via s2a_rb_guest_set_fluid_pso). Caps render
+ //   pipeline waits (excluding compute, course-exact capture, and storage-writing shaders) so
+ //   gameplay never freezes while new pipelines compile at USER_INTERACTIVE QoS.
++#include "rb_fluid_pso_rule.h"
+ static _Atomic int g_rb_fluid_pso = -1;
++static _Atomic int g_rb_fluid_adapt_opt;
+ static _Atomic uint64_t g_rb_fluid_defers;
+ static uint64_t g_rb_fluid_frame, g_rb_fluid_ns;
++static int rb_fluid_adapt_on(void) {
++    return rb_pacing_setting(&g_rb_fluid_adapt_opt, "S2A_RB_FLUID_ADAPT");
++}
+ static int rb_fluid_pso_on(void) {
+     int v = atomic_load_explicit(&g_rb_fluid_pso, memory_order_relaxed);
+     if (v < 0) {
+@@ -18723,22 +18765,33 @@ static int rb_fluid_pso_on(void) {
+     }
+     return v != 0;
+ }
+-static int rb_fluid_pso_ms(void) {
+-    static int v = -1;
+-    if (v < 0) {
++static int rb_fluid_pso_env_ms(void) {
++    static int v = -2;
++    if (v == -2) {
+         const char *e = getenv("S2A_RB_FLUID_PSO_MS");
+-        v = e && *e ? atoi(e) : 12;
+-        if (v < 1) v = 1;
+-        if (v > 200) v = 200;
++        if (e && *e) {
++            v = atoi(e);
++            if (v < 1) v = 1;
++            if (v > 200) v = 200;
++        } else {
++            v = 0;
++        }
+     }
+     return v;
+ }
++static int rb_fluid_pso_ms(void) {
++    return rb_fluid_pso_adaptive_ms(rb_fluid_adapt_on(), rb_fluid_pso_env_ms(),
++                                    nvn_be_fps_target(), rb_cached_thermal(), rb_uma_level_now());
++}
+ static int64_t rb_fluid_budget_left_ms(void) {
+     uint64_t f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+     if (f != g_rb_fluid_frame) { g_rb_fluid_frame = f; g_rb_fluid_ns = 0; }
+-    int64_t cap = (int64_t)rb_fluid_pso_ms() * 2;
+-    int64_t left = cap - (int64_t)(g_rb_fluid_ns / 1000000ull);
+-    return left > 0 ? left : 0;
++    int env_ms = rb_fluid_pso_env_ms();
++    int per_ms = rb_fluid_pso_adaptive_ms(rb_fluid_adapt_on(), env_ms,
++                                          nvn_be_fps_target(), rb_cached_thermal(), rb_uma_level_now());
++    int cap = rb_fluid_pso_frame_cap_ms(rb_fluid_adapt_on(), env_ms, per_ms,
++                                        nvn_be_fps_target(), rb_cached_thermal());
++    return rb_fluid_budget_left_ms_exact(cap, g_rb_fluid_ns);
+ }
+ __attribute__((visibility("default"), used)) int s2a_rb_guest_set_fluid_pso(int on) {
+     int v = on ? 1 : 0;
+@@ -18838,7 +18891,6 @@ static void rb_long_wait_note(int at, uint64_t w0, uint64_t w1, int required, in
+          (unsigned long long)n, (unsigned long long)atomic_load(&g_cur_frame), (w1 - w0) / 1e6, required ? "required" : may_skip ? "skippable" : "not skippable", way,
+          g_pp[at].rb_build_ns / 1e6, g_pp[at].rb_compile_ns / 1e6, began < 0 ? -began : began, began < 0 ? "before" : "after");
+ }
+-#include "rb_fluid_pso_rule.h"
+ static id<MTLRenderPipelineState> pso_pend_take_ex(const pso_key *k, int *timed_out, int may_skip, int storage_writes, int persistent_rt) {   // Called by the submit thread: if it is in the table, wait for it to finish compiling and take it; otherwise return nil. *timed_out: 1 = past its own limit (late), 2 = the frame's budget ran out
+     g_async_render_built=0; g_async_render_error=nil;
+     const int lw = may_skip && g_rb_lw_take;   // RewindBox (patch 0069): a draw formerly skipped at once: its frame's own allowance caps it, not the budget (rb_late_left_ms)
+@@ -18874,11 +18926,16 @@ static id<MTLRenderPipelineState> pso_pend_take_ex(const pso_key *k, int *timed_
+     // A draw that cannot be skipped waited the whole unsafe cap for it once: the compiler service is stuck on it, and every later draw with it, safe or not, skips at once until it is done.
+     //   Splatoon 3 (10-27 PSB, t0100c2500fc20000_1027065706_2): three such draws in a row each waited 10 s for the same pipeline (Hoian_UBER fragment fc88b546d13b4a9f), 31 s at frame 47
+     if (!required && at >= 0 && g_pp[at].stuck && !g_pp[at].done) { pthread_mutex_unlock(&g_pp_mu); *timed_out = 1; return nil; }
++    const uint64_t rb_cur_f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
++    if (at >= 0 && rb_fluid_adapt_on() &&
++        rb_fluid_pso_same_frame_defer(fluid_cap, g_pp[at].done, rb_cur_f, g_pp_fluid_defer_frame[at])) {
++        pthread_mutex_unlock(&g_pp_mu); *timed_out = 2; return nil;
++    }
+     if (at >= 0 && !g_pp[at].done && fp.immediate_defer) {
+         pthread_mutex_unlock(&g_pp_mu); *timed_out = 2;
+         if (fluid_cap) {
+             uint64_t dn = atomic_fetch_add_explicit(&g_rb_fluid_defers, 1, memory_order_relaxed) + 1;
+-            if (dn <= 4 || !(dn & (dn - 1))) MLOG("[rb-fluid-pso] deferred=%llu frame=%llu cap_ms=%d (frame budget)", (unsigned long long)dn, (unsigned long long)atomic_load(&g_cur_frame), rb_fluid_pso_ms());
++            if (dn <= 4 || !(dn & (dn - 1))) MLOG("[rb-fluid-pso] deferred=%llu frame=%llu cap_ms=%d (frame budget)", (unsigned long long)dn, (unsigned long long)rb_cur_f, rb_fluid_pso_ms());
+         } else if (lw) rb_late_skip_note();
+         else pso_budget_skip_note();
+         return nil;
+@@ -18907,8 +18964,9 @@ static id<MTLRenderPipelineState> pso_pend_take_ex(const pso_key *k, int *timed_
+         else if (required && dm_gfx_session_stopping()) *timed_out=1;
+         else if (fluid_cap) {
+             *timed_out = 2;
++            g_pp_fluid_defer_frame[at] = rb_cur_f;
+             uint64_t dn = atomic_fetch_add_explicit(&g_rb_fluid_defers, 1, memory_order_relaxed) + 1;
+-            if (dn <= 4 || !(dn & (dn - 1))) MLOG("[rb-fluid-pso] deferred=%llu frame=%llu cap_ms=%d", (unsigned long long)dn, (unsigned long long)atomic_load(&g_cur_frame), ms);
++            if (dn <= 4 || !(dn & (dn - 1))) MLOG("[rb-fluid-pso] deferred=%llu frame=%llu cap_ms=%d", (unsigned long long)dn, (unsigned long long)rb_cur_f, ms);
+         }
+         else if (lw && ms < pso_wait_ms()) { *timed_out = 2; rb_late_skip_note(); }   // RewindBox (patch 0069): the allowance ran out first
+         else if (ms < pso_wait_ms() && rb_pso_frame_ms()) { *timed_out = 2; pso_budget_skip_note(); }   // the frame's budget ran out first
+@@ -20336,7 +20394,8 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+             // Registration has a fast path before rb_spec_take. Keep the
+             // same memory test here. A real draw retains its dedicated lane.
+             if (rb_working_set_on()) rb_gov_sample(0);
+-            registered = rb_spec_registered_worker(thermal, w) && rb_metal_working_room() && bp_now() >= atomic_load(&g_spec_pressure_until);
++            registered = (w >= 0 && (unsigned)w < rb_spec_uma_registered_lanes(thermal, rb_uma_level_now(), rb_spec_uma_on())) &&
++                         rb_metal_working_room() && bp_now() >= atomic_load(&g_spec_pressure_until);
+         }
+         // Once the startup floor has passed, speculative registered rows share
+         // the same optional energy gate as archives and other warm workers.
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 885b26f..126d754 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -277,6 +277,7 @@ int nvn_be_shutdown_session(void) {
+     g_rb_pool_lazy_def = g_rb_pool_lazy_mat = g_rb_pool_lazy_bytes = 0;
+     g_rb_alloc_trim_opt = -1; memset(g_rb_alloc_steady, 0, sizeof g_rb_alloc_steady); g_rb_alloc_trim_floor = g_rb_alloc_trims = 0;
+     g_rb_up_slot_trim_opt = -1; g_rb_up_slot_trim_last = UINT64_MAX; memset(g_up_slot_big, 0, sizeof g_up_slot_big);
++    atomic_store_explicit(&g_rb_upload_uma_opt, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_txr_policy_opt, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_view_bc_scope_opt, -1, memory_order_relaxed);
+     atomic_fetch_add(&g_bcal_gen, 1);
+@@ -297,6 +298,7 @@ int nvn_be_shutdown_session(void) {
+     [g_rb_fluid_shlib_failed removeAllObjects];
+     os_unfair_lock_unlock(&g_shader_lock);
+     atomic_store_explicit(&g_rb_fluid_shlib_opt, 0, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_fluid_shlib_adapt_opt, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_fluid_shlib_kicks, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_fluid_shlib_defers, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_fluid_shlib_par, 0, memory_order_relaxed);
+@@ -312,6 +314,7 @@ int nvn_be_shutdown_session(void) {
+     os_unfair_lock_lock(&g_ds_pfv_mu); memset(g_ds_pfv_sticky, 0, sizeof g_ds_pfv_sticky); g_ds_pfv_sticky_n = 0; os_unfair_lock_unlock(&g_ds_pfv_mu);   // RewindBox (patch 0399)
+     g_rt_history_frame = 0; g_rt_history_valid = 0;
+     for (int i = 0; i < PSO_PEND_MAX; i++) { g_pp[i].ps = nil; g_pp[i].error = nil; pp_release(i); g_pp[i].done = g_pp[i].late = 0; }
++    atomic_store_explicit(&g_rb_fluid_adapt_opt, 0, memory_order_relaxed);
+     g_geo_program = nil; g_pso_fsfn = nil; g_pso_lmap = NULL;
+     atomic_store(&g_rb_first_recovery_option,0); atomic_store(&g_rb_first_draw_option,0); g_rb_first_ro=nil; g_rb_first_fs_color=nil; g_rb_first_indexed=NULL;
+     g_rb_first_snap=g_rb_first_live=NULL; memset(g_rb_first_refused,0,sizeof g_rb_first_refused);
+@@ -670,6 +673,7 @@ void nvn_be_begin_session(void) {
+     atomic_store(&g_spec_snapshot_option,0);
+     atomic_store(&g_spec_event_option,0);
+     atomic_store(&g_spec_wake_option,0);
++    atomic_store(&g_rb_spec_uma_opt,0);
+     atomic_store(&g_rb_thermal_guess_qos,0);
+     atomic_store(&g_rb_rect_staging_reclaim,0);
+     atomic_store(&g_rb_pkg_compare_page,0);
+diff --git a/graphics/nvn/gfx/nvn/nvn_sparse_tiles.inc b/graphics/nvn/gfx/nvn/nvn_sparse_tiles.inc
+index 3fa1952..5fd81c1 100644
+--- a/graphics/nvn/gfx/nvn/nvn_sparse_tiles.inc
++++ b/graphics/nvn/gfx/nvn/nvn_sparse_tiles.inc
+@@ -858,6 +858,7 @@ static void sp_session_end(void) {
+     free(g_sp_ph); g_sp_ph = NULL; g_sp_phcap = g_sp_phn = 0; g_sp_shared = g_sp_drawn = 0; g_sp_nwrote = g_sp_ngone = 0;
+     free(g_sp_free); g_sp_free = NULL; g_sp_nfree = g_sp_freecap = 0;
+     atomic_store(&g_rb_sp_tail_last_option, 0); g_rb_sp_tail_moves = 0;   // RewindBox (patch 0646): read again next session
++    atomic_store(&g_rb_sp_unmap_reclaim_opt, 0); atomic_store(&g_rb_sp_uma_idle_opt, 0);
+     free(g_sp_late); g_sp_late = NULL; g_sp_nlate = g_sp_latecap = 0;
+     rb_sp_heap_bytes = rb_sp_overflow = rb_sp_retired = rb_sp_reclaimed = rb_sp_refaults = 0;
+     rb_sp_insert = rb_sp_walk = 0; rb_sp_sweep_frame = UINT64_MAX;
+diff --git a/graphics/nvn/gfx/nvn/rb_fluid_pso_rule.h b/graphics/nvn/gfx/nvn/rb_fluid_pso_rule.h
+index 2c0e0e5..d4f2ecf 100644
+--- a/graphics/nvn/gfx/nvn/rb_fluid_pso_rule.h
++++ b/graphics/nvn/gfx/nvn/rb_fluid_pso_rule.h
+@@ -117,3 +117,51 @@ static inline int rb_fluid_pso_skip_sync(int fluid_on, int ref_profile,
+         return fluid_left_ms <= 0;
+     return may_skip && pso_left_ms <= 0;
+ }
++
++// RewindBox (S2A_RB_FLUID_ADAPT): frame-rate & thermal/UMA-aware Fluid PSO budgets +
++// same-frame duplicate-draw deferral.
++//   - Binary archive hits finish in ~0.5-3 ms; cold Metal compiles take 20-250 ms.
++//     Waiting 12 ms / 24 ms on a 60 FPS (16.67 ms) frame guarantees a vsync miss while
++//     catching zero cold compiles, and repeating the wait on a 2nd draw of the same
++//     still-compiling PSO burns the rest of the frame budget and starves fast archive hits.
++//   - Explicit S2A_RB_FLUID_PSO_MS > 0 always overrides; S2A_RB_FLUID_ADAPT=0 restores 12/24 ms.
++#define RB_FLUID_PSO_ADAPT 1
++static inline int rb_fluid_pso_adaptive_ms(int enabled, int env_override_ms,
++                                           int target_fps, int thermal, int uma_level) {
++    if (env_override_ms > 0) return env_override_ms;
++    if (!enabled) return 12;
++    const int is_30 = (target_fps > 0 && target_fps < 50);
++    if (is_30) {
++        if (thermal >= 2) return 4;
++        if (thermal >= 1 || uma_level >= 2) return 6;
++        return 8;
++    }
++    if (thermal >= 2) return 2;
++    return 3;
++}
++
++static inline int rb_fluid_pso_frame_cap_ms(int enabled, int env_override_ms,
++                                            int per_draw_ms, int target_fps, int thermal) {
++    if (env_override_ms > 0) return env_override_ms * 2;
++    if (!enabled) return per_draw_ms * 2;
++    const int is_30 = (target_fps > 0 && target_fps < 50);
++    if (is_30) {
++        if (thermal >= 2) return 8;
++        if (thermal >= 1) return 12;
++        return 14;
++    }
++    if (thermal >= 2) return 4;
++    return 6;
++}
++
++static inline int rb_fluid_pso_same_frame_defer(int fluid_cap, int done,
++                                                uint64_t cur_frame, uint64_t defer_frame) {
++    return (fluid_cap && !done && defer_frame != UINT64_MAX && defer_frame == cur_frame) ? 1 : 0;
++}
++
++static inline int64_t rb_fluid_budget_left_ms_exact(int cap_ms, uint64_t spent_ns) {
++    if (cap_ms <= 0) return 0;
++    const uint64_t cap_ns = (uint64_t)cap_ms * 1000000ull;
++    if (spent_ns >= cap_ns) return 0;
++    return (int64_t)((cap_ns - spent_ns) / 1000000ull);
++}
+diff --git a/graphics/nvn/gfx/nvn/rb_fluid_shlib.h b/graphics/nvn/gfx/nvn/rb_fluid_shlib.h
+index 8ca3e4b..be80eea 100644
+--- a/graphics/nvn/gfx/nvn/rb_fluid_shlib.h
++++ b/graphics/nvn/gfx/nvn/rb_fluid_shlib.h
+@@ -64,4 +64,30 @@ static inline rb_fluid_shlib_out rb_fluid_shlib_decide(const rb_fluid_shlib_in *
+     return o;
+ }
+ 
++#define RB_FLUID_SHLIB_ADAPT 1
++
++// Active fluid-shlib demand lanes (1..3): Nominal+UMA L0 keeps 3 lanes;
++// Fair or UMA L1 throttles to 2 lanes; Serious/Critical or UMA L2 throttles
++// to 1 lane to curb CPU/RAM contention. Opt-out (enabled == 0) restores 3.
++static inline int rb_fluid_shlib_lane_count(int enabled, int thermal, int uma_level) {
++    if (!enabled) return 3;
++    if (thermal >= 2 || uma_level >= 2) return 1;
++    if (thermal >= 1 || uma_level >= 1) return 2;
++    return 3;
++}
++
++// Pending async kick admission cap under thermal/UMA pressure.
++// Optional async kicks cap at 48 (Nom/L0), 24 (Fair/L1), 12 (Serious/L2).
++// Required multi-stage parallel kicks stay admitted up to a 64-entry hard cap.
++static inline int rb_fluid_shlib_admit_kick(int enabled, int thermal, int uma_level,
++                                            unsigned pending_count,
++                                            int is_parallel_required) {
++    if (!enabled) return 1;
++    if (is_parallel_required) return pending_count < 64u ? 1 : 0;
++    unsigned cap = 48u;
++    if (thermal >= 2 || uma_level >= 2) cap = 12u;
++    else if (thermal >= 1 || uma_level >= 1) cap = 24u;
++    return pending_count < cap ? 1 : 0;
++}
++
+ #endif
+diff --git a/graphics/nvn/gfx/nvn/rb_sparse_reclaim.inc b/graphics/nvn/gfx/nvn/rb_sparse_reclaim.inc
+index 82b2414..b817e34 100644
+--- a/graphics/nvn/gfx/nvn/rb_sparse_reclaim.inc
++++ b/graphics/nvn/gfx/nvn/rb_sparse_reclaim.inc
+@@ -2,16 +2,24 @@
+ // Called only from the submit owner before it encodes draws. At most 256
+ // virtual tiles and one empty heap are inspected per pass through a candidate.
+ #include "rb_sparse_policy.h"
+-static _Atomic int g_rb_sp_unmap_reclaim_opt;
++static _Atomic int g_rb_sp_unmap_reclaim_opt, g_rb_sp_uma_idle_opt;
+ static int rb_sp_unmap_reclaim_on(void) {
+     return rb_pacing_setting(&g_rb_sp_unmap_reclaim_opt, "S2A_RB_SPARSE_UNMAP_RECLAIM");
+ }
++static int rb_sp_uma_idle_on(void) {
++    return rb_pacing_setting(&g_rb_sp_uma_idle_opt, "S2A_RB_SPARSE_UMA_IDLE");
++}
+ static void rb_sp_reclaim(NvSparse *s, uint64_t frame, uint64_t done) {
+     if (!s || !s->guest_pool || s->sess != g_sp_sess || s->gpu ||
+         s->last_fence > done || frame < s->last_frame) return;
+     const int unmap_on = rb_sp_unmap_reclaim_on();
++    const int uma_idle_on = rb_sp_uma_idle_on();
++    const int uma_lvl = uma_idle_on ? rb_uma_level_now() : 0;
++    const uint64_t refault_idle = rb_ws_tile_idle_frames_uma(uma_lvl, uma_idle_on);
+     const uint64_t idle_f = frame - s->last_frame;
+-    if (idle_f < (unmap_on ? (uint64_t)RB_SP_MIN_IDLE_FRAMES : 180ull)) return;
++    const uint64_t min_gate = (unmap_on && (uint64_t)RB_SP_MIN_IDLE_FRAMES < refault_idle)
++        ? (uint64_t)RB_SP_MIN_IDLE_FRAMES : refault_idle;
++    if (idle_f < min_gate) return;
+     id<MTLTexture> texture = s->tex;
+     size_t count = (size_t)s->layers * s->per_layer;
+     if (!texture || !count) return;
+@@ -20,7 +28,7 @@ static void rb_sp_reclaim(NvSparse *s, uint64_t frame, uint64_t done) {
+     // been finalized AND no registered descriptor or active stream holds it.
+     // An idle live texture may give back pages already unmapped by the guest.
+     const int opaque = atomic_load(&s->opaque_access) != 0;
+-    const int can_refault = s->source_only && !opaque && rb_sp_closed_source(s) && idle_f >= 180ull;
++    const int can_refault = s->source_only && !opaque && rb_sp_closed_source(s) && idle_f >= refault_idle;
+     const int seq_changed = nvn_sparse_log_seq(s->guest_pool) != s->seq;
+     const int allow_unmap = unmap_on
+         ? rb_sparse_can_reclaim_unmapped(unmap_on, s->gpu != 0, opaque, s->last_fence, done, frame, s->last_frame, seq_changed, done >= g_fence)
+@@ -59,8 +67,9 @@ static void rb_sp_reclaim(NvSparse *s, uint64_t frame, uint64_t done) {
+             // next use. An opaque (bindless / view) descriptor may bypass it.
+             if (!can_refault || atomic_load(&s->opaque_access) ||
+                 nvn_sparse_tile_phys(s->guest_pool, address) != (const void *)entry->p ||
+-                !rb_ws_tile_idle(frame, s->last_frame, done, s->last_fence, 0, entry->rc,
+-                                 entry->drawn, !nvn_dirty_since((const void *)entry->p, SP_TILE, entry->stamp))) continue;
++                !rb_ws_tile_idle_uma(frame, s->last_frame, done, s->last_fence, 0, entry->rc,
++                                     entry->drawn, !nvn_dirty_since((const void *)entry->p, SP_TILE, entry->stamp),
++                                     uma_lvl, uma_idle_on)) continue;
+         }
+         if (!sp_move_off(&c, slot, MTLRegionMake3D(x,y,0,1,1,1), level, layer)) break;
+         s->refault = 1;
+diff --git a/graphics/nvn/gfx/nvn/rb_spec_gate.h b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+index 2cfa9d5..659396c 100644
+--- a/graphics/nvn/gfx/nvn/rb_spec_gate.h
++++ b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+@@ -235,4 +235,37 @@ static inline int rb_promote_row(_Atomic(uint8_t) *row) {
+ static inline int rb_claim_row(_Atomic(uint8_t) *row) {
+     return atomic_exchange(row, RB_ROW_CLAIMED) != RB_ROW_CLAIMED;
+ }
++
++#define RB_SPEC_UMA_GATE 1
++
++// UMA-aware speculative prewarm reason adjustment:
++// Level 0 or opt-out: unchanged.
++// Level 1: throttle clear -> RB_SPEC_GPU_PRESSURE (RB_SPEC_ONE), preserving HOT/LOW_MEMORY.
++// Level 2: hold speculative prewarm (RB_SPEC_LOW_MEMORY) unless already HOT.
++static inline int rb_spec_uma_adjust_reason(int why, int uma_level, int uma_gate_on) {
++    if (!uma_gate_on || uma_level <= 0) return why;
++    if (why == RB_SPEC_HOT || why == RB_SPEC_LOW_MEMORY) return why;
++    if (uma_level >= 2) return RB_SPEC_LOW_MEMORY;
++    if (why == RB_SPEC_CLEAR) return RB_SPEC_GPU_PRESSURE;
++    return why;
++}
++
++// Cap registered-row lanes to 1 under UMA Level 2 so requested gameplay rows keep
++// progressing without two parallel compiles spiking unified memory.
++static inline unsigned rb_spec_uma_registered_lanes(int thermal, int uma_level, int uma_gate_on) {
++    unsigned lanes = rb_spec_registered_lanes(thermal);
++    if (uma_gate_on && uma_level >= 2 && lanes > 1u) return 1u;
++    return lanes;
++}
++
++// Pause Metal binary-archive writes under UMA Level 2 even when OS headroom still
++// reports > 1 GiB (high footprint + compressed RAM pressure).
++static inline int rb_archive_write_mode_uma(int enabled, int thermal, uint64_t room,
++                                            int uma_level, int uma_gate_on) {
++    int mode = rb_archive_write_mode(enabled, thermal, room);
++    if (uma_gate_on && uma_level >= 2 && mode == RB_ARCHIVE_DRAIN)
++        return RB_ARCHIVE_PAUSE;
++    return mode;
++}
++
+ #endif
+diff --git a/graphics/nvn/gfx/nvn/rb_stage_ring.inc b/graphics/nvn/gfx/nvn/rb_stage_ring.inc
+index 513e801..d46a940 100644
+--- a/graphics/nvn/gfx/nvn/rb_stage_ring.inc
++++ b/graphics/nvn/gfx/nvn/rb_stage_ring.inc
+@@ -1,17 +1,20 @@
+ // Submit is the sole allocator. Completion owns only the atomic busy flag.
+ // The real upload CB already runs independently of the main CB and is
+ // committed in the ordered stream after any sparse mapping it consumes.
+-static _Atomic int rb_stage_option, rb_stage_fit_option;
++static _Atomic int rb_stage_option, rb_stage_fit_option, rb_stage_uma_option;
+ static uint64_t rb_stage_sampled=UINT64_MAX;
+ static id<MTLBuffer> rb_stage_buffers[RB_STAGE_SLOTS];
+ static _Atomic int rb_stage_busy[RB_STAGE_SLOTS];
+-static uint64_t rb_stage_ticket[RB_STAGE_SLOTS], rb_stage_sequence;
++static uint64_t rb_stage_ticket[RB_STAGE_SLOTS], rb_stage_last_frame[RB_STAGE_SLOTS], rb_stage_sequence;
+ static int rb_stage_current=-1;
+ static size_t rb_stage_used;
+ static uint64_t rb_stage_held,rb_stage_peak,rb_stage_bytes,rb_stage_slices,rb_stage_rollovers,rb_stage_waits;
+ static uint64_t rb_stage_allocs,rb_stage_trims;   // RewindBox (patch 0607): ring chunks made / let go this session ([RB-MEM-CLASS])
+ static _Atomic uint64_t rb_stage_completions,rb_stage_other;
+ static int rb_cached_thermal(void);
++static int rb_stage_uma_on(void) {
++    return rb_pacing_setting(&rb_stage_uma_option, "S2A_RB_STAGE_UMA_TRIM");
++}
+ #ifdef RB_TEST_FIRST_FRAME
+ static int rb_stage_test; // exercises the same copy and completion on hosted Metal
+ #endif
+@@ -38,7 +41,7 @@ static rb_stage_plan rb_stage_current_plan(void) {
+     uint64_t quota=rb_gov_on()?rb_gov_quota(RB_GOV_UPLOAD):UINT64_MAX;
+     uint64_t other=atomic_load_explicit(&rb_stage_other,memory_order_relaxed)+g_up_keep_bytes;
+     for (int i=0;i<rb_up_n();i++) other+=g_up_slot_blk[i].length;
+-    rb_stage_plan plan=rb_stage_policy(rb_cached_thermal(),room,quota>other ? quota-other : 0,rb_mem_low());
++    rb_stage_plan plan=rb_stage_policy_uma(rb_cached_thermal(),room,quota>other ? quota-other : 0,rb_mem_low(),rb_uma_level_now(),rb_stage_uma_on());
+     plan=rb_stage_metal_limit(plan,rb_stage_held,rb_metal_working_room());
+     // A small reusable chunk is preferable to a separate allocation per upload.
+     // Never enlarge the room or quota granted by the governor.
+@@ -60,12 +63,18 @@ static int rb_stage_can_grow(uint64_t chunk) {
+     return chunk <= room;
+ }
+ static void rb_stage_trim(rb_stage_plan plan) {
++    const int uma_on = rb_stage_uma_on();
++    const int uma_lvl = uma_on ? rb_uma_level_now() : 0;
++    const uint64_t frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+     for (int i=0;i<RB_STAGE_SLOTS;i++) {
+-        if (i==rb_stage_current || atomic_load_explicit(&rb_stage_busy[i],memory_order_acquire)) continue;
++        int busy = atomic_load_explicit(&rb_stage_busy[i],memory_order_acquire) != 0;
++        if (i==rb_stage_current || busy) continue;
+         id<MTLBuffer> b=rb_stage_buffers[i];
+-        if (b && (b.length>plan.chunk || rb_stage_held>plan.limit)) {
++        int idle_drop = b && rb_stage_slot_idle_trim(uma_on, uma_lvl, frame, rb_stage_last_frame[i], 0, 0);
++        if (b && (b.length>plan.chunk || rb_stage_held>plan.limit || idle_drop)) {
+             rb_stage_held-=b.length;
+             res_remove(b); rb_stage_buffers[i]=nil;
++            rb_stage_last_frame[i]=0;
+             rb_stage_trims++;
+         }
+     }
+@@ -119,11 +128,13 @@ static id<MTLBuffer> rb_stage_take(size_t bytes,size_t *offset,int may_roll) {
+         if (!g_up_cb) up_begin();
+         rb_stage_current=slot; rb_stage_used=0;
+         rb_stage_ticket[slot]=++rb_stage_sequence;
++        rb_stage_last_frame[slot]=atomic_load_explicit(&g_cur_frame,memory_order_relaxed);
+         atomic_store_explicit(&rb_stage_busy[slot],1,memory_order_release);
+     }
+     uint64_t start;
+     if (!rb_stage_slice(rb_stage_used,rb_stage_buffers[slot].length,bytes,&start)) return nil;
+     *offset=(size_t)start; rb_stage_used=*offset+bytes;
++    rb_stage_last_frame[slot]=atomic_load_explicit(&g_cur_frame,memory_order_relaxed);
+     rb_stage_bytes+=bytes; rb_stage_slices++;
+     return rb_stage_buffers[slot];
+ }
+@@ -146,6 +157,8 @@ static void rb_stage_retire(void) {
+     rb_stage_trim((rb_stage_plan){0});
+     rb_stage_peak=rb_stage_bytes=rb_stage_slices=rb_stage_rollovers=rb_stage_waits=0;
+     rb_stage_allocs=rb_stage_trims=0;   // RewindBox (patch 0607)
++    memset(rb_stage_last_frame,0,sizeof rb_stage_last_frame);
+     atomic_store(&rb_stage_completions,0); atomic_store(&rb_stage_option,0);
+-    atomic_store(&rb_stage_fit_option,0); rb_stage_sampled=UINT64_MAX;
++    atomic_store(&rb_stage_fit_option,0); atomic_store(&rb_stage_uma_option,0);
++    rb_stage_sampled=UINT64_MAX;
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_stream_budget.h b/graphics/nvn/gfx/nvn/rb_stream_budget.h
+index 2fc5c5a..2d628c1 100644
+--- a/graphics/nvn/gfx/nvn/rb_stream_budget.h
++++ b/graphics/nvn/gfx/nvn/rb_stream_budget.h
+@@ -21,6 +21,34 @@ static inline rb_stage_plan rb_stage_metal_limit(rb_stage_plan plan,uint64_t hel
+     else if (held<plan.limit && room<plan.limit-held) plan.limit=held+room;
+     return plan;
+ }
++// RewindBox (S2A_RB_STAGE_UMA_TRIM): bound upload staging ring under 2-tier UMA pressure.
++//   - Level 0: exact rb_stage_policy (up to 128 MiB at Nominal) and no idle eviction.
++//   - Level 1: clamp chunk to <= 16 MiB and limit to <= 32 MiB; reclaim idle unused ring slots >= 180f.
++//   - Level 2: pressure mode (limit <= 16 MiB); reclaim idle unused ring slots >= 60f.
++//   Never trims busy or currently active slots. S2A_RB_STAGE_UMA_TRIM=0 disables completely.
++#define RB_STAGE_UMA_TRIM 1
++enum {
++    RB_STAGE_IDLE_L1_FRAMES = 180u,
++    RB_STAGE_IDLE_L2_FRAMES = 60u,
++};
++static inline rb_stage_plan rb_stage_policy_uma(unsigned thermal, uint64_t room, uint64_t quota,
++                                                int pressure, int uma_level, int uma_on) {
++    if (!uma_on || uma_level <= 0)
++        return rb_stage_policy(thermal, room, quota, pressure);
++    unsigned eff_thermal = (uma_level >= 1 && thermal < 1u) ? 1u : thermal;
++    int eff_pressure = pressure || (uma_level >= 2);
++    return rb_stage_policy(eff_thermal, room, quota, eff_pressure);
++}
++static inline int rb_stage_slot_idle_trim(int enabled, int uma_level,
++                                          uint64_t frame, uint64_t last_use_frame,
++                                          int is_current, int busy) {
++    if (!enabled || uma_level <= 0 || is_current || busy) return 0;
++    if (frame < last_use_frame) return 0;
++    const uint64_t idle = frame - last_use_frame;
++    const uint64_t min_idle = (uma_level >= 2) ? (uint64_t)RB_STAGE_IDLE_L2_FRAMES
++                                               : (uint64_t)RB_STAGE_IDLE_L1_FRAMES;
++    return idle >= min_idle;
++}
+ static inline int rb_stage_slice(uint64_t used,uint64_t capacity,uint64_t bytes,uint64_t *offset) {
+     if (!bytes || used>UINT64_MAX-255) return 0;
+     uint64_t start=(used+255)&~UINT64_C(255);
+diff --git a/graphics/nvn/gfx/nvn/rb_submit_gap.h b/graphics/nvn/gfx/nvn/rb_submit_gap.h
+index 8b23ff2..0070586 100644
+--- a/graphics/nvn/gfx/nvn/rb_submit_gap.h
++++ b/graphics/nvn/gfx/nvn/rb_submit_gap.h
+@@ -16,6 +16,7 @@ static inline void rb_gap_enter(rb_gap_clock *c, uint64_t now) {
+     ++c->active;
+ }
+ static inline void rb_gap_leave(rb_gap_clock *c, uint64_t now) {
++    if (!c->active) return;
+     if (!--c->active) { c->idle_since = now; c->started = 1; }
+ }
+ static inline rb_gap_sample rb_gap_cut(rb_gap_clock *c) {
+diff --git a/graphics/nvn/gfx/nvn/rb_texture_ahead.inc b/graphics/nvn/gfx/nvn/rb_texture_ahead.inc
+index 86fd334..da1cebb 100644
+--- a/graphics/nvn/gfx/nvn/rb_texture_ahead.inc
++++ b/graphics/nvn/gfx/nvn/rb_texture_ahead.inc
+@@ -305,7 +305,7 @@ static BOOL rb_cold_rebuildable(const rb_cold_entry *e) {
+ }
+ void nvn_be_advance_texture(void) {
+     BOOL smooth = rb_upload_smooth_on();
+-    if (smooth && on_sub_thread() && rb_mem_low()) { rb_hash_clear(NO); return; }
++    if (smooth && on_sub_thread() && (rb_mem_low() || !rb_hash_allow_uma(rb_uma_level_now(), rb_upload_uma_on()))) { rb_hash_clear(NO); return; }
+     if (rb_gov_on() && !rb_gov_quota(RB_GOV_PREFETCH)) return;
+     if (!atomic_load_explicit(&g_tx_ahead.pending, memory_order_relaxed) ||
+         !on_sub_thread() || dm_gfx_session_stopping() || g_cb || g_up_cb || atomic_load(&g_fu_waiting) ||
+diff --git a/graphics/nvn/gfx/nvn/rb_up_residency.h b/graphics/nvn/gfx/nvn/rb_up_residency.h
+index 4a20d2d..f01c82e 100644
+--- a/graphics/nvn/gfx/nvn/rb_up_residency.h
++++ b/graphics/nvn/gfx/nvn/rb_up_residency.h
+@@ -53,3 +53,37 @@ static inline int rb_res_burst_skip(int burst_on, int up_on, int force, int has_
+     const uint64_t age = burst_active ? 24ull : 12ull;
+     return (rm_bytes < cap && frame_age < age) ? 1 : 0;
+ }
++
++// RewindBox (S2A_RB_RES_UMA_FLUSH): tie residency removal retirement to 2-tier UMA pressure.
++//   - Level 0 (healthy): exact rb_res_burst_skip (32/64 MiB, 12/24 frames) for minimal kernel commits.
++//   - Level 1 (proactive soft trim): disable burst inflation and tighten cap to 8 MiB / 4 frames.
++//   - Level 2 (high trim, fp >= 3584 MiB & comp >= 1024 MiB): 0 deferral — flush retired objects
++//     immediately so freed textures/heaps release physical pages before the iOS compressor cliff.
++//   S2A_RB_RES_UMA_FLUSH=0 restores exact legacy rb_res_burst_skip behavior.
++#define RB_RES_UMA_FLUSH 1
++enum {
++    RB_RES_UMA_L1_CAP_MIB = 8u,
++    RB_RES_UMA_L1_AGE_F   = 4u,
++    RB_UP_RES_L1_CAP_MIB  = 4u,
++};
++static inline int rb_res_burst_skip_uma(int burst_on, int up_on, int force, int has_add,
++                                        int mem_low, int uma_level, int burst_active,
++                                        uint64_t rm_bytes, uint64_t frame_age) {
++    if (force || has_add || mem_low || uma_level >= 2) return 0;   // hard Metal 4 + UMA L2 invariant
++    if (uma_level == 1) {
++        const uint64_t cap = (uint64_t)RB_RES_UMA_L1_CAP_MIB << 20;
++        const uint64_t age = (uint64_t)RB_RES_UMA_L1_AGE_F;
++        return (rm_bytes < cap && frame_age < age) ? 1 : 0;
++    }
++    return rb_res_burst_skip(burst_on, up_on, force, has_add, mem_low, burst_active, rm_bytes, frame_age);
++}
++
++static inline int rb_up_res_should_commit_uma(int enabled, int force, int dirty,
++                                              uint64_t live_count, int uma_level,
++                                              uint64_t rm_bytes) {
++    if (!enabled || !dirty) return 0;
++    if (force || live_count == 0) return 1;
++    if (uma_level >= 2 && rm_bytes > 0) return 1;
++    if (uma_level >= 1 && rm_bytes >= ((uint64_t)RB_UP_RES_L1_CAP_MIB << 20)) return 1;
++    return 0;
++}
+diff --git a/graphics/nvn/gfx/nvn/rb_upload_budget.h b/graphics/nvn/gfx/nvn/rb_upload_budget.h
+index 6d8493b..a12583d 100644
+--- a/graphics/nvn/gfx/nvn/rb_upload_budget.h
++++ b/graphics/nvn/gfx/nvn/rb_upload_budget.h
+@@ -34,3 +34,33 @@ static inline int rb_batch_fits(uint64_t held, uint64_t bytes, uint64_t quota) {
+     uint64_t limit = quota < RB_BATCH_BYTES ? quota : RB_BATCH_BYTES;
+     return bytes && bytes <= RB_BATCH_ITEM && held <= limit && bytes <= limit - held;
+ }
++
++// RewindBox (S2A_RB_UPLOAD_UMA_CAP): tighten open-batch staging retention and speculative hash
++// copies under 2-tier UMA pressure while keeping Level 0 untouched.
++//   - Level 1: cap open g_up_keep flush threshold to 16 MiB and open-batch join quota to 1 MiB.
++//   - Level 2: cap open g_up_keep flush threshold to 8 MiB, flush first uploads without open-batch
++//     accumulation, and pause speculative 256 KiB hash snapshot allocations.
++//   S2A_RB_UPLOAD_UMA_CAP=0 restores exact legacy behavior.
++#define RB_UPLOAD_UMA_CAP 1
++enum {
++    RB_UPLOAD_KEEP_L1_MIB = 16u,
++    RB_UPLOAD_KEEP_L2_MIB = 8u,
++};
++static inline uint64_t rb_upload_keep_cap_uma(uint64_t base_cap, uint64_t slot_floor,
++                                              int uma_level, int uma_on) {
++    if (!uma_on || uma_level <= 0) return base_cap;
++    uint64_t cap = (uint64_t)(uma_level >= 2 ? RB_UPLOAD_KEEP_L2_MIB : RB_UPLOAD_KEEP_L1_MIB) << 20;
++    if (slot_floor > cap) cap = slot_floor;
++    return cap < base_cap ? cap : base_cap;
++}
++static inline int rb_batch_fits_uma(uint64_t held, uint64_t bytes, uint64_t quota,
++                                    int uma_level, int uma_on) {
++    if (!uma_on || uma_level <= 0) return rb_batch_fits(held, bytes, quota);
++    if (uma_level >= 2) return 0;
++    uint64_t half_batch = (uint64_t)RB_BATCH_BYTES / 2u;
++    uint64_t q = quota < half_batch ? quota : half_batch;
++    return rb_batch_fits(held, bytes, q);
++}
++static inline int rb_hash_allow_uma(int uma_level, int uma_on) {
++    return !(uma_on && uma_level >= 2);
++}
+diff --git a/graphics/nvn/gfx/nvn/rb_upload_hash.inc b/graphics/nvn/gfx/nvn/rb_upload_hash.inc
+index 742878a..df8a3c4 100644
+--- a/graphics/nvn/gfx/nvn/rb_upload_hash.inc
++++ b/graphics/nvn/gfx/nvn/rb_upload_hash.inc
+@@ -43,7 +43,8 @@ static void rb_hash_stage(const tex_t *t, uint64_t epoch, BOOL trace) {
+     uintptr_t address = (uintptr_t)t->mem;
+     size_t page = nvn_dirty_page_size(), size = t->L.size;
+     if (!address || !size || size > RB_HASH_ITEM || page < 4096 || page != (size_t)getpagesize() ||
+-        address > UINTPTR_MAX - size || dm_gfx_session_stopping() || rb_mem_low()) return;
++        address > UINTPTR_MAX - size || dm_gfx_session_stopping() || rb_mem_low() ||
++        !rb_hash_allow_uma(rb_uma_level_now(), rb_upload_uma_on())) return;
+     uint32_t pages = page_count(t);
+     char resident[RB_HASH_PAGES];
+     if (!pages || pages > RB_HASH_PAGES ||
+@@ -77,6 +78,7 @@ static void rb_hash_stage(const tex_t *t, uint64_t epoch, BOOL trace) {
+ static void rb_hash_offer(const tex_t *t, uint64_t frame) {
+     // Only the submit owner posts jobs. Never queue behind an active kernel read.
+     if (atomic_load_explicit(&rb_hash_busy, memory_order_acquire) ||
++        !rb_hash_allow_uma(rb_uma_level_now(), rb_upload_uma_on()) ||
+         !rb_hash_reserve(&rb_hash_work, frame, t->L.size)) return;
+     static dispatch_once_t once;
+     dispatch_once(&once, ^{
+diff --git a/graphics/nvn/gfx/nvn/rb_working_set.h b/graphics/nvn/gfx/nvn/rb_working_set.h
+index f7294ec..1cfced8 100644
+--- a/graphics/nvn/gfx/nvn/rb_working_set.h
++++ b/graphics/nvn/gfx/nvn/rb_working_set.h
+@@ -43,6 +43,22 @@ static inline int rb_ws_tile_idle(uint64_t frame, uint64_t last_frame, uint64_t
+     return !pinned && frame >= last_frame && frame - last_frame >= 180 &&
+            done >= needed_fence && references == 1 && !authoritative && clean_backing;
+ }
++// RewindBox (S2A_RB_SPARSE_UMA_IDLE): shorten finalized-source sparse tile reclaim idle window
++// under 2-tier UMA pressure (180f -> 120f at L1, 90f at L2) without lowering the 768 MiB target
++// (preserving active working sets and avoiding refault thrashing). S2A_RB_SPARSE_UMA_IDLE=0 disables.
++#define RB_WS_TILE_IDLE_UMA 1
++static inline uint64_t rb_ws_tile_idle_frames_uma(int uma_level, int uma_on) {
++    if (!uma_on || uma_level <= 0) return 180ull;
++    return uma_level >= 2 ? 90ull : 120ull;
++}
++static inline int rb_ws_tile_idle_uma(uint64_t frame, uint64_t last_frame, uint64_t done,
++                                      uint64_t needed_fence, int pinned, unsigned references,
++                                      int authoritative, int clean_backing,
++                                      int uma_level, int uma_on) {
++    const uint64_t min_idle = rb_ws_tile_idle_frames_uma(uma_level, uma_on);
++    return !pinned && frame >= last_frame && frame - last_frame >= min_idle &&
++           done >= needed_fence && references == 1 && !authoritative && clean_backing;
++}
+ // Always fulfill a real mapping. Near the soft ceiling reserve only a small
+ // increment, never another 256 MiB for a handful of mandatory pages.
+ static inline unsigned rb_ws_heap_pages(unsigned configured, uint64_t committed,
+diff --git a/graphics/nvn/gfx/nvn/rb_xq_resume.h b/graphics/nvn/gfx/nvn/rb_xq_resume.h
+index 282cbd5..ba2da9d 100644
+--- a/graphics/nvn/gfx/nvn/rb_xq_resume.h
++++ b/graphics/nvn/gfx/nvn/rb_xq_resume.h
+@@ -10,7 +10,8 @@
+ #include <string.h>
+ #include "nvn_obj.h"
+ 
+-// 1 when every one of the n continuation streams starts with its end record (OP_END, 8 bytes): resuming would replay no command. 0 for n <= 0 (the caller's
++// 1 when every one of the n continuation streams starts with its end record (OP_END, 8 bytes,
++//   optionally preceded by a no-op OP_BEGIN): resuming would replay no command. 0 for n <= 0 (the caller's
+ //   own case), a null stream, or any other first record (a JUMP to another command block included).
+ static inline int rb_xq_cont_empty(const uint64_t *streams, int n) {
+     if (!streams || n <= 0) return 0;
+@@ -18,6 +19,10 @@ static inline int rb_xq_cont_empty(const uint64_t *streams, int n) {
+         const uint8_t *p = (const uint8_t *)(uintptr_t)streams[i];
+         if (!p) return 0;
+         op_hdr h; memcpy(&h, p, sizeof h);
++        if (h.op == OP_BEGIN && h.size == sizeof h) {
++            p += sizeof h;
++            memcpy(&h, p, sizeof h);
++        }
+         if (h.op != OP_END || h.size != sizeof h) return 0;
+     }
+     return 1;

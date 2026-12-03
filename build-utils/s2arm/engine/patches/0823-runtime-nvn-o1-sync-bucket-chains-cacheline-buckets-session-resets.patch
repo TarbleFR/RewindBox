@@ -1,0 +1,473 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 5bbb2d9..c6965ea 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -31755,6 +31755,8 @@ static int rb_d32_copy_via_scratch(const p_copy_t2t *c, id<MTLTexture> src, id<M
+     return 1;
+ }
+ 
++static _Atomic int g_rb_d32_copy_opt;
++static _Atomic int g_rb_bar_keep_opt;
+ static void copy_t2t_(const p_copy_t2t *c, const p_copy_t2t *guest) {
+     if (fold_copy_skip(c->src, "texture copy source") || fold_copy_skip(c->dst, "texture copy destination")) return;
+     if (c->src) xv_check(c->src->serial, c->has_sv && c->sv.set_levels ? c->sv.base_level : 0, c->has_sv && c->sv.set_layers ? c->sv.min_layer : 0, "texture copy source");
+@@ -31772,8 +31774,7 @@ static void copy_t2t_(const p_copy_t2t *c, const p_copy_t2t *guest) {
+     unsigned sl = c->has_sv && c->sv.set_levels ? c->sv.base_level : 0, dl = c->has_dv && c->dv.set_levels ? c->dv.base_level : 0;
+     unsigned sz0 = c->has_sv && c->sv.set_layers ? c->sv.min_layer : 0, dz0 = c->has_dv && c->dv.set_layers ? c->dv.min_layer : 0;
+     {
+-        static _Atomic int rb_d32_copy_opt;
+-        if (rb_rscale_d32_scratch_copy_ok(rb_pacing_setting(&rb_d32_copy_opt, "S2A_RB_GPU_D32_COPY"),
++        if (rb_rscale_d32_scratch_copy_ok(rb_pacing_setting(&g_rb_d32_copy_opt, "S2A_RB_GPU_D32_COPY"),
+                                           g_m3, c->flags, c->sr.width, c->sr.height, c->dr.width, c->dr.height,
+                                           (unsigned)s.pixelFormat, (unsigned)d.pixelFormat,
+                                           (unsigned)s.sampleCount, (unsigned)d.sampleCount,
+@@ -32822,9 +32823,8 @@ void nvn_be_exec(const uint8_t *p) {
+             case OP_DISPATCH: g_rb_dsnap_disp_pending = rb_dsnap_dispatch_on(); if (!g_rb_dsnap_disp_pending) dsnap_stale_why(RB_DSW_DISPATCH); g_rb_cont_mem_gen++; dispatch(a);
+                               if (g_rb_dsnap_disp_pending) { g_rb_dsnap_disp_pending = 0; dsnap_stale_why(RB_DSW_DISPATCH); } break;   // RewindBox (patch 0662): a dispatch that returned before it listed its writes
+             case OP_BARRIER: { int32_t bits; memcpy(&bits, a, 4);   // ordered at the next draw pass (barrier_game); inside a pass with shader writes, the pass ends first (swrite_note)
+-                static _Atomic int rb_bar_keep_opt;
+                 if (!g_m3 && producer_cover_on() &&
+-                    !rb_bar_preserves_producer_cover(rb_pacing_setting(&rb_bar_keep_opt, "S2A_RB_BAR_PRESERVE_COVER"),
++                    !rb_bar_preserves_producer_cover(rb_pacing_setting(&g_rb_bar_keep_opt, "S2A_RB_BAR_PRESERVE_COVER"),
+                                                      g_enc != nil || g_blit != nil,
+                                                      g_bar_main_cb == g_cb && g_bar_main_full, (uint32_t)bits))
+                     main_barrier_reset();
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 939a618..7060546 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -221,6 +221,9 @@ int nvn_be_shutdown_session(void) {
+     rb_rs_retire_reset(&g_rb_rs_retire);   // RewindBox (patch 0321): a retired Fair scale is armed again with the session (rb_fair_factor above); the counts of live records are the process's
+     rb_rscale_thrash_reset(&g_rb_rs_thrash);
+     atomic_store(&g_rb_rs_min_filter_opt, 0); atomic_store(&g_rb_rs_thrash_opt, 0); atomic_store(&g_rb_rs_preflight_fast_opt, 0);
++    atomic_store(&g_rb_rs_d32s8_stencil_opt, 0); atomic_store(&g_rb_rs_dlss_scale_opt, 0); atomic_store(&g_rb_rs_cover_load_opt, 0);
++    atomic_store(&g_rb_d32_copy_opt, 0); atomic_store(&g_rb_bar_keep_opt, 0); atomic_store(&g_rb_args_rscale_opt, 0);
++    atomic_store(&g_rb_orph_uma_opt, 0); atomic_store(&g_rb_vc_cap_opt, 0); atomic_store(&g_rb_vc_park_adapt_opt, 0);
+     rb_gpudiag_emit();
+     if (g_rb_gdiag.ns) rb_gpudiag_shader_batch(g_rb_gdiag.frame);
+     rb_passdiag_unresolved("session-shutdown");
+diff --git a/runtime/src/rb_sync_fast.h b/runtime/src/rb_sync_fast.h
+index 944398f..afb671e 100644
+--- a/runtime/src/rb_sync_fast.h
++++ b/runtime/src/rb_sync_fast.h
+@@ -29,12 +29,32 @@
+ //       pick+more with early exit once all bucket waiters are seen.
+ //
+ // S2A_RB_SYNC_FAST_SIG=0 restores exact 0709 behavior (every call takes G and walks g_wait).
++// S2A_RB_SYNC_BUCKET_CHAIN=0 disables per-bucket waiter chains (falls back to g_wait walk).
++//
++// Advisor R2 Prop 2 upgrades:
++//   1. KIND_LOCK never participates in any lock-free Dekker path (every 0x1A/0x1B/requeue/unlink
++//      access holds G), so lock_count[256] + lock_head[256] are plain non-atomic fields (0 seq_cst
++//      LDADDAL barriers on contended mutex cycles).
++//   2. KIND_CV and KIND_ADDR buckets are cache-line isolated (128B on Apple ARM64, 64B elsewhere)
++//      to eliminate cross-bucket coherence ping-pong on lock-free 0x1D/0x35 checks while keeping
++//      the bucket's G-protected waiter chain head on the same cache line.
++//   3. Strict-aliasing-clean intrusive per-bucket waiter chains (rb_sync_node) replace O(N_g_wait)
++//      full-list scans with O(bucket_len) scans on 0x1B, 0x1D, and 0x35 while preserving identical
++//      (prio, wseq) selection order.
+ #pragma once
+ #include <stdatomic.h>
+ #include <stdint.h>
+ 
+ #define RB_SYNC_FAST_H 1
+ 
++#ifndef RB_SYNC_CACHELINE
++#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
++#define RB_SYNC_CACHELINE 128
++#else
++#define RB_SYNC_CACHELINE 64
++#endif
++#endif
++
+ enum {
+     RB_SYNC_BUCKETS = 256,
+     RB_SYNC_KIND_NONE = 0,
+@@ -43,10 +63,28 @@ enum {
+     RB_SYNC_KIND_ADDR = 3
+ };
+ 
++// Strict-aliasing-clean intrusive doubly-linked node embedded in thr_t (protected strictly by G).
++typedef struct rb_sync_node {
++    struct rb_sync_node *next;
++    struct rb_sync_node **pprev;
++    void *owner;
++} rb_sync_node;
++
++typedef struct {
++    _Alignas(RB_SYNC_CACHELINE) _Atomic uint32_t count;
++    rb_sync_node *head; // protected strictly by G
++} rb_sync_atomic_bucket;
++
++_Static_assert(sizeof(rb_sync_atomic_bucket) == RB_SYNC_CACHELINE,
++               "rb_sync_atomic_bucket must span exactly one cache line");
++
+ typedef struct {
+-    _Atomic uint32_t lock[RB_SYNC_BUCKETS];
+-    _Atomic uint32_t cv[RB_SYNC_BUCKETS];
+-    _Atomic uint32_t addr[RB_SYNC_BUCKETS];
++    // KIND_LOCK is strictly accessed under G (never lock-free): no seq_cst atomics needed.
++    uint32_t lock_count[RB_SYNC_BUCKETS];
++    rb_sync_node *lock_head[RB_SYNC_BUCKETS];
++    // KIND_CV and KIND_ADDR use Dekker seq_cst protocol with per-bucket cache-line isolation.
++    rb_sync_atomic_bucket cv[RB_SYNC_BUCKETS];
++    rb_sync_atomic_bucket addr[RB_SYNC_BUCKETS];
+ } rb_sync_table;
+ 
+ static inline unsigned rb_sync_bucket(uint64_t addr) {
+@@ -54,28 +92,71 @@ static inline unsigned rb_sync_bucket(uint64_t addr) {
+     return (unsigned)((x >> 56) & (RB_SYNC_BUCKETS - 1u));
+ }
+ 
+-static inline _Atomic uint32_t *rb_sync_bucket_ptr(rb_sync_table *t, uint8_t kind, uint16_t idx) {
++static inline _Atomic uint32_t *rb_sync_atomic_bucket_ptr(rb_sync_table *t, uint8_t kind, uint16_t idx) {
++    unsigned b = (unsigned)idx & (RB_SYNC_BUCKETS - 1u);
++    if (kind == RB_SYNC_KIND_CV) return &t->cv[b].count;
++    if (kind == RB_SYNC_KIND_ADDR) return &t->addr[b].count;
++    return (void *)0;
++}
++
++static inline rb_sync_node **rb_sync_bucket_head_slot(rb_sync_table *t, uint8_t kind, uint16_t idx) {
+     unsigned b = (unsigned)idx & (RB_SYNC_BUCKETS - 1u);
+-    if (kind == RB_SYNC_KIND_LOCK) return &t->lock[b];
+-    if (kind == RB_SYNC_KIND_CV) return &t->cv[b];
+-    if (kind == RB_SYNC_KIND_ADDR) return &t->addr[b];
++    if (kind == RB_SYNC_KIND_LOCK) return &t->lock_head[b];
++    if (kind == RB_SYNC_KIND_CV) return &t->cv[b].head;
++    if (kind == RB_SYNC_KIND_ADDR) return &t->addr[b].head;
+     return (void *)0;
+ }
+ 
++static inline rb_sync_node *rb_sync_bucket_head_locked(rb_sync_table *t, uint8_t kind, uint64_t key) {
++    rb_sync_node **hp = rb_sync_bucket_head_slot(t, kind, (uint16_t)rb_sync_bucket(key));
++    return hp ? *hp : (rb_sync_node *)0;
++}
++
++static inline void rb_sync_chain_unlink(rb_sync_node *n) {
++    if (n->pprev) {
++        *n->pprev = n->next;
++        if (n->next) n->next->pprev = n->pprev;
++        n->pprev = (rb_sync_node **)0;
++    }
++    n->next = (rb_sync_node *)0;
++}
++
++static inline void rb_sync_chain_link(rb_sync_table *t, rb_sync_node *n, void *owner,
++                                      uint8_t kind, uint64_t key) {
++    if (n->pprev) rb_sync_chain_unlink(n);
++    rb_sync_node **hp = rb_sync_bucket_head_slot(t, kind, (uint16_t)rb_sync_bucket(key));
++    if (!hp) return;
++    rb_sync_node *head = *hp;
++    n->owner = owner;
++    n->next = head;
++    if (head) head->pprev = &n->next;
++    n->pprev = hp;
++    *hp = n;
++}
++
+ static inline void rb_sync_table_reset(rb_sync_table *t) {
+     for (unsigned i = 0; i < RB_SYNC_BUCKETS; i++) {
+-        atomic_store_explicit(&t->lock[i], 0u, memory_order_relaxed);
+-        atomic_store_explicit(&t->cv[i], 0u, memory_order_relaxed);
+-        atomic_store_explicit(&t->addr[i], 0u, memory_order_relaxed);
++        t->lock_count[i] = 0u;
++        t->lock_head[i] = (rb_sync_node *)0;
++        atomic_store_explicit(&t->cv[i].count, 0u, memory_order_relaxed);
++        t->cv[i].head = (rb_sync_node *)0;
++        atomic_store_explicit(&t->addr[i].count, 0u, memory_order_relaxed);
++        t->addr[i].head = (rb_sync_node *)0;
+     }
+ }
+ 
+-// Publish waiter presence in seq_cst order before checking wait predicate or releasing mutex.
++// Publish waiter presence in seq_cst order (CV/ADDR) or plain G-protected counter (LOCK).
+ static inline void rb_sync_waiter_enter(rb_sync_table *t, uint8_t *kind_slot, uint16_t *idx_slot,
+                                         uint8_t kind, uint64_t key) {
+     if (*kind_slot != RB_SYNC_KIND_NONE) return;
+     uint16_t idx = (uint16_t)rb_sync_bucket(key);
+-    _Atomic uint32_t *p = rb_sync_bucket_ptr(t, kind, idx);
++    if (kind == RB_SYNC_KIND_LOCK) {
++        t->lock_count[idx & (RB_SYNC_BUCKETS - 1u)]++;
++        *kind_slot = kind;
++        *idx_slot = idx;
++        return;
++    }
++    _Atomic uint32_t *p = rb_sync_atomic_bucket_ptr(t, kind, idx);
+     if (!p) return;
+     atomic_fetch_add_explicit(p, 1u, memory_order_seq_cst);
+     *kind_slot = kind;
+@@ -86,8 +167,14 @@ static inline void rb_sync_waiter_enter(rb_sync_table *t, uint8_t *kind_slot, ui
+ static inline void rb_sync_waiter_leave(rb_sync_table *t, uint8_t *kind_slot, uint16_t *idx_slot) {
+     uint8_t k = *kind_slot;
+     if (k == RB_SYNC_KIND_NONE) return;
+-    _Atomic uint32_t *p = rb_sync_bucket_ptr(t, k, *idx_slot);
++    uint16_t idx = *idx_slot;
+     *kind_slot = RB_SYNC_KIND_NONE;
++    if (k == RB_SYNC_KIND_LOCK) {
++        unsigned b = (unsigned)idx & (RB_SYNC_BUCKETS - 1u);
++        if (t->lock_count[b]) t->lock_count[b]--;
++        return;
++    }
++    _Atomic uint32_t *p = rb_sync_atomic_bucket_ptr(t, k, idx);
+     if (p) atomic_fetch_sub_explicit(p, 1u, memory_order_seq_cst);
+ }
+ 
+@@ -97,20 +184,32 @@ static inline void rb_sync_waiter_requeue(rb_sync_table *t, uint8_t *kind_slot,
+     uint8_t old_k = *kind_slot;
+     uint16_t old_idx = *idx_slot;
+     uint16_t new_idx = (uint16_t)rb_sync_bucket(new_key);
+-    _Atomic uint32_t *np = rb_sync_bucket_ptr(t, new_kind, new_idx);
+-    if (np) atomic_fetch_add_explicit(np, 1u, memory_order_seq_cst);
+-    *kind_slot = np ? new_kind : RB_SYNC_KIND_NONE;
+-    *idx_slot = new_idx;
+-    if (old_k != RB_SYNC_KIND_NONE) {
+-        _Atomic uint32_t *op = rb_sync_bucket_ptr(t, old_k, old_idx);
++    if (new_kind == RB_SYNC_KIND_LOCK) {
++        t->lock_count[new_idx & (RB_SYNC_BUCKETS - 1u)]++;
++        *kind_slot = new_kind;
++        *idx_slot = new_idx;
++    } else {
++        _Atomic uint32_t *np = rb_sync_atomic_bucket_ptr(t, new_kind, new_idx);
++        if (np) atomic_fetch_add_explicit(np, 1u, memory_order_seq_cst);
++        *kind_slot = np ? new_kind : RB_SYNC_KIND_NONE;
++        *idx_slot = new_idx;
++    }
++    if (old_k == RB_SYNC_KIND_LOCK) {
++        unsigned ob = (unsigned)old_idx & (RB_SYNC_BUCKETS - 1u);
++        if (t->lock_count[ob]) t->lock_count[ob]--;
++    } else if (old_k != RB_SYNC_KIND_NONE) {
++        _Atomic uint32_t *op = rb_sync_atomic_bucket_ptr(t, old_k, old_idx);
+         if (op) atomic_fetch_sub_explicit(op, 1u, memory_order_seq_cst);
+     }
+ }
+ 
+ // Exact bucket waiter count while caller holds G.
+ static inline uint32_t rb_sync_bucket_count_locked(rb_sync_table *t, uint8_t kind, uint64_t key) {
+-    _Atomic uint32_t *p = rb_sync_bucket_ptr(t, kind, (uint16_t)rb_sync_bucket(key));
+-    return p ? atomic_load_explicit(p, memory_order_relaxed) : 0u;
++    unsigned b = rb_sync_bucket(key);
++    if (kind == RB_SYNC_KIND_LOCK) return t->lock_count[b];
++    if (kind == RB_SYNC_KIND_CV) return atomic_load_explicit(&t->cv[b].count, memory_order_relaxed);
++    if (kind == RB_SYNC_KIND_ADDR) return atomic_load_explicit(&t->addr[b].count, memory_order_relaxed);
++    return 0u;
+ }
+ 
+ // Lock-free seq_cst pre-check for 0x34 WaitForAddress: returns 1 iff wait condition is already false.
+@@ -123,24 +222,24 @@ static inline int rb_sync_wait_addr_mismatch(int type, uint64_t addr, int32_t va
+ }
+ 
+ // Dekker seq_cst zero-waiter fast path for 0x35 SignalToAddress (type == 0):
+-// orders all prior guest stores before loading addr[bucket].
++// orders all prior guest stores before loading addr[bucket].count.
+ static inline int rb_sync_sig_addr_none(rb_sync_table *t, uint64_t addr) {
+     atomic_thread_fence(memory_order_seq_cst);
+-    return atomic_load_explicit(&t->addr[rb_sync_bucket(addr)], memory_order_seq_cst) == 0u;
++    return atomic_load_explicit(&t->addr[rb_sync_bucket(addr)].count, memory_order_seq_cst) == 0u;
+ }
+ 
+ // Lock-free fast-fail for 0x35 SignalToAddress (type == 1 or 2): 0 waiters AND *addr != val -> R_BAD_STATE.
+ static inline int rb_sync_sig_addr_mismatch(rb_sync_table *t, uint64_t addr, int32_t val) {
+     atomic_thread_fence(memory_order_seq_cst);
+-    if (atomic_load_explicit(&t->addr[rb_sync_bucket(addr)], memory_order_seq_cst) != 0u) return 0;
++    if (atomic_load_explicit(&t->addr[rb_sync_bucket(addr)].count, memory_order_seq_cst) != 0u) return 0;
+     return (int32_t)__atomic_load_n((uint32_t *)(uintptr_t)addr, __ATOMIC_SEQ_CST) != val;
+ }
+ 
+ // Dekker seq_cst zero-waiter fast path for 0x1D SignalProcessWideKey:
+-// skips G only when cv[bucket] == 0 AND *key == 0 (never skips clearing a stale *key == 1).
++// skips G only when cv[bucket].count == 0 AND *key == 0 (never skips clearing a stale *key == 1).
+ static inline int rb_sync_sig_cv_none(rb_sync_table *t, uint64_t key) {
+     if (key & 3u) return 0;
+     atomic_thread_fence(memory_order_seq_cst);
+-    if (atomic_load_explicit(&t->cv[rb_sync_bucket(key)], memory_order_seq_cst) != 0u) return 0;
++    if (atomic_load_explicit(&t->cv[rb_sync_bucket(key)].count, memory_order_seq_cst) != 0u) return 0;
+     return __atomic_load_n((uint32_t *)(uintptr_t)key, __ATOMIC_SEQ_CST) == 0u;
+ }
+diff --git a/runtime/src/thread.c b/runtime/src/thread.c
+index a544366..14a9ded 100644
+--- a/runtime/src/thread.c
++++ b/runtime/src/thread.c
+@@ -111,6 +111,7 @@ typedef struct thr {
+ #endif
+     int wkind, woke; uint64_t waddr, wkey; uint32_t wtag; int64_t wres;   // 当前等待：wkind 0 无 1 锁 2 条件 3 地址 4 同步对象
+     uint8_t sync_bkt_kind; uint16_t sync_bkt_idx;   // S2A_RB_SYNC_FAST_SIG: active bucket in g_rb_sync (0 = none)
++    rb_sync_node sync_node;                          // S2A_RB_SYNC_BUCKET_CHAIN: intrusive per-bucket waiter chain (under G)
+     // 0x34 的条件原样留档（现场导出直接写「等的是小于 / 相等、比较值几、超时多少」）：只看「地址处值」定不了
+     //   是「进门时条件就成立」还是「挂上后值被改过」，而这两者一个是正常等信号、一个是丢唤醒，处置完全不同
+     int wtype; int32_t wval; int64_t wtmo;
+@@ -386,6 +387,17 @@ static int rb_sync_fast_sig_on(void) {
+     }
+     return v;
+ }
++static _Atomic int g_rb_sync_bkt_chain = -1;
++static int rb_sync_chain_on(void) {
++    if (!rb_sync_fast_sig_on()) return 0;
++    int v = atomic_load_explicit(&g_rb_sync_bkt_chain, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_SYNC_BUCKET_CHAIN");
++        v = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&g_rb_sync_bkt_chain, v, memory_order_relaxed);
++    }
++    return v;
++}
+ static inline int rb_sync_fast_lockfree_ok(void) {
+ #ifndef S2A_UNIT_TEST
+     if (s2a_det_mode()) return 0;
+@@ -393,6 +405,7 @@ static inline int rb_sync_fast_lockfree_ok(void) {
+     return rb_sync_fast_sig_on();
+ }
+ static void wait_unlink(thr_t *t) {
++    rb_sync_chain_unlink(&t->sync_node);
+     rb_sync_waiter_leave(&g_rb_sync, &t->sync_bkt_kind, &t->sync_bkt_idx);
+     if (t->wpprev) {
+         *t->wpprev = t->next;
+@@ -404,6 +417,14 @@ static void wait_unlink(thr_t *t) {
+ // 按内核顺序挑等待者：优先级数值小者优先，同优先级先登记者优先。kind 1 按锁地址、2 按条件键、3 按地址
+ static thr_t *pick(int kind, uint64_t a) {
+     thr_t *b = NULL;
++    if (kind >= 1 && kind <= 3 && rb_sync_chain_on()) {
++        for (rb_sync_node *n = rb_sync_bucket_head_locked(&g_rb_sync, (uint8_t)kind, a); n; n = n->next) {
++            thr_t *t = (thr_t *)n->owner;
++            if (t->wkind != kind || (kind == 2 ? t->wkey : t->waddr) != a) continue;
++            if (!b || t->prio < b->prio || (t->prio == b->prio && t->wseq < b->wseq)) b = t;
++        }
++        return b;
++    }
+     for (thr_t *t = g_wait; t; t = t->next) {
+         if (t->wkind != kind || (kind == 2 ? t->wkey : t->waddr) != a) continue;
+         if (!b || t->prio < b->prio || (t->prio == b->prio && t->wseq < b->wseq)) b = t;
+@@ -581,6 +602,13 @@ static void wake_sync_waiters(const void *object, uint32_t closed_handle) {
+ static int wait_trace_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_WAIT_TRACE"); v = e && *e == '1'; } return v; }
+ static void wait_trace_bump_cv(uint64_t key) {   // 持 G
+     if (!wait_trace_on()) return;
++    if (rb_sync_chain_on()) {
++        for (rb_sync_node *n = rb_sync_bucket_head_locked(&g_rb_sync, RB_SYNC_KIND_CV, key); n; n = n->next) {
++            thr_t *w = (thr_t *)n->owner;
++            if (w->wkind == 2 && w->wkey == key) w->nsig++;
++        }
++        return;
++    }
+     for (thr_t *w = g_wait; w; w = w->next) if (w->wkind == 2 && w->wkey == key) w->nsig++;
+ }
+ #if defined(__APPLE__)
+@@ -716,6 +744,8 @@ static int64_t block_u(thr_t *t, int kind, int64_t ns, int *unlocked) {
+     (void)unlocked;   // unused where the word wait below is compiled out (non-Apple, the Darwin protocol adapter)
+     if (atomic_load(&g_session_stop)) { rb_sync_waiter_leave(&g_rb_sync, &t->sync_bkt_kind, &t->sync_bkt_idx); return R_CANCELLED; }
+     t->wkind = kind; __atomic_store_n(&t->woke, 0, __ATOMIC_RELAXED); t->next = g_wait; if (g_wait) g_wait->wpprev = &t->next; t->wpprev = &g_wait; g_wait = t; t->wseq = ++g_wseq; t->wait_t0 = thread_clock();   // RewindBox (patch 0074): woke is also read without G (block_u)
++    if (kind >= 1 && kind <= 3 && rb_sync_chain_on())
++        rb_sync_chain_link(&g_rb_sync, &t->sync_node, t, (uint8_t)kind, kind == 2 ? t->wkey : t->waddr);
+     t->nsig = 0;   // 每次新挂上去重新数被发过几次信号（S2A_WAIT_TRACE）
+     if (ns == 0) { wait_diag_block_locked(t, kind, ns, NULL); wait_unlink(t); t->wkind = 0; return R_TIMEOUT; }
+     t->nblk++; // Zero-timeout polling above is not a blocking wait.
+@@ -843,18 +873,31 @@ static void lock_handoff(uint64_t addr) {
+     const int fast_sig = rb_sync_fast_sig_on();
+     uint32_t bkt_cnt = fast_sig ? rb_sync_bucket_count_locked(&g_rb_sync, RB_SYNC_KIND_LOCK, addr) : 0u;
+     if (fast_sig && bkt_cnt == 0u) { st32(addr, 0); return; }
+-    thr_t *w = NULL; int more = 0; uint32_t bkt_seen = 0u;
+-    uint16_t bkt = (uint16_t)rb_sync_bucket(addr);
+-    for (thr_t *t = g_wait; t; t = t->next) {
+-        if (t->wkind != 1) continue;
+-        if (t->waddr == addr) {
++    thr_t *w = NULL; int more = 0;
++    if (fast_sig && rb_sync_chain_on()) {
++        for (rb_sync_node *n = rb_sync_bucket_head_locked(&g_rb_sync, RB_SYNC_KIND_LOCK, addr); n; n = n->next) {
++            thr_t *t = (thr_t *)n->owner;
++            if (t->wkind != 1 || t->waddr != addr) continue;
+             if (!w) w = t;
+             else {
+                 more = 1;
+                 if (t->prio < w->prio || (t->prio == w->prio && t->wseq < w->wseq)) w = t;
+             }
+         }
+-        if (fast_sig && t->sync_bkt_idx == bkt && ++bkt_seen >= bkt_cnt) break;
++    } else {
++        uint32_t bkt_seen = 0u;
++        uint16_t bkt = (uint16_t)rb_sync_bucket(addr);
++        for (thr_t *t = g_wait; t; t = t->next) {
++            if (t->wkind != 1) continue;
++            if (t->waddr == addr) {
++                if (!w) w = t;
++                else {
++                    more = 1;
++                    if (t->prio < w->prio || (t->prio == w->prio && t->wseq < w->wseq)) w = t;
++                }
++            }
++            if (fast_sig && t->sync_bkt_idx == bkt && ++bkt_seen >= bkt_cnt) break;
++        }
+     }
+     if (!w) { st32(addr, 0); return; }
+     st32(addr, w->wtag | (more ? WAITERS_BIT : 0));
+@@ -871,6 +914,7 @@ static void lock_acquire_for(thr_t *t, uint64_t addr, uint32_t tag) {
+     // 锁字里的持有者句柄不是线程：没人会来交锁。照 Ryujinx KAddressArbiter.TryAcquireMutex 以 InvalidHandle 唤醒，不挂成锁等待（原先永久挂起、无报红）
+     if (!h_obj(v & ~WAITERS_BIT, S2A_OBJ_THREAD)) { wake(t, R_BAD_HANDLE); return; }
+     if (rb_sync_fast_sig_on()) rb_sync_waiter_requeue(&g_rb_sync, &t->sync_bkt_kind, &t->sync_bkt_idx, RB_SYNC_KIND_LOCK, addr);
++    if (rb_sync_chain_on()) rb_sync_chain_link(&g_rb_sync, &t->sync_node, t, RB_SYNC_KIND_LOCK, addr);
+     t->wkind = 1; t->waddr = addr; t->wtag = tag; t->wseq = ++g_wseq;   // 仍在 g_wait 里，改为锁等待；同优先级排在已有锁等待者之后
+     if (hz_pi()) prio_raise(addr, t->prio);
+ }
+@@ -3793,8 +3837,16 @@ static int svc_thread_impl(thr_t *me, int num, uint64_t *regs) {
+         } else {
+             wait_trace_bump_cv(key);   // 先记「这个键被发过信号」再挑人：没被挑中的等待者也能看出信号来过（S2A_WAIT_TRACE）
+             for (thr_t *w; (cnt <= 0 || n < cnt) && (w = pick(2, key)); n++) { wait_diag_cv_signal_locked(w, key); lock_acquire_for(w, w->waddr, w->wtag); }
+-            if (!fast_sig || rb_sync_bucket_count_locked(&g_rb_sync, RB_SYNC_KIND_CV, key) != 0u)
+-                for (thr_t *w = g_wait; w; w = w->next) if (w->wkind == 2 && w->wkey == key) left++;
++            if (!fast_sig || rb_sync_bucket_count_locked(&g_rb_sync, RB_SYNC_KIND_CV, key) != 0u) {
++                if (fast_sig && rb_sync_chain_on()) {
++                    for (rb_sync_node *nd = rb_sync_bucket_head_locked(&g_rb_sync, RB_SYNC_KIND_CV, key); nd; nd = nd->next) {
++                        thr_t *w = (thr_t *)nd->owner;
++                        if (w->wkind == 2 && w->wkey == key) left++;
++                    }
++                } else {
++                    for (thr_t *w = g_wait; w; w = w->next) if (w->wkind == 2 && w->wkey == key) left++;
++                }
++            }
+             if (!left) st32(key, 0);
+         }
+         cvl_note(key, me->id, n, left);
+@@ -3848,19 +3900,30 @@ static int svc_thread_impl(thr_t *me, int num, uint64_t *regs) {
+         uint32_t bkt_cnt = fast_sig ? rb_sync_bucket_count_locked(&g_rb_sync, RB_SYNC_KIND_ADDR, addr) : 0u;
+         if (!fast_sig || bkt_cnt != 0u) {
+             uint64_t sig_now = thread_clock();
+-            uint32_t bkt_seen = 0u;
+-            uint16_t bkt = (uint16_t)rb_sync_bucket(addr);
+-            for (thr_t *w = g_wait; w; w = w->next) {
+-                if (w->wkind != 3) continue;
+-                if (w->waddr == addr) {
++            if (fast_sig && rb_sync_chain_on()) {
++                for (rb_sync_node *nd = rb_sync_bucket_head_locked(&g_rb_sync, RB_SYNC_KIND_ADDR, addr); nd; nd = nd->next) {
++                    thr_t *w = (thr_t *)nd->owner;
++                    if (w->wkind != 3 || w->waddr != addr) continue;
+                     nw++;
+-                    // 缺省就记「谁发的、什么时候」：state 字里没有 owner，这是我们唯一能回答「该 signal 的那一路跑没跑」的地方。
+-                    //   连没被挑中唤醒的等待者也记——它照样说明「信号来过、只是没轮到我」，与「从来没人来」处置完全不同
+                     w->sig_id = me->id; w->sig_tick = sig_now;
+                     if (wait_trace_on()) w->nsig++;
+                     if (!best || w->prio < best->prio || (w->prio == best->prio && w->wseq < best->wseq)) best = w;
+                 }
+-                if (fast_sig && w->sync_bkt_idx == bkt && ++bkt_seen >= bkt_cnt) break;
++            } else {
++                uint32_t bkt_seen = 0u;
++                uint16_t bkt = (uint16_t)rb_sync_bucket(addr);
++                for (thr_t *w = g_wait; w; w = w->next) {
++                    if (w->wkind != 3) continue;
++                    if (w->waddr == addr) {
++                        nw++;
++                        // 缺省就记「谁发的、什么时候」：state 字里没有 owner，这是我们唯一能回答「该 signal 的那一路跑没跑」的地方。
++                        //   连没被挑中唤醒的等待者也记——它照样说明「信号来过、只是没轮到我」，与「从来没人来」处置完全不同
++                        w->sig_id = me->id; w->sig_tick = sig_now;
++                        if (wait_trace_on()) w->nsig++;
++                        if (!best || w->prio < best->prio || (w->prio == best->prio && w->wseq < best->wseq)) best = w;
++                    }
++                    if (fast_sig && w->sync_bkt_idx == bkt && ++bkt_seen >= bkt_cnt) break;
++                }
+             }
+         }
+         int64_t r = 0;
+@@ -4328,6 +4391,7 @@ int s2a_thread_session_reset(void) {
+     atomic_store_explicit(&g_rb_hot_sleep_waits, 0, memory_order_relaxed);
+     rb_sync_table_reset(&g_rb_sync);
+     atomic_store_explicit(&g_rb_sync_fast_sig, -1, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_sync_bkt_chain, -1, memory_order_relaxed);
+     atomic_store(&g_session_stop, 0);
+     return 0;
+ }

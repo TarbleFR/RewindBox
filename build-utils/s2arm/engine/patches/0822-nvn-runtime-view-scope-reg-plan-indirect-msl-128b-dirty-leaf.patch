@@ -1,0 +1,866 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_dirty.c b/graphics/nvn/gfx/nvn/nvn_dirty.c
+index 897be44..74851e9 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dirty.c
++++ b/graphics/nvn/gfx/nvn/nvn_dirty.c
+@@ -62,8 +62,24 @@ enum { BLK_SHIFT = 10, BLK = 1 << BLK_SHIFT, NBLK = 256, MAX_RANGE = BLK * NBLK
+ //   Copyright (c) 2026 seedds). ovl (S2Arm adaptation): the pool overlaps another live one past the host page adjacent pools share, so find_span never answers it from its cache
+ enum { RB_DIRTY_STRIPES = 64, RB_DIRTY_STRIPE_MIN_PAGES = 128 };
+ typedef struct { _Atomic uint64_t wseq; _Atomic uint32_t wbusy; } rb_dirty_stripe;
+-typedef struct { uintptr_t base, end, mem; _Atomic uint8_t *state; _Atomic uint64_t *gen; _Atomic(_Atomic uint8_t *) sparse; size_t cap; _Atomic int live; _Atomic uint8_t ovl;
+-                 _Atomic uint64_t wseq; _Atomic uint32_t wbusy; rb_dirty_stripe *stripes; _Atomic uint8_t stripe_shift; _Atomic uint8_t use_stripes; } range_t;   // RewindBox (patch 0320/0425): wseq / wbusy + per-stripe wseq/wbusy for large pools (>=128 pages)
++typedef struct {
++    /* Hot query fields (nvn_dirty_range_writes / nvn_dirty_since_cached / written_pages) in first 64B line */
++    uintptr_t base, end, mem;
++    _Atomic uint64_t *gen;
++    rb_dirty_stripe *stripes;
++    _Atomic int live;
++    _Atomic uint8_t ovl, stripe_shift, use_stripes;
++    _Atomic uint64_t wseq;
++    _Atomic uint32_t wbusy;
++    /* Cold / fault-path fields in second 64B half; padded to exact 128B (Apple Silicon L1/L2 cache line & power-of-2 span_slot mask) */
++    _Atomic uint8_t *state;
++    _Atomic(_Atomic uint8_t *) sparse;
++    size_t cap;
++    uint8_t rb_pad[128 - (3 * sizeof(uintptr_t) + sizeof(_Atomic uint64_t *) + sizeof(rb_dirty_stripe *) +
++                          sizeof(_Atomic int) + 4 + sizeof(_Atomic uint64_t) + sizeof(_Atomic uint32_t) + 4 +
++                          sizeof(_Atomic uint8_t *) + sizeof(_Atomic(_Atomic uint8_t *)) + sizeof(size_t))];
++} range_t;   // RewindBox (patch 0320/0425): wseq / wbusy + per-stripe wseq/wbusy for large pools (>=128 pages)
++_Static_assert(sizeof(range_t) == 128 && (BLK & (BLK - 1)) == 0, "range_t must be 128B power-of-2 for mask span_slot");
+ static _Atomic(range_t *) g_blk[NBLK];
+ static inline range_t *rg(int i) { return &atomic_load_explicit(&g_blk[i >> BLK_SHIFT], memory_order_acquire)[i & (BLK - 1)]; }
+ static _Atomic int g_nr;
+@@ -161,8 +177,13 @@ static int rix_upper(rix_t **px, uint64_t epoch, uintptr_t e) {
+     if (atomic_load_explicit(&g_rix_on, memory_order_relaxed) <= 0 || (epoch & 1)) return -1;
+     rix_t *x = atomic_load_explicit(&g_rix, memory_order_acquire);
+     if (!x || atomic_load_explicit(&x->epoch, memory_order_acquire) != epoch) return -1;
+-    int lo = 0, hi = RL(x->n); if (hi > x->cap) hi = x->cap;
+-    while (lo < hi) { int k = lo + (hi - lo) / 2; if (RL(x->e[k].base) < e) lo = k + 1; else hi = k; }
++    int lo = 0, len = RL(x->n); if (len > x->cap) len = x->cap;
++    while (len > 1) {
++        int half = len >> 1;
++        lo += (RL(x->e[lo + half].base) < e) ? half : 0;
++        len -= half;
++    }
++    if (len > 0 && RL(x->e[lo].base) < e) lo++;
+     *px = x; return lo;
+ }
+ // After a walk: 1 = no writer started since epoch was read, so the walk saw every range
+@@ -761,12 +782,13 @@ static inline range_t *span_slot(const void *h) {
+     if (!h) return NULL;
+     // Handles in the first allocation can be validated without loading the range count.
+     // Subtract as uintptr_t so a handle below the block also fails the bounds check.
+-    // RewindBox (patch 0665): the offset is below BLK slots' bytes (under 2^32) when the second test runs, so the "starts a slot" test is made on 32 bits: the same answer,
+-    //   a shorter division-free test (it runs at every query through a kept handle)
++    // RewindBox (patch 0665 + R2): sizeof(range_t)==128 and BLK==1024 (powers of two), so
++    // o < BLK*128 && (o % 128) == 0 reduces to a single bitmask test (o & ~((BLK-1)<<7)) == 0.
++    const uintptr_t mask = ~((uintptr_t)(BLK - 1) << 7);
+     range_t *b0 = atomic_load_explicit(&g_blk[0], memory_order_acquire);
+     if (__builtin_expect(b0 != NULL, 1)) {
+         uintptr_t o = (uintptr_t)h - (uintptr_t)b0;
+-        if (__builtin_expect(o < BLK * sizeof *b0 && ((uint32_t)o % (uint32_t)sizeof *b0) == 0, 1))
++        if (__builtin_expect((o & mask) == 0, 1))
+             return (range_t *)h;
+     }
+     int n = atomic_load(&g_nr);
+@@ -774,7 +796,7 @@ static inline range_t *span_slot(const void *h) {
+         range_t *blk = atomic_load_explicit(&g_blk[b], memory_order_acquire);
+         if (!blk) continue;
+         uintptr_t o = (uintptr_t)h - (uintptr_t)blk;
+-        if (o < BLK * sizeof *blk && ((uint32_t)o % (uint32_t)sizeof *blk) == 0)
++        if ((o & mask) == 0)
+             return (range_t *)h;
+     }
+     return NULL;
+@@ -789,7 +811,8 @@ _Static_assert((uint64_t)BLK * sizeof(range_t) <= UINT32_MAX, "span_slot tests a
+ //   lives changes.
+ static inline int since_pages(const range_t *r, uintptr_t a, size_t len, uint64_t stamp) {   // r holds [a, a + len)
+     if (atomic_load(&g_track_unreliable)) return 1;   // 有保护失败过：一律视为脏，不靠旧代际比较
+-    uintptr_t p = (a - r->base) >> g_shift, q = (a + len - 1 - r->base) >> g_shift;
++    uintptr_t off = a - r->base;
++    uintptr_t p = off >> g_shift, q = (off + len - 1) >> g_shift;
+     const _Atomic uint64_t *gen = r->gen;
+     for (uintptr_t i = p; i <= q; i++) if (atomic_load(&gen[i]) > stamp) return 1;   // The generation of the last write before upload is <= the stamp; any later write must be > the stamp
+     return 0;
+@@ -803,13 +826,13 @@ __attribute__((noinline)) static int since_scan(const void **span, uintptr_t a,
+ int nvn_dirty_since_cached(const void **span, const void *addr, size_t len, uint64_t stamp) {
+     if (!len) return 0;
+     range_t *r = span_slot(*span); uintptr_t a = (uintptr_t)addr;
+-    if (!r || !atomic_load_explicit(&r->live, memory_order_acquire) || a < r->base || a + len > r->end) return since_scan(span, a, len, stamp);
++    if (!r || !atomic_load_explicit(&r->live, memory_order_acquire) || a < r->base || len > r->end - a) return since_scan(span, a, len, stamp);
+     return since_pages(r, a, len, stamp);
+ }
+ int nvn_dirty_since_span(const void *span, const void *addr, size_t len, uint64_t stamp) {   // as nvn_dirty_since_cached, the range found by a scan not kept
+     if (!len) return 0;
+     range_t *r = span_slot(span); uintptr_t a = (uintptr_t)addr;
+-    if (!r || !atomic_load_explicit(&r->live, memory_order_acquire) || a < r->base || a + len > r->end) return since_scan(NULL, a, len, stamp);
++    if (!r || !atomic_load_explicit(&r->live, memory_order_acquire) || a < r->base || len > r->end - a) return since_scan(NULL, a, len, stamp);
+     return since_pages(r, a, len, stamp);
+ }
+ int nvn_dirty_since(const void *addr, size_t len, uint64_t stamp) { return nvn_dirty_since_span(NULL, addr, len, stamp); }
+@@ -820,10 +843,11 @@ int nvn_dirty_since(const void *addr, size_t len, uint64_t stamp) { return nvn_d
+ //   the same non-zero value later means that no page generation of the range was stored in between, so nvn_dirty_since_span answers for the span what it answered then
+ static inline uint64_t range_writes_of(range_t *r, uintptr_t a, size_t len) {   // r holds [a, a + len)
+     if (atomic_load(&g_track_unreliable) || atomic_load(&r->ovl)) return 0;
+-    if (a + len <= r->base + g_pg || a + g_pg >= r->end) return 0;   // wholly inside the first or the last host page
++    const uintptr_t off = a - r->base;
++    if (off + len <= g_pg || a + g_pg >= r->end) return 0;   // wholly inside the first or the last host page
+     uint64_t w;
+     if (atomic_load_explicit(&r->use_stripes, memory_order_acquire) && r->stripes) {
+-        const uintptr_t p = (a - r->base) >> g_shift, q = (a + len - 1 - r->base) >> g_shift;
++        const uintptr_t p = off >> g_shift, q = (off + len - 1) >> g_shift;
+         const unsigned sh = atomic_load_explicit(&r->stripe_shift, memory_order_relaxed);
+         uintptr_t s0 = p >> sh, s1 = q >> sh;
+         if (s1 >= RB_DIRTY_STRIPES) s1 = RB_DIRTY_STRIPES - 1;
+@@ -852,35 +876,56 @@ __attribute__((noinline)) static uint64_t range_writes_scan(const void **span, u
+ uint64_t nvn_dirty_range_writes(const void **span, const void *addr, size_t len) {
+     if (!len || atomic_load_explicit(&g_wseq_on, memory_order_relaxed) <= 0) return 0;
+     range_t *r = span_slot(*span); uintptr_t a = (uintptr_t)addr;
+-    if (!r || !atomic_load_explicit(&r->live, memory_order_acquire) || a < r->base || a + len > r->end) return range_writes_scan(span, a, len);
++    if (!r || !atomic_load_explicit(&r->live, memory_order_acquire) || a < r->base || len > r->end - a) return range_writes_scan(span, a, len);
+     return range_writes_of(r, a, len);
+ }
+ // The write generation of each page of [addr, addr+len) (gens[k] = page k counted from the one holding addr; 0 = not written since tracking began); returns the page count, -1 = untracked / over n
+ long nvn_dirty_page_gens(const void *span, const void *addr, size_t len, uint64_t *gens, size_t n) {
+     if (!len) return 0;
+-    range_t *r = (range_t *)span; uintptr_t a = (uintptr_t)addr;
+-    if (!r || !atomic_load_explicit(&r->live, memory_order_acquire) || a < r->base || a + len > r->end) r = find_span(a, len);
++    range_t *r = span_slot(span); uintptr_t a = (uintptr_t)addr;
++    if (!r || !atomic_load_explicit(&r->live, memory_order_acquire) || a < r->base || len > r->end - a) r = find_span(a, len);
+     if (!r) return -1;
+     if (atomic_load(&g_track_unreliable)) return -1;   // 保守：调用方按“整张需要上传”处理
+-    uintptr_t p = (a - r->base) >> g_shift, q = (a + len - 1 - r->base) >> g_shift;
++    uintptr_t off = a - r->base;
++    uintptr_t p = off >> g_shift, q = (off + len - 1) >> g_shift;
+     if (q - p + 1 > n) return -1;
+-    for (uintptr_t i = p; i <= q; i++) gens[i - p] = atomic_load(&r->gen[i]);
+-    return (long)(q - p + 1);
++    const _Atomic uint64_t *gen = r->gen + p;
++    const size_t cnt = q - p + 1;
++    for (size_t k = 0; k < cnt; k++) gens[k] = atomic_load(&gen[k]);
++    return (long)cnt;
+ }
+ size_t nvn_dirty_page_size(void) { return g_pg ? (size_t)g_pg : (size_t)getpagesize(); }
+ // Which pages of [addr, addr+len) were written after stamp, page by page as nvn_dirty_since: bit k of bits = the k-th host page counted from the one holding addr.
+ // Returns how many pages the span covers; -1 = untracked (as nvn_dirty_since: count it all as written) or more pages than nbits
+ long nvn_dirty_written_pages(const void *span, const void *addr, size_t len, uint64_t stamp, uint64_t *bits, size_t nbits) {
+     if (!len) return 0;
+-    range_t *r = (range_t *)span; uintptr_t a = (uintptr_t)addr;
+-    if (!r || !atomic_load_explicit(&r->live, memory_order_acquire) || a < r->base || a + len > r->end) r = find_span(a, len);
++    range_t *r = span_slot(span); uintptr_t a = (uintptr_t)addr;
++    if (!r || !atomic_load_explicit(&r->live, memory_order_acquire) || a < r->base || len > r->end - a) r = find_span(a, len);
+     if (!r) return -1;
+     // 跟踪不可靠（曾发生 mprotect 失败）：位图不再可信，返回“未知”，调用方必须整张上传。
+     if (atomic_load(&g_track_unreliable)) return -1;
+-    uintptr_t p = (a - r->base) >> g_shift, q = (a + len - 1 - r->base) >> g_shift; size_t n = q - p + 1;
++    uintptr_t off = a - r->base;
++    uintptr_t p = off >> g_shift, q = (off + len - 1) >> g_shift; size_t n = q - p + 1;
+     if (n > nbits) return -1;
+-    memset(bits, 0, (n + 63) / 64 * sizeof *bits);
+-    for (uintptr_t i = p; i <= q; i++) if (atomic_load(&r->gen[i]) > stamp) bits[(i - p) >> 6] |= 1ull << ((i - p) & 63);
++    const _Atomic uint64_t *gen = r->gen + p;
++    const size_t full_words = n >> 6;
++    for (size_t w = 0; w < full_words; w++) {
++        uint64_t word = 0;
++        const _Atomic uint64_t *g = gen + (w << 6);
++        for (unsigned bit = 0; bit < 64; bit++) {
++            if (atomic_load(&g[bit]) > stamp) word |= 1ull << bit;
++        }
++        bits[w] = word;
++    }
++    const size_t rem = n & 63;
++    if (rem) {
++        uint64_t word = 0;
++        const _Atomic uint64_t *g = gen + (full_words << 6);
++        for (unsigned bit = 0; bit < rem; bit++) {
++            if (atomic_load(&g[bit]) > stamp) word |= 1ull << bit;
++        }
++        bits[full_words] = word;
++    }
+     return (long)n;
+ }
+ void nvn_dirty_slot_stats(int *live, int *used_slots, uint64_t *adds_total) {
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 0019b5e..5bbb2d9 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -15798,25 +15798,31 @@ static void **g_sbview; static uint64_t *g_sbrid;   // 2 per sampler ID: the sam
+ //   follows are in rb_view_meta.h (from nxnative c7e74a1f, MIT). Counted for the texture-ID view line (hle_nvn.c). S2A_RB_VIEW_META=0: they ask as before, nothing counted
+ #include "rb_view_meta.h"
+ static _Atomic int g_rb_view_meta_mode = -1;
+-static int rb_view_meta_on(void) {
+-    int v = atomic_load_explicit(&g_rb_view_meta_mode, memory_order_relaxed);
+-    if (v < 0) {
+-        const char *e = getenv("S2A_RB_VIEW_META");
+-        v = !(e && !strcmp(e, "0"));
+-        int unset = -1;
+-        if (!atomic_compare_exchange_strong_explicit(&g_rb_view_meta_mode, &unset, v, memory_order_relaxed, memory_order_relaxed)) return unset;
+-        MLOG("RewindBox (patch 0352): texture bindings read their view's type and format from the texture ID's record: %s (S2A_RB_VIEW_META=0 turns it off)", v ? "on" : "off, as before");
+-    }
++__attribute__((noinline)) static int rb_view_meta_on_slow(void) {
++    const char *e = getenv("S2A_RB_VIEW_META");
++    int v = !(e && !strcmp(e, "0"));
++    int unset = -1;
++    if (!atomic_compare_exchange_strong_explicit(&g_rb_view_meta_mode, &unset, v, memory_order_relaxed, memory_order_relaxed)) return unset;
++    MLOG("RewindBox (patch 0352): texture bindings read their view's type and format from the texture ID's record: %s (S2A_RB_VIEW_META=0 turns it off)", v ? "on" : "off, as before");
+     return v;
+ }
++static inline int rb_view_meta_on(void) {
++    int v = atomic_load_explicit(&g_rb_view_meta_mode, memory_order_relaxed);
++    return __builtin_expect(v >= 0, 1) ? v : rb_view_meta_on_slow();
++}
+ static _Atomic uint64_t g_rb_vmeta[RB_VMETA_N];   // written under g_rmu (rb_vmeta_bump): reads the records answered, reads asked of the texture, records that let their view go
+ static inline int rb_vmeta_rec(__unsafe_unretained id<MTLTexture> t, int tid, int early) {   // 1 = texture ID tid's record answers for t (early: patch 0073's rb_tt / rb_pf). Caller holds g_rmu
+-    const int on = rb_view_meta_on(), rec = rb_vmeta_answers(on, early, tid >= 0 && tid < g_ntreg ? g_treg[tid].view : NULL, (__bridge const void *)t);
++    const int on = rb_view_meta_on(), rec = rb_vmeta_answers(on, early, (unsigned)tid < (unsigned)g_ntreg ? g_treg[tid].view : NULL, (__bridge const void *)t);
+     rb_vmeta_bump(g_rb_vmeta, rb_vmeta_count(on, rec));
+     return rec;
+ }
+ static inline MTLTextureType rb_vmeta_tt(__unsafe_unretained id<MTLTexture> t, int tid) { return rb_vmeta_rec(t, tid, 0) ? (MTLTextureType)g_treg[tid].view_tt : t.textureType; }
+ static inline MTLPixelFormat rb_vmeta_pf(__unsafe_unretained id<MTLTexture> t, int tid) { return rb_vmeta_rec(t, tid, 0) ? (MTLPixelFormat)g_treg[tid].view_pf : t.pixelFormat; }
++static inline MTLTextureType rb_vmeta_tt_batch(__unsafe_unretained id<MTLTexture> t, int tid, int on, uint64_t *hits, uint64_t *misses) {
++    const int rec = rb_vmeta_answers(on, 0, (unsigned)tid < (unsigned)g_ntreg ? g_treg[tid].view : NULL, (__bridge const void *)t);
++    *hits += (uint64_t)rec; *misses += (uint64_t)(!rec);
++    return rec ? (MTLTextureType)g_treg[tid].view_tt : t.textureType;
++}
+ // Memory pool Finalize: for texture IDs whose registered texture lives on this pool, drop the cached MTLTexture (view or base texture). The cache used to be released only when the ID was registered again,
+ // so a linear texture built directly on a pool kept the whole pool buffer alive (6 to 17 finalized 16 MB pool buffers stayed alive in Engage's title demo). If the ID is still used, the next lookup rebuilds it on the slow path
+ static void treg_drop_ar(treg_t *r) { if (r->ar) { atomic_fetch_add_explicit(&g_rb_treg_drop_gen, 1, memory_order_release); defer_obj_unref((__bridge id)r->ar); CFRelease(r->ar); rb_th_let(&r->ar, &r->ar_of, &r->ar_root); r->ar = r->ar_of = r->ar_root = NULL; r->ar_rid = 0; }   // RewindBox (patch 0684): rb_th_let, here and in the two functions below
+@@ -16435,9 +16441,16 @@ static id<MTLTexture> tex_by_id(int tid) {   // Caller holds g_rmu
+         local = g_view_epoch.writes;
+         latest = g_view_epoch.bucket[rb_view_bucket(rp->t.serial)];
+         rb_bcg = (uint32_t)atomic_load_explicit(&g_bcal_gen, memory_order_acquire);
+-        if (rb_scope) rb_live = rp->t.serial >= (1ull << 62) || nvn_hm_get(&g_tex_live, &rp->t.serial) != NULL;   // RewindBox (patch 0320)
++        const int rb_pre_moves = rb_scope ? rb_vs_moves(sg, sa, local, latest, rp->view_ser, rp->view_sa, rp->view_local) : RB_VS_GLOBAL;
++        if (rb_scope && rb_vs_need_live(rb_pre_moves, rp->view_pkg, rp->view_sa != 0, rp->view_sp != 0))
++            rb_live = rp->t.serial >= (1ull << 62) || nvn_hm_get(&g_tex_live, &rp->t.serial) != NULL;   // RewindBox (patch 0320)
+         pthread_mutex_unlock(&g_smu);
+-        if (rb_scope && rb_view_range_on() && rp->view_pkg && !rp->gone && !rb_virtual) rb_wq = nvn_dirty_range_writes(&rp->view_span, rp->t.mem, rp->t.L.size);   // RewindBox (patch 0320)
++        int rb_wq_taken = 0;
++        if (rb_scope && rb_view_range_on() && rp->view_pkg && !rp->gone && !rb_virtual &&
++            rb_vs_need_range_for_keep(rb_pre_moves, rp->view_pkg, rp->view_sa != 0, rp->view_sp != 0, dg, rp->view_dirty, g_pkg_epoch, rp->view_ep)) {
++            rb_wq = nvn_dirty_range_writes(&rp->view_span, rp->t.mem, rp->t.L.size);   // RewindBox (patch 0320)
++            rb_wq_taken = 1;
++        }
+         if (rp->view && rp->view_sa && !rp->view_sp) {
+             uint64_t adds = sa - rp->view_sa;
+             int additions_only = !rp->view_pkg && sg - rp->view_ser == adds;
+@@ -16447,7 +16460,7 @@ static id<MTLTexture> tex_by_id(int tid) {   // Caller holds g_rmu
+                 rb_view_epoch_reusable(sg, rp->view_ser, adds, local, rp->view_local, latest);
+             int rb_keep = additions_only || local_only, rb_new = 0, rb_moves = RB_VS_GLOBAL, rb_data = RB_VS_DATA_NONE;
+             if (rb_scope) {   // RewindBox (patch 0320/0424/0710): rb_vs_why_bc decides; a non-sparse GPU texture in a virtual pool whose mapping log (nvn_sparse_log_seq) did not move is safe to keep across other-bucket moves
+-                rb_moves = rb_vs_moves(sg, sa, local, latest, rp->view_ser, rp->view_sa, rp->view_local);
++                rb_moves = rb_pre_moves;
+                 rb_data = rb_vs_data(rp->view_pkg, dg, rp->view_dirty, g_pkg_epoch, rp->view_ep, rb_wq, rp->view_wq);
+                 int rb_virt_flag = rb_virtual;
+                 if (rb_virt_flag && !rp->view_pkg && !rp->view_sp && rp->view_vseq != TREG_SP_UNSEEN && nvn_sparse_log_seq(rp->t.pool) == rp->view_vseq)
+@@ -16469,6 +16482,8 @@ static id<MTLTexture> tex_by_id(int tid) {   // Caller holds g_rmu
+             }
+         } else if (rb_scope) g_rb_vs_why[rp->view_sp ? RB_VS_WHY_SPARSE : RB_VS_WHY_GLOBAL]++;   // RewindBox (patch 0320): placement sparse, or its counts not taken (view_sa 0)
+         if (rp->view) g_rb_view_slow++;
++        if (!rb_wq_taken && rb_scope && rb_view_range_on() && rp->view_pkg && !rp->gone && !rb_virtual)
++            rb_wq = nvn_dirty_range_writes(&rp->view_span, rp->t.mem, rp->t.L.size);
+     }
+     // RewindBox (patch 0031): a placement sparse view's pool log count, taken before tex_mtl's look below as sg / dg are taken before the lookup (treg_sp_note records it). Counted here,
+     //   not in treg_sp_fresh, which a tex_fast / tex_fast_rid miss evaluates twice; a slow path g_ser_gen or a guest write caused, with the log unmoved, is not counted
+@@ -23183,16 +23198,18 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+                 USE(ss ? ss : dummy_samp(), MTLResourceUsageRead);
+             }
+         } else if (b->kind == NVN_RB_TEXU && b->n) {   // an array of handles in a uniform buffer that the shader indexes at run time (Ryujinx's texture array from a buffer): element k = the handle
+-            uint64_t real = 0;                         // at byte 8k, the index the shader computes from the handle's offset (an NVN handle is 64-bit)
++            uint64_t real = 0, vm_h = 0, vm_m = 0;     // at byte 8k, the index the shader computes from the handle's offset (an NVN handle is 64-bit)
++            const int vm_on = rb_view_meta_on();
+             for (int k = 0; k < b->n; k++) {
+                 int tid = ubo_tex_id(ubo_handle(nvn_stage, reg, 8 * k)); if (tid < 0 || tid >= g_ntreg || !g_treg[tid].ok) tid = -1;   // as for the samplers: other data, not a handle
+                 void *tv = NULL; uint64_t trid = tex_fast_rid(tid, &tv); __unsafe_unretained id<MTLTexture> t = (__bridge id<MTLTexture>)tv;
+-                if (t && rb_vmeta_tt(t, tid) != (MTLTextureType)b->dtt) { uint64_t r2 = 0; id<MTLTexture> v = tex_fit_elem(tid, t, (MTLTextureType)b->dtt, &r2); t = v; trid = v ? r2 : 0; }   // a handle the shader does not pick here may be another kind; RewindBox (patch 0352): rb_vmeta_tt
++                if (t && rb_vmeta_tt_batch(t, tid, vm_on, &vm_h, &vm_m) != (MTLTextureType)b->dtt) { uint64_t r2 = 0; id<MTLTexture> v = tex_fit_elem(tid, t, (MTLTextureType)b->dtt, &r2); t = v; trid = v ? r2 : 0; }   // a handle the shader does not pick here may be another kind; RewindBox (patch 0352): rb_vmeta_tt
+                 if (!t) { t = dummy_tex(b->dtt, b->dpf); trid = g_dummy_tex_rid[b->dtt & 15][b->dpf & 3]; } else { real |= 1ull << k; rs_bind_check(t, sh, nvn_stage, 1, b, tid, nil); }   // internal resolution: arrays of handles are not scaled
+                 if (bl && tid >= 0) PD("B %llu st%d texu [%d] tid=%d %s", g_stat_pass, nvn_stage, k, tid, tv ? "real" : "dummy");
+                 slots[aid + k] = trid;
+                 USE(t, MTLResourceUsageRead);
+             }
++            rb_vmeta_flush_pair(g_rb_vmeta, vm_on, vm_h, vm_m);
+             if (!(sh->logged & 4)) { sh->logged |= 4; static int nlog; if (nlog++ < 32) MLOG("shader %s (stage %d): an array of %d handles in uniform slot %d, elements %#llx hold textures", sh->key, nvn_stage, b->n, reg, (unsigned long long)real); }
+         } else if (b->kind == NVN_RB_SAMP || b->kind == NVN_RB_SAMPT || b->kind == NVN_RB_SAMPU || b->kind == NVN_RB_SAMPI) {   // SAMPT: the sampler part of a combined handle (texture ID | sampler ID << 20); SAMPU: the same, with the handle in a uniform buffer
+             int sid = bind_sid(b, nvn_stage);
+@@ -23259,8 +23276,9 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+             // A class the image needs that no view gives (or not yet: upgraded before the next pass, img_fit): the dummy image, never the texture as is (Metal reads / writes undefined)
+             if (t && (swz_only || (b->dpf != NVN_DPF_FLOAT && mtl_pf_dpf(rb_vmeta_pf(t, tid)) != b->dpf))) { uint64_t r2 = 0; id<MTLTexture> v = img_fit(tid, t, b->dpf, &r2); if (v) { t = v; trid = r2; } else t = nil; }   // see img_fit; RewindBox (patch 0352): rb_vmeta_pf
+             // An image of another texture type than the shader declares: Ryujinx binds only the same dimensions (Texture.GetTargetTexture); the rest is the dummy image of the declared type
+-            if (t && rb_vmeta_tt(t, tid) != (MTLTextureType)b->dtt) { uint64_t r2 = 0; id<MTLTexture> v = tex_fit(tid, t, (MTLTextureType)b->dtt, b->dpf, &r2); if (v && v.textureType == (MTLTextureType)b->dtt && (v.usage & MTLTextureUsageShaderWrite)) { t = v; trid = r2; } }   // the same-dimension views tex_fit makes (2D / 2D array, cube / cube array); RewindBox (patch 0352): rb_vmeta_tt, here and below
+-            if (t && rb_vmeta_tt(t, tid) != (MTLTextureType)b->dtt) { RED_ONCE(50, "image slot: shader declares Metal type %lu, texture ID %d is type %lu: the dummy image of the declared type (Ryujinx leaves it unbound)", (unsigned long)b->dtt, tid, (unsigned long)t.textureType); t = nil; }
++            if (t && rb_vmeta_tt(t, tid) != (MTLTextureType)b->dtt) { uint64_t r2 = 0; id<MTLTexture> v = tex_fit(tid, t, (MTLTextureType)b->dtt, b->dpf, &r2);
++                if (v && v.textureType == (MTLTextureType)b->dtt && (v.usage & MTLTextureUsageShaderWrite)) { t = v; trid = r2; }   // the same-dimension views tex_fit makes (2D / 2D array, cube / cube array); RewindBox (patch 0352): rb_vmeta_tt
++                else { RED_ONCE(50, "image slot: shader declares Metal type %lu, texture ID %d is type %lu: the dummy image of the declared type (Ryujinx leaves it unbound)", (unsigned long)b->dtt, tid, (unsigned long)t.textureType); t = nil; } }
+             if (t && b->rw && tid < g_ntreg && g_treg[tid].ok) gpw_mark_view(&g_treg[tid].t, &g_treg[tid].v, g_treg[tid].has_v, 1);   // the shader stores to it: its guest bytes go stale (gpw_mark; a load-only image is not)
+             if (t && b->rw && tid < g_ntreg && g_treg[tid].ok) wd_flat_written(g_treg[tid].t.serial);   // S2Arm widen: its content changes, so the horizontal-detail measurement no longer holds
+             if (!(rb_part && rb_size_abi_kept)) size_abi_texture(sh, nvn_stage, b, tid, size_view, t);
+@@ -23291,16 +23309,17 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+             slots[aid] = trid;
+             USE(t, MTLResourceUsageRead);
+         } else if (b->kind == NVN_RB_TEXD) {   // dynamic handle array (profile key tex_dyn_slots): element k = the texture in slot k (combined, else separate), since c2 holds slot indices for this shader (see DRV2 below)
+-            uint64_t real = 0;   // the elements that got a texture of the declared kind (logged on the shader's first encode: logged bit 0)
++            uint64_t real = 0, vm_h = 0, vm_m = 0;   // the elements that got a texture of the declared kind (logged on the shader's first encode: logged bit 0)
++            const int vm_on = rb_view_meta_on();
+             for (int k = 0; k < b->n; k++) {
+                 uint64_t hk = k < 128 ? (S.tex[nvn_stage][k] ? S.tex[nvn_stage][k] : S.tex[nvn_stage][NVN_SEPTEX_SLOT0 + k]) : 0; int tid = (int)(hk & 0xfffff);
+                 void *tv = NULL; uint64_t trid = tex_fast_rid(tid, &tv); __unsafe_unretained id<MTLTexture> t = (__bridge id<MTLTexture>)tv;
+                 if (b->dtt == (uint8_t)MTLTextureTypeTextureBuffer) {
+-                    if (t && rb_vmeta_tt(t, tid) != MTLTextureTypeTextureBuffer) t = nil;   // a slot the shader does not pick here may hold another kind of texture; RewindBox (patch 0352): rb_vmeta_tt, here and below
++                    if (t && rb_vmeta_tt_batch(t, tid, vm_on, &vm_h, &vm_m) != MTLTextureTypeTextureBuffer) t = nil;   // a slot the shader does not pick here may hold another kind of texture; RewindBox (patch 0352): rb_vmeta_tt, here and below
+                     if (!t) t = tbuf_expand(tid, 0, &trid);   // buffer textures of an expanded format: expanded copy (see tbuf_expand)
+                     if (!t) { t = dummy_tbuf(b->dpf); trid = g_dummy_tbuf_rid[b->dpf & 3]; }
+                 } else {
+-                    if (t && rb_vmeta_tt(t, tid) != (MTLTextureType)b->dtt) { uint64_t r2 = 0; id<MTLTexture> v = tex_fit_elem(tid, t, (MTLTextureType)b->dtt, &r2); t = v; trid = v ? r2 : 0; }
++                    if (t && rb_vmeta_tt_batch(t, tid, vm_on, &vm_h, &vm_m) != (MTLTextureType)b->dtt) { uint64_t r2 = 0; id<MTLTexture> v = tex_fit_elem(tid, t, (MTLTextureType)b->dtt, &r2); t = v; trid = v ? r2 : 0; }
+                     if (!t) { t = dummy_tex(b->dtt, b->dpf); trid = g_dummy_tex_rid[b->dtt & 15][b->dpf & 3]; }
+                 }
+                 if (bl && tv) PD("B %llu st%d texd [%d] tid=%d %s", g_stat_pass, nvn_stage, k, tid, tv ? "real" : "dummy");
+@@ -23308,6 +23327,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+                 slots[aid + k] = trid;
+                 USE(t, MTLResourceUsageRead);
+             }
++            rb_vmeta_flush_pair(g_rb_vmeta, vm_on, vm_h, vm_m);
+             if (!(sh->logged & 1)) { sh->logged |= 1; static int nlog; if (nlog++ < 32) MLOG("shader %s (stage %d): dynamic texture handles, slots %#llx of its %d-entry array hold %s", sh->key, nvn_stage,
+                 (unsigned long long)real, b->n, b->dtt == (uint8_t)MTLTextureTypeTextureBuffer ? "buffer textures" : "textures"); }
+         } else if (b->kind == NVN_RB_TEXP || b->kind == NVN_RB_SAMPP) {   // a pool indexed by the handle's ID (see pool_gpu)
+@@ -23316,16 +23336,18 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+             USE(pb, MTLResourceUsageRead);
+             if (bl) PD("B %llu st%d %s pool base %d", g_stat_pass, nvn_stage, b->kind == NVN_RB_SAMPP ? "sampler" : "texture", b->kind == NVN_RB_SAMPP ? S.samp_base : S.tex_base);
+         } else if (b->kind == NVN_RB_TEXA) {   // an array of the driver table's handles that the shader indexes at run time (nvn_refl.h): element k = the texture of the c2 word at off + 8k
+-            uint64_t real = 0;
++            uint64_t real = 0, vm_h = 0, vm_m = 0;
++            const int vm_on = rb_view_meta_on();
+             for (int k = 0; k < b->n; k++) {
+                 int tid = (int)(c2_handle(nvn_stage, b->off + 8u * k) & 0xfffff);
+                 void *tv = NULL; uint64_t trid = tex_fast_rid(tid, &tv); __unsafe_unretained id<MTLTexture> t = (__bridge id<MTLTexture>)tv;
+-                if (t && rb_vmeta_tt(t, tid) != (MTLTextureType)b->dtt) { uint64_t r2 = 0; id<MTLTexture> v = tex_fit_elem(tid, t, (MTLTextureType)b->dtt, &r2); t = v; trid = v ? r2 : 0; }   // an element the shader does not pick here may be another kind; RewindBox (patch 0352): rb_vmeta_tt
++                if (t && rb_vmeta_tt_batch(t, tid, vm_on, &vm_h, &vm_m) != (MTLTextureType)b->dtt) { uint64_t r2 = 0; id<MTLTexture> v = tex_fit_elem(tid, t, (MTLTextureType)b->dtt, &r2); t = v; trid = v ? r2 : 0; }   // an element the shader does not pick here may be another kind; RewindBox (patch 0352): rb_vmeta_tt
+                 if (!t) { t = dummy_tex(b->dtt, b->dpf); trid = g_dummy_tex_rid[b->dtt & 15][b->dpf & 3]; } else { real |= 1ull << k; rs_bind_check(t, sh, nvn_stage, 1, b, tid, nil); }   // internal resolution: arrays of handles are not scaled
+                 if (bl && tv) PD("B %llu st%d texa [%d] tid=%d %s", g_stat_pass, nvn_stage, k, tid, tv ? "real" : "dummy");
+                 slots[aid + k] = trid;
+                 USE(t, MTLResourceUsageRead);
+             }
++            rb_vmeta_flush_pair(g_rb_vmeta, vm_on, vm_h, vm_m);
+             if (!(sh->logged & 8)) { sh->logged |= 8; static int nlog; if (nlog++ < 32) MLOG("shader %s (stage %d): an array of %d driver-table handles from c2 byte %#x, elements %#llx hold textures", sh->key, nvn_stage, b->n, b->off, (unsigned long long)real); }
+         } else if (b->kind == NVN_RB_SAMPA) {   // its samplers: element k = the sampler of the combined handle at c2 byte off + 8k
+             for (int k = 0; k < b->n; k++) {
+diff --git a/graphics/nvn/gfx/nvn/rb_indirect_sources.h b/graphics/nvn/gfx/nvn/rb_indirect_sources.h
+index 8ce7a18..1d112aa 100644
+--- a/graphics/nvn/gfx/nvn/rb_indirect_sources.h
++++ b/graphics/nvn/gfx/nvn/rb_indirect_sources.h
+@@ -14,7 +14,8 @@ static const char k_ixc_msl[] =
+ "  uint n = j.rec[0], m = min(j.prim == 7 ? n / 4 * 6 : j.prim == 6 ? (n >= 3 ? (n - 2) * 3 : 0) : n, j.cap);\n"
+ "  if (i == 0) { j.args[0] = m; j.args[1] = j.rec[1]; j.args[2] = 0; j.args[3] = j.rec[3]; j.args[4] = j.rec[4]; }\n"
+ "  if (i >= m) return;\n"
+-"  uint t = i / 3, c = i % 3, p = j.prim == 7 ? t / 2 * 4 + (c ? c + (t & 1) : 0) : j.prim == 6 ? (c ? t + c : 0) : i, x = j.rec[2] + p;\n"   // quads (q, q+1+h, q+2+h), fans (0, t+1, t+2), as the CPU expansion in draw
++"  uint p = i; if (j.prim == 7 || j.prim == 6) { uint t = i / 3, c = i - t * 3; p = j.prim == 7 ? (t >> 1) * 4 + (c ? c + (t & 1) : 0) : (c ? t + c : 0); }\n"
++"  uint x = j.rec[2] + p;\n"   // quads (q, q+1+h, q+2+h), fans (0, t+1, t+2), as the CPU expansion in draw
+ "  j.out[i] = (ulong)x * j.isz + j.isz > j.ilen ? 0u : j.isz == 1 ? uint(j.ib[x]) : j.isz == 2 ? uint(((device const ushort *)j.ib)[x]) : ((device const uint *)j.ib)[x]; }\n";
+ 
+ static const char k_wide_msl[] =
+@@ -26,15 +27,17 @@ static const char k_mdx_msl[] =
+ "#include <metal_stdlib>\nusing namespace metal;\n"
+ "struct mjob { device const uint *rec; device const uint *cnt; device uint *out; uint i, words; };\n"   // draw i's record (words long), its multi-draw's count, the copy (null: padding)
+ "kernel void mdx_mask(device const mjob *j [[buffer(0)]], uint t [[thread_position_in_grid]]) {\n"
+-"  mjob m = j[t]; if (!m.out) return; bool live = m.i < *m.cnt;\n"
+-"  for (uint k = 0; k < m.words; k++) m.out[k] = live ? m.rec[k] : 0u; }\n";
++"  mjob m = j[t]; if (!m.out) return;\n"
++"  if (m.i < *m.cnt) { for (uint k = 0; k < m.words; k++) m.out[k] = m.rec[k]; }\n"
++"  else { for (uint k = 0; k < m.words; k++) m.out[k] = 0u; } }\n";
+ 
+ static const char k_mdx_msl_chk[] =
+ "#include <metal_stdlib>\nusing namespace metal;\n"
+ "struct mjob { device const uint *rec; device const uint *cnt; device uint *out; uint i, words; device uint *chk; };\n"
+ "kernel void mdx_mask(device const mjob *j [[buffer(0)]], uint t [[thread_position_in_grid]]) {\n"
+-"  mjob m = j[t]; if (!m.out) return; uint c = *m.cnt; bool live = m.i < c;\n"
+-"  for (uint k = 0; k < m.words; k++) m.out[k] = live ? m.rec[k] : 0u;\n"
++"  mjob m = j[t]; if (!m.out) return; uint c = *m.cnt;\n"
++"  if (m.i < c) { for (uint k = 0; k < m.words; k++) m.out[k] = m.rec[k]; }\n"
++"  else { for (uint k = 0; k < m.words; k++) m.out[k] = 0u; }\n"
+ "  if (m.chk) *m.chk = c; }\n";
+ 
+ enum rb_indirect_shader {
+diff --git a/graphics/nvn/gfx/nvn/rb_leaf_entry.h b/graphics/nvn/gfx/nvn/rb_leaf_entry.h
+index 990ac70..c63cccb 100644
+--- a/graphics/nvn/gfx/nvn/rb_leaf_entry.h
++++ b/graphics/nvn/gfx/nvn/rb_leaf_entry.h
+@@ -19,29 +19,57 @@
+ #pragma once
+ #include <string.h>
+ 
+-// Sorted (strcmp) for rb_leaf_entry's binary search.
++// Sorted (strcmp) for rb_leaf_entry's binary search (79 state-object + 116 audited zero-call Builder setters/getters; excludes all LOG/ONCE_LOG/RB_REPLAY_GUARD/memset/memcpy/stack-arg entries).
+ static const char *const rb_leaf_entry_names[] = {
+     "nvnBlendStateGetAdvancedMode", "nvnBlendStateGetAdvancedNormalizedDst", "nvnBlendStateGetAdvancedOverlap", "nvnBlendStateGetAdvancedPremultipliedSrc",
+     "nvnBlendStateGetBlendEquation", "nvnBlendStateGetBlendFunc", "nvnBlendStateGetBlendTarget", "nvnBlendStateSetAdvancedNormalizedDst",
+     "nvnBlendStateSetAdvancedOverlap", "nvnBlendStateSetAdvancedPremultipliedSrc", "nvnBlendStateSetBlendEquation", "nvnBlendStateSetBlendFunc",
+-    "nvnBlendStateSetBlendTarget", "nvnBlendStateSetDefaults", "nvnChannelMaskStateGetChannelMask", "nvnChannelMaskStateSetChannelMask",
+-    "nvnChannelMaskStateSetDefaults", "nvnColorStateGetAlphaTest", "nvnColorStateGetBlendEnable", "nvnColorStateGetLogicOp", "nvnColorStateSetAlphaTest",
+-    "nvnColorStateSetBlendEnable", "nvnColorStateSetDefaults", "nvnColorStateSetLogicOp", "nvnDepthStencilStateGetDepthFunc", "nvnDepthStencilStateGetDepthTestEnable",
++    "nvnBlendStateSetBlendTarget", "nvnBlendStateSetDefaults", "nvnBufferBuilderGetDevice", "nvnBufferBuilderGetMemoryOffset",
++    "nvnBufferBuilderGetMemoryPool", "nvnBufferBuilderGetSize", "nvnBufferBuilderSetDevice", "nvnBufferBuilderSetStorage",
++    "nvnChannelMaskStateGetChannelMask", "nvnChannelMaskStateSetChannelMask", "nvnChannelMaskStateSetDefaults", "nvnColorStateGetAlphaTest",
++    "nvnColorStateGetBlendEnable", "nvnColorStateGetLogicOp", "nvnColorStateSetAlphaTest", "nvnColorStateSetBlendEnable",
++    "nvnColorStateSetDefaults", "nvnColorStateSetLogicOp", "nvnDepthStencilStateGetDepthFunc", "nvnDepthStencilStateGetDepthTestEnable",
+     "nvnDepthStencilStateGetDepthWriteEnable", "nvnDepthStencilStateGetStencilFunc", "nvnDepthStencilStateGetStencilOp", "nvnDepthStencilStateGetStencilTestEnable",
+     "nvnDepthStencilStateSetDefaults", "nvnDepthStencilStateSetDepthFunc", "nvnDepthStencilStateSetDepthTestEnable", "nvnDepthStencilStateSetDepthWriteEnable",
+-    "nvnDepthStencilStateSetStencilFunc", "nvnDepthStencilStateSetStencilOp", "nvnDepthStencilStateSetStencilTestEnable", "nvnMultisampleStateGetAlphaToCoverageDither",
+-    "nvnMultisampleStateGetAlphaToCoverageEnable", "nvnMultisampleStateGetCoverageModulationMode", "nvnMultisampleStateGetCoverageToColorEnable",
+-    "nvnMultisampleStateGetCoverageToColorOutput", "nvnMultisampleStateGetCoverageTruncationEnable", "nvnMultisampleStateGetMultisampleEnable",
+-    "nvnMultisampleStateGetRasterSamples", "nvnMultisampleStateGetSampleLocationsEnable", "nvnMultisampleStateGetSampleLocationsGrid",
+-    "nvnMultisampleStateGetSampleLocationsGridEnable", "nvnMultisampleStateGetSamples", "nvnMultisampleStateSetAlphaToCoverageDither",
+-    "nvnMultisampleStateSetAlphaToCoverageEnable", "nvnMultisampleStateSetCoverageModulationMode", "nvnMultisampleStateSetCoverageToColorEnable",
+-    "nvnMultisampleStateSetCoverageToColorOutput", "nvnMultisampleStateSetDefaults", "nvnMultisampleStateSetMultisampleEnable", "nvnMultisampleStateSetRasterSamples",
+-    "nvnMultisampleStateSetSampleLocations", "nvnMultisampleStateSetSampleLocationsEnable", "nvnMultisampleStateSetSampleLocationsGridEnable",
+-    "nvnMultisampleStateSetSamples", "nvnPolygonStateGetCullFace", "nvnPolygonStateGetFrontFace", "nvnPolygonStateGetPolygonMode",
+-    "nvnPolygonStateGetPolygonOffsetEnables", "nvnPolygonStateSetCullFace", "nvnPolygonStateSetDefaults", "nvnPolygonStateSetFrontFace", "nvnPolygonStateSetPolygonMode",
+-    "nvnPolygonStateSetPolygonOffsetEnables", "nvnVertexAttribStateGetFormat", "nvnVertexAttribStateGetStreamIndex", "nvnVertexAttribStateSetDefaults",
+-    "nvnVertexAttribStateSetStreamIndex", "nvnVertexStreamStateGetDivisor", "nvnVertexStreamStateGetStride", "nvnVertexStreamStateSetDefaults",
+-    "nvnVertexStreamStateSetDivisor", "nvnVertexStreamStateSetStride",
++    "nvnDepthStencilStateSetStencilFunc", "nvnDepthStencilStateSetStencilOp", "nvnDepthStencilStateSetStencilTestEnable", "nvnDeviceBuilderGetFlags",
++    "nvnDeviceBuilderGetReservedAddressRangesNVX", "nvnDeviceBuilderSetFlags", "nvnEventBuilderGetMemoryOffset", "nvnEventBuilderGetMemoryPool",
++    "nvnEventBuilderGetStorage", "nvnEventBuilderSetStorage", "nvnMemoryPoolBuilderGetDevice", "nvnMemoryPoolBuilderGetFlags",
++    "nvnMemoryPoolBuilderGetMemory", "nvnMemoryPoolBuilderGetNativeHandleNVX", "nvnMemoryPoolBuilderGetReservedAddressesNVX", "nvnMemoryPoolBuilderGetSize",
++    "nvnMemoryPoolBuilderSetBlockLinearAddressNVX", "nvnMemoryPoolBuilderSetDevice", "nvnMemoryPoolBuilderSetFlags", "nvnMemoryPoolBuilderSetNativeHandleNVX",
++    "nvnMemoryPoolBuilderSetPitchAddressNVX", "nvnMemoryPoolBuilderSetSpecialAddressNVX", "nvnMemoryPoolBuilderSetStorage", "nvnMultisampleStateGetAlphaToCoverageDither",
++    "nvnMultisampleStateGetAlphaToCoverageEnable", "nvnMultisampleStateGetCoverageModulationMode", "nvnMultisampleStateGetCoverageToColorEnable", "nvnMultisampleStateGetCoverageToColorOutput",
++    "nvnMultisampleStateGetCoverageTruncationEnable", "nvnMultisampleStateGetMultisampleEnable", "nvnMultisampleStateGetRasterSamples", "nvnMultisampleStateGetSampleLocationsEnable",
++    "nvnMultisampleStateGetSampleLocationsGrid", "nvnMultisampleStateGetSampleLocationsGridEnable", "nvnMultisampleStateGetSamples", "nvnMultisampleStateSetAlphaToCoverageDither",
++    "nvnMultisampleStateSetAlphaToCoverageEnable", "nvnMultisampleStateSetCoverageModulationMode", "nvnMultisampleStateSetCoverageToColorEnable", "nvnMultisampleStateSetCoverageToColorOutput",
++    "nvnMultisampleStateSetDefaults", "nvnMultisampleStateSetMultisampleEnable", "nvnMultisampleStateSetRasterSamples", "nvnMultisampleStateSetSampleLocations",
++    "nvnMultisampleStateSetSampleLocationsEnable", "nvnMultisampleStateSetSampleLocationsGridEnable", "nvnMultisampleStateSetSamples", "nvnPolygonStateGetCullFace",
++    "nvnPolygonStateGetFrontFace", "nvnPolygonStateGetPolygonMode", "nvnPolygonStateGetPolygonOffsetEnables", "nvnPolygonStateSetCullFace",
++    "nvnPolygonStateSetDefaults", "nvnPolygonStateSetFrontFace", "nvnPolygonStateSetPolygonMode", "nvnPolygonStateSetPolygonOffsetEnables",
++    "nvnQueueBuilderGetCommandFlushThreshold", "nvnQueueBuilderGetCommandMemorySize", "nvnQueueBuilderGetComputeMemorySize", "nvnQueueBuilderGetControlMemorySize",
++    "nvnQueueBuilderGetDevice", "nvnQueueBuilderGetFlags", "nvnQueueBuilderGetMemory", "nvnQueueBuilderGetMemorySize",
++    "nvnQueueBuilderGetPrimaryQueue", "nvnQueueBuilderGetQueueMemorySize", "nvnQueueBuilderGetQueuePriority", "nvnQueueBuilderGetRayTracingMemorySize",
++    "nvnQueueBuilderSetCommandFlushThreshold", "nvnQueueBuilderSetCommandMemorySize", "nvnQueueBuilderSetComputeMemorySize", "nvnQueueBuilderSetControlMemorySize",
++    "nvnQueueBuilderSetDevice", "nvnQueueBuilderSetFlags", "nvnQueueBuilderSetPrimaryQueue", "nvnQueueBuilderSetQueueMemory",
++    "nvnQueueBuilderSetQueuePriority", "nvnQueueBuilderSetRayTracingMemorySize", "nvnSamplerBuilderGetCompare", "nvnSamplerBuilderGetDevice",
++    "nvnSamplerBuilderGetLodBias", "nvnSamplerBuilderGetLodClamp", "nvnSamplerBuilderGetLodSnap", "nvnSamplerBuilderGetMaxAnisotropy",
++    "nvnSamplerBuilderGetMinMagFilter", "nvnSamplerBuilderGetReductionFilter", "nvnSamplerBuilderGetWrapMode", "nvnSamplerBuilderSetBorderColori",
++    "nvnSamplerBuilderSetBorderColorui", "nvnSamplerBuilderSetCompare", "nvnSamplerBuilderSetDevice", "nvnSamplerBuilderSetLodBias",
++    "nvnSamplerBuilderSetLodClamp", "nvnSamplerBuilderSetMaxAnisotropy", "nvnSamplerBuilderSetMinMagFilter", "nvnSamplerBuilderSetReductionFilter",
++    "nvnSamplerBuilderSetWrapMode", "nvnTextureBuilderGetDepth", "nvnTextureBuilderGetDepthStencilMode", "nvnTextureBuilderGetDevice",
++    "nvnTextureBuilderGetFlags", "nvnTextureBuilderGetFormat", "nvnTextureBuilderGetGLTextureName", "nvnTextureBuilderGetHeight",
++    "nvnTextureBuilderGetLevels", "nvnTextureBuilderGetMemoryOffset", "nvnTextureBuilderGetMemoryPool", "nvnTextureBuilderGetPackagedTextureData",
++    "nvnTextureBuilderGetSamples", "nvnTextureBuilderGetStorageClass", "nvnTextureBuilderGetStride", "nvnTextureBuilderGetSwizzle",
++    "nvnTextureBuilderGetTarget", "nvnTextureBuilderGetWidth", "nvnTextureBuilderSetDepth", "nvnTextureBuilderSetDepthStencilMode",
++    "nvnTextureBuilderSetDevice", "nvnTextureBuilderSetFlags", "nvnTextureBuilderSetFormat", "nvnTextureBuilderSetGLTextureName",
++    "nvnTextureBuilderSetHeight", "nvnTextureBuilderSetLevels", "nvnTextureBuilderSetPackagedTextureData", "nvnTextureBuilderSetSamples",
++    "nvnTextureBuilderSetSize1D", "nvnTextureBuilderSetSize2D", "nvnTextureBuilderSetSize3D", "nvnTextureBuilderSetStorage",
++    "nvnTextureBuilderSetStride", "nvnTextureBuilderSetTarget", "nvnTextureBuilderSetWidth", "nvnVertexAttribStateGetFormat",
++    "nvnVertexAttribStateGetStreamIndex", "nvnVertexAttribStateSetDefaults", "nvnVertexAttribStateSetStreamIndex", "nvnVertexStreamStateGetDivisor",
++    "nvnVertexStreamStateGetStride", "nvnVertexStreamStateSetDefaults", "nvnVertexStreamStateSetDivisor", "nvnVertexStreamStateSetStride",
++    "nvnWindowBuilderGetAcquireTimeout", "nvnWindowBuilderGetColorSpace", "nvnWindowBuilderGetDevice", "nvnWindowBuilderGetHdrContentMetadata",
++    "nvnWindowBuilderGetNativeWindow", "nvnWindowBuilderGetNumActiveTextures", "nvnWindowBuilderGetNumTextures", "nvnWindowBuilderGetPresentInterval",
++    "nvnWindowBuilderGetTexture", "nvnWindowBuilderSetAcquireTimeout", "nvnWindowBuilderSetColorSpace", "nvnWindowBuilderSetDevice",
++    "nvnWindowBuilderSetHdrContentMetadata", "nvnWindowBuilderSetNativeWindow", "nvnWindowBuilderSetPresentInterval",
+ };
+ enum { RB_LEAF_ENTRY_N = sizeof rb_leaf_entry_names / sizeof rb_leaf_entry_names[0] };
+ 
+@@ -49,10 +77,16 @@ enum { RB_LEAF_ENTRY_N = sizeof rb_leaf_entry_names / sizeof rb_leaf_entry_names
+ static inline int rb_leaf_entry_on(const char *env) { return !(env && !strcmp(env, "0")); }
+ // 1 = name is one of the entries above (name may be NULL)
+ static inline int rb_leaf_entry(const char *name) {
+-    if (!name) return 0;
++    if (!name || name[0] != 'n' || name[1] != 'v' || name[2] != 'n') return 0;
++    const char *s = name + 3;
++    const unsigned char c0 = (unsigned char)s[0];
++    if (c0 < 'B' || c0 > 'W') return 0;
+     int lo = 0, hi = RB_LEAF_ENTRY_N - 1;
+     while (lo <= hi) {
+-        int mid = lo + (hi - lo) / 2, c = strcmp(name, rb_leaf_entry_names[mid]);
++        int mid = lo + (hi - lo) / 2;
++        const char *e = rb_leaf_entry_names[mid] + 3;
++        int c = (int)c0 - (int)(unsigned char)e[0];
++        if (!c) c = strcmp(s + 1, e + 1);
+         if (!c) return 1;
+         if (c < 0) hi = mid - 1; else lo = mid + 1;
+     }
+diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_registration.inc
+index 5f89664..8f541a3 100644
+--- a/graphics/nvn/gfx/nvn/rb_registration.inc
++++ b/graphics/nvn/gfx/nvn/rb_registration.inc
+@@ -157,7 +157,7 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
+     uint8_t digest[8];
+     nvn2_key(payload,payload+nctl,digest);
+     char hex[17];
+-    for (int i=0;i<8;++i) snprintf(hex + 2*i,3,"%02x",digest[i]);
++    rb_reg_format_key(digest, hex);
+     NSString *key = @(hex);
+     NSString *identity = [key stringByAppendingFormat:@"/%d",depth];
+     const uint64_t settled_id = rb_reg_identity(digest,depth);
+diff --git a/graphics/nvn/gfx/nvn/rb_registration_plan.h b/graphics/nvn/gfx/nvn/rb_registration_plan.h
+index 79009c9..628723f 100644
+--- a/graphics/nvn/gfx/nvn/rb_registration_plan.h
++++ b/graphics/nvn/gfx/nvn/rb_registration_plan.h
+@@ -38,18 +38,26 @@ static inline unsigned rb_reg_slot(uint64_t identity) {
+ static inline int rb_reg_known_has(const rb_reg_known *set, uint64_t identity) {
+     const uint64_t *slots = set->slot;
+     const unsigned mask = RB_REG_KNOWN_SLOTS - 1;
+-    for (unsigned i = rb_reg_slot(identity), n = 0; n < RB_REG_KNOWN_SLOTS; i = (i + 1) & mask, ++n) {
++    unsigned i = rb_reg_slot(identity);
++    const uint64_t v0 = slots[i];
++    if (v0 == identity) return 1;
++    if (!v0) return 0;
++    for (unsigned n = 1; n < RB_REG_KNOWN_SLOTS; ++n) {
++        i = (i + 1u) & mask;
+         const uint64_t v = slots[i];
+-        if (__builtin_expect(v == identity, 1)) return 1;
++        if (v == identity) return 1;
+         if (!v) return 0;
+     }
+     return 0;
+ }
+ static inline int rb_reg_known_add(rb_reg_known *set, uint64_t identity) {
+     if (set->count >= RB_REG_KNOWN_SLOTS / 4 * 3) return 0;
+-    for (unsigned i = rb_reg_slot(identity);; i = (i + 1) & (RB_REG_KNOWN_SLOTS - 1)) {
+-        if (set->slot[i] == identity) return 1;
+-        if (!set->slot[i]) { set->slot[i] = identity; ++set->count; return 1; }
++    uint64_t *slots = set->slot;
++    const unsigned mask = RB_REG_KNOWN_SLOTS - 1;
++    for (unsigned i = rb_reg_slot(identity);; i = (i + 1u) & mask) {
++        const uint64_t v = slots[i];
++        if (v == identity) return 1;
++        if (!v) { slots[i] = identity; ++set->count; return 1; }
+     }
+ }
+ 
+@@ -57,15 +65,33 @@ static inline int rb_reg_known_add(rb_reg_known *set, uint64_t identity) {
+ // DM_MSL_FALLBACK names (reflection beside "<key>_b.metal"). Its identity has
+ // no depth mode: one translation serves both depth variants.
+ static inline int rb_reg_translation_name(const char *name, uint64_t *identity) {
+-    static const char suffix[] = "_b.json";
+-    if (!name || strlen(name) != 16 + sizeof suffix - 1 || strcmp(name + 16, suffix)) return 0;
++    static const uint8_t hex[256] = {
++        ['0']=1,['1']=2,['2']=3,['3']=4,['4']=5,['5']=6,['6']=7,['7']=8,['8']=9,['9']=10,
++        ['a']=11,['b']=12,['c']=13,['d']=14,['e']=15,['f']=16
++    };
++    if (!name) return 0;
++    const unsigned char *s = (const unsigned char *)name;
+     uint8_t key[8];
+-    for (int i = 0; i < 16; ++i) {
+-        char c = name[i];
+-        int v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+-        if (v < 0) return 0;
+-        if (i & 1) key[i / 2] |= (uint8_t)v; else key[i / 2] = (uint8_t)(v << 4);
++    for (int i = 0; i < 8; ++i) {
++        const unsigned hi = hex[s[2 * i]];
++        if (!hi) return 0;
++        const unsigned lo = hex[s[2 * i + 1]];
++        if (!lo) return 0;
++        key[i] = (uint8_t)((hi << 4) + lo - 0x11u);
+     }
++    if (s[16] != '_' || s[17] != 'b' || s[18] != '.' || s[19] != 'j' ||
++        s[20] != 's' || s[21] != 'o' || s[22] != 'n' || s[23] != '\0')
++        return 0;
+     *identity = rb_reg_identity(key, 0);
+     return 1;
+ }
++
++// Fast 16-char lowercase hex formatter for an 8-byte stage digest (avoids 8x snprintf in rb_registration.inc).
++static inline void rb_reg_format_key(const uint8_t key[8], char out[17]) {
++    static const char d[16] = "0123456789abcdef";
++    for (int i = 0; i < 8; ++i) {
++        out[2 * i] = d[key[i] >> 4];
++        out[2 * i + 1] = d[key[i] & 0xf];
++    }
++    out[16] = '\0';
++}
+diff --git a/graphics/nvn/gfx/nvn/rb_view_meta.h b/graphics/nvn/gfx/nvn/rb_view_meta.h
+index 5294e57..af84a48 100644
+--- a/graphics/nvn/gfx/nvn/rb_view_meta.h
++++ b/graphics/nvn/gfx/nvn/rb_view_meta.h
+@@ -39,3 +39,12 @@ static inline int rb_vmeta_forget(int on, const void *view, uint8_t *tt, uint32_
+ static inline void rb_vmeta_bump(_Atomic uint64_t *n, int k) {
+     if (k >= 0) atomic_store_explicit(&n[k], atomic_load_explicit(&n[k], memory_order_relaxed) + 1, memory_order_relaxed);
+ }
++static inline void rb_vmeta_add(_Atomic uint64_t *n, int k, uint64_t delta) {
++    if (k >= 0 && delta) atomic_store_explicit(&n[k], atomic_load_explicit(&n[k], memory_order_relaxed) + delta, memory_order_relaxed);
++}
++// Batched hit/miss flush for handle-array binding walks (TEXU/TEXD/TEXA under g_rmu): avoids per-element atomic RMWs.
++static inline void rb_vmeta_flush_pair(_Atomic uint64_t *n, int on, uint64_t hits, uint64_t misses) {
++    if (!on) return;
++    if (hits) atomic_store_explicit(&n[RB_VMETA_HIT], atomic_load_explicit(&n[RB_VMETA_HIT], memory_order_relaxed) + hits, memory_order_relaxed);
++    if (misses) atomic_store_explicit(&n[RB_VMETA_MISS], atomic_load_explicit(&n[RB_VMETA_MISS], memory_order_relaxed) + misses, memory_order_relaxed);
++}
+diff --git a/graphics/nvn/gfx/nvn/rb_view_scope.h b/graphics/nvn/gfx/nvn/rb_view_scope.h
+index f83b3c0..a158bfe 100644
+--- a/graphics/nvn/gfx/nvn/rb_view_scope.h
++++ b/graphics/nvn/gfx/nvn/rb_view_scope.h
+@@ -61,29 +61,54 @@ static inline int rb_vs_before(int moves, int data, unsigned kind) {
+ 
+ // Patch 0320's rule: RB_VS_KEEP = the view stands, else why it is resolved again (the counts of the 300-frame line)
+ enum { RB_VS_KEEP = 0, RB_VS_WHY_GLOBAL, RB_VS_WHY_OWN, RB_VS_WHY_WRITTEN, RB_VS_WHY_POOL, RB_VS_WHY_DEAD, RB_VS_WHY_OFFTHREAD, RB_VS_WHY_BC, RB_VS_WHY_UNVOUCHED, RB_VS_WHY_SPARSE, RB_VS_WHY_OTHER, RB_VS_WHY_N };
+-static inline int rb_vs_why(int moves, int data, unsigned kind) {
+-    if (kind & RB_VS_SPARSE) return RB_VS_WHY_SPARSE;
+-    if (moves == RB_VS_GLOBAL) return RB_VS_WHY_GLOBAL;
+-    if (moves == RB_VS_OWN) return RB_VS_WHY_OWN;
+-    if (data == RB_VS_DATA_NONE && moves != RB_VS_SCOPED) return RB_VS_KEEP;          // patch 0073, as before
+-    if (data == RB_VS_DATA_WRITTEN) return RB_VS_WHY_WRITTEN;                         // its pool was written: its pages decide
++static inline int rb_vs_why_bad_kind(unsigned kind) {
+     if (kind & (RB_VS_GONE | RB_VS_VIRTUAL)) return RB_VS_WHY_POOL;
+     if (!(kind & RB_VS_LIVE)) return RB_VS_WHY_DEAD;
+     if (!(kind & RB_VS_SUBMIT)) return RB_VS_WHY_OFFTHREAD;
+-    if ((kind & RB_VS_COMPRESSED) && !(kind & RB_VS_BC_QUIET)) return RB_VS_WHY_BC;
+-    if (data == RB_VS_DATA_UNVOUCHED) return RB_VS_WHY_UNVOUCHED;
+-    if (moves == RB_VS_SAME && data != RB_VS_DATA_RANGE) return RB_VS_WHY_OTHER;      // tables and bytes as recorded: the inline test's case, not this rule's
++    return RB_VS_WHY_BC;
++}
++static inline int rb_vs_why_tail(int moves, int data, unsigned kind) {
++    if (data == RB_VS_DATA_NONE && moves != RB_VS_SCOPED) return RB_VS_KEEP;          // patch 0073, as before
++    if (__builtin_expect(data == RB_VS_DATA_WRITTEN, 0)) return RB_VS_WHY_WRITTEN;    // its pool was written: its pages decide
++    if (__builtin_expect((kind & (RB_VS_GONE | RB_VS_VIRTUAL | RB_VS_LIVE | RB_VS_SUBMIT)) != (RB_VS_LIVE | RB_VS_SUBMIT), 0))
++        return rb_vs_why_bad_kind(kind);
++    if (__builtin_expect((kind & (RB_VS_COMPRESSED | RB_VS_BC_QUIET)) == RB_VS_COMPRESSED, 0)) return RB_VS_WHY_BC;
++    if (__builtin_expect(data == RB_VS_DATA_UNVOUCHED, 0)) return RB_VS_WHY_UNVOUCHED;
++    if (__builtin_expect(moves == RB_VS_SAME && data != RB_VS_DATA_RANGE, 0)) return RB_VS_WHY_OTHER;   // tables and bytes as recorded: the inline test's case, not this rule's
+     return RB_VS_KEEP;   // tables unmoved and the pool's count standing; additions or other serials' moves with the bytes vouched for (or a GPU texture's)
+ }
++static inline int rb_vs_why(int moves, int data, unsigned kind) {
++    if (__builtin_expect((kind & RB_VS_SPARSE) != 0u, 0)) return RB_VS_WHY_SPARSE;
++    if (__builtin_expect(moves == RB_VS_GLOBAL, 0)) return RB_VS_WHY_GLOBAL;
++    if (__builtin_expect(moves == RB_VS_OWN, 0)) return RB_VS_WHY_OWN;
++    return rb_vs_why_tail(moves, data, kind);
++}
+ 
+ // RewindBox (patch 0710): scoped BC-alias invalidation. Non-BC views are unaffected by bcal_note / alias_take_over /
+ //   tex_upgrade / tex_swap_storage when g_bcal_n > 0; BC views re-resolve whenever bcal_gen moved since their last stamp
+ //   OR when RB_VS_BC_QUIET does not hold (an active bcal_e record exists on their storage or g_bcal_cgen moved).
+ #define RB_VS_BC_GEN_SCOPED 1
+ static inline int rb_vs_why_bc(int moves, int data, unsigned kind, uint64_t bcal_gen, uint64_t seen_bcal_gen) {
+-    if (kind & RB_VS_SPARSE) return RB_VS_WHY_SPARSE;
+-    if (moves == RB_VS_GLOBAL) return RB_VS_WHY_GLOBAL;
+-    if (moves == RB_VS_OWN) return RB_VS_WHY_OWN;
+-    if ((kind & RB_VS_COMPRESSED) && bcal_gen != seen_bcal_gen) return RB_VS_WHY_BC;
+-    return rb_vs_why(moves, data, kind);
++    if (__builtin_expect((kind & RB_VS_SPARSE) != 0u, 0)) return RB_VS_WHY_SPARSE;
++    if (__builtin_expect(moves == RB_VS_GLOBAL, 0)) return RB_VS_WHY_GLOBAL;
++    if (__builtin_expect(moves == RB_VS_OWN, 0)) return RB_VS_WHY_OWN;
++    if (__builtin_expect((kind & RB_VS_COMPRESSED) != 0u && bcal_gen != seen_bcal_gen, 0)) return RB_VS_WHY_BC;
++    return rb_vs_why_tail(moves, data, kind);
++}
++
++// RewindBox: whether rb_vs_why / rb_vs_why_bc can depend on RB_VS_LIVE (g_tex_live lookup under g_smu)
++// or on nvn_dirty_range_writes before deciding RB_VS_KEEP. When 0, callers may skip the hash probe under
++// g_smu and defer nvn_dirty_range_writes until a slow-path fallthrough to tex_mtl.
++static inline int rb_vs_need_live(int moves, int pkg, int has_sa, int is_sparse) {
++    if (!has_sa || is_sparse) return 0;
++    if (moves == RB_VS_GLOBAL || moves == RB_VS_OWN) return 0;
++    if (!pkg && moves != RB_VS_SCOPED) return 0;
++    return 1;
++}
++static inline int rb_vs_need_range_for_keep(int moves, int pkg, int has_sa, int is_sparse,
++                                            uint64_t dirty, uint64_t seen_dirty,
++                                            uint64_t period, uint64_t seen_period) {
++    if (!pkg || !has_sa || is_sparse) return 0;
++    if (moves == RB_VS_GLOBAL || moves == RB_VS_OWN) return 0;
++    return dirty != seen_dirty && period != seen_period;
+ }
+diff --git a/runtime/src/rb_yield_hot_poll.h b/runtime/src/rb_yield_hot_poll.h
+index f253b62..9207cf4 100644
+--- a/runtime/src/rb_yield_hot_poll.h
++++ b/runtime/src/rb_yield_hot_poll.h
+@@ -16,20 +16,14 @@
+ static inline int rb_hot_poll_decide(int enabled, int hot, int is_secondary, int prio,
+                                      int same_sig, int same_lr_tight,
+                                      uint64_t run_ns, uint64_t cap_ns, uint64_t *sl_ns_out) {
+-    uint64_t cap = cap_ns ? cap_ns : 250000ull;
+-    if (cap > 250000ull) cap = 250000ull;
+-    const int sec_low = is_secondary && prio >= 44;
+-    if (sec_low && same_lr_tight) {
+-        if (same_sig && run_ns >= (hot ? 50000ull : 250000ull)) {
+-            if (sl_ns_out) *sl_ns_out = cap;
+-            return 1;
+-        }
+-        if (enabled && hot && run_ns >= 50000ull) {
++    const uint64_t cap = (cap_ns - 1ull < 250000ull) ? cap_ns : 250000ull;
++    if (is_secondary && prio >= 44 && same_lr_tight && run_ns >= 50000ull) {
++        if ((hot && (same_sig || enabled)) || (same_sig && run_ns >= 250000ull)) {
+             if (sl_ns_out) *sl_ns_out = cap;
+             return 1;
+         }
+     }
+-    uint64_t sl = run_ns / 8ull;
++    uint64_t sl = run_ns >> 3;
+     if (sl < 10000ull) sl = 10000ull;
+     if (sl > cap) sl = cap;
+     if (sl_ns_out) *sl_ns_out = sl;
+@@ -44,11 +38,11 @@ static inline int rb_hot_sleep_same_round(int enabled, int hot, int is_secondary
+                                           uint64_t prev_seq, uint64_t cur_seq,
+                                           uint64_t gap_ns, uint64_t spin_gap_ns) {
+     if (prev_lr != cur_lr || gap_ns > spin_gap_ns) return 0;
+-    if (prev_seq + 1 == cur_seq) return 1;
++    if (prev_seq + 1ull == cur_seq) return 1;
+     // When hot on a secondary low-priority worker, interleaved yields (same nblk, no blocking svc)
+     // do not reset the short-sleep polling round at the same call site.
+-    if (enabled && hot && is_secondary && prio >= 44 && prev_blk == cur_blk && cur_seq > prev_seq && (cur_seq - prev_seq) <= 16)
+-        return 1;
++    if (prev_blk == cur_blk && cur_seq > prev_seq && (cur_seq - prev_seq) <= 16ull)
++        return (enabled && hot && is_secondary && prio >= 44);
+     return 0;
+ }
+ 
+@@ -68,19 +62,17 @@ static inline int rb_hot_sleep_yield_round(int enabled, int hot, int is_secondar
+                                            uint64_t now_ns, uint64_t prev_sl_ret, uint64_t prev_y_ret,
+                                            uint64_t spin_gap_ns) {
+     if (!enabled || !hot || !is_secondary || prio < 44) return 0;
+-    if (!prev_lr || prev_lr != cur_lr || prev_blk != cur_blk) return 0;
++    if (!prev_lr || ((prev_lr ^ cur_lr) | (prev_blk ^ cur_blk))) return 0;
+     if (cur_seq <= prev_seq || !prev_sl_ret || now_ns < prev_sl_ret) return 0;
+-    uint64_t iv_svcs = cur_seq - prev_seq - 1ull;
+-    if (iv_svcs == 0ull) return (now_ns - prev_sl_ret) <= spin_gap_ns;
+-    if (cur_ny < prev_ny) return 0;
+-    uint64_t iv_yields = cur_ny - prev_ny;
+-    if (iv_yields != iv_svcs || iv_yields > 64ull) return 0;
+-    uint64_t last_ret = prev_y_ret > prev_sl_ret ? prev_y_ret : prev_sl_ret;
++    const uint64_t iv_svcs = cur_seq - prev_seq - 1ull;
++    const uint64_t wall = now_ns - prev_sl_ret;
++    if (!iv_svcs) return wall <= spin_gap_ns;
++    if (iv_svcs > 64ull || cur_ny < prev_ny || (cur_ny - prev_ny) != iv_svcs) return 0;
++    const uint64_t last_ret = prev_y_ret > prev_sl_ret ? prev_y_ret : prev_sl_ret;
+     if (now_ns < last_ret || (now_ns - last_ret) > spin_gap_ns) return 0;
+-    uint64_t wall = now_ns - prev_sl_ret;
+-    uint64_t y_sleep = cur_nysl >= prev_nysl ? (cur_nysl - prev_nysl) : 0ull;
+-    uint64_t active = wall > y_sleep ? (wall - y_sleep) : 0ull;
+-    return active <= (iv_yields + 2ull) * spin_gap_ns;
++    const uint64_t y_sleep = cur_nysl >= prev_nysl ? (cur_nysl - prev_nysl) : 0ull;
++    const uint64_t active = wall > y_sleep ? (wall - y_sleep) : 0ull;
++    return active <= (iv_svcs + 2ull) * spin_gap_ns;
+ }
+ 
+ // Route repeated tight short SleepThread(20..100 us) calls on hot secondary workers (run >= 250 us)
+@@ -89,10 +81,8 @@ static inline int rb_hot_sleep_poll_decide(int enabled, int hot, int is_secondar
+                                            uint64_t req_ns, uint64_t run_ns, uint64_t cap_ns,
+                                            uint64_t *budget_ns_out) {
+     if (!enabled || !hot || !is_secondary || prio < 44) return 0;
+-    if (req_ns < 20000ull || req_ns > 100000ull) return 0;
+-    if (run_ns < 250000ull) return 0;
+-    uint64_t cap = cap_ns ? cap_ns : 250000ull;
+-    if (cap > 250000ull) cap = 250000ull;
++    if ((req_ns - 20000ull) > 80000ull || run_ns < 250000ull) return 0;
++    const uint64_t cap = (cap_ns - 1ull < 250000ull) ? cap_ns : 250000ull;
+     if (cap <= req_ns) return 0;
+     if (budget_ns_out) *budget_ns_out = cap;
+     return 1;
+diff --git a/runtime/src/rb_yield_proof.h b/runtime/src/rb_yield_proof.h
+index 437f65c..45efe53 100644
+--- a/runtime/src/rb_yield_proof.h
++++ b/runtime/src/rb_yield_proof.h
+@@ -37,19 +37,23 @@ static inline void rb_yield_proof_round(rb_yield_proof *p, uint64_t site) {
+     else if (p->early) { if (p->left) p->left--; }
+     else if (p->reached) { if (p->seen < RB_YIELD_PROOF_NEED) p->seen++; if (p->seen >= RB_YIELD_PROOF_NEED) p->left = RB_YIELD_PROOF_ROUNDS; }
+     else if (p->past) { p->seen = 0; p->left = 0; }
++    else return;
+     p->early = 0; p->reached = 0; p->past = 0;
+ }
+ 
+ // A yield that continues a round: run = age of the round, start = configured start of the backoff (g_yb_ystart), hot = the flag of patch 0087.
+ // Returns the hot flag the decision uses for this yield; *held = 1 when a hot yield was given the cool rule. Records what the round did.
+ static inline int rb_yield_proof_gate(rb_yield_proof *p, uint64_t site, uint64_t run, uint64_t start, int hot, int *held) {
++    if (run < start) {
++        if (run < RB_YIELD_HOT_START) { *held = 0; return hot; }
++        if (p->site == site) {
++            if (hot && p->left) { *held = 0; p->early = 1; return hot; }
++            p->past = 1;
++        }
++        *held = (hot != 0);
++        return 0;
++    }
+     *held = 0;
+-    if (p->site == site) {
+-        if (run >= start) { p->reached = 1; return hot; }   // counts only for a round that did not take the hot start (rb_yield_proof_round looks at early first)
+-        if (run < RB_YIELD_HOT_START) return hot;
+-        if (hot && p->left) { p->early = 1; return hot; }
+-        p->past = 1;
+-    } else if (run >= start || run < RB_YIELD_HOT_START) return hot;   // another call site inside the round: no proof for it
+-    if (hot) *held = 1;
+-    return 0;
++    if (p->site == site) p->reached = 1;   // counts only for a round that did not take the hot start (rb_yield_proof_round looks at early first)
++    return hot;
+ }
+diff --git a/runtime/src/rb_zero_pages.h b/runtime/src/rb_zero_pages.h
+index 94d631e..ed50f54 100644
+--- a/runtime/src/rb_zero_pages.h
++++ b/runtime/src/rb_zero_pages.h
+@@ -30,20 +30,51 @@ typedef struct { uint64_t in_memory, absent, written, unknown, write_calls; } rb
+ //   write_zero(ctx, address, length): zeros written through the file behind the range without reading it, 0 = done; NULL = the switch off. Pages found in
+ //   memory are cleared in place (memset: no read); a run of absent pages goes to write_zero, and is cleared in place when it refuses.
+ static inline void rb_zero_run(uint8_t *a, size_t pages, size_t pg, const unsigned char *vec, int (*write_zero)(void *, uintptr_t, size_t), void *ctx, rb_zero_stats *st) {
++    if (!pages) return;
++    if (!vec) { st->unknown += pages; memset(a, 0, pages * pg); return; }
++    if (!write_zero) {
++        size_t in_mem = 0, i = 0;
++        for (; i + 8 <= pages; i += 8) {
++            uint64_t w;
++            memcpy(&w, vec + i, 8);
++            in_mem += (size_t)(((w & 0x0101010101010101ull) * 0x0101010101010101ull) >> 56);
++        }
++        for (; i < pages; i++) in_mem += (size_t)(vec[i] & 1u);
++        st->in_memory += in_mem;
++        st->absent += pages - in_mem;
++        memset(a, 0, pages * pg);
++        return;
++    }
+     for (size_t i = 0; i < pages;) {
+         size_t j = i + 1;
+-        if (!vec) {
+-            j = pages; st->unknown += j - i;
+-        } else if (vec[i] & 1) {
+-            while (j < pages && (vec[j] & 1)) j++;
++        if (vec[i] & 1) {
++            if (j < pages && (vec[j] & 1)) {
++                size_t k = i;
++                while (k + 8 <= pages) {
++                    uint64_t w;
++                    memcpy(&w, vec + k, 8);
++                    if ((w & 0x0101010101010101ull) != 0x0101010101010101ull) break;
++                    k += 8;
++                }
++                j = k > i + 2 ? k : i + 2;
++                while (j < pages && (vec[j] & 1)) j++;
++            }
+             st->in_memory += j - i;
+         } else {
+-            while (j < pages && !(vec[j] & 1)) j++;
+-            st->absent += j - i;
+-            if (write_zero) {
+-                st->write_calls++;
+-                if (!write_zero(ctx, (uintptr_t)(a + i * pg), (j - i) * pg)) { st->written += j - i; i = j; continue; }
++            if (j < pages && !(vec[j] & 1)) {
++                size_t k = i;
++                while (k + 8 <= pages) {
++                    uint64_t w;
++                    memcpy(&w, vec + k, 8);
++                    if (w & 0x0101010101010101ull) break;
++                    k += 8;
++                }
++                j = k > i + 2 ? k : i + 2;
++                while (j < pages && !(vec[j] & 1)) j++;
+             }
++            st->absent += j - i;
++            st->write_calls++;
++            if (!write_zero(ctx, (uintptr_t)(a + i * pg), (j - i) * pg)) { st->written += j - i; i = j; continue; }
+         }
+         memset(a + i * pg, 0, (j - i) * pg);
+         i = j;
+@@ -51,11 +82,11 @@ static inline void rb_zero_run(uint8_t *a, size_t pages, size_t pg, const unsign
+ }
+ // The runs of set bits of a 64-page word's mark mask, low to high: *first = the run's first bit, returns its length (0 = none left); the run is cleared in *mask
+ static inline unsigned rb_zero_next_run(uint64_t *mask, unsigned *first) {
+-    if (!*mask) return 0;
+-    const unsigned b0 = (unsigned)__builtin_ctzll(*mask);
+-    const uint64_t run = *mask >> b0;
+-    const unsigned n = ~run ? (unsigned)__builtin_ctzll(~run) : 64u - b0;
+-    *mask &= n >= 64 ? 0 : ~(((1ull << n) - 1) << b0);
++    const uint64_t m = *mask;
++    if (!m) return 0;
++    const unsigned b0 = (unsigned)__builtin_ctzll(m);
++    const uint64_t carry = m + (m & (0ull - m));
++    *mask = m & carry;
+     *first = b0;
+-    return n;
++    return (carry ? (unsigned)__builtin_ctzll(carry) : 64u) - b0;
+ }

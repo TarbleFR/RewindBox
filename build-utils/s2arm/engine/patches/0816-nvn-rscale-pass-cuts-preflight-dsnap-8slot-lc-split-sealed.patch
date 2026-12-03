@@ -1,0 +1,926 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 9625439..fc23c52 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -4769,9 +4769,10 @@ typedef struct { uint64_t frame, dpass, dup, dreup, dser; unsigned long nd; } rb
+ static rb_cctx_t cctx_capture(void);   // What is in this submission (formatted only on command-buffer error; defined before nvn_be_exec)
+ static void cctx_format(const rb_cctx_t *c, char *b, size_t bn);
+ static void lc_land(void); static int g_nlc;   // lazy clears waiting (lc_push; fb_prepare lands them before a feedback read)
++static int rs_lc_has_scene(void);
+ static int g_rb_lc_draw_open;
+ static int rb_lc_fuse_or_defer_active(void);
+-static _Atomic int g_rb_lc_defer_option;
++static _Atomic int g_rb_lc_defer_option, g_rb_lc_split_option;
+ static _Atomic uint64_t g_rb_lc_deferred, g_rb_lc_inpass_land;
+ static _Atomic int g_seg_inflight;   // main command buffers committed and not reported back yet (sub_cut)
+ // 诊断开关 DM_TEST_GPU_HANG=<帧号>（只为验证 GPU 安全停，玩家包不设）：到这一帧往旧队列交一个死循环计算核，人为造出本进程的 GPU 挂死；
+@@ -26929,7 +26930,7 @@ static struct {
+     struct { __unsafe_unretained id<MTLTexture> src; __strong id<MTLTexture> use; } v[RB_DSNAP_SLOTS][2];
+     unsigned v_next[RB_DSNAP_SLOTS];
+     uint64_t tick;
+-    int after_d, after_s;
++    int after_d, after_s, after_virt, after_normal;
+     uint64_t after_ser, after_lo, after_size;
+ } g_dsnap;
+ static uint64_t g_rb_dsnap_pool_hits, g_rb_dsnap_pool_forget;
+@@ -26962,7 +26963,10 @@ static int rb_dsnap_scoped_on(void) { return !rb_dsnap_strict() && rb_pacing_set
+ //   (a lower bound: slots gone stale in between are not seen). S2A_RB_DSNAP_WIDE=0: copies placed among two slots, as before
+ static _Atomic int g_rb_dsnap_wide_option;
+ static uint64_t g_rb_dsnap_kept_slots;
+-static int rb_dsnap_slots_active(void) { return (!rb_dsnap_strict() && rb_pacing_setting(&g_rb_dsnap_wide_option, "S2A_RB_DSNAP_WIDE")) ? RB_DSNAP_SLOTS : 2; }   // two with the old rule
++static int rb_dsnap_slots_active(void) {
++    if (rb_dsnap_strict() || !rb_pacing_setting(&g_rb_dsnap_wide_option, "S2A_RB_DSNAP_WIDE")) return 2;
++    return rb_uma_soft_now() ? 4 : RB_DSNAP_SLOTS;
++}   // two with the old rule; 4 under UMA soft pressure; 8 otherwise
+ static void rb_dsnap_counts(uint64_t ser, uint64_t *gen, uint64_t *add, uint64_t *loc, uint64_t *bucket) {
+     pthread_mutex_lock(&g_smu);
+     *gen = atomic_load_explicit(&g_ser_gen, memory_order_relaxed); *add = atomic_load_explicit(&g_rb_ser_add, memory_order_relaxed);
+@@ -26970,9 +26974,11 @@ static void rb_dsnap_counts(uint64_t ser, uint64_t *gen, uint64_t *add, uint64_t
+     pthread_mutex_unlock(&g_smu);
+ }
+ _Static_assert(RB_DSW_SUBMIT == 3, "nvn_be_sub_begin passes 3");
++_Static_assert(RB_DSNAP_SLOTS <= 16, "dsnap_bits packs 2 bits per slot into unsigned");
+ static _Atomic int g_rb_dsnap_why_option;
+ static uint8_t g_dsnap_why[RB_DSNAP_SLOTS];   // submit thread, with g_dsnap
+-static struct { uint64_t ser; uintptr_t base; uint32_t tl, ts, nl; uint8_t why; } g_dsnap_gone[8]; static unsigned g_dsnap_gone_next;
++enum { RB_DSNAP_GONE_N = 16 };
++static struct { uint64_t ser; uintptr_t base; uint32_t tl, ts, nl; uint8_t why; } g_dsnap_gone[RB_DSNAP_GONE_N]; static unsigned g_dsnap_gone_next;
+ static uint64_t g_rb_dsw[RB_DSW_N];
+ // RewindBox (patch 0662): a compute dispatch makes stale only the depth copies it may write (rb_dsnap_rule.h rb_dsnap_cache_stale_dispatch; the writes are listed by
+ //   rb_dsnap_dispatch_writes, from dispatch()). pending: set by OP_DISPATCH, taken by the dispatch once its shader is known; a dispatch that returns before that
+@@ -26987,7 +26993,7 @@ static int rb_dsnap_dispatch_on(void) { return rb_pacing_setting(&g_rb_dsnap_dis
+ //   skipping stale on conditionally-dropped OP_CLEAR_DS (g_rc_skip), and validated same-texture reuse across serials.
+ static _Atomic int g_rb_dsnap_disp_rw_option, g_rb_dsnap_clear_skip_option, g_rb_dsnap_same_tex_option;
+ static uint64_t g_rb_dsnap_disp_ro_gmem, g_rb_dsnap_disp_tensor, g_rb_dsnap_clear_skipped, g_rb_dsnap_same_tex_hits;
+-static int rb_dsnap_dispatch_rw_on(void) { return !rb_dsnap_strict() && rb_opt_in_setting(&g_rb_dsnap_disp_rw_option, "S2A_RB_DSNAP_DISPATCH_RW"); }
++static int rb_dsnap_dispatch_rw_on(void) { return !rb_dsnap_strict() && rb_pacing_setting(&g_rb_dsnap_disp_rw_option, "S2A_RB_DSNAP_DISPATCH_RW"); }
+ static int rb_dsnap_clear_skip_on(void) { return !rb_dsnap_strict() && rb_pacing_setting(&g_rb_dsnap_clear_skip_option, "S2A_RB_DSNAP_CLEAR_SKIP"); }
+ // RewindBox (patch 0670): a depth copy lands the lazy clears and the depth / stencil clear waiting for the pass about to open, not that pass's colour clears
+ //   (rb_dsnap_rule.h rb_dsnap_copy_lands_clears, where the device figures are). kept: copies encoded with such colour clears left waiting (submit thread; read by
+@@ -27098,7 +27104,7 @@ static void rb_dsnap_stale_base(const void *tex) {   // a texture rewritten by n
+ static void dsnap_gone_note(const rb_dsnap_slot *s, unsigned why) {   // a key leaving the cache
+     if (!s->ser) return;
+     { const long i = s - g_dsnap.m; if (!s->depth_valid && !s->stencil_valid && i >= 0 && i < RB_DSNAP_SLOTS && g_dsnap_why[i]) why = g_dsnap_why[i]; }   // stale already: the reason it went stale
+-    unsigned k = g_dsnap_gone_next++ % 8;
++    unsigned k = g_dsnap_gone_next++ % RB_DSNAP_GONE_N;
+     g_dsnap_gone[k].ser = s->ser; g_dsnap_gone[k].base = s->base; g_dsnap_gone[k].tl = s->tl; g_dsnap_gone[k].ts = s->ts; g_dsnap_gone[k].nl = s->nl; g_dsnap_gone[k].why = (uint8_t)why;
+ }
+ static unsigned dsnap_miss_why(uint64_t ser, uintptr_t base, uint32_t tl, uint32_t ts, uint32_t nl, int want_st, uint64_t cur_ser_mut) {
+@@ -27107,7 +27113,7 @@ static unsigned dsnap_miss_why(uint64_t ser, uintptr_t base, uint32_t tl, uint32
+         if (!(want_st ? m->stencil_valid : m->depth_valid)) return g_dsnap_why[i] ? g_dsnap_why[i] : RB_DSW_OTHER;
+         return m->ser_mut != cur_ser_mut ? RB_DSW_MOVES : RB_DSW_STORAGE;   // valid and current: its storage left the pool
+     }
+-    for (unsigned k = 0; k < 8; k++) { const unsigned j = (g_dsnap_gone_next - 1 - k) % 8;
++    for (unsigned k = 0; k < RB_DSNAP_GONE_N; k++) { const unsigned j = (g_dsnap_gone_next - 1 - k) % RB_DSNAP_GONE_N;
+         if (g_dsnap_gone[j].ser == ser && g_dsnap_gone[j].base == base && g_dsnap_gone[j].tl == tl && g_dsnap_gone[j].ts == ts && g_dsnap_gone[j].nl == nl) return g_dsnap_gone[j].why; }
+     return RB_DSW_COLD;
+ }
+@@ -27150,17 +27156,34 @@ static inline uint64_t rb_dsnap_ser_mut(void) {
+     return atomic_load_explicit(&g_ser_gen, memory_order_relaxed) -
+            atomic_load_explicit(&g_rb_ser_add, memory_order_relaxed);
+ }
++__attribute__((weak)) int nvn_vpool_nonphys_mapped(void) { return 1; }
++static _Atomic int g_rb_dsnap_virt_safe_opt, g_rb_dsnap_cobound_option;
++static inline int rb_dsnap_virt_safe_on(void) {
++    return !rb_dsnap_strict() && rb_pacing_setting(&g_rb_dsnap_virt_safe_opt, "S2A_RB_DSNAP_VIRT_SAFE");
++}
++static inline int rb_dsnap_cobound_on(void) {
++    return !rb_dsnap_strict() && rb_pacing_setting(&g_rb_dsnap_cobound_option, "S2A_RB_DSNAP_COBOUND");
++}
+ static void dsnap_flush_after(void) {
+     if (g_dsnap.after_d || g_dsnap.after_s) {
+         const unsigned before = dsnap_bits();   // RewindBox (patch 0654)
+-        rb_dsnap_cache_stale_tex(g_dsnap.m, g_dsnap.after_ser, g_dsnap.after_lo, g_dsnap.after_size,
+-                                 g_dsnap.after_d, g_dsnap.after_s);
++        const int virt_safe = rb_dsnap_virt_safe_on();
++        if (g_dsnap.after_virt && g_dsnap.after_ser && virt_safe) {
++            rb_dsnap_cache_stale_virt_tex(g_dsnap.m, g_dsnap.after_ser, !nvn_vpool_nonphys_mapped(),
++                                          g_dsnap.after_d, g_dsnap.after_s);
++        } else if (g_dsnap.after_normal && g_dsnap.after_ser && virt_safe) {
++            rb_dsnap_cache_stale_tex_ex(g_dsnap.m, g_dsnap.after_ser, g_dsnap.after_lo, g_dsnap.after_size,
++                                        1, !nvn_vpool_nonphys_mapped(), g_dsnap.after_d, g_dsnap.after_s);
++        } else {
++            rb_dsnap_cache_stale_tex(g_dsnap.m, g_dsnap.after_ser, g_dsnap.after_lo, g_dsnap.after_size,
++                                     g_dsnap.after_d, g_dsnap.after_s);
++        }
+         dsnap_note(before, RB_DSW_DRAW);
+-        g_dsnap.after_d = 0; g_dsnap.after_s = 0;
++        g_dsnap.after_d = 0; g_dsnap.after_s = 0; g_dsnap.after_virt = 0; g_dsnap.after_normal = 0;
+     }
+ }
+ static void dsnap_stale_why(unsigned why) {   // RewindBox (patch 0654): every slot, for why
+-    g_dsnap.after_d = 0; g_dsnap.after_s = 0;
++    g_dsnap.after_d = 0; g_dsnap.after_s = 0; g_dsnap.after_virt = 0; g_dsnap.after_normal = 0;
+     const unsigned before = dsnap_bits();
+     rb_dsnap_cache_stale_all(g_dsnap.m);
+     dsnap_note(before, why);
+@@ -27172,19 +27195,22 @@ static void dsnap_stale_range(uint64_t dst, uint64_t size) {
+     rb_dsnap_cache_stale_range(g_dsnap.m, dst, size);
+     dsnap_note(before, RB_DSW_COPY);
+ }
+-__attribute__((weak)) int nvn_vpool_nonphys_mapped(void) { return 1; }
+-static _Atomic int g_rb_dsnap_virt_safe_opt;
+ static void dsnap_stale_tex_planes_why(const tex_t *t, int depth_wrote, int stencil_wrote, unsigned why) {
+     dsnap_flush_after();
+     const unsigned before = dsnap_bits();   // RewindBox (patch 0654)
+     const int t_virt = t && t->pool && (nvn_sparse_pool(t->pool) || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL));
+-    if (t_virt && t && t->serial && !rb_dsnap_strict() &&
+-        rb_pacing_setting(&g_rb_dsnap_virt_safe_opt, "S2A_RB_DSNAP_VIRT_SAFE")) {
++    const int t_phys = t && t->pool && (t->pool->flags & NVN_MEMORY_POOL_FLAGS_PHYSICAL) != 0;
++    const int t_normal = t && t->serial && t->pool && !t_virt && !t_phys && t->mem && t->L.size;
++    const int virt_safe = rb_dsnap_virt_safe_on();
++    if (t_virt && t && t->serial && virt_safe) {
+         rb_dsnap_cache_stale_virt_tex(g_dsnap.m, t->serial, !nvn_vpool_nonphys_mapped(),
+                                       depth_wrote, stencil_wrote);
++    } else if (t_normal && virt_safe) {
++        rb_dsnap_cache_stale_tex_ex(g_dsnap.m, t->serial, (uint64_t)(uintptr_t)t->mem, t->L.size,
++                                    1, !nvn_vpool_nonphys_mapped(), depth_wrote, stencil_wrote);
+     } else {
+         rb_dsnap_cache_stale_tex(g_dsnap.m, t ? t->serial : 0,
+-                                 (!t_virt && t && t->mem) ? (uint64_t)(uintptr_t)t->mem : 0,
++                                 (!t_virt && !t_phys && t && t->mem) ? (uint64_t)(uintptr_t)t->mem : 0,
+                                  t ? t->L.size : 0, depth_wrote, stencil_wrote);
+     }
+     dsnap_note(before, why);
+@@ -27212,15 +27238,33 @@ static void dsnap_stale_set_rt(const p_set_rt *r) {
+     if (rb_dsnap_strict()) { dsnap_stale_why(RB_DSW_SET_RT); return; }
+     // Keep unchanged depth snapshots alive across color-only passes and alternating depth
+     // attachments; only invalidate slots whose memory range aliases a newly bound color RT.
++    // A non-linear, non-physical color RT co-bound alongside r->depth cannot overwrite r->depth
++    // (S2A_RB_DSNAP_COBOUND=0 restores legacy invalidation).
++    const int cobound_on = rb_dsnap_cobound_on();
++    const int virt_disjoint = rb_dsnap_virt_safe_on() ? !nvn_vpool_nonphys_mapped() : 0;
++    const uint64_t bound_depth_ser = r->depth ? r->depth->serial : 0;
++    const unsigned before = dsnap_bits();
+     for (int k = 0; k < r->n && k < 8; k++) {
+-        if (r->color[k]) dsnap_stale_tex_planes_why(r->color[k], 1, 1, RB_DSW_SET_RT);
+-    }
++        const tex_t *c = r->color[k];
++        if (!c) continue;
++        const int c_virt = c->pool && (nvn_sparse_pool(c->pool) || (c->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL));
++        const int c_phys = c->pool && (c->pool->flags & NVN_MEMORY_POOL_FLAGS_PHYSICAL) != 0;
++        const int c_normal = c->serial && c->pool && !c_virt && !c_phys && c->mem && c->L.size;
++        const int c_unsafe_cobound = c_phys || (c->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET |
++                                                              NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE)) != 0;
++        rb_dsnap_cache_stale_set_rt_color(g_dsnap.m, cobound_on, c->serial,
++                                          c_normal ? (uint64_t)(uintptr_t)c->mem : 0,
++                                          c_normal ? c->L.size : 0,
++                                          c_virt, c_normal, c_unsafe_cobound,
++                                          bound_depth_ser, virt_disjoint);
++    }
++    dsnap_note(before, RB_DSW_SET_RT);
+ }
+ // RewindBox (patch 0057): the storage is one of a few kept by shape, the least recently used one giving way to a new shape. It was one texture, made again whenever the shape
+ //   asked differed from the last one's, and Mario Kart World samples three depth attachments of its own passes in a frame (1248x700, 624x350 and 312x175 on IPA 762, a dozen
+ //   times): the engine log of 16 November counts 800 to 900 textures made here in every 300 frames of a race (1.8 GB), at a resolution that did not change. Which texture
+ //   holds the valid copy is g_dsnap's business as before (one copy at a time; the same shape gave the same texture already). S2A_RB_SNAP_POOL=0 keeps one
+-enum { DSNAP_POOL = 6 };
++enum { DSNAP_POOL = 8 };
+ static uint64_t g_dsnap_made, g_dsnap_reused;
+ static uint64_t g_rb_depth_direct;
+ static id<MTLTexture> dsnap_storage(MTLPixelFormat pf, NSUInteger bw, NSUInteger bh, NSUInteger tl, NSUInteger nl) {
+@@ -27313,6 +27357,7 @@ static void rb_reuse_session_reset(void) {
+     atomic_store(&g_rb_dsnap_disp_option, 0); g_rb_dsnap_disp_pending = 0;   // RewindBox (patch 0662)
+     atomic_store(&g_rb_dsnap_settle_option, 0);   // RewindBox (patch 0670)
+     atomic_store(&g_rb_dsnap_disp_rw_option, 0); atomic_store(&g_rb_dsnap_clear_skip_option, 0); atomic_store(&g_rb_dsnap_same_tex_option, 0);
++    atomic_store(&g_rb_dsnap_virt_safe_opt, 0); atomic_store(&g_rb_dsnap_cobound_option, 0);
+     atomic_store(&g_rb_dsnap_wait_option, 0);   // RewindBox (patch 0690)
+     atomic_store(&g_rb_snap_why_option, 0);   // RewindBox (patch 0691)
+     rb_fit_snap_reset();   // RewindBox (patch 0424)
+@@ -27342,23 +27387,36 @@ static int rb_dsnap_keep_submit_on(void) {   // RewindBox (patch 0655): the cond
+ static int rb_dsnap_same_tex_on(void) {
+     return rb_dsnap_keep_submit_on() && rb_opt_in_setting(&g_rb_dsnap_same_tex_option, "S2A_RB_DSNAP_SAME_TEX");
+ }
++static void rb_dsnap_stale_draw_depth(const tex_t *d, int depth_wrote, int stencil_wrote) {
++    if (!d || (!depth_wrote && !stencil_wrote)) return;
++    const uint64_t dser = d->serial;
++    const int d_virt = d->pool && (nvn_sparse_pool(d->pool) || (d->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL));
++    const int d_phys = d->pool && (d->pool->flags & NVN_MEMORY_POOL_FLAGS_PHYSICAL) != 0;
++    const int d_normal = dser && d->pool && !d_virt && !d_phys && d->mem && d->L.size;
++    const uint64_t dlo = (!d_virt && !d_phys && d->mem) ? (uint64_t)(uintptr_t)d->mem : 0;
++    const uint64_t dsz = d->L.size;
++    const int virt_safe = rb_dsnap_virt_safe_on();
++    if (d_virt && dser && virt_safe)
++        rb_dsnap_cache_stale_virt_tex(g_dsnap.m, dser, !nvn_vpool_nonphys_mapped(), depth_wrote, stencil_wrote);
++    else if (d_normal && virt_safe)
++        rb_dsnap_cache_stale_tex_ex(g_dsnap.m, dser, dlo, dsz, 1, !nvn_vpool_nonphys_mapped(), depth_wrote, stencil_wrote);
++    else
++        rb_dsnap_cache_stale_tex(g_dsnap.m, dser, dlo, dsz, depth_wrote, stencil_wrote);
++    g_dsnap.after_d = depth_wrote; g_dsnap.after_s = stencil_wrote;
++    g_dsnap.after_virt = d_virt; g_dsnap.after_normal = d_normal;
++    g_dsnap.after_ser = dser; g_dsnap.after_lo = dlo; g_dsnap.after_size = dsz;
++}
+ static void rb_dsnap_tess_writes(void) {
+     if (!rb_pacing_setting(&g_rb_tess_dsnap, "S2A_RB_TESS_DSNAP_STALE")) return;
+     dsnap_flush_after();
+     if (!R.rt.depth) return;
+     const int strict = rb_dsnap_strict();
+     const rb_dsnap_draw dd = {S.ds.dt, S.ds.dw, S.ds.st, S.st_wmask[0], S.st_wmask[1], {S.ds.fail_f, S.ds.zfail_f, S.ds.zpass_f, S.ds.fail_b, S.ds.zfail_b, S.ds.zpass_b}};
+-    const uint64_t dser = R.rt.depth->serial;
+-    const uint64_t dlo = R.rt.depth->mem ? (uint64_t)(uintptr_t)R.rt.depth->mem : 0;
+-    const uint64_t dsz = R.rt.depth->L.size;
+     const unsigned before = dsnap_bits();   // RewindBox (patch 0654)
+-    if (rb_dsnap_stales(&dd, strict, 0)) {
+-        rb_dsnap_cache_stale_tex(g_dsnap.m, dser, dlo, dsz, 1, 1);
+-        g_dsnap.after_d = 1; g_dsnap.after_s = 1; g_dsnap.after_ser = dser; g_dsnap.after_lo = dlo; g_dsnap.after_size = dsz;
+-    } else if (rb_dsnap_stencil_writes(&dd, strict)) {
+-        rb_dsnap_cache_stale_tex(g_dsnap.m, dser, dlo, dsz, 0, 1);
+-        g_dsnap.after_d = 0; g_dsnap.after_s = 1; g_dsnap.after_ser = dser; g_dsnap.after_lo = dlo; g_dsnap.after_size = dsz;
+-    }
++    if (rb_dsnap_stales(&dd, strict, 0))
++        rb_dsnap_stale_draw_depth(R.rt.depth, 1, 1);
++    else if (rb_dsnap_stencil_writes(&dd, strict))
++        rb_dsnap_stale_draw_depth(R.rt.depth, 0, 1);
+     dsnap_note(before, RB_DSW_DRAW);
+ }
+ // RewindBox (patch 0690): OP_WAIT_SYNC (submit thread, as every g_dsnap change). A wait the rule lets pass applies the draw before's "after" mark now, as the next
+@@ -27442,17 +27500,11 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+         const int strict = rb_dsnap_strict();
+         const rb_dsnap_draw dd = {S.ds.dt, S.ds.dw, S.ds.st, S.st_wmask[0], S.st_wmask[1], {S.ds.fail_f, S.ds.zfail_f, S.ds.zpass_f, S.ds.fail_b, S.ds.zfail_b, S.ds.zpass_b}};
+         if (R.rt.depth) {
+-            const uint64_t dser = R.rt.depth->serial;
+-            const uint64_t dlo = R.rt.depth->mem ? (uint64_t)(uintptr_t)R.rt.depth->mem : 0;
+-            const uint64_t dsz = R.rt.depth->L.size;
+             const unsigned rb_before = dsnap_bits();   // RewindBox (patch 0654)
+-            if (rb_dsnap_stales(&dd, strict, 0)) {
+-                rb_dsnap_cache_stale_tex(g_dsnap.m, dser, dlo, dsz, 1, 1);
+-                g_dsnap.after_d = 1; g_dsnap.after_s = 1; g_dsnap.after_ser = dser; g_dsnap.after_lo = dlo; g_dsnap.after_size = dsz;
+-            } else if (rb_dsnap_stencil_writes(&dd, strict)) {
+-                rb_dsnap_cache_stale_tex(g_dsnap.m, dser, dlo, dsz, 0, 1);
+-                g_dsnap.after_d = 0; g_dsnap.after_s = 1; g_dsnap.after_ser = dser; g_dsnap.after_lo = dlo; g_dsnap.after_size = dsz;
+-            }
++            if (rb_dsnap_stales(&dd, strict, 0))
++                rb_dsnap_stale_draw_depth(R.rt.depth, 1, 1);
++            else if (rb_dsnap_stencil_writes(&dd, strict))
++                rb_dsnap_stale_draw_depth(R.rt.depth, 0, 1);
+             dsnap_note(rb_before, RB_DSW_DRAW);
+         } }
+     if (!g_enc) memset(g_fb_dirty, 0, sizeof g_fb_dirty);   // no pass open: the last one ended and its writes are in memory (g_fb_dirty is only reset when a pass opens; a stale 1 sent the first self-sampling draw of the next pass to ④)
+@@ -27687,13 +27739,14 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+                 (g_dsnap.m[dst_slot].ser != ser || g_dsnap.m[dst_slot].base != (uintptr_t)(__bridge const void *)base || g_dsnap.m[dst_slot].tl != (uint32_t)tl ||
+                  g_dsnap.m[dst_slot].ts != (uint32_t)ts || g_dsnap.m[dst_slot].nl != (uint32_t)nl))
+                 dsnap_gone_note(&g_dsnap.m[dst_slot], RB_DSW_EVICTED);   // RewindBox (patch 0654): another key pushed this one out
+-            const int d_virt = !R.rt.depth || !R.rt.depth->pool || nvn_sparse_pool(R.rt.depth->pool) || (R.rt.depth->pool->flags & (NVN_MEMORY_POOL_FLAGS_VIRTUAL | NVN_MEMORY_POOL_FLAGS_PHYSICAL));
++            const int d_is_virt = R.rt.depth && R.rt.depth->pool && (nvn_sparse_pool(R.rt.depth->pool) || (R.rt.depth->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL));
++            const int d_virt = !R.rt.depth || !R.rt.depth->pool || d_is_virt || (R.rt.depth->pool->flags & NVN_MEMORY_POOL_FLAGS_PHYSICAL);
+             const uint64_t dlo = !d_virt && R.rt.depth->mem && R.rt.depth->L.size ? (uint64_t)(uintptr_t)R.rt.depth->mem : 0;
+             const uint64_t dhi = dlo ? dlo + R.rt.depth->L.size : 0;
+             g_dsnap.snap[dst_slot] = snap;
+-            rb_dsnap_cache_publish(g_dsnap.m, dst_slot, ser, dlo, dhi,
+-                                   (uintptr_t)(__bridge const void *)base, (uintptr_t)(__bridge const void *)snap,
+-                                   (uint32_t)tl, (uint32_t)ts, (uint32_t)nl, rb_pub_scoped ? rb_pub_gen - rb_pub_add : rb_dsnap_ser_mut(), ++g_dsnap.tick);   // RewindBox (patch 0656)
++            rb_dsnap_cache_publish_ex(g_dsnap.m, dst_slot, ser, dlo, dhi, d_is_virt,
++                                      (uintptr_t)(__bridge const void *)base, (uintptr_t)(__bridge const void *)snap,
++                                      (uint32_t)tl, (uint32_t)ts, (uint32_t)nl, rb_pub_scoped ? rb_pub_gen - rb_pub_add : rb_dsnap_ser_mut(), ++g_dsnap.tick);   // RewindBox (patch 0656)
+             g_dsnap_oob[dst_slot] = rb_dsw_oob_at; g_dsnap_sub[dst_slot] = g_dsnap_seen[dst_slot] = g_sub_serial;   // RewindBox (patch 0655): taken before the copy was encoded
+             if (g_dsnap_base[dst_slot] != base) { if (g_dsnap_base[dst_slot]) defer_obj_unref(g_dsnap_base[dst_slot]); g_dsnap_base[dst_slot] = rb_dsnap_keep_submit_on() ? base : nil; }
+             g_dsnap_gen[dst_slot] = rb_pub_gen; g_dsnap_add[dst_slot] = rb_pub_add; g_dsnap_loc[dst_slot] = rb_pub_loc;   // RewindBox (patch 0656): 0 without the rule (never revalidated)
+@@ -28494,6 +28547,18 @@ static void noload_witness(int i, int wwhy, int prec) {   // see g_nlw
+ typedef struct { p_set_rt rt; uint8_t clear_c[8]; MTLClearColor cc[8]; uint8_t clear_d, clear_s; double cd; uint32_t cs; } lc_group;
+ enum { LC_MAX = 8 };
+ static lc_group g_lc[LC_MAX]; static int g_nlc;
++static int rs_lc_has_scene(void) {
++    for (int gi = 0; gi < g_nlc; ++gi) {
++        const lc_group *g = &g_lc[gi];
++        int any = g->clear_d || g->clear_s;
++        for (int i = 0; !any && i < 8; ++i) any = g->clear_c[i] != 0;
++        if (!any) continue;
++        if (g->rt.depth && g->rt.depth->d.width == 960 && g->rt.depth->d.height == 540) return 1;
++        for (int i = 0; i < g->rt.n && i < 8; ++i)
++            if (g->rt.color[i] && g->rt.color[i]->d.width == 960 && g->rt.color[i]->d.height == 540) return 1;
++    }
++    return 0;
++}
+ static uint64_t g_lc_taken, g_lc_landed;   // clears a later pass took as its load action / clear-only passes still opened for them (the residency set line)
+ void nvn_be_lc_stats(uint64_t *taken, uint64_t *landed) { *taken = g_lc_taken; *landed = g_lc_landed; }
+ void nvn_be_rt_cont_stats(uint64_t v[6]) { v[0] = g_rb_cont_n; v[1] = g_rb_cont_refused; v[2] = g_rb_cont_split_read; v[3] = g_rb_cont_split_unknown; v[4] = g_rb_cont_split_tex; v[5] = g_rb_cont_memo_hits; }   // RewindBox (patch 0342)
+@@ -28758,22 +28823,39 @@ static int rb_clear_combine_run(const lc_group *groups, int start, int count) {
+     }
+     return rb_clear_combine(&groups[start], &groups[start + 1]) ? 2 : 0;
+ }
+-// Land every waiting clear, oldest first, each group in a pass of its own (rp_flush's way)
+-static void lc_land(void) {
+-    if (!g_nlc) return;
++// Land a bitmask subset of waiting clears, oldest first, keeping remaining groups compacted in g_lc
++_Static_assert(LC_MAX <= 8, "lc_land_mask and rb_lc_split_mask require LC_MAX <= 8");
++static void lc_land_mask(unsigned mask) {
++    if (!g_nlc || !mask) return;
+     rb_fbs_invalidate();
+     if (g_enc) rb_rp_end_at(__func__, __LINE__);
+-    int n = g_nlc; g_nlc = 0;
++    lc_group land_g[LC_MAX], keep_g[LC_MAX];
++    int ln = 0, kn = 0;
++    for (int gi = 0; gi < g_nlc; gi++) {
++        if ((mask >> gi) & 1u) land_g[ln++] = g_lc[gi];
++        else keep_g[kn++] = g_lc[gi];
++    }
++    g_nlc = 0;
+     typeof(R) save = R;
+-    for (int gi = 0; gi < n; gi++) { const lc_group *g = &g_lc[gi]; int any = g->clear_d || g->clear_s; for (int i = 0; i < 8; i++) any |= g->clear_c[i];
++    for (int gi = 0; gi < ln; gi++) {
++        const lc_group *g = &land_g[gi];
++        int any = g->clear_d || g->clear_s;
++        for (int i = 0; i < 8; i++) any |= g->clear_c[i];
+         if (!any || !g_cb) continue;
+-        if (gi+1<n && rb_clear_batch_on()) {
+-            int taken = rb_clear_combine_run(g_lc, gi, n);
++        if (gi + 1 < ln && rb_clear_batch_on()) {
++            int taken = rb_clear_combine_run(land_g, gi, ln);
+             if (taken >= 2) { gi += taken - 1; continue; }
+         }
+         lc_apply(g);
+-        rp_begin_ex(1); rb_rp_end_at(__func__, __LINE__); g_lc_landed++; }
++        rp_begin_ex(1); rb_rp_end_at(__func__, __LINE__); g_lc_landed++;
++    }
+     R = save; g_rb_ed_dirty |= ED_SC;
++    if (kn) { memcpy(g_lc, keep_g, (size_t)kn * sizeof(lc_group)); g_nlc = kn; }
++}
++// Land every waiting clear, oldest first, each group in a pass of its own (rp_flush's way)
++static void lc_land(void) {
++    if (!g_nlc) return;
++    lc_land_mask((1u << g_nlc) - 1u);
+ }
+ // SetRenderTargets with clears pending and no draw since: the clears wait instead of opening a pass
+ static void lc_push(void) {
+@@ -28869,18 +28951,29 @@ static int lc_sampled_mask(NvProg *pr, uint64_t *hit_mask, const rb_lc_att *att,
+ static int rb_lc_defer_unrelated_on(void) {
+     return rb_pacing_setting(&g_rb_lc_defer_option, "S2A_RB_LC_DEFER_UNRELATED");
+ }
++static int rb_lc_split_defer_on(void) {
++    return rb_pacing_setting(&g_rb_lc_split_option, "S2A_RB_LC_SPLIT_DEFER");
++}
++static int rb_lc_tex_pair_alias(const tex_t *a, const tex_t *b) {
++    if (!a || !b) return 1;
++    if ((a->pool && (nvn_sparse_pool(a->pool) || (a->pool->flags & (NVN_MEMORY_POOL_FLAGS_VIRTUAL | NVN_MEMORY_POOL_FLAGS_PHYSICAL)))) ||
++        (b->pool && (nvn_sparse_pool(b->pool) || (b->pool->flags & (NVN_MEMORY_POOL_FLAGS_VIRTUAL | NVN_MEMORY_POOL_FLAGS_PHYSICAL)))))
++        return 1;
++    return rb_lc_tex_range_alias(a->serial, (uint64_t)(uintptr_t)a->mem, a->L.size,
++                                 b->serial, (uint64_t)(uintptr_t)b->mem, b->L.size);
++}
+ static int rb_lc_tex_aliases_rt(const tex_t *t, const p_set_rt *rt) {
+     if (!t || !rt) return 1;
+-    if (t->pool && (nvn_sparse_pool(t->pool) || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL))) return 1;
++    if (t->pool && (nvn_sparse_pool(t->pool) || (t->pool->flags & (NVN_MEMORY_POOL_FLAGS_VIRTUAL | NVN_MEMORY_POOL_FLAGS_PHYSICAL)))) return 1;
+     const uint64_t t_mem = (uint64_t)(uintptr_t)t->mem;
+     for (int j = 0; j < rt->n && j < 8; j++) {
+         const tex_t *a = rt->color[j];
+         if (!a) continue;
+-        if ((a->pool && (nvn_sparse_pool(a->pool) || (a->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL))) ||
++        if ((a->pool && (nvn_sparse_pool(a->pool) || (a->pool->flags & (NVN_MEMORY_POOL_FLAGS_VIRTUAL | NVN_MEMORY_POOL_FLAGS_PHYSICAL)))) ||
+             rb_lc_tex_range_alias(t->serial, t_mem, t->L.size, a->serial, (uint64_t)(uintptr_t)a->mem, a->L.size))
+             return 1;
+     }
+-    if (rt->depth && ((rt->depth->pool && (nvn_sparse_pool(rt->depth->pool) || (rt->depth->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL))) ||
++    if (rt->depth && ((rt->depth->pool && (nvn_sparse_pool(rt->depth->pool) || (rt->depth->pool->flags & (NVN_MEMORY_POOL_FLAGS_VIRTUAL | NVN_MEMORY_POOL_FLAGS_PHYSICAL)))) ||
+                       rb_lc_tex_range_alias(t->serial, t_mem, t->L.size,
+                                             rt->depth->serial, (uint64_t)(uintptr_t)rt->depth->mem, rt->depth->L.size)))
+         return 1;
+@@ -28891,6 +28984,23 @@ static int rb_lc_group_aliases_rt(const lc_group *g, const p_set_rt *rt) {
+     if ((g->clear_d || g->clear_s) && rb_lc_tex_aliases_rt(g->rt.depth, rt)) return 1;
+     return 0;
+ }
++static int rb_lc_any_aliases_rt(const p_set_rt *rt) {
++    for (int gi = 0; gi < g_nlc; gi++)
++        if (rb_lc_group_aliases_rt(&g_lc[gi], rt)) return 1;
++    return 0;
++}
++static int rb_lc_groups_alias(const lc_group *a, const lc_group *b) {
++    for (int i = 0; i < 8; i++) {
++        if (!a->clear_c[i]) continue;
++        for (int j = 0; j < 8; j++) if (b->clear_c[j] && rb_lc_tex_pair_alias(a->rt.color[i], b->rt.color[j])) return 1;
++        if ((b->clear_d || b->clear_s) && rb_lc_tex_pair_alias(a->rt.color[i], b->rt.depth)) return 1;
++    }
++    if (a->clear_d || a->clear_s) {
++        for (int j = 0; j < 8; j++) if (b->clear_c[j] && rb_lc_tex_pair_alias(a->rt.depth, b->rt.color[j])) return 1;
++        if ((b->clear_d || b->clear_s) && rb_lc_tex_pair_alias(a->rt.depth, b->rt.depth)) return 1;
++    }
++    return 0;
++}
+ static void lc_check_inpass(NvProg *pr) {
+     if (!g_nlc) return;
+     if (g_mtk.on || g_geo_program || g_wd > 0) {
+@@ -28947,6 +29057,7 @@ static int lc_take(NvProg *pr) {
+             if (g->clear_s) { if (!R.clear_s) { R.clear_s = 1; R.cs = g->cs; } g->clear_s = 0; }
+             g_lc_taken++; } }
+     int any_read = 0, any_alias = 0, any_linear = 0, out_n = 0;
++    unsigned must_land_mask = 0;
+     for (int gi = 0; gi < g_nlc; gi++) {
+         const lc_group *g = &g_lc[gi]; int8_t ix[9]; unsigned left = g->clear_d || g->clear_s ? 1u << 8 : 0;
+         for (int i = 0; i < 8; i++) { ix[i] = idx_c[gi][i]; if (g->clear_c[i]) left |= 1u << i; }
+@@ -28954,21 +29065,43 @@ static int lc_take(NvProg *pr) {
+         int cls = rb_lc_take_class(left, ix, hit_mask);
+         if (rb_clear_why_on()) atomic_fetch_add_explicit(&g_rb_lct[cls], 1, memory_order_relaxed);
+         if (cls == RB_LCT_EMPTY) continue;
+-        if (cls == RB_LCT_READ) any_read = 1;
+-        if (rb_lc_group_aliases_rt(g, &R.rt)) any_alias = 1;
+-        for (int i = 0; i < 8; i++) if (g->clear_c[i] && g->rt.color[i] && (g->rt.color[i]->d.flags & lin)) any_linear = 1;
+-        if ((g->clear_d || g->clear_s) && g->rt.depth && (g->rt.depth->d.flags & lin)) any_linear = 1;
++        int grp_must = 0;
++        if (cls == RB_LCT_READ) { any_read = 1; grp_must = 1; }
++        if (rb_lc_group_aliases_rt(g, &R.rt)) { any_alias = 1; grp_must = 1; }
++        for (int i = 0; i < 8; i++) if (g->clear_c[i] && g->rt.color[i] && (g->rt.color[i]->d.flags & lin)) { any_linear = 1; grp_must = 1; }
++        if ((g->clear_d || g->clear_s) && g->rt.depth && (g->rt.depth->d.flags & lin)) { any_linear = 1; grp_must = 1; }
++        if (grp_must) must_land_mask |= 1u << out_n;
+         if (out_n != gi) g_lc[out_n] = g_lc[gi];
+         out_n++;
+     }
+     g_nlc = out_n;
+     if (!g_nlc) return 0;
+-    const int can_defer = R.has_rt && !any_linear && !g_mtk.on && !g_geo_program && !g_wd &&
+-                          !g_imfit_npend && !g_imwr_npend && !g_hoist_n && !g_defer.active && !g_fz.active;
++    const int base_defer = R.has_rt && !g_mtk.on && !g_geo_program && !g_wd &&
++                           !g_imfit_npend && !g_imwr_npend && !g_hoist_n && !g_defer.active && !g_fz.active;
++    const int can_defer = base_defer && !any_linear;
+     if (rb_lc_keep_unrelated(can_defer && rb_lc_defer_unrelated_on(), any_read, any_alias, 0, g_nlc)) {
+         atomic_fetch_add_explicit(&g_rb_lc_deferred, (uint64_t)g_nlc, memory_order_relaxed);
+         return 1;
+     }
++    if (base_defer && rb_lc_defer_unrelated_on() && rb_lc_split_defer_on() && g_nlc > 1 && must_land_mask) {
++        uint8_t alias_adj[LC_MAX];
++        for (int a = 0; a < g_nlc; a++) alias_adj[a] = (uint8_t)(1u << a);
++        for (int a = 0; a < g_nlc; a++) {
++            for (int b = a + 1; b < g_nlc; b++) {
++                if (rb_lc_groups_alias(&g_lc[a], &g_lc[b])) {
++                    alias_adj[a] |= (uint8_t)(1u << b);
++                    alias_adj[b] |= (uint8_t)(1u << a);
++                }
++            }
++        }
++        const unsigned all_mask = (1u << g_nlc) - 1u;
++        const unsigned land_mask = rb_lc_split_mask(1, g_nlc, must_land_mask, alias_adj);
++        if (land_mask && land_mask != all_mask) {
++            lc_land_mask(land_mask);
++            atomic_fetch_add_explicit(&g_rb_lc_deferred, (uint64_t)g_nlc, memory_order_relaxed);
++            return 1;
++        }
++    }
+     lc_land();
+     return 0;
+ }
+@@ -30769,8 +30902,7 @@ static void rb_dsnap_dispatch_writes(NvShader *cs) {
+     if (!unknown) {
+         had_ro_gmem = 0;
+         if (needs_rmu) pthread_mutex_lock(&g_rmu);
+-        int has_virt_write = 0;
+-        const int virt_safe = !rb_dsnap_strict() && rb_pacing_setting(&g_rb_dsnap_virt_safe_opt, "S2A_RB_DSNAP_VIRT_SAFE");
++        const int virt_safe = rb_dsnap_virt_safe_on();
+         for (int i = 0; i < cs->rf.nb && !unknown; i++) { const nvn_rbind *b = &cs->rf.b[i];
+             const int cls = rb_dsnap_bind_class_rw(b->kind, b->rw || b->atomic_image, precise);
+             if (cls == RB_DSNAP_BIND_READ) { if (b->kind == NVN_RB_GMEM) had_ro_gmem = 1; continue; }
+@@ -30780,12 +30912,13 @@ static void rb_dsnap_dispatch_writes(NvShader *cs) {
+                 if (tid < 0 || tid >= g_ntreg || !g_treg[tid].ok) continue;
+                 const tex_t *t = &g_treg[tid].t;
+                 const int t_virt = t->pool && (nvn_sparse_pool(t->pool) || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL));
++                const int t_phys = t->pool && (t->pool->flags & NVN_MEMORY_POOL_FLAGS_PHYSICAL) != 0;
+                 if (t_virt) {
+                     if (!virt_safe || !t->serial) { unknown = 1; break; }
+-                    w[n].ser = t->serial; w[n].lo = 0; w[n].size = UINT64_MAX; n++; has_virt_write = 1;
++                    w[n].ser = t->serial; w[n].lo = 0; w[n].size = UINT64_MAX; n++;
+                 } else {
+                     if (!t->serial || !t->L.size) { unknown = 1; break; }
+-                    w[n].ser = t->serial; w[n].lo = t->mem ? (uint64_t)(uintptr_t)t->mem : 0; w[n].size = t->L.size; n++;
++                    w[n].ser = t->serial; w[n].lo = (!t_phys && t->pool && t->mem) ? (uint64_t)(uintptr_t)t->mem : 0; w[n].size = t->L.size; n++;
+                 }
+             } else if (cls == RB_DSNAP_BIND_IMGA && b->reg < 32) {
+                 const int tid = (int)(S.img[5][b->reg] & 0xfffff);
+@@ -30794,7 +30927,8 @@ static void rb_dsnap_dispatch_writes(NvShader *cs) {
+                 const int linear = t->d.target == 10 || (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET));
+                 if (!linear) continue;   // encode_args binds dummy_buf_gpu() for non-linear image atomics
+                 const int t_virt = t->pool && (nvn_sparse_pool(t->pool) || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL));
+-                if (t_virt || !t->serial || !t->mem || !t->L.size) { unknown = 1; break; }
++                const int t_phys = t->pool && (t->pool->flags & NVN_MEMORY_POOL_FLAGS_PHYSICAL) != 0;
++                if (t_virt || t_phys || !t->pool || !t->serial || !t->mem || !t->L.size) { unknown = 1; break; }
+                 w[n].ser = t->serial; w[n].lo = (uint64_t)(uintptr_t)t->mem; w[n].size = t->L.size; n++;
+             } else if ((cls == RB_DSNAP_BIND_STORAGE || cls == RB_DSNAP_BIND_UNIFORM) && b->reg < 16) {
+                 const p_bind_buf *u = cls == RB_DSNAP_BIND_UNIFORM ? &S.ubo[5][b->reg] : &S.ssbo[5][b->reg];
+@@ -30839,8 +30973,7 @@ static void rb_dsnap_dispatch_writes(NvShader *cs) {
+         }
+         g_rb_dsnap_disp_all++; g_rb_dsnap_disp_unknown += (uint64_t)(unknown != 0);
+         if (!unknown && had_ro_gmem) g_rb_dsnap_disp_ro_gmem++;
+-        if (has_virt_write ? rb_dsnap_cache_stale_dispatch_ex(g_dsnap.m, w, n, unknown, !nvn_vpool_nonphys_mapped())
+-                           : rb_dsnap_cache_stale_dispatch(g_dsnap.m, w, n, unknown))
++        if (rb_dsnap_cache_stale_dispatch_ex(g_dsnap.m, w, n, unknown, virt_safe ? !nvn_vpool_nonphys_mapped() : 0))
+             g_rb_dsnap_disp_kept++;
+         dsnap_note(before, RB_DSW_DISPATCH);
+         return;
+@@ -30858,14 +30991,22 @@ static void rb_dsnap_dispatch_tensor(const tex_t *out_tex) {
+     dsnap_flush_after();
+     const unsigned before = dsnap_bits();
+     if (!before) return;
++    const int virt_safe = rb_dsnap_virt_safe_on();
+     rb_dsnap_write w; int n = 0, unknown = 0;
+     if (out_tex) {
+         const int t_virt = out_tex->pool && (nvn_sparse_pool(out_tex->pool) || (out_tex->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL));
+-        if (t_virt || !out_tex->serial || !out_tex->L.size) unknown = 1;
+-        else { w.ser = out_tex->serial; w.lo = out_tex->mem ? (uint64_t)(uintptr_t)out_tex->mem : 0; w.size = out_tex->L.size; n = 1; }
++        const int t_phys = out_tex->pool && (out_tex->pool->flags & NVN_MEMORY_POOL_FLAGS_PHYSICAL) != 0;
++        if (t_virt) {
++            if (!virt_safe || !out_tex->serial) unknown = 1;
++            else { w.ser = out_tex->serial; w.lo = 0; w.size = UINT64_MAX; n = 1; }
++        } else if (!out_tex->serial || !out_tex->L.size) {
++            unknown = 1;
++        } else {
++            w.ser = out_tex->serial; w.lo = (!t_phys && out_tex->pool && out_tex->mem) ? (uint64_t)(uintptr_t)out_tex->mem : 0; w.size = out_tex->L.size; n = 1;
++        }
+     }
+     g_rb_dsnap_disp_all++; g_rb_dsnap_disp_unknown += (uint64_t)(unknown != 0);
+-    if (rb_dsnap_cache_stale_dispatch(g_dsnap.m, n ? &w : NULL, n, unknown)) { g_rb_dsnap_disp_kept++; g_rb_dsnap_disp_tensor++; }
++    if (rb_dsnap_cache_stale_dispatch_ex(g_dsnap.m, n ? &w : NULL, n, unknown, virt_safe ? !nvn_vpool_nonphys_mapped() : 0)) { g_rb_dsnap_disp_kept++; g_rb_dsnap_disp_tensor++; }
+     dsnap_note(before, RB_DSW_DISPATCH);
+ }
+ static void tensor_standin(NvShader *cs);   // nvn_tensor.inc
+@@ -32139,8 +32280,10 @@ static uint64_t g_rb_empty_color_saved;
+ static rb_cont_gate g_rb_cont_last_gate;   // RewindBox (patch 0648): the gate rb_plain_rt_can_continue tested last (replaying thread)
+ static int rb_plain_rt_can_continue(const p_set_rt *r, const uint8_t *next, int pending) {
+     op_hdr nh; memcpy(&nh, next, sizeof nh);
++    const int lc_defer = g_nlc ? rb_lc_defer_unrelated_on() : 0;
++    const int lc_block = rb_cont_clears_block(pending, g_nlc, lc_defer, (g_nlc && lc_defer) ? rb_lc_any_aliases_rt(r) : 0);
+     const rb_cont_gate gate = {.on = 1, .tile_mode = 0, .encoder_open = 1, .draw_pass = g_enc_mode != 1,
+-        .same_targets = 1, .clears_waiting = pending || g_nlc, .upgrades_waiting = g_imfit_npend || g_imwr_npend,
++        .same_targets = 1, .clears_waiting = (uint8_t)lc_block, .upgrades_waiting = g_imfit_npend || g_imwr_npend,
+         .layered = g_pass.layered != 0, .widen = g_wd > 0, .external = (uint8_t)rb_cont_external(r),
+         .next_clears = nh.op == OP_CLEAR_COLOR || nh.op == OP_CLEAR_DS, .barrier_waiting = g_game_barrier != 0,
+         .rs_revert = g_rs_nbad > 0};
+diff --git a/graphics/nvn/gfx/nvn/nvn_rscale.inc b/graphics/nvn/gfx/nvn/nvn_rscale.inc
+index 3d317b1..d52b0d1 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rscale.inc
++++ b/graphics/nvn/gfx/nvn/nvn_rscale.inc
+@@ -232,8 +232,10 @@ static NSUInteger rs_ch(id<MTLTexture> t) { NSUInteger w, h; if (!t) return 0; r
+ static rb_rscale_thrash_guard g_rb_rs_thrash;
+ static _Atomic int g_rb_rs_min_filter_opt;
+ static _Atomic int g_rb_rs_thrash_opt;
++static _Atomic int g_rb_rs_preflight_fast_opt;
+ static int rb_rscale_min_filter_on(void) { return rb_pacing_setting(&g_rb_rs_min_filter_opt, "S2A_RB_RSCALE_MIN_FILTER"); }
+ static int rb_rscale_thrash_on(void) { return rb_pacing_setting(&g_rb_rs_thrash_opt, "S2A_RB_RSCALE_THRASH"); }
++static int rb_rscale_preflight_fast_on(void) { return rb_pacing_setting(&g_rb_rs_preflight_fast_opt, "S2A_RB_RSCALE_PREFLIGHT_FAST"); }
+ 
+ // Evidence is attached to this Metal allocation and guest generation. Reusing
+ // dimensions or an address after destruction cannot inherit the proof.
+diff --git a/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc b/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
+index caf7322..2779aca 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
++++ b/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
+@@ -306,10 +306,19 @@ static int rs_prepare_work(const NvProg *pr, int compute) {
+     if (g_rs_native_draw) return 1;   // inherited from an enclosing GPU operation
+     if (!rs_on() || !rs_retain_on()) return 1;
+     int live = atomic_load_explicit(&g_rs_scene_count, memory_order_relaxed) != 0;
+-    int possible = R.rt.depth && R.rt.depth->d.width == 960 && R.rt.depth->d.height == 540;
+-    for (int k = 0; !possible && k < R.rt.n && k < 8; ++k)
+-        possible = R.rt.color[k] && R.rt.color[k]->d.width == 960 && R.rt.color[k]->d.height == 540;
+-    if (!live && !g_nlc && (!possible || compute)) return 1;
++    const int fast_on = rb_rscale_preflight_fast_on();
++    const int drs_on = rb_drs_enabled();
++    const int thrash_blocked = !live && !drs_on &&
++        !rb_rscale_thrash_allow(&g_rb_rs_thrash, rb_rscale_thrash_on(), 960, 540);
++    int possible = 0;
++    if (!compute && !(fast_on && thrash_blocked)) {
++        possible = R.rt.depth && R.rt.depth->d.width == 960 && R.rt.depth->d.height == 540;
++        for (int k = 0; !possible && k < R.rt.n && k < 8; ++k)
++            possible = R.rt.color[k] && R.rt.color[k]->d.width == 960 && R.rt.color[k]->d.height == 540;
++    }
++    const int lc_any = g_nlc != 0;
++    const int lc_scene = (!lc_any || !fast_on || thrash_blocked) ? 0 : rs_lc_has_scene();
++    if (rb_rscale_preflight_skip(fast_on, live, possible, lc_any, lc_scene, compute, drs_on, thrash_blocked)) return 1;
+     rs_draw_guard guarded = {0};
+     int native = rs_program_opaque(pr, compute, &guarded);
+     if (!native && !guarded.roots.count && !guarded.native_target) return 1;
+@@ -317,7 +326,7 @@ static int rs_prepare_work(const NvProg *pr, int compute) {
+     // a deferred clear can itself create scaled storage. Prevent the consumer's
+     // pass from immediately putting an unknown input/feedback target back at scale.
+     g_rs_native_draw = native || guarded.native_target;
+-    if (!live && !g_nlc) return 1;
++    if (!rb_rscale_preflight_needs_flush(fast_on, live, lc_any, lc_scene, drs_on, thrash_blocked)) return 1;
+     uint64_t previous_generation = atomic_load_explicit(&g_ser_gen, memory_order_relaxed);
+     if (g_nlc) lc_land();
+     rp_flush();
+@@ -337,6 +346,8 @@ static int rs_prepare_work(const NvProg *pr, int compute) {
+     }
+     if (native && roots.count)
+         atomic_fetch_add_explicit(&g_rs_opaque_promotions, roots.count, memory_order_relaxed);
++    unsigned seen_w[8], seen_h[8];
++    int nseen = 0;
+     for (id<MTLTexture> root in roots) {
+         NvRsInfo *old = rs_info(root);
+         if (old && old->state == RS_SCALED) {
+@@ -345,7 +356,13 @@ static int rs_prepare_work(const NvProg *pr, int compute) {
+                 MLOG("【红】 [rscale-retain] blocked original GPU operation after a failed preflight promotion");
+                 return 0;
+             }
+-            rb_rscale_thrash_note_revert(&g_rb_rs_thrash, ocw, och);
++            int dup = 0;
++            for (int si = 0; si < nseen; ++si)
++                if (seen_w[si] == ocw && seen_h[si] == och) { dup = 1; break; }
++            if (!dup) {
++                if (nseen < 8) { seen_w[nseen] = ocw; seen_h[nseen] = och; nseen++; }
++                rb_rscale_thrash_note_revert(&g_rb_rs_thrash, ocw, och);
++            }
+         }
+     }
+     return 1;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 06e3bee..885b26f 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -220,6 +220,7 @@ int nvn_be_shutdown_session(void) {
+     rb_fair_factor = 0.; rb_fair_current = 1.; rb_fair_sample_at = rb_fair_cool_since = 0; atomic_store(&rb_fair_seen,0);
+     rb_rs_retire_reset(&g_rb_rs_retire);   // RewindBox (patch 0321): a retired Fair scale is armed again with the session (rb_fair_factor above); the counts of live records are the process's
+     rb_rscale_thrash_reset(&g_rb_rs_thrash);
++    atomic_store(&g_rb_rs_min_filter_opt, 0); atomic_store(&g_rb_rs_thrash_opt, 0); atomic_store(&g_rb_rs_preflight_fast_opt, 0);
+     rb_gpudiag_emit();
+     if (g_rb_gdiag.ns) rb_gpudiag_shader_batch(g_rb_gdiag.frame);
+     rb_passdiag_unresolved("session-shutdown");
+@@ -358,7 +359,7 @@ int nvn_be_shutdown_session(void) {
+     rb_ub_subpage_saved = rb_ub_overlay_saved = 0;
+     g_rb_ub_recovered = 0; memset(g_rb_ub_fail, 0, sizeof g_rb_ub_fail);
+     g_ixc_n = g_wide_n = g_mdx_n = g_nlc = 0; g_mdx_stop = NULL;
+-    g_rb_lc_draw_open = 0; atomic_store(&g_rb_lc_defer_option, 0);
++    g_rb_lc_draw_open = 0; atomic_store(&g_rb_lc_defer_option, 0); atomic_store(&g_rb_lc_split_option, 0);
+     atomic_store(&g_rb_lc_deferred, 0); atomic_store(&g_rb_lc_inpass_land, 0);
+     atomic_store(&g_rb_ds_omit_opt, 0);
+     atomic_store(&g_rb_msaa_clear_sibling_opt, 0);
+diff --git a/graphics/nvn/gfx/nvn/rb_clear_batch.h b/graphics/nvn/gfx/nvn/rb_clear_batch.h
+index 23db654..a3593ab 100644
+--- a/graphics/nvn/gfx/nvn/rb_clear_batch.h
++++ b/graphics/nvn/gfx/nvn/rb_clear_batch.h
+@@ -69,3 +69,30 @@ static inline int rb_lc_tex_range_alias(uint64_t ser_a, uint64_t mem_a, uint64_t
+     if (sz_a > UINT64_MAX - mem_a || sz_b > UINT64_MAX - mem_b) return 1;
+     return mem_a < mem_b + sz_b && mem_b < mem_a + sz_a;
+ }
++
++// Selective split lazy-clear landing (S2A_RB_LC_SPLIT_DEFER=0 restores all-or-nothing landing):
++// Given n <= 8 active queued clear groups, bitmask must_land_mask of groups that must land
++// before the draw pass (read by draw, aliasing current RT, or linear), and alias adjacency
++// matrix alias_adj[i] (bit j = group i and group j may alias in memory), returns the symmetric
++// transitive closure of must_land_mask so every kept group (~mask) is guaranteed disjoint from
++// every landed group and preserves strict clear-order semantics.
++#define RB_LC_SPLIT_MASK 1
++static inline unsigned rb_lc_split_mask(int enabled, int n, unsigned must_land_mask, const uint8_t alias_adj[8]) {
++    if (n <= 0) return 0u;
++    if (n > 8) return ~0u;
++    const unsigned all_mask = (1u << n) - 1u;
++    must_land_mask &= all_mask;
++    if (!must_land_mask) return 0u;
++    if (!enabled || !alias_adj) return all_mask;
++    unsigned land = must_land_mask;
++    for (;;) {
++        unsigned next = land;
++        for (int i = 0; i < n; i++) {
++            const unsigned ai = (unsigned)alias_adj[i] & all_mask;
++            if (((land >> i) & 1u) || (ai & land)) next |= ai | (1u << i);
++        }
++        if (next == land) break;
++        land = next;
++    }
++    return land;
++}
+diff --git a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+index 8f5387f..1b53656 100644
+--- a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
++++ b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+@@ -47,13 +47,15 @@ static inline int rb_dsnap_set_rt_stales(uint64_t d_ser, uint64_t cur_ser, uint6
+ // backing Metal snapshot texture from dsnap_storage().
+ // RewindBox (patch 0657): four slots; rb_dsnap_cache_pick_n places a copy among the first n of them; rb_dsnap_cache_pick keeps the two-slot placement of 0436
+ //   (its callers outside the engine: tools/s2arm_a18pro/c_benches/bench_core.c)
+-enum { RB_DSNAP_SLOTS = 4 };
++enum { RB_DSNAP_SLOTS = 8 };
++
++#define RB_DSNAP_SYMM_VIRT 1
+ 
+ typedef struct {
+     uint64_t ser, lo, hi, ser_mut, tick;
+     uintptr_t base, snap;
+     uint32_t tl, ts, nl;
+-    uint8_t depth_valid, stencil_valid;
++    uint8_t depth_valid, stencil_valid, is_virt;
+ } rb_dsnap_slot;
+ 
+ static inline int rb_dsnap_cache_find(rb_dsnap_slot slots[RB_DSNAP_SLOTS],
+@@ -92,11 +94,11 @@ static inline int rb_dsnap_cache_pick(const rb_dsnap_slot slots[RB_DSNAP_SLOTS],
+     return rb_dsnap_cache_pick_n(slots, 2, ser, base, tl, ts, nl);
+ }
+ 
+-static inline void rb_dsnap_cache_publish(rb_dsnap_slot slots[RB_DSNAP_SLOTS], int idx,
+-                                          uint64_t ser, uint64_t lo, uint64_t hi,
+-                                          uintptr_t base, uintptr_t snap,
+-                                          uint32_t tl, uint32_t ts, uint32_t nl,
+-                                          uint64_t cur_ser_mut, uint64_t tick) {
++static inline void rb_dsnap_cache_publish_ex(rb_dsnap_slot slots[RB_DSNAP_SLOTS], int idx,
++                                             uint64_t ser, uint64_t lo, uint64_t hi, int is_virt,
++                                             uintptr_t base, uintptr_t snap,
++                                             uint32_t tl, uint32_t ts, uint32_t nl,
++                                             uint64_t cur_ser_mut, uint64_t tick) {
+     // If dsnap_storage() handed out the same backing MTLTexture as another live slot
+     // (two depth buffers of identical shape), invalidate that peer slot before overwriting snap.
+     for (int j = 0; j < RB_DSNAP_SLOTS; j++) {
+@@ -109,6 +111,15 @@ static inline void rb_dsnap_cache_publish(rb_dsnap_slot slots[RB_DSNAP_SLOTS], i
+     s->ser = ser; s->lo = lo; s->hi = hi; s->ser_mut = cur_ser_mut; s->tick = tick;
+     s->base = base; s->snap = snap; s->tl = tl; s->ts = ts; s->nl = nl;
+     s->depth_valid = 1; s->stencil_valid = 1;
++    s->is_virt = (uint8_t)(is_virt != 0 && (!lo || hi <= lo));
++}
++
++static inline void rb_dsnap_cache_publish(rb_dsnap_slot slots[RB_DSNAP_SLOTS], int idx,
++                                          uint64_t ser, uint64_t lo, uint64_t hi,
++                                          uintptr_t base, uintptr_t snap,
++                                          uint32_t tl, uint32_t ts, uint32_t nl,
++                                          uint64_t cur_ser_mut, uint64_t tick) {
++    rb_dsnap_cache_publish_ex(slots, idx, ser, lo, hi, 0, base, snap, tl, ts, nl, cur_ser_mut, tick);
+ }
+ 
+ static inline void rb_dsnap_cache_stale_all(rb_dsnap_slot slots[RB_DSNAP_SLOTS]) {
+@@ -129,12 +140,19 @@ static inline void rb_dsnap_cache_stale_range(rb_dsnap_slot slots[RB_DSNAP_SLOTS
+     }
+ }
+ 
+-static inline void rb_dsnap_cache_stale_tex(rb_dsnap_slot slots[RB_DSNAP_SLOTS],
+-                                            uint64_t t_ser, uint64_t t_lo, uint64_t t_size,
+-                                            int depth_wrote, int stencil_wrote) {
++static inline void rb_dsnap_cache_stale_tex_ex(rb_dsnap_slot slots[RB_DSNAP_SLOTS],
++                                               uint64_t t_ser, uint64_t t_lo, uint64_t t_size,
++                                               int t_is_normal, int virt_disjoint_from_normal,
++                                               int depth_wrote, int stencil_wrote) {
+     if (!depth_wrote && !stencil_wrote) return;
++    const int symm_skip = t_is_normal && virt_disjoint_from_normal && t_ser != 0;
+     for (int i = 0; i < RB_DSNAP_SLOTS; i++) {
+         if (!(slots[i].depth_valid || slots[i].stencil_valid)) continue;
++        // Symmetric virtual/normal disjointness: a normal-pool (non-virtual, non-physical)
++        // texture write cannot alias a virtual-pool depth snapshot when no MapVirtual ever
++        // mapped a non-PHYSICAL pool (same invariant as rb_dsnap_cache_stale_virt_tex).
++        if (symm_skip && slots[i].is_virt && slots[i].ser != t_ser)
++            continue;
+         if (rb_dsnap_tex_stales(slots[i].ser, slots[i].lo, slots[i].hi, t_ser, t_lo, t_size)) {
+             if (depth_wrote) {
+                 slots[i].depth_valid = 0;
+@@ -146,6 +164,12 @@ static inline void rb_dsnap_cache_stale_tex(rb_dsnap_slot slots[RB_DSNAP_SLOTS],
+     }
+ }
+ 
++static inline void rb_dsnap_cache_stale_tex(rb_dsnap_slot slots[RB_DSNAP_SLOTS],
++                                            uint64_t t_ser, uint64_t t_lo, uint64_t t_size,
++                                            int depth_wrote, int stencil_wrote) {
++    rb_dsnap_cache_stale_tex_ex(slots, t_ser, t_lo, t_size, 0, 0, depth_wrote, stencil_wrote);
++}
++
+ // RewindBox (patch 0805): when a virtual/sparse texture (t_virt) is written and
+ // virt_disjoint_from_normal is proven (no MapVirtual ever mapped a non-PHYSICAL pool),
+ // only invalidate slots matching t_ser or having unknown/virtual backing (lo == 0);
+@@ -172,6 +196,38 @@ static inline void rb_dsnap_cache_stale_virt_tex(rb_dsnap_slot slots[RB_DSNAP_SL
+     }
+ }
+ 
++// Co-bound OP_SET_RT color/depth invalidation (S2A_RB_DSNAP_COBOUND=0 restores legacy):
++// A non-linear color attachment bound simultaneously alongside bound_depth_ser in the
++// same OP_SET_RT cannot overwrite bound_depth_ser (normal-pool range overlaps are still
++// checked first, and all other virtual depth slots stay conservatively invalidated).
++#define RB_DSNAP_COBOUND_OPT 1
++static inline void rb_dsnap_cache_stale_set_rt_color(rb_dsnap_slot slots[RB_DSNAP_SLOTS],
++                                                     int cobound_on,
++                                                     uint64_t c_ser, uint64_t c_lo, uint64_t c_size,
++                                                     int c_is_virt, int c_is_normal, int c_is_linear,
++                                                     uint64_t bound_depth_ser,
++                                                     int virt_disjoint_from_normal) {
++    const int cobound_safe = cobound_on && !c_is_linear && c_ser && bound_depth_ser && c_ser != bound_depth_ser;
++    const int symm_skip = c_is_normal && virt_disjoint_from_normal && c_ser != 0;
++    const int virt_skip = c_is_virt && virt_disjoint_from_normal && c_ser != 0;
++    for (int i = 0; i < RB_DSNAP_SLOTS; i++) {
++        rb_dsnap_slot *s = &slots[i];
++        if (!(s->depth_valid || s->stencil_valid)) continue;
++        if (s->ser == c_ser) { s->depth_valid = 0; s->stencil_valid = 0; continue; }
++        if (s->lo && s->hi > s->lo && c_lo && c_size) {
++            if (rb_dsnap_range_overlaps(s->lo, s->hi, c_lo, c_size)) {
++                s->depth_valid = 0; s->stencil_valid = 0;
++            }
++            continue;
++        }
++        if (symm_skip && s->is_virt) continue;
++        if (virt_skip && s->lo && s->hi > s->lo) continue;
++        if (cobound_safe && s->ser == bound_depth_ser) continue;
++        s->depth_valid = 0;
++        s->stencil_valid = 0;
++    }
++}
++
+ // RewindBox (patch 0662): what a compute dispatch may write, for the kept depth copies. Every dispatch made all four copies stale (IPA 859: 2.4 to 3.0 of the
+ //   2.6 to 3.5 depth copies an image in a Mario Kart World race, 2.4 to 3.2 of 6 to 8 in Zelda, each one a pass ended, stored and loaded again around a blit
+ //   of the whole depth), although a draw's own image stores and storage buffer writes never did: a copy is stale once the depth it was made from changes, and
+@@ -215,7 +271,7 @@ static inline int rb_dsnap_cache_stale_dispatch_ex(rb_dsnap_slot slots[RB_DSNAP_
+             continue;
+         }
+         if (!w[i].size || (!w[i].ser && !w[i].lo)) { rb_dsnap_cache_stale_all(slots); return 0; }   // no extent (an image of unknown size, a buffer with no address or no size): not a range
+-        if (w[i].ser) rb_dsnap_cache_stale_tex(slots, w[i].ser, w[i].lo, w[i].size, 1, 1);
++        if (w[i].ser) rb_dsnap_cache_stale_tex_ex(slots, w[i].ser, w[i].lo, w[i].size, w[i].lo != 0, virt_disjoint, 1, 1);
+         else rb_dsnap_cache_stale_range(slots, w[i].lo, w[i].size);
+     }
+     int kept = 0;
+diff --git a/graphics/nvn/gfx/nvn/rb_rscale_policy.h b/graphics/nvn/gfx/nvn/rb_rscale_policy.h
+index 098f8ba..ddc8eec 100644
+--- a/graphics/nvn/gfx/nvn/rb_rscale_policy.h
++++ b/graphics/nvn/gfx/nvn/rb_rscale_policy.h
+@@ -20,7 +20,7 @@ enum {
+     RB_RSCALE_MIN_AREA = 184320u,   // 512 * 360: blocks tiny UI/HUD/glyph/mask targets, keeps 640x360 & 512x512+
+     RB_RSCALE_MIN_SQUARE = 512u,
+     RB_RSCALE_THRASH_SLOTS = 8u,
+-    RB_RSCALE_THRASH_LIMIT = 3u,
++    RB_RSCALE_THRASH_LIMIT = 2u,
+     RB_RSCALE_MTL_D32F = 252u,      // MTLPixelFormatDepth32Float
+     RB_RSCALE_MTL_D32F_S8 = 260u,   // MTLPixelFormatDepth32Float_Stencil8
+ };
+@@ -134,7 +134,7 @@ static inline void rb_rscale_thrash_note_kept(rb_rscale_thrash_guard *g, unsigne
+     if (!g || !w || !h) return;
+     for (unsigned i = 0; i < g->count && i < RB_RSCALE_THRASH_SLOTS; i++) {
+         if (g->s[i].w == w && g->s[i].h == h) {
+-            if (!g->s[i].blocked && g->s[i].streak > 0) g->s[i].streak--;
++            if (!g->s[i].blocked) g->s[i].streak = 0;
+             return;
+         }
+     }
+@@ -153,3 +153,32 @@ static inline int rb_rscale_tensor_io_ok(unsigned iw, unsigned ih, unsigned ow,
+     if (sy < 1.0 - 1e-6 || sy > 4.0 + 1e-6) return 0;
+     return fabs(a - ar) / ar <= 0.025;
+ }
++
++// Fast-exit policy for rs_prepare_work (S2A_RB_RSCALE_PREFLIGHT_FAST=0 restores legacy):
++// Skip g_rmu lock, rs_program_opaque, lc_land and rp_flush when zero 960x540 scaled scene
++// roots are live AND either:
++//  - neither the current RT (for draws) nor any active pending lazy clear group has a 960x540 target, OR
++//  - 960x540 scaling is already blocked by the thrash guard (with DRS inactive).
++#define RB_RSCALE_PREFLIGHT_FAST 1
++static inline int rb_rscale_preflight_skip(int preflight_fast_on, int live_scene_roots,
++                                           int rt_has_scene, int lc_has_any, int lc_has_scene,
++                                           int compute, int drs_enabled,
++                                           int scene_thrash_blocked) {
++    if (live_scene_roots) return 0;
++    const int rt_relevant = !compute && rt_has_scene;
++    if (!preflight_fast_on) return !lc_has_any && !rt_relevant;
++    if (!drs_enabled && scene_thrash_blocked) return 1;
++    return !rt_relevant && !lc_has_scene;
++}
++
++// Decide after rs_program_opaque whether rs_prepare_work must land pending lazy clears and
++// flush the active render pass before promoting 960x540 scene roots.
++static inline int rb_rscale_preflight_needs_flush(int preflight_fast_on, int live_scene_roots,
++                                                  int lc_has_any, int lc_has_scene,
++                                                  int drs_enabled, int scene_thrash_blocked) {
++    if (live_scene_roots) return 1;
++    if (!preflight_fast_on) return lc_has_any != 0;
++    if (!drs_enabled && scene_thrash_blocked) return 0;
++    return lc_has_scene != 0;
++}
++
+diff --git a/graphics/nvn/gfx/nvn/rb_rt_cont.h b/graphics/nvn/gfx/nvn/rb_rt_cont.h
+index 907306f..6921b95 100644
+--- a/graphics/nvn/gfx/nvn/rb_rt_cont.h
++++ b/graphics/nvn/gfx/nvn/rb_rt_cont.h
+@@ -57,6 +57,14 @@ static inline int rb_cont_gate_ok(const rb_cont_gate *g) {
+     return g->on && !g->tile_mode && g->encoder_open && g->draw_pass && g->same_targets && !g->clears_waiting && !g->upgrades_waiting &&
+            !g->layered && !g->widen && !g->external && !g->next_clears && !g->barrier_waiting && !g->rs_revert;
+ }
++// Deferred-clear-aware clears_waiting check: unrelated non-aliasing lazy clears deferred by
++// S2A_RB_LC_DEFER_UNRELATED do not force a same-target pass split (later draws still run lc_check_inpass).
++#define RB_CONT_CLEARS_BLOCK 1
++static inline int rb_cont_clears_block(int pending_rt_clears, int deferred_lc_count, int lc_defer_on, int lc_aliases_rt) {
++    if (pending_rt_clears) return 1;
++    if (!deferred_lc_count) return 0;
++    return !lc_defer_on || lc_aliases_rt;
++}
+ // The scan that proves colour attachments unwritten to the pass end (pass_color_unwritten) must see the pass as long as the replay makes it: a SetRenderTargets of the same
+ //   targets does not end it when continuations can happen. If the replay ends the pass there after all (a gate test fails), the proof covered more than the pass: still true.
+ //   What the record shows is tested as the gate tests it (the next command clears, an attachment over external storage): the replay ends the pass there for sure, and the
+diff --git a/graphics/nvn/gfx/nvn/rb_sealed_clear.h b/graphics/nvn/gfx/nvn/rb_sealed_clear.h
+index aa1b06a..9232fe3 100644
+--- a/graphics/nvn/gfx/nvn/rb_sealed_clear.h
++++ b/graphics/nvn/gfx/nvn/rb_sealed_clear.h
+@@ -2,6 +2,23 @@
+ #pragma once
+ #include "nvn_obj.h"
+ 
++// Exact 8-byte-aligned command record size (matches hle_nvn.c rec()).
++static inline size_t rb_sealed_rec_size(size_t payload) {
++    return (8u + payload + 7u) & ~(size_t)7;
++}
++static inline int rb_sealed_raster_state_ok(op_hdr h) {
++    switch (h.op) {
++    case OP_ALPHA_REF:    return h.size == rb_sealed_rec_size(sizeof(p_alpha_ref));
++    case OP_BLEND_COLOR:  return h.size == rb_sealed_rec_size(sizeof(p_blend_color));
++    case OP_DEPTH_RANGE:  return h.size == rb_sealed_rec_size(sizeof(p_depth_range));
++    case OP_DEPTH_CLAMP:  return h.size == rb_sealed_rec_size(sizeof(p_depth_clamp));
++    case OP_POLY_OFFSET:  return h.size == rb_sealed_rec_size(sizeof(p_poly_offset));
++    case OP_STENCIL:      return h.size == rb_sealed_rec_size(sizeof(p_stencil));
++    case OP_PRIM_RESTART: return h.size == rb_sealed_rec_size(sizeof(p_prim_restart));
++    case OP_VP_SWIZZLE:   return h.size == rb_sealed_rec_size(sizeof(p_vp_swizzle));
++    default:              return 0;
++    }
++}
+ // Only END transitions cross a list. Accept a single clear followed by a
+ // proven materialization. A missing or cyclic continuation never proves death.
+ static inline const uint8_t *rb_sealed_overwrite_mode(const uint8_t *next, const uint8_t *const *returns,
+@@ -19,8 +36,7 @@ static inline const uint8_t *rb_sealed_overwrite_mode(const uint8_t *next, const
+         }
+         // These exact payloads only update raster values used by later draws.
+         // They leave scissor, resources, targets and the pending load action alone.
+-        if (allow_state && ((h.op == OP_ALPHA_REF && h.size == 8 + sizeof(p_alpha_ref)) ||
+-                            (h.op == OP_BLEND_COLOR && h.size == 8 + sizeof(p_blend_color)))) {
++        if (allow_state && rb_sealed_raster_state_ok(h)) {
+             crossed = 1;
+             next += h.size;
+             continue;
