@@ -227,7 +227,15 @@
   "build-utils/melonx/adapt_inline_partial_clears.py",
   "build-utils/melonx/adapt_zero_alloc_texflush.py",
   "build-utils/melonx/adapt_tracking_hotpath_batch.py",
-  "build-utils/melonx/adapt_buffered_pipeline_journals.py"
+  "build-utils/melonx/adapt_buffered_pipeline_journals.py",
+  "build-utils/melonx/adapt_jit_abi_and_codegen_p16.py",
+  "build-utils/melonx/adapt_translator_cache_compact.py",
+  "build-utils/melonx/adapt_tracking_volatile_fastpath.py",
+  "build-utils/melonx/adapt_hle_audio_zero_alloc.py",
+  "build-utils/melonx/adapt_bindless_paged_pressure.py",
+  "build-utils/melonx/adapt_paged_bindless_arrays_vk.py",
+  "build-utils/melonx/adapt_descriptors_and_pools_p16.py",
+  "build-utils/melonx/adapt_renderpass_continuity_p16.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -405,7 +413,14 @@
   "src/Ryujinx.Memory/Tracking/MultiRegionHandle.cs",
   "src/Ryujinx.Memory/Tracking/RegionHandle.cs",
   "src/Ryujinx.Memory/Tracking/RegionHandleSnapshot.cs",
-  "src/Ryujinx.Memory/Tracking/VirtualRegion.cs"
+  "src/Ryujinx.Memory/Tracking/VirtualRegion.cs",
+  "src/Ryujinx.Audio/Backends/Common/HardwareDeviceSessionOutputBase.cs",
+  "src/Ryujinx.Audio/Backends/CompatLayer/CompatLayerHardwareDeviceSession.cs",
+  "src/Ryujinx.Audio/Common/AudioBuffer.cs",
+  "src/Ryujinx.Cpu/LightningJit/TranslatorCache.cs",
+  "src/Ryujinx.Cpu/LightningJit/TranslatorStubs.cs",
+  "src/Ryujinx.Graphics.Vulkan/CommandBufferScoped.cs",
+  "src/Ryujinx.Graphics.Vulkan/Queries/Counters.cs"
  ],
  "productionAdditions": [
   "src/Ryujinx.HLE/EmbeddedOnline.cs",
@@ -917,7 +932,11 @@
     "src/Ryujinx.Graphics.Vulkan/Queries/BufferedQuery.cs",
     "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueue.cs",
     "src/Ryujinx.Graphics.Vulkan/RenderPassHolder.cs",
-    "src/Ryujinx.Memory/VirtualMemoryManagerBase.cs"
+    "src/Ryujinx.Memory/VirtualMemoryManagerBase.cs",
+    "src/Ryujinx.Cpu/LightningJit/TranslatorCache.cs",
+    "src/Ryujinx.Cpu/LightningJit/TranslatorStubs.cs",
+    "src/Ryujinx.Graphics.Vulkan/CommandBufferScoped.cs",
+    "src/Ryujinx.Graphics.Vulkan/Queries/Counters.cs"
    ],
    "compiledBindings": [
     {
@@ -2287,6 +2306,42 @@
       "src/Ryujinx.Memory/VirtualMemoryManagerBase.cs"
      ],
      "productionPath": "src/Ryujinx.Memory/VirtualMemoryManagerBase.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/TranslatorCache.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/TranslatorCache.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/TranslatorStubs.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/TranslatorStubs.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Vulkan/CommandBufferScoped.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/CommandBufferScoped.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Vulkan/Queries/Counters.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/Queries/Counters.cs"
     }
    ]
   },
@@ -6210,7 +6265,10 @@
     "src/Ryujinx.HLE/HOS/Kernel/Ipc/KServerSession.cs",
     "src/Ryujinx.HLE/HOS/Kernel/SupervisorCall/SyscallHandler.cs",
     "src/Ryujinx.HLE/HOS/Kernel/Threading/KScheduler.cs",
-    "src/Ryujinx.Horizon/Sdk/Sf/Hipc/ServerManagerBase.cs"
+    "src/Ryujinx.Horizon/Sdk/Sf/Hipc/ServerManagerBase.cs",
+    "src/Ryujinx.Audio/Backends/Common/HardwareDeviceSessionOutputBase.cs",
+    "src/Ryujinx.Audio/Backends/CompatLayer/CompatLayerHardwareDeviceSession.cs",
+    "src/Ryujinx.Audio/Common/AudioBuffer.cs"
    ]
   },
   {

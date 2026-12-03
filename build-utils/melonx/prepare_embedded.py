@@ -318,6 +318,14 @@ from adapt_hashtableslim_zero_alloc import apply as adapt_hashtableslim_zero_all
 from adapt_flush_lock_split import apply as adapt_flush_lock_split
 from adapt_counter_query_blocks import apply as adapt_counter_query_blocks
 from adapt_pipeline_checkpoint_lowram import apply as adapt_pipeline_checkpoint_lowram
+from adapt_jit_abi_and_codegen_p16 import apply as adapt_jit_abi_and_codegen_p16
+from adapt_translator_cache_compact import apply as adapt_translator_cache_compact
+from adapt_tracking_volatile_fastpath import apply as adapt_tracking_volatile_fastpath
+from adapt_hle_audio_zero_alloc import apply as adapt_hle_audio_zero_alloc
+from adapt_bindless_paged_pressure import apply as adapt_bindless_paged_pressure
+from adapt_paged_bindless_arrays_vk import apply as adapt_paged_bindless_arrays_vk
+from adapt_descriptors_and_pools_p16 import apply as adapt_descriptors_and_pools_p16
+from adapt_renderpass_continuity_p16 import apply as adapt_renderpass_continuity_p16
 
 
 def replace_once(path, old, new):
@@ -937,6 +945,14 @@ def main():
     adapted += adapt_flush_lock_split(source)
     adapted += adapt_counter_query_blocks(source)
     adapted += adapt_pipeline_checkpoint_lowram(source)
+    adapted += adapt_jit_abi_and_codegen_p16(source)
+    adapted += adapt_translator_cache_compact(source)
+    adapted += adapt_tracking_volatile_fastpath(source)
+    adapted += adapt_hle_audio_zero_alloc(source)
+    adapted += adapt_bindless_paged_pressure(source)
+    adapted += adapt_paged_bindless_arrays_vk(source)
+    adapted += adapt_descriptors_and_pools_p16(source)
+    adapted += adapt_renderpass_continuity_p16(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1114,7 +1130,10 @@ def main():
                  'adapt_jit_compile_scratch.py', 'adapt_jit_arm64_codegen.py', 'adapt_tracking_reprotect_batch.py',
                  'adapt_vmm_kernel_fastpaths.py', 'adapt_bindpoint_descriptor_state.py', 'adapt_bindings_zero_alloc.py',
                  'adapt_loh_blocking_compaction.py', 'adapt_buffer_mirror_preload.py', 'adapt_hashtableslim_zero_alloc.py',
-                 'adapt_flush_lock_split.py', 'adapt_counter_query_blocks.py', 'adapt_pipeline_checkpoint_lowram.py']:
+                 'adapt_flush_lock_split.py', 'adapt_counter_query_blocks.py', 'adapt_pipeline_checkpoint_lowram.py',
+                 'adapt_jit_abi_and_codegen_p16.py', 'adapt_translator_cache_compact.py', 'adapt_tracking_volatile_fastpath.py',
+                 'adapt_hle_audio_zero_alloc.py', 'adapt_bindless_paged_pressure.py', 'adapt_paged_bindless_arrays_vk.py',
+                 'adapt_descriptors_and_pools_p16.py', 'adapt_renderpass_continuity_p16.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'
