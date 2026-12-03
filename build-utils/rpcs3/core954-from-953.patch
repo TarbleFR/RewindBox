@@ -221,10 +221,10 @@ index 43f8ccc..8bad736 100644
  				// Flip semaphore doesnt need wake-up delay
  				if (addr != RSX(ctx)->label_addr + 0x10)
 diff --git a/rpcs3/Emu/RSX/RSXFIFO.cpp b/rpcs3/Emu/RSX/RSXFIFO.cpp
-index 0ba641c..f9a7d87 100644
+index 0ba641c..f91350e 100644
 --- a/rpcs3/Emu/RSX/RSXFIFO.cpp
 +++ b/rpcs3/Emu/RSX/RSXFIFO.cpp
-@@ -225,7 +225,13 @@ namespace rsx
+@@ -225,7 +225,14 @@ namespace rsx
  				// Fast FIFO, and from Core 947 the Atomic FIFO, whose cache refill stops at the horizon while an epoch is
  				// deferred (fetch_u32_refill): the word at the horizon is then read only through a refill, which reads PUT
  				// here first. The ordered and As PS3 modes never defer.
@@ -233,13 +233,14 @@ index 0ba641c..f9a7d87 100644
 +				// (fifo_ret_addr - 4) sits in the main ring below the covering horizon, so its subroutine and data
 +				// were already published when that epoch started. Track the main-ring position so PUT updates
 +				// arriving during a CALL do not spuriously fire full texture revalidation epochs.
-+				const u32 ios_ring_get = (m_thread && m_thread->fifo_ret_addr != RSX_CALL_STACK_EMPTY && m_thread->fifo_ret_addr >= 4)
-+					? (m_thread->fifo_ret_addr - 4) : m_internal_get;
++				const u32 ios_ret_addr = m_thread ? m_thread->ios_fifo_ret_addr() : RSX_CALL_STACK_EMPTY;
++				const u32 ios_ring_get = (ios_ret_addr != RSX_CALL_STACK_EMPTY && ios_ret_addr >= 4)
++					? (ios_ret_addr - 4) : m_internal_get;
 +				if (m_epoch_horizon.observe(ios_ring_get, put, validation::validation_epoch.load(std::memory_order_relaxed),
  					validation::put_horizon_policy::enabled.load(std::memory_order_relaxed) &&
  					(g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::fast || g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::atomic)))
  				{
-@@ -252,6 +258,16 @@ namespace rsx
+@@ -252,6 +259,16 @@ namespace rsx
  #endif
  		}
  
@@ -256,17 +257,17 @@ index 0ba641c..f9a7d87 100644
  		std::pair<bool, u32> FIFO_control::fetch_u32_refill(u32 addr)
  		{
  			if (addr - m_cache_addr >= m_cache_size)
-@@ -302,7 +318,8 @@ namespace rsx
+@@ -302,7 +319,8 @@ namespace rsx
  				// the commands from the horizon on were published by a PUT whose epoch has not started, so the FIFO must refill,
  				// and read PUT (which starts that epoch), before it reads them. Below the horizon the commands were visible when
  				// the covering epoch started. The cache never holds words past the PUT it read, so nothing else can cross it.
 -				const u32 ios_horizon_size = m_epoch_horizon.deferred && m_epoch_horizon.horizon > addr &&
-+				const bool ios_in_main_ring = !m_thread || m_thread->fifo_ret_addr == RSX_CALL_STACK_EMPTY;
++				const bool ios_in_main_ring = !m_thread || m_thread->ios_fifo_ret_addr() == RSX_CALL_STACK_EMPTY;
 +				const u32 ios_horizon_size = ios_in_main_ring && m_epoch_horizon.deferred && m_epoch_horizon.horizon > addr &&
  					m_epoch_horizon.horizon - m_cache_addr < m_cache_size ? m_epoch_horizon.horizon - m_cache_addr : 0;
  
  				if (ios_horizon_size)
-@@ -1041,6 +1058,9 @@ namespace rsx
+@@ -1041,6 +1059,9 @@ namespace rsx
  						// Check for missing step flags, in case the user is single-stepping in the debugger
  						if ((cmd0 & RSX_METHOD_CALL_CMD_MASK) == RSX_METHOD_CALL_CMD && cpu_flag::dbg_step - state)
  						{
@@ -288,6 +289,20 @@ index 42fe0b0..5a7fa1a 100644
  #endif
  			void idle_wait();
  			std::span<const u32> get_current_arg_ptr(u32 length_in_words) const;
+diff --git a/rpcs3/Emu/RSX/RSXThread.h b/rpcs3/Emu/RSX/RSXThread.h
+index 2fe0711..f03af11 100644
+--- a/rpcs3/Emu/RSX/RSXThread.h
++++ b/rpcs3/Emu/RSX/RSXThread.h
+@@ -180,6 +180,9 @@ namespace rsx
+ 		atomic_t<bool> rsx_thread_running{ false };
+ 		std::vector<std::pair<u32, u32>> dump_callstack_list() const override;
+ 		void dump_misc(std::string& ret, std::any& custom_data) const override;
++#ifdef RPCS3_IOS
++		u32 ios_fifo_ret_addr() const noexcept { return fifo_ret_addr; } // REWINDBOX_PUT_HORIZON_FLOW_954
++#endif
+ 
+ 	protected:
+ 		FIFO::flattening_helper m_flattener;
 diff --git a/rpcs3/Emu/RSX/RSXZCULL.cpp b/rpcs3/Emu/RSX/RSXZCULL.cpp
 index c321621..d40dc3a 100644
 --- a/rpcs3/Emu/RSX/RSXZCULL.cpp
@@ -498,7 +513,7 @@ index 2fdbe15..db17748 100644
  			out_of_memory = true;
  			continue;
 diff --git a/rpcs3/Emu/RSX/VK/VKGSRender.cpp b/rpcs3/Emu/RSX/VK/VKGSRender.cpp
-index 17a9131..985c762 100644
+index 17a9131..0566b77 100644
 --- a/rpcs3/Emu/RSX/VK/VKGSRender.cpp
 +++ b/rpcs3/Emu/RSX/VK/VKGSRender.cpp
 @@ -2881,6 +2881,7 @@ void VKGSRender::close_and_submit_command_buffer(vk::fence* pFence, VkSemaphore
@@ -531,7 +546,7 @@ index 17a9131..985c762 100644
  	// REWINDBOX_EARLY_SUBMIT_BOUNDARY_659: an armed submission waits for a point without an
  	// open render pass, then is taken at the end of a draw.
  	switch (early::at_draw_end(m_ios_early_armed_draws ? ++m_ios_early_armed_draws : 0))
-@@ -3188,15 +3204,17 @@ void VKGSRender::ios_take_early_submit()
+@@ -3188,13 +3204,18 @@ void VKGSRender::ios_take_early_submit()
  	// REWINDBOX_ZCULL_WATCHED_OWN_BUDGET_919 (ios/IOSZcullWatched.h): a watched submission is counted in the
  	// frame's watched budget by the caller, not in the 561 count of early submissions.
  	const bool watched = m_ios_early_armed_watched;
@@ -542,17 +557,17 @@ index 17a9131..985c762 100644
 +	m_ios_early_armed_edge = false; // REWINDBOX_ZCULL_WATCHED_FLUSH_660: counted by the caller
  	const u64 ios_submit_begin = utils::get_tsc(); // REWINDBOX_ZCULL_COST_920
  	flush_command_queue();
--	if (!watched)
-+	if (!watched && !edge_zcull)
+ 	if (!watched)
  	{
- 		m_ios_early_submits_this_frame++;
+-		m_ios_early_submits_this_frame++;
++		if (!edge_zcull)
++		{
++			m_ios_early_submits_this_frame++;
++		}
  	}
--	else
-+	else if (watched)
+ 	else
  	{
- 		rpcs3::ios::zcull_watched::counters().record_watched_submit(utils::get_tsc() - ios_submit_begin);
- 	}
-@@ -3238,6 +3256,16 @@ void VKGSRender::ios_early_submit_at_boundary(bool after_textures)
+@@ -3238,6 +3259,16 @@ void VKGSRender::ios_early_submit_at_boundary(bool after_textures)
  		auto& watched = rpcs3::ios::zcull_watched::counters();
  		(after_textures ? watched.taken_textures : watched.taken_start).fetch_add(1, std::memory_order_relaxed);
  	}
@@ -569,7 +584,7 @@ index 17a9131..985c762 100644
  	ios_take_early_submit();
  }
  
-@@ -3289,6 +3317,28 @@ rpcs3::ios::zcull_watched::arm_result VKGSRender::ios_arm_watched_submit(rsx::re
+@@ -3289,6 +3320,28 @@ rpcs3::ios::zcull_watched::arm_result VKGSRender::ios_arm_watched_submit(rsx::re
  	early::armed.fetch_add(1, std::memory_order_relaxed);
  	return watched::arm_result::armed;
  }
