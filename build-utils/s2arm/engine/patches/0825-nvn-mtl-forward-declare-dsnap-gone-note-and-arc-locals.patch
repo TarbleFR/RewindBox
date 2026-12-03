@@ -1,0 +1,44 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index b611348..c0fb929 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -27244,6 +27244,7 @@ static __strong id<MTLTexture> g_dsnap_base[RB_DSNAP_SLOTS];
+ static uint64_t g_dsnap_seen[RB_DSNAP_SLOTS];
+ enum { RB_DSNAP_KEEP_SUBS = 64 };   // pieces: about 2 frames at Mario Kart World's 33 a frame
+ static uint64_t g_dsnap_errs;   // g_commit_error_n at the last piece's start: a command buffer that failed since may have left a copy unwritten
++static void dsnap_gone_note(const rb_dsnap_slot *s, unsigned why);
+ static void rb_dsnap_keep_sweep(void) {   // at a submission's start: a texture the game deleted is not held for a copy nobody reads
+     const uint64_t e = atomic_load_explicit(&g_commit_error_n, memory_order_relaxed); if (e != g_dsnap_errs) { g_dsnap_errs = e; dsnap_stale_why(RB_DSW_SUBMIT); }
+     const int active = rb_dsnap_slots_active();
+@@ -31787,22 +31788,22 @@ static int rb_d32_copy_via_scratch(const p_copy_t2t *c, id<MTLTexture> src, id<M
+     if (!(src.usage & MTLTextureUsageShaderRead)
+         || !rb_d32_copy_plane(src, &c->sr, c->has_sv ? &c->sv : NULL, sl, ss)
+         || !rb_d32_copy_plane(dst, &c->dr, c->has_dv ? &c->dv : NULL, dl, ds)) return 0;
+-    id<MTLTexture> old_src = src;
+-    if (rb_ds_compress_on() && src.pixelFormat == MTLPixelFormatDepth32Float_Stencil8
+-        && !(src.usage & MTLTextureUsagePixelFormatView)) {
++    id<MTLTexture> use_src = src, use_dst = dst;
++    if (rb_ds_compress_on() && use_src.pixelFormat == MTLPixelFormatDepth32Float_Stencil8
++        && !(use_src.usage & MTLTextureUsagePixelFormatView)) {
+         ds_pfv_sticky_add(c->src);
+         atomic_fetch_add_explicit(&g_rb_ds_upgrades, 1, memory_order_relaxed);
+-        src = tex_upgrade_pfv(c->src, src, MTLPixelFormatX32_Stencil8);
+-        if (!src) return 0;
+-        if (dst == old_src) dst = src;
++        use_src = tex_upgrade_pfv(c->src, use_src, MTLPixelFormatX32_Stencil8);
++        if (!use_src) return 0;
++        if (use_dst == src) use_dst = use_src;
+     }
+-    id<MTLTexture> tmp = wd_scratch(src.pixelFormat, c->dr.width, c->dr.height);
++    id<MTLTexture> tmp = wd_scratch(use_src.pixelFormat, c->dr.width, c->dr.height);
+     NVNcopyRegion out = {0, 0, 0, c->dr.width, c->dr.height, 1};
+-    if (!tmp || !copy_t2t_draw_impl(src, tmp, sl, ss, 0, 0, &c->sr, &out, 0, 0, 1)) return 0;
++    if (!tmp || !copy_t2t_draw_impl(use_src, tmp, sl, ss, 0, 0, &c->sr, &out, 0, 0, 1)) return 0;
+     id encoder = blit();
+     if (!encoder) return 0;
+     enc_b_copy_texture(encoder, tmp, 0, 0, MTLOriginMake(0, 0, 0),
+-                       MTLSizeMake(out.width, out.height, 1), dst, ds + c->dr.zoffset, dl,
++                       MTLSizeMake(out.width, out.height, 1), use_dst, ds + c->dr.zoffset, dl,
+                        MTLOriginMake(c->dr.xoffset, c->dr.yoffset, 0));
+     return 1;
+ }
