@@ -184,6 +184,14 @@ from adapt_hashtableslim_zero_alloc import BASELINE as P15_HASHTABLESLIM_ZERO_AL
 from adapt_flush_lock_split import BASELINE as P15_FLUSH_LOCK_SPLIT  # noqa: E402
 from adapt_counter_query_blocks import BASELINE as P15_COUNTER_QUERY_BLOCKS  # noqa: E402
 from adapt_pipeline_checkpoint_lowram import BASELINE as P15_PIPELINE_CHECKPOINT_LOWRAM  # noqa: E402
+from adapt_jit_abi_and_codegen_p16 import BASELINE as P16_JIT_ABI_AND_CODEGEN  # noqa: E402
+from adapt_translator_cache_compact import BASELINE as P16_TRANSLATOR_CACHE_COMPACT  # noqa: E402
+from adapt_tracking_volatile_fastpath import BASELINE as P16_TRACKING_VOLATILE_FASTPATH  # noqa: E402
+from adapt_hle_audio_zero_alloc import BASELINE as P16_HLE_AUDIO_ZERO_ALLOC  # noqa: E402
+from adapt_bindless_paged_pressure import BASELINE as P16_BINDLESS_PAGED_PRESSURE  # noqa: E402
+from adapt_paged_bindless_arrays_vk import BASELINE as P16_PAGED_BINDLESS_ARRAYS_VK  # noqa: E402
+from adapt_descriptors_and_pools_p16 import BASELINE as P16_DESCRIPTORS_AND_POOLS  # noqa: E402
+from adapt_renderpass_continuity_p16 import BASELINE as P16_RENDERPASS_CONTINUITY  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -520,7 +528,12 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # blocking LOH compaction, BufferHolder mirror release & TBDR PreloadCbs conversions, HashTableSlim zero-alloc
            # dispose, 3-phase BufferModifiedRangeList lock split, CounterQueue wake coalescing & 128-slot VkQueryPool
            # blocks, and low-RAM play-time pipeline checkpoint gate.
-           set(P15_JIT_COMPILE_SCRATCH) | set(P15_JIT_ARM64_CODEGEN) | set(P15_TRACKING_REPROTECT_BATCH) | set(P15_VMM_KERNEL_FASTPATHS) | set(P15_BINDPOINT_DESCRIPTOR_STATE) | set(P15_BINDINGS_ZERO_ALLOC) | set(P15_LOH_BLOCKING_COMPACTION) | set(P15_BUFFER_MIRROR_PRELOAD) | set(P15_HASHTABLESLIM_ZERO_ALLOC) | set(P15_FLUSH_LOCK_SPLIT) | set(P15_COUNTER_QUERY_BLOCKS) | set(P15_PIPELINE_CHECKPOINT_LOWRAM))
+           set(P15_JIT_COMPILE_SCRATCH) | set(P15_JIT_ARM64_CODEGEN) | set(P15_TRACKING_REPROTECT_BATCH) | set(P15_VMM_KERNEL_FASTPATHS) | set(P15_BINDPOINT_DESCRIPTOR_STATE) | set(P15_BINDINGS_ZERO_ALLOC) | set(P15_LOH_BLOCKING_COMPACTION) | set(P15_BUFFER_MIRROR_PRELOAD) | set(P15_HASHTABLESLIM_ZERO_ALLOC) | set(P15_FLUSH_LOCK_SPLIT) | set(P15_COUNTER_QUERY_BLOCKS) | set(P15_PIPELINE_CHECKPOINT_LOWRAM) |
+           # Phase 16 (AutoResearch Hogwarts Legacy crash fix + FPS/RAM/CPU/Thermal multi-axes): IPA 874 t=0s ARM64
+           # JIT ABI fix + HostMappedUnsafe base cache, compact SoA TranslatorCache, volatile-preserving tracking fast
+           # paths, ownership-safe audio pooling & zero-alloc IPC, paginated bindless cache/arrays + adaptive pressure
+           # reclaim, descriptor LRU payload/Vulkan 14.2.2 prefix/shared-pool trimming, and TBDR render-pass continuity.
+           set(P16_JIT_ABI_AND_CODEGEN) | set(P16_TRANSLATOR_CACHE_COMPACT) | set(P16_TRACKING_VOLATILE_FASTPATH) | set(P16_HLE_AUDIO_ZERO_ALLOC) | set(P16_BINDLESS_PAGED_PRESSURE) | set(P16_PAGED_BINDLESS_ARRAYS_VK) | set(P16_DESCRIPTORS_AND_POOLS) | set(P16_RENDERPASS_CONTINUITY))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -905,7 +918,7 @@ if not args.helpers_only:
     # IPA 856 (phase 4): BufferModifiedRangeList.cs (adapt_guest_flush_wait_attribution) (157). IPA 861: PipelineLayoutCache.cs
     # (adapt_descriptor_set_trim) (158). ThreadedHelpers.cs (adapt_render_wake_batching) (159). Campaign 12: Pool.cs
     # (adapt_pool_pages) (160).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 205 and
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 212 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1185,7 +1198,16 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_hashtableslim_zero_alloc.py',
                                                      'build-utils/melonx/adapt_flush_lock_split.py',
                                                      'build-utils/melonx/adapt_counter_query_blocks.py',
-                                                     'build-utils/melonx/adapt_pipeline_checkpoint_lowram.py'} and
+                                                     'build-utils/melonx/adapt_pipeline_checkpoint_lowram.py',
+                                                     # Phase 16 (AutoResearch Hogwarts Legacy crash fix + FPS/RAM/CPU/Thermal): 8 atomic adapters
+                                                     'build-utils/melonx/adapt_jit_abi_and_codegen_p16.py',
+                                                     'build-utils/melonx/adapt_translator_cache_compact.py',
+                                                     'build-utils/melonx/adapt_tracking_volatile_fastpath.py',
+                                                     'build-utils/melonx/adapt_hle_audio_zero_alloc.py',
+                                                     'build-utils/melonx/adapt_bindless_paged_pressure.py',
+                                                     'build-utils/melonx/adapt_paged_bindless_arrays_vk.py',
+                                                     'build-utils/melonx/adapt_descriptors_and_pools_p16.py',
+                                                     'build-utils/melonx/adapt_renderpass_continuity_p16.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1233,6 +1255,14 @@ if not args.helpers_only:
         'src/Ryujinx.HLE/HOS/Kernel/Threading/KScheduler.cs',
         'src/Ryujinx.Horizon/Sdk/Sf/Hipc/ServerManagerBase.cs',
         'src/Ryujinx.Memory/VirtualMemoryManagerBase.cs',
+        # Phase 16 (AutoResearch Hogwarts Legacy crash fix + FPS/RAM/CPU/Thermal): 7 upstream members joining.
+        'src/Ryujinx.Audio/Backends/Common/HardwareDeviceSessionOutputBase.cs',
+        'src/Ryujinx.Audio/Backends/CompatLayer/CompatLayerHardwareDeviceSession.cs',
+        'src/Ryujinx.Audio/Common/AudioBuffer.cs',
+        'src/Ryujinx.Cpu/LightningJit/TranslatorCache.cs',
+        'src/Ryujinx.Cpu/LightningJit/TranslatorStubs.cs',
+        'src/Ryujinx.Graphics.Vulkan/CommandBufferScoped.cs',
+        'src/Ryujinx.Graphics.Vulkan/Queries/Counters.cs',
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1312,7 +1342,8 @@ if not args.helpers_only:
     # Phase 11: the texture pools' id occupancy (diagnostics only): adapt_pool_id_occupancy joins them (320).
     # Campaign 12: the texture and sampler pools' items and descriptor copies in pages (every title): adapt_pool_pages joins them (321).
     # Phase 15: 12 atomic CPU/JIT + multi-axes adapters join them (355); 18 upstream files join the prepared members (280).
-    check(len(frozen['preparationInputs']) == 355 and len(frozen['preparedMembers']) == 280, 'Wrong final composition')
+    # Phase 16: 8 atomic crash-fix + FPS/RAM/CPU/thermal adapters join them (363); 7 upstream files join the prepared members (287).
+    check(len(frozen['preparationInputs']) == 363 and len(frozen['preparedMembers']) == 287, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
@@ -1493,6 +1524,12 @@ if not args.helpers_only:
         'src/Ryujinx.HLE/HOS/Kernel/SupervisorCall/SyscallHandler.cs',
         'src/Ryujinx.HLE/HOS/Kernel/Threading/KScheduler.cs',
         'src/Ryujinx.Horizon/Sdk/Sf/Hipc/ServerManagerBase.cs',
+    }
+    # Phase 16 (AutoResearch): Audio output session pooling files are outside the GPU/Vulkan/Cpu/Memory closure.
+    OUTSIDE_GPU |= {
+        'src/Ryujinx.Audio/Backends/Common/HardwareDeviceSessionOutputBase.cs',
+        'src/Ryujinx.Audio/Backends/CompatLayer/CompatLayerHardwareDeviceSession.cs',
+        'src/Ryujinx.Audio/Common/AudioBuffer.cs',
     }
     check(CHANGES - OUTSIDE_GPU <= set(gate['fragmented-reads']['requiredPostimages']) and
           # Library.cs and the two HLE files (Core 647) are outside the GPU/Vulkan closure; their own gates bind them.
