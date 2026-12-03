@@ -1,0 +1,31 @@
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 5707c7e..2eb6e02 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -3637,4 +3637,8 @@ static uint64_t present_period(const win_t *o);
+ static uint64_t rt_period_ns(const win_t *o, uint64_t period);
+ static int present_itv(const win_t *o);
++static int g_hz = -1, g_display_mode;
++static _Atomic int g_rb_fb30_k;   // 2 while the fallback holds the game, else 0: written at the end of a present on the presenting thread, read on any thread
++int nvn_rb_video_paced(void);
++static int fps_step_cap(void);
+ __attribute__((weak)) void dm_main_yield_stats(uint64_t *n, uint64_t *ns) { *n = 0; *ns = 0; }   // The host's hle_thread.c provides the ground truth; 0 in graphics unit tests
+ __attribute__((weak)) uint32_t dm_guest_work_qos(unsigned *count) { if (count) *count = 0; return QOS_CLASS_UNSPECIFIED; }
+@@ -4731,5 +4735,4 @@ __attribute__((weak)) void s2a_fps_slots_note(char *buf, size_t n) { (void)n; bu
+ __attribute__((weak)) void nvn_be_rt_window(uint32_t *w, uint32_t *h, uint32_t *fmt) { *w = *h = *fmt = 0; }
+ __attribute__((weak)) void s2a_fps_cap_watch(void) {}
+-static int g_hz = -1, g_display_mode;
+ static _Atomic int g_game_itv = 1;   // when pacing by the game's interval, the interval the game currently sets (in game mode 2 = 30 fps; nvn_game_fps reports it to the graphics layer, which sets the display link from it)
+ // RewindBox (patch 0319): the interval of the game's last present, for nvn_mtl.m's no-lock guard (rb_drs_escape_step); any thread
+@@ -4772,5 +4775,4 @@ static int video_cap(void) {
+ }
+ // RewindBox (patch 0068): whether a video caps the presents at 30 now, for the reason of the 'present pacing mode' line (nvn_mtl.m link_sync); any thread
+-int nvn_rb_video_paced(void);
+ int nvn_rb_video_paced(void) { pthread_mutex_lock(&g_vid_mu); int v = g_vid_cap; pthread_mutex_unlock(&g_vid_mu); return v; }
+ static int fps_step_cap(void) {
+@@ -4846,5 +4848,4 @@ static _Atomic int rb_thermal_guest_hold;
+ //   as before for those games
+ #include "rb_fallback30.h"
+-static _Atomic int g_rb_fb30_k;   // 2 while the fallback holds the game, else 0: written at the end of a present on the presenting thread, read on any thread
+ int nvn_rb_fb30_holding(void);   // nvn_mtl.m nvn_be_present_with_hold: whether the frame it queues is one the fallback holds
+ int nvn_rb_fb30_holding(void) { return atomic_load_explicit(&g_rb_fb30_k, memory_order_relaxed) == 2; }
