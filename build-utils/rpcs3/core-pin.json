@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 953,
- "note": "RPCS3 Core 953 = Core 952 (IPA 876) + GTA V (BLES01807, Build 876 logs) sustained 30 FPS, stutter elimination and audio-crackling P0 migration lot (30 files, 2 new headers IOSAudioMigration953.h and IOSZcullPolicy953.h, exact 100/100 verified AutoResearch experiments + 2-pass independent adversarial review PASS resolving 4 BLOCKERs, 6 IMPORTANTs and MINORs: REWINDBOX_AUDIO_MIGRATION_953 one-shot config.yml migration to Enable Time Stretching=true / 112 ms buffer preserving custom buffers != 34 ms and manual settings + IOSAudioRecovery refill cap <=75% of 100 ms wait_limit & 5 ms C2 quintic stereo_fader + stereo C2 quintic IOSAudioSmooth + REWINDBOX_AUDIO_SMOOTH_TS_953 + IOSAudioTempo overflow_guard & fast up-slew; 32-way/32-ghost SIMD IOSTextureLookupMemo + 64-bit word-packed key_hash + single acquire fence + O(active) m_active_bits sampler_bindings + epoch_enabled-gated REWINDBOX_FRAME_END_EPOCH_953 + strict monotonic deferred REWINDBOX_PUT_EPOCH_FILTER_953; REWINDBOX_COLOR_MASK_READ_ONLY_953 via surface_color_target_mask() paired with on_color_clear WAR+RAW disarm in VKGSRender.cpp + lock-free 4-entry TLS VkRenderPass cache with mutex+gen invalidation before destroy + TRANSFER_SRC same-layout elision + 2-entry MRU IOSRenderPassCensus + progressive IOSStaleTextureSweep stride 4->32; EDGE-safe ZCULL 1200 us/200 us pacing preserving 4 KiB lpar_reports + 128B IOSMoltenVKExec present_tracker single CAS; REWINDBOX_PPU_WAIT_COALESCE_953 <1000 us -> <=2000 us with gentle 2x ramp >=200 us + <2 us WFE bucket-0 fast path & 512 batch + 256 ppu_park batch + single-lane spurs_relaxed_store + trivial TLS spu_wait::add/poll with safe ~claim() + 128B IOSWaitingSuspend944 + unchanged thermal ledger skip). Compilation-only route: the Apple host harnesses were not run. Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Not run on an iPhone.",
+ "build": 954,
+ "note": "RPCS3 Core 954 = Core 953 (IPA 877) + GTA V (BLES01807, Build 877 W25 logs) sustained 30 FPS, TBDR render-pass consolidation, EDGE-safe ZCULL boundary early-flush, RSX CALL PUT-horizon flow, lv2 waiting-suspend reap, SPU idle wakeup reduction and residual audio low-ring guard (23 files, 3 new headers IOSZcullEdgeFlush954.h, IOSRenderTargetReadOnly954.h, IOSAudioPacing954.h, exact 200/200 verified AutoResearch experiments + 2-pass independent adversarial review PASS resolving 4 BLOCKERs, 4 IMPORTANTs and 6 MINORs + public rsx::thread::ios_fifo_ret_addr() accessor and literal if (!watched) contract: REWINDBOX_ZCULL_EDGE_FLUSH_954 boundary early-submit preserving 4 KiB lpar_reports + 200 us/100 us ZCULL pacing + IOSEarlySubmit 20/24; REWINDBOX_RT_REACHABLE_RO_954 polygon-gated exact RSX write-reachability + REWINDBOX_INPASS_LAYOUT_954 GENERAL/FEEDBACK_LOOP->SHADER_READ_ONLY via raw->change_layout() + REWINDBOX_TEMP_COPY_OPT_954 call-site color snapshot elision keeping snapshot_color_feedback byte-identical + 128B IOSRenderPassCensus; REWINDBOX_PUT_HORIZON_FLOW_954 RSX CALL main-ring horizon + REWINDBOX_ACQUIRE_EPOCH_954 flip-semaphore acquire skip; REWINDBOX_LV2_WAITING_REAP_954 double-confirmed schedule_all reap + REWINDBOX_VM_WRITER_FAST_954 fast slot check + zero-extra-spin SPU idle 80 us/2560 us; REWINDBOX_AUDIO_LOWRING_954 3-block guard + Policy 954 notice). Compilation-only route: the Apple host harnesses were not run. Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Not run on an iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -15,42 +15,42 @@
     "Read the declared Core build",
     "Select the retained Core toolchain",
     "Restore compiler objects of the same frozen recipe",
-    "Authenticate the Core 953 source closure and the native dependency",
+    "Authenticate the Core 954 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 953",
-    "Verify the actual binary and write its Core 953 identity",
+    "Compile and link the actual iPhone Core 954",
+    "Verify the actual binary and write its Core 954 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 953 without an application delivery",
+    "Upload the verified Core 954 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Preserve real diagnostics including partial failures"
    ],
-   "source": "edc51593bc28d11a473e93210ebc3716d026e02c",
-   "run": 47129678618,
+   "source": "4679866759fb56cc807b6d2d6084bedfe2028ecd",
+   "run": 47189692808,
    "attempt": 1,
-   "job": 144335646073,
-   "artifact": 15738238402,
-   "name": "RPCS3Core-953-edc51593bc28d11a473e93210ebc3716d026e02c",
-   "bytes": 30652988,
-   "sha256": "d138b0e31808ef80964df168885581f7f4d325ad87c6ea28b5585bea09c05ec5",
-   "expiresAt": "2027-01-02T15:16:11Z"
+   "job": 144551422451,
+   "artifact": 15768774181,
+   "name": "RPCS3Core-954-4679866759fb56cc807b6d2d6084bedfe2028ecd",
+   "bytes": 30656064,
+   "sha256": "e6ba952883e37994f809cbdb75a2edffeb4427b0b205a981fef34f9778ea027d",
+   "expiresAt": "2027-01-02T20:15:00Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core953",
-  "dylibBytes": 81270904,
-  "dylibSha256": "c7f2ec1ec64360c2af83bdf737d8c17833157b0ce67c1aebc65684ecb1a77c44",
-  "identitySha256": "a55b3d67eb65d1b2aae23ac2783ba11df958d81c4112f2951146ca9b6f0cd0a6",
+  "type": "rpcs3-ios-core954",
+  "dylibBytes": 81271624,
+  "dylibSha256": "a19e3287b8aea403eb0239e652872489f0b333d16d6d14d74c865bbb7a76c64e",
+  "identitySha256": "67e99196cef85943362fa079ea9e5265e054ee6ef9cca31a74abeffb65ed2497",
   "proofMember": "core610-proof.json",
-  "proofSha256": "1f5898b889f6063c20ff0a9f4dbd1e05c91cd0584206a7301cce632606b183b8",
-  "payloadFingerprint": "f32bf3f6a65e67b5a765ca7e71b627e5230c6184ecb877c9ee7101f90cd86d44"
+  "proofSha256": "9d07d4dfc0ae3c38b168edff079ca0c637fa8b7c819f89ccdebf990c37720bc1",
+  "payloadFingerprint": "f0ce229f49b814ed869971f539854638eeea31c4b065b9fa66c3c5022700f403"
  },
  "canonical": {
-  "patchSha256": "1b5332cea40e39916a56e5103a252b2f17cf1fa03698808602ea89fdef7fbf79",
-  "postimages": 524,
+  "patchSha256": "cb8f5634adf7cd15f79497181462fde58c26d67580e6e854e1ca5d177b5fe79b",
+  "postimages": 527,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
  "abi": 30,
@@ -298,13 +298,14 @@
   "savestate_applied",
   "resumed=%d",
   "COREPROF CLUSTER947 session=%llu",
-  "rpcs3.pipeline-cache-checkpoint"
+  "rpcs3.pipeline-cache-checkpoint",
+  "Resolved title policy 954"
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "bacd0d1a3bc8295070e0c799baad0e978de54bee",
-  "run": 47068003729,
-  "artifact": 15702546775,
-  "payloadFingerprint": "e2d24b796f7f26a53dacb854577a520bb183afa7eb2f8441aeb1ef3e1fc062ec"
+  "source": "edc51593bc28d11a473e93210ebc3716d026e02c",
+  "run": 47129678618,
+  "artifact": 15738238402,
+  "payloadFingerprint": "f32bf3f6a65e67b5a765ca7e71b627e5230c6184ecb877c9ee7101f90cd86d44"
  }
 }
