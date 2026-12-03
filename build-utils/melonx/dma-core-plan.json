@@ -235,7 +235,15 @@
   "build-utils/melonx/adapt_bindless_paged_pressure.py",
   "build-utils/melonx/adapt_paged_bindless_arrays_vk.py",
   "build-utils/melonx/adapt_descriptors_and_pools_p16.py",
-  "build-utils/melonx/adapt_renderpass_continuity_p16.py"
+  "build-utils/melonx/adapt_renderpass_continuity_p16.py",
+  "build-utils/melonx/adapt_paged_buffer_mirrors_p17.py",
+  "build-utils/melonx/adapt_descriptors_and_arrays_p17.py",
+  "build-utils/melonx/adapt_renderpass_key_and_vb_p17.py",
+  "build-utils/melonx/adapt_fences_barriers_queries_p17.py",
+  "build-utils/melonx/adapt_gpu_bindings_pools_p17.py",
+  "build-utils/melonx/adapt_gpu_memory_shaders_p17.py",
+  "build-utils/melonx/adapt_tracking_partition_p17.py",
+  "build-utils/melonx/adapt_audio_dsp_hle_fs_p17.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -420,7 +428,15 @@
   "src/Ryujinx.Cpu/LightningJit/TranslatorCache.cs",
   "src/Ryujinx.Cpu/LightningJit/TranslatorStubs.cs",
   "src/Ryujinx.Graphics.Vulkan/CommandBufferScoped.cs",
-  "src/Ryujinx.Graphics.Vulkan/Queries/Counters.cs"
+  "src/Ryujinx.Graphics.Vulkan/Queries/Counters.cs",
+  "src/Ryujinx.Audio/Renderer/Dsp/Command/MultiTapBiquadFilterCommand.cs",
+  "src/Ryujinx.Audio/Renderer/Server/Mix/MixContext.cs",
+  "src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IFile.cs",
+  "src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IStorage.cs",
+  "src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartitionAllocator.cs",
+  "src/Ryujinx.Graphics.Gpu/Memory/VirtualRangeCache.cs",
+  "src/Ryujinx.Graphics.Vulkan/BufferMirrorRangeList.cs",
+  "src/Ryujinx.Graphics.Vulkan/VertexBufferState.cs"
  ],
  "productionAdditions": [
   "src/Ryujinx.HLE/EmbeddedOnline.cs",
@@ -936,7 +952,11 @@
     "src/Ryujinx.Cpu/LightningJit/TranslatorCache.cs",
     "src/Ryujinx.Cpu/LightningJit/TranslatorStubs.cs",
     "src/Ryujinx.Graphics.Vulkan/CommandBufferScoped.cs",
-    "src/Ryujinx.Graphics.Vulkan/Queries/Counters.cs"
+    "src/Ryujinx.Graphics.Vulkan/Queries/Counters.cs",
+    "src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartitionAllocator.cs",
+    "src/Ryujinx.Graphics.Gpu/Memory/VirtualRangeCache.cs",
+    "src/Ryujinx.Graphics.Vulkan/BufferMirrorRangeList.cs",
+    "src/Ryujinx.Graphics.Vulkan/VertexBufferState.cs"
    ],
    "compiledBindings": [
     {
@@ -2342,6 +2362,42 @@
       "src/Ryujinx.Graphics.Vulkan/Queries/Counters.cs"
      ],
      "productionPath": "src/Ryujinx.Graphics.Vulkan/Queries/Counters.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartitionAllocator.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartitionAllocator.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Gpu/Memory/VirtualRangeCache.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Gpu/Memory/VirtualRangeCache.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Vulkan/BufferMirrorRangeList.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/BufferMirrorRangeList.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Vulkan/VertexBufferState.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/VertexBufferState.cs"
     }
    ]
   },
@@ -6268,7 +6324,11 @@
     "src/Ryujinx.Horizon/Sdk/Sf/Hipc/ServerManagerBase.cs",
     "src/Ryujinx.Audio/Backends/Common/HardwareDeviceSessionOutputBase.cs",
     "src/Ryujinx.Audio/Backends/CompatLayer/CompatLayerHardwareDeviceSession.cs",
-    "src/Ryujinx.Audio/Common/AudioBuffer.cs"
+    "src/Ryujinx.Audio/Common/AudioBuffer.cs",
+    "src/Ryujinx.Audio/Renderer/Dsp/Command/MultiTapBiquadFilterCommand.cs",
+    "src/Ryujinx.Audio/Renderer/Server/Mix/MixContext.cs",
+    "src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IFile.cs",
+    "src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IStorage.cs"
    ]
   },
   {

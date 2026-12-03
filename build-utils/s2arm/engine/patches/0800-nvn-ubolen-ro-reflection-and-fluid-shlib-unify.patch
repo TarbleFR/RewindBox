@@ -1,0 +1,95 @@
+From a663b41c425bc12c42792b4edfae3703ad0f7942 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 13:34:02 +0000
+Subject: [PATCH 800/807] 0800: fix ubolen/sbsize const-device reflection in
+ rb_first_stage_ro, unify fluid shlib deferral, unblock course_exact, enable
+ cold fallback parallel kicks
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 32 ++++++++++++++++++++++----------
+ 1 file changed, 22 insertions(+), 10 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 8892255..07e2f1e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -14703,14 +14703,21 @@ static int rb_first_stage_ro(NSDictionary *j, int stage) {
+         }
+         // Reflection's argument-buffer and helper buffers must themselves be read-only.
+         // Pointers to nested raw memory tables are excluded even through a const base.
++        // RewindBox: gal_spvx.c emits ubolen/sbsize as NonWritable BufferBlock -> SPIRV-Cross emits
++        // `const device _N*` (never `constant `); allow host-owned read-only size tables (`ubolen`/`sbsize`)
++        // and read-only `push` constants while keeping all guest writable buffers/tex_pool strictly rejected.
+         static NSSet *uniforms, *samplers, *sampled;
+         static dispatch_once_t once;
+         dispatch_once(&once,^{
+-            uniforms=[NSSet setWithArray:@[@"c1",@"cbuf",@"drvcb",@"support",@"lb",@"uvx",@"sbsize",@"ubolen"]];
++            uniforms=[NSSet setWithArray:@[@"c1",@"cbuf",@"drvcb",@"support",@"lb",@"uvx",@"sbsize",@"ubolen",@"push"]];
+             samplers=[NSSet setWithArray:@[@"samp",@"samp_ubo",@"samp_c2a",@"samp_id",@"samp_tex",@"samp_pool"]];
+             sampled=[NSSet setWithArray:@[@"tex",@"tex_ubo",@"tex_c2a",@"tbuf",@"tbuf_ubo"]];
+         });
+-        if ([uniforms containsObject:k] && [t hasPrefix:@"constant "]) continue;
++        const int rb_first_ro_dev = ([k isEqual:@"ubolen"] || [k isEqual:@"sbsize"] || [k isEqual:@"push"]);
++        if ([uniforms containsObject:k] &&
++            ([t hasPrefix:@"constant "] ||
++             (rb_first_ro_dev && ([t hasPrefix:@"const device "] ||
++                                  (([k isEqual:@"ubolen"] || [k isEqual:@"sbsize"]) && [t hasPrefix:@"device "]))))) continue;
+         if ([samplers containsObject:k] && ([t isEqual:@"sampler"] || [t hasPrefix:@"array<sampler,"])) continue;
+         if (([k isEqual:@"sbuf"] || [k isEqual:@"sbuf_ubo"]) && [b[@"rw"] isKindOfClass:NSNumber.class] && [t hasPrefix:@"const device "]) continue;
+         if (rb_first_recovery() && ([k isEqual:@"img"] || [k isEqual:@"img_ubo"]) &&
+@@ -15335,6 +15342,7 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only
+             NSString *k = [NSString stringWithFormat:@"%02x%02x%02x%02x%02x%02x%02x%02x", md[0], md[1], md[2], md[3], md[4], md[5], md[6], md[7]];
+             NSString *stage = g_shmap[k];
+             if (!stage) stage = shmap_rt_get(k);
++            if (!stage && dm_shader_reuse(k.UTF8String)) stage = shmap_rt_get(k);
+             if (!stage) continue;
+             int st = stage_of(stage);
+             if (st < 0 || st == 5) continue;
+@@ -17257,7 +17265,9 @@ static int rb_first_disk_pair(const uint8_t keys[6][8]) {
+     return mask==3;
+ }
+ static const prog_t *rb_first_bind_snapshot(const prog_t *p, int stages) {
+-    if (!rb_first_draw_on() || !rb_observed_workers_on() || !p->serial || p->nstage != 2 || (stages & 3) != 3 ||
++    const int lazy_on = (rb_first_draw_on() && rb_observed_workers_on()) ||
++                        (rb_fluid_shlib_on() && rb_fluid_pso_on() && !rb_ref_profile_on());
++    if (!lazy_on || !p->serial || p->nstage != 2 || (stages & 3) != 3 ||
+         !nvn_prog_snap_get || serial_get(p->serial)) return NULL;
+     uint8_t keys[6][8], ok=0;
+     const prog_t *snap=nvn_prog_snap_get(p->serial,keys,&ok,NULL);
+@@ -29454,7 +29464,8 @@ static const p_draw_idx *rb_first_shape(const p_draw *dw, const p_draw_idx *di,
+ // stages, storage-writing shaders, unverified reflection, persistent/non-steady/display RTs,
+ // depth prepasses, stencil passes, small quads, or occlusion/TF draws; bounded by rb_first_allow.
+ static int rb_fluid_shlib_try_defer(const p_draw *dw, const p_draw_idx *di) {
+-    if (!rb_fluid_shlib_on() || !rb_fluid_pso_on() || rb_ref_profile_on() || rb_course_exact()) return 0;
++    const int rb_fluid_course_exact = rb_course_exact() && (!rb_fluid_pso_on() || rb_ref_profile_on());
++    if (!rb_fluid_shlib_on() || !rb_fluid_pso_on() || rb_ref_profile_on() || rb_fluid_course_exact) return 0;
+     if (over_prepass() || rb_pso_visibility_required()) return 0;
+     p_draw_idx shape_buf;
+     const p_draw_idx *sh = di;
+@@ -29492,6 +29503,7 @@ static int rb_fluid_shlib_try_defer(const p_draw *dw, const p_draw_idx *di) {
+         NSString *k = @(key);
+         NSString *stage = g_shmap[k];
+         if (!stage) stage = shmap_rt_get(k);
++        if (!stage && dm_shader_reuse(key)) stage = shmap_rt_get(k);
+         if (!stage) { refl_known = 0; break; }
+         int st = stage_of(stage);
+         if ((st != 0 && st != 1) || seen_st[st]) { has_non_vs_fs = 1; break; }
+@@ -29568,12 +29580,12 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
+     const int first_active = (g_rb_first_snap && rb_first_draw_on() && rb_observed_workers_on() &&
+                               S.prog == g_rb_first_live && S.bst[0] == S.prog && S.bst[1] == S.prog &&
+                               S.bser[0] == g_rb_first_snap->serial && S.bser[1] == g_rb_first_snap->serial);
+-    if (first_active) {
+-        if (rb_first_skip_libraries(rb_first_shape(dw,di,&shape))) {
+-            g_udc_precise=0; g_udc_lmap=NULL; g_udc_fsfn=0; g_mdxc.next=NULL;
+-            return;
+-        }
+-    } else if (rb_fluid_shlib_try_defer(dw, di)) {
++    // RewindBox: unified cold-cache library deferral (rb_fluid_shlib_unified): if first_active
++    // rejects on a first-draw gate, still allow rb_fluid_shlib_try_defer to defer safe cold VS/FS draws.
++    int rb_fluid_shlib_unified = 0;
++    if (first_active && rb_first_skip_libraries(rb_first_shape(dw, di, &shape))) rb_fluid_shlib_unified = 1;
++    else if (rb_fluid_shlib_try_defer(dw, di)) rb_fluid_shlib_unified = 1;
++    if (rb_fluid_shlib_unified) {
+         g_udc_precise=0; g_udc_lmap=NULL; g_udc_fsfn=0; g_mdxc.next=NULL;
+         return;
+     }

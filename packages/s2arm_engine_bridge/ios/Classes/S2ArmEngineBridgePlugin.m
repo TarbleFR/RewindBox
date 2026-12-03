@@ -854,6 +854,8 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   // instead of restricting them to Mario Kart World alone.
   BOOL fastFusion = [gid caseInsensitiveCompare:@"040041E0212AE000"] == NSOrderedSame;
   BOOL marioKartWorld = [gid caseInsensitiveCompare:@"0400C3F00006E000"] == NSOrderedSame;
+  BOOL zeldaOotRemake = [gid caseInsensitiveCompare:@"0400486024DEC000"] == NSOrderedSame;
+  BOOL fireEmblem = [gid caseInsensitiveCompare:@"04007EF01F8AE000"] == NSOrderedSame;
   const char *allTitles = "1";
   int vertexProfile = setenv("S2A_RB_NVN2_VATTR_PREFIX", fastFusion ? "1" : "0", 0);
   int stagingProfile = setenv("S2A_RB_UP_PRESSURE_TRIM", allTitles, 0);
@@ -880,8 +882,8 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   int uniformBoundsProfile = setenv("S2A_RB_UNIFORM_BOUNDS_REUSE", allTitles, 0);
   int waitProbeProfile = setenv("S2A_RB_IDLE_WAIT_PROBE", allTitles, 0);
   int frameKeyProfile = setenv("S2A_RB_FRAME_SHADER_KEY", allTitles, 0);
-  // IPA 786: 82 and 96 on-screen drops in successive 300-frame windows at guest 30 FPS.
-  int displayTicksProfile = setenv("S2A_RB_LINK_GAME30", kartRender, 0);
+  // IPA 786 / 877: keep base display-link rate with 33.3 ms hold in game-30 mode (MKW recovery & Fire Emblem native 30 FPS).
+  int displayTicksProfile = setenv("S2A_RB_LINK_GAME30", (marioKartWorld || fireEmblem) ? "1" : "0", 0);
   // IPA 825: with no frame-rate limit set, Mario Kart World stayed at 30 fps for minutes once it had held present interval 2
   // for a second (resolution pushes and one-frame spikes sent it there). Engine patch 0319 keeps it at 60 fps.
   int noLockProfile = setenv("S2A_RB_DRS_NO_LOCK", kartRender, 0);
@@ -892,6 +894,24 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   int automaticProbeProfile = setenv("S2A_RB_AUTO_PROBE", "0", 0);
   int saveRestoreProfile = setenv("S2A_RB_SAVE_PROFILE", "1", 0);
   int saveTitleSlots = setenv("S2A_RB_SAVE_TITLE_SLOTS", "1", 0);
+  // IPA 877: restore MetalFX spatial & temporal defaults with Metal 4 direct prefix,
+  // cold-cache pipeline prewarm/observed lanes, and quality-preserving per-title pacing defaults
+  // (env.txt and explicit user settings always win via overwrite=0; never alters native cadence or resolution).
+  int metalFxProfile = setenv("S2A_RB_TENSOR_METALFX", allTitles, 0) ||
+                       setenv("S2A_RB_DLSS_METALFX", allTitles, 0) ||
+                       setenv("S2A_RB_GPU_FX_PREFIX", allTitles, 0);
+  int coldCacheProfile = setenv("S2A_RB_NVN2_DISK_CACHE", allTitles, 0) ||
+                         setenv("S2A_RB_PREWARM_AUX", allTitles, 0) ||
+                         setenv("S2A_RB_COLD_OBSERVED_LANES", allTitles, 0);
+  int titleTuningProfile = 0;
+  if (marioKartWorld) {
+    titleTuningProfile = setenv("S2A_RB_DRS_HOLD_MS", "15.5", 0) ||
+                         setenv("S2A_RB_ACQUIRE_DEBOUNCE", "1", 0);
+  } else if (zeldaOotRemake) {
+    titleTuningProfile = setenv("S2A_RB_YIELD_EVENT_ADAPT", "1", 0);
+  } else if (fireEmblem) {
+    titleTuningProfile = setenv("S2A_RB_ENC_RT_ADAPT", "1", 0);
+  }
   // Frame generation for every game (engine rb_fg.h, MetalFX frame interpolation, iOS 26), off unless the player enabled it; its display
   // rate is exported by S2ArmSettingsPrepareLaunch. S2A_RB_FI_ALL (the legacy adaptive key) is read by the engine only under S2A_RB_FG=0.
   // Universal shadow scaling, fluid non-blocking pipeline compilation (patch 0419), and performance/thermal profile.
@@ -915,10 +935,11 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
                        pipelinePriorityProfile || shaderCompletionProfile || pipelineLookaheadProfile ||
                        uniformBoundsProfile || waitProbeProfile || frameKeyProfile ||
                        displayTicksProfile || noLockProfile || residencyCensusProfile || shaderVariantProfile || automaticProbeProfile ||
-                       saveRestoreProfile || saveTitleSlots || frameInterpolationProfile || frameInterpolationAllProfile ||
+                       saveRestoreProfile || saveTitleSlots || metalFxProfile || coldCacheProfile || titleTuningProfile ||
+                       frameInterpolationProfile || frameInterpolationAllProfile ||
                        shadowScaleProfile || fluidPsoProfile || perfProfileStatus;
   s2arm_journal("gameProfile", profileFailed ? "failed" : "selected",
-                "\"profile\":\"%s\"", fastFusion ? "fast-fusion" : marioKartWorld ? "mario-kart-world" : "default");
+                "\"profile\":\"%s\"", fastFusion ? "fast-fusion" : marioKartWorld ? "mario-kart-world" : zeldaOotRemake ? "zelda-oot-remake" : fireEmblem ? "fire-emblem" : "default");
   // The game language, the engine's brief overlay that the in-game menu shows or hides, and the game's settings profile (the
   // engine's variables of the picture settings; a value from the launch environment or env.txt is kept)
   S2ArmSettingsPrepareLaunch(gid);

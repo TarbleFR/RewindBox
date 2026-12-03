@@ -326,6 +326,14 @@ from adapt_bindless_paged_pressure import apply as adapt_bindless_paged_pressure
 from adapt_paged_bindless_arrays_vk import apply as adapt_paged_bindless_arrays_vk
 from adapt_descriptors_and_pools_p16 import apply as adapt_descriptors_and_pools_p16
 from adapt_renderpass_continuity_p16 import apply as adapt_renderpass_continuity_p16
+from adapt_paged_buffer_mirrors_p17 import apply as adapt_paged_buffer_mirrors_p17
+from adapt_descriptors_and_arrays_p17 import apply as adapt_descriptors_and_arrays_p17
+from adapt_renderpass_key_and_vb_p17 import apply as adapt_renderpass_key_and_vb_p17
+from adapt_fences_barriers_queries_p17 import apply as adapt_fences_barriers_queries_p17
+from adapt_gpu_bindings_pools_p17 import apply as adapt_gpu_bindings_pools_p17
+from adapt_gpu_memory_shaders_p17 import apply as adapt_gpu_memory_shaders_p17
+from adapt_tracking_partition_p17 import apply as adapt_tracking_partition_p17
+from adapt_audio_dsp_hle_fs_p17 import apply as adapt_audio_dsp_hle_fs_p17
 
 
 def replace_once(path, old, new):
@@ -953,6 +961,14 @@ def main():
     adapted += adapt_paged_bindless_arrays_vk(source)
     adapted += adapt_descriptors_and_pools_p16(source)
     adapted += adapt_renderpass_continuity_p16(source)
+    adapted += adapt_paged_buffer_mirrors_p17(source)
+    adapted += adapt_descriptors_and_arrays_p17(source)
+    adapted += adapt_renderpass_key_and_vb_p17(source)
+    adapted += adapt_fences_barriers_queries_p17(source)
+    adapted += adapt_gpu_bindings_pools_p17(source)
+    adapted += adapt_gpu_memory_shaders_p17(source)
+    adapted += adapt_tracking_partition_p17(source)
+    adapted += adapt_audio_dsp_hle_fs_p17(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1133,7 +1149,10 @@ def main():
                  'adapt_flush_lock_split.py', 'adapt_counter_query_blocks.py', 'adapt_pipeline_checkpoint_lowram.py',
                  'adapt_jit_abi_and_codegen_p16.py', 'adapt_translator_cache_compact.py', 'adapt_tracking_volatile_fastpath.py',
                  'adapt_hle_audio_zero_alloc.py', 'adapt_bindless_paged_pressure.py', 'adapt_paged_bindless_arrays_vk.py',
-                 'adapt_descriptors_and_pools_p16.py', 'adapt_renderpass_continuity_p16.py']:
+                 'adapt_descriptors_and_pools_p16.py', 'adapt_renderpass_continuity_p16.py',
+                 'adapt_paged_buffer_mirrors_p17.py', 'adapt_descriptors_and_arrays_p17.py', 'adapt_renderpass_key_and_vb_p17.py',
+                 'adapt_fences_barriers_queries_p17.py', 'adapt_gpu_bindings_pools_p17.py', 'adapt_gpu_memory_shaders_p17.py',
+                 'adapt_tracking_partition_p17.py', 'adapt_audio_dsp_hle_fs_p17.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'

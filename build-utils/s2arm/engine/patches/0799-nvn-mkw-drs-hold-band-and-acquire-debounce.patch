@@ -1,0 +1,168 @@
+From 454a7047760be0b1387066a6c1fd33153cb6cd71 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 13:30:49 +0000
+Subject: [PATCH 799/807] 0799: fix MKW 30 FPS lock (15.5 ms DRS hold band, no
+ 33.2 ms auto-30 trap, acquire debounce on 1-frame itv=2 blips)
+
+---
+ graphics/nvn/gfx/nvn/hle_nvn.c         | 11 ++++++--
+ graphics/nvn/gfx/nvn/nvn_mtl.m         | 35 +++++++++++++++++++++++---
+ graphics/nvn/gfx/nvn/nvn_session.inc   |  2 ++
+ graphics/nvn/gfx/nvn/rb_present_hold.h | 10 +++++++-
+ 4 files changed, 52 insertions(+), 6 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 9cd0632..57cdc9d 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -3549,6 +3549,7 @@ static void rb_acquire_sleep(const NVNsync *s, uint64_t ns) {
+     pthread_mutex_unlock(&g_rb_acq_mu);
+ }
+ static _Atomic int g_rb_interval_debounce;
++static _Atomic int g_rb_acquire_debounce;
+ typedef struct { win2 layout; rb_present_samples samples; rb_present_hold display_hold; } rb_present_history;
+ FITS(rb_present_history, NVNwindow);
+ static void nvn2_win_init(NVNwindow *w, const NVNwindowBuilder *b);
+@@ -3822,13 +3823,18 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
+         }
+         int display_phase=rb_lf_switch(RB_DISPLAY);
+         uint64_t p0 = now_ns();
+-        if (nvn_be_link_active()) { if (!nvn_be_link_wait_tick(present_itv(o), period ? 2 * period : 33333333ull) && wait) sleep_until_ns(at); }   // DM_PRESENT_LINK: pacing fully follows the display link (wait for the present interval's display-link ticks when running fast, go immediately when behind); our own 60 Hz clock is only the fallback when no display-link tick arrives
++        int acq_itv = present_itv(o);
++        if (nvn_rb_thermal_scope() && rb_pacing_setting(&g_rb_acquire_debounce, "S2A_RB_ACQUIRE_DEBOUNCE")) {
++            acq_itv = rb_window_acquire_itv(&((const rb_present_history *)o)->display_hold, acq_itv, 1);
++        }
++        uint64_t acq_period = (acq_itv == 1 && period >= 33333331ull) ? 16666667ull : period;
++        if (nvn_be_link_active()) { if (!nvn_be_link_wait_tick(acq_itv, acq_period ? 2 * acq_period : 33333333ull) && wait) sleep_until_ns(at); }   // DM_PRESENT_LINK: pacing fully follows the display link (wait for the present interval's display-link ticks when running fast, go immediately when behind); our own 60 Hz clock is only the fallback when no display-link tick arrives
+         else if (wait) sleep_until_ns(at);
+         // RewindBox (patch 0068): at most one frame between the game's present and the display. In the IPA 765 race (Mario Kart World, iPhone17,2, 30 FPS limit) a frame waited about
+         //   one whole period in the present queue: 0 empty ticks in 300 presents, game enqueue to target display p50 85-93 ms (2.6 periods). The display link takes the frames in order,
+         //   one a tick, so once one frame waits it waits for good while the game keeps the pace. The frame now starts only once the link has taken every frame queued before it
+         //   (nvn_be_present_wait_taken, nvn_mtl.m: only for a held period over 25 ms on a 60 / 120 Hz link, where a missed tick costs one refresh; S2A_RB_PRESENT_DEPTH=0 turns it off)
+-        if (nvn_be_link_active()) nvn_be_present_wait_taken(period / 1e9);
++        if (nvn_be_link_active()) nvn_be_present_wait_taken(acq_period / 1e9);
+         pace_ns = now_ns() - p0;
+         if (display_phase>=0) rb_lf_switch(display_phase);
+     } else {   // DM_DETCLOCK_PACE=1 (used by the screenshot gate): while the guest clock advances per frame, each frame's wall clock is no shorter than one step -- frame count and in-game time are deterministic, and the background loading thread has at least one step of wall clock available per frame;
+@@ -7059,6 +7065,7 @@ int dm_nvn_shutdown_session(void) {
+     g_rt_comp_ms = g_rt_period_ms = 0;
+     atomic_store(&g_rb_submit_rt_option, 0); atomic_store(&g_rb_submit_sched_opt, 0); atomic_store(&g_rb_submit_rt_heat, -1);   // RewindBox (patch 0639): read again next session
+     atomic_store(&g_rb_interval_debounce, 0);
++    atomic_store(&g_rb_acquire_debounce, 0);
+     g_frame = 0; g_hz = -1; g_display_mode = 0; g_game_itv = 1;
+     atomic_store(&g_rb_itv2_run, 0);   // RewindBox (patch 0327)
+     pthread_mutex_lock(&g_rb_itv_mu); memset(&g_rb_itv, 0, sizeof g_rb_itv); pthread_mutex_unlock(&g_rb_itv_mu);   // RewindBox (patch 0328): the trace's frames are this session's
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 2072931..8892255 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -4313,6 +4313,28 @@ static int rb_drs_hot(uint64_t f) {
+                             (unsigned long long)f, state, stored - 1, hot, p95, (unsigned long long)atomic_load(&g_drs_hot_raised));
+     return hot;
+ }
++static _Atomic int g_rb_drs_hold_ms_us;   // RewindBox: 60 fps DRS hold in microseconds (default 15500 = 15.5 ms; S2A_RB_DRS_HOLD_MS)
++static _Atomic int g_rb_drs_hold_30_opt;  // RewindBox: S2A_RB_DRS_HOLD_30=1 restores legacy 33.2 ms hold at automatic game-30
++static uint64_t rb_drs_hold_60_ns(void) {
++    int us = atomic_load_explicit(&g_rb_drs_hold_ms_us, memory_order_relaxed);
++    if (!us) {
++        const char *e = getenv("S2A_RB_DRS_HOLD_MS");
++        double ms = 15.5;
++        if (e && *e) {
++            char *end = NULL;
++            double v = strtod(e, &end);
++            if (end != e && !*end && isfinite(v) && v >= 10.0 && v <= 16.6) ms = v;
++        }
++        us = (int)llround(ms * 1000.0);
++        if (us < 10000) us = 10000;
++        if (us > 16600) us = 16600;
++        int zero = 0;
++        if (atomic_compare_exchange_strong(&g_rb_drs_hold_ms_us, &zero, us))
++            MLOG("[rb-guest-drs] 60 fps DRS hold=%.2f ms (S2A_RB_DRS_HOLD_MS; automatic game-30 33.2 ms hold %s via S2A_RB_DRS_HOLD_30)",
++                 us / 1000.0, rb_opt_in_setting(&g_rb_drs_hold_30_opt, "S2A_RB_DRS_HOLD_30") ? "on" : "off");
++    }
++    return (uint64_t)us * 1000ull;
++}
+ static uint64_t rb_drs_hold(uint64_t f, uint32_t type, uint64_t t) {   // the time a counter report of frame f records (19.2 MHz ticks)
+     if (!t || (type != 0 && type != 0x10)) return t;
+     int hot = rb_drs_hot(f);   // RewindBox (patch 0087)
+@@ -4326,18 +4348,25 @@ static uint64_t rb_drs_hold(uint64_t f, uint32_t type, uint64_t t) {   // the ti
+     if (atomic_load(&g_drs[i].frame) != f + 1) return t;
+     uint64_t top = atomic_load(&g_drs[i].top); if (!top || t <= top) return t;
+     int fps = nvn_be_fps_target(); if (fps <= 0 || fps > 60) fps = 60;   // 30 / 60 (nvn_obj.h)
+-    const uint64_t hold60 = 16600000ull * 12 / 625;
++    const uint64_t hold60_ns = rb_drs_hold_60_ns();
++    const uint64_t hold60 = hold60_ns * 12 / 625;
+     if (rb_drs_trial_now(f, fps)) return top + rb_drs_cap_ticks(t - top, hold60);   // RewindBox (patch 0309): the 60 fps hold whatever the time
+     const int guard = rb_drs_guard_active();   // RewindBox (patch 0319); patch 0344: or a game seen to alternate (rb_drs_guard_active)
+     if (guard) {
+         if (t - top >= hold60) atomic_store_explicit(&g_rb_drs_over[i], f + 1, memory_order_relaxed);
+         if (rb_drs_escape_now(f)) return top + rb_drs_cap_ticks(t - top, hold60);
+     }
+-    uint64_t hold = 16600000ull * 60 / (uint64_t)fps * 12 / 625;   // 16.6 ms at 60 fps, in 19.2 MHz ticks
++    // RewindBox: never double the hold floor to 33.2 ms when an uncapped adaptive game
++    // temporarily enters automatic game-30 (MKW IPA 876 W3900-W4500 lock trap). Genuine >16.67 ms
++    // frames still report their true GPU time unchanged (preserving 100% real-time game speed).
++    const int explicit_30 = (nvn_fps_limit() == 30 || fps_override() == 30 || nvn_rb_video_paced() ||
++                             rb_opt_in_setting(&g_rb_drs_hold_30_opt, "S2A_RB_DRS_HOLD_30"));
++    const int hold_fps = (fps == 30 && !explicit_30) ? 60 : fps;
++    uint64_t hold = hold60_ns * 60 / (uint64_t)hold_fps * 12 / 625;
+     unsigned level = atomic_load_explicit(&g_rb_drs_level, memory_order_relaxed);
+     const int serious = atomic_load_explicit(&g_drs_state, memory_order_relaxed) >= 2;
+     if (guard) level = rb_drs_guard_level(1, serious, level);
+-    uint64_t want = rb_drs_report_ticks(hot, serious, fps, level ? nvn_fps_limit() : 0, level, hold);
++    uint64_t want = rb_drs_report_ticks(hot, serious, hold_fps, level ? nvn_fps_limit() : 0, level, hold);
+     uint64_t seen = atomic_fetch_add(&g_drs_seen, 1) + 1;
+     if (t - top < hold / 2) return t;
+     if (t - top >= want) return rb_drs_past(f, t, top, want, guard && fps == 60);
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 1dcd0cc..6206710 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -483,6 +483,8 @@ int nvn_be_shutdown_session(void) {
+     for (unsigned i = 0; i < DRS_N; ++i) { atomic_store(&g_rb_reads[i].frame, 0); atomic_store(&g_rb_reads[i].read, 0); atomic_store(&g_rb_reads[i].raw, 0); }   // RewindBox (patch 0351)
+     for (unsigned i = 0; i < DRS_N; ++i) atomic_store(&g_rb_scene_px[i], 0);
+     g_rb_drs_floor = (rb_drs_floor){0};
++    atomic_store_explicit(&g_rb_drs_hold_ms_us, 0, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_drs_hold_30_opt, 0, memory_order_relaxed);
+     g_rb_drs_trial = (rb_drs_trial){0};
+     g_rb_drs_trial_ramp = (rb_drs_trial_ramp){0}; g_rb_drs_blip = (rb_drs_blip){0};   // RewindBox (patch 0327): with the trial they count from
+     g_rb_drs_seen = (rb_drs_seen){0}; atomic_store(&g_rb_drs_alternates, 0);   // RewindBox (patch 0344): a new session is not seen to alternate yet
+diff --git a/graphics/nvn/gfx/nvn/rb_present_hold.h b/graphics/nvn/gfx/nvn/rb_present_hold.h
+index 09b4be2..d4bf375 100644
+--- a/graphics/nvn/gfx/nvn/rb_present_hold.h
++++ b/graphics/nvn/gfx/nvn/rb_present_hold.h
+@@ -7,11 +7,13 @@
+ enum { RB_PRESENT_HOLD_CONFIRM = 8 };
+ typedef struct {
+     uint64_t ordinal, filtered_frames, sustained_runs;
+-    unsigned armed, slow_run;
++    uint16_t armed, slow_run;
++    uint8_t last_filtered;
+ } rb_present_hold;
+ 
+ static inline uint64_t rb_window_hold_ns(rb_present_hold *s, uint64_t ordinal, int raw,
+                                          uint64_t period, int eligible) {
++    s->last_filtered = 0;
+     if (!eligible || ordinal != s->ordinal + 1) {
+         s->armed = 0;
+         s->slow_run = 0;
+@@ -25,6 +27,7 @@ static inline uint64_t rb_window_hold_ns(rb_present_hold *s, uint64_t ordinal, i
+             if (++s->slow_run == RB_PRESENT_HOLD_CONFIRM) ++s->sustained_runs;
+             else {
+                 ++s->filtered_frames;
++                s->last_filtered = 1;
+                 return 16666667;
+             }
+         }
+@@ -35,6 +38,11 @@ static inline uint64_t rb_window_hold_ns(rb_present_hold *s, uint64_t ordinal, i
+     return period;
+ }
+ 
++static inline int rb_window_acquire_itv(const rb_present_hold *s, int raw_itv, int debounce_on) {
++    if (debounce_on && s && s->last_filtered && raw_itv == 2) return 1;
++    return raw_itv;
++}
++
+ static inline double rb_link_hold_deadline(int submitted, double target, double hold) {
+     return submitted && hold > 0.025 ? target + hold : 0.;
+ }
