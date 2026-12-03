@@ -595,7 +595,28 @@
       }
     ],
     "sourceOnly": [],
-    "promotedCommits": []
+    "promotedCommits": [],
+    "recipeDefinition": {
+      "prefixes": [
+        ".github/",
+        "docs/",
+        ".claude/",
+        "build-utils/delivery/"
+      ],
+      "files": [
+        "build-utils/rpcs3/core-pin.json",
+        "build-utils/melonx/reads-core-pin.json",
+        "build-utils/melonx/arrays-core-pin.json",
+        "build-utils/melonx/dma-core-pin.json",
+        "test/standard_delivery_contract_test.py",
+        "build-utils/verify_downloaded_delivery.py"
+      ],
+      "globs": [
+        "build-utils/delivery-*-recipient.pem"
+      ],
+      "rootMarkdown": true
+    },
+    "deferred": {}
   },
   "images": {
     "retained": {
@@ -669,7 +690,6 @@
       "Frameworks/libretro_internal_bridge.framework/libretro_internal_bridge",
       "Frameworks/mednafen_psx_hw_libretro.framework/mednafen_psx_hw_libretro",
       "Frameworks/mednafen_psx_libretro.framework/mednafen_psx_libretro",
-      "Frameworks/s2arm_engine_bridge.framework/s2arm_engine_bridge",
       "Runner"
     ],
     "added": [],
