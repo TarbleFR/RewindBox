@@ -192,6 +192,14 @@ from adapt_bindless_paged_pressure import BASELINE as P16_BINDLESS_PAGED_PRESSUR
 from adapt_paged_bindless_arrays_vk import BASELINE as P16_PAGED_BINDLESS_ARRAYS_VK  # noqa: E402
 from adapt_descriptors_and_pools_p16 import BASELINE as P16_DESCRIPTORS_AND_POOLS  # noqa: E402
 from adapt_renderpass_continuity_p16 import BASELINE as P16_RENDERPASS_CONTINUITY  # noqa: E402
+from adapt_paged_buffer_mirrors_p17 import BASELINE as P17_PAGED_BUFFER_MIRRORS  # noqa: E402
+from adapt_descriptors_and_arrays_p17 import BASELINE as P17_DESCRIPTORS_AND_ARRAYS  # noqa: E402
+from adapt_renderpass_key_and_vb_p17 import BASELINE as P17_RENDERPASS_KEY_AND_VB  # noqa: E402
+from adapt_fences_barriers_queries_p17 import BASELINE as P17_FENCES_BARRIERS_QUERIES  # noqa: E402
+from adapt_gpu_bindings_pools_p17 import BASELINE as P17_GPU_BINDINGS_POOLS  # noqa: E402
+from adapt_gpu_memory_shaders_p17 import BASELINE as P17_GPU_MEMORY_SHADERS  # noqa: E402
+from adapt_tracking_partition_p17 import BASELINE as P17_TRACKING_PARTITION  # noqa: E402
+from adapt_audio_dsp_hle_fs_p17 import BASELINE as P17_AUDIO_DSP_HLE_FS  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -533,7 +541,13 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # JIT ABI fix + HostMappedUnsafe base cache, compact SoA TranslatorCache, volatile-preserving tracking fast
            # paths, ownership-safe audio pooling & zero-alloc IPC, paginated bindless cache/arrays + adaptive pressure
            # reclaim, descriptor LRU payload/Vulkan 14.2.2 prefix/shared-pool trimming, and TBDR render-pass continuity.
-           set(P16_JIT_ABI_AND_CODEGEN) | set(P16_TRANSLATOR_CACHE_COMPACT) | set(P16_TRACKING_VOLATILE_FASTPATH) | set(P16_HLE_AUDIO_ZERO_ALLOC) | set(P16_BINDLESS_PAGED_PRESSURE) | set(P16_PAGED_BINDLESS_ARRAYS_VK) | set(P16_DESCRIPTORS_AND_POOLS) | set(P16_RENDERPASS_CONTINUITY))
+           set(P16_JIT_ABI_AND_CODEGEN) | set(P16_TRANSLATOR_CACHE_COMPACT) | set(P16_TRACKING_VOLATILE_FASTPATH) | set(P16_HLE_AUDIO_ZERO_ALLOC) | set(P16_BINDLESS_PAGED_PRESSURE) | set(P16_PAGED_BINDLESS_ARRAYS_VK) | set(P16_DESCRIPTORS_AND_POOLS) | set(P16_RENDERPASS_CONTINUITY) |
+           # Phase 17 (AutoResearch Hogwarts Legacy 30 FPS smoothness + LOH/churn elimination): hybrid paged SOH buffer
+           # mirrors, shared descriptor pool tiers/pressure trim & shared image-array scratch, immutable RenderPassCacheKey
+           # & VB direct bind, VkFence pool/bitmask scans & event-driven BufferedQuery wait, GPU slot-page epochs &
+           # sparse alias scan, DMA strict sync / volatile Buffer.HasFlushed / zero-alloc SequenceEqualMapped, per-handle
+           # tracking volatile epochs & lock-free partition snapshot, and zero-alloc Audio DSP / chunked HLE Fs I/O.
+           set(P17_PAGED_BUFFER_MIRRORS) | set(P17_DESCRIPTORS_AND_ARRAYS) | set(P17_RENDERPASS_KEY_AND_VB) | set(P17_FENCES_BARRIERS_QUERIES) | set(P17_GPU_BINDINGS_POOLS) | set(P17_GPU_MEMORY_SHADERS) | set(P17_TRACKING_PARTITION) | set(P17_AUDIO_DSP_HLE_FS))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -918,7 +932,7 @@ if not args.helpers_only:
     # IPA 856 (phase 4): BufferModifiedRangeList.cs (adapt_guest_flush_wait_attribution) (157). IPA 861: PipelineLayoutCache.cs
     # (adapt_descriptor_set_trim) (158). ThreadedHelpers.cs (adapt_render_wake_batching) (159). Campaign 12: Pool.cs
     # (adapt_pool_pages) (160).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 212 and
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 220 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1207,7 +1221,16 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_bindless_paged_pressure.py',
                                                      'build-utils/melonx/adapt_paged_bindless_arrays_vk.py',
                                                      'build-utils/melonx/adapt_descriptors_and_pools_p16.py',
-                                                     'build-utils/melonx/adapt_renderpass_continuity_p16.py'} and
+                                                     'build-utils/melonx/adapt_renderpass_continuity_p16.py',
+                                                     # Phase 17 (AutoResearch Hogwarts Legacy 30 FPS smoothness + LOH/churn elimination): 8 atomic adapters
+                                                     'build-utils/melonx/adapt_paged_buffer_mirrors_p17.py',
+                                                     'build-utils/melonx/adapt_descriptors_and_arrays_p17.py',
+                                                     'build-utils/melonx/adapt_renderpass_key_and_vb_p17.py',
+                                                     'build-utils/melonx/adapt_fences_barriers_queries_p17.py',
+                                                     'build-utils/melonx/adapt_gpu_bindings_pools_p17.py',
+                                                     'build-utils/melonx/adapt_gpu_memory_shaders_p17.py',
+                                                     'build-utils/melonx/adapt_tracking_partition_p17.py',
+                                                     'build-utils/melonx/adapt_audio_dsp_hle_fs_p17.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1263,6 +1286,15 @@ if not args.helpers_only:
         'src/Ryujinx.Cpu/LightningJit/TranslatorStubs.cs',
         'src/Ryujinx.Graphics.Vulkan/CommandBufferScoped.cs',
         'src/Ryujinx.Graphics.Vulkan/Queries/Counters.cs',
+        # Phase 17 (AutoResearch Hogwarts Legacy 30 FPS smoothness + LOH/churn elimination): 8 upstream members joining.
+        'src/Ryujinx.Audio/Renderer/Dsp/Command/MultiTapBiquadFilterCommand.cs',
+        'src/Ryujinx.Audio/Renderer/Server/Mix/MixContext.cs',
+        'src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartitionAllocator.cs',
+        'src/Ryujinx.Graphics.Gpu/Memory/VirtualRangeCache.cs',
+        'src/Ryujinx.Graphics.Vulkan/BufferMirrorRangeList.cs',
+        'src/Ryujinx.Graphics.Vulkan/VertexBufferState.cs',
+        'src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IFile.cs',
+        'src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IStorage.cs',
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1343,7 +1375,8 @@ if not args.helpers_only:
     # Campaign 12: the texture and sampler pools' items and descriptor copies in pages (every title): adapt_pool_pages joins them (321).
     # Phase 15: 12 atomic CPU/JIT + multi-axes adapters join them (355); 18 upstream files join the prepared members (280).
     # Phase 16: 8 atomic crash-fix + FPS/RAM/CPU/thermal adapters join them (363); 7 upstream files join the prepared members (287).
-    check(len(frozen['preparationInputs']) == 363 and len(frozen['preparedMembers']) == 287, 'Wrong final composition')
+    # Phase 17: 8 atomic 30 FPS smoothness + LOH/churn adapters join them (371); 8 upstream files join the prepared members (295).
+    check(len(frozen['preparationInputs']) == 371 and len(frozen['preparedMembers']) == 295, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
@@ -1530,6 +1563,13 @@ if not args.helpers_only:
         'src/Ryujinx.Audio/Backends/Common/HardwareDeviceSessionOutputBase.cs',
         'src/Ryujinx.Audio/Backends/CompatLayer/CompatLayerHardwareDeviceSession.cs',
         'src/Ryujinx.Audio/Common/AudioBuffer.cs',
+    }
+    # Phase 17 (AutoResearch): Audio DSP renderer and HLE Fs proxy files are outside the GPU/Vulkan/Cpu/Memory closure.
+    OUTSIDE_GPU |= {
+        'src/Ryujinx.Audio/Renderer/Dsp/Command/MultiTapBiquadFilterCommand.cs',
+        'src/Ryujinx.Audio/Renderer/Server/Mix/MixContext.cs',
+        'src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IFile.cs',
+        'src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IStorage.cs',
     }
     check(CHANGES - OUTSIDE_GPU <= set(gate['fragmented-reads']['requiredPostimages']) and
           # Library.cs and the two HLE files (Core 647) are outside the GPU/Vulkan closure; their own gates bind them.
