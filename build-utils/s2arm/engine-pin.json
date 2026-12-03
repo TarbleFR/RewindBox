@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "e5f2eae07cf2ffac5292d951a606ff17c146718017b3dbb69be7f04cd0cc72b1",
+  "packagedFingerprint": "bdf60021a07237c72a314685c557071125a3a64915d6c3127da229d785fe5128",
   "producers": {
     "engine": {
-      "run": 46988386373,
+      "run": 47084599154,
       "attempt": 1,
-      "artifact": 15665230041,
-      "name": "s2arm-engine-framework-512d75bd38a025fe08a6a43f9425ba4c4ffb58c1",
-      "bytes": 25933928,
-      "sha256": "e222279e8b81dff22f89ddc44502a597b5aacdf02a28e6d30ba937794c9dcd71",
-      "headSha": "512d75bd38a025fe08a6a43f9425ba4c4ffb58c1",
+      "artifact": 15709920804,
+      "name": "s2arm-engine-framework-365395d59dfb6d493c711f1362b63888935e8b48",
+      "bytes": 25954236,
+      "sha256": "dc745f0ee1822933bfbe4693b560340ed2e77edb036a89e8e0fcbb7adfdbe361",
+      "headSha": "365395d59dfb6d493c711f1362b63888935e8b48",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-01T22:57:32Z",
+      "expiresAt": "2027-01-02T10:34:52Z",
       "members": {
-        "S2ArmEngine.framework.zip": "74c7a81955a6a7479c2cd2081033c2f8d0917b6b89e3e751096565d0570157bb",
-        "NS2Pro.framework.zip": "a442d0fb705909541d60e073f9b431da7a50ef8050c893f6fd96ead38052d7e1"
+        "S2ArmEngine.framework.zip": "2f68cbeeb60c054b1efcb35d14833afd044941dfa9718965b13c40c6c96bbfc6",
+        "NS2Pro.framework.zip": "d42ffe08cb300d1a529ab842e822b297521cfc3e1a55fc5fa8a06425f88eeaa7"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "e222279e8b81dff22f89ddc44502a597b5aacdf02a28e6d30ba937794c9dcd71",
+    "engine": "dc745f0ee1822933bfbe4693b560340ed2e77edb036a89e8e0fcbb7adfdbe361",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "277e1fb7a7a2e9eb5964e2f97e11058039288f0810f43529a99259b8e22b1ca8",
-      "bytes": 117218480,
-      "fingerprint": "e5f2eae07cf2ffac5292d951a606ff17c146718017b3dbb69be7f04cd0cc72b1"
+      "sha256": "1a9bc59c1ce578354f802e1a3a74c32e1344e625be2216ca8354de45cfca4472",
+      "bytes": 117270472,
+      "fingerprint": "bdf60021a07237c72a314685c557071125a3a64915d6c3127da229d785fe5128"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "53fdec3ca202e9176b0aa9973476b1802096931845cd78ae8a3e1a66333d2014",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 46988386373,
+      "run": 47084599154,
       "attempt": 1,
-      "head_sha": "512d75bd38a025fe08a6a43f9425ba4c4ffb58c1",
+      "head_sha": "365395d59dfb6d493c711f1362b63888935e8b48",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -3274,11 +3274,43 @@
         {
           "name": "0789-nvn-mtl-forward-declare-rb-mem-low-fast-for-res-commit.patch",
           "sha256": "ad063ac8b3e4e4c68f823c5ca5527d5b45094de0ca6c9e897513150ce71047a9"
+        },
+        {
+          "name": "0790-rb-fg-restore-pre-ipa-873-gated-rules-and-default-off.patch",
+          "sha256": "6df10b36d7b718b0f161a827f02a7e66cd10141cfd08827ba9088bdfe2f4c3be"
+        },
+        {
+          "name": "0791-nvn-native-metal-bilinear-default-for-tensor-and-dlss.patch",
+          "sha256": "c9d1955d08a40468fbc83acae3ef1a6081f935f48599eccb2d7b820b115a8843"
+        },
+        {
+          "name": "0792-nvn-non-blocking-fluid-shlib-deferral-and-parallel-kick.patch",
+          "sha256": "2ac6c5f64ebfb0bfe6227de338c19567af820729d4d056abb187ee01e2209df2"
+        },
+        {
+          "name": "0793-hle-nvn-submit-rt-thermal-2-and-precedence-eperm-fallback.patch",
+          "sha256": "41c4864bdfbd8a2c90e3d89c52e88fef77771ea5297fa72319dae0fd19555af7"
+        },
+        {
+          "name": "0794-runtime-adaptive-bounded-rb-yield-event-timeout-escalation.patch",
+          "sha256": "51911408be631c42f79f796c91204fbb822771d7b2f5f7ea300289c06eaa8c80"
+        },
+        {
+          "name": "0795-rb-cover-proc-constant-lut-support-and-bmh2-speedup.patch",
+          "sha256": "b355d60895a147ce3e6e7550d2ada470fd91e03b8dcf7046b79c97fb18c66517"
+        },
+        {
+          "name": "0796-nvn-scene-load-residency-burst-coalescing-and-64kb-pool-cache.patch",
+          "sha256": "a1e7a25053d9cffc0bbc4d39fd00d4ae3fab5b8f3c1b94bb2239d90db2f26080"
+        },
+        {
+          "name": "0797-fixes-of-the-three-adversarial-reviews-of-0790-to-0796.patch",
+          "sha256": "f2c1c77ce50461d1f48e3ea65b5c181bf7df37414612e20fe61b77c63ab28e11"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "74c7a81955a6a7479c2cd2081033c2f8d0917b6b89e3e751096565d0570157bb",
-        "NS2Pro.framework.zip": "a442d0fb705909541d60e073f9b431da7a50ef8050c893f6fd96ead38052d7e1"
+        "S2ArmEngine.framework.zip": "2f68cbeeb60c054b1efcb35d14833afd044941dfa9718965b13c40c6c96bbfc6",
+        "NS2Pro.framework.zip": "d42ffe08cb300d1a529ab842e822b297521cfc3e1a55fc5fa8a06425f88eeaa7"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
