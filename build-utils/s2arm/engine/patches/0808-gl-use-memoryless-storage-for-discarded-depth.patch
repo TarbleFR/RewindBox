@@ -1,0 +1,63 @@
+diff --git a/graphics/nvn/gfx/gl/gl_draw.m b/graphics/nvn/gfx/gl/gl_draw.m
+index 05d45db..7697b79 100644
+--- a/graphics/nvn/gfx/gl/gl_draw.m
++++ b/graphics/nvn/gfx/gl/gl_draw.m
+@@ -6,5 +6,8 @@
+ //   经过时间 = 命令缓冲 GPU 时间、生成图元数 = 按绘制参数精确计数）、同步对象（栅栏 = 本层共享事件的提交序号）。
+ #include "gl_int.h"
++#include <TargetConditionals.h>
+ #include <errno.h>
++#include <stdlib.h>
++#include <string.h>
+ #include <unistd.h>
+ const char gl_slice_gl_draw = 1;   // 分片锚（gl_core.m 引用：静态链接时整片进来，见 gl_int.h「分片锚」）
+@@ -31,4 +34,5 @@ static float g_pc[GL_COLOR_TARGETS][4], g_pd; static int g_ps; static uint32_t g
+ static NSMutableDictionary *g_dss;
+ static NSMutableDictionary *g_clear_pso, *g_clear_dss;
++static id<MTLTexture> g_fake_depth[4];
+ static id<MTLLibrary> g_clear_lib;
+ #include "gl_widen.inc"   // 宽屏第三层（缺省开，S2A_WIDEN_DIRECT=0 关）
+@@ -103,14 +107,29 @@ static void flush_pend(void) {
+     gl_end_enc(); open_pass(&t); gl_end_enc();
+ }
+-// 假深度：GL 目标没有深度附件、程序的片元写 gl_FragDepth 时挂一张同尺寸的私有深度贴图（Metal 不许写深度的管线没有深度附件；GL 没深度缓冲时深度写入直接作废）。
+-//   按尺寸缓存一张，开遍不读不存；深度测试恒过、不写（dss）。FINAL FANTASY VII：每帧主画面那几笔写深度、目标没深度，原先建管线失败整帧黑
++// Metal requires a depth attachment when the fragment shader writes depth.
++// An absent GL depth buffer always passes the test and discards depth writes.
+ static id<MTLTexture> fake_depth(NSUInteger w, NSUInteger h, NSUInteger samples) {
+-    static id<MTLTexture> cache[4]; int k = samples >= 8 ? 3 : samples >= 4 ? 2 : samples >= 2 ? 1 : 0; id<MTLTexture> t = cache[k];   // 按样本数各一张（Metal 要求附件样本数一致）
+-    if (!t || t.width < w || t.height < h) {
+-        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:MAX(w, t ? t.width : 0) height:MAX(h, t ? t.height : 0) mipmapped:NO];
+-        if (samples > 1) { d.textureType = MTLTextureType2DMultisample; d.sampleCount = samples; }
+-        d.usage = MTLTextureUsageRenderTarget; d.storageMode = MTLStorageModePrivate; t = cache[k] = [gl_dev newTextureWithDescriptor:d];
++    NSUInteger slot = samples >= 8 ? 3 : samples >= 4 ? 2 : samples >= 2 ? 1 : 0;
++    id<MTLTexture> previous = g_fake_depth[slot];
++    if (previous && previous.width >= w && previous.height >= h) return previous;
++    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
++        width:MAX(w, previous.width) height:MAX(h, previous.height) mipmapped:NO];
++    if (samples > 1) { d.textureType = MTLTextureType2DMultisample; d.sampleCount = samples; }
++    d.usage = MTLTextureUsageRenderTarget;
++    id<MTLTexture> texture = nil;
++#if TARGET_OS_IOS && !TARGET_OS_SIMULATOR && !TARGET_OS_MACCATALYST
++    // open_pass uses DontCare on entry and exit. No guest FBO owns this attachment.
++    const char *setting = getenv("S2A_RB_MEMORYLESS_DEPTH");
++    if ((!setting || !strcmp(setting, "1")) && [gl_dev supportsFamily:MTLGPUFamilyApple1]) {
++        d.storageMode = MTLStorageModeMemoryless;
++        texture = [gl_dev newTextureWithDescriptor:d];
+     }
+-    return t;
++#endif
++    if (!texture) {
++        d.storageMode = MTLStorageModePrivate;
++        texture = [gl_dev newTextureWithDescriptor:d];
++    }
++    if (texture) g_fake_depth[slot] = texture;
++    return texture;
+ }
+ id<MTLRenderCommandEncoder> gl_render_enc(void) {
+@@ -309,4 +328,5 @@ int dm_gl_shutdown_session(void) {
+     if (g_completions && dispatch_group_wait(g_completions, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC))) return -ETIMEDOUT;
+     gl_end_enc(); g_cb = nil; g_pend = 0; g_pt = (gl_target){0}; g_rt = (gl_target){0};
++    for (unsigned i = 0; i < 4; i++) g_fake_depth[i] = nil;
+     gl_egl_session_reset(); gl_fb_session_reset(); gl_tex_session_reset();
+     gl_prog_session_reset(); gl_buf_session_reset(); wd_session_reset();

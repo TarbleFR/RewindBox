@@ -1885,5 +1885,8 @@ Campagne AutoResearch orchestrée sur la base IPA 876 (`0797`), sur demande expl
 - **Compilation iPhoneOS (`s2arm-engine.yml`)** : déclenchée sur `Claude` (`macos-15` + `macos-26`) ; résultat CI et épinglage à inscrire dès validation.
 - **Non exécuté / à confirmer sur iPhone 16 Pro Max (A18 Pro)** : aucune IPA déclenchée ; FPS natifs MKW (cible 60), Zelda OoT Remake (cible 60) et Fire Emblem (cible 30), fidélité visuelle MetalFX spatial/temporel, fluidité premier lancement à cache froid, empreinte UMA et comportement thermique sur A18 Pro **non mesurés sur appareil**.
 
+### 0808–0809 — Profondeur temporaire et effacements MSAA
 
-
+- **0808 (GL sur iPhone/iPad).** Lorsqu'un shader écrit une profondeur alors que le jeu n'a pas de tampon de profondeur, le moteur crée un attachement auxiliaire en `MTLStorageModeMemoryless`. La passe le déclare `DontCare` en entrée et en sortie. Le cache conserve un objet par nombre d'échantillons et le libère à la fermeture de session. Une allocation privée prend le relais si Metal refuse la texture. `S2A_RB_MEMORYLESS_DEPTH=0` rétablit l'allocation privée au lancement suivant.
+- **0809 (NVN2 Metal 4).** Une passe dédiée à l'effacement d'un seul aspect d'une texture privée `Depth32Float_Stencil8` prend aussi en charge les cibles 2D multiéchantillonnées. Le plan effacé conserve son action `Clear` et les règles de sauvegarde existantes. L'autre plan reste en mémoire et ne participe pas à la passe. La règle exige une surface sans vue, alias connu ni résolution, avec une plage mémoire prouvée non exposée. La ligne `MSAA clear: omitted` du journal de passes donne le plan et le nombre d'échantillons. `S2A_RB_MSAA_CLEAR_SIBLING=0` rétablit les actions précédentes.
+- Contrôles sur l'hôte Linux par application des patches sur l'amont épinglé et exécution de `t_rb_clear_batch`. Fréquence d'utilisation, bande passante physique, FPS, rendu et chauffe sur A18 Pro non mesurés.
