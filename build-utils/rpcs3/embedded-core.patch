@@ -111258,7 +111258,7 @@ index 7e5ea54..8002970 100644
  
  void VertexProgramDecompiler::SetDSTVec(const std::string& code)
 diff --git a/rpcs3/Emu/RSX/RSXFIFO.cpp b/rpcs3/Emu/RSX/RSXFIFO.cpp
-index a36ce52..f9a7d87 100644
+index a36ce52..f91350e 100644
 --- a/rpcs3/Emu/RSX/RSXFIFO.cpp
 +++ b/rpcs3/Emu/RSX/RSXFIFO.cpp
 @@ -1,4 +1,5 @@
@@ -111395,7 +111395,7 @@ index a36ce52..f9a7d87 100644
  				std::this_thread::yield();
  			}
  		}
-@@ -107,6 +204,44 @@ namespace rsx
+@@ -107,6 +204,45 @@ namespace rsx
  		template <bool Full>
  		inline u32 FIFO_control::read_put() const
  		{
@@ -111424,8 +111424,9 @@ index a36ce52..f9a7d87 100644
 +				// (fifo_ret_addr - 4) sits in the main ring below the covering horizon, so its subroutine and data
 +				// were already published when that epoch started. Track the main-ring position so PUT updates
 +				// arriving during a CALL do not spuriously fire full texture revalidation epochs.
-+				const u32 ios_ring_get = (m_thread && m_thread->fifo_ret_addr != RSX_CALL_STACK_EMPTY && m_thread->fifo_ret_addr >= 4)
-+					? (m_thread->fifo_ret_addr - 4) : m_internal_get;
++				const u32 ios_ret_addr = m_thread ? m_thread->ios_fifo_ret_addr() : RSX_CALL_STACK_EMPTY;
++				const u32 ios_ring_get = (ios_ret_addr != RSX_CALL_STACK_EMPTY && ios_ret_addr >= 4)
++					? (ios_ret_addr - 4) : m_internal_get;
 +				if (m_epoch_horizon.observe(ios_ring_get, put, validation::validation_epoch.load(std::memory_order_relaxed),
 +					validation::put_horizon_policy::enabled.load(std::memory_order_relaxed) &&
 +					(g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::fast || g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::atomic)))
@@ -111440,7 +111441,7 @@ index a36ce52..f9a7d87 100644
  			if constexpr (!Full)
  			{
  				return m_ctrl->put & ~3;
-@@ -120,8 +255,19 @@ namespace rsx
+@@ -120,8 +256,19 @@ namespace rsx
  
  				return m_ctrl->put.and_fetch(~3);
  			}
@@ -111460,7 +111461,7 @@ index a36ce52..f9a7d87 100644
  		std::pair<bool, u32> FIFO_control::fetch_u32_refill(u32 addr)
  		{
  			if (addr - m_cache_addr >= m_cache_size)
-@@ -167,6 +313,21 @@ namespace rsx
+@@ -167,6 +314,21 @@ namespace rsx
  					m_cache_size = put - m_cache_addr;
  				}
  
@@ -111469,7 +111470,7 @@ index a36ce52..f9a7d87 100644
 +				// the commands from the horizon on were published by a PUT whose epoch has not started, so the FIFO must refill,
 +				// and read PUT (which starts that epoch), before it reads them. Below the horizon the commands were visible when
 +				// the covering epoch started. The cache never holds words past the PUT it read, so nothing else can cross it.
-+				const bool ios_in_main_ring = !m_thread || m_thread->fifo_ret_addr == RSX_CALL_STACK_EMPTY;
++				const bool ios_in_main_ring = !m_thread || m_thread->ios_fifo_ret_addr() == RSX_CALL_STACK_EMPTY;
 +				const u32 ios_horizon_size = ios_in_main_ring && m_epoch_horizon.deferred && m_epoch_horizon.horizon > addr &&
 +					m_epoch_horizon.horizon - m_cache_addr < m_cache_size ? m_epoch_horizon.horizon - m_cache_addr : 0;
 +
@@ -111482,7 +111483,7 @@ index a36ce52..f9a7d87 100644
  				// Atomic FIFO debug options
  				const bool force_cache_fill = g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::atomic_ordered;
  				const bool strict_fetch_ordering = g_cfg.core.rsx_fifo_accuracy >= rsx_fifo_mode::atomic_ordered;
-@@ -178,15 +339,11 @@ namespace rsx
+@@ -178,15 +340,11 @@ namespace rsx
  				u32 bytes_read = 0;
  				const auto next_cache_line = [&](u32 current)
  				{
@@ -111503,7 +111504,7 @@ index a36ce52..f9a7d87 100644
  				};
  
  				// Find the next set bit after every iteration
-@@ -252,6 +409,14 @@ namespace rsx
+@@ -252,6 +410,14 @@ namespace rsx
  						i = (i + m_cache_line_count - 1) % m_cache_line_count;
  					}
  				}
@@ -111518,7 +111519,7 @@ index a36ce52..f9a7d87 100644
  			}
  
  			const auto ret = read_from_ptr_unsafe<be_t<u32>>(+m_cache[0], addr - m_cache_addr);
-@@ -262,6 +427,15 @@ namespace rsx
+@@ -262,6 +428,15 @@ namespace rsx
  		{
  			invalidate_cache();
  
@@ -111534,7 +111535,7 @@ index a36ce52..f9a7d87 100644
  			if (spin_cmd && m_ctrl->get == get)
  			{
  				m_memwatch_addr = get;
-@@ -394,7 +568,10 @@ namespace rsx
+@@ -394,7 +569,10 @@ namespace rsx
  			if (m_remaining_commands)
  			{
  				// Previous block aborted to wait for PUT pointer
@@ -111546,7 +111547,7 @@ index a36ce52..f9a7d87 100644
  				return;
  			}
  
-@@ -451,6 +628,42 @@ namespace rsx
+@@ -451,6 +629,42 @@ namespace rsx
  				}
  			}
  
@@ -111589,7 +111590,7 @@ index a36ce52..f9a7d87 100644
  			if (m_cmd & RSX_METHOD_NON_METHOD_CMD_MASK) [[unlikely]]
  			{
  				if ((m_cmd & RSX_METHOD_OLD_JUMP_CMD_MASK) == RSX_METHOD_OLD_JUMP_CMD ||
-@@ -499,6 +712,14 @@ namespace rsx
+@@ -499,6 +713,14 @@ namespace rsx
  					{
  						data.reg = FIFO_ERROR;
  					}
@@ -111604,7 +111605,7 @@ index a36ce52..f9a7d87 100644
  					else
  					{
  						data.reg = FIFO_EMPTY;
-@@ -704,10 +925,24 @@ namespace rsx
+@@ -704,10 +926,24 @@ namespace rsx
  			{
  			case FIFO::FIFO_NOP:
  			{
@@ -111629,7 +111630,7 @@ index a36ce52..f9a7d87 100644
  				}
  
  				fifo_ctrl->sync_get_force();
-@@ -722,10 +957,25 @@ namespace rsx
+@@ -722,10 +958,25 @@ namespace rsx
  					performance_counters.FIFO_idle_timestamp = get_system_time();
  					performance_counters.state = FIFO::state::empty;
  					fifo_ctrl->reset_idle_wait();
@@ -111655,7 +111656,7 @@ index a36ce52..f9a7d87 100644
  				}
  
  				return;
-@@ -757,6 +1007,9 @@ namespace rsx
+@@ -757,6 +1008,9 @@ namespace rsx
  					{
  						performance_counters.FIFO_idle_timestamp = get_system_time();
  						sync_point_request.release(true);
@@ -111665,7 +111666,7 @@ index a36ce52..f9a7d87 100644
  					}
  
  					performance_counters.state = FIFO::state::spinning;
-@@ -805,6 +1058,9 @@ namespace rsx
+@@ -805,6 +1059,9 @@ namespace rsx
  						// Check for missing step flags, in case the user is single-stepping in the debugger
  						if ((cmd0 & RSX_METHOD_CALL_CMD_MASK) == RSX_METHOD_CALL_CMD && cpu_flag::dbg_step - state)
  						{
@@ -111675,7 +111676,7 @@ index a36ce52..f9a7d87 100644
  							fifo_ctrl->set_get(cmd0 & RSX_METHOD_CALL_OFFSET_MASK);
  							last_known_code_start = ctrl->get;
  							fifo_ret_addr += 4;
-@@ -826,6 +1082,9 @@ namespace rsx
+@@ -826,6 +1083,9 @@ namespace rsx
  			state != FIFO::state::running)
  		{
  			performance_counters.state = FIFO::state::running;
@@ -111685,7 +111686,7 @@ index a36ce52..f9a7d87 100644
  
  			// Hack: Delay FIFO wake-up according to setting
  			// NOTE: The typical spin setup is a NOP followed by a jump-to-self
-@@ -946,7 +1205,8 @@ namespace rsx
+@@ -946,7 +1206,8 @@ namespace rsx
  			{
  				method(m_ctx, reg, value);
  
@@ -112629,7 +112630,7 @@ index dff27c6..cef786c 100644
  			if (state & cpu_flag::exit)
  			{
 diff --git a/rpcs3/Emu/RSX/RSXThread.h b/rpcs3/Emu/RSX/RSXThread.h
-index fefbfb9..2fe0711 100644
+index fefbfb9..f03af11 100644
 --- a/rpcs3/Emu/RSX/RSXThread.h
 +++ b/rpcs3/Emu/RSX/RSXThread.h
 @@ -32,6 +32,9 @@
@@ -112702,7 +112703,17 @@ index fefbfb9..2fe0711 100644
  
  	u32 get_address(u32 offset, u32 location, u32 size_to_check = 0, std::source_location src_loc = std::source_location::current());
  
-@@ -308,6 +362,9 @@ namespace rsx
+@@ -126,6 +180,9 @@ namespace rsx
+ 		atomic_t<bool> rsx_thread_running{ false };
+ 		std::vector<std::pair<u32, u32>> dump_callstack_list() const override;
+ 		void dump_misc(std::string& ret, std::any& custom_data) const override;
++#ifdef RPCS3_IOS
++		u32 ios_fifo_ret_addr() const noexcept { return fifo_ret_addr; } // REWINDBOX_PUT_HORIZON_FLOW_954
++#endif
+ 
+ 	protected:
+ 		FIFO::flattening_helper m_flattener;
+@@ -308,6 +365,9 @@ namespace rsx
  		vm::ptr<void(u32)> queue_handler = vm::null;
  		atomic_t<u64> vblank_count{0};
  		bool capture_current_frame = false;
@@ -112712,7 +112723,7 @@ index fefbfb9..2fe0711 100644
  
  		u64 vblank_at_flip = umax;
  		u64 flip_notification_count = 0;
-@@ -386,6 +443,11 @@ namespace rsx
+@@ -386,6 +446,11 @@ namespace rsx
  		void sync();
  		flags32_t read_barrier(u32 memory_address, u32 memory_range, bool unconditional);
  		virtual void write_barrier(u32 /*memory_address*/, u32 /*memory_range*/) {}
@@ -112724,7 +112735,7 @@ index fefbfb9..2fe0711 100644
  		virtual void sync_hint(FIFO::interrupt_hint hint, reports::sync_hint_payload_t payload);
  		virtual bool release_GCM_label(u32 /*type*/, u32 /*address*/, u32 /*value*/) { return false; }
  
-@@ -471,6 +533,15 @@ namespace rsx
+@@ -471,6 +536,15 @@ namespace rsx
  		{
  			return !!cpu_thread::get_current<rsx::thread>();
  		}
@@ -115128,7 +115139,7 @@ index 572935e..eaff79b 100644
  	};
  
 diff --git a/rpcs3/Emu/RSX/VK/VKGSRender.cpp b/rpcs3/Emu/RSX/VK/VKGSRender.cpp
-index 63cab28..985c762 100644
+index 63cab28..0566b77 100644
 --- a/rpcs3/Emu/RSX/VK/VKGSRender.cpp
 +++ b/rpcs3/Emu/RSX/VK/VKGSRender.cpp
 @@ -16,16 +16,44 @@
@@ -115441,6 +115452,9 @@ index 63cab28..985c762 100644
 -				}
 -			}
 -		};
+-
+-		scan_array(rsx::method_registers.fragment_textures, fs_sampler_state);
+-		scan_array(rsx::method_registers.vertex_textures, vs_sampler_state);
 +		// Spilling and resolve-cache eviction destroy image views. Invalidate
 +		// every cached framebuffer descriptor, even when a global refresh is
 +		// already pending: load_texture_env only refreshes the current shader's
@@ -115450,9 +115464,6 @@ index 63cab28..985c762 100644
 +		const bool invalidate_vertex_samplers = rsx::invalidate_sampler_context(
 +			vs_sampler_state, m_vertex_textures_dirty, rsx::texture_upload_context::framebuffer_storage);
  
--		scan_array(rsx::method_registers.fragment_textures, fs_sampler_state);
--		scan_array(rsx::method_registers.vertex_textures, vs_sampler_state);
--
 -		if (invalidate_samplers)
 +		if (invalidate_fragment_samplers || invalidate_vertex_samplers)
  		{
@@ -115872,7 +115883,7 @@ index 63cab28..985c762 100644
  	}
  
  	if (signal_semaphore)
-@@ -2482,10 +2865,482 @@ void VKGSRender::close_and_submit_command_buffer(vk::fence* pFence, VkSemaphore
+@@ -2482,10 +2865,485 @@ void VKGSRender::close_and_submit_command_buffer(vk::fence* pFence, VkSemaphore
  	}
  
  	m_current_command_buffer->submit(primary_submit_info, force_flush);
@@ -116221,11 +116232,14 @@ index 63cab28..985c762 100644
 +	m_ios_early_armed_edge = false; // REWINDBOX_ZCULL_WATCHED_FLUSH_660: counted by the caller
 +	const u64 ios_submit_begin = utils::get_tsc(); // REWINDBOX_ZCULL_COST_920
 +	flush_command_queue();
-+	if (!watched && !edge_zcull)
++	if (!watched)
 +	{
-+		m_ios_early_submits_this_frame++;
++		if (!edge_zcull)
++		{
++			m_ios_early_submits_this_frame++;
++		}
 +	}
-+	else if (watched)
++	else
 +	{
 +		rpcs3::ios::zcull_watched::counters().record_watched_submit(utils::get_tsc() - ios_submit_begin);
 +	}
@@ -116355,7 +116369,7 @@ index 63cab28..985c762 100644
  void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
  {
  	const bool clipped_scissor = (context == rsx::framebuffer_creation_context::context_draw);
-@@ -2602,6 +3457,20 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
+@@ -2602,6 +3460,20 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
  		flush_command_queue();
  	}
  
@@ -116376,7 +116390,7 @@ index 63cab28..985c762 100644
  	if (!m_rtts.superseded_surfaces.empty())
  	{
  		for (auto& surface : m_rtts.superseded_surfaces)
-@@ -2636,6 +3505,9 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
+@@ -2636,6 +3508,9 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
  			if (!lock) [[likely]]
  			{
  				m_texture_cache.commit_framebuffer_memory_region(*m_current_command_buffer, surface->get_memory_range());
@@ -116386,7 +116400,7 @@ index 63cab28..985c762 100644
  				continue;
  			}
  
-@@ -2663,6 +3535,9 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
+@@ -2663,6 +3538,9 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
  		else
  		{
  			m_texture_cache.commit_framebuffer_memory_region(*m_current_command_buffer, surface_range);
@@ -116396,7 +116410,7 @@ index 63cab28..985c762 100644
  		}
  	}
  
-@@ -2679,6 +3554,9 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
+@@ -2679,6 +3557,9 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
  		else
  		{
  			m_texture_cache.commit_framebuffer_memory_region(*m_current_command_buffer, surface_range);
@@ -116406,7 +116420,7 @@ index 63cab28..985c762 100644
  		}
  	}
  
-@@ -2720,7 +3598,7 @@ void VKGSRender::renderctl(u32 request_code, void* args)
+@@ -2720,7 +3601,7 @@ void VKGSRender::renderctl(u32 request_code, void* args)
  	{
  		const auto packet = reinterpret_cast<vk::queue_submit_t*>(args);
  		vk::queue_submit(packet);
@@ -116415,7 +116429,7 @@ index 63cab28..985c762 100644
  		break;
  	}
  	default:
-@@ -2801,8 +3679,41 @@ bool VKGSRender::check_occlusion_query_status(rsx::reports::occlusion_query_info
+@@ -2801,8 +3682,41 @@ bool VKGSRender::check_occlusion_query_status(rsx::reports::occlusion_query_info
  	if (data.is_current(m_current_command_buffer))
  		return false;
  
@@ -116457,7 +116471,7 @@ index 63cab28..985c762 100644
  }
  
  void VKGSRender::get_occlusion_query_result(rsx::reports::occlusion_query_info* query)
-@@ -2811,10 +3722,26 @@ void VKGSRender::get_occlusion_query_result(rsx::reports::occlusion_query_info*
+@@ -2811,10 +3725,26 @@ void VKGSRender::get_occlusion_query_result(rsx::reports::occlusion_query_info*
  	if (data.indices.empty())
  		return;
  
