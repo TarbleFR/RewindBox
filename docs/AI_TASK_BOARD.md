@@ -171,6 +171,8 @@ Entretien : ajouter une ligne datée par évolution S2Arm, preuve, statut et mes
 
 ## Application et autres chantiers
 
+Le Runner de RewindBox demande le mode d’exécution soutenue d’Apple pour tous les émulateurs. Son activation sur l’appareil dépend du profil Apple utilisé à la signature finale. Configuration vérifiée sur des fichiers de test, sans compilation d’IPA ni mesure sur iPhone.
+
 UI, bibliothèque, scraping, cheats, skins, audio, imports ou mémoire partagée : [architecture](../ARCHITECTURE.md), [contraintes ciblées](PROJECT_RULES.md), puis code actuel. Les fonctionnalités déjà livrées ne sont pas à recommencer. [Archives](README.md#archives-et-preuves-sur-demande).
 
 ## Règle de mise à jour
