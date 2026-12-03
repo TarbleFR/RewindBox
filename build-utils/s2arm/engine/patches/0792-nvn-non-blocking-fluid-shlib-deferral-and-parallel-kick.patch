@@ -1,0 +1,311 @@
+From e00c91c4bf6210f936acd2ba26c422a6c593c605 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 08:44:24 +0000
+Subject: [PATCH 792/797] 0792: non-blocking fluid shader-library deferral and
+ parallel multi-stage kick
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m        | 178 ++++++++++++++++++++++++++
+ graphics/nvn/gfx/nvn/nvn_session.inc  |   4 +
+ graphics/nvn/gfx/nvn/rb_fluid_shlib.h |  67 ++++++++++
+ 3 files changed, 249 insertions(+)
+ create mode 100644 graphics/nvn/gfx/nvn/rb_fluid_shlib.h
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 4cdf967..4dcfe17 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -15179,6 +15179,58 @@ static int rb_first_still_bound(const prog_t *cp);
+ //   and what starting every built stage at once could have saved (a projection bound). Counted for the 300-frame line; a first use that held the thread
+ //   at least 50 ms is named with its stages (at most 32 a session). Observation only: no decision reads it. S2A_RB_PROG_FIRST=0: nothing counted
+ #include "rb_prog_first.h"
++#include "rb_fluid_shlib.h"
++static int shader_loadable(NSString *pc);
++static int rb_fluid_shlib_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_FLUID_SHLIB");
++        r = (e && !strcmp(e, "0")) ? 0 : 1;
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++static dispatch_queue_t g_rb_fluid_shlib_q;
++static dispatch_semaphore_t g_rb_fluid_shlib_sem;
++static dispatch_group_t g_rb_fluid_shlib_grp;
++static NSMutableSet<NSString *> *g_rb_fluid_shlib_pending;   // protected by g_shader_lock
++static _Atomic uint64_t g_rb_fluid_shlib_kicks, g_rb_fluid_shlib_defers, g_rb_fluid_shlib_par;
++static int rb_fluid_shlib_kick(NSString *name, int st, int dz) {
++    if (!name || st < 0 || st == 5 || nvn_be_stopping() || !shader_loadable(name)) return 0;
++    const int depth = stage_depth_moded(st) && dz;
++    NSString *identity = shader_identity(name, st, 0, depth);
++    os_unfair_lock_lock(&g_shader_lock);
++    if (g_shcache[identity] || g_shader_flights[identity] ||
++        [g_rb_fluid_shlib_pending containsObject:identity]) {
++        os_unfair_lock_unlock(&g_shader_lock);
++        return 1;
++    }
++    if (!g_rb_fluid_shlib_pending) g_rb_fluid_shlib_pending = [NSMutableSet set];
++    [g_rb_fluid_shlib_pending addObject:identity];
++    os_unfair_lock_unlock(&g_shader_lock);
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT, QOS_CLASS_USER_INITIATED, 0);
++        g_rb_fluid_shlib_q = dispatch_queue_create("dm.nvn.fluid-shlib", attr);
++        g_rb_fluid_shlib_sem = dispatch_semaphore_create(3);
++        g_rb_fluid_shlib_grp = dispatch_group_create();
++    });
++    atomic_fetch_add_explicit(&g_rb_fluid_shlib_kicks, 1, memory_order_relaxed);
++    dispatch_group_enter(g_rb_fluid_shlib_grp);
++    dispatch_async(g_rb_fluid_shlib_q, ^{ @autoreleasepool {
++        if (!nvn_be_stopping()) {
++            dispatch_semaphore_wait(g_rb_fluid_shlib_sem, DISPATCH_TIME_FOREVER);
++            if (!nvn_be_stopping()) (void)shader_load_depth(name, st, 0, depth, NULL, NULL);
++            dispatch_semaphore_signal(g_rb_fluid_shlib_sem);
++        }
++        os_unfair_lock_lock(&g_shader_lock);
++        [g_rb_fluid_shlib_pending removeObject:identity];
++        os_unfair_lock_unlock(&g_shader_lock);
++        dispatch_group_leave(g_rb_fluid_shlib_grp);
++    }});
++    return 1;
++}
+ enum { RB_PF_MAX = 6 };
+ static rb_pf_window g_rb_pf; static os_unfair_lock g_rb_pf_lk = OS_UNFAIR_LOCK_INIT;   // written by the submit thread, read and reset by the 300-frame line
+ static int rb_prog_first_on(void) {
+@@ -15216,6 +15268,37 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only
+     __unsafe_unretained NvProg *have = p->serial ? serial_get(p->serial) : nil;
+     if (have) { g_prog_last_ptr = p; g_prog_last_serial = p->serial; g_prog_last_gen = gen; g_prog_last = have; return have; }
+     shmap_load_metadata();
++    // RewindBox (patch 0792): overlap multi-stage shader-library builds by kicking stages 1..N-1
++    // asynchronously before the submit thread loads stage 0 synchronously.
++    if (rb_fluid_shlib_on() && p->nstage >= 2 && p->nstage <= RB_PF_MAX) {
++        NSString *miss_full[RB_PF_MAX];
++        int miss_st[RB_PF_MAX], nm = 0;
++        const int dz = atomic_load_explicit(&g_depth_zero, memory_order_relaxed);
++        for (unsigned i = 0; i < p->nstage; i++) {
++            uint8_t md[8];
++            if (!prog_key(p, i, md)) continue;
++            NSString *k = [NSString stringWithFormat:@"%02x%02x%02x%02x%02x%02x%02x%02x", md[0], md[1], md[2], md[3], md[4], md[5], md[6], md[7]];
++            NSString *stage = g_shmap[k];
++            if (!stage) stage = shmap_rt_get(k);
++            if (!stage) continue;
++            int st = stage_of(stage);
++            if (st < 0 || st == 5) continue;
++            NSString *full = [k stringByAppendingString:@"_b"];
++            NSString *idn = shader_identity(full, st, 0, stage_depth_moded(st) && dz);
++            os_unfair_lock_lock(&g_shader_lock);
++            BOOL present = (g_shcache[idn] != nil || g_shader_flights[idn] != nil);
++            os_unfair_lock_unlock(&g_shader_lock);
++            if (!present) { miss_full[nm] = full; miss_st[nm] = st; nm++; }
++        }
++        if (nm >= 2) {
++            rb_fluid_shlib_in sin = {.fluid_on = 0, .shlib_on = 1, .missing_stages = nm};
++            rb_fluid_shlib_out sout = rb_fluid_shlib_decide(&sin);
++            if (sout.parallel_kick) {
++                for (int m = 1; m < nm; m++) rb_fluid_shlib_kick(miss_full[m], miss_st[m], dz);
++                atomic_fetch_add_explicit(&g_rb_fluid_shlib_par, 1, memory_order_relaxed);
++            }
++        }
++    }
+     NvProg *o = [NvProg new];
+     const int rb_pf_on = rb_prog_first_on(); rb_pf_stage rb_pf_st[RB_PF_MAX]; int rb_pf_s[RB_PF_MAX]; char rb_pf_k[RB_PF_MAX][17]; unsigned rb_pf_n = 0;   // RewindBox (patch 0695)
+     for (unsigned i = 0; i < p->nstage; i++) {
+@@ -29307,6 +29390,97 @@ static const p_draw_idx *rb_first_shape(const p_draw *dw, const p_draw_idx *di,
+     *shape=(p_draw_idx){.prim=dw->prim,.count=dw->count,.instances=dw->instances,.ind=dw->ind,.mdi_cnt=dw->mdi_cnt};
+     return shape;
+ }
++// RewindBox (patch 0792): non-blocking fluid shader-library deferral for safe render draws.
++// Unlike speculative prewarm (held by RB_SPEC_HOLD at Thermal 2), demanded misses kick onto
++// the bounded USER_INITIATED dm.nvn.fluid-shlib queue. Never skips compute, non-VS/FS stages,
++// storage-writing shaders, unverified reflection, persistent/non-steady RTs, depth prepasses,
++// or occlusion/TF draws. S2A_RB_FLUID_SHLIB=0 disables completely.
++static int rb_fluid_shlib_try_defer(const p_draw *dw, const p_draw_idx *di) {
++    (void)di;
++    if (!rb_fluid_shlib_on() || !rb_fluid_pso_on() || rb_ref_profile_on() || rb_course_exact()) return 0;
++    if (!S.prog || g_geo_program || g_mtk.on || S.tf_on || S.rast_discard ||
++        g_vis_counting || g_enc_vis || g_rc_skip || g_fz.active || g_fz_checking ||
++        g_defer_replaying || g_gr.active || g_rlane || g_rp_layered ||
++        g_fbc.pending || g_fbc.forcing || g_fbt.on ||
++        (dw && (dw->tfc || dw->prim == DM_PRIM_MESH_TASKS)) ||
++        !R.has_rt || R.rt.n < 1 || R.rt.n > 8) return 0;
++    const prog_t *cp = S.prog;
++    if (cp == g_rb_first_live && g_rb_first_snap &&
++        (cp->serial != g_rb_first_snap->serial || cp->magic != MAGIC('P','R','O','G')) &&
++        rb_first_still_bound(cp)) cp = g_rb_first_snap;
++    if (cp == g_prog_last_ptr && cp->serial == g_prog_last_serial &&
++        g_ser_gen == g_prog_last_gen && g_prog_last) return 0;
++    if (cp->serial && serial_get(cp->serial)) return 0;
++    if (cp->nstage == 0 || cp->nstage > 2) return 0;
++    shmap_load_metadata();
++    const int dz = atomic_load_explicit(&g_depth_zero, memory_order_relaxed);
++    int has_non_vs_fs = 0, storage_writes = 0, refl_known = 1, nm = 0;
++    NSString *miss_name[2] = {nil, nil};
++    int miss_st[2] = {-1, -1};
++    for (unsigned i = 0; i < cp->nstage; i++) {
++        uint8_t md[8];
++        if (!prog_key(cp, i, md)) { refl_known = 0; break; }
++        NSString *k = [NSString stringWithFormat:@"%02x%02x%02x%02x%02x%02x%02x%02x",
++                       md[0], md[1], md[2], md[3], md[4], md[5], md[6], md[7]];
++        NSString *stage = g_shmap[k];
++        if (!stage) stage = shmap_rt_get(k);
++        if (!stage) { refl_known = 0; break; }
++        int st = stage_of(stage);
++        if (st != 0 && st != 1) { has_non_vs_fs = 1; break; }
++        NSString *full = [k stringByAppendingString:@"_b"];
++        NSString *idn = shader_identity(full, st, 0, stage_depth_moded(st) && dz);
++        os_unfair_lock_lock(&g_shader_lock);
++        NvShader *have = g_shcache[idn];
++        os_unfair_lock_unlock(&g_shader_lock);
++        if (have) {
++            if (have->rb_first_storage || shader_writes(have)) storage_writes = 1;
++            if (!have->rb_first_ro || have->layer_out) refl_known = 0;
++        } else {
++            if (!shader_loadable(full)) { refl_known = 0; break; }
++            int proof = rb_first_reflected_stage(full);
++            if (proof == -2) storage_writes = 1;
++            else if (proof != st) refl_known = 0;
++            miss_name[nm] = full;
++            miss_st[nm] = st;
++            nm++;
++        }
++    }
++    if (nm == 0) return 0;
++    int persistent_rt = 0, visible_color = 0;
++    for (int i = 0; i < R.rt.n; i++) {
++        const tex_t *t = R.rt.color[i];
++        if (!t) continue;
++        if ((!R.clear_c[i] && !rt_fresh_now(t)) || !rt_seen_steady(t)) persistent_rt = 1;
++        if ((S.chmask.mask >> (4 * i)) & 15u) visible_color = 1;
++    }
++    if (R.rt.depth && ((!R.clear_d && !rt_fresh_now(R.rt.depth)) || !rt_seen_steady(R.rt.depth)))
++        persistent_rt = 1;
++    if (!persistent_rt && g_exec_next && !rb_first_copy_clear()) persistent_rt = 1;
++    const rb_fluid_shlib_in sin = {
++        .fluid_on = 1,
++        .shlib_on = 1,
++        .ref_profile = 0,
++        .course_exact = 0,
++        .is_compute = 0,
++        .has_non_vs_fs = has_non_vs_fs,
++        .storage_writes = storage_writes,
++        .persistent_rt = persistent_rt,
++        .visibility_required = !visible_color,
++        .refl_known = refl_known,
++        .missing_stages = nm,
++    };
++    const rb_fluid_shlib_out sout = rb_fluid_shlib_decide(&sin);
++    if (!sout.defer_draw) return 0;
++    int kicked = 0;
++    for (int m = 0; m < nm; m++) {
++        if (rb_fluid_shlib_kick(miss_name[m], miss_st[m], dz)) kicked++;
++    }
++    if (kicked != nm) return 0;
++    atomic_fetch_add_explicit(&g_rb_fluid_shlib_defers, 1, memory_order_relaxed);
++    atomic_fetch_add_explicit(&g_rb_first_shlib_skips, 1, memory_order_relaxed);
++    first_skip_note();
++    return 1;
++}
+ static void draw_impl(const p_draw *dw, const p_draw_idx *di);
+ static void draw(const p_draw *dw, const p_draw_idx *di) {
+     p_draw_idx shape;
+@@ -29315,6 +29489,10 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
+         g_udc_precise=0; g_udc_lmap=NULL; g_udc_fsfn=0; g_mdxc.next=NULL;
+         return;
+     }
++    if (rb_fluid_shlib_try_defer(dw, di)) {
++        g_udc_precise=0; g_udc_lmap=NULL; g_udc_fsfn=0; g_mdxc.next=NULL;
++        return;
++    }
+     int descriptor_scope __attribute__((cleanup(rs_descriptor_scope_end))) = rs_descriptor_scope_begin();
+     if (!rb_shadow_on()) { draw_impl(dw,di); return; }
+     int saved=g_rb_shadow_draw_ok;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 7524019..9db86b4 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -286,6 +286,10 @@ int nvn_be_shutdown_session(void) {
+     atomic_store(&g_rb_cps_retry_option,0); g_rb_cps_retry_count=0;
+     rb_pso_retirement_end();
+     if (g_mtk_group) dispatch_group_wait(g_mtk_group, DISPATCH_TIME_FOREVER);   // task / mesh pipelines (nvn_geometry.inc mtk_pso): the background builds write the map
++    if (g_rb_fluid_shlib_grp) dispatch_group_wait(g_rb_fluid_shlib_grp, DISPATCH_TIME_FOREVER);   // RewindBox (patch 0792)
++    os_unfair_lock_lock(&g_shader_lock);
++    [g_rb_fluid_shlib_pending removeAllObjects];
++    os_unfair_lock_unlock(&g_shader_lock);
+     g_cur_mtk_ps = nil; g_enc_mtk_tab = 0;
+     os_unfair_lock_lock(&g_pso_mtk_lock); nvn_hm_clear(&g_pso_mtk, hm_rel);
+     nvn_hm_clear(&g_mtk_retry,hm_rel); atomic_store(&g_mtk_retry_n,0);
+diff --git a/graphics/nvn/gfx/nvn/rb_fluid_shlib.h b/graphics/nvn/gfx/nvn/rb_fluid_shlib.h
+new file mode 100644
+index 0000000..8ca3e4b
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_fluid_shlib.h
+@@ -0,0 +1,67 @@
++// SPDX-License-Identifier: Apache-2.0
++// RewindBox (patch 0792): non-blocking fluid shader-library deferral and
++// parallel multi-stage demand kick policy.
++//
++// Invariants preserved:
++//   - Compute dispatches (is_compute == 1) are NEVER deferred.
++//   - Draws with GS/TCS/TES/Task/Mesh stages (has_non_vs_fs == 1) are NEVER deferred.
++//   - Storage-writing shaders (storage_writes == 1) are NEVER deferred.
++//   - Persistent / non-steady render targets (persistent_rt == 1) are NEVER deferred.
++//   - Occlusion queries / transform feedback / rasterizer discard (visibility_required == 1)
++//     are NEVER deferred.
++//   - Unverified reflection (refl_known == 0) conservatively refuses deferral.
++//   - Strict mode (fluid_on == 0), reference profiling (ref_profile == 1),
++//     course_exact (course_exact == 1), or S2A_RB_FLUID_SHLIB=0 (shlib_on == 0)
++//     NEVER defer draws.
++//   - Multi-stage misses (missing_stages >= 2) enable parallel_kick even on
++//     required draws so stages 1..N-1 compile concurrently while stage 0 loads.
++#ifndef RB_FLUID_SHLIB_H
++#define RB_FLUID_SHLIB_H
++
++typedef struct {
++    int fluid_on;            // rb_fluid_pso_on()
++    int shlib_on;            // S2A_RB_FLUID_SHLIB (default 1, =0 disables)
++    int ref_profile;         // rb_ref_profile_on()
++    int course_exact;        // rb_course_exact()
++    int is_compute;          // 1 = compute dispatch
++    int has_non_vs_fs;       // 1 = stage outside VS/FS
++    int storage_writes;      // 1 = any stage writes SSBO/image
++    int persistent_rt;       // 1 = any bound RT is !rt_fresh_now || !rt_seen_steady or copied later
++    int visibility_required; // 1 = occlusion query / TF / rasterizer discard
++    int refl_known;          // 1 = read-only reflection verified for all stages
++    int missing_stages;      // count of uncached stages in this program
++} rb_fluid_shlib_in;
++
++typedef struct {
++    int defer_draw;          // 1 = skip draw for this frame & compile missing stages async
++    int async_kick;          // 1 = kick missing stages on bounded demand queue
++    int parallel_kick;       // 1 = kick stages 1..N-1 concurrently with stage 0
++} rb_fluid_shlib_out;
++
++static inline rb_fluid_shlib_out rb_fluid_shlib_decide(const rb_fluid_shlib_in *in) {
++    rb_fluid_shlib_out o = {0, 0, 0};
++    if (!in || !in->shlib_on || in->missing_stages <= 0) return o;
++    const int can_defer =
++        in->fluid_on &&
++        !in->ref_profile &&
++        !in->course_exact &&
++        !in->is_compute &&
++        !in->has_non_vs_fs &&
++        !in->storage_writes &&
++        !in->persistent_rt &&
++        !in->visibility_required &&
++        in->refl_known;
++    if (can_defer) {
++        o.defer_draw = 1;
++        o.async_kick = 1;
++        o.parallel_kick = (in->missing_stages > 1) ? 1 : 0;
++        return o;
++    }
++    if (in->missing_stages > 1) {
++        o.parallel_kick = 1;
++        o.async_kick = 1;
++    }
++    return o;
++}
++
++#endif

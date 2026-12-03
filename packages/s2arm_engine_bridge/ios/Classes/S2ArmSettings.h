@@ -5,7 +5,7 @@
 // s2a_ios_apply_graphics_settings, called once per process from host_run). In this app that domain is RewindBox's own, so
 // the RewindBox settings screen and S2Arm's own in-game settings page write the same keys and always agree. The game
 // language is the S2A_SYSTEM_LANGUAGE environment variable, set before the engine starts. No engine change. Frame
-// generation (engine rb_fg.h, on by default) and its display rate are RewindBox's own keys, given to the engine as S2A_RB_FI and
+// generation (engine rb_fg.h, off by default) and its display rate are RewindBox's own keys, given to the engine as S2A_RB_FI and
 // S2A_RB_DISPLAY_RATE by the bridge before it starts.
 //
 // Settings profiles by game (not the title profile of engine switches, journal gameProfile): a game without one uses the
@@ -23,7 +23,7 @@ NS_ASSUME_NONNULL_BEGIN
 // The method-channel map (keys resolutionScale, antiAliasing, scalingFilter, frameRateLimit, frameGeneration, displayRate,
 // docked, widescreen, performanceOverlay, gameLanguage, and the legacy frameInterpolation / frameInterpolationAll), with defaults
 // for anything not stored. A resolution scale above 1 has no effect in the engine's direct mode (the only mode it ships), so it is
-// reported as "1". frameGeneration is on by default, displayRate "auto"; the legacy keys are off by default and decide nothing.
+// reported as "1". frameGeneration is off by default, displayRate "auto"; the legacy keys are off by default and decide nothing.
 NSDictionary<NSString *, id> *S2ArmSettingsSnapshot(void);
 
 // Validates and stores any subset of that map (unknown keys and values are ignored), then returns the new snapshot.
@@ -64,7 +64,7 @@ NSDictionary<NSString *, id> *S2ArmSettingsApplyForGame(NSString *_Nullable gid,
 BOOL S2ArmSettingsPerformanceOverlay(NSString *_Nullable gid);
 void S2ArmSettingsSetPerformanceOverlay(NSString *_Nullable gid, BOOL on);
 
-// Whether frame generation is wanted for the game (engine rb_fg.h, on by default): S2A_RB_FI at the next game start.
+// Whether frame generation is wanted for the game (engine rb_fg.h, off by default): S2A_RB_FI at the next game start.
 BOOL S2ArmSettingsFrameGeneration(NSString *_Nullable gid);
 
 // The display rate of frame generation for the game ("auto", "60", "120"): S2A_RB_DISPLAY_RATE.

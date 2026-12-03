@@ -500,7 +500,7 @@ void main() {
         'antiAliasing': 'None',
         'scalingFilter': 'Bilinear',
         'frameRateLimit': '0',
-        'frameGeneration': true,
+        'frameGeneration': false,
         'displayRate': 'auto',
         'frameInterpolation': false,
         'frameInterpolationAll': false,
@@ -512,10 +512,10 @@ void main() {
         'performanceOverlay': false,
         'gameLanguage': 'auto',
       });
-      // The legacy frame interpolation keys stay valid and decide nothing: frame generation is on unless stored off.
+      // The legacy frame interpolation keys stay valid and decide nothing: frame generation is off unless stored on.
       final legacy = S2ArmSettings.fromMap(const {'frameInterpolation': false, 'frameInterpolationAll': true});
-      expect([legacy.frameGeneration, legacy.frameInterpolation, legacy.frameInterpolationAll], [true, false, true]);
-      expect(S2ArmSettings.fromMap(const {'frameGeneration': false}).frameGeneration, isFalse);
+      expect([legacy.frameGeneration, legacy.frameInterpolation, legacy.frameInterpolationAll], [false, false, true]);
+      expect(S2ArmSettings.fromMap(const {'frameGeneration': true}).frameGeneration, isTrue);
       expect(S2ArmSettings.displayRates, ['auto', '60', '120']);
       expect(S2ArmSettings.fromMap(const {'displayRate': '90'}).displayRate, 'auto');
       expect(S2ArmSettings.fromMap(const {'displayRate': '120'}).displayRate, '120');

@@ -7,7 +7,7 @@ class S2ArmSettings {
     this.antiAliasing = 'None',
     this.scalingFilter = 'Bilinear',
     this.frameRateLimit = '0',
-    this.frameGeneration = true,
+    this.frameGeneration = false,
     this.displayRate = 'auto',
     this.frameInterpolation = false,
     this.frameInterpolationAll = false,
@@ -30,7 +30,7 @@ class S2ArmSettings {
   static const List<String> performanceProfiles = <String>['balanced', 'performance', 'thermalDrs'];
 
   /// The display rate frame generation presents on (engine S2A_RB_DISPLAY_RATE): 'auto' (the engine picks 60 or 120 Hz from the native rate, the
-  /// screen and Low Power Mode; thermal capping applies only when S2A_RB_FG_UNRESTRICTED=0), '60' or '120'. Independent of the game's speed and of [frameRateLimit].
+  /// screen, the thermal state and Low Power Mode), '60' or '120'. Independent of the game's speed and of [frameRateLimit].
   static const List<String> displayRates = <String>['auto', '60', '120'];
 
   /// '0' means no limit.
@@ -49,12 +49,11 @@ class S2ArmSettings {
   final String scalingFilter;
   final String frameRateLimit;
 
-  /// Frame generation for every game (engine rb_fg.h, MetalFX frame interpolation, iOS 26): enabled by default and unrestricted (no 97 %
-  /// target-speed, thermal, GPU-tightness or cost auto-pause gates; S2A_RB_FG_UNRESTRICTED=0 restores the legacy gates and S2A_RB_FG_SPEED=1
-  /// restores the 97 % target-speed check). Inserts one MetalFX frame between two native frames whenever twice the measured rate fits the
-  /// display (e.g. 20 -> 40, 25 -> 50, 30 -> 60; up to 60 -> 120 at 120 Hz) while preserving native resolution and quality. On by default
-  /// (engine S2A_RB_FI). It replaces [frameInterpolation] and [frameInterpolationAll], whose stored values stay readable but no longer decide
-  /// anything: their old default (off) was copied into every game profile, so a stored "off" is not a choice.
+  /// Frame generation for every game (engine rb_fg.h, MetalFX frame interpolation, iOS 26): one generated frame between two native ones when
+  /// twice the game's measured rate fits the display and the game keeps its own target cadence (the present interval it declares): 20 -> 40 and
+  /// 30 -> 60 at 60 Hz, 60 -> 120 at 120 Hz. Suspended when the GPU, heat or memory leave no room or the game falls under its target. Off by
+  /// default (engine S2A_RB_FI). It replaces [frameInterpolation] and [frameInterpolationAll], whose stored values stay readable but no longer
+  /// decide anything.
   final bool frameGeneration;
 
   /// See [displayRates].

@@ -1,0 +1,118 @@
+From 506008e7325e11eef588d0f4d11ce93f35b5c0e9 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 08:29:06 +0000
+Subject: [PATCH 790/797] 0790: restore pre-IPA-873 gated MetalFX Frame
+ Generation rules and default OFF
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m      |  8 +-------
+ graphics/nvn/gfx/nvn/rb_fg.h        | 10 +++++-----
+ graphics/nvn/gfx/nvn/rb_fg_host.inc | 21 +++++++++++----------
+ 3 files changed, 17 insertions(+), 22 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 82697a7..4cdf967 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -441,13 +441,7 @@ static int rb_fi_requested(void) {
+         const char *a = getenv("S2A_RB_FI"), *b = getenv("DM_PRESENT_FI");
+         if (a && *a) cur = strcmp(a, "0") != 0;
+         else if (b && *b) cur = strcmp(b, "0") != 0;
+-        else {
+-#if TARGET_OS_IPHONE
+-            cur = 1;   // RewindBox: MetalFX Frame Generation authorized by default on iOS Metal 4 (S2A_RB_FI=0 turns it off)
+-#else
+-            cur = 0;   // macOS offscreen CI pixel-parity harnesses stay opt-in via S2A_RB_FI=1 or DM_PRESENT_FI=1
+-#endif
+-        }
++        else cur = 0;   // RewindBox (0790): Frame Generation off by default unless S2A_RB_FI=1 / DM_PRESENT_FI=1
+         atomic_store_explicit(&v, cur, memory_order_relaxed);
+     }
+     return cur;
+diff --git a/graphics/nvn/gfx/nvn/rb_fg.h b/graphics/nvn/gfx/nvn/rb_fg.h
+index 37a2b19..46f8355 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg.h
++++ b/graphics/nvn/gfx/nvn/rb_fg.h
+@@ -122,9 +122,9 @@ typedef struct {
+ typedef struct {
+     // configuration
+     int rate_mode, screen_hz, thermal_max;
+-    int hold_serious;   // RewindBox (fixup of 0674, review C2 m3): only active when restricted != 0
+-    int restricted;     // RewindBox: 0 = unrestricted default (no 97% speed, thermal, GPU, cost, jitter, or cooldown gates); 1 = legacy gated 0674 rules (S2A_RB_FG_UNRESTRICTED=0)
+-    int speed_rule;     // RewindBox: 0 = no 97% target-speed gate in unrestricted mode (default); 1 = enforce in->target_rule even in unrestricted mode (S2A_RB_FG_SPEED=1)
++    int hold_serious;   // RewindBox (fixup of 0674, review C2 m3): no generation at thermal state RB_FG_HOLD_THERMAL (Serious) or above when restricted != 0
++    int restricted;     // RewindBox (0790): 1 = pre-IPA-873 gated 0674 rules by default (safe thermal/GPU/cost/jitter/speed gates); 0 = opt-in unrestricted (S2A_RB_FG_UNRESTRICTED=1)
++    int speed_rule;     // RewindBox (0790): 1 = enforce target cadence by default (S2A_RB_FG_SPEED=0 disables); opt-in in unrestricted mode
+     // the controller
+     int state, why, grid_hz, thermal_in, streak;
+     int streak_why; unsigned streak_was;   // RewindBox (fixup of 0674, review C2 m4): the cause of the last suspension; the streak an episode of RB_FG_STREAK_END ended
+@@ -190,8 +190,8 @@ static inline int rb_fg_grid_now(const rb_fg *s, int mode, int thermal, int low_
+ static inline void rb_fg_init(rb_fg *s, int rate_mode, int screen_hz, int thermal_max) {
+     memset(s, 0, sizeof *s);
+     s->rate_mode = rate_mode; s->screen_hz = screen_hz; s->thermal_max = thermal_max < 0 ? 0 : thermal_max > 3 ? 3 : thermal_max;
+-    s->grid_hz = (screen_hz >= 120 && rate_mode != RB_FG_RATE_60) ? 120 : 60;
+-    s->refresh = 1.0 / s->grid_hz; s->w.thermal_min = 9; s->w.thermal_max = -1;
++    s->restricted = 1; s->speed_rule = 1; s->hold_serious = 1;
++    s->grid_hz = 60; s->refresh = 1.0 / 60; s->w.thermal_min = 9; s->w.thermal_max = -1;
+ }
+ // A new session, a return from the background: nothing pairs with what came before, the measures of the cost stay
+ static inline void rb_fg_break(rb_fg *s) {
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_host.inc b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+index 86f59c1..250647f 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg_host.inc
++++ b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+@@ -26,7 +26,7 @@ static int g_rb_fg_low_power, g_rb_fg_memory;   // sampled every RB_FG_HOST_SAMP
+ static double g_rb_fg_mem_mb = -1;               // RewindBox (patch 0677): the memory left at the last sample, MB (< 0: not known), for [rb-fg-load]
+ static _Atomic int g_rb_fg_hold;                 // RewindBox (fixup of 0675, review M4): the engine's hold of optional GPU work, given by the present path each frame
+ static _Atomic int g_rb_fg_declared;             // RewindBox (fixup of 0675, review C item 6): the present path gives the game's declared period as fp (the target-cadence rule)
+-static int g_rb_fg_speed_rule = 0;               // RewindBox: 0 by default (unrestricted FI; S2A_RB_FG_SPEED=1 or S2A_RB_FG_UNRESTRICTED=0 restores 97% speed gate)
++static int g_rb_fg_speed_rule = 1;               // RewindBox (0790): pre-IPA-873 default (target-cadence gate on; S2A_RB_FG_SPEED=0 disables)
+ static _Atomic int g_rb_fg_unready;              // RewindBox (fixup of 0708, review C2 N1): no interpolator serves this frame's picture, given by the present path each frame
+ static _Atomic unsigned g_rb_fg_session;         // ... sessions begun (rb_fg_host_session): a new one tries the builds again (rb_fg_bld)
+ static _Atomic int g_rb_fg_wants_cached;         // RewindBox: cached (rb_fg_wants_input && memory allows) for lock-free rb_fg_host_wants
+@@ -67,15 +67,15 @@ static int rb_fg_mode(void) {
+     const int asked = rb_fi_requested() && !g_m3;
+     const char *sw = getenv("S2A_RB_FG"), *rate = getenv("S2A_RB_DISPLAY_RATE"), *scr = getenv("S2A_RB_SCREEN_MAX_HZ"), *tm = getenv("S2A_RB_FG_THERMAL_MAX");
+     const char *unr = getenv("S2A_RB_FG_UNRESTRICTED"), *sp = getenv("S2A_RB_FG_SPEED");
+-    const int unrestricted = !(unr && !strcmp(unr, "0"));
+-    const int speed_rule = (sp && !strcmp(sp, "1")) ? 1 : (unrestricted ? 0 : !(sp && !strcmp(sp, "0")));
++    const int unrestricted = (unr && !strcmp(unr, "1"));   // RewindBox (0790): pre-IPA-873 gated rules by default; S2A_RB_FG_UNRESTRICTED=1 opts in
++    const int speed_rule = unrestricted ? (sp && !strcmp(sp, "1")) : !(sp && !strcmp(sp, "0"));
+     const int want_v = rb_fg_enabled(sw, asked) ? 2 : 1;
+     int screen = 0;
+     if (asked && want_v == 2) {
+         screen = scr ? atoi(scr) : 0;
+         if (screen <= 0) screen = nvn_be_display_hz();
+     }
+-    const int mode = rb_fg_rate_mode(rate), thermal_max = tm && tm[0] >= '0' && tm[0] <= '3' && !tm[1] ? tm[0] - '0' : 3;
++    const int mode = rb_fg_rate_mode(rate), thermal_max = tm && tm[0] >= '0' && tm[0] <= '3' && !tm[1] ? tm[0] - '0' : 2;
+     pthread_mutex_lock(&g_rb_fg_mu);
+     v = atomic_load_explicit(&g_rb_fg_mode, memory_order_relaxed);
+     if (v) { pthread_mutex_unlock(&g_rb_fg_mu); return v == 2; }
+@@ -87,7 +87,7 @@ static int rb_fg_mode(void) {
+         rb_fg_init(&g_rb_fg, mode, screen, thermal_max);
+         g_rb_fg.restricted = !unrestricted;
+         g_rb_fg.speed_rule = speed_rule;
+-        g_rb_fg.hold_serious = !unrestricted;   // RewindBox: unrestricted default lifts thermal/energy holds; S2A_RB_FG_UNRESTRICTED=0 restores them
++        g_rb_fg.hold_serious = !unrestricted;   // RewindBox (0790): pre-IPA-873 Serious+ thermal hold active by default
+         g_rb_fg.cost_ema = cost_ema; g_rb_fg.cost_min = cost_min; g_rb_fg.in_w = in_w; g_rb_fg.in_h = in_h;
+         memset(&g_rb_fg_plan, 0, sizeof g_rb_fg_plan);
+         atomic_store_explicit(&g_rb_fg_tier_sample_n, 0, memory_order_relaxed);
+@@ -98,11 +98,12 @@ static int rb_fg_mode(void) {
+     pthread_mutex_unlock(&g_rb_fg_mu);
+     if (!asked) return 0;   // frame generation not asked for: nothing changes, nothing is written
+     if (v == 2) {
+-        MLOG("[rb-fg] frame generation %s (S2A_RB_FG_UNRESTRICTED=0: legacy pace/thermal/cost gates; S2A_RB_FG=0: declared-interval rules): "
+-             "display rate %s, screen %d Hz%s%s",
+-             unrestricted ? "unrestricted by default" : "restricted (legacy 0674 gates)",
+-             mode == RB_FG_RATE_60 ? "60 Hz" : mode == RB_FG_RATE_120 ? "120 Hz" : "automatic", screen > 0 ? screen : 60, screen > 0 ? "" : " (not known: taken as 60)",
+-             speed_rule ? ", requiring 97% target cadence (S2A_RB_FG_SPEED=1)" : ", no 97% target speed restriction");
++        MLOG("[rb-fg] frame generation %s (S2A_RB_FG_UNRESTRICTED=1: opt-in unrestricted; S2A_RB_FG=0: declared-interval rules): "
++             "display rate %s, screen %d Hz%s, generation up to thermal state %d%s%s",
++             unrestricted ? "unrestricted (opt-in)" : "follows the measured native rate (pre-IPA-873 gated rules)",
++             mode == RB_FG_RATE_60 ? "60 Hz" : mode == RB_FG_RATE_120 ? "120 Hz" : "automatic", screen > 0 ? screen : 60, screen > 0 ? "" : " (not known: taken as 60)", thermal_max,
++             !unrestricted && thermal_max >= RB_FG_HOLD_THERMAL ? " (Serious and above held all the same)" : "",
++             speed_rule ? ", only while the game runs at its own target cadence" : " (S2A_RB_FG_SPEED=0: whatever the game's speed)");
+     } else MLOG("[rb-fg] frame generation by the declared-interval rules of before (S2A_RB_FG=%s)", sw ? sw : "");
+     return v == 2;
+ }
