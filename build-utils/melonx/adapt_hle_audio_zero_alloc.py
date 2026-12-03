@@ -64,6 +64,8 @@ PATCHES = {
          '            }\n\n            return recvListSize;\n        }\n\n'),
         ('            uint recvListType,\n            uint messageSizeInWords,\n            ulong[] receiveList,\n            ref uint dstOffset,\n            out ulong address)\n',
          '            uint recvListType,\n            uint messageSizeInWords,\n            System.ReadOnlySpan<ulong> receiveList,\n            ref uint dstOffset,\n            out ulong address)\n'),
+        ('                if (descriptor.ReceiveIndex >= receiveList.Length)\n                {\n                    return KernelResult.OutOfResource;\n                }\n\n                ulong packed = receiveList[descriptor.ReceiveIndex];\n',
+         '                if (descriptor.ReceiveIndex >= receiveList.Length)\n                {\n                    return KernelResult.OutOfResource;\n                }\n\n                ulong packed = receiveList[(int)descriptor.ReceiveIndex];\n'),
     ),
     'src/Ryujinx.HLE/HOS/Kernel/SupervisorCall/Syscall.cs': (
         ('                return KernelResult.UserCopyFailed;\n            }\n\n            int[] handles = new int[handlesCount];\n\n            if (!KernelTransfer.UserToKernelArray<int>(handlesPtr, handles))\n',
