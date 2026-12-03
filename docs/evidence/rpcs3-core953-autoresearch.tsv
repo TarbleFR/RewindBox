@@ -1,0 +1,103 @@
+# metric_direction: lower_is_better
+exp	timestamp	axis	commit	score_953	pure_cpu_ms	spu_ms	rsx_ms	zcull_ms	audio_score	sched_ms	audio_p0	status	description
+0/100	2026-12-03T12:38:51Z	baseline	c8d364a	207.8943	1.4057	0.3733	6.6544	22.8852	1103.6761	2.2995	false	baseline	Core 952 Round 0 baseline (5 reps + holdout ASan/UBSan PASS)
+1/100	2026-12-03T12:41:13Z	audio	9dcaaf0	161.0145	1.3831	0.3823	6.6238	22.8849	791.2068	2.2994	false	keep	IOSAudioMigration953 one-shot config.yml migration (Enable Time Stretching=true + 64ms buffer default)
+2/100	2026-12-03T12:43:23Z	audio	9dcaaf0	406.4783	1.4086	0.3915	6.6394	22.8850	2426.9117	2.2994	false	discard	IOSAudioTempo faster 40ms rate window + asymmetric downward queue_error gain (0.50) + adaptive drop slew
+3/100	2026-12-03T12:43:41Z	audio	95c01a6	94.6828	1.4282	0.4272	6.6225	22.8846	346.7739	2.2994	false	keep	Audio buffer default + migration 64ms -> 80ms (60ms target + 20ms ring headroom)
+4/100	2026-12-03T12:44:00Z	audio	e53c55f	69.3146	1.4073	0.3987	6.6482	22.8851	178.6453	2.2995	false	keep	Audio buffer default + migration 80ms -> 96ms (72ms target > Build 876 p99=72ms)
+5/100	2026-12-03T12:44:18Z	audio	d35a023	65.3125	1.3677	0.3638	6.6265	22.8846	154.0739	2.2995	false	keep	Audio buffer sweep 96ms -> 112ms (verify zero marginal benefit vs added latency)
+6/100	2026-12-03T12:44:36Z	audio	d60454e	65.0826	1.3317	0.3352	6.6186	22.8849	154.0999	2.2996	false	keep	IOSAudioRecovery stereo_fader C1 cubic Hermite envelope + precomputed inv_length + steady-state fast-path
+7/100	2026-12-03T12:45:13Z	audio	7e66762	64.5178	1.2676	0.2539	6.6360	22.8854	154.1110	2.2993	false	keep	IOSAudioRecovery stereo_fader 5 ms C1 ramp length (softer residual underrun envelope)
+8/100	2026-12-03T12:45:30Z	audio	7e66762	65.2617	1.3554	0.3604	6.6175	22.8850	154.0544	2.2994	false	discard	IOSAudioSmooth 3ms C1 ramp + precomputed inv_ramp + specialized stereo hot path
+9/100	2026-12-03T12:47:39Z	audio	97e7ecc	42.2523	1.3368	0.3258	6.6334	22.8846	2.1240	2.2995	true	keep	IOSAudioTempo overflow_guard + fast up-slew above 1.10x target (eliminates ring overflow truncation clicks)
+10/100	2026-12-03T12:47:57Z	audio	97e7ecc	43.3042	1.4693	0.4632	6.6398	22.8849	2.1596	2.2994	true	discard	IOSAudioTempo 10 ms update cadence (2x faster overflow/underflow tracking)
+11/100	2026-12-03T12:48:15Z	audio	97e7ecc	43.1261	1.4135	0.3818	6.6534	22.8865	4.8086	2.2993	false	discard	Audio buffer tighten 112ms -> 96ms with overflow_guard (check zero-click latency sweet spot)
+12/100	2026-12-03T12:48:33Z	audio	97e7ecc	42.4764	1.3398	0.3384	6.6229	22.8861	3.1567	2.2994	false	discard	IOSAudioTempo tighter overflow_guard (1.02x target, 30ms up-slew) for zero overflow clicks
+13/100	2026-12-03T12:48:51Z	audio	df15750	42.0461	1.2883	0.3073	6.6036	22.8847	2.1735	2.2993	true	keep	IOSAudioRecovery C2 quintic smootherstep stereo_fader + branch-predicted refill_controller
+14/100	2026-12-03T12:49:09Z	audio	df15750	43.1086	1.4447	0.4443	6.6215	22.8849	2.1046	2.2995	true	discard	IOSAudioSmooth precomputed inv_ramp + stereo specialization (preserving exact 2ms ramp)
+15/100	2026-12-03T12:49:27Z	audio	df15750	42.3274	1.3459	0.3330	6.6386	22.8850	2.1788	2.2993	true	discard	cellAudio REWINDBOX_AUDIO_SMOOTH_TS_953 boundary smoothing before SoundTouch + holdout ASan/UBSan
+16/100	2026-12-03T12:52:50Z	rsx_tex	a673074	38.5813	1.2153	0.2471	5.3979	22.8853	2.1751	2.2994	true	keep	IOSTextureLookupMemo 32-way SIMD eq_mask32 (eliminates Belady 16-way LRU thrash on GTA V 24-tex slots)
+17/100	2026-12-03T12:53:07Z	rsx_tex	0d36964	37.2461	1.0829	0.2563	4.8361	22.8852	2.1776	2.2994	true	keep	texture_cache REWINDBOX_FRAME_END_EPOCH_953 skip redundant frame_end epoch when frame already synchronized
+18/100	2026-12-03T12:53:26Z	rsx_tex	731d908	36.8389	0.8371	0.2984	4.5473	22.8851	2.1731	2.2993	true	keep	RSXFIFO REWINDBOX_PUT_EPOCH_FILTER_953 sync put_horizon on patched-jump epoch to eliminate double-epoch cascades
+19/100	2026-12-03T12:53:43Z	rsx_tex	731d908	36.9088	0.8509	0.3047	4.5563	22.8844	2.1781	2.2993	true	discard	IOSTextureLookupMemo collapse 4 acquire loads in validity() into single acquire fence + [[unlikely]] miss hints
+20/100	2026-12-03T12:54:01Z	rsx_tex	731d908	37.7806	0.9567	0.4263	4.5399	22.8852	2.1773	2.2994	true	discard	IOSTextureLookupMemo fast k.address==0 short-circuit before full 8-word zero-key comparison in begin()
+21/100	2026-12-03T12:54:19Z	rsx_tex	731d908	37.4821	0.9281	0.3798	4.5600	22.8854	2.1777	2.2993	true	discard	IOSTextureLookupMemo 4-wide ILP unrolled LRU victim scan for 32-way slot eviction
+22/100	2026-12-03T12:54:37Z	rsx_tex	9bfae8e	36.6133	0.8022	0.2707	4.5402	22.8847	2.1736	2.2994	true	keep	IOSTextureLookupMemo 64-bit paired key_hash (cuts ghost/first_reuse hash latency by >2x)
+23/100	2026-12-03T12:54:55Z	rsx_tex	9bfae8e	37.7857	0.9648	0.4224	4.5530	22.8846	2.1931	2.2993	true	discard	IOSTextureValidationProfile sampler_bindings active-slot bitset skips empty ways in 640-slot invalidate()
+24/100	2026-12-03T12:55:13Z	rsx_tex	9bfae8e	36.8079	0.8403	0.2898	4.5601	22.8850	2.1826	2.2994	true	discard	IOSTextureHash drop volatile OoO barriers & 16 redundant software prefetches per KiB in SSE2 accumulate_block
+25/100	2026-12-03T12:55:30Z	rsx_tex	9bfae8e	37.4510	0.9203	0.3770	4.5559	22.8853	2.1792	2.2993	true	discard	IOSTextureHash remove asm compiler barriers in acc_quad and scramble for unrestricted OoO ILP
+26/100	2026-12-03T12:55:48Z	rsx_tex	9bfae8e	37.2441	0.8944	0.3505	4.5527	22.8857	2.1764	2.2993	true	discard	IOSTextureHash cache-line-sequential 2-stripe interleaved block accumulation (reduces L1D stride jumps)
+27/100	2026-12-03T12:56:06Z	rsx_tex	9bfae8e	37.1199	0.8726	0.3348	4.5513	22.8810	2.1775	2.2996	true	discard	IOSTextureHash 4x-sampled TSC telemetry on <64KiB validations (removes 75% of clock reads, exact bytes)
+28/100	2026-12-03T12:56:24Z	rsx_tex	9bfae8e	37.9343	1.0199	0.4248	4.6056	22.8845	2.1860	2.2994	true	discard	IOSTextureHash 2-block (2 KiB) unrolled main loop in hash_long_192
+29/100	2026-12-03T12:56:42Z	rsx_tex	9bfae8e	37.3458	0.9028	0.3665	4.5451	22.8850	2.1796	2.2997	true	discard	IOSTextureLookupMemo branchless 32-byte memcmp key::operator== (4x u64 / 2x SIMD compare)
+30/100	2026-12-03T12:57:00Z	rsx_tex	9bfae8e	37.2794	0.8969	0.3554	4.5523	22.8847	2.1772	2.2994	true	discard	IOSTextureLookupMemo guard evicted_recently() call with inline m_ghost_slot_live[slot] check
+31/100	2026-12-03T12:57:18Z	rsx_tex	9bfae8e	37.2666	0.8889	0.3559	4.5451	22.8850	2.1828	2.2996	true	discard	RPCS3IOSExperimentalPolicy REWINDBOX_TEX_PREHASH_POLICY_953 document & confirm SPU-bound prehash isolation
+32/100	2026-12-03T12:57:35Z	rsx_tex	9bfae8e	36.9812	0.8817	0.3039	4.5877	22.8845	2.1756	2.2994	true	discard	texture_cache REWINDBOX_TEXMEMO_UNSTORED_953 skip speculative begin() on bound RT + Bloc 2 holdout ASan/UBSan
+33/100	2026-12-03T13:01:51Z	spu_sync	9bfae8e	37.0262	0.8588	0.3242	4.5444	22.8852	2.1768	2.2995	true	discard	IOSWriterParkSpin917 TLS-batch record_park (64-call batch + call-#1 exit sentinel; cuts 560k/5s atomic RMWs by 64x)
+34/100	2026-12-03T13:02:09Z	spu_sync	9bfae8e	FAIL	FAIL	FAIL	FAIL	FAIL	FAIL	FAIL	false	discard	IOSAccuratePutllc953 + SPUThread REWINDBOX_ACCURATE_PUTLLC_LANE_953 SIMD 128B compare + changed-lane-only store [FAIL: ]
+35/100	2026-12-03T13:12:58Z	gpu_tbdr	b8e9901	36.4691	0.9244	0.3784	4.1590	22.8849	2.1777	2.2995	true	keep	VKRenderTargets REWINDBOX_COLOR_MASK_READ_ONLY_953 exact surface_color_target_mask read-only cyclic color chain
+36/100	2026-12-03T13:13:16Z	gpu_tbdr	de466ef	36.1320	0.8774	0.3337	4.1575	22.8850	2.1927	2.2993	true	keep	VKRenderPass lock-free 4-entry TLS VkRenderPass cache (avoids 19k/5s shared_mutex reader_locks; 100% TBDR-safe)
+37/100	2026-12-03T13:13:34Z	gpu_tbdr	3661e81	35.4354	0.8672	0.3262	3.9020	22.8857	2.1770	2.2994	true	keep	image_helpers REWINDBOX_SAME_LAYOUT_ELIDE_953 elide strictly read-only same-layout barriers in open TBDR passes
+38/100	2026-12-03T13:13:52Z	gpu_tbdr	3661e81	35.7418	0.9442	0.3489	3.9565	22.8852	2.1748	2.2997	true	discard	IOSRenderPassCensus 2-entry alternating MRU site cache + non-RMW draws_in_pass reset
+39/100	2026-12-03T13:14:29Z	gpu_tbdr	3661e81	35.6846	0.9175	0.3606	3.8953	22.8856	2.2321	2.2993	true	discard	IOSStaleTextureSweep progressive quiet-revolution stride up to 16 frames (resets immediately on 1st release)
+40/100	2026-12-03T13:17:55Z	gpu_tbdr	3661e81	35.8739	0.9579	0.3809	3.9132	22.8855	2.1773	2.2996	true	discard	IOSStaleTextureSweep progressive quiet-revolution stride up to 32 frames (~1s quiet cadence)
+41/100	2026-12-03T13:18:33Z	gpu_tbdr	3661e81	35.9594	0.9460	0.3913	3.9160	22.8850	2.1855	2.2994	true	discard	IOSRenderPassCensus align window_counters on 64B cache line boundary
+42/100	2026-12-03T13:21:05Z	zcull_mvk	843ba9d	32.1294	0.8940	0.3218	3.9381	18.6807	2.1779	2.2997	true	keep	IOSZcullPolicy953 + RSXZCULL REWINDBOX_ZCULL_CRITICAL_AGE_953 EDGE-safe 1200us critical_age threshold (zero lpar_reports shift)
+43/100	2026-12-03T13:21:23Z	zcull_mvk	396f116	29.7612	0.8911	0.3488	3.9003	15.5849	2.1850	2.2994	true	keep	RSXZCULL REWINDBOX_ZCULL_BATCH_HINT_953 200us EDGE-safe ZCULL poll tick pacing
+44/100	2026-12-03T13:21:41Z	zcull_mvk	a1861ac	29.7581	0.8923	0.3462	3.9075	15.5851	2.1731	2.2994	true	keep	IOSMoltenVKExec present_tracker 128B Apple Silicon cache-line isolation between producer and consumer
+45/100	2026-12-03T13:21:59Z	zcull_mvk	a1861ac	29.8579	0.9165	0.3529	3.9264	15.5845	2.1888	2.2996	true	discard	IOSMoltenVKExec present_tracker 32-yield short spin before mutex/cv in wait() (faster query_encode_waits)
+46/100	2026-12-03T13:22:36Z	zcull_mvk	a1861ac	30.0281	0.9346	0.3780	3.9197	15.5846	2.1825	2.2994	true	discard	IOSMoltenVKExec present_tracker spin sweep 128 yields before mutex/cv
+47/100	2026-12-03T13:23:12Z	zcull_mvk	f3d456a	29.5147	0.8805	0.3027	3.9400	15.5846	2.1840	2.2996	true	keep	IOSMoltenVKExec present_tracker::complete() single compare_exchange_strong fast path
+48/100	2026-12-03T13:24:24Z	zcull_mvk	f3d456a	29.9453	0.9451	0.3579	3.9468	15.5855	2.1806	2.2993	true	discard	IOSZcullWatched 64B cache-line isolate RSX watched_reports/early_writes from guest fault counters
+49/100	2026-12-03T13:25:00Z	zcull_mvk	5dbb124	29.4092	0.8485	0.2981	3.9123	15.5847	2.1754	2.2993	true	keep	IOSZcullWatched on_report() eliminate redundant !filter branch (bitmask test already false when filter==0)
+50/100	2026-12-03T13:25:18Z	zcull_mvk	5dbb124	29.7357	0.8875	0.3434	3.9053	15.5845	2.2035	2.2994	true	discard	IOSEarlySubmit decide() test draws < min_draws first with [[likely]] hint
+51/100	2026-12-03T13:25:54Z	zcull_mvk	5dbb124	30.0901	0.9313	0.3923	3.9004	15.5848	2.2013	2.2994	true	discard	IOSRsxIdlePark slice_for() single-compare <2ms fast path for brief FIFO idle parks
+52/100	2026-12-03T13:26:30Z	zcull_mvk	fb4d38e	29.2780	0.8338	0.2785	3.9153	15.5856	2.2248	2.2994	true	keep	IOSFrameInterval943 cadence_tracker locked-mode branch hint + Bloc 4 ASan/UBSan holdout checkpoint
+53/100	2026-12-03T13:27:07Z	spu_sync	fb4d38e	29.7441	0.9008	0.3384	3.9247	15.5853	2.1837	2.2993	true	discard	IOSWriterParkSpin917 TLS-batch record_park (64-call batch + call-#1 exit sentinel; cuts 560k/5s atomic RMWs by 64x)
+54/100	2026-12-03T13:27:43Z	spu_sync	fb4d38e	29.9161	0.9119	0.3676	3.9064	15.5845	2.1795	2.2993	true	discard	IOSWriterParkSpin917 ppu_park_flush_batch sweep 64 -> 128
+55/100	2026-12-03T13:28:20Z	spu_sync	fb4d38e	29.6948	0.8736	0.3419	3.8949	15.5852	2.1770	2.2993	true	discard	IOSWriterParkSpin917 ppu_park_flush_batch sweep -> 256 (4x fewer PPU unpark flushes)
+56/100	2026-12-03T13:29:33Z	spu_sync	fb4d38e	30.0828	0.9235	0.3951	3.8906	15.5848	2.1719	2.2997	true	discard	IOSWriterParkSpin917 bucket_of <500ns fast path + park_ticks_to_ns 1GHz-first branch
+57/100	2026-12-03T13:30:46Z	spu_sync	fb4d38e	29.3725	0.8351	0.2977	3.8988	15.5850	2.1743	2.2993	true	discard	IOSWriterParkSpin917 waiter::spin() branch-flattened power-of-2 step check
+58/100	2026-12-03T13:32:55Z	spu_sync	4b7601e	29.3044	0.8357	0.2835	3.9141	15.5851	2.1747	2.2993	true	keep	IOSWriterParkSpin917 TLS-batch record_park (256-batch + call-#1 exit sentinel) + ppu_park 256-batch
+59/100	2026-12-03T13:34:07Z	spu_sync	a25c6d5	29.1889	0.8123	0.2721	3.9015	15.5852	2.1814	2.2995	true	keep	IOSEventWait931 record_latency() direct <2us bucket-0 fast path (99.91% of Build 876 WFE turns)
+60/100	2026-12-03T13:34:25Z	spu_sync	7bb057e	29.3014	0.8305	0.2858	3.9058	15.5853	2.1759	2.2994	true	keep	IOSEventWait931 latency_flush_batch sweep 256 -> 512 (2x fewer sharded flushes)
+61/100	2026-12-03T13:35:37Z	spu_sync	96cbe06	29.0945	0.7965	0.2608	3.8966	15.5848	2.1998	2.2996	true	keep	IOSSpursRelaxedStore single-lane zero-rollback fast path (85.2% GTA V single-lane PUTLLC)
+62/100	2026-12-03T13:35:55Z	spu_sync	96cbe06	29.2548	0.8537	0.2647	3.9504	15.5850	2.1785	2.2994	true	discard	IOSSpursRelaxedStore counter_flush_batch sweep 64 -> 256 (4x fewer shared counter flushes)
+63/100	2026-12-03T13:36:31Z	spu_sync	96cbe06	29.8577	1.0294	0.2959	4.0982	15.5842	2.1749	2.2997	true	discard	IOSSpursRelaxedStore balanced binary OR reduction tree in check_and_diff_128
+64/100	2026-12-03T13:37:07Z	spu_sync	96cbe06	29.9825	0.9600	0.3568	3.9645	15.5869	2.1772	2.2996	true	discard	IOSShardedCounter931 expand shards 32 -> 64 with bitmask (eliminates collisions on >32 threads)
+65/100	2026-12-03T13:37:43Z	spu_sync	96cbe06	29.6442	0.8906	0.3220	3.9342	15.5850	2.1737	2.2998	true	discard	IOSSpuWaitProfile zero-guard constant-init TLS slot* fast path on 3M/5s spu_wait::add
+66/100	2026-12-03T13:38:19Z	spu_sync	96cbe06	29.3365	0.8478	0.2838	3.9259	15.5851	2.1758	2.2994	true	discard	IOSSpuIdleBackoff935 lengthened_flush_batch 64 -> 256 + 64B counter isolation
+67/100	2026-12-03T13:39:30Z	spu_sync	32f0b69	28.8127	0.7740	0.2152	3.9217	15.5849	2.1810	2.2997	true	keep	IOSSpuPollIdle939 branchless non-zero timestamp + [[likely]] lengthened_to_bound hint
+68/100	2026-12-03T13:39:49Z	spu_sync	32f0b69	29.4883	0.8731	0.3017	3.9325	15.5856	2.1800	2.2994	true	discard	IOSPassiveLockGate 128B Apple Silicon L1 cache-line isolation between hot poll line and sleepers
+69/100	2026-12-03T13:40:24Z	spu_sync	32f0b69	29.5612	0.8596	0.3233	3.8957	15.5851	2.1984	2.2997	true	discard	IOSWriterParkSpin917 128B align counters_t + Bloc 5 ASan/UBSan holdout checkpoint
+70/100	2026-12-03T13:41:37Z	sched_wake	51078c3	25.6094	0.8136	0.2541	3.9214	15.5845	2.1758	0.5531	true	keep	IOSPpuWaitFloor943 REWINDBOX_PPU_WAIT_COALESCE_953 repeat-poll coalescing up to 600us -> 1600us ceiling (gentle 2x start, 1st/signalled untouched)
+71/100	2026-12-03T13:41:55Z	sched_wake	164b00b	25.0524	0.8584	0.3187	3.9020	15.5852	2.1746	0.0564	true	keep	IOSPpuWaitFloor943 ceiling sweep 1600us -> 2000us (caps steady timed-out poll wakeups at 500 Hz)
+72/100	2026-12-03T13:42:12Z	sched_wake	18fd25f	24.3318	0.7717	0.2175	3.9176	15.5850	2.1714	0.0564	true	keep	IOSPpuWaitFloor943 input_limit_us sweep 600us -> 1000us (covers full sub-1ms polling spectrum)
+73/100	2026-12-03T13:42:30Z	sched_wake	a82130c	24.2925	0.7661	0.2181	3.9089	15.5852	2.1847	0.0443	true	keep	IOSPpuWaitFloor943 test 4x initial ramp on >=200us repeated timed-out loops (vs 2x gentle)
+74/100	2026-12-03T13:42:48Z	sched_wake	a82130c	24.9790	0.8599	0.3083	3.9128	15.5855	2.1853	0.0443	true	discard	IOSPpuWaitFloor943 branchless 4-field XOR key comparison in apply()
+75/100	2026-12-03T13:43:23Z	sched_wake	a82130c	25.0987	0.9959	0.2622	4.1005	15.5810	2.1839	0.0443	true	discard	IOSWaitingSuspend944 expand open-addressed table 256 -> 512 (<=25% load factor, cuts probe collisions)
+76/100	2026-12-03T13:43:58Z	sched_wake	a82130c	24.7775	0.8505	0.2727	3.9398	15.5849	2.1746	0.0443	true	discard	IOSWaitingSuspend944 take() avoid reading next_slot on empty probe-0 misses
+77/100	2026-12-03T13:45:10Z	sched_wake	f950230	24.8879	0.8579	0.2914	3.9278	15.5850	2.1741	0.0444	true	keep	IOSWaitingSuspend944 128B Apple Silicon alignment on hot unacked_count and table
+78/100	2026-12-03T13:46:20Z	thermal_ram	2626641	24.8461	0.8369	0.2921	3.9092	15.5850	2.1746	0.0441	true	keep	IOSThermalPolicy931 ledger::record() skip redundant time-slice split when thermal_state unchanged
+79/100	2026-12-03T13:46:39Z	thermal_ram	2626641	25.1267	0.8789	0.3282	3.9127	15.5847	2.1832	0.0441	true	discard	IOSThermalPolicy931 site_flush_batch sweep 256 -> 512 (2x fewer WFE site flushes)
+80/100	2026-12-03T13:47:49Z	thermal_ram	2626641	25.1089	0.8796	0.3234	3.9169	15.5854	2.2215	0.0448	true	discard	IOSThermalPolicy931 128B Apple Silicon L1 isolation between policy atomics and state_ledger
+81/100	2026-12-03T13:48:25Z	thermal_ram	2626641	24.9633	0.9280	0.2690	4.0252	15.5852	2.1750	0.0442	true	discard	IOSJitLoad maximum_window_bytes 256 -> 320 MiB (zero double-inflation on 8 GiB A18 Pro cold boot)
+82/100	2026-12-03T13:49:35Z	thermal_ram	2626641	25.0055	0.8529	0.3173	3.8965	15.5856	2.1870	0.0440	true	discard	IOSMemoryPressurePolicy fast-path early return when headroom > 2.5 GiB and pressure is low
+83/100	2026-12-03T13:50:10Z	thermal_ram	2626641	25.1899	0.8783	0.3346	3.9186	15.5854	2.1840	0.0440	true	discard	IOSTextureResidency pass_due() power-of-2 bitmask + 64B align frame counter
+84/100	2026-12-03T13:50:46Z	thermal_ram	2626641	25.4982	0.9209	0.3814	3.9019	15.5852	2.1772	0.0441	true	discard	IOSGpuMemoryPacking 64B cache-line isolate read-mostly enabled flag from mutable allocation counters
+85/100	2026-12-03T13:51:22Z	sched_wake	2626641	25.1549	0.8783	0.3338	3.9067	15.5853	2.1843	0.0444	true	discard	IOSPpuWaitFloor943 wait_ended branch hint + Bloc 6 ASan/UBSan holdout checkpoint
+86/100	2026-12-03T13:53:51Z	sched_wake	2626641	25.1118	0.8839	0.3231	3.9213	15.5857	2.1905	0.0441	true	discard	IOSPpuWaitFloor943 wait_ended branch hint + Bloc 6 ASan/UBSan holdout checkpoint
+87/100	2026-12-03T13:54:43Z	rsx_tex	be94e04	24.8160	0.8361	0.2881	3.9094	15.5850	2.1706	0.0441	true	keep	IOSTextureLookupMemo validity() single acquire fence replacing 5 separate ARM64 ldar barriers on 64k/5s hits
+88/100	2026-12-03T13:55:01Z	rsx_tex	be94e04	25.2771	0.9009	0.3487	3.9112	15.5850	2.1819	0.0443	true	discard	IOSTextureLookupMemo branchless 32-byte memcmp key::operator== (2x 128-bit SIMD compare)
+89/100	2026-12-03T13:55:36Z	rsx_tex	be94e04	24.8922	0.8426	0.2997	3.9052	15.5848	2.1705	0.0440	true	discard	IOSTextureLookupMemo begin() fast k.address==0 guard skips redundant empty-key check
+90/100	2026-12-03T13:56:11Z	rsx_tex	be94e04	25.2516	0.8971	0.3443	3.9141	15.5848	2.1831	0.0444	true	discard	IOSTextureLookupMemo inline ghost-live guard + 4-wide ILP LRU victim scan in begin()
+91/100	2026-12-03T13:56:47Z	rsx_tex	0434c1b	24.7717	0.8412	0.2765	3.9264	15.5848	2.1730	0.0441	true	keep	IOSTextureValidationProfile sampler_bindings active-slot bitset O(active) invalidate() on 640-way memo
+92/100	2026-12-03T13:57:05Z	rsx_tex	15d7c6e	24.6369	0.8125	0.2634	3.9120	15.5848	2.1692	0.0441	true	keep	IOSTextureValidationProfile 128B Apple Silicon L1 isolation between epoch line and write-hot counters
+93/100	2026-12-03T13:57:23Z	rsx_tex	15d7c6e	24.7890	0.8222	0.2894	3.8939	15.5853	2.1834	0.0440	true	discard	IOSTextureHash 4x-sampled TSC telemetry on <64KiB hashes + 256-call flush batch (exact byte totals)
+94/100	2026-12-03T13:58:34Z	audio	88bac6d	24.1686	0.7577	0.1975	3.9217	15.5849	2.1802	0.0441	true	keep	cellAudio REWINDBOX_AUDIO_SMOOTH_TS_953 smooth silence<->active transitions in time-stretching mode (steady audio bit-exact)
+95/100	2026-12-03T14:00:13Z	audio	a518364	23.9854	0.7199	0.1819	3.9014	15.5848	2.0763	0.0442	true	keep	IOSAudioSmooth stereo-specialized C2 quintic smootherstep (zero boundary kinks, lower per-block CPU)
+96/100	2026-12-03T14:00:30Z	audio	a518364	25.3617	0.9746	0.3287	4.0118	15.5852	2.0705	0.0441	true	discard	IOSAudioTempo update() [[likely]] <20ms fast-return branch prediction
+97/100	2026-12-03T14:00:48Z	gpu_tbdr	e99558a	24.7411	0.8277	0.2799	3.9092	15.5855	2.0804	0.0442	true	keep	IOSRenderPassCensus re-eval 2-entry alternating MRU site cache + non-RMW draws_in_pass reset
+98/100	2026-12-03T14:01:58Z	gpu_tbdr	b0a627b	24.6399	0.8209	0.2748	3.8845	15.5858	2.0718	0.0441	true	keep	IOSStaleTextureSweep re-eval progressive quiet-revolution stride 4 -> 32 frames (~1s quiet cadence)
+99/100	2026-12-03T14:02:16Z	spu_sync	e39273f	23.8344	0.7059	0.1721	3.8708	15.5848	2.0722	0.0440	true	keep	IOSSpuWaitProfile re-eval zero-guard constant-init TLS slot* fast path on 3M/5s spu_wait::add
+100/100	2026-12-03T14:02:33Z	synthesis	e39273f	24.8983	0.8539	0.3107	3.8798	15.5854	2.0786	0.0442	true	discard	IOSAudioRecovery refill_controller steady-read branch hints + Final 100/100 5-rep ASan/UBSan Holdout Confirmation
