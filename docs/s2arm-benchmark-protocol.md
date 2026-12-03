@@ -43,6 +43,22 @@ longues, des trous audio ou de la chaleur interdit de conclure à une améliorat
 globale sur le seul FPS moyen. Les trois répétitions sont un protocole appareil,
 pas une nouvelle suite automatique de tests du moteur.
 
+### Échelle de rendu interne
+
+Sur S2Arm, 1× est le témoin. Pour mesurer l’effet de l’échelle seule, comparer
+la même version à 1× puis à l’échelle choisie entre 0,75× et 1× inclus.
+Appliquer le même facteur à la largeur et à la hauteur. Garder la même
+résolution de sortie et les autres réglages.
+Consigner l’échelle et les dimensions internes effectivement rendues. Vérifier
+la lisibilité des textes et les détails de la même scène en mouvement.
+
+Pour attribuer un gain au moteur, comparer l’ancienne et la nouvelle version
+à la même échelle effective, dans les fenêtres appariées décrites plus haut.
+Rapporter séparément les FPS natifs et affichés, le temps GPU, les temps
+d’image p95/p99 et l’état thermique. Pour un objectif de consommation, joindre
+l’énergie par image si elle est mesurée. Retenir la valeur la plus élevée qui
+apporte le bénéfice recherché.
+
 ## Ce que la synthèse doit séparer
 
 | Mesure | Sens et limite |

@@ -41,6 +41,17 @@ pre-cleanup record is preserved in [history](history/README.md).
   the second Flutter engine's logo-only external display. App version comes
   from `pubspec.yaml`; app and extension versions must agree.
 
+## S2Arm
+
+Use 1× as the reference for internal rendering. S2Arm may apply the same scale
+to width and height, from 0.75× to 1× inclusive, when an on-device comparison
+shows a benefit in frame pacing, sustained performance or energy use. Prefer
+the highest scale that delivers the measured benefit.
+Keep output resolution, textures, shadows, effects, emulation speed and audio
+quality intact. This allowance applies only to the internal render resolution.
+Follow the [S2Arm comparison protocol](s2arm-benchmark-protocol.md#échelle-de-rendu-interne)
+to distinguish the benefit of rendering fewer pixels from engine improvements.
+
 ## MeloNX
 
 - Keep the embedded Switch engine. Runtime readiness, the native report and
