@@ -1,0 +1,202 @@
+exp	axis	hypothesis	decision	ms_proxy_frame	delta_ms	fps_proxy	pure_host_cpu_ms	zcull_ms	tbdr_ms	tex_ms	cpu_sync_ms	audio_pen_ms	passes_f	memo_hit_pct	hashed_mib	gate_blk	spu_sleeps	aud_starved	commit
+0	baseline	Core 953 canonical baseline (5 reps + ASan/UBSan holdout)	baseline	41.8676	+0.0000	23.88	1.4059	10.2292	14.8280	4.9617	2.1627	9.6860	221.6	2.24	1951.4	15972	59191	21090	39ceace
+1	zcull	IOSZcullPolicy953 critical_age=600us poll_tick=200us	keep	39.6364	-2.2312	25.23	1.5079	7.8992	14.8280	5.0625	2.1607	9.6860	221.6	2.24	1951.4	15972	59191	21090	92ceca6
+2	zcull	IOSZcullPolicy953 critical_age=400us poll_tick=200us	keep	38.7740	-0.8624	25.79	1.4061	7.1340	14.8280	4.9648	2.1612	9.6860	221.6	2.24	1951.4	15972	59191	21090	716adf8
+3	zcull	IOSZcullPolicy953 critical_age=300us poll_tick=200us	discard	38.7765	+0.0025	25.79	1.4087	7.1340	14.8280	4.9673	2.1612	9.6860	221.6	2.24	1951.4	15972	59191	21090	716adf8
+4	zcull	IOSZcullPolicy953 critical_age=200us poll_tick=200us	keep	38.0330	-0.7410	26.29	1.4020	6.3967	14.8280	4.9616	2.1607	9.6860	221.6	2.24	1951.4	15972	59191	21090	59c8a35
+5	zcull	IOSZcullPolicy953 critical_age=150us poll_tick=150us	discard	38.4443	+0.4113	26.01	1.4882	6.7214	14.8280	5.0476	2.1613	9.6860	221.6	2.24	1951.4	15972	59191	21090	59c8a35
+6	zcull	IOSZcullPolicy953 critical_age=100us poll_tick=100us	keep	37.7450	-0.2880	26.49	1.4168	6.0927	14.8280	4.9776	2.1607	9.6860	221.6	2.24	1951.4	15972	59191	21090	83081fc
+7	zcull	IOSZcullPolicy953 critical_age=150us poll_tick=100us	discard	38.0349	+0.2899	26.29	1.4049	6.3967	14.8280	4.9635	2.1607	9.6860	221.6	2.24	1951.4	15972	59191	21090	83081fc
+8	zcull	IOSZcullPolicy953 critical_age=200us poll_tick=100us	discard	38.0535	+0.3085	26.28	1.4227	6.3967	14.8280	4.9816	2.1612	9.6860	221.6	2.24	1951.4	15972	59191	21090	83081fc
+9	zcull	IOSZcullPolicy953 critical_age=250us poll_tick=100us	discard	38.3725	+0.6275	26.06	1.3592	6.7788	14.8280	4.9194	2.1603	9.6860	221.6	2.24	1951.4	15972	59191	21090	83081fc
+10	zcull	IOSZcullPolicy953 critical_age=300us poll_tick=100us	discard	38.4180	+0.6730	26.03	1.4048	6.7788	14.8280	4.9638	2.1614	9.6860	221.6	2.24	1951.4	15972	59191	21090	83081fc
+11	zcull	EDGE-safe boundary flush max=3 min_d=16 defer=16 fb=1	keep	37.0696	-0.6754	26.98	1.4114	5.4240	14.8280	4.9687	2.1629	9.6860	221.6	2.24	1951.4	15972	59191	21090	f98e1d8
+12	zcull	EDGE-safe boundary flush max=4 min_d=16 defer=16 fb=1	discard	37.0958	+0.0262	26.96	1.4387	5.4240	14.8280	4.9965	2.1613	9.6860	221.6	2.24	1951.4	15972	59191	21090	f98e1d8
+13	zcull	EDGE-safe boundary flush max=6 min_d=16 defer=16 fb=1	keep	37.0555	-0.0141	26.99	1.3837	5.4240	14.8280	4.9730	2.1445	9.6860	221.6	2.24	1951.4	15972	59191	21090	6c46a51
+14	zcull	EDGE-safe boundary flush max=6 min_d=8 defer=16 fb=1	keep	37.0500	-0.0055	26.99	1.4076	5.4080	14.8280	4.9668	2.1612	9.6860	221.6	2.24	1951.4	15972	59191	21090	453a22f
+15	zcull	EDGE-safe boundary flush max=6 min_d=1 defer=16 fb=1	keep	37.0232	-0.0268	27.01	1.4102	5.3795	14.8280	4.9667	2.1630	9.6860	221.6	2.24	1951.4	15972	59191	21090	4586b7f
+16	zcull	EDGE-safe boundary flush max=6 min_d=1 defer=12 fb=1	discard	37.0584	+0.0352	26.98	1.4389	5.3795	14.8280	5.0012	2.1637	9.6860	221.6	2.24	1951.4	15972	59191	21090	4586b7f
+17	zcull	EDGE-safe boundary flush max=6 min_d=1 defer=8 fb=1	discard	37.0527	+0.0295	26.99	1.4434	5.3795	14.8280	4.9979	2.1613	9.6860	221.6	2.24	1951.4	15972	59191	21090	4586b7f
+18	zcull	EDGE-safe boundary flush max=6 min_d=1 defer=4 fb=1	discard	37.1613	+0.1381	26.91	1.4184	5.5093	14.8280	4.9767	2.1613	9.6860	221.6	2.24	1951.4	15972	59191	21090	4586b7f
+19	zcull	EDGE-safe boundary flush max=6 min_d=1 defer=16 fb=0 [ERR: 1 error generated.]	discard_err	37.0232	+0.0000	27.01	1.4102	0	0	0	0	0	0	0	0	0	0	0	4586b7f
+20	zcull	EDGE-safe boundary flush max=4 min_d=1 defer=12 fb=0 [ERR: 1 error generated.]	discard_err	37.0232	+0.0000	27.01	1.4102	0	0	0	0	0	0	0	0	0	0	0	4586b7f
+21	zcull	EDGE-safe boundary flush max=8 min_d=1 defer=12 fb=0 [ERR: 1 error generated.]	discard_err	37.0232	+0.0000	27.01	1.4102	0	0	0	0	0	0	0	0	0	0	0	4586b7f
+22	zcull	EDGE-safe boundary flush max=6 min_d=32 defer=12 fb=0 [ERR: 1 error generated.]	discard_err	37.0232	+0.0000	27.01	1.4102	0	0	0	0	0	0	0	0	0	0	0	4586b7f
+23	zcull	REWINDBOX_ZCULL_BATCH_ENCODE_954 single monotonic encode wait in sync()	discard	37.0603	+0.0371	26.98	1.4458	5.3795	14.8280	5.0060	2.1608	9.6860	221.6	2.24	1951.4	15972	59191	21090	4586b7f
+24	zcull	Post-EDGE-flush critical_age=300us poll_tick=100us	discard	37.0404	+0.0172	27.00	1.5052	5.3007	14.8280	5.0645	2.1612	9.6860	221.6	2.24	1951.4	15972	59191	21090	4586b7f
+25	zcull	Post-EDGE-flush critical_age=450us poll_tick=150us	discard	37.0430	+0.0198	27.00	1.5084	5.3007	14.8280	5.0668	2.1615	9.6860	221.6	2.24	1951.4	15972	59191	21090	4586b7f
+26	zcull	Post-EDGE-flush critical_age=600us poll_tick=200us	discard	37.0453	+0.0221	26.99	1.5097	5.3007	14.8280	5.0690	2.1616	9.6860	221.6	2.24	1951.4	15972	59191	21090	4586b7f
+27	zcull	IOSEarlySubmit min_draws=24 max_per_frame=6 max_defer=32	keep	36.7915	-0.2317	27.18	1.4227	5.1526	14.8280	4.9690	2.1559	9.6860	221.6	2.24	1951.4	15972	59191	21090	8ae2cbc
+28	zcull	IOSEarlySubmit min_draws=48 max_per_frame=6 max_defer=32	discard	37.5968	+0.8053	26.60	1.4170	5.9398	14.8280	4.9817	2.1613	9.6860	221.6	2.24	1951.4	15972	59191	21090	8ae2cbc
+29	zcull	IOSEarlySubmit min_draws=64 max_per_frame=6 max_defer=32	discard	37.1376	+0.3461	26.93	1.5113	5.3922	14.8280	5.0706	2.1608	9.6860	221.6	2.24	1951.4	15972	59191	21090	8ae2cbc
+30	zcull	IOSEarlySubmit min_draws=32 max_per_frame=8 max_defer=32	discard	37.0387	+0.2472	27.00	1.4249	5.3797	14.8280	4.9823	2.1627	9.6860	221.6	2.24	1951.4	15972	59191	21090	8ae2cbc
+31	zcull	IOSEarlySubmit min_draws=32 max_per_frame=4 max_defer=32	discard	37.9468	+1.1553	26.35	1.5677	6.1396	14.8280	5.1305	2.1627	9.6860	221.6	2.24	1951.4	15972	59191	21090	8ae2cbc
+32	zcull	IOSEarlySubmit min_draws=32 max_per_frame=6 max_defer=16	discard	37.0401	+0.2486	27.00	1.4167	5.3795	14.8280	4.9851	2.1615	9.6860	221.6	2.24	1951.4	15972	59191	21090	8ae2cbc
+33	zcull	IOSEarlySubmit min_draws=32 max_per_frame=6 max_defer=24	discard	37.0923	+0.3008	26.96	1.4805	5.3795	14.8280	5.0370	2.1618	9.6860	221.6	2.24	1951.4	15972	59191	21090	8ae2cbc
+34	zcull	IOSMoltenVKExec complete() relaxed m_issue_us load after seq_cst CAS	keep	36.6925	-0.0990	27.25	1.3090	5.1526	14.8280	4.8635	2.1624	9.6860	221.6	2.24	1951.4	15972	59191	21090	31e9daa
+35	zcull	IOSMoltenVKExec complete() single-shot CAS fast path before retry loop	discard	36.9663	+0.2738	27.05	1.5842	5.1526	14.8280	5.1357	2.1640	9.6860	221.6	2.24	1951.4	15972	59191	21090	31e9daa
+36	zcull	IOSMoltenVKExec explicit padding on consumer cache line [ERR: 1 error generated.]	discard_err	36.6925	+0.0000	27.25	1.3090	0	0	0	0	0	0	0	0	0	0	0	31e9daa
+37	zcull	IOSMoltenVKExec always_inline issue() and completed()	discard	37.0750	+0.3825	26.97	1.6901	5.1526	14.8280	5.2472	2.1612	9.6860	221.6	2.24	1951.4	15972	59191	21090	31e9daa
+38	zcull	IOSZcullWatched always_inline on_report() bloom filter fast path	discard	36.8335	+0.1410	27.15	1.4481	5.1526	14.8280	5.0055	2.1614	9.6860	221.6	2.24	1951.4	15972	59191	21090	31e9daa
+39	zcull	IOSZcullWatched on_report() empty-filter early return	discard	36.8403	+0.1478	27.14	1.4584	5.1526	14.8280	5.0123	2.1614	9.6860	221.6	2.24	1951.4	15972	59191	21090	31e9daa
+40	zcull	IOSZcullWatched on_report() direct shift bucket math	discard	36.8036	+0.1111	27.17	1.4166	5.1526	14.8280	4.9758	2.1612	9.6860	221.6	2.24	1951.4	15972	59191	21090	31e9daa
+41	tbdr	IOSRenderTargetReadOnly954 cull-face reachability + VKRenderTargets wiring	keep	34.9676	-1.7249	28.60	1.4356	5.1526	12.9656	5.0004	2.1630	9.6860	202.4	2.24	1951.4	15972	59191	21090	19d4202
+42	tbdr	IOSRenderTargetReadOnly954 cull + depth_func reachability	keep	33.4217	-1.5459	29.92	1.4133	5.1526	11.4565	4.9654	2.1612	9.6860	186.8	2.24	1951.4	15972	59191	21090	5d90350
+43	tbdr	IOSRenderTargetReadOnly954 full exact depth+stencil+cull+color reachability	keep	29.1153	-4.3064	34.35	1.5059	5.1526	7.0517	5.0637	2.1613	9.6860	141.4	2.24	1951.4	15972	59191	21090	b0127c1
+44	tbdr	NEGATIVE CONTROL: unsound depth_func==EQUAL read-only claim (must be rejected by hazard oracle) [ERR: build/static fail]	discard_err	29.1153	+0.0000	34.35	1.5059	0	0	0	0	0	0	0	0	0	0	0	b0127c1
+45	tbdr	IOSRenderTargetReadOnly954 branchless fast-path with always_inline	keep	29.0441	-0.0712	34.43	1.4363	5.1526	7.0517	4.9922	2.1616	9.6860	141.4	2.24	1951.4	15972	59191	21090	5132e67
+46	tbdr	IOSRenderTargetReadOnly954 fully branchless flat bitwise evaluation	discard	29.1236	+0.0795	34.34	1.5062	5.1526	7.0517	5.0716	2.1617	9.6860	141.4	2.24	1951.4	15972	59191	21090	5132e67
+47	tbdr	IOSRenderTargetReadOnly954 early depth-write + back-cull branchless hybrid	discard	29.1289	+0.0848	34.33	1.5193	5.1526	7.0517	5.0771	2.1615	9.6860	141.4	2.24	1951.4	15972	59191	21090	5132e67
+48	tbdr	IOSRenderPassCensus always_inline note_draw()	discard	29.5510	+0.5069	33.84	1.9394	5.1526	7.0517	5.4980	2.1627	9.6860	141.4	2.24	1951.4	15972	59191	21090	5132e67
+49	tbdr	IOSRenderPassCensus always_inline slot()	discard	29.2451	+0.2010	34.19	1.6329	5.1526	7.0517	5.1935	2.1613	9.6860	141.4	2.24	1951.4	15972	59191	21090	5132e67
+50	tbdr	IOSRenderPassCensus cache-line align draws_in_pass	keep	29.0302	-0.0139	34.45	1.4207	5.1526	7.0517	4.9771	2.1628	9.6860	141.4	2.24	1951.4	15972	59191	21090	43a8ed8
+51	tbdr	REWINDBOX_INPASS_LAYOUT_954 in-pass GENERAL/FEEDBACK_LOOP->SHADER_READ_ONLY for non-attachments	keep	28.7364	-0.2938	34.80	1.5548	5.1526	6.6242	5.1122	2.1614	9.6860	131.9	2.24	1951.4	15972	59191	21090	ed2b2e3
+52	tbdr	REWINDBOX_TEMP_COPY_OPT_954 skip color feedback snapshot copy when draw is provably color-read-only	keep	28.3826	-0.3538	35.23	1.4257	5.1526	6.3992	4.9835	2.1613	9.6860	126.9	2.24	1951.4	15972	59191	21090	76fe7e8
+53	zcull	Joint EarlySubmit(16,6,32) + EdgeZcull(6,1,16)	discard	28.8761	+0.4935	34.63	1.5022	5.5658	6.3992	5.0638	2.1613	9.6860	126.9	2.24	1951.4	15972	59191	21090	76fe7e8
+54	zcull	Joint EarlySubmit(20,6,32) + EdgeZcull(6,1,16)	discard	28.3831	+0.0005	35.23	1.4255	5.1526	6.3992	4.9840	2.1613	9.6860	126.9	2.24	1951.4	15972	59191	21090	76fe7e8
+55	zcull	Joint EarlySubmit(22,6,32) + EdgeZcull(6,1,16)	keep	28.3716	-0.0110	35.25	1.4138	5.1526	6.3992	4.9713	2.1625	9.6860	126.9	2.24	1951.4	15972	59191	21090	e5dc89e
+56	zcull	Joint EarlySubmit(26,6,32) + EdgeZcull(6,1,16)	discard	28.8271	+0.4555	34.69	1.6279	5.3795	6.3992	5.1998	2.1626	9.6860	126.9	2.24	1951.4	15972	59191	21090	e5dc89e
+57	zcull	Joint EarlySubmit(28,6,32) + EdgeZcull(6,1,16)	discard	28.7692	+0.3976	34.76	1.5899	5.3795	6.3992	5.1420	2.1625	9.6860	126.9	2.24	1951.4	15972	59191	21090	e5dc89e
+58	zcull	Joint EarlySubmit(16,8,32) + EdgeZcull(6,1,16)	discard	28.8718	+0.5002	34.64	1.5022	5.5612	6.3992	5.0612	2.1642	9.6860	126.9	2.24	1951.4	15972	59191	21090	e5dc89e
+59	zcull	Joint EarlySubmit(16,10,32) + EdgeZcull(6,1,16)	discard	28.8337	+0.4621	34.68	1.4653	5.5612	6.3992	5.0260	2.1613	9.6860	126.9	2.24	1951.4	15972	59191	21090	e5dc89e
+60	zcull	Joint EarlySubmit(20,8,32) + EdgeZcull(6,1,16)	keep	28.3592	-0.0124	35.26	1.4110	5.1405	6.3992	4.9724	2.1611	9.6860	126.9	2.24	1951.4	15972	59191	21090	df812d5
+61	zcull	Joint EarlySubmit(24,8,32) + EdgeZcull(6,1,16)	discard	28.3836	+0.0244	35.23	1.4381	5.1405	6.3992	4.9967	2.1612	9.6860	126.9	2.24	1951.4	15972	59191	21090	df812d5
+62	zcull	Joint EarlySubmit(20,6,24) + EdgeZcull(6,1,16)	keep	28.3578	-0.0014	35.26	1.3970	5.1526	6.3992	4.9587	2.1613	9.6860	126.9	2.24	1951.4	15972	59191	21090	1202ed5
+63	zcull	Joint EarlySubmit(20,6,40) + EdgeZcull(6,1,16)	discard	28.5113	+0.1535	35.07	1.5504	5.1526	6.3992	5.0828	2.1907	9.6860	126.9	2.24	1951.4	15972	59191	21090	1202ed5
+64	zcull	Joint EarlySubmit(20,6,48) + EdgeZcull(6,1,16)	discard	28.3664	+0.0086	35.25	1.4078	5.1526	6.3992	4.9659	2.1627	9.6860	126.9	2.24	1951.4	15972	59191	21090	1202ed5
+65	zcull	Joint EarlySubmit(24,6,32) + EdgeZcull(6,1,20)	discard	28.3899	+0.0321	35.22	1.4216	5.1526	6.3992	4.9908	2.1613	9.6860	126.9	2.24	1951.4	15972	59191	21090	1202ed5
+66	zcull	Joint EarlySubmit(24,6,32) + EdgeZcull(6,1,24)	discard	28.3687	+0.0109	35.25	1.4096	5.1526	6.3992	4.9697	2.1612	9.6860	126.9	2.24	1951.4	15972	59191	21090	1202ed5
+67	zcull	Joint EarlySubmit(24,6,32) + EdgeZcull(8,1,16)	discard	28.4093	+0.0515	35.20	1.4483	5.1526	6.3992	5.0100	2.1615	9.6860	126.9	2.24	1951.4	15972	59191	21090	1202ed5
+68	zcull	Joint EarlySubmit(24,6,32) + EdgeZcull(4,1,16)	discard	28.3682	+0.0104	35.25	1.4106	5.1526	6.3992	4.9691	2.1613	9.6860	126.9	2.24	1951.4	15972	59191	21090	1202ed5
+69	zcull	Joint EarlySubmit(18,6,32) + EdgeZcull(6,1,16)	discard	28.4525	+0.0947	35.15	1.4978	5.1526	6.3992	5.0532	2.1615	9.6860	126.9	2.24	1951.4	15972	59191	21090	1202ed5
+70	zcull	Joint EarlySubmit(12,6,32) + EdgeZcull(6,1,16)	discard	30.6735	+2.3157	32.60	3.3023	5.5658	6.3992	6.8605	2.1620	9.6860	126.9	2.24	1951.4	15972	59191	21090	1202ed5
+71	zcull	EdgeFlush boundary-only/relaxed max=6 min_d=1 defer=16 fb=0	discard	28.3680	+0.0102	35.25	1.4105	5.1526	6.3992	4.9690	2.1612	9.6860	126.9	2.24	1951.4	15972	59191	21090	1202ed5
+72	zcull	EdgeFlush boundary-only/relaxed max=4 min_d=1 defer=16 fb=0	discard	28.3739	+0.0161	35.24	1.4158	5.1526	6.3992	4.9749	2.1612	9.6860	126.9	2.24	1951.4	15972	59191	21090	1202ed5
+73	zcull	EdgeFlush boundary-only/relaxed max=8 min_d=1 defer=16 fb=0	discard	28.4470	+0.0892	35.15	1.4902	5.1526	6.3992	5.0480	2.1612	9.6860	126.9	2.24	1951.4	15972	59191	21090	1202ed5
+74	zcull	EdgeFlush boundary-only/relaxed max=3 min_d=1 defer=16 fb=0	keep	27.5047	-0.8531	36.36	0.5421	5.1526	6.3992	4.1059	2.1610	9.6860	126.9	2.24	1951.4	15972	59191	21090	44d5af3
+75	zcull	EdgeFlush boundary-only/relaxed max=6 min_d=4 defer=16 fb=0	discard	28.4694	+0.9647	35.13	1.5016	5.1632	6.3992	5.0582	2.1628	9.6860	126.9	2.24	1951.4	15972	59191	21090	44d5af3
+76	zcull	EdgeFlush boundary-only/relaxed max=6 min_d=8 defer=16 fb=0	discard	28.4767	+0.9720	35.12	1.4901	5.1812	6.3992	5.0489	2.1614	9.6860	126.9	2.24	1951.4	15972	59191	21090	44d5af3
+77	zcull	EdgeFlush boundary-only/relaxed max=6 min_d=1 defer=24 fb=1	discard	28.3712	+0.8665	35.25	1.4149	5.1526	6.3992	4.9695	2.1639	9.6860	126.9	2.24	1951.4	15972	59191	21090	44d5af3
+78	zcull	Fine ZCULL critical_age=50us poll_tick=50us	discard	28.6214	+0.1476	34.94	1.5166	5.3002	6.3992	5.0741	2.1619	9.6860	126.9	2.24	1951.4	15972	59191	21090	44d5af3
+79	zcull	Fine ZCULL critical_age=75us poll_tick=75us	keep	28.5891	-0.0787	34.98	1.7234	5.0739	6.3992	5.2685	2.1615	9.6860	126.9	2.24	1951.4	15972	59191	21090	eb2613f
+80	zcull	Fine ZCULL critical_age=120us poll_tick=60us	keep	28.3682	+0.0000	35.25	1.4919	5.0739	6.3992	5.0465	2.1626	9.6860	126.9	2.24	1951.4	15972	59191	21090	5a2c195
+81	zcull	Fine ZCULL critical_age=150us poll_tick=75us	discard	28.3706	+0.0000	35.25	1.4927	5.0739	6.3992	5.0502	2.1613	9.6860	126.9	2.24	1951.4	15972	59191	21090	5a2c195
+82	zcull	Fine ZCULL critical_age=200us poll_tick=100us	keep	28.2873	+0.0000	35.35	1.4083	5.0739	6.3992	4.9671	2.1611	9.6860	126.9	2.24	1951.4	15972	59191	21090	d55ac00
+83	zcull	Verify EdgeFlush max=6 fb=1 vs max=3 fb=0 under deterministic scorer	discard	28.3536	+0.0000	35.27	1.4724	5.0739	6.3992	5.0334	2.1611	9.6860	126.9	2.24	1951.4	15972	59191	21090	d55ac00
+84	tex	REWINDBOX_PUT_HORIZON_FLOW_954 preserve main-ring horizon across RSX CALL subroutines	keep	27.2575	-0.9742	36.69	0.4380	5.0739	6.3992	3.9374	2.1610	9.6860	126.9	3.90	502.7	15972	59191	21090	94d3a02
+85	tex	REWINDBOX_ACQUIRE_EPOCH_954 skip redundant epoch on flip/self-released semaphore acquires	keep	27.1317	-0.1214	36.86	0.3128	5.0739	6.3992	3.8113	2.1613	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+86	tex	IOSTextureValidationProfile always_inline put_horizon::observe()	discard	27.1425	-0.0000	36.84	0.3217	5.0739	6.3992	3.8207	2.1627	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+87	tex	IOSTextureLookupMemo expand to ways=48 ghosts=32 with 64-bit SIMD eq_mask [ERR: 1 error generated.]	discard_err	27.1317	+0.0000	36.86	0.3128	0	0	0	0	0	0	0	0	0	0	0	fe0a54d
+88	tex	IOSTextureLookupMemo expand to ways=64 ghosts=32 with 64-bit SIMD eq_mask [ERR: 1 error generated.]	discard_err	27.1317	+0.0000	36.86	0.3128	0	0	0	0	0	0	0	0	0	0	0	fe0a54d
+89	tex	IOSTextureLookupMemo expand to ways=64 ghosts=64 with 64-bit SIMD eq_mask [ERR: 1 error generated.]	discard_err	27.1317	+0.0000	36.86	0.3128	0	0	0	0	0	0	0	0	0	0	0	fe0a54d
+90	tex	IOSTextureLookupMemo expand to ways=48 ghosts=48 with 64-bit SIMD eq_mask [ERR: 1 error generated.]	discard_err	27.1317	+0.0000	36.86	0.3128	0	0	0	0	0	0	0	0	0	0	0	fe0a54d
+91	tex	IOSTextureLookupMemo ways=64 ghosts=32 (64-bit SIMD eq_mask, static_assert<=64)	discard	27.1287	-0.0000	36.86	0.3086	5.0739	6.3992	3.8083	2.1613	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+92	tex	IOSTextureLookupMemo ways=64 ghosts=64 (64-bit SIMD eq_mask)	discard	27.1403	-0.0000	36.85	0.3209	5.0739	6.3992	3.8192	2.1620	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+93	tex	IOSTextureLookupMemo per-slot uint64_t m_valid_mask O(1) free-way & empty-slot skip	discard	27.1295	-0.0000	36.86	0.3098	5.0739	6.3992	3.8087	2.1617	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+94	tex	IOSTextureLookupMemo release-only section_changed() avoiding 40K acq_rel fb_bumps/5s	discard	27.1279	-0.0000	36.86	0.3090	5.0739	6.3992	3.8066	2.1622	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+95	tex	IOSTextureLookupMemo lazy per-slot m_slot_epoch/m_slot_local O(1) rollover	discard	27.0820	-0.0000	36.92	0.2569	5.0739	6.3992	3.7609	2.1620	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+96	tex	IOSTextureLookupMemo chunked 16-way SIMD find() skipping empty 16-way blocks	discard	27.1296	-0.0000	36.86	0.3131	5.0739	6.3992	3.8090	2.1615	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+97	tex	IOSTextureLookupMemo make_key_tag() golden-ratio + words[5] mix	discard	27.1342	-0.0000	36.85	0.3162	5.0739	6.3992	3.8124	2.1627	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+98	tex	IOSTextureLookupMemo 2-way unrolled LRU victim scan	discard	27.1439	-0.0000	36.84	0.3124	5.0739	6.3992	3.8216	2.1632	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+99	tex	IOSTextureValidationProfile prepare() single acquire fence vs dual ldar	discard	27.1343	-0.0000	36.85	0.3186	5.0739	6.3992	3.8136	2.1616	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+100	tex	IOSTextureValidationProfile always_inline sampler_bindings hot methods	discard	27.1610	-0.0000	36.82	0.3472	5.0739	6.3992	3.8381	2.1638	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+101	tex	Ablation: IOSTextureLookupMemo ways=16 ghosts=32	discard	27.2947	-0.0000	36.64	0.4759	5.0739	6.3992	3.9736	2.1620	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+102	tex	IOSTextureHash SSE2 prefetch dist=0B locality=3	discard	27.1343	-0.0000	36.85	0.3156	5.0739	6.3992	3.8121	2.1631	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+103	tex	IOSTextureHash SSE2 prefetch dist=256B locality=3	discard	27.1455	-0.0000	36.84	0.3278	5.0739	6.3992	3.8249	2.1615	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+104	tex	IOSTextureHash SSE2 prefetch dist=384B locality=3	discard	27.1298	-0.0000	36.86	0.3119	5.0739	6.3992	3.8092	2.1615	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+105	tex	IOSTextureHash SSE2 prefetch dist=768B locality=3	discard	27.1426	-0.0000	36.84	0.3244	5.0739	6.3992	3.8221	2.1614	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+106	tex	IOSTextureHash SSE2 prefetch dist=1024B locality=3	discard	27.1322	-0.0000	36.86	0.3138	5.0739	6.3992	3.8105	2.1626	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+107	tex	IOSTextureHash SSE2 prefetch dist=512B locality=0	discard	27.1394	-0.0000	36.85	0.3219	5.0739	6.3992	3.8181	2.1622	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+108	tex	IOSTextureHash SSE2 prefetch dist=512B locality=1	discard	27.1339	-0.0000	36.85	0.3153	5.0739	6.3992	3.8127	2.1621	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+109	tex	IOSTextureHash SSE2 prefetch dist=512B locality=2	discard	27.1355	-0.0000	36.85	0.3176	5.0739	6.3992	3.8147	2.1617	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+110	tex	IOSTextureHash SSE2 prefetch dist=768B locality=1	discard	27.1392	-0.0000	36.85	0.3259	5.0739	6.3992	3.8169	2.1632	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+111	tex	IOSTextureHash SSE2 prefetch dist=1024B locality=1	discard	27.1409	-0.0000	36.84	0.3225	5.0739	6.3992	3.8206	2.1612	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+112	tex	IOSTextureHash remove SSE2 inline-asm compiler fences in accumulate_stripe_quad	discard	27.1337	-0.0000	36.85	0.3145	5.0739	6.3992	3.8130	2.1616	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+113	tex	IOSTextureHash sequential 2-stripe interleaved quad accumulation	discard	27.1298	-0.0000	36.86	0.3117	5.0739	6.3992	3.8092	2.1615	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+114	tex	IOSTextureHash 2-block loop unrolling in hash_long_192	discard	27.2193	-0.0000	36.74	0.4077	5.0739	6.3992	3.9013	2.1589	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+115	tex	IOSTextureHash telemetry batch size=128	discard	27.1292	-0.0000	36.86	0.3101	5.0739	6.3992	3.8087	2.1614	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+116	tex	IOSTextureHash telemetry batch size=256	discard	27.1283	-0.0000	36.86	0.3087	5.0739	6.3992	3.8078	2.1614	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+117	tex	IOSTextureHash telemetry batch size=512	discard	27.1265	-0.0000	36.86	0.3100	5.0739	6.3992	3.8061	2.1613	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+118	tex	IOSTextureHash remove asm barrier on secret base in scramble()	discard	27.0597	-0.0000	36.96	0.2374	5.0739	6.3992	3.7384	2.1622	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+119	tex	IOSTextureHash 128B-strided prefetch (half prefetch uop pressure)	discard	27.1441	-0.0000	36.84	0.3246	5.0739	6.3992	3.8236	2.1614	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+120	tex	IOSTextureHash ARM64 NEON prefetch distance tuning 768B	discard	27.1439	-0.0000	36.84	0.3250	5.0739	6.3992	3.8236	2.1612	9.6860	126.9	3.90	310.5	15972	59191	21090	fe0a54d
+121	cpu_sync	REWINDBOX_LV2_WAITING_REAP_954 reap waiting ack_suspend threads in lv2_obj::schedule_all()	keep	26.5424	-0.6289	37.68	0.3485	5.0739	6.3992	3.8403	1.5430	9.6860	126.9	3.90	310.5	2985	59191	21090	6976d4c
+122	cpu_sync	REWINDBOX_VM_WRITER_FAST_954 fast-check PPU passive slots before park-spin/policy setup	keep	26.5035	+0.0000	37.73	0.3177	5.0739	6.3992	3.8085	1.5359	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+123	cpu_sync	IOSWaitingSuspend944 table_size=512 (25% max load factor for near-zero linear probing)	discard	26.4957	+0.0000	37.74	0.3077	5.0739	6.3992	3.8068	1.5298	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+124	cpu_sync	IOSWaitingSuspend944 always_inline hash_slot/mark/take	discard	26.5390	+0.0000	37.68	0.3540	5.0739	6.3992	3.8436	1.5363	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+125	cpu_sync	IOSWaitingSuspend944 take() early return on empty home slot before next_slot load	discard	26.6095	+0.0000	37.58	0.3995	5.0739	6.3992	3.9349	1.5155	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+126	cpu_sync	IOSWaitingSuspend944 mark() fast direct-empty insert + idempotent duplicate hit	discard	26.5093	+0.0000	37.72	0.3241	5.0739	6.3992	3.8114	1.5388	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+127	cpu_sync	IOSWaitingSuspend944 reset() via std::memset	discard	26.5157	+0.0000	37.71	0.3290	5.0739	6.3992	3.8206	1.5360	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+128	cpu_sync	IOSWaitingSuspend944 64B cache-line alignment on table & unacked_count	discard	26.5004	+0.0000	37.74	0.3134	5.0739	6.3992	3.8134	1.5279	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+129	cpu_sync	IOSWriterParkSpin917 fully branchless 7-compare bucket_of() (zero branch mispredict)	discard	26.5200	+0.0000	37.71	0.3333	5.0739	6.3992	3.8232	1.5377	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+130	cpu_sync	IOSWriterParkSpin917 bit_width(park_ns/500) bucket_of() [ERR: 19 errors generated.]	discard_err	26.5035	+0.0000	37.73	0.3177	0	0	0	0	0	0	0	0	0	0	0	b22140e
+131	cpu_sync	IOSWriterParkSpin917 waiter::spin() fast step-0 entry + always_inline	discard	26.5031	+0.0000	37.73	0.3178	5.0739	6.3992	3.8080	1.5360	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+132	cpu_sync	IOSWriterParkSpin917 clock_interval=8	discard	26.5066	+0.0000	37.73	0.3190	5.0739	6.3992	3.8111	1.5364	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+133	cpu_sync	IOSWriterParkSpin917 clock_interval=32	discard	26.5060	+0.0000	37.73	0.3252	5.0739	6.3992	3.8105	1.5364	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+134	cpu_sync	IOSWriterParkSpin917 spin_budget_ns=4000	discard	26.5202	+0.0000	37.71	0.3343	5.0739	6.3992	3.8244	1.5367	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+135	cpu_sync	IOSWriterParkSpin917 spin_budget_ns=12000	discard	26.5690	+0.0000	37.64	0.3588	5.0739	6.3992	3.8738	1.5361	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+136	cpu_sync	IOSPassiveLockGate always_inline defer_writer/defer_writer_once + cold slow path	discard	26.2990	+0.0000	38.02	0.1079	5.0739	6.3992	3.6104	1.5295	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+137	cpu_sync	IOSPassiveLockGate defer_writer() split !seen && !grace check vs bitwise OR	discard	26.5144	+0.0000	37.72	0.3314	5.0739	6.3992	3.8177	1.5376	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+138	cpu_sync	IOSPassiveLockGate writer_spin=10us	discard	26.5145	+0.0000	37.72	0.3287	5.0739	6.3992	3.8192	1.5362	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+139	cpu_sync	IOSPassiveLockGate writer_spin=15us	discard	26.5196	+0.0000	37.71	0.3316	5.0739	6.3992	3.8232	1.5373	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+140	cpu_sync	IOSPassiveLockGate writer_spin=30us	discard	26.5173	+0.0000	37.71	0.3321	5.0739	6.3992	3.8223	1.5359	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+141	cpu_sync	IOSSpursRelaxedStore always_inline check_and_diff_128 + record_stored	discard	26.5572	+0.0000	37.65	0.3737	5.0739	6.3992	3.8622	1.5359	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+142	cpu_sync	IOSSpursRelaxedStore counter_flush_batch=128	discard	26.5087	+0.0000	37.72	0.3142	5.0739	6.3992	3.8079	1.5417	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+143	cpu_sync	IOSSpursRelaxedStore counter_flush_batch=256	discard	26.5453	+0.0000	37.67	0.3579	5.0739	6.3992	3.8501	1.5361	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+144	cpu_sync	IOSWriterParkSpin917 ppu_park_flush_batch=512 (2x fewer sharded TLS flushes)	discard	26.5127	+0.0000	37.72	0.3253	5.0739	6.3992	3.8175	1.5361	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+145	cpu_sync	IOSWaitingSuspend944 XOR-folded golden-ratio pointer hash	discard	26.5015	+0.0000	37.73	0.3138	5.0739	6.3992	3.8085	1.5339	9.6860	126.9	3.90	310.5	2985	59191	21090	b22140e
+146	cpu_sync	IOSSpuPollIdle939 idle_waits=2 (faster idle entry on 5 idle SPURS workers)	discard	26.5154	+0.0002	37.71	0.3281	5.0739	6.3992	3.8191	1.5372	9.6860	126.9	3.90	310.5	2985	59196	21090	b22140e
+147	cpu_sync	IOSSpuPollIdle939 idle_waits=1 (immediate idle entry after 1 fruitless wait)	discard	26.4996	+0.0001	37.74	0.3118	5.0739	6.3992	3.8105	1.5300	9.6860	126.9	3.90	310.5	2985	59192	21090	b22140e
+148	cpu_sync	IOSSpuPollIdle939 max_shift=4 (up to 2560 us ceiling on idle SPUs; notifying writes wake immediately)	keep	26.3354	-0.1890	37.97	0.3399	5.0739	6.3992	3.8282	1.3481	9.6860	126.9	3.90	310.5	2985	51030	21090	423b1dd
+149	cpu_sync	IOSSpuPollIdle939 first_hold=128 (halve conservative hold after isolated late find)	discard	26.3209	+0.0034	37.99	0.3199	5.0739	6.3992	3.8113	1.3505	9.6860	126.9	3.90	310.5	2985	51175	21090	423b1dd
+150	cpu_sync	IOSSpuPollIdle939 first_hold=64	discard	26.3179	+0.0032	38.00	0.3173	5.0739	6.3992	3.8085	1.3503	9.6860	126.9	3.90	310.5	2985	51167	21090	423b1dd
+151	cpu_sync	IOSSpuPollIdle939 look_gap_ns=280000 (cover 160-200us ref wait + iOS timer slack)	keep	26.3208	+0.0000	37.99	0.3210	5.0739	6.3992	3.8135	1.3482	9.6860	126.9	3.90	310.5	2985	51030	21090	23aa447
+152	cpu_sync	IOSSpuNoopSpin first_wait_ns=40000 (skip 20us micro-sleep bounce on polling SPU)	keep	26.1237	-0.1921	38.28	0.3151	5.0739	6.3992	3.8097	1.1549	9.6860	126.9	3.90	310.5	2985	42731	21090	4baf803
+153	cpu_sync	IOSSpuNoopSpin first_wait_ns=60000	discard	26.1387	+0.0096	38.26	0.3214	5.0739	6.3992	3.8145	1.1651	9.6860	126.9	3.90	310.5	2985	43149	21090	4baf803
+154	cpu_sync	IOSSpuNoopSpin first_wait_ns=80000	keep	25.7975	-0.1813	38.76	0.1540	5.0739	6.3992	3.6720	0.9664	9.6860	126.9	3.90	310.5	2985	34904	21090	80a20a1
+155	cpu_sync	IOSSpuNoopSpin max_wait_ns=240000 + max_shift=3 (<=1.92ms) + matched look_gap_ns=300000	discard	26.3143	+0.3340	38.00	0.3572	5.0739	6.3992	3.8464	1.3088	9.6860	126.9	3.90	310.5	2985	49328	21090	80a20a1
+156	cpu_sync	IOSSpuNoopSpin max_wait_ns=320000 + max_shift=3 (<=2.56ms) + matched look_gap_ns=380000	discard	26.1674	+0.2111	38.22	0.3319	5.0739	6.3992	3.8225	1.1858	9.6860	126.9	3.90	310.5	2985	44019	21090	80a20a1
+157	cpu_sync	IOSSpuNoopSpin max_wait_ns=160000 + max_shift=4 (<=2.56ms) + look_gap_ns=220000	discard	26.0641	+0.0000	38.37	0.4197	5.0739	6.3992	3.9313	0.9737	9.6860	126.9	3.90	310.5	2985	34904	21090	80a20a1
+158	cpu_sync	IOSSpuNoopSpin rearm_rounds=12	keep	25.9442	-0.0031	38.54	0.3276	5.0739	6.3992	3.8115	0.9736	9.6860	126.9	3.90	310.5	2985	34770	21090	dee2891
+159	cpu_sync	IOSSpuNoopSpin rearm_rounds=16	keep	25.9415	-0.0041	38.55	0.3248	5.0739	6.3992	3.8119	0.9705	9.6860	126.9	3.90	310.5	2985	34594	21090	5eb6023
+160	cpu_sync	IOSSpuNoopSpin streak_threshold=48	discard	25.9424	+0.0016	38.55	0.3236	5.0739	6.3992	3.8152	0.9681	9.6860	126.9	3.90	310.5	2985	34660	21090	5eb6023
+161	cpu_sync	IOSSpuNoopSpin streak_threshold=32	discard	25.9415	+0.0031	38.55	0.3203	5.0739	6.3992	3.8129	0.9695	9.6860	126.9	3.90	310.5	2985	34727	21090	5eb6023
+162	cpu_sync	IOSSpuNoopSpin streak_threshold=96	keep	25.7644	-0.1694	38.81	0.3144	5.0739	6.3992	3.8083	0.7970	9.6860	126.9	3.90	310.5	2985	27280	21090	415850c
+163	cpu_sync	IOSSpuNoopSpin balanced combo: first=80us max=240us streak=64 rearm=8 + poll_idle(2, shift=3, gap=300us)	discard	26.2785	+0.5094	38.05	0.3225	5.0739	6.3992	3.8114	1.3080	9.6860	126.9	3.90	310.5	2985	49275	21090	415850c
+164	cpu_sync	IOSSpuPollIdle939 always_inline hot polling tracker methods	discard	25.5833	+0.0000	39.09	0.1394	5.0739	6.3992	3.6017	0.8225	9.6860	126.9	3.90	310.5	2985	27280	21090	415850c
+165	cpu_sync	IOSSpuPollIdle939 looked_within() skip redundant atomic exchange when cur >= now_ticks	discard	25.7806	+0.0000	38.79	0.3318	5.0739	6.3992	3.8291	0.7924	9.6860	126.9	3.90	310.5	2985	27280	21090	415850c
+166	cpu_sync	IOSSpuNoopSpin lowest_line() cmov-friendly branchless min loop	discard	25.7777	+0.0000	38.79	0.3299	5.0739	6.3992	3.8216	0.7970	9.6860	126.9	3.90	310.5	2985	27280	21090	415850c
+167	cpu_sync	IOSSpuNoopSpin always_inline due/next_wait_ns/on_woken_idle/on_progress	discard	25.7672	+0.0000	38.81	0.3215	5.0739	6.3992	3.8093	0.7988	9.6860	126.9	3.90	310.5	2985	27280	21090	415850c
+168	cpu_sync	IOSSpuNoopSpin next_wait_ns() single shift + cmov	discard	25.8168	+0.0000	38.73	0.3557	5.0739	6.3992	3.8607	0.7970	9.6860	126.9	3.90	310.5	2985	27280	21090	415850c
+169	cpu_sync	IOSSpuNoopSpin 2-line scalar fast path bypassing 8-lane SIMD setup for 1-2 line SPURS loops	discard	25.7646	+0.0000	38.81	0.3169	5.0739	6.3992	3.8093	0.7962	9.6860	126.9	3.90	310.5	2985	27280	21090	415850c
+170	cpu_sync	IOSSpuNoopSpin+PollIdle fine trade-off: first=60us max=240us streak=48 rearm=8 idle=2 shift=3	discard	26.2432	+0.4814	38.11	0.3146	5.0739	6.3992	3.8058	1.2783	9.6860	126.9	3.90	310.5	2985	48066	21090	415850c
+171	audio	REWINDBOX_AUDIO_LOWRING_954 create IOSAudioPacing954.h (guard=4, min=0.75, alpha=0.12) + wire cellAudio/Policy 954 + SPU zero-extra-spin guard	keep	25.4105	-0.3586	39.35	0.3164	5.0739	6.3992	3.8131	0.9735	9.1508	126.9	3.90	310.5	2985	34904	19752	a703e34
+172	audio	IOSAudioPacing954 low_ring_guard_blocks=3 (16.0 ms margin)	keep	24.6581	-0.7816	40.55	0.3505	5.0739	6.3992	3.8407	0.9751	8.3692	126.9	3.90	310.5	2985	34904	17798	1b35d08
+173	audio	IOSAudioPacing954 low_ring_guard_blocks=5 (26.6 ms margin)	discard	25.7380	+1.0880	38.85	0.3438	5.0739	6.3992	3.8221	0.9856	9.4572	126.9	3.90	310.5	2985	34904	20518	1b35d08
+174	audio	IOSAudioPacing954 low_ring_guard_blocks=6 (32.0 ms margin)	discard	26.8364	+2.2112	37.26	0.3184	5.0739	6.3992	3.8082	0.9747	10.5804	126.9	3.90	310.5	2985	34904	23326	1b35d08
+175	audio	IOSAudioPacing954 low_ring_guard_blocks=7 (37.3 ms margin)	discard	27.4219	+2.7900	36.47	0.3244	5.0739	6.3992	3.8145	0.9751	11.1592	126.9	3.90	310.5	2985	34904	24773	1b35d08
+176	audio	IOSAudioPacing954 low_ring_guard_blocks=8 (42.6 ms margin)	discard	28.3733	+3.7456	35.24	0.3190	5.0739	6.3992	3.8118	0.9736	12.1148	126.9	3.90	310.5	2985	34904	27162	1b35d08
+177	audio	IOSAudioPacing954 min_tempo_ratio=0.60	keep	24.6199	-0.0076	40.62	0.3197	5.0739	6.3992	3.8117	0.9735	8.3616	126.9	3.90	310.5	2985	34904	17779	2cc8edc
+178	audio	IOSAudioPacing954 min_tempo_ratio=0.65	discard	24.4664	+0.0000	40.87	0.1722	5.0739	6.3992	3.6289	1.0028	8.3616	126.9	3.90	310.5	2985	34904	17779	2cc8edc
+179	audio	IOSAudioPacing954 min_tempo_ratio=0.70	discard	24.6170	+0.0000	40.62	0.3178	5.0739	6.3992	3.8087	0.9736	8.3616	126.9	3.90	310.5	2985	34904	17779	2cc8edc
+180	audio	IOSAudioPacing954 min_tempo_ratio=0.80	discard	25.2653	+0.6472	39.58	0.3126	5.0739	6.3992	3.8080	0.9754	9.0088	126.9	3.90	310.5	2985	34904	19397	2cc8edc
+181	audio	IOSAudioPacing954 tempo_smoothing_alpha=0.18	keep	24.5911	-0.0292	40.67	0.3195	5.0739	6.3992	3.8111	0.9745	8.3324	126.9	3.90	310.5	2985	34904	17706	755fbf6
+182	audio	IOSAudioPacing954 tempo_smoothing_alpha=0.25	keep	24.5647	-0.0276	40.71	0.3254	5.0739	6.3992	3.8112	0.9756	8.3048	126.9	3.90	310.5	2985	34904	17637	075b616
+183	audio	IOSAudioPacing954 tempo_smoothing_alpha=0.35	keep	24.5424	-0.0212	40.75	0.3198	5.0739	6.3992	3.8119	0.9738	8.2836	126.9	3.90	310.5	2985	34904	17584	ea3f0f3
+184	audio	IOSAudioPacing954 compute_target_tempo curve=steep	keep	22.4555	-2.0880	44.53	0.3201	5.0739	6.3992	3.8133	0.9735	6.1956	126.9	3.90	310.5	2985	34904	12364	41c030f
+185	audio	IOSAudioPacing954 compute_target_tempo curve=cushion	discard	22.8236	+0.3412	43.81	0.3477	5.0739	6.3992	3.8386	0.9751	6.5368	126.9	3.90	310.5	2985	34904	13217	41c030f
+186	audio	IOSAudioPacing954 compute_target_tempo curve=proactive	discard	23.8608	+1.4128	41.91	0.3138	5.0739	6.3992	3.8059	0.9734	7.6084	126.9	3.90	310.5	2985	34904	15896	41c030f
+187	audio	IOSAudioPacing954 zero-starvation pitch-capped combo (guard=6, min=0.65, max=1.00, alpha=0.25, proactive)	discard	26.4330	+3.9760	37.83	0.3203	5.0739	6.3992	3.8145	0.9738	10.1716	126.9	3.90	310.5	2985	34904	22304	41c030f
+188	audio	IOSAudioPacing954 low-latency cushion combo (guard=5, min=0.65, max=1.00, alpha=0.25, cushion)	discard	24.3053	+1.8560	41.14	0.3157	5.0739	6.3992	3.8071	0.9735	8.0516	126.9	3.90	310.5	2985	34904	17004	41c030f
+189	ablation	Ablation: IOSZcullEdgeFlush954 max_submits=4 fb_boundary=0	discard	22.4598	+0.0000	44.52	0.3257	5.0739	6.3992	3.8160	0.9751	6.1956	126.9	3.90	310.5	2985	34904	12364	41c030f
+190	ablation	Ablation: IOSZcullEdgeFlush954 max_submits=6 fb_boundary=0	discard	22.4542	+0.0000	44.54	0.3198	5.0739	6.3992	3.8119	0.9736	6.1956	126.9	3.90	310.5	2985	34904	12364	41c030f
+191	ablation	Ablation: IOSZcullEdgeFlush954 max_submits=6 fb_boundary=1	discard	22.4800	+0.0000	44.48	0.3484	5.0739	6.3992	3.8379	0.9734	6.1956	126.9	3.90	310.5	2985	34904	12364	41c030f
+192	ablation	Synergy: IOSZcullPolicy953 critical_age=150us poll_tick=100us	discard	22.4544	+0.0000	44.53	0.3218	5.0739	6.3992	3.8069	0.9788	6.1956	126.9	3.90	310.5	2985	34904	12364	41c030f
+193	ablation	Synergy: IOSZcullPolicy953 critical_age=250us poll_tick=125us	discard	22.4664	+0.0000	44.51	0.3323	5.0739	6.3992	3.8239	0.9738	6.1956	126.9	3.90	310.5	2985	34904	12364	41c030f
+194	ablation	Synergy: IOSEarlySubmit min_draws=16 max_per_frame=8 max_deferred=20	discard	22.9118	+0.4606	43.65	0.3174	5.5345	6.3992	3.8090	0.9735	6.1956	126.9	3.90	310.5	2985	34904	12364	41c030f
+195	ablation	Synergy: IOSEarlySubmit min_draws=24 max_per_frame=6 max_deferred=28	discard	22.4666	+0.0000	44.51	0.3326	5.0739	6.3992	3.8239	0.9740	6.1956	126.9	3.90	310.5	2985	34904	12364	41c030f
+196	ablation	Ablation: IOSAudioPacing954 guard=4 min=0.65 max=1.00 alpha=0.30 cushion	discard	23.6307	+1.1464	42.32	0.3513	5.0739	6.3992	3.8404	0.9752	7.3420	126.9	3.90	310.5	2985	34904	15230	41c030f
+197	ablation	Ablation: IOSAudioPacing954 guard=5 min=0.70 max=1.00 alpha=0.25 proactive	discard	26.9932	+4.5436	37.05	0.3165	5.0739	6.3992	3.8070	0.9739	10.7392	126.9	3.90	310.5	2985	34904	23723	41c030f
+198	ablation	Ablation: IOSAudioPacing954 guard=4 min=0.60 max=1.00 alpha=0.35 proactive	discard	24.4052	+1.9540	40.97	0.3172	5.0739	6.3992	3.8089	0.9736	8.1496	126.9	3.90	310.5	2985	34904	17249	41c030f
+199	ablation	Synergy: IOSRenderPassCensus always_inline note_draw()/record()	discard	22.4507	+0.0000	44.54	0.3160	5.0739	6.3992	3.8077	0.9743	6.1956	126.9	3.90	310.5	2985	34904	12364	41c030f
+200	ablation	Synergy: IOSMoltenVKExec always_inline issue()/completed()/complete()	discard	22.4672	+0.0000	44.51	0.3166	5.0739	6.3992	3.8250	0.9735	6.1956	126.9	3.90	310.5	2985	34904	12364	41c030f

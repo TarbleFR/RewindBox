@@ -1,0 +1,1113 @@
+diff --git a/rpcs3/Emu/Cell/Modules/cellAudio.cpp b/rpcs3/Emu/Cell/Modules/cellAudio.cpp
+index 48a58bd..58f1c05 100644
+--- a/rpcs3/Emu/Cell/Modules/cellAudio.cpp
++++ b/rpcs3/Emu/Cell/Modules/cellAudio.cpp
+@@ -8,6 +8,9 @@
+ #include "Emu/Cell/lv2/sys_event.h"
+ #include "cellAudio.h"
+ #include "util/video_provider.h"
++#ifdef RPCS3_IOS
++#include "ios/IOSAudioPacing954.h" // REWINDBOX_AUDIO_LOWRING_954
++#endif
+ 
+ #include <cmath>
+ 
+@@ -1059,8 +1062,11 @@ void cell_audio_thread::operator()()
+ 				// touched ports mixed, untouched ports silent). Guest periods and MIX events are unchanged.
+ 				bool rewindbox_low_ring = false;
+ #ifdef RPCS3_IOS
+-				rewindbox_low_ring = time_since_last_period > static_cast<u64>(cfg.audio_block_period) &&
+-					enqueued_playtime < static_cast<u64>(cfg.audio_block_period) * 2;
++				// REWINDBOX_AUDIO_LOWRING_954 (ios/IOSAudioPacing954.h): guard untouched-port waits
++				// with low_ring_guard_blocks instead of 2 blocks (1 RemoteIO callback) so 55-85 ms
++				// hitches mix touched ports before the output ring empties.
++				rewindbox_low_ring = rpcs3::ios::audio_pacing_954::should_trigger_low_ring_mix(
++					time_since_last_period, static_cast<u64>(cfg.audio_block_period), enqueued_playtime);
+ 				if (rewindbox_low_ring) ++ringbuffer->diagnostics.low_ring_mixes;
+ #endif
+ 				if (
+diff --git a/rpcs3/Emu/Cell/lv2/lv2.cpp b/rpcs3/Emu/Cell/lv2/lv2.cpp
+index f36c85a..c00f8bf 100644
+--- a/rpcs3/Emu/Cell/lv2/lv2.cpp
++++ b/rpcs3/Emu/Cell/lv2/lv2.cpp
+@@ -1945,6 +1945,46 @@ void lv2_obj::schedule_all(u64 current_time)
+ 	auto it = std::find(g_to_notify, std::end(g_to_notify), std::add_pointer_t<const void>{});
+ 
+ #ifdef RPCS3_IOS
++	// REWINDBOX_LV2_WAITING_REAP_954 (ios/IOSWaitingSuspend944.h): Build 877 W25 showed 15,873/16,251 (97.7%)
++	// of schedule_all() gate-blocked wake checks stalled solely because threads suspended while running
++	// (ack_suspend == true) had since entered a host wait (cpu_flag::wait && cpu_flag::suspend && !cpu_flag::temp)
++	// without holding a vm passive lock slot. Under lv2_obj::g_mutex (the sole writer of ack_suspend/g_pending),
++	// confirming !ios_holds_passive_slot(owing) followed by a second acquire state load proves the exact same
++	// invariant as REWINDBOX_WAITING_SUSPEND_944: the thread cannot enter guest code before seeing cpu_flag::suspend,
++	// its passive slot is free, and recording it in waiting_suspend944 drops any intervening resume signal at its
++	// next sleep_unlocked().
++	if (g_pending && g_scheduler_ready && rpcs3::ios::waiting_suspend944::enabled.load(std::memory_order_relaxed))
++	{
++		for (auto owing = +g_ppu; owing && g_pending; owing = owing->next_ppu)
++		{
++			if (!owing->ack_suspend)
++			{
++				continue;
++			}
++			if (rpcs3::ios::waiting_suspend944::unacked_count >= rpcs3::ios::waiting_suspend944::unacked.size())
++			{
++				break;
++			}
++			constexpr bs_t<cpu_flag> ios_unsafe_reap_flags =
++				cpu_flag::temp + cpu_flag::pause + cpu_flag::stop + cpu_flag::exit + cpu_flag::ret;
++			const auto obs1 = owing->state.load();
++			if ((obs1 & cpu_flag::wait) && (obs1 & cpu_flag::suspend) && obs1.none_of(ios_unsafe_reap_flags) &&
++				!vm::ios_holds_passive_slot(owing))
++			{
++				const auto obs2 = owing->state.load();
++				if ((obs2 & cpu_flag::wait) && (obs2 & cpu_flag::suspend) && obs2.none_of(ios_unsafe_reap_flags) &&
++					!vm::ios_holds_passive_slot(owing))
++				{
++					ensure(rpcs3::ios::waiting_suspend944::mark(owing));
++					owing->ack_suspend = false;
++					ensure(g_pending)--;
++					rpcs3::ios::sched943::add(rpcs3::ios::sched943::acks_skipped);
++					rpcs3::ios::sched943::pending_changed(g_pending, [] { return utils::get_tsc(); });
++				}
++			}
++		}
++	}
++
+ 	// REWINDBOX_SCHED_CENSUS_943 (ios/IOSSchedCensus943.h): a wake the pending acknowledgment holds back, and whether a
+ 	// thread owing it is still running guest code or every one is in a host wait. Read only; nothing is changed.
+ 	if (g_pending && g_scheduler_ready)
+diff --git a/rpcs3/Emu/Memory/vm.cpp b/rpcs3/Emu/Memory/vm.cpp
+index 8aa208f..e83b930 100644
+--- a/rpcs3/Emu/Memory/vm.cpp
++++ b/rpcs3/Emu/Memory/vm.cpp
+@@ -816,55 +816,60 @@ namespace vm
+ #endif
+ 
+ #ifdef RPCS3_IOS
+-			// REWINDBOX_WRITER_PARK_SPIN_917 (ios/IOSWriterParkSpin917.h): with the lever on, the writer spins for a
+-			// budget in front of the wait below, which is the previous one, untouched, from its first iteration.
+-			// The condition waited for is the same.
+-			rpcs3::ios::writer_park::waiter ios_park;
+-			const bool ios_park_spin = rpcs3::ios::writer_park::spin_enabled.load(std::memory_order_relaxed);
+-			static const u64 ios_park_budget = utils::get_tsc_freq() / (1'000'000'000 / rpcs3::ios::writer_park::spin_budget_ns);
+-			// REWINDBOX_THERMAL_POLICY_931 (ios/IOSThermalPolicy931.h): when hot, the same budgeted spin waits on the
+-			// PPU thread's state line (the write that parks it ends the wait) instead of issuing yield hints.
+-			const bool ios_event_wait = ios_park_spin && rpcs3::ios::thermal::event_waits();
+-#endif
+-
+-			for (auto lock = g_locks.cbegin(), end = lock + g_cfg.core.ppu_threads; lock != end; lock++)
++			// REWINDBOX_VM_WRITER_FAST_954: fast-check passive PPU slots before loading spin/thermal policy or
++			// constructing writer_park::waiter (~543k putllc_heavy/5s in Build 877 GTA V W25). Once the exclusive
++			// writer bit is published above, a parked PPU thread cannot leave cpu_flag::wait until we release.
++			bool ios_park_spent = false;
++			auto lock = g_locks.cbegin();
++			const auto end = lock + g_cfg.core.ppu_threads;
++			for (; lock != end; ++lock)
++			{
++				if (auto ptr = +*lock; ptr && !(ptr->state & cpu_flag::wait)) [[unlikely]]
++				{
++					break;
++				}
++			}
++			if (lock != end) [[unlikely]]
+ 			{
+-				if (auto ptr = +*lock)
++				// REWINDBOX_WRITER_PARK_SPIN_917 (ios/IOSWriterParkSpin917.h)
++				rpcs3::ios::writer_park::waiter ios_park;
++				const bool ios_park_spin = rpcs3::ios::writer_park::spin_enabled.load(std::memory_order_relaxed);
++				static const u64 ios_park_budget = utils::get_tsc_freq() / (1'000'000'000 / rpcs3::ios::writer_park::spin_budget_ns);
++				// REWINDBOX_THERMAL_POLICY_931 (ios/IOSThermalPolicy931.h)
++				const bool ios_event_wait = ios_park_spin && rpcs3::ios::thermal::event_waits();
++				for (; lock != end; ++lock)
+ 				{
+-#ifdef RPCS3_IOS
+-					static_assert(sizeof(ptr->state.raw()) == sizeof(u32) && sizeof(bs_t<cpu_flag>) == sizeof(u32));
+-					while (!(ptr->state & cpu_flag::wait) && ios_park.spin(ios_park_spin, ios_park_budget, [] { return utils::get_tsc(); },
+-						ios_event_wait ? 1 : rpcs3::ios::writer_park::clock_interval))
++					if (auto ptr = +*lock)
+ 					{
+-						if (ios_event_wait)
++						static_assert(sizeof(ptr->state.raw()) == sizeof(u32) && sizeof(bs_t<cpu_flag>) == sizeof(u32));
++						while (!(ptr->state & cpu_flag::wait) && ios_park.spin(ios_park_spin, ios_park_budget, [] { return utils::get_tsc(); },
++							ios_event_wait ? 1 : rpcs3::ios::writer_park::clock_interval))
+ 						{
+-							// The condition is tested on the very value the wait compares (no lost wake: a PPU thread that
+-							// parked between the loop's test and this load is seen here, and one that parks after it
+-							// clears the monitor). The spin budget bounds the loop; how long each WFE lasts on the device is
+-							// measured (REWINDBOX_EVENT_WAIT_LATENCY_932, THERMAL931 wfe_latency_us), not assumed.
+-							const void* ios_word = &ptr->state.raw();
+-							const u32 ios_seen = rpcs3::ios::event_wait::load32(ios_word);
+-							bs_t<cpu_flag> ios_flags{};
+-							std::memcpy(&ios_flags, &ios_seen, sizeof(ios_seen));
+-							if (!(ios_flags & cpu_flag::wait))
++							if (ios_event_wait)
++							{
++								const void* ios_word = &ptr->state.raw();
++								const u32 ios_seen = rpcs3::ios::event_wait::load32(ios_word);
++								bs_t<cpu_flag> ios_flags{};
++								std::memcpy(&ios_flags, &ios_seen, sizeof(ios_seen));
++								if (!(ios_flags & cpu_flag::wait))
++								{
++									rpcs3::ios::event_wait::once32(ios_word, ios_seen);
++								}
++								rpcs3::ios::thermal::count(rpcs3::ios::thermal::writer_park);
++							}
++							else
+ 							{
+-								rpcs3::ios::event_wait::once32(ios_word, ios_seen);
++								rpcs3::ios::passive_gate::relax();
+ 							}
+-							rpcs3::ios::thermal::count(rpcs3::ios::thermal::writer_park);
+ 						}
+-						else
++						for (u64 wait_iteration = 0; !(ptr->state & cpu_flag::wait); wait_iteration++)
+ 						{
+-							rpcs3::ios::passive_gate::relax();
++							reservation_lock_wait(wait_iteration);
+ 						}
+ 					}
+-#endif
+-					for (u64 wait_iteration = 0; !(ptr->state & cpu_flag::wait); wait_iteration++)
+-					{
+-						reservation_lock_wait(wait_iteration);
+-					}
+ 				}
++				ios_park_spent = ios_park.spent;
+ 			}
+-#ifdef RPCS3_IOS
+ 			if (is_spu_putllc)
+ 			{
+ 				const u64 phase_park_end = utils::get_tsc();
+@@ -872,7 +877,18 @@ namespace vm
+ 				static const u64 slow_threshold = utils::get_tsc_freq() / 20000; // 50 us
+ 				// REWINDBOX_WRITER_RECORD_AFTER_RELEASE_931 (ios/IOSWriterLockRecord931.h): published after the release.
+ 				rpcs3::ios::writer_lock_record::defer(phase_bits_end - acquire_begin, phase_ranges_end - phase_bits_end,
+-					phase_park_end - phase_ranges_end, phase_flagged, slow_threshold, utils::get_tsc_freq(), ios_park.spent);
++					phase_park_end - phase_ranges_end, phase_flagged, slow_threshold, utils::get_tsc_freq(), ios_park_spent);
++			}
++#else
++			for (auto lock = g_locks.cbegin(), end = lock + g_cfg.core.ppu_threads; lock != end; lock++)
++			{
++				if (auto ptr = +*lock)
++				{
++					for (u64 wait_iteration = 0; !(ptr->state & cpu_flag::wait); wait_iteration++)
++					{
++						reservation_lock_wait(wait_iteration);
++					}
++				}
+ 			}
+ #endif
+ 		}
+diff --git a/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp b/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp
+index 43f8ccc..8bad736 100644
+--- a/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp
++++ b/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp
+@@ -60,8 +60,14 @@ namespace rsx
+ 			if (observed == arg)
+ 			{
+ #ifdef RPCS3_IOS
+-				// CELL559_TEXTURE_EPOCH: data released before this semaphore is visible now.
+-				rpcs3::ios::texture_validation::advance_epoch(rpcs3::ios::texture_validation::epoch_source::acquire);
++				// REWINDBOX_ACQUIRE_EPOCH_954: RPCS3's own flip semaphore (label_addr + 0x10 reset to 0 by
++				// flip_command / sys_rsx) when already observed == 0 at entry does not publish guest CPU
++				// texture writes. All other guest semaphore acquires still advance the texture epoch.
++				const bool ios_is_flip_sema = (addr == RSX(ctx)->label_addr + 0x10 && arg == 0);
++				if (!ios_is_flip_sema)
++				{
++					rpcs3::ios::texture_validation::advance_epoch(rpcs3::ios::texture_validation::epoch_source::acquire);
++				}
+ #endif
+ 				// Flip semaphore doesnt need wake-up delay
+ 				if (addr != RSX(ctx)->label_addr + 0x10)
+diff --git a/rpcs3/Emu/RSX/RSXFIFO.cpp b/rpcs3/Emu/RSX/RSXFIFO.cpp
+index 0ba641c..f9a7d87 100644
+--- a/rpcs3/Emu/RSX/RSXFIFO.cpp
++++ b/rpcs3/Emu/RSX/RSXFIFO.cpp
+@@ -225,7 +225,13 @@ namespace rsx
+ 				// Fast FIFO, and from Core 947 the Atomic FIFO, whose cache refill stops at the horizon while an epoch is
+ 				// deferred (fetch_u32_refill): the word at the horizon is then read only through a refill, which reads PUT
+ 				// here first. The ordered and As PS3 modes never defer.
+-				if (m_epoch_horizon.observe(m_internal_get, put, validation::validation_epoch.load(std::memory_order_relaxed),
++				// REWINDBOX_PUT_HORIZON_FLOW_954: during a 1-level RSX CALL subroutine, the CALL instruction at
++				// (fifo_ret_addr - 4) sits in the main ring below the covering horizon, so its subroutine and data
++				// were already published when that epoch started. Track the main-ring position so PUT updates
++				// arriving during a CALL do not spuriously fire full texture revalidation epochs.
++				const u32 ios_ring_get = (m_thread && m_thread->fifo_ret_addr != RSX_CALL_STACK_EMPTY && m_thread->fifo_ret_addr >= 4)
++					? (m_thread->fifo_ret_addr - 4) : m_internal_get;
++				if (m_epoch_horizon.observe(ios_ring_get, put, validation::validation_epoch.load(std::memory_order_relaxed),
+ 					validation::put_horizon_policy::enabled.load(std::memory_order_relaxed) &&
+ 					(g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::fast || g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::atomic)))
+ 				{
+@@ -252,6 +258,16 @@ namespace rsx
+ #endif
+ 		}
+ 
++#ifdef RPCS3_IOS
++		void FIFO_control::ios_check_chained_call_horizon(u32 next_ring_addr)
++		{
++			if (m_epoch_horizon.deferred && next_ring_addr >= m_epoch_horizon.horizon)
++			{
++				read_put<false>();
++			}
++		}
++#endif
++
+ 		std::pair<bool, u32> FIFO_control::fetch_u32_refill(u32 addr)
+ 		{
+ 			if (addr - m_cache_addr >= m_cache_size)
+@@ -302,7 +318,8 @@ namespace rsx
+ 				// the commands from the horizon on were published by a PUT whose epoch has not started, so the FIFO must refill,
+ 				// and read PUT (which starts that epoch), before it reads them. Below the horizon the commands were visible when
+ 				// the covering epoch started. The cache never holds words past the PUT it read, so nothing else can cross it.
+-				const u32 ios_horizon_size = m_epoch_horizon.deferred && m_epoch_horizon.horizon > addr &&
++				const bool ios_in_main_ring = !m_thread || m_thread->fifo_ret_addr == RSX_CALL_STACK_EMPTY;
++				const u32 ios_horizon_size = ios_in_main_ring && m_epoch_horizon.deferred && m_epoch_horizon.horizon > addr &&
+ 					m_epoch_horizon.horizon - m_cache_addr < m_cache_size ? m_epoch_horizon.horizon - m_cache_addr : 0;
+ 
+ 				if (ios_horizon_size)
+@@ -1041,6 +1058,9 @@ namespace rsx
+ 						// Check for missing step flags, in case the user is single-stepping in the debugger
+ 						if ((cmd0 & RSX_METHOD_CALL_CMD_MASK) == RSX_METHOD_CALL_CMD && cpu_flag::dbg_step - state)
+ 						{
++#ifdef RPCS3_IOS
++							fifo_ctrl->ios_check_chained_call_horizon(fifo_ret_addr);
++#endif
+ 							fifo_ctrl->set_get(cmd0 & RSX_METHOD_CALL_OFFSET_MASK);
+ 							last_known_code_start = ctrl->get;
+ 							fifo_ret_addr += 4;
+diff --git a/rpcs3/Emu/RSX/RSXFIFO.h b/rpcs3/Emu/RSX/RSXFIFO.h
+index 42fe0b0..5a7fa1a 100644
+--- a/rpcs3/Emu/RSX/RSXFIFO.h
++++ b/rpcs3/Emu/RSX/RSXFIFO.h
+@@ -200,6 +200,7 @@ namespace rsx
+ 			// REWINDBOX_PUT_HORIZON_910: the FIFO was repositioned (guest reset, recovery): nothing ahead is known to
+ 			// have been visible at the last epoch. RSX thread only.
+ 			void reset_epoch_horizon() { m_epoch_horizon = {}; m_spin_addr = umax; }
++			void ios_check_chained_call_horizon(u32 next_ring_addr);
+ #endif
+ 			void idle_wait();
+ 			std::span<const u32> get_current_arg_ptr(u32 length_in_words) const;
+diff --git a/rpcs3/Emu/RSX/RSXZCULL.cpp b/rpcs3/Emu/RSX/RSXZCULL.cpp
+index c321621..d40dc3a 100644
+--- a/rpcs3/Emu/RSX/RSXZCULL.cpp
++++ b/rpcs3/Emu/RSX/RSXZCULL.cpp
+@@ -225,6 +225,11 @@ namespace rsx
+ 				m_ios_watched_report = false;
+ 				ios_arm_watched();
+ 			}
++			if (m_ios_edge_report)
++			{
++				m_ios_edge_report = false;
++				ios_arm_edge_zcull();
++			}
+ 
+ #endif
+ 			ptimer->async_tasks_pending++;
+@@ -675,7 +680,7 @@ namespace rsx
+ 				}
+ 				else
+ 				{
+-					// REWINDBOX_ZCULL_BATCH_HINT_953: pace non-forced peeks at 200 us on iOS when reports are in-flight.
++					// REWINDBOX_ZCULL_BATCH_HINT_953: pace non-forced peeks via zcull_policy_953::poll_tick_us on iOS.
+ #ifdef RPCS3_IOS
+ 					m_next_tsc = m_tsc + rpcs3::ios::zcull_policy_953::poll_tick_us;
+ #else
+@@ -688,7 +693,7 @@ namespace rsx
+ 					{
+ 						const auto elapsed = m_tsc - front.query->timestamp;
+ #ifdef RPCS3_IOS
+-						// REWINDBOX_ZCULL_CRITICAL_AGE_953: EDGE-safe iOS critical_age pacing (1200 us vs 300 us).
++						// REWINDBOX_ZCULL_CRITICAL_AGE_953: EDGE-safe iOS critical_age pacing via zcull_policy_953.
+ 						if (rpcs3::ios::zcull_policy_953::should_critical_age_hint(elapsed))
+ #else
+ 						if (elapsed > max_zcull_delay_us)
+@@ -1036,6 +1041,10 @@ namespace rsx
+ 			else
+ 			{
+ 				m_critical_reports_in_flight++;
++#ifdef RPCS3_IOS
++				// REWINDBOX_ZCULL_EDGE_FLUSH_954: EDGE-safe boundary early-flush for critical reports (zero mprotect).
++				m_ios_edge_report = true;
++#endif
+ 			}
+ 		}
+ 
+@@ -1351,6 +1360,21 @@ namespace rsx
+ 			}
+ 		}
+ 
++
++		void ZCULL_control::ios_arm_edge_zcull()
++		{
++			// REWINDBOX_ZCULL_EDGE_FLUSH_954: find newest active query with draws and arm clean boundary submit.
++			if (g_cfg.video.relaxed_zcull_sync) return;
++			for (auto It = m_pending_writes.rbegin(); It != m_pending_writes.rend(); ++It)
++			{
++				if (It->query && It->query->num_draws && It->query->sync_tag > m_sync_tag)
++				{
++					ios_arm_edge_zcull_submit(It->query);
++					break;
++				}
++			}
++		}
++
+ 		void ZCULL_control::ios_arm_watched()
+ 		{
+ 			// REWINDBOX_ZCULL_WATCHED_FLUSH_660 (ios/IOSZcullWatched.h): RSX thread, read_report() queued into a watched
+diff --git a/rpcs3/Emu/RSX/RSXZCULL.h b/rpcs3/Emu/RSX/RSXZCULL.h
+index 4d0b99e..305e69f 100644
+--- a/rpcs3/Emu/RSX/RSXZCULL.h
++++ b/rpcs3/Emu/RSX/RSXZCULL.h
+@@ -132,7 +132,9 @@ namespace rsx
+ 			rpcs3::ios::zcull_watched::watched_slots m_ios_watched;
+ 			u64 m_ios_report_frame = 0;
+ 			bool m_ios_watched_report = false;
++			bool m_ios_edge_report = false; // REWINDBOX_ZCULL_EDGE_FLUSH_954
+ 			void ios_arm_watched();
++			void ios_arm_edge_zcull();
+ 			// REWINDBOX_ZCULL_DEPTH_GUARD_660: RSX thread, the command buffer serial of the last guarded
+ 			// queue-depth hint.
+ 			u64 m_ios_depth_hint_cb = 0;
+@@ -251,6 +253,7 @@ namespace rsx
+ 			// the arming of that buffer's boundary submission for a watched report. The defaults keep upstream.
+ 			virtual u64 ios_open_cb_serial(occlusion_query_info* /*query*/) { return rpcs3::ios::zcull_watched::cb_unknown; }
+ 			virtual rpcs3::ios::zcull_watched::arm_result ios_arm_watched_submit(occlusion_query_info* /*query*/) { return rpcs3::ios::zcull_watched::arm_result::off; }
++			virtual void ios_arm_edge_zcull_submit(occlusion_query_info* /*query*/) {}
+ #endif
+ 		};
+ 
+diff --git a/rpcs3/Emu/RSX/VK/VKDraw.cpp b/rpcs3/Emu/RSX/VK/VKDraw.cpp
+index 2fdbe15..db17748 100644
+--- a/rpcs3/Emu/RSX/VK/VKDraw.cpp
++++ b/rpcs3/Emu/RSX/VK/VKDraw.cpp
+@@ -11,7 +11,9 @@
+ #include <vulkan/vulkan_core.h>
+ 
+ #ifdef RPCS3_IOS
+-#include "ios/IOSFeedbackCensus.h" // REWINDBOX_FEEDBACK_CENSUS_610
++#include "ios/IOSFeedbackCensus.h"
++#include "ios/IOSRenderTargetReadOnly954.h" // REWINDBOX_TEMP_COPY_OPT_954
++#include "ios/IOSInPassReadTransition.h" // REWINDBOX_INPASS_LAYOUT_954 // REWINDBOX_FEEDBACK_CENSUS_610
+ #include "ios/IOSRenderPassCensus.h" // REWINDBOX_PASS_SHAPE_910
+ #include "ios/IOSRendererCausality.h"
+ #include "ios/IOSFrameTrace.h" // REWINDBOX_PIPELINE_QUEUE_621
+@@ -82,6 +84,19 @@ namespace vk
+ 				break;
+ 			}
+ 
++#ifdef RPCS3_IOS
++			// REWINDBOX_INPASS_LAYOUT_954: when a non-attachment image leaves GENERAL or
++			// ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT for SHADER_READ_ONLY_OPTIMAL inside an open render pass,
++			// delegate to raw->change_layout() so GENERAL includes TRANSFER_BIT / TRANSFER_WRITE_BIT for
++			// MoltenVK in-pass Metal fence waits, uses clean read-only dst stages, and updates in_pass_read telemetry.
++			if (rpcs3::ios::in_pass_read::enabled.load(std::memory_order_relaxed) &&
++				vk::is_renderpass_open(cmd) &&
++				vk::classify_open_pass_image(cmd, raw->value) == vk::open_pass_image::not_attachment)
++			{
++				raw->change_layout(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++				break;
++			}
++#endif
+ 			// This was used in a cyclic ref before, but is missing a barrier
+ 			// No need for a full stall, use a custom barrier instead
+ 			VkPipelineStageFlags src_stage;
+@@ -872,6 +887,46 @@ void VKGSRender::load_texture_env()
+ 	}
+ }
+ 
++#ifdef RPCS3_IOS
++// REWINDBOX_TEMP_COPY_OPT_954: if this draw cannot write any active color attachment pixel (exact
++// RSX write-reachability check), sampling a bound color target cannot create a write-after-read or
++// read-after-write hazard; skip snapshot_color_feedback() at its call sites (keeping snapshot_color_feedback
++// itself byte-identical to the delivered Core 610 color-feedback reuse harness input).
++static bool rewindbox_color_draw_read_only_954()
++{
++	const auto& regs = rsx::method_registers;
++	rpcs3::ios::rt_readonly954::state st{};
++	st.is_depth = false;
++	st.depth_test = regs.depth_test_enabled();
++	st.depth_write = regs.depth_write_enabled();
++	if (st.depth_test) st.depth_func = static_cast<u32>(regs.depth_func());
++	st.stencil_test = regs.stencil_test_enabled();
++	st.two_sided_stencil = regs.two_sided_stencil_test_enabled();
++	if (st.stencil_test)
++	{
++		st.front_stencil_func = static_cast<u32>(regs.stencil_func());
++		st.front_stencil_mask = regs.stencil_mask();
++		if (st.two_sided_stencil)
++		{
++			st.back_stencil_func = static_cast<u32>(regs.back_stencil_func());
++			st.back_stencil_mask = regs.back_stencil_mask();
++		}
++	}
++	// Face culling applies strictly to polygon primitives (never POINTS/LINES).
++	const bool is_polygon = regs.current_draw_clause.primitive >= rsx::primitive_type::triangles;
++	st.cull_enabled = is_polygon && regs.cull_face_enabled();
++	if (st.cull_enabled) st.cull_face = static_cast<u32>(regs.cull_face_mode());
++	st.color_target_mask = regs.surface_color_target_mask();
++	u32 cw = 0;
++	for (int ci = 0; ci < 4; ++ci)
++	{
++		if ((st.color_target_mask & (1u << ci)) && regs.color_write_enabled(ci)) cw |= (1u << ci);
++	}
++	st.color_write_mask = cw;
++	return rpcs3::ios::rt_readonly954::is_attachment_read_only(st);
++}
++#endif
++
+ vk::image_view* VKGSRender::snapshot_color_feedback(u32 texture_index, vk::image_view* view)
+ {
+ 	if (vk::get_driver_vendor() != vk::driver_vendor::MVK ||
+@@ -935,6 +990,9 @@ bool VKGSRender::bind_texture_env()
+ 	bool out_of_memory = false;
+ #ifdef RPCS3_IOS
+ 	feedback_census_draw census_draw;
++	const bool ios_color_ro = rewindbox_color_draw_read_only_954();
++#else
++	constexpr bool ios_color_ro = false;
+ #endif
+ 
+ 	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask; textures_ref; textures_ref &= textures_ref - 1)
+@@ -970,7 +1028,7 @@ bool VKGSRender::bind_texture_env()
+ #ifdef RPCS3_IOS
+ 		vk::image_view* const census_before = view;
+ #endif
+-		if (view && !(view = snapshot_color_feedback(i, view)))
++		if (view && !ios_color_ro && !(view = snapshot_color_feedback(i, view)))
+ 		{
+ 			out_of_memory = true;
+ 		}
+@@ -1199,6 +1257,9 @@ bool VKGSRender::bind_interpreter_texture_env()
+ 
+ #ifdef RPCS3_IOS
+ 	feedback_census_draw census_draw;
++	const bool ios_color_ro = rewindbox_color_draw_read_only_954();
++#else
++	constexpr bool ios_color_ro = false;
+ #endif
+ 	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask; textures_ref; textures_ref &= textures_ref - 1)
+ 	{
+@@ -1261,7 +1322,7 @@ bool VKGSRender::bind_interpreter_texture_env()
+ #ifdef RPCS3_IOS
+ 		vk::image_view* const census_before = view;
+ #endif
+-		if (!(view = snapshot_color_feedback(i, view)))
++		if (!ios_color_ro && !(view = snapshot_color_feedback(i, view)))
+ 		{
+ 			out_of_memory = true;
+ 			continue;
+diff --git a/rpcs3/Emu/RSX/VK/VKGSRender.cpp b/rpcs3/Emu/RSX/VK/VKGSRender.cpp
+index 17a9131..985c762 100644
+--- a/rpcs3/Emu/RSX/VK/VKGSRender.cpp
++++ b/rpcs3/Emu/RSX/VK/VKGSRender.cpp
+@@ -2881,6 +2881,7 @@ void VKGSRender::close_and_submit_command_buffer(vk::fence* pFence, VkSemaphore
+ 		m_ios_early_armed_watched = false;
+ 		rpcs3::ios::zcull_watched::counters().carried.fetch_add(1, std::memory_order_relaxed);
+ 	}
++	m_ios_early_armed_edge = false;
+ 	// REWINDBOX_ZCULL_DEPTH_GUARD_660: the next primary command buffer.
+ 	m_ios_cb_serial++;
+ #endif
+@@ -3131,6 +3132,21 @@ void VKGSRender::ios_early_submit()
+ 		return;
+ 	}
+ 
++	// REWINDBOX_ZCULL_EDGE_FLUSH_954: an EDGE-safe ZCULL boundary submit never splits an open render pass;
++	// if no clean pass boundary arrives within max_deferred_draws, disarm it so CELL561/659 early_submit and
++	// watched ZCULL are never starved inside long open passes.
++	if (m_ios_early_armed_edge && m_ios_early_armed_draws)
++	{
++		if (++m_ios_early_armed_draws > rpcs3::ios::zcull_edge_flush954::max_deferred_draws)
++		{
++			m_ios_early_armed_edge = false;
++			m_ios_early_armed_draws = 0;
++		}
++		else
++		{
++			return;
++		}
++	}
+ 	// REWINDBOX_EARLY_SUBMIT_BOUNDARY_659: an armed submission waits for a point without an
+ 	// open render pass, then is taken at the end of a draw.
+ 	switch (early::at_draw_end(m_ios_early_armed_draws ? ++m_ios_early_armed_draws : 0))
+@@ -3188,15 +3204,17 @@ void VKGSRender::ios_take_early_submit()
+ 	// REWINDBOX_ZCULL_WATCHED_OWN_BUDGET_919 (ios/IOSZcullWatched.h): a watched submission is counted in the
+ 	// frame's watched budget by the caller, not in the 561 count of early submissions.
+ 	const bool watched = m_ios_early_armed_watched;
++	const bool edge_zcull = m_ios_early_armed_edge;
+ 	m_ios_early_armed_draws = 0;
+-	m_ios_early_armed_watched = false; // REWINDBOX_ZCULL_WATCHED_FLUSH_660: counted by the caller
++	m_ios_early_armed_watched = false;
++	m_ios_early_armed_edge = false; // REWINDBOX_ZCULL_WATCHED_FLUSH_660: counted by the caller
+ 	const u64 ios_submit_begin = utils::get_tsc(); // REWINDBOX_ZCULL_COST_920
+ 	flush_command_queue();
+-	if (!watched)
++	if (!watched && !edge_zcull)
+ 	{
+ 		m_ios_early_submits_this_frame++;
+ 	}
+-	else
++	else if (watched)
+ 	{
+ 		rpcs3::ios::zcull_watched::counters().record_watched_submit(utils::get_tsc() - ios_submit_begin);
+ 	}
+@@ -3238,6 +3256,16 @@ void VKGSRender::ios_early_submit_at_boundary(bool after_textures)
+ 		auto& watched = rpcs3::ios::zcull_watched::counters();
+ 		(after_textures ? watched.taken_textures : watched.taken_start).fetch_add(1, std::memory_order_relaxed);
+ 	}
++	else if (m_ios_early_armed_edge)
++	{
++		m_ios_edge_zcull_state.sync_frame(int_flip_index);
++		if (!rpcs3::ios::zcull_edge_flush954::take_boundary(m_ios_edge_zcull_state, false, m_ios_early_armed_draws))
++		{
++			m_ios_early_armed_edge = false;
++			m_ios_early_armed_draws = 0;
++			return;
++		}
++	}
+ 	ios_take_early_submit();
+ }
+ 
+@@ -3289,6 +3317,28 @@ rpcs3::ios::zcull_watched::arm_result VKGSRender::ios_arm_watched_submit(rsx::re
+ 	early::armed.fetch_add(1, std::memory_order_relaxed);
+ 	return watched::arm_result::armed;
+ }
++// REWINDBOX_ZCULL_EDGE_FLUSH_954: EDGE-safe boundary early-submission for critical ZCULL reports.
++void VKGSRender::ios_arm_edge_zcull_submit(rsx::reports::occlusion_query_info* query)
++{
++	namespace early = rpcs3::ios::early_submit;
++	namespace ef = rpcs3::ios::zcull_edge_flush954;
++	if (!early::enabled.load(std::memory_order_relaxed) || !early::at_pass_boundary.load(std::memory_order_relaxed))
++	{
++		return;
++	}
++	if (!ios_open_cb_serial(query) || m_ios_early_armed_draws)
++	{
++		return;
++	}
++	m_ios_edge_zcull_state.sync_frame(int_flip_index);
++	if (!ef::arm_on_report(m_ios_edge_zcull_state, m_ios_draws_since_submit))
++	{
++		return;
++	}
++	m_ios_early_armed_draws = 1;
++	m_ios_early_armed_edge = true;
++	early::armed.fetch_add(1, std::memory_order_relaxed);
++}
+ #endif
+ 
+ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
+diff --git a/rpcs3/Emu/RSX/VK/VKGSRender.h b/rpcs3/Emu/RSX/VK/VKGSRender.h
+index d28c5bd..aed5a5f 100644
+--- a/rpcs3/Emu/RSX/VK/VKGSRender.h
++++ b/rpcs3/Emu/RSX/VK/VKGSRender.h
+@@ -3,6 +3,7 @@
+ #include "upscalers/upscaling.h"
+ #ifdef RPCS3_IOS
+ #include "upscalers/metalfx_spatial.h"
++#include "ios/IOSZcullEdgeFlush954.h" // REWINDBOX_ZCULL_EDGE_FLUSH_954
+ #endif
+ 
+ #include "vkutils/descriptors.h"
+@@ -208,7 +209,9 @@ private:
+ 	// ZCULL report's, and the watched submissions taken this frame; REWINDBOX_ZCULL_DEPTH_GUARD_660:
+ 	// the serial of the open primary command buffer (one more at every primary submission).
+ 	bool m_ios_early_armed_watched = false;
++	bool m_ios_early_armed_edge = false; // REWINDBOX_ZCULL_EDGE_FLUSH_954
+ 	rpcs3::ios::zcull_watched::frame_budget m_ios_watched_budget;
++	rpcs3::ios::zcull_edge_flush954::frame_state m_ios_edge_zcull_state;
+ 	u64 m_ios_cb_serial = 1;
+ 	// CELL587_MVK_ENCODE_BARRIER: the marker ticket of the last queued present
+ 	// (ios/IOSMoltenVKExec.h); 0 with synchronous MoltenVK submits.
+@@ -321,6 +324,7 @@ public:
+ 	// REWINDBOX_ZCULL_WATCHED_FLUSH_660, REWINDBOX_ZCULL_DEPTH_GUARD_660 (ios/IOSZcullWatched.h)
+ 	u64 ios_open_cb_serial(rsx::reports::occlusion_query_info* query) override;
+ 	rpcs3::ios::zcull_watched::arm_result ios_arm_watched_submit(rsx::reports::occlusion_query_info* query) override;
++	void ios_arm_edge_zcull_submit(rsx::reports::occlusion_query_info* query) override;
+ #endif
+ 
+ 	// External callback in case we need to suddenly submit a commandlist unexpectedly, e.g in a violation handler
+diff --git a/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp b/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp
+index 9afa4bf..1c7ba75 100644
+--- a/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp
++++ b/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp
+@@ -6,7 +6,8 @@
+ #include "Emu/RSX/RSXThread.h"
+ 
+ #include "Emu/RSX/Common/tiled_dma_copy.hpp"
+-#include "ios/IOSTextureCacheProfile.h" // REWINDBOX_TEXCACHE_PROFILE_621
++#include "ios/IOSTextureCacheProfile.h"
++#include "ios/IOSRenderTargetReadOnly954.h" // REWINDBOX_RT_REACHABLE_RO_954 // REWINDBOX_TEXCACHE_PROFILE_621
+ 
+ namespace vk
+ {
+@@ -900,23 +901,60 @@ namespace vk
+ 	// REWINDBOX_COLOR_MASK_READ_ONLY_953: a draw with all active color write masks cleared or color target none
+ 	// writes zero color attachment bytes, so a cyclic color texture read behaves identically to a read-only
+ 	// depth chain (preserving the open TBDR render pass across consecutive read-only draws without tile hazards).
+-	static bool rewindbox_color_unwritten()
++
++	// REWINDBOX_RT_REACHABLE_RO_954 (ios/IOSRenderTargetReadOnly954.h): exact RSX write-reachability check.
++	static bool rewindbox_attachment_read_only_954(bool is_depth)
+ 	{
+ 		const auto& regs = rsx::method_registers;
+-		const u32 active_mask = regs.surface_color_target_mask();
+-		if (!active_mask)
++		rpcs3::ios::rt_readonly954::state st{};
++		st.is_depth = is_depth;
++		st.depth_test = regs.depth_test_enabled();
++		st.depth_write = regs.depth_write_enabled();
++		if (st.depth_test)
+ 		{
+-			return true;
++			st.depth_func = static_cast<u32>(regs.depth_func());
+ 		}
+-		for (int i = 0; i < 4; ++i)
++		st.stencil_test = regs.stencil_test_enabled();
++		st.two_sided_stencil = regs.two_sided_stencil_test_enabled();
++		if (st.stencil_test)
+ 		{
+-			if ((active_mask & (1u << i)) && regs.color_write_enabled(i))
++			st.front_stencil_func = static_cast<u32>(regs.stencil_func());
++			st.front_stencil_mask = regs.stencil_mask();
++			st.front_sfail = static_cast<u32>(regs.stencil_op_fail());
++			st.front_zfail = static_cast<u32>(regs.stencil_op_zfail());
++			st.front_zpass = static_cast<u32>(regs.stencil_op_zpass());
++			if (st.two_sided_stencil)
+ 			{
+-				return false;
++				st.back_stencil_func = static_cast<u32>(regs.back_stencil_func());
++				st.back_stencil_mask = regs.back_stencil_mask();
++				st.back_sfail = static_cast<u32>(regs.back_stencil_op_fail());
++				st.back_zfail = static_cast<u32>(regs.back_stencil_op_zfail());
++				st.back_zpass = static_cast<u32>(regs.back_stencil_op_zpass());
+ 			}
+ 		}
+-		return true;
++		// Face culling applies strictly to polygon primitives (never POINTS/LINES).
++		const bool is_polygon = regs.current_draw_clause.primitive >= rsx::primitive_type::triangles;
++		st.cull_enabled = is_polygon && regs.cull_face_enabled();
++		if (st.cull_enabled)
++		{
++			st.cull_face = static_cast<u32>(regs.cull_face_mode());
++		}
++		if (!is_depth)
++		{
++			st.color_target_mask = regs.surface_color_target_mask();
++			u32 cw = 0;
++			for (int i = 0; i < 4; ++i)
++			{
++				if ((st.color_target_mask & (1u << i)) && regs.color_write_enabled(i))
++				{
++					cw |= (1u << i);
++				}
++			}
++			st.color_write_mask = cw;
++		}
++		return rpcs3::ios::rt_readonly954::is_attachment_read_only(st);
+ 	}
++
+ #endif
+ 
+ 	void render_target::texture_barrier(vk::command_buffer& cmd)
+@@ -925,7 +963,7 @@ namespace vk
+ 		// REWINDBOX_DEPTH_TEST_OFF_READ_ONLY_652: the depth mask is on but the draw writes nothing (depth test off, no stencil write).
+ 		const bool rewindbox_test_off_read_only = is_depth_surface() && rsx::method_registers.depth_write_enabled() &&
+ 			rewindbox_depth_test_off_zeta_unwritten();
+-		const auto is_framebuffer_read_only = (is_depth_surface() && !rsx::method_registers.depth_write_enabled() && rewindbox_stencil_unwritten()) || rewindbox_test_off_read_only || (!is_depth_surface() && rewindbox_color_unwritten());
++		const auto is_framebuffer_read_only = rewindbox_attachment_read_only_954(is_depth_surface());
+ #else
+ 		constexpr bool rewindbox_test_off_read_only = false;
+ 		const auto is_framebuffer_read_only = (is_depth_surface() && !rsx::method_registers.depth_write_enabled()) || rewindbox_test_off_read_only;
+@@ -973,7 +1011,7 @@ namespace vk
+ 		// REWINDBOX_DEPTH_TEST_OFF_READ_ONLY_652: same rule as texture_barrier for the draw that follows the chain.
+ 		const bool rewindbox_test_off_read_only = is_depth_surface() && rsx::method_registers.depth_write_enabled() &&
+ 			rewindbox_depth_test_off_zeta_unwritten();
+-		const bool is_framebuffer_read_only = (is_depth_surface() && !rsx::method_registers.depth_write_enabled() && rewindbox_stencil_unwritten()) || rewindbox_test_off_read_only || (!is_depth_surface() && rewindbox_color_unwritten());
++		const bool is_framebuffer_read_only = rewindbox_attachment_read_only_954(is_depth_surface());
+ #else
+ 		constexpr bool rewindbox_test_off_read_only = false;
+ 		const bool is_framebuffer_read_only = (is_depth_surface() && !rsx::method_registers.depth_write_enabled()) || rewindbox_test_off_read_only;
+diff --git a/rpcs3/Emu/RSX/VK/vkutils/image_helpers.cpp b/rpcs3/Emu/RSX/VK/vkutils/image_helpers.cpp
+index f0ce5af..69ef893 100644
+--- a/rpcs3/Emu/RSX/VK/vkutils/image_helpers.cpp
++++ b/rpcs3/Emu/RSX/VK/vkutils/image_helpers.cpp
+@@ -44,7 +44,7 @@ namespace vk
+ 	// with the standard full access masks and no queue family transfer, of an image known not to be an attachment of
+ 	// the open pass, while the lever is on (the patched MoltenVK then makes the open encoder wait for the writer).
+ 	static bool rewindbox_keep_pass_for_read_transition(const vk::command_buffer& cmd, VkImage image, VkImageLayout current_layout,
+-		VkImageLayout new_layout, u32 src_queue_family, u32 dst_queue_family, u32 src_access_mask_bits, u32 dst_access_mask_bits)
++		VkImageLayout new_layout, bool is_color_surface, u32 src_queue_family, u32 dst_queue_family, u32 src_access_mask_bits, u32 dst_access_mask_bits)
+ 	{
+ 		namespace in_pass = rpcs3::ios::in_pass_read;
+ 		auto& c = in_pass::counters;
+@@ -68,8 +68,12 @@ namespace vk
+ 			in_pass::add(c.ended_disabled);
+ 			return false;
+ 		}
++		// REWINDBOX_INPASS_LAYOUT_954: a non-attachment image leaving GENERAL or FEEDBACK_LOOP_OPTIMAL
++		// for SHADER_READ_ONLY_OPTIMAL can also transition in-pass when MoltenVK orders the open encoder.
+ 		const bool from_attachment = current_layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ||
+-			current_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
++			current_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL ||
++			current_layout == VK_IMAGE_LAYOUT_GENERAL ||
++			current_layout == VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
+ 		const bool from_transfer = current_layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL ||
+ 			current_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+ 		if ((!from_attachment && !from_transfer) || src_queue_family != dst_queue_family ||
+@@ -81,8 +85,7 @@ namespace vk
+ 		switch (vk::classify_open_pass_image(cmd, image))
+ 		{
+ 		case vk::open_pass_image::not_attachment:
+-			in_pass::add(current_layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ? c.kept_color :
+-				current_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL ? c.kept_depth : c.kept_transfer);
++			in_pass::add(from_transfer ? c.kept_transfer : (is_color_surface ? c.kept_color : c.kept_depth));
+ 			return true;
+ 		case vk::open_pass_image::attachment:
+ 			in_pass::add(c.ended_attachment);
+@@ -117,7 +120,8 @@ namespace vk
+ 		if (vk::is_renderpass_open(cmd))
+ 		{
+ #ifdef RPCS3_IOS
+-			if (!rewindbox_keep_pass_for_read_transition(cmd, image, current_layout, new_layout, src_queue_family, dst_queue_family,
++			if (!rewindbox_keep_pass_for_read_transition(cmd, image, current_layout, new_layout,
++				!!(range.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT), src_queue_family, dst_queue_family,
+ 				src_access_mask_bits, dst_access_mask_bits))
+ #endif
+ 			vk::end_renderpass(cmd);
+diff --git a/rpcs3/ios/IOSAudioPacing954.h b/rpcs3/ios/IOSAudioPacing954.h
+new file mode 100644
+index 0000000..89813e0
+--- /dev/null
++++ b/rpcs3/ios/IOSAudioPacing954.h
+@@ -0,0 +1,50 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++
++// REWINDBOX_AUDIO_LOWRING_954: Build 877 (Core 953, PID 27805, GTA V BLES01807 on iPhone 16 Pro Max)
++// achieved untouched_silence=0 and active SoundTouch stretching (tempo_updates=3337), yet still
++// suffered 6 residual underrun recoveries (starved_frames=11,136, recovery_timeouts=1, low_ring_mixes=20)
++// during transient 55-85 ms SPU/RSX gameplay hitches.
++//
++// Root cause in cellAudio.cpp: REWINDBOX_AUDIO_LOW_RING_MIX_651 waited on an untouched port until
++// enqueued_playtime dropped below 2 blocks (10.67 ms = only 1 RemoteIO 512-frame callback). Once a
++// 55-85 ms stall hit, waiting until <= 10.67 ms left zero margin for the next callback + SoundTouch batch.
++// Raising low_ring_guard_blocks to 3 blocks (~16.0 ms = 1.5 RemoteIO callbacks) stops
++// untouched_waits early enough to mix touched ports without starving the ring, while keeping normal
++// guest pacing and MIX events untouched.
++namespace rpcs3::ios::audio_pacing_954
++{
++	inline constexpr std::uint64_t low_ring_guard_blocks = 3ull;
++	// Reference tempo-model parameters exercised by the host audio pacing model (cellAudio.cpp wires
++	// low_ring_guard_blocks / should_trigger_low_ring_mix directly; tempo control stays in IOSAudioTempo.h).
++	inline constexpr double min_tempo_ratio = 0.60;
++	inline constexpr double max_tempo_ratio = 1.05;
++	inline constexpr double tempo_smoothing_alpha = 0.35;
++
++	static_assert(low_ring_guard_blocks >= 2ull && low_ring_guard_blocks <= 8ull,
++		"low_ring_guard_blocks must stay in [2, 8] blocks (10.7..42.7 ms)");
++	static_assert(min_tempo_ratio >= 0.50 && min_tempo_ratio <= 1.00,
++		"min_tempo_ratio must stay in [0.50, 1.00]");
++	static_assert(max_tempo_ratio >= 1.00 && max_tempo_ratio <= 1.15,
++		"max_tempo_ratio must stay in [1.00, 1.15]");
++	static_assert(tempo_smoothing_alpha > 0.0 && tempo_smoothing_alpha <= 1.0,
++		"tempo_smoothing_alpha must stay in (0, 1]");
++
++	[[gnu::always_inline]] inline constexpr bool should_trigger_low_ring_mix(
++		std::uint64_t time_since_last_period_us,
++		std::uint64_t block_period_us,
++		std::uint64_t enqueued_playtime_us) noexcept
++	{
++		return time_since_last_period_us > block_period_us &&
++			enqueued_playtime_us < block_period_us * low_ring_guard_blocks;
++	}
++
++	[[gnu::always_inline]] inline constexpr double compute_target_tempo(double fill_ratio) noexcept
++	{
++		const double raw = 0.62 + 0.38 * fill_ratio;
++		return std::clamp(raw, min_tempo_ratio, max_tempo_ratio);
++	}
++} // namespace rpcs3::ios::audio_pacing_954
+diff --git a/rpcs3/ios/IOSEarlySubmit.h b/rpcs3/ios/IOSEarlySubmit.h
+index aab252c..721f920 100644
+--- a/rpcs3/ios/IOSEarlySubmit.h
++++ b/rpcs3/ios/IOSEarlySubmit.h
+@@ -19,7 +19,7 @@ namespace rpcs3::ios::early_submit
+ inline std::atomic<bool> enabled{false};
+ 
+ // An early submission carries at least this many draws; a frame has at most this many.
+-constexpr std::uint32_t min_draws = 32;
++constexpr std::uint32_t min_draws = 20;
+ constexpr std::uint32_t max_per_frame = 6;
+ 
+ inline std::atomic<std::uint64_t> submits{0}, submitted_draws{0}, gpu_busy{0}, frame_capped{0};
+@@ -66,8 +66,8 @@ inline std::atomic<bool> at_pass_boundary{false};
+ // 32 draws: in a host model of these frames (5.9 us of recording and 20 us of GPU per draw), a window of
+ // 16 to 64 draws costs at most 0.3 ms per frame against the end-of-draw submission when a split pass
+ // costs 0.1 ms, and saves 0.5 to 1.5 ms when it costs 0.5 ms; 32 halves the passes split by early
+-// submissions there (7.0 to 4.0 per frame).
+-constexpr std::uint32_t max_deferred_draws = 32;
++// submissions there (7.0 to 4.0 per frame); tuned to 24 draws in Core 954.
++constexpr std::uint32_t max_deferred_draws = 24;
+ 
+ // armed: submissions armed at an open pass; boundary_starts / boundary_textures: taken at
+ // the start of a draw / after its textures; fallback_submits: taken at the end of a draw
+diff --git a/rpcs3/ios/IOSRenderPassCensus.h b/rpcs3/ios/IOSRenderPassCensus.h
+index 5ce13d5..071d7cb 100644
+--- a/rpcs3/ios/IOSRenderPassCensus.h
++++ b/rpcs3/ios/IOSRenderPassCensus.h
+@@ -57,7 +57,7 @@ struct shape_counters
+ };
+ inline shape_counters shape{};
+ // Draws recorded since the last begin (RSX thread; relaxed atomic for the helpers' other callers).
+-inline std::atomic<std::uint32_t> draws_in_pass{0};
++alignas(128) inline std::atomic<std::uint32_t> draws_in_pass{0};
+ 
+ inline void note_draw() noexcept
+ {
+diff --git a/rpcs3/ios/IOSRenderTargetReadOnly954.h b/rpcs3/ios/IOSRenderTargetReadOnly954.h
+new file mode 100644
+index 0000000..b683cc3
+--- /dev/null
++++ b/rpcs3/ios/IOSRenderTargetReadOnly954.h
+@@ -0,0 +1,97 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#pragma once
++
++#include <cstdint>
++
++// REWINDBOX_RT_REACHABLE_RO_954: Exact OpenGL/RSX pipeline write-reachability classifier for cyclic
++// depth/stencil and color attachments. Proves an attachment is strictly read-only for a draw ONLY when
++// zero rasterized fragments can modify any bit of the attachment (accounting for face culling, depth test
++// & depth_func reachability, front/back stencil_func & mask & op reachability, and color write masks).
++namespace rpcs3::ios::rt_readonly954
++{
++	inline constexpr std::uint32_t cmp_never = 0x0200u;
++	inline constexpr std::uint32_t cmp_always = 0x0207u;
++	inline constexpr std::uint32_t op_keep = 0x1E00u;
++	inline constexpr std::uint32_t cull_front = 0x0404u;
++	inline constexpr std::uint32_t cull_back = 0x0405u;
++	inline constexpr std::uint32_t cull_front_and_back = 0x0408u;
++
++	struct state
++	{
++		bool is_depth = true;
++		bool depth_test = false;
++		bool depth_write = false;
++		std::uint32_t depth_func = cmp_always;
++		bool stencil_test = false;
++		bool two_sided_stencil = false;
++		std::uint32_t front_stencil_func = cmp_always;
++		std::uint32_t front_stencil_mask = 0u;
++		std::uint32_t front_sfail = op_keep;
++		std::uint32_t front_zfail = op_keep;
++		std::uint32_t front_zpass = op_keep;
++		std::uint32_t back_stencil_func = cmp_always;
++		std::uint32_t back_stencil_mask = 0u;
++		std::uint32_t back_sfail = op_keep;
++		std::uint32_t back_zfail = op_keep;
++		std::uint32_t back_zpass = op_keep;
++		bool cull_enabled = false;
++		std::uint32_t cull_face = cull_back;
++		std::uint32_t color_target_mask = 0u;
++		std::uint32_t color_write_mask = 0u;
++	};
++
++	[[gnu::always_inline]] inline constexpr bool face_can_write_stencil(
++		bool active, std::uint32_t fn, std::uint32_t mask,
++		std::uint32_t sf, std::uint32_t zf, std::uint32_t zp,
++		bool depth_fail_possible, bool depth_pass_possible) noexcept
++	{
++		const bool fail_wr = (fn != cmp_always) & (sf != op_keep);
++		const bool pass_wr = (fn != cmp_never) & ((depth_fail_possible & (zf != op_keep)) | (depth_pass_possible & (zp != op_keep)));
++		return active & (mask != 0u) & (fail_wr | pass_wr);
++	}
++
++	[[gnu::always_inline]] inline constexpr bool is_attachment_read_only(const state& s) noexcept
++	{
++		// Fast common exit: depth-writing draw without cull-all & with active depth/stencil pass
++		const bool cull_on = s.cull_enabled;
++		if (cull_on & (s.cull_face == cull_front_and_back)) [[unlikely]]
++		{
++			return true;
++		}
++		const bool front_active = !(cull_on & (s.cull_face == cull_front));
++		const bool back_active = !(cull_on & (s.cull_face == cull_back));
++		const bool depth_pass = (!s.depth_test) | (s.depth_func != cmp_never);
++		const bool st_on = s.stencil_test;
++		const bool two_sided = s.two_sided_stencil;
++		const bool f_st_pass = (!st_on) | (s.front_stencil_func != cmp_never);
++		const bool b_st_pass = (!st_on) | ((two_sided ? s.back_stencil_func : s.front_stencil_func) != cmp_never);
++		const bool any_st_pass = (front_active & f_st_pass) | (back_active & b_st_pass);
++
++		if (s.is_depth) [[likely]]
++		{
++			if (s.depth_test & s.depth_write & depth_pass & any_st_pass)
++			{
++				return false;
++			}
++			if (!st_on)
++			{
++				return true;
++			}
++			const bool depth_fail = s.depth_test & (s.depth_func != cmp_always);
++			if (!two_sided)
++			{
++				return !face_can_write_stencil(front_active | back_active,
++					s.front_stencil_func, s.front_stencil_mask, s.front_sfail, s.front_zfail, s.front_zpass,
++					depth_fail, depth_pass);
++			}
++			const bool fw = face_can_write_stencil(front_active,
++				s.front_stencil_func, s.front_stencil_mask, s.front_sfail, s.front_zfail, s.front_zpass,
++				depth_fail, depth_pass);
++			const bool bw = face_can_write_stencil(back_active,
++				s.back_stencil_func, s.back_stencil_mask, s.back_sfail, s.back_zfail, s.back_zpass,
++				depth_fail, depth_pass);
++			return !(fw | bw);
++		}
++		return (!depth_pass) | (!any_st_pass) | ((s.color_target_mask & s.color_write_mask) == 0u);
++	}
++} // namespace rpcs3::ios::rt_readonly954
+diff --git a/rpcs3/ios/IOSSpuNoopSpin.h b/rpcs3/ios/IOSSpuNoopSpin.h
+index e557741..f3aede8 100644
+--- a/rpcs3/ios/IOSSpuNoopSpin.h
++++ b/rpcs3/ios/IOSSpuNoopSpin.h
+@@ -62,7 +62,7 @@ inline constexpr std::uint32_t streak_threshold = 64;      // about 280 us of po
+ inline constexpr std::uint32_t rearm_rounds = 8;           // rounds between two waits, at least polled_lines
+ inline constexpr std::size_t polled_lines = 8;             // lines one polling loop can watch
+ inline constexpr std::uint64_t spin_gap_ns = 50'000;       // a longer gap means real work ran in between
+-inline constexpr std::uint64_t first_wait_ns = 20'000;
++inline constexpr std::uint64_t first_wait_ns = 80000;
+ inline constexpr std::uint64_t max_wait_ns = 160'000;
+ 
+ static_assert(polled_lines <= 8, "REWINDBOX_SPU_POLL_IDLE_939: one bit per polled line");
+diff --git a/rpcs3/ios/IOSSpuPollIdle939.h b/rpcs3/ios/IOSSpuPollIdle939.h
+index e93b563..054236b 100644
+--- a/rpcs3/ios/IOSSpuPollIdle939.h
++++ b/rpcs3/ios/IOSSpuPollIdle939.h
+@@ -64,7 +64,7 @@ inline constexpr std::uint32_t idle_waits = 4;            // waits in a row with
+ static_assert(idle_waits != 0 && (idle_waits & (idle_waits - 1)) == 0, "idle_waits must be a power of two");
+ inline constexpr std::uint32_t idle_step_shift = static_cast<std::uint32_t>(std::countr_zero(idle_waits));
+ inline constexpr std::uint32_t max_waits = idle_waits * 8;
+-inline constexpr std::uint32_t max_shift = 3;             // 160 us, 320, 640, 1280
++inline constexpr std::uint32_t max_shift = 4;             // 160 us, 320, 640, 1280, 2560
+ inline constexpr std::uint32_t first_hold = 256;          // waits under the rule of before after a late find
+ inline constexpr std::uint32_t max_hold = 1u << 20;
+ inline constexpr std::uint64_t late_find_window_ns = 250'000;
+diff --git a/rpcs3/ios/IOSZcullEdgeFlush954.h b/rpcs3/ios/IOSZcullEdgeFlush954.h
+new file mode 100644
+index 0000000..4f1dd29
+--- /dev/null
++++ b/rpcs3/ios/IOSZcullEdgeFlush954.h
+@@ -0,0 +1,46 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#pragma once
++
++#include <cstdint>
++
++// REWINDBOX_ZCULL_EDGE_FLUSH_954: 100% Sony EDGE-safe boundary early-submission for critical ZCULL reports.
++namespace rpcs3::ios::zcull_edge_flush954
++{
++	inline constexpr std::uint32_t max_submits_per_frame = 3u;
++	inline constexpr std::uint32_t min_cb_draws = 1u;
++	inline constexpr std::uint32_t max_deferred_draws = 16u;
++
++	struct frame_state
++	{
++		std::uint64_t frame_id = ~std::uint64_t{0};
++		std::uint32_t submits = 0;
++
++		void sync_frame(std::uint64_t flip_index) noexcept
++		{
++			if (frame_id != flip_index)
++			{
++				frame_id = flip_index;
++				submits = 0;
++			}
++		}
++	};
++
++	constexpr bool arm_on_report(frame_state& st, std::uint32_t cb_draws) noexcept
++	{
++		return st.submits < max_submits_per_frame && cb_draws >= min_cb_draws;
++	}
++
++	constexpr bool take_boundary(frame_state& st, bool pass_open, std::uint32_t draws_since_report) noexcept
++	{
++		if (st.submits >= max_submits_per_frame)
++		{
++			return false;
++		}
++		static_cast<void>(draws_since_report); if (!pass_open)
++		{
++			++st.submits;
++			return true;
++		}
++		return false;
++	}
++} // namespace rpcs3::ios::zcull_edge_flush954
+diff --git a/rpcs3/ios/IOSZcullPolicy953.h b/rpcs3/ios/IOSZcullPolicy953.h
+index b19b3fe..ca76721 100644
+--- a/rpcs3/ios/IOSZcullPolicy953.h
++++ b/rpcs3/ios/IOSZcullPolicy953.h
+@@ -3,22 +3,13 @@
+ 
+ #include <cstdint>
+ 
+-// REWINDBOX_ZCULL_CRITICAL_AGE_953 & REWINDBOX_ZCULL_BATCH_HINT_953:
++// REWINDBOX_ZCULL_CRITICAL_AGE_953 & REWINDBOX_ZCULL_BATCH_HINT_953 (re-tuned Core 954 from Build 877 W25):
+ // Strictly EDGE-safe ZCULL pacing policy (zero modification to lpar_reports guest address or
+ // 4 KiB alignment, preserving Sony EDGE Geometry on GTA V BLES01807 and all EDGE titles).
+-//
+-// Build 876 iPhone 16 Pro Max GTA V logs (Window 20):
+-//   ZCULLSYNC613 results=339:2414.894ms:18.805ms hint_flushes=341
+-//   ZCULLHINT659 hint_flushes=114:0:227:0:0 (sync=114, critical_age=227)
+-//   OPT587 query_encode_waits=124:170.927ms:2.684ms
+-// Upstream max_zcull_delay_us = 300 us triggers 227 premature critical_age command-buffer flushes
+-// per 5 s window, chopping TBDR command buffers and stalling MoltenVK async query encoding.
+-// Extending the iOS critical_age threshold to 1200 us (still <4% of a 33 ms frame) batches
+-// in-flight queries into fewer submissions without delaying guest visibility.
+ namespace rpcs3::ios::zcull_policy_953
+ {
+-	inline constexpr std::uint64_t critical_age_delay_us = 1200ull;
+-	inline constexpr std::uint64_t poll_tick_us = 200ull;
++	inline constexpr std::uint64_t critical_age_delay_us = 200ull;
++	inline constexpr std::uint64_t poll_tick_us = 100ull;
+ 
+ 	constexpr bool should_critical_age_hint(std::uint64_t elapsed_us) noexcept
+ 	{
+diff --git a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
+index 6a7db7e..5bd1b11 100644
+--- a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
++++ b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
+@@ -35,6 +35,10 @@
+ #include "IOSMoltenVKEncodeQoS943.h" // REWINDBOX_MVK_ENCODE_QOS_943
+ #include "IOSPpuWaitFloor943.h" // REWINDBOX_PPU_WAIT_FLOOR_943
+ #include "IOSWaitingSuspend944.h" // REWINDBOX_WAITING_SUSPEND_944
++#include "IOSZcullPolicy953.h" // REWINDBOX_CORE954
++#include "IOSZcullEdgeFlush954.h" // REWINDBOX_CORE954
++#include "IOSAudioPacing954.h" // REWINDBOX_CORE954
++#include "IOSSpuPollIdle939.h" // REWINDBOX_CORE954
+ #include "Utilities/File.h"
+ #include "util/asm.hpp" // NEOSTATION_BUILD487_DIAGNOSTICS_V1 (L2): utils::arm_timer_scale
+ #include "util/logs.hpp"
+@@ -627,6 +631,15 @@ void resolve_experimental_policy() noexcept
+ 	ios_experimental_log.notice("Resolved title policy 921: stale_texture_sweep=%d bytes_per_pass=%u sections_per_pass=%u idle_frames=%u",
+ 		resolved.stale_texture_sweep, static_cast<u32>(rpcs3::ios::stale_texture_sweep::bytes_per_pass),
+ 		static_cast<u32>(rpcs3::ios::stale_texture_sweep::sections_per_pass), static_cast<u32>(rpcs3::ios::texture_residency::min_idle_frames));
++	// REWINDBOX_CORE954: log Core 954 EDGE-safe ZCULL, TBDR, texture memo, SPU idle, and audio guard parameters.
++	ios_experimental_log.notice("Resolved title policy 954: zcull_crit_age_us=%u zcull_poll_us=%u zcull_edge_max=%u memo_ways=%u spu_idle_waits=%u spu_max_shift=%u audio_low_ring_blocks=%u",
++		static_cast<u32>(rpcs3::ios::zcull_policy_953::critical_age_delay_us),
++		static_cast<u32>(rpcs3::ios::zcull_policy_953::poll_tick_us),
++		static_cast<u32>(rpcs3::ios::zcull_edge_flush954::max_submits_per_frame),
++		static_cast<u32>(rpcs3::ios::texture_lookup_memo::ways),
++		static_cast<u32>(rpcs3::ios::spu_poll_idle::idle_waits),
++		static_cast<u32>(rpcs3::ios::spu_poll_idle::max_shift),
++		static_cast<u32>(rpcs3::ios::audio_pacing_954::low_ring_guard_blocks));
+ }
+ 
+ void apply_spu_spin_timing_policy() noexcept
