@@ -200,6 +200,14 @@ from adapt_gpu_bindings_pools_p17 import BASELINE as P17_GPU_BINDINGS_POOLS  # n
 from adapt_gpu_memory_shaders_p17 import BASELINE as P17_GPU_MEMORY_SHADERS  # noqa: E402
 from adapt_tracking_partition_p17 import BASELINE as P17_TRACKING_PARTITION  # noqa: E402
 from adapt_audio_dsp_hle_fs_p17 import BASELINE as P17_AUDIO_DSP_HLE_FS  # noqa: E402
+from adapt_cold_pipeline_and_spirv_vi_p18 import BASELINE as P18_COLD_PIPELINE_SPIRV_VI  # noqa: E402
+from adapt_descriptors_cross_cb_and_pools_p18 import BASELINE as P18_DESCRIPTORS_CROSS_CB_POOLS  # noqa: E402
+from adapt_image_suballoc_and_dedicated_p18 import BASELINE as P18_IMAGE_SUBALLOC_DEDICATED  # noqa: E402
+from adapt_slice_flush_and_staging_p18 import BASELINE as P18_SLICE_FLUSH_STAGING  # noqa: E402
+from adapt_gal_slice_and_bound_interfaces_p18 import BASELINE as P18_GAL_SLICE_BOUND  # noqa: E402
+from adapt_gpu_flush_hash_and_bindless_p18 import BASELINE as P18_GPU_FLUSH_HASH_BINDLESS  # noqa: E402
+from adapt_memory_owner_and_tracking_p18 import BASELINE as P18_MEMORY_OWNER_TRACKING  # noqa: E402
+from adapt_jit_codewriter_audio_hle_p18 import BASELINE as P18_JIT_CODEWRITER_AUDIO_HLE  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -547,7 +555,14 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # & VB direct bind, VkFence pool/bitmask scans & event-driven BufferedQuery wait, GPU slot-page epochs &
            # sparse alias scan, DMA strict sync / volatile Buffer.HasFlushed / zero-alloc SequenceEqualMapped, per-handle
            # tracking volatile epochs & lock-free partition snapshot, and zero-alloc Audio DSP / chunked HLE Fs I/O.
-           set(P17_PAGED_BUFFER_MIRRORS) | set(P17_DESCRIPTORS_AND_ARRAYS) | set(P17_RENDERPASS_KEY_AND_VB) | set(P17_FENCES_BARRIERS_QUERIES) | set(P17_GPU_BINDINGS_POOLS) | set(P17_GPU_MEMORY_SHADERS) | set(P17_TRACKING_PARTITION) | set(P17_AUDIO_DSP_HLE_FS))
+           set(P17_PAGED_BUFFER_MIRRORS) | set(P17_DESCRIPTORS_AND_ARRAYS) | set(P17_RENDERPASS_KEY_AND_VB) | set(P17_FENCES_BARRIERS_QUERIES) | set(P17_GPU_BINDINGS_POOLS) | set(P17_GPU_MEMORY_SHADERS) | set(P17_TRACKING_PARTITION) | set(P17_AUDIO_DSP_HLE_FS) |
+           # Phase 18 (300/300 AutoResearch cold-pipeline smoothness + RAM/UMA/LOH + stutters/TBDR): detached hasShaderWrites
+           # warmup, strict fullscreen offscreen regeneration, empty-main-cache lock bypass, SPIR-V vertex-input location mask,
+           # bounded VkShaderModule cache, lazy HelperShader, cross-CB 2048 B descriptor reuse & per-type shared pools,
+           # compressed/small VkImage segregated suballocation, batched GetDataSliceRange & ISliceRangeReadableTexture,
+           # 256 KiB TBDR VB mirroring, 128-bit texture hash & IsBound eviction guard, hybrid SOH+NativeMemory MemoryOwner &
+           # CodeWriter + Assembler routing, PcmHelper SIMD, and zero-alloc HLE IPC.
+           set(P18_COLD_PIPELINE_SPIRV_VI) | set(P18_DESCRIPTORS_CROSS_CB_POOLS) | set(P18_IMAGE_SUBALLOC_DEDICATED) | set(P18_SLICE_FLUSH_STAGING) | set(P18_GAL_SLICE_BOUND) | set(P18_GPU_FLUSH_HASH_BINDLESS) | set(P18_MEMORY_OWNER_TRACKING) | set(P18_JIT_CODEWRITER_AUDIO_HLE))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -932,7 +947,7 @@ if not args.helpers_only:
     # IPA 856 (phase 4): BufferModifiedRangeList.cs (adapt_guest_flush_wait_attribution) (157). IPA 861: PipelineLayoutCache.cs
     # (adapt_descriptor_set_trim) (158). ThreadedHelpers.cs (adapt_render_wake_batching) (159). Campaign 12: Pool.cs
     # (adapt_pool_pages) (160).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 220 and
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 227 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1230,7 +1245,16 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_gpu_bindings_pools_p17.py',
                                                      'build-utils/melonx/adapt_gpu_memory_shaders_p17.py',
                                                      'build-utils/melonx/adapt_tracking_partition_p17.py',
-                                                     'build-utils/melonx/adapt_audio_dsp_hle_fs_p17.py'} and
+                                                     'build-utils/melonx/adapt_audio_dsp_hle_fs_p17.py',
+                                                     # Phase 18 (300/300 AutoResearch cold-pipeline + RAM/UMA/LOH + stutters/TBDR): 8 atomic adapters
+                                                     'build-utils/melonx/adapt_cold_pipeline_and_spirv_vi_p18.py',
+                                                     'build-utils/melonx/adapt_descriptors_cross_cb_and_pools_p18.py',
+                                                     'build-utils/melonx/adapt_image_suballoc_and_dedicated_p18.py',
+                                                     'build-utils/melonx/adapt_slice_flush_and_staging_p18.py',
+                                                     'build-utils/melonx/adapt_gal_slice_and_bound_interfaces_p18.py',
+                                                     'build-utils/melonx/adapt_gpu_flush_hash_and_bindless_p18.py',
+                                                     'build-utils/melonx/adapt_memory_owner_and_tracking_p18.py',
+                                                     'build-utils/melonx/adapt_jit_codewriter_audio_hle_p18.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1295,6 +1319,14 @@ if not args.helpers_only:
         'src/Ryujinx.Graphics.Vulkan/VertexBufferState.cs',
         'src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IFile.cs',
         'src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IStorage.cs',
+        # Phase 18 (300/300 AutoResearch cold-pipeline + RAM/UMA/LOH + stutters/TBDR): 7 upstream members joining.
+        'src/Ryujinx.Audio/Renderer/Dsp/PcmHelper.cs',
+        'src/Ryujinx.Cpu/LightningJit/Arm32/Target/Arm64/Compiler.cs',
+        'src/Ryujinx.Graphics.GAL/IImageArray.cs',
+        'src/Ryujinx.Graphics.Vulkan/FormatCapabilities.cs',
+        'src/Ryujinx.Graphics.Vulkan/FormatTable.cs',
+        'src/Ryujinx.Memory/Range/RangeList.cs',
+        'src/Ryujinx.Memory/Range/RangeListBase.cs',
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1376,7 +1408,8 @@ if not args.helpers_only:
     # Phase 15: 12 atomic CPU/JIT + multi-axes adapters join them (355); 18 upstream files join the prepared members (280).
     # Phase 16: 8 atomic crash-fix + FPS/RAM/CPU/thermal adapters join them (363); 7 upstream files join the prepared members (287).
     # Phase 17: 8 atomic 30 FPS smoothness + LOH/churn adapters join them (371); 8 upstream files join the prepared members (295).
-    check(len(frozen['preparationInputs']) == 371 and len(frozen['preparedMembers']) == 295, 'Wrong final composition')
+    # Phase 18: 8 atomic cold-pipeline + RAM/UMA/LOH + stutters/TBDR adapters join them (379); 7 upstream files join the prepared members (302).
+    check(len(frozen['preparationInputs']) == 379 and len(frozen['preparedMembers']) == 302, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
@@ -1570,6 +1603,10 @@ if not args.helpers_only:
         'src/Ryujinx.Audio/Renderer/Server/Mix/MixContext.cs',
         'src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IFile.cs',
         'src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IStorage.cs',
+    }
+    # Phase 18 (AutoResearch): Audio DSP PcmHelper SIMD file is outside the GPU/Vulkan/Cpu/Memory closure.
+    OUTSIDE_GPU |= {
+        'src/Ryujinx.Audio/Renderer/Dsp/PcmHelper.cs',
     }
     check(CHANGES - OUTSIDE_GPU <= set(gate['fragmented-reads']['requiredPostimages']) and
           # Library.cs and the two HLE files (Core 647) are outside the GPU/Vulkan closure; their own gates bind them.

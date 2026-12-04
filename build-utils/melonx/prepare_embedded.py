@@ -334,6 +334,14 @@ from adapt_gpu_bindings_pools_p17 import apply as adapt_gpu_bindings_pools_p17
 from adapt_gpu_memory_shaders_p17 import apply as adapt_gpu_memory_shaders_p17
 from adapt_tracking_partition_p17 import apply as adapt_tracking_partition_p17
 from adapt_audio_dsp_hle_fs_p17 import apply as adapt_audio_dsp_hle_fs_p17
+from adapt_cold_pipeline_and_spirv_vi_p18 import apply as adapt_cold_pipeline_and_spirv_vi_p18
+from adapt_descriptors_cross_cb_and_pools_p18 import apply as adapt_descriptors_cross_cb_and_pools_p18
+from adapt_image_suballoc_and_dedicated_p18 import apply as adapt_image_suballoc_and_dedicated_p18
+from adapt_slice_flush_and_staging_p18 import apply as adapt_slice_flush_and_staging_p18
+from adapt_gal_slice_and_bound_interfaces_p18 import apply as adapt_gal_slice_and_bound_interfaces_p18
+from adapt_gpu_flush_hash_and_bindless_p18 import apply as adapt_gpu_flush_hash_and_bindless_p18
+from adapt_memory_owner_and_tracking_p18 import apply as adapt_memory_owner_and_tracking_p18
+from adapt_jit_codewriter_audio_hle_p18 import apply as adapt_jit_codewriter_audio_hle_p18
 
 
 def replace_once(path, old, new):
@@ -969,6 +977,14 @@ def main():
     adapted += adapt_gpu_memory_shaders_p17(source)
     adapted += adapt_tracking_partition_p17(source)
     adapted += adapt_audio_dsp_hle_fs_p17(source)
+    adapted += adapt_cold_pipeline_and_spirv_vi_p18(source)
+    adapted += adapt_descriptors_cross_cb_and_pools_p18(source)
+    adapted += adapt_image_suballoc_and_dedicated_p18(source)
+    adapted += adapt_slice_flush_and_staging_p18(source)
+    adapted += adapt_gal_slice_and_bound_interfaces_p18(source)
+    adapted += adapt_gpu_flush_hash_and_bindless_p18(source)
+    adapted += adapt_memory_owner_and_tracking_p18(source)
+    adapted += adapt_jit_codewriter_audio_hle_p18(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1152,7 +1168,11 @@ def main():
                  'adapt_descriptors_and_pools_p16.py', 'adapt_renderpass_continuity_p16.py',
                  'adapt_paged_buffer_mirrors_p17.py', 'adapt_descriptors_and_arrays_p17.py', 'adapt_renderpass_key_and_vb_p17.py',
                  'adapt_fences_barriers_queries_p17.py', 'adapt_gpu_bindings_pools_p17.py', 'adapt_gpu_memory_shaders_p17.py',
-                 'adapt_tracking_partition_p17.py', 'adapt_audio_dsp_hle_fs_p17.py']:
+                 'adapt_tracking_partition_p17.py', 'adapt_audio_dsp_hle_fs_p17.py',
+                 'adapt_cold_pipeline_and_spirv_vi_p18.py', 'adapt_descriptors_cross_cb_and_pools_p18.py',
+                 'adapt_image_suballoc_and_dedicated_p18.py', 'adapt_slice_flush_and_staging_p18.py',
+                 'adapt_gal_slice_and_bound_interfaces_p18.py', 'adapt_gpu_flush_hash_and_bindless_p18.py',
+                 'adapt_memory_owner_and_tracking_p18.py', 'adapt_jit_codewriter_audio_hle_p18.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'
