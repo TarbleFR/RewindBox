@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "a8118510eb10a3b062987e4bdccae37176b891ad",
-  "run": 47239376744,
-  "job": 144726617511,
+  "source": "873243a83e4806716daca3e23013837b4a06481d",
+  "run": 47344039833,
+  "job": 145078960213,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 15790794147,
-  "name": "MeloNX-engine-a8118510eb10a3b062987e4bdccae37176b891ad",
-  "bytes": 102568886,
-  "sha256": "f6614f2530e0130579ee16c8112e9581634d896dfd3e8d23e51ff8bc8a6c4c26",
-  "expiresAt": "2027-03-04T00:54:14Z",
+  "artifact": 15848107527,
+  "name": "MeloNX-engine-873243a83e4806716daca3e23013837b4a06481d",
+  "bytes": 102614542,
+  "sha256": "1a3dcc9ce8fdf66c9ebfa4d485e7970385109d8c78cb92a2bc6cc6a86e6edff4",
+  "expiresAt": "2027-03-04T13:28:02Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "1c9b5dc8b6f8f7a58a11c2207cfaff2a088bed3bab452342876d12ed81bb59d4",
-      "bytes": 40034000
+      "sha256": "f5f20d4ac19daec12ee39570e42fd0741310130c33e8c03593cbfaa0d4ad680b",
+      "bytes": 40017280
     },
     "iossimulator-arm64": {
-      "sha256": "4eaaf2ada6b1f4d1610883702ab4dac51342a0ec77ec02c01a983ed1a599b2d6",
-      "bytes": 40363368
+      "sha256": "6560bd1cf16a40d9a1f8dac2848cb9770aef3ce700f82910a42b26a940c4f5ef",
+      "bytes": 40346536
     }
   },
   "identities": {
-    "ios-arm64": "2a5cb8e74292572b722defb15949b39b2b3d4778248c699c11e4ff13afe1bb56",
-    "iossimulator-arm64": "dbc0c169b48323c528d264709a3be9089f5846321d416014280443be64821b3a"
+    "ios-arm64": "ce5fd206c3b2b62a94de77a7228ca02f43114741e0f87157e7644b32bd6c5d81",
+    "iossimulator-arm64": "316d4777913ab3528070477fbbf3fad4802bf74348008befa9d06d596bbefc27"
   },
-  "contractSha256": "56d16a234f3baac4c2ecb61a768c47f092882d9fee14174b3df1b6261cbda522",
-  "resultSha256": "8511c915c6362bb73f9970ae8df7cbaccb8f81977e9fba420c1505ddd5d21bbe",
-  "packagedFingerprint": "830c5dd3571a5db211c1fc61002f8e9e503d498edbc95d2d0dd6002c9d1d4d10",
+  "contractSha256": "7d104f44792266a6c9bbc57e30421fcb072e3538ee5eac7037235c2fd6f86a68",
+  "resultSha256": "cc49b9eb489464f1cb2ab87afa017305fd3f91d65090cad18e489b819f0491dd",
+  "packagedFingerprint": "fd91b2dc6c2ca79838a1498876393ab0c1f25710ef9d0f13d8e1bebf5455d74f",
   "replaces": {
-    "source": "50c8da7f9df65e1e709c40132bd1751531523b07",
-    "run": 47133900115,
-    "artifact": 15738412974,
-    "packagedFingerprint": "9ee7c371076a54e7805e0c496093b83cabad748819559cfa6617304192d39726",
-    "reason": "MeloNX phase 18 on top of the phase 17 Core (50c8da7f9): 300/300 AutoResearch proxy loop (12-feature causal ablation) + 8 disjoint atomic adapters covering 65 files (cold pipeline cache & SPIR-V VI location mask, cross-CB 2048B descriptor reuse & per-type shared pools, compressed/small VkImage suballocation, batched GetDataSliceRange & NativeAOT-safe ISliceRangeReadableTexture, 256KiB TBDR VB mirroring, 128-bit texture hash & IsBound eviction guard, hybrid SOH+NativeMemory MemoryOwner & CodeWriter + Assembler routing, PcmHelper SIMD & zero-alloc HLE IPC) + double fresh-context adversarial reviews (9 blocking, 12 major, 10 minor fixed) + 12/12 adversarial unit tests (0 VK validation errors); authenticated build-smoke with two ARM64 simulator sessions only, not measured on iPhone."
+    "source": "a8118510eb10a3b062987e4bdccae37176b891ad",
+    "run": 47239376744,
+    "artifact": 15790794147,
+    "packagedFingerprint": "830c5dd3571a5db211c1fc61002f8e9e503d498edbc95d2d0dd6002c9d1d4d10",
+    "reason": "MeloNX phase 19 on top of the phase 18 Core (a8118510e): 50/50 direct A18 Pro evidence-gated AutoResearch (tools/autoresearch_a18pro.py compare, host mode PROXY_CANDIDAT) + Phases 13-18 counter-expertise R1-R9 fixes + 7 disjoint atomic adapters covering 56 files (pure P17 descriptors & shared templates, pooled SyncManager with ActiveWaiters Cleanup guard, deadlock-free CounterQueue.FlushTo open-CB flush, warm pipeline cache preservation without EDS2/DynamicLineWidth/VI-mask & async cached-only SPIR-V compile with 32 ShaderModule cap, 512 KiB small-image slabs, lazy 8 MiB texture staging & 128 KiB VB mirror, ETC2/BC7 Vector128 SIMD transcoder, pure managed ArrayPooling MemoryOwner, Phase 15 SOH CodeWriter, non-blocking Switch.OnHostPressure, and generalized non-title-locked policies) + double fresh-context adversarial reviews (9 blocking, 8 major fixed) + targeted unit tests PASS; authenticated build-smoke with two ARM64 simulator sessions only, not measured on iPhone."
   }
 }
