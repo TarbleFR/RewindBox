@@ -1,6 +1,6 @@
 # Banc d’essai Switch 2 — protocole v1
 
-> **4 décembre 2026 — règle active.** Ce protocole physique alimente \`python tools/autoresearch_a18pro.py compare <manifest-local.json>\` en mode \`device\`. Chaque expérience de performance doit avoir sa propre comparaison documentée ; hors appareil, seules les mesures directes du code et les traces réelles peuvent fournir \`PROXY_CANDIDAT\`. Aucun score synthétique ni gain de qualité réduit. Voir [AGENTS.md §6](../AGENTS.md#6-autoresearch--évaluation-physique-tous-les-moteurs). Les « scores » historiques ci-dessous désignent la fenêtre native de mesure, pas un score composite.
+> **4 décembre 2026 — règle active.** Ce protocole physique alimente `python tools/autoresearch_a18pro.py compare <manifest-local.json>` en mode `device`. Chaque expérience de performance doit avoir sa propre comparaison documentée ; hors appareil, seules les mesures directes du code et les traces réelles peuvent fournir `PROXY_CANDIDAT`. Aucun score synthétique ni gain de qualité réduit. Voir [AGENTS.md §6](../AGENTS.md#6-autoresearch--évaluation-physique-tous-les-moteurs). Les « scores » historiques ci-dessous désignent la fenêtre native de mesure, pas un score composite.
 
 Le lot 0171 établit une référence reproductible avant toute nouvelle réduction
 de cache, de préchargement ou de qualité. La première IPA qui le contient est une
