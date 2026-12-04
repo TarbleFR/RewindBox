@@ -91,7 +91,10 @@ ORDER = ('adapt_pipeline_warmup_parity', 'adapt_device_short_trim', 'adapt_molte
          'adapt_jit_abi_and_codegen_p16', 'adapt_translator_cache_compact', 'adapt_tracking_volatile_fastpath', 'adapt_hle_audio_zero_alloc',
          'adapt_bindless_paged_pressure', 'adapt_paged_bindless_arrays_vk', 'adapt_descriptors_and_pools_p16', 'adapt_renderpass_continuity_p16',
          'adapt_paged_buffer_mirrors_p17', 'adapt_descriptors_and_arrays_p17', 'adapt_renderpass_key_and_vb_p17', 'adapt_fences_barriers_queries_p17',
-         'adapt_gpu_bindings_pools_p17', 'adapt_gpu_memory_shaders_p17', 'adapt_tracking_partition_p17', 'adapt_audio_dsp_hle_fs_p17')
+         'adapt_gpu_bindings_pools_p17', 'adapt_gpu_memory_shaders_p17', 'adapt_tracking_partition_p17', 'adapt_audio_dsp_hle_fs_p17',
+         'adapt_cold_pipeline_and_spirv_vi_p18', 'adapt_descriptors_cross_cb_and_pools_p18', 'adapt_image_suballoc_and_dedicated_p18',
+         'adapt_slice_flush_and_staging_p18', 'adapt_gal_slice_and_bound_interfaces_p18', 'adapt_gpu_flush_hash_and_bindless_p18',
+         'adapt_memory_owner_and_tracking_p18', 'adapt_jit_codewriter_audio_hle_p18')
 
 
 def sha(path: Path) -> str:

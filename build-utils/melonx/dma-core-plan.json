@@ -243,7 +243,15 @@
   "build-utils/melonx/adapt_gpu_bindings_pools_p17.py",
   "build-utils/melonx/adapt_gpu_memory_shaders_p17.py",
   "build-utils/melonx/adapt_tracking_partition_p17.py",
-  "build-utils/melonx/adapt_audio_dsp_hle_fs_p17.py"
+  "build-utils/melonx/adapt_audio_dsp_hle_fs_p17.py",
+  "build-utils/melonx/adapt_cold_pipeline_and_spirv_vi_p18.py",
+  "build-utils/melonx/adapt_descriptors_cross_cb_and_pools_p18.py",
+  "build-utils/melonx/adapt_image_suballoc_and_dedicated_p18.py",
+  "build-utils/melonx/adapt_slice_flush_and_staging_p18.py",
+  "build-utils/melonx/adapt_gal_slice_and_bound_interfaces_p18.py",
+  "build-utils/melonx/adapt_gpu_flush_hash_and_bindless_p18.py",
+  "build-utils/melonx/adapt_memory_owner_and_tracking_p18.py",
+  "build-utils/melonx/adapt_jit_codewriter_audio_hle_p18.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -436,7 +444,14 @@
   "src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartitionAllocator.cs",
   "src/Ryujinx.Graphics.Gpu/Memory/VirtualRangeCache.cs",
   "src/Ryujinx.Graphics.Vulkan/BufferMirrorRangeList.cs",
-  "src/Ryujinx.Graphics.Vulkan/VertexBufferState.cs"
+  "src/Ryujinx.Graphics.Vulkan/VertexBufferState.cs",
+  "src/Ryujinx.Audio/Renderer/Dsp/PcmHelper.cs",
+  "src/Ryujinx.Cpu/LightningJit/Arm32/Target/Arm64/Compiler.cs",
+  "src/Ryujinx.Graphics.GAL/IImageArray.cs",
+  "src/Ryujinx.Graphics.Vulkan/FormatCapabilities.cs",
+  "src/Ryujinx.Graphics.Vulkan/FormatTable.cs",
+  "src/Ryujinx.Memory/Range/RangeList.cs",
+  "src/Ryujinx.Memory/Range/RangeListBase.cs"
  ],
  "productionAdditions": [
   "src/Ryujinx.HLE/EmbeddedOnline.cs",
@@ -956,7 +971,13 @@
     "src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartitionAllocator.cs",
     "src/Ryujinx.Graphics.Gpu/Memory/VirtualRangeCache.cs",
     "src/Ryujinx.Graphics.Vulkan/BufferMirrorRangeList.cs",
-    "src/Ryujinx.Graphics.Vulkan/VertexBufferState.cs"
+    "src/Ryujinx.Graphics.Vulkan/VertexBufferState.cs",
+    "src/Ryujinx.Cpu/LightningJit/Arm32/Target/Arm64/Compiler.cs",
+    "src/Ryujinx.Graphics.GAL/IImageArray.cs",
+    "src/Ryujinx.Graphics.Vulkan/FormatCapabilities.cs",
+    "src/Ryujinx.Graphics.Vulkan/FormatTable.cs",
+    "src/Ryujinx.Memory/Range/RangeList.cs",
+    "src/Ryujinx.Memory/Range/RangeListBase.cs"
    ],
    "compiledBindings": [
     {
@@ -2398,6 +2419,60 @@
       "src/Ryujinx.Graphics.Vulkan/VertexBufferState.cs"
      ],
      "productionPath": "src/Ryujinx.Graphics.Vulkan/VertexBufferState.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/LightningJit/Arm32/Target/Arm64/Compiler.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/LightningJit/Arm32/Target/Arm64/Compiler.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.GAL/IImageArray.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.GAL/IImageArray.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Vulkan/FormatCapabilities.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/FormatCapabilities.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Vulkan/FormatTable.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/FormatTable.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Memory/Range/RangeList.cs"
+     ],
+     "productionPath": "src/Ryujinx.Memory/Range/RangeList.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Memory/Range/RangeListBase.cs"
+     ],
+     "productionPath": "src/Ryujinx.Memory/Range/RangeListBase.cs"
     }
    ]
   },
@@ -6328,7 +6403,8 @@
     "src/Ryujinx.Audio/Renderer/Dsp/Command/MultiTapBiquadFilterCommand.cs",
     "src/Ryujinx.Audio/Renderer/Server/Mix/MixContext.cs",
     "src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IFile.cs",
-    "src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IStorage.cs"
+    "src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IStorage.cs",
+    "src/Ryujinx.Audio/Renderer/Dsp/PcmHelper.cs"
    ]
   },
   {
