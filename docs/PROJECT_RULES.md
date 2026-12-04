@@ -1,5 +1,7 @@
 # RewindBox — component rules
 
+> **Toutes les campagnes de performance :** appliquer la section 6 d’[AGENTS.md](../AGENTS.md#6-autoresearch--évaluation-physique-tous-les-moteurs). Les mesures directes et leurs garde-fous sont obligatoires à chaque expérience ; les anciens scores et projections présents dans les rapports sont historiques, non prescriptifs.
+
 Read only the section relevant to the current task, together with the latest
 source and receipts linked from the [current dashboard](AI_TASK_BOARD.md). For navigation see [README](README.md). These are retained
 engineering constraints, not new build/publication permissions. The complete
@@ -42,6 +44,8 @@ pre-cleanup record is preserved in [history](history/README.md).
   from `pubspec.yaml`; app and extension versions must agree.
 
 ## S2Arm
+
+- Priorité : contre-expertise de régression des lots 0790–0825 avant toute nouvelle optimisation de performance. Isoler les changements de MetalFX/cadence (0798–0807), échelle (0811–0812), attentes CPU (0813–0815), purge UMA (0814), profondeur (0816), PSO/uploads (0818–0819), cache shaders (0821) et synchronisation (0823). Ce sont des suspects, pas des régressions prouvées. Comparer à configuration et qualité identiques ; conserver les correctifs de justesse et rendre les candidats incertains réversibles, sans rollback global aveugle.
 
 Use 1× as the reference for internal rendering. S2Arm may apply the same scale
 to width and height, from 0.75× to 1× inclusive, when an on-device comparison

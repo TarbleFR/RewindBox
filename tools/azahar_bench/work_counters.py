@@ -1,27 +1,10 @@
 #!/usr/bin/env python3
-"""Work model of the Azahar harness (RewindBox): reads work.json files written by rbharness.
-
-  workmodel.py summary RUN_DIR             -> one line of derived metrics
-  workmodel.py compare BASE_DIR CAND_DIR   -> fidelity (frame/audio hashes) and metric deltas
-
-The metrics are counts of work, not times. The projection to an A18 Pro is a model with fixed,
-documented constants (PROJECTION below); it orders candidates, it does not measure them.
-"""
+"""Host work counters and frame/audio correctness only. Synthetic workloads are not an A18 Pro reference. No projected timings or optimization score."""
 import json
 import sys
 from pathlib import Path
 
 MB = 1e6
-
-# Fixed before any experiment (30 November 2026). A18 Pro: LPDDR5X-7500 on a 64-bit bus is
-# 60 GB/s peak; a GPU stream of tile loads/stores is taken at 75 % of it. ALU: 6 GPU cores x
-# 128 FP32 lanes x ~1.4 GHz; one SPIR-V instruction of a PICA fragment shader is counted as one
-# lane-operation (MSL compiles to fewer or more: an ordering constant, not a cycle count).
-PROJECTION = {
-    "bytes_per_ms": 45e9 / 1e3,
-    "spirv_instr_per_ms": 6 * 128 * 1.4e9 / 1e3,
-    "ms_per_pass": 0.015,  # encoder setup and tile flush per render pass (assumed)
-}
 
 
 def load(run):
@@ -46,9 +29,9 @@ def derived(w):
         "barriers": w["barriers"],
         "submits": w["submits"],
         "draws": w["draws"],
-        "raster_ms": w["raster_samples"] / MB,
-        "shaded_ms": w["shaded"] / MB,
-        "shaded_ideal_ms": w["shaded_ideal"] / MB,
+        "raster_samples_m": w["raster_samples"] / MB,
+        "shaded_samples_m": w["shaded"] / MB,
+        "shaded_ideal_samples_m": w["shaded_ideal"] / MB,
         "fs_ginstr": w["fs_instr_executed"] / 1e9,
         "fs_samples_m": w["fs_samples_executed"] / MB,
         "depth_replacing_draws": w["draws_depth_replacing"],
@@ -56,11 +39,6 @@ def derived(w):
         "images_created": w["images_created"],
         "pipelines": w["pipelines"],
     }
-    p = PROJECTION
-    d["proj_ms"] = (bytes_total / p["bytes_per_ms"] + w["fs_instr_executed"] / p["spirv_instr_per_ms"]
-                    + w["passes"] * p["ms_per_pass"])
-    d["proj_bw_ms"] = bytes_total / p["bytes_per_ms"]
-    d["proj_alu_ms"] = w["fs_instr_executed"] / p["spirv_instr_per_ms"]
     return d
 
 
@@ -74,8 +52,8 @@ def frames(run):
 
 def summary(run):
     d = derived(load(run))
-    keys = ["proj_ms", "mb_frame", "mb_attach", "mb_depth", "mb_stencil", "mb_comp", "mb_transfer",
-            "passes", "barriers", "submits", "draws", "raster_ms", "shaded_ms", "shaded_ideal_ms",
+    keys = ["mb_frame", "mb_attach", "mb_depth", "mb_stencil", "mb_comp", "mb_transfer",
+            "passes", "barriers", "submits", "draws", "raster_samples_m", "shaded_samples_m", "shaded_ideal_samples_m",
             "fs_ginstr", "depth_replacing_draws", "allocs", "images_created", "pipelines"]
     return " ".join(f"{k}={d[k]:.3f}" for k in keys)
 
@@ -156,6 +134,3 @@ if __name__ == "__main__":
             if db[k] != dc[k]:
                 rel = (dc[k] - db[k]) / db[k] * 100 if db[k] else float("inf")
                 print(f"  {k}: {db[k]:.4f} -> {dc[k]:.4f} ({rel:+.2f} %)")
-    elif sys.argv[1] == "metric":
-        # Primary metric of the loop: projected ms per frame (lower is better).
-        print(f"{derived(load(sys.argv[2]))['proj_ms']:.4f}")

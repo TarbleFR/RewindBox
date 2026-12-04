@@ -1,5 +1,7 @@
 # Azahar 2127.0-rc5 avec le JIT de RewindBox
 
+> **4 décembre 2026 — historique.** Les anciens temps projetés A18 Pro (proj_ms, WEIGHTED_PROJ_MS, proj16_ms) sont retirés comme métriques de décision, non mesurés. Les harnais host conservés contrôlent les images, l'audio et des compteurs de travail, jamais les FPS ou les watts Apple. Toute nouvelle expérience de performance utilise [AGENTS.md §6](../../AGENTS.md#6-autoresearch--évaluation-physique-tous-les-moteurs) et [l'évaluateur A18 Pro](../../tools/autoresearch_a18pro.py).
+
 Correctif `rewindbox-jit.patch` (90 fichiers, +9556/−1297) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
 (tête de `master` au 21 novembre 2026).
 
