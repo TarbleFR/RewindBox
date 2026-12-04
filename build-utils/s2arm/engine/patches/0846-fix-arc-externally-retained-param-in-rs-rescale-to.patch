@@ -1,0 +1,28 @@
+From fdc3adc2a0dc71e5e0f08c1bfa1fa72f96b65b94 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 18:03:51 +0000
+Subject: [PATCH] S2Arm: bind local base in rs_rescale_to for Apple Clang ARC
+ objc_externally_retained parameter
+
+---
+ graphics/nvn/gfx/nvn/nvn_rscale_ops.inc | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc b/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
+index dac465c..23f65af 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
++++ b/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
+@@ -14,8 +14,8 @@ static void rb_fair_undone(NvRsInfo *i, const char *why) {
+     if (why && !strcmp(why, "thermal recovery")) rb_rs_retire_held(&g_rb_rs_retire);
+     else rb_rs_retire_refused(&g_rb_rs_retire);
+ }
+-static id<MTLTexture> rs_rescale_to(id<MTLTexture> base, double factor, const char *why) {
+-    if (base && !objc_getAssociatedObject(base, &g_atomic_root_key)) base = rs_root(base);
++static id<MTLTexture> rs_rescale_to(id<MTLTexture> base_, double factor, const char *why) {
++    id<MTLTexture> base = (base_ && !objc_getAssociatedObject(base_, &g_atomic_root_key)) ? rs_root(base_) : base_;
+     if (factor==1. && rb_drs_enabled() && rb_drs_owner(base)) return rb_drs_native_for(base,why);
+ 
+     if (!base || !(factor > 0 && factor <= 1)) return nil;
+-- 
+2.56.1
+
