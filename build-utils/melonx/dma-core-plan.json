@@ -251,7 +251,14 @@
   "build-utils/melonx/adapt_gal_slice_and_bound_interfaces_p18.py",
   "build-utils/melonx/adapt_gpu_flush_hash_and_bindless_p18.py",
   "build-utils/melonx/adapt_memory_owner_and_tracking_p18.py",
-  "build-utils/melonx/adapt_jit_codewriter_audio_hle_p18.py"
+  "build-utils/melonx/adapt_jit_codewriter_audio_hle_p18.py",
+  "build-utils/melonx/adapt_descriptors_and_sync_p19.py",
+  "build-utils/melonx/adapt_pipeline_cache_and_render_p19.py",
+  "build-utils/melonx/adapt_textures_and_alloc_p19.py",
+  "build-utils/melonx/adapt_gpu_memory_and_sync_p19.py",
+  "build-utils/melonx/adapt_etc2_simd_transcoder_p19.py",
+  "build-utils/melonx/adapt_memory_owner_and_tracking_p19.py",
+  "build-utils/melonx/adapt_jit_hle_and_policies_p19.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -451,7 +458,16 @@
   "src/Ryujinx.Graphics.Vulkan/FormatCapabilities.cs",
   "src/Ryujinx.Graphics.Vulkan/FormatTable.cs",
   "src/Ryujinx.Memory/Range/RangeList.cs",
-  "src/Ryujinx.Memory/Range/RangeListBase.cs"
+  "src/Ryujinx.Memory/Range/RangeListBase.cs",
+  "src/Ryujinx.Cpu/Jit/MemoryManagerHostTracked.cs",
+  "src/Ryujinx.Graphics.Gpu/Engine/Compute/ComputeClass.cs",
+  "src/Ryujinx.Graphics.Gpu/Memory/SupportBufferUpdater.cs",
+  "src/Ryujinx.Graphics.Texture/BC7Decoder.cs",
+  "src/Ryujinx.Graphics.Texture/BCnDecoder.cs",
+  "src/Ryujinx.Graphics.Texture/ETC2Transcoder.cs",
+  "src/Ryujinx.Graphics.Texture/Encoders/ETC2BlockEncoder.cs",
+  "src/Ryujinx.Graphics.Texture/Utils/Block.cs",
+  "src/Ryujinx.Graphics.Vulkan/TextureBuffer.cs"
  ],
  "productionAdditions": [
   "src/Ryujinx.HLE/EmbeddedOnline.cs",
@@ -977,7 +993,14 @@
     "src/Ryujinx.Graphics.Vulkan/FormatCapabilities.cs",
     "src/Ryujinx.Graphics.Vulkan/FormatTable.cs",
     "src/Ryujinx.Memory/Range/RangeList.cs",
-    "src/Ryujinx.Memory/Range/RangeListBase.cs"
+    "src/Ryujinx.Memory/Range/RangeListBase.cs",
+    "src/Ryujinx.Graphics.Gpu/Memory/SupportBufferUpdater.cs",
+    "src/Ryujinx.Graphics.Texture/BC7Decoder.cs",
+    "src/Ryujinx.Graphics.Texture/BCnDecoder.cs",
+    "src/Ryujinx.Graphics.Texture/ETC2Transcoder.cs",
+    "src/Ryujinx.Graphics.Texture/Encoders/ETC2BlockEncoder.cs",
+    "src/Ryujinx.Graphics.Texture/Utils/Block.cs",
+    "src/Ryujinx.Graphics.Vulkan/TextureBuffer.cs"
    ],
    "compiledBindings": [
     {
@@ -2473,6 +2496,69 @@
       "src/Ryujinx.Memory/Range/RangeListBase.cs"
      ],
      "productionPath": "src/Ryujinx.Memory/Range/RangeListBase.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Gpu/Memory/SupportBufferUpdater.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Gpu/Memory/SupportBufferUpdater.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Texture/BC7Decoder.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Texture/BC7Decoder.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Texture/BCnDecoder.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Texture/BCnDecoder.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Texture/ETC2Transcoder.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Texture/ETC2Transcoder.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Texture/Encoders/ETC2BlockEncoder.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Texture/Encoders/ETC2BlockEncoder.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Texture/Utils/Block.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Texture/Utils/Block.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Vulkan/TextureBuffer.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/TextureBuffer.cs"
     }
    ]
   },
