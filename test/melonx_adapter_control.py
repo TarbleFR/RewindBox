@@ -94,7 +94,10 @@ ORDER = ('adapt_pipeline_warmup_parity', 'adapt_device_short_trim', 'adapt_molte
          'adapt_gpu_bindings_pools_p17', 'adapt_gpu_memory_shaders_p17', 'adapt_tracking_partition_p17', 'adapt_audio_dsp_hle_fs_p17',
          'adapt_cold_pipeline_and_spirv_vi_p18', 'adapt_descriptors_cross_cb_and_pools_p18', 'adapt_image_suballoc_and_dedicated_p18',
          'adapt_slice_flush_and_staging_p18', 'adapt_gal_slice_and_bound_interfaces_p18', 'adapt_gpu_flush_hash_and_bindless_p18',
-         'adapt_memory_owner_and_tracking_p18', 'adapt_jit_codewriter_audio_hle_p18')
+         'adapt_memory_owner_and_tracking_p18', 'adapt_jit_codewriter_audio_hle_p18',
+         'adapt_descriptors_and_sync_p19', 'adapt_pipeline_cache_and_render_p19', 'adapt_textures_and_alloc_p19',
+         'adapt_gpu_memory_and_sync_p19', 'adapt_etc2_simd_transcoder_p19', 'adapt_memory_owner_and_tracking_p19',
+         'adapt_jit_hle_and_policies_p19')
 
 
 def sha(path: Path) -> str:
