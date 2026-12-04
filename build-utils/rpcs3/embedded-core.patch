@@ -70041,7 +70041,7 @@ index 0000000..e2e7f63
 +    endif()
 +endfunction()
 diff --git a/rpcs3/Emu/Cell/Modules/cellAudio.cpp b/rpcs3/Emu/Cell/Modules/cellAudio.cpp
-index 557c7ef..58f1c05 100644
+index 557c7ef..665cdad 100644
 --- a/rpcs3/Emu/Cell/Modules/cellAudio.cpp
 +++ b/rpcs3/Emu/Cell/Modules/cellAudio.cpp
 @@ -8,6 +8,9 @@
@@ -70305,7 +70305,7 @@ index 557c7ef..58f1c05 100644
 +				// with low_ring_guard_blocks instead of 2 blocks (1 RemoteIO callback) so 55-85 ms
 +				// hitches mix touched ports before the output ring empties.
 +				rewindbox_low_ring = rpcs3::ios::audio_pacing_954::should_trigger_low_ring_mix(
-+					time_since_last_period, static_cast<u64>(cfg.audio_block_period), enqueued_playtime);
++					time_since_last_period, static_cast<u64>(cfg.audio_block_period), enqueued_playtime, cfg.desired_buffer_duration);
 +				if (rewindbox_low_ring) ++ringbuffer->diagnostics.low_ring_mixes;
 +#endif
  				if (
@@ -85689,7 +85689,7 @@ index 8171927..ceb4bce 100644
  
  	protected:
 diff --git a/rpcs3/Emu/RSX/Common/texture_cache.cpp b/rpcs3/Emu/RSX/Common/texture_cache.cpp
-index 6b30665..95a0bff 100644
+index 6b30665..9f0f19c 100644
 --- a/rpcs3/Emu/RSX/Common/texture_cache.cpp
 +++ b/rpcs3/Emu/RSX/Common/texture_cache.cpp
 @@ -9,7 +9,23 @@
@@ -86289,7 +86289,7 @@ index 6b30665..95a0bff 100644
  	bool buffered_section::sync() const
  	{
  		if (protection_strat == section_protection_strategy::lock || !locked)
-@@ -266,7 +757,99 @@ namespace rsx
+@@ -266,7 +757,102 @@ namespace rsx
  			return true;
  		}
  
@@ -86359,6 +86359,9 @@ index 6b30665..95a0bff 100644
 +
 +		if (!prehashed)
 +		{
++			const auto dedup_tok = dedup_eligible
++				? rpcs3::ios::tex_epoch_filter955::global_dedup().begin_hash()
++				: rpcs3::ios::tex_epoch_filter955::intra_epoch_cache::hash_token{};
 +			hash = fast_hash_internal();
 +			if (rpcs3::ios::texture_validation::current_epoch() == epoch)
 +			{
@@ -86369,9 +86372,9 @@ index 6b30665..95a0bff 100644
 +					// hash, even if another overlapping section was revalidated first.
 +					rpcs3::ios::texture_prehash::publish(range.start, range.length(), epoch, hash);
 +				}
-+				if (dedup_eligible)
++				if (dedup_eligible && dedup_tok.valid())
 +				{
-+					rpcs3::ios::tex_epoch_filter955::global_dedup().publish(range.start, range.length(), epoch, hash);
++					rpcs3::ios::tex_epoch_filter955::global_dedup().publish(range.start, range.length(), epoch, hash, dedup_tok);
 +				}
 +			}
 +		}
@@ -86390,7 +86393,7 @@ index 6b30665..95a0bff 100644
  
  	namespace blit_engine_helpers
 diff --git a/rpcs3/Emu/RSX/Common/texture_cache.h b/rpcs3/Emu/RSX/Common/texture_cache.h
-index 0fa80b2..fb5fa20 100644
+index 0fa80b2..93deb48 100644
 --- a/rpcs3/Emu/RSX/Common/texture_cache.h
 +++ b/rpcs3/Emu/RSX/Common/texture_cache.h
 @@ -12,6 +12,18 @@
@@ -86519,7 +86522,7 @@ index 0fa80b2..fb5fa20 100644
 +			// REWINDBOX_TEXTURE_LOOKUP_MEMO_660: the memo entries over `range` go with the slot bindings.
 +			m_lookup_memo.invalidate(range.start, range.valid() ? u64{range.end} - range.start + 1 : 0);
 +			// REWINDBOX_TEX_EPOCH_FILTER_955: invalidate intra-epoch range-hash cache on scoped RSX writes.
-+			rpcs3::ios::tex_epoch_filter955::global_dedup().invalidate_scoped();
++			rpcs3::ios::tex_epoch_filter955::global_dedup().invalidate_range(range.start, range.valid() ? u64{range.end} - range.start + 1 : 0);
 +		}
 +#endif
 +
@@ -109840,10 +109843,20 @@ index 3eaebb1..95ef263 100644
  		}
  	}
 diff --git a/rpcs3/Emu/RSX/NV47/HW/nv4097.cpp b/rpcs3/Emu/RSX/NV47/HW/nv4097.cpp
-index 2b2652f..10c87a6 100644
+index 2b2652f..46eae40 100644
 --- a/rpcs3/Emu/RSX/NV47/HW/nv4097.cpp
 +++ b/rpcs3/Emu/RSX/NV47/HW/nv4097.cpp
-@@ -345,7 +345,9 @@ namespace rsx
+@@ -5,6 +5,9 @@
+ #include "Emu/RSX/RSXThread.h"
+ #include "Emu/RSX/Common/BufferUtils.h"
+ #include "Emu/RSX/Host/MM.h"
++#ifdef RPCS3_IOS
++#include "ios/IOSTextureEpochFilter955.h" // REWINDBOX_NV4097_SEMA_FILTER_956
++#endif
+ 
+ #define RSX(ctx) ctx->rsxthr
+ #define REGS(ctx) (&rsx::method_registers)
+@@ -345,7 +348,9 @@ namespace rsx
  			// No A2C hardware support or partial hardware support. Invalidate the current program if A2C state changed.
  			const auto a2c_old = REGS(ctx)->decode<NV4097_SET_ANTI_ALIASING_CONTROL>(latch).msaa_alpha_to_coverage();
  			const auto a2c_new = REGS(ctx)->decode<NV4097_SET_ANTI_ALIASING_CONTROL>(arg).msaa_alpha_to_coverage();
@@ -109854,7 +109867,7 @@ index 2b2652f..10c87a6 100644
  			{
  				RSX(ctx)->m_graphics_state |= rsx::fragment_program_state_dirty;
  			}
-@@ -727,7 +729,12 @@ namespace rsx
+@@ -727,7 +732,12 @@ namespace rsx
  			// Notify ticks are strongly ordered
  			RSX(ctx)->sync();
  
@@ -109867,6 +109880,32 @@ index 2b2652f..10c87a6 100644
  			{
  				RSX(ctx)->timestamp(),
  				0
+@@ -765,6 +775,12 @@ namespace rsx
+ 			{
+ 				util::write_gcm_label<true, false>(ctx, reg, addr, arg);
+ 			}
++#ifdef RPCS3_IOS
++			if (RSX(ctx)->label_addr >> 28 == addr >> 28)
++			{
++				rpcs3::ios::tex_epoch_filter955::global_tracker().note_nv4097_semaphore_release(addr, arg);
++			}
++#endif
+ 		}
+ 
+ 		void back_end_write_semaphore_release(context* ctx, u32 reg, u32 arg)
+@@ -789,6 +805,12 @@ namespace rsx
+ 
+ 			const u32 val = (arg & 0xff00ff00) | ((arg & 0xff) << 16) | ((arg >> 16) & 0xff);
+ 			util::write_gcm_label<true, true>(ctx, reg, addr, val);
++#ifdef RPCS3_IOS
++			if (RSX(ctx)->label_addr >> 28 == addr >> 28)
++			{
++				rpcs3::ios::tex_epoch_filter955::global_tracker().note_nv4097_semaphore_release(addr, val);
++			}
++#endif
+ 		}
+ 
+ 		void sync(context* ctx, u32, u32)
 diff --git a/rpcs3/Emu/RSX/NV47/HW/nv47_sync.hpp b/rpcs3/Emu/RSX/NV47/HW/nv47_sync.hpp
 index a77da37..0a8631f 100644
 --- a/rpcs3/Emu/RSX/NV47/HW/nv47_sync.hpp
@@ -126378,10 +126417,10 @@ index 0000000..c5f4cde
 +} // namespace rpcs3::ios::audio_migration_953
 diff --git a/rpcs3/ios/IOSAudioPacing954.h b/rpcs3/ios/IOSAudioPacing954.h
 new file mode 100644
-index 0000000..cdf3d06
+index 0000000..fcda14d
 --- /dev/null
 +++ b/rpcs3/ios/IOSAudioPacing954.h
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,58 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -126396,7 +126435,7 @@ index 0000000..cdf3d06
 +// Root cause in cellAudio.cpp: REWINDBOX_AUDIO_LOW_RING_MIX_651 waited on an untouched port until
 +// enqueued_playtime dropped below 2 blocks (10.67 ms = only 1 RemoteIO 512-frame callback). Once a
 +// 55-85 ms stall hit, waiting until <= 10.67 ms left zero margin for the next callback + SoundTouch batch.
-+// Raising low_ring_guard_blocks to 3 blocks (~16.0 ms = 1.5 RemoteIO callbacks) stops
++// Setting low_ring_guard_blocks to 4 blocks (~21.3 ms = 2 RemoteIO callbacks, capped at <=50% of cfg.desired_buffer_duration for custom small buffers) stops
 +// untouched_waits early enough to mix touched ports without starving the ring, while keeping normal
 +// guest pacing and MIX events untouched.
 +namespace rpcs3::ios::audio_pacing_954
@@ -126420,10 +126459,18 @@ index 0000000..cdf3d06
 +	[[gnu::always_inline]] inline constexpr bool should_trigger_low_ring_mix(
 +		std::uint64_t time_since_last_period_us,
 +		std::uint64_t block_period_us,
-+		std::uint64_t enqueued_playtime_us) noexcept
++		std::uint64_t enqueued_playtime_us,
++		std::uint64_t target_duration_us = 0ull) noexcept
 +	{
++		std::uint64_t guard_us = block_period_us * low_ring_guard_blocks;
++		if (target_duration_us > 0ull)
++		{
++			// Never exceed 50% of a custom small user buffer, while always keeping >= 2 blocks (1 RemoteIO callback).
++			const std::uint64_t cap_us = std::max<std::uint64_t>(block_period_us * 2ull, target_duration_us / 2ull);
++			if (guard_us > cap_us) guard_us = cap_us;
++		}
 +		return time_since_last_period_us > block_period_us &&
-+			enqueued_playtime_us < block_period_us * low_ring_guard_blocks;
++			enqueued_playtime_us < guard_us;
 +	}
 +
 +	[[gnu::always_inline]] inline constexpr double compute_target_tempo(double fill_ratio) noexcept
@@ -133833,7 +133880,7 @@ index 0000000..138df00
 +}
 diff --git a/rpcs3/ios/IOSIoStreaming955.h b/rpcs3/ios/IOSIoStreaming955.h
 new file mode 100644
-index 0000000..adb0b1b
+index 0000000..0b2d66a
 --- /dev/null
 +++ b/rpcs3/ios/IOSIoStreaming955.h
 @@ -0,0 +1,196 @@
@@ -133871,7 +133918,7 @@ index 0000000..adb0b1b
 +	inline constexpr std::uint64_t min_checkpoint_interval_us = 30'000'000ull; // 30 s between gameplay checkpoints
 +	inline constexpr std::uint32_t min_seq_read_bytes = 64u << 10;             // 64 KiB minimum sequential chunk
 +	inline constexpr std::uint32_t max_forward_gap_bytes = 4u << 10;           // tolerate up to 4 KiB header skip
-+	inline constexpr std::uint32_t seq_trigger_streak = 2u;                    // require >=2 sequential reads
++	inline constexpr std::uint32_t seq_trigger_streak = 3u;                    // 3 sequential continuations = 4 consecutive reads (Core 956)
 +	inline constexpr std::uint32_t prefetch_multiplier = 4u;                   // advise 4x chunk ahead
 +	inline constexpr std::uint32_t max_prefetch_bytes = 512u << 10;            // cap single F_RDADVISE at 512 KiB
 +
@@ -140766,10 +140813,10 @@ index 0000000..7eddb16
 +}
 diff --git a/rpcs3/ios/IOSSpuNoopSpin.h b/rpcs3/ios/IOSSpuNoopSpin.h
 new file mode 100644
-index 0000000..c2ce48a
+index 0000000..c5dff4d
 --- /dev/null
 +++ b/rpcs3/ios/IOSSpuNoopSpin.h
-@@ -0,0 +1,334 @@
+@@ -0,0 +1,335 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -140830,15 +140877,16 @@ index 0000000..c2ce48a
 +// by the sleep. A restart that the sleep does not explain is this thread's own activity.
 +namespace rpcs3::ios::spu_noop_spin
 +{
-+inline constexpr std::uint32_t streak_threshold = 16;      // about 69 us of polling at 4.3 us per round (Core 955)
-+inline constexpr std::uint32_t rearm_rounds = 8;           // rounds between two waits, at least polled_lines
++inline constexpr std::uint32_t streak_threshold = 64;       // ~275 us burst window at 4.3 us/round (Core 956: reverts Core 955 16 regression; safe for BO2/GOW3/AC)
++inline constexpr std::uint32_t rearm_rounds = 8;            // rounds between two waits, at least polled_lines (Core 954/956 cross-title safe)
 +inline constexpr std::size_t polled_lines = 8;             // lines one polling loop can watch
 +inline constexpr std::uint64_t spin_gap_ns = 50'000;       // a longer gap means real work ran in between
 +inline constexpr std::uint64_t first_wait_ns = 80000;
-+inline constexpr std::uint64_t max_wait_ns = 120'000;
++inline constexpr std::uint64_t max_wait_ns = 160'000;
 +
 +static_assert(polled_lines <= 8, "REWINDBOX_SPU_POLL_IDLE_939: one bit per polled line");
 +static_assert(polled_lines == 8, "SIMD 8-lane match expects polled_lines == 8");
++static_assert(streak_threshold >= rearm_rounds && rearm_rounds >= polled_lines, "streak_threshold >= rearm_rounds >= polled_lines");
 +
 +class tracker
 +{
@@ -143252,37 +143300,36 @@ index 0000000..b0964fd
 +}
 diff --git a/rpcs3/ios/IOSTextureEpochFilter955.h b/rpcs3/ios/IOSTextureEpochFilter955.h
 new file mode 100644
-index 0000000..c4855f4
+index 0000000..cc87b7c
 --- /dev/null
 +++ b/rpcs3/ios/IOSTextureEpochFilter955.h
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,460 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
 +#include <array>
 +#include <atomic>
++#include <bit>
 +#include <cstddef>
 +#include <cstdint>
 +
-+// REWINDBOX_TEX_EPOCH_FILTER_955:
-+// Build 878 (Core 954, PID 29157, GTA V BLES01807 on iPhone 16 Pro Max) cumulative 12-min TEXVAL943:
-+// - 4,611,560 texture validations -> only 1,378 changed (0.0299%), hashing 296.13 GiB of DRAM!
-+// - acquire_epochs: 1.73M validations -> only 7 changed (RSX self-signaled GPU->GPU barriers).
-+// - put_patched_epochs: 1.26M validations -> only 8 changed (back-to-back patched FIFO jumps with zero
-+//   intervening texture validations in the current epoch).
++// REWINDBOX_TEX_EPOCH_FILTER_955 / REWINDBOX_NV4097_SEMA_FILTER_956:
++// Build 878 (Core 954) & Build 879 (Core 955, GTA V BLES01807 on iPhone 16 Pro Max):
++// - Core 955 measured acq_elided=0 and dedup_hits=0/2.22M (2,510 MiB/5 s re-hashed with 0 changes):
++//   1) nv4097::texture_read_semaphore_release & back_end_write_semaphore_release were unwired.
++//   2) texture_cache.h::revalidate_overlapping called invalidate_scoped(), wiping all 1,024 dedup
++//      slots on every 4 KiB scoped RSX write, and slot_of() collided on 1 MiB-aligned VRAM bases.
 +//
 +// Three 100%-sound mechanisms with zero stale-texture hazard:
-+// 1) Epoch-scoped, one-shot RSX self-release tracking: nv406e::semaphore_release records (addr, val, gen)
-+//    only for non-binary semaphore values (val > 1) within the current atomic epoch generation `m_epoch_gen`.
-+//    Any epoch advance (flush, invalidate, frame_end, waited acquire, PUT, RSX guest write, or boot reset)
-+//    atomically increments `m_epoch_gen`, instantly invalidating all prior release entries (zero ABA / zero
-+//    cross-frame or cross-boot staleness; zero data race since `m_releases` is RSX-thread-only).
-+// 2) Zero-validation put_patched coalescing: a patched jump only advances validation_epoch when at least
-+//    one texture validation, protection hash, or sampler binding occurred since the last epoch start,
-+//    while still keeping m_epoch_horizon synchronized.
-+// 3) Lock-free seqlock intra-epoch range-hash cache (intra_epoch_cache) with O(1) atomic `m_scope_gen`
-+//    invalidation: invalidated immediately on every CELL573_SCOPED_RSX_WRITES (`revalidate_overlapping`),
-+//    so scoped RSX writes that do not bump validation_epoch can never return a stale pre-write hash.
++// 1) Same-epoch, one-shot, strictly-monotonic RSX self-release tracking across nv406e + nv4097
++//    (val > prev_val > 1, mono_streak >= 2): eliminates 0/1/2 state-machine reuse AND expires
++//    immediately on EVERY PUT, put_patched, flush, invalidate, frame_end, waited acquire, or reset.
++// 2) Zero-validation put_patched coalescing while keeping m_epoch_horizon synchronized.
++// 3) Lock-free seqlock intra-epoch range-hash cache (intra_epoch_cache) with MurmurHash3 fmix64
++//    slot hashing, multiplicative-folded 64-bit 1 MiB page bloom, O(live) bitmask invalidate_range(),
++//    even/odd m_scope_gen exclusion during invalidate_scoped(), pre-hash begin_hash() token validation,
++//    full slot seqlock verification inside invalidate_range(), and per-epoch reset on on_epoch_started()
++//    so m_page_bloom and m_live_mask never saturate across epochs.
 +namespace rpcs3::ios::tex_epoch_filter955
 +{
 +	inline std::atomic<bool> enabled{true};
@@ -143290,18 +143337,308 @@ index 0000000..c4855f4
 +	inline std::atomic<std::uint64_t> put_patched_elided{0};
 +	inline std::atomic<std::uint64_t> dedup_hits{0};
 +	inline std::atomic<std::uint64_t> dedup_misses{0};
++	inline std::atomic<std::uint64_t> nv4097_releases{0};
++	inline std::atomic<std::uint64_t> range_inval_bloom_skips{0};
++	inline std::atomic<std::uint64_t> range_inval_slot_evicts{0};
 +
 +	inline constexpr std::uint32_t dedup_min_bytes = 4096u;
++
++	class intra_epoch_cache
++	{
++	public:
++		static constexpr std::size_t table_size = 1024;
++		static constexpr std::uint32_t bloom_shift = 20u; // 1 MiB page buckets
++		static_assert((table_size & (table_size - 1u)) == 0u, "table_size must be power of two");
++
++		// Pre-hash snapshot token captured BEFORE fast_hash_internal() so any scoped invalidation
++		// occurring during hashing prevents publishing a stale pre-write hash (BLOCKER-3).
++		struct hash_token
++		{
++			std::uint64_t inval_seq = 0;
++			std::uint64_t scope_gen = 0;
++
++			constexpr bool valid() const noexcept
++			{
++				return scope_gen != 0u && (scope_gen & 1u) == 0u;
++			}
++		};
++
++		hash_token begin_hash() const noexcept
++		{
++			const std::uint64_t s = m_scope_gen.load(std::memory_order_acquire);
++			const std::uint64_t inv = m_inval_seq.load(std::memory_order_acquire);
++			return {inv, s};
++		}
++
++		// Even/odd seqlock full invalidation for RSX boot, epoch advances, and fail-closed fallbacks.
++		// Because m_scope_gen stays odd while m_page_bloom & m_live_mask are zeroed, no publish() for
++		// the next scope (s + 2) can begin until after zeroing completes and publishes (s + 2, release)
++		// (BLOCKER-2 & IMPORTANT-1).
++		void reset_if_nonempty() noexcept
++		{
++			if (m_page_bloom.load(std::memory_order_acquire) != 0u)
++			{
++				invalidate_scoped();
++			}
++		}
++
++		void invalidate_scoped() noexcept
++		{
++			std::uint64_t s = m_scope_gen.load(std::memory_order_acquire);
++			for (;;)
++			{
++				if ((s & 1u) != 0u)
++				{
++#if defined(__aarch64__)
++					__builtin_arm_yield();
++#elif defined(__x86_64__)
++					__builtin_ia32_pause();
++#endif
++					s = m_scope_gen.load(std::memory_order_acquire);
++					continue;
++				}
++				if (m_scope_gen.compare_exchange_weak(s, s + 1u, std::memory_order_acq_rel, std::memory_order_acquire))
++				{
++					break;
++				}
++			}
++			m_inval_seq.fetch_add(1, std::memory_order_acq_rel);
++			std::atomic_thread_fence(std::memory_order_seq_cst);
++			m_page_bloom.store(0u, std::memory_order_relaxed);
++			for (auto& w : m_live_mask) w.store(0u, std::memory_order_relaxed);
++			m_scope_gen.store(s + 2u, std::memory_order_release);
++		}
++
++		// Exact range-overlap invalidation for CELL573_SCOPED_RSX_WRITES (`revalidate_overlapping`):
++		// 1) Dekker seq_cst bump of m_inval_seq prevents any concurrent publish() from committing a
++		//    pre-write hash after bloom rejection.
++		// 2) Multiplicative-folded 64-bit page bloom rejects disjoint RT writes in O(1).
++		// 3) On bloom hit, scans ONLY live slots via m_live_mask using a full slot.seq seqlock read;
++		//    any concurrent mutation on a scanned slot falls back fail-closed to invalidate_scoped(),
++		//    and m_live_mask bits are cleared strictly while slot.seq is locked odd (BLOCKER-1).
++		void invalidate_range(std::uint32_t start, std::uint64_t length) noexcept
++		{
++			if (length == 0u || length > 0x100000000ull || static_cast<std::uint64_t>(start) + length > 0x100000000ull) [[unlikely]]
++			{
++				invalidate_scoped();
++				return;
++			}
++			const std::uint64_t w_start = start;
++			const std::uint64_t w_end = w_start + length;
++			m_inval_seq.fetch_add(1, std::memory_order_acq_rel);
++			std::atomic_thread_fence(std::memory_order_seq_cst);
++			const std::uint64_t scope = m_scope_gen.load(std::memory_order_acquire);
++			if ((scope & 1u) != 0u) [[unlikely]]
++			{
++				invalidate_scoped();
++				return;
++			}
++			const std::uint64_t bmask = page_mask(w_start, w_end);
++			if ((m_page_bloom.load(std::memory_order_acquire) & bmask) == 0u) [[likely]]
++			{
++				range_inval_bloom_skips.fetch_add(1, std::memory_order_relaxed);
++				return;
++			}
++			for (std::size_t wi = 0; wi < m_live_mask.size(); ++wi)
++			{
++				std::uint64_t bits = m_live_mask[wi].load(std::memory_order_acquire);
++				while (bits)
++				{
++					const std::size_t bit = static_cast<std::size_t>(std::countr_zero(bits));
++					bits &= bits - 1ull;
++					auto& slot = m_slots[(wi << 6) | bit];
++
++					// Full seqlock read: ALWAYS check slot.seq BEFORE reading scope/key, and re-verify AFTER!
++					std::uint64_t seq = slot.seq.load(std::memory_order_acquire);
++					if ((seq & 1u) != 0u) [[unlikely]]
++					{
++						invalidate_scoped();
++						return;
++					}
++					const std::uint64_t s_scope = slot.scope.load(std::memory_order_relaxed);
++					const std::uint64_t k = slot.key.load(std::memory_order_relaxed);
++					std::atomic_thread_fence(std::memory_order_acquire);
++					if (slot.seq.load(std::memory_order_relaxed) != seq) [[unlikely]]
++					{
++						invalidate_scoped();
++						return;
++					}
++					if (s_scope != scope)
++					{
++						// Stale slot from an earlier scope; do not touch m_live_mask without holding slot.seq.
++						continue;
++					}
++					const std::uint64_t s_start = static_cast<std::uint32_t>(k >> 32);
++					const std::uint64_t s_len = static_cast<std::uint32_t>(k & 0xFFFFFFFFull);
++					if (s_len == 0u || (w_start < s_start + s_len && s_start < w_end))
++					{
++						if (slot.seq.compare_exchange_strong(seq, seq + 1u, std::memory_order_acq_rel, std::memory_order_relaxed))
++						{
++							slot.epoch.store(0u, std::memory_order_relaxed);
++							slot.scope.store(0u, std::memory_order_relaxed);
++							// Clear m_live_mask strictly while slot.seq is odd (locked), BEFORE releasing slot.seq!
++							m_live_mask[wi].fetch_and(~(1ull << bit), std::memory_order_release);
++							slot.seq.store(seq + 2u, std::memory_order_release);
++							range_inval_slot_evicts.fetch_add(1, std::memory_order_relaxed);
++						}
++						else
++						{
++							invalidate_scoped();
++							return;
++						}
++					}
++				}
++			}
++		}
++
++		bool lookup(std::uint32_t addr, std::uint32_t len, std::uint64_t epoch, std::uint64_t& out_hash) const noexcept
++		{
++			if (!epoch || !len) [[unlikely]] return false;
++			const std::uint64_t scope = m_scope_gen.load(std::memory_order_acquire);
++			if ((scope & 1u) != 0u) [[unlikely]] return false;
++			const std::uint64_t key = make_key(addr, len);
++			const auto& slot = m_slots[slot_of(key)];
++			const std::uint64_t seq = slot.seq.load(std::memory_order_acquire);
++			if (seq & 1u) [[unlikely]] return false;
++			if (slot.key.load(std::memory_order_relaxed) != key ||
++				slot.epoch.load(std::memory_order_relaxed) != epoch ||
++				slot.scope.load(std::memory_order_relaxed) != scope)
++			{
++				return false;
++			}
++			const std::uint64_t h = slot.hash.load(std::memory_order_relaxed);
++			std::atomic_thread_fence(std::memory_order_acquire);
++			if (slot.seq.load(std::memory_order_relaxed) != seq ||
++				m_scope_gen.load(std::memory_order_relaxed) != scope) [[unlikely]]
++			{
++				return false;
++			}
++			out_hash = h;
++			return true;
++		}
++
++		void publish(std::uint32_t addr, std::uint32_t len, std::uint64_t epoch, std::uint64_t hash, hash_token tok) noexcept
++		{
++			if (!epoch || !len || !tok.valid()) [[unlikely]] return;
++			const std::uint64_t scope = tok.scope_gen;
++			if (m_scope_gen.load(std::memory_order_acquire) != scope ||
++				m_inval_seq.load(std::memory_order_acquire) != tok.inval_seq) [[unlikely]]
++			{
++				return;
++			}
++			const std::uint64_t key = make_key(addr, len);
++			const std::size_t idx = slot_of(key);
++			auto& slot = m_slots[idx];
++			std::uint64_t seq = slot.seq.load(std::memory_order_acquire);
++			if (seq & 1u) [[unlikely]] return;
++			if (!slot.seq.compare_exchange_strong(seq, seq + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) [[unlikely]] return;
++
++			// Publish bloom & live bits while holding slot.seq odd, then verify Dekker seq_cst invariants.
++			const std::uint64_t pm = page_mask(addr, static_cast<std::uint64_t>(addr) + static_cast<std::uint64_t>(len));
++			if ((m_page_bloom.load(std::memory_order_relaxed) & pm) != pm) [[unlikely]]
++			{
++				m_page_bloom.fetch_or(pm, std::memory_order_acq_rel);
++			}
++			const std::size_t wi = idx >> 6;
++			const std::uint64_t bit = 1ull << (idx & 63u);
++			if ((m_live_mask[wi].load(std::memory_order_relaxed) & bit) == 0u) [[unlikely]]
++			{
++				m_live_mask[wi].fetch_or(bit, std::memory_order_acq_rel);
++			}
++			std::atomic_thread_fence(std::memory_order_seq_cst);
++			if (m_inval_seq.load(std::memory_order_acquire) != tok.inval_seq ||
++				m_scope_gen.load(std::memory_order_acquire) != scope) [[unlikely]]
++			{
++				slot.epoch.store(0u, std::memory_order_relaxed);
++				slot.scope.store(0u, std::memory_order_relaxed);
++				m_live_mask[wi].fetch_and(~bit, std::memory_order_release);
++				slot.seq.store(seq + 2u, std::memory_order_release);
++				return;
++			}
++			slot.key.store(key, std::memory_order_relaxed);
++			slot.epoch.store(epoch, std::memory_order_relaxed);
++			slot.scope.store(scope, std::memory_order_relaxed);
++			slot.hash.store(hash, std::memory_order_relaxed);
++			slot.seq.store(seq + 2u, std::memory_order_release);
++		}
++
++		// Convenience overload for single-threaded callers without a pre-hash window.
++		void publish(std::uint32_t addr, std::uint32_t len, std::uint64_t epoch, std::uint64_t hash) noexcept
++		{
++			publish(addr, len, epoch, hash, begin_hash());
++		}
++
++	private:
++		struct entry
++		{
++			std::atomic<std::uint64_t> seq{0};
++			std::atomic<std::uint64_t> key{0};
++			std::atomic<std::uint64_t> epoch{0};
++			std::atomic<std::uint64_t> scope{0};
++			std::atomic<std::uint64_t> hash{0};
++		};
++
++		static constexpr std::uint32_t fold_bucket(std::uint32_t b) noexcept
++		{
++			return ((b * 0x9E3779B1u) >> 26) & 63u;
++		}
++
++		static constexpr std::uint64_t page_mask(std::uint64_t start, std::uint64_t end) noexcept
++		{
++			if (end <= start) return 0ull;
++			const std::uint32_t b0 = static_cast<std::uint32_t>(start >> bloom_shift);
++			const std::uint32_t b1 = static_cast<std::uint32_t>((end - 1ull) >> bloom_shift);
++			if (b1 < b0 || (b1 - b0) >= 32u) return ~0ull;
++			std::uint64_t m = 0ull;
++			for (std::uint32_t b = b0; b <= b1; ++b)
++			{
++				m |= (1ull << fold_bucket(b));
++			}
++			return m;
++		}
++
++		static constexpr std::uint64_t make_key(std::uint32_t addr, std::uint32_t len) noexcept
++		{
++			return (static_cast<std::uint64_t>(addr) << 32) | static_cast<std::uint64_t>(len);
++		}
++
++		// Full-entropy MurmurHash3 fmix64 bijective mixer so 64 KiB / 1 MiB aligned VRAM bases
++		// spread uniformly across all 1,024 slots.
++		static constexpr std::size_t slot_of(std::uint64_t key) noexcept
++		{
++			std::uint64_t x = key ^ (key >> 33);
++			x *= 0xFF51AFD7ED558CCDull;
++			x ^= x >> 33;
++			x *= 0xC4CEB9FE1A85EC53ull;
++			x ^= x >> 33;
++			return static_cast<std::size_t>(x & (table_size - 1u));
++		}
++
++		// Starts even (2); odd while invalidate_scoped() clears m_page_bloom and m_live_mask.
++		alignas(64) std::atomic<std::uint64_t> m_scope_gen{2};
++		std::atomic<std::uint64_t> m_inval_seq{0};
++		std::atomic<std::uint64_t> m_page_bloom{0};
++		std::array<std::atomic<std::uint64_t>, table_size / 64u> m_live_mask{};
++		std::array<entry, table_size> m_slots{};
++	};
++
++	inline intra_epoch_cache& global_dedup() noexcept
++	{
++		static intra_epoch_cache instance;
++		return instance;
++	}
 +
 +	struct tracker
 +	{
 +		static constexpr std::size_t release_slots = 16;
++		static constexpr std::uint32_t min_mono_streak = 2u; // Require >=2 strictly increasing releases on label (v0 < v1 < v2)
 +
 +		struct release_entry
 +		{
 +			std::uint64_t gen = 0;
 +			std::uint32_t addr = 0;
 +			std::uint32_t val = 0;
++			std::uint32_t mono_streak = 0;
 +			bool valid = false;
 +		};
 +
@@ -143309,26 +143646,25 @@ index 0000000..c4855f4
 +		std::array<release_entry, release_slots> m_releases{};
 +		std::size_t m_next_slot = 0;
 +		// Cross-thread safe atomics (on_epoch_started may run on PPU/SPU fault threads).
-+		std::atomic<std::uint64_t> m_epoch_gen{1};
++		alignas(64) std::atomic<std::uint64_t> m_epoch_gen{1};
 +		std::atomic<std::uint32_t> m_validations_in_epoch{0};
 +
-+		// RSX thread only (called at RSX boot / cpu_task start).
 +		void reset() noexcept
 +		{
-+			for (auto& e : m_releases)
-+			{
-+				e = {};
-+			}
++			for (auto& e : m_releases) e = {};
 +			m_next_slot = 0;
 +			m_epoch_gen.fetch_add(1, std::memory_order_acq_rel);
 +			m_validations_in_epoch.store(0u, std::memory_order_relaxed);
 +		}
 +
-+		// Thread-safe: bumps atomic generation so all older RSX self-release entries expire immediately.
++		// Every epoch advance (PUT, put_patched, flush, invalidate, frame_end, waited acquire)
++		// expires all self-releases immediately (BLOCKER-4) and clears the per-epoch dedup bloom
++		// & live bitmask so they never saturate across epochs (IMPORTANT-1).
 +		void on_epoch_started() noexcept
 +		{
 +			m_epoch_gen.fetch_add(1, std::memory_order_release);
 +			m_validations_in_epoch.store(0u, std::memory_order_relaxed);
++			global_dedup().reset_if_nonempty();
 +		}
 +
 +		void note_validation() noexcept
@@ -143341,14 +143677,16 @@ index 0000000..c4855f4
 +
 +		void note_rsx_semaphore_release(std::uint32_t addr, std::uint32_t val) noexcept
 +		{
-+			// Never elide binary 0/1 ping-pong semaphores (eliminates same-epoch binary ABA).
++			// Never elide binary 0/1 ping-pong semaphores (eliminates binary ABA).
 +			if (val <= 1u)
 +			{
 +				for (auto& e : m_releases)
 +				{
-+					if (e.valid && e.addr == addr)
++					if (e.addr == addr)
 +					{
 +						e.valid = false;
++						e.val = val;
++						e.mono_streak = 0u;
 +					}
 +				}
 +				return;
@@ -143356,35 +143694,47 @@ index 0000000..c4855f4
 +			const std::uint64_t gen = m_epoch_gen.load(std::memory_order_acquire);
 +			for (auto& e : m_releases)
 +			{
-+				if (e.valid && e.addr == addr)
++				if (e.addr == addr && e.gen != 0u)
 +				{
++					if (val > e.val && e.val > 1u && (val - e.val) <= 1024u)
++					{
++						if (e.mono_streak < 64u) ++e.mono_streak;
++					}
++					else
++					{
++						e.mono_streak = 0u;
++					}
 +					e.gen = gen;
 +					e.val = val;
++					e.valid = (e.mono_streak >= min_mono_streak);
 +					return;
 +				}
 +			}
-+			m_releases[m_next_slot] = {gen, addr, val, true};
++			m_releases[m_next_slot] = {gen, addr, val, 0u, false};
 +			m_next_slot = (m_next_slot + 1u) & (release_slots - 1u);
++		}
++
++		// REWINDBOX_NV4097_SEMA_FILTER_956: nv4097 GPU->GPU texture_read / back_end_write release.
++		void note_nv4097_semaphore_release(std::uint32_t addr, std::uint32_t val) noexcept
++		{
++			if (val > 1u)
++			{
++				nv4097_releases.fetch_add(1, std::memory_order_relaxed);
++			}
++			note_rsx_semaphore_release(addr, val);
 +		}
 +
 +		bool should_advance_on_acquire(std::uint32_t addr, std::uint32_t val, bool is_flip_sema) noexcept
 +		{
-+			if (is_flip_sema)
-+			{
-+				return false;
-+			}
-+			if (!enabled.load(std::memory_order_relaxed) || val <= 1u)
-+			{
-+				return true;
-+			}
++			if (is_flip_sema) return false;
++			if (!enabled.load(std::memory_order_relaxed) || val <= 1u) return true;
 +			const std::uint64_t gen = m_epoch_gen.load(std::memory_order_acquire);
 +			for (auto& e : m_releases)
 +			{
-+				if (e.valid && e.addr == addr)
++				if (e.addr == addr && e.valid)
 +				{
-+					// Consume unconditionally; match ONLY if same epoch generation and exact value.
-+					const bool exact = (e.gen == gen && e.val == val);
-+					e.valid = false;
++					const bool exact = (e.gen == gen && e.val == val && e.mono_streak >= min_mono_streak);
++					e.valid = false; // one-shot consume
 +					if (exact)
 +					{
 +						acquires_elided.fetch_add(1, std::memory_order_relaxed);
@@ -143398,10 +143748,7 @@ index 0000000..c4855f4
 +
 +		bool should_advance_on_put_patched(std::uint32_t /*addr*/) noexcept
 +		{
-+			if (!enabled.load(std::memory_order_relaxed))
-+			{
-+				return true;
-+			}
++			if (!enabled.load(std::memory_order_relaxed)) return true;
 +			if (m_validations_in_epoch.load(std::memory_order_relaxed) == 0u)
 +			{
 +				put_patched_elided.fetch_add(1, std::memory_order_relaxed);
@@ -143411,108 +143758,9 @@ index 0000000..c4855f4
 +		}
 +	};
 +
-+	class intra_epoch_cache
-+	{
-+	public:
-+		static constexpr std::size_t table_size = 1024;
-+		static_assert((table_size & (table_size - 1u)) == 0u, "table_size must be power of two");
-+
-+		// O(1) atomic invalidation called on every CELL573_SCOPED_RSX_WRITES (`revalidate_overlapping`)
-+		// and RSX boot so scoped GPU->CPU writes can never observe stale pre-write hashes in the same epoch.
-+		void invalidate_scoped() noexcept
-+		{
-+			m_scope_gen.fetch_add(1, std::memory_order_acq_rel);
-+		}
-+
-+		bool lookup(std::uint32_t addr, std::uint32_t len, std::uint64_t epoch, std::uint64_t& out_hash) const noexcept
-+		{
-+			if (!epoch) [[unlikely]]
-+			{
-+				return false;
-+			}
-+			const std::uint64_t scope = m_scope_gen.load(std::memory_order_acquire);
-+			const std::uint64_t key = make_key(addr, len);
-+			const auto& slot = m_slots[slot_of(key)];
-+			const std::uint64_t seq = slot.seq.load(std::memory_order_acquire);
-+			if (seq & 1u) [[unlikely]]
-+			{
-+				return false;
-+			}
-+			if (slot.key.load(std::memory_order_relaxed) != key ||
-+				slot.epoch.load(std::memory_order_relaxed) != epoch ||
-+				slot.scope.load(std::memory_order_relaxed) != scope)
-+			{
-+				return false;
-+			}
-+			const std::uint64_t h = slot.hash.load(std::memory_order_relaxed);
-+			std::atomic_thread_fence(std::memory_order_acquire);
-+			if (slot.seq.load(std::memory_order_relaxed) != seq ||
-+				m_scope_gen.load(std::memory_order_acquire) != scope) [[unlikely]]
-+			{
-+				return false;
-+			}
-+			out_hash = h;
-+			return true;
-+		}
-+
-+		void publish(std::uint32_t addr, std::uint32_t len, std::uint64_t epoch, std::uint64_t hash) noexcept
-+		{
-+			if (!epoch) [[unlikely]]
-+			{
-+				return;
-+			}
-+			const std::uint64_t scope = m_scope_gen.load(std::memory_order_acquire);
-+			const std::uint64_t key = make_key(addr, len);
-+			auto& slot = m_slots[slot_of(key)];
-+			std::uint64_t seq = slot.seq.load(std::memory_order_acquire);
-+			if (seq & 1u) [[unlikely]]
-+			{
-+				return;
-+			}
-+			if (!slot.seq.compare_exchange_strong(seq, seq + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) [[unlikely]]
-+			{
-+				return;
-+			}
-+			slot.key.store(key, std::memory_order_relaxed);
-+			slot.epoch.store(epoch, std::memory_order_relaxed);
-+			slot.scope.store(scope, std::memory_order_relaxed);
-+			slot.hash.store(hash, std::memory_order_relaxed);
-+			slot.seq.store(seq + 2u, std::memory_order_release);
-+		}
-+
-+	private:
-+		struct alignas(64) entry
-+		{
-+			std::atomic<std::uint64_t> seq{0};
-+			std::atomic<std::uint64_t> key{0};
-+			std::atomic<std::uint64_t> epoch{0};
-+			std::atomic<std::uint64_t> scope{0};
-+			std::atomic<std::uint64_t> hash{0};
-+		};
-+
-+		static constexpr std::uint64_t make_key(std::uint32_t addr, std::uint32_t len) noexcept
-+		{
-+			return static_cast<std::uint64_t>(addr) | (static_cast<std::uint64_t>(len) << 32);
-+		}
-+
-+		static constexpr std::size_t slot_of(std::uint64_t key) noexcept
-+		{
-+			return static_cast<std::size_t>((key * 0x9E3779B97F4A7C15ull) >> 54) & (table_size - 1u);
-+		}
-+
-+		std::atomic<std::uint64_t> m_scope_gen{1};
-+		std::array<entry, table_size> m_slots{};
-+	};
-+
 +	inline tracker& global_tracker() noexcept
 +	{
-+		static tracker instance{};
-+		return instance;
-+	}
-+
-+	inline intra_epoch_cache& global_dedup() noexcept
-+	{
-+		static intra_epoch_cache instance{};
++		static tracker instance;
 +		return instance;
 +	}
 +} // namespace rpcs3::ios::tex_epoch_filter955
@@ -146011,10 +146259,10 @@ index 0000000..7ea9eae
 +}
 diff --git a/rpcs3/ios/IOSThermalGovernor955.h b/rpcs3/ios/IOSThermalGovernor955.h
 new file mode 100644
-index 0000000..4c55af0
+index 0000000..019126d
 --- /dev/null
 +++ b/rpcs3/ios/IOSThermalGovernor955.h
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,368 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -146058,7 +146306,9 @@ index 0000000..4c55af0
 +	inline constexpr double tier2_spu_cores = 2.50;
 +	inline constexpr double tier2_p_share = 0.30;
 +	inline constexpr std::uint32_t promote_streak_samples = 2u;
-+	inline constexpr std::uint32_t fps_drop_streak_samples = 2u;
++	inline constexpr std::uint32_t fps_drop_streak_samples = 3u; // Core 956: 1.5 s sustained smoothed drop
++	inline constexpr std::uint32_t max_proactive_tier = 2u;      // Core 956: reserve Tier 3 strictly for serious/critical
++	inline constexpr std::uint32_t hold_decay_healthy_samples = 30u; // Core 956: 15 s healthy resets exponential holdoff
 +	inline constexpr double fps_guard_floor = 0.88;
 +	inline constexpr std::uint64_t first_hold_ms = 10'000ull;
 +	inline constexpr std::uint64_t max_hold_ms = 80'000ull;
@@ -146077,6 +146327,8 @@ index 0000000..4c55af0
 +		std::uint32_t m_drop_streak = 0;
 +		std::uint32_t m_max_allowed_tier = 3;
 +		double m_ref_fps = 0.0;
++		double m_steered_fps = 0.0;
++		std::uint32_t m_healthy_samples = 0;
 +		std::uint64_t m_hold_until_ms = 0;
 +		std::uint64_t m_next_hold_ms = first_hold_ms;
 +
@@ -146095,15 +146347,21 @@ index 0000000..4c55af0
 +			if (!enabled.load(std::memory_order_relaxed))
 +			{
 +				m_tier = 0;
++				m_promote_streak = 0;
++				m_drop_streak = 0;
++				m_steered_fps = 0.0;
++				m_healthy_samples = 0u;
 +				return {0u, false, false};
 +			}
 +
-+			// Light scene guard: never steer SPU aggressively on light menus/titles (< 1.8 cores).
-+			if (process_cores < 1.80 && thermal_state <= 0)
++			// Light scene guard: never steer SPU on light menus/titles (< 1.8 cores) in Nominal or Fair.
++			if (process_cores < 1.80 && thermal_state <= 1)
 +			{
 +				m_tier = 0;
 +				m_promote_streak = 0;
 +				m_drop_streak = 0;
++				m_steered_fps = 0.0;
++				m_healthy_samples = 0u;
 +				// Do not let low-FPS loading screens clobber m_ref_fps or let 60 FPS menus latch forever.
 +				if (guest_fps >= 10.0)
 +				{
@@ -146112,48 +146370,81 @@ index 0000000..4c55af0
 +				return {0u, false, false};
 +			}
 +
-+			// Track unsteered baseline reference FPS symmetrically at tier 0 (prevents 60->30 FPS menu ratchet),
-+			// and follow improvements upward while steered.
++			// Core 956 functional control-loop fix (IPA 879 gov_prom=15/gov_dem_fps=14 84% lockout):
++			// - Loading screens / pauses / shader stalls (guest_fps < 5.0) are strictly neutral in Nominal/Fair:
++			//   never promote, demote, alter streaks, or enable Nominal CLPC relaxation during a stall.
++			// - In Serious/Critical (thermal_state >= 2), thermal protection may still promote even during a stall.
++			// - Keep m_ref_fps anchored strictly on heavy unsteered tier-0 gameplay (process_cores >= 1.80) so
++			//   brief 60 FPS menus/cutscenes in Fair or Serious cannot ratchet m_ref_fps above 30 FPS gameplay.
++			// - Reset m_steered_fps, m_drop_streak, m_promote_streak, and m_healthy_samples on EVERY tier change.
++			if (guest_fps < 5.0 && thermal_state < 2)
++			{
++				return {m_tier, m_tier >= 1u, thermal_state >= 1};
++			}
++
 +			if (guest_fps >= 5.0)
 +			{
-+				if (m_ref_fps <= 0.0)
++				if (process_cores >= 1.80)
 +				{
-+					m_ref_fps = guest_fps;
++					if (m_ref_fps <= 0.0)
++					{
++						m_ref_fps = guest_fps;
++					}
++					else if (m_tier == 0u)
++					{
++						m_ref_fps = m_ref_fps * 0.85 + guest_fps * 0.15;
++					}
 +				}
-+				else if (m_tier == 0u)
-+				{
-+					m_ref_fps = m_ref_fps * 0.85 + guest_fps * 0.15;
-+				}
-+				else if (guest_fps > m_ref_fps)
-+				{
-+					m_ref_fps = m_ref_fps * 0.70 + guest_fps * 0.30;
-+				}
-+			}
 +
-+			// Self-validation FPS guard: step down immediately if guest FPS drops below floor
-+			if (m_tier > 0 && m_ref_fps > 5.0 && guest_fps > 0.5 && guest_fps < m_ref_fps * fps_guard_floor)
-+			{
-+				if (++m_drop_streak >= fps_drop_streak_samples)
++				if (m_tier > 0u)
 +				{
-+					--m_tier;
-+					m_max_allowed_tier = m_tier;
++					m_steered_fps = (m_steered_fps <= 0.0) ? guest_fps : (m_steered_fps * 0.75 + guest_fps * 0.25);
++				}
++				else
++				{
++					m_steered_fps = 0.0;
++					m_healthy_samples = 0u;
++				}
++
++				// Self-validation FPS guard: step down on sustained smoothed FPS drop below floor
++				if (m_tier > 0u && m_ref_fps > 5.0 && m_steered_fps < m_ref_fps * fps_guard_floor)
++				{
++					m_healthy_samples = 0u;
++					if (++m_drop_streak >= fps_drop_streak_samples)
++					{
++						--m_tier;
++						m_max_allowed_tier = m_tier;
++						m_drop_streak = 0;
++						m_promote_streak = 0;
++						m_steered_fps = 0.0;
++						m_hold_until_ms = now_ms + m_next_hold_ms;
++						m_next_hold_ms = std::min<std::uint64_t>(m_next_hold_ms * 2, max_hold_ms);
++						tier_demotions_fps.fetch_add(1, std::memory_order_relaxed);
++					}
++				}
++				else
++				{
 +					m_drop_streak = 0;
-+					m_promote_streak = 0;
-+					m_hold_until_ms = now_ms + m_next_hold_ms;
-+					m_next_hold_ms = std::min<std::uint64_t>(m_next_hold_ms * 2, max_hold_ms);
-+					tier_demotions_fps.fetch_add(1, std::memory_order_relaxed);
++					if (m_tier > 0u && ++m_healthy_samples >= hold_decay_healthy_samples)
++					{
++						m_next_hold_ms = first_hold_ms;
++						m_healthy_samples = 0u;
++					}
++					if (now_ms >= m_hold_until_ms)
++					{
++						m_max_allowed_tier = 3u;
++					}
 +				}
 +			}
-+			else
++			else if (now_ms >= m_hold_until_ms)
 +			{
-+				m_drop_streak = 0;
-+				if (now_ms >= m_hold_until_ms)
-+				{
-+					m_max_allowed_tier = 3u;
-+				}
++				// Serious/Critical thermal stall path: permit thermal protection without altering FPS streaks.
++				m_max_allowed_tier = 3u;
 +			}
 +
-+			// Compute desired SPU E-core confinement tier from measured hybrid-cluster saturation + thermal state
++			// Compute desired SPU E-core confinement tier from measured hybrid-cluster saturation + thermal state.
++			// Core 956: reserve Tier 3 (all SPUs on E-cores) strictly for serious/critical thermal states to avoid
++			// IPA 879 W38 single-core P-clock spikes in Nominal/Fair; proactive steering caps at Tier 2 (5/6 SPUs E).
 +			std::uint32_t target = 0u;
 +			if (thermal_state >= 2)
 +			{
@@ -146161,18 +146452,15 @@ index 0000000..4c55af0
 +			}
 +			else if (thermal_state >= 1 && spu_cores >= tier1_spu_cores)
 +			{
-+				// Fair thermal state with heavy SPU load: confine SPU to E-cores to return to Nominal!
-+				target = (spu_cores >= tier2_spu_cores) ? 3u : 2u;
++				target = max_proactive_tier;
 +			}
 +			else if (spu_cores >= 2.10 && process_cores >= 3.00)
 +			{
-+				// Proactive Nominal preservation: heavy SPU oversubscription confines SPUs to 4 E-cores BEFORE warming to fair (FPS-guarded)!
-+				target = 3u;
++				target = max_proactive_tier;
 +			}
 +			else if (spu_cores >= tier2_spu_cores && (process_cores >= tier1_proc_cores || p_share >= tier2_p_share))
 +			{
-+				// Proactive Nominal preservation BEFORE iPhone warms to fair!
-+				target = 2u;
++				target = max_proactive_tier;
 +			}
 +			else if (spu_cores >= tier1_spu_cores && process_cores >= tier1_proc_cores)
 +			{
@@ -146186,14 +146474,20 @@ index 0000000..4c55af0
 +				if (++m_promote_streak >= promote_streak_samples)
 +				{
 +					++m_tier;
++					m_steered_fps = 0.0;
++					m_drop_streak = 0;
 +					m_promote_streak = 0;
++					m_healthy_samples = 0u;
 +					tier_promotions.fetch_add(1, std::memory_order_relaxed);
 +				}
 +			}
 +			else if (target < m_tier)
 +			{
 +				m_tier = target;
++				m_steered_fps = 0.0;
++				m_drop_streak = 0;
 +				m_promote_streak = 0;
++				m_healthy_samples = 0u;
 +			}
 +			else
 +			{
@@ -146201,9 +146495,9 @@ index 0000000..4c55af0
 +			}
 +
 +			const bool rsx_boost = (m_tier >= 1u);
-+			// Never request 30 Hz CLPC relaxation while Nominal on a >42 FPS title; IOSFrameInterval943
-+			// additionally verifies observed frame dt >= 24 ms before relaxing the work-interval period.
-+			const bool relax_clpc = (thermal_state >= 1) || (m_tier >= 2u && guest_fps > 0.0 && guest_fps < 42.0);
++			// Never request 30 Hz CLPC relaxation while Nominal on a >42 FPS title or during a <5 FPS stall;
++			// IOSFrameInterval943 additionally verifies observed frame dt >= 24 ms before relaxing period.
++			const bool relax_clpc = (thermal_state >= 1) || (m_tier >= 2u && guest_fps >= 5.0 && guest_fps < 42.0);
 +			return {m_tier, rsx_boost, relax_clpc};
 +		}
 +	};
@@ -148408,7 +148702,7 @@ index 0000000..1b34a9d
 +} // namespace rpcs3::ios::writer_park
 diff --git a/rpcs3/ios/IOSZcullEdgeFlush954.h b/rpcs3/ios/IOSZcullEdgeFlush954.h
 new file mode 100644
-index 0000000..1498c69
+index 0000000..8b21267
 --- /dev/null
 +++ b/rpcs3/ios/IOSZcullEdgeFlush954.h
 @@ -0,0 +1,46 @@
@@ -148422,7 +148716,7 @@ index 0000000..1498c69
 +{
 +	inline constexpr std::uint32_t max_submits_per_frame = 6u;
 +	inline constexpr std::uint32_t min_cb_draws = 1u;
-+	inline constexpr std::uint32_t max_deferred_draws = 16u;
++	inline constexpr std::uint32_t max_deferred_draws = 48u;
 +
 +	struct frame_state
 +	{
@@ -154365,7 +154659,7 @@ index b4602fe..37a708a 100644
  
  	rpcs3_ios_status begin_content_install() noexcept
 diff --git a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
-index 7c3389b..e1e8a33 100644
+index 7c3389b..6004c27 100644
 --- a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
 +++ b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
 @@ -1,8 +1,53 @@
@@ -154685,7 +154979,7 @@ index 7c3389b..e1e8a33 100644
  	resolved.neon_primitive_restart = resolve_mode(g_cfg.ios_experimental.neon_primitive_restart, arm64_default);
  	resolved.precomputed_indices = resolve_mode(g_cfg.ios_experimental.precomputed_indices, arm64_default);
  	resolved.mobile_spu_scheduling = resolve_mode(g_cfg.ios_experimental.mobile_spu_scheduling, false);
-@@ -58,27 +347,330 @@ void resolve_experimental_policy() noexcept
+@@ -58,27 +347,341 @@ void resolve_experimental_policy() noexcept
  	resolved.rsx_dma_wait_parking = resolve_mode(g_cfg.ios_experimental.rsx_dma_wait_parking, arm64_default);
  	resolved.vulkan_command_buffer_reclamation = resolve_mode(g_cfg.ios_experimental.vulkan_command_buffer_reclamation, arm64_default);
  	resolved.expanded_spu_scratch = resolve_mode(g_cfg.ios_experimental.expanded_spu_scratch, arm64_default);
@@ -155013,6 +155307,17 @@ index 7c3389b..e1e8a33 100644
 +		static_cast<u32>(rpcs3::ios::stale_texture_sweep::sections_per_pass),
 +		static_cast<u32>(rpcs3::ios::jit_load::maximum_window_bytes >> 20),
 +		rpcs3::ios::io_streaming955::enabled.load(std::memory_order_relaxed) ? 1u : 0u);
++	// REWINDBOX_CORE956: log Core 956 SPU spin, EDGE ZCULL deferral, texture range dedup,
++	// audio low-ring guard, I/O streak, and thermal governor control-loop parameters.
++	ios_experimental_log.notice("Resolved title policy 956: spu_streak=%u spu_rearm=%u spu_max_wait_us=%u zcull_edge_def=%u tex_mono_streak=%u audio_guard_blk=%u io_seq_streak=%u gov_cap_fair=%u",
++		static_cast<u32>(rpcs3::ios::spu_noop_spin::streak_threshold),
++		static_cast<u32>(rpcs3::ios::spu_noop_spin::rearm_rounds),
++		static_cast<u32>(rpcs3::ios::spu_noop_spin::max_wait_ns / 1000u),
++		static_cast<u32>(rpcs3::ios::zcull_edge_flush954::max_deferred_draws),
++		static_cast<u32>(rpcs3::ios::tex_epoch_filter955::tracker::min_mono_streak),
++		static_cast<u32>(rpcs3::ios::audio_pacing_954::low_ring_guard_blocks),
++		static_cast<u32>(rpcs3::ios::io_streaming955::seq_trigger_streak),
++		static_cast<u32>(rpcs3::ios::thermal_governor955::max_proactive_tier));
 +}
 +
 +void apply_spu_spin_timing_policy() noexcept
@@ -157797,7 +158102,7 @@ index 0000000..cee4f58
 +	}
 +}
 diff --git a/rpcs3/ios/RPCS3IOSPerformance.cpp b/rpcs3/ios/RPCS3IOSPerformance.cpp
-index d800542..74a2293 100644
+index d800542..05e0373 100644
 --- a/rpcs3/ios/RPCS3IOSPerformance.cpp
 +++ b/rpcs3/ios/RPCS3IOSPerformance.cpp
 @@ -1,26 +1,473 @@
@@ -158872,7 +159177,7 @@ index d800542..74a2293 100644
  		result.cpu_usage_percent = std::clamp(m_cpu_stats.get_usage(), 0.0, 100.0);
  		result.valid_fields |= RPCS3_IOS_PERFORMANCE_CPU_VALID;
  
-@@ -108,12 +1098,2096 @@ public:
+@@ -108,12 +1098,2103 @@ public:
  			result.valid_fields |= RPCS3_IOS_PERFORMANCE_MEMORY_VALID;
  		}
  
@@ -160844,6 +161149,13 @@ index d800542..74a2293 100644
 +				static_cast<unsigned long long>(rpcs3::ios::io_streaming955::readahead_hints_issued.exchange(0, std::memory_order_relaxed)),
 +				static_cast<unsigned long long>(rpcs3::ios::io_streaming955::readahead_bytes_hinted.exchange(0, std::memory_order_relaxed) >> 10),
 +				static_cast<unsigned long long>(rpcs3::ios::io_streaming955::checkpoints_deferred.exchange(0, std::memory_order_relaxed)));
++			// REWINDBOX_CORE956: incremental Core 956 telemetry (nv4097 self-releases & range-inval bloom/evicts).
++			ios_core_profiler.notice(
++				"COREPROF CORE956 session=%llu window=%llu nv4097_rel=%llu range_bloom_skip=%llu range_slot_evict=%llu scope=process_window",
++				static_cast<unsigned long long>(profile_session), static_cast<unsigned long long>(profile_window),
++				static_cast<unsigned long long>(rpcs3::ios::tex_epoch_filter955::nv4097_releases.exchange(0, std::memory_order_relaxed)),
++				static_cast<unsigned long long>(rpcs3::ios::tex_epoch_filter955::range_inval_bloom_skips.exchange(0, std::memory_order_relaxed)),
++				static_cast<unsigned long long>(rpcs3::ios::tex_epoch_filter955::range_inval_slot_evicts.exchange(0, std::memory_order_relaxed)));
 +			// REWINDBOX_MVK_ENCODE_QOS_943 (ios/IOSMoltenVKEncodeQoS943.h): the encoding queue's class and its raises.
 +			ios_core_profiler.notice("%s", rpcs3::ios::mvk_encode_qos943::take_line(profile_session, profile_window).c_str());
 +			// REWINDBOX_PPU_WAIT_FLOOR_943 (ios/IOSPpuWaitFloor943.h): the short PPU waits that were raised, and from what.
@@ -160974,7 +161286,7 @@ index d800542..74a2293 100644
  	std::atomic<u32> m_rsx_load{0};
  	std::atomic_bool m_has_rsx_load{false};
  	std::mutex m_sample_mutex;
-@@ -121,6 +3195,93 @@ private:
+@@ -121,6 +3202,93 @@ private:
  	bool m_has_fps_baseline = false;
  	u64 m_last_frame_count = 0;
  	sample_clock::time_point m_last_sample_time{};
@@ -161068,7 +161380,7 @@ index d800542..74a2293 100644
  };
  
  performance_registry g_performance_registry;
-@@ -128,6 +3289,93 @@ performance_registry g_performance_registry;
+@@ -128,6 +3296,93 @@ performance_registry g_performance_registry;
  
  namespace rpcs3::ios
  {
@@ -161162,7 +161474,7 @@ index d800542..74a2293 100644
  void reset_performance_metrics()
  {
  	g_performance_registry.reset();
-@@ -138,6 +3386,131 @@ void record_presented_frame(u32 rsx_load) noexcept
+@@ -138,6 +3393,131 @@ void record_presented_frame(u32 rsx_load) noexcept
  	g_performance_registry.record_presented_frame(rsx_load);
  }
  
@@ -161294,7 +161606,7 @@ index d800542..74a2293 100644
  u64 available_process_memory_headroom() noexcept
  {
  #ifdef RPCS3_IOS
-@@ -147,6 +3520,41 @@ u64 available_process_memory_headroom() noexcept
+@@ -147,6 +3527,41 @@ u64 available_process_memory_headroom() noexcept
  #endif
  }
  
