@@ -1,0 +1,107 @@
+From cd6839c1f39bf6df362210b145f75737d1cf0fa9 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 19:13:16 +0000
+Subject: [PATCH] 0851: rb-fg: Nominal->Fair continuity, scene-aware slowdown
+ guard, spike-resilient cost EMA, anti-flap GPU room and gated backlog drain
+
+---
+ graphics/nvn/gfx/nvn/rb_fg.h | 47 +++++++++++++++++++++++++++---------
+ 1 file changed, 35 insertions(+), 12 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/rb_fg.h b/graphics/nvn/gfx/nvn/rb_fg.h
+index a84c18a..256ea87 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg.h
++++ b/graphics/nvn/gfx/nvn/rb_fg.h
+@@ -499,7 +499,9 @@ static inline int rb_fg_step_decide(rb_fg *s, const rb_fg_in *in) {
+     if (s->streak && now - s->entered_at >= RB_FG_STREAK_END) { s->streak_was = (unsigned)s->streak; s->streak = 0; }
+     if (s->streak_was && now - s->entered_at >= RB_FG_STREAK_LONG) s->streak_was = 0;
+     if (s->cost_probes && now - s->entered_at >= RB_FG_STREAK_END) s->cost_probes = 0;
+-    if (th > s->thermal_max || th > s->thermal_in) { rb_fg_suspend(s, RB_FG_WHY_THERMAL, now); return 0; }
++    // RewindBox (0851): allow healthy Nominal (0) -> Fair (1) warmup without cooldown flapping (0848 adapts FI res to 0.75x at Fair);
++    //   strictly preserve Serious (2)+ thermal hold (0790) and explicit S2A_RB_FG_THERMAL_MAX caps.
++    if (th > s->thermal_max) { rb_fg_suspend(s, RB_FG_WHY_THERMAL, now); return 0; }
+     if (in->hold) { rb_fg_suspend(s, RB_FG_WHY_ENERGY, now); return 0; }
+     if (s->hold_serious && th >= RB_FG_HOLD_THERMAL) { rb_fg_suspend(s, RB_FG_WHY_THERMAL, now); return 0; }
+     if (in->memory > 1) { rb_fg_suspend(s, RB_FG_WHY_MEMORY, now); return 0; }
+@@ -510,11 +512,29 @@ static inline int rb_fg_step_decide(rb_fg *s, const rb_fg_in *in) {
+     if (s->wlost >= RB_FG_WIN_LOST) { rb_fg_suspend(s, RB_FG_WHY_LOST, now); return 0; }
+     s->slow_run = s->speed_rule && in->target_rule && s->target_ema > 0 && s->gap_ema * RB_FG_SPEED_EXIT > s->target_ema ? s->slow_run + 1 : 0;
+     if (s->slow_run >= RB_FG_WORSE_RUN) { rb_fg_suspend(s, RB_FG_WHY_BELOW_TARGET, now); return 0; }
+-    const double worse_lim = s->sub_target_in ? RB_FG_SUB_WORSE : RB_FG_WORSE;
+-    const unsigned worse_need = s->sub_target_in ? RB_FG_SUB_WORSE_RUN : RB_FG_WORSE_RUN;
+-    s->worse_run = s->gap_ema > s->ref_gap * worse_lim ? s->worse_run + 1 : 0;
+-    if (s->worse_run >= worse_need) { rb_fg_suspend(s, RB_FG_WHY_NATIVE_SLOWER, now); return 0; }
+-    if (s->tight >= RB_FG_TIGHT_EXIT) { rb_fg_suspend(s, RB_FG_WHY_NO_SLACK, now); return 0; }
++    {
++        // RewindBox (0851): distinguish true FG-induced slowdown (within 1 s of entry, GPU-bound, or drawable-stalled)
++        //   from natural game scene-complexity shifts when GPU and drawable headroom are clearly available.
++        const double cur_cost = s->cost_ema > 0 ? s->cost_ema : rb_fg_cost_ms(s);
++        const double worse_lim = s->sub_target_in ? RB_FG_SUB_WORSE : RB_FG_WORSE;
++        const unsigned worse_need = s->sub_target_in ? RB_FG_SUB_WORSE_RUN : RB_FG_WORSE_RUN;
++        const int headroom_proven = (now - s->entered_at >= 1.0) && s->gpu_ema > 0 &&
++            (s->gpu_ema + cur_cost <= 0.88 * s->gap_ema * 1e3) && s->tight < 0.35 &&
++            (s->last_wait_s < 0.5 * s->refresh);
++        if (s->gap_ema > s->ref_gap * worse_lim) {
++            if (headroom_proven) {
++                s->ref_gap += (s->gap_ema - s->ref_gap) * 0.125;
++                s->worse_run = 0;
++            } else if (++s->worse_run >= worse_need) {
++                rb_fg_suspend(s, RB_FG_WHY_NATIVE_SLOWER, now); return 0;
++            }
++        } else {
++            s->worse_run = 0;
++        }
++        const int real_gpu_pressure = (s->gap_ema > s->ref_gap * 1.04) ||
++            (s->gpu_ema > 0 && s->gpu_ema + cur_cost > s->gap_ema * 1e3 * 1.02);
++        if (s->tight >= RB_FG_TIGHT_EXIT && real_gpu_pressure) { rb_fg_suspend(s, RB_FG_WHY_NO_SLACK, now); return 0; }
++    }
+     {
+         // RewindBox (0849): smooth Auto 60<->120 Hz switching in gated mode (20->40, 25->50, 30->60, 40->80, 60->120) without cooldown flapping
+         const int want_hz = rb_fg_grid_now(s, s->rate_mode, th, in->low_power);
+@@ -818,13 +838,14 @@ static inline rb_fg_plan rb_fg_schedule(rb_fg *s, double now, double sent_at, in
+     p.sent_at = sent_at > 0 && sent_at <= now ? sent_at : now; p.period = gap > 0 && gap <= late_lim * ema ? gap : ema;
+     s->w.on_path++;
+     const int m = s->state == RB_FG_GEN && ema > 0 ? rb_fg_slots_tol_hz(ema, hz, RB_FG_TOL_KEEP, &p.k, &p.h, &p.g) : 1;
+-    const int queued = (s->prev_at[0] > now) + (s->prev_at[1] > now);   // presents of this path not on screen yet
++    const double q_grace = refresh * 0.5;   // RewindBox (0851): present scanning out in current half-refresh is not CA backlog
++    const int queued = (s->prev_at[0] > now + q_grace) + (s->prev_at[1] > now + q_grace);   // presents of this path genuinely queued ahead
+     const double pair_min = (p.g + p.h) * refresh;
+     const double orig_last = s->last_at;
+     double last = orig_last;
+     const double ready_s = rb_fg_ready_s(s);
+     const double ready = now + ready_s;   // RewindBox (fixup of 0674, review M1): measured readiness, the game's GPU tail included
+-    const int drifted_far = !s->restricted && last > now + 2.0 * ema;
++    const int drifted_far = ema > 0 && last > now + 2.0 * ema;   // RewindBox (0851): re-anchor runaway schedule in gated mode too
+     p.a_after = refresh - eps;   // RewindBox (fixup of 0675, review M2)
+     int alone = 0;   // why the native frame goes alone: 1 unpaired, 2 late, 3 early, 4 the display is behind (two presents waiting, drawable wait, or a refresh of drift)
+     if (m < 2) alone = 1;
+@@ -841,12 +862,12 @@ static inline rb_fg_plan rb_fg_schedule(rb_fg *s, double now, double sent_at, in
+     s->w.bytes_real += out_bytes + in_bytes;
+     if (alone) {
+         if (alone == 1) s->w.alone_unpaired++; else if (alone == 2) s->w.alone_late++; else if (alone == 3) s->w.alone_early++; else s->w.alone_queue++;
+-        if (alone == 4 && !s->restricted) {
+-            // RewindBox (patch 0781/0788): drain CoreAnimation backlog in one refresh instead of holding a minimum duration
++        if (alone == 4) {
++            // RewindBox (patch 0781/0788/0851): drain CoreAnimation backlog in one refresh instead of holding a minimum duration
+             p.a_after = 0.0;
+         }
+         if (drifted_far) {
+-            // RewindBox (patch 0788, R2 M1): reset runaway future schedule even when alone is 1/2/3
++            // RewindBox (patch 0788/0851): reset runaway future schedule even when alone is 1/2/3
+             p.a_after = 0.0;
+             s->corr_mark = fmax(s->corr_mark, last);
+             s->corr_from = s->corr_mark;
+@@ -881,7 +902,9 @@ static inline rb_fg_plan rb_fg_schedule(rb_fg *s, double now, double sent_at, in
+ //   the draw into the drawable); cut: the motion search flagged a scene cut and the frame shown is the native picture
+ static inline void rb_fg_cost(rb_fg *s, int ok, double gpu_ms, int cut) {
+     if (ok && gpu_ms > 0 && gpu_ms < 1000) {
+-        s->cost_ema = s->cost_ema > 0 ? s->cost_ema + (gpu_ms - s->cost_ema) * 0.125 : gpu_ms;
++        // RewindBox (0851): clamp isolated single-frame GPU preemption spikes in cost_ema while keeping exact raw w.cost_max/w.cost_sum
++        const double ema_sample = s->cost_ema > 0 ? fmin(gpu_ms, s->cost_ema * 2.0 + 4.0) : gpu_ms;
++        s->cost_ema = s->cost_ema > 0 ? s->cost_ema + (ema_sample - s->cost_ema) * 0.125 : gpu_ms;
+         s->cost_min = s->cost_min > 0 ? fmin(s->cost_min * 1.02, gpu_ms) : gpu_ms;   // the cost without the game's own work in between: the least seen, drifting up
+         s->w.cost_sum += gpu_ms; s->w.cost_n++; if (gpu_ms > s->w.cost_max) s->w.cost_max = gpu_ms;
+     }
+-- 
+2.56.1
+

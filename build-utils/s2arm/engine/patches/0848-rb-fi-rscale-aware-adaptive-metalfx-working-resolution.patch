@@ -1,0 +1,166 @@
+From de602e97f4a1d42d930fbad24772b08dd07a655d Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 18:47:35 +0000
+Subject: [PATCH] 0848: rb-fi: rscale-aware and GPU/thermal-adaptive MetalFX FI
+ working resolution
+
+---
+ graphics/nvn/gfx/nvn/nvn_present_fi.inc | 29 ++++++++++++++--
+ graphics/nvn/gfx/nvn/rb_fg.h            | 46 +++++++++++++++++++++++--
+ graphics/nvn/gfx/nvn/rb_fg_host.inc     |  9 +++++
+ 3 files changed, 80 insertions(+), 4 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index 187d6f8..3b41e24 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -592,9 +592,34 @@ static Class fi_class(void) {
+     if (!dc) fi_off(why);
+     return dc;
+ }
+-// RewindBox (fixup of 0708, review C2 N1): the interpolator's input for a picture of cw x ch: fi_get's, scaled to DM_PRESENT_FI_MAXH lines (1080), even sizes
++// RewindBox (fixup of 0708, review C2 N1; patch 0848): the interpolator's working input for a picture of cw x ch.
++// When S2A_RB_FI_ADAPT_RES is enabled (default 1) and rb_fg_mode() is active, aligns to 8 px and matches internal
++// render scale (e.g. 0.75x -> 1440x808) or adaptive GPU/thermal tier while preserving 100% full native & output resolution.
++static int fi_adapt_res_on(void) {
++    static _Atomic int v = -1;
++    int cur = atomic_load_explicit(&v, memory_order_relaxed);
++    if (cur < 0) {
++        const char *e = getenv("S2A_RB_FI_ADAPT_RES");
++        cur = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, cur, memory_order_relaxed);
++    }
++    return cur;
++}
+ static void fi_input_size(NSUInteger cw, NSUInteger ch, int *iw, int *ih) {
+-    static int maxh = -1; if (maxh < 0) { const char *e = getenv("DM_PRESENT_FI_MAXH"); maxh = e && atoi(e) > 0 ? atoi(e) : 1080; }
++    static _Atomic int maxh_c = -1;
++    int maxh = atomic_load_explicit(&maxh_c, memory_order_relaxed);
++    if (maxh < 0) {
++        const char *e = getenv("DM_PRESENT_FI_MAXH");
++        maxh = e && atoi(e) > 0 ? atoi(e) : 1080;
++        atomic_store_explicit(&maxh_c, maxh, memory_order_relaxed);
++    }
++    if (fi_adapt_res_on() && rb_fg_mode()) {
++        const char *rse = getenv("S2A_RES_SCALE");
++        double rs = rse && *rse ? atof(rse) : 1.0;
++        if (!(rs > 0.0) || rs > 1.0) rs = 1.0;
++        rb_fg_work_size((int)cw, (int)ch, rs, maxh, rb_fg_host_res_scale(), iw, ih);
++        return;
++    }
+     double s = ch > (NSUInteger)maxh ? (double)maxh / ch : 1;
+     *iw = (int)(cw * s) & ~1; *ih = (int)(ch * s) & ~1;
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_fg.h b/graphics/nvn/gfx/nvn/rb_fg.h
+index 40de574..7ddd649 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg.h
++++ b/graphics/nvn/gfx/nvn/rb_fg.h
+@@ -132,7 +132,7 @@ typedef struct {
+     int restricted;     // RewindBox (0790/0847): 1 = gated rules by default (safe thermal/GPU/cost/jitter/memory/slowdown gates); 0 = opt-in unrestricted (S2A_RB_FG_UNRESTRICTED=1)
+     int speed_rule;     // RewindBox (0847): 0 = adaptive headroom-gated admission for sub-target rates (default); 1 = legacy strict 97% target cadence (S2A_RB_FG_SPEED=1)
+     // the controller
+-    int state, why, grid_hz, thermal_in, streak;
++    int state, why, grid_hz, thermal_in, last_thermal, streak;
+     int sub_target_in;  // RewindBox (0847): 1 if this episode entered below the game's declared target cadence (tighter slowdown guard)
+     int streak_why; unsigned streak_was;   // RewindBox (fixup of 0674, review C2 m4): the cause of the last suspension; the streak an episode of RB_FG_STREAK_END ended
+     double refresh, last_now, gap, gap_ema, gap_dev, gpu_ema, ref_gap, entered_at, hold_until, tight, gaps[8];
+@@ -243,6 +243,47 @@ static inline double rb_fg_afford_px(const rb_fg *s) {
+     const double per_px = s->cost_ema > 0 && s->in_w && s->in_h ? s->cost_ema / ((double)s->in_w * s->in_h) : RB_FG_COST_PRIOR_MS / (1920.0 * 1080.0);
+     return RB_FG_COST_FIT * RB_FG_COST_SHARE * s->gap_ema * 1e3 / per_px;
+ }
++#define RB_FG_HAS_ADAPT_RES 1
++// RewindBox (0848): adaptive MetalFX FI working-resolution multiplier (1.0 / 0.75 / 0.667).
++// Native frames (slot 2) and output drawables always stay at 100% full resolution; only the
++// intermediate FI input/output textures adapt to GPU budget and thermal state.
++static inline double rb_fg_res_scale_factor(const rb_fg *s, int thermal) {
++    if (!s->restricted) return 1.0;
++    const double gap_ms = s->gap_ema > 0 ? s->gap_ema * 1e3 : 0.0;
++    const double cost_ms = s->cost_ema > 0 ? s->cost_ema : 0.0;
++    const double gpu_ms = s->gpu_ema > 0 ? s->gpu_ema : 0.0;
++    if (gap_ms > 0 && cost_ms > 0) {
++        if (cost_ms > 0.42 * gap_ms || (gpu_ms > 0 && gpu_ms + cost_ms > 0.90 * gap_ms)) return 0.667;
++        if (cost_ms > 0.32 * gap_ms || (gpu_ms > 0 && gpu_ms + cost_ms > 0.80 * gap_ms)) return 0.75;
++    }
++    if (thermal >= 1) return 0.75;
++    return 1.0;
++}
++// RewindBox (0848): compute 8-px-aligned FI working dimensions matching internal render scale (e.g. 0.75x)
++// or adaptive GPU/thermal tier without ever dropping below 540p (or 720p at 1.0x native render) or distorting aspect.
++static inline void rb_fg_work_size(int cw, int ch, double rscale, int maxh, double tier_mult, int *iw, int *ih) {
++    if (cw < 16 || ch < 16) { *iw = cw & ~1; *ih = ch & ~1; return; }
++    if (maxh < 256) maxh = 1080;
++    double base_s = ch > maxh ? (double)maxh / (double)ch : 1.0;
++    double rs = (rscale > 0.25 && rscale < 1.0) ? rscale : 1.0;
++    if (rs < 0.667) rs = 0.667;   // floor at 0.667x (~720p on 1080p) to preserve HUD legibility on generated frames
++    double tm = (tier_mult > 0.5 && tier_mult < 1.0) ? tier_mult : 1.0;
++    double work_s = rs < tm ? rs : tm;
++    // Never scale down an already-small picture below 540p height
++    double eff_h = (double)ch * base_s * work_s;
++    if (eff_h < 540.0 && (double)ch * base_s >= 540.0) work_s = 540.0 / ((double)ch * base_s);
++    double s = base_s * work_s;
++    int w = ((int)llround((double)cw * s) + 4) & ~7;
++    int h = ((int)llround((double)ch * s) + 4) & ~7;
++    if (w < 16) w = 16;
++    if (h < 16) h = 16;
++    // Keep within original base_s bounds
++    int bw = ((int)((double)cw * base_s)) & ~1;
++    int bh = ((int)((double)ch * base_s)) & ~1;
++    if (w > bw && bw >= 16) w = bw & ~7 ? (bw & ~7) : bw;
++    if (h > bh && bh >= 16) h = bh & ~7 ? (bh & ~7) : bh;
++    *iw = w; *ih = h;
++}
+ static inline void rb_fg_input_size(rb_fg *s, unsigned w, unsigned h) {   // the host, when an interpolator of input w x h is made
+     if (w == s->in_w && h == s->in_h) return;
+     if (s->in_w) { s->cost_min = s->cost_ema = 0; s->cost_refused_at = 0; s->cost_probes = 0; s->ready_n = 0; s->ready_ema = s->ready_dev = 0; }
+@@ -323,6 +364,7 @@ static inline int rb_fg_entry_why(const rb_fg *s, const rb_fg_in *in, int *grid)
+ static inline int rb_fg_step_decide(rb_fg *s, const rb_fg_in *in) {
+     const double now = in->now;
+     const int th = in->thermal < 0 ? 0 : in->thermal;
++    s->last_thermal = th;
+     double gap = s->last_now > 0 && now > s->last_now ? now - s->last_now : 0;
+     s->last_now = now; s->gap = gap; s->gaps[s->frames & 7] = gap; s->low_power = in->low_power != 0;
+     if (!s->w.t0) s->w.t0 = now;
+@@ -563,7 +605,7 @@ static inline int rb_fg_release_wanted(const rb_fg *s) { return s->state == RB_F
+ #define RB_FG_BUILD_SHARE 0.5
+ #define RB_FG_UNSERVED_S 1.5
+ #define RB_FG_REBUILD_GROW 0.10
+-#define RB_FG_REBUILD_SHRINK 0.20
++#define RB_FG_REBUILD_SHRINK 0.10
+ enum { RB_FG_ASPECT_RUN = 8, RB_FG_HIST_BIN = 8, RB_FG_HIST_N = 512 };   // ... the windows count pictures by width and by height in 8 px steps, up to 4096
+ #define RB_FG_BUILD_RETRY0 5.0
+ #define RB_FG_BUILD_RETRY_MAX 80.0
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_host.inc b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+index fcde545..a484685 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg_host.inc
++++ b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+@@ -33,6 +33,7 @@ static _Atomic int g_rb_fg_wants_cached;         // RewindBox: cached (rb_fg_wan
+ static _Atomic uint64_t g_rb_fg_afford_bits;     // RewindBox: cached rb_fg_afford_px bits for lock-free rb_fg_host_afford_px
+ static _Atomic int g_rb_fg_rel_static;           // RewindBox: cached release reason (1..3) for lock-free rb_fg_host_release_wanted
+ static _Atomic uint64_t g_rb_fg_idle_until_bits; // RewindBox: cached idle-release deadline (wanted_at + RB_FG_IDLE_RELEASE, or 0)
++static _Atomic uint64_t g_rb_fg_res_scale_bits;  // RewindBox (0848): cached rb_fg_res_scale_factor bits for lock-free fi_input_size
+ static _Atomic uint64_t g_rb_fg_tier_sample_n;   // RewindBox: frame sample counter so rb_fg_tier samples outside g_rb_fg_mu once
+ static _Atomic uint64_t g_rb_fg_wait_ns;         // RewindBox (patch 0781/0788): max single CAMetalLayer nextDrawable wait on previous FI frame (ns)
+ 
+@@ -47,11 +48,19 @@ static inline void rb_fg_host_clear_wait(void) {
+ static inline uint64_t rb_fg_d2u(double v) { uint64_t u; memcpy(&u, &v, sizeof u); return u; }
+ static inline double rb_fg_u2d(uint64_t u) { double v; memcpy(&v, &u, sizeof v); return v; }
+ 
++static inline double rb_fg_host_res_scale(void) {
++    const uint64_t bits = atomic_load_explicit(&g_rb_fg_res_scale_bits, memory_order_relaxed);
++    if (!bits) return 1.0;
++    const double v = rb_fg_u2d(bits);
++    return (v > 0.5 && v <= 1.0) ? v : 1.0;
++}
++
+ static inline void rb_fg_host_sync_atomics_locked(void) {
+     const int wants = rb_fg_wants_input(&g_rb_fg);
+     const int mem_ok = g_rb_fg.restricted ? !g_rb_fg_memory : g_rb_fg_memory < 2;
+     atomic_store_explicit(&g_rb_fg_wants_cached, wants && mem_ok, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_fg_afford_bits, rb_fg_d2u(rb_fg_afford_px(&g_rb_fg)), memory_order_relaxed);
++    atomic_store_explicit(&g_rb_fg_res_scale_bits, rb_fg_d2u(rb_fg_res_scale_factor(&g_rb_fg, g_rb_fg.last_thermal)), memory_order_relaxed);
+     const int r_static = rb_fg_release_wanted(&g_rb_fg) ? 1
+                        : g_rb_fg.state != RB_FG_GEN && rb_fg_cost_gave_up(&g_rb_fg) ? 2
+                        : g_rb_fg.state != RB_FG_GEN && g_rb_fg_memory > 1 ? 3 : 0;
+-- 
+2.56.1
+

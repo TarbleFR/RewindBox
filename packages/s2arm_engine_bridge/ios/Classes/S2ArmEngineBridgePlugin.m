@@ -147,6 +147,50 @@ static BOOL S2ArmPathInside(NSString *path, NSString *root);
 static void S2ArmPrepareSaveFolder(NSString *folder, NSString *docs);
 static void S2ArmLogSaveImport(NSString *folder);
 
+// Reads maximumFramesPerSecond from the active foreground UIWindowScene's screen (avoiding
+// iOS 26's UIScreen.mainScreen deprecation warning), with a warning-scoped fallback.
+static NSInteger S2ArmActiveScreenMaxHzOnMain(void) {
+  for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+    if (scene.activationState != UISceneActivationStateForegroundActive || ![scene isKindOfClass:UIWindowScene.class]) continue;
+    if (![scene.session.role isEqualToString:UIWindowSceneSessionRoleApplication]) continue;
+    NSInteger hz = ((UIWindowScene *)scene).screen.maximumFramesPerSecond;
+    if (hz >= 60 && hz <= 240) return hz;
+  }
+  for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+    if (scene.activationState != UISceneActivationStateForegroundActive || ![scene isKindOfClass:UIWindowScene.class]) continue;
+    NSInteger hz = ((UIWindowScene *)scene).screen.maximumFramesPerSecond;
+    if (hz >= 60 && hz <= 240) return hz;
+  }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  return UIScreen.mainScreen.maximumFramesPerSecond;
+#pragma clang diagnostic pop
+}
+
+// ar882: export the active display's maximumFramesPerSecond as S2A_RB_SCREEN_MAX_HZ so
+// rb_fg_set_rate() knows ProMotion 120 Hz from frame 0 before front_metal_layer() attaches.
+// Mirrors ExportDisplayRate ownership: a launch-env or env.txt value is always kept; only this
+// bridge's own previous export is refreshed when a parked game resumes.
+static char gScreenMaxHzGiven[16];
+static int S2ArmExportScreenMaxHz(void) {
+  const char *current = getenv("S2A_RB_SCREEN_MAX_HZ");
+  if (current && !(gScreenMaxHzGiven[0] && strcmp(current, gScreenMaxHzGiven) == 0)) return 0;
+  __block NSInteger screenMaxHz = 0;
+  if ([NSThread isMainThread]) {
+    screenMaxHz = S2ArmActiveScreenMaxHzOnMain();
+  } else {
+    dispatch_sync(dispatch_get_main_queue(), ^{
+      screenMaxHz = S2ArmActiveScreenMaxHzOnMain();
+    });
+  }
+  if (screenMaxHz < 60 || screenMaxHz > 240) return 0;
+  char hzBuf[16];
+  snprintf(hzBuf, sizeof hzBuf, "%ld", (long)screenMaxHz);
+  if (setenv("S2A_RB_SCREEN_MAX_HZ", hzBuf, 1) != 0) return -1;
+  strlcpy(gScreenMaxHzGiven, hzBuf, sizeof gScreenMaxHzGiven);
+  return 0;
+}
+
 // The engine writes its own log to <game>/docs/host.log (patch 0009) and keeps the previous ones in <game>/docs/logs/,
 // inside Library, which Files does not show. A copy goes to Documents/Diagnostics/S2Arm/engine/<gid>/ at each app start
 // and at each session end, so that the player can send it: Mario Kart World on IPA 731 stalled 10 minutes in the
@@ -686,6 +730,7 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
   }
   // Settings changed while parked apply now (the rebuild reloads the graphics settings): the game's profile when it has one
   S2ArmSettingsPrepareLaunch(gid);
+  (void)S2ArmExportScreenMaxHz();
   NSMutableDictionary *benchmark = [self.benchmarkContext mutableCopy] ?: [NSMutableDictionary dictionary];
   benchmark[@"settings"] = S2ArmSettingsForGame(gid);   // launch preferences; the engine reports effective settings at begin
   self.benchmarkContext = benchmark;
@@ -907,6 +952,7 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   // Universal shadow scaling, fluid non-blocking pipeline compilation (patch 0419), and performance/thermal profile.
   int frameInterpolationProfile = setenv("S2A_RB_FI", (S2ArmFrameGenerationLegacy() ? S2ArmSettingsFrameInterpolation(gid) : S2ArmSettingsFrameGeneration(gid)) ? "1" : "0", 0);
   int frameInterpolationAllProfile = setenv("S2A_RB_FI_ALL", S2ArmSettingsFrameInterpolationAll(gid) ? "1" : "0", 0);
+  int screenMaxHzProfile = S2ArmExportScreenMaxHz();
   int shadowScaleProfile = setenv("S2A_RB_SHADOW_SCALE", S2ArmSettingsShadowQuality(gid).UTF8String, 0);
   int fluidPsoProfile = setenv("S2A_RB_FLUID_PSO", [S2ArmSettingsPipelineMode(gid) isEqualToString:@"strict"] ? "0" : "1", 0);
   NSString *perfProfile = S2ArmSettingsPerformanceProfile(gid);
@@ -926,7 +972,7 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
                        uniformBoundsProfile || waitProbeProfile || frameKeyProfile ||
                        displayTicksProfile || noLockProfile || residencyCensusProfile || shaderVariantProfile || automaticProbeProfile ||
                        saveRestoreProfile || saveTitleSlots || metalFxProfile || coldCacheProfile ||
-                       frameInterpolationProfile || frameInterpolationAllProfile ||
+                       frameInterpolationProfile || frameInterpolationAllProfile || screenMaxHzProfile ||
                        shadowScaleProfile || fluidPsoProfile || perfProfileStatus;
   s2arm_journal("gameProfile", profileFailed ? "failed" : "selected",
                 "\"profile\":\"%s\"", fastFusion ? "fast-fusion" : marioKartWorld ? "mario-kart-world" : zeldaOotRemake ? "zelda-oot-remake" : fireEmblem ? "fire-emblem" : "default");
