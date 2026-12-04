@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "ddf030e686688fa203e1ac41c76976f5872e576bafec806e90f8a01d1c144730",
+  "packagedFingerprint": "95767caced5e51987b94151c26d265dc5d483e6f1467e25a06dcc2455bb803f4",
   "producers": {
     "engine": {
-      "run": 47393774946,
+      "run": 47413467178,
       "attempt": 1,
-      "artifact": 15873846179,
-      "name": "s2arm-engine-framework-7b793a3c04f70445e1466904e590d05fd688e382",
-      "bytes": 26004295,
-      "sha256": "62f65d66b57d385c784d2575e9ff3caba543857a5215323ffbbf65c82840c3eb",
-      "headSha": "7b793a3c04f70445e1466904e590d05fd688e382",
+      "artifact": 15885316417,
+      "name": "s2arm-engine-framework-4f9929db753fb7c97737a2898b9c504bcab2c5eb",
+      "bytes": 26011942,
+      "sha256": "6d67a2bfe2cc1b61507efe2b12f999d6a970ab43febdd3a37febacc9b19f123c",
+      "headSha": "4f9929db753fb7c97737a2898b9c504bcab2c5eb",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-03T18:19:26Z",
+      "expiresAt": "2027-01-03T20:12:23Z",
       "members": {
-        "S2ArmEngine.framework.zip": "8d23289f385bf24885c1385cf4ac8bc9c565e266661ec4f49ae9f8f0b8ff23e7",
-        "NS2Pro.framework.zip": "4a7ffb6843b5718d6ba20d90a62086b0b00c72cdf0cfa392ddeb7ad3e69d9a9d"
+        "S2ArmEngine.framework.zip": "7e76455dec44381cf702c57f538cc34f5e83682a4e87a81058c46554a4f23759",
+        "NS2Pro.framework.zip": "0a20127cb63f650deecffa674e42e2b4a5f34515adb50cdef487b4b71293b1bd"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "62f65d66b57d385c784d2575e9ff3caba543857a5215323ffbbf65c82840c3eb",
+    "engine": "6d67a2bfe2cc1b61507efe2b12f999d6a970ab43febdd3a37febacc9b19f123c",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "8be9aa61226bfa1bc2496bfd1970acb4649e81fa092d305960f7d3688b56e700",
-      "bytes": 117343184,
-      "fingerprint": "ddf030e686688fa203e1ac41c76976f5872e576bafec806e90f8a01d1c144730"
+      "sha256": "d798365d785a8db9bb73dfe7952caf193cc81c972a64270440fbb1e33285544e",
+      "bytes": 117360992,
+      "fingerprint": "95767caced5e51987b94151c26d265dc5d483e6f1467e25a06dcc2455bb803f4"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "53fdec3ca202e9176b0aa9973476b1802096931845cd78ae8a3e1a66333d2014",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 47393774946,
+      "run": 47413467178,
       "attempt": 1,
-      "head_sha": "7b793a3c04f70445e1466904e590d05fd688e382",
+      "head_sha": "4f9929db753fb7c97737a2898b9c504bcab2c5eb",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -3502,11 +3502,35 @@
         {
           "name": "0846-fix-arc-externally-retained-param-in-rs-rescale-to.patch",
           "sha256": "523ecdec407d754b3dba190484c8e22cf4fef17c8392a0f5399f9831c4002488"
+        },
+        {
+          "name": "0847-rb-fg-adaptive-headroom-gated-sub-target-admission.patch",
+          "sha256": "524fad0f1ffecc8c02a1e0fe4b579f1075210e66ac48fbd369b8fa0add8d3f6e"
+        },
+        {
+          "name": "0848-rb-fi-rscale-aware-adaptive-metalfx-working-resolution.patch",
+          "sha256": "729c39e1f27bf5062fec69b4aaf7eb65d24de3cc48c2108c5601211cce134ec0"
+        },
+        {
+          "name": "0849-rb-fg-promotion-120hz-cadisplaylink-hint-and-auto-hysteresis.patch",
+          "sha256": "8dc2ff6abdd1e3f4b8c6c6d4225a0a8a4f113614a1fb32e2101f11ca2ee3811d"
+        },
+        {
+          "name": "0850-rb-fi-bit-exact-static-block-mvmatch-earlyout-drop-mvdown2.patch",
+          "sha256": "8acd226c583ea48dc71464b1f6c95d8f81f4646ae648cb8aef829ffbf6327590"
+        },
+        {
+          "name": "0851-rb-fg-fair-continuity-scene-slowdown-guard-cost-ema-drain.patch",
+          "sha256": "ef2c0d2e438caf1efe677132b7e3dad7af7a77fab0d41e9060be308972fca6b2"
+        },
+        {
+          "name": "0852-rb-fg-fi-adversarial-audit-fixups-lifecycle-tier-safety.patch",
+          "sha256": "281a3797a89f62f3ad760caaafc4639afffe9125b8c2de16583157f24b3a67de"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "8d23289f385bf24885c1385cf4ac8bc9c565e266661ec4f49ae9f8f0b8ff23e7",
-        "NS2Pro.framework.zip": "4a7ffb6843b5718d6ba20d90a62086b0b00c72cdf0cfa392ddeb7ad3e69d9a9d"
+        "S2ArmEngine.framework.zip": "7e76455dec44381cf702c57f538cc34f5e83682a4e87a81058c46554a4f23759",
+        "NS2Pro.framework.zip": "0a20127cb63f650deecffa674e42e2b4a5f34515adb50cdef487b4b71293b1bd"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
