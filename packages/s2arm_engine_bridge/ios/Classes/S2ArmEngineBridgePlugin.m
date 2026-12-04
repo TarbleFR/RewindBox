@@ -300,6 +300,7 @@ static NSString *S2ArmEnginePath(void) {
 @property(nonatomic, copy, nullable) NSDictionary<NSString *, NSString *> *menuStrings;   // from Dart, for the in-game menu
 @property(nonatomic, strong, nullable) UIViewController *engineViewController;   // presented while a game runs (main thread)
 @property(nonatomic, strong, nullable) S2ArmSessionMenu *sessionMenu;             // RewindBox's in-game menu (main thread)
+@property(nonatomic, assign) BOOL displayRateChangedLive;                          // user changed displayRate in-menu during this session
 @property(atomic, copy, nullable) NSDictionary<NSString *, id> *benchmarkContext;
 @property(nonatomic, copy, nullable) NSString *saveFolder;   // Documents/S2Arm/Saves/<game>, given to the engine
 @property(nonatomic, copy, nullable) NSString *runningGameId;   // main thread, from launch through view dismissal
@@ -744,14 +745,14 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
   __block int resumeRc = 0;
   __block NSString *resumeError = nil;
   dispatch_async(dispatch_get_main_queue(), ^{
-    UIViewController *presenter = S2ArmTopViewController();
-    if (!presenter) {
-      resumeError = @"no foreground view controller to present the game on";
-      resumeRc = -1;
-      dispatch_semaphore_signal(done);
-      return;
-    }
-    [presenter presentViewController:vc
+    [self waitForPresenterWithAttemptsLeft:10 ready:^(UIViewController *_Nullable presenter) {
+      if (!presenter) {
+        resumeError = @"no foreground view controller to present the game on";
+        resumeRc = -1;
+        dispatch_semaphore_signal(done);
+        return;
+      }
+      [presenter presentViewController:vc
                            animated:NO
                          completion:^{
                            char error[600] = "";
@@ -771,6 +772,7 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
                            }
                            dispatch_semaphore_signal(done);
                          }];
+    }];
   });
   dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
   if (resumeRc != 0) return launchFail(@"engineStartFailed", @"resume", resumeError);
@@ -1096,28 +1098,29 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   __block int startRc = 0;
   __block NSString *startError = nil;
   dispatch_async(dispatch_get_main_queue(), ^{
-    UIViewController *presenter = S2ArmTopViewController();
-    if (!presenter) {
-      startError = @"no foreground view controller to present the game on";
-      startRc = -1;
-      dispatch_semaphore_signal(done);
-      return;
-    }
-    [presenter presentViewController:vc
-                           animated:NO
-                         completion:^{
-                           char error[600] = "";
-                           startRc = start(error, sizeof error);
-                           if (startRc != 0) {
-                             startError = @(error);
-                             [vc dismissViewControllerAnimated:NO completion:^{ dispatch_semaphore_signal(done); }];
-                             return;
-                           } else {
-                             [self attachSessionMenuTo:vc stop:stop];
-                             if (pendingGPU) [self monitorGraphics:generation inView:vc.view status:graphicsStatus];
-                           }
-                           dispatch_semaphore_signal(done);
-                         }];
+    [self waitForPresenterWithAttemptsLeft:10 ready:^(UIViewController *_Nullable presenter) {
+      if (!presenter) {
+        startError = @"no foreground view controller to present the game on";
+        startRc = -1;
+        dispatch_semaphore_signal(done);
+        return;
+      }
+      [presenter presentViewController:vc
+                             animated:NO
+                           completion:^{
+                             char error[600] = "";
+                             startRc = start(error, sizeof error);
+                             if (startRc != 0) {
+                               startError = @(error);
+                               [vc dismissViewControllerAnimated:NO completion:^{ dispatch_semaphore_signal(done); }];
+                               return;
+                             } else {
+                               [self attachSessionMenuTo:vc stop:stop];
+                               if (pendingGPU) [self monitorGraphics:generation inView:vc.view status:graphicsStatus];
+                             }
+                             dispatch_semaphore_signal(done);
+                           }];
+    }];
   });
   dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
   if (startRc != 0) return launchFail(@"engineStartFailed", @"start", startError);
@@ -1250,7 +1253,9 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
     self.sessionMenu.applyNow = ^BOOL(NSString *setting, id value) { return [weakSelf applyLiveSetting:setting value:value]; };
   }
   const char *frameInterpolationAsked = getenv("S2A_RB_FI");
-  self.sessionMenu.frameInterpolationLive = frameInterpolation && frameInterpolationAsked && strcmp(frameInterpolationAsked, "1") == 0;
+  // Engine patch 0856 (s2a_rb_guest_fg_status exported): safe live arming of Frame Generation even when started with S2A_RB_FI=0.
+  BOOL frameInterpolationCanArmLive = dlsym(RTLD_DEFAULT, S2A_RB_GUEST_FG_STATUS) != NULL && !S2ArmFrameGenerationLegacy();
+  self.sessionMenu.frameInterpolationLive = frameInterpolation && (frameInterpolationCanArmLive || (frameInterpolationAsked && strcmp(frameInterpolationAsked, "1") == 0));
   // The display rate applies at once only where the engine has its setter (an engine without it, or one whose export list hides it, takes it at the next start)
   self.sessionMenu.displayRateLive = dlsym(RTLD_DEFAULT, S2A_RB_GUEST_SET_DISPLAY_RATE) != NULL && !S2ArmFrameGenerationLegacy();
   // Whether it applies now: the engine's setter answers for the stored rate (taken or already in effect: 0; Metal 3, before the first frame, or not under
@@ -1264,13 +1269,25 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
       return setRate([stored isEqualToString:@"60"] ? 1 : [stored isEqualToString:@"120"] ? 2 : 0) == 0;
     };
   }
+  self.displayRateChangedLive = NO;
+  if (dlsym(RTLD_DEFAULT, S2A_RB_GUEST_FG_STATUS) != NULL) {
+    self.sessionMenu.frameGenerationStatus = ^NSDictionary<NSString *, id> *_Nullable(void) {
+      s2a_rb_guest_fg_status_fn getStatus = (s2a_rb_guest_fg_status_fn)dlsym(RTLD_DEFAULT, S2A_RB_GUEST_FG_STATUS);
+      if (!getStatus) return nil;
+      char buf[1024] = {0};
+      if (getStatus(buf, sizeof buf) != 0) return nil;
+      NSData *data = [NSData dataWithBytes:buf length:strnlen(buf, sizeof buf)];
+      id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+      return [parsed isKindOfClass:NSDictionary.class] ? parsed : nil;
+    };
+  }
   [self.sessionMenu attach];
   s2arm_journal("menu", "attached", NULL);
   [self watchGameView:stop];
 }
 
 // Patch 0078 (engine): the limit changed during play. YES when the engine took it (from its next frame on).
-// Patch 0345 / 0421 (engine): frame generation (classic / adaptive all-games) switched during play.
+// Patch 0345 / 0421 / 0856 (engine): frame generation (classic / adaptive all-games) switched during play.
 // Patch 0419 (engine): fluid vs strict pipeline compilation switched during play.
 - (BOOL)applyLiveSetting:(NSString *)setting value:(id)value {
   // Frame generation for every game (engine rb_fg.h): on = mode 2 (the engine follows the measured rate of every game), off = 0. Under the engine's kill
@@ -1282,7 +1299,12 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
     if (!interp) return NO;
     int on = [value boolValue] ? (S2ArmFrameGenerationLegacy() ? (S2ArmSettingsFrameInterpolationAll(self.sessionMenu.gameId) ? 2 : 1) : 2) : 0;
     int answer = interp(on);
-    if (answer == 0) [self liveSettingTaken:setting value:@([value boolValue])];
+    if (answer == 0) {
+      [self liveSettingTaken:setting value:@([value boolValue])];
+      if (on > 0 && self.sessionMenu && self.displayRateChangedLive && !S2ArmFrameGenerationLegacy()) {
+        (void)[self applyLiveSetting:@"displayRate" value:S2ArmSettingsDisplayRate(self.sessionMenu.gameId)];
+      }
+    }
     if (answer == -2) self.sessionMenu.frameInterpolationUnavailable = YES;
     s2arm_journal("frameGeneration", answer == 0 ? "now" : answer == -2 ? "unavailable" : "nextStart", "\"on\":%d,\"rc\":%d",
                   [value boolValue] ? 1 : 0, answer);
@@ -1290,6 +1312,7 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   }
   if ([setting isEqualToString:@"displayRate"]) {
     if (![value isKindOfClass:NSString.class] || ![S2ArmSettingsValues(@"displayRate") containsObject:value]) return NO;
+    if (self.sessionMenu) self.displayRateChangedLive = YES;
     s2a_rb_guest_set_display_rate_fn setRate =
         (s2a_rb_guest_set_display_rate_fn)dlsym(RTLD_DEFAULT, S2A_RB_GUEST_SET_DISPLAY_RATE);
     if (!setRate) return NO;   // an engine before it: S2A_RB_DISPLAY_RATE at the next start
@@ -1579,10 +1602,10 @@ static void S2ArmLogSaveImport(NSString *folder) {
 // The view controller the game is presented on: the top of the visible, normal-level window of the foreground application scene (the key
 // window first). A transparent window above it (RewindBox's achievement text host, NeoPlay's overlay) or a hidden one never hosts the game:
 // the game would leave the screen with that window. With no such window, the key window as before.
-static UIViewController *S2ArmTopViewController(void) {
+static UIViewController *S2ArmTopViewControllerForState(UISceneActivationState state, BOOL allowFallbackKeyWindow) {
   NSMutableArray<UIWindow *> *windows = [NSMutableArray array];
   for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-    if (scene.activationState != UISceneActivationStateForegroundActive || ![scene isKindOfClass:UIWindowScene.class]) continue;
+    if (scene.activationState != state || ![scene isKindOfClass:UIWindowScene.class]) continue;
     if (![scene.session.role isEqualToString:UIWindowSceneSessionRoleApplication]) continue;
     for (UIWindow *window in ((UIWindowScene *)scene).windows) {
       if (window.isHidden || window.alpha <= 0 || window.windowLevel != UIWindowLevelNormal || !window.rootViewController) continue;
@@ -1591,9 +1614,9 @@ static UIViewController *S2ArmTopViewController(void) {
     }
   }
   UIViewController *top = windows.firstObject.rootViewController;
-  if (!top) {
+  if (!top && allowFallbackKeyWindow) {
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-      if (scene.activationState != UISceneActivationStateForegroundActive || ![scene isKindOfClass:UIWindowScene.class]) continue;
+      if (scene.activationState != state || ![scene isKindOfClass:UIWindowScene.class]) continue;
       for (UIWindow *window in ((UIWindowScene *)scene).windows) {
         if (window.isKeyWindow) top = window.rootViewController;
       }
@@ -1601,6 +1624,32 @@ static UIViewController *S2ArmTopViewController(void) {
   }
   while (top.presentedViewController) top = top.presentedViewController;
   return top;
+}
+
+static UIViewController *S2ArmTopViewController(void) {
+  // Prefer ForegroundActive; fall back to a visible normal-level ForegroundInactive app window during the brief JIT-helper return transition.
+  return S2ArmTopViewControllerForState(UISceneActivationStateForegroundActive, YES)
+      ?: S2ArmTopViewControllerForState(UISceneActivationStateForegroundInactive, NO);
+}
+
+// Main thread: wait briefly for a settled (not presenting/dismissing) foreground presenter before calling presentViewController:
+// so UIKit never drops the completion block and deadlocks the launch/resume semaphore during scene/modal transitions.
+- (void)waitForPresenterWithAttemptsLeft:(int)attempts ready:(void (^)(UIViewController *_Nullable presenter))ready {
+  UIViewController *presenter = S2ArmTopViewController();
+  if (presenter && !presenter.isBeingPresented && !presenter.isBeingDismissed) {
+    ready(presenter);
+    return;
+  }
+  if (attempts <= 0) {
+    ready(nil);
+    return;
+  }
+  __weak S2ArmEngineBridgePlugin *weakSelf = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(150 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+    S2ArmEngineBridgePlugin *strongSelf = weakSelf;
+    if (!strongSelf) { ready(nil); return; }
+    [strongSelf waitForPresenterWithAttemptsLeft:attempts - 1 ready:ready];
+  });
 }
 
 @end

@@ -1,0 +1,61 @@
+From 527c9c5e458f2c3f0c3ff1970cdf88bc8513d256 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 22:14:10 +0000
+Subject: [PATCH] rb-fg: keep predicted p.r_at FIFO-monotonic on alone==4 and
+ gate fast_run during ProMotion ramp grace
+
+---
+ graphics/nvn/gfx/nvn/rb_fg.h | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/rb_fg.h b/graphics/nvn/gfx/nvn/rb_fg.h
+index e4071bf..7a10fa2 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg.h
++++ b/graphics/nvn/gfx/nvn/rb_fg.h
+@@ -208,6 +208,7 @@ static inline int rb_fg_wants_120hz(const rb_fg *s) {
+ }
+ // RewindBox (0852): unified grid-switch helper advancing corr_mark (never zeroing it!) and clearing shown_last/fast_run/slow_run/odd counters
+ static inline void rb_fg_switch_grid(rb_fg *s, int want_hz, double now) {
++    const int keep_120_proof = (want_hz == 120 && s->grid_hz == 120 && s->streak_why == RB_FG_WHY_HELD_GAME && !s->odd_seen);
+     s->grid_hz = want_hz;
+     s->refresh = 1.0 / (double)want_hz;
+     if (s->last_at > s->corr_mark) s->corr_mark = s->last_at;
+@@ -215,7 +216,7 @@ static inline void rb_fg_switch_grid(rb_fg *s, int want_hz, double now) {
+     s->corr_d = 0;
+     s->last_at = s->prev_at[0] = s->prev_at[1] = 0;
+     s->shown_last = 0;
+-    s->odd_planned = s->odd_seen = s->iv120 = 0;
++    if (!keep_120_proof) s->odd_planned = s->odd_seen = s->iv120 = 0;
+     s->fast_run = s->slow_run = s->hz_run = 0;
+     s->wi = s->wn = s->wcuts = s->wlost = 0;
+     if (want_hz == 120) s->hz120_at = now;
+@@ -939,12 +940,12 @@ static inline rb_fg_plan rb_fg_schedule(rb_fg *s, double now, double sent_at, in
+     else if (queued >= 2) alone = 4;
+     else if (last > 0 && last + p.g * refresh - eps - ready > refresh) alone = 4;
+     else if (drifted_far || (!s->restricted && s->last_wait_s >= refresh * 1.5)) alone = 4;
+-    s->fast_run = alone >= 3 ? s->fast_run + 1 : 0;   // the game is ready before the display takes its frames: generation would hold it
++    const int promo_ready = !(s->hz120_at > 0) || (now - s->hz120_at >= RB_FG_PROMO_GRACE);
++    s->fast_run = (alone >= 3 && (s->grid_hz != 120 || promo_ready)) ? s->fast_run + 1 : 0;   // the game is ready before the display takes its frames: generation would hold it
+     // RewindBox (fixup of 0674, review M1; 0852): use pixel-scaled cost prior before cost_ema is measured
+     const double tail = s->ready_n >= RB_FG_READY_MIN ? fmax(0.001, ready_s - (s->cost_ema > 0 ? s->cost_ema : rb_fg_cost_prior_ms(s)) * 1e-3) : 0.001;
+     p.native_at = rb_fg_slot_up(s, now + tail);   // the first refresh after the hand-over: where the frame goes with no generation at all
+     s->w.bytes_real += out_bytes + in_bytes;
+-    const int promo_ready = !(s->hz120_at > 0) || (now - s->hz120_at >= RB_FG_PROMO_GRACE);
+     if (alone) {
+         if (alone == 1) s->w.alone_unpaired++; else if (alone == 2) s->w.alone_late++; else if (alone == 3) s->w.alone_early++; else s->w.alone_queue++;
+         if (alone == 4) {
+@@ -960,7 +961,10 @@ static inline rb_fg_plan rb_fg_schedule(rb_fg *s, double now, double sent_at, in
+             last = 0;
+             s->prev_at[0] = s->prev_at[1] = 0;
+         }
+-        p.r_at = rb_fg_slot_up(s, fmax(now + tail, (last > 0 && p.a_after > 0) ? last + p.a_after : 0)); p.g_after = p.r_after = 0;
++        // RewindBox (0854): CoreAnimation is a strict FIFO; even when p.a_after == 0 drains without minimumDuration,
++        // the present cannot display before the refresh after last, so keep predicted p.r_at monotonic to prevent false late_real/corr_d.
++        const double fifo_after = p.a_after > 0 ? p.a_after : (refresh - eps);
++        p.r_at = rb_fg_slot_up(s, fmax(now + tail, last > 0 ? last + fifo_after : 0)); p.g_after = p.r_after = 0;
+         if (s->grid_hz == 120 && promo_ready && p.a_after > 0 && last > 0 && ((int)floor((p.r_at - last) * hz + 0.5) & 1)) s->odd_planned++;   // RewindBox (0679/0852)
+         s->prev_at[0] = s->prev_at[1]; s->prev_at[1] = p.r_at; s->last_at = p.r_at;
+         return p;
+-- 
+2.56.1
+

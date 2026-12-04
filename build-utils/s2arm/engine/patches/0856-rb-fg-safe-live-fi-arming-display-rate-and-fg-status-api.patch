@@ -1,0 +1,321 @@
+From 78397197ccb9452644a4663b57a46d0af3085d13 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 22:21:01 +0000
+Subject: [PATCH] rb-fg: allow safe live FI toggle ON from S2A_RB_FI=0, live
+ display-rate override, and export s2a_rb_guest_fg_status
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m          | 16 ++++--
+ graphics/nvn/gfx/nvn/nvn_present_fi.inc | 69 ++++++++++++++++--------
+ graphics/nvn/gfx/nvn/nvn_session.inc    |  2 +-
+ graphics/nvn/gfx/nvn/rb_fg_host.inc     | 72 ++++++++++++++++++++++++-
+ 4 files changed, 129 insertions(+), 30 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index c159b59..b778592 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -440,15 +440,21 @@ static int g_pq_inflight;   // Under g_pq_mu: number of presents committed to th
+ // RewindBox (patch 0345): present frame interpolation (nvn_present_fi.inc) is asked for with S2A_RB_FI=1 (RewindBox's setting) or upstream's DM_PRESENT_FI=1. It takes
+ //   its own drawables, so a session that asks for it starts without the display link (upstream present_link_from_env), except at the 120 Hz link (2) and on Metal 3,
+ //   which does not interpolate; g_link_base is the mode without it, which the link goes back to whenever interpolation is not wanted for the frame (fi_wanted_for, fi_off)
++static _Atomic int g_rb_fi_req = -1;
+ static int rb_fi_requested(void) {
+-    static _Atomic int v = -1;
+-    int cur = atomic_load_explicit(&v, memory_order_relaxed);
++    int cur = atomic_load_explicit(&g_rb_fi_req, memory_order_acquire);
+     if (cur < 0) {
+         const char *a = getenv("S2A_RB_FI"), *b = getenv("DM_PRESENT_FI");
+         cur = (a && !strcmp(a, "1")) || (b && !strcmp(b, "1"));   // RewindBox (0790/0797): Frame Generation off by default unless S2A_RB_FI=1 or DM_PRESENT_FI=1
+-        atomic_store_explicit(&v, cur, memory_order_relaxed);
++        int expected = -1;
++        if (!atomic_compare_exchange_strong_explicit(&g_rb_fi_req, &expected, cur, memory_order_release, memory_order_acquire)) {
++            cur = expected;
++        }
+     }
+-    return cur;
++    return cur != 0;
++}
++static void rb_fi_request_live(int on) {
++    atomic_store_explicit(&g_rb_fi_req, on ? 1 : 0, memory_order_release);
+ }
+ static int g_link_base = 1;
+ static int rb_fg_link_at_start(void);   // RewindBox (fixup of 0675, review C item 5): rb_fg_host.inc: under rb_fg.h a session starts with the link, as without frame generation
+@@ -35236,7 +35242,7 @@ __attribute__((weak)) int nvn_rb_fb30_holding(void) { return 0; }   // RewindBox
+ #include "nvn_present_fi.inc"   // RewindBox (patch 0345): present frame interpolation (from upstream S2Arm)
+ // RewindBox (patch 0351): for hle_nvn.c's [rb-speed] line: frame interpolation on (1) or not, and the interpolated and real frames it has shown (presentedTime > 0)
+ int nvn_rb_fi_shown(uint64_t *mid, uint64_t *real);
+-int nvn_rb_fi_shown(uint64_t *mid, uint64_t *real) { *mid = atomic_load(&g_fi_on_mid); *real = atomic_load(&g_fi_on_real); return g_fi_state == 1; }
++int nvn_rb_fi_shown(uint64_t *mid, uint64_t *real) { *mid = atomic_load(&g_fi_on_mid); *real = atomic_load(&g_fi_on_real); return atomic_load_explicit(&g_fi_state, memory_order_acquire) == 1; }
+ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t ticket, const int crop[4], id<CAMetalDrawable> supplied, double target_ts, int alloc_i, rb_pt_ticket trace) {
+     if (mtl_gpu_halted()) { atomic_fetch_add_explicit(&g_gpu_refused, 1, memory_order_relaxed); return 0; }   // GPU 安全停：不取画布、不交上屏（调用方按「没交」把票记完成）
+     if (g_present_stall_ns) { struct timespec ts = {0, (long)g_present_stall_ns}; nanosleep(&ts, NULL); }
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index 1301649..bc3dcc7 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -55,7 +55,7 @@ API_AVAILABLE(macos(26.0), ios(26.0))
+ 
+ __attribute__((weak)) int s2a_fps_source(void) { return 1; }   // runtime/src/caps.c 给强定义（2 = 社区帧率补丁开着）；图形单测不链宿主时按「补帧」
+ static _Atomic int g_rb_fi_idle_luma, g_rb_fi_native_pace;
+-static int g_fi_state = -1;   // -1 没读开关；0 关 / 已回退；1 开
++static _Atomic int g_fi_state = -1;   // -2 permanently off (Metal 3 or fi_off); -1 uninit; 0 off (armable live on Metal 4); 1 armed
+ static id g_fi;               // NvPresentFI
+ // 和显示链互斥（11-15 #ee56e7 / #1155：补帧开着时出图切到显示链模式，补帧任务在自己队列里照样 nextDrawable，Core Animation 抛
+ //   CAMetalLayerInvalidOperation 整个 App 退出；切换前后新旧两路同时交帧 = 频闪）。经典出图线程取画布时 g_classic_busy、显示链挂图层前先占 g_link_owns_layer 再等它归零
+@@ -179,6 +179,7 @@ static dispatch_queue_t rb_fg_line_queue(void) {
+     return q;
+ }
+ #define RB_FG_HAS_PROMOTION_SYNC 1
++#define RB_FG_HAS_FI_STATE 1
+ #define RB_FG_DEFER(fn, arg) dispatch_async_f(rb_fg_line_queue(), (arg), (fn))
+ #include "rb_fg_host.inc"
+ static int rb_fg_low_power_read(void) { return NSProcessInfo.processInfo.isLowPowerModeEnabled ? 1 : 0; }
+@@ -196,7 +197,7 @@ API_AVAILABLE(macos(26.0), ios(26.0)) static void fi_retire(NvPresentFI *old);
+ API_AVAILABLE(macos(26.0), ios(26.0)) static int fi_ready_for(id<MTLTexture> src, const int crop[4]);   // RewindBox (fixup of 0708, review C2 N1): below fi_get
+ static void fi_bld_released(void);   // RewindBox (fixup of 0708, review C2 N1): below fi_get
+ API_AVAILABLE(macos(26.0), ios(26.0)) static void fi_bld_drop_made(const char *why);   // RewindBox (fixup of 0708, review C2 m7): below fi_get
+-static int fi_wanted(void) { int on = fi_wanted_now(); if (g_fi_state == 1) { fi_link_follow(on); if (!on) fi_promotion_hint_sync(0); } return on; }
++static int fi_wanted(void) { int on = fi_wanted_now(); if (atomic_load_explicit(&g_fi_state, memory_order_acquire) == 1) { fi_link_follow(on); if (!on) fi_promotion_hint_sync(0); } return on; }
+ // RewindBox (patch 0345 review): present_now asks this for every frame of the window, the ones the display link supplies too, as upstream asks fi_wanted: it is what moves
+ //   the link (fi_link_follow), so interpolation turned back on in the menu takes the layer back. fp: the frame's period on screen, RewindBox's hold (rb_present_hold.h) when
+ //   there is one: a 60 fps game's transient interval-2 frames are held at 16.7 ms and stay on the classic path. A frame of the 60 fps tier is presented as before (SMAA,
+@@ -208,7 +209,7 @@ static int fi_wanted_for(double fp, id<MTLTexture> src, const int crop[4]) {   /
+                                                                       //   of 0594 / 0624 read it; fp is the game's declared period (the target cadence)
+                         // RewindBox (fixup of 0708, review C2 N1 / m10): whether an interpolator serves this picture (fi_ready_for takes or starts one, off the present
+                         //   thread, while the controller would enter): the controller enters only then; until then the display link stays on
+-                        int ready = 0; if (on && g_fi_state == 1) { if (@available(macOS 26.0, iOS 26.0, *)) ready = fi_ready_for(src, crop); }
++                        int ready = 0; if (on && atomic_load_explicit(&g_fi_state, memory_order_acquire) == 1) { if (@available(macOS 26.0, iOS 26.0, *)) ready = fi_ready_for(src, crop); }
+                         rb_fg_host_serves(ready);
+                         unserved = !ready;   // RewindBox (fixup of 0708, review C2b NEW-2): see below
+                         tier = rb_fg_tier(fp, on, t_rb_present_tin); }   // RewindBox (patch 0675): the controller of rb_fg.h; the link follows it below as it follows the tier
+@@ -284,7 +285,7 @@ static int fi_wanted_for(double fp, id<MTLTexture> src, const int crop[4]) {   /
+         g_rb_fi_native_until=0;
+         g_rb_fi_ok_since=0;   // RewindBox (patch 0624): the streak stays; it ends after 3 s of interpolation
+     }
+-    if (g_fi_state == 1) {
++    if (atomic_load_explicit(&g_fi_state, memory_order_acquire) == 1) {
+         fi_link_follow(tier);
+         fi_promotion_hint_sync(tier && rb_fg_mode() && rb_fg_host_wants_120hz());
+     }
+@@ -310,15 +311,33 @@ static int fi_wanted_for(double fp, id<MTLTexture> src, const int crop[4]) {   /
+     return tier;
+ }
+ static int fi_wanted_now(void) {
+-    if (g_fi_state < 0) {
++    int st = atomic_load_explicit(&g_fi_state, memory_order_acquire);
++    if (st == -2) return 0;
++    if (st < 0) {
+ #if S2A_RB_COMPILE_FI_STATS == 1
+         if (atomic_load(&g_rb_fi_stats_on) < 0) rb_fi_stats_begin_session();
+ #endif
+-        g_fi_state = rb_fi_requested() && !g_m3;   // RewindBox (patch 0345): S2A_RB_FI=1 or DM_PRESENT_FI=1 (nvn_mtl.m rb_fi_requested)
+-        if (g_fi_state) { MLOG("present frame interpolation: on (S2A_RB_FI=1 or DM_PRESENT_FI=1; RewindBox patch 0345, from upstream S2Arm), encoded on the present queue right after the game frame, %s",
+-                               rb_fg_link_at_start() ? "display link on until frame generation starts (rb_fg.h)" : "display link off"); }   // RewindBox (fixup of 0708, review C2 nit)
+-        else MLOG("present frame interpolation: off (%s; RewindBox patch 0345)", g_m3 ? "Metal 3 backend" : "S2A_RB_FI=1 turns it on"); }
+-    if (g_fi_state != 1) return 0;
++        int init_st = g_m3 ? -2 : (rb_fi_requested() ? 1 : 0);   // RewindBox (0345/0856): -2 Metal 3, 0 off (live-armable), 1 on
++        int expected = -1;
++        if (atomic_compare_exchange_strong_explicit(&g_fi_state, &expected, init_st, memory_order_release, memory_order_acquire)) {
++            st = init_st;
++        } else {
++            st = expected;
++        }
++        if (st == 1) { MLOG("present frame interpolation: on (S2A_RB_FI=1 or DM_PRESENT_FI=1; RewindBox patch 0345, from upstream S2Arm), encoded on the present queue right after the game frame, %s",
++                            rb_fg_link_at_start() ? "display link on until frame generation starts (rb_fg.h)" : "display link off"); }   // RewindBox (fixup of 0708, review C2 nit)
++        else MLOG("present frame interpolation: off (%s; RewindBox patch 0345/0856)", g_m3 ? "Metal 3 backend" : "can be enabled live from in-game menu or S2A_RB_FI=1");
++    }
++    if (st == 0 && !g_m3 && rb_fi_requested()) {
++        int expected = 0;
++        if (atomic_compare_exchange_strong_explicit(&g_fi_state, &expected, 1, memory_order_release, memory_order_acquire)) {
++            st = 1;
++            MLOG("present frame interpolation: armed live by the player (in-game switch; display link stays active until rb_fg.h enters)");
++        } else {
++            st = expected;
++        }
++    }
++    if (st != 1) return 0;
+     // 帧率来源（runtime/include/caps.h s2a_fps_source：补丁 > 补帧 > 原帧率）：有开着的社区帧率补丁这一帧就不补、走原出图路径（显示链照常，补丁的 60–120 Hz 才生效）；
+     //   每帧按当下来源判，60 帧开关局中切换、补丁跟着开关变也随即跟上
+     { int live = atomic_load(&g_fi_live); static int lw = 1; if (live != lw) { MLOG("present frame interpolation: %s by the player (in-game switch)", live ? "on" : "off"); lw = live; } if (!live) return 0; }
+@@ -357,7 +376,7 @@ static void fi_release(NvPresentFI *f) {
+     for (size_t i = 0; i < sizeof rs / sizeof *rs; i++) if (rs[i]) res_remove(rs[i]);
+     res_commit();
+ }
+-static void fi_off(const char *why) { if (@available(macOS 26.0, iOS 26.0, *)) fi_release(g_fi); g_fi_state = 0; g_fi = nil; if (why) MLOG("【红】 present frame interpolation turned off: %s; presenting as before", why); fi_link_follow(0); fi_promotion_hint_sync(0); }   // 整段回退：显示链设回（审计 P1-188）
++static void fi_off(const char *why) { if (@available(macOS 26.0, iOS 26.0, *)) fi_release(g_fi); atomic_store_explicit(&g_fi_state, -2, memory_order_release); g_fi = nil; if (why) MLOG("【红】 present frame interpolation turned off: %s; presenting as before", why); fi_link_follow(0); fi_promotion_hint_sync(0); }   // 整段回退：显示链设回（审计 P1-188）
+                                                                                                     //   RewindBox (fixup of 0708, review C2b NEW-5): why NULL: said where it was found (the build queue)
+ 
+ API_AVAILABLE(macos(26.0), ios(26.0))
+@@ -1102,20 +1121,26 @@ static int fi_frame(id<MTLTexture> src, const int crop[4], CAMetalLayer *layer,
+     return 1;
+ }
+ 
+-// RewindBox (patch 0345 / 0421): the in-game menu switches interpolation mode during play (S2ArmEngineBridgePlugin.m).
+-//   0 = off, 1 = classic (30 fps games only), 2 = adaptive (all games when running under ~42 fps).
+-//   Returns 0 = applied from the next frame; -1 = not ready in this session (launched without S2A_RB_FI=1);
+-//   -2 = this device or backend cannot interpolate (Metal 3, or MetalFX turned it off at its first frame: fi_off).
++// RewindBox (patch 0345 / 0421 / 0856): the in-game menu switches interpolation mode during play (S2ArmEngineBridgePlugin.m).
++//   0 = off, 1 = classic (30 fps games only), 2 = adaptive (all games via rb_fg.h).
++//   Returns 0 = applied from the next frame (even if session started with S2A_RB_FI=0 on Metal 4; rb_fg.h keeps the display link
++//   active while the interpolator builds asynchronously on rb.fi.build); -2 = device/backend cannot interpolate (Metal 3 or fi_off).
+ __attribute__((visibility("default"), used)) int s2a_rb_guest_set_frame_interp(int on) {
+-    if (g_fi_state < 0 && !rb_fi_requested()) return -1;
+-    if (g_fi_state == 0) return rb_fi_requested() ? -2 : -1;
+     if (g_m3) return -2;
+-    if (on >= 2) {
+-        atomic_store_explicit(&g_fi_all, 1, memory_order_relaxed);
+-        s2a_fi_set_live(1);
+-    } else if (on == 1) {
+-        atomic_store_explicit(&g_fi_all, 0, memory_order_relaxed);
++    int st = atomic_load_explicit(&g_fi_state, memory_order_acquire);
++    if (st == -2) return -2;
++    if (on > 0) {
++        atomic_store_explicit(&g_fi_all, on >= 2 ? 1 : 0, memory_order_relaxed);
++        rb_fi_request_live(1);
+         s2a_fi_set_live(1);
++        if (st <= 0) {
++            rb_fg_host_arm_live();
++            // Arm live via CAS so a concurrent fi_off() setting -2 can never be overwritten
++            while (st == -1 || st == 0) {
++                if (atomic_compare_exchange_weak_explicit(&g_fi_state, &st, 1, memory_order_release, memory_order_acquire)) break;
++            }
++            if (st == -2) return -2;
++        }
+     } else {
+         s2a_fi_set_live(0);
+     }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 9395e2f..9754e43 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -736,7 +736,7 @@ void nvn_be_begin_session(void) {
+     atomic_store(&g_link_stop, 0); atomic_store(&g_present_discard, 0);
+     const char *e = getenv("DM_PRESENT_LINK"); g_dm_present_link = e ? atoi(e) : 1;
+     if (g_dm_present_link < 0 || g_dm_present_link > 2) g_dm_present_link = 1;
+-    g_link_base = g_dm_present_link; if (g_fi_state != 0) g_dm_present_link = rb_fi_link_start(g_dm_present_link);   // RewindBox (patch 0345): a session that interpolates starts without the link; review: not once fi_off turned it off for the process
++    g_link_base = g_dm_present_link; if (atomic_load_explicit(&g_fi_state, memory_order_acquire) != -2) g_dm_present_link = rb_fi_link_start(g_dm_present_link);   // RewindBox (patch 0345/0856): not once fi_off permanently disabled it (-2)
+     if (@available(macOS 26.0, iOS 26.0, *)) { if (g_fi) { NvPresentFI *f = g_fi; f->last_seq = f->last_pair_seq = UINT64_MAX; f->last_in_ns = 0; } }   // RewindBox (patch 0345 review): a new session pairs no frame with the last one
+     g_rb_fi_rearmed = 0;   // RewindBox (patch 0624): the last session's early re-arm is not this one's
+     if (@available(macOS 26.0, iOS 26.0, *)) { if (g_fi && rb_pacing_setting(&g_rb_fi_backoff_option, "S2A_RB_FI_BACKOFF")) atomic_store_explicit(&((NvPresentFI *)g_fi)->rb_fi_cost_us, 0, memory_order_relaxed); }   // RewindBox (patch 0624): nor its interpolation cost, which the budget hold would refuse this title with before it measured its own
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_host.inc b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+index ae23dba..38f548e 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg_host.inc
++++ b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+@@ -38,6 +38,7 @@ static _Atomic int g_rb_fg_wants_120hz;          // RewindBox (0849): cached rb_
+ static _Atomic uint64_t g_rb_fg_tier_sample_n;   // RewindBox: frame sample counter so rb_fg_tier samples outside g_rb_fg_mu once
+ static _Atomic uint64_t g_rb_fg_wait_ns;         // RewindBox (patch 0781/0788): max single CAMetalLayer nextDrawable wait on previous FI frame (ns)
+ static _Atomic uint32_t g_rb_fg_est_wh;          // RewindBox (0853): packed (iw << 16 | ih) planned working input before first build
++static _Atomic int g_rb_fg_rate_override = -1;   // RewindBox (0856): live display-rate override (-1: read S2A_RB_DISPLAY_RATE)
+ 
+ static inline void rb_fg_host_note_wait_ns(uint64_t ns) {
+     uint64_t cur = atomic_load_explicit(&g_rb_fg_wait_ns, memory_order_relaxed);
+@@ -100,7 +101,9 @@ static int rb_fg_mode(void) {
+         screen = scr ? atoi(scr) : 0;
+         if (screen <= 0) screen = nvn_be_display_hz();
+     }
+-    const int mode = rb_fg_rate_mode(rate), thermal_max = tm && tm[0] >= '0' && tm[0] <= '3' && !tm[1] ? tm[0] - '0' : 2;
++    const int rate_ov = atomic_load_explicit(&g_rb_fg_rate_override, memory_order_acquire);
++    const int mode = (rate_ov >= 0 && rate_ov <= 2) ? rate_ov : rb_fg_rate_mode(rate);
++    const int thermal_max = tm && tm[0] >= '0' && tm[0] <= '3' && !tm[1] ? tm[0] - '0' : 2;
+     pthread_mutex_lock(&g_rb_fg_mu);
+     v = atomic_load_explicit(&g_rb_fg_mode, memory_order_relaxed);
+     if (v) { pthread_mutex_unlock(&g_rb_fg_mu); return v == 2; }
+@@ -138,6 +141,15 @@ static int rb_fg_mode(void) {
+     } else MLOG("[rb-fg] frame generation by the declared-interval rules of before (S2A_RB_FG=%s)", sw ? sw : "");
+     return v == 2;
+ }
++// RewindBox (0856): re-arm rb_fg_mode lazily on the present thread when frame generation is enabled live during a session started with S2A_RB_FI=0
++static void rb_fg_host_arm_live(void) {
++    if (g_m3) return;
++    pthread_mutex_lock(&g_rb_fg_mu);
++    if (atomic_load_explicit(&g_rb_fg_mode, memory_order_relaxed) == 1) {
++        atomic_store_explicit(&g_rb_fg_mode, 0, memory_order_release);
++    }
++    pthread_mutex_unlock(&g_rb_fg_mu);
++}
+ // RewindBox (fixup of 0675, review C item 5): does a session that asks for frame generation start with the display link (nvn_mtl.m rb_fi_link_start, at the
+ //   backend's start and at each session)? Under rb_fg.h yes: nothing is generated before the controller enters, so until then the present path is exactly the
+ //   one without frame generation (fi_link_follow takes the link off when generation starts and puts it back when it stops). With S2A_RB_FI on by default,
+@@ -165,6 +177,7 @@ static void rb_fg_host_session(void) {
+     atomic_store_explicit(&g_rb_fg_wait_ns, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_fg_rscale_bits, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_fg_est_wh, 0, memory_order_relaxed);
++    atomic_store_explicit(&g_rb_fg_rate_override, -1, memory_order_relaxed);
+     rb_fg_host_sync_atomics_locked();
+     atomic_store_explicit(&g_rb_fg_mode, 0, memory_order_release);
+     pthread_mutex_unlock(&g_rb_fg_mu);
+@@ -284,7 +297,12 @@ static void rb_fg_host_complete(int do_cost, int ok, double gpu_ms, int cut,
+ //   2 120 Hz, as S2A_RB_DISPLAY_RATE. Taken at once by the controller (rb_fg_set_rate: an episode on another grid ends, the next takes the new one). Returns
+ //   0 taken; -1 frame generation does not follow rb_fg.h in this session (not asked for, S2A_RB_FG=0, or no frame yet): the app's value applies at the next start
+ __attribute__((visibility("default"), used)) int s2a_rb_guest_set_display_rate(int mode) {
+-    if (mode < 0 || mode > 2 || atomic_load_explicit(&g_rb_fg_mode, memory_order_acquire) != 2) return -1;
++    if (mode < 0 || mode > 2 || g_m3) return -1;
++    if (!rb_fg_enabled(getenv("S2A_RB_FG"), 1)) return -1;
++    atomic_store_explicit(&g_rb_fg_rate_override, mode, memory_order_release);
++    if (atomic_load_explicit(&g_rb_fg_mode, memory_order_acquire) != 2) {
++        return rb_fi_requested() ? 0 : -1;
++    }
+     pthread_mutex_lock(&g_rb_fg_mu);
+     const int was_gen = g_rb_fg.state == RB_FG_GEN, changed = rb_fg_set_rate(&g_rb_fg, mode), ended = was_gen && g_rb_fg.state != RB_FG_GEN;
+     rb_fg_host_sync_atomics_locked();
+@@ -296,6 +314,56 @@ __attribute__((visibility("default"), used)) int s2a_rb_guest_set_display_rate(i
+     if (changed) MLOG("[rb-fg] display rate set to %s by the player%s", mode == 1 ? "60 Hz" : mode == 2 ? "120 Hz" : "automatic", ended ? "; the episode on the other grid ended" : "");
+     return 0;
+ }
++// RewindBox (0856): read-only live status snapshot of Frame Generation for the in-game menu (non-blocking, JSON, zero GPU calls).
++//   Returns 0 on success, -1 on invalid buffer.
++__attribute__((visibility("default"), used)) int s2a_rb_guest_fg_status(char *out, size_t cap) {
++    if (!out || cap < 2) return -1;
++#ifdef RB_FG_HAS_FI_STATE
++    const int fi_st = atomic_load_explicit(&g_fi_state, memory_order_acquire);
++    const int fi_live = atomic_load_explicit(&g_fi_live, memory_order_acquire);
++#else
++    const int fi_st = 1, fi_live = 1;
++#endif
++    const int supported = !g_m3 && fi_st != -2;
++    const int requested = rb_fi_requested() && fi_live != 0;
++    const int fg_mode = atomic_load_explicit(&g_rb_fg_mode, memory_order_acquire);
++    const int rate_ov = atomic_load_explicit(&g_rb_fg_rate_override, memory_order_acquire);
++    const double now = CACurrentMediaTime();
++    pthread_mutex_lock(&g_rb_fg_mu);
++    const int st = g_rb_fg.state;
++    const int why = g_rb_fg.why;
++    const int rate_mode = fg_mode == 2 ? g_rb_fg.rate_mode : (rate_ov >= 0 && rate_ov <= 2 ? rate_ov : rb_fg_rate_mode(getenv("S2A_RB_DISPLAY_RATE")));
++    const int grid_hz = fg_mode == 2 ? g_rb_fg.grid_hz : 60;
++    const int screen_hz = fg_mode == 2 ? rb_fg_eff_screen_hz(&g_rb_fg) : 60;
++    const unsigned work_w = g_rb_fg.in_w ? g_rb_fg.in_w : g_rb_fg.est_w;
++    const unsigned work_h = g_rb_fg.in_h ? g_rb_fg.in_h : g_rb_fg.est_h;
++    const double native_fps = g_rb_fg.gap_ema > 0 ? 1.0 / g_rb_fg.gap_ema : 0.0;
++    const uint64_t shown_gen = g_rb_fg.w.shown_gen;
++    const uint64_t entries = g_rb_fg.entries;
++    const double hold_left = (fg_mode == 2 && st == RB_FG_HOLD && g_rb_fg.hold_until > now) ? (g_rb_fg.hold_until - now) : 0.0;
++    pthread_mutex_unlock(&g_rb_fg_mu);
++    const char *state_s = !supported ? "unavailable"
++                        : !requested ? "off"
++                        : fg_mode == 1 ? "legacy"
++                        : fg_mode != 2 ? "waiting"
++                        : st == RB_FG_GEN ? "active"
++                        : st == RB_FG_HOLD ? "suspended"
++                        : "waiting";
++    const char *why_s = !supported ? "unsupported"
++                      : !requested ? "off"
++                      : fg_mode != 2 ? "warming-up"
++                      : rb_fg_why_name(why);
++    const int n = snprintf(out, cap,
++                           "{\"supported\":%s,\"requested\":%s,\"active\":%s,\"state\":\"%s\",\"why\":\"%s\","
++                           "\"rate_mode\":%d,\"grid_hz\":%d,\"screen_hz\":%d,\"work_w\":%u,\"work_h\":%u,"
++                           "\"native_fps\":%.1f,\"shown_gen\":%llu,\"entries\":%llu,\"hold_left_s\":%.1f}",
++                           supported ? "true" : "false", requested ? "true" : "false",
++                           (supported && requested && fg_mode == 2 && st == RB_FG_GEN) ? "true" : "false",
++                           state_s, why_s, rate_mode, grid_hz, screen_hz, work_w, work_h,
++                           native_fps, (unsigned long long)shown_gen, (unsigned long long)entries, hold_left);
++    if (n < 0 || (size_t)n >= cap) { out[cap - 1] = '\0'; return -1; }
++    return 0;
++}
+ // RewindBox (patch 0708, review C M5 / m4): the present path has no interpolator for this picture yet (being made off the present thread): the episode ends; and
+ //   whether the controller, suspended for memory pressure, wants the interpolator released
+ static void rb_fg_host_unready(void) {
+-- 
+2.56.1
+

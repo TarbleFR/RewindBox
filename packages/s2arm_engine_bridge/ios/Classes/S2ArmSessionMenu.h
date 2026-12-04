@@ -36,6 +36,8 @@ NS_ASSUME_NONNULL_BEGIN
 // Whether the engine takes a display-rate change now: it answers for the stored rate (nothing changes when that rate is already in effect). The setter
 // refuses on Metal 3, before the session's first frame and whenever frame generation does not follow rb_fg.h; the menu says "at once" only after a yes
 @property(nonatomic, copy, nullable) BOOL (^displayRateNow)(void);
+// Read-only live status snapshot of frame generation from s2a_rb_guest_fg_status (engine patch 0856); nil on older engines.
+@property(nonatomic, copy, nullable) NSDictionary<NSString *, id> *_Nullable (^frameGenerationStatus)(void);
 
 // Source/game identity and launch preferences. The engine resolves its active
 // environment and live cadence when the window starts; the host supplies its overlay.
