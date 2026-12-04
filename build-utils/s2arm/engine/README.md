@@ -1,5 +1,7 @@
 # S2Arm engine for the Switch 2 test line
 
+> **Méthode active (4 décembre 2026).** Les descriptions et scores de campagnes ci-dessous sont historiques. Le référentiel autonome synthétique et son ancien banc ont été retirés de la branche active ; ne pas les reconstruire. Toute nouvelle expérimentation suit [AGENTS.md §6](../../../AGENTS.md#6-autoresearch--évaluation-physique-tous-les-moteurs) et la [porte A18 Pro](../../../tools/autoresearch_a18pro.py) par hypothèse ; priorité à la contre-expertise 0790–0825. Les contrôles de justesse restent disponibles.
+
 Patches applied in order to S2Arm at the commit of `tools/s2arm_prototype/pin.json` by
 `.github/workflows/s2arm-engine.yml`. Each patch says why it exists; the S2Arm source itself is
 fetched at build time and never committed here (Apache-2.0, see `docs/s2arm-legal-notices.md`).

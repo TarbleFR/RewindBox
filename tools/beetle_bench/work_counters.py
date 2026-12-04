@@ -1,27 +1,11 @@
 #!/usr/bin/env python3
-"""Work model of the Beetle PSX HW harness (RewindBox): reads work.json files written by rbharness.
-
-  workmodel.py summary RUN_DIR             -> one line of derived metrics
-  workmodel.py compare BASE_DIR CAND_DIR   -> fidelity (frame/audio hashes) and metric deltas
-
-The metrics are counts of work, not times. The projection to an A18 Pro reuses the constants fixed
-for the Azahar bench on 30 November 2026 (tools/azahar_bench/workmodel.py, PROJECTION), unchanged,
-plus the bytes RewindBox's Vulkan -> Metal hand-off moves (handoff_bytes, model in rbharness and
-host_model.py). It orders candidates; it does not measure an iPhone.
-"""
+"""Host work counters and frame/audio correctness only. Synthetic workloads are not an A18 Pro reference. No projected timings or optimization score."""
 import json
 import sys
 from pathlib import Path
 
 MB = 1e6
 MIB = 1024 * 1024
-
-# Identical to tools/azahar_bench/workmodel.py (fixed before any Azahar experiment, 30 Nov 2026).
-PROJECTION = {
-    "bytes_per_ms": 45e9 / 1e3,
-    "spirv_instr_per_ms": 6 * 128 * 1.4e9 / 1e3,
-    "ms_per_pass": 0.015,
-}
 
 
 def load(run):
@@ -34,7 +18,6 @@ def derived(w):
                  + w["buffer_copy_bytes"] + w.get("pass_blit_read_bytes", 0))
     handoff = w.get("handoff_bytes", 0)
     bytes_total = gpu_bytes + handoff
-    p = PROJECTION
     d = {
         "mb_frame": bytes_total / MB,
         "mb_core": gpu_bytes / MB,
@@ -48,7 +31,7 @@ def derived(w):
         "submits": w["submits"],
         "draws": w["draws"],
         "dispatches": w["dispatches"],
-        "shaded_ms": w["shaded"] / MB,
+        "shaded_samples_m": w["shaded"] / MB,
         "fs_ginstr": w["fs_instr_executed"] / 1e9,
         "images_created": w["images_created"],
         "mb_images_created": w["image_bytes_created"] / MB,
@@ -62,16 +45,6 @@ def derived(w):
         "host_copy_mib": w.get("host_copy_mem_peak_bytes", 0) / MIB,
         "host_copy_end_mib": w.get("host_copy_mem_end_bytes", 0) / MIB,
     }
-    # proj_ms: memory traffic and passes only. The ALU term of the Azahar model is reported apart
-    # (alu_static_ms) and kept out: rbharness counts a fragment shader's executed instructions
-    # statically (every branch of the entry point and its callees), and Beetle draws with
-    # ubershaders selected by specialization constants, so that count overstates its fragment work
-    # by orders of magnitude. Fragment work is guarded by shaded_ms (samples shaded, counted by
-    # occlusion queries), which does not depend on shader size.
-    d["proj_core_ms"] = gpu_bytes / p["bytes_per_ms"] + w["passes"] * p["ms_per_pass"]
-    d["proj_handoff_ms"] = handoff / p["bytes_per_ms"]
-    d["proj_ms"] = d["proj_core_ms"] + d["proj_handoff_ms"]
-    d["alu_static_ms"] = w["fs_instr_executed"] / p["spirv_instr_per_ms"]
     d["mem_total_mib"] = d["mem_end_mib"] + d["host_copy_end_mib"]
     return d
 
@@ -85,8 +58,8 @@ def frames(run):
     return rows
 
 
-KEYS = ["proj_ms", "proj_core_ms", "proj_handoff_ms", "alu_static_ms", "mb_frame", "mb_core", "mb_handoff", "mb_attach",
-        "mb_transfer", "passes", "barriers", "submits", "draws", "dispatches", "shaded_ms", "fs_ginstr",
+KEYS = ["mb_frame", "mb_core", "mb_handoff", "mb_attach",
+        "mb_transfer", "passes", "barriers", "submits", "draws", "dispatches", "shaded_samples_m", "fs_ginstr",
         "images_created", "mb_images_created", "allocs", "mb_alloc", "desc_writes", "direct", "copied",
         "mem_peak_mib", "mem_end_mib", "host_copy_mib", "host_copy_end_mib", "mem_total_mib"]
 

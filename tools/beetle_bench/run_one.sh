@@ -23,4 +23,4 @@ VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/lvp_icd.json} LP_NU
   timeout ${BB_TIMEOUT:-5400} "$H" "$CORE" "$OUT/content/bench.exe" --frames "$FRAMES" --warmup "$WARMUP" --out "$OUT" \
   $HOST --opt beetle_psx_hw_renderer=hardware_vk --opt "beetle_psx_hw_internal_resolution=$RV" \
   --opt beetle_psx_hw_cpu_dynarec=execute "$@" > "$OUT/stdout.txt" 2>&1
-echo "$(basename "$OUT") exit=$? $(python3 "$D/workmodel.py" summary "$OUT" 2>/dev/null | cut -c1-220)"
+echo "$(basename "$OUT") exit=$? $(python3 "$D/work_counters.py" summary "$OUT" 2>/dev/null | cut -c1-220)"

@@ -1,5 +1,7 @@
 # Reprise manuelle · Thermique S2Arm · A18 Pro
 
+> **Archive — pas de consigne de reprise.** Le référentiel autonome précédent est retiré. Appliquer [AGENTS.md §6](../../AGENTS.md#6-autoresearch--évaluation-physique-tous-les-moteurs) et [la porte A18 Pro](../autoresearch_a18pro.py) à chaque expérience. Les anciens résultats ne justifient pas de nouveaux gains ; la reprise est manuelle.
+
 > Référence de banc et de protocole uniquement. État courant unique : [fiche S2Arm](../../docs/s2arm-manual-status.md). Ne pas lire ce document comme un chantier actif ni une instruction de relance.
 
 

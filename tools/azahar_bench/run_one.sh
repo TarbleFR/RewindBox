@@ -9,4 +9,4 @@ VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/lvp_icd.json} LP_NU
   --opt citra_resolution_factor="$RES" --opt citra_graphics_api=Vulkan --opt citra_use_cpu_jit=enabled \
   --opt citra_use_hw_shader=enabled --opt citra_use_shader_jit=enabled \
   --opt citra_use_disk_shader_cache=disabled --opt citra_layout_option=default "$@" > "$OUT/stdout.txt" 2>&1
-echo "$(basename "$OUT") exit=$? $(python3 "$(dirname "$0")/workmodel.py" summary "$OUT" 2>/dev/null | cut -c1-200)"
+echo "$(basename "$OUT") exit=$? $(python3 "$(dirname "$0")/work_counters.py" summary "$OUT" 2>/dev/null | cut -c1-200)"

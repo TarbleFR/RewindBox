@@ -3,7 +3,7 @@
 PROJECT_RULES guard for RPCS3 AutoResearch in RewindBox.
 
 Any failure here MUST immediately reject/revert the candidate regardless of
-proxy metric improvement.
+performance result.
 """
 from __future__ import annotations
 
@@ -509,14 +509,14 @@ def check_abi_exports_and_codegen(source: Path, baseline: Path) -> list[str]:
 
 
 def run_asan_guard(source: Path, cxx: str) -> tuple[bool, str]:
-    # Reuse policy_unit preprocessing from run_bench.py
+    # Reuse policy_unit preprocessing from policy_fixture.py
     sys.path.insert(0, str(BENCH_DIR))
-    import run_bench  # noqa: E402
+    import policy_fixture  # noqa: E402
 
     with tempfile.TemporaryDirectory(prefix="rpcs3-ar-guard-") as tmp:
         work = Path(tmp)
-        # Generate policy_unit.inc & predictor_unit.inc via run_bench helpers
-        run_bench.compile_and_run_policy(source, cxx, work)
+        # Generate policy_unit.inc & predictor_unit.inc via policy_fixture helpers
+        policy_fixture.compile_and_run_policy(source, cxx, work)
         pred_txt = (source / "rpcs3/Emu/RSX/Common/texture_cache_predictor.h").read_text(encoding="utf-8", errors="replace")
         pred_lines = [l for l in pred_txt.splitlines() if l.strip() not in ('#pragma once', '#include "TextureUtils.h"', '#include "../Utils/rsx_utils.h"')]
         (work / "predictor_unit.inc").write_text("\n".join(pred_lines) + "\n", encoding="utf-8")

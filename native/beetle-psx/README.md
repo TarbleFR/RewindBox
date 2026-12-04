@@ -1,5 +1,7 @@
 # Beetle PSX (10e4b0c6) : Lightrec avec l'interface JIT de RewindBox
 
+> **4 décembre 2026 — historique.** Les anciens temps projetés A18 Pro (proj_ms, WEIGHTED_PROJ_MS, proj16_ms) sont retirés comme métriques de décision, non mesurés. Les harnais host conservés contrôlent les images, l'audio et des compteurs de travail, jamais les FPS ou les watts Apple. Toute nouvelle expérience de performance utilise [AGENTS.md §6](../../AGENTS.md#6-autoresearch--évaluation-physique-tous-les-moteurs) et [l'évaluateur A18 Pro](../../tools/autoresearch_a18pro.py).
+
 Correctif `lightrec-jit-abi.patch` (50 fichiers : 30 sources C/GLSL `+3688/−613` et 20 shaders SPIR-V précompilés
 `+49660/−64103`, soit `−11 368` lignes nettes), un `git diff` contre
 [libretro/beetle-psx-libretro@10e4b0c6](https://github.com/libretro/beetle-psx-libretro/tree/10e4b0c6ceae20daa65ddf436a4445dddd0982d2).

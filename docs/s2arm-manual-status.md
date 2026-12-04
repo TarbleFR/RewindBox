@@ -1,5 +1,7 @@
 # S2Arm — état des chantiers au 30 novembre 2026
 
+> **Actualisation 4 décembre 2026.** Cette fiche conserve les preuves anciennes ; la priorité actuelle est l'audit des lots 0790–0825 après le retour du mainteneur (pas de progression ressentie / régressions). Appliquer [AGENTS.md §6](../AGENTS.md#6-autoresearch--évaluation-physique-tous-les-moteurs) et [les contraintes S2Arm](PROJECT_RULES.md#s2arm), sans utiliser les anciens scores comme objectifs.
+
 **Reprise exclusivement manuelle.** Ce document remplace les anciens fichiers de reprise GPU et CPU `NEXT.md` et `NEXT_CPU.md`. Il conserve leurs résultats et les pistes ouvertes ; il ne constitue ni une mission en cours ni une consigne de relance. Aucun agent, minuterie, tâche T3 ou nouvelle exécution automatique ne doit être créé sur cette base. Seule la demande explicite du mainteneur ouvre un chantier, qui s'arrête au résultat demandé.
 
 ## Référence vérifiée
