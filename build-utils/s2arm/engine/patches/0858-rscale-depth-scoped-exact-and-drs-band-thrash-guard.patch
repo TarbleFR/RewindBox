@@ -1,0 +1,361 @@
+From 95f09662d4255802f1d928ce903481fe1369abba Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 22:32:21 +0000
+Subject: [PATCH] rscale: add depth-scoped exact and DRS-band thrash guard
+ (limit 3) to stop MKW/Zelda revert churn
+
+---
+ graphics/nvn/gfx/nvn/nvn_rscale_ops.inc |  44 +++++----
+ graphics/nvn/gfx/nvn/rb_rscale_policy.h | 120 +++++++++++++++++++++---
+ 2 files changed, 133 insertions(+), 31 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc b/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
+index f076914..f4b9618 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
++++ b/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
+@@ -141,18 +141,20 @@ static void rs_flush(void) {
+     atomic_store_explicit(&g_rs_nbad, 0, memory_order_release);
+     pthread_mutex_unlock(&g_rs_mu);
+     unsigned seen_w[8], seen_h[8];
++    uint8_t seen_d[8];
+     int nseen = 0;
+     for (int k = 0; k < n; k++) {
+         NvRsInfo *ri = rs_info(q[k]);
+         if (ri && ri->state == RS_SCALED) {
+             unsigned ocw = ri->gw ? ri->gw : (unsigned)ri->cw, och = ri->gh ? ri->gh : (unsigned)ri->ch;
++            uint8_t is_d = mtl_fmt_depth(q[k].pixelFormat) ? 1u : 0u;
+             if (rs_rescale(q[k], 0, w[k]) && ocw && och) {
+                 int dup = 0;
+                 for (int si = 0; si < nseen; ++si)
+-                    if (seen_w[si] == ocw && seen_h[si] == och) { dup = 1; break; }
++                    if (seen_w[si] == ocw && seen_h[si] == och && seen_d[si] == is_d) { dup = 1; break; }
+                 if (!dup) {
+-                    if (nseen < 8) { seen_w[nseen] = ocw; seen_h[nseen] = och; nseen++; }
+-                    rb_rscale_thrash_note_revert(&g_rb_rs_thrash, ocw, och);
++                    if (nseen < 8) { seen_w[nseen] = ocw; seen_h[nseen] = och; seen_d[nseen] = is_d; nseen++; }
++                    rb_rscale_thrash_note_revert_ex(&g_rb_rs_thrash, ocw, och, is_d);
+                 }
+             }
+         }
+@@ -222,7 +224,7 @@ static int rs_rts(int clear_only) {
+         if (desired && desired != factor) block = 1;
+         if (!desired) desired = factor;
+         if (st == RS_BLACK || factor >= 1.0 || (g_rs_native_draw && ts[k]->d.width == 960 && ts[k]->d.height == 540) ||
+-            (st == RS_NONE && !rb_rscale_thrash_allow(&g_rb_rs_thrash, rb_rscale_thrash_on(), (unsigned)ts[k]->d.width, (unsigned)ts[k]->d.height)))
++            (st == RS_NONE && !rb_rscale_thrash_allow_ex(&g_rb_rs_thrash, rb_rscale_thrash_on(), (unsigned)ts[k]->d.width, (unsigned)ts[k]->d.height, mtl_fmt_depth(b.pixelFormat) != 0)))
+             block = 1;
+         else if (st == RS_NONE) {
+             const char *why = NULL;
+@@ -244,13 +246,14 @@ static int rs_rts(int clear_only) {
+             NvRsInfo *sri = rs_info(b);
+             if (sri && (!sri->gw || !sri->gh)) { sri->gw = (unsigned)ts[k]->d.width; sri->gh = (unsigned)ts[k]->d.height; }
+             if (sri && rb_rscale_thrash_survived(atomic_load_explicit(&g_cur_frame, memory_order_relaxed), sri->created_frame))
+-                rb_rscale_thrash_note_kept(&g_rb_rs_thrash, (unsigned)ts[k]->d.width, (unsigned)ts[k]->d.height);
++                rb_rscale_thrash_note_kept_ex(&g_rb_rs_thrash, (unsigned)ts[k]->d.width, (unsigned)ts[k]->d.height, mtl_fmt_depth(b.pixelFormat) != 0);
+         }
+     }
+     // Every active plane must agree. Keep the old root and its real factor if
+     // promotion fails so a later retry can recover; never encode a mixed pass.
+     if (block) {
+         unsigned seen_w[8], seen_h[8];
++        uint8_t seen_d[8];
+         int nseen = 0;
+         for (int k = 0; k < n; k++) {
+             id<MTLTexture> b = tex_mtl(ts[k]);
+@@ -259,6 +262,7 @@ static int rs_rts(int clear_only) {
+             int st = ri ? ri->state : RS_NONE;
+             if (st == RS_SCALED) {
+                 unsigned ocw = (unsigned)ts[k]->d.width, och = (unsigned)ts[k]->d.height;
++                uint8_t is_d = mtl_fmt_depth(b.pixelFormat) ? 1u : 0u;
+                 if (retain) rs_retain_note(ts[k], b, RS_MIXED, NULL, -1);
+                 if (!rs_rescale(b, 0, "同一遍有不缩的附件")) {
+                     id<MTLTexture> cur = tex_mtl(ts[k]);
+@@ -270,10 +274,10 @@ static int rs_rts(int clear_only) {
+                 if (ocw && och) {
+                     int dup = 0;
+                     for (int si = 0; si < nseen; ++si)
+-                        if (seen_w[si] == ocw && seen_h[si] == och) { dup = 1; break; }
++                        if (seen_w[si] == ocw && seen_h[si] == och && seen_d[si] == is_d) { dup = 1; break; }
+                     if (!dup) {
+-                        if (nseen < 8) { seen_w[nseen] = ocw; seen_h[nseen] = och; nseen++; }
+-                        rb_rscale_thrash_note_revert(&g_rb_rs_thrash, ocw, och);
++                        if (nseen < 8) { seen_w[nseen] = ocw; seen_h[nseen] = och; seen_d[nseen] = is_d; nseen++; }
++                        rb_rscale_thrash_note_revert_ex(&g_rb_rs_thrash, ocw, och, is_d);
+                     }
+                 }
+             } else if (st == RS_NONE && desired < 1.0) rs_set_info(b, RS_BLACK, 0, 0);
+@@ -451,21 +455,23 @@ static int rs_prepare_work(const NvProg *pr, int compute) {
+     if (native && roots.count)
+         atomic_fetch_add_explicit(&g_rs_opaque_promotions, roots.count, memory_order_relaxed);
+     unsigned seen_w[8], seen_h[8];
++    uint8_t seen_d[8];
+     int nseen = 0;
+     for (id<MTLTexture> root in roots) {
+         NvRsInfo *old = rs_info(root);
+         if (old && old->state == RS_SCALED) {
+             unsigned ocw = (unsigned)old->cw, och = (unsigned)old->ch;
++            uint8_t is_d = mtl_fmt_depth(root.pixelFormat) ? 1u : 0u;
+             if (!rs_rescale_to(root, 1.0, native ? "opaque-shader-preflight" : "incompatible-direct-reader")) {
+                 MLOG("【红】 [rscale-retain] blocked original GPU operation after a failed preflight promotion");
+                 return 0;
+             }
+             int dup = 0;
+             for (int si = 0; si < nseen; ++si)
+-                if (seen_w[si] == ocw && seen_h[si] == och) { dup = 1; break; }
++                if (seen_w[si] == ocw && seen_h[si] == och && seen_d[si] == is_d) { dup = 1; break; }
+             if (!dup) {
+-                if (nseen < 8) { seen_w[nseen] = ocw; seen_h[nseen] = och; nseen++; }
+-                rb_rscale_thrash_note_revert(&g_rb_rs_thrash, ocw, och);
++                if (nseen < 8) { seen_w[nseen] = ocw; seen_h[nseen] = och; seen_d[nseen] = is_d; nseen++; }
++                rb_rscale_thrash_note_revert_ex(&g_rb_rs_thrash, ocw, och, is_d);
+             }
+         }
+     }
+@@ -698,12 +704,14 @@ static void rs_pre_draw(const NvProg *pr, int mesh_tasks) {
+         rs_pre_draw_collect(pr, mesh_tasks, roots, &m);
+     }
+     unsigned seen_w[16], seen_h[16];
++    uint8_t seen_d[16];
+     int nseen = 0;
+     for (int i = 0; i < m.n; i++) {
+         id<MTLTexture> root = roots[i];
+         NvRsInfo *ri = rs_info(root);
+         if (ri && ri->state == RS_SCALED) {
+             unsigned ocw = ri->gw ? ri->gw : (unsigned)ri->cw, och = ri->gh ? ri->gh : (unsigned)ri->ch;
++            uint8_t is_d = mtl_fmt_depth(root.pixelFormat) ? 1u : 0u;
+             if (__builtin_expect(rb_black_diag_take(), 0)) {
+                 MLOG("[rb-black-diag] predraw frame=%llu pass=%llu draw=%llu stage=%d sh=%s bkind=%d guest=%ux%u phys=%lux%lu fmt=%lu why=%s",
+                      (unsigned long long)atomic_load_explicit(&g_cur_frame, memory_order_relaxed), (unsigned long long)g_stat_pass,
+@@ -714,10 +722,10 @@ static void rs_pre_draw(const NvProg *pr, int mesh_tasks) {
+             if (rs_rescale(root, 0, m.why[i]) && ocw && och) {
+                 int dup = 0;
+                 for (int si = 0; si < nseen; ++si)
+-                    if (seen_w[si] == ocw && seen_h[si] == och) { dup = 1; break; }
++                    if (seen_w[si] == ocw && seen_h[si] == och && seen_d[si] == is_d) { dup = 1; break; }
+                 if (!dup) {
+-                    if (nseen < 16) { seen_w[nseen] = ocw; seen_h[nseen] = och; nseen++; }
+-                    rb_rscale_thrash_note_revert(&g_rb_rs_thrash, ocw, och);
++                    if (nseen < 16) { seen_w[nseen] = ocw; seen_h[nseen] = och; seen_d[nseen] = is_d; nseen++; }
++                    rb_rscale_thrash_note_revert_ex(&g_rb_rs_thrash, ocw, och, is_d);
+                 }
+             }
+         }
+@@ -818,18 +826,20 @@ static void rs_pre_compute(NvShader *sh) {
+         }
+     }
+     unsigned seen_w[16], seen_h[16];
++    uint8_t seen_d[16];
+     int nseen = 0;
+     for (id<MTLTexture> root in q) {
+         NvRsInfo *ri = rs_info(root);
+         if (ri && ri->state == RS_SCALED) {
+             unsigned ocw = ri->gw ? ri->gw : (unsigned)ri->cw, och = ri->gh ? ri->gh : (unsigned)ri->ch;
++            uint8_t is_d = mtl_fmt_depth(root.pixelFormat) ? 1u : 0u;
+             if (rs_rescale(root, 0, has_texp ? "无绑定计算派发读写" : "计算派发读写") && ocw && och) {
+                 int dup = 0;
+                 for (int si = 0; si < nseen; ++si)
+-                    if (seen_w[si] == ocw && seen_h[si] == och) { dup = 1; break; }
++                    if (seen_w[si] == ocw && seen_h[si] == och && seen_d[si] == is_d) { dup = 1; break; }
+                 if (!dup) {
+-                    if (nseen < 16) { seen_w[nseen] = ocw; seen_h[nseen] = och; nseen++; }
+-                    rb_rscale_thrash_note_revert(&g_rb_rs_thrash, ocw, och);
++                    if (nseen < 16) { seen_w[nseen] = ocw; seen_h[nseen] = och; seen_d[nseen] = is_d; nseen++; }
++                    rb_rscale_thrash_note_revert_ex(&g_rb_rs_thrash, ocw, och, is_d);
+                 }
+             }
+         }
+diff --git a/graphics/nvn/gfx/nvn/rb_rscale_policy.h b/graphics/nvn/gfx/nvn/rb_rscale_policy.h
+index 16d8481..8eaa1e6 100644
+--- a/graphics/nvn/gfx/nvn/rb_rscale_policy.h
++++ b/graphics/nvn/gfx/nvn/rb_rscale_policy.h
+@@ -21,7 +21,9 @@ enum {
+     RB_RSCALE_MIN_AREA = 184320u,   // 512 * 360: blocks tiny UI/HUD/glyph/mask targets, keeps 640x360 & 512x512+
+     RB_RSCALE_MIN_SQUARE = 512u,
+     RB_RSCALE_THRASH_SLOTS = 32u,
+-    RB_RSCALE_THRASH_LIMIT = 6u,
++    RB_RSCALE_THRASH_LIMIT = 3u,
++    RB_RSCALE_DRS_BUCKETS = 16u,
++    RB_RSCALE_DRS_DISTINCT_LIMIT = 3u,
+     RB_RSCALE_MTL_D32F = 252u,      // MTLPixelFormatDepth32Float
+     RB_RSCALE_MTL_D32F_S8 = 260u,   // MTLPixelFormatDepth32Float_Stencil8
+ };
+@@ -88,45 +90,80 @@ static inline int rb_rscale_square_depth_skip(int enabled, unsigned gw, unsigned
+     return enabled && is_depth && gw > 0u && gw == gh;
+ }
+ 
+-// Per-shape thrash guard: stops repeated scale-then-immediate-revert cycles (e.g. Fire Emblem
+-// 960x540 -> 720x405 -> 960x540 under opaque-shader-preflight, Zelda 854x480 D32F) after
+-// RB_RSCALE_THRASH_LIMIT consecutive reverts for that (w, h) shape. Only a scaled target that
+-// survives across frames (cur_frame >= created_frame + 2) decays the streak.
++// Per-shape & DRS-band thrash guard (0858): stops repeated scale-then-immediate-revert cycles
++// after RB_RSCALE_THRASH_LIMIT (3) consecutive reverts for an exact (w, h, is_depth) shape OR
++// after RB_RSCALE_DRS_DISTINCT_LIMIT (3) distinct DRS shapes in the same 256x144 band + depth class
++// revert consecutively without surviving >= 2 frames. Depth and color are tracked separately so
++// depth reverts never block surviving color targets, and surviving targets reset unblocked streaks.
+ // S2A_RB_RSCALE_THRASH=0 disables completely.
++#define RB_RSCALE_HAS_DRS_THRASH 1
+ typedef struct {
+     unsigned w, h;
+     unsigned streak;
++    uint8_t is_depth;
+     uint8_t blocked;
+ } rb_rscale_thrash_slot;
+ 
++typedef struct {
++    uint16_t bw, bh;
++    uint8_t is_depth;
++    uint8_t distinct_reverts;
++    uint8_t blocked;
++    unsigned seen_w[RB_RSCALE_DRS_DISTINCT_LIMIT];
++    unsigned seen_h[RB_RSCALE_DRS_DISTINCT_LIMIT];
++} rb_rscale_drs_bucket;
++
+ typedef struct {
+     rb_rscale_thrash_slot s[RB_RSCALE_THRASH_SLOTS];
+     unsigned count;
++    rb_rscale_drs_bucket b[RB_RSCALE_DRS_BUCKETS];
++    unsigned bcount;
+ } rb_rscale_thrash_guard;
+ 
+ static inline void rb_rscale_thrash_reset(rb_rscale_thrash_guard *g) {
+     if (!g) return;
+     g->count = 0;
++    g->bcount = 0;
+     for (unsigned i = 0; i < RB_RSCALE_THRASH_SLOTS; i++) {
+         g->s[i].w = g->s[i].h = g->s[i].streak = 0;
+-        g->s[i].blocked = 0;
++        g->s[i].is_depth = g->s[i].blocked = 0;
++    }
++    for (unsigned i = 0; i < RB_RSCALE_DRS_BUCKETS; i++) {
++        g->b[i].bw = g->b[i].bh = 0;
++        g->b[i].is_depth = g->b[i].distinct_reverts = g->b[i].blocked = 0;
++        for (unsigned j = 0; j < RB_RSCALE_DRS_DISTINCT_LIMIT; j++) {
++            g->b[i].seen_w[j] = g->b[i].seen_h[j] = 0;
++        }
+     }
+ }
+ 
+-static inline int rb_rscale_thrash_allow(const rb_rscale_thrash_guard *g, int enabled,
+-                                         unsigned w, unsigned h) {
++static inline int rb_rscale_thrash_allow_ex(const rb_rscale_thrash_guard *g, int enabled,
++                                            unsigned w, unsigned h, int is_depth) {
+     if (!enabled || !g || !w || !h) return 1;
++    const uint8_t d = is_depth ? 1u : 0u;
+     for (unsigned i = 0; i < g->count && i < RB_RSCALE_THRASH_SLOTS; i++) {
+-        if (g->s[i].w == w && g->s[i].h == h) return !g->s[i].blocked;
++        if (g->s[i].w == w && g->s[i].h == h && g->s[i].is_depth == d && g->s[i].blocked) return 0;
++    }
++    if (w >= 512u && h >= 288u) {
++        const uint16_t bw = (uint16_t)(w / 256u), bh = (uint16_t)(h / 144u);
++        for (unsigned i = 0; i < g->bcount && i < RB_RSCALE_DRS_BUCKETS; i++) {
++            if (g->b[i].bw == bw && g->b[i].bh == bh && g->b[i].is_depth == d && g->b[i].blocked) return 0;
++        }
+     }
+     return 1;
+ }
+ 
+-static inline void rb_rscale_thrash_note_revert(rb_rscale_thrash_guard *g, unsigned w, unsigned h) {
++static inline int rb_rscale_thrash_allow(const rb_rscale_thrash_guard *g, int enabled,
++                                         unsigned w, unsigned h) {
++    return rb_rscale_thrash_allow_ex(g, enabled, w, h, 0) || rb_rscale_thrash_allow_ex(g, enabled, w, h, 1);
++}
++
++static inline void rb_rscale_thrash_note_revert_ex(rb_rscale_thrash_guard *g, unsigned w, unsigned h, int is_depth) {
+     if (!g || !w || !h) return;
++    const uint8_t d = is_depth ? 1u : 0u;
+     unsigned at = RB_RSCALE_THRASH_SLOTS;
+     for (unsigned i = 0; i < g->count && i < RB_RSCALE_THRASH_SLOTS; i++) {
+-        if (g->s[i].w == w && g->s[i].h == h) { at = i; break; }
++        if (g->s[i].w == w && g->s[i].h == h && g->s[i].is_depth == d) { at = i; break; }
+     }
+     if (at == RB_RSCALE_THRASH_SLOTS) {
+         if (g->count < RB_RSCALE_THRASH_SLOTS) at = g->count++;
+@@ -138,27 +175,82 @@ static inline void rb_rscale_thrash_note_revert(rb_rscale_thrash_guard *g, unsig
+         }
+         g->s[at].w = w;
+         g->s[at].h = h;
++        g->s[at].is_depth = d;
+         g->s[at].streak = 0;
+         g->s[at].blocked = 0;
+     }
+     if (g->s[at].streak < 255u) g->s[at].streak++;
+     if (g->s[at].streak >= RB_RSCALE_THRASH_LIMIT) g->s[at].blocked = 1;
++
++    if (w >= 512u && h >= 288u) {
++        const uint16_t bw = (uint16_t)(w / 256u), bh = (uint16_t)(h / 144u);
++        unsigned bi = RB_RSCALE_DRS_BUCKETS;
++        for (unsigned i = 0; i < g->bcount && i < RB_RSCALE_DRS_BUCKETS; i++) {
++            if (g->b[i].bw == bw && g->b[i].bh == bh && g->b[i].is_depth == d) { bi = i; break; }
++        }
++        if (bi == RB_RSCALE_DRS_BUCKETS) {
++            if (g->bcount < RB_RSCALE_DRS_BUCKETS) bi = g->bcount++;
++            else {
++                bi = RB_RSCALE_DRS_BUCKETS - 1u;
++                for (unsigned i = 0; i < RB_RSCALE_DRS_BUCKETS; i++) {
++                    if (!g->b[i].blocked) { bi = i; break; }
++                }
++            }
++            g->b[bi].bw = bw;
++            g->b[bi].bh = bh;
++            g->b[bi].is_depth = d;
++            g->b[bi].distinct_reverts = 0;
++            g->b[bi].blocked = 0;
++        }
++        if (!g->b[bi].blocked) {
++            int seen = 0;
++            for (unsigned j = 0; j < g->b[bi].distinct_reverts && j < RB_RSCALE_DRS_DISTINCT_LIMIT; j++) {
++                if (g->b[bi].seen_w[j] == w && g->b[bi].seen_h[j] == h) { seen = 1; break; }
++            }
++            if (!seen) {
++                if (g->b[bi].distinct_reverts < RB_RSCALE_DRS_DISTINCT_LIMIT) {
++                    g->b[bi].seen_w[g->b[bi].distinct_reverts] = w;
++                    g->b[bi].seen_h[g->b[bi].distinct_reverts] = h;
++                    g->b[bi].distinct_reverts++;
++                }
++                if (g->b[bi].distinct_reverts >= RB_RSCALE_DRS_DISTINCT_LIMIT) g->b[bi].blocked = 1;
++            }
++        }
++    }
++}
++
++static inline void rb_rscale_thrash_note_revert(rb_rscale_thrash_guard *g, unsigned w, unsigned h) {
++    rb_rscale_thrash_note_revert_ex(g, w, h, 0);
+ }
+ 
+ static inline int rb_rscale_thrash_survived(uint64_t cur_frame, uint64_t created_frame) {
+     return cur_frame >= created_frame + 2ull;
+ }
+ 
+-static inline void rb_rscale_thrash_note_kept(rb_rscale_thrash_guard *g, unsigned w, unsigned h) {
++static inline void rb_rscale_thrash_note_kept_ex(rb_rscale_thrash_guard *g, unsigned w, unsigned h, int is_depth) {
+     if (!g || !w || !h) return;
++    const uint8_t d = is_depth ? 1u : 0u;
+     for (unsigned i = 0; i < g->count && i < RB_RSCALE_THRASH_SLOTS; i++) {
+-        if (g->s[i].w == w && g->s[i].h == h) {
++        if (g->s[i].w == w && g->s[i].h == h && g->s[i].is_depth == d) {
+             if (!g->s[i].blocked) g->s[i].streak = 0;
+-            return;
++            break;
++        }
++    }
++    if (w >= 512u && h >= 288u) {
++        const uint16_t bw = (uint16_t)(w / 256u), bh = (uint16_t)(h / 144u);
++        for (unsigned i = 0; i < g->bcount && i < RB_RSCALE_DRS_BUCKETS; i++) {
++            if (g->b[i].bw == bw && g->b[i].bh == bh && g->b[i].is_depth == d) {
++                if (!g->b[i].blocked) g->b[i].distinct_reverts = 0;
++                break;
++            }
+         }
+     }
+ }
+ 
++static inline void rb_rscale_thrash_note_kept(rb_rscale_thrash_guard *g, unsigned w, unsigned h) {
++    rb_rscale_thrash_note_kept_ex(g, w, h, 0);
++}
++
+ // MetalFX spatial stand-in input/output compatibility under rounded 0.75x dimensions:
+ // allows 0.75x ceil-rounded odd heights (e.g. 1080x608 -> 1920x1080, 641x360 -> 1920x1080)
+ // with 2.5% aspect tolerance and [1.0, 4.0] scale range, rejecting wrong-aspect UI textures.
+-- 
+2.56.1
+

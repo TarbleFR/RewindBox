@@ -1,0 +1,774 @@
+From 868d126b91c1b9d91c87f63398662b3be95a04fa Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 23:12:39 +0000
+Subject: [PATCH] s2arm: adversarial review fixups for 0853-0859 (TOCTOU,
+ tier_rebuild, lying-60Hz, TBDR/rscale guards, passive black-diag)
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m          |  84 +++++++++------
+ graphics/nvn/gfx/nvn/nvn_present_fi.inc |  29 +++--
+ graphics/nvn/gfx/nvn/nvn_rscale.inc     |   2 +-
+ graphics/nvn/gfx/nvn/nvn_rscale_ops.inc | 136 +++++++-----------------
+ graphics/nvn/gfx/nvn/nvn_session.inc    |   2 +-
+ graphics/nvn/gfx/nvn/rb_fg.h            |  30 ++++--
+ graphics/nvn/gfx/nvn/rb_fg_host.inc     |  66 +++++++-----
+ graphics/nvn/gfx/nvn/rb_rscale_policy.h |   6 +-
+ 8 files changed, 173 insertions(+), 182 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 72be261..8ed441e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -453,6 +453,7 @@ static int rb_fi_requested(void) {
+     }
+     return cur != 0;
+ }
++#define RB_FG_HAS_FI_REQ_LIVE 1
+ static void rb_fi_request_live(int on) {
+     atomic_store_explicit(&g_rb_fi_req, on ? 1 : 0, memory_order_release);
+ }
+@@ -15191,26 +15192,27 @@ static NvShader *shader_build_attempt(NSString *pc, int stage, int layer, int de
+         scale_indices[idx] = 1;
+         o->ts[o->nts++] = (typeof(o->ts[0])){(uint8_t)idx, (uint8_t)img, (uint8_t)reg};
+     }
+-    if (stage >= 0 && stage <= 4) {
+-        if (!o->rb_explicit_bindings) {
+-            o->rb_rs_need_pre = 1;
+-        } else {
+-            int has_tex = 0, has_indirect_or_img = 0;
+-            for (int bi = 0; bi < o->rf.nb; bi++) {
+-                switch (o->rf.b[bi].kind) {
+-                    case NVN_RB_TEX: has_tex = 1; break;
+-                    case NVN_RB_TEXU: case NVN_RB_TEXA: case NVN_RB_TEXD:
+-                    case NVN_RB_IMG: case NVN_RB_IMGU: case NVN_RB_IMGA:
+-                    case NVN_RB_TEXP: has_indirect_or_img = 1; break;
+-                    default: break;
+-                }
+-            }
+-            if (stage != 1) o->rb_rs_need_pre = (uint8_t)(has_tex || has_indirect_or_img);
+-            else {
+-                const int fs_inexact = (o->exact != 1 || o->ts_lost || (o->size_abi && !o->size_exact));
+-                o->rb_rs_need_pre = (uint8_t)(has_indirect_or_img || (fs_inexact && has_tex));
++    if (stage >= 0 && stage <= 4 && o->rb_explicit_bindings) {
++        int has_tex = 0, has_scalar_texu = 0, has_indirect_or_img = 0;
++        for (int bi = 0; bi < o->rf.nb; bi++) {
++            const nvn_rbind *rb = &o->rf.b[bi];
++            switch (rb->kind) {
++                case NVN_RB_TEX: has_tex = 1; break;
++                case NVN_RB_TEXU:
++                    if (rb->n) has_indirect_or_img = 1;
++                    else has_scalar_texu = 1;
++                    break;
++                case NVN_RB_TEXA: case NVN_RB_TEXD:
++                case NVN_RB_IMG: case NVN_RB_IMGU: case NVN_RB_IMGA:
++                    has_indirect_or_img = 1; break;
++                default: break;
+             }
+         }
++        if (stage != 1) o->rb_rs_need_pre = (uint8_t)(has_tex || has_scalar_texu || has_indirect_or_img);
++        else {
++            const int fs_inexact = (o->exact != 1 || o->ts_lost || (o->size_abi && !o->size_exact));
++            o->rb_rs_need_pre = (uint8_t)(has_indirect_or_img || (fs_inexact && (has_tex || has_scalar_texu)) || (!o->size_abi && has_scalar_texu));
++        }
+     }
+     if (stage == 5 && j[@"spill"]) { o->spill = [j[@"spill"] unsignedIntValue]; o->spill_slot = [j[@"spill_slot"] unsignedIntValue]; }   // shared-memory spill (dispatch)
+     if (stage == 1 && j[@"entry_u"]) { o->u_mask = (uint8_t)[j[@"u_mask"] unsignedIntValue]; o->fn_u = rb_library_function(lib,fnn(o, j[@"entry_u"]),nil,NULL); if (!o->fn_u) MLOG("【红】 shader %s: no integer-output entry point %s in its library", pc.UTF8String, [j[@"entry_u"] UTF8String]); }
+@@ -23821,9 +23823,9 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+             if (t && nvn_stage == 1 && afr_want(sh)) { uint64_t r2 = 0; id<MTLTexture> v = tex_alpha_red(tid, t, &r2); if (v) { t = v; trid = r2; } }   // see tex_alpha_red
+             if (!(rb_part && rb_size_abi_kept)) size_abi_texture(sh, nvn_stage, b, tid, size_view, t);
+             if (sh->rb_shadow_n && nvn_stage==1) rb_shadow_observe(sh,b,tid,t);
+-            // RewindBox (0857): scalar NVN_RB_TEXU is ignored by tex_scales/wd_tex_scales_locked/size_abi_texture,
+-            // so pass kind=1 (matching TEXU arrays, TEXD, TEXA) instead of 0 to prevent silent 0.75x coordinate corruption.
+-            rs_bind_check(t, sh, nvn_stage, b->kind == NVN_RB_TEXU ? 1 : 0, b, tid, size_view);   // S2Arm internal resolution: read where scaling is not supported → back to 1 at the next safe point
++            // RewindBox (0857/0860): legacy non-ABI2 scalar NVN_RB_TEXU is ignored by tex_scales/wd_tex_scales_locked;
++            // exact ABI2 fragment shaders (Dsh.cs TexScales sets size_exact=0 on texelFetch/QuerySize) only do normalized UV sample().
++            rs_bind_check(t, sh, nvn_stage, (b->kind == NVN_RB_TEXU && !sh->size_abi) ? 1 : 0, b, tid, size_view);   // S2Arm internal resolution: read where scaling is not supported → back to 1 at the next safe point
+             if (t && tid >= 0 && tid < g_ntreg && g_treg[tid].ok) { fsig_tex_note(g_treg[tid].t.serial); rb_fresh_read(&g_treg[tid].t, sh->key, nvn_stage); }   // RewindBox (patch 0067): the draw's textures (frames.txt), a new texture read before it was written
+             if (!t) { t = dummy_tex(b->dtt, b->dpf); trid = g_dummy_tex_rid[b->dtt & 15][b->dpf & 3]; }
+             slots[aid] = trid;
+@@ -31041,11 +31043,11 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+         NvProg *program = !special && S.prog ? prog_get(S.prog) : nil;
+         if (!rs_prepare_work(program, 0)) return;
+     }
+-    if (rs_on() && !g_mtk.on && !g_geo_program && S.prog) {
+-        NvProg *pre_prog = prog_get(S.prog);
+-        rs_pre_draw(pre_prog, dw && dw->prim == DM_PRIM_MESH_TASKS);
+-    }
+-    if (dw && dw->prim == DM_PRIM_MESH_TASKS && !g_mtk.on) { if (!g_enc) rb_mdx_ahead(); mesh_tasks_draw(dw); return; }   // NVN2 task / mesh draw: binds its stages and comes back with its pixel stage (nvn_geometry.inc). RewindBox (patch 0072): rb_mdx_ahead
++    if (dw && dw->prim == DM_PRIM_MESH_TASKS && !g_mtk.on) {
++        if (rs_on() && !g_defer_replaying && !defer_has_in_p() && !g_fz.active && S.prog) rs_pre_draw(prog_get(S.prog), 1);
++        if (!g_enc) rb_mdx_ahead();
++        mesh_tasks_draw(dw); return;
++    }   // NVN2 task / mesh draw: binds its stages and comes back with its pixel stage (nvn_geometry.inc). RewindBox (patch 0072): rb_mdx_ahead
+     g_udc_precise = 0;   // only this draw's own udc_note_draw may cover its encode (a draw that returned without encoding leaves no stale cover)
+     g_udc_lmap = NULL; g_udc_fsfn = 0;   // the output map is this draw's own too: the one a previous (on-chip read / merged) draw used must not judge the next pass's lookahead (pass_color_unwritten) or a geometry / tessellation draw's writes (11-06 TotK: tiled lights black outside the lit tiles)
+     g_draw_binst = (uint32_t)(dw ? dw->base_instance : di ? di->base_instance : 0);   // c0 + 0x644 of the stages that read the driver segment (encode_args)
+@@ -31055,6 +31057,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+             if ((dw && dw->mdi_cnt && !mdi_live(dw->mdi_cnt, dw->mdi_i)) || (di && di->mdi_cnt && !mdi_live(di->mdi_cnt, di->mdi_i))) return;
+             if (!g_enc && !g_gr.active) rb_mdx_ahead();   // RewindBox (patch 0072): before the geometry draw's pass (not inside a geometry run, whose lanes a compute would end)
+             if (g_nlc) lc_land();
++            if (rs_on() && !g_defer_replaying && !defer_has_in_p() && !g_fz.active) rs_pre_draw(geometry_program, 0);
+             draw_widen(geometry_program, dw, di); geo_draw(geometry_program, dw, di); return;
+         }
+     }
+@@ -31075,6 +31078,12 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+     gmem_count_draw(pr);
+     int rb_lc_keep = 0;
+     if (g_nlc) { if (!g_enc) rb_lc_keep = lc_take(pr); else lc_check_inpass(pr); }   // waiting clears: this pass's load actions, deferred if unrelated, or landed before it (see lc_take)
++    // RewindBox (0857/0860): run pre-draw rscale preflight AFTER lc_take (so conflicting lazy clears have landed) and
++    // NEVER inside defer_replay, defer capture, or fused passes (where rp_flush would break the open TBDR encoder).
++    if (rs_on() && !g_mtk.on && !g_geo_program && !g_defer_replaying && !defer_has_in_p() && !g_fz.active) {
++        const int pre_prim = dw ? dw->prim : di ? di->prim : -1;
++        rs_pre_draw(pr, pre_prim == 14 ? 2 : 0);
++    }
+     if (!mdx_on && !g_enc) rb_mdx_ahead();   // RewindBox (patch 0072): the pass's masked multi-draws copied before it opens, and before this draw's own GPU copies (tba_prepare, ixc_run): the masking's compute lands the deferred inline updates (enc_c_begin -> ubd_land_compute), which moves g_wr_epoch and would leave the copies made before it stale
+     tba_prepare(pr->sh[0], pr->sh[1], pr->sh[2], pr->sh[3], pr->sh[4], 0);   // #309: unaligned buffer textures read as 2D rows, copied on the GPU before this draw (see tba_ent)
+     if (ixc_wanted(dw, di) && !ixc_find(dw, di)) ixc_run(dw, di);   // indirect quads / fans / 8-bit indices: converted on the GPU before the render pass, at their own place in the replay (see ixc_run)
+@@ -31173,17 +31182,20 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+     if (g_enc && g_pass.layered != g_rp_layered) rb_rp_end_at(__func__, __LINE__);   // a layered pass only for layer-writing vertex shaders (see rp_begin_ex)
+     g_noload_mask = g_enc ? 0 : pass_color_unwritten(pr);   // color attachments proven unwritten to this pass's end are not loaded (see g_noload_mask)
+     const int rb_opens = !g_enc;   // RewindBox (patch 0343 review): this draw opens the pass (rb_cover_undrawn)
+-    const uint64_t rb_fb_sg0 = (rs_on() && rb_opens && (g_fb_n > 0 || g_fbt.on)) ? atomic_load_explicit(&g_ser_gen, memory_order_acquire) : 0;
++    const uint64_t rb_fb_sg0 = (rs_on() && rb_opens && g_fb_n > 0) ? atomic_load_explicit(&g_ser_gen, memory_order_acquire) : 0;
++    unsigned rb_diag_cm = 0; int rb_diag_cd = 0, rb_diag_cs = 0;
++    if (__builtin_expect(rb_fb_sg0 && rb_black_diag_on(), 0)) {
++        for (int ci = 0; ci < 8; ci++) if (R.clear_c[ci]) rb_diag_cm |= (1u << ci);
++        rb_diag_cd = R.clear_d; rb_diag_cs = R.clear_s;
++    }
+     g_rb_lc_draw_open = rb_lc_keep && rb_opens && g_nlc > 0;
+     id en = rp_begin_ex(mode); // The common encoder helpers accept native Metal 3 and Metal 4 encoders.
+     if (!en && mode == 2) { mode = 0; skip_d = 0; en = rp_begin_ex(0); }
+     if (en && rb_fb_sg0 && atomic_load_explicit(&g_ser_gen, memory_order_acquire) != rb_fb_sg0) {
+         if (__builtin_expect(rb_black_diag_take(), 0)) {
+-            unsigned cm = 0;
+-            for (int ci = 0; ci < 8; ci++) if (R.clear_c[ci]) cm |= (1u << ci);
+-            MLOG("[rb-black-diag] draw_retry frame=%llu pass=%llu fb_n=%d fbt=%d clear_c=%#x clear_d=%d clear_s=%d cov=%#x disc=%#x",
++            MLOG("[rb-black-diag] draw_retry frame=%llu pass=%llu fb_n=%d clear_c=%#x clear_d=%d clear_s=%d cov=%#x disc=%#x",
+                  (unsigned long long)atomic_load_explicit(&g_cur_frame, memory_order_relaxed), (unsigned long long)g_stat_pass,
+-                 g_fb_n, g_fbt.on, cm, R.clear_d, R.clear_s, g_rb_cov_mask, g_rb_discard_mask);
++                 g_fb_n, rb_diag_cm, rb_diag_cd, rb_diag_cs, g_rb_cov_mask, g_rb_discard_mask);
+         }
+         rb_rp_end_at(__func__, __LINE__);
+         fb_prepare(pr);
+@@ -33197,9 +33209,10 @@ static void rb_evw_cut(void) {
+ #include "rb_pass_tail.h"
+ static _Atomic int g_rb_tail_cut_option, g_rb_pass_tail_peek_opt;
+ static uint64_t g_rb_tail_cut_saved;
++static uint64_t g_rb_tail_cut_last_pass = UINT64_MAX;
+ static uint64_t g_pass_cuts;   // 遍内切段次数（hle_nvn.c 的 split submits 行）
+ static uint8_t rb_pass_tail_op_class(uint32_t op) {
+-    if (op == OP_SET_RT || (op == OP_END && !g_ret_n)) return RB_TAIL_BOUNDARY;
++    if (op == OP_SET_RT || (op == OP_END && !g_ret_n && !g_nrest)) return RB_TAIL_BOUNDARY;
+     if (op == OP_DRAW || op == OP_DRAW_IDX) return RB_TAIL_PURE_DRAW;
+     switch (op) {
+         case OP_SCISSOR: case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR:
+@@ -33252,8 +33265,11 @@ static void sub_cut_pass(const uint8_t *next) {   // 一笔绘制之前（nvn_be
+         !g_nlc && !g_nbcrt && !g_pass_swrite &&
+         !g_rb_shadow_native && !rb_clear_readback_pending()) {
+         if (rb_pass_tail_peek(next)) {
+-            uint64_t k=++g_rb_tail_cut_saved;
+-            if (!(k&(k-1))) MLOG("[RB-PASS-TAIL] deferred_one_draw=%llu",(unsigned long long)k);
++            if (g_stat_pass != g_rb_tail_cut_last_pass) {
++                g_rb_tail_cut_last_pass = g_stat_pass;
++                uint64_t k = ++g_rb_tail_cut_saved;
++                if (!(k&(k-1))) MLOG("[RB-PASS-TAIL] deferred_one_draw=%llu",(unsigned long long)k);
++            }
+             return;
+         }
+     }
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index bc3dcc7..63a5fe8 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -204,8 +204,9 @@ static int fi_wanted(void) { int on = fi_wanted_now(); if (atomic_load_explicit(
+ //   MetalFX upscaling, the minimum duration, the link) and breaks the pair continuity, so the next 30 fps pair resets MetalFX's history
+ static int fi_wanted_for(double fp, id<MTLTexture> src, const int crop[4]) {   // RewindBox (fixup of 0708, review C2 N1): src, crop: the frame's picture
+     int on = fi_wanted_now();
++    const int fg_on = rb_fg_mode();   // RewindBox (0860): single consistent mode per frame so live enable cannot switch mid-frame
+     int tier = 0, unserved = 0;
+-    if (rb_fg_mode()) { rb_fg_host_engine(rb_pa_thermal_hold(), 1);   // RewindBox (fixups of 0675, review M4 / item 6): the engine's hold of optional GPU work, as the budget
++    if (fg_on) { rb_fg_host_engine(rb_pa_thermal_hold(), 1);   // RewindBox (fixups of 0675, review M4 / item 6): the engine's hold of optional GPU work, as the budget
+                                                                       //   of 0594 / 0624 read it; fp is the game's declared period (the target cadence)
+                         // RewindBox (fixup of 0708, review C2 N1 / m10): whether an interpolator serves this picture (fi_ready_for takes or starts one, off the present
+                         //   thread, while the controller would enter): the controller enters only then; until then the display link stays on
+@@ -287,7 +288,7 @@ static int fi_wanted_for(double fp, id<MTLTexture> src, const int crop[4]) {   /
+     }
+     if (atomic_load_explicit(&g_fi_state, memory_order_acquire) == 1) {
+         fi_link_follow(tier);
+-        fi_promotion_hint_sync(tier && rb_fg_mode() && rb_fg_host_wants_120hz());
++        fi_promotion_hint_sync(tier && fg_on && rb_fg_host_wants_120hz());
+     }
+     // RewindBox (fixup of 0708, review C2b NEW-2): a frame no interpolator serves, kept in the episode (rb_fg.h presents it as without generation), breaks the pair
+     //   as a frame off the path does: the next served frame paired with the one before it, and MetalFX interpolated across the frame shown between, its generated
+@@ -298,7 +299,7 @@ static int fi_wanted_for(double fp, id<MTLTexture> src, const int crop[4]) {   /
+     //   thread once its slots are done; the next episode makes another (fi_ready_for). Before, it stayed for the process
+     //   (fixup, review C2 m2): also once the cost re-probes of the session are given up; (review C2 m7) under memory pressure whatever the state but generating,
+     //   and the one made and not taken goes too; (review C2b NEW-3) once the controller has not wanted one for RB_FG_IDLE_RELEASE s
+-    const int release = !tier && rb_fg_mode() ? rb_fg_host_release_wanted() : 0;
++    const int release = !tier && fg_on ? rb_fg_host_release_wanted() : 0;
+     if (release) { if (@available(macOS 26.0, iOS 26.0, *)) {
+         const char *why = release == 2 ? "for this session: its cost stays over half the native interval after the re-probes (fixup, review C2 m2)" :
+                           release == 4 ? "after a minute unused: frame generation has not wanted it (fixup, review C2b NEW-3)" : "under memory pressure";
+@@ -329,6 +330,7 @@ static int fi_wanted_now(void) {
+         else MLOG("present frame interpolation: off (%s; RewindBox patch 0345/0856)", g_m3 ? "Metal 3 backend" : "can be enabled live from in-game menu or S2A_RB_FI=1");
+     }
+     if (st == 0 && !g_m3 && rb_fi_requested()) {
++        rb_fg_host_arm_live();   // RewindBox (0860): ensure g_rb_fg_mode==1 is cleared before returning on=1
+         int expected = 0;
+         if (atomic_compare_exchange_strong_explicit(&g_fi_state, &expected, 1, memory_order_release, memory_order_acquire)) {
+             st = 1;
+@@ -1121,26 +1123,23 @@ static int fi_frame(id<MTLTexture> src, const int crop[4], CAMetalLayer *layer,
+     return 1;
+ }
+ 
+-// RewindBox (patch 0345 / 0421 / 0856): the in-game menu switches interpolation mode during play (S2ArmEngineBridgePlugin.m).
++// RewindBox (patch 0345 / 0421 / 0856 / 0860): the in-game menu switches interpolation mode during play (S2ArmEngineBridgePlugin.m).
+ //   0 = off, 1 = classic (30 fps games only), 2 = adaptive (all games via rb_fg.h).
+-//   Returns 0 = applied from the next frame (even if session started with S2A_RB_FI=0 on Metal 4; rb_fg.h keeps the display link
+-//   active while the interpolator builds asynchronously on rb.fi.build); -2 = device/backend cannot interpolate (Metal 3 or fi_off).
++//   Returns 0 = applied from the next frame (even if session started with S2A_RB_FI=0 on Metal 4 under rb_fg.h; rb_fg.h keeps
++//   the display link active while the interpolator builds asynchronously on rb.fi.build); -1 = legacy S2A_RB_FG=0 cannot arm live;
++//   -2 = device/backend cannot interpolate (Metal 3 or fi_off).
+ __attribute__((visibility("default"), used)) int s2a_rb_guest_set_frame_interp(int on) {
+     if (g_m3) return -2;
+     int st = atomic_load_explicit(&g_fi_state, memory_order_acquire);
+     if (st == -2) return -2;
+     if (on > 0) {
++        if (st <= 0 && !rb_fi_requested() && !rb_fg_enabled(getenv("S2A_RB_FG"), 1)) return -1;
+         atomic_store_explicit(&g_fi_all, on >= 2 ? 1 : 0, memory_order_relaxed);
+-        rb_fi_request_live(1);
++        // Atomically set rb_fi_request_live(1) and clear g_rb_fg_mode==1 under g_rb_fg_mu BEFORE exposing g_fi_live=1.
++        // The present thread (fi_wanted_now) performs the sole g_fi_state (-1|0)->1 CAS, keeping stats/logs/rb_fg_mode ordered.
++        rb_fg_host_arm_live();
+         s2a_fi_set_live(1);
+-        if (st <= 0) {
+-            rb_fg_host_arm_live();
+-            // Arm live via CAS so a concurrent fi_off() setting -2 can never be overwritten
+-            while (st == -1 || st == 0) {
+-                if (atomic_compare_exchange_weak_explicit(&g_fi_state, &st, 1, memory_order_release, memory_order_acquire)) break;
+-            }
+-            if (st == -2) return -2;
+-        }
++        if (atomic_load_explicit(&g_fi_state, memory_order_acquire) == -2) return -2;
+     } else {
+         s2a_fi_set_live(0);
+     }
+diff --git a/graphics/nvn/gfx/nvn/nvn_rscale.inc b/graphics/nvn/gfx/nvn/nvn_rscale.inc
+index 643b204..348298b 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rscale.inc
++++ b/graphics/nvn/gfx/nvn/nvn_rscale.inc
+@@ -340,7 +340,7 @@ static int rs_eligible(const tex_t *t, id<MTLTexture> base, const char **why) {
+     else if ((t->d.levels ? t->d.levels : 1) > 3) w = "级数 > 3（多半是游戏贴图）";
+     else if (!rb_rscale_dim_eligible(rb_rscale_min_filter_on(), (unsigned)gw, (unsigned)gh, depth)) w = "太小（保护 UI / 遮罩 / 图标分辨率）";
+     else if (rb_rscale_square_depth_skip(rb_rscale_square_depth_on(), (unsigned)gw, (unsigned)gh, depth)) w = "方形深度（阴影图不缩，避免锯齿与反复退回）";
+-    else if (!rb_rscale_thrash_allow(&g_rb_rs_thrash, rb_rscale_thrash_on(), (unsigned)gw, (unsigned)gh)) w = "该尺寸持续被退回，跳过缩放抖动";
++    else if (!rb_rscale_thrash_allow_ex(&g_rb_rs_thrash, rb_rscale_thrash_on(), (unsigned)gw, (unsigned)gh, depth)) w = "该尺寸持续被退回，跳过缩放抖动";
+     else if (!depth && !rs_one_comp(pf) && gw == gh) w = "方形";
+     else if (gh < 360 && fabs((double)gw - gh * 16.0 / 9.0) <= 16) w = "高 < 360 的 16:9（模糊 / 泛光）";
+     else if (gw == gh * gh) w = "宽 = 高²（查色表）";
+diff --git a/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc b/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
+index f4b9618..3e0ed2a 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
++++ b/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
+@@ -252,17 +252,12 @@ static int rs_rts(int clear_only) {
+     // Every active plane must agree. Keep the old root and its real factor if
+     // promotion fails so a later retry can recover; never encode a mixed pass.
+     if (block) {
+-        unsigned seen_w[8], seen_h[8];
+-        uint8_t seen_d[8];
+-        int nseen = 0;
+         for (int k = 0; k < n; k++) {
+             id<MTLTexture> b = tex_mtl(ts[k]);
+             if (!b) continue;
+             NvRsInfo *ri = rs_info(b);
+             int st = ri ? ri->state : RS_NONE;
+             if (st == RS_SCALED) {
+-                unsigned ocw = (unsigned)ts[k]->d.width, och = (unsigned)ts[k]->d.height;
+-                uint8_t is_d = mtl_fmt_depth(b.pixelFormat) ? 1u : 0u;
+                 if (retain) rs_retain_note(ts[k], b, RS_MIXED, NULL, -1);
+                 if (!rs_rescale(b, 0, "同一遍有不缩的附件")) {
+                     id<MTLTexture> cur = tex_mtl(ts[k]);
+@@ -271,15 +266,8 @@ static int rs_rts(int clear_only) {
+                          (unsigned long long)ts[k]->serial, (unsigned long)b.width, (unsigned long)b.height);
+                     return 0;
+                 }
+-                if (ocw && och) {
+-                    int dup = 0;
+-                    for (int si = 0; si < nseen; ++si)
+-                        if (seen_w[si] == ocw && seen_h[si] == och && seen_d[si] == is_d) { dup = 1; break; }
+-                    if (!dup) {
+-                        if (nseen < 8) { seen_w[nseen] = ocw; seen_h[nseen] = och; seen_d[nseen] = is_d; nseen++; }
+-                        rb_rscale_thrash_note_revert_ex(&g_rb_rs_thrash, ocw, och, is_d);
+-                    }
+-                }
++                // RewindBox (0860): do NOT feed RS_MIXED collateral reverts into g_rb_rs_thrash,
++                // so a blocked depth plane cannot poison healthy color targets in the same pass.
+             } else if (st == RS_NONE && desired < 1.0) rs_set_info(b, RS_BLACK, 0, 0);
+         }
+     }
+@@ -502,8 +490,13 @@ static inline void rs_bind_check(id<MTLTexture> t, const NvShader *sh, int stage
+     }
+     if (__builtin_expect(rs_state(rs_src) == RS_SCALED && rb_black_diag_take(), 0)) {
+         NvRsInfo *di = rs_info(rs_src);
+-        id<MTLTexture> rt0 = R.rt.n > 0 && R.rt.color[0] ? tex_mtl(R.rt.color[0]) : nil;
+-        id<MTLTexture> dp0 = R.rt.depth ? tex_mtl(R.rt.depth) : nil;
++        // RewindBox (0860): strictly passive tex_get lookup under g_rmu + open g_enc (never tex_mtl/bcal_sync/rp_end).
++        id h_rt0 = R.rt.n > 0 && R.rt.color[0] ? tex_get(R.rt.color[0]->serial) : nil;
++        id<MTLTexture> rt0 = [h_rt0 conformsToProtocol:@protocol(MTLTexture)] ? (id<MTLTexture>)h_rt0 :
++                             [h_rt0 isKindOfClass:[NvPkg class]] ? ((NvPkg *)h_rt0)->tex : nil;
++        id h_dp0 = R.rt.depth ? tex_get(R.rt.depth->serial) : nil;
++        id<MTLTexture> dp0 = [h_dp0 conformsToProtocol:@protocol(MTLTexture)] ? (id<MTLTexture>)h_dp0 :
++                             [h_dp0 isKindOfClass:[NvPkg class]] ? ((NvPkg *)h_dp0)->tex : nil;
+         MLOG("[rb-black-diag] deferred_bind frame=%llu pass=%llu draw=%llu stage=%d sh=%s bkind=%d kind=%d tid=%d exact=%d sabi=%d/%d guest=%lux%lu phys=%lux%lu fmt=%lu rt0=%lux%lu(st=%d) depth=%lux%lu(st=%d) why=%s",
+              (unsigned long long)atomic_load_explicit(&g_cur_frame, memory_order_relaxed), (unsigned long long)g_stat_pass,
+              (unsigned long long)g_stat_draw, stage, sh ? sh->key : "-", binding ? (int)binding->kind : -1, kind, tid,
+@@ -529,16 +522,15 @@ static void rs_pre_compute_add(NSMutableArray<id<MTLTexture>> *q, int tid) {
+     id<MTLTexture> root = rs_root(t);
+     if ([q indexOfObjectIdenticalTo:root] == NSNotFound) [q addObject:root];
+ }
+-// RewindBox (0857): universal pre-draw graphics preflight (covers VS/FS/GS and Task/Mesh draws across all resolutions & virtual RT pools).
+-// Eliminates mid-frame corrupted draws against 0.75x color/depth targets (e.g. non-fragment depth reads in task/mesh/vertex culling,
+-// scalar/array NVN_RB_TEXU UBO handles, and inexact fragment readers) by promoting bound incompatible RS_SCALED textures BEFORE the draw runs.
++// RewindBox (0857/0860): universal pre-draw graphics preflight (VS/FS/GS, Task/Mesh, and Tessellation across all resolutions & virtual RT pools).
++// Eliminates mid-frame corrupted draws against 0.75x color/depth targets (non-fragment depth reads in task/mesh/vertex/tess culling,
++// array/inexact NVN_RB_TEXU UBO handles, and inexact fragment readers) by promoting bound incompatible RS_SCALED textures BEFORE the draw runs.
++// Strictly inspects explicit shader bindings (never nukes unrelated RS_SCALED roots on UBO-checked misses or bindless TEXP).
+ // O(1) fast-exit when nothing is scaled (g_rb_rs_live <= 0) or when no active stage has sh->rb_rs_need_pre set.
+ enum { RB_RS_PREDRAW_MAX = 32 };
+ typedef struct {
+     const char *why[RB_RS_PREDRAW_MAX];
+     int n;
+-    int opaque_all;
+-    int has_texp;
+     int first_stage;
+     const char *first_sh;
+     int first_bkind;
+@@ -561,18 +553,20 @@ static inline void rs_pre_draw_add(id<MTLTexture> __strong *roots, rb_rs_predraw
+     }
+ }
+ 
+-static void rs_pre_draw_collect(const NvProg *pr, int mesh_tasks, id<MTLTexture> __strong *roots, rb_rs_predraw_meta *m) {
++static void rs_pre_draw_collect(const NvProg *pr, int draw_kind, id<MTLTexture> __strong *roots, rb_rs_predraw_meta *m) {
++    // draw_kind: 0 = VS/FS/GS, 1 = Task/Mesh/FS, 2 = Tessellation (VS/FS/GS/TCS/TES)
+     const int stages_norm[3] = {0, 1, 2};
+     const int stages_mtk[3] = {3, 4, 1};
+-    const int *stages = mesh_tasks ? stages_mtk : stages_norm;
++    const int stages_tess[5] = {0, 1, 2, 3, 4};
++    const int *stages = draw_kind == 1 ? stages_mtk : draw_kind == 2 ? stages_tess : stages_norm;
++    const int nstages = draw_kind == 2 ? 5 : 3;
+     pthread_mutex_lock(&g_rmu);
+-    for (int si = 0; si < 3 && !m->opaque_all; si++) {
++    for (int si = 0; si < nstages; si++) {
+         const int st = stages[si];
+         NvShader *sh = pr->sh[st];
+-        if (!sh || !sh->rb_rs_need_pre) continue;
+-        if (!sh->rb_explicit_bindings) { m->opaque_all = 1; m->first_stage = st; m->first_sh = sh->key; break; }
++        if (!sh || !sh->rb_rs_need_pre || !sh->rb_explicit_bindings) continue;
+         const int fs_exact = (st == 1 && sh->exact == 1 && !sh->ts_lost && (!sh->size_abi || sh->size_exact));
+-        for (int i = 0; i < sh->rf.nb && !m->opaque_all; i++) {
++        for (int i = 0; i < sh->rf.nb; i++) {
+             const nvn_rbind *b = &sh->rf.b[i];
+             switch (b->kind) {
+                 case NVN_RB_TEX:
+@@ -583,116 +577,68 @@ static void rs_pre_draw_collect(const NvProg *pr, int mesh_tasks, id<MTLTexture>
+                     break;
+                 case NVN_RB_TEXU:
+                     if (b->n) {
+-                        for (int k = 0; k < b->n && !m->opaque_all; k++) {
++                        for (int k = 0; k < b->n; k++) {
+                             uint32_t h = 0;
+-                            if (!ubo_handle_checked(st, b->reg, 8 * k, &h)) { m->opaque_all = 1; m->first_stage = st; m->first_sh = sh->key; break; }
++                            if (!ubo_handle_checked(st, b->reg, 8 * k, &h)) break;
+                             rs_pre_draw_add(roots, m, ubo_tex_id(h), st, sh, b,
+                                             st != 1 ? "pre-draw: 被顶点 / 任务 / 网格等非片元阶段读" : "pre-draw: 被句柄数组读", 0);
+                         }
+                     } else {
++                        // Exact ABI2 fragment shaders (Dsh.cs TexScales sets size_exact=0 on any texelFetch/QuerySize on tex_ubo)
++                        // only perform normalized UV sample() on scalar NVN_RB_TEXU, which is safe at 0.75x.
++                        if (fs_exact && sh->size_abi) break;
+                         uint32_t h = 0;
+-                        if (!ubo_packed_checked(st, b, &h)) { m->opaque_all = 1; m->first_stage = st; m->first_sh = sh->key; break; }
++                        if (!ubo_packed_checked(st, b, &h)) break;
+                         rs_pre_draw_add(roots, m, ubo_tex_id(h), st, sh, b,
+-                                        st != 1 ? "pre-draw: 被顶点 / 任务 / 网格等非片元阶段读" : "pre-draw: 被统一缓冲句柄读", 0);
++                                        st != 1 ? "pre-draw: 被顶点 / 任务 / 网格等非片元阶段读" : "pre-draw: 被统一缓冲句柄读",
++                                        st == 1 && sh->size_abi);
+                     }
+                     break;
+                 case NVN_RB_IMG:
+                 case NVN_RB_IMGA:
+                     if (b->reg < 32) rs_pre_draw_add(roots, m, (int)(S.img[st][b->reg] & 0xfffff), st, sh, b, "pre-draw: 绑在存储图像槽", 0);
+-                    else { m->opaque_all = 1; m->first_stage = st; m->first_sh = sh->key; }
+                     break;
+                 case NVN_RB_IMGU: {
+                     uint32_t h = 0;
+-                    if (!ubo_packed_checked(st, b, &h)) { m->opaque_all = 1; m->first_stage = st; m->first_sh = sh->key; break; }
++                    if (!ubo_packed_checked(st, b, &h)) break;
+                     rs_pre_draw_add(roots, m, ubo_tex_id(h), st, sh, b, "pre-draw: 绑在存储图像槽", 0);
+                 } break;
+                 case NVN_RB_TEXA:
+                     for (int k = 0; k < b->n; k++)
+                         rs_pre_draw_add(roots, m, (int)(c2_handle(st, b->off + 8u * k) & 0xfffff), st, sh, b, "pre-draw: 被句柄数组读", 0);
+                     break;
+-                case NVN_RB_TEXD:
+-                    if (b->n > 128) { m->opaque_all = 1; m->first_stage = st; m->first_sh = sh->key; break; }
+-                    for (int k = 0; k < b->n; k++) {
++                case NVN_RB_TEXD: {
++                    const int lim = b->n < 128 ? b->n : 128;
++                    for (int k = 0; k < lim; k++) {
+                         uint64_t hk = S.tex[st][k] ? S.tex[st][k] : S.tex[st][NVN_SEPTEX_SLOT0 + k];
+                         rs_pre_draw_add(roots, m, (int)(hk & 0xfffff), st, sh, b, "pre-draw: 被句柄数组读", 0);
+                     }
+-                    break;
+-                case NVN_RB_TEXP:
+-                    m->has_texp = 1;
+-                    if (!m->first_sh) { m->first_stage = st; m->first_sh = sh->key; m->first_bkind = (int)b->kind; }
+-                    break;
++                } break;
+                 default:
+                     break;
+             }
+         }
+     }
+-    if (m->has_texp && !m->opaque_all) {
+-        if (!atomic_load_explicit(&g_ptab_any, memory_order_relaxed)) {
+-            m->opaque_all = 1;
+-        } else {
+-            const pool_dset *sets[3] = {&g_punwritten, &g_pdirty[0], &g_pleft};
+-            for (int si = 0; si < 3; si++) {
+-                for (uint32_t j = 0; j < sets[si]->n; j++) {
+-                    int id_ = (int)sets[si]->list[j];
+-                    if (id_ < 0 || id_ >= g_ntreg || !g_treg[id_].ok || g_treg[id_].gone) continue;
+-                    id holder = tex_get(g_treg[id_].t.serial);
+-                    if (!holder) {
+-                        alias_key ak; alias_key_of(&ak, &g_treg[id_].t);
+-                        pthread_mutex_lock(&g_smu);
+-                        holder = hm_get_id(&g_alias, &ak);
+-                        pthread_mutex_unlock(&g_smu);
+-                    }
+-                    id<MTLTexture> mt = [holder conformsToProtocol:@protocol(MTLTexture)] ? (id<MTLTexture>)holder :
+-                                        [holder isKindOfClass:[NvPkg class]] ? ((NvPkg *)holder)->tex : nil;
+-                    if (mt && rs_state(mt) == RS_SCALED) {
+-                        id<MTLTexture> root = rs_root(mt);
+-                        int dup = 0;
+-                        for (int ri = 0; ri < m->n; ri++) if (roots[ri] == root) { dup = 1; break; }
+-                        if (!dup && m->n < RB_RS_PREDRAW_MAX) {
+-                            roots[m->n] = root;
+-                            m->why[m->n] = "pre-draw: 进入无绑定贴图池表";
+-                            m->n++;
+-                        }
+-                    }
+-                }
+-            }
+-        }
+-    }
+     pthread_mutex_unlock(&g_rmu);
+-    if (m->opaque_all || m->has_texp) {
+-        NSArray *all_scaled = nil;
+-        os_unfair_lock_lock(&g_rs_scene_lock);
+-        if (g_rs_all_scaled_roots) all_scaled = g_rs_all_scaled_roots.allObjects;
+-        os_unfair_lock_unlock(&g_rs_scene_lock);
+-        for (id<MTLTexture> root in all_scaled) {
+-            if (rs_state(root) != RS_SCALED) continue;
+-            if (!m->opaque_all && !pool_pin_held((__bridge void *)root)) continue;
+-            int dup = 0;
+-            for (int ri = 0; ri < m->n; ri++) if (roots[ri] == root) { dup = 1; break; }
+-            if (!dup && m->n < RB_RS_PREDRAW_MAX) {
+-                roots[m->n] = root;
+-                m->why[m->n] = m->opaque_all ? "pre-draw: 不透明绑定绘制" : "pre-draw: 进入无绑定贴图池表";
+-                m->n++;
+-            }
+-        }
+-    }
+ }
+ 
+-static void rs_pre_draw(const NvProg *pr, int mesh_tasks) {
++static void rs_pre_draw(const NvProg *pr, int draw_kind) {
+     if (!rs_on() || !pr || !rb_rscale_predraw_on()) return;
+     if (atomic_load_explicit(&g_rb_rs_live, memory_order_relaxed) <= 0) return;
+     const int stages_norm[3] = {0, 1, 2};
+     const int stages_mtk[3] = {3, 4, 1};
+-    const int *stages = mesh_tasks ? stages_mtk : stages_norm;
++    const int stages_tess[5] = {0, 1, 2, 3, 4};
++    const int *stages = draw_kind == 1 ? stages_mtk : draw_kind == 2 ? stages_tess : stages_norm;
++    const int nstages = draw_kind == 2 ? 5 : 3;
+     int any_need = 0;
+-    for (int si = 0; si < 3; si++) {
++    for (int si = 0; si < nstages; si++) {
+         NvShader *sh = pr->sh[stages[si]];
+         if (sh && sh->rb_rs_need_pre) { any_need = 1; break; }
+     }
+     if (!any_need) return;
+     __strong id<MTLTexture> roots[RB_RS_PREDRAW_MAX];
+     rb_rs_predraw_meta m = {0};
+-    rs_pre_draw_collect(pr, mesh_tasks, roots, &m);
++    rs_pre_draw_collect(pr, draw_kind, roots, &m);
+     if (m.n == 0) return;
+     const uint64_t gen_before = atomic_load_explicit(&g_ser_gen, memory_order_relaxed);
+     if (g_nlc) lc_land();
+@@ -701,7 +647,7 @@ static void rs_pre_draw(const NvProg *pr, int mesh_tasks) {
+         // Materializing a lazy clear / pass flush may have replaced a root: re-collect fresh scaled roots.
+         for (int i = 0; i < m.n; i++) roots[i] = nil;
+         memset(&m, 0, sizeof m);
+-        rs_pre_draw_collect(pr, mesh_tasks, roots, &m);
++        rs_pre_draw_collect(pr, draw_kind, roots, &m);
+     }
+     unsigned seen_w[16], seen_h[16];
+     uint8_t seen_d[16];
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index dcfe732..22a7cb3 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -227,7 +227,7 @@ int nvn_be_shutdown_session(void) {
+     rb_rs_retire_reset(&g_rb_rs_retire);   // RewindBox (patch 0321): a retired Fair scale is armed again with the session (rb_fair_factor above); the counts of live records are the process's
+     rb_rscale_thrash_reset(&g_rb_rs_thrash);
+     atomic_store(&g_rb_rs_min_filter_opt, 0); atomic_store(&g_rb_rs_thrash_opt, 0); atomic_store(&g_rb_rs_preflight_fast_opt, 0);
+-    atomic_store(&g_rb_black_diag_opt, -1); atomic_store(&g_rb_black_diag_n, 0); atomic_store(&g_rb_rs_predraw_opt, -1);
++    atomic_store(&g_rb_black_diag_opt, -1); atomic_store(&g_rb_black_diag_n, 0); atomic_store(&g_rb_rs_predraw_opt, -1); g_rb_tail_cut_last_pass = UINT64_MAX;
+     atomic_store(&g_rb_rs_square_depth_opt, 0);
+     atomic_store(&g_rb_rs_d32s8_stencil_opt, 0); atomic_store(&g_rb_rs_dlss_scale_opt, 0); atomic_store(&g_rb_rs_cover_load_opt, 0);
+     atomic_store(&g_rb_d32_copy_opt, 0); atomic_store(&g_rb_bar_keep_opt, 0); atomic_store(&g_rb_args_rscale_opt, 0); atomic_store(&g_rb_args_pool_keep_opt, 0); atomic_store(&g_rb_args_direct_patch_opt, 0); atomic_store(&g_rb_mesh_args_keep_opt, 0); atomic_store(&g_rb_dbar_cs_opt, 0); rb_dbar_reset(&g_rb_dbar_cs); g_rb_blit_unbarriered_copy = 0; atomic_store(&g_rb_fb_depth_rule_opt, 0); atomic_store(&g_rb_lc_compute_opt, 0); atomic_store(&g_rb_res_named_n, 0); g_ts_begin = 0;
+diff --git a/graphics/nvn/gfx/nvn/rb_fg.h b/graphics/nvn/gfx/nvn/rb_fg.h
+index 30a666e..bf43080 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg.h
++++ b/graphics/nvn/gfx/nvn/rb_fg.h
+@@ -206,9 +206,11 @@ static inline int rb_fg_grid_now(const rb_fg *s, int mode, int thermal, int low_
+ static inline int rb_fg_wants_120hz(const rb_fg *s) {
+     return s->state == RB_FG_GEN && s->grid_hz == 120 && rb_fg_eff_screen_hz(s) >= 120 && !s->low_power;
+ }
+-// RewindBox (0852): unified grid-switch helper advancing corr_mark (never zeroing it!) and clearing shown_last/fast_run/slow_run/odd counters
++// RewindBox (0852/0860): unified grid-switch helper advancing corr_mark (never zeroing it!) and clearing shown_last/fast_run/slow_run/odd counters
+ static inline void rb_fg_switch_grid(rb_fg *s, int want_hz, double now) {
+-    const int keep_120_proof = (want_hz == 120 && s->grid_hz == 120 && s->streak_why == RB_FG_WHY_HELD_GAME && !s->odd_seen);
++    const int keep_120_proof = (want_hz == 120 && s->grid_hz == 120 && !s->odd_seen &&
++                                (s->streak_why == RB_FG_WHY_HELD_GAME || s->streak_why == RB_FG_WHY_NATIVE_SLOWER ||
++                                 s->streak_why == RB_FG_WHY_LOST || s->streak_why == RB_FG_WHY_LATENCY));
+     s->grid_hz = want_hz;
+     s->refresh = 1.0 / (double)want_hz;
+     if (s->last_at > s->corr_mark) s->corr_mark = s->last_at;
+@@ -219,7 +221,7 @@ static inline void rb_fg_switch_grid(rb_fg *s, int want_hz, double now) {
+     if (!keep_120_proof) s->odd_planned = s->odd_seen = s->iv120 = 0;
+     s->fast_run = s->slow_run = s->hz_run = 0;
+     s->wi = s->wn = s->wcuts = s->wlost = 0;
+-    if (want_hz == 120) s->hz120_at = now;
++    if (want_hz == 120 && (!keep_120_proof || !(s->hz120_at > 0))) s->hz120_at = now;
+ }
+ static inline void rb_fg_init(rb_fg *s, int rate_mode, int screen_hz, int thermal_max) {
+     memset(s, 0, sizeof *s);
+@@ -762,11 +764,15 @@ typedef struct {
+     double hist_t0, differs_at, uns_at;                  // ... when the current window began; since when the input to make has not fit the one in use, and
+                                                          //   since when pictures in a row are not served by it (0: not)
+     double last_tier;                                    // RewindBox (0853): last hysteresis-locked adaptive FI tier seen; resets 30s median histogram on intentional tier change
++    int tier_rebuild;                                    // RewindBox (0860): intentional tier step (e.g. 0.75->0.68) overrides RB_FG_REBUILD_SHRINK until adopted
+ } rb_fg_bld;
+ #define RB_FG_HAS_TIER_SYNC 1
+ static inline void rb_fg_bld_sync_tier(rb_fg_bld *b, double tier) {
+     if (!(tier >= 0.5 && tier <= 1.0)) return;
+-    if (b->last_tier > 0.0 && fabs(tier - b->last_tier) > 0.01) b->want_w = b->want_h = 0;
++    if (b->last_tier > 0.0 && fabs(tier - b->last_tier) > 0.01) {
++        b->want_w = b->want_h = 0;
++        b->tier_rebuild = 1;
++    }
+     b->last_tier = tier;
+ }
+ static inline int rb_fg_aspect_near(int w, int h, int nw, int nh) {
+@@ -872,26 +878,32 @@ static inline int rb_fg_idle_release(const rb_fg *s, double now) {
+ //   NEW-1: rb_fg_afford_px, the largest input whose interpolation the controller would keep; 0: not known, no limit)
+ static inline rb_fg_bld_do rb_fg_bld_frame(rb_fg_bld *b, int iw, int ih, double now, int wanted, unsigned session, double afford_px) {
+     rb_fg_bld_do d = {0};
+-    if (b->session != session) { b->session = session; b->fails = b->gave_up = 0; b->retry_at = b->backoff = 0; b->last_tier = 0; }
++    if (b->session != session) { b->session = session; b->fails = b->gave_up = 0; b->retry_at = b->backoff = 0; b->want_w = b->want_h = 0; b->tier_rebuild = 0; }
+     if (iw < 16 || ih < 16) return d;
+     int use_served = rb_fg_input_serve(b->use_w, b->use_h, iw, ih);
+     rb_fg_bld_want(b, iw, ih, now, use_served);
++    if (b->tier_rebuild && b->use_w == b->want_w && b->use_h == b->want_h) b->tier_rebuild = 0;
+     const double use_px = (double)b->use_w * b->use_h;
+-    const int use_fits = rb_fg_bld_fits(b->use_w, b->use_h, b->want_w, b->want_h);
++    const int use_fits = (!b->tier_rebuild || (b->use_w == b->want_w && b->use_h == b->want_h)) &&
++                         rb_fg_bld_fits(b->use_w, b->use_h, b->want_w, b->want_h);
+     if (__builtin_expect(b->built_w != 0, 0)) {
+         const double built_px = (double)b->built_w * b->built_h;
+-        const int built_fits = rb_fg_bld_fits(b->built_w, b->built_h, b->want_w, b->want_h);
++        const int built_fits = (!b->tier_rebuild || (b->built_w == b->want_w && b->built_h == b->want_h)) &&
++                               rb_fg_bld_fits(b->built_w, b->built_h, b->want_w, b->want_h);
+         const int cheaper = built_px <= use_px, affordable = !(afford_px > 0) || built_px <= afford_px;
+         const int grown = iw > b->use_w * (1 + RB_FG_INPUT_GROW) || ih > b->use_h * (1 + RB_FG_INPUT_GROW);   // the picture larger than the one in use
+-        const int better = built_fits && !use_fits && (cheaper || (affordable && grown));
++        const int better = built_fits && !use_fits && (cheaper || (affordable && (grown || b->tier_rebuild)));
+         if (rb_fg_input_serve(b->built_w, b->built_h, iw, ih) && (!use_served || better)) {
+             d.take = 1; b->use_w = b->built_w; b->use_h = b->built_h; b->built_w = b->built_h = 0;
++            if (b->use_w == b->want_w && b->use_h == b->want_h) b->tier_rebuild = 0;
+             use_served = 1;
+         } else if (!built_fits || use_fits || !(cheaper || affordable)) { d.drop = 1; b->built_w = b->built_h = 0; }   // made for an input the pictures no
+                                                                                                                        //   longer have, not needed, or too costly
+     }
+     d.ready = use_served;
+-    const int fits = use_fits || (b->built_w && rb_fg_bld_fits(b->built_w, b->built_h, b->want_w, b->want_h));
++    const int built_ok = b->built_w && (!b->tier_rebuild || (b->built_w == b->want_w && b->built_h == b->want_h)) &&
++                         rb_fg_bld_fits(b->built_w, b->built_h, b->want_w, b->want_h);
++    const int fits = use_fits || built_ok;
+     if (!d.ready || fits || !b->use_w) b->differs_at = 0; else if (!(b->differs_at > 0)) b->differs_at = now;
+     if (__builtin_expect(wanted && !fits && !b->gave_up && !b->bld_w && now >= b->retry_at, 0)) {
+         const double want_px = (double)b->want_w * b->want_h;
+diff --git a/graphics/nvn/gfx/nvn/rb_fg_host.inc b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+index 38f548e..275dd60 100644
+--- a/graphics/nvn/gfx/nvn/rb_fg_host.inc
++++ b/graphics/nvn/gfx/nvn/rb_fg_host.inc
+@@ -88,26 +88,24 @@ static inline void rb_fg_host_sync_atomics_locked(void) {
+ static int rb_fg_mode(void) {
+     int v = atomic_load_explicit(&g_rb_fg_mode, memory_order_acquire);
+     if (v) return v == 2;
+-    const int asked = rb_fi_requested() && !g_m3;
+     const char *sw = getenv("S2A_RB_FG"), *rate = getenv("S2A_RB_DISPLAY_RATE"), *scr = getenv("S2A_RB_SCREEN_MAX_HZ"), *tm = getenv("S2A_RB_FG_THERMAL_MAX");
+     const char *unr = getenv("S2A_RB_FG_UNRESTRICTED"), *sp = getenv("S2A_RB_FG_SPEED"), *rse = getenv("S2A_RES_SCALE");
+     const int unrestricted = (unr && !strcmp(unr, "1"));   // RewindBox (0790): gated safety rules by default; S2A_RB_FG_UNRESTRICTED=1 opts in
+     const int speed_rule = (sp && !strcmp(sp, "1"));       // RewindBox (0847): adaptive headroom-gated admission by default; S2A_RB_FG_SPEED=1 enforces strict 97% target cadence
+     double rscale = rse && *rse ? atof(rse) : 1.0;
+     if (!(rscale >= 0.25 && rscale <= 1.0)) rscale = 1.0;
+-    const int want_v = rb_fg_enabled(sw, asked) ? 2 : 1;
+-    int screen = 0;
+-    if (asked && want_v == 2) {
+-        screen = scr ? atoi(scr) : 0;
+-        if (screen <= 0) screen = nvn_be_display_hz();
+-    }
+-    const int rate_ov = atomic_load_explicit(&g_rb_fg_rate_override, memory_order_acquire);
+-    const int mode = (rate_ov >= 0 && rate_ov <= 2) ? rate_ov : rb_fg_rate_mode(rate);
++    // Pre-read display Hz outside g_rb_fg_mu so UIKit/display queries never run under the controller lock.
++    int screen = scr ? atoi(scr) : 0;
++    if (screen <= 0 && !g_m3) screen = nvn_be_display_hz();
+     const int thermal_max = tm && tm[0] >= '0' && tm[0] <= '3' && !tm[1] ? tm[0] - '0' : 2;
+     pthread_mutex_lock(&g_rb_fg_mu);
+     v = atomic_load_explicit(&g_rb_fg_mode, memory_order_relaxed);
+     if (v) { pthread_mutex_unlock(&g_rb_fg_mu); return v == 2; }
+-    v = want_v;
++    // RewindBox (0860): read rb_fi_requested() and g_rb_fg_rate_override UNDER g_rb_fg_mu so live arming / rate changes cannot TOCTOU against init.
++    const int asked = rb_fi_requested() && !g_m3;
++    const int rate_ov = atomic_load_explicit(&g_rb_fg_rate_override, memory_order_acquire);
++    const int mode = (rate_ov >= 0 && rate_ov <= 2) ? rate_ov : rb_fg_rate_mode(rate);
++    v = rb_fg_enabled(sw, asked) ? 2 : 1;
+     atomic_store_explicit(&g_rb_fg_rscale_bits, rb_fg_d2u(rscale), memory_order_relaxed);
+     if (asked && v == 2) {
+         const double cost_ema = g_rb_fg.cost_ema, cost_min = g_rb_fg.cost_min;   // the interpolator outlives a session: so does its measured cost
+@@ -141,10 +139,13 @@ static int rb_fg_mode(void) {
+     } else MLOG("[rb-fg] frame generation by the declared-interval rules of before (S2A_RB_FG=%s)", sw ? sw : "");
+     return v == 2;
+ }
+-// RewindBox (0856): re-arm rb_fg_mode lazily on the present thread when frame generation is enabled live during a session started with S2A_RB_FI=0
+-static void rb_fg_host_arm_live(void) {
++// RewindBox (0856/0860): atomically mark FI requested and clear stale g_rb_fg_mode==1 under g_rb_fg_mu so live enable never enters legacy mode.
++static inline void rb_fg_host_arm_live(void) {
+     if (g_m3) return;
+     pthread_mutex_lock(&g_rb_fg_mu);
++#ifdef RB_FG_HAS_FI_REQ_LIVE
++    rb_fi_request_live(1);
++#endif
+     if (atomic_load_explicit(&g_rb_fg_mode, memory_order_relaxed) == 1) {
+         atomic_store_explicit(&g_rb_fg_mode, 0, memory_order_release);
+     }
+@@ -298,12 +299,22 @@ static void rb_fg_host_complete(int do_cost, int ok, double gpu_ms, int cut,
+ //   0 taken; -1 frame generation does not follow rb_fg.h in this session (not asked for, S2A_RB_FG=0, or no frame yet): the app's value applies at the next start
+ __attribute__((visibility("default"), used)) int s2a_rb_guest_set_display_rate(int mode) {
+     if (mode < 0 || mode > 2 || g_m3) return -1;
++#ifdef RB_FG_HAS_FI_STATE
++    if (atomic_load_explicit(&g_fi_state, memory_order_acquire) == -2) return -1;
++#endif
+     if (!rb_fg_enabled(getenv("S2A_RB_FG"), 1)) return -1;
+-    atomic_store_explicit(&g_rb_fg_rate_override, mode, memory_order_release);
+-    if (atomic_load_explicit(&g_rb_fg_mode, memory_order_acquire) != 2) {
+-        return rb_fi_requested() ? 0 : -1;
+-    }
+     pthread_mutex_lock(&g_rb_fg_mu);
++    const int fg_m = atomic_load_explicit(&g_rb_fg_mode, memory_order_relaxed);
++    if (fg_m != 2) {
++        if (!rb_fi_requested()) {
++            pthread_mutex_unlock(&g_rb_fg_mu);
++            return -1;
++        }
++        atomic_store_explicit(&g_rb_fg_rate_override, mode, memory_order_release);
++        pthread_mutex_unlock(&g_rb_fg_mu);
++        return 0;
++    }
++    atomic_store_explicit(&g_rb_fg_rate_override, mode, memory_order_release);
+     const int was_gen = g_rb_fg.state == RB_FG_GEN, changed = rb_fg_set_rate(&g_rb_fg, mode), ended = was_gen && g_rb_fg.state != RB_FG_GEN;
+     rb_fg_host_sync_atomics_locked();
+     pthread_mutex_unlock(&g_rb_fg_mu);
+@@ -314,7 +325,7 @@ __attribute__((visibility("default"), used)) int s2a_rb_guest_set_display_rate(i
+     if (changed) MLOG("[rb-fg] display rate set to %s by the player%s", mode == 1 ? "60 Hz" : mode == 2 ? "120 Hz" : "automatic", ended ? "; the episode on the other grid ended" : "");
+     return 0;
+ }
+-// RewindBox (0856): read-only live status snapshot of Frame Generation for the in-game menu (non-blocking, JSON, zero GPU calls).
++// RewindBox (0856/0860): read-only live status snapshot of Frame Generation for the in-game menu (non-blocking, JSON, zero GPU calls).
+ //   Returns 0 on success, -1 on invalid buffer.
+ __attribute__((visibility("default"), used)) int s2a_rb_guest_fg_status(char *out, size_t cap) {
+     if (!out || cap < 2) return -1;
+@@ -325,22 +336,29 @@ __attribute__((visibility("default"), used)) int s2a_rb_guest_fg_status(char *ou
+     const int fi_st = 1, fi_live = 1;
+ #endif
+     const int supported = !g_m3 && fi_st != -2;
+-    const int requested = rb_fi_requested() && fi_live != 0;
+-    const int fg_mode = atomic_load_explicit(&g_rb_fg_mode, memory_order_acquire);
+-    const int rate_ov = atomic_load_explicit(&g_rb_fg_rate_override, memory_order_acquire);
++    const char *scr_env = getenv("S2A_RB_SCREEN_MAX_HZ");
++    int fallback_hz = scr_env ? atoi(scr_env) : 0;
++    if (fallback_hz <= 0 && supported) fallback_hz = nvn_be_display_hz();
++    if (fallback_hz <= 0) fallback_hz = 60;
+     const double now = CACurrentMediaTime();
+     pthread_mutex_lock(&g_rb_fg_mu);
++    const int fg_mode = atomic_load_explicit(&g_rb_fg_mode, memory_order_relaxed);
++    const int rate_ov = atomic_load_explicit(&g_rb_fg_rate_override, memory_order_relaxed);
++    const int requested = rb_fi_requested() && fi_live != 0;
+     const int st = g_rb_fg.state;
+     const int why = g_rb_fg.why;
+     const int rate_mode = fg_mode == 2 ? g_rb_fg.rate_mode : (rate_ov >= 0 && rate_ov <= 2 ? rate_ov : rb_fg_rate_mode(getenv("S2A_RB_DISPLAY_RATE")));
+-    const int grid_hz = fg_mode == 2 ? g_rb_fg.grid_hz : 60;
+-    const int screen_hz = fg_mode == 2 ? rb_fg_eff_screen_hz(&g_rb_fg) : 60;
++    const int grid_hz = fg_mode == 2 && g_rb_fg.grid_hz > 0 ? g_rb_fg.grid_hz : 60;
++    const int eff_hz = fg_mode == 2 ? rb_fg_eff_screen_hz(&g_rb_fg) : fallback_hz;
++    const int screen_hz = eff_hz > 0 ? eff_hz : fallback_hz;
+     const unsigned work_w = g_rb_fg.in_w ? g_rb_fg.in_w : g_rb_fg.est_w;
+     const unsigned work_h = g_rb_fg.in_h ? g_rb_fg.in_h : g_rb_fg.est_h;
+-    const double native_fps = g_rb_fg.gap_ema > 0 ? 1.0 / g_rb_fg.gap_ema : 0.0;
++    double native_fps = g_rb_fg.gap_ema > 0 ? 1.0 / g_rb_fg.gap_ema : 0.0;
++    if (!isfinite(native_fps) || native_fps < 0.0) native_fps = 0.0;
+     const uint64_t shown_gen = g_rb_fg.w.shown_gen;
+     const uint64_t entries = g_rb_fg.entries;
+-    const double hold_left = (fg_mode == 2 && st == RB_FG_HOLD && g_rb_fg.hold_until > now) ? (g_rb_fg.hold_until - now) : 0.0;
++    double hold_left = (fg_mode == 2 && st == RB_FG_HOLD && g_rb_fg.hold_until > now) ? (g_rb_fg.hold_until - now) : 0.0;
++    if (!isfinite(hold_left) || hold_left < 0.0) hold_left = 0.0;
+     pthread_mutex_unlock(&g_rb_fg_mu);
+     const char *state_s = !supported ? "unavailable"
+                         : !requested ? "off"
+diff --git a/graphics/nvn/gfx/nvn/rb_rscale_policy.h b/graphics/nvn/gfx/nvn/rb_rscale_policy.h
+index 8eaa1e6..8efc907 100644
+--- a/graphics/nvn/gfx/nvn/rb_rscale_policy.h
++++ b/graphics/nvn/gfx/nvn/rb_rscale_policy.h
+@@ -145,7 +145,7 @@ static inline int rb_rscale_thrash_allow_ex(const rb_rscale_thrash_guard *g, int
+         if (g->s[i].w == w && g->s[i].h == h && g->s[i].is_depth == d && g->s[i].blocked) return 0;
+     }
+     if (w >= 512u && h >= 288u) {
+-        const uint16_t bw = (uint16_t)(w / 256u), bh = (uint16_t)(h / 144u);
++        const uint16_t bw = (uint16_t)(w / 128u), bh = (uint16_t)(h / 72u);
+         for (unsigned i = 0; i < g->bcount && i < RB_RSCALE_DRS_BUCKETS; i++) {
+             if (g->b[i].bw == bw && g->b[i].bh == bh && g->b[i].is_depth == d && g->b[i].blocked) return 0;
+         }
+@@ -183,7 +183,7 @@ static inline void rb_rscale_thrash_note_revert_ex(rb_rscale_thrash_guard *g, un
+     if (g->s[at].streak >= RB_RSCALE_THRASH_LIMIT) g->s[at].blocked = 1;
+ 
+     if (w >= 512u && h >= 288u) {
+-        const uint16_t bw = (uint16_t)(w / 256u), bh = (uint16_t)(h / 144u);
++        const uint16_t bw = (uint16_t)(w / 128u), bh = (uint16_t)(h / 72u);
+         unsigned bi = RB_RSCALE_DRS_BUCKETS;
+         for (unsigned i = 0; i < g->bcount && i < RB_RSCALE_DRS_BUCKETS; i++) {
+             if (g->b[i].bw == bw && g->b[i].bh == bh && g->b[i].is_depth == d) { bi = i; break; }
+@@ -237,7 +237,7 @@ static inline void rb_rscale_thrash_note_kept_ex(rb_rscale_thrash_guard *g, unsi
+         }
+     }
+     if (w >= 512u && h >= 288u) {
+-        const uint16_t bw = (uint16_t)(w / 256u), bh = (uint16_t)(h / 144u);
++        const uint16_t bw = (uint16_t)(w / 128u), bh = (uint16_t)(h / 72u);
+         for (unsigned i = 0; i < g->bcount && i < RB_RSCALE_DRS_BUCKETS; i++) {
+             if (g->b[i].bw == bw && g->b[i].bh == bh && g->b[i].is_depth == d) {
+                 if (!g->b[i].blocked) g->b[i].distinct_reverts = 0;
+-- 
+2.56.1
+

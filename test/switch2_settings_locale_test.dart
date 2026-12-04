@@ -45,6 +45,7 @@ void main() {
       'menu.benchmarkInvalid', 'menu.benchmarkSaved', 'menu.benchmarkScenario', 'menu.benchmarkStart',
       // Frame generation for every game (engine rb_fg.h) and its display rate, and IPA 845 universal performance levers.
       'menu.frameGeneration', 'menu.frameGenerationOff', 'menu.frameGenerationOn', 'menu.frameGenerationUnavailable',
+      'menu.fgStatusActive', 'menu.fgStatusWarmup', 'menu.fgStatusWaiting', 'menu.fgStatusSuspended', 'menu.fgStatus60HzCap',
       'menu.displayRate', 'menu.displayRateAuto', 'menu.displayRate60', 'menu.displayRate120',
       'menu.shadowQuality', 'menu.shadow100', 'menu.shadow075', 'menu.shadow050',
       'menu.pipelineMode', 'menu.pipelineFluid', 'menu.pipelineStrict',

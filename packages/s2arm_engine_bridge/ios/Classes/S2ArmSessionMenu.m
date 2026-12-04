@@ -46,6 +46,11 @@ static NSDictionary<NSString *, NSString *> *EnglishStrings(void) {
     @"menu.nextLaunch" : @"Applies the next time a Switch 2 game starts, after RewindBox is restarted.",
     @"menu.liveNow" : @"Applies at once to this game.",
     @"menu.frameGenerationUnavailable" : @"Frame Generation is not available on this device.",
+    @"menu.fgStatusActive" : @"Status: Active",
+    @"menu.fgStatusWarmup" : @"Status: Preparing MetalFX…",
+    @"menu.fgStatusWaiting" : @"Status: Waiting for steady game pace",
+    @"menu.fgStatusSuspended" : @"Status: Paused",
+    @"menu.fgStatus60HzCap" : @"Display rate is 60 Hz: switch to Automatic or 120 Hz to double frame rates above 30 FPS.",
     @"menu.quit" : @"Quit game",
     @"menu.quitTitle" : @"Quit the game?",
     @"menu.quitMessage" : @"The game saves are written before it closes.",
@@ -440,22 +445,90 @@ static UIView *FindView(UIView *view, NSString *identifier) {
   [self present:sheet];
 }
 
+static BOOL S2ArmJSONBool(id value) {
+  return [value isKindOfClass:NSNumber.class] && [(NSNumber *)value boolValue];
+}
+
+static int S2ArmJSONInt(id value) {
+  return [value isKindOfClass:NSNumber.class] ? [(NSNumber *)value intValue] : 0;
+}
+
+static unsigned int S2ArmJSONUInt(id value) {
+  return [value isKindOfClass:NSNumber.class] ? [(NSNumber *)value unsignedIntValue] : 0u;
+}
+
+static double S2ArmJSONDouble(id value) {
+  return [value isKindOfClass:NSNumber.class] ? [(NSNumber *)value doubleValue] : 0.0;
+}
+
+- (nullable NSString *)frameGenerationStatusNoteForStatus:(nullable NSDictionary<NSString *, id> *)st {
+  if (![st isKindOfClass:NSDictionary.class] || !st.count) return nil;
+  if (!S2ArmJSONBool(st[@"supported"])) return [self text:@"menu.frameGenerationUnavailable"];
+  NSString *state = [st[@"state"] isKindOfClass:NSString.class] ? st[@"state"] : @"";
+  NSString *why = [st[@"why"] isKindOfClass:NSString.class] ? st[@"why"] : @"";
+  int rateMode = S2ArmJSONInt(st[@"rate_mode"]);
+  int gridHz = S2ArmJSONInt(st[@"grid_hz"]);
+  int screenHz = S2ArmJSONInt(st[@"screen_hz"]);
+  unsigned int workW = S2ArmJSONUInt(st[@"work_w"]);
+  unsigned int workH = S2ArmJSONUInt(st[@"work_h"]);
+  double nativeFps = S2ArmJSONDouble(st[@"native_fps"]);
+  double holdLeft = S2ArmJSONDouble(st[@"hold_left_s"]);
+  if ([state isEqualToString:@"off"] || [state isEqualToString:@"legacy"]) return nil;
+  if ([state isEqualToString:@"active"]) {
+    if (workW > 0 && workH > 0) {
+      return [NSString stringWithFormat:@"%@ (%d Hz · %u×%u)", [self text:@"menu.fgStatusActive"], gridHz, workW, workH];
+    }
+    return [NSString stringWithFormat:@"%@ (%d Hz)", [self text:@"menu.fgStatusActive"], gridHz];
+  }
+  if ([state isEqualToString:@"waiting"] && rateMode == 1 && screenHz >= 120 &&
+      ([why isEqualToString:@"native-rate-above-half-the-display"] || nativeFps > 30.5)) {
+    return [self text:@"menu.fgStatus60HzCap"];
+  }
+  if ([state isEqualToString:@"waiting"] && ([why isEqualToString:@"warming-up"] || [why isEqualToString:@"interpolator-not-ready"])) {
+    return [self text:@"menu.fgStatusWarmup"];
+  }
+  if ([state isEqualToString:@"waiting"]) {
+    if (why.length && ![why isEqualToString:@"none"]) {
+      return [NSString stringWithFormat:@"%@ (%@)", [self text:@"menu.fgStatusWaiting"], why];
+    }
+    return [self text:@"menu.fgStatusWaiting"];
+  }
+  if ([state isEqualToString:@"suspended"]) {
+    if (holdLeft >= 1.0 && why.length && ![why isEqualToString:@"none"]) {
+      return [NSString stringWithFormat:@"%@ (%@, %.0fs)", [self text:@"menu.fgStatusSuspended"], why, holdLeft];
+    }
+    if (why.length && ![why isEqualToString:@"none"]) {
+      return [NSString stringWithFormat:@"%@ (%@)", [self text:@"menu.fgStatusSuspended"], why];
+    }
+    return [self text:@"menu.fgStatusSuspended"];
+  }
+  return nil;
+}
+
 - (void)showChoices:(NSString *)setting {
   NSString *gid = self.gameId;
   BOOL profile = S2ArmSettingsGameHasProfile(gid);
   id current = S2ArmSettingsForGame(gid)[setting];
   // Patch 0078 / 0419: the frame-rate limit and pipeline compilation mode apply at once when the engine supports them
   BOOL live = self.applyNow != nil && ([setting isEqualToString:@"frameRateLimit"] || [setting isEqualToString:@"pipelineMode"]);
-  // Frame generation and its display rate at once in a session started with frame generation on; the next start otherwise; never where the
+  // Frame generation and its display rate at once in a session started with frame generation on (or engine 0856+ live-armable); the next start otherwise; never where the
   // engine cannot (the engine answers the display rate itself: an engine without s2a_rb_guest_set_display_rate takes it at the next start, and one that
   // refuses it now, on Metal 3 or before the session's first frame, is not said to take it at once)
   BOOL frameInterpolation = [setting isEqualToString:@"frameGeneration"] || [setting isEqualToString:@"displayRate"];
+  NSDictionary<NSString *, id> *fgSnapshot = (frameInterpolation && self.frameGenerationStatus) ? self.frameGenerationStatus() : nil;
+  if ([fgSnapshot isKindOfClass:NSDictionary.class] && fgSnapshot.count && !S2ArmJSONBool(fgSnapshot[@"supported"])) {
+    self.frameInterpolationUnavailable = YES;
+  }
   if (frameInterpolation) live = self.applyNow != nil && self.frameInterpolationLive &&
                                  ([setting isEqualToString:@"frameGeneration"] || (self.displayRateLive && self.displayRateNow && self.displayRateNow()));
   NSString *message = frameInterpolation && self.frameInterpolationUnavailable ? @"menu.frameGenerationUnavailable"
                       : live ? @"menu.liveNow" : @"menu.nextLaunch";
   NSString *note = [self text:message];
   if (profile) note = [NSString stringWithFormat:@"%@\n%@", [self text:@"menu.gameSettings"], note];   // the choice is this game's
+  if (frameInterpolation && !self.frameInterpolationUnavailable) {
+    NSString *fgStatus = [self frameGenerationStatusNoteForStatus:fgSnapshot];
+    if (fgStatus.length) note = [NSString stringWithFormat:@"%@\n%@", note, fgStatus];
+  }
   UIAlertController *sheet = [UIAlertController alertControllerWithTitle:[self text:TitleKey(setting)]
                                                                  message:note
                                                           preferredStyle:UIAlertControllerStyleActionSheet];
