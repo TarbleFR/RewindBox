@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 11:38:39 +0000
+Subject: [PATCH 829/836] s2arm(nvn): revert 0816 8-slot dsnap/pool & LC
+ split-defer pass-cut regressions; isolate 0812/0816 LC_DEFER,
+ DSNAP_DISPATCH_RW & COBOUND opt-in OFF
+
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index bbeaa0b..6288313 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -24601,7 +24601,7 @@ static void rb_look_scan(const pso_key *current) {
+             p_draw_idx idx;
+             rb_look_queue(&k,graphics->sh[0],graphics->sh[1],   // RewindBox (patch 0315): fz_next_until keeps the deadline
+                 next && rb_same_pass_draw(current,&k,draw_idx_rec(a,h.size,&idx),graphics));
+-            if (rb_ds_omit_on() && !tbdr_on() && !g_rs_native_draw && (df || sf)) {
++            if (rb_ds_omit_on() && !tbdr_on() && !rs_on() && (df || sf)) {
+                 const int ds_d = S.ds.dt || S.ds.dw, ds_s = S.ds.st != 0;
+                 uint32_t odf = df, osf = sf;
+                 int any_c = 0; for (int ci = 0; ci < 8; ci++) if (cf[ci]) { any_c = 1; break; }
+@@ -27120,10 +27120,7 @@ static int rb_dsnap_scoped_on(void) { return !rb_dsnap_strict() && rb_pacing_set
+ //   (a lower bound: slots gone stale in between are not seen). S2A_RB_DSNAP_WIDE=0: copies placed among two slots, as before
+ static _Atomic int g_rb_dsnap_wide_option;
+ static uint64_t g_rb_dsnap_kept_slots;
+-static int rb_dsnap_slots_active(void) {
+-    if (rb_dsnap_strict() || !rb_pacing_setting(&g_rb_dsnap_wide_option, "S2A_RB_DSNAP_WIDE")) return 2;
+-    return rb_uma_soft_now() ? 4 : RB_DSNAP_SLOTS;
+-}   // two with the old rule; 4 under UMA soft pressure; 8 otherwise
++static int rb_dsnap_slots_active(void) { return (!rb_dsnap_strict() && rb_pacing_setting(&g_rb_dsnap_wide_option, "S2A_RB_DSNAP_WIDE")) ? RB_DSNAP_SLOTS : 2; }   // two with the old rule; 4 with S2A_RB_DSNAP_WIDE
+ static void rb_dsnap_counts(uint64_t ser, uint64_t *gen, uint64_t *add, uint64_t *loc, uint64_t *bucket) {
+     pthread_mutex_lock(&g_smu);
+     *gen = atomic_load_explicit(&g_ser_gen, memory_order_relaxed); *add = atomic_load_explicit(&g_rb_ser_add, memory_order_relaxed);
+@@ -27134,7 +27131,7 @@ _Static_assert(RB_DSW_SUBMIT == 3, "nvn_be_sub_begin passes 3");
+ _Static_assert(RB_DSNAP_SLOTS <= 16, "dsnap_bits packs 2 bits per slot into unsigned");
+ static _Atomic int g_rb_dsnap_why_option;
+ static uint8_t g_dsnap_why[RB_DSNAP_SLOTS];   // submit thread, with g_dsnap
+-enum { RB_DSNAP_GONE_N = 16 };
++enum { RB_DSNAP_GONE_N = 8 };
+ static struct { uint64_t ser; uintptr_t base; uint32_t tl, ts, nl; uint8_t why; } g_dsnap_gone[RB_DSNAP_GONE_N]; static unsigned g_dsnap_gone_next;
+ static uint64_t g_rb_dsw[RB_DSW_N];
+ // RewindBox (patch 0662): a compute dispatch makes stale only the depth copies it may write (rb_dsnap_rule.h rb_dsnap_cache_stale_dispatch; the writes are listed by
+@@ -27150,7 +27147,7 @@ static int rb_dsnap_dispatch_on(void) { return rb_pacing_setting(&g_rb_dsnap_dis
+ //   skipping stale on conditionally-dropped OP_CLEAR_DS (g_rc_skip), and validated same-texture reuse across serials.
+ static _Atomic int g_rb_dsnap_disp_rw_option, g_rb_dsnap_clear_skip_option, g_rb_dsnap_same_tex_option;
+ static uint64_t g_rb_dsnap_disp_ro_gmem, g_rb_dsnap_disp_tensor, g_rb_dsnap_clear_skipped, g_rb_dsnap_same_tex_hits;
+-static int rb_dsnap_dispatch_rw_on(void) { return !rb_dsnap_strict() && rb_pacing_setting(&g_rb_dsnap_disp_rw_option, "S2A_RB_DSNAP_DISPATCH_RW"); }
++static int rb_dsnap_dispatch_rw_on(void) { return !rb_dsnap_strict() && rb_opt_in_setting(&g_rb_dsnap_disp_rw_option, "S2A_RB_DSNAP_DISPATCH_RW"); }
+ static int rb_dsnap_clear_skip_on(void) { return !rb_dsnap_strict() && rb_pacing_setting(&g_rb_dsnap_clear_skip_option, "S2A_RB_DSNAP_CLEAR_SKIP"); }
+ // RewindBox (patch 0670): a depth copy lands the lazy clears and the depth / stencil clear waiting for the pass about to open, not that pass's colour clears
+ //   (rb_dsnap_rule.h rb_dsnap_copy_lands_clears, where the device figures are). kept: copies encoded with such colour clears left waiting (submit thread; read by
+@@ -27335,7 +27332,7 @@ static inline int rb_dsnap_virt_safe_on(void) {
+     return !rb_dsnap_strict() && rb_pacing_setting(&g_rb_dsnap_virt_safe_opt, "S2A_RB_DSNAP_VIRT_SAFE");
+ }
+ static inline int rb_dsnap_cobound_on(void) {
+-    return !rb_dsnap_strict() && rb_pacing_setting(&g_rb_dsnap_cobound_option, "S2A_RB_DSNAP_COBOUND");
++    return !rb_dsnap_strict() && rb_opt_in_setting(&g_rb_dsnap_cobound_option, "S2A_RB_DSNAP_COBOUND");
+ }
+ static void dsnap_flush_after(void) {
+     if (g_dsnap.after_d || g_dsnap.after_s) {
+@@ -27437,7 +27434,7 @@ static void dsnap_stale_set_rt(const p_set_rt *r) {
+ //   asked differed from the last one's, and Mario Kart World samples three depth attachments of its own passes in a frame (1248x700, 624x350 and 312x175 on IPA 762, a dozen
+ //   times): the engine log of 16 November counts 800 to 900 textures made here in every 300 frames of a race (1.8 GB), at a resolution that did not change. Which texture
+ //   holds the valid copy is g_dsnap's business as before (one copy at a time; the same shape gave the same texture already). S2A_RB_SNAP_POOL=0 keeps one
+-enum { DSNAP_POOL = 8 };
++enum { DSNAP_POOL = 6 };
+ static uint64_t g_dsnap_made, g_dsnap_reused;
+ static uint64_t g_rb_depth_direct;
+ static id<MTLTexture> dsnap_storage(MTLPixelFormat pf, NSUInteger bw, NSUInteger bh, NSUInteger tl, NSUInteger nl) {
+@@ -29122,10 +29119,10 @@ static int lc_sampled_mask(NvProg *pr, uint64_t *hit_mask, const rb_lc_att *att,
+     return unknown;
+ }
+ static int rb_lc_defer_unrelated_on(void) {
+-    return rb_pacing_setting(&g_rb_lc_defer_option, "S2A_RB_LC_DEFER_UNRELATED");
++    return rb_opt_in_setting(&g_rb_lc_defer_option, "S2A_RB_LC_DEFER_UNRELATED");
+ }
+ static int rb_lc_split_defer_on(void) {
+-    return rb_pacing_setting(&g_rb_lc_split_option, "S2A_RB_LC_SPLIT_DEFER");
++    return rb_opt_in_setting(&g_rb_lc_split_option, "S2A_RB_LC_SPLIT_DEFER");
+ }
+ static int rb_lc_tex_pair_alias(const tex_t *a, const tex_t *b) {
+     if (!a || !b) return 1;
+@@ -30176,7 +30173,7 @@ static int rb_ds_omit_choose(__unsafe_unretained NvProg *pr, int defer_q_draw) {
+     if (!rb_ds_omit_on() || !R.has_rt || !R.rt.depth) return 0;
+     const int layered = pr && pr->sh[0] && pr->sh[0]->layer_out;
+     const int special_bail = defer_q_draw || g_rb_shadow_native != nil || g_rb_shadow_draw_ok ||
+-        g_fz.active || g_defer.active || layered || g_vis_counting || g_wd > 0 || g_rs_native_draw ||
++        g_fz.active || g_defer.active || layered || g_vis_counting || g_wd > 0 || rs_on() ||
+         g_fb_want_load != 0 || g_geo_program != nil;
+     if (special_bail) return 0;
+     uint32_t dfmt_nvn = R.rt.has_dview && R.rt.dview.set_format ? R.rt.dview.format : R.rt.depth->d.format;
+diff --git a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+index 1b53656..b48dc3c 100644
+--- a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
++++ b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+@@ -47,7 +47,7 @@ static inline int rb_dsnap_set_rt_stales(uint64_t d_ser, uint64_t cur_ser, uint6
+ // backing Metal snapshot texture from dsnap_storage().
+ // RewindBox (patch 0657): four slots; rb_dsnap_cache_pick_n places a copy among the first n of them; rb_dsnap_cache_pick keeps the two-slot placement of 0436
+ //   (its callers outside the engine: tools/s2arm_a18pro/c_benches/bench_core.c)
+-enum { RB_DSNAP_SLOTS = 8 };
++enum { RB_DSNAP_SLOTS = 4 };
+ 
+ #define RB_DSNAP_SYMM_VIRT 1
+ 
+-- 
+2.56.1
+

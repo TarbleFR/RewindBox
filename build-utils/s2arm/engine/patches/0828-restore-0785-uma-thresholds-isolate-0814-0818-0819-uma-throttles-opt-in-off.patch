@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 11:31:08 +0000
+Subject: [PATCH 828/836] s2arm(nvn): revert false 0814/0796/0818/0819 UMA
+ thresholds, vc_cap thrashing, orphan purge & residency burst; isolate UMA
+ throttles opt-in OFF
+
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index a20b482..bbeaa0b 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -847,10 +847,10 @@ static int rb_up_res_on(void) {
+     return rb_opt_in_setting(&g_rb_up_res_opt, "S2A_RB_UP_RES_SET") && !g_m3 && g_rb_up_res != nil;
+ }
+ static int rb_res_burst_on(void) {
+-    return rb_pacing_setting(&g_rb_res_burst_opt, "S2A_RB_RES_BURST") && !g_m3;
++    return rb_opt_in_setting(&g_rb_res_burst_opt, "S2A_RB_RES_BURST") && !g_m3;
+ }
+ static int rb_res_uma_flush_on(void) {
+-    return rb_pacing_setting(&g_rb_res_uma_flush_opt, "S2A_RB_RES_UMA_FLUSH") && !g_m3;
++    return rb_opt_in_setting(&g_rb_res_uma_flush_opt, "S2A_RB_RES_UMA_FLUSH") && !g_m3;
+ }
+ static void rb_up_res_add(id<MTLResource> r) {
+     if (!r || !g_rb_up_res) return;
+@@ -925,7 +925,7 @@ static void res_commit_(int force) {   // RewindBox (patch 0072/0717/0729/0796/0
+         if (rb_cur_f + (uint64_t)RB_RES_BURST_WINDOW_F < g_rb_res_burst_until) g_rb_res_burst_until = 0;
+         int burst_active = (g_rb_res_burst_until != 0 && rb_cur_f <= g_rb_res_burst_until);
+         if (dirty && rb_res_once_on() && !force && !g_rb_res_add &&
+-            rb_res_burst_skip_uma(rb_res_burst_on(), up_on, 0, 0, rb_mem_low_fast(rb_cur_f - 1), uma_lvl, burst_active, g_rb_res_rm_bytes, rb_age)) g_rb_res_putoff++;
++            rb_res_burst_skip_uma(rb_res_burst_on(), up_on, 0, 0, rb_mem_low_fast(rb_cur_f - 1) || rb_uma_soft_now(), uma_lvl, burst_active, g_rb_res_rm_bytes, rb_age)) g_rb_res_putoff++;
+         else if (dirty) { uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); @autoreleasepool { [g_res commit]; } atomic_store_explicit(&g_res_dirty, 0, memory_order_release); g_rs_commits++; uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; g_rs_commit_ns += dt;
+             t_rb_res_ns += dt; if (g_rb_res_add) g_rb_res_c_add++; else g_rb_res_c_rm++; g_rb_res_add = 0; g_rb_res_rm_bytes = 0; g_rb_res_rm_frame = 0; }   // RewindBox (patch 0072/0796)
+         if (force) { g_rb_res_burst_win_f = 0; g_rb_res_burst_adds = 0; g_rb_res_burst_until = 0; }
+@@ -6807,7 +6807,7 @@ static uint64_t alias_orph_evict(void *ctx, uint64_t want) {   // the low-region
+ }
+ #include "rb_orphan_policy.h"
+ static _Atomic int g_rb_orph_uma_opt;
+-static int rb_orph_uma_on(void) { return rb_pacing_setting(&g_rb_orph_uma_opt, "S2A_RB_ORPHAN_UMA_TRIM"); }
++static int rb_orph_uma_on(void) { return rb_opt_in_setting(&g_rb_orph_uma_opt, "S2A_RB_ORPHAN_UMA_TRIM"); }
+ static void alias_orphan_pass(void) {
+     if (!g_orph_lv) { static int looked; if (!looked) { looked = 1;
+         const s2a_lowva_api *(*get)(void) = (const s2a_lowva_api *(*)(void))dlsym(RTLD_DEFAULT, "s2a_lowva"); const s2a_lowva_api *lv = get ? get() : NULL;
+@@ -7637,7 +7637,7 @@ static NSMutableArray *g_rb_up_keep_res;   // RewindBox (patch 0717): ephemeral
+ #define UP_KEEP_CAP (256ull << 20)
+ #include "rb_upload_budget.h"
+ static _Atomic int g_rb_upload_uma_opt;
+-static int rb_upload_uma_on(void) { return rb_pacing_setting(&g_rb_upload_uma_opt, "S2A_RB_UPLOAD_UMA_CAP"); }
++static int rb_upload_uma_on(void) { return rb_opt_in_setting(&g_rb_upload_uma_opt, "S2A_RB_UPLOAD_UMA_CAP"); }
+ static uint64_t g_up_keep_bytes; static uint64_t g_up_cap_flushes, g_rb_upload_medium;
+ enum { RB_CPU_UPLOAD_BLOCK = 256 * 1024, RB_CPU_UPLOAD_BATCH = 2 * 1024 * 1024 };
+ static id<MTLBuffer> g_cpu_upload_block;
+@@ -8747,7 +8747,7 @@ static uint64_t rb_spec_min_free(void) {
+ static pthread_mutex_t rb_kart_sample_mu = PTHREAD_MUTEX_INITIALIZER;
+ static _Atomic uint64_t g_spec_published;  // Set after publishing the complete plan.
+ static _Atomic int g_spec_snapshot_option, g_spec_event_option, g_rb_spec_uma_opt;
+-static inline int rb_spec_uma_on(void) { return rb_pacing_setting(&g_rb_spec_uma_opt, "S2A_RB_SPEC_UMA_GATE"); }
++static inline int rb_spec_uma_on(void) { return rb_opt_in_setting(&g_rb_spec_uma_opt, "S2A_RB_SPEC_UMA_GATE"); }
+ static void rb_archive_notify_admission(void);
+ // RewindBox (patch 0539): 1 while the archive writer waits for an optional slot of the spec gate (or for an unknown reason), 0 while it waits for memory (PAUSE) or a
+ //   serialization retry: a gate release wakes it only in the first case (event wake mode, S2A_RB_ARCHIVE_EVENT_WAKE=1)
+@@ -15858,7 +15858,7 @@ enum { VC_WAYS = 8, VC_MAX = 16384 };   // RewindBox (patch 0071): 8 ways (was 4
+ static _Atomic int g_rb_vc_cap_opt;
+ static uint32_t g_vc_trim_cursor;
+ static unsigned rb_vc_cap_now(void) {
+-    const int on = rb_pacing_setting(&g_rb_vc_cap_opt, "S2A_RB_VC_PRESSURE_CAP");
++    const int on = rb_opt_in_setting(&g_rb_vc_cap_opt, "S2A_RB_VC_PRESSURE_CAP");
+     const int uma_lvl = on ? rb_uma_level_now() : 0;
+     return rb_vc_target_entries(on, uma_lvl, (unsigned)VC_MAX);
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_cold_upload.inc b/graphics/nvn/gfx/nvn/rb_cold_upload.inc
+index da71f6e..33a0ca0 100644
+--- a/graphics/nvn/gfx/nvn/rb_cold_upload.inc
++++ b/graphics/nvn/gfx/nvn/rb_cold_upload.inc
+@@ -21,7 +21,7 @@ static rb_cold_entry *rb_cold_slot(uint64_t serial) {
+     return &rb_cold[(serial ^ (serial >> 32)) % RB_COLD_SLOTS];
+ }
+ static _Atomic int g_rb_cold_uma_opt;
+-static int rb_cold_uma_on(void) { return rb_pacing_setting(&g_rb_cold_uma_opt, "S2A_RB_COLD_UMA_TRIM"); }
++static int rb_cold_uma_on(void) { return rb_opt_in_setting(&g_rb_cold_uma_opt, "S2A_RB_COLD_UMA_TRIM"); }
+ static BOOL rb_cold_room(const tex_t *t) {
+     rb_cold_uma_pol pol = rb_cold_uma_policy(rb_cold_uma_on(), rb_uma_level_now(), rb_texture_share(RB_CACHE_COLD));
+     uint64_t cap = pol.cap;
+diff --git a/graphics/nvn/gfx/nvn/rb_guest_range.inc b/graphics/nvn/gfx/nvn/rb_guest_range.inc
+index f16b56f..2d07e60 100644
+--- a/graphics/nvn/gfx/nvn/rb_guest_range.inc
++++ b/graphics/nvn/gfx/nvn/rb_guest_range.inc
+@@ -20,7 +20,7 @@ static _Atomic int rb_ranges_heat_post_option,rb_ranges_heat_early_option,rb_ran
+ static _Atomic uint64_t rb_ranges_heat_posted;
+ static int rb_ranges_heat_post_on(void) { return rb_pacing_setting(&rb_ranges_heat_post_option,"S2A_RB_GUEST_HEAT_AT_POST"); }
+ static int rb_ranges_heat_early_on(void) { return rb_ranges_heat_post_on() && rb_pacing_setting(&rb_ranges_heat_early_option,"S2A_RB_GUEST_PAGES_HEAT_POST"); }
+-static int rb_ranges_uma_gate_on(void) { return rb_pacing_setting(&rb_ranges_uma_gate_option,"S2A_RB_GUEST_UMA_GATE"); }
++static int rb_ranges_uma_gate_on(void) { return rb_opt_in_setting(&rb_ranges_uma_gate_option,"S2A_RB_GUEST_UMA_GATE"); }
+ // RewindBox (patch 0689): a hint that arrives once the period has taken its posts is refused without the range lock (rb_grange_spent.h has the device figures:
+ //   1,095 to 3,309 hints a frame refused by the producer's caps, each after a trylock and an unlock). rb_ranges_spent_until: the end of the period that took its
+ //   posts (written under rb_ranges_lock, read without it); rb_ranges_spent_periods: such periods, for the line. S2A_RB_GUEST_POSTS_SPENT=0: as before
+@@ -58,7 +58,8 @@ static void rb_range_read(uint64_t address,uint64_t bytes,uint64_t epoch,uint64_
+     atomic_fetch_add_explicit(&rb_ranges_advised,after-before,memory_order_relaxed);
+ }
+ void nvn_be_guest_range_hint(rb_guest_hint h) {
+-    if (rb_grange_heat_post_skip_uma(rb_ranges_heat_early_on(),rb_ranges_uma_gate_on(),rb_cached_thermal(),rb_uma_level_now())) return;
++    const int uma_gate = rb_ranges_uma_gate_on();
++    if (rb_grange_heat_post_skip_uma(rb_ranges_heat_early_on(), uma_gate, rb_cached_thermal(), uma_gate ? rb_uma_level_now() : 0)) return;
+     uint64_t addr,length;
+     if (h.source>=RB_RANGE_KINDS || !rb_stream_window(h.base,h.capacity,h.offset,h.bytes,&addr,&length) ||
+         dm_gfx_session_stopping() || nvn_be_stopping()) return;
+@@ -111,7 +112,7 @@ void nvn_be_guest_range_hint(rb_guest_hint h) {
+     atomic_fetch_add_explicit(&rb_ranges_queued[h.source],1,memory_order_relaxed);
+     // RewindBox (patch 0688): the worker's first two tests, as they stand at the post (the session, the epoch and the job's age were just tested above):
+     //   refused for heat here, counted as the worker counts it, and not dispatched. S2A_RB_GUEST_HEAT_AT_POST=0: every job goes to the worker, as before
+-    if (rb_grange_refuse_at_post_uma(rb_ranges_heat_post_on(),rb_ranges_uma_gate_on(),atomic_load(&g_fu_waiting) || !rb_wn_on(),rb_cached_thermal(),rb_uma_level_now())) {
++    if (rb_grange_refuse_at_post_uma(rb_ranges_heat_post_on(), uma_gate, atomic_load(&g_fu_waiting) || !rb_wn_on(), rb_cached_thermal(), uma_gate ? rb_uma_level_now() : 0)) {
+         atomic_fetch_add_explicit(&rb_ranges_refused,1,memory_order_relaxed);
+         atomic_fetch_add_explicit(&rb_ranges_why[rb_cached_thermal()>=2 ? RB_RW_HEAT : RB_RW_LOW],1,memory_order_relaxed);
+         atomic_fetch_add_explicit(&rb_ranges_heat_posted,1,memory_order_relaxed);
+diff --git a/graphics/nvn/gfx/nvn/rb_stage_ring.inc b/graphics/nvn/gfx/nvn/rb_stage_ring.inc
+index d46a940..644cf6b 100644
+--- a/graphics/nvn/gfx/nvn/rb_stage_ring.inc
++++ b/graphics/nvn/gfx/nvn/rb_stage_ring.inc
+@@ -13,7 +13,7 @@ static uint64_t rb_stage_allocs,rb_stage_trims;   // RewindBox (patch 0607): rin
+ static _Atomic uint64_t rb_stage_completions,rb_stage_other;
+ static int rb_cached_thermal(void);
+ static int rb_stage_uma_on(void) {
+-    return rb_pacing_setting(&rb_stage_uma_option, "S2A_RB_STAGE_UMA_TRIM");
++    return rb_opt_in_setting(&rb_stage_uma_option, "S2A_RB_STAGE_UMA_TRIM");
+ }
+ #ifdef RB_TEST_FIRST_FRAME
+ static int rb_stage_test; // exercises the same copy and completion on hosted Metal
+diff --git a/graphics/nvn/gfx/nvn/rb_uma_reclaim.h b/graphics/nvn/gfx/nvn/rb_uma_reclaim.h
+index 5b3cd9c..448ecbe 100644
+--- a/graphics/nvn/gfx/nvn/rb_uma_reclaim.h
++++ b/graphics/nvn/gfx/nvn/rb_uma_reclaim.h
+@@ -14,12 +14,12 @@
+ #define RB_UMA_PROGRESSIVE_LEVEL 1
+ 
+ enum {
+-    RB_UMA_SOFT_FOOTPRINT_MIB = 3072u,
+-    RB_UMA_SOFT_COMPRESSED_MIB = 768u,
+-    RB_UMA_HIGH_FOOTPRINT_MIB = 3584u,
+-    RB_UMA_HIGH_COMPRESSED_MIB = 1024u,
+-    RB_UMA_SOFT_TXR_CAP_MIB = 20u,
+-    RB_UMA_HIGH_TXR_CAP_MIB = 12u,
++    RB_UMA_SOFT_FOOTPRINT_MIB = 3584u,
++    RB_UMA_SOFT_COMPRESSED_MIB = 1024u,
++    RB_UMA_HIGH_FOOTPRINT_MIB = 4352u,
++    RB_UMA_HIGH_COMPRESSED_MIB = 1408u,
++    RB_UMA_SOFT_TXR_CAP_MIB = 32u,
++    RB_UMA_HIGH_TXR_CAP_MIB = 16u,
+ };
+ 
+ static inline int rb_uma_pressure_level(int enabled, uint64_t phys_footprint,
+diff --git a/graphics/nvn/gfx/nvn/rb_view_park.h b/graphics/nvn/gfx/nvn/rb_view_park.h
+index 7e3dd38..b4457a8 100644
+--- a/graphics/nvn/gfx/nvn/rb_view_park.h
++++ b/graphics/nvn/gfx/nvn/rb_view_park.h
+@@ -87,8 +87,8 @@ static inline void rb_vpark_stats_reset(rb_vpark_stats *s) {
+     if (s) { s->win_parked = s->win_adopted = s->pause_left = 0; }
+ }
+ static inline int rb_vpark_should_park(rb_vpark_stats *s, int adapt_on, int uma_level) {
++    (void)uma_level;
+     if (!adapt_on || !s) return 1;
+-    if (uma_level >= 2) return 0;
+     if (s->pause_left > 0) { s->pause_left--; return 0; }
+     return 1;
+ }
+-- 
+2.56.1
+

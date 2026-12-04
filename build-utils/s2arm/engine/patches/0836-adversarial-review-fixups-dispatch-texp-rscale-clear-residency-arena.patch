@@ -1,0 +1,477 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 12:56:08 +0000
+Subject: [PATCH 836/836] s2arm(nvn/runtime): fix all 3-reviewer adversarial
+ audit findings (R3-BLOCKER-1/2 dispatch_enc_cs host-copy & WAR guard +
+ geometric-only TEXP filter, R2-MAJOR-1..5 res_commit_/rscale
+ guest-dims/clear_rect_zero/present&probe residency/test, R3-MAJOR-3..5
+ lc_resolve_compute/tex_fit_elem/direct-patch arena guard, R1/R2/R3 minors)
+
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 6ed90e2..57829c1 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -575,7 +575,7 @@ void nvn_be_blocked_ns(uint64_t out[4]) { memcpy(out, t_rb_blk, sizeof t_rb_blk)
+ // Name residency sets per command buffer on Metal 4 (useResidencySet:) instead of attaching
+ // g_res to queues, avoiding Apple Metal 4 IOGPUMemory::prepare_memory_slow driver regressions.
+ // Locks g_res_mu and g_rb_up_res_mu sequentially (never nested in reverse order).
+-static void rb_res_name_m4(id cb, id<MTLResidencySet> also) {
++static void rb_res_name_m4(id cb, id<MTLResidencySet> also, int include_up_res) {
+     if (!g_rb_res_per_cb_active || !cb) return;
+     if (@available(macOS 26.0, iOS 26.0, *)) {
+         id<MTL4CommandBuffer> m4 = (id<MTL4CommandBuffer>)cb;
+@@ -583,7 +583,7 @@ static void rb_res_name_m4(id cb, id<MTLResidencySet> also) {
+         if (g_res) [m4 useResidencySet:g_res];
+         if (also) [m4 useResidencySet:also];
+         pthread_mutex_unlock(&g_res_mu);
+-        if (g_rb_up_res) {
++        if (include_up_res && g_rb_up_res) {
+             pthread_mutex_lock(&g_rb_up_res_mu);
+             if (g_rb_up_res) [m4 useResidencySet:g_rb_up_res];
+             pthread_mutex_unlock(&g_rb_up_res_mu);
+@@ -591,15 +591,17 @@ static void rb_res_name_m4(id cb, id<MTLResidencySet> also) {
+         atomic_fetch_add_explicit(&g_rb_res_named_n, 1, memory_order_relaxed);
+     }
+ }
+-static void rb_cb_end_m4(id cb, id<MTLResidencySet> also) {
++static void rb_cb_end_m4_ex(id cb, id<MTLResidencySet> also, int include_up_res) {
+     if (!cb) return;
+-    if (![cb isKindOfClass:[DmRecCB class]]) rb_res_name_m4(cb, also);
++    if (![cb isKindOfClass:[DmRecCB class]]) rb_res_name_m4(cb, also, include_up_res);
+     if (@available(macOS 26.0, iOS 26.0, *)) {
+         [(id<MTL4CommandBuffer>)cb endCommandBuffer];
+     }
+ }
++static void rb_cb_end_m4(id cb, id<MTLResidencySet> also) { rb_cb_end_m4_ex(cb, also, 1); }
++static void rb_cb_end_m4_present(id cb, id<MTLResidencySet> also) { rb_cb_end_m4_ex(cb, also, 0); }
+ static void rb_res_name_cl(id<MTLCommandBuffer> cb) {
+-    if (!g_rb_res_per_cb_active || !cb) return;
++    if (!g_rb_res_per_cb_active || !cb || cb.commandQueue != g_q) return;
+     pthread_mutex_lock(&g_res_mu);
+     if (g_res) [cb useResidencySet:g_res];
+     pthread_mutex_unlock(&g_res_mu);
+@@ -880,7 +882,6 @@ static int rb_mem_low(void);
+ static int rb_mem_low_fast(uint64_t f);
+ static int rb_cached_thermal(void);
+ static int rb_uma_level_now(void);
+-static int rb_uma_soft_now(void);
+ static _Atomic int g_rb_up_res_dirty;
+ static _Atomic int g_rb_up_res_opt;
+ static _Atomic int g_rb_res_burst_opt;
+@@ -968,7 +969,7 @@ static void res_commit_(int force) {   // RewindBox (patch 0072/0717/0729/0796/0
+         if (rb_cur_f + (uint64_t)RB_RES_BURST_WINDOW_F < g_rb_res_burst_until) g_rb_res_burst_until = 0;
+         int burst_active = (g_rb_res_burst_until != 0 && rb_cur_f <= g_rb_res_burst_until);
+         if (dirty && rb_res_once_on() && !force && !g_rb_res_add &&
+-            rb_res_burst_skip_uma(rb_res_burst_on(), up_on, 0, 0, rb_mem_low_fast(rb_cur_f - 1) || rb_uma_soft_now(), uma_lvl, burst_active, g_rb_res_rm_bytes, rb_age)) g_rb_res_putoff++;
++            rb_res_burst_skip_uma(rb_res_burst_on(), up_on, 0, 0, rb_mem_low_fast(rb_cur_f - 1), uma_lvl, burst_active, g_rb_res_rm_bytes, rb_age)) g_rb_res_putoff++;
+         else if (dirty) { uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); @autoreleasepool { [g_res commit]; } atomic_store_explicit(&g_res_dirty, 0, memory_order_release); g_rs_commits++; uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; g_rs_commit_ns += dt;
+             t_rb_res_ns += dt; if (g_rb_res_add) g_rb_res_c_add++; else g_rb_res_c_rm++; g_rb_res_add = 0; g_rb_res_rm_bytes = 0; g_rb_res_rm_frame = 0; }   // RewindBox (patch 0072/0796)
+         if (force) { g_rb_res_burst_win_f = 0; g_rb_res_burst_adds = 0; g_rb_res_burst_until = 0; }
+@@ -1273,7 +1274,10 @@ void mtl_init(void) {
+ #endif
+     if (!g_res) S2A_NO_RESIDENCY_SET();
+     g_rb_res_per_cb_active = g_res ? rb_res_use_per_cb(g_m3, getenv("S2A_RB_RES_PER_CB")) : 0;
+-    if (g_rb_res_per_cb_active) MLOG("[rb-res-per-cb] naming residency sets per command buffer (PR #2715; S2A_RB_RES_PER_CB=0 restores queue attachment)");
++    if (g_rb_res_per_cb_active) {
++        [g_res commit];
++        MLOG("[rb-res-per-cb] naming residency sets per command buffer (PR #2715; S2A_RB_RES_PER_CB=0 restores queue attachment)");
++    }
+     if (g_res && rb_res_should_attach_queue(g_rb_res_per_cb_active)) [g_q addResidencySet:g_res];   // RewindBox (patch 0469/PR #2715)
+     { void crash_set_wait_dump(void (*fn)(void)); void mtl_wait_state_dump(void); crash_set_wait_dump(mtl_wait_state_dump); }
+     if (g_m3) {
+@@ -3304,6 +3308,7 @@ static int g_blit_cmp;
+ static uint64_t g_blit_splits3;   // Metal 3: copy encoders ended for a barrier inside them (blit_barrier)
+ #include "rb_dispatch_barrier.h"
+ static rb_dbar_state g_rb_dbar_cs;
++static int g_rb_blit_unbarriered_copy;   // 1 = unbarriered host copy/fill/UBO update present in g_blit; cleared ONLY on blit_barrier() or new encoder
+ static _Atomic int g_rb_dbar_cs_opt;
+ static int rb_dbar_cs_on(void) {
+     int v = atomic_load_explicit(&g_rb_dbar_cs_opt, memory_order_relaxed);
+@@ -3316,7 +3321,7 @@ static int rb_dbar_cs_on(void) {
+ static id blit_open_k(int cmp) {
+     if (!g_rlane) geo_run_flush();   // a geometry run's lanes go before any other encoder of the main stream (nvn_geometry.inc)
+     if (g_blit && g_m3 && g_blit_cmp != cmp) { enc_b_end(g_blit); g_blit = nil; }
+-    if (!g_blit) { g_rb_last_guest_dispatch=0; rb_dbar_reset(&g_rb_dbar_cs); ser_gate();
++    if (!g_blit) { g_rb_last_guest_dispatch=0; g_rb_blit_unbarriered_copy=0; rb_dbar_reset(&g_rb_dbar_cs); ser_gate();
+         if (g_m3) {
+             if (cmp && gp_active() && g_gp_state < 2) {   // GPUPROF: the shared dispatch encoder samples too; a copy encoder cannot (no sample buffer attachments)
+                 MTLComputePassDescriptor *cd = [MTLComputePassDescriptor computePassDescriptor]; gp_pre(cd, 'C');
+@@ -3353,7 +3358,7 @@ static void blit_barrier(void) {
+     // Metal 3: compute encoders have a barrier inside them (memoryBarrierWithScope, iOS 12 on); copy encoders have none, so the copy encoder ends and a new one begins after the fence.
+     // Callers take g_blit again after this
+     else if (!off) { enc_b_end(g_blit); g_blit = nil; blit_open_k(0); g_blit_splits3++; }
+-    g_bw_n = g_br_n = 0; g_blit_ops = 0; g_blit_barriers++; rb_dbar_reset(&g_rb_dbar_cs);
++    g_bw_n = g_br_n = 0; g_blit_ops = 0; g_blit_barriers++; g_rb_blit_unbarriered_copy = 0; rb_dbar_reset(&g_rb_dbar_cs);
+ }
+ uint64_t mtl_blit_barriers(void) { return g_blit_barriers; }
+ static int bw_hit(uint64_t lo, uint64_t hi) { for (int i = 0; i < g_bw_n; i++) if (lo < g_bw_hi[i] && g_bw_lo[i] < hi) return 1; return 0; }
+@@ -3366,7 +3371,7 @@ static id blit_buf(uint64_t rlo, uint64_t rhi, uint64_t wlo, uint64_t whi) {
+     rb_fbs_invalidate();
+     id e = blit_raw();
+     if (g_blit_ops && (g_bw_n == BW_MAX || g_br_n == BW_MAX || (rhi > rlo && bw_hit(rlo, rhi)) || bw_hit(wlo, whi) || br_hit(wlo, whi))) blit_barrier();
+-    g_bw_lo[g_bw_n] = wlo; g_bw_hi[g_bw_n++] = whi; g_blit_ops++; g_gp_copies++;
++    g_bw_lo[g_bw_n] = wlo; g_bw_hi[g_bw_n++] = whi; g_blit_ops++; g_gp_copies++; g_rb_blit_unbarriered_copy = 1;
+     if (rhi > rlo) { g_br_lo[g_br_n] = rlo; g_br_hi[g_br_n++] = rhi; }
+     (void)e; return g_blit;   // see blit_raw
+ }
+@@ -3374,7 +3379,7 @@ static id blit_buf(uint64_t rlo, uint64_t rhi, uint64_t wlo, uint64_t whi) {
+ static id blit(void) {
+     id e = blit_raw();
+     if (g_blit_ops) blit_barrier();
+-    g_rb_last_guest_dispatch=0;
++    g_rb_last_guest_dispatch=0; g_rb_blit_unbarriered_copy = 1;
+     rb_fbs_invalidate();
+     g_bw_lo[0] = 0; g_bw_hi[0] = ~0ull; g_bw_n = 1; g_br_n = 0; g_blit_ops = 1;   // record as "everything written": the next operation always gets a barrier
+     (void)e; return g_blit;   // see blit_raw
+@@ -4391,7 +4396,7 @@ static int rb_drs_hot(uint64_t f) {
+                             (unsigned long long)f, state, stored - 1, hot, p95, (unsigned long long)atomic_load(&g_drs_hot_raised));
+     return hot;
+ }
+-static _Atomic int g_rb_drs_hold_ms_us;   // RewindBox: 60 fps DRS hold in microseconds (default 15500 = 15.5 ms; S2A_RB_DRS_HOLD_MS)
++static _Atomic int g_rb_drs_hold_ms_us;   // RewindBox: 60 fps DRS hold in microseconds (default 16600 = 16.6 ms; S2A_RB_DRS_HOLD_MS)
+ static _Atomic int g_rb_drs_hold_30_opt;  // RewindBox: S2A_RB_DRS_HOLD_30=1 restores legacy 33.2 ms hold at automatic game-30
+ static _Atomic int g_rb_drs_no_lock_opt;  // RewindBox: session-reset cache of S2A_RB_DRS_NO_LOCK (adaptive 60<->30 titles)
+ static uint64_t rb_drs_hold_60_ns(void) {
+@@ -6371,7 +6376,6 @@ static int rb_uma_level_now(void) {
+     return 0;
+ #endif
+ }
+-static int rb_uma_soft_now(void) { return rb_uma_level_now() > 0; }
+ static int rb_mem_low(void);
+ static void rb_gov_trim_uploads(void);
+ static void rb_up_slot_trim_tick(unsigned skip_slot);
+@@ -13474,6 +13478,12 @@ static int clear_rect_zero(int i) {
+     MTLTextureType tt = mt.textureType;
+     if (tt == MTLTextureType2DMultisample || tt == MTLTextureType2DMultisampleArray || tt == MTLTextureType3D || tt == MTLTextureTypeTextureBuffer) return 0;
+     size_t bpp = mtl_pf_bytes(mt.pixelFormat); if (!bpp) return 0;
++    // RewindBox (ar880 R2-MAJOR-3): flush pending clears / open pass BEFORE capturing mt and
++    // mapping scissor rects so rp_flush() -> rs_rts(1) rescaling (1x<->0.75x) cannot replace
++    // t's backing Metal texture out from under the blit below.
++    rp_flush();
++    mt = tex_mtl(t); if (!mt) return 0;
++    bpp = mtl_pf_bytes(mt.pixelFormat); if (!bpp) return 0;
+     const view_t *v = &R.rt.cview[i]; int hv = R.rt.has_cview[i];
+     NSUInteger lv = hv && v->set_levels ? v->base_level : 0, sl = hv && v->set_layers ? v->min_layer : 0;
+     long lw = (long)MAX(mt.width >> lv, 1u), lh = (long)MAX(mt.height >> lv, 1u);
+@@ -13484,7 +13494,6 @@ static int clear_rect_zero(int i) {
+     if (x1 <= x0 || y1 <= y0) return 1;
+     size_t row = (size_t)(x1 - x0) * bpp, img = row * (size_t)(y1 - y0);
+     id<MTLBuffer> zb = zero_buf(img); if (!zb) return 0;
+-    rp_flush();   // a pending full clear on the same attachment must land first, or it would overwrite this one
+     enc_b_copy_buffer_texture(blit(), zb, 0, row, img, MTLSizeMake((NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0), 1), mt, sl, lv, MTLOriginMake((NSUInteger)x0, (NSUInteger)y0, 0));
+     static uint64_t n; if (!n++) MLOG("scissored clear: first case %ldx%ld @%ld,%ld (target %lux%lu level %lu)", x1 - x0, y1 - y0, x0, y0, (unsigned long)mt.width, (unsigned long)mt.height, (unsigned long)lv);
+     return 1;
+@@ -16799,6 +16808,7 @@ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, in
+ // caller binds the zero cube as tex_fit would, without the type mismatch report
+ static id<MTLTexture> tex_fit_elem(int tid, id<MTLTexture> t, MTLTextureType want, uint64_t *rid) {
+     if ((want == MTLTextureTypeCube || want == MTLTextureTypeCubeArray) && (t.textureType == MTLTextureType2D || (t.textureType == MTLTextureType2DArray && t.arrayLength < 6))) return nil;
++    if (t.textureType == MTLTextureType3D && (want == MTLTextureType2D || want == MTLTextureType2DArray || want == MTLTextureTypeCube || want == MTLTextureTypeCubeArray)) return nil;
+     return tex_fit(tid, t, want, NVN_DPF_FLOAT, rid);
+ }
+ // A texture type mismatch no view bridges, reported once per shader and texture slot with what is bound: one report per run used to hide that Hyrule Warriors: Age of Calamity has
+@@ -23382,6 +23392,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     // Direct dirty-CBUF arena patch when only plain CBUF slots changed within the same pass:
+     // skips the full sh->rf.nb binding walk, skips g_rmu, and eliminates the 8 KB slots[] copy.
+     if (__builtin_expect(rb_args_direct_patch_on() && rb_cbuf_skip_ok && rb_prev && !rb_fb_now &&
++                         rb_same_sub_arena && !sh->rb_ab_had_fb &&
+                          sh->ab_pass == g_pass.serial && !rb_handle_partial && !rb_need_rmu &&
+                          !rb_diff.ssbo_dirty && (!size_abi || rb_size_abi_kept) &&
+                          (!sh->rf.pool || rb_pool_keep_ok) &&
+@@ -29740,7 +29751,7 @@ static void lc_resolve_compute(NvShader *cs, int indirect) {
+     }
+     if (ovf || !na) { lc_land(); return; }
+     uint64_t hit = 0;
+-    int unknown = 0, sbuf_any = rb_args_shader_masks(cs)->ssbo != 0;
++    int unknown = 0, sbuf_any = (rb_args_shader_masks(cs)->ssbo != 0) || (cs->rf.nfirst != 0);
+     pthread_mutex_lock(&g_rmu);
+     for (int i = 0; i < cs->rf.nb && !unknown; i++) {
+         const nvn_rbind *b = &cs->rf.b[i];
+@@ -29779,9 +29790,14 @@ static void lc_resolve_compute(NvShader *cs, int indirect) {
+     }
+     pthread_mutex_unlock(&g_rmu);
+     if (unknown) { lc_land(); return; }
++    int r_has_clear = R.clear_d || R.clear_s;
++    for (int i = 0; i < 8 && !r_has_clear; i++) if (R.clear_c[i]) r_has_clear = 1;
+     unsigned must_land = 0;
+     for (int gi = 0; gi < g_nlc; gi++) {
+-        if (sbuf_any && grp_ext[gi]) { must_land |= 1u << gi; continue; }
++        if ((sbuf_any && grp_ext[gi]) || (r_has_clear && rb_lc_group_aliases_rt(&g_lc[gi], &R.rt))) {
++            must_land |= 1u << gi;
++            continue;
++        }
+         for (int i = 0; i < 8; i++)
+             if (idx_c[gi][i] >= 0 && ((hit >> idx_c[gi][i]) & 1ull)) { must_land |= 1u << gi; break; }
+         if (idx_d[gi] >= 0 && ((hit >> idx_d[gi]) & 1ull)) must_land |= 1u << gi;
+@@ -31545,7 +31561,7 @@ static id dispatch_enc(void) {
+ // intact when staying inside the same Metal 4 compute encoder.
+ // S2A_RB_DISPATCH_BARRIER=full (or 0) restores dispatch_enc().
+ static id dispatch_enc_cs(NvShader *cs, uint64_t ind) {
+-    if (!rb_dbar_cs_on() || !cs) return dispatch_enc();
++    if (!rb_dbar_cs_on() || !cs || !rb_dispatch_order_on()) return dispatch_enc();
+     struct { uint64_t lo, hi; int write; } ar[32];
+     int na = 0, unknown = 0;
+     if (ind) { ar[na++] = (typeof(ar[0])){ind, ind + 12ull, 0}; }
+@@ -31587,12 +31603,11 @@ static id dispatch_enc_cs(NvShader *cs, uint64_t ind) {
+     }
+     blit_open_k(1);
+     const int was_ct = g_blit_ct;
+-    if (g_rb_dispatch_bits) rb_dbar_note_game_barrier(&g_rb_dbar_cs);
+     int need_bar = 0;
+     if (g_blit_ops) {
+         if (g_rb_dispatch_bits) {
+             need_bar = 1;
+-        } else if (!g_rb_last_guest_dispatch) {
++        } else if (!g_rb_last_guest_dispatch || g_rb_blit_unbarriered_copy) {
+             if (unknown) {
+                 need_bar = (g_bw_n || g_br_n) ? 1 : 0;
+             } else {
+@@ -31602,6 +31617,7 @@ static id dispatch_enc_cs(NvShader *cs, uint64_t ind) {
+             }
+         } else if (!unknown) {
+             for (int i = 0; i < na && !need_bar; i++) {
++                if (ar[i].write && br_hit(ar[i].lo, ar[i].hi)) { need_bar = 1; break; }
+                 for (int k = 0; k < g_rb_dbar_cs.nw; k++) {
+                     if (rb_dbar_ranges_overlap(ar[i].lo, ar[i].hi, g_rb_dbar_cs.wlo[k], g_rb_dbar_cs.whi[k])) {
+                         need_bar = 1;
+@@ -35076,7 +35092,7 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
+         cb = g_present_cb[alloc_i];
+         [cb beginCommandBufferWithAllocator:g_present_alloc4[alloc_i]];
+         id<MTLResidencySet> drs = ((CAMetalLayer *)dr.layer).residencySet;
+-        if (!present_encode_m4(cb, src, dr.texture, crop, alloc_i)) { rb_cb_end_m4(cb, drs); return 0; }
++        if (!present_encode_m4(cb, src, dr.texture, crop, alloc_i)) { rb_cb_end_m4_present(cb, drs); return 0; }
+         if (rl_m4) {   // DM_NVN_REGLUM: after the present blit, behind the same queue barrier
+             id<MTLBuffer> b = g_rl_buf[alloc_i];
+             if (!b || b.length < rw * rh * 4) { if (b) res_remove(b); b = g_rl_buf[alloc_i] = [g_dev newBufferWithLength:rw * rh * 4 options:MTLResourceStorageModeShared]; res_add(b); }
+@@ -35088,7 +35104,7 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
+         //   above (IPA 827: no per-frame record of the final image, so no black flash could be tied to a frame). Nothing waits: the feedback handler below reads the rows.
+         //   S2A_RB_DARK_PROBE=0: as before, no encoder
+         if (rb_dark_on()) dark_texels = rb_dark_encode(cb, src, crop, alloc_i, &dark_layout);
+-        rb_cb_end_m4(cb, drs);
++        rb_cb_end_m4_present(cb, drs);
+     } else MDIE("【红】 Metal 4 presentation requires macOS / iOS 26");
+     id o = fb_new();
+     // The queue waits for the drawable BEFORE this CB. Feedback measures the CB span,
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index 9d53182..187d6f8 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -771,7 +771,7 @@ static int fi_commit(NvPresentFI *f, uint64_t ticket, int s, id<CAMetalDrawable>
+     //   this engine keeps one blit pipeline, so a call for BGRA8Unorm here would rebuild it for another format than the drawable's
+     id cb = f->cb[s]; m4_begin_on(cb, f->alloc[s]);
+     int ok = enc(cb);
+-    rb_cb_end_m4(cb, dr ? ((CAMetalLayer *)dr.layer).residencySet : nil);
++    rb_cb_end_m4_present(cb, dr ? ((CAMetalLayer *)dr.layer).residencySet : nil);
+     // RewindBox (0532): FI bypasses present_now's ordinary Metal 4 guard.
+     // Refuse before publishing ownership or adding a drawable wait, including
+     // a halt that arrived during encoding. fi_job completes both skipped reads.
+diff --git a/graphics/nvn/gfx/nvn/nvn_rscale.inc b/graphics/nvn/gfx/nvn/nvn_rscale.inc
+index 0f299eb..7a1a6c9 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rscale.inc
++++ b/graphics/nvn/gfx/nvn/nvn_rscale.inc
+@@ -108,7 +108,7 @@ static inline int rs_on(void) { return atomic_load_explicit(&rb_fair_seen,memory
+ 
+ // 每份存储的缩放记录挂在 Metal 根贴图上（关联对象：存储释放时一起走，地址复用不会认错）
+ enum { RS_NONE = 0, RS_SCALED = 1, RS_BLACK = 2 };
+-@interface NvRsInfo : NSObject { @public int state; BOOL fairScale; NSUInteger cw, ch; double scale; uint32_t logged;
++@interface NvRsInfo : NSObject { @public int state; BOOL fairScale; NSUInteger cw, ch; unsigned gw, gh; double scale; uint32_t logged;
+     BOOL rbSettled; } @end   // rbSettled: RewindBox (patch 0321), this record's Fair reduction is accounted for: rs_rescale_to restored the storage, or tex_upgrade passed the record on to the storage's copy
+ @implementation NvRsInfo
+ // RewindBox (patch 0321): state is set once (rs_set_info_at) before the record is attached; fairScale and rbSettled by the submit thread while its texture is alive
+diff --git a/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc b/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
+index 99ecda6..0f726ff 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
++++ b/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
+@@ -107,7 +107,7 @@ static void rs_flush(void) {
+     for (int k = 0; k < n; k++) {
+         NvRsInfo *ri = rs_info(q[k]);
+         if (ri && ri->state == RS_SCALED) {
+-            unsigned ocw = (unsigned)ri->cw, och = (unsigned)ri->ch;
++            unsigned ocw = ri->gw ? ri->gw : (unsigned)ri->cw, och = ri->gh ? ri->gh : (unsigned)ri->ch;
+             if (rs_rescale(q[k], 0, w[k]) && ocw && och) {
+                 int dup = 0;
+                 for (int si = 0; si < nseen; ++si)
+@@ -198,9 +198,14 @@ static int rs_rts(int clear_only) {
+         if (b && rs_state(b) == RS_NONE) {
+             id<MTLTexture> scaled = rs_rescale_to(b,desired,NULL);
+             if (!scaled) { block = 1; break; }
+-            rs_info(scaled)->fairScale = desired < 1. && rs_setting() == 1.;
+-            if (rs_info(scaled)->fairScale) rb_rs_retire_reduced(&g_rb_rs_retire);   // RewindBox (patch 0321): counted for the retire line
++            NvRsInfo *sri = rs_info(scaled);
++            sri->gw = (unsigned)ts[k]->d.width; sri->gh = (unsigned)ts[k]->d.height;
++            sri->fairScale = desired < 1. && rs_setting() == 1.;
++            if (sri->fairScale) rb_rs_retire_reduced(&g_rb_rs_retire);   // RewindBox (patch 0321): counted for the retire line
++            rb_rscale_thrash_note_kept(&g_rb_rs_thrash, sri->gw, sri->gh);
+         } else if (b && rs_state(b) == RS_SCALED) {
++            NvRsInfo *sri = rs_info(b);
++            if (sri && (!sri->gw || !sri->gh)) { sri->gw = (unsigned)ts[k]->d.width; sri->gh = (unsigned)ts[k]->d.height; }
+             rb_rscale_thrash_note_kept(&g_rb_rs_thrash, (unsigned)ts[k]->d.width, (unsigned)ts[k]->d.height);
+         }
+     }
+@@ -215,7 +220,7 @@ static int rs_rts(int clear_only) {
+             NvRsInfo *ri = rs_info(b);
+             int st = ri ? ri->state : RS_NONE;
+             if (st == RS_SCALED) {
+-                unsigned ocw = (unsigned)ri->cw, och = (unsigned)ri->ch;
++                unsigned ocw = (unsigned)ts[k]->d.width, och = (unsigned)ts[k]->d.height;
+                 if (retain) rs_retain_note(ts[k], b, RS_MIXED, NULL, -1);
+                 if (!rs_rescale(b, 0, "同一遍有不缩的附件")) {
+                     MLOG("【红】 [rscale] mixed pass refused: native promotion failed target=%llu actual=%lux%lu",
+@@ -472,7 +477,7 @@ static void rs_pre_compute(NvShader *sh) {
+     for (int k = 0; k < n; k++) {
+         NvRsInfo *ri = rs_info(q[k]);
+         if (ri && ri->state == RS_SCALED) {
+-            unsigned ocw = (unsigned)ri->cw, och = (unsigned)ri->ch;
++            unsigned ocw = ri->gw ? ri->gw : (unsigned)ri->cw, och = ri->gh ? ri->gh : (unsigned)ri->ch;
+             if (rs_rescale(q[k], 0, "计算派发读写") && ocw && och) {
+                 int dup = 0;
+                 for (int si = 0; si < nseen; ++si)
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 50ba98b..08e13d7 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -223,7 +223,7 @@ int nvn_be_shutdown_session(void) {
+     atomic_store(&g_rb_rs_min_filter_opt, 0); atomic_store(&g_rb_rs_thrash_opt, 0); atomic_store(&g_rb_rs_preflight_fast_opt, 0);
+     atomic_store(&g_rb_rs_square_depth_opt, 0);
+     atomic_store(&g_rb_rs_d32s8_stencil_opt, 0); atomic_store(&g_rb_rs_dlss_scale_opt, 0); atomic_store(&g_rb_rs_cover_load_opt, 0);
+-    atomic_store(&g_rb_d32_copy_opt, 0); atomic_store(&g_rb_bar_keep_opt, 0); atomic_store(&g_rb_args_rscale_opt, 0); atomic_store(&g_rb_args_pool_keep_opt, 0); atomic_store(&g_rb_args_direct_patch_opt, 0); atomic_store(&g_rb_mesh_args_keep_opt, 0); atomic_store(&g_rb_dbar_cs_opt, 0); rb_dbar_reset(&g_rb_dbar_cs); atomic_store(&g_rb_fb_depth_rule_opt, 0); atomic_store(&g_rb_lc_compute_opt, 0); atomic_store(&g_rb_res_named_n, 0); g_ts_begin = 0;
++    atomic_store(&g_rb_d32_copy_opt, 0); atomic_store(&g_rb_bar_keep_opt, 0); atomic_store(&g_rb_args_rscale_opt, 0); atomic_store(&g_rb_args_pool_keep_opt, 0); atomic_store(&g_rb_args_direct_patch_opt, 0); atomic_store(&g_rb_mesh_args_keep_opt, 0); atomic_store(&g_rb_dbar_cs_opt, 0); rb_dbar_reset(&g_rb_dbar_cs); g_rb_blit_unbarriered_copy = 0; atomic_store(&g_rb_fb_depth_rule_opt, 0); atomic_store(&g_rb_lc_compute_opt, 0); atomic_store(&g_rb_res_named_n, 0); g_ts_begin = 0;
+     atomic_store(&g_rb_orph_uma_opt, 0); atomic_store(&g_rb_orph_wbytes, 0); atomic_store(&g_rb_vc_cap_opt, 0); atomic_store(&g_rb_vc_park_adapt_opt, 0);
+     rb_gpudiag_emit();
+     if (g_rb_gdiag.ns) rb_gpudiag_shader_batch(g_rb_gdiag.frame);
+diff --git a/graphics/nvn/gfx/nvn/rb_counter_publish.h b/graphics/nvn/gfx/nvn/rb_counter_publish.h
+index f16f0aa..aec7b57 100644
+--- a/graphics/nvn/gfx/nvn/rb_counter_publish.h
++++ b/graphics/nvn/gfx/nvn/rb_counter_publish.h
+@@ -23,6 +23,6 @@ static inline void rb_post_counter_publish(uint64_t addr, uint64_t counter, uint
+ // 1 = resolved GPU timestamp ns is plausible for a submission that began encoding at sub_begin_ns.
+ // 0 = stale heap entry (> 0.5 ms before submission start); caller falls back to segment feedback time.
+ static inline int rb_rep_ts_valid_against_begin(uint64_t ns, uint64_t sub_begin_ns) {
+-    if (ns && sub_begin_ns && ns + 500000ull < sub_begin_ns) return 0;
++    if (ns && sub_begin_ns && ns < sub_begin_ns && (sub_begin_ns - ns) > 500000ull) return 0;
+     return 1;
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_fb_depth_rule.h b/graphics/nvn/gfx/nvn/rb_fb_depth_rule.h
+index faafba3..b1cc200 100644
+--- a/graphics/nvn/gfx/nvn/rb_fb_depth_rule.h
++++ b/graphics/nvn/gfx/nvn/rb_fb_depth_rule.h
+@@ -5,20 +5,17 @@
+ #pragma once
+ #include <stdint.h>
+ 
+-// 1 = a TEXP pool binding (declared Metal texture type dtt & pixel class dpf) can match
+-// an open render-pass attachment of type att_dtt and pixel class att_dpf.
+-// Mirror of nvn_refl.h: NVN_DPF_FLOAT=0, UINT=1, SINT=2, DEPTH=3.
++// 1 = a TEXP pool binding (declared Metal texture type dtt) can match an open
++// render-pass attachment of type att_dtt.
++// Note: pool_tab_new() filters pool entries by textureType == dtt only (not pixel class dpf),
++// and MTLTextureUsagePixelFormatView permits legal float<->uint/sint view reinterpretation,
++// so only geometric dimension incompatibility (3D/Cube/CubeArray vs plain 2D) is excluded here.
+ static inline int rb_fb_texp_can_hit_att(unsigned texp_dtt, unsigned texp_dpf,
+                                          int att_is_depth, unsigned att_dtt,
+                                          unsigned att_dpf) {
+-    // 3D (type 7) or Cube/CubeArray (5, 6) pools cannot sample a plain 2D (type 2) attachment.
++    (void)texp_dpf; (void)att_is_depth; (void)att_dpf;
++    // 3D (type 7) or Cube/CubeArray (5, 6) pools cannot contain a plain 2D (type 2) attachment.
+     if (att_dtt == 2u && (texp_dtt == 5u || texp_dtt == 6u || texp_dtt == 7u)) return 0;
+-    // Depth-only pool (NVN_DPF_DEPTH==3) can only hit a depth attachment.
+-    if (texp_dpf == 3u && !att_is_depth) return 0;
+-    // Integer pools (UINT=1, SINT=2) cannot hit float/depth attachments (unless stencil-uint on depth).
+-    if ((texp_dpf == 1u || texp_dpf == 2u) && !att_is_depth && att_dpf == 0u) return 0;
+-    // Float pool (0) cannot hit pure integer color attachments (UINT=1, SINT=2).
+-    if (texp_dpf == 0u && !att_is_depth && (att_dpf == 1u || att_dpf == 2u)) return 0;
+     return 1;
+ }
+ 
+diff --git a/graphics/nvn/gfx/nvn/rb_rscale_policy.h b/graphics/nvn/gfx/nvn/rb_rscale_policy.h
+index 278404a..55a110b 100644
+--- a/graphics/nvn/gfx/nvn/rb_rscale_policy.h
++++ b/graphics/nvn/gfx/nvn/rb_rscale_policy.h
+@@ -21,7 +21,7 @@ enum {
+     RB_RSCALE_MIN_AREA = 184320u,   // 512 * 360: blocks tiny UI/HUD/glyph/mask targets, keeps 640x360 & 512x512+
+     RB_RSCALE_MIN_SQUARE = 512u,
+     RB_RSCALE_THRASH_SLOTS = 8u,
+-    RB_RSCALE_THRASH_LIMIT = 4u,
++    RB_RSCALE_THRASH_LIMIT = 6u,
+     RB_RSCALE_MTL_D32F = 252u,      // MTLPixelFormatDepth32Float
+     RB_RSCALE_MTL_D32F_S8 = 260u,   // MTLPixelFormatDepth32Float_Stencil8
+ };
+diff --git a/graphics/nvn/gfx/nvn/rb_uma_reclaim.h b/graphics/nvn/gfx/nvn/rb_uma_reclaim.h
+index 448ecbe..8d3f828 100644
+--- a/graphics/nvn/gfx/nvn/rb_uma_reclaim.h
++++ b/graphics/nvn/gfx/nvn/rb_uma_reclaim.h
+@@ -2,10 +2,10 @@
+ // RewindBox (patch 0785 + S2A_RB_UMA_SOFT_TRIM): progressive 2-tier surgical idle-pool UMA reclaim
+ // on 8 GB iOS devices (preventing iOS compressor cliff: MKW 4,577 MiB / 1,475 MiB compressed ->
+ // 1,061 pageins & 4,016 ms stall; Zelda 4,167 MiB / 1,296 MiB compressed).
+-//  - Level 1 (proactive soft trim): footprint >= 3,072 MiB && compressed >= 768 MiB (scales to >= 50% RAM on >= 10 GiB hosts)
+-//    -> txr_cap <= 20 MiB, idle alloc trim steady >= 60f, idle upload slot trim >= 120f.
+-//  - Level 2 (high trim): footprint >= 3,584 MiB && compressed >= 1,024 MiB (scales to >= 50% + 1 GiB on >= 10 GiB hosts)
+-//    -> txr_cap <= 12 MiB, idle alloc trim steady >= 30f, idle upload slot trim >= 60f, residency deferral -> 0.
++//  - Level 1 (proactive soft trim): footprint >= 3,584 MiB && compressed >= 1,024 MiB (scales to >= 50% RAM on >= 10 GiB hosts)
++//    -> txr_cap <= 32 MiB, opt-in idle alloc/upload trims.
++//  - Level 2 (high trim): footprint >= 4,352 MiB && compressed >= 1,408 MiB (scales to >= 50% + 1 GiB on >= 10 GiB hosts)
++//    -> txr_cap <= 16 MiB, opt-in residency flush.
+ // Never raises rb_gov_plan to CRITICAL; S2A_RB_UMA_SOFT_TRIM=0 disables completely.
+ #pragma once
+ #include <stdint.h>
+diff --git a/graphics/nvn/tests/t_nvn_producer_barrier.m b/graphics/nvn/tests/t_nvn_producer_barrier.m
+index fc990f4..9f927f0 100644
+--- a/graphics/nvn/tests/t_nvn_producer_barrier.m
++++ b/graphics/nvn/tests/t_nvn_producer_barrier.m
+@@ -109,7 +109,7 @@ int main(int argc,char **argv) {
+             [e copyFromBuffer:data sourceOffset:0 toBuffer:out destinationOffset:0 size:1024];
+             enc_end_on(e,YES);
+             CHECK(!g_bar_main_full,"presentation/capture wrappers cannot certify the main CB");
+-            [upload endCommandBuffer];
++            rb_cb_end_m4(upload, nil);
+             res_commit(); [g_q4 commit:&upload count:1];
+             [g_q4 signalEvent:g_mdi_ev value:++g_mdi_v];
+             REQUIRE([g_mdi_ev waitUntilSignaledValue:g_mdi_v timeoutMS:10000]);
+diff --git a/runtime/src/rb_sync_fast.h b/runtime/src/rb_sync_fast.h
+index 5d77fec..00b5b8b 100644
+--- a/runtime/src/rb_sync_fast.h
++++ b/runtime/src/rb_sync_fast.h
+@@ -35,9 +35,9 @@
+ //   1. KIND_LOCK never participates in any lock-free Dekker path (every 0x1A/0x1B/requeue/unlink
+ //      access holds G), so lock_count[256] + lock_head[256] are plain non-atomic fields (0 seq_cst
+ //      LDADDAL barriers on contended mutex cycles).
+-//   2. KIND_CV and KIND_ADDR buckets are cache-line isolated (128B on Apple ARM64, 64B elsewhere)
+-//      to eliminate cross-bucket coherence ping-pong on lock-free 0x1D/0x35 checks while keeping
+-//      the bucket's G-protected waiter chain head on the same cache line.
++//   2. KIND_CV and KIND_ADDR lock-free waiter counts live in compact 128B-aligned 1 KiB arrays
++//      (8 lines each on Apple ARM64) separate from G-protected heads, shrinking the full table
++//      from 67 KiB to 9,216 B so the hot count arrays stay resident in A18 Pro E-core 64 KiB L1D.
+ //   3. Strict-aliasing-clean intrusive per-bucket waiter chains (rb_sync_node) replace O(N_g_wait)
+ //      full-list scans with O(bucket_len) scans on 0x1B, 0x1D, and 0x35 while preserving identical
+ //      (prio, wseq) selection order.
+@@ -84,6 +84,9 @@ typedef struct {
+     rb_sync_node *addr_head[RB_SYNC_BUCKETS];
+ } rb_sync_table;
+ 
++_Static_assert(sizeof(void *) != 8 || sizeof(rb_sync_table) == 9216u,
++               "rb_sync_table must stay compact (9,216 B on 64-bit) for A18 Pro L1D");
++
+ static inline unsigned rb_sync_bucket(uint64_t addr) {
+     uint64_t x = (addr >> 2) * 0x9e3779b97f4a7c15ull;
+     return (unsigned)((x >> 56) & (RB_SYNC_BUCKETS - 1u));
+diff --git a/runtime/src/rb_yield_event.inc b/runtime/src/rb_yield_event.inc
+index 8db3209..b99ef89 100644
+--- a/runtime/src/rb_yield_event.inc
++++ b/runtime/src/rb_yield_event.inc
+@@ -104,10 +104,10 @@ static uint64_t rb_yield_event_sleep_ex(uint64_t budget, int *hit_out) {
+     if (hit_out) *hit_out = changed;
+     return elapsed;
+ }
+-static uint64_t rb_yield_event_sleep(uint64_t budget) { return rb_yield_event_sleep_ex(budget, NULL); }
++static inline uint64_t rb_yield_event_sleep(uint64_t budget) { return rb_yield_event_sleep_ex(budget, NULL); }
+ // Progress-event wait for SleepThread(ns) short-sleep polling (S2A_RB_HOT_SLEEP_POLL):
+ // strictly upholds Horizon's minimum sleep duration (elapsed >= min_ns unless session stopping)
+-// while waking immediately on host progress in [min_ns, budget] and bounding latency at <= budget (up to 4 ms when adaptive escalation is active).
++// while waking immediately on host progress in [min_ns, budget] and bounding latency at <= budget (up to 1 ms when opt-in adaptive escalation is active).
+ static uint64_t rb_yield_event_sleep_min_ex(uint64_t min_ns, uint64_t budget, int *hit_out) {
+     if (budget < min_ns) budget = min_ns;
+     uint64_t seq=atomic_load_explicit(&rb_yield_event_seq,memory_order_seq_cst);
+-- 
+2.56.1
+
