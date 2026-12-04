@@ -1,0 +1,127 @@
+From c75c1b6ff15b5770324fd843884dfdedb5a5459d Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 17:05:41 +0000
+Subject: [PATCH 844/845] S2Arm: harden dsnap dispatch UBO/bindings &
+ same-vpool cobound overlap; enable hardened S2A_RB_DSNAP_COBOUND and exact
+ tensor-standin dsnap keep
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m       | 33 +++++++++++++++++++---------
+ graphics/nvn/gfx/nvn/rb_dsnap_rule.h | 13 +++++++++--
+ 2 files changed, 34 insertions(+), 12 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 8d83a45..3f3d518 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -27913,7 +27913,7 @@ static inline int rb_dsnap_virt_safe_on(void) {
+     return !rb_dsnap_strict() && rb_pacing_setting(&g_rb_dsnap_virt_safe_opt, "S2A_RB_DSNAP_VIRT_SAFE");
+ }
+ static inline int rb_dsnap_cobound_on(void) {
+-    return !rb_dsnap_strict() && rb_opt_in_setting(&g_rb_dsnap_cobound_option, "S2A_RB_DSNAP_COBOUND");
++    return !rb_dsnap_strict() && rb_pacing_setting(&g_rb_dsnap_cobound_option, "S2A_RB_DSNAP_COBOUND");
+ }
+ static void dsnap_flush_after(void) {
+     if (g_dsnap.after_d || g_dsnap.after_s) {
+@@ -27990,7 +27990,7 @@ static void dsnap_stale_set_rt(const p_set_rt *r) {
+     // Keep unchanged depth snapshots alive across color-only passes and alternating depth
+     // attachments; only invalidate slots whose memory range aliases a newly bound color RT.
+     // A non-linear, non-physical color RT co-bound alongside r->depth cannot overwrite r->depth
+-    // (S2A_RB_DSNAP_COBOUND=0 restores legacy invalidation).
++    // unless their same-virtual-pool offset ranges overlap (S2A_RB_DSNAP_COBOUND=0 restores legacy).
+     const int cobound_on = rb_dsnap_cobound_on();
+     const int virt_disjoint = rb_dsnap_virt_safe_on() ? !nvn_vpool_nonphys_mapped() : 0;
+     const uint64_t bound_depth_ser = r->depth ? r->depth->serial : 0;
+@@ -28001,8 +28001,11 @@ static void dsnap_stale_set_rt(const p_set_rt *r) {
+         const int c_virt = c->pool && (nvn_sparse_pool(c->pool) || (c->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL));
+         const int c_phys = c->pool && (c->pool->flags & NVN_MEMORY_POOL_FLAGS_PHYSICAL) != 0;
+         const int c_normal = c->serial && c->pool && !c_virt && !c_phys && c->mem && c->L.size;
+-        const int c_unsafe_cobound = c_phys || (c->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET |
+-                                                              NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE)) != 0;
++        const int c_same_vrange = r->depth ? rb_dsnap_same_vpool_overlap(
++            c_virt, (uintptr_t)c->pool, c->off, c->L.size,
++            (uintptr_t)r->depth->pool, r->depth->off, r->depth->L.size) : 0;
++        const int c_unsafe_cobound = c_phys || c_same_vrange || (c->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET |
++                                                                               NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE)) != 0;
+         rb_dsnap_cache_stale_set_rt_color(g_dsnap.m, cobound_on, c->serial,
+                                           c_normal ? (uint64_t)(uintptr_t)c->mem : 0,
+                                           c_normal ? c->L.size : 0,
+@@ -31905,7 +31908,7 @@ static void rb_dsnap_dispatch_writes(NvShader *cs) {
+     const unsigned before = dsnap_bits();
+     if (!before) return;   // no copy is valid
+     const int precise = rb_dsnap_dispatch_rw_on();
+-    rb_dsnap_write w[RB_DSNAP_WRITES]; int n = 0, unknown = !cs || cs->builtin || rb_dsnap_strict();
++    rb_dsnap_write w[RB_DSNAP_WRITES]; int n = 0, unknown = !cs || cs->builtin || !cs->rb_explicit_bindings || rb_dsnap_strict();
+     uint64_t sz0_addr[RB_DSNAP_WRITES]; int ns0 = 0;
+     int sbufu_idx[RB_DSNAP_WRITES]; int nsu = 0;
+     int had_ro_gmem = 0, needs_rmu = 0;
+@@ -31924,7 +31927,14 @@ static void rb_dsnap_dispatch_writes(NvShader *cs) {
+             if (cls == RB_DSNAP_BIND_READ) { if (b->kind == NVN_RB_GMEM) had_ro_gmem = 1; continue; }
+             if (n + ns0 + nsu >= RB_DSNAP_WRITES) { unknown = 1; break; }
+             if (cls == RB_DSNAP_BIND_IMAGE && (b->kind == NVN_RB_IMGU || b->reg < 32)) {
+-                const int tid = img_tid(b, 5);
++                int tid = -1;
++                if (b->kind == NVN_RB_IMGU) {
++                    uint32_t h = 0;
++                    if (!ubo_packed_checked(5, b, &h)) { unknown = 1; break; }
++                    tid = ubo_tex_id(h);
++                } else {
++                    tid = (int)(S.img[5][b->reg] & 0xfffff);
++                }
+                 if (tid < 0 || tid >= g_ntreg || !g_treg[tid].ok) continue;
+                 const tex_t *t = &g_treg[tid].t;
+                 const int t_virt = t->pool && (nvn_sparse_pool(t->pool) || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL));
+@@ -31965,7 +31975,9 @@ static void rb_dsnap_dispatch_writes(NvShader *cs) {
+         }
+         for (int k = 0; k < nsu && !unknown; k++) {
+             const nvn_rbind *b = &cs->rf.b[sbufu_idx[k]];
+-            uint64_t addr = 0; ubo_read(5, b->reg, b->off, 8, &addr); addr = nvn_ga2ca(addr);
++            uint64_t addr = 0;
++            if (!ubo_read_checked(5, b->reg, b->off, 8, &addr)) { unknown = 1; break; }
++            addr = nvn_ga2ca(addr);
+             if (!addr) continue;   // encode_args binds dummy_buf_gpu()
+             void *mb; uint64_t mo, gpu, avail = 0;
+             if (!gpu_addr_avail(addr, 1, &mb, &mo, &gpu, &avail) || !avail || n >= RB_DSNAP_WRITES) { unknown = 1; break; }
+@@ -31999,10 +32011,11 @@ static void rb_dsnap_dispatch_writes(NvShader *cs) {
+     if (rb_dsnap_cache_stale_dispatch(g_dsnap.m, w, n, unknown)) g_rb_dsnap_disp_kept++;
+     dsnap_note(before, RB_DSW_DISPATCH);
+ }
+-// RewindBox (S2A_RB_DSNAP_DISPATCH_RW): tensor-core stand-in dispatches return before rb_dsnap_dispatch_writes.
+-//   Hidden layers (out_tex == NULL) execute no GPU writes at all; exit layers write only out_tex (colour upscale).
++// RewindBox (S2A_RB_DSNAP_DISPATCH): tensor-core stand-in dispatches execute host MetalFX/bilinear upscale
++//   instead of guest compute shaders. Hidden layers (out_tex == NULL) perform zero GPU writes; exit layers
++//   write only out_tex (colour upscale). Exact and independent of S2A_RB_DSNAP_DISPATCH_RW.
+ static void rb_dsnap_dispatch_tensor(const tex_t *out_tex) {
+-    if (!g_rb_dsnap_disp_pending || !rb_dsnap_dispatch_rw_on()) return;
++    if (!g_rb_dsnap_disp_pending || !rb_dsnap_dispatch_on() || rb_dsnap_strict()) return;
+     g_rb_dsnap_disp_pending = 0;
+     dsnap_flush_after();
+     const unsigned before = dsnap_bits();
+diff --git a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+index b48dc3c..9be3a68 100644
+--- a/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
++++ b/graphics/nvn/gfx/nvn/rb_dsnap_rule.h
+@@ -198,9 +198,18 @@ static inline void rb_dsnap_cache_stale_virt_tex(rb_dsnap_slot slots[RB_DSNAP_SL
+ 
+ // Co-bound OP_SET_RT color/depth invalidation (S2A_RB_DSNAP_COBOUND=0 restores legacy):
+ // A non-linear color attachment bound simultaneously alongside bound_depth_ser in the
+-// same OP_SET_RT cannot overwrite bound_depth_ser (normal-pool range overlaps are still
+-// checked first, and all other virtual depth slots stay conservatively invalidated).
++// same OP_SET_RT cannot overwrite bound_depth_ser (normal-pool range overlaps and
++// same-virtual-pool offset overlaps are checked first, and all other virtual depth slots
++// stay conservatively invalidated).
+ #define RB_DSNAP_COBOUND_OPT 1
++static inline int rb_dsnap_same_vpool_overlap(int c_virt, uintptr_t c_pool, int64_t c_off, uint64_t c_size,
++                                              uintptr_t d_pool, int64_t d_off, uint64_t d_size) {
++    if (!c_virt || !c_pool || c_pool != d_pool) return 0;
++    if (c_off < 0 || d_off < 0 || !c_size || !d_size) return 1;
++    const uint64_t d0 = (uint64_t)d_off, c0 = (uint64_t)c_off;
++    if (d0 > UINT64_MAX - d_size || c0 > UINT64_MAX - c_size) return 1;
++    return c0 < d0 + d_size && d0 < c0 + c_size;
++}
+ static inline void rb_dsnap_cache_stale_set_rt_color(rb_dsnap_slot slots[RB_DSNAP_SLOTS],
+                                                      int cobound_on,
+                                                      uint64_t c_ser, uint64_t c_lo, uint64_t c_size,
+-- 
+2.56.1
+

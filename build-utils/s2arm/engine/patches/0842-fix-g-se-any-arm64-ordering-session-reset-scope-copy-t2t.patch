@@ -1,0 +1,154 @@
+From 3bb9a4b335bbc703f037a9eaca1e21a2e41955d3 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 16:44:11 +0000
+Subject: [PATCH 842/845] S2Arm: fix g_se_any ARM64 release/acquire ordering,
+ reset g_ot and tab-skip addrs on teardown, scope copy_t2t pre-flush
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m       | 30 ++++++++++++++++------------
+ graphics/nvn/gfx/nvn/nvn_session.inc |  9 ++++++---
+ 2 files changed, 23 insertions(+), 16 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 3236108..71e87ab 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -264,7 +264,7 @@ static int rb_observed_shader(NSString *key, int stage, int depth);
+ //   g_red_emu: the reduction needs an Apple10 GPU (A19 / M5) and macOS / iOS 26; g_lb_emu: the sampler LOD bias, measured on this GPU once (M4 Pro yes, M3 no, 10-28).
+ //   S2A_SAMP_EMU=1 turns both on (the non-Apple10 path on an M5, to compare). A border colour Metal does not have is emulated on every GPU (nvn_red.h nvn_samp_border_custom)
+ static int g_red_emu, g_lb_emu; static const char *g_red_emu_why = "";
+-static int g_se_any;   // a sampler registered so far may need the emulation variant (nvn_be_reg_samp; counted as if no GPU reduced natively): until then se_need answers at once, without walking the bindings
++static _Atomic int g_se_any;   // a sampler registered so far may need the emulation variant (nvn_be_reg_samp; counted as if no GPU reduced natively): until then se_need answers at once, without walking the bindings
+ // The pso_key.fc bits this GPU may run (nvn_red.h): SE_RD (the emulation variant) on every GPU, since any of them may meet a custom border colour. The LOD bias is no variant (lb_fill)
+ static int se_mask(void) { return SE_RD; }
+ // Bindings below a buffer's start (vertex conversion, transform feedback; #329 D3-4 class 1): Metal 3 has no GPU address arithmetic below a buffer, so the scratch keeps a prefix
+@@ -16386,11 +16386,12 @@ void nvn_be_reg_samp(int sid, const samp_par *sp) {
+     }
+     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
+     for (int k = 0; k < 2; k++) if (g_sbview[2 * id_ + k]) { CFRelease(g_sbview[2 * id_ + k]); g_sbview[2 * id_ + k] = NULL; g_sbrid[2 * id_ + k] = 0; }
+-    { nvn_se_ent e; if (nvn_red_entry(0, sp->reduction, sp->minf, sp->magf, sp->ws, sp->wt, sp->wr, sp->cmp_mode, sp->lod_min, sp->lod_max, sp->lod_bias, sp->border, &e)) g_se_any = 1; }
+-    g_reg_gen++;
+     if (g_sreg_ok[id_] && memcmp(&g_sreg[id_], sp, sizeof *sp)) g_samp_rereg++;
+-    pool_dirty(1, id_);
+     g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
++    pool_dirty(1, id_);
++    { nvn_se_ent e; if (nvn_red_entry(0, sp->reduction, sp->minf, sp->magf, sp->ws, sp->wt, sp->wr, sp->cmp_mode, sp->lod_min, sp->lod_max, sp->lod_bias, sp->border, &e))
++        atomic_store_explicit(&g_se_any, 1, memory_order_release); }
++    atomic_fetch_add_explicit(&g_reg_gen, 1, memory_order_release);
+     rs_registration_end(gate);
+     {   // DM_NVN_SAMPINFO=N (diagnostic): the first N sampler registrations with their whole state (filters, wraps, LOD clamp / bias, anisotropy, compare, reduction)
+         static int lim = -1; static _Atomic int n; if (lim < 0) { const char *e = getenv("DM_NVN_SAMPINFO"); lim = e ? atoi(e) : 0; }
+@@ -22752,7 +22753,8 @@ typedef struct { const void *sh; uint64_t tex_any, samp_any, other_gen, reg_gen;
+ static rb_se_cache_ent g_rb_se_cache[6];   // RewindBox (ar879 E28, adapted from seedds/nxnative PR #3344 g_bdc, MIT): replay-thread lock-free memo for se_need_()
+ static int se_need_(NvShader *sh, int nvn_stage, int *fold) {
+     *fold = 0;
+-    if ((!g_se_any && !g_fold_any) || !sh) return 0;
++    const int se_any_now = atomic_load_explicit(&g_se_any, memory_order_acquire);
++    if ((!se_any_now && !g_fold_any) || !sh) return 0;
+     const int memo = !g_fold_any && (unsigned)nvn_stage < 6u && !rb_args_shader_masks(sh)->has_ubo_handles;
+     if (memo) {
+         const uint64_t rgen = atomic_load_explicit(&g_reg_gen, memory_order_acquire);
+@@ -22761,14 +22763,14 @@ static int se_need_(NvShader *sh, int nvn_stage, int *fold) {
+             c->tex_any == g_rb_stage_gens[nvn_stage].tex_any &&
+             c->samp_any == g_rb_stage_gens[nvn_stage].samp_any &&
+             c->other_gen == g_rb_stage_gens[nvn_stage].other_gen &&
+-            c->reg_gen == rgen && c->se_any == g_se_any) {
++            c->reg_gen == rgen && c->se_any == se_any_now) {
+             return c->fc;
+         }
+     }
+     int fc = 0; nvn_se_ent e;
+     pthread_mutex_lock(&g_rmu);
+     const uint64_t rgen_in = atomic_load_explicit(&g_reg_gen, memory_order_relaxed);
+-    const int se_any_in = g_se_any;
++    const int se_any_in = atomic_load_explicit(&g_se_any, memory_order_relaxed);
+     for (int i = 0; i < sh->rf.nb && !fc; i++) {
+         const nvn_rbind *b = &sh->rf.b[i]; if (!se_samp(b)) continue;
+         int sid = bind_sid(b, nvn_stage); if (sid <= 0 || sid >= g_nsreg || !g_sreg_ok[sid]) continue;
+@@ -25009,7 +25011,7 @@ static void rb_look_scan(const pso_key *current) {
+     NvProg *compute=S.cprog && S.cprog==g_prog_last_ptr ? rb_look_program(g_prog_last_serial) : nil;
+     int same=current && rb_observed_workers_on() && g_enc && !g_enc_mode && !g_pass.layered &&
+         !g_fz.active && !g_defer_replaying && !g_rlane && !S.tf_on && !S.rast_discard &&
+-        !g_se_any && !g_fold_any && !getenv("DM_NVN_HILITE") && !rb_next_draw_may_cut() &&
++        !atomic_load_explicit(&g_se_any, memory_order_acquire) && !g_fold_any && !getenv("DM_NVN_HILITE") && !rb_next_draw_may_cut() &&
+         rb_pacing_setting(&g_rb_pass_lookahead,"S2A_RB_URGENT_PASS_LOOKAHEAD");
+     // state_op for these fixed records only touches S and the two dirty bits.
+     static typeof(S) saved;
+@@ -25055,7 +25057,7 @@ static void rb_look_scan(const pso_key *current) {
+             state_op(h.op,a,h.size);
+             break;
+         case OP_DISPATCH:
+-            if (compute && !compute->unres && !g_se_any && !g_fold_any &&
++            if (compute && !compute->unres && !atomic_load_explicit(&g_se_any, memory_order_acquire) && !g_fold_any &&
+                 rb_observed_workers_on()) rb_compute_ahead(compute->sh[5]);   // RewindBox (patch 0315): fz_next_until keeps the deadline
+             break;
+         case OP_DRAW: case OP_DRAW_IDX: {
+@@ -25096,7 +25098,7 @@ static void pso_predict_rest_(const pso_key *current) {
+     // targets, a later list or a potentially changed binding have no such proof.
+     int same_pass = current && observed && g_enc && !g_enc_mode && !g_pass.layered &&
+         !g_fz.active && !g_defer_replaying && !g_rlane && !S.tf_on && !S.rast_discard &&
+-        !g_se_any && !g_fold_any && !getenv("DM_NVN_HILITE") && !rb_next_draw_may_cut() &&
++        !atomic_load_explicit(&g_se_any, memory_order_acquire) && !g_fold_any && !getenv("DM_NVN_HILITE") && !rb_next_draw_may_cut() &&
+         rb_pacing_setting(&g_rb_pass_lookahead,"S2A_RB_URGENT_PASS_LOOKAHEAD");
+     // state_op also writes the pass state R (OP_SCISSOR: R.sc / R.has_sc), not only S: restored with S below, as fz_probe_cov2 does. Before firstuse-pso the lookahead almost never ran
+     //   (93dc5957e) and nothing noticed; running at every first miss it left a later draw's scissor on the draw at hand (t_nvn_size_abi :106, t_nvn_ubd_index ④, train 11-02 21:48)
+@@ -25132,7 +25134,7 @@ static void pso_predict_rest_(const pso_key *current) {
+             df = dfull; sf = sfull; continue;
+         }
+         if (async && hq.op == OP_DISPATCH && S.cprog && (observed || rb_spec_may(0))) {
+-            if (!g_se_any && !g_fold_any && last_compute==S.cprog &&
++            if (!atomic_load_explicit(&g_se_any, memory_order_acquire) && !g_fold_any && last_compute==S.cprog &&
+                 last_compute_serial==S.cprog->serial) continue;
+             last_compute=S.cprog; last_compute_serial=S.cprog->serial;
+             NvProg *pr = prog_peek_jobs(S.cprog,observed);
+@@ -32445,8 +32447,10 @@ static void copy_t2t(const p_copy_t2t *c) {
+     // (rs_flush) BEFORE reading s.width/d.width and mapping copy rectangles, so rp_flush inside
+     // copy_t2t_ cannot rescale src/dst after cc.sr/cc.dr were already computed (fixes Zelda 0.75x
+     // 1080x608->1440x810 D32F dropped copy and partial sub-rect corruption).
+-    rp_flush();
+-    if (rs_on()) rs_flush();
++    if (rs_on() || g_wd_widened) {
++        rp_flush();
++        if (rs_on()) rs_flush();
++    }
+     if (rs_on() && c->dst && (c->flags & DM_COPY_RESOLVE) && rs_state(tex_mtl(c->dst)) == RS_SCALED) rs_rescale(tex_mtl(c->dst), 0, "多重采样解析的目标");   // S2Arm internal resolution: a resolve needs equal sizes (multisample storages are never scaled)
+     if ((c->flags & DM_COPY_RESOLVE) && c->src && c->dst) wd_widen_resolve_dst(c->src, c->dst);   // S2Arm widen: a widened multisample target resolves into a destination widened the same
+     // S2Arm widen: the same copied the same way between two textures of one game size (11-02 Mario & Sonic Tokyo 2020: each frame copies its widened 1920x1080 canvas, drawn in the
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 612f588..bed9e3d 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -185,6 +185,7 @@ int nvn_be_shutdown_session(void) {
+     for (int i = 0; i < g_nsreg; i++) if (g_sview[i]) CFRelease(g_sview[i]);
+     free(g_sreg); free(g_sreg_ok); free(g_sview); free(g_srid);
+     g_sreg = NULL; g_sreg_ok = NULL; g_sview = NULL; g_srid = NULL; g_nsreg = 0;
++    atomic_store_explicit(&g_se_any, 0, memory_order_release);
+     for (size_t i = 0; i < sizeof g_tser / sizeof *g_tser; i++) atomic_store(&g_tser[i], 0);
+     nvn_hm_clear(&g_vc, vc_set_free);
+     vc_park_drop(NULL);   // RewindBox (patch 0669): the parked view sets go with the session
+@@ -399,17 +400,19 @@ int nvn_be_shutdown_session(void) {
+     g_rb_pkg_epoch_dirty = UINT64_MAX;
+     rb_vbuf_mark_all(); g_rb_vbuf_gen = 0; g_rb_vbuf_push_was_nz = 0;
+     rb_vbuf_cache_reset(&g_rb_vbuf_ring, 0);
+-    g_rb_ft_valid = g_rb_ct_valid = g_rb_ot_valid = 0;   // RewindBox (patch 0073 + ar879 E27): new tables below (rb_tab_skip)
++    g_rb_ft_valid = g_rb_ct_valid = g_rb_ot_valid = 0;   // RewindBox (patch 0073 + ar879 E27 + ar881 Exp 6): new tables below (rb_tab_skip)
++    memset(g_rb_ft_addr, 0, sizeof g_rb_ft_addr); memset(g_rb_ct_addr, 0, sizeof g_rb_ct_addr); memset(g_rb_ot_addr, 0, sizeof g_rb_ot_addr);
+     memset(g_rb_se_cache, 0, sizeof g_rb_se_cache);   // RewindBox (ar879 E28): clear sampler-emulation memo across sessions
+     g_args_reg_seen = g_args_dirty_seen = 0; g_c0_dim_buf = nil;
+     for (int i = 0; i < 3; i++) { g_m3_sent_enc[i] = nil; g_m3_sent_tab[i] = nil; }
+     for (int i = 0; i < 5; i++) rb_m3_bound_clear(i);   // RewindBox (patch 0478)
+     if (g_dev) {
+-        g_vt = g_ft = g_ct = g_up_ct = g_present_args = nil;
++        g_vt = g_ft = g_ct = g_up_ct = g_ot = g_present_args = nil;
+         NSError *error = nil;
+         g_vt = rec_table(tab_new(31, 1, 0, &error)); g_ft = rec_table(tab_new(31, 1, 0, &error)); g_ct = rec_table(tab_new(31, 1, 0, &error));
++        g_ot = rec_table(tab_new(31, 1, 0, &error));
+         g_up_ct = tab_new(31, 1, 0, &error); g_present_args = tab_new(1, 1, 1, &error);
+-        if (!g_vt || !g_ft || !g_ct || !g_up_ct || !g_present_args) return -ENOMEM;
++        if (!g_vt || !g_ft || !g_ct || !g_ot || !g_up_ct || !g_present_args) return -ENOMEM;
+     }
+     // Staging and submission arenas contain copies, but must not retain old
+     // no-copy texture owners through the upload batch or encoded commands.
+-- 
+2.56.1
+
