@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 12:22:43 +0000
+Subject: [PATCH 835/836] s2arm(nvn): port seedds/nxnative ARM64 release
+ counter publish, stale GPU timestamp begin clamp & PR #2311 3D-in-2DArray
+ tex_fit fallback
+
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 6c36751..6ed90e2 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -4006,7 +4006,8 @@ static uint64_t gpu_ticks(void) { uint64_t g = guest_ns(); if (!g) { struct time
+ // In segment mode a report takes the GPU time of the segment it was encoded in (sub_cut): TIMESTAMP_TOP (0x10) that segment's GPU start, other types its GPU end. The writes stay in the last segment's handler, before the fence,
+ // so a game that waits for the fence reads one submission's reports together; a segment whose feedback has not arrived by then takes the last segment's times
+ #define SEG_CLK_N 1024
+-struct seg_clk { _Atomic int refs; _Atomic uint64_t t[SEG_CLK_N][2]; uint32_t nb; uint16_t b[SEG_CLK_N + 1]; };   // per submission (g_sclk, allocated at its first cut or report): guest ns of each cut segment's GPU start / end (0 = no feedback yet); b: with ts_on, the timestamp heap slots of the segment boundaries, segment k from b[k] to b[k + 1]
++#include "rb_counter_publish.h"
++struct seg_clk { _Atomic int refs; _Atomic uint64_t t[SEG_CLK_N][2]; uint64_t begin; uint32_t nb; uint16_t b[SEG_CLK_N + 1]; };   // per submission (g_sclk, allocated at its first cut or report): guest ns of each cut segment's GPU start / end (0 = no feedback yet); begin: guest_ns when encoding began (stale heap entry guard); b: with ts_on, the timestamp heap slots of the segment boundaries, segment k from b[k] to b[k + 1]
+ static int seg_ts(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_GPU_TS"); v = e && *e ? !strcmp(e, "segment") : DM_GAME_GPU_TS_SEGMENT; MLOG("counter timestamps: %s (profile key gpu_timestamps; DM_NVN_GPU_TS=segment / submission)", v ? "GPU start / end time of their segment" : "one time for the whole submission"); } return v; }
+ static void seg_clk_put(seg_clk *c) { if (c && atomic_fetch_sub(&c->refs, 1) == 1) free(c); }
+ static uint64_t gpu_s_guest_ns(double s) {   // a feedback GPU time (seconds on the mach absolute time base) on the guest clock; 0 when unknown
+@@ -4068,6 +4069,7 @@ static uint64_t rep_ticks(const post_op *o, seg_clk *sc, uint32_t last, uint64_t
+             pair_at = pair_now; pair_gpu = gpu; pair_g = g;
+         }
+         if (e && d.length >= sizeof *e && *e) { double at = (double)*e * scale, ago = (double)gpu - at; if (ago >= 0 && ago < 2e9 && ago < (double)g) ns = g - (uint64_t)ago; }   // an entry counts at queryTimestampFrequency, a sample in ns (upstream, measured on Apple GPUs)
++        if (!rb_rep_ts_valid_against_begin(ns, sc->begin)) ns = 0;   // RewindBox (ar880 Exp 10, seedds/nxnative, MIT): reject stale heap entry before submission begin
+         if (ns) return tsb_map(f, ns) * 12 / 625;   // RewindBox (patch 0068): tsb_map
+     }
+     if (sc && o->seg < last && o->seg < SEG_CLK_N) ns = atomic_load(&sc->t[o->seg][!top]);
+@@ -5910,9 +5912,11 @@ uint64_t nvn_be_sub_commit(void) {
+             else if (ops[i].kind == 3) {   // Samples passed: the sum of all slots since the reset (the folded part + the slots not yet completed at the report)
+                 vis_list *l = ops[i].vis; uint64_t sum = l->base;
+                 for (int k = 0; k < l->n; k++) { sum += ((const uint64_t *)((__bridge id<MTLBuffer>)l->s[k].buf).contents)[l->s[k].slot]; CFRelease(l->s[k].buf); }
+-                free(l); uint64_t rec[2] = {sum, gpu_ticks()}; memcpy((void *)ops[i].addr, rec, sizeof rec);
++                free(l); rb_post_counter_publish(ops[i].addr, sum, gpu_ticks());   // RewindBox (ar880 Exp 10, seedds/nxnative, MIT): release-ordered publish
+             }
+-            else { uint64_t t = rb_itv_hold(gpu_f, ops[i].type, rep_ticks(&ops[i], sc, seg_last, c0, c1, gpu_f)), rec[2] = {(ops[i].type == 0 || ops[i].type == 0x10) && !DM_GAME_RENDER_COND ? t : 0, t}; memcpy((void *)ops[i].addr, rec, sizeof rec);   // render_cond: a timestamp report's counter field is 0, as on the GPU (see rc_value)  RewindBox (patch 0068): gpu_f; RewindBox (patch 0083): rb_drs_hold; RewindBox (patch 0328): through rb_itv_hold, which notes the report
++            else { uint64_t t = rb_itv_hold(gpu_f, ops[i].type, rep_ticks(&ops[i], sc, seg_last, c0, c1, gpu_f));
++                uint64_t cv = (ops[i].type == 0 || ops[i].type == 0x10) && !DM_GAME_RENDER_COND ? t : 0;
++                rb_post_counter_publish(ops[i].addr, cv, t);   // render_cond: a timestamp report's counter field is 0, as on the GPU (see rc_value)  RewindBox (patch 0068/0083/0328/ar880 Exp 10)
+                 if (ops[i].type == 0 || ops[i].type == 0x10) fsig_ts(gpu_f, t, ops[i].type == 0x10); }   // RewindBox (patch 0059)
+         }
+         if (fsa) {   // RewindBox (patch 0059): the words the GPU wrote for this piece's indirect draws, as they are now that it has run
+@@ -16735,9 +16739,16 @@ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, in
+     // a defined read, instead of a type mismatch whose reads are undefined. The same for a 2D array of fewer than 6 layers, which is how the host holds some 2D textures (Mario Kart 8 Deluxe binds
+     // an NVN 2D texture, format 0x44, at slot 10 of two pixel shaders that declare a cube there, as a race loads). Ryujinx does the same without a report: a 2D texture has no cube target
+     // (Texture.GetTargetTexture → IsSameDimensionsTarget false → null), so the slot reads as unbound. A legal binding the game makes, logged once, not reported as red
+-    if (!ns && (want == MTLTextureTypeCube || want == MTLTextureTypeCubeArray) && (have == MTLTextureType2D || (have == MTLTextureType2DArray && t.arrayLength < 6))) {
+-        { static int once; if (!once++) MLOG("shader declares a cube, texture is 2D (texture ID %d): bound as the zero cube, as Ryujinx binds no texture there", tid); }
++    if (!ns && (want == MTLTextureTypeCube || want == MTLTextureTypeCubeArray) && (have == MTLTextureType2D || have == MTLTextureType3D || (have == MTLTextureType2DArray && t.arrayLength < 6))) {
++        { static int once; if (!once++) MLOG("shader declares a cube, texture is %s (texture ID %d): bound as the zero cube, as Ryujinx binds no texture there", have == MTLTextureType3D ? "3D" : "2D", tid); }
+         id<MTLTexture> z = dummy_tex((int)want, dpf); *rid = g_dummy_tex_rid[want & 15][dpf & 3]; return z; }   // of the declared class (a uint cube sampler got a float zero cube, PR #490)
++    // RewindBox (ar880 Exp 10, seedds/nxnative PR #2311, MIT): Metal cannot view a 3D texture as 2D or 2D array
++    // (Ocarina of Time's UI merge shaders bind a 3D texture as 2D array while the active branch skips sampling it).
++    if (!ns && (want == MTLTextureType2D || want == MTLTextureType2DArray) && have == MTLTextureType3D) {
++        const char *type = want == MTLTextureType2D ? "2D" : "2D array";
++        static int once; if (!once++) MLOG("%s binding fallback: texture ID %d is 3D %lux%lux%lu (Metal format %lu); zero %s bound",
++                                           type, tid, (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.depth, (unsigned long)t.pixelFormat, type);
++        id<MTLTexture> z = dummy_tex((int)want, dpf); *rid = g_dummy_tex_rid[want & 15][dpf & 3]; return z; }
+     // RewindBox (patch 0630, upstream 16b0cd3c1, #674): a 2D / 2D array texture read as 3D has no view; tex3d_prepare copied it into a 3D texture before this draw
+     //   (nvn_tex3d_bridge.h). Not copied (another stage's slot, a format a 3D texture cannot take): nil, the caller's zero texture and report as before
+     if (!ns && want == MTLTextureType3D && r && rb_tex3d_on()) {
+@@ -32738,10 +32749,11 @@ static int ts_stamp(void) {   // no render encoder open. Written at the start of
+     else ts_write(g_blit, 'C', MTLRenderStageVertex, g_ts_heap, (NSUInteger)slot);
+     return slot;
+ }
+-static void ts_sub_begin(void) { if (ts_on()) g_ts_s0 = ts_stamp(); }
++static uint64_t g_ts_begin;   // RewindBox (ar880 Exp 10, seedds/nxnative, MIT): guest ns when this submission began encoding
++static void ts_sub_begin(void) { if (ts_on()) { g_ts_s0 = ts_stamp(); g_ts_begin = guest_ns(); } }
+ static void ts_clk(void) {   // the submission's first report or boundary
+     if (!ts_on() || g_sclk) return;
+-    g_sclk = calloc(1, sizeof *g_sclk); if (!g_sclk) MDIE("segment clock allocation failed"); atomic_store(&g_sclk->refs, 1); g_sclk->b[0] = (uint16_t)g_ts_s0; g_sclk->nb = 1;
++    g_sclk = calloc(1, sizeof *g_sclk); if (!g_sclk) MDIE("segment clock allocation failed"); atomic_store(&g_sclk->refs, 1); g_sclk->b[0] = (uint16_t)g_ts_s0; g_sclk->nb = 1; g_sclk->begin = g_ts_begin;
+ }
+ static void ts_boundary(void) {   // the end of a segment and the start of the next
+     if (!ts_on()) return;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 4f9cd6e..50ba98b 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -223,7 +223,7 @@ int nvn_be_shutdown_session(void) {
+     atomic_store(&g_rb_rs_min_filter_opt, 0); atomic_store(&g_rb_rs_thrash_opt, 0); atomic_store(&g_rb_rs_preflight_fast_opt, 0);
+     atomic_store(&g_rb_rs_square_depth_opt, 0);
+     atomic_store(&g_rb_rs_d32s8_stencil_opt, 0); atomic_store(&g_rb_rs_dlss_scale_opt, 0); atomic_store(&g_rb_rs_cover_load_opt, 0);
+-    atomic_store(&g_rb_d32_copy_opt, 0); atomic_store(&g_rb_bar_keep_opt, 0); atomic_store(&g_rb_args_rscale_opt, 0); atomic_store(&g_rb_args_pool_keep_opt, 0); atomic_store(&g_rb_args_direct_patch_opt, 0); atomic_store(&g_rb_mesh_args_keep_opt, 0); atomic_store(&g_rb_dbar_cs_opt, 0); rb_dbar_reset(&g_rb_dbar_cs); atomic_store(&g_rb_fb_depth_rule_opt, 0); atomic_store(&g_rb_lc_compute_opt, 0); atomic_store(&g_rb_res_named_n, 0);
++    atomic_store(&g_rb_d32_copy_opt, 0); atomic_store(&g_rb_bar_keep_opt, 0); atomic_store(&g_rb_args_rscale_opt, 0); atomic_store(&g_rb_args_pool_keep_opt, 0); atomic_store(&g_rb_args_direct_patch_opt, 0); atomic_store(&g_rb_mesh_args_keep_opt, 0); atomic_store(&g_rb_dbar_cs_opt, 0); rb_dbar_reset(&g_rb_dbar_cs); atomic_store(&g_rb_fb_depth_rule_opt, 0); atomic_store(&g_rb_lc_compute_opt, 0); atomic_store(&g_rb_res_named_n, 0); g_ts_begin = 0;
+     atomic_store(&g_rb_orph_uma_opt, 0); atomic_store(&g_rb_orph_wbytes, 0); atomic_store(&g_rb_vc_cap_opt, 0); atomic_store(&g_rb_vc_park_adapt_opt, 0);
+     rb_gpudiag_emit();
+     if (g_rb_gdiag.ns) rb_gpudiag_shader_batch(g_rb_gdiag.frame);
+diff --git a/graphics/nvn/gfx/nvn/rb_counter_publish.h b/graphics/nvn/gfx/nvn/rb_counter_publish.h
+new file mode 100644
+index 0000000..f16f0aa
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_counter_publish.h
+@@ -0,0 +1,28 @@
++// RewindBox (ar880 Exp 10, adapted from seedds/nxnative post_counter_publish & rep_ticks, MIT License):
++// 1. ARM64 release-ordered publication of 16-byte NVNcounterData {counter, timestamp} so lockless
++//    pollers spinning on timestamp != 0 never observe the timestamp before counter lands.
++// 2. Stale GPU timestamp heap entry guard (ns + 500 us < submission begin -> reject stale entry
++//    so dynamic resolution does not lock to its floor on an uninitialized TIMESTAMP_TOP slot).
++#pragma once
++#include <stdatomic.h>
++#include <stdint.h>
++#include <string.h>
++
++static inline void rb_post_counter_publish(uint64_t addr, uint64_t counter, uint64_t ts) {
++    if (!(addr & 7ull)) {
++        _Atomic uint64_t *dst = (_Atomic uint64_t *)(uintptr_t)addr;
++        atomic_store_explicit(&dst[0], counter, memory_order_relaxed);
++        atomic_store_explicit(&dst[1], ts, memory_order_release);
++    } else {
++        memcpy((void *)(uintptr_t)addr, &counter, sizeof counter);
++        atomic_thread_fence(memory_order_release);
++        memcpy((void *)(uintptr_t)(addr + 8ull), &ts, sizeof ts);
++    }
++}
++
++// 1 = resolved GPU timestamp ns is plausible for a submission that began encoding at sub_begin_ns.
++// 0 = stale heap entry (> 0.5 ms before submission start); caller falls back to segment feedback time.
++static inline int rb_rep_ts_valid_against_begin(uint64_t ns, uint64_t sub_begin_ns) {
++    if (ns && sub_begin_ns && ns + 500000ull < sub_begin_ns) return 0;
++    return 1;
++}
+-- 
+2.56.1
+

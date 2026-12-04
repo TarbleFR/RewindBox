@@ -894,24 +894,16 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   int automaticProbeProfile = setenv("S2A_RB_AUTO_PROBE", "0", 0);
   int saveRestoreProfile = setenv("S2A_RB_SAVE_PROFILE", "1", 0);
   int saveTitleSlots = setenv("S2A_RB_SAVE_TITLE_SLOTS", "1", 0);
-  // IPA 877: restore MetalFX spatial & temporal defaults with Metal 4 direct prefix,
-  // cold-cache pipeline prewarm/observed lanes, and quality-preserving per-title pacing defaults
-  // (env.txt and explicit user settings always win via overwrite=0; never alters native cadence or resolution).
+  // IPA 877 / ar880: keep MetalFX spatial & temporal defaults with Metal 4 direct prefix and
+  // cold-cache pipeline disk/aux prewarm (env.txt and explicit user settings always win via overwrite=0;
+  // never alters native cadence or resolution). Regressive per-title overrides from IPA 877/879
+  // (S2A_RB_COLD_OBSERVED_LANES, S2A_RB_DRS_HOLD_MS=15.5, S2A_RB_ACQUIRE_DEBOUNCE,
+  // S2A_RB_YIELD_EVENT_ADAPT, S2A_RB_ENC_RT_ADAPT) were removed so the audited engine defaults apply.
   int metalFxProfile = setenv("S2A_RB_TENSOR_METALFX", allTitles, 0) ||
                        setenv("S2A_RB_DLSS_METALFX", allTitles, 0) ||
                        setenv("S2A_RB_GPU_FX_PREFIX", allTitles, 0);
   int coldCacheProfile = setenv("S2A_RB_NVN2_DISK_CACHE", allTitles, 0) ||
-                         setenv("S2A_RB_PREWARM_AUX", allTitles, 0) ||
-                         setenv("S2A_RB_COLD_OBSERVED_LANES", allTitles, 0);
-  int titleTuningProfile = 0;
-  if (marioKartWorld) {
-    titleTuningProfile = setenv("S2A_RB_DRS_HOLD_MS", "15.5", 0) ||
-                         setenv("S2A_RB_ACQUIRE_DEBOUNCE", "1", 0);
-  } else if (zeldaOotRemake) {
-    titleTuningProfile = setenv("S2A_RB_YIELD_EVENT_ADAPT", "1", 0);
-  } else if (fireEmblem) {
-    titleTuningProfile = setenv("S2A_RB_ENC_RT_ADAPT", "1", 0);
-  }
+                         setenv("S2A_RB_PREWARM_AUX", allTitles, 0);
   // Frame generation for every game (engine rb_fg.h, MetalFX frame interpolation, iOS 26), off unless the player enabled it; its display
   // rate is exported by S2ArmSettingsPrepareLaunch. S2A_RB_FI_ALL (the legacy adaptive key) is read by the engine only under S2A_RB_FG=0.
   // Universal shadow scaling, fluid non-blocking pipeline compilation (patch 0419), and performance/thermal profile.
@@ -935,7 +927,7 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
                        pipelinePriorityProfile || shaderCompletionProfile || pipelineLookaheadProfile ||
                        uniformBoundsProfile || waitProbeProfile || frameKeyProfile ||
                        displayTicksProfile || noLockProfile || residencyCensusProfile || shaderVariantProfile || automaticProbeProfile ||
-                       saveRestoreProfile || saveTitleSlots || metalFxProfile || coldCacheProfile || titleTuningProfile ||
+                       saveRestoreProfile || saveTitleSlots || metalFxProfile || coldCacheProfile ||
                        frameInterpolationProfile || frameInterpolationAllProfile ||
                        shadowScaleProfile || fluidPsoProfile || perfProfileStatus;
   s2arm_journal("gameProfile", profileFailed ? "failed" : "selected",

@@ -1,0 +1,248 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 12:17:11 +0000
+Subject: [PATCH 834/836] s2arm(nvn): port seedds/nxnative PR #2715
+ per-command-buffer residency naming (useResidencySet:) on Metal 4
+
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 62057db..6c36751 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -557,6 +557,10 @@ static pthread_mutex_t g_res_mu = PTHREAD_MUTEX_INITIALIZER;   // Dedicated lock
+ static id<MTLResidencySet> g_rb_up_res;
+ static NSCountedSet *g_rb_up_res_objects;
+ static pthread_mutex_t g_rb_up_res_mu = PTHREAD_MUTEX_INITIALIZER;
++#include "rb_residency_policy.h"
++static int g_rb_res_per_cb_active;   // process-lifetime queue-creation invariant (PR #2715); never reset in nvn_session.inc
++static _Atomic uint64_t g_rb_res_named_n;
++static void rb_cb_end_m4(id cb, id<MTLResidencySet> also);   // forward for nvn_rec.h RO_CB_END
+ #include "../../../../runtime/include/s2a_qos.h"   // 全进程线程调度档一张表（11-06 Switch2 线 71）
+ #include "../../../../runtime/include/s2a_docs.h"  // 文档根唯一取法（S2A_DOCS，否则 $HOME/Documents）
+ // RewindBox (patch 0068): the calling thread's blocked time by reason (cumulative ns), for the long-frame line (hle_nvn.c reads its presenting thread's sums at each present):
+@@ -567,6 +571,45 @@ void nvn_be_blocked_ns(uint64_t out[4]) { memcpy(out, t_rb_blk, sizeof t_rb_blk)
+ #include "nvn_rec.h"   // deferred encoding (DM_NVN_ENC_THREAD)
+ #include "nvn_warm.h"   // the prewarm's progress for the host's loading page (s2a_warm_progress)
+ #include "nvn_be.h"
++// RewindBox (ar880 Exp 9, adapted from seedds/nxnative PR #2715, MIT License):
++// Name residency sets per command buffer on Metal 4 (useResidencySet:) instead of attaching
++// g_res to queues, avoiding Apple Metal 4 IOGPUMemory::prepare_memory_slow driver regressions.
++// Locks g_res_mu and g_rb_up_res_mu sequentially (never nested in reverse order).
++static void rb_res_name_m4(id cb, id<MTLResidencySet> also) {
++    if (!g_rb_res_per_cb_active || !cb) return;
++    if (@available(macOS 26.0, iOS 26.0, *)) {
++        id<MTL4CommandBuffer> m4 = (id<MTL4CommandBuffer>)cb;
++        pthread_mutex_lock(&g_res_mu);
++        if (g_res) [m4 useResidencySet:g_res];
++        if (also) [m4 useResidencySet:also];
++        pthread_mutex_unlock(&g_res_mu);
++        if (g_rb_up_res) {
++            pthread_mutex_lock(&g_rb_up_res_mu);
++            if (g_rb_up_res) [m4 useResidencySet:g_rb_up_res];
++            pthread_mutex_unlock(&g_rb_up_res_mu);
++        }
++        atomic_fetch_add_explicit(&g_rb_res_named_n, 1, memory_order_relaxed);
++    }
++}
++static void rb_cb_end_m4(id cb, id<MTLResidencySet> also) {
++    if (!cb) return;
++    if (![cb isKindOfClass:[DmRecCB class]]) rb_res_name_m4(cb, also);
++    if (@available(macOS 26.0, iOS 26.0, *)) {
++        [(id<MTL4CommandBuffer>)cb endCommandBuffer];
++    }
++}
++static void rb_res_name_cl(id<MTLCommandBuffer> cb) {
++    if (!g_rb_res_per_cb_active || !cb) return;
++    pthread_mutex_lock(&g_res_mu);
++    if (g_res) [cb useResidencySet:g_res];
++    pthread_mutex_unlock(&g_res_mu);
++    if (g_rb_up_res) {
++        pthread_mutex_lock(&g_rb_up_res_mu);
++        if (g_rb_up_res) [cb useResidencySet:g_rb_up_res];
++        pthread_mutex_unlock(&g_rb_up_res_mu);
++    }
++    atomic_fetch_add_explicit(&g_rb_res_named_n, 1, memory_order_relaxed);
++}
+ // Commit feedback on both backends: fb_new makes the MTL4CommitOptions on Metal 4 and a list on Metal 3, fb_add adds a handler to either. On Metal 3 m3_commit makes each handler a
+ // completed handler and passes it the command buffer, which answers error / GPUStartTime / GPUEndTime as the commit feedback does (the only things the handlers read)
+ typedef id<MTL4CommitFeedback> rb_metal_feedback;
+@@ -606,8 +649,8 @@ static void m3_commit(id<MTLCommandBuffer> cb, NSArray *fb, id<MTLSharedEvent> e
+ //   S2A_RB_RES_ONCE=0 commits as before. Not on Metal 3, whose commits are not all preceded by res_commit
+ static int rb_res_once_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_RES_ONCE"); v = !(e && !strcmp(e, "0")); } return v && !g_m3; }
+ static void res_commit(void);
+-static int cb_run(id<MTLCommandBuffer> cb) { if (!gpu_go()) return 0; if (rb_res_once_on()) res_commit(); [cb commit]; [cb waitUntilCompleted]; return 1; }   // RewindBox (patch 0072): res_commit
+-static int cb_put(id<MTLCommandBuffer> cb) { if (!gpu_go()) return 0; if (rb_res_once_on()) res_commit(); [cb commit]; return 1; }   // RewindBox (patch 0072): res_commit
++static int cb_run(id<MTLCommandBuffer> cb) { if (!gpu_go()) return 0; if (rb_res_once_on()) res_commit(); rb_res_name_cl(cb); [cb commit]; [cb waitUntilCompleted]; return 1; }   // RewindBox (patch 0072/PR #2715)
++static int cb_put(id<MTLCommandBuffer> cb) { if (!gpu_go()) return 0; if (rb_res_once_on()) res_commit(); rb_res_name_cl(cb); [cb commit]; return 1; }   // RewindBox (patch 0072/PR #2715)
+ // Metal 3 encoders (#278 D3-2): the main command buffer's draw passes, compute and copy encoders are the old ones (MTLRenderCommandEncoder / MTLComputeCommandEncoder /
+ // MTLBlitCommandEncoder, whose state setters have the Metal 4 selectors), ordered by g_fence3 (m3_wait, m4_end). Argument binding is D3-3 (#279):
+ // enc_r_table / enc_c_table note each stage's DmTable3 and every draw and dispatch hands its slots to the encoder first (m3_bind_draw / m3_bind_dispatch)
+@@ -1229,7 +1272,9 @@ void mtl_init(void) {
+ #define S2A_NO_RESIDENCY_SET() MDIE("failed to create the MTLResidencySet")   // RewindBox (patch 0469): a replay-metrics test on a GPU without residency sets tracks resources per encoder instead
+ #endif
+     if (!g_res) S2A_NO_RESIDENCY_SET();
+-    if (g_res) [g_q addResidencySet:g_res];   // RewindBox (patch 0469): always set in the engine (no residency set stops above)
++    g_rb_res_per_cb_active = g_res ? rb_res_use_per_cb(g_m3, getenv("S2A_RB_RES_PER_CB")) : 0;
++    if (g_rb_res_per_cb_active) MLOG("[rb-res-per-cb] naming residency sets per command buffer (PR #2715; S2A_RB_RES_PER_CB=0 restores queue attachment)");
++    if (g_res && rb_res_should_attach_queue(g_rb_res_per_cb_active)) [g_q addResidencySet:g_res];   // RewindBox (patch 0469/PR #2715)
+     { void crash_set_wait_dump(void (*fn)(void)); void mtl_wait_state_dump(void); crash_set_wait_dump(mtl_wait_state_dump); }
+     if (g_m3) {
+         // The same residency set on an old queue (macOS 15 / iOS 18 on). Not made here: the Metal 4 queue, the three allocator rotations (main, upload, present), the argument tables
+@@ -1249,13 +1294,13 @@ void mtl_init(void) {
+         MTL4CommandQueueDescriptor *q4d = [MTL4CommandQueueDescriptor new]; q4d.feedbackQueue = g_feedback_q;
+         g_q4 = [g_dev newMTL4CommandQueueWithDescriptor:q4d error:&re];
+         if (!g_q4) MDIE("failed to create the MTL4CommandQueue");
+-        [g_q4 addResidencySet:g_res];
++        if (rb_res_should_attach_queue(g_rb_res_per_cb_active)) [g_q4 addResidencySet:g_res];
+         { const char *rb_up_env = getenv("S2A_RB_UP_RES_SET");
+           if (rb_up_env && !strcmp(rb_up_env, "1")) {
+               MTLResidencySetDescriptor *urd = [MTLResidencySetDescriptor new]; urd.initialCapacity = RB_UP_RES_INIT_CAP;
+               g_rb_up_res = [g_dev newResidencySetWithDescriptor:urd error:&re];
+-              if (g_rb_up_res) { [g_rb_up_res commit]; [g_q4 addResidencySet:g_rb_up_res]; }
+-          } }   // RewindBox (patch 0717/0729/0785/0788): opt-in (S2A_RB_UP_RES_SET=1 enables), committed before attachment
++              if (g_rb_up_res) { [g_rb_up_res commit]; if (rb_res_should_attach_queue(g_rb_res_per_cb_active)) [g_q4 addResidencySet:g_rb_up_res]; }
++          } }   // RewindBox (patch 0717/0729/0785/0788/PR #2715): opt-in (S2A_RB_UP_RES_SET=1 enables), committed before attachment
+         const char *rb_pq_env = getenv("S2A_RB_PRESENT_QUEUE");
+         // RewindBox (patch 0418): dedicated present queue is opt-in only (S2A_RB_PRESENT_QUEUE=1).
+         // Keeping presentation and MetalFX frame interpolation on g_q4 avoids cross-queue GPU
+@@ -1267,7 +1312,7 @@ void mtl_init(void) {
+                 if (!g_rb_present_pin[i]) { g_rb_present_q=nil; break; }
+                 [g_rb_present_q addResidencySet:g_rb_present_pin[i]];
+             }
+-            if (g_rb_present_q) { [g_rb_present_q addResidencySet:g_res];
++            if (g_rb_present_q) { if (rb_res_should_attach_queue(g_rb_res_per_cb_active)) [g_rb_present_q addResidencySet:g_res];
+                 MLOG("[rb-present-queue] dedicated queue with producer fences and GPU-complete source ownership"); }
+             else { for (unsigned i=0;i<RB_PRESENT_CAP;i++) g_rb_present_pin[i]=nil;
+                 MLOG("[rb-present-queue] queue unavailable; shared-queue ordering retained: %s",re.localizedDescription.UTF8String); }
+@@ -5925,7 +5970,7 @@ uint64_t nvn_be_sub_commit(void) {
+     rb_pt_feedback(o, g_seg, "submission");
+     if (g_m3) { rec_commit_m3(g_cb, o, g_ev, fence, 1); rec_drain(); }   // the handlers and the signal go with the commit record; the encode thread makes them on the real buffer
+     else {
+-        [g_cb endCommandBuffer];
++        rb_cb_end_m4(g_cb, nil);
+         rec_commit(g_cb, o);
+         rec_signal(g_ev, fence);
+         if (!g_rb_started || rb_piece_end_waits(&g_rb_piece)) rec_drain(); else rec_handover();   // RewindBox (patch 0337): another piece of this submit call may follow; the call's end waits (no encode thread: nothing to hand over or count)
+@@ -7790,7 +7835,7 @@ static void up_flush_cause(unsigned reason) {
+     rb_up_res_commit();
+     res_commit();
+     if (g_m3) rec_commit_m3(cb, o, nil, 0, 0);
+-    else { [cb endCommandBuffer]; rec_commit_upload(cb, o); }
++    else { rb_cb_end_m4(cb, nil); rec_commit_upload(cb, o); }
+     g_up_cb = nil; g_up_block = nil; g_up_block_off = g_up_block_size = 0;   // the block and the kept staging are retired by the upload's completion above
+     g_cpu_upload_block = nil;
+     g_cpu_upload_next = 0;
+@@ -28740,7 +28785,7 @@ static void mdi_wait(void) {
+     }
+     if (g_m3) { rec_commit_m3(g_cb, mo, g_mdi_ev, ++g_mdi_v, 1); rec_drain(); }   // the CPU waits on the event: the signal must be on the queue first  RewindBox (patch 0068): mo
+     else {
+-        [g_cb endCommandBuffer];
++        rb_cb_end_m4(g_cb, nil);
+         rec_commit(g_cb, mo);   // RewindBox (patch 0068): mo
+         rec_signal(g_mdi_ev, ++g_mdi_v); rec_drain();
+     }
+@@ -32764,7 +32809,7 @@ static void sub_cut(void) {
+     rb_pt_feedback(o, k, cut_reason);
+     if (g_m3) { rec_commit_m3(g_cb, o, nil, 0, 1); g_cb = rb_new_main_cb(); }
+     else {
+-        [g_cb endCommandBuffer];
++        rb_cb_end_m4(g_cb, nil);
+         rec_commit(g_cb, o);
+         g_cb = rb_new_main_cb();
+         [g_cb beginCommandBufferWithAllocator:g_alloc4[g_alloc_cur]];   // one allocator encodes several command buffers in sequence; it is reset only once its fence (the last segment) has passed, when a later submission starts
+@@ -34980,7 +35025,7 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
+     if (!layer) { NSUInteger icw = crop && (crop[2] || crop[3]) ? (NSUInteger)crop[2] : src.width, ich = crop && (crop[2] || crop[3]) ? (NSUInteger)crop[3] : src.height;
+         float ky = s2a_widen_ky(); fit_geom(16.0 / 9.0 * s2a_widen_k() / (ky > 0 ? ky : 1) * ich, ich, icw, ich); }
+     if (!layer) { if (g_grab_cb) grab_present(src, crop, crop && crop[2] > 0 && crop[3] > 0 ? CGSizeMake(round((double)crop[2] * src.height / crop[3]), src.height) : CGSizeMake(src.width, src.height), ticket); return 0; }
+-    if (!g_m3 && g_present_layer_resident != layer) { [rb_present_queue() addResidencySet:layer.residencySet]; g_present_layer_resident = layer; }   // the layer's residency set is macOS / iOS 26 on; Metal 3 presents through the command buffer
++    if (!g_m3 && rb_res_should_attach_queue(g_rb_res_per_cb_active) && g_present_layer_resident != layer) { [rb_present_queue() addResidencySet:layer.residencySet]; g_present_layer_resident = layer; }   // the layer's residency set is macOS / iOS 26 on; Metal 3 presents through the command buffer
+ #if TARGET_OS_OSX
+     if (!layer.displaySyncEnabled) layer.displaySyncEnabled = YES;   // Windowed mode follows the display's vsync to prevent tearing
+ #endif
+@@ -35018,7 +35063,8 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
+         [g_present_alloc4[alloc_i] reset];
+         cb = g_present_cb[alloc_i];
+         [cb beginCommandBufferWithAllocator:g_present_alloc4[alloc_i]];
+-        if (!present_encode_m4(cb, src, dr.texture, crop, alloc_i)) { [cb endCommandBuffer]; return 0; }
++        id<MTLResidencySet> drs = ((CAMetalLayer *)dr.layer).residencySet;
++        if (!present_encode_m4(cb, src, dr.texture, crop, alloc_i)) { rb_cb_end_m4(cb, drs); return 0; }
+         if (rl_m4) {   // DM_NVN_REGLUM: after the present blit, behind the same queue barrier
+             id<MTLBuffer> b = g_rl_buf[alloc_i];
+             if (!b || b.length < rw * rh * 4) { if (b) res_remove(b); b = g_rl_buf[alloc_i] = [g_dev newBufferWithLength:rw * rh * 4 options:MTLResourceStorageModeShared]; res_add(b); }
+@@ -35030,7 +35076,7 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
+         //   above (IPA 827: no per-frame record of the final image, so no black flash could be tied to a frame). Nothing waits: the feedback handler below reads the rows.
+         //   S2A_RB_DARK_PROBE=0: as before, no encoder
+         if (rb_dark_on()) dark_texels = rb_dark_encode(cb, src, crop, alloc_i, &dark_layout);
+-        [cb endCommandBuffer];
++        rb_cb_end_m4(cb, drs);
+     } else MDIE("【红】 Metal 4 presentation requires macOS / iOS 26");
+     id o = fb_new();
+     // The queue waits for the drawable BEFORE this CB. Feedback measures the CB span,
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index 2e5dd58..9d53182 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -771,7 +771,7 @@ static int fi_commit(NvPresentFI *f, uint64_t ticket, int s, id<CAMetalDrawable>
+     //   this engine keeps one blit pipeline, so a call for BGRA8Unorm here would rebuild it for another format than the drawable's
+     id cb = f->cb[s]; m4_begin_on(cb, f->alloc[s]);
+     int ok = enc(cb);
+-    [cb endCommandBuffer];
++    rb_cb_end_m4(cb, dr ? ((CAMetalLayer *)dr.layer).residencySet : nil);
+     // RewindBox (0532): FI bypasses present_now's ordinary Metal 4 guard.
+     // Refuse before publishing ownership or adding a drawable wait, including
+     // a halt that arrived during encoding. fi_job completes both skipped reads.
+diff --git a/graphics/nvn/gfx/nvn/nvn_rec.h b/graphics/nvn/gfx/nvn/nvn_rec.h
+index f017a3c..051e6ba 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rec.h
++++ b/graphics/nvn/gfx/nvn/nvn_rec.h
+@@ -408,7 +408,7 @@ static void rec_exec(const rec_t *r) {
+     switch (r->op) {
+     case RO_CB_NEW: g_rx_cb = g_m3 ? [g_q3 commandBufferWithUnretainedReferences] : [g_dev newCommandBuffer]; break;   // Metal 3: as m3_cb
+     case RO_CB_BEGIN: if (!g_m3) [(id<MTL4CommandBuffer>)g_rx_cb beginCommandBufferWithAllocator:rec_id(a[0])]; break;   // Metal 3: the old command buffer has no allocator
+-    case RO_CB_END: if (!g_m3) [(id<MTL4CommandBuffer>)g_rx_cb endCommandBuffer]; break;   // Metal 3: m3_commit takes a buffer without endCommandBuffer, as on the submit thread
++    case RO_CB_END: if (!g_m3) rb_cb_end_m4(g_rx_cb, nil); break;   // RewindBox (PR #2715): names residency sets before endCommandBuffer; Metal 3 has no endCommandBuffer
+     case RO_COMMIT: case RO_COMMIT_REAL: {
+         if (r->op == RO_COMMIT) ubc_wait(a[2]);   // the uniform shadows this command buffer reads
+         if (r->op == RO_COMMIT && (g_rb_bt_n || rb_bt_route())) {   // RewindBox (patch 0658): held while an earlier commit of this path is still out, in the order recorded
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 7dc6372..4f9cd6e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -223,7 +223,7 @@ int nvn_be_shutdown_session(void) {
+     atomic_store(&g_rb_rs_min_filter_opt, 0); atomic_store(&g_rb_rs_thrash_opt, 0); atomic_store(&g_rb_rs_preflight_fast_opt, 0);
+     atomic_store(&g_rb_rs_square_depth_opt, 0);
+     atomic_store(&g_rb_rs_d32s8_stencil_opt, 0); atomic_store(&g_rb_rs_dlss_scale_opt, 0); atomic_store(&g_rb_rs_cover_load_opt, 0);
+-    atomic_store(&g_rb_d32_copy_opt, 0); atomic_store(&g_rb_bar_keep_opt, 0); atomic_store(&g_rb_args_rscale_opt, 0); atomic_store(&g_rb_args_pool_keep_opt, 0); atomic_store(&g_rb_args_direct_patch_opt, 0); atomic_store(&g_rb_mesh_args_keep_opt, 0); atomic_store(&g_rb_dbar_cs_opt, 0); rb_dbar_reset(&g_rb_dbar_cs); atomic_store(&g_rb_fb_depth_rule_opt, 0); atomic_store(&g_rb_lc_compute_opt, 0);
++    atomic_store(&g_rb_d32_copy_opt, 0); atomic_store(&g_rb_bar_keep_opt, 0); atomic_store(&g_rb_args_rscale_opt, 0); atomic_store(&g_rb_args_pool_keep_opt, 0); atomic_store(&g_rb_args_direct_patch_opt, 0); atomic_store(&g_rb_mesh_args_keep_opt, 0); atomic_store(&g_rb_dbar_cs_opt, 0); rb_dbar_reset(&g_rb_dbar_cs); atomic_store(&g_rb_fb_depth_rule_opt, 0); atomic_store(&g_rb_lc_compute_opt, 0); atomic_store(&g_rb_res_named_n, 0);
+     atomic_store(&g_rb_orph_uma_opt, 0); atomic_store(&g_rb_orph_wbytes, 0); atomic_store(&g_rb_vc_cap_opt, 0); atomic_store(&g_rb_vc_park_adapt_opt, 0);
+     rb_gpudiag_emit();
+     if (g_rb_gdiag.ns) rb_gpudiag_shader_batch(g_rb_gdiag.frame);
+diff --git a/graphics/nvn/gfx/nvn/rb_residency_policy.h b/graphics/nvn/gfx/nvn/rb_residency_policy.h
+new file mode 100644
+index 0000000..5954d3e
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_residency_policy.h
+@@ -0,0 +1,20 @@
++// RewindBox (ar880 Exp 9, adapted from seedds/nxnative PR #2715, MIT License):
++// Pure-C policy for per-command-buffer residency naming (useResidencySet:) on Metal 4
++// instead of attaching g_res at the command-queue level (addResidencySet:).
++// Avoids Apple Metal 4 driver state regression (IOGPUMemory::prepare_memory_slow stalls
++// under queue-level residency sets). Default ON on Metal 4; S2A_RB_RES_PER_CB=0 restores
++// queue-level addResidencySet: attachment. Metal 3 keeps queue-level residency untouched.
++#pragma once
++#include <string.h>
++
++// 1 = name residency sets on each command buffer (Metal 4 only); 0 = attach to queues.
++static inline int rb_res_use_per_cb(int is_m3, const char *env) {
++    if (is_m3) return 0;
++    if (env && !strcmp(env, "0")) return 0;
++    return 1;
++}
++
++// 1 = attach residency sets at the queue level (addResidencySet:); 0 = name per command buffer.
++static inline int rb_res_should_attach_queue(int per_cb_active) {
++    return per_cb_active ? 0 : 1;
++}
+-- 
+2.56.1
+

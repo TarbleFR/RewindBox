@@ -1,0 +1,425 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 11:48:12 +0000
+Subject: [PATCH 830/836] s2arm(nvn): fix all 4 Zelda 0.75x visual bugs
+ (copy_t2t rp_flush order, exact pass dims in NVN_RB_SUPPORT, square depth &
+ thrash revert, cover-load canvas) + cold-start/correctness reverts
+ (0792/0795/0798/0800/0801/0802/0818/0821)
+
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_dlss.inc b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+index 1ce3a17..6b39403 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dlss.inc
++++ b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+@@ -222,9 +222,8 @@ static NvDlss *dlss_scaler(const p_dlss *d, id<MTLTexture> c, id<MTLTexture> dp,
+     f = [NvDlss new];
+     f->scaler = sc; f->spatial = spatial; f->m4 = m4; f->net = d->network; f->flags = d->flags; f->scalerMethod = d->method;
+     f->cf = c.pixelFormat; f->df = dp.pixelFormat; f->mf = mv.pixelFormat; f->of = o.pixelFormat; f->iw = c.width; f->ih = c.height; f->ow = o.width; f->oh = o.height;
+-    // RewindBox: enable Metal 4 FX prefix barrier elimination across all MetalFX resolutions
+-    // when S2A_RB_GPU_FX_PREFIX != 0 (rb_fx_choose_prefix proves safety per call).
+-    f->prefixEnabled = !g_m3 && rb_fx_prefix_on();
++    // RewindBox: guard Metal 4 FX prefix barrier elimination with rb_a18_option (validated A18 Pro title + S2A_RB_GPU_FX_PREFIX=1).
++    f->prefixEnabled = !g_m3 && rb_a18_option(RB_DEVICE_FX_PREFIX, "S2A_RB_GPU_FX_PREFIX");
+     f->policy = spatial ? RBFxOff : dlss_thermal_trial(c, o);
+     if (f->policy != RBFxOff) {
+         // Build once per descriptor, alongside the normal scaler. Never compile at a heat transition.
+@@ -333,7 +332,7 @@ static int g_rb_fx_prefix_opt = -1;      // reset to -1 in nvn_session.inc
+ static int rb_fx_prefix_on(void) {
+     if (g_rb_fx_prefix_opt < 0) {
+         const char *e = getenv("S2A_RB_GPU_FX_PREFIX");
+-        g_rb_fx_prefix_opt = !(e && !strcmp(e, "0"));
++        g_rb_fx_prefix_opt = (e && !strcmp(e, "1")) ? 1 : 0;
+     }
+     return g_rb_fx_prefix_opt;
+ }
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 6288313..2d2df45 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -396,7 +396,7 @@ int rb_observed_workers_on(void) {
+ }
+ static _Atomic int g_rb_cold_obs_lanes_opt, g_rb_rt_fresh_clear_opt;
+ static int rb_cold_observed_lanes_on(void) {
+-    return nvn_rb_thermal_scope() && rb_pacing_setting(&g_rb_cold_obs_lanes_opt, "S2A_RB_COLD_OBSERVED_LANES");
++    return nvn_rb_thermal_scope() && rb_opt_in_setting(&g_rb_cold_obs_lanes_opt, "S2A_RB_COLD_OBSERVED_LANES");
+ }
+ static int rb_shader_stats_on(void) {
+     // Device capability probes may compile before the host registers its title.
+@@ -13647,6 +13647,7 @@ static void shmap_load_once(void) {
+     uint64_t rb_ab_ubcap[NVN_UBOLEN_N]; uint16_t rb_ab_ubcap_tight;
+     uint64_t rb_ab_ubolen_gpu, rb_ab_ubolen_agen, rb_ab_ubolen_sgen;
+     int32_t rb_ab_size_tgt[4]; const uint8_t *rb_ab_size_cpu; double rb_ab_pass_rs;
++    NSUInteger rb_ab_pass_cw, rb_ab_pass_ch, rb_ab_pass_tw, rb_ab_pass_th;
+     rb_args_masks rb_masks;   // RewindBox (patch 0424): slots read by this shader (masked reuse & per-slot partial rebuild)
+     rb_cont_masks rb_cmasks;  // RewindBox (patch 0425): handle sources read by rb_cont_reads_rt / lc_sampled
+     // The argument buffer encoded last time
+@@ -15395,8 +15396,8 @@ static int rb_first_still_bound(const prog_t *cp);
+ static int shader_loadable(NSString *pc);
+ static _Atomic int g_rb_fluid_shlib_opt;
+ static _Atomic int g_rb_fluid_shlib_adapt_opt;
+-static inline int rb_fluid_shlib_on(void) { return rb_pacing_setting(&g_rb_fluid_shlib_opt, "S2A_RB_FLUID_SHLIB"); }
+-static inline int rb_fluid_shlib_adapt_on(void) { return rb_pacing_setting(&g_rb_fluid_shlib_adapt_opt, "S2A_RB_FLUID_SHLIB_ADAPT"); }
++static inline int rb_fluid_shlib_on(void) { return rb_opt_in_setting(&g_rb_fluid_shlib_opt, "S2A_RB_FLUID_SHLIB"); }
++static inline int rb_fluid_shlib_adapt_on(void) { return rb_opt_in_setting(&g_rb_fluid_shlib_adapt_opt, "S2A_RB_FLUID_SHLIB_ADAPT"); }
+ static dispatch_queue_t g_rb_fluid_shlib_lanes[3];
+ static _Atomic uint32_t g_rb_fluid_shlib_rr;
+ static dispatch_group_t g_rb_fluid_shlib_grp;
+@@ -18788,7 +18789,7 @@ static _Atomic int g_rb_fluid_adapt_opt;
+ static _Atomic uint64_t g_rb_fluid_defers;
+ static uint64_t g_rb_fluid_frame, g_rb_fluid_ns;
+ static int rb_fluid_adapt_on(void) {
+-    return rb_pacing_setting(&g_rb_fluid_adapt_opt, "S2A_RB_FLUID_ADAPT");
++    return rb_opt_in_setting(&g_rb_fluid_adapt_opt, "S2A_RB_FLUID_ADAPT");
+ }
+ static int rb_fluid_pso_on(void) {
+     int v = atomic_load_explicit(&g_rb_fluid_pso, memory_order_relaxed);
+@@ -23074,9 +23075,15 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+         rb_same_size_tgt, nvn_stage, rs_on());
+     const int rb_same_sub_arena = sh->ab_buf != nil && sh->rb_ab_cpu != NULL &&
+         sh->ab_size_sub == g_sub_serial && sh->rb_ab_agen == g_arena_gen;
+-    const int rb_rs_reuse_ok = !(rs_on() && rs_retain_on()) ||
+-        rb_args_rscale_reuse_ok(rb_args_rscale_on(), nvn_stage, sh->ab_pass == g_pass.serial,
+-                                sh->rb_ab_pass_rs, g_pass.rs, rb_views_ok, 1);
++    const int rb_rs_reuse_ok = !rs_on() ||
++        rb_args_rscale_reuse_ok_ex(rs_retain_on() ? rb_args_rscale_on() : 1,
++                                   nvn_stage, sh->ab_pass == g_pass.serial,
++                                   sh->rb_ab_pass_rs, g_pass.rs,
++                                   (uint64_t)sh->rb_ab_pass_cw, (uint64_t)sh->rb_ab_pass_ch,
++                                   (uint64_t)sh->rb_ab_pass_tw, (uint64_t)sh->rb_ab_pass_th,
++                                   (uint64_t)g_pass.cw, (uint64_t)g_pass.ch,
++                                   (uint64_t)g_pass.tw, (uint64_t)g_pass.th,
++                                   rb_views_ok, 1);
+     const int rb_safe_xpass = rb_whole_ok && rb_views_ok && !sh->rb_ab_had_fb &&
+         rb_whole_size_xpass &&
+         !rb_fb_now && !rb_passdiag_on() && !g_res_check_on &&
+@@ -23532,6 +23539,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     sh->ab_buf = ab; sh->ab_gpu = g_cur_arena->gpu + off; sh->ab_off = off; sh->ab_pass = g_pass.serial; sh->ab_binst = g_draw_binst; sh->ab_size_sub = g_sub_serial; sh->ab_pgen = rb_pool_cow_on() ? rb_pgen0 : g_psnap_gen; sh->ab_ub = (uint8_t)ub_on; g_args_dirty[nvn_stage] = 0;
+     // RewindBox (patch 0325/0434/0464/S2A_RB_ARGS_XSUB): what the next rebuild in part needs of this block, and whose encode cleared the stage's mark
+     sh->rb_ab_cpu = g_cur_arena->cpu + off; sh->rb_ab_agen = g_arena_gen; sh->rb_ab_ser = rb_ser0; sh->rb_ab_pkg = rb_pkg0; sh->rb_ab_mem_gen = g_rb_cont_mem_gen; sh->rb_ab_pool_gen = rb_cur_pool_gen; sh->rb_ab_stage = (uint8_t)nvn_stage; sh->rb_ab_pass_rs = g_pass.rs;
++    sh->rb_ab_pass_cw = g_pass.cw; sh->rb_ab_pass_ch = g_pass.ch; sh->rb_ab_pass_tw = g_pass.tw; sh->rb_ab_pass_th = g_pass.th;
+     sh->rb_ab_dirty = rb_dirty0; sh->rb_ab_ep_dirty = rb_ep_dirty0; sh->rb_ab_drop_gen = rb_drop0; sh->rb_ab_wsync = rb_wsync0;
+     sh->rb_ab_had_fb = (uint8_t)(nvn_stage == 1 && g_fb_n && g_fb_seq == g_draw_seq); sh->rb_ab_had_ubd = (uint8_t)(g_nubd != 0);
+     memcpy(sh->rb_ab_ubcap, ubcap, sizeof ubcap); sh->rb_ab_ubcap_tight = rb_ubcap_tight;
+@@ -24094,12 +24102,18 @@ static int rb_cover_load(int i, id<MTLTexture> t, NSUInteger level) {
+             if (j == i || !R.rt.color[j]) continue;
+             id<MTLTexture> o = tex_mtl(R.rt.color[j]);
+             NSUInteger ol = R.rt.has_cview[j] && R.rt.cview[j].set_levels ? R.rt.cview[j].base_level : 0;
+-            if (o && (rs_mip(o.width, ol) != tw_lv || rs_mip(o.height, ol) != th_lv)) same_dims = 0;
++            if (o) {
++                NSUInteger ocw, och; rs_canvas(o, ol, &ocw, &och);
++                if (rs_mip(o.width, ol) != tw_lv || rs_mip(o.height, ol) != th_lv || ocw != cw || och != ch) same_dims = 0;
++            }
+         }
+         if (same_dims && R.rt.depth) {
+             id<MTLTexture> o = tex_mtl(R.rt.depth);
+             NSUInteger ol = R.rt.has_dview && R.rt.dview.set_levels ? R.rt.dview.base_level : 0;
+-            if (o && (rs_mip(o.width, ol) != tw_lv || rs_mip(o.height, ol) != th_lv)) same_dims = 0;
++            if (o) {
++                NSUInteger ocw, och; rs_canvas(o, ol, &ocw, &och);
++                if (rs_mip(o.width, ol) != tw_lv || rs_mip(o.height, ol) != th_lv || ocw != cw || och != ch) same_dims = 0;
++            }
+         }
+         if (!rb_rscale_cover_load_exact_ok(rb_rscale_cover_load_on(), g_wd > 0, same_dims, cw, ch, tw_lv, th_lv) &&
+             (fabs((double)cw * s - (double)tw_lv) > 1e-6 || fabs((double)ch * s - (double)th_lv) > 1e-6))
+@@ -30017,8 +30031,7 @@ static int rb_first_fs_writes_color(NSString *key) {
+ // Never skips compute, non-VS/FS stages, storage-writing shaders, unverified reflection, persistent/display RTs,
+ // depth-only prepasses, stencil passes, small quads, or occlusion/TF draws; bounded by rb_first_allow.
+ static int rb_fluid_shlib_try_defer(const p_draw *dw, const p_draw_idx *di) {
+-    const int rb_fluid_course_exact = rb_course_exact() && (!rb_fluid_pso_on() || rb_ref_profile_on());
+-    if (!rb_fluid_shlib_on() || !rb_fluid_pso_on() || !first_skip_on() || rb_ref_profile_on() || rb_fluid_course_exact) return 0;
++    if (!rb_fluid_shlib_on() || !rb_fluid_pso_on() || !first_skip_on() || rb_ref_profile_on() || rb_course_exact()) return 0;
+     if (over_prepass() || rb_pso_visibility_required()) return 0;
+     p_draw_idx shape_buf;
+     const p_draw_idx *sh = di;
+@@ -31679,8 +31692,15 @@ static uint64_t g_wd_copy_full, g_wd_copy_part;
+ static void copy_t2t_(const p_copy_t2t *c, const p_copy_t2t *guest);
+ static void dlss_eval(const p_dlss *d, uint32_t size);   // nvn_dlss.inc
+ static void copy_t2t(const p_copy_t2t *c) {
++    if (fold_copy_skip(c->src, "texture copy source") || fold_copy_skip(c->dst, "texture copy destination")) return;
+     // GPU 写出的贴图拷到别处，目标也是 GPU 内容，不当 16:9 原比例页的来源（核心按 src 判：CPU 供图拷来拷去仍是图片；10-26 八方2 场景图）
+     if (g_wd > 0 && c->src && c->dst) { pthread_mutex_lock(&g_wd_mu); s2a_widen_gpu_wrote((uint32_t)c->dst->serial, (uint32_t)c->src->serial); pthread_mutex_unlock(&g_wd_mu); }
++    // RewindBox: settle pending clear-only passes (rp_flush -> rs_rts) and pending rscale reverts
++    // (rs_flush) BEFORE reading s.width/d.width and mapping copy rectangles, so rp_flush inside
++    // copy_t2t_ cannot rescale src/dst after cc.sr/cc.dr were already computed (fixes Zelda 0.75x
++    // 1080x608->1440x810 D32F dropped copy and partial sub-rect corruption).
++    rp_flush();
++    if (rs_on()) rs_flush();
+     if (rs_on() && c->dst && (c->flags & DM_COPY_RESOLVE) && rs_state(tex_mtl(c->dst)) == RS_SCALED) rs_rescale(tex_mtl(c->dst), 0, "多重采样解析的目标");   // S2Arm internal resolution: a resolve needs equal sizes (multisample storages are never scaled)
+     if ((c->flags & DM_COPY_RESOLVE) && c->src && c->dst) wd_widen_resolve_dst(c->src, c->dst);   // S2Arm widen: a widened multisample target resolves into a destination widened the same
+     // S2Arm widen: the same copied the same way between two textures of one game size (11-02 Mario & Sonic Tokyo 2020: each frame copies its widened 1920x1080 canvas, drawn in the
+@@ -32055,7 +32075,7 @@ static void clear_tex_impl(const p_clear_tex *c, int track_depth) {
+         else rp.colorAttachments[0].clearColor = color;
+         ser_gate(); id encoder=enc_r_begin(rp); gp_render_source(encoder,"clear-texture"); enc_r_end(encoder);
+     }
+-    if (lv == 0 && !is3d && l0 == 0 && !c->r.zoffset && (NSUInteger)nz >= slices &&
++    if (!depth && !stencil && lv == 0 && !is3d && l0 == 0 && !c->r.zoffset && (NSUInteger)nz >= slices &&
+         (!c->has_view || (!c->view.set_format && !c->view.set_target && !c->view.set_dsmode)) &&
+         rb_pacing_setting(&g_rb_rt_fresh_clear_opt, "S2A_RB_RT_FRESH_CLEAR"))
+         rt_fresh_mark(c->tex);
+diff --git a/graphics/nvn/gfx/nvn/nvn_rscale.inc b/graphics/nvn/gfx/nvn/nvn_rscale.inc
+index c0615d9..0f299eb 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rscale.inc
++++ b/graphics/nvn/gfx/nvn/nvn_rscale.inc
+@@ -233,12 +233,14 @@ static rb_rscale_thrash_guard g_rb_rs_thrash;
+ static _Atomic int g_rb_rs_min_filter_opt;
+ static _Atomic int g_rb_rs_thrash_opt;
+ static _Atomic int g_rb_rs_preflight_fast_opt;
++static _Atomic int g_rb_rs_square_depth_opt;
+ static _Atomic int g_rb_rs_d32s8_stencil_opt;
+ static _Atomic int g_rb_rs_dlss_scale_opt;
+ static _Atomic int g_rb_rs_cover_load_opt;
+ static int rb_rscale_min_filter_on(void) { return rb_pacing_setting(&g_rb_rs_min_filter_opt, "S2A_RB_RSCALE_MIN_FILTER"); }
+ static int rb_rscale_thrash_on(void) { return rb_pacing_setting(&g_rb_rs_thrash_opt, "S2A_RB_RSCALE_THRASH"); }
+ static int rb_rscale_preflight_fast_on(void) { return rb_pacing_setting(&g_rb_rs_preflight_fast_opt, "S2A_RB_RSCALE_PREFLIGHT_FAST"); }
++static int rb_rscale_square_depth_on(void) { return rb_pacing_setting(&g_rb_rs_square_depth_opt, "S2A_RB_RSCALE_SQUARE_DEPTH"); }
+ static int rb_rscale_d32s8_stencil_on(void) { return rb_pacing_setting(&g_rb_rs_d32s8_stencil_opt, "S2A_RB_RSCALE_D32S8_STENCIL"); }
+ static int rb_rscale_dlss_scale_on(void) { return rb_pacing_setting(&g_rb_rs_dlss_scale_opt, "S2A_RB_RSCALE_DLSS_SCALE"); }
+ static int rb_rscale_cover_load_on(void) { return rb_pacing_setting(&g_rb_rs_cover_load_opt, "S2A_RB_COVER_LOAD_RSCALE"); }
+@@ -318,6 +320,7 @@ static int rs_eligible(const tex_t *t, id<MTLTexture> base, const char **why) {
+     else if (!depth && fmt_int_or_ds(pf)) w = "格式（整数 / D16 / 只有模板：缩放拷贝画不了）";
+     else if ((t->d.levels ? t->d.levels : 1) > 3) w = "级数 > 3（多半是游戏贴图）";
+     else if (!rb_rscale_dim_eligible(rb_rscale_min_filter_on(), (unsigned)gw, (unsigned)gh, depth)) w = "太小（保护 UI / 遮罩 / 图标分辨率）";
++    else if (rb_rscale_square_depth_skip(rb_rscale_square_depth_on(), (unsigned)gw, (unsigned)gh, depth)) w = "方形深度（阴影图不缩，避免锯齿与反复退回）";
+     else if (!rb_rscale_thrash_allow(&g_rb_rs_thrash, rb_rscale_thrash_on(), (unsigned)gw, (unsigned)gh)) w = "该尺寸持续被退回，跳过缩放抖动";
+     else if (!depth && !rs_one_comp(pf) && gw == gh) w = "方形";
+     else if (gh < 360 && fabs((double)gw - gh * 16.0 / 9.0) <= 16) w = "高 < 360 的 16:9（模糊 / 泛光）";
+diff --git a/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc b/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
+index 04f2aad..99ecda6 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
++++ b/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
+@@ -102,7 +102,23 @@ static void rs_flush(void) {
+     if (!rs_on() || !g_rs_nbad) return;
+     __strong id<MTLTexture> q[RS_BADQ]; const char *w[RS_BADQ]; int n;
+     pthread_mutex_lock(&g_rs_mu); n = g_rs_nbad; for (int k = 0; k < n; k++) { q[k] = g_rs_bad[k]; w[k] = g_rs_bad_why[k]; g_rs_bad[k] = nil; } g_rs_nbad = 0; pthread_mutex_unlock(&g_rs_mu);
+-    for (int k = 0; k < n; k++) if (rs_state(q[k]) == RS_SCALED) rs_rescale(q[k], 0, w[k]);
++    unsigned seen_w[8], seen_h[8];
++    int nseen = 0;
++    for (int k = 0; k < n; k++) {
++        NvRsInfo *ri = rs_info(q[k]);
++        if (ri && ri->state == RS_SCALED) {
++            unsigned ocw = (unsigned)ri->cw, och = (unsigned)ri->ch;
++            if (rs_rescale(q[k], 0, w[k]) && ocw && och) {
++                int dup = 0;
++                for (int si = 0; si < nseen; ++si)
++                    if (seen_w[si] == ocw && seen_h[si] == och) { dup = 1; break; }
++                if (!dup) {
++                    if (nseen < 8) { seen_w[nseen] = ocw; seen_h[nseen] = och; nseen++; }
++                    rb_rscale_thrash_note_revert(&g_rb_rs_thrash, ocw, och);
++                }
++            }
++        }
++    }
+ }
+ 
+ // 开遍前（rp_begin_ex_，宽屏放宽之后）：本遍颜色 / 深度目标定比例。都可缩（或已缩）→ 没缩的缩；有一个不可缩 / 被拉黑 → 已缩的退回、没定的记不缩（Ryujinx：黑名单在目标间传播）
+@@ -190,18 +206,33 @@ static int rs_rts(int clear_only) {
+     }
+     // Every active plane must agree. Keep the old root and its real factor if
+     // promotion fails so a later retry can recover; never encode a mixed pass.
+-    if (block) for (int k = 0; k < n; k++) {
+-        id<MTLTexture> b = tex_mtl(ts[k]);
+-        if (!b) continue;
+-        int st = rs_state(b);
+-        if (st == RS_SCALED) {
+-            if (retain) rs_retain_note(ts[k], b, RS_MIXED, NULL, -1);
+-            if (!rs_rescale(b, 0, "同一遍有不缩的附件")) {
+-                MLOG("【红】 [rscale] mixed pass refused: native promotion failed target=%llu actual=%lux%lu",
+-                     (unsigned long long)ts[k]->serial, (unsigned long)b.width, (unsigned long)b.height);
+-                return 0;
+-            }
+-        } else if (st == RS_NONE && desired < 1.0) rs_set_info(b, RS_BLACK, 0, 0);
++    if (block) {
++        unsigned seen_w[8], seen_h[8];
++        int nseen = 0;
++        for (int k = 0; k < n; k++) {
++            id<MTLTexture> b = tex_mtl(ts[k]);
++            if (!b) continue;
++            NvRsInfo *ri = rs_info(b);
++            int st = ri ? ri->state : RS_NONE;
++            if (st == RS_SCALED) {
++                unsigned ocw = (unsigned)ri->cw, och = (unsigned)ri->ch;
++                if (retain) rs_retain_note(ts[k], b, RS_MIXED, NULL, -1);
++                if (!rs_rescale(b, 0, "同一遍有不缩的附件")) {
++                    MLOG("【红】 [rscale] mixed pass refused: native promotion failed target=%llu actual=%lux%lu",
++                         (unsigned long long)ts[k]->serial, (unsigned long)b.width, (unsigned long)b.height);
++                    return 0;
++                }
++                if (ocw && och) {
++                    int dup = 0;
++                    for (int si = 0; si < nseen; ++si)
++                        if (seen_w[si] == ocw && seen_h[si] == och) { dup = 1; break; }
++                    if (!dup) {
++                        if (nseen < 8) { seen_w[nseen] = ocw; seen_h[nseen] = och; nseen++; }
++                        rb_rscale_thrash_note_revert(&g_rb_rs_thrash, ocw, och);
++                    }
++                }
++            } else if (st == RS_NONE && desired < 1.0) rs_set_info(b, RS_BLACK, 0, 0);
++        }
+     }
+     return 1;
+ }
+@@ -436,6 +467,22 @@ static void rs_pre_compute(NvShader *sh) {
+         if (t && rs_state(t) == RS_SCALED) q[n++] = rs_root(t);
+     }
+     pthread_mutex_unlock(&g_rmu);
+-    for (int k = 0; k < n; k++) if (rs_state(q[k]) == RS_SCALED) rs_rescale(q[k], 0, "计算派发读写");
++    unsigned seen_w[8], seen_h[8];
++    int nseen = 0;
++    for (int k = 0; k < n; k++) {
++        NvRsInfo *ri = rs_info(q[k]);
++        if (ri && ri->state == RS_SCALED) {
++            unsigned ocw = (unsigned)ri->cw, och = (unsigned)ri->ch;
++            if (rs_rescale(q[k], 0, "计算派发读写") && ocw && och) {
++                int dup = 0;
++                for (int si = 0; si < nseen; ++si)
++                    if (seen_w[si] == ocw && seen_h[si] == och) { dup = 1; break; }
++                if (!dup) {
++                    if (nseen < 8) { seen_w[nseen] = ocw; seen_h[nseen] = och; nseen++; }
++                    rb_rscale_thrash_note_revert(&g_rb_rs_thrash, ocw, och);
++                }
++            }
++        }
++    }
+     rs_flush();
+ }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 71b2936..21a9373 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -221,6 +221,7 @@ int nvn_be_shutdown_session(void) {
+     rb_rs_retire_reset(&g_rb_rs_retire);   // RewindBox (patch 0321): a retired Fair scale is armed again with the session (rb_fair_factor above); the counts of live records are the process's
+     rb_rscale_thrash_reset(&g_rb_rs_thrash);
+     atomic_store(&g_rb_rs_min_filter_opt, 0); atomic_store(&g_rb_rs_thrash_opt, 0); atomic_store(&g_rb_rs_preflight_fast_opt, 0);
++    atomic_store(&g_rb_rs_square_depth_opt, 0);
+     atomic_store(&g_rb_rs_d32s8_stencil_opt, 0); atomic_store(&g_rb_rs_dlss_scale_opt, 0); atomic_store(&g_rb_rs_cover_load_opt, 0);
+     atomic_store(&g_rb_d32_copy_opt, 0); atomic_store(&g_rb_bar_keep_opt, 0); atomic_store(&g_rb_args_rscale_opt, 0);
+     atomic_store(&g_rb_orph_uma_opt, 0); atomic_store(&g_rb_orph_wbytes, 0); atomic_store(&g_rb_vc_cap_opt, 0); atomic_store(&g_rb_vc_park_adapt_opt, 0);
+@@ -500,9 +501,7 @@ int nvn_be_shutdown_session(void) {
+     atomic_store_explicit(&g_rb_cold_obs_lanes_opt, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_rt_fresh_clear_opt, 0, memory_order_relaxed);
+     atomic_fetch_add_explicit(&g_rb_rt_session_gen, 1u, memory_order_relaxed);
+-    os_unfair_lock_lock(&g_rb_aux_lk);
+-    [g_rb_aux_cache removeAllObjects];
+-    os_unfair_lock_unlock(&g_rb_aux_lk);
++    // Keep process-lifetime g_rb_aux_cache across sessions (mtl_init prewarm runs once per process).
+     g_rb_drs_trial = (rb_drs_trial){0};
+     g_rb_drs_trial_ramp = (rb_drs_trial_ramp){0}; g_rb_drs_blip = (rb_drs_blip){0};   // RewindBox (patch 0327): with the trial they count from
+     g_rb_drs_seen = (rb_drs_seen){0}; atomic_store(&g_rb_drs_alternates, 0);   // RewindBox (patch 0344): a new session is not seen to alternate yet
+diff --git a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+index fe54677..59d9df7 100644
+--- a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
++++ b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+@@ -55,8 +55,7 @@ static id<MTLBinaryArchive> rb_archive_fetch(NSString *key, enum rb_archive_sour
+     if (submit) {
+         if (pthread_mutex_trylock(&g_par_mu)) return nil;
+     } else pthread_mutex_lock(&g_par_mu);
+-    NSString *path = nil;
+-    NSString *cache = rb_archive_mapping(key, source, submit ? NULL : &path);
++    NSString *cache = rb_archive_mapping(key, source, NULL);
+     id<MTLBinaryArchive> archive = cache ? rb_archive_lookup(cache) : nil;
+     if (!cache || archive) {
+         pthread_mutex_unlock(&g_par_mu);
+@@ -78,6 +77,8 @@ static id<MTLBinaryArchive> rb_archive_fetch(NSString *key, enum rb_archive_sour
+         pthread_mutex_unlock(&g_par_mu);
+         return nil;
+     }
++    NSString *path = nil;
++    rb_archive_mapping(key, source, &path);
+     pthread_mutex_unlock(&g_par_mu);
+     MTLBinaryArchiveDescriptor *desc = [MTLBinaryArchiveDescriptor new];
+     desc.url = [NSURL fileURLWithPath:path];
+diff --git a/graphics/nvn/gfx/nvn/rb_args_ubo.h b/graphics/nvn/gfx/nvn/rb_args_ubo.h
+index 6f9c0cf..77f6b0c 100644
+--- a/graphics/nvn/gfx/nvn/rb_args_ubo.h
++++ b/graphics/nvn/gfx/nvn/rb_args_ubo.h
+@@ -841,6 +841,23 @@ static inline int rb_args_rscale_reuse_ok(int opt_on, int stage, int same_pass,
+     if (stage == 1 && !same_pass && saved_rs != cur_rs) return 0;
+     return 1;
+ }
++// Exact per-axis ratio check under S2A_RES_SCALE < 1: rs_support_cpu_ex writes
++// (tw/cw, th/ch) into NVN_RB_SUPPORT, which differ across passes sharing the same scalar
++// g_pass.rs (e.g. 1440x810->1080x608 vs 854x480->641x360 vs 1280x720->960x540).
++static inline int rb_args_rscale_reuse_ok_ex(int opt_on, int stage, int same_pass,
++                                             double saved_rs, double cur_rs,
++                                             uint64_t saved_cw, uint64_t saved_ch,
++                                             uint64_t saved_tw, uint64_t saved_th,
++                                             uint64_t cur_cw, uint64_t cur_ch,
++                                             uint64_t cur_tw, uint64_t cur_th,
++                                             int views_ok, int tex_clean) {
++    if (!rb_args_rscale_reuse_ok(opt_on, stage, same_pass, saved_rs, cur_rs, views_ok, tex_clean))
++        return 0;
++    if (stage == 1 && !same_pass &&
++        (saved_cw != cur_cw || saved_ch != cur_ch || saved_tw != cur_tw || saved_th != cur_th))
++        return 0;
++    return 1;
++}
+ 
+ // RewindBox (patch 0730): texture-binding shaders (needs_rmu) must stay within the same
+ // submission (ab_pkg == cur_pkg) so every submission refreshes g_alias_seen (g_fence + 1)
+diff --git a/graphics/nvn/gfx/nvn/rb_cover_proc.h b/graphics/nvn/gfx/nvn/rb_cover_proc.h
+index 1f69517..cb29756 100644
+--- a/graphics/nvn/gfx/nvn/rb_cover_proc.h
++++ b/graphics/nvn/gfx/nvn/rb_cover_proc.h
+@@ -346,7 +346,7 @@ static __attribute__((noinline, unused)) int rb_cp_parse_call(rb_cp_parser *st,
+         int cnt = is_v2 ? 2 : 1;
+         for (int j = 0; j < cnt; j++) {
+             for (int l = 0; l < 4; l++) {
+-                float r = (float)((double)av[j][l] * (double)bv[j][l] + (double)cv[j][l]);
++                float r = fmaf(av[j][l], bv[j][l], cv[j][l]);
+                 if (!isfinite(r)) return 0;
+                 out->f[j][l] = r;
+             }
+diff --git a/graphics/nvn/gfx/nvn/rb_rscale_policy.h b/graphics/nvn/gfx/nvn/rb_rscale_policy.h
+index 729731b..278404a 100644
+--- a/graphics/nvn/gfx/nvn/rb_rscale_policy.h
++++ b/graphics/nvn/gfx/nvn/rb_rscale_policy.h
+@@ -21,7 +21,7 @@ enum {
+     RB_RSCALE_MIN_AREA = 184320u,   // 512 * 360: blocks tiny UI/HUD/glyph/mask targets, keeps 640x360 & 512x512+
+     RB_RSCALE_MIN_SQUARE = 512u,
+     RB_RSCALE_THRASH_SLOTS = 8u,
+-    RB_RSCALE_THRASH_LIMIT = 2u,
++    RB_RSCALE_THRASH_LIMIT = 4u,
+     RB_RSCALE_MTL_D32F = 252u,      // MTLPixelFormatDepth32Float
+     RB_RSCALE_MTL_D32F_S8 = 260u,   // MTLPixelFormatDepth32Float_Stencil8
+ };
+@@ -67,8 +67,8 @@ static inline void rb_rscale_map_copy_rect(int gw, int gh, int tw, int th,
+ }
+ 
+ // Dimension eligibility filter for internal resolution scaling: protects tiny UI/HUD/text/glyph/mask
+-// targets (e.g. 217x40, 281x104, 39x39, 314x115) while admitting all real 3D scene & shadow targets
+-// (640x360, 854x480, 960x540, 1248x700, 1280x720, 1440x810, 1604x900, 512x512+ depth).
++// targets (e.g. 217x40, 281x104, 39x39, 314x115) while admitting all real 3D scene targets
++// (640x360, 854x480, 960x540, 1248x700, 1280x720, 1440x810, 1604x900).
+ // S2A_RB_RSCALE_MIN_FILTER=0 restores legacy >= 8 px behavior.
+ static inline int rb_rscale_dim_eligible(int enabled, unsigned gw, unsigned gh, int is_depth) {
+     (void)is_depth;
+@@ -80,6 +80,13 @@ static inline int rb_rscale_dim_eligible(int enabled, unsigned gw, unsigned gh,
+     return 1;
+ }
+ 
++// Square depth textures (4096x4096, 553x553, 540x540, 660x660 in Zelda) are shadow maps / cubemap
++// faces whose texel-aligned PCF/bias breaks at 0.75x and which immediately revert on compute reads.
++// S2A_RB_RSCALE_SQUARE_DEPTH=0 restores legacy square-depth scaling.
++static inline int rb_rscale_square_depth_skip(int enabled, unsigned gw, unsigned gh, int is_depth) {
++    return enabled && is_depth && gw > 0u && gw == gh;
++}
++
+ // Per-shape thrash guard: stops repeated scale-then-immediate-revert cycles (e.g. Fire Emblem
+ // 960x540 -> 720x405 -> 960x540 under opaque-shader-preflight) after RB_RSCALE_THRASH_LIMIT
+ // consecutive immediate reverts for that exact (w, h) shape. A kept/held target decays the streak.
+diff --git a/graphics/nvn/gfx/nvn/rb_shader_air_cache.h b/graphics/nvn/gfx/nvn/rb_shader_air_cache.h
+index 1b02359..cbcfd97 100644
+--- a/graphics/nvn/gfx/nvn/rb_shader_air_cache.h
++++ b/graphics/nvn/gfx/nvn/rb_shader_air_cache.h
+@@ -29,7 +29,5 @@ static inline int rb_look_steady_skip(int enabled, unsigned consecutive_clean_su
+ static inline int rb_look_steady_should_skip(int enabled, unsigned consecutive_clean_subs,
+                                              unsigned recent_misses, uint64_t sub_serial) {
+     if (!enabled || recent_misses > 0 || consecutive_clean_subs < RB_LOOK_STEADY_WARMUP) return 0;
+-    if ((sub_serial & (uint64_t)RB_LOOK_HEARTBEAT_MASK) != 0) return 1;
+-    return consecutive_clean_subs >= RB_LOOK_STEADY_DEEP &&
+-           (sub_serial & (uint64_t)RB_LOOK_DEEP_HEARTBEAT_MASK) != 0 ? 1 : 0;
++    return (sub_serial & (uint64_t)RB_LOOK_HEARTBEAT_MASK) != 0 ? 1 : 0;
+ }
+-- 
+2.56.1
+
