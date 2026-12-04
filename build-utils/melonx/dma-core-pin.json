@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "50c8da7f9df65e1e709c40132bd1751531523b07",
-  "run": 47133900115,
-  "job": 144350662689,
+  "source": "a8118510eb10a3b062987e4bdccae37176b891ad",
+  "run": 47239376744,
+  "job": 144726617511,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 15738412974,
-  "name": "MeloNX-engine-50c8da7f9df65e1e709c40132bd1751531523b07",
-  "bytes": 102195730,
-  "sha256": "e8367822c11e822b5f15ae093d3c729300d6b06192fef9d865840a4618b9348d",
-  "expiresAt": "2027-03-03T15:03:18Z",
+  "artifact": 15790794147,
+  "name": "MeloNX-engine-a8118510eb10a3b062987e4bdccae37176b891ad",
+  "bytes": 102568886,
+  "sha256": "f6614f2530e0130579ee16c8112e9581634d896dfd3e8d23e51ff8bc8a6c4c26",
+  "expiresAt": "2027-03-04T00:54:14Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "358d129d72b819628371a55de22066f1269665eb6d836ff5e375e917f268cd9a",
-      "bytes": 39721720
+      "sha256": "1c9b5dc8b6f8f7a58a11c2207cfaff2a088bed3bab452342876d12ed81bb59d4",
+      "bytes": 40034000
     },
     "iossimulator-arm64": {
-      "sha256": "dbfd91fea1b36d08225ba0054a1898dea342d4d490d438042667110fb7d8a59c",
-      "bytes": 40048664
+      "sha256": "4eaaf2ada6b1f4d1610883702ab4dac51342a0ec77ec02c01a983ed1a599b2d6",
+      "bytes": 40363368
     }
   },
   "identities": {
-    "ios-arm64": "2b9fcffefb0578d2a6d7f913d21789f4e24a6dce8a592f7458ab182f2ee0c634",
-    "iossimulator-arm64": "e4254d9d878d4a1ffdd6ce718386cbd37aed93c448637d30b889db66bdbd7674"
+    "ios-arm64": "2a5cb8e74292572b722defb15949b39b2b3d4778248c699c11e4ff13afe1bb56",
+    "iossimulator-arm64": "dbc0c169b48323c528d264709a3be9089f5846321d416014280443be64821b3a"
   },
-  "contractSha256": "16b3c447cb055ac44db3f33dbd09ef45c27b6147007453d9083951f8a6fb12e9",
-  "resultSha256": "15544e9fa3f359131bd8268a55e78ed958142733c138447b9383bc71a72be1fb",
-  "packagedFingerprint": "9ee7c371076a54e7805e0c496093b83cabad748819559cfa6617304192d39726",
+  "contractSha256": "56d16a234f3baac4c2ecb61a768c47f092882d9fee14174b3df1b6261cbda522",
+  "resultSha256": "8511c915c6362bb73f9970ae8df7cbaccb8f81977e9fba420c1505ddd5d21bbe",
+  "packagedFingerprint": "830c5dd3571a5db211c1fc61002f8e9e503d498edbc95d2d0dd6002c9d1d4d10",
   "replaces": {
-    "source": "39713cdd24375e8ea7c252197acb5c20b52bedf6",
-    "run": 47071174101,
-    "artifact": 15702777871,
-    "packagedFingerprint": "0a9e14548251f66c693a079d897f5f99ae874e4840cd847ed1ce85e0c464ec54",
-    "reason": "MeloNX phase 17 on top of the phase 16 Core (39713cdd2): 8 disjoint atomic FPS/RAM/Tracking/HLE/Vulkan/Audio/Fs adapters covering 36 files (adapt_paged_buffer_mirrors_p17, adapt_descriptors_and_arrays_p17, adapt_renderpass_key_and_vb_p17, adapt_fences_barriers_queries_p17, adapt_gpu_bindings_pools_p17, adapt_gpu_memory_shaders_p17, adapt_tracking_partition_p17, adapt_audio_dsp_hle_fs_p17) + double fresh-context adversarial reviews (4 blocking, 5 major, 10 minor fixed) + 12/12 adversarial unit tests (VK validation 0 errors); authenticated build-smoke with two ARM64 simulator sessions only, not measured on iPhone."
+    "source": "50c8da7f9df65e1e709c40132bd1751531523b07",
+    "run": 47133900115,
+    "artifact": 15738412974,
+    "packagedFingerprint": "9ee7c371076a54e7805e0c496093b83cabad748819559cfa6617304192d39726",
+    "reason": "MeloNX phase 18 on top of the phase 17 Core (50c8da7f9): 300/300 AutoResearch proxy loop (12-feature causal ablation) + 8 disjoint atomic adapters covering 65 files (cold pipeline cache & SPIR-V VI location mask, cross-CB 2048B descriptor reuse & per-type shared pools, compressed/small VkImage suballocation, batched GetDataSliceRange & NativeAOT-safe ISliceRangeReadableTexture, 256KiB TBDR VB mirroring, 128-bit texture hash & IsBound eviction guard, hybrid SOH+NativeMemory MemoryOwner & CodeWriter + Assembler routing, PcmHelper SIMD & zero-alloc HLE IPC) + double fresh-context adversarial reviews (9 blocking, 12 major, 10 minor fixed) + 12/12 adversarial unit tests (0 VK validation errors); authenticated build-smoke with two ARM64 simulator sessions only, not measured on iPhone."
   }
 }
