@@ -894,14 +894,12 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   int automaticProbeProfile = setenv("S2A_RB_AUTO_PROBE", "0", 0);
   int saveRestoreProfile = setenv("S2A_RB_SAVE_PROFILE", "1", 0);
   int saveTitleSlots = setenv("S2A_RB_SAVE_TITLE_SLOTS", "1", 0);
-  // IPA 877 / ar880: keep MetalFX spatial & temporal defaults with Metal 4 direct prefix and
-  // cold-cache pipeline disk/aux prewarm (env.txt and explicit user settings always win via overwrite=0;
-  // never alters native cadence or resolution). Regressive per-title overrides from IPA 877/879
-  // (S2A_RB_COLD_OBSERVED_LANES, S2A_RB_DRS_HOLD_MS=15.5, S2A_RB_ACQUIRE_DEBOUNCE,
-  // S2A_RB_YIELD_EVENT_ADAPT, S2A_RB_ENC_RT_ADAPT) were removed so the audited engine defaults apply.
+  // IPA 877 / ar880 / ar881: keep MetalFX spatial & temporal defaults and cold-cache pipeline
+  // disk/aux prewarm (env.txt and explicit user settings always win via overwrite=0; never alters
+  // native cadence or resolution). S2A_RB_GPU_FX_PREFIX stays opt-in OFF per engine patch 0830;
+  // regressive per-title overrides from IPA 877/879 were removed so audited engine defaults apply.
   int metalFxProfile = setenv("S2A_RB_TENSOR_METALFX", allTitles, 0) ||
-                       setenv("S2A_RB_DLSS_METALFX", allTitles, 0) ||
-                       setenv("S2A_RB_GPU_FX_PREFIX", allTitles, 0);
+                       setenv("S2A_RB_DLSS_METALFX", allTitles, 0);
   int coldCacheProfile = setenv("S2A_RB_NVN2_DISK_CACHE", allTitles, 0) ||
                          setenv("S2A_RB_PREWARM_AUX", allTitles, 0);
   // Frame generation for every game (engine rb_fg.h, MetalFX frame interpolation, iOS 26), off unless the player enabled it; its display

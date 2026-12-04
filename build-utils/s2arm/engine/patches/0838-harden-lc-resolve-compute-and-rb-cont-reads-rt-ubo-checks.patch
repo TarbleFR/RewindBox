@@ -1,0 +1,201 @@
+From 3f4319f8a71f680652ebe3862e9f04da57221f41 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 16:16:19 +0000
+Subject: [PATCH 838/845] S2Arm: harden lc_resolve_compute and rb_cont_reads_rt
+ against stale/unreadable UBO handles, IMGA, and reg>=32
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m       | 101 +++++++++++++++++++++++----
+ graphics/nvn/gfx/nvn/rb_lc_persist.h |  13 ++++
+ graphics/nvn/gfx/nvn/rb_rt_cont.h    |   2 +-
+ 3 files changed, 100 insertions(+), 16 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index ca7b171..dc42b60 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -22600,6 +22600,51 @@ static uint32_t ubo_packed(int stage, const nvn_rbind *b) {
+     if (b->pair) { uint32_t o = ubo_handle(stage, b->pair_reg, b->pair_off); h |= b->pair_sid ? o << 20 : o; }
+     return h;
+ }
++// RewindBox (ar881 Exp 2): exact CPU-side UBO read for alias/clear safety checks.
++// Returns 1 only when the handle bytes are known without ambiguity (unbound/OOB -> 0,
++// full ubd coverage, ubp/pend_read hit, or CPU-readable with no pending GPU writes).
++// Returns 0 when a GPU copy/fill/partial inline update or unreadable pool could hold
++// an updated handle so callers fall back conservatively to unknown = 1.
++static int ubo_read_checked(int stage, int reg, int off, size_t n, void *out) {
++    memset(out, 0, n);
++    if (stage < 0 || stage >= 6 || reg < 0 || reg >= 16 || off < 0) return 0;
++    const p_bind_buf *u = &S.ubo[stage][reg];
++    if (!u->addr) return 1;
++    if (!u->size) return 0;
++    if ((uint64_t)off > u->size || n > u->size - (uint64_t)off) return 1;
++    if ((uint64_t)off > UINT64_MAX - u->addr || n > UINT64_MAX - (u->addr + (uint64_t)off)) return 0;
++    const uint64_t a = u->addr + (uint64_t)off;
++    if (g_nubd && ubd_hits(a, a + n)) {
++        if (ubd_covers(a, a + n)) { ubd_read(a, n, out); return 1; }
++        return 0;
++    }
++    if (pend_hits(a, n)) {
++        uint64_t g; const uint8_t *c;
++        if (ubp_get(a, a + n, &g, &c)) { ubq_cpu(g_ubp_q); memcpy(out, c, n); return 1; }
++        int kind = 0;
++        if (pend_read(a, n, out, &kind)) return 1;
++        return 0;
++    }
++    const uint8_t *p = addr_cpu(a, n);
++    if (!p) return 0;
++    memcpy(out, p, n);
++    return 1;
++}
++static int ubo_handle_checked(int stage, int reg, int off, uint32_t *out) {
++    return ubo_read_checked(stage, reg, off, 4, out);
++}
++static int ubo_packed_checked(int stage, const nvn_rbind *b, uint32_t *out) {
++    uint32_t h = 0;
++    if (!ubo_handle_checked(stage, b->reg, b->off, &h)) return 0;
++    if (b->kind == NVN_RB_SAMPU && b->sid) h <<= 20;
++    if (b->pair) {
++        uint32_t o = 0;
++        if (!ubo_handle_checked(stage, b->pair_reg, b->pair_off, &o)) return 0;
++        h |= b->pair_sid ? o << 20 : o;
++    }
++    *out = h;
++    return 1;
++}
+ // A handle read from a uniform buffer names IDs of the pools bound when the draw runs: as bound handles are moved at recording (hle_nvn.c bind_handles), these take the bases here (0 = none)
+ static int ubo_tex_id(uint32_t h) { return (int)(h & 0xfffff) + S.tex_base; }   // ID 0 is the pool's first entry, as on hardware (bind_handles in hle_nvn.c)
+ // The texture ID of image binding b at stage st: IMG = NVN image slot reg (BindImages); IMGU = the handle at byte off of uniform slot reg (nvn_refl.h, No Man's Sky 11-05)
+@@ -25298,9 +25343,22 @@ __attribute__((noinline)) static int rb_cont_reads_rt(NvProg *pr, int *unknown)
+             const nvn_rbind *b = &sh->rf.b[i];
+             switch (rb_cont_binding_class(b->kind, b->n)) {
+                 case RB_CONT_SLOT: hit = rb_cont_hit(rb_cont_tid((int)(tex_slot_h(S.tex[stage], S.img[stage], b->reg) & 0xfffff)), att, na); break;
+-                case RB_CONT_IMAGE: hit = b->reg < 32 && rb_cont_hit(rb_cont_tid((int)(S.img[stage][b->reg] & 0xfffff)), att, na); break;
+-                case RB_CONT_UBO: hit = rb_cont_hit(rb_cont_tid(ubo_tex_id(ubo_packed(stage, b))), att, na); break;
+-                case RB_CONT_UBO_ARRAY: for (int k = 0; k < b->n && !hit; k++) hit = rb_cont_hit(rb_cont_tid(ubo_tex_id(ubo_handle(stage, b->reg, 8 * k))), att, na); break;
++                case RB_CONT_IMAGE:
++                    if (b->reg < 32) hit = rb_cont_hit(rb_cont_tid((int)(S.img[stage][b->reg] & 0xfffff)), att, na);
++                    else *unknown = 1;
++                    break;
++                case RB_CONT_UBO: {
++                    uint32_t h = 0;
++                    if (!ubo_packed_checked(stage, b, &h)) { *unknown = 1; break; }
++                    hit = rb_cont_hit(rb_cont_tid(ubo_tex_id(h)), att, na);
++                } break;
++                case RB_CONT_UBO_ARRAY:
++                    for (int k = 0; k < b->n && !hit && !*unknown; k++) {
++                        uint32_t h = 0;
++                        if (!ubo_handle_checked(stage, b->reg, 8 * k, &h)) { *unknown = 1; break; }
++                        hit = rb_cont_hit(rb_cont_tid(ubo_tex_id(h)), att, na);
++                    }
++                    break;
+                 case RB_CONT_C2_ARRAY: for (int k = 0; k < b->n && !hit; k++) hit = rb_cont_hit(rb_cont_tid((int)(c2_handle(stage, b->off + 8u * k) & 0xfffff)), att, na); break;
+                 case RB_CONT_SLOTS: for (int k = 0; k < b->n && k < 128 && !hit; k++) {
+                         uint64_t hk = S.tex[stage][k] ? S.tex[stage][k] : S.tex[stage][NVN_SEPTEX_SLOT0 + k];
+@@ -29506,13 +29564,19 @@ static int lc_sampled_mask(NvProg *pr, uint64_t *hit_mask, const rb_lc_att *att,
+                     break;
+                 case RB_CONT_IMAGE:
+                     if (b->reg < 32) hit |= rb_lc_tid_hit_mask((int)(S.img[stage][b->reg] & 0xfffff), att, na);
++                    else unknown = 1;
+                     break;
+-                case RB_CONT_UBO:
+-                    hit |= rb_lc_tid_hit_mask(ubo_tex_id(ubo_packed(stage, b)), att, na);
+-                    break;
++                case RB_CONT_UBO: {
++                    uint32_t h = 0;
++                    if (!ubo_packed_checked(stage, b, &h)) { unknown = 1; break; }
++                    hit |= rb_lc_tid_hit_mask(ubo_tex_id(h), att, na);
++                } break;
+                 case RB_CONT_UBO_ARRAY:
+-                    for (int k = 0; k < b->n; k++)
+-                        hit |= rb_lc_tid_hit_mask(ubo_tex_id(ubo_handle(stage, b->reg, 8 * k)), att, na);
++                    for (int k = 0; k < b->n; k++) {
++                        uint32_t h = 0;
++                        if (!ubo_handle_checked(stage, b->reg, 8 * k, &h)) { unknown = 1; break; }
++                        hit |= rb_lc_tid_hit_mask(ubo_tex_id(h), att, na);
++                    }
+                     break;
+                 case RB_CONT_C2_ARRAY:
+                     for (int k = 0; k < b->n; k++)
+@@ -29755,8 +29819,9 @@ static void lc_resolve_compute(NvShader *cs, int indirect) {
+     pthread_mutex_lock(&g_rmu);
+     for (int i = 0; i < cs->rf.nb && !unknown; i++) {
+         const nvn_rbind *b = &cs->rf.b[i];
++        if (b->kind == NVN_RB_IMGA) { unknown = 1; break; }
+         if (b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_GMEM || b->kind == NVN_RB_GMEML ||
+-            b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_IMGA) {
++            b->kind == NVN_RB_SBUFU || (b->kind == NVN_RB_DRV0 && cs->rf.drv_read[0])) {
+             sbuf_any = 1;
+         }
+         switch (rb_cont_binding_class(b->kind, b->n)) {
+@@ -29765,13 +29830,19 @@ static void lc_resolve_compute(NvShader *cs, int indirect) {
+                 break;
+             case RB_CONT_IMAGE:
+                 if (b->reg < 32) hit |= rb_lc_tid_hit_mask((int)(S.img[5][b->reg] & 0xfffff), att, na);
++                else unknown = 1;
+                 break;
+-            case RB_CONT_UBO:
+-                hit |= rb_lc_tid_hit_mask(ubo_tex_id(ubo_packed(5, b)), att, na);
+-                break;
++            case RB_CONT_UBO: {
++                uint32_t h = 0;
++                if (!ubo_packed_checked(5, b, &h)) { unknown = 1; break; }
++                hit |= rb_lc_tid_hit_mask(ubo_tex_id(h), att, na);
++            } break;
+             case RB_CONT_UBO_ARRAY:
+-                for (int k = 0; k < b->n; k++)
+-                    hit |= rb_lc_tid_hit_mask(ubo_tex_id(ubo_handle(5, b->reg, 8 * k)), att, na);
++                for (int k = 0; k < b->n; k++) {
++                    uint32_t h = 0;
++                    if (!ubo_handle_checked(5, b->reg, 8 * k, &h)) { unknown = 1; break; }
++                    hit |= rb_lc_tid_hit_mask(ubo_tex_id(h), att, na);
++                }
+                 break;
+             case RB_CONT_C2_ARRAY:
+                 for (int k = 0; k < b->n; k++)
+@@ -29813,7 +29884,7 @@ static void lc_resolve_compute(NvShader *cs, int indirect) {
+             }
+         }
+     }
+-    const unsigned land_mask = rb_lc_compute_land_mask(g_nlc, must_land, alias_adj);
++    const unsigned land_mask = rb_lc_compute_select_mask(g_nlc, 0, must_land, alias_adj);
+     if (land_mask) lc_land_mask(land_mask);
+ }
+ // The operations a waiting clear can wait across: they neither read nor write textures
+diff --git a/graphics/nvn/gfx/nvn/rb_lc_persist.h b/graphics/nvn/gfx/nvn/rb_lc_persist.h
+index 2a9e792..2971cff 100644
+--- a/graphics/nvn/gfx/nvn/rb_lc_persist.h
++++ b/graphics/nvn/gfx/nvn/rb_lc_persist.h
+@@ -32,3 +32,16 @@ static inline unsigned rb_lc_compute_land_mask(int nlc, unsigned direct_hit_mask
+     }
+     return mask;
+ }
++
++// RewindBox (ar881 Exp 2): decide the exact bitmask of pending lazy-clear groups
++// g_lc[0..nlc-1] to land before a compute dispatch. If any handle source is unknown
++// (unreadable/GPU-written UBO, partial ubd, IMGA, reg >= 32, TEXP, missing explicit
++// bindings), returns all_mask so every waiting clear lands before compute runs.
++static inline unsigned rb_lc_compute_select_mask(int nlc, int unknown,
++                                                 unsigned direct_hit_mask,
++                                                 const uint8_t *alias_adj) {
++    if (nlc <= 0 || nlc > 8) return 0u;
++    const unsigned all_mask = (1u << nlc) - 1u;
++    if (unknown) return all_mask;
++    return rb_lc_compute_land_mask(nlc, direct_hit_mask, alias_adj);
++}
+diff --git a/graphics/nvn/gfx/nvn/rb_rt_cont.h b/graphics/nvn/gfx/nvn/rb_rt_cont.h
+index 6921b95..bbbe1ab 100644
+--- a/graphics/nvn/gfx/nvn/rb_rt_cont.h
++++ b/graphics/nvn/gfx/nvn/rb_rt_cont.h
+@@ -21,7 +21,7 @@ enum {
+ static inline int rb_cont_binding_class(int kind, int n) {
+     switch (kind) {
+         case NVN_RB_TEX: case NVN_RB_TBUF: return RB_CONT_SLOT;
+-        case NVN_RB_IMG: return RB_CONT_IMAGE;
++        case NVN_RB_IMG: case NVN_RB_IMGA: return RB_CONT_IMAGE;
+         case NVN_RB_TBUFU: case NVN_RB_IMGU: return RB_CONT_UBO;
+         case NVN_RB_TEXU: return n ? RB_CONT_UBO_ARRAY : RB_CONT_UBO;
+         case NVN_RB_TEXA: return RB_CONT_C2_ARRAY;
+-- 
+2.56.1
+
