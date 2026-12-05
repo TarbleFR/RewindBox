@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "fa445fec1ebb89da3ce5e458fecd521e91f55a37",
-  "run": 47461527345,
-  "job": 145487990262,
+  "source": "4a9481aa341d571642d1f998994ac95337f72585",
+  "run": 47474922774,
+  "job": 145531996311,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 15907628258,
-  "name": "MeloNX-engine-fa445fec1ebb89da3ce5e458fecd521e91f55a37",
-  "bytes": 102735185,
-  "sha256": "36966f4df589f85d244d8eb64ec314523fa58a0002d22d3950de8d99f0a7549d",
-  "expiresAt": "2027-03-05T01:28:08Z",
+  "artifact": 15913617632,
+  "name": "MeloNX-engine-4a9481aa341d571642d1f998994ac95337f72585",
+  "bytes": 102738403,
+  "sha256": "df970b53d88233051c981ecdb895270036a4eaa4c5f9011373232ceed081df0e",
+  "expiresAt": "2027-03-05T03:44:43Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "4898ff046274c28debb7481df8897a73cafc908a3d4e29039cdde948c8a67d2b",
+      "sha256": "ba68d8df762f71792f573a7abe51c8caeec9de3e8e65a503ad117feb7848ef53",
       "bytes": 40083032
     },
     "iossimulator-arm64": {
-      "sha256": "846d2425af2f8e4d63ce2189ec465ae60a7b9f81b97ac2bbe551c286f38d7e6b",
-      "bytes": 40412792
+      "sha256": "79de9492ca7344abb04094bc33de7349baf4fba9bd320f754943a99e49bef73e",
+      "bytes": 40429304
     }
   },
   "identities": {
-    "ios-arm64": "500a3b0047870af59a7d8457b2dcc77dfe62d457977443ab4375c35fb47351c0",
-    "iossimulator-arm64": "2a6242eddff2a02dc66a4f4844f9f7cda5d95ea2036f6a9954a79d9d99478087"
+    "ios-arm64": "0f83b454ddba1acf680e3c52e14ca37ad25b72af84992c151a786d0b9edfcf0e",
+    "iossimulator-arm64": "a808d31b933183137921150d0bb45b8567cf4b3767b8c56aeb89d7ea749dab66"
   },
-  "contractSha256": "c9f764e6fc62e2da4f5c11922ef5af6da7bc30b0bf2d99314affa8a1667c2190",
-  "resultSha256": "dd2b4204d912c692a99ad9bb559cd1453a4bbec6cb8e2feabef6fa767a881957",
-  "packagedFingerprint": "b630fb64713d146d96998943bb108129ef629b00950c78bae75ec37aeddd5948",
+  "contractSha256": "652d4b6ae93a9d6fefdb4dabbd02fd7f558b2c104062e08fb8d7070e6ae782b3",
+  "resultSha256": "4660b0961915bc811716de821cb36ce353e5b30fb305bf971ad2c8c7a577dbd6",
+  "packagedFingerprint": "829c9f1e83676923561a26213c43a41eb9daba90cf6f9a436ea4985ee94a8a9a",
   "replaces": {
-    "source": "873243a83e4806716daca3e23013837b4a06481d",
-    "run": 47344039833,
-    "artifact": 15848107527,
-    "packagedFingerprint": "fd91b2dc6c2ca79838a1498876393ab0c1f25710ef9d0f13d8e1bebf5455d74f",
-    "reason": "MeloNX phase 20 on top of the phase 19 Core (873243a83): P0 deterministic fix for the 3 Dec 4 IPA 880/881 SIGSEGV 11 crashes on NeoStation.MeloNX.Render in vkUpdateDescriptorSetWithTemplate (PipelineLayoutCacheEntry TrimDescriptorSets/Dispose template-lifetime UAF, DescriptorSetTemplate refcount/disposed guard, DescriptorSetTemplateUpdater stale-handle fallback, BufferHolder resize/generation guard; P0Test 12/12 PASS, 0 VUIDs); P1 RAM Donor UMA & LOH fixes (DonatedMemory Clean+Dirty merge, out-of-lock clear, O(log N) InsertFreeLocked, Darwin MADV_FREE_REUSABLE, UMA resident-first reuse, DetailedSnapshot with 3-ulong ABI & MeloNXMemoryLease.swift preserved; DmaClass off-LOH scratch -98.5%; DiskCache -85.3%); P2 S2Arm 0832-0852 Metal-native read-only transposition & MoltenVK 1.4.2 audit; 51/51 direct A18 Pro evidence-gated AutoResearch experiments (tools/autoresearch_a18pro.py compare: 32 KEEP / 19 DISCARD, host mode PROXY_CANDIDAT -73.03% primary / -49.51% holdout, 0 regressions, 0 VUIDs) + 2 independent adversarial review passes + 5 atomic adapters across 30 files; authenticated build-smoke with two ARM64 simulator sessions only, not measured on iPhone."
+    "source": "fa445fec1ebb89da3ce5e458fecd521e91f55a37",
+    "run": 47461527345,
+    "artifact": 15907628258,
+    "packagedFingerprint": "b630fb64713d146d96998943bb108129ef629b00950c78bae75ec37aeddd5948",
+    "reason": "MeloNX phase 21 P0 cross-game stability & relaunch hardening on top of phase 20 Core (fa445fec1), following live multi-title Vulkan + VK_LAYER_KHRONOS_validation bisection of the IPA 879 (phase 18) -> IPA 880/881 (phase 19) cross-game regression (reproduced deterministic SIGSEGV 11 / VUID-vkUpdateDescriptorSetWithTemplate-descriptorUpdateTemplate-parameter across UE4/bindless, standard 3D non-array, and compute titles on phase 19; verified fixed in phase 20) and exhaustive phase 20 audit: adapt_p0_crossgame_stability_p21.py (7 files) hoists all loop stackalloc buffers out of ETC2Transcoder (BC2/BC3/BC7) and BC7Decoder (eliminating iOS 512 KiB ARM64 NativeAOT ThreadPool stack-overflow hazard), resets [ThreadStatic] EncoderOrdering on command-buffer recycle (SignalCommandBufferChange) and VulkanRenderer.Dispose, clears static TextureStorage.ModifiedRing and PromotionRing in VulkanRenderer.Dispose, guards PipelineBase.SetTextureAndSampler cache against disposed/storage-less views, prevents post-Dispose TextureView lazy VkImageView creation (eliminating VkImage+VkImageView leak on bindless/relaunch teardown, 2 VUID-vkDestroyDevice-device-05137 -> 0 in T11) with null-safe ImageArray fallback, and fixes default(DescriptorSetCollection) SetsCount/GetSets semantics; P0BisectSuite 11/11 PASS under Khronos validation & Sync Validation (0 new VUIDs, bit-exact ETC2/BC7 oracles), 0 per-game hacks, 0 signal suppression, ABI (47 exports)/MoltenVK/RAM Donor/host bridge preserved; authenticated build-smoke with two ARM64 simulator sessions only, not measured on iPhone."
   }
 }
