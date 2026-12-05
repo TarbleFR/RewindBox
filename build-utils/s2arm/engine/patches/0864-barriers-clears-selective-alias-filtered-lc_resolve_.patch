@@ -1,0 +1,145 @@
+From bae11f18e09b379aac90bb314d1fc6f3dc8efbcb Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 21:46:57 +0000
+Subject: [PATCH 864/869] barriers/clears: selective alias-filtered
+ lc_resolve_copy_t2t, narrowed ORDER_PRIMITIVES entry barrier, and
+ non-ordering continuation bits
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m          | 60 ++++++++++++++++++++++++-
+ graphics/nvn/gfx/nvn/rb_draw_barriers.h | 13 ++++++
+ 2 files changed, 71 insertions(+), 2 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index c8da5ef..4fbab84 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2669,13 +2669,24 @@ enum rb_entry_barrier { RB_ENTRY_NO_PROOF, RB_ENTRY_ALIAS, RB_ENTRY_COVERED, RB_
+ static _Atomic uint64_t g_rb_draw_entries[RB_ENTRY_COUNT];
+ static int rb_pass_stats(void);
+ 
++static _Atomic int g_rb_bar_prim_narrow_opt;
++static inline int rb_bar_prim_narrow_on(void) { return rb_pacing_setting(&g_rb_bar_prim_narrow_opt, "S2A_RB_BAR_PRIM_NARROW"); }
++static inline void enc_prim_barrier_begin(id e) {
++    [e barrierAfterQueueStages:MTLStageVertex | MTLStageObject | MTLStageMesh | MTLStageFragment
++                  beforeStages:MTLStageVertex | MTLStageObject | MTLStageMesh
++             visibilityOptions:rb_res_vis()];
++}
+ static enum rb_entry_barrier main_barrier_begin(id e, int relaxed, int private_clear) {
+     int covered = 0;
+     if (producer_cover_on()) {
+         covered = g_bar_main_cb == g_cb && g_bar_main_full;
+         g_bar_main_cb = g_cb; g_bar_main_encoder = e; g_bar_main_full = 0; g_bar_full_entry = nil;
+     }
+-    if (relaxed) {   // RewindBox (patch 0028, check C10): a pass begun without the full barrier still flushes the aliases before its fragments while a placement heap exists (upstream enc_r_begin_pass, nvn_mtl.m:1657-1658 at 0c078130)
++    if (relaxed == 2 && !atomic_load_explicit(&g_sp_heap_n, memory_order_relaxed)) {
++        enc_prim_barrier_begin(e);
++        return RB_ENTRY_RELAXED;
++    }
++    if (relaxed == 1) {   // RewindBox (patch 0028, check C10): a pass begun without the full barrier still flushes the aliases before its fragments while a placement heap exists (upstream enc_r_begin_pass, nvn_mtl.m:1657-1658 at 0c078130)
+         if (atomic_load_explicit(&g_sp_heap_n, memory_order_relaxed)) [(id<MTL4CommandEncoder>)e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageFragment visibilityOptions:rb_res_vis()];
+         return RB_ENTRY_RELAXED; }
+     if (covered && private_clear && atomic_load_explicit(&g_sp_heap_n, memory_order_relaxed)) {
+@@ -3093,6 +3104,8 @@ static inline id enc_r_begin_pass_scoped(id d, int private_clear, id<MTLTexture>
+         : [g_cb renderCommandEncoderWithDescriptor:d];
+     const int entry = rb_draw_barrier_entry(barrier_game(), g_last_end_relaxed, (uint32_t)g_game_barrier);   // RewindBox (patch 0353): a game barrier takes the full barrier only for the bits rb_bar_bits_full names
+     int relaxed = rb_draw_barrier_relaxed(entry);
++    if (!g_m3 && entry == RB_DBAR_BITS && rb_bar_prim_narrow_on() && rb_bar_bits_prim_only((uint32_t)g_game_barrier))
++        relaxed = 2;
+     int full = !relaxed;
+     atomic_fetch_add_explicit(&g_rb_dbar[entry], 1, memory_order_relaxed);
+     if (g_m3) m3_wait(e, 1, relaxed);
+@@ -30175,10 +30188,51 @@ static void lc_resolve_compute(NvShader *cs, int indirect) {
+     const unsigned land_mask = rb_lc_compute_select_mask(g_nlc, 0, must_land, alias_adj);
+     if (land_mask) lc_land_mask(land_mask);
+ }
++// RewindBox (patch 0864): selectively land only waiting clear groups aliasing OP_COPY_T2T's
++// src/dst (or pending R clears), keeping unrelated clears queued for adoption as MTLLoadActionClear.
++static _Atomic int g_rb_lc_copy_t2t_opt;
++static int rb_lc_copy_t2t_on(void) { return rb_pacing_setting(&g_rb_lc_copy_t2t_opt, "S2A_RB_LC_COPY_T2T"); }
++static void lc_resolve_copy_t2t(const p_copy_t2t *c) {
++    if (!g_nlc) return;
++    if (!rb_lc_copy_t2t_on() || !c || !c->src || !c->dst || g_wd_widened ||
++        atomic_load_explicit(&g_rs_nbad, memory_order_relaxed) > 0) {
++        lc_land();
++        return;
++    }
++    int r_has_clear = R.clear_d || R.clear_s;
++    for (int i = 0; i < 8 && !r_has_clear; i++) if (R.clear_c[i]) r_has_clear = 1;
++    unsigned must_land = 0;
++    for (int gi = 0; gi < g_nlc; gi++) {
++        const lc_group *g = &g_lc[gi];
++        int hit = r_has_clear && rb_lc_group_aliases_rt(g, &R.rt);
++        for (int i = 0; i < 8 && !hit; i++) {
++            if (!g->clear_c[i]) continue;
++            if (rb_lc_tex_pair_alias(g->rt.color[i], c->src) || rb_lc_tex_pair_alias(g->rt.color[i], c->dst)) hit = 1;
++        }
++        if (!hit && (g->clear_d || g->clear_s)) {
++            if (rb_lc_tex_pair_alias(g->rt.depth, c->src) || rb_lc_tex_pair_alias(g->rt.depth, c->dst)) hit = 1;
++        }
++        if (hit) must_land |= 1u << gi;
++    }
++    if (!must_land) return;
++    uint8_t alias_adj[LC_MAX];
++    for (int a = 0; a < g_nlc; a++) alias_adj[a] = (uint8_t)(1u << a);
++    for (int a = 0; a < g_nlc; a++) {
++        for (int b = a + 1; b < g_nlc; b++) {
++            if (rb_lc_groups_alias(&g_lc[a], &g_lc[b])) {
++                alias_adj[a] |= (uint8_t)(1u << b);
++                alias_adj[b] |= (uint8_t)(1u << a);
++            }
++        }
++    }
++    const unsigned land_mask = rb_lc_compute_select_mask(g_nlc, 0, must_land, alias_adj);
++    if (land_mask) lc_land_mask(land_mask);
++}
+ // The operations a waiting clear can wait across: they neither read nor write textures
+ static int lc_keeps(uint32_t op) {
+     if ((op == OP_PUSH_CONST || op == OP_PUSH_CONST_PTR) && rb_pacing_setting(&g_rb_lc_keep_push, "S2A_RB_LC_KEEP_PUSH")) return 1;
+     if (op == OP_DISPATCH && !g_enc && rb_lc_op_keeps_clear(rb_lc_compute_on(), 2, 0)) return 1;
++    if (op == OP_COPY_T2T && !g_enc && rb_lc_copy_t2t_on()) return 1;
+     switch (op) {
+         case OP_SET_RT: case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_DRAW: case OP_DRAW_IDX: case OP_BEGIN: case OP_JUMP: case OP_CALL:
+         case OP_SCISSOR: case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF:
+@@ -32726,6 +32780,7 @@ static uint64_t g_wd_copy_full, g_wd_copy_part;
+ static void copy_t2t_(const p_copy_t2t *c, const p_copy_t2t *guest);
+ static void dlss_eval(const p_dlss *d, uint32_t size);   // nvn_dlss.inc
+ static void copy_t2t(const p_copy_t2t *c) {
++    if (g_nlc) lc_resolve_copy_t2t(c);
+     if (fold_copy_skip(c->src, "texture copy source") || fold_copy_skip(c->dst, "texture copy destination")) return;
+     // GPU 写出的贴图拷到别处，目标也是 GPU 内容，不当 16:9 原比例页的来源（核心按 src 判：CPU 供图拷来拷去仍是图片；10-26 八方2 场景图）
+     if (g_wd > 0 && c->src && c->dst) { pthread_mutex_lock(&g_wd_mu); s2a_widen_gpu_wrote((uint32_t)c->dst->serial, (uint32_t)c->src->serial); pthread_mutex_unlock(&g_wd_mu); }
+@@ -33559,7 +33614,8 @@ static int rb_plain_rt_can_continue(const p_set_rt *r, const uint8_t *next, int
+     const rb_cont_gate gate = {.on = 1, .tile_mode = 0, .encoder_open = 1, .draw_pass = g_enc_mode != 1,
+         .same_targets = 1, .clears_waiting = (uint8_t)lc_block, .upgrades_waiting = g_imfit_npend || g_imwr_npend,
+         .layered = g_pass.layered != 0, .widen = g_wd > 0, .external = (uint8_t)rb_cont_external(r),
+-        .next_clears = nh.op == OP_CLEAR_COLOR || nh.op == OP_CLEAR_DS, .barrier_waiting = g_game_barrier != 0,
++        .next_clears = nh.op == OP_CLEAR_COLOR || nh.op == OP_CLEAR_DS,
++        .barrier_waiting = (uint8_t)(rb_bar_prim_narrow_on() ? rb_bar_cont_blocks((uint32_t)g_game_barrier) : (g_game_barrier != 0)),
+         .rs_revert = atomic_load_explicit(&g_rs_nbad, memory_order_acquire) > 0};
+     g_rb_cont_last_gate = gate;
+     return rb_cont_gate_ok(&gate);
+diff --git a/graphics/nvn/gfx/nvn/rb_draw_barriers.h b/graphics/nvn/gfx/nvn/rb_draw_barriers.h
+index f55cb7b..c5927a9 100644
+--- a/graphics/nvn/gfx/nvn/rb_draw_barriers.h
++++ b/graphics/nvn/gfx/nvn/rb_draw_barriers.h
+@@ -72,3 +72,16 @@ static inline int rb_draw_barrier_entry(int game, int last_relaxed, uint32_t bit
+     return bits ? RB_DBAR_RELAXED_BITS : RB_DBAR_RELAXED;
+ }
+ static inline int rb_draw_barrier_relaxed(int entry) { return entry == RB_DBAR_RELAXED || entry == RB_DBAR_RELAXED_BITS; }
++
++// RewindBox (patch 0864): when a game barrier after a relaxed draw pass requests ORDER_PRIMITIVES
++// without ORDER_INDIRECT_DATA or unknown bits, enc_r_end_pass already synchronized later Fragment/
++// Dispatch/Blit stages. Only prior graphics stages -> next Vertex/Object/Mesh stages remain unordered.
++#define RB_BAR_PRIM_NARROW 1
++static inline int rb_bar_bits_prim_only(uint32_t bits) {
++    return (bits & (uint32_t)RB_BAR_ORDER_PRIMITIVES) != 0u &&
++           (bits & ~(uint32_t)(RB_BAR_ORDER_PRIMITIVES | RB_BAR_RELAXED_BITS)) == 0u;
++}
++// Pure descriptor / ZCULL invalidations order nothing on Metal and do not need to split an open same-RT pass.
++static inline int rb_bar_cont_blocks(uint32_t bits) {
++    return (bits & ~(uint32_t)(RB_BAR_INVALIDATE_TEXTURE_DESCRIPTOR | RB_BAR_INVALIDATE_ZCULL)) != 0u;
++}
+-- 
+2.56.1
+

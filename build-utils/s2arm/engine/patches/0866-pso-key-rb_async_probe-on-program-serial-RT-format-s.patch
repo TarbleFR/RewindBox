@@ -1,0 +1,82 @@
+From 8cc669dc6e0bf2ad1407521851ad8f23973b59f1 Mon Sep 17 00:00:00 2001
+From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 22:00:08 +0000
+Subject: [PATCH 866/869] pso: key rb_async_probe on (program serial, RT format
+ signature) and trigger post-SET_RT precompile probe
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 46 +++++++++++++++++++++++++++++-----
+ 1 file changed, 40 insertions(+), 6 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index eb98c2f..b19000c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -26479,16 +26479,46 @@ static void rb_look_note(int bind) {
+     if (!(n & (n - 1))) MLOG("RewindBox: precompile lookaheads added: %llu at a pipeline miss after libraries were built, %llu at a bind before a library built on the submit thread (S2A_RB_LOOK_AGAIN)",
+                              (unsigned long long)g_rb_look_miss_n, (unsigned long long)g_rb_look_bind_n);
+ }
++static _Atomic int g_rb_async_rt_key_opt;
++static inline uint64_t rb_rt_fmt_sig(const p_set_rt *rt) {
++    if (!rt) return 0;
++    uint64_t h = (uint64_t)(unsigned)(rt->n & 0xf) * UINT64_C(0x9e3779b97f4a7c15);
++    const int n = rt->n < 8 ? rt->n : 8;
++    for (int i = 0; i < n; i++) {
++        const tex_t *c = rt->color[i];
++        uint32_t fmt = c ? ((rt->has_cview[i] && rt->cview[i].set_format) ? rt->cview[i].format : c->d.format) : 0u;
++        uint32_t smp = c && c->d.samples ? c->d.samples : 1u;
++        h ^= ((uint64_t)fmt | ((uint64_t)smp << 32) | ((uint64_t)(unsigned)i << 48));
++        h *= UINT64_C(0xbf58476d1ce4e5b9);
++    }
++    if (rt->depth) {
++        uint32_t dfmt = (rt->has_dview && rt->dview.set_format) ? rt->dview.format : rt->depth->d.format;
++        uint32_t dsmp = rt->depth->d.samples ? rt->depth->d.samples : 1u;
++        h ^= ((uint64_t)dfmt | ((uint64_t)dsmp << 32) | (UINT64_C(1) << 63));
++        h *= UINT64_C(0x94d049bb133111eb);
++    }
++    return h ^ (h >> 31);
++}
++static inline uint64_t rb_async_seen_hash(uint64_t serial, uint64_t rt_sig) {
++    uint64_t x = serial ^ (rt_sig * UINT64_C(0x9e3779b97f4a7c15));
++    x = (x ^ (x >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
++    x = (x ^ (x >> 27)) * UINT64_C(0x94d049bb133111eb);
++    return x ^ (x >> 31);
++}
+ static void rb_async_probe(const uint8_t *record, uint64_t serial) {
+     if (rb_look_bounded() && g_look_budget.submission==g_sub_serial &&
+         (g_look_budget.scans>=2 || g_look_budget.spent>=RB_LOOK_BUDGET_NS-RB_LOOK_RETURN_NS)) return;
+     uint64_t frame=atomic_load_explicit(&g_cur_frame,memory_order_relaxed);
+     if (frame!=g_async_last_probe) { g_async_frame_probes=0; g_async_last_probe=frame; }
+-    if (g_async_frame_probes>=2) return;
+-    // Direct-index bitset: wrapping serials may miss an optional probe, never cause
+-    // a collision to turn a stable warm workload into two new scans every frame.
+-    unsigned slot=(unsigned)(serial >> 6) & (RB_ASYNC_SEEN_WORDS-1);
+-    uint64_t mask=UINT64_C(1) << (serial & 63);
++    const int rt_key_on = rb_pacing_setting(&g_rb_async_rt_key_opt, "S2A_RB_ASYNC_RT_KEY");
++    const unsigned probe_cap = (rt_key_on && frame >= g_async_miss_frame && frame - g_async_miss_frame <= 3) ? 4u : 2u;
++    if (g_async_frame_probes>=probe_cap) return;
++    // Direct-index bitset: mix (program serial, RT format signature) so a program first bound
++    // on a new RT format set triggers background precompile before hitting a synchronous stall.
++    uint64_t seen_key = serial;
++    if (serial && rt_key_on && R.has_rt) seen_key = rb_async_seen_hash(serial, rb_rt_fmt_sig(&R.rt));
++    unsigned slot=(unsigned)(seen_key >> 6) & (RB_ASYNC_SEEN_WORDS-1);
++    uint64_t mask=UINT64_C(1) << (seen_key & 63);
+     if (serial) {
+         if (g_async_seen_programs[slot]&mask) return;
+     } else if (g_async_frame_probes || (frame-g_async_miss_frame>3 && frame%60)) return;
+@@ -33962,7 +33992,11 @@ void nvn_be_exec(const uint8_t *p) {
+                 //   attachment). The clear-store hints stay off for it: they read the boundary of a pass that was not continued
+                 else if (g_enc && !pend && !g_nlc && g_rt_merged && rb_cont_mode() && !g_rlane && !g_pass_geo) g_rb_discard_mask = terminal;
+                 if (pend && !g_enc && g_cb && lc_on()) lc_push(); else rp_flush();   // clears with no draw wait for the next pass that attaches their targets (lc_push)
+-                sub_cut(); R.rt = *r; R.has_rt = 1; break;
++                sub_cut(); R.rt = *r; R.has_rt = 1;
++                if (S.prog && S.prog->serial && (rb_async_pso() || rb_observed_workers_on()) &&
++                    rb_pacing_setting(&g_rb_async_rt_key_opt, "S2A_RB_ASYNC_RT_KEY"))
++                    rb_async_probe(p + h.size, S.prog->serial);
++                break;
+             }
+             case OP_CLEAR_COLOR: {
+                 const p_clear_color *c = a;
+-- 
+2.56.1
+
