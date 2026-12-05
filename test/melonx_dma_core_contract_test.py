@@ -215,6 +215,11 @@ from adapt_gpu_memory_and_sync_p19 import BASELINE as P19_GPU_MEMORY_AND_SYNC  #
 from adapt_etc2_simd_transcoder_p19 import BASELINE as P19_ETC2_SIMD_TRANSCODER  # noqa: E402
 from adapt_memory_owner_and_tracking_p19 import BASELINE as P19_MEMORY_OWNER_AND_TRACKING  # noqa: E402
 from adapt_jit_hle_and_policies_p19 import BASELINE as P19_JIT_HLE_AND_POLICIES  # noqa: E402
+from adapt_p0_descriptor_template_lifetime_p20 import BASELINE as P20_P0_DESCRIPTOR_TEMPLATE_LIFETIME  # noqa: E402
+from adapt_uma_donor_and_diskcache_p20 import BASELINE as P20_UMA_DONOR_AND_DISKCACHE  # noqa: E402
+from adapt_dma_gob_simd_and_fs_p20 import BASELINE as P20_DMA_GOB_SIMD_AND_FS  # noqa: E402
+from adapt_vulkan_buffers_allocator_sync_p20 import BASELINE as P20_VULKAN_BUFFERS_ALLOCATOR_SYNC  # noqa: E402
+from adapt_vulkan_descriptors_pipeline_tbdr_p20 import BASELINE as P20_VULKAN_DESCRIPTORS_PIPELINE_TBDR  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -576,7 +581,14 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # cap 32 ShaderModules), 512 KiB small-image slabs, 8 MiB lazy texture staging & 128 KiB VB mirror, ETC2/BC7 Vector128
            # SIMD transcoder, pure managed ArrayPooling MemoryOwner & VirtualRangeCache LRU, Phase 15 SOH CodeWriter, and
            # generalized non-title-locked policies + non-blocking OnHostPressure.
-           set(P19_DESCRIPTORS_AND_SYNC) | set(P19_PIPELINE_CACHE_AND_RENDER) | set(P19_TEXTURES_AND_ALLOC) | set(P19_GPU_MEMORY_AND_SYNC) | set(P19_ETC2_SIMD_TRANSCODER) | set(P19_MEMORY_OWNER_AND_TRACKING) | set(P19_JIT_HLE_AND_POLICIES))
+           set(P19_DESCRIPTORS_AND_SYNC) | set(P19_PIPELINE_CACHE_AND_RENDER) | set(P19_TEXTURES_AND_ALLOC) | set(P19_GPU_MEMORY_AND_SYNC) | set(P19_ETC2_SIMD_TRANSCODER) | set(P19_MEMORY_OWNER_AND_TRACKING) | set(P19_JIT_HLE_AND_POLICIES) |
+           # Phase 20 (P0 SIGSEGV 11 descriptor-template lifetime fix + P1 RAM Donor UMA/LOH + P2 S2Arm Metal-native transposition
+           # + 51/51 A18 Pro evidence-gated AutoResearch + 2x adversarial review): P0 template/buffer lifetime fix isolated first,
+           # DonatedMemory coalescing/out-of-lock clear/Darwin discard/UMA reuse + DiskCache LOH fix, DMA GOB SIMD + zero-copy FS I/O,
+           # HostMapped BufferHolder recycle pool + MemoryAllocator O(1) + SyncManager _retiringCount fix, inline single DescriptorSet,
+           # 128-slot payload cache, deferred SetVertexBuffers, diff-filtered UBO/SSBO, bindless TextureArray ModifiedRing[64],
+           # RenderPassHolder stackalloc/single-FB, DynamicState inline fast-exit, and TBDR ResolveDepthStencil cached RenderPass.
+           set(P20_P0_DESCRIPTOR_TEMPLATE_LIFETIME) | set(P20_UMA_DONOR_AND_DISKCACHE) | set(P20_DMA_GOB_SIMD_AND_FS) | set(P20_VULKAN_BUFFERS_ALLOCATOR_SYNC) | set(P20_VULKAN_DESCRIPTORS_PIPELINE_TBDR))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -961,7 +973,7 @@ if not args.helpers_only:
     # IPA 856 (phase 4): BufferModifiedRangeList.cs (adapt_guest_flush_wait_attribution) (157). IPA 861: PipelineLayoutCache.cs
     # (adapt_descriptor_set_trim) (158). ThreadedHelpers.cs (adapt_render_wake_batching) (159). Campaign 12: Pool.cs
     # (adapt_pool_pages) (160).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 236 and
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 244 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1276,7 +1288,13 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_gpu_memory_and_sync_p19.py',
                                                      'build-utils/melonx/adapt_etc2_simd_transcoder_p19.py',
                                                      'build-utils/melonx/adapt_memory_owner_and_tracking_p19.py',
-                                                     'build-utils/melonx/adapt_jit_hle_and_policies_p19.py'} and
+                                                     'build-utils/melonx/adapt_jit_hle_and_policies_p19.py',
+                                                     # Phase 20 (P0 SIGSEGV fix + P1 RAM Donor UMA/LOH + P2/P3 51/51 A18 Pro evidence-gated): 5 atomic adapters
+                                                     'build-utils/melonx/adapt_p0_descriptor_template_lifetime_p20.py',
+                                                     'build-utils/melonx/adapt_uma_donor_and_diskcache_p20.py',
+                                                     'build-utils/melonx/adapt_dma_gob_simd_and_fs_p20.py',
+                                                     'build-utils/melonx/adapt_vulkan_buffers_allocator_sync_p20.py',
+                                                     'build-utils/melonx/adapt_vulkan_descriptors_pipeline_tbdr_p20.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1356,6 +1374,12 @@ if not args.helpers_only:
         'src/Ryujinx.Graphics.Texture/ETC2Transcoder.cs',
         'src/Ryujinx.Graphics.Texture/Encoders/ETC2BlockEncoder.cs',
         'src/Ryujinx.Graphics.Texture/Utils/Block.cs',
+        # Phase 20 (P0 SIGSEGV fix + P1 RAM Donor UMA/LOH + P2/P3 51/51 A18 Pro evidence-gated): 5 upstream members joining.
+        'src/Ryujinx.Cpu/Jit/MemoryManagerHostMapped.cs',
+        'src/Ryujinx.Graphics.Texture/BlockLinearLayout.cs',
+        'src/Ryujinx.Graphics.Texture/OffsetCalculator.cs',
+        'src/Ryujinx.Graphics.Vulkan/DescriptorSetCollection.cs',
+        'src/Ryujinx.Graphics.Vulkan/PipelineDynamicState.cs',
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1439,7 +1463,8 @@ if not args.helpers_only:
     # Phase 17: 8 atomic 30 FPS smoothness + LOH/churn adapters join them (371); 8 upstream files join the prepared members (295).
     # Phase 18: 8 atomic cold-pipeline + RAM/UMA/LOH + stutters/TBDR adapters join them (379); 7 upstream files join the prepared members (302).
     # Phase 19: 7 atomic A18 Pro evidence-gated + counter-expertise R1-R9 adapters join them (386); 6 upstream files join the prepared members (308).
-    check(len(frozen['preparationInputs']) == 386 and len(frozen['preparedMembers']) == 308, 'Wrong final composition')
+    # Phase 20: 5 atomic P0 SIGSEGV fix + RAM Donor UMA/LOH + S2Arm transposition + 51/51 A18 Pro adapters join them (391); 5 upstream files join the prepared members (313).
+    check(len(frozen['preparationInputs']) == 391 and len(frozen['preparedMembers']) == 313, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
