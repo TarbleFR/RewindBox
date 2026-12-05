@@ -258,7 +258,12 @@
   "build-utils/melonx/adapt_gpu_memory_and_sync_p19.py",
   "build-utils/melonx/adapt_etc2_simd_transcoder_p19.py",
   "build-utils/melonx/adapt_memory_owner_and_tracking_p19.py",
-  "build-utils/melonx/adapt_jit_hle_and_policies_p19.py"
+  "build-utils/melonx/adapt_jit_hle_and_policies_p19.py",
+  "build-utils/melonx/adapt_p0_descriptor_template_lifetime_p20.py",
+  "build-utils/melonx/adapt_uma_donor_and_diskcache_p20.py",
+  "build-utils/melonx/adapt_dma_gob_simd_and_fs_p20.py",
+  "build-utils/melonx/adapt_vulkan_buffers_allocator_sync_p20.py",
+  "build-utils/melonx/adapt_vulkan_descriptors_pipeline_tbdr_p20.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -467,7 +472,15 @@
   "src/Ryujinx.Graphics.Texture/ETC2Transcoder.cs",
   "src/Ryujinx.Graphics.Texture/Encoders/ETC2BlockEncoder.cs",
   "src/Ryujinx.Graphics.Texture/Utils/Block.cs",
-  "src/Ryujinx.Graphics.Vulkan/TextureBuffer.cs"
+  "src/Ryujinx.Graphics.Vulkan/TextureBuffer.cs",
+  "src/Ryujinx.Cpu/Jit/MemoryManagerHostMapped.cs",
+  "src/Ryujinx.Graphics.Texture/BlockLinearLayout.cs",
+  "src/Ryujinx.Graphics.Texture/OffsetCalculator.cs",
+  "src/Ryujinx.Graphics.Vulkan/CacheByRange.cs",
+  "src/Ryujinx.Graphics.Vulkan/DescriptorSetCollection.cs",
+  "src/Ryujinx.Graphics.Vulkan/PipelineDynamicState.cs",
+  "src/Ryujinx.Graphics.Vulkan/TextureCopy.cs",
+  "src/Ryujinx.Memory/DonatedMemory.cs"
  ],
  "productionAdditions": [
   "src/Ryujinx.HLE/EmbeddedOnline.cs",
@@ -1000,7 +1013,15 @@
     "src/Ryujinx.Graphics.Texture/ETC2Transcoder.cs",
     "src/Ryujinx.Graphics.Texture/Encoders/ETC2BlockEncoder.cs",
     "src/Ryujinx.Graphics.Texture/Utils/Block.cs",
-    "src/Ryujinx.Graphics.Vulkan/TextureBuffer.cs"
+    "src/Ryujinx.Graphics.Vulkan/TextureBuffer.cs",
+    "src/Ryujinx.Cpu/Jit/MemoryManagerHostMapped.cs",
+    "src/Ryujinx.Graphics.Texture/BlockLinearLayout.cs",
+    "src/Ryujinx.Graphics.Texture/OffsetCalculator.cs",
+    "src/Ryujinx.Graphics.Vulkan/CacheByRange.cs",
+    "src/Ryujinx.Graphics.Vulkan/DescriptorSetCollection.cs",
+    "src/Ryujinx.Graphics.Vulkan/PipelineDynamicState.cs",
+    "src/Ryujinx.Graphics.Vulkan/TextureCopy.cs",
+    "src/Ryujinx.Memory/DonatedMemory.cs"
    ],
    "compiledBindings": [
     {
@@ -2559,6 +2580,78 @@
       "src/Ryujinx.Graphics.Vulkan/TextureBuffer.cs"
      ],
      "productionPath": "src/Ryujinx.Graphics.Vulkan/TextureBuffer.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Cpu/Jit/MemoryManagerHostMapped.cs"
+     ],
+     "productionPath": "src/Ryujinx.Cpu/Jit/MemoryManagerHostMapped.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Texture/BlockLinearLayout.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Texture/BlockLinearLayout.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Texture/OffsetCalculator.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Texture/OffsetCalculator.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Vulkan/CacheByRange.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/CacheByRange.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Vulkan/DescriptorSetCollection.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/DescriptorSetCollection.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Vulkan/PipelineDynamicState.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/PipelineDynamicState.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Vulkan/TextureCopy.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/TextureCopy.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Memory/DonatedMemory.cs"
+     ],
+     "productionPath": "src/Ryujinx.Memory/DonatedMemory.cs"
     }
    ]
   },

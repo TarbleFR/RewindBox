@@ -349,6 +349,11 @@ from adapt_gpu_memory_and_sync_p19 import apply as adapt_gpu_memory_and_sync_p19
 from adapt_etc2_simd_transcoder_p19 import apply as adapt_etc2_simd_transcoder_p19
 from adapt_memory_owner_and_tracking_p19 import apply as adapt_memory_owner_and_tracking_p19
 from adapt_jit_hle_and_policies_p19 import apply as adapt_jit_hle_and_policies_p19
+from adapt_p0_descriptor_template_lifetime_p20 import apply as adapt_p0_descriptor_template_lifetime_p20
+from adapt_uma_donor_and_diskcache_p20 import apply as adapt_uma_donor_and_diskcache_p20
+from adapt_dma_gob_simd_and_fs_p20 import apply as adapt_dma_gob_simd_and_fs_p20
+from adapt_vulkan_buffers_allocator_sync_p20 import apply as adapt_vulkan_buffers_allocator_sync_p20
+from adapt_vulkan_descriptors_pipeline_tbdr_p20 import apply as adapt_vulkan_descriptors_pipeline_tbdr_p20
 
 
 def replace_once(path, old, new):
@@ -999,6 +1004,11 @@ def main():
     adapted += adapt_etc2_simd_transcoder_p19(source)
     adapted += adapt_memory_owner_and_tracking_p19(source)
     adapted += adapt_jit_hle_and_policies_p19(source)
+    adapted += adapt_p0_descriptor_template_lifetime_p20(source)
+    adapted += adapt_uma_donor_and_diskcache_p20(source)
+    adapted += adapt_dma_gob_simd_and_fs_p20(source)
+    adapted += adapt_vulkan_buffers_allocator_sync_p20(source)
+    adapted += adapt_vulkan_descriptors_pipeline_tbdr_p20(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1190,7 +1200,10 @@ def main():
                  'adapt_descriptors_and_sync_p19.py', 'adapt_pipeline_cache_and_render_p19.py',
                  'adapt_textures_and_alloc_p19.py', 'adapt_gpu_memory_and_sync_p19.py',
                  'adapt_etc2_simd_transcoder_p19.py', 'adapt_memory_owner_and_tracking_p19.py',
-                 'adapt_jit_hle_and_policies_p19.py']:
+                 'adapt_jit_hle_and_policies_p19.py',
+                 'adapt_p0_descriptor_template_lifetime_p20.py', 'adapt_uma_donor_and_diskcache_p20.py',
+                 'adapt_dma_gob_simd_and_fs_p20.py', 'adapt_vulkan_buffers_allocator_sync_p20.py',
+                 'adapt_vulkan_descriptors_pipeline_tbdr_p20.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'
