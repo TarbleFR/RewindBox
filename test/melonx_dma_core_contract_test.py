@@ -220,6 +220,7 @@ from adapt_uma_donor_and_diskcache_p20 import BASELINE as P20_UMA_DONOR_AND_DISK
 from adapt_dma_gob_simd_and_fs_p20 import BASELINE as P20_DMA_GOB_SIMD_AND_FS  # noqa: E402
 from adapt_vulkan_buffers_allocator_sync_p20 import BASELINE as P20_VULKAN_BUFFERS_ALLOCATOR_SYNC  # noqa: E402
 from adapt_vulkan_descriptors_pipeline_tbdr_p20 import BASELINE as P20_VULKAN_DESCRIPTORS_PIPELINE_TBDR  # noqa: E402
+from adapt_p0_crossgame_stability_p21 import BASELINE as P21_P0_CROSSGAME_STABILITY  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -588,7 +589,11 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # HostMapped BufferHolder recycle pool + MemoryAllocator O(1) + SyncManager _retiringCount fix, inline single DescriptorSet,
            # 128-slot payload cache, deferred SetVertexBuffers, diff-filtered UBO/SSBO, bindless TextureArray ModifiedRing[64],
            # RenderPassHolder stackalloc/single-FB, DynamicState inline fast-exit, and TBDR ResolveDepthStencil cached RenderPass.
-           set(P20_P0_DESCRIPTOR_TEMPLATE_LIFETIME) | set(P20_UMA_DONOR_AND_DISKCACHE) | set(P20_DMA_GOB_SIMD_AND_FS) | set(P20_VULKAN_BUFFERS_ALLOCATOR_SYNC) | set(P20_VULKAN_DESCRIPTORS_PIPELINE_TBDR))
+           set(P20_P0_DESCRIPTOR_TEMPLATE_LIFETIME) | set(P20_UMA_DONOR_AND_DISKCACHE) | set(P20_DMA_GOB_SIMD_AND_FS) | set(P20_VULKAN_BUFFERS_ALLOCATOR_SYNC) | set(P20_VULKAN_DESCRIPTORS_PIPELINE_TBDR) |
+           # Phase 21 (P0 cross-game stability & relaunch hardening after IPA 880/881 bisection): hoist all stackalloc buffers out of
+           # ETC2Transcoder/BC7Decoder loops (512 KiB iOS ARM64 ThreadPool stack safety), reset EncoderOrdering on CB recycle & Dispose,
+           # clear static TextureStorage ModifiedRing/PromotionRing on Dispose, guard SetTextureAndSampler cache & default DescriptorSetCollection.
+           set(P21_P0_CROSSGAME_STABILITY))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1294,7 +1299,9 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_uma_donor_and_diskcache_p20.py',
                                                      'build-utils/melonx/adapt_dma_gob_simd_and_fs_p20.py',
                                                      'build-utils/melonx/adapt_vulkan_buffers_allocator_sync_p20.py',
-                                                     'build-utils/melonx/adapt_vulkan_descriptors_pipeline_tbdr_p20.py'} and
+                                                     'build-utils/melonx/adapt_vulkan_descriptors_pipeline_tbdr_p20.py',
+                                                     # Phase 21 (P0 cross-game stability & relaunch hardening): 1 atomic adapter
+                                                     'build-utils/melonx/adapt_p0_crossgame_stability_p21.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1464,7 +1471,8 @@ if not args.helpers_only:
     # Phase 18: 8 atomic cold-pipeline + RAM/UMA/LOH + stutters/TBDR adapters join them (379); 7 upstream files join the prepared members (302).
     # Phase 19: 7 atomic A18 Pro evidence-gated + counter-expertise R1-R9 adapters join them (386); 6 upstream files join the prepared members (308).
     # Phase 20: 5 atomic P0 SIGSEGV fix + RAM Donor UMA/LOH + S2Arm transposition + 51/51 A18 Pro adapters join them (391); 5 upstream files join the prepared members (313).
-    check(len(frozen['preparationInputs']) == 391 and len(frozen['preparedMembers']) == 313, 'Wrong final composition')
+    # Phase 21: 1 atomic P0 cross-game stability & relaunch hardening adapter joins them (392); all 7 files already in prepared members (313).
+    check(len(frozen['preparationInputs']) == 392 and len(frozen['preparedMembers']) == 313, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and

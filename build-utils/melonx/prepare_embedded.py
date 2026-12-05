@@ -354,6 +354,7 @@ from adapt_uma_donor_and_diskcache_p20 import apply as adapt_uma_donor_and_diskc
 from adapt_dma_gob_simd_and_fs_p20 import apply as adapt_dma_gob_simd_and_fs_p20
 from adapt_vulkan_buffers_allocator_sync_p20 import apply as adapt_vulkan_buffers_allocator_sync_p20
 from adapt_vulkan_descriptors_pipeline_tbdr_p20 import apply as adapt_vulkan_descriptors_pipeline_tbdr_p20
+from adapt_p0_crossgame_stability_p21 import apply as adapt_p0_crossgame_stability_p21
 
 
 def replace_once(path, old, new):
@@ -1009,6 +1010,7 @@ def main():
     adapted += adapt_dma_gob_simd_and_fs_p20(source)
     adapted += adapt_vulkan_buffers_allocator_sync_p20(source)
     adapted += adapt_vulkan_descriptors_pipeline_tbdr_p20(source)
+    adapted += adapt_p0_crossgame_stability_p21(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1203,7 +1205,8 @@ def main():
                  'adapt_jit_hle_and_policies_p19.py',
                  'adapt_p0_descriptor_template_lifetime_p20.py', 'adapt_uma_donor_and_diskcache_p20.py',
                  'adapt_dma_gob_simd_and_fs_p20.py', 'adapt_vulkan_buffers_allocator_sync_p20.py',
-                 'adapt_vulkan_descriptors_pipeline_tbdr_p20.py']:
+                 'adapt_vulkan_descriptors_pipeline_tbdr_p20.py',
+                 'adapt_p0_crossgame_stability_p21.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'
