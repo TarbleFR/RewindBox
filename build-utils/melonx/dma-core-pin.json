@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "873243a83e4806716daca3e23013837b4a06481d",
-  "run": 47344039833,
-  "job": 145078960213,
+  "source": "fa445fec1ebb89da3ce5e458fecd521e91f55a37",
+  "run": 47461527345,
+  "job": 145487990262,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 15848107527,
-  "name": "MeloNX-engine-873243a83e4806716daca3e23013837b4a06481d",
-  "bytes": 102614542,
-  "sha256": "1a3dcc9ce8fdf66c9ebfa4d485e7970385109d8c78cb92a2bc6cc6a86e6edff4",
-  "expiresAt": "2027-03-04T13:28:02Z",
+  "artifact": 15907628258,
+  "name": "MeloNX-engine-fa445fec1ebb89da3ce5e458fecd521e91f55a37",
+  "bytes": 102735185,
+  "sha256": "36966f4df589f85d244d8eb64ec314523fa58a0002d22d3950de8d99f0a7549d",
+  "expiresAt": "2027-03-05T01:28:08Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "f5f20d4ac19daec12ee39570e42fd0741310130c33e8c03593cbfaa0d4ad680b",
-      "bytes": 40017280
+      "sha256": "4898ff046274c28debb7481df8897a73cafc908a3d4e29039cdde948c8a67d2b",
+      "bytes": 40083032
     },
     "iossimulator-arm64": {
-      "sha256": "6560bd1cf16a40d9a1f8dac2848cb9770aef3ce700f82910a42b26a940c4f5ef",
-      "bytes": 40346536
+      "sha256": "846d2425af2f8e4d63ce2189ec465ae60a7b9f81b97ac2bbe551c286f38d7e6b",
+      "bytes": 40412792
     }
   },
   "identities": {
-    "ios-arm64": "ce5fd206c3b2b62a94de77a7228ca02f43114741e0f87157e7644b32bd6c5d81",
-    "iossimulator-arm64": "316d4777913ab3528070477fbbf3fad4802bf74348008befa9d06d596bbefc27"
+    "ios-arm64": "500a3b0047870af59a7d8457b2dcc77dfe62d457977443ab4375c35fb47351c0",
+    "iossimulator-arm64": "2a6242eddff2a02dc66a4f4844f9f7cda5d95ea2036f6a9954a79d9d99478087"
   },
-  "contractSha256": "7d104f44792266a6c9bbc57e30421fcb072e3538ee5eac7037235c2fd6f86a68",
-  "resultSha256": "cc49b9eb489464f1cb2ab87afa017305fd3f91d65090cad18e489b819f0491dd",
-  "packagedFingerprint": "fd91b2dc6c2ca79838a1498876393ab0c1f25710ef9d0f13d8e1bebf5455d74f",
+  "contractSha256": "c9f764e6fc62e2da4f5c11922ef5af6da7bc30b0bf2d99314affa8a1667c2190",
+  "resultSha256": "dd2b4204d912c692a99ad9bb559cd1453a4bbec6cb8e2feabef6fa767a881957",
+  "packagedFingerprint": "b630fb64713d146d96998943bb108129ef629b00950c78bae75ec37aeddd5948",
   "replaces": {
-    "source": "a8118510eb10a3b062987e4bdccae37176b891ad",
-    "run": 47239376744,
-    "artifact": 15790794147,
-    "packagedFingerprint": "830c5dd3571a5db211c1fc61002f8e9e503d498edbc95d2d0dd6002c9d1d4d10",
-    "reason": "MeloNX phase 19 on top of the phase 18 Core (a8118510e): 50/50 direct A18 Pro evidence-gated AutoResearch (tools/autoresearch_a18pro.py compare, host mode PROXY_CANDIDAT) + Phases 13-18 counter-expertise R1-R9 fixes + 7 disjoint atomic adapters covering 56 files (pure P17 descriptors & shared templates, pooled SyncManager with ActiveWaiters Cleanup guard, deadlock-free CounterQueue.FlushTo open-CB flush, warm pipeline cache preservation without EDS2/DynamicLineWidth/VI-mask & async cached-only SPIR-V compile with 32 ShaderModule cap, 512 KiB small-image slabs, lazy 8 MiB texture staging & 128 KiB VB mirror, ETC2/BC7 Vector128 SIMD transcoder, pure managed ArrayPooling MemoryOwner, Phase 15 SOH CodeWriter, non-blocking Switch.OnHostPressure, and generalized non-title-locked policies) + double fresh-context adversarial reviews (9 blocking, 8 major fixed) + targeted unit tests PASS; authenticated build-smoke with two ARM64 simulator sessions only, not measured on iPhone."
+    "source": "873243a83e4806716daca3e23013837b4a06481d",
+    "run": 47344039833,
+    "artifact": 15848107527,
+    "packagedFingerprint": "fd91b2dc6c2ca79838a1498876393ab0c1f25710ef9d0f13d8e1bebf5455d74f",
+    "reason": "MeloNX phase 20 on top of the phase 19 Core (873243a83): P0 deterministic fix for the 3 Dec 4 IPA 880/881 SIGSEGV 11 crashes on NeoStation.MeloNX.Render in vkUpdateDescriptorSetWithTemplate (PipelineLayoutCacheEntry TrimDescriptorSets/Dispose template-lifetime UAF, DescriptorSetTemplate refcount/disposed guard, DescriptorSetTemplateUpdater stale-handle fallback, BufferHolder resize/generation guard; P0Test 12/12 PASS, 0 VUIDs); P1 RAM Donor UMA & LOH fixes (DonatedMemory Clean+Dirty merge, out-of-lock clear, O(log N) InsertFreeLocked, Darwin MADV_FREE_REUSABLE, UMA resident-first reuse, DetailedSnapshot with 3-ulong ABI & MeloNXMemoryLease.swift preserved; DmaClass off-LOH scratch -98.5%; DiskCache -85.3%); P2 S2Arm 0832-0852 Metal-native read-only transposition & MoltenVK 1.4.2 audit; 51/51 direct A18 Pro evidence-gated AutoResearch experiments (tools/autoresearch_a18pro.py compare: 32 KEEP / 19 DISCARD, host mode PROXY_CANDIDAT -73.03% primary / -49.51% holdout, 0 regressions, 0 VUIDs) + 2 independent adversarial review passes + 5 atomic adapters across 30 files; authenticated build-smoke with two ARM64 simulator sessions only, not measured on iPhone."
   }
 }
