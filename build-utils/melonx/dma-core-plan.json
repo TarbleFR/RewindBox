@@ -263,7 +263,8 @@
   "build-utils/melonx/adapt_uma_donor_and_diskcache_p20.py",
   "build-utils/melonx/adapt_dma_gob_simd_and_fs_p20.py",
   "build-utils/melonx/adapt_vulkan_buffers_allocator_sync_p20.py",
-  "build-utils/melonx/adapt_vulkan_descriptors_pipeline_tbdr_p20.py"
+  "build-utils/melonx/adapt_vulkan_descriptors_pipeline_tbdr_p20.py",
+  "build-utils/melonx/adapt_p0_crossgame_stability_p21.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
