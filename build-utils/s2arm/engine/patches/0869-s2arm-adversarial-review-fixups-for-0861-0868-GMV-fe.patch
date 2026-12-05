@@ -1,7 +1,7 @@
-From 1e459e4a5787b8f3296658c65da811a097f0204e Mon Sep 17 00:00:00 2001
+From 8c3d61e69a82f526e7e486006e2c6c0749078371 Mon Sep 17 00:00:00 2001
 From: Tarble FR <249503225+TarbleFR@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 23:10:39 +0000
-Subject: [PATCH 869/869] s2arm: adversarial review fixups for 0861-0868 (GMV
+Subject: [PATCH] s2arm: adversarial review fixups for 0861-0868 (GMV
  fence/commit sync & VRAM cleanup, safe RT PSO key, @available guard, rscale
  memo other_gen, ARC-free enc_r, FG corr ring & smooth PLL)
 
@@ -14,8 +14,8 @@ Subject: [PATCH 869/869] s2arm: adversarial review fixups for 0861-0868 (GMV
  graphics/nvn/gfx/nvn/nvn_rscale_ops.inc |   8 +-
  graphics/nvn/gfx/nvn/nvn_session.inc    |   7 +-
  graphics/nvn/gfx/nvn/rb_fg.h            | 135 +++++++-------
- graphics/nvn/gfx/nvn/rb_fg_host.inc     |   4 +-
- 9 files changed, 292 insertions(+), 170 deletions(-)
+ graphics/nvn/gfx/nvn/rb_fg_host.inc     |   7 +-
+ 9 files changed, 293 insertions(+), 172 deletions(-)
 
 diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
 index af9351e..4f2bfa0 100644
@@ -1197,7 +1197,7 @@ index e8c01f5..3a7ebd7 100644
                  for (int i = 0; i < 2; i++) if (s->prev_at[i] > 0) s->prev_at[i] = fmax(s->prev_at[i] + d, shown_at);
              }
 diff --git a/graphics/nvn/gfx/nvn/rb_fg_host.inc b/graphics/nvn/gfx/nvn/rb_fg_host.inc
-index a602aa9..2c2fb26 100644
+index a602aa9..c82b3ab 100644
 --- a/graphics/nvn/gfx/nvn/rb_fg_host.inc
 +++ b/graphics/nvn/gfx/nvn/rb_fg_host.inc
 @@ -79,7 +79,7 @@ static inline void rb_fg_host_sync_atomics_locked(void) {
@@ -1209,7 +1209,17 @@ index a602aa9..2c2fb26 100644
      const int r_static = rb_fg_release_wanted(&g_rb_fg) ? 1
                         : g_rb_fg.state != RB_FG_GEN && rb_fg_cost_gave_up(&g_rb_fg) ? 2
                         : g_rb_fg.state != RB_FG_GEN && g_rb_fg_memory > 1 ? 3 : 0;
-@@ -419,7 +419,6 @@ static void rb_fg_host_shown(int kind, double planned_at, double sent_at, double
+@@ -163,8 +163,7 @@ static int rb_fg_link_at_start(void) { return rb_fg_enabled(getenv("S2A_RB_FG"),
+ // RewindBox (0852, R1 M4): called on background suspend after presenters drain so stale odd/iv120/screen_seen60 state cannot trip on foreground resume
+ static void rb_fg_host_suspend(void) {
+     pthread_mutex_lock(&g_rb_fg_mu);
+-    if (g_rb_fg.last_at > g_rb_fg.corr_mark) g_rb_fg.corr_mark = g_rb_fg.last_at;
+-    g_rb_fg.corr_from = g_rb_fg.corr_mark; g_rb_fg.corr_d = 0;
++    rb_fg_corr_reset(&g_rb_fg, g_rb_fg.last_at);
+     g_rb_fg.last_at = g_rb_fg.prev_at[0] = g_rb_fg.prev_at[1] = 0;
+     g_rb_fg.shown_last = 0;
+     g_rb_fg.odd_planned = g_rb_fg.odd_seen = g_rb_fg.iv120 = 0;
+@@ -419,7 +418,6 @@ static void rb_fg_host_shown(int kind, double planned_at, double sent_at, double
      rb_fg_shown(&g_rb_fg, kind, planned_at, sent_at, shown_at);
      const int gen = g_rb_fg.state == RB_FG_GEN;
      const double ph = g_rb_fg.phase, ref = g_rb_fg.refresh;
@@ -1217,7 +1227,7 @@ index a602aa9..2c2fb26 100644
      if (gen && ph > 0.0 && ref > 0.003 && ref < 0.03) {
          const double ca_now = CACurrentMediaTime();
          const uint64_t up_now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-@@ -433,6 +432,7 @@ static void rb_fg_host_shown(int kind, double planned_at, double sent_at, double
+@@ -433,6 +431,7 @@ static void rb_fg_host_shown(int kind, double planned_at, double sent_at, double
              }
          }
      }
