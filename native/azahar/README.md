@@ -607,6 +607,30 @@ JIT 1. DeSmuME `8d7b9236…`, Beetle PSX HW `fbe2270f…` et Beetle PSX `743ea69
 46315840790 (`49712f63`) : les autres cœurs ne changent pas.
 Non vérifié : image et FPS sur iPhone (aucune IPA).
 
+Optimisations ciblées Vulkan / fragment / TBDR du 6 décembre 2026 (commit source `969c5fcef`, correctif
+`patchSHA256` `74da7a9bbe413e6bf8156488ca1a1918f330707e6a2c328558ad96faa2eac30a`, en-tête ABI inchangé
+`84c59f24…`) :
+- shaders fragment SPIR-V (`spv_fs_shader_gen.{h,cpp}`) : correction de l'assignation de `final_rgb_stage` /
+  `final_alpha_stage` (suppression du `Byteround` final redondant vers ROP UNORM hors test alpha, brouillard,
+  `logic_op`, `Dot3_RGBA` et tampon combiner) et ajout ciblé de `RelaxedPrecision` (FP16) sur les opérations
+  couleur/TEV/éclairage-couleur/brouillard et la sortie couleur (profondeur, scissor, UV/dérivées, `SampleShadow`,
+  `ProcTex`, géométrie d'éclairage, LUTs, `primary_color_id` et test alpha `Equal`/`NotEqual` maintenus en FP32) ;
+- mélange no-op → HSR TBDR (`vk_rasterizer.{h,cpp}`) : canonisation dans `SyncDrawState` des mélanges sans effet
+  (`Add`/`Subtract` `(One, Zero)` ou `(SrcAlpha, OneMinusSrcAlpha)` avec alpha statique 1.0 prouvé par `TevFlatColor`)
+  en `blend_enable = 0`, `logic_op = Copy` ;
+- effacement par dessin `PassCover` (`rasterizer_interface.h`, `pica_core.cpp`, `vk_rasterizer.cpp`) : séparation
+  `uniform_rgb` / `uniform_alpha` + `writes_stencil` et extension de `TevFlatColor` aux textures opaques (hors
+  textures personnalisées, bordure opaque) et à l'alpha d'éclairage non modifié ;
+- copie différée D24S8 (`vk_texture_runtime.{h,cpp}`, `vk_rasterizer.cpp`) : test de chevauchement avec le scissor
+  du dessin (`IsDeferredDepthCopySourceOverlapping`) avant synchronisation ;
+- déduplication PSO et `FSConfig` (`vk_graphics_pipeline.cpp`, `pica_fs_config.cpp`) : `shader_ids[2]` ignoré dans
+  `OptimizedHash` quand le geometry shader est inutilisé, et canonisation arrière des étages TEV/éclairage morts dans
+  `FSConfig` (format `PL_CACHE` et `StructHash` inchangés).
+Vérifié statiquement : `git apply --check` / `git apply` propres sur l'archive `2127.0-rc5` vierge, empreintes
+`rewindbox-jit.patch` et `RewindBoxLibretroJit.h` contrôlées.
+Compilation iOS (`source-cores`) : déclenchée.
+Non vérifié : FPS natifs, frametime, rendu et thermique sur iPhone 16 Pro (aucune IPA).
+
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
   (effacements, HUD, ombres de jeux qui en ont, effets lisant la profondeur), FPS et `frame_ms_p95` à 9× et 10×,
