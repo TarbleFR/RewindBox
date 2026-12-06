@@ -802,25 +802,7 @@ DECAL, test d'égalité et tri manuel. Références : le cœur de la série 7 co
 | 3D asynchrone, rendus relancés | ×10, 2 fils, 59,83 i/s cadencés, 400 images | chaque écran du haut est une image de la course synchrone (0 à 3 images plus tôt), aucune inconnue |
 | ThreadSanitizer, série 7 contre ce cœur | ×3, 2 fils, asynchrone, cadencé | les six mêmes rapports (compteurs du cache de textures, déjà présents), aucun nouveau |
 
-Mesures sur le banc (pas des mesures iPhone) :
-
-| Mesure | Série 7 | Ce cœur |
-|---|---|---|
-| Instructions AArch64 du rastériseur par image ×10, scène de course (qemu, compte exact) | 340,4 M | 229,3 M (−32,6 %) |
-| Même mesure, ROM d'effets | 401,8 M | 301,3 M (−25,0 %) |
-| Temps CPU du rastériseur par image ×10, x86 SSE4.1 (conversions d'AArch64 émulées), course / effets | 40,6 / 43,7 ms | 39,3 / 40,9 ms |
-| Rendus démarrés pour 100 images, ×10, 2 fils, cadencé, rendus ≈ une image | 68,0–74,7 | 83,2–84,7 (dont 15,7–16,2 relancés) |
-
-Écartés après mesure ([journal AutoResearch](../../docs/evidence/desmume-s8-autoresearch.tsv), 20 itérations) : bandes de 4 ou 16 lignes par fil (−1,3 % ou +4,4 %
-d'instructions, mais dernière bande plus longue sur un cœur économe), relance à n'importe quelle ligne (déchirure,
-`bwait`), comptabilité du cache de textures sur le fil d'émulation, contours et brouillard allégés (−0,5 %),
-volumes d'ombre spécialisés, saut des lignes au-dessus de la bande, préparation des segments hors du noyau
-(37 700 appels par image, plafond 1,7 %).
-
-Estimation, non mesurée : si le temps d'un rendu suit les instructions, `t3d` passerait de 14,4–17,3 à environ
-10–12 ms dans la course du journal, sous la période d'une image ; `r3dskip` tendrait vers 0 et la 3D vers 60 i/s,
-avec un CPU par rendu plus faible d'environ un tiers (moins de chaleur à cadence égale, davantage de rendus si la
-cadence montait). En `auto`, menus et scènes légères (`t3d` 2,1 ms dans le journal) quittent les cœurs performants.
+Les mesures et projections de l'ancien dispositif sont retirées. Les contrôles de justesse ci-dessus restent indépendants des performances sur iPhone.
 
 Non fait : texture adossée au tampon de l'hôte (copie GPU de 19,7 Mo par image, non vérifiable hors appareil), taille
 des blocs du JIT (réglage de compatibilité de DeSmuME), file de commandes 3D (temps émulé sensible).

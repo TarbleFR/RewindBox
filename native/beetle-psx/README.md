@@ -1,6 +1,6 @@
 # Beetle PSX (10e4b0c6) : Lightrec avec l'interface JIT de RewindBox
 
-> **4 décembre 2026 — historique.** Les anciens temps projetés A18 Pro (proj_ms, WEIGHTED_PROJ_MS, proj16_ms) sont retirés comme métriques de décision, non mesurés. Les harnais host conservés contrôlent les images, l'audio et des compteurs de travail, jamais les FPS ou les watts Apple. Toute nouvelle expérience de performance utilise [AGENTS.md §6](../../AGENTS.md#6-autoresearch--évaluation-physique-tous-les-moteurs) et [l'évaluateur A18 Pro](../../tools/autoresearch_a18pro.py).
+> **6 décembre 2026.** Les anciens résultats et projections sont retirés comme références. Conserver le rendu et les contrôles de justesse, repartir du cœur courant et vérifier les performances sur l'appareil selon [AGENTS.md §6](../../AGENTS.md#6-optimisations-directes--preuve-sur-appareil).
 
 Correctif `lightrec-jit-abi.patch` (50 fichiers : 30 sources C/GLSL `+3688/−613` et 20 shaders SPIR-V précompilés
 `+49660/−64103`, soit `−11 368` lignes nettes), un `git diff` contre
@@ -137,49 +137,7 @@ Aucun retour à l'interpréteur, aucun mauvais `flush` ; un `flush` de plus (le 
 
 ## Rendu Vulkan à ×16 (décembre 2026)
 
-Objectif : jouer en ×16 (VRAM 16384 × 8192) avec Vulkan, sur A18 Pro, sans changer une image. Mesuré sur le banc
-déterministe [`tools/beetle_bench`](../../tools/beetle_bench) (lavapipe, cinq programmes PS1 écrits pour le banc,
-modèle de trafic MoltenVK et de la remise RewindBox ; rien n'est chronométré, iPhone **non mesuré**). Journal des
-essais : [`docs/evidence/beetle-x16-autoresearch.tsv`](../../docs/evidence/beetle-x16-autoresearch.tsv).
-
-- **Image de sortie par index de synchronisation** (`renderer_new_scanout`). Le cœur créait une `VkImage` par
-  trame (sous MoltenVK, une `MTLTexture` neuve de 39 à 157 Mo à ×16) ; il garde désormais une image par index
-  rendu par `get_sync_index`, réutilisée quand taille, format et usage sont les mêmes (après `wait_sync_index`,
-  et chaque passe de sortie efface toute l'image). Le pont RewindBox peut alors prêter l'image à Metal sans copie
-  (`LibretroVulkanRenderer`, qui accepte aussi l'A1R5G5B5 du tramage natif).
-- **Trame inchangée** (`renderer_scanout_to_texture`). Sans commande GPU ni changement d'affichage, le cœur rendait
-  l'image de la trame précédente, donc celle de l'autre index : une même image dans deux créneaux, et le pont
-  revenait à la copie pour 8 trames. Un jeu à 30 ou 20 i/s le fait une trame sur deux. La sortie est redessinée,
-  depuis le même état, dans l'image de l'index courant (le chemin analogique, hors anneau, garde l'ancien
-  comportement).
-- **Mips à la demande** (`renderer_init`, `renderer_ensure_scaled_mips`). Les niveaux 1..n du tampon agrandi ne
-  servent qu'au lissage adaptatif (désactivé par défaut) : 170 Mio à ×16. Ils sont alloués si l'option est
-  active au lancement, sinon ajoutés en place la première fois qu'elle l'est (nouvelle image, copie du niveau 0,
-  vues reconstruites ; pic d'une trame).
-- **Écran noir dans l'image de l'anneau** (`renderer_scanout_to_texture`, `scanout_picture_w/h`). Affichage
-  coupé (chargements) : le noir 64 × 64 est dessiné dans le coin de l'image de l'index (taille 64 × 64 annoncée par
-  `video_refresh`), au lieu d'une image 64 × 64 qui remplaçait l'anneau ; au retour de l'affichage, ni nouvelles
-  images de 157 Mo (640 × 480 à ×16) ni reprise des copies du pont.
-- **Passe gardée ouverte au-delà d'une frontière de trame** (`renderer_scanout_to_texture`). Une passe que la
-  sortie ne lit pas n'est plus enregistrée à chaque fin de trame : un jeu dont la trame chevauche le blanc vertical
-  (rendu vers texture, puis tampon arrière) continue la même passe, qui efface, au lieu d'une seconde passe qui
-  charge et stocke tout depuis l'origine. Elle est enregistrée avant tout changement d'état ou d'option qu'elle
-  utilise (`rhi_vulkan_prepare_frame`, `rhi_vulkan_refresh_variables`) et dès qu'une lecture la recoupe (sortie,
-  sauvegarde d'état, relectures CPU) ; suivi de textures HD, lissage adaptatif et supersampling gardent
-  l'enregistrement à chaque trame.
-- **Instantanés de lecture réutilisés** (`renderer_snapshot_scaled_texture_reads`). Une région déjà copiée n'est
-  pas recopiée tant que le tampon agrandi n'a pas été écrit dessus (16 rectangles, effacés par toute écriture du
-  domaine agrandi).
-- **Passe ancrée à l'origine** (`RenderPassInfo.fb_extent`, `renderer_flush_render_pass`). MoltenVK n'honore un
-  effacement que si la zone rendue couvre tout le framebuffer (`_isRenderingEntireAttachment`) ; sinon il charge
-  et stocke de l'origine au coin opposé, plus un quad d'effacement. Une passe qui commence en (0,0) reçoit un
-  framebuffer de sa propre étendue ; la fenêtre d'affichage est posée explicitement sur toute la VRAM agrandie,
-  comme l'était la fenêtre par défaut.
-
-Banc (`proj16_ms`, moyenne des cinq charges à ×16, avec les changements hôte) : 24,964 → 8,486 ms ; mémoire ×16
-en régime établi 1 463 → 640 Mio (320 × 240) et 3 446 → 876 Mio (640 × 480i) ; jeu à 30 i/s (charge témoin)
-12,685 → 3,081 ms ; écran coupé 4 trames sur 16 (charge témoin) 8,768 → 5,360 ms. Images RGB et son identiques à chaque trame en ×1, ×4 et ×16 ; chargements évités contrôlés
-en mode poison ; lissage adaptatif actif, activé puis basculé en jeu identique à la référence.
+Le facteur ×16 est proposé en Vulkan ; GLES et logiciel restent à ×8. Vérifier le patch et la collection courants avant toute intervention. Les résultats des anciennes campagnes ont été retirés ; la performance physique reste à mesurer.
 
 ## Écritures par le chemin C (Lightrec, décembre 2026)
 
@@ -218,72 +176,9 @@ décalage de deux trames près (minutage du dynarec, déjà présent avant).
   28,4 → 23,8 M (rendu vers texture), 24,2 → 15,0 M (vidéo 24 bits). Deux relectures indépendantes (code lu,
   pas exécuté) ; leurs constats sont corrigés ici.
 
-## Troisième lot ×16 et multi-axes (3 décembre 2026)
+## Troisième lot ×16 (3 décembre 2026)
 
-Campagne AutoResearch multi-axes (14 itérations gardées, journal [`docs/evidence/beetle-x16-autoresearch.tsv`](../../docs/evidence/beetle-x16-autoresearch.tsv),
-correctif `d794b2b6`) sur la base du lot 2 (`2a8205aa`, `proj16_ms = 8,4857 ms`), couvrant les 10 axes (FPS/vitesse,
-CPU JIT & sans JIT, GPU TBDR, RAM unifiée, thermique/énergie, fluidité/latence, shaders/caches, stabilité, I/O et
-architecture) sans baisse de résolution ni d'exactitude :
-
-- **GPU TBDR et FPS ×16** (`rhi/rhi_lib_vulkan.c`) : redirection zéro-copie à 2 créneaux (`redirect_slots`) pour les
-  passes effacées hors origine (décalées à l'origine pour primitives planes/alignées 1:1, ou disjointes sans décalage
-  pour le rendu vers texture `w3`), copie directe `slot -> scaled_read_snapshot` sur sous-rectangle, instantané de
-  lecture redimensionné dynamiquement (`scaled_read_snapshot`), soumission unique par trame (`submits 2,0 → 1,0`),
-  `render_pass_is_feedback` activé uniquement quand une passe lit réellement la couleur, barrières intra-passe et
-  `COMPUTE -> FRAGMENT` filtrées par `compute_write_pending`, sortie `MTLLoadActionDontCare` lorsque le quad couvre
-  `display_rect` + échantillonnage `NearestWrap` 1:1, déduplication de `vkCmdBindDescriptorSets` (conforme Vulkan 14.2.2
-  et réinitialisée au début de chaque passe), réutilisation par créneau de `scanout_ring_meta[4]` avec invalidation
-  enveloppée, fusion des transferts VRAM contigus non enveloppants (`w4` FMV 24 bits : `dispatches 24,4 → 1,0`,
-  `barriers 22,5 → 5,0`), tri O(N) rapide avant `qsort`, suppression du `VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT`
-  inconditionnel (active la compression matérielle LCC sur Apple GPU, effet à mesurer sur appareil).
-- **RAM unifiée ×16** (`rhi/rhi_lib_vulkan.c`) : profondeur transitoire sans mémoire (`LAZILY_ALLOCATED`), plafond de
-  tranche `MEMORY_CLASS_HUGE` à 8 Mio et plafond de recyclage `DeviceAllocator` à 16 Mio, `scaled_framebuffer`
-  paresseux par paliers largeur (`320/512/640/1024`) et hauteur (`256/480/496/512`), `framebuffer_ssaa` et
-  `bias_framebuffer` alloués à la demande, et correction du vidage sur écran noir (`w9` chargement : ne force plus un
-  `fbatlas_read_fragment(Domain_Scaled, 1024×512)` ; `mem_peak 725 → 309 Mio`, `mem_end 575 → 229 Mio`, transferts
-  `34,8 → 0 Mo`). Mémoire ×16 en régime établi sur le banc : `w1 640 → 229 Mio` (`−64 %`), `w2 640 → 234 Mio`
-  (`−63 %`), `w3 1 152 → 961 Mio` (`−17 %`), `w4 726 → 154 Mio` (`−79 %`), `w5 876 → 604 Mio` (`−31 %`).
-- **CPU JIT et mode sans JIT** (`deps/lightrec/lightrec.c`, `mednafen/psx/gpu*.{c,h}`, `mednafen/psx/cpu.c`,
-  `libretro.c`, `rhi/rhi_intf.{c,h}`) : correction d'une boucle d'attente active dans `THREADED_RECOMPILER` (ne plus
-  écraser la LUT par `NULL` et exécuter le premier passage quand `!block->function` : proxy Callgrind total `w1-jit`
-  `15,86 → 3,55 G` `−77,6 %`, `w2-jit` `11,48 → 4,15 G` `−63,8 %`) ; `software_fb` adaptatif (démarré éteint en mode
-  Vulkan, promu après `≥ 2` lectures VRAM sales `Command_FBRead` en 60 trames, désactivé après 300 trames sans lecture)
-  avec minutage bit-exact `DrawTimeAvail`/`TexCache`/`CLUT` et `GPU_SyncSoftwareCaches` ; chemin rapide en ligne pour
-  `MainRAM < 0x00800000` dans l'interpréteur sans JIT (`cpu.c`), `NO_INLINE ReadInstruction_Miss` et `memset(0xFF)` sur
-  la queue open-bus de `PSX_LoadExpansion1`. Proxy Callgrind `core_so_Ir` : `w1-jit` `1,038 G → 466 M` (`−55,1 %`
-  après correction Lightrec), `w2-jit` `1,427 G → 425 M` (`−70,2 %`), `w1-nojit` `860 M → 368 M` (`−57,2 %`).
-- **Shaders SPIR-V et caches PSO** (`rhi/shaders_vulkan/{dither,primitive,vram}.h`, 20 `prebuilt/*.inc`,
-  `rhi/rhi_lib_vulkan.c`) : initialisation paresseuse de 29 programmes optionnels (HDR, analogique, mipmaps, SSAA, MSAA,
-  24 bits, filtres), tramage Bayer 4×4 en ALU (suppression de `uDitherLUT` et `dither_lut`), enveloppement VRAM par
-  masque binaire `& FB_MASK`, et recompilation optimisée des 20 shaders modifiés (`glslc -O` sur les 12 shaders hors
-  `FILTERS` et `spirv-opt` sans inlining sur les 8 shaders `FILTERS` texturés : `20/20 spirv-val PASS`,
-  `rhi_lib_vulkan.o` `2,6 → 1,7 Mo` `−35 %`, proxy `spirv_cross` au démarrage `15,52 → 7,22 M Ir` `−53,5 %`, proxy
-  `fs_ginstr −57 à −60 %`).
-- **Audit adversarial indépendant et vérification** : relecture complète en contexte frais du diff intégral ; les 10
-  constats identifiés (4 bloquants : garde `scaling > 1` sur `can_shift`, repli OOM de `scaled_read_snapshot`, vidage
-  `rhi_intf_flush_pending_load()` avant les triangles logiciels sur quads, retours `bool` et gardes OOM des allocateurs
-  paresseux ; 4 majeurs : `rect_intersects_wrapped`, invalidation `bound_sets` Vulkan 14.2.2 + début de passe,
-  enveloppement horizontal 24 bits, borne haute des ciseaux décalés ; 2 mineurs : garde `HAVE_VULKAN` pour compilation
-  GL seule, invalidation `last_scanout` sur plage d'affichage) sont corrigés (itération 14).
-- **Résultats du banc hôte (`tools/beetle_bench`, lavapipe)** : `proj16_ms` `8,4857 → 7,4567 ms` (`−12,13 %` vs lot 2,
-  `−70,13 %` cumulé vs `24,9638 ms` d'origine), `w2-x16 5,273 → 2,651 ms`, `w3-x16 16,109 → 13,586 ms` ; `GUARD PASS`
-  (12/12 suite, 4/4 témoins `w6/w9/w7/w8`, 4/4 sans JIT, `w_fbread` 4×, sauvegardes d'état, lissage adaptatif/SSAA :
-  **0 écart** RGB et audio) ; validation Khronos `VUID = 0` sur 6/6 et SyncVal `0` sur 6/6 à ×1 (`w3` 24 trames égal à
-  la référence) ; compilation HW + compagnon SW `mednafen_psx` + Clang C89/HW/GL-seul sans avertissement.
-
-Compilation CI : le premier lot (correctif `ea95d021`) est dans la collection `4507c066` (run 46961077675) ; le
-second (correctif `2a8205aa`) dans la collection `ad79b5cb` (run 46971727927, artefact 15657945204, seuls les deux
-Beetle changent par rapport à `4507c066`) ; le troisième lot (correctif `d794b2b6`, commit `db91ffb5`) est compilé et
-épinglé dans la collection `db91ffb5` ([run 47097861749](https://github.com/TarbleFR/RewindBox/actions/runs/47097861749),
-Xcode 26.3, 16m44s, artefact `15715717488`, `56 571 865` o, SHA-256 `380c8a6f…da1c1eae` ; comparée membre par membre
-à `15702381657`, seuls `mednafen_psx_hw_libretro` `14 155 904` o `96dc9400…` `−179 704` o, `mednafen_psx_libretro`
-`9 658 840` o `8fcf3210…`, `identity.json` et `LIBRETRO_CORES.txt` diffèrent, `azahar_libretro` série 10,
-`desmume_libretro` série 8 et les 241 autres fichiers sont identiques octet pour octet ; contrat Mach-O iPhoneOS 14.0,
-26/26 exports, 0 import interdit et `libretro_source_collections.verify` réussis).
-
-Compilation iOS locale du cœur (clang 18, SDK iPhoneOS 16.5, ld64.lld, iOS 14.0) : liée, exports attendus présents,
-aucun import interdit, `_sys_icache_invalidate` importé ; `mmap` reste importé par la réservation mémoire PSX de
-`libretro.c` (PROT_NONE/RW, inchangée).
+Correctif d794b2b6, commit db91ffb5, [compilation 47097861749](https://github.com/TarbleFR/RewindBox/actions/runs/47097861749). La collection courante conserve les cœurs Beetle ; le patch en vigueur est la référence de code. Les mesures de l'ancien dispositif sont retirées. La fidélité et les performances physiques restent à vérifier.
 
 ## Non vérifié
 

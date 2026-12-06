@@ -1,6 +1,6 @@
 # RewindBox — component rules
 
-> **Toutes les campagnes de performance :** appliquer la section 6 d’[AGENTS.md](../AGENTS.md#6-autoresearch--évaluation-physique-tous-les-moteurs). Les mesures directes et leurs garde-fous sont obligatoires à chaque expérience ; les anciens scores et projections présents dans les rapports sont historiques, non prescriptifs.
+> **Règle active (6 décembre 2026).** Appliquer [AGENTS.md §6](../AGENTS.md#6-optimisations-directes--preuve-sur-appareil) : optimisations directes à partir des moteurs actuels et des nouveaux journaux physiques, sans réutiliser les anciens résultats de recherche. Les tests de justesse et reçus de livraison restent indépendants.
 
 Read only the section relevant to the current task, together with the latest
 source and receipts linked from the [current dashboard](AI_TASK_BOARD.md). For navigation see [README](README.md). These are retained
