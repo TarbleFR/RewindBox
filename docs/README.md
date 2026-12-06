@@ -1,6 +1,6 @@
 # Documentation RewindBox — point d'entrée
 
-> **Évaluation actuelle (4 décembre 2026) :** seul [AGENTS.md §6](../AGENTS.md#6-autoresearch--évaluation-physique-tous-les-moteurs) et [l'évaluateur A18 Pro](../tools/autoresearch_a18pro.py) définissent la décision par expérience. Les anciens référentiels et scores ont été retirés ; ne pas relancer les commandes archivées. Les preuves datées et tests fonctionnels restent conservés.
+> **Règle active (6 décembre 2026).** Appliquer [AGENTS.md §6](../AGENTS.md#6-optimisations-directes--preuve-sur-appareil) : optimisations directes à partir des moteurs actuels et des nouveaux journaux physiques, sans réutiliser les anciens résultats de recherche. Les tests de justesse et reçus de livraison restent indépendants.
 
 **Lire uniquement ce qui est nécessaire à la demande.** Les consignes de travail sont exclusivement dans [AGENTS.md](../AGENTS.md). Les autres documents sont des références, jamais des autorisations de lancer une mission. Reprise manuelle uniquement.
 

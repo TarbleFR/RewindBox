@@ -58,7 +58,7 @@ python3 feedback/replay.py /chemin/0426 /chemin/0436 /chemin/candidat --csv feed
 python3 pipeline/replay.py /chemin/0426 /chemin/0436 /chemin/candidat --csv pipeline.csv
 ```
 
-Le [référentiel matériel autonome](../../../tools/s2arm_a18pro/referentiel_a18pro_autonome.json) relie chaque caractéristique aux publications d’Apple ou au résultat public identifié. Le [banc Linux](../../../tools/s2arm_a18pro/bench_suite.py) conserve les délais bruts et les compteurs Cachegrind, avec la portée de chaque module. Les paramètres A18 Pro insuffisamment documentés restent inconnus.
+Les anciens outils de recherche ont ete retires. Les mesures directes historiques ne constituent pas une reference pour le moteur actuel ; appliquer AGENTS.md et verifier le pin courant.
 
 Sur Mac arm64, la médiane du p95 du lot CPU de 256 recherches passe de **0,244 à 0,206 ms à froid et de 0,193 à 0,158 ms à chaud**. La charge de feedback à quatre substitutions changeantes est sensiblement neutre (19,77 / 20,03 ms). Les reconstructions UBOLEN ordinaires s’améliorent dans les deux dispositions de code. Pour le cache facultatif stable, la disposition inversée donne un ralentissement et le témoin A/A est dispersé. Ce résultat motive une deuxième comparaison sur un autre runner. [Sorties Mac 0444](macos-0444.txt) et [compilation](https://github.com/TarbleFR/RewindBox/actions/runs/45852944537).
 

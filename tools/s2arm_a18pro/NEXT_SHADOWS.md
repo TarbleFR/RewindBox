@@ -1,6 +1,6 @@
 # Ombres NVN2 sur A18 Pro
 
-> **Archive — pas de consigne de reprise.** Le référentiel autonome précédent est retiré. Appliquer [AGENTS.md §6](../../AGENTS.md#6-autoresearch--évaluation-physique-tous-les-moteurs) et [la porte A18 Pro](../autoresearch_a18pro.py) à chaque expérience. Les anciens résultats ne justifient pas de nouveaux gains ; la reprise est manuelle.
+> **Archive — pas de consigne de reprise.** Les anciennes données de recherche sont retirées ; ne pas les réutiliser. État courant : [fiche S2Arm](../../docs/s2arm-manual-status.md) et [AGENTS.md §6](../../AGENTS.md#6-optimisations-directes--preuve-sur-appareil).
 
 > Référence de banc et de protocole uniquement. État courant unique : [fiche S2Arm](../../docs/s2arm-manual-status.md). Ne pas lire ce document comme un chantier actif ni une instruction de relance.
 
