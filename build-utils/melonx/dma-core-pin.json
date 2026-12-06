@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "4a9481aa341d571642d1f998994ac95337f72585",
-  "run": 47474922774,
-  "job": 145531996311,
+  "source": "80500bdd09954b675a196c475e8313b5eb8331ca",
+  "run": 47617627535,
+  "job": 145981269243,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 15913617632,
-  "name": "MeloNX-engine-4a9481aa341d571642d1f998994ac95337f72585",
-  "bytes": 102738403,
-  "sha256": "df970b53d88233051c981ecdb895270036a4eaa4c5f9011373232ceed081df0e",
-  "expiresAt": "2027-03-05T03:44:43Z",
+  "artifact": 15974641277,
+  "name": "MeloNX-engine-80500bdd09954b675a196c475e8313b5eb8331ca",
+  "bytes": 102720037,
+  "sha256": "7e723e8711e7ca8a6398c8eda4089483a3c95b6f626d8f9516668aa18f9277e0",
+  "expiresAt": "2027-03-06T06:22:56Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "ba68d8df762f71792f573a7abe51c8caeec9de3e8e65a503ad117feb7848ef53",
-      "bytes": 40083032
+      "sha256": "0bb6a030109d2d0fded4479563e8915c69578375cb015c7dce3446b0f9ec6631",
+      "bytes": 40082992
     },
     "iossimulator-arm64": {
-      "sha256": "79de9492ca7344abb04094bc33de7349baf4fba9bd320f754943a99e49bef73e",
-      "bytes": 40429304
+      "sha256": "4886d75275f278cbf063cfd2d841f6499e702317d1599d5657464fb1bbcc14d2",
+      "bytes": 40412760
     }
   },
   "identities": {
-    "ios-arm64": "0f83b454ddba1acf680e3c52e14ca37ad25b72af84992c151a786d0b9edfcf0e",
-    "iossimulator-arm64": "a808d31b933183137921150d0bb45b8567cf4b3767b8c56aeb89d7ea749dab66"
+    "ios-arm64": "42baa3ff972d14bc78302c853dd2abe8e7e608db3b727c1d296083e7674ff314",
+    "iossimulator-arm64": "a98316734e1139d4b1f70ae6c90ed8fc9a06c03f43f63f0a1e3be90ef2c2e533"
   },
-  "contractSha256": "652d4b6ae93a9d6fefdb4dabbd02fd7f558b2c104062e08fb8d7070e6ae782b3",
-  "resultSha256": "4660b0961915bc811716de821cb36ce353e5b30fb305bf971ad2c8c7a577dbd6",
-  "packagedFingerprint": "829c9f1e83676923561a26213c43a41eb9daba90cf6f9a436ea4985ee94a8a9a",
+  "contractSha256": "ee381d298207123ee5d762247f307e8ce7bb955845680bae6e7e83337c862aaf",
+  "resultSha256": "2ca1d6068859090efc16f0518d1093343162fd07fb4b870b2e866d2f0f83e109",
+  "packagedFingerprint": "02ebe043ee2fcf74a09c8241101a68484f0d0a4cf4be821aadfd4ffabdfe9ced",
   "replaces": {
-    "source": "fa445fec1ebb89da3ce5e458fecd521e91f55a37",
-    "run": 47461527345,
-    "artifact": 15907628258,
-    "packagedFingerprint": "b630fb64713d146d96998943bb108129ef629b00950c78bae75ec37aeddd5948",
-    "reason": "MeloNX phase 21 P0 cross-game stability & relaunch hardening on top of phase 20 Core (fa445fec1), following live multi-title Vulkan + VK_LAYER_KHRONOS_validation bisection of the IPA 879 (phase 18) -> IPA 880/881 (phase 19) cross-game regression (reproduced deterministic SIGSEGV 11 / VUID-vkUpdateDescriptorSetWithTemplate-descriptorUpdateTemplate-parameter across UE4/bindless, standard 3D non-array, and compute titles on phase 19; verified fixed in phase 20) and exhaustive phase 20 audit: adapt_p0_crossgame_stability_p21.py (7 files) hoists all loop stackalloc buffers out of ETC2Transcoder (BC2/BC3/BC7) and BC7Decoder (eliminating iOS 512 KiB ARM64 NativeAOT ThreadPool stack-overflow hazard), resets [ThreadStatic] EncoderOrdering on command-buffer recycle (SignalCommandBufferChange) and VulkanRenderer.Dispose, clears static TextureStorage.ModifiedRing and PromotionRing in VulkanRenderer.Dispose, guards PipelineBase.SetTextureAndSampler cache against disposed/storage-less views, prevents post-Dispose TextureView lazy VkImageView creation (eliminating VkImage+VkImageView leak on bindless/relaunch teardown, 2 VUID-vkDestroyDevice-device-05137 -> 0 in T11) with null-safe ImageArray fallback, and fixes default(DescriptorSetCollection) SetsCount/GetSets semantics; P0BisectSuite 11/11 PASS under Khronos validation & Sync Validation (0 new VUIDs, bit-exact ETC2/BC7 oracles), 0 per-game hacks, 0 signal suppression, ABI (47 exports)/MoltenVK/RAM Donor/host bridge preserved; authenticated build-smoke with two ARM64 simulator sessions only, not measured on iPhone."
+    "source": "4a9481aa341d571642d1f998994ac95337f72585",
+    "run": 47474922774,
+    "artifact": 15913617632,
+    "packagedFingerprint": "829c9f1e83676923561a26213c43a41eb9daba90cf6f9a436ea4985ee94a8a9a",
+    "reason": "MeloNX phase 22 P0 rendering fidelity/sync/TBDR fixes & P1 IPA 884 vs 879 pacing/LOH regression recovery on top of phase 21 Core (4a9481aa3), following complete code & physical log audit of the Hogwarts Legacy IPA 884 diagonal black half-scene defect and telemetry regressions (5.1x strict syncs, 3.7x submits, 2.6x Metal CBs, 2.3x GPU busy, 1.9x drawPrep, 366.7 MiB LOH / 268.5 MiB fragmented / 0 compactions): adapt_p0_fidelity_sync_and_tbdr_p22.py (9 files, CORRECTNESS_FIX) moves EncoderOrdering.Reset() out of mid-CB SignalCommandBufferChange to SubmitCommands (fixing dropped Render<->Compute MTLFence ordering on MoltenVK 1.4.2), disables BarrierBatch cross-pair stage coalescing, removes faulty BufferHolder.IsCurrentlyBound Rebind gates and unsafe BufferManager.TryRecycleBuffer reuse and unvalidated PipelineBase bind caches (fixing literal TBDR SwapBuffer mirror pixel corruption), clears null vertex-buffer slot in SetVertexBuffers, fixes VertexBufferUpdater NativeArray 32-vs-33 slot OOB overflow, forces DynamicState dirty on CB #0 (eliminating VUID-vkCmdDraw-None-08877), fixes Gpu.Memory.BufferManager.SetGraphicsStorageBuffer Flags dirty check, restores TBDR ResolveDepthStencil AttachmentLoadOp.Load with render-thread load-op barriers/EncoderOrdering/AddStoreOpUsage tracking, and fixes Buffer.RemoveVirtualDependency invalidation; adapt_p1_pacing_and_loh_recovery_p22.py (7 files) restores P18 strict-sync & TBDR AutoFlushCounter pacing (keeping crossCbEligible=false and DynamicExtendedState2=false) and Switch.ShouldCompactBlocking / MemoryOwner.ArrayPooling managed LOH control; all P20/P21 P0 stability invariants preserved (0 per-game new hacks, 0 signal suppression); host verification: PixelOracle 12/12 PASS (8/8 P0 reproducers FAIL on p21 -> PASS on p22, 0 VUIDs), DiffSimd 1,029/1,029 bit-exact, contract 641/641 + order + recovery + reversibility PASS; authenticated build-smoke with 47 ABI exports and two ARM64 simulator sessions only; physical iPhone 16 Pro Max (A18 Pro) validation remains NON_CONCLUANT until A/B device testing."
   }
 }
