@@ -357,6 +357,7 @@ from adapt_vulkan_descriptors_pipeline_tbdr_p20 import apply as adapt_vulkan_des
 from adapt_p0_crossgame_stability_p21 import apply as adapt_p0_crossgame_stability_p21
 from adapt_p0_fidelity_sync_and_tbdr_p22 import apply as adapt_p0_fidelity_sync_and_tbdr_p22
 from adapt_p1_pacing_and_loh_recovery_p22 import apply as adapt_p1_pacing_and_loh_recovery_p22
+from adapt_p0_diagonal_render_fix_p23 import apply as adapt_p0_diagonal_render_fix_p23
 
 
 def replace_once(path, old, new):
@@ -1015,6 +1016,7 @@ def main():
     adapted += adapt_p0_crossgame_stability_p21(source)
     adapted += adapt_p0_fidelity_sync_and_tbdr_p22(source)
     adapted += adapt_p1_pacing_and_loh_recovery_p22(source)
+    adapted += adapt_p0_diagonal_render_fix_p23(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1212,7 +1214,8 @@ def main():
                  'adapt_vulkan_descriptors_pipeline_tbdr_p20.py',
                  'adapt_p0_crossgame_stability_p21.py',
                  'adapt_p0_fidelity_sync_and_tbdr_p22.py',
-                 'adapt_p1_pacing_and_loh_recovery_p22.py']:
+                 'adapt_p1_pacing_and_loh_recovery_p22.py',
+                 'adapt_p0_diagonal_render_fix_p23.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'
