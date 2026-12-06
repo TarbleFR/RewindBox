@@ -86,6 +86,9 @@ import 'package:neostation/themes/chrome_surface.dart';
 import '../../themes/corner_radii.dart';
 import '../../widgets/glass/glass_surface.dart';
 import '../../services/user_activity_monitor.dart';
+import '../../services/carousel_video_background.dart';
+import '../../widgets/carousel_video_backdrop.dart';
+import '../../widgets/liquid_motion_clock.dart';
 
 part 'my_games_list/gamepad_nav.dart';
 part 'my_games_list/favorites_reorder.dart';
@@ -230,6 +233,24 @@ class _SystemGamesListState extends State<SystemGamesList> {
   // Media controllers.
   VideoPlayerController? _videoController;
 
+  /// The preview behind the carousel (CarouselVideoBackdrop): the controller
+  /// while it plays in the carousel view, else null. Only that layer listens,
+  /// so the preview starting or stopping never rebuilds the carousel.
+  final ValueNotifier<VideoPlayerController?> _videoBackdrop =
+      ValueNotifier<VideoPlayerController?>(null);
+
+  /// The carousel shows the preview sooner than the list's panel: the
+  /// selection has already rested [_fastNavEndDelay] when this starts.
+  static const Duration _carouselVideoStartDelay = Duration(milliseconds: 900);
+
+  /// A reload of the games asked while the selection moved, done once it
+  /// rests (a reload reads every game of the playlist on this thread).
+  bool _gamesReloadPending = false;
+
+  /// The wait of a preview fading out behind the carousel before its player
+  /// is disposed; a stop before a game completes it at once.
+  Completer<void>? _backdropLinger;
+
   /// Idle interface: the preview plays to its end instead of looping, then
   /// gives the screen back to the artwork (no decoding or frames for nobody).
   /// The next input starts it again.
@@ -302,6 +323,8 @@ class _SystemGamesListState extends State<SystemGamesList> {
     _invalidateArtworkCaches();
 
     GameLegendVisibility.hidden.addListener(_onLegendVisibilityChanged);
+    CarouselVideoBackground.enabled.addListener(_onCarouselVideoChoice);
+    unawaited(CarouselVideoBackground.load());
 
     _lastShowInfo = _configProvider.config.showGameInfo;
 
@@ -358,6 +381,7 @@ class _SystemGamesListState extends State<SystemGamesList> {
     _scrapingProvider.removeListener(_onScrapingUpdated);
     MusicPlayerService().removeListener(_onMusicPlayerStateChanged);
     GameLegendVisibility.hidden.removeListener(_onLegendVisibilityChanged);
+    CarouselVideoBackground.enabled.removeListener(_onCarouselVideoChoice);
 
     // Shared singleton — detach our listener, never dispose the instance.
     _secondaryDisplayState?.removeListener(_onSecondaryDisplayChanged);
@@ -365,6 +389,7 @@ class _SystemGamesListState extends State<SystemGamesList> {
     _achievementsController.dispose();
 
     _cleanupResources();
+    _videoBackdrop.dispose();
     _backButtonFocusNode.dispose();
     super.dispose();
   }
@@ -421,9 +446,15 @@ class _SystemGamesListState extends State<SystemGamesList> {
       // policy is derived from the newly selected view mode.
       if (previousGameViewMode != null) {
         _resetVideoState();
-        if (_selectedGame != null && newShowInfo && !_isGameLaunching) {
-          _updateSecondaryDisplay(_selectedGame!);
-          _startVideoTimer();
+        if (_selectedGame != null && !_isGameLaunching) {
+          if (newShowInfo) _updateSecondaryDisplay(_selectedGame!);
+          // The carousel shows its preview behind the boxes, Game Info or not.
+          if (newShowInfo || gameViewMode == 'carousel') _startVideoTimer();
+          // The list's details panel shows the description the other views
+          // did not load.
+          if (_showsSelectionHere && _localizedDescription == null) {
+            _loadLocalizedDescription();
+          }
         }
       }
     }
@@ -467,6 +498,12 @@ class _SystemGamesListState extends State<SystemGamesList> {
   /// Responds to SQLite database updates by reloading the game list.
   void _onDatabaseUpdated() {
     if (mounted && !_isLoadingGames && !_suppressNextDbReload) {
+      // Never in the middle of a move: it reads every game of the playlist on
+      // this thread. It comes once the selection rests.
+      if (!_selectionSettled) {
+        _gamesReloadPending = true;
+        return;
+      }
       _loadGames(markDirty: false);
     }
   }
@@ -502,6 +539,9 @@ class _SystemGamesListState extends State<SystemGamesList> {
 
     _videoTimer?.cancel();
     _musicExtractionTimer?.cancel();
+    _videoBackdrop.value = null;
+    final linger = _backdropLinger;
+    if (linger != null && !linger.isCompleted) linger.complete();
 
     if (_videoController != null) {
       final controller = _videoController!;
@@ -536,13 +576,26 @@ class _SystemGamesListState extends State<SystemGamesList> {
     if (mounted) setState(() {});
   }
 
+  /// Whether this screen draws the selection itself: the list view (its
+  /// highlight, details panel and art) and the music system. The carousel and
+  /// the grid draw their own; a move there rebuilds nothing here.
+  bool get _showsSelectionHere {
+    if (widget.system.folderName == 'music') return true;
+    final mode = _configProvider.config.gameViewMode;
+    return mode != 'grid' && mode != 'carousel';
+  }
+
   /// Core logic for updating selection and managing rapid-scrolling UI state.
   ///
   /// [forceFast] keeps the rapid-scroll UI (deferred heavy loading) engaged
   /// regardless of timing, and raises the letter overlay — used by letter
   /// jumps, whose dwell between hops is deliberately longer than
   /// [_fastNavThreshold].
-  void _updateSelectedGame(int newIndex, {bool forceFast = false}) {
+  void _updateSelectedGame(
+    int newIndex, {
+    bool forceFast = false,
+    bool rebuildNow = true,
+  }) {
     _resetVideoState();
 
     final now = DateTime.now();
@@ -559,7 +612,7 @@ class _SystemGamesListState extends State<SystemGamesList> {
     final game = _games[newIndex];
     final letter = LetterJump.letterFor(game);
 
-    setState(() {
+    void select() {
       // The art shown so far stays until the selection rests.
       if (_selectionSettled) _backgroundGame = _selectedGame;
       _selectionSettled = false;
@@ -569,7 +622,15 @@ class _SystemGamesListState extends State<SystemGamesList> {
       _isNavigatingFast = isFast;
       _isLetterJumping = forceFast;
       _currentLetter = letter;
-    });
+    }
+
+    // The carousel and the grid already show the move: nothing here to
+    // rebuild for it ([_followBrowsedGame]).
+    if (rebuildNow && _showsSelectionHere) {
+      setState(select);
+    } else {
+      select();
+    }
 
     // Debounce rapid navigation end to resume heavy resource loading. Letter
     // jumps dwell longer than this debounce, so they get a window wider than
@@ -580,17 +641,31 @@ class _SystemGamesListState extends State<SystemGamesList> {
       forceFast ? _letterJumpEndDelay : _fastNavEndDelay,
       () {
         if (mounted) {
-          setState(() {
+          void settle() {
             _isNavigatingFast = false;
             _isLetterJumping = false;
             _selectionSettled = true;
             _backgroundGame = _selectedGame;
-          });
+          }
+
+          if (_showsSelectionHere) {
+            setState(settle);
+          } else {
+            settle();
+          }
+          if (_gamesReloadPending) {
+            _gamesReloadPending = false;
+            _loadGames(markDirty: false);
+          }
           _performBackgroundOperationsForSelectedGame(force: true);
 
           Timer(const Duration(milliseconds: 200), () {
             if (mounted && !_isNavigatingFast) {
-              setState(() => _currentLetter = null);
+              if (_showsSelectionHere) {
+                setState(() => _currentLetter = null);
+              } else {
+                _currentLetter = null;
+              }
             }
           });
         }
@@ -794,17 +869,31 @@ class _SystemGamesListState extends State<SystemGamesList> {
     if (!handled && mounted) await _selectCurrentGame();
   }
 
+  /// A tap on a row of the list (or a box opened from it). Same path as a
+  /// step of the gamepad: the highlight and the scroll follow at once, the
+  /// rest of the game once the selection rests. Before, a tap loaded
+  /// everything in the frame of the tap (art, description,
+  /// RetroAchievements, box correction, preview), in the middle of the list's
+  /// scroll: the 70-120 ms freezes of the touch video of 6 December 2026.
   Future<void> _selectGame(GameModel game) async {
     final index = _gameIndexMap[game] ?? _games.indexOf(game);
-    if (index != -1) {
-      _resetVideoState();
-      setState(() {
-        _selectedGameIndex = index;
-        _selectedGame = game;
-      });
-      _scrollToSelectedItem();
-      _performBackgroundOperationsForSelectedGame();
-    }
+    if (index == -1) return;
+    if (index == _selectedGameIndex && identical(game, _selectedGame)) return;
+    _updateSelectedGame(index);
+    _scrollToSelectedItem();
+  }
+
+  /// The carousel and the grid report each game they move to: they draw the
+  /// move themselves, so this screen only follows it (the game Play starts,
+  /// the one the gamepad's actions use) without rebuilding, and does the rest
+  /// once the selection rests, as the list does. Before, each page of the
+  /// carousel rebuilt the whole screen several times and read the database
+  /// and the files of the game in the frames of the move.
+  void _followBrowsedGame(GameModel game) {
+    final index = _gameIndexMap[game] ?? _games.indexOf(game);
+    if (index == -1) return;
+    if (index == _selectedGameIndex && identical(game, _selectedGame)) return;
+    _updateSelectedGame(index, rebuildNow: false);
   }
 
   /// Centers the currently selected item within the viewport.
@@ -1673,20 +1762,28 @@ class _SystemGamesListState extends State<SystemGamesList> {
     );
   }
 
-  /// Builds the game carousel view with letter-based navigation.
+  /// Builds the game carousel view with letter-based navigation, over the
+  /// selected game's gameplay video once the selection rests on it
+  /// ([CarouselVideoBackground]).
   Widget _buildGamesCarousel() {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned.fill(
+          child: CarouselVideoBackdrop(video: _videoBackdrop),
+        ),
+        _buildGamesCarouselView(),
+      ],
+    );
+  }
+
+  Widget _buildGamesCarouselView() {
     return GamesCarousel(
       system: widget.system,
       games: _games,
       selectedIndex: _selectedGameIndex,
       fileProvider: _fileProvider,
-      onGameSelected: (game) {
-        setState(() {
-          _selectedGame = game;
-          _selectedGameIndex = _games.indexOf(game);
-        });
-        _performBackgroundOperationsForSelectedGame();
-      },
+      onGameSelected: _followBrowsedGame,
       onBack: _goBack,
       onPlay: _selectCurrentGame,
       onFavorite: _toggleFavorite,
@@ -1706,13 +1803,7 @@ class _SystemGamesListState extends State<SystemGamesList> {
       games: _games,
       selectedIndex: _selectedGameIndex,
       fileProvider: _fileProvider,
-      onGameSelected: (game) {
-        setState(() {
-          _selectedGame = game;
-          _selectedGameIndex = _games.indexOf(game);
-        });
-        _performBackgroundOperationsForSelectedGame();
-      },
+      onGameSelected: _followBrowsedGame,
       onBack: _goBack,
       onPlay: _selectCurrentGame,
       onFavorite: _toggleFavorite,

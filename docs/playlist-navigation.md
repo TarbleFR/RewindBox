@@ -90,3 +90,94 @@ l'iPhone.
 
 Aucune mesure sur iPhone : l'effet sur les gels reste à observer sur
 l'appareil, avec les lignes `UI long frame` du journal.
+
+## Navigation tactile, carrousel et vidéo de fond (6 décembre 2026)
+
+### Signalement
+
+Vidéo du mainteneur (8,2 s, playlist DS de 331 jeux en vue liste) et
+`app.log` de la session : aucune manette (`Gamepads found: 0`), sélection au
+doigt. Le mainteneur demande aussi la vidéo de gameplay du jeu en fond du
+carrousel, à la place du fond noir.
+
+Mesures faites sur la vidéo, image par image (enregistrement à 60 i/s) :
+
+- À chaque toucher, la liste commence à défiler, puis l'écran se fige 4 à
+  7 images (70 à 120 ms). Il réapparaît d'un bloc dans son état final :
+  fond, capture et temps de jeu du nouveau jeu. Le panneau de capture reste
+  noir pendant le gel.
+- Le journal ne contient aucune ligne `UI long frame` pendant la navigation :
+  le seuil de 250 ms était trop haut pour ces gels.
+- Le journal montre une recherche RetroAchievements à chaque jeu touché
+  (`No game ID found in internal DB for RA hash`) et deux rechargements
+  complets de la base (`Database loaded`) pendant la navigation.
+
+### Causes retenues
+
+1. **Toucher.** La correction du 14 novembre ne couvrait que la manette. Un
+   toucher (`_selectGame`) chargeait tout dans l'image du toucher, en plein
+   défilement :
+   - fond 1920 px et son fondu ;
+   - description et recherche RetroAchievements, en lectures SQLite
+     synchrones sur le fil de l'interface (paquet `sqlite3`, FFI) ;
+   - correction de jaquette, aperçu vidéo et écran TV.
+2. **Carrousel et grille.** À chaque page, l'écran reconstruisait toute la
+   playlist, carrousel compris, plusieurs fois : sélection, état de l'aperçu,
+   description. La même charge partait aussitôt, au milieu de l'animation.
+3. **Rechargement de la liste.** Toute notification de
+   `SqliteDatabaseProvider` relit tous les jeux de la playlist sur le fil de
+   l'interface, même pendant un défilement.
+
+L'iPhone n'a pas mesuré la part de chaque cause dans les gels.
+
+### Changements
+
+- **Toucher en liste** : même chemin que la manette (`_updateSelectedGame`).
+  La surbrillance et le défilement suivent aussitôt. Le reste arrive une fois
+  la sélection posée depuis 300 ms.
+- **Carrousel et grille** (`_followBrowsedGame`) : l'écran suit la sélection
+  sans se reconstruire (la vue dessine elle-même son déplacement). Le reste
+  attend aussi que la sélection soit posée. La description, que seule la
+  liste affiche, n'est plus lue dans ces vues. Les états de l'aperçu ne
+  reconstruisent plus que la liste (`_videoUi`).
+- **Rechargement de la liste** : demandé pendant un déplacement, il attend que
+  la sélection soit posée.
+- **Vidéo de fond du carrousel** (`CarouselVideoBackdrop`,
+  `CarouselVideoBackground`) :
+  - une fois la sélection posée, plus 0,9 s, la vidéo du jeu, si elle existe,
+    apparaît en fondu sur tout l'écran, sous un voile sombre ;
+  - elle réutilise le lecteur de l'aperçu existant : un seul AVPlayer,
+    générations, arrêt avant un jeu, coupure du son de la musique du menu ;
+  - le son suit le réglage existant (pilule son du carrousel) ;
+  - au déplacement, l'image s'efface en 180 ms avant que le lecteur soit
+    libéré (260 ms, écourté avant un lancement) ;
+  - interface au repos : la vidéo joue un passage, puis le fond revient ;
+  - seule cette couche écoute la vidéo : le carrousel n'est jamais
+    reconstruit par elle ;
+  - réglage « Fond : Vidéo / Uni » dans le menu Mode d'affichage du
+    carrousel, en 12 langues, activé par défaut ;
+  - désactivée en mode économie d'énergie et avec l'animation réduite.
+- **Journal** : seuil `UI long frame` abaissé à 50 ms
+  (`UiRefreshRateService.longFrame`).
+
+### Vérification
+
+- `test/playlist_touch_carousel_test.dart` : écran de playlist DS complet.
+  - Deux touchers rapides : le fond du jeu quitté reste seul, le jeu traversé
+    n'est jamais chargé.
+  - Une page du carrousel, puis la sélection posée : le widget du carrousel
+    reste identique (aucune reconstruction autour de lui).
+  - Avec un lecteur vidéo simulé : la vidéo apparaît derrière le carrousel une
+    fois la sélection posée, puis disparaît au déplacement avec la
+    libération du lecteur.
+  - Réglage coupé : aucun lecteur créé.
+
+  Avec l'ancien code, trois de ces quatre tests échouent.
+- `test/playlist_settle_test.dart`, `test/video_preview_lifecycle_test.dart`
+  (contrat complété), `test/grid_preview_audio_contract_test.dart`,
+  `test/ui_long_frame_log_test.dart` (cas 88 ms ajouté), tests des écrans
+  externes et de la politique audio : réussis (Flutter 3.47.2, hôte Linux).
+- `test/localization_12_locale_coverage_test.py` réussi (12 langues).
+
+Aucune mesure sur iPhone. Sur l'appareil, les lignes `UI long frame`
+(50 ms) diront si des gels restent en parcourant une playlist.

@@ -522,6 +522,9 @@ mixin AppLocale {
   static const String cardStyleGroup = 'card_style_group';
   static const String fanartCard = 'fanart_card';
   static const String boxCard = 'box_card';
+  static const String carouselBackgroundGroup = 'carousel_background_group';
+  static const String carouselBackgroundVideo = 'carousel_background_video';
+  static const String carouselBackgroundPlain = 'carousel_background_plain';
   static const String synced = 'synced';
   static const String syncing = 'syncing';
   static const String conflict = 'conflict';

@@ -293,7 +293,9 @@ class UiRefreshRateService extends ChangeNotifier with WidgetsBindingObserver {
   /// its time went: waiting for the UI thread (vsync overhead: event
   /// handlers, timers, synchronous I/O), building, or rasterizing. Freezes
   /// seen on the device (DS playlist, 14 November 2026) can then be placed.
-  static const Duration longFrame = Duration(milliseconds: 250);
+  /// 50 ms since 6 December 2026: the hitches of the DS playlist browsed by
+  /// touch lasted 70-120 ms and never reached the former 250 ms.
+  static const Duration longFrame = Duration(milliseconds: 50);
   DateTime? _lastLongFrameLog;
   int _longFramesUnlogged = 0;
 
