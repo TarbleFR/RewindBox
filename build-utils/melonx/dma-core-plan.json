@@ -266,7 +266,8 @@
   "build-utils/melonx/adapt_vulkan_descriptors_pipeline_tbdr_p20.py",
   "build-utils/melonx/adapt_p0_crossgame_stability_p21.py",
   "build-utils/melonx/adapt_p0_fidelity_sync_and_tbdr_p22.py",
-  "build-utils/melonx/adapt_p1_pacing_and_loh_recovery_p22.py"
+  "build-utils/melonx/adapt_p1_pacing_and_loh_recovery_p22.py",
+  "build-utils/melonx/adapt_p0_diagonal_render_fix_p23.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
