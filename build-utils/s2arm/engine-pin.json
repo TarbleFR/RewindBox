@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "0e715e94a261b0fe5abe91f8c15fcb5911d5810686a71d556137ccb47f3c4876",
+  "packagedFingerprint": "eac0c077f47464bb8078cfe1f3feb4c91d9b47bc28625a79f80ef977e860d953",
   "producers": {
     "engine": {
-      "run": 47646882595,
+      "run": 47665713145,
       "attempt": 1,
-      "artifact": 15986599977,
-      "name": "s2arm-engine-framework-d9580b7171ea76a5125c4982b27da3938924896a",
-      "bytes": 26014918,
-      "sha256": "bb06b39acc682fb4443a102a7ac90a427955593d1a1826fb494af5f9c975b16d",
-      "headSha": "d9580b7171ea76a5125c4982b27da3938924896a",
+      "artifact": 15995087982,
+      "name": "s2arm-engine-framework-9fe762172f2ed28cc14221bc8b2165bf91e92969",
+      "bytes": 25664137,
+      "sha256": "600e082abcfdc5557a70d23dec4609e7e53a06c3c133202158b30d18c6b213c1",
+      "headSha": "9fe762172f2ed28cc14221bc8b2165bf91e92969",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-05T12:16:45Z",
+      "expiresAt": "2027-01-05T15:28:44Z",
       "members": {
-        "S2ArmEngine.framework.zip": "8883670c73e835eb945c7586516e731595c97148b1e673daafa295ea15f869f7",
-        "NS2Pro.framework.zip": "d9f2516f196700873e954c2cc26203c6ae2a600090801de861c9dc1f33fa7da0"
+        "S2ArmEngine.framework.zip": "32eb2780e9dc4061594b05cb735caae346330938e299d792fec164342675b4df",
+        "NS2Pro.framework.zip": "c719d51bf76f26515a8b6b44ad75471ebeb2b33aa10c0f1147bf11757c8f2f24"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "bb06b39acc682fb4443a102a7ac90a427955593d1a1826fb494af5f9c975b16d",
+    "engine": "600e082abcfdc5557a70d23dec4609e7e53a06c3c133202158b30d18c6b213c1",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -86,16 +86,16 @@
       "bytes": 833
     },
     "S2ArmEngine.framework/RBIndirect/expand.metallib": {
-      "sha256": "640a6ba58875ab7f5b478eca6f9f5dd0a58cae54a604ecdbfa3d2dbd6b23454d",
-      "bytes": 8992
+      "sha256": "393599e1d509b016579b36922e44ad8a976d38cf4e4920bb0f09c67e8fa593b8",
+      "bytes": 8960
     },
     "S2ArmEngine.framework/RBIndirect/mask-check.metallib": {
-      "sha256": "5195452a61dc5fd09a89edd463b844076371e3e814480db735954248bc00fba6",
-      "bytes": 4254
+      "sha256": "cb815a03224602197fd8f330343987c6881b60eff7a136436bc652c14aa40b86",
+      "bytes": 4222
     },
     "S2ArmEngine.framework/RBIndirect/mask.metallib": {
-      "sha256": "d15a4a39cbe4df00cd4884f121f6d00233094935ee5cc111bb15deec26bff395",
-      "bytes": 4142
+      "sha256": "e39c8b7958d8f4f8b2ebdefbf835e97dfe1ab961e56bbb3ed0f3b74d60d2c15c",
+      "bytes": 4110
     },
     "S2ArmEngine.framework/RBIndirect/widen.metallib": {
       "sha256": "6ec2f2140a580d68fae4408a74ddb0cd72712ddade32220326eebf6a70f408be",
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "fbb922a92ce500f344021a788b7ab867bd685347ad501e0f1c8e0c962ee03c94",
-      "bytes": 117432936,
-      "fingerprint": "0e715e94a261b0fe5abe91f8c15fcb5911d5810686a71d556137ccb47f3c4876"
+      "sha256": "ca55e5ef49e8d6e3279d5c0d30ff579246f9606a758331a1a4d583c52e7141f5",
+      "bytes": 116705248,
+      "fingerprint": "eac0c077f47464bb8078cfe1f3feb4c91d9b47bc28625a79f80ef977e860d953"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "53fdec3ca202e9176b0aa9973476b1802096931845cd78ae8a3e1a66333d2014",
@@ -123,8 +123,8 @@
       "bytes": 34146
     },
     "S2ArmEngine.framework/fr.lproj/S2ArmHost.strings": {
-      "sha256": "c31c3a84bdb5c6c7b3bff0fec462cac55997658d09fd43e4894e4207dc9317a7",
-      "bytes": 1884
+      "sha256": "15ffb649e02cc0f5819cf252d9643a877bfe7abd5c9e9b44cf94da21293d3725",
+      "bytes": 777
     },
     "S2ArmEngine.framework/zh-Hans.lproj/InfoPlist.strings": {
       "sha256": "78c7f16614b9144af93c0ea52a182587046abd4fcade2d941e16f26c983d1b1d",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 47646882595,
+      "run": 47665713145,
       "attempt": 1,
-      "head_sha": "d9580b7171ea76a5125c4982b27da3938924896a",
+      "head_sha": "9fe762172f2ed28cc14221bc8b2165bf91e92969",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -1424,52 +1424,44 @@
           "sha256": "1911b80a9d2409d520e51b1f1df5e5537d33e6ff0533f9fed099819fdee7960b"
         },
         {
-          "name": "0320-consolidated-translator-widen-audio-services.patch",
-          "sha256": "8004f297a9fb8165b354f1bae37052d757b3435e782780a814575e6a8464365f"
+          "name": "0320-lean-foundation-views-cover-load-and-barriers.patch",
+          "sha256": "2842402ff62001cb668e184c6a6a0e448678c0be0767f7e3b217b1c87a7c3c29"
         },
         {
-          "name": "0321-consolidated-runtime-ios-lifecycle-and-park-env.patch",
-          "sha256": "3f4e50b438aabe82703ba4c84f16e43c924db75f7e48f3b0c9eb0613d306934e"
+          "name": "0321-lean-audio-runtime-256mb-gc-and-romfs.patch",
+          "sha256": "5fed1d1d4ec48953158becf551dbedcc1a5e3a2a0a8571ce7c9e44d12f1d10e5"
         },
         {
-          "name": "0322-consolidated-nvn-memory-textures-pso-and-residency.patch",
-          "sha256": "60de3e6fa692d77db06de93fbeb6208649bd4240d225262a1c59eb9ab3110276"
+          "name": "0322-lean-dshxfp-translator-parity.patch",
+          "sha256": "cdf8f91a42d29dece95a0b4bab602bd623cbeb87833d82798b3ee94363d9e693"
         },
         {
-          "name": "0323-consolidated-frame-generation-and-display-pacing.patch",
-          "sha256": "ae798bc4623508a90d1ec9170543224390a67a4bfc0fa04443d86197ad57d2ec"
+          "name": "0323-lean-host-stability-memory-and-park-resume.patch",
+          "sha256": "d7b8e3141df988c015baa9dfd9fe4ca30d58e5242f7bc5817836427e22347ae6"
         },
         {
-          "name": "0324-consolidated-nvn-hle-recording-and-dlss-optimal.patch",
-          "sha256": "576da3fa25cf99c2bac0362e59a6000599e8fc03c85fb19d4d5229d8a0e5ea49"
+          "name": "0324-lean-dsnap-four-slot-cache.patch",
+          "sha256": "8c41522a5485b662bee7c6ed320e0f3fd7bee9fb3569718e8974c85b168abf20"
         },
         {
-          "name": "0325-consolidated-metal-backend-and-tbdr-clear-batching.patch",
-          "sha256": "be397565d2e6697e95dae372ac329d24fb5284cad4a3f948f01018fd2a4b61ca"
-        },
-        {
-          "name": "0326-effective-resolution-dlss-optimal-and-shadow-scaling.patch",
-          "sha256": "d2f501c6c8b89d00e0f6f6c84ba5b861a01286ad18e04301da323c792e144dfe"
-        },
-        {
-          "name": "0327-consolidated-engine-regression-tests.patch",
-          "sha256": "a82d0ceaa100cf33be0258b2a29e3a64b7e846466382b675b24f3a66702bbd70"
+          "name": "0325-lean-metalfx-fg-0790-0856-and-review-fixes.patch",
+          "sha256": "3f418f3cfe58c1943ddb21bbf671f029b429b46f21a613682448b867c932a020"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "8883670c73e835eb945c7586516e731595c97148b1e673daafa295ea15f869f7",
-        "NS2Pro.framework.zip": "d9f2516f196700873e954c2cc26203c6ae2a600090801de861c9dc1f33fa7da0"
+        "S2ArmEngine.framework.zip": "32eb2780e9dc4061594b05cb735caae346330938e299d792fec164342675b4df",
+        "NS2Pro.framework.zip": "c719d51bf76f26515a8b6b44ad75471ebeb2b33aa10c0f1147bf11757c8f2f24"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
-        "sha256": "cc395a7df16a3d28b37f2aaeb882439d04bff649b6fc350b3a2e4e918bb489bd",
+        "sha256": "a03fe7dabc05276d38e18a6b905aa7221dfc9a3c5efdf6d12c4f86d5e46abd98",
         "files": 36
       }
     },
     "licenses": {
       "path": "Legal/S2Arm",
       "manifest": "license-sources.json",
-      "sha256": "cc395a7df16a3d28b37f2aaeb882439d04bff649b6fc350b3a2e4e918bb489bd",
+      "sha256": "a03fe7dabc05276d38e18a6b905aa7221dfc9a3c5efdf6d12c4f86d5e46abd98",
       "files": 36
     },
     "preparePatches": [
