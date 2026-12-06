@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "5b429845e9e759c0eee72f929324426eccf4d0fb",
-  "run": 47646900416,
-  "job": 146073795861,
+  "source": "2cf9338240e99f5ca1057afbee5ebf47d020c340",
+  "run": 47660041487,
+  "job": 146115253056,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 15987425015,
-  "name": "MeloNX-engine-5b429845e9e759c0eee72f929324426eccf4d0fb",
-  "bytes": 102727531,
-  "sha256": "f3866512c620ccc2db397fd69f3def815be0809297955743f650d37f7f2569d7",
-  "expiresAt": "2027-03-06T12:01:15Z",
+  "artifact": 15991994080,
+  "name": "MeloNX-engine-2cf9338240e99f5ca1057afbee5ebf47d020c340",
+  "bytes": 101713356,
+  "sha256": "bffd9deb2afbf46f4af37c4a7fa23b09230ab5b7451347c9b0fd27f9b417a404",
+  "expiresAt": "2027-03-06T14:18:20Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "1cf6a937ff4ad5c032fa3aa07b61e9fd7e58975048edcfdc7ad81a20256c28b6",
-      "bytes": 40083000
+      "sha256": "e65684fc08d3bf9b951c48628dfc3855e54ba3d0dd926bdffaffc51d2d01fd1d",
+      "bytes": 39458656
     },
     "iossimulator-arm64": {
-      "sha256": "57a88dd44f2f5fd5be0df9b7d799563c03837688d616ac44fd1debcc9b11a7d2",
-      "bytes": 40412760
+      "sha256": "c0cc6631d15157e6f828ee287d87e461aaa4872735a3941300adc8855253fef9",
+      "bytes": 39783544
     }
   },
   "identities": {
-    "ios-arm64": "ae2f35162c6298fc239e373a74098aadee515d1f00e8ff27277831d09b14a3d6",
-    "iossimulator-arm64": "2a481af34da20acdd49061d2f7b7cc42abb16f7aa7d64d87a73f20ec13327a0c"
+    "ios-arm64": "e245ddf51adaa4a8301288daaac7c1cc70c2e82704ca2b8bc88f649cd1c9f5e2",
+    "iossimulator-arm64": "e3ae133d805e4119af8f289649f1132201d23d613232f645db1df27d062a5cb9"
   },
-  "contractSha256": "250579e95522e7b4ef5ae97f85117fc2e95d68ac5b0584cf8c93a56e7734b440",
-  "resultSha256": "775222b28b8f19b134ec6d35ab24260a1639797d80e0e60d5c46d4faabb2d530",
-  "packagedFingerprint": "90180d4426da8043fa9a8094ccf141f661dae5ecac879344d0ed21a72efd2dca",
+  "contractSha256": "470f7a051f55213dbd88e03c06445cf9c2898ece1927db5c333917d4ab6abeb3",
+  "resultSha256": "f24dffb3240d0dc4c60be7e5abf5eea7c438d14d5d514d6ac94c60d301c74ccb",
+  "packagedFingerprint": "3f668b8279ed5ce627eb00ce7b8050f3d88668e0cb3f326fe90faffd8d037a98",
   "replaces": {
-    "source": "80500bdd09954b675a196c475e8313b5eb8331ca",
-    "run": 47617627535,
-    "artifact": 15974641277,
-    "packagedFingerprint": "02ebe043ee2fcf74a09c8241101a68484f0d0a4cf4be821aadfd4ffabdfe9ced",
-    "reason": "MeloNX phase 23 P0 diagonal black half-scene root-cause fix on top of phase 22 Core (80500bdd0), following complete Release 0.0.11/P18 -> P19 -> P21 -> P22 bisection of the Hogwarts Legacy (IPA 884/887) upper-left black triangle defect: adapt_p0_diagonal_render_fix_p23.py (6 existing prepared files, CORRECTNESS_FIX) reverts the Phase 19 BufferManager equality guards in SetIndexBuffer, SetVertexBuffer, SetTransformFeedbackBuffer, and SetGraphicsUniformBuffer back to unconditional dirty flagging (matching Release 0.0.11 / Phase 18) so VtgAsComputeState.RunFragment _geometryIndexDataBuffer (uint32 with 0xFFFFFFFF restart sentinels) cannot remain bound across subsequent guest indexed draws reusing the same IB range (UE4 FScreenRectangleIndexBuffer [0,1,2, 2,1,3]) and restores SignalModified write-tracking on re-bound TFB ranges, routes VtgAsComputeState.RunFragment index buffer override through _channel.BufferManager.SetIndexBuffer, adds || _feedbackLoopActive to BarrierBatch.FlushMemoryBarrier/Flush fast-path gates, fixes DescriptorSetUpdater Vulkan \u00a714.2.2 pipeline layout compatibility recovery with descending-run high-to-low rebinding and immediate Set 0 push descriptor & retained extra-set rebinds, and separates Graphics vs Compute banks + Rebind() clearing in ExtraArrayBindingTable; host verification on real Vulkan (llvmpipe + VK_LAYER_KHRONOS_validation) + GpuContext: chronological Test 1 PASS on p18 (4096/4096 green) -> FAIL on p21 & p22 (UL=(0,0,0) LR=(0,255,0), 2016/4096 black upper-left triangle) -> 7/7 PASS on fresh-prepared p23 (4096/4096 green, 0 black, 0 VUIDs), 0-byte determinism, control_source 6/6 reversible, contract 641/641 + order 258 + recovery 24/24 PASS; authenticated build-smoke with 47 ABI exports and two ARM64 simulator sessions only; physical iPhone 16 Pro Max (A18 Pro) validation remains NON_CONCLUANT until observed on device."
+    "source": "5b429845e9e759c0eee72f929324426eccf4d0fb",
+    "run": 47646900416,
+    "artifact": 15987425015,
+    "packagedFingerprint": "90180d4426da8043fa9a8094ccf141f661dae5ecac879344d0ed21a72efd2dca",
+    "reason": "MeloNX Option 1 clean reset onto pre-AutoResearch Phase 12 base (f32131dc1, IPA 867) following full audit of Build 890 (Phase 23) and Phases 13-23: removes 72 unvalidated AutoResearch and rescue adapters (-12,795 LOC; 296 adapter calls vs 366; 325 preparationInputs / 252 preparedMembers / 162 productionChanges; blocking LOH compaction left OFF by default to avoid 1.72 s freezes) while keeping/porting 4 standalone adapters on f32131dc1: (1) adapt_uma_donor_and_diskcache_p20.py (DonatedMemory Clean+Dirty coalescing, out-of-lock clear, O(log N) InsertFreeLocked, MADV_FREE_REUSABLE, UMA resident-first reuse, DetailedSnapshot preserving 3-ulong ABI; DiskCache zero-LOH reads), (2) adapt_paged_texture_array.py (1024-slot SOH pages for large bindless TextureArray), (3) adapt_paged_image_array.py (1024-slot SOH pages for ImageArray + null-safe view access), and (4) adapt_clean_correctness_fixes.py (VtgAsComputeState.RunFragment IB routing via BufferManager.SetIndexBuffer, ExtraArrayBindingTable 4-bank Gfx/Compute separation + Clear on CommitComputeBindings/Rebind, PipelineBase ctor DynamicState.ForceAllDirty, PipelineBase.SetVertexBuffers null-slot clear preserving AttributeScalarAlignment, VertexBufferUpdater 33-slot NativeArray allocation + bounds guard); host verification: 23 .NET 10 Release projects compiled with 0 errors, contract 568/568 + recovery 24/24 PASS; authenticated build-smoke (run 47660041487) with 47 ABI exports and 2 ARM64 simulator sessions only; physical iPhone 16 Pro Max (A18 Pro) validation remains NON_CONCLUANT until measured on device."
   }
 }
