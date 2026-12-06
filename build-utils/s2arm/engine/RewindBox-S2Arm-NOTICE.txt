@@ -174,3 +174,12 @@ are provided under Apache-2.0.
 RewindBox patches 0530 through 0533 modify heap diagnostic scheduling,
 registered-texture traversal, frame-interpolation safe-stop admission and
 drawable timing in the Apache-2.0 S2Arm runtime and iOS shell.
+
+RewindBox patches 0320 through 0327 (consolidated from the former 0320–0874
+series on 6 December 2026) retain the verified Apache-2.0 / MIT changes above
+without conflicting speculative patches, preserve the shader translator output
+and all third-party notices (including the seedds/nxnative MIT notice above),
+add direct NVN2 DLSS optimal resolution scaling, shadow-map scaling and
+park/resume environment cleanup, and keep TBDR clear batching and all
+correctness guards intact. No new third-party dependency or Nintendo data is
+added.
