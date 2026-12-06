@@ -292,7 +292,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
         visible = true; updateMemoryGraph()
         guard !started else { return }; started = true
         if closing {
-            dismiss(animated:true) { [finished] in finished(.success(())) }
+            dismiss(animated:false) { [finished] in finished(.success(())) }
             return
         }
         recordCapture(nil)
@@ -319,14 +319,14 @@ final class MeloNXMetalSessionViewController: UIViewController {
                     self?.skinSession?.close(); self?.skinSession = nil
                     self?.router?.close(); MeloNXTextInput.shared.detach(self); self?.closing = true; self?.updateMemoryGraph()
                     if let self, self.presentingViewController != nil {
-                        self.dismiss(animated:true) { finished(result) }
+                        self.dismiss(animated:false) { finished(result) }
                     } else { finished(result) }
                 }
         } catch {
             MeloNXHeapSample.shared.end()
             MeloNXStdioCapture.end(); UIApplication.shared.isIdleTimerDisabled = false
             let failure = error as? MeloNXHostError ?? .load(String(describing:error))
-            dismiss(animated:true) { [finished] in finished(.failure(failure)) }
+            dismiss(animated:false) { [finished] in finished(.failure(failure)) }
         }
     }
 

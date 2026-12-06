@@ -98,6 +98,9 @@ class GamepadNavigationManager {
     }
   }
 
+  /// Whether a layer with [id] is currently present in the navigation stack.
+  static bool hasLayer(String id) => _stack.any((layer) => layer.id == id);
+
   /// Removes a navigation layer by its identifier and reactivates the new top layer.
   static void popLayer(String id) {
     if (_stack.isEmpty) return;

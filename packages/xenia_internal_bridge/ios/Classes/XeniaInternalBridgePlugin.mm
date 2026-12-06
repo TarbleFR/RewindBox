@@ -23,6 +23,7 @@
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #include <fcntl.h>
+#include <malloc/malloc.h>
 #include <unistd.h>
 #include <atomic>
 #include <string>
@@ -1065,6 +1066,8 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
     char failure[512] = {0};
     const int clean = api ? api->shutdown(kXeniaShutdownTimeoutMs, failure, sizeof failure) : 1;
     NSString* shutdownDetail = @(failure);
+    [NSURLCache.sharedURLCache removeAllCachedResponses];
+    malloc_zone_pressure_relief(NULL, 0);
     dispatch_async(dispatch_get_main_queue(), ^{
       void (^finish)(void) = ^{
         if (clean == 0) {
@@ -1087,7 +1090,7 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
         }
       };
       if (controller.presentingViewController) {
-        [controller.presentingViewController dismissViewControllerAnimated:YES completion:finish];
+        [controller.presentingViewController dismissViewControllerAnimated:NO completion:finish];
       } else {
         finish();
       }

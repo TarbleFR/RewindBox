@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:armsx2_internal_bridge/armsx2_internal_bridge.dart';
+import 'package:libretro_internal_bridge/libretro_internal_bridge.dart';
 import 'package:xenia_internal_bridge/xenia_internal_bridge.dart';
 import 'package:neostation/services/s2arm_internal_service.dart';
 import 'package:flutter/widgets.dart';
@@ -389,6 +390,45 @@ class GameLaunchManager extends ChangeNotifier with WidgetsBindingObserver {
       // A game can close while its launch reply is still coming back from the native bridge.
       if (current() && !S2ArmInternalService.sessionRunning) _triggerClose();
       _log.i('[GameLaunchManager] S2Arm uses native session-end monitoring.');
+      return;
+    }
+
+    if (Platform.isIOS && emulatorExe == 'ios_libretro_internal') {
+      _embeddedSessionSubscription = LibretroInternalBridge.sessionEvents
+          .listen((event) {
+            if (current()) {
+              _log.i(
+                '[GameLaunchManager] Libretro native session ended: '
+                '${event['reason'] ?? 'unknown'}',
+              );
+              _triggerClose();
+            }
+          });
+      // Keep polling as a safety net in case the session ended before
+      // monitoring subscribed.
+      _startDesktopPolling(emulatorExe, generation);
+      _log.i('[GameLaunchManager] Libretro uses native session-end monitoring.');
+      return;
+    }
+
+    if (Platform.isIOS && emulatorExe == 'ios_melonx_internal') {
+      _embeddedSessionSubscription = MelonxInternalService.sessionEvents.listen(
+        (event) async {
+          if (!current()) return;
+          _monitoringTimer?.cancel();
+          _monitoringTimer = null;
+          _log.i(
+            '[GameLaunchManager] MeloNX native session ended: '
+            '${event['reason'] ?? 'unknown'}',
+          );
+          await _recordNativeQuarantine(emulatorExe, generation);
+          if (current()) _triggerClose();
+        },
+      );
+      // Keep polling as a safety net in case the session ended before
+      // monitoring subscribed or without a channel notification.
+      _startDesktopPolling(emulatorExe, generation);
+      _log.i('[GameLaunchManager] MeloNX uses native session-end monitoring.');
       return;
     }
 

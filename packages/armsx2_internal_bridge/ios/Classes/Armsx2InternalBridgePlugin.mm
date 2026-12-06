@@ -20,6 +20,7 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
+#import <malloc/malloc.h>
 #import <os/lock.h>
 #include <cmath>
 
@@ -777,6 +778,11 @@ static UIViewController* ARMSX2RootViewController(void) {
       if (!ok && error[0]) message = [NSString stringWithUTF8String:error] ?: @"";
     }
     ARMSX2JitAbortTransaction();
+    if (ok) {
+      [ARMSX2SkinOverlay clearImageCache];
+      [NSURLCache.sharedURLCache removeAllCachedResponses];
+      malloc_zone_pressure_relief(NULL, 0);
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
       if (!ok) {
         self.operationBusy = NO;

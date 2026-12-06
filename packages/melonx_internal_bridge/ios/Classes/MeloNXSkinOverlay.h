@@ -59,6 +59,8 @@ FOUNDATION_EXPORT NSString* _Nullable MeloNXSkinConsoleOfGameType(NSString* _Nul
 @property(nonatomic, copy, nullable) dispatch_block_t layoutChanged;
 /// Every held input released (buttons, D-pad, sticks), as when the finger leaves.
 - (void)releaseAllInputs;
+/// Releases decoded Switch controller skin images cached in RAM.
++ (void)clearImageCache;
 @end
 
 NS_ASSUME_NONNULL_END

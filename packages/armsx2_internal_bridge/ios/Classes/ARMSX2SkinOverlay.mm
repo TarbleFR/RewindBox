@@ -402,15 +402,26 @@ static UIImage* A2SkinPDF(NSString* path, CGSize points) {
   return image;
 }
 
-static UIImage* A2SkinImage(NSString* path, CGSize points) {
-  if (path == nil || !(points.width >= 1) || !(points.height >= 1)) return nil;
-  if (points.width > 4096 || points.height > 4096) return nil;
+static NSCache<NSString*, UIImage*>* A2SkinImageCache(void) {
   static NSCache<NSString*, UIImage*>* cache;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
     cache = [NSCache new];
     cache.countLimit = 96;
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidReceiveMemoryWarningNotification
+                                                    object:nil
+                                                     queue:nil
+                                                usingBlock:^(__unused NSNotification* notification) {
+                                                  [cache removeAllObjects];
+                                                }];
   });
+  return cache;
+}
+
+static UIImage* A2SkinImage(NSString* path, CGSize points) {
+  if (path == nil || !(points.width >= 1) || !(points.height >= 1)) return nil;
+  if (points.width > 4096 || points.height > 4096) return nil;
+  NSCache<NSString*, UIImage*>* cache = A2SkinImageCache();
   const BOOL pdf = [path.pathExtension.lowercaseString isEqualToString:@"pdf"];
   NSString* key = pdf ? [NSString stringWithFormat:@"%@|%.0fx%.0f", path, points.width, points.height] : path;
   UIImage* image = [cache objectForKey:key];
@@ -944,6 +955,10 @@ static CGRect A2SkinAspectFit(CGRect bounds, CGFloat aspect) {
       if (strongSelf.menuHandler != nil) strongSelf.menuHandler();
     });
   }
+}
+
++ (void)clearImageCache {
+  [A2SkinImageCache() removeAllObjects];
 }
 
 @end

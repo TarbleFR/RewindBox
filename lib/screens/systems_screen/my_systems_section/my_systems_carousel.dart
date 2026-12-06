@@ -372,6 +372,8 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
     }
 
     // SCENARIO B: System Library Navigation.
+    bool needsDatabaseRefresh = true;
+
     try {
       if (systemInfo.folderName == 'all') {
         final allGamesSystem = _createAllGamesSystem(
@@ -382,11 +384,13 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
           fileProvider: fileProvider,
         );
 
-        await ConsoleBubbleScope.open<void>(
-          context,
-          identity: systemInfo.folderName ?? systemInfo.title ?? 'all',
-          builder: (context) => targetScreen,
-        );
+        needsDatabaseRefresh =
+            await ConsoleBubbleScope.open<bool>(
+              context,
+              identity: systemInfo.folderName ?? systemInfo.title ?? 'all',
+              builder: (context) => targetScreen,
+            ) ??
+            true;
       } else if (systemInfo.folderName == 'android') {
         final systemMeta = configProvider.detectedSystems.firstWhere(
           (system) => system.folderName == 'android',
@@ -406,11 +410,13 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
           system: systemMeta,
           fileProvider: fileProvider,
         );
-        await ConsoleBubbleScope.open<void>(
-          context,
-          identity: systemInfo.folderName ?? systemInfo.title ?? 'all',
-          builder: (context) => targetScreen,
-        );
+        needsDatabaseRefresh =
+            await ConsoleBubbleScope.open<bool>(
+              context,
+              identity: systemInfo.folderName ?? systemInfo.title ?? 'all',
+              builder: (context) => targetScreen,
+            ) ??
+            true;
       }
     } finally {
       _isOpeningPlaylist = false;
@@ -420,7 +426,7 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
         // Ensure secondary display is synchronized upon return.
         await _updateSecondaryScreenName();
 
-        if (context.mounted) {
+        if (context.mounted && needsDatabaseRefresh) {
           Provider.of<SqliteDatabaseProvider>(context, listen: false).refresh();
         }
       }

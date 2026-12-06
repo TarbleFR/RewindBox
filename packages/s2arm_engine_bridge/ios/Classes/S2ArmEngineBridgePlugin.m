@@ -17,6 +17,7 @@
 #import <dlfcn.h>
 #import <errno.h>
 #import <mach/mach.h>
+#import <malloc/malloc.h>
 #import <os/proc.h>
 #import <sys/clonefile.h>
 #import <sys/mount.h>
@@ -1507,6 +1508,8 @@ static void s2arm_session_parked(const char *reason, void *context) {
       self.menuStrings = nil;
       if (saveFolder) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ S2ArmLogSaveImport(saveFolder); });
       S2ArmPreparationGameRunning(NO);
+      [NSURLCache.sharedURLCache removeAllCachedResponses];
+      malloc_zone_pressure_relief(NULL, 0);
       S2ArmJournalSessionMemory("gameView", "closed", gid, self.graphicsSession, YES);
       dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ S2ArmExportRunningEngineLog(gid); });
       [self.channel invokeMethod:@"sessionEnded" arguments:@{@"code" : @(S2A_RB_ENDED_NORMAL), @"reason" : why, @"parked" : @YES}];
@@ -1529,6 +1532,8 @@ static void s2arm_session_ended(int code, const char *reason, void *context) {
       self.menuStrings = nil;
       if (saveFolder) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ S2ArmLogSaveImport(saveFolder); });
       S2ArmPreparationGameRunning(NO);
+      [NSURLCache.sharedURLCache removeAllCachedResponses];
+      malloc_zone_pressure_relief(NULL, 0);
       S2ArmJournalSessionMemory("gameView", "closed", gid, self.graphicsSession, NO);
       [self.channel invokeMethod:@"sessionEnded" arguments:@{@"code" : @(code), @"reason" : why}];
     }];

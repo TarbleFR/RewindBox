@@ -13,7 +13,22 @@ abstract final class EmbeddedIOSSessionStatus {
     'ios_rpcs3_internal': MethodChannel('neostation/rpcs3_internal'),
     'ios_libretro_internal': MethodChannel('neostation/libretro_internal'),
   };
+
+  /// All in-process embedded iOS runtimes (both polled and event-driven).
+  /// They own their native lifetime and must not be ended by iOS foreground
+  /// lifecycle edges in [GameLaunchService.handleAppResumed].
+  static const _embeddedExecutables = <String>{
+    'ios_melonx_internal',
+    'ios_dolphin_internal',
+    'ios_rpcs3_internal',
+    'ios_libretro_internal',
+    'ios_armsx2_internal',
+    'ios_xenia_internal',
+    'ios_s2arm_internal',
+  };
+
   static bool handles(String? name) => _channels.containsKey(name);
+  static bool isEmbedded(String? name) => _embeddedExecutables.contains(name);
   static Future<bool> isActive(String name) async {
     final channel = _channels[name];
     if (channel == null) throw ArgumentError.value(name, 'name');

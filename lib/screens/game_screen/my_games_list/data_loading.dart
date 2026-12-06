@@ -59,10 +59,11 @@ extension _DataLoading on _SystemGamesListState {
     }
   }
 
-  Future<void> _loadGames() async {
+  Future<void> _loadGames({bool markDirty = true}) async {
     if (!mounted || _isLoadingGames) return;
     if (_isRpcs3Library && !_rpcs3FirmwareReady) return;
     _isLoadingGames = true;
+    if (markDirty) _databaseDirty = true;
 
     final isInitialLoad = _games.isEmpty;
     if (isInitialLoad) {

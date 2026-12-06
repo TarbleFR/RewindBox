@@ -178,6 +178,35 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('iOS embedded launches do not stall for two seconds', (tester) async {
+    navigator = GlobalKey<NavigatorState>(); closed = 0; error = null;
+    GameService.pending = false; GameService.calls = 0;
+    GameService.requestedWiimmfi = null;
+    GameService.result = Completer<GameLaunchResult>();
+    GameLaunchManager().phase = null; GameLaunchManager().starts = 0;
+    GameLaunchManager().closeRouteImmediately = false;
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: navigator,
+      theme: ThemeData(platform: TargetPlatform.iOS),
+      home: Builder(builder: (context) {
+        launcherContext = context;
+        return const Scaffold(body: Text('library'));
+      }),
+    ));
+    launchFuture = launchGameWithDialog(context: launcherContext, game: GameModel(),
+      system: SystemModel('3ds'), fileProvider: FileProvider(),
+      onGameClosed: () { closed++; });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(GameService.calls, 0);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(GameService.calls, 1);
+    GameService.result.complete(GameLaunchResult(true));
+    await tester.pump(); await launchFuture;
+    expect(GameLaunchManager().starts, 1);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('failure preserves its detail and removes only the launch dialog', (tester) async {
     await mount(tester); await start(tester);
     showDialog<void>(context: launcherContext, builder: (_) => const Text('other-dialog'));

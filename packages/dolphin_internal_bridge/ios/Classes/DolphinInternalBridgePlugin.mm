@@ -36,6 +36,7 @@
 #import <Security/Security.h>
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
+#import <malloc/malloc.h>
 #import <poll.h>
 #import <stdio.h>
 #import <string.h>
@@ -2652,6 +2653,9 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   self.helperSession = nil;
   [self endAchievementSession];
   [self cleanupSharedResourcesAndUI];
+  [DOLSkinOverlay clearImageCache];
+  [NSURLCache.sharedURLCache removeAllCachedResponses];
+  malloc_zone_pressure_relief(NULL, 0);
   @synchronized(self) { self.launchInProgress = NO; }
   if (saveToken.length > 0 && savesFlushed) {
     // Core shutdown/joins and resource cleanup above have completed. A mere

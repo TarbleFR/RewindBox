@@ -40,7 +40,13 @@ class GameService {
 }
 class MelonxInternalService {
   static bool quarantined = false;
+  static final controller = StreamController<Map<String, dynamic>>.broadcast();
+  static Stream<Map<String, dynamic>> get sessionEvents => controller.stream;
   static Future<bool> refreshSessionQuarantine() async => quarantined;
+}
+class LibretroInternalBridge {
+  static final controller = StreamController<Map<String, dynamic>>.broadcast();
+  static Stream<Map<String, dynamic>> get sessionEvents => controller.stream;
 }
 class Armsx2InternalBridge {
   static final controller = StreamController<Map<String, dynamic>>.broadcast();
@@ -174,6 +180,40 @@ void main() {
     manager.onDialogDisposed(); await flush();
     expect(events, isNot(contains('activate'))); expect(events, isNot(contains('resume')));
     expect(music.playing, isFalse); expect(sfx.isEnabled, isFalse);
+  });
+  test('Libretro and MeloNX close immediately on native sessionEnded without waiting for polling', () async {
+    sfx.isEnabled = true; music.playing = true;
+    MelonxInternalService.quarantined = false;
+    await manager.beginSession();
+    manager.onGameStarted(emulatorExe: 'ios_libretro_internal');
+    LibretroInternalBridge.controller.add({'reason': 'user_exit', 'success': true});
+    await flush();
+    expect(manager.phase, GameLaunchPhase.closing);
+    manager.completeClose(); manager.onDialogDisposed(); await flush();
+    expect(manager.isActive, isFalse);
+    expect(music.playing, isTrue); expect(sfx.isEnabled, isTrue);
+
+    await manager.beginSession();
+    manager.onGameStarted(emulatorExe: 'ios_melonx_internal');
+    MelonxInternalService.controller.add({'reason': 'closed', 'quarantined': false});
+    await flush();
+    expect(manager.phase, GameLaunchPhase.closing);
+    expect(manager.closeFailureKey, isNull);
+    manager.completeClose(); manager.onDialogDisposed(); await flush();
+    expect(manager.isActive, isFalse);
+    expect(music.playing, isTrue); expect(sfx.isEnabled, isTrue);
+
+    MelonxInternalService.quarantined = true;
+    await manager.beginSession();
+    manager.onGameStarted(emulatorExe: 'ios_melonx_internal');
+    MelonxInternalService.controller.add({'reason': 'quarantined', 'quarantined': true});
+    await flush();
+    expect(manager.phase, GameLaunchPhase.closing);
+    expect(manager.closeFailureKey, 'quarantined');
+    manager.completeClose(); manager.userDismiss(); manager.onDialogDisposed(); await flush();
+    expect(manager.isActive, isFalse);
+    expect(music.playing, isFalse); expect(sfx.isEnabled, isFalse);
+    MelonxInternalService.quarantined = false;
   });
 }
 '''

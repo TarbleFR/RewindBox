@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 
@@ -27,6 +28,14 @@ abstract final class MelonxInternalService {
   static final libraryEditing = ValueNotifier(false);
   static bool get _editing => libraryEditing.value;
   static bool _diagnosticsInstalled = false;
+  static final StreamController<Map<String, dynamic>> _sessionEvents =
+      StreamController<Map<String, dynamic>>.broadcast();
+
+  /// Emits once a native MeloNX session finishes teardown and donor retirement.
+  static Stream<Map<String, dynamic>> get sessionEvents {
+    _installDiagnostics();
+    return _sessionEvents.stream;
+  }
 
   /// A run returned while its native host stayed active: guest resources may
   /// still be in use. No engine starts until RewindBox restarts (never cleared).
@@ -61,6 +70,15 @@ abstract final class MelonxInternalService {
     if (_diagnosticsInstalled) return;
     _diagnosticsInstalled = true;
     channel.setMethodCallHandler((call) async {
+      if (call.method == 'sessionEnded') {
+        final arguments = call.arguments;
+        _sessionEvents.add(
+          arguments is Map
+              ? Map<String, dynamic>.from(arguments)
+              : const <String, dynamic>{'reason': 'closed'},
+        );
+        return null;
+      }
       if (call.method == 'saveGameGraphics' && call.arguments is Map) {
         final values = Map<String, dynamic>.from(call.arguments as Map);
         final game = values['gamePath'];

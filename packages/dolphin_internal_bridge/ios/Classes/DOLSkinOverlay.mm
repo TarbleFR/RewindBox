@@ -485,15 +485,26 @@ static UIImage* DOLSkinPDF(NSString* path, CGSize points) {
   return image;
 }
 
-static UIImage* DOLSkinImage(NSString* path, CGSize points) {
-  if (path == nil || !(points.width >= 1) || !(points.height >= 1)) return nil;
-  if (points.width > 4096 || points.height > 4096) return nil;
+static NSCache<NSString*, UIImage*>* DOLSkinImageCache(void) {
   static NSCache<NSString*, UIImage*>* cache;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
     cache = [NSCache new];
     cache.countLimit = 96;
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidReceiveMemoryWarningNotification
+                                                    object:nil
+                                                     queue:nil
+                                                usingBlock:^(__unused NSNotification* notification) {
+                                                  [cache removeAllObjects];
+                                                }];
   });
+  return cache;
+}
+
+static UIImage* DOLSkinImage(NSString* path, CGSize points) {
+  if (path == nil || !(points.width >= 1) || !(points.height >= 1)) return nil;
+  if (points.width > 4096 || points.height > 4096) return nil;
+  NSCache<NSString*, UIImage*>* cache = DOLSkinImageCache();
   const BOOL pdf = [path.pathExtension.lowercaseString isEqualToString:@"pdf"];
   NSString* key = pdf ? [NSString stringWithFormat:@"%@|%.0fx%.0f", path, points.width, points.height] : path;
   UIImage* image = [cache objectForKey:key];
@@ -1100,6 +1111,10 @@ static CGRect DOLSkinPlace(DOLSkinRepresentation* skin, CGRect bounds, UIEdgeIns
       if (strongSelf.menuHandler != nil) strongSelf.menuHandler();
     });
   }
+}
+
++ (void)clearImageCache {
+  [DOLSkinImageCache() removeAllObjects];
 }
 
 @end

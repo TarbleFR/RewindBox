@@ -124,5 +124,6 @@ final class MeloNXSkinSession {
         overlay.releaseAllInputs()
         observers.removeAll()
         overlay.removeFromSuperview()
+        MeloNXSkinOverlay.clearImageCache()
     }
 }

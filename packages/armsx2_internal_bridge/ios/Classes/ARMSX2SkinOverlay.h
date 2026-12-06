@@ -52,6 +52,8 @@ FOUNDATION_EXPORT NSString* _Nullable ARMSX2SkinConsoleOfGameType(NSString* _Nul
 @property(nonatomic, copy, nullable) dispatch_block_t layoutChanged;
 /// Every held input released (buttons, D-pad, sticks), as when the finger leaves.
 - (void)releaseAllInputs;
+/// Releases decoded PS2 controller skin images cached in RAM.
++ (void)clearImageCache;
 @end
 
 NS_ASSUME_NONNULL_END

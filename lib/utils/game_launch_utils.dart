@@ -32,6 +32,15 @@ Future<void> launchGameWithDialog({
   Future<void> Function(BuildContext context, GameLaunchResult result)?
   onLaunchFailed,
 }) async {
+  // Capture platform before async gaps; on iOS RewindBox runs embedded engines
+  // in-process so there is no Android activity-backgrounding window to wait out.
+  final isIOS = Theme.of(context).platform == TargetPlatform.iOS;
+
+  // Release decoded browsing artwork from RAM uniformly across every launch
+  // entry point (playlist, recent games, search, manage dialog).
+  PaintingBinding.instance.imageCache.clear();
+  PaintingBinding.instance.imageCache.clearLiveImages();
+
   // Open the launch-pending window immediately so a transient app resume during
   // the dialog/handoff can't clear the Now Playing state (see
   // GameService.isGameLaunchInProgress). Closed by _registerGameLaunch on
@@ -78,7 +87,9 @@ Future<void> launchGameWithDialog({
   }
 
   try {
-    await Future.delayed(const Duration(seconds: 2));
+    await Future.delayed(
+      isIOS ? const Duration(milliseconds: 120) : const Duration(seconds: 2),
+    );
     if (!context.mounted || !dialogRoute.isActive) {
       GameService.clearLaunchPending();
       closeLaunchDialog();

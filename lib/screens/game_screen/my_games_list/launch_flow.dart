@@ -98,7 +98,13 @@ extension _LaunchFlow on _SystemGamesListState {
           _selectedGameIndex = gameIndex;
         }
       });
-      _databaseProvider.refresh();
+      _databaseDirty = false;
+      _suppressNextDbReload = true;
+      try {
+        await _databaseProvider.refresh();
+      } finally {
+        _suppressNextDbReload = false;
+      }
     } catch (e) {
       _SystemGamesListState._log.e(
         'Error refreshing game data after gameplay: $e',
@@ -209,7 +215,7 @@ extension _LaunchFlow on _SystemGamesListState {
         onGameClosed: _reactivateGamepadNavigation,
         onLaunchFailed: (ctx, result) async {
           // Restore memory on failed launch.
-          if (mounted) _loadGames();
+          if (mounted) _loadGames(markDirty: false);
           if (mounted && _isGameLaunching) {
             rebuild(() => _isGameLaunching = false);
           }
