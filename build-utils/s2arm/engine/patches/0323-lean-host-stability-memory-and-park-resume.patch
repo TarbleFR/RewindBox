@@ -1,0 +1,1764 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 4be1458..0ed3bdf 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -1693,14 +1693,14 @@ void nvn_be_sub_begin(void) {
+     // pick an allocator the GPU has finished with; if all are in use create a new one; only at the cap wait for the oldest one. How far ahead it runs is bounded by the wait where the game acquires the swapchain texture, same as the old interface.
+     // Metal 3 has no allocators: every submission takes a fresh command buffer (m3_cb)
+     if (!g_m3) {
+-        int alloc_i = -1; uint64_t done = g_done;
++        int alloc_i = -1, can_reset = 1; uint64_t done = g_done;
+         for (int i = 0; i < g_alloc_n; i++) if (g_alloc_fence[i] <= done) { alloc_i = i; break; }
+         if (alloc_i < 0 && g_alloc_n < ALLOC_MAX) { NSError *ae = nil; MTL4CommandAllocatorDescriptor *ad = [MTL4CommandAllocatorDescriptor new];
+             g_alloc4[g_alloc_n] = [g_dev newCommandAllocatorWithDescriptor:ad error:&ae]; if (!g_alloc4[g_alloc_n]) MDIE("failed to create a new MTL4CommandAllocator: %s", ae.localizedDescription.UTF8String);
+             alloc_i = g_alloc_n++; g_alloc_grown++; }
+-        if (alloc_i < 0) { alloc_i = 0; for (int i = 1; i < g_alloc_n; i++) if (g_alloc_fence[i] < g_alloc_fence[alloc_i]) alloc_i = i; g_alloc_waits++; if (!nvn_be_wait(g_alloc_fence[alloc_i], UINT64_MAX)) rec_drain(); }   // RewindBox (patch 0337): not reached (session stop): dm-encode may still encode a handed-over piece into it; done with it before the reset
++        if (alloc_i < 0) { alloc_i = 0; for (int i = 1; i < g_alloc_n; i++) if (g_alloc_fence[i] < g_alloc_fence[alloc_i]) alloc_i = i; g_alloc_waits++; if (!nvn_be_wait(g_alloc_fence[alloc_i], UINT64_MAX)) { rec_drain(); can_reset = 0; } }   // RewindBox (patch 0337/0361): cancelled wait proves nothing about GPU completion; drain encode worker and keep in-flight allocator memory
+         g_alloc_cur = alloc_i;
+-        [g_alloc4[alloc_i] reset];
++        if (can_reset) [g_alloc4[alloc_i] reset];
+         [g_cb beginCommandBufferWithAllocator:g_alloc4[alloc_i]];
+     }
+     ts_sub_begin(); sub_cut_begin();
+@@ -5391,6 +5391,14 @@ static int gpw_any_stale(const uint8_t *mem, uint64_t size);
+ static _Atomic int g_rb_orph_early_option;
+ static int rb_orph_early_on(void) { return rb_pacing_setting(&g_rb_orph_early_option, "S2A_RB_ORPHAN_EARLY"); }
+ static uint64_t g_rb_orph_passes;   // the frame hook's passes (its thread), for the timing line below
++// RewindBox (patch 0623): a pass that had candidates and let none go is followed by 1, 2, then 4 skipped passes (the
++//   300-frame hook), back to every pass as soon as one lets a texture go, the governor leaves NORMAL or memory is low.
++//   Fire Emblem, IPA 855: every pass checked the same 62-122 GPU-written candidates for 7.0-11.5 ms on the presenting
++//   thread and let none go, ten times in a row. A skipped pass only delays the release of textures nothing references;
++//   the low-region ledger's give-back (alias_orph_evict) is not affected. S2A_RB_ORPHAN_BACKOFF=0: every pass, as before.
++static unsigned g_rb_orph_skip, g_rb_orph_backoff;   // the frame hook's thread
++static uint64_t g_rb_orph_skipped;
++static int rb_orph_backoff_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ORPHAN_BACKOFF"); v = !(e && !strcmp(e, "0")); } return v; }
+ static const s2a_lowva_api *g_orph_lv; static int g_orph_lv_me; static int64_t g_orph_noted;   // the low-region ledger (NULL: unit tests / replay), our user number, the bytes noted to it
+ static int alias_orph_cand(uint32_t i, CFSetRef held, alias_key *k) {   // caller holds g_smu: entry i is unreferenced, idle, not display / video
+     if (!g_alias.vals[i] || CFSetContainsValue(held, g_alias.vals[i])) return 0;
+@@ -5404,8 +5412,46 @@ static int alias_orph_cand(uint32_t i, CFSetRef held, alias_key *k) {   // calle
+ //   before g_smu, as everywhere) and g_smu. S2A_RB_ORPHAN_ID_HELD=0: as before
+ static pthread_mutex_t g_rmu;
+ static CFMutableSetRef rb_alias_held_ids(void);
++static CFMutableSetRef rb_alias_held_ids_for(CFSetRef cands);   // RewindBox (patch 0422/0666/0684)
+ static _Atomic uint64_t g_rb_orph_id_held;   // orphan candidates kept because a registered texture ID still reads them
+ static int rb_orph_id_held_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ORPHAN_ID_HELD"); v = !(e && !strcmp(e, "0")); } return v; }
++// RewindBox (patch 0666/0684/0685): O(1) texture-ID hold index and one-walk orphan pass.
++static _Atomic uint64_t g_rb_treg_holds;   // twice per view store by a texture ID (odd = store in progress)
++static inline void rb_treg_hold_mark(void) { atomic_fetch_add_explicit(&g_rb_treg_holds, 1, memory_order_seq_cst); }
++static uint64_t g_rb_orph_rewalk_made, g_rb_orph_rewalk_spared, g_rb_orph_unasked;
++static int rb_orph_one_walk_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ORPHAN_ONE_WALK"); v = !(e && !strcmp(e, "0")); } return v; }
++static int rb_th_cands_parentless(const void *const *v, CFIndex n);
++#include "rb_treg_holds.h"
++static rb_treg_holds g_rb_th; static os_unfair_lock g_rb_th_lock = OS_UNFAIR_LOCK_INIT;
++static uint64_t g_rb_th_answers, g_rb_th_counted, g_rb_th_busy, g_rb_th_checked, g_rb_th_missing, g_rb_th_parented;
++static int rb_orph_index_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ORPHAN_INDEX"); v = !(e && !strcmp(e, "0")) && rb_orph_id_held_on(); } return v; }
++static void rb_th_take(const void *a, const void *b, const void *c) {
++    if (!rb_orph_index_on()) return;
++    os_unfair_lock_lock(&g_rb_th_lock); rb_th_hold3(&g_rb_th, a, b, c); os_unfair_lock_unlock(&g_rb_th_lock);
++}
++static void rb_th_let(void **a, void **b, void **c) {
++    if (!rb_orph_index_on()) return;
++    os_unfair_lock_lock(&g_rb_th_lock); rb_th_drop3(&g_rb_th, *a, *b, *c); *a = *b = *c = NULL; os_unfair_lock_unlock(&g_rb_th_lock);
++}
++static CFMutableSetRef rb_th_ids_for(CFSetRef cands, uint64_t h0) {
++    const CFIndex n = rb_orph_index_on() ? CFSetGetCount(cands) : 0;
++    if (n <= 0) return NULL;
++    if (h0 & 1) { g_rb_th_busy++; return NULL; }
++    const void *few[64], **v = n <= 64 ? few : malloc((size_t)n * sizeof *v);
++    if (!v) return NULL;
++    CFSetGetValues(cands, v);
++    if (!rb_th_cands_parentless(v, n)) { if (v != few) free(v); g_rb_th_parented++; return NULL; }
++    os_unfair_lock_lock(&g_rb_th_lock);
++    const int usable = rb_th_usable(&g_rb_th), none = usable && rb_th_none_held(&g_rb_th, (const void *const *)v, (size_t)n);
++    os_unfair_lock_unlock(&g_rb_th_lock);
++    if (v != few) free(v);
++    if (!usable) return NULL;
++    if (!none) { g_rb_th_counted++; return NULL; }
++    if (h0 != atomic_load_explicit(&g_rb_treg_holds, memory_order_seq_cst)) { g_rb_th_busy++; return NULL; }
++    g_rb_th_answers++;
++    return CFSetCreateMutable(NULL, 0, NULL);
++}
++static void rb_th_check_slice(void);
+ static int rb_orph_id_kept(CFSetRef ids, uint32_t i) {   // caller holds g_smu: entry i is read by a registered ID (counted)
+     if (!ids || !CFSetContainsValue(ids, g_alias.vals[i])) return 0;
+     atomic_fetch_add_explicit(&g_rb_orph_id_held, 1, memory_order_relaxed); return 1;
+@@ -5456,23 +5502,41 @@ static void alias_orphan_pass(void) {
+     if (!g_orph_lv) { static int looked; if (!looked) { looked = 1;
+         const s2a_lowva_api *(*get)(void) = (const s2a_lowva_api *(*)(void))dlsym(RTLD_DEFAULT, "s2a_lowva"); const s2a_lowva_api *lv = get ? get() : NULL;
+         if (lv && lv->size >= sizeof(s2a_lowva_api) && lv->version == S2A_LOWVA_VERSION) { g_orph_lv = lv; g_orph_lv_me = lv->user("unreferenced shared textures", alias_orph_evict, NULL); } } }
+-    typedef struct { alias_key k; const uint8_t *mem; uint64_t size; } cand_t;
++    typedef struct { alias_key k; const uint8_t *mem; uint64_t size; void *v; } cand_t;   // RewindBox (patch 0666): v, the texture the key named at the first walk
++    if (g_rb_orph_skip && rb_orph_backoff_on()) {   // RewindBox (patch 0623)
++        if ((atomic_load_explicit(&rb_gov_plan, memory_order_acquire) & 3u) == RB_GOV_NORMAL && !rb_mem_low()) { --g_rb_orph_skip; ++g_rb_orph_skipped; return; }
++        g_rb_orph_skip = g_rb_orph_backoff = 0;
++    }
+     const uint64_t rb_t0 = bp_now();   // RewindBox (patch 0350): the pass's three steps, timed
+     const int ids_on = rb_orph_id_held_on();   // RewindBox (patch 0312): the registered IDs' views, under g_rmu taken before g_smu
+     if (ids_on) pthread_mutex_lock(&g_rmu);
+     pthread_mutex_lock(&g_smu);
+-    CFMutableSetRef held = alias_held(), ids = ids_on ? rb_alias_held_ids() : NULL;
+-    if (ids_on) pthread_mutex_unlock(&g_rmu);
++    CFMutableSetRef held = alias_held(), ids = NULL, rb_asked = NULL;
++    uint64_t rb_reg0 = 0, rb_holds0 = 0; int rb_walked = 0;
++    if (ids_on) {
++        CFMutableSetRef cset = CFSetCreateMutable(NULL, 0, NULL);
++        for (uint32_t i = 0; i < g_alias.cap; i++) {
++            alias_key k0;
++            if (alias_orph_cand(i, held, &k0)) CFSetAddValue(cset, g_alias.vals[i]);
++        }
++        rb_th_check_slice();   // RewindBox (patch 0684): under g_rmu, before the IDs are asked
++        rb_reg0 = atomic_load_explicit(&g_reg_gen, memory_order_relaxed); rb_holds0 = atomic_load_explicit(&g_rb_treg_holds, memory_order_seq_cst);
++        if (CFSetGetCount(cset)) { ids = rb_th_ids_for(cset, rb_holds0); if (!ids) ids = rb_alias_held_ids_for(cset); }
++        rb_asked = cset;
++        rb_walked = ids != NULL && !(rb_holds0 & 1);
++        pthread_mutex_unlock(&g_rmu);
++    }
+     uint32_t nc = 0, nw = 0; alias_key *cache = g_alias.n ? malloc(g_alias.n * sizeof *cache) : NULL; cand_t *wr = g_alias.n ? malloc(g_alias.n * sizeof *wr) : NULL;
+     int64_t wbytes = 0;
+     for (uint32_t i = 0; cache && wr && i < g_alias.cap; i++) { alias_key k;
+         if (!alias_orph_cand(i, held, &k) || rb_orph_id_kept(ids, i)) continue;
++        if (rb_asked && !CFSetContainsValue(rb_asked, g_alias.vals[i])) { g_rb_orph_unasked++; continue; }
+         if (!nvn_hm_get(&g_alias_wrote, &k)) { cache[nc++] = k; continue; }
+         const pool_t *p = (const pool_t *)(uintptr_t)k.pool; nvn_texlayout L; nvn_tex_layout(&k.d, &L);
+         wbytes += (int64_t)res_bytes((__bridge id)g_alias.vals[i]);
+-        if (p && p->mem && L.size) wr[nw++] = (cand_t){k, p->mem + k.off, L.size};
++        if (p && p->mem && L.size) wr[nw++] = (cand_t){k, p->mem + k.off, L.size, g_alias.vals[i]};
+     }
+-    CFRelease(held); if (ids) CFRelease(ids);
++    CFRelease(held); if (ids) CFRelease(ids); if (rb_asked) CFRelease(rb_asked);
+     for (uint32_t j = 0; j < nc; j++) alias_orph_drop(&cache[j], 0);
+     pthread_mutex_unlock(&g_smu);
+     const uint64_t rb_t1 = bp_now();   // RewindBox (patch 0350)
+@@ -5485,20 +5549,49 @@ static void alias_orphan_pass(void) {
+         if (n == 0) wr[nr++] = wr[j];
+     }
+     const uint64_t rb_t2 = bp_now();   // RewindBox (patch 0350)
++    uint32_t rb_dropped = 0;   // RewindBox (patch 0623): GPU-written candidates really let go
+     if (nr) { if (ids_on) pthread_mutex_lock(&g_rmu);
+-        pthread_mutex_lock(&g_smu); CFMutableSetRef h2 = alias_held(), i2 = ids_on ? rb_alias_held_ids() : NULL;
+-        if (ids_on) pthread_mutex_unlock(&g_rmu);
++        pthread_mutex_lock(&g_smu); CFMutableSetRef h2 = alias_held(), i2 = NULL;
++        if (ids_on) {
++            int rb_same = rb_orph_one_walk_on() && rb_walked && rb_reg0 == atomic_load_explicit(&g_reg_gen, memory_order_relaxed) &&
++                          rb_holds0 == atomic_load_explicit(&g_rb_treg_holds, memory_order_seq_cst);
++            for (uint32_t j = 0; rb_same && j < nr; j++) { void *v = nvn_hm_get(&g_alias, &wr[j].k); if (v && v != wr[j].v) rb_same = 0; }
++            if (rb_same) g_rb_orph_rewalk_spared++;
++            else {
++                g_rb_orph_rewalk_made++;
++                CFMutableSetRef cset2 = CFSetCreateMutable(NULL, (CFIndex)nr, NULL);
++                for (uint32_t j = 0; j < nr; j++) { void *v = nvn_hm_get(&g_alias, &wr[j].k); if (v && !CFSetContainsValue(h2, v)) CFSetAddValue(cset2, v); }
++                if (CFSetGetCount(cset2)) { i2 = rb_th_ids_for(cset2, atomic_load_explicit(&g_rb_treg_holds, memory_order_seq_cst)); if (!i2) i2 = rb_alias_held_ids_for(cset2); }
++                CFRelease(cset2);
++            }
++            pthread_mutex_unlock(&g_rmu);
++        }
+         for (uint32_t j = 0; j < nr; j++) { void *v = nvn_hm_get(&g_alias, &wr[j].k); uint64_t seen = (uint64_t)(uintptr_t)nvn_hm_get(&g_alias_seen, &wr[j].k);
+             if (!v || CFSetContainsValue(h2, v) || alias_recent(seen)) continue;   // taken up again meanwhile
+             if (i2 && CFSetContainsValue(i2, v)) { atomic_fetch_add_explicit(&g_rb_orph_id_held, 1, memory_order_relaxed); continue; }   // RewindBox (patch 0312): a registered ID still reads it
+-            wbytes -= (int64_t)alias_orph_drop(&wr[j].k, 1); }
++            wbytes -= (int64_t)alias_orph_drop(&wr[j].k, 1); rb_dropped++; }
+         CFRelease(h2); if (i2) CFRelease(i2); pthread_mutex_unlock(&g_smu); }
+     if (g_orph_lv) { pthread_mutex_lock(&g_smu); int64_t d = wbytes - g_orph_noted; g_orph_noted = wbytes; pthread_mutex_unlock(&g_smu); if (d) g_orph_lv->note(g_orph_lv_me, d); }   // attribution: the ledger asks the largest holders first
++    if (nc || rb_dropped) g_rb_orph_backoff = 0;   // RewindBox (patch 0623)
++    else if (nw) g_rb_orph_backoff = g_rb_orph_backoff ? MIN(g_rb_orph_backoff * 2, 4u) : 1;
++    g_rb_orph_skip = rb_orph_backoff_on() ? g_rb_orph_backoff : 0;
+     {   // RewindBox (patch 0350): where the pass's time goes, for the first passes and any pass of 2 ms or more
+         const uint64_t rb_t3 = bp_now(), pass = ++g_rb_orph_passes;
+         if (pass <= 4 || rb_t3 - rb_t0 >= 2000000ull)
+-            MLOG("RewindBox (patch 0350): unreferenced-texture pass %llu: %.2f ms with the tables locked (%u never GPU-written released, %u GPU-written checked), %.2f ms checking them (%s), %.2f ms releasing %u of them",
+-                 (unsigned long long)pass, (rb_t1 - rb_t0) / 1e6, nc, nw, (rb_t2 - rb_t1) / 1e6, rb_early ? "first stale GOB" : "every GOB, S2A_RB_ORPHAN_EARLY=0", (rb_t3 - rb_t2) / 1e6, nr);
++            MLOG("RewindBox (patch 0350): unreferenced-texture pass %llu: %.2f ms with the tables locked (%u never GPU-written released, %u GPU-written checked), %.2f ms checking them (%s), %.2f ms releasing %u of them; %llu passes skipped so far, the next %u skipped (patch 0623); second walks %llu made, %llu spared (patch 0666)",
++                 (unsigned long long)pass, (rb_t1 - rb_t0) / 1e6, nc, nw, (rb_t2 - rb_t1) / 1e6, rb_early ? "first stale GOB" : "every GOB, S2A_RB_ORPHAN_EARLY=0", (rb_t3 - rb_t2) / 1e6, rb_dropped,
++                 (unsigned long long)g_rb_orph_skipped, g_rb_orph_skip, (unsigned long long)g_rb_orph_rewalk_made, (unsigned long long)g_rb_orph_rewalk_spared);
++    }
++    if (ids_on && rb_orph_index_on()) {
++        static uint64_t rb_th_lines; const uint64_t k = rb_th_lines++;
++        if (k < 4 || !(k & 7)) {
++            os_unfair_lock_lock(&g_rb_th_lock);
++            const int ok = rb_th_usable(&g_rb_th); const uint64_t kib = rb_th_bytes(&g_rb_th) >> 10, tags = g_rb_th.used, under = g_rb_th.underflows;
++            os_unfair_lock_unlock(&g_rb_th_lock);
++            MLOG("[rb-orph-index] pass=%llu usable=%d answered_without_walk=%llu walked_counted_candidate=%llu walked_store_under_way=%llu walked_candidate_with_parent=%llu checked_ids=%llu uncounted_seen=%llu release_without_hold=%llu tags=%llu kib=%llu (patch 0684/0685; S2A_RB_ORPHAN_INDEX)",
++                 (unsigned long long)g_rb_orph_passes, ok, (unsigned long long)g_rb_th_answers, (unsigned long long)g_rb_th_counted, (unsigned long long)g_rb_th_busy, (unsigned long long)g_rb_th_parented,
++                 (unsigned long long)g_rb_th_checked, (unsigned long long)g_rb_th_missing, (unsigned long long)under, (unsigned long long)tags, (unsigned long long)kib);
++        }
+     }
+     free(cache); free(wr);
+     {   // RewindBox (patch 0312): what the registered IDs kept and the near misses, when they moved (every 300 frames at most: the frame hook)
+@@ -9532,6 +9625,24 @@ static void rb_reuse_report(uint64_t frame);   // RewindBox (patch 0071): the re
+ static void samp_report(uint64_t frame);   // sampler IDs registered again with another state (defined with nvn_be_reg_samp)
+ // Metal allocation size of a texture / buffer object held in a table (0 for anything else); for the memory report (#357)
+ static uint64_t res_bytes(id o) { return [o conformsToProtocol:@protocol(MTLResource)] ? (uint64_t)((id<MTLResource>)o).allocatedSize : 0; }
++// RewindBox (patch 0693): the memory line reads its tables under g_smu into a snapshot and asks the objects their size after the lock (rb_mem_tables.h, figures
++//   unchanged). IPA 859: that part of the 300-frame report took 5.49 to 8.76 ms of a Mario Kart World race frame (about 5,900 messages under g_smu). The hooks: an
++//   NvPkg or an NvProg (classes of this file, no protocol) is never asked, res_bytes answering 0 for it; any other object is retained under the lock (objc_retain, no
++//   message to a class without its own retain) and released after it, which may free it then, on this thread with no lock held. Not measured on a device; counted
++//   in module M71. S2A_RB_MEM_TABLES=0: the walk as before
++#include "rb_mem_tables.h"
++static Class g_rb_mt_cls[2];   // NvPkg, NvProg (rb_mt_classes, defined after NvProg); set and read on the memory line's thread
++static void rb_mt_classes(void);
++static int rb_mem_tables_on(void) {   // the memory line's thread, before g_smu is taken
++    static int v = -1;
++    if (v < 0) { const char *e = getenv("S2A_RB_MEM_TABLES"); v = !(e && !strcmp(e, "0")); if (v) rb_mt_classes();
++        MLOG("[rb-mem-tables] memory line %s (S2A_RB_MEM_TABLES; patch 0693)", v ? "reads its tables under g_smu and asks the objects their size after it" : "asks every object its size under g_smu, as before"); }
++    return v;
++}
++static int rb_mt_zero(void *o, void *ctx) { (void)ctx; Class c = object_getClass((__bridge id)o); return c == g_rb_mt_cls[0] || c == g_rb_mt_cls[1]; }   // under g_smu: no message
++static void rb_mt_retain(void *o, void *ctx) { (void)ctx; (void)CFBridgingRetain((__bridge id)o); }   // under g_smu
++static void rb_mt_release(void *o, void *ctx) { (void)ctx; (void)CFBridgingRelease(o); }   // after g_smu
++static uint64_t rb_mt_size(void *o, void *ctx) { (void)ctx; return res_bytes((__bridge id)o); }   // after g_smu, the object retained by the snapshot
+ static uint64_t g_wd_ts_tbuf, g_wd_ts_tbuf_scaled, g_tb2_inexact;   // 取图倍率落在缓冲贴图上的条目数 / 其中倍率不为 1 的（widen_glue.inc wd_tex_scales_locked 计，诊断）；精确 2D 行形式放不下、退回固定行的次数（tbuf_as_2d）
+ static void audit_probe_report(uint64_t frame);   // audit #1534 passive probes P1-65 / P1-23 / P1-20 (defined after encode_args)
+ // 我方按种类的字节（S2A_MEM_SPLIT 跳变行，ios/app.m 的 100 ms 采样线程调；任意线程可调）：驻留集里的对象逐个分类——
+@@ -9625,17 +9736,20 @@ void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
+     pthread_mutex_lock(&g_deferred_mu); unsigned long nd = (unsigned long)g_deferred.count; pthread_mutex_unlock(&g_deferred_mu);
+     pthread_mutex_lock(&g_res_mu); unsigned long nr = (unsigned long)g_res_objects.count; pthread_mutex_unlock(&g_res_mu);
+     int live = 0, peak = 0, cap = 0; nvn_dirty_stat(&live, &peak, &cap);
++    const int rb_mt_on = rb_mem_tables_on(); rb_mt_snap rb_mt;   // RewindBox (patch 0693)
+     pthread_mutex_lock(&g_smu); unsigned ns = g_by_serial.n, ashared = g_alias.n, nghost = g_ghost.n; uint64_t ghost_puts = g_ghost_puts, ghost_kept = g_ghost_kept, ghost_shared = g_ghost_shared;
+     unsigned aorph = 0;   // shared textures no live texture object or finalized serial resolves to: kept only until their storage is taken over or their pool goes (alias_take_over)
+     // #357: their Metal allocation sizes too (iPad 7.5 GB: the low address region Metal allocates in ran out with 339 of 399 shared textures unreferenced, sizes unknown)
+     uint64_t ser_b = 0, ash_b = 0, aorph_b = 0, aorph_w = 0;
+-    { CFMutableSetRef held = CFSetCreateMutable(NULL, 0, NULL);
++    const int rb_mt_taken = rb_mt_on && rb_mt_take(&rb_mt, &g_by_serial, &g_ghost, &g_alias, &g_alias_wrote, rb_mt_zero, rb_mt_retain, NULL);   // RewindBox (patch 0693): 0 when its memory cannot be had: the walk
++    if (!rb_mt_taken) { CFMutableSetRef held = CFSetCreateMutable(NULL, 0, NULL);
+       for (uint32_t i = 0; i < g_by_serial.cap; i++) if (g_by_serial.vals[i] && !CFSetContainsValue(held, g_by_serial.vals[i])) { CFSetAddValue(held, g_by_serial.vals[i]); ser_b += res_bytes((__bridge id)g_by_serial.vals[i]); }
+       for (uint32_t i = 0; i < g_ghost.cap; i++) if (g_ghost.vals[i]) CFSetAddValue(held, g_ghost.vals[i]);
+       for (uint32_t i = 0; i < g_alias.cap; i++) if (g_alias.vals[i]) { uint64_t b = res_bytes((__bridge id)g_alias.vals[i]); ash_b += b;
+           if (!CFSetContainsValue(held, g_alias.vals[i])) { aorph++; aorph_b += b; if (nvn_hm_get(&g_alias_wrote, g_alias.keys + (size_t)i * g_alias.klen)) aorph_w += b; } }   // GPU-written: holds content the pool memory lacks
+       CFRelease(held); }
+     pthread_mutex_unlock(&g_smu);
++    if (rb_mt_taken) { const rb_mt_sums s = rb_mt_finish(&rb_mt, rb_mt_size, rb_mt_release, NULL); ser_b = s.ser_b; ash_b = s.ash_b; aorph = s.aorph; aorph_b = s.aorph_b; aorph_w = s.aorph_w; }   // RewindBox (patch 0693): no lock held
+     unsigned long dead_n = 0; unsigned long long dead_mb = 0;
+     // Objects read from a weak table come back retained + autoreleased: the frame hook runs on a guest thread with no autorelease pool that drains, so without this wrapper every buffer counted would be pinned for good (the readout creating the leak itself)
+     int pres = 0; @autoreleasepool { pthread_mutex_lock(&g_mu); pres = g_pool_res_n; for (id<MTLBuffer> b in g_dead_pools) { dead_n++; dead_mb += b.length; } pthread_mutex_unlock(&g_mu); } dead_mb >>= 20;   // host objects held by serial (textures / packaged textures / programs): if it climbs along with GPU allocated, textures are not being released
+@@ -11083,6 +11197,7 @@ static void shmap_load_once(void) {
+     uint8_t ab_ub;   // #968: that encode bound an s2a_flags.yzw copy (ub_support, an arena block of its submission): reused only within the same submission (ab_size_sub)
+     rb_bind_facts rb_bf;   // RewindBox (patch 0323): what the per-draw walks over rf.b ask, made at first use (rb_shader_facts)
+     uint8_t rb_bi;   // RewindBox (patch 0066): a vertex shader's base instance: 0 not rewritten (the library container, S2A_RB_BASE_INSTANCE=0, or the rewrite refused by Metal), 1 compiled here with no read of c0 + 0x644 in its rasterizing entries, 2 compiled here with them replaced
++    uint8_t t3d;     // RewindBox (patch 0630): 0 unchecked, 1 no 3D texture slot, 2 has 3D texture slot (tex3d_prepare)
+     id<MTLLibrary> bflib; int bflib_tried; NSMutableDictionary<NSString *, id<MTLFunction>> *bffn;   // bflib: readable-tile version <key>_bf (merge B step 2)
+     uint64_t mis[4];   // mis: texture slots 0-255 already reported for a type mismatch (tex_mis_note)
+     uint64_t d2d[4];   // texture slots 0-255 whose sampler type the offline translation did not know and took as 2D (library resolution_scale_reasons "unknown_missing_fact:sampler_type:...slot=N"; audit #1534 P1-20 probe)
+@@ -11130,6 +11245,7 @@ static inline const rb_bind_facts *rb_shader_facts(__unsafe_unretained NvShader
+     uint8_t tess_dom, tess_part, tess_cw, tess_point;   // 从domain shader的tess_mode解出（prog_get时）：域（0等值线1三角2四边形，同 dmsh_build.py TESS_DOM / 寄存器 TessMode 位 0–1）、分区（0整数1奇分数2偶分数）、顺逆、点模式
+ } @end   // gp (S2Arm): the guest program, for its fragment shader's code / control at a typed-output variant (pso_fout_variant)   // geo_raster: GS output reader paired with this program's fragment stage
+ @implementation NvProg @end
++static void rb_mt_classes(void) { g_rb_mt_cls[0] = [NvPkg class]; g_rb_mt_cls[1] = [NvProg class]; }   // RewindBox (patch 0693): the classes rb_mt_zero answers 0 for (rb_mem_tables_on)
+ // RewindBox (patch 0059): what a frame's record hashes of a shader: the 16 characters of its key, the same from one frame, object and session to the next (0 = no shader).
+ //   Patch 0064: as the number those characters spell when they are hexadecimal digits (a translated shader's key), so that a line can print it the way a capture's pass list
+ //   does (vs=0e1b13a4cdeb5733_b); another form of key is mixed as before
+@@ -11831,9 +11947,9 @@ static NSString *fnn(NvShader *o, NSString *entry) { return o->fnpfx.length && e
+ //   the chain follows only the host / library interface and the fallback directory survives app updates, so an older translator's result keeps the chain. Without s2a_dsh_xfp (S2A.Aot not linked) none is.
+ //   dsh_miss.inc dsh_have checks the same two before reusing it
+ static const char *fb_xfp(void) {
+-    static const char *x; static dispatch_once_t once;
+-    dispatch_once(&once, ^{ const char *(*fn)(void) = (const char *(*)(void))dlsym(RTLD_DEFAULT, "s2a_dsh_xfp"); x = fn ? fn() : NULL; });
+-    return x;
++    static const char *(*fn)(void); static dispatch_once_t once;
++    dispatch_once(&once, ^{ fn = (const char *(*)(void))dlsym(RTLD_DEFAULT, "s2a_dsh_xfp"); });
++    return fn ? fn() : NULL;
+ }
+ static int fb_json_current(NSDictionary *j) { const char *x = fb_xfp(); return x && [j[@"chain"] isEqual:@DMSH_CHAIN] && [j[@"xfp"] isEqual:@(x)]; }
+ // RewindBox (patch 0066): a vertex shader's base instance from Metal, not from the driver segment.
+@@ -12680,28 +12796,92 @@ typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t alt_
+                  uint64_t view_sa, view_local;                                          // RewindBox (patch 0073): g_rb_ser_add with view_ser (0: not taken)
+                  const void *view_span; uint64_t view_wq, view_bcq; uint8_t view_sub;   // RewindBox (patch 0320): view_wq: its pool's write count (nvn_dirty_range_writes through view_span) taken before the look that walked its pages and found them clean, 0 = none; view_bcq: rb_bcal_quiet at its last resolution, 0 = not quiet; view_sub: that resolution ran on the submit thread. All three written at each resolution (rb_view_scope_stamp)
+                  uint64_t view_sp_seq, view_sp_ep, view_sp_frame; uint8_t view_sp;   // RewindBox (patch 0031): view_sp: the view's base is a placement sparse texture (treg_sp_note); view_sp_seq: its pool's mapping log count (nvn_sparse_log_seq) taken before the look that validated the view; view_sp_ep: the check period (g_pkg_epoch) it was last found current in; TREG_SP_UNSEEN: no look on record; view_sp_frame: g_cur_frame at that look (TREG_SP_RELOOK). Read only while view is set
+-                 void *alt, *alt_of; uint64_t alt_rid; uint8_t alt_type;   // alt: compatible view used when the shader's declared type differs from view (tex_fit), alt_of = the view it was built from
+-                 void *ar, *ar_of; uint64_t ar_rid;                         // ar: the alpha-from-red view for the profile's alpha_from_red shaders (tex_alpha_red), ar_of = the view it was built from
+-                 void *im, *im_of; uint64_t im_rid;                         // im: the view an image slot reads in the shader's pixel class (img_fit), im_of = the view it was built from
++                 void *view_parent, *view_root;                                       // RewindBox (patch 0422/0684): cached immutable parentTexture / root base
++                 void *alt, *alt_of, *alt_root; uint64_t alt_rid, alt_made; uint8_t alt_type, alt_copy;   // alt: compatible view (tex_fit) or 3D bridge copy (patch 0630)
++                 void *ar, *ar_of, *ar_root; uint64_t ar_rid;                         // ar: the alpha-from-red view for the profile's alpha_from_red shaders (tex_alpha_red), ar_of = the view it was built from
++                 void *im, *im_of, *im_root; uint64_t im_rid;                         // im: the view an image slot reads in the shader's pixel class (img_fit), im_of = the view it was built from
+                  uint8_t tt1, gone;   // tt1: Metal texture type + 1 a pool walk found here (0 = not looked; pool_gpu skips the ID in tables of another type); gone: its memory pool was finalized (treg_drop_pool_views), until registered again
+                  int ser_next, ser_prev; } treg_t;   // the other IDs registered with the same texture serial (g_treg_ser), as ID + 1, 0 = none
+ static treg_t *g_treg; static int g_ntreg;
+-// RewindBox (patch 0312): what the registered texture IDs read (alias_held's partner): each live registration's view and the views made from it for another type, alpha from
+-//   red or an image class, with the textures they were made from (a view's parent, up to its base). Caller holds g_rmu and g_smu
+-static CFMutableSetRef rb_alias_held_ids(void) {
++static nvn_hmap g_treg_ser;
++static inline void *rb_tex_root(id<MTLTexture> t, void **parent_out) {
++    id<MTLTexture> p = t ? t.parentTexture : nil;
++    if (parent_out) *parent_out = (__bridge void *)p;
++    if (!p) return NULL;
++    for (id<MTLTexture> q = p.parentTexture; q; q = q.parentTexture) p = q;
++    return (__bridge void *)p;
++}
++static int rb_th_cands_parentless(const void *const *v, CFIndex n) {   // RewindBox (patch 0685): 1 when no candidate has a parent. Caller holds g_smu
++    for (CFIndex i = 0; i < n; i++) { void *parent = NULL; rb_tex_root((__bridge id)v[i], &parent); if (parent) return 0; }
++    return 1;
++}
++// RewindBox (patch 0312/0422/0531): what the registered texture IDs read (alias_held's partner),
++//   using cached immutable parent/root pointers so the scan makes zero ObjC sends.
++static void rb_alias_hold_id(const treg_t *r, CFSetRef cands, CFMutableSetRef held) {
++    if (!r->ok || r->gone) return;
++    if (r->view) {
++        if (!cands || CFSetContainsValue(cands, r->view)) CFSetAddValue(held, r->view);
++        if (r->view_parent && (!cands || CFSetContainsValue(cands, r->view_parent))) CFSetAddValue(held, r->view_parent);
++        if (r->view_root && r->view_root != r->view_parent && (!cands || CFSetContainsValue(cands, r->view_root))) CFSetAddValue(held, r->view_root);
++    }
++    if (__builtin_expect(r->alt || r->ar || r->im, 0)) {
++        void *ex[9] = {r->alt, r->alt_of, r->alt_root, r->ar, r->ar_of, r->ar_root, r->im, r->im_of, r->im_root};
++        for (int j = 0; j < 9; j++) {
++            if (ex[j] && (!cands || CFSetContainsValue(cands, ex[j]))) CFSetAddValue(held, ex[j]);
++        }
++    }
++}
++static CFMutableSetRef rb_alias_held_ids_for(CFSetRef cands) {
+     CFMutableSetRef held = CFSetCreateMutable(NULL, 0, NULL);
+-    for (int i = 0; i < g_ntreg; i++) {
+-        const treg_t *r = &g_treg[i];
+-        if (!r->ok || r->gone) continue;
+-        void *vs[4] = {r->view, r->alt, r->ar, r->im};
+-        for (int j = 0; j < 4; j++) {
+-            if (!vs[j]) continue;
+-            CFSetAddValue(held, vs[j]);
+-            for (id<MTLTexture> p = ((__bridge id<MTLTexture>)vs[j]).parentTexture; p; p = p.parentTexture) CFSetAddValue(held, (__bridge const void *)p);
++    if (cands && !CFSetGetCount(cands)) return held;
++    const char *value = getenv("S2A_RB_ORPHAN_REGISTRY_INDEX");
++    const int indexed = !(value && !strcmp(value, "0"));
++    if (indexed && g_treg_ser.cap < (uint32_t)g_ntreg) {
++        for (uint32_t slot = 0; slot < g_treg_ser.cap; ++slot)
++            for (int h = (int)(uintptr_t)g_treg_ser.vals[slot]; h > 0 && h <= g_ntreg; h = g_treg[h - 1].ser_next) {
++                rb_alias_hold_id(&g_treg[h - 1], cands, held);
++                if (cands && CFSetGetCount(held) == CFSetGetCount(cands)) return held;
++            }
++    } else {
++        for (int i = 0; i < g_ntreg; ++i) {
++            rb_alias_hold_id(&g_treg[i], cands, held);
++            if (indexed && cands && CFSetGetCount(held) == CFSetGetCount(cands)) return held;
+         }
+     }
+     return held;
+ }
++static CFMutableSetRef rb_alias_held_ids(void) { return rb_alias_held_ids_for(NULL); }
++// RewindBox (patch 0684/0685): a slice of the registry against rb_treg_holds.h (caller holds g_rmu).
++static void rb_th_check_slice(void) {
++    static int next, sus_id = -1, sus_f; static const void *sus_p;
++    if (!rb_orph_index_on() || g_ntreg <= 0) return;
++    const uint64_t h0 = atomic_load_explicit(&g_rb_treg_holds, memory_order_seq_cst);
++    if (h0 & 1) return;
++    int confirmed = -1, first_id = -1, first_f = 0; const void *first_p = NULL; uint64_t seen = 0, missing = 0;
++    os_unfair_lock_lock(&g_rb_th_lock);
++    if (rb_th_usable(&g_rb_th)) {
++        if (sus_id >= 0 && sus_id < g_ntreg) { const treg_t *r = &g_treg[sus_id];
++            const void *f[12] = {r->view, r->view_parent, r->view_root, r->alt, r->alt_of, r->alt_root, r->ar, r->ar_of, r->ar_root, r->im, r->im_of, r->im_root};
++            rb_th_counted12(f);
++            if (f[sus_f] == sus_p && !rb_th_held(&g_rb_th, sus_p)) confirmed = sus_id; }
++        sus_id = -1;
++        if (next >= g_ntreg) next = 0;
++        const int span = 4096, end = g_ntreg - next < span ? g_ntreg : next + span;
++        for (int i = next; i < end; i++) { const treg_t *r = &g_treg[i];
++            const void *f[12] = {r->view, r->view_parent, r->view_root, r->alt, r->alt_of, r->alt_root, r->ar, r->ar_of, r->ar_root, r->im, r->im_of, r->im_root};
++            rb_th_counted12(f);
++            const unsigned m = rb_th_missing(&g_rb_th, f, 12);
++            if (m && first_id < 0) for (int j = 0; j < 12; j++) if (f[j] && !rb_th_held(&g_rb_th, f[j])) { first_id = i; first_f = j; first_p = f[j]; break; }
++            missing += m; }
++        seen = (uint64_t)(end - next); next = end;
++        if (h0 != atomic_load_explicit(&g_rb_treg_holds, memory_order_seq_cst)) { confirmed = first_id = -1; missing = 0; }
++        if (confirmed >= 0) rb_th_fail(&g_rb_th);
++        else if (first_id >= 0) { sus_id = first_id; sus_f = first_f; sus_p = first_p; }
++    }
++    os_unfair_lock_unlock(&g_rb_th_lock);
++    g_rb_th_checked += seen; g_rb_th_missing += missing;
++    if (confirmed >= 0) MLOG("【红】 RewindBox (patch 0684): texture ID %d holds a texture the ID holds index does not count: the index is left for this session, the registry is walked as before", confirmed);
++}
+ // RewindBox (patch 0070): for each texture tex[q] (NULL: not asked), the texture IDs that hold it: as their view, the views made from it for another type, alpha from red or an image
+ //   class (alt, ar, im: a view kept after its ID's view was made anew holds the base it was made from), or as the parent of one of those. For the resident top (res_top: "; ..."
+ //   into o[q]). One walk of the IDs for all of them, at most four pointer compares and one parentTexture per view held; takes g_rmu only if free (res_top may run under it)
+@@ -12785,12 +12965,15 @@ static inline MTLTextureType rb_vmeta_tt(__unsafe_unretained id<MTLTexture> t, i
+ static inline MTLPixelFormat rb_vmeta_pf(__unsafe_unretained id<MTLTexture> t, int tid) { return rb_vmeta_rec(t, tid, 0) ? (MTLPixelFormat)g_treg[tid].view_pf : t.pixelFormat; }
+ // Memory pool Finalize: for texture IDs whose registered texture lives on this pool, drop the cached MTLTexture (view or base texture). The cache used to be released only when the ID was registered again,
+ // so a linear texture built directly on a pool kept the whole pool buffer alive (6 to 17 finalized 16 MB pool buffers stayed alive in Engage's title demo). If the ID is still used, the next lookup rebuilds it on the slow path
+-static void treg_drop_ar(treg_t *r) { if (r->ar) { defer_obj_unref((__bridge id)r->ar); CFRelease(r->ar); r->ar = r->ar_of = NULL; r->ar_rid = 0; }
+-                                     if (r->im) { defer_obj_unref((__bridge id)r->im); CFRelease(r->im); r->im = r->im_of = NULL; r->im_rid = 0; } }   // and the image class view (img_fit)
++static void treg_drop_ar(treg_t *r) { if (r->ar) { defer_obj_unref((__bridge id)r->ar); CFRelease(r->ar); rb_th_let(&r->ar, &r->ar_of, &r->ar_root); r->ar = r->ar_of = r->ar_root = NULL; r->ar_rid = 0; }
++                                     if (r->im) { defer_obj_unref((__bridge id)r->im); CFRelease(r->im); rb_th_let(&r->im, &r->im_of, &r->im_root); r->im = r->im_of = r->im_root = NULL; r->im_rid = 0; } }   // and the image class view (img_fit)
++// RewindBox (patch 0630): alt is a view of the base texture (tex_fit), or a 3D texture of its own holding a copy (alt_copy, tex3d_prepare): the copy is in the residency set and leaves it here
++static void treg_drop_alt(treg_t *r) { if (r->alt) { if (r->alt_copy) defer_obj_release((__bridge id)r->alt); else defer_obj_unref((__bridge id)r->alt);
++                                      CFRelease(r->alt); rb_th_let(&r->alt, &r->alt_of, &r->alt_root); r->alt = r->alt_of = r->alt_root = NULL; r->alt_rid = r->alt_made = 0; r->alt_copy = 0; } }
+ static void treg_drop_views(treg_t *r) {   // every view the ID caches (view, alt, ar, im): each retains its base texture
+     if (rb_vmeta_forget(rb_view_meta_on(), r->view, &r->view_tt, &r->view_pf)) rb_vmeta_bump(g_rb_vmeta, RB_VMETA_DROP);   // RewindBox (patch 0352): the view's type and format go with it
+-    if (r->view) { defer_obj_unref((__bridge id)r->view); CFRelease(r->view); r->view = NULL; r->alt_source_rid = r->view_rid = 0; r->view_sp = 0; }   // RewindBox (patch 0031): view_sp with it
+-    if (r->alt) { defer_obj_unref((__bridge id)r->alt); CFRelease(r->alt); r->alt = r->alt_of = NULL; r->alt_rid = 0; }
++    if (r->view) { defer_obj_unref((__bridge id)r->view); CFRelease(r->view); rb_th_let(&r->view, &r->view_parent, &r->view_root); r->view = r->view_parent = r->view_root = NULL; r->alt_source_rid = r->view_rid = 0; r->view_sp = 0; }   // RewindBox (patch 0031): view_sp with it
++    treg_drop_alt(r);   // RewindBox (patch 0630)
+     treg_drop_ar(r);
+ }
+ // Texture views by texture serial and view parameters, beside the per-ID view: KTGL (Age of Calamity) registers a texture into the next ID of a ring before every bind (about 21,000
+@@ -13302,7 +13485,8 @@ static id<MTLTexture> tex_by_id(int tid) {   // Caller holds g_rmu
+         if ((cur || !txr_on()) && (cur == v || v.parentTexture == cur)) { rp->view_ser = sg; rp->view_sa = sa; rp->view_local = local; rp->view_dirty = dg; rp->view_ep = g_pkg_epoch; rb_view_scope_stamp(rp, rb_on, rb_wq); g_rb_view_same++; treg_sp_note(tid, rp, cur, spq); return v; }   // RewindBox (patch 0031): treg_sp_note; (patch 0073): view_sa; RewindBox (patch 0073): cur, nil is no match (a root view's object may serve another texture now, patch 0071's txr_take; S2A_RB_TEX_REUSE=0 as before)
+         g_rb_view_changed++;
+         if (rb_vmeta_forget(rb_view_meta_on(), rp->view, &rp->view_tt, &rp->view_pf)) rb_vmeta_bump(g_rb_vmeta, RB_VMETA_DROP);   // RewindBox (patch 0352): a new view below writes its own
+-        defer_obj_unref(v); CFRelease(rp->view); rp->view = NULL; rp->alt_source_rid = rp->view_rid = 0; v = nil;
++        defer_obj_unref(v); CFRelease(rp->view); rb_th_let(&rp->view, &rp->view_parent, &rp->view_root); rp->view = rp->view_parent = rp->view_root = NULL; rp->alt_source_rid = rp->view_rid = 0; v = nil;
++        if (rp->alt_copy) treg_drop_alt(rp);   // RewindBox (patch 0630): a 3D copy is of the view just let go
+     }
+     treg_t r = *rp;
+     id<MTLTexture> base = resolved ?: tex_mtl(&rp->t);
+@@ -13373,7 +13557,8 @@ static id<MTLTexture> tex_by_id(int tid) {   // Caller holds g_rmu
+             else vc_put(rp->t.serial, rp->t.pool, &k, v);
+         }
+     }
+-    rp->view = (void *)CFBridgingRetain(v); rp->view_rid = v.gpuResourceID._impl; rp->view_pf = (uint32_t)v.pixelFormat; rp->view_tt = (uint8_t)v.textureType; rp->view_ser = sg; rp->view_dirty = dg; rp->view_ep = g_pkg_epoch;
++    rb_treg_hold_mark(); rp->view = (void *)CFBridgingRetain(v); rp->view_root = rb_tex_root(v, &rp->view_parent); rb_th_take(rp->view, rp->view_parent, rp->view_root); rb_treg_hold_mark();
++    rp->view_rid = v.gpuResourceID._impl; rp->view_pf = (uint32_t)v.pixelFormat; rp->view_tt = (uint8_t)v.textureType; rp->view_ser = sg; rp->view_dirty = dg; rp->view_ep = g_pkg_epoch;
+     rp->view_sa = sa; rp->view_local = local;
+     rb_view_scope_stamp(rp, rb_on, rb_wq);   // RewindBox (patch 0320): as at the kept view above (rb_wq is 0 for an ID that had no view: its first look records none). S2A_RB_VIEW_SCOPE=0: as before
+     treg_sp_note(tid, rp, base, spq);   // RewindBox (patch 0031): a placement sparse base follows its pool's mappings (treg_sp_fresh)
+@@ -13401,10 +13586,11 @@ static int rb_fit_fast_on(void) {   // caller holds g_rmu
+     if (on < 0) { const char *e = getenv("S2A_RB_TEX_FIT_FAST"); on = !(e && !strcmp(e, "0")); }
+     return on;
+ }
++static int rb_tex3d_on(void);   // RewindBox (patch 0630): defined with tex3d_prepare
+ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, int dpf, uint64_t *rid) {   // dpf: the declared numeric class (the zero cube below is of it)
+     treg_t *r = tid >= 0 && tid < g_ntreg ? &g_treg[tid] : NULL;
+     int registered = r && r->view_rid && r->view == (__bridge void *)t && nvn2_on() && rb_fit_fast_on();
+-    if (registered && r->alt && r->alt_of == r->view && r->alt_source_rid == r->view_rid && r->alt_type == (uint8_t)want) {
++    if (registered && r->alt && !r->alt_copy && r->alt_of == r->view && r->alt_source_rid == r->view_rid && r->alt_type == (uint8_t)want) {
+         static uint64_t hits;
+         uint64_t n = ++hits;
+         if (n >= 4096 && !(n & (n - 1)))
+@@ -13433,9 +13619,13 @@ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, in
+     if (!ns && (want == MTLTextureTypeCube || want == MTLTextureTypeCubeArray) && (have == MTLTextureType2D || (have == MTLTextureType2DArray && t.arrayLength < 6))) {
+         { static int once; if (!once++) MLOG("shader declares a cube, texture is 2D (texture ID %d): bound as the zero cube, as Ryujinx binds no texture there", tid); }
+         id<MTLTexture> z = dummy_tex((int)want, dpf); *rid = g_dummy_tex_rid[want & 15][dpf & 3]; return z; }   // of the declared class (a uint cube sampler got a float zero cube, PR #490)
++    // RewindBox (patch 0630, upstream 16b0cd3c1, #674): a 2D / 2D array texture read as 3D has no view; tex3d_prepare copied it into a 3D texture before this draw
++    if (!ns && want == MTLTextureType3D && r && rb_tex3d_on()) {
++        if (r->alt && r->alt_copy && r->alt_made && r->alt_of == (__bridge void *)t) { *rid = r->alt_rid; return (__bridge id<MTLTexture>)r->alt; }
++        return nil; }
+     if (!ns || !r) return nil;   // no view bridges it: the caller reports it (tex_mis_note)
+-    if (r->alt && r->alt_of == (__bridge void *)t && r->alt_type == (uint8_t)want) { *rid = r->alt_rid; return (__bridge id<MTLTexture>)r->alt; }
+-    if (r->alt) { defer_obj_unref((__bridge id)r->alt); CFRelease(r->alt); r->alt = r->alt_of = NULL; r->alt_rid = 0; }
++    if (r->alt && r->alt_of == (__bridge void *)t && r->alt_type == (uint8_t)want && !r->alt_copy) { *rid = r->alt_rid; return (__bridge id<MTLTexture>)r->alt; }
++    treg_drop_alt(r);   // RewindBox (patch 0630)
+     // A view's level / slice ranges are relative to its source texture, so a view of t would start at t's own level 0 / layer 0: build it from t's parent at the offset t stands at
+     // (a mip- or layer-offset view read through a type-compatible view would otherwise take the parent's first levels and layers). l0 / s0 are 0 and base is t when t is not a view
+     id<MTLTexture> base = t.parentTexture ? t.parentTexture : t;
+@@ -13452,7 +13642,8 @@ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, in
+         v = [base newTextureViewWithPixelFormat:t.pixelFormat textureType:want levels:NSMakeRange(l0, t.mipmapLevelCount) slices:NSMakeRange(s0, ns) swizzle:t.swizzle];
+         if (!v) { RED_ONCE(77, "cannot create a type-compatible texture view: %lu → %lu (texture ID %d)", (unsigned long)have, (unsigned long)want, tid); return nil; }
+         g_fit_made++; if (fc) vc_store(r->t.serial, r->t.pool, &fk, v); }
+-    r->alt = (void *)CFBridgingRetain(v); r->alt_of = (__bridge void *)t; r->alt_type = (uint8_t)want; r->alt_rid = v.gpuResourceID._impl;
++    rb_treg_hold_mark(); r->alt = (void *)CFBridgingRetain(v); r->alt_of = (__bridge void *)t; r->alt_root = rb_tex_root(v, NULL); rb_th_take(r->alt, r->alt_of, r->alt_root); rb_treg_hold_mark();
++    r->alt_type = (uint8_t)want; r->alt_rid = v.gpuResourceID._impl;
+     r->alt_source_rid = registered ? r->view_rid : 0;
+     *rid = r->alt_rid; return v;
+ }
+@@ -13510,7 +13701,7 @@ static id<MTLTexture> tex_alpha_red(int tid, id<MTLTexture> t, uint64_t *rid) {
+                                                    swizzle:MTLTextureSwizzleChannelsMake(MTLTextureSwizzleRed, MTLTextureSwizzleZero, MTLTextureSwizzleZero, MTLTextureSwizzleRed)];
+     if (!v) { RED_ONCE(82, "cannot create the alpha-from-red view (texture ID %d format %lu)", tid, (unsigned long)pf); return nil; }
+     { static int once; if (!once++) MLOG("single-channel texture alpha from red: first case texture ID %d %lux%lu", tid, (unsigned long)t.width, (unsigned long)t.height); }
+-    r->ar = (void *)CFBridgingRetain(v); r->ar_of = (__bridge void *)t; r->ar_rid = v.gpuResourceID._impl;
++    rb_treg_hold_mark(); r->ar = (void *)CFBridgingRetain(v); r->ar_of = (__bridge void *)t; r->ar_root = rb_tex_root(v, NULL); rb_th_take(r->ar, r->ar_of, r->ar_root); rb_treg_hold_mark(); r->ar_rid = v.gpuResourceID._impl;
+     *rid = r->ar_rid; return v;
+ }
+ // Pixel class of a Metal format as a shader's texture type sees it (NVN_DPF_*): the Uint / Sint formats, everything else reads as float
+@@ -13570,13 +13761,13 @@ static id<MTLTexture> img_fit(int tid, id<MTLTexture> t, int dpf, uint64_t *rid)
+         return nil; }
+     treg_t *r = &g_treg[tid];
+     if (r->im && r->im_of == (__bridge void *)t && ((__bridge id<MTLTexture>)r->im).pixelFormat == pf) { *rid = r->im_rid; return (__bridge id<MTLTexture>)r->im; }
+-    if (r->im) { defer_obj_unref((__bridge id)r->im); CFRelease(r->im); r->im = r->im_of = NULL; r->im_rid = 0; }
++    if (r->im) { defer_obj_unref((__bridge id)r->im); CFRelease(r->im); rb_th_let(&r->im, &r->im_of, &r->im_root); r->im = r->im_of = r->im_root = NULL; r->im_rid = 0; }
+     NSUInteger l0 = t.parentTexture ? t.parentRelativeLevel : 0, s0 = t.parentTexture ? t.parentRelativeSlice : 0;
+     NSUInteger ns = t.textureType == MTLTextureType3D ? 1 : t.arrayLength * (t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray ? 6 : 1);
+     id<MTLTexture> v = [base newTextureViewWithPixelFormat:pf textureType:t.textureType levels:NSMakeRange(l0, t.mipmapLevelCount) slices:NSMakeRange(s0, ns)];
+     if (!v) { RED_ONCE(107, "cannot create the image view of class %s (texture ID %d, Metal format %lu)", u ? "uint" : "int", tid, (unsigned long)t.pixelFormat); return nil; }
+     { static int once; if (cls && !once++) MLOG("image read in another class than its texture: first case texture ID %d Metal format %lu → %lu", tid, (unsigned long)t.pixelFormat, (unsigned long)pf); }
+-    r->im = (void *)CFBridgingRetain(v); r->im_of = (__bridge void *)t; r->im_rid = v.gpuResourceID._impl;
++    rb_treg_hold_mark(); r->im = (void *)CFBridgingRetain(v); r->im_of = (__bridge void *)t; r->im_root = rb_tex_root(v, NULL); rb_th_take(r->im, r->im_of, r->im_root); rb_treg_hold_mark(); r->im_rid = v.gpuResourceID._impl;
+     *rid = r->im_rid; return v;
+ }
+ // A 32-bit integer texture in a texture slot the shader declares float (upstream (MIT) f08387336): a shader with no type answer declares float, as only the host knows the texture's format, and
+@@ -13599,13 +13790,13 @@ static id<MTLTexture> tex_float_fit(int tid, id<MTLTexture> t, uint64_t *rid) {
+         return nil; }
+     treg_t *r = &g_treg[tid];
+     if (r->im && r->im_of == (__bridge void *)t && ((__bridge id<MTLTexture>)r->im).pixelFormat == pf) { *rid = r->im_rid; return (__bridge id<MTLTexture>)r->im; }
+-    if (r->im) { defer_obj_unref((__bridge id)r->im); CFRelease(r->im); r->im = r->im_of = NULL; r->im_rid = 0; }
++    if (r->im) { defer_obj_unref((__bridge id)r->im); CFRelease(r->im); rb_th_let(&r->im, &r->im_of, &r->im_root); r->im = r->im_of = r->im_root = NULL; r->im_rid = 0; }
+     NSUInteger l0 = t.parentTexture ? t.parentRelativeLevel : 0, s0 = t.parentTexture ? t.parentRelativeSlice : 0;
+     NSUInteger ns = t.textureType == MTLTextureType3D ? 1 : t.arrayLength * (t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray ? 6 : 1);
+     id<MTLTexture> v = [base newTextureViewWithPixelFormat:pf textureType:t.textureType levels:NSMakeRange(l0, t.mipmapLevelCount) slices:NSMakeRange(s0, ns) swizzle:t.swizzle];
+     if (!v) { RED_ONCE(103, "cannot create the float view of an integer texture (texture ID %d, Metal format %lu)", tid, (unsigned long)t.pixelFormat); return nil; }
+     { static int once; if (!once++) MLOG("integer texture sampled as float: first case texture ID %d Metal format %lu read through format %lu", tid, (unsigned long)t.pixelFormat, (unsigned long)pf); }
+-    r->im = (void *)CFBridgingRetain(v); r->im_of = (__bridge void *)t; r->im_rid = v.gpuResourceID._impl;
++    rb_treg_hold_mark(); r->im = (void *)CFBridgingRetain(v); r->im_of = (__bridge void *)t; r->im_root = rb_tex_root(v, NULL); rb_th_take(r->im, r->im_of, r->im_root); rb_treg_hold_mark(); r->im_rid = v.gpuResourceID._impl;
+     *rid = r->im_rid; return v;
+ }
+ // Only bindings with actual native atomic calls lose texture compression. Do
+@@ -15331,6 +15522,46 @@ static void pso_pend_kick(const pso_key *k, NvShader *vs, NvShader *fs, int now)
+ //   per-pipeline limit and the frame budget, since skipping it leaves a hole later frames read (Super Mario Odyssey's black 3D, 10-27). Past this cap the compiler service is
+ //   stuck rather than slow (Splatoon 3's 45 s wait, 10-26): the draw is skipped after all, with a red line, and the pipeline is marked late like one past its limit, so the run
+ //   goes on and the watchdog does not give up on direct mode; the picture may then be wrong until the pipeline arrives
++// RewindBox (patch 0419/0431): fluid non-blocking render pipeline compilation (S2A_RB_FLUID_PSO,
++//   default 1 on hosted NVN2, live-toggleable via s2a_rb_guest_set_fluid_pso). Caps render
++//   pipeline waits (excluding compute, reference capture, and storage-writing shaders) so
++//   gameplay never freezes while new pipelines compile in the background.
++static _Atomic int g_rb_fluid_pso = -1;
++static _Atomic uint64_t g_rb_fluid_defers;
++static uint64_t g_rb_fluid_frame, g_rb_fluid_ns;
++static int rb_ref_profile_on(void) { const char *e = getenv("S2A_RB_PREPARE_PROFILE"); return e && *e; }
++static int rb_fluid_pso_on(void) {
++    int v = atomic_load_explicit(&g_rb_fluid_pso, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_FLUID_PSO");
++        v = e ? (!strcmp(e, "1") ? 1 : 0) : nvn_rb_thermal_scope();
++        if (e || v) atomic_store_explicit(&g_rb_fluid_pso, v, memory_order_relaxed);
++    }
++    return v != 0;
++}
++static int rb_fluid_pso_ms(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_FLUID_PSO_MS");
++        v = e && *e ? atoi(e) : 12;
++        if (v < 1) v = 1;
++        if (v > 200) v = 200;
++    }
++    return v;
++}
++static int64_t rb_fluid_budget_left_ms(void) {
++    uint64_t f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
++    if (f != g_rb_fluid_frame) { g_rb_fluid_frame = f; g_rb_fluid_ns = 0; }
++    int64_t cap = (int64_t)rb_fluid_pso_ms() * 2;
++    int64_t left = cap - (int64_t)(g_rb_fluid_ns / 1000000ull);
++    return left > 0 ? left : 0;
++}
++__attribute__((visibility("default"), used)) int s2a_rb_guest_set_fluid_pso(int on) {
++    int v = on ? 1 : 0;
++    atomic_store_explicit(&g_rb_fluid_pso, v, memory_order_relaxed);
++    MLOG("[rb-fluid-pso] mode=%s (live)", v ? "fluid" : "strict");
++    return 0;
++}
+ static int g_pso_unsafe_ms = -1;   // cache of DM_NVN_PSO_UNSAFE_WAIT_MS (−1 = not read; unit tests set it back to −1 after changing it)
+ static int pso_unsafe_wait_ms(void) { if (g_pso_unsafe_ms < 0) { const char *e = getenv("DM_NVN_PSO_UNSAFE_WAIT_MS"); g_pso_unsafe_ms = e && *e ? atoi(e) : 10000; if (g_pso_unsafe_ms < 0) g_pso_unsafe_ms = 0; } return g_pso_unsafe_ms; }
+ static int pso_wait_ms(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_PSO_WAIT_MS"); v = e && *e ? atoi(e) : 2000; if (v < 0) v = 0; } return v; }
+@@ -15341,24 +15572,36 @@ static uint64_t g_pp_timeouts;
+ //   taken in a later frame) instead of waiting; the next frame starts a new budget
+ static int g_pso_frame_ms = -1;   // cache of DM_NVN_PSO_FRAME_MS (−1 = not read; unit tests set it back to −1 after changing it)
+ static int pso_frame_ms(void) { if (g_pso_frame_ms < 0) { const char *e = getenv("DM_NVN_PSO_FRAME_MS"); g_pso_frame_ms = e && *e ? atoi(e) : 100; if (g_pso_frame_ms < 0) g_pso_frame_ms = 0; } return g_pso_frame_ms; }
++static int rb_pso_frame_ms(void) {
++    static int env_set = -1;
++    if (env_set < 0) { const char *e = getenv("DM_NVN_PSO_FRAME_MS"); env_set = e && *e ? 1 : 0; }
++    if (env_set || !rb_fluid_pso_on()) return pso_frame_ms();
++    return 8;
++}
+ static uint64_t g_pp_bud_frame, g_pp_bud_ns, g_pp_bud_skips;   // submit thread only
+ static int64_t pso_budget_left_ms(void) {   // what this frame may still wait; INT64_MAX without a budget
+-    if (!pso_frame_ms()) return INT64_MAX;
++    int fms = rb_pso_frame_ms();
++    if (!fms) return INT64_MAX;
+     uint64_t f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+     if (f != g_pp_bud_frame) { g_pp_bud_frame = f; g_pp_bud_ns = 0; }
+-    int64_t left = (int64_t)pso_frame_ms() - (int64_t)(g_pp_bud_ns / 1000000ull);
++    int64_t left = (int64_t)fms - (int64_t)(g_pp_bud_ns / 1000000ull);
+     return left > 0 ? left : 0;
+ }
+ static void pso_budget_skip_note(void) {
+     uint64_t n = ++g_pp_bud_skips;
+-    if (!(n & (n - 1))) MLOG("pipeline wait budget: %llu first uses skipped their draw after their frame had waited %d ms for compiles (still compiling in the background)", (unsigned long long)n, pso_frame_ms());
++    if (!(n & (n - 1))) MLOG("pipeline wait budget: %llu first uses skipped their draw after their frame had waited %d ms for compiles (still compiling in the background)", (unsigned long long)n, rb_pso_frame_ms());
+ }
+ // RewindBox (patch 0069): the first uses the first-use skip used to skip at once and now wait (first_skip_ok: a lookahead guess no lane had started, a frame long already) wait on
+ //   an allowance of their own, not on the budget above. That budget is spent by the waits that made the frame long: IPA 765 frame 806 (3,481.8 ms, 27 pipelines, 2,812.9 ms
+ //   creating them, 30 draws skipped) had none left when its skippable first uses came, so they would have skipped exactly as before; and charged to it, these waits would leave a
+ //   later draw without the budget it had (a table-full first use then skipped instead of built here). S2A_RB_LATE_BUDGET_MS a frame (default 100; 0 = such draws skip at once)
+ static uint64_t g_rb_lw_frame, g_rb_lw_ns, g_rb_lw_skips; static int g_rb_lw_take;   // submit thread only; g_rb_lw_take: the draw at hand waits on this allowance (first_skip_ok → pso_pend_take)
+-static int rb_late_budget_ms(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_LATE_BUDGET_MS"); v = e && *e ? atoi(e) : 100; if (v < 0) v = 0; } return v; }
++static int rb_late_budget_ms(void) {
++    static int env_v = -2;
++    if (env_v == -2) { const char *e = getenv("S2A_RB_LATE_BUDGET_MS"); env_v = e && *e ? MAX(atoi(e), 0) : -1; }
++    if (env_v >= 0) return env_v;
++    return rb_fluid_pso_on() ? 0 : 100;
++}
+ static int64_t rb_late_left_ms(void) {   // what this frame's allowance still holds
+     uint64_t f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+     if (f != g_rb_lw_frame) { g_rb_lw_frame = f; g_rb_lw_ns = 0; }
+@@ -15411,26 +15654,49 @@ static void rb_long_wait_note(int at, uint64_t w0, uint64_t w1, int required, in
+          (unsigned long long)n, (unsigned long long)atomic_load(&g_cur_frame), (w1 - w0) / 1e6, required ? "required" : may_skip ? "skippable" : "not skippable", way,
+          g_pp[at].rb_build_ns / 1e6, g_pp[at].rb_compile_ns / 1e6, began < 0 ? -began : began, began < 0 ? "before" : "after");
+ }
+-static id<MTLRenderPipelineState> pso_pend_take(const pso_key *k, int *timed_out, int may_skip) {   // Called by the submit thread: if it is in the table, wait for it to finish compiling and take it; otherwise return nil. *timed_out: 1 = past its own limit (late), 2 = the frame's budget ran out
++#include "rb_fluid_pso_rule.h"
++static id<MTLRenderPipelineState> pso_pend_take_ex(const pso_key *k, int *timed_out, int may_skip, int storage_writes) {   // Called by the submit thread: if it is in the table, wait for it to finish compiling and take it; otherwise return nil. *timed_out: 1 = past its own limit (late), 2 = the frame's budget ran out
+     g_async_render_built=0; g_async_render_error=nil;
+-    const int required = rb_course_exact() || (!may_skip && (rb_async_pso() ||
+-        (rb_observed_workers_on() && rb_first_draw_on())));
++    const int lw = may_skip && g_rb_lw_take;   // RewindBox (patch 0069): a draw formerly skipped at once: its frame's own allowance caps it, not the budget (rb_late_left_ms)
+     pthread_mutex_lock(&g_pp_mu);
+     // may_skip = 0 (skip_safe: a draw whose target keeps content across frames, or one a shader writes storage in): no limit and no budget, it waits until the pipeline is compiled.
+     //   Super Mario Odyssey's Mac cold start (10-27): the system compiler was slow, the frame budget skipped 2048 draws in 4 frames, among them the temporal anti-aliasing / exposure
+     //   chain whose output feeds the next frame, and the 3D picture stayed black for the whole run; first_skip_ok never let those draws be skipped, these limits did
+-    int at = pso_pend_find(k), blk = 0, ms = may_skip ? pso_wait_ms() : pso_unsafe_wait_ms(); id<MTLRenderPipelineState> ps = nil; *timed_out = 0;
+-    if (!may_skip) ppq_demand_locked(at);
++    int at = pso_pend_find(k), blk = 0; id<MTLRenderPipelineState> ps = nil; *timed_out = 0;
++    const rb_fluid_pso_in fin = {
++        .fluid_on = rb_fluid_pso_on(),
++        .ref_profile = rb_ref_profile_on(),
++        .may_skip = may_skip,
++        .storage_writes = storage_writes,
++        .course_exact = rb_course_exact(),
++        .async_pso = rb_async_pso(),
++        .observed_first = rb_observed_workers_on() && rb_first_draw_on(),
++        .fluid_ms = rb_fluid_pso_ms(),
++        .fluid_left_ms = rb_fluid_budget_left_ms(),
++        .pso_wait_ms = pso_wait_ms(),
++        .pso_unsafe_ms = pso_unsafe_wait_ms(),
++        .late_wait = lw,
++        .late_left_ms = lw ? rb_late_left_ms() : INT64_MAX,
++        .frame_left_ms = may_skip && !lw ? pso_budget_left_ms() : INT64_MAX,
++        .done = at >= 0 && g_pp[at].done,
++    };
++    const rb_fluid_pso_out fp = rb_fluid_pso_decide(&fin);
++    const int fluid_cap = fp.fluid_cap, required = fp.required;
++    int ms = fp.wait_ms;
++    if (fp.demand_boost) ppq_demand_locked(at);
+     if (!ppq_hurry_locked(at)) at = -1;
+     if (may_skip && at >= 0 && g_pp[at].late && !g_pp[at].done) { pthread_mutex_unlock(&g_pp_mu); *timed_out = 1; return nil; }   // waited its limit once already: every later draw with it skips at once until it is done
+     // A draw that cannot be skipped waited the whole unsafe cap for it once: the compiler service is stuck on it, and every later draw with it, safe or not, skips at once until it is done.
+     //   Splatoon 3 (10-27 PSB, t0100c2500fc20000_1027065706_2): three such draws in a row each waited 10 s for the same pipeline (Hoian_UBER fragment fc88b546d13b4a9f), 31 s at frame 47
+     if (!required && at >= 0 && g_pp[at].stuck && !g_pp[at].done) { pthread_mutex_unlock(&g_pp_mu); *timed_out = 1; return nil; }
+-    int lw = may_skip && g_rb_lw_take;   // RewindBox (patch 0069): a draw formerly skipped at once: its frame's own allowance caps it, not the budget (rb_late_left_ms)
+-    if (may_skip && at >= 0 && !g_pp[at].done) {   // the frame's budget caps this wait (a wait cut short by it does not make the pipeline late: a later frame waits for it again)
+-        int64_t left = lw ? rb_late_left_ms() : pso_budget_left_ms(); int cut = 0;   // RewindBox (patch 0069): lw
+-        if (left < (ms ? ms : INT64_MAX)) { cut = 1; ms = (int)left; }
+-        if (cut && !ms) { pthread_mutex_unlock(&g_pp_mu); *timed_out = 2; if (lw) rb_late_skip_note(); else pso_budget_skip_note(); return nil; }   // RewindBox (patch 0069): rb_late_skip_note
++    if (at >= 0 && !g_pp[at].done && fp.immediate_defer) {
++        pthread_mutex_unlock(&g_pp_mu); *timed_out = 2;
++        if (fluid_cap) {
++            uint64_t dn = atomic_fetch_add_explicit(&g_rb_fluid_defers, 1, memory_order_relaxed) + 1;
++            if (dn <= 4 || !(dn & (dn - 1))) MLOG("[rb-fluid-pso] deferred=%llu frame=%llu cap_ms=%d (frame budget)", (unsigned long long)dn, (unsigned long long)atomic_load(&g_cur_frame), rb_fluid_pso_ms());
++        } else if (lw) rb_late_skip_note();
++        else pso_budget_skip_note();
++        return nil;
+     }
+     if (at >= 0) { blk = !g_pp[at].done; if (blk) DM_BLOCK_BEGIN(); uint64_t w0 = bp_now();
+         struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl); dl.tv_sec += ms / 1000; dl.tv_nsec += (long)(ms % 1000) * 1000000; if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
+@@ -15442,22 +15708,31 @@ static id<MTLRenderPipelineState> pso_pend_take(const pso_key *k, int *timed_out
+                 rb_async_note(RB_ASYNC_CRITICAL_JOIN);
+                 atomic_fetch_add_explicit(&g_async_activity[RB_ASYNC_JOIN_NS],waited,memory_order_relaxed);
+             }
++            if (fluid_cap) g_rb_fluid_ns+=waited;
+             if (lw) g_rb_lw_ns+=waited; else g_pp_bud_ns+=waited;
+             atomic_fetch_add_explicit(&g_course_pso_wait_ns,waited,memory_order_relaxed); }   // RewindBox (patch 0069): lw charges its own allowance
+-        if (blk && !may_skip && bp_now() - w0 > (uint64_t)pso_wait_ms() * 1000000ull) { static unsigned n; if (n++ < 8) MLOG("【红】 a draw that cannot be skipped (its target keeps content across frames) waited %.0f ms for its pipeline to compile%s", (bp_now() - w0) / 1e6, g_pp[at].done ? "" : ": past DM_NVN_PSO_UNSAFE_WAIT_MS, skipped after all (the picture may be wrong until the pipeline arrives)"); }
++        if (blk && !may_skip && !fluid_cap && bp_now() - w0 > (uint64_t)pso_wait_ms() * 1000000ull) { static unsigned n; if (n++ < 8) MLOG("【红】 a draw that cannot be skipped (its target keeps content across frames) waited %.0f ms for its pipeline to compile%s", (bp_now() - w0) / 1e6, g_pp[at].done ? "" : ": past DM_NVN_PSO_UNSAFE_WAIT_MS, skipped after all (the picture may be wrong until the pipeline arrives)"); }
+         if (blk) rb_long_wait_note(at, w0, bp_now(), required, may_skip);   // RewindBox (patch 0313): caller holds g_pp_mu
+         if (g_pp[at].done) {
+             ps=g_pp[at].ps; g_async_render_built=1; g_async_render_error=g_pp[at].error;
+             g_pp[at].ps=nil; g_pp[at].error=nil; g_pp[at].used=0;
+         }
+         else if (required && dm_gfx_session_stopping()) *timed_out=1;
++        else if (fluid_cap) {
++            *timed_out = 2;
++            uint64_t dn = atomic_fetch_add_explicit(&g_rb_fluid_defers, 1, memory_order_relaxed) + 1;
++            if (dn <= 4 || !(dn & (dn - 1))) MLOG("[rb-fluid-pso] deferred=%llu frame=%llu cap_ms=%d", (unsigned long long)dn, (unsigned long long)atomic_load(&g_cur_frame), ms);
++        }
+         else if (lw && ms < pso_wait_ms()) { *timed_out = 2; rb_late_skip_note(); }   // RewindBox (patch 0069): the allowance ran out first
+-        else if (ms < pso_wait_ms() && pso_frame_ms()) { *timed_out = 2; pso_budget_skip_note(); }   // the frame's budget ran out first
++        else if (ms < pso_wait_ms() && rb_pso_frame_ms()) { *timed_out = 2; pso_budget_skip_note(); }   // the frame's budget ran out first
+         else { *timed_out = 1; g_pp[at].late = 1; if (!may_skip) g_pp[at].stuck = 1; g_pp_timeouts++; } }
+     pthread_mutex_unlock(&g_pp_mu);
+     if (blk) DM_BLOCK_END();   // take the core back only after unlocking: its holder may be waiting for this lock
+     return ps;
+ }
++static id<MTLRenderPipelineState> pso_pend_take(const pso_key *k, int *timed_out, int may_skip) {
++    return pso_pend_take_ex(k, timed_out, may_skip, 1);
++}
+ static int rb_render_pending_ready(const pso_key *k) {
+     pthread_mutex_lock(&g_pp_mu);
+     int at=pso_pend_find(k);
+@@ -15764,7 +16039,9 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+     id<MTLRenderPipelineState> ps;
+     NSError *e = nil; uint64_t bt = bp_now();
+     RBPSOWait rb_wait __attribute__((cleanup(rb_wait_end)))=rb_wait_begin();
+-    int pp_late = 0, may_skip = !exact && skip_safe(vs, fs);
++    const int fluid_mode = rb_fluid_pso_on() && !rb_ref_profile_on();
++    const int storage_writes = shader_writes(vs) || shader_writes(fs);
++    int pp_late = 0, may_skip = (!exact || (fluid_mode && !storage_writes)) && skip_safe(vs, fs);
+     // Not queued: compile it in the background too and wait the same bounded time, instead of compiling here with no limit (the same compiler service, the same queue).
+     //   The first miss of a submission kicks the later misses of the submission out to compile beside it (pso_predict_rest) before this draw waits: since 93dc5957e (10-26) the wait
+     //   came first and took the pipeline, so the lookahead below never ran and every first use of a scene compiled one after another (Super Mario Party, census 11-02, frame 30722:
+@@ -15778,12 +16055,12 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+     if (!earlyYield) atomic_fetch_add(&g_fu_waiting,1);
+     int fu_busy0 = atomic_load(&g_warm_busy); uint64_t fu_t0 = bp_now(), fu_take = 0, fu_build = 0;
+     const int take_pending=!g_pso_lmap && !ms_fn;
+-    ps = take_pending ? pso_pend_take(&k, &pp_late, may_skip) : nil;
++    ps = take_pending ? pso_pend_take_ex(&k, &pp_late, may_skip, storage_writes) : nil;
+     const int settled=async && take_pending && g_async_render_built;
+     if (settled) { e=g_async_render_error; g_async_render_error=nil; }
+     g_rb_lw_take = 0;   // RewindBox (patch 0069)
+     fu_take = bp_now() - fu_t0;
+-    if (!ps && !pp_late && may_skip && !g_pso_lmap && !ms_fn && !g_pso_fsfn && !pso_budget_left_ms()) { rb_fu_end(); pso_budget_skip_note(); if (rb_pso_mode()) rb_async_note(RB_ASYNC_SKIP); g_first_skipped = 1; PSO_WHY("no pipeline wait budget left this frame"); return nil; }   // not queued (table full / refused) and no budget left: no synchronous build either
++    if (!ps && !pp_late && !g_pso_lmap && !ms_fn && !g_pso_fsfn && rb_fluid_pso_skip_sync(rb_fluid_pso_on(), rb_ref_profile_on(), may_skip, storage_writes, rb_fluid_budget_left_ms(), pso_budget_left_ms())) { rb_fu_end(); pso_budget_skip_note(); if (rb_pso_mode()) rb_async_note(RB_ASYNC_SKIP); g_first_skipped = 1; PSO_WHY("no pipeline wait budget left this frame"); return nil; }   // not queued (table full / refused) and no budget left: no synchronous build either
+     if (pp_late) {   // still compiling past the limit (pso_wait_ms): skip this draw, keep the compile queued; a synchronous build here would queue behind the same compiler service
+         rb_fu_end();
+         { static unsigned n; if (pp_late == 1 && n++ < 8) MLOG("【红】 pipeline still compiling in the background after %d ms (vertex %s fragment %s): draw skipped so the frame goes on (%llu so far)", pso_wait_ms(), vs->key, fs ? fs->key : "-", (unsigned long long)g_pp_timeouts); }
+@@ -19293,19 +19570,37 @@ static int wd_geom_cb(void) {
+     static uint64_t nlog; if (nlog++ < 32) MLOG("S2Arm widen geometry: vs %s draw %d vertices x%d instances: NDC x [%.3f, %.3f] -> %s", vs->key, n, inst < 1 ? 1 : inst, lo, hi, r ? "covers the canvas (shrink ok)" : "part of the canvas (no shrink)");
+     return r;
+ }
++// RewindBox (patch 0471): positions from the vertex shader's own table (json pos_const, Dsh.cs) when it has no position attribute: a draw of vertices first..first+n-1 of one
++//   instance from base 0, not indexed, indirect, multi-draw or transform-feedback counted, with the widescreen push off (it moves x and y). S2A_RB_COVER_CONST=0: no table
++static int rb_cover_const_on(void) {
++    static int v = -1;
++    if (v < 0) { const char *e = getenv("S2A_RB_COVER_CONST"); v = !(e && !strcmp(e, "0"));
++        MLOG("RewindBox: covering first draws proven from vertex shaders' position tables: %s (S2A_RB_COVER_CONST%s)", v ? "on" : "off", v ? "=0 turns it off" : "=0"); }
++    return v;
++}
++static uint64_t g_rb_cov_const;   // first draws whose positions came from a position table (the cover test then decides)
++static int rb_cover_const(const NvShader *vs, const p_draw *dw, const p_draw_idx *di, int n) {
++    return vs->rf.pos_attr < 0 && vs->rf.pos_const_n >= 3 && dw && !di && !dw->ind && !dw->mdi_cnt && !dw->tfc && dw->first >= 0 &&
++           dw->first <= (int)vs->rf.pos_const_n - n &&   /* RewindBox (patch 0535): no int overflow on a game's first vertex */ dw->instances <= 1 && dw->base_instance == 0 && g_wd <= 0 && rb_cover_const_on();
++}
+ static int first_draw_covers(int i, id<MTLTexture> t, NSUInteger level) {
+     const p_draw *dw = g_fd_dw; const p_draw_idx *di = g_fd_di;
+     int n = dw ? dw->count : di->count, prim = dw ? dw->prim : di->prim;
+     __unsafe_unretained NvProg *pr = S.prog ? prog_get(S.prog) : nil; if (!pr) return g_fd_why = 1, 0;
+     NvShader *vs = pr->sh[0], *fs = pr->sh[1];
+-    if (!vs || !fs || vs->rf.pos_attr < 0 || fs->rf.may_discard || fs->rf.writes_smask || !(fs->rf.color_mask >> i & 1)) return g_fd_why = 2, 0;
++    const int by_table = vs && n >= 3 && n <= 64 && rb_cover_const(vs, dw, di, n);   // RewindBox (patch 0471)
++    if (!vs || !fs || (vs->rf.pos_attr < 0 && !by_table) || fs->rf.may_discard || fs->rf.writes_smask || !(fs->rf.color_mask >> i & 1)) return g_fd_why = 2, 0;
+     if (!t || t.sampleCount != 1 || t.textureType == MTLTextureType3D) return g_fd_why = 3, 0;
+     if ((S.color.blend_en >> i & 1) || ((S.chmask.mask >> (4 * i)) & 0xf) != 0xf || S.ms.a2c || S.poly.mode != NVN_POLYGON_MODE_FILL) return g_fd_why = 4, 0;
+     if (R.rt.depth && ((S.ds.dt && S.ds.df != NVN_DEPTH_FUNC_ALWAYS) || S.ds.st)) return g_fd_why = 5, 0;
+     if (n < 3 || n > 64) return g_fd_why = 6, 0;
+-    float P[64][4]; int why = attr_read(vs->rf.pos_attr, dw, di, P);
++    float P[64][4];
++    if (by_table) { for (int k = 0; k < n; k++) memcpy(P[k], vs->rf.pos_const[dw->first + k], sizeof P[k]); g_rb_cov_const++; }   // RewindBox (patch 0471)
++    else {
++    int why = attr_read(vs->rf.pos_attr, dw, di, P);
+     if (why) return g_fd_why = why, 0;
+     if (vs->rf.pos_w1) for (int k = 0; k < n; k++) P[k][3] = 1.0f;   // Position w is the constant 1 (the attribute's .w is not taken)
++    }
+     int sc[4] = {R.sc.x, R.sc.y, R.sc.w, R.sc.h}; float vp[4] = {S.vp[0][0], S.vp[0][1], S.vp[0][2], S.vp[0][3]};
+     g_fd_why = 11;
+     NSUInteger cw, ch; rs_canvas(t, level, &cw, &ch);   // S2Arm internal resolution: the viewport / scissor are canvas units, so is the target here (= the storage when not scaled)
+@@ -21687,11 +21982,24 @@ static void snp_maint(void) {   // RewindBox (patch 0071 review): nvn_be_sub_com
+     int give = atomic_exchange(&g_snp_give, 0), sweep = atomic_exchange(&g_snp_sweep, 0);
+     snp_tend(&g_snp_depth, give, sweep); snp_tend(&g_snp_color, give, sweep);
+ }
++// RewindBox (patch 0622): the snapshots taken in this frame or the last one are the pool's working set, not an option.
++//   Under CRITICAL (2 MiB) snp_get created and dropped thousands of depth textures per 300 frames; keeping the last two
++//   frames' working set inside p->budget and SNAP_KEEP avoids allocation thrash while pressure events still release the pool.
++static int snap_floor_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_SNAP_FLOOR"); v = !(e && !strcmp(e, "0")); } return v; }
++static uint64_t snp_recent_bytes(const snp_pool_t *p, uint64_t f) {
++    uint64_t b = 0;
++    for (int i = 0; i < p->n; i++) if (p->frame[i] + 1 >= f) b += p->bytes[i];
++    return b;
++}
++static uint64_t g_rb_snap_floor_n;   // submit thread: requests whose budget the floor raised
+ static id<MTLTexture> snp_get(snp_pool_t *p, MTLTextureType tt, MTLPixelFormat pf, NSUInteger w, NSUInteger h, NSUInteger nl, NSUInteger ns, int line) {   // line: the residency line's source line
+     uint64_t f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+     snp_tend(p, 0, f - p->swept >= 300);   // review: snp_tend
+     uint64_t budget = rb_mem_low() ? p->budget >> 2 : p->budget;   // review: a quarter while memory is low (none made a texture at each such draw)
+     if (rb_tex_budget_on()) budget = MIN(budget, rb_texture_share(p == &g_snp_depth ? 8 : 4));
++    const int floor_on = snap_floor_on();
++    const uint64_t recent = floor_on ? snp_recent_bytes(p, f) : 0;
++    if (floor_on && budget < MIN(p->budget, recent)) budget = MIN(p->budget, recent);
+     const uint32_t key[6] = {(uint32_t)tt, (uint32_t)pf, (uint32_t)w, (uint32_t)h, (uint32_t)nl, (uint32_t)ns};
+     for (int i = 0; i < p->n; i++) if (p->draw[i] != g_draw_seq && !memcmp(p->key[i], key, sizeof key)) { p->used[i] = ++p->tick; p->draw[i] = g_draw_seq; p->frame[i] = f; p->taken++; return p->t[i]; }
+     MTLTextureDescriptor *d = [MTLTextureDescriptor new];
+@@ -21701,6 +22009,12 @@ static id<MTLTexture> snp_get(snp_pool_t *p, MTLTextureType tt, MTLPixelFormat p
+     res_add_at(t, line); p->made++;
+     t.label = p == &g_snp_depth ? @"RewindBox depth snapshot" : @"RewindBox same-pass snapshot";   // RewindBox (patch 0071): named in the resident top as patch 0070 names 0057's (res_top)
+     uint64_t b = t.allocatedSize;
++    if (floor_on && budget < MIN(p->budget, recent + b)) {   // RewindBox (patch 0622)
++        budget = MIN(p->budget, recent + b);
++        uint64_t n = ++g_rb_snap_floor_n;
++        if (!(n & (n - 1))) MLOG("[RB-SNAP-FLOOR] snapshot budget raised to the last two frames' snapshots: %llu requests, pool %s held %llu MB, budget %llu MB",
++            (unsigned long long)n, p == &g_snp_depth ? "depth" : "colour", (unsigned long long)(p->held >> 20), (unsigned long long)(budget >> 20));
++    }
+     if (rb_tex_budget_on() && b > budget) { defer_obj_release(t); return t; }
+     while (p->n && (p->n == SNAP_KEEP || p->held + b > budget)) { int o = -1;   // the least recently used one this draw has not taken
+         for (int i = 0; i < p->n; i++) if (p->draw[i] != g_draw_seq && (o < 0 || p->used[i] < p->used[o])) o = i;
+@@ -22026,6 +22340,54 @@ static void rb_reuse_session_reset(void) {
+     for (int k = 0; k < 2; k++) { while (sp[k]->n) { int i = --sp[k]->n; res_remove(sp[k]->t[i]); sp[k]->t[i] = nil; } sp[k]->held = 0; }
+     dsnap_stale(); g_dsnap.use = nil;
+ }
++#include "nvn_tex3d_bridge.h"
++// RewindBox (patch 0630, from upstream S2Arm 16b0cd3c1, issue #674): fragment shader 3D texture slots
++// holding a 2D / 2D array texture get a 3D copy made here before the draw binds (S2A_RB_TEX3D_BRIDGE=0: off).
++static int rb_tex3d_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_TEX3D_BRIDGE"); v = !(e && !strcmp(e, "0")); } return v; }
++static uint64_t g_t3b_made, g_t3b_copies;
++static int t3b_pf_plain(MTLPixelFormat pf) {
++    switch (pf) { case MTLPixelFormatR8Unorm: case MTLPixelFormatR16Unorm: case MTLPixelFormatR16Float: case MTLPixelFormatRG8Unorm: case MTLPixelFormatR32Float: case MTLPixelFormatRG16Unorm:
++        case MTLPixelFormatRG16Float: case MTLPixelFormatRGBA8Unorm: case MTLPixelFormatRGBA8Unorm_sRGB: case MTLPixelFormatBGRA8Unorm: case MTLPixelFormatBGRA8Unorm_sRGB:
++        case MTLPixelFormatRGB10A2Unorm: case MTLPixelFormatRG11B10Float: case MTLPixelFormatRG32Float: case MTLPixelFormatRGBA16Unorm: case MTLPixelFormatRGBA16Float:
++        case MTLPixelFormatRGBA32Float: return 1; default: return 0; }
++}
++static void tex3d_prepare(NvProg *pr) {
++    NvShader *fs = pr ? pr->sh[1] : nil; if (!fs || g_fz.active || g_defer_replaying || !rb_tex3d_on()) return;
++    if (!fs->t3d) { int any = 0; for (int i = 0; i < fs->rf.nb; i++) any |= fs->rf.b[i].kind == NVN_RB_TEX && fs->rf.b[i].dtt == (uint8_t)MTLTextureType3D; fs->t3d = any ? 2 : 1; }
++    if (fs->t3d != 2) return;
++    uint64_t frame = atomic_load(&g_cur_frame); id<MTLTexture> src[8], dst[8]; int n = 0;
++    for (int i = 0; i < fs->rf.nb && n < 8; i++) { const nvn_rbind *b = &fs->rf.b[i]; if (b->kind != NVN_RB_TEX || b->dtt != (uint8_t)MTLTextureType3D) continue;
++        int tid = (int)(tex_slot_h(S.tex[1], S.img[1], b->reg) & 0xfffff); id<MTLTexture> t = nil, have = nil; uint64_t made = 0;
++        pthread_mutex_lock(&g_rmu);
++        if (tid >= 0 && tid < g_ntreg && g_treg[tid].ok) { void *tv = NULL; tex_fast_rid(tid, &tv); t = (__bridge id<MTLTexture>)tv; treg_t *r = &g_treg[tid];
++            if (t && r->alt && r->alt_copy && r->alt_of == (__bridge void *)t) { have = (__bridge id<MTLTexture>)r->alt; made = r->alt_made; } }
++        pthread_mutex_unlock(&g_rmu);
++        unsigned depth = t ? t3b_depth((int)t.textureType, T3B_TYPE_3D, (unsigned)t.sampleCount, (unsigned)t.arrayLength, t3b_pf_plain(t.pixelFormat)) : 0;
++        if (have && (have.width != t.width || have.height != t.height || have.depth != depth || have.pixelFormat != t.pixelFormat)) { have = nil; made = 0; }
++        if (!depth || (have && t3b_action(made, frame, g_enc != nil) == T3B_USE)) continue;
++        if (!have) { MTLTextureDescriptor *d = [MTLTextureDescriptor new]; d.textureType = MTLTextureType3D; d.pixelFormat = t.pixelFormat; d.width = t.width; d.height = t.height; d.depth = depth;
++            d.mipmapLevelCount = 1; d.storageMode = MTLStorageModePrivate; d.usage = MTLTextureUsageShaderRead;
++            have = [g_dev newTextureWithDescriptor:d]; if (!have) { static int once; if (!once++) MLOG("【红】 cannot create the 3D copy of a %lux%lu texture of format %lu read through a 3D slot (shader %s): the slot reads 0 (first case)", (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.pixelFormat, fs->key); continue; }
++            res_add(have); g_t3b_made++;
++            if (g_t3b_made <= 4 || !(g_t3b_made & (g_t3b_made - 1))) MLOG("RewindBox (patch 0630): 3D slot holding a %s texture (texture ID %d, %lux%lu, %u layer%s, format %lu, shader %s slot %d): bound as a 3D copy of it (%llu made, %llu copies so far)", t.textureType == MTLTextureType2D ? "2D" : "2D array", tid,
++                                      (unsigned long)t.width, (unsigned long)t.height, depth, depth == 1 ? "" : "s", (unsigned long)t.pixelFormat, fs->key, b->reg, (unsigned long long)g_t3b_made, (unsigned long long)g_t3b_copies); }
++        pthread_mutex_lock(&g_rmu);
++        int keep = 0; if (tid < g_ntreg && g_treg[tid].ok) { void *tv = NULL; tex_fast_rid(tid, &tv); treg_t *r = &g_treg[tid];
++            if (tv == (__bridge void *)t && (!made || r->alt == (__bridge void *)have)) { if (r->alt != (__bridge void *)have) { treg_drop_alt(r); rb_treg_hold_mark(); r->alt = (void *)CFBridgingRetain(have); r->alt_of = (__bridge void *)t; r->alt_root = rb_tex_root(have, NULL); rb_th_take(r->alt, r->alt_of, r->alt_root); rb_treg_hold_mark();
++                    r->alt_type = (uint8_t)MTLTextureType3D; r->alt_rid = have.gpuResourceID._impl; r->alt_source_rid = 0; r->alt_copy = 1; }
++                r->alt_made = frame + 1; keep = 1; } }
++        pthread_mutex_unlock(&g_rmu);
++        if (!keep) { if (!made) defer_obj_release(have); continue; }
++        src[n] = t; dst[n] = have; n++; }
++    if (!n) return;
++    { int pend = g_nlc || R.clear_d || R.clear_s; for (int c = 0; c < 8; c++) pend |= R.clear_c[c]; if (pend) { lc_land(); rp_flush(); memset(g_fb_dirty, 0, sizeof g_fb_dirty); } }
++    if (g_enc) rp_end();
++    id e = blit();
++    for (int i = 0; i < n; i++) { id<MTLTexture> t = src[i], base = t.parentTexture ? t.parentTexture : t;
++        NSUInteger tl = t.parentTexture ? t.parentRelativeLevel : 0, ts = t.parentTexture ? t.parentRelativeSlice : 0, planes = dst[i].depth;
++        for (NSUInteger sl = 0; sl < planes; sl++) enc_b_copy_texture(e, base, ts + sl, tl, MTLOriginMake(0, 0, 0), MTLSizeMake(t.width, t.height, 1), dst[i], 0, 0, MTLOriginMake(0, 0, sl));
++        g_t3b_copies++; }
++}
+ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_prepare (below) follows it with the fragment stage's mark
+     g_draw_seq++; g_fb_n = 0; g_fbt.on = 0; g_fbt.fn = nil; g_fb_want_load = 0;
+     fsig_tex_reset();   // RewindBox (patch 0067): the textures this draw samples are noted from here (fsig_tex_note)
+@@ -22038,6 +22400,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+     if (!g_enc) memset(g_fb_dirty, 0, sizeof g_fb_dirty);   // no pass open: the last one ended and its writes are in memory (g_fb_dirty is only reset when a pass opens; a stale 1 sent the first self-sampling draw of the next pass to ④)
+     if (g_fbc.forcing) { g_fbt.on = 1; memcpy(g_fbt.fx, g_fbc.fx, sizeof g_fbt.fx); g_fbt.fbmask = g_fbc.fbmask; memcpy(g_fbt.lmap, g_fbc.lmap, 8); g_fbt.fn = g_fbc.fn; return; }   // 双画检查的第二遍：强制 ⑤
+     if (g_fb_rebind) { if (!rb_fb_dirty_narrow_on()) args_dirty_all(); g_fb_rebind = 0; }   // the previous draw had a substituted binding: re-encode with the original bindings this time. RewindBox (patch 0324): by fb_prepare, the fragment stage, when the substitution changed
++    tex3d_prepare(pr);   // RewindBox (patch 0630): 3D copies of 2D textures read through 3D slots
+     if (!pr || !pr->sh[1] || !R.rt.n || g_fz.active || g_defer_replaying) return;
+     NvShader *fs = pr->sh[1]; int listed = fb_want(fs->key); if (g_fb_off) return;
+     id<MTLTexture> cbase[4] = {nil}, csnap[4] = {nil}; NSUInteger ckey[4][4]; int ncopy = 0, settled = 0;   // ④ copies of this draw by real subresource (base, levels, slices); clears landed
+diff --git a/graphics/nvn/gfx/nvn/nvn_refl.h b/graphics/nvn/gfx/nvn/nvn_refl.h
+index a13e95b..1f7ba59 100644
+--- a/graphics/nvn/gfx/nvn/nvn_refl.h
++++ b/graphics/nvn/gfx/nvn/nvn_refl.h
+@@ -97,6 +97,7 @@ typedef struct {
+     // For the fully-covering-first-draw proof (dmsh_build.py raster_facts; missing field = not provable): vertex - position xyz taken as-is from attribute pos_attr (-1 = no), w is the constant 1 (pos_w1) or taken from the same attribute's .w;
+     // fragment - may discard, writes sample_mask, bitmap of the color numbers written
+     int8_t pos_attr; uint8_t pos_w1, may_discard, writes_smask, color_mask, color_known;   // color_known: the color list was recorded at packaging (color_mask can be trusted)
++    float pos_const[6][4]; uint8_t pos_const_n;   // RewindBox (patch 0471): json pos_const, a vertex shader without inputs: gl_Position of vertex indices 0..n-1, instance 0 (Dsh.cs)
+     // Merge B step 2 (readable-tile version <key>_bf, dmsh_fetch.py): fragment - nfc redirectable samples (the i-th: texture slot fc_reg, interpolated output fc_locn),
+     // bitmap fc_mixed of texture slots with mixed use (these slots must not be redirected to read the tile), nfo outputs (each with color number fo_color); vertex - .xy of interpolated output locn is taken as-is from attribute uv_attr[locn] (-1 = no)
+     uint8_t nfc, fc_reg[32], fc_locn[32], nfo, fo_color[4]; uint64_t fc_mixed[4]; int8_t uv_attr[32];   // fc_mixed: a bit per texture slot 0-255 (slots 128+ are separate texture binds, NVN_SEPTEX_SLOT0)
+diff --git a/graphics/nvn/gfx/nvn/nvn_refl.m b/graphics/nvn/gfx/nvn/nvn_refl.m
+index 3d42d11..f642cfe 100644
+--- a/graphics/nvn/gfx/nvn/nvn_refl.m
++++ b/graphics/nvn/gfx/nvn/nvn_refl.m
+@@ -3,6 +3,7 @@
+ #import <Metal/Metal.h>
+ #include <stdio.h>
+ #include <string.h>
++#include <math.h>   // RewindBox (patch 0471): isfinite (pos_const)
+ 
+ // Dummy texture type: same prefix rules as the original dummy_tex (an unbound texture slot reads 0 per D3D semantics)
+ static void dummy_kind(NSString *t, uint8_t *tt, uint8_t *pf) {
+@@ -185,6 +186,13 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
+             if (w) o->user_in = bits; else o->user_out = bits; o->has_user |= (uint8_t)(1u << w); }
+         NSDictionary *ra = j[@"raster"];
+         o->pos_attr = -1; o->may_discard = 1; o->writes_smask = 1;
++        NSArray *pcs = j[@"pos_const"];   // RewindBox (patch 0471): positions of a vertex shader without inputs, by vertex index (Dsh.cs); anything malformed: no table
++        if ([pcs isKindOfClass:[NSArray class]] && pcs.count >= 3 && pcs.count <= 6) {
++            int ok = 1;
++            for (NSUInteger v = 0; v < pcs.count && ok; v++) { NSArray *p = pcs[v]; ok = [p isKindOfClass:[NSArray class]] && p.count == 4;
++                for (NSUInteger c = 0; c < 4 && ok; c++) { ok = [p[c] isKindOfClass:[NSNumber class]] && isfinite([p[c] doubleValue]); if (ok) o->pos_const[v][c] = [p[c] floatValue]; } }
++            o->pos_const_n = ok ? (uint8_t)pcs.count : 0;
++        }
+         if ([ra isKindOfClass:[NSDictionary class]]) {
+             if (ra[@"pos_attr"]) { int pa = [ra[@"pos_attr"] intValue]; o->pos_attr = (int8_t)(pa >= 0 && pa < 16 ? pa : -1); o->pos_w1 = [ra[@"pos_w"] isEqual:@"one"]; }
+             if (ra[@"discard"]) o->may_discard = [ra[@"discard"] intValue] != 0;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 5006c09..434a982 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -103,6 +103,7 @@ static void session_resource_release(void *v) {
+     CFRelease(v);
+ }
+ int nvn_be_drain_session(void) { return session_wait_backend(); }
++static _Atomic int g_rb_session_tables_option;   // RewindBox (patch 0629)
+ int nvn_be_shutdown_session(void) {
+     rb_sub_open(2);   // RewindBox (patch 0071): no idle release by the pressure handler from here to the next session's first submission end (it waits for one under way; nvn_mtl.m rb_press_release)
+     int e = session_wait_backend(); if (e) { MLOG("【红】重启：Metal 工作仍持有旧会话 (%d)", e); return e; }
+@@ -131,17 +132,28 @@ int nvn_be_shutdown_session(void) {
+     rb_ref_abort(); nvn_hm_clear(&g_rb_seed_objects,hm_rel);
+     rb_flush_binds(YES,0);
+     rb_trace_end();
++    // RewindBox (patch 0629, from upstream S2Arm 9f1302b89): process-wide tables keyed by the closed session's addresses, serials
++    //   or fence numbers outlived it, and the next session of an in-process restart (RewindBox's close-and-open of another game,
++    //   a restore) read them: the parked cross-queue records (event addresses in the old guest memory, continuations into its
++    //   command streams, replayed by the watchdog), the last GPU write fence of shared storage and the GPU-written ranges by
++    //   texture serial (numbers restart lower), the raw-pool access bits (bit -> pool index, gmem_scan does not bound-check),
++    //   the conditional-render records and the seen event addresses. S2A_RB_SESSION_TABLES=0: as before.
++    const int rb_tables = rb_pacing_setting(&g_rb_session_tables_option, "S2A_RB_SESSION_TABLES");
++    atomic_store(&g_rb_session_tables_option, 0);   // read again for each session, as the other options
++    if (rb_tables) { while (g_nxq) xq_drop(&g_xq[0]); g_xq_cur = NULL; g_xq_unwind = 0; g_xq_nuc = g_xq_ucover = 0; }
+     pool_session_reset();   // before the owners below: its pins would keep what they remove resident
+     // No callbacks can touch these objects now. Drop descriptors first, then
+     // texture/program owners, then no-copy memory-pool buffers.
+     for (int i = 0; i < g_ntreg; i++) {
+         treg_t *t = &g_treg[i];
+-        if (t->view) CFRelease(t->view); if (t->alt) CFRelease(t->alt);
++        if (t->view) CFRelease(t->view); if (t->alt) { if (t->alt_copy) res_remove((__bridge id)t->alt); CFRelease(t->alt); }   // RewindBox (patch 0630)
+         if (t->ar) CFRelease(t->ar); if (t->im) CFRelease(t->im);
+     }
+     rb_range_reset();
+     rb_tx_reset();
+     free(g_treg); g_treg = NULL; g_ntreg = g_tpool_n = 0;
++    nvn_hm_clear(&g_treg_ser, NULL);   // RewindBox (patch 0534): serial-to-ID links belong to the freed g_treg
++    os_unfair_lock_lock(&g_rb_th_lock); rb_th_reset(&g_rb_th); os_unfair_lock_unlock(&g_rb_th_lock);   // RewindBox (patch 0684): the freed registry holds nothing
+     for (int i = 0; i < g_nsreg; i++) if (g_sview[i]) CFRelease(g_sview[i]);
+     free(g_sreg); free(g_sreg_ok); free(g_sview); free(g_srid);
+     g_sreg = NULL; g_sreg_ok = NULL; g_sview = NULL; g_srid = NULL; g_nsreg = 0;
+@@ -149,6 +161,7 @@ int nvn_be_shutdown_session(void) {
+     nvn_hm_clear(&g_vc, vc_set_free);
+     nvn_hm_clear(&g_by_serial, session_resource_release);
+     nvn_hm_clear(&g_alias, session_resource_release);
++    g_rb_orph_skip = g_rb_orph_backoff = 0;   // RewindBox (patch 0623): the next session's first orphan passes run, whatever this one's last passes let go
+     nvn_hm_clear(&g_ghost, hm_rel);
+     // A subsequent hosted session may select different render options. Keep
+     // cumulative store counters monotonic for the 300-frame sampler.
+@@ -190,11 +203,17 @@ int nvn_be_shutdown_session(void) {
+     g_rb_next_clear_mask = g_rb_sealed_clear_mask = 0;
+     rb_reuse_session_reset();   // RewindBox (patch 0071): the textures kept for reuse, the ring of finalized textures, the snapshot pools (nvn_mtl.m)
+     nvn_hm_clear(&g_alias_seen, NULL); nvn_hm_clear(&g_tex_live, NULL);
++    if (rb_tables) nvn_hm_clear(&g_alias_wrote, NULL);   // RewindBox (patch 0629)
+     pthread_mutex_lock(&g_gpw_mu);
+     nvn_hm_clear(&g_gpw, free); nvn_hm_clear(&g_gpw_ser, free);
++    if (rb_tables) nvn_hm_clear(&g_gpw_own, free);   // RewindBox (patch 0629)
+     g_gpw_skips = 0; g_gpw_gen = 1; atomic_store(&g_gpw_nblk, 0);
+     pthread_mutex_unlock(&g_gpw_mu);
+     free(g_gone); g_gone = NULL; g_gone_n = g_gone_cap = 0;
++    if (rb_tables) {   // RewindBox (patch 0629): raw-pool access bits, conditional-render records, seen event addresses
++        g_gslot_hi = g_gslot_nfree = 0; if (g_gbits) memset(g_gbits.contents, 0, GSLOT_MAX / 8);
++        g_rc_nsubmitted = 0; free(g_rc_occ); g_rc_occ = NULL; g_rc_ocap = g_rc_on = 0; g_neva = 0;
++    }
+     if (g_alias_set) CFSetRemoveAllValues(g_alias_set);
+     nvn_hm_clear(&g_cpu_tex, NULL);
+     gws_session_reset();   // RewindBox (patch 0035): the GPU-written storage ranges, the pool marks and the uncompressed textures taken from storage (nvn_mtl.m gws_span)
+@@ -226,6 +245,7 @@ int nvn_be_shutdown_session(void) {
+     memset(g_rt_sticky, 0, sizeof g_rt_sticky); g_rt_sticky_n = 0;   // RewindBox (patch 0049): storage drawn into belongs to this session's guest memory (rt_sticky_add)
+     g_rt_history_frame = 0; g_rt_history_valid = 0;
+     for (int i = 0; i < PSO_PEND_MAX; i++) { g_pp[i].ps = nil; g_pp[i].error = nil; g_pp[i].used = g_pp[i].done = g_pp[i].late = 0; }
++    atomic_store_explicit(&g_rb_fluid_pso, -1, memory_order_relaxed);   // RewindBox (patch 0419): next session reads S2A_RB_FLUID_PSO anew
+     g_geo_program = nil; g_pso_fsfn = nil; g_pso_lmap = NULL;
+     atomic_store(&g_rb_first_recovery_option,0); atomic_store(&g_rb_first_draw_option,0); g_rb_first_ro=nil; g_rb_first_indexed=NULL;
+     g_rb_first_snap=g_rb_first_live=NULL; memset(g_rb_first_refused,0,sizeof g_rb_first_refused);
+@@ -400,6 +420,7 @@ void nvn_be_begin_session(void) {
+     rb_xq_resume_reset();
+     atomic_store(&g_spec_sampled,0);
+     atomic_store(&rb_gov_next,0);
++    rb_gov_session_reset();   // RewindBox (patch 0604/0621): the next session's first sample publishes its own tier
+     for (unsigned i=0; i<RB_KART_OPTIONS; i++) atomic_store(&rb_kart_settings[i],0);
+     atomic_store_explicit(&rb_pso_session_mode, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_shader_stats_option, 0, memory_order_relaxed);
+@@ -422,6 +443,7 @@ void nvn_be_begin_session(void) {
+     g_rb_observed_shaders = nil;
+     atomic_store(&rb_gov_all_titles, 0);
+     atomic_store(&rb_ws_option, 0);
++    atomic_store(&rb_ws_graphics_option, 0);   // RewindBox (patch 0621)
+     atomic_store(&rb_sparse_budget_option, 0);
+     atomic_store(&rb_ws_recommended, 0);
+     atomic_store(&rb_ws_room_bytes, UINT64_MAX);
+diff --git a/graphics/nvn/gfx/nvn/nvn_tex3d_bridge.h b/graphics/nvn/gfx/nvn/nvn_tex3d_bridge.h
+new file mode 100644
+index 0000000..a867dd1
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/nvn_tex3d_bridge.h
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: Apache-2.0
++// Copyright 2026 S2Arm contributors
++// #674 (11-15): a 2D / 2D array texture in a slot the shader declares 3D.
++//   Metal has no texture view from 2D to 3D, so tex_fit found nothing and the slot read the zero texture: a game that
++//   keeps a small 2D placeholder in the 3D slots of its lighting shaders got "no light" there, and the lit surfaces
++//   went black for the frames the placeholder was bound. Hardware samples the bound texture's own texels, so the host
++//   copies them into a 3D texture of the same format (one depth plane per layer) and binds that.
++//   The decisions are here, pure C, so they can be tested offline (graphics/nvn/tests/t_tex3d_bridge.c);
++//   the Metal side is tex3d_prepare / tex_fit in nvn_mtl.m.
++// RewindBox (patch 0630): taken from upstream S2Arm 16b0cd3c1 as is; its Metal side is adapted to this tree's tex_fit and treg_t.
++#ifndef S2A_NVN_TEX3D_BRIDGE_H
++#define S2A_NVN_TEX3D_BRIDGE_H
++#include <stdint.h>
++
++enum { T3B_TYPE_2D = 2, T3B_TYPE_2D_ARRAY = 3, T3B_TYPE_3D = 7 };   // MTLTextureType raw values
++
++// -> the depth of the 3D copy, 0 = no bridge (the caller keeps today's behaviour: the zero texture and a report).
++//   Only a single-sample 2D / 2D array texture read as 3D, of a format a 3D texture can take (pf_plain: not
++//   compressed, not depth / stencil). A 2D texture is one plane, a 2D array one plane per layer.
++static inline unsigned t3b_depth(int have, int want, unsigned samples, unsigned layers, int pf_plain) {
++    if (want != T3B_TYPE_3D || samples != 1 || !pf_plain) return 0;
++    if (have == T3B_TYPE_2D) return 1;
++    if (have == T3B_TYPE_2D_ARRAY) return layers ? layers : 1;
++    return 0;
++}
++
++enum { T3B_USE = 0, T3B_COPY = 1 };
++// What a draw that reads the bridge does before it binds. made = frame of the last copy + 1 (0 = never copied).
++//   Never copied: copy now, even if that ends the open pass (a blit cannot start inside one), or the draw reads 0.
++//   Copied this frame: use it. Copied in an earlier frame: refresh it, but only where no pass is open — ending a
++//   pass to refresh costs a store and a load of its attachments, and the copy is at most a frame old meanwhile.
++static inline int t3b_action(uint64_t made, uint64_t frame, int pass_open) {
++    if (!made) return T3B_COPY;
++    if (made == frame + 1) return T3B_USE;
++    return pass_open ? T3B_USE : T3B_COPY;
++}
++#endif
+diff --git a/graphics/nvn/gfx/nvn/rb_fluid_pso_rule.h b/graphics/nvn/gfx/nvn/rb_fluid_pso_rule.h
+new file mode 100644
+index 0000000..e52e435
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_fluid_pso_rule.h
+@@ -0,0 +1,113 @@
++// SPDX-License-Identifier: Apache-2.0
++// RewindBox (patch 0431): unified Fluid Pipelines wait/defer decision for
++// pso_pend_take_ex and pso_get_vs (nvn_mtl.m).
++//
++// IPA 845 (Mario Kart World, iPhone A18 Pro): 4 logged first-use waits of
++// 466.0, 535.1, 1226.1 and 2202.5 ms (plus 184.3 ms on filmed frame 7954) were
++// all skippable draws with storage_writes=0 while Fluid Pipelines (cap_ms=6)
++// was active. In patch 0419, fluid_cap required !may_skip, which flipped
++// !fluid_cap to 1 on skippable draws and forced required=1 under
++// rb_course_exact(), bypassing every timeout and blocking the submit thread
++// until compilation completed.
++//
++// Invariants preserved:
++//   - Strict mode (fluid_on == 0) or reference capture (ref_profile == 1):
++//     identical behavior to 0430.
++//   - Shaders writing storage buffers / images (storage_writes == 1) when not
++//     may_skip: never deferred by Fluid Pipelines (required preserved).
++//   - Fluid mode active (fluid_on && !ref_profile): every skippable draw and
++//     every non-storage-writing draw is never marked required, uses a single
++//     unified per-draw / per-frame fluid budget (cap = 2 * fluid_ms), and
++//     defers instead of falling back to synchronous compilation when the
++//     pending table cannot accept it and the frame fluid budget is exhausted.
++#pragma once
++#include <stdint.h>
++
++typedef struct {
++    int fluid_on;           // rb_fluid_pso_on()
++    int ref_profile;        // rb_ref_profile_on()
++    int may_skip;           // draw is skip-safe / skippable
++    int storage_writes;     // shader_writes(vs) || shader_writes(fs)
++    int course_exact;       // rb_course_exact()
++    int async_pso;          // rb_async_pso()
++    int observed_first;     // rb_observed_workers_on() && rb_first_draw_on()
++    int fluid_ms;           // rb_fluid_pso_ms() (default 6..12)
++    int64_t fluid_left_ms;  // rb_fluid_budget_left_ms()
++    int pso_wait_ms;        // DM_NVN_PSO_WAIT_MS (default 2000)
++    int pso_unsafe_ms;      // DM_NVN_PSO_UNSAFE_WAIT_MS (default 10000)
++    int late_wait;          // may_skip && g_rb_lw_take
++    int64_t late_left_ms;   // rb_late_left_ms()
++    int64_t frame_left_ms;  // pso_budget_left_ms() (INT64_MAX if none)
++    int done;               // pending slot already finished (1 = take without waiting)
++} rb_fluid_pso_in;
++
++typedef struct {
++    int fluid_active;       // 1 = Fluid Pipelines governs this draw
++    int fluid_cap;          // 1 = wait is bounded by the unified fluid budget
++    int required;           // 1 = unbounded wait until done or session stop
++    int immediate_defer;    // 1 = frame budget already spent -> return nil (timed_out = 2)
++    int wait_ms;            // effective timedwait cap in ms (0 = unbounded if !required)
++    int demand_boost;       // 1 = boost pending compile via ppq_demand_locked
++} rb_fluid_pso_out;
++
++static inline rb_fluid_pso_out rb_fluid_pso_decide(const rb_fluid_pso_in *in) {
++    rb_fluid_pso_out o = {0};
++    const int fluid_active = in->fluid_on && !in->ref_profile;
++    const int fluid_eligible = fluid_active && (in->may_skip || !in->storage_writes);
++    o.fluid_active = fluid_active;
++    o.fluid_cap = fluid_eligible;
++    o.required = !fluid_eligible &&
++        (in->course_exact || (!in->may_skip && (in->async_pso || in->observed_first)));
++    o.demand_boost = !in->may_skip || fluid_eligible;
++
++    if (in->done) {
++        o.wait_ms = 0;
++        return o;
++    }
++
++    if (fluid_eligible) {
++        if (in->fluid_left_ms <= 0) {
++            o.immediate_defer = 1;
++            o.wait_ms = 0;
++            return o;
++        }
++        int ms = in->fluid_ms > 0 ? in->fluid_ms : 1;
++        if (in->fluid_left_ms < ms) ms = (int)in->fluid_left_ms;
++        // Preserve late-wait 0 ms skip semantics (S2A_RB_LATE_BUDGET_MS=0 in fluid mode).
++        if (in->late_wait && in->late_left_ms <= 0) {
++            o.immediate_defer = 1;
++            o.wait_ms = 0;
++            return o;
++        }
++        if (in->late_wait && in->late_left_ms < ms) ms = (int)in->late_left_ms;
++        o.wait_ms = ms;
++        return o;
++    }
++
++    // Legacy / strict / storage-writing path: exact 0430 semantics.
++    int ms = in->may_skip ? in->pso_wait_ms : in->pso_unsafe_ms;
++    if (in->may_skip) {
++        int64_t left = in->late_wait ? in->late_left_ms : in->frame_left_ms;
++        int64_t cap = ms ? (int64_t)ms : INT64_MAX;
++        if (left < cap) {
++            if (left <= 0) {
++                o.immediate_defer = 1;
++                o.wait_ms = 0;
++                return o;
++            }
++            ms = (int)left;
++        }
++    }
++    o.wait_ms = ms;
++    return o;
++}
++
++// 1 = when pending queue could not hold the pipeline (ps == nil, !pp_late),
++// defer instead of running a synchronous compile on the submit thread.
++static inline int rb_fluid_pso_skip_sync(int fluid_on, int ref_profile,
++                                         int may_skip, int storage_writes,
++                                         int64_t fluid_left_ms, int64_t pso_left_ms) {
++    if (fluid_on && !ref_profile && (may_skip || !storage_writes))
++        return fluid_left_ms <= 0;
++    return may_skip && pso_left_ms <= 0;
++}
+diff --git a/graphics/nvn/gfx/nvn/rb_mem_tables.h b/graphics/nvn/gfx/nvn/rb_mem_tables.h
+new file mode 100644
+index 0000000..afbc75c
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_mem_tables.h
+@@ -0,0 +1,99 @@
++// SPDX-License-Identifier: Apache-2.0
++// RewindBox (patch 0693): the table figures of the 300-frame memory line (nvn_mtl.m nvn_be_mem_stat: textures by serial, shared textures, the unreferenced ones
++//   and their GPU-written part) with no message to an object while g_smu is held. Pure C: the caller's hooks are the only calls into the objects.
++//   IPA 859 [rb-report] memory_ms, the part that writes that line on the presenting thread (wall = CPU): Mario Kart World 5.49 to 8.76 ms in the race windows
++//   of frames 1800 to 3900 (4,014 to 4,780 serial objects, 354 to 379 shared textures, same thread as the submissions: the frame is long when the line is
++//   written, frames 2420 and 3020 of 33.4 and 29.2 ms), 3.17 to 3.93 ms once the performance cores ran at 3.2 to 3.7 GHz; Fire Emblem 3.50 to 6.41 ms (1,788
++//   to 3,225 serial objects); Zelda up to 3.46 ms. The walk asked every distinct object of the serial table conformsToProtocol:MTLResource, and allocatedSize
++//   when it answered yes, then asked every shared texture both again, all under g_smu, which the submit path takes to resolve textures: about 5,900 messages a
++//   line in that race, 4,404 of them to packaged textures and programs whose answer is always 0, and about 10,500 CFSet calls.
++// Here the tables are read under the lock into a private snapshot (an nvn_hmap keyed by object: no CoreFoundation, no message): an object whose size is 0
++//   by its class (zero hook) is never asked; every other distinct object is kept alive by the snapshot (retain hook) and asked its size once, after the lock
++//   (rb_mt_finish), where the snapshot lets it go (release hook). Same figures as the walk by construction, provided only that the zero hook answers 1 only
++//   for objects whose size the walk counts as 0 and that an object's size does not change while the line is made:
++//     ser_b   = sum of the sizes of the distinct values of the serial table;
++//     ash_b   = sum of the sizes of the shared-texture entries (an object named by two entries counts twice, as before);
++//     aorph   = shared-texture entries whose object no serial or finalized serial (ghost) entry holds; aorph_b their sizes; aorph_w the part of those whose key
++//               the GPU-written table holds.
++//   What g_smu protects stays under it: every read of the four tables (their slots, keys and counts) happens in rb_mt_take, called with g_smu held; what
++//   rb_mt_finish reads is the snapshot (private) and the objects it retained. Not measured on a device; the work counted is in module M71.
++#pragma once
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include "nvn_hmap.h"
++
++typedef int (*rb_mt_zero_fn)(void *obj, void *ctx);        // 1: the object's size is 0 by its class (it is never asked)
++typedef void (*rb_mt_ref_fn)(void *obj, void *ctx);        // retain (under the lock, once per object asked) / release (after the lock, once each)
++typedef uint64_t (*rb_mt_size_fn)(void *obj, void *ctx);   // the object's size, asked after the lock
++typedef struct {
++    nvn_hmap seen;       // object -> rb_mt_val(): every distinct value of the serial, ghost and shared tables
++    void **ask;          // objects asked after the lock, each retained once
++    uint64_t *size;      // their sizes (rb_mt_finish)
++    uint8_t *ask_ser;    // 1: a value of the serial table (its size counts in ser_b)
++    uint32_t *al;        // per shared-texture entry: ask index + 1, 0 = size 0 by class
++    uint8_t *al_flag;    // per shared-texture entry: RB_MT_ORPHAN, RB_MT_WRITTEN
++    uint32_t nask, nal;
++} rb_mt_snap;
++typedef struct { uint64_t ser_b, ash_b, aorph_b, aorph_w; unsigned aorph; } rb_mt_sums;
++enum { RB_MT_ORPHAN = 1, RB_MT_WRITTEN = 2 };
++// A seen entry: ask index + 1 (0: not asked), whether the size was decided (the zero hook asked), whether a serial or ghost entry holds the object. Never 0.
++static inline void *rb_mt_val(uint32_t idx1, int decided, int held) { return (void *)(uintptr_t)(((uint64_t)idx1 << 3) | ((uint64_t)!!decided << 2) | 2u | (uint64_t)!!held); }
++static inline void rb_mt_free(rb_mt_snap *s) {
++    free(s->seen.keys); free(s->seen.vals); free(s->ask); free(s->size); free(s->ask_ser); free(s->al); free(s->al_flag);
++    memset(s, 0, sizeof *s);
++}
++// The object is asked once: retained now, its size read by rb_mt_finish. Returns its ask index + 1
++static inline uint32_t rb_mt_ask(rb_mt_snap *s, void *v, int serial, rb_mt_ref_fn retain, void *ctx) {
++    retain(v, ctx); s->ask[s->nask] = v; s->ask_ser[s->nask] = (uint8_t)serial; return ++s->nask;
++}
++// Under the lock of the tables (g_smu). Returns 0 (nothing retained, nothing to free) when its memory cannot be had: the caller then walks as before.
++//   Order as the walk: serial values, then ghost values (held, never sized), then shared-texture entries.
++static inline int rb_mt_take(rb_mt_snap *s, const nvn_hmap *serial, const nvn_hmap *ghost, const nvn_hmap *alias, const nvn_hmap *wrote,
++                             rb_mt_zero_fn zero, rb_mt_ref_fn retain, void *ctx) {
++    memset(s, 0, sizeof *s);
++    const uint64_t distinct = (uint64_t)serial->n + ghost->n + alias->n, asked = (uint64_t)serial->n + alias->n;
++    uint64_t cap = 64; while (cap < distinct * 4 / 3 + 2) cap <<= 1;   // load at most 3/4: nvn_hm_put never grows it
++    if (cap > (1ull << 30)) return 0;
++    s->seen.klen = 8; s->seen.cap = (uint32_t)cap;
++    s->seen.keys = (uint8_t *)malloc((size_t)cap * 8); s->seen.vals = (void **)calloc((size_t)cap, sizeof(void *));
++    s->ask = (void **)malloc((size_t)(asked ? asked : 1) * sizeof(void *)); s->size = (uint64_t *)malloc((size_t)(asked ? asked : 1) * sizeof(uint64_t));
++    s->ask_ser = (uint8_t *)malloc((size_t)(asked ? asked : 1));
++    s->al = (uint32_t *)malloc((size_t)(alias->n ? alias->n : 1) * sizeof(uint32_t)); s->al_flag = (uint8_t *)malloc((size_t)(alias->n ? alias->n : 1));
++    if (!s->seen.keys || !s->seen.vals || !s->ask || !s->size || !s->ask_ser || !s->al || !s->al_flag) { rb_mt_free(s); return 0; }
++    for (uint32_t i = 0; i < serial->cap; i++) {
++        void *v = serial->vals[i]; if (!v) continue;
++        const uint64_t k = (uint64_t)(uintptr_t)v;
++        if (nvn_hm_get(&s->seen, &k)) continue;   // the same object under another serial: counted once
++        nvn_hm_put(&s->seen, &k, rb_mt_val(zero(v, ctx) ? 0 : rb_mt_ask(s, v, 1, retain, ctx), 1, 1));
++    }
++    for (uint32_t i = 0; i < ghost->cap; i++) {
++        void *v = ghost->vals[i]; if (!v) continue;
++        const uint64_t k = (uint64_t)(uintptr_t)v;
++        if (!nvn_hm_get(&s->seen, &k)) nvn_hm_put(&s->seen, &k, rb_mt_val(0, 0, 1));   // held; sized only if a shared-texture entry names it
++    }
++    for (uint32_t i = 0; i < alias->cap; i++) {
++        void *v = alias->vals[i]; if (!v) continue;
++        const uint64_t k = (uint64_t)(uintptr_t)v, e = (uint64_t)(uintptr_t)nvn_hm_get(&s->seen, &k);
++        const int held = (int)(e & 1u);
++        uint32_t idx1 = (uint32_t)(e >> 3);
++        if (!(e & 4u)) { idx1 = zero(v, ctx) ? 0 : rb_mt_ask(s, v, 0, retain, ctx); nvn_hm_put(&s->seen, &k, rb_mt_val(idx1, 1, held)); }
++        uint8_t f = 0;
++        if (!held) { f = RB_MT_ORPHAN; if (nvn_hm_get(wrote, alias->keys + (size_t)i * alias->klen)) f |= RB_MT_WRITTEN; }
++        s->al[s->nal] = idx1; s->al_flag[s->nal++] = f;
++    }
++    return 1;
++}
++// After the lock: each object asked once, the sums made, every reference the snapshot took let go (the release hook may free an object: no lock held here)
++static inline rb_mt_sums rb_mt_finish(rb_mt_snap *s, rb_mt_size_fn size, rb_mt_ref_fn release, void *ctx) {
++    rb_mt_sums r = {0, 0, 0, 0, 0};
++    for (uint32_t i = 0; i < s->nask; i++) { s->size[i] = size(s->ask[i], ctx); if (s->ask_ser[i]) r.ser_b += s->size[i]; }
++    for (uint32_t j = 0; j < s->nal; j++) {
++        const uint64_t b = s->al[j] ? s->size[s->al[j] - 1] : 0;
++        r.ash_b += b;
++        if (s->al_flag[j] & RB_MT_ORPHAN) { r.aorph++; r.aorph_b += b; if (s->al_flag[j] & RB_MT_WRITTEN) r.aorph_w += b; }
++    }
++    for (uint32_t i = 0; i < s->nask; i++) release(s->ask[i], ctx);
++    rb_mt_free(s);
++    return r;
++}
+diff --git a/graphics/nvn/gfx/nvn/rb_memory_governor.inc b/graphics/nvn/gfx/nvn/rb_memory_governor.inc
+index 81b4810..c721e09 100644
+--- a/graphics/nvn/gfx/nvn/rb_memory_governor.inc
++++ b/graphics/nvn/gfx/nvn/rb_memory_governor.inc
+@@ -11,9 +11,27 @@ static int rb_working_set_on(void) {
+ // The process footprint of the last probe (rb_gov_probe_compression), at most a
+ // second old. UINT64_MAX until the first probe and where there is none.
+ static _Atomic uint64_t rb_gov_footprint = UINT64_MAX;
++// RewindBox (patch 0621): the Metal working-set test compares Metal's recommendation with what the process is charged
++//   for graphics memory (the task's graphics ledger, resident plus compressed), not with the whole process footprint.
++//   The footprint counts the guest's anonymous memory and everything the system compressed: Mario Kart World, IPA 855,
++//   entered CRITICAL at 59 s with 2086 MiB of room because its footprint, 4665 MiB with 1.2 GB of compressed cold
++//   memory, crossed 4642 MiB (85 % of the 5461 MiB recommendation) while its graphics ledger held 2.2-2.95 GB
++//   resident plus 0.15-0.26 GB compressed. CRITICAL then cut the depth snapshot pool to 2 MiB, under one 1248x700
++//   snapshot, and 9,658 depth textures (43.9 GB) were made and dropped in two 300-frame windows. The room under the
++//   process limit (768 / 2048 MiB) and the system's pressure events keep deciding CRITICAL and WARN as before. Where
++//   the ledger is not reported (older system, Mac) the footprint is used as before. S2A_RB_WS_GRAPHICS=0: as before.
++static _Atomic uint64_t rb_gov_graphics = UINT64_MAX;
++static _Atomic int rb_ws_graphics_option;
++static int rb_gov_ws_graphics(void) {
++    return atomic_load_explicit(&rb_gov_graphics, memory_order_acquire) != UINT64_MAX &&
++           rb_pacing_setting(&rb_ws_graphics_option, "S2A_RB_WS_GRAPHICS");
++}
++static uint64_t rb_gov_ws_charge(void) {
++    return rb_gov_ws_graphics() ? atomic_load_explicit(&rb_gov_graphics, memory_order_acquire)
++                                : atomic_load_explicit(&rb_gov_footprint, memory_order_acquire);
++}
+ static uint64_t rb_device_resident_bytes(id<MTLDevice> device) {
+-    return rb_ws_resident(rb_device_allocated_bytes(device),
+-                          atomic_load_explicit(&rb_gov_footprint,memory_order_acquire));
++    return rb_ws_resident(rb_device_allocated_bytes(device), rb_gov_ws_charge());
+ }
+ static int rb_device_sample_valid(uint64_t allocated) {
+ #if TARGET_OS_IPHONE
+@@ -29,6 +47,7 @@ static _Atomic unsigned rb_gov_plan = (128u << 2) | RB_GOV_WARN;
+ static _Atomic uint64_t rb_gov_next, rb_gov_room = UINT64_MAX;
+ static pthread_mutex_t rb_gov_mu = PTHREAD_MUTEX_INITIALIZER;
+ static uint64_t rb_gov_warn_until, rb_gov_critical_until, rb_gov_recover_since;
++static int rb_gov_measured; // rb_gov_mu: the current session has published a measured tier (patch 0604)
+ static _Atomic int rb_gov_all_titles, rb_gov_floor_option;
+ static int rb_gov_all_nvn2(void) {
+     return nvn_rb_thermal_scope() && rb_pacing_setting(&rb_gov_all_titles,"S2A_RB_NVN2_PSO_BUDGET");
+@@ -57,14 +76,20 @@ static void rb_gov_probe_compression(uint64_t now) {
+     rb_gov_next_probe = now + NSEC_PER_SEC;
+     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+         task_vm_info_data_t info = {0};
+-        mach_msg_type_number_t count = TASK_VM_INFO_REV1_COUNT;   // REV1 adds phys_footprint
++        mach_msg_type_number_t count = TASK_VM_INFO_COUNT;   // REV1 adds phys_footprint, REV3 the graphics ledger (patch 0621)
+         kern_return_t kr = task_info(mach_task_self(),TASK_VM_INFO,(task_info_t)&info,&count);
+         uint64_t value = kr == KERN_SUCCESS && count >= TASK_VM_INFO_REV0_COUNT ?
+                          (uint64_t)info.compressed : UINT64_MAX;
+         uint64_t footprint = kr == KERN_SUCCESS && count >= TASK_VM_INFO_REV1_COUNT ?
+                              (uint64_t)info.phys_footprint : UINT64_MAX;
++#define RB_GOV_TASK_HAS(field) ((size_t)count * sizeof(natural_t) >= offsetof(task_vm_info_data_t, field) + sizeof(info.field))
++        uint64_t graphics = kr == KERN_SUCCESS && RB_GOV_TASK_HAS(ledger_tag_graphics_footprint_compressed) &&
++                            info.ledger_tag_graphics_footprint >= 0 && info.ledger_tag_graphics_footprint_compressed >= 0 ?
++                            (uint64_t)info.ledger_tag_graphics_footprint + (uint64_t)info.ledger_tag_graphics_footprint_compressed : UINT64_MAX;
++#undef RB_GOV_TASK_HAS
+         atomic_store_explicit(&rb_gov_compressed,value,memory_order_release);
+         atomic_store_explicit(&rb_gov_footprint,footprint,memory_order_release);
++        atomic_store_explicit(&rb_gov_graphics,graphics,memory_order_release);
+         atomic_store(&rb_gov_probe_pending,0);
+     });
+ }
+@@ -86,7 +111,7 @@ static void rb_gov_sample(unsigned long event) {
+     int protect_ws = rb_working_set_on();
+     id<MTLDevice> device = protect_ws ? g_dev : nil;
+     uint64_t allocated = rb_device_allocated_bytes(device);
+-    uint64_t resident = rb_ws_resident(allocated, atomic_load_explicit(&rb_gov_footprint,memory_order_acquire));
++    uint64_t resident = rb_ws_resident(allocated, rb_gov_ws_charge());   // RewindBox (patch 0621): graphics ledger when known
+     int valid = device && rb_device_sample_valid(resident);
+     uint64_t recommended = device.recommendedMaxWorkingSetSize;
+     uint64_t target = rb_ws_target(recommended);
+@@ -121,8 +146,7 @@ static void rb_gov_sample(unsigned long event) {
+     // The plan a process starts with is a placeholder for readers that come
+     // before any sample: the first sample publishes what it measured, and the
+     // ten seconds of recovery apply to tiers a sample set.
+-    static int measured; // rb_gov_mu
+-    if (!measured) { measured = 1; before = tier; }
++    if (!rb_gov_measured) { rb_gov_measured = 1; before = tier; }   // RewindBox (patch 0604): once per session
+     if (tier < before) {
+         uint64_t floor = before == RB_GOV_CRITICAL ? (1024ull << 20) : (2304ull << 20);
+         if ((room == UINT64_MAX && !valid) || room < floor || (protect_ws && metal_room < 256 * RB_WS_MIB)) rb_gov_recover_since = 0;
+@@ -132,11 +156,11 @@ static void rb_gov_sample(unsigned long event) {
+     if (tier != before) rb_gov_recover_since = 0;
+     static int previous_valid = -1; // rb_gov_mu
+     if (protect_ws && (event || tier != before || valid != previous_valid))
+-        MLOG("[RB-MEM-GOV] tier=%u metal_MiB=%lld resident_MiB=%lld recommended_MiB=%llu target_MiB=%llu remaining_MiB=%llu budget_source=%s",
++        MLOG("[RB-MEM-GOV] tier=%u metal_MiB=%lld resident_MiB=%lld recommended_MiB=%llu target_MiB=%llu remaining_MiB=%llu budget_source=%s charge=%s",
+              tier, allocated == UINT64_MAX ? -1LL : (long long)(allocated / RB_WS_MIB),
+              resident == UINT64_MAX ? -1LL : (long long)(resident / RB_WS_MIB), (unsigned long long)(recommended / RB_WS_MIB),
+              (unsigned long long)(target / RB_WS_MIB), (unsigned long long)(metal_room / RB_WS_MIB),
+-             valid ? "metal+process" : "process");
++             valid ? "metal+process" : "process", rb_gov_ws_graphics() ? "graphics_ledger" : "footprint");
+     previous_valid = protect_ws ? valid : -1;
+     unsigned ceiling = rb_gov_ceiling(tier,stressed);
+     unsigned mib = room == UINT64_MAX ? 64 : (unsigned)MIN((uint64_t)ceiling,MAX(16ull,(room >> 20)/8));
+@@ -154,3 +178,23 @@ static void rb_gov_sample(unsigned long event) {
+         thermal,compressed == UINT64_MAX ? -1ll : (long long)compressed,stressed);
+     pthread_mutex_unlock(&rb_gov_mu);
+ }
++// RewindBox (patch 0604/0621): reset per-session memory governor state on session start
++// so a new session publishes its own tier from fresh measurements (S2A_RB_GOV_SESSION_RESET=0: as before).
++static _Atomic int rb_gov_session_option;
++static void rb_gov_session_reset(void) {
++    atomic_store(&rb_gov_session_option, 0);
++    if (!rb_pacing_setting(&rb_gov_session_option, "S2A_RB_GOV_SESSION_RESET")) return;
++    pthread_mutex_lock(&rb_gov_mu);
++    rb_gov_measured = 0;
++    rb_gov_recover_since = 0;
++#if TARGET_OS_IPHONE
++    rb_gov_stress = (rb_gov_stress_state){0};
++    rb_gov_next_probe = 0;
++    atomic_store_explicit(&rb_gov_compressed, UINT64_MAX, memory_order_release);
++#endif
++    atomic_store_explicit(&rb_gov_footprint, UINT64_MAX, memory_order_release);
++    atomic_store_explicit(&rb_gov_graphics, UINT64_MAX, memory_order_release);
++    atomic_store_explicit(&rb_gov_room, UINT64_MAX, memory_order_relaxed);
++    atomic_store_explicit(&rb_gov_plan, (128u << 2) | RB_GOV_WARN, memory_order_release);
++    pthread_mutex_unlock(&rb_gov_mu);
++}
+diff --git a/graphics/nvn/gfx/nvn/rb_treg_holds.h b/graphics/nvn/gfx/nvn/rb_treg_holds.h
+new file mode 100644
+index 0000000..f4024a2
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_treg_holds.h
+@@ -0,0 +1,128 @@
++// SPDX-License-Identifier: Apache-2.0
++// RewindBox (patch 0684): what the registered texture IDs hold, counted as the registry changes. Pure C: no lock, no platform call (nvn_mtl.m serializes
++//   the calls with its own leaf lock). Tested out of the tree (the project adds no test file for the cores): random registries against the walk, with the stores
++//   and releases in the order nvn_mtl.m makes them.
++//   The unreferenced-texture pass (alias_orphan_pass, every 300 frames on the presenting thread, g_rmu and g_smu held) asks which of its candidates a registered
++//   texture ID still reads, and the only way to know was to read the twelve pointers of every ID (view, its parent and root; the views for another type, alpha
++//   from red and an image class, what each was made from and its root). IPA 859, Mario Kart World in a race: 131,328 ID slots, 76,690 to 81,702 with a view, 36 to
++//   49 ms "with the tables locked" for 1 to 26 candidates, none of them held by an ID in the whole session (Zelda, 33,024 slots: 7 to 16 ms); patch 0666 left this
++//   walk as the pass's only one. Here every pointer a registry field takes is counted (but a view object that has a parent, which cannot be a candidate: patch
++//   0685 below) and every pointer it lets go is counted down, so "no ID holds any of these candidates" is a few probes. Only that answer is taken from the counts: a candidate with a count goes to the walk, which decides as before (it leaves out
++//   the IDs that are not registered or whose pool is gone, the counts do not). The counts are kept per 32-bit tag of the pointer, 8 bytes a slot: two pointers
++//   with one tag share a count, which can only send a candidate to the walk. One store sets three pointers (a view, what it was made from or its parent, its
++//   root) and the same pointer twice in them is counted once (the root is the parent for most views): its release counts it down once, as the three fields
++//   do not change in between. A release that finds nothing to release, or memory that cannot be had, makes the index unusable for the rest of the session:
++//   every question goes to the walk again. Not measured on a device.
++#pragma once
++#include <stddef.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++
++enum { RB_TH_MIN_CAP = 1024 };
++typedef struct { uint32_t tag, n; } rb_th_ent;   // tag 0: a free slot (n 0); otherwise the tag of the pointers counted here (never 0) and how many holders hold one (UINT32_MAX: no longer counted, stays held)
++typedef struct {
++    rb_th_ent *s;         // the slots: a tag and its count side by side, one cache line for a probe
++    uint32_t cap, used;   // slots (a power of two, or 0 before the first hold) and slots in use
++    uint32_t bad;         // 1: unusable (rb_th_usable)
++    uint64_t holds, drops, grows, underflows;   // for the report
++} rb_treg_holds;
++
++#ifndef RB_TH_ALLOC   // the tests replace these to make an allocation fail
++#define RB_TH_ALLOC(count, size) calloc((count), (size))
++#define RB_TH_FREE(p) free(p)
++#endif
++
++static inline uint32_t rb_th_tag(const void *p) {   // a pointer's tag: the low half of a 64-bit mix, 0 kept for the free slots
++    uint64_t x = (uint64_t)(uintptr_t)p;
++    x ^= x >> 33; x *= 0xff51afd7ed558ccdull; x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ull; x ^= x >> 33;
++    uint32_t t = (uint32_t)x;
++    return t ? t : 1u;
++}
++static inline int rb_th_usable(const rb_treg_holds *h) { return !h->bad; }
++// The slot of `tag`, or the free slot where it would go. cap must not be 0.
++static inline uint32_t rb_th_slot(const rb_treg_holds *h, uint32_t tag) {
++    const uint32_t mask = h->cap - 1;
++    uint32_t i = tag & mask;
++    while (h->s[i].tag && h->s[i].tag != tag) i = (i + 1) & mask;
++    return i;
++}
++static inline void rb_th_fail(rb_treg_holds *h) { h->bad = 1; }
++static inline int rb_th_grow(rb_treg_holds *h) {   // twice the slots; 0 when the memory cannot be had (nothing changed)
++    const uint32_t cap = h->cap ? h->cap * 2 : RB_TH_MIN_CAP;
++    if (cap <= h->cap) return 0;   // 2^31 slots already
++    rb_th_ent *s = (rb_th_ent *)RB_TH_ALLOC(cap, sizeof *s);
++    if (!s) return 0;
++    const rb_treg_holds old = *h;
++    h->s = s; h->cap = cap;
++    for (uint32_t i = 0; i < old.cap; i++) if (old.s[i].tag) h->s[rb_th_slot(h, old.s[i].tag)] = old.s[i];
++    RB_TH_FREE(old.s);
++    h->grows++;
++    return 1;
++}
++// A holder takes p (NULL: nothing to count).
++static inline void rb_th_hold(rb_treg_holds *h, const void *p) {
++    if (!p || h->bad) return;
++    if ((uint64_t)(h->used + 1) * 4 > (uint64_t)h->cap * 3 && !rb_th_grow(h)) { rb_th_fail(h); return; }   // at most three quarters full
++    const uint32_t tag = rb_th_tag(p);
++    rb_th_ent *e = &h->s[rb_th_slot(h, tag)];
++    if (!e->tag) { e->tag = tag; e->n = 0; h->used++; }
++    if (e->n != UINT32_MAX) e->n++;
++    h->holds++;
++}
++// A holder lets p go (NULL: nothing). A pointer that was never counted makes the index unusable: a store went by without rb_th_hold.
++static inline void rb_th_drop(rb_treg_holds *h, const void *p) {
++    if (!p || h->bad) return;
++    if (!h->cap) { h->underflows++; rb_th_fail(h); return; }
++    const uint32_t tag = rb_th_tag(p), mask = h->cap - 1;
++    uint32_t i = rb_th_slot(h, tag);
++    if (!h->s[i].tag) { h->underflows++; rb_th_fail(h); return; }
++    h->drops++;
++    if (h->s[i].n == UINT32_MAX || --h->s[i].n) return;
++    for (uint32_t j = i;;) {   // the slot is free again: the entries after it that it stood in the way of move back (linear probing without tombstones)
++        j = (j + 1) & mask;
++        if (!h->s[j].tag) break;
++        if (((j - (h->s[j].tag & mask)) & mask) >= ((j - i) & mask)) { h->s[i] = h->s[j]; i = j; }
++    }
++    h->s[i].tag = 0; h->s[i].n = 0; h->used--;
++}
++// 0: no holder holds p; otherwise the count of its tag (p itself, or another pointer of the same tag). Meaningful only while rb_th_usable.
++static inline uint32_t rb_th_held(const rb_treg_holds *h, const void *p) {
++    if (!p || !h->cap) return 0;
++    return h->s[rb_th_slot(h, rb_th_tag(p))].n;
++}
++// The three pointers one store sets (a view object, what it was made from or its parent, its root: NULL when the object has no parent), and the same three
++//   when they are let go: a pointer that appears twice among them is counted once, here and at its release (the three fields do not change in between).
++// RewindBox (patch 0685): a view object whose root is set has a parent: a view made over another texture, never a shared texture (the pass's candidates are
++//   made from a descriptor; rb_th_ids_for sends a candidate with a parent to the walk), so it is not counted. Its parent and root are.
++static inline void rb_th_hold3(rb_treg_holds *h, const void *a, const void *b, const void *c) {
++    if (c) a = NULL;
++    rb_th_hold(h, a); if (b != a) rb_th_hold(h, b); if (c != a && c != b) rb_th_hold(h, c);
++}
++static inline void rb_th_drop3(rb_treg_holds *h, const void *a, const void *b, const void *c) {
++    if (c) a = NULL;
++    rb_th_drop(h, a); if (b != a) rb_th_drop(h, b); if (c != a && c != b) rb_th_drop(h, c);
++}
++// The twelve hold fields of an ID (view, parent, root; alt, of, root; ar, of, root; im, of, root) as the index counts them: the view object of a triple whose
++//   root is set reads as NULL (patch 0685). For the slice check: every pointer left must be counted.
++static inline void rb_th_counted12(const void *f[12]) { for (int g = 0; g < 12; g += 3) if (f[g + 2]) f[g] = NULL; }
++// 1: no registered ID holds any of the n candidates, what a walk of the whole registry would find. 0: not known from here (a candidate's tag is counted, or
++//   the index is unusable): the walk answers.
++static inline int rb_th_none_held(const rb_treg_holds *h, const void *const *cands, size_t n) {
++    if (h->bad) return 0;
++    for (size_t i = 0; i < n; i++) if (rb_th_held(h, cands[i])) return 0;
++    return 1;
++}
++// How many of the n pointers read from registry fields are not counted (NULL ones are not pointers): 0 for an index that saw every store.
++static inline unsigned rb_th_missing(const rb_treg_holds *h, const void *const *fields, size_t n) {
++    unsigned m = 0;
++    for (size_t i = 0; i < n; i++) m += fields[i] && !rb_th_held(h, fields[i]);
++    return m;
++}
++// The registry is freed (the session ends): nothing is held, and the next session starts with a usable index.
++static inline void rb_th_reset(rb_treg_holds *h) {
++    RB_TH_FREE(h->s);
++    memset(h, 0, sizeof *h);
++}
++// The bytes the index keeps.
++static inline uint64_t rb_th_bytes(const rb_treg_holds *h) { return (uint64_t)h->cap * sizeof *h->s; }
+diff --git a/graphics/nvn/host/dsh_miss.inc b/graphics/nvn/host/dsh_miss.inc
+index 48e9ae7..0a15ae1 100644
+--- a/graphics/nvn/host/dsh_miss.inc
++++ b/graphics/nvn/host/dsh_miss.inc
+@@ -85,9 +85,9 @@ static void dsh_summary(int normal) {
+ __attribute__((constructor)) static void dsh_register_summary(void) { s2a_direct_summary_register(dsh_summary); }
+ // 本机现编库的翻译器指纹（S2A.Dsh s2a_dsh_xfp，16 位十六进制）；没链 S2A.Aot 为 NULL
+ static const char *dsh_xfp(void) {
+-    static const char *x; static dispatch_once_t once;
+-    dispatch_once(&once, ^{ const char *(*fn)(void) = (const char *(*)(void))dlsym(RTLD_DEFAULT, "s2a_dsh_xfp"); x = fn ? fn() : NULL; });
+-    return x;
++    static const char *(*fn)(void); static dispatch_once_t once;
++    dispatch_once(&once, ^{ fn = (const char *(*)(void))dlsym(RTLD_DEFAULT, "s2a_dsh_xfp"); });
++    return fn ? fn() : NULL;
+ }
+ #include "../gfx/nvn/rb_stage_reflection.h"
+ static int dsh_current_stage(const char *out, const char *k, int *stage) {
+diff --git a/ios/settings.h b/ios/settings.h
+index 8167a5f..6a67cb8 100644
+--- a/ios/settings.h
++++ b/ios/settings.h
+@@ -13,6 +13,10 @@ int s2a_ios_caps_value(const char *cap);
+ // 启动时显式给出的环境值始终优先；后来已改为不同内容的值不撤销。
+ // Returns 0 on success, -1 on failure; the caller must leave the session stopped.
+ int s2a_ios_reload_graphics_settings(void);
++// Clear environment variables previously injected by s2a_ios_apply_graphics_settings() /
++// s2a_caps_apply() when a hosted guest session parks, without touching launch-env or env.txt
++// variables, so a per-game profile created before resume takes effect cleanly.
++void s2a_ios_clear_applied_graphics_settings(void);
+ 
+ #ifdef __OBJC__
+ @class NSUserDefaults;
+diff --git a/ios/settings.m b/ios/settings.m
+index 8a89696..a4bdb77 100644
+--- a/ios/settings.m
++++ b/ios/settings.m
+@@ -285,3 +285,21 @@ int s2a_ios_reload_graphics_settings(void) {
+     }
+ }
+ 
++void s2a_ios_clear_applied_graphics_settings(void) {
++    if (!NSThread.isMainThread) {
++        dispatch_async(dispatch_get_main_queue(), ^{ s2a_ios_clear_applied_graphics_settings(); });
++        return;
++    }
++    @autoreleasepool {
++        s2a_caps_reset();
++        NSDictionary<NSString *, NSString *> *owned = [settings_environment copy];
++        for (NSString *name in owned) {
++            const char *current = getenv(name.UTF8String);
++            if (current && !strcmp(current, owned[name].UTF8String)) {
++                (void)unsetenv(name.UTF8String);
++            }
++        }
++        [settings_environment removeAllObjects];
++    }
++}
++
+diff --git a/runtime/src/rb_guest.c b/runtime/src/rb_guest.c
+index bd19f91..c2ca5bb 100644
+--- a/runtime/src/rb_guest.c
++++ b/runtime/src/rb_guest.c
+@@ -35,6 +35,8 @@ void s2a_host_shutdown(const char *why);      // lifecycle.c
+ // S2A_RB_PARK_INPUT=0 preserves the old controller lifecycle.
+ // 弱链接[host]：s2a_rb_guest_input_release (RewindBox: optional iOS controller release, already weak)
+ extern void s2a_rb_guest_input_release(void) __attribute__((weak_import));
++// 弱链接[host]：s2a_ios_clear_applied_graphics_settings (RewindBox: clear engine-owned global env on park before host resume profile export)
++extern void s2a_ios_clear_applied_graphics_settings(void) __attribute__((weak_import));
+ static void release_guest_input(void) {
+     const char *setting = getenv("S2A_RB_PARK_INPUT");
+     if (s2a_rb_guest_input_release && !(setting && !strcmp(setting, "0")))
+@@ -172,6 +174,7 @@ static void park_result(int result, const char *detail, void *context) {
+         s2a_sesmark_rest_home(1);   // patch 0018: at rest, as after an orderly end: the diagnostics question is not asked for a game the player quit
+         s2a_logcon_flush();
+         release_guest_input();
++        if (s2a_ios_clear_applied_graphics_settings) s2a_ios_clear_applied_graphics_settings();
+         if (g_cfg.session_parked) g_cfg.session_parked(why, g_cfg.parked_context);   // the host copies the reason
+         free((void *)why);
+         return;
+diff --git a/runtime/src/rb_zero_pages.h b/runtime/src/rb_zero_pages.h
+new file mode 100644
+index 0000000..94d631e
+--- /dev/null
++++ b/runtime/src/rb_zero_pages.h
+@@ -0,0 +1,61 @@
++// SPDX-License-Identifier: Apache-2.0
++// RewindBox (patch 0701): a page the game maps again after releasing it (#258's lazy zeroing, svc_mem.c punch_clear_locked) is zeroed without being read
++//   back from storage when it is no longer in memory. Pure C; the caller gives the residency (mincore) and the file write.
++//   #258: a released page of the file-backed window stays in its file as it was (mprotect PROT_NONE, marked pending zero) and is zeroed in place, under g_mu,
++//   when the game maps it again (MapPhysicalMemory 0x2C, SetHeapSize growth, MapMemory's copy path). A dirty page the kernel wrote back and dropped meanwhile
++//   was read back from the file by that memset, one fault at a time, only to be overwritten with zeros: a page read from storage on the game thread that
++//   mapped it, holding the guest memory lock. IPA 859 (iPhone A18 Pro): the mapped region stays in the files in all three sessions ("the mapped region stays
++//   in the files", room under the process limit 6,023 to 6,205 MB against a threshold of 7,168 MB); the #258 summary counts 34,889 pages zeroed in place in
++//   Zelda's first session part and 3,480 in Fire Emblem's session; the files then hold 3.4 to 7.3 GB of guest content of which the process keeps 0.8 to 1.4 GB
++//   in memory (TASK_VM_INFO external against st_blocks, [写盘] lines); at Mario Kart World's race start the machine writes back 58,132 pages in 10 s
++//   (pageouts) and reads 246,333 (pageins, HOST_VM_INFO64). Now the pages of a run that are not in memory are written as zeros through the window file (pwritev of a zero page, the file
++//   and offset of s2a_guest_file_at): a write that covers whole pages reads nothing from storage, and the mapping and every alias of it see the zeros (one
++//   page cache). Pages in memory are cleared in place as before; a write that fails or comes short, or a residency that cannot be asked, leaves the run to
++//   the memset of before. Same contents as before (zeros), the same dirty pages left for the kernel to write back.
++//   Measured (module M65, the two summaries' pages zeroed in re-mappings of 1-4 MB, each page in memory with the share of guest file content the process
++//   held in memory at the 10-s line of its time, an upper bound; counted work, not an iPhone measurement): pages read back from storage by the zeroing
++//   1,846 -> 0 (Fire Emblem's; Zelda's zeroings came while its files were all in memory: 0 either way), 30 MB not read, for 853 residency questions and 712
++//   file writes added. On a real file (holdout/sys2/zero_run.sh, the glue extracted, ext4, read-ahead off): 9,144 absent pending pages, 37.5 MB read in
++//   9,144 major faults before, none after, the same bytes through the mapping, a second mapping and the file. Not measured: Mario Kart World (no summary),
++//   the time on a device, Darwin's page cache (the same rule: a write of whole pages reads nothing).
++//   S2A_RB_ZERO_WRITE=0: every pending page cleared in place, as before (the residency is still asked and counted for the #258 summary).
++#pragma once
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++typedef struct { uint64_t in_memory, absent, written, unknown, write_calls; } rb_zero_stats;   // pages: found in memory, found absent, of them written as zeros, residency not asked
++
++// Zero `pages` pages of `pg` bytes from `a`. vec: their residency as mincore gives it (bit 0 set = in memory), NULL = not asked (all cleared in place).
++//   write_zero(ctx, address, length): zeros written through the file behind the range without reading it, 0 = done; NULL = the switch off. Pages found in
++//   memory are cleared in place (memset: no read); a run of absent pages goes to write_zero, and is cleared in place when it refuses.
++static inline void rb_zero_run(uint8_t *a, size_t pages, size_t pg, const unsigned char *vec, int (*write_zero)(void *, uintptr_t, size_t), void *ctx, rb_zero_stats *st) {
++    for (size_t i = 0; i < pages;) {
++        size_t j = i + 1;
++        if (!vec) {
++            j = pages; st->unknown += j - i;
++        } else if (vec[i] & 1) {
++            while (j < pages && (vec[j] & 1)) j++;
++            st->in_memory += j - i;
++        } else {
++            while (j < pages && !(vec[j] & 1)) j++;
++            st->absent += j - i;
++            if (write_zero) {
++                st->write_calls++;
++                if (!write_zero(ctx, (uintptr_t)(a + i * pg), (j - i) * pg)) { st->written += j - i; i = j; continue; }
++            }
++        }
++        memset(a + i * pg, 0, (j - i) * pg);
++        i = j;
++    }
++}
++// The runs of set bits of a 64-page word's mark mask, low to high: *first = the run's first bit, returns its length (0 = none left); the run is cleared in *mask
++static inline unsigned rb_zero_next_run(uint64_t *mask, unsigned *first) {
++    if (!*mask) return 0;
++    const unsigned b0 = (unsigned)__builtin_ctzll(*mask);
++    const uint64_t run = *mask >> b0;
++    const unsigned n = ~run ? (unsigned)__builtin_ctzll(~run) : 64u - b0;
++    *mask &= n >= 64 ? 0 : ~(((1ull << n) - 1) << b0);
++    *first = b0;
++    return n;
++}
+diff --git a/runtime/src/svc_mem.c b/runtime/src/svc_mem.c
+index 0dbc81c..8bd7388 100644
+--- a/runtime/src/svc_mem.c
++++ b/runtime/src/svc_mem.c
+@@ -1011,45 +1011,107 @@ static uint64_t alias_map(uint64_t dst, uint64_t src, uint64_t n, int prot) {
+ //   （真机 6 分钟释放 1.19 GB，物理脚印不涨）。两版「尽快打洞」（攒段一次 F_PUNCHHOLE；后台线程逐块打洞）都在真机上让 Metal 报 GPU 挂死：
+ //   游戏渲染期间对后备文件打洞，Metal 命令提交就在内核里和 F_PUNCHHOLE 互卡；原版不挂只因为那 1 s 卡顿让 GPU 空闲。细节见 docs/坑记录.md。
+ //   S2A_PUNCH_DEFER=0 回原路径（逐页同步打洞 + 重映射，负对照用）。
+-static uint8_t *g_punch_pend;   // 窗口内每宿主页一字节：1 待清零（释放后还没放出来）；g_mu 保护
++static uint64_t *g_punch_pend;  // One bit per host page pending zero, protected by g_mu.
+ static uint64_t g_punch_pending_n;   // 待清零宿主页数
+ static uint64_t g_punch_inline_n, g_punch_forget_n;   // 读数：放出来时就地清零的页数、对齐 MapMemory 盖掉而撤销标记的页数
+ static uint64_t g_unmap_n, g_unmap_ns, g_unmap_max_ns;   // 读数：≥1 MB 的 UnmapPhysicalMemory 持锁次数 / 总时长 / 最长一次（S2A_PUNCH_DEFER=0 与缺省同一份代码量，PR 修前→修后用）
+ static int punch_defer_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_PUNCH_DEFER"); v = !(e && *e == '0'); } return v; }
+-static uint8_t *punch_at(uint64_t hp) { return g_punch_pend + (hp - L.win_base) / HPG; }
++// The bounds are inclusive host page indices, already clipped to the window.
++static uint64_t punch_mask(uint64_t word, uint64_t first, uint64_t last) {
++    uint64_t mask = UINT64_MAX;
++    if (word == first / 64) mask <<= first % 64;
++    if (word == last / 64) mask &= UINT64_MAX >> (63 - last % 64);
++    return mask;
++}
+ // 还页走懒清零（持 g_mu）：[a, a + n) 全在文件后备窗口里才接，改成不可访问并记待清零；接了返回 1
+ static int punch_defer_locked(uint64_t a, uint64_t n) {
+-    if (!punch_defer_on() || !L.win_size || !s2a_guest_in_file(a, n) || a < L.win_base || a + n > L.win_base + L.win_size || (a | n) & (HPG - 1)) return 0;
++    if (!n || !punch_defer_on() || !L.win_size || !s2a_guest_in_file(a, n) || a < L.win_base || a + n > L.win_base + L.win_size || (a | n) & (HPG - 1)) return 0;
+     // 待清零表先分配、分不出就不走懒清零（返回 0：调用方走 s2a_guest_zero 立即清零）。诊断#0ed154（8 GB iPad、低区耗尽、errno 12 ×22）：
+     //   原先 mprotect 后才 calloc、不判空，calloc 回空后按页号写进空指针（读 0xfebb），宿主在还页路径上崩
+-    if (!g_punch_pend && !(g_punch_pend = calloc(L.win_size / HPG, 1))) {
+-        static int once; if (!once++) LOG("【红】懒清零待清零表 %llu KB 分配失败（errno=%d），改走立即清零", (unsigned long long)(L.win_size / HPG >> 10), errno);
++    size_t words = (L.win_size / HPG + 63) / 64;
++    if (!g_punch_pend && !(g_punch_pend = calloc(words, sizeof *g_punch_pend))) {
++        static int once; if (!once++) LOG("【红】懒清零待清零表 %llu KB 分配失败（errno=%d），改走立即清零", (unsigned long long)(words * sizeof *g_punch_pend >> 10), errno);
+         return 0; }
+     if (mprotect((void *)a, n, PROT_NONE)) die("懒清零 mprotect errno=%d", errno);
+-    for (uint64_t p = a; p < a + n; p += HPG) { uint8_t *b = punch_at(p); if (!*b) { *b = 1; g_punch_pending_n++; } }
++    uint64_t first = (a - L.win_base) / HPG, last = first + n / HPG - 1;
++    for (uint64_t w = first / 64; w <= last / 64; w++) {
++        uint64_t mask = punch_mask(w, first, last);
++        g_punch_pending_n += __builtin_popcountll(mask & ~g_punch_pend[w]);
++        g_punch_pend[w] |= mask;
++    }
+     return 1;
+ }
+-// 游戏把 [lo, hi) 放出来（持 g_mu，调用方已把这段 mprotect 成读写）：其中待清零的宿主页内容是旧的，就地清零并撤销标记
+-static void punch_zero_locked(uint64_t lo, uint64_t hi) {
+-    if (!g_punch_pend || !L.win_size) return;
+-    uint64_t we = L.win_base + L.win_size; if (lo < L.win_base) lo = L.win_base; if (hi > we) hi = we;
+-    for (uint64_t p = lo; p < hi; p += HPG) { uint8_t *b = punch_at(p); if (!*b) continue; *b = 0; g_punch_pending_n--; memset((void *)p, 0, HPG); g_punch_inline_n++; }
++// RewindBox (patch 0701): the pages of a word that are no longer in memory are zeroed through the window file, without being read back (rb_zero_pages.h has the
++//   device figures). Under g_mu, as the memset it replaces; g_zero counted under it. S2A_RB_ZERO_WRITE=0: the memset of every page, as before
++#include <sys/uio.h>
++#include "rb_zero_pages.h"
++static rb_zero_stats g_zero;
++static int rb_zero_write_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ZERO_WRITE"); v = !(e && !strcmp(e, "0")); } return v; }
++__attribute__((weak)) int s2a_guest_file_at(uint64_t a, uint64_t *off, uint64_t *room) { (void)a; (void)off; (void)room; return -1; }   // vawin.c's (the window's files); this default: no file (the unit tests' window)
++static uint8_t g_zero_page[HPG];   // never written: reads as zeros
++static int zero_write_file(void *ctx, uintptr_t a, size_t len) {   // [a, a + len) of whole host pages, at most 64 of them: zeros written through their window files; 0 = all written
++    (void)ctx; struct iovec iov[64];
++    while (len) {
++        uint64_t off = 0, room = 0; int fd = s2a_guest_file_at((uint64_t)a, &off, &room);
++        if (fd < 0 || room < HPG) return -1;
++        size_t chunk = len < room ? len : (size_t)(room & ~(HPG - 1)), k = chunk / HPG;
++        if (!k || k > 64 || chunk % HPG) return -1;
++        for (size_t i = 0; i < k; i++) { iov[i].iov_base = g_zero_page; iov[i].iov_len = HPG; }
++        if (pwritev(fd, iov, (int)k, (off_t)off) != (ssize_t)chunk) return -1;
++        a += chunk; len -= chunk;
++    }
++    return 0;
++}
++static void zero_marked_locked(uint64_t w, uint64_t marked) {   // the marked pages of word w, a run at a time: residency asked (mincore), then rb_zero_run
++    unsigned b0 = 0, n;
++    while ((n = rb_zero_next_run(&marked, &b0))) {
++        uint8_t *a = (uint8_t *)(uintptr_t)(L.win_base + (w * 64 + b0) * HPG);
++        char vec[64]; int known = (uint64_t)getpagesize() == HPG && !mincore((void *)a, (size_t)n * HPG, (void *)vec);   // one entry a host page only where the system page is HPG
++        rb_zero_run(a, n, HPG, known ? (const unsigned char *)vec : NULL, zero_write_file, NULL, &g_zero);
++    }
+ }
+-// [lo, hi) 的原映射被整体盖掉（MapMemory 对齐路径 vm_remap 共享源页）：旧内容不可见了，只撤销标记、不碰内存（那是源的页）
+-static void punch_forget_locked(uint64_t lo, uint64_t hi) {
+-    if (!g_punch_pend || !L.win_size) return;
+-    uint64_t we = L.win_base + L.win_size; if (lo < L.win_base) lo = L.win_base; if (hi > we) hi = we;
+-    for (uint64_t p = lo; p < hi; p += HPG) { uint8_t *b = punch_at(p); if (!*b) continue; *b = 0; g_punch_pending_n--; g_punch_forget_n++; }
++// Clearing a replaced alias drops the mark without writing into the shared source.
++static void punch_clear_locked(uint64_t lo, uint64_t hi, int zero) {
++    if (!g_punch_pending_n || !L.win_size) return;
++    uint64_t we = L.win_base + L.win_size;
++    if (lo < L.win_base) lo = L.win_base;
++    if (hi > we) hi = we;
++    if (lo >= hi) return;
++    uint64_t first = (lo - L.win_base) / HPG, last = (hi - 1 - L.win_base) / HPG;
++    for (uint64_t w = first / 64; w <= last / 64; w++) {
++        uint64_t marked = g_punch_pend[w] & punch_mask(w, first, last);
++        if (!marked) continue;
++        g_punch_pend[w] &= ~marked;
++        unsigned count = __builtin_popcountll(marked);
++        g_punch_pending_n -= count;
++        if (!zero) {
++            g_punch_forget_n += count;
++            continue;
++        }
++        g_punch_inline_n += count;
++        if (rb_zero_write_on()) { zero_marked_locked(w, marked); continue; }   // RewindBox (patch 0701): the same zeros, absent pages not read back
++        while (marked) {
++            uint64_t page = w * 64 + __builtin_ctzll(marked);
++            memset((void *)(L.win_base + page * HPG), 0, HPG);
++            marked &= marked - 1;
++        }
++    }
+ }
++static void punch_zero_locked(uint64_t lo, uint64_t hi) { punch_clear_locked(lo, hi, 1); }
++static void punch_forget_locked(uint64_t lo, uint64_t hi) { punch_clear_locked(lo, hi, 0); }
+ // 收局时（lifecycle.c，_exit 前）打一行读数：取消 / SIGTERM 路径不走会话重置，否则读数永远看不到
+ void s2a_punch_summary(void) {
+     if (g_unmap_n) LOG("#258 解除物理映射读数：≥1 MB 的解除 %llu 次、持锁共 %llu ms、最长一次 %llu ms", (unsigned long long)g_unmap_n, (unsigned long long)(g_unmap_ns / 1000000), (unsigned long long)(g_unmap_max_ns / 1000000));
+     if (g_punch_pend) LOG("#258 懒清零读数（%s）：放出来时就地清零 %llu 页、对齐 MapMemory 盖掉 %llu 页、待清零 %llu 页", punch_defer_on() ? "开" : "关", (unsigned long long)g_punch_inline_n, (unsigned long long)g_punch_forget_n, (unsigned long long)g_punch_pending_n);
++    if (g_punch_pend && rb_zero_write_on())   // RewindBox (patch 0701)
++        LOG("RewindBox (patch 0701): lazy zeroing found %llu pages in memory (cleared in place) and %llu not in memory, %llu of them written as zeros without a read in %llu writes (the rest cleared in place); residency not asked for %llu (S2A_RB_ZERO_WRITE)",
++            (unsigned long long)g_zero.in_memory, (unsigned long long)g_zero.absent, (unsigned long long)g_zero.written, (unsigned long long)g_zero.write_calls, (unsigned long long)g_zero.unknown);
+ }
+ static void punch_reset_locked(void) {
+     if (g_punch_pend) s2a_punch_summary();
+     free(g_punch_pend); g_punch_pend = NULL; g_punch_pending_n = 0;
+     g_punch_inline_n = g_punch_forget_n = 0; g_unmap_n = g_unmap_ns = g_unmap_max_ns = 0;
++    memset(&g_zero, 0, sizeof g_zero);   // RewindBox (patch 0701)
+ }
+ #ifdef S2A_UNIT_TEST
+ int s2a_mem_test_alias_eacces;   // 单测：对齐 MapMemory 的共享映射按「最大权限不含写」处理（真机 iPad 上源在私有文件映射里的情形，Mac 上造不出来）
