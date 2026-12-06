@@ -82537,10 +82537,10 @@ index 0000000..eb97f59
 +};
 +}
 diff --git a/rpcs3/Emu/Cell/lv2/lv2.cpp b/rpcs3/Emu/Cell/lv2/lv2.cpp
-index 676df5a..c00f8bf 100644
+index 676df5a..78ed910 100644
 --- a/rpcs3/Emu/Cell/lv2/lv2.cpp
 +++ b/rpcs3/Emu/Cell/lv2/lv2.cpp
-@@ -60,6 +60,13 @@
+@@ -60,6 +60,14 @@
  #include "util/sysinfo.hpp"
  #include "util/init_mutex.hpp"
  
@@ -82549,12 +82549,13 @@ index 676df5a..c00f8bf 100644
 +#include "ios/IOSSchedCensus943.h" // REWINDBOX_SCHED_CENSUS_943
 +#include "ios/IOSPpuWaitFloor943.h" // REWINDBOX_PPU_WAIT_FLOOR_943
 +#include "ios/IOSWaitingSuspend944.h" // REWINDBOX_WAITING_SUSPEND_944
++#include "ios/IOSYieldCensus957.h" // REWINDBOX_YIELD_CENSUS_957
 +#endif
 +
  #if defined(ARCH_X64)
  #ifdef _MSC_VER
  #include <intrin.h>
-@@ -1517,10 +1524,25 @@ bool lv2_obj::sleep_unlocked(cpu_thread& thread, u64 timeout, u64 current_time)
+@@ -1517,10 +1525,25 @@ bool lv2_obj::sleep_unlocked(cpu_thread& thread, u64 timeout, u64 current_time)
  	{
  		ppu_log.trace("sleep() - waiting (%zu)", g_pending);
  
@@ -82580,7 +82581,7 @@ index 676df5a..c00f8bf 100644
  		}
  
  		if (std::exchange(ppu->cancel_sleep, 0) == 2)
-@@ -1567,6 +1589,14 @@ bool lv2_obj::sleep_unlocked(cpu_thread& thread, u64 timeout, u64 current_time)
+@@ -1567,6 +1590,14 @@ bool lv2_obj::sleep_unlocked(cpu_thread& thread, u64 timeout, u64 current_time)
  
  		ppu->raddr = 0; // Clear reservation
  		ppu->start_time = start_time;
@@ -82595,7 +82596,7 @@ index 676df5a..c00f8bf 100644
  		ppu->end_time = timeout ? start_time + std::min<u64>(timeout, ~start_time) : u64{umax};
  	}
  	else if (auto spu = thread.try_get<spu_thread>())
-@@ -1787,18 +1817,65 @@ bool lv2_obj::awake_unlocked(cpu_thread* cpu, s32 prio)
+@@ -1787,18 +1818,65 @@ bool lv2_obj::awake_unlocked(cpu_thread* cpu, s32 prio)
  	usz i = 0;
  
  	// Suspend threads if necessary
@@ -82669,7 +82670,7 @@ index 676df5a..c00f8bf 100644
  			}
  		}
  	}
-@@ -1811,6 +1888,11 @@ bool lv2_obj::awake_unlocked(cpu_thread* cpu, s32 prio)
+@@ -1811,6 +1889,11 @@ bool lv2_obj::awake_unlocked(cpu_thread* cpu, s32 prio)
  		if (std::exchange(current_ppu->ack_suspend, false))
  		{
  			ensure(g_pending)--;
@@ -82681,7 +82682,7 @@ index 676df5a..c00f8bf 100644
  		}
  	}
  
-@@ -1852,12 +1934,93 @@ void lv2_obj::cleanup()
+@@ -1852,12 +1935,93 @@ void lv2_obj::cleanup()
  	g_waiting.clear();
  	g_pending = 0;
  	s_yield_frequency = 0;
@@ -82775,7 +82776,7 @@ index 676df5a..c00f8bf 100644
  	if (!g_pending && g_scheduler_ready)
  	{
  		auto target = +g_ppu;
-@@ -1868,6 +2031,9 @@ void lv2_obj::schedule_all(u64 current_time)
+@@ -1868,6 +2032,9 @@ void lv2_obj::schedule_all(u64 current_time)
  			if (target->state & cpu_flag::suspend)
  			{
  				ppu_log.trace("schedule(): %s", target->id);
@@ -82785,7 +82786,7 @@ index 676df5a..c00f8bf 100644
  
  				// Remove yield if it was sleeping until now
  				const bs_t<cpu_flag> remove_yield = target->start_time == 0 ? +cpu_flag::suspend : (cpu_flag::yield + cpu_flag::preempt);
-@@ -2149,8 +2315,30 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep
+@@ -2149,8 +2316,30 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep
  	const auto& state = cpu ? cpu->state : dummy;
  	auto old_state = +state;
  
@@ -82816,7 +82817,14 @@ index 676df5a..c00f8bf 100644
  		thread_ctrl::wait_on(state, old_state, timeout);
  	};
  
-@@ -2227,9 +2415,24 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep
+@@ -2223,13 +2412,31 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep
+ 			else
+ 			{
+ 				// Try yielding. May cause long wake latency but helps weaker CPUs a lot by alleviating resource pressure
++#ifdef RPCS3_IOS
++				rpcs3::ios::yield957::note(rpcs3::ios::yield957::lv2_timeout); // REWINDBOX_YIELD_CENSUS_957
++#endif
+ 				std::this_thread::yield();
  			}
  		}
  
@@ -83954,10 +83962,10 @@ index 669f759..d0e01fd 100644
  
  		return false;
 diff --git a/rpcs3/Emu/Memory/vm.cpp b/rpcs3/Emu/Memory/vm.cpp
-index e7f55d7..fbc9498 100644
+index e7f55d7..2d7cc4f 100644
 --- a/rpcs3/Emu/Memory/vm.cpp
 +++ b/rpcs3/Emu/Memory/vm.cpp
-@@ -12,8 +12,20 @@
+@@ -12,8 +12,21 @@
  #include "Emu/Cell/SPURecompiler.h"
  #include "Emu/perf_meter.hpp"
  #ifdef RPCS3_IOS
@@ -83971,6 +83979,7 @@ index e7f55d7..fbc9498 100644
 +#include "ios/IOSThermalPolicy931.h" // REWINDBOX_THERMAL_POLICY_931
 +#include "ios/IOSEventWait931.h"
 +#include "ios/IOSVmLockFast955.h" // REWINDBOX_VM_LOCK_FAST_955
++#include "ios/IOSYieldCensus957.h" // REWINDBOX_YIELD_CENSUS_957
 +#include "ios/RPCS3IOSPerformance.h"
 +// NEOSTATION_BUILD258_CORE_ARCHITECTURE_V1
  #endif
@@ -83978,12 +83987,23 @@ index e7f55d7..fbc9498 100644
  #include <deque>
  #include <span>
  
-@@ -100,7 +112,18 @@ namespace vm
+@@ -95,12 +108,29 @@ namespace vm
+ 		return g_range_lock_bits[+is_exclusive_range];
+ 	}
+ 
++#ifdef RPCS3_IOS
++	// REWINDBOX_YIELD_CENSUS_957 (ios/IOSYieldCensus957.h): the caller names its wait.
++	FORCE_INLINE static void reservation_lock_wait(u64 wait_iteration, rpcs3::ios::yield957::site ios_yield_site) noexcept
++#else
+ 	FORCE_INLINE static void reservation_lock_wait(u64 wait_iteration) noexcept
++#endif
+ 	{
  #ifdef RPCS3_IOS
  		if (rpcs3::ios::reservation_lock_should_yield(wait_iteration)) [[unlikely]]
  		{
 -			std::this_thread::yield();
 +			// CELL579_WRITER_YIELD: without priority depression while the lever is on.
++			rpcs3::ios::yield957::note(ios_yield_site);
 +			rpcs3::ios::reservation_lock_yield();
 +			return;
 +		}
@@ -83998,7 +84018,7 @@ index e7f55d7..fbc9498 100644
  			return;
  		}
  #endif
-@@ -111,6 +134,11 @@ namespace vm
+@@ -111,6 +141,11 @@ namespace vm
  	// Memory range lock slots (sparse atomics)
  	atomic_t<u64, 128> g_range_lock_set[64]{};
  
@@ -84010,7 +84030,7 @@ index e7f55d7..fbc9498 100644
  	// Memory pages
  	std::array<memory_page, 0x100000000 / 4096> g_pages;
  
-@@ -157,18 +185,66 @@ namespace vm
+@@ -157,18 +192,66 @@ namespace vm
  
  	static void _register_lock(cpu_thread* _cpu)
  	{
@@ -84078,7 +84098,7 @@ index e7f55d7..fbc9498 100644
  	atomic_t<u64, 128>* alloc_range_lock()
  	{
  		const auto [bits, ok] = get_range_lock_bits(false).fetch_op([](u64& bits)
-@@ -241,7 +317,10 @@ namespace vm
+@@ -241,7 +324,10 @@ namespace vm
  
  			if (!busy) [[likely]]
  			{
@@ -84090,7 +84110,7 @@ index e7f55d7..fbc9498 100644
  				{
  					break;
  				}
-@@ -416,6 +495,42 @@ namespace vm
+@@ -416,6 +502,42 @@ namespace vm
  
  		if (!ok || cpu.state & cpu_flag::memory)
  		{
@@ -84133,7 +84153,7 @@ index e7f55d7..fbc9498 100644
  			for (u64 i = 0;; i++)
  			{
  				if (cpu.is_paused())
-@@ -429,10 +544,63 @@ namespace vm
+@@ -429,10 +551,63 @@ namespace vm
  					return;
  				}
  
@@ -84199,7 +84219,7 @@ index e7f55d7..fbc9498 100644
  
  				if (cpu_flag::wait - cpu.state)
  				{
-@@ -470,6 +638,28 @@ namespace vm
+@@ -470,6 +645,28 @@ namespace vm
  		}
  	}
  
@@ -84228,7 +84248,7 @@ index e7f55d7..fbc9498 100644
  	writer_lock::writer_lock() noexcept
  		: writer_lock(0, nullptr, 1)
  	{
-@@ -478,6 +668,12 @@ namespace vm
+@@ -478,6 +675,12 @@ namespace vm
  	writer_lock::writer_lock(u32 const addr, atomic_t<u64, 128>* range_lock, u32 const size, u64 const flags) noexcept
  		: range_lock(range_lock)
  	{
@@ -84241,7 +84261,7 @@ index e7f55d7..fbc9498 100644
  		if (cpu_thread* cpu = cpu_thread::get_current(); cpu && cpu->get_class() == thread_class::ppu)
  		{
  			// cpu_flag::wait must be added by the caller
-@@ -494,6 +690,16 @@ namespace vm
+@@ -494,6 +697,16 @@ namespace vm
  			}
  		}
  
@@ -84258,7 +84278,7 @@ index e7f55d7..fbc9498 100644
  		for (u64 i = 0;; i++)
  		{
  			auto& bits = get_range_lock_bits(true);
-@@ -527,20 +733,79 @@ namespace vm
+@@ -527,20 +740,80 @@ namespace vm
  				range_lock->release(0);
  			}
  
@@ -84293,6 +84313,7 @@ index e7f55d7..fbc9498 100644
  			else
  			{
 +#ifdef RPCS3_IOS
++				rpcs3::ios::yield957::note(rpcs3::ios::yield957::writer_bits); // REWINDBOX_YIELD_CENSUS_957
 +				rpcs3::ios::reservation_lock_yield();
 +#else
  				std::this_thread::yield();
@@ -84340,7 +84361,7 @@ index e7f55d7..fbc9498 100644
  			for (auto lock = g_locks.cbegin(), end = lock + g_cfg.core.ppu_threads; lock != end; lock++)
  			{
  				if (auto ptr = +*lock; ptr && ptr->state.none_of(cpu_flag::wait + cpu_flag::memory))
-@@ -548,48 +813,139 @@ namespace vm
+@@ -548,48 +821,143 @@ namespace vm
  					ptr->state.test_and_set(cpu_flag::memory);
  				}
  			}
@@ -84405,7 +84426,11 @@ index e7f55d7..fbc9498 100644
  					}
  
 -					return reservation_range_overlaps(point, static_cast<u32>(addr2), size2, [](u64 page)
++#ifdef RPCS3_IOS
++					reservation_lock_wait(wait_iteration, rpcs3::ios::yield957::writer_ranges);
++#else
 +					reservation_lock_wait(wait_iteration);
++#endif
 +				}
 +			}
 +#ifdef RPCS3_IOS
@@ -84458,7 +84483,7 @@ index e7f55d7..fbc9498 100644
 +					}
 +					for (u64 wait_iteration = 0; !(ptr->state & cpu_flag::wait); wait_iteration++)
 +					{
-+						reservation_lock_wait(wait_iteration);
++						reservation_lock_wait(wait_iteration, rpcs3::ios::yield957::writer_park);
 +					}
 +				};
  
@@ -84506,7 +84531,7 @@ index e7f55d7..fbc9498 100644
  			for (auto lock = g_locks.cbegin(), end = lock + g_cfg.core.ppu_threads; lock != end; lock++)
  			{
  				if (auto ptr = +*lock)
-@@ -600,7 +956,12 @@ namespace vm
+@@ -600,7 +968,12 @@ namespace vm
  					}
  				}
  			}
@@ -84519,11 +84544,12 @@ index e7f55d7..fbc9498 100644
  	}
  
  	atomic_t<u32>* reservation_notifier_notify(u32 raddr, u64 rtime, bool postpone)
-@@ -660,7 +1021,11 @@ namespace vm
+@@ -660,7 +1033,12 @@ namespace vm
  					return -1;
  				}
  
 +#ifdef RPCS3_IOS
++				rpcs3::ios::yield957::note(rpcs3::ios::yield957::res_lock); // REWINDBOX_YIELD_CENSUS_957
 +				rpcs3::ios::reservation_lock_yield();
 +#else
  				std::this_thread::yield();
@@ -84531,7 +84557,17 @@ index e7f55d7..fbc9498 100644
  			}
  		}
  	}
-@@ -1044,7 +1409,7 @@ namespace vm
+@@ -695,6 +1073,9 @@ namespace vm
+ 			}
+ 			else
+ 			{
++#ifdef RPCS3_IOS
++				rpcs3::ios::yield957::note(rpcs3::ios::yield957::res_shared); // REWINDBOX_YIELD_CENSUS_957
++#endif
+ 				std::this_thread::yield();
+ 			}
+ 		}
+@@ -1044,7 +1425,7 @@ namespace vm
  		else
  		{
  			shm->unmap_critical(g_base_addr + addr);
@@ -84540,7 +84576,7 @@ index e7f55d7..fbc9498 100644
  			shm->unmap_critical(g_sudo_addr + addr);
  #endif
  		}
-@@ -1321,7 +1686,7 @@ namespace vm
+@@ -1321,7 +1702,7 @@ namespace vm
  			};
  
  			// Special path for whole-allocated areas allowing 4k granularity
@@ -84549,7 +84585,7 @@ index e7f55d7..fbc9498 100644
  
  			if (!map_critical(vm::_ptr<u8>(addr), this->flags & page_size_4k && utils::get_page_size() > 4096 ? utils::protection::rw : utils::protection::no) || !map_critical(vm::get_super_ptr(addr), utils::protection::rw))
  			{
-@@ -1361,7 +1726,7 @@ namespace vm
+@@ -1361,7 +1742,7 @@ namespace vm
  			if (m_common)
  			{
  				m_common->unmap_critical(vm::base(addr));
@@ -84558,7 +84594,7 @@ index e7f55d7..fbc9498 100644
  				m_common->unmap_critical(vm::get_super_ptr(addr));
  #endif
  				ensure(m_common.use_count() == 1);
-@@ -1415,7 +1780,7 @@ namespace vm
+@@ -1415,7 +1796,7 @@ namespace vm
  			shm = *src;
  		else
  		{
@@ -84567,7 +84603,7 @@ index e7f55d7..fbc9498 100644
  		}
  
  		const u32 max = (this->addr + this->size - size) & (0 - align);
-@@ -1435,6 +1800,101 @@ namespace vm
+@@ -1435,6 +1816,101 @@ namespace vm
  			return 0;
  		}
  
@@ -84669,7 +84705,7 @@ index e7f55d7..fbc9498 100644
  		// Search for an appropriate place (unoptimized)
  		for (;; addr += align)
  		{
-@@ -1494,7 +1954,7 @@ namespace vm
+@@ -1494,7 +1970,7 @@ namespace vm
  			shm = *src;
  		else
  		{
@@ -84678,7 +84714,7 @@ index e7f55d7..fbc9498 100644
  		}
  
  		vm::writer_lock lock;
-@@ -1725,6 +2185,52 @@ namespace vm
+@@ -1725,6 +2201,52 @@ namespace vm
  
  		ar.breathe();
  
@@ -84731,7 +84767,7 @@ index e7f55d7..fbc9498 100644
  		for (usz iter_count = 0; size; iter_count += sizeof(u32), ptr += byte_of_pages * sizeof(u32))
  		{
  			const u32 bitmap = read_from_ptr<le_t<u32>>(bit_array, iter_count);
-@@ -1757,6 +2263,7 @@ namespace vm
+@@ -1757,6 +2279,7 @@ namespace vm
  			}
  		}
  
@@ -84739,7 +84775,7 @@ index e7f55d7..fbc9498 100644
  		ar.breathe();
  	}
  
-@@ -1808,7 +2315,7 @@ namespace vm
+@@ -1808,7 +2331,7 @@ namespace vm
  	{
  		if (flags & preallocated)
  		{
@@ -84748,7 +84784,7 @@ index e7f55d7..fbc9498 100644
  			m_common->map_critical(vm::base(addr), this->flags & page_size_4k && utils::get_page_size() > 4096 ? utils::protection::rw : utils::protection::no);
  			m_common->map_critical(vm::get_super_ptr(addr));
  		}
-@@ -1849,6 +2356,13 @@ namespace vm
+@@ -1849,6 +2372,13 @@ namespace vm
  			{
  				pflags |= page_size_64k;
  			}
@@ -84762,7 +84798,7 @@ index e7f55d7..fbc9498 100644
  			else if (!(flags & (page_size_mask & ~page_size_1m)))
  			{
  				pflags |= page_size_1m;
-@@ -2403,7 +2917,7 @@ namespace vm
+@@ -2403,7 +2933,7 @@ namespace vm
  
  			const u32 flags = ar.pop<u32>();
  			const u64 size = ar.pop<u64>();
@@ -111508,7 +111544,7 @@ index 7e5ea54..8002970 100644
  
  void VertexProgramDecompiler::SetDSTVec(const std::string& code)
 diff --git a/rpcs3/Emu/RSX/RSXFIFO.cpp b/rpcs3/Emu/RSX/RSXFIFO.cpp
-index a36ce52..dff81ac 100644
+index a36ce52..e1444ce 100644
 --- a/rpcs3/Emu/RSX/RSXFIFO.cpp
 +++ b/rpcs3/Emu/RSX/RSXFIFO.cpp
 @@ -1,4 +1,5 @@
@@ -111517,7 +111553,7 @@ index a36ce52..dff81ac 100644
  
  #include "Emu/System.h"
  #include "RSXFIFO.h"
-@@ -11,10 +12,19 @@
+@@ -11,10 +12,20 @@
  
  #ifdef RPCS3_IOS
  #include "ios/RPCS3IOSExperimentalPolicy.h"
@@ -111529,6 +111565,7 @@ index a36ce52..dff81ac 100644
 +#include "ios/IOSLightLoad941.h" // REWINDBOX_LIGHT_LOAD_941
 +#include "ios/IOSFifoRecovery955.h" // REWINDBOX_FIFO_RECOVERY_955
 +#include "ios/IOSTextureEpochFilter955.h" // REWINDBOX_TEX_EPOCH_FILTER_955
++#include "ios/IOSYieldCensus957.h" // REWINDBOX_YIELD_CENSUS_957
  #endif
  
  #include "util/asm.hpp"
@@ -111537,7 +111574,7 @@ index a36ce52..dff81ac 100644
  #include <thread>
  
  using spu_rdata_t = std::byte[128];
-@@ -36,6 +46,8 @@ namespace rsx
+@@ -36,6 +47,8 @@ namespace rsx
  			m_cache_line_count = policy.fifo_cache_bytes / 128;
  			m_deferred_get_publishing = policy.deferred_get_publishing;
  			m_fifo_idle_wfe = policy.fifo_idle_wfe;
@@ -111546,7 +111583,7 @@ index a36ce52..dff81ac 100644
  #endif
  		}
  
-@@ -65,12 +77,99 @@ namespace rsx
+@@ -65,12 +78,100 @@ namespace rsx
  
  		void FIFO_control::idle_wait()
  		{
@@ -111643,11 +111680,12 @@ index a36ce52..dff81ac 100644
 +						rpcs3::ios::thermal::count(rpcs3::ios::thermal::rsx_idle);
 +					}
 +				}
++				rpcs3::ios::yield957::note(rpcs3::ios::yield957::rsx_fifo); // REWINDBOX_YIELD_CENSUS_957
 +#endif
  				std::this_thread::yield();
  			}
  		}
-@@ -107,6 +206,46 @@ namespace rsx
+@@ -107,6 +208,46 @@ namespace rsx
  		template <bool Full>
  		inline u32 FIFO_control::read_put() const
  		{
@@ -111694,7 +111732,7 @@ index a36ce52..dff81ac 100644
  			if constexpr (!Full)
  			{
  				return m_ctrl->put & ~3;
-@@ -120,7 +259,18 @@ namespace rsx
+@@ -120,7 +261,18 @@ namespace rsx
  
  				return m_ctrl->put.and_fetch(~3);
  			}
@@ -111713,7 +111751,7 @@ index a36ce52..dff81ac 100644
  
  		std::pair<bool, u32> FIFO_control::fetch_u32_refill(u32 addr)
  		{
-@@ -167,6 +317,30 @@ namespace rsx
+@@ -167,6 +319,30 @@ namespace rsx
  					m_cache_size = put - m_cache_addr;
  				}
  
@@ -111744,7 +111782,7 @@ index a36ce52..dff81ac 100644
  				// Atomic FIFO debug options
  				const bool force_cache_fill = g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::atomic_ordered;
  				const bool strict_fetch_ordering = g_cfg.core.rsx_fifo_accuracy >= rsx_fifo_mode::atomic_ordered;
-@@ -178,15 +352,11 @@ namespace rsx
+@@ -178,15 +354,11 @@ namespace rsx
  				u32 bytes_read = 0;
  				const auto next_cache_line = [&](u32 current)
  				{
@@ -111765,7 +111803,7 @@ index a36ce52..dff81ac 100644
  				};
  
  				// Find the next set bit after every iteration
-@@ -252,6 +422,14 @@ namespace rsx
+@@ -252,6 +424,14 @@ namespace rsx
  						i = (i + m_cache_line_count - 1) % m_cache_line_count;
  					}
  				}
@@ -111780,7 +111818,7 @@ index a36ce52..dff81ac 100644
  			}
  
  			const auto ret = read_from_ptr_unsafe<be_t<u32>>(+m_cache[0], addr - m_cache_addr);
-@@ -262,6 +440,15 @@ namespace rsx
+@@ -262,6 +442,15 @@ namespace rsx
  		{
  			invalidate_cache();
  
@@ -111796,7 +111834,7 @@ index a36ce52..dff81ac 100644
  			if (spin_cmd && m_ctrl->get == get)
  			{
  				m_memwatch_addr = get;
-@@ -394,7 +581,10 @@ namespace rsx
+@@ -394,7 +583,10 @@ namespace rsx
  			if (m_remaining_commands)
  			{
  				// Previous block aborted to wait for PUT pointer
@@ -111808,7 +111846,7 @@ index a36ce52..dff81ac 100644
  				return;
  			}
  
-@@ -451,6 +641,47 @@ namespace rsx
+@@ -451,6 +643,47 @@ namespace rsx
  				}
  			}
  
@@ -111856,7 +111894,7 @@ index a36ce52..dff81ac 100644
  			if (m_cmd & RSX_METHOD_NON_METHOD_CMD_MASK) [[unlikely]]
  			{
  				if ((m_cmd & RSX_METHOD_OLD_JUMP_CMD_MASK) == RSX_METHOD_OLD_JUMP_CMD ||
-@@ -499,6 +730,14 @@ namespace rsx
+@@ -499,6 +732,14 @@ namespace rsx
  					{
  						data.reg = FIFO_ERROR;
  					}
@@ -111871,7 +111909,7 @@ index a36ce52..dff81ac 100644
  					else
  					{
  						data.reg = FIFO_EMPTY;
-@@ -704,10 +943,24 @@ namespace rsx
+@@ -704,10 +945,24 @@ namespace rsx
  			{
  			case FIFO::FIFO_NOP:
  			{
@@ -111896,7 +111934,7 @@ index a36ce52..dff81ac 100644
  				}
  
  				fifo_ctrl->sync_get_force();
-@@ -722,10 +975,25 @@ namespace rsx
+@@ -722,10 +977,25 @@ namespace rsx
  					performance_counters.FIFO_idle_timestamp = get_system_time();
  					performance_counters.state = FIFO::state::empty;
  					fifo_ctrl->reset_idle_wait();
@@ -111922,7 +111960,7 @@ index a36ce52..dff81ac 100644
  				}
  
  				return;
-@@ -757,6 +1025,9 @@ namespace rsx
+@@ -757,6 +1027,9 @@ namespace rsx
  					{
  						performance_counters.FIFO_idle_timestamp = get_system_time();
  						sync_point_request.release(true);
@@ -111932,7 +111970,7 @@ index a36ce52..dff81ac 100644
  					}
  
  					performance_counters.state = FIFO::state::spinning;
-@@ -805,6 +1076,9 @@ namespace rsx
+@@ -805,6 +1078,9 @@ namespace rsx
  						// Check for missing step flags, in case the user is single-stepping in the debugger
  						if ((cmd0 & RSX_METHOD_CALL_CMD_MASK) == RSX_METHOD_CALL_CMD && cpu_flag::dbg_step - state)
  						{
@@ -111942,7 +111980,7 @@ index a36ce52..dff81ac 100644
  							fifo_ctrl->set_get(cmd0 & RSX_METHOD_CALL_OFFSET_MASK);
  							last_known_code_start = ctrl->get;
  							fifo_ret_addr += 4;
-@@ -826,6 +1100,9 @@ namespace rsx
+@@ -826,6 +1102,9 @@ namespace rsx
  			state != FIFO::state::running)
  		{
  			performance_counters.state = FIFO::state::running;
@@ -111952,7 +111990,7 @@ index a36ce52..dff81ac 100644
  
  			// Hack: Delay FIFO wake-up according to setting
  			// NOTE: The typical spin setup is a NOP followed by a jump-to-self
-@@ -946,7 +1223,8 @@ namespace rsx
+@@ -946,7 +1225,8 @@ namespace rsx
  			{
  				method(m_ctx, reg, value);
  
@@ -112210,7 +112248,7 @@ index 0de96bb..0388725 100644
  
  	template<typename T>
 diff --git a/rpcs3/Emu/RSX/RSXThread.cpp b/rpcs3/Emu/RSX/RSXThread.cpp
-index dff27c6..a8401b5 100644
+index dff27c6..a758973 100644
 --- a/rpcs3/Emu/RSX/RSXThread.cpp
 +++ b/rpcs3/Emu/RSX/RSXThread.cpp
 @@ -1,3 +1,4 @@
@@ -112987,6 +113025,23 @@ index dff27c6..a8401b5 100644
  
  			if (state & cpu_flag::exit)
  			{
+@@ -3645,6 +3957,16 @@ namespace rsx
+ 		flip_status = CELL_GCM_DISPLAY_FLIP_STATUS_DONE;
+ 		m_queued_flip.in_progress = false;
+ 
++#ifdef RPCS3_IOS
++		// REWINDBOX_FRAME_ACTIVITY_957 (ios/IOSFrameActivity957.h): the frame's report to iOS (CPU time reading and work
++		// interval notification) on every exit of this function, after the flip status above and the flip events or the
++		// flip handler below: the guest's flip does not wait for it.
++		struct ios_frame_report_t
++		{
++			~ios_frame_report_t() { rpcs3::ios::report_guest_flip(); }
++		} ios_frame_report;
++#endif
++
+ 		while (flip_notification_count--)
+ 		{
+ 			if (!isHLE)
 diff --git a/rpcs3/Emu/RSX/RSXThread.h b/rpcs3/Emu/RSX/RSXThread.h
 index fefbfb9..d38ca71 100644
 --- a/rpcs3/Emu/RSX/RSXThread.h
@@ -130904,21 +130959,594 @@ index 0000000..7852805
 +	}
 +}
 +}
+diff --git a/rpcs3/ios/IOSFrameActivity957.h b/rpcs3/ios/IOSFrameActivity957.h
+new file mode 100644
+index 0000000..a83e7ab
+--- /dev/null
++++ b/rpcs3/ios/IOSFrameActivity957.h
+@@ -0,0 +1,565 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <string>
++#include <type_traits>
++
++#if defined(__APPLE__)
++#include <mach/mach.h>
++#include <mach/mach_time.h>
++#include <mutex>
++#endif
++
++// REWINDBOX_FRAME_ACTIVITY_957: tell iOS when the frame's work ended, not only when the next flip came.
++//
++// Core 956, GTA V (December 2026 capture): in the light windows capped at 30 FPS, 0.7 to 1.3 busy cores ran the P
++// cluster at 3.6-3.96 GHz. FRAMEWI943 (IOSFrameInterval943.h) reports each frame as running from one flip to the next
++// (finish = this flip), so the work interval of the PPU and RSX threads never showed iOS any slack, and about half of
++// the frames, a fraction of a millisecond past their 33.3 ms deadline (pacing jitter), were reported late: with
++// WORK_INTERVAL_FLAG_FINISH_AT_DEADLINE, iOS is asked for "just enough performance to finish at the deadline and no
++// sooner", and a frame that never finishes before it reads as one that needs more.
++//
++// Here the RSX thread reads, for each flip, the CPU time that the threads of the interval (the PPU threads and itself)
++// used since the previous reading (thread_info THREAD_BASIC_INFO, the call of thread_base::get_cycles). A frame on time
++// (flip to flip at most 6% over the period: pacing jitter) of a title that keeps its cadence (flip-to-flip average over
++// about 8 frames of the same period at most 1% over it, an interval more than 1/32 shorter than the period counting as
++// 31/32 of it: an early flip cannot hide late ones, pacing jitter still averages out) is reported as finished at
++//     start + min(flip to flip, max(period / 2, 1.25 x max(busy, average busy) + period / 8))
++// with the same start, deadline and next start as before. The busy time only covers the threads of the interval: work
++// the frame waits for elsewhere (SPU threads, the GPU, MoltenVK) is not in it, and the CPU time of a thread running on
++// another core may be counted a little late. Hence the margins and the guards: a frame more than 6% late, a frame of a
++// title whose average cadence is late, a frame whose CPU time could not be read for every thread of the interval, and
++// the frames of a hold keep the report of Core 943. Hold: a frame more than 6% late, or a measured frame of a title whose
++// average cadence has turned late, within 16 frames of a frame reported with slack is blamed on those reports; the next
++// 64 frames on time keep the old report, twice as many at each blame up to 2048, and 64 again after 1800 measured frames
++// without blame.
++//
++// Only with the interval flags 0x47 (finish at deadline, what the Core 940 probe validated): with the fallback 0x07
++// nothing is read and every frame keeps the report of Core 943. Each registered thread holds its own send right to its
++// thread port (mach_thread_self), given back when it leaves the interval; a thread gone without leaving (a fatal exit)
++// is seen as gone, its slot is freed and that frame is not measured. The reading takes a mutex shared only with threads
++// joining or leaving the interval, and one thread_info call per thread of the interval: the RSX thread makes it once the
++// guest has its flip (end of rsx::thread::handle_emu_flip: flip status, flip events or flip handler first), so the
++// guest's flip is not delayed by it. Emulation is untouched: no guest-visible state, wait or timing changes, only what
++// iOS is told about frames that have already ended. Whether iOS then lowers the clocks, and what that saves, is to be
++// measured on the device: in the same capture the P cluster also ran at 3.2-3.56 GHz in loading windows that had no
++// notification at all. COREPROF FRAMEWI957 reports every window (sample_ns_avg/max: the cost of the readings).
++// Off with the setting Frame work interval: Disabled (no interval at all).
++namespace rpcs3::ios::frame_activity957
++{
++struct decision
++{
++	bool overdue = false;    // flip to flip more than 6% over the period: kept the flip report
++	bool late = false;       // flip to flip over the period (within the 6% or beyond)
++	bool measured = false;   // on time, not held, CPU time known
++	bool trend_late = false; // measured, but the average cadence is late: kept the flip report
++	bool slack = false;      // measured, and the reported finish is before this flip
++	bool blamed = false;     // overdue or trend late within 16 frames of a frame reported with slack: a hold starts
++	bool held = false;       // on time, kept the flip report because of a hold
++	std::uint64_t finish_ns = 0; // the reported finish, from the frame's start (flip to flip when not reported early)
++};
++
++// The RSX thread's state; pure arithmetic.
++class report_guard final
++{
++public:
++	static constexpr std::uint64_t on_time_percent = 106;
++	static constexpr std::uint64_t cadence_percent = 101;
++	static constexpr std::uint32_t blame_window = 16;
++	static constexpr std::uint32_t first_hold = 64;
++	static constexpr std::uint32_t max_hold = 2048;
++	static constexpr std::uint32_t clean_frames_to_reset = 1800;
++
++	// 1.25 x busy + period / 8, at least half the period, at most the flip-to-flip time.
++	static constexpr std::uint64_t estimate_finish_ns(std::uint64_t busy_ns, std::uint64_t period_ns, std::uint64_t dt_ns) noexcept
++	{
++		const std::uint64_t scaled = busy_ns + busy_ns / 4 + period_ns / 8;
++		return std::min(dt_ns, std::max(scaled, period_ns / 2));
++	}
++
++	// One reported frame: dt_ns from the previous flip, period_ns the one of the deadline, busy_ns valid if sampled.
++	decision observe(std::uint64_t dt_ns, std::uint64_t period_ns, bool sampled, std::uint64_t busy_ns) noexcept
++	{
++		decision d{};
++		d.finish_ns = dt_ns;
++		d.late = dt_ns > period_ns;
++
++		// The cadence the title keeps: every frame, held and overdue ones included. An interval more than 1/32 shorter than
++		// the period (a quick double or nested flip) counts as 31/32 of it: early frames cannot offset late ones, while
++		// pacing jitter (the frame limiter keeps its targets: a late flip makes the next interval early) still averages out.
++		// A new period (the tracker went from 30 to 60 Hz or back) starts the cadence again: the frames of the old period
++		// tell nothing of the new one.
++		const std::uint64_t cadence_dt_ns = std::max(dt_ns, period_ns - period_ns / 32);
++		if (period_ns != m_period_ns)
++		{
++			m_period_ns = period_ns;
++			m_has_cadence = false;
++		}
++		m_cadence_ns = m_has_cadence ? m_cadence_ns - m_cadence_ns / 8 + cadence_dt_ns / 8 : cadence_dt_ns;
++		m_has_cadence = true;
++
++		if (sampled)
++		{
++			m_average_ns = m_has_average ? m_average_ns - m_average_ns / 8 + busy_ns / 8 : busy_ns;
++			m_has_average = true;
++		}
++
++		// A report with slack among the blame_window frames before this one.
++		const bool slack_recent = m_since_slack < blame_window;
++		m_since_slack = std::min(m_since_slack + 1, blame_window);
++
++		if (dt_ns * 100 > period_ns * on_time_percent)
++		{
++			d.overdue = true;
++
++			if (slack_recent)
++			{
++				blame(d);
++			}
++		}
++		else if (m_hold)
++		{
++			m_hold--;
++			d.held = true;
++		}
++		else if (sampled)
++		{
++			d.measured = true;
++
++			if (++m_clean >= clean_frames_to_reset)
++			{
++				m_next_hold = first_hold;
++				m_clean = 0;
++			}
++
++			if (m_cadence_ns * 100 > period_ns * cadence_percent)
++			{
++				d.trend_late = true;
++
++				// The cadence turned late within 16 frames of a report with slack: blamed on it as an overdue frame
++				// would be (a slack report that slows the next frames by less than 6% must not keep coming back).
++				if (slack_recent)
++				{
++					blame(d);
++				}
++			}
++			else
++			{
++				d.finish_ns = estimate_finish_ns(std::max(busy_ns, m_average_ns), period_ns, dt_ns);
++				d.slack = d.finish_ns < dt_ns;
++
++				if (d.slack)
++				{
++					m_since_slack = 0;
++				}
++			}
++		}
++
++		return d;
++	}
++
++	// The first flip, or a flip after a gap (loading, pause): no frame was reported just before, the cadence restarts.
++	void restart() noexcept
++	{
++		m_since_slack = blame_window;
++		m_has_cadence = false;
++	}
++
++	void reset() noexcept
++	{
++		*this = report_guard{};
++	}
++
++	std::uint32_t hold() const noexcept
++	{
++		return m_hold;
++	}
++
++	std::uint32_t next_hold() const noexcept
++	{
++		return m_next_hold;
++	}
++
++	std::uint64_t cadence_ns() const noexcept
++	{
++		return m_cadence_ns;
++	}
++
++private:
++	// A hold starts: the next m_next_hold frames on time keep the flip report; the one after is twice as long.
++	void blame(decision& d) noexcept
++	{
++		d.blamed = true;
++		m_hold = m_next_hold;
++		m_next_hold = std::min(m_next_hold * 2, max_hold);
++		m_clean = 0;
++		m_since_slack = blame_window;
++	}
++
++	std::uint64_t m_average_ns = 0;
++	std::uint64_t m_cadence_ns = 0;
++	std::uint64_t m_period_ns = 0; // the period of the cadence
++	std::uint32_t m_hold = 0;
++	std::uint32_t m_next_hold = first_hold;
++	std::uint32_t m_clean = 0;
++	std::uint32_t m_since_slack = blame_window;
++	bool m_has_average = false;
++	bool m_has_cadence = false;
++};
++static_assert(alignof(report_guard) <= 8, "report_guard stays <= 8B aligned for arm64-apple-ios TLS");
++static_assert(std::is_trivially_destructible_v<report_guard>, "report_guard must be trivially destructible (TLS)");
++
++enum counter : std::uint32_t
++{
++	frames,          // frames reported (on time or overdue)
++	measured,        // ... on time, not held, CPU time known
++	slack,           // ... with a finish before the flip
++	slack_late,      // ... of them, flip to flip over the period (within the 6%)
++	trend_late,      // measured frames that kept the flip report: the average cadence was late
++	overdue,         // flip to flip more than 6% over the period
++	blamed,          // holds started
++	held,            // frames on time that kept the flip report because of a hold
++	unsampled,       // frames whose CPU time was not known for every thread of the interval
++	active_pct_sum,  // sum over measured frames of the reported finish / period, in percent
++	busy_us_sum,     // sum over sampled frames of the busy time
++	busy_frames,     // sampled frames
++	read_failures,   // thread_info calls that failed (thread still there)
++	gone,            // threads found gone without leaving the interval (slot freed)
++	samples,         // readings (one a flip, reported or not)
++	sample_ns_sum,   // their cost
++	count
++};
++inline std::array<std::atomic<std::uint64_t>, count> counters{};
++inline std::atomic<std::uint64_t> sample_ns_max{0};
++inline std::atomic<std::uint32_t> gauge_threads{0};  // threads of the interval read at the last flip
++inline std::atomic<std::uint32_t> gauge_overflow{0}; // threads of the interval without a slot
++inline std::atomic<std::uint32_t> gauge_hold{0};
++inline std::atomic<std::uint32_t> gauge_next_hold{report_guard::first_hold};
++
++inline void add(counter c, std::uint64_t n = 1) noexcept
++{
++	counters[c].fetch_add(n, std::memory_order_relaxed);
++}
++
++// The RSX thread, once per reported frame.
++inline void record(const decision& d, std::uint64_t period_ns, bool sampled, std::uint64_t busy_ns, const report_guard& guard) noexcept
++{
++	add(frames);
++
++	if (d.overdue)
++	{
++		add(overdue);
++	}
++	if (d.blamed)
++	{
++		add(blamed);
++	}
++	if (d.held)
++	{
++		add(held);
++	}
++	if (sampled)
++	{
++		add(busy_us_sum, busy_ns / 1000);
++		add(busy_frames);
++	}
++	else
++	{
++		add(unsampled);
++	}
++	if (d.measured)
++	{
++		add(measured);
++		add(active_pct_sum, period_ns ? d.finish_ns * 100 / period_ns : 0);
++
++		if (d.trend_late)
++		{
++			add(trend_late);
++		}
++		if (d.slack)
++		{
++			add(slack);
++
++			if (d.late)
++			{
++				add(slack_late);
++			}
++		}
++	}
++
++	gauge_hold.store(guard.hold(), std::memory_order_relaxed);
++	gauge_next_hold.store(guard.next_hold(), std::memory_order_relaxed);
++}
++
++#if defined(__APPLE__)
++// The threads of the interval. A thread takes a slot when it joins and gives it back before it leaves, both under the
++// mutex, which the RSX thread holds while it reads them. Each slot holds the thread's own send right to its port, so
++// the name stays the same thread's (a dead name once it is gone) until the right is given back.
++inline constexpr std::uint32_t max_threads = 128;
++
++struct thread_slot
++{
++	mach_port_t port = MACH_PORT_NULL; // MACH_PORT_NULL: free; otherwise a send right this slot holds
++	std::uint32_t generation = 0;      // bumped each time the slot is taken
++	std::uint64_t last_ns = 0;         // the thread's CPU time when last read (or when it joined)
++};
++
++inline std::mutex registry_mutex;
++inline std::array<thread_slot, max_threads> slots{}; // registry_mutex
++inline std::uint32_t slots_end = 0;                   // registry_mutex: one past the highest slot ever taken
++inline std::uint32_t unregistered = 0;                // registry_mutex: threads of the interval without a slot
++inline std::uint64_t departed_ns = 0;                 // registry_mutex: CPU time of threads gone since the last reading
++inline bool departed_unknown = false;                 // registry_mutex: a thread left without a last reading
++inline thread_local std::int32_t tls_slot = -1;       // -1: not registered, -2: in the interval without a slot
++inline thread_local std::uint32_t tls_generation = 0; // the generation of the slot this thread took
++
++inline kern_return_t cpu_time_ns(mach_port_t port, std::uint64_t& out) noexcept
++{
++	thread_basic_info_data_t info{};
++	mach_msg_type_number_t info_count = THREAD_BASIC_INFO_COUNT;
++	const kern_return_t kr = thread_info(port, THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&info), &info_count);
++
++	if (kr == KERN_SUCCESS)
++	{
++		out = (static_cast<std::uint64_t>(info.user_time.seconds) + static_cast<std::uint64_t>(info.system_time.seconds)) * 1'000'000'000ull +
++			(static_cast<std::uint64_t>(info.user_time.microseconds) + static_cast<std::uint64_t>(info.system_time.microseconds)) * 1'000ull;
++	}
++
++	return kr;
++}
++
++// The thread is no more: its port is a dead name, or the thread has terminated.
++inline bool thread_gone(kern_return_t kr) noexcept
++{
++	return kr == MACH_SEND_INVALID_DEST || kr == KERN_TERMINATED;
++}
++
++// The current thread, right after it joined the interval (frame_interval943::join_current, deadline flag only).
++inline void register_current() noexcept
++{
++	if (tls_slot != -1)
++	{
++		return;
++	}
++
++	const mach_port_t port = mach_thread_self(); // a send right of its own
++	bool kept = false;
++	{
++		std::lock_guard lock(registry_mutex);
++		std::uint64_t now_ns = 0;
++
++		if (port != MACH_PORT_NULL && cpu_time_ns(port, now_ns) == KERN_SUCCESS)
++		{
++			for (std::uint32_t i = 0; i < max_threads; i++)
++			{
++				if (slots[i].port == MACH_PORT_NULL)
++				{
++					slots[i].port = port;
++					slots[i].generation++;
++					slots[i].last_ns = now_ns;
++					slots_end = std::max(slots_end, i + 1);
++					tls_slot = static_cast<std::int32_t>(i);
++					tls_generation = slots[i].generation;
++					kept = true;
++					break;
++				}
++			}
++		}
++
++		if (!kept)
++		{
++			unregistered++;
++			gauge_overflow.store(unregistered, std::memory_order_relaxed);
++			tls_slot = -2;
++		}
++	}
++
++	if (!kept && port != MACH_PORT_NULL)
++	{
++		mach_port_deallocate(mach_task_self(), port);
++	}
++}
++
++// The same thread, before it leaves the interval (frame_interval943::leave_current).
++inline void unregister_current() noexcept
++{
++	if (tls_slot == -1)
++	{
++		return;
++	}
++
++	mach_port_t release = MACH_PORT_NULL;
++	{
++		std::lock_guard lock(registry_mutex);
++
++		if (tls_slot >= 0)
++		{
++			thread_slot& slot = slots[static_cast<std::uint32_t>(tls_slot)];
++
++			if (slot.port != MACH_PORT_NULL && slot.generation == tls_generation)
++			{
++				std::uint64_t now_ns = 0;
++
++				if (cpu_time_ns(slot.port, now_ns) == KERN_SUCCESS && now_ns >= slot.last_ns)
++				{
++					departed_ns += now_ns - slot.last_ns;
++				}
++				else
++				{
++					departed_unknown = true;
++				}
++
++				release = slot.port;
++				slot.port = MACH_PORT_NULL;
++				slot.last_ns = 0;
++			}
++			else
++			{
++				departed_unknown = true; // its slot was freed as gone: its last CPU time is not known
++			}
++		}
++		else if (unregistered)
++		{
++			unregistered--;
++			gauge_overflow.store(unregistered, std::memory_order_relaxed);
++		}
++	}
++
++	if (release != MACH_PORT_NULL)
++	{
++		mach_port_deallocate(mach_task_self(), release);
++	}
++
++	tls_slot = -1;
++}
++
++inline std::uint64_t elapsed_ns(std::uint64_t ticks) noexcept
++{
++	static const mach_timebase_info_data_t tb = [] { mach_timebase_info_data_t t{}; mach_timebase_info(&t); return t; }();
++	return tb.denom ? static_cast<std::uint64_t>((static_cast<unsigned __int128>(ticks) * tb.numer) / tb.denom) : ticks * 125 / 3;
++}
++
++// The RSX thread, at every flip once the guest has it: the CPU time the threads of the interval used since its previous
++// reading. False when that is not known for every one of them (a thread without a slot, a failed read, a thread gone
++// without leaving, no thread at all).
++inline bool sample_frame(std::uint64_t& busy_ns) noexcept
++{
++	const std::uint64_t begin = mach_absolute_time();
++	bool ok = true;
++	std::uint64_t sum = 0;
++	std::uint32_t threads = 0;
++	std::uint32_t failures = 0;
++	std::uint32_t gone_threads = 0;
++	{
++		std::lock_guard lock(registry_mutex);
++		ok = !unregistered && !departed_unknown;
++		sum = departed_ns;
++		departed_ns = 0;
++		departed_unknown = false;
++
++		for (std::uint32_t i = 0; i < slots_end; i++)
++		{
++			thread_slot& slot = slots[i];
++
++			if (slot.port == MACH_PORT_NULL)
++			{
++				continue;
++			}
++
++			std::uint64_t now_ns = 0;
++			const kern_return_t kr = cpu_time_ns(slot.port, now_ns);
++
++			if (kr != KERN_SUCCESS)
++			{
++				ok = false;
++
++				if (thread_gone(kr))
++				{
++					// Gone without leaving (pthread_exit before its cleanup was armed): give the right back, free the slot.
++					mach_port_deallocate(mach_task_self(), slot.port);
++					slot.port = MACH_PORT_NULL;
++					slot.last_ns = 0;
++					gone_threads++;
++				}
++				else
++				{
++					failures++;
++				}
++
++				continue;
++			}
++
++			if (now_ns < slot.last_ns)
++			{
++				ok = false;
++			}
++			else
++			{
++				sum += now_ns - slot.last_ns;
++			}
++
++			slot.last_ns = now_ns;
++			threads++;
++		}
++	}
++
++	if (!threads)
++	{
++		ok = false;
++	}
++
++	busy_ns = sum;
++	gauge_threads.store(threads, std::memory_order_relaxed);
++
++	if (failures)
++	{
++		add(read_failures, failures);
++	}
++	if (gone_threads)
++	{
++		add(gone, gone_threads);
++	}
++
++	const std::uint64_t cost_ns = elapsed_ns(mach_absolute_time() - begin);
++	add(samples);
++	add(sample_ns_sum, cost_ns);
++
++	if (cost_ns > sample_ns_max.load(std::memory_order_relaxed))
++	{
++		sample_ns_max.store(cost_ns, std::memory_order_relaxed);
++	}
++
++	return ok;
++}
++#endif
++
++// Report thread: the line of this window. Reads and resets the counters.
++inline std::string take_line(std::uint64_t session, std::uint64_t window)
++{
++	unsigned long long v[count];
++
++	for (std::uint32_t i = 0; i < count; i++)
++	{
++		v[i] = counters[i].exchange(0, std::memory_order_relaxed);
++	}
++
++	const unsigned long long cost_max = sample_ns_max.exchange(0, std::memory_order_relaxed);
++	char line[768];
++	std::snprintf(line, sizeof(line),
++		"COREPROF FRAMEWI957 session=%llu window=%llu frames=%llu measured=%llu slack=%llu slack_late=%llu trend_late=%llu "
++		"overdue=%llu blamed=%llu held=%llu unsampled=%llu hold=%u next_hold=%u active_pct_avg=%llu busy_us_avg=%llu threads=%u "
++		"overflow=%u read_failures=%llu gone=%llu samples=%llu sample_ns_avg=%llu sample_ns_max=%llu scope=process_window",
++		static_cast<unsigned long long>(session), static_cast<unsigned long long>(window), v[frames], v[measured], v[slack],
++		v[slack_late], v[trend_late], v[overdue], v[blamed], v[held], v[unsampled], gauge_hold.load(std::memory_order_relaxed),
++		gauge_next_hold.load(std::memory_order_relaxed), v[measured] ? v[active_pct_sum] / v[measured] : 0ull,
++		v[busy_frames] ? v[busy_us_sum] / v[busy_frames] : 0ull, gauge_threads.load(std::memory_order_relaxed),
++		gauge_overflow.load(std::memory_order_relaxed), v[read_failures], v[gone], v[samples],
++		v[samples] ? v[sample_ns_sum] / v[samples] : 0ull, cost_max);
++	return line;
++}
++} // namespace rpcs3::ios::frame_activity957
 diff --git a/rpcs3/ios/IOSFrameInterval943.h b/rpcs3/ios/IOSFrameInterval943.h
 new file mode 100644
-index 0000000..c3926b7
+index 0000000..a6e0ebc
 --- /dev/null
 +++ b/rpcs3/ios/IOSFrameInterval943.h
-@@ -0,0 +1,319 @@
+@@ -0,0 +1,411 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
 +#include "IOSWorkInterval940.h"
++#include "IOSFrameActivity957.h" // REWINDBOX_FRAME_ACTIVITY_957
 +#if __has_include("IOSThermalGovernor955.h")
 +#include "IOSThermalGovernor955.h" // REWINDBOX_THERMAL_GOVERNOR_955
 +#define REWINDBOX_FRAME_INTERVAL_HAVE_GOV955 1
 +#endif
 +
++#include <algorithm>
 +#include <array>
 +#include <atomic>
 +#include <cstdint>
@@ -130953,6 +131581,13 @@ index 0000000..c3926b7
 +// < 23.0 ms immediately snap back to 60 Hz.
 +// Nothing changes in the emulation; only the scheduler's information. Setting Frame work interval: Automatic is Black
 +// Ops II and God of War III, Enabled every title, Disabled none. COREPROF FRAMEWI943 reports what was done.
++//
++// REWINDBOX_FRAME_ACTIVITY_957 (IOSFrameActivity957.h): a frame on time of a title that keeps its cadence may now be
++// reported as finished when the CPU time of the interval's threads says it did, no longer at the next flip (only with
++// the flags 0x47). Frames more than 6% late, frames of a title whose average cadence is late and the frames of a hold
++// are reported as above. The notification of a frame is now sent once the guest has its flip (report_flip, at the end of
++// rsx::thread::handle_emu_flip), with the times taken at the flip; a flip still pending at the next one (a nested flip)
++// is reported first, then.
 +namespace rpcs3::ios::frame_interval943
 +{
 +inline std::atomic<bool> enabled{false}; // resolved at boot (RPCS3IOSExperimentalPolicy.cpp)
@@ -131051,6 +131686,22 @@ index 0000000..c3926b7
 +inline thread_local bool tls_joined = false;
 +inline thread_local std::uint64_t tls_last_flip = 0;
 +inline thread_local cadence_tracker tls_cadence{};
++inline thread_local frame_activity957::report_guard tls_activity{}; // REWINDBOX_FRAME_ACTIVITY_957
++
++// REWINDBOX_FRAME_ACTIVITY_957: the frame notify_flip closed at the flip, reported by report_flip once the guest has it.
++struct pending_flip
++{
++	std::uint64_t previous = 0;  // mach ticks: the frame's start (the previous flip)
++	std::uint64_t now = 0;       // mach ticks: this flip, the next frame's start
++	std::uint64_t deadline = 0;  // mach ticks
++	std::uint64_t dt_ns = 0;     // flip to flip
++	std::uint64_t period_ns = 0; // the period of the deadline
++	bool read = false;           // read the CPU time (every flip of the joined RSX thread)
++	bool report = false;         // and notify the frame (not at the first flip or after a gap)
++};
++static_assert(alignof(pending_flip) <= 8, "pending_flip stays <= 8B aligned for arm64-apple-ios TLS");
++static_assert(std::is_trivially_destructible_v<pending_flip>, "pending_flip must be trivially destructible (TLS)");
++inline thread_local pending_flip tls_pending{};
 +
 +// One interval for the process; 0x47 as the probe chose, 0x07 (no deadline flag) if iOS refuses it.
 +inline void* get_or_create() noexcept
@@ -131101,6 +131752,15 @@ index 0000000..c3926b7
 +		tls_joined = true;
 +		tls_last_flip = 0;
 +		tls_cadence.reset();
++		tls_activity.reset();
++		tls_pending = {};
++
++		// REWINDBOX_FRAME_ACTIVITY_957: from now on its CPU time counts in the frames the RSX thread reports; only with
++		// the deadline flag (0x47): with 0x07 every frame keeps the flip report and nothing is read.
++		if (created_flags.load(std::memory_order_relaxed) & 0x40u)
++		{
++			frame_activity957::register_current();
++		}
 +		add(joins);
 +	}
 +	else
@@ -131117,10 +131777,12 @@ index 0000000..c3926b7
 +		return;
 +	}
 +
++	frame_activity957::unregister_current(); // REWINDBOX_FRAME_ACTIVITY_957: its last CPU time first
 +	calls().leave();
 +	tls_joined = false;
 +	tls_last_flip = 0;
 +	tls_cadence.reset();
++	tls_pending = {};
 +	add(leaves);
 +}
 +
@@ -131142,7 +131804,10 @@ index 0000000..c3926b7
 +	return tb.denom ? static_cast<std::uint64_t>((static_cast<unsigned __int128>(ticks) * tb.numer) / tb.denom) : ticks * 125 / 3;
 +}
 +
-+// The RSX thread, at each guest flip (rsx::thread::flip through rpcs3::ios::record_flip).
++inline void report_flip() noexcept;
++
++// The RSX thread, at each guest flip (rsx::thread::flip through rpcs3::ios::record_flip): the times of the frame that
++// ends here. Its CPU time reading and its notification follow in report_flip, once the guest has its flip.
 +inline void notify_flip() noexcept
 +{
 +	if (!tls_joined)
@@ -131150,16 +131815,30 @@ index 0000000..c3926b7
 +		return;
 +	}
 +
++	// REWINDBOX_FRAME_ACTIVITY_957: a flip not reported yet is reported now, not overwritten. The flip event of
++	// handle_emu_flip can wait for the guest (CELL_EBUSY in sys_rsx_context_attribute), and the RSX thread runs the next
++	// flip meanwhile (on_semaphore_acquire_wait, do_local_task); or a flip left by an exception before its report.
++	if (tls_pending.read)
++	{
++		report_flip();
++	}
++
 +	const std::uint64_t now = mach_absolute_time();
 +	const std::uint64_t previous = std::exchange(tls_last_flip, now);
++
++	// REWINDBOX_FRAME_ACTIVITY_957: every flip is read, reported or not, so that a reading covers one flip to the next.
++	tls_pending = {};
++	tls_pending.read = true;
 +
 +	if (!previous)
 +	{
 +		current_period_us.store(16667u, std::memory_order_relaxed);
++		tls_activity.restart();
 +		return;
 +	}
 +	if (now <= previous)
 +	{
++		tls_activity.restart();
 +		return;
 +	}
 +
@@ -131171,6 +131850,7 @@ index 0000000..c3926b7
 +	if (dt_ticks > gap)
 +	{
 +		add(skipped_gaps);
++		tls_activity.restart();
 +		return;
 +	}
 +
@@ -131199,12 +131879,50 @@ index 0000000..c3926b7
 +		add(late);
 +	}
 +
-+	add(calls().notify(handle, previous, now, deadline, now, 0) == 0 ? notifies : notify_failures);
++	tls_pending.report = true;
++	tls_pending.previous = previous;
++	tls_pending.now = now;
++	tls_pending.deadline = deadline;
++	tls_pending.dt_ns = dt_ns;
++	tls_pending.period_ns = period_ns;
++}
++
++// REWINDBOX_FRAME_ACTIVITY_957: the RSX thread, once the guest has its flip (end of rsx::thread::handle_emu_flip through
++// rpcs3::ios::report_guest_flip): the CPU time reading, the decision and the notification of the frame notify_flip
++// closed. Nothing to do when no flip is pending.
++inline void report_flip() noexcept
++{
++	if (!tls_pending.read)
++	{
++		return;
++	}
++
++	const pending_flip p = std::exchange(tls_pending, pending_flip{});
++	std::uint64_t busy_ns = 0;
++	const bool sampled = (created_flags.load(std::memory_order_relaxed) & 0x40u) && frame_activity957::sample_frame(busy_ns);
++
++	if (!p.report)
++	{
++		return;
++	}
++
++	// On time, measured and with slack: the frame finished before its flip.
++	const frame_activity957::decision activity = tls_activity.observe(p.dt_ns, p.period_ns, sampled, busy_ns);
++	std::uint64_t finish = p.now;
++
++	if (activity.slack)
++	{
++		finish = std::clamp<std::uint64_t>(p.previous + mach_ticks(activity.finish_ns), p.previous + 1, p.now);
++	}
++
++	frame_activity957::record(activity, p.period_ns, sampled, busy_ns, tls_activity);
++	add(calls().notify(handle, p.previous, finish, p.deadline, p.now, 0) == 0 ? notifies : notify_failures);
 +}
 +#else
 +inline void join_current() noexcept {}
 +inline void leave_current() noexcept {}
 +inline void notify_flip() noexcept {}
++inline void report_flip() noexcept {}
 +#endif
 +
 +// Report thread: the line of this window. Reads and resets the counters.
@@ -148700,6 +149418,91 @@ index 0000000..1b34a9d
 +};
 +} // namespace compare
 +} // namespace rpcs3::ios::writer_park
+diff --git a/rpcs3/ios/IOSYieldCensus957.h b/rpcs3/ios/IOSYieldCensus957.h
+new file mode 100644
+index 0000000..28a8eb3
+--- /dev/null
++++ b/rpcs3/ios/IOSYieldCensus957.h
+@@ -0,0 +1,79 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#pragma once
++
++#include <array>
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <string>
++
++// REWINDBOX_YIELD_CENSUS_957: which waits hand their core back to iOS, and how often.
++//
++// Core 956, GTA V (December 2026 capture): 12k to 400k Mach traps a second (COREPROF SCHED918 mach_traps) in the
++// heavy windows, with 60k-140k heavy SPU PUTLLC writer locks and 30k-100k PPU parks a second. On iOS the scheduler
++// yields of the reservation and range-lock waits are Mach traps (swtch_pri, or thread_switch with the writer-yield
++// lever), but no counter said which wait made them, so none of them can be changed on evidence. Each site below
++// counts its own yields (thread-local, published by 64) and COREPROF YIELD957 gives them for each window.
++// Counting only: no wait, spin count, yield or order changes. The yields of SPUThread.cpp itself (DMA range lock,
++// PUTLLUC, GETLLAR) are not counted: that file is an input of the SPU codegen identity (JITCacheCompatibility.cmake)
++// and stays byte-identical; they are in SCHED918 mach_traps minus this line's total.
++namespace rpcs3::ios::yield957
++{
++enum site : std::uint32_t
++{
++	writer_bits,   // vm::writer_lock: another writer holds the range-lock bits
++	writer_ranges, // vm::writer_lock: a range lock overlaps the line
++	writer_park,   // vm::writer_lock: a PPU thread has not parked yet
++	res_lock,      // vm::reservation_lock_internal
++	res_shared,    // vm::reservation_shared_lock_internal
++	lv2_timeout,   // lv2_obj::wait_timeout: the last microseconds of a timed wait (guest waits, the RSX frame limiter)
++	rsx_fifo,      // rsx::FIFO: no command to run
++	count
++};
++
++inline constexpr const char* site_names[count]{
++	"writer_bits", "writer_ranges", "writer_park", "res_lock", "res_shared", "lv2_timeout", "rsx_fifo"};
++
++inline constexpr std::uint32_t publish_every = 64;
++inline std::array<std::atomic<std::uint64_t>, count> totals{};
++
++// The waiting thread, right before its yield.
++inline void note(site s) noexcept
++{
++	static thread_local std::array<std::uint32_t, count> pending{};
++
++	if (++pending[s] >= publish_every)
++	{
++		totals[s].fetch_add(pending[s], std::memory_order_relaxed);
++		pending[s] = 0;
++	}
++}
++
++// Report thread: the line of this window. Reads and resets the totals (each thread keeps up to 63 a site unpublished).
++inline std::string take_line(std::uint64_t session, std::uint64_t window)
++{
++	char line[640];
++	int used = std::snprintf(line, sizeof(line), "COREPROF YIELD957 session=%llu window=%llu",
++		static_cast<unsigned long long>(session), static_cast<unsigned long long>(window));
++	unsigned long long all = 0;
++
++	for (std::uint32_t i = 0; i < count; i++)
++	{
++		const unsigned long long v = totals[i].exchange(0, std::memory_order_relaxed);
++		all += v;
++
++		if (used > 0 && static_cast<std::size_t>(used) < sizeof(line))
++		{
++			used += std::snprintf(line + used, sizeof(line) - static_cast<std::size_t>(used), " %s=%llu", site_names[i], v);
++		}
++	}
++
++	if (used > 0 && static_cast<std::size_t>(used) < sizeof(line))
++	{
++		std::snprintf(line + used, sizeof(line) - static_cast<std::size_t>(used), " total=%llu publish_every=%u scope=process_window",
++			all, publish_every);
++	}
++
++	return line;
++}
++} // namespace rpcs3::ios::yield957
 diff --git a/rpcs3/ios/IOSZcullEdgeFlush954.h b/rpcs3/ios/IOSZcullEdgeFlush954.h
 new file mode 100644
 index 0000000..8b21267
@@ -158102,10 +158905,10 @@ index 0000000..cee4f58
 +	}
 +}
 diff --git a/rpcs3/ios/RPCS3IOSPerformance.cpp b/rpcs3/ios/RPCS3IOSPerformance.cpp
-index d800542..05e0373 100644
+index d800542..99e6719 100644
 --- a/rpcs3/ios/RPCS3IOSPerformance.cpp
 +++ b/rpcs3/ios/RPCS3IOSPerformance.cpp
-@@ -1,26 +1,473 @@
+@@ -1,26 +1,475 @@
  #include "stdafx.h"
 +#include "ios/NeoSwapStorage/FrameClient.h"
 +#include "RPCS3IOSWriterCounters.h"
@@ -158155,6 +158958,8 @@ index d800542..05e0373 100644
 +#include "IOSGow3PollSleep943.h" // REWINDBOX_GOW3_POLL_SLEEP_943
 +#include "IOSSchedCensus943.h" // REWINDBOX_SCHED_CENSUS_943
 +#include "IOSFrameInterval943.h" // REWINDBOX_FRAME_INTERVAL_943
++#include "IOSFrameActivity957.h" // REWINDBOX_FRAME_ACTIVITY_957
++#include "IOSYieldCensus957.h" // REWINDBOX_YIELD_CENSUS_957
 +#include "IOSMoltenVKEncodeQoS943.h" // REWINDBOX_MVK_ENCODE_QOS_943
 +#include "IOSPpuWaitFloor943.h" // REWINDBOX_PPU_WAIT_FLOOR_943
 +#include "Emu/Memory/vm.h" // REWINDBOX_GOW3_POLL_SLEEP_943: the cave's two counters
@@ -158579,7 +159384,7 @@ index d800542..05e0373 100644
  
  u64 process_memory_footprint()
  {
-@@ -38,31 +485,574 @@ u64 process_memory_footprint()
+@@ -38,31 +487,575 @@ u64 process_memory_footprint()
  #endif
  }
  
@@ -159122,7 +159927,8 @@ index d800542..05e0373 100644
 +	{
 +		if (emu_flip)
 +		{
-+			// REWINDBOX_FRAME_INTERVAL_943 (ios/IOSFrameInterval943.h): this is the RSX thread; one notification a flip.
++			// REWINDBOX_FRAME_INTERVAL_943 (ios/IOSFrameInterval943.h): this is the RSX thread; the times of the frame that
++			// ends here (REWINDBOX_FRAME_ACTIVITY_957: its notification follows in report_guest_flip, once the guest has the flip).
 +			rpcs3::ios::frame_interval943::notify_flip();
 +			const u64 now = utils::get_tsc();
 +			m_guest_frame_window.record(true, now, utils::get_tsc_freq());
@@ -159164,7 +159970,7 @@ index d800542..05e0373 100644
  		{
  			return RPCS3_IOS_INVALID_ARGUMENT;
  		}
-@@ -72,10 +1062,10 @@ public:
+@@ -72,10 +1065,10 @@ public:
  
  		std::lock_guard lock(m_sample_mutex);
  		const auto now = sample_clock::now();
@@ -159177,7 +159983,7 @@ index d800542..05e0373 100644
  		result.cpu_usage_percent = std::clamp(m_cpu_stats.get_usage(), 0.0, 100.0);
  		result.valid_fields |= RPCS3_IOS_PERFORMANCE_CPU_VALID;
  
-@@ -108,12 +1098,2103 @@ public:
+@@ -108,12 +1101,2107 @@ public:
  			result.valid_fields |= RPCS3_IOS_PERFORMANCE_MEMORY_VALID;
  		}
  
@@ -161128,6 +161934,10 @@ index d800542..05e0373 100644
 +
 +			// REWINDBOX_FRAME_INTERVAL_943 (ios/IOSFrameInterval943.h): what the frame's work interval received.
 +			ios_core_profiler.notice("%s", rpcs3::ios::frame_interval943::take_line(profile_session, profile_window).c_str());
++			// REWINDBOX_FRAME_ACTIVITY_957 (ios/IOSFrameActivity957.h): which frames were reported from their CPU time.
++			ios_core_profiler.notice("%s", rpcs3::ios::frame_activity957::take_line(profile_session, profile_window).c_str());
++			// REWINDBOX_YIELD_CENSUS_957 (ios/IOSYieldCensus957.h): the scheduler yields of this window, by wait.
++			ios_core_profiler.notice("%s", rpcs3::ios::yield957::take_line(profile_session, profile_window).c_str());
 +			// REWINDBOX_CORE955: compact 5 s process-window telemetry for Core 955 subsystems.
 +			ios_core_profiler.notice(
 +				"COREPROF CORE955 session=%llu window=%llu gov_tier=%u gov_prom=%llu gov_dem_fps=%llu spu_qos_chg=%llu "
@@ -161286,7 +162096,7 @@ index d800542..05e0373 100644
  	std::atomic<u32> m_rsx_load{0};
  	std::atomic_bool m_has_rsx_load{false};
  	std::mutex m_sample_mutex;
-@@ -121,6 +3202,93 @@ private:
+@@ -121,6 +3209,93 @@ private:
  	bool m_has_fps_baseline = false;
  	u64 m_last_frame_count = 0;
  	sample_clock::time_point m_last_sample_time{};
@@ -161380,7 +162190,7 @@ index d800542..05e0373 100644
  };
  
  performance_registry g_performance_registry;
-@@ -128,6 +3296,93 @@ performance_registry g_performance_registry;
+@@ -128,6 +3303,93 @@ performance_registry g_performance_registry;
  
  namespace rpcs3::ios
  {
@@ -161474,7 +162284,7 @@ index d800542..05e0373 100644
  void reset_performance_metrics()
  {
  	g_performance_registry.reset();
-@@ -138,6 +3393,131 @@ void record_presented_frame(u32 rsx_load) noexcept
+@@ -138,6 +3400,137 @@ void record_presented_frame(u32 rsx_load) noexcept
  	g_performance_registry.record_presented_frame(rsx_load);
  }
  
@@ -161482,6 +162292,12 @@ index d800542..05e0373 100644
 +void record_flip(bool emu_flip, bool native_ui_visible) noexcept
 +{
 +	g_performance_registry.record_flip(emu_flip, native_ui_visible);
++}
++
++// REWINDBOX_FRAME_ACTIVITY_957: the RSX thread, once the guest has its flip.
++void report_guest_flip() noexcept
++{
++	rpcs3::ios::frame_interval943::report_flip();
 +}
 +
 +// NEOSTATION_BUILD487_DIAGNOSTICS_V1
@@ -161606,7 +162422,7 @@ index d800542..05e0373 100644
  u64 available_process_memory_headroom() noexcept
  {
  #ifdef RPCS3_IOS
-@@ -147,6 +3527,41 @@ u64 available_process_memory_headroom() noexcept
+@@ -147,6 +3540,41 @@ u64 available_process_memory_headroom() noexcept
  #endif
  }
  
@@ -161649,10 +162465,10 @@ index d800542..05e0373 100644
  {
  #ifdef RPCS3_IOS
 diff --git a/rpcs3/ios/RPCS3IOSPerformance.h b/rpcs3/ios/RPCS3IOSPerformance.h
-index 88392e0..cf34b97 100644
+index 88392e0..5916dea 100644
 --- a/rpcs3/ios/RPCS3IOSPerformance.h
 +++ b/rpcs3/ios/RPCS3IOSPerformance.h
-@@ -15,10 +15,82 @@ void reset_performance_metrics();
+@@ -15,10 +15,86 @@ void reset_performance_metrics();
  // device-wide hardware counter.
  void record_presented_frame(u32 rsx_load) noexcept;
  
@@ -161661,6 +162477,10 @@ index 88392e0..cf34b97 100644
 +// of the metrics ABI) from native-UI presents; native_ui_visible is the overlay
 +// manager's state at that flip (metrics field native_ui_visible).
 +void record_flip(bool emu_flip, bool native_ui_visible) noexcept;
++
++// REWINDBOX_FRAME_ACTIVITY_957: called by rsx::thread::handle_emu_flip on every exit, once the guest has its flip
++// (flip status, flip events or flip handler): the frame's report to iOS (ios/IOSFrameInterval943.h report_flip).
++void report_guest_flip() noexcept;
 +
 +// NEOSTATION_BUILD487_DIAGNOSTICS_V1: called from rsx::thread::get_load() each
 +// time the approximate load window closes (30 guest flips or 1 s): the window's
