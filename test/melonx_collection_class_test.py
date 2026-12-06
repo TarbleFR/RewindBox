@@ -168,9 +168,13 @@ else:
                 # Plan 748 rank 2: adapt_keepalive_after_ephemeral then times the keep-alive's request and counts it (nothing
                 # of the collection class; the bgc-keepalive gate executes it): undone first.
                 import adapt_keepalive_after_ephemeral as after_ephemeral  # noqa: E402
+                # IPA 892 (live capture): adapt_device_pressure_compaction then polls its rule at the top of the keep-alive's
+                # loop (one call before the sleep; nothing of the collection class): undone first.
+                import adapt_device_pressure_compaction as device_pressure  # noqa: E402
                 check(files_edited_later('adapt_collection_class') == {name}, 'the later adapters edit this file only')
                 for old, new in reversed(tuple(stall.FILE_PAIRS[stall.SESSION]) + tuple(hold.PAIRS) +
-                                         ((hold_off.LOOP_OLD, hold_off.LOOP_NEW),) + tuple(after_ephemeral.PAIRS)):
+                                         ((hold_off.LOOP_OLD, hold_off.LOOP_NEW),) + tuple(after_ephemeral.PAIRS) +
+                                         ((device_pressure.POLL_OLD, device_pressure.POLL_NEW),)):
                     check(without_later.count(new) == 1, 'the later adapter\'s replacement, once: ' + new.strip().splitlines()[-1][:70])
                     without_later = without_later.replace(new, old)
             for _, new in adapter.PAIRS:
