@@ -273,12 +273,19 @@ class _SystemGamesListState extends State<SystemGamesList> {
   late ScrapingProvider _scrapingProvider;
   int _lastArtworkRevision = 0;
 
+  /// Whether a local mutation (favorite, edit, delete, import, scrape) wrote to
+  /// SQLite since the last full [SqliteDatabaseProvider.refresh]. Returned on
+  /// pop so [MySystems] skips redundant full-database reloads after pure
+  /// browsing or after a game session that already refreshed the provider.
+  bool _databaseDirty = false;
+  bool _suppressNextDbReload = false;
+
   @override
   void initState() {
     super.initState();
     _fileProvider = widget.fileProvider;
     _backButtonFocusNode = FocusNode(skipTraversal: true);
-    _loadGames();
+    _loadGames(markDirty: false);
     _initializeGamepad();
 
     // Attach persistent listeners to global providers.
@@ -459,8 +466,8 @@ class _SystemGamesListState extends State<SystemGamesList> {
 
   /// Responds to SQLite database updates by reloading the game list.
   void _onDatabaseUpdated() {
-    if (mounted && !_isLoadingGames) {
-      _loadGames();
+    if (mounted && !_isLoadingGames && !_suppressNextDbReload) {
+      _loadGames(markDirty: false);
     }
   }
 
@@ -489,7 +496,9 @@ class _SystemGamesListState extends State<SystemGamesList> {
 
   /// Terminates all active multimedia and background processing tasks.
   void _cleanupResources() {
-    GamepadNavigationManager.popLayer('system_games_list');
+    if (GamepadNavigationManager.hasLayer('system_games_list')) {
+      GamepadNavigationManager.popLayer('system_games_list');
+    }
 
     _videoTimer?.cancel();
     _musicExtractionTimer?.cancel();
@@ -607,8 +616,12 @@ class _SystemGamesListState extends State<SystemGamesList> {
     if (!mounted) return;
 
     // Release current input layers.
-    GamepadNavigationManager.popLayer('games_grid');
-    GamepadNavigationManager.popLayer('system_games_list');
+    if (GamepadNavigationManager.hasLayer('games_grid')) {
+      GamepadNavigationManager.popLayer('games_grid');
+    }
+    if (GamepadNavigationManager.hasLayer('system_games_list')) {
+      GamepadNavigationManager.popLayer('system_games_list');
+    }
 
     // Restore secondary display to original system branding. Resolve the logo
     // and background the same way the systems grid does (custom → active-theme
@@ -698,7 +711,7 @@ class _SystemGamesListState extends State<SystemGamesList> {
     // Defer navigation to the next frame to ensure PopScope validates [_canPop].
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        Navigator.of(context).pop();
+        Navigator.of(context).pop(_databaseDirty);
 
         // CRITICAL: Re-establish input focus for the previous system screen layers.
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2150,6 +2163,7 @@ class _SystemGamesListState extends State<SystemGamesList> {
   /// Called after a game is permanently deleted. Removes it from the list and
   /// selects the previous game (or the next one if at the start).
   void _handleGameDeleted(String romname) {
+    _databaseDirty = true;
     if (_games.isEmpty) return;
 
     _resetVideoState();
@@ -2185,6 +2199,7 @@ class _SystemGamesListState extends State<SystemGamesList> {
 
   /// Synchronizes the selected game's metadata and refreshes the list sorting.
   Future<void> _handleGameUpdated() async {
+    _databaseDirty = true;
     if (_selectedGame == null) return;
 
     try {

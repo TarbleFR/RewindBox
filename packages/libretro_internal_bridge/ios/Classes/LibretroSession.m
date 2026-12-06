@@ -46,7 +46,9 @@
 #import <objc/message.h>
 #include <dlfcn.h>
 #include <mach/mach.h>
+#include <malloc/malloc.h>
 #include <math.h>
+#include <os/proc.h>
 #include <pthread.h>
 #include <stdatomic.h>
 
@@ -103,6 +105,28 @@ static void LibretroRestoreAppOrientations(UIViewController *presenter) {
   UIViewController *root = presenter.view.window.rootViewController;
   [root setNeedsUpdateOfSupportedInterfaceOrientations];
   if (presenter != nil && presenter != root) [presenter setNeedsUpdateOfSupportedInterfaceOrientations];
+}
+
+/// Returns free malloc pages to the kernel and clears NSURLCache memory
+/// responses between console transitions (e.g. Switch -> 3DS), recording
+/// footprint, compressed pages, and jetsam headroom before and after.
+static void LibretroRelieveHostMemory(LibretroSessionJournal *journal, NSString *stage) {
+  task_vm_info_data_t before = {0};
+  mach_msg_type_number_t countBefore = TASK_VM_INFO_COUNT;
+  const BOOL validBefore = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&before, &countBefore) == KERN_SUCCESS;
+  const uint64_t availableBefore = (uint64_t)os_proc_available_memory();
+  [NSURLCache.sharedURLCache removeAllCachedResponses];
+  const size_t relieved = malloc_zone_pressure_relief(NULL, 0);
+  task_vm_info_data_t after = {0};
+  mach_msg_type_number_t countAfter = TASK_VM_INFO_COUNT;
+  const BOOL validAfter = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&after, &countAfter) == KERN_SUCCESS;
+  const uint64_t availableAfter = (uint64_t)os_proc_available_memory();
+  [journal note:[NSString stringWithFormat:
+      @"host-memory(%@): valid=%d->%d footprint=%llu->%llu compressed=%llu->%llu available=%llu->%llu malloc_relief=%zu",
+      stage ?: @"", validBefore ? 1 : 0, validAfter ? 1 : 0,
+      (unsigned long long)before.phys_footprint, (unsigned long long)after.phys_footprint,
+      (unsigned long long)before.compressed, (unsigned long long)after.compressed,
+      (unsigned long long)availableBefore, (unsigned long long)availableAfter, relieved]];
 }
 
 /// An address of the process for the stall journal: its image and offset,
@@ -1319,6 +1343,7 @@ static BOOL LibretroExtendedControllerConnected(void) {
     }
     return legacyCapable;
   };
+  LibretroRelieveHostMemory(_journal, @"before_core_load");
   NSError *error = nil;
   if (![_host loadCore:&error]) return [self failureFromError:error];
   [_journal noteLoadedImages];
@@ -1726,6 +1751,8 @@ static BOOL LibretroExtendedControllerConnected(void) {
   // boot diagnostics from the core's 200-line rolling buffer.
   _finalLog = _ppssppMemoryLog != nil ? [_ppssppMemoryLog arrayByAddingObjectsFromArray:_host.recentLog ?: @[]]
                                      : _host.recentLog;
+  [LibretroSkinRenderer clearMemoryCache];
+  LibretroRelieveHostMemory(journal, @"after_unload");
 }
 
 - (void)enqueue:(dispatch_block_t)command {

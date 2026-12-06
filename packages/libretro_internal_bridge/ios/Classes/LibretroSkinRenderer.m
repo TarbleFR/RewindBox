@@ -1870,4 +1870,8 @@ static void LibretroSkinDrawVectorItem(CGContextRef context, LibretroLaidOutItem
   });
 }
 
++ (void)clearMemoryCache {
+  [LibretroSkinMemoryCache() removeAllObjects];
+}
+
 @end

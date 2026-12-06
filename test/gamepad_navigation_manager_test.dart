@@ -100,10 +100,13 @@ void main() {
 
       r.push('my_systems_list');
       expect(r.events, ['-app_screen', '+my_systems_list']);
+      expect(GamepadNavigationManager.hasLayer('my_systems_list'), isTrue);
+      expect(GamepadNavigationManager.hasLayer('games_grid'), isFalse);
 
       r.events.clear();
       r.pop('my_systems_list');
       expect(r.events, ['-my_systems_list', '+app_screen']);
+      expect(GamepadNavigationManager.hasLayer('my_systems_list'), isFalse);
 
       r.pop('app_screen');
     });

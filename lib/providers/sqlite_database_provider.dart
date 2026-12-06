@@ -59,13 +59,11 @@ class SqliteDatabaseProvider extends ChangeNotifier {
 
   /// Performs a full reload of all systems and their games from the SQLite database.
   Future<void> loadDatabase() async {
-    notifyListeners();
     _error = null;
 
     try {
       _database = await GameRepository.loadDatabase();
       _log.i('Database loaded: ${_database.length} systems with games');
-      notifyListeners();
     } catch (e) {
       _error = 'Error loading database: $e';
       _log.e('$_error');

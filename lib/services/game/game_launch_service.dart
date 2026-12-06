@@ -2246,7 +2246,7 @@ class GameLaunchService {
     if (GameSessionManager.isGameLaunched) {
       if (Platform.isLinux) return;
       // Embedded runtimes own their native lifetime, not iOS foreground edges.
-      if (Platform.isIOS && EmbeddedIOSSessionStatus.handles(
+      if (Platform.isIOS && EmbeddedIOSSessionStatus.isEmbedded(
           GameSessionManager.launchedEmulatorExe)) {
         return;
       }

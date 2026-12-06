@@ -441,6 +441,8 @@ class MySystems extends StatelessWidget {
     final fileProvider = Provider.of<FileProvider>(context, listen: false);
     GamepadNavigationManager.deactivateAll();
 
+    bool needsDatabaseRefresh = true;
+
     try {
       if (systemInfo.folderName == 'all') {
         final allGamesSystem = _createAllGamesSystem(
@@ -453,11 +455,13 @@ class MySystems extends StatelessWidget {
         );
 
         if (context.mounted) {
-          await ConsoleBubbleScope.open<void>(
-            context,
-            identity: systemInfo.folderName ?? systemInfo.title ?? 'all',
-            builder: (context) => targetScreen,
-          );
+          needsDatabaseRefresh =
+              await ConsoleBubbleScope.open<bool>(
+                context,
+                identity: systemInfo.folderName ?? systemInfo.title ?? 'all',
+                builder: (context) => targetScreen,
+              ) ??
+              true;
         }
       } else if (systemInfo.folderName == 'android') {
         final systemMeta = configProvider.detectedSystems.firstWhere(
@@ -482,11 +486,13 @@ class MySystems extends StatelessWidget {
         );
 
         if (context.mounted) {
-          await ConsoleBubbleScope.open<void>(
-            context,
-            identity: systemInfo.folderName ?? systemInfo.title ?? 'all',
-            builder: (context) => targetScreen,
-          );
+          needsDatabaseRefresh =
+              await ConsoleBubbleScope.open<bool>(
+                context,
+                identity: systemInfo.folderName ?? systemInfo.title ?? 'all',
+                builder: (context) => targetScreen,
+              ) ??
+              true;
         }
       }
     } catch (e) {
@@ -500,7 +506,7 @@ class MySystems extends StatelessWidget {
         await _updateSecondaryScreenForSystem(context, systemInfo);
       }
 
-      if (context.mounted) {
+      if (context.mounted && needsDatabaseRefresh) {
         Provider.of<SqliteDatabaseProvider>(context, listen: false).refresh();
       }
     }

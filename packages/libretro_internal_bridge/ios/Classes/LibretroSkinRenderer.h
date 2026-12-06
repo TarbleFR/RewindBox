@@ -77,6 +77,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// Removes cached images of one skin directory (deleted or replaced skin).
 + (void)purgeCacheForSkinDirectory:(NSString *)directory cacheDirectory:(NSString *)cacheDirectory;
 
+/// Releases all decoded skin bitmaps held in the process-wide NSCache.
++ (void)clearMemoryCache;
+
 /// Preview for the skin pickers (in-game menu and Flutter): background,
 /// items and grey placeholders for the screens, rendered off the main
 /// thread into an image of `size` points at `scale`. `completion` runs on

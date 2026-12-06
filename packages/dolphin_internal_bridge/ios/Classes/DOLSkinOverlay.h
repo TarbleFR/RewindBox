@@ -65,6 +65,8 @@ FOUNDATION_EXPORT NSString* _Nullable DOLSkinConsoleOfGameType(NSString* gameTyp
 /// Every held input released (buttons, D-pads, sticks, triggers), as when
 /// the finger leaves; the Wii pointer keeps its place, like the pad's.
 - (void)releaseAllInputs;
+/// Releases decoded GameCube/Wii controller skin images cached in RAM.
++ (void)clearImageCache;
 @end
 
 NS_ASSUME_NONNULL_END
