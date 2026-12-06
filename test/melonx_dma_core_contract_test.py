@@ -150,80 +150,10 @@ from adapt_guest_wait_attribution import BASELINE as P10_GUEST_WAIT_ATTRIBUTION 
 from adapt_bindless_delta_pages import BASELINE as P11_BINDLESS_DELTA_PAGES  # noqa: E402
 from adapt_pool_id_occupancy import BASELINE as P11_POOL_ID_OCCUPANCY  # noqa: E402
 from adapt_pool_pages import BASELINE as P12_POOL_PAGES  # noqa: E402
-from adapt_identical_target_pass import BASELINE as P13_IDENTICAL_TARGET_PASS  # noqa: E402
-from adapt_inline_helper_passes import BASELINE as P13_INLINE_HELPER_PASSES  # noqa: E402
-from adapt_all_titles_pipeline_policies import BASELINE as P13_ALL_TITLES_PIPELINE_POLICIES  # noqa: E402
-from adapt_worker_main_lock_wait import BASELINE as P13_WORKER_MAIN_LOCK_WAIT  # noqa: E402
-from adapt_paged_texture_array import BASELINE as P13_PAGED_TEXTURE_ARRAY  # noqa: E402
-from adapt_stage_mask_array_dedup import BASELINE as P13_STAGE_MASK_ARRAY_DEDUP  # noqa: E402
-from adapt_cb_lowest_free_trim import BASELINE as P13_CB_LOWEST_FREE_TRIM  # noqa: E402
-from adapt_generic_layout_retention import BASELINE as P13_GENERIC_LAYOUT_RETENTION  # noqa: E402
-from adapt_shader_load_fast_link import BASELINE as P13_SHADER_LOAD_FAST_LINK  # noqa: E402
-from adapt_page_shared_tracking import BASELINE as P13_PAGE_SHARED_TRACKING  # noqa: E402
-from adapt_small_vulkan_suballoc import BASELINE as P14_SMALL_VULKAN_SUBALLOC  # noqa: E402
-from adapt_array_sampler_leases import BASELINE as P14_ARRAY_SAMPLER_LEASES  # noqa: E402
-from adapt_array_incremental_barriers import BASELINE as P14_ARRAY_INCREMENTAL_BARRIERS  # noqa: E402
-from adapt_bindless_lazy_epoch import BASELINE as P14_BINDLESS_LAZY_EPOCH  # noqa: E402
-from adapt_loh_critical_threshold import BASELINE as P14_LOH_CRITICAL_THRESHOLD  # noqa: E402
-from adapt_vertex_input_canonicalize import BASELINE as P14_VERTEX_INPUT_CANONICALIZE  # noqa: E402
-from adapt_descriptor_content_reuse import BASELINE as P14_DESCRIPTOR_CONTENT_REUSE  # noqa: E402
-from adapt_shared_descriptor_pools import BASELINE as P14_SHARED_DESCRIPTOR_POOLS  # noqa: E402
-from adapt_inline_partial_clears import BASELINE as P14_INLINE_PARTIAL_CLEARS  # noqa: E402
-from adapt_zero_alloc_texflush import BASELINE as P14_ZERO_ALLOC_TEXFLUSH  # noqa: E402
-from adapt_tracking_hotpath_batch import BASELINE as P14_TRACKING_HOTPATH_BATCH  # noqa: E402
-from adapt_buffered_pipeline_journals import BASELINE as P14_BUFFERED_PIPELINE_JOURNALS  # noqa: E402
-from adapt_jit_compile_scratch import BASELINE as P15_JIT_COMPILE_SCRATCH  # noqa: E402
-from adapt_jit_arm64_codegen import BASELINE as P15_JIT_ARM64_CODEGEN  # noqa: E402
-from adapt_tracking_reprotect_batch import BASELINE as P15_TRACKING_REPROTECT_BATCH  # noqa: E402
-from adapt_vmm_kernel_fastpaths import BASELINE as P15_VMM_KERNEL_FASTPATHS  # noqa: E402
-from adapt_bindpoint_descriptor_state import BASELINE as P15_BINDPOINT_DESCRIPTOR_STATE  # noqa: E402
-from adapt_bindings_zero_alloc import BASELINE as P15_BINDINGS_ZERO_ALLOC  # noqa: E402
-from adapt_loh_blocking_compaction import BASELINE as P15_LOH_BLOCKING_COMPACTION  # noqa: E402
-from adapt_buffer_mirror_preload import BASELINE as P15_BUFFER_MIRROR_PRELOAD  # noqa: E402
-from adapt_hashtableslim_zero_alloc import BASELINE as P15_HASHTABLESLIM_ZERO_ALLOC  # noqa: E402
-from adapt_flush_lock_split import BASELINE as P15_FLUSH_LOCK_SPLIT  # noqa: E402
-from adapt_counter_query_blocks import BASELINE as P15_COUNTER_QUERY_BLOCKS  # noqa: E402
-from adapt_pipeline_checkpoint_lowram import BASELINE as P15_PIPELINE_CHECKPOINT_LOWRAM  # noqa: E402
-from adapt_jit_abi_and_codegen_p16 import BASELINE as P16_JIT_ABI_AND_CODEGEN  # noqa: E402
-from adapt_translator_cache_compact import BASELINE as P16_TRANSLATOR_CACHE_COMPACT  # noqa: E402
-from adapt_tracking_volatile_fastpath import BASELINE as P16_TRACKING_VOLATILE_FASTPATH  # noqa: E402
-from adapt_hle_audio_zero_alloc import BASELINE as P16_HLE_AUDIO_ZERO_ALLOC  # noqa: E402
-from adapt_bindless_paged_pressure import BASELINE as P16_BINDLESS_PAGED_PRESSURE  # noqa: E402
-from adapt_paged_bindless_arrays_vk import BASELINE as P16_PAGED_BINDLESS_ARRAYS_VK  # noqa: E402
-from adapt_descriptors_and_pools_p16 import BASELINE as P16_DESCRIPTORS_AND_POOLS  # noqa: E402
-from adapt_renderpass_continuity_p16 import BASELINE as P16_RENDERPASS_CONTINUITY  # noqa: E402
-from adapt_paged_buffer_mirrors_p17 import BASELINE as P17_PAGED_BUFFER_MIRRORS  # noqa: E402
-from adapt_descriptors_and_arrays_p17 import BASELINE as P17_DESCRIPTORS_AND_ARRAYS  # noqa: E402
-from adapt_renderpass_key_and_vb_p17 import BASELINE as P17_RENDERPASS_KEY_AND_VB  # noqa: E402
-from adapt_fences_barriers_queries_p17 import BASELINE as P17_FENCES_BARRIERS_QUERIES  # noqa: E402
-from adapt_gpu_bindings_pools_p17 import BASELINE as P17_GPU_BINDINGS_POOLS  # noqa: E402
-from adapt_gpu_memory_shaders_p17 import BASELINE as P17_GPU_MEMORY_SHADERS  # noqa: E402
-from adapt_tracking_partition_p17 import BASELINE as P17_TRACKING_PARTITION  # noqa: E402
-from adapt_audio_dsp_hle_fs_p17 import BASELINE as P17_AUDIO_DSP_HLE_FS  # noqa: E402
-from adapt_cold_pipeline_and_spirv_vi_p18 import BASELINE as P18_COLD_PIPELINE_SPIRV_VI  # noqa: E402
-from adapt_descriptors_cross_cb_and_pools_p18 import BASELINE as P18_DESCRIPTORS_CROSS_CB_POOLS  # noqa: E402
-from adapt_image_suballoc_and_dedicated_p18 import BASELINE as P18_IMAGE_SUBALLOC_DEDICATED  # noqa: E402
-from adapt_slice_flush_and_staging_p18 import BASELINE as P18_SLICE_FLUSH_STAGING  # noqa: E402
-from adapt_gal_slice_and_bound_interfaces_p18 import BASELINE as P18_GAL_SLICE_BOUND  # noqa: E402
-from adapt_gpu_flush_hash_and_bindless_p18 import BASELINE as P18_GPU_FLUSH_HASH_BINDLESS  # noqa: E402
-from adapt_memory_owner_and_tracking_p18 import BASELINE as P18_MEMORY_OWNER_TRACKING  # noqa: E402
-from adapt_jit_codewriter_audio_hle_p18 import BASELINE as P18_JIT_CODEWRITER_AUDIO_HLE  # noqa: E402
-from adapt_descriptors_and_sync_p19 import BASELINE as P19_DESCRIPTORS_AND_SYNC  # noqa: E402
-from adapt_pipeline_cache_and_render_p19 import BASELINE as P19_PIPELINE_CACHE_AND_RENDER  # noqa: E402
-from adapt_textures_and_alloc_p19 import BASELINE as P19_TEXTURES_AND_ALLOC  # noqa: E402
-from adapt_gpu_memory_and_sync_p19 import BASELINE as P19_GPU_MEMORY_AND_SYNC  # noqa: E402
-from adapt_etc2_simd_transcoder_p19 import BASELINE as P19_ETC2_SIMD_TRANSCODER  # noqa: E402
-from adapt_memory_owner_and_tracking_p19 import BASELINE as P19_MEMORY_OWNER_AND_TRACKING  # noqa: E402
-from adapt_jit_hle_and_policies_p19 import BASELINE as P19_JIT_HLE_AND_POLICIES  # noqa: E402
-from adapt_p0_descriptor_template_lifetime_p20 import BASELINE as P20_P0_DESCRIPTOR_TEMPLATE_LIFETIME  # noqa: E402
-from adapt_uma_donor_and_diskcache_p20 import BASELINE as P20_UMA_DONOR_AND_DISKCACHE  # noqa: E402
-from adapt_dma_gob_simd_and_fs_p20 import BASELINE as P20_DMA_GOB_SIMD_AND_FS  # noqa: E402
-from adapt_vulkan_buffers_allocator_sync_p20 import BASELINE as P20_VULKAN_BUFFERS_ALLOCATOR_SYNC  # noqa: E402
-from adapt_vulkan_descriptors_pipeline_tbdr_p20 import BASELINE as P20_VULKAN_DESCRIPTORS_PIPELINE_TBDR  # noqa: E402
-from adapt_p0_crossgame_stability_p21 import BASELINE as P21_P0_CROSSGAME_STABILITY  # noqa: E402
-from adapt_p0_fidelity_sync_and_tbdr_p22 import BASELINE as P22_P0_FIDELITY_SYNC_AND_TBDR  # noqa: E402
-from adapt_p1_pacing_and_loh_recovery_p22 import BASELINE as P22_P1_PACING_AND_LOH_RECOVERY  # noqa: E402
-from adapt_p0_diagonal_render_fix_p23 import BASELINE as P23_P0_DIAGONAL_RENDER_FIX  # noqa: E402
+from adapt_uma_donor_and_diskcache_p20 import BASELINE as OPT1_UMA_DONOR_AND_DISKCACHE  # noqa: E402
+from adapt_paged_texture_array import BASELINE as OPT1_PAGED_TEXTURE_ARRAY  # noqa: E402
+from adapt_paged_image_array import BASELINE as OPT1_PAGED_IMAGE_ARRAY  # noqa: E402
+from adapt_clean_correctness_fixes import BASELINE as OPT1_CLEAN_CORRECTNESS_FIXES  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -545,70 +475,12 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            set(P11_POOL_ID_OCCUPANCY) |
            # Campaign 12: the texture and sampler pools' items and descriptor copies in pages (every title) (its files changed already).
            set(P12_POOL_PAGES) |
-           # Phase 13 (AutoResearch): identical target pass, inline helper clear/blit, all-title pipeline policies,
-           # bounded worker main-cache wait, paged TextureArray, stage-mask extra array dedup, lowest-free CB &
-           # non-pressure trim, generic layout retention, parallel shader load fast link, and 16 KiB page-shared tracking.
-           set(P13_IDENTICAL_TARGET_PASS) | set(P13_INLINE_HELPER_PASSES) | set(P13_ALL_TITLES_PIPELINE_POLICIES) | set(P13_WORKER_MAIN_LOCK_WAIT) | set(P13_PAGED_TEXTURE_ARRAY) | set(P13_STAGE_MASK_ARRAY_DEDUP) | set(P13_CB_LOWEST_FREE_TRIM) | set(P13_GENERIC_LAYOUT_RETENTION) | set(P13_SHADER_LOAD_FAST_LINK) | set(P13_PAGE_SHARED_TRACKING) |
-           # Phase 14 (AutoResearch): small Vulkan suballocation, array sampler leases, incremental array barriers,
-           # bindless lazy epoch & packed buffer handles, critical LOH threshold, vertex input canonicalization,
-           # descriptor content reuse, shared descriptor pools, inline partial clears, zero-alloc texflush & lazy structs,
-           # tracking hotpath batching, and buffered pipeline journals.
-           set(P14_SMALL_VULKAN_SUBALLOC) | set(P14_ARRAY_SAMPLER_LEASES) | set(P14_ARRAY_INCREMENTAL_BARRIERS) | set(P14_BINDLESS_LAZY_EPOCH) | set(P14_LOH_CRITICAL_THRESHOLD) | set(P14_VERTEX_INPUT_CANONICALIZE) | set(P14_DESCRIPTOR_CONTENT_REUSE) | set(P14_SHARED_DESCRIPTOR_POOLS) | set(P14_INLINE_PARTIAL_CLEARS) | set(P14_ZERO_ALLOC_TEXFLUSH) | set(P14_TRACKING_HOTPATH_BATCH) | set(P14_BUFFERED_PIPELINE_JOURNALS) |
-           # Phase 15 (AutoResearch CPU/JIT + multi-axes): JIT compile scratch & lazy labels, ARM64 codegen & shared
-           # fast-clock calibration, ReprotectBatch & generation-tracked RegionHandle, VMM/kernel fast paths, independent
-           # Graphics/Compute bind-point & resource banks + VB dedup, zero-alloc bindings & PoolCache LRU Touch, critical
-           # blocking LOH compaction, BufferHolder mirror release & TBDR PreloadCbs conversions, HashTableSlim zero-alloc
-           # dispose, 3-phase BufferModifiedRangeList lock split, CounterQueue wake coalescing & 128-slot VkQueryPool
-           # blocks, and low-RAM play-time pipeline checkpoint gate.
-           set(P15_JIT_COMPILE_SCRATCH) | set(P15_JIT_ARM64_CODEGEN) | set(P15_TRACKING_REPROTECT_BATCH) | set(P15_VMM_KERNEL_FASTPATHS) | set(P15_BINDPOINT_DESCRIPTOR_STATE) | set(P15_BINDINGS_ZERO_ALLOC) | set(P15_LOH_BLOCKING_COMPACTION) | set(P15_BUFFER_MIRROR_PRELOAD) | set(P15_HASHTABLESLIM_ZERO_ALLOC) | set(P15_FLUSH_LOCK_SPLIT) | set(P15_COUNTER_QUERY_BLOCKS) | set(P15_PIPELINE_CHECKPOINT_LOWRAM) |
-           # Phase 16 (AutoResearch Hogwarts Legacy crash fix + FPS/RAM/CPU/Thermal multi-axes): IPA 874 t=0s ARM64
-           # JIT ABI fix + HostMappedUnsafe base cache, compact SoA TranslatorCache, volatile-preserving tracking fast
-           # paths, ownership-safe audio pooling & zero-alloc IPC, paginated bindless cache/arrays + adaptive pressure
-           # reclaim, descriptor LRU payload/Vulkan 14.2.2 prefix/shared-pool trimming, and TBDR render-pass continuity.
-           set(P16_JIT_ABI_AND_CODEGEN) | set(P16_TRANSLATOR_CACHE_COMPACT) | set(P16_TRACKING_VOLATILE_FASTPATH) | set(P16_HLE_AUDIO_ZERO_ALLOC) | set(P16_BINDLESS_PAGED_PRESSURE) | set(P16_PAGED_BINDLESS_ARRAYS_VK) | set(P16_DESCRIPTORS_AND_POOLS) | set(P16_RENDERPASS_CONTINUITY) |
-           # Phase 17 (AutoResearch Hogwarts Legacy 30 FPS smoothness + LOH/churn elimination): hybrid paged SOH buffer
-           # mirrors, shared descriptor pool tiers/pressure trim & shared image-array scratch, immutable RenderPassCacheKey
-           # & VB direct bind, VkFence pool/bitmask scans & event-driven BufferedQuery wait, GPU slot-page epochs &
-           # sparse alias scan, DMA strict sync / volatile Buffer.HasFlushed / zero-alloc SequenceEqualMapped, per-handle
-           # tracking volatile epochs & lock-free partition snapshot, and zero-alloc Audio DSP / chunked HLE Fs I/O.
-           set(P17_PAGED_BUFFER_MIRRORS) | set(P17_DESCRIPTORS_AND_ARRAYS) | set(P17_RENDERPASS_KEY_AND_VB) | set(P17_FENCES_BARRIERS_QUERIES) | set(P17_GPU_BINDINGS_POOLS) | set(P17_GPU_MEMORY_SHADERS) | set(P17_TRACKING_PARTITION) | set(P17_AUDIO_DSP_HLE_FS) |
-           # Phase 18 (300/300 AutoResearch cold-pipeline smoothness + RAM/UMA/LOH + stutters/TBDR): detached hasShaderWrites
-           # warmup, strict fullscreen offscreen regeneration, empty-main-cache lock bypass, SPIR-V vertex-input location mask,
-           # bounded VkShaderModule cache, lazy HelperShader, cross-CB 2048 B descriptor reuse & per-type shared pools,
-           # compressed/small VkImage segregated suballocation, batched GetDataSliceRange & ISliceRangeReadableTexture,
-           # 256 KiB TBDR VB mirroring, 128-bit texture hash & IsBound eviction guard, hybrid SOH+NativeMemory MemoryOwner &
-           # CodeWriter + Assembler routing, PcmHelper SIMD, and zero-alloc HLE IPC.
-           set(P18_COLD_PIPELINE_SPIRV_VI) | set(P18_DESCRIPTORS_CROSS_CB_POOLS) | set(P18_IMAGE_SUBALLOC_DEDICATED) | set(P18_SLICE_FLUSH_STAGING) | set(P18_GAL_SLICE_BOUND) | set(P18_GPU_FLUSH_HASH_BINDLESS) | set(P18_MEMORY_OWNER_TRACKING) | set(P18_JIT_CODEWRITER_AUDIO_HLE) |
-           # Phase 19 (50/50 A18 Pro evidence-gated AutoResearch + Phases 13-18 counter-expertise R1-R9 + 2x adversarial review):
-           # pure P17 descriptors & shared templates, pooled SyncManager, deadlock-free CounterQueue.FlushTo open-CB flush,
-           # warm pipeline cache preservation (disable EDS2/DynamicLineWidth/VI-mask, restore async cached SPIR-V & 1 worker,
-           # cap 32 ShaderModules), 512 KiB small-image slabs, 8 MiB lazy texture staging & 128 KiB VB mirror, ETC2/BC7 Vector128
-           # SIMD transcoder, pure managed ArrayPooling MemoryOwner & VirtualRangeCache LRU, Phase 15 SOH CodeWriter, and
-           # generalized non-title-locked policies + non-blocking OnHostPressure.
-           set(P19_DESCRIPTORS_AND_SYNC) | set(P19_PIPELINE_CACHE_AND_RENDER) | set(P19_TEXTURES_AND_ALLOC) | set(P19_GPU_MEMORY_AND_SYNC) | set(P19_ETC2_SIMD_TRANSCODER) | set(P19_MEMORY_OWNER_AND_TRACKING) | set(P19_JIT_HLE_AND_POLICIES) |
-           # Phase 20 (P0 SIGSEGV 11 descriptor-template lifetime fix + P1 RAM Donor UMA/LOH + P2 S2Arm Metal-native transposition
-           # + 51/51 A18 Pro evidence-gated AutoResearch + 2x adversarial review): P0 template/buffer lifetime fix isolated first,
-           # DonatedMemory coalescing/out-of-lock clear/Darwin discard/UMA reuse + DiskCache LOH fix, DMA GOB SIMD + zero-copy FS I/O,
-           # HostMapped BufferHolder recycle pool + MemoryAllocator O(1) + SyncManager _retiringCount fix, inline single DescriptorSet,
-           # 128-slot payload cache, deferred SetVertexBuffers, diff-filtered UBO/SSBO, bindless TextureArray ModifiedRing[64],
-           # RenderPassHolder stackalloc/single-FB, DynamicState inline fast-exit, and TBDR ResolveDepthStencil cached RenderPass.
-           set(P20_P0_DESCRIPTOR_TEMPLATE_LIFETIME) | set(P20_UMA_DONOR_AND_DISKCACHE) | set(P20_DMA_GOB_SIMD_AND_FS) | set(P20_VULKAN_BUFFERS_ALLOCATOR_SYNC) | set(P20_VULKAN_DESCRIPTORS_PIPELINE_TBDR) |
-           # Phase 21 (P0 cross-game stability & relaunch hardening after IPA 880/881 bisection): hoist all stackalloc buffers out of
-           # ETC2Transcoder/BC7Decoder loops (512 KiB iOS ARM64 ThreadPool stack safety), reset EncoderOrdering on CB recycle & Dispose,
-           # clear static TextureStorage ModifiedRing/PromotionRing on Dispose, guard SetTextureAndSampler cache & default DescriptorSetCollection.
-           set(P21_P0_CROSSGAME_STABILITY) |
-           # Phase 22 (P0 rendering fidelity/sync/TBDR fixes + P1 IPA 884 vs 879 pacing & LOH regression recovery): move EncoderOrdering.Reset
-           # out of mid-CB SignalCommandBufferChange to SubmitCommands, disable BarrierBatch cross-pair stage coalescing, remove faulty
-           # BufferHolder IsCurrentlyBound Rebind gate & unsafe BufferManager recycle & unvalidated PipelineBase bind caches, clear null VB slot,
-           # fix VertexBufferUpdater 33-slot OOB, force DynamicState dirty on CB #0, fix Gpu BufferManager Flags dirty check, restore TBDR
-           # ResolveDepthStencil LoadOp + barriers/tracking, fix Buffer.RemoveVirtualDependency invalidation, and restore P18 pacing + LOH compaction.
-           set(P22_P0_FIDELITY_SYNC_AND_TBDR) | set(P22_P1_PACING_AND_LOH_RECOVERY) |
-           # Phase 23 (P0 diagonal black half-scene root-cause fix + Vulkan §14.2.2/barrier/array-dedup correctness): revert Phase 19
-           # BufferManager SetIndexBuffer/SetVertexBuffer/SetTransformFeedbackBuffer/SetGraphicsUniformBuffer equality guards so VtgAsCompute
-           # _geometryIndexDataBuffer cannot stay bound on reused guest IBs (UE4 FScreenRectangleIndexBuffer), route VtgAsComputeState.RunFragment
-           # through BufferManager.SetIndexBuffer, include _feedbackLoopActive in BarrierBatch Flush gates, fix DescriptorSetUpdater §14.2.2
-           # descending-run recovery & Set 0 push rebind, and separate Graphics/Compute banks + Rebind clear in ExtraArrayBindingTable.
-           set(P23_P0_DIAGONAL_RENDER_FIX))
+           # Option 1 clean reset on top of Phase 12 (f32131dc1): UMA RAM Donor coalescing/MADV_FREE_REUSABLE +
+           # DiskCache zero-LOH, SOH pagination for TextureArray and ImageArray, and 5 standalone correctness fixes
+           # (VtgAsComputeState IB routing, ExtraArrayBindingTable Gfx/Compute separation + Rebind clear, PipelineBase
+           # CB#0 DynamicState.ForceAllDirty & null-VB clear, VertexBufferUpdater 33-slot NativeArray bounds).
+           set(OPT1_UMA_DONOR_AND_DISKCACHE) | set(OPT1_PAGED_TEXTURE_ARRAY) |
+           set(OPT1_PAGED_IMAGE_ARRAY) | set(OPT1_CLEAN_CORRECTNESS_FIXES))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -787,12 +659,6 @@ for before, after in drain_guard.FILE_PAIRS[drain_guard.DIAGNOSTICS]:
 import adapt_guest_wait_attribution as guest_waits  # noqa: E402
 for before, after in guest_waits.COLLECTOR_EDITS:
     check(prepared.count(before) == 1, 'Collector anchor drift (guest waits)')
-    prepared = prepared.replace(before, after)
-# Phase 14: adapt_tracking_hotpath_batch optimizes GuestWaits with per-thread lock-free slots and sampled allocation
-# measurement (the payload schema, rows and counters stay identical).
-import adapt_tracking_hotpath_batch as tracking_hotpath_batch  # noqa: E402
-for before, after in tracking_hotpath_batch.PATCHES[DIAGNOSTICS]:
-    check(prepared.count(before) == 1, 'Collector anchor drift (tracking hotpath batch)')
     prepared = prepared.replace(before, after)
 
 
@@ -992,8 +858,9 @@ if not args.helpers_only:
     CHANGES.update({'src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs', 'src/Ryujinx.Graphics.GAL/Multithreading/Commands/ImageArray/ImageArraySetImagesCommand.cs', 'src/Ryujinx.Memory/Tracking/MemoryTracking.cs', 'src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetTexturesCommand.cs', 'src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetSamplersCommand.cs'})
     # IPA 856 (phase 4): BufferModifiedRangeList.cs (adapt_guest_flush_wait_attribution) (157). IPA 861: PipelineLayoutCache.cs
     # (adapt_descriptor_set_trim) (158). ThreadedHelpers.cs (adapt_render_wake_batching) (159). Campaign 12: Pool.cs
-    # (adapt_pool_pages) (160).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 245 and
+    # (adapt_pool_pages) (160). Option 1: DonatedMemory.cs (adapt_uma_donor_and_diskcache_p20) and VertexBufferUpdater.cs
+    # (adapt_clean_correctness_fixes) (162).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 162 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1237,91 +1104,12 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_pool_id_occupancy.py',
                                                      # Campaign 12: the texture and sampler pools' items and descriptor copies in pages (every title)
                                                      'build-utils/melonx/adapt_pool_pages.py',
-                                                     # Phase 13 (AutoResearch): 10 atomic optimization adapters
-                                                     'build-utils/melonx/adapt_identical_target_pass.py',
-                                                     'build-utils/melonx/adapt_inline_helper_passes.py',
-                                                     'build-utils/melonx/adapt_all_titles_pipeline_policies.py',
-                                                     'build-utils/melonx/adapt_worker_main_lock_wait.py',
-                                                     'build-utils/melonx/adapt_paged_texture_array.py',
-                                                     'build-utils/melonx/adapt_stage_mask_array_dedup.py',
-                                                     'build-utils/melonx/adapt_cb_lowest_free_trim.py',
-                                                     'build-utils/melonx/adapt_generic_layout_retention.py',
-                                                     'build-utils/melonx/adapt_shader_load_fast_link.py',
-                                                     'build-utils/melonx/adapt_page_shared_tracking.py',
-                                                     # Phase 14 (AutoResearch): 12 atomic optimization adapters
-                                                     'build-utils/melonx/adapt_small_vulkan_suballoc.py',
-                                                     'build-utils/melonx/adapt_array_sampler_leases.py',
-                                                     'build-utils/melonx/adapt_array_incremental_barriers.py',
-                                                     'build-utils/melonx/adapt_bindless_lazy_epoch.py',
-                                                     'build-utils/melonx/adapt_loh_critical_threshold.py',
-                                                     'build-utils/melonx/adapt_vertex_input_canonicalize.py',
-                                                     'build-utils/melonx/adapt_descriptor_content_reuse.py',
-                                                     'build-utils/melonx/adapt_shared_descriptor_pools.py',
-                                                     'build-utils/melonx/adapt_inline_partial_clears.py',
-                                                     'build-utils/melonx/adapt_zero_alloc_texflush.py',
-                                                     'build-utils/melonx/adapt_tracking_hotpath_batch.py',
-                                                     'build-utils/melonx/adapt_buffered_pipeline_journals.py',
-                                                     # Phase 15 (AutoResearch CPU/JIT + multi-axes): 12 atomic optimization adapters
-                                                     'build-utils/melonx/adapt_jit_compile_scratch.py',
-                                                     'build-utils/melonx/adapt_jit_arm64_codegen.py',
-                                                     'build-utils/melonx/adapt_tracking_reprotect_batch.py',
-                                                     'build-utils/melonx/adapt_vmm_kernel_fastpaths.py',
-                                                     'build-utils/melonx/adapt_bindpoint_descriptor_state.py',
-                                                     'build-utils/melonx/adapt_bindings_zero_alloc.py',
-                                                     'build-utils/melonx/adapt_loh_blocking_compaction.py',
-                                                     'build-utils/melonx/adapt_buffer_mirror_preload.py',
-                                                     'build-utils/melonx/adapt_hashtableslim_zero_alloc.py',
-                                                     'build-utils/melonx/adapt_flush_lock_split.py',
-                                                     'build-utils/melonx/adapt_counter_query_blocks.py',
-                                                     'build-utils/melonx/adapt_pipeline_checkpoint_lowram.py',
-                                                     # Phase 16 (AutoResearch Hogwarts Legacy crash fix + FPS/RAM/CPU/Thermal): 8 atomic adapters
-                                                     'build-utils/melonx/adapt_jit_abi_and_codegen_p16.py',
-                                                     'build-utils/melonx/adapt_translator_cache_compact.py',
-                                                     'build-utils/melonx/adapt_tracking_volatile_fastpath.py',
-                                                     'build-utils/melonx/adapt_hle_audio_zero_alloc.py',
-                                                     'build-utils/melonx/adapt_bindless_paged_pressure.py',
-                                                     'build-utils/melonx/adapt_paged_bindless_arrays_vk.py',
-                                                     'build-utils/melonx/adapt_descriptors_and_pools_p16.py',
-                                                     'build-utils/melonx/adapt_renderpass_continuity_p16.py',
-                                                     # Phase 17 (AutoResearch Hogwarts Legacy 30 FPS smoothness + LOH/churn elimination): 8 atomic adapters
-                                                     'build-utils/melonx/adapt_paged_buffer_mirrors_p17.py',
-                                                     'build-utils/melonx/adapt_descriptors_and_arrays_p17.py',
-                                                     'build-utils/melonx/adapt_renderpass_key_and_vb_p17.py',
-                                                     'build-utils/melonx/adapt_fences_barriers_queries_p17.py',
-                                                     'build-utils/melonx/adapt_gpu_bindings_pools_p17.py',
-                                                     'build-utils/melonx/adapt_gpu_memory_shaders_p17.py',
-                                                     'build-utils/melonx/adapt_tracking_partition_p17.py',
-                                                     'build-utils/melonx/adapt_audio_dsp_hle_fs_p17.py',
-                                                     # Phase 18 (300/300 AutoResearch cold-pipeline + RAM/UMA/LOH + stutters/TBDR): 8 atomic adapters
-                                                     'build-utils/melonx/adapt_cold_pipeline_and_spirv_vi_p18.py',
-                                                     'build-utils/melonx/adapt_descriptors_cross_cb_and_pools_p18.py',
-                                                     'build-utils/melonx/adapt_image_suballoc_and_dedicated_p18.py',
-                                                     'build-utils/melonx/adapt_slice_flush_and_staging_p18.py',
-                                                     'build-utils/melonx/adapt_gal_slice_and_bound_interfaces_p18.py',
-                                                     'build-utils/melonx/adapt_gpu_flush_hash_and_bindless_p18.py',
-                                                     'build-utils/melonx/adapt_memory_owner_and_tracking_p18.py',
-                                                     'build-utils/melonx/adapt_jit_codewriter_audio_hle_p18.py',
-                                                     # Phase 19 (50/50 A18 Pro evidence-gated AutoResearch + Phases 13-18 counter-expertise R1-R9): 7 atomic adapters
-                                                     'build-utils/melonx/adapt_descriptors_and_sync_p19.py',
-                                                     'build-utils/melonx/adapt_pipeline_cache_and_render_p19.py',
-                                                     'build-utils/melonx/adapt_textures_and_alloc_p19.py',
-                                                     'build-utils/melonx/adapt_gpu_memory_and_sync_p19.py',
-                                                     'build-utils/melonx/adapt_etc2_simd_transcoder_p19.py',
-                                                     'build-utils/melonx/adapt_memory_owner_and_tracking_p19.py',
-                                                     'build-utils/melonx/adapt_jit_hle_and_policies_p19.py',
-                                                     # Phase 20 (P0 SIGSEGV fix + P1 RAM Donor UMA/LOH + P2/P3 51/51 A18 Pro evidence-gated): 5 atomic adapters
-                                                     'build-utils/melonx/adapt_p0_descriptor_template_lifetime_p20.py',
+                                                     # Option 1 clean reset on Phase 12 (f32131dc1): UMA RAM Donor + DiskCache LOH,
+                                                     # SOH TextureArray/ImageArray pagination, and 5 standalone correctness fixes.
                                                      'build-utils/melonx/adapt_uma_donor_and_diskcache_p20.py',
-                                                     'build-utils/melonx/adapt_dma_gob_simd_and_fs_p20.py',
-                                                     'build-utils/melonx/adapt_vulkan_buffers_allocator_sync_p20.py',
-                                                     'build-utils/melonx/adapt_vulkan_descriptors_pipeline_tbdr_p20.py',
-                                                     # Phase 21 (P0 cross-game stability & relaunch hardening): 1 atomic adapter
-                                                     'build-utils/melonx/adapt_p0_crossgame_stability_p21.py',
-                                                     # Phase 22 (P0 fidelity/sync/TBDR fixes + P1 pacing/LOH recovery): 2 atomic adapters
-                                                     'build-utils/melonx/adapt_p0_fidelity_sync_and_tbdr_p22.py',
-                                                     'build-utils/melonx/adapt_p1_pacing_and_loh_recovery_p22.py',
-                                                     # Phase 23 (P0 diagonal black half-scene fix + Vulkan §14.2.2/barrier/array-dedup): 1 atomic adapter
-                                                     'build-utils/melonx/adapt_p0_diagonal_render_fix_p23.py'} and
+                                                     'build-utils/melonx/adapt_paged_texture_array.py',
+                                                     'build-utils/melonx/adapt_paged_image_array.py',
+                                                     'build-utils/melonx/adapt_clean_correctness_fixes.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1339,75 +1127,7 @@ if not args.helpers_only:
         'src/Ryujinx.Library/GameInfo.cs',
         'src/Ryujinx.Graphics.Vulkan/BufferManager.cs',
         CHANNEL, NV_CHANNEL, PROCESSOR,
-        'src/Ryujinx.Graphics.Vulkan/RenderPassCacheKey.cs',
-        'src/Ryujinx.Memory/Range/NonOverlappingRangeList.cs',
-        'src/Ryujinx.Memory/Tracking/MultiRegionHandle.cs',
-        'src/Ryujinx.Graphics.Gpu/Memory/BufferManager.cs',
-        'src/Ryujinx.Graphics.Vulkan/BackgroundResources.cs',
-        'src/Ryujinx.Graphics.Vulkan/BitMap.cs',
-        'src/Ryujinx.Graphics.Vulkan/DescriptorSetTemplate.cs',
-        'src/Ryujinx.Graphics.Vulkan/DescriptorSetTemplateUpdater.cs',
-        'src/Ryujinx.Graphics.Vulkan/PipelineLayoutFactory.cs',
-        'src/Ryujinx.Graphics.Vulkan/SamplerHolder.cs',
-        'src/Ryujinx.Memory/Tracking/ConcurrentBitmap.cs',
-        # Phase 15 (AutoResearch CPU/JIT + multi-axes): 18 upstream members joining the prepared source.
-        'src/Ryujinx.Cpu/LightningJit/Arm64/Block.cs',
-        'src/Ryujinx.Cpu/LightningJit/Arm64/InstFlags.cs',
-        'src/Ryujinx.Cpu/LightningJit/Arm64/MultiBlock.cs',
-        'src/Ryujinx.Cpu/LightningJit/Arm64/RegisterAllocator.cs',
-        'src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitSystem.cs',
-        'src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/Assembler.cs',
-        'src/Ryujinx.Cpu/LightningJit/CodeGen/Arm64/TailMerger.cs',
-        'src/Ryujinx.Cpu/LightningJit/CodeWriter.cs',
-        'src/Ryujinx.Cpu/LightningJit/NativeContextOffsets.cs',
-        'src/Ryujinx.Cpu/LightningJit/State/ExecutionContext.cs',
-        'src/Ryujinx.Cpu/LightningJit/State/NativeContext.cs',
-        'src/Ryujinx.Cpu/TickSource.cs',
-        'src/Ryujinx.Graphics.GAL/ShaderInfo.cs',
-        'src/Ryujinx.Graphics.Gpu/Image/PoolCache.cs',
-        'src/Ryujinx.HLE/HOS/Kernel/SupervisorCall/SyscallHandler.cs',
-        'src/Ryujinx.HLE/HOS/Kernel/Threading/KScheduler.cs',
-        'src/Ryujinx.Horizon/Sdk/Sf/Hipc/ServerManagerBase.cs',
-        'src/Ryujinx.Memory/VirtualMemoryManagerBase.cs',
-        # Phase 16 (AutoResearch Hogwarts Legacy crash fix + FPS/RAM/CPU/Thermal): 7 upstream members joining.
-        'src/Ryujinx.Audio/Backends/Common/HardwareDeviceSessionOutputBase.cs',
-        'src/Ryujinx.Audio/Backends/CompatLayer/CompatLayerHardwareDeviceSession.cs',
-        'src/Ryujinx.Audio/Common/AudioBuffer.cs',
-        'src/Ryujinx.Cpu/LightningJit/TranslatorCache.cs',
-        'src/Ryujinx.Cpu/LightningJit/TranslatorStubs.cs',
-        'src/Ryujinx.Graphics.Vulkan/CommandBufferScoped.cs',
-        'src/Ryujinx.Graphics.Vulkan/Queries/Counters.cs',
-        # Phase 17 (AutoResearch Hogwarts Legacy 30 FPS smoothness + LOH/churn elimination): 8 upstream members joining.
-        'src/Ryujinx.Audio/Renderer/Dsp/Command/MultiTapBiquadFilterCommand.cs',
-        'src/Ryujinx.Audio/Renderer/Server/Mix/MixContext.cs',
-        'src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartitionAllocator.cs',
-        'src/Ryujinx.Graphics.Gpu/Memory/VirtualRangeCache.cs',
-        'src/Ryujinx.Graphics.Vulkan/BufferMirrorRangeList.cs',
-        'src/Ryujinx.Graphics.Vulkan/VertexBufferState.cs',
-        'src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IFile.cs',
-        'src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IStorage.cs',
-        # Phase 18 (300/300 AutoResearch cold-pipeline + RAM/UMA/LOH + stutters/TBDR): 7 upstream members joining.
-        'src/Ryujinx.Audio/Renderer/Dsp/PcmHelper.cs',
-        'src/Ryujinx.Cpu/LightningJit/Arm32/Target/Arm64/Compiler.cs',
-        'src/Ryujinx.Graphics.GAL/IImageArray.cs',
-        'src/Ryujinx.Graphics.Vulkan/FormatCapabilities.cs',
-        'src/Ryujinx.Graphics.Vulkan/FormatTable.cs',
-        'src/Ryujinx.Memory/Range/RangeList.cs',
-        'src/Ryujinx.Memory/Range/RangeListBase.cs',
-        # Phase 19 (50/50 A18 Pro evidence-gated AutoResearch + Phases 13-18 counter-expertise R1-R9): 6 upstream members joining.
-        'src/Ryujinx.Graphics.Gpu/Memory/SupportBufferUpdater.cs',
-        'src/Ryujinx.Graphics.Texture/BC7Decoder.cs',
-        'src/Ryujinx.Graphics.Texture/BCnDecoder.cs',
-        'src/Ryujinx.Graphics.Texture/ETC2Transcoder.cs',
-        'src/Ryujinx.Graphics.Texture/Encoders/ETC2BlockEncoder.cs',
-        'src/Ryujinx.Graphics.Texture/Utils/Block.cs',
-        # Phase 20 (P0 SIGSEGV fix + P1 RAM Donor UMA/LOH + P2/P3 51/51 A18 Pro evidence-gated): 5 upstream members joining.
-        'src/Ryujinx.Cpu/Jit/MemoryManagerHostMapped.cs',
-        'src/Ryujinx.Graphics.Texture/BlockLinearLayout.cs',
-        'src/Ryujinx.Graphics.Texture/OffsetCalculator.cs',
-        'src/Ryujinx.Graphics.Vulkan/DescriptorSetCollection.cs',
-        'src/Ryujinx.Graphics.Vulkan/PipelineDynamicState.cs',
-        # Phase 22 (P0 fidelity/sync/TBDR fixes + P1 pacing/LOH recovery): 1 upstream member joining.
+        # Option 1 clean reset on Phase 12 (f32131dc1): 1 upstream member joining prepared source (DonatedMemory.cs is already in baselinePreparedMembers).
         'src/Ryujinx.Graphics.Vulkan/VertexBufferUpdater.cs',
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
@@ -1487,16 +1207,8 @@ if not args.helpers_only:
     # Phase 11: adapt_bindless_delta_pages joins them (319); its file is a member already.
     # Phase 11: the texture pools' id occupancy (diagnostics only): adapt_pool_id_occupancy joins them (320).
     # Campaign 12: the texture and sampler pools' items and descriptor copies in pages (every title): adapt_pool_pages joins them (321).
-    # Phase 15: 12 atomic CPU/JIT + multi-axes adapters join them (355); 18 upstream files join the prepared members (280).
-    # Phase 16: 8 atomic crash-fix + FPS/RAM/CPU/thermal adapters join them (363); 7 upstream files join the prepared members (287).
-    # Phase 17: 8 atomic 30 FPS smoothness + LOH/churn adapters join them (371); 8 upstream files join the prepared members (295).
-    # Phase 18: 8 atomic cold-pipeline + RAM/UMA/LOH + stutters/TBDR adapters join them (379); 7 upstream files join the prepared members (302).
-    # Phase 19: 7 atomic A18 Pro evidence-gated + counter-expertise R1-R9 adapters join them (386); 6 upstream files join the prepared members (308).
-    # Phase 20: 5 atomic P0 SIGSEGV fix + RAM Donor UMA/LOH + S2Arm transposition + 51/51 A18 Pro adapters join them (391); 5 upstream files join the prepared members (313).
-    # Phase 21: 1 atomic P0 cross-game stability & relaunch hardening adapter joins them (392); all 7 files already in prepared members (313).
-    # Phase 22: 2 atomic P0 fidelity/sync/TBDR + P1 pacing/LOH recovery adapters join them (394); VertexBufferUpdater.cs joins prepared members (314).
-    # Phase 23: 1 atomic P0 diagonal black half-scene + Vulkan §14.2.2/barrier/array-dedup adapter joins them (395); all 6 files already in prepared members (314).
-    check(len(frozen['preparationInputs']) == 395 and len(frozen['preparedMembers']) == 314, 'Wrong final composition')
+    # Option 1 clean reset on Phase 12 (f32131dc1): 4 standalone adapters join them (325); VertexBufferUpdater.cs joins prepared members (252).
+    check(len(frozen['preparationInputs']) == 325 and len(frozen['preparedMembers']) == 252, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
@@ -1671,30 +1383,6 @@ if not args.helpers_only:
     OUTSIDE_GPU.add(NV_CHANNEL)
     # After IPA 821: ArmProcessContext.cs (Ryujinx.HLE) is outside the GPU closure; guest-start-during-shader-load builds it.
     OUTSIDE_GPU.add('src/Ryujinx.HLE/HOS/ArmProcessContext.cs')
-    # Phase 15 (AutoResearch): HLE/Horizon kernel fast paths are outside the GPU/Vulkan/Cpu/Memory closure.
-    OUTSIDE_GPU |= {
-        'src/Ryujinx.HLE/HOS/Kernel/Ipc/KServerSession.cs',
-        'src/Ryujinx.HLE/HOS/Kernel/SupervisorCall/SyscallHandler.cs',
-        'src/Ryujinx.HLE/HOS/Kernel/Threading/KScheduler.cs',
-        'src/Ryujinx.Horizon/Sdk/Sf/Hipc/ServerManagerBase.cs',
-    }
-    # Phase 16 (AutoResearch): Audio output session pooling files are outside the GPU/Vulkan/Cpu/Memory closure.
-    OUTSIDE_GPU |= {
-        'src/Ryujinx.Audio/Backends/Common/HardwareDeviceSessionOutputBase.cs',
-        'src/Ryujinx.Audio/Backends/CompatLayer/CompatLayerHardwareDeviceSession.cs',
-        'src/Ryujinx.Audio/Common/AudioBuffer.cs',
-    }
-    # Phase 17 (AutoResearch): Audio DSP renderer and HLE Fs proxy files are outside the GPU/Vulkan/Cpu/Memory closure.
-    OUTSIDE_GPU |= {
-        'src/Ryujinx.Audio/Renderer/Dsp/Command/MultiTapBiquadFilterCommand.cs',
-        'src/Ryujinx.Audio/Renderer/Server/Mix/MixContext.cs',
-        'src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IFile.cs',
-        'src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IStorage.cs',
-    }
-    # Phase 18 (AutoResearch): Audio DSP PcmHelper SIMD file is outside the GPU/Vulkan/Cpu/Memory closure.
-    OUTSIDE_GPU |= {
-        'src/Ryujinx.Audio/Renderer/Dsp/PcmHelper.cs',
-    }
     check(CHANGES - OUTSIDE_GPU <= set(gate['fragmented-reads']['requiredPostimages']) and
           # Library.cs and the two HLE files (Core 647) are outside the GPU/Vulkan closure; their own gates bind them.
           CHANGES - {LIBRARY} - OUTSIDE_GPU <= {b['productionPath'] for b in gate['fragmented-reads']['compiledBindings']},

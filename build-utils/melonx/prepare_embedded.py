@@ -284,80 +284,10 @@ from adapt_guest_wait_attribution import apply as adapt_guest_wait_attribution
 from adapt_bindless_delta_pages import apply as adapt_bindless_delta_pages
 from adapt_pool_id_occupancy import apply as adapt_pool_id_occupancy
 from adapt_pool_pages import apply as adapt_pool_pages
-from adapt_identical_target_pass import apply as adapt_identical_target_pass
-from adapt_inline_helper_passes import apply as adapt_inline_helper_passes
-from adapt_all_titles_pipeline_policies import apply as adapt_all_titles_pipeline_policies
-from adapt_worker_main_lock_wait import apply as adapt_worker_main_lock_wait
-from adapt_paged_texture_array import apply as adapt_paged_texture_array
-from adapt_stage_mask_array_dedup import apply as adapt_stage_mask_array_dedup
-from adapt_cb_lowest_free_trim import apply as adapt_cb_lowest_free_trim
-from adapt_generic_layout_retention import apply as adapt_generic_layout_retention
-from adapt_shader_load_fast_link import apply as adapt_shader_load_fast_link
-from adapt_page_shared_tracking import apply as adapt_page_shared_tracking
-from adapt_small_vulkan_suballoc import apply as adapt_small_vulkan_suballoc
-from adapt_array_sampler_leases import apply as adapt_array_sampler_leases
-from adapt_array_incremental_barriers import apply as adapt_array_incremental_barriers
-from adapt_bindless_lazy_epoch import apply as adapt_bindless_lazy_epoch
-from adapt_loh_critical_threshold import apply as adapt_loh_critical_threshold
-from adapt_vertex_input_canonicalize import apply as adapt_vertex_input_canonicalize
-from adapt_descriptor_content_reuse import apply as adapt_descriptor_content_reuse
-from adapt_shared_descriptor_pools import apply as adapt_shared_descriptor_pools
-from adapt_inline_partial_clears import apply as adapt_inline_partial_clears
-from adapt_zero_alloc_texflush import apply as adapt_zero_alloc_texflush
-from adapt_tracking_hotpath_batch import apply as adapt_tracking_hotpath_batch
-from adapt_buffered_pipeline_journals import apply as adapt_buffered_pipeline_journals
-from adapt_jit_compile_scratch import apply as adapt_jit_compile_scratch
-from adapt_jit_arm64_codegen import apply as adapt_jit_arm64_codegen
-from adapt_tracking_reprotect_batch import apply as adapt_tracking_reprotect_batch
-from adapt_vmm_kernel_fastpaths import apply as adapt_vmm_kernel_fastpaths
-from adapt_bindpoint_descriptor_state import apply as adapt_bindpoint_descriptor_state
-from adapt_bindings_zero_alloc import apply as adapt_bindings_zero_alloc
-from adapt_loh_blocking_compaction import apply as adapt_loh_blocking_compaction
-from adapt_buffer_mirror_preload import apply as adapt_buffer_mirror_preload
-from adapt_hashtableslim_zero_alloc import apply as adapt_hashtableslim_zero_alloc
-from adapt_flush_lock_split import apply as adapt_flush_lock_split
-from adapt_counter_query_blocks import apply as adapt_counter_query_blocks
-from adapt_pipeline_checkpoint_lowram import apply as adapt_pipeline_checkpoint_lowram
-from adapt_jit_abi_and_codegen_p16 import apply as adapt_jit_abi_and_codegen_p16
-from adapt_translator_cache_compact import apply as adapt_translator_cache_compact
-from adapt_tracking_volatile_fastpath import apply as adapt_tracking_volatile_fastpath
-from adapt_hle_audio_zero_alloc import apply as adapt_hle_audio_zero_alloc
-from adapt_bindless_paged_pressure import apply as adapt_bindless_paged_pressure
-from adapt_paged_bindless_arrays_vk import apply as adapt_paged_bindless_arrays_vk
-from adapt_descriptors_and_pools_p16 import apply as adapt_descriptors_and_pools_p16
-from adapt_renderpass_continuity_p16 import apply as adapt_renderpass_continuity_p16
-from adapt_paged_buffer_mirrors_p17 import apply as adapt_paged_buffer_mirrors_p17
-from adapt_descriptors_and_arrays_p17 import apply as adapt_descriptors_and_arrays_p17
-from adapt_renderpass_key_and_vb_p17 import apply as adapt_renderpass_key_and_vb_p17
-from adapt_fences_barriers_queries_p17 import apply as adapt_fences_barriers_queries_p17
-from adapt_gpu_bindings_pools_p17 import apply as adapt_gpu_bindings_pools_p17
-from adapt_gpu_memory_shaders_p17 import apply as adapt_gpu_memory_shaders_p17
-from adapt_tracking_partition_p17 import apply as adapt_tracking_partition_p17
-from adapt_audio_dsp_hle_fs_p17 import apply as adapt_audio_dsp_hle_fs_p17
-from adapt_cold_pipeline_and_spirv_vi_p18 import apply as adapt_cold_pipeline_and_spirv_vi_p18
-from adapt_descriptors_cross_cb_and_pools_p18 import apply as adapt_descriptors_cross_cb_and_pools_p18
-from adapt_image_suballoc_and_dedicated_p18 import apply as adapt_image_suballoc_and_dedicated_p18
-from adapt_slice_flush_and_staging_p18 import apply as adapt_slice_flush_and_staging_p18
-from adapt_gal_slice_and_bound_interfaces_p18 import apply as adapt_gal_slice_and_bound_interfaces_p18
-from adapt_gpu_flush_hash_and_bindless_p18 import apply as adapt_gpu_flush_hash_and_bindless_p18
-from adapt_memory_owner_and_tracking_p18 import apply as adapt_memory_owner_and_tracking_p18
-from adapt_jit_codewriter_audio_hle_p18 import apply as adapt_jit_codewriter_audio_hle_p18
-from adapt_descriptors_and_sync_p19 import apply as adapt_descriptors_and_sync_p19
-from adapt_pipeline_cache_and_render_p19 import apply as adapt_pipeline_cache_and_render_p19
-from adapt_textures_and_alloc_p19 import apply as adapt_textures_and_alloc_p19
-from adapt_gpu_memory_and_sync_p19 import apply as adapt_gpu_memory_and_sync_p19
-from adapt_etc2_simd_transcoder_p19 import apply as adapt_etc2_simd_transcoder_p19
-from adapt_memory_owner_and_tracking_p19 import apply as adapt_memory_owner_and_tracking_p19
-from adapt_jit_hle_and_policies_p19 import apply as adapt_jit_hle_and_policies_p19
-from adapt_p0_descriptor_template_lifetime_p20 import apply as adapt_p0_descriptor_template_lifetime_p20
 from adapt_uma_donor_and_diskcache_p20 import apply as adapt_uma_donor_and_diskcache_p20
-from adapt_dma_gob_simd_and_fs_p20 import apply as adapt_dma_gob_simd_and_fs_p20
-from adapt_vulkan_buffers_allocator_sync_p20 import apply as adapt_vulkan_buffers_allocator_sync_p20
-from adapt_vulkan_descriptors_pipeline_tbdr_p20 import apply as adapt_vulkan_descriptors_pipeline_tbdr_p20
-from adapt_p0_crossgame_stability_p21 import apply as adapt_p0_crossgame_stability_p21
-from adapt_p0_fidelity_sync_and_tbdr_p22 import apply as adapt_p0_fidelity_sync_and_tbdr_p22
-from adapt_p1_pacing_and_loh_recovery_p22 import apply as adapt_p1_pacing_and_loh_recovery_p22
-from adapt_p0_diagonal_render_fix_p23 import apply as adapt_p0_diagonal_render_fix_p23
+from adapt_paged_texture_array import apply as adapt_paged_texture_array
+from adapt_paged_image_array import apply as adapt_paged_image_array
+from adapt_clean_correctness_fixes import apply as adapt_clean_correctness_fixes
 
 
 def replace_once(path, old, new):
@@ -943,80 +873,10 @@ def main():
     adapted += adapt_bindless_delta_pages(source)
     adapted += adapt_pool_id_occupancy(source)
     adapted += adapt_pool_pages(source)
-    adapted += adapt_identical_target_pass(source)
-    adapted += adapt_inline_helper_passes(source)
-    adapted += adapt_all_titles_pipeline_policies(source)
-    adapted += adapt_worker_main_lock_wait(source)
-    adapted += adapt_paged_texture_array(source)
-    adapted += adapt_stage_mask_array_dedup(source)
-    adapted += adapt_cb_lowest_free_trim(source)
-    adapted += adapt_generic_layout_retention(source)
-    adapted += adapt_shader_load_fast_link(source)
-    adapted += adapt_page_shared_tracking(source)
-    adapted += adapt_small_vulkan_suballoc(source)
-    adapted += adapt_array_sampler_leases(source)
-    adapted += adapt_array_incremental_barriers(source)
-    adapted += adapt_bindless_lazy_epoch(source)
-    adapted += adapt_loh_critical_threshold(source)
-    adapted += adapt_vertex_input_canonicalize(source)
-    adapted += adapt_descriptor_content_reuse(source)
-    adapted += adapt_shared_descriptor_pools(source)
-    adapted += adapt_inline_partial_clears(source)
-    adapted += adapt_zero_alloc_texflush(source)
-    adapted += adapt_tracking_hotpath_batch(source)
-    adapted += adapt_buffered_pipeline_journals(source)
-    adapted += adapt_jit_compile_scratch(source)
-    adapted += adapt_jit_arm64_codegen(source)
-    adapted += adapt_tracking_reprotect_batch(source)
-    adapted += adapt_vmm_kernel_fastpaths(source)
-    adapted += adapt_bindpoint_descriptor_state(source)
-    adapted += adapt_bindings_zero_alloc(source)
-    adapted += adapt_loh_blocking_compaction(source)
-    adapted += adapt_buffer_mirror_preload(source)
-    adapted += adapt_hashtableslim_zero_alloc(source)
-    adapted += adapt_flush_lock_split(source)
-    adapted += adapt_counter_query_blocks(source)
-    adapted += adapt_pipeline_checkpoint_lowram(source)
-    adapted += adapt_jit_abi_and_codegen_p16(source)
-    adapted += adapt_translator_cache_compact(source)
-    adapted += adapt_tracking_volatile_fastpath(source)
-    adapted += adapt_hle_audio_zero_alloc(source)
-    adapted += adapt_bindless_paged_pressure(source)
-    adapted += adapt_paged_bindless_arrays_vk(source)
-    adapted += adapt_descriptors_and_pools_p16(source)
-    adapted += adapt_renderpass_continuity_p16(source)
-    adapted += adapt_paged_buffer_mirrors_p17(source)
-    adapted += adapt_descriptors_and_arrays_p17(source)
-    adapted += adapt_renderpass_key_and_vb_p17(source)
-    adapted += adapt_fences_barriers_queries_p17(source)
-    adapted += adapt_gpu_bindings_pools_p17(source)
-    adapted += adapt_gpu_memory_shaders_p17(source)
-    adapted += adapt_tracking_partition_p17(source)
-    adapted += adapt_audio_dsp_hle_fs_p17(source)
-    adapted += adapt_cold_pipeline_and_spirv_vi_p18(source)
-    adapted += adapt_descriptors_cross_cb_and_pools_p18(source)
-    adapted += adapt_image_suballoc_and_dedicated_p18(source)
-    adapted += adapt_slice_flush_and_staging_p18(source)
-    adapted += adapt_gal_slice_and_bound_interfaces_p18(source)
-    adapted += adapt_gpu_flush_hash_and_bindless_p18(source)
-    adapted += adapt_memory_owner_and_tracking_p18(source)
-    adapted += adapt_jit_codewriter_audio_hle_p18(source)
-    adapted += adapt_descriptors_and_sync_p19(source)
-    adapted += adapt_pipeline_cache_and_render_p19(source)
-    adapted += adapt_textures_and_alloc_p19(source)
-    adapted += adapt_gpu_memory_and_sync_p19(source)
-    adapted += adapt_etc2_simd_transcoder_p19(source)
-    adapted += adapt_memory_owner_and_tracking_p19(source)
-    adapted += adapt_jit_hle_and_policies_p19(source)
-    adapted += adapt_p0_descriptor_template_lifetime_p20(source)
     adapted += adapt_uma_donor_and_diskcache_p20(source)
-    adapted += adapt_dma_gob_simd_and_fs_p20(source)
-    adapted += adapt_vulkan_buffers_allocator_sync_p20(source)
-    adapted += adapt_vulkan_descriptors_pipeline_tbdr_p20(source)
-    adapted += adapt_p0_crossgame_stability_p21(source)
-    adapted += adapt_p0_fidelity_sync_and_tbdr_p22(source)
-    adapted += adapt_p1_pacing_and_loh_recovery_p22(source)
-    adapted += adapt_p0_diagonal_render_fix_p23(source)
+    adapted += adapt_paged_texture_array(source)
+    adapted += adapt_paged_image_array(source)
+    adapted += adapt_clean_correctness_fixes(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1186,36 +1046,7 @@ def main():
                  'adapt_deferred_release_roots.py', 'adapt_render_thread_compile_relief.py',
                  'adapt_guest_start_during_shader_load.py', 'adapt_shader_code_table_load.py',
                  'adapt_variant_journal_capacity.py', 'adapt_jit_arena_usage_journal.py',
-                 'adapt_bgc_suspension_pending.py', 'adapt_shader_cache_parallel_read.py', 'adapt_descriptor_pool_capacity.py', 'adapt_pipeline_probe_contention.py', 'adapt_hogwarts_steady_path.py', 'adapt_cache_fence_efficiency.py', 'adapt_restore_hogwarts_warmup.py', 'adapt_hogwarts_853_stability.py', 'adapt_replay_active_programs.py', 'adapt_audio_catchup_bounds.py', 'adapt_array_snapshot_classes.py', 'adapt_tracking_delegates.py', 'adapt_replay_budget_accounting.py', 'adapt_adaptive_compile_worker.py', 'adapt_gpu_flush_attribution.py', 'adapt_guest_flush_wait_attribution.py', 'adapt_demand_main_lock_wait.py', 'adapt_host_frame_constraint.py', 'adapt_array_reference_leases.py', 'adapt_extended_dynamic_state.py', 'adapt_draw_wait_priority.py', 'adapt_guest_flush_access_kind.py', 'adapt_descriptor_set_trim.py', 'adapt_queue_global_priority.py', 'adapt_constraint_release_priority.py', 'adapt_array_bind_dedup.py', 'adapt_descriptor_first_pool.py', 'adapt_render_wake_batching.py', 'adapt_mapped_size_scan.py', 'adapt_host_constraint_adaptive.py', 'adapt_guest_wait_attribution.py', 'adapt_bindless_delta_pages.py', 'adapt_pool_id_occupancy.py', 'adapt_pool_pages.py', 'adapt_identical_target_pass.py', 'adapt_inline_helper_passes.py', 'adapt_all_titles_pipeline_policies.py', 'adapt_worker_main_lock_wait.py', 'adapt_paged_texture_array.py', 'adapt_stage_mask_array_dedup.py', 'adapt_cb_lowest_free_trim.py', 'adapt_generic_layout_retention.py', 'adapt_shader_load_fast_link.py', 'adapt_page_shared_tracking.py',
-                 'adapt_small_vulkan_suballoc.py', 'adapt_array_sampler_leases.py', 'adapt_array_incremental_barriers.py',
-                 'adapt_bindless_lazy_epoch.py', 'adapt_loh_critical_threshold.py', 'adapt_vertex_input_canonicalize.py',
-                 'adapt_descriptor_content_reuse.py', 'adapt_shared_descriptor_pools.py', 'adapt_inline_partial_clears.py',
-                 'adapt_zero_alloc_texflush.py', 'adapt_tracking_hotpath_batch.py', 'adapt_buffered_pipeline_journals.py',
-                 'adapt_jit_compile_scratch.py', 'adapt_jit_arm64_codegen.py', 'adapt_tracking_reprotect_batch.py',
-                 'adapt_vmm_kernel_fastpaths.py', 'adapt_bindpoint_descriptor_state.py', 'adapt_bindings_zero_alloc.py',
-                 'adapt_loh_blocking_compaction.py', 'adapt_buffer_mirror_preload.py', 'adapt_hashtableslim_zero_alloc.py',
-                 'adapt_flush_lock_split.py', 'adapt_counter_query_blocks.py', 'adapt_pipeline_checkpoint_lowram.py',
-                 'adapt_jit_abi_and_codegen_p16.py', 'adapt_translator_cache_compact.py', 'adapt_tracking_volatile_fastpath.py',
-                 'adapt_hle_audio_zero_alloc.py', 'adapt_bindless_paged_pressure.py', 'adapt_paged_bindless_arrays_vk.py',
-                 'adapt_descriptors_and_pools_p16.py', 'adapt_renderpass_continuity_p16.py',
-                 'adapt_paged_buffer_mirrors_p17.py', 'adapt_descriptors_and_arrays_p17.py', 'adapt_renderpass_key_and_vb_p17.py',
-                 'adapt_fences_barriers_queries_p17.py', 'adapt_gpu_bindings_pools_p17.py', 'adapt_gpu_memory_shaders_p17.py',
-                 'adapt_tracking_partition_p17.py', 'adapt_audio_dsp_hle_fs_p17.py',
-                 'adapt_cold_pipeline_and_spirv_vi_p18.py', 'adapt_descriptors_cross_cb_and_pools_p18.py',
-                 'adapt_image_suballoc_and_dedicated_p18.py', 'adapt_slice_flush_and_staging_p18.py',
-                 'adapt_gal_slice_and_bound_interfaces_p18.py', 'adapt_gpu_flush_hash_and_bindless_p18.py',
-                 'adapt_memory_owner_and_tracking_p18.py', 'adapt_jit_codewriter_audio_hle_p18.py',
-                 'adapt_descriptors_and_sync_p19.py', 'adapt_pipeline_cache_and_render_p19.py',
-                 'adapt_textures_and_alloc_p19.py', 'adapt_gpu_memory_and_sync_p19.py',
-                 'adapt_etc2_simd_transcoder_p19.py', 'adapt_memory_owner_and_tracking_p19.py',
-                 'adapt_jit_hle_and_policies_p19.py',
-                 'adapt_p0_descriptor_template_lifetime_p20.py', 'adapt_uma_donor_and_diskcache_p20.py',
-                 'adapt_dma_gob_simd_and_fs_p20.py', 'adapt_vulkan_buffers_allocator_sync_p20.py',
-                 'adapt_vulkan_descriptors_pipeline_tbdr_p20.py',
-                 'adapt_p0_crossgame_stability_p21.py',
-                 'adapt_p0_fidelity_sync_and_tbdr_p22.py',
-                 'adapt_p1_pacing_and_loh_recovery_p22.py',
-                 'adapt_p0_diagonal_render_fix_p23.py']:
+                 'adapt_bgc_suspension_pending.py', 'adapt_shader_cache_parallel_read.py', 'adapt_descriptor_pool_capacity.py', 'adapt_pipeline_probe_contention.py', 'adapt_hogwarts_steady_path.py', 'adapt_cache_fence_efficiency.py', 'adapt_restore_hogwarts_warmup.py', 'adapt_hogwarts_853_stability.py', 'adapt_replay_active_programs.py', 'adapt_audio_catchup_bounds.py', 'adapt_array_snapshot_classes.py', 'adapt_tracking_delegates.py', 'adapt_replay_budget_accounting.py', 'adapt_adaptive_compile_worker.py', 'adapt_gpu_flush_attribution.py', 'adapt_guest_flush_wait_attribution.py', 'adapt_demand_main_lock_wait.py', 'adapt_host_frame_constraint.py', 'adapt_array_reference_leases.py', 'adapt_extended_dynamic_state.py', 'adapt_draw_wait_priority.py', 'adapt_guest_flush_access_kind.py', 'adapt_descriptor_set_trim.py', 'adapt_queue_global_priority.py', 'adapt_constraint_release_priority.py', 'adapt_array_bind_dedup.py', 'adapt_descriptor_first_pool.py', 'adapt_render_wake_batching.py', 'adapt_mapped_size_scan.py', 'adapt_host_constraint_adaptive.py', 'adapt_guest_wait_attribution.py', 'adapt_bindless_delta_pages.py', 'adapt_pool_id_occupancy.py', 'adapt_pool_pages.py', 'adapt_uma_donor_and_diskcache_p20.py', 'adapt_paged_texture_array.py', 'adapt_paged_image_array.py', 'adapt_clean_correctness_fixes.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'

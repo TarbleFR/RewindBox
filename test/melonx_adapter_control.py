@@ -80,30 +80,8 @@ ORDER = ('adapt_pipeline_warmup_parity', 'adapt_device_short_trim', 'adapt_molte
          'adapt_array_bind_dedup', 'adapt_descriptor_first_pool', 'adapt_render_wake_batching',
          'adapt_mapped_size_scan', 'adapt_host_constraint_adaptive', 'adapt_guest_wait_attribution',
          'adapt_bindless_delta_pages', 'adapt_pool_id_occupancy', 'adapt_pool_pages',
-         'adapt_identical_target_pass', 'adapt_inline_helper_passes', 'adapt_all_titles_pipeline_policies', 'adapt_worker_main_lock_wait', 'adapt_paged_texture_array',
-         'adapt_stage_mask_array_dedup', 'adapt_cb_lowest_free_trim', 'adapt_generic_layout_retention', 'adapt_shader_load_fast_link', 'adapt_page_shared_tracking',
-         'adapt_small_vulkan_suballoc', 'adapt_array_sampler_leases', 'adapt_array_incremental_barriers', 'adapt_bindless_lazy_epoch',
-         'adapt_loh_critical_threshold', 'adapt_vertex_input_canonicalize', 'adapt_descriptor_content_reuse', 'adapt_shared_descriptor_pools',
-         'adapt_inline_partial_clears', 'adapt_zero_alloc_texflush', 'adapt_tracking_hotpath_batch', 'adapt_buffered_pipeline_journals',
-         'adapt_jit_compile_scratch', 'adapt_jit_arm64_codegen', 'adapt_tracking_reprotect_batch', 'adapt_vmm_kernel_fastpaths',
-         'adapt_bindpoint_descriptor_state', 'adapt_bindings_zero_alloc', 'adapt_loh_blocking_compaction', 'adapt_buffer_mirror_preload',
-         'adapt_hashtableslim_zero_alloc', 'adapt_flush_lock_split', 'adapt_counter_query_blocks', 'adapt_pipeline_checkpoint_lowram',
-         'adapt_jit_abi_and_codegen_p16', 'adapt_translator_cache_compact', 'adapt_tracking_volatile_fastpath', 'adapt_hle_audio_zero_alloc',
-         'adapt_bindless_paged_pressure', 'adapt_paged_bindless_arrays_vk', 'adapt_descriptors_and_pools_p16', 'adapt_renderpass_continuity_p16',
-         'adapt_paged_buffer_mirrors_p17', 'adapt_descriptors_and_arrays_p17', 'adapt_renderpass_key_and_vb_p17', 'adapt_fences_barriers_queries_p17',
-         'adapt_gpu_bindings_pools_p17', 'adapt_gpu_memory_shaders_p17', 'adapt_tracking_partition_p17', 'adapt_audio_dsp_hle_fs_p17',
-         'adapt_cold_pipeline_and_spirv_vi_p18', 'adapt_descriptors_cross_cb_and_pools_p18', 'adapt_image_suballoc_and_dedicated_p18',
-         'adapt_slice_flush_and_staging_p18', 'adapt_gal_slice_and_bound_interfaces_p18', 'adapt_gpu_flush_hash_and_bindless_p18',
-         'adapt_memory_owner_and_tracking_p18', 'adapt_jit_codewriter_audio_hle_p18',
-         'adapt_descriptors_and_sync_p19', 'adapt_pipeline_cache_and_render_p19', 'adapt_textures_and_alloc_p19',
-         'adapt_gpu_memory_and_sync_p19', 'adapt_etc2_simd_transcoder_p19', 'adapt_memory_owner_and_tracking_p19',
-         'adapt_jit_hle_and_policies_p19',
-         'adapt_p0_descriptor_template_lifetime_p20', 'adapt_uma_donor_and_diskcache_p20',
-         'adapt_dma_gob_simd_and_fs_p20', 'adapt_vulkan_buffers_allocator_sync_p20',
-         'adapt_vulkan_descriptors_pipeline_tbdr_p20',
-         'adapt_p0_crossgame_stability_p21',
-         'adapt_p0_fidelity_sync_and_tbdr_p22', 'adapt_p1_pacing_and_loh_recovery_p22',
-         'adapt_p0_diagonal_render_fix_p23')
+         'adapt_uma_donor_and_diskcache_p20', 'adapt_paged_texture_array',
+         'adapt_paged_image_array', 'adapt_clean_correctness_fixes')
 
 
 def sha(path: Path) -> str:
