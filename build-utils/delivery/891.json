@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "build": 891,
-  "status": "draft",
+  "status": "frozen",
   "note": "Private IPA 891, based on verified IPA 869: updates Libretro to Azahar Series 13 (c5637b6b, run 47651631441, artifact 15989236533, patch faf40f38: RightEyeDisabler triple-buffer 4-slot LCD rings + +0x2000 offset range containment + single_color_target Pattern 1, learned async pre-staged D24S8 readbacks eliminating mid-pass splits and Finish() stalls, bounded per-kind diagnostics, 26 post-audit fixes including ETC1/ETC1A4 NibblesPerPixel and ARM64 acquire/release semaphores, plus pattern1_left_depth_buf isolation preserving stereoscopic_2d Pattern 2; 244/247 files byte-identical to 15981271010); keeps ALL other pinned engines from IPA 890 byte-identical (S2Arm consolidated 0320-0327 d9580b717 / fp 0e715e94..., MeloNX phase 23 5b429845e / fp 90180d44..., RPCS3 Core 956, Dolphin ABI 8, ARMSX2, Xenia, NS2Pro, MeloNX native dependencies, Apple Sustained Execution) and preserves console-switching and host RAM relief from IPA 888. Flutter and native groups not run. Host checks and PROXY_CANDIDAT gates only; physical iPhone 16 Pro Max (A18 Pro) validation remains NON_CONCLUANT until tested on device.",
   "s2armAsyncPSOTestDefault": true,
   "components": {
@@ -1028,8 +1028,8 @@
     ],
     "sourceOnly": [],
     "promotedCommits": [],
-    "freezeCommit": "3fed8227956fe52d63c35acc689eeee7f3d76372",
-    "freezeTree": "c26f9c777368d13410ac60fd68e8f871a6daac9e",
+    "freezeCommit": "ece4e9220ba7efe169c897ef19fc63181006bdea",
+    "freezeTree": "100ade995442f80fea8f9f6c0d2b8e9e7df2ad24",
     "baseEffectiveDigest": "1da90948df113c01ff9ef881307fbd4ea412fb93b7c074adc6466b93501b8d69",
     "inheritedDeferredPaths": [
       "build-utils/maintenance/actions-cleanup-2026-11-10-followup.json",
@@ -2226,6 +2226,36 @@
       {
         "commit": "3fed8227956fe52d63c35acc689eeee7f3d76372",
         "subject": "chore(delivery): prepare private IPA 890 with consolidated S2Arm 0320-0327 (all other engines unchanged) [skip ci]",
+        "role": "reviewed",
+        "productPaths": 0
+      },
+      {
+        "commit": "b9eba89162591897d80dcc790bf4b431723cc05e",
+        "subject": "[ipa-delivery:890] build(delivery): request the private IPA 890 delivery",
+        "role": "reviewed",
+        "productPaths": 0
+      },
+      {
+        "commit": "c5637b6bbb8cfd7c8fb97bb72b73e3f67e9e4e6d",
+        "subject": "build(azahar): Series 13 MK7 RightEyeDisabler + async D24S8 pre-stage (patch faf40f38) [libretro-source-cores]",
+        "role": "reviewed",
+        "productPaths": 3
+      },
+      {
+        "commit": "f0bd511cf46fb4a366f945c5b4eb31a591d3f956",
+        "subject": "docs(melonx): record phase 23 P0 diagonal black half-scene fix (5b429845e) and green private IPA 889 run 47648631021 [skip ci]",
+        "role": "reviewed",
+        "productPaths": 0
+      },
+      {
+        "commit": "5cc68554e3dc6295cae3b270ba800cbca41bef3c",
+        "subject": "build(azahar): pin Series 13 LibretroCores collection 15989236533 (run 47651631441) [skip ci]",
+        "role": "reviewed",
+        "productPaths": 1
+      },
+      {
+        "commit": "ece4e9220ba7efe169c897ef19fc63181006bdea",
+        "subject": "chore(delivery): prepare private IPA 891 with Azahar Series 13 (all other engines unchanged) [skip ci]",
         "role": "recipe",
         "productPaths": 0
       }
@@ -3276,18 +3306,18 @@
       },
       "native/azahar/README.md": {
         "mode": "100644",
-        "gitBlob": "d5a05cc17c751109ac899862325fee0954cd9406",
-        "sha256": "d7ed91ac49c90c8c47f6538f43ba4c8c717dd70d73b22f9526aaec1a62afd38e"
+        "gitBlob": "f68323d52f2c4dda812e019073836ae0ee73a6bf",
+        "sha256": "24929970875df3008ebb60c246765012e16f1b94ed54fb04997af353817b74d2"
       },
       "native/azahar/rewindbox-jit.patch": {
         "mode": "100644",
-        "gitBlob": "4f023deb69eb681885d8a41324eaaa5798a6278b",
-        "sha256": "55867b897c177294021bad3b94bcd7e0688fcdc594173f11959a5b95b80a7ccc"
+        "gitBlob": "277fa2c61b309825b7242da74b55c3125fe94e5a",
+        "sha256": "faf40f3824518f6290cde00e1b99fe37078e9e924d3ead1b6f11638ee284da51"
       },
       "native/azahar/source.json": {
         "mode": "100644",
-        "gitBlob": "ee60f7b86007566be8fb57d3ad79848e091ca5da",
-        "sha256": "3c67d1df92aaa2d6e7af08a0ae70160aa89b99588d476c27543891e57c1a2b33"
+        "gitBlob": "1f0710de7c4fcddebd0f5178e06c139bb9c6104b",
+        "sha256": "d6c5c7bc4bcbc23260f906639bbc11608a47ddee10f749721ed8e13e65dd3dc8"
       },
       "native/beetle-psx/README.md": {
         "mode": "100644",
@@ -3804,7 +3834,7 @@
       "test/melonx_metal_binary_archive/run_probe.py": null,
       "test/melonx_metal_binary_archive/shaders.spvz": null
     },
-    "effectiveDigest": "794900942c24b926c6e03cbb272ed2b5f32ae05cc6be2d34ec600af0853e75e0",
+    "effectiveDigest": "a0f83a92f74573760403a27a226c230c0f609e7e8882cda8bd2a4eaac01ca979",
     "productFiles": 10081,
     "embeddedRecipeInputs": {
       "LICENSE.md": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
@@ -4082,5 +4112,11 @@
       "Frameworks/melonx_internal_bridge.framework/melonx_internal_bridge",
       "Frameworks/xenia_internal_bridge.framework/xenia_internal_bridge"
     ]
+  },
+  "frozen": {
+    "at": "2026-12-06T13:14:09Z",
+    "commit": "ece4e9220ba7efe169c897ef19fc63181006bdea",
+    "tool": "standard_delivery.py freeze",
+    "inCI": false
   }
 }
