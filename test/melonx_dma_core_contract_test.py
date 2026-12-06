@@ -221,6 +221,8 @@ from adapt_dma_gob_simd_and_fs_p20 import BASELINE as P20_DMA_GOB_SIMD_AND_FS  #
 from adapt_vulkan_buffers_allocator_sync_p20 import BASELINE as P20_VULKAN_BUFFERS_ALLOCATOR_SYNC  # noqa: E402
 from adapt_vulkan_descriptors_pipeline_tbdr_p20 import BASELINE as P20_VULKAN_DESCRIPTORS_PIPELINE_TBDR  # noqa: E402
 from adapt_p0_crossgame_stability_p21 import BASELINE as P21_P0_CROSSGAME_STABILITY  # noqa: E402
+from adapt_p0_fidelity_sync_and_tbdr_p22 import BASELINE as P22_P0_FIDELITY_SYNC_AND_TBDR  # noqa: E402
+from adapt_p1_pacing_and_loh_recovery_p22 import BASELINE as P22_P1_PACING_AND_LOH_RECOVERY  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -593,7 +595,13 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # Phase 21 (P0 cross-game stability & relaunch hardening after IPA 880/881 bisection): hoist all stackalloc buffers out of
            # ETC2Transcoder/BC7Decoder loops (512 KiB iOS ARM64 ThreadPool stack safety), reset EncoderOrdering on CB recycle & Dispose,
            # clear static TextureStorage ModifiedRing/PromotionRing on Dispose, guard SetTextureAndSampler cache & default DescriptorSetCollection.
-           set(P21_P0_CROSSGAME_STABILITY))
+           set(P21_P0_CROSSGAME_STABILITY) |
+           # Phase 22 (P0 rendering fidelity/sync/TBDR fixes + P1 IPA 884 vs 879 pacing & LOH regression recovery): move EncoderOrdering.Reset
+           # out of mid-CB SignalCommandBufferChange to SubmitCommands, disable BarrierBatch cross-pair stage coalescing, remove faulty
+           # BufferHolder IsCurrentlyBound Rebind gate & unsafe BufferManager recycle & unvalidated PipelineBase bind caches, clear null VB slot,
+           # fix VertexBufferUpdater 33-slot OOB, force DynamicState dirty on CB #0, fix Gpu BufferManager Flags dirty check, restore TBDR
+           # ResolveDepthStencil LoadOp + barriers/tracking, fix Buffer.RemoveVirtualDependency invalidation, and restore P18 pacing + LOH compaction.
+           set(P22_P0_FIDELITY_SYNC_AND_TBDR) | set(P22_P1_PACING_AND_LOH_RECOVERY))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -978,7 +986,7 @@ if not args.helpers_only:
     # IPA 856 (phase 4): BufferModifiedRangeList.cs (adapt_guest_flush_wait_attribution) (157). IPA 861: PipelineLayoutCache.cs
     # (adapt_descriptor_set_trim) (158). ThreadedHelpers.cs (adapt_render_wake_batching) (159). Campaign 12: Pool.cs
     # (adapt_pool_pages) (160).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 244 and
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 245 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1301,7 +1309,10 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_vulkan_buffers_allocator_sync_p20.py',
                                                      'build-utils/melonx/adapt_vulkan_descriptors_pipeline_tbdr_p20.py',
                                                      # Phase 21 (P0 cross-game stability & relaunch hardening): 1 atomic adapter
-                                                     'build-utils/melonx/adapt_p0_crossgame_stability_p21.py'} and
+                                                     'build-utils/melonx/adapt_p0_crossgame_stability_p21.py',
+                                                     # Phase 22 (P0 fidelity/sync/TBDR fixes + P1 pacing/LOH recovery): 2 atomic adapters
+                                                     'build-utils/melonx/adapt_p0_fidelity_sync_and_tbdr_p22.py',
+                                                     'build-utils/melonx/adapt_p1_pacing_and_loh_recovery_p22.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1387,6 +1398,8 @@ if not args.helpers_only:
         'src/Ryujinx.Graphics.Texture/OffsetCalculator.cs',
         'src/Ryujinx.Graphics.Vulkan/DescriptorSetCollection.cs',
         'src/Ryujinx.Graphics.Vulkan/PipelineDynamicState.cs',
+        # Phase 22 (P0 fidelity/sync/TBDR fixes + P1 pacing/LOH recovery): 1 upstream member joining.
+        'src/Ryujinx.Graphics.Vulkan/VertexBufferUpdater.cs',
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1472,7 +1485,8 @@ if not args.helpers_only:
     # Phase 19: 7 atomic A18 Pro evidence-gated + counter-expertise R1-R9 adapters join them (386); 6 upstream files join the prepared members (308).
     # Phase 20: 5 atomic P0 SIGSEGV fix + RAM Donor UMA/LOH + S2Arm transposition + 51/51 A18 Pro adapters join them (391); 5 upstream files join the prepared members (313).
     # Phase 21: 1 atomic P0 cross-game stability & relaunch hardening adapter joins them (392); all 7 files already in prepared members (313).
-    check(len(frozen['preparationInputs']) == 392 and len(frozen['preparedMembers']) == 313, 'Wrong final composition')
+    # Phase 22: 2 atomic P0 fidelity/sync/TBDR + P1 pacing/LOH recovery adapters join them (394); VertexBufferUpdater.cs joins prepared members (314).
+    check(len(frozen['preparationInputs']) == 394 and len(frozen['preparedMembers']) == 314, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and

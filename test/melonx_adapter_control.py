@@ -101,7 +101,8 @@ ORDER = ('adapt_pipeline_warmup_parity', 'adapt_device_short_trim', 'adapt_molte
          'adapt_p0_descriptor_template_lifetime_p20', 'adapt_uma_donor_and_diskcache_p20',
          'adapt_dma_gob_simd_and_fs_p20', 'adapt_vulkan_buffers_allocator_sync_p20',
          'adapt_vulkan_descriptors_pipeline_tbdr_p20',
-         'adapt_p0_crossgame_stability_p21')
+         'adapt_p0_crossgame_stability_p21',
+         'adapt_p0_fidelity_sync_and_tbdr_p22', 'adapt_p1_pacing_and_loh_recovery_p22')
 
 
 def sha(path: Path) -> str:

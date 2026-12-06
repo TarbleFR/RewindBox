@@ -264,7 +264,9 @@
   "build-utils/melonx/adapt_dma_gob_simd_and_fs_p20.py",
   "build-utils/melonx/adapt_vulkan_buffers_allocator_sync_p20.py",
   "build-utils/melonx/adapt_vulkan_descriptors_pipeline_tbdr_p20.py",
-  "build-utils/melonx/adapt_p0_crossgame_stability_p21.py"
+  "build-utils/melonx/adapt_p0_crossgame_stability_p21.py",
+  "build-utils/melonx/adapt_p0_fidelity_sync_and_tbdr_p22.py",
+  "build-utils/melonx/adapt_p1_pacing_and_loh_recovery_p22.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -481,7 +483,8 @@
   "src/Ryujinx.Graphics.Vulkan/DescriptorSetCollection.cs",
   "src/Ryujinx.Graphics.Vulkan/PipelineDynamicState.cs",
   "src/Ryujinx.Graphics.Vulkan/TextureCopy.cs",
-  "src/Ryujinx.Memory/DonatedMemory.cs"
+  "src/Ryujinx.Memory/DonatedMemory.cs",
+  "src/Ryujinx.Graphics.Vulkan/VertexBufferUpdater.cs"
  ],
  "productionAdditions": [
   "src/Ryujinx.HLE/EmbeddedOnline.cs",
@@ -1022,7 +1025,8 @@
     "src/Ryujinx.Graphics.Vulkan/DescriptorSetCollection.cs",
     "src/Ryujinx.Graphics.Vulkan/PipelineDynamicState.cs",
     "src/Ryujinx.Graphics.Vulkan/TextureCopy.cs",
-    "src/Ryujinx.Memory/DonatedMemory.cs"
+    "src/Ryujinx.Memory/DonatedMemory.cs",
+    "src/Ryujinx.Graphics.Vulkan/VertexBufferUpdater.cs"
    ],
    "compiledBindings": [
     {
@@ -2653,6 +2657,15 @@
       "src/Ryujinx.Memory/DonatedMemory.cs"
      ],
      "productionPath": "src/Ryujinx.Memory/DonatedMemory.cs"
+    },
+    {
+     "variant": "candidate",
+     "reportPath": [
+      "compiledSourceInputs",
+      "candidate",
+      "src/Ryujinx.Graphics.Vulkan/VertexBufferUpdater.cs"
+     ],
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/VertexBufferUpdater.cs"
     }
    ]
   },
