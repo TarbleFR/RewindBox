@@ -38,6 +38,11 @@ void main() {
       expect(media, contains('generation != _videoGeneration'));
       expect(media, contains('_selectedGame != scheduledGame'));
       expect(media, contains('_startVideoPreviewForSelection'));
+      // The carousel shows the preview behind its boxes sooner, and only when
+      // its video background is on (docs/playlist-navigation.md).
+      expect(host, contains('_carouselVideoStartDelay'));
+      expect(media, contains('Timer(_SystemGamesListState._carouselVideoStartDelay'));
+      expect(media, contains('CarouselVideoBackground.enabled.value'));
     },
   );
 }
