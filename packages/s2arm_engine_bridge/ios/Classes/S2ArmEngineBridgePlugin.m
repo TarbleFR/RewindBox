@@ -951,11 +951,11 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
                          setenv("S2A_RB_PREWARM_AUX", allTitles, 0);
   // Frame generation for every game (engine rb_fg.h, MetalFX frame interpolation, iOS 26), off unless the player enabled it; its display
   // rate is exported by S2ArmSettingsPrepareLaunch. S2A_RB_FI_ALL (the legacy adaptive key) is read by the engine only under S2A_RB_FG=0.
-  // Universal shadow scaling, fluid non-blocking pipeline compilation (patch 0419), and performance/thermal profile.
+  // Universal shadow scaling (S2A_RB_SHADOW_SCALE, exported by S2ArmSettingsPrepareLaunch on launch and resume),
+  // fluid non-blocking pipeline compilation (patch 0419), and performance/thermal profile.
   int frameInterpolationProfile = setenv("S2A_RB_FI", (S2ArmFrameGenerationLegacy() ? S2ArmSettingsFrameInterpolation(gid) : S2ArmSettingsFrameGeneration(gid)) ? "1" : "0", 0);
   int frameInterpolationAllProfile = setenv("S2A_RB_FI_ALL", S2ArmSettingsFrameInterpolationAll(gid) ? "1" : "0", 0);
   int screenMaxHzProfile = S2ArmExportScreenMaxHz();
-  int shadowScaleProfile = setenv("S2A_RB_SHADOW_SCALE", S2ArmSettingsShadowQuality(gid).UTF8String, 0);
   int fluidPsoProfile = setenv("S2A_RB_FLUID_PSO", [S2ArmSettingsPipelineMode(gid) isEqualToString:@"strict"] ? "0" : "1", 0);
   NSString *perfProfile = S2ArmSettingsPerformanceProfile(gid);
   int perfProfileStatus = 0;
@@ -975,7 +975,7 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
                        displayTicksProfile || noLockProfile || residencyCensusProfile || shaderVariantProfile || automaticProbeProfile ||
                        saveRestoreProfile || saveTitleSlots || metalFxProfile || coldCacheProfile ||
                        frameInterpolationProfile || frameInterpolationAllProfile || screenMaxHzProfile ||
-                       shadowScaleProfile || fluidPsoProfile || perfProfileStatus;
+                       fluidPsoProfile || perfProfileStatus;
   s2arm_journal("gameProfile", profileFailed ? "failed" : "selected",
                 "\"profile\":\"%s\"", fastFusion ? "fast-fusion" : marioKartWorld ? "mario-kart-world" : zeldaOotRemake ? "zelda-oot-remake" : fireEmblem ? "fire-emblem" : "default");
   // The game language, the engine's brief overlay that the in-game menu shows or hides, and the game's settings profile (the
