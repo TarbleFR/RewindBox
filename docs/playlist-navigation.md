@@ -179,5 +179,6 @@ L'iPhone n'a pas mesuré la part de chaque cause dans les gels.
   externes et de la politique audio : réussis (Flutter 3.47.2, hôte Linux).
 - `test/localization_12_locale_coverage_test.py` réussi (12 langues).
 
-Aucune mesure sur iPhone. Sur l'appareil, les lignes `UI long frame`
+Compilé dans l'IPA privée 892 ([run 47671205888](https://github.com/TarbleFR/RewindBox/actions/runs/47671205888)) ; aucune mesure
+sur iPhone. Sur l'appareil, les lignes `UI long frame`
 (50 ms) diront si des gels restent en parcourant une playlist.
