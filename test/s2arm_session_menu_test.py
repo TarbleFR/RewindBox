@@ -287,7 +287,10 @@ class GameProfiles(unittest.TestCase):
         self.assertIn('int ours = current && mine && strcmp(current, mine) == 0;', decide)
         # Frame generation (read once a process) comes from the same profile.
         self.assertIn('int frameInterpolationProfile = setenv("S2A_RB_FI", (S2ArmFrameGenerationLegacy() ? S2ArmSettingsFrameInterpolation(gid) : S2ArmSettingsFrameGeneration(gid)) ? "1" : "0", 0);', PLUGIN)
-        self.assertIn('ExportDisplayRate(gid);\n  ExportGameProfile(gid);', prepare, 'the display rate goes before the profile, which stays last')
+        self.assertIn('ExportShadowScale(gid);\n  ExportDisplayRate(gid);\n  ExportGameProfile(gid);', prepare, 'shadow scale and display rate go before the profile, which stays last')
+        shadow_export = block(SETTINGS, 'static void ExportShadowScale(NSString *_Nullable gid) {')
+        self.assertIn('getenv("S2A_RB_SHADOW_SCALE")', shadow_export)
+        self.assertIn('setenv("S2A_RB_SHADOW_SCALE", value.UTF8String, 1)', shadow_export)
         self.assertIn('return [S2ArmSettingsForGame(gid)[@"frameInterpolation"] boolValue];', SETTINGS)
         self.assertIn('@"settings":S2ArmSettingsForGame(gid)}', PLUGIN, 'the benchmark names the settings the game starts with')
 

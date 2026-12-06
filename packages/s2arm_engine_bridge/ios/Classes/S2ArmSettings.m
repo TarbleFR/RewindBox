@@ -332,7 +332,7 @@ BOOL S2ArmSettingsFrameInterpolationAll(NSString *gid) {
 
 NSString *S2ArmSettingsShadowQuality(NSString *gid) {
   id value = S2ArmSettingsForGame(gid)[@"shadowQuality"];
-  return [value isKindOfClass:NSString.class] ? value : @"1";
+  return [value isKindOfClass:NSString.class] && [S2ArmSettingsValues(@"shadowQuality") containsObject:value] ? value : @"1";
 }
 
 NSString *S2ArmSettingsPipelineMode(NSString *gid) {
@@ -415,6 +415,19 @@ static void S2ArmSettingsForgetRetiredLimit(void) {
     [defaults removeObjectForKey:kFrameRateLimit];
 }
 
+// Shadow map resolution scale (engine S2A_RB_SHADOW_SCALE, read at each session start): this bridge's own value of an earlier start is
+// replaced (a parked game that resumes, another game's profile); a value from the launch environment or env.txt is kept, as for ExportGameProfile.
+static NSString *gShadowScaleGiven;
+static void ExportShadowScale(NSString *_Nullable gid) {
+  NSString *value = S2ArmSettingsShadowQuality(gid);
+  const char *current = getenv("S2A_RB_SHADOW_SCALE");
+  if (current && !(gShadowScaleGiven && strcmp(current, gShadowScaleGiven.UTF8String) == 0)) {
+    s2arm_journal("shadowScale", "kept", NULL);
+    return;
+  }
+  if (setenv("S2A_RB_SHADOW_SCALE", value.UTF8String, 1) == 0) gShadowScaleGiven = value;
+}
+
 // The display rate of frame generation (engine S2A_RB_DISPLAY_RATE, read at each session start): this bridge's own value of an earlier start is
 // replaced (a parked game that resumes, another game's profile); a value from the launch environment or env.txt is kept, as for ExportGameProfile.
 static NSString *gDisplayRateGiven;
@@ -439,6 +452,7 @@ void S2ArmSettingsPrepareLaunch(NSString *gid) {
   }
   // The engine creates its brief overlay only when this key is on at the start; the in-game menu then hides or shows it.
   [NSUserDefaults.standardUserDefaults setBool:YES forKey:kEngineBriefHud];
+  ExportShadowScale(gid);
   ExportDisplayRate(gid);
   ExportGameProfile(gid);
 }

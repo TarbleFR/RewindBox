@@ -32,7 +32,7 @@ NSDictionary<NSString *, id> *S2ArmSettingsApply(NSDictionary *changes);
 // Before the engine starts game `gid` (its first start, or the resume of a parked game): removes a frame-rate limit no
 // longer offered (a stored 30 reads as no limit), exports the game language (or clears it for "auto"), turns on the
 // engine's own brief performance overlay, which S2ArmSessionMenu then shows or hides live according to performanceOverlay,
-// gives the engine the game's profile when it has one, and the display rate of frame generation (S2A_RB_DISPLAY_RATE).
+// gives the engine the game's profile when it has one, the shadow scale (S2A_RB_SHADOW_SCALE), and the display rate of frame generation (S2A_RB_DISPLAY_RATE).
 void S2ArmSettingsPrepareLaunch(NSString *_Nullable gid);
 
 // The values the in-game menu offers, in display order.
