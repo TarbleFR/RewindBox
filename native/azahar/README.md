@@ -628,8 +628,21 @@ Optimisations ciblées Vulkan / fragment / TBDR du 6 décembre 2026 (commit sour
   `FSConfig` (format `PL_CACHE` et `StructHash` inchangés).
 Vérifié statiquement : `git apply --check` / `git apply` propres sur l'archive `2127.0-rc5` vierge, empreintes
 `rewindbox-jit.patch` et `RewindBoxLibretroJit.h` contrôlées.
-Compilation iOS (`source-cores`) : déclenchée.
-Non vérifié : FPS natifs, frametime, rendu et thermique sur iPhone 16 Pro (aucune IPA).
+Compilation iOS (`source-cores`) : run
+[47694491350](https://github.com/TarbleFR/RewindBox/actions/runs/47694491350) (commit déclencheur `c5b8f0323`,
+Xcode 26.3, `15m17s`, job `source-cores`, job `cores` et workflow IPA ignorés), réussi sans aucun avertissement
+de compilation dans `azahar-build.log` ; artefact
+`LibretroCores-c5b8f0323b859e4f6570b685a6c7486240072a91` (id `16007690003`, `56 613 467` octets,
+`sha256:71dc4e0c4c0c6d5583dee96ea0f1155d97cb64171cd8fddd046a3247ea028b34`, expire le `2026-12-20T20:11:33Z`),
+épinglé dans `COLLECTIONS` (`.github/diagnostics/libretro_source_collections.py`). `azahar_libretro` :
+`edb3c15b33f36e2266bcedd38e5cf27f20a118c01a3ca982b7a0c01e5c3e7d4c`, `17 301 768` octets (`+16 392` o vs `15989236533`),
+Mach-O `arm64` (`filetype=6`), iOS `14.0.0`, interface JIT 1 (`jitArenaBytes=134217728`), export
+`_rewindbox_libretro_jit_install` et 5/5 chaînes attendues présentes, aucun import interdit, `sourcePatchSha256`
+`74da7a9b…`. Comparée membre par membre à `15989236533` (`247` fichiers) : seuls `azahar_libretro`, `identity.json`
+et `Libretro-Licenses/LIBRETRO_CORES.txt` (ligne SHA-256 d'Azahar) diffèrent ; `desmume_libretro`,
+`mednafen_psx_hw_libretro`, `mednafen_psx_libretro` et les 241 autres fichiers (`244` au total) sont identiques
+octet pour octet.
+Non vérifié : FPS natifs, frametime, rendu et thermique sur iPhone 16 Pro (aucune IPA livrée).
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
