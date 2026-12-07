@@ -309,6 +309,18 @@ COLLECTIONS = {
                       name='LibretroCores-2f62777d0f00164b751f71e087d0bb6a0e117c57', bytes=56659333,
                       sha256='af02b898e7724880d83430d8a9a2959fe2582c48967fd1a1b4f1421c87011404',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar direct optimization lot 1 (native/azahar at 646b5572, patch 6bd32bed): true SPIR-V Float16
+    # (VK_KHR_shader_float16_int8 -> Metal half) for TEV/color/Byteround/fog/lighting-color arithmetic,
+    # fragment VkShaderModule dedup (wrap/custom_depth_map/logic_op/tex0/lighting.config) + WriteDepth
+    # !replaces_depth fast-path, full BlendingState/color_write_mask canonicalization, and VS input-mask
+    # pruning of unused array/fixed vertex attributes & loaders; compared member by member with 16072596307,
+    # only azahar_libretro (f53c4642...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ:
+    # desmume_libretro, mednafen_psx_hw_libretro, mednafen_psx_libretro and all 241 other files (244 total)
+    # are byte for byte identical.
+    16106859493: dict(run=47926272727, source='646b557248a47a7d6fe21077633809fc81db332d',
+                      name='LibretroCores-646b557248a47a7d6fe21077633809fc81db332d', bytes=56665675,
+                      sha256='76585367f77085c4f84d3dbadea45e9fe7603c19d29d297907070dbc97a8822c',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 

@@ -1009,8 +1009,15 @@ Optimisations production lot 1 du 7 décembre 2026 (sur base Série 16 lot 4 `d1
   et chargeurs entiers non lus par le vertex shader (`vs_input_mask`), évitant `FlushRegion`/`memcpy` inutiles
   et fusionnant les VS SPIR-V et PSO entre maillages.
 Vérifié statiquement : `git apply --check` / `git apply` propres sur l'archive `2127.0-rc5` vierge, 0 octet CR,
-empreintes `rewindbox-jit.patch` et `RewindBoxLibretroJit.h` contrôlées. Compilation iOS (`source-cores`) à suivre ;
-non mesuré sur iPhone.
+empreintes `rewindbox-jit.patch` et `RewindBoxLibretroJit.h` contrôlées. Compilation iOS (`source-cores`) :
+run [47926272727](https://github.com/TarbleFR/RewindBox/actions/runs/47926272727) (commit `646b55724`, `16m56s`,
+0 avertissement compilateur dans `src/`, job `cores` et workflow IPA ignorés), artefact
+`LibretroCores-646b557248a47a7d6fe21077633809fc81db332d` (id `16106859493`, `56 665 675` o,
+`sha256:76585367f77085c4f84d3dbadea45e9fe7603c19d29d297907070dbc97a8822c`, expire le `2026-12-21T22:01:10Z`),
+vérifié et épinglé dans `.github/diagnostics/libretro_source_collections.py` : `azahar_libretro`
+(`f53c464224cbf111…`, `17 351 072` o, Mach-O `arm64`, iOS `14.0.0`, interface JIT 1, export
+`_rewindbox_libretro_jit_install`, 0 import interdit, `sourcePatchSha256` `6bd32bed…`), 244 autres fichiers
+identiques octet pour octet à `16072596307`. Non livré en IPA, non mesuré sur iPhone.
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
