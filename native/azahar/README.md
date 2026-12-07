@@ -675,6 +675,49 @@ identiques à ceux du lot 1, `sourcePatch` `c26cb543…`). Comparée membre par 
 seuls `azahar_libretro`, `identity.json` et `Libretro-Licenses/LIBRETRO_CORES.txt` diffèrent, les 244 autres fichiers
 sont identiques octet pour octet. Épinglée dans `COLLECTIONS`. Aucune IPA.
 
+### Série 16, lot 3 : pipelines compilés sous MoltenVK sans verrou commun ni compilation sur le fil d'émulation (7 décembre 2026)
+
+**Cause (journal et code).** Journal iPhone de la 14b (IPA 896, segment 2) : les à-coups de course coïncident
+avec des compilations de pipelines (2 pipelines : 122,8 ms de compilation, 122,5 ms d'attente, image maximale
+132,7 ms ; 4 pipelines : 189,8 ms et 183,5 ms), et l'entrée dans les menus en compile 52 en 965 ms, dont 343 ms
+d'attente. Code de MoltenVK 1.2.8 :
+- `MVKPipelineCache::getShaderLibrary` garde un seul verrou (`_shaderCacheLock`) pendant toute la conversion
+  SPIR-V → MSL et la compilation de la bibliothèque Metal, et `vkGetPipelineCacheData` (sauvegarde périodique du
+  cache du pilote par `TickFrame`) prend le même verrou : les trois ouvriers de pipelines d'Azahar compilaient une
+  bibliothèque à la fois et attendaient les sauvegardes. Ce cache ne conserve que le source MSL, aucun binaire
+  Metal.
+- Avec `VK_EXT_pipeline_creation_cache_control`, `GraphicsPipeline::TryBuild` tente d'abord `Build(true)`
+  (`FAIL_ON_PIPELINE_COMPILE_REQUIRED`) sur le fil d'émulation. MoltenVK ne consulte ce drapeau que si une
+  bibliothèque manque : quand elles sont en cache, il compile l'état de pipeline Metal sur place, sur le fil
+  d'émulation ; quand l'une manque, il attend d'abord le verrou tenu par un ouvrier en pleine compilation.
+
+**Changement.**
+- `vk_pipeline_cache.{h,cpp}` : sous MoltenVK (`use_driver_pipeline_cache` faux), aucun `VkPipelineCache` n'est
+  créé, chargé ni sauvegardé ; les pipelines sont créés sans cache du pilote. MoltenVK garde alors les
+  bibliothèques dans chaque module de shader, sous un verrou propre au module ; les modules restent vivants dans
+  les caches d'Azahar. Le cache disque d'Azahar (shaders et pipelines transférables) reste actif.
+- `vk_instance.cpp` : `VK_EXT_pipeline_creation_cache_control` n'est plus activée sous MoltenVK ; chaque pipeline
+  manquant va directement aux ouvriers.
+- Autres pilotes inchangés.
+
+**Preuves (banc lavapipe, `rbharness`).**
+- Cœur de test forçant la branche MoltenVK : les 30 exécutions du jeu de la série 16, images et audio identiques
+  au lot 2 (`ALL_FIDELITY_OK`).
+- Même cœur, cache disque activé, session froide puis session chaude reprenant le même dossier (`rbstress_mk7c`,
+  `rbstress`) : 64 entrées relues et 27 pipelines reconstruits au démarrage sans `VkPipelineCache` ; images
+  identiques entre froid et chaud, et à celles du lot 2 dans les mêmes conditions.
+- Cœur final (branche normale sur lavapipe) : `mk7c-x1`, `rbstress-x1`, `mk7f-x10` identiques au lot 2.
+  Compilation hôte d'`azahar_libretro` ; correctif régénéré, appliqué à la base rc5 : arbre identique.
+
+**Non mesuré sur iPhone.** Effets attendus : pipelines manquants compilés en parallèle sur les trois ouvriers,
+plus de sauvegarde bloquante ni de compilation d'état sur le fil d'émulation. La durée de compilation d'une
+bibliothèque Metal ne change pas. Coût : au lancement d'un jeu, la conversion SPIR-V → MSL des pipelines du cache
+disque est refaite (le source MSL n'est plus conservé) ; la compilation Metal depuis ce source l'était déjà à
+chaque session. `vk_pipeline_cache.{h,cpp}`, comme `spv_fs_shader_gen.cpp` au lot 2, font partie des fichiers
+dont l'empreinte versionne le cache disque de shaders (`CMakeModules/GenerateSCMRev.cmake`) : la première session
+après la mise à jour du cœur recompile les shaders du jeu ; mesurer à partir de la deuxième. Fidélité graphique
+non validée sur appareil.
+
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 
 1. Collection compilée par le job `source-cores` de ce commit, adoptée par une IPA privée (autre session) ; la
