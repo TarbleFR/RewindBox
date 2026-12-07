@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 959,
- "note": "RPCS3 Core 959 = Core 958 + the RSX idle event wait on a jump to itself and the opaque iOS present (5 files, no new header). REWINDBOX_RSX_SPIN_WATCH_959, from the December 2026 GTA V (BLES01807) capture of Core 957 (791,936 RSX FIFO yields and 882,941 Mach traps in a 5 s window, no turn of the event wait): in the memory-watch state (a jump to itself) the bounded WFE turns of the idle loop watch the jump word the guest patches instead of yielding at once on a PUT already past the jump. REWINDBOX_OPAQUE_PRESENT_959, from the blue artifacts reported in GTA V cutscenes, gone in screenshots and recordings: the image handed to the opaque CAMetalLayer is opaque (Bilinear, MetalFX and FSR outputs of a whole surface drawn by the calibration pass, which writes alpha 1, in place of the transfer that carried the guest alpha; bars cleared to opaque black; Nearest and cropped-surface transfers followed by an alpha-only write; swapchain framebuffers kept until the swapchain is rebuilt instead of rebuilt each frame); RGB values unchanged. No new counter. Two independent reviews found no correctness bug; their two cost findings were fixed (swapchain framebuffers kept in the cache, FSR drawn by the calibration pass) and a stale comment corrected. Host checks only. Compilation-only route: the Apple host harnesses were not run. Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Not run on an iPhone.",
+ "build": 960,
+ "note": "RPCS3 Core 960 = Core 959 + two asynchronous pipeline compiler workers on iOS devices with 6 or 7 cores (1 file, no new header). REWINDBOX_PIPE_WORKERS_960, from the December 2026 GTA V (BLES01807) capture of Core 957: the single RSX.W worker mostly waited for MTLCompilerService (3 to 15 ms of its own CPU for builds of 0.3 to 1.5 s) while the builds of a new scene queued one behind the other (queue waits of 6.1 s on average and 9.4 s at most, 17 jobs deep, 4,229 skipped draws in a 5 s window); two workers run two of these compiles at once. The same pipelines are built; the Shader Compiler Threads setting still overrides the automatic count. No new counter. A self-review of the one-branch change found no correctness issue. Host checks only. Compilation-only route: the Apple host harnesses were not run. Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Not run on an iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -15,41 +15,41 @@
     "Read the declared Core build",
     "Select the retained Core toolchain",
     "Restore compiler objects of the same frozen recipe",
-    "Authenticate the Core 959 source closure and the native dependency",
+    "Authenticate the Core 960 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 959",
-    "Verify the actual binary and write its Core 959 identity",
+    "Compile and link the actual iPhone Core 960",
+    "Verify the actual binary and write its Core 960 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 959 without an application delivery",
+    "Upload the verified Core 960 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Preserve real diagnostics including partial failures"
    ],
-   "source": "b802898d25c6356f5bd852b4125112a05a5d6c49",
-   "run": 47833902701,
+   "source": "625d718bc6c62072c2b85ea6d9e094dd79f14442",
+   "run": 47838252394,
    "attempt": 1,
-   "job": 146679641329,
-   "artifact": 16068440918,
-   "name": "RPCS3Core-959-b802898d25c6356f5bd852b4125112a05a5d6c49",
-   "bytes": 30672817,
-   "sha256": "d7605b3cda0e002a9e9535d191ba5b318c6c4ef43bf5d129887031c07741bb3a",
-   "expiresAt": "2027-01-06T14:04:38Z"
+   "job": 146694782714,
+   "artifact": 16068684976,
+   "name": "RPCS3Core-960-625d718bc6c62072c2b85ea6d9e094dd79f14442",
+   "bytes": 30672806,
+   "sha256": "b5470ff695e132784ae6cc8c075b0658f452492d564f1dfac941b1d07cb4cc84",
+   "expiresAt": "2027-01-06T14:25:55Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core959",
+  "type": "rpcs3-ios-core960",
   "dylibBytes": 81325344,
-  "dylibSha256": "a5a054223a7be948d1d1ca26a1d3db2cedec20f0e304cd8d2fa50f4e1e46621f",
-  "identitySha256": "49e71926bf4ddc7f218eecf97c2e19492b0ef8dce2a8cff7deb61e5bdf4aafc2",
+  "dylibSha256": "3c7956efa101a335fad485c648c98e11aae347b5592311ce3e2435f81ec47af2",
+  "identitySha256": "5f41f39b7245b7ad8a458aef302cedc0a5a830f9c83796cacf69ec079b106aa8",
   "proofMember": "core610-proof.json",
-  "proofSha256": "e5bc05078f59a0d83838b2dea208ea69a609f226b319b682e8ad3722c3075a6a",
-  "payloadFingerprint": "a1a9caceacb75cd423b18dd925f8cd04ee1f13a115e6038c8739e801ec5804bd"
+  "proofSha256": "1458f334c684de9f76b24fa9de05d2897e0f1c9d63cdb41fc094048634797c2f",
+  "payloadFingerprint": "616051989ace2d3e28eb07283af329747c9043e16b5e71c79cadb6a3b0d8500c"
  },
  "canonical": {
-  "patchSha256": "2017d2d92c27711f7cc93009bf1f2e3032f0c440835ef8f7475d120f8e6f8660",
+  "patchSha256": "6a142c32b58d3d169e77aa70ddc18dd05647f63c78ba8aa0526089dc7701e06a",
   "postimages": 537,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -309,9 +309,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "2ba69c176571761830f63710cb3d11f6fed459b9",
-  "run": 47821235947,
-  "artifact": 16062026781,
-  "payloadFingerprint": "4b99e8fb142c594990439f3df8f0a66b741b31940cbb443da3d2c9c9e488631f"
+  "source": "b802898d25c6356f5bd852b4125112a05a5d6c49",
+  "run": 47833902701,
+  "artifact": 16068440918,
+  "payloadFingerprint": "a1a9caceacb75cd423b18dd925f8cd04ee1f13a115e6038c8739e801ec5804bd"
  }
 }
