@@ -497,6 +497,15 @@ lavapipe, pas un temps A18).
   lavapipe), 28 exécutions **identiques au bit près** ; `submits` passe de 1,14 à 3,14 par image sur `mk7c-x10` et
   `rbstress-x8`. Cœur final (MoltenVK seulement) identique au cœur actuel sur `mk7c-x1` et `mk7d-x1`.
 
+**Compilation iOS de la série 14.** Run [47781405168](https://github.com/TarbleFR/RewindBox/actions/runs/47781405168)
+(commit `ff624aa8`, Xcode 26.3, job `source-cores`), réussi ; artefact `LibretroCores-ff624aa81e87e475f70b29b6194c3d3e5dcdbc23`
+(id `16043394641`, `56 613 918` octets, `sha256:d205f8aa63f6adc7cfe72d418a0cd9d836dac85f9a0f963ac324a08be14fc783`, expire le
+21 décembre), téléchargé et vérifié : `azahar_libretro` `72135dd21f5408d66607b4fd28dda5dc314a9d020e5db0bc6ac33f4f3a615746`
+(`17 301 768` octets, Mach-O arm64, iOS 14.0, interface JIT 1, export `_rewindbox_libretro_jit_install`, nouvelles
+chaînes présentes, aucun import interdit, `sourcePatch` `8c0e5299…`). Comparée membre par membre à `16007690003` : seuls
+`azahar_libretro`, `identity.json` et `Libretro-Licenses/LIBRETRO_CORES.txt` diffèrent, les 244 autres fichiers sont
+identiques octet pour octet. Épinglée dans `COLLECTIONS` (`.github/diagnostics/libretro_source_collections.py`).
+
 **À valider sur iPhone (prochaine session).** `pass_flushes` ≈ 2 par image en course et `submits` ≈ 3 ; `finish_ms`
 / `downloads` nettement sous 8,5 ms ; écart entre temps d'image et `gpu_ms` réduit sous 60 i/s ; FPS, p95/p99 et
 `thermal` à scène comparable ; lignes `[rb-perf] azahar pass` ; image identique (rien ne doit changer à l'écran).

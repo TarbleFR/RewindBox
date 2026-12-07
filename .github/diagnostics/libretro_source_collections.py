@@ -214,6 +214,14 @@ COLLECTIONS = {
                       name='LibretroCores-c5b8f0323b859e4f6570b685a6c7486240072a91', bytes=56613467,
                       sha256='71dc4e0c4c0c6d5583dee96ea0f1155d97cb64171cd8fddd046a3247ea028b34',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar series 14 (native/azahar at ff624aa8, patch 8c0e5299): major passes submitted as soon as they end on
+    # MoltenVK, pass_flushes and per-pass-shape diagnostics; compared member by member with 16007690003, only
+    # azahar_libretro (72135dd2...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ: desmume_libretro,
+    # mednafen_psx_hw_libretro, mednafen_psx_libretro and all 241 other files (244 total) are byte for byte identical.
+    16043394641: dict(run=47781405168, source='ff624aa81e87e475f70b29b6194c3d3e5dcdbc23',
+                      name='LibretroCores-ff624aa81e87e475f70b29b6194c3d3e5dcdbc23', bytes=56613918,
+                      sha256='d205f8aa63f6adc7cfe72d418a0cd9d836dac85f9a0f963ac324a08be14fc783',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
