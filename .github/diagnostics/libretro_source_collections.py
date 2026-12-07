@@ -257,6 +257,15 @@ COLLECTIONS = {
                       name='LibretroCores-3f2b7dc592a7b4aee0dba2e8ff40e9a2b16eaf01', bytes=56624122,
                       sha256='a384b545ed938575f3513618fd106ffcf167fba0473601767649b0c6226013df',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW lot 1 (native/beetle-psx at cb0a34d3, patch 481e75dc): an unchanged scanout the frontend was last
+    # handed is reported as a duplicate frame instead of being drawn again; compared member by member with
+    # 16061193924, only mednafen_psx_hw_libretro (2fd5166d...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt
+    # differ: azahar_libretro, desmume_libretro, mednafen_psx_libretro and all 241 other files (244 total) are byte
+    # for byte identical.
+    16064158060: dict(run=47828616383, source='cb0a34d3d449969d365796bbe0eb291c7c2c9ee9',
+                      name='LibretroCores-cb0a34d3d449969d365796bbe0eb291c7c2c9ee9', bytes=56624632,
+                      sha256='098eb0977f178ed894806de6762f96662e19b729026b9925e04779b3ef702a28',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
