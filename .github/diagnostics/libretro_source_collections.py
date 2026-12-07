@@ -365,6 +365,21 @@ COLLECTIONS = {
                       name='LibretroCores-0e7d47ae0b3da6b8a75bea9364fbe67b8c0656e7', bytes=56681121,
                       sha256='57bc421b7577ae3fc8e13fefbcd949353327f314ba39b6a7b2eddbdfb9d2f499',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar direct optimization lot 3 (native/azahar at 84bd81997, patch 4543f68e): Pattern 1 right-eye CmdList
+    # skipping via SkipDrawsOnly (replays all PICA regs/shader/swizzle/uniform/LUT/IRQ state while skipping all
+    # DrawArrays/DrawImmediate; scanner keeps scanning past shader uploads and non-autostop IRQs, supports flipped
+    # viewports |vp_height| in [192,256], O(1) bulk-skip, unconditional left_transfer_src update), SPIR-V FS
+    # early_alpha_test unlocked on PreviousBuffer.rgb (!any_writes_live_buf_alpha) + dead UBO[26]/combiner-buffer
+    # channel pruning, Apple LP64 absolute_offset_page_table across Dynarmic ARM64 (UXTW), MemorySystem and
+    # FastInterp (zero extra RAM), and Vulkan fs_data.scissor_* Exclude-only guard + 4-binding CompactDrawParams;
+    # compared member by member with 16113407357, only azahar_libretro (d7a27881...), identity.json and
+    # Libretro-Licenses/LIBRETRO_CORES.txt differ: desmume_libretro (d466d7e5...), mednafen_psx_hw_libretro
+    # (7def4e3c..., Beetle PSX lot 6), mednafen_psx_libretro (12eaab99...) and all 241 other files (244 total) are
+    # byte for byte identical.
+    16116089051: dict(run=47944900278, source='84bd81997e88e733047be069272355379193793b',
+                      name='LibretroCores-84bd81997e88e733047be069272355379193793b', bytes=56681873,
+                      sha256='a3ea69223966d83e2181419b9a12d78f17b268df65b94b05f59d9926a1e69816',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 

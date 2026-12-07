@@ -1080,8 +1080,18 @@ mesuré sur iPhone.
   `fs_data_dirty` limitée au mode `ScissorMode::Exclude`, et capture compacte (4 liaisons / 60 o au lieu de 208 o +
   `std::transform` sur 16 entrées) dans `AccelerateDrawBatchInternal`.
 Vérifié statiquement : `git apply --check` / `git apply` propres sur l'archive `2127.0-rc5` vierge, 0 octet CR,
-`patchSHA256 = 0f1f4b9cd6a59602e88bacf91f0e455ebce6ee46f315398b89ad06d8f519d26e`. En attente de compilation iOS
-(`libretro-cores.yml`) ; non livré en IPA, non mesuré sur iPhone.
+empreintes `rewindbox-jit.patch` (`patchSHA256` `4543f68ed8b68386921c91a5c8df1d18624e34c8bace00328f98a0befd02d935`)
+et `RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilé pour iOS sur `Claude` (commit `84bd81997`,
+run [47944900278](https://github.com/TarbleFR/RewindBox/actions/runs/47944900278), `15m40s`, 0 avertissement
+compilateur dans `src/` et `emit_arm64_memory.cpp`, workflow IPA `47944899714` ignoré) et épinglé dans
+`COLLECTIONS` : collection **`16116089051`** (`LibretroCores-84bd81997e88e733047be069272355379193793b`,
+`56 681 873` o, SHA-256 `a3ea69223966d83e2181419b9a12d78f17b268df65b94b05f59d9926a1e69816`), `azahar_libretro`
+`d7a278811871123674442c112ba54c4b71a620cdd7a23d386e154f84ee078882` (`17 351 104` o, Mach-O `arm64`, iOS `14.0.0`,
+interface JIT 1, `jitArenaBytes=134217728`, export `_rewindbox_libretro_jit_install`, 5/5 chaînes attendues,
+0 import interdit, `sourcePatchSha256` `4543f68e…`, validé par `libretro_source_collections.verify()`), 244 autres
+fichiers (dont `mednafen_psx_hw_libretro` `7def4e3c…` lot 6, `mednafen_psx_libretro` `12eaab99…` et
+`desmume_libretro` `d466d7e5…`) identiques octet pour octet à `16113407357`. Non livré en IPA, non mesuré sur
+iPhone.
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
