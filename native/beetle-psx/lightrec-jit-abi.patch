@@ -2635,10 +2635,18 @@ index 9e0172d..6631349 100644
                          uint16_t x, uint16_t y,
                          uint16_t w, uint16_t h);
 diff --git a/rhi/rhi_lib_vulkan.c b/rhi/rhi_lib_vulkan.c
-index 0442a38..f4baa3f 100644
+index 0442a38..a9402e3 100644
 --- a/rhi/rhi_lib_vulkan.c
 +++ b/rhi/rhi_lib_vulkan.c
-@@ -2896,9 +2896,9 @@ static ImageViewHandle *imageview_vec_front(struct ImageViewHandleVec *v) { retu
+@@ -1519,6 +1519,7 @@ static IntrusivePODWrapperPipeline *vk_pipeline_map_emplace_yield(
+ 
+    enum VendorID
+    {
++      VENDOR_ID_APPLE = 0x106b,
+       VENDOR_ID_NVIDIA = 0x10de,
+       VENDOR_ID_ARM = 0x13b5,
+       VENDOR_ID_QUALCOMM = 0x5143
+@@ -2896,9 +2897,9 @@ static ImageViewHandle *imageview_vec_front(struct ImageViewHandleVec *v) { retu
        info.format = format;
        info.type = VK_IMAGE_TYPE_2D;
        info.layers = 1;
@@ -2651,7 +2659,7 @@ index 0442a38..f4baa3f 100644
        info.samples = VK_SAMPLE_COUNT_1_BIT;
        info.flags = 0;
        info.misc = 0;
-@@ -3488,6 +3488,15 @@ static PipelineLayout *program_get_pipeline_layout(const struct Program *self) {
+@@ -3488,6 +3489,15 @@ static PipelineLayout *program_get_pipeline_layout(const struct Program *self) {
        /* Render area will be clipped to the actual framebuffer. */
        VkRect2D render_area;
  
@@ -2667,7 +2675,7 @@ index 0442a38..f4baa3f 100644
        VkClearColorValue clear_color[VULKAN_NUM_ATTACHMENTS];
        VkClearDepthStencilValue clear_depth_stencil;
  
-@@ -4254,6 +4263,10 @@ static void command_pool_signal_submitted(CommandPool *self,
+@@ -4254,6 +4264,10 @@ static void command_pool_signal_submitted(CommandPool *self,
           uint32_t dirty_vbos;
           uint32_t active_vbos;
           bool is_compute;
@@ -2678,7 +2686,7 @@ index 0442a38..f4baa3f 100644
  
  
           PipelineState static_state;
-@@ -4844,6 +4857,7 @@ static void cbh_move(struct CommandBufferHandle *dst,
+@@ -4844,6 +4858,7 @@ static void cbh_move(struct CommandBufferHandle *dst,
     static void device_sync_buffer_blocks(Device *self);
     static void device_bake_program(Device *self, Program *program);
     static void device_init_stock_samplers(Device *self);
@@ -2686,7 +2694,22 @@ index 0442a38..f4baa3f 100644
     static void device_flush_frame_nolock(Device *self);
     static CommandPool *device_get_command_pool(Device *self,
           CommandBufferType type);
-@@ -5407,6 +5421,7 @@ static struct DisplayRect display_rect_make(int x,
+@@ -4961,8 +4976,12 @@ static void cbh_move(struct CommandBufferHandle *dst,
+    static INLINE void device_decrement_frame_counter_nolock(Device *self) { VK_ASSERT(self->lock.counter > 0); self->lock.counter--; }
+    static INLINE void device_init_workarounds(Device *self)
+    {
+-      /* srcStageMask = ALL_GRAPHICS_BIT causes some weird stalls compared to waiting for fragment only. */
+-      self->workarounds.optimize_all_graphics_barrier = self->gpu_props.vendorID == VENDOR_ID_ARM;
++      /* srcStageMask = ALL_GRAPHICS_BIT causes vertex/tiling stalls on TBDR
++       * GPUs (ARM Mali, Apple Silicon via MoltenVK) compared to waiting for
++       * fragment/color-output stages only. Vertex shaders have no side effects. */
++      self->workarounds.optimize_all_graphics_barrier =
++            self->gpu_props.vendorID == VENDOR_ID_ARM ||
++            self->gpu_props.vendorID == VENDOR_ID_APPLE;
+       self->workarounds.split_native_semi_trans_draws = self->gpu_props.vendorID == VENDOR_ID_QUALCOMM;
+    }
+ 
+@@ -5407,6 +5426,7 @@ static struct DisplayRect display_rect_make(int x,
        HdTextureHandle hd_texture_index;
        bool filtering;
        bool scaled_read;
@@ -2694,7 +2717,7 @@ index 0442a38..f4baa3f 100644
        unsigned shift;
        bool offset_uv;
     };
-@@ -5418,11 +5433,12 @@ static struct PrimitiveInfo primitive_info_make(
+@@ -5418,11 +5438,12 @@ static struct PrimitiveInfo primitive_info_make(
           HdTextureHandle hd_texture_index,
           bool filtering,
           bool scaled_read,
@@ -2708,7 +2731,7 @@ index 0442a38..f4baa3f 100644
        return p;
     }
  
-@@ -5440,6 +5456,7 @@ static struct PrimitiveInfo primitive_info_make(
+@@ -5440,6 +5461,7 @@ static struct PrimitiveInfo primitive_info_make(
        bool native_color;
        bool filtering;
        bool scaled_read;
@@ -2716,7 +2739,7 @@ index 0442a38..f4baa3f 100644
        unsigned shift;
        bool offset_uv;
     };
-@@ -5451,8 +5468,8 @@ static bool semi_transparent_state_eq(const struct SemiTransparentState *a,
+@@ -5451,8 +5473,8 @@ static bool semi_transparent_state_eq(const struct SemiTransparentState *a,
        return a->scissor_index == b->scissor_index && hd_handle_eq(&a->hd_texture_index, &b->hd_texture_index) &&
           a->semi_transparent == b->semi_transparent && a->textured == b->textured && a->masked == b->masked &&
           a->native_color == b->native_color &&
@@ -2727,7 +2750,7 @@ index 0442a38..f4baa3f 100644
     }
  
     /* Renderer scanout / filter / blend enums. Hoisted out of the Renderer class
-@@ -5847,6 +5864,15 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -5847,6 +5869,15 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
        TextureTrackerSaveState *tracker_state;
     };
     typedef struct SaveState SaveState;
@@ -2743,14 +2766,13 @@ index 0442a38..f4baa3f 100644
     struct Renderer
     {
           /* batch-7 out-of-line methods -> free functions. */
-@@ -5900,8 +5926,19 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -5900,8 +5931,18 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
           FilterExclude sprite_filter_exclude;
           FilterExclude polygon_2d_filter_exclude;
           ImageHandle scaled_framebuffer;
 +         unsigned scaled_fb_w;
 +         unsigned scaled_fb_h;
 +         struct RedirectSlot redirect_slots[REDIRECT_SLOTS];
-+         bool pass_shift_exact;
 +         bool compute_write_pending;
 +         bool pass_scaled_read_from_fb;
 +         uint8_t pass_scaled_src_mask;
@@ -2763,7 +2785,7 @@ index 0442a38..f4baa3f 100644
           bool scaled_read_snapshot_failed;
           ImageHandle bias_framebuffer;
           ImageHandle framebuffer;
-@@ -5994,7 +6031,6 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -5994,7 +6035,6 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
              Program *mipmap_energy_blur;
           } pipelines;
  
@@ -2771,7 +2793,7 @@ index 0442a38..f4baa3f 100644
           /* 256x1 R32_UINT copy of the selected CLUT, filled by
            * renderer_preserve_palette when a write is about to overwrite the
            * row in VRAM; bound at set 0 binding 5 (uPalette). */
-@@ -6007,11 +6043,64 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6007,11 +6047,64 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
           OpaqueQueue queue;
           unsigned primitive_index;
           bool render_pass_is_feedback;
@@ -2836,7 +2858,7 @@ index 0442a38..f4baa3f 100644
           /* Analog path intermediates. sig holds the modulated signal at the
            * CRTC base clock, sep the separated luma/chroma; both are RG16F and
            * bipolar (composite swings negative and the comb produces negative
-@@ -6089,6 +6178,59 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6089,6 +6182,59 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
     static void renderer_render_semi_transparent_primitives(Renderer *self);
     static void renderer_semi_transparent_set_state(Renderer *self,
           const SemiTransparentState *state);
@@ -2896,7 +2918,7 @@ index 0442a38..f4baa3f 100644
     /* End the current render pass and transition the reusable scanout image from
        colour-attachment to shader-read-only, then record it as the last scanout.
        Shared tail of the scanout-to-texture paths. */
-@@ -6103,6 +6245,51 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6103,6 +6249,51 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
  
        ih_assign(&self->last_scanout, &self->reuseable_scanout);
     }
@@ -2948,7 +2970,7 @@ index 0442a38..f4baa3f 100644
     static ImageHandle renderer_scanout_to_texture(Renderer *self);
     static VkFormat renderer_hdr_scanout_format(Renderer *self);
     static bool renderer_analog_active(Renderer *self);
-@@ -6122,6 +6309,7 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6122,6 +6313,7 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
           const TextureWindow *window);
     static void renderer_reset_scissor_queue(Renderer *self);
     static void renderer_reset_queue(Renderer *self);
@@ -2956,7 +2978,7 @@ index 0442a38..f4baa3f 100644
     static void renderer_preserve_palette(Renderer *self,
           unsigned x, unsigned y, unsigned width);
     static void renderer_ensure_command_buffer(Renderer *self)
-@@ -6243,6 +6431,26 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6243,6 +6435,26 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
        cbh_reset(&self->cmd);
        device_flush_frame_nolock(self->device);
     }
@@ -2983,7 +3005,7 @@ index 0442a38..f4baa3f 100644
     static INLINE Fence renderer_flush_and_signal(Renderer *self)
     {
        Fence fence;
-@@ -6357,6 +6565,8 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6357,6 +6569,8 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
           int x1,
           int x2)
     {
@@ -2992,7 +3014,7 @@ index 0442a38..f4baa3f 100644
        self->render_state.horiz_start = x1;
        self->render_state.horiz_end = x2;
     }
-@@ -6364,6 +6574,8 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6364,6 +6578,8 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
           int y1,
           int y2)
     {
@@ -3001,7 +3023,7 @@ index 0442a38..f4baa3f 100644
        self->render_state.vert_start = y1;
        self->render_state.vert_end = y2;
     }
-@@ -6663,6 +6875,10 @@ static INLINE void fbcolor_to_rgba32f(float *v, uint32_t color)
+@@ -6663,6 +6879,10 @@ static INLINE void fbcolor_to_rgba32f(float *v, uint32_t color)
  }
  
  
@@ -3012,7 +3034,7 @@ index 0442a38..f4baa3f 100644
  static void renderer_init(Renderer *self,
        Device *device_,
        unsigned scaling_,
-@@ -6694,6 +6910,10 @@ static void renderer_init(Renderer *self,
+@@ -6694,6 +6914,10 @@ static void renderer_init(Renderer *self,
     self->texture_tracking_enabled = false;
     self->primitive_index = 0;
     self->render_pass_is_feedback = false;
@@ -3023,14 +3045,13 @@ index 0442a38..f4baa3f 100644
     self->quad.data = NULL;
  
     /* ImageHandle is now a plain struct with no default member initializer;
-@@ -6702,13 +6922,24 @@ static void renderer_init(Renderer *self,
+@@ -6702,13 +6926,23 @@ static void renderer_init(Renderer *self,
     self->cmd.data                     = NULL;
     self->quad.data                    = NULL;
     self->scaled_framebuffer.data      = NULL;
 +   self->scaled_fb_w                  = 0;
 +   self->scaled_fb_h                  = 0;
 +   memset(self->redirect_slots, 0, sizeof(self->redirect_slots));
-+   self->pass_shift_exact             = true;
 +   self->compute_write_pending        = false;
 +   self->pass_scaled_read_from_fb     = false;
 +   self->pass_scaled_src_mask         = 0;
@@ -3049,7 +3070,7 @@ index 0442a38..f4baa3f 100644
     /* self->render_state's default member initializers were moved out when
      * RenderState seed them here (was implicit at construction). */
     render_state_init(&self->render_state);
-@@ -6716,6 +6947,13 @@ static void renderer_init(Renderer *self,
+@@ -6716,6 +6950,13 @@ static void renderer_init(Renderer *self,
     imageview_vec_init(&self->scaled_views); /* was default-constructed; now a plain struct */
     self->last_scanout.data            = NULL;
     self->reuseable_scanout.data       = NULL;
@@ -3063,7 +3084,7 @@ index 0442a38..f4baa3f 100644
     fbatlas_init(&self->atlas);
     self->tracker = NULL; /* created below via texture_tracker_new once the GPU backend is up */
     /* Sanity check settings, 16x IR with 16x MSAA will exhaust most GPUs VRAM alone. */
-@@ -6782,8 +7020,8 @@ static void renderer_init(Renderer *self,
+@@ -6782,8 +7023,8 @@ static void renderer_init(Renderer *self,
     };
     ih_move(&self->framebuffer, device_create_image(self->device, &info, state ? &initial_vram : NULL));
     image_set_layout(ih_get(&self->framebuffer), Layout_General);
@@ -3074,7 +3095,7 @@ index 0442a38..f4baa3f 100644
  
     {
        struct ImageCreateInfo palette_info = image_create_info_render_target(256, 1, VK_FORMAT_R32_UINT);
-@@ -6793,12 +7031,6 @@ static void renderer_init(Renderer *self,
+@@ -6793,12 +7034,6 @@ static void renderer_init(Renderer *self,
        image_set_layout(ih_get(&self->palette_cache), Layout_General);
     }
  
@@ -3087,7 +3108,7 @@ index 0442a38..f4baa3f 100644
     info.width *= self->scaling;
     info.height *= self->scaling;
     /* Decide the scaled-framebuffer colour format. HDR negotiation completes
-@@ -6816,21 +7048,36 @@ static void renderer_init(Renderer *self,
+@@ -6816,21 +7051,36 @@ static void renderer_init(Renderer *self,
              VK_IMAGE_TILING_OPTIMAL))
        self->scaled_fb_format = VK_FORMAT_R16G16B16A16_SFLOAT;
     info.format = self->scaled_fb_format;
@@ -3135,7 +3156,7 @@ index 0442a38..f4baa3f 100644
     }
  
     /* Check for support. */
-@@ -6898,20 +7145,17 @@ static void renderer_init(Renderer *self,
+@@ -6898,20 +7148,17 @@ static void renderer_init(Renderer *self,
     {
        VkClearValue _clear_zero;
        memset(&_clear_zero, 0, sizeof(_clear_zero));
@@ -3161,7 +3182,7 @@ index 0442a38..f4baa3f 100644
     { static const float quad_data[] = {
        -128, -128, +127, -128, -128, +127, +127, +127,
     };
-@@ -6929,7 +7173,6 @@ static void renderer_init(Renderer *self,
+@@ -6929,7 +7176,6 @@ static void renderer_init(Renderer *self,
        texture_tracker_load_state(self->tracker, state->tracker_state);
     }
  
@@ -3169,7 +3190,7 @@ index 0442a38..f4baa3f 100644
     }
     }
     self->valid = true;}
-@@ -6985,20 +7228,115 @@ static void renderer_save_vram_state(Renderer *self, SaveState *out){
+@@ -6985,20 +7231,115 @@ static void renderer_save_vram_state(Renderer *self, SaveState *out){
     bh_reset(&buffer);
  }
  
@@ -3288,7 +3309,7 @@ index 0442a38..f4baa3f 100644
  
     if (self->msaa > 1)
     {
-@@ -7006,8 +7344,6 @@ static void renderer_init_primitive_pipelines(Renderer *self)
+@@ -7006,8 +7347,6 @@ static void renderer_init_primitive_pipelines(Renderer *self)
              self->scaling > 1 ? textured_frag : textured_msaa_frag,
              self->scaling > 1 ? sizeof(textured_frag) : sizeof(textured_msaa_frag));
        self->pipelines.textured_unscaled = device_request_program_graphics_code(self->device, textured_vert, sizeof(textured_vert), textured_msaa_unscaled_frag, sizeof(textured_msaa_unscaled_frag));
@@ -3297,7 +3318,7 @@ index 0442a38..f4baa3f 100644
     }
     else
     {
-@@ -7015,15 +7351,11 @@ static void renderer_init_primitive_pipelines(Renderer *self)
+@@ -7015,15 +7354,11 @@ static void renderer_init_primitive_pipelines(Renderer *self)
        {
           self->pipelines.textured_scaled = device_request_program_graphics_code(self->device, textured_vert, sizeof(textured_vert), textured_frag, sizeof(textured_frag));
           self->pipelines.textured_unscaled = device_request_program_graphics_code(self->device, textured_vert, sizeof(textured_vert), textured_unscaled_frag, sizeof(textured_unscaled_frag));
@@ -3313,7 +3334,7 @@ index 0442a38..f4baa3f 100644
        }
     }
  }
-@@ -7066,14 +7398,13 @@ static void renderer_init_primitive_feedback_pipelines(Renderer *self)
+@@ -7066,14 +7401,13 @@ static void renderer_init_primitive_feedback_pipelines(Renderer *self)
  
  static void renderer_init_pipelines(Renderer *self)
  {
@@ -3330,7 +3351,7 @@ index 0442a38..f4baa3f 100644
     self->pipelines.scaled_quad_blitter =
        device_request_program_graphics_code(self->device, quad_vert, sizeof(quad_vert), scaled_quad_frag, sizeof(scaled_quad_frag));
     self->pipelines.scaled_dither_quad_blitter =
-@@ -7087,15 +7418,6 @@ static void renderer_init_pipelines(Renderer *self)
+@@ -7087,15 +7421,6 @@ static void renderer_init_pipelines(Renderer *self)
     self->pipelines.unscaled_dither_quad_blitter =
        device_request_program_graphics_code(self->device, quad_vert, sizeof(quad_vert), unscaled_dither_quad_frag, sizeof(unscaled_dither_quad_frag));
  
@@ -3346,7 +3367,7 @@ index 0442a38..f4baa3f 100644
     self->pipelines.copy_to_vram = device_request_program_compute_code(self->device, copy_vram_comp, sizeof(copy_vram_comp));
     self->pipelines.copy_to_vram_masked = device_request_program_compute_code(self->device, copy_vram_masked_comp, sizeof(copy_vram_masked_comp));
  
-@@ -7144,47 +7466,6 @@ static void renderer_init_pipelines(Renderer *self)
+@@ -7144,47 +7469,6 @@ static void renderer_init_pipelines(Renderer *self)
     self->pipelines.blit_vram_cached_unscaled_masked =
        device_request_program_compute_code(self->device, blit_vram_cached_unscaled_masked_comp, sizeof(blit_vram_cached_unscaled_masked_comp));
  
@@ -3394,7 +3415,7 @@ index 0442a38..f4baa3f 100644
     renderer_init_primitive_pipelines(self);
     renderer_init_primitive_feedback_pipelines(self);
  }
-@@ -7228,7 +7509,7 @@ static void renderer_clear_rect(Renderer *self,
+@@ -7228,7 +7512,7 @@ static void renderer_clear_rect(Renderer *self,
        vram_prov_op(self, (int)rect->x, (int)rect->y,
              (int)rect->width, (int)rect->height, 1);
     }
@@ -3403,7 +3424,7 @@ index 0442a38..f4baa3f 100644
     fbatlas_clear_rect(&self->atlas, rect, fb_color);
  
     VK_ASSERT(rect->x + rect->width <= FB_WIDTH);
-@@ -7403,50 +7684,320 @@ static void renderer_copy_vram_to_cpu_synchronous(Renderer *self,
+@@ -7403,50 +7687,320 @@ static void renderer_copy_vram_to_cpu_synchronous(Renderer *self,
     }
  }
  
@@ -3760,7 +3781,7 @@ index 0442a38..f4baa3f 100644
  
        if (i == levels)
           commandbuffer_set_program(cbh_get(&self->cmd), self->pipelines.mipmap_energy_blur);
-@@ -7521,6 +8072,17 @@ static void renderer_ssaa_framebuffer(Renderer *self)
+@@ -7521,6 +8075,17 @@ static void renderer_ssaa_framebuffer(Renderer *self)
           resolves_ssaa[resolves_n++] = r;
        } } }
  
@@ -3778,7 +3799,7 @@ index 0442a38..f4baa3f 100644
     renderer_ensure_command_buffer(self);
  
     commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_Samples, self->msaa);
-@@ -7545,6 +8107,7 @@ static void renderer_ssaa_framebuffer(Renderer *self)
+@@ -7545,6 +8110,7 @@ static void renderer_ssaa_framebuffer(Renderer *self)
        memcpy(ptr, resolves_ssaa + i, to_run * sizeof(VkRect2D));
        commandbuffer_set_specialization_constant_mask(cbh_get(&self->cmd), -1);
        commandbuffer_dispatch(cbh_get(&self->cmd), 1, 1, to_run);
@@ -3786,7 +3807,7 @@ index 0442a38..f4baa3f 100644
     } }
     free(resolves_ssaa);
     }
-@@ -7721,6 +8284,7 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
+@@ -7721,6 +8287,7 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
  
@@ -3794,7 +3815,7 @@ index 0442a38..f4baa3f 100644
        commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_Samples, self->msaa);
        commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_ResolveEotf, psx_hdr_sdr_eotf);
        commandbuffer_set_specialization_constant_mask(cbh_get(&self->cmd),
-@@ -7739,6 +8303,13 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
+@@ -7739,6 +8306,13 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
     }
  
@@ -3808,7 +3829,7 @@ index 0442a38..f4baa3f 100644
     render_scale = scaled ? self->scaling : 1;
  
     { ImageCreateInfo info = image_create_info_render_target(
-@@ -7749,7 +8320,7 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
+@@ -7749,7 +8323,7 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
  
     info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -3817,7 +3838,7 @@ index 0442a38..f4baa3f 100644
  
     render_pass_info_defaults(&rp);
     rp.color_attachments[0] = image_get_view(ih_get(&self->reuseable_scanout));
-@@ -7766,6 +8337,8 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
+@@ -7766,6 +8340,8 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
     commandbuffer_begin_render_pass(cbh_get(&self->cmd), &rp, VK_SUBPASS_CONTENTS_INLINE);
     commandbuffer_set_quad_state(cbh_get(&self->cmd));
  
@@ -3826,7 +3847,7 @@ index 0442a38..f4baa3f 100644
     if (scaled)
     {
        commandbuffer_set_program(cbh_get(&self->cmd), psx_hdr_active ? self->pipelines.hdr_scaled_quad_blitter : self->pipelines.scaled_quad_blitter);
-@@ -7791,7 +8364,7 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
+@@ -7791,7 +8367,7 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
                  { (float)(vram_rect.width) / FB_WIDTH, (float)(vram_rect.height) / FB_HEIGHT },
                  { (vram_rect.x + 0.5f) / FB_WIDTH, (vram_rect.y + 0.5f) / FB_HEIGHT },
                  { (vram_rect.x + vram_rect.width - 0.5f) / FB_WIDTH, (vram_rect.y + vram_rect.height - 0.5f) / FB_HEIGHT },
@@ -3835,7 +3856,7 @@ index 0442a38..f4baa3f 100644
  
     if (psx_hdr_active)
     {
-@@ -7947,6 +8520,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -7947,6 +8523,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
     if (out_w == 0 || out_h == 0 || sig_w == 0 || sig_h == 0)
        return self->reuseable_scanout;
  
@@ -3844,7 +3865,7 @@ index 0442a38..f4baa3f 100644
     /* ---- pass 0: resolve supersampling down to native ----
      * Skipped at 1x, where the scanout already is native. */
     if (resolve_ss)
-@@ -8380,6 +8955,65 @@ static VkFormat renderer_hdr_scanout_format(Renderer *self)
+@@ -8380,6 +8958,65 @@ static VkFormat renderer_hdr_scanout_format(Renderer *self)
     return self->hdr_scanout_format;
  }
  
@@ -3910,7 +3931,7 @@ index 0442a38..f4baa3f 100644
  static ImageHandle renderer_scanout_to_texture(Renderer *self)
  {
     VkViewport old_vp;
-@@ -8394,34 +9028,116 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8394,34 +9031,116 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
      * than psx_hdr_active throughout the tail of this function. */
     const bool analog   = renderer_analog_active(self);
     const bool hdr_quad = psx_hdr_active && !analog;
@@ -4033,7 +4054,7 @@ index 0442a38..f4baa3f 100644
  
        { RenderPassInfo rp;
        render_pass_info_defaults(&rp);
-@@ -8429,6 +9145,14 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8429,6 +9148,14 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
        rp.num_color_attachments = 1;
        rp.clear_attachments = 1;
        rp.store_attachments = 1;
@@ -4048,7 +4069,7 @@ index 0442a38..f4baa3f 100644
  
        commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->reuseable_scanout), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                           VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-@@ -8436,6 +9160,12 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8436,6 +9163,12 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
  
        commandbuffer_begin_render_pass(cbh_get(&self->cmd), &rp, VK_SUBPASS_CONTENTS_INLINE);
        renderer_finish_reuseable_scanout(self);
@@ -4061,7 +4082,7 @@ index 0442a38..f4baa3f 100644
        return self->reuseable_scanout;
        }
        }
-@@ -8443,8 +9173,13 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8443,8 +9176,13 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
  
     { bool bpp24 = self->render_state.scanout_mode == ScanoutMode_BGR24;
     bool ssaa = self->render_state.scanout_filter == ScanoutFilter_SSAA && self->scaling != 1;
@@ -4075,7 +4096,7 @@ index 0442a38..f4baa3f 100644
     if (rect->x + rect->width > FB_WIDTH)
     {
        read_rect.x = 0;
-@@ -8455,15 +9190,51 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8455,15 +9193,51 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
        read_rect.y = 0;
        read_rect.height = FB_HEIGHT;
     }
@@ -4132,7 +4153,7 @@ index 0442a38..f4baa3f 100644
     }
     else if (ssaa)
        fbatlas_read_compute(&self->atlas, Domain_Scaled, &read_rect);
-@@ -8471,7 +9242,11 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8471,7 +9245,11 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
        fbatlas_read_fragment(&self->atlas, Domain_Scaled, &read_rect);
  
     if (!bpp24 && ssaa)
@@ -4144,7 +4165,7 @@ index 0442a38..f4baa3f 100644
     else if (self->msaa > 1)
     {
        renderer_ensure_command_buffer(self);
-@@ -8504,6 +9279,7 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8504,6 +9282,7 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
           commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_ResolveEotf, psx_hdr_sdr_eotf);
           commandbuffer_set_specialization_constant_mask(cbh_get(&self->cmd),
              (1u << SpecConstIndex_Samples) | (1u << SpecConstIndex_ResolveEotf));
@@ -4152,7 +4173,7 @@ index 0442a38..f4baa3f 100644
           commandbuffer_set_program(cbh_get(&self->cmd),
              self->scaled_fb_format == VK_FORMAT_R16G16B16A16_SFLOAT
                 ? self->pipelines.msaa_resolve_weighted
-@@ -8520,8 +9296,44 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8520,8 +9299,44 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
        }
     }
  
@@ -4197,7 +4218,7 @@ index 0442a38..f4baa3f 100644
  
     renderer_ensure_command_buffer(self);
  
-@@ -8544,7 +9356,7 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8544,7 +9359,7 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
  
     info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -4206,7 +4227,7 @@ index 0442a38..f4baa3f 100644
  
     render_pass_info_defaults(&rp);
     rp.color_attachments[0] = image_get_view(ih_get(&self->reuseable_scanout));
-@@ -8553,7 +9365,11 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8553,7 +9368,11 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
  
     memset(&rp.clear_color[0], 0, sizeof(rp.clear_color[0]));
     /* rp.clear_color[0] = {60.0f/256.0f, 230.0f/256.0f, 60.0f/256.0f, 0}; */
@@ -4219,7 +4240,7 @@ index 0442a38..f4baa3f 100644
  
     commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->reuseable_scanout), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-@@ -8596,6 +9412,9 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8596,6 +9415,9 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
     dither = (self->render_state.scanout_mode == ScanoutMode_ABGR1555_Dither) &&
        !self->render_state.native_color && !psx_hdr_active;
  
@@ -4229,7 +4250,7 @@ index 0442a38..f4baa3f 100644
     if (bpp24)
     {
        if (self->render_state.scanout_mdec_filter == ScanoutFilter_MDEC_YUV)
-@@ -8613,14 +9432,33 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8613,14 +9435,33 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
  
        commandbuffer_set_texture_view_stock(cbh_get(&self->cmd), 0, 0, image_get_view(ih_get(&self->framebuffer_ssaa)), StockSampler_NearestWrap);
     }
@@ -4269,7 +4290,7 @@ index 0442a38..f4baa3f 100644
     }
     else
     {
-@@ -8630,6 +9468,7 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8630,6 +9471,7 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
         * already false under HDR (forced above), so the dither branch is SDR
         * only. */
        using_mipmap = true;
@@ -4277,7 +4298,7 @@ index 0442a38..f4baa3f 100644
        if (dither)
           commandbuffer_set_program(cbh_get(&self->cmd), self->pipelines.mipmap_dither_resolve);
        else
-@@ -8641,7 +9480,6 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8641,7 +9483,6 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
  
     if (dither)
     {
@@ -4285,7 +4306,7 @@ index 0442a38..f4baa3f 100644
        { struct DitherData
        {
           float range;
-@@ -8673,7 +9511,15 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8673,7 +9514,15 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
     }
  
     commandbuffer_set_vertex_binding(cbh_get(&self->cmd), 0, bh_get(&self->quad), 0, 8, VK_VERTEX_INPUT_RATE_VERTEX);
@@ -4302,7 +4323,7 @@ index 0442a38..f4baa3f 100644
     {
        float offset[2];
        float scale[2];
-@@ -8681,11 +9527,11 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8681,11 +9530,11 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
        float uv_max[2];
        float max_bias;
     };
@@ -4319,7 +4340,7 @@ index 0442a38..f4baa3f 100644
  
     if (hdr_quad && using_mipmap)
     {
-@@ -8823,12 +9669,41 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8823,12 +9672,41 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
              display_rect.height * render_scale);
     }
  
@@ -4361,7 +4382,7 @@ index 0442a38..f4baa3f 100644
  }
  
  static void renderer_hazard(Renderer *self, StatusFlags flags)
-@@ -8905,6 +9780,11 @@ static void renderer_hazard(Renderer *self, StatusFlags flags)
+@@ -8905,6 +9783,11 @@ static void renderer_hazard(Renderer *self, StatusFlags flags)
     VK_ASSERT(dst_stages);
     renderer_ensure_command_buffer(self);
     commandbuffer_barrier_simple(cbh_get(&self->cmd), src_stages, src_access, dst_stages, dst_access);
@@ -4373,7 +4394,7 @@ index 0442a38..f4baa3f 100644
  }
  
  static void renderer_flush_resolves(Renderer *self)
-@@ -8918,55 +9798,87 @@ static void renderer_flush_resolves(Renderer *self)
+@@ -8918,55 +9801,87 @@ static void renderer_flush_resolves(Renderer *self)
     if (!Rect2DVec_empty(&self->queue.scaled_resolves))
     {
        unsigned size;
@@ -4503,7 +4524,7 @@ index 0442a38..f4baa3f 100644
     }
  
     Rect2DVec_clear(&self->queue.scaled_resolves);
-@@ -8978,6 +9890,10 @@ static void renderer_resolve(Renderer *self,
+@@ -8978,6 +9893,10 @@ static void renderer_resolve(Renderer *self,
        unsigned x,
        unsigned y)
  {
@@ -4514,7 +4535,7 @@ index 0442a38..f4baa3f 100644
     if (target_domain == Domain_Scaled)
        {
           VkRect2D _vpush = { { (int)(x), (int)(y) }, { BLOCK_WIDTH, BLOCK_HEIGHT } };
-@@ -9070,29 +9986,66 @@ static bool vram_prov_any(Renderer *self, int x, int y, int w, int h)
+@@ -9070,29 +9989,66 @@ static bool vram_prov_any(Renderer *self, int x, int y, int w, int h)
     return false;
  }
  
@@ -4589,7 +4610,7 @@ index 0442a38..f4baa3f 100644
     return true;
  }
  
-@@ -9112,9 +10065,10 @@ static bool vertices_have_neutral_modulation(const Vertex *vertices,
+@@ -9112,9 +10068,10 @@ static bool vertices_have_neutral_modulation(const Vertex *vertices,
  }
  
  static void renderer_build_attribs(Renderer *self, BufferVertex *output, const Vertex *vertices, unsigned count, HdTextureHandle *hd_texture_index_out,
@@ -4601,7 +4622,7 @@ index 0442a38..f4baa3f 100644
     unsigned shift; bool filtering, scaled_read, offset_uv; HdTextureHandle hd_texture_index = hd_handle_make_none(); /* local working copies; written back to *_out at function end. hd_texture_index MUST be initialised: it is only assigned for textured primitives (hd_texture_vram.height > 0); untextured draws would otherwise write back an uninitialised garbage HD handle (benign zeros at -O0, real garbage at -O3 -> bogus handles -> stale-handle flood and crashes). */
     switch (self->render_state.texture_mode)
     {
-@@ -9283,11 +10237,61 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
+@@ -9283,11 +10240,61 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
        else
           scaled_read = false;
     }
@@ -4664,44 +4685,24 @@ index 0442a38..f4baa3f 100644
     vram_prov_op(self, (int)rect.x, (int)rect.y,
           (int)rect.width, (int)rect.height, 1);
  
-@@ -9405,14 +10409,48 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
+@@ -9351,8 +10358,11 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
+       }
+       if (feedback)
+       {
++         static int beetle_vk_diag = -1;
+          param = (int16_t)(param | 0x800);
+-         if (getenv("BEETLE_VK_DIAG"))
++         if (beetle_vk_diag < 0)
++            beetle_vk_diag = getenv("BEETLE_VK_DIAG") != NULL ? 1 : 0;
++         if (beetle_vk_diag)
+          {
+             static unsigned _fb_n;
+             if (_fb_n < 8 || (_fb_n % 512) == 0)
+@@ -9405,14 +10415,15 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
  
        output[i].color[3] = self->render_state.force_mask_bit ? 1.0f : 0.0f;
     } }
 -   *hd_texture_index_out = hd_texture_index; *filtering_out = filtering; *scaled_read_out = scaled_read; *shift_out = shift; *offset_uv_out = offset_uv;
-+
-+   /* Track whether this render pass is 100% invariant under an integer pixel
-+    * origin shift (flat color + affine + axis-aligned 1:1 sprite UVs if textured). */
-+   if (self->pass_shift_exact)
-+   {
-+      unsigned k;
-+      bool textured = self->render_state.texture_mode != TextureMode_None;
-+      for (k = 0; k < count; k++)
-+      {
-+         if (output[k].w != 1.0f)
-+         {
-+            self->pass_shift_exact = false;
-+            break;
-+         }
-+         if (k > 0 && (memcmp(output[k].color, output[0].color, sizeof(output[0].color)) != 0 ||
-+                       memcmp(output[k].fog, output[0].fog, sizeof(output[0].fog)) != 0))
-+         {
-+            self->pass_shift_exact = false;
-+            break;
-+         }
-+      }
-+      if (self->pass_shift_exact && textured)
-+      {
-+         if (self->render_state.primitive_type != PrimitiveType_Sprite || count != 4 ||
-+             output[0].y != output[1].y || output[2].y != output[3].y ||
-+             output[0].x != output[2].x || output[1].x != output[3].x ||
-+             output[0].v != output[1].v || output[2].v != output[3].v ||
-+             output[0].u != output[2].u || output[1].u != output[3].u ||
-+             (float)(output[1].u - output[0].u) != (output[1].x - output[0].x) ||
-+             (float)(output[2].v - output[0].v) != (output[2].y - output[0].y))
-+            self->pass_shift_exact = false;
-+      }
-+   }
 +
 +   *hd_texture_index_out = hd_texture_index; *filtering_out = filtering; *scaled_read_out = scaled_read; *scaled_src_out = scaled_src; *shift_out = shift; *offset_uv_out = offset_uv;
     }
@@ -4715,7 +4716,7 @@ index 0442a38..f4baa3f 100644
     /* For mask testing, force primitives through the serialized blend path. */
     if (self->render_state.mask_test)
        return NULL;
-@@ -9426,7 +10464,7 @@ static BufferVertexVec * renderer_select_pipeline(Renderer *self, unsigned prims
+@@ -9426,7 +10437,7 @@ static BufferVertexVec * renderer_select_pipeline(Renderer *self, unsigned prims
        {
           { unsigned i; for (i = 0; i < prims; i++) {
              PrimitiveInfo _pi = primitive_info_make(PrimitiveInfoVec_size(&self->queue.semi_transparent_opaque_scissor), scissor, hd_texture,
@@ -4724,7 +4725,7 @@ index 0442a38..f4baa3f 100644
              PrimitiveInfoVec_push(&self->queue.semi_transparent_opaque_scissor, &_pi);
           } }
           return &self->queue.semi_transparent_opaque;
-@@ -9435,7 +10473,7 @@ static BufferVertexVec * renderer_select_pipeline(Renderer *self, unsigned prims
+@@ -9435,7 +10446,7 @@ static BufferVertexVec * renderer_select_pipeline(Renderer *self, unsigned prims
        {
           { unsigned i; for (i = 0; i < prims; i++) {
              PrimitiveInfo _pi = primitive_info_make(PrimitiveInfoVec_size(&self->queue.opaque_textured_scissor), scissor, hd_texture,
@@ -4733,7 +4734,7 @@ index 0442a38..f4baa3f 100644
              PrimitiveInfoVec_push(&self->queue.opaque_textured_scissor, &_pi);
           } }
           return &self->queue.opaque_textured;
-@@ -9447,7 +10485,7 @@ static BufferVertexVec * renderer_select_pipeline(Renderer *self, unsigned prims
+@@ -9447,7 +10458,7 @@ static BufferVertexVec * renderer_select_pipeline(Renderer *self, unsigned prims
     {
        { unsigned i; for (i = 0; i < prims; i++) {
           PrimitiveInfo _pi = primitive_info_make(PrimitiveInfoVec_size(&self->queue.opaque_scissor), scissor, hd_texture,
@@ -4742,7 +4743,7 @@ index 0442a38..f4baa3f 100644
           PrimitiveInfoVec_push(&self->queue.opaque_scissor, &_pi);
        } }
        return &self->queue.opaque;
-@@ -9589,16 +10627,17 @@ static void renderer_draw_triangle(Renderer *self, const Vertex *vertices)
+@@ -9589,16 +10600,17 @@ static void renderer_draw_triangle(Renderer *self, const Vertex *vertices)
     if (!self->render_state.draw_rect.width || !self->render_state.draw_rect.height)
        return;
  
@@ -4763,7 +4764,7 @@ index 0442a38..f4baa3f 100644
     if (out)
     {
        {
-@@ -9624,15 +10663,15 @@ static void renderer_draw_triangle(Renderer *self, const Vertex *vertices)
+@@ -9624,15 +10636,15 @@ static void renderer_draw_triangle(Renderer *self, const Vertex *vertices)
                                                 self->render_state.native_color,
                                                 filtering,
                                                 scaled_read,
@@ -4784,7 +4785,7 @@ index 0442a38..f4baa3f 100644
     }
     }
     }
-@@ -9645,7 +10684,7 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
+@@ -9645,7 +10657,7 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
     if (!self->render_state.draw_rect.width || !self->render_state.draw_rect.height)
        return;
  
@@ -4793,7 +4794,7 @@ index 0442a38..f4baa3f 100644
  
     /* build_attribs may flush the queues, thus calling reset_queue and
      * invalidating any pre-existing HdTextureHandle. self->tracker.no_hd_texture
-@@ -9657,11 +10696,12 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
+@@ -9657,11 +10669,12 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
     hd_texture_index = hd_handle_make_none();
     { bool filtering = false;
     bool scaled_read = false;
@@ -4808,7 +4809,7 @@ index 0442a38..f4baa3f 100644
  
     if (out)
     {
-@@ -9685,6 +10725,7 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
+@@ -9685,6 +10698,7 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
           self->render_state.native_color,
           filtering,
           scaled_read,
@@ -4816,7 +4817,7 @@ index 0442a38..f4baa3f 100644
           shift,
           offset_uv };
        BufferVertexVec_push(&self->queue.semi_transparent, &vert[0]);
-@@ -9696,8 +10737,8 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
+@@ -9696,8 +10710,8 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
        SemiTransparentStateVec_push(&self->queue.semi_transparent_state, &state);
        SemiTransparentStateVec_push(&self->queue.semi_transparent_state, &state);
  
@@ -4827,7 +4828,7 @@ index 0442a38..f4baa3f 100644
        }
     }
     }
-@@ -9711,7 +10752,7 @@ static void renderer_clear_quad(Renderer *self,
+@@ -9711,7 +10725,7 @@ static void renderer_clear_quad(Renderer *self,
  {
     float z;
     TextureMode old;
@@ -4836,7 +4837,7 @@ index 0442a38..f4baa3f 100644
     old = fbatlas_set_texture_mode(&self->atlas, TextureMode_None);
     z   = renderer_allocate_depth(self, Domain_Unscaled, rect);
     fbatlas_set_texture_mode(&self->atlas, old);
-@@ -9737,11 +10778,11 @@ static void renderer_clear_quad(Renderer *self,
+@@ -9737,11 +10751,11 @@ static void renderer_clear_quad(Renderer *self,
     BufferVertexVec_push(&self->queue.opaque, &pos2);
     BufferVertexVec_push(&self->queue.opaque, &pos1);
     {
@@ -4850,7 +4851,7 @@ index 0442a38..f4baa3f 100644
        PrimitiveInfoVec_push(&self->queue.opaque_scissor, &_pi1);
     }
  
-@@ -9811,34 +10852,199 @@ static void renderer_preserve_palette(Renderer *self,
+@@ -9811,34 +10825,199 @@ static void renderer_preserve_palette(Renderer *self,
           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
  }
  
@@ -5063,7 +5064,7 @@ index 0442a38..f4baa3f 100644
     commandbuffer_image_barrier(cbh_get(&self->cmd), dst,
           VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-@@ -9851,7 +11057,7 @@ static void renderer_snapshot_scaled_texture_reads(Renderer *self)
+@@ -9851,7 +11030,7 @@ static void renderer_snapshot_scaled_texture_reads(Renderer *self)
     for (i = 0; i < Rect2DVec_size(&self->queue.scaled_texture_reads); i++)
     {
        const VkRect2D *rect = Rect2DVec_at(&self->queue.scaled_texture_reads, i);
@@ -5072,15 +5073,11 @@ index 0442a38..f4baa3f 100644
           rect->offset.x * (int32_t)self->scaling,
           rect->offset.y * (int32_t)self->scaling, 0
        };
-@@ -9860,44 +11066,391 @@ static void renderer_snapshot_scaled_texture_reads(Renderer *self)
-          rect->extent.height * self->scaling, 1
-       };
+@@ -9862,42 +11041,472 @@ static void renderer_snapshot_scaled_texture_reads(Renderer *self)
  
--      if (self->msaa > 1)
--         commandbuffer_resolve_image(cbh_get(&self->cmd),
+       if (self->msaa > 1)
+          commandbuffer_resolve_image(cbh_get(&self->cmd),
 -               dst, src, &offset, &offset, &extent);
-+      if (self->msaa > 1)
-+         commandbuffer_resolve_image(cbh_get(&self->cmd),
 +               dst, src, &dst_off, &dst_off, &extent);
 +      else if (!renderer_snapshot_rect_valid(self, rect))
 +      {
@@ -5151,9 +5148,12 @@ index 0442a38..f4baa3f 100644
 +   bool can_disjoint;
 +   bool use_redirect = false;
 +   bool redirect_shifted = false;
++   bool redirect_continue = false;
 +   int target_slot = -1;
 +   unsigned img_w = 0;
 +   unsigned img_h = 0;
++   int shift_ox = ox;
++   int shift_oy = oy;
 +   bool created = false;
 +   unsigned s;
 +
@@ -5194,16 +5194,22 @@ index 0442a38..f4baa3f 100644
 +      }
 +   }
 +
++   /* RewindBox: redirect non-origin cleared passes (including 3D, Gouraud,
++    * textured and PGXP passes) to a compact origin-anchored RedirectSlot so
++    * MoltenVK renders full-attachment with hardware MTLLoadActionClear and
++    * memoryless depth instead of partial-area load + clear-draw + store on a
++    * 256-512 MiB scaled_framebuffer. (rect->x & 3) == 0 && (rect->y & 3) == 0
++    * keeps gl_FragCoord dither phase bit-exact; vram.h uses integer texelFetch
++    * in VRAM space so disjoint scaled reads are also exact. */
 +   can_shift = (self->scaling > 1 &&
 +         self->msaa == 1 &&
 +         clear_candidate != NULL &&
-+         self->pass_shift_exact &&
 +         !self->render_state.adaptive_smoothing &&
 +         (ox != 0 || oy != 0) &&
 +         (rect->x & 3u) == 0u && (rect->y & 3u) == 0u &&
 +         rect->x + rect->width <= FB_WIDTH &&
 +         rect->y + rect->height <= FB_HEIGHT &&
-+         !has_scaled_reads);
++         (!has_scaled_reads || reads_disjoint));
 +
 +   can_disjoint = (!can_shift &&
 +         self->scaling > 1 &&
@@ -5279,6 +5285,63 @@ index 0442a38..f4baa3f 100644
 +         use_redirect = true;
 +      }
 +   }
++   else if (clear_candidate == NULL &&
++         self->scaling > 1 &&
++         self->msaa == 1 &&
++         !self->render_state.adaptive_smoothing &&
++         rect->x + rect->width <= FB_WIDTH &&
++         rect->y + rect->height <= FB_HEIGHT)
++   {
++      /* RewindBox: a non-cleared continuation pass (e.g. HUD/overlay after a
++       * mid-frame flush) whose rect lies inside an active shifted RedirectSlot
++       * renders directly into that slot instead of materializing it into
++       * scaled_framebuffer and falling back to a partial-area render pass. */
++      for (s = 0; s < REDIRECT_SLOTS; s++)
++      {
++         const struct RedirectSlot *slot = &self->redirect_slots[s];
++         if (slot->rect.width != 0 && slot->shifted &&
++             ih_is_valid(&slot->target) &&
++             image_get_format(ih_get(&slot->target)) == self->scaled_fb_format &&
++             !(self->pass_scaled_src_mask & (1u << s)) &&
++             !(self->pass_scaled_fb_overlaps_mask & (1u << s)) &&
++             rect->x >= slot->rect.x && rect->y >= slot->rect.y &&
++             rect->x + rect->width <= slot->rect.x + slot->rect.width &&
++             rect->y + rect->height <= slot->rect.y + slot->rect.height)
++         {
++            bool slot_disjoint = true;
++            if (has_scaled_reads)
++            {
++               unsigned ri;
++               for (ri = 0; ri < Rect2DVec_size(&self->queue.scaled_texture_reads); ri++)
++               {
++                  const VkRect2D *rr = Rect2DVec_at(&self->queue.scaled_texture_reads, ri);
++                  TTRect tr;
++                  tr.x = (unsigned)rr->offset.x;
++                  tr.y = (unsigned)rr->offset.y;
++                  tr.width = rr->extent.width;
++                  tr.height = rr->extent.height;
++                  if (rect_intersects_wrapped(&tr, &slot->rect))
++                  {
++                     slot_disjoint = false;
++                     break;
++                  }
++               }
++            }
++            if (slot_disjoint)
++            {
++               target_slot = (int)s;
++               use_redirect = true;
++               redirect_shifted = true;
++               redirect_continue = true;
++               img_w = slot->w;
++               img_h = slot->h;
++               shift_ox = (int)(slot->rect.x * self->scaling);
++               shift_oy = (int)(slot->rect.y * self->scaling);
++               break;
++            }
++         }
++      }
++   }
 +
 +   /* Materialize any other active slot overlapped by this pass's destination rect. */
 +   for (s = 0; s < REDIRECT_SLOTS; s++)
@@ -5291,7 +5354,7 @@ index 0442a38..f4baa3f 100644
 +   }
 +
 +   /* Ensure the redirect image exists before deciding snapshot fallback. */
-+   if (use_redirect)
++   if (use_redirect && !redirect_continue)
 +   {
 +      struct RedirectSlot *slot = &self->redirect_slots[target_slot];
 +      if (!ih_is_valid(&slot->target) ||
@@ -5446,6 +5509,18 @@ index 0442a38..f4baa3f 100644
 +   if (use_redirect)
 +   {
 +      struct RedirectSlot *slot = &self->redirect_slots[target_slot];
++      unsigned depth_w = img_w;
++      unsigned depth_h = img_h;
++      if (redirect_shifted && ox == shift_ox && oy == shift_oy && pw > 0 && ph > 0)
++      {
++         depth_w = pw;
++         depth_h = ph;
++      }
++      else if (!redirect_shifted && ox == 0 && oy == 0 && pw > 0 && ph > 0)
++      {
++         depth_w = pw;
++         depth_h = ph;
++      }
 +      if (created)
 +         commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&slot->target),
 +               VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
@@ -5458,7 +5533,9 @@ index 0442a38..f4baa3f 100644
 +               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
 +               VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT |
 +               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-+               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
++               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
++               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
++               (redirect_continue ? VK_ACCESS_COLOR_ATTACHMENT_READ_BIT : 0u));
 +      if (has_scaled_reads && self->pass_scaled_read_needs_fb && ih_is_valid(&self->scaled_framebuffer))
 +         commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->scaled_framebuffer),
 +               VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
@@ -5468,12 +5545,16 @@ index 0442a38..f4baa3f 100644
 +               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
 +               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
 +      info.color_attachments[0] = image_get_view(ih_get(&slot->target));
-+      info.depth_stencil = device_get_transient_attachment(self->device, img_w, img_h,
++      info.depth_stencil = device_get_transient_attachment(self->device, depth_w, depth_h,
 +            device_get_default_depth_format(self->device), 0, self->msaa, 1);
 +   }
     else
 -      info.color_attachments[0] = iv_get(imageview_vec_front(&self->scaled_views));
 +   {
++      unsigned depth_w = (ox == 0 && oy == 0 && pw > 0 && ph > 0)
++            ? pw : (self->msaa > 1 ? FB_WIDTH : self->scaled_fb_w) * self->scaling;
++      unsigned depth_h = (ox == 0 && oy == 0 && pw > 0 && ph > 0)
++            ? ph : (self->msaa > 1 ? FB_HEIGHT : self->scaled_fb_h) * self->scaling;
 +      if (self->msaa > 1)
 +         info.color_attachments[0] = image_get_view(ih_get(&self->scaled_framebuffer_msaa));
 +      else
@@ -5481,8 +5562,7 @@ index 0442a38..f4baa3f 100644
 +
 +      info.depth_stencil =
 +         device_get_transient_attachment(self->device,
-+               (self->msaa > 1 ? FB_WIDTH : self->scaled_fb_w) * self->scaling,
-+               (self->msaa > 1 ? FB_HEIGHT : self->scaled_fb_h) * self->scaling,
++               depth_w, depth_h,
 +               device_get_default_depth_format(self->device), 0, self->msaa, 1);
 +   }
  
@@ -5493,7 +5573,7 @@ index 0442a38..f4baa3f 100644
     info.num_color_attachments = 1;
     info.store_attachments = 1 << 0;
     info.op_flags = RENDER_PASS_OP_CLEAR_DEPTH_STENCIL_BIT;
-@@ -9907,8 +11460,6 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
+@@ -9907,8 +11516,6 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
     info.subpasses = &subpass;
     subpass.num_color_attachments = 1;
  
@@ -5502,7 +5582,7 @@ index 0442a38..f4baa3f 100644
     subpass.color_attachments[0] = 0;
     if (self->render_pass_is_feedback)
     {
-@@ -9927,9 +11478,45 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
+@@ -9927,9 +11534,50 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
        info.load_attachments = 1 << 0;
     }
  
@@ -5512,24 +5592,29 @@ index 0442a38..f4baa3f 100644
 +   if (use_redirect && redirect_shifted)
 +   {
 +      int si;
-+      info.render_area.offset.x = 0;
-+      info.render_area.offset.y = 0;
++      int ra_ox = ox - shift_ox;
++      int ra_oy = oy - shift_oy;
++      unsigned clip_w = (ra_ox == 0 && ra_oy == 0) ? pw : img_w;
++      unsigned clip_h = (ra_ox == 0 && ra_oy == 0) ? ph : img_h;
++      info.render_area.offset.x = ra_ox;
++      info.render_area.offset.y = ra_oy;
 +      info.render_area.extent.width = pw;
 +      info.render_area.extent.height = ph;
-+      info.fb_extent = info.render_area.extent;
++      if (ra_ox == 0 && ra_oy == 0)
++         info.fb_extent = info.render_area.extent;
 +      for (si = 0; si < Rect2DVec_size(&self->queue.scissors); si++)
 +      {
 +         VkRect2D *sc = Rect2DVec_at(&self->queue.scissors, si);
-+         int x0 = sc->offset.x - ox;
-+         int y0 = sc->offset.y - oy;
++         int x0 = sc->offset.x - shift_ox;
++         int y0 = sc->offset.y - shift_oy;
 +         int x1 = x0 + (int)sc->extent.width;
 +         int y1 = y0 + (int)sc->extent.height;
 +         if (x0 < 0) x0 = 0;
 +         if (y0 < 0) y0 = 0;
-+         if (x0 > (int)pw) x0 = (int)pw;
-+         if (y0 > (int)ph) y0 = (int)ph;
-+         if (x1 > (int)pw) x1 = (int)pw;
-+         if (y1 > (int)ph) y1 = (int)ph;
++         if (x0 > (int)clip_w) x0 = (int)clip_w;
++         if (y0 > (int)clip_h) y0 = (int)clip_h;
++         if (x1 > (int)clip_w) x1 = (int)clip_w;
++         if (y1 > (int)clip_h) y1 = (int)clip_h;
 +         sc->offset.x = x0;
 +         sc->offset.y = y0;
 +         sc->extent.width = x1 > x0 ? (uint32_t)(x1 - x0) : 0u;
@@ -5551,7 +5636,7 @@ index 0442a38..f4baa3f 100644
  
     /* The primitives in this pass may sample the scaled framebuffer as a texture
      * (scaled_read: a primitive that textures from previously-rendered content),
-@@ -9941,16 +11528,29 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
+@@ -9941,16 +11589,29 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
      * STORAGE_WRITE). Order the compute writes before the pass reads them. One
      * memory barrier per render-pass flush; the GENERAL->GENERAL layout is
      * unchanged so no decompress/transition cost is incurred. */
@@ -5573,8 +5658,8 @@ index 0442a38..f4baa3f 100644
     commandbuffer_begin_render_pass(cbh_get(&self->cmd), &info, VK_SUBPASS_CONTENTS_INLINE);
 +   {
 +      VkViewport vp;
-+      vp.x = (use_redirect && redirect_shifted) ? (float)(-ox) : 0.0f;
-+      vp.y = (use_redirect && redirect_shifted) ? (float)(-oy) : 0.0f;
++      vp.x = (use_redirect && redirect_shifted) ? (float)(-shift_ox) : 0.0f;
++      vp.y = (use_redirect && redirect_shifted) ? (float)(-shift_oy) : 0.0f;
 +      vp.width = (float)(FB_WIDTH * self->scaling);
 +      vp.height = (float)(FB_HEIGHT * self->scaling);
 +      vp.minDepth = 0.0f;
@@ -5587,7 +5672,7 @@ index 0442a38..f4baa3f 100644
     commandbuffer_set_texture_view_stock(cbh_get(&self->cmd), 0, 5, image_get_view(ih_get(&self->palette_cache)), StockSampler_NearestClamp);
  
     renderer_render_opaque_primitives(self);
-@@ -9960,35 +11560,64 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
+@@ -9960,35 +11621,67 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
  
     commandbuffer_end_render_pass(cbh_get(&self->cmd));
  
@@ -5608,8 +5693,11 @@ index 0442a38..f4baa3f 100644
 +            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
 +            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT |
 +            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-+      slot->rect = *rect;
-+      slot->shifted = redirect_shifted;
++      if (!redirect_continue)
++      {
++         slot->rect = *rect;
++         slot->shifted = redirect_shifted;
++      }
 +   }
 +   else
 +   {
@@ -5664,7 +5752,7 @@ index 0442a38..f4baa3f 100644
     else
        commandbuffer_set_texture_view_stock(cbh_get(&self->cmd), 0, 0, image_get_view(ih_get(&self->framebuffer)), StockSampler_NearestClamp);
     if (textured)
-@@ -10013,6 +11642,8 @@ static bool renderer_primitive_info_sort_gt(const PrimitiveInfo *a,
+@@ -10013,6 +11706,8 @@ static bool renderer_primitive_info_sort_gt(const PrimitiveInfo *a,
        return a->shift > b->shift;
     if (a->scaled_read != b->scaled_read)
        return a->scaled_read > b->scaled_read;
@@ -5673,7 +5761,7 @@ index 0442a38..f4baa3f 100644
     if (a->filtering != b->filtering)
        return a->filtering > b->filtering;
     if (hd_handle_ne(&a->hd_texture_index, &b->hd_texture_index))
-@@ -10038,7 +11669,40 @@ static void renderer_dispatch(Renderer *self,
+@@ -10038,7 +11733,40 @@ static void renderer_dispatch(Renderer *self,
        PrimitiveInfoVec *scissors,
        bool textured){
     unsigned to_draw;
@@ -5715,7 +5803,7 @@ index 0442a38..f4baa3f 100644
  
     /* Render flat-shaded primitives. */
     { BufferVertex *vert = (BufferVertex *)(
-@@ -10048,6 +11712,7 @@ static void renderer_dispatch(Renderer *self,
+@@ -10048,6 +11776,7 @@ static void renderer_dispatch(Renderer *self,
     HdTextureHandle hd_texture = (*PrimitiveInfoVec_front(scissors)).hd_texture_index;
     bool filtering = (*PrimitiveInfoVec_front(scissors)).filtering;
     bool scaled_read = (*PrimitiveInfoVec_front(scissors)).scaled_read;
@@ -5723,7 +5811,7 @@ index 0442a38..f4baa3f 100644
     unsigned shift = (*PrimitiveInfoVec_front(scissors)).shift;
     bool offset_uv = (*PrimitiveInfoVec_front(scissors)).offset_uv;
     unsigned last_draw = 0;
-@@ -10074,14 +11739,15 @@ static void renderer_dispatch(Renderer *self,
+@@ -10074,14 +11803,15 @@ static void renderer_dispatch(Renderer *self,
     commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_FilterMode, filtering ? self->primitive_filter_mode : FilterMode_NearestNeighbor);
     commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_Shift, shift);
     commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_OffsetUV, (int)offset_uv);
@@ -5741,7 +5829,7 @@ index 0442a38..f4baa3f 100644
           (*PrimitiveInfoVec_at(scissors, i)).offset_uv != offset_uv)
        {
           unsigned to_draw = i - last_draw;
-@@ -10101,9 +11767,11 @@ static void renderer_dispatch(Renderer *self,
+@@ -10101,9 +11831,11 @@ static void renderer_dispatch(Renderer *self,
              filtering = (*PrimitiveInfoVec_at(scissors, i)).filtering;
              commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_FilterMode, filtering ? self->primitive_filter_mode : FilterMode_NearestNeighbor);
           }
@@ -5755,7 +5843,7 @@ index 0442a38..f4baa3f 100644
           }
           if ((*PrimitiveInfoVec_at(scissors, i)).shift != shift) {
              shift = (*PrimitiveInfoVec_at(scissors, i)).shift;
-@@ -10239,6 +11907,7 @@ static bool renderer_semi_trans_batch_wants_sub_floor(const Renderer *self,
+@@ -10239,6 +11971,7 @@ static bool renderer_semi_trans_batch_wants_sub_floor(const Renderer *self,
   * re-set by the next renderer_semi_transparent_set_state call. */
  static void renderer_emit_sub_floor(Renderer *self, unsigned first_vertex)
  {
@@ -5763,7 +5851,7 @@ index 0442a38..f4baa3f 100644
     commandbuffer_set_program(cbh_get(&self->cmd), self->pipelines.flat_floor);
     commandbuffer_set_blend_enable(cbh_get(&self->cmd), true);
     commandbuffer_set_blend_op(cbh_get(&self->cmd), VK_BLEND_OP_MAX, VK_BLEND_OP_MAX);
-@@ -10262,7 +11931,9 @@ static void renderer_emit_sub_floor(Renderer *self, unsigned first_vertex)
+@@ -10262,7 +11995,9 @@ static void renderer_emit_sub_floor(Renderer *self, unsigned first_vertex)
  static void renderer_emit_sub_ceiling(Renderer *self, const SemiTransparentState *state,
        unsigned first_prim, unsigned count)
  {
@@ -5774,7 +5862,7 @@ index 0442a38..f4baa3f 100644
        ? (state->scaled_read ? self->pipelines.textured_ceiling_scaled : self->pipelines.textured_ceiling_unscaled)
        : self->pipelines.flat_ceiling;
     commandbuffer_set_program(cbh_get(&self->cmd), prog);
-@@ -10358,17 +12029,6 @@ static void renderer_render_semi_transparent_primitives(Renderer *self){
+@@ -10358,17 +12093,6 @@ static void renderer_render_semi_transparent_primitives(Renderer *self){
           unsigned to_draw = i - last_draw_offset;
           commandbuffer_set_specialization_constant_mask(cbh_get(&self->cmd), -1);
  
@@ -5792,7 +5880,7 @@ index 0442a38..f4baa3f 100644
           if (renderer_semi_trans_batch_wants_sub_floor(self, &last_state))
              renderer_emit_sub_ceiling(self, &last_state, last_draw_offset, to_draw);
           commandbuffer_draw(cbh_get(&self->cmd), to_draw * 3, 1, last_draw_offset * 3, 0);
-@@ -10410,6 +12070,49 @@ static void renderer_flush_blit(Renderer *self,
+@@ -10410,6 +12134,49 @@ static void renderer_flush_blit(Renderer *self,
  
     if (scaled)
     {
@@ -5842,7 +5930,7 @@ index 0442a38..f4baa3f 100644
        if (self->msaa > 1)
        {
           commandbuffer_set_storage_texture(cbh_get(&self->cmd), 0, 0, image_get_view(ih_get(&self->scaled_framebuffer_msaa)));
-@@ -10434,6 +12137,7 @@ static void renderer_flush_blit(Renderer *self,
+@@ -10434,6 +12201,7 @@ static void renderer_flush_blit(Renderer *self,
        void *ptr = commandbuffer_allocate_constant_data(cbh_get(&self->cmd), 1, 0, to_blit * sizeof(BlitInfo));
        memcpy(ptr, BlitInfoVec_data((struct BlitInfoVec *)infos) + i, to_blit * sizeof(BlitInfo));
        commandbuffer_dispatch(cbh_get(&self->cmd), scale, scale, to_blit);
@@ -5850,7 +5938,7 @@ index 0442a38..f4baa3f 100644
     } }
  }
  
-@@ -10460,7 +12164,7 @@ static void renderer_blit_vram(Renderer *self,
+@@ -10460,7 +12228,7 @@ static void renderer_blit_vram(Renderer *self,
        "renderer_blit_vram(self, dst={%i, %i, %i x %i}, src={%i, %i, %i x %i}).\n", dst->x, dst->y, dst->width, dst->height, src->x, src->y, src->width, src->height
     );
  #endif
@@ -5859,7 +5947,7 @@ index 0442a38..f4baa3f 100644
     domain = fbatlas_blit_vram(&self->atlas, dst, src);
  
     if (self->texture_tracking_enabled) {
-@@ -10491,6 +12195,12 @@ static void renderer_blit_vram(Renderer *self,
+@@ -10491,6 +12259,12 @@ static void renderer_blit_vram(Renderer *self,
  
        if (domain == Domain_Scaled)
        {
@@ -5872,7 +5960,7 @@ index 0442a38..f4baa3f 100644
           if (self->msaa > 1)
           {
              commandbuffer_set_storage_texture(cbh_get(&self->cmd), 0, 0, image_get_view(ih_get(&self->scaled_framebuffer_msaa)));
-@@ -10514,6 +12224,7 @@ static void renderer_blit_vram(Renderer *self,
+@@ -10514,6 +12288,7 @@ static void renderer_blit_vram(Renderer *self,
                                         self->pipelines.blit_vram_cached_unscaled);
           commandbuffer_dispatch(cbh_get(&self->cmd), factor, factor, 1);
        }
@@ -5880,7 +5968,7 @@ index 0442a38..f4baa3f 100644
        /* LOG("Intersecting blit_vram, hitting slow path (src: %u, %u, dst: %u,
         * %u, size: %u, %u)\n", src.x, src.y, dst.x, dst.y, dst.width,
         * dst.height); */
-@@ -10526,6 +12237,8 @@ static void renderer_blit_vram(Renderer *self,
+@@ -10526,6 +12301,8 @@ static void renderer_blit_vram(Renderer *self,
           BlitInfoVec *q = self->render_state.mask_test ? &self->queue.scaled_masked_blits : &self->queue.scaled_blits;
           unsigned width = dst->width;
           unsigned height = dst->height;
@@ -5889,7 +5977,7 @@ index 0442a38..f4baa3f 100644
           { unsigned y; for (y = 0; y < height; y += BLOCK_HEIGHT) { unsigned x; for (x = 0; x < width; x += BLOCK_WIDTH) { unsigned s; for (s = 0; s < self->msaa; s++) {
                    BlitInfo _bi = {
                       { (x + src->x) * self->scaling, (y + src->y) * self->scaling },
-@@ -10768,7 +12481,8 @@ static TTGpuBackend vk_tt_make_backend(Renderer *self)
+@@ -10768,7 +12545,8 @@ static TTGpuBackend vk_tt_make_backend(Renderer *self)
  static BufferHandle renderer_copy_cpu_to_vram(Renderer *self, const TTRect *rect){
     VkDeviceSize size;
     BufferHandle buffer;
@@ -5899,7 +5987,7 @@ index 0442a38..f4baa3f 100644
     fbatlas_load_image(&self->atlas, rect);
     /* CPU-uploaded pixels replace any GPU-written provenance. */
     vram_prov_op(self, (int)rect->x, (int)rect->y,
-@@ -10813,6 +12527,7 @@ static BufferHandle renderer_copy_cpu_to_vram(Renderer *self, const TTRect *rect
+@@ -10813,6 +12591,7 @@ static BufferHandle renderer_copy_cpu_to_vram(Renderer *self, const TTRect *rect
           { struct Push push = { small_rect, 0, self->render_state.force_mask_bit ? 0x8000u : 0u };
           commandbuffer_push_constants(cbh_get(&self->cmd), &push, 0, sizeof(push));
           commandbuffer_dispatch(cbh_get(&self->cmd), (small_rect.width + 7) >> 3, (small_rect.height + 7) >> 3, 1);
@@ -5907,7 +5995,7 @@ index 0442a38..f4baa3f 100644
           bvh_reset(&view);
           }
           }
-@@ -10833,6 +12548,7 @@ static BufferHandle renderer_copy_cpu_to_vram(Renderer *self, const TTRect *rect
+@@ -10833,6 +12612,7 @@ static BufferHandle renderer_copy_cpu_to_vram(Renderer *self, const TTRect *rect
  
        /* TODO: Batch up work. */
        commandbuffer_dispatch(cbh_get(&self->cmd), (rect->width + 7) >> 3, (rect->height + 7) >> 3, 1);
@@ -5915,7 +6003,7 @@ index 0442a38..f4baa3f 100644
        bvh_reset(&view);
        }
     }
-@@ -10851,15 +12567,16 @@ static void renderer_fini(Renderer *self)
+@@ -10851,15 +12631,16 @@ static void renderer_fini(Renderer *self)
     /* Release the ImageHandle members (previously dropped by implicit member
      * teardown, which a plain struct no longer provides). */
     ih_reset(&self->scaled_framebuffer);
@@ -5934,13 +6022,12 @@ index 0442a38..f4baa3f 100644
     /* Analog path intermediates. These are recreated every frame, so ih_move
      * drops the previous one and nothing accumulates while running - but this
      * list is what releases the last set, and it is maintained by hand. */
-@@ -10917,7 +12634,13 @@ static void renderer_reset_queue(Renderer *self)
+@@ -10917,7 +12698,12 @@ static void renderer_reset_queue(Renderer *self)
     ClearCandidateVec_clear(&self->queue.clear_candidates);
     Rect2DVec_clear(&self->queue.scaled_texture_reads);
     self->primitive_index = 0;
 +   self->queue_resets++;
     self->render_pass_is_feedback = false;
-+   self->pass_shift_exact = true;
 +   self->pass_scaled_read_from_fb = false;
 +   self->pass_scaled_src_mask = 0;
 +   self->pass_scaled_read_needs_fb = false;
@@ -5948,7 +6035,7 @@ index 0442a38..f4baa3f 100644
  
     renderer_reset_scissor_queue(self);
  
-@@ -10930,7 +12653,7 @@ static void renderer_semi_transparent_set_state(Renderer *self,
+@@ -10930,7 +12716,7 @@ static void renderer_semi_transparent_set_state(Renderer *self,
        const SemiTransparentState *state){
     if (state->scaled_read)
        commandbuffer_set_texture_view_stock(cbh_get(&self->cmd), 0, 0,
@@ -5957,7 +6044,7 @@ index 0442a38..f4baa3f 100644
     else
        commandbuffer_set_texture_view_stock(cbh_get(&self->cmd), 0, 0, image_get_view(ih_get(&self->framebuffer)), StockSampler_NearestClamp);
     renderer_hd_texture_uniforms(self, state->hd_texture_index);
-@@ -12439,7 +14162,7 @@ static void alloc_init(struct Allocator *self)
+@@ -12439,7 +14225,7 @@ static void alloc_init(struct Allocator *self)
     self->global_allocator = NULL;
     self->memory_type = 0;
  
@@ -5966,7 +6053,7 @@ index 0442a38..f4baa3f 100644
        classallocator_set_parent(&self->classes[i], &self->classes[i + 1]);
  
     classallocator_set_tiling_mask(alloc_get_class_allocator(self, MEMORY_CLASS_SMALL), ~0u);
-@@ -12450,10 +14173,13 @@ static void alloc_init(struct Allocator *self)
+@@ -12450,10 +14236,13 @@ static void alloc_init(struct Allocator *self)
     classallocator_set_sub_block_size(alloc_get_class_allocator(self, MEMORY_CLASS_SMALL), 128);
     classallocator_set_sub_block_size(alloc_get_class_allocator(self, MEMORY_CLASS_MEDIUM), 128 * BLOCK_NUM_SUB_BLOCKS); /* 4K */
  
@@ -5982,7 +6069,7 @@ index 0442a38..f4baa3f 100644
  }
  
  /* Teardown counterpart to alloc_init. Each class allocator owns a MiniHeap
-@@ -14066,6 +15792,11 @@ static uint32_t *stackalloc_u32_allocate_cleared(struct StackAllocatorU32 *a,
+@@ -14066,6 +15855,11 @@ static uint32_t *stackalloc_u32_allocate_cleared(struct StackAllocatorU32 *a,
           self->attachments[self->num_attachments++] = att;
        }
  
@@ -5994,7 +6081,7 @@ index 0442a38..f4baa3f 100644
        { VkFramebufferCreateInfo fb_info = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
        fb_info.renderPass = render_pass_get_render_pass(rp);
        fb_info.attachmentCount = num_views;
-@@ -14112,6 +15843,8 @@ static uint32_t *stackalloc_u32_allocate_cleared(struct StackAllocatorU32 *a,
+@@ -14112,6 +15906,8 @@ static uint32_t *stackalloc_u32_allocate_cleared(struct StackAllocatorU32 *a,
           hasher_u64(&h, info->depth_stencil->cookie_base.cookie);
  
        hasher_u32(&h, info->layer);
@@ -6003,7 +6090,7 @@ index 0442a38..f4baa3f 100644
  
        hash = hasher_get(&h);
  
-@@ -14201,6 +15934,9 @@ static VkOffset3D cb_add_offset(const VkOffset3D *a, const VkOffset3D *b)
+@@ -14201,6 +15997,9 @@ static VkOffset3D cb_add_offset(const VkOffset3D *a, const VkOffset3D *b)
        self->dirty_vbos  = 0;
        self->active_vbos = 0;
        self->is_compute  = true;
@@ -6013,7 +6100,7 @@ index 0442a38..f4baa3f 100644
        memset(&self->potential_static_state, 0, sizeof(self->potential_static_state));
  
        /* vbo_block/ubo_block are plain BufferBlock structs now; the old default
-@@ -14613,6 +16349,9 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -14613,6 +16412,9 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
  
        self->current_contents = contents;
        commandbuffer_begin_graphics(self);
@@ -6023,7 +6110,49 @@ index 0442a38..f4baa3f 100644
        }
     }
  
-@@ -14970,10 +16709,20 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -14920,7 +16722,40 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+       hasher_u64(&h, self->compatible_render_pass->intrusive_node.key);
+       hasher_u32(&h, self->current_subpass);
+       hasher_u64(&h, self->current_program->intrusive_node.key);
+-      hasher_data(&h, self->static_state.words, sizeof(self->static_state.words));
++      {
++         /* Canonicalize state fields ignored by build_graphics_pipeline so
++          * stale blend/depth/MSAA bits or unmasked spec_constant_mask never
++          * split identical pipelines into redundant compiles. */
++         PipelineState norm_state;
++         bool has_depth = render_pass_has_depth(self->compatible_render_pass, self->current_subpass);
++         unsigned samples = render_pass_get_sample_count(self->compatible_render_pass, self->current_subpass);
++         memset(&norm_state, 0, sizeof(norm_state));
++         norm_state.state = self->static_state.state;
++         norm_state.state.spec_constant_mask = 0;
++         if (!norm_state.state.blend_enable)
++         {
++            norm_state.state.src_color_blend = 0;
++            norm_state.state.dst_color_blend = 0;
++            norm_state.state.color_blend_op = 0;
++            norm_state.state.src_alpha_blend = 0;
++            norm_state.state.dst_alpha_blend = 0;
++            norm_state.state.alpha_blend_op = 0;
++         }
++         if (!has_depth)
++         {
++            norm_state.state.depth_test = 0;
++            norm_state.state.depth_write = 0;
++         }
++         if (!norm_state.state.depth_test)
++            norm_state.state.depth_compare = 0;
++         if (samples <= 1)
++         {
++            norm_state.state.alpha_to_coverage = 0;
++            norm_state.state.alpha_to_one = 0;
++            norm_state.state.sample_shading = 0;
++         }
++         hasher_data(&h, norm_state.words, sizeof(norm_state.words));
++      }
+ 
+       if (self->static_state.state.blend_enable)
+       {
+@@ -14970,10 +16805,20 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
           const VkPushConstantRange *range = &pipeline_layout_get_resource_layout(self->current_layout)->push_constant_range;
           if (range->stageFlags != 0)
           {
@@ -6044,7 +6173,7 @@ index 0442a38..f4baa3f 100644
           }
        }
     }
-@@ -15004,10 +16753,20 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -15004,10 +16849,20 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
           const VkPushConstantRange *range = &pipeline_layout_get_resource_layout(self->current_layout)->push_constant_range;
           if (range->stageFlags != 0)
           {
@@ -6065,7 +6194,7 @@ index 0442a38..f4baa3f 100644
           }
        }
  
-@@ -15537,8 +17296,37 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -15537,8 +17392,37 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
           vkUpdateDescriptorSets(device_get_device(self->device), write_count, writes, 0, NULL);
        }
  
@@ -6105,7 +6234,7 @@ index 0442a38..f4baa3f 100644
     }
  
     static void commandbuffer_flush_descriptor_sets(struct CommandBuffer *self)
-@@ -17913,7 +19701,7 @@ static void device_next_frame_context(Device *self)
+@@ -17913,7 +19797,7 @@ static void device_next_frame_context(Device *self)
              int _bi;
              for (_bi = 0; _bi < da_alloc_vec_size(&heap->blocks); _bi++)
                 recycle_bytes += (uint64_t)da_alloc_vec_at(&heap->blocks, _bi)->size;
@@ -6114,7 +6243,7 @@ index 0442a38..f4baa3f 100644
              {
                 da_heap_garbage_collect(heap, self->device);
                 recycle_bytes = 0;
-@@ -18544,8 +20332,9 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -18544,8 +20428,9 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        if (info.mipLevels == 0)
           info.mipLevels = image_num_miplevels(&info.extent);
  
@@ -6126,7 +6255,7 @@ index 0442a38..f4baa3f 100644
  
        if (!device_image_format_is_supported(self, create_info->format, image_usage_to_features(info.usage), info.tiling))
        {
-@@ -19271,6 +21060,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19271,6 +21156,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        unsigned xbegin;
        if (fbatlas_inside_render_pass(self, rect))
           fbatlas_flush_render_pass(self);
@@ -6135,7 +6264,7 @@ index 0442a38..f4baa3f 100644
  
        xbegin = rect->x / BLOCK_WIDTH;
        xend = (rect->x + rect->width - 1) / BLOCK_WIDTH;
-@@ -19924,6 +21715,19 @@ static ScanoutHandleVec scanout_handles;
+@@ -19924,6 +21811,19 @@ static ScanoutHandleVec scanout_handles;
  static SaveState save_state;
  static bool inside_frame;
  static bool has_software_fb;
@@ -6155,7 +6284,7 @@ index 0442a38..f4baa3f 100644
  static bool scaled_uv_offset;
  static int filter_exclude_sprites;
  static int filter_exclude_2d_polygons;
-@@ -20161,6 +21965,7 @@ static void vk_context_destroy(void)
+@@ -20161,6 +22061,7 @@ static void vk_context_destroy(void)
      * prepare_frame started no longer has valid per-frame state. Clear the flag
      * so a finalize_frame arriving after the rebuild skips the present instead
      * of operating on the freshly-rebuilt-but-not-yet-started context. */
@@ -6163,7 +6292,7 @@ index 0442a38..f4baa3f 100644
     inside_frame = false;
  
     savestate_destroy(&save_state);
-@@ -20178,6 +21983,10 @@ static void vk_context_destroy(void)
+@@ -20178,6 +22079,10 @@ static void vk_context_destroy(void)
     renderer = NULL;
     device = NULL;
     context = NULL;
@@ -6174,7 +6303,7 @@ index 0442a38..f4baa3f 100644
  
     /* Free the deferred-op storage. The earlier defer queue
      * never cleared on destroy, which meant any ops queued in the
-@@ -20313,13 +22122,34 @@ void rhi_vulkan_refresh_variables(void)
+@@ -20313,13 +22218,34 @@ void rhi_vulkan_refresh_variables(void)
     unsigned old_scaling;
     struct retro_variable var = {0};
  
@@ -6209,7 +6338,7 @@ index 0442a38..f4baa3f 100644
     }
     else
        /* If 'BEETLE_OPT(renderer_software_fb)' option is not found, then
-@@ -20599,6 +22429,16 @@ void rhi_vulkan_refresh_variables(void)
+@@ -20599,6 +22525,16 @@ void rhi_vulkan_refresh_variables(void)
     option_display.key = BEETLE_OPT(replace_textures);
     environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
  
@@ -6226,7 +6355,7 @@ index 0442a38..f4baa3f 100644
     var.key = BEETLE_OPT(frame_duping);
     if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
     {
-@@ -20713,6 +22553,7 @@ void rhi_vulkan_prepare_frame(void)
+@@ -20713,6 +22649,7 @@ void rhi_vulkan_prepare_frame(void)
     inside_frame = true;
     device_flush_frame_nolock(device);
     vulkan->wait_sync_index(vulkan->handle);
@@ -6234,7 +6363,7 @@ index 0442a38..f4baa3f 100644
     ensure_sync_index_resources();
     device_next_frame_context(device);
  
-@@ -20721,6 +22562,17 @@ void rhi_vulkan_prepare_frame(void)
+@@ -20721,6 +22658,17 @@ void rhi_vulkan_prepare_frame(void)
     if (renderer == NULL)
        return;
  
@@ -6252,7 +6381,7 @@ index 0442a38..f4baa3f 100644
     renderer->scaled_uv_offset = scaled_uv_offset;
     renderer->primitive_filter_mode = (FilterMode)(filter_mode);
     renderer->sprite_filter_exclude = (FilterExclude)(filter_exclude_sprites);
-@@ -20764,14 +22616,26 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+@@ -20764,14 +22712,26 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
     if (!inside_frame)
        return;
  
@@ -6280,7 +6409,7 @@ index 0442a38..f4baa3f 100644
        video_refresh_cb(NULL, prev_frame_width, prev_frame_height, 0);
  
        inside_frame = false;
-@@ -20823,7 +22687,23 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+@@ -20823,7 +22783,23 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
     else
        renderer->render_state.scanout_mdec_filter = ScanoutFilter_None;
  
@@ -6304,7 +6433,7 @@ index 0442a38..f4baa3f 100644
     index = vulkan->get_sync_index(vulkan->handle);
  
     /* The swapchain may have been recreated since prepare_frame ran this
-@@ -20868,7 +22748,7 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+@@ -20868,11 +22844,15 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
  
     vulkan->set_image(vulkan->handle, image, 0,
           NULL, VK_QUEUE_FAMILY_IGNORED);
@@ -6312,9 +6441,21 @@ index 0442a38..f4baa3f 100644
 +   renderer_end_frame(renderer);
  
     /* VKHOST_CORE_DUMP: readback through the core's own machinery. */
-    if (getenv("VKHOST_CORE_DUMP"))
-@@ -20911,11 +22791,36 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+-   if (getenv("VKHOST_CORE_DUMP"))
+    {
++      static int vkhost_core_dump = -1;
++      if (vkhost_core_dump < 0)
++         vkhost_core_dump = getenv("VKHOST_CORE_DUMP") != NULL ? 1 : 0;
++      if (vkhost_core_dump)
++      {
+       static int dump_n;
+       if (++dump_n == 100)
+       {
+@@ -20909,13 +22889,39 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+          bh_reset(&buf);
+       }
     }
++   }
  
     ih_assign(&scanout_handles.items[index], &scanout);
 -   video_refresh_cb(RETRO_HW_FRAME_BUFFER_VALID, image_get_width(ih_get(&scanout), 0), image_get_height(ih_get(&scanout), 0), 0);
@@ -6354,7 +6495,7 @@ index 0442a38..f4baa3f 100644
     }
  }
  
-@@ -21128,6 +23033,8 @@ void rhi_vulkan_push_triangle(
+@@ -21128,6 +23134,8 @@ void rhi_vulkan_push_triangle(
  {
     if (!renderer)
        return;
@@ -6363,7 +6504,7 @@ index 0442a38..f4baa3f 100644
  
     renderer->render_state.texture_color_modulate = texture_blend_mode == 2;
     renderer->render_state.primitive_dither = dither;
-@@ -21179,6 +23086,8 @@ void rhi_vulkan_push_quad(
+@@ -21179,6 +23187,8 @@ void rhi_vulkan_push_quad(
  {
     if (!renderer)
        return;
@@ -6372,7 +6513,7 @@ index 0442a38..f4baa3f 100644
  
     renderer->render_state.texture_color_modulate = texture_blend_mode == 2;
     renderer->render_state.primitive_dither = dither;
-@@ -21223,6 +23132,8 @@ void rhi_vulkan_push_line(
+@@ -21223,6 +23233,8 @@ void rhi_vulkan_push_line(
  {
     if (!renderer)
        return;
@@ -6381,7 +6522,7 @@ index 0442a38..f4baa3f 100644
  
     renderer->render_state.texture_mode = TextureMode_None;
     fbatlas_set_texture_mode(&renderer->atlas, TextureMode_None);
-@@ -21243,25 +23154,12 @@ void rhi_vulkan_push_line(
+@@ -21243,25 +23255,12 @@ void rhi_vulkan_push_line(
     }
  }
  
@@ -6408,7 +6549,7 @@ index 0442a38..f4baa3f 100644
     renderer->render_state.mask_test      = mask_test;
     renderer->render_state.force_mask_bit = set_mask;
     {
-@@ -21338,12 +23236,144 @@ void rhi_vulkan_load_image(
+@@ -21338,12 +23337,144 @@ void rhi_vulkan_load_image(
     }
  }
  
@@ -6553,7 +6694,7 @@ index 0442a38..f4baa3f 100644
     {
        TTRect _r = { x, y, w, h };
        renderer_copy_vram_to_cpu_synchronous(renderer, &_r, vram);
-@@ -21357,8 +23387,12 @@ void rhi_vulkan_fill_rect(uint32_t color,
+@@ -21357,8 +23488,12 @@ void rhi_vulkan_fill_rect(uint32_t color,
  {
     if (renderer)
     {
@@ -6568,7 +6709,7 @@ index 0442a38..f4baa3f 100644
     }
  }
  
-@@ -21369,6 +23403,8 @@ void rhi_vulkan_copy_rect(uint16_t src_x, uint16_t src_y,
+@@ -21369,6 +23504,8 @@ void rhi_vulkan_copy_rect(uint16_t src_x, uint16_t src_y,
  {
     if (!renderer)
        return;
@@ -6577,7 +6718,7 @@ index 0442a38..f4baa3f 100644
     renderer->render_state.mask_test      = mask_test;
     renderer->render_state.force_mask_bit = set_mask;
     {
-@@ -21393,7 +23429,27 @@ void rhi_vulkan_toggle_display(bool status)
+@@ -21393,7 +23530,27 @@ void rhi_vulkan_toggle_display(bool status)
  
  bool rhi_vulkan_has_software_renderer(void)
  {
@@ -6644,7 +6785,7 @@ index a02e8dd..68f3099 100644
  	// Dither LUT is UNORM, round down here is equivalent to +/- dither and round-to-nearest.
  	mediump vec3 rounded_color = floor(scaled_color);
 diff --git a/rhi/shaders_vulkan/prebuilt/feedback.flat.frag.inc b/rhi/shaders_vulkan/prebuilt/feedback.flat.frag.inc
-index 0bf6431..68a06d8 100644
+index 0bf6431..f577bf4 100644
 --- a/rhi/shaders_vulkan/prebuilt/feedback.flat.frag.inc
 +++ b/rhi/shaders_vulkan/prebuilt/feedback.flat.frag.inc
 @@ -1,109 +1,37 @@
@@ -6758,8 +6899,8 @@ index 0bf6431..68a06d8 100644
 +0x00000100,0x00000001,0x00000002,0x00040047,
 +0x0000013a,0x0000001e,0x00000000,0x00030047,
 +0x00000182,0x00000000,0x00030047,0x00000183,
-+0x00000000,0x00030047,0x00000266,0x0000002a,
-+0x00030047,0x00000267,0x0000002a,0x00020013,
++0x00000000,
++0x00020013,
  0x00000002,0x00030021,0x00000003,0x00000002,
  0x00030016,0x00000006,0x00000020,0x00040017,
 -0x00000007,0x00000006,0x00000003,0x00040020,
@@ -7469,7 +7610,7 @@ index 0bf6431..68a06d8 100644
 +0x00000150,0x00000151,0x000200f9,0x00000145,
 +0x000200f8,0x00000145,0x000100fd,0x00010038}
 diff --git a/rhi/shaders_vulkan/prebuilt/feedback.frag.inc b/rhi/shaders_vulkan/prebuilt/feedback.frag.inc
-index 1f6f6dd..44d3d54 100644
+index 1f6f6dd..cd56228 100644
 --- a/rhi/shaders_vulkan/prebuilt/feedback.frag.inc
 +++ b/rhi/shaders_vulkan/prebuilt/feedback.frag.inc
 @@ -1,1017 +1,690 @@
@@ -7875,8 +8016,8 @@ index 1f6f6dd..44d3d54 100644
 +0x00000000,0x00030047,0x000002f2,0x00000000,
 +0x00030047,0x000002f5,0x00000000,0x00030047,
 +0x00000302,0x00000000,0x00030047,0x00000331,
-+0x00000000,0x00030047,0x000004e0,0x0000002a,
-+0x00030047,0x000004e1,0x0000002a,0x00020013,
++0x00000000,
++0x00020013,
 +0x00000002,0x00030021,0x00000003,0x00000002,
 +0x00040015,0x00000006,0x00000020,0x00000000,
 +0x00030016,0x00000008,0x00000020,0x00040017,
@@ -9170,10 +9311,10 @@ index 1f6f6dd..44d3d54 100644
 +0x000002b5,0x000002b6,0x000200f9,0x000002aa,
 +0x000200f8,0x000002aa,0x000100fd,0x00010038}
 diff --git a/rhi/shaders_vulkan/prebuilt/feedback.msaa.flat.frag.inc b/rhi/shaders_vulkan/prebuilt/feedback.msaa.flat.frag.inc
-index 9a0611c..9bac02f 100644
+index 9a0611c..ef93851 100644
 --- a/rhi/shaders_vulkan/prebuilt/feedback.msaa.flat.frag.inc
 +++ b/rhi/shaders_vulkan/prebuilt/feedback.msaa.flat.frag.inc
-@@ -1,526 +1,358 @@
+@@ -1,526 +1,357 @@
 -{0x07230203,0x00010000,0x000d000b,0x00000154,
 +{0x07230203,0x00010000,0x000d000b,0x000002bb,
  0x00000000,0x00020011,0x00000001,0x00020011,
@@ -9297,9 +9438,8 @@ index 9a0611c..9bac02f 100644
 +0x00000007,0x00040047,0x00000102,0x00000001,
 +0x00000002,0x00040047,0x0000013c,0x0000001e,
 +0x00000000,0x00030047,0x00000184,0x00000000,
-+0x00030047,0x00000185,0x00000000,0x00030047,
-+0x00000268,0x0000002a,0x00030047,0x00000269,
-+0x0000002a,0x00020013,0x00000002,0x00030021,
++0x00030047,0x00000185,0x00000000,
++0x00020013,0x00000002,0x00030021,
 +0x00000003,0x00000002,0x00030016,0x00000006,
 +0x00000020,0x00040017,0x00000007,0x00000006,
 +0x00000003,0x00020014,0x0000000d,0x00040015,
@@ -10049,10 +10189,10 @@ index 9a0611c..9bac02f 100644
 +0x00000152,0x00000153,0x000200f9,0x00000147,
 +0x000200f8,0x00000147,0x000100fd,0x00010038}
 diff --git a/rhi/shaders_vulkan/prebuilt/feedback.msaa.frag.inc b/rhi/shaders_vulkan/prebuilt/feedback.msaa.frag.inc
-index 261cc30..805765d 100644
+index 261cc30..2a8477e 100644
 --- a/rhi/shaders_vulkan/prebuilt/feedback.msaa.frag.inc
 +++ b/rhi/shaders_vulkan/prebuilt/feedback.msaa.frag.inc
-@@ -1,196 +1,63 @@
+@@ -1,196 +1,62 @@
 -{0x07230203,0x00010000,0x000d000b,0x000002ad,
 +{0x07230203,0x00010000,0x000d000b,0x00000572,
  0x00000000,0x00020011,0x00000001,0x00020011,
@@ -10262,9 +10402,8 @@ index 261cc30..805765d 100644
 +0x00030047,0x000002f6,0x00000000,0x00030047,
 +0x000002f7,0x00000000,0x00030047,0x000002fa,
 +0x00000000,0x00030047,0x00000307,0x00000000,
-+0x00030047,0x00000338,0x00000000,0x00030047,
-+0x000004e8,0x0000002a,0x00030047,0x000004e9,
-+0x0000002a,0x00020013,0x00000002,0x00030021,
++0x00030047,0x00000338,0x00000000,
++0x00020013,0x00000002,0x00030021,
  0x00000003,0x00000002,0x00040015,0x00000006,
 -0x00000020,0x00000000,0x00040020,0x00000007,
 -0x00000007,0x00000006,0x00030016,0x00000008,
@@ -10299,7 +10438,7 @@ index 261cc30..805765d 100644
  0x00000006,0x00000041,0x00000000,0x0004002b,
  0x00000006,0x00000042,0x00000005,0x0004002b,
  0x00000006,0x00000043,0x0000000a,0x0004002b,
-@@ -201,8 +68,7 @@
+@@ -201,8 +67,7 @@
  0x00000048,0x00000001,0x0007002c,0x0000003c,
  0x00000049,0x00000047,0x00000047,0x00000047,
  0x00000048,0x00040017,0x0000004b,0x00000006,
@@ -10309,7 +10448,7 @@ index 261cc30..805765d 100644
  0x00000010,0x0004002b,0x00000006,0x00000051,
  0x00000015,0x0004002b,0x00000006,0x00000052,
  0x0000001a,0x0006002c,0x0000004b,0x00000053,
-@@ -225,805 +91,607 @@
+@@ -225,805 +90,607 @@
  0x00000004,0x00040020,0x000000a2,0x00000001,
  0x000000a1,0x0004003b,0x000000a2,0x000000a3,
  0x00000001,0x00040017,0x000000ad,0x0000002c,
@@ -11702,10 +11841,10 @@ index 261cc30..805765d 100644
 +0x000002ba,0x000002bb,0x000200f9,0x000002af,
 +0x000200f8,0x000002af,0x000100fd,0x00010038}
 diff --git a/rhi/shaders_vulkan/prebuilt/feedback.msaa.resolved.frag.inc b/rhi/shaders_vulkan/prebuilt/feedback.msaa.resolved.frag.inc
-index 45adf16..d09168a 100644
+index 45adf16..fc568fb 100644
 --- a/rhi/shaders_vulkan/prebuilt/feedback.msaa.resolved.frag.inc
 +++ b/rhi/shaders_vulkan/prebuilt/feedback.msaa.resolved.frag.inc
-@@ -1,196 +1,63 @@
+@@ -1,196 +1,62 @@
 -{0x07230203,0x00010000,0x000d000b,0x000002a8,
 +{0x07230203,0x00010000,0x000d000b,0x0000056c,
  0x00000000,0x00020011,0x00000001,0x00020011,
@@ -11915,9 +12054,8 @@ index 45adf16..d09168a 100644
 +0x00030047,0x000002f3,0x00000000,0x00030047,
 +0x000002f4,0x00000000,0x00030047,0x000002f7,
 +0x00000000,0x00030047,0x00000304,0x00000000,
-+0x00030047,0x00000333,0x00000000,0x00030047,
-+0x000004e2,0x0000002a,0x00030047,0x000004e3,
-+0x0000002a,0x00020013,0x00000002,0x00030021,
++0x00030047,0x00000333,0x00000000,
++0x00020013,0x00000002,0x00030021,
  0x00000003,0x00000002,0x00040015,0x00000006,
 -0x00000020,0x00000000,0x00040020,0x00000007,
 -0x00000007,0x00000006,0x00030016,0x00000008,
@@ -11952,7 +12090,7 @@ index 45adf16..d09168a 100644
  0x00000006,0x00000041,0x00000000,0x0004002b,
  0x00000006,0x00000042,0x00000005,0x0004002b,
  0x00000006,0x00000043,0x0000000a,0x0004002b,
-@@ -201,8 +68,7 @@
+@@ -201,8 +67,7 @@
  0x00000048,0x00000001,0x0007002c,0x0000003c,
  0x00000049,0x00000047,0x00000047,0x00000047,
  0x00000048,0x00040017,0x0000004b,0x00000006,
@@ -11962,7 +12100,7 @@ index 45adf16..d09168a 100644
  0x00000010,0x0004002b,0x00000006,0x00000051,
  0x00000015,0x0004002b,0x00000006,0x00000052,
  0x0000001a,0x0006002c,0x0000004b,0x00000053,
-@@ -225,799 +91,605 @@
+@@ -225,799 +90,605 @@
  0x00000004,0x00040020,0x000000a2,0x00000001,
  0x000000a1,0x0004003b,0x000000a2,0x000000a3,
  0x00000001,0x00040017,0x000000ad,0x0000002c,
@@ -13348,7 +13486,7 @@ index 45adf16..d09168a 100644
 +0x000002b7,0x000002b8,0x000200f9,0x000002ac,
 +0x000200f8,0x000002ac,0x000100fd,0x00010038}
 diff --git a/rhi/shaders_vulkan/prebuilt/feedback.msaa.unscaled.frag.inc b/rhi/shaders_vulkan/prebuilt/feedback.msaa.unscaled.frag.inc
-index 18ffe80..3f5121f 100644
+index 18ffe80..1e7bbbc 100644
 --- a/rhi/shaders_vulkan/prebuilt/feedback.msaa.unscaled.frag.inc
 +++ b/rhi/shaders_vulkan/prebuilt/feedback.msaa.unscaled.frag.inc
 @@ -1,928 +1,677 @@
@@ -13879,8 +14017,8 @@ index 18ffe80..3f5121f 100644
 +0x00000000,0x00030047,0x000002da,0x00000000,
 +0x00030047,0x000002db,0x00000000,0x00030047,
 +0x000002e0,0x00000000,0x00030047,0x000002e1,
-+0x00000000,0x00030047,0x0000045d,0x0000002a,
-+0x00030047,0x0000045e,0x0000002a,0x00020013,
++0x00000000,
++0x00020013,
 +0x00000002,0x00030021,0x00000003,0x00000002,
 +0x00040015,0x00000006,0x00000020,0x00000000,
 +0x00030016,0x00000008,0x00000020,0x00040017,
@@ -14945,10 +15083,10 @@ index 18ffe80..3f5121f 100644
 +0x00000256,0x000200f8,0x00000256,0x000100fd,
 +0x00010038}
 diff --git a/rhi/shaders_vulkan/prebuilt/feedback.unscaled.frag.inc b/rhi/shaders_vulkan/prebuilt/feedback.unscaled.frag.inc
-index 6f331e0..ad26891 100644
+index 6f331e0..a64baf4 100644
 --- a/rhi/shaders_vulkan/prebuilt/feedback.unscaled.frag.inc
 +++ b/rhi/shaders_vulkan/prebuilt/feedback.unscaled.frag.inc
-@@ -1,922 +1,672 @@
+@@ -1,922 +1,671 @@
 -{0x07230203,0x00010000,0x000d000b,0x0000025b,
 +{0x07230203,0x00010000,0x000d000b,0x000004d1,
  0x00000000,0x00020011,0x00000001,0x00020011,
@@ -15259,9 +15397,8 @@ index 6f331e0..ad26891 100644
 +0x00030047,0x000002d5,0x00000000,0x00030047,
 +0x000002d8,0x00000000,0x00030047,0x000002d9,
 +0x00000000,0x00030047,0x000002de,0x00000000,
-+0x00030047,0x000002df,0x00000000,0x00030047,
-+0x0000045b,0x0000002a,0x00030047,0x0000045c,
-+0x0000002a,0x00020013,0x00000002,0x00030021,
++0x00030047,0x000002df,0x00000000,
++0x00020013,0x00000002,0x00030021,
 +0x00000003,0x00000002,0x00040015,0x00000006,
 +0x00000020,0x00000000,0x00030016,0x00000008,
 +0x00000020,0x00040017,0x00000009,0x00000008,
@@ -16862,10 +16999,10 @@ index 9571c45..32edfb5 100644
 +0x00000003,0x000200f8,0x00000005,0x0003003e,
 +0x000000c1,0x000000c2,0x000100fd,0x00010038}
 diff --git a/rhi/shaders_vulkan/prebuilt/flat.frag.inc b/rhi/shaders_vulkan/prebuilt/flat.frag.inc
-index df646f6..3e5f4aa 100644
+index df646f6..be2ac0a 100644
 --- a/rhi/shaders_vulkan/prebuilt/flat.frag.inc
 +++ b/rhi/shaders_vulkan/prebuilt/flat.frag.inc
-@@ -1,105 +1,31 @@
+@@ -1,105 +1,30 @@
 -{0x07230203,0x00010000,0x000d000b,0x000000f8,
 +{0x07230203,0x00010000,0x000d000b,0x000001a0,
  0x00000000,0x00020011,0x00000001,0x0006000b,
@@ -16969,9 +17106,8 @@ index df646f6..3e5f4aa 100644
 +0x000000c8,0x00000000,0x00040047,0x000000c8,
 +0x0000001e,0x00000006,0x00030047,0x000000cd,
 +0x00000000,0x00030047,0x0000012d,0x00000000,
-+0x00030047,0x0000012e,0x00000000,0x00030047,
-+0x00000185,0x0000002a,0x00030047,0x00000186,
-+0x0000002a,0x00020013,0x00000002,0x00030021,
++0x00030047,0x0000012e,0x00000000,
++0x00020013,0x00000002,0x00030021,
  0x00000003,0x00000002,0x00030016,0x00000006,
  0x00000020,0x00040017,0x00000007,0x00000006,
 -0x00000003,0x00040020,0x00000008,0x00000007,
@@ -16993,7 +17129,7 @@ index df646f6..3e5f4aa 100644
  0x00000013,0x00000025,0x00000000,0x0004002b,
  0x00000013,0x00000026,0x00000000,0x00060034,
  0x0000000d,0x00000027,0x000000ab,0x00000025,
-@@ -119,8 +45,7 @@
+@@ -119,8 +44,7 @@
  0x00000013,0x0004002b,0x00000043,0x00000049,
  0x00000400,0x0004002b,0x00000043,0x0000004b,
  0x00000000,0x0004002b,0x00000043,0x00000052,
@@ -17003,7 +17139,7 @@ index df646f6..3e5f4aa 100644
  0x0000001e,0x0004003b,0x00000059,0x0000005a,
  0x00000001,0x00040017,0x0000005b,0x00000006,
  0x00000002,0x0004002b,0x00000043,0x00000062,
-@@ -128,255 +53,180 @@
+@@ -128,255 +52,180 @@
  0x00000001,0x0004002b,0x00000013,0x0000006c,
  0x00000003,0x0004002b,0x00000006,0x00000073,
  0x3f800000,0x0006002c,0x00000007,0x00000074,
@@ -69066,7 +69202,7 @@ index 7feab08..61dc6c2 100644
 +0x000010d6,0x000010bc,0x000200fe,0x000010d6,
 +0x00010038}
 diff --git a/rhi/shaders_vulkan/prebuilt/textured.frag.inc b/rhi/shaders_vulkan/prebuilt/textured.frag.inc
-index de20bc5..c726a04 100644
+index de20bc5..5797b3d 100644
 --- a/rhi/shaders_vulkan/prebuilt/textured.frag.inc
 +++ b/rhi/shaders_vulkan/prebuilt/textured.frag.inc
 @@ -1,11 +1,11 @@
@@ -70609,7 +70745,7 @@ index de20bc5..c726a04 100644
  0x00030047,0x0000013e,0x0000000e,0x00040047,
  0x0000013e,0x0000001e,0x00000005,0x00030047,
  0x0000014c,0x00000000,0x00030047,0x0000014c,
-@@ -1052,63 +881,55 @@
+@@ -1052,63 +881,54 @@
  0x00000151,0x0000000e,0x00040047,0x00000151,
  0x0000001e,0x00000004,0x00030047,0x00000152,
  0x00000000,0x00030047,0x00000153,0x00000000,
@@ -70682,9 +70818,8 @@ index de20bc5..c726a04 100644
 +0x00040047,0x0000019b,0x00000021,0x00000005,
 +0x00030047,0x000001b5,0x00000000,0x00040047,
 +0x00000205,0x0000001e,0x00000001,0x00040047,
-+0x00000ecd,0x00000001,0x0000000a,0x00030047,
-+0x00000edc,0x0000002a,0x00030047,0x00000edf,
-+0x0000002a,0x00030047,0x00000ef1,0x00000000,
++0x00000ecd,0x00000001,0x0000000a,
++0x00030047,0x00000ef1,0x00000000,
 +0x00030047,0x00000ef2,0x00000000,0x00030047,
 +0x00000ef9,0x00000000,0x00030047,0x00000efa,
 +0x00000000,0x00040047,0x00000f02,0x0000000b,
@@ -70722,7 +70857,7 @@ index de20bc5..c726a04 100644
  0x00020013,0x00000002,0x00030021,0x00000003,
  0x00000002,0x00040015,0x00000006,0x00000020,
  0x00000000,0x00040020,0x00000007,0x00000007,
-@@ -1214,779 +1035,679 @@
+@@ -1214,779 +1034,679 @@
  0x00000044,0x00000164,0x000000c4,0x00000163,
  0x00000158,0x00060034,0x00000044,0x00000165,
  0x00000082,0x00000164,0x00000163,0x00040020,
@@ -72166,7 +72301,7 @@ index de20bc5..c726a04 100644
  0x00050041,0x00000007,0x000000fa,0x000000d9,
  0x000000f9,0x0004003d,0x00000006,0x000000fb,
  0x000000fa,0x00050051,0x00000006,0x000000fc,
-@@ -1994,5513 +1715,4462 @@
+@@ -1994,5513 +1714,4462 @@
  0x000000fd,0x000000f8,0x00000001,0x00050051,
  0x00000006,0x000000fe,0x000000f8,0x00000002,
  0x00070050,0x000000d7,0x000000ff,0x000000fc,
@@ -82020,7 +82155,7 @@ index de20bc5..c726a04 100644
 +0x00000001,0x0000002e,0x00001132,0x00001135,
 +0x00001139,0x000200fe,0x0000113a,0x00010038}
 diff --git a/rhi/shaders_vulkan/prebuilt/textured.msaa.frag.inc b/rhi/shaders_vulkan/prebuilt/textured.msaa.frag.inc
-index f34ed2a..f4fe539 100644
+index f34ed2a..56b6604 100644
 --- a/rhi/shaders_vulkan/prebuilt/textured.msaa.frag.inc
 +++ b/rhi/shaders_vulkan/prebuilt/textured.msaa.frag.inc
 @@ -1,12 +1,12 @@
@@ -83552,7 +83687,7 @@ index f34ed2a..f4fe539 100644
  0x00030047,0x0000013e,0x0000000e,0x00040047,
  0x0000013e,0x0000001e,0x00000005,0x00030047,
  0x0000014c,0x00000000,0x00030047,0x0000014c,
-@@ -1054,65 +883,57 @@
+@@ -1054,65 +883,56 @@
  0x00000151,0x0000000e,0x00040047,0x00000151,
  0x0000001e,0x00000004,0x00030047,0x00000152,
  0x00000000,0x00030047,0x00000153,0x00000000,
@@ -83629,8 +83764,7 @@ index f34ed2a..f4fe539 100644
 +0x0000019e,0x00000021,0x00000005,0x00030047,
 +0x000001b9,0x00000000,0x00040047,0x0000020a,
 +0x0000001e,0x00000001,0x00040047,0x00000ed2,
-+0x00000001,0x0000000a,0x00030047,0x00000ee1,
-+0x0000002a,0x00030047,0x00000ee4,0x0000002a,
++0x00000001,0x0000000a,
 +0x00030047,0x00000ef5,0x00000000,0x00030047,
 +0x00000ef6,0x00000000,0x00030047,0x00000efd,
 +0x00000000,0x00030047,0x00000efe,0x00000000,
@@ -83669,7 +83803,7 @@ index f34ed2a..f4fe539 100644
  0x00000002,0x00030021,0x00000003,0x00000002,
  0x00040015,0x00000006,0x00000020,0x00000000,
  0x00040020,0x00000007,0x00000007,0x00000006,
-@@ -1217,785 +1038,685 @@
+@@ -1217,785 +1037,685 @@
  0x00000163,0x00000001,0x00060034,0x00000044,
  0x00000164,0x000000c4,0x00000163,0x00000158,
  0x00060034,0x00000044,0x00000165,0x00000082,
@@ -85119,7 +85253,7 @@ index f34ed2a..f4fe539 100644
  0x00000007,0x000000fa,0x000000d9,0x000000f9,
  0x0004003d,0x00000006,0x000000fb,0x000000fa,
  0x00050051,0x00000006,0x000000fc,0x000000f8,
-@@ -2003,681 +1724,559 @@
+@@ -2003,681 +1723,559 @@
  0x000000f8,0x00000001,0x00050051,0x00000006,
  0x000000fe,0x000000f8,0x00000002,0x00070050,
  0x000000d7,0x000000ff,0x000000fc,0x000000fd,
@@ -86328,7 +86462,7 @@ index f34ed2a..f4fe539 100644
  0x00000007,0x0004003b,0x00000014,0x000003d9,
  0x00000007,0x0004003b,0x00000045,0x000003db,
  0x00000007,0x0004003b,0x00000045,0x000003dc,
-@@ -2685,78 +2284,71 @@
+@@ -2685,78 +2283,71 @@
  0x00000007,0x0004003b,0x0000000e,0x000003e0,
  0x00000007,0x0004003b,0x0000000e,0x000003e3,
  0x00000007,0x0004003b,0x0000000e,0x000003e5,
@@ -86454,7 +86588,7 @@ index f34ed2a..f4fe539 100644
  0x00000007,0x0004003b,0x00000014,0x000004d2,
  0x00000007,0x0004003b,0x00000045,0x000004d4,
  0x00000007,0x0004003b,0x00000045,0x000004d5,
-@@ -2764,4754 +2356,3832 @@
+@@ -2764,4754 +2355,3832 @@
  0x00000007,0x0004003b,0x0000000e,0x000004d9,
  0x00000007,0x0004003b,0x0000000e,0x000004dc,
  0x00000007,0x0004003b,0x0000000e,0x000004de,
@@ -94951,7 +95085,7 @@ index f34ed2a..f4fe539 100644
 +0x0000002e,0x00001139,0x0000113c,0x00001140,
 +0x000200fe,0x00001141,0x00010038}
 diff --git a/rhi/shaders_vulkan/prebuilt/textured.msaa.unscaled.frag.inc b/rhi/shaders_vulkan/prebuilt/textured.msaa.unscaled.frag.inc
-index 2b0d0a2..55a6282 100644
+index 2b0d0a2..bdd7dce 100644
 --- a/rhi/shaders_vulkan/prebuilt/textured.msaa.unscaled.frag.inc
 +++ b/rhi/shaders_vulkan/prebuilt/textured.msaa.unscaled.frag.inc
 @@ -1,11 +1,11 @@
@@ -96480,7 +96614,7 @@ index 2b0d0a2..55a6282 100644
  0x00000108,0x0000000e,0x00040047,0x00000108,
  0x0000001e,0x00000005,0x00030047,0x00000116,
  0x00000000,0x00030047,0x00000116,0x0000000e,
-@@ -1046,6369 +876,5219 @@
+@@ -1046,6369 +876,5218 @@
  0x0000000e,0x00040047,0x0000011b,0x0000001e,
  0x00000004,0x00030047,0x0000011c,0x00000000,
  0x00030047,0x0000011d,0x00000000,0x00030047,
@@ -96592,8 +96726,7 @@ index 2b0d0a2..55a6282 100644
 +0x00000000,0x00030047,0x00000181,0x00000000,
 +0x00040047,0x000001b9,0x0000001e,0x00000001,
 +0x00040047,0x00000e84,0x00000001,0x0000000a,
-+0x00030047,0x00000e93,0x0000002a,0x00030047,
-+0x00000e96,0x0000002a,0x00030047,0x00000ea8,
++0x00030047,0x00000ea8,
 +0x00000000,0x00030047,0x00000ea9,0x00000000,
 +0x00030047,0x00000eb0,0x00000000,0x00030047,
 +0x00000eb1,0x00000000,0x00040047,0x00000eb9,
@@ -107997,7 +108130,7 @@ index 2b0d0a2..55a6282 100644
 +0x00000001,0x0000002e,0x000010e1,0x000010e4,
 +0x000010e8,0x000200fe,0x000010e9,0x00010038}
 diff --git a/rhi/shaders_vulkan/prebuilt/textured.unscaled.frag.inc b/rhi/shaders_vulkan/prebuilt/textured.unscaled.frag.inc
-index 2b0d0a2..55a6282 100644
+index 2b0d0a2..bdd7dce 100644
 --- a/rhi/shaders_vulkan/prebuilt/textured.unscaled.frag.inc
 +++ b/rhi/shaders_vulkan/prebuilt/textured.unscaled.frag.inc
 @@ -1,11 +1,11 @@
@@ -109526,7 +109659,7 @@ index 2b0d0a2..55a6282 100644
  0x00000108,0x0000000e,0x00040047,0x00000108,
  0x0000001e,0x00000005,0x00030047,0x00000116,
  0x00000000,0x00030047,0x00000116,0x0000000e,
-@@ -1046,6369 +876,5219 @@
+@@ -1046,6369 +876,5218 @@
  0x0000000e,0x00040047,0x0000011b,0x0000001e,
  0x00000004,0x00030047,0x0000011c,0x00000000,
  0x00030047,0x0000011d,0x00000000,0x00030047,
@@ -109638,8 +109771,7 @@ index 2b0d0a2..55a6282 100644
 +0x00000000,0x00030047,0x00000181,0x00000000,
 +0x00040047,0x000001b9,0x0000001e,0x00000001,
 +0x00040047,0x00000e84,0x00000001,0x0000000a,
-+0x00030047,0x00000e93,0x0000002a,0x00030047,
-+0x00000e96,0x0000002a,0x00030047,0x00000ea8,
++0x00030047,0x00000ea8,
 +0x00000000,0x00030047,0x00000ea9,0x00000000,
 +0x00030047,0x00000eb0,0x00000000,0x00030047,
 +0x00000eb1,0x00000000,0x00040047,0x00000eb9,
@@ -121996,7 +122128,7 @@ index 2ce158c..1012e0b 100644
 +0x000001a8,0x000001a9,0x00000058,0x0003003e,
 +0x00000199,0x000001aa,0x000100fd,0x00010038}
 diff --git a/rhi/shaders_vulkan/primitive.h b/rhi/shaders_vulkan/primitive.h
-index 996d948..d56ffe0 100644
+index 996d948..18fe132 100644
 --- a/rhi/shaders_vulkan/primitive.h
 +++ b/rhi/shaders_vulkan/primitive.h
 @@ -13,7 +13,6 @@ layout(constant_id = 3) const int SCALE = 1;
@@ -122007,7 +122139,21 @@ index 996d948..d56ffe0 100644
  layout(constant_id = 10) const int FRAMEBUFFER_FLOAT16 = 0;
  
  highp vec3 truncate_color8(highp vec3 color)
-@@ -78,9 +77,10 @@ highp vec3 quantize_native_rgb5(highp vec3 color, bool dither)
+@@ -26,9 +25,10 @@ highp vec3 truncate_color8(highp vec3 color)
+ 	 * later indexed texture read interprets as a different palette index.
+ 	 * Truncate explicitly, stabilizing exact 8-bit inputs against float
+ 	 * interpolation noise, and write at the centre of the UNORM code.
+-	 * Keep multiply and add separate so drivers agree at the tolerance
+-	 * boundaries instead of choosing different levels through contraction. */
+-	precise highp vec3 color8 = max(color, vec3(0.0)) * 255.0 + vec3(0.001);
++	 * The +0.001 epsilon is ~100x larger than FP32 ULP at 255.0 so FMA
++	 * contraction cannot cross an integer boundary; omitting `precise`
++	 * avoids NoContraction / optnone helper calls on MoltenVK. */
++	highp vec3 color8 = max(color, vec3(0.0)) * 255.0 + vec3(0.001);
+ 	return floor(color8) / 255.0;
+ }
+ 
+@@ -78,9 +78,10 @@ highp vec3 quantize_native_rgb5(highp vec3 color, bool dither)
  	highp vec3 color8 = clamp(color, vec3(0.0), vec3(1.0)) * 255.0;
  	if (dither)
  	{
