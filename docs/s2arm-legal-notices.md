@@ -173,7 +173,7 @@ package assembly, and the final link's map):
 
 | Component | Version / identity | Licence | Licence text (at the S2Arm pin) | In the IPA (S2Arm's table) |
 | --- | --- | --- | --- | --- |
-| S2Arm runtime, services, graphics, iOS guest (with RewindBox patches 0001–0329) | `6b6a5715` | Apache-2.0; keep `NOTICE` | `LICENSE`, `NOTICE` | yes |
+| S2Arm runtime, services, graphics, iOS guest (with RewindBox patches 0001–0337) | `6b6a5715` | Apache-2.0; keep `NOTICE` | `LICENSE`, `NOTICE` | yes |
 | ns2pro-bridge | baseline `4d7ce092` | MIT | `runtime/ns2pro/LICENSE` | yes (`NS2Pro.framework`) |
 | Ryujinx tree | `compat/tree` | MIT | `compat/tree/LICENSE.txt` | yes |
 | Ryujinx NuGet packages kept in the engine: Gommon 2.8.1.2, Open.Nat.V2 3.2.1, Ryujinx.LibHac 0.21.0-alpha.133 (MIT; LibHac also the ISC hactool and XTSSharp notices), System.IO.Hashing 10.0.9, Humanizer.Core 3.0.10, Microsoft.IO.RecyclableMemoryStream 3.0.1, NetCoreServer 8.0.7 (MIT), MsgPack.Cli 1.0.1 (Apache-2.0) | `compat/tree/Directory.Packages.props` | as listed | the package archive or the pinned source commit of its nuspec (table above) | kept (inventory of runs 43119291210, 43122083170) |
@@ -481,3 +481,10 @@ implementation and runtime (`runtime/src/vawin.c`). They adapt no upstream
 commit. Patch 0650 cites the behaviour of Apple's public XNU sources
 (`bsd/vfs/vfs_cluster.c`, `osfmk/vm/vm_fault.c`) in a comment; no XNU code
 is copied.
+
+RewindBox patches 0331 through 0337 modify the same Apache-2.0 S2Arm NVN
+implementation (`graphics/nvn/gfx/nvn`) and its frame code
+(`graphics/metal/cs/NxFrames.cs`); 0330 is not assigned. Patches 0331, 0332
+and 0334 adapt the S2Arm commits `f2b7222df`, `8f47d9961` and `e196e74df`,
+and patch 0335 adapts `f115f47fc`, `c3e4aa460`, `9f9ab5e1f` and `27fb7901c`,
+under the same licence.
