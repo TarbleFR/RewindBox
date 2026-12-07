@@ -1,0 +1,1373 @@
+{
+  "schema": 1,
+  "build": 897,
+  "status": "draft",
+  "note": "Private IPA 897, based on verified IPA 869: every engine as pinned on Claude on 7 December 2026. Replaces the S2Arm engine with the pinned engine of patches 0331-0341 (run 47851821296, artifact 16075413739; NS2Pro and system data unchanged), RPCS3 with Core 963 (run 47889956845, dylib 5f51902d; Cores 958 to 963 chained), MeloNX with the pinned Core def57cb34 (run 47907121210, artifact 16099224107), Xenia with the XeniOS 2.3.5 Core (run 47826814016, artifact 16065532706, binary b382f0e6, fingerprint fd64a511), which loads no shader converter: Apple's libmetalirconverter.dylib leaves the app (its notices stay, maintainer's call), and the Libretro collection with the pinned collection 16072596307 (run 47845541141: Azahar series 16 lots 1 to 4, Beetle PSX HW lots 1 to 4 and the software Beetle PSX of lot 4; azahar_libretro, mednafen_psx_hw_libretro and mednafen_psx_libretro differ from collection 16043668915). Keeps Dolphin ABI 8, ARMSX2, the MeloNX native dependencies, StikJIT and the donor runtime of IPA 896. Flutter and native groups not run. Build-only: nothing of this build has run on an iPhone, no gain claimed.",
+  "s2armAsyncPSOTestDefault": true,
+  "components": {
+    "rpcs3": {
+      "mode": "replace",
+      "verifier": ".github/diagnostics/rpcs3_core_component.py",
+      "pin": "build-utils/rpcs3/core-pin.json",
+      "image": "Frameworks/libRPCS3Core.dylib",
+      "producerRoute": "RPCS3 Core route (.github/workflows/rpcs3-core610.yml driven by build-utils/rpcs3/core-build.json, build 963)",
+      "replaces": {
+        "build": 949,
+        "source": "db2a96a91dc3396520aa50ad8c10a42de318a23e",
+        "run": 46725937739,
+        "job": 142923802439,
+        "artifact": 15533834884,
+        "payloadFingerprint": "aa173b4e81b7262481d7d1628d3b4249381a41efa7d09d74355b3e247f729b3f"
+      },
+      "pinSha256": "31382aae9bce300f085655ad48e7e5946a91fe2b4d3f827dc2c7a269b1a8260c"
+    },
+    "melonx": {
+      "mode": "replace",
+      "verifier": ".github/diagnostics/melonx_dma_core_component.py",
+      "pin": "build-utils/melonx/dma-core-pin.json",
+      "packaging": "build-utils/melonx/package_runtime.py",
+      "image": "Frameworks/MeloNXCore.framework/MeloNXCore",
+      "producerRoute": ".github/workflows/melonx-core.yml",
+      "pinSha256": "cd3a4e9bcaf2c7d362c90545f752f6217508c072d7773ed1e0e83cf98a59c3e3"
+    },
+    "dolphin": {
+      "mode": "retain",
+      "image": "Frameworks/DolphinCore.framework/DolphinCore",
+      "inputs": [
+        "build-utils/patch_dolphin_internal_core_v2.py",
+        "build-utils/dolphin_wiimmfi.py",
+        "packages/dolphin_internal_bridge/core/"
+      ],
+      "legalFolder": "Dolphin-Wiimmfi",
+      "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
+      "payloadFingerprint": "17c4eab1de0b93412d05ccbab7e77b92b189bc2d2c51ce7768324cd35f18d78c",
+      "origin": {
+        "run": 46371102353,
+        "attempt": 1,
+        "artifact": 15355221134,
+        "name": "DolphinCore-AchievementTranslation-2288c245734b8a8f895d9f59b4e147f8c992edd7",
+        "bytes": 11054853,
+        "sha256": "c0c82aec17367646346b126243f27bf718b12e7a201a120cce3d59b3d6a671af",
+        "expiresAt": "2026-12-14T07:14:59Z",
+        "workflow": ".github/workflows/achievement-translation-dolphin.yml",
+        "job": 141687865107,
+        "jobName": "Build Dolphin Core arm64",
+        "source": "2288c245734b8a8f895d9f59b4e147f8c992edd7",
+        "tree": "37c86c0eeca14940c266666cfbd46577fbb8a46d"
+      }
+    },
+    "armsx2": {
+      "mode": "retain",
+      "image": "Frameworks/ARMSX2Core.framework/ARMSX2Core",
+      "inputs": [
+        ".github/workflows/armsx2-core.yml",
+        ".github/diagnostics/armsx2_core_component.py",
+        "build-utils/armsx2/",
+        "packages/armsx2_internal_bridge/core/",
+        "packages/armsx2_internal_bridge/ios/Classes/ARMSX2CoreABI.h",
+        "packages/armsx2_internal_bridge/ios/Classes/ARMSX2GraphicsHacks.h",
+        "test/armsx2_core_build_test.py"
+      ],
+      "legalFolder": "ARMSX2",
+      "upstreamRevision": "8bf12a1a42e5181a04e7e653ac94a95a47008e16",
+      "origin": {
+        "workflow": ".github/workflows/armsx2-core.yml",
+        "source": "7fbe993f9abb5a59c62374574363f52486f0195d",
+        "tree": "5464ca346ca8c4968cf9b33a99960315c4893115",
+        "run": 45799354122,
+        "attempt": 1,
+        "job": 139838201141,
+        "artifact": 15107977606,
+        "name": "ARMSX2Core-7fbe993f9abb5a59c62374574363f52486f0195d",
+        "bytes": 16541608,
+        "sha256": "eaaca6870d9498adfb7131d8861f6d0bbfe8e4fdb1739dd685b59061ea8c146f",
+        "expiresAt": "2026-12-10T10:39:31Z"
+      },
+      "payloadFingerprint": "e94131ab3e246a6f6162747a7cd0dd5c985b13121ef33bfaf61e8249d22a5998",
+      "republished": {
+        "build": 845,
+        "source": "acc45935b3b5ceaddf684ea7b2d017c1c6369596",
+        "run": 45804211327,
+        "attempt": 1,
+        "job": 139867215085,
+        "artifact": 15109518360,
+        "name": "RewindBox-Build845-acc45935b3b5ceaddf684ea7b2d017c1c6369596-attempt1-component-armsx2",
+        "bytes": 16542800,
+        "sha256": "a73cf8c184b383fd644c5005b7a63f94cb6582de16563bac608b6633a855c103"
+      }
+    },
+    "libretro": {
+      "mode": "retain-archive",
+      "destination": "dist/libretro",
+      "inputs": [
+        "build-utils/libretro/",
+        "build-utils/libretro_source_cores.py",
+        "native/azahar/source.json",
+        "native/azahar/rewindbox-jit.patch",
+        "native/desmume/source.json",
+        "native/desmume/arm64-jit-abi.patch"
+      ],
+      "origin": {
+        "workflow": ".github/workflows/libretro-cores.yml",
+        "branch": "Claude",
+        "source": "2f62777d0f00164b751f71e087d0bb6a0e117c57",
+        "run": 47845541141,
+        "attempt": 1,
+        "runConclusion": "success",
+        "artifact": 16072596307,
+        "name": "LibretroCores-2f62777d0f00164b751f71e087d0bb6a0e117c57",
+        "bytes": 56659333,
+        "sha256": "af02b898e7724880d83430d8a9a2959fe2582c48967fd1a1b4f1421c87011404",
+        "expiresAt": "2026-12-21T14:58:48Z"
+      },
+      "jitHelper": true,
+      "changedInputs": [
+        {
+          "path": "native/azahar/source.json",
+          "baseBlob": "38779f34f2927dab5f280b4ed90e160b71db1985",
+          "newBlob": "d9a6421434eb786cc6e162bd917beb8697294ab3",
+          "commit": "1aac2c29091fea59459f63a877c2d9cf01dd72bb"
+        },
+        {
+          "path": "native/azahar/rewindbox-jit.patch",
+          "baseBlob": "1f7737cea123a604cd8790189c9290c31f34e815",
+          "newBlob": "085c023235f99152db80f3749bda4ff006f7719f",
+          "commit": "1aac2c29091fea59459f63a877c2d9cf01dd72bb"
+        }
+      ]
+    },
+    "melonx-dependencies": {
+      "mode": "retain-archive",
+      "destination": "dist/melonx-native",
+      "inputs": [
+        "build-utils/melonx/native-dependencies.json"
+      ],
+      "origin": {
+        "workflow": ".github/workflows/melonx-native-dependencies.yml",
+        "branch": "work/melonx-embedded-20261022",
+        "source": "66737aa9c959eb5915264bf178f179bda8643314",
+        "run": 39854858591,
+        "attempt": 1,
+        "runConclusion": "success",
+        "artifact": 12458409441,
+        "name": "MeloNX-native-dependencies-66737aa9c959eb5915264bf178f179bda8643314",
+        "bytes": 49178074,
+        "sha256": "12a1e4c7bf1c970c218ebddead965a51c3aa57af4d0e1fb5c0523ca8b1340261",
+        "expiresAt": "2026-11-05T21:09:37Z"
+      },
+      "republished": {
+        "build": 801,
+        "source": "f1d0df55a93680a4bd9b43922af1375cf0d66715",
+        "run": 44733205671,
+        "attempt": 1,
+        "job": 136278997506,
+        "artifact": 14626614561,
+        "name": "RewindBox-Build801-f1d0df55a93680a4bd9b43922af1375cf0d66715-attempt1-component-melonx-dependencies",
+        "bytes": 49179302,
+        "sha256": "e05d6cd58e43cd00d32869e509dd5dddb9043037dc975553b05a3c1740dc1460"
+      }
+    },
+    "melonx-upstream": {
+      "mode": "pinned-source",
+      "inputs": [
+        "build-utils/melonx/source.json",
+        "build-utils/melonx/vendor_controller.py"
+      ],
+      "tree": "82a29e6f593f6244869481e9a489b8d5154175fe",
+      "controller": "c049ce88a5635bddcd88e1965c42aa8fc92fe961"
+    },
+    "stikjit": {
+      "mode": "pinned-source",
+      "inputs": [
+        "build-utils/stikjit/",
+        "build-utils/patch_stikjit_rpcs3.py",
+        "build-utils/patch_stikjit_compat.py",
+        "build-utils/install_patched_stikjit.py",
+        "build-utils/build_patched_stikjit.py"
+      ],
+      "cacheKeySuffix": "37844950677"
+    },
+    "donor": {
+      "mode": "pinned-release",
+      "build": 527,
+      "release": "0.0.9",
+      "asset": "RewindBox-Build527.ipa",
+      "assetId": 673430199,
+      "url": "https://github.com/TarbleFR/RewindBox/releases/download/0.0.9/RewindBox-Build527.ipa",
+      "bytes": 186673707,
+      "sha256": "884a44dea6e627fc9cd774d296dc2abf1ef683ca01572651d5c0e3425bd9756e",
+      "preparer": "build-utils/prepare_release527_native_runtime.py"
+    },
+    "xenia": {
+      "mode": "pinned-engine",
+      "pin": "build-utils/xenia/core-pin.json",
+      "verifier": "build-utils/xenia/core_pin.py",
+      "identityFile": "Xenia-native-identity.json",
+      "frameworks": [
+        "Frameworks/XeniaCore.framework"
+      ],
+      "image": "Frameworks/XeniaCore.framework/XeniaCore",
+      "sideImages": [],
+      "extensions": [
+        "XeniaJITHelper.appex"
+      ],
+      "legalFolders": [
+        "Legal/XeniOS"
+      ],
+      "checks": [
+        "build-utils/xenia/check_app_shader_converter.py"
+      ],
+      "producers": {
+        "engine": {
+          "workflow": ".github/workflows/xenia-core.yml",
+          "branch": "Claude"
+        }
+      },
+      "pinSha256": "dfb01522e9f8dae673d06568193e48cf9e496f7377aadf9d624c16c19dd57192"
+    },
+    "s2arm": {
+      "mode": "pinned-engine",
+      "pin": "build-utils/s2arm/engine-pin.json",
+      "verifier": "build-utils/s2arm/engine_pin.py",
+      "identityFile": "S2Arm-native-identity.json",
+      "frameworks": [
+        "Frameworks/S2ArmEngine.framework",
+        "Frameworks/NS2Pro.framework"
+      ],
+      "image": "Frameworks/S2ArmEngine.framework/S2ArmEngine",
+      "sideImages": [],
+      "extensions": [
+        "S2ArmJITHelper.appex"
+      ],
+      "legalFolders": [
+        "Legal/S2Arm"
+      ],
+      "checks": [
+        "build-utils/s2arm/check_app.py"
+      ],
+      "producers": {
+        "engine": {
+          "workflow": ".github/workflows/s2arm-engine.yml",
+          "branch": "Claude"
+        },
+        "prepare": {
+          "workflow": ".github/workflows/s2arm-core.yml",
+          "branch": "Claude",
+          "subdir": "prepare"
+        },
+        "sysdata": {
+          "workflow": ".github/workflows/s2arm-prepare.yml",
+          "branch": "work/s2arm-switch2-prototype-20261110",
+          "subdir": "sysdata"
+        }
+      },
+      "podLibraries": [
+        "s2arm_engine_bridge"
+      ],
+      "appResources": [
+        {
+          "path": "S2ArmSystemData/SHA256SUMS",
+          "binary": "sysdata/SHA256SUMS"
+        }
+      ],
+      "pinSha256": "5770826885b2dbdd00c6bced8f740eddf5f3caa43b5125ecd60f03040a65b11a"
+    }
+  },
+  "recipient": {
+    "path": "build-utils/delivery-rewindbox-recipient.pem",
+    "sha256": "e69038be1c51d6c2e89283996fd0b185635b8ed5924a824f82dc00e8fd09cff2"
+  },
+  "republish": [
+    "rpcs3-core",
+    "melonx-core",
+    "dolphin",
+    "armsx2",
+    "libretro",
+    "melonx-dependencies"
+  ],
+  "tests": {
+    "flutter": {
+      "mode": "not-run",
+      "commands": [],
+      "reason": "Private build-only delivery; mandatory delivery checks and component producer verification remain active."
+    },
+    "native": {
+      "mode": "not-run",
+      "commands": [],
+      "reason": "Private build-only delivery; mandatory delivery checks and component producer verification remain active."
+    },
+    "awaitMinutes": 75
+  },
+  "base": {
+    "build": 869,
+    "source": "4f7a81309543d8e84ccde559d2915a099b8378b4",
+    "tree": "8c3a5ce1826bf1a11b2c714ea6ca7060e124088d",
+    "run": 46858284493,
+    "attempt": 1,
+    "workflow": ".github/workflows/standard-delivery.yml",
+    "jobs": {
+      "preflight": {
+        "name": "preflight",
+        "id": 143380477913
+      },
+      "application": {
+        "name": "application",
+        "id": 143381968464
+      }
+    },
+    "ipa": {
+      "name": "RewindBox-869.ipa",
+      "producerName": "RewindBox-Build869-4f7a81309543d8e84ccde559d2915a099b8378b4-cold.ipa",
+      "bytes": 338643488,
+      "sha256": "7e5eb2eb7f53997396792aa9e1e73255383b661e5342475a805311c2492a8964"
+    },
+    "receipt": {
+      "path": "docs/evidence/rewind869/delivery.json",
+      "sha256": "064f0e9a81a3de6e7ea3d8308ad5d0f9e151370e5ea15243de7d9d63df184a26",
+      "proofFiles": 12
+    },
+    "identity": {
+      "path": "docs/evidence/rewind869/signed-payload-identity.json",
+      "sha256": "23b3eec89d1967139650b921a5eb818c5f8d1edf36acb5048b64fa40f8599630",
+      "images": 98
+    }
+  },
+  "images": {
+    "retained": {
+      "libretro": [
+        "Frameworks/MoltenVK.framework/MoltenVK",
+        "Frameworks/a5200_libretro.framework/a5200_libretro",
+        "Frameworks/ardens_libretro.framework/ardens_libretro",
+        "Frameworks/desmume_libretro.framework/desmume_libretro",
+        "Frameworks/fbneo_libretro.framework/fbneo_libretro",
+        "Frameworks/freechaf_libretro.framework/freechaf_libretro",
+        "Frameworks/freeintv_libretro.framework/freeintv_libretro",
+        "Frameworks/gambatte_libretro.framework/gambatte_libretro",
+        "Frameworks/gearcoleco_libretro.framework/gearcoleco_libretro",
+        "Frameworks/genesis_plus_gx_libretro.framework/genesis_plus_gx_libretro",
+        "Frameworks/genesis_plus_gx_wide_libretro.framework/genesis_plus_gx_wide_libretro",
+        "Frameworks/gw_libretro.framework/gw_libretro",
+        "Frameworks/handy_libretro.framework/handy_libretro",
+        "Frameworks/mednafen_ngp_libretro.framework/mednafen_ngp_libretro",
+        "Frameworks/mednafen_pce_fast_libretro.framework/mednafen_pce_fast_libretro",
+        "Frameworks/mednafen_pcfx_libretro.framework/mednafen_pcfx_libretro",
+        "Frameworks/mednafen_vb_libretro.framework/mednafen_vb_libretro",
+        "Frameworks/mednafen_wswan_libretro.framework/mednafen_wswan_libretro",
+        "Frameworks/mesen_libretro.framework/mesen_libretro",
+        "Frameworks/mgba_libretro.framework/mgba_libretro",
+        "Frameworks/mupen64plus_next_libretro.framework/mupen64plus_next_libretro",
+        "Frameworks/nestopia_libretro.framework/nestopia_libretro",
+        "Frameworks/o2em_libretro.framework/o2em_libretro",
+        "Frameworks/picodrive_libretro.framework/picodrive_libretro",
+        "Frameworks/pokemini_libretro.framework/pokemini_libretro",
+        "Frameworks/potator_libretro.framework/potator_libretro",
+        "Frameworks/ppsspp_libretro.framework/ppsspp_libretro",
+        "Frameworks/prosystem_libretro.framework/prosystem_libretro",
+        "Frameworks/sameduck_libretro.framework/sameduck_libretro",
+        "Frameworks/snes9x_libretro.framework/snes9x_libretro",
+        "Frameworks/stella_libretro.framework/stella_libretro",
+        "Frameworks/uzem_libretro.framework/uzem_libretro",
+        "Frameworks/wasm4_libretro.framework/wasm4_libretro"
+      ],
+      "melonx-dependencies": [
+        "Frameworks/MeloNXAvCodec.framework/MeloNXAvCodec",
+        "Frameworks/MeloNXAvUtil.framework/MeloNXAvUtil",
+        "Frameworks/MeloNXJitSupport.framework/MeloNXJitSupport",
+        "Frameworks/MeloNXMoltenVK.framework/MeloNXMoltenVK",
+        "Frameworks/MeloNXSDL3.framework/MeloNXSDL3",
+        "Frameworks/MeloNXMoltenVKStandalone.framework/MeloNXMoltenVKStandalone"
+      ],
+      "s2arm": [
+        "Frameworks/NS2Pro.framework/NS2Pro"
+      ],
+      "armsx2": [
+        "Frameworks/ARMSX2Core.framework/ARMSX2Core"
+      ],
+      "dolphin": [
+        "Frameworks/DolphinCore.framework/DolphinCore"
+      ]
+    },
+    "replaced": {
+      "rpcs3": "Frameworks/libRPCS3Core.dylib",
+      "melonx": "Frameworks/MeloNXCore.framework/MeloNXCore"
+    },
+    "mustChange": [
+      "Frameworks/App.framework/App",
+      "Frameworks/MeloNXCore.framework/MeloNXCore",
+      "Frameworks/S2ArmEngine.framework/S2ArmEngine",
+      "Frameworks/XeniaCore.framework/XeniaCore",
+      "Frameworks/armsx2_internal_bridge.framework/armsx2_internal_bridge",
+      "Frameworks/azahar_libretro.framework/azahar_libretro",
+      "Frameworks/dolphin_internal_bridge.framework/dolphin_internal_bridge",
+      "Frameworks/libRPCS3Core.dylib",
+      "Frameworks/libretro_internal_bridge.framework/libretro_internal_bridge",
+      "Frameworks/mednafen_psx_hw_libretro.framework/mednafen_psx_hw_libretro",
+      "Frameworks/mednafen_psx_libretro.framework/mednafen_psx_libretro",
+      "Frameworks/melonx_internal_bridge.framework/melonx_internal_bridge",
+      "Frameworks/xenia_internal_bridge.framework/xenia_internal_bridge",
+      "Runner"
+    ],
+    "added": [],
+    "removed": [
+      "Frameworks/libmetalirconverter.dylib"
+    ]
+  },
+  "product": {
+    "reviewedCommits": [
+      {
+        "commit": "04460cbf421dff2d70e85abfea381958b075442c",
+        "note": "docs(delivery): record verified private IPA 869 (run 46858284493, IPA 7e5eb2eb) and its receipts; temp key deleted [skip ci]"
+      },
+      {
+        "commit": "99e3535a18f318e7b64531b07b3f9cb810174307",
+        "note": "S2Arm 0729-0731: stabilize MKW GPU faults/glitches, Zelda fidelity, and opt-in DS omission (source commit of green S2Arm engine run 46885337728)"
+      },
+      {
+        "commit": "da3f19e76416ca06676ff39a1d3e616ae0feeb15",
+        "note": "docs(s2arm): record green iPhoneOS build for 0729-0731 (run 46885337728) [skip ci]"
+      },
+      {
+        "commit": "482320eb16d65727ed80af407b451a9ec9aff672",
+        "note": "build: pin S2Arm 0731 engine (run 46885337728, fingerprint d6fddccd) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "2a745f1a4ce5d1aaf7c7115293740b6e9a047920",
+        "note": "chore(delivery): prepare private IPA 870 with S2Arm 0729-0731 [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "0f66a8ca702574a899da48f89cb4a23954ee6b04",
+        "note": "[ipa-delivery:870] build(delivery): request the private IPA 870 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "6f05ecd5753c3cde9b0330417d5d28013cfe58e4",
+        "note": "MeloNX phase 14: 12 atomic adapters (AutoResearch multi-axes + review B1-B8/M1-M3/N1-N3; source commit of green MeloNX build-smoke run 46904224266)"
+      },
+      {
+        "commit": "4b346c724f60dd76a94b01002cdd486b93239849",
+        "note": "build: pin MeloNX Core 6f05ecd5 (run 46904224266, phase 14, fingerprint 9d1ffdf4) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "ad9ed19508e380b4a97f9f87cbd642760febcfab",
+        "note": "chore(delivery): prepare private IPA 871 with MeloNX phase 14 and S2Arm 0729-0731 [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "4bd8cc3dd21fc3395466c59bab1efe3481bd3ae4",
+        "note": "[ipa-delivery:871] build(delivery): request the private IPA 871 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "139e19c68fd23e9e8d7c601d033932b932b121d8",
+        "note": "rpcs3(core950): 10-axis AutoResearch optimization lot — packaging of RPCS3 Core 950 (built into RPCS3 Core 950 run 46917367966, pinned by c2454809) [skip ci]"
+      },
+      {
+        "commit": "5e2138225bf5892eb322d5f8e91ea241c2a6acc9",
+        "note": "[rpcs3-core-build] build(rpcs3): request the Core 950 compile (source commit of green RPCS3 Core 950 run 46917367966)"
+      },
+      {
+        "commit": "c24548097d9f99e9b8ee5db5956548918f69a88c",
+        "note": "build(rpcs3): pin RPCS3 Core 950 (run 46917367966, dylib 833fe44d, fingerprint 7ca532d4) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "d74d3abe828f175555e0b0bfb50b8e78a66f6197",
+        "note": "chore(delivery): prepare private IPA 872 with RPCS3 Core 950, MeloNX phase 14 and S2Arm 0729-0731 [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "366bbba639170ae1e19e916dad0491003cca4dce",
+        "note": "[ipa-delivery:872] build(delivery): request the private IPA 872 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "583beb8a2ee274e54aaf83659b2cf33412c910a8",
+        "note": "feat(s2arm): optimize S2Arm 0732-0756 (IPA 870 Zelda CPU/JIT campaign + 3-way review fixes) [s2arm-engine] (included in S2Arm 0780 run 46947723064)"
+      },
+      {
+        "commit": "fb89c14db3075db73d54acf7be098c27c5882782",
+        "note": "docs(rpcs3): record green private IPA 872 run 46923653409 with RPCS3 Core 950 [skip ci]"
+      },
+      {
+        "commit": "bb9c0e4d129f01be06a95475a37e02024d45fb83",
+        "note": "feat(s2arm): unrestricted default-on MetalFX FI and Nominal thermal/energy campaign 0757-0780 + Flutter Switch 2 settings/locales alignment (source commit of green S2Arm engine run 46947723064)"
+      },
+      {
+        "commit": "631631294de7b53cb84811eb0e4480512d3aa615",
+        "note": "docs(s2arm): record green iPhoneOS build 46947723064 for 0757-0780 [skip ci]"
+      },
+      {
+        "commit": "2b8de202c7eb58780d6fec141475aec8de701c52",
+        "note": "tools(beetle_bench): deterministic Beetle PSX HW 16x work bench (used to verify Beetle PSX HW 16x batch 1 & 2)"
+      },
+      {
+        "commit": "c4c7d41b53e319fc1159d708c7bb39a1a68876f1",
+        "note": "perf(libretro-vulkan): lend A1R5G5B5 frames directly to Metal (BGR5A1Unorm), compiled into libretro_internal_bridge"
+      },
+      {
+        "commit": "413bc07dbc9a78f36ffb66e1ad2947526da270c5",
+        "note": "perf(libretro-vulkan): release idle copy resources and log hand-off waits, compiled into libretro_internal_bridge"
+      },
+      {
+        "commit": "be76fcc7a3d88525e26db57677cc501cfe99f204",
+        "note": "tools(beetle_bench): --opt-at live option path tooling"
+      },
+      {
+        "commit": "0200bd272e76ee206be1387fdc536a03b947042d",
+        "note": "tools(beetle_bench): held-out 30 fps workload w6"
+      },
+      {
+        "commit": "592e10684942244cc5dc57a29ce1cb54e17cf587",
+        "note": "perf(libretro-vulkan): copy A1R5G5B5 frames as BGR5A1Unorm, compiled into libretro_internal_bridge"
+      },
+      {
+        "commit": "05c2b3a04da1feeacf2bfc53467862f662785e34",
+        "note": "tools(beetle_bench): adversarial self-modifying-code workload w7"
+      },
+      {
+        "commit": "be5aae7312a5fc53a2f3cc612a3555fcbcf76fb3",
+        "note": "feat(libretro): Beetle PSX HW offers 16x with Vulkan in Flutter settings (App.framework)"
+      },
+      {
+        "commit": "17fd4320962afe19675264266a91670dc0b35c08",
+        "note": "perf(beetle-psx): 16x Vulkan batch 1 patch ea95d021 (superseded by batch 2 patch 2a8205aa in run 46971727927)"
+      },
+      {
+        "commit": "387734206d853eb5280c3acd66b3e97252c230ac",
+        "note": "build: pin S2Arm 0780 engine (run 46947723064, fingerprint ba898898) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "eea921b4b64153364545898e11de64088db4cabc",
+        "note": "chore(delivery): prepare private IPA 873 [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "2a0d65767b58d2a96041107ad5ba95ca5b1a5f2b",
+        "note": "[ipa-delivery:873] build(delivery): request the private IPA 873 delivery"
+      },
+      {
+        "commit": "bca91510dea706e256df11e94c0464ff6e2f93ba",
+        "note": "MeloNX phase 15: 12 atomic CPU/JIT + multi-axis adapters (compiled into green MeloNX build-smoke run 46959912105)"
+      },
+      {
+        "commit": "5986685c9952556b8618477fdae2a8eccbcdc41c",
+        "note": "perf(azahar): series 9 AutoResearch multi-axis patch 35a63678 (compiled into green Libretro collection run 46971727927)"
+      },
+      {
+        "commit": "ba94f4444db1ab909ea6c2b4b17cec1fd3d52056",
+        "note": "fix(melonx): qualify System.Span<byte> in KServerSession.cs (source commit of green MeloNX phase 15 run 46959912105, pinned by bbdc2bae8)"
+      },
+      {
+        "commit": "167b63d5a910cc70d0e9ab62f598ab9080d24b5f",
+        "note": "docs(s2arm): record green private IPA 873 run 46954895461 with S2Arm 0732-0780 [skip ci]"
+      },
+      {
+        "commit": "4507c066144ccb84b8d2f6a2839e5fdf1ef18365",
+        "note": "build(azahar): compile Series 9 iOS libretro core (run 46961077675; azahar binary byte-identical in run 46971727927)"
+      },
+      {
+        "commit": "0f8c2837ce41b04f58f29d7e7a76e21d03a059f7",
+        "note": "build: pin Azahar series 9 + Beetle PSX HW 16x libretro collection (run 46961077675) [skip ci]"
+      },
+      {
+        "commit": "363d594b576c66ece0fee89b79968e79e5175230",
+        "note": "rpcs3(core951): GTA V EDGE freeze fix + 10-axis AutoResearch optimization lot — packaging of RPCS3 Core 951 [skip ci]"
+      },
+      {
+        "commit": "ebadf01e539eb1f3183b461c41d2c70eb636857b",
+        "note": "[rpcs3-core-build] build(rpcs3): request Core 951 compile (source commit of green RPCS3 Core 951 run 46967086138, pinned by bbdc2bae8)"
+      },
+      {
+        "commit": "ad91303271dbea15c7872303861cd7af83081ca7",
+        "note": "tools(beetle_bench): save-state round trips and adversarial workloads w8/w9"
+      },
+      {
+        "commit": "3519324a134355036e764656bbf52a7b10a4b31b",
+        "note": "perf(beetle-psx): 16x Vulkan batch 2 (cross-frame pass, snapshot reuse, Lightrec inline RAM stores, guarded-load fix)"
+      },
+      {
+        "commit": "1da4a1f80cd8f8da389fb16f3837131088e09cdc",
+        "note": "fix(beetle-psx): review fixes for inline RAM stores and IO_DIRECT LWC2 (patch 2a8205aa, compiled in run 46971727927)"
+      },
+      {
+        "commit": "ad79b5cbb2c7a63fea40da6b2718de637821f1f6",
+        "note": "build(beetle-psx): compile second 16x batch (patch 2a8205aa) with Azahar S9 (source commit of green Libretro run 46971727927, pinned by bbdc2bae8)"
+      },
+      {
+        "commit": "bbdc2bae8d4d940f23427ee7f9c2dc9faaeac594",
+        "note": "build: pin RPCS3 Core 951, MeloNX phase 15 and Libretro Azahar S9 + Beetle PSX HW 16x batch 2 adopted by this build [skip ci]"
+      },
+      {
+        "commit": "b7dd0a04a026b3952a982230110e55601f71894d",
+        "note": "chore(delivery): prepare private IPA 874 [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "6356b5fb70bb6b72b060b2f23402354e2390f73e",
+        "note": "[ipa-delivery:874] build(delivery): request the private IPA 874 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "6eab5b5e96fb09be5fb3308e8e20b62f2fd1b467",
+        "note": "docs(beetle-psx): record checks of second-batch collection ad79b5cb [skip ci] (docs only)"
+      },
+      {
+        "commit": "1f4c5f1c12ff10b6b451cff0886ab9ec0cecdaa6",
+        "note": "docs(delivery): record green private IPA 874 run 46975886266 [skip ci] (docs only)"
+      },
+      {
+        "commit": "87aa71befb714d3a63a1d0cbd48223e0f4c43ce6",
+        "note": "fix(s2arm): IPA 873 regressions (Zelda/FE/MKW), unrestricted FI rat-trap, UMA soft-reclaim & hotpaths 0781-0788 (compiled into green run 46988386373)"
+      },
+      {
+        "commit": "512d75bd38a025fe08a6a43f9425ba4c4ffb58c1",
+        "note": "fix(s2arm): forward-declare rb_mem_low_fast for res_commit_ 0789 (source commit of green S2Arm run 46988386373, pinned by 752a0683e)"
+      },
+      {
+        "commit": "752a0683e89a7b406050ed0e90026aa6922c6982",
+        "note": "build: pin S2Arm 0789 engine (run 46988386373, fingerprint e5f2eae07cf2) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "14daab122397e415281993c0876c48ccf5a27f5a",
+        "note": "chore(delivery): prepare private IPA 875 [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "cac0d9ce84887343224b67037affb7bb9863f6a9",
+        "note": "[ipa-delivery:875] build(delivery): request the private IPA 875 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "b4eb2b08d079296daa10710538d669994ef59326",
+        "note": "docs(delivery): record green private IPA 875 run 46992315845 [skip ci] (docs only)"
+      },
+      {
+        "commit": "343f18cadf7592bc7f632c68dba1695a071dc4e3",
+        "note": "rpcs3(core952): GTA V audio crackling P0 fix + 10-axis AutoResearch packaging of RPCS3 Core 952 [skip ci]"
+      },
+      {
+        "commit": "bacd0d1a3bc8295070e0c799baad0e978de54bee",
+        "note": "[rpcs3-core-build] build(rpcs3): request Core 952 compile (source commit of green RPCS3 Core 952 run 47068003729, pinned by b05740281)"
+      },
+      {
+        "commit": "265b56dea1dfd29e908c97916a28d4d8775b330e",
+        "note": "build(azahar): Series 10 10x & no-JIT AutoResearch patch 8447cf22 (source commit of green Libretro run 47069427165, pinned by e4d4652a4)"
+      },
+      {
+        "commit": "154085b361d00bc4ed479d397bbf1306018f5e04",
+        "note": "MeloNX phase 16: fix IPA 874 t=0s JIT ABI crash + 8 atomic adapters (compiled into green MeloNX phase 16 run 47071174101)"
+      },
+      {
+        "commit": "39713cdd24375e8ea7c252197acb5c20b52bedf6",
+        "note": "MeloNX phase 16: fix CS1503 uint-to-int Span index in KServerSession.GetReceiveListAddress (source commit of green MeloNX run 47071174101, pinned by 5e36ec4d2)"
+      },
+      {
+        "commit": "e4d4652a437a4b72353f92e34e2cb91454ec4a4b",
+        "note": "docs(azahar): pin verified Series 10 iOS collection 15702381657 (run 47069427165) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "b057402811f8dac1d52f66fd0b27699894691c78",
+        "note": "build(rpcs3): pin verified RPCS3 Core 952 (run 47068003729, dylib b9aec34b) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "5e36ec4d293866de37424da05b692e9f9fc2d887",
+        "note": "build: pin MeloNX Core 39713cdd2 (run 47071174101, phase 16) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "365395d59dfb6d493c711f1362b63888935e8b48",
+        "note": "s2arm: patches 0790-0797 pre-873 MetalFX FI (OFF), native Metal bilinear, fluid shlib & aligned Flutter/iOS bridge/12-locale settings (source commit of green S2Arm run 47084599154, pinned by 0359db971)"
+      },
+      {
+        "commit": "0359db9713ca083858e401b7362992a80f6bd2a0",
+        "note": "build(s2arm): pin verified engine 0790-0797 (run 47084599154, artifact 15709920804, fingerprint bdf60021a072) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "03db9ef1d6d2d8bfb64d268ca8e4aa9b59455625",
+        "note": "chore(delivery): prepare private IPA 876 [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "bf3c2e94ca12f86c93dcc8f8f666bf0bdf09255a",
+        "note": "chore(delivery): remove static pod s2arm_engine_bridge from 876.json mustChange [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "b81630b68219a40e7e1caa935cd3b3cce139caba",
+        "note": "[ipa-delivery:876] build(delivery): request the private IPA 876 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "db91ffb512bc4213418b2327f8ecf4e13d7a4bb1",
+        "note": "build(beetle-psx): compile Batch 3 16x & multi-axis AutoResearch patch d794b2b6 (source commit of green Libretro run 47097861749, pinned by e189b6bc0)"
+      },
+      {
+        "commit": "1deb86a392d3630636204aa4179725a75529c796",
+        "note": "docs(delivery): record green private IPA 876 run 47096235517 [skip ci] (docs only)"
+      },
+      {
+        "commit": "e189b6bc0313da3289bf52be4f15332cb0106c04",
+        "note": "build(beetle-psx): pin Batch 3 iOS libretro collection 15715717488 (run 47097861749) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "a13931441e23a95f7813996e0a07f5661083e603",
+        "note": "rpcs3(core953): GTA V sustained 30 FPS, stutter & audio crackling P0 migration — 100/100 AutoResearch lot packaging [skip ci]"
+      },
+      {
+        "commit": "edc51593bc28d11a473e93210ebc3716d026e02c",
+        "note": "[rpcs3-core-build] build(rpcs3): request Core 953 compile (source commit of green RPCS3 Core 953 run 47129678618, pinned by dfd1010af)"
+      },
+      {
+        "commit": "dfd1010af99510f72e3bdb1f2cc3abf60c5abaad",
+        "note": "build(rpcs3): pin verified RPCS3 Core 953 (run 47129678618, dylib c7f2ec1e) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "b3c54cf3058d4f46a97d03d81ca929817a299a02",
+        "note": "Merge origin/Claude keeping RPCS3 Core 953 pin and bringing S2Arm 0798-0810 + S2ArmEngineBridgePlugin.m game profiles + pin (0ef85a518), MeloNX phase 17 + pin (f9a783b5f), and Sustained Execution host entitlement (8d51404ee) [skip ci]"
+      },
+      {
+        "commit": "893642403f96b777ecfa1db134a65550d84c4680",
+        "note": "chore(s2arm): remove duplicate 0808 patch superseded by 0810 & sync 0798-0807 pin docs [skip ci]"
+      },
+      {
+        "commit": "c57d030ab262234626d070a23cd0f6cf2e392e55",
+        "note": "chore(delivery): prepare private IPA 877 with S2Arm 0798-0810, MeloNX phase 17, RPCS3 Core 953 and Libretro Beetle PSX Batch 3 [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "8d702bfb348a9dd6989efab7f052c777c309d2f2",
+        "note": "[ipa-delivery:877] build(delivery): request the private IPA 877 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "bf0cd604cc8fe420dcbd83cbbc893f97c152fa67",
+        "note": "docs(delivery): record green private IPA 877 run 47139686528 (S2Arm 0810, MeloNX p17, RPCS3 953, Libretro db91ffb5) [skip ci] (docs only)"
+      },
+      {
+        "commit": "f8bdce77bbb9ffda15520f5ee30dea54873cc9c9",
+        "note": "docs(s2arm): allow measured internal render scales from 0.75x to 1x [skip ci] (docs only)"
+      },
+      {
+        "commit": "ec47e4b4b3782ee36e1e7d3706d8cc70c22ed9d8",
+        "note": "rpcs3(core954): GTA V Build 877 sustained 30 FPS, TBDR, EDGE-safe ZCULL, CALL horizon, lv2 reap, SPU idle & audio guard — 200/200 AutoResearch lot packaging [skip ci]"
+      },
+      {
+        "commit": "e90efcd9bac9e600f43a75cbdeef3a5869eb1270",
+        "note": "[rpcs3-core-build] build(rpcs3): request the Core 954 compile (request 1, stopped at iOS syntax gate)"
+      },
+      {
+        "commit": "01c70f36b064533797adab4789a8300943a3d6c3",
+        "note": "fix(rpcs3): expose public rsx::thread::ios_fifo_ret_addr() for Core 954 iOS syntax gate [skip ci]"
+      },
+      {
+        "commit": "4679866759fb56cc807b6d2d6084bedfe2028ecd",
+        "note": "[rpcs3-core-build] build(rpcs3): request 2 for Core 954 compile (source commit of green RPCS3 Core 954 run 47189692808, pinned by 87627d326)"
+      },
+      {
+        "commit": "87627d3263e22467a260ae775408cbfb76565d25",
+        "note": "build(rpcs3): pin verified RPCS3 Core 954 (run 47189692808, dylib a19e3287, fingerprint f0ce229f) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "6f948288c739677e506581a2270878a3be5c99a1",
+        "note": "chore(delivery): prepare private IPA 878 with RPCS3 Core 954 [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "9e3f1bc392f9f611efa49e3da4d73f93b2318631",
+        "note": "[ipa-delivery:878] build(delivery): request the private IPA 878 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "0221833a2fb8b69747802e938da6e8fe4b6f3aae",
+        "note": "docs(delivery): record green private IPA 878 run 47204554493 (RPCS3 Core 954) [skip ci] (docs only)"
+      },
+      {
+        "commit": "5044353bb7091752244ff35e1e4342548be25587",
+        "note": "docs(autoresearch): require device-backed performance validation [skip ci] (AGENTS.md only)"
+      },
+      {
+        "commit": "9ed08c1ac5b98134657051fc3721dfef1f038fd9",
+        "note": "tools(autoresearch): add A18 Pro direct evidence gate [skip ci] (host tooling only)"
+      },
+      {
+        "commit": "920b3babef6771f7e1f8eaf813aa86b944b93e83",
+        "note": "docs(autoresearch): make A18 Pro direct evidence gate mandatory [skip ci] (AGENTS.md only)"
+      },
+      {
+        "commit": "400cb0973da23e8843208255ca4571821dc787c8",
+        "note": "[s2arm-engine] s2arm(0811-0824): 0.75x visual fixes, thermal/UMA/fluidity/sync optimizations & R1/R2/R3 adversarial fixes (500/500 campaign; compiled into green S2Arm run 47230225504)"
+      },
+      {
+        "commit": "88c858c10b4d03a4184df158083aed350d486af9",
+        "note": "[s2arm-engine] s2arm(0825): forward-declare dsnap_gone_note and use mutable ARC locals for iPhoneOS compile (source commit of green S2Arm run 47230225504, pinned by e10db7204)"
+      },
+      {
+        "commit": "e10db7204675d3799cfc35612293bfc1fd9394fd",
+        "note": "build(s2arm): pin verified S2Arm 0811-0825 engine (run 47230225504, fingerprint 70b39593) & update docs adopted by this build [skip ci]"
+      },
+      {
+        "commit": "a45256ef09e013b4cafa49b222bdf7ce0f75f5e9",
+        "note": "build(rpcs3): package Core 955 (GTA V Build 878 sustained FPS & Nominal thermal lot, 300/300 AutoResearch + 2-pass adversarial review PASS) [skip ci]"
+      },
+      {
+        "commit": "1d69d85f9312aec711c36f9ac17f7557bebd1d5a",
+        "note": "[rpcs3-core-build] build(rpcs3): request 1 for Core 955 ARM64 compile (patch 085a4f70, 35 files, 535 postimages; source commit of green RPCS3 Core 955 run 47233987114, pinned by 9ecec343f)"
+      },
+      {
+        "commit": "9ecec343f23a66b05fa98e0bd95406a0fd46f05a",
+        "note": "build(rpcs3): pin verified RPCS3 Core 955 (run 47233987114, dylib 790731c5) & update AI_TASK_BOARD adopted by this build [skip ci]"
+      },
+      {
+        "commit": "a8118510eb10a3b062987e4bdccae37176b891ad",
+        "note": "MeloNX phase 18: 8 atomic adapters (cold pipeline cache & SPIR-V VI mask, cross-CB 2048B descriptors & pools, image suballoc, batched GetDataSliceRange, 256KiB TBDR VB mirror, zero-LOH MemoryOwner/CodeWriter/Assembler, PcmHelper SIMD & HLE IPC) [melonx-dma-core] (source commit of green MeloNX run 47239376744, pinned by dfdb1b7c0)"
+      },
+      {
+        "commit": "dfdb1b7c080ea938341354c2fee35c3703b48225",
+        "note": "build: pin MeloNX Core a8118510e (run 47239376744, phase 18) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "4c8a9d0508968ccb1aea810ca4a4e54bc65d17b3",
+        "note": "chore(delivery): prepare private IPA 879 with S2Arm 0811-0825, RPCS3 Core 955 and MeloNX phase 18 [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "6f98f52371b46fdbda0a27d176cf35b44b064742",
+        "note": "[ipa-delivery:879] build(delivery): request the private IPA 879 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "d8ee1e6d3a663b8ef46f6a85bfaf5498814106ff",
+        "note": "docs(delivery): record green private IPA 879 run 47297540899 (S2Arm 0825, RPCS3 Core 955, MeloNX p18) [skip ci] (docs only)"
+      },
+      {
+        "commit": "177d56ae5bb7d5128eb69b0a3f784afc76384b8c",
+        "note": "tools(autoresearch): retire synthetic references and require per-experiment A18 evidence [skip ci] (host tooling & docs only)"
+      },
+      {
+        "commit": "33fd3368fb42b2191ce40f175fcfc14c56839969",
+        "note": "docs: format mandatory A18 Pro commands [skip ci] (docs only)"
+      },
+      {
+        "commit": "1f428a8c00353367fb16eba047cf26e53d06f9db",
+        "note": "build(rpcs3): package Core 956 (IPA 879 Core 955 regression-fix lot, 300/300 per-experiment A18 Pro gated AutoResearch + multi-pass adversarial review PASS) [skip ci]"
+      },
+      {
+        "commit": "42afa1c717fda4c722d8131e397cb91f90bb117f",
+        "note": "[rpcs3-core-build] build(rpcs3): request 1 for Core 956 ARM64 compile (patch a9f965e3, 12 files, 535 postimages; source commit of green RPCS3 Core 956 run 47334627911, pinned by ebb811044)"
+      },
+      {
+        "commit": "ebb811044eef2ad3882c4f0aeeae6c290836fe69",
+        "note": "build(rpcs3): pin verified RPCS3 Core 956 (run 47334627911, dylib c5df7d63, fingerprint 8d8ad700) & update AI_TASK_BOARD adopted by this build [skip ci]"
+      },
+      {
+        "commit": "c063e261135750ff4eb5be6ab430a81973162e5c",
+        "note": "s2arm: audit & revert 0790-0825 regressions, fix Zelda 0.75x visual bugs, port seedds/nxnative fixes (0826-0836) + S2ArmEngineBridgePlugin.m cleanup [s2arm-engine] (source commit of green S2Arm run 47339308350, pinned by f609b6927)"
+      },
+      {
+        "commit": "f609b69278601b08460905fec834a447911a4327",
+        "note": "build(s2arm): pin verified engine 0826-0836 (run 47339308350, artifact 15846935262, fingerprint 706add40) & update README/AI_TASK_BOARD adopted by this build [skip ci]"
+      },
+      {
+        "commit": "873243a83e4806716daca3e23013837b4a06481d",
+        "note": "MeloNX phase 19: 7 atomic adapters (A18 Pro evidence-gated 50/50 + Phases 13-18 counter-expertise R1-R9 fixes, pure P17 descriptors, warm cache preservation, 512KiB image slabs, ETC2/BC7 SIMD, managed MemoryOwner & generalized policies) [melonx-dma-core] (source commit of green MeloNX run 47344039833, pinned by 09731a853)"
+      },
+      {
+        "commit": "09731a853d326e8e338e8330f70d2c91f550ff84",
+        "note": "build: pin MeloNX Core 873243a83 (run 47344039833, phase 19, fingerprint fd91b2dc) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "3d5d46d6346f1fa354a477284f1f211c66842705",
+        "note": "chore(delivery): prepare private IPA 880 with S2Arm 0826-0836, RPCS3 Core 956 and MeloNX phase 19 [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "93e3e062c036aca5bc6a85f1ad0f8cef0144d8d8",
+        "note": "[ipa-delivery:880] build(delivery): request the private IPA 880 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "7491352645fb731ce55a99492fbdf798be3e147e",
+        "note": "docs(delivery): record green private IPA 880 run 47350605895 (S2Arm 0836, RPCS3 Core 956, MeloNX p19) [skip ci]"
+      },
+      {
+        "commit": "e2d71fdf7d5a0ecfcd47c900ef8ffdf7b091e891",
+        "note": "[s2arm-engine] S2Arm consolidation 0837-0845: 0.75x/1x clipping fixes, barrier/UBO/vpool hardening, bindless pool scoped recheck, tensor dsnap keep & 3-agent audit fixups (+ S2ArmEngineBridgePlugin.m dead S2A_RB_GPU_FX_PREFIX removal)"
+      },
+      {
+        "commit": "7b793a3c04f70445e1466904e590d05fd688e382",
+        "note": "[s2arm-engine] s2arm(0846): bind local base in rs_rescale_to for Apple Clang ARC objc_externally_retained parameter (source commit of green S2Arm run 47393774946)"
+      },
+      {
+        "commit": "0198d1ec2e7944d1a3b615aad7afe60cebc2d4a8",
+        "note": "build(s2arm): pin verified consolidation engine 0837-0846 (run 47393774946) and update S2Arm docs/chart [skip ci]"
+      },
+      {
+        "commit": "4f9929db753fb7c97737a2898b9c504bcab2c5eb",
+        "note": "[s2arm-engine] S2Arm MetalFX Frame Generation 0847-0852: adaptive headroom admission, rscale/tier FI resolution, ProMotion 120 Hz hint, bit-exact mvMatch early-out, Fair continuity, iOS bridge S2A_RB_SCREEN_MAX_HZ & 3-agent audit fixups (source commit of green S2Arm run 47413467178, pinned by b62fff17b)"
+      },
+      {
+        "commit": "b62fff17bb0e8e357f3272a98f9b971127c79857",
+        "note": "build(s2arm): pin verified MetalFX FG engine 0847-0852 (run 47413467178, artifact 15885316417, fingerprint 95767cac) and update S2Arm docs/chart adopted by this build [skip ci]"
+      },
+      {
+        "commit": "d8e49df98a6206a1e445762b229e2ba256c396a2",
+        "note": "chore(delivery): prepare private IPA 881 with S2Arm 0837-0852, RPCS3 Core 956 and MeloNX phase 19 [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "5d33f00eec6e3ab8e09e7669685a699857c17d7b",
+        "note": "[ipa-delivery:881] build(delivery): request the private IPA 881 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "533ac245c2c52fd4fa910f4c592c8d755cea8015",
+        "note": "docs(delivery): record green private IPA 881 run 47419473071 (S2Arm 0852, RPCS3 Core 956, MeloNX p19) [skip ci]"
+      },
+      {
+        "commit": "9e7898d8d6375d3a53d7c5586071b3cd881d33b0",
+        "note": "[s2arm-engine] feat(s2arm): patches 0853-0860 (FG all-games pacing/live-arm/status, 0.75x pre-draw rscale & DRS thrash guard, Metal 4 pass-tail) + bridge/menu UX (source commit of green S2Arm run 47445718930, pinned by 8b963eb41)"
+      },
+      {
+        "commit": "8b963eb418f79929ae8506d5c4e23b196e630fb7",
+        "note": "s2arm: pin engine 0853-0860 (run 47445718930, artifact 15900841391, fingerprint 9282a0d2) and update README + task board adopted by this build [skip ci]"
+      },
+      {
+        "commit": "fa445fec1ebb89da3ce5e458fecd521e91f55a37",
+        "note": "MeloNX phase 20: 5 atomic adapters (P0 SIGSEGV 11 descriptor-template lifetime fix, P1 RAM Donor UMA/LOH, P2 S2Arm Metal-native transposition, 51/51 A18 Pro evidence-gated; source commit of green MeloNX build-smoke run 47461527345) [melonx-dma-core]"
+      },
+      {
+        "commit": "3f6b8f82420cdc8f2c99dc94e971976c20b898d2",
+        "note": "build: pin MeloNX Core fa445fec1 (run 47461527345, artifact 15907628258, fingerprint b630fb64, phase 20) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "9b30dbcbbd760fc78c22aa4edc1ade642d89f7e9",
+        "note": "chore(delivery): prepare private IPA 882 with MeloNX phase 20, S2Arm 0853-0860 and RPCS3 Core 956 [skip ci]"
+      },
+      {
+        "commit": "b95edcc67ae4730a4a25d381092313575bf1aae4",
+        "note": "[ipa-delivery:882] build(delivery): request the private IPA 882 delivery"
+      },
+      {
+        "commit": "161ee77c20934a0f65b6d39fc527c4835b85f3d4",
+        "note": "docs(delivery): record green private IPA 882 run 47464523765 (MeloNX p20, S2Arm 0853-0860, RPCS3 Core 956) [skip ci]"
+      },
+      {
+        "commit": "4a9481aa341d571642d1f998994ac95337f72585",
+        "note": "MeloNX phase 21: P0 cross-game stability & relaunch hardening (source commit of green MeloNX build-smoke run 47474922774) [melonx-dma-core]"
+      },
+      {
+        "commit": "d87380f90b5873abcc5ed9c6f6a749068e16de08",
+        "note": "build(azahar): Series 11 MK7 8x/10x AutoResearch (patch 4012ef9a; source commit of green Libretro run 47475855477, pinned by e06414602) [libretro-source-cores]"
+      },
+      {
+        "commit": "e724727478702021480e3437c65c31b94e3f7b38",
+        "note": "build: pin MeloNX Core 4a9481aa3 (run 47474922774, artifact 15913617632, fingerprint 829c9f1e, phase 21) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "404ec574d6fa8e2091e369d26614f6a206f87a2f",
+        "note": "chore(delivery): prepare private IPA 883 with MeloNX phase 21 P0 cross-game stability (all other engines unchanged) [skip ci]"
+      },
+      {
+        "commit": "132461802010bacc9a67408113838274f88aef22",
+        "note": "[ipa-delivery:883] build(delivery): request the private IPA 883 delivery"
+      },
+      {
+        "commit": "e06414602fcd2fe2dfd52cae5b4e982857b23641",
+        "note": "docs(azahar): pin verified Series 11 iOS collection 15914520728 (run 47475855477) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "0bebacbea2ed7a3346b0ff3f62e0b8446362f45a",
+        "note": "docs(delivery): record green private IPA 883 run 47476712128 (MeloNX p21 P0 cross-game stability; all other engines unchanged) [skip ci]"
+      },
+      {
+        "commit": "8a17092f45e8c40e57e8abae72a94defc6651705",
+        "note": "chore(delivery): prepare private IPA 884 with all latest pinned engines (Azahar S11, MeloNX p21, S2Arm 0853-0860, RPCS3 Core 956) [skip ci]"
+      },
+      {
+        "commit": "2964efdda704ea7663b5e9ae6be0200a17bf5276",
+        "note": "[ipa-delivery:884] build(delivery): request the private IPA 884 delivery"
+      },
+      {
+        "commit": "473011199ee4d0daf3ebea747934153bc3aff116",
+        "note": "docs(delivery): record green private IPA 884 run 47504226028 (Azahar S11, MeloNX p21, S2Arm 0853-0860, RPCS3 Core 956) [skip ci]"
+      },
+      {
+        "commit": "6c2826d151bbd168289d1d9f27d7871fda0133bb",
+        "note": "s2arm: patches 0861-0869 Fire Emblem native perf & MetalFX FG architectural refactor + adversarial fixups [s2arm-engine]"
+      },
+      {
+        "commit": "5899c44f4a3fc0092bdaa1f0b4d61a9f6bb9ee68",
+        "note": "s2arm: update patch 0869 to use rb_fg_corr_reset in rb_fg_host_suspend (source commit of green S2Arm engine run 47582097251) [s2arm-engine]"
+      },
+      {
+        "commit": "66033622b66c81aac53413683a12d8351a72ae3d",
+        "note": "s2arm: pin verified engine 0861-0869 (run 47582097251, artifact 15960140140, fp 3e3ae65c) adopted by this build and update docs [skip ci]"
+      },
+      {
+        "commit": "f478609aa8042befb91e80d35c4bc8de77080da8",
+        "note": "chore(delivery): prepare private IPA 885 with S2Arm 0861-0869 (all other engines unchanged) [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "c3432e1e87f8e75ecb5e99534ad8fac666b2f5bd",
+        "note": "[ipa-delivery:885] build(delivery): request the private IPA 885 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "18ee0f5c1eb94857257497ba41ed8de81679ceab",
+        "note": "docs(delivery): record green private IPA 885 run 47585518592 (S2Arm 0861-0869, fp 3e3ae65c) [skip ci] (docs only)"
+      },
+      {
+        "commit": "80500bdd09954b675a196c475e8313b5eb8331ca",
+        "note": "MeloNX phase 22: P0 rendering fidelity/sync/TBDR fixes & P1 IPA 884 pacing/LOH regression recovery (source commit of green MeloNX build-smoke run 47617627535) [melonx-dma-core]"
+      },
+      {
+        "commit": "525a762a251b9aa48bd1939a06f0b68a7d79ac79",
+        "note": "build: pin MeloNX Core 80500bdd0 (run 47617627535, phase 22, artifact 15974641277, fp 02ebe043) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "a320d8f162155a59dbac9c9b1229418154fd6ea7",
+        "note": "s2arm: patches 0870-0874 effective internal resolution & shadow scaling + bridge ExportShadowScale on resume (source commit of green S2Arm engine run 47619235685) [s2arm-engine]"
+      },
+      {
+        "commit": "6bc1c9e54a17f6c3272313428365804bead6da60",
+        "note": "s2arm: pin verified engine 0870-0874 (run 47619235685, artifact 15975078444, fp 044e76b3) adopted by this build and update docs [skip ci]"
+      },
+      {
+        "commit": "9237d5570f955b7925e37b7755a08dfc3c2037f2",
+        "note": "chore(delivery): prepare private IPA 886 with MeloNX phase 22 (80500bdd0) and pinned S2Arm 0870-0874 (all other engines unchanged) [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "247a69ac1e1d3b3aa8b3de6e4e4004816f668d06",
+        "note": "[ipa-delivery:886] build(delivery): request the private IPA 886 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "e20a0a7c905831e9302d1ee329a01a6c51de639d",
+        "note": "docs(delivery): record green private IPA 886 run 47621570959 (MeloNX phase 22 80500bdd0 + pinned S2Arm 0870-0874) [skip ci] (docs only)"
+      },
+      {
+        "commit": "9e9402f16c0965966eafd93db26c404594207cb7",
+        "note": "build(azahar): Series 12 MK7 10x Karpathy AutoResearch (patch 55867b89; source commit of green Libretro run 47632468820, pinned by c132c3331) [libretro-source-cores]"
+      },
+      {
+        "commit": "c132c333172d4199a174db1bf1f8b7cb1866de2c",
+        "note": "docs(azahar): pin verified Series 12 iOS collection 15981271010 (run 47632468820) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "164f95219085f39e402d82cc3aeb0fd3731e63d5",
+        "note": "chore(delivery): prepare private IPA 887 with Azahar Series 12 (all other engines unchanged) [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "36b8af6282f3dcf7a4b67c32ad921d1ffca5795e",
+        "note": "[ipa-delivery:887] build(delivery): request the private IPA 887 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "8b30f4e30be26fca101dd606b526d8caec2d2fe0",
+        "note": "docs(delivery): record green private IPA 887 run 47635467086 (Azahar Series 12, collection 15981271010) [skip ci] (docs only)"
+      },
+      {
+        "commit": "24a28ccf070c6b9f85e932b040ad3aa0645bd443",
+        "note": "perf(ios): speed up console switching and relieve host RAM across bridges"
+      },
+      {
+        "commit": "55f4e847b2cb6e31d986370ff26d31b7c502b33e",
+        "note": "chore(delivery): prepare private IPA 888 with console-switching and host RAM relief (all engines unchanged) [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "a02e45fc500d93d2d04e03ce4188c45f3bfa2d57",
+        "note": "[ipa-delivery:888] build(delivery): request the private IPA 888 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "084ffae976cd902dda7b52a7dde7a12994cd59ab",
+        "note": "docs(delivery): record green private IPA 888 run 47644208025 (console switching & host RAM relief) [skip ci] (docs only)"
+      },
+      {
+        "commit": "d9580b7171ea76a5125c4982b27da3938924896a",
+        "note": "refactor(s2arm): consolidate patches 0320-0327, fix DLSS/shadow/park resolution scaling and TBDR clears (source commit of green S2Arm engine run 47646882595, adopted by pin 32643a562) [s2arm-engine]"
+      },
+      {
+        "commit": "5b429845e9e759c0eee72f929324426eccf4d0fb",
+        "note": "MeloNX phase 23: P0 diagonal black half-scene root-cause fix (adapt_p0_diagonal_render_fix_p23.py, BufferManager SetIndexBuffer/SetVertexBuffer/SetTransformFeedbackBuffer/SetGraphicsUniformBuffer, VtgAsComputeState, BarrierBatch, DescriptorSetUpdater, ExtraArrayBindingTable) [melonx-dma-core]"
+      },
+      {
+        "commit": "ec22e48ddc1667a2eb5c1f2ff660159f359017b0",
+        "note": "build: pin MeloNX Core 5b429845e (run 47646900416, artifact 15987425015, phase 23 P0 diagonal black half-scene fix) [skip ci]"
+      },
+      {
+        "commit": "b95152a7e20994987f27a68f77f62d4c5f1f3c64",
+        "note": "chore(delivery): prepare private IPA 889 with MeloNX phase 23 P0 diagonal render fix (all other engines unchanged) [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "7c32ba4848be8d7565f3069abe8a76199c6a78d0",
+        "note": "[ipa-delivery:889] build(delivery): request the private IPA 889 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "32643a5629f7cb90913d943b26edb5af68ceb9d4",
+        "note": "s2arm: pin consolidated engine 0320-0327 (run 47646882595, artifact 15986599977, fp 0e715e94) adopted by this build and update docs [skip ci]"
+      },
+      {
+        "commit": "3fed8227956fe52d63c35acc689eeee7f3d76372",
+        "note": "chore(delivery): prepare private IPA 890 with consolidated S2Arm 0320-0327 (all other engines unchanged) [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "b9eba89162591897d80dcc790bf4b431723cc05e",
+        "note": "[ipa-delivery:890] build(delivery): request the private IPA 890 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "c5637b6bbb8cfd7c8fb97bb72b73e3f67e9e4e6d",
+        "note": "build(azahar): Series 13 MK7 RightEyeDisabler + async D24S8 pre-stage (patch faf40f38) [libretro-source-cores]"
+      },
+      {
+        "commit": "f0bd511cf46fb4a366f945c5b4eb31a591d3f956",
+        "note": "docs(melonx): record phase 23 P0 diagonal black half-scene fix (5b429845e) and green private IPA 889 run 47648631021 [skip ci]"
+      },
+      {
+        "commit": "5cc68554e3dc6295cae3b270ba800cbca41bef3c",
+        "note": "build(azahar): pin Series 13 LibretroCores collection 15989236533 (run 47651631441) [skip ci]"
+      },
+      {
+        "commit": "ece4e9220ba7efe169c897ef19fc63181006bdea",
+        "note": "chore(delivery): prepare private IPA 891 with Azahar Series 13 (all other engines unchanged) [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "ff72b744b369bef96c90c5d2048361fc305df1d6",
+        "note": "[ipa-delivery:891] build(delivery): request the private IPA 891 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "e4cfdd354955559ac0bf085a1e3b0440596c7d0e",
+        "note": "docs(delivery): record green private IPA 890 run 47649472717 [skip ci] (documentation only)"
+      },
+      {
+        "commit": "526079b4b93c7981ae6468189724766f37921015",
+        "note": "docs(delivery): record green private IPA 891 run 47653955366 [skip ci] (documentation only)"
+      },
+      {
+        "commit": "2cf9338240e99f5ca1057afbee5ebf47d020c340",
+        "note": "refactor(melonx): Option 1 clean reset onto Phase 12 (source commit of green MeloNX Core run 47660041487, pinned by 392cf99c)"
+      },
+      {
+        "commit": "392cf99cbd6a370ea6c0061ea770a9b5f7339829",
+        "note": "chore(melonx): pin verified Option 1 Core 2cf933824 (run 47660041487, artifact 15991994080, fp 3f668b82) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "960f5a200e7412c4abafd05ed71c703591d0557c",
+        "note": "chore: retire AutoResearch and historical optimization data [skip ci] (documentation and tools only, nothing compiled)"
+      },
+      {
+        "commit": "9fe762172f2ed28cc14221bc8b2165bf91e92969",
+        "note": "refactor(s2arm): rebuild lean patch series 0320-0325 on 0001-0319 (source commit of green S2Arm engine run 47665713145, pinned by f6a88828)"
+      },
+      {
+        "commit": "f6a88828360656c7eac4f23aeca9c0dbe1de1442",
+        "note": "chore(s2arm): pin lean engine 0320-0325 (run 47665713145, artifact 15995087982, fp eac0c077) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "0cdab8843d1bf064fd4b86f66c2421f83724fb4e",
+        "note": "Playlists: touch, carousel and grid moves wait for the selection to rest; gameplay video behind the carousel (product change of this build)"
+      },
+      {
+        "commit": "0132777d7d0b6e1f134a24c6e1c3c04375386d64",
+        "note": "chore(delivery): prepare private IPA 892 with the playlist fixes, MeloNX Option 1 Core and S2Arm lean 0320-0325 [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "6b1bf454bd713a5cc2fe6bdb2b591922da91fed9",
+        "note": "[ipa-delivery:892] build(delivery): request the private IPA 892 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "9bcfe609b7dee1b36dd6f5f15642b555910b6d7b",
+        "note": "docs: record private IPA 892 (playlists, MeloNX 2cf933824, S2Arm lean 0320-0325) [skip ci] (documentation only)"
+      },
+      {
+        "commit": "969c5fcef928e7b67a1fa208b582e00ce39f404d",
+        "note": "azahar: optimize fragment shaders (FP16 + final Byteround), TBDR HSR/PassCover, D24S8 scissor check, and PSO dedup [skip ci] (source of the pinned LibretroCores collection 16007690003, adopted by this build)"
+      },
+      {
+        "commit": "c5b8f0323b859e4f6570b685a6c7486240072a91",
+        "note": "build(azahar): compile iOS libretro core (patch 74da7a9b) [libretro-source-cores] (source commit of LibretroCores run 47694491350, collection 16007690003)"
+      },
+      {
+        "commit": "0f77249e56e9964bf8c158e7bb3f85e9a263c15d",
+        "note": "build(azahar): pin LibretroCores collection 16007690003 (run 47694491350) [skip ci] (pin of the LibretroCores collection adopted by this build)"
+      },
+      {
+        "commit": "866451b57cd953a14f12be9078b8db13a78bacfb",
+        "note": "MeloNX: give the heap's free space back in play when the device itself is short of memory [melonx-dma-core] (source commit of green MeloNX Core run 47708980154, pinned by 2fc56b907; deferred as source-only by 893 and 894)"
+      },
+      {
+        "commit": "f822f2a4b3cbf0eb872b2815df5ddddc7f02d15a",
+        "note": "build(rpcs3): package Core 957 (frame work interval activity report and yield census from the December GTA V capture of Core 956, findings of an independent review and two follow-up reviews fixed) [skip ci] (source of RPCS3 Core 957)"
+      },
+      {
+        "commit": "ec91d8814302b6ff59f6c925331016f0ed383817",
+        "note": "[rpcs3-core-build] build(rpcs3): request 1 for Core 957 ARM64 compile (patch 58b94f36, 9 files, 537 postimages) (source commit of RPCS3 Core run 47717672585)"
+      },
+      {
+        "commit": "961c75a9ae1eaf0ff1eed0e6c5979086fe3c475f",
+        "note": "build(rpcs3): pin verified RPCS3 Core 957 (run 47717672585, dylib aee1bf05) & update AI_TASK_BOARD [skip ci] (pin of RPCS3 Core 957 adopted by this build)"
+      },
+      {
+        "commit": "3770542d2494ba34f1b5f145fe31dece6e3d85ba",
+        "note": "chore(delivery): prepare private IPA 893 with RPCS3 Core 957 and the Azahar collection 16007690003 [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "4619fd894eaf328253b8661c41401771ae57a3f0",
+        "note": "[ipa-delivery:893] build(delivery): request the private IPA 893 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "9327d396f882ffe1b27324a6870505154f0e4698",
+        "note": "docs(board): record the private IPA 893 delivery [skip ci] (documentation only)"
+      },
+      {
+        "commit": "5a8d727d4d42aa7f92e6eae047dc5a02c017c702",
+        "note": "feat(s2arm): patches 0326-0329 for Fire Emblem's city: game 30 on the 60 Hz link, link trace, idle scan skip, cause counters [s2arm-engine] (source commit of green S2Arm engine run 47734344434, pinned by bf877816)"
+      },
+      {
+        "commit": "bf87781640c7848f0a2979ab34ecf37fe3a9e9f4",
+        "note": "chore(s2arm): pin engine 0326-0329 (run 47734344434, artifact 16023492390, fp 9f20bb54) adopted by this build [skip ci]"
+      },
+      {
+        "commit": "cac96f8a3a0b8a1033ffc999e22873ed292d33a1",
+        "note": "chore(delivery): prepare private IPA 894 with the pinned S2Arm 0326-0329 engine [skip ci] (delivery recipe only)"
+      },
+      {
+        "commit": "a57d4abcc3212bc6da3ccd4ec83f689342a7e163",
+        "note": "[ipa-delivery:894] build(delivery): request the private IPA 894 delivery (delivery recipe only)"
+      },
+      {
+        "commit": "853f0c2082d8f33efaece2d9a6e9300b9c653bb9",
+        "note": "docs(board): record the private IPA 894 delivery (S2Arm 0326-0329) [skip ci] (documentation only)"
+      },
+      {
+        "commit": "0e081e45b3aa4c81c690b503738200e5b21c67ab",
+        "note": "feat(s2arm): patches 0331-0337 for Fire Emblem's city: GPU stops, dispatch order, waiting clears, upstream fixes [s2arm-engine] (S2Arm source commit; its patches are in the pinned engine 0338-0341 adopted by this build)"
+      },
+      {
+        "commit": "dedd1efbc2c32e51818cca4319d11d2da4662809",
+        "note": "Merge origin/Claude into Claude with the S2Arm lot 0331-0337 [s2arm-engine] (merge of the line that delivered IPAs 895 and 896, 35 commits: the XeniOS 2.3.5 Core adopted by this build (7004f5d2 request, 07d95fcb integration without the Metal Shader Converter: bridge, delivery recipe, IPA identity, notices; c904f6ee and ac137876 pin and delivery review); MeloNX Cores 2cf9338, 6f73a90e and 3271ce69 with their pins (in or superseded by the pinned Core def57cb34); RPCS3 Cores 958 and 959 (packaging, requests, pin 958; in the pinned Core 963); Azahar series 14, 14b and 16 lots 1 to 3 and Beetle PSX HW lot 1 with their collection pins (in or superseded by the Libretro collection 16072596307 adopted by this build); the IPA 895 and 896 delivery manifests and board records)"
+      },
+      {
+        "commit": "f38d14a3dfe6384435894ab59412f44028ea92ce",
+        "note": "chore(s2arm): pin engine 0331-0337 (run 47834534123, artifact 16067024621, fp 9028864b) and update docs [skip ci] (S2Arm pin superseded by the pin of the engine 0338-0341 adopted by this build)"
+      },
+      {
+        "commit": "1aac2c29091fea59459f63a877c2d9cf01dd72bb",
+        "note": "Merge origin/Claude into Claude with the S2Arm engine pin 0331-0337 [skip ci] (merge bringing 955dee1c, Azahar series 16 lot 4 source, and d2073412, Beetle PSX HW lot 2 source: both in the Libretro collection 16072596307 adopted by this build; first commit of this line holding the declared Azahar input changes)"
+      },
+      {
+        "commit": "d0198388ecd0489913d5e6ed4bd2185e0880b023",
+        "note": "build(rpcs3): pin verified RPCS3 Core 959 (run 47833902701, dylib a5a05422) & update AI_TASK_BOARD [skip ci] (RPCS3 pin superseded by the pin of Core 963 adopted by this build)"
+      },
+      {
+        "commit": "460c1722ea97ba4f135f052724611d0c5924ef05",
+        "note": "build(rpcs3): package Core 960 (two asynchronous pipeline compiler workers on 6-core iOS devices) [skip ci] (RPCS3 Core packaging; its patch is in the pinned Core 963 adopted by this build, which chains Cores 958 to 963)"
+      },
+      {
+        "commit": "625d718bc6c62072c2b85ea6d9e094dd79f14442",
+        "note": "[rpcs3-core-build] build(rpcs3): request 1 for Core 960 ARM64 compile (patch 6a142c32) (RPCS3 Core build request, workflow trigger only; superseded by the request of Core 963)"
+      },
+      {
+        "commit": "39de2b54a0be451b09edadae3bdb2427c69430eb",
+        "note": "Beetle PSX HW lot 2: pin verified iOS collection 16068685129 [skip ci] (collection registry, Libretro pin and documentation only; superseded by the collection 16072596307 adopted by this build)"
+      },
+      {
+        "commit": "d3b12f1cca59a30320ee586403b3590fb59a8b46",
+        "note": "MeloNX: a layout's command buffer slots share their free descriptor sets instead of each allocating its own [melonx-dma-core] (MeloNX source commit; its change is in the pinned Core def57cb34 adopted by this build)"
+      },
+      {
+        "commit": "a8fcdff5d8bcf5fc24cd4b081d66ac74630ea853",
+        "note": "Beetle PSX HW lot 3: incremental adaptive-smoothing mipmaps, 512 KiB VBO pool, upload ring, analog image reuse (patch 3d0d990d) [libretro-source-cores] (Libretro source commit; its change is in the Libretro collection 16072596307 adopted by this build)"
+      },
+      {
+        "commit": "c6efa3d38d27e3f525be72453d9e4f9bd2606a0a",
+        "note": "Azahar series 16 lot 4: pin the verified iOS collection 16068573440 [skip ci] (collection registry, Libretro pin and documentation only; superseded by the collection 16072596307 adopted by this build)"
+      },
+      {
+        "commit": "fcd4994f5e99f3c687e6577323cb61c71eb467a9",
+        "note": "Azahar series 16 lot 4: the depth-replacing draws fell on five stress loads (eight runs), not six [skip ci] (Azahar documentation only)"
+      },
+      {
+        "commit": "5c62807f8b0dcfedb681309eb5116d8cb1001606",
+        "note": "build(rpcs3): pin verified RPCS3 Core 960 (run 47838252394, dylib 3c7956ef) & update AI_TASK_BOARD [skip ci] (RPCS3 pin superseded by the pin of Core 963 adopted by this build)"
+      },
+      {
+        "commit": "76c6fc3885ec6758e75103a43822dcf56232e3ff",
+        "note": "chore(melonx): pin verified Core d3b12f1cc (run 47840058738, artifact 16071505273, fp f75224e1) and update AI_TASK_BOARD [skip ci] (MeloNX pin superseded by the pin of the Core def57cb34 adopted by this build)"
+      },
+      {
+        "commit": "93da4057eb976799bc9852e9914ba64a7adf5ab2",
+        "note": "MeloNX: the audio period and the display interval end in one kernel timed wait on Apple; the timer wakes threads after the kernel lock [melonx-dma-core] (MeloNX source commit; its change is in the pinned Core def57cb34 adopted by this build)"
+      },
+      {
+        "commit": "e4a91645638a080279e9fe719f5d6591d47938a7",
+        "note": "Beetle PSX HW lot 3: pin verified iOS collection 16070657760 [skip ci] (collection registry, Libretro pin and documentation only; superseded by the collection 16072596307 adopted by this build)"
+      },
+      {
+        "commit": "2f62777d0f00164b751f71e087d0bb6a0e117c57",
+        "note": "Beetle PSX lot 4: specialized CPU_RunReal, cached RAM ptrs, GTE/GP0 SDR gating, Lightrec inline RAM loads (patch 29e1d71a) [libretro-source-cores] (source commit of the Libretro collection 16072596307, run 47845541141, adopted by this build)"
+      },
+      {
+        "commit": "d11ab1e15147a9ac1a092297a05b0c85004aed24",
+        "note": "MeloNX: pin Core 93da4057e [skip ci] (MeloNX pin superseded by the pin of the Core def57cb34 adopted by this build)"
+      },
+      {
+        "commit": "d2d0dd444f068a73073e64cc93fa847b67a52984",
+        "note": "build(rpcs3): package Core 961 (GLSL to SPIR-V compile of new shaders moved from the RSX thread to the pipeline build) [skip ci] (RPCS3 Core packaging; its patch is in the pinned Core 963 adopted by this build, which chains Cores 958 to 963)"
+      },
+      {
+        "commit": "d79ebf00a9139dd2c29f8bb345d67af53c3ffcec",
+        "note": "[rpcs3-core-build] build(rpcs3): request 1 for Core 961 ARM64 compile (patch 6ce29484) (RPCS3 Core build request, workflow trigger only; superseded by the request of Core 963)"
+      },
+      {
+        "commit": "dc65b467bdaf6f9f657472cb41f8078707add167",
+        "note": "feat(s2arm): patches 0338-0341 from upstream v0.7.x: depth/stencil state keys, views of swapped-out storage, pipeline archive identity, audio sort [s2arm-engine] (S2Arm source commit; its patches are in the pinned engine 0338-0341 adopted by this build)"
+      },
+      {
+        "commit": "fcd2f37ca46ec4e889acab6c9d3774349b840f78",
+        "note": "fix(s2arm): patch 0339 also notes the storage tex_upgrade replaces, as upstream does [s2arm-engine] (S2Arm source commit; in the pinned engine 0338-0341 adopted by this build)"
+      },
+      {
+        "commit": "434368c4d70aac3f722053991160363d8ce54d29",
+        "note": "Merge branch 'Claude' of https://github.com/TarbleFR/RewindBox into Claude (merge bringing 2ff88783, MeloNX source in the pinned Core def57cb34, and cb64ad2c, the Beetle PSX lot 4 pin of the Libretro collection 16072596307 adopted by this build; source commit of the S2Arm engine run 47851821296 adopted by this build)"
+      },
+      {
+        "commit": "7b270abf7a5a5947301e587b11d17c76796c4d54",
+        "note": "build(s2arm): pin the engine with patches 0338-0341 (run 47851821296, artifact 16075413739) [skip ci] (pin of the S2Arm engine adopted by this build)"
+      },
+      {
+        "commit": "17381524aa5815dbbd8598e08c191fead2bdd20e",
+        "note": "Merge origin/Claude into Claude with the S2Arm 0338-0341 pin [skip ci] (merge bringing 78e09d79, MeloNX pin of Core 2ff88783, and 25b2675c, RPCS3 pin of Core 961: both superseded by the pins adopted by this build)"
+      },
+      {
+        "commit": "776bb062a0f5a98a5773bc7be654c48f297c4306",
+        "note": "MeloNX: pending mirror ranges that no command buffer uses any more are written to the buffer itself [melonx-dma-core] (MeloNX source commit; its change is in the pinned Core def57cb34 adopted by this build)"
+      },
+      {
+        "commit": "57c48137d27862b59c4520bc5f5c0ecb3ccc5994",
+        "note": "MeloNX: pin Core 776bb062a [skip ci] (MeloNX pin superseded by the pin of the Core def57cb34 adopted by this build)"
+      },
+      {
+        "commit": "ed475152e15c69e5d1b9059e5f6f34844b328f63",
+        "note": "build(rpcs3): package Core 962 (depth feedback chains that write only stencil keep their render pass, early depth test kept for shaders sampling the bound depth surface) [skip ci] (RPCS3 Core packaging; its patch is in the pinned Core 963 adopted by this build, which chains Cores 958 to 963)"
+      },
+      {
+        "commit": "17218a3757ef8b1725cc7b29e608bb5051ffa30a",
+        "note": "[rpcs3-core-build] build(rpcs3): request 1 for Core 962 ARM64 compile (patch 97b42d37) (RPCS3 Core build request, workflow trigger only; superseded by the request of Core 963)"
+      },
+      {
+        "commit": "6929b8b3095e1d137cf7493b1360d136f590d07a",
+        "note": "build(rpcs3): pin verified RPCS3 Core 962 (run 47870996037, dylib e300c146) & update AI_TASK_BOARD [skip ci] (RPCS3 pin superseded by the pin of Core 963 adopted by this build)"
+      },
+      {
+        "commit": "7593baeb07c9131f921d16377c7e9e3d8db08d8e",
+        "note": "MeloNX: a write to a vertex buffer bound by handle rebinds it; the same binding sent again is kept [melonx-dma-core] (MeloNX source commit; its change is in the pinned Core def57cb34 adopted by this build)"
+      },
+      {
+        "commit": "49819366908dd24f44cbba934a07eabb3439938f",
+        "note": "build(melonx): pin verified Core 7593baeb0 (run 47879488459, artifact 16088800280) & update AI_TASK_BOARD [skip ci] (MeloNX pin superseded by the pin of the Core def57cb34 adopted by this build)"
+      },
+      {
+        "commit": "e3c6c60e85194fc93dc9d7da4e4ad439fc87c5da",
+        "note": "build(rpcs3): package Core 963 (a draw that samples a bound color target reads it directly after the render pass end and its cyclic barrier instead of a full-surface copy) [skip ci] (RPCS3 Core packaging of the pinned Core 963 adopted by this build)"
+      },
+      {
+        "commit": "5b89fb229c416d2b432261cb198b312c82759383",
+        "note": "[rpcs3-core-build] build(rpcs3): request 1 for Core 963 ARM64 compile (patch a86787b1) (source commit of the RPCS3 Core 963 build, run 47889956845, adopted by this build)"
+      },
+      {
+        "commit": "513d04cef40f88891ed976c41c26e2215421f140",
+        "note": "build(rpcs3): pin verified RPCS3 Core 963 (run 47889956845, dylib 5f51902d) & update AI_TASK_BOARD [skip ci] (pin of the RPCS3 Core 963 adopted by this build)"
+      },
+      {
+        "commit": "ffd1805bc43029fa09f4202244b2da180c96a392",
+        "note": "MeloNX: a descriptor set its program already wrote with the same bytes is bound again, not rewritten [melonx-dma-core] (MeloNX source commit; its change is in the pinned Core def57cb34 adopted by this build)"
+      },
+      {
+        "commit": "df8b19b9572153a2dbc61660c79847f4d1aa5a00",
+        "note": "build(melonx): pin verified Core ffd1805bc (run 47895100698 attempt 2, artifact 16095288351) & update AI_TASK_BOARD [skip ci] (MeloNX pin superseded by the pin of the Core def57cb34 adopted by this build)"
+      },
+      {
+        "commit": "def57cb3419a4956dcb2b67fc13deea07147d62f",
+        "note": "MeloNX: the audio output converts into one array per session and reuses its PCM16 snapshots; no flush array [melonx-dma-core] (source commit of the MeloNX Core def57cb34, run 47907121210, adopted by this build)"
+      },
+      {
+        "commit": "f1e1de8a40110fde49e3f3bcc3d282deaba524c2",
+        "note": "build(melonx): pin verified Core def57cb34 (run 47907121210, artifact 16099224107) & update AI_TASK_BOARD [skip ci] (pin of the MeloNX Core def57cb34 adopted by this build)"
+      }
+    ],
+    "sourceOnly": [],
+    "promotedCommits": []
+  }
+}
