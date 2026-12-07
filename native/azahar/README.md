@@ -2,7 +2,7 @@
 
 > **6 décembre 2026.** Les anciens résultats et projections du dispositif retiré ne sont pas utilisables. Référence actuelle : série 13, vérifier [source.json](source.json) et la collection épinglée. Les contrôles de justesse, les oracles image/audio et les mesures directes restent distincts des performances physiques. Voir [AGENTS.md §6](../../AGENTS.md#6-optimisations-directes--preuve-sur-appareil).
 
-Correctif `rewindbox-jit.patch` (93 fichiers, +13569/−1861) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
+Correctif `rewindbox-jit.patch` (93 fichiers, +14253/−1896) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
 (tête de `master` au 21 novembre 2026).
 
 - **Source.** Archive « unified source » de la release, avec tous les sous-modules, vérifiée par son SHA-256 :
@@ -451,6 +451,55 @@ Correctifs ciblés sur les causes observées dans le journal privé, suivis d'un
 - **Compilation iOS de la treizième série.** Run [47651631441](https://github.com/TarbleFR/RewindBox/actions/runs/47651631441) (commit `c5637b6b`, Xcode 26.3, `14m49s`, job `source-cores`, `cores` ignoré), réussi ; artefact `LibretroCores-c5637b6bbb8cfd7c8fb97bb72b73e3f67e9e4e6d` (id `15989236533`, `56 607 282` octets, `sha256:f6a1dd129d0d8e2ea8fd0ead9284b9e30c4baf075fa785ba9d2845a884449222`, vérifié contre l'API GitHub, expire le `2026-12-20T13:06:16Z`), épinglé dans `COLLECTIONS` (`.github/diagnostics/libretro_source_collections.py`). `azahar_libretro` : `768c2c984ecbb0c13f6c9b7accdca58e0f6dc56521efadc416e21d41f099c785`, `17 285 376` octets (`+32 808` o vs série 12), Mach-O `arm64`, `platform=2` (iOS `14.0.0`), `fileType=6`, interface JIT 1 (`jitArenaBytes=134217728`), `26` exports dont `_rewindbox_libretro_jit_install`, 5/5 chaînes attendues présentes, aucun import interdit (`_task_set_exception_ports`, `_mach_msg`), `sourcePatchSha256` `faf40f38…`. Comparée membre par membre à `15981271010` (247 fichiers) : seuls `azahar_libretro`, `identity.json` et `Libretro-Licenses/LIBRETRO_CORES.txt` diffèrent (`desmume_libretro`, `mednafen_psx_hw_libretro`, `mednafen_psx_libretro` et les 241 autres fichiers, soit 244 fichiers, sont identiques octet pour octet) ; `libretro_source_collections.verify` réussi.
 - **Livraison IPA privée 891.** [Manifeste gelé](../../build-utils/delivery/891.json), [run 47653955366](https://github.com/TarbleFR/RewindBox/actions/runs/47653955366) vert du premier coup sur `ff72b744b` (`preflight` `2m9s`, `republish` `2m38s`, `application` `21m39s`, groupes Flutter/natifs `not-run`, `98` images natives, `44` empreintes conservées / `2` remplacées / `13` modifiées vérifiées, `0` écart non déclaré, tous les autres moteurs de l'IPA 890 inchangés — S2Arm `0320`–`0327` `0e715e94…`, MeloNX phase 23 `90180d44…`, RPCS3 Core 956 `8d8ad700…`, Dolphin ABI 8, ARMSX2, Xenia `d143b5a1…`, `NS2Pro`, dépendances MeloNX et Sustained Execution). Artefact chiffré complet `15990701437` (`340 810 141` o, `sha256:b67947ea…`) et 4 pièces chiffrées (`15989889496`, `15989904417`, `15990178530`, `15991225037`, `85 204 462` o chacune, destinataire `delivery-rewindbox-recipient.pem`, expirent `2026-12-20`), non déchiffrée hors ligne.
 - **Statut physique iPhone 16 Pro Max (A18 Pro) `NON_CONCLUANT`** (les mesures hôte x86/lavapipe, la compilation iOS et l'empaquetage de l'IPA 891 ne prouvent ni la disparition des chutes 30–40 i/s ni 60 i/s constants en ×10 sur A18 Pro ; vérifier dans le prochain journal iPhone `disp_scale=10`, `right_eye`, `p1_confirm`/`p1_skip`, `d24s8_prestaged_async split=0`, `finishes`, `finish_ms`, `fps`, `p95`/`p99`).
+
+## Quatorzième série : soumission par passe sur MoltenVK (7 décembre 2026)
+
+**Journal analysé (observé).** Session Live Debug `2de278a6` du 7 décembre (07:32–07:46 UTC, segment 1, nouvelles
+lignes seulement), iPhone 16 Pro Max, cœur des IPA 893–895 (`74da7a9b`, déduit des compteurs : la ligne de version
+précède la base). ×10 effectif (`res=10`, `rt=2400x4000`, `disp_scale=10`), JIT Dynarmic, remise directe à Metal,
+œil droit sauté (`right_eye=1.00`). Fenêtres de 600 images :
+
+| Phase | Fenêtres | i/s | GPU ms | CPU ms | `thermal` |
+| --- | --- | --- | --- | --- | --- |
+| Menu principal (avant +373 s) | écrans 3D | 35,9–47,3 | 21–27 | 2,7–6,1 | 0 |
+| Course 1 (+397 → +645 s) | 23 | moyenne 53,8 (44,2–60,3) | moyenne 17,6 (13,0–22,6) | 4,9–6,7 | 0 |
+| Course 2 (+677 → +912 s) | 21 | moyenne 57,8 (49,6–60,0) | moyenne 15,4 (13,0–18,8) | 4,9–6,0 | 1 dès +689 s |
+
+Une seule soumission par image (`submits=1.0`). Relectures D24S8 apprises (occlusion solaire) : `finish_ms` /
+`downloads` ≈ 8,3 à 8,75 ms d'attente par relecture asynchrone ; fenêtres où le GPU n'est pas occupé tout le temps
+sous 60 i/s (ex. GPU 15,8 ms pour 18,5 ms par image). Compilations de pipelines aux changements de scène (jusqu'à 66,
+1,9 s de compilation, 221 à 475 ms d'attente) et une en course (12, 172 ms). Empreinte 1,53–1,55 Go. Les chutes de
+la course 1 (appareil froid) suivent le contenu du circuit, pas la chauffe.
+
+**Cause (code).** Azahar soumet une passe majeure (> 20 dessins) dès sa fin sur Mali et Adreno
+(`Instance::ShouldFlush`), pas sur MoltenVK : tout le travail d'une image partait en une soumission, à la fin de
+l'enregistrement. Le GPU ne pouvait commencer la première passe d'une image qu'à ce moment, et la copie anticipée de
+profondeur (fin de la passe qui l'a dessinée) partait avec la fin de l'image : la relecture de l'image suivante
+attendait donc tout le GPU de l'image précédente, puis le GPU restait inoccupé le temps que le CPU finisse l'image.
+
+**Changements du cœur (`rewindbox-jit.patch`).**
+
+| Chantier | Fichiers | Effet attendu (non mesuré sur iPhone) |
+| --- | --- | --- |
+| Soumission en fin de passe majeure sur MoltenVK | `vk_render_manager.cpp` | Même règle que Mali/Adreno (passe de plus de 20 dessins), sauf si un effacement est retenu pour une passe suivante (il serait écrit à part). Mêmes commandes, même ordre, même file : seules les frontières de soumission changent. Le GPU commence une passe pendant que le CPU enregistre la suite ; une relecture D24S8 attend sa passe, pas toute l'image. |
+| Diagnostics | `vk_rasterizer.{h,cpp}`, `vk_render_manager.h`, `vk_rewindbox_perf.h`, `renderer_vulkan.cpp` | `pass_flushes` (passes soumises dès leur fin, par image) en fin de ligne `[rb-perf] azahar draws` ; une ligne `[rb-perf] azahar pass color=FMT@ADDR depth=FMT@ADDR fb=LxH uses=CZ area=(x,y) LxH scissor=…` par forme de passe distincte (24 au plus) pour dire ce que sont les deux passes pleine taille de MK7. |
+
+**Audit du lot `969c5fce` (IPA 893–895), sans nouvelle modification.** SPIRV-Cross à la révision de MoltenVK 1.2.8
+(`de0e72a0`) ignore `RelaxedPrecision` en sortie Metal (« precision » n'existe qu'en GLSL ES) : les calculs restent
+en FP32 sur iPhone, ni gain ni risque. Banc `tools/azahar_bench` (lavapipe, `rbharness`, 26 charges dont les exemples
+citro3d et les charges MK7 du dépôt, 28 exécutions à ×1, ×8 et ×10) : série 13 (`faf40f38`) contre le cœur actuel,
+**images identiques** sur toutes les exécutions ; instructions de fragments exécutées −11 % sur `mk7c-x10` (compte
+lavapipe, pas un temps A18).
+
+**Preuves disponibles.**
+- Compilation hôte d'`azahar_libretro` ; correctif régénéré, appliqué sur l'archive rc5 vierge : arbre identique.
+- Banc : cœur actuel contre le même cœur avec la soumission par passe forcée sur tous les pilotes (pour l'exercer sur
+  lavapipe), 28 exécutions **identiques au bit près** ; `submits` passe de 1,14 à 3,14 par image sur `mk7c-x10` et
+  `rbstress-x8`. Cœur final (MoltenVK seulement) identique au cœur actuel sur `mk7c-x1` et `mk7d-x1`.
+
+**À valider sur iPhone (prochaine session).** `pass_flushes` ≈ 2 par image en course et `submits` ≈ 3 ; `finish_ms`
+/ `downloads` nettement sous 8,5 ms ; écart entre temps d'image et `gpu_ms` réduit sous 60 i/s ; FPS, p95/p99 et
+`thermal` à scène comparable ; lignes `[rb-perf] azahar pass` ; image identique (rien ne doit changer à l'écran).
 
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 

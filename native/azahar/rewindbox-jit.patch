@@ -5141,7 +5141,7 @@ index 985fe18..61777e1 100644
      bool NeedsConversion(const Surface& surface) const;
  
 diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
-index 219d11c..926d7d3 100644
+index 219d11c..db41fda 100644
 --- a/src/video_core/renderer_vulkan/renderer_vulkan.cpp
 +++ b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
 @@ -2,18 +2,22 @@
@@ -5681,7 +5681,7 @@ index 219d11c..926d7d3 100644
  
      const float buf_w = static_cast<float>(layout.width);
      const float buf_h = static_cast<float>(layout.height);
-@@ -1174,15 +1268,145 @@ void RendererVulkan::SwapBuffers() {
+@@ -1174,15 +1268,146 @@ void RendererVulkan::SwapBuffers() {
          secondary_window->PollEvents();
      }
  #endif
@@ -5805,7 +5805,7 @@ index 219d11c..926d7d3 100644
 +             "hoisted_inits={:.2f} held_chunks={:.2f} desc_reused={:.1f} lod_free={:.1f} "
 +             "xfer_drawn={:.2f} xfer_other={:.2f} over20={} over33={} pipelines={} "
 +             "pipeline_ms={:.1f} pipeline_wait_ms={:.1f} cover_color={:.2f} cover_depth={:.2f} "
-+             "cover_stencil={:.2f} cover_mpx={:.2f} right_eye={:.2f}",
++             "cover_stencil={:.2f} cover_mpx={:.2f} right_eye={:.2f} pass_flushes={:.2f}",
 +             rb_perf_frames, per_frame(c.draws), per_frame(c.fs_depth), per_frame(c.stencil_draws),
 +             per_frame(c.alpha_test), per_frame(c.fs_scissor), per_frame(c.scissor_excl),
 +             per_frame(c.resumed), per_frame(c.split_upload), per_frame(c.split_surface),
@@ -5818,7 +5818,8 @@ index 219d11c..926d7d3 100644
 +             static_cast<double>(pipeline_ns) / 1e6, static_cast<double>(pipeline_wait) / 1e6,
 +             per_frame(c.cover_color), per_frame(c.cover_depth), per_frame(c.cover_stencil),
 +             per_frame(c.cover_pixels) / 1e6,
-+             per_frame(VideoCore::RightEyeDisabler::TakeSkippedCount()));
++             per_frame(VideoCore::RightEyeDisabler::TakeSkippedCount()),
++             per_frame(c.pass_flushes));
 +    RewindBoxPerf::counters = {};
 +    rb_perf_frames = 0;
 +    rb_perf_frame_us.clear();
@@ -5828,7 +5829,7 @@ index 219d11c..926d7d3 100644
  void RendererVulkan::LimitFramesAheadOfGpu() {
      if (previous_game_frame_tick != 0) {
          scheduler.Wait(previous_game_frame_tick);
-@@ -1324,9 +1548,9 @@ void RendererVulkan::RenderScreenshotWithStagingCopy() {
+@@ -1324,9 +1549,9 @@ void RendererVulkan::RenderScreenshotWithStagingCopy() {
  
      // Destroy allocated resources
      vmaDestroyBuffer(instance.GetAllocator(), staging_buffer, allocation);
@@ -5839,7 +5840,7 @@ index 219d11c..926d7d3 100644
  }
  
  bool RendererVulkan::TryRenderScreenshotWithHostMemory() {
-@@ -1489,6 +1713,9 @@ bool RendererVulkan::TryRenderScreenshotWithHostMemory() {
+@@ -1489,6 +1714,9 @@ bool RendererVulkan::TryRenderScreenshotWithHostMemory() {
      // Image data has been copied directly to host memory
      device.destroyFramebuffer(frame.framebuffer);
      device.destroyImageView(frame.image_view);
@@ -7455,19 +7456,20 @@ index 0efcdc5..e30f7ea 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
-index 6b753b8..fb88fff 100644
+index 6b753b8..d424f96 100644
 --- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 +++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
-@@ -2,6 +2,8 @@
+@@ -2,6 +2,9 @@
  // Licensed under GPLv3 or any later version
  // Refer to the LICENSE.txt file included.
  
++#include <algorithm>
 +#include <boost/container/static_vector.hpp>
 +#include <nihstro/shader_bytecode.h>
  #include "common/alignment.h"
  #include "common/literals.h"
  #include "common/logging/log.h"
-@@ -16,7 +18,9 @@
+@@ -16,7 +19,9 @@
  #include "video_core/renderer_vulkan/renderer_vulkan.h"
  #include "video_core/renderer_vulkan/vk_instance.h"
  #include "video_core/renderer_vulkan/vk_rasterizer.h"
@@ -7477,7 +7479,7 @@ index 6b753b8..fb88fff 100644
  #include "video_core/texture/texture_decode.h"
  
  namespace Vulkan {
-@@ -33,7 +37,7 @@ using VideoCore::SurfaceType;
+@@ -33,7 +38,7 @@ using VideoCore::SurfaceType;
  using namespace Common::Literals;
  using namespace Pica::Shader::Generator;
  
@@ -7486,7 +7488,7 @@ index 6b753b8..fb88fff 100644
  constexpr u64 UNIFORM_BUFFER_SIZE = 8_MiB;
  constexpr u64 TEXTURE_BUFFER_SIZE = 2_MiB;
  
-@@ -45,6 +49,7 @@ struct DrawParams {
+@@ -45,6 +50,7 @@ struct DrawParams {
      s32 vertex_offset;
      u32 binding_count;
      std::array<u32, 16> bindings;
@@ -7494,7 +7496,7 @@ index 6b753b8..fb88fff 100644
      bool is_indexed;
  };
  
-@@ -55,6 +60,444 @@ struct DrawParams {
+@@ -55,6 +61,444 @@ struct DrawParams {
      return std::min(max_size, TEXTURE_BUFFER_SIZE);
  }
  
@@ -7939,7 +7941,7 @@ index 6b753b8..fb88fff 100644
  } // Anonymous namespace
  
  RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore& pica,
-@@ -68,7 +511,8 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
+@@ -68,7 +512,8 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
        pipeline_cache{instance, scheduler, renderpass_cache, update_queue},
        runtime{instance, scheduler, renderpass_cache, update_queue, image_count},
        res_cache{memory, custom_tex_manager, runtime, regs, renderer},
@@ -7949,7 +7951,7 @@ index 6b753b8..fb88fff 100644
        uniform_buffer{instance, scheduler, vk::BufferUsageFlagBits::eUniformBuffer,
                       UNIFORM_BUFFER_SIZE},
        texture_buffer{instance, scheduler, vk::BufferUsageFlagBits::eUniformTexelBuffer,
-@@ -90,6 +534,9 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
+@@ -90,6 +535,9 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
      MakeSoftwareVertexLayout();
      pipeline_info.state.vertex_layout = software_layout;
  
@@ -7959,7 +7961,7 @@ index 6b753b8..fb88fff 100644
      const vk::Device device = instance.GetDevice();
      texture_lf_view = device.createBufferViewUnique({
          .buffer = texture_lf_buffer.Handle(),
-@@ -123,29 +570,40 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
+@@ -123,29 +571,40 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
  
      const auto texture_set = pipeline_cache.Acquire(DescriptorHeapType::Texture);
      Surface& null_surface = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
@@ -8006,7 +8008,7 @@ index 6b753b8..fb88fff 100644
  }
  
  void RasterizerVulkan::LoadDefaultDiskResources(
-@@ -169,6 +627,7 @@ void RasterizerVulkan::LoadDefaultDiskResources(
+@@ -169,6 +628,7 @@ void RasterizerVulkan::LoadDefaultDiskResources(
      } else {
          pipeline_cache.SetProgramID(program_id);
          pipeline_cache.LoadCache(stop_loading, callback);
@@ -8014,7 +8016,7 @@ index 6b753b8..fb88fff 100644
      }
  
      if (callback) {
-@@ -177,60 +636,104 @@ void RasterizerVulkan::LoadDefaultDiskResources(
+@@ -177,60 +637,104 @@ void RasterizerVulkan::LoadDefaultDiskResources(
  }
  
  void RasterizerVulkan::SyncDrawState() {
@@ -8150,7 +8152,7 @@ index 6b753b8..fb88fff 100644
      pipeline_info.dynamic_info.stencil_reference = stencil_test.reference_value;
      pipeline_info.dynamic_info.stencil_compare_mask = stencil_test.input_mask;
      // SyncStencilWriteMask();
-@@ -270,53 +773,80 @@ void RasterizerVulkan::SetupVertexArray() {
+@@ -270,53 +774,80 @@ void RasterizerVulkan::SetupVertexArray() {
      const u32 stride_alignment = instance.GetMinVertexStrideAlignment();
  
      VertexLayout& layout = pipeline_info.state.vertex_layout;
@@ -8221,9 +8223,7 @@ index 6b753b8..fb88fff 100644
 -            attribute.type.Assign(format);
 -            attribute.size.Assign(size);
 +                const u32 input_reg = regs.vs.GetRegisterForAttribute(attribute_index);
- 
--            enable_attributes[input_reg] = true;
--            offset += vertex_attributes.GetStride(attribute_index);
++
 +                VertexAttribute& attribute = cached_va_layout.attributes[input_reg];
 +                attribute.binding.Assign(cached_va_layout.binding_count);
 +                attribute.location.Assign(input_reg);
@@ -8234,7 +8234,9 @@ index 6b753b8..fb88fff 100644
 +                cached_va_enable[input_reg] = true;
 +                offset += size * elem_bytes;
 +            }
-+
+ 
+-            enable_attributes[input_reg] = true;
+-            offset += vertex_attributes.GetStride(attribute_index);
 +            // Create the binding associated with this loader
 +            VertexBinding& binding = cached_va_layout.bindings[cached_va_layout.binding_count];
 +            binding.binding.Assign(cached_va_layout.binding_count);
@@ -8268,7 +8270,7 @@ index 6b753b8..fb88fff 100644
          res_cache.FlushRegion(data_addr, data_size);
  
          const MemoryRef src_ref = memory.GetPhysicalRef(data_addr);
-@@ -330,26 +860,19 @@ void RasterizerVulkan::SetupVertexArray() {
+@@ -330,26 +861,19 @@ void RasterizerVulkan::SetupVertexArray() {
          u8* dst_ptr = array_ptr + buffer_offset;
  
          // Align stride up if required by Vulkan implementation.
@@ -8302,7 +8304,7 @@ index 6b753b8..fb88fff 100644
          buffer_offset += Common::AlignUp(aligned_stride * vertex_num, 4);
      }
  
-@@ -359,41 +882,200 @@ void RasterizerVulkan::SetupVertexArray() {
+@@ -359,41 +883,200 @@ void RasterizerVulkan::SetupVertexArray() {
      SetupFixedAttribs();
  }
  
@@ -8533,7 +8535,7 @@ index 6b753b8..fb88fff 100644
          }
      }
  
-@@ -402,22 +1084,60 @@ void RasterizerVulkan::SetupFixedAttribs() {
+@@ -402,22 +1085,60 @@ void RasterizerVulkan::SetupFixedAttribs() {
      // errors if the shader ever decides to use it.
      for (u32 i = 0; i < 16; i++) {
          if (!enable_attributes[i]) {
@@ -8601,7 +8603,7 @@ index 6b753b8..fb88fff 100644
  }
  
  bool RasterizerVulkan::SetupVertexShader() {
-@@ -447,6 +1167,7 @@ bool RasterizerVulkan::SetupGeometryShader() {
+@@ -447,6 +1168,7 @@ bool RasterizerVulkan::SetupGeometryShader() {
  }
  
  bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
@@ -8609,7 +8611,7 @@ index 6b753b8..fb88fff 100644
      if (regs.pipeline.use_gs != Pica::PipelineRegs::UseGS::No) {
          if (regs.pipeline.gs_config.mode != Pica::PipelineRegs::GSMode::Point) {
              return false;
-@@ -456,12 +1177,15 @@ bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
+@@ -456,12 +1178,15 @@ bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
          }
      }
  
@@ -8631,7 +8633,7 @@ index 6b753b8..fb88fff 100644
      }
  
      // Vertex data setup might involve scheduler flushes so perform it
-@@ -484,7 +1208,17 @@ bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
+@@ -484,7 +1209,17 @@ bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
  }
  
  bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed) {
@@ -8650,7 +8652,7 @@ index 6b753b8..fb88fff 100644
          SetupIndexArray();
      }
  
-@@ -494,18 +1228,20 @@ bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed) {
+@@ -494,18 +1229,20 @@ bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed) {
      }
  
      const DrawParams params = {
@@ -8676,7 +8678,7 @@ index 6b753b8..fb88fff 100644
          if (params.is_indexed) {
              cmdbuf.drawIndexed(params.vertex_count, 1, 0, params.vertex_offset, 0);
          } else {
-@@ -516,6 +1252,64 @@ bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed) {
+@@ -516,6 +1253,64 @@ bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed) {
      return true;
  }
  
@@ -8741,7 +8743,7 @@ index 6b753b8..fb88fff 100644
  void RasterizerVulkan::SetupIndexArray() {
      const bool index_u8 = regs.pipeline.index_array.format == 0;
      const bool native_u8 = index_u8 && instance.IsIndexTypeUint8Supported();
-@@ -539,10 +1333,198 @@ void RasterizerVulkan::SetupIndexArray() {
+@@ -539,10 +1334,235 @@ void RasterizerVulkan::SetupIndexArray() {
  
      stream_buffer.Commit(index_buffer_size);
  
@@ -8928,6 +8930,43 @@ index 6b753b8..fb88fff 100644
 +#endif
 +}
 +
++void RasterizerVulkan::NotePassShape(const Common::Rectangle<u32>& draw_rect, bool uses_color,
++                                     bool uses_depth) {
++    // RewindBox: one line per distinct shape of guest render pass (targets, guest size, render
++    // area, first scissor), at most 24 per session, so that a device journal says what the passes
++    // of a frame are (rt_mpx counts their areas, not which targets they draw into).
++    struct Shape {
++        PassTargets targets;
++        bool uses_color;
++        bool uses_depth;
++        u32 area_w;
++        u32 area_h;
++        bool operator==(const Shape&) const = default;
++    };
++    static boost::container::static_vector<Shape, 24> seen;
++    const vk::Rect2D area = renderpass_cache.CurrentRenderArea();
++    const Shape shape{
++        .targets = pass_targets,
++        .uses_color = uses_color,
++        .uses_depth = uses_depth,
++        .area_w = area.extent.width,
++        .area_h = area.extent.height,
++    };
++    if (seen.size() == seen.capacity() ||
++        std::find(seen.begin(), seen.end(), shape) != seen.end()) {
++        return;
++    }
++    seen.push_back(shape);
++    LOG_INFO(Render_Vulkan,
++             "[rb-perf] azahar pass color={}@{:08X} depth={}@{:08X} fb={}x{} uses={}{} "
++             "area=({},{}) {}x{} scissor=({},{})-({},{})",
++             shape.targets.color_format, shape.targets.color_addr, shape.targets.depth_format,
++             shape.targets.depth_addr, shape.targets.width, shape.targets.height,
++             uses_color ? "C" : "-", uses_depth ? "Z" : "-", area.offset.x, area.offset.y,
++             area.extent.width, area.extent.height, draw_rect.left, draw_rect.bottom,
++             draw_rect.right, draw_rect.top);
++}
++
 +void RasterizerVulkan::NotePassCoverReject(u8 reason, u16 mask, u32 flags) {
 +    if (pass_cover_diag_count >= pass_cover_diag_seen.size()) {
 +        return;
@@ -8944,7 +8983,7 @@ index 6b753b8..fb88fff 100644
  }
  
  void RasterizerVulkan::DrawTriangles() {
-@@ -550,6 +1532,21 @@ void RasterizerVulkan::DrawTriangles() {
+@@ -550,6 +1570,21 @@ void RasterizerVulkan::DrawTriangles() {
          return;
      }
  
@@ -8966,7 +9005,7 @@ index 6b753b8..fb88fff 100644
      pipeline_info.state.rasterization.topology.Assign(Pica::PipelineRegs::TriangleTopology::List);
      pipeline_info.state.vertex_layout = software_layout;
  
-@@ -562,24 +1559,74 @@ void RasterizerVulkan::DrawTriangles() {
+@@ -562,24 +1597,74 @@ void RasterizerVulkan::DrawTriangles() {
  bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      MICROPROFILE_SCOPE(Vulkan_Drawing);
      SyncDrawState();
@@ -9045,7 +9084,7 @@ index 6b753b8..fb88fff 100644
  
      const auto draw_rect = fb_helper.DrawRect();
      if (draw_rect.GetArea() == 0) {
-@@ -590,6 +1637,82 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -590,6 +1675,82 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      pipeline_info.state.attachments.depth = framebuffer->Format(SurfaceType::Depth);
      pipeline_info.state.attachments.sample_count = framebuffer->Samples();
  
@@ -9128,7 +9167,7 @@ index 6b753b8..fb88fff 100644
      // Update scissor uniforms
      const auto [scissor_x1, scissor_y2, scissor_x2, scissor_y1] = fb_helper.Scissor();
      if (fs_data.scissor_x1 != scissor_x1 || fs_data.scissor_x2 != scissor_x2 ||
-@@ -603,19 +1726,562 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -603,19 +1764,566 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      }
  
      // Sync and bind the texture surfaces
@@ -9676,6 +9715,7 @@ index 6b753b8..fb88fff 100644
 +            }
 +        }
 +    }
++    const u64 passes_before = RewindBoxPerf::counters.passes;
 +    renderpass_cache.BeginRendering(framebuffer, fb_helper.FramebufferRect(), stencil_plan,
 +                                    draw_rect, pass_cover);
 +    {
@@ -9689,12 +9729,15 @@ index 6b753b8..fb88fff 100644
 +            .height = config.GetHeight(),
 +        };
 +    }
++    if (RewindBoxPerf::counters.passes != passes_before) {
++        NotePassShape(draw_rect, using_color_fb, using_depth_fb);
++    }
 +    renderpass_cache.NoteDraw(draw_rect);
 +    renderpass_cache.NoteBound(draw_bound);
  
      // Configure viewport and scissor
      const auto viewport = fb_helper.Viewport();
-@@ -625,7 +2291,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -625,7 +2333,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
          viewport.x + viewport.width,
          viewport.y + viewport.height,
      };
@@ -9703,7 +9746,7 @@ index 6b753b8..fb88fff 100644
  
      // Draw the vertex batch
      bool succeeded = true;
-@@ -641,8 +2307,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -641,8 +2349,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
          std::memcpy(buffer, vertex_batch.data(), vertex_size);
          stream_buffer.Commit(vertex_size);
  
@@ -9715,7 +9758,7 @@ index 6b753b8..fb88fff 100644
              cmdbuf.draw(vertex_count, 1, 0, 0);
          });
      }
-@@ -651,67 +2318,109 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -651,67 +2360,109 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      return succeeded;
  }
  
@@ -9783,13 +9826,13 @@ index 6b753b8..fb88fff 100644
 +    };
 +    const vk::Image fb_color_image =
 +        framebuffer->shadow_rendering ? vk::Image{} : framebuffer->Images()[0];
-+
-+    // RewindBox: the writes are collected, then bound by CommitSet (a new set, or the last one
-+    // when it holds the same descriptors).
-+    texture_writes.entries.clear();
  
 -    for (u32 texture_index = 0; texture_index < pica_textures.size(); ++texture_index) {
 -        const auto& texture = pica_textures[texture_index];
++    // RewindBox: the writes are collected, then bound by CommitSet (a new set, or the last one
++    // when it holds the same descriptors).
++    texture_writes.entries.clear();
++
 +    for (u32 texture_index = 0; texture_index < 3; ++texture_index) {
 +        const auto& config = *configs[texture_index];
  
@@ -9865,7 +9908,7 @@ index 6b753b8..fb88fff 100644
                  continue;
              }
              default:
-@@ -721,58 +2430,125 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
+@@ -721,58 +2472,125 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
  
          // Bind the texture provided by the rasterizer cache
          Surface& surface = res_cache.GetTextureSurface(texture);
@@ -10012,7 +10055,7 @@ index 6b753b8..fb88fff 100644
      using CubeFace = Pica::TexturingRegs::CubeFace;
      auto info = Pica::Texture::TextureInfo::FromPicaRegister(texture.config, texture.format);
      constexpr std::array faces = {
-@@ -789,13 +2565,13 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
+@@ -789,13 +2607,13 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
          const VideoCore::SurfaceId surface_id = res_cache.GetTextureSurface(info);
          Surface& surface = res_cache.GetSurface(surface_id);
          surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
@@ -10030,7 +10073,7 @@ index 6b753b8..fb88fff 100644
      using CubeFace = Pica::TexturingRegs::CubeFace;
      const VideoCore::TextureCubeConfig config = {
          .px = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveX),
-@@ -811,7 +2587,8 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
+@@ -811,7 +2629,8 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
  
      Surface& surface = res_cache.GetTextureCube(config);
      Sampler& sampler = res_cache.GetSampler(texture.config);
@@ -10040,7 +10083,7 @@ index 6b753b8..fb88fff 100644
  }
  
  void RasterizerVulkan::FlushAll() {
-@@ -836,6 +2613,7 @@ void RasterizerVulkan::ClearAll(bool flush) {
+@@ -836,6 +2655,7 @@ void RasterizerVulkan::ClearAll(bool flush) {
  }
  
  bool RasterizerVulkan::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
@@ -10048,7 +10091,7 @@ index 6b753b8..fb88fff 100644
      return res_cache.AccelerateDisplayTransfer(config);
  }
  
-@@ -844,6 +2622,7 @@ bool RasterizerVulkan::AccelerateTextureCopy(const Pica::DisplayTransferConfig&
+@@ -844,6 +2664,7 @@ bool RasterizerVulkan::AccelerateTextureCopy(const Pica::DisplayTransferConfig&
  }
  
  bool RasterizerVulkan::AccelerateFill(const Pica::MemoryFillConfig& config) {
@@ -10056,7 +10099,7 @@ index 6b753b8..fb88fff 100644
      return res_cache.AccelerateFill(config);
  }
  
-@@ -873,6 +2652,53 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
+@@ -873,6 +2694,53 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
      Surface& src_surface = res_cache.GetSurface(src_surface_id);
      const u32 scaled_width = src_surface.GetScaledWidth();
      const u32 scaled_height = src_surface.GetScaledHeight();
@@ -10110,7 +10153,7 @@ index 6b753b8..fb88fff 100644
  
      screen_info.texcoords = Common::Rectangle<f32>(
          (float)src_rect.bottom / (float)scaled_height, (float)src_rect.left / (float)scaled_width,
-@@ -1038,10 +2864,16 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
+@@ -1038,10 +2906,16 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
          return;
      }
  
@@ -10128,7 +10171,7 @@ index 6b753b8..fb88fff 100644
  
      u32 used_bytes = 0;
  
-@@ -1060,9 +2892,8 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
+@@ -1060,9 +2934,8 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
      }
  
      if (sync_vs_pica || invalidate) {
@@ -10140,7 +10183,7 @@ index 6b753b8..fb88fff 100644
          pipeline_cache.UpdateRange(0, offset + used_bytes);
          pica.vs_setup.uniforms_dirty = false;
          used_bytes += uniform_size_aligned_vs_pica;
-@@ -1084,6 +2915,7 @@ void RasterizerVulkan::SwitchDiskResources(u64 title_id) {
+@@ -1084,6 +2957,7 @@ void RasterizerVulkan::SwitchDiskResources(u64 title_id) {
  
      pipeline_cache.SetAccurateMul(accurate_mul);
      pipeline_cache.SwitchCache(title_id, stop_loading, switch_disk_resources_callback);
@@ -10149,7 +10192,7 @@ index 6b753b8..fb88fff 100644
      if (switch_disk_resources_callback) {
          switch_disk_resources_callback(VideoCore::LoadCallbackStage::Complete, 0, 0, "");
 diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.h b/src/video_core/renderer_vulkan/vk_rasterizer.h
-index 3c7ebb5..9754b2f 100644
+index 3c7ebb5..1376827 100644
 --- a/src/video_core/renderer_vulkan/vk_rasterizer.h
 +++ b/src/video_core/renderer_vulkan/vk_rasterizer.h
 @@ -4,6 +4,8 @@
@@ -10285,7 +10328,7 @@ index 3c7ebb5..9754b2f 100644
  
      StreamBuffer stream_buffer;     ///< Vertex+Index buffer
      StreamBuffer uniform_buffer;    ///< Uniform buffer
-@@ -143,6 +218,90 @@ private:
+@@ -143,6 +218,94 @@ private:
      u32 uniform_size_aligned_vs;
      u32 uniform_size_aligned_fs;
      bool async_shaders{false};
@@ -10363,6 +10406,10 @@ index 3c7ebb5..9754b2f 100644
 +    };
 +    std::array<VSInputMaskEntry, 32> vs_input_mask_cache{};
 +
++    /// RewindBox: logs the first render pass of each distinct shape (targets, size, area).
++
++    void NotePassShape(const Common::Rectangle<u32>& draw_rect, bool uses_color, bool uses_depth);
++
 +    void NotePassCoverReject(u8 reason, u16 mask, u32 flags);
 +    struct PassCoverDiagKey {
 +        u32 flags{};
@@ -10377,7 +10424,7 @@ index 3c7ebb5..9754b2f 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_render_manager.cpp b/src/video_core/renderer_vulkan/vk_render_manager.cpp
-index 4ac6928..b87fc77 100644
+index 4ac6928..78e90e4 100644
 --- a/src/video_core/renderer_vulkan/vk_render_manager.cpp
 +++ b/src/video_core/renderer_vulkan/vk_render_manager.cpp
 @@ -2,12 +2,14 @@
@@ -10403,7 +10450,8 @@ index 4ac6928..b87fc77 100644
 +    : instance{instance}, scheduler{scheduler} {
 +    scheduler.RegisterBeforeRecord([this] { FlushDeferredClears(); });
 +}
-+
+ 
+-RenderManager::~RenderManager() = default;
 +RenderManager::~RenderManager() {
 +    scheduler.CancelBeforeRecord();
 +    scheduler.RegisterBeforeRecord({});
@@ -10440,8 +10488,7 @@ index 4ac6928..b87fc77 100644
 +    }
 +    return {render_area.extent.width, render_area.extent.height, false};
 +}
- 
--RenderManager::~RenderManager() = default;
++
 +bool RenderManager::HasDeferredClearFor(const Framebuffer* framebuffer) const noexcept {
 +    if (deferred_clears.empty() || !framebuffer) {
 +        return false;
@@ -10962,7 +11009,7 @@ index 4ac6928..b87fc77 100644
      scheduler.Record([info = new_pass](vk::CommandBuffer cmdbuf) {
          const vk::RenderPassBeginInfo renderpass_begin_info = {
              .renderPass = info.render_pass,
-@@ -125,15 +645,55 @@ void RenderManager::EndRendering() {
+@@ -125,15 +645,72 @@ void RenderManager::EndRendering() {
                                 num_barriers, barriers.data());
      });
  
@@ -11008,18 +11055,35 @@ index 4ac6928..b87fc77 100644
 +    drawn_x0 = drawn_y0 = ~0u;
 +    drawn_x1 = drawn_y1 = 0;
 +
++    const u64 tick_before_end = scheduler.CurrentTick();
 +    if (on_end_rendering) {
 +        on_end_rendering();
++    }
++    if (scheduler.CurrentTick() != tick_before_end) {
++        // A learned depth readback already submitted this pass (TextureRuntime).
++        num_draws = 0;
++        return;
 +    }
  
      // The Mali guide recommends flushing at the end of each major renderpass
      // Testing has shown this has a significant effect on rendering performance
 -    if (num_draws > MinDrawsToFlush && instance.ShouldFlush()) {
-+    if (num_draws > MinDrawsToFlush && instance.ShouldFlush() && !scheduler.IsSubmitting()) {
++    // RewindBox (Apple through MoltenVK): the same, so that the GPU starts a major pass while
++    // the emulation thread records the rest of the frame. With one submission per frame, the GPU
++    // waited for the end of the frame's recording (iPhone logs: GPU time under the frame time
++    // below 60 FPS), and a learned depth readback, copied at the end of its pass, waited for the
++    // whole previous frame (about 8.5 ms each). Same commands in the same order on the same
++    // queue; only the submission boundaries move. Not while a clear is held for a later pass:
++    // the submission would record it on its own instead of folding it into that pass.
++    const bool flush_major_pass =
++        instance.ShouldFlush() ||
++        (instance.GetDriverID() == vk::DriverId::eMoltenvk && deferred_clears.empty());
++    if (num_draws > MinDrawsToFlush && flush_major_pass && !scheduler.IsSubmitting()) {
++        RewindBoxPerf::counters.pass_flushes++;
          scheduler.Flush();
          num_draws = 0;
      }
-@@ -160,7 +720,7 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
+@@ -160,7 +737,7 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
      const u32 samples_index = static_cast<u32>(std::bit_width(sample_count) - 1);
  
      vk::UniqueRenderPass& renderpass =
@@ -11028,7 +11092,7 @@ index 4ac6928..b87fc77 100644
      if (!renderpass) {
          const vk::Format color_format = instance.GetTraits(color).native;
          const vk::Format depth_format = instance.GetTraits(depth).native;
-@@ -176,8 +736,104 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
+@@ -176,8 +753,104 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
      return *renderpass;
  }
  
@@ -11133,7 +11197,7 @@ index 4ac6928..b87fc77 100644
  
      boost::container::static_vector<vk::AttachmentDescription, 2> attachments{};
      bool use_color = false;
-@@ -189,7 +845,7 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
+@@ -189,7 +862,7 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
          attachments.emplace_back(vk::AttachmentDescription{
              .format = color,
              .samples = vk::SampleCountFlagBits::e1,
@@ -11142,7 +11206,7 @@ index 4ac6928..b87fc77 100644
              .storeOp = vk::AttachmentStoreOp::eStore,
              .stencilLoadOp = vk::AttachmentLoadOp::eDontCare,
              .stencilStoreOp = vk::AttachmentStoreOp::eDontCare,
-@@ -209,10 +865,10 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
+@@ -209,10 +882,10 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
          attachments.emplace_back(vk::AttachmentDescription{
              .format = depth,
              .samples = vk::SampleCountFlagBits::e1,
@@ -11157,7 +11221,7 @@ index 4ac6928..b87fc77 100644
              .finalLayout = vk::ImageLayout::eGeneral,
          });
 diff --git a/src/video_core/renderer_vulkan/vk_render_manager.h b/src/video_core/renderer_vulkan/vk_render_manager.h
-index 8d6270d..409c980 100644
+index 8d6270d..9212fa5 100644
 --- a/src/video_core/renderer_vulkan/vk_render_manager.h
 +++ b/src/video_core/renderer_vulkan/vk_render_manager.h
 @@ -4,8 +4,13 @@
@@ -11221,7 +11285,7 @@ index 8d6270d..409c980 100644
  class RenderManager {
      static constexpr u32 NumColorFormats = static_cast<u32>(VideoCore::PixelFormat::NumColorFormat);
      static constexpr u32 NumDepthFormats = static_cast<u32>(VideoCore::PixelFormat::NumDepthFormat);
-@@ -46,23 +91,179 @@ public:
+@@ -46,23 +91,184 @@ public:
      ~RenderManager();
  
      /// Begins a new renderpass with the provided framebuffer as render target.
@@ -11285,6 +11349,11 @@ index 8d6270d..409c980 100644
 +    /// RewindBox: true while any render pass is open.
 +    [[nodiscard]] bool IsAnyRendering() const noexcept {
 +        return static_cast<bool>(pass.render_pass);
++    }
++
++    /// RewindBox: render area of the open render pass (empty when none is open).
++    [[nodiscard]] vk::Rect2D CurrentRenderArea() const noexcept {
++        return pass.render_pass ? pass.render_area : vk::Rect2D{};
 +    }
 +
 +    /// RewindBox: true while the render pass of `framebuffer` is open.
@@ -11402,7 +11471,7 @@ index 8d6270d..409c980 100644
      /// Creates an MSAA renderpass configured appropriately and stores it in cached_renderpasses
      vk::UniqueRenderPass CreateRenderPassMSAA(vk::Format color, vk::Format depth,
                                                vk::AttachmentLoadOp load_op,
-@@ -71,14 +272,54 @@ private:
+@@ -71,14 +277,54 @@ private:
  private:
      const Instance& instance;
      Scheduler& scheduler;
@@ -11492,10 +11561,10 @@ index 9c5b7e8..0afd414 100644
      std::vector<vk::DescriptorSet> descriptor_sets;
 diff --git a/src/video_core/renderer_vulkan/vk_rewindbox_perf.h b/src/video_core/renderer_vulkan/vk_rewindbox_perf.h
 new file mode 100644
-index 0000000..ae806e7
+index 0000000..1d0c87e
 --- /dev/null
 +++ b/src/video_core/renderer_vulkan/vk_rewindbox_perf.h
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,152 @@
 +// Copyright 2026 RewindBox contributors
 +// Licensed under GPLv2 or any later version
 +// Refer to the misc/licenses/gplv2.txt file included.
@@ -11590,6 +11659,8 @@ index 0000000..ae806e7
 +    u64 cover_depth{};  ///< passes begun without loading depth (not loaded, or cleared to it)
 +    u64 cover_stencil{}; ///< passes begun clearing the stencil to the value their first draw writes
 +    u64 cover_pixels{}; ///< render-area pixels of those passes
++    // Fourteenth series (7 December 2026).
++    u64 pass_flushes{}; ///< major passes submitted as soon as they ended (MoltenVK, Mali, Adreno)
 +};
 +
 +inline Counters counters;
