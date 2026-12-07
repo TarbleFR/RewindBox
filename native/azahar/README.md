@@ -1047,8 +1047,14 @@ Optimisations production lot 2 du 7 décembre 2026 (sur base lot 1 `6bd32bed…`
   complète de `SamplerParams` (`lod_bias`, `*2`/`*3`, `border_color`, `mip_filter`), et hachage PSO par `spirv_id`
   VS dédupliqué et formats d'attachements Vulkan natifs (`PL_CACHE` transférable préservé).
 Vérifié statiquement : `git apply --check` / `git apply` propres sur l'archive `2127.0-rc5` vierge, 0 octet CR,
-empreintes `rewindbox-jit.patch` et `RewindBoxLibretroJit.h` contrôlées. En attente de compilation iOS (`source-cores`).
-Non livré en IPA, non mesuré sur iPhone.
+empreintes `rewindbox-jit.patch` et `RewindBoxLibretroJit.h` contrôlées. Compilé pour iOS sur `Claude` (commit
+`3019e1ab7`, run `47933891720`, `14m47s`, 0 avertissement compilateur dans `src/`) et épinglé : collection
+`16112746630` (`LibretroCores-3019e1ab7d7d09258e6d98242afb5a3134884fcb`, `56 673 353` o, SHA-256
+`0cbe341c133e26b7fe7f675cc2d4c6051ab3a78279ed88d602863a33f6b71cb7`), `azahar_libretro` `73bb7e3e…` (`17 351 096` o,
+Mach-O `arm64`, iOS `14.0.0`, interface JIT 1, export `_rewindbox_libretro_jit_install`, 5/5 chaînes attendues,
+0 import interdit, `sourcePatchSha256` `2e92c98e…`), 244 autres fichiers (dont `mednafen_psx_hw_libretro`,
+`mednafen_psx_libretro` et `desmume_libretro`) identiques octet pour octet à `16109812632`. Non livré en IPA, non
+mesuré sur iPhone.
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
