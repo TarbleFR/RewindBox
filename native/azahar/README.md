@@ -527,6 +527,17 @@ par hypothèse :
 Banc : images identiques au cœur de la série 14 (`mk7c-x1`, `hazards-x1`, `rbstress-x1`) ; trace exercée sur la
 charge MK7 du banc (essai local seulement, déclenchement forcé).
 
+**Compilation iOS de la série 14b.** Run [47784139979](https://github.com/TarbleFR/RewindBox/actions/runs/47784139979)
+(commit `d9788308`, job `source-cores`, 16 min 28 s), réussi ; artefact
+`LibretroCores-d9788308e7cc531c7c193f540c6edde0709119d0` (id `16043668915`, `56 615 305` octets,
+`sha256:c3de3569d253a9ed77fd777d2bc1c41a4518563691539745f0c508b24e03e384`, expire le 21 décembre), téléchargé et
+vérifié : `azahar_libretro` `804551f8c0080ca61616da5858ff3cdddf0414d6508d0d3692fca490380e6f3a` (`17 301 768` octets,
+Mach-O arm64, iOS 14.0, interface JIT 1, export `_rewindbox_libretro_jit_install`, chaînes `gpu_split_ms` et
+`azahar seq` présentes, aucun import interdit, `sourcePatch` `b67d35f0…`). Contrôles Libretro de la recette rejoués sur
+la collection décompressée : 35 cœurs, 246 empreintes, exports ABI, 4 cœurs compilés avec leur interface JIT.
+Comparée membre par membre à `16043394641` et à `16007690003` : seuls `azahar_libretro`, `identity.json` et
+`Libretro-Licenses/LIBRETRO_CORES.txt` diffèrent. Épinglée dans `COLLECTIONS`.
+
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 
 1. Collection compilée par le job `source-cores` de ce commit, adoptée par une IPA privée (autre session) ; la

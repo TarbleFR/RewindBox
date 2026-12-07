@@ -222,6 +222,15 @@ COLLECTIONS = {
                       name='LibretroCores-ff624aa81e87e475f70b29b6194c3d3e5dcdbc23', bytes=56613918,
                       sha256='d205f8aa63f6adc7cfe72d418a0cd9d836dac85f9a0f963ac324a08be14fc783',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar series 14b (native/azahar at d9788308, patch b67d35f0): series 14 plus diagnostics only (gpu_split_ms GPU
+    # time per submission of the frame, [rb-perf] azahar seq trace of pass cuts), no rendering change; compared member
+    # by member with 16043394641 and 16007690003, only azahar_libretro (804551f8...), identity.json and
+    # Libretro-Licenses/LIBRETRO_CORES.txt differ: desmume_libretro, mednafen_psx_hw_libretro, mednafen_psx_libretro
+    # and all 241 other files (244 total) are byte for byte identical.
+    16043668915: dict(run=47784139979, source='d9788308e7cc531c7c193f540c6edde0709119d0',
+                      name='LibretroCores-d9788308e7cc531c7c193f540c6edde0709119d0', bytes=56615305,
+                      sha256='c3de3569d253a9ed77fd777d2bc1c41a4518563691539745f0c508b24e03e384',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
