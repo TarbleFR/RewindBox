@@ -117486,7 +117486,7 @@ index e354d23..90eed73 100644
  
  	// TODO: Replace with a proper manager
 diff --git a/rpcs3/Emu/RSX/VK/VKPipelineCompiler.cpp b/rpcs3/Emu/RSX/VK/VKPipelineCompiler.cpp
-index 85e981c..a0c1110 100644
+index 85e981c..ffbffbc 100644
 --- a/rpcs3/Emu/RSX/VK/VKPipelineCompiler.cpp
 +++ b/rpcs3/Emu/RSX/VK/VKPipelineCompiler.cpp
 @@ -4,6 +4,13 @@
@@ -117503,7 +117503,7 @@ index 85e981c..a0c1110 100644
  #include "util/sysinfo.hpp"
  
  namespace vk
-@@ -34,22 +41,45 @@ namespace vk
+@@ -34,22 +41,61 @@ namespace vk
  		{
  			for (auto&& job : m_work_queue.pop_all())
  			{
@@ -117539,6 +117539,22 @@ index 85e981c..a0c1110 100644
 +				}
 +				else
 +				{
++#ifdef RPCS3_IOS
++					// REWINDBOX_SPIRV_IN_WORKER_961: the shader modules of this build are compiled here, by this worker.
++					if (job.modules_func)
++					{
++						job.modules_func(job.graphics_modules);
++
++						if (!job.graphics_modules[0] || !job.graphics_modules[1])
++						{
++							// No module: the emulator stops while another thread's failed compile holds the program's
++							// stripe (compiled_handle, VKProgramBuffer.h). The build is dropped without its callback, as
++							// at REWINDBOX_ASYNC_TEARDOWN_939.
++							m_pending_jobs--;
++							continue;
++						}
++					}
++#endif
 +					auto compiled = int_compile_graphics_pipe(job.graphics_data, job.graphics_modules, job.inputs, {}, job.flags);
 +					job.callback_func(compiled);
  				}
@@ -117555,7 +117571,7 @@ index 85e981c..a0c1110 100644
  			}
  
  			thread_ctrl::wait_on(m_work_queue);
-@@ -84,6 +114,11 @@ namespace vk
+@@ -84,6 +130,11 @@ namespace vk
  		const std::vector<glsl::program_input>& fs_inputs,
  		op_flags flags)
  	{
@@ -117567,7 +117583,7 @@ index 85e981c..a0c1110 100644
  		VkPipelineShaderStageCreateInfo shader_stages[2] = {};
  		shader_stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
  		shader_stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-@@ -159,22 +194,22 @@ namespace vk
+@@ -159,22 +210,22 @@ namespace vk
  		VkPipelineColorBlendStateCreateInfo cs = create_info.state.cs;
  		cs.pAttachments = create_info.state.att_state;
  
@@ -117603,7 +117619,7 @@ index 85e981c..a0c1110 100644
  		info.pColorBlendState = &cs;
  		info.pMultisampleState = pmss;
  		info.pViewportState = &vp;
-@@ -190,10 +225,10 @@ namespace vk
+@@ -190,10 +241,10 @@ namespace vk
  		return int_compile_graphics_pipe(info, vs_inputs, fs_inputs, flags);
  	}
  
@@ -117618,7 +117634,7 @@ index 85e981c..a0c1110 100644
  		op_flags flags)
  	{
  		VkGraphicsPipelineCreateInfo create_info = pipe_info_create_fn();
-@@ -210,6 +245,10 @@ namespace vk
+@@ -210,6 +261,10 @@ namespace vk
  			return int_compile_compute_pipe(create_info, cs_inputs, flags);
  		}
  
@@ -117629,7 +117645,7 @@ index 85e981c..a0c1110 100644
  		m_work_queue.push(create_info, cs_inputs, flags, callback);
  		return {};
  	}
-@@ -239,6 +278,10 @@ namespace vk
+@@ -239,6 +294,10 @@ namespace vk
  			return int_compile_graphics_pipe(create_info, modules, vs_inputs, fs_inputs, flags);
  		}
  
@@ -117640,7 +117656,7 @@ index 85e981c..a0c1110 100644
  		m_work_queue.push(create_info, modules, vs_inputs, fs_inputs, flags, callback);
  		return {};
  	}
-@@ -254,31 +297,35 @@ namespace vk
+@@ -254,31 +313,62 @@ namespace vk
  			return int_compile_graphics_pipe(get_create_info, vs_inputs, fs_inputs, flags);
  		}
  
@@ -117673,6 +117689,33 @@ index 85e981c..a0c1110 100644
 -			{
 -				num_worker_threads = 6;
 -			}
++#ifdef RPCS3_IOS
++	std::unique_ptr<glsl::program> pipe_compiler::compile(
++		const vk::pipeline_props& create_info,
++		modules_callback_t get_modules,
++		op_flags flags, callback_t callback,
++		const std::vector<glsl::program_input>& vs_inputs,
++		const std::vector<glsl::program_input>& fs_inputs)
++	{
++		if (flags & COMPILE_INLINE)
++		{
++			VkShaderModule modules[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
++			get_modules(modules);
++			if (!modules[0] || !modules[1])
++			{
++				// The emulator stops (compiled_handle, VKProgramBuffer.h): nothing is built, the cache abandons the build.
++				return {};
++			}
++			return int_compile_graphics_pipe(create_info, modules, vs_inputs, fs_inputs, flags);
++		}
++
++		const u32 pending = ++m_pending_jobs;
++		rpcs3::ios::record_pipeline_job_queued(pending);
++		m_work_queue.push(create_info, std::move(get_modules), vs_inputs, fs_inputs, flags, callback);
++		return {};
++	}
++#endif
++
 +	void initialize_pipe_compiler(int num_worker_threads)
 +	{
 +		if (num_worker_threads == 0)
@@ -117697,7 +117740,7 @@ index 85e981c..a0c1110 100644
  			else if (hw_threads > 8)
  			{
  				num_worker_threads = 4;
-@@ -287,14 +334,28 @@ namespace vk
+@@ -287,14 +377,28 @@ namespace vk
  			{
  				num_worker_threads = 2;
  			}
@@ -117734,7 +117777,7 @@ index 85e981c..a0c1110 100644
  
  		ensure(num_worker_threads >= 1);
  		ensure(g_render_device); // "Cannot initialize pipe compiler before creating a logical device"
-@@ -318,8 +379,27 @@ namespace vk
+@@ -318,8 +422,27 @@ namespace vk
  	pipe_compiler* get_pipe_compiler()
  	{
  		ensure(g_pipe_compilers);
@@ -117765,7 +117808,7 @@ index 85e981c..a0c1110 100644
  	}
  }
 diff --git a/rpcs3/Emu/RSX/VK/VKPipelineCompiler.h b/rpcs3/Emu/RSX/VK/VKPipelineCompiler.h
-index 712505e..905061a 100644
+index 712505e..6075bc4 100644
 --- a/rpcs3/Emu/RSX/VK/VKPipelineCompiler.h
 +++ b/rpcs3/Emu/RSX/VK/VKPipelineCompiler.h
 @@ -3,6 +3,10 @@
@@ -117802,8 +117845,23 @@ index 712505e..905061a 100644
  
  			return true;
  		}
-@@ -99,6 +104,14 @@ namespace vk
+@@ -97,8 +102,29 @@ namespace vk
+ 			const std::vector<glsl::program_input>& vs_inputs,
+ 			const std::vector<glsl::program_input>& fs_inputs);
  
++#ifdef RPCS3_IOS
++		// REWINDBOX_SPIRV_IN_WORKER_961 (VKProgramBuffer.h): the vertex and fragment modules of a graphics build, given
++		// by the thread that builds it (this worker for a deferred build, the caller for an inline one).
++		using modules_callback_t = std::function<void(VkShaderModule (&)[2])>;
++
++		std::unique_ptr<glsl::program> compile(
++			const vk::pipeline_props& create_info,
++			modules_callback_t get_modules,
++			op_flags flags, callback_t callback,
++			const std::vector<glsl::program_input>& vs_inputs,
++			const std::vector<glsl::program_input>& fs_inputs);
++#endif
++
  		void operator()();
  
 +		// NEOSTATION_BUILD258_CORE_ARCHITECTURE_V1: queued plus in-flight work. The dispatcher uses this
@@ -117817,7 +117875,13 @@ index 712505e..905061a 100644
  	private:
  		class compute_pipeline_props : public VkComputePipelineCreateInfo
  		{
-@@ -127,6 +140,13 @@ namespace vk
+@@ -124,9 +150,19 @@ namespace vk
+ 			vk::pipeline_props graphics_data;
+ 			compute_pipeline_props compute_data;
+ 			VkShaderModule graphics_modules[2];
++#ifdef RPCS3_IOS
++			modules_callback_t modules_func; // REWINDBOX_SPIRV_IN_WORKER_961: fills graphics_modules in the worker
++#endif
  			std::vector<glsl::program_input> inputs;
  
  			op_flags flags;
@@ -117831,7 +117895,37 @@ index 712505e..905061a 100644
  
  			pipe_compiler_job(
  				const vk::pipeline_props& props,
-@@ -188,6 +208,7 @@ namespace vk
+@@ -148,6 +184,29 @@ namespace vk
+ 				inputs.insert(inputs.end(), fs_in.begin(), fs_in.end());
+ 			}
+ 
++#ifdef RPCS3_IOS
++			pipe_compiler_job(
++				const vk::pipeline_props& props,
++				modules_callback_t modules_fn,
++				const std::vector<glsl::program_input>& vs_in,
++				const std::vector<glsl::program_input>& fs_in,
++				op_flags flags_,
++				callback_t func)
++			{
++				callback_func = func;
++				graphics_data = props;
++				modules_func = std::move(modules_fn);
++				graphics_modules[0] = VK_NULL_HANDLE;
++				graphics_modules[1] = VK_NULL_HANDLE;
++				is_graphics_job = true;
++				flags = flags_;
++
++				inputs.reserve(vs_in.size() + fs_in.size());
++				inputs.insert(inputs.end(), vs_in.begin(), vs_in.end());
++				inputs.insert(inputs.end(), fs_in.begin(), fs_in.end());
++			}
++#endif
++
+ 			pipe_compiler_job(
+ 				graphics_pipe_create_callback_t pipe_info_create_fn,
+ 				const std::vector<glsl::program_input>& vs_in,
+@@ -188,6 +247,7 @@ namespace vk
  
  		const vk::render_device* m_device = nullptr;
  		lf_queue<pipe_compiler_job> m_work_queue;
@@ -117839,7 +117933,7 @@ index 712505e..905061a 100644
  
  		std::unique_ptr<glsl::program> int_compile_compute_pipe(
  			const VkComputePipelineCreateInfo& create_info,
-@@ -224,22 +245,34 @@ namespace rpcs3
+@@ -224,22 +284,34 @@ namespace rpcs3
  	template <>
  	inline usz hash_struct<vk::pipeline_props>(const vk::pipeline_props& pipelineProperties)
  	{
@@ -118321,18 +118415,78 @@ index a604696..63c51a9 100644
  	}
  
 diff --git a/rpcs3/Emu/RSX/VK/VKProgramBuffer.h b/rpcs3/Emu/RSX/VK/VKProgramBuffer.h
-index ad7d5a0..d050618 100644
+index ad7d5a0..6841ad3 100644
 --- a/rpcs3/Emu/RSX/VK/VKProgramBuffer.h
 +++ b/rpcs3/Emu/RSX/VK/VKProgramBuffer.h
-@@ -2,6 +2,7 @@
+@@ -2,7 +2,15 @@
  #include "VKVertexProgram.h"
  #include "VKFragmentProgram.h"
  #include "VKPipelineCompiler.h"
 +#include "vkutils/pipeline_key_normalization.h"
  #include "../Program/ProgramStateCache.h"
++#ifdef RPCS3_IOS
++#include "Emu/System.h"
++#include "Utilities/Thread.h"
++#include <array>
++#include <chrono>
++#include <mutex>
++#endif
  
  namespace vk
-@@ -38,6 +39,14 @@ namespace vk
+ {
+@@ -19,7 +27,9 @@ namespace vk
+ 		{
+ 			fragmentProgramData.Decompile(RSXFP);
+ 			fragmentProgramData.id = static_cast<u32>(ID);
++#ifndef RPCS3_IOS
+ 			fragmentProgramData.Compile();
++#endif
+ 		}
+ 
+ 		static
+@@ -27,9 +37,41 @@ namespace vk
+ 		{
+ 			vertexProgramData.Decompile(RSXVP);
+ 			vertexProgramData.id = static_cast<u32>(ID);
++#ifndef RPCS3_IOS
+ 			vertexProgramData.Compile();
++#endif
+ 		}
+ 
++#ifdef RPCS3_IOS
++		// REWINDBOX_SPIRV_IN_WORKER_961 (build_pipeline below): the module of a program, compiled by the first build that
++		// needs it. On iOS every read and write of program.handle happens here, under the lock of the program's stripe:
++		// two builds sharing a program compile it once, the second waiting for the first; two programs of one stripe
++		// compile one after the other. A compile that fails ends its thread without unwinding (this build has no C++
++		// exceptions: fmt::throw_exception leaves a named thread through thread_ctrl::emergency_exit), so its stripe
++		// stays locked: a thread waiting for that stripe gives up once the emulator stops or the thread is told to
++		// abort, which lets the renderer join its workers, and returns no module: the build that asked for it is then
++		// dropped (a deferred build, as at REWINDBOX_ASYNC_TEARDOWN_939) or abandoned (an inline one, nothing built).
++		template <typename Program>
++		static VkShaderModule compiled_handle(Program& program)
++		{
++			static std::array<std::timed_mutex, 64> s_stripes;
++			std::unique_lock lock(s_stripes[(reinterpret_cast<uptr>(&program) / 64) % s_stripes.size()], std::defer_lock);
++			while (!lock.try_lock_for(std::chrono::milliseconds(10)))
++			{
++				if (Emu.IsStopped() || (thread_ctrl::get_current() && thread_ctrl::state() == thread_state::aborting))
++				{
++					return VK_NULL_HANDLE;
++				}
++			}
++
++			if (!program.handle)
++			{
++				program.Compile();
++			}
++			return program.handle;
++		}
++#endif
++
+ 		static
+ 			void validate_pipeline_properties(const VKVertexProgram&, const VKFragmentProgram& fp, vk::pipeline_props& properties)
+ 		{
+@@ -38,6 +80,14 @@ namespace vk
  			properties.state.att_state[1].colorWriteMask &= fp.output_color_masks[1];
  			properties.state.att_state[2].colorWriteMask &= fp.output_color_masks[2];
  			properties.state.att_state[3].colorWriteMask &= fp.output_color_masks[3];
@@ -118347,20 +118501,50 @@ index ad7d5a0..d050618 100644
  		}
  
  		static
-@@ -60,7 +69,13 @@ namespace vk
- 				pipelineProperties,
- 				vertexProgramData.handle,
- 				fragmentProgramData.handle,
+@@ -56,6 +106,35 @@ namespace vk
+ 			}
+ 
+ 			auto compiler = vk::get_pipe_compiler();
 +#ifdef RPCS3_IOS
++			// REWINDBOX_SPIRV_IN_WORKER_961: a new vertex or fragment program was compiled from GLSL to SPIR-V (glslang)
++			// and given its module on the RSX thread as soon as a draw found it, before its pipeline was queued: 21 new
++			// shaders and 139 ms of the RSX thread in window 212 of the GTA V capture of Core 957, up to 10.5 ms each
++			// (COREPROF SHADERCOST534 source), while the draws of that pipeline are skipped until its build completes
++			// anyway (asynchronous shaders, the iOS default). The program is now only decompiled there (its text,
++			// bindings and output masks, which the pipeline key needs, recompile_* above); the build compiles it, once:
++			// a deferred build in its worker, an inline build (Recompiler shader mode, the shader cache preload at boot)
++			// on the calling thread before the driver call, as before. Another build sharing the program waits for the
++			// first (compiled_handle above); same text, same SPIR-V disk cache, same modules. The program objects live in
++			// the program cache, which the renderer clears only after joining the workers (VKGSRender teardown:
++			// destroy_pipe_compiler, then m_prog_buffer->clear).
++			auto& vertex_program = const_cast<vertex_program_type&>(vertexProgramData);
++			auto& fragment_program = const_cast<fragment_program_type&>(fragmentProgramData);
++			auto result = compiler->compile(
++				pipelineProperties,
++				[&vertex_program, &fragment_program](VkShaderModule (&modules)[2])
++				{
++					if ((modules[0] = compiled_handle(vertex_program)))
++					{
++						modules[1] = compiled_handle(fragment_program);
++					}
++				},
 +				// CELL559_INLINE_CALLBACK: an inline compile never stores the
 +				// callback; only a deferred job needs its own copy.
 +				compiler_flags, compile_async ? vk::pipe_compiler::callback_t(callback) : vk::pipe_compiler::callback_t{},
++				vertexProgramData.uniforms,
++				fragmentProgramData.uniforms);
 +#else
+ 			auto result = compiler->compile(
+ 				pipelineProperties,
+ 				vertexProgramData.handle,
+@@ -63,6 +142,7 @@ namespace vk
  				compiler_flags, callback,
-+#endif
  				vertexProgramData.uniforms,
  				fragmentProgramData.uniforms);
++#endif
  
+ 			return callback(result);
+ 		}
 diff --git a/rpcs3/Emu/RSX/VK/VKProgramPipeline.cpp b/rpcs3/Emu/RSX/VK/VKProgramPipeline.cpp
 index 20a4250..2772ff9 100644
 --- a/rpcs3/Emu/RSX/VK/VKProgramPipeline.cpp
