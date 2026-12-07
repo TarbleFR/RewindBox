@@ -538,6 +538,11 @@ la collection décompressée : 35 cœurs, 246 empreintes, exports ABI, 4 cœurs 
 Comparée membre par membre à `16043394641` et à `16007690003` : seuls `azahar_libretro`, `identity.json` et
 `Libretro-Licenses/LIBRETRO_CORES.txt` diffèrent. Épinglée dans `COLLECTIONS`.
 
+**Livraison.** Séries 14 et 14b embarquées dans l'IPA privée 896
+([run 47789612825](https://github.com/TarbleFR/RewindBox/actions/runs/47789612825) sur `6d703485`, collection
+`16043668915` authentifiée dans l'application, empreinte embarquée d'`azahar_libretro` `c2f40a7d…`, 98 images sans
+changement non déclaré), compilée et chiffrée ; aucune validation sur iPhone.
+
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 
 1. Collection compilée par le job `source-cores` de ce commit, adoptée par une IPA privée (autre session) ; la
