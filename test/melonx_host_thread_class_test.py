@@ -41,6 +41,10 @@ from melonx_adapter_control import control_source, files_edited_later, use_authe
 _HOLD = []
 CONTROL_SOURCE, FINAL_PREPARATION = control_source(FINAL_SOURCE, 'adapt_host_thread_class', _HOLD)
 import adapt_host_thread_class as adapter  # noqa: E402
+# After IPA 895: adapt_audio_output_reuse changes two more Ryujinx.Audio files (the compatibility layer's device session
+# and the device session's flush); the production Ryujinx.Audio built below compiles their final source, whose
+# postimages this receipt binds beside the eight files of the adapter.
+import adapt_audio_output_reuse as _audio_reuse  # noqa: E402
 
 DOTNET = os.environ.get('DOTNET', 'dotnet')
 HARNESS = ROOT / 'test/melonx_host_thread_class'
@@ -280,11 +284,11 @@ check(len(kernel) == 4 and all(mixed['sites'][thread]['requests'] == ([] if thre
 inputs = ['build-utils/melonx/adapt_host_thread_class.py', 'build-utils/melonx/adapt_session.py',
           'test/melonx_host_thread_class_test.py', 'test/melonx_host_thread_class/Program.cs', 'test/melonx_adapter_control.py',
           'test/melonx_host_thread_class_system_test.py', 'test/melonx_host_thread_class_system/Program.cs',
-          'build-utils/melonx/adapt_draw_wait_lanes.py']
+          'build-utils/melonx/adapt_draw_wait_lanes.py', 'build-utils/melonx/adapt_audio_output_reuse.py']
 sdk = subprocess.run([DOTNET, '--version'], capture_output=True, text=True, check=True).stdout.strip()
 receipt = dict(result='passed', checks=checks, finalPreparationBound=FINAL_PREPARATION,
                sourceKind='finalPreparationWithReversedControl' if FINAL_PREPARATION else 'core731Preparation',
-               postimages={p: sha(FINAL_SOURCE / p) for p in adapter.BASELINE} if FINAL_PREPARATION else {},
+               postimages={p: sha(FINAL_SOURCE / p) for p in (*adapter.BASELINE, *_audio_reuse.BASELINE)} if FINAL_PREPARATION else {},
                productionHleBuilt=True,
                comparison=dict(threadBodies=len(threads), raisedControl=sum(1 for t in threads if c['sites'][t]['requests']),
                                raisedCandidate=sum(1 for t in threads if k['sites'][t]['requests'] == INTERACTIVE),
