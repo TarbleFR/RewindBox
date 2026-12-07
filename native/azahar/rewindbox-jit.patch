@@ -342,6 +342,34 @@ index 909dde7..54f8c7e 100644
  }
  
  void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::If terminal, IR::LocationDescriptor initial_location, bool is_single_step) {
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_memory.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
+index 339e2c5..415fbe4 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
+@@ -420,8 +420,10 @@ void InlinePageTableEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx
+ 
+     SharedLabel fallback = GenSharedLabel(), end = GenSharedLabel();
+ 
++    const bool extend32 =
++        ctx.conf.absolute_offset_page_table && ctx.conf.page_table_address_space_bits == 32;
+     const auto [Xbase, Xoffset] = InlinePageTableEmitVAddrLookup<bitsize>(code, ctx, Xaddr, fallback);
+-    EmitMemoryLdr<bitsize>(code, Rvalue->index(), Xbase, Xoffset, ordered);
++    EmitMemoryLdr<bitsize>(code, Rvalue->index(), Xbase, Xoffset, ordered, extend32);
+ 
+     ctx.deferred_emits.emplace_back([&code, &ctx, inst, Xaddr = *Xaddr, Rvalue = *Rvalue, ordered, fallback, end] {
+         code.l(*fallback);
+@@ -460,8 +462,10 @@ void InlinePageTableEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ct
+ 
+     SharedLabel fallback = GenSharedLabel(), end = GenSharedLabel();
+ 
++    const bool extend32 =
++        ctx.conf.absolute_offset_page_table && ctx.conf.page_table_address_space_bits == 32;
+     const auto [Xbase, Xoffset] = InlinePageTableEmitVAddrLookup<bitsize>(code, ctx, Xaddr, fallback);
+-    EmitMemoryStr<bitsize>(code, Rvalue->index(), Xbase, Xoffset, ordered);
++    EmitMemoryStr<bitsize>(code, Rvalue->index(), Xbase, Xoffset, ordered, extend32);
+ 
+     ctx.deferred_emits.emplace_back([&code, &ctx, inst, Xaddr = *Xaddr, Rvalue = *Rvalue, ordered, fallback, end] {
+         code.l(*fallback);
 diff --git a/externals/dynarmic/src/dynarmic/backend/x64/a32_interface.cpp b/externals/dynarmic/src/dynarmic/backend/x64/a32_interface.cpp
 index d690aad..6d27e92 100644
 --- a/externals/dynarmic/src/dynarmic/backend/x64/a32_interface.cpp
@@ -2138,7 +2166,7 @@ index 1d8e0f3..2a3fd9a 100644
      SwitchableSetting<bool> is_new_3ds{true, Keys::is_new_3ds};
      SwitchableSetting<bool> lle_applets{true, Keys::lle_applets};
 diff --git a/src/core/arm/dynarmic/arm_dynarmic.cpp b/src/core/arm/dynarmic/arm_dynarmic.cpp
-index 216b409..e146495 100644
+index 216b409..6e11c41 100644
 --- a/src/core/arm/dynarmic/arm_dynarmic.cpp
 +++ b/src/core/arm/dynarmic/arm_dynarmic.cpp
 @@ -2,23 +2,31 @@
@@ -2320,7 +2348,15 @@ index 216b409..e146495 100644
      auto iter = jits.find(current_page_table);
      if (iter != jits.end()) {
          jit = iter->second.get();
-@@ -370,7 +503,25 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
+@@ -362,6 +495,7 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
+     config.callbacks = cb.get();
+     if (current_page_table) {
+         config.page_table = &current_page_table->GetPointerArray();
++        config.absolute_offset_page_table = Memory::PAGE_TABLE_USES_ABSOLUTE_OFFSET;
+     }
+     config.coprocessors[15] = std::make_shared<DynarmicCP15>(cp15_state);
+     config.define_unpredictable_behaviour = true;
+@@ -370,7 +504,25 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
      config.processor_id = GetID();
      config.global_monitor = &exclusive_monitor.monitor;
  
@@ -2368,10 +2404,18 @@ index bde9956..8bd78d8 100644
  
  } // namespace Core
 diff --git a/src/core/arm/fastinterp/fastinterp.cpp b/src/core/arm/fastinterp/fastinterp.cpp
-index cd24691..07785ed 100644
+index cd24691..2d6ee43 100644
 --- a/src/core/arm/fastinterp/fastinterp.cpp
 +++ b/src/core/arm/fastinterp/fastinterp.cpp
-@@ -577,8 +577,10 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
+@@ -4,6 +4,7 @@
+ 
+ #include <bit>
+ #include <cmath>
++#include <cstdint>
+ #include <cstring>
+ 
+ #include "common/atomic_ops.h"
+@@ -577,8 +578,10 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
          DISPATCH();                                                                                \
      } while (0)
  
@@ -2384,7 +2428,7 @@ index cd24691..07785ed 100644
          if (inst->dp.rm == 0xFF) {
              // Immediate: flags bit 0 = carry-out is imm bit 31,
              // bit 1 = complemented (ORN stores the inverted immediate)
-@@ -587,36 +589,29 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
+@@ -587,36 +590,29 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
              }
              return inst->dp.imm;
          }
@@ -2434,7 +2478,153 @@ index cd24691..07785ed 100644
      };
  
      // ========================================================================
-@@ -988,6 +983,25 @@ u32 ARM_FastInterp::ShiftNoCarry(u32 value, ShiftType type, u8 amount) {
+@@ -627,13 +623,30 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
+ 
+     u8** const local_page_ptrs = state_.page_pointers;
+ 
++    auto FastInterpPagePtr = [](u8* page, u32 addr) noexcept -> u8* {
++        if constexpr (Memory::PAGE_TABLE_USES_ABSOLUTE_OFFSET) {
++            return reinterpret_cast<u8*>(reinterpret_cast<std::uintptr_t>(page) +
++                                         static_cast<std::uintptr_t>(addr));
++        } else {
++            return page + (addr & FASTINTERP_PAGE_MASK);
++        }
++    };
++    auto FastInterpPageConstPtr = [](const u8* page, u32 addr) noexcept -> const u8* {
++        if constexpr (Memory::PAGE_TABLE_USES_ABSOLUTE_OFFSET) {
++            return reinterpret_cast<const u8*>(reinterpret_cast<std::uintptr_t>(page) +
++                                               static_cast<std::uintptr_t>(addr));
++        } else {
++            return page + (addr & FASTINTERP_PAGE_MASK);
++        }
++    };
++
+ // Fast-path read macros with direct page table access
+ #define MEM_READ8(addr, result)                                                                    \
+     do {                                                                                           \
+         const u32 _addr = (addr);                                                                  \
+         const u8* _page = local_page_ptrs[_addr >> FASTINTERP_PAGE_BITS];                          \
+         if (__builtin_expect(_page != nullptr, 1)) {                                               \
+-            (result) = _page[_addr & FASTINTERP_PAGE_MASK];                                        \
++            (result) = *FastInterpPageConstPtr(_page, _addr);                                      \
+         } else {                                                                                   \
+             (result) = memory_.Read8(_addr);                                                       \
+         }                                                                                          \
+@@ -644,7 +657,7 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
+         const u32 _addr = (addr);                                                                  \
+         const u8* _page = local_page_ptrs[_addr >> FASTINTERP_PAGE_BITS];                          \
+         if (__builtin_expect(_page != nullptr, 1)) {                                               \
+-            std::memcpy(&(result), &_page[_addr & FASTINTERP_PAGE_MASK], 2);                       \
++            std::memcpy(&(result), FastInterpPageConstPtr(_page, _addr), 2);                       \
+         } else {                                                                                   \
+             (result) = memory_.Read16(_addr);                                                      \
+         }                                                                                          \
+@@ -655,7 +668,7 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
+         const u32 _addr = (addr);                                                                  \
+         const u8* _page = local_page_ptrs[_addr >> FASTINTERP_PAGE_BITS];                          \
+         if (__builtin_expect(_page != nullptr, 1)) {                                               \
+-            std::memcpy(&(result), &_page[_addr & FASTINTERP_PAGE_MASK], 4);                       \
++            std::memcpy(&(result), FastInterpPageConstPtr(_page, _addr), 4);                       \
+         } else {                                                                                   \
+             (result) = memory_.Read32(_addr);                                                      \
+         }                                                                                          \
+@@ -668,7 +681,7 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
+         const u8 _val = (value);                                                                   \
+         u8* _page = local_page_ptrs[_addr >> FASTINTERP_PAGE_BITS];                                \
+         if (__builtin_expect(_page != nullptr, 1)) {                                               \
+-            _page[_addr & FASTINTERP_PAGE_MASK] = _val;                                            \
++            *FastInterpPagePtr(_page, _addr) = _val;                                               \
+         } else {                                                                                   \
+             memory_.Write8(_addr, _val);                                                           \
+         }                                                                                          \
+@@ -680,7 +693,7 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
+         const u16 _val = (value);                                                                  \
+         u8* _page = local_page_ptrs[_addr >> FASTINTERP_PAGE_BITS];                                \
+         if (__builtin_expect(_page != nullptr, 1)) {                                               \
+-            std::memcpy(&_page[_addr & FASTINTERP_PAGE_MASK], &_val, 2);                           \
++            std::memcpy(FastInterpPagePtr(_page, _addr), &_val, 2);                                \
+         } else {                                                                                   \
+             memory_.Write16(_addr, _val);                                                          \
+         }                                                                                          \
+@@ -692,7 +705,7 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
+         const u32 _val = (value);                                                                  \
+         u8* _page = local_page_ptrs[_addr >> FASTINTERP_PAGE_BITS];                                \
+         if (__builtin_expect(_page != nullptr, 1)) {                                               \
+-            std::memcpy(&_page[_addr & FASTINTERP_PAGE_MASK], &_val, 4);                           \
++            std::memcpy(FastInterpPagePtr(_page, _addr), &_val, 4);                                \
+         } else {                                                                                   \
+             memory_.Write32(_addr, _val);                                                          \
+         }                                                                                          \
+@@ -700,56 +713,56 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
+ 
+     // Expression-form counterparts of the statement-form MEM_* macros, used
+     // inline by the load/store, VFP, and Thumb handlers.
+-    auto MemRead8 = [this, local_page_ptrs](u32 addr) -> u8 {
++    auto MemRead8 = [this, local_page_ptrs, FastInterpPageConstPtr](u32 addr) -> u8 {
+         const u8* page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];
+         if (__builtin_expect(page != nullptr, 1)) {
+-            return page[addr & FASTINTERP_PAGE_MASK];
++            return *FastInterpPageConstPtr(page, addr);
+         }
+         return memory_.Read8(addr);
+     };
+ 
+-    auto MemRead16 = [this, local_page_ptrs](u32 addr) -> u16 {
++    auto MemRead16 = [this, local_page_ptrs, FastInterpPageConstPtr](u32 addr) -> u16 {
+         const u8* page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];
+         if (__builtin_expect(page != nullptr, 1)) {
+             u16 value;
+-            std::memcpy(&value, &page[addr & FASTINTERP_PAGE_MASK], 2);
++            std::memcpy(&value, FastInterpPageConstPtr(page, addr), 2);
+             return value;
+         }
+         return memory_.Read16(addr);
+     };
+ 
+-    auto MemRead32 = [this, local_page_ptrs](u32 addr) -> u32 {
++    auto MemRead32 = [this, local_page_ptrs, FastInterpPageConstPtr](u32 addr) -> u32 {
+         const u8* page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];
+         if (__builtin_expect(page != nullptr, 1)) {
+             u32 value;
+-            std::memcpy(&value, &page[addr & FASTINTERP_PAGE_MASK], 4);
++            std::memcpy(&value, FastInterpPageConstPtr(page, addr), 4);
+             return value;
+         }
+         return memory_.Read32(addr);
+     };
+ 
+-    auto MemWrite8 = [this, local_page_ptrs](u32 addr, u8 value) {
++    auto MemWrite8 = [this, local_page_ptrs, FastInterpPagePtr](u32 addr, u8 value) {
+         u8* page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];
+         if (__builtin_expect(page != nullptr, 1)) {
+-            page[addr & FASTINTERP_PAGE_MASK] = value;
++            *FastInterpPagePtr(page, addr) = value;
+             return;
+         }
+         memory_.Write8(addr, value);
+     };
+ 
+-    auto MemWrite16 = [this, local_page_ptrs](u32 addr, u16 value) {
++    auto MemWrite16 = [this, local_page_ptrs, FastInterpPagePtr](u32 addr, u16 value) {
+         u8* page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];
+         if (__builtin_expect(page != nullptr, 1)) {
+-            std::memcpy(&page[addr & FASTINTERP_PAGE_MASK], &value, 2);
++            std::memcpy(FastInterpPagePtr(page, addr), &value, 2);
+             return;
+         }
+         memory_.Write16(addr, value);
+     };
+ 
+-    auto MemWrite32 = [this, local_page_ptrs](u32 addr, u32 value) {
++    auto MemWrite32 = [this, local_page_ptrs, FastInterpPagePtr](u32 addr, u32 value) {
+         u8* page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];
+         if (__builtin_expect(page != nullptr, 1)) {
+-            std::memcpy(&page[addr & FASTINTERP_PAGE_MASK], &value, 4);
++            std::memcpy(FastInterpPagePtr(page, addr), &value, 4);
+             return;
+         }
+         memory_.Write32(addr, value);
+@@ -988,6 +1001,25 @@ u32 ARM_FastInterp::ShiftNoCarry(u32 value, ShiftType type, u8 amount) {
      }
  }
  
@@ -2474,6 +2664,90 @@ index bb1d464..84dffe4 100644
  
      /// Reoptimize a hot block (apply additional optimizations after detection)
      void ReoptimizeHotBlock(BasicBlock* block);
+diff --git a/src/core/arm/fastinterp/handlers/arm_loadstore.inc b/src/core/arm/fastinterp/handlers/arm_loadstore.inc
+index 9d4156d..f790519 100644
+--- a/src/core/arm/fastinterp/handlers/arm_loadstore.inc
++++ b/src/core/arm/fastinterp/handlers/arm_loadstore.inc
+@@ -421,7 +421,7 @@ handle_Ldm: {
+         for (int i = 0; i < 16; i++) {
+             if (reg_list & (1 << i)) {
+                 u32 loaded_val;
+-                std::memcpy(&loaded_val, &base_page[current & FASTINTERP_PAGE_MASK], 4);
++                std::memcpy(&loaded_val, FastInterpPageConstPtr(base_page, current), 4);
+                 state_.regs[i] = loaded_val;
+                 current += 4;
+             }
+@@ -474,7 +474,7 @@ handle_Stm: {
+         for (int i = 0; i < 16; i++) {
+             if (reg_list & (1 << i)) {
+                 u32 val = state_.regs[i];
+-                std::memcpy(&base_page[current & FASTINTERP_PAGE_MASK], &val, 4);
++                std::memcpy(FastInterpPagePtr(base_page, current), &val, 4);
+                 current += 4;
+             }
+         }
+diff --git a/src/core/arm/fastinterp/handlers/arm_misc.inc b/src/core/arm/fastinterp/handlers/arm_misc.inc
+index 0b2d082..98f81d1 100644
+--- a/src/core/arm/fastinterp/handlers/arm_misc.inc
++++ b/src/core/arm/fastinterp/handlers/arm_misc.inc
+@@ -855,7 +855,7 @@ handle_Usada8: {
+     const u32 addr = state_.regs[inst->dp.rn];                                                      \
+     memtype value;                                                                                  \
+     if (u8* page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS]) {                                 \
+-        std::memcpy(&value, &page[addr & FASTINTERP_PAGE_MASK], sizeof(memtype));                   \
++        std::memcpy(&value, FastInterpPageConstPtr(page, addr), sizeof(memtype));                   \
+     } else {                                                                                        \
+         value = memory_.memread(addr);                                                              \
+     }                                                                                               \
+@@ -872,7 +872,7 @@ handle_Usada8: {
+         const memtype expected = static_cast<memtype>(exclusive_.value);                            \
+         if (u8* page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS]) {                             \
+             ok = Common::AtomicCompareAndSwap(                                                      \
+-                reinterpret_cast<volatile memtype*>(&page[addr & FASTINTERP_PAGE_MASK]), (srcval),  \
++                reinterpret_cast<volatile memtype*>(FastInterpPagePtr(page, addr)), (srcval),       \
+                 expected);                                                                          \
+         } else {                                                                                    \
+             ok = memory_.memwrite(addr, (srcval), expected);                                        \
+diff --git a/src/core/arm/fastinterp/handlers/thumb16.inc b/src/core/arm/fastinterp/handlers/thumb16.inc
+index 1b577ea..6cad9df 100644
+--- a/src/core/arm/fastinterp/handlers/thumb16.inc
++++ b/src/core/arm/fastinterp/handlers/thumb16.inc
+@@ -892,7 +892,7 @@ handle_ThumbPush: {
+         for (int i = 0; i < 16; i++) {
+             if (reglist & (1 << i)) {
+                 u32 val = state_.regs[i];
+-                std::memcpy(&base_page[addr & FASTINTERP_PAGE_MASK], &val, 4);
++                std::memcpy(FastInterpPagePtr(base_page, addr), &val, 4);
+                 addr += 4;
+             }
+         }
+@@ -924,7 +924,7 @@ handle_ThumbPop: {
+         for (int i = 0; i < 16; i++) {
+             if (reglist & (1 << i)) {
+                 u32 loaded_val;
+-                std::memcpy(&loaded_val, &base_page[addr & FASTINTERP_PAGE_MASK], 4);
++                std::memcpy(&loaded_val, FastInterpPageConstPtr(base_page, addr), 4);
+                 state_.regs[i] = loaded_val;
+                 addr += 4;
+             }
+@@ -966,7 +966,7 @@ handle_ThumbLdmia: {
+         for (int i = 0; i < 8; i++) {
+             if (reglist & (1 << i)) {
+                 u32 loaded_val;
+-                std::memcpy(&loaded_val, &base_page[addr & FASTINTERP_PAGE_MASK], 4);
++                std::memcpy(&loaded_val, FastInterpPageConstPtr(base_page, addr), 4);
+                 state_.regs[i] = loaded_val;
+                 addr += 4;
+             }
+@@ -1004,7 +1004,7 @@ handle_ThumbStmia: {
+         for (int i = 0; i < 8; i++) {
+             if (reglist & (1 << i)) {
+                 u32 val = state_.regs[i];
+-                std::memcpy(&base_page[addr & FASTINTERP_PAGE_MASK], &val, 4);
++                std::memcpy(FastInterpPagePtr(base_page, addr), &val, 4);
+                 addr += 4;
+             }
+         }
 diff --git a/src/core/cheats/cheats.cpp b/src/core/cheats/cheats.cpp
 index 0c1d994..51777f2 100644
 --- a/src/core/cheats/cheats.cpp
@@ -2717,6 +2991,197 @@ index 88a2cd7..455535c 100644
      slot->loaded_crs = 0;
      rb.Push(result);
  }
+diff --git a/src/core/memory.cpp b/src/core/memory.cpp
+index c1dbbd0..36d4b73 100644
+--- a/src/core/memory.cpp
++++ b/src/core/memory.cpp
+@@ -590,11 +590,11 @@ T MemorySystem::Read(const std::shared_ptr<PageTable>& page_table, const VAddr v
+ 
+     constexpr size_t read_size = sizeof(ReadType);
+ 
+-    const u8* page_pointer = page_table->pointers[vaddr >> CITRA_PAGE_BITS];
+-    if (page_pointer) {
++    const u8* host_ptr = page_table->pointers.HostPtr(vaddr);
++    if (host_ptr) {
+         // NOTE: Avoid adding any extra logic to this fast-path block
+         ReadType value;
+-        std::memcpy(&value, &page_pointer[vaddr & CITRA_PAGE_MASK], read_size);
++        std::memcpy(&value, host_ptr, read_size);
+         return value;
+     }
+ 
+@@ -685,10 +685,10 @@ T MemorySystem::Read(const std::shared_ptr<PageTable>& page_table, const VAddr v
+ template <typename T>
+ void MemorySystem::Write(const std::shared_ptr<PageTable>& page_table, const VAddr vaddr,
+                          const T data) {
+-    u8* page_pointer = page_table->pointers[vaddr >> CITRA_PAGE_BITS];
+-    if (page_pointer) {
++    u8* host_ptr = page_table->pointers.HostPtr(vaddr);
++    if (host_ptr) {
+         // NOTE: Avoid adding any extra logic to this fast-path block
+-        std::memcpy(&page_pointer[vaddr & CITRA_PAGE_MASK], &data, sizeof(T));
++        std::memcpy(host_ptr, &data, sizeof(T));
+         return;
+     }
+ 
+@@ -762,11 +762,10 @@ void MemorySystem::Write(const std::shared_ptr<PageTable>& page_table, const VAd
+ 
+ template <typename T>
+ bool MemorySystem::WriteExclusive(const VAddr vaddr, const T data, const T expected) {
+-    u8* page_pointer = impl->current_page_table->pointers[vaddr >> CITRA_PAGE_BITS];
++    u8* host_ptr = impl->current_page_table->pointers.HostPtr(vaddr);
+ 
+-    if (page_pointer) {
+-        const auto volatile_pointer =
+-            reinterpret_cast<volatile T*>(&page_pointer[vaddr & CITRA_PAGE_MASK]);
++    if (host_ptr) {
++        const auto volatile_pointer = reinterpret_cast<volatile T*>(host_ptr);
+         return Common::AtomicCompareAndSwap(volatile_pointer, data, expected);
+     }
+ 
+@@ -824,8 +823,7 @@ bool MemorySystem::WriteExclusive(const VAddr vaddr, const T data, const T expec
+ bool MemorySystem::IsValidVirtualAddress(const Kernel::Process& process, const VAddr vaddr) {
+     auto& page_table = *process.vm_manager.page_table;
+ 
+-    auto page_pointer = page_table.pointers[vaddr >> CITRA_PAGE_BITS];
+-    if (page_pointer) {
++    if (page_table.pointers.HasRaw(vaddr >> CITRA_PAGE_BITS)) {
+         return true;
+     }
+ 
+@@ -841,9 +839,8 @@ bool MemorySystem::IsValidPhysicalAddress(const PAddr paddr) {
+ }
+ 
+ u8* MemorySystem::GetPointer(const VAddr vaddr) {
+-    u8* page_pointer = impl->current_page_table->pointers[vaddr >> CITRA_PAGE_BITS];
+-    if (page_pointer) {
+-        return page_pointer + (vaddr & CITRA_PAGE_MASK);
++    if (u8* host_ptr = impl->current_page_table->pointers.HostPtr(vaddr)) {
++        return host_ptr;
+     }
+ 
+     if (impl->current_page_table->attributes[vaddr >> CITRA_PAGE_BITS] ==
+@@ -858,9 +855,8 @@ u8* MemorySystem::GetPointer(const VAddr vaddr) {
+ }
+ 
+ const u8* MemorySystem::GetPointer(const VAddr vaddr) const {
+-    const u8* page_pointer = impl->current_page_table->pointers[vaddr >> CITRA_PAGE_BITS];
+-    if (page_pointer) {
+-        return page_pointer + (vaddr & CITRA_PAGE_MASK);
++    if (const u8* host_ptr = impl->current_page_table->pointers.HostPtr(vaddr)) {
++        return host_ptr;
+     }
+ 
+     if (impl->current_page_table->attributes[vaddr >> CITRA_PAGE_BITS] ==
+diff --git a/src/core/memory.h b/src/core/memory.h
+index d490734..5a27b9c 100644
+--- a/src/core/memory.h
++++ b/src/core/memory.h
+@@ -5,6 +5,7 @@
+ #pragma once
+ #include <array>
+ #include <cstddef>
++#include <cstdint>
+ #include <optional>
+ #include <string>
+ #include <boost/serialization/array.hpp>
+@@ -36,6 +37,17 @@ constexpr u32 CITRA_PAGE_MASK = CITRA_PAGE_SIZE - 1;
+ constexpr int CITRA_PAGE_BITS = 12;
+ constexpr std::size_t PAGE_TABLE_NUM_ENTRIES = 1 << (32 - CITRA_PAGE_BITS);
+ 
++// RewindBox: on Apple LP64 (iOS/macOS arm64), __PAGEZERO reserves [0, 4 GiB), so every valid
++// host pointer satisfies ptr >= 0x1_0000_0000 > (idx << 12). Storing shifted base pointers
++// (ptr - (idx << 12)) in PageTable::pointers.raw lets Dynarmic (absolute_offset_page_table)
++// and FastInterp/MemorySystem index directly with the 32-bit guest address, eliminating the
++// per-access page-offset AND instruction with zero extra RAM.
++#if defined(__APPLE__) && defined(__LP64__)
++inline constexpr bool PAGE_TABLE_USES_ABSOLUTE_OFFSET = true;
++#else
++inline constexpr bool PAGE_TABLE_USES_ABSOLUTE_OFFSET = false;
++#endif
++
+ enum class PageType : u8 {
+     /// Page is unmapped and should cause an access error.
+     Unmapped,
+@@ -67,18 +79,43 @@ struct PageTable {
+     // The reason for this rigmarole is to keep the 'raw' and 'refs' arrays in sync.
+     // We need 'raw' for dynarmic and 'refs' for serialization
+     struct Pointers {
++        static u8* EncodeRaw(u8* ptr, std::size_t idx) noexcept {
++            if constexpr (PAGE_TABLE_USES_ABSOLUTE_OFFSET) {
++                if (!ptr) {
++                    return nullptr;
++                }
++                return reinterpret_cast<u8*>(
++                    reinterpret_cast<std::uintptr_t>(ptr) -
++                    (static_cast<std::uintptr_t>(idx) << CITRA_PAGE_BITS));
++            } else {
++                return ptr;
++            }
++        }
++
++        static u8* DecodeRaw(u8* raw_ptr, std::size_t idx) noexcept {
++            if constexpr (PAGE_TABLE_USES_ABSOLUTE_OFFSET) {
++                if (!raw_ptr) {
++                    return nullptr;
++                }
++                return reinterpret_cast<u8*>(
++                    reinterpret_cast<std::uintptr_t>(raw_ptr) +
++                    (static_cast<std::uintptr_t>(idx) << CITRA_PAGE_BITS));
++            } else {
++                return raw_ptr;
++            }
++        }
+ 
+         struct Entry {
+             Entry(Pointers& pointers_, VAddr idx_) : pointers(pointers_), idx(idx_) {}
+ 
+             Entry& operator=(MemoryRef value) {
+-                pointers.raw[idx] = value.GetPtr();
++                pointers.raw[idx] = EncodeRaw(value.GetPtr(), idx);
+                 pointers.refs[idx] = std::move(value);
+                 return *this;
+             }
+ 
+             operator u8*() {
+-                return pointers.raw[idx];
++                return DecodeRaw(pointers.raw[idx], idx);
+             }
+ 
+         private:
+@@ -90,6 +127,23 @@ struct PageTable {
+             return Entry(*this, static_cast<VAddr>(idx));
+         }
+ 
++        u8* HostPtr(VAddr vaddr) const noexcept {
++            u8* raw_ptr = raw[vaddr >> CITRA_PAGE_BITS];
++            if (!raw_ptr) {
++                return nullptr;
++            }
++            if constexpr (PAGE_TABLE_USES_ABSOLUTE_OFFSET) {
++                return reinterpret_cast<u8*>(reinterpret_cast<std::uintptr_t>(raw_ptr) +
++                                             static_cast<std::uintptr_t>(vaddr));
++            } else {
++                return raw_ptr + (vaddr & CITRA_PAGE_MASK);
++            }
++        }
++
++        bool HasRaw(std::size_t idx) const noexcept {
++            return raw[idx] != nullptr;
++        }
++
+         const MemoryRef& Ref(std::size_t idx) {
+             return refs[idx];
+         }
+@@ -137,7 +191,7 @@ private:
+         ar & attributes;
+         ar & watchpoint_pages_map;
+         for (std::size_t i = 0; i < PAGE_TABLE_NUM_ENTRIES; i++) {
+-            pointers.raw[i] = pointers.refs[i].GetPtr();
++            pointers.raw[i] = Pointers::EncodeRaw(pointers.refs[i].GetPtr(), i);
+         }
+     }
+     friend class boost::serialization::access;
 diff --git a/src/core/rpc/rpc_server.cpp b/src/core/rpc/rpc_server.cpp
 index b36ae0d..022f42c 100644
 --- a/src/core/rpc/rpc_server.cpp
@@ -2742,7 +3207,7 @@ index 528072c..8d3747d 100644
          renderer_vulkan/vk_shader_disk_cache.h
          renderer_vulkan/vk_shader_util.cpp
 diff --git a/src/video_core/gpu.cpp b/src/video_core/gpu.cpp
-index f415cec..8e5c9f5 100644
+index f415cec..d207dc2 100644
 --- a/src/video_core/gpu.cpp
 +++ b/src/video_core/gpu.cpp
 @@ -97,6 +97,13 @@ GPU::GPU(Core::System& system, Frontend::EmuWindow& emu_window,
@@ -2792,13 +3257,14 @@ index f415cec..8e5c9f5 100644
      }
      if (info.active_fb == 0) {
          framebuffer.address_left1 = *phys_address_left;
-@@ -485,8 +499,16 @@ void GPU::SubmitCmdList(u32 index) {
+@@ -485,8 +499,17 @@ void GPU::SubmitCmdList(u32 index) {
          return;
      }
  
 -    impl->pica.ProcessCmdList(addr, size,
 -                              !right_eye_disabler->ShouldAllowCmdQueueTrigger(addr, size));
-+    const bool allow = right_eye_disabler->ShouldAllowCmdQueueTrigger(addr, size);
++    const Pica::CmdListExecMode exec_mode =
++        right_eye_disabler->ShouldAllowCmdQueueTrigger(addr, size);
 +    {
 +        struct CmdListGuard {
 +            RightEyeDisabler& disabler;
@@ -2806,12 +3272,12 @@ index f415cec..8e5c9f5 100644
 +                disabler.OnCmdListFinished();
 +            }
 +        } guard{*right_eye_disabler};
-+        impl->pica.ProcessCmdList(addr, size, !allow);
++        impl->pica.ProcessCmdList(addr, size, exec_mode);
 +    }
      config.trigger[index] = 0;
  }
  
-@@ -498,8 +520,11 @@ void GPU::MemoryFill(u32 index, u32 intr_index) {
+@@ -498,8 +521,11 @@ void GPU::MemoryFill(u32 index, u32 intr_index) {
      }
  
      // Perform memory fill.
@@ -2825,7 +3291,7 @@ index f415cec..8e5c9f5 100644
      }
  
      // Treat fill as texture transfer from VRAM
-@@ -540,6 +565,8 @@ void GPU::MemoryTransfer() {
+@@ -540,6 +566,8 @@ void GPU::MemoryTransfer() {
      u64 delay{};
      // Perform memory transfer
      if (config.is_texture_copy) {
@@ -2834,7 +3300,7 @@ index f415cec..8e5c9f5 100644
          if (!impl->rasterizer->AccelerateTextureCopy(config)) {
              impl->sw_blitter->TextureCopy(config);
          }
-@@ -548,6 +575,7 @@ void GPU::MemoryTransfer() {
+@@ -548,6 +576,7 @@ void GPU::MemoryTransfer() {
              config.texture_copy.size);
      } else {
          if (right_eye_disabler->ShouldAllowDisplayTransfer(config.GetPhysicalInputAddress(),
@@ -2842,7 +3308,7 @@ index f415cec..8e5c9f5 100644
                                                             config.input_height)) {
              if (!impl->rasterizer->AccelerateDisplayTransfer(config)) {
                  impl->sw_blitter->DisplayTransfer(config);
-@@ -604,8 +632,14 @@ void GPU::RecreateRenderer(Frontend::EmuWindow& emu_window, Frontend::EmuWindow*
+@@ -604,8 +633,14 @@ void GPU::RecreateRenderer(Frontend::EmuWindow& emu_window, Frontend::EmuWindow*
      // Also mark shader setups as dirty so uniforms get re-uploaded and
      // stale pointers to the old rasterizer's JIT cache are cleared.
      impl->pica.vs_setup.uniforms_dirty = true;
@@ -2857,7 +3323,7 @@ index f415cec..8e5c9f5 100644
      impl->pica.gs_setup.cached_shader = nullptr;
  
      // Mark all cached LUT/table state in pica as dirty
-@@ -625,6 +659,9 @@ void GPU::ReleaseRenderer() {
+@@ -625,6 +660,9 @@ void GPU::ReleaseRenderer() {
  template <class Archive>
  void GPU::serialize(Archive& ar, const u32 file_version) {
      ar & impl->pica;
@@ -3038,7 +3504,7 @@ index 0f38353..c4fa022 100644
          u64 misc;
          u64 rasterizer;
 diff --git a/src/video_core/pica/pica_core.cpp b/src/video_core/pica/pica_core.cpp
-index 6e50e11..edd0bbc 100644
+index 6e50e11..0042dca 100644
 --- a/src/video_core/pica/pica_core.cpp
 +++ b/src/video_core/pica/pica_core.cpp
 @@ -2,8 +2,10 @@
@@ -3062,7 +3528,28 @@ index 6e50e11..edd0bbc 100644
      InitializeRegs();
      dirty_regs.SetAllDirty();
  
-@@ -312,9 +315,13 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
+@@ -254,12 +257,18 @@ static constexpr std::array<u32, 16> ExpandBitsToBytes = {
+  * On the other hand, if PICA debugging is enabled we should avoid optimizations
+  * that would make debugging more complicated.
+  */
+-void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
+-    if (ignore_list) {
++void PicaCore::ProcessCmdList(PAddr list, u32 size, CmdListExecMode exec_mode) [[hot]] {
++    if (exec_mode == CmdListExecMode::SkipAll) {
+         signal_interrupt(Service::GSP::InterruptId::P3D, delay_generator.CalculateAndResetDelay());
+         return;
+     }
+ 
++    const bool prev_skip_draws = skip_draws_in_cmdlist;
++    skip_draws_in_cmdlist = (exec_mode == CmdListExecMode::SkipDrawsOnly);
++    SCOPE_EXIT {
++        skip_draws_in_cmdlist = prev_skip_draws;
++    };
++
+     const u8* head = memory.GetPhysicalPointer(list);
+     cmd_list.Reset(list, head, size);
+ 
+@@ -312,9 +321,13 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
                      for (u32 i = 0; i < run; ++i) {
                          const u32 id = ids[i];
                          const u32 write_mask = ExpandBitsToBytes[masks[i]];
@@ -3079,17 +3566,20 @@ index 6e50e11..edd0bbc 100644
                      }
                      cmd_list.current_index = index;
  
-@@ -625,6 +632,9 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
+@@ -625,6 +638,12 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
      // It seems like these trigger vertex rendering
      case PICA_REG_INDEX(pipeline.trigger_draw):
      case PICA_REG_INDEX(pipeline.trigger_draw_indexed): {
++        if (skip_draws_in_cmdlist) [[unlikely]] {
++            break;
++        }
 +        if (watch_right_eye && ObserveDrawRightEye(true)) [[unlikely]] {
 +            break;
 +        }
          const bool is_indexed = (id == PICA_REG_INDEX(pipeline.trigger_draw_indexed));
          DrawArrays(is_indexed);
          break;
-@@ -867,19 +877,23 @@ void PicaCore::WriteInternalRegBatch(u32 id, const u32* values, u32 count, u32 m
+@@ -867,19 +886,23 @@ void PicaCore::WriteInternalRegBatch(u32 id, const u32* values, u32 count, u32 m
      const u32 write_mask = ExpandBitsToBytes[mask];
      // Only write the last value to the register array.
      // Batch handlers should take this in mind.
@@ -3116,7 +3606,7 @@ index 6e50e11..edd0bbc 100644
      }
  }
  
-@@ -917,15 +931,17 @@ void PicaCore::WriteInternalRegSequential(u32 id, const u32* __restrict values,
+@@ -917,15 +940,17 @@ void PicaCore::WriteInternalRegSequential(u32 id, const u32* __restrict values,
          if (batch_count > 0) {
              delay_generator.AddCommands(batch_count);
  
@@ -3138,7 +3628,7 @@ index 6e50e11..edd0bbc 100644
              offset += batch_count;
          }
          // Whatever register stopped the batch (if we didn't reach the end)
-@@ -953,7 +969,8 @@ void PicaCore::WriteInternalReg(u32 id, u32 value, u32 mask, bool& stop_requeste
+@@ -953,7 +978,8 @@ void PicaCore::WriteInternalReg(u32 id, u32 value, u32 mask, bool& stop_requeste
      // TODO: Figure out how register masking acts on e.g. vs.uniform_setup.set_value
      const u32 old_value = regs.internal.reg_array[id];
      const u32 write_mask = ExpandBitsToBytes[mask];
@@ -3148,7 +3638,7 @@ index 6e50e11..edd0bbc 100644
  
      if (debug_context) [[unlikely]] {
          // Track register write.
-@@ -962,11 +979,14 @@ void PicaCore::WriteInternalReg(u32 id, u32 value, u32 mask, bool& stop_requeste
+@@ -962,11 +988,14 @@ void PicaCore::WriteInternalReg(u32 id, u32 value, u32 mask, bool& stop_requeste
          debug_context->OnEvent(DebugContext::Event::PicaCommandLoaded, &id);
      }
  
@@ -3165,7 +3655,16 @@ index 6e50e11..edd0bbc 100644
  
      if (debug_context) [[unlikely]] {
          debug_context->OnEvent(DebugContext::Event::PicaCommandProcessed, &id);
-@@ -1006,7 +1026,139 @@ void PicaCore::SubmitImmediate(u32 value) {
+@@ -1002,11 +1031,148 @@ void PicaCore::SubmitImmediate(u32 value) {
+         return;
+     }
+ 
++    if (skip_draws_in_cmdlist) [[unlikely]] {
++        immediate.current_attribute = 0;
++        return;
++    }
++
+     // We formed a vertex, flush.
      DrawImmediate();
  }
  
@@ -3305,7 +3804,7 @@ index 6e50e11..edd0bbc 100644
      // Compile the vertex shader.
      shader_engine->SetupBatch(vs_setup, regs.internal.vs.main_offset);
  
-@@ -1079,8 +1231,13 @@ void PicaCore::DrawArrays(bool is_indexed) {
+@@ -1079,8 +1245,13 @@ void PicaCore::DrawArrays(bool is_indexed) {
                                  regs.internal.pipeline.triangle_topology);
  
      // Attempt to use hardware vertex shaders if possible.
@@ -3321,7 +3820,7 @@ index 6e50e11..edd0bbc 100644
      }
  
      // We cannot accelerate the draw, so load and execute the vertex shader for each vertex.
-@@ -1181,79 +1338,746 @@ void PicaCore::LoadVertices(bool is_indexed) {
+@@ -1181,79 +1352,775 @@ void PicaCore::LoadVertices(bool is_indexed) {
      }
  }
  
@@ -3703,11 +4202,12 @@ index 6e50e11..edd0bbc 100644
 +
 +PicaCore::RenderPropertiesGuess PicaCore::GuessCmdRenderProperties(PAddr list, u32 size,
 +                                                                   bool check_single_target) {
-+    const size_t max_iterations = check_single_target ? 0x20000 : 0x1000;
-+    constexpr u32 MAX_SUBLIST_JUMPS = 256;
-+    // Float24 positive viewport half-heights: 200.0f (400 px) .. 256.0f (512 px).
-+    // Float<16, 7> bias=63: 200.0f = (70<<16)|0x9000 = 0x469000, 256.0f = 71<<16 = 0x470000.
-+    constexpr u32 TOP_VP_HEIGHT_MIN = 0x00469000u;
++    const size_t max_iterations = check_single_target ? 0x20000 : 0x4000;
++    constexpr u32 MAX_SUBLIST_JUMPS = 4096;
++    // Float24 viewport half-height magnitude: 192.0f (384 px) .. 256.0f (512 px), strictly above
++    // bottom screen height (320 px -> 160.0f = 0x464000).
++    // Float<16, 7> bias=63: 192.0f = (70<<16)|0x8000 = 0x468000, 256.0f = 71<<16 = 0x470000.
++    constexpr u32 TOP_VP_HEIGHT_MIN = 0x00468000u;
 +    constexpr u32 TOP_VP_HEIGHT_MAX = 0x00470000u;
  
      RenderPropertiesGuess find_info{};
@@ -3815,8 +4315,9 @@ index 6e50e11..edd0bbc 100644
 +                return StepResult::Done;
 +            }
 +        }
++        const u32 abs_vp_height = cur_vp_height & 0x7FFFFFu;
 +        const bool is_top_vp =
-+            cur_vp_height >= TOP_VP_HEIGHT_MIN && cur_vp_height <= TOP_VP_HEIGHT_MAX;
++            abs_vp_height >= TOP_VP_HEIGHT_MIN && abs_vp_height <= TOP_VP_HEIGHT_MAX;
 +        if (!find_info.has_draw) {
 +            find_info.has_draw = true;
 +            find_info.vp_height = cur_vp_height;
@@ -3827,6 +4328,13 @@ index 6e50e11..edd0bbc 100644
 +            find_info.has_top_viewport = is_top_vp;
 +        } else {
 +            if (is_top_vp) {
++                if (!check_single_target && !find_info.has_top_viewport) {
++                    find_info.vp_height = cur_vp_height;
++                    find_info.paddr = cur_paddr;
++                    find_info.depth_paddr = cur_depth;
++                    find_info.color_bytes = compute_fb_bytes(false);
++                    find_info.depth_bytes = cur_depth != 0 ? compute_fb_bytes(true) : 0;
++                }
 +                find_info.has_top_viewport = true;
 +            }
 +            if (check_single_target) {
@@ -3876,12 +4384,8 @@ index 6e50e11..edd0bbc 100644
 +                    stopped_by_irq = true;
 +                    return StepResult::Done;
 +                }
-+                if (check_single_target) {
-+                    // Non-autostop IRQ can fire multiple P3D interrupts; never collapse to 1.
-+                    find_info.single_color_target = false;
-+                    find_info.reject_reason = 7;
-+                    return StepResult::Done;
-+                }
++                // Non-autostop IRQ: continue scanning; SkipDrawsOnly replays all IRQs faithfully.
++                find_info.has_non_autostop_irq = true;
 +            }
 +            break;
          case PICA_REG_INDEX(rasterizer.viewport_size_y):
@@ -3909,7 +4413,7 @@ index 6e50e11..edd0bbc 100644
 +            if (!find_info.has_draw) {
 +                find_info.depth_paddr = cur_depth;
 +            }
-             break;
++            break;
 +        case PICA_REG_INDEX(framebuffer.framebuffer.width):
 +            cur_fb_size_reg = apply_mask(cur_fb_size_reg, value, param_mask);
 +            break;
@@ -3921,7 +4425,7 @@ index 6e50e11..edd0bbc 100644
 +            break;
 +        case PICA_REG_INDEX(framebuffer.output_merger.fragment_operation_mode):
 +            cur_frag_mode_reg = apply_mask(cur_frag_mode_reg, value, param_mask);
-+            break;
+             break;
 +        case PICA_REG_INDEX(pipeline.vs_default_attributes_setup.index):
 +            cur_default_attr_index = apply_mask(cur_default_attr_index, value, param_mask) & 0xFu;
 +            break;
@@ -3991,12 +4495,9 @@ index 6e50e11..edd0bbc 100644
 +        case PICA_REG_INDEX(gs.swizzle_patterns.set_word[5]):
 +        case PICA_REG_INDEX(gs.swizzle_patterns.set_word[6]):
 +        case PICA_REG_INDEX(gs.swizzle_patterns.set_word[7]):
-+            if (check_single_target) {
-+                // Conservative: never skip a command list that uploads shader code/swizzles.
-+                find_info.has_shader_upload = true;
-+                find_info.reject_reason = 3;
-+                return StepResult::Done;
-+            }
++            // RewindBox: keep scanning shader/swizzle uploads; SkipDrawsOnly replays them so
++            // subsequent command lists see exact VS/GS state while skipping all right-eye draws.
++            find_info.has_shader_upload = true;
              break;
          [[unlikely]] case PICA_REG_INDEX(pipeline.command_buffer.trigger[0]):
          [[unlikely]] case PICA_REG_INDEX(pipeline.command_buffer.trigger[1]): {
@@ -4030,11 +4531,32 @@ index 6e50e11..edd0bbc 100644
              break;
          }
 -        return find_info.vp_heigh_found && find_info.paddr_found && find_info.has_draw;
-+        if (!check_single_target && find_info.vp_heigh_found && find_info.paddr_found &&
-+            find_info.has_draw) {
++        if (!check_single_target && find_info.has_top_viewport &&
++            (find_info.paddr_found || find_info.paddr != 0) && find_info.has_draw) {
 +            return StepResult::Done;
 +        }
 +        return StepResult::Continue;
++    };
++
++    const auto is_skippable_bulk_reg = [](u32 cmd_id) -> bool {
++        return (cmd_id >= PICA_REG_INDEX(gs.uniform_setup.set_value[0]) &&
++                cmd_id <= PICA_REG_INDEX(gs.uniform_setup.set_value[7])) ||
++               (cmd_id >= PICA_REG_INDEX(vs.uniform_setup.set_value[0]) &&
++                cmd_id <= PICA_REG_INDEX(vs.uniform_setup.set_value[7])) ||
++               (cmd_id >= PICA_REG_INDEX(gs.program.set_word[0]) &&
++                cmd_id <= PICA_REG_INDEX(gs.program.set_word[7])) ||
++               (cmd_id >= PICA_REG_INDEX(vs.program.set_word[0]) &&
++                cmd_id <= PICA_REG_INDEX(vs.program.set_word[7])) ||
++               (cmd_id >= PICA_REG_INDEX(gs.swizzle_patterns.set_word[0]) &&
++                cmd_id <= PICA_REG_INDEX(gs.swizzle_patterns.set_word[7])) ||
++               (cmd_id >= PICA_REG_INDEX(vs.swizzle_patterns.set_word[0]) &&
++                cmd_id <= PICA_REG_INDEX(vs.swizzle_patterns.set_word[7])) ||
++               (cmd_id >= PICA_REG_INDEX(lighting.lut_data[0]) &&
++                cmd_id <= PICA_REG_INDEX(lighting.lut_data[7])) ||
++               (cmd_id >= PICA_REG_INDEX(texturing.fog_lut_data[0]) &&
++                cmd_id <= PICA_REG_INDEX(texturing.fog_lut_data[7])) ||
++               (cmd_id >= PICA_REG_INDEX(texturing.proctex_lut_data[0]) &&
++                cmd_id <= PICA_REG_INDEX(texturing.proctex_lut_data[7]));
      };
  
      size_t iterations = 0;
@@ -4071,20 +4593,28 @@ index 6e50e11..edd0bbc 100644
  
 -        // Write any extra paramters as well.
 -        for (u32 i = 0; i < header.extra_data_length; ++i) {
-+        // Write any extra parameters as well.
-+        for (u32 i = 0; i < header.extra_data_length && scan_list.current_index < scan_list.length;
-+             ++i) {
-             const u32 cmd = header.cmd_id + (header.group_commands ? i + 1 : 0);
+-            const u32 cmd = header.cmd_id + (header.group_commands ? i + 1 : 0);
 -            const u32 extra_value = cmd_list.head[cmd_list.current_index++];
 -            if (process_write(cmd, extra_value))
-+            const u32 extra_value = scan_list.head[scan_list.current_index++];
-+            const StepResult r = process_write(cmd, extra_value, header.parameter_mask);
-+            if (r == StepResult::Done) {
-+                done = true;
-+                break;
-+            }
-+            if (r == StepResult::Jumped) {
-                 break;
+-                break;
++        // Write any extra parameters as well (fast-skip repeated bulk shader/uniform/LUT uploads).
++        if (header.extra_data_length > 0 && !header.group_commands &&
++            is_skippable_bulk_reg(header.cmd_id)) {
++            const u32 avail = scan_list.length - scan_list.current_index;
++            scan_list.current_index += std::min<u32>(header.extra_data_length, avail);
++        } else {
++            for (u32 i = 0;
++                 i < header.extra_data_length && scan_list.current_index < scan_list.length; ++i) {
++                const u32 cmd = header.cmd_id + (header.group_commands ? i + 1 : 0);
++                const u32 extra_value = scan_list.head[scan_list.current_index++];
++                const StepResult r = process_write(cmd, extra_value, header.parameter_mask);
++                if (r == StepResult::Done) {
++                    done = true;
++                    break;
++                }
++                if (r == StepResult::Jumped) {
++                    break;
++                }
 +            }
          }
  
@@ -4099,7 +4629,7 @@ index 6e50e11..edd0bbc 100644
  }
  
 diff --git a/src/video_core/pica/pica_core.h b/src/video_core/pica/pica_core.h
-index a3c9cb1..3b918cd 100644
+index a3c9cb1..03bc1cd 100644
 --- a/src/video_core/pica/pica_core.h
 +++ b/src/video_core/pica/pica_core.h
 @@ -20,9 +20,7 @@ namespace Memory {
@@ -4113,7 +4643,29 @@ index a3c9cb1..3b918cd 100644
  
  namespace Pica {
  
-@@ -143,6 +141,10 @@ private:
+@@ -109,6 +107,12 @@ private:
+     }
+ };
+ 
++enum class CmdListExecMode : u8 {
++    Normal,
++    SkipAll,
++    SkipDrawsOnly,
++};
++
+ class PicaCore {
+ public:
+     explicit PicaCore(Memory::MemorySystem& memory, std::shared_ptr<DebugContext> debug_context_);
+@@ -118,7 +122,7 @@ public:
+ 
+     void SetInterruptHandler(Service::GSP::InterruptHandler& signal_interrupt);
+ 
+-    void ProcessCmdList(PAddr list, u32 size, bool ignore_list);
++    void ProcessCmdList(PAddr list, u32 size, CmdListExecMode exec_mode = CmdListExecMode::Normal);
+ 
+ private:
+     void InitializeRegs();
+@@ -143,6 +147,10 @@ private:
  
      void LoadVertices(bool is_indexed);
  
@@ -4124,13 +4676,14 @@ index a3c9cb1..3b918cd 100644
  public:
      union Regs {
          static constexpr std::size_t NUM_REGS = 0x732;
-@@ -389,22 +391,75 @@ private:
+@@ -389,22 +397,78 @@ private:
          ar & cmd_list;
          if (Archive::is_loading::value) {
              dirty_regs.SetAllDirty();
 +            skip_color_buf = 0;
 +            skip_depth_buf = 0;
 +            watch_right_eye = false;
++            skip_draws_in_cmdlist = false;
          }
      }
  
@@ -4158,6 +4711,8 @@ index a3c9cb1..3b918cd 100644
 +        bool has_shadow_render = false;
 +        // True iff the scanned list uploads VS/GS shader program or swizzle words.
 +        bool has_shader_upload = false;
++        // True iff the scanned list triggers a non-autostop P3D IRQ (requires SkipDrawsOnly).
++        bool has_non_autostop_irq = false;
 +        // True iff scanning reached irq_request autostop or end of list without hitting caps.
 +        bool complete = false;
 +        // Diagnostic reason code when check_single_target rejects a list (0 = clean).
@@ -4203,7 +4758,7 @@ index a3c9cb1..3b918cd 100644
      Memory::MemorySystem& memory;
      VideoCore::RasterizerInterface* rasterizer;
      std::shared_ptr<DebugContext> debug_context;
-@@ -413,6 +468,14 @@ private:
+@@ -413,6 +477,15 @@ private:
      PrimitiveAssembler primitive_assembler;
      CommandList cmd_list;
      std::unique_ptr<ShaderEngine> shader_engine;
@@ -4213,6 +4768,7 @@ index a3c9cb1..3b918cd 100644
 +    PAddr skip_color_buf = 0;
 +    PAddr skip_depth_buf = 0;
 +    bool watch_right_eye = false;
++    bool skip_draws_in_cmdlist = false;
 +    std::function<void(PAddr, PAddr, u32, u32, u32)> draw_observer;
 +    std::function<void(PAddr, u32)> tex_read_observer;
  };
@@ -8172,7 +8728,7 @@ index 0efcdc5..9db5a28 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
-index 6b753b8..20b9ece 100644
+index 6b753b8..d499bcd 100644
 --- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 +++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 @@ -2,6 +2,9 @@
@@ -8968,7 +9524,9 @@ index 6b753b8..20b9ece 100644
 +        va_layout_dirty = false;
 +        pica.dirty_regs.ClearVertexLayout();
 +    }
-+
+ 
+-            enable_attributes[input_reg] = true;
+-            offset += vertex_attributes.GetStride(attribute_index);
 +    layout = cached_va_layout;
 +    enable_attributes = cached_va_enable;
 +
@@ -8988,14 +9546,12 @@ index 6b753b8..20b9ece 100644
 +            } else {
 +                active_binding_mask |= 1u << layout.attributes[reg].binding.Value();
 +            }
-+        }
+         }
 +    } else {
 +        active_binding_mask =
 +            cached_va_loaders.empty() ? 0u : ((1u << cached_va_loaders.size()) - 1u);
 +    }
  
--            enable_attributes[input_reg] = true;
--            offset += vertex_attributes.GetStride(attribute_index);
 +    u32 buffer_offset = 0;
 +    const u32 vertex_num = vs_input_index_max - vs_input_index_min + 1;
 +    const vk::Buffer stream_handle = stream_buffer.Handle();
@@ -9011,8 +9567,8 @@ index 6b753b8..20b9ece 100644
 +            VertexBinding& b = layout.bindings[dst_binding];
 +            b = cached_va_layout.bindings[binding_idx];
 +            b.binding.Assign(dst_binding);
-         }
- 
++        }
++
 +        const auto& loader = vertex_attributes.attribute_loaders[cached_va_loaders[binding_idx]];
 +        const u32 byte_count = loader.byte_count;
          const PAddr data_addr =
@@ -9144,9 +9700,7 @@ index 6b753b8..20b9ece 100644
 +            }
 +            worklist.emplace_back(start, clamped_end);
 +        };
- 
--                const u32 data_size = sizeof(float) * static_cast<u32>(data.size());
--                std::memcpy(fixed_ptr + offset, data.data(), data_size);
++
 +        while (!worklist.empty() && !conservative) {
 +            const auto [start, end] = worklist.back();
 +            worklist.pop_back();
@@ -9236,12 +9790,8 @@ index 6b753b8..20b9ece 100644
 +        }
 +    }
  
--                VertexAttribute& attribute = layout.attributes[reg];
--                attribute.binding.Assign(layout.binding_count);
--                attribute.location.Assign(reg);
--                attribute.offset.Assign(offset);
--                attribute.type.Assign(Pica::PipelineRegs::VertexAttributeFormat::FLOAT);
--                attribute.size.Assign(4);
+-                const u32 data_size = sizeof(float) * static_cast<u32>(data.size());
+-                std::memcpy(fixed_ptr + offset, data.data(), data_size);
 +    const u16 result = conservative ? u16{0xFFFFu} : mask;
 +    entry = VSInputMaskEntry{
 +        .program_hash = program_hash,
@@ -9252,12 +9802,18 @@ index 6b753b8..20b9ece 100644
 +    return result;
 +}
  
--                offset += data_size;
--                enable_attributes[reg] = true;
+-                VertexAttribute& attribute = layout.attributes[reg];
+-                attribute.binding.Assign(layout.binding_count);
+-                attribute.location.Assign(reg);
+-                attribute.offset.Assign(offset);
+-                attribute.type.Assign(Pica::PipelineRegs::VertexAttributeFormat::FLOAT);
+-                attribute.size.Assign(4);
 +void RasterizerVulkan::SetupFixedAttribs(u16 vs_input_mask) {
 +    const auto& vertex_attributes = regs.pipeline.vertex_attributes;
 +    VertexLayout& layout = pipeline_info.state.vertex_layout;
-+
+ 
+-                offset += data_size;
+-                enable_attributes[reg] = true;
 +    // Reserve slot 0 for the default attribute {0, 0, 0, 1}, followed by active fixed attributes.
 +    alignas(16) std::array<Common::Vec4f, 17> fixed_data;
 +    fixed_data[0] = Common::Vec4f{0.f, 0.f, 0.f, 1.f};
@@ -9416,36 +9972,89 @@ index 6b753b8..20b9ece 100644
          SetupIndexArray();
      }
  
-@@ -494,18 +1277,20 @@ bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed) {
+@@ -493,27 +1276,127 @@ bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed) {
+         return true;
      }
  
-     const DrawParams params = {
+-    const DrawParams params = {
 -        .vertex_count = regs.pipeline.num_vertices,
 -        .vertex_offset = -static_cast<s32>(vertex_info.vs_input_index_min),
-+        .vertex_count = draw_count,
-+        .vertex_offset = draw_vertex_offset,
-         .binding_count = pipeline_info.state.vertex_layout.binding_count,
-         .bindings = binding_offsets,
+-        .binding_count = pipeline_info.state.vertex_layout.binding_count,
+-        .bindings = binding_offsets,
 -        .is_indexed = is_indexed,
-+        .binding_buffers = vertex_buffers,
-+        .is_indexed = draw_indexed,
-     };
+-    };
++    const u32 binding_count = pipeline_info.state.vertex_layout.binding_count;
++    if (binding_count <= 4) {
++        // RewindBox: compact capture for the common <=4 vertex-binding path (most 3DS draws have
++        // 1-3 vertex streams + 1 fixed-attribute binding = 2-4 bindings), avoiding copying two
++        // 16-element arrays into the scheduler command chunk per draw.
++        struct CompactDrawParams {
++            u32 vertex_count;
++            s32 vertex_offset;
++            u32 binding_count;
++            bool is_indexed;
++            std::array<u32, 4> bindings;
++            std::array<vk::Buffer, 4> binding_buffers;
++        } params{
++            .vertex_count = draw_count,
++            .vertex_offset = draw_vertex_offset,
++            .binding_count = binding_count,
++            .is_indexed = draw_indexed,
++            .bindings = {},
++            .binding_buffers = {},
++        };
++        for (u32 i = 0; i < binding_count; ++i) {
++            params.bindings[i] = binding_offsets[i];
++            params.binding_buffers[i] = vertex_buffers[i];
++        }
++        scheduler.Record([params](vk::CommandBuffer cmdbuf) {
++            std::array<vk::DeviceSize, 4> offsets;
++            for (u32 i = 0; i < params.binding_count; ++i) {
++                offsets[i] = static_cast<vk::DeviceSize>(params.bindings[i]);
++            }
++            cmdbuf.bindVertexBuffers(0, params.binding_count, params.binding_buffers.data(),
++                                     offsets.data());
++            if (params.is_indexed) {
++                cmdbuf.drawIndexed(params.vertex_count, 1, 0, params.vertex_offset, 0);
++            } else {
++                cmdbuf.draw(params.vertex_count, 1, 0, 0);
++            }
++        });
++    } else {
++        const DrawParams params = {
++            .vertex_count = draw_count,
++            .vertex_offset = draw_vertex_offset,
++            .binding_count = binding_count,
++            .bindings = binding_offsets,
++            .binding_buffers = vertex_buffers,
++            .is_indexed = draw_indexed,
++        };
++
++        scheduler.Record([params](vk::CommandBuffer cmdbuf) {
++            std::array<vk::DeviceSize, 16> offsets;
++            for (u32 i = 0; i < params.binding_count; ++i) {
++                offsets[i] = static_cast<vk::DeviceSize>(params.bindings[i]);
++            }
++            cmdbuf.bindVertexBuffers(0, params.binding_count, params.binding_buffers.data(),
++                                     offsets.data());
++            if (params.is_indexed) {
++                cmdbuf.drawIndexed(params.vertex_count, 1, 0, params.vertex_offset, 0);
++            } else {
++                cmdbuf.draw(params.vertex_count, 1, 0, 0);
++            }
++        });
++    }
  
 -    scheduler.Record([this, params](vk::CommandBuffer cmdbuf) {
-+    scheduler.Record([params](vk::CommandBuffer cmdbuf) {
-         std::array<vk::DeviceSize, 16> offsets;
-         std::transform(params.bindings.begin(), params.bindings.end(), offsets.begin(),
-                        [](u32 offset) { return static_cast<vk::DeviceSize>(offset); });
+-        std::array<vk::DeviceSize, 16> offsets;
+-        std::transform(params.bindings.begin(), params.bindings.end(), offsets.begin(),
+-                       [](u32 offset) { return static_cast<vk::DeviceSize>(offset); });
 -        cmdbuf.bindVertexBuffers(0, params.binding_count, vertex_buffers.data(), offsets.data());
-+        cmdbuf.bindVertexBuffers(0, params.binding_count, params.binding_buffers.data(),
-+                                 offsets.data());
-         if (params.is_indexed) {
-             cmdbuf.drawIndexed(params.vertex_count, 1, 0, params.vertex_offset, 0);
-         } else {
-@@ -516,6 +1301,64 @@ bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed) {
-     return true;
- }
- 
+-        if (params.is_indexed) {
+-            cmdbuf.drawIndexed(params.vertex_count, 1, 0, params.vertex_offset, 0);
++    return true;
++}
++
 +u32 RasterizerVulkan::SetupTriangleFanIndexArray(bool is_indexed) {
 +    const u32 num_vertices = regs.pipeline.num_vertices;
 +    const u32 num_tris = num_vertices - 2;
@@ -9470,7 +10079,8 @@ index 6b753b8..20b9ece 100644
 +                dst[i * 3 + 1] = index_data[i + 1];
 +                dst[i * 3 + 2] = index_data[i + 2];
 +            }
-+        } else {
+         } else {
+-            cmdbuf.draw(params.vertex_count, 1, 0, 0);
 +            const u16* src = reinterpret_cast<const u16*>(index_data);
 +            const u16 v0 = src[0];
 +            for (u32 i = 0; i < num_tris; ++i) {
@@ -9478,7 +10088,8 @@ index 6b753b8..20b9ece 100644
 +                dst[i * 3 + 1] = src[i + 1];
 +                dst[i * 3 + 2] = src[i + 2];
 +            }
-+        }
+         }
+-    });
 +    } else if (use_u32) {
 +        u32* dst = reinterpret_cast<u32*>(index_ptr);
 +        for (u32 i = 0; i < num_tris; ++i) {
@@ -9494,7 +10105,8 @@ index 6b753b8..20b9ece 100644
 +            dst[i * 3 + 2] = static_cast<u16>(i + 2);
 +        }
 +    }
-+
+ 
+-    return true;
 +    stream_buffer.Commit(index_buffer_size);
 +
 +    scheduler.Record([index_buffer = stream_buffer.Handle(), index_offset = index_offset,
@@ -9502,12 +10114,10 @@ index 6b753b8..20b9ece 100644
 +        cmdbuf.bindIndexBuffer(index_buffer, index_offset, index_type);
 +    });
 +    return index_count;
-+}
-+
+ }
+ 
  void RasterizerVulkan::SetupIndexArray() {
-     const bool index_u8 = regs.pipeline.index_array.format == 0;
-     const bool native_u8 = index_u8 && instance.IsIndexTypeUint8Supported();
-@@ -539,10 +1382,268 @@ void RasterizerVulkan::SetupIndexArray() {
+@@ -539,10 +1422,268 @@ void RasterizerVulkan::SetupIndexArray() {
  
      stream_buffer.Commit(index_buffer_size);
  
@@ -9780,7 +10390,7 @@ index 6b753b8..20b9ece 100644
  }
  
  void RasterizerVulkan::DrawTriangles() {
-@@ -550,6 +1651,21 @@ void RasterizerVulkan::DrawTriangles() {
+@@ -550,6 +1691,21 @@ void RasterizerVulkan::DrawTriangles() {
          return;
      }
  
@@ -9802,7 +10412,7 @@ index 6b753b8..20b9ece 100644
      pipeline_info.state.rasterization.topology.Assign(Pica::PipelineRegs::TriangleTopology::List);
      pipeline_info.state.vertex_layout = software_layout;
  
-@@ -562,24 +1678,146 @@ void RasterizerVulkan::DrawTriangles() {
+@@ -562,24 +1718,146 @@ void RasterizerVulkan::DrawTriangles() {
  bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      MICROPROFILE_SCOPE(Vulkan_Drawing);
      SyncDrawState();
@@ -9953,10 +10563,14 @@ index 6b753b8..20b9ece 100644
  
      const auto draw_rect = fb_helper.DrawRect();
      if (draw_rect.GetArea() == 0) {
-@@ -590,6 +1828,127 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -590,32 +1868,722 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      pipeline_info.state.attachments.depth = framebuffer->Format(SurfaceType::Depth);
      pipeline_info.state.attachments.sample_count = framebuffer->Samples();
  
+-    // Update scissor uniforms
+-    const auto [scissor_x1, scissor_y2, scissor_x2, scissor_y1] = fb_helper.Scissor();
+-    if (fs_data.scissor_x1 != scissor_x1 || fs_data.scissor_x2 != scissor_x2 ||
+-        fs_data.scissor_y1 != scissor_y1 || fs_data.scissor_y2 != scissor_y2) {
 +    const bool is_native_rgb565 =
 +        framebuffer->Format(SurfaceType::Color) == VideoCore::PixelFormat::RGB565 &&
 +        instance.GetTraits(VideoCore::PixelFormat::RGB565).native ==
@@ -9976,7 +10590,12 @@ index 6b753b8..20b9ece 100644
 +        }
 +        return tev_flat;
 +    };
-+
+ 
+-        fs_data.scissor_x1 = scissor_x1;
+-        fs_data.scissor_x2 = scissor_x2;
+-        fs_data.scissor_y1 = scissor_y1;
+-        fs_data.scissor_y2 = scissor_y2;
+-        fs_data_dirty = true;
 +    // RewindBox (tiled GPUs): canonicalize BlendingState & color_write_mask on the concrete
 +    // render target so dead alpha bits (RGB565), no-op channel blends (out == dst or out == src),
 +    // and unused blend factors collapse into identical Vulkan/Metal GraphicsPipelines and keep
@@ -10078,10 +10697,18 @@ index 6b753b8..20b9ece 100644
 +        }
 +    }
 +
-     // Update scissor uniforms
-     const auto [scissor_x1, scissor_y2, scissor_x2, scissor_y1] = fb_helper.Scissor();
-     if (fs_data.scissor_x1 != scissor_x1 || fs_data.scissor_x2 != scissor_x2 ||
-@@ -603,19 +1962,586 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
++    // Update scissor uniforms (only read by fragment shader on Vulkan in Exclude mode)
++    if (regs.rasterizer.scissor_test.mode == Pica::RasterizerRegs::ScissorMode::Exclude) {
++        const auto [scissor_x1, scissor_y2, scissor_x2, scissor_y1] = fb_helper.Scissor();
++        if (fs_data.scissor_x1 != scissor_x1 || fs_data.scissor_x2 != scissor_x2 ||
++            fs_data.scissor_y1 != scissor_y1 || fs_data.scissor_y2 != scissor_y2) {
++
++            fs_data.scissor_x1 = scissor_x1;
++            fs_data.scissor_x2 = scissor_x2;
++            fs_data.scissor_y1 = scissor_y1;
++            fs_data.scissor_y2 = scissor_y2;
++            fs_data_dirty = true;
++        }
      }
  
      // Sync and bind the texture surfaces
@@ -10671,7 +11298,7 @@ index 6b753b8..20b9ece 100644
  
      // Configure viewport and scissor
      const auto viewport = fb_helper.Viewport();
-@@ -625,7 +2551,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -625,7 +2593,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
          viewport.x + viewport.width,
          viewport.y + viewport.height,
      };
@@ -10680,7 +11307,7 @@ index 6b753b8..20b9ece 100644
  
      // Draw the vertex batch
      bool succeeded = true;
-@@ -641,8 +2567,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -641,8 +2609,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
          std::memcpy(buffer, vertex_batch.data(), vertex_size);
          stream_buffer.Commit(vertex_size);
  
@@ -10692,7 +11319,7 @@ index 6b753b8..20b9ece 100644
              cmdbuf.draw(vertex_count, 1, 0, 0);
          });
      }
-@@ -651,67 +2578,108 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -651,67 +2620,108 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      return succeeded;
  }
  
@@ -10761,16 +11388,16 @@ index 6b753b8..20b9ece 100644
 +    };
 +    const vk::Image fb_color_image =
 +        framebuffer->shadow_rendering ? vk::Image{} : framebuffer->Images()[0];
- 
--    for (u32 texture_index = 0; texture_index < pica_textures.size(); ++texture_index) {
--        const auto& texture = pica_textures[texture_index];
++
 +    // RewindBox: the writes are collected, then bound by CommitSet (a new set, or the last one
 +    // when it holds the same descriptors). Skip TexLodScale UBO updates on disabled or lod_free
 +    // units (neither reads tex_lod_scale in the fragment shader) to avoid redundant UBO dirtying
 +    // and std::exp2 calls.
 +    const u32 lod_free_units = Pica::Shader::TextureConfig::LodFreeUnits(regs.texturing);
 +    texture_writes.entries.clear();
-+
+ 
+-    for (u32 texture_index = 0; texture_index < pica_textures.size(); ++texture_index) {
+-        const auto& texture = pica_textures[texture_index];
 +    for (u32 texture_index = 0; texture_index < 3; ++texture_index) {
 +        const auto& config = *configs[texture_index];
  
@@ -10842,7 +11469,7 @@ index 6b753b8..20b9ece 100644
                  continue;
              }
              default:
-@@ -721,58 +2689,129 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
+@@ -721,58 +2731,129 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
  
          // Bind the texture provided by the rasterizer cache
          Surface& surface = res_cache.GetTextureSurface(texture);
@@ -10993,7 +11620,7 @@ index 6b753b8..20b9ece 100644
      using CubeFace = Pica::TexturingRegs::CubeFace;
      auto info = Pica::Texture::TextureInfo::FromPicaRegister(texture.config, texture.format);
      constexpr std::array faces = {
-@@ -789,13 +2828,13 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
+@@ -789,13 +2870,13 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
          const VideoCore::SurfaceId surface_id = res_cache.GetTextureSurface(info);
          Surface& surface = res_cache.GetSurface(surface_id);
          surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
@@ -11011,7 +11638,7 @@ index 6b753b8..20b9ece 100644
      using CubeFace = Pica::TexturingRegs::CubeFace;
      const VideoCore::TextureCubeConfig config = {
          .px = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveX),
-@@ -811,7 +2850,8 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
+@@ -811,7 +2892,8 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
  
      Surface& surface = res_cache.GetTextureCube(config);
      Sampler& sampler = res_cache.GetSampler(texture.config);
@@ -11021,7 +11648,7 @@ index 6b753b8..20b9ece 100644
  }
  
  void RasterizerVulkan::FlushAll() {
-@@ -836,14 +2876,44 @@ void RasterizerVulkan::ClearAll(bool flush) {
+@@ -836,14 +2918,44 @@ void RasterizerVulkan::ClearAll(bool flush) {
  }
  
  bool RasterizerVulkan::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
@@ -11066,7 +11693,7 @@ index 6b753b8..20b9ece 100644
      return res_cache.AccelerateFill(config);
  }
  
-@@ -873,12 +2943,61 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
+@@ -873,12 +2985,61 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
      Surface& src_surface = res_cache.GetSurface(src_surface_id);
      const u32 scaled_width = src_surface.GetScaledWidth();
      const u32 scaled_height = src_surface.GetScaledHeight();
@@ -11128,7 +11755,7 @@ index 6b753b8..20b9ece 100644
  
      return true;
  }
-@@ -1038,10 +3157,16 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
+@@ -1038,10 +3199,16 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
          return;
      }
  
@@ -11146,7 +11773,7 @@ index 6b753b8..20b9ece 100644
  
      u32 used_bytes = 0;
  
-@@ -1060,9 +3185,8 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
+@@ -1060,9 +3227,8 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
      }
  
      if (sync_vs_pica || invalidate) {
@@ -11158,7 +11785,7 @@ index 6b753b8..20b9ece 100644
          pipeline_cache.UpdateRange(0, offset + used_bytes);
          pica.vs_setup.uniforms_dirty = false;
          used_bytes += uniform_size_aligned_vs_pica;
-@@ -1084,6 +3208,7 @@ void RasterizerVulkan::SwitchDiskResources(u64 title_id) {
+@@ -1084,6 +3250,7 @@ void RasterizerVulkan::SwitchDiskResources(u64 title_id) {
  
      pipeline_cache.SetAccurateMul(accurate_mul);
      pipeline_cache.SwitchCache(title_id, stop_loading, switch_disk_resources_callback);
@@ -17077,10 +17704,10 @@ index b10fd4d..dff476a 100644
      std::array<vk::Image, 4> images{};
      std::array<vk::ImageView, 4> image_views{};
 diff --git a/src/video_core/right_eye_disabler.cpp b/src/video_core/right_eye_disabler.cpp
-index 15f8d82..c3a42a1 100644
+index 15f8d82..b4b26cb 100644
 --- a/src/video_core/right_eye_disabler.cpp
 +++ b/src/video_core/right_eye_disabler.cpp
-@@ -2,50 +2,781 @@
+@@ -2,50 +2,789 @@
  // Licensed under GPLv3 or any later version
  // Refer to the LICENSE.txt file included.
  
@@ -17131,7 +17758,7 @@ index 15f8d82..c3a42a1 100644
 +        return false;
 +    }
 +    if (out_addr == fb_addr) {
-         return true;
++        return true;
 +    }
 +    if (out_bytes == 0 || out_bytes > MAX_LCD_XFER_BYTES || fb_addr < out_addr) {
 +        return false;
@@ -17232,8 +17859,7 @@ index 15f8d82..c3a42a1 100644
 +        UpdateWatchRightEye();
 +    }
 +}
- 
--    constexpr u32 top_screen_size = 0x00469000;
++
 +bool RightEyeDisabler::HasAnyKnownLeftFb() const noexcept {
 +    const auto& fb0 = gpu.impl->pica.regs.framebuffer_config[0];
 +    if (fb0.address_left1 != 0 || fb0.address_left2 != 0) {
@@ -17273,7 +17899,7 @@ index 15f8d82..c3a42a1 100644
 +    const auto& fb0 = gpu.impl->pica.regs.framebuffer_config[0];
 +    if (TransferTargetsAddr(out_addr, out_bytes, fb0.address_left1) ||
 +        TransferTargetsAddr(out_addr, out_bytes, fb0.address_left2)) {
-+        return true;
+         return true;
 +    }
 +    for (const FbRingEntry& entry : known_left_fbs) {
 +        if (entry.addr != 0 && frame_seq <= entry.last_frame + FB_RING_TTL_FRAMES &&
@@ -17283,7 +17909,8 @@ index 15f8d82..c3a42a1 100644
 +    }
 +    return false;
 +}
-+
+ 
+-    constexpr u32 top_screen_size = 0x00469000;
 +bool RightEyeDisabler::TransferTargetsBottomFb(PAddr out_addr, u64 out_bytes) const noexcept {
 +    const auto& fb1 = gpu.impl->pica.regs.framebuffer_config[1];
 +    if (TransferTargetsAddr(out_addr, out_bytes, fb1.address_left1) ||
@@ -17562,21 +18189,21 @@ index 15f8d82..c3a42a1 100644
 +    }
 +}
 +
-+bool RightEyeDisabler::ShouldAllowCmdQueueTrigger(PAddr addr, u32 size) {
++Pica::CmdListExecMode RightEyeDisabler::ShouldAllowCmdQueueTrigger(PAddr addr, u32 size) {
 +    if (!IsRightEyeSkippingAllowed()) {
 +        if (enable_for_frame) {
 +            DisableForCurrentFrame();
 +        }
-+        return true;
++        return Pica::CmdListExecMode::Normal;
 +    }
 +    if (!enable_for_frame)
-+        return true;
++        return Pica::CmdListExecMode::Normal;
  
      if (report_end_frame_pending) {
          ReportEndFrame();
          report_end_frame_pending = false;
 +        if (!enable_for_frame) {
-+            return true;
++            return Pica::CmdListExecMode::Normal;
 +        }
      }
      cmd_queue_trigger_happened = true;
@@ -17595,7 +18222,7 @@ index 15f8d82..c3a42a1 100644
 +        (top_screen_transfered && pattern1_permanently_disabled)) {
 +        cmd_trigger_blocked = false;
 +        UpdateWatchRightEye();
-+        return true;
++        return Pica::CmdListExecMode::Normal;
 +    }
 +
 +    const bool check_single_target = top_screen_transfered;
@@ -17624,7 +18251,7 @@ index 15f8d82..c3a42a1 100644
 +                }
 +                cmd_trigger_blocked = false;
 +                UpdateWatchRightEye();
-+                return true;
++                return Pica::CmdListExecMode::Normal;
 +            }
 +            if (cmd_trigger_blocked) {
 +                NoteDiag(6, "p1_disarm", guess.paddr, blocked_screen_buf, 7u);
@@ -17635,11 +18262,13 @@ index 15f8d82..c3a42a1 100644
 +                ResetPattern1FrameState(true);
 +                cmd_trigger_blocked = false;
 +                UpdateWatchRightEye();
-+                return true;
++                return Pica::CmdListExecMode::Normal;
 +            }
++            // RewindBox: shader/swizzle uploads and non-autostop IRQs are safe because confirmed
++            // Pattern 1 lists run in SkipDrawsOnly mode (replaying all PICA state, skipping draws).
 +            const bool clean_target =
 +                guess.paddr != 0 && guess.single_color_target && guess.single_depth_target &&
-+                guess.complete && !guess.has_shadow_render && !guess.has_shader_upload;
++                guess.complete && !guess.has_shadow_render;
 +            if (clean_target) {
 +                const PAddr distinct_depth =
 +                    (guess.depth_paddr != 0 && pattern1_left_depth_buf != 0 &&
@@ -17667,7 +18296,7 @@ index 15f8d82..c3a42a1 100644
 +                    cmd_trigger_blocked = false;
 +                    UpdateWatchRightEye();
 +                    NoteDiag(2, "p1_cand", guess.paddr, top_screen_buf, size);
-+                    return true;
++                    return Pica::CmdListExecMode::Normal;
 +                }
 +                const bool matches_expected_buf =
 +                    (guess.paddr == top_screen_buf) ||
@@ -17684,7 +18313,7 @@ index 15f8d82..c3a42a1 100644
 +                    UpdateWatchRightEye();
 +                    skipped_count.fetch_add(1, std::memory_order_relaxed);
 +                    NoteDiag(3, "p1_skip", guess.paddr, top_screen_buf, size);
-+                    return false;
++                    return Pica::CmdListExecMode::SkipDrawsOnly;
 +                } else if (diag_kind_count[9] < MAX_DIAG_PER_KIND) {
 +                    NoteDiag(9, "p1_reject", guess.paddr, top_screen_buf, 0x100u);
 +                }
@@ -17702,8 +18331,9 @@ index 15f8d82..c3a42a1 100644
      }
  
      cmd_trigger_blocked = false;
+-    return true;
 +    UpdateWatchRightEye();
-     return true;
++    return Pica::CmdListExecMode::Normal;
  }
 -bool RightEyeDisabler::ShouldAllowDisplayTransfer(PAddr src_address, size_t size) {
 -    if (!enabled || !enable_for_frame)
@@ -17791,6 +18421,12 @@ index 15f8d82..c3a42a1 100644
 +            ResetPattern1FrameState(true);
 +        }
 +
++        // Always record the left-eye transfer source (even on zero-draw frames) so a shared
++        // left/right render target never falsely enters Pattern 2 and disarms it.
++        if (is_left_out && src_address != 0) {
++            left_transfer_src = src_address;
++        }
++
 +        // Arm top_screen_transfered only after at least one CmdList ran this frame, when a
 +        // top-size DisplayTransfer targets a known top-left LCD FB (even if CmdList 1 drew a
 +        // shadow map before the left eye), or via pre-SetBufferSwap fallback.
@@ -17874,7 +18510,7 @@ index 15f8d82..c3a42a1 100644
              return false;
          }
      }
-@@ -54,20 +785,115 @@ bool RightEyeDisabler::ShouldAllowDisplayTransfer(PAddr src_address, size_t size
+@@ -54,20 +793,115 @@ bool RightEyeDisabler::ShouldAllowDisplayTransfer(PAddr src_address, size_t size
          display_tranfer_happened = true;
      return true;
  }
@@ -17999,10 +18635,10 @@ index 15f8d82..c3a42a1 100644
          report_end_frame_pending = true;
      }
 diff --git a/src/video_core/right_eye_disabler.h b/src/video_core/right_eye_disabler.h
-index eeaa672..5d70f5f 100644
+index eeaa672..22dd7c8 100644
 --- a/src/video_core/right_eye_disabler.h
 +++ b/src/video_core/right_eye_disabler.h
-@@ -4,6 +4,8 @@
+@@ -4,8 +4,14 @@
  
  #pragma once
  
@@ -18010,12 +18646,20 @@ index eeaa672..5d70f5f 100644
 +#include <atomic>
  #include "common/common_types.h"
  
++namespace Pica {
++enum class CmdListExecMode : u8;
++}
++
  namespace VideoCore {
-@@ -14,29 +16,145 @@ public:
+ class GPU;
+ 
+@@ -13,30 +19,146 @@ class RightEyeDisabler {
+ public:
      RightEyeDisabler(GPU& gpu) : gpu{gpu} {}
  
-     bool ShouldAllowCmdQueueTrigger(PAddr addr, u32 size);
+-    bool ShouldAllowCmdQueueTrigger(PAddr addr, u32 size);
 -    bool ShouldAllowDisplayTransfer(PAddr src_address, size_t size);
++    Pica::CmdListExecMode ShouldAllowCmdQueueTrigger(PAddr addr, u32 size);
 +    bool ShouldAllowDisplayTransfer(PAddr src_address, PAddr out_address, size_t size);
 +    bool ShouldAllowMemoryFill(PAddr start_address, PAddr end_address);
 +
@@ -19452,7 +20096,7 @@ index 7d01d71..75629bd 100644
      u32 b;
      alignas(16) std::array<Common::Vec4u, 4> i;
 diff --git a/src/video_core/shader/generator/spv_fs_shader_gen.cpp b/src/video_core/shader/generator/spv_fs_shader_gen.cpp
-index 62d878e..0cf9eca 100644
+index 62d878e..56528d6 100644
 --- a/src/video_core/shader/generator/spv_fs_shader_gen.cpp
 +++ b/src/video_core/shader/generator/spv_fs_shader_gen.cpp
 @@ -2,6 +2,8 @@
@@ -19464,7 +20108,7 @@ index 62d878e..0cf9eca 100644
  #include <boost/container/small_vector.hpp>
  #include "video_core/shader/generator/pica_fs_config.h"
  #include "video_core/shader/generator/spv_fs_shader_gen.h"
-@@ -17,16 +19,470 @@ using TextureType = TexturingRegs::TextureConfig::TextureType;
+@@ -17,16 +19,479 @@ using TextureType = TexturingRegs::TextureConfig::TextureType;
  
  constexpr u32 SPIRV_VERSION_1_3 = 0x00010300;
  
@@ -19716,11 +20360,15 @@ index 62d878e..0cf9eca 100644
 +            const TevStageConfig stage = config.texture.tev_stages[i];
 +            const bool writes_live_buf_alpha =
 +                i <= 3 && config.TevStageUpdatesCombinerBufferAlpha(i) && next_buf_alpha_live;
++            stage_writes_live_buf_alpha[i] = writes_live_buf_alpha;
++            any_writes_live_buf_alpha |= writes_live_buf_alpha;
 +            if (writes_live_buf_alpha) {
 +                next_buf_alpha_live = false;
 +            }
 +            const bool writes_live_buf_rgb =
 +                i <= 3 && config.TevStageUpdatesCombinerBufferColor(i) && next_buf_rgb_live;
++            stage_writes_live_buf_rgb[i] = writes_live_buf_rgb;
++            any_writes_live_buf_rgb |= writes_live_buf_rgb;
 +            if (writes_live_buf_rgb) {
 +                next_buf_rgb_live = false;
 +            }
@@ -19864,6 +20512,8 @@ index 62d878e..0cf9eca 100644
 +            need_rgb = prev_need_rgb;
 +            need_alpha = prev_need_alpha;
 +        }
++        init_buf_rgb_live = next_buf_rgb_live;
++        init_buf_alpha_live = next_buf_alpha_live;
 +
 +        const LightingUsage light_usage = AnalyzeLightingUsage(
 +            config.lighting, uses_primary_fragment_color, uses_secondary_fragment_color,
@@ -19916,7 +20566,10 @@ index 62d878e..0cf9eca 100644
 +            ((late_tex_mask & 1u) != 0 &&
 +             config.texture.texture0_type != TextureType::Texture2D) ||
 +            (used_tex_units & (1u << 3)) != 0;
-+        early_alpha_test = can_early_alpha && worthwhile_early_alpha && last_buffer_reader < 0 &&
++        // RewindBox: allow early alpha test even when RGB stages use PreviousBuffer.rgb, as long
++        // as no stage writes live alpha into the combiner buffer (!any_writes_live_buf_alpha) and
++        // no alpha stage reads PreviousBuffer (already enforced by can_early_alpha).
++        early_alpha_test = can_early_alpha && worthwhile_early_alpha && !any_writes_live_buf_alpha &&
 +                           !late_tex_has_derivatives;
 +    }
      DefineArithmeticTypes();
@@ -19940,7 +20593,7 @@ index 62d878e..0cf9eca 100644
      }
      DefineEntryPoint();
  }
-@@ -34,11 +490,17 @@ FragmentModule::FragmentModule(const FSConfig& config_, const Profile& profile_)
+@@ -34,11 +499,17 @@ FragmentModule::FragmentModule(const FSConfig& config_, const Profile& profile_)
  FragmentModule::~FragmentModule() = default;
  
  void FragmentModule::Generate() {
@@ -19961,7 +20614,7 @@ index 62d878e..0cf9eca 100644
  
      // Do not do any sort of processing if it's obvious we're not going to pass the alpha test
      if (config.framebuffer.alpha_test_func == Pica::FramebufferRegs::CompareFunc::Never) {
-@@ -47,23 +509,43 @@ void FragmentModule::Generate() {
+@@ -47,23 +518,47 @@ void FragmentModule::Generate() {
          return;
      }
  
@@ -19995,8 +20648,12 @@ index 62d878e..0cf9eca 100644
 -    next_combiner_buffer = GetShaderDataMember(vec_ids.Get(4), ConstS32(26));
 -    combiner_output = ConstF32(0.f, 0.f, 0.f, 0.f);
 +    if (last_buffer_reader >= 1) {
-+        next_combiner_buffer =
-+            ToColor(Relax(GetShaderDataMember(vec_ids.Get(4), ConstS32(26))), 4);
++        if (init_buf_rgb_live || init_buf_alpha_live) {
++            next_combiner_buffer =
++                ToColor(Relax(GetShaderDataMember(vec_ids.Get(4), ConstS32(26))), 4);
++        } else {
++            next_combiner_buffer = ConstColorF(0.f, 0.f, 0.f, 0.f);
++        }
 +    }
  
      // Write shader bytecode to emulate PICA TEV stages
@@ -20011,7 +20668,7 @@ index 62d878e..0cf9eca 100644
  
      // Emulate the fog
      switch (config.texture.fog_mode) {
-@@ -78,7 +560,7 @@ void FragmentModule::Generate() {
+@@ -78,7 +573,7 @@ void FragmentModule::Generate() {
          break;
      }
  
@@ -20020,7 +20677,7 @@ index 62d878e..0cf9eca 100644
      switch (config.framebuffer.logic_op) {
      case FramebufferRegs::LogicOp::Clear:
          color = ConstF32(0.f, 0.f, 0.f, 0.f);
-@@ -87,14 +569,23 @@ void FragmentModule::Generate() {
+@@ -87,14 +582,23 @@ void FragmentModule::Generate() {
          color = ConstF32(1.f, 1.f, 1.f, 1.f);
          break;
      case FramebufferRegs::LogicOp::Copy:
@@ -20050,7 +20707,7 @@ index 62d878e..0cf9eca 100644
          break;
      default:
          LOG_CRITICAL(HW_GPU, "Unhandled logic_op {:x}",
-@@ -110,26 +601,39 @@ void FragmentModule::Generate() {
+@@ -110,26 +614,39 @@ void FragmentModule::Generate() {
  
  void FragmentModule::WriteDepth() {
      const Id input_pointer_id{TypePointer(spv::StorageClass::Input, f32_id)};
@@ -20095,7 +20752,7 @@ index 62d878e..0cf9eca 100644
      const Id gl_frag_coord_xy{OpVectorShuffle(vec_ids.Get(2), gl_frag_coord, gl_frag_coord, 0, 1)};
  
      const Id scissor_x1{GetShaderDataMember(i32_id, ConstS32(6))};
-@@ -176,7 +680,7 @@ void FragmentModule::WriteFog() {
+@@ -176,7 +693,7 @@ void FragmentModule::WriteFog() {
      const Id fog_lut_offset{GetShaderDataMember(i32_id, ConstS32(10))};
      const Id coord{OpIAdd(i32_id, OpConvertFToS(i32_id, fog_i), fog_lut_offset)};
      if (!Sirit::ValidId(texture_buffer_lut_lf)) {
@@ -20104,7 +20761,7 @@ index 62d878e..0cf9eca 100644
      }
      const Id fog_lut_entry_rgba{OpImageFetch(vec_ids.Get(4), texture_buffer_lut_lf, coord)};
      const Id fog_lut_r{OpCompositeExtract(f32_id, fog_lut_entry_rgba, 0)};
-@@ -185,13 +689,17 @@ void FragmentModule::WriteFog() {
+@@ -185,13 +702,17 @@ void FragmentModule::WriteFog() {
      fog_factor = OpFClamp(f32_id, fog_factor, ConstF32(0.f), ConstF32(1.f));
  
      // Blend the fog
@@ -20128,7 +20785,7 @@ index 62d878e..0cf9eca 100644
  }
  
  void FragmentModule::WriteGas() {
-@@ -207,493 +715,1197 @@ void FragmentModule::WriteGas() {
+@@ -207,493 +728,1201 @@ void FragmentModule::WriteGas() {
  }
  
  void FragmentModule::WriteLighting() {
@@ -21732,26 +22389,30 @@ index 62d878e..0cf9eca 100644
 +    if (index < last_buffer_reader) {
 +        combiner_buffer = next_combiner_buffer;
 +        if (index + 1 < last_buffer_reader) {
-+            const bool upd_c = config.TevStageUpdatesCombinerBufferColor(index);
-+            const bool upd_a = config.TevStageUpdatesCombinerBufferAlpha(index);
++            const bool upd_c = stage_writes_live_buf_rgb[index];
++            const bool upd_a = stage_writes_live_buf_alpha[index];
 +            if (upd_c && upd_a) {
 +                next_combiner_buffer = GetCombinerOutputVec4();
 +            } else if (upd_c) {
-+                next_combiner_buffer = Relax(OpCompositeConstruct(
-+                    ColorType(4), GetCombinerRgb(),
-+                    Relax(OpCompositeExtract(ColorType(1), next_combiner_buffer, 3))));
++                const Id buf_a = (init_buf_alpha_live || any_writes_live_buf_alpha)
++                                     ? Relax(OpCompositeExtract(ColorType(1), next_combiner_buffer,
++                                                                3))
++                                     : ConstColorF(0.f);
++                next_combiner_buffer =
++                    Relax(OpCompositeConstruct(ColorType(4), GetCombinerRgb(), buf_a));
 +            } else if (upd_a) {
-+                next_combiner_buffer = Relax(OpCompositeConstruct(
-+                    ColorType(4),
-+                    Relax(OpVectorShuffle(ColorType(3), next_combiner_buffer, next_combiner_buffer,
-+                                          0, 1, 2)),
-+                    GetCombinerAlpha().id));
++                const Id buf_rgb = (init_buf_rgb_live || any_writes_live_buf_rgb)
++                                       ? Relax(OpVectorShuffle(ColorType(3), next_combiner_buffer,
++                                                               next_combiner_buffer, 0, 1, 2))
++                                       : ConstColorF(0.f, 0.f, 0.f);
++                next_combiner_buffer =
++                    Relax(OpCompositeConstruct(ColorType(4), buf_rgb, GetCombinerAlpha().id));
 +            }
 +        }
      }
  }
  
-@@ -735,9 +1947,19 @@ void FragmentModule::WriteAlphaTestCondition(FramebufferRegs::CompareFunc func)
+@@ -735,9 +1964,19 @@ void FragmentModule::WriteAlphaTestCondition(FramebufferRegs::CompareFunc func)
      case CompareFunc::LessThanOrEqual:
      case CompareFunc::GreaterThan:
      case CompareFunc::GreaterThanOrEqual: {
@@ -21774,7 +22435,7 @@ index 62d878e..0cf9eca 100644
          const Id alphatest_ref{GetShaderDataMember(i32_id, ConstS32(1))};
          const Id alpha_comp_ref{compare(alpha_int, alphatest_ref)};
          const Id kill_label{OpLabel()};
-@@ -764,8 +1986,8 @@ Id FragmentModule::CompareShadow(Id pixel, Id z) {
+@@ -764,8 +2003,8 @@ Id FragmentModule::CompareShadow(Id pixel, Id z) {
  }
  
  Id FragmentModule::SampleShadow() {
@@ -21785,7 +22446,7 @@ index 62d878e..0cf9eca 100644
      if (!config.texture.shadow_texture_orthographic) {
          const Id div{OpCompositeConstruct(vec_ids.Get(2), texcoord0_w, texcoord0_w)};
          texcoord0 = OpFDiv(vec_ids.Get(2), texcoord0, div);
-@@ -777,8 +1999,9 @@ Id FragmentModule::SampleShadow() {
+@@ -777,8 +2016,9 @@ Id FragmentModule::SampleShadow() {
                            OpISub(i32_id, OpConvertFToS(i32_id, abs_min_w), shadow_texture_bias))};
      const Id z{OpBitcast(u32_id, z_i32)};
  
@@ -21796,7 +22457,7 @@ index 62d878e..0cf9eca 100644
      const Id px_size{OpImageQuerySizeLod(ivec_ids.Get(2), shadow_texture, ConstS32(0))};
      const Id coord{OpFma(vec_ids.Get(2), OpConvertSToF(vec_ids.Get(2), px_size), texcoord0,
                           ConstF32(-0.5f, -0.5f))};
-@@ -824,6 +2047,10 @@ Id FragmentModule::SampleShadow() {
+@@ -824,6 +2064,10 @@ Id FragmentModule::SampleShadow() {
  }
  
  Id FragmentModule::AppendProcTexShiftOffset(Id v, ProcTexShift mode, ProcTexClamp clamp_mode) {
@@ -21807,7 +22468,7 @@ index 62d878e..0cf9eca 100644
      const Id offset{clamp_mode == ProcTexClamp::MirroredRepeat ? ConstF32(1.f) : ConstF32(0.5f)};
      const Id v_i32{OpConvertFToS(i32_id, v)};
  
-@@ -835,8 +2062,6 @@ Id FragmentModule::AppendProcTexShiftOffset(Id v, ProcTexShift mode, ProcTexClam
+@@ -835,8 +2079,6 @@ Id FragmentModule::AppendProcTexShiftOffset(Id v, ProcTexShift mode, ProcTexClam
      };
  
      switch (mode) {
@@ -21816,7 +22477,7 @@ index 62d878e..0cf9eca 100644
      case ProcTexShift::Odd:
          return shift(false);
      case ProcTexShift::Even:
-@@ -877,7 +2102,9 @@ Id FragmentModule::AppendProcTexClamp(Id var, ProcTexClamp mode) {
+@@ -877,7 +2119,9 @@ Id FragmentModule::AppendProcTexClamp(Id var, ProcTexClamp mode) {
  
  Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id v, Id offset) {
      const auto combined = [&]() -> Id {
@@ -21827,7 +22488,7 @@ index 62d878e..0cf9eca 100644
          switch (combiner) {
          case ProcTexCombiner::U:
              return u;
-@@ -890,15 +2117,16 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
+@@ -890,15 +2134,16 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
          case TexturingRegs::ProcTexCombiner::Add:
              return OpFMul(f32_id, OpFAdd(f32_id, u, v), ConstF32(0.5f));
          case TexturingRegs::ProcTexCombiner::Add2:
@@ -21847,7 +22508,7 @@ index 62d878e..0cf9eca 100644
              return OpFMin(f32_id, OpFMul(f32_id, r, ConstF32(0.5f)), ConstF32(1.f));
          }
          default:
-@@ -910,67 +2138,21 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
+@@ -910,67 +2155,21 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
      return ProcTexLookupLUT(offset, combined);
  }
  
@@ -21921,7 +22582,7 @@ index 62d878e..0cf9eca 100644
  
      // PICA's LOD formula for 2D textures.
      // This LOD formula is the same as the LOD lower limit defined in OpenGL.
-@@ -978,121 +2160,181 @@ void FragmentModule::DefineTexSampler(u32 texture_unit) {
+@@ -978,121 +2177,181 @@ void FragmentModule::DefineTexSampler(u32 texture_unit) {
      // (See OpenGL 4.6 spec, 8.14.1 - Scale Factor and Level-of-Detail)
      const auto sample_lod = [&](Id tex_id) {
          const Id sampled_image{OpLoad(TypeSampledImage(image2d_id), tex_id)};
@@ -22163,7 +22824,7 @@ index 62d878e..0cf9eca 100644
  
      // Generate noise
      if (config.proctex.noise_enable) {
-@@ -1103,13 +2345,61 @@ Id FragmentModule::ProcTexSampler() {
+@@ -1103,13 +2362,61 @@ Id FragmentModule::ProcTexSampler() {
          uv = OpFAbs(vec_ids.Get(2), uv);
      }
  
@@ -22232,7 +22893,7 @@ index 62d878e..0cf9eca 100644
  
      // Combine and map
      const Id proctex_color_map_offset{GetShaderDataMember(i32_id, ConstS32(12))};
-@@ -1120,16 +2410,22 @@ Id FragmentModule::ProcTexSampler() {
+@@ -1120,16 +2427,22 @@ Id FragmentModule::ProcTexSampler() {
      switch (config.proctex.lut_filter) {
      case ProcTexFilter::Linear:
      case ProcTexFilter::Nearest: {
@@ -22256,7 +22917,7 @@ index 62d878e..0cf9eca 100644
          const Id lod_i{OpConvertFToS(i32_id, lod)};
          const Id lod_f{OpFract(f32_id, lod)};
          const Id color1{SampleProcTexColor(lut_coord, lod_i)};
-@@ -1152,12 +2448,13 @@ Id FragmentModule::ProcTexSampler() {
+@@ -1152,12 +2465,13 @@ Id FragmentModule::ProcTexSampler() {
  Id FragmentModule::Byteround(Id variable_id, u32 size) {
      if (size > 1) {
          const Id scaled_vec_id{
@@ -22275,7 +22936,7 @@ index 62d878e..0cf9eca 100644
      }
  }
  
-@@ -1167,7 +2464,7 @@ Id FragmentModule::ProcTexLookupLUT(Id offset, Id coord) {
+@@ -1167,7 +2481,7 @@ Id FragmentModule::ProcTexLookupLUT(Id offset, Id coord) {
      const Id index_f{OpFSub(f32_id, coord, index_i)};
      const Id p{OpIAdd(i32_id, OpConvertFToS(i32_id, index_i), offset)};
      if (!Sirit::ValidId(texture_buffer_lut_rg)) {
@@ -22284,7 +22945,7 @@ index 62d878e..0cf9eca 100644
      }
      const Id entry{OpImageFetch(vec_ids.Get(4), texture_buffer_lut_rg, p)};
      const Id entry_r{OpCompositeExtract(f32_id, entry, 0)};
-@@ -1176,34 +2473,12 @@ Id FragmentModule::ProcTexLookupLUT(Id offset, Id coord) {
+@@ -1176,34 +2490,12 @@ Id FragmentModule::ProcTexLookupLUT(Id offset, Id coord) {
  };
  
  Id FragmentModule::ProcTexNoiseCoef(Id x) {
@@ -22325,7 +22986,7 @@ index 62d878e..0cf9eca 100644
  
      const Id proctex_noise_f{GetShaderDataMember(vec_ids.Get(2), ConstS32(20))};
      const Id proctex_noise_p{GetShaderDataMember(vec_ids.Get(2), ConstS32(22))};
-@@ -1214,40 +2489,124 @@ Id FragmentModule::ProcTexNoiseCoef(Id x) {
+@@ -1214,40 +2506,124 @@ Id FragmentModule::ProcTexNoiseCoef(Id x) {
      const Id frac{OpFSub(vec_ids.Get(2), grid, point)};
      const Id frac_x{OpCompositeExtract(f32_id, frac, 0)};
      const Id frac_y{OpCompositeExtract(f32_id, frac, 1)};
@@ -22477,7 +23138,7 @@ index 62d878e..0cf9eca 100644
      }
  
      const Id proctex_lut_offset{GetShaderDataMember(i32_id, ConstS32(14))};
-@@ -1256,7 +2615,8 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
+@@ -1256,7 +2632,8 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
      case ProcTexFilter::Linear:
      case ProcTexFilter::LinearMipmapLinear:
      case ProcTexFilter::LinearMipmapNearest: {
@@ -22487,7 +23148,7 @@ index 62d878e..0cf9eca 100644
          const Id lut_index_f{OpFract(f32_id, lut_coord)};
          const Id proctex_diff_lut_offset{GetShaderDataMember(i32_id, ConstS32(15))};
          const Id p1{OpIAdd(i32_id, lut_index_i, proctex_lut_offset)};
-@@ -1269,7 +2629,9 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
+@@ -1269,7 +2646,9 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
      case ProcTexFilter::Nearest:
      case ProcTexFilter::NearestMipmapLinear:
      case ProcTexFilter::NearestMipmapNearest: {
@@ -22498,7 +23159,7 @@ index 62d878e..0cf9eca 100644
          const Id lut_coord_rounded{OpConvertFToS(i32_id, OpRound(f32_id, lut_coord))};
          const Id p{OpIAdd(i32_id, lut_coord_rounded, proctex_lut_offset)};
          return OpImageFetch(vec_ids.Get(4), texture_buffer_lut_rgba, p);
-@@ -1279,15 +2641,15 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
+@@ -1279,15 +2658,15 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
      return Id{};
  }
  
@@ -22519,7 +23180,7 @@ index 62d878e..0cf9eca 100644
      const Id coord{OpIAdd(i32_id, lut_offset, index)};
      const Id entry{OpImageFetch(vec_ids.Get(4), texture_buffer_lut_lf, coord)};
      const Id entry_r{OpCompositeExtract(f32_id, entry, 0)};
-@@ -1295,32 +2657,134 @@ Id FragmentModule::LookupLightingLUT(Id lut_index, Id index, Id delta) {
+@@ -1295,32 +2674,134 @@ Id FragmentModule::LookupLightingLUT(Id lut_index, Id index, Id delta) {
      return OpFma(f32_id, entry_g, delta, entry_r);
  }
  
@@ -22661,7 +23322,7 @@ index 62d878e..0cf9eca 100644
      }
  }
  
-@@ -1329,80 +2793,119 @@ Id FragmentModule::AppendColorModifier(TevStageConfig::ColorModifier modifier,
+@@ -1329,80 +2810,119 @@ Id FragmentModule::AppendColorModifier(TevStageConfig::ColorModifier modifier,
      using Source = TevStageConfig::Source;
      using ColorModifier = TevStageConfig::ColorModifier;
      const TexturingRegs::TevStageConfig stage = config.texture.tev_stages[index];
@@ -22821,7 +23482,7 @@ index 62d878e..0cf9eca 100644
      Id color{};
  
      switch (operation) {
-@@ -1410,35 +2913,37 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
+@@ -1410,35 +2930,37 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
          color = color_results_1;
          break;
      case Operation::Modulate:
@@ -22873,7 +23534,7 @@ index 62d878e..0cf9eca 100644
          break;
      default:
          color = zero_vec;
-@@ -1446,11 +2951,33 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
+@@ -1446,11 +2968,33 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
          break;
      }
  
@@ -22910,7 +23571,7 @@ index 62d878e..0cf9eca 100644
      using Operation = TevStageConfig::Operation;
      Id color{};
  
-@@ -1459,34 +2986,54 @@ Id FragmentModule::AppendAlphaCombiner(TevStageConfig::Operation operation) {
+@@ -1459,34 +3003,54 @@ Id FragmentModule::AppendAlphaCombiner(TevStageConfig::Operation operation) {
          color = alpha_results_1;
          break;
      case Operation::Modulate:
@@ -22975,7 +23636,7 @@ index 62d878e..0cf9eca 100644
  }
  
  void FragmentModule::DefineArithmeticTypes() {
-@@ -1503,32 +3050,181 @@ void FragmentModule::DefineArithmeticTypes() {
+@@ -1503,32 +3067,181 @@ void FragmentModule::DefineArithmeticTypes() {
          uvec_ids.ids[i] = Name(TypeVector(u32_id, size), fmt::format("uvec{}_id", size));
          bvec_ids.ids[i] = Name(TypeVector(bool_id, size), fmt::format("bvec{}_id", size));
      }
@@ -23014,7 +23675,7 @@ index 62d878e..0cf9eca 100644
 +    AddExecutionMode(main_func, spv::ExecutionMode::OriginUpperLeft);
 +    if (replaces_depth) {
 +        AddExecutionMode(main_func, spv::ExecutionMode::DepthReplacing);
-+    }
+     }
 +}
 +
 +void FragmentModule::FinalizeEntryPoint() {
@@ -23031,8 +23692,8 @@ index 62d878e..0cf9eca 100644
 +    if (Sirit::ValidId(gl_bary_coord_id)) {
 +        AddCapability(spv::Capability::FragmentBarycentricKHR);
 +        AddExtension("SPV_KHR_fragment_shader_barycentric");
-     }
- 
++    }
++
 +    boost::container::small_vector<Id, 11> interface_ids{};
 +    const auto push_if_valid = [&](Id id) {
 +        if (Sirit::ValidId(id)) {
@@ -23050,7 +23711,7 @@ index 62d878e..0cf9eca 100644
 +    push_if_valid(gl_frag_coord_id);
 +    push_if_valid(gl_frag_depth_id);
 +    push_if_valid(gl_bary_coord_id);
-+
+ 
      AddEntryPoint(spv::ExecutionModel::Fragment, main_func, "main", interface_ids);
 -    AddExecutionMode(main_func, spv::ExecutionMode::OriginUpperLeft);
 -    AddExecutionMode(main_func, spv::ExecutionMode::DepthReplacing);
@@ -23171,7 +23832,7 @@ index 62d878e..0cf9eca 100644
  }
  
  void FragmentModule::DefineUniformStructs() {
-@@ -1546,12 +3242,14 @@ void FragmentModule::DefineUniformStructs() {
+@@ -1546,12 +3259,14 @@ void FragmentModule::DefineUniformStructs() {
                     i32_id, i32_id, i32_id, i32_id, i32_id, i32_id, f32_id, i32_id,
                     lighting_lut_array_id, vec_ids.Get(3), vec_ids.Get(2), vec_ids.Get(2),
                     vec_ids.Get(2), vec_ids.Get(3), light_src_array_id, const_color_array_id,
@@ -23189,7 +23850,7 @@ index 62d878e..0cf9eca 100644
  
      Decorate(lighting_lut_array_id, spv::Decoration::ArrayStride, 16u);
      Decorate(light_src_array_id, spv::Decoration::ArrayStride, 112u);
-@@ -1572,53 +3270,23 @@ void FragmentModule::DefineUniformStructs() {
+@@ -1572,53 +3287,23 @@ void FragmentModule::DefineUniformStructs() {
  }
  
  void FragmentModule::DefineInterface() {
@@ -23253,7 +23914,7 @@ index 62d878e..0cf9eca 100644
  }
  
 diff --git a/src/video_core/shader/generator/spv_fs_shader_gen.h b/src/video_core/shader/generator/spv_fs_shader_gen.h
-index a1636bc..0ee1cf4 100644
+index a1636bc..389aaaa 100644
 --- a/src/video_core/shader/generator/spv_fs_shader_gen.h
 +++ b/src/video_core/shader/generator/spv_fs_shader_gen.h
 @@ -5,6 +5,8 @@
@@ -23516,7 +24177,7 @@ index a1636bc..0ee1cf4 100644
  
      Id color_results_1{};
      Id color_results_2{};
-@@ -281,6 +426,23 @@ private:
+@@ -281,6 +426,29 @@ private:
      Id alpha_results_3{};
  
      Id sample_tex_unit_func[NUM_TEX_UNITS]{};
@@ -23528,6 +24189,12 @@ index a1636bc..0ee1cf4 100644
 +    s32 final_alpha_stage{-1};
 +    std::array<bool, NUM_TEV_STAGES> stage_rgb_live{};
 +    std::array<bool, NUM_TEV_STAGES> stage_alpha_live{};
++    std::array<bool, NUM_TEV_STAGES> stage_writes_live_buf_rgb{};
++    std::array<bool, NUM_TEV_STAGES> stage_writes_live_buf_alpha{};
++    bool init_buf_rgb_live{};
++    bool init_buf_alpha_live{};
++    bool any_writes_live_buf_rgb{};
++    bool any_writes_live_buf_alpha{};
 +    bool uses_primary_fragment_color{};
 +    bool uses_secondary_fragment_color{};
 +    bool uses_primary_fragment_alpha{};
