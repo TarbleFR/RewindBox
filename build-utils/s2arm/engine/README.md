@@ -1549,3 +1549,8 @@ Diagnostic sur les journaux physiques du 6 décembre (iPhone 16 Pro Max, A18 Pro
 - comparer les intervalles affichés p50/p95/p99 et leurs classes (`[nvn] displayed causes`), les FPS natifs et affichés séparément, les images au-delà de `33,3` ms, le temps par état thermique et la puissance CPU/GPU quand elle est relevée.
 
 Une session à part avec `S2A_RB_SUBMIT_PHASES=1` donne la répartition du fil de soumission ; ne pas compter ses FPS. `S2A_RB_LINK_LEAD_TRACE=0` et `S2A_RB_PASS_WHY=0` retirent les lignes d'observation.
+
+**Compilation iPhoneOS et épinglage (`0326`–`0329`) :**
+- **Compilation iPhoneOS verte** sur `5a8d727d4` (`s2arm-engine.yml`, [run 47734344434](https://github.com/TarbleFR/RewindBox/actions/runs/47734344434)) : `engine (macos-15)` (`12m52s`) et `engine (macos-26)` (`13m25s`) verts ; artefact `s2arm-engine-framework-5a8d727d4d42aa7f92e6eae047dc5a02c017c702` **`16023492390`** (`25 684 934` o, SHA-256 `764f6144545659e8…`, expire `2027-01-06T02:28:34Z`).
+- **Épinglé** dans [`engine-pin.json`](../engine-pin.json) : `packagedFingerprint` **`9f20bb54e1c32eb7…`**, binaire `S2ArmEngine` **`116 746 360` o** (`+41 112` o par rapport à `0320`–`0325`, SHA-256 `154e8c27ff7b9eac…`) ; `NS2Pro` (`148 512` o / `08a4abe87c8f4c94…`), `S2ArmShaderXfp.txt` (`17` o / `53fdec3ca202e917…`), `prepare` `14544697879` et `sysdata` `13863124984` conservés octet pour octet ; `engine_pin.py verify` OK ×3 (moteur, `prepare`, `sysdata`) et `engine_pin.py exports` OK (`152` symboles de `S2ArmEngine`, `_ns2_module_api`) ; `28/29` suites Python S2Arm (`s2arm_downloaded_delivery_test.py` échoue de la même façon avant ce lot).
+- **Validation physique A18 Pro : `NON_CONCLUANT` (non mesuré sur appareil)** — protocole A/B ci-dessus sur une prochaine IPA privée.
