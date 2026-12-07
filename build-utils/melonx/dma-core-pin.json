@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "2ff887839d2c3112cacc82d9a8bafa048bb36c9e",
-  "run": 47850025797,
-  "job": 146735946184,
+  "source": "776bb062a0f5a98a5773bc7be654c48f297c4306",
+  "run": 47861847128,
+  "job": 146777732044,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16075048016,
-  "name": "MeloNX-engine-2ff887839d2c3112cacc82d9a8bafa048bb36c9e",
-  "bytes": 101744039,
-  "sha256": "3fc3a86481dc8a3dcdb3f3de861abee653e22a69ac38eb00e33a6eef37549f45",
-  "expiresAt": "2027-03-07T15:06:57Z",
+  "artifact": 16080730189,
+  "name": "MeloNX-engine-776bb062a0f5a98a5773bc7be654c48f297c4306",
+  "bytes": 101749234,
+  "sha256": "a120cf91c49d7ffe8ab2631191383f20a3ef21c81f933e51d533e3e60139e1d9",
+  "expiresAt": "2027-03-07T16:04:29Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "90adc552b1f86643f2c517c624284dc110f0bf93a83f4c0dc66dbcf298581d75",
+      "sha256": "aa72dbccaf137488cf952abe71af97529c216bad38bf1854cda390fb98829c8d",
       "bytes": 39458680
     },
     "iossimulator-arm64": {
-      "sha256": "ed4130a6cfa136acfe205d9e42c9c706a051baef93d912529453b74514365f2f",
+      "sha256": "42fd2e9d2b8f898b59662de740adb0501f9b8f32859c96ba300b863a605ee5d7",
       "bytes": 39783576
     }
   },
   "identities": {
-    "ios-arm64": "c2269f33ccb442d7ac14461924e1a152d7d5adcdd17b79a8d7ec9b39de2381c3",
-    "iossimulator-arm64": "6c40ec7eb01dc80633c72ad75b156cc383273b7ede029463eb808275d9d99d92"
+    "ios-arm64": "ef54c764d4f953367aa7f6694468fb17eacdb98c9d9b36095cc472e2c7b97c72",
+    "iossimulator-arm64": "dc19c6e08abfe3a050b024f627140f7247371eef2970954b81f473a9db3e89d2"
   },
-  "contractSha256": "44c66ec82e7da5a6b132c41c31a995b807be84f4dfc6d26a5aa2c36df95219f6",
-  "resultSha256": "bd468c16bd9bdb1ed57d0eb88c4be4fd1a819a1db72a7558bffccc6ec1da6f9f",
-  "packagedFingerprint": "1c5edde6100789fe1fd622c7ebd1f4eadbd35a3c9421b36f30ee79feeac263a5",
+  "contractSha256": "5cad638533dafc4d5003296400041fcf784854a32f27047116fa9380409024f1",
+  "resultSha256": "0e4450e28ad5b38f7318792c29c6f63d72dc20bc0a8da74caa9e42e046cd55a5",
+  "packagedFingerprint": "378ede50e3f15d14e3cd3f727edb89a200b99c1940d33dbd90b99804b26199c3",
   "replaces": {
-    "source": "93da4057eb976799bc9852e9914ba64a7adf5ab2",
-    "run": 47844378856,
-    "artifact": 16069799706,
-    "packagedFingerprint": "f6e0350adfbbed7c9354f13a63b5bbf0b14368eb4ce9111c1133b579aa5be1f6",
-    "reason": "Core 93da4057e plus two adapters, every title: adapt_bgc_thread_kept - the Core's own sched_yield (RewindBoxRuntimeYield.c) sets the workstation collector's WKS::gc_heap::keep_bgc_threads_p again when it reads zero, so the background collector's thread waits again on its 20 s idle timeout instead of leaving (the flag's three uses in gc.cpp v10.0.0 and in the official iOS and simulator packs' gcwks objects: set when a background collection is decided, cleared at its end, read at that timeout); adapt_keepalive_no_collection - the GC keep-alive requests no background gen2 any more (it asked for one 12 to 16 s after the previous one only to keep that thread) and yields once per 250 ms poll; background gen2s follow the runtime's own budgets. Measured by the maintainer on the IPA 895 capture: a background gen2 about every 15 s lasting about 4 s, 28-30 down to about 24 FPS, 35 to 66 MiB/s decompressed. Checked here: the C file compiled for iOS and the simulator with warnings as errors, the flag defined in both packs, the class type-checked, fresh 195-adapter preparation, contract 571 checks, adapter order 195; the producer's two simulator sessions journal 'background gen2 requests 0'. Not run on a device; no gain claimed."
+    "source": "2ff887839d2c3112cacc82d9a8bafa048bb36c9e",
+    "run": 47850025797,
+    "artifact": 16075048016,
+    "packagedFingerprint": "1c5edde6100789fe1fd622c7ebd1f4eadbd35a3c9421b36f30ee79feeac263a5",
+    "reason": "Core 2ff887839 plus one adapter, every title: adapt_mirror_settle (BufferHolder.cs) - a pending mirror range that no command buffer still pending uses (nothing in the buffer's usage bitmap, SetData's own condition for a direct write) is written to the mapped buffer and dropped, at most 32 per call, at the command buffer switch for each buffer that had a mirror or a pending write in it and before a binding builds a mirror; with nothing left pending in its range the buffer itself is bound without a staging copy; a large copy (Hogwarts Legacy policy) is released once settled; a disposed buffer drops its pending ranges. What a binding reads is unchanged. Measured on the IPA 895 capture (the engine's bufferMirrors lines): mirror data backing growing with play time, 16.0 MiB in 704 buffers (9.4 MiB in 27 large object heap copies) at 08:37:57, 32.0 MiB in 1 335 (19.8 MiB in 35) at 08:38:20, 48.0 MiB in 1 661 (30.5 MiB in 56) at 08:40:30. Checked here: fresh 196-adapter preparation, BufferHolder.cs only, reversal exact, Vulkan backend built with no new warning, the production SettleIdleRanges in a scratch harness over 4 000 random cases, contract 571 checks, adapter order 196; the producer's two simulator sessions passed. Not run on a device; graphics fidelity not validated on a device; no gain claimed."
   }
 }
