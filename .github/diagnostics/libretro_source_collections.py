@@ -266,6 +266,17 @@ COLLECTIONS = {
                       name='LibretroCores-cb0a34d3d449969d365796bbe0eb291c7c2c9ee9', bytes=56624632,
                       sha256='098eb0977f178ed894806de6762f96662e19b729026b9925e04779b3ef702a28',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW lot 2 (native/beetle-psx at d2073412, patch 20b70db2): strip NoContraction from the 12 primitive
+    # fragment SPIR-V shaders (no optnone spvFMul/spvFAdd on MoltenVK), unlock origin-anchored shifted RedirectSlot for
+    # all cleared 3D/PGXP passes + non-cleared continuation passes + compact transient depth sizing, enable Apple TBDR
+    # optimize_all_graphics_barrier, canonicalize ignored graphics pipeline state before hashing and cache hot getenv;
+    # compared member by member with 16064158060, only mednafen_psx_hw_libretro (340964db...), identity.json and
+    # Libretro-Licenses/LIBRETRO_CORES.txt differ: azahar_libretro, desmume_libretro, mednafen_psx_libretro and all 241
+    # other files (244 total) are byte for byte identical.
+    16068685129: dict(run=47835021345, source='d2073412bb7258acf6967b6e3cf1a36e9f13d9d1',
+                      name='LibretroCores-d2073412bb7258acf6967b6e3cf1a36e9f13d9d1', bytes=56625022,
+                      sha256='e97d7b6c2e101cf24ab33db2bf42bfa53457c35281a31bb6056b7907d0dbf74b',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
