@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "ffd1805bc43029fa09f4202244b2da180c96a392",
-  "run": 47895100698,
-  "job": 146910040777,
-  "attempt": 2,
+  "source": "def57cb3419a4956dcb2b67fc13deea07147d62f",
+  "run": 47907121210,
+  "job": 146934496488,
+  "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16095288351,
-  "name": "MeloNX-engine-ffd1805bc43029fa09f4202244b2da180c96a392",
-  "bytes": 101764497,
-  "sha256": "b66fc6db45189122bc2dfa6086ede4bc270a6bb352c5d7fa056c779430a199da",
-  "expiresAt": "2027-03-07T19:10:26Z",
+  "artifact": 16099224107,
+  "name": "MeloNX-engine-def57cb3419a4956dcb2b67fc13deea07147d62f",
+  "bytes": 101774783,
+  "sha256": "b2f21dcb1add96d7aa00fe01bb7f2792bf0d9ab2c2eb2949b668fa44ea16f641",
+  "expiresAt": "2027-03-07T20:04:46Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "0c3682abc8d42becdd6d3c84be90b840fa5bb34e609c10be53cb7bd5c57bb39a",
-      "bytes": 39475088
+      "sha256": "d802a42dc1cb550f590b5d75f94392e89d4229024cda069f3070e88473c3f7e7",
+      "bytes": 39475112
     },
     "iossimulator-arm64": {
-      "sha256": "e1a5c0020a0883e88fd2ca10bcde0ed1966349c6de49aa69dd3d880f3c39828f",
-      "bytes": 39800104
+      "sha256": "2b359024ad2e30703abb560b5590910e88a8820249dc5238fe8a9857acfa8284",
+      "bytes": 39800136
     }
   },
   "identities": {
-    "ios-arm64": "689590456446d1c396d68ecf1847e420e7bcf44b0821bddddb7af1e738297b4d",
-    "iossimulator-arm64": "5419b87028f384abccefb5fc62c8c043379144cafd5fd91098fd5fe36f5f99a8"
+    "ios-arm64": "01db548467d0284b7c03be7720d74583677af69d97f36db790deceab1aca0fcd",
+    "iossimulator-arm64": "f2cd856f65a9a4c16e4e4808ba4778261d3ea65c2fe87bfa643bcdaee62826a6"
   },
-  "contractSha256": "60e378090884e17f26ad530926be9cf9de9fbee27e96d0395e0049c54e222135",
-  "resultSha256": "50a5efdfd07a048863c9d2583d598b4f6e810222c19bacf43b50a1067c36d9c2",
-  "packagedFingerprint": "33b63a6134ff7e3415a6188d2f510a1faa733dc57895834fabbd62bb5e698370",
+  "contractSha256": "1a672943b19092c56babd724a8040ddd2e8e6719b7dc2720c2fdfe00f9eb5a78",
+  "resultSha256": "3a1d7a375b9a75c22e41a5040ba522cd68364bd626dc576a0a10d50947b50212",
+  "packagedFingerprint": "7f64b3c23009d110d4ec4cd0d0cffa60a5a3875410cdb2e899c1a02538ba4312",
   "replaces": {
-    "source": "7593baeb07c9131f921d16377c7e9e3d8db08d8e",
-    "run": 47879488459,
-    "artifact": 16088800280,
-    "packagedFingerprint": "877824d1440b757882a6f4754a0492a33efd8ce2dd2a2f39925bf8d351dd357d",
-    "reason": "Core 7593baeb0 plus one adapter, every title: adapt_descriptor_set_reuse (DescriptorSetUpdater.cs, ShaderCollection.cs, PipelineLayoutCacheEntry.cs) - the template path gathers a dirty set's bytes first, in the updater's own buffer, every binding resolved as delivered (same Get calls, mirrors and dummies), then compares them with the bytes the same program wrote last at that set index; equal, and the layout's set cursors not restarted since (a generation that advances whenever they restart: another command buffer, or the same one submitted again), that set, held by the command buffer recording, is bound again: no set taken, nothing written (vkUpdateDescriptorSetWithTemplate, one argument-buffer write per descriptor in MoltenVK); otherwise a set is taken from the cursor and written from those bytes, and the program records the set, a copy of the bytes (allocated once per program and set index) and the generation. Helper and effect programs, layouts a helper shares, templates over 16 KiB, push descriptors, the path without templates and the separate array sets keep the delivered path; layouts, templates, dirty rules and the bind call are unchanged (no pipeline cache invalidation). Context measured on core 866451b57 (IPA 895 capture, segment 4): 157 337/44 277/134 201/6 811 sets holding 8 187 688 descriptors written in 5 058 ms for 175 895 draw preparations, descriptor stage 1 143 ms of that window on the render thread; the capture does not say how many writes repeat bytes the command buffer already holds. Checked here: fresh 198-adapter preparation, the three files only, reversal exact, Vulkan backend built with no new warning, contract 571 checks, adapter order 198. Producer attempt 1 (job 146895416893) failed in its smoke step only: the simulator report read passed with two sessions, but one stray NSLog line followed it in smoke.json (stderr redirected on a background queue); attempt 2 of the same run, on the same source, passed and is the one pinned. Not run on a device; graphics fidelity not validated on a device; no gain claimed."
+    "source": "ffd1805bc43029fa09f4202244b2da180c96a392",
+    "run": 47895100698,
+    "artifact": 16095288351,
+    "packagedFingerprint": "33b63a6134ff7e3415a6188d2f510a1faa733dc57895834fabbd62bb5e698370",
+    "reason": "Core ffd1805bc plus one adapter, every title: adapt_audio_output_reuse (CompatLayerHardwareDeviceSession.cs, AudioDeviceSession.cs) - the compatibility layer's QueueBuffer converts PCM16 into an array the session keeps (replaced only when the size changes, kept up to 512 KiB; the conversion writes every byte of it), lends it as the buffer's Data for the real session's QueueBuffer call (every backend copies it there) and gives the buffer its own samples back; a buffer registered for conversion without a downmix takes its PCM16 snapshot from the session's free snapshots of that size (at most 4, up to 256 KiB each), read from the guest at the same point as before, tracked (at most 8) until its conversion, then freed; a buffer unregistered before its conversion keeps its snapshot, a null one is passed on as before; a downmix, the same format, no data or a larger buffer keep the delivered path; FlushToHardware holds the buffers it queues (at most 4) in a stack array instead of a new one (same order, counters and calls); one uncontended lock per session. Context measured on core 866451b57 (IPA 895 capture, segment 4): the Horizon audio service thread allocates 0.56 to 0.74 MiB/s (median 0.70) in the 61 windows that report it, median 5.7 % of the process's managed allocations; every output session converts PcmInt16 to PcmFloat on the Apple backend. Checked here: fresh 199-adapter preparation, the two files only, second application refused, reversal exact, Ryujinx.Audio built with no new warning, contract 571 checks, adapter order 199; an independent review found one defect, fixed before the commit (UnregisterBuffer(null), ignored by every backend, would have thrown). The two files are declared under the existing host-thread-class gate (deferred in build-smoke; its static part already failed on the previous head). Not run on a device; audio not validated on a device; no gain claimed."
   }
 }
