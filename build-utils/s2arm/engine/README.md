@@ -1635,3 +1635,19 @@ Suite de `0338`–`0341` (`344` patchs sur `6b6a5715`). Correctifs ciblés issus
 - **Compilation iPhoneOS verte** sur `a2d017c5e` (`s2arm-engine.yml`, [run 47938147251](https://github.com/TarbleFR/RewindBox/actions/runs/47938147251)) : `engine (macos-15)` et `engine (macos-26)` verts (`11m56s`) ; artefact `s2arm-engine-framework-a2d017c5ee58f6259e4b7bc16fe78d67d5913f2a` **`16113913409`** (`25 718 724` o, SHA-256 `b275335cfbb67521…`, expire `2027-01-06T23:05:18Z`).
 - **Épinglé** dans [`engine-pin.json`](../engine-pin.json) : `packagedFingerprint` **`24e806aa94b1a4b5…`**, binaire `S2ArmEngine` **`116 803 000` o** (`+37 832` o par rapport à `0338`–`0341`, SHA-256 `4ee36be0018747d3…`) ; `NS2Pro` (`148 512` o / `08a4abe87c8f4c94…`), `prepare` `14544697879` et `sysdata` `13863124984` conservés octet pour octet ; `S2ArmShaderXfp.txt` mis à jour (`17` o / `837ddbcfe06e6af6…`, traducteur `S2A.Dsh` modifié par `0342`–`0343`) ; `engine_pin.py verify` OK ×3 (moteur, `prepare`, `sysdata`).
 - **Validation physique A18 Pro : `NON_CONCLUANT` (non mesuré sur appareil).**
+
+### 0347–0350 — Lot 2 : passes GPU Metal, barrières mesh/compute, effacements MRT et snapshots de profondeur (8 décembre 2026)
+
+Suite de `0342`–`0346` (`348` patchs sur `6b6a5715`). Optimisations GPU Metal ciblant la réduction des barrières superflues, des passes d'effacement isolées, des stalls de copies et des copies de profondeur inutiles. Aucun compteur ni enregistreur ajouté.
+
+| Patch | Interrupteur (défaut) | Objet |
+| --- | --- | --- |
+| `0347-metal-object-mesh-barriers-pass-clears-and-upload-batch.patch` | aucun | Barrières relâchées Object/Mesh (`855b28fd9`), omission `size_clears` sans clear + descripteurs/`mip_extent` mis en cache (`de9ec9ae5`, `ebc81a584`), regroupement généralisé des uploads CPU (`e2d91f719`), plafond 3D 2048 (`3203b2011`), résolution flottante MS (`6348ce427`). |
+| `0348-lazy-clear-queue-selective-flush-and-mrt-batch.patch` | aucun | File d'effacements différés `LC_MAX` 8 → 32, vidange sélective `lc_land_tex` avec fermeture transitive d'alias et garde de réentrance, regroupement MRT complet (multi-groupes glouton, profondeur+stencil, vues niveau/couche uniques, inter-pools). |
+| `0349-compute-dispatch-ranges-switch2-and-texp-dsnap.patch` | `DM_NVN_DISPATCH_RANGE` (existant) | Plages de dispatch compute `DR_MAX` 16 → 32, liaisons Switch 2 (`SAMPU`/`SAMPI`/`SAMPP`/`TEXU`/`TEXP`/`IMG`/`IMGU`/`SBUFQ`/`SBUFP` RO), suivi de série image, `g_dsp_game_bar` collant et durcissement `rb_dsnap_dispatch_writes` (`TEXP`/`SBUFQ`). |
+| `0350-dsnap-no-pre-stale-and-color-only-depth-placeholder.patch` | aucun | Conservation du snapshot de profondeur pré-dessin pendant le dessin (`a6f629e7c`), `NVN_DEPTH_FUNC_NEVER` sans écriture profondeur, et substitut profondeur 1×1 pour shaders couleur seule (`ddc4a6aa4`, `Taint.cs`/`Dsh.cs`/`nvn_refl`/`nvn_mtl.m`). |
+
+**Compilation iPhoneOS et épinglage (`0347`–`0350`) :**
+- **Compilation iPhoneOS verte** sur `40904d8d2` (`s2arm-engine.yml`, [run 47944977125](https://github.com/TarbleFR/RewindBox/actions/runs/47944977125)) : `engine (macos-15)` et `engine (macos-26)` (`17m36s`) verts ; artefact `s2arm-engine-framework-40904d8d24e731edfe7f583f218785cb34bb17cd` **`16117308400`** (`25 742 267` o, SHA-256 `54a52c8dc079736a…`, expire `2027-01-06T23:47:43Z`).
+- **Épinglé** dans [`engine-pin.json`](../engine-pin.json) : `packagedFingerprint` **`4fe29842813c71ec…`**, binaire `S2ArmEngine` **`116 938 080` o** (`+135 080` o par rapport à `0342`–`0346`, SHA-256 `7e6ed36181c40f2c…`) ; `NS2Pro` (`148 512` o / `08a4abe87c8f4c94…`), `prepare` `14544697879` et `sysdata` `13863124984` conservés octet pour octet ; `S2ArmShaderXfp.txt` mis à jour (`17` o / `34909b1d4b0c7a68…`, traducteur `S2A.Dsh` modifié par `0350`) ; `engine_pin.py verify` OK ×3 (moteur, `prepare`, `sysdata`).
+- **Validation physique A18 Pro : `NON_CONCLUANT` (non mesuré sur appareil).**
