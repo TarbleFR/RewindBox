@@ -24,8 +24,8 @@
   "core_pin_sha256": "97a942d5baa80d64c2e3f654a18100072cc4836a09a5e4e5f02ab4460a8c23d0",
   "producer": {
    "workflow": ".github/workflows/xenia-core.yml",
-   "run": 46159563396,
-   "artifact": 15269697583
+   "run": 47826814016,
+   "artifact": 16065532706
   },
   "binary_sha256": "2c5af77bc56841a7279fbfd5c935bd5b092d84db7538ff6e24c50e1d58649f31",
   "packaged_fingerprint": "d143b5a10f7a98dd37154ad1bb5885991eed153cde6565101a4d145cba197eb1",
