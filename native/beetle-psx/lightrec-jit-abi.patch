@@ -1,8 +1,8 @@
 diff --git a/Makefile b/Makefile
-index 9dbd0be..d3abf82 100644
+index 9dbd0be..6f594aa 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -217,6 +217,17 @@ else ifneq (,$(findstring ios,$(platform)))
+@@ -217,9 +217,22 @@ else ifneq (,$(findstring ios,$(platform)))
        IPHONEMINVER = -miphoneos-version-min=5.0
     endif
     HAVE_LIGHTREC = 0
@@ -18,8 +18,15 @@ index 9dbd0be..d3abf82 100644
 +               -DLIGHTREC_CODEBUFFER_SIZE=$(LIGHTREC_CODEBUFFER_SIZE)
 +   endif
     # Every iOS device has NEON (the armv7 baseline is Cortex-A8 class,
-    # and arm64 includes it architecturally).
-    FLAGS += -DGPU_HAVE_NEON=1
+-   # and arm64 includes it architecturally).
+-   FLAGS += -DGPU_HAVE_NEON=1
++   # and arm64 includes it architecturally). -fno-math-errno keeps IEEE-754
++   # results bit-exact while letting Clang emit native ARM64 fsqrt/frintm/frintp
++   # instead of libm errno wrappers.
++   FLAGS += -DGPU_HAVE_NEON=1 -fno-math-errno
+    LDFLAGS += $(IPHONEMINVER)
+    FLAGS   += $(IPHONEMINVER) -DHAVE_UNISTD_H -DIOS=1
+    CC      += $(IPHONEMINVER)
 diff --git a/deps/lightning/include/lightning.h.in b/deps/lightning/include/lightning.h.in
 index 8fb270a..366fd3b 100644
 --- a/deps/lightning/include/lightning.h.in
@@ -232,10 +239,10 @@ index 656e5f7..53d59bc 100644
  
  void
 diff --git a/deps/lightrec/emitter.c b/deps/lightrec/emitter.c
-index a1177a1..51b8e6e 100644
+index a1177a1..2a65052 100644
 --- a/deps/lightrec/emitter.c
 +++ b/deps/lightrec/emitter.c
-@@ -1380,50 +1380,74 @@ static void rec_exit_early(struct lightrec_cstate *state,
+@@ -1380,85 +1380,119 @@ static void rec_exit_early(struct lightrec_cstate *state,
  
  /* Emit a check of the per-page cached-code flags for the target address
   * of a store opcode. If the page contains cached code that has not been
@@ -287,7 +294,7 @@ index a1177a1..51b8e6e 100644
 -	jit_node_t *no_code;
 -	struct native_register *regs_backup;
 -	u8 tmp, tmp2, rs;
-+	jit_node_t *no_code, *skip;
++	jit_node_t *no_code, *no_code_word, *skip;
 +	u8 addr, tmp, tmp2, rs;
  
  	/* Stores that the optimizer proved can never hit code do not need
@@ -322,13 +329,23 @@ index a1177a1..51b8e6e 100644
 -	/* Word index within RAM */
 -	jit_andi(tmp, tmp, 0x1FFFFF);
 -	jit_rshi_u(tmp, tmp, 2);
-+	/* Byte offset within RAM, then word index */
+-
+-	/* Load the bitmap word */
+-	jit_rshi_u(tmp2, tmp, 5);
++	/* Byte offset within RAM, then bitmap word offset = ((addr >> 2) >> 5) << 2. */
 +	jit_andi(addr, addr, 0x1FFFFF);
-+	jit_rshi_u(tmp, addr, 2);
++	jit_rshi_u(tmp2, addr, 7);
+ 	jit_lshi(tmp2, tmp2, 2);
+ 	jit_add_state(tmp2, tmp2);
+ 	jit_ldxi_ui(tmp2, tmp2, lightrec_offset(code_walk_map));
  
- 	/* Load the bitmap word */
- 	jit_rshi_u(tmp2, tmp, 5);
-@@ -1435,30 +1459,36 @@ static void rec_store_invalidate_blocks(struct lightrec_cstate *cstate,
++	/* Fast-exit (single CBZ on ARM64): 99%+ of RAM stores hit data words
++	 * whose 128-byte code_walk_map bitmap word is 0, skipping the bit shift
++	 * and bit test completely. */
++	no_code_word = jit_beqi(tmp2, 0);
++
+ 	/* Test the bit for this word */
++	jit_rshi_u(tmp, addr, 2);
  	jit_andi(tmp, tmp, 0x1f);
  	jit_rshr_u(tmp2, tmp2, tmp);
  
@@ -375,6 +392,7 @@ index a1177a1..51b8e6e 100644
 +	jit_stxi_i(lightrec_offset(current_cycle), LIGHTREC_REG_STATE, tmp);
  
  	jit_patch(no_code);
++	jit_patch(no_code_word);
 +
 +	lightrec_free_reg(reg_cache, tmp2);
 +	lightrec_free_reg(reg_cache, tmp);
@@ -382,7 +400,7 @@ index a1177a1..51b8e6e 100644
  }
  
  static void rec_store_memory(struct lightrec_cstate *cstate,
-@@ -1824,6 +1854,97 @@ static void rec_store_direct(struct lightrec_cstate *cstate, const struct block
+@@ -1824,6 +1858,102 @@ static void rec_store_direct(struct lightrec_cstate *cstate, const struct block
  	lightrec_free_reg(reg_cache, tmp2);
  }
  
@@ -419,6 +437,7 @@ index a1177a1..51b8e6e 100644
 +	struct regcache *reg_cache = cstate->reg_cache;
 +	const union code c = block->opcode_list[offset].c;
 +	jit_state_t *_jit = block->_jit;
++	struct native_register *regs_backup;
 +	jit_node_t *to_slow, *to_slow_seg, *to_seg_ok, *to_hot, *to_end;
 +	u8 rs, tmp;
 +
@@ -431,16 +450,18 @@ index a1177a1..51b8e6e 100644
 +	 * or 101: kunseg() maps the other segments outside RAM) and both the base
 +	 * and the final address are below RAM_SIZE once the segment bits are
 +	 * cleared: there "(rs & mask) + imm" and "kunseg(rs + imm)" agree (no
-+	 * carry or borrow reaches the segment bits). */
++	 * carry or borrow reaches the segment bits). Test KSEG0/KSEG1 first (the
++	 * dominant PS1 RAM segments) so they pass in a single taken branch. */
 +	rs = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rs, 0);
 +	tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
 +	/* Segment bits 31..29 (a guest register may be held sign-extended in a
 +	 * 64-bit host register: keep the three bits only). */
 +	jit_rshi_u(tmp, rs, 29);
 +	jit_andi(tmp, tmp, 7);
-+	to_seg_ok = jit_beqi(tmp, 0);
 +	jit_subi(tmp, tmp, 4);
-+	to_slow_seg = jit_bgti_u(tmp, 1);
++	to_seg_ok = jit_blei_u(tmp, 1);
++	jit_addi(tmp, tmp, 4);
++	to_slow_seg = jit_bnei(tmp, 0);
 +	jit_patch(to_seg_ok);
 +	jit_andi(tmp, rs, 0x1fffffff);
 +	lightrec_free_reg(reg_cache, rs);
@@ -454,13 +475,15 @@ index a1177a1..51b8e6e 100644
 +	}
 +	lightrec_free_reg(reg_cache, tmp);
 +
-+	/* Cold path: the C wrapper, as before. */
++	/* Cold path under branch regcache snapshot so hot path keeps rs loaded. */
 +	jit_patch(to_slow);
 +	jit_patch(to_slow_seg);
++	regs_backup = lightrec_regcache_enter_branch(reg_cache);
 +	rec_io(cstate, block, offset, true, false);
 +	lightrec_storeback_regs(reg_cache, _jit);
 +	lightrec_regcache_reset(reg_cache);
 +	to_end = jit_jmpi();
++	lightrec_regcache_leave_branch(reg_cache, regs_backup);
 +
 +	/* Hot path: inline RAM store, with the checks of the C path it replaces
 +	 * (lightrec_default_s*): the cached-code check for every store, the
@@ -480,7 +503,7 @@ index a1177a1..51b8e6e 100644
  static void rec_store(struct lightrec_cstate *state,
  		      const struct block *block, u16 offset,
  		      jit_code_t code, jit_code_t swap_code)
-@@ -1865,7 +1986,13 @@ static void rec_store(struct lightrec_cstate *state,
+@@ -1865,7 +1995,13 @@ static void rec_store(struct lightrec_cstate *state,
  		/* The guarded store fast path is not yet correct in all cases;
  		 * route stores through the generic wrapper (verified to match the
  		 * unoptimized path exactly). Loads still take the fast guarded
@@ -495,7 +518,7 @@ index a1177a1..51b8e6e 100644
  		rec_io(state, block, offset, true, false);
  		return;
  	case LIGHTREC_IO_SCRATCH:
-@@ -1891,13 +2018,25 @@ static void rec_store(struct lightrec_cstate *state,
+@@ -1891,13 +2027,25 @@ static void rec_store(struct lightrec_cstate *state,
  		 * faults. The direct emitter cannot tell at compile time whether
  		 * the address stays inside the backed region, so never take the
  		 * direct path: route through the generic wrapper, which resolves
@@ -522,7 +545,7 @@ index a1177a1..51b8e6e 100644
  		rec_io(state, block, offset, true, false);
  		return;
  	}
-@@ -2064,6 +2203,17 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+@@ -2064,6 +2212,17 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
  
  	_jit_note(block->_jit, __FILE__, __LINE__);
  
@@ -540,7 +563,7 @@ index a1177a1..51b8e6e 100644
  	rs  = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rs, 0);
  	tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
  	if (c.i.imm)
-@@ -2094,6 +2244,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+@@ -2094,6 +2253,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
  	 * a cache snapshot so its mutation does not perturb the hot path. */
  	regs_backup = lightrec_regcache_enter_branch(reg_cache);
  	rec_io(cstate, block, offset, false, true);
@@ -549,7 +572,7 @@ index a1177a1..51b8e6e 100644
  	to_end = jit_jmpi();
  	lightrec_regcache_leave_branch(reg_cache, regs_backup);
  
-@@ -2101,6 +2253,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+@@ -2101,6 +2262,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
  	jit_patch(to_scratch);
  	jit_patch(to_bios);
  	rec_load_direct(cstate, block, offset, code, swap_code, is_unsigned);
@@ -558,7 +581,7 @@ index a1177a1..51b8e6e 100644
  
  	jit_patch(to_end);
  }
-@@ -2150,7 +2304,11 @@ static void rec_load_ram_guarded(struct lightrec_cstate *cstate,
+@@ -2150,7 +2313,11 @@ static void rec_load_ram_guarded(struct lightrec_cstate *cstate,
  	to_slow = jit_bgei_u(tmp, RAM_SIZE);
  	if (c.i.imm)
  		jit_addi(tmp, tmp, (s16)c.i.imm);
@@ -571,7 +594,7 @@ index a1177a1..51b8e6e 100644
  	lightrec_free_reg(reg_cache, tmp);
  
  	jit_patch(to_slow);
-@@ -2353,6 +2511,85 @@ static void rec_load_direct(struct lightrec_cstate *cstate,
+@@ -2353,6 +2520,86 @@ static void rec_load_direct(struct lightrec_cstate *cstate,
  	lightrec_free_reg(reg_cache, tmp);
  }
  
@@ -623,9 +646,10 @@ index a1177a1..51b8e6e 100644
 +	tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
 +	jit_rshi_u(tmp, rs, 29);
 +	jit_andi(tmp, tmp, 7);
-+	to_seg_ok = jit_beqi(tmp, 0);
 +	jit_subi(tmp, tmp, 4);
-+	to_slow_seg = jit_bgti_u(tmp, 1);
++	to_seg_ok = jit_blei_u(tmp, 1);
++	jit_addi(tmp, tmp, 4);
++	to_slow_seg = jit_bnei(tmp, 0);
 +	jit_patch(to_seg_ok);
 +	jit_andi(tmp, rs, 0x1fffffff);
 +	lightrec_free_reg(reg_cache, rs);
@@ -657,7 +681,7 @@ index a1177a1..51b8e6e 100644
  static void rec_load(struct lightrec_cstate *state, const struct block *block,
  		     u16 offset, jit_code_t code, jit_code_t swap_code,
  		     bool is_unsigned)
-@@ -2408,13 +2645,31 @@ static void rec_load(struct lightrec_cstate *state, const struct block *block,
+@@ -2408,13 +2655,31 @@ static void rec_load(struct lightrec_cstate *state, const struct block *block,
  		 * compile time whether the address will stay inside the backed
  		 * region: on a mirrors_mapped host, recover the fast path with a
  		 * runtime HW-window guard. */
@@ -690,7 +714,7 @@ index a1177a1..51b8e6e 100644
  		rec_io(state, block, offset, false, true);
  		return;
  	}
-@@ -2489,7 +2744,10 @@ static void rec_exit_early(struct lightrec_cstate *state,
+@@ -2489,7 +2754,10 @@ static void rec_exit_early(struct lightrec_cstate *state,
  
  	tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
  
@@ -702,7 +726,7 @@ index a1177a1..51b8e6e 100644
  	jit_stxi_i(lightrec_offset(exit_flags), LIGHTREC_REG_STATE, tmp);
  
  	jit_ldxi_i(tmp, LIGHTREC_REG_STATE, lightrec_offset(target_cycle));
-@@ -3019,11 +3277,14 @@ static void rec_cp0_RFE(struct lightrec_cstate *state,
+@@ -3019,11 +3287,14 @@ static void rec_cp0_RFE(struct lightrec_cstate *state,
  	jit_stxi_i(lightrec_offset(regs.cp0[12]), LIGHTREC_REG_STATE, status);
  
  	/* Exit dynarec in case there's a software interrupt.
@@ -746,7 +770,7 @@ index 16fc2cc..edae0ce 100644
  	/* Opcode and guest PC that triggered a LIGHTREC_EXIT_SPGP_SLOW exit:
  	 * an unprovable $sp/$gp access (SP_GP_HIT_RAM opt) whose runtime
 diff --git a/deps/lightrec/lightrec.c b/deps/lightrec/lightrec.c
-index 6a10b3e..fcc4a8f 100644
+index 6a10b3e..a6355bb 100644
 --- a/deps/lightrec/lightrec.c
 +++ b/deps/lightrec/lightrec.c
 @@ -39,9 +39,15 @@ static u32 lightrec_mfc2(struct lightrec_state *state, u8 reg);
@@ -775,7 +799,7 @@ index 6a10b3e..fcc4a8f 100644
 +/* A RAM store that hits no cached code: as a compiled RAM store does in
 + * "full" mode (rec_store_memory's inline invalidation), only the code LUT
 + * entry of the written word is cleared. */
-+static void lightrec_store_clear_word(struct lightrec_state *state, u32 addr)
++void lightrec_store_clear_word(struct lightrec_state *state, u32 addr)
 +{
 +	u32 kaddr = kunseg(addr);
 +
@@ -840,7 +864,25 @@ index 6a10b3e..fcc4a8f 100644
  }
  
  static const struct lightrec_mem_map_ops lightrec_default_ops = {
-@@ -371,7 +394,9 @@ u32 lightrec_rw(struct lightrec_state *state, union code op, u32 base,
+@@ -276,6 +299,17 @@ lightrec_get_map(struct lightrec_state *state, void **host, u32 kaddr)
+ 	enum psx_map idx;
+ 	u32 addr;
+ 
++	/* Fast path for main 2 MiB RAM (pc == 0): avoids last_map_idx ping-pong
++	 * and table scans when alternating between RAM and HW/scratchpad. */
++	if (likely(kaddr < RAM_SIZE)) {
++		map = &state->maps[PSX_MAP_KERNEL_USER_RAM];
++		if (likely(map->pc == 0 && kaddr < map->length && !map->mirror_of)) {
++			if (host)
++				*host = map->address + kaddr;
++			return map;
++		}
++	}
++
+ 	idx = lightrec_get_map_idx(state, kaddr);
+ 	if (idx == PSX_MAP_UNKNOWN)
+ 		return NULL;
+@@ -371,7 +405,9 @@ u32 lightrec_rw(struct lightrec_state *state, union code op, u32 base,
  			pr_debug("Opcode of block at "PC_FMT" has been tagged"
  				 " - flag for recompilation\n", block->pc);
  
@@ -851,7 +893,7 @@ index 6a10b3e..fcc4a8f 100644
  		}
  	}
  
-@@ -449,10 +474,6 @@ static void lightrec_rw_helper(struct lightrec_state *state,
+@@ -449,10 +485,6 @@ static void lightrec_rw_helper(struct lightrec_state *state,
  	}
  }
  
@@ -862,7 +904,7 @@ index 6a10b3e..fcc4a8f 100644
  static void lightrec_handle_spgp_slow(struct lightrec_state *state)
  {
  	union code c;
-@@ -499,18 +520,23 @@ static void lightrec_handle_spgp_slow(struct lightrec_state *state)
+@@ -499,18 +531,23 @@ static void lightrec_handle_spgp_slow(struct lightrec_state *state)
  	state->curr_pc = state->spgp_slow_pc + 4;
  }
  
@@ -894,7 +936,7 @@ index 6a10b3e..fcc4a8f 100644
  }
  
  static void lightrec_rw_cb(struct lightrec_state *state, u32 arg)
-@@ -1123,7 +1149,7 @@ static void * get_next_block_func(struct lightrec_state *state, u32 pc)
+@@ -1123,7 +1160,7 @@ static void * get_next_block_func(struct lightrec_state *state, u32 pc)
  			}
  		}
  
@@ -903,7 +945,7 @@ index 6a10b3e..fcc4a8f 100644
  			func = lightrec_recompiler_run_first_pass(state, block, &pc);
  		else
  			func = block->function;
-@@ -1166,6 +1192,28 @@ static void * get_next_block_func(struct lightrec_state *state, u32 pc)
+@@ -1166,6 +1203,28 @@ static void * get_next_block_func(struct lightrec_state *state, u32 pc)
  	return func;
  }
  
@@ -932,7 +974,7 @@ index 6a10b3e..fcc4a8f 100644
  /* Threaded: each worker owns a code arena and the emulation thread only
   * frees (routed to the owner), so no lock is needed; see recompiler.c.
   * Non-threaded: one TLSF over the whole code buffer. */
-@@ -1237,6 +1285,14 @@ static void * lightrec_emit_code(struct lightrec_state *state,
+@@ -1237,6 +1296,14 @@ static void * lightrec_emit_code(struct lightrec_state *state,
  	else
  		jit_set_data(NULL, 0, JIT_DISABLE_DATA | JIT_DISABLE_NOTE);
  
@@ -947,7 +989,7 @@ index 6a10b3e..fcc4a8f 100644
  	if (has_code_buffer) {
  		jit_get_code(&code_size);
  
-@@ -1270,6 +1326,10 @@ static void * lightrec_emit_code(struct lightrec_state *state,
+@@ -1270,6 +1337,10 @@ static void * lightrec_emit_code(struct lightrec_state *state,
  		}
  
  		jit_set_code(code, code_size);
@@ -958,7 +1000,7 @@ index 6a10b3e..fcc4a8f 100644
  	}
  
  	alloc = code;
-@@ -1287,6 +1347,9 @@ static void * lightrec_emit_code(struct lightrec_state *state,
+@@ -1287,6 +1358,9 @@ static void * lightrec_emit_code(struct lightrec_state *state,
  	if (has_code_buffer) {
  		lightrec_realloc_code(state, arena, code, (size_t) new_code_size);
  
@@ -968,7 +1010,7 @@ index 6a10b3e..fcc4a8f 100644
  		pr_debug("Creating code block at address 0x%" PRIxPTR ", "
  			 "code size: %" PRIuPTR " new: %" PRIuPTR "\n",
  			 (uintptr_t) code, code_size, new_code_size);
-@@ -1915,7 +1978,7 @@ static void lightrec_free_function(struct lightrec_state *state, void *fn)
+@@ -1915,7 +1989,7 @@ static void lightrec_free_function(struct lightrec_state *state, void *fn)
  {
  	if (lightrec_has_code_buffer(state)) {
  		pr_debug("Freeing code block at 0x%" PRIxPTR "\n", (uintptr_t) fn);
@@ -977,7 +1019,7 @@ index 6a10b3e..fcc4a8f 100644
  	}
  }
  
-@@ -2050,7 +2113,8 @@ int lightrec_compile_block_code(struct lightrec_cstate *cstate,
+@@ -2050,7 +2124,8 @@ int lightrec_compile_block_code(struct lightrec_cstate *cstate,
  	c = lightrec_malloc(state, MEM_FOR_LIGHTREC,
  			    sizeof(*c) + cstate->nb_targets * sizeof(c->targets[0]));
  	if (!c) {
@@ -987,7 +1029,7 @@ index 6a10b3e..fcc4a8f 100644
  		lightrec_unregister(MEM_FOR_CODE, new_code_size);
  		block->_jit = oldjit;
  		jit_clear_state();
-@@ -2337,19 +2401,23 @@ u32 lightrec_execute(struct lightrec_state *state, u32 pc, u32 target_cycle)
+@@ -2337,19 +2412,23 @@ u32 lightrec_execute(struct lightrec_state *state, u32 pc, u32 target_cycle)
  			 * it. */
  			lightrec_handle_spgp_slow(state);
  
@@ -1020,7 +1062,7 @@ index 6a10b3e..fcc4a8f 100644
  		state->target_cycle = target_cycle;
  	} while (state->current_cycle < state->target_cycle);
  
-@@ -2464,6 +2532,8 @@ struct lightrec_state * lightrec_init(char *argv0,
+@@ -2464,6 +2543,8 @@ struct lightrec_state * lightrec_init(char *argv0,
  	const struct lightrec_mem_map *codebuf_map = &maps[PSX_MAP_CODE_BUFFER];
  	const struct lightrec_mem_map *map;
  	struct lightrec_state *state;
@@ -1029,7 +1071,7 @@ index 6a10b3e..fcc4a8f 100644
  	uintptr_t addr;
  	void *tlsf = NULL;
  	bool with_32bit_lut = false;
-@@ -2480,8 +2550,22 @@ struct lightrec_state * lightrec_init(char *argv0,
+@@ -2480,8 +2561,22 @@ struct lightrec_state * lightrec_init(char *argv0,
  	else
  		pr_debug("No optional cop2_notify callback in lightrec_ops\n");
  
@@ -1054,7 +1096,7 @@ index 6a10b3e..fcc4a8f 100644
  		if (!ENABLE_THREADED_COMPILER) {
  			tlsf = tlsf_create_with_pool(codebuf_map->address,
  						     codebuf_map->length);
-@@ -2491,8 +2575,10 @@ struct lightrec_state * lightrec_init(char *argv0,
+@@ -2491,8 +2586,10 @@ struct lightrec_state * lightrec_init(char *argv0,
  			}
  		}
  
@@ -1066,7 +1108,7 @@ index 6a10b3e..fcc4a8f 100644
  			with_32bit_lut = addr == (u32) addr;
  		}
  	}
-@@ -2511,8 +2597,10 @@ struct lightrec_state * lightrec_init(char *argv0,
+@@ -2511,8 +2608,10 @@ struct lightrec_state * lightrec_init(char *argv0,
  	lightrec_register(MEM_FOR_LIGHTREC, sizeof(*state) + lut_size);
  
  	state->tlsf = tlsf;
@@ -1077,7 +1119,7 @@ index 6a10b3e..fcc4a8f 100644
  	state->cycles_per_op = 2;
  	state->cycles_per_op_mem = 0;
  
-@@ -2589,6 +2677,11 @@ struct lightrec_state * lightrec_init(char *argv0,
+@@ -2589,6 +2688,11 @@ struct lightrec_state * lightrec_init(char *argv0,
  	if (state->with_32bit_lut)
  		pr_info("Using 32-bit LUT\n");
  
@@ -1090,7 +1132,7 @@ index 6a10b3e..fcc4a8f 100644
  
  err_free_dispatcher:
 diff --git a/deps/lightrec/lightrec.h b/deps/lightrec/lightrec.h
-index 57bee12..c6b838c 100644
+index 57bee12..9e05419 100644
 --- a/deps/lightrec/lightrec.h
 +++ b/deps/lightrec/lightrec.h
 @@ -143,6 +143,13 @@ struct lightrec_registers {
@@ -1107,8 +1149,16 @@ index 57bee12..c6b838c 100644
  __api struct lightrec_state *lightrec_init(char *argv0,
  					   const struct lightrec_mem_map *map,
  					   size_t nb,
+@@ -163,6 +170,7 @@ __api void lightrec_invalidate_all(struct lightrec_state *state);
+  * check the default handlers do before skipping invalidation in
+  * DMA-only invalidation mode. */
+ __api _Bool lightrec_store_hits_code(struct lightrec_state *state, u32 addr);
++__api void lightrec_store_clear_word(struct lightrec_state *state, u32 addr);
+ 
+ __api void lightrec_set_exit_flags(struct lightrec_state *state, u32 flags);
+ __api u32 lightrec_exit_flags(struct lightrec_state *state);
 diff --git a/deps/lightrec/recompiler.c b/deps/lightrec/recompiler.c
-index 9cf21b4..d6c5177 100644
+index 9cf21b4..00f756e 100644
 --- a/deps/lightrec/recompiler.c
 +++ b/deps/lightrec/recompiler.c
 @@ -536,6 +536,13 @@ void lightrec_recompiler_install(struct recompiler *rec)
@@ -1125,6 +1175,20 @@ index 9cf21b4..d6c5177 100644
  }
  
  /* ------------------------------------------------------------------ */
+@@ -647,6 +654,13 @@ struct recompiler *lightrec_recompiler_init(struct lightrec_state *state,
+ 
+ 	nb_cpus = get_processors_count();
+ 	nb_recs = nb_cpus < 2 ? 0 : nb_cpus - 1;
++#if defined(IOS) || defined(REWINDBOX_LIBRETRO_JIT)
++	/* Cap background workers to 2 on iOS: avoids 5-thread wakeup churn on
++	 * 6-core Apple Silicon and keeps each worker's TLSF code-buffer arena
++	 * 2.5x larger inside the fixed 16 MiB JIT buffer. */
++	if (nb_recs > 2)
++		nb_recs = 2;
++#endif
+ #ifdef LIGHTREC_TEST_WORKERS
+ 	/* Regression lane: force a worker count regardless of the host. */
+ 	nb_recs = LIGHTREC_TEST_WORKERS;
 diff --git a/include/lightning-actual.h b/include/lightning-actual.h
 index f669f68..e9015fd 100644
 --- a/include/lightning-actual.h
@@ -1594,7 +1658,7 @@ index 54deaa5..b705b1d 100644
  
     if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
 diff --git a/mednafen/psx/cpu.c b/mednafen/psx/cpu.c
-index 7c67e17..f954166 100644
+index 7c67e17..84e2a23 100644
 --- a/mednafen/psx/cpu.c
 +++ b/mednafen/psx/cpu.c
 @@ -19,6 +19,7 @@
@@ -1652,85 +1716,135 @@ index 7c67e17..f954166 100644
     {
        lightrec_regs->cp0[CP0REG_CAUSE] &= ~(1 << (10 + which));
  
-@@ -519,7 +537,8 @@ uint32_t CPU_GetBIU(PS_CPU *self)
+@@ -519,81 +537,133 @@ uint32_t CPU_GetBIU(PS_CPU *self)
   * apply to the 32-bit path - the 8 and 16 variants drop those
   * arguments. */
  
 -static INLINE uint8_t ReadMemory_u8(int32_t *timestamp, uint32_t address)
 +static INLINE uint8_t ReadMemory_u8_fast(int32_t *timestamp, uint32_t address,
-+      const uint8_t *main_ram, const uint8_t *scratch_ram, int32_t ram_oc_bias)
++      const uint8_t *main_ram, const uint8_t *scratch_ram, int32_t ram_oc_bias,
++      uint8_t *read_absorb, uint8_t *ra_which_p, uint8_t read_fudge,
++      uint32_t *ld_absorb_p, int32_t *next_ev_p, uint32_t *ipc_p)
  {
     uint8_t ret;
     int32_t lts;
-@@ -529,10 +548,18 @@ static INLINE uint8_t ReadMemory_u8(int32_t *timestamp, uint32_t address)
  
-    address &= addr_mask[address >> 29];
+-   ReadAbsorb[ReadAbsorbWhich] = 0;
+-   ReadAbsorbWhich             = 0;
++   read_absorb[*ra_which_p] = 0;
++   *ra_which_p              = 0;
  
+-   address &= addr_mask[address >> 29];
++   if ((address >> 30) == 2u)
++      address &= 0x1FFFFFFFu;
++
 +   if (MDFN_LIKELY(address < 0x00800000))
 +   {
 +      int32_t add = (int32_t)DMACycleSteal + ram_oc_bias + 2;
-+      *timestamp += ((ReadFudge >> 4) & 2) + add;
-+      LDAbsorb = add;
++      *timestamp += ((read_fudge >> 4) & 2) + add;
++      *ld_absorb_p = add;
 +      return main_ram[address & 0x1FFFFF];
 +   }
-+
+ 
     if (address >= 0x1F800000 && address <= 0x1F8003FF)
     {
-       LDAbsorb = 0;
+-      LDAbsorb = 0;
 -      return MASMEM_ReadU8(ScratchRAM, address & 0x3FF);
++      *ld_absorb_p = 0;
 +      return scratch_ram[address & 0x3FF];
     }
  
-    *timestamp += (ReadFudge >> 4) & 2;
-@@ -547,7 +574,8 @@ static INLINE uint8_t ReadMemory_u8(int32_t *timestamp, uint32_t address)
+-   *timestamp += (ReadFudge >> 4) & 2;
++   *timestamp += (read_fudge >> 4) & 2;
+ 
+    lts        = *timestamp;
+    ret        = PSX_MemRead8(&lts, address);
+    lts       += 2;
+ 
+-   LDAbsorb   = (lts - *timestamp);
+-   *timestamp = lts;
++   *ld_absorb_p = (lts - *timestamp);
++   *timestamp   = lts;
++   *next_ev_p   = next_event_ts;
++   *ipc_p       = IPCache;
+ 
     return ret;
  }
  
 -static INLINE uint16_t ReadMemory_u16(int32_t *timestamp, uint32_t address)
 +static INLINE uint16_t ReadMemory_u16_fast(int32_t *timestamp, uint32_t address,
-+      const uint8_t *main_ram, const uint8_t *scratch_ram, int32_t ram_oc_bias)
++      const uint8_t *main_ram, const uint8_t *scratch_ram, int32_t ram_oc_bias,
++      uint8_t *read_absorb, uint8_t *ra_which_p, uint8_t read_fudge,
++      uint32_t *ld_absorb_p, int32_t *next_ev_p, uint32_t *ipc_p)
  {
     uint16_t ret;
     int32_t lts;
-@@ -557,10 +585,18 @@ static INLINE uint16_t ReadMemory_u16(int32_t *timestamp, uint32_t address)
  
-    address &= addr_mask[address >> 29];
+-   ReadAbsorb[ReadAbsorbWhich] = 0;
+-   ReadAbsorbWhich             = 0;
++   read_absorb[*ra_which_p] = 0;
++   *ra_which_p              = 0;
  
+-   address &= addr_mask[address >> 29];
++   if ((address >> 30) == 2u)
++      address &= 0x1FFFFFFFu;
++
 +   if (MDFN_LIKELY(address < 0x00800000))
 +   {
 +      int32_t add = (int32_t)DMACycleSteal + ram_oc_bias + 2;
-+      *timestamp += ((ReadFudge >> 4) & 2) + add;
-+      LDAbsorb = add;
++      *timestamp += ((read_fudge >> 4) & 2) + add;
++      *ld_absorb_p = add;
 +      return LoadU16_LE((const uint16_t *)(main_ram + (address & 0x1FFFFF)));
 +   }
-+
+ 
     if (address >= 0x1F800000 && address <= 0x1F8003FF)
     {
-       LDAbsorb = 0;
+-      LDAbsorb = 0;
 -      return MASMEM_ReadU16(ScratchRAM, address & 0x3FF);
++      *ld_absorb_p = 0;
 +      return LoadU16_LE((const uint16_t *)(scratch_ram + (address & 0x3FF)));
     }
  
-    *timestamp += (ReadFudge >> 4) & 2;
-@@ -575,7 +611,8 @@ static INLINE uint16_t ReadMemory_u16(int32_t *timestamp, uint32_t address)
+-   *timestamp += (ReadFudge >> 4) & 2;
++   *timestamp += (read_fudge >> 4) & 2;
+ 
+    lts        = *timestamp;
+    ret        = PSX_MemRead16(&lts, address);
+    lts       += 2;
+ 
+-   LDAbsorb   = (lts - *timestamp);
+-   *timestamp = lts;
++   *ld_absorb_p = (lts - *timestamp);
++   *timestamp   = lts;
++   *next_ev_p   = next_event_ts;
++   *ipc_p       = IPCache;
+ 
     return ret;
  }
  
 -static INLINE uint32_t ReadMemory_u32(int32_t *timestamp, uint32_t address, bool DS24, bool LWC_timing)
 +static INLINE uint32_t ReadMemory_u32_fast(int32_t *timestamp, uint32_t address, bool DS24, bool LWC_timing,
-+      const uint8_t *main_ram, const uint8_t *scratch_ram, int32_t ram_oc_bias)
++      const uint8_t *main_ram, const uint8_t *scratch_ram, int32_t ram_oc_bias,
++      uint8_t *read_absorb, uint8_t *ra_which_p, uint8_t read_fudge,
++      uint32_t *ld_absorb_p, int32_t *next_ev_p, uint32_t *ipc_p)
  {
     uint32_t ret;
     int32_t lts;
-@@ -585,12 +622,32 @@ static INLINE uint32_t ReadMemory_u32(int32_t *timestamp, uint32_t address, bool
  
-    address &= addr_mask[address >> 29];
+-   ReadAbsorb[ReadAbsorbWhich] = 0;
+-   ReadAbsorbWhich             = 0;
++   read_absorb[*ra_which_p] = 0;
++   *ra_which_p              = 0;
++
++   if ((address >> 30) == 2u)
++      address &= 0x1FFFFFFFu;
  
+-   address &= addr_mask[address >> 29];
 +   if (MDFN_LIKELY(address < 0x00800000))
 +   {
 +      int32_t add = (int32_t)DMACycleSteal + ram_oc_bias + (LWC_timing ? 1 : 2);
-+      *timestamp += ((ReadFudge >> 4) & 2) + add;
-+      LDAbsorb = add;
++      *timestamp += ((read_fudge >> 4) & 2) + add;
++      *ld_absorb_p = add;
 +      if (DS24)
 +      {
 +         uint32_t off = address & 0x1FFFFF;
@@ -1740,10 +1854,11 @@ index 7c67e17..f954166 100644
 +      }
 +      return LoadU32_LE((const uint32_t *)(main_ram + (address & 0x1FFFFF)));
 +   }
-+
+ 
     if (address >= 0x1F800000 && address <= 0x1F8003FF)
     {
-       LDAbsorb = 0;
+-      LDAbsorb = 0;
++      *ld_absorb_p = 0;
        if (DS24)
 -         return MASMEM_ReadU24(ScratchRAM, address & 0x3FF);
 -      return MASMEM_ReadU32(ScratchRAM, address & 0x3FF);
@@ -1756,25 +1871,44 @@ index 7c67e17..f954166 100644
 +      return LoadU32_LE((const uint32_t *)(scratch_ram + (address & 0x3FF)));
     }
  
-    *timestamp += (ReadFudge >> 4) & 2;
-@@ -642,15 +699,22 @@ static INLINE void WriteMemory_IsC_misc(uint32_t address, uint32_t value)
+-   *timestamp += (ReadFudge >> 4) & 2;
++   *timestamp += (read_fudge >> 4) & 2;
+ 
+    lts = *timestamp;
+    if (DS24)
+@@ -606,8 +676,10 @@ static INLINE uint32_t ReadMemory_u32(int32_t *timestamp, uint32_t address, bool
+    else
+       lts += 2;
+ 
+-   LDAbsorb   = (lts - *timestamp);
+-   *timestamp = lts;
++   *ld_absorb_p = (lts - *timestamp);
++   *timestamp   = lts;
++   *next_ev_p   = next_event_ts;
++   *ipc_p       = IPCache;
+ 
+    return ret;
+ }
+@@ -642,60 +714,101 @@ static INLINE void WriteMemory_IsC_misc(uint32_t address, uint32_t value)
     }
  }
  
 -static INLINE void WriteMemory_u8(int32_t *timestamp, uint32_t address, uint32_t value)
 +static INLINE void WriteMemory_u8_fast(int32_t *timestamp, uint32_t address, uint32_t value,
-+      uint8_t *main_ram, uint8_t *scratch_ram)
++      uint8_t *main_ram, uint8_t *scratch_ram, int32_t *next_ev_p, uint32_t *ipc_p)
  {
     if (MDFN_LIKELY(!(CP0.SR & 0x10000)))
     {
-       address &= addr_mask[address >> 29];
- 
+-      address &= addr_mask[address >> 29];
++      if ((address >> 30) == 2u)
++         address &= 0x1FFFFFFFu;
++
 +      if (MDFN_LIKELY(address < 0x00800000))
 +      {
 +         main_ram[address & 0x1FFFFF] = (uint8_t)value;
 +         return;
 +      }
-+
+ 
        if (address >= 0x1F800000 && address <= 0x1F8003FF)
        {
 -         MASMEM_WriteU8(ScratchRAM, address & 0x3FF, value);
@@ -1782,7 +1916,11 @@ index 7c67e17..f954166 100644
           return;
        }
        PSX_MemWrite8(*timestamp, address, value);
-@@ -660,18 +724,25 @@ static INLINE void WriteMemory_u8(int32_t *timestamp, uint32_t address, uint32_t
++      *next_ev_p = next_event_ts;
++      *ipc_p     = IPCache;
+       return;
+    }
+ 
     WriteMemory_IsC_misc(address, value);
  
     if ((BIU & 0x081) == 0x080)
@@ -1792,18 +1930,20 @@ index 7c67e17..f954166 100644
  
 -static INLINE void WriteMemory_u16(int32_t *timestamp, uint32_t address, uint32_t value)
 +static INLINE void WriteMemory_u16_fast(int32_t *timestamp, uint32_t address, uint32_t value,
-+      uint8_t *main_ram, uint8_t *scratch_ram)
++      uint8_t *main_ram, uint8_t *scratch_ram, int32_t *next_ev_p, uint32_t *ipc_p)
  {
     if (MDFN_LIKELY(!(CP0.SR & 0x10000)))
     {
-       address &= addr_mask[address >> 29];
- 
+-      address &= addr_mask[address >> 29];
++      if ((address >> 30) == 2u)
++         address &= 0x1FFFFFFFu;
++
 +      if (MDFN_LIKELY(address < 0x00800000))
 +      {
 +         StoreU16_LE((uint16_t *)(main_ram + (address & 0x1FFFFF)), (uint16_t)value);
 +         return;
 +      }
-+
+ 
        if (address >= 0x1F800000 && address <= 0x1F8003FF)
        {
 -         MASMEM_WriteU16(ScratchRAM, address & 0x3FF, value);
@@ -1811,7 +1951,11 @@ index 7c67e17..f954166 100644
           return;
        }
        PSX_MemWrite16(*timestamp, address, value);
-@@ -681,21 +752,41 @@ static INLINE void WriteMemory_u16(int32_t *timestamp, uint32_t address, uint32_
++      *next_ev_p = next_event_ts;
++      *ipc_p     = IPCache;
+       return;
+    }
+ 
     WriteMemory_IsC_misc(address, value);
  
     if ((BIU & 0x081) == 0x080)
@@ -1821,12 +1965,14 @@ index 7c67e17..f954166 100644
  
 -static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_t value, bool DS24)
 +static INLINE void WriteMemory_u32_fast(int32_t *timestamp, uint32_t address, uint32_t value, bool DS24,
-+      uint8_t *main_ram, uint8_t *scratch_ram)
++      uint8_t *main_ram, uint8_t *scratch_ram, int32_t *next_ev_p, uint32_t *ipc_p)
  {
     if (MDFN_LIKELY(!(CP0.SR & 0x10000)))
     {
-       address &= addr_mask[address >> 29];
- 
+-      address &= addr_mask[address >> 29];
++      if ((address >> 30) == 2u)
++         address &= 0x1FFFFFFFu;
++
 +      if (MDFN_LIKELY(address < 0x00800000))
 +      {
 +         if (DS24)
@@ -1840,7 +1986,7 @@ index 7c67e17..f954166 100644
 +            StoreU32_LE((uint32_t *)(main_ram + (address & 0x1FFFFF)), value);
 +         return;
 +      }
-+
+ 
        if (address >= 0x1F800000 && address <= 0x1F8003FF)
        {
           if (DS24)
@@ -1857,7 +2003,16 @@ index 7c67e17..f954166 100644
           return;
        }
  
-@@ -711,9 +802,14 @@ static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_
+@@ -703,6 +816,8 @@ static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_
+          PSX_MemWrite24(*timestamp, address, value);
+       else
+          PSX_MemWrite32(*timestamp, address, value);
++      *next_ev_p = next_event_ts;
++      *ipc_p     = IPCache;
+       return;
+    }
+ 
+@@ -711,9 +826,14 @@ static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_
     if ((BIU & 0x081) == 0x080)
     {
        if (DS24)
@@ -1874,7 +2029,7 @@ index 7c67e17..f954166 100644
     }
  }
  
-@@ -737,105 +833,108 @@ static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_
+@@ -737,105 +857,128 @@ static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_
  // Fill size of 2-words seems to work on a PS1, and even behaves as if the line size is 2 words in regards to clearing
  // the valid bits(when the tag matches, of course), but is obviously not very efficient unless running code that's just endless branching.
  //
@@ -2041,18 +2196,38 @@ index 7c67e17..f954166 100644
     return instr;
  }
  
-+static INLINE uint32_t ReadInstruction(int32_t *timestamp, uint32_t address)
++static INLINE uint32_t ReadInstruction_fast(int32_t *timestamp, uint32_t address,
++      const __ICache *icache, uint8_t *read_absorb, uint8_t *ra_which_p)
 +{
-+   const __ICache *ic = &ICache[(address & 0xFFC) >> 2];
++   const __ICache *ic = &icache[(address & 0xFFC) >> 2];
 +   if (MDFN_UNLIKELY(ic->TV != address))
++   {
++      read_absorb[*ra_which_p] = 0;
++      *ra_which_p = 0;
++      s_cpu.ReadAbsorbWhich = 0;
 +      return ReadInstruction_Miss(timestamp, address);
++   }
 +   return ic->Data;
++}
++
++static INLINE uint32_t CPU_Exception_fast(uint32_t code, uint32_t PC, const uint32_t NP,
++      const uint32_t instr, uint32_t *ipc_p)
++{
++   uint32_t ret = CPU_Exception(code, PC, NP, instr);
++   *ipc_p = IPCache;
++   return ret;
++}
++
++static INLINE void CPU_RecalcIPCache_fast(uint32_t *ipc_p)
++{
++   CPU_RecalcIPCache();
++   *ipc_p = IPCache;
 +}
 +
  static uint32_t NO_INLINE CPU_Exception(uint32_t code, uint32_t PC, const uint32_t NP, const uint32_t instr)
  {
     uint32_t handler = 0x80000080;
-@@ -888,8 +987,22 @@ static uint32_t NO_INLINE CPU_Exception(uint32_t code, uint32_t PC, const uint32
+@@ -888,8 +1031,47 @@ static uint32_t NO_INLINE CPU_Exception(uint32_t code, uint32_t PC, const uint32
  #define GPR_RES(n) { unsigned tn = (n); ReadAbsorb[tn] = 0; }
  #define GPR_DEPRES_END ReadAbsorb[0] = back; }
  
@@ -2064,19 +2239,136 @@ index 7c67e17..f954166 100644
 +   uint8_t * const main_ram = MainRAM->data8;
 +   uint8_t * const scratch_ram = ScratchRAM->data8;
 +   const int32_t ram_oc_bias = psx_gte_overclock ? 0 : 3;
++   uint32_t * const gpr = self->GPR_full;
++   uint8_t * const read_absorb = self->ReadAbsorb;
++   const __ICache * const icache = self->ic.ICache;
++   int32_t local_next_event_ts = next_event_ts;
++   uint32_t local_ipcache = IPCache;
++   uint8_t ra_which = self->ReadAbsorbWhich;
++   uint8_t read_fudge = self->ReadFudge;
++   uint32_t ld_absorb = self->LDAbsorb;
 +#ifdef CPU_PGXP_RUNTIME_MODES
 +   const uint32_t pgxp_modes = PGXP_GetModes();
 +#endif
-+   #define ReadMemory_u8(ts, addr) ReadMemory_u8_fast((ts), (addr), main_ram, scratch_ram, ram_oc_bias)
-+   #define ReadMemory_u16(ts, addr) ReadMemory_u16_fast((ts), (addr), main_ram, scratch_ram, ram_oc_bias)
-+   #define ReadMemory_u32(ts, addr, ds24, lwc) ReadMemory_u32_fast((ts), (addr), (ds24), (lwc), main_ram, scratch_ram, ram_oc_bias)
-+   #define WriteMemory_u8(ts, addr, val) WriteMemory_u8_fast((ts), (addr), (val), main_ram, scratch_ram)
-+   #define WriteMemory_u16(ts, addr, val) WriteMemory_u16_fast((ts), (addr), (val), main_ram, scratch_ram)
-+   #define WriteMemory_u32(ts, addr, val, ds24) WriteMemory_u32_fast((ts), (addr), (val), (ds24), main_ram, scratch_ram)
++   #undef GPR
++   #undef LO
++   #undef HI
++   #undef ReadAbsorb
++   #undef ReadAbsorbWhich
++   #undef ReadFudge
++   #undef LDAbsorb
++   #define GPR gpr
++   #define LO gpr[32]
++   #define HI gpr[33]
++   #define ReadAbsorb read_absorb
++   #define ReadAbsorbWhich ra_which
++   #define ReadFudge read_fudge
++   #define LDAbsorb ld_absorb
++   #define CPU_Exception(c, p, n, i) CPU_Exception_fast((c), (p), (n), (i), &local_ipcache)
++   #define CPU_RecalcIPCache() CPU_RecalcIPCache_fast(&local_ipcache)
++   #define ReadInstruction(ts, addr) ReadInstruction_fast((ts), (addr), icache, read_absorb, &ra_which)
++   #define ReadMemory_u8(ts, addr) ReadMemory_u8_fast((ts), (addr), main_ram, scratch_ram, ram_oc_bias, read_absorb, &ra_which, read_fudge, &ld_absorb, &local_next_event_ts, &local_ipcache)
++   #define ReadMemory_u16(ts, addr) ReadMemory_u16_fast((ts), (addr), main_ram, scratch_ram, ram_oc_bias, read_absorb, &ra_which, read_fudge, &ld_absorb, &local_next_event_ts, &local_ipcache)
++   #define ReadMemory_u32(ts, addr, ds24, lwc) ReadMemory_u32_fast((ts), (addr), (ds24), (lwc), main_ram, scratch_ram, ram_oc_bias, read_absorb, &ra_which, read_fudge, &ld_absorb, &local_next_event_ts, &local_ipcache)
++   #define WriteMemory_u8(ts, addr, val) WriteMemory_u8_fast((ts), (addr), (val), main_ram, scratch_ram, &local_next_event_ts, &local_ipcache)
++   #define WriteMemory_u16(ts, addr, val) WriteMemory_u16_fast((ts), (addr), (val), main_ram, scratch_ram, &local_next_event_ts, &local_ipcache)
++   #define WriteMemory_u32(ts, addr, val, ds24) WriteMemory_u32_fast((ts), (addr), (val), (ds24), main_ram, scratch_ram, &local_next_event_ts, &local_ipcache)
     int32_t timestamp = timestamp_in;
  #if defined(HAVE_LIGHTREC) && defined(LIGHTREC_DEBUG)
     uint32_t oldpc;
-@@ -1124,7 +1237,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -910,7 +1092,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+  do
+  {
+-  while(MDFN_LIKELY(timestamp < next_event_ts))
++  while(MDFN_LIKELY(timestamp < local_next_event_ts))
+   {
+    uint32_t instr;
+    uint32_t opf;
+@@ -937,42 +1119,24 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+    // 
+    // Instruction decode
+    //
+-   opf = instr & 0x3F;
+-
+-   if(instr & (0x3F << 26))
+-    opf = 0x40 | (instr >> 26);
+-
+-   opf |= IPCache;
++   {
++    uint32_t hi_ = instr >> 26;
++    opf = (hi_ ? (0x40u | hi_) : (instr & 0x3Fu)) | local_ipcache;
++   }
+ 
+    if(ReadAbsorb[ReadAbsorbWhich])
+     ReadAbsorb[ReadAbsorbWhich]--;
+    else
+     timestamp++;
+ 
+-   #define DO_LDS() { s_cpu.GPR_full[LDWhich] = LDValue; ReadAbsorb[LDWhich] = LDAbsorb; ReadFudge = LDWhich; ReadAbsorbWhich |= LDWhich & 0x1F; LDWhich = 0x22; }
++   #define DO_LDS() { gpr[LDWhich] = LDValue; read_absorb[LDWhich] = (uint8_t)ld_absorb; read_fudge = (uint8_t)LDWhich; ra_which |= (uint8_t)(LDWhich & 0x1F); LDWhich = 0x22; }
+    #define BEGIN_OPF(name) { op_##name:
+ 
+ #if HAVE_COMPUTED_GOTO && PSX_DISPATCH_REPLICATE
+-   /* Replicated dispatch: instead of every handler funnelling through
+-    * one central `goto *op_goto_table[opf]` site (a single indirect-
+-    * branch BTB entry shared by every opcode transition, i.e. near-
+-    * guaranteed mispredicts), each handler ends by fetching, decoding
+-    * and dispatching the next instruction itself.  Each of the ~90
+-    * resulting indirect-jump sites gets its own predictor context
+-    * keyed to that opcode's actual successor distribution.
+-    *
+-    * REDISPATCH is textually the loop-head sequence: event-slice
+-    * check, r0 pinning, ADEL check (rare path re-enters through the
+-    * central OpDone tail), ReadInstruction, decode, IPCache fold,
+-    * ReadAbsorb tick, table jump.  op_goto_table is in scope at all
+-    * expansion sites because handlers live in the same block as
+-    * CGBEGIN.  The central while-head remains as the entry path and
+-    * as the target of the exception route, so semantics are
+-    * identical instruction-for-instruction. */
+    #define REDISPATCH \
+-	if(MDFN_UNLIKELY(timestamp >= next_event_ts)) \
++	if(MDFN_UNLIKELY(timestamp >= local_next_event_ts)) \
+ 	 goto RunSliceExit; \
+-	GPR[0] = 0; \
++	gpr[0] = 0; \
+ 	if(MDFN_UNLIKELY(PC & 0x3)) \
+ 	{ \
+ 	 CP0.BADA = PC; \
+@@ -980,26 +1144,14 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 	 goto OpDone; \
+ 	} \
+ 	instr = ReadInstruction(&timestamp, PC); \
+-	opf = instr & 0x3F; \
+-	if(instr & (0x3F << 26)) \
+-	 opf = 0x40 | (instr >> 26); \
+-	opf |= IPCache; \
+-	if(ReadAbsorb[ReadAbsorbWhich]) \
+-	 ReadAbsorb[ReadAbsorbWhich]--; \
++	{ \
++	 uint32_t hi_ = instr >> 26; \
++	 opf = (hi_ ? (0x40u | hi_) : (instr & 0x3Fu)) | local_ipcache; \
++	} \
++	if(read_absorb[ra_which]) \
++	 read_absorb[ra_which]--; \
+ 	else \
+ 	 timestamp++; \
+-	/* Anti-merge construction, refined empirically against GCC 13 \
+-	 * -O3 cross-jumping (which merges common SUFFIXES): \
+-	 *   - marker at the head of REDISPATCH: bodies merged, 15 \
+-	 *     indirect sites survive; \
+-	 *   - marker before `goto *table[opf]`: table-load+jmp tails \
+-	 *     still merged, 22 sites; \
+-	 *   - this form: the loaded target is tied through a \
+-	 *     zero-instruction asm with a unique immediate per \
+-	 *     expansion, so everything up to and including the load is \
+-	 *     RTL-distinct and the only remaining common tail is the \
+-	 *     bare 2-byte `jmp *reg` - merging that behind a 5-byte \
+-	 *     direct jmp is a size regression cross-jumping rejects. */ \
+ 	{ \
+ 	 const void *dispatch_target_ = op_goto_table[opf]; \
+ 	 __asm__ __volatile__ ("" : "+r" (dispatch_target_) : "i" (__COUNTER__)); \
+@@ -1124,7 +1276,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	uint32_t result = GPR[rs] + GPR[rt];
  	bool ep = ((~(GPR[rs] ^ GPR[rt])) & (GPR[rs] ^ result)) & 0x80000000;
  
@@ -2085,7 +2377,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_ADD(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -1152,7 +1265,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1152,7 +1304,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
          uint32_t result = GPR[rs] + immediate;
  	bool ep = ((~(GPR[rs] ^ immediate)) & (GPR[rs] ^ result)) & 0x80000000;
  
@@ -2094,7 +2386,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_ADDI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -1179,7 +1292,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1179,7 +1331,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] + immediate;
  
@@ -2103,7 +2395,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_ADDIU(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -1202,9 +1315,9 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1202,9 +1354,9 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] + GPR[rt];
  
@@ -2115,7 +2407,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_ADDU_Identity(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -1227,7 +1340,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1227,7 +1379,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] & GPR[rt];
  
@@ -2124,7 +2416,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_AND(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -1249,7 +1362,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1249,7 +1401,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] & immediate;
  
@@ -2133,7 +2425,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_ANDI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -1531,7 +1644,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1531,7 +1683,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		LDWhich = rt;
  		LDValue = GTE_ReadDR(rd);
  
@@ -2142,7 +2434,7 @@ index 7c67e17..f954166 100644
                     PGXP_GTE_MFC2(instr, LDValue, LDValue);
  
  		break;
-@@ -1544,7 +1657,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1544,7 +1696,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  		GTE_WriteDR(rd, val);
  
@@ -2151,7 +2443,7 @@ index 7c67e17..f954166 100644
                     PGXP_GTE_MTC2(instr, val, val);
  
  		break;
-@@ -1566,7 +1679,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1566,7 +1718,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		LDWhich = rt;
  		LDValue = GTE_ReadCR(rd);
  
@@ -2160,7 +2452,7 @@ index 7c67e17..f954166 100644
                     PGXP_GTE_CFC2(instr, LDValue, LDValue);
  
  		break;
-@@ -1579,7 +1692,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1579,7 +1731,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  		GTE_WriteCR(rd, val);
  
@@ -2169,7 +2461,7 @@ index 7c67e17..f954166 100644
                     PGXP_GTE_CTC2(instr, val, val);
  
  		break;
-@@ -1675,7 +1788,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1675,7 +1827,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
           uint32_t value = ReadMemory_u32(&timestamp, address, false, true);
           GTE_WriteDR(rt, value);
  
@@ -2178,7 +2470,7 @@ index 7c67e17..f954166 100644
              PGXP_GTE_LWC2(instr, value, address);
  
  	}
-@@ -1724,7 +1837,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1724,7 +1876,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	 WriteMemory_u32(&timestamp, address, GTE_ReadDR(rt), false);
  
@@ -2187,7 +2479,7 @@ index 7c67e17..f954166 100644
              PGXP_GTE_SWC2(instr, GTE_ReadDR(rt), address);
  	}
  	DO_LDS();
-@@ -1762,7 +1875,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1762,7 +1914,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
          }
  	muldiv_ts_done = timestamp + 37;
  
@@ -2196,7 +2488,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_DIV(instr, HI, LO, GPR[rs], GPR[rt]);
  	DO_LDS();
  
-@@ -1792,7 +1905,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1792,7 +1944,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	}
   	muldiv_ts_done = timestamp + 37;
  
@@ -2205,7 +2497,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_DIVU(instr, HI, LO, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -1874,7 +1987,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1874,7 +2026,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	GPR[rt] = immediate << 16;
  
@@ -2214,7 +2506,21 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_LUI(instr, GPR[rt]);
  
      END_OPF;
-@@ -1908,7 +2021,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1897,18 +2049,15 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 	  muldiv_ts_done--;
+ 	 else
+ 	 {
+-	  do
+-	  {
+-	   if(ReadAbsorb[ReadAbsorbWhich])
+-	    ReadAbsorb[ReadAbsorbWhich]--;
+-	   timestamp++;
+-	  } while(timestamp < muldiv_ts_done);
++	  uint32_t delta = (uint32_t)(muldiv_ts_done - timestamp);
++	  read_absorb[ra_which] = (read_absorb[ra_which] > delta) ? (uint8_t)(read_absorb[ra_which] - delta) : 0u;
++	  timestamp = muldiv_ts_done;
+ 	 }
+ 	}
  
  	GPR[rd] = HI;
  
@@ -2223,7 +2529,21 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_MFHI(instr, GPR[rd], HI);
  
      END_OPF;
-@@ -1943,7 +2056,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1932,18 +2081,15 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 	  muldiv_ts_done--;
+ 	 else
+ 	 {
+-	  do
+-	  {
+-	   if(ReadAbsorb[ReadAbsorbWhich])
+-	    ReadAbsorb[ReadAbsorbWhich]--;
+-	   timestamp++;
+-	  } while(timestamp < muldiv_ts_done);
++	  uint32_t delta = (uint32_t)(muldiv_ts_done - timestamp);
++	  read_absorb[ra_which] = (read_absorb[ra_which] > delta) ? (uint8_t)(read_absorb[ra_which] - delta) : 0u;
++	  timestamp = muldiv_ts_done;
+ 	 }
+ 	}
  
  	GPR[rd] = LO;
  
@@ -2232,7 +2552,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_MFLO(instr, GPR[rd], LO);
  
      END_OPF;
-@@ -1963,7 +2076,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1963,7 +2109,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	DO_LDS();
  
@@ -2241,7 +2561,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_MTHI(instr, HI, GPR[rs]);
  
      END_OPF;
-@@ -1980,7 +2093,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1980,7 +2126,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	LO = GPR[rs];
  
@@ -2250,7 +2570,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_MTLO(instr, LO, GPR[rs]);
  
  	DO_LDS();
-@@ -2008,7 +2121,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2008,7 +2154,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	LO = result;
  	HI = result >> 32;
  
@@ -2259,7 +2579,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_MULT(instr, HI, LO, GPR[rs], GPR[rt]);
  
      END_OPF;
-@@ -2033,7 +2146,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2033,7 +2179,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	LO = result;
  	HI = result >> 32;
  
@@ -2268,7 +2588,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_MULTU(instr, HI, LO, GPR[rs], GPR[rt]);
  
      END_OPF;
-@@ -2053,7 +2166,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2053,7 +2199,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = ~(GPR[rs] | GPR[rt]);
  
@@ -2277,7 +2597,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_NOR(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2076,7 +2189,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2076,7 +2222,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] | GPR[rt];
  
@@ -2286,7 +2606,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_OR(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2099,7 +2212,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2099,7 +2245,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] | immediate;
  
@@ -2295,7 +2615,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_ORI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -2122,7 +2235,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2122,7 +2268,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rt] << shamt;
  
@@ -2304,7 +2624,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_SLL(instr, result, GPR[rt]);
  
  	DO_LDS();
-@@ -2146,7 +2259,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2146,7 +2292,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rt] << (GPR[rs] & 0x1F);
  
@@ -2313,7 +2633,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_SLLV(instr, result, GPR[rt], GPR[rs]);
  
  	DO_LDS();
-@@ -2169,7 +2282,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2169,7 +2315,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = (bool)((int32_t)GPR[rs] < (int32_t)GPR[rt]);
  
@@ -2322,7 +2642,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_SLT(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2192,7 +2305,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2192,7 +2338,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = (bool)((int32_t)GPR[rs] < (int32_t)immediate);
  
@@ -2331,7 +2651,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_SLTI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -2215,7 +2328,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2215,7 +2361,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = (bool)(GPR[rs] < (uint32_t)immediate);
  
@@ -2340,7 +2660,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_SLTIU(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -2239,7 +2352,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2239,7 +2385,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = (bool)(GPR[rs] < GPR[rt]);
  
@@ -2349,7 +2669,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_SLTU(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2262,7 +2375,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2262,7 +2408,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = ((int32_t)GPR[rt]) >> shamt;
  
@@ -2358,7 +2678,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_SRA(instr, result, GPR[rt]);
  
  	DO_LDS();
-@@ -2286,7 +2399,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2286,7 +2432,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = ((int32_t)GPR[rt]) >> (GPR[rs] & 0x1F);
  
@@ -2367,7 +2687,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_SRAV(instr, result, GPR[rt], GPR[rs]);
  
  	DO_LDS();
-@@ -2309,7 +2422,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2309,7 +2455,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rt] >> shamt;
  
@@ -2376,7 +2696,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_SRL(instr, result, GPR[rt]);
  
  	DO_LDS();
-@@ -2332,7 +2445,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2332,7 +2478,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rt] >> (GPR[rs] & 0x1F);
  
@@ -2385,7 +2705,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_SRLV(instr, result, GPR[rt], GPR[rs]);
  
  	DO_LDS();
-@@ -2357,7 +2470,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2357,7 +2503,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	uint32_t result = GPR[rs] - GPR[rt];
  	bool ep = (((GPR[rs] ^ GPR[rt])) & (GPR[rs] ^ result)) & 0x80000000;
  
@@ -2394,7 +2714,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_SUB(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2386,7 +2499,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2386,7 +2532,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] - GPR[rt];
  
@@ -2403,7 +2723,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_SUBU(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2420,7 +2533,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2420,7 +2566,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] ^ GPR[rt];
  
@@ -2412,7 +2732,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_XOR(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2442,7 +2555,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2442,7 +2588,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] ^ immediate;
  
@@ -2421,7 +2741,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_XORI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -2474,7 +2587,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2474,7 +2620,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	LDWhich = rt;
  	LDValue = (int32_t)(int8_t)ReadMemory_u8(&timestamp, address);
  
@@ -2430,7 +2750,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_LB(instr, LDValue, address);
      END_OPF;
  
-@@ -2498,7 +2611,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2498,7 +2644,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
          LDWhich = rt;
  	LDValue = ReadMemory_u8(&timestamp, address);
  
@@ -2439,7 +2759,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_LBU(instr, LDValue, address);
      END_OPF;
  
-@@ -2531,7 +2644,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2531,7 +2677,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	 LDWhich = rt;
           LDValue = (int32_t)(int16_t)ReadMemory_u16(&timestamp, address);
  	}
@@ -2448,7 +2768,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_LH(instr, LDValue, address);
      END_OPF;
  
-@@ -2565,7 +2678,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2565,7 +2711,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
           LDValue = ReadMemory_u16(&timestamp, address);
  	}
  
@@ -2457,7 +2777,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_LHU(instr, LDValue, address);
      END_OPF;
  
-@@ -2600,7 +2713,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2600,7 +2746,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
           LDValue = ReadMemory_u32(&timestamp, address, false, false);
  	}
  
@@ -2466,7 +2786,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_LW(instr, LDValue, address);
      END_OPF;
  
-@@ -2619,7 +2732,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2619,7 +2765,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	WriteMemory_u8(&timestamp, address, GPR[rt]);
  
@@ -2475,7 +2795,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_SB(instr, GPR[rt], address);
  
  	DO_LDS();
-@@ -2646,7 +2759,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2646,7 +2792,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	else
  	 WriteMemory_u16(&timestamp, address, GPR[rt]);
  
@@ -2484,7 +2804,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_SH(instr, GPR[rt], address);
  
  	DO_LDS();
-@@ -2673,7 +2786,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2673,7 +2819,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	else
  	 WriteMemory_u32(&timestamp, address, GPR[rt], false);
  
@@ -2493,7 +2813,7 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_SW(instr, GPR[rt], address);
  
  	DO_LDS();
-@@ -2721,7 +2834,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2721,7 +2867,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		 break;
  	}
  
@@ -2502,7 +2822,7 @@ index 7c67e17..f954166 100644
  	   PGXP_CPU_LWL(instr, LDValue, address);
  
      END_OPF;
-@@ -2753,7 +2866,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2753,7 +2899,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	 case 3: WriteMemory_u32(&timestamp, address & ~3, GPR[rt] >> 0, false);
  		 break;
  	}
@@ -2511,7 +2831,7 @@ index 7c67e17..f954166 100644
  	   PGXP_CPU_SWL(instr, GPR[rt], address);
  
  	DO_LDS();
-@@ -2800,7 +2913,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2800,7 +2946,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		 break;
  	}
  
@@ -2520,7 +2840,7 @@ index 7c67e17..f954166 100644
  	   PGXP_CPU_LWR(instr, LDValue, address);
  
      END_OPF;
-@@ -2833,7 +2946,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2833,7 +2979,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		 break;
  	}
  
@@ -2529,10 +2849,43 @@ index 7c67e17..f954166 100644
  		PGXP_CPU_SWR(instr, GPR[rt], address);
  
  
-@@ -2884,6 +2997,59 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2872,7 +3018,14 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+   if (timestamp >= 0 && PC != oldpc)
+      print_for_big_ass_debugger(timestamp, PC);
+ #endif
+- } while(MDFN_LIKELY(PSX_EventHandler(timestamp)));
++  self->ReadAbsorbWhich = ra_which;
++  self->ReadFudge = read_fudge;
++  self->LDAbsorb = ld_absorb;
++  if(MDFN_UNLIKELY(!PSX_EventHandler(timestamp)))
++   break;
++  local_next_event_ts = next_event_ts;
++  local_ipcache = IPCache;
++ } while(1);
+ 
+  if(gte_ts_done > 0)
+   gte_ts_done -= timestamp;
+@@ -2884,6 +3037,76 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
   return(timestamp);
  }
++#undef GPR
++#undef LO
++#undef HI
++#undef ReadAbsorb
++#undef ReadAbsorbWhich
++#undef ReadFudge
++#undef LDAbsorb
++#undef CPU_Exception
++#undef CPU_RecalcIPCache
++#undef ReadInstruction
++#define GPR             s_cpu.GPR_full
++#define LO              s_cpu.GPR_full[32]
++#define HI              s_cpu.GPR_full[33]
++#define ReadAbsorb      s_cpu.ReadAbsorb
++#define ReadAbsorbWhich s_cpu.ReadAbsorbWhich
++#define ReadFudge       s_cpu.ReadFudge
++#define LDAbsorb        s_cpu.LDAbsorb
 +#undef ReadMemory_u8
 +#undef ReadMemory_u16
 +#undef ReadMemory_u32
@@ -2589,7 +2942,7 @@ index 7c67e17..f954166 100644
  
  int32_t CPU_Run(PS_CPU *self, int32_t timestamp_in)
  {
-@@ -2924,8 +3090,16 @@ int32_t CPU_Run(PS_CPU *self, int32_t timestamp_in)
+@@ -2924,8 +3147,16 @@ int32_t CPU_Run(PS_CPU *self, int32_t timestamp_in)
     if (next_interpreter > 0)
        next_interpreter--;
  
@@ -2608,7 +2961,131 @@ index 7c67e17..f954166 100644
  #endif
     return CPU_RunReal(self, timestamp_in);
  }
-@@ -3585,12 +3759,19 @@ static void enable_ram(struct lightrec_state *state, _Bool enable)
+@@ -3135,11 +3366,13 @@ static void pgxp_nonhw_write_byte(struct lightrec_state *state,
+ 	*(uint8_t *)host = val;
+ 	PGXP_CPU_SB(opcode, val, mem);
+ 
+-	/* Same skip condition as lightrec_default_sb(): in DMA-only
+-	 * invalidation mode, stores that patch cached code must still
+-	 * invalidate. */
+-	if (!psx_dynarec_invalidate || lightrec_store_hits_code(state, mem))
++	/* Match lightrec_default_sb(): only walk/invalidate cached blocks when
++	 * the store actually hits cached code; otherwise clear only the single
++	 * LUT slot in full invalidation mode. */
++	if (lightrec_store_hits_code(state, mem))
+ 		lightrec_invalidate(state, mem, 1);
++	else
++		lightrec_store_clear_word(state, mem);
+ }
+ 
+ static void pgxp_hw_write_byte(struct lightrec_state *state,
+@@ -3170,8 +3403,10 @@ static void pgxp_nonhw_write_half(struct lightrec_state *state,
+ 	*(uint16_t *)host = HTOLE16(val);
+ 	PGXP_CPU_SH(opcode, val, mem);
+ 
+-	if (!psx_dynarec_invalidate || lightrec_store_hits_code(state, mem))
++	if (lightrec_store_hits_code(state, mem))
+ 		lightrec_invalidate(state, mem, 2);
++	else
++		lightrec_store_clear_word(state, mem);
+ }
+ 
+ static void pgxp_hw_write_half(struct lightrec_state *state,
+@@ -3199,27 +3434,23 @@ static void hw_write_word(struct lightrec_state *state,
+ static void pgxp_nonhw_write_word(struct lightrec_state *state,
+ 		uint32_t opcode, void *host, uint32_t mem, uint32_t val)
+ {
++	uint32_t op = opcode >> 26;
++
+ 	*(uint32_t *)host = HTOLE32(val);
+ 
+-	switch (opcode >> 26){
+-		case 0x2A:
+-			PGXP_CPU_SWL(opcode, val, mem + (opcode & 0x3));
+-			break;
+-		case 0x2B:
+-			PGXP_CPU_SW(opcode, val, mem);
+-			break;
+-		case 0x2E:
+-			PGXP_CPU_SWR(opcode, val, mem + (opcode & 0x3));
+-			break;
+-		case 0x3A:
+-			PGXP_GTE_SWC2(opcode, val, mem);
+-			break;
+-		default:
+-			break;
+-	}
++	if (MDFN_LIKELY(op == 0x2Bu))
++		PGXP_CPU_SW(opcode, val, mem);
++	else if (op == 0x3Au)
++		PGXP_GTE_SWC2(opcode, val, mem);
++	else if (op == 0x2Au)
++		PGXP_CPU_SWL(opcode, val, mem + (opcode & 0x3));
++	else if (op == 0x2Eu)
++		PGXP_CPU_SWR(opcode, val, mem + (opcode & 0x3));
+ 
+-	if (!psx_dynarec_invalidate || lightrec_store_hits_code(state, mem))
++	if (lightrec_store_hits_code(state, mem))
+ 		lightrec_invalidate(state, mem, 4);
++	else
++		lightrec_store_clear_word(state, mem);
+ }
+ 
+ static void pgxp_nonhw_write_word_unsigned(struct lightrec_state *state,
+@@ -3231,11 +3462,14 @@ static void pgxp_nonhw_write_word_unsigned(struct lightrec_state *state,
+ 
+ 	/* Unaligned store: may span two words. Match
+ 	 * lightrec_default_swu(): check both words and invalidate the
+-	 * full 8-byte window. */
+-	if (!psx_dynarec_invalidate ||
+-	    lightrec_store_hits_code(state, mem) ||
++	 * full 8-byte window only when cached code is hit. */
++	if (lightrec_store_hits_code(state, mem) ||
+ 	    lightrec_store_hits_code(state, mem + 4))
+ 		lightrec_invalidate(state, mem & ~0x3, 8);
++	else {
++		lightrec_store_clear_word(state, mem);
++		lightrec_store_clear_word(state, mem + 4);
++	}
+ }
+ 
+ static void pgxp_hw_write_word(struct lightrec_state *state,
+@@ -3380,25 +3614,16 @@ static uint32_t pgxp_nonhw_read_word(struct lightrec_state *state,
+ 		uint32_t opcode, void *host, uint32_t mem)
+ {
+ 	uint32_t val = LE32TOH(*(uint32_t *)host);
++	uint32_t op = opcode >> 26;
+ 
+-	switch (opcode >> 26){
+-		case OP_LWL:
+-			//TODO: OR with masked register
+-			PGXP_CPU_LWL(opcode, val << (24-(opcode & 0x3)*8), mem + (opcode & 0x3));
+-			break;
+-		case OP_LW:
+-			PGXP_CPU_LW(opcode, val, mem);
+-			break;
+-		case OP_LWR:
+-			//TODO: OR with masked register
+-			PGXP_CPU_LWR(opcode, val >> ((opcode & 0x3)*8), mem + (opcode & 0x3));
+-			break;
+-		case OP_LWC2:
+-			PGXP_GTE_LWC2(opcode, val, mem);
+-			break;
+-		default:
+-			break;
+-	}
++	if (MDFN_LIKELY(op == OP_LW))
++		PGXP_CPU_LW(opcode, val, mem);
++	else if (op == OP_LWC2)
++		PGXP_GTE_LWC2(opcode, val, mem);
++	else if (op == OP_LWL)
++		PGXP_CPU_LWL(opcode, val << (24-(opcode & 0x3)*8), mem + (opcode & 0x3));
++	else if (op == OP_LWR)
++		PGXP_CPU_LWR(opcode, val >> ((opcode & 0x3)*8), mem + (opcode & 0x3));
+ 
+ 	return val;
+ }
+@@ -3585,12 +3810,19 @@ static void enable_ram(struct lightrec_state *state, _Bool enable)
  static struct lightrec_ops ops = {
  	.cop2_op = cop2_op,
  	.enable_ram = enable_ram,
@@ -2628,7 +3105,7 @@ index 7c67e17..f954166 100644
  };
  
  static int lightrec_plugin_init(PS_CPU *self)
-@@ -3603,11 +3784,16 @@ static int lightrec_plugin_init(PS_CPU *self)
+@@ -3603,11 +3835,16 @@ static int lightrec_plugin_init(PS_CPU *self)
  
     (void)self;
  
@@ -2648,7 +3125,7 @@ index 7c67e17..f954166 100644
     else
     {
        log_cb(RETRO_LOG_INFO, "Lightrec map addresses: M=0x%lx, P=0x%lx, R=0x%lx, H=0x%lx\n",
-@@ -3621,27 +3807,46 @@ static int lightrec_plugin_init(PS_CPU *self)
+@@ -3621,27 +3858,46 @@ static int lightrec_plugin_init(PS_CPU *self)
           log_cb(RETRO_LOG_INFO, "Lightrec codebuffer address: 0x%lx, size: %uMB (0x%08x)\n",
                  lightrec_codebuffer, LIGHTREC_CODEBUFFER_SIZE/(1024*1024),
                  LIGHTREC_CODEBUFFER_SIZE);
@@ -2700,7 +3177,7 @@ index 7c67e17..f954166 100644
  
     if (PGXP_GetModes() & (PGXP_MODE_MEMORY | PGXP_MODE_GTE))
     {
-@@ -3673,9 +3878,18 @@ static int lightrec_plugin_init(PS_CPU *self)
+@@ -3673,9 +3929,18 @@ static int lightrec_plugin_init(PS_CPU *self)
        cop_ops = &ops;
     }
  
@@ -2719,7 +3196,7 @@ index 7c67e17..f954166 100644
     lightrec_regs = lightrec_get_registers(lightrec_state);
  
     uint32_t flags = (psx_dynarec_invalidate?LIGHTREC_OPT_INV_DMA_ONLY:0) |
-@@ -3709,6 +3923,7 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
+@@ -3709,6 +3974,7 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
     uint32_t LDWhich;
     uint32_t LDValue;
     uint32_t      flags;
@@ -2727,7 +3204,7 @@ index 7c67e17..f954166 100644
  
     (void)self;
     (void)new_PC_mask;
-@@ -3762,7 +3977,10 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
+@@ -3762,7 +4028,10 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
           else
              log_cb(RETRO_LOG_ERROR, "Segfault at cycle 0x%08x\n", timestamp);
  
@@ -2739,7 +3216,7 @@ index 7c67e17..f954166 100644
        }
        else if (flags & LIGHTREC_EXIT_SYSCALL)
        {
-@@ -3808,6 +4026,9 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
+@@ -3808,6 +4077,9 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
  
     ACTIVE_TO_BACKING;
  
@@ -2749,7 +3226,7 @@ index 7c67e17..f954166 100644
     return timestamp;
  }
  
-@@ -3820,7 +4041,26 @@ void CPU_LightrecClear_method(PS_CPU *self, uint32_t addr, uint32_t size)
+@@ -3820,7 +4092,26 @@ void CPU_LightrecClear_method(PS_CPU *self, uint32_t addr, uint32_t size)
  
  static void lightrec_plugin_shutdown(void)
  {
@@ -2776,7 +3253,7 @@ index 7c67e17..f954166 100644
  }
  
  #endif
-@@ -3838,3 +4078,5 @@ int32_t CPU_LastEventCheckTS(void)
+@@ -3838,3 +4129,5 @@ int32_t CPU_LastEventCheckTS(void)
  #endif
     return cpu_last_check_ts;
  }
@@ -2800,8 +3277,134 @@ index 70953aa..ff7c760 100644
  
  enum DYNAREC {DYNAREC_DISABLED, DYNAREC_EXECUTE, DYNAREC_RUN_INTERPRETER};
  #endif
+diff --git a/mednafen/psx/dma.c b/mednafen/psx/dma.c
+index f29db8f..5305f60 100644
+--- a/mednafen/psx/dma.c
++++ b/mednafen/psx/dma.c
+@@ -430,6 +430,121 @@ static INLINE void RunChannel(int32_t timestamp, int32_t clocks, int ch)
+       CRModeCache = crmodecache;
+       DMACH[ch].ClockCounter += clocks;
+ 
++      /* RewindBox: tight burst fast-path for DMA Ch2 Linked-List GPU ordering
++       * tables (CRModeCache == 0x00000401: RAM->GPU, +4 step, linked list, no
++       * chopping). Keeps channel state in registers across packet words while
++       * preserving exact cycle counts, bus-error checks, and completion IRQs. */
++      if (ch == CH_GPU && CRModeCache == 0x00000401u)
++      {
++         uint32_t cur_addr = DMACH[CH_GPU].CurAddr;
++         uint32_t base_addr = DMACH[CH_GPU].BaseAddr;
++         uint32_t word_counter = DMACH[CH_GPU].WordCounter;
++         int32_t clock_counter = DMACH[CH_GPU].ClockCounter;
++         bool bus_err = false;
++
++         while (MDFN_LIKELY(clock_counter > 0))
++         {
++            if (word_counter == 0)
++            {
++               uint32_t header;
++
++               if (!(DMACH[CH_GPU].ChanControl & (1U << 24)))
++                  break;
++               if (!GPU_DMACanWrite())
++                  break;
++
++               cur_addr = base_addr;
++
++               if (MDFN_UNLIKELY(cur_addr == 0xFFFFFFu))
++               {
++                  DMACH[CH_GPU].ChanControl &= ~(0x11U << 24);
++                  if (DMAIntControl & (1U << (16 + CH_GPU)))
++                  {
++                     DMAIntStatus |= 1U << CH_GPU;
++                     RecalcIRQOut();
++                  }
++                  break;
++               }
++
++               if (MDFN_UNLIKELY(cur_addr & 0x800000u))
++               {
++                  DMACH[CH_GPU].ChanControl &= ~(0x11U << 24);
++                  DMAIntControl |= 0x8000;
++                  RecalcIRQOut();
++                  break;
++               }
++
++               header = MASMEM_ReadU32(MainRAM, cur_addr & 0x1FFFFCu);
++               cur_addr = (cur_addr + 4u) & 0xFFFFFFu;
++               word_counter = header >> 24;
++               base_addr = header & 0xFFFFFFu;
++               clock_counter -= word_counter ? 15 : 10;
++
++               if (word_counter == 0)
++               {
++                  if (!(DMACH[CH_GPU].ChanControl & (1U << 24)))
++                     break;
++                  if (base_addr == 0xFFFFFFu)
++                  {
++                     DMACH[CH_GPU].ChanControl &= ~(0x11U << 24);
++                     if (DMAIntControl & (1U << (16 + CH_GPU)))
++                     {
++                        DMAIntStatus |= 1U << CH_GPU;
++                        RecalcIRQOut();
++                     }
++                     break;
++                  }
++                  continue;
++               }
++               if (clock_counter <= 0)
++                  break;
++            }
++
++            while (word_counter > 0 && clock_counter > 0)
++            {
++               uint32_t vtmp;
++               if (MDFN_UNLIKELY(cur_addr & 0x800000u))
++               {
++                  DMACH[CH_GPU].ChanControl &= ~(0x11U << 24);
++                  DMAIntControl |= 0x8000;
++                  RecalcIRQOut();
++                  bus_err = true;
++                  break;
++               }
++               vtmp = MASMEM_ReadU32(MainRAM, cur_addr & 0x1FFFFCu);
++               GPU_WriteDMA(vtmp, cur_addr);
++               cur_addr = (cur_addr + 4u) & 0xFFFFFFu;
++               word_counter--;
++               clock_counter--;
++            }
++
++            if (bus_err)
++               break;
++
++            if (word_counter == 0)
++            {
++               if (!(DMACH[CH_GPU].ChanControl & (1U << 24)))
++                  break;
++               if (base_addr == 0xFFFFFFu)
++               {
++                  DMACH[CH_GPU].ChanControl &= ~(0x11U << 24);
++                  if (DMAIntControl & (1U << (16 + CH_GPU)))
++                  {
++                     DMAIntStatus |= 1U << CH_GPU;
++                     RecalcIRQOut();
++                  }
++                  break;
++               }
++            }
++         }
++
++         DMACH[CH_GPU].CurAddr = cur_addr;
++         DMACH[CH_GPU].BaseAddr = base_addr;
++         DMACH[CH_GPU].WordCounter = word_counter;
++         DMACH[CH_GPU].ClockCounter = (clock_counter > 0) ? 0 : clock_counter;
++         return;
++      }
++
+       while(MDFN_LIKELY(DMACH[ch].ClockCounter > 0))
+       {
+          if(DMACH[ch].WordCounter == 0)	/* Begin WordCounter reload. */
 diff --git a/mednafen/psx/gpu.c b/mednafen/psx/gpu.c
-index 8959fc6..540ccb7 100644
+index 8959fc6..817dbd4 100644
 --- a/mednafen/psx/gpu.c
 +++ b/mednafen/psx/gpu.c
 @@ -273,6 +273,37 @@ static INLINE void InvalidateCache(PS_GPU *gpu)
@@ -2897,7 +3500,70 @@ index 8959fc6..540ccb7 100644
     memset(GPU.vram, 0, 512 * 1024 * UPSCALE(&GPU) * UPSCALE(&GPU) * sizeof(*GPU.vram));
  
     memset(GPU.CLUT_Cache, 0, sizeof(GPU.CLUT_Cache));
-@@ -2754,6 +2782,7 @@ void GPU_FlushDeferredScanout(void)
+@@ -1478,6 +1506,36 @@ static void ProcessFIFO(uint32_t in_count)
+       case INCMD_FBWRITE:
+          InData = FastFIFO_Read(&GPU_BlitterFIFO);
+ 
++         if (!sw && GPU.upscale_shift == 0)
++         {
++            const uint16_t mso = GPU.MaskSetOR;
++            uint32_t x_end = GPU.FBRW_X + GPU.FBRW_W;
++            uint32_t y_end = GPU.FBRW_Y + GPU.FBRW_H;
++            for (i = 0; i < 2; i++)
++            {
++               GPU.vram[((GPU.FBRW_CurY & 511u) << 10) | (GPU.FBRW_CurX & 1023u)] = (uint16_t)(InData | mso);
++               GPU.FBRW_CurX++;
++               if (GPU.FBRW_CurX == x_end)
++               {
++                  GPU.FBRW_CurX = GPU.FBRW_X;
++                  GPU.FBRW_CurY++;
++                  if (GPU.FBRW_CurY == y_end)
++                  {
++                     rhi_intf_load_image(
++                           GPU.FBRW_X, GPU.FBRW_Y,
++                           GPU.FBRW_W, GPU.FBRW_H,
++                           GPU.vram,
++                           GPU.MaskEvalAND != 0,
++                           mso != 0);
++                     GPU.InCmd = INCMD_NONE;
++                     break;
++                  }
++               }
++               InData >>= 16;
++            }
++            return;
++         }
++
+          for(i = 0; i < 2; i++)
+          {
+             /* Cannot rely on mask bit if we don't have SW renderer, HW renderer will
+@@ -1594,7 +1652,11 @@ static INLINE void GPU_WriteCB(uint32_t InData, uint32_t addr)
+    FastFIFO_Write(&GPU_BlitterFIFO, InData);
+ 
+    if(GPU_BlitterFIFO.in_count && GPU.InCmd != INCMD_FBREAD)
+-      ProcessFIFO(GPU_BlitterFIFO.in_count);
++   {
++      if(GPU.InCmd != INCMD_NONE ||
++         GPU_BlitterFIFO.in_count >= Commands[FastFIFO_Peek(&GPU_BlitterFIFO) >> 24].len)
++         ProcessFIFO(GPU_BlitterFIFO.in_count);
++   }
+ }
+ 
+ void GPU_Write(const int32_t timestamp, uint32_t A, uint32_t V)
+@@ -2103,7 +2165,11 @@ static int32_t GPU_UpdateInt(const int32_t sys_timestamp, int mode)
+       GPU.DrawTimeAvail = (2*EventCycles << psx_gpu_overclock_shift);
+ 
+    if(GPU_BlitterFIFO.in_count && GPU.InCmd != INCMD_FBREAD)
+-      ProcessFIFO(GPU_BlitterFIFO.in_count);
++   {
++      if(GPU.InCmd != INCMD_NONE ||
++         GPU_BlitterFIFO.in_count >= Commands[FastFIFO_Peek(&GPU_BlitterFIFO) >> 24].len)
++         ProcessFIFO(GPU_BlitterFIFO.in_count);
++   }
+ 
+    /*puts("GPU Update Start"); */
+ 
+@@ -2754,6 +2820,7 @@ void GPU_FlushDeferredScanout(void)
  
  void GPU_RestoreStateP1(bool load)
  {
@@ -2905,7 +3571,7 @@ index 8959fc6..540ccb7 100644
     /* The idle schedule is not part of a state; the ForceEventUpdates()
      * after a load puts the GPU on a fresh grid, as it always has. */
     if (load && GPU.idle_virtual)
-@@ -2773,6 +2802,7 @@ void GPU_RestoreStateP1(bool load)
+@@ -2773,6 +2840,7 @@ void GPU_RestoreStateP1(bool load)
         * the whole framebuffer back from the GPU before capture; the coherence
         * tracker still skips the transfer for regions that are already clean. */
        rhi_intf_read_vram(0, 0, 1024, 512, GPU.vram);
@@ -3518,7 +4184,7 @@ index 4c47627..798f131 100644
  }
  
 diff --git a/mednafen/psx/gte.c b/mednafen/psx/gte.c
-index e823abb..da05e21 100644
+index e823abb..1e67d4e 100644
 --- a/mednafen/psx/gte.c
 +++ b/mednafen/psx/gte.c
 @@ -30,6 +30,8 @@
@@ -3593,7 +4259,335 @@ index e823abb..da05e21 100644
  }
  
  static INLINE int16_t Lm_B(unsigned int which, int32_t value, int lm)
-@@ -1271,7 +1264,10 @@ static INLINE void check_mac_overflow(int64_t value)
+@@ -1065,16 +1058,130 @@ static INLINE void MAC_to_IR(int lm)
+    SET_IR(3, i32_to_i16_saturate(2, MAC(3), lm));
+ }
+ 
++static INLINE int64_t A_MV_fl(unsigned which, int64_t value, uint32_t *flags_p)
++{
++   if (MDFN_UNLIKELY(value >= (INT64_C(1) << 43)))
++      *flags_p |= 1u << (30 - which);
++   else if (MDFN_UNLIKELY(value < -(INT64_C(1) << 43)))
++      *flags_p |= 1u << (27 - which);
++
++   return sign_x_to_s64(44, value);
++}
++
++static INLINE int16_t Lm_B_fl(unsigned int which, int32_t value, int lm, uint32_t *flags_p)
++{
++   const int32_t lo = -32768 + (lm << 15);
++
++   if (MDFN_UNLIKELY(value < lo))
++   {
++      *flags_p |= 1u << (24 - which);
++      return (int16_t)lo;
++   }
++
++   if (MDFN_UNLIKELY(value > 32767))
++   {
++      *flags_p |= 1u << (24 - which);
++      return 32767;
++   }
++
++   return (int16_t)value;
++}
++
++static INLINE int16_t Lm_B_PTZ_fl(unsigned int which, int32_t value, int32_t ftv_value, int lm, uint32_t *flags_p)
++{
++   const int32_t lo = -32768 + (lm << 15);
++
++   if (MDFN_UNLIKELY(ftv_value < -32768 || ftv_value > 32767))
++      *flags_p |= 1u << (24 - which);
++
++   if (value < lo)    value = lo;
++   if (value > 32767) value = 32767;
++
++   return (int16_t)value;
++}
++
++static INLINE int32_t Lm_D_unchained_fl(int32_t value, uint32_t *flags_p)
++{
++   if (MDFN_UNLIKELY(value < 0))
++   {
++      *flags_p |= 1u << 18;
++      return 0;
++   }
++   if (MDFN_UNLIKELY(value > 65535))
++   {
++      *flags_p |= 1u << 18;
++      return 65535;
++   }
++   return value;
++}
++
+ static INLINE void MultiplyMatrixByVector(uint32_t mx, uint32_t v, uint32_t cv, uint32_t sf, int lm)
+ {
+-   unsigned i,m;
++   const uint32_t * const cr = CR;
++   uint32_t * const dr = DR;
++   uint32_t fl = FLAGS;
++   int32_t vx, vy, vz;
++   unsigned i;
++
++   if (v == VEC3IR)
++   {
++      vx = (int16_t)dr[9];
++      vy = (int16_t)dr[10];
++      vz = (int16_t)dr[11];
++   }
++   else
++   {
++      uint32_t v01 = dr[v * 2u];
++      vx = (int16_t)v01;
++      vy = (int16_t)(v01 >> 16);
++      vz = (int16_t)dr[v * 2u + 1u];
++   }
++
++   if (MDFN_LIKELY(mx != Matrices_AbbyNormal && cv != CRVectors_FC))
++   {
++      const unsigned m = mx * M_NEXT;
++      const uint32_t m0 = cr[m];
++      const uint32_t m1 = cr[m + 1];
++      const uint32_t m2 = cr[m + 2];
++      const uint32_t m3 = cr[m + 3];
++      const uint32_t m4 = cr[m + 4];
++      const uint32_t cv_base = cv * CRV_NEXT + CRV_T;
++      int64_t t0 = (cv == CRVectors_Null) ? 0 : ((int64_t)((uint64_t)(int64_t)(int32_t)cr[cv_base + 0] << 12));
++      int64_t t1 = (cv == CRVectors_Null) ? 0 : ((int64_t)((uint64_t)(int64_t)(int32_t)cr[cv_base + 1] << 12));
++      int64_t t2 = (cv == CRVectors_Null) ? 0 : ((int64_t)((uint64_t)(int64_t)(int32_t)cr[cv_base + 2] << 12));
++      int32_t mac1, mac2, mac3;
++
++      t0 = A_MV_fl(0, t0 + (int32_t)(int16_t)m0 * vx, &fl);
++      t0 = A_MV_fl(0, t0 + (int32_t)(int16_t)(m0 >> 16) * vy, &fl);
++      t0 = A_MV_fl(0, t0 + (int32_t)(int16_t)m1 * vz, &fl);
++      mac1 = (int32_t)(t0 >> sf);
++
++      t1 = A_MV_fl(1, t1 + (int32_t)(int16_t)(m1 >> 16) * vx, &fl);
++      t1 = A_MV_fl(1, t1 + (int32_t)(int16_t)m2 * vy, &fl);
++      t1 = A_MV_fl(1, t1 + (int32_t)(int16_t)(m2 >> 16) * vz, &fl);
++      mac2 = (int32_t)(t1 >> sf);
++
++      t2 = A_MV_fl(2, t2 + (int32_t)(int16_t)m3 * vx, &fl);
++      t2 = A_MV_fl(2, t2 + (int32_t)(int16_t)(m3 >> 16) * vy, &fl);
++      t2 = A_MV_fl(2, t2 + (int32_t)(int16_t)m4 * vz, &fl);
++      mac3 = (int32_t)(t2 >> sf);
++
++      dr[25] = (uint32_t)mac1;
++      dr[26] = (uint32_t)mac2;
++      dr[27] = (uint32_t)mac3;
++      dr[9]  = (uint32_t)(int32_t)Lm_B_fl(0, mac1, lm, &fl);
++      dr[10] = (uint32_t)(int32_t)Lm_B_fl(1, mac2, lm, &fl);
++      dr[11] = (uint32_t)(int32_t)Lm_B_fl(2, mac3, lm, &fl);
++      FLAGS = fl;
++      return;
++   }
+ 
+    for(i = 0; i < 3; i++)
+    {
+       int64_t tmp;
+       int32_t mulr[3];
+ 
+-      tmp = (cv == CRVectors_Null) ? 0 : ((uint64_t)(int64_t)(int32_t)CR[(cv*CRV_NEXT)+CRV_T+i] << 12);
++      tmp = (cv == CRVectors_Null) ? 0 : ((uint64_t)(int64_t)(int32_t)cr[(cv*CRV_NEXT)+CRV_T+i] << 12);
+ 
+       if(mx == Matrices_AbbyNormal)
+       {
+@@ -1086,62 +1193,56 @@ static INLINE void MultiplyMatrixByVector(uint32_t mx, uint32_t v, uint32_t cv,
+          }
+          else
+          {
+-            mulr[0] = (int16_t)CR[i];
+-            mulr[1] = (int16_t)CR[i];
+-            mulr[2] = (int16_t)CR[i];
++            mulr[0] = (int16_t)cr[i];
++            mulr[1] = (int16_t)cr[i];
++            mulr[2] = (int16_t)cr[i];
+          }
+       }
+       else
+       {
+-         m = mx*M_NEXT;
++         unsigned m = mx * M_NEXT;
+ 
+          if(i == 0)
+          {
+-            mulr[0] = (int16_t)CR[m];
+-            mulr[1] = (int16_t)(CR[m] >> 16);
+-            mulr[2] = (int16_t)CR[m + 1];
++            mulr[0] = (int16_t)cr[m];
++            mulr[1] = (int16_t)(cr[m] >> 16);
++            mulr[2] = (int16_t)cr[m + 1];
+          }
+          else if(i == 1)
+          {
+-            mulr[0] = (int16_t)(CR[m + 1] >> 16);
+-            mulr[1] = (int16_t)CR[m + 2];
+-            mulr[2] = (int16_t)(CR[m + 2] >> 16);
++            mulr[0] = (int16_t)(cr[m + 1] >> 16);
++            mulr[1] = (int16_t)cr[m + 2];
++            mulr[2] = (int16_t)(cr[m + 2] >> 16);
+          }
+          else
+          {
+-            mulr[0] = (int16_t)CR[m + 3];
+-            mulr[1] = (int16_t)(CR[m + 3] >> 16);
+-            mulr[2] = (int16_t)CR[m + 4];
++            mulr[0] = (int16_t)cr[m + 3];
++            mulr[1] = (int16_t)(cr[m + 3] >> 16);
++            mulr[2] = (int16_t)cr[m + 4];
+          }
+       }
+ 
+-      if(v == VEC3IR)
+-      {
+-         mulr[0] *= IR1;
+-         mulr[1] *= IR2;
+-         mulr[2] *= IR3;
+-      }
+-      else
+-      {
+-         mulr[0] *= Vectors(v, 0);
+-         mulr[1] *= Vectors(v, 1);
+-         mulr[2] *= Vectors(v, 2);
+-      }
++      mulr[0] *= vx;
++      mulr[1] *= vy;
++      mulr[2] *= vz;
+ 
+-      tmp = A_MV(i, tmp + mulr[0]);
++      tmp = A_MV_fl(i, tmp + mulr[0], &fl);
+       if(cv == CRVectors_FC)
+       {
+-         Lm_B(i, tmp >> sf, false);
++         Lm_B_fl(i, (int32_t)(tmp >> sf), false, &fl);
+          tmp = 0;
+       }
+ 
+-      tmp = A_MV(i, tmp + mulr[1]);
+-      tmp = A_MV(i, tmp + mulr[2]);
++      tmp = A_MV_fl(i, tmp + mulr[1], &fl);
++      tmp = A_MV_fl(i, tmp + mulr[2], &fl);
+ 
+-      SET_MAC(1 + i, tmp >> sf);
++      dr[25 + i] = (uint32_t)(int32_t)(tmp >> sf);
+    }
+ 
+-   MAC_to_IR(lm);
++   dr[9]  = (uint32_t)(int32_t)Lm_B_fl(0, (int32_t)dr[25], lm, &fl);
++   dr[10] = (uint32_t)(int32_t)Lm_B_fl(1, (int32_t)dr[26], lm, &fl);
++   dr[11] = (uint32_t)(int32_t)Lm_B_fl(2, (int32_t)dr[27], lm, &fl);
++   FLAGS = fl;
+ }
+ 
+ /* precise_z_acc receives the raw 44-bit Z accumulator, i.e. the value that
+@@ -1150,57 +1251,55 @@ static INLINE void MultiplyMatrixByVector(uint32_t mx, uint32_t v, uint32_t cv,
+  * path; the architectural SZ3 written below is untouched. */
+ static INLINE void MultiplyMatrixByVector_PT(uint32_t mx, uint32_t v, uint32_t cv, uint32_t sf, int lm, int64_t *precise_z_acc)
+ {
+-   int64_t tmp[3];
+-   unsigned i,m;
+-
+-   for(i = 0; i < 3; i++)
+-   {
+-      int32_t mulr[3];
+-
+-      tmp[i] = (cv == CRVectors_Null) ? 0 : (uint64_t)(int64_t)(int32_t)CR[(cv*CRV_NEXT)+CRV_T+i] << 12;
+-      m = mx*M_NEXT;
+-
+-      if(i == 0)
+-      {
+-         mulr[0] = (int16_t)CR[m];
+-         mulr[1] = (int16_t)(CR[m] >> 16);
+-         mulr[2] = (int16_t)CR[m + 1];
+-      }
+-      else if(i == 1)
+-      {
+-         mulr[0] = (int16_t)(CR[m + 1] >> 16);
+-         mulr[1] = (int16_t)CR[m + 2];
+-         mulr[2] = (int16_t)(CR[m + 2] >> 16);
+-      }
+-      else
+-      {
+-         mulr[0] = (int16_t)CR[m + 3];
+-         mulr[1] = (int16_t)(CR[m + 3] >> 16);
+-         mulr[2] = (int16_t)CR[m + 4];
+-      }
+-
+-      mulr[0] *= Vectors(v, 0);
+-      mulr[1] *= Vectors(v, 1);
+-      mulr[2] *= Vectors(v, 2);
+-
+-      tmp[i] = A_MV(i, tmp[i] + mulr[0]);
+-      tmp[i] = A_MV(i, tmp[i] + mulr[1]);
+-      tmp[i] = A_MV(i, tmp[i] + mulr[2]);
+-
+-      SET_MAC(1 + i, tmp[i] >> sf);
+-   }
+-
+-   SET_IR(1, Lm_B(0, MAC(1), lm));
+-   SET_IR(2, Lm_B(1, MAC(2), lm));
+-   //printf("FTV: %08x %08x\n", CR[cv*CRV_NEXT+CRV_T+2], (uint32)(tmp[2] >> 12));
+-   SET_IR(3, Lm_B_PTZ(2, MAC(3), tmp[2] >> 12, lm));
+-
+-   SET_Z_FIFO(0, Z_FIFO(1));
+-   SET_Z_FIFO(1, Z_FIFO(2));
+-   SET_Z_FIFO(2, Z_FIFO(3));
+-   SET_Z_FIFO(3, Lm_D(tmp[2] >> 12, true));
+-
+-   *precise_z_acc = tmp[2];
++   const uint32_t * const cr = CR;
++   uint32_t * const dr = DR;
++   const unsigned m = mx * M_NEXT;
++   const uint32_t m0 = cr[m];
++   const uint32_t m1 = cr[m + 1];
++   const uint32_t m2 = cr[m + 2];
++   const uint32_t m3 = cr[m + 3];
++   const uint32_t m4 = cr[m + 4];
++   const uint32_t v01 = dr[v * 2u];
++   const int32_t vx = (int16_t)v01;
++   const int32_t vy = (int16_t)(v01 >> 16);
++   const int32_t vz = (int16_t)dr[v * 2u + 1u];
++   const uint32_t cv_base = cv * CRV_NEXT + CRV_T;
++   int64_t t0 = (cv == CRVectors_Null) ? 0 : ((int64_t)((uint64_t)(int64_t)(int32_t)cr[cv_base + 0] << 12));
++   int64_t t1 = (cv == CRVectors_Null) ? 0 : ((int64_t)((uint64_t)(int64_t)(int32_t)cr[cv_base + 1] << 12));
++   int64_t t2 = (cv == CRVectors_Null) ? 0 : ((int64_t)((uint64_t)(int64_t)(int32_t)cr[cv_base + 2] << 12));
++   uint32_t fl = FLAGS;
++   int32_t mac1, mac2, mac3;
++
++   t0 = A_MV_fl(0, t0 + (int32_t)(int16_t)m0 * vx, &fl);
++   t0 = A_MV_fl(0, t0 + (int32_t)(int16_t)(m0 >> 16) * vy, &fl);
++   t0 = A_MV_fl(0, t0 + (int32_t)(int16_t)m1 * vz, &fl);
++   mac1 = (int32_t)(t0 >> sf);
++
++   t1 = A_MV_fl(1, t1 + (int32_t)(int16_t)(m1 >> 16) * vx, &fl);
++   t1 = A_MV_fl(1, t1 + (int32_t)(int16_t)m2 * vy, &fl);
++   t1 = A_MV_fl(1, t1 + (int32_t)(int16_t)(m2 >> 16) * vz, &fl);
++   mac2 = (int32_t)(t1 >> sf);
++
++   t2 = A_MV_fl(2, t2 + (int32_t)(int16_t)m3 * vx, &fl);
++   t2 = A_MV_fl(2, t2 + (int32_t)(int16_t)(m3 >> 16) * vy, &fl);
++   t2 = A_MV_fl(2, t2 + (int32_t)(int16_t)m4 * vz, &fl);
++   mac3 = (int32_t)(t2 >> sf);
++
++   dr[25] = (uint32_t)mac1;
++   dr[26] = (uint32_t)mac2;
++   dr[27] = (uint32_t)mac3;
++
++   dr[9]  = (uint32_t)(int32_t)Lm_B_fl(0, mac1, lm, &fl);
++   dr[10] = (uint32_t)(int32_t)Lm_B_fl(1, mac2, lm, &fl);
++   dr[11] = (uint32_t)(int32_t)Lm_B_PTZ_fl(2, mac3, (int32_t)(t2 >> 12), lm, &fl);
++
++   dr[16] = (uint16_t)dr[17];
++   dr[17] = (uint16_t)dr[18];
++   dr[18] = (uint16_t)dr[19];
++   dr[19] = (uint16_t)Lm_D_unchained_fl((int32_t)(t2 >> 12), &fl);
++
++   FLAGS = fl;
++   *precise_z_acc = t2;
+ }
+ 
+ #define DECODE_FIELDS							\
+@@ -1271,7 +1370,10 @@ static INLINE void check_mac_overflow(int64_t value)
        FLAGS |= 1 << 16;
  }
  
@@ -3605,7 +4599,7 @@ index e823abb..da05e21 100644
  {
  
     /* Widescreen-hack horizontal aspect scale, as Q16 fixed point
-@@ -1292,12 +1288,15 @@ static INLINE void TransformXY(int64_t h_div_sz, float precise_h_div_sz, float p
+@@ -1292,12 +1394,15 @@ static INLINE void TransformXY(int64_t h_div_sz, float precise_h_div_sz, float p
        36045, /* 5: 21:9   (0.55) */
        24249  /* 6: 32:9   (0.37) */
     };
@@ -3624,7 +4618,7 @@ index e823abb..da05e21 100644
     else
        SET_MAC(0, F((int64_t)OFX + IR1 * h_div_sz) >> 16);
     tmp = Lm_G(0, MAC(0));
-@@ -1312,45 +1311,22 @@ static INLINE void TransformXY(int64_t h_div_sz, float precise_h_div_sz, float p
+@@ -1312,45 +1417,22 @@ static INLINE void TransformXY(int64_t h_div_sz, float precise_h_div_sz, float p
  
     /* PGXP hack to add subpixel precision as well.
      *
@@ -3679,7 +4673,7 @@ index e823abb..da05e21 100644
        uint32_t value;
        memcpy(&value, &XY_FIFO(3), sizeof(value));
  
-@@ -1499,17 +1475,12 @@ static int32_t RTPS(uint32_t instr)
+@@ -1499,17 +1581,12 @@ static int32_t RTPS(uint32_t instr)
  {
   int64_t h_div_sz;
   int64_t precise_z_acc;
@@ -3698,7 +4692,7 @@ index e823abb..da05e21 100644
   TransformDQ(h_div_sz);
  
   return(15);
-@@ -1524,16 +1495,11 @@ static int32_t RTPT(uint32_t instr)
+@@ -1524,16 +1601,11 @@ static int32_t RTPT(uint32_t instr)
   {
    int64_t h_div_sz;
    int64_t precise_z_acc;
@@ -3716,7 +4710,7 @@ index e823abb..da05e21 100644
  
    if(i == 2)
     TransformDQ(h_div_sz);
-@@ -1634,7 +1600,7 @@ static INLINE void DPC(uint32_t instr)
+@@ -1634,7 +1706,7 @@ static INLINE void DPC(uint32_t instr)
      * step, so the renderer's unsaturated mix would diverge from the console
      * at the very endpoints the feature promises to match. Byte-range differences cannot clamp here; the check is uniformity.
      * Skipping the cue degrades to the architectural post-fog bytes. */
@@ -3725,7 +4719,7 @@ index e823abb..da05e21 100644
     {
        int fog_ok = 1;
        { int fi; for (fi = 0; fi < 3; fi++) {
-@@ -1688,7 +1654,7 @@ static int32_t DCPL(uint32_t instr)
+@@ -1688,7 +1760,7 @@ static int32_t DCPL(uint32_t instr)
      * step, so the renderer's unsaturated mix would diverge from the console
      * at the very endpoints the feature promises to match. DCPL's lit term reaches the clamp with bright over-range IR.
      * Skipping the cue degrades to the architectural post-fog bytes. */
@@ -3734,7 +4728,7 @@ index e823abb..da05e21 100644
     {
        int fog_ok = 1;
        { int fi; for (fi = 0; fi < 3; fi++) {
-@@ -1743,7 +1709,7 @@ static int32_t DPCS(uint32_t instr)
+@@ -1743,7 +1815,7 @@ static int32_t DPCS(uint32_t instr)
      * step, so the renderer's unsaturated mix would diverge from the console
      * at the very endpoints the feature promises to match. Byte-range differences cannot clamp here; the check is uniformity.
      * Skipping the cue degrades to the architectural post-fog bytes. */
@@ -3743,7 +4737,7 @@ index e823abb..da05e21 100644
     {
        int fog_ok = 1;
        { int fi; for (fi = 0; fi < 3; fi++) {
-@@ -1802,7 +1768,7 @@ static int32_t INTPL(uint32_t instr)
+@@ -1802,7 +1874,7 @@ static int32_t INTPL(uint32_t instr)
     MAC_to_IR(lm);
     /* Same guards as the other cue ops; IR reaches i16 full range, so the
      * difference against FC genuinely can clamp here. */
@@ -3752,6 +4746,60 @@ index e823abb..da05e21 100644
     {
        int fog_ok = 1;
        int32_t fog_ir[3];
+@@ -2103,16 +2175,48 @@ int32_t GTE_Instruction(uint32_t instr)
+ 
+    FLAGS = 0;
+ 
+-   ret = GTE_ExecuteOp(code, instr);
++   /* Direct switch lets Clang inline hot GTE ops (RTPT/RTPS/NCLIP/MVMVA/AVSZ)
++    * without an indirect call and merge FLAGS init/writeback in registers. */
++   switch (code)
++   {
++      case 0x00:
++      case 0x01: ret = RTPS(instr);  break;
++      case 0x06: ret = NCLIP(instr); break;
++      case 0x0C: ret = OP(instr);    break;
++      case 0x10: ret = DPCS(instr);  break;
++      case 0x11: ret = INTPL(instr); break;
++      case 0x12: ret = MVMVA(instr); break;
++      case 0x13: ret = NCDS(instr);  break;
++      case 0x14: ret = CDP(instr);   break;
++      case 0x16: ret = NCDT(instr);  break;
++      case 0x1A:
++      case 0x29: ret = DCPL(instr);  break;
++      case 0x1B: ret = NCCS(instr);  break;
++      case 0x1C: ret = CC(instr);    break;
++      case 0x1E: ret = NCS(instr);   break;
++      case 0x20: ret = NCT(instr);   break;
++      case 0x28: ret = SQR(instr);   break;
++      case 0x2A: ret = DPCT(instr);  break;
++      case 0x2D: ret = AVSZ3(instr); break;
++      case 0x2E: ret = AVSZ4(instr); break;
++      case 0x30: ret = RTPT(instr);  break;
++      case 0x3D: ret = GPF(instr);   break;
++      case 0x3E: ret = GPL(instr);   break;
++      case 0x3F: ret = NCCT(instr);  break;
++      default:   ret = 1;            break;
++   }
+ 
+    /* Overclock: force all GTE instruction to have 1 cycle latency */
+    if (psx_gte_overclock)
+       ret = 1;
+ 
+-   if(FLAGS & 0x7f87e000)
+-      FLAGS |= 1u << 31;
+-
+-   CR[31] = FLAGS;
++   {
++      uint32_t fl = FLAGS;
++      if (fl & 0x7f87e000u)
++         fl |= 1u << 31;
++      FLAGS = fl;
++      CR[31] = fl;
++   }
+ 
+    return(ret - 1);
+ }
 diff --git a/mednafen/psx/psx.h b/mednafen/psx/psx.h
 index d660727..811329a 100644
 --- a/mednafen/psx/psx.h
@@ -3764,8 +4812,325 @@ index d660727..811329a 100644
  
  extern unsigned psx_gpu_overclock_shift;
  
+diff --git a/mednafen/psx/spu.c b/mednafen/psx/spu.c
+index 3216486..4bb238f 100644
+--- a/mednafen/psx/spu.c
++++ b/mednafen/psx/spu.c
+@@ -1255,6 +1255,13 @@ static INLINE void SPU_RunNoise(void)
+       sample_clocks += spu_samples;
+    }
+ 
++   {
++      const bool can_skip_silent = psx_spu_silent_voice_opt && !(SPUControl & 0x40);
++      const bool spu_enabled = (SPUControl & 0x8000) != 0;
++      const uint16_t spu_status_ctrl = (uint16_t)(SPUControl & 0x3F);
++      const bool has_cwa_status = (regs.Regs[0xD6] == 0x4);
++      const uint32_t PhaseModCache = FM_Mode & ~1u;
++
+    while(sample_clocks > 0)
+    {
+       /* xxx[0] = left, xxx[1] = right */
+@@ -1268,56 +1275,22 @@ static INLINE void SPU_RunNoise(void)
+       /* Output of reverb processing. */
+       int32_t reverb[2];
+ 
+-      uint32_t PhaseModCache;
++      const uint32_t no_skip_mask = VoiceOn | Noise_Mode;
++      const uint32_t voice_ctrl_mask = VoiceOn | VoiceOff;
+       int voice_num;
+       unsigned lr;
+ 
+       accum[0]    = accum[1]    = 0;
+       accum_fv[0] = accum_fv[1] = 0;
+       reverb[0]   = reverb[1]   = 0;
+-      /* The historical `int32 output[2]` scratch array is gone -
+-       * its only role was to carry per-sample post-volume-sweep
+-       * output between the volume-sweep step and the
+-       * IntermediateBuffer write, both of which now live in the
+-       * same fused expression below. Saved 8 bytes of stack and
+-       * one round-trip to that stack location per sample. */
+-
+-      PhaseModCache = FM_Mode & ~ 1;
+-      /*
+-       **
+-       ** 0x1F801DAE Notes and Conjecture:
+-       **   -------------------------------------------------------------------------------------
+-       **   |   15   14 | 13 | 12 | 11 | 10  | 9  | 8 |  7 |  6  | 5    4    3    2    1    0   |
+-       **   |      ?    | *13| ?  | ba | *10 | wrr|rdr| df |  is |      c                       |
+-       **   -------------------------------------------------------------------------------------
+-       **
+-       **	c - Appears to be delayed copy of lower 6 bits from 0x1F801DAA.
+-       **
+-       **     is - Interrupt asserted out status. (apparently not instantaneous status though...)
+-       **
+-       **     df - Related to (c & 0x30) == 0x20 or (c & 0x30) == 0x30, at least.
+-       **          0 = DMA busy(FIFO not empty when in DMA write mode?)?
+-       **	    1 = DMA ready?  Something to do with the FIFO?
+-       **
+-       **     rdr - SPU_Read(DMA read?) Ready?
+-       **
+-       **     wrr - SPU_Write(DMA write?) Ready?
+-       **
+-       **     *10 - Unknown.  Some sort of (FIFO?) busy status?(BIOS tests for this bit in places)
+-       **
+-       **     ba - Alternates between 0 and 1, even when SPUControl bit15 is 0; might be related to CD audio and voice 1 and 3 writing to SPU RAM.
+-       **
+-       **     *13 - Unknown, was set to 1 when testing with an SPU delay system reg value of 0x200921E1(test result might not be reliable, re-run).
+-       */
+-      regs.s.global.s.SPUStatus = SPUControl & 0x3F;
+-      regs.s.global.s.SPUStatus |= IRQAsserted ? 0x40 : 0x00;
+-
+-      if(regs.Regs[0xD6] == 0x4)	/* TODO: Investigate more(case 0x2C in global regs r/w handler) */
+-         regs.s.global.s.SPUStatus |= (CWA & 0x100) ? 0x800 : 0x000;
++
++      regs.s.global.s.SPUStatus = spu_status_ctrl | (IRQAsserted ? 0x40 : 0x00)
++            | ((has_cwa_status && (CWA & 0x100)) ? 0x800 : 0x000);
+ 
+       for(voice_num = 0; voice_num < 24; voice_num++)
+       {
+          SPU_Voice *voice = &Voices[voice_num];
++         const uint32_t voice_bit = 1U << voice_num;
+          int32_t voice_pvs;
+          int l, r;
+          int lr;
+@@ -1343,14 +1316,12 @@ static INLINE void SPU_RunNoise(void)
+           * The skip is also disabled while the SPU IRQ is enabled,
+           * because the decoder's address walk must keep testing against
+           * the IRQ address. */
+-         if (voice->ADSR.EnvLevel == 0 &&
++         if (can_skip_silent &&
++             voice->ADSR.EnvLevel == 0 &&
+              voice->ADSR.Phase == ADSR_RELEASE &&
+-             psx_spu_silent_voice_opt &&
+              !(voice->DecodeFlags & 0x2) &&
+              !voice->DecodePlayDelay &&
+-             !(SPUControl & 0x40) &&
+-             !(VoiceOn & (1U << voice_num)) &&
+-             !(Noise_Mode & (1 << voice_num)))
++             !(no_skip_mask & voice_bit))
+          {
+             voice->PreLRSample = 0;
+             if(voice_num == 1 || voice_num == 3)
+@@ -1370,7 +1341,7 @@ static INLINE void SPU_RunNoise(void)
+          SPU_RunDecoder(voice);
+ 
+ 
+-         if(Noise_Mode & (1 << voice_num))
++         if(Noise_Mode & voice_bit)
+             voice_pvs = (int16_t)LFSR;
+          else
+          {
+@@ -1400,7 +1371,7 @@ static INLINE void SPU_RunNoise(void)
+          accum[0] += l;
+          accum[1] += r;
+ 
+-         if(Reverb_Mode & (1 << voice_num))
++         if(Reverb_Mode & voice_bit)
+          {
+             accum_fv[0] += l;
+             accum_fv[1] += r;
+@@ -1423,7 +1394,7 @@ static INLINE void SPU_RunNoise(void)
+             /* Run enveloping */
+             SPU_RunEnvelope(voice);
+ 
+-            if(PhaseModCache & (1 << voice_num))
++            if(PhaseModCache & voice_bit)
+             {
+                /* This old formula: phase_inc = (voice->Pitch * ((voice - 1)->PreLRSample + 0x8000)) >> 15;
+                 * is incorrect, as it does not handle carrier pitches >= 0x8000 properly. */
+@@ -1447,50 +1418,42 @@ static INLINE void SPU_RunNoise(void)
+          else
+             voice->DecodePlayDelay--;
+ 
+-         if(VoiceOff & (1U << voice_num))
++         if (MDFN_UNLIKELY(voice_ctrl_mask & voice_bit))
+          {
+-            if(voice->ADSR.Phase != ADSR_RELEASE)
++            if(VoiceOff & voice_bit)
+             {
+-               /* TODO/FIXME:
+-                *  To fix all the missing notes in "Dragon Ball GT: Final Bout" music, !voice->DecodePlayDelay instead of
+-                *  voice->DecodePlayDelay < 3 is necessary, but that would cause the length of time for which the voice off is
+-                *  effectively ignored to be too long by about half a sample(rough test measurement).  That, combined with current
+-                *  CPU and DMA emulation timing inaccuracies(execution generally too fast), creates a significant risk of regressions
+-                *  in other games, so be very conservative for now.
+-                *
+-                *  Also, voice on should be ignored during the delay as well, but comprehensive tests are needed before implementing that
+-                *  due to some effects that appear to occur repeatedly during the delay on a PS1 but are currently only emulated as
+-                *  performed when the voice on is processed(e.g. curaddr = startaddr).
+-                * */
+-               if(voice->DecodePlayDelay < 3)
++               if(voice->ADSR.Phase != ADSR_RELEASE)
+                {
+-                  SPU_ReleaseEnvelope(voice);
++                  if(voice->DecodePlayDelay < 3)
++                  {
++                     SPU_ReleaseEnvelope(voice);
++                  }
+                }
+             }
+-         }
+ 
+-         if(VoiceOn & (1U << voice_num))
+-         {
+-            SPU_ResetEnvelope(voice);
++            if(VoiceOn & voice_bit)
++            {
++               SPU_ResetEnvelope(voice);
+ 
+-            voice->DecodeFlags = 0;
+-            voice->DecodeWritePos = 0;
+-            voice->DecodeReadPos = 0;
+-            voice->DecodeAvail = 0;
+-            voice->DecodePlayDelay = 4;
++               voice->DecodeFlags = 0;
++               voice->DecodeWritePos = 0;
++               voice->DecodeReadPos = 0;
++               voice->DecodeAvail = 0;
++               voice->DecodePlayDelay = 4;
+ 
+-            BlockEnd &= ~(1 << voice_num);
++               BlockEnd &= ~voice_bit;
+ 
+-            /* Weight/filter previous value initialization: */
+-            voice->DecodeM2 = 0;
+-            voice->DecodeM1 = 0;
++               /* Weight/filter previous value initialization: */
++               voice->DecodeM2 = 0;
++               voice->DecodeM1 = 0;
+ 
+-            voice->CurPhase = 0;
+-            voice->CurAddr = voice->StartAddr & ~0x7;
+-            voice->IgnoreSampLA = false;
++               voice->CurPhase = 0;
++               voice->CurAddr = voice->StartAddr & ~0x7;
++               voice->IgnoreSampLA = false;
++            }
+          }
+ 
+-         if(!(SPUControl & 0x8000))
++         if(!spu_enabled)
+          {
+             voice->ADSR.Phase = ADSR_RELEASE;
+             voice->ADSR.EnvLevel = 0;
+@@ -1610,6 +1573,7 @@ static INLINE void SPU_RunNoise(void)
+             GlobalSweep[lr].Current = (GlobalSweep[lr].Control & 0x7FFF) << 1;
+       }
+    }
++   }
+ 
+    return clock_divider;
+ }
+diff --git a/pgxp/pgxp_cpu.c b/pgxp/pgxp_cpu.c
+index 849e770..4ffca8f 100644
+--- a/pgxp/pgxp_cpu.c
++++ b/pgxp/pgxp_cpu.c
+@@ -34,51 +34,24 @@ void PGXP_InitCPU()
+ /* invalidate register (invalid 8 bit read) */
+ void InvalidLoad(uint32_t addr, uint32_t code, uint32_t value)
+ {
+-	uint32_t reg = ((code >> 16) & 0x1F); /* The rt part of the instruction register */
+-	PGXP_value* pD = NULL;
+-	PGXP_value p;
++	uint32_t reg = ((code >> 16) & 0x1F);
++	(void)addr;
++	(void)value;
+ 
+-	p.x = p.y = -1337; /* default values */
+-
+-					   /*p.valid = 0;
+-					    *p.count = value; */
+-	pD = ReadMem(addr);
+-
+-	if (pD)
+-	{
+-		p.count = addr;
+-		p = *pD;
+-	}
+-	else
+-	{
+-		p.count = value;
+-	}
+-
+-	p.flags = 0;
+-
+-	/* invalidate register */
+-	CPU_reg[reg] = p;
++	/* RewindBox: an 8-bit load always clears flags to 0; skip the 14.4 MB
++	 * shadow ReadMem() lookup that was immediately discarded. */
++	memset(&CPU_reg[reg], 0, sizeof(CPU_reg[reg]));
+ }
+ 
+ /* invalidate memory address (invalid 8 bit write) */
+ void InvalidStore(uint32_t addr, uint32_t code, uint32_t value)
+ {
+-	uint32_t reg = ((code >> 16) & 0x1F); /* The rt part of the instruction register */
+-	PGXP_value* pD = NULL;
+-	PGXP_value p;
++	(void)code;
++	(void)value;
+ 
+-	pD = ReadMem(addr);
+-
+-	p.x = p.y = -2337;
+-
+-	if (pD)
+-		p = *pD;
+-
+-	p.flags = 0;
+-	p.count = (reg * 1000) + value;
+-
+-	/* invalidate memory */
+-	WriteMem(&p, addr);
++	/* RewindBox: clearing the live-valid bit invalidates the word without
++	 * reading or writing the 14.4 MB shadow arrays. */
++	InvalidateMem(addr);
+ }
+ 
+ /* ============================================================
+@@ -334,6 +307,13 @@ void PGXP_CPU_ADDU_Identity(uint32_t instr, uint32_t rdVal, uint32_t rsVal)
+ 		return;
+ 	}
+ 
++	if (!CPU_reg[source].flags)
++	{
++		if (CPU_reg[dest].flags)
++			memset(&CPU_reg[dest], 0, sizeof(CPU_reg[dest]));
++		return;
++	}
++
+ 	Validate(&CPU_reg[source], rsVal);
+ 	CPU_reg[dest] = CPU_reg[source];
+ 	CPU_reg[dest].value = rdVal;
+@@ -1417,8 +1397,10 @@ void PGXP_CPU_SWL(uint32_t instr, uint32_t rtVal, uint32_t addr)
+ void PGXP_CPU_SW(uint32_t instr, uint32_t rtVal, uint32_t addr)
+ {
+ 	/* Mem[Rs + Im] = Rt */
+-	Validate(&CPU_reg[rt(instr)], rtVal);
+-	WriteMem(&CPU_reg[rt(instr)], addr);
++	PGXP_value *v = &CPU_reg[rt(instr)];
++	if (v->flags)
++		Validate(v, rtVal);
++	WriteMem(v, addr);
+ }
+ 
+ void PGXP_CPU_SWR(uint32_t instr, uint32_t rtVal, uint32_t addr)
+diff --git a/pgxp/pgxp_gpu.c b/pgxp/pgxp_gpu.c
+index 33edb24..39d398c 100644
+--- a/pgxp/pgxp_gpu.c
++++ b/pgxp/pgxp_gpu.c
+@@ -621,7 +621,8 @@ int PGXP_GetVertex(const uint32_t offset, const uint32_t* addr, OGLVertex* pOutp
+ 		 * separate local rather than aliasing `vert`.  A non-NULL
+ 		 * return is already fully validated - current generation,
+ 		 * unambiguous - so there is no flag test to repeat here. */
+-		PGXP_cache_entry* cache_vert = PGXP_GetCachedVertex(psxX, psxY);
++		PGXP_cache_entry* cache_vert = (PGXP_GetModes() & PGXP_VERTEX_CACHE)
++			? PGXP_GetCachedVertex(psxX, psxY) : NULL;
+ 		if (cache_vert)
+ 		{
+ 			/* a value is found, it is from the current session and is unambiguous (there was only one value recorded at that position) */
 diff --git a/pgxp/pgxp_gte.c b/pgxp/pgxp_gte.c
-index 0ba960c..ce5219a 100644
+index 0ba960c..b66a947 100644
 --- a/pgxp/pgxp_gte.c
 +++ b/pgxp/pgxp_gte.c
 @@ -99,6 +99,14 @@ void PGXP_InvalidateVertexFIFO(void)
@@ -3783,6 +5148,232 @@ index 0ba960c..ce5219a 100644
  }
  
  void PGXP_pushSXYZ2f(float _x, float _y, float _z, uint32_t _v)
+@@ -116,12 +124,12 @@ void PGXP_pushSXYZ2f(float _x, float _y, float _z, uint32_t _v)
+ 	SXY2.flags	= VALID_ALL;
+ 	SXY2.count	= uCount++;
+ 
+-	/* cache value in GPU plugin */
+-	temp.word = _v;
+-	if(PGXP_GetModes() & PGXP_VERTEX_CACHE)
++	/* cache value in GPU plugin only when vertex cache mode is enabled */
++	if (PGXP_GetModes() & PGXP_VERTEX_CACHE)
++	{
++		temp.word = _v;
+ 		PGXP_CacheVertex(temp.x, temp.y, &SXY2);
+-	else
+-		PGXP_CacheVertex(0, 0, NULL);
++	}
+ 
+ #ifdef GTE_LOG
+ 	GTE_LOG("PGXP_PUSH (%f, %f) %u %u|", SXY2.x, SXY2.y, SXY2.flags, SXY2.count);
+diff --git a/pgxp/pgxp_mem.c b/pgxp/pgxp_mem.c
+index 25f3d2e..f27c4f2 100644
+--- a/pgxp/pgxp_mem.c
++++ b/pgxp/pgxp_mem.c
+@@ -61,6 +61,8 @@ const uint32_t ScratchOffset  = USER_MEM_COUNT;
+ const uint32_t RegisterOffset = USER_MEM_COUNT + SCRATCH_MEM_COUNT;
+ const uint32_t InvalidAddress = USER_MEM_COUNT + SCRATCH_MEM_COUNT + REGISTER_MEM_COUNT;
+ 
++static PGXP_value PGXP_value_empty;
++
+ static inline int MemBitTest(uint32_t paddr)
+ {
+ 	return (MemEverWritten[paddr >> 5] >> (paddr & 31)) & 1;
+@@ -71,6 +73,14 @@ static inline void MemBitSet(uint32_t paddr)
+ 	MemEverWritten[paddr >> 5] |= (uint32_t)1 << (paddr & 31);
+ }
+ 
++static inline void MemBitClear(uint32_t paddr)
++{
++	uint32_t mask = (uint32_t)1 << (paddr & 31);
++	uint32_t word = MemEverWritten[paddr >> 5];
++	if (word & mask)
++		MemEverWritten[paddr >> 5] = word & ~mask;
++}
++
+ /* Resolve an already-converted (packed) address to its entry.
+  * Caller guarantees paddr < InvalidAddress. */
+ static inline PGXP_value* PtrFromPacked(uint32_t paddr)
+@@ -129,39 +139,20 @@ void ValidateAddress(uint32_t addr)
+ 
+ uint32_t PGXP_ConvertAddress(uint32_t addr)
+ {
+-	uint32_t paddr = addr;
++	/* Fast path for KSEG0 (0x80xxxxxx), KSEG1 (0xA0xxxxxx), and KUSEG (0x00xxxxxx)
++	 * RAM (mirrored every 2 MiB across 8 MiB). Matches the original top-byte
++	 * cases 0x80/0xA0/0x00 identically without a jump table or modulo. */
++	if ((addr & 0xDF000000u) == 0x80000000u || addr < 0x01000000u)
++		return UserMemOffset + ((addr & 0x1FFFFFu) >> 2);
+ 
+-	switch (paddr >> 24)
++	if ((addr >> 20) == 0x1f8u)
+ 	{
+-	case 0x80:
+-	case 0xa0:
+-	case 0x00:
+-		/* RAM further mirrored over 8MB */
+-		paddr = ((paddr & 0x7FFFFF) % 0x200000) >> 2;
+-		paddr = UserMemOffset + paddr;
+-		break;
+-	default:
+-		if ((paddr >> 20) == 0x1f8)
+-		{
+-			if (paddr >= 0x1f801000)
+-			{
+-				paddr = ((paddr & 0xFFFF) - 0x1000) >> 2;
+-				paddr = RegisterOffset + paddr;
+-				break;
+-			}
+-			else
+-			{
+-				paddr = (paddr & 0x3FF) >> 2;
+-				paddr = ScratchOffset + paddr;
+-				break;
+-			}
+-		}
+-
+-		paddr = InvalidAddress;
+-		break;
++		if (addr >= 0x1f801000u)
++			return RegisterOffset + (((addr & 0xFFFFu) - 0x1000u) >> 2);
++		return ScratchOffset + ((addr & 0x3FFu) >> 2);
+ 	}
+ 
+-	return paddr;
++	return InvalidAddress;
+ }
+ 
+ PGXP_value* GetPtr(uint32_t addr)
+@@ -175,7 +166,15 @@ PGXP_value* GetPtr(uint32_t addr)
+ 
+ PGXP_value* ReadMem(uint32_t addr)
+ {
+-	return GetPtr(addr);
++	uint32_t paddr = PGXP_ConvertAddress(addr);
++
++	if (paddr < InvalidAddress)
++	{
++		if (!MemBitTest(paddr))
++			return &PGXP_value_empty;
++		return PtrFromPacked(paddr);
++	}
++	return NULL;
+ }
+ 
+ void ValidateAndCopyMem(PGXP_value* dest, uint32_t addr, uint32_t value)
+@@ -187,16 +186,18 @@ void ValidateAndCopyMem(PGXP_value* dest, uint32_t addr, uint32_t value)
+ 
+ 		if (!MemBitTest(paddr))
+ 		{
+-			/* Entry is provably the InitMem memset zero: Validate()
+-			 * on a zero entry is a no-op and the copy would yield
+-			 * all-zero.  Synthesize that without touching the
+-			 * entry's cache line. */
+ 			memset(dest, 0, sizeof(*dest));
+ 			return;
+ 		}
+ 
+ 		pMem = PtrFromPacked(paddr);
+ 		Validate(pMem, value);
++		if (!pMem->flags)
++		{
++			MemBitClear(paddr);
++			memset(dest, 0, sizeof(*dest));
++			return;
++		}
+ 		*dest = *pMem;
+ 		return;
+ 	}
+@@ -269,12 +270,29 @@ void ValidateAndCopyMem16(PGXP_value* dest, uint32_t addr, uint32_t value, int s
+ 	*dest = PGXP_value_invalid_address;
+ }
+ 
++void InvalidateMem(uint32_t addr)
++{
++	uint32_t paddr = PGXP_ConvertAddress(addr);
++
++	if (paddr < InvalidAddress)
++		MemBitClear(paddr);
++}
++
+ void WriteMem(PGXP_value* value, uint32_t addr)
+ {
+ 	uint32_t paddr = PGXP_ConvertAddress(addr);
+ 
+ 	if (paddr < InvalidAddress)
+ 	{
++		/* RewindBox: storing an invalid register only needs the live-valid
++		 * bit cleared; skipping the 28-byte store keeps the 14.4 MB shadow
++		 * arrays out of L2/L3 for ordinary stack/game-logic stores and keeps
++		 * MemEverWritten sparse for subsequent loads and GPU DMA reads. */
++		if (!value->flags)
++		{
++			MemBitClear(paddr);
++			return;
++		}
+ 		MemBitSet(paddr);
+ 		*PtrFromPacked(paddr) = *value;
+ 	}
+@@ -287,23 +305,22 @@ void WriteMem16(PGXP_value* src, uint32_t addr)
+ 
+ 	if (paddr < InvalidAddress)
+ 	{
+-		/* The halfword merge below reads the entry's other half, so
+-		 * the bit must be set even though a never-written entry is
+-		 * still all-zero at this point - reading zeros from the
+-		 * array here is exactly the pre-bitmap behaviour. */
+-		MemBitSet(paddr);
+-		dest = PtrFromPacked(paddr);
++		if (!MemBitTest(paddr))
++		{
++			/* Writing an invalid halfword with no valid Z into an already
++			 * invalid word leaves all validity flags 0. */
++			if (!(src->flags & (VALID_0 | VALID_2)))
++				return;
++			dest = PtrFromPacked(paddr);
++			memset(dest, 0, sizeof(*dest));
++			MemBitSet(paddr);
++		}
++		else
++			dest = PtrFromPacked(paddr);
+ 	}
+ 
+ 	if (dest)
+ 	{
+-		/* Load dest->value into a local psx_value, manipulate, store
+-		 * back.  The previous code aliased dest->value (a u32) through
+-		 * a psx_value pointer, which is a strict-aliasing violation
+-		 * (u32 and psx_value are not compatible types in C's effective
+-		 * type rules).  The round-trip through a local is bit-exact,
+-		 * defined behaviour, and the compiler optimises it identically
+-		 * on every backend we ship. */
+ 		psx_value pVal;
+ 		pVal.d = dest->value;
+ 
+@@ -332,8 +349,8 @@ void WriteMem16(PGXP_value* src, uint32_t addr)
+ 			dest->compFlags[2] = src->compFlags[2];
+ 		}
+ 
+-
+-		/*dest->valid = dest->valid && src->valid; */
+-		dest->gFlags |= src->gFlags;				/* inherit flags from both values (?) */
++		dest->gFlags |= src->gFlags;
++		if (!dest->flags)
++			MemBitClear(paddr);
+ 	}
+ }
+diff --git a/pgxp/pgxp_mem.h b/pgxp/pgxp_mem.h
+index b88329f..82a6861 100644
+--- a/pgxp/pgxp_mem.h
++++ b/pgxp/pgxp_mem.h
+@@ -47,6 +47,7 @@ extern "C" {
+ 
+    void WriteMem(PGXP_value* value, uint32_t addr);
+    void WriteMem16(PGXP_value* src, uint32_t addr);
++   void InvalidateMem(uint32_t addr);
+ 
+ #ifdef __cplusplus
+ }
 diff --git a/rhi/rhi_intf.c b/rhi/rhi_intf.c
 index fa4a623..fd2c695 100644
 --- a/rhi/rhi_intf.c
@@ -3868,7 +5459,7 @@ index 9e0172d..6631349 100644
                          uint16_t x, uint16_t y,
                          uint16_t w, uint16_t h);
 diff --git a/rhi/rhi_lib_vulkan.c b/rhi/rhi_lib_vulkan.c
-index 0442a38..9e78157 100644
+index 0442a38..b16603c 100644
 --- a/rhi/rhi_lib_vulkan.c
 +++ b/rhi/rhi_lib_vulkan.c
 @@ -1519,6 +1519,7 @@ static IntrusivePODWrapperPipeline *vk_pipeline_map_emplace_yield(
@@ -5374,7 +6965,7 @@ index 0442a38..9e78157 100644
 +
 +/* RewindBox: single-level view helper for RedirectSlots that carry a full mip
 + * chain under adaptive smoothing (VkFramebuffer attachments require levelCount == 1). */
-+static const ImageView *renderer_redirect_slot_level0_view(const struct RedirectSlot *slot)
++static ImageView *renderer_redirect_slot_level0_view(struct RedirectSlot *slot)
 +{
 +   if (slot->mip_levels > 1u && imageview_vec_size(&slot->mip_views) > 0)
 +      return iv_get(imageview_vec_at(&slot->mip_views, 0));
@@ -9614,7 +11205,28 @@ index 0442a38..9e78157 100644
           }
        }
  
-@@ -15537,8 +18761,37 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -15079,6 +18303,11 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+       VK_ASSERT(self->framebuffer);
+       VK_ASSERT(rect->offset.x >= 0);
+       VK_ASSERT(rect->offset.y >= 0);
++      if (self->scissor.offset.x == rect->offset.x &&
++          self->scissor.offset.y == rect->offset.y &&
++          self->scissor.extent.width == rect->extent.width &&
++          self->scissor.extent.height == rect->extent.height)
++         return;
+       self->scissor = *rect;
+       commandbuffer_set_dirty(self, COMMAND_BUFFER_DIRTY_SCISSOR_BIT);
+    }
+@@ -15089,6 +18318,8 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+          VkDeviceSize range)
+    {
+       VK_ASSERT(offset + range <= VULKAN_PUSH_CONSTANT_SIZE);
++      if (memcmp(self->bindings.push_constant_data + offset, data, range) == 0)
++         return;
+       memcpy(self->bindings.push_constant_data + offset, data, range);
+       commandbuffer_set_dirty(self, COMMAND_BUFFER_DIRTY_PUSH_CONSTANTS_BIT);
+    }
+@@ -15537,8 +18768,37 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
           vkUpdateDescriptorSets(device_get_device(self->device), write_count, writes, 0, NULL);
        }
  
@@ -9654,7 +11266,7 @@ index 0442a38..9e78157 100644
     }
  
     static void commandbuffer_flush_descriptor_sets(struct CommandBuffer *self)
-@@ -16830,7 +20083,7 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -16830,7 +20090,7 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
        deviceallocator_set_supports_dedicated_allocation(&self->managers.memory, self->ext.supports_dedicated);
        semaphoremanager_init(&self->managers.semaphore, self->device);
        fencemanager_init(&self->managers.fence, self->device);
@@ -9663,7 +11275,7 @@ index 0442a38..9e78157 100644
        bufferpool_init(&self->managers.ubo, self, 256 * 1024, max_((VkDeviceSize)16u, self->gpu_props.limits.minUniformBufferOffsetAlignment),
              VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     }
-@@ -17913,7 +21166,7 @@ static void device_next_frame_context(Device *self)
+@@ -17913,7 +21173,7 @@ static void device_next_frame_context(Device *self)
              int _bi;
              for (_bi = 0; _bi < da_alloc_vec_size(&heap->blocks); _bi++)
                 recycle_bytes += (uint64_t)da_alloc_vec_at(&heap->blocks, _bi)->size;
@@ -9672,7 +11284,7 @@ index 0442a38..9e78157 100644
              {
                 da_heap_garbage_collect(heap, self->device);
                 recycle_bytes = 0;
-@@ -18544,8 +21797,9 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -18544,8 +21804,9 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        if (info.mipLevels == 0)
           info.mipLevels = image_num_miplevels(&info.extent);
  
@@ -9684,7 +11296,7 @@ index 0442a38..9e78157 100644
  
        if (!device_image_format_is_supported(self, create_info->format, image_usage_to_features(info.usage), info.tiling))
        {
-@@ -19271,6 +22525,11 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19271,6 +22532,11 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        unsigned xbegin;
        if (fbatlas_inside_render_pass(self, rect))
           fbatlas_flush_render_pass(self);
@@ -9696,7 +11308,7 @@ index 0442a38..9e78157 100644
  
        xbegin = rect->x / BLOCK_WIDTH;
        xend = (rect->x + rect->width - 1) / BLOCK_WIDTH;
-@@ -19924,6 +23183,19 @@ static ScanoutHandleVec scanout_handles;
+@@ -19924,6 +23190,19 @@ static ScanoutHandleVec scanout_handles;
  static SaveState save_state;
  static bool inside_frame;
  static bool has_software_fb;
@@ -9716,7 +11328,7 @@ index 0442a38..9e78157 100644
  static bool scaled_uv_offset;
  static int filter_exclude_sprites;
  static int filter_exclude_2d_polygons;
-@@ -20161,6 +23433,7 @@ static void vk_context_destroy(void)
+@@ -20161,6 +23440,7 @@ static void vk_context_destroy(void)
      * prepare_frame started no longer has valid per-frame state. Clear the flag
      * so a finalize_frame arriving after the rebuild skips the present instead
      * of operating on the freshly-rebuilt-but-not-yet-started context. */
@@ -9724,7 +11336,7 @@ index 0442a38..9e78157 100644
     inside_frame = false;
  
     savestate_destroy(&save_state);
-@@ -20178,6 +23451,10 @@ static void vk_context_destroy(void)
+@@ -20178,6 +23458,10 @@ static void vk_context_destroy(void)
     renderer = NULL;
     device = NULL;
     context = NULL;
@@ -9735,7 +11347,7 @@ index 0442a38..9e78157 100644
  
     /* Free the deferred-op storage. The earlier defer queue
      * never cleared on destroy, which meant any ops queued in the
-@@ -20313,13 +23590,34 @@ void rhi_vulkan_refresh_variables(void)
+@@ -20313,13 +23597,34 @@ void rhi_vulkan_refresh_variables(void)
     unsigned old_scaling;
     struct retro_variable var = {0};
  
@@ -9770,7 +11382,7 @@ index 0442a38..9e78157 100644
     }
     else
        /* If 'BEETLE_OPT(renderer_software_fb)' option is not found, then
-@@ -20599,6 +23897,16 @@ void rhi_vulkan_refresh_variables(void)
+@@ -20599,6 +23904,16 @@ void rhi_vulkan_refresh_variables(void)
     option_display.key = BEETLE_OPT(replace_textures);
     environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
  
@@ -9787,7 +11399,7 @@ index 0442a38..9e78157 100644
     var.key = BEETLE_OPT(frame_duping);
     if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
     {
-@@ -20713,6 +24021,7 @@ void rhi_vulkan_prepare_frame(void)
+@@ -20713,6 +24028,7 @@ void rhi_vulkan_prepare_frame(void)
     inside_frame = true;
     device_flush_frame_nolock(device);
     vulkan->wait_sync_index(vulkan->handle);
@@ -9795,7 +11407,7 @@ index 0442a38..9e78157 100644
     ensure_sync_index_resources();
     device_next_frame_context(device);
  
-@@ -20721,6 +24030,20 @@ void rhi_vulkan_prepare_frame(void)
+@@ -20721,6 +24037,20 @@ void rhi_vulkan_prepare_frame(void)
     if (renderer == NULL)
        return;
  
@@ -9816,7 +11428,7 @@ index 0442a38..9e78157 100644
     renderer->scaled_uv_offset = scaled_uv_offset;
     renderer->primitive_filter_mode = (FilterMode)(filter_mode);
     renderer->sprite_filter_exclude = (FilterExclude)(filter_exclude_sprites);
-@@ -20764,14 +24087,26 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+@@ -20764,14 +24094,26 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
     if (!inside_frame)
        return;
  
@@ -9844,7 +11456,7 @@ index 0442a38..9e78157 100644
        video_refresh_cb(NULL, prev_frame_width, prev_frame_height, 0);
  
        inside_frame = false;
-@@ -20823,7 +24158,23 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+@@ -20823,7 +24165,23 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
     else
        renderer->render_state.scanout_mdec_filter = ScanoutFilter_None;
  
@@ -9868,7 +11480,7 @@ index 0442a38..9e78157 100644
     index = vulkan->get_sync_index(vulkan->handle);
  
     /* The swapchain may have been recreated since prepare_frame ran this
-@@ -20868,11 +24219,15 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+@@ -20868,11 +24226,15 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
  
     vulkan->set_image(vulkan->handle, image, 0,
           NULL, VK_QUEUE_FAMILY_IGNORED);
@@ -9886,7 +11498,7 @@ index 0442a38..9e78157 100644
        static int dump_n;
        if (++dump_n == 100)
        {
-@@ -20909,13 +24264,39 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+@@ -20909,13 +24271,39 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
           bh_reset(&buf);
        }
     }
@@ -9930,7 +11542,7 @@ index 0442a38..9e78157 100644
     }
  }
  
-@@ -21128,6 +24509,8 @@ void rhi_vulkan_push_triangle(
+@@ -21128,6 +24516,8 @@ void rhi_vulkan_push_triangle(
  {
     if (!renderer)
        return;
@@ -9939,7 +11551,7 @@ index 0442a38..9e78157 100644
  
     renderer->render_state.texture_color_modulate = texture_blend_mode == 2;
     renderer->render_state.primitive_dither = dither;
-@@ -21179,6 +24562,8 @@ void rhi_vulkan_push_quad(
+@@ -21179,6 +24569,8 @@ void rhi_vulkan_push_quad(
  {
     if (!renderer)
        return;
@@ -9948,7 +11560,7 @@ index 0442a38..9e78157 100644
  
     renderer->render_state.texture_color_modulate = texture_blend_mode == 2;
     renderer->render_state.primitive_dither = dither;
-@@ -21223,6 +24608,8 @@ void rhi_vulkan_push_line(
+@@ -21223,6 +24615,8 @@ void rhi_vulkan_push_line(
  {
     if (!renderer)
        return;
@@ -9957,7 +11569,7 @@ index 0442a38..9e78157 100644
  
     renderer->render_state.texture_mode = TextureMode_None;
     fbatlas_set_texture_mode(&renderer->atlas, TextureMode_None);
-@@ -21243,31 +24630,19 @@ void rhi_vulkan_push_line(
+@@ -21243,31 +24637,19 @@ void rhi_vulkan_push_line(
     }
  }
  
@@ -9993,7 +11605,7 @@ index 0442a38..9e78157 100644
  
        /* The row loop has two independent invariants: x-wrap (dual_copy)
         * and y-wrap. Both are determined entirely by (x, y, w, h) before
-@@ -21338,12 +24713,144 @@ void rhi_vulkan_load_image(
+@@ -21338,12 +24720,144 @@ void rhi_vulkan_load_image(
     }
  }
  
@@ -10138,7 +11750,7 @@ index 0442a38..9e78157 100644
     {
        TTRect _r = { x, y, w, h };
        renderer_copy_vram_to_cpu_synchronous(renderer, &_r, vram);
-@@ -21357,8 +24864,12 @@ void rhi_vulkan_fill_rect(uint32_t color,
+@@ -21357,8 +24871,12 @@ void rhi_vulkan_fill_rect(uint32_t color,
  {
     if (renderer)
     {
@@ -10153,7 +11765,7 @@ index 0442a38..9e78157 100644
     }
  }
  
-@@ -21369,6 +24880,8 @@ void rhi_vulkan_copy_rect(uint16_t src_x, uint16_t src_y,
+@@ -21369,6 +24887,8 @@ void rhi_vulkan_copy_rect(uint16_t src_x, uint16_t src_y,
  {
     if (!renderer)
        return;
@@ -10162,7 +11774,7 @@ index 0442a38..9e78157 100644
     renderer->render_state.mask_test      = mask_test;
     renderer->render_state.force_mask_bit = set_mask;
     {
-@@ -21393,7 +24906,27 @@ void rhi_vulkan_toggle_display(bool status)
+@@ -21393,7 +24913,27 @@ void rhi_vulkan_toggle_display(bool status)
  
  bool rhi_vulkan_has_software_renderer(void)
  {
