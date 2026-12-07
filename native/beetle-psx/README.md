@@ -209,6 +209,29 @@ restant). Compilation iOS ([run 47835021345](https://github.com/TarbleFR/RewindB
 
 Aucune IPA. Gain non mesuré sur iPhone.
 
+## Lot 3 — Lissage adaptatif / mipmaps incrémentaux et mémoire unifiée (décembre 2026)
+
+Correctif `3d0d990d` (sur la base du lot 2 `20b70db2`). Corrections directes dans `rhi/rhi_lib_vulkan.c` :
+- **Lissage adaptatif et mipmaps incrémentaux (`renderer_mipmap_framebuffer`, `renderer_ensure_scaled_mips`,
+  `renderer_invalidate_mip_rect`, `renderer_invalidate_scanout_rect`, `renderer_scanout_to_texture`)** : suivi de
+  validité par bloc 8×8 (`mip_valid`, `bias_valid`, `bias_last_rect`, `bias_layout_initialized`) invalidé sur chaque
+  écriture VRAM scalée (avec halo 1 pixel pour le flou 3×3). Les niveaux `1..levels-1` restent valides entre échanges
+  de tampons ; seules les boîtes sales sont recalculées (sortie anticipée à zéro passe si rien n'a changé), avec
+  `rp.fb_extent = rp.render_area.extent` + viewport plein cadre sur les passes ancrées à l'origine sûres pour éviter le
+  chargement/stockage partiel MoltenVK de la VRAM agrandie ; `bias_framebuffer` conserve ses blocs valides lors des
+  mises à jour partielles (`SHADER_READ_ONLY_OPTIMAL`, `load_attachments = 1`). `renderer_ensure_scaled_mips` sort tôt
+  sans matérialiser les redirections une fois la chaîne créée ; `renderer_scanout_to_texture` ne matérialise que les
+  redirections intersectant `read_rect` et supprime le flush inconditionnel sur `adaptive_smoothing` ;
+  `renderer_invalidate_scanout_rect` vérifie l'intersection réelle même avec le lissage adaptatif actif.
+- **Mémoire unifiée CPU/GPU (`device_set_context`, `renderer_copy_cpu_to_vram`, `renderer_analog_apply`)** : bloc
+  `BufferPool` VBO porté de 4 Kio à 512 Kio (supprime la création/destruction d'un `VkBuffer`/`MTLBuffer` par trame
+  3D) ; anneau persistant par contexte de trame (`UPLOAD_RING_SLOTS = 4`, jusqu'à 512 Kio/slot) pour
+  `renderer_copy_cpu_to_vram` exploitant `view_offset` de `copy_vram.comp` (réinitialisé après `vkWaitForFences` dans
+  `rhi_vulkan_prepare_frame`, repli intact sur débordement ou chargement hors trame) ; réutilisation des 5 images
+  intermédiaires analogiques et anneau `analog_out_ring[4]` avec barrières inter-trames sûres.
+
+Aucune IPA. Gain non mesuré sur iPhone.
+
 ## Écritures par le chemin C (Lightrec, décembre 2026)
 
 Les écritures compilées ne revalident le code en cache que si le mot écrit appartient à un bloc (bits
