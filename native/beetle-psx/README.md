@@ -264,6 +264,15 @@ Correctif `29e1d71a` (sur la base du lot 3 `3d0d990d`). Corrections directes dan
   largeur d'accès) pour les lectures `LB`/`LBU`/`LH`/`LHU`/`LW` non étiquetées (`!mode`) et `LIGHTREC_IO_DIRECT` sur
   hôtes `!mirrors_mapped` (iOS) ; même borne de largeur ajoutée à `rec_store_ram_inline`.
 
+Contrôles : application propre sur `10e4b0c6` et 51 empreintes `originalFilesSHA256` vérifiées (`pgxp/pgxp_gte.c`
+ajouté). Compilation iOS ([run 47845541141](https://github.com/TarbleFR/RewindBox/actions/runs/47845541141), commit
+`2f62777d`, 0 avertissement dans `cpu.c`, `gte.c`, `gpu_polygon.c`, `pgxp_gte.c`, `rhi_lib_vulkan.c` et 0 nouvel
+avertissement dans `emitter.c`). Collection `16072596307` vérifiée et épinglée :
+- `mednafen_psx_hw_libretro` `252f8db3…` et `mednafen_psx_libretro` `d1f7d15e…` : arm64, iOS 14.0, `jitInterface` 1,
+  export `_rewindbox_libretro_jit_install`, exports, imports et dylibs identiques au pin précédent ;
+- seuls ces deux binaires, `identity.json` et `LIBRETRO_CORES.txt` diffèrent de `16070657760` (`azahar_libretro`
+  `8211469f…` série 16 lot 4, `desmume_libretro` et les 241 autres fichiers identiques octet pour octet).
+
 Aucune IPA. Gain non mesuré sur iPhone.
 
 ## Écritures par le chemin C (Lightrec, décembre 2026)
