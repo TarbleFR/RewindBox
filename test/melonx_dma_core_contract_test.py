@@ -161,6 +161,7 @@ from adapt_apple_period_waits import BASELINE as P895_APPLE_PERIOD_WAITS  # noqa
 from adapt_kernel_schedule_path import BASELINE as P895_KERNEL_SCHEDULE_PATH  # noqa: E402
 from adapt_keepalive_no_collection import BASELINE as P895_KEEPALIVE_NO_COLLECTION  # noqa: E402
 from adapt_mirror_settle import BASELINE as P895_MIRROR_SETTLE  # noqa: E402
+from adapt_vertex_handle_rebind import BASELINE as P895_VERTEX_HANDLE_REBIND  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -503,7 +504,10 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            set(P895_KEEPALIVE_NO_COLLECTION) |
            # After IPA 895: pending mirror ranges no command buffer uses any more are written to the buffer itself (its
            # file changed already).
-           set(P895_MIRROR_SETTLE))
+           set(P895_MIRROR_SETTLE) |
+           # After IPA 895: a write to a vertex buffer bound by handle rebinds it, the same binding sent again is kept
+           # (its file changed already).
+           set(P895_VERTEX_HANDLE_REBIND))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1152,7 +1156,10 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_keepalive_no_collection.py',
                                                      # After IPA 895: pending mirror ranges no command buffer uses
                                                      # any more go to the buffer itself (every title).
-                                                     'build-utils/melonx/adapt_mirror_settle.py'} and
+                                                     'build-utils/melonx/adapt_mirror_settle.py',
+                                                     # After IPA 895: a write to a vertex buffer bound by handle
+                                                     # rebinds it (every title).
+                                                     'build-utils/melonx/adapt_vertex_handle_rebind.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1259,7 +1266,8 @@ if not args.helpers_only:
     # adapt_apple_period_waits and adapt_kernel_schedule_path join them (330); their five files are members already.
     # adapt_bgc_thread_kept and adapt_keepalive_no_collection join them (332); their two files are members already.
     # adapt_mirror_settle joins them (333); BufferHolder.cs is a member already.
-    check(len(frozen['preparationInputs']) == 333 and len(frozen['preparedMembers']) == 253, 'Wrong final composition')
+    # adapt_vertex_handle_rebind joins them (334); PipelineBase.cs is a member already.
+    check(len(frozen['preparationInputs']) == 334 and len(frozen['preparedMembers']) == 253, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
