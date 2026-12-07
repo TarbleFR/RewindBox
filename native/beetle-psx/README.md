@@ -177,6 +177,30 @@ avertissement dans `rhi_lib_vulkan.c`). Collection `16064158060` vérifiée et �
 
 Aucune IPA. Gain non mesuré sur iPhone.
 
+## Lot 2 — Shaders SPIR-V, redirection 3D ×16, barrières TBDR Apple et pipelines (décembre 2026)
+
+Correctif `20b70db2` (sur la base du lot 1 `481e75dc`). Corrections directes dans `rhi/rhi_lib_vulkan.c`,
+`rhi/shaders_vulkan/primitive.h` et les 12 shaders fragment de primitives précompilés :
+- **Shaders (`truncate_color8`)** : retrait de `precise` dans `primitive.h` et suppression des deux décorations
+  `OpDecorate … NoContraction` dans les 12 `.inc` de primitives (`flat`, `textured*`, `feedback*`). Sous MoltenVK
+  1.2.8, `NoContraction` générait deux appels `[[clang::optnone]]` (`spvFMul`/`spvFAdd`) par pixel de primitive
+  dessiné en mode SDR ; l'epsilon `+0.001` reste ~100× supérieur à l'ULP FP32 à `255.0`.
+- **Redirection 3D ×16 (`renderer_flush_render_pass`)** : suppression du verrou `pass_shift_exact` qui empêchait les
+  passes 3D/Gouraud/texturées/PGXP hors origine (ex. page B `(0, 256)` en double tampon) d'utiliser un `RedirectSlot`
+  compact ancré à l'origine, autorisation des lectures scalées disjointes (`vram.h` utilise `texelFetch` en coordonnées
+  VRAM entières), et continuation directe des passes non effacées (ex. HUD après flush) dans un `RedirectSlot` actif
+  contenant leur rectangle au lieu de matérialiser 134 Mio dans `scaled_framebuffer`. Les passes ancrées à l'origine
+  dimensionnent aussi l'attachement profondeur transitoire à `(pw, ph)` pour partager la même cible memoryless entre
+  les pages A et B et éviter le chargement/stockage partiel MoltenVK.
+- **Barrières TBDR Apple (`device_init_workarounds`)** : activation de `optimize_all_graphics_barrier` pour
+  `VENDOR_ID_APPLE` (`0x106b`) comme pour ARM Mali (aucun vertex shader n'a d'effet de bord).
+- **Pipelines et chemins chauds (`commandbuffer_flush_graphics_pipeline`, `renderer_prepare_vertices`,
+  `rhi_vulkan_finalize_frame`)** : canonisation des bits d'état ignorés (blend quand désactivé, `depth_compare` sans
+  test de profondeur, MSAA à 1×, `spec_constant_mask` non masqué) avant hachage pour éviter des compilations de
+  pipelines dupliquées ; mise en cache de `getenv("BEETLE_VK_DIAG")` et `getenv("VKHOST_CORE_DUMP")`.
+
+Aucune IPA. Gain non mesuré sur iPhone.
+
 ## Écritures par le chemin C (Lightrec, décembre 2026)
 
 Les écritures compilées ne revalident le code en cache que si le mot écrit appartient à un bloc (bits
