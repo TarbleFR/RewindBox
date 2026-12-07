@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "9f20bb54e1c32eb7057cd9c795fd91d17175cae3d394a36578a3534ac323038e",
+  "packagedFingerprint": "9028864bb5c0373b090599c6da6f7851bc45e073eb0c6a8a7f3c61d705c45ed2",
   "producers": {
     "engine": {
-      "run": 47734344434,
+      "run": 47834534123,
       "attempt": 1,
-      "artifact": 16023492390,
-      "name": "s2arm-engine-framework-5a8d727d4d42aa7f92e6eae047dc5a02c017c702",
-      "bytes": 25684934,
-      "sha256": "764f6144545659e87b188fb0e5eda1bcef5ddf7390495b693899b1822c561591",
-      "headSha": "5a8d727d4d42aa7f92e6eae047dc5a02c017c702",
+      "artifact": 16067024621,
+      "name": "s2arm-engine-framework-dedd1efbc2c32e51818cca4319d11d2da4662809",
+      "bytes": 25696519,
+      "sha256": "7b2fc334a1ce6818d1d351700929b3616e444a2b8d2675ab5ea5b8c89a0e3e59",
+      "headSha": "dedd1efbc2c32e51818cca4319d11d2da4662809",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-06T02:28:34Z",
+      "expiresAt": "2027-01-06T14:03:01Z",
       "members": {
-        "S2ArmEngine.framework.zip": "cfd982a24962acb4f1c1a5f127237196cd09796a7b8e74374657d38462e963a5",
-        "NS2Pro.framework.zip": "8c1b6acc1e89b3909c45af5be897671fa926d5164285d88c03f92548d67cb362"
+        "S2ArmEngine.framework.zip": "a034ee698748f09053cf9b34748a0cbfe8773f5e0b1bdc8089dc3e4afb44ca2c",
+        "NS2Pro.framework.zip": "98636e7a2265643e79a27b85c1dd78523dd838657f6ebbb7ab417c7dd5747438"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "764f6144545659e87b188fb0e5eda1bcef5ddf7390495b693899b1822c561591",
+    "engine": "7b2fc334a1ce6818d1d351700929b3616e444a2b8d2675ab5ea5b8c89a0e3e59",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "154e8c27ff7b9eac0f405777b8f1d7c7547bc56b4625b69edbff628507e15190",
-      "bytes": 116746360,
-      "fingerprint": "9f20bb54e1c32eb7057cd9c795fd91d17175cae3d394a36578a3534ac323038e"
+      "sha256": "8fd14705d0b5efc7f76366e0729c1d1d888eb41fe72dad2088dfb87cd1741f1a",
+      "bytes": 116765312,
+      "fingerprint": "9028864bb5c0373b090599c6da6f7851bc45e073eb0c6a8a7f3c61d705c45ed2"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "53fdec3ca202e9176b0aa9973476b1802096931845cd78ae8a3e1a66333d2014",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 47734344434,
+      "run": 47834534123,
       "attempt": 1,
-      "head_sha": "5a8d727d4d42aa7f92e6eae047dc5a02c017c702",
+      "head_sha": "dedd1efbc2c32e51818cca4319d11d2da4662809",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -1462,11 +1462,39 @@
         {
           "name": "0329-gpu-and-submit-cause-counters.patch",
           "sha256": "169738745973fed392aff30ec4151b68822e1be32eba0c1254c7cd989f631424"
+        },
+        {
+          "name": "0331-gpu-hang-under-write-back-blames-no-program-pair.patch",
+          "sha256": "23514a495700b1a65595fd4aaa290cb80a0790104d4bb4e1ea9d32bb18e55fcb"
+        },
+        {
+          "name": "0332-gpu-out-of-memory-is-a-safe-stop.patch",
+          "sha256": "f8fe22800cb0eaf90ae7a51a95e95bac57861b1ea2a78e87e196da5a17477225"
+        },
+        {
+          "name": "0333-metalfx-temporal-scaler-renewed-after-idle.patch",
+          "sha256": "34547731ac3db2bad65bc0245dcf6ed357d812d9d84afcfb309764601e3ce390"
+        },
+        {
+          "name": "0334-gc-boot-survivors-tenured-at-first-present.patch",
+          "sha256": "fc1ba51700c0e2dca02348e5f3d894448fa71939f172025e7747f8ffadd87e25"
+        },
+        {
+          "name": "0335-compute-dispatches-ordered-by-game-barriers-and-ranges.patch",
+          "sha256": "842932d4d446311792d7ae15fe7df2ad86e6210715cfd85f0e38937a4c794df8"
+        },
+        {
+          "name": "0336-scissored-zero-clear-lands-waiting-clears-first.patch",
+          "sha256": "34a8349e4b0b773062386534d593cd730af45e72145dfacf1be485cce3c74ecd"
+        },
+        {
+          "name": "0337-clear-pairs-combined-while-query-counts.patch",
+          "sha256": "dbb7c5e5aae727cc00be338eb88b2523fba4ae9faf49cb73289944546592ef44"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "cfd982a24962acb4f1c1a5f127237196cd09796a7b8e74374657d38462e963a5",
-        "NS2Pro.framework.zip": "8c1b6acc1e89b3909c45af5be897671fa926d5164285d88c03f92548d67cb362"
+        "S2ArmEngine.framework.zip": "a034ee698748f09053cf9b34748a0cbfe8773f5e0b1bdc8089dc3e4afb44ca2c",
+        "NS2Pro.framework.zip": "98636e7a2265643e79a27b85c1dd78523dd838657f6ebbb7ab417c7dd5747438"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
