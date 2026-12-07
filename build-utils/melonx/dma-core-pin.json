@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "6f773ef97c72d701e31d07273278dfb43eede0b6",
-  "run": 47917045901,
-  "job": 146969663608,
+  "source": "270f26abf2ab1d0d3fd6d5e566924ad27c94eb0f",
+  "run": 47933057103,
+  "job": 147026320723,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16103927547,
-  "name": "MeloNX-engine-6f773ef97c72d701e31d07273278dfb43eede0b6",
-  "bytes": 101776922,
-  "sha256": "a9eedce6a83f813a4fcbf91efa83d77d17eefeb6d888fb6d07d12291c6076037",
-  "expiresAt": "2027-03-07T20:55:57Z",
+  "artifact": 16111113288,
+  "name": "MeloNX-engine-270f26abf2ab1d0d3fd6d5e566924ad27c94eb0f",
+  "bytes": 102013850,
+  "sha256": "bacf4c44a8c2189b9f16edaef6d87fc3adba4f30d736cd94a5dd38bdc50c7087",
+  "expiresAt": "2027-03-07T22:20:51Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "cb9c296da47377ce929bf2e8fec63efe1b743a96f42a061fbb0b2dac3b8d64f3",
-      "bytes": 39475112
+      "sha256": "3897b57699a0e530d10066503f3b0eeb8c0f4d4941a1cc3e7e0ea5e7e327a05d",
+      "bytes": 39622848
     },
     "iossimulator-arm64": {
-      "sha256": "cb9b3da31f1ccd7ff4fac04856f14a6791a1cd22c985c344dc72e9f96f89b519",
-      "bytes": 39800136
+      "sha256": "99abfbafef74841cf6d845d7940c8206ccc12bc429356e364089372f3c14665c",
+      "bytes": 39965544
     }
   },
   "identities": {
-    "ios-arm64": "2602efccf176321de4e074eae0a88a752ad15dca226487f3f8e6298aab4184de",
-    "iossimulator-arm64": "28bebb0db73fdc8bd058422e8297c2f3a879d611226fee6e6438e3531eec8889"
+    "ios-arm64": "209913ef51bed24bb5a9b64899cebc82d1d3ad1ef0934d590288c11f6857ee02",
+    "iossimulator-arm64": "c504afea5bffaa7608b74c2a16721579460803faa8e7fcc542ea062c3205d5aa"
   },
-  "contractSha256": "e7fb3985e70c74016f91a740e9cdddd3aa6b2a98671ce3cfe03838a9558d994c",
-  "resultSha256": "bb08261dfdf0d1190ac6a567e96a0d7188375b7af26ac774894ec1993f8f70c5",
-  "packagedFingerprint": "a8df170af485ca56118ac937e32c9b9e7bf1d249c7af24e9cb64e514c9bb8a62",
+  "contractSha256": "99225c46a5d34195d3482a861032f93f7d6ddf9ef1397f2eb64c463eac74d629",
+  "resultSha256": "4659ec5ffaf5ef685d865f8bac110fcca72a051c7cccbbe192d8881328410611",
+  "packagedFingerprint": "54d33c5e51bae2a5f72d07d9577a2e0081ab8b7e4cb13d556c2d36cb490dff31",
   "replaces": {
-    "source": "def57cb3419a4956dcb2b67fc13deea07147d62f",
-    "run": 47907121210,
-    "artifact": 16099224107,
-    "packagedFingerprint": "7f64b3c23009d110d4ec4cd0d0cffa60a5a3875410cdb2e899c1a02538ba4312",
-    "reason": "Core def57cb34 plus one adapter, every title: adapt_small_array_spares (MemoryOwner.cs) - an array from 1 KiB to under 85,000 bytes returned while its length is pooled waits as a small spare (at most 8 of a length, 8 MiB in all, the oldest first), released 3 s after its return as a small primary is, by its own timer; a rent of that length takes a spare in place of the primary, as for large arrays; large arrays, their spares, budgets (64 and 96 MiB) and 30 s, the lengths allocated, the search and every caller unchanged. Context measured on core 866451b57 (IPA 895 capture, segment 4, 57 windows from the eleventh, 390 s of play): 11.76 MiB/s of managed allocations; on the GPU thread texture synchronisation allocates 1.05 MiB/s (0.91 KiB per call) and the texture array updates that contain most of them 1.48 MiB/s (21 KiB per call); the code shows a texture conversion's array rented on the GPU thread and returned by the render thread after the upload, and same-length small arrays in flight together each allocated anew and dropped. Source 6f773ef97 merges the lot commit 09947e032 with another agent's IPA 897 delivery request (delivery files only). Checked here: fresh 200-adapter preparation changing MemoryOwner.cs only, adapter control on it, second application refused, Ryujinx.Graphics.Gpu with Ryujinx.Common built with no new warning, contract 571 checks, adapter order 200; an independent review found no defect. The existing streaming-memory gate (deferred in build-smoke) already failed its forward comparison on the previous head; MemoryOwner.cs joins its list. Not run on a device; no gain claimed."
+    "source": "6f773ef97c72d701e31d07273278dfb43eede0b6",
+    "run": 47917045901,
+    "artifact": 16103927547,
+    "packagedFingerprint": "a8df170af485ca56118ac937e32c9b9e7bf1d249c7af24e9cb64e514c9bb8a62",
+    "reason": "Core 6f773ef97 plus one adapter, every title that decodes Opus through the hardware Opus service: adapt_native_opus (HardwareOpusDecoder.cs, Ryujinx.Library.csproj) - the service decodes with libopus 1.5.2 (BSD 3-clause, release archive checked by SHA-256, fixed point, 132 portable C files, hidden visibility) compiled by build_core.sh into a static library linked into the Core and bound through DirectPInvoke, instead of the managed Concentus 2.2.2 port that allocates its working arrays for every frame; decoding allocates nothing on the managed heap; Concentus stays as the fallback where libopus refuses a configuration; packet header, sample count, size check, reset, result codes, sessions and IPC unchanged; libopus' COPYING ships verbatim (assets/legal/melonx, dist/melonx). Context measured on core 866451b57 (IPA 895 capture, segment 4, 57 windows, 390 s of play): 11.76 MiB/s of managed allocations, of which the hardware Opus service thread HLE.OsThread.15 allocates 1.98 MiB/s (17 %). Checked here: fresh preparation changing those two members only, adapter control, second application refused, the decoder class compile-checked, contract 571 checks, adapter order, legal preflight; on x86-64 the same files are bit-exact with libopus' own fixed-point build on 285,144 packets (462 configurations). In this run both slices hold libopus 1.5.2 with no opus_ import or export, and the simulator ran two fresh guest sessions and released their backing. Not run on a device; audio not validated on a device; no gain claimed."
   }
 }
