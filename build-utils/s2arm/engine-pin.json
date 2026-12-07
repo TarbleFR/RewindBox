@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "b343dd4aa2a87e498912eb334912456c1674d3bfcd9c742187947c268c5e98d3",
+  "packagedFingerprint": "24e806aa94b1a4b58e0e6495af21c699a21b24a6b7ede2efc2b13e1ef0da5004",
   "producers": {
     "engine": {
-      "run": 47851821296,
+      "run": 47938147251,
       "attempt": 1,
-      "artifact": 16075413739,
-      "name": "s2arm-engine-framework-434368c4d70aac3f722053991160363d8ce54d29",
-      "bytes": 25697404,
-      "sha256": "8a60cf66106d59b8ae2b22ff4605ebcc12c239af7dfca3797f7da6ba1dc014ad",
-      "headSha": "434368c4d70aac3f722053991160363d8ce54d29",
+      "artifact": 16113913409,
+      "name": "s2arm-engine-framework-a2d017c5ee58f6259e4b7bc16fe78d67d5913f2a",
+      "bytes": 25718724,
+      "sha256": "b275335cfbb675213dd976ee3c6ce2c79838e8a31f71fcc6f1f6e7b92e2ea819",
+      "headSha": "a2d017c5ee58f6259e4b7bc16fe78d67d5913f2a",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-06T15:32:00Z",
+      "expiresAt": "2027-01-06T23:05:18Z",
       "members": {
-        "S2ArmEngine.framework.zip": "207ee57cab4c792e582d1d1435a380d8dec3e2b28d89d37814c5051c32f4854d",
-        "NS2Pro.framework.zip": "52f116efa4b0b0ae0c8fcdff80d80c65cc867381f12f1a3bae4be8f8b534fca8"
+        "S2ArmEngine.framework.zip": "f1a5965de09a7881cfe8414900147f69d5b49345814d97b91a887259e82289a4",
+        "NS2Pro.framework.zip": "343b0e37b9e26a41ef7fc57c6fec3804094d7d2ad63691091f39606ca2f81990"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "8a60cf66106d59b8ae2b22ff4605ebcc12c239af7dfca3797f7da6ba1dc014ad",
+    "engine": "b275335cfbb675213dd976ee3c6ce2c79838e8a31f71fcc6f1f6e7b92e2ea819",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -106,12 +106,12 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "3251d17192f2683ac37cba06c0b6d16270dd5b08e5af7e93b240a72568919946",
-      "bytes": 116765168,
-      "fingerprint": "b343dd4aa2a87e498912eb334912456c1674d3bfcd9c742187947c268c5e98d3"
+      "sha256": "4ee36be0018747d3fb9fa152c95de3f60b405e5a4d2e0c3743d56b7b1fc1f6cd",
+      "bytes": 116803000,
+      "fingerprint": "24e806aa94b1a4b58e0e6495af21c699a21b24a6b7ede2efc2b13e1ef0da5004"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
-      "sha256": "53fdec3ca202e9176b0aa9973476b1802096931845cd78ae8a3e1a66333d2014",
+      "sha256": "837ddbcfe06e6af63f3170368de2c975f92de55ad85ca74e51b3427f8175fb0a",
       "bytes": 17
     },
     "S2ArmEngine.framework/en.lproj/InfoPlist.strings": {
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 47851821296,
+      "run": 47938147251,
       "attempt": 1,
-      "head_sha": "434368c4d70aac3f722053991160363d8ce54d29",
+      "head_sha": "a2d017c5ee58f6259e4b7bc16fe78d67d5913f2a",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -1506,11 +1506,31 @@
         {
           "name": "0341-audio-credit-window-sorted-without-allocation.patch",
           "sha256": "a8a0f82c98a673aebdef350ec4d8d99b51eeeacd0f460059c0587a684e80ac43"
+        },
+        {
+          "name": "0342-shader-standalone-outputs-ftz-minmax-and-ampere-fixes.patch",
+          "sha256": "27c95b36a7a262bd6efaefe85429ec32ec6baacd1b079bc8d9ba8435785ed8f5"
+        },
+        {
+          "name": "0343-nvn2-compute-push-block1-and-sbufq.patch",
+          "sha256": "50de37866cf75ed66e3c2555957af9339461ff54871e7abf9827bb993a302d95"
+        },
+        {
+          "name": "0344-float-blend-zero-nonfinite-and-depth-compare-clamp.patch",
+          "sha256": "8432ebd533408757e559912983840dfd81ac8d8577bd7037babf2888e3ca0274"
+        },
+        {
+          "name": "0345-format-view-upgrades-int32-float-and-gpu-alias-visibility.patch",
+          "sha256": "c7b00d47513c214695a16ce7dbbdab6c14265561421aeb49ac251f5b92c6a7e3"
+        },
+        {
+          "name": "0346-short-ubo-zero-pad-texu-feedback-oversize-clears-and-dlss-exposure.patch",
+          "sha256": "141c4824c0f083669bd7dd87a71afb436feada5b0f2e022bb60573c2d841a9f8"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "207ee57cab4c792e582d1d1435a380d8dec3e2b28d89d37814c5051c32f4854d",
-        "NS2Pro.framework.zip": "52f116efa4b0b0ae0c8fcdff80d80c65cc867381f12f1a3bae4be8f8b534fca8"
+        "S2ArmEngine.framework.zip": "f1a5965de09a7881cfe8414900147f69d5b49345814d97b91a887259e82289a4",
+        "NS2Pro.framework.zip": "343b0e37b9e26a41ef7fc57c6fec3804094d7d2ad63691091f39606ca2f81990"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",

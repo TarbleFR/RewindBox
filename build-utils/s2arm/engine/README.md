@@ -1618,3 +1618,20 @@ Suite de `0331`–`0337` (`339` patchs sur `6b6a5715`). Revue de l'amont `jhaizh
 - La première version du lot (`dc65b467b`, `0339` sans le chemin `tex_upgrade`) avait compilé vert sur les deux runners ([run 47848699655](https://github.com/TarbleFR/RewindBox/actions/runs/47848699655)) ; elle n'est pas épinglée.
 - **Livré dans l'IPA privée 897** ([run 47915736502](https://github.com/TarbleFR/RewindBox/actions/runs/47915736502), [manifeste](../../delivery/897.json), compilée et chiffrée, déchiffrée et vérifiée hors ligne ; empreinte embarquée `b343dd4a…` vérifiée par le run).
 - **Validation physique A18 Pro : `NON_CONCLUANT` (non mesuré sur appareil)** — lecture sur appareil ci-dessus sur l'IPA privée 897.
+
+### 0342–0346 — Lot 1 : fidélité 3D, shaders Ampere, vues de formats et exposition MetalFX (8 décembre 2026)
+
+Suite de `0338`–`0341` (`344` patchs sur `6b6a5715`). Correctifs ciblés issus de l'analyse des captures physiques (`51ce64094f4f493ca263861063dbb006` — Fire Emblem: Fortune's Weave et Mario Kart World) et des correctifs amont `jhaizhou-ops/S2Arm` manquants sur la fidélité graphique (sur-exposition / halo blanc sur visages 3D, sorties flottantes non finies en blend, shaders Ampere et vues de formats). Aucun compteur ni enregistreur ajouté.
+
+| Patch | Interrupteur (défaut) | Objet |
+| --- | --- | --- |
+| `0342-shader-standalone-outputs-ftz-minmax-and-ampere-fixes.patch` | aucun | Traducteur `S2A.Dsh` : sorties fragment isolées, FTZ, `FMNMX`/NaN et correctifs Ampere manquants. |
+| `0343-nvn2-compute-push-block1-and-sbufq.patch` | aucun | Calcul NVN2 : push-constants bloc 1 et liaisons `SBUFQ` côté traducteur et `nvn_refl` / `nvn_mtl.m`. |
+| `0344-float-blend-zero-nonfinite-and-depth-compare-clamp.patch` | aucun | Mélange programmable flottant (neutralisation `0 * Inf/NaN` en sorties HDR) et bornage de la comparaison de profondeur (cible directement les halos blancs/sur-exposition 3D). |
+| `0345-format-view-upgrades-int32-float-and-gpu-alias-visibility.patch` | aucun | Mises à niveau des vues de formats (`int32`/`float`) et visibilité des alias GPU sur stockage partagé. |
+| `0346-short-ubo-zero-pad-texu-feedback-oversize-clears-and-dlss-exposure.patch` | aucun | Rembourrage zéro des UBO courts, retour `TEXU`, effacements surdimensionnés et passage de la texture d'exposition DLSS vers MetalFX. |
+
+**Compilation iPhoneOS et épinglage (`0342`–`0346`) :**
+- **Compilation iPhoneOS verte** sur `a2d017c5e` (`s2arm-engine.yml`, [run 47938147251](https://github.com/TarbleFR/RewindBox/actions/runs/47938147251)) : `engine (macos-15)` et `engine (macos-26)` verts (`11m56s`) ; artefact `s2arm-engine-framework-a2d017c5ee58f6259e4b7bc16fe78d67d5913f2a` **`16113913409`** (`25 718 724` o, SHA-256 `b275335cfbb67521…`, expire `2027-01-06T23:05:18Z`).
+- **Épinglé** dans [`engine-pin.json`](../engine-pin.json) : `packagedFingerprint` **`24e806aa94b1a4b5…`**, binaire `S2ArmEngine` **`116 803 000` o** (`+37 832` o par rapport à `0338`–`0341`, SHA-256 `4ee36be0018747d3…`) ; `NS2Pro` (`148 512` o / `08a4abe87c8f4c94…`), `prepare` `14544697879` et `sysdata` `13863124984` conservés octet pour octet ; `S2ArmShaderXfp.txt` mis à jour (`17` o / `837ddbcfe06e6af6…`, traducteur `S2A.Dsh` modifié par `0342`–`0343`) ; `engine_pin.py verify` OK ×3 (moteur, `prepare`, `sysdata`).
+- **Validation physique A18 Pro : `NON_CONCLUANT` (non mesuré sur appareil).**
