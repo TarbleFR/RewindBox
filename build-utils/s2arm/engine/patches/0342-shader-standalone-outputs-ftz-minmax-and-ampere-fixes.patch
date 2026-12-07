@@ -1,0 +1,1123 @@
+diff --git a/compat/tree/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs b/compat/tree/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
+index e2f7f3235..0af7c60a7 100644
+--- a/compat/tree/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
++++ b/compat/tree/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
+@@ -346,7 +346,9 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+ 
+         private static OperationResult GenerateClamp(CodeGenContext context, AstOperation operation)
+         {
+-            return GenerateTernary(context, operation, context.Delegates.GlslFClamp, context.Delegates.GlslSClamp);
++            // Maxwell FMNMX returns the operand that is a number when the other is NaN, and saturate turns NaN into 0 (IEEE minNum / maxNum).
++            // GLSL.std.450 FMin / FMax / FClamp leave a NaN operand undefined and Adreno passes the NaN on; the N forms give Maxwell's results.
++            return GenerateTernary(context, operation, context.Delegates.GlslNClamp, context.Delegates.GlslSClamp);
+         }
+ 
+         private static OperationResult GenerateClampU32(CodeGenContext context, AstOperation operation)
+@@ -992,7 +994,9 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+ 
+         private static OperationResult GenerateMaximum(CodeGenContext context, AstOperation operation)
+         {
+-            return GenerateBinary(context, operation, context.Delegates.GlslFMax, context.Delegates.GlslSMax);
++            // Maxwell FMNMX returns the operand that is a number when the other is NaN, and saturate turns NaN into 0 (IEEE minNum / maxNum).
++            // GLSL.std.450 FMin / FMax / FClamp leave a NaN operand undefined and Adreno passes the NaN on; the N forms give Maxwell's results.
++            return GenerateBinary(context, operation, context.Delegates.GlslNMax, context.Delegates.GlslSMax);
+         }
+ 
+         private static OperationResult GenerateMaximumU32(CodeGenContext context, AstOperation operation)
+@@ -1008,7 +1012,9 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+ 
+         private static OperationResult GenerateMinimum(CodeGenContext context, AstOperation operation)
+         {
+-            return GenerateBinary(context, operation, context.Delegates.GlslFMin, context.Delegates.GlslSMin);
++            // Maxwell FMNMX returns the operand that is a number when the other is NaN, and saturate turns NaN into 0 (IEEE minNum / maxNum).
++            // GLSL.std.450 FMin / FMax / FClamp leave a NaN operand undefined and Adreno passes the NaN on; the N forms give Maxwell's results.
++            return GenerateBinary(context, operation, context.Delegates.GlslNMin, context.Delegates.GlslSMin);
+         }
+ 
+         private static OperationResult GenerateMinimumU32(CodeGenContext context, AstOperation operation)
+diff --git a/compat/tree/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvDelegates.cs b/compat/tree/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvDelegates.cs
+index 3716d76d9..7e430143b 100644
+--- a/compat/tree/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvDelegates.cs
++++ b/compat/tree/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvDelegates.cs
+@@ -66,6 +66,8 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+         public readonly FuncBinaryInstruction GlslFMax;
+         public readonly FuncBinaryInstruction GlslSMax;
+         public readonly FuncBinaryInstruction GlslFMin;
++        public readonly FuncBinaryInstruction GlslNMax;
++        public readonly FuncBinaryInstruction GlslNMin;
+         public readonly FuncBinaryInstruction GlslSMin;
+         public readonly FuncBinaryInstruction FMod;
+         public readonly FuncBinaryInstruction FMul;
+@@ -104,6 +106,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+         // Ternary
+         public readonly FuncTernaryInstruction GlslFClamp;
+         public readonly FuncTernaryInstruction GlslSClamp;
++        public readonly FuncTernaryInstruction GlslNClamp;
+         public readonly FuncTernaryInstruction GlslFma;
+ 
+         // TernaryS32
+@@ -174,6 +177,8 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+             GlslFMax = context.GlslFMax;
+             GlslSMax = context.GlslSMax;
+             GlslFMin = context.GlslFMin;
++            GlslNMax = context.GlslNMax;
++            GlslNMin = context.GlslNMin;
+             GlslSMin = context.GlslSMin;
+             FMod = context.FMod;
+             FMul = context.FMul;
+@@ -212,6 +217,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+             // Ternary
+             GlslFClamp = context.GlslFClamp;
+             GlslSClamp = context.GlslSClamp;
++            GlslNClamp = context.GlslNClamp;
+             GlslFma = context.GlslFma;
+ 
+             // TernaryS32
+diff --git a/compat/tree/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs b/compat/tree/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
+index 84ba0ddee..9e7d80757 100644
+--- a/compat/tree/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
++++ b/compat/tree/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
+@@ -39,6 +39,9 @@ namespace Ryujinx.Graphics.Shader
+         /// </summary>
+         bool QueryBindlessPhiSeeThrough() => false;
+ 
++        /// <summary>Whether the host can look up a dynamically loaded guest uniform handle in the descriptor pools.</summary>
++        bool QueryHostSupportsBindlessUniformHandles() => false;
++
+         /// <summary>
+         /// S2A（直连）：追不到槽的句柄回退数组（BindlessElimination）里，贴图缓冲与图像的数组长度：直连宿主按槽绑它们（nvn_mtl.m TEXD，tex_dyn_slots），
+         /// 采样贴图照池长（宿主按句柄的编号建池表，nvn_mtl.m pool_gpu）。上游参考实现（MIT）BindlessElimination NvnSlotArrayLength 同此分法。
+diff --git a/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs b/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
+index 059380db6..f583a53b3 100644
+--- a/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
++++ b/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
+@@ -190,13 +190,29 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             ASet(context, x, res);
+         }
+ 
++        // .FTZ (bit 80 of FSET and FSETP): a denormal operand compares as zero (NVIDIA's rule). S2Arm: this used to be left to the GPU, on the premise that
++        // Apple GPUs flush fp32 denormals themselves (measured on an M5 Max, 11-05); an M6 (macOS 27, Metal 4) keeps them, in the relaxed math mode the
++        // loaders use, so 2^-130 != 0 came out true there (tests/ampere_isa FTZ cases red). Vulkan devices are not bound to flush either. Flush explicitly:
++        // |v| below the smallest normal becomes 0 (the zero's sign does not matter to a comparison; NaN stays NaN, as |NaN| < x is false)
++        private static Operand AFtz(EmitterContext context, AmpereOp x, Operand v)
++        {
++            if (!x.Bit(80))
++            {
++                return v;
++            }
++
++            Operand denormal = context.FPCompareLess(context.FPAbsolute(v), ConstF(1.17549435e-38f));
++
++            return context.ConditionalSelect(denormal, ConstF(0), v);
++        }
++
+         // FSET Rd, a, b: 1.0 where (a cmp b) bop P (87..90) holds, else 0.0
+         public static void AFset(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
+             (ASrc a, ASrc b) = ASecond(context, x);
+ 
+-            Operand res = GetFPComparison(context, (FComp)x.Bits(76, 80), AFloat(context, a), AFloat(context, b));
++            Operand res = GetFPComparison(context, (FComp)x.Bits(76, 80), AFtz(context, x, AFloat(context, a)), AFtz(context, x, AFloat(context, b)));
+             res = GetPredLogicalOp(context, (BoolOp)x.Bits(74, 76), res, APred(context, x, 87, 90));
+ 
+             ASet(context, x, context.ConditionalSelect(res, ConstF(1), Const(0)));
+@@ -208,7 +224,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             AmpereOp x = new(context.CurrOp);
+             (ASrc a, ASrc b) = ASecond(context, x);
+ 
+-            Operand cmp = GetFPComparison(context, (FComp)x.Bits(76, 80), AFloat(context, a), AFloat(context, b));
++            Operand cmp = GetFPComparison(context, (FComp)x.Bits(76, 80), AFtz(context, x, AFloat(context, a)), AFtz(context, x, AFloat(context, b)));
+             Operand p = APred(context, x, 87, 90);
+             BoolOp bop = (BoolOp)x.Bits(74, 76);
+ 
+@@ -1611,16 +1627,27 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             ASet(context, x, res, u);
+         }
+ 
+-        // 0x925 Rd（78..80 = 1，无谓词结果）：覆盖到的像素读 1，辅助调用（helper invocation）读 0（上游参考实现（MIT）7bccfc88a 按两支四元组效率视图着色器反推：
+-        // 它们经 SHFL / FSWZADD 把这个值在四元组里求和，一支拿和 - 1 当 4 项调色板的下标，一支画 0.03125 + 0.15625·和）。手头没有表给出名字；别的形式照旧拒。
++        // 0x925 PIXLD Rd（无谓词结果）。78..80 的取值按 Mesa NAK 的 SM70 编码表（src/nouveau/compiler/nak/sm70_encode.rs OpPixLd，MIT）：
++        //   0 MSCOUNT、1 COVMASK、2 CENTROID_OFFSET、3 MY_INDEX、4 INNER_COVERAGE。
++        //   1 COVMASK：单采样目标上覆盖到的像素读 1，辅助调用（helper invocation）读 0（上游参考实现（MIT）7bccfc88a 按两支四元组效率视图着色器反推出同值）；
++        //   3 MY_INDEX：本次调用的采样号（gl_SampleID）。宿主按像素着色、不开逐采样着色，单采样目标上它恒为 0，多采样目标上也只跑采样 0 那一次（#2049：6 支片元开头读它）；
++        //   别的形式照旧拒。
+         // 读辅助调用用 Ryujinx 已有的 IoVariable.ThreadKill（S2R SR_THREAD_KILL 同一内建量：SPIR-V HelperInvocation，MSL simd_is_helper_thread()），不另加枚举
+         public static void APixelCovered(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
+ 
+-            if (x.Bits(78, 81) != 1 || x.Bits(81, 84) != 7 || x.Bits(24, 32) != 0 || x.Bits(32, 48) != 0 || context.TranslatorContext.Definitions.Stage != ShaderStage.Fragment)
++            int form = x.Bits(78, 81);
++
++            if ((form != 1 && form != 3) || x.Bits(81, 84) != 7 || x.Bits(24, 32) != 0 || x.Bits(32, 48) != 0 || context.TranslatorContext.Definitions.Stage != ShaderStage.Fragment)
++            {
++                throw AFail(context, $"0x925 form {form} outside a coverage mask / sample index read in a pixel shader");
++            }
++
++            if (form == 3)
+             {
+-                throw AFail(context, $"0x925 form {x.Bits(78, 81)} outside a covered pixel's read in a pixel shader");
++                ASet(context, x, Const(0), false);
++                return;
+             }
+ 
+             Operand helper = context.Load(StorageKind.Input, IoVariable.ThreadKill);
+diff --git a/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMem.cs b/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMem.cs
+index 065f0361b..27e6f3467 100644
+--- a/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMem.cs
++++ b/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMem.cs
+@@ -58,12 +58,26 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             x(0xb6c, InstName.Txd, ATex, InstProps.Tex);
+             x(0xb6f, InstName.Txq, ATxq, InstProps.Tex);
+             x(0x370, InstName.Txq, ATxq, InstProps.Tex);
++            // S2Arm: handle-in-register forms of the instructions above (0400DDB020648000's 168 shaders, #2049: 100 refused, 91 of them compute). 0xf66 / 0xf6f are
++            // TLD / TXQ with the handle in a uniform register at 40..46 (as 0xf60 / 0xf63 / 0xf6c / 0xf69); 0x36d is TXD with the handle in a register (as 0x361 ...,
++            // but first in the first source block: Mesa NAK nak_nir_lower_tex puts a TXD's handle in src0, every other op's in src1). The surface instructions less
++            // 0x1ff (0x998 / 0x99a SULD, 0x99c / 0x99e SUST, 0x394 SUATOM, 0x3a0 SURED) take the handle in a register at 64..71, 40..59 clear (CuAssembler's sm_86
++            // SULD_R_ARI_R / SUST_ARI_R_R samples; the game's 74 encodings).
++            x(0xf66, InstName.Tld, ATex, InstProps.Tex);
++            x(0x36d, InstName.Txd, ATex, InstProps.Tex);
++            x(0xf6f, InstName.Txq, ATxq, InstProps.Tex);
+             x(0xb97, InstName.Suld, ASurface, N);
+             x(0xb99, InstName.Suld, ASurface, N);
+             x(0xb9b, InstName.Sust, ASurface, N, writesRd: false);
+             x(0xb9d, InstName.Sust, ASurface, N, writesRd: false);
++            x(0x998, InstName.Suld, ASurface, N);
++            x(0x99a, InstName.Suld, ASurface, N);
++            x(0x99c, InstName.Sust, ASurface, N, writesRd: false);
++            x(0x99e, InstName.Sust, ASurface, N, writesRd: false);
+             x(0x593, InstName.Suatom, ASuatom, N);
+             x(0x59f, InstName.Sured, ASured, N, writesRd: false);
++            x(0x394, InstName.Suatom, ASuatom, N);
++            x(0x3a0, InstName.Sured, ASured, N, writesRd: false);
+             x(0xb1d, InstName.Bar, ABar, N, writesRd: false);
+         }
+ 
+@@ -541,69 +555,79 @@ namespace Ryujinx.Graphics.Shader.Instructions
+ 
+         // SULD Rd, [Ra] (0xb97 formatted with a channel mask at 72..76, 0xb99 binary with a size at 73..76) and SUST [Ra], Rb (0xb9b, 0xb9d): the handle as
+         // a texture's (40..59), the dimension at 61..64 (1D, 1D buffer, 1D array, 2D, 2D array, 3D: Maxwell's SuDim)
++        // 0x998 / 0x99a / 0x99c / 0x99e: the same with the handle in a register at 64..71 (see the table), bindless as Maxwell's SULD.B / SUST.B.
+         public static void ASurface(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
+-            (int handle, int cbufSlot) = ATexHandle(context, x);
+-            bool formatted = x.Opcode is 0xb97 or 0xb9b;
++            (bool bindless, int handleReg, int opcode) = ASurfaceHandleReg(context, x);
++            (int handle, int cbufSlot) = bindless ? (0, TextureOperation.DefaultCbufSlot) : ATexHandle(context, x);
++            bool formatted = opcode is 0xb97 or 0xb9b;
+             SuDim dim = (SuDim)x.Bits(61, 64);
+             SuSize size = formatted ? 0 : (SuSize)x.Bits(73, 76);
+             SuRgba mask = formatted ? (SuRgba)x.Bits(72, 76) : 0;
+ 
+-            if (x.Opcode is 0xb97 or 0xb99)
++            if (opcode is 0xb97 or 0xb99)
+             {
+-                EmitSuld(context, CacheOpLd.Ca, dim, size, handle, mask, x.Ra, x.Rd, 0, formatted, false, false, cbufSlot);
++                EmitSuld(context, CacheOpLd.Ca, dim, size, handle, mask, x.Ra, x.Rd, handleReg, formatted, false, bindless, cbufSlot);
+             }
+             else
+             {
+-                EmitSust(context, CacheOpSt.Wb, dim, size, handle, mask, x.Ra, x.Rb, 0, formatted, false, false, cbufSlot);
++                EmitSust(context, CacheOpSt.Wb, dim, size, handle, mask, x.Ra, x.Rb, handleReg, formatted, false, bindless, cbufSlot);
+             }
+         }
+ 
++        // A surface instruction's handle-in-register form (its opcode less 0x1ff): (true, the register at 64..71, the opcode it is a form of). A handle field at 40..59 too is refused.
++        private static (bool Bindless, int HandleReg, int Opcode) ASurfaceHandleReg(EmitterContext context, AmpereOp x)
++        {
++            if (x.Opcode is not (0x998 or 0x99a or 0x99c or 0x99e or 0x394 or 0x3a0))
++            {
++                return (false, 0, x.Opcode);
++            }
++
++            if (x.Bits(40, 60) != 0)
++            {
++                throw AFail(context, "surface handle register and handle field both set");
++            }
++
++            return (true, x.Bits(64, 72), x.Opcode + 0x1ff);
++        }
++
+         // SURED [Ra], Rb (0x59f): an image reduction through a handle, laid out as SUATOM with no result: the coordinates from Ra, the value in Rb, the handle at 40..59, the dimension
+         // at 61..64, the size at 73..76 and the operation at 87..91 (Eglantine's lowering to Maxwell names the fields). Mario Kart World's compute shader adds 1 at (R4, R5) of a 2D
+         // image; its word 2 is SUATOM's in Donkey Kong Bananza's encoding less the predicate result.
+         // S2Arm（上游参考实现（MIT）9507c221c）：操作取 87..91 的 SUATOM 同序字段（ADD / MIN / MAX / INC / DEC / AND / OR / XOR，耀西与神秘图鉴的计算着色器用了 MAX、OR、MIN），
+-        // 其余位仍须是那一式（32 位、无钳位位）；大小非 32 位（其 Nanite 着色器的 MAX.U64）或操作号越过 XOR 照旧拒。句柄在游戏自己的 uniform 缓冲（非 c[2]）的仍拒：宿主没有按 uniform 里的句柄绑图像的那条路
++        // 其余位仍须是那一式（32 位、无钳位位）；大小非 32 位（其 Nanite 着色器的 MAX.U64）或操作号越过 XOR 照旧拒。句柄在游戏自己的 uniform 缓冲（非 c[2]）的带库号下去，同 SULD / SUST（宿主按 uniform 里的句柄绑图像：反射 img_ubo / NVN_RB_IMGU，可做原子）
+         public static void ASured(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
++            (bool bindless, int handleReg, _) = ASurfaceHandleReg(context, x);   // 0x3a0: the handle in a register at 64..71 (the word-2 check below leaves those bits out)
+ 
+-            if ((x.Bits(64, 96) & ~(0xf << 23)) != 0x0010e000 || x.Bits(59, 61) != 0 || x.Bits(87, 91) > (int)RedOp.Xor)
++            if ((x.Bits(64, 96) & ~(0xf << 23) & ~(bindless ? 0xff : 0)) != 0x0010e000 || x.Bits(59, 61) != 0 || x.Bits(87, 91) > (int)RedOp.Xor)
+             {
+                 throw AFail(context, $"SURED form {x.Bits(64, 96):x8}");
+             }
+ 
+-            (int handle, int cbufSlot) = ATexHandle(context, x);
+-
+-            if (cbufSlot != TextureOperation.DefaultCbufSlot)
+-            {
+-                throw AFail(context, $"SURED handle in bank {cbufSlot}");
+-            }
++            (int handle, int cbufSlot) = bindless ? (0, TextureOperation.DefaultCbufSlot) : ATexHandle(context, x);
+ 
+-            // S2Arm: no clamp argument (upstream's EmitSured takes one; ours has none, as EmitSuatom above)
+-            EmitSured(context, (SuDim)x.Bits(61, 64), (RedOp)x.Bits(87, 91), SuatomSize.U32, handle, x.Ra, x.Rb, 0, false, isBindless: false);
++            // S2Arm: no clamp argument (upstream's EmitSured takes one; ours has none, as EmitSuatom above). A handle in another bank goes with its bank, as SULD / SUST's (ASurface)
++            EmitSured(context, (SuDim)x.Bits(61, 64), (RedOp)x.Bits(87, 91), SuatomSize.U32, handle, x.Ra, x.Rb, handleReg, false, isBindless: bindless, cbufSlot: cbufSlot);
+         }
+ 
+         // SUATOM Rd, [Ra], Rb (0x593): an atomic on an image through a handle, laid out as SUST's (handle 40..59, dimension 61..64) and as ATOMG's (operation
+         // 87..91, size 73..76, Pu 81..83). Donkey Kong Bananza's append compute shaders take a counter with it (SUATOM.ADD.U32 on a 1D image, the old value
+-        // shuffled to the warp) before their SUST. Another handle bank or a predicate result is not met in a game: refused.
++        // shuffled to the warp) before their SUST. A handle in another bank goes with its bank (as ASurface; the host binds it from the uniform word, img_ubo); a predicate result is not met in a game: refused.
+         public static void ASuatom(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
+-            (int handle, int cbufSlot) = ATexHandle(context, x);
+-
+-            if (cbufSlot != TextureOperation.DefaultCbufSlot)
+-            {
+-                throw AFail(context, $"SUATOM handle in bank {cbufSlot}");
+-            }
++            (bool bindless, int handleReg, _) = ASurfaceHandleReg(context, x);   // 0x394: the handle in a register at 64..71
++            (int handle, int cbufSlot) = bindless ? (0, TextureOperation.DefaultCbufSlot) : ATexHandle(context, x);
+ 
+             if (x.Bits(81, 84) != 7)
+             {
+                 throw AFail(context, "SUATOM with a predicate result");
+             }
+ 
+-            EmitSuatom(context, (SuDim)x.Bits(61, 64), (SuatomOp)x.Bits(87, 91), (SuatomSize)x.Bits(73, 76), handle, x.Ra, x.Rb, 0, x.Rd, false, isBindless: false, compareAndSwap: false);
++            EmitSuatom(context, (SuDim)x.Bits(61, 64), (SuatomOp)x.Bits(87, 91), (SuatomSize)x.Bits(73, 76), handle, x.Ra, x.Rb, handleReg, x.Rd, false, isBindless: bindless, compareAndSwap: false, cbufSlot: cbufSlot);
+         }
+ 
+         // BAR.SYNC: the workgroup barrier
+@@ -739,9 +763,10 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             Operand boundHandle = null;
+             // 0xf69 and 0x36a are TMML the same way (0xb69's other fields; Kirby Air Riders: 4,776 pixel shaders).
+             bool handleInB = opcode is 0x361 or 0x364 or 0x367 or 0x36a;
+-            bool bindless = handleInB || opcode is 0xf60 or 0xf63 or 0xf6c or 0xf69;
++            bool handleInA = opcode == 0x36d;   // TXD: the handle first in the first block (see the table)
++            bool bindless = handleInB || handleInA || opcode is 0xf60 or 0xf63 or 0xf66 or 0xf6c or 0xf69;
+ 
+-            if (opcode is 0xf60 or 0xf63 or 0xf6c or 0xf69)
++            if (opcode is 0xf60 or 0xf63 or 0xf66 or 0xf6c or 0xf69)
+             {
+                 int ur = x.Bits(40, 46);
+ 
+@@ -750,7 +775,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+ 
+             if (bindless)
+             {
+-                opcode = opcode is 0xf63 or 0xf6c or 0xf69 ? opcode - 0x400 : opcode is 0x364 or 0x367 or 0x36a ? opcode + 0x7ff : 0xb60;
++                opcode = opcode is 0xf63 or 0xf66 or 0xf6c or 0xf69 ? opcode - 0x400 : opcode is 0x364 or 0x367 or 0x36a or 0x36d ? opcode + 0x7ff : 0xb60;
+             }
+ 
+             TexDim dim = ATexDim(context, x.Bits(61, 64));
+@@ -828,7 +853,13 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             if (opcode == 0xb6c)
+             {
+                 int n0 = coords + (isArray || offset ? 1 : 0);
+-                (List<Operand> a, List<Operand> b) = ATexBlocks(context, x, n0, 2 * coords);
++                (List<Operand> a, List<Operand> b) = ATexBlocks(context, x, n0 + (handleInA ? 1 : 0), 2 * coords);
++
++                if (handleInA)
++                {
++                    boundHandle = a[0];
++                    a = a.GetRange(1, a.Count - 1);
++                }
+ 
+                 if (bindless)
+                 {
+@@ -1101,7 +1132,9 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             int mask = x.Bits(72, 76);
+             // 0x370 is to 0xb6f as 0x361 to 0xb60: the handle in a register, Ra, with the LOD after it (Fire Emblem Fortune's Weave's lighting: MOV R1c, R64; MOV R1d, RZ; TXQ R1d, R1c). The shape
+             // has no field here and the size query does not depend on it, so 2D, as Maxwell's bindless TXQ
+-            bool bindless = x.Opcode == 0x370;
++            // 0xf6f: the handle in a uniform register at 40..46 (as 0xf60's), Ra the LOD alone
++            bool handleInUr = x.Opcode == 0xf6f;
++            bool bindless = x.Opcode == 0x370 || handleInUr;
+             (int handle, int cbufSlot) = bindless ? (0, TextureOperation.DefaultCbufSlot) : ATexHandle(context, x);
+             SamplerType type = bindless ? SamplerType.Texture2D : context.TranslatorContext.GpuAccessor.QuerySamplerType(handle);
+             TextureFlags flags = bindless ? TextureFlags.Bindless : TextureFlags.None;
+@@ -1116,7 +1149,14 @@ namespace Ryujinx.Graphics.Shader.Instructions
+ 
+             Operand Src(int reg) => reg >= RegisterConsts.RegisterZeroIndex ? Const(0) : context.Copy(Register(reg, RegisterType.Gpr));
+ 
+-            Operand[] sources = bindless ? [Src(x.Ra), Src(x.Ra + 1)] : [Src(x.Ra)];
++            Operand UrHandle()
++            {
++                int ur = x.Bits(40, 46);
++
++                return ur == RegisterConsts.UniformZeroIndex ? Const(0) : context.Copy(Register(ur, RegisterType.Uniform));
++            }
++
++            Operand[] sources = handleInUr ? [UrHandle(), Src(x.Ra)] : bindless ? [Src(x.Ra), Src(x.Ra + 1)] : [Src(x.Ra)];
+ 
+             if (query == 0)
+             {
+diff --git a/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatArithmetic.cs b/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatArithmetic.cs
+index 7d974a370..443e07315 100644
+--- a/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatArithmetic.cs
++++ b/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatArithmetic.cs
+@@ -161,7 +161,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             Operand srcB = GetSrcReg(context, op.SrcB);
+             Operand srcC = GetSrcReg(context, op.SrcC);
+ 
+-            EmitFfma(context, Instruction.FP32, srcA, srcB, srcC, op.Dest, op.NegA, op.NegC, op.Sat, op.WriteCC);
++            EmitFfma(context, Instruction.FP32, srcA, srcB, srcC, op.Dest, op.NegA, op.NegC, op.Sat, op.WriteCC, op.Fmz);
+         }
+ 
+         public static void FfmaI(EmitterContext context)
+@@ -172,7 +172,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             Operand srcB = GetSrcImm(context, Imm20ToFloat(op.Imm20));
+             Operand srcC = GetSrcReg(context, op.SrcC);
+ 
+-            EmitFfma(context, Instruction.FP32, srcA, srcB, srcC, op.Dest, op.NegA, op.NegC, op.Sat, op.WriteCC);
++            EmitFfma(context, Instruction.FP32, srcA, srcB, srcC, op.Dest, op.NegA, op.NegC, op.Sat, op.WriteCC, op.Fmz);
+         }
+ 
+         public static void FfmaC(EmitterContext context)
+@@ -183,7 +183,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             Operand srcB = GetSrcCbuf(context, op.CbufSlot, op.CbufOffset);
+             Operand srcC = GetSrcReg(context, op.SrcC);
+ 
+-            EmitFfma(context, Instruction.FP32, srcA, srcB, srcC, op.Dest, op.NegA, op.NegC, op.Sat, op.WriteCC);
++            EmitFfma(context, Instruction.FP32, srcA, srcB, srcC, op.Dest, op.NegA, op.NegC, op.Sat, op.WriteCC, op.Fmz);
+         }
+ 
+         public static void FfmaRc(EmitterContext context)
+@@ -194,7 +194,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             Operand srcB = GetSrcReg(context, op.SrcC);
+             Operand srcC = GetSrcCbuf(context, op.CbufSlot, op.CbufOffset);
+ 
+-            EmitFfma(context, Instruction.FP32, srcA, srcB, srcC, op.Dest, op.NegA, op.NegC, op.Sat, op.WriteCC);
++            EmitFfma(context, Instruction.FP32, srcA, srcB, srcC, op.Dest, op.NegA, op.NegC, op.Sat, op.WriteCC, op.Fmz);
+         }
+ 
+         public static void Ffma32i(EmitterContext context)
+@@ -205,7 +205,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             Operand srcB = GetSrcImm(context, op.Imm32);
+             Operand srcC = GetSrcReg(context, op.Dest);
+ 
+-            EmitFfma(context, Instruction.FP32, srcA, srcB, srcC, op.Dest, op.NegA, op.NegC, op.Sat, op.WriteCC);
++            EmitFfma(context, Instruction.FP32, srcA, srcB, srcC, op.Dest, op.NegA, op.NegC, op.Sat, op.WriteCC, op.Fmz);
+         }
+ 
+         public static void FmulR(EmitterContext context)
+@@ -215,7 +215,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             Operand srcA = GetSrcReg(context, op.SrcA);
+             Operand srcB = GetSrcReg(context, op.SrcB);
+ 
+-            EmitFmul(context, Instruction.FP32, op.Scale, srcA, srcB, op.Dest, op.NegA, op.Sat, op.WriteCC);
++            EmitFmul(context, Instruction.FP32, op.Scale, srcA, srcB, op.Dest, op.NegA, op.Sat, op.WriteCC, op.Fmz);
+         }
+ 
+         public static void FmulI(EmitterContext context)
+@@ -225,7 +225,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             Operand srcA = GetSrcReg(context, op.SrcA);
+             Operand srcB = GetSrcImm(context, Imm20ToFloat(op.Imm20));
+ 
+-            EmitFmul(context, Instruction.FP32, op.Scale, srcA, srcB, op.Dest, op.NegA, op.Sat, op.WriteCC);
++            EmitFmul(context, Instruction.FP32, op.Scale, srcA, srcB, op.Dest, op.NegA, op.Sat, op.WriteCC, op.Fmz);
+         }
+ 
+         public static void FmulC(EmitterContext context)
+@@ -235,7 +235,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             Operand srcA = GetSrcReg(context, op.SrcA);
+             Operand srcB = GetSrcCbuf(context, op.CbufSlot, op.CbufOffset);
+ 
+-            EmitFmul(context, Instruction.FP32, op.Scale, srcA, srcB, op.Dest, op.NegA, op.Sat, op.WriteCC);
++            EmitFmul(context, Instruction.FP32, op.Scale, srcA, srcB, op.Dest, op.NegA, op.Sat, op.WriteCC, op.Fmz);
+         }
+ 
+         public static void Fmul32i(EmitterContext context)
+@@ -245,7 +245,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             Operand srcA = GetSrcReg(context, op.SrcA);
+             Operand srcB = GetSrcImm(context, op.Imm32);
+ 
+-            EmitFmul(context, Instruction.FP32, MultiplyScale.NoScale, srcA, srcB, op.Dest, false, op.Sat, op.WriteCC);
++            EmitFmul(context, Instruction.FP32, MultiplyScale.NoScale, srcA, srcB, op.Dest, false, op.Sat, op.WriteCC, op.Fmz);
+         }
+ 
+         public static void Hadd2R(EmitterContext context)
+@@ -418,20 +418,36 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             bool negateB,
+             bool negateC,
+             bool saturate,
+-            bool writeCC)
++            bool writeCC,
++            Fmz fmz = 0)
+         {
+             bool isFP64 = fpType == Instruction.FP64;
+ 
+             srcB = context.FPNegate(srcB, negateB, fpType);
+             srcC = context.FPNegate(srcC, negateC, fpType);
+ 
+-            Operand res = context.FPSaturate(context.FPFusedMultiplyAdd(srcA, srcB, srcC, fpType), saturate, fpType);
++            Operand res = context.FPSaturate(EmitFmz(context, fmz, srcA, srcB, context.FPFusedMultiplyAdd(srcA, srcB, srcC, fpType), srcC), saturate, fpType);
+ 
+             SetDest(context, res, rd, isFP64);
+ 
+             SetFPZnFlags(context, res, writeCC, fpType);
+         }
+ 
++        // S2Arm: .FMZ (FMUL bits 44-45 / FMUL32I and FFMA bits 53-54 = 2): a product with a zero factor is zero whatever the other factor
++        //   (Direct3D 9's rule: Inf or NaN times 0 is 0, not NaN). Maxwell honours it; ignoring it turns 0 * Inf into NaN, which then smears through
++        //   blur passes (#798: one-pixel horizontal red / green streaks). Same rule as the Ampere path (InstEmitAmpereAlu AFmz). FP32 only
++        private static Operand EmitFmz(EmitterContext context, Fmz fmz, Operand a, Operand b, Operand res, Operand zeroProduct)
++        {
++            if (fmz != Fmz.Fmz)
++            {
++                return res;
++            }
++
++            Operand zero = context.BitwiseOr(context.FPCompareEqual(a, ConstF(0)), context.FPCompareEqual(b, ConstF(0)));
++
++            return context.ConditionalSelect(zero, zeroProduct, res);
++        }
++
+         private static void EmitFmul(
+             EmitterContext context,
+             Instruction fpType,
+@@ -441,11 +457,13 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             int rd,
+             bool negateB,
+             bool saturate,
+-            bool writeCC)
++            bool writeCC,
++            Fmz fmz = 0)
+         {
+             bool isFP64 = fpType == Instruction.FP64;
+ 
+             srcB = context.FPNegate(srcB, negateB, fpType);
++            Operand factorA = srcA;
+ 
+             if (scale != MultiplyScale.NoScale)
+             {
+@@ -473,7 +491,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                 srcA = context.FPMultiply(srcA, scaleConst, fpType);
+             }
+ 
+-            Operand res = context.FPSaturate(context.FPMultiply(srcA, srcB, fpType), saturate, fpType);
++            Operand res = context.FPSaturate(EmitFmz(context, fmz, factorA, srcB, context.FPMultiply(srcA, srcB, fpType), ConstF(0)), saturate, fpType);
+ 
+             SetDest(context, res, rd, isFP64);
+ 
+diff --git a/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatComparison.cs b/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatComparison.cs
+index e70afd74c..f149b2d77 100644
+--- a/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatComparison.cs
++++ b/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatComparison.cs
+@@ -211,7 +211,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             Operand srcA = GetSrcReg(context, op.SrcA);
+             Operand srcB = GetSrcReg(context, op.SrcB);
+ 
+-            EmitFset(context, op.FComp, op.Bop, srcA, srcB, op.SrcPred, op.SrcPredInv, op.Dest, op.AbsA, op.AbsB, op.NegA, op.NegB, op.BVal, op.WriteCC);
++            EmitFset(context, op.FComp, op.Bop, srcA, srcB, op.SrcPred, op.SrcPredInv, op.Dest, op.AbsA, op.AbsB, op.NegA, op.NegB, op.BVal, op.WriteCC, ftz: op.Ftz);
+         }
+ 
+         public static void FsetC(EmitterContext context)
+@@ -221,7 +221,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             Operand srcA = GetSrcReg(context, op.SrcA);
+             Operand srcB = GetSrcCbuf(context, op.CbufSlot, op.CbufOffset);
+ 
+-            EmitFset(context, op.FComp, op.Bop, srcA, srcB, op.SrcPred, op.SrcPredInv, op.Dest, op.AbsA, op.AbsB, op.NegA, op.NegB, op.BVal, op.WriteCC);
++            EmitFset(context, op.FComp, op.Bop, srcA, srcB, op.SrcPred, op.SrcPredInv, op.Dest, op.AbsA, op.AbsB, op.NegA, op.NegB, op.BVal, op.WriteCC, ftz: op.Ftz);
+         }
+ 
+         public static void FsetI(EmitterContext context)
+@@ -231,7 +231,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             Operand srcA = GetSrcReg(context, op.SrcA);
+             Operand srcB = GetSrcImm(context, Imm20ToFloat(op.Imm20));
+ 
+-            EmitFset(context, op.FComp, op.Bop, srcA, srcB, op.SrcPred, op.SrcPredInv, op.Dest, op.AbsA, op.AbsB, op.NegA, op.NegB, op.BVal, op.WriteCC);
++            EmitFset(context, op.FComp, op.Bop, srcA, srcB, op.SrcPred, op.SrcPredInv, op.Dest, op.AbsA, op.AbsB, op.NegA, op.NegB, op.BVal, op.WriteCC, ftz: op.Ftz);
+         }
+ 
+         public static void FsetpR(EmitterContext context)
+@@ -255,7 +255,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                 op.AbsB,
+                 op.NegA,
+                 op.NegB,
+-                op.WriteCC);
++                op.WriteCC,
++                ftz: op.Ftz);
+         }
+ 
+         public static void FsetpI(EmitterContext context)
+@@ -279,7 +280,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                 op.AbsB,
+                 op.NegA,
+                 op.NegB,
+-                op.WriteCC);
++                op.WriteCC,
++                ftz: op.Ftz);
+         }
+ 
+         public static void FsetpC(EmitterContext context)
+@@ -303,7 +305,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                 op.AbsB,
+                 op.NegA,
+                 op.NegB,
+-                op.WriteCC);
++                op.WriteCC,
++                ftz: op.Ftz);
+         }
+ 
+         public static void Hset2R(EmitterContext context)
+@@ -390,12 +393,13 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             bool negateB,
+             bool boolFloat,
+             bool writeCC,
+-            bool isFP64 = false)
++            bool isFP64 = false,
++            bool ftz = false)
+         {
+             Instruction fpType = isFP64 ? Instruction.FP64 : Instruction.FP32;
+ 
+-            srcA = context.FPAbsNeg(srcA, absoluteA, negateA, fpType);
+-            srcB = context.FPAbsNeg(srcB, absoluteB, negateB, fpType);
++            srcA = FlushDenormal(context, context.FPAbsNeg(srcA, absoluteA, negateA, fpType), ftz && !isFP64);
++            srcB = FlushDenormal(context, context.FPAbsNeg(srcB, absoluteB, negateB, fpType), ftz && !isFP64);
+ 
+             Operand res = GetFPComparison(context, cmpOp, srcA, srcB, fpType);
+             Operand pred = GetPredicate(context, srcPred, srcPredInv);
+@@ -435,12 +439,13 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             bool negateA,
+             bool negateB,
+             bool writeCC,
+-            bool isFP64 = false)
++            bool isFP64 = false,
++            bool ftz = false)
+         {
+             Instruction fpType = isFP64 ? Instruction.FP64 : Instruction.FP32;
+ 
+-            srcA = context.FPAbsNeg(srcA, absoluteA, negateA, fpType);
+-            srcB = context.FPAbsNeg(srcB, absoluteB, negateB, fpType);
++            srcA = FlushDenormal(context, context.FPAbsNeg(srcA, absoluteA, negateA, fpType), ftz && !isFP64);
++            srcB = FlushDenormal(context, context.FPAbsNeg(srcB, absoluteB, negateB, fpType), ftz && !isFP64);
+ 
+             Operand p0Res = GetFPComparison(context, cmpOp, srcA, srcB, fpType);
+             Operand p1Res = context.BitwiseNot(p0Res);
+@@ -522,6 +527,21 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             context.Copy(Register(destPredInv, RegisterType.Predicate), p1Res);
+         }
+ 
++        // S2Arm: .FTZ on FSET / FSETP (FP32): a denormal operand compares as zero (NVIDIA's rule). This was left to the GPU on the premise that Apple GPUs
++        // flush fp32 denormals themselves; an M6 (macOS 27, Metal 4) keeps them in the relaxed math mode the loaders use, and Vulkan devices are not bound to
++        // flush either (tests/ampere_isa Maxwell FTZ cases). |v| below the smallest normal becomes 0; NaN stays NaN (|NaN| < x is false). Same as Ampere AFtz
++        private static Operand FlushDenormal(EmitterContext context, Operand v, bool ftz)
++        {
++            if (!ftz)
++            {
++                return v;
++            }
++
++            Operand denormal = context.FPCompareLess(context.FPAbsolute(v), ConstF(1.17549435e-38f));
++
++            return context.ConditionalSelect(denormal, ConstF(0), v);
++        }
++
+         private static Operand GetFPComparison(EmitterContext context, FComp cond, Operand srcA, Operand srcB, Instruction fpType = Instruction.FP32)
+         {
+             Operand res;
+diff --git a/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitMemory.cs b/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitMemory.cs
+index 1d1a73956..437bd8ed8 100644
+--- a/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitMemory.cs
++++ b/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitMemory.cs
+@@ -232,6 +232,22 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                         context.BranchIfFalse(lblRetry, context.ICompareEqual(seen, old));
+                         res = old;
+                     }
++                    else if (type == AtomSize.F16x2FtzRn)
++                    {
++                        // S2Arm 11-17: a packed pair of half-float adds (RED / ATOM .F16x2.FTZ.RN; a full scan of 25 packaged libraries, 501,335 shaders, found 2 in one game,
++                        // which the log-and-drop path lost). The same compare-and-swap loop as the 32-bit float add above: each half of the word is added in 32 bits and packed
++                        // back, rounding to nearest (an fp32 sum of two halves rounded to half is the correctly rounded half sum: 24 bits >= 2 x 11 + 2); half denormals are kept, not
++                        // flushed as FTZ would. Returns the word before this thread's add
++                        Operand lblRetry = Label();
++                        context.MarkLabel(lblRetry);
++                        Operand old = context.Load(storageKind, e0, e1);
++                        Operand lo = context.FPAdd(context.UnpackHalf2x16Low(old), context.UnpackHalf2x16Low(value));
++                        Operand hi = context.FPAdd(context.UnpackHalf2x16High(old), context.UnpackHalf2x16High(value));
++                        Operand sum = context.PackHalf2x16(lo, hi);
++                        Operand seen = context.AtomicCompareAndSwap(storageKind, e0, e1, old, sum);
++                        context.BranchIfFalse(lblRetry, context.ICompareEqual(seen, old));
++                        res = old;
++                    }
+                     else
+                     {
+                         context.TranslatorContext.GpuAccessor.Log($"Invalid reduction type: {type}.");
+diff --git a/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitSurface.cs b/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitSurface.cs
+index 462476e14..f2c792329 100644
+--- a/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitSurface.cs
++++ b/compat/tree/src/Ryujinx.Graphics.Shader/Instructions/InstEmitSurface.cs
+@@ -189,7 +189,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             int dest,
+             bool byteAddress,
+             bool isBindless,
+-            bool compareAndSwap)
++            bool compareAndSwap,
++            int cbufSlot = TextureOperation.DefaultCbufSlot)
+         {
+             SamplerType type = ConvertSamplerType(dimensions);
+ 
+@@ -283,7 +284,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                 type,
+                 format,
+                 flags,
+-                TextureOperation.DefaultCbufSlot,
++                cbufSlot,
+                 imm);
+ 
+             Operand res = context.ImageAtomic(type, format, flags, setAndBinding, sources);
+@@ -471,7 +472,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             int srcB,
+             int srcC,
+             bool byteAddress,
+-            bool isBindless)
++            bool isBindless,
++            int cbufSlot = TextureOperation.DefaultCbufSlot)
+         {
+             SamplerType type = ConvertSamplerType(dimensions);
+ 
+@@ -558,7 +560,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                 type,
+                 format,
+                 flags,
+-                TextureOperation.DefaultCbufSlot,
++                cbufSlot,
+                 imm);
+ 
+             context.ImageAtomic(type, format, flags, setAndBinding, sources);
+diff --git a/compat/tree/src/Ryujinx.Graphics.Shader/StructuredIr/AstOptimizer.cs b/compat/tree/src/Ryujinx.Graphics.Shader/StructuredIr/AstOptimizer.cs
+index 8f7e61267..5dbe61ce7 100644
+--- a/compat/tree/src/Ryujinx.Graphics.Shader/StructuredIr/AstOptimizer.cs
++++ b/compat/tree/src/Ryujinx.Graphics.Shader/StructuredIr/AstOptimizer.cs
+@@ -49,13 +49,13 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
+                         if (propVar.Defs.Count == 1 && isWorthPropagating)
+                         {
+                             int effects = GetMemoryEffects(assignment.Source);
+-                            if ((effects & MemoryEffect) == 0 &&
++                            if ((effects & (MemoryEffect | LaneDependent)) == 0 &&
+                                 ((effects & MutableRead) == 0 ||
+                                     (memoryPropagation ??= new(mainBlock)).CanPropagate(assignment, propVar)))
+                             {
+                                 PropagateExpression(propVar, assignment.Source);
+                             }
+-                            else if (propVar.Uses.Count > 0)
++                            else if (propVar.Uses.Count > 0 && (effects & LaneDependent) == 0)
+                             {
+                                 // Only branch where #1414 changes output: the old code propagated here.
+                                 AstMemoryOrderStats.Kept++;
+@@ -84,6 +84,10 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
+         // and only move mutable reads along paths with no intervening memory effect.
+         private const int MutableRead = 1;
+         private const int MemoryEffect = 2;
++        // S2Arm: a subgroup operation's result depends on which lanes are active where it runs. Moved to its use it can land after
++        //   the other lanes returned (a task shader's "leader lane writes popcount(ballot)": the ballot of the leader alone, one
++        //   mesh group instead of 32 — 04008E001F098000 near sea), so it stays at its definition. Removing an unused one is fine.
++        private const int LaneDependent = 4;
+ 
+         private static int GetMemoryEffects(IAstNode node)
+         {
+@@ -101,6 +105,12 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
+                 effects |= MutableRead;
+             }
+ 
++            if (inst is Instruction.Ballot or Instruction.VoteAll or Instruction.VoteAllEqual or Instruction.VoteAny or
++                Instruction.Shuffle or Instruction.ShuffleDown or Instruction.ShuffleUp or Instruction.ShuffleXor)
++            {
++                effects |= LaneDependent;
++            }
++
+             if (inst.IsAtomic() || inst is Instruction.ImageAtomic or Instruction.Call or
+                 Instruction.Store or Instruction.ImageStore or Instruction.Barrier or
+                 Instruction.MemoryBarrier or Instruction.GroupMemoryBarrier)
+diff --git a/compat/tree/src/Ryujinx.Graphics.Shader/Translation/AttributeUsage.cs b/compat/tree/src/Ryujinx.Graphics.Shader/Translation/AttributeUsage.cs
+index 77e0f7bea..d899b173a 100644
+--- a/compat/tree/src/Ryujinx.Graphics.Shader/Translation/AttributeUsage.cs
++++ b/compat/tree/src/Ryujinx.Graphics.Shader/Translation/AttributeUsage.cs
+@@ -262,6 +262,20 @@ namespace Ryujinx.Graphics.Shader.Translation
+             MergeOutputUserAttributes(gpPassthrough, -1, Array.Empty<int>());
+         }
+ 
++        /// <summary>S2A：单独翻译、不知道下一阶段读哪些分量时，当作下一阶段读本阶段写到的每个输出位置的全部 4 个分量——
++        /// 只写了部分分量的位置，其余分量按 Maxwell 缺省 (0, 0, 0, 1) 补写（EmitOutputsInitialization）。位置集合不变（不加 varying）；
++        /// 配上片元后读到的值与按实际片元链接翻译（SetNextStage）逐分量相同</summary>
++        public void S2ANextReadsOwnOutputs()
++        {
++            UInt128 mask = UInt128.Zero;
++            for (int used = UsedOutputAttributes; used != 0; used &= used - 1)
++            {
++                mask |= (UInt128)0xF << (BitOperations.TrailingZeroCount(used) * 4);
++            }
++
++            NextInputAttributesComponents |= mask;
++        }
++
+         private void MergeOutputUserAttributes(bool gpPassthrough, int mask, IEnumerable<int> perPatch)
+         {
+             _nextUsedInputAttributes = mask;
+diff --git a/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs b/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs
+index 6afc7cf24..0a5306223 100644
+--- a/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs
++++ b/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs
+@@ -68,26 +68,11 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+                 return false;
+             }
+ 
++            // S2A：句柄从哪来都走整池数组（上游只放行常量缓冲 / 输入 / 存储缓冲读出的句柄，其余删掉取样、结果当 0，是为避开整池绑定开销的人为限制）。
++            //   句柄经算术、共享 / 全局内存、守卫下拼成的 phi（#82）等来源原先读成 0、物体全黑；硬件就是按句柄的值读池，这里同样按值读。
++            //   宿主按池表整段绑（iOS 池表指针、安卓整池描述符数组、通用宿主 TextureBindingsArrayCache），代价只落在原先就画错的着色器上
+             Operand bindlessHandle = texOp.GetSource(0);
+ 
+-            if (bindlessHandle.AsgOp is PhiNode phi)
+-            {
+-                for (int srcIndex = 0; srcIndex < phi.SourcesCount; srcIndex++)
+-                {
+-                    Operand phiSource = phi.GetSource(srcIndex);
+-
+-                    if (phiSource.AsgOp is not PhiNode && !IsBindlessAccessAllowed(phiSource) &&
+-                        !(gpuAccessor.QueryBindlessPhiSeeThrough() && IsGuardedTableHandle(bindlessHandle)))
+-                    {
+-                        return false;
+-                    }
+-                }
+-            }
+-            else if (!IsBindlessAccessAllowed(bindlessHandle))
+-            {
+-                return false;
+-            }
+-
+             Operand textureHandle = OperandHelper.Local();
+             Operand samplerHandle = OperandHelper.Local();
+             Operand textureIndex = OperandHelper.Local();
+@@ -147,58 +132,6 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             return true;
+         }
+ 
+-        // S2A（直连，#82 八方旅人0 落叶）：守卫下拼成的句柄（@P R = c[2][t] | c[2][s]）与读处的守卫对不上时，寄存器在读不执行的路径上还装着别的值（坐标、浮点中间量），
+-        // phi 汇合后既不是同一个句柄也不全来自常量缓冲。只要汇合的值里有 c[2] 分离采样器表（IsSeparateSamplerWord）拼出的句柄，就按运行时句柄走回退数组：
+-        // 读执行的路径上值必是拼好的句柄，其余输入只出现在读不执行的路径上。上游原样是把读整个删掉、结果当 0（落叶的风摆掩码读成 0，预深度与基础通道位置不一致，深度 EQUAL 落空成黑块）
+-        private static bool IsGuardedTableHandle(Operand handle)
+-        {
+-            List<Operand> leaves = new();
+-            CollectLeaves(handle, leaves);
+-
+-            foreach (Operand leaf in leaves)
+-            {
+-                if (leaf.AsgOp is not Operation op || op.Inst != Instruction.BitwiseOr)
+-                {
+-                    continue;
+-                }
+-
+-                List<Operand> words = new();
+-                CollectLeaves(op.GetSource(0), words);
+-                CollectLeaves(op.GetSource(1), words);
+-
+-                if (words.Exists(IsSeparateSamplerWord))
+-                {
+-                    return true;
+-                }
+-            }
+-
+-            return false;
+-        }
+-
+-        private static bool IsBindlessAccessAllowed(Operand bindlessHandle)
+-        {
+-            if (bindlessHandle.Type == OperandType.ConstantBuffer)
+-            {
+-                // Bindless access with handles from constant buffer is allowed.
+-
+-                return true;
+-            }
+-
+-            if (bindlessHandle.AsgOp is not Operation handleOp ||
+-                handleOp.Inst != Instruction.Load ||
+-                (handleOp.StorageKind != StorageKind.Input && handleOp.StorageKind != StorageKind.StorageBuffer))
+-            {
+-                // Right now, we only allow bindless access when the handle comes from a shader input or storage buffer.
+-                // This is an artificial limitation to prevent it from being used in cases where it
+-                // would have a large performance impact of loading all textures in the pool.
+-                // It might be removed in the future, if we can mitigate the performance impact.
+-
+-                return false;
+-            }
+-
+-            return true;
+-        }
+-
+         private static bool TryConvertBindless(BasicBlock block, ResourceManager resourceManager, IGpuAccessor gpuAccessor, TextureOperation texOp)
+         {
+             if (texOp.Inst == Instruction.TextureSample || texOp.Inst.IsTextureQuery())
+diff --git a/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessToArray.cs b/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessToArray.cs
+index e95901c87..b324e790f 100644
+--- a/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessToArray.cs
++++ b/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessToArray.cs
+@@ -173,6 +173,13 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+                     continue;
+                 }
+ 
++                // Guest uniforms can hold tables of arbitrary layout and length. Keep the
++                // loaded handle for the pool lookup instead of clamping its buffer offset (#1956).
++                if (src0CbufSlot > NvnTextureBufferIndex && gpuAccessor.QueryHostSupportsBindlessUniformHandles())
++                {
++                    continue;
++                }
++
+                 Operand ldcSrc1 = handleAsgOp.GetSource(1);
+ 
+                 // We expect field index 0 to be accessed.
+diff --git a/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BranchElimination.cs b/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BranchElimination.cs
+index ab988f70e..c170202cc 100644
+--- a/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BranchElimination.cs
++++ b/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BranchElimination.cs
+@@ -7,7 +7,9 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+     {
+         public static bool RunPass(BasicBlock block)
+         {
+-            if (block.HasBranch && IsRedundantBranch((Operation)block.GetLastOp(), Next(block)))
++            BasicBlock nextBlock = Next(block);
++
++            if (block.HasBranch && IsRedundantBranch(block, (Operation)block.GetLastOp(), nextBlock))
+             {
+                 block.Branch = null;
+ 
+@@ -17,13 +19,14 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             return false;
+         }
+ 
+-        private static bool IsRedundantBranch(Operation current, BasicBlock nextBlock)
++        private static bool IsRedundantBranch(BasicBlock block, Operation current, BasicBlock nextBlock)
+         {
+             // Here we check that:
+             // - The current block ends with a branch.
+             // - The next block only contains a branch.
+             // - The branch on the next block is unconditional.
+             // - Both branches are jumping to the same location.
++            // - Target block has no PhiNode distinguishing direct jump from block vs fallthrough via nextBlock.
+             // In this case, the branch on the current block can be removed,
+             // as the next block is going to jump to the same place anyway.
+ 
+@@ -37,7 +40,53 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+                 return false;
+             }
+ 
+-            return current.Dest == next.Dest;
++            return current.Dest == next.Dest && !HasPhiConflict(block, nextBlock, block.Branch);
++        }
++
++        private static bool HasPhiConflict(BasicBlock block, BasicBlock nextBlock, BasicBlock target)
++        {
++            if (target == null)
++            {
++                return false;
++            }
++
++            foreach (INode node in target.Operations)
++            {
++                if (node is not PhiNode phi)
++                {
++                    if (node is CommentNode)
++                    {
++                        continue;
++                    }
++
++                    break;
++                }
++
++                Operand blockSrc = null;
++                Operand nextSrc = null;
++
++                for (int i = 0; i < phi.SourcesCount; i++)
++                {
++                    BasicBlock pred = phi.GetBlock(i);
++
++                    if (pred == block)
++                    {
++                        blockSrc = phi.GetSource(i);
++                    }
++                    else if (pred == nextBlock)
++                    {
++                        nextSrc = phi.GetSource(i);
++                    }
++                }
++
++                if ((blockSrc != null || nextSrc != null) &&
++                    (blockSrc == null || nextSrc == null || !Utils.IsSameOperand(blockSrc, nextSrc)))
++                {
++                    return true;
++                }
++            }
++
++            return false;
+         }
+ 
+         private static BasicBlock Next(BasicBlock block)
+diff --git a/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs b/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
+index cd184fddf..e21be992c 100644
+--- a/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
++++ b/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
+@@ -53,6 +53,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+     static class GlobalToStorage
+     {
+         private const int DriverReservedCb = 0;
++        private const int AmpereOwnConstantCb = 1;   // NVN2: the shader's own constant segment (nvn_refl NVN_RB_C1)
+ 
+         enum LsMemoryType
+         {
+@@ -2462,7 +2463,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+ 
+             if (globalAddress.Type == OperandType.ConstantBuffer)
+             {
+-                return GetBaseAddressCbWithOffset(globalAddress, Const(0), 0);
++                return GetBaseAddressCbWithOffset(globalAddress, Const(0), 0, gtsContext.Ampere);
+             }
+ 
+             Operation operation = globalAddress.AsgOp as Operation;
+@@ -2494,7 +2495,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+                     offset = src1;
+                 }
+ 
+-                SearchResult result = GetBaseAddressCbWithOffset(baseAddr, offset, 0);
++                SearchResult result = GetBaseAddressCbWithOffset(baseAddr, offset, 0, gtsContext.Ampere);
+                 if (result.Found)
+                 {
+                     return result;
+@@ -2526,17 +2527,17 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             if (gtsContext.Ampere && src1.Type == OperandType.ConstantBuffer && src2.Type == OperandType.ConstantBuffer &&
+                 src1.GetCbufSlot() == DriverReservedCb && src2.GetCbufSlot() != DriverReservedCb)
+             {
+-                return GetBaseAddressCbWithOffset(src1, src2, constOffset);
++                return GetBaseAddressCbWithOffset(src1, src2, constOffset, gtsContext.Ampere);
+             }
+ 
+             if (src1.Type != OperandType.ConstantBuffer ||
+                 (src1.Type == OperandType.ConstantBuffer && src2.Type == OperandType.ConstantBuffer) ||
+                 (src2.Type == OperandType.ConstantBuffer && src2.GetCbufSlot() == DriverReservedCb))
+             {
+-                return GetBaseAddressCbWithOffset(src2, src1, constOffset);
++                return GetBaseAddressCbWithOffset(src2, src1, constOffset, gtsContext.Ampere);
+             }
+ 
+-            return GetBaseAddressCbWithOffset(src1, src2, constOffset);
++            return GetBaseAddressCbWithOffset(src1, src2, constOffset, gtsContext.Ampere);
+         }
+ 
+         private static SearchResult FindBaseAddressCbFromMemory(GtsContext gtsContext, Operation operation, int constOffset, bool needsOffset)
+@@ -2563,8 +2564,18 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             return SearchResult.NotFound;
+         }
+ 
+-        private static SearchResult GetBaseAddressCbWithOffset(Operand baseAddress, Operand offset, int constOffset)
++        private static SearchResult GetBaseAddressCbWithOffset(Operand baseAddress, Operand offset, int constOffset, bool ampere)
+         {
++            // Ampere (NVN2): c1 is the shader's own constant segment, compiled into the program, so it never holds a GPU address; a value read from it is
++            //   an offset added to a base held elsewhere (D-94H2: pointer register + c1 0x70 taken as a storage buffer at c1:0, which the host has no slot for).
++            //   Take the other operand when it is a constant buffer, else leave the access to the raw memory path.
++            if (ampere && baseAddress.Type == OperandType.ConstantBuffer && baseAddress.GetCbufSlot() == AmpereOwnConstantCb)
++            {
++                return offset.Type == OperandType.ConstantBuffer && offset.GetCbufSlot() != AmpereOwnConstantCb
++                    ? GetBaseAddressCbWithOffset(offset, baseAddress, constOffset, ampere)
++                    : SearchResult.NotFound;
++            }
++
+             if (baseAddress.Type == OperandType.ConstantBuffer)
+             {
+                 int sbCbSlot = baseAddress.GetCbufSlot();
+diff --git a/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/Utils.cs b/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/Utils.cs
+index b4305f59e..144f03b20 100644
+--- a/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/Utils.cs
++++ b/compat/tree/src/Ryujinx.Graphics.Shader/Translation/Optimizations/Utils.cs
+@@ -34,7 +34,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             return elemIndexSrc.Type == OperandType.Constant && elemIndexSrc.Value == elemIndex;
+         }
+ 
+-        private static bool IsSameOperand(Operand x, Operand y)
++        public static bool IsSameOperand(Operand x, Operand y)
+         {
+             if (x.Type != y.Type || x.Value != y.Value)
+             {
+diff --git a/compat/tree/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs b/compat/tree/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
+index 60b2a2369..fb66f59c4 100644
+--- a/compat/tree/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
++++ b/compat/tree/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
+@@ -218,6 +218,15 @@ namespace Ryujinx.Graphics.Shader.Translation
+         /// 非直通型（异度神剑3 131 支里 129 支）只记它自己写的输出，片元可能读、它没写的 32 个通用输出由读取变体按缺省值 (0, 0, 0, 1) 直接给（S2AReaderDefaultsUnwritten）：
+         /// 补进记录的话每个发射顶点要多存 128 字常数（95bfab6122539993 记录步长 5 → 133），场景帧几千笔几何绘制、每帧 GPU 1.5–3.3 秒、帧临时缓冲攒爆（10-31）。
+         /// 直通型照旧按「片元读全部 32 个」转发（转发的是输入的值，只能进记录）</summary>
++        /// <summary>S2A：离线库单独翻译顶点 / 曲面细分求值阶段（不配片元）：本阶段写到的输出位置一律写满 4 个分量（AttributeUsage.S2ANextReadsOwnOutputs）。
++        /// 不补就留给驱动的未定义值：片元读到没写的分量时与按实际片元链接的现编不同（0100F2C0115B6000 开场洞穴，片元读位置 0 的 w，
++        /// 现编补 1、库件未定义，雾密度整张算错、画面变亮）</summary>
++        public void S2ASetStandaloneCompleteOutputs()
++        {
++            if (AttributeUsage.RequiresLinkedVaryingInterface) return;
++            if (Definitions.Stage == ShaderStage.Vertex || Definitions.Stage == ShaderStage.TessellationEvaluation) AttributeUsage.S2ANextReadsOwnOutputs();
++        }
++
+         public void S2ASetStandaloneGeometryNextFragment()
+         {
+             if (Definitions.Stage != ShaderStage.Geometry) return;
+diff --git a/graphics/tools/direct/dsh/Dsh.cs b/graphics/tools/direct/dsh/Dsh.cs
+index 989215463..0f17b29e6 100644
+--- a/graphics/tools/direct/dsh/Dsh.cs
++++ b/graphics/tools/direct/dsh/Dsh.cs
+@@ -96,7 +96,7 @@ namespace S2A.Dsh
+ 
+         public const string AstMemKept = "_astmem_kept";   // #1429 验收计数在出包产物（PackFiles）里的后缀
+         /// <summary>出一个键：成功返回写出的文件名；失败抛 DshError。tablesDir = 答案表 / 配对表所在目录（运行时 $S2A_GAME_DATA/shaders/direct）</summary>
+-        public static List<string> Compile(string key, string stage, byte[] code, byte[] ctl, string outDir, ISpvCross xc, string tablesDir, string workRoot = null)
++        public static List<string> Compile(string key, string stage, byte[] code, byte[] ctl, string outDir, ISpvCross xc, string tablesDir, string workRoot = null, bool bindlessUniformHandles = true)
+         {
+             if (!Regex.IsMatch(key ?? "", @"\A[0-9a-f]{16}\z")) throw new DshError("bad key", "键不是 16 位小写十六进制：" + key);
+             if (Array.IndexOf(Stages, stage) < 0 && !(PackOut && (stage == "hs" || stage == "ds")))   // 曲面外壳 / 域只在出包（dsh_batch）翻：设备首遇现编不支持曲面阶段（宿主没有曲面现编路径）
+@@ -112,6 +112,7 @@ namespace S2A.Dsh
+             {
+                 if (!PackOut) foreach (var n in OutNames(key)) { try { File.Delete(Path.Combine(outDir, n)); } catch { } }   // 这次出的就是留下的（离线链部分重建先删这些键的产物）
+                 var (j, c1) = c.JobFor(stage, code, ctl);
++                j["bindless_uniform_handles"] = bindlessUniformHandles;
+                 c.TranslateFirst(j);
+                 c.Finish(j, c1);
+                 // #1429 验收：本键各次翻译里 #1414 规则保留下来的定义数（每线程计数，本线程刚翻完本键），随产物进出库缓存，dsh_batch 汇总行「ast mem order kept」读它
+diff --git a/graphics/tools/direct/dsh/DshVk.cs b/graphics/tools/direct/dsh/DshVk.cs
+index acaf8f479..29cb39578 100644
+--- a/graphics/tools/direct/dsh/DshVk.cs
++++ b/graphics/tools/direct/dsh/DshVk.cs
+@@ -369,7 +369,9 @@ namespace S2A.Dsh
+         {
+             if (stage is "gs" or "hs" or "ds") throw new DshError("export failed", $"{stage} 着色器不出 .spv（#783 只出 vs / ps / cs）");
+             PackSpv = DshCompiler.PackOut ? new Dictionary<string, byte[]>() : null;
+-            var written = DshCompiler.Compile(key, stage, code, ctl, outDir, xc, tablesDir, workRoot);
++            // Keep reflection on the same binding contract as VulkanSpv. Only Metal uses
++            // the descriptor-pool pointer ABI for dynamic handles read from guest uniforms.
++            var written = DshCompiler.Compile(key, stage, code, ctl, outDir, xc, tablesDir, workRoot, bindlessUniformHandles: false);
+             string jsonName = key + "_b.json", spvName = key + "_b.spv";
+             string jsonText = !DshCompiler.PackOut ? File.ReadAllText(Path.Combine(outDir, jsonName))
+                 : DshCompiler.PackFiles != null && DshCompiler.PackFiles.TryGetValue(jsonName, out var t) ? t
+diff --git a/translator/dmsh_xlate/Program.cs b/translator/dmsh_xlate/Program.cs
+index 4bcad7a26..4fc61ef67 100644
+--- a/translator/dmsh_xlate/Program.cs
++++ b/translator/dmsh_xlate/Program.cs
+@@ -79,6 +79,7 @@ static class SwshXlate
+         public int QuerySamplerArrayLengthFromPool() => 1 << 12;
+         public int QueryTextureArrayLengthFromBuffer(int slot) => 32;
+         public int QueryTextureArrayLengthFromPool() => 1 << 20;
++        public bool QueryHostSupportsBindlessUniformHandles() => _job["bindless_uniform_handles"] is JsonNode enabled && (bool)enabled;
+         public int QueryBindlessSlotArrayLength() => 32;
+ 
+         string Get(string table, int slot) => _job[table] is JsonObject t && t[slot.ToString()] is JsonNode n ? (n is JsonObject o ? (string)o["type"] : (string)n) : null;
+@@ -270,6 +271,7 @@ static class SwshXlate
+     {
+         var c = Translator.CreateContext(0, acc, new TranslationOptions(TargetLanguage.Spirv, TargetApi.Vulkan, flags));
+         if (geometry) c.S2ASetStandaloneGeometryNextFragment();
++        else c.S2ASetStandaloneCompleteOutputs();   // vertex / tessellation evaluation translated alone: complete every output location it writes (unwritten components (0, 0, 0, 1)), as a linked translation gives the fragment shader; the on-device translator (S2A.Dsh) compiles this file too
+         return c;
+     }
+ 
