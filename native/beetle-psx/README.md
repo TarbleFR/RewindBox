@@ -167,8 +167,15 @@ Effets attendus :
 - `FrameCount` des shaders slang n'avance qu'aux images remises (comportement existant des doublons) ;
 - le compteur FPS de l'overlay compte toujours les trames émulées.
 
-Contrôles : compilation hôte sans avertissement ; correctif appliqué sur une copie propre de `10e4b0c6`. Gain non
-mesuré sur iPhone.
+Contrôles : compilation hôte sans avertissement ; correctif appliqué sur une copie propre de `10e4b0c6`. Compilation
+iOS ([run 47828616383](https://github.com/TarbleFR/RewindBox/actions/runs/47828616383), commit `cb0a34d3`, aucun
+avertissement dans `rhi_lib_vulkan.c`). Collection `16064158060` vérifiée et épinglée :
+- `mednafen_psx_hw_libretro` `2fd5166d…` : arm64, iOS 14.0, `jitInterface` 1, export `_rewindbox_libretro_jit_install`,
+  exports et imports identiques au pin précédent ;
+- seuls ce binaire, `identity.json` et `LIBRETRO_CORES.txt` diffèrent de `16061193924`, et `mednafen_psx_libretro` est
+  identique.
+
+Aucune IPA. Gain non mesuré sur iPhone.
 
 ## Écritures par le chemin C (Lightrec, décembre 2026)
 
