@@ -779,6 +779,17 @@ pour ceux à carte décalée ; des pipelines distincts pour ces dessins. `glsl_s
 `vk_pipeline_cache.cpp` versionnent le cache disque de shaders : la première session après la mise à jour du cœur
 recompile les shaders du jeu ; mesurer à partir de la deuxième. Fidélité graphique non validée sur appareil.
 
+**Compilation iOS du lot 4.** Run [47835761785](https://github.com/TarbleFR/RewindBox/actions/runs/47835761785)
+(commit `955dee1c`, job `source-cores`, 15 min 32 s), réussi ; artefact
+`LibretroCores-955dee1cf2ea3952ad713fcda3cb05aa74fc51c8` (id `16068573440`, `56 624 732` octets,
+`sha256:b9b1b9913900ce4a123ad2cc8e6a5cf589e507b02584b7f50fb384f1774bed83`, expire le 21 décembre), téléchargé et
+vérifié : `azahar_libretro` `8211469f31501f559b549502d65b93a69fd843d32baf680b3c86df26028faae7` (`17 334 680` octets,
+Mach-O arm64, iOS 14.0, SDK 26.2, interface JIT 1, export `_rewindbox_libretro_jit_install`, exports et imports
+identiques à ceux du lot 3, sources GLSL du lot présentes, `sourcePatch` `d17fa34a…`). Le commit contient aussi le
+lot 2 de Beetle PSX HW d'une autre session : comparée membre par membre à sa collection `16068685129` (247 fichiers),
+seuls `azahar_libretro`, `identity.json` et `Libretro-Licenses/LIBRETRO_CORES.txt` diffèrent, les 244 autres
+fichiers sont identiques octet pour octet. Épinglée dans `COLLECTIONS`. Aucune IPA.
+
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 
 1. Collection compilée par le job `source-cores` de ce commit, adoptée par une IPA privée (autre session) ; la
