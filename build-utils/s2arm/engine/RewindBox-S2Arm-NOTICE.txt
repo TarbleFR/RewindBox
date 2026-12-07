@@ -183,3 +183,14 @@ DshXfpInput parity, host stability/memory/lazy-zeroing/park-resume/fluid-PSO/
 MetalFX Frame Generation & ABI) while removing speculative post-0319 overlays.
 All third-party notices (including the seedds/nxnative MIT notice above) remain
 preserved. No new third-party dependency or Nintendo data is added.
+
+RewindBox patches 0326 through 0329 (6 December 2026, after the clean 0320–0325
+base) keep a title's own 30 FPS on the exact 60 Hz display link with the
+frame's 33.3 ms hold when the bridge asks for the base link at the game's 30
+(0326), trace the display link's lead and the displayed intervals (0327),
+add an optional skip of the pipeline look-ahead scan when nothing is left to
+compile (0328, off by default) and add pass, clear, dispatch, argument and
+submission cause counters (0329). These changes to the S2Arm sources are
+provided under Apache-2.0; the new header rb_link_lead.h carries the MIT
+license, like the other RewindBox headers. No new third-party dependency or
+Nintendo data is added.

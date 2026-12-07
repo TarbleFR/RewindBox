@@ -1,6 +1,6 @@
 # S2Arm — état des chantiers au 30 novembre 2026
 
-> **6 décembre 2026 — référence actuelle :** moteur consolidé 0320–0327, livré dans l'IPA privée 890 et préservé dans la 891. Vérifier le [pin courant](../build-utils/s2arm/engine-pin.json) et [l'état courant](AI_TASK_BOARD.md#s2arm). Les constats datés ci-dessous ne sont pas des objectifs de reprise. Appliquer [AGENTS.md §6](../AGENTS.md#6-optimisations-directes--preuve-sur-appareil).
+> **6 décembre 2026 — référence actuelle :** moteur épuré 0320–0325 (IPA privée 892), suivi du lot 0326–0329 ([Fire Emblem, ville principale](#fire-emblem-ville-principale-lot-03260329-6-décembre)). Vérifier le [pin courant](../build-utils/s2arm/engine-pin.json) et [l'état courant](AI_TASK_BOARD.md#s2arm). Les constats datés ci-dessous ne sont pas des objectifs de reprise. Appliquer [AGENTS.md §6](../AGENTS.md#6-optimisations-directes--preuve-sur-appareil).
 
 **Reprise exclusivement manuelle.** Ce document remplace les anciens fichiers de reprise GPU et CPU `NEXT.md` et `NEXT_CPU.md`. Il conserve leurs résultats et les pistes ouvertes ; il ne constitue ni une mission en cours ni une consigne de relance. Aucun agent, minuterie, tâche T3 ou nouvelle exécution automatique ne doit être créé sur cette base. Seule la demande explicite du mainteneur ouvre un chantier, qui s'arrête au résultat demandé.
 
@@ -98,6 +98,14 @@
 - Écarté avec preuve : seau à une multiplication pour les clés de 8 octets (gain du banc dû à ses propres clés).
 - Données manquantes pour la suite : un profil CPU du moteur courant (les captures fournies datent de l'IPA 844), un temps GPU par passe pour Zelda et Fire Emblem.
 - [Lecture, méthode et limites](evidence/s2arm-fps-heat-ram-0639-0647.md#7-ipa-859--journaux-du-30-novembre-lot-0662) · [registre](../build-utils/s2arm/engine/README.md#0662---journaux-859--copies-de-profondeur-et-dispatchs-30-novembre). Compilation iPhoneOS du lot à lire dans son run ; aucun gain mesuré sur iPhone, score inchangé.
+
+## Fire Emblem, ville principale, lot 0326–0329 (6 décembre)
+
+- Journaux physiques du 6 décembre (iPhone 16 Pro Max, A18 Pro, IPA 892, moteur épuré `0320`–`0325`, session débranchée, ville = images `5401`–`16200`) : `26,97` présentations/s, vitesse `89,9 %`, GPU occupé `891` ms/s. Le fil de jeu `nx-81` limite `25` fenêtres sur `36` (soumission NVN p50 `12,7`–`20,0` ms pour `1 290`–`2 330` dessins), le GPU les `11` autres (p50 `33,8`–`36,9` ms). `1 572` images sur `10 800` dépassent `33,3` ms, dont `1 548` avec le GPU fini à temps : sur le lien exact 30 Hz (`0237`), chacune reste `66,7` ms à l'écran.
+- `0326` : quand le pont demande le lien de base au 30 du jeu, le 30 FPS d'un titre en promotion reste sur le lien 60 Hz avec la retenue de `33,3` ms de l'image ; une image en retard sort au rafraîchissement suivant (`+16,7` ms) ; l'attente de vidange suit le mode que le lien 30 Hz remplacé aurait appliqué, avec sa retenue (`1` s, doublée par les va-et-vient), sa porte de cadence et son recul. Modèle hôte : intervalles `≥ 66,7` ms `7,18 %` → `1,62 %`, plus d'intervalles de `50` ms, même FPS moyen. `S2A_RB_GAME30_BASE_LINK=0` : lien exact 30 Hz, comme avant.
+- `0327` et `0329` : observation seule (avance du lien et causes des intervalles affichés ; causes des passes d'effacement, des barrières de dispatch, du trafic des textures d'affichage, des copies de profondeur, des blocs d'arguments et des morceaux de soumission). Les lignes `0329` sont formatées hors du fil de soumission ; le chronométrage par phase de la soumission est coupé par défaut (`S2A_RB_SUBMIT_PHASES=1`).
+- `0328` : saut du balayage de prédiction des pipelines au bind quand rien n'est à compiler (`1,437` ms par image mesurés au fil de jeu en ville) ; coupé par défaut, gain et risque non mesurés (`S2A_RB_LOOK_IDLE=1` pour un A/B).
+- Données manquantes : temps GPU par passe (aucun correctif GPU chiffrable), énergie par image. FPS, chauffe et énergie sur A18 Pro non mesurés ; score inchangé. [Registre](../build-utils/s2arm/engine/README.md#03260329--fire-emblem-ville-principale--cadence-du-30-du-jeu-et-compteurs-de-cause-6-décembre-2026).
 
 ## Lot historique 0663-0709
 
