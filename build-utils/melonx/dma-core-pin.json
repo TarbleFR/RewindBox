@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "7593baeb07c9131f921d16377c7e9e3d8db08d8e",
-  "run": 47879488459,
-  "job": 146840063919,
-  "attempt": 1,
+  "source": "ffd1805bc43029fa09f4202244b2da180c96a392",
+  "run": 47895100698,
+  "job": 146910040777,
+  "attempt": 2,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16088800280,
-  "name": "MeloNX-engine-7593baeb07c9131f921d16377c7e9e3d8db08d8e",
-  "bytes": 101759368,
-  "sha256": "bbab92c43c83e4799a62ef859526f854171b67cc7af63f401c6f751e6173831e",
-  "expiresAt": "2027-03-07T17:30:02Z",
+  "artifact": 16095288351,
+  "name": "MeloNX-engine-ffd1805bc43029fa09f4202244b2da180c96a392",
+  "bytes": 101764497,
+  "sha256": "b66fc6db45189122bc2dfa6086ede4bc270a6bb352c5d7fa056c779430a199da",
+  "expiresAt": "2027-03-07T19:10:26Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "91d78ea88a509d93bb362bbd0bcbfdb9ce0c082142bfff489d9bfc5fd75530ee",
-      "bytes": 39458696
+      "sha256": "0c3682abc8d42becdd6d3c84be90b840fa5bb34e609c10be53cb7bd5c57bb39a",
+      "bytes": 39475088
     },
     "iossimulator-arm64": {
-      "sha256": "e5a67d3c71c68f9f670f34d981177f5b5fbaa7533ca701b52329295891f72f01",
+      "sha256": "e1a5c0020a0883e88fd2ca10bcde0ed1966349c6de49aa69dd3d880f3c39828f",
       "bytes": 39800104
     }
   },
   "identities": {
-    "ios-arm64": "8afe8a6f5b2e966e7553a54d119faeb7425407f5ce339edc1e055c0f37c38f6d",
-    "iossimulator-arm64": "b734069734f4d84a649000fdb606c1b8f575ebe7c4356e833c43dce199b2327f"
+    "ios-arm64": "689590456446d1c396d68ecf1847e420e7bcf44b0821bddddb7af1e738297b4d",
+    "iossimulator-arm64": "5419b87028f384abccefb5fc62c8c043379144cafd5fd91098fd5fe36f5f99a8"
   },
-  "contractSha256": "28ebf7e27bc08519da1449ebafff0093f50b88fd6cb4b8980e82758dc66a27ce",
-  "resultSha256": "607370932d1de63797efeba77de8a32743a98bf09dc439825bb489df37a458d5",
-  "packagedFingerprint": "877824d1440b757882a6f4754a0492a33efd8ce2dd2a2f39925bf8d351dd357d",
+  "contractSha256": "60e378090884e17f26ad530926be9cf9de9fbee27e96d0395e0049c54e222135",
+  "resultSha256": "50a5efdfd07a048863c9d2583d598b4f6e810222c19bacf43b50a1067c36d9c2",
+  "packagedFingerprint": "33b63a6134ff7e3415a6188d2f510a1faa733dc57895834fabbd62bb5e698370",
   "replaces": {
-    "source": "776bb062a0f5a98a5773bc7be654c48f297c4306",
-    "run": 47861847128,
-    "artifact": 16080730189,
-    "packagedFingerprint": "378ede50e3f15d14e3cd3f727edb89a200b99c1940d33dbd90b99804b26199c3",
-    "reason": "Core 776bb062a plus one adapter, every title: adapt_vertex_handle_rebind (PipelineBase.cs) - a vertex buffer that SetVertexBuffers binds by handle (a stride that is not a multiple of 4 on Apple GPUs of family 5 and later, whose MoltenVK 1.4.2 vertex stride alignment is 1; every vertex buffer on earlier ones), without restride and with a range of at most 128 KiB, records the buffer its handle resolved to, its handle, range, stride, descriptor index and command buffer (no reference taken, VertexBufferState unchanged); Rebind marks such a slot dirty when a write overlaps its range, so the next draw binds it again through one mirror holding every byte written until then, where the draws of the command buffer kept reading the bytes from before the write; the same binding sent again, still bound in the command buffer it was recorded in, is kept without rebind or pipeline invalidation; the records of slots a call leaves unbound are cleared before its loop, a larger range keeps the delivered path, a backing swap moves the record. The aligned path, restrided buffers, index buffers, the draw-time bind loop and BufferHolder's mirror and upload rules stay. Derived from the code (no new counter); the IPA 895 capture (99 457 SetVertexBuffers and 97 101 BufferSetData in 5.05 s on the render thread) does not say how many bindings take the handle path. Checked here: fresh 197-adapter preparation, PipelineBase.cs only, reversal exact, Vulkan backend built with no new warning, contract 571 checks, adapter order 197; the producer's two simulator sessions passed. Not run on a device; graphics fidelity not validated on a device; no gain claimed."
+    "source": "7593baeb07c9131f921d16377c7e9e3d8db08d8e",
+    "run": 47879488459,
+    "artifact": 16088800280,
+    "packagedFingerprint": "877824d1440b757882a6f4754a0492a33efd8ce2dd2a2f39925bf8d351dd357d",
+    "reason": "Core 7593baeb0 plus one adapter, every title: adapt_descriptor_set_reuse (DescriptorSetUpdater.cs, ShaderCollection.cs, PipelineLayoutCacheEntry.cs) - the template path gathers a dirty set's bytes first, in the updater's own buffer, every binding resolved as delivered (same Get calls, mirrors and dummies), then compares them with the bytes the same program wrote last at that set index; equal, and the layout's set cursors not restarted since (a generation that advances whenever they restart: another command buffer, or the same one submitted again), that set, held by the command buffer recording, is bound again: no set taken, nothing written (vkUpdateDescriptorSetWithTemplate, one argument-buffer write per descriptor in MoltenVK); otherwise a set is taken from the cursor and written from those bytes, and the program records the set, a copy of the bytes (allocated once per program and set index) and the generation. Helper and effect programs, layouts a helper shares, templates over 16 KiB, push descriptors, the path without templates and the separate array sets keep the delivered path; layouts, templates, dirty rules and the bind call are unchanged (no pipeline cache invalidation). Context measured on core 866451b57 (IPA 895 capture, segment 4): 157 337/44 277/134 201/6 811 sets holding 8 187 688 descriptors written in 5 058 ms for 175 895 draw preparations, descriptor stage 1 143 ms of that window on the render thread; the capture does not say how many writes repeat bytes the command buffer already holds. Checked here: fresh 198-adapter preparation, the three files only, reversal exact, Vulkan backend built with no new warning, contract 571 checks, adapter order 198. Producer attempt 1 (job 146895416893) failed in its smoke step only: the simulator report read passed with two sessions, but one stray NSLog line followed it in smoke.json (stderr redirected on a background queue); attempt 2 of the same run, on the same source, passed and is the one pinned. Not run on a device; graphics fidelity not validated on a device; no gain claimed."
   }
 }
