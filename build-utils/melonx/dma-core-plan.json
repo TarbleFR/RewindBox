@@ -212,7 +212,9 @@
   "build-utils/melonx/adapt_clean_correctness_fixes.py",
   "build-utils/melonx/adapt_donor_kernel_zero.py",
   "build-utils/melonx/adapt_small_buffer_pools.py",
-  "build-utils/melonx/adapt_descriptor_set_sharing.py"
+  "build-utils/melonx/adapt_descriptor_set_sharing.py",
+  "build-utils/melonx/adapt_apple_period_waits.py",
+  "build-utils/melonx/adapt_kernel_schedule_path.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
