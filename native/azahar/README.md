@@ -757,9 +757,10 @@ surfaces cachées (HSR) : chaque échantillon couvert est ombré. Le journal ne 
 
 **Preuves (banc lavapipe, `rbharness`).**
 - Les 30 exécutions du jeu de la série 16 : images et audio identiques au lot 3 (`ALL_FIDELITY_OK`, 30 sur 30). Les
-  six charges de stress passent de 12 à 4 dessins remplaçant la profondeur par image (les 4 restants sont en
-  W-buffer) ; autres compteurs identiques, hormis une création d'image décalée sur `immediate` et `simple_tri`
-  (bruit déjà présent entre deux cœurs où le chemin était inactif).
+  huit exécutions des cinq charges de stress qui en ont (`rbstress`, `mk7c`, `mk7d`, `mk7e`, `mk7f`) passent de 12
+  à 4 dessins remplaçant la profondeur par image (les 4 restants sont en W-buffer) ; autres compteurs identiques,
+  hormis une création d'image décalée sur `immediate` et `simple_tri` (bruit déjà présent entre deux cœurs où le
+  chemin était inactif).
 - Dans ces charges, les décalques sont décalés vers l'arrière et entièrement cachés. Nouvelle charge
   `rbstress_decal` (`tools/azahar_bench`, ajoutée à `suite.sh`) : décalques décalés vers la caméra et embrumés,
   décalque semi-transparent aussi grand que le sol (traverse le plan proche), décalque traversant le plan lointain,
