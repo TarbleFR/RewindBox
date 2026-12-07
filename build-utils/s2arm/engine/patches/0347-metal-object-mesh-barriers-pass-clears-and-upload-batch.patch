@@ -1,0 +1,253 @@
+From f1d109e81a08ed71683bbf8bb6c22ee0783d9dd4 Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Tue, 8 Dec 2026 00:06:07 +0100
+Subject: [PATCH] nvn: Object/Mesh relaxed barriers, fast size_clears, CPU
+ upload batching, MS copy resolve and 3D limit
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 117 +++++++++++++++++++++------------
+ 1 file changed, 76 insertions(+), 41 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index c0b879662..8ca8401a6 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -1838,7 +1838,7 @@ static inline MTLRenderStages rb_m3_mesh_stages(void) { return g_mesh_ok && barr
+ // Encoders of the old queue g_q (readbacks, diagnostics) end with a plain endEncoding: a fence orders only the encoders of one queue. relaxed: a draw pass begun without the consumer
+ // barrier (DM_NVN_BARRIER=game) waits before its fragment stage only, as on Metal 4 its vertex work may overlap the previous pass's fragments
+ static inline void m3_wait(id e, int render, int relaxed) {
+-    if (render) [(id<MTLRenderCommandEncoder>)e waitForFence:g_fence3 beforeStages:relaxed ? MTLRenderStageFragment : (MTLRenderStageVertex | rb_m3_mesh_stages())];
++    if (render) [(id<MTLRenderCommandEncoder>)e waitForFence:g_fence3 beforeStages:relaxed ? (MTLRenderStageFragment | rb_m3_mesh_stages()) : (MTLRenderStageVertex | rb_m3_mesh_stages())];
+     else [(id<MTLBlitCommandEncoder>)e waitForFence:g_fence3];   // the compute encoder's selector is the same
+ }
+ // RewindBox (patch 0028, check C10): placement heaps made (nvn_sparse_tiles.inc sp_slot; 0 again at a session's end). While there is one, the queue barrier an encoder begins with
+@@ -2412,9 +2412,9 @@ static inline void enc_r_end_pass(id e) {
+     rb_draw_encoder_ended(e);
+     if (!barrier_game()) { m4_end(e); return; }
+     if (g_m3) { m4_end(e); g_last_end_relaxed = 1; return; }   // the fence is updated after the fragment stage either way (and the object and mesh stages: rb_m3_mesh_stages); the next pass waits before its fragments only (enc_r_begin_pass)
+-    // RewindBox (patch 0353, nxnative e7750541): the object and mesh stages too, which a task / mesh pipeline runs in place of the vertex stage (Mario Kart World and Zelda
+-    //   draw with them): their writes are done and flushed before later fragment, dispatch and copy work. Every Metal 4 GPU has them; a pass that ran none has nothing there to wait for
+-    gp_end(e); [(id<MTL4CommandEncoder>)e barrierAfterStages:MTLStageVertex | MTLStageObject | MTLStageMesh | MTLStageFragment beforeQueueStages:MTLStageFragment | MTLStageDispatch | MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
++    // RewindBox (patch 0353, nxnative e7750541; upstream 855b28fd9): the object and mesh stages too, which a task / mesh pipeline runs in place of the vertex stage (Mario Kart World and Zelda
++    //   draw with them): their writes are done and flushed before later object, mesh, fragment, dispatch and copy work (vertex stays excluded so vertex work can overlap prior fragments).
++    gp_end(e); [(id<MTL4CommandEncoder>)e barrierAfterStages:MTLStageVertex | MTLStageObject | MTLStageMesh | MTLStageFragment beforeQueueStages:MTLStageObject | MTLStageMesh | MTLStageFragment | MTLStageDispatch | MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
+     [e endEncoding]; main_barrier_reset(); g_last_end_relaxed = 1;
+ }
+ static inline id enc_r_begin(id d) {
+@@ -8099,16 +8099,16 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
+         nvn_sparse_copy(t->pool, part, (uint64_t)(uintptr_t)t->mem, t->L.size); src = part;
+     }
+     if (rb) src = rb;   // RewindBox (patch 0016): what the game does not hold reads 0, as a sparse pool's unmapped pages do
++    if (g_cb && g_up_cb && mt == reuse && [g_up_texs containsObject:mt]) up_flush_cause(UP_ISOLATED);   // Metal 4: two blits to the same texture in one encoder are unordered
+     up_begin();
+     // RewindBox (patch 0020): one staging buffer up to RB_UP_PIECE, as before; a larger one, or one Metal refuses, goes in pieces (rb_up_pieces)
+-    // Only batch first uploads with an open main submission. Re-uploads can target
+-    // a resource already in use. Standalone work and large allocations keep their flush.
+-    BOOL small = rb_course_exact() && on_sub_thread() && g_cb && mt != reuse &&
++    // Sub-allocate small/medium first uploads from a shared block on the submit thread to avoid per-texture MTLBuffer + residency churn.
++    BOOL small = on_sub_thread() && g_cb && mt != reuse && !sparse &&
+                  total > 0 && total <= RB_CPU_UPLOAD_BLOCK / 4;
+     // Medium first uploads enter an existing block only when they fit. No new
+     // block is opened by this path and the current batch caps still apply.
+     NSUInteger aligned = (g_cpu_upload_next + 255u) & ~(NSUInteger)255u;
+-    BOOL medium = !small && first && rb_course_exact() && on_sub_thread() && g_cb && !sparse &&
++    BOOL medium = !small && first && on_sub_thread() && g_cb && mt != reuse && !sparse &&
+                   total > 0 && total <= RB_CPU_UPLOAD_BLOCK / 2 && g_cpu_upload_block &&
+                   aligned <= g_cpu_upload_block.length && total <= g_cpu_upload_block.length - aligned &&
+                   rb_spec_may(0);
+@@ -8213,10 +8213,18 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
+         return nil;
+     }
+     if (join && stage_cpu) rb_upload_add(RB_UT_JOINED, 1);
+-    if (pooled || join) [g_up_texs addObject:mt]; // queued blits hold unretained destinations until flush
+-    if (!pooled && !join) up_flush_cause(UP_ISOLATED);
+-    else if (g_up_keep_bytes >= RB_CPU_UPLOAD_BATCH || g_nup_blits >= 256)
+-        up_flush_cause(UP_BATCH_LIMIT);
++    if (g_cb && !fromRing) {   // upstream e2d91f719 (#2393): keep CPU-deswizzled uploads in the open batch during a replay submission instead of stalling per texture
++        [g_up_texs addObject:mt];
++        uint64_t cap = rb_gov_on() ? MIN((uint64_t)UP_KEEP_CAP, MAX((uint64_t)UP_SLOT_BLOCK, rb_gov_quota(RB_GOV_UPLOAD) / (unsigned)rb_up_n()))
++                                   : (pooled || join ? (uint64_t)RB_CPU_UPLOAD_BATCH : (uint64_t)(64ull << 20));
++        if (g_up_keep_bytes >= cap || g_nup_blits >= 256) up_flush_cause(UP_BATCH_LIMIT);
++    } else if (pooled || join) {
++        [g_up_texs addObject:mt]; // queued blits hold unretained destinations until flush
++        if (g_up_keep_bytes >= RB_CPU_UPLOAD_BATCH || g_nup_blits >= 256)
++            up_flush_cause(UP_BATCH_LIMIT);
++    } else {
++        up_flush_cause(UP_ISOLATED);
++    }
+     return mt;
+ }
+ // Zero newly created non-packaged textures: a new Metal texture's content is undefined, while a freshly mapped memory pool on the Switch reads as 0. Games depend on it: SMBW's fountain water surface uses a 512×1 RGBA16F wave texture
+@@ -11291,36 +11299,50 @@ static int rb_private_clear_pass(MTL4RenderPassDescriptor *pd) {
+ static uint64_t g_bigc_n;
+ static void size_clears(id pd0) {
+     MTLRenderPassDescriptor *pd = (MTLRenderPassDescriptor *)pd0;
+-    NSUInteger pw, ph; pass_dims(pd0, (NSUInteger)R.rt.n, &pw, &ph);
+-    for (int i = 0; i <= R.rt.n && i <= 8; i++) {
+-        int ds = i == R.rt.n || i == 8;
+-        MTLRenderPassAttachmentDescriptor *a = !ds ? pd.colorAttachments[i] : pd.depthAttachment.texture ? pd.depthAttachment : pd.stencilAttachment;
+-        int cd = ds && pd.depthAttachment.texture && pd.depthAttachment.loadAction == MTLLoadActionClear, cs = ds && pd.stencilAttachment.texture && pd.stencilAttachment.loadAction == MTLLoadActionClear;
+-        if (!a.texture || bcrt_is(a.texture) || (ds ? !cd && !cs : a.loadAction != MTLLoadActionClear)) { if (ds) break; continue; }
+-        tex_extent e = tex_extent_at(NULL, a.texture, a.level, a.slice);
+-        if (e.physical.width <= pw && e.physical.height <= ph) { if (ds) break; continue; }
++    int nc = R.rt.n < 8 ? R.rt.n : 8;
++    MTLRenderPassAttachmentDescriptor *att[10] = {nil}; id<MTLTexture> tex[10] = {nil};
++    unsigned cand = 0;
++    for (int i = 0; i < nc; i++) {
++        MTLRenderPassColorAttachmentDescriptor *a = pd.colorAttachments[i]; id<MTLTexture> t = a.texture;
++        att[i] = a; tex[i] = t;
++        if (t && a.loadAction == MTLLoadActionClear && !bcrt_is(t)) cand |= 1u << i;
++    }
++    att[8] = pd.depthAttachment; tex[8] = att[8].texture;
++    att[9] = pd.stencilAttachment; tex[9] = att[9].texture;
++    int dk = tex[8] ? 8 : 9;
++    int cd = tex[8] && att[8].loadAction == MTLLoadActionClear, cs = tex[9] && att[9].loadAction == MTLLoadActionClear;
++    if (tex[dk] && (cd || cs) && !bcrt_is(tex[dk])) cand |= 1u << 8;
++    if (!cand) return;
++    NSUInteger w[10] = {0}, h[10] = {0}, pw = 0, ph = 0;
++    for (int k = 0; k < 10; k++) if (tex[k]) {
++        NSUInteger lv = att[k].level;
++        w[k] = mip_extent(tex[k].width, lv); h[k] = mip_extent(tex[k].height, lv);
++        pw = pw && pw < w[k] ? pw : w[k]; ph = ph && ph < h[k] ? ph : h[k];
++    }
++    for (int i = 0; i <= 8; i++) if (cand >> i & 1) {
++        int ds = i == 8, k = ds ? dk : i;
++        if (w[k] <= pw && h[k] <= ph) continue;
++        MTLRenderPassAttachmentDescriptor *a = att[k]; id<MTLTexture> t = tex[k];
+         id cp0 = pass_desc(); MTLRenderPassDescriptor *cp = (MTLRenderPassDescriptor *)cp0;
+         if (g_rp_layered) {
+-            id<MTLTexture> t = a.texture;
+             NSUInteger have = t.textureType == MTLTextureType3D ? MAX(t.depth >> a.level, 1u) - a.depthPlane : t.arrayLength * (t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray ? 6 : 1) - a.slice;
+             if (have > 1) cp.renderTargetArrayLength = have;
+         }
+-        if (!ds) { MTLRenderPassColorAttachmentDescriptor *c = cp.colorAttachments[0], *o = pd.colorAttachments[i];
+-            c.texture = o.texture; c.level = o.level; c.slice = o.slice; c.depthPlane = o.depthPlane; c.clearColor = o.clearColor; c.loadAction = MTLLoadActionClear; c.storeAction = MTLStoreActionStore;
++        if (!ds) { MTLRenderPassColorAttachmentDescriptor *c = cp.colorAttachments[0], *o = (MTLRenderPassColorAttachmentDescriptor *)a;
++            c.texture = t; c.level = o.level; c.slice = o.slice; c.depthPlane = o.depthPlane; c.clearColor = o.clearColor; c.loadAction = MTLLoadActionClear; c.storeAction = MTLStoreActionStore;
+             o.loadAction = MTLLoadActionLoad; }
+         else {
+-            if (cd) { MTLRenderPassDepthAttachmentDescriptor *d = cp.depthAttachment, *o = pd.depthAttachment;
+-                d.texture = o.texture; d.level = o.level; d.slice = o.slice; d.clearDepth = o.clearDepth; d.loadAction = MTLLoadActionClear; d.storeAction = MTLStoreActionStore; o.loadAction = MTLLoadActionLoad; }
+-            if (cs) { MTLRenderPassStencilAttachmentDescriptor *st = cp.stencilAttachment, *o = pd.stencilAttachment;
+-                st.texture = o.texture; st.level = o.level; st.slice = o.slice; st.clearStencil = o.clearStencil; st.loadAction = MTLLoadActionClear; st.storeAction = MTLStoreActionStore; o.loadAction = MTLLoadActionLoad; }
++            if (cd) { MTLRenderPassDepthAttachmentDescriptor *d = cp.depthAttachment, *o = (MTLRenderPassDepthAttachmentDescriptor *)att[8];
++                d.texture = tex[8]; d.level = o.level; d.slice = o.slice; d.clearDepth = o.clearDepth; d.loadAction = MTLLoadActionClear; d.storeAction = MTLStoreActionStore; o.loadAction = MTLLoadActionLoad; }
++            if (cs) { MTLRenderPassStencilAttachmentDescriptor *st = cp.stencilAttachment, *o = (MTLRenderPassStencilAttachmentDescriptor *)att[9];
++                st.texture = tex[9]; st.level = o.level; st.slice = o.slice; st.clearStencil = o.clearStencil; st.loadAction = MTLLoadActionClear; st.storeAction = MTLStoreActionStore; o.loadAction = MTLLoadActionLoad; }
+         }
+         if (!g_bigc_n++) MLOG("clear of an attachment larger than its pass: cleared whole in a pass of its own (first case pass %llu %s%d, %lux%lu, the pass covers %lux%lu)",
+-                              g_stat_pass + 1, ds ? "d" : "c", ds ? 0 : i, (unsigned long)e.physical.width, (unsigned long)e.physical.height, (unsigned long)pw, (unsigned long)ph);
++                              g_stat_pass + 1, ds ? "d" : "c", ds ? 0 : i, (unsigned long)w[k], (unsigned long)h[k], (unsigned long)pw, (unsigned long)ph);
+         PD("C %llu %s%d cleared in a pass of its own (%lux%lu, the pass covers %lux%lu)", g_stat_pass + 1, ds ? "d" : "c", ds ? 0 : i,
+-           (unsigned long)e.physical.width, (unsigned long)e.physical.height, (unsigned long)pw, (unsigned long)ph);
++           (unsigned long)w[k], (unsigned long)h[k], (unsigned long)pw, (unsigned long)ph);
+         if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+         ser_gate(); enc_r_end(enc_r_begin(cp0));
+-        if (ds) break;
+     }
+ }
+ static id rp_begin_ex_(int clear_only) {
+@@ -11362,7 +11384,7 @@ static id rp_begin_ex_(int clear_only) {
+     if (rt_range_on()) dirty0=nvn_dirty_now();
+     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+     MTL4RenderPassDescriptor *pd = pass_desc();
+-    int any = 0;
++    int any = 0, lp_clear = 0;
+     // 同一张贴图的后一个槽被清除：清的是那张贴图，交给更早的槽 j（它若自己也清，以它的为准）；影子随 j 的起点（rtdup_attach）
+     memset(g_rtdup_why, 0, sizeof g_rtdup_why);
+     for (int i = 1; i < R.rt.n && i < 8; i++) if (R.clear_c[i]) { int j = rt_dup_src(&R.rt, i); if (j >= 0 && !R.clear_c[j]) { R.clear_c[j] = 1; R.cc[j] = R.cc[i]; } }
+@@ -11389,7 +11411,7 @@ static id rp_begin_ex_(int clear_only) {
+         if (!R.clear_c[i] && (g_fd_dw || g_fd_di) && !cov) PD("Q %llu c%d load cannot be skipped why=%d", g_stat_pass + 1, i, g_fd_why);
+         if (cov) {
+             static int probe = -1; if (probe < 0) { probe = getenv("DM_NVN_LOADPROBE") ? atoi(getenv("DM_NVN_LOADPROBE")) : 0; if (probe) MLOG("DM_NVN_LOADPROBE: attachments whose load can be skipped are cleared to a sentinel color and read back to check"); }
+-            if (probe) { ca.loadAction = MTLLoadActionClear; int pm = probe == 1 && pf_is_float(ca.texture.pixelFormat) ? 3 : probe;   // Float formats use a NaN sentinel by default: a fixed sentinel value can be hit by real output (it has been hit in practice)
++            if (probe) { ca.loadAction = MTLLoadActionClear; lp_clear = 1; int pm = probe == 1 && pf_is_float(ca.texture.pixelFormat) ? 3 : probe;   // Float formats use a NaN sentinel by default: a fixed sentinel value can be hit by real output (it has been hit in practice)
+                 ca.clearColor = pm == 3 ? MTLClearColorMake(NAN, NAN, NAN, NAN) : probe == 2 ? MTLClearColorMake(0.777, 0.222, 0.555, 0.888) : MTLClearColorMake(0.123, 0.456, 0.789, 0.321);
+                 if (!g_lp) g_lp = [NSMutableArray array];
+                 [g_lp addObject:@[ca.texture, @(ca.level), @(ca.slice), @(g_stat_pass + 1), @(i), @(R.rt.color[i]->serial), @(pm)]]; }
+@@ -11452,7 +11474,10 @@ static id rp_begin_ex_(int clear_only) {
+         tex_zero_fill(pendingZero);
+         pendingZero = nil;
+     }
+-    size_clears(pd);   // a clear of an attachment larger than the pass: the whole attachment, in a pass of its own (see size_clears)
++    // Upstream de9ec9ae5 / ebc81a584 (#2303): skip size_clears completely when no attachment has a Clear load action
++    int any_clear = R.clear_d || R.clear_s || lp_clear;
++    for (int i = 0; i < R.rt.n && i < 8 && !any_clear; i++) any_clear = R.clear_c[i];
++    if (any_clear) size_clears(pd);   // a clear of an attachment larger than the pass: the whole attachment, in a pass of its own (see size_clears)
+     // The attachments this pass writes (gpw_mark: their guest bytes go stale); the attached level, the attached layer (a layered pass: every layer from it)
+     for (int i = 0; i < R.rt.n && i < 8; i++) if (R.rt.color[i] && pd.colorAttachments[i].texture) gpw_mark_view(R.rt.color[i], &R.rt.cview[i], R.rt.has_cview[i], g_rp_layered);
+     if (R.rt.depth && (pd.depthAttachment.texture || pd.stencilAttachment.texture)) gpw_mark_view(R.rt.depth, &R.rt.dview, R.rt.has_dview, g_rp_layered);
+@@ -23693,6 +23718,11 @@ static void tex3d_prepare(NvProg *pr) {
+             if (t && r->alt && r->alt_copy && r->alt_of == (__bridge void *)t) { have = (__bridge id<MTLTexture>)r->alt; made = r->alt_made; } }
+         pthread_mutex_unlock(&g_rmu);
+         unsigned depth = t ? t3b_depth((int)t.textureType, T3B_TYPE_3D, (unsigned)t.sampleCount, (unsigned)t.arrayLength, t3b_pf_plain(t.pixelFormat)) : 0;
++        if (depth && (t.width > 2048 || t.height > 2048 || depth > 2048)) {   // upstream 3203b2011 (D-9SHZ): Metal 3D textures cap every dimension at 2048 and assert-abort above it
++            static int once3d; if (!once3d++) MLOG("【红】 a %lux%lu texture (%u layers, format %lu) in a 3D slot (shader %s slot %d) is past Metal's 3D limit of 2048: no 3D copy, the slot reads 0 (first case; D-9SHZ)",
++                                                   (unsigned long)t.width, (unsigned long)t.height, depth, (unsigned long)t.pixelFormat, fs->key, b->reg);
++            depth = 0;
++        }
+         if (have && (have.width != t.width || have.height != t.height || have.depth != depth || have.pixelFormat != t.pixelFormat)) { have = nil; made = 0; }
+         if (!depth || (have && t3b_action(made, frame, g_enc != nil) == T3B_USE)) continue;
+         if (!have) { MTLTextureDescriptor *d = [MTLTextureDescriptor new]; d.textureType = MTLTextureType3D; d.pixelFormat = t.pixelFormat; d.width = t.width; d.height = t.height; d.depth = depth;
+@@ -26901,11 +26931,13 @@ static int fmt_int_or_ds(MTLPixelFormat f) {
+     }
+ }
+ static int copy_t2t_draw_impl(id<MTLTexture> s, id<MTLTexture> d, unsigned sl, unsigned ss, unsigned dl, unsigned ds, const NVNcopyRegion *sr, const NVNcopyRegion *dr, int linear, int mirror, int require_encoder) {
+-    static NSMutableDictionary<NSNumber *, id<MTLRenderPipelineState>> *pso; static id<MTLFunction> vf, ff, fd, fds; static id<MTLSamplerState> samp[2]; static id at; static id<MTLDepthStencilState> dss, dss_s; static int failed;
++    static NSMutableDictionary<NSNumber *, id<MTLRenderPipelineState>> *pso; static id<MTLFunction> vf, ff, fd, fds, fms; static id<MTLSamplerState> samp[2]; static id at; static id<MTLDepthStencilState> dss, dss_s; static int failed;
+     if (failed || sr->width <= 0 || sr->height <= 0 || dr->width <= 0 || dr->height <= 0) return 0;
+     int depth = (s.pixelFormat == MTLPixelFormatDepth32Float || s.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) && d.pixelFormat == s.pixelFormat, stencil = depth && d.pixelFormat == MTLPixelFormatDepth32Float_Stencil8;
+     if (!depth && (fmt_int_or_ds(s.pixelFormat) || fmt_int_or_ds(d.pixelFormat))) return 0;
+-    if (mtl_fmt_block(d.pixelFormat) || !(d.usage & MTLTextureUsageRenderTarget) || s.sampleCount > 1 || d.sampleCount > 1) return 0;
++    // Upstream 6348ce427 (D-85BV): multisample float/normalized source resolves by averaging all samples of the mapped source texel instead of dropping the copy.
++    int ms = s.textureType == MTLTextureType2DMultisample || s.textureType == MTLTextureType2DMultisampleArray;
++    if (mtl_fmt_block(d.pixelFormat) || !(d.usage & MTLTextureUsageRenderTarget) || (ms && depth) || (!ms && s.sampleCount > 1) || d.sampleCount > 1) return 0;
+     if (!pso) {
+         static const char *src =
+             "#include <metal_stdlib>\nusing namespace metal;\n"
+@@ -26919,25 +26951,28 @@ static int copy_t2t_draw_impl(id<MTLTexture> s, id<MTLTexture> d, unsigned sl, u
+             "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; D o; o.d = t.read(uint2(st)); return o; }\n"
+             "struct DS { float d [[depth(any)]]; uint s [[stencil]]; };\n"
+             "fragment DS fsds(V in [[stage_in]], depth2d<float> t [[texture(0)]], texture2d<uint> ts [[texture(1)]], constant float4 *p [[buffer(0)]]) {\n"
+-            "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; DS o; o.d = t.read(uint2(st)); o.s = ts.read(uint2(st)).r; return o; }\n";
++            "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; DS o; o.d = t.read(uint2(st)); o.s = ts.read(uint2(st)).r; return o; }\n"
++            "fragment float4 fsms(V in [[stage_in]], texture2d_ms<float> t [[texture(0)]], constant float4 *p [[buffer(0)]]) {\n"
++            "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; uint2 c = uint2(st); uint n = t.get_num_samples(); float4 a = 0;\n"
++            "  for (uint i = 0; i < n; i++) a += t.read(c, i); return a / float(n); }\n";
+         NSError *e = nil; id<MTLLibrary> lib = rb_compile_auxiliary(g_dev,@(src),nil,&e);
+-        vf = [lib newFunctionWithName:@"vs"]; ff = [lib newFunctionWithName:@"fs"]; fd = [lib newFunctionWithName:@"fsd"]; fds = [lib newFunctionWithName:@"fsds"];
++        vf = [lib newFunctionWithName:@"vs"]; ff = [lib newFunctionWithName:@"fs"]; fd = [lib newFunctionWithName:@"fsd"]; fds = [lib newFunctionWithName:@"fsds"]; fms = [lib newFunctionWithName:@"fsms"];
+         MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new]; dd.depthCompareFunction = MTLCompareFunctionAlways; dd.depthWriteEnabled = YES; dss = [g_dev newDepthStencilStateWithDescriptor:dd];
+         MTLStencilDescriptor *sd_ = [MTLStencilDescriptor new]; sd_.stencilCompareFunction = MTLCompareFunctionAlways; sd_.depthStencilPassOperation = MTLStencilOperationReplace;   // Replace writes the [[stencil]] output
+         dd.frontFaceStencil = dd.backFaceStencil = sd_; dss_s = [g_dev newDepthStencilStateWithDescriptor:dd];
+         at = rec_table(tab_new(1, 2, 1, &e));
+         for (int i = 0; i < 2; i++) { MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new]; sd.minFilter = sd.magFilter = i ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+             sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeClampToEdge; sd.supportArgumentBuffers = YES; samp[i] = [g_dev newSamplerStateWithDescriptor:sd]; }
+-        if (!vf || !ff || !fd || !fds || !dss || !dss_s || !at || !samp[0] || !samp[1]) { failed = 1; MLOG("【红】 cannot create the pipelines for format-converting / scaling texture copies: %s", e.localizedDescription.UTF8String); return 0; }
++        if (!vf || !ff || !fd || !fds || !fms || !dss || !dss_s || !at || !samp[0] || !samp[1]) { failed = 1; MLOG("【红】 cannot create the pipelines for format-converting / scaling texture copies: %s", e.localizedDescription.UTF8String); return 0; }
+         pso = [NSMutableDictionary dictionary];
+     }
+     // Stencil: read through a stencil-only view of the source (one per layer below); without one it is cleared to 0
+     id<MTLTexture> stv0 = stencil && s.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 ? [s newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8 textureType:MTLTextureType2D levels:NSMakeRange(sl, 1) slices:NSMakeRange(ss + sr->zoffset, 1)] : nil;
+     int scopy = stv0 != nil;
+-    NSNumber *pk = @(d.pixelFormat * 2 + scopy);
++    NSNumber *pk = @(d.pixelFormat * 4 + scopy + (ms ? 2 : 0));
+     id<MTLRenderPipelineState> ps = pso[pk];
+     if (!ps) {
+-        MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new]; pd.vertexFunction = vf; pd.fragmentFunction = depth ? (scopy ? fds : fd) : ff;
++        MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new]; pd.vertexFunction = vf; pd.fragmentFunction = depth ? (scopy ? fds : fd) : ms ? fms : ff;
+         if (depth) { pd.depthAttachmentPixelFormat = d.pixelFormat; if (stencil) pd.stencilAttachmentPixelFormat = d.pixelFormat; } else pd.colorAttachments[0].pixelFormat = d.pixelFormat;
+         NSError *e = nil; ps = [g_dev newRenderPipelineStateWithDescriptor:pd error:&e];
+         if (!ps) { RED_ONCE(83, "format-converting / scaling texture copy: cannot create the pipeline for destination format %lu: %s", (unsigned long)d.pixelFormat, e.localizedDescription.UTF8String); return 0; }
+@@ -26950,7 +26985,7 @@ static int copy_t2t_draw_impl(id<MTLTexture> s, id<MTLTexture> d, unsigned sl, u
+     int nz = sr->depth ? sr->depth : 1;
+     rp_end(); if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+     for (int z = 0; z < nz; z++) {
+-        id<MTLTexture> sv = shadow ? s : [s newTextureViewWithPixelFormat:s.pixelFormat textureType:MTLTextureType2D levels:NSMakeRange(sl, 1) slices:NSMakeRange(ss + sr->zoffset + z, 1)];
++        id<MTLTexture> sv = shadow ? s : [s newTextureViewWithPixelFormat:s.pixelFormat textureType:ms ? MTLTextureType2DMultisample : MTLTextureType2D levels:NSMakeRange(sl, 1) slices:NSMakeRange(ss + sr->zoffset + z, 1)];
+         id<MTLBuffer> pb = shadow ? g_rb_shadow_params : nil; size_t po = shadow ? 0 : arena_alloc(32, &pb);   // parameters in the frame arena (resident already): a fresh 32-byte buffer per copy was a residency add, a commit and a release (Link's Awakening, about 11 a frame)
+         if (!sv || !pb) { RED_ONCE(84, "format-converting / scaling texture copy: cannot create the source view / argument block"); return z > 0; }
+         if (!shadow) {
+-- 
+2.55.0.windows.5
+

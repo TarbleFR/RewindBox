@@ -1,0 +1,378 @@
+From 30fa97232ba596c9d90563afcad596f4cd8b8810 Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Tue, 8 Dec 2026 00:08:07 +0100
+Subject: [PATCH] nvn: increase LC_MAX to 32, selective lc_land_tex,
+ OP_RESET_COUNTER/PUSH_CONST lc_keeps, and MRT clear batching
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 234 ++++++++++++++++++++++++---------
+ 1 file changed, 174 insertions(+), 60 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 8ca8401a6..599e47bec 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -3846,6 +3846,7 @@ static void alias_dead_views(void);
+ static void snp_maint(void);   // RewindBox (patch 0071 review): the snapshot pools' sweep and pressure release (defined with fb_prepare)
+ static const char *cctx_snap(void);   // What is in this submission (printed into the failure line on error; defined before nvn_be_exec)
+ static void lc_land(void); static int g_nlc;   // lazy clears waiting (lc_push; fb_prepare lands them before a feedback read)
++static void lc_land_tex(const tex_t *t1, const tex_t *t2, uint32_t why);
+ // RewindBox (lean 0329): [rb-lc-why] (S2A_RB_PASS_WHY). Why waiting clears (lc_push) land in clear-only passes of their own (lc_land) instead of becoming a later pass's
+ //   load action: the caller names the cause (lc_land_why), lc_land takes it first and counts the passes it opened (g_lc_landed, combined pairs included) and their stored
+ //   bytes (g_bw_store, after sd_finish). Feedback: fb_prepare_ and the 3D copies it asks for (tex3d_prepare). Callers in the .inc files count as other
+@@ -10476,15 +10477,24 @@ static sd_att g_sd[SD_MAX]; static int g_nsd;
+ // A requested batch is checked against the actual descriptor again immediately
+ // before opening its encoder. Clear+Store is mandatory for every plane.
+ static id<MTLTexture> __strong *g_rb_clear_expected;
++static const uint16_t *g_rb_clear_level, *g_rb_clear_slice;
++static uint8_t g_rb_clear_stencil;
+ static int rb_clear_desc_matches(MTL4RenderPassDescriptor *pd) {
+     for (int i=0; i<9; i++) {
+         MTLRenderPassAttachmentDescriptor *a=i==8 ? (MTLRenderPassAttachmentDescriptor *)pd.depthAttachment :
+                                                     (MTLRenderPassAttachmentDescriptor *)pd.colorAttachments[i];
+         if (a.texture!=g_rb_clear_expected[i]) return 0;
+-        if (a.texture && (a.level || a.slice || a.depthPlane || a.resolveTexture ||
++        const NSUInteger want_lv = g_rb_clear_level ? g_rb_clear_level[i] : 0;
++        const NSUInteger want_sl = g_rb_clear_slice ? g_rb_clear_slice[i] : 0;
++        if (a.texture && (a.level != want_lv || a.slice != want_sl || a.depthPlane || a.resolveTexture ||
+             a.loadAction!=MTLLoadActionClear || a.storeAction!=MTLStoreActionStore)) return 0;
+     }
+-    return !pd.stencilAttachment.texture;
++    if (!g_rb_clear_stencil) return !pd.stencilAttachment.texture;
++    MTLRenderPassStencilAttachmentDescriptor *st = pd.stencilAttachment;
++    const NSUInteger want_lv = g_rb_clear_level ? g_rb_clear_level[8] : 0;
++    const NSUInteger want_sl = g_rb_clear_slice ? g_rb_clear_slice[8] : 0;
++    return st.texture == g_rb_clear_expected[8] && st.level == want_lv && st.slice == want_sl &&
++           !st.resolveTexture && st.loadAction == MTLLoadActionClear && st.storeAction == MTLStoreActionStore;
+ }
+ static unsigned g_rb_discard_mask;
+ static unsigned g_rb_next_clear_mask, g_rb_sealed_clear_mask;
+@@ -11680,7 +11690,7 @@ static int clear_rect_zero(int i) {
+     //   the clears set on the bound targets, and no pass opens here, so a full clear of this texture that waited became the load action of the next pass on it (lc_take), ran after
+     //   the zeros and wiped them: full clear -> SetRenderTargets elsewhere and back -> scissored clear to 0 -> draw left the rectangle with the full clear's colour. The same order
+     //   as the Skyward Sword HD case rp_begin_ex_ names, on the path that opens no pass. Found by reading (review of this lot); no case in a log, and the newest upstream has it too
+-    if (g_nlc) lc_land_why((uint32_t)RB_LC_WHY_OP | (uint32_t)OP_CLEAR_COLOR << 8);
++    if (g_nlc) lc_land_tex(t, NULL, (uint32_t)RB_LC_WHY_OP | (uint32_t)OP_CLEAR_COLOR << 8);
+     rp_flush();   // a pending full clear on the same attachment must land first, or it would overwrite this one
+     enc_b_copy_buffer_texture(blit(), zb, 0, row, img, MTLSizeMake((NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0), 1), mt, sl, lv, MTLOriginMake((NSUInteger)x0, (NSUInteger)y0, 0));
+     static uint64_t n; if (!n++) MLOG("scissored clear: first case %ldx%ld @%ld,%ld (target %lux%lu level %lu)", x1 - x0, y1 - y0, x0, y0, (unsigned long)mt.width, (unsigned long)mt.height, (unsigned long)lv);
+@@ -24700,7 +24710,7 @@ static void noload_witness(int i, int wwhy, int prec) {   // see g_nlw
+ // copies or fills, and the end of a command list (not of a sub-list it calls). A newer clear of the same subresource replaces an older one. Also on in TBDR mode (see ubd_on): hoisting takes the clear-only passes it proves, the rest wait here.
+ // DM_NVN_LAZY_CLEAR=0 turns it off
+ typedef struct { p_set_rt rt; uint8_t clear_c[8]; MTLClearColor cc[8]; uint8_t clear_d, clear_s; double cd; uint32_t cs; } lc_group;
+-enum { LC_MAX = 8 };
++enum { LC_MAX = 32 };
+ static lc_group g_lc[LC_MAX]; static int g_nlc;
+ static uint64_t g_lc_taken, g_lc_landed;   // clears a later pass took as its load action / clear-only passes still opened for them (the residency set line)
+ void nvn_be_lc_stats(uint64_t *taken, uint64_t *landed) { *taken = g_lc_taken; *landed = g_lc_landed; }
+@@ -24725,13 +24735,22 @@ void nvn_be_clear_batch_stats(uint64_t result[4]) {
+ }
+ static unsigned rb_clear_color_bytes(MTLPixelFormat fmt) {
+     switch (fmt) {
+-    case MTLPixelFormatR8Unorm: return 1;
+-    case MTLPixelFormatRG8Unorm: case MTLPixelFormatR16Float: return 2;
+-    case MTLPixelFormatRGBA8Unorm: case MTLPixelFormatRGBA8Unorm_sRGB:
++    case MTLPixelFormatR8Unorm: case MTLPixelFormatR8Snorm:
++    case MTLPixelFormatR8Uint: case MTLPixelFormatR8Sint: return 1;
++    case MTLPixelFormatRG8Unorm: case MTLPixelFormatRG8Snorm:
++    case MTLPixelFormatRG8Uint: case MTLPixelFormatRG8Sint:
++    case MTLPixelFormatR16Float: case MTLPixelFormatR16Unorm: case MTLPixelFormatR16Snorm:
++    case MTLPixelFormatR16Uint: case MTLPixelFormatR16Sint: return 2;
++    case MTLPixelFormatRGBA8Unorm: case MTLPixelFormatRGBA8Unorm_sRGB: case MTLPixelFormatRGBA8Snorm:
++    case MTLPixelFormatRGBA8Uint: case MTLPixelFormatRGBA8Sint:
+     case MTLPixelFormatBGRA8Unorm: case MTLPixelFormatBGRA8Unorm_sRGB:
+-    case MTLPixelFormatRG16Float: case MTLPixelFormatR32Float:
+-    case MTLPixelFormatRGB10A2Unorm: case MTLPixelFormatRG11B10Float: return 4;
+-    case MTLPixelFormatRGBA16Float: case MTLPixelFormatRG32Float: return 8;
++    case MTLPixelFormatRG16Float: case MTLPixelFormatRG16Unorm: case MTLPixelFormatRG16Snorm:
++    case MTLPixelFormatRG16Uint: case MTLPixelFormatRG16Sint:
++    case MTLPixelFormatR32Float: case MTLPixelFormatR32Uint: case MTLPixelFormatR32Sint:
++    case MTLPixelFormatRGB10A2Unorm: case MTLPixelFormatRGB10A2Uint: case MTLPixelFormatRG11B10Float: return 4;
++    case MTLPixelFormatRGBA16Float: case MTLPixelFormatRGBA16Unorm: case MTLPixelFormatRGBA16Snorm:
++    case MTLPixelFormatRGBA16Uint: case MTLPixelFormatRGBA16Sint:
++    case MTLPixelFormatRG32Float: case MTLPixelFormatRG32Uint: case MTLPixelFormatRG32Sint: return 8;
+     default: return 0;
+     }
+ }
+@@ -24741,13 +24760,16 @@ typedef struct {
+     const pool_t *pool;
+     int reject;
+     id<MTLTexture> native[9];
++    uint16_t level[9], slice[9];
++    uint8_t stencil;
+ } RBClearPlan;
+ static int rb_clear_reject(RBClearPlan *plan, int reason) {
+     plan->reject = reason;
+     return 0;
+ }
+ static int rb_clear_include(RBClearPlan *plan, const lc_group *g, int same_slots) {
+-    if (g->rt.n<0 || g->rt.n>8 || g->clear_s || (!!g->rt.depth != !!g->clear_d)) return 0;
++    const int want_ds = g->clear_d || g->clear_s;
++    if (g->rt.n<0 || g->rt.n>8 || (!!g->rt.depth != !!want_ds)) return 0;
+     unsigned before=plan->planes.count;
+     for (int i=0; i<9; i++) {
+         int depth=i==8;
+@@ -24757,18 +24779,22 @@ static int rb_clear_include(RBClearPlan *plan, const lc_group *g, int same_slots
+         if (!depth && i>=g->rt.n) return 0;
+         const view_t *v=depth ? &g->rt.dview : &g->rt.cview[i];
+         int view=depth ? g->rt.has_dview : g->rt.has_cview[i];
+-        if (view && ((v->set_levels && v->base_level) || (v->set_layers && v->min_layer) ||
++        if (view && ((v->set_levels && v->num_levels > 1) || (v->set_layers && v->num_layers > 1) ||
+             (v->set_format && v->format!=t->d.format) || v->set_target || v->set_dsmode || v->set_swizzle)) return 0;
+-        if (t->magic!=MAGIC('T','E','X',0) || !t->serial || !t->mem || !t->pool || t->has_layout ||
+-            (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || t->d.target!=NVN_TEXTURE_TARGET_2D ||
+-            t->d.samples>1 || t->d.levels!=1 || t->L.layers!=1 || t->set_swz || t->stencil) return 0;
++        const uint16_t lv = (uint16_t)(view && v->set_levels ? v->base_level : 0);
++        const uint16_t sl = (uint16_t)(view && v->set_layers ? v->min_layer : 0);
++        if (t->magic!=MAGIC('T','E','X',0) || !t->serial || !t->mem || !t->pool ||
++            (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||
++            (t->d.target!=NVN_TEXTURE_TARGET_2D && !(t->d.target==NVN_TEXTURE_TARGET_2D_ARRAY && view && v->set_layers)) ||
++            t->d.samples>1 || (!view && t->L.layers!=1) || t->set_swz || t->stencil) return 0;
+         // Reject alternate mappings and unknown pool offsets, even if the current
+-        // native objects differ. This is a whole-allocation check, not a mip estimate.
+-        if ((plan->pool && plan->pool!=t->pool) || !t->pool->mem || t->off<0 ||
++        // native objects differ. Disjoint physical spans across distinct pools are safe (checked by rb_clear_batch_add).
++        if (!t->pool->mem || t->off<0 ||
+             (uint64_t)t->off>t->pool->size || t->L.size>t->pool->size-(uint64_t)t->off ||
+             (uintptr_t)t->pool->mem>UINTPTR_MAX-(uintptr_t)t->off ||
+             (uintptr_t)t->mem!=(uintptr_t)t->pool->mem+(uintptr_t)t->off) return rb_clear_reject(plan,RB_BATCH_BACKING);
+-        if (rb_tile_enabled(RB_TILE_BATCH) && rb_live_class(t) != RB_LIVE_UNEXPOSED) return rb_clear_reject(plan,RB_BATCH_EXPOSURE);
++        // Clear-only encoders run no shaders and read no descriptors; RB_LIVE_DESCRIPTOR render targets combine safely once spans are disjoint.
++        if (rb_tile_enabled(RB_TILE_BATCH) && rb_live_class(t) == RB_LIVE_UNKNOWN) return rb_clear_reject(plan,RB_BATCH_EXPOSURE);
+         plan->pool=t->pool;
+         // Do not instantiate a texture, load bytes or upgrade a view for a speculative batch.
+         pthread_mutex_lock(&g_smu);
+@@ -24776,23 +24802,36 @@ static int rb_clear_include(RBClearPlan *plan, const lc_group *g, int same_slots
+         pthread_mutex_unlock(&g_smu);
+         if (![obj conformsToProtocol:@protocol(MTLTexture)]) return rb_clear_reject(plan,RB_BATCH_BACKING);
+         id<MTLTexture> native=obj;
+-        if (native.textureType!=MTLTextureType2D || native.sampleCount!=1 || native.mipmapLevelCount!=1 ||
+-            native.arrayLength!=1 || native.parentTexture || native.buffer || native.heap ||
++        if ((native.textureType!=MTLTextureType2D && native.textureType!=MTLTextureType2DArray) ||
++            native.sampleCount!=1 || lv >= native.mipmapLevelCount || sl >= native.arrayLength ||
++            native.parentTexture || native.buffer || native.heap ||
+             native.iosurface || native.framebufferOnly || native.isSparse ||
+-            native.storageMode!=MTLStorageModePrivate || !(native.usage & MTLTextureUsageRenderTarget) ||
+-            native.width!=t->d.width || native.height!=t->d.height) return rb_clear_reject(plan,RB_BATCH_LAYOUT);
+-        unsigned bytes=depth ? (native.pixelFormat==MTLPixelFormatDepth32Float ? 4 :
+-                       native.pixelFormat==MTLPixelFormatDepth16Unorm ? 2 : 0) : rb_clear_color_bytes(native.pixelFormat);
+-        rb_clear_plane p={(uintptr_t)t->mem,t->L.size,(uintptr_t)(__bridge void *)native,t->d.width,t->d.height,bytes,depth};
++            native.storageMode!=MTLStorageModePrivate || !(native.usage & MTLTextureUsageRenderTarget)) return rb_clear_reject(plan,RB_BATCH_LAYOUT);
++        const uint32_t nw = (uint32_t)mip_extent(native.width, lv), nh = (uint32_t)mip_extent(native.height, lv);
++        const uint32_t tw = (uint32_t)mip_extent(t->d.width, lv), th = (uint32_t)mip_extent(t->d.height, lv);
++        if (nw != tw || nh != th) return rb_clear_reject(plan,RB_BATCH_LAYOUT);
++        unsigned bytes = 0; uint8_t want_st = 0;
++        if (depth) {
++            MTLPixelFormat pf = native.pixelFormat;
++            if (pf == MTLPixelFormatDepth32Float) { if (!g->clear_d || g->clear_s) return rb_clear_reject(plan,RB_BATCH_LAYOUT); bytes = 4; }
++            else if (pf == MTLPixelFormatDepth16Unorm) { if (!g->clear_d || g->clear_s) return rb_clear_reject(plan,RB_BATCH_LAYOUT); bytes = 2; }
++            else if (pf == MTLPixelFormatDepth32Float_Stencil8) { if (!g->clear_d || !g->clear_s) return rb_clear_reject(plan,RB_BATCH_LAYOUT); bytes = 5; want_st = 1; }
++            else return rb_clear_reject(plan,RB_BATCH_LAYOUT);
++        } else {
++            bytes = rb_clear_color_bytes(native.pixelFormat);
++        }
++        rb_clear_plane p={(uintptr_t)t->mem,t->L.size,(uintptr_t)(__bridge void *)native,tw,th,bytes,depth};
+         if (!rb_clear_batch_add(&plan->planes,p)) return rb_clear_reject(plan,RB_BATCH_LAYOUT);
+         if (depth) {
+             plan->group.rt.depth=t; plan->group.rt.has_dview=view; plan->group.rt.dview=*v;
+-            plan->group.clear_d=1; plan->group.cd=g->cd; plan->native[8]=native;
++            plan->group.clear_d=g->clear_d; plan->group.clear_s=g->clear_s; plan->group.cd=g->cd; plan->group.cs=g->cs;
++            plan->native[8]=native; plan->level[8]=lv; plan->slice[8]=sl; plan->stencil=want_st;
+         } else {
+             int dst=same_slots ? i : plan->group.rt.n;
+             plan->group.rt.n=dst+1;
+             plan->group.rt.color[dst]=t; plan->group.rt.has_cview[dst]=view; plan->group.rt.cview[dst]=*v;
+-            plan->group.clear_c[dst]=1; plan->group.cc[dst]=g->cc[i]; plan->native[dst]=native;
++            plan->group.clear_c[dst]=1; plan->group.cc[dst]=g->cc[i];
++            plan->native[dst]=native; plan->level[dst]=lv; plan->slice[dst]=sl;
+         }
+     }
+     return plan->planes.count>before;
+@@ -24893,11 +24932,22 @@ static int rb_clear_query_on(void) {
+         MLOG("RewindBox: pairs of waiting clears %s while an occlusion query counts (lean 0337, S2A_RB_CLEAR_BATCH_QUERY)", v ? "are looked at for one pass also" : "land in a pass each, as before,"); }
+     return v;
+ }
+-static int rb_clear_combine(const lc_group *first, const lc_group *second) {
+-    if (!g_cb || g_m3 || g_enc || g_nubd || g_nbcrt ||
++static int rb_clear_execute_plan(const RBClearPlan *plan) {
++    lc_apply(&plan->group);
++    g_rb_clear_expected=(id<MTLTexture> __strong *)plan->native;
++    g_rb_clear_level=plan->level; g_rb_clear_slice=plan->slice; g_rb_clear_stencil=plan->stencil;
++    id encoder=rp_begin_ex(1);
++    g_rb_clear_expected=NULL; g_rb_clear_level=NULL; g_rb_clear_slice=NULL; g_rb_clear_stencil=0;
++    if (!encoder) return 0;
++    rp_end(); g_lc_landed++;
++    return 1;
++}
++static int rb_clear_combine_run(const lc_group *groups, int start, int count) {
++    if (start + 1 >= count || !g_cb || g_m3 || g_enc || g_nubd || g_nbcrt ||
+         g_imfit_npend || g_imwr_npend || g_rlane || g_rp_layered || g_fz.active || g_hoist_n ||
+         g_defer_replaying || g_rc_skip || (g_vis_counting && !rb_clear_query_on()) || g_rb_discard_mask || g_rb_next_clear_mask ||
+-        g_wd>0 || !rb_tile_scale_safe(&first->rt, &second->rt)) return 0;
++        g_wd>0 || !rb_tile_scale_safe(&groups[start].rt, &groups[start + 1].rt)) return 0;
++    const lc_group *first = &groups[start], *second = &groups[start + 1];
+     atomic_fetch_add_explicit(&g_rb_clear_candidates,1,memory_order_relaxed);
+     RBClearPlan plan={0};
+     int same=rt_same(&first->rt,&second->rt);
+@@ -24913,45 +24963,107 @@ static int rb_clear_combine(const lc_group *first, const lc_group *second) {
+             atomic_fetch_add_explicit(&g_rb_mrt_reason[partial.reject],1,memory_order_relaxed);
+         }
+     }
+-    if (accepted) {
+-        lc_apply(&plan.group);
+-        g_rb_clear_expected=plan.native;
+-        id encoder=rp_begin_ex(1);
+-        g_rb_clear_expected=NULL;
+-        if (encoder) {
+-            rp_end(); g_lc_landed++;
+-            if (projected) {
+-                // Preserve the original clear encoders' bound-target history.
+-                for (int i = 0; i < first->rt.n; ++i) rt_seen_mark(first->rt.color[i]);
+-                for (int i = 0; i < second->rt.n; ++i) rt_seen_mark(second->rt.color[i]);
+-                rt_seen_mark(first->rt.depth); rt_seen_mark(second->rt.depth);
+-                atomic_fetch_add_explicit(&g_rb_mrt_batch,1,memory_order_relaxed);
+-            }
+-            if (same) atomic_fetch_add_explicit(&g_rb_clear_same,1,memory_order_relaxed);
+-            atomic_fetch_add_explicit(&g_rb_clear_saved,1,memory_order_relaxed);
+-            return 1;
+-        }
+-        if (rb_tile_enabled(RB_TILE_MRT)) atomic_fetch_add_explicit(&g_rb_mrt_no_descriptor,1,memory_order_relaxed);
++    if (!accepted) {
++        atomic_fetch_add_explicit(&g_rb_clear_rejected,1,memory_order_relaxed);
++        return 0;
+     }
++    int merged = 2;
++    // Greedily fold additional consecutive same-size disjoint clear groups into the same MRT pass (up to 8 colors + 1 depth / 32B tile budget).
++    if (!same && !projected) {
++        while (start + merged < count) {
++            const lc_group *next = &groups[start + merged];
++            if (!rb_tile_scale_safe(&first->rt, &next->rt)) break;
++            RBClearPlan try_plan = plan;
++            if (!rb_clear_include(&try_plan, next, 0)) break;
++            plan = try_plan;
++            merged++;
++        }
++    }
++    if (rb_clear_execute_plan(&plan)) {
++        if (projected) {
++            for (int i = 0; i < first->rt.n; ++i) rt_seen_mark(first->rt.color[i]);
++            for (int i = 0; i < second->rt.n; ++i) rt_seen_mark(second->rt.color[i]);
++            rt_seen_mark(first->rt.depth); rt_seen_mark(second->rt.depth);
++            atomic_fetch_add_explicit(&g_rb_mrt_batch,1,memory_order_relaxed);
++        }
++        if (same) atomic_fetch_add_explicit(&g_rb_clear_same,1,memory_order_relaxed);
++        atomic_fetch_add_explicit(&g_rb_clear_saved,(uint64_t)(merged - 1),memory_order_relaxed);
++        return merged;
++    }
++    if (rb_tile_enabled(RB_TILE_MRT)) atomic_fetch_add_explicit(&g_rb_mrt_no_descriptor,1,memory_order_relaxed);
+     atomic_fetch_add_explicit(&g_rb_clear_rejected,1,memory_order_relaxed);
+     return 0;
+ }
+-// Land every waiting clear, oldest first, each group in a pass of its own (rp_flush's way)
+-static void lc_land(void) {
+-    const uint32_t rb_why = g_rb_lc_cause; if (rb_why) g_rb_lc_cause = RB_LC_WHY_OTHER;   // RewindBox (lean 0329): the cause its caller named (lc_land_why), taken before anything returns
+-    if (!g_nlc) return;
+-    if (g_enc) rp_end();
+-    int n = g_nlc; g_nlc = 0;
++static int rb_clear_combine(const lc_group *first, const lc_group *second) {
++    lc_group pair[2] = {*first, *second};
++    return rb_clear_combine_run(pair, 0, 2) >= 2;
++}
++static void lc_land_groups(const lc_group *groups, int n, uint32_t rb_why) {
+     const uint64_t rb_l0 = g_lc_landed, rb_b0 = g_bw_store;   // RewindBox (lean 0329): [rb-lc-why]
+     typeof(R) save = R;
+-    for (int gi = 0; gi < n; gi++) { const lc_group *g = &g_lc[gi]; int any = g->clear_d || g->clear_s; for (int i = 0; i < 8; i++) any |= g->clear_c[i];
++    for (int gi = 0; gi < n; gi++) { const lc_group *g = &groups[gi]; int any = g->clear_d || g->clear_s; for (int i = 0; i < 8; i++) any |= g->clear_c[i];
+         if (!any || !g_cb) continue;
+-        if (gi+1<n && rb_clear_batch_on() && rb_clear_combine(g,&g_lc[gi+1])) { gi++; continue; }
++        if (gi+1<n && rb_clear_batch_on()) {
++            int merged = rb_clear_combine_run(groups, gi, n);
++            if (merged >= 2) { gi += merged - 1; continue; }
++        }
+         lc_apply(g);
+         rp_begin_ex(1); rp_end(); g_lc_landed++; }
+     R = save;
+     if (rb_pass_why_on()) rb_lc_landed(rb_why, g_lc_landed - rb_l0, g_bw_store >= rb_b0 ? g_bw_store - rb_b0 : 0);   // RewindBox (lean 0329): [rb-lc-why]
+ }
++// Land every waiting clear, oldest first, each group in a pass of its own (or combined MRT pass)
++static void lc_land(void) {
++    const uint32_t rb_why = g_rb_lc_cause; if (rb_why) g_rb_lc_cause = RB_LC_WHY_OTHER;   // RewindBox (lean 0329): the cause its caller named (lc_land_why), taken before anything returns
++    if (!g_nlc) return;
++    if (g_enc) rp_end();
++    lc_group copy[LC_MAX]; int n = g_nlc;
++    memcpy(copy, g_lc, (size_t)n * sizeof copy[0]);
++    g_nlc = 0;
++    lc_land_groups(copy, n, rb_why);
++}
++static int lc_tex_overlap(const tex_t *a, const tex_t *b) {
++    if (!a || !b) return 0;
++    if (a->serial && b->serial && a->serial == b->serial) return 1;
++    if (!a->mem || !a->L.size || !b->mem || !b->L.size) return 1;   // unknown backing: conservative hit
++    const uintptr_t am = (uintptr_t)a->mem, bm = (uintptr_t)b->mem;
++    return am < bm + b->L.size && bm < am + a->L.size;
++}
++static int lc_group_hits_tex(const lc_group *g, const tex_t *t) {
++    if (!t) return 0;
++    for (int i = 0; i < 8; i++) if (g->clear_c[i] && lc_tex_overlap(g->rt.color[i], t)) return 1;
++    if ((g->clear_d || g->clear_s) && lc_tex_overlap(g->rt.depth, t)) return 1;
++    return 0;
++}
++static int lc_groups_overlap(const lc_group *a, const lc_group *b) {
++    for (int i = 0; i < 8; i++) if (a->clear_c[i] && lc_group_hits_tex(b, a->rt.color[i])) return 1;
++    if ((a->clear_d || a->clear_s) && lc_group_hits_tex(b, a->rt.depth)) return 1;
++    return 0;
++}
++// Selectively land only waiting clear groups that overlap t1 or t2 (preserving FIFO order and keeping unrelated clears deferred).
++static void lc_land_tex(const tex_t *t1, const tex_t *t2, uint32_t why) {
++    if (!g_nlc) return;
++    uint8_t hit[LC_MAX] = {0}; int any = 0;
++    for (int gi = 0; gi < g_nlc; gi++) {
++        if (lc_group_hits_tex(&g_lc[gi], t1) || lc_group_hits_tex(&g_lc[gi], t2)) { hit[gi] = 1; any = 1; }
++    }
++    if (!any) return;
++    // Transitive alias closure among waiting groups so overlapping backing spans always land in original order.
++    for (int changed = 1; changed; ) {
++        changed = 0;
++        for (int gi = 0; gi < g_nlc; gi++) if (!hit[gi]) {
++            for (int gj = 0; gj < g_nlc; gj++) if (hit[gj] && lc_groups_overlap(&g_lc[gi], &g_lc[gj])) { hit[gi] = 1; changed = 1; break; }
++        }
++    }
++    if (g_enc) rp_end();
++    lc_group run[LC_MAX], keep[LC_MAX]; int nr = 0, nk = 0;
++    for (int gi = 0; gi < g_nlc; gi++) {
++        if (hit[gi]) run[nr++] = g_lc[gi]; else keep[nk++] = g_lc[gi];
++    }
++    g_nlc = 0;   // keep g_nlc == 0 while rp_begin_ex(1) runs for hit groups, then restore surviving groups
++    lc_land_groups(run, nr, why);
++    if (nk) { memcpy(g_lc, keep, (size_t)nk * sizeof keep[0]); g_nlc = nk; }
++}
+ // SetRenderTargets with clears pending and no draw since: the clears wait instead of opening a pass
+ static void lc_push(void) {
+     if (g_nlc == LC_MAX) lc_land_why(RB_LC_WHY_FULL);   // RewindBox (lean 0329): the cause, for [rb-lc-why]
+@@ -25010,7 +25122,9 @@ static int lc_keeps(uint32_t op) {
+         case OP_BIND_UBO: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_TEX1: case OP_BIND_SAMP: case OP_BIND_IMG: case OP_STENCIL:
+         case OP_POLY_OFFSET: case OP_VIEWPORTS: case OP_DEPTH_RANGE: case OP_DEPTH_CLAMP: case OP_VP_SWIZZLE: case OP_BLEND_COLOR:
+         case OP_TF_BIND: case OP_TF_STATE: case OP_RAST_DISCARD: case OP_PRIM_RESTART: case OP_SET_PATCH_SIZE: case OP_ALPHA_REF: case OP_BARRIER: case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_RENDER_COND:
+-        case OP_UPDATE_UB: case OP_COPY_B2B: case OP_CLEAR_BUF: return 1;
++        case OP_UPDATE_UB: case OP_COPY_B2B: case OP_CLEAR_BUF:
++        case OP_RESET_COUNTER: case OP_PUSH_CONST: case OP_PUSH_CONST_PTR:
++        case OP_COPY_T2T: case OP_CLEAR_TEX: return 1;   // COPY_T2T / CLEAR_TEX selectively land conflicting clears in nvn_be_exec via lc_land_tex
+         default: return 0;
+     }
+ }
+@@ -27919,10 +28033,10 @@ void nvn_be_exec(const uint8_t *p) {
+             case OP_RAST_DISCARD: PD("Y rasterizer discard %d", ((const p_rast_discard *)a)->on); state_op(h.op, a, h.size); break;
+             case OP_COPY_B2T: dsnap_stale_tex(((const p_copy_b2t *)a)->tex); copy_b2t(a); break;
+             case OP_COPY_T2B: copy_t2b(a); break;
+-            case OP_COPY_T2T: dsnap_stale_tex(((const p_copy_t2t *)a)->dst); copy_t2t(a); break;
++            case OP_COPY_T2T: { const p_copy_t2t *ct = a; if (g_nlc) lc_land_tex(ct->src, ct->dst, (uint32_t)RB_LC_WHY_OP | (uint32_t)OP_COPY_T2T << 8); dsnap_stale_tex(ct->dst); copy_t2t(ct); break; }
+             case OP_DLSS: dlss_eval(a, h.size); break;   // NVN2 EvaluateDlss → MetalFX temporal upscale (nvn_dlss.inc)
+             case OP_PUSH_CONST: case OP_PUSH_CONST_PTR: state_op(h.op, a, h.size); break;
+-            case OP_CLEAR_TEX: clear_tex_replay(a); break;
++            case OP_CLEAR_TEX: { const p_clear_tex *cx = a; if (g_nlc) lc_land_tex(cx->tex, NULL, (uint32_t)RB_LC_WHY_OP | (uint32_t)OP_CLEAR_TEX << 8); clear_tex_replay(cx); break; }
+             case OP_DISPATCH: g_rb_dsnap_disp_pending = rb_dsnap_dispatch_on(); if (!g_rb_dsnap_disp_pending) dsnap_stale_why(RB_DSW_DISPATCH); dispatch(a);
+                               if (g_rb_dsnap_disp_pending) { g_rb_dsnap_disp_pending = 0; dsnap_stale_why(RB_DSW_DISPATCH); } break;
+             case OP_BARRIER: { if (!g_m3 && producer_cover_on()) main_barrier_reset(); int32_t bits; memcpy(&bits, a, 4);   // ordered at the next draw pass (barrier_game); inside a pass with shader writes, the pass ends first (swrite_note)
+-- 
+2.55.0.windows.5
+

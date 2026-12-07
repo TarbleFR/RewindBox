@@ -1,0 +1,273 @@
+From 39456ca69a12f2d852f52fa203f84eb3c222eb97 Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Tue, 8 Dec 2026 00:16:05 +0100
+Subject: [PATCH] nvn: extend compute dispatch barrier ranges to Switch 2
+ bindings and images, harden TEXP/SBUFQ dsnap
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 131 +++++++++++++++++++++++++++------
+ 1 file changed, 108 insertions(+), 23 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 599e47bec..e950a2ce5 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2589,6 +2589,7 @@ static uint64_t g_bw_lo[BW_MAX], g_bw_hi[BW_MAX], g_br_lo[BW_MAX], g_br_hi[BW_MA
+ //   event wait or a sync wait since the last dispatch on the shared encoder). Emptied at every barrier and every new copy encoder; not used with DM_NVN_DISPATCH_RANGE=0 / range
+ enum { DW_MAX = 256 };
+ static uint64_t g_dw_lo[DW_MAX], g_dw_hi[DW_MAX], g_dr_lo[DW_MAX], g_dr_hi[DW_MAX]; static int g_dw_n, g_dr_n, g_dsp_game_bar;
++static uint64_t g_dw_ser[DW_MAX], g_dr_ser[DW_MAX]; static int g_dw_ser_n, g_dr_ser_n, g_dr_texp;
+ static uint64_t g_blit_splits;   // copies / buffer updates / fills that ended an open draw pass (the residency set line; a pass ended this way stores and the next one reloads its attachments)
+ uint64_t nvn_be_blit_splits(void) { return g_blit_splits; }
+ static int enc_open(void);
+@@ -2630,7 +2631,7 @@ static id<MTL4ComputeCommandEncoder> blit_open_k(int cmp) {
+         }
+         else { g_blit = enc_b_begin(g_cb); main_barrier_begin(g_blit, 0, 0); }
+         if (rb_pass_why_on()) g_rb_do_gen++;   // RewindBox (lean 0329): [rb-dispatch-order], a new shared encoder
+-        gp_begin(g_blit, 'C', nil); g_bw_n = g_br_n = g_dw_n = g_dr_n = 0; g_blit_ops = 0; g_blit_ct = 0; }
++        gp_begin(g_blit, 'C', nil); g_bw_n = g_br_n = g_dw_n = g_dr_n = g_dw_ser_n = g_dr_ser_n = g_dr_texp = g_dsp_game_bar = 0; g_blit_ops = 0; g_blit_ct = 0; }
+     return g_blit;
+ }
+ static id<MTL4ComputeCommandEncoder> blit_open(void) { return blit_open_k(0); }
+@@ -2659,17 +2660,19 @@ static void blit_barrier(void) {
+     // Metal 3: compute encoders have a barrier inside them (memoryBarrierWithScope, iOS 12 on); copy encoders have none, so the copy encoder ends and a new one begins after the fence.
+     // Callers take g_blit again after this
+     else if (!off) { enc_b_end(g_blit); g_blit = nil; blit_open_k(0); g_blit_splits3++; }
+-    g_bw_n = g_br_n = g_dw_n = g_dr_n = 0; g_blit_ops = 0; g_blit_barriers++;
++    g_bw_n = g_br_n = g_dw_n = g_dr_n = g_dw_ser_n = g_dr_ser_n = g_dr_texp = g_dsp_game_bar = 0; g_blit_ops = 0; g_blit_barriers++;
+ }
+ uint64_t mtl_blit_barriers(void) { return g_blit_barriers; }
+ static int bw_hit(uint64_t lo, uint64_t hi) { for (int i = 0; i < g_bw_n; i++) if (lo < g_bw_hi[i] && g_bw_lo[i] < hi) return 1; return 0; }
+ static int br_hit(uint64_t lo, uint64_t hi) { for (int i = 0; i < g_br_n; i++) if (lo < g_br_hi[i] && g_br_lo[i] < hi) return 1; return 0; }
+ static int dw_hit(uint64_t lo, uint64_t hi) { for (int i = 0; i < g_dw_n; i++) if (lo < g_dw_hi[i] && g_dw_lo[i] < hi) return 1; return 0; }
+ static int dr_hit(uint64_t lo, uint64_t hi) { for (int i = 0; i < g_dr_n; i++) if (lo < g_dr_hi[i] && g_dr_lo[i] < hi) return 1; return 0; }
++static int dw_ser_hit(uint64_t ser) { for (int i = 0; i < g_dw_ser_n; i++) if (g_dw_ser[i] == ser) return 1; return 0; }
++static int dr_ser_hit(uint64_t ser) { for (int i = 0; i < g_dr_ser_n; i++) if (g_dr_ser[i] == ser) return 1; return 0; }
+ // RewindBox (lean 0335; upstream c3e4aa460): whether a copy / update / fill reading [rlo, rhi) and writing [wlo, whi) depends on an operation since the last barrier (or a table has
+ //   no room): among copies as before, and against the dispatches ordered by the game's barriers (g_dw / g_dr), which the copies' tables do not hold
+ static int blit_conflict(uint64_t rlo, uint64_t rhi, uint64_t wlo, uint64_t whi) {
+-    return g_bw_n == BW_MAX || g_br_n == BW_MAX || (rhi > rlo && (bw_hit(rlo, rhi) || dw_hit(rlo, rhi))) || bw_hit(wlo, whi) || br_hit(wlo, whi) || dw_hit(wlo, whi) || dr_hit(wlo, whi);
++    return g_dr_texp || g_bw_n == BW_MAX || g_br_n == BW_MAX || (rhi > rlo && (bw_hit(rlo, rhi) || dw_hit(rlo, rhi))) || bw_hit(wlo, whi) || br_hit(wlo, whi) || dw_hit(wlo, whi) || dr_hit(wlo, whi);
+ }
+ // buffer → buffer / fill: reads [rlo, rhi) (0, 0 when nothing is read), writes [wlo, whi)
+ static uint64_t g_wr_epoch;   // Bumped by every buffer write outside a render pass (copy / update / fill, texture → buffer, dispatch): indirect-draw conversions made before it are stale (ixc_run)
+@@ -26567,46 +26570,109 @@ static int dispatch_own(void) {
+ //   it (blit_conflict), a later dispatch is not. The host's own dispatches are ordered on both sides as before (they do not come through here).
+ //   DM_NVN_DISPATCH_RANGE=0: a barrier before every dispatch, as before. range: dispatches are ordered among themselves by their ranges too (a read of an earlier write, a write
+ //   over an earlier write or read), whatever the game's barriers. The upstream counters, their log line and the alt:<N> mode are not taken
+-enum { DR_MAX = 16 };
+-typedef struct { int nw, nr; uint64_t wlo[DR_MAX], whi[DR_MAX], rlo[DR_MAX], rhi[DR_MAX]; } disp_rng;
++enum { DR_MAX = 32 };
++typedef struct { int nw, nr, nws, nrs, reads_texp; uint64_t wlo[DR_MAX], whi[DR_MAX], rlo[DR_MAX], rhi[DR_MAX], wser[DR_MAX], rser[DR_MAX]; } disp_rng;
+ static int disp_mode(void) {   // 0 a barrier before each dispatch, 1 between dispatches by ranges, 2 by the game's barriers
+     static int mode = -1; if (mode < 0) { const char *e = getenv("DM_NVN_DISPATCH_RANGE"); mode = e && !strcmp(e, "0") ? 0 : e && !strcmp(e, "range") ? 1 : 2; }
+     return mode;
+ }
++static int dr_add_rng(uint64_t *lo, uint64_t *hi, int *n, uint64_t a, uint64_t b) {
++    for (int k = 0; k < *n; k++) if (lo[k] == a && hi[k] == b) return 1;
++    if (*n >= DR_MAX) return 0;
++    lo[*n] = a; hi[(*n)++] = b; return 1;
++}
++static int dr_add_ser(uint64_t *arr, int *n, uint64_t s) {
++    if (!s) return 1;
++    for (int k = 0; k < *n; k++) if (arr[k] == s) return 1;
++    if (*n >= DR_MAX) return 0;
++    arr[(*n)++] = s; return 1;
++}
+ static int disp_ranges(NvShader *cs, int indirect, disp_rng *o) {   // 1 with the dispatch's ranges, 0 when they cannot be known
+-    o->nw = o->nr = 0;
++    o->nw = o->nr = o->nws = o->nrs = o->reads_texp = 0;
+     if (!cs || indirect || !disp_mode()) return 0;
+     for (int i = 0; i < cs->rf.nb; i++) { const nvn_rbind *b = &cs->rf.b[i];
+         switch (b->kind) {
+-            case NVN_RB_SUPPORT: case NVN_RB_C1: case NVN_RB_UBOLEN: case NVN_RB_SBSZ: case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_PUSH: case NVN_RB_LB: case NVN_RB_DRV0: case NVN_RB_DRV2: break;   // the host's own tables, samplers
+-            case NVN_RB_TEX: {   // a sampled texture: none when its storage is its own; a view of its memory pool (encode_args_: a buffer texture as rows or as a texture buffer; tex_linear) is not known
+-                if (b->f1d || b->dtt == (uint8_t)MTLTextureTypeTextureBuffer) return 0;
++            case NVN_RB_SUPPORT: case NVN_RB_C1: case NVN_RB_UBOLEN: case NVN_RB_SBSZ: case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_SAMPI: case NVN_RB_SAMPU: case NVN_RB_SAMPP: case NVN_RB_PUSH: case NVN_RB_LB: case NVN_RB_DRV0: case NVN_RB_DRV2: break;   // host tables and samplers
++            case NVN_RB_TEXP: {   // Switch 2 bindless texture pool: read-only unless marked writable
++                if (b->rw) return 0;
++                o->reads_texp = 1;
++                break; }
++            case NVN_RB_TEX: case NVN_RB_TEXU: {   // sampled texture: track serial + backing range; reject buffer/linear views
++                if (b->f1d || b->dtt == (uint8_t)MTLTextureTypeTextureBuffer || (b->kind == NVN_RB_TEXU && b->n)) return 0;
++                const int tid = b->kind == NVN_RB_TEXU ? ubo_tex_id(ubo_packed(5, b)) : (int)(tex_slot_h(S.tex[5], S.img[5], b->reg) & 0xfffff);
++                uint64_t tser = 0, tmem = 0, tsz = 0; int view = 0;
+                 pthread_mutex_lock(&g_rmu);
+-                const int tid = (int)(tex_slot_h(S.tex[5], S.img[5], b->reg) & 0xfffff);
+                 const tex_t *tt = tid > 0 && tid < g_ntreg && g_treg[tid].ok ? &g_treg[tid].t : NULL;
+-                const int view = tt && (tt->d.target == NVN_TEXTURE_TARGET_BUFFER || (tt->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)));
++                if (tt) {
++                    view = tt->d.target == NVN_TEXTURE_TARGET_BUFFER || (tt->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET));
++                    tser = tt->serial; tmem = tt->mem ? (uint64_t)(uintptr_t)tt->mem : 0; tsz = tt->L.size;
++                }
+                 pthread_mutex_unlock(&g_rmu);
+                 if (view) return 0;
++                if (tser && !dr_add_ser(o->rser, &o->nrs, tser)) return 0;
++                if (tmem && tsz && tmem + tsz > tmem && !dr_add_rng(o->rlo, o->rhi, &o->nr, tmem, tmem + tsz)) return 0;
++                break; }
++            case NVN_RB_IMG: case NVN_RB_IMGU: {   // storage image: track texture serial + backing range; reject linear/buffer/sparse writable images
++                if (b->kind == NVN_RB_IMG && b->reg >= 32) return 0;
++                const int tid = img_tid(b, 5);
++                uint64_t tser = 0, tmem = 0, tsz = 0; int bad = 0;
++                pthread_mutex_lock(&g_rmu);
++                const tex_t *tt = tid > 0 && tid < g_ntreg && g_treg[tid].ok ? &g_treg[tid].t : NULL;
++                if (tt) {
++                    const int lin = tt->d.target == NVN_TEXTURE_TARGET_BUFFER || (tt->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET));
++                    const int sparse = tt->pool && (nvn_sparse_pool(tt->pool) || (tt->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL));
++                    tser = tt->serial; tmem = tt->mem ? (uint64_t)(uintptr_t)tt->mem : 0; tsz = tt->L.size;
++                    bad = lin || !tser || (b->rw && (sparse || !tmem || !tsz || tmem + tsz < tmem));
++                }
++                pthread_mutex_unlock(&g_rmu);
++                if (bad) return 0;
++                if (!tser) break;   // unbound -> dummy texture
++                if (!dr_add_ser(o->rser, &o->nrs, tser)) return 0;
++                if (b->rw && !dr_add_ser(o->wser, &o->nws, tser)) return 0;
++                if (tmem && tsz && tmem + tsz > tmem) {
++                    if (!dr_add_rng(o->rlo, o->rhi, &o->nr, tmem, tmem + tsz)) return 0;
++                    if (b->rw && !dr_add_rng(o->wlo, o->whi, &o->nw, tmem, tmem + tsz)) return 0;
++                }
++                break; }
++            case NVN_RB_SBUFQ: {   // NVN2 compute push block 1 storage buffer pointer
++                uint64_t addr = 0; memcpy(&addr, S.push[1][b->reg & (NVN2_PUSH_SLOTS - 1)] + b->off, 8); addr = nvn_ga2ca(addr);
++                if (!addr) break;
++                void *mb; uint64_t mo, gpu;
++                if (!mtl_gpu_addr(addr, 1, &mb, &mo, &gpu)) break;   // unbound / dummy
++                const uint64_t sz = sbw_to_end(mb, mo);
++                if (!sz || addr + sz < addr) return 0;
++                if (!dr_add_rng(o->rlo, o->rhi, &o->nr, addr, addr + sz)) return 0;
++                if (b->rw && !dr_add_rng(o->wlo, o->whi, &o->nw, addr, addr + sz)) return 0;
+                 break; }
+             case NVN_RB_CBUF: case NVN_RB_UBOP: case NVN_RB_SBUFP: {
+                 if (b->reg >= 16) return 0;
+                 const p_bind_buf *u = b->kind == NVN_RB_SBUFP ? &S.ssbo[5][b->reg] : &S.ubo[5][b->reg];
+                 if (!u->addr) break;                       // not bound: the shader reaches no game memory through it
+                 if (!u->size || u->addr + u->size < u->addr) return 0;
+-                if (o->nr == DR_MAX) return 0;
+-                o->rlo[o->nr] = u->addr; o->rhi[o->nr++] = u->addr + u->size;
+-                if (b->kind == NVN_RB_SBUFP) { if (o->nw == DR_MAX) return 0; o->wlo[o->nw] = u->addr; o->whi[o->nw++] = u->addr + u->size; }
++                if (!dr_add_rng(o->rlo, o->rhi, &o->nr, u->addr, u->addr + u->size)) return 0;
++                if (b->kind == NVN_RB_SBUFP && b->rw && !(b->reg < 32 && (cs->sb_ro >> b->reg & 1)))
++                    if (!dr_add_rng(o->wlo, o->whi, &o->nw, u->addr, u->addr + u->size)) return 0;
+                 break; }
+             default: return 0;
+         } }
+-    return o->nr != 0;   // no bound buffer: not known, as before
++    return o->nr != 0 || o->nrs != 0 || o->nws != 0 || o->reads_texp;
+ }
+ static int disp_hits(const disp_rng *rg) {   // whether this dispatch must come after the operations since the last barrier (or its ranges do not fit the tables)
+-    if (disp_mode() == 2) {   // against the dispatches before it only the game's barriers; against copies by ranges
+-        if (g_dsp_game_bar) return 1;
++    if (g_bw_n == 1 && g_bw_lo[0] == 0 && g_bw_hi[0] == ~0ull) return 1;   // "everything written" wildcard
++    if (g_dw_ser_n + rg->nws > DW_MAX || g_dr_ser_n + rg->nrs > DW_MAX) return 1;
++    if ((rg->reads_texp && (g_bw_n || g_dw_ser_n)) || (rg->nws && g_dr_texp)) return 1;
++    for (int i = 0; i < rg->nrs; i++) if (dw_ser_hit(rg->rser[i])) return 1;
++    for (int i = 0; i < rg->nws; i++) if (dw_ser_hit(rg->wser[i]) || dr_ser_hit(rg->wser[i])) return 1;
++    if (disp_mode() == 2) {   // against copies by ranges; against earlier dispatches by game barrier + actual range overlap (wait_event/wait_sync always force barrier)
++        if (g_dsp_game_bar >= 2) return 1;
+         if (g_dw_n + rg->nw > DW_MAX || g_dr_n + rg->nr > DW_MAX) return 1;
+         for (int i = 0; i < rg->nr; i++) if (bw_hit(rg->rlo[i], rg->rhi[i])) return 1;
+         for (int i = 0; i < rg->nw; i++) if (bw_hit(rg->wlo[i], rg->whi[i]) || br_hit(rg->wlo[i], rg->whi[i])) return 1;
++        if (g_dsp_game_bar) {
++            if (rg->reads_texp && g_dw_n) return 1;
++            for (int i = 0; i < rg->nr; i++) if (dw_hit(rg->rlo[i], rg->rhi[i])) return 1;
++            for (int i = 0; i < rg->nw; i++) if (dw_hit(rg->wlo[i], rg->whi[i]) || dr_hit(rg->wlo[i], rg->whi[i])) return 1;
++        }
+         return 0;
+     }
+     if (g_bw_n + rg->nw > BW_MAX || g_br_n + rg->nr > BW_MAX) return 1;
+@@ -26615,9 +26681,13 @@ static int disp_hits(const disp_rng *rg) {   // whether this dispatch must come
+     return 0;
+ }
+ static void dw_put(uint64_t *lo, uint64_t *hi, int *n, uint64_t a, uint64_t b) { for (int k = 0; k < *n; k++) if (lo[k] == a && hi[k] == b) return; if (*n >= DW_MAX) return; lo[*n] = a; hi[(*n)++] = b; }   // a range already there is not put again (dispatches share their buffers)
++static void ser_put(uint64_t *arr, int *n, uint64_t s) { for (int k = 0; k < *n; k++) if (arr[k] == s) return; if (*n >= DW_MAX) return; arr[(*n)++] = s; }
+ // This dispatch in the tables (after its barrier, if any: the ranges fit): its ranges when they are known, "everything written" otherwise (the next copy or dispatch gets a barrier)
+ static void disp_note(const disp_rng *rg) {
+-    if (!rg) { g_bw_lo[0] = 0; g_bw_hi[0] = ~0ull; g_bw_n = 1; g_br_n = 0; g_blit_ops = 1; return; }
++    if (!rg) { g_bw_lo[0] = 0; g_bw_hi[0] = ~0ull; g_bw_n = 1; g_br_n = g_dw_n = g_dr_n = g_dw_ser_n = g_dr_ser_n = g_dr_texp = 0; g_blit_ops = 1; return; }
++    for (int i = 0; i < rg->nws; i++) ser_put(g_dw_ser, &g_dw_ser_n, rg->wser[i]);
++    for (int i = 0; i < rg->nrs; i++) ser_put(g_dr_ser, &g_dr_ser_n, rg->rser[i]);
++    if (rg->reads_texp) g_dr_texp = 1;
+     if (disp_mode() == 2) {
+         for (int i = 0; i < rg->nw; i++) dw_put(g_dw_lo, g_dw_hi, &g_dw_n, rg->wlo[i], rg->whi[i]);
+         for (int i = 0; i < rg->nr; i++) dw_put(g_dr_lo, g_dr_hi, &g_dr_n, rg->rlo[i], rg->rhi[i]);
+@@ -26630,9 +26700,9 @@ static void disp_note(const disp_rng *rg) {
+ static id<MTL4ComputeCommandEncoder> dispatch_enc(const disp_rng *rg) {   // rg: the dispatch's ranges (disp_ranges), NULL when they are not known
+     blit_open_k(1);   // Metal 3: a compute encoder (blit_open_k)
+     if (!g_m3 && rb_pass_why_on()) rb_dispatch_order_note();   // RewindBox (lean 0329): [rb-dispatch-order], before the barrier test
+-    if (g_blit_ops && (!rg || disp_hits(rg))) blit_barrier();
++    if (!g_blit_ops) g_dsp_game_bar = 0;
++    else if (!rg || disp_hits(rg)) blit_barrier();
+     disp_note(rg);
+-    g_dsp_game_bar = 0;   // a game barrier holds until the next dispatch
+     if (!g_blit_ct) { enc_c_table(g_blit, g_ct); g_blit_ct = 1; }
+     args_dirty_all();
+     return g_blit;
+@@ -26669,16 +26739,20 @@ static void rb_dsnap_dispatch_writes(NvShader *cs) {
+     if (!unknown) {
+         pthread_mutex_lock(&g_rmu);
+         for (int i = 0; i < cs->rf.nb && !unknown; i++) { const nvn_rbind *b = &cs->rf.b[i];
++            if (b->kind == NVN_RB_TEXP && b->rw) { unknown = 1; break; }   // upstream e0640f92a: writable bindless texture pool may write depth
++            if (b->kind == NVN_RB_SBUFQ) continue;   // handled below outside g_rmu (mtl_gpu_addr takes g_mu)
+             const int cls = rb_dsnap_bind_class(b->kind);
+             if (cls == RB_DSNAP_BIND_READ) continue;
+             if (n >= RB_DSNAP_WRITES) { unknown = 1; break; }
+             if (cls == RB_DSNAP_BIND_IMAGE && (b->kind == NVN_RB_IMGU || b->reg < 32)) {
++                if (!b->rw) continue;
+                 const int tid = img_tid(b, 5);
+                 if (tid < 0 || tid >= g_ntreg || !g_treg[tid].ok) continue;
+                 const tex_t *t = &g_treg[tid].t;
+                 if (!t->serial || !t->L.size) { unknown = 1; break; }
+                 w[n].ser = t->serial; w[n].lo = t->mem ? (uint64_t)(uintptr_t)t->mem : 0; w[n].size = t->L.size; n++;
+             } else if ((cls == RB_DSNAP_BIND_STORAGE || cls == RB_DSNAP_BIND_UNIFORM) && b->reg < 16) {
++                if (cls == RB_DSNAP_BIND_STORAGE && (!b->rw || (b->reg < 32 && (cs->sb_ro >> b->reg & 1)))) continue;
+                 const p_bind_buf *u = cls == RB_DSNAP_BIND_UNIFORM ? &S.ubo[5][b->reg] : &S.ssbo[5][b->reg];
+                 if (!u->addr) continue;
+                 if (!u->size) { unknown = 1; break; }
+@@ -26686,6 +26760,17 @@ static void rb_dsnap_dispatch_writes(NvShader *cs) {
+             } else unknown = 1;
+         }
+         pthread_mutex_unlock(&g_rmu);
++        for (int i = 0; i < cs->rf.nb && !unknown; i++) { const nvn_rbind *b = &cs->rf.b[i];
++            if (b->kind != NVN_RB_SBUFQ || !b->rw) continue;
++            if (n >= RB_DSNAP_WRITES) { unknown = 1; break; }
++            uint64_t addr = 0; memcpy(&addr, S.push[1][b->reg & (NVN2_PUSH_SLOTS - 1)] + b->off, 8); addr = nvn_ga2ca(addr);
++            if (!addr) continue;
++            void *mb; uint64_t mo, gpu;
++            if (!mtl_gpu_addr(addr, 1, &mb, &mo, &gpu)) continue;
++            const uint64_t sz = sbw_to_end(mb, mo);
++            if (!sz) { unknown = 1; break; }
++            w[n].ser = 0; w[n].lo = addr; w[n].size = sz; n++;
++        }
+         for (int i = 0; i < cs->rf.nfirst && !unknown; i++) {
+             const unsigned reg = cs->rf.first[i].reg;
+             if (reg >= 16 || n >= RB_DSNAP_WRITES) { unknown = 1; break; }
+@@ -27880,7 +27965,7 @@ void nvn_be_exec(const uint8_t *p) {
+                 break; }
+             case OP_SIGNAL_EVENT: { if (!g_m3 && producer_cover_on()) main_barrier_reset(); volatile uint32_t *val; uint32_t m, v; memcpy(&val, a, 8); memcpy(&m, (const uint8_t *)a + 8, 4); memcpy(&v, (const uint8_t *)a + 12, 4);
+                 if (m & NVN_EV_WAIT) { PD("Y wait_event cmd=%p dst=%p mode=%u value=%u now=%u", p, val, m & ~NVN_EV_WAIT, v, val ? *val : 0);   // nvnCommandBufferWaitEvent（同一记录，见 ev_wait）
+-                    g_dsp_game_bar = 1; if (rb_pass_why_on()) g_rb_do_seen = 1;   // RewindBox (lean 0335; upstream c3e4aa460): the next dispatch comes after those before the wait ([rb-dispatch-order]: as a barrier with no bits)
++                    g_dsp_game_bar = 2; if (rb_pass_why_on()) g_rb_do_seen = 1;   // RewindBox (lean 0335; upstream c3e4aa460): event wait forces a barrier before the next dispatch
+                     if (ev_wait(val, m & ~NVN_EV_WAIT, v, p + h.size)) { PD("Y parked at the wait (cross-queue order)"); xq_unwind_push(p + h.size); g_exec_cur = NULL; return; }
+                     g_last_end_relaxed = 0;   // RewindBox (patch 0353): not parked, the wait may be met by a signal earlier in this command buffer (its own queue's), which only the barriers order: a draw pass begun next takes the full barrier (a pass still open ends with the relaxed one, as before)
+                     break; }
+@@ -27900,7 +27985,7 @@ void nvn_be_exec(const uint8_t *p) {
+                 break; }
+             case OP_WAIT_SYNC: { const sync_t *s; memcpy(&s, a, 8); rb_dsnap_wait_note(s); if (!g_m3 && producer_cover_on()) main_barrier_reset(); void *ev; uint64_t v;   // RewindBox (patch 0690)
+                 if (s && sync_ext(s, &ev, &v)) queue_wait_event(ev, v);
+-                g_pkg_epoch++; g_dsp_game_bar = 1; if (rb_pass_why_on()) g_rb_do_seen = 1;   // what the other queue wrote before its fence is visible after the wait: packaged textures are checked again; RewindBox (lean 0335; upstream c3e4aa460): g_dsp_game_bar ([rb-dispatch-order]: as a barrier with no bits)
++                g_pkg_epoch++; g_dsp_game_bar = 2; if (rb_pass_why_on()) g_rb_do_seen = 1;   // what the other queue wrote before its fence is visible after the wait: packaged textures are checked again; sync wait forces a barrier before the next dispatch
+                 PD("Y wait_sync cmd=%p sync=%p", p, (const void *)s); break; }
+             case OP_FENCE_SYNC: { if (!g_m3 && producer_cover_on()) main_barrier_reset(); sync_t *s; memcpy(&s, a, 8); uint64_t fv = g_fence + 1; sync_publish(s, fv); g_rb_fsync_n++;   // the fence value this submission (segment) commits with. RewindBox (patch 0072): g_rb_fsync_n
+                 PD("Y fence_sync cmd=%p sync=%p fence=%llu", p, (void *)s, (unsigned long long)fv); break; }
+@@ -28044,7 +28129,7 @@ void nvn_be_exec(const uint8_t *p) {
+                 PD("I %llu barrier bits %#x%s", g_stat_pass, bits, split ? ": ends the pass (shader writes)" : g_enc ? " (render pass open)" : "");
+                 if (split) { rp_end(); static int once; if (!once++) MLOG("a game barrier (bits %#x) after shader writes in a draw pass: the pass ends there (first case pass %llu)", bits, (unsigned long long)g_stat_pass); }
+                 if (rb_pass_why_on()) { g_rb_do_seen = 1; g_rb_do_bits |= (uint32_t)bits; }   // RewindBox (lean 0329): [rb-dispatch-order], kept apart from g_game_barrier
+-                if (bits) { g_game_barrier |= bits; g_dsp_game_bar = 1; } break; }   // RewindBox (patch 0353, nxnative e7750541): the bits, for rb_draw_barrier_entry; RewindBox (lean 0335): g_dsp_game_bar, the next dispatch comes after those before it (disp_hits)
++                if (bits) { g_game_barrier |= bits; if (!g_dsp_game_bar) g_dsp_game_bar = 1; } break; }   // RewindBox (patch 0353, nxnative e7750541): the bits, for rb_draw_barrier_entry; RewindBox (lean 0335): g_dsp_game_bar (sticky until a barrier fires, without downgrading wait=2)
+             case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: state_op(h.op, a, h.size); break;
+             default: break;
+         }
+-- 
+2.55.0.windows.5
+
