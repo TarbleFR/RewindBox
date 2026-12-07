@@ -275,6 +275,54 @@ avertissement dans `emitter.c`). Collection `16072596307` vérifiée et épingl�
 
 Aucune IPA. Gain non mesuré sur iPhone.
 
+## Lot 5 — Couverture opaque, RedirectSlot/LCC, paliers de taille, effacements et Mach VM Lightrec iOS (décembre 2026)
+
+Correctif `6cb3974a` (sur la base du lot 4 `29e1d71a`, motivé par les journaux physiques IPA 897 / session Live Debug
+`c7233ff9` sur Crash Bandicoot PAL ×16 avec Lightrec JIT : `fence_wait_ms` 25,4–53,9 ms, `[hdcache] alloc` passant de
+`609–890 Mio` à `1 520–1 870 Mio` en jeu 3D avec oscillations ±116/118/232/80 Mio, et `Unable to mmap on any base
+address, numberof mmaps: 0`). Corrections directes dans `rhi/rhi_lib_vulkan.c` et `libretro.c` (affecte
+`mednafen_psx_hw` et `mednafen_psx`) :
+- **Couverture opaque complète (`renderer_add_opaque_cover_rect`, `renderer_track_opaque_quad`,
+  `renderer_track_opaque_triangle`, `renderer_has_full_opaque_cover`, `renderer_flush_render_pass`)** : suivi exact
+  (fusion horizontale/verticale sur 16 rectangles max, bornes entières conservatrices découpées sur `draw_rect`) des
+  rectangles opaques sans texture ni masque (`GP0(02h)`, quads/bandes de ciel alignés, paires de triangles rectangles
+  complémentaires). Quand la couverture contient `*rect`, le rendu passe en `LOAD_OP_DONT_CARE` (`MTLLoadActionDontCare`)
+  et déverrouille `RedirectSlot` même sans `GP0(02h)`.
+- **Redirection des deux tampons + paliers de taille + élagage `scaled_resolves` (`renderer_flush_render_pass`,
+  `renderer_build_attribs`)** : retrait de `(ox != 0 || oy != 0)` sur `can_shift` (tampon A `(0,0)` et tampon B
+  `(0,256)` rendent tous deux dans des `RedirectSlot` sans `VK_IMAGE_USAGE_STORAGE_BIT`, compatibles LCC Apple GPU,
+  avec lecture directe `scaled_src` autorisée pour un slot `(0,0)`). Dimensionnement par paliers d'affichage PS1
+  (`320/512/640 × 256/480/512`) partagés entre `slot->target` et la profondeur transitoire (élimine les réallocations
+  de textures/profondeurs sur variations de hauteur `232/236/240`). Élagage des `scaled_resolves` entièrement contenus
+  dans `*rect` avant `renderer_flush_resolves` lors d'une passe redirigée à couverture complète.
+- **Suppression des triangles d'effacement et voie rapide `FillRect` `1024×512` (`renderer_dispatch`,
+  `renderer_flush_render_pass`)** : quand `pass_clear_z < 1.0f`, filtrage dans `renderer_dispatch` des triangles
+  `z >= pass_clear_z` déjà rejetés par `VK_COMPARE_OP_LESS` après `MTLLoadActionClear` (évite la rastérisation des
+  2 triangles plein écran d'effacement et des primitives recouvertes). Pour un `GP0(02h)` `1024×512` pur sans autres
+  primitives ni blits, effacement direct de `framebuffer` 2 Mio (`VK_FORMAT_R32_UINT`, couleur 15 bits exacte via
+  `abgr1555`) avec passage des blocs en `STATUS_FB_ONLY` (évite l'allocation permanente d'un `scaled_framebuffer`
+  `16384×8192` de 512 Mio et de sa profondeur de 512 Mio).
+- **Lissage adaptatif et regroupement feedback (`renderer_mipmap_framebuffer`, `renderer_tris_screen_disjoint`,
+  `renderer_render_semi_transparent_primitives`)** : calcul de `mip_other_valid` restreint au `rect` affiché (permet
+  `LOAD_OP_DONT_CARE` sur les niveaux mip du second tampon lors des échanges de double-tampon, avec invalidation hors
+  `mip_dirty`) ; regroupement jusqu'à 32 triangles dans un seul `vkCmdDraw` (sans `commandbuffer_pixel_barrier`
+  intermédiaire) des primitives feedback d'état identique à boîtes écran disjointes ou moitiés d'un quad convexe.
+- **Lightrec Mach VM iOS (`libretro.c` `lightrec_try_map_anywhere_mach`)** : repli sous `HAVE_MACH_VM` réservant une
+  plage `PROT_NONE` de 508,5 Mio choisie par XNU (plage VA haute iOS `0x70…`), découpant les 4 vues aliasées `vm_remap`
+  de RAM (avec contrôle d'alias `0x5a`), le scratchpad et le BIOS, puis libérant proprement les deux trous inutilisés
+  alignés page sans gap XNU (`mirrors_mapped = true`, `offset_ram == offset_scratch == offset_bios`).
+
+Contrôles : application propre sur `10e4b0c6` et 51 empreintes `originalFilesSHA256` vérifiées (0 écart). Compilation
+iOS ([run 47929096061](https://github.com/TarbleFR/RewindBox/actions/runs/47929096061), commit `ffa19841c`, 0
+avertissement dans `rhi_lib_vulkan.c` et `libretro.c`). Collection `16109812632` vérifiée et épinglée :
+- `mednafen_psx_hw_libretro` `56fc7d9e…` (`14 254 192` o) et `mednafen_psx_libretro` `12eaab99…` (`9 740 728` o) :
+  Mach-O `arm64`, iOS `14.0`, `jitInterface` 1, export `_rewindbox_libretro_jit_install`, exports, imports et dylibs
+  identiques au pin précédent (`16106859493`), 0 import interdit ;
+- seuls ces deux binaires, `identity.json` et `LIBRETRO_CORES.txt` diffèrent de `16106859493` (`azahar_libretro`
+  `f53c4642…` lot direct 1, `desmume_libretro` `d466d7e5…` et les 241 autres fichiers identiques octet pour octet).
+
+Aucune IPA. Gain non mesuré sur iPhone.
+
 ## Écritures par le chemin C (Lightrec, décembre 2026)
 
 Les écritures compilées ne revalident le code en cache que si le mot écrit appartient à un bloc (bits

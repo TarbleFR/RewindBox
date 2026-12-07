@@ -321,6 +321,20 @@ COLLECTIONS = {
                       name='LibretroCores-646b557248a47a7d6fe21077633809fc81db332d', bytes=56665675,
                       sha256='76585367f77085c4f84d3dbadea45e9fe7603c19d29d297907070dbc97a8822c',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW & SW lot 5 (native/beetle-psx at ffa19841, patch 6cb3974a): full-coverage opaque rect/strip &
+    # right-triangle-pair tracking (LOAD_OP_DONT_CARE + RedirectSlot without GP0(02h)), RedirectSlot enabled for
+    # origin (0,0) Buffer A as well as Buffer B (no STORAGE_BIT -> Apple GPU LCC) with direct origin scaled_src reads,
+    # display-tier bucketing for RedirectSlot + transient depth (eliminates 232/236/240 churn), covered scaled_resolves
+    # pruning, pass_clear_z triangle skipping in renderer_dispatch, pure 1024x512 FillRect fast-path to unscaled 2 MiB
+    # framebuffer, adaptive-smoothing double-buffer LOAD_OP_DONT_CARE, disjoint screen-space feedback draw batching
+    # (up to 32 tris), and iOS HAVE_MACH_VM high-VA fallback lightrec_try_map_anywhere_mach; compared member by member
+    # with 16106859493, only mednafen_psx_hw_libretro (56fc7d9e...), mednafen_psx_libretro (12eaab99...),
+    # identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ: azahar_libretro (f53c4642..., direct lot 1),
+    # desmume_libretro (d466d7e5...) and all 241 other files (243 total) are byte for byte identical.
+    16109812632: dict(run=47929096061, source='ffa19841c169e86b4b4013651f6145a4c4e62496',
+                      name='LibretroCores-ffa19841c169e86b4b4013651f6145a4c4e62496', bytes=56667727,
+                      sha256='2bd8e9e446cd532fc0b991c45a5a1757a7a35aadf325a88e4c2dfaf4a3a3ba1a',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
