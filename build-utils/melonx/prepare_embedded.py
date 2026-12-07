@@ -295,6 +295,7 @@ from adapt_apple_period_waits import apply as adapt_apple_period_waits
 from adapt_kernel_schedule_path import apply as adapt_kernel_schedule_path
 from adapt_bgc_thread_kept import apply as adapt_bgc_thread_kept
 from adapt_keepalive_no_collection import apply as adapt_keepalive_no_collection
+from adapt_mirror_settle import apply as adapt_mirror_settle
 
 
 def replace_once(path, old, new):
@@ -891,6 +892,7 @@ def main():
     adapted += adapt_kernel_schedule_path(source)
     adapted += adapt_bgc_thread_kept(source)
     adapted += adapt_keepalive_no_collection(source)
+    adapted += adapt_mirror_settle(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1063,7 +1065,7 @@ def main():
                  'adapt_bgc_suspension_pending.py', 'adapt_shader_cache_parallel_read.py', 'adapt_descriptor_pool_capacity.py', 'adapt_pipeline_probe_contention.py', 'adapt_hogwarts_steady_path.py', 'adapt_cache_fence_efficiency.py', 'adapt_restore_hogwarts_warmup.py', 'adapt_hogwarts_853_stability.py', 'adapt_replay_active_programs.py', 'adapt_audio_catchup_bounds.py', 'adapt_array_snapshot_classes.py', 'adapt_tracking_delegates.py', 'adapt_replay_budget_accounting.py', 'adapt_adaptive_compile_worker.py', 'adapt_gpu_flush_attribution.py', 'adapt_guest_flush_wait_attribution.py', 'adapt_demand_main_lock_wait.py', 'adapt_host_frame_constraint.py', 'adapt_array_reference_leases.py', 'adapt_extended_dynamic_state.py', 'adapt_draw_wait_priority.py', 'adapt_guest_flush_access_kind.py', 'adapt_descriptor_set_trim.py', 'adapt_queue_global_priority.py', 'adapt_constraint_release_priority.py', 'adapt_array_bind_dedup.py', 'adapt_descriptor_first_pool.py', 'adapt_render_wake_batching.py', 'adapt_mapped_size_scan.py', 'adapt_host_constraint_adaptive.py', 'adapt_guest_wait_attribution.py', 'adapt_bindless_delta_pages.py', 'adapt_pool_id_occupancy.py', 'adapt_pool_pages.py', 'adapt_uma_donor_and_diskcache_p20.py', 'adapt_paged_texture_array.py', 'adapt_paged_image_array.py', 'adapt_clean_correctness_fixes.py',
                  'adapt_donor_kernel_zero.py', 'adapt_small_buffer_pools.py', 'adapt_descriptor_set_sharing.py',
                  'adapt_apple_period_waits.py', 'adapt_kernel_schedule_path.py',
-                 'adapt_bgc_thread_kept.py', 'adapt_keepalive_no_collection.py']:
+                 'adapt_bgc_thread_kept.py', 'adapt_keepalive_no_collection.py', 'adapt_mirror_settle.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'
