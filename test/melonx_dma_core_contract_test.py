@@ -164,6 +164,7 @@ from adapt_mirror_settle import BASELINE as P895_MIRROR_SETTLE  # noqa: E402
 from adapt_vertex_handle_rebind import BASELINE as P895_VERTEX_HANDLE_REBIND  # noqa: E402
 from adapt_descriptor_set_reuse import BASELINE as P895_DESCRIPTOR_SET_REUSE  # noqa: E402
 from adapt_audio_output_reuse import BASELINE as P895_AUDIO_OUTPUT_REUSE  # noqa: E402
+from adapt_small_array_spares import BASELINE as P895_SMALL_ARRAY_SPARES  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -515,7 +516,10 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            set(P895_DESCRIPTOR_SET_REUSE) |
            # After IPA 895: the audio output's converted samples and guest snapshots reused, its flush without an array
            # (two upstream files join the changes).
-           set(P895_AUDIO_OUTPUT_REUSE))
+           set(P895_AUDIO_OUTPUT_REUSE) |
+           # After IPA 895: pooled arrays under 85,000 bytes returned while their length is pooled wait as small
+           # spares (MemoryOwner.cs changed already).
+           set(P895_SMALL_ARRAY_SPARES))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1174,7 +1178,10 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_descriptor_set_reuse.py',
                                                      # After IPA 895: the audio output reuses its converted
                                                      # samples and snapshots (every title).
-                                                     'build-utils/melonx/adapt_audio_output_reuse.py'} and
+                                                     'build-utils/melonx/adapt_audio_output_reuse.py',
+                                                     # After IPA 895: small pooled arrays of a pooled length are kept
+                                                     # as spares (every title).
+                                                     'build-utils/melonx/adapt_small_array_spares.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1287,7 +1294,8 @@ if not args.helpers_only:
     # adapt_descriptor_set_reuse joins them (335); its three files are members already.
     # adapt_audio_output_reuse joins them (336); CompatLayerHardwareDeviceSession.cs and AudioDeviceSession.cs join the
     # prepared members (255).
-    check(len(frozen['preparationInputs']) == 336 and len(frozen['preparedMembers']) == 255, 'Wrong final composition')
+    # adapt_small_array_spares joins them (337); MemoryOwner.cs is a member already.
+    check(len(frozen['preparationInputs']) == 337 and len(frozen['preparedMembers']) == 255, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
