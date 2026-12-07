@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "review_date": "2026-11-28",
- "scope": "Delivery that ships XeniaCore (docs/xenios-playlist.md), chained after the Xbox 360 playlist review, whose engine_binaries_bundled is empty. It binds the engine pin (build-utils/xenia/core-pin.json: XeniOS revision, binary, packaged fingerprint, producing run), the RewindBox files compiled into that binary, and the two statically linked LGPL libraries of XeniOS, FFmpeg and libmspack: their exact sources, configuration and the relinking means chosen. Apple's Metal Shader Converter runtime ships beside it, not built from source, under Apple's EA1844 (assets/legal/metal-shader-converter; open points 1-3 of the maintainer's dossier stay open). No package, dependency or source declaration changes. This review does not attest complete corresponding source and is not a legal clearance.",
+ "review_date": "2026-12-07",
+ "scope": "Delivery that ships XeniaCore (docs/xenios-playlist.md), chained after the Xbox 360 playlist review, whose engine_binaries_bundled is empty. It binds the engine pin (build-utils/xenia/core-pin.json: XeniOS revision, binary, packaged fingerprint, producing run), the RewindBox files compiled into that binary, and the two statically linked LGPL libraries of XeniOS, FFmpeg and libmspack: their exact sources, configuration and the relinking means chosen. Since XeniOS 2.3.5 no shader converter ships beside it: the Core compiles its shaders with spirv2air (BSD-3-Clause, in the XeniOS acknowledgements). Apple's Metal Shader Converter runtime shipped beside the Cores up to XeniOS 2.3.2 (IPAs up to 896), not built from source, under Apple's EA1844 (assets/legal/metal-shader-converter; open points 1-3 of the maintainer's dossier stay open for those builds). No package, dependency or source declaration changes. This review does not attest complete corresponding source and is not a legal clearance.",
  "baseline_inventory": "docs/evidence/xenios-playlist-declarations-2026-11-11.json",
  "baseline_inventory_sha256": "0e90ab79d4cd76762137babb3933dde42fc24c0e1f475a46b9ce4d5001f2742b",
  "pubspec_lock_sha256": "6ceb0c3787c1c35c844950338e99e408ff548dbc4aacfff0270c5b1ddd285a8e",
@@ -12,33 +12,32 @@
   "declarations_changed": []
  },
  "engine_binaries_bundled": [
-  "Frameworks/XeniaCore.framework/XeniaCore",
-  "Frameworks/libmetalirconverter.dylib"
+  "Frameworks/XeniaCore.framework/XeniaCore"
  ],
  "engine": {
   "component": "XeniaCore (XeniOS, Xbox 360)",
   "repository": "https://github.com/xenios-jp/XeniOS.git",
-  "revision": "5533fbfd19d45f32b40283de2382e7f54248bea9",
+  "revision": "0761cac73829cbb7dc2b85ba4060fe01e6d4bb27",
   "license": "BSD-3-Clause (assets/legal/XeniOS-BSD-3-Clause.txt); third-party notices in assets/legal/xenios",
   "core_pin": "build-utils/xenia/core-pin.json",
-  "core_pin_sha256": "97a942d5baa80d64c2e3f654a18100072cc4836a09a5e4e5f02ab4460a8c23d0",
+  "core_pin_sha256": "dfb01522e9f8dae673d06568193e48cf9e496f7377aadf9d624c16c19dd57192",
   "producer": {
    "workflow": ".github/workflows/xenia-core.yml",
    "run": 47826814016,
    "artifact": 16065532706
   },
-  "binary_sha256": "2c5af77bc56841a7279fbfd5c935bd5b092d84db7538ff6e24c50e1d58649f31",
-  "packaged_fingerprint": "d143b5a10f7a98dd37154ad1bb5885991eed153cde6565101a4d145cba197eb1",
+  "binary_sha256": "b382f0e6f406f0a503cc46fb21dfd66cf85d2cb0366898c3b7303452d38a2097",
+  "packaged_fingerprint": "fd64a511a600753199d20b6bd2c2e28e6572253292038ee98473f01bea8a9a20",
   "recipe_sha256": {
-   "build-utils/xenia/build_core.sh": "c21d3f3ea6141d61923392fc443d0b225bebfab05304c421f5db2df6f196e7c3",
+   "build-utils/xenia/build_core.sh": "8a07c68b5ae10b080b5693ea04469dadd2c2f8dac4271fdc821a6bb226184fbd",
    "build-utils/xenia/prepare_source.py": "7f0d94e507a731136625842827962770e6fd201753e64e5365a28575762409d5",
-   "build-utils/xenia/rewindbox-core.patch": "6d33e6499c682ebff872160fa34a1801cf26c0d3d3377959a1dbe4ecc9829228",
-   "build-utils/xenia/upstream-files.json": "e9ca7fb71214a962896c5a4661a5ac148f2a40484667559304324f9500cc951f",
+   "build-utils/xenia/rewindbox-core.patch": "8cebbf1db7725f7dfb66cd3b4d6b75e0c4efb4ccd0df20972b8118050f2d559d",
+   "build-utils/xenia/upstream-files.json": "8f62612ecda16e172d086a2caedfc05627582eb03cd5aff51a8ca336ab049872",
    "packages/xenia_internal_bridge/core/XeniaCore.mm": "341fd499e3be555e91998dfb3a03c49531508997e8143bbd047483f3c464d024",
    "packages/xenia_internal_bridge/core/XeniaCoreInput.h": "236edbf81355c7141b2ed2707b714ca41c69ad52759d7d82c40875cd68924a1d",
    "packages/xenia_internal_bridge/core/exports.txt": "22d0dd9e29951f50f70642650e75d64133c96735195dfb564afd62e569644e02",
    "packages/xenia_internal_bridge/core/neo_xenia_core_hooks.h": "8651cabeaee6935da4321d0647a5ca9b15eccf5975d7edd3feb18a2291f20387",
-   "packages/xenia_internal_bridge/core/target.cmake": "b61b5f8e89e9671d576fca3174a19996ab8906102fcd5aacb1bbe4b8a153d261",
+   "packages/xenia_internal_bridge/core/target.cmake": "660f7c0da07c7582b3f66c541e90f50dad5dc60b8b6fa6237d37aefb415ff6ae",
    "packages/xenia_internal_bridge/ios/Classes/XeniaCoreABI.h": "712d0ea9cc21de22d95f9a7ea6c3a7b17b04c43dcda58deffb6350bb90c8fae9"
   },
   "recipe_note": "These RewindBox files are compiled into, or drive the build of, the pinned binary; the collector refuses the tree if any of them differs, so the IPA's own host source archive (BUILD_SOURCE_EVIDENCE.json immutable_host_source_archive) holds the recipe that built it.",
@@ -112,12 +111,12 @@
  ],
  "other_components": {
   "Boost.Context": "BSL-1.0, not LGPL: make_, jump_ and ontop_arm64_aapcs_macho_gas.S of boostorg/context at d2142b69252150dafb5f6569b7eb9a42312a92a3 (assets/legal/xenios/license-sources.json provenance)",
-  "Metal Shader Converter": "Apple binary, Frameworks/libmetalirconverter.dylib, bytes unchanged except the code signature; no source exists to offer (build-utils/xenia/source.json shader_converter)"
+  "Metal Shader Converter": "Not shipped since XeniOS 2.3.5: the pinned Core loads no shader converter (spirv2air). Up to XeniOS 2.3.2 (IPAs up to 896): Apple binary, Frameworks/libmetalirconverter.dylib, bytes unchanged except the code signature; no source exists to offer (build-utils/xenia/source.json shader_converter)"
  },
  "relinking_means": {
   "chosen": "LGPL-2.1 section 6(a)",
   "statement": "The complete source of XeniaCore (XeniOS at the pinned revision with its submodules, FFmpeg at the pinned gitlink, libmspack in-tree) and the scripts that build it (the recipe files bound above, in the IPA's immutable host source archive) let a user rebuild XeniaCore.framework with a modified FFmpeg or libmspack and place it back in the app. This is the means chosen, not a statement that it satisfies the licence.",
   "legal_clearance": false,
-  "open": "The sources are referenced by immutable revision and URL, not copied into the IPA. Whether that is the 'accompany' of 6(a) or calls for 6(c)/(d) (a written offer, or equivalent access from the same place) is the maintainer's decision; it is not settled here. Rebuilding also needs Apple's iOS SDK and the converter runtime, and re-signing the app; this review does not change that."
+  "open": "The sources are referenced by immutable revision and URL, not copied into the IPA. Whether that is the 'accompany' of 6(a) or calls for 6(c)/(d) (a written offer, or equivalent access from the same place) is the maintainer's decision; it is not settled here. Rebuilding also needs Apple's iOS SDK (no converter runtime since XeniOS 2.3.5), and re-signing the app; this review does not change that."
  }
 }
