@@ -231,6 +231,15 @@ COLLECTIONS = {
                       name='LibretroCores-d9788308e7cc531c7c193f540c6edde0709119d0', bytes=56615305,
                       sha256='c3de3569d253a9ed77fd777d2bc1c41a4518563691539745f0c508b24e03e384',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar series 16 (native/azahar at 49eb2403, patch 1d529367): a game render pass still open at the end of the
+    # frame stays open, the screens are recorded apart and submitted before it; compared member by member with
+    # 16043668915, only azahar_libretro (c382ccdd...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ:
+    # desmume_libretro, mednafen_psx_hw_libretro, mednafen_psx_libretro and all 241 other files (244 total) are byte
+    # for byte identical.
+    16059136769: dict(run=47816913358, source='49eb2403c91d077294fa00bce9ca046816fec8bf',
+                      name='LibretroCores-49eb2403c91d077294fa00bce9ca046816fec8bf', bytes=56624121,
+                      sha256='6dbe1fb1ae0eb16c9c6f82ba8932a4d31e6d514b816b958232f88fdc3e4746aa',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 

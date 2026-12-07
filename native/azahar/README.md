@@ -623,6 +623,16 @@ mémoire, puis relus à la reprise, ≈ 170 Mo à ×10 par reprise, dans la 2e s
 **Non mesuré sur iPhone.** Effet attendu en course MK7 : la 2e soumission perd l'écriture et la relecture de la
 seconde passe à chaque reprise ; fidélité graphique non validée sur appareil.
 
+**Compilation iOS de la série 16.** Run [47816913358](https://github.com/TarbleFR/RewindBox/actions/runs/47816913358)
+(commit `49eb2403`, job `source-cores`, 11 min 31 s), réussi ; artefact
+`LibretroCores-49eb2403c91d077294fa00bce9ca046816fec8bf` (id `16059136769`, `56 624 121` octets,
+`sha256:6dbe1fb1ae0eb16c9c6f82ba8932a4d31e6d514b816b958232f88fdc3e4746aa`, expire le 21 décembre), téléchargé et
+vérifié : `azahar_libretro` `c382ccddca3bd76a0634b69530f0c4fd56e6da71fc666c02e8c2802b64948932` (`17 334 680` octets,
+Mach-O arm64, iOS 14.0, interface JIT 1, export `_rewindbox_libretro_jit_install`, aucun import interdit,
+`sourcePatch` `1d529367…`). Comparée membre par membre à `16043668915` (247 fichiers) : seuls `azahar_libretro`,
+`identity.json` et `Libretro-Licenses/LIBRETRO_CORES.txt` diffèrent, les 244 autres fichiers sont identiques octet
+pour octet. Épinglée dans `COLLECTIONS` (`.github/diagnostics/libretro_source_collections.py`). Aucune IPA.
+
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 
 1. Collection compilée par le job `source-cores` de ce commit, adoptée par une IPA privée (autre session) ; la
