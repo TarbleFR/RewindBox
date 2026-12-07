@@ -170,8 +170,9 @@ Entretien : ajouter une ligne datée par évolution S2Arm, preuve, statut et mes
 
 ## Xenia
 
-- [Pin](../build-utils/xenia/core-pin.json), source XeniOS 2.3.2 inchangée, [run 46159563396](https://github.com/TarbleFR/RewindBox/actions/runs/46159563396), binaire `2c5af77b`. Recompilation après purge ; identité binaire différente, recette inchangée.
-- Validation de jeu et JIT sur iPhone non attestée par cette livraison. [Contrat historique](xenios-playlist.md) · [provenance/licence du convertisseur](evidence/xenia-metal-shader-converter/README.md). Ne pas relancer l'ancienne procédure.
+- Livré (IPA 850 à 896) : XeniOS 2.3.2, binaire `2c5af77b` ([run 46159563396](https://github.com/TarbleFR/RewindBox/actions/runs/46159563396)), avec le Metal Shader Converter d'Apple à côté.
+- [Pin](../build-utils/xenia/core-pin.json) actuel : **XeniOS 2.3.5** (12326, `0761cac73`), compilé ([run 47826814016](https://github.com/TarbleFR/RewindBox/actions/runs/47826814016), Xcode 26.6, SDK iOS 26.5) et épinglé ([run 47832989431](https://github.com/TarbleFR/RewindBox/actions/runs/47832989431)) : binaire `b382f0e6` (25,3 Mo), empreinte `fd64a511`, artefact `16065532706` qui expire le 2026-12-21 (au-delà : recompiler avant de livrer). Plus de convertisseur de shaders (spirv2air en amont) ; revue de livraison rattachée. **Non livré** : la prochaine IPA remplace le composant `xenia` (`sideImages: []`, image `Frameworks/libmetalirconverter.dylib` retirée). Limites : le réglage « Cache drive » n'a plus d'effet (cvar `mount_cache` supprimée en amont) ; les notices Apple du convertisseur restent embarquées (décision du mainteneur). [Détails](xenios-playlist.md#xenios-235-7-dec-2026).
+- Validation de jeu et JIT sur iPhone non attestée. [Contrat historique](xenios-playlist.md) · [provenance/licence du convertisseur](evidence/xenia-metal-shader-converter/README.md). Ne pas relancer l'ancienne procédure.
 
 ## Libretro
 

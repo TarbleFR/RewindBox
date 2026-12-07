@@ -931,7 +931,21 @@ SHA and compared directly (471 files, +80,979/−42,820 lines).
   engines test (its 2 `DownloadedDeliveryEngines` errors, a missing
   `pinSha256`, predate this lot) and the pinned-engine embed cases of the
   delivery contract test. Not run: Flutter tests, any device.
-- Nothing of this Core has run on an iPhone.
+- **Core:** run 47826814016 (commit 7004f5d20, macos-26, Xcode 26.6, iOS SDK
+  26.5; cold: 28 min) compiled it and `verify_core.py` passed: binary
+  25,335,224 B (38,499,024 for the last 2.3.2 Core), `b382f0e6…2097`, minos
+  26.0, `NeoXenia_GetAPI` the only export, 36 system dependencies (the
+  converter gone, ExternalAccessory added). The pin run 47832989431
+  (`[xenia-pin run=47826814016]`) downloaded artifact 16065532706 (8,020,735 B,
+  `9b0b83d1…4176`, expires 21 Dec) by id and pinned it: packaged fingerprint
+  `fd64a511…9a20`; `core-pin.json` (`dfb01522…7192`) is byte-identical to the
+  job's output. The delivery review binds this pin, the recipe that built it
+  (`build_core.sh`, the patch, `upstream-files.json` and `target.cmake`
+  changed) and the LGPL entries, unchanged (FFmpeg gitlink and overlay,
+  libmspack: same trees at `0761cac73`); XeniaCore is the only bundled image
+  it names.
+- Not delivered: no IPA embeds this Core yet (IPAs 850 to 896 carry the 2.3.2
+  Core `2c5af77b` and the converter). Nothing of this Core has run on an iPhone.
 
 ## State and limits (10 Nov 2026)
 
