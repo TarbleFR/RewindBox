@@ -18,7 +18,7 @@
     }
   ],
   "patch": "native/beetle-psx/lightrec-jit-abi.patch",
-  "patchSHA256": "3d0d990df75b47c347d7939bf00a5287d772d94ac957fced51b091718e111494",
+  "patchSHA256": "29e1d71aa3df2eba66ee065dfdb4d3649be8b790ac898b6822de5256aceeb46b",
   "abiHeader": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
   "abiHeaderSHA256": "84c59f2484336fa3c64bc68b51177211094083fd411f0b488fee6b79bda6bc22",
   "abiHeaderInTree": "rewindbox/RewindBoxLibretroJit.h",
@@ -73,7 +73,8 @@
     "rhi/shaders_vulkan/prebuilt/textured.unscaled.frag.inc": "a69c94874c339e3bdf0b350319d6847ad33fccc447cda581449cf50a5075e6b2",
     "rhi/shaders_vulkan/prebuilt/unscaled.dither.quad.frag.inc": "6390eb2a4e1dc713e18173b6fe0cfcce465cd1bb56d017cd2fe62fa9420828a6",
     "rhi/shaders_vulkan/primitive.h": "b50642913cf620b08a41e5cf14729421cb64d9793795b0b1e27882957a32bf0a",
-    "rhi/shaders_vulkan/vram.h": "e6f2aee3eb068bc56819e5a3c91aab6fa71f676b71877fb0a6047b0c1138ba62"
+    "rhi/shaders_vulkan/vram.h": "e6f2aee3eb068bc56819e5a3c91aab6fa71f676b71877fb0a6047b0c1138ba62",
+    "pgxp/pgxp_gte.c": "16a2d1eba01ee058e5ce949c13968d4220ce13a7c9d3a1c765604c5fac6777be"
   },
   "sourceDateEpoch": 1791296138,
   "buildCommands": {

@@ -240,6 +240,32 @@ dans `rhi_lib_vulkan.c`). Collection `16070657760` vérifiée et épinglée :
 
 Aucune IPA. Gain non mesuré sur iPhone.
 
+## Lot 4 — Interpréteur CPU, GTE, soumission GP0 et Lightrec (décembre 2026)
+
+Correctif `29e1d71a` (sur la base du lot 3 `3d0d990d`). Corrections directes dans `mednafen/psx/cpu.c`,
+`mednafen/psx/gte.c`, `mednafen/psx/gpu_polygon.c`, `pgxp/pgxp_gte.c` et `deps/lightrec/emitter.c` (affecte
+`mednafen_psx_hw` et `mednafen_psx`) :
+- **Interpréteur CPU (`mednafen/psx/cpu.c`)** : spécialisation de `CPU_RunReal` en 3 variantes (`CPU_RunReal_NoPGXP`
+  qui élimine à la compilation les 51 tests/appels `PGXP_*`, `CPU_RunReal_MemPGXP` qui élimine les 32 tests/appels
+  `PGXP_MODE_CPU` et replie les 19 branches mémoire/GTE, et `CPU_RunReal_PGXP` avec `pgxp_modes` mis en cache en
+  registre) ; mise en cache locale de `MainRAM->data8`, `ScratchRAM->data8` et du biais `psx_gte_overclock` dans
+  `ReadMemory_u{8,16,32}_fast` et `WriteMemory_u{8,16,32}_fast` (suppression de la double indirection et de la lecture
+  globale à chaque accès RAM).
+- **GTE et soumission GP0 (`mednafen/psx/gte.c`, `pgxp/pgxp_gte.c`, `mednafen/psx/gpu_polygon.c`)** :
+  `PGXP_pushRGBf` (`MAC_to_RGB_FIFO`) et les boucles `PGXP_GTE_SetFogContext` (`DPC`/`DCPL`/`DPCS`/`INTPL`) gardés
+  derrière `psx_pgxp_color && PGXP_GetModes()` (et `psx_pgxp_fog`) ; `PGXP_InvalidateVertexFIFO` invalide aussi
+  `GTE_data_reg[20..22]` et l'anneau de brouillard sur transition PGXP off→on ; `pgxp_precise_z` et
+  `pgxp_precise_h_div_sz` déplacés dans le `if (PGXP_GetModes())` de `TransformXY` (plus aucune conversion `int64→double`
+  ni division flottante quand PGXP est coupé) et table `ws_aspect_q16` lue seulement quand `widescreen_hack` est actif ;
+  dans `gpu_polygon.c`, le calcul `vertices[v].cf` / `fog` et l'appel `PGXP_GetColor` sont gardés derrière
+  `if (psx_pgxp_color)` (élimine 3 divisions flottantes et l'appel `PGXP_GetColor` par sommet en SDR).
+- **Lightrec (`deps/lightrec/emitter.c`)** : ajout de `rec_load_ram_inline_ok` / `rec_load_ram_inline` (symétrique de
+  `rec_store_ram_inline`, avec instantané de cache de registres sur le chemin froid et garde de fin de RAM selon la
+  largeur d'accès) pour les lectures `LB`/`LBU`/`LH`/`LHU`/`LW` non étiquetées (`!mode`) et `LIGHTREC_IO_DIRECT` sur
+  hôtes `!mirrors_mapped` (iOS) ; même borne de largeur ajoutée à `rec_store_ram_inline`.
+
+Aucune IPA. Gain non mesuré sur iPhone.
+
 ## Écritures par le chemin C (Lightrec, décembre 2026)
 
 Les écritures compilées ne revalident le code en cache que si le mot écrit appartient à un bloc (bits
