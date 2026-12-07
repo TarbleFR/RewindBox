@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "93da4057eb976799bc9852e9914ba64a7adf5ab2",
-  "run": 47844378856,
-  "job": 146716131304,
+  "source": "2ff887839d2c3112cacc82d9a8bafa048bb36c9e",
+  "run": 47850025797,
+  "job": 146735946184,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16069799706,
-  "name": "MeloNX-engine-93da4057eb976799bc9852e9914ba64a7adf5ab2",
-  "bytes": 101755764,
-  "sha256": "70185caf505f83351f4ba233aaee85decf293c7841ce60437835c8028cae4787",
-  "expiresAt": "2027-03-07T14:38:49Z",
+  "artifact": 16075048016,
+  "name": "MeloNX-engine-2ff887839d2c3112cacc82d9a8bafa048bb36c9e",
+  "bytes": 101744039,
+  "sha256": "3fc3a86481dc8a3dcdb3f3de861abee653e22a69ac38eb00e33a6eef37549f45",
+  "expiresAt": "2027-03-07T15:06:57Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "a5da228eb866c4f5deb8adbc1b87b0bbdf462c3742b4affbcf24e7e8fafeb02d",
-      "bytes": 39475064
+      "sha256": "90adc552b1f86643f2c517c624284dc110f0bf93a83f4c0dc66dbcf298581d75",
+      "bytes": 39458680
     },
     "iossimulator-arm64": {
-      "sha256": "60b504f0af19d7ce923cfba50083cdced6576cd6637c119f0bea5660e440c4b0",
-      "bytes": 39800088
+      "sha256": "ed4130a6cfa136acfe205d9e42c9c706a051baef93d912529453b74514365f2f",
+      "bytes": 39783576
     }
   },
   "identities": {
-    "ios-arm64": "fb5d0fbd93d9f9d853555582e7aeb23847db215cd4d42821db30f6480ad061ec",
-    "iossimulator-arm64": "a5144b3ccc3c6843b9ba5041cb36f9af726287b5030ebf393ca87ac6677042b7"
+    "ios-arm64": "c2269f33ccb442d7ac14461924e1a152d7d5adcdd17b79a8d7ec9b39de2381c3",
+    "iossimulator-arm64": "6c40ec7eb01dc80633c72ad75b156cc383273b7ede029463eb808275d9d99d92"
   },
-  "contractSha256": "2745119faa45615ede013d15891d2f6add9259e31264f707aeb11a6809c235a6",
-  "resultSha256": "b95dc40247f32d2a7749d715f490846debab4fe47b253407ad6ae1a975750417",
-  "packagedFingerprint": "f6e0350adfbbed7c9354f13a63b5bbf0b14368eb4ce9111c1133b579aa5be1f6",
+  "contractSha256": "44c66ec82e7da5a6b132c41c31a995b807be84f4dfc6d26a5aa2c36df95219f6",
+  "resultSha256": "bd468c16bd9bdb1ed57d0eb88c4be4fd1a819a1db72a7558bffccc6ec1da6f9f",
+  "packagedFingerprint": "1c5edde6100789fe1fd622c7ebd1f4eadbd35a3c9421b36f30ee79feeac263a5",
   "replaces": {
-    "source": "d3b12f1cca59a30320ee586403b3590fb59a8b46",
-    "run": 47840058738,
-    "artifact": 16071505273,
-    "packagedFingerprint": "f75224e1f6ff8487e282e447a914d200472a6f4f641b6674383fe486cedf434b",
-    "reason": "Core d3b12f1cc plus two adapters, every title, read in the prepared code (no new counter): adapt_apple_period_waits - on Apple platforms the audio renderer's DSP period (5 ms) ends in one kernel timed wait (mach_wait_until, PreciseSleepHelper.TryWaitUntilTimePoint) instead of 1 ms waits on an event nothing sets (about five wake-ups a period, a period up to a millisecond late), and the compositor reaches each display interval in one such wait instead of three; deadlines, skips and accounting unchanged, the old waits kept as fallbacks; adapt_kernel_schedule_path - the guest timer thread cancels an expired wait inside CriticalSection.Enter/Leave, so the threads KThread.TimeUp makes runnable are selected and woken at the outer Leave, after the kernel lock is released, and KThread.GetThreadName reads a guest name into a 32-byte stack buffer instead of a list and an array at every schedule of an unnamed thread. Checked here: fresh 193-adapter preparation, Ryujinx.Common and Ryujinx.Audio built, the HLE edits type-checked verbatim (Ryujinx.HLE itself needs the LibHac feed, compiled by the producer), contract 571 checks, adapter order 193. Not run on a device; no gain claimed."
+    "source": "93da4057eb976799bc9852e9914ba64a7adf5ab2",
+    "run": 47844378856,
+    "artifact": 16069799706,
+    "packagedFingerprint": "f6e0350adfbbed7c9354f13a63b5bbf0b14368eb4ce9111c1133b579aa5be1f6",
+    "reason": "Core 93da4057e plus two adapters, every title: adapt_bgc_thread_kept - the Core's own sched_yield (RewindBoxRuntimeYield.c) sets the workstation collector's WKS::gc_heap::keep_bgc_threads_p again when it reads zero, so the background collector's thread waits again on its 20 s idle timeout instead of leaving (the flag's three uses in gc.cpp v10.0.0 and in the official iOS and simulator packs' gcwks objects: set when a background collection is decided, cleared at its end, read at that timeout); adapt_keepalive_no_collection - the GC keep-alive requests no background gen2 any more (it asked for one 12 to 16 s after the previous one only to keep that thread) and yields once per 250 ms poll; background gen2s follow the runtime's own budgets. Measured by the maintainer on the IPA 895 capture: a background gen2 about every 15 s lasting about 4 s, 28-30 down to about 24 FPS, 35 to 66 MiB/s decompressed. Checked here: the C file compiled for iOS and the simulator with warnings as errors, the flag defined in both packs, the class type-checked, fresh 195-adapter preparation, contract 571 checks, adapter order 195; the producer's two simulator sessions journal 'background gen2 requests 0'. Not run on a device; no gain claimed."
   }
 }
