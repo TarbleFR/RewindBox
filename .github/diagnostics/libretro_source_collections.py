@@ -335,6 +335,21 @@ COLLECTIONS = {
                       name='LibretroCores-ffa19841c169e86b4b4013651f6145a4c4e62496', bytes=56667727,
                       sha256='2bd8e9e446cd532fc0b991c45a5a1757a7a35aadf325a88e4c2dfaf4a3a3ba1a',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar direct optimization lot 2 (native/azahar at 3019e1ab, patch 2e92c98e): full-level Fill validation in
+    # RasterizerCache::ValidateSurface (restores DeferClear + stencil_virtual over partial ClearTextureWithRenderpass),
+    # proactive depth attachment (cz_target_history) eliminating C- -> CZ pass splits, general convex-quad viewport
+    # coverage test + SanitizeVertex alignment, FS/VS ALU & interface reductions (unnormalized quaternion s=2/dot(q,q),
+    # CPU pre-normalized directional lights, per-light dot/LUT caching, OpSelect clamp_highlights, post-fog Byteround
+    # skip under LogicOp::Copy, lazy SPIR-V inputs/descriptors/capabilities, unlit normquat/view omission -28 B/vtx),
+    # compare-before-dirty UBOs, lod_free TexLodScale skip, SamplerParams canonicalization, and VS spirv_id / native
+    # attachment format PSO dedup; compared member by member with 16109812632, only azahar_libretro (73bb7e3e...),
+    # identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ: desmume_libretro (d466d7e5...),
+    # mednafen_psx_hw_libretro (56fc7d9e...), mednafen_psx_libretro (12eaab99...) and all 241 other files (244 total)
+    # are byte for byte identical.
+    16112746630: dict(run=47933891720, source='3019e1ab7d7d09258e6d98242afb5a3134884fcb',
+                      name='LibretroCores-3019e1ab7d7d09258e6d98242afb5a3134884fcb', bytes=56673353,
+                      sha256='0cbe341c133e26b7fe7f675cc2d4c6051ab3a78279ed88d602863a33f6b71cb7',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
