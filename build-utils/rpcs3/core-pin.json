@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 961,
- "note": "RPCS3 Core 961 = Core 960 + the GLSL to SPIR-V compile of new shaders off the RSX thread (3 files, no new header). REWINDBOX_SPIRV_IN_WORKER_961, from the December 2026 GTA V (BLES01807) capture of Core 957: the RSX thread compiled each new vertex or fragment program with glslang and created its module as soon as a draw found it (21 new shaders, 139 ms of the RSX thread in a 5 s window, up to 10.5 ms each) while the draws of its pipeline are skipped until the asynchronous build completes anyway; the RSX thread now only decompiles the program and the pipeline compiler worker that builds its first pipeline compiles it, once (a lock striped by program; an inline build compiles on its own thread, as before). Same text, same SPIR-V disk cache, same modules and pipelines. No new counter. An independent review found one bug, on the error path only (a failed compile ends its thread without unwinding and left the program's stripe locked, so the stop could hang joining the workers), fixed: the stripe is a timed mutex whose waiters give up once the emulator stops. Host checks only. Compilation-only route: the Apple host harnesses were not run. Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Not run on an iPhone.",
+ "build": 962,
+ "note": "RPCS3 Core 962 = Core 961 + fewer render pass ends around depth feedback reads and early depth tests kept for shaders that sample the bound depth surface (4 files, no new header). From the December 2026 GTA V (BLES01807) capture of Core 957, where reads of the bound depth surface as a texture ended the render pass almost every time (window 60: 2156 of 2229 texture barriers inserted and 1787 fall-out barriers in 74 frames). REWINDBOX_STENCIL_ONLY_WRITE_962: a draw that samples depth and writes only stencil keeps the open render pass while no draw of the chain since its last barrier samples the stencil aspect (only a redirected A8R8G8B8/D8R8G8B8 read does); a stencil read after a stencil write of the chain still ends the pass, and a depth write restores the attachment layout as before. REWINDBOX_KEEP_EARLY_Z_962: on iOS no forced gl_FragDepth write (late Z) for shaders that sample the bound depth surface: on the TBDR the texture read returns the stored surface either way, and the early depth and stencil tests and hidden surface removal stay on (new program variants, compiled once). No new counter. An independent review found two bugs in the cyclic tracking of the stencil-only chain, both fixed before the build: a draw dropped while its pipeline compiles, or a texture barrier inserted while the descriptors are bound, left more barriers than draws or cleared the stencil-write mark of the draw that followed, so a stencil read through a kept descriptor could miss its render pass end; the bound surfaces now count each draw once all its barriers are in and mark its stencil writes there, and a stencil read of writes still in the open pass always ends it. A follow-up review confirmed the fixes and found one new fatal path (an asserting mip count accessor in the overlap bound, reachable from a clear), fixed. Host checks only. Compilation-only route: the Apple host harnesses were not run. Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Not run on an iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -15,41 +15,41 @@
     "Read the declared Core build",
     "Select the retained Core toolchain",
     "Restore compiler objects of the same frozen recipe",
-    "Authenticate the Core 961 source closure and the native dependency",
+    "Authenticate the Core 962 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 961",
-    "Verify the actual binary and write its Core 961 identity",
+    "Compile and link the actual iPhone Core 962",
+    "Verify the actual binary and write its Core 962 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 961 without an application delivery",
+    "Upload the verified Core 962 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Preserve real diagnostics including partial failures"
    ],
-   "source": "d79ebf00a9139dd2c29f8bb345d67af53c3ffcec",
-   "run": 47847326210,
+   "source": "17218a3757ef8b1725cc7b29e608bb5051ffa30a",
+   "run": 47870996037,
    "attempt": 1,
-   "job": 146726483145,
-   "artifact": 16074232625,
-   "name": "RPCS3Core-961-d79ebf00a9139dd2c29f8bb345d67af53c3ffcec",
-   "bytes": 30674786,
-   "sha256": "2de8ea47e60b0141ef9e63070bbbc8c132a0f30ff4a18e94d4a90551b9e60a5c",
-   "expiresAt": "2027-01-06T15:13:10Z"
+   "job": 146810100335,
+   "artifact": 16082819684,
+   "name": "RPCS3Core-962-17218a3757ef8b1725cc7b29e608bb5051ffa30a",
+   "bytes": 30676695,
+   "sha256": "5383a5dd312a87076f1ba8b91240daa1db5001e04bf38c2fa257959ccc0f0bcc",
+   "expiresAt": "2027-01-06T17:08:31Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core961",
-  "dylibBytes": 81330024,
-  "dylibSha256": "b011cc427abb72c5413d48ad2c91b144f93a0be055d28f15b941737fe41ac850",
-  "identitySha256": "f6f8472afbeef377c88e16048a9532f9936c5956f77795cfd0cd4294bd493b43",
+  "type": "rpcs3-ios-core962",
+  "dylibBytes": 81330176,
+  "dylibSha256": "e300c146b74821e6ea4a30b415bcad44ea125480bf9807fee2195d66374847cc",
+  "identitySha256": "5250ba8f95414fbd2c09681919ef748cb654f95684fa79828b37e7a98911cdca",
   "proofMember": "core610-proof.json",
-  "proofSha256": "154bb6526ec5e72f8a2f1513f9def494b0b053eca4f6e2cd570fbf2c6c9e3111",
-  "payloadFingerprint": "cf9d245b3f3373fb51400d0f0ac72ab132ecb7461df4a6ef6f7a6532429c46c9"
+  "proofSha256": "95128ce7641d2ef1bc9d5e4eafd5e6d066edfd4b7fe09098f77923dcd3332590",
+  "payloadFingerprint": "376990850f43a614b329326d38f35e7f374a8aa7a57b033f133eec17b5f03f2b"
  },
  "canonical": {
-  "patchSha256": "6ce294847786a82dcc08f475f900848cf262cdc8faaa5507327825afe68bc80d",
+  "patchSha256": "97b42d3751fa0a62025d238d857da1b2e543e2c5b15393c9a7e36420ebdf3839",
   "postimages": 537,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -309,9 +309,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "625d718bc6c62072c2b85ea6d9e094dd79f14442",
-  "run": 47838252394,
-  "artifact": 16068684976,
-  "payloadFingerprint": "616051989ace2d3e28eb07283af329747c9043e16b5e71c79cadb6a3b0d8500c"
+  "source": "d79ebf00a9139dd2c29f8bb345d67af53c3ffcec",
+  "run": 47847326210,
+  "artifact": 16074232625,
+  "payloadFingerprint": "cf9d245b3f3373fb51400d0f0ac72ab132ecb7461df4a6ef6f7a6532429c46c9"
  }
 }
