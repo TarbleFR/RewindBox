@@ -163,6 +163,7 @@ from adapt_keepalive_no_collection import BASELINE as P895_KEEPALIVE_NO_COLLECTI
 from adapt_mirror_settle import BASELINE as P895_MIRROR_SETTLE  # noqa: E402
 from adapt_vertex_handle_rebind import BASELINE as P895_VERTEX_HANDLE_REBIND  # noqa: E402
 from adapt_descriptor_set_reuse import BASELINE as P895_DESCRIPTOR_SET_REUSE  # noqa: E402
+from adapt_audio_output_reuse import BASELINE as P895_AUDIO_OUTPUT_REUSE  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -511,7 +512,10 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            set(P895_VERTEX_HANDLE_REBIND) |
            # After IPA 895: a set its program wrote with the same bytes in the command buffer recording is bound again
            # (its files changed already).
-           set(P895_DESCRIPTOR_SET_REUSE))
+           set(P895_DESCRIPTOR_SET_REUSE) |
+           # After IPA 895: the audio output's converted samples and guest snapshots reused, its flush without an array
+           # (two upstream files join the changes).
+           set(P895_AUDIO_OUTPUT_REUSE))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -890,8 +894,9 @@ if not args.helpers_only:
     # IPA 856 (phase 4): BufferModifiedRangeList.cs (adapt_guest_flush_wait_attribution) (157). IPA 861: PipelineLayoutCache.cs
     # (adapt_descriptor_set_trim) (158). ThreadedHelpers.cs (adapt_render_wake_batching) (159). Campaign 12: Pool.cs
     # (adapt_pool_pages) (160). Option 1: DonatedMemory.cs (adapt_uma_donor_and_diskcache_p20) and VertexBufferUpdater.cs
-    # (adapt_clean_correctness_fixes) (162). After IPA 895: PrivateMemoryAllocator.cs (adapt_donor_kernel_zero) (163).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 163 and
+    # (adapt_clean_correctness_fixes) (162). After IPA 895: PrivateMemoryAllocator.cs (adapt_donor_kernel_zero) (163);
+    # CompatLayerHardwareDeviceSession.cs and AudioDeviceSession.cs (adapt_audio_output_reuse) (165).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 165 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1166,7 +1171,10 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_vertex_handle_rebind.py',
                                                      # After IPA 895: a set written with the same bytes in the
                                                      # command buffer recording is bound again (every title).
-                                                     'build-utils/melonx/adapt_descriptor_set_reuse.py'} and
+                                                     'build-utils/melonx/adapt_descriptor_set_reuse.py',
+                                                     # After IPA 895: the audio output reuses its converted
+                                                     # samples and snapshots (every title).
+                                                     'build-utils/melonx/adapt_audio_output_reuse.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1188,6 +1196,8 @@ if not args.helpers_only:
         'src/Ryujinx.Graphics.Vulkan/VertexBufferUpdater.cs',
         # After IPA 895: the private allocator's blocks of donated memory (adapt_donor_kernel_zero).
         'src/Ryujinx.Cpu/PrivateMemoryAllocator.cs',
+        # After IPA 895: the audio output's compatibility session and device session (adapt_audio_output_reuse).
+        *P895_AUDIO_OUTPUT_REUSE,
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1275,7 +1285,9 @@ if not args.helpers_only:
     # adapt_mirror_settle joins them (333); BufferHolder.cs is a member already.
     # adapt_vertex_handle_rebind joins them (334); PipelineBase.cs is a member already.
     # adapt_descriptor_set_reuse joins them (335); its three files are members already.
-    check(len(frozen['preparationInputs']) == 335 and len(frozen['preparedMembers']) == 253, 'Wrong final composition')
+    # adapt_audio_output_reuse joins them (336); CompatLayerHardwareDeviceSession.cs and AudioDeviceSession.cs join the
+    # prepared members (255).
+    check(len(frozen['preparationInputs']) == 336 and len(frozen['preparedMembers']) == 255, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
@@ -1316,12 +1328,13 @@ if not args.helpers_only:
     OUTSIDE_GPU |= ALLOCATOR_FILES
     # Core 733: the eight files of the host thread class (Ryujinx.Common, HLE and Ryujinx.Audio) are bound by its gate,
     # which builds the production HLE closure from the final preparation; the journal and the export of the diagnostics
-    # snapshot by theirs.
-    check(set(C733_HOST_THREAD_CLASS) == set(gate['host-thread-class']['requiredPostimages']) and
+    # snapshot by theirs. After IPA 895: the two Ryujinx.Audio files of adapt_audio_output_reuse are bound by the same
+    # gate, whose production Ryujinx.Audio compiles their final source.
+    check(set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) == set(gate['host-thread-class']['requiredPostimages']) and
           gate['host-thread-class']['assertions'].get('productionHleBuilt') is True and
           set(gate['diagnostics-snapshot-reuse']['requiredPostimages']) == {JOURNAL_FILE, 'src/Ryujinx.Library/EmbeddedRuntime.cs'},
           'The Core 733 changes are not bound by their gates')
-    OUTSIDE_GPU |= set(C733_HOST_THREAD_CLASS)
+    OUTSIDE_GPU |= set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE)
     # Core 737: NpadManager.cs (Ryujinx.Input) is bound by its gate, which builds the production Ryujinx.Input from the final
     # preparation.
     check(set(C737_NPAD_CONFIG_SNAPSHOT) == set(gate['npad-config-snapshot']['requiredPostimages']) and

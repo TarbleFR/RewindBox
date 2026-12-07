@@ -298,6 +298,7 @@ from adapt_keepalive_no_collection import apply as adapt_keepalive_no_collection
 from adapt_mirror_settle import apply as adapt_mirror_settle
 from adapt_vertex_handle_rebind import apply as adapt_vertex_handle_rebind
 from adapt_descriptor_set_reuse import apply as adapt_descriptor_set_reuse
+from adapt_audio_output_reuse import apply as adapt_audio_output_reuse
 
 
 def replace_once(path, old, new):
@@ -897,6 +898,7 @@ def main():
     adapted += adapt_mirror_settle(source)
     adapted += adapt_vertex_handle_rebind(source)
     adapted += adapt_descriptor_set_reuse(source)
+    adapted += adapt_audio_output_reuse(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1070,7 +1072,7 @@ def main():
                  'adapt_donor_kernel_zero.py', 'adapt_small_buffer_pools.py', 'adapt_descriptor_set_sharing.py',
                  'adapt_apple_period_waits.py', 'adapt_kernel_schedule_path.py',
                  'adapt_bgc_thread_kept.py', 'adapt_keepalive_no_collection.py', 'adapt_mirror_settle.py',
-                 'adapt_vertex_handle_rebind.py', 'adapt_descriptor_set_reuse.py']:
+                 'adapt_vertex_handle_rebind.py', 'adapt_descriptor_set_reuse.py', 'adapt_audio_output_reuse.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'
