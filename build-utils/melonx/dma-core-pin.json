@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "776bb062a0f5a98a5773bc7be654c48f297c4306",
-  "run": 47861847128,
-  "job": 146777732044,
+  "source": "7593baeb07c9131f921d16377c7e9e3d8db08d8e",
+  "run": 47879488459,
+  "job": 146840063919,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16080730189,
-  "name": "MeloNX-engine-776bb062a0f5a98a5773bc7be654c48f297c4306",
-  "bytes": 101749234,
-  "sha256": "a120cf91c49d7ffe8ab2631191383f20a3ef21c81f933e51d533e3e60139e1d9",
-  "expiresAt": "2027-03-07T16:04:29Z",
+  "artifact": 16088800280,
+  "name": "MeloNX-engine-7593baeb07c9131f921d16377c7e9e3d8db08d8e",
+  "bytes": 101759368,
+  "sha256": "bbab92c43c83e4799a62ef859526f854171b67cc7af63f401c6f751e6173831e",
+  "expiresAt": "2027-03-07T17:30:02Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "aa72dbccaf137488cf952abe71af97529c216bad38bf1854cda390fb98829c8d",
-      "bytes": 39458680
+      "sha256": "91d78ea88a509d93bb362bbd0bcbfdb9ce0c082142bfff489d9bfc5fd75530ee",
+      "bytes": 39458696
     },
     "iossimulator-arm64": {
-      "sha256": "42fd2e9d2b8f898b59662de740adb0501f9b8f32859c96ba300b863a605ee5d7",
-      "bytes": 39783576
+      "sha256": "e5a67d3c71c68f9f670f34d981177f5b5fbaa7533ca701b52329295891f72f01",
+      "bytes": 39800104
     }
   },
   "identities": {
-    "ios-arm64": "ef54c764d4f953367aa7f6694468fb17eacdb98c9d9b36095cc472e2c7b97c72",
-    "iossimulator-arm64": "dc19c6e08abfe3a050b024f627140f7247371eef2970954b81f473a9db3e89d2"
+    "ios-arm64": "8afe8a6f5b2e966e7553a54d119faeb7425407f5ce339edc1e055c0f37c38f6d",
+    "iossimulator-arm64": "b734069734f4d84a649000fdb606c1b8f575ebe7c4356e833c43dce199b2327f"
   },
-  "contractSha256": "5cad638533dafc4d5003296400041fcf784854a32f27047116fa9380409024f1",
-  "resultSha256": "0e4450e28ad5b38f7318792c29c6f63d72dc20bc0a8da74caa9e42e046cd55a5",
-  "packagedFingerprint": "378ede50e3f15d14e3cd3f727edb89a200b99c1940d33dbd90b99804b26199c3",
+  "contractSha256": "28ebf7e27bc08519da1449ebafff0093f50b88fd6cb4b8980e82758dc66a27ce",
+  "resultSha256": "607370932d1de63797efeba77de8a32743a98bf09dc439825bb489df37a458d5",
+  "packagedFingerprint": "877824d1440b757882a6f4754a0492a33efd8ce2dd2a2f39925bf8d351dd357d",
   "replaces": {
-    "source": "2ff887839d2c3112cacc82d9a8bafa048bb36c9e",
-    "run": 47850025797,
-    "artifact": 16075048016,
-    "packagedFingerprint": "1c5edde6100789fe1fd622c7ebd1f4eadbd35a3c9421b36f30ee79feeac263a5",
-    "reason": "Core 2ff887839 plus one adapter, every title: adapt_mirror_settle (BufferHolder.cs) - a pending mirror range that no command buffer still pending uses (nothing in the buffer's usage bitmap, SetData's own condition for a direct write) is written to the mapped buffer and dropped, at most 32 per call, at the command buffer switch for each buffer that had a mirror or a pending write in it and before a binding builds a mirror; with nothing left pending in its range the buffer itself is bound without a staging copy; a large copy (Hogwarts Legacy policy) is released once settled; a disposed buffer drops its pending ranges. What a binding reads is unchanged. Measured on the IPA 895 capture (the engine's bufferMirrors lines): mirror data backing growing with play time, 16.0 MiB in 704 buffers (9.4 MiB in 27 large object heap copies) at 08:37:57, 32.0 MiB in 1 335 (19.8 MiB in 35) at 08:38:20, 48.0 MiB in 1 661 (30.5 MiB in 56) at 08:40:30. Checked here: fresh 196-adapter preparation, BufferHolder.cs only, reversal exact, Vulkan backend built with no new warning, the production SettleIdleRanges in a scratch harness over 4 000 random cases, contract 571 checks, adapter order 196; the producer's two simulator sessions passed. Not run on a device; graphics fidelity not validated on a device; no gain claimed."
+    "source": "776bb062a0f5a98a5773bc7be654c48f297c4306",
+    "run": 47861847128,
+    "artifact": 16080730189,
+    "packagedFingerprint": "378ede50e3f15d14e3cd3f727edb89a200b99c1940d33dbd90b99804b26199c3",
+    "reason": "Core 776bb062a plus one adapter, every title: adapt_vertex_handle_rebind (PipelineBase.cs) - a vertex buffer that SetVertexBuffers binds by handle (a stride that is not a multiple of 4 on Apple GPUs of family 5 and later, whose MoltenVK 1.4.2 vertex stride alignment is 1; every vertex buffer on earlier ones), without restride and with a range of at most 128 KiB, records the buffer its handle resolved to, its handle, range, stride, descriptor index and command buffer (no reference taken, VertexBufferState unchanged); Rebind marks such a slot dirty when a write overlaps its range, so the next draw binds it again through one mirror holding every byte written until then, where the draws of the command buffer kept reading the bytes from before the write; the same binding sent again, still bound in the command buffer it was recorded in, is kept without rebind or pipeline invalidation; the records of slots a call leaves unbound are cleared before its loop, a larger range keeps the delivered path, a backing swap moves the record. The aligned path, restrided buffers, index buffers, the draw-time bind loop and BufferHolder's mirror and upload rules stay. Derived from the code (no new counter); the IPA 895 capture (99 457 SetVertexBuffers and 97 101 BufferSetData in 5.05 s on the render thread) does not say how many bindings take the handle path. Checked here: fresh 197-adapter preparation, PipelineBase.cs only, reversal exact, Vulkan backend built with no new warning, contract 571 checks, adapter order 197; the producer's two simulator sessions passed. Not run on a device; graphics fidelity not validated on a device; no gain claimed."
   }
 }
