@@ -166,6 +166,7 @@ from adapt_descriptor_set_reuse import BASELINE as P895_DESCRIPTOR_SET_REUSE  # 
 from adapt_audio_output_reuse import BASELINE as P895_AUDIO_OUTPUT_REUSE  # noqa: E402
 from adapt_small_array_spares import BASELINE as P895_SMALL_ARRAY_SPARES  # noqa: E402
 from adapt_native_opus import BASELINE as P895_NATIVE_OPUS, DECODER as P895_NATIVE_OPUS_DECODER  # noqa: E402
+from adapt_gpu_residual_allocations import BASELINE as P895_GPU_RESIDUAL_ALLOCATIONS, SYNCPOINT as P895_GPU_RESIDUAL_SYNCPOINT  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -523,7 +524,10 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            set(P895_SMALL_ARRAY_SPARES) |
            # After IPA 895: the hardware Opus service decodes with libopus compiled into the Core (HardwareOpusDecoder.cs
            # joins the changes; Ryujinx.Library.csproj changed already).
-           set(P895_NATIVE_OPUS))
+           set(P895_NATIVE_OPUS) |
+           # After IPA 895: counter reports, the cached shader code check and syncpoint increments without per-call
+           # allocations (Syncpoint.cs joins the changes from upstream, CounterQueueEvent.cs from the prepared members).
+           set(P895_GPU_RESIDUAL_ALLOCATIONS))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -904,8 +908,9 @@ if not args.helpers_only:
     # (adapt_pool_pages) (160). Option 1: DonatedMemory.cs (adapt_uma_donor_and_diskcache_p20) and VertexBufferUpdater.cs
     # (adapt_clean_correctness_fixes) (162). After IPA 895: PrivateMemoryAllocator.cs (adapt_donor_kernel_zero) (163);
     # CompatLayerHardwareDeviceSession.cs and AudioDeviceSession.cs (adapt_audio_output_reuse) (165);
-    # HardwareOpusDecoder.cs (adapt_native_opus) (166).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 166 and
+    # HardwareOpusDecoder.cs (adapt_native_opus) (166); Syncpoint.cs and CounterQueueEvent.cs
+    # (adapt_gpu_residual_allocations) (168).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 168 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1189,7 +1194,10 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_small_array_spares.py',
                                                      # After IPA 895: the hardware Opus service decodes with libopus
                                                      # compiled into the Core (every title).
-                                                     'build-utils/melonx/adapt_native_opus.py'} and
+                                                     'build-utils/melonx/adapt_native_opus.py',
+                                                     # After IPA 895: counter reports, the cached shader code check and
+                                                     # syncpoint increments without per-call allocations (every title).
+                                                     'build-utils/melonx/adapt_gpu_residual_allocations.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1215,6 +1223,8 @@ if not args.helpers_only:
         *P895_AUDIO_OUTPUT_REUSE,
         # After IPA 895: the hardware Opus decoder (adapt_native_opus).
         P895_NATIVE_OPUS_DECODER,
+        # After IPA 895: the GPU syncpoint (adapt_gpu_residual_allocations).
+        P895_GPU_RESIDUAL_SYNCPOINT,
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1307,7 +1317,9 @@ if not args.helpers_only:
     # adapt_small_array_spares joins them (337); MemoryOwner.cs is a member already.
     # adapt_native_opus joins them (338); HardwareOpusDecoder.cs joins the prepared members (256), Ryujinx.Library.csproj
     # is a member already.
-    check(len(frozen['preparationInputs']) == 338 and len(frozen['preparedMembers']) == 256, 'Wrong final composition')
+    # adapt_gpu_residual_allocations joins them (339); Syncpoint.cs joins the prepared members (257), its five other
+    # files are members already.
+    check(len(frozen['preparationInputs']) == 339 and len(frozen['preparedMembers']) == 257, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
