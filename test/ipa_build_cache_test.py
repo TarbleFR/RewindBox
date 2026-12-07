@@ -205,7 +205,12 @@ class Recipe(unittest.TestCase):
         # generated host' after the S2Arm helper step, 'Write the libretro JIT helper identity into the built
         # application' after the S2Arm embed step) and the Libretro-JIT-helper-identity.json entry of ENGINE_HELPERS in
         # the version step; a manifest without the key runs neither step and the same version check.
-        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), '35dd09995a069c3c323e2cedb5d58ce0638e701c1ad23d45da83d580421d556b')
+        # 7 December 2026: 07d95fcb1 (the XeniOS 2.3.5 Core, which loads no shader converter) renamed the two XeniaCore
+        # download and verify steps and the embed step ('... and its side images'), added a two-line comment before the
+        # embed step, and copies dist/xenia-side/libmetalirconverter.dylib only when download-engine fetched it (a
+        # manifest that names it as a side image, as up to IPA 896); nothing else differs from the workflow of delivery
+        # 896 (6d7034853, reduced digest 35dd0999...).
+        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), '453ad5de2ca3b8d3af0c2dd4a73bd2e5ad41a984fd284e1640dc0d5593d6e2bd')
         self.assertLess(workflow.index(names[3]), workflow.index('    - name: Compile Release device binary'))
         self.assertLess(workflow.index('neostation-fast-xcodebuild.log"\n', workflow.index('    - name: Compile Release device binary')),
                         workflow.index(names[4]))
