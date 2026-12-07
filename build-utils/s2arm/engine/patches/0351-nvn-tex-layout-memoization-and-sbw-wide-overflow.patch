@@ -1,0 +1,290 @@
+From a62754afc5f0ad9790b9f8053d1764dc11038306 Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Tue, 8 Dec 2026 00:25:20 +0100
+Subject: [PATCH] nvn: per-thread nvn_tex layout/level memoization and sorted
+ wide-interval sbw overflow
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 91 ++++++++++++++++++++++++++++++++--
+ graphics/nvn/gfx/nvn/nvn_tex.c | 81 +++++++++++++++++++++++-------
+ 2 files changed, 148 insertions(+), 24 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 4191fd6b9..c0b0b35e0 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -1520,6 +1520,50 @@ static int sbw_whole(uint64_t lo, uint64_t n) {   // 1 = kept whole in g_gwr_sub
+     g_gwr_list_full++;
+     return 0;
+ }
++// Upstream f33e533e0 + 2e84b6f93: sorted disjoint byte-interval fallback when the 16,384-page set overflows or a GPU write exceeds SBW_PAGES.
++// Never sets g_sbw_over on normal GPU writes (prevents 300-700 ms full-submission stalls); merges right neighbor in-place before shifting when full.
++enum { SBW_WIDE_CAP = 128 };
++static rb_gwr_span g_sbw_wide[SBW_WIDE_CAP];
++static int g_nsbw_wide;
++static void sbw_wide_add(rb_gwr_span *a, int *np, int cap, uint64_t lo, uint64_t last) {
++    int n = *np, l = 0, r = n;
++    while (l < r) { int m = l + ((r - l) >> 1); if (a[m].lo < lo) l = m + 1; else r = m; }
++    int pos = l;
++    if (pos > 0 && (lo <= a[pos - 1].last || lo - a[pos - 1].last == 1)) {
++        if (last > a[pos - 1].last) a[pos - 1].last = last;
++        int j = pos;
++        while (j < n && (a[j].lo <= a[pos - 1].last || a[j].lo - a[pos - 1].last == 1)) {
++            if (a[j].last > a[pos - 1].last) a[pos - 1].last = a[j].last;
++            j++;
++        }
++        if (j > pos) { memmove(&a[pos], &a[j], (size_t)(n - j) * sizeof *a); *np = n - (j - pos); }
++        return;
++    }
++    if (pos < n && (a[pos].lo <= last || a[pos].lo - last == 1)) {   // upstream 2e84b6f93: merge into right neighbor in-place even when full
++        a[pos].lo = lo;
++        if (last > a[pos].last) a[pos].last = last;
++        int j = pos + 1;
++        while (j < n && (a[j].lo <= a[pos].last || a[j].lo - a[pos].last == 1)) {
++            if (a[j].last > a[pos].last) a[pos].last = a[j].last;
++            j++;
++        }
++        if (j > pos + 1) { memmove(&a[pos + 1], &a[j], (size_t)(n - j) * sizeof *a); *np = n - (j - (pos + 1)); }
++        return;
++    }
++    if (n == cap) {   // table full and disjoint from both neighbors: merge the pair with the smallest gap
++        int best = 0; uint64_t bgap = UINT64_MAX;
++        for (int i = 0; i + 1 < n; i++) {
++            uint64_t gap = a[i + 1].lo > a[i].last ? a[i + 1].lo - a[i].last : 0;
++            if (gap < bgap) { bgap = gap; best = i; }
++        }
++        if (a[best + 1].last > a[best].last) a[best].last = a[best + 1].last;
++        memmove(&a[best + 1], &a[best + 2], (size_t)(n - best - 2) * sizeof *a);
++        n--; if (pos > best + 1) pos--;
++    }
++    if (pos < n) memmove(&a[pos + 1], &a[pos], (size_t)(n - pos) * sizeof *a);
++    a[pos] = (rb_gwr_span){lo, last};
++    *np = n + 1;
++}
+ #include "rb_ubo_versions.h"
+ static rb_ub_versions g_rb_ub_ring;
+ static rb_ub_frame *g_rb_ub_current;
+@@ -1536,10 +1580,19 @@ static void sbw_note(uint64_t lo, uint64_t n, int src) {
+     if (n && g_sbw_memo[m].gen == g_pend_gen && g_sbw_memo[m].lo == lo && g_sbw_memo[m].n == n && (g_sbw_memo[m].src & src) == src) return;
+     rb_ub_opaque(g_rb_ub_current, lo, n);
+     if (src == SBW_GPU) g_sbw_gen++;
+-    if (!n || n > UINT64_MAX - lo || n > (uint64_t)SBW_PAGES << 12) { if (src == SBW_GPU) g_sbw_over = 1; return; }   // a report too large to keep cannot happen (16 bytes)
+-    if (src != SBW_GPU || !sbw_whole(lo, n)) {   // RewindBox (patch 0348): a large GPU write is kept whole instead (sbw_whole)
++    if (!n || n > UINT64_MAX - lo) { if (src == SBW_GPU) g_sbw_over = 1; return; }   // unknown/wrapping write
++    if (n > (uint64_t)SBW_PAGES << 12) {
++        if (src == SBW_GPU) { if (!sbw_whole(lo, n)) sbw_wide_add(g_sbw_wide, &g_nsbw_wide, SBW_WIDE_CAP, lo, lo + n - 1); }
++        else return;
++    } else if (src != SBW_GPU || !sbw_whole(lo, n)) {   // RewindBox (patch 0348): a large GPU write is kept whole instead (sbw_whole)
+         g_sbw_pages += ((lo + n - 1) >> 12) - (lo >> 12) + 1;
+-        for (uint64_t pg = lo >> 12; pg <= (lo + n - 1) >> 12; pg++) { int k = sbw_slot(pg, 1); if (k < 0) { g_sbw_over = 1; return; } g_sbwp[k].src |= (uint8_t)src;
++        for (uint64_t pg = lo >> 12; pg <= (lo + n - 1) >> 12; pg++) {
++            int k = sbw_slot(pg, 1);
++            if (k < 0) {
++                if (src == SBW_GPU) { sbw_wide_add(g_sbw_wide, &g_nsbw_wide, SBW_WIDE_CAP, pg << 12, lo + n - 1); break; }
++                g_sbw_over = 1; return;
++            }
++            g_sbwp[k].src |= (uint8_t)src;
+             uint64_t page = pg << 12;
+             unsigned begin = rb_ub_ranges && lo > page ? (unsigned)(lo - page) : 0;
+             unsigned end = rb_ub_ranges && lo + n - page < 4096 ? (unsigned)(lo + n - page) : 4096;
+@@ -1552,12 +1605,19 @@ static void sbw_note(uint64_t lo, uint64_t n, int src) {
+ }
+ static int sbw_hits(uint64_t lo, uint64_t hi) {
+     if (g_gwr_sub.n && rb_gwr_list_hits(&g_gwr_sub, lo, hi)) return 1;   // RewindBox (patch 0348): the GPU writes kept whole, by page
++    if (g_nsbw_wide && lo < hi) {
++        uint64_t a0 = lo >> 12, a1 = (hi - 1) >> 12;
++        for (int i = 0; i < g_nsbw_wide; i++) {
++            if ((g_sbw_wide[i].lo >> 12) > a1) break;
++            if (a0 <= (g_sbw_wide[i].last >> 12)) return 1;
++        }
++    }
+     if (!g_nsbw) return 0;
+     for (uint64_t pg = lo >> 12; pg <= (hi - 1) >> 12; pg++) { int k = sbw_slot(pg, 0); if (k >= 0 && (g_sbwp[k].src & SBW_GPU)) return 1; }
+     return 0;
+ }
+ static inline unsigned pend_bucket(uint64_t page) { return (unsigned)((page * 0x9E3779B97F4A7C15ull) >> 53) & (PEND_HB - 1); }
+-static void pend_reset(void) { rb_ub_begin_submission(); g_npend = g_pend_over = g_nupd = g_npnode = g_nwide = g_nsbw = g_sbw_over = g_npseg = g_pseg_over = g_npzero = 0; rb_gwr_list_reset(&g_gwr_sub); if (!++g_pend_gen) { memset(g_pend_hgen, 0, sizeof g_pend_hgen); memset(g_psp, 0, sizeof g_psp); memset(g_sbwp, 0, sizeof g_sbwp); memset(g_sbw_memo, 0, sizeof g_sbw_memo); g_pend_gen = 1; } }   // RewindBox (patch 0348): g_gwr_sub
++static void pend_reset(void) { rb_ub_begin_submission(); g_npend = g_pend_over = g_nupd = g_npnode = g_nwide = g_nsbw = g_nsbw_wide = g_sbw_over = g_npseg = g_pseg_over = g_npzero = 0; rb_gwr_list_reset(&g_gwr_sub); if (!++g_pend_gen) { memset(g_pend_hgen, 0, sizeof g_pend_hgen); memset(g_psp, 0, sizeof g_psp); memset(g_sbwp, 0, sizeof g_sbwp); memset(g_sbw_memo, 0, sizeof g_sbw_memo); g_pend_gen = 1; } }   // RewindBox (patch 0348): g_gwr_sub
+ static void vc_gpu_write(uint64_t dst, uint64_t n);   // kept index ranges under the written range are not trusted again (ix_range)
+ static void gpw_clear(uint64_t lo, uint64_t n);   // guest bytes the GPU wrote into memory itself are current again (see gpw_mark)
+ static int pend_add(uint64_t dst, uint64_t n, int kind) {
+@@ -2868,7 +2928,27 @@ static int gw_live(uint64_t lo, uint64_t hi) { return gw_check(lo, hi, 0); }
+ // RewindBox (patch 0348): a write kept whole (sbw_whole) goes into the live ranges with the submission's fence, one entry where the page path made one g_gw store a page.
+ //   No room: page by page as the page set would have put it, in pieces that gw_put keeps page by page (it takes a range of more than GW_PAGES pages as a write anywhere)
+ static void gw_put_whole(rb_gwr_span s, uint64_t fence, uint64_t done) {
+-    if (rb_gwr_put(&g_gwr_live, rb_gwr_bounds(s, rb_ub_ranges), fence)) { g_gwr_kept++; g_gwr_kept_pages += rb_gwr_pages(s.lo, s.last); return; }
++    rb_gwr_span b = rb_gwr_bounds(s, rb_ub_ranges);
++    if (rb_gwr_put(&g_gwr_live, b, fence)) { g_gwr_kept++; g_gwr_kept_pages += rb_gwr_pages(s.lo, s.last); return; }
++    if (rb_gwr_pages(b.lo, b.last) > GW_PAGES && g_gwr_live.n >= 2) {   // absorb huge wide spans by coalescing the two closest live spans instead of walking >GW_PAGES pages
++        int bi = 0, bj = 1; uint64_t bgap = UINT64_MAX;
++        for (int i = 0; i < g_gwr_live.n; i++) {
++            for (int j = i + 1; j < g_gwr_live.n; j++) {
++                uint64_t lo1 = g_gwr_live.e[i].lo, hi1 = g_gwr_live.e[i].last;
++                uint64_t lo2 = g_gwr_live.e[j].lo, hi2 = g_gwr_live.e[j].last;
++                uint64_t gap = lo1 > hi2 ? lo1 - hi2 : lo2 > hi1 ? lo2 - hi1 : 0;
++                if (gap < bgap) { bgap = gap; bi = i; bj = j; if (!gap) break; }
++            }
++            if (!bgap) break;
++        }
++        rb_gwr_ent *ea = &g_gwr_live.e[bi], *eb = &g_gwr_live.e[bj];
++        if (eb->lo < ea->lo) ea->lo = eb->lo;
++        if (eb->last > ea->last) ea->last = eb->last;
++        if (eb->fence > ea->fence) ea->fence = eb->fence;
++        *eb = (rb_gwr_ent){b.lo, b.last, fence};
++        g_gwr_kept++; g_gwr_kept_pages += rb_gwr_pages(s.lo, s.last);
++        return;
++    }
+     g_gwr_live_full++;
+     for (uint64_t lo = s.lo, hi = s.last + 1, end; lo < hi; lo = end) { end = rb_gwr_piece_end(lo, hi, GW_PAGES); gw_put(lo, end, fence, done); }   // s.last + 1: no write kept whole wraps
+ }
+@@ -2885,6 +2965,7 @@ static void gw_commit(uint64_t fence) {
+     }
+     rb_gwr_expire(&g_gwr_live, done);   // RewindBox (patch 0348): the ranges of completed submissions freed, then this one's added
+     for (int i = 0; i < g_gwr_sub.n; i++) gw_put_whole(g_gwr_sub.r[i], fence, done);
++    for (int i = 0; i < g_nsbw_wide; i++) gw_put_whole(g_sbw_wide[i], fence, done);
+ }
+ // The writes queued in this submission from index since on that overlap [a, b), newest first, into out (room for every entry a lookup can meet); -1 when they cannot all be told
+ static int pend_since(uint64_t a, uint64_t b, int since, int *out) {
+diff --git a/graphics/nvn/gfx/nvn/nvn_tex.c b/graphics/nvn/gfx/nvn/nvn_tex.c
+index 1f80bd9a2..4d1520813 100644
+--- a/graphics/nvn/gfx/nvn/nvn_tex.c
++++ b/graphics/nvn/gfx/nvn/nvn_tex.c
+@@ -5,6 +5,7 @@
+ // 4 of which differ from the automatic algorithm); when present it takes precedence.
+ #include "nvn_tex.h"
+ #include "nvn_fmt_info.h"
++#include <string.h>
+ 
+ typedef struct { uint8_t bpb, bw, bh; } fmt_t;   // Bytes per block, block width, block height (for uncompressed formats block width and height = 1)
+ 
+@@ -80,9 +81,10 @@ static int sparse_page(const nvn_texdesc *d, fmt_t t, unsigned *x, unsigned *y,
+ static int sparse_levels(const nvn_texdesc *d) { uint32_t tl[4]; nvn_tex_sparse_layout(d, tl); return tl[0] != 0; }
+ // Packaged layout byte 1, low nibble: log2 of the width alignment in GOBs (0 = none). Byte 0: low nibble log2 block height, high nibble log2 block depth (#676, after nxnative nvn_tex.c)
+ static unsigned packaged_width_log2(const nvn_texdesc *d) { return d->pkg_layout ? ((unsigned)(d->pkg_layout - 1) >> 8) & 0xf : 0; }
+-// Offset of level `level` from the start of its layer, and the GOB columns it is laid out with (*gobs, may be NULL)
++// Offset of level `level` from the start of its layer, and the GOB columns it is laid out with (*gobs, may be NULL).
++// offv / gobv (optional): record offsets and GOB columns for levels 0..level in one pass (layout memoization, upstream 707b5cace)
+ static uint64_t level_walk(const nvn_texdesc *d, unsigned level, unsigned dpl, uint32_t w, uint32_t h, uint32_t z,
+-                           unsigned tileH, unsigned tileD, fmt_t t, uint32_t *gobs) {
++                           unsigned tileH, unsigned tileD, fmt_t t, uint32_t *gobs, uint64_t *offv, uint32_t *gobv) {
+     uint32_t sx, sy; samples_xy(d->samples, &sx, &sy);
+     unsigned pw = packaged_width_log2(d);
+     uint32_t tw = pw ? 1u << pw : 128u >> (tileH + tileD); if (!tw) tw = 1;   // GOB columns of a tile: the packaged width alignment, else those of a 64 KB tile
+@@ -97,13 +99,14 @@ static uint64_t level_walk(const nvn_texdesc *d, unsigned level, unsigned dpl, u
+         uint32_t wg = (lwb + 63) / 64, hg = (lh + 7) / 8;
+         tiled = tiled && lwb >= tw * 64 && lh >= 8u << tileH && ld >= 1u << tileD;
+         if (tiled) wg = (wg + tw - 1) / tw * tw;
++        if (offv) { offv[i] = off; gobv[i] = wg; }
+         if (i == level) { if (gobs) *gobs = wg; return off; }
+         uint32_t ht = (hg + (1u << th) - 1) >> th, dt = (ld + (1u << td) - 1) >> td;
+         off += (uint64_t)wg * ht * dt << (9 + th + td);
+     }
+ }
+ static uint64_t level_offset(const nvn_texdesc *d, unsigned level, unsigned dpl, uint32_t w, uint32_t h, uint32_t z, unsigned tileH, unsigned tileD, fmt_t t) {
+-    return level_walk(d, level, dpl, w, h, z, tileH, tileD, t, 0);
++    return level_walk(d, level, dpl, w, h, z, tileH, tileD, t, 0, 0, 0);
+ }
+ // Bytes of one layer (all levels): a sparse texture's whole 64 KB tiles, a layered texture's layer aligned to its block (to its whole block times the width alignment of a packaged layout with one)
+ static uint64_t layer_bytes(const nvn_texdesc *d, unsigned dpl, int layered, uint32_t w, uint32_t h, uint32_t z, unsigned tileH, unsigned tileD, fmt_t t) {
+@@ -120,7 +123,7 @@ static uint64_t layer_bytes(const nvn_texdesc *d, unsigned dpl, int layered, uin
+     return ls;
+ }
+ 
+-void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o) {
++static void layout_calc(const nvn_texdesc *d, nvn_texlayout *o) {
+     fmt_t t = fmt_of(d->format);
+     unsigned dpl; int layered; uint32_t w, h, z;
+     shape(d, &dpl, &layered, &w, &h, &z);
+@@ -160,22 +163,62 @@ void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o) {
+     o->align = sparse_of(d) ? SPARSE_TILE : 512;
+ }
+ 
++// Per-thread 4-way set-associative layout and level memoization (upstream 707b5cace):
++// nvn_tex_layout / level_offset / level_gobs / level_tiles are pure functions of *d.
++_Static_assert(sizeof(nvn_texdesc) == 10 * sizeof(uint32_t), "nvn_texdesc padding/size changed: update memo_key_eq / memo_hash");
++enum { MEMO_WAYS = 4, LAY_SETS = 32, LV_SETS = 8, MEMO_LV = 17 };
++typedef struct { nvn_texdesc d; nvn_texlayout L; } lay_e;
++typedef struct { lay_e e[MEMO_WAYS]; uint8_t used, next; } lay_set;
++typedef struct { nvn_texdesc d; uint32_t nlv; uint64_t off[MEMO_LV]; uint32_t gobs[MEMO_LV]; } lv_e;
++typedef struct { lv_e e[MEMO_WAYS]; uint8_t used, next; } lv_set;
++static _Thread_local lay_set g_lay[LAY_SETS];
++static _Thread_local lv_set g_lv[LV_SETS];
++static int memo_key_eq(const nvn_texdesc *a, const nvn_texdesc *b) { return !memcmp(a, b, sizeof *a); }
++static uint32_t memo_hash(const nvn_texdesc *d) {
++    uint32_t w[10]; memcpy(w, d, sizeof w);
++    uint32_t h = 2166136261u;
++    for (int i = 0; i < 10; i++) h = (h ^ w[i]) * 16777619u;
++    return h ^ (h >> 15);
++}
++static unsigned memo_way(uint8_t *used, uint8_t *next) { return *used < MEMO_WAYS ? (*used)++ : (*next)++ % MEMO_WAYS; }
++static const nvn_texlayout *lay_get(const nvn_texdesc *d) {
++    lay_set *s = &g_lay[memo_hash(d) % LAY_SETS];
++    for (unsigned i = 0; i < s->used; i++) if (memo_key_eq(&s->e[i].d, d)) return &s->e[i].L;
++    lay_e *e = &s->e[memo_way(&s->used, &s->next)];
++    e->d = *d; layout_calc(d, &e->L);
++    return &e->L;
++}
++static void layout_put(nvn_texlayout *o, const nvn_texlayout *L) {
++    o->size = L->size; o->layer_size = L->layer_size; o->align = L->align; o->layers = L->layers; o->bpb = L->bpb; o->tileH = L->tileH; o->tileD = L->tileD;
++}
++void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o) { layout_put(o, lay_get(d)); }
++
++static uint64_t level_at(const nvn_texdesc *d, unsigned level, uint32_t *gobs) {
++    lv_set *s = &g_lv[memo_hash(d) % LV_SETS]; lv_e *v = NULL;
++    for (unsigned i = 0; i < s->used; i++) if (memo_key_eq(&s->e[i].d, d)) { v = &s->e[i]; break; }
++    fmt_t t; unsigned dpl; int layered; uint32_t w, h, z;
++    if (!v) {
++        v = &s->e[memo_way(&s->used, &s->next)];
++        const nvn_texlayout *L = lay_get(d);
++        t = fmt_of(d->format); shape(d, &dpl, &layered, &w, &h, &z);
++        unsigned n = (d->levels ? d->levels : 1) + 1; if (n > MEMO_LV) n = MEMO_LV;
++        v->d = *d; level_walk(d, n - 1, dpl, w, h, z, L->tileH, L->tileD, t, 0, v->off, v->gobs); v->nlv = n;
++    }
++    if (level < v->nlv) { if (gobs) *gobs = v->gobs[level]; return v->off[level]; }
++    const nvn_texlayout *L = lay_get(d);
++    t = fmt_of(d->format); shape(d, &dpl, &layered, &w, &h, &z);
++    return level_walk(d, level, dpl, w, h, z, L->tileH, L->tileD, t, gobs, 0, 0);
++}
++static int level_linear(const nvn_texdesc *d) { return !fmt_of(d->format).bpb || (d->flags & (0x10 | 0x40)) || d->target == 10; }
++
+ uint64_t nvn_tex_level_offset(const nvn_texdesc *d, unsigned level) {
+-    fmt_t t = fmt_of(d->format);
+-    unsigned dpl; int layered; uint32_t w, h, z;
+-    shape(d, &dpl, &layered, &w, &h, &z);
+-    if (!t.bpb || (d->flags & (0x10 | 0x40)) || d->target == 10) return 0;   // linear (LINEAR / LINEAR_RENDER_TARGET, as nvn_tex_layout): one level at 0
+-    nvn_texlayout L; nvn_tex_layout(d, &L);
+-    return level_offset(d, level, dpl, w, h, z, L.tileH, L.tileD, t);
++    if (level_linear(d)) return 0;
++    return level_at(d, level, 0);
+ }
+ 
+ uint32_t nvn_tex_level_gobs(const nvn_texdesc *d, unsigned level) {
+-    fmt_t t = fmt_of(d->format);
+-    unsigned dpl; int layered; uint32_t w, h, z, g = 0;
+-    shape(d, &dpl, &layered, &w, &h, &z);
+-    if (!t.bpb || (d->flags & (0x10 | 0x40)) || d->target == 10) return 0;   // linear (LINEAR / LINEAR_RENDER_TARGET, as nvn_tex_layout): one level at 0
+-    nvn_texlayout L; nvn_tex_layout(d, &L);
+-    level_walk(d, level, dpl, w, h, z, L.tileH, L.tileD, t, &g);
++    if (level_linear(d)) return 0;
++    uint32_t g = 0; level_at(d, level, &g);
+     return g;
+ }
+ 
+@@ -184,11 +227,11 @@ void nvn_tex_level_tiles(const nvn_texdesc *d, unsigned level, unsigned *tileH,
+     unsigned dpl; int layered; uint32_t w, h, z;
+     shape(d, &dpl, &layered, &w, &h, &z);
+     uint32_t sx, sy; samples_xy(d->samples, &sx, &sy);
+-    nvn_texlayout L; nvn_tex_layout(d, &L);
++    const nvn_texlayout *L = lay_get(d);
+     uint32_t lh = dpl >= 2 ? blk(mip(h * sy, level), t.bh) : 1;
+     uint32_t ld = dpl >= 3 ? mip(z, level) : 1;
+-    *tileH = adj_tile(L.tileH, 8, lh);
+-    *tileD = adj_tile(L.tileD, 1, ld);
++    *tileH = adj_tile(L->tileH, 8, lh);
++    *tileD = adj_tile(L->tileD, 1, ld);
+ }
+ 
+ void nvn_tex_sparse_layout(const nvn_texdesc *d, uint32_t tile[4]) {
+-- 
+2.55.0.windows.5
+

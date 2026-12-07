@@ -1,0 +1,268 @@
+From c703c1abb07fad06be3e86c4d837ce83f3cf0ada Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Tue, 8 Dec 2026 00:26:49 +0100
+Subject: [PATCH] nvn: cache pool_tab slots, g_seen_ptr, g_ptab_max,
+ pool_dev_ws, atomic pin flag, and stack dirty batches
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 98 +++++++++++++++++++++-------------
+ 1 file changed, 60 insertions(+), 38 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index c0b0b35e0..a7b47e36c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -14080,13 +14080,13 @@ static uint64_t g_stat_tex_null; static int g_tid0_reg;
+ //   (pool_seen_scan). A handle read from game memory may name any registered texture and only the GPU knows which; without this every texture had to be made in case it is read
+ //   (upstream reference implementation (MIT) the reference port b1d7c707: Ocarina of Time registers about 33,000 IDs and reads about 300, about 1 GB). Under g_rmu
+ enum { POOL_SEEN_WORDS = (1u << 20) / 32 };
+-static __strong id<MTLBuffer> g_seen_buf; static uint32_t g_seen_done[POOL_SEEN_WORDS], g_seen_todo[POOL_SEEN_WORDS]; static uint64_t g_seen_sub = ~0ull;
++static __strong id<MTLBuffer> g_seen_buf; static uint32_t *g_seen_ptr; static uint32_t g_seen_done[POOL_SEEN_WORDS], g_seen_todo[POOL_SEEN_WORDS]; static uint64_t g_seen_sub = ~0ull;
+ static inline int pool_seen(int id_) { return id_ >= 0 && id_ < (int)(POOL_SEEN_WORDS * 32) && (g_seen_done[(unsigned)id_ >> 5] >> (id_ & 31) & 1); }
+ static void pool_seen_clear(int id_) {   // an ID given another texture has not been read as that texture
+     if (id_ < 0 || id_ >= (int)(POOL_SEEN_WORDS * 32)) return;
+     uint32_t b = 1u << (id_ & 31);
+     g_seen_done[(unsigned)id_ >> 5] &= ~b; g_seen_todo[(unsigned)id_ >> 5] &= ~b;
+-    if (g_seen_buf) atomic_fetch_and((_Atomic uint32_t *)g_seen_buf.contents + ((unsigned)id_ >> 5), ~b);
++    if (g_seen_ptr) atomic_fetch_and((_Atomic uint32_t *)g_seen_ptr + ((unsigned)id_ >> 5), ~b);
+ }
+ // 贴图池销毁时清它那段编号的登记（hle_nvn.c dpool_finalize）：只动已登记的项（不扩表），同 nvn_be_reg_tex(id, NULL, NULL) 的清法——丢缓存的视图、记登记代号
+ void nvn_be_unreg_tex_range(int base, int n) {
+@@ -18695,11 +18695,11 @@ static uint64_t dummy_buf_gpu(void) { static uint64_t gpu; if (!gpu) gpu = dummy
+ // Caller holds g_rmu
+ #define POOL_TABS 16
+ typedef struct {
+-    __strong id<MTLBuffer> buf; uint64_t gpu, dummy; uint32_t cap, n;   // n IDs from base (entry n the dummy); cap: entries the buffer has room for
++    __strong id<MTLBuffer> buf; uint64_t *slots; uint64_t gpu, dummy; uint32_t cap, n;   // n IDs from base (entry n the dummy); cap: entries the buffer has room for
+     int used, samp, dtt, dpf, base;
+     void **obj;   // per entry: the object it names, retained by the table; NULL: the dummy
+ } pool_tab;
+-static pool_tab g_ptab[POOL_TABS]; static unsigned g_ptab_next; static _Atomic int g_ptab_any;
++static pool_tab g_ptab[POOL_TABS]; static unsigned g_ptab_next; static int g_ptab_max, g_pool_last_ntreg = -1, g_pool_last_nsreg = -1; static _Atomic int g_ptab_any;
+ static uint64_t g_psnap_gen = 1;   // bumped when a table's address changes (made, grown, dropped): an argument block holding a pool address is not reused past it (encode_args_ ab_pgen)
+ // Counters (t_nvn_pool_tex reads them): whole walks, buffers made, entries looked up again by cause
+ static uint64_t g_pool_walks, g_pool_made, g_pool_upd_dirty, g_pool_upd_ret, g_pool_upd_seen, g_pool_upd_left, g_pool_calls; static double g_pool_ms, g_pool_walk_ms;
+@@ -18722,7 +18722,8 @@ static int tex_storage_live(const treg_t *r) {
+ enum { POOL_FRAME_BYTES = 32u << 20, POOL_REQ_BYTES = 128u << 20 };
+ static uint64_t g_walk_frame = ~0ull, g_walk_spent, g_walk_req;
+ static uint64_t pool_tex_size(const tex_t *t) { return t->L.size ? t->L.size : 1; }
+-static uint64_t pool_budget(void) { return g_dev.recommendedMaxWorkingSetSize / 20; }
++static uint64_t pool_dev_ws(void) { static uint64_t ws; if (!ws) ws = g_dev.recommendedMaxWorkingSetSize; return ws; }
++static uint64_t pool_budget(void) { return pool_dev_ws() / 20; }
+ static void pool_walk_frame(void) { uint64_t f = atomic_load(&g_cur_frame); if (f != g_walk_frame) { g_walk_frame = f; g_walk_spent = 0; g_walk_req = 0; } }
+ static uint64_t pool_room(void) {   // what may still be made up front this frame
+     pool_walk_frame();
+@@ -18764,7 +18765,7 @@ static uint64_t pool_walk_limit(int base, int n, const uint32_t *ids) {
+     return limit;
+ }
+ static uint64_t pool_seen_gpu(void) {
+-    if (!g_seen_buf) { g_seen_buf = [g_dev newBufferWithLength:POOL_SEEN_WORDS * 4 options:MTLResourceStorageModeShared]; res_add(g_seen_buf); res_commit(); }
++    if (!g_seen_buf) { g_seen_buf = [g_dev newBufferWithLength:POOL_SEEN_WORDS * 4 options:MTLResourceStorageModeShared]; g_seen_ptr = (uint32_t *)g_seen_buf.contents; res_add(g_seen_buf); res_commit(); }
+     return g_seen_buf.gpuAddress;
+ }
+ // ----- Pins: allocation → the entries naming it (entry code: table << 20 | index), and the pinned allocations res_remove was asked to retire. Under g_pin_mu, which res_remove takes
+@@ -18772,7 +18773,7 @@ static uint64_t pool_seen_gpu(void) {
+ typedef struct { uint32_t n, cap; uint32_t e[]; } pin_list;
+ static pthread_mutex_t g_pin_mu = PTHREAD_MUTEX_INITIALIZER;
+ static nvn_hmap g_pin = {.klen = 8}, g_pin_ret = {.klen = 8};
+-static void **g_pin_new; static uint32_t g_pin_nnew, g_pin_cnew;   // retired while pinned since the last pool_gpu
++static void **g_pin_new; static uint32_t g_pin_nnew, g_pin_cnew; static _Atomic int g_pin_has_new;   // retired while pinned since the last pool_gpu
+ static int pool_pin_keys(void *o, void *k[4]) {   // the allocations a table entry naming o keeps (always the same for the same object: a view's parent and buffer never change)
+     int n = 0; k[n++] = o;
+     id x = (__bridge id)o;
+@@ -18807,6 +18808,7 @@ static int pool_pin_retire(void *r) {   // res_remove (g_res_mu held): 1 = pinne
+         nvn_hm_put(&g_pin_ret, &r, (void *)1);
+         if (g_pin_nnew == g_pin_cnew) { uint32_t c = g_pin_cnew ? g_pin_cnew * 2 : 64; void **g = realloc(g_pin_new, c * sizeof *g); if (!g) MDIE("pool pins: out of memory"); g_pin_new = g; g_pin_cnew = c; }
+         g_pin_new[g_pin_nnew++] = r;
++        atomic_store_explicit(&g_pin_has_new, 1, memory_order_release);
+     }
+     pthread_mutex_unlock(&g_pin_mu);
+     return pinned;
+@@ -18819,7 +18821,7 @@ static int pool_pin_held(void *o) {   // RewindBox (patch 0071): txr_take (g_smu
+ // Entry i of table ti names o (NULL: the dummy)
+ static void pool_ent_put(int ti, uint32_t i, void *o, uint64_t rid) {
+     pool_tab *t = &g_ptab[ti]; void *old = t->obj[i];
+-    ((uint64_t *)((uint8_t *)t->buf.contents + DMSH_POOL_HEAD))[i] = o ? rid : t->dummy;
++    t->slots[i] = o ? rid : t->dummy;
+     if (old == o) return;
+     uint32_t code = (uint32_t)ti << 20 | i; void *k[4]; int nk;
+     if (o) { CFRetain(o); nk = pool_pin_keys(o, k); for (int j = 0; j < nk; j++) pin_add(k[j], code); }
+@@ -18852,11 +18854,11 @@ static void *pool_samp_obj(int id_, uint64_t *rid) {
+ // Looks texture ID id_ up again for every table it lies in. Returns 1 if it was left out by the budget
+ static int pool_tex_update(int id_, uint64_t limit) {
+     int any = 0, want = 0; uint8_t tt1 = id_ > 0 && id_ < g_ntreg && g_treg[id_].ok ? g_treg[id_].tt1 : 0;
+-    for (int k = 0; k < POOL_TABS; k++) { const pool_tab *t = &g_ptab[k]; if (!t->samp && pool_covers(t, id_)) { any = 1; want |= !tt1 || tt1 - 1 == t->dtt; } }
++    for (int k = 0; k < g_ptab_max; k++) { const pool_tab *t = &g_ptab[k]; if (!t->samp && pool_covers(t, id_)) { any = 1; want |= !tt1 || tt1 - 1 == t->dtt; } }
+     if (!any) return 0;
+     int left = 0; uint64_t rid = 0; void *o = want ? pool_tex_obj(id_, limit, &left, &rid) : NULL;   // an ID of a type no table holds: nothing to look up or make
+     int tt = o ? (int)rb_vmeta_tt((__bridge id<MTLTexture>)o, id_) : -1;   // RewindBox (patch 0352): rb_vmeta_tt
+-    for (int k = 0; k < POOL_TABS; k++) { const pool_tab *t = &g_ptab[k]; if (!t->samp && pool_covers(t, id_)) {
++    for (int k = 0; k < g_ptab_max; k++) { const pool_tab *t = &g_ptab[k]; if (!t->samp && pool_covers(t, id_)) {
+         void *eo = tt == t->dtt ? o : NULL; uint64_t erid = rid;
+         if (eo && t->dpf == NVN_DPF_FLOAT && pf_int32_to_float(((__bridge id<MTLTexture>)eo).pixelFormat) != MTLPixelFormatInvalid) {
+             uint64_t r2 = 0; id<MTLTexture> v = tex_float_fit(id_, (__bridge id<MTLTexture>)eo, &r2);
+@@ -18868,7 +18870,7 @@ static int pool_tex_update(int id_, uint64_t limit) {
+ }
+ static void pool_samp_update(int id_) {
+     uint64_t rid = 0; void *o = NULL; int got = 0;
+-    for (int k = 0; k < POOL_TABS; k++) { const pool_tab *t = &g_ptab[k]; if (!t->samp || !pool_covers(t, id_)) continue;
++    for (int k = 0; k < g_ptab_max; k++) { const pool_tab *t = &g_ptab[k]; if (!t->samp || !pool_covers(t, id_)) continue;
+         if (!got) { o = pool_samp_obj(id_, &rid); got = 1; } pool_ent_put(k, (uint32_t)(id_ - t->base), o, rid); }
+ }
+ // ----- What changed. Dirty IDs: registration paths mark them (under g_rmu) while a table exists; each is looked up again once at the next pool_gpu
+@@ -18890,10 +18892,10 @@ static void pool_dirty(int samp, int id_) { if (atomic_load_explicit(&g_ptab_any
+ static uint64_t g_seen_dirty = ~0ull, g_seen_ser = ~0ull;
+ static uint64_t g_seen_vgen, g_seen_spframe, g_seen_sp_rechecks;   // RewindBox (patch 0031): g_sub_vgen at the last scan that compared it; frame of the last TREG_SP_RELOOK recheck; scans a sparse mapping alone sent to the recheck (log line). Reset with the session
+ static void pool_seen_scan(void) {
+-    if (!g_seen_buf || g_seen_sub == g_sub_serial) return;
++    if (!g_seen_ptr || g_seen_sub == g_sub_serial) return;
+     g_seen_sub = g_sub_serial;
+     pool_walk_frame();
+-    const uint32_t *w = (const uint32_t *)g_seen_buf.contents; unsigned words = MIN((unsigned)g_ntreg / 32 + 1, (unsigned)POOL_SEEN_WORDS);
++    const uint32_t *w = g_seen_ptr; unsigned words = MIN((unsigned)g_ntreg / 32 + 1, (unsigned)POOL_SEEN_WORDS);
+     uint64_t dg = nvn_dirty_now(), sg = g_ser_gen; int recheck = dg != g_seen_dirty || sg != g_seen_ser; g_seen_dirty = dg; g_seen_ser = sg;
+     // RewindBox (patch 0031): a sparse mapping (any pool, nvn_sparse_gen) also looks the IDs shaders read up again once an ID view holds a placement sparse texture: the IDs a pool table
+     //   names reach tex_fast_rid only here, and a mapping moves neither generation above (treg_sp_fresh then sends a flagged one down the slow path, which follows it). The generation is
+@@ -18927,10 +18929,10 @@ static void pool_left_scan(void) {
+     uint64_t f = atomic_load(&g_cur_frame); if (!g_pleft.n || f == g_left_frame) return;
+     g_left_frame = f;
+     uint64_t limit = pool_walk_limit(0, (int)g_pleft.n, g_pleft.list); if (!limit) return;
+-    uint32_t *ids = malloc(g_pleft.n * sizeof *ids), m = g_pleft.n; if (!ids) return;
++    uint32_t stk[64], m = g_pleft.n; uint32_t *ids = m <= 64 ? stk : malloc(m * sizeof *ids); if (!ids) return;
+     memcpy(ids, g_pleft.list, m * sizeof *ids); pool_dset_clear(&g_pleft);
+     for (uint32_t j = 0; j < m; j++) { g_pool_upd_left++; if (pool_tex_update((int)ids[j], limit)) pool_dset_add(&g_pleft, (int)ids[j]); }
+-    free(ids);
++    if (ids != stk) free(ids);
+ }
+ // ----- Tables
+ static void pool_tab_put_n(pool_tab *t, uint32_t n) {   // the IDs a table covers grew to n (the registration table grew): new entries the dummy until their IDs are looked up
+@@ -18940,21 +18942,23 @@ static void pool_tab_put_n(pool_tab *t, uint32_t n) {   // the IDs a table cover
+         id<MTLBuffer> b = [g_dev newBufferWithLength:len options:MTLResourceStorageModeShared];
+         if (!b) { RED_ONCE(173, "cannot grow a %s pool table to %u IDs: IDs past %u read the dummy", t->samp ? "sampler" : "texture", n, t->n); return; }
+         res_add(b); if (!rb_res_once_on()) res_commit(); g_pool_made++;   // RewindBox (patch 0072): committed before the command buffer that uses it
+-        memcpy(b.contents, t->buf.contents, DMSH_POOL_HEAD + 8 * (size_t)t->n);
++        uint8_t *bc = (uint8_t *)b.contents;
++        memcpy(bc, (const uint8_t *)t->slots - DMSH_POOL_HEAD, DMSH_POOL_HEAD + 8 * (size_t)t->n);
+         cap = (uint32_t)((len - DMSH_POOL_HEAD) / 8);   // obj holds as many entries as t->cap says (the buffer's room, rounded up to 64 KB), as pool_tab_new's calloc: sized to n + n/4 + 1 it
+                                                         //   fell short of t->cap, a later growth within the room skipped the realloc and pool_ent_put read past it (11-06 第47版 SIGSEGV objc_retain 0x1f7)
+         void **o = realloc(t->obj, (size_t)cap * sizeof *o); if (!o) MDIE("pool table: out of memory");
+         memset(o + t->n, 0, (size_t)(cap - t->n) * sizeof *o); t->obj = o;
+-        defer_obj_release(t->buf); t->buf = b; t->gpu = b.gpuAddress; t->cap = cap; g_psnap_gen++;
++        defer_obj_release(t->buf); t->buf = b; t->slots = (uint64_t *)(bc + DMSH_POOL_HEAD); t->gpu = b.gpuAddress; t->cap = cap; g_psnap_gen++;
+     } else if (t->cap < n + 1) { void **o = realloc(t->obj, (size_t)(n + 1) * sizeof *o); if (!o) MDIE("pool table: out of memory"); memset(o + t->n, 0, (size_t)(n + 1 - t->n) * sizeof *o); t->obj = o; t->cap = n + 1; }
+-    uint64_t *e = (uint64_t *)((uint8_t *)t->buf.contents + DMSH_POOL_HEAD);
++    uint64_t *e = t->slots;
+     for (uint32_t i = t->n; i <= n; i++) e[i] = t->dummy;
+-    t->n = n; *(uint32_t *)t->buf.contents = n;   // the bound last: a draw in flight with the old bound reads only entries it had
++    t->n = n; *(uint32_t *)((uint8_t *)e - DMSH_POOL_HEAD) = n;   // the bound last: a draw in flight with the old bound reads only entries it had
+ }
+ static void pool_tab_drop(int ti) {   // a key pushed out by a sixteenth other: its entries let go behind this submission
+     pool_tab *t = &g_ptab[ti]; if (!t->used) return;
+     for (uint32_t i = 0; i < t->n; i++) if (t->obj[i]) pool_ent_put(ti, i, NULL, 0);
+-    defer_obj_release(t->buf); t->buf = nil; free(t->obj); t->obj = NULL; t->used = 0; g_psnap_gen++;
++    defer_obj_release(t->buf); t->buf = nil; t->slots = NULL; free(t->obj); t->obj = NULL; t->used = 0; g_psnap_gen++;
++    if (ti + 1 == g_ptab_max) { int m = ti; while (m > 0 && !g_ptab[m - 1].used) m--; g_ptab_max = m; }
+ }
+ static int pool_tab_new(int samp, int dtt, int dpf, int base) {   // the one whole walk a key gets. -1: no memory
+     int ti = -1; for (int k = 0; k < POOL_TABS && ti < 0; k++) if (!g_ptab[k].used) ti = k;
+@@ -18967,11 +18971,13 @@ static int pool_tab_new(int samp, int dtt, int dpf, int base) {   // the one who
+     if (!b || !obj) { free(obj); RED_ONCE(172, "cannot allocate a %s pool table of %d IDs: its reads fault on the GPU", samp ? "sampler" : "texture", n); return -1; }
+     res_add(b); if (!rb_res_once_on()) res_commit(); g_pool_made++; g_pool_walks++;   // RewindBox (patch 0072): committed before the command buffer that uses it
+     atomic_store(&g_ptab_any, 1);
++    uint8_t *c = b.contents;
+     pool_tab *t = &g_ptab[ti];
+-    *t = (pool_tab){.buf = b, .gpu = b.gpuAddress, .cap = (uint32_t)((len - DMSH_POOL_HEAD) / 8), .n = (uint32_t)n, .used = 1, .samp = samp, .dtt = dtt, .dpf = dpf, .base = base, .obj = obj};
++    *t = (pool_tab){.buf = b, .slots = (uint64_t *)(c + DMSH_POOL_HEAD), .gpu = b.gpuAddress, .cap = (uint32_t)((len - DMSH_POOL_HEAD) / 8), .n = (uint32_t)n, .used = 1, .samp = samp, .dtt = dtt, .dpf = dpf, .base = base, .obj = obj};
++    if (ti + 1 > g_ptab_max) g_ptab_max = ti + 1;
+     t->dummy = samp ? dummy_samp_rid() : (dummy_tex(dtt, dpf) ? g_dummy_tex_rid[dtt & 15][dpf & 3] : 0);
+-    uint8_t *c = b.contents; memset(c, 0, DMSH_POOL_HEAD); *(uint32_t *)c = (uint32_t)n; if (!samp) *(uint64_t *)(c + 8) = pool_seen_gpu();
+-    uint64_t *e = (uint64_t *)(c + DMSH_POOL_HEAD);
++    memset(c, 0, DMSH_POOL_HEAD); *(uint32_t *)c = (uint32_t)n; if (!samp) *(uint64_t *)(c + 8) = pool_seen_gpu();
++    uint64_t *e = t->slots;
+     for (uint32_t i = 0; i <= (uint32_t)n; i++) e[i] = t->dummy;
+     int real = 0, left = 0; uint64_t limit = samp ? 0 : pool_walk_limit(base, n, NULL);
+     for (int i = 0; i < n; i++) {
+@@ -18997,27 +19003,32 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
+     static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);
+     uint64_t t0 = mach_absolute_time(); g_pool_calls++;
+     if (atomic_load_explicit(&g_ptab_any, memory_order_relaxed)) {
+-        for (int k = 0; k < POOL_TABS; k++) if (g_ptab[k].used) { int n = (g_ptab[k].samp ? g_nsreg : g_ntreg) - g_ptab[k].base; if (n > (int)g_ptab[k].n) pool_tab_put_n(&g_ptab[k], (uint32_t)n); }
+-        // retired while pinned: their entries are looked up again (the lookup finds what replaced them), which unpins them
+-        pthread_mutex_lock(&g_pin_mu); uint32_t nr = g_pin_nnew; void **rs = nr ? malloc(nr * sizeof *rs) : NULL; if (rs) memcpy(rs, g_pin_new, nr * sizeof *rs); else nr = 0; g_pin_nnew = 0; pthread_mutex_unlock(&g_pin_mu);
+-        for (uint32_t j = 0; j < nr; j++) {
+-            pthread_mutex_lock(&g_pin_mu); pin_list *l = nvn_hm_get(&g_pin, &rs[j]); uint32_t m = l ? l->n : 0; uint32_t *codes = m ? malloc(m * 4) : NULL; if (codes) memcpy(codes, l->e, m * 4); else m = 0; pthread_mutex_unlock(&g_pin_mu);
+-            for (uint32_t q = 0; q < m; q++) { const pool_tab *t = &g_ptab[codes[q] >> 20]; uint32_t i = codes[q] & 0xfffff; if (!t->used || i >= t->n) continue;
+-                g_pool_upd_ret++; if (t->samp) pool_samp_update(t->base + (int)i); else pool_tex_update(t->base + (int)i, pool_room()); }
+-            free(codes);
+-        }
+-        free(rs);
++        if (g_ntreg != g_pool_last_ntreg || g_nsreg != g_pool_last_nsreg) {
++            for (int k = 0; k < g_ptab_max; k++) if (g_ptab[k].used) { int n = (g_ptab[k].samp ? g_nsreg : g_ntreg) - g_ptab[k].base; if (n > (int)g_ptab[k].n) pool_tab_put_n(&g_ptab[k], (uint32_t)n); }
++            g_pool_last_ntreg = g_ntreg; g_pool_last_nsreg = g_nsreg;
++        }
++        // retired while pinned: skip mutex lock when nothing was retired since the last call
++        if (atomic_load_explicit(&g_pin_has_new, memory_order_acquire)) {
++            pthread_mutex_lock(&g_pin_mu); uint32_t nr = g_pin_nnew; void **rs = nr ? malloc(nr * sizeof *rs) : NULL; if (rs) memcpy(rs, g_pin_new, nr * sizeof *rs); else nr = 0; g_pin_nnew = 0; atomic_store_explicit(&g_pin_has_new, 0, memory_order_relaxed); pthread_mutex_unlock(&g_pin_mu);
++            for (uint32_t j = 0; j < nr; j++) {
++                pthread_mutex_lock(&g_pin_mu); pin_list *l = nvn_hm_get(&g_pin, &rs[j]); uint32_t m = l ? l->n : 0; uint32_t *codes = m ? malloc(m * 4) : NULL; if (codes) memcpy(codes, l->e, m * 4); else m = 0; pthread_mutex_unlock(&g_pin_mu);
++                for (uint32_t q = 0; q < m; q++) { const pool_tab *t = &g_ptab[codes[q] >> 20]; uint32_t i = codes[q] & 0xfffff; if (!t->used || i >= t->n) continue;
++                    g_pool_upd_ret++; if (t->samp) pool_samp_update(t->base + (int)i); else pool_tex_update(t->base + (int)i, pool_room()); }
++                free(codes);
++            }
++            free(rs);
++        }
+         for (int s = 0; s < 2; s++) if (g_pdirty[s].n) {
+-            uint32_t m = g_pdirty[s].n; uint32_t *ids = malloc(m * sizeof *ids); if (!ids) break;
++            uint32_t stk[64], m = g_pdirty[s].n; uint32_t *ids = m <= 64 ? stk : malloc(m * sizeof *ids); if (!ids) break;
+             memcpy(ids, g_pdirty[s].list, m * sizeof *ids); pool_dset_clear(&g_pdirty[s]);
+             uint64_t room = s ? 0 : pool_room();
+             for (uint32_t j = 0; j < m; j++) { g_pool_upd_dirty++; if (s) pool_samp_update((int)ids[j]); else if (pool_tex_update((int)ids[j], room)) pool_dset_add(&g_pleft, (int)ids[j]); }
+-            free(ids);
++            if (ids != stk) free(ids);
+         }
+         pool_seen_scan();
+         pool_left_scan();
+     }
+-    int ti = -1; for (int k = 0; k < POOL_TABS && ti < 0; k++) { const pool_tab *t = &g_ptab[k]; if (t->used && t->samp == samp && t->dtt == dtt && t->dpf == dpf && t->base == base) ti = k; }
++    int ti = -1; for (int k = 0; k < g_ptab_max && ti < 0; k++) { const pool_tab *t = &g_ptab[k]; if (t->used && t->samp == samp && t->dtt == dtt && t->dpf == dpf && t->base == base) ti = k; }
+     if (ti < 0) ti = pool_tab_new(samp, dtt, dpf, base);
+     g_pool_ms += (double)(mach_absolute_time() - t0) * tb.numer / tb.denom / 1e6;
+     if (!(g_pool_calls & 0x3fff)) {   // how the tables stand: whole walks, buffers, entries looked up again by cause, time in all
+@@ -19028,21 +19039,32 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
+     if (ti < 0) { *out = dummy_buf(); return dummy_buf_gpu(); }
+     *out = g_ptab[ti].buf; return g_ptab[ti].gpu;
+ }
++// 1 when pool_gpu would perform zero maintenance work and existing table pointers are unchanged (for partial arg rebuild)
++static int pool_gpu_settled(void) {
++    if (!atomic_load_explicit(&g_ptab_any, memory_order_relaxed)) return 0;
++    if (g_ntreg != g_pool_last_ntreg || g_nsreg != g_pool_last_nsreg) return 0;
++    if (atomic_load_explicit(&g_pin_has_new, memory_order_acquire)) return 0;
++    if (g_pdirty[0].n || g_pdirty[1].n) return 0;
++    if (g_seen_ptr && g_seen_sub != g_sub_serial) return 0;
++    if (g_pleft.n && g_left_frame != atomic_load_explicit(&g_cur_frame, memory_order_relaxed)) return 0;
++    return 1;
++}
+ // New session (nvn_be_shutdown_session, the GPU idle): the tables and their pins go, before the owners below remove what they hold from the residency set
+ static void pool_session_reset(void) {
+     for (int k = 0; k < POOL_TABS; k++) { pool_tab *t = &g_ptab[k]; if (!t->used) continue;
+         for (uint32_t i = 0; i < t->n; i++) if (t->obj[i]) CFRelease(t->obj[i]);
+         free(t->obj); res_remove(t->buf); *t = (pool_tab){0}; }
++    g_ptab_max = 0; g_pool_last_ntreg = g_pool_last_nsreg = -1;
+     pthread_mutex_lock(&g_pin_mu);
+     for (uint32_t i = 0; i < g_pin.cap; i++) if (g_pin.vals[i]) free(g_pin.vals[i]);
+-    nvn_hm_clear(&g_pin, NULL); nvn_hm_clear(&g_pin_ret, NULL); g_pin_nnew = 0;
++    nvn_hm_clear(&g_pin, NULL); nvn_hm_clear(&g_pin_ret, NULL); g_pin_nnew = 0; atomic_store_explicit(&g_pin_has_new, 0, memory_order_relaxed);
+     pthread_mutex_unlock(&g_pin_mu);
+     atomic_store(&g_ptab_any, 0);
+     for (int s = 0; s < 2; s++) pool_dset_clear(&g_pdirty[s]);
+     pool_dset_clear(&g_pleft);
+     memset(g_seen_done, 0, sizeof g_seen_done); memset(g_seen_todo, 0, sizeof g_seen_todo); g_seen_sub = ~0ull;
+     g_seen_vgen = g_seen_spframe = g_seen_sp_rechecks = 0; g_sub_vgen = 0; g_treg_sp_any = 0; g_treg_sp_ids = g_treg_sp_moved = g_treg_sp_off = g_treg_sp_twin = 0;   // RewindBox (patch 0031, check C6): with the session
+-    if (g_seen_buf) memset(g_seen_buf.contents, 0, POOL_SEEN_WORDS * 4);
++    if (g_seen_ptr) memset(g_seen_ptr, 0, POOL_SEEN_WORDS * 4);
+     g_psnap_gen++;
+ }
+ // Snapshot substitution for same-pass feedback sampling (registered by fb_prepare, used by encode_args; see the notes before draw)
+-- 
+2.55.0.windows.5
+
