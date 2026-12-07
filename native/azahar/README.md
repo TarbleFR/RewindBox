@@ -718,6 +718,16 @@ dont l'empreinte versionne le cache disque de shaders (`CMakeModules/GenerateSCM
 après la mise à jour du cœur recompile les shaders du jeu ; mesurer à partir de la deuxième. Fidélité graphique
 non validée sur appareil.
 
+**Compilation iOS du lot 3.** Run [47824402378](https://github.com/TarbleFR/RewindBox/actions/runs/47824402378)
+(commit `3f2b7dc5`, job `source-cores`, 15 min 20 s), réussi ; artefact
+`LibretroCores-3f2b7dc592a7b4aee0dba2e8ff40e9a2b16eaf01` (id `16061193924`, `56 624 122` octets,
+`sha256:a384b545ed938575f3513618fd106ffcf167fba0473601767649b0c6226013df`, expire le 21 décembre), téléchargé et
+vérifié : `azahar_libretro` `77001a306a154102c8dd09fcaae93582875642bf7b3793e294f49beb2622023e` (`17 334 680` octets,
+Mach-O arm64, iOS 14.0, SDK 26.2, interface JIT 1, export `_rewindbox_libretro_jit_install`, exports et imports
+identiques à ceux du lot 2, message MoltenVK du lot présent, `sourcePatch` `2f6b5383…`). Comparée membre par membre
+à `16060366894` (247 fichiers) : seuls `azahar_libretro`, `identity.json` et `Libretro-Licenses/LIBRETRO_CORES.txt`
+diffèrent, les 244 autres fichiers sont identiques octet pour octet. Épinglée dans `COLLECTIONS`. Aucune IPA.
+
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 
 1. Collection compilée par le job `source-cores` de ce commit, adoptée par une IPA privée (autre session) ; la
