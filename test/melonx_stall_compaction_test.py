@@ -254,8 +254,11 @@ else:
         check(loop.count('EmbeddedHeapCompaction.NotePresented();') == 1 and window.count('NotePresented') == 1 and
               loop.index('NotePresented') < loop.index('if (!_ranFirstFrame)'), 'the render loop stamps each presented frame, before the first-frame branch')
         keepalive = session[session.index('public static class BackgroundGcKeepAlive'):]
+        # After IPA 895: adapt_keepalive_no_collection takes the clock read that followed the poll out of the loop (nothing
+        # is timed there any more); the poll is still the loop's own, right after its sleep and the override's release.
         check(keepalive.count('EmbeddedHeapCompaction.OnPoll();') == 1 and
-              re.search(r'System\.Threading\.Thread\.Sleep\(PollMs\);.*?EmbeddedHeapCompaction\.OnPoll\(\);\s*long now = ReadMilliseconds\(\);', keepalive, re.S),
+              re.search(r'System\.Threading\.Thread\.Sleep\(PollMs\);\s*(//[^\n]*\n\s*)*CollectionClass\.ReleaseAfterRestart\(\);\s*(//[^\n]*\n\s*)*'
+                        r'EmbeddedHeapCompaction\.OnPoll\(\);', keepalive),
               'the keep-alive polls once per loop, after its sleep')
         check(session.count('EmbeddedHeapCompaction.WatchStalls(static () => EmbeddedSessions.IsStopping);') == 1 and
               session.index('EmbeddedHeapCompaction.WatchStalls(') < session.index('BackgroundGcKeepAlive.Start(generation);'),

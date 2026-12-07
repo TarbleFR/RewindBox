@@ -297,6 +297,18 @@ COLLECTIONS = {
                       name='LibretroCores-a8fcdff5d8bcf5fc24cd4b081d66ac74630ea853', bytes=56628034,
                       sha256='c82b9590759294784e39b66183cdba0da408eb1d9d28d59efe1ed6e36059237b',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW & SW lot 4 (native/beetle-psx at 2f62777d, patch 29e1d71a): 3-way specialized CPU_RunReal
+    # (NoPGXP / MemPGXP / PGXP) with cached MainRAM/ScratchRAM pointers & overclock bias, SDR gating of GTE
+    # PGXP_pushRGBf/SetFogContext and gpu_polygon.c vertex cf/fog/PGXP_GetColor, TransformXY PGXP/widescreen hoisting
+    # + ColorFIFO/fog invalidation on PGXP off->on, and Lightrec rec_load_ram_inline for untagged & !mirrors_mapped
+    # IO_DIRECT loads + width-aware RAM bounds; compared member by member with 16070657760, only
+    # mednafen_psx_hw_libretro (252f8db3...), mednafen_psx_libretro (d1f7d15e...), identity.json and
+    # Libretro-Licenses/LIBRETRO_CORES.txt differ: azahar_libretro (8211469f..., series 16 lot 4), desmume_libretro
+    # and all 241 other files (243 total) are byte for byte identical.
+    16072596307: dict(run=47845541141, source='2f62777d0f00164b751f71e087d0bb6a0e117c57',
+                      name='LibretroCores-2f62777d0f00164b751f71e087d0bb6a0e117c57', bytes=56659333,
+                      sha256='af02b898e7724880d83430d8a9a2959fe2582c48967fd1a1b4f1421c87011404',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
