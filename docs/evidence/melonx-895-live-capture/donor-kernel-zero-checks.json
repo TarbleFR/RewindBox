@@ -1,0 +1,47 @@
+{
+  "what": "Receipt of test/melonx_donor_kernel_zero_test.py run on the Linux host against the final preparation of source 6f73a90ee (the producer runs in build-smoke mode and defers the gates). The kernel is a double: the fixture records the requests the engine makes and what it leaves in the region.",
+  "source": "6f73a90ee33dc9f813b0413fdce887ebc72eb717",
+  "receipt": {
+    "result": "passed",
+    "physicalDeviceTested": false,
+    "kernel": "double",
+    "finalPreparationBound": true,
+    "sourceKind": "finalPreparationWithReversedControl",
+    "observations": {
+      "control": 113,
+      "candidate": 145
+    },
+    "freedBlock": {
+      "control": {
+        "requests": "7@0+20480",
+        "bytesLeft": 20971520
+      },
+      "candidate": {
+        "requests": "11@0+8192,11@8192+8192,11@16384+4096",
+        "bytesLeft": 0
+      }
+    },
+    "withdrawn": "Donated memory withdrawn: 0.0 MB of 64.0 MB in use (peak 2.0 MB) in 0 blocks; free: 61.0 MB never used, 3.0 MB zeroed by the kernel, 0.0 MB stale, in 2 ranges; kernel zero available: freed blocks 2 (3.0 MB), freed parts 4 (0.3 MB), reuse 2 (0.2 MB), refused 1 (last errno 1), not zero 0, T ms; cleared here at reuse 2.0 MB; 3 allocations, 3 frees (1 at an address space's end).",
+    "sourceBaseline": {
+      "src/Ryujinx.Memory/DonatedMemory.cs": "6899682fb0a0ebc9f7645ca4ea99a29444d2b2b981c64e06baac0736f9eb63de",
+      "src/Ryujinx.Cpu/PrivateMemoryAllocator.cs": "09c2e1a991ad39c91aee25ba5532fc28b9ec188f8aa74837c56636f6790d3fa1"
+    },
+    "inputs": {
+      "build-utils/melonx/adapt_donor_kernel_zero.py": "71a5af68413c01e3ef239aa55a4d3df5f8045927fe7047a3a33369f9f7f8a23c",
+      "test/melonx_adapter_control.py": "f19909928447b2c063d8b7b76d673503b9294c37af4fb019129de2939667d5c2",
+      "test/melonx_donor_kernel_zero_test.py": "17c2fac052365d8d36bd4fe0929de352212deeb9c1c4ef7673c857fb18e63b39",
+      "test/melonx_donor_kernel_zero/Stubs.cs": "3d9044648a9e69bca1fa014f009acb89a8693d3c1000141dc827ab1793f36bac",
+      "test/melonx_donor_kernel_zero/Program.cs": "fc77c66cbe64abc822b10b7f78fa7223ba7e0777bd677fa7cf8abd8e744d8846",
+      "test/melonx_donor_kernel_zero/control.txt": "19e0385b9356ff310b768c4a0f2eb86b4a255808bfc2307da56de514df383f75",
+      "test/melonx_donor_kernel_zero/candidate.txt": "f0eea6c1cef26febe4ffb39995343fbb768e97b68762c3ccf0963a347a395fd9"
+    },
+    "postimages": {
+      "src/Ryujinx.Memory/DonatedMemory.cs": "0b234e9e86a713cd2770d54659c7cf6ed7fa7f479e2a4dff81d104a993714e9c",
+      "src/Ryujinx.Cpu/PrivateMemoryAllocator.cs": "eb8c60a52736ccee9269f9dd72dfe6d947977c92eff8d3d86bff49e7cb3b9bc9",
+      "src/Ryujinx.Cpu/PrivateMemoryAllocation.cs": "01a3bb8fefee1369645c9a0fefb5fd2fe4648e5ffb3b8f9af15e446178e841e3",
+      "src/Ryujinx.Memory/MemoryReclaim.cs": "ef32341060ac72fd2c91c33d8057814cb64175bfbb1f93622b67b68fb7618570",
+      "src/Ryujinx.Memory/MemoryAllocationFlags.cs": "360a3e06908adb7056de42c1a756b410b005348340a4ac0c56d4bd7722198bf9",
+      "src/Ryujinx.Common/Utilities/BitUtils.cs": "3f33297b391f95cfba6d3ec848b69f94534848b74f919310181e0a51eb450261"
+    }
+  }
+}
