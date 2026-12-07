@@ -286,6 +286,17 @@ COLLECTIONS = {
                       name='LibretroCores-955dee1cf2ea3952ad713fcda3cb05aa74fc51c8', bytes=56624732,
                       sha256='b9b1b9913900ce4a123ad2cc8e6a5cf589e507b02584b7f50fb384f1774bed83',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW lot 3 (native/beetle-psx at a8fcdff5, patch 3d0d990d): incremental per-8x8-block adaptive smoothing
+    # mipmaps & bias updates with origin-anchored fb_extent + explicit full-VRAM viewport, early-out ensure_scaled_mips
+    # and tighter scanout invalidation/materialization, 512 KiB VBO BufferPool blocks, persistent 4-slot CPU->VRAM
+    # upload texel buffer ring, and analog intermediate + 4-slot analog_out_ring image reuse; compared member by member
+    # with 16068573440, only mednafen_psx_hw_libretro (ecea4d13...), identity.json and
+    # Libretro-Licenses/LIBRETRO_CORES.txt differ: azahar_libretro (8211469f..., series 16 lot 4), desmume_libretro,
+    # mednafen_psx_libretro and all 241 other files (244 total) are byte for byte identical.
+    16070657760: dict(run=47840147251, source='a8fcdff5d8bcf5fc24cd4b081d66ac74630ea853',
+                      name='LibretroCores-a8fcdff5d8bcf5fc24cd4b081d66ac74630ea853', bytes=56628034,
+                      sha256='c82b9590759294784e39b66183cdba0da408eb1d9d28d59efe1ed6e36059237b',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 

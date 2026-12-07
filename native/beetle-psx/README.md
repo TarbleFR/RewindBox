@@ -230,6 +230,14 @@ Correctif `3d0d990d` (sur la base du lot 2 `20b70db2`). Corrections directes dan
   `rhi_vulkan_prepare_frame`, repli intact sur débordement ou chargement hors trame) ; réutilisation des 5 images
   intermédiaires analogiques et anneau `analog_out_ring[4]` avec barrières inter-trames sûres.
 
+Contrôles : application propre sur `10e4b0c6`. Compilation iOS
+([run 47840147251](https://github.com/TarbleFR/RewindBox/actions/runs/47840147251), commit `a8fcdff5`, 0 avertissement
+dans `rhi_lib_vulkan.c`). Collection `16070657760` vérifiée et épinglée :
+- `mednafen_psx_hw_libretro` `ecea4d13…` : arm64, iOS 14.0, `jitInterface` 1, export `_rewindbox_libretro_jit_install`,
+  exports, imports et dylibs identiques au pin précédent ;
+- seuls ce binaire, `identity.json` et `LIBRETRO_CORES.txt` diffèrent de `16068573440` (`azahar_libretro` `8211469f…`
+  série 16 lot 4, `desmume_libretro`, `mednafen_psx_libretro` et les 241 autres fichiers identiques octet pour octet).
+
 Aucune IPA. Gain non mesuré sur iPhone.
 
 ## Écritures par le chemin C (Lightrec, décembre 2026)
