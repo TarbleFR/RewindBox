@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "d3b12f1cca59a30320ee586403b3590fb59a8b46",
-  "run": 47840058738,
-  "job": 146701035631,
+  "source": "93da4057eb976799bc9852e9914ba64a7adf5ab2",
+  "run": 47844378856,
+  "job": 146716131304,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16071505273,
-  "name": "MeloNX-engine-d3b12f1cca59a30320ee586403b3590fb59a8b46",
-  "bytes": 101756071,
-  "sha256": "93ad1e0570dd144399311a0131b10f8d805496684820a661cbcc0d6ee61563ad",
-  "expiresAt": "2027-03-07T14:17:11Z",
+  "artifact": 16069799706,
+  "name": "MeloNX-engine-93da4057eb976799bc9852e9914ba64a7adf5ab2",
+  "bytes": 101755764,
+  "sha256": "70185caf505f83351f4ba233aaee85decf293c7841ce60437835c8028cae4787",
+  "expiresAt": "2027-03-07T14:38:49Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "ad579b3978201f8a7983f55f786bfef0151a271a24ea4d589219544783e36b9d",
+      "sha256": "a5da228eb866c4f5deb8adbc1b87b0bbdf462c3742b4affbcf24e7e8fafeb02d",
       "bytes": 39475064
     },
     "iossimulator-arm64": {
-      "sha256": "ebecc97d16f9526e8a62d1169c8554acfc3a89c190d3b727405242cb8324cd33",
+      "sha256": "60b504f0af19d7ce923cfba50083cdced6576cd6637c119f0bea5660e440c4b0",
       "bytes": 39800088
     }
   },
   "identities": {
-    "ios-arm64": "0077584b0d4eccc0d927be4d30cbc613d8b999f8eb15d22f2c7a02e06fdcf90a",
-    "iossimulator-arm64": "2ef6c41ba84d5d250324e6d357256f021b94e72918a5191adae20e9977607a1c"
+    "ios-arm64": "fb5d0fbd93d9f9d853555582e7aeb23847db215cd4d42821db30f6480ad061ec",
+    "iossimulator-arm64": "a5144b3ccc3c6843b9ba5041cb36f9af726287b5030ebf393ca87ac6677042b7"
   },
-  "contractSha256": "5e5c2b9fb524e8d749e07f0532038fa04cd9c1a95cb90a3e2c12a1385a9f1110",
-  "resultSha256": "9d2475ab1573247f85079dd3c3174674b16d45c47049c0f883858c615a027343",
-  "packagedFingerprint": "f75224e1f6ff8487e282e447a914d200472a6f4f641b6674383fe486cedf434b",
+  "contractSha256": "2745119faa45615ede013d15891d2f6add9259e31264f707aeb11a6809c235a6",
+  "resultSha256": "b95dc40247f32d2a7749d715f490846debab4fe47b253407ad6ae1a975750417",
+  "packagedFingerprint": "f6e0350adfbbed7c9354f13a63b5bbf0b14368eb4ce9111c1133b579aa5be1f6",
   "replaces": {
-    "source": "3271ce69171e2fb869a2b41db6657f6f00dd4750",
-    "run": 47831012938,
-    "artifact": 16064339943,
-    "packagedFingerprint": "5a2a7c3536a559f01e814e90cf8198bd29e1097a2b06ad58ae7eac08b1ee33c5",
-    "reason": "IPA 895 live capture of 7 December 2026, Hogwarts Legacy (private journals, counts only, Core 866451b57): \"Descriptor set trim over 30 s: 30 visits, 30720 cached sets released (4 idle layouts emptied), 48997 cached now, device short; descriptor pools since process start: created 17383, expanded 16196, destroyed 9935\", after \"created 11673 ... destroyed 6296\" thirty seconds earlier; 56 094 pools created and 52 054 destroyed over 441 s of play; MoltenVK \"descriptor pool buffers 4061 (89 MiB, 58340 added)\"; about 2 630 sets written a frame for 48 997 cached. A layout kept one list of sets per command buffer slot (16) and per set index; every slot's list grew to the layout's heaviest pass while only the slots of the submissions in flight held their sets, so the trimmer released tails that the next heavy pass on a short list allocated again (new sets, new pools, an argument buffer with each pool). One adapter added on Core 3271ce691, adapt_descriptor_set_sharing.py (PipelineLayoutCacheEntry.cs), every title: a slot whose list has no set left first takes one from the end of another slot's list for the same set index of the same layout when no command buffer holds it (empty ownership record, cleared once the submission's fence has signalled), handed out as a reused set; a new set is allocated only when no slot can lend; the lender is remembered per set index and a failed search is not repeated until the layout changes command buffer or submission; layouts shared with a helper or effect program are left alone, and everything when descriptorSetTrim is false. The trimmer and its budgets, the pools and their sizes, manual sets, push descriptors, the order and content of every descriptor write and bind, and the reference counting are unchanged; the RAM donor changes and the small buffer pools of Core 3271ce691 are kept. 328 preparationInputs / 253 preparedMembers / 132 gates. Verified on a host only: the adapter applies on a fresh preparation (191 adapters) and changes only its file; Ryujinx.Graphics.Vulkan builds on Linux; contract 571/571, adapter order 191; ad hoc and not committed, the production classes on Mesa lavapipe under the Khronos validation layer 1.3.275: two traces of 600 random frames without a set handed out while a recording or an unsignalled submission held it, without a validation message, every pool destroyed at teardown, and on one 130-frame trace new guest sets 55 959 -> 10 055, cached sets at most 59 195 -> 14 720, pools created 7 758 -> 1 917 at the same run time (host figures only); authenticated build-smoke (run 47840058738: NativeAOT, ABI exports, 2 ARM64 simulator sessions; the producer defers the 132 gates). Not run on an iPhone: graphics fidelity is not validated on a device, and no descriptor, memory or frame rate gain is claimed. The Core 3271ce691 it replaces is embedded in no IPA; IPA 895 and 896 embed 866451b57."
+    "source": "d3b12f1cca59a30320ee586403b3590fb59a8b46",
+    "run": 47840058738,
+    "artifact": 16071505273,
+    "packagedFingerprint": "f75224e1f6ff8487e282e447a914d200472a6f4f641b6674383fe486cedf434b",
+    "reason": "Core d3b12f1cc plus two adapters, every title, read in the prepared code (no new counter): adapt_apple_period_waits - on Apple platforms the audio renderer's DSP period (5 ms) ends in one kernel timed wait (mach_wait_until, PreciseSleepHelper.TryWaitUntilTimePoint) instead of 1 ms waits on an event nothing sets (about five wake-ups a period, a period up to a millisecond late), and the compositor reaches each display interval in one such wait instead of three; deadlines, skips and accounting unchanged, the old waits kept as fallbacks; adapt_kernel_schedule_path - the guest timer thread cancels an expired wait inside CriticalSection.Enter/Leave, so the threads KThread.TimeUp makes runnable are selected and woken at the outer Leave, after the kernel lock is released, and KThread.GetThreadName reads a guest name into a 32-byte stack buffer instead of a list and an array at every schedule of an unnamed thread. Checked here: fresh 193-adapter preparation, Ryujinx.Common and Ryujinx.Audio built, the HLE edits type-checked verbatim (Ryujinx.HLE itself needs the LibHac feed, compiled by the producer), contract 571 checks, adapter order 193. Not run on a device; no gain claimed."
   }
 }
