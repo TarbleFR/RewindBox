@@ -157,6 +157,8 @@ from adapt_clean_correctness_fixes import BASELINE as OPT1_CLEAN_CORRECTNESS_FIX
 from adapt_donor_kernel_zero import BASELINE as P895_DONOR_KERNEL_ZERO  # noqa: E402
 from adapt_small_buffer_pools import BASELINE as P895_SMALL_BUFFER_POOLS  # noqa: E402
 from adapt_descriptor_set_sharing import BASELINE as P895_DESCRIPTOR_SET_SHARING  # noqa: E402
+from adapt_apple_period_waits import BASELINE as P895_APPLE_PERIOD_WAITS  # noqa: E402
+from adapt_kernel_schedule_path import BASELINE as P895_KERNEL_SCHEDULE_PATH  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -490,7 +492,10 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # After IPA 895: small Vulkan buffers share blocks of mapped memory (its three files changed already).
            set(P895_SMALL_BUFFER_POOLS) |
            # After IPA 895: a layout's command buffer slots share their free descriptor sets (its file changed already).
-           set(P895_DESCRIPTOR_SET_SHARING))
+           set(P895_DESCRIPTOR_SET_SHARING) |
+           # After IPA 895: the audio period and the display interval in one kernel timed wait on Apple platforms, the
+           # timer's wake-ups after the kernel lock, unnamed threads' schedules without allocation (files changed already).
+           set(P895_APPLE_PERIOD_WAITS) | set(P895_KERNEL_SCHEDULE_PATH))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1128,7 +1133,11 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_small_buffer_pools.py',
                                                      # After IPA 895: a layout's command buffer slots share their
                                                      # free descriptor sets (every title).
-                                                     'build-utils/melonx/adapt_descriptor_set_sharing.py'} and
+                                                     'build-utils/melonx/adapt_descriptor_set_sharing.py',
+                                                     # After IPA 895: fewer host wake-ups and kernel lock holds
+                                                     # (every title).
+                                                     'build-utils/melonx/adapt_apple_period_waits.py',
+                                                     'build-utils/melonx/adapt_kernel_schedule_path.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1232,7 +1241,8 @@ if not args.helpers_only:
     # After IPA 895: adapt_donor_kernel_zero joins them (326); PrivateMemoryAllocator.cs joins the prepared members (253).
     # adapt_small_buffer_pools joins them (327); its three files are members already.
     # adapt_descriptor_set_sharing joins them (328); its file is a member already.
-    check(len(frozen['preparationInputs']) == 328 and len(frozen['preparedMembers']) == 253, 'Wrong final composition')
+    # adapt_apple_period_waits and adapt_kernel_schedule_path join them (330); their five files are members already.
+    check(len(frozen['preparationInputs']) == 330 and len(frozen['preparedMembers']) == 253, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
