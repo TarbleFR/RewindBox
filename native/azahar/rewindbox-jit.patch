@@ -18266,7 +18266,7 @@ index 7d01d71..f0002d7 100644
      u32 b;
      alignas(16) std::array<Common::Vec4u, 4> i;
 diff --git a/src/video_core/shader/generator/spv_fs_shader_gen.cpp b/src/video_core/shader/generator/spv_fs_shader_gen.cpp
-index 62d878e..ef52fa4 100644
+index 62d878e..e22b17d 100644
 --- a/src/video_core/shader/generator/spv_fs_shader_gen.cpp
 +++ b/src/video_core/shader/generator/spv_fs_shader_gen.cpp
 @@ -2,6 +2,8 @@
@@ -20190,9 +20190,9 @@ index 62d878e..ef52fa4 100644
 +                        if (stage.color_op == Operation::Replace) {
 +                            return v;
 +                        }
-+                        if (stage.color_op == Operation::Modulate ||
-+                            stage.color_op == Operation::Lerp ||
-+                            stage.color_op == Operation::AddThenMultiply) {
++                        // RewindBox: Modulate and AddThenMultiply end with a product, which keeps
++                        // its clamp (see AppendColorCombiner).
++                        if (stage.color_op == Operation::Lerp) {
 +                            Decorate(v, spv::Decoration::NoContraction);
 +                            return v;
 +                        }
@@ -21444,7 +21444,7 @@ index 62d878e..ef52fa4 100644
          break;
      default:
          color = zero_vec;
-@@ -1446,11 +2796,29 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
+@@ -1446,11 +2796,33 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
          break;
      }
  
@@ -21452,12 +21452,16 @@ index 62d878e..ef52fa4 100644
 -    return OpFClamp(vec_ids.Get(3), color, zero_vec, one_vec);
 +    // Clamp result to [0, 1]; operations on [0, 1] inputs that stay in [0, 1] need no clamp,
 +    // and single-sided FMin/FMax saves an instruction on scalar GPUs.
++    // RewindBox: a product (Modulate, AddThenMultiply) keeps its clamp, which leaves its value
++    // unchanged on [0, 1] inputs and, like Azahar's code, keeps it from being fused into a later
++    // add. A NoContraction product instead becomes, through MoltenVK's SPIRV-Cross, a call to an
++    // [[clang::optnone]] helper (spvFMul) that Metal can neither inline nor optimize, while a
++    // clamp to [0, 1] is a free saturate on Apple GPUs. FMix has no such helper.
 +    if (inputs_unit_range) {
 +        if (operation == Operation::Replace) {
 +            return color;
 +        }
-+        if (operation == Operation::Modulate || operation == Operation::Lerp ||
-+            operation == Operation::AddThenMultiply) {
++        if (operation == Operation::Lerp) {
 +            Decorate(color, spv::Decoration::NoContraction);
 +            return color;
 +        }
@@ -21477,7 +21481,7 @@ index 62d878e..ef52fa4 100644
      using Operation = TevStageConfig::Operation;
      Id color{};
  
-@@ -1459,26 +2827,28 @@ Id FragmentModule::AppendAlphaCombiner(TevStageConfig::Operation operation) {
+@@ -1459,26 +2831,28 @@ Id FragmentModule::AppendAlphaCombiner(TevStageConfig::Operation operation) {
          color = alpha_results_1;
          break;
      case Operation::Modulate:
@@ -21514,7 +21518,7 @@ index 62d878e..ef52fa4 100644
          break;
      default:
          color = ConstF32(0.f);
-@@ -1486,7 +2856,23 @@ Id FragmentModule::AppendAlphaCombiner(TevStageConfig::Operation operation) {
+@@ -1486,7 +2860,23 @@ Id FragmentModule::AppendAlphaCombiner(TevStageConfig::Operation operation) {
          break;
      }
  
@@ -21523,8 +21527,8 @@ index 62d878e..ef52fa4 100644
 +        if (operation == Operation::Replace) {
 +            return color;
 +        }
-+        if (operation == Operation::Modulate || operation == Operation::Lerp ||
-+            operation == Operation::AddThenMultiply) {
++        // RewindBox: products keep their clamp (see AppendColorCombiner).
++        if (operation == Operation::Lerp) {
 +            Decorate(color, spv::Decoration::NoContraction);
 +            return color;
 +        }
@@ -21539,7 +21543,7 @@ index 62d878e..ef52fa4 100644
  }
  
  void FragmentModule::DefineArithmeticTypes() {
-@@ -1520,15 +2906,20 @@ void FragmentModule::DefineEntryPoint() {
+@@ -1520,15 +2910,20 @@ void FragmentModule::DefineEntryPoint() {
  
      boost::container::small_vector<Id, 11> interface_ids{
          primary_color_id, texcoord_id[0], texcoord_id[1], texcoord_id[2],   texcoord0_w_id,
@@ -21562,7 +21566,7 @@ index 62d878e..ef52fa4 100644
  }
  
  void FragmentModule::DefineUniformStructs() {
-@@ -1546,12 +2937,14 @@ void FragmentModule::DefineUniformStructs() {
+@@ -1546,12 +2941,14 @@ void FragmentModule::DefineUniformStructs() {
                     i32_id, i32_id, i32_id, i32_id, i32_id, i32_id, f32_id, i32_id,
                     lighting_lut_array_id, vec_ids.Get(3), vec_ids.Get(2), vec_ids.Get(2),
                     vec_ids.Get(2), vec_ids.Get(3), light_src_array_id, const_color_array_id,
@@ -21580,7 +21584,7 @@ index 62d878e..ef52fa4 100644
  
      Decorate(lighting_lut_array_id, spv::Decoration::ArrayStride, 16u);
      Decorate(light_src_array_id, spv::Decoration::ArrayStride, 112u);
-@@ -1586,6 +2979,9 @@ void FragmentModule::DefineInterface() {
+@@ -1586,6 +2983,9 @@ void FragmentModule::DefineInterface() {
      }
      view_id = DefineInput(vec_ids.Get(3), 7);
      color_id = DefineOutput(vec_ids.Get(4), 0);
@@ -21590,7 +21594,7 @@ index 62d878e..ef52fa4 100644
  
      // Define the texture unit samplers types
      image_buffer_id = TypeImage(f32_id, spv::Dim::Buffer, 0, 0, 0, 1, spv::ImageFormat::Unknown);
-@@ -1613,9 +3009,11 @@ void FragmentModule::DefineInterface() {
+@@ -1613,9 +3013,11 @@ void FragmentModule::DefineInterface() {
  
      // Define built-ins
      gl_frag_coord_id = DefineVar(vec_ids.Get(4), spv::StorageClass::Input);
