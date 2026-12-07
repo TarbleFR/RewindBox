@@ -248,6 +248,15 @@ COLLECTIONS = {
                       name='LibretroCores-bec079394bb5c94afc662061d5d07831505990c5', bytes=56623908,
                       sha256='8c1dbcb0d355ea830297f0c699295a4cba10bbf1cc2ef969437354590b62fbe1',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar series 16 lot 3 (native/azahar at 3f2b7dc5, patch 2f6b5383): on MoltenVK, pipelines are created without
+    # the driver VkPipelineCache and without VK_EXT_pipeline_creation_cache_control; compared member by member with
+    # 16060366894, only azahar_libretro (77001a30...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ:
+    # desmume_libretro, mednafen_psx_hw_libretro, mednafen_psx_libretro and all 241 other files (244 total) are byte
+    # for byte identical.
+    16061193924: dict(run=47824402378, source='3f2b7dc592a7b4aee0dba2e8ff40e9a2b16eaf01',
+                      name='LibretroCores-3f2b7dc592a7b4aee0dba2e8ff40e9a2b16eaf01', bytes=56624122,
+                      sha256='a384b545ed938575f3513618fd106ffcf167fba0473601767649b0c6226013df',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
