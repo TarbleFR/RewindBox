@@ -2,7 +2,7 @@
 
 > **6 décembre 2026.** Les anciens résultats et projections du dispositif retiré ne sont pas utilisables. Référence actuelle : série 13, vérifier [source.json](source.json) et la collection épinglée. Les contrôles de justesse, les oracles image/audio et les mesures directes restent distincts des performances physiques. Voir [AGENTS.md §6](../../AGENTS.md#6-optimisations-directes--preuve-sur-appareil).
 
-Correctif `rewindbox-jit.patch` (98 fichiers, +15799/−2110) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
+Correctif `rewindbox-jit.patch` (104 fichiers, +16080/−2187) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
 (tête de `master` au 21 novembre 2026).
 
 - **Source.** Archive « unified source » de la release, avec tous les sous-modules, vérifiée par son SHA-256 :
@@ -1055,6 +1055,33 @@ Mach-O `arm64`, iOS `14.0.0`, interface JIT 1, export `_rewindbox_libretro_jit_i
 0 import interdit, `sourcePatchSha256` `2e92c98e…`), 244 autres fichiers (dont `mednafen_psx_hw_libretro`,
 `mednafen_psx_libretro` et `desmume_libretro`) identiques octet pour octet à `16109812632`. Non livré en IPA, non
 mesuré sur iPhone.
+
+**Lot 3 (saut de la commande œil droit Pattern 1 `SkipDrawsOnly`, `early_alpha_test` avec `PreviousBuffer.rgb`, `absolute_offset_page_table` Dynarmic/FastInterp ARM64 et compaction UBO/draw Vulkan, 7 décembre 2026) :**
+- déblocage du saut de la liste de commandes œil droit Pattern 1 (`pica_core.{h,cpp}`, `right_eye_disabler.{h,cpp}`,
+  `gpu.cpp`) : ajout du mode `Pica::CmdListExecMode::SkipDrawsOnly` rejouant fidèlement tous les registres PICA,
+  envois de shaders/swizzles, uniformes, LUT, attributs par défaut, sauts de sous-listes et interruptions P3D
+  (y compris non-autostop) tout en sautant 100 % des dessins (`DrawArrays`/`DrawImmediate`) ; suppression de l'arrêt
+  prématuré de `GuessCmdRenderProperties` sur envoi de shader/swizzle ou IRQ non-autostop, hausse de
+  `MAX_SUBLIST_JUMPS` à `4096` et de `max_iterations` à `0x4000`, prise en charge des viewports inversés
+  (`|vp_height| ∈ [192, 256]`) et saut O(1) des charges répétées dans le scan, plus mise à jour inconditionnelle de
+  `left_transfer_src` sur transfert gauche (corrige le faux `p2_disarm` sur trames sans dessin) ;
+- shaders fragment SPIR-V (`spv_fs_shader_gen.{h,cpp}`) : suivi exact par canal de la vivacité des écritures dans
+  le tampon combiner (`stage_writes_live_buf_{rgb,alpha}`, `init_buf_{rgb,alpha}_live`), déblocage d'`early_alpha_test`
+  sur matériaux lisant `PreviousBuffer.rgb` tant qu'aucun étage n'écrit d'alpha vivant dans le tampon
+  (`!any_writes_live_buf_alpha`), omission du chargement initial UBO[26] lorsqu'il est mort, et élagage des shuffles
+  et écritures de canaux morts du tampon combiner ;
+- table de pages à décalage absolu Apple LP64 (`core/memory.{h,cpp}`, `arm_dynarmic.cpp`,
+  `externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_memory.cpp`, `core/arm/fastinterp/{fastinterp.cpp,handlers/*.inc}`) :
+  stockage des pointeurs décalés `ptr - (idx << 12)` dans `PageTable::pointers.raw` (invariant `__PAGEZERO` 4 Gio
+  sous `__APPLE__ && __LP64__`), activation de `config.absolute_offset_page_table` et passage d'`extend32` (`UXTW`)
+  dans `InlinePageTableEmit{Read,Write}Memory` (supprime un `AND #0xFFF` sur chaque chargement/stockage ARM32 JIT,
+  et le masquage de page dans `MemorySystem` et `FastInterp`, sans RAM supplémentaire) ;
+- compaction CPU/UBO/draw Vulkan (`vk_rasterizer.cpp`) : mise à jour de `fs_data.scissor_{x1,x2,y1,y2}` et
+  `fs_data_dirty` limitée au mode `ScissorMode::Exclude`, et capture compacte (4 liaisons / 60 o au lieu de 208 o +
+  `std::transform` sur 16 entrées) dans `AccelerateDrawBatchInternal`.
+Vérifié statiquement : `git apply --check` / `git apply` propres sur l'archive `2127.0-rc5` vierge, 0 octet CR,
+`patchSHA256 = 0f1f4b9cd6a59602e88bacf91f0e455ebce6ee46f315398b89ad06d8f519d26e`. En attente de compilation iOS
+(`libretro-cores.yml`) ; non livré en IPA, non mesuré sur iPhone.
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
