@@ -221,7 +221,8 @@
   "build-utils/melonx/adapt_vertex_handle_rebind.py",
   "build-utils/melonx/adapt_descriptor_set_reuse.py",
   "build-utils/melonx/adapt_audio_output_reuse.py",
-  "build-utils/melonx/adapt_small_array_spares.py"
+  "build-utils/melonx/adapt_small_array_spares.py",
+  "build-utils/melonx/adapt_native_opus.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -371,6 +372,7 @@
   "src/Ryujinx.HLE/PerformanceStatistics.cs",
   "src/Ryujinx.HLE/Switch.cs",
   "src/Ryujinx.Horizon/Bcat/Ipc/ServiceCreator.cs",
+  "src/Ryujinx.Horizon/Sdk/Codec/Detail/HardwareOpusDecoder.cs",
   "src/Ryujinx.Input/HLE/NpadManager.cs",
   "src/Ryujinx.Library/EmbeddedAddonSelection.cs",
   "src/Ryujinx.Library/EmbeddedAddons.cs",
@@ -4888,7 +4890,8 @@
     "src/Ryujinx.HLE/HOS/Kernel/Common/KTimeManager.cs",
     "src/Ryujinx.HLE/HOS/Kernel/KernelContext.cs",
     "src/Ryujinx.HLE/HOS/Kernel/Threading/KThread.cs",
-    "src/Ryujinx.HLE/HOS/Services/SurfaceFlinger/SurfaceFlinger.cs"
+    "src/Ryujinx.HLE/HOS/Services/SurfaceFlinger/SurfaceFlinger.cs",
+    "src/Ryujinx.Horizon/Sdk/Codec/Detail/HardwareOpusDecoder.cs"
    ]
   },
   {

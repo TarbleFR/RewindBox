@@ -165,6 +165,7 @@ from adapt_vertex_handle_rebind import BASELINE as P895_VERTEX_HANDLE_REBIND  # 
 from adapt_descriptor_set_reuse import BASELINE as P895_DESCRIPTOR_SET_REUSE  # noqa: E402
 from adapt_audio_output_reuse import BASELINE as P895_AUDIO_OUTPUT_REUSE  # noqa: E402
 from adapt_small_array_spares import BASELINE as P895_SMALL_ARRAY_SPARES  # noqa: E402
+from adapt_native_opus import BASELINE as P895_NATIVE_OPUS, DECODER as P895_NATIVE_OPUS_DECODER  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -519,7 +520,10 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            set(P895_AUDIO_OUTPUT_REUSE) |
            # After IPA 895: pooled arrays under 85,000 bytes returned while their length is pooled wait as small
            # spares (MemoryOwner.cs changed already).
-           set(P895_SMALL_ARRAY_SPARES))
+           set(P895_SMALL_ARRAY_SPARES) |
+           # After IPA 895: the hardware Opus service decodes with libopus compiled into the Core (HardwareOpusDecoder.cs
+           # joins the changes; Ryujinx.Library.csproj changed already).
+           set(P895_NATIVE_OPUS))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -899,8 +903,9 @@ if not args.helpers_only:
     # (adapt_descriptor_set_trim) (158). ThreadedHelpers.cs (adapt_render_wake_batching) (159). Campaign 12: Pool.cs
     # (adapt_pool_pages) (160). Option 1: DonatedMemory.cs (adapt_uma_donor_and_diskcache_p20) and VertexBufferUpdater.cs
     # (adapt_clean_correctness_fixes) (162). After IPA 895: PrivateMemoryAllocator.cs (adapt_donor_kernel_zero) (163);
-    # CompatLayerHardwareDeviceSession.cs and AudioDeviceSession.cs (adapt_audio_output_reuse) (165).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 165 and
+    # CompatLayerHardwareDeviceSession.cs and AudioDeviceSession.cs (adapt_audio_output_reuse) (165);
+    # HardwareOpusDecoder.cs (adapt_native_opus) (166).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 166 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1181,7 +1186,10 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_audio_output_reuse.py',
                                                      # After IPA 895: small pooled arrays of a pooled length are kept
                                                      # as spares (every title).
-                                                     'build-utils/melonx/adapt_small_array_spares.py'} and
+                                                     'build-utils/melonx/adapt_small_array_spares.py',
+                                                     # After IPA 895: the hardware Opus service decodes with libopus
+                                                     # compiled into the Core (every title).
+                                                     'build-utils/melonx/adapt_native_opus.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1205,6 +1213,8 @@ if not args.helpers_only:
         'src/Ryujinx.Cpu/PrivateMemoryAllocator.cs',
         # After IPA 895: the audio output's compatibility session and device session (adapt_audio_output_reuse).
         *P895_AUDIO_OUTPUT_REUSE,
+        # After IPA 895: the hardware Opus decoder (adapt_native_opus).
+        P895_NATIVE_OPUS_DECODER,
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1295,7 +1305,9 @@ if not args.helpers_only:
     # adapt_audio_output_reuse joins them (336); CompatLayerHardwareDeviceSession.cs and AudioDeviceSession.cs join the
     # prepared members (255).
     # adapt_small_array_spares joins them (337); MemoryOwner.cs is a member already.
-    check(len(frozen['preparationInputs']) == 337 and len(frozen['preparedMembers']) == 255, 'Wrong final composition')
+    # adapt_native_opus joins them (338); HardwareOpusDecoder.cs joins the prepared members (256), Ryujinx.Library.csproj
+    # is a member already.
+    check(len(frozen['preparationInputs']) == 338 and len(frozen['preparedMembers']) == 256, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
@@ -1337,12 +1349,14 @@ if not args.helpers_only:
     # Core 733: the eight files of the host thread class (Ryujinx.Common, HLE and Ryujinx.Audio) are bound by its gate,
     # which builds the production HLE closure from the final preparation; the journal and the export of the diagnostics
     # snapshot by theirs. After IPA 895: the two Ryujinx.Audio files of adapt_audio_output_reuse are bound by the same
-    # gate, whose production Ryujinx.Audio compiles their final source.
-    check(set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) == set(gate['host-thread-class']['requiredPostimages']) and
+    # gate, whose production Ryujinx.Audio compiles their final source; likewise the Ryujinx.Horizon decoder of
+    # adapt_native_opus, which its production HLE closure compiles (Ryujinx.Library.csproj stays bound by runtime-yield).
+    check(set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) | {P895_NATIVE_OPUS_DECODER} ==
+          set(gate['host-thread-class']['requiredPostimages']) and
           gate['host-thread-class']['assertions'].get('productionHleBuilt') is True and
           set(gate['diagnostics-snapshot-reuse']['requiredPostimages']) == {JOURNAL_FILE, 'src/Ryujinx.Library/EmbeddedRuntime.cs'},
           'The Core 733 changes are not bound by their gates')
-    OUTSIDE_GPU |= set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE)
+    OUTSIDE_GPU |= set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) | {P895_NATIVE_OPUS_DECODER}
     # Core 737: NpadManager.cs (Ryujinx.Input) is bound by its gate, which builds the production Ryujinx.Input from the final
     # preparation.
     check(set(C737_NPAD_CONFIG_SNAPSHOT) == set(gate['npad-config-snapshot']['requiredPostimages']) and
