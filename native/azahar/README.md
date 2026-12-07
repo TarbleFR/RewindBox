@@ -2,7 +2,7 @@
 
 > **6 décembre 2026.** Les anciens résultats et projections du dispositif retiré ne sont pas utilisables. Référence actuelle : série 13, vérifier [source.json](source.json) et la collection épinglée. Les contrôles de justesse, les oracles image/audio et les mesures directes restent distincts des performances physiques. Voir [AGENTS.md §6](../../AGENTS.md#6-optimisations-directes--preuve-sur-appareil).
 
-Correctif `rewindbox-jit.patch` (93 fichiers, +14253/−1896) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
+Correctif `rewindbox-jit.patch` (93 fichiers, +14371/−1897) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
 (tête de `master` au 21 novembre 2026).
 
 - **Source.** Archive « unified source » de la release, avec tous les sous-modules, vérifiée par son SHA-256 :
@@ -509,6 +509,23 @@ identiques octet pour octet. Épinglée dans `COLLECTIONS` (`.github/diagnostics
 **À valider sur iPhone (prochaine session).** `pass_flushes` ≈ 2 par image en course et `submits` ≈ 3 ; `finish_ms`
 / `downloads` nettement sous 8,5 ms ; écart entre temps d'image et `gpu_ms` réduit sous 60 i/s ; FPS, p95/p99 et
 `thermal` à scène comparable ; lignes `[rb-perf] azahar pass` ; image identique (rien ne doit changer à l'écran).
+
+### Série 14b : temps GPU par passe et trace de séquence (7 décembre 2026)
+
+Diagnostics seulement (aucun changement de rendu), pour choisir le prochain levier sur des mesures d'iPhone plutôt que
+par hypothèse :
+- `gpu_split_ms=a/b/c/d` en fin de ligne `[rb-perf] azahar draws` : temps GPU par image des soumissions selon leur
+  ordre dans l'image (1re, 2e, 3e, 4e et suivantes). Avec la soumission en fin de passe majeure, c'est le temps de
+  chaque passe (écran du haut, écran du bas, composition) ; même mesure que `gpu_ms` (complétions de fences, borne
+  haute), `vk_scheduler` étiquette chaque soumission, `libretro_vk` l'additionne par étiquette.
+- `[rb-perf] azahar seq f=N …` : à la fin d'une fenêtre où `resumed` dépasse 0,3 par image, deux fois au plus par
+  session, une ligne par passe commencée (`pass`) ou finie (`end`), transfert d'affichage (`xfer`), copie de texture
+  (`copy`), remplissage (`fill`) et relecture (`readback`) des deux images suivantes (96 lignes au plus) : ce qui coupe
+  une passe et la fait reprendre sur sa propre cible (`resumed=0.50` en course MK7, soit ≈ 170 Mo de relecture et
+  d'écriture d'attachements à ×10 par reprise).
+
+Banc : images identiques au cœur de la série 14 (`mk7c-x1`, `hazards-x1`, `rbstress-x1`) ; trace exercée sur la
+charge MK7 du banc (essai local seulement, déclenchement forcé).
 
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 
