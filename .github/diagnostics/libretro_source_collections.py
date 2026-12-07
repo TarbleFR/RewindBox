@@ -277,6 +277,15 @@ COLLECTIONS = {
                       name='LibretroCores-d2073412bb7258acf6967b6e3cf1a36e9f13d9d1', bytes=56625022,
                       sha256='e97d7b6c2e101cf24ab33db2bf42bfa53457c35281a31bb6056b7907d0dbf74b',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar series 16 lot 4 (native/azahar at 955dee1c, patch d17fa34a): a Z-buffered PICA depth map other than the
+    # identity is applied by the vertex shader (depth clamp, a third clip distance) instead of a FragDepth write, and
+    # the device the core creates enables depthClamp; compared member by member with 16068685129, only
+    # azahar_libretro (8211469f...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ: desmume_libretro,
+    # mednafen_psx_hw_libretro, mednafen_psx_libretro and all 241 other files (244 total) are byte for byte identical.
+    16068573440: dict(run=47835761785, source='955dee1cf2ea3952ad713fcda3cb05aa74fc51c8',
+                      name='LibretroCores-955dee1cf2ea3952ad713fcda3cb05aa74fc51c8', bytes=56624732,
+                      sha256='b9b1b9913900ce4a123ad2cc8e6a5cf589e507b02584b7f50fb384f1774bed83',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
