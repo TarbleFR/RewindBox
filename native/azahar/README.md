@@ -543,6 +543,49 @@ Comparée membre par membre à `16043394641` et à `16007690003` : seuls `azahar
 `16043668915` authentifiée dans l'application, empreinte embarquée d'`azahar_libretro` `c2f40a7d…`, 98 images sans
 changement non déclaré), compilée et chiffrée ; aucune validation sur iPhone.
 
+### Mesures sur iPhone des séries 14 et 14b (IPA 896, 7 décembre 2026)
+
+**Journal analysé (observé).** Session Live Debug `2de278a6`, segment 2 (09:56–10:09 UTC), iPhone 16 Pro Max, cœur
+de l'IPA 896 (série 14b, identifié par l'UUID Mach-O d'`azahar_libretro`). ×10 effectif (`res=10`, `rt=2400x4000`,
+`disp_scale=10`), JIT Dynarmic, remise directe à Metal, œil droit sauté (`right_eye=1.00`), `thermal` 0 puis 1 dès
+10:00:53, empreinte 1,56–1,77 Go, aucune ligne d'erreur (Vulkan, périphérique perdu, alerte mémoire). Fenêtres de 600
+images, circuits non identifiés (pas de comparaison à scène identique avec le segment 1) :
+
+| Phase | Fenêtres | i/s moyenne (min–max) | Fenêtres à 60 | GPU ms | `gpu_split_ms` a / b / c (moyennes) | p95 ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| Écran titre (37 dessins) | 3 | 42,8 (39,6–47,7) | 0 | 20,9–25,3 | 22,7 / 0,8 / 0 | 24,6–29,8 |
+| Course 1 (appareil froid) | 18 | 55,9 (52,5–60,0) | 3 | 16,6 (14,6–18,6) | 7,3 / 8,6 (6,2–10,5) / 0,8 | 18,5–32,4 |
+| Course 2 (`thermal=1`) | 22 | 59,7 (57,2–60,0) | 18 | 14,8 (8,1–16,1) | 7,1 / 6,8 / 0,9 | 17,9–20,4 |
+| Course 3 | 14 | 59,4 (54,9–60,1) | 11 | 13,2 (7,6–15,6) | 6,7 / 5,8 / 0,7 | 18,3–23,3 |
+
+**Attendus de la série 14.** `pass_flushes=2.00` et `submits=3.0` par image en course : confirmés. Sous 60 i/s, le
+temps d'image égale désormais `gpu_ms` (ex. 53,9 i/s pour 18,56 ms de GPU) : le GPU n'attend plus le CPU, la limite est
+le travail GPU lui-même (CPU 5,3–6,8 ms par image). Relectures D24S8 : encore 7,4 à 13,5 ms d'attente par relecture
+en course (0,07 à 0,15 relecture par image), donc **pas** de baisse nette sous 8,5 ms. Image : non vérifiable par le
+journal (aucune capture d'écran) ; fidélité graphique non validée sur appareil.
+
+**Ce que montre la série 14b.** Les traces `seq` (début de course) donnent la structure d'une image : passe pleine
+taille sur la cible `180F8000` (256×416), transfert vers l'écran du haut, seconde passe sur la même cible, puis
+transfert vers l'écran du bas une image sur deux (`transfers=1.50`) ; l'autre image, la seconde passe finit avec
+l'image et la passe suivante reprend la même cible (`resumed=0.50`). La 2e soumission (transfert du haut et seconde
+passe) coûte autant que la première : 8,6 ms en moyenne en course 1, jusqu'à 10,5 ms ; sa variation explique celle
+du GPU (corrélation 0,97 avec `gpu_ms`, −0,87 avec les i/s) et donc les chutes de la course 1. Sur l'écran titre, une
+seule passe de 37 dessins prend 20 à 24 ms de GPU.
+
+**Hypothèses non établies.** Contenu de la seconde passe (écran du bas une image sur deux ; l'autre image, passe dont le
+résultat n'est transféré nulle part avant que la passe suivante reprenne la cible), et dessins qui dominent l'écran
+titre : coût par pixel (éclairage par fragment, LUT, mélanges) ou surface tracée, non mesurés.
+
+**Autres anomalies observées.** Attentes de pipelines à la première rencontre de shaders : 115 à 183 ms en course
+(2 à 4 pipelines, ≈ 60 ms de compilation Metal chacun), 84 à 343 ms dans les menus ; retours au premier plan de
+l'application (`WillResignActive`) : images de 446 à 543 ms, hors moteur.
+
+**Prochain lot proposé (non commencé, capture arrêtée).** Temps GPU par soumission selon sa cause (passe finie par le
+transfert du haut, par celui du bas, par la fin d'image ; composition) et recensement des fragments par dessin
+(requêtes d'occlusion précises, compte d'échantillons, et réglages du shader de fragment : éclairage, LUT, brouillard,
+texture procédurale, étages TEV, mélange, test alpha) sur deux images des fenêtres chargées, pour nommer ce qui coûte
+dans la seconde passe et l'écran titre avant de le corriger.
+
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 
 1. Collection compilée par le job `source-cores` de ce commit, adoptée par une IPA privée (autre session) ; la
