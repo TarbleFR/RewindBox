@@ -1,0 +1,247 @@
+diff --git a/rpcs3/Emu/CPU/JITCacheCompatibility.cmake b/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
+index e2e7f63..fda4c24 100644
+--- a/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
++++ b/rpcs3/Emu/CPU/JITCacheCompatibility.cmake
+@@ -217,6 +217,15 @@ function(neostation_codegen_compatible_hash source actual output)
+            actual STREQUAL "ee5dc58189182337956d7e9caa15e9cfa1e3c2abce9986ed8af5016060ac25b6")
+         set(${output} "b9bc0cfeaeaac3a913e41e7890c7e14b758bd52efebdf56acdea343d9c12a1f4" PARENT_SCOPE)
+     # End of Core 940 alias.
++    # Core 958, SPUThread.cpp, host body only: REWINDBOX_ZCULL_FINAL_MEMORY_958 (do_dma_transfer: a transfer inside the
++    # GCM labels and notify slots of the RSX reports block takes its guest pointer from the unprotected view, the same
++    # memory; one include, ios/IOSRsxLabelAccess.h). process_mfc_cmd() keeps its bytes. No emitter, helper signature,
++    # SPU layout (SPUThread.h unchanged) or relocation target changes: the objects call the same host functions.
++    # Preserve the delivered effective hash for this exact reviewed snapshot only.
++    elseif(source STREQUAL "Cell/SPUThread.cpp" AND
++           actual STREQUAL "d869a06ae81c12bd82f7c18e2b23a14dec50f5d13c30b844676adfc9ab63ef36")
++        set(${output} "b9bc0cfeaeaac3a913e41e7890c7e14b758bd52efebdf56acdea343d9c12a1f4" PARENT_SCOPE)
++    # End of Core 958 alias.
+     # Core 935, SPULLVMRecompiler.cpp (RPCS3 965f4f58): compile() clears the list of function names the ARM64 frame
+     # pass has visited before each program, as the constructor already did once. A function compiled for the first
+     # time by its compiler gets the same passes on the same IR; only a second compilation of the same name by the
+diff --git a/rpcs3/Emu/Cell/SPUThread.cpp b/rpcs3/Emu/Cell/SPUThread.cpp
+index 0e09e47..c52d12e 100644
+--- a/rpcs3/Emu/Cell/SPUThread.cpp
++++ b/rpcs3/Emu/Cell/SPUThread.cpp
+@@ -45,6 +45,7 @@
+ #include "ios/IOSCapture912.h"
+ #include "ios/IOSSpursRelaxedStore.h" // REWINDBOX_SPURS_RELAXED_STORE_916
+ #include "ios/IOSPassiveLockGate.h" // REWINDBOX_GATE_BEFORE_LINE_924
++#include "ios/IOSRsxLabelAccess.h" // REWINDBOX_ZCULL_FINAL_MEMORY_958
+ #ifdef ARCH_ARM64
+ #include "Emu/CPU/Backends/AArch64/SPUReservationScan.h"
+ #include "Emu/CPU/Backends/AArch64/SPUReservationHash.h"
+@@ -2412,6 +2413,18 @@ void spu_thread::do_dma_transfer(spu_thread* _this, const spu_mfc_cmd& args, u8*
+ 	std::tie(dst, src) = [&]() -> std::pair<u8*, const u8*>
+ 	{
+ 		u8* dst = vm::_ptr<u8>(eal);
++#ifdef RPCS3_IOS
++		// REWINDBOX_ZCULL_FINAL_MEMORY_958 (ios/IOSRsxLabelAccess.h): a transfer inside the GCM labels and notify
++		// slots of the RSX reports block (SPU programs such as Sony EDGE read and write labels by DMA) goes through
++		// the unprotected view. On a 16 KiB host page they share their page with local reports 0-703, which ZCULL
++		// locks while one of them is pending; a copy of 16 bytes or more (SIMD) cannot be completed by the access
++		// violation handler, and the fault switched the location to the upstream mode for the rest of the boot.
++		// Same bytes, no fault.
++		if (const auto rsx = rsx::get_current_renderer(); rsx && rpcs3::ios::zcull_on_demand::in_label_area(eal, args.size, rsx->label_addr))
++		{
++			dst = vm::get_super_ptr<u8>(eal);
++		}
++#endif
+ 		u8* src = ls + lsa;
+ 
+ 		if (is_get)
+diff --git a/rpcs3/Emu/RSX/RSXZCULL.cpp b/rpcs3/Emu/RSX/RSXZCULL.cpp
+index d40dc3a..c6dfe2b 100644
+--- a/rpcs3/Emu/RSX/RSXZCULL.cpp
++++ b/rpcs3/Emu/RSX/RSXZCULL.cpp
+@@ -445,11 +445,11 @@ namespace rsx
+ 					// In this case, use what already exists in memory, not the current counter
+ #ifdef RPCS3_IOS
+ 					// REWINDBOX_ZCULL_ON_DEMAND_619: RSX thread, the page may be locked.
+-					if (rpcs3::ios::get_experimental_policy().zcull_on_demand)
+-						eval_failed = (vm::get_super_ptr<CellGcmReportData>(writer->sink)->value == 0u);
+-					else
+-#endif
++					// REWINDBOX_ZCULL_FINAL_MEMORY_958: with or without the lever (see eval_result below).
++					eval_failed = (vm::get_super_ptr<CellGcmReportData>(writer->sink)->value == 0u);
++#else
+ 					eval_failed = (vm::_ref<CellGcmReportData>(writer->sink).value == 0u);
++#endif
+ 				}
+ 
+ 				ptimer->cond_render_ctrl.set_eval_result(ptimer, eval_failed);
+@@ -1130,12 +1130,14 @@ namespace rsx
+ 			// REWINDBOX_ZCULL_ON_DEMAND_619: a PPU or SPU thread waits for the reports of the
+ 			// page; any other thread, a stopping emulator or a request that is not served
+ 			// takes the upstream path below.
++			bool ios_lever_judged = false; // REWINDBOX_ZCULL_FINAL_MEMORY_958
+ 			if (ios_on_demand_enabled())
+ 			{
+ 				const auto cpu = get_current_cpu_thread();
+ 
+ 				if (cpu && (cpu->get_class() == thread_class::ppu || cpu->get_class() == thread_class::spu))
+ 				{
++					ios_lever_judged = true;
+ 					switch (ios_on_demand_fault(address, page_address, location))
+ 					{
+ 					case ios_fault::handled: return true;
+@@ -1144,6 +1146,15 @@ namespace rsx
+ 					}
+ 				}
+ 			}
++
++			// REWINDBOX_ZCULL_FINAL_MEMORY_958 (ios/IOSRsxLabelAccess.h): an access the lever did not judge (any
++			// thread without the lever; with it, a thread that is neither a PPU nor an SPU). An access that reaches
++			// no pending report of the page is completed through the unprotected view. An access the lever judged
++			// keeps its verdict, and the page's budget is charged once.
++			if (!ios_lever_judged && ios_complete_final_access(address, page_address, location))
++			{
++				return true;
++			}
+ #endif
+ 
+ 			bool need_disable_optimizations = false;
+@@ -1222,6 +1233,43 @@ namespace rsx
+ 			return found != m_locked_pages[location].end() && found->second.prot != utils::protection::rw;
+ 		}
+ 
++		// REWINDBOX_ZCULL_FINAL_MEMORY_958 (ios/IOSRsxLabelAccess.h): inside the access violation handler, for a
++		// thread the lever did not judge. On a 16 KiB host page, ZCULL locks the GCM labels and notify slots with local reports 0-703, and
++		// the memory around a report in main memory, while one report of the page is pending. An access that
++		// reaches none of the page's pending reports (a label, a notify slot, a report already written, other
++		// memory) reads or writes memory that is final: the handler completes it through the unprotected view and
++		// steps over the instruction (REWINDBOX_ZCULL_ASYNC_READS_630 decoder, scalar loads and stores and integer
++		// pairs), within the page's budget (emulation_budget per emulation_window_us). Upstream, through the lever
++		// or not, switched the location to the upstream mode for the rest of the boot and retried the access,
++		// which read or wrote the same bytes: the pending reports are not written by the switch. A guest access to
++		// a pending report, one the handler cannot complete (atomics, SIMD, writeback forms), one past the budget,
++		// and every access while "ZCULL Asynchronous Reads" is set to Disabled (the decoder's off switch) keep that
++		// path. The RSX thread's own label and report accesses go through the unprotected view and never fault
++		// (rpcs3::ios::zcull_on_demand::rsx_label_ptr).
++		bool ZCULL_control::ios_complete_final_access(u32 address, u32 page_address, u32 location)
++		{
++			auto& access = rpcs3::ios::guest_access::t_access;
++
++			if (!access.size || static_cast<u64>(utils::get_page_size()) != rpcs3::ios::zcull_on_demand::tracked_page_bytes ||
++				g_cfg.ios_experimental.zcull_async_reads.get() == ios_experimental_mode::disabled)
++			{
++				return false;
++			}
++
++			std::scoped_lock lock(m_pages_mutex);
++			const auto found = m_locked_pages[location].find(page_address);
++
++			if (m_pages_accessed[location] || found == m_locked_pages[location].end() ||
++				found->second.prot == utils::protection::rw || !found->second.has_refs() ||
++				found->second.ios_slots.pending(address, access.size) || !found->second.ios_slots.take_completion(get_system_time()))
++			{
++				return false;
++			}
++
++			access.emulate = true;
++			return true;
++		}
++
+ 		bool ZCULL_control::ios_range_locked(u32 memory_address, u32 memory_range, bool& pending)
+ 		{
+ 			// RSX thread: does [memory_address, +memory_range) touch a locked page, and does one
+@@ -1877,17 +1925,21 @@ namespace rsx
+ 		void conditional_render_eval::eval_result(::rsx::thread* pthr)
+ 		{
+ #ifdef RPCS3_IOS
+-			if (rpcs3::ios::get_experimental_policy().zcull_on_demand)
+-			{
+-				// REWINDBOX_ZCULL_ON_DEMAND_619: RSX thread, the report page may be locked.
+-				set_eval_result(pthr, vm::get_super_ptr<CellGcmReportData>(eval_address)->value == 0u);
+-				return;
+-			}
+-
+-#endif
++			// REWINDBOX_ZCULL_ON_DEMAND_619: RSX thread, the report page may be locked.
++			// REWINDBOX_ZCULL_FINAL_MEMORY_958 (ios/IOSRsxLabelAccess.h): with or without the lever. A conditional
++			// render that find_query did not resolve to a query with draws reads the report's memory as it stands, on
++			// a 16 KiB host page that stays locked while a report of the page is pending (this one too, when its
++			// pending writes hold no query with draws). Through the protected view the RSX thread faulted on its own
++			// lock and ZCULL_control::on_access_violation, seeing a thread that is neither a PPU nor an SPU, switched
++			// the location to the upstream mode for the rest of the boot (disable_optimizations: every report
++			// critical, every label with a pipe flush waiting for the GPU). The switch writes no report: the bytes
++			// read are those the retried load read after the fault; only the switch is gone.
++			set_eval_result(pthr, vm::get_super_ptr<CellGcmReportData>(eval_address)->value == 0u);
++#else
+ 			vm::ptr<CellGcmReportData> result = vm::cast(eval_address);
+ 			const bool failed = (result->value == 0u);
+ 			set_eval_result(pthr, failed);
++#endif
+ 		}
+ 	}
+ }
+\ No newline at end of file
+diff --git a/rpcs3/Emu/RSX/RSXZCULL.h b/rpcs3/Emu/RSX/RSXZCULL.h
+index 305e69f..5c02ed8 100644
+--- a/rpcs3/Emu/RSX/RSXZCULL.h
++++ b/rpcs3/Emu/RSX/RSXZCULL.h
+@@ -121,6 +121,7 @@ namespace rsx
+ 			bool m_ios_in_pass = false; // a sync() or update() pass is running (RSX thread)
+ 			bool ios_on_demand_enabled() const;
+ 			ios_fault ios_on_demand_fault(u32 address, u32 page_address, u32 location);
++			bool ios_complete_final_access(u32 address, u32 page_address, u32 location); // REWINDBOX_ZCULL_FINAL_MEMORY_958
+ 			bool ios_range_locked(u32 memory_address, u32 memory_range, bool& pending);
+ 			void ios_retire_claimed(class ::rsx::thread* ptimer);
+ 			void ios_service_read(class ::rsx::thread* ptimer); // REWINDBOX_ZCULL_ASYNC_READS_630
+diff --git a/rpcs3/ios/IOSRsxLabelAccess.h b/rpcs3/ios/IOSRsxLabelAccess.h
+index cd745c8..5447f3e 100644
+--- a/rpcs3/ios/IOSRsxLabelAccess.h
++++ b/rpcs3/ios/IOSRsxLabelAccess.h
+@@ -10,22 +10,46 @@
+ // page the label area shares its page with local reports 0-703, which ZCULL
+ // protects while one of them is pending: through the protected view, an RSX
+ // label access would fault and switch the location to the upstream mode for the
+-// rest of the boot. With the lever, the RSX thread reaches the GCM label/report
+-// area, and any page ZCULL holds locked, through the unprotected view: the bytes
+-// are the same, the page stays protected for the guest threads, whose accesses
+-// are served on demand. Elsewhere, and without the lever, the protected view
+-// (upstream) is kept.
++// rest of the boot. The RSX thread reaches the GCM label/report area, and any page
++// ZCULL holds locked, through the unprotected view: the bytes are the same, the page
++// stays protected for the guest threads. Elsewhere the protected view (upstream) is kept.
++//
++// REWINDBOX_ZCULL_FINAL_MEMORY_958: with or without the lever. Without it (every title
++// but Assassin's Creed and Black Ops II, among them GTA V, whose Accurate RSX
++// reservation access keeps the lever off), an RSX label access on that shared page
++// while a local report 0-703 is pending (the flip label reset at label_addr + 0x10 of
++// every frame by the HLE flip_command, a semaphore acquire or release) faulted on the
++// RSX thread, a thread that is neither a PPU nor an SPU, and
++// ZCULL_control::on_access_violation switched the location to the upstream mode (every
++// report critical, every label with a pipe flush waiting for the GPU). GTA V, live
++// capture of Core 957 (December 2026, segment 2): the switch came with the game's first
++// ZCULL report, on a loading screen (window 14, upstream_disables=0:1:0, thread other);
++// in window 16, the first whole window of gameplay, 333 ZCULL sync waits held the RSX
++// thread 1.43 s of 5 s. The switch writes no report: an RSX access to a report that is
++// still pending reads its memory as it stands, as the access retried after the switch
++// did. The LLE flip (sys_rsx_context_attribute 0x102) keeps the protected view.
+ namespace rpcs3::ios::zcull_on_demand
+ {
+ template <typename T, typename Thread>
+ auto rsx_label_ptr(Thread* rsx, u32 address)
+ {
+-	if (rpcs3::ios::get_experimental_policy().zcull_on_demand &&
+-		(address - rsx->label_addr < sizeof(RsxReports) || rsx->ios_zcull_page_locked(address)))
++	if (address - rsx->label_addr < sizeof(RsxReports) || rsx->ios_zcull_page_locked(address))
+ 	{
+ 		return vm::get_super_ptr<T>(address);
+ 	}
+ 
+ 	return vm::_ptr<T>(address);
+ }
++
++// REWINDBOX_ZCULL_FINAL_MEMORY_958: the GCM labels and notify slots of the RSX reports block
++// (offsets 0x0000-0x13FF), memory that never holds a ZCULL report.
++inline constexpr u32 label_area_bytes = sizeof(RsxReports::semaphore) + sizeof(RsxReports::notify);
++static_assert(label_area_bytes == 0x1400);
++
++// [address, address + size) lies inside the label area of the block at `label_addr`.
++constexpr bool in_label_area(u32 address, u32 size, u32 label_addr) noexcept
++{
++	const u32 offset = address - label_addr;
++	return label_addr != 0 && size != 0 && offset < label_area_bytes && size <= label_area_bytes - offset;
++}
+ }
