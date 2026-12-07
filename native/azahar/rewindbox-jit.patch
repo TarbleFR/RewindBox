@@ -6868,7 +6868,7 @@ index b3d6793..4550eeb 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_instance.cpp b/src/video_core/renderer_vulkan/vk_instance.cpp
-index 077541c..4f5d41d 100644
+index 077541c..3a77353 100644
 --- a/src/video_core/renderer_vulkan/vk_instance.cpp
 +++ b/src/video_core/renderer_vulkan/vk_instance.cpp
 @@ -421,7 +421,7 @@ bool Instance::CreateDevice() {
@@ -6880,7 +6880,24 @@ index 077541c..4f5d41d 100644
      const auto add_extension = [&](std::string_view extension, bool blacklist = false,
                                     std::string_view reason = "") -> bool {
          const auto result =
-@@ -527,6 +527,8 @@ bool Instance::CreateDevice() {
+@@ -473,9 +473,14 @@ bool Instance::CreateDevice() {
+     const bool has_fragment_shader_interlock =
+         add_extension(VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME, is_nvidia,
+                       "it is broken on Nvidia drivers");
++    // RewindBox: with FAIL_ON_PIPELINE_COMPILE_REQUIRED, MoltenVK still compiles the Metal
++    // pipeline state when the shader libraries are cached, and its library lookup waits for any
++    // library being compiled: GraphicsPipeline::TryBuild would compile or wait on the emulation
++    // thread instead of queuing the build to the pipeline workers.
+     const bool has_pipeline_creation_cache_control =
+-        add_extension(VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME, is_nvidia,
+-                      "it is broken on Nvidia drivers");
++        add_extension(VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME, is_nvidia || is_moltenvk,
++                      is_moltenvk ? "MoltenVK compiles the pipeline state even when asked to fail"
++                                  : "it is broken on Nvidia drivers");
+     const bool has_fragment_shader_barycentric =
+         add_extension(VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME, is_moltenvk,
+                       "the PerVertexKHR attribute is not supported by MoltenVK");
+@@ -527,6 +532,8 @@ bool Instance::CreateDevice() {
                  .logicOp = features.logicOp,
                  .samplerAnisotropy = features.samplerAnisotropy,
                  .fragmentStoresAndAtomics = features.fragmentStoresAndAtomics,
@@ -6951,7 +6968,7 @@ index f147128..3197f1a 100644
      std::atomic<u64> gpu_tick{0};     ///< Current known GPU tick.
      std::atomic<u64> current_tick{1}; ///< Current logical tick.
 diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
-index 675bb4c..0517d78 100644
+index 675bb4c..5fdd402 100644
 --- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
 +++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
 @@ -18,6 +18,7 @@
@@ -6962,7 +6979,11 @@ index 675bb4c..0517d78 100644
  #include "video_core/renderer_vulkan/vk_scheduler.h"
  #include "video_core/renderer_vulkan/vk_shader_util.h"
  #include "video_core/shader/generator/glsl_fs_shader_gen.h"
-@@ -89,6 +90,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
+@@ -86,9 +87,11 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
+                              RenderManager& renderpass_cache_, DescriptorUpdateQueue& update_queue_)
+     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
+       update_queue{update_queue_},
++      use_driver_pipeline_cache{instance.GetDriverID() != vk::DriverIdKHR::eMoltenvk},
        num_worker_threads{std::max(std::thread::hardware_concurrency(), 2U) / 2},
        pipeline_workers{num_worker_threads, "Pipeline workers"},
        shader_workers{num_worker_threads, "Shader workers"},
@@ -6970,7 +6991,7 @@ index 675bb4c..0517d78 100644
        descriptor_heaps{
            DescriptorHeap{instance, scheduler.GetMasterSemaphore(), BUFFER_BINDINGS, 32},
            DescriptorHeap{instance, scheduler.GetMasterSemaphore(), TEXTURE_BINDINGS<1>},
-@@ -147,11 +149,105 @@ void PipelineCache::BuildLayout() {
+@@ -147,11 +150,105 @@ void PipelineCache::BuildLayout() {
  }
  
  PipelineCache::~PipelineCache() {
@@ -7076,7 +7097,7 @@ index 675bb4c..0517d78 100644
  void PipelineCache::LoadCache(const std::atomic_bool& stop_loading,
                                const VideoCore::DiskResourceLoadCallback& callback) {
      const bool flag_set = SetCacheLoadFlag(GetProgramID());
-@@ -171,6 +267,13 @@ void PipelineCache::SwitchCache(u64 title_id, const std::atomic_bool& stop_loadi
+@@ -171,8 +268,15 @@ void PipelineCache::SwitchCache(u64 title_id, const std::atomic_bool& stop_loadi
          return;
      }
  
@@ -7088,9 +7109,12 @@ index 675bb4c..0517d78 100644
 +    cache_io_worker.WaitForRequests();
 +
      // Make sure we have a valid pipeline cache before switching
-     if (!driver_pipeline_cache) {
+-    if (!driver_pipeline_cache) {
++    if (!driver_pipeline_cache && use_driver_pipeline_cache) {
          vk::PipelineCacheCreateInfo cache_info{};
-@@ -190,6 +293,10 @@ void PipelineCache::SwitchCache(u64 title_id, const std::atomic_bool& stop_loadi
+         try {
+             driver_pipeline_cache = instance.GetDevice().createPipelineCacheUnique(cache_info);
+@@ -190,6 +294,10 @@ void PipelineCache::SwitchCache(u64 title_id, const std::atomic_bool& stop_loadi
      if (curr_disk_cache) {
          SaveDriverPipelineDiskCache();
      }
@@ -7101,7 +7125,7 @@ index 675bb4c..0517d78 100644
      SetProgramID(title_id);
      LoadDriverPipelineDiskCache(stop_loading, nullptr);
  
-@@ -220,7 +327,7 @@ bool PipelineCache::SetCacheLoadFlag(u64 title_id) {
+@@ -220,7 +328,7 @@ bool PipelineCache::SetCacheLoadFlag(u64 title_id) {
  }
  
  void PipelineCache::QueueClearCacheLoadFlag(u64 title_id) {
@@ -7110,7 +7134,7 @@ index 675bb4c..0517d78 100644
          disk_cache->WaitLoadCachedPipelines();
          FileUtil::Delete(path);
      });
-@@ -233,6 +340,7 @@ std::string PipelineCache::GetLoadFlagPath(u64 title_id) const {
+@@ -233,17 +341,31 @@ std::string PipelineCache::GetLoadFlagPath(u64 title_id) const {
  void PipelineCache::LoadDriverPipelineDiskCache(
      const std::atomic_bool& stop_loading, const VideoCore::DiskResourceLoadCallback& callback) {
      vk::PipelineCacheCreateInfo cache_info{};
@@ -7118,7 +7142,16 @@ index 675bb4c..0517d78 100644
  
      if (callback) {
          callback(VideoCore::LoadCallbackStage::Build, 0, 1, "Driver Pipeline Cache");
-@@ -240,10 +348,14 @@ void PipelineCache::LoadDriverPipelineDiskCache(
+     }
++    if (!use_driver_pipeline_cache) {
++        // RewindBox: pipelines are created without a driver cache (use_driver_pipeline_cache).
++        driver_pipeline_cache.reset();
++        if (callback) {
++            callback(VideoCore::LoadCallbackStage::Build, 1, 1, "Driver Pipeline Cache");
++        }
++        last_saved_builds.store(GraphicsPipeline::TotalBuilds(), std::memory_order_release);
++        return;
++    }
  
      auto load_cache = [this, &cache_info, &callback](bool allow_fallback) {
          const vk::Device device = instance.GetDevice();
@@ -7133,7 +7166,7 @@ index 675bb4c..0517d78 100644
              if (allow_fallback) {
                  // Fall back to empty cache
                  cache_info.initialDataSize = 0;
-@@ -259,6 +371,7 @@ void PipelineCache::LoadDriverPipelineDiskCache(
+@@ -259,6 +381,7 @@ void PipelineCache::LoadDriverPipelineDiskCache(
          if (callback) {
              callback(VideoCore::LoadCallbackStage::Build, 1, 1, "Driver Pipeline Cache");
          }
@@ -7141,7 +7174,7 @@ index 675bb4c..0517d78 100644
      };
  
      // Try to load existing pipeline cache if disk cache is enabled and directories exist
-@@ -311,7 +424,7 @@ void PipelineCache::LoadDriverPipelineDiskCache(
+@@ -311,7 +434,7 @@ void PipelineCache::LoadDriverPipelineDiskCache(
  
  void PipelineCache::SaveDriverPipelineDiskCache() {
      // Save Vulkan pipeline cache
@@ -7150,7 +7183,7 @@ index 675bb4c..0517d78 100644
          return;
      }
  
-@@ -324,17 +437,19 @@ void PipelineCache::SaveDriverPipelineDiskCache() {
+@@ -324,17 +447,19 @@ void PipelineCache::SaveDriverPipelineDiskCache() {
      const auto cache_file_path =
          fmt::format("{}{:016X}-{:X}{:X}.bin", cache_dir, program_id, vendor_id, device_id);
  
@@ -7178,7 +7211,7 @@ index 675bb4c..0517d78 100644
      }
  }
  
-@@ -419,122 +534,249 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
+@@ -419,122 +544,249 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
      }
  
      const bool is_dirty = scheduler.IsStateDirty(StateFlags::Pipeline);
@@ -7286,7 +7319,7 @@ index 675bb4c..0517d78 100644
 -            cmdbuf.setBlendConstants(color.AsArray());
 +        if (dyn.blend_color != cur_dyn.blend_color) {
 +            dyn_mask |= DynBlendColor;
-+        }
+         }
 +        if (ext_dyn) {
 +            const auto& cur_rast = current_info.state.rasterization;
 +            const auto& rast = info.state.rasterization;
@@ -7317,7 +7350,7 @@ index 675bb4c..0517d78 100644
 +                ds.stencil_compare_op != cur_ds.stencil_compare_op) {
 +                dyn_mask |= DynStencilOp;
 +            }
-         }
++        }
 +    }
  
 -        if (instance.IsExtendedDynamicStateSupported()) {
@@ -7519,7 +7552,7 @@ index 675bb4c..0517d78 100644
  
      return true;
  }
-@@ -625,10 +867,23 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
+@@ -625,10 +877,23 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
  
  void PipelineCache::QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rgb_emulation,
                                          bool& alpha_emulation) const {
@@ -7548,7 +7581,7 @@ index 675bb4c..0517d78 100644
  
  bool PipelineCache::IsCacheValid(std::span<const u8> data) const {
 diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.h b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
-index 0efcdc5..e30f7ea 100644
+index 0efcdc5..9db5a28 100644
 --- a/src/video_core/renderer_vulkan/vk_pipeline_cache.h
 +++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
 @@ -54,6 +54,12 @@ public:
@@ -7578,7 +7611,17 @@ index 0efcdc5..e30f7ea 100644
  private:
      friend ShaderDiskCache;
  
-@@ -166,11 +179,14 @@ private:
+@@ -161,16 +174,24 @@ private:
+     DescriptorUpdateQueue& update_queue;
+ 
+     Pica::Shader::Profile profile{};
++    /// RewindBox: false on MoltenVK. Its VkPipelineCache only keeps MSL source (no Metal binary)
++    /// and holds one lock across every Metal library compilation and every vkGetPipelineCacheData,
++    /// so the pipeline workers compiled one library at a time and waited for periodic saves.
++    /// Without it, MoltenVK keeps the libraries in each shader module, locked per module.
++    bool use_driver_pipeline_cache{};
+     vk::UniquePipelineCache driver_pipeline_cache;
+     vk::UniquePipelineLayout pipeline_layout;
      std::size_t num_worker_threads;
      Common::ThreadWorker pipeline_workers;
      Common::ThreadWorker shader_workers;
@@ -7593,7 +7636,7 @@ index 0efcdc5..e30f7ea 100644
  
      std::array<u64, MAX_SHADER_STAGES> shader_hashes;
      std::array<Shader*, MAX_SHADER_STAGES> current_shaders;
-@@ -182,6 +198,12 @@ private:
+@@ -182,6 +203,12 @@ private:
      std::shared_ptr<ShaderDiskCache> curr_disk_cache{};
  
      std::unordered_set<u64> load_flag_titles;
