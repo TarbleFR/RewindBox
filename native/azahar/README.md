@@ -584,7 +584,44 @@ l'application (`WillResignActive`) : images de 446 à 543 ms, hors moteur.
 transfert du haut, par celui du bas, par la fin d'image ; composition) et recensement des fragments par dessin
 (requêtes d'occlusion précises, compte d'échantillons, et réglages du shader de fragment : éclairage, LUT, brouillard,
 texture procédurale, étages TEV, mélange, test alpha) sur deux images des fenêtres chargées, pour nommer ce qui coûte
-dans la seconde passe et l'écran titre avant de le corriger.
+dans la seconde passe et l'écran titre avant de le corriger. **Abandonné à la demande du mainteneur** (série 15 de
+recensement retirée, arbre revenu à la série 14b) : les journaux existants suffisent, les séries suivantes optimisent
+directement.
+
+## Seizième série : passe gardée ouverte par-delà la fin d'image (7 décembre 2026)
+
+**Cause (journaux existants, aucun nouveau diagnostic).** Traces `seq` de la série 14b : en course, une image sur
+deux, la seconde passe (même cible que l'écran du haut) est encore ouverte quand l'image finit, et la passe suivante
+reprend la même cible (`resumed=0.50`). La fin d'image fermait cette passe : couleur, profondeur et stencil écrits en
+mémoire, puis relus à la reprise, ≈ 170 Mo à ×10 par reprise, dans la 2e soumission (6,2–10,5 ms de GPU, corrélée à
+0,97 avec `gpu_ms`).
+
+**Changements du cœur (`rewindbox-jit.patch`).**
+
+| Chantier | Fichiers | Effet |
+| --- | --- | --- |
+| Écrans soumis avant la passe ouverte | `renderer_vulkan.{h,cpp}`, `vk_scheduler.{h,cpp}`, `vk_render_manager.{h,cpp}`, `vk_rasterizer.cpp` | Si une passe de jeu est encore ouverte en fin d'image, que son prologue n'a pas encore été exécuté et qu'aucun écran affiché n'est l'un de ses attachements, la composition des écrans est enregistrée à part, exécutée dans le prologue de cette passe (après tout ce qui précède la passe) et soumise là. La passe reste ouverte et continue dans le command buffer suivant, que l'image suivante remplit : plus d'écriture puis de relecture de ses attachements autour de la fin d'image. Mêmes commandes, même ordre pour chaque image qu'elles touchent. Si quelque chose ferme la passe, en ouvre une autre ou soumet pendant l'enregistrement des écrans, la passe se ferme d'abord et les écrans la suivent, comme avant. |
+| Ticks GPU | `vk_scheduler.{h,cpp}`, `vk_master_semaphore.h`, `libretro_vk.h`, `vk_texture_runtime.cpp`, `renderer_vulkan.cpp` | Cette soumission signale le tick précédent (les dessins de la passe ouverte, du tick courant, ne sont pas dedans) ; seules les fences libretro, complétées dans l'ordre de soumission, acceptent une valeur répétée (`CanResignal`). `Wait` soumet d'abord un tick dont tout le travail n'est pas soumis (`SubmittedTick`) ; le limiteur d'avance attend la dernière soumission ; une copie anticipée de profondeur garde son tick entier, pour que sa relecture n'attende jamais les dessins d'une passe gardée ouverte. Le premier dessin de chaque passe relie pipeline, états dynamiques et descripteurs (command buffer neuf). |
+| Image suivante qui ne reprend pas la passe | `vk_render_manager.{h,cpp}`, `vk_rasterizer.cpp` | Le premier dessin après la fin d'image calcule sa couverture (effacement par dessin) même sur les cibles de la passe gardée ; « le dessin continue la passe ouverte » est testé exactement (même framebuffer, même zone, dans l'étendue rognée, `ContinuesPass`), si bien qu'un dessin qui en commence une autre ne recopie plus les lignes périmées de sa surface ; l'étendue apprise de la passe gardée n'est pas élargie par ce dessin. Sans cela, la charge `mk7e` rechargeait couleur et profondeur et copiait 80 lignes une image sur deux. |
+| Banc | `tools/azahar_bench/rbstress_mk7e`, `rbstress_mk7f`, `suite.sh` | Seconde passe MK7 ouverte en fin d'image puis abandonnée (`mk7e` : transfert du bas une image sur deux) ou reprise (`mk7f` : écran du bas dessiné en deux moitiés de part et d'autre de la fin d'image). |
+
+**Preuves disponibles (banc lavapipe, `rbharness`, contre la série 14b).**
+- 31 exécutions (`mk7c`, `mk7d`, `mk7e`, `mk7f`, `rbstress`, `hazards`, `cover` et `cover_vs` sous `RBH_POISON=1`,
+  19 exemples citro3d ; ×1, ×8, ×10) : **images et audio identiques** sur toutes les charges déterministes
+  (`ALL_FIDELITY_OK`).
+- `mk7f-x10` : attachements 238,1 → 193,3 Mo par image (−18,8 %), dont profondeur 84,5 → 58,9 Mo et stencil
+  34,6 → 28,2 Mo ; passes 3,00 → 2,58 par image ; sur 38 images, relectures 1 438 → 624 Mo et écritures
+  7 165 → 6 305 Mo. `mk7f-x1` : 2,389 → 1,887 Mo par image. `mk7e` : mêmes passes et mêmes octets sur deux images
+  (×1 identique compteur par compteur). Autres charges inchangées.
+- Coût : l'emplacement d'affichage lu par les écrans est libéré une soumission plus tard ; les charges MK7 créent une
+  fois un emplacement de plus (≈ 19 Mo à ×10 pour leur cible RGB565 240×400), et 2 à 3 attentes de fence de plus sur
+  38 images à ×10 (lavapipe, GPU bien plus lent que le CPU).
+- `mk7c-x10` et `mk7e-x10` : des dessins à profondeur tardive reçoivent sur lavapipe des requêtes d'occlusion
+  croisées (Z > R, impossible), d'où des échantillons ombrés différents ; passes, octets et images identiques.
+- Compilation hôte d'`azahar_libretro` ; correctif régénéré, appliqué sans erreur à la base rc5.
+
+**Non mesuré sur iPhone.** Effet attendu en course MK7 : la 2e soumission perd l'écriture et la relecture de la
+seconde passe à chaque reprise ; fidélité graphique non validée sur appareil.
 
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 
