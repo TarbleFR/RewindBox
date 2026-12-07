@@ -199,6 +199,14 @@ Correctif `20b70db2` (sur la base du lot 1 `481e75dc`). Corrections directes dan
   test de profondeur, MSAA à 1×, `spec_constant_mask` non masqué) avant hachage pour éviter des compilations de
   pipelines dupliquées ; mise en cache de `getenv("BEETLE_VK_DIAG")` et `getenv("VKHOST_CORE_DUMP")`.
 
+Contrôles : application propre sur `10e4b0c6` et validation structurelle SPIR-V des 12 `.inc` (0 `NoContraction`
+restant). Compilation iOS ([run 47835021345](https://github.com/TarbleFR/RewindBox/actions/runs/47835021345), commit
+`d2073412`, 0 avertissement dans `rhi_lib_vulkan.c`). Collection `16068685129` vérifiée et épinglée :
+- `mednafen_psx_hw_libretro` `340964db…` : arm64, iOS 14.0, `jitInterface` 1, export `_rewindbox_libretro_jit_install`,
+  exports, imports et dylibs identiques au pin précédent ;
+- seuls ce binaire, `identity.json` et `LIBRETRO_CORES.txt` diffèrent de `16064158060` (`azahar_libretro`,
+  `desmume_libretro`, `mednafen_psx_libretro` et les 241 autres fichiers identiques octet pour octet).
+
 Aucune IPA. Gain non mesuré sur iPhone.
 
 ## Écritures par le chemin C (Lightrec, décembre 2026)
