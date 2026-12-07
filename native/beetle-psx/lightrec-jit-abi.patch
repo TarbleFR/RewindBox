@@ -232,7 +232,7 @@ index 656e5f7..53d59bc 100644
  
  void
 diff --git a/deps/lightrec/emitter.c b/deps/lightrec/emitter.c
-index a1177a1..84ec79e 100644
+index a1177a1..51b8e6e 100644
 --- a/deps/lightrec/emitter.c
 +++ b/deps/lightrec/emitter.c
 @@ -1380,50 +1380,74 @@ static void rec_exit_early(struct lightrec_cstate *state,
@@ -337,14 +337,14 @@ index a1177a1..84ec79e 100644
  	no_code = jit_bmci(tmp2, 1);
  
 -	lightrec_free_reg(reg_cache, tmp2);
+-
+-	regs_backup = lightrec_regcache_enter_branch(reg_cache);
 +	/* Cold path: widen the range of written cached code... */
 +	jit_ldxi_ui(tmp, LIGHTREC_REG_STATE, lightrec_offset(code_inv_lo));
 +	skip = jit_bler_u(tmp, addr);
 +	jit_stxi_i(lightrec_offset(code_inv_lo), LIGHTREC_REG_STATE, addr);
 +	jit_patch(skip);
  
--	regs_backup = lightrec_regcache_enter_branch(reg_cache);
--
 -	/* Cold path: record the store opcode and exit the block at the
 -	 * current PC. The end-of-block emission performs the register
 -	 * sync; any spill code it emits lives in this branched-over
@@ -382,7 +382,7 @@ index a1177a1..84ec79e 100644
  }
  
  static void rec_store_memory(struct lightrec_cstate *cstate,
-@@ -1824,6 +1854,93 @@ static void rec_store_direct(struct lightrec_cstate *cstate, const struct block
+@@ -1824,6 +1854,97 @@ static void rec_store_direct(struct lightrec_cstate *cstate, const struct block
  	lightrec_free_reg(reg_cache, tmp2);
  }
  
@@ -447,7 +447,11 @@ index a1177a1..84ec79e 100644
 +	to_slow = jit_bgei_u(tmp, RAM_SIZE);
 +	if (c.i.imm)
 +		jit_addi(tmp, tmp, (s16)c.i.imm);
-+	to_hot = jit_blti_u(tmp, RAM_SIZE);
++	{
++		u32 ram_limit = (c.i.op == OP_SW) ? (RAM_SIZE - 3) :
++				(c.i.op == OP_SH ? (RAM_SIZE - 1) : RAM_SIZE);
++		to_hot = jit_blti_u(tmp, ram_limit);
++	}
 +	lightrec_free_reg(reg_cache, tmp);
 +
 +	/* Cold path: the C wrapper, as before. */
@@ -476,7 +480,7 @@ index a1177a1..84ec79e 100644
  static void rec_store(struct lightrec_cstate *state,
  		      const struct block *block, u16 offset,
  		      jit_code_t code, jit_code_t swap_code)
-@@ -1865,7 +1982,13 @@ static void rec_store(struct lightrec_cstate *state,
+@@ -1865,7 +1986,13 @@ static void rec_store(struct lightrec_cstate *state,
  		/* The guarded store fast path is not yet correct in all cases;
  		 * route stores through the generic wrapper (verified to match the
  		 * unoptimized path exactly). Loads still take the fast guarded
@@ -491,7 +495,7 @@ index a1177a1..84ec79e 100644
  		rec_io(state, block, offset, true, false);
  		return;
  	case LIGHTREC_IO_SCRATCH:
-@@ -1891,13 +2014,25 @@ static void rec_store(struct lightrec_cstate *state,
+@@ -1891,13 +2018,25 @@ static void rec_store(struct lightrec_cstate *state,
  		 * faults. The direct emitter cannot tell at compile time whether
  		 * the address stays inside the backed region, so never take the
  		 * direct path: route through the generic wrapper, which resolves
@@ -518,7 +522,7 @@ index a1177a1..84ec79e 100644
  		rec_io(state, block, offset, true, false);
  		return;
  	}
-@@ -2064,6 +2199,17 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+@@ -2064,6 +2203,17 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
  
  	_jit_note(block->_jit, __FILE__, __LINE__);
  
@@ -536,7 +540,7 @@ index a1177a1..84ec79e 100644
  	rs  = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rs, 0);
  	tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
  	if (c.i.imm)
-@@ -2094,6 +2240,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+@@ -2094,6 +2244,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
  	 * a cache snapshot so its mutation does not perturb the hot path. */
  	regs_backup = lightrec_regcache_enter_branch(reg_cache);
  	rec_io(cstate, block, offset, false, true);
@@ -545,7 +549,7 @@ index a1177a1..84ec79e 100644
  	to_end = jit_jmpi();
  	lightrec_regcache_leave_branch(reg_cache, regs_backup);
  
-@@ -2101,6 +2249,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+@@ -2101,6 +2253,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
  	jit_patch(to_scratch);
  	jit_patch(to_bios);
  	rec_load_direct(cstate, block, offset, code, swap_code, is_unsigned);
@@ -554,7 +558,106 @@ index a1177a1..84ec79e 100644
  
  	jit_patch(to_end);
  }
-@@ -2408,7 +2558,15 @@ static void rec_load(struct lightrec_cstate *state, const struct block *block,
+@@ -2150,7 +2304,11 @@ static void rec_load_ram_guarded(struct lightrec_cstate *cstate,
+ 	to_slow = jit_bgei_u(tmp, RAM_SIZE);
+ 	if (c.i.imm)
+ 		jit_addi(tmp, tmp, (s16)c.i.imm);
+-	to_hot = jit_blti_u(tmp, RAM_SIZE);
++	{
++		u32 ram_limit = (c.i.op == OP_SW) ? (RAM_SIZE - 3) :
++				(c.i.op == OP_SH ? (RAM_SIZE - 1) : RAM_SIZE);
++		to_hot = jit_blti_u(tmp, ram_limit);
++	}
+ 	lightrec_free_reg(reg_cache, tmp);
+ 
+ 	jit_patch(to_slow);
+@@ -2353,6 +2511,85 @@ static void rec_load_direct(struct lightrec_cstate *cstate,
+ 	lightrec_free_reg(reg_cache, tmp);
+ }
+ 
++/* RewindBox: LB/LBU/LH/LHU/LW whose address is not statically known (untagged
++ * accesses on !mirrors_mapped hosts like iOS, where lightrec_rw intentionally
++ * keeps ops untagged, or IO_DIRECT on !mirrors_mapped) otherwise take the C
++ * wrapper (~150 host instructions per load). Mirror rec_store_ram_inline: check
++ * KUSEG/KSEG0/KSEG1 segment bits and low-2 MiB RAM bounds at run time and load
++ * inline via rec_load_ram on hit, falling back to rec_io on miss. */
++static bool rec_load_ram_inline_ok(const struct lightrec_cstate *state,
++				   const struct block *block, u16 offset)
++{
++	const struct opcode *op = &block->opcode_list[offset];
++	union code c = op->c;
++
++	if (offset > 0 && has_delay_slot(block->opcode_list[offset - 1].c))
++		return false;
++	if (op_flag_load_delay(op->flags))
++		return false;
++	if (state->state->maps[PSX_MAP_KERNEL_USER_RAM].ops)
++		return false;
++	if (!c.i.rt)
++		return false;
++
++	return c.i.op == OP_LB || c.i.op == OP_LBU ||
++	       c.i.op == OP_LH || c.i.op == OP_LHU || c.i.op == OP_LW;
++}
++
++static void rec_load_ram_inline(struct lightrec_cstate *cstate,
++				const struct block *block, u16 offset,
++				jit_code_t code, jit_code_t swap_code,
++				bool is_unsigned)
++{
++	struct regcache *reg_cache = cstate->reg_cache;
++	const union code c = block->opcode_list[offset].c;
++	jit_state_t *_jit = block->_jit;
++	struct native_register *regs_backup;
++	jit_node_t *to_slow, *to_slow_seg, *to_seg_ok, *to_hot, *to_end;
++	u32 ram_limit = (c.i.op == OP_LW) ? (RAM_SIZE - 3) :
++			((c.i.op == OP_LH || c.i.op == OP_LHU) ? (RAM_SIZE - 1) : RAM_SIZE);
++	u8 rs, tmp;
++
++	_jit_note(block->_jit, __FILE__, __LINE__);
++
++	lightrec_storeback_regs(reg_cache, _jit);
++	lightrec_regcache_reset(reg_cache);
++
++	rs = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rs, 0);
++	tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
++	jit_rshi_u(tmp, rs, 29);
++	jit_andi(tmp, tmp, 7);
++	to_seg_ok = jit_beqi(tmp, 0);
++	jit_subi(tmp, tmp, 4);
++	to_slow_seg = jit_bgti_u(tmp, 1);
++	jit_patch(to_seg_ok);
++	jit_andi(tmp, rs, 0x1fffffff);
++	lightrec_free_reg(reg_cache, rs);
++	to_slow = jit_bgei_u(tmp, RAM_SIZE);
++	if (c.i.imm)
++		jit_addi(tmp, tmp, (s16)c.i.imm);
++	to_hot = jit_blti_u(tmp, ram_limit);
++	lightrec_free_reg(reg_cache, tmp);
++
++	/* Cold path under branch regcache snapshot so hot path keeps rs loaded. */
++	jit_patch(to_slow);
++	jit_patch(to_slow_seg);
++	regs_backup = lightrec_regcache_enter_branch(reg_cache);
++	rec_io(cstate, block, offset, false, true);
++	lightrec_storeback_regs(reg_cache, _jit);
++	lightrec_regcache_reset(reg_cache);
++	to_end = jit_jmpi();
++	lightrec_regcache_leave_branch(reg_cache, regs_backup);
++
++	/* Hot path: inline RAM load, then storeback+reset to match join state. */
++	jit_patch(to_hot);
++	rec_load_ram(cstate, block, offset, code, swap_code, is_unsigned);
++	lightrec_storeback_regs(reg_cache, _jit);
++	lightrec_regcache_reset(reg_cache);
++
++	jit_patch(to_end);
++}
++
+ static void rec_load(struct lightrec_cstate *state, const struct block *block,
+ 		     u16 offset, jit_code_t code, jit_code_t swap_code,
+ 		     bool is_unsigned)
+@@ -2408,13 +2645,31 @@ static void rec_load(struct lightrec_cstate *state, const struct block *block,
  		 * compile time whether the address will stay inside the backed
  		 * region: on a mirrors_mapped host, recover the fast path with a
  		 * runtime HW-window guard. */
@@ -571,7 +674,23 @@ index a1177a1..84ec79e 100644
  			rec_load_direct_guarded_io(state, block, offset, code, swap_code, is_unsigned);
  			break;
  		}
-@@ -2489,7 +2647,10 @@ static void rec_exit_early(struct lightrec_cstate *state,
++		if (!state->state->mirrors_mapped &&
++		    rec_load_ram_inline_ok(state, block, offset)) {
++			rec_load_ram_inline(state, block, offset, code, swap_code, is_unsigned);
++			return;
++		}
+ 		rec_io(state, block, offset, false, true);
+ 		return;
+ 	default:
++		if (!LIGHTREC_FLAGS_GET_IO_MODE(flags) &&
++		    rec_load_ram_inline_ok(state, block, offset)) {
++			rec_load_ram_inline(state, block, offset, code, swap_code, is_unsigned);
++			return;
++		}
+ 		rec_io(state, block, offset, false, true);
+ 		return;
+ 	}
+@@ -2489,7 +2744,10 @@ static void rec_exit_early(struct lightrec_cstate *state,
  
  	tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
  
@@ -583,7 +702,7 @@ index a1177a1..84ec79e 100644
  	jit_stxi_i(lightrec_offset(exit_flags), LIGHTREC_REG_STATE, tmp);
  
  	jit_ldxi_i(tmp, LIGHTREC_REG_STATE, lightrec_offset(target_cycle));
-@@ -3019,11 +3180,14 @@ static void rec_cp0_RFE(struct lightrec_cstate *state,
+@@ -3019,11 +3277,14 @@ static void rec_cp0_RFE(struct lightrec_cstate *state,
  	jit_stxi_i(lightrec_offset(regs.cp0[12]), LIGHTREC_REG_STATE, status);
  
  	/* Exit dynarec in case there's a software interrupt.
@@ -1381,10 +1500,18 @@ index 54deaa5..672e33e 100644
  
     if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
 diff --git a/mednafen/psx/cpu.c b/mednafen/psx/cpu.c
-index 7c67e17..5e9959d 100644
+index 7c67e17..f954166 100644
 --- a/mednafen/psx/cpu.c
 +++ b/mednafen/psx/cpu.c
-@@ -59,6 +59,15 @@ extern uint8_t *lightrec_codebuffer;
+@@ -19,6 +19,7 @@
+ ** 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+ */
+ 
++#ifndef CPU_RUNREAL_IMPL
+ #if defined(__GNUC__) && !defined(__clang__)
+ #pragma GCC optimize ("unroll-loops")
+ #endif
+@@ -59,6 +60,15 @@ extern uint8_t *lightrec_codebuffer;
  static struct lightrec_state *lightrec_state;
  uint8_t next_interpreter;
  static struct lightrec_registers *lightrec_regs;
@@ -1400,7 +1527,7 @@ index 7c67e17..5e9959d 100644
  #endif
  
  extern bool psx_gte_overclock;
-@@ -204,6 +213,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in);
+@@ -204,6 +214,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in);
  static int     lightrec_plugin_init(PS_CPU *self);
  static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp);
  static void    lightrec_plugin_shutdown(void);
@@ -1408,7 +1535,7 @@ index 7c67e17..5e9959d 100644
  #endif
  
  /* Local typedef so the body matches the pre-conversion code. */
-@@ -237,6 +247,11 @@ PS_CPU *CPU_New(void)
+@@ -237,6 +248,11 @@ PS_CPU *CPU_New(void)
  
     pgxpMode = PGXP_GetModes();
  
@@ -1420,7 +1547,7 @@ index 7c67e17..5e9959d 100644
     return self;
  }
  
-@@ -285,7 +300,9 @@ void CPU_AssertIRQ_method(PS_CPU *self, unsigned which, bool asserted)
+@@ -285,7 +301,9 @@ void CPU_AssertIRQ_method(PS_CPU *self, unsigned which, bool asserted)
     assert(which <= 5);
  
  #ifdef HAVE_LIGHTREC
@@ -1431,96 +1558,229 @@ index 7c67e17..5e9959d 100644
     {
        lightrec_regs->cp0[CP0REG_CAUSE] &= ~(1 << (10 + which));
  
-@@ -529,6 +546,14 @@ static INLINE uint8_t ReadMemory_u8(int32_t *timestamp, uint32_t address)
+@@ -519,7 +537,8 @@ uint32_t CPU_GetBIU(PS_CPU *self)
+  * apply to the 32-bit path - the 8 and 16 variants drop those
+  * arguments. */
+ 
+-static INLINE uint8_t ReadMemory_u8(int32_t *timestamp, uint32_t address)
++static INLINE uint8_t ReadMemory_u8_fast(int32_t *timestamp, uint32_t address,
++      const uint8_t *main_ram, const uint8_t *scratch_ram, int32_t ram_oc_bias)
+ {
+    uint8_t ret;
+    int32_t lts;
+@@ -529,10 +548,18 @@ static INLINE uint8_t ReadMemory_u8(int32_t *timestamp, uint32_t address)
  
     address &= addr_mask[address >> 29];
  
 +   if (MDFN_LIKELY(address < 0x00800000))
 +   {
-+      int32_t add = (int32_t)DMACycleSteal + (psx_gte_overclock ? 0 : 3) + 2;
++      int32_t add = (int32_t)DMACycleSteal + ram_oc_bias + 2;
 +      *timestamp += ((ReadFudge >> 4) & 2) + add;
 +      LDAbsorb = add;
-+      return MASMEM_ReadU8(MainRAM, address & 0x1FFFFF);
++      return main_ram[address & 0x1FFFFF];
 +   }
 +
     if (address >= 0x1F800000 && address <= 0x1F8003FF)
     {
        LDAbsorb = 0;
-@@ -557,6 +582,14 @@ static INLINE uint16_t ReadMemory_u16(int32_t *timestamp, uint32_t address)
+-      return MASMEM_ReadU8(ScratchRAM, address & 0x3FF);
++      return scratch_ram[address & 0x3FF];
+    }
+ 
+    *timestamp += (ReadFudge >> 4) & 2;
+@@ -547,7 +574,8 @@ static INLINE uint8_t ReadMemory_u8(int32_t *timestamp, uint32_t address)
+    return ret;
+ }
+ 
+-static INLINE uint16_t ReadMemory_u16(int32_t *timestamp, uint32_t address)
++static INLINE uint16_t ReadMemory_u16_fast(int32_t *timestamp, uint32_t address,
++      const uint8_t *main_ram, const uint8_t *scratch_ram, int32_t ram_oc_bias)
+ {
+    uint16_t ret;
+    int32_t lts;
+@@ -557,10 +585,18 @@ static INLINE uint16_t ReadMemory_u16(int32_t *timestamp, uint32_t address)
  
     address &= addr_mask[address >> 29];
  
 +   if (MDFN_LIKELY(address < 0x00800000))
 +   {
-+      int32_t add = (int32_t)DMACycleSteal + (psx_gte_overclock ? 0 : 3) + 2;
++      int32_t add = (int32_t)DMACycleSteal + ram_oc_bias + 2;
 +      *timestamp += ((ReadFudge >> 4) & 2) + add;
 +      LDAbsorb = add;
-+      return MASMEM_ReadU16(MainRAM, address & 0x1FFFFF);
++      return LoadU16_LE((const uint16_t *)(main_ram + (address & 0x1FFFFF)));
 +   }
 +
     if (address >= 0x1F800000 && address <= 0x1F8003FF)
     {
        LDAbsorb = 0;
-@@ -585,6 +618,16 @@ static INLINE uint32_t ReadMemory_u32(int32_t *timestamp, uint32_t address, bool
+-      return MASMEM_ReadU16(ScratchRAM, address & 0x3FF);
++      return LoadU16_LE((const uint16_t *)(scratch_ram + (address & 0x3FF)));
+    }
+ 
+    *timestamp += (ReadFudge >> 4) & 2;
+@@ -575,7 +611,8 @@ static INLINE uint16_t ReadMemory_u16(int32_t *timestamp, uint32_t address)
+    return ret;
+ }
+ 
+-static INLINE uint32_t ReadMemory_u32(int32_t *timestamp, uint32_t address, bool DS24, bool LWC_timing)
++static INLINE uint32_t ReadMemory_u32_fast(int32_t *timestamp, uint32_t address, bool DS24, bool LWC_timing,
++      const uint8_t *main_ram, const uint8_t *scratch_ram, int32_t ram_oc_bias)
+ {
+    uint32_t ret;
+    int32_t lts;
+@@ -585,12 +622,32 @@ static INLINE uint32_t ReadMemory_u32(int32_t *timestamp, uint32_t address, bool
  
     address &= addr_mask[address >> 29];
  
 +   if (MDFN_LIKELY(address < 0x00800000))
 +   {
-+      int32_t add = (int32_t)DMACycleSteal + (psx_gte_overclock ? 0 : 3) + (LWC_timing ? 1 : 2);
++      int32_t add = (int32_t)DMACycleSteal + ram_oc_bias + (LWC_timing ? 1 : 2);
 +      *timestamp += ((ReadFudge >> 4) & 2) + add;
 +      LDAbsorb = add;
 +      if (DS24)
-+         return MASMEM_ReadU24(MainRAM, address & 0x1FFFFF) & 0xFFFFFF;
-+      return MASMEM_ReadU32(MainRAM, address & 0x1FFFFF);
++      {
++         uint32_t off = address & 0x1FFFFF;
++         return ((uint32_t)main_ram[off]
++               | ((uint32_t)main_ram[off + 1] << 8)
++               | ((uint32_t)main_ram[off + 2] << 16)) & 0xFFFFFF;
++      }
++      return LoadU32_LE((const uint32_t *)(main_ram + (address & 0x1FFFFF)));
 +   }
 +
     if (address >= 0x1F800000 && address <= 0x1F8003FF)
     {
        LDAbsorb = 0;
-@@ -648,6 +691,12 @@ static INLINE void WriteMemory_u8(int32_t *timestamp, uint32_t address, uint32_t
+       if (DS24)
+-         return MASMEM_ReadU24(ScratchRAM, address & 0x3FF);
+-      return MASMEM_ReadU32(ScratchRAM, address & 0x3FF);
++      {
++         uint32_t off = address & 0x3FF;
++         return (uint32_t)scratch_ram[off]
++              | ((uint32_t)scratch_ram[off + 1] << 8)
++              | ((uint32_t)scratch_ram[off + 2] << 16);
++      }
++      return LoadU32_LE((const uint32_t *)(scratch_ram + (address & 0x3FF)));
+    }
+ 
+    *timestamp += (ReadFudge >> 4) & 2;
+@@ -642,15 +699,22 @@ static INLINE void WriteMemory_IsC_misc(uint32_t address, uint32_t value)
+    }
+ }
+ 
+-static INLINE void WriteMemory_u8(int32_t *timestamp, uint32_t address, uint32_t value)
++static INLINE void WriteMemory_u8_fast(int32_t *timestamp, uint32_t address, uint32_t value,
++      uint8_t *main_ram, uint8_t *scratch_ram)
+ {
+    if (MDFN_LIKELY(!(CP0.SR & 0x10000)))
     {
        address &= addr_mask[address >> 29];
  
 +      if (MDFN_LIKELY(address < 0x00800000))
 +      {
-+         MASMEM_WriteU8(MainRAM, address & 0x1FFFFF, value);
++         main_ram[address & 0x1FFFFF] = (uint8_t)value;
 +         return;
 +      }
 +
        if (address >= 0x1F800000 && address <= 0x1F8003FF)
        {
-          MASMEM_WriteU8(ScratchRAM, address & 0x3FF, value);
-@@ -669,6 +718,12 @@ static INLINE void WriteMemory_u16(int32_t *timestamp, uint32_t address, uint32_
+-         MASMEM_WriteU8(ScratchRAM, address & 0x3FF, value);
++         scratch_ram[address & 0x3FF] = (uint8_t)value;
+          return;
+       }
+       PSX_MemWrite8(*timestamp, address, value);
+@@ -660,18 +724,25 @@ static INLINE void WriteMemory_u8(int32_t *timestamp, uint32_t address, uint32_t
+    WriteMemory_IsC_misc(address, value);
+ 
+    if ((BIU & 0x081) == 0x080)
+-      MASMEM_WriteU8(ScratchRAM, address & 0x3FF, value);
++      scratch_ram[address & 0x3FF] = (uint8_t)value;
+ }
+ 
+-static INLINE void WriteMemory_u16(int32_t *timestamp, uint32_t address, uint32_t value)
++static INLINE void WriteMemory_u16_fast(int32_t *timestamp, uint32_t address, uint32_t value,
++      uint8_t *main_ram, uint8_t *scratch_ram)
+ {
+    if (MDFN_LIKELY(!(CP0.SR & 0x10000)))
     {
        address &= addr_mask[address >> 29];
  
 +      if (MDFN_LIKELY(address < 0x00800000))
 +      {
-+         MASMEM_WriteU16(MainRAM, address & 0x1FFFFF, value);
++         StoreU16_LE((uint16_t *)(main_ram + (address & 0x1FFFFF)), (uint16_t)value);
 +         return;
 +      }
 +
        if (address >= 0x1F800000 && address <= 0x1F8003FF)
        {
-          MASMEM_WriteU16(ScratchRAM, address & 0x3FF, value);
-@@ -690,6 +745,15 @@ static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_
+-         MASMEM_WriteU16(ScratchRAM, address & 0x3FF, value);
++         StoreU16_LE((uint16_t *)(scratch_ram + (address & 0x3FF)), (uint16_t)value);
+          return;
+       }
+       PSX_MemWrite16(*timestamp, address, value);
+@@ -681,21 +752,41 @@ static INLINE void WriteMemory_u16(int32_t *timestamp, uint32_t address, uint32_
+    WriteMemory_IsC_misc(address, value);
+ 
+    if ((BIU & 0x081) == 0x080)
+-      MASMEM_WriteU16(ScratchRAM, address & 0x3FF, value);
++      StoreU16_LE((uint16_t *)(scratch_ram + (address & 0x3FF)), (uint16_t)value);
+ }
+ 
+-static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_t value, bool DS24)
++static INLINE void WriteMemory_u32_fast(int32_t *timestamp, uint32_t address, uint32_t value, bool DS24,
++      uint8_t *main_ram, uint8_t *scratch_ram)
+ {
+    if (MDFN_LIKELY(!(CP0.SR & 0x10000)))
     {
        address &= addr_mask[address >> 29];
  
 +      if (MDFN_LIKELY(address < 0x00800000))
 +      {
 +         if (DS24)
-+            MASMEM_WriteU24(MainRAM, address & 0x1FFFFF, value);
++         {
++            uint32_t off = address & 0x1FFFFF;
++            main_ram[off + 0] = (uint8_t)(value >> 0);
++            main_ram[off + 1] = (uint8_t)(value >> 8);
++            main_ram[off + 2] = (uint8_t)(value >> 16);
++         }
 +         else
-+            MASMEM_WriteU32(MainRAM, address & 0x1FFFFF, value);
++            StoreU32_LE((uint32_t *)(main_ram + (address & 0x1FFFFF)), value);
 +         return;
 +      }
 +
        if (address >= 0x1F800000 && address <= 0x1F8003FF)
        {
           if (DS24)
-@@ -737,105 +801,108 @@ static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_
+-            MASMEM_WriteU24(ScratchRAM, address & 0x3FF, value);
++         {
++            uint32_t off = address & 0x3FF;
++            scratch_ram[off + 0] = (uint8_t)(value >> 0);
++            scratch_ram[off + 1] = (uint8_t)(value >> 8);
++            scratch_ram[off + 2] = (uint8_t)(value >> 16);
++         }
+          else
+-            MASMEM_WriteU32(ScratchRAM, address & 0x3FF, value);
++            StoreU32_LE((uint32_t *)(scratch_ram + (address & 0x3FF)), value);
+          return;
+       }
+ 
+@@ -711,9 +802,14 @@ static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_
+    if ((BIU & 0x081) == 0x080)
+    {
+       if (DS24)
+-         MASMEM_WriteU24(ScratchRAM, address & 0x3FF, value);
++      {
++         uint32_t off = address & 0x3FF;
++         scratch_ram[off + 0] = (uint8_t)(value >> 0);
++         scratch_ram[off + 1] = (uint8_t)(value >> 8);
++         scratch_ram[off + 2] = (uint8_t)(value >> 16);
++      }
+       else
+-         MASMEM_WriteU32(ScratchRAM, address & 0x3FF, value);
++         StoreU32_LE((uint32_t *)(scratch_ram + (address & 0x3FF)), value);
+    }
+ }
+ 
+@@ -737,105 +833,108 @@ static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_
  // Fill size of 2-words seems to work on a PS1, and even behaves as if the line size is 2 words in regards to clearing
  // the valid bits(when the tag matches, of course), but is obviously not very efficient unless running code that's just endless branching.
  //
@@ -1698,7 +1958,544 @@ index 7c67e17..5e9959d 100644
  static uint32_t NO_INLINE CPU_Exception(uint32_t code, uint32_t PC, const uint32_t NP, const uint32_t instr)
  {
     uint32_t handler = 0x80000080;
-@@ -2924,8 +2991,16 @@ int32_t CPU_Run(PS_CPU *self, int32_t timestamp_in)
+@@ -888,8 +987,22 @@ static uint32_t NO_INLINE CPU_Exception(uint32_t code, uint32_t PC, const uint32
+ #define GPR_RES(n) { unsigned tn = (n); ReadAbsorb[tn] = 0; }
+ #define GPR_DEPRES_END ReadAbsorb[0] = back; }
+ 
+-static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
++#endif /* !CPU_RUNREAL_IMPL */
++#ifdef CPU_RUNREAL_IMPL
++static int32_t NO_INLINE CPU_RUNREAL_NAME(PS_CPU *self, int32_t timestamp_in)
+ {
++   uint8_t * const main_ram = MainRAM->data8;
++   uint8_t * const scratch_ram = ScratchRAM->data8;
++   const int32_t ram_oc_bias = psx_gte_overclock ? 0 : 3;
++#ifdef CPU_PGXP_RUNTIME_MODES
++   const uint32_t pgxp_modes = PGXP_GetModes();
++#endif
++   #define ReadMemory_u8(ts, addr) ReadMemory_u8_fast((ts), (addr), main_ram, scratch_ram, ram_oc_bias)
++   #define ReadMemory_u16(ts, addr) ReadMemory_u16_fast((ts), (addr), main_ram, scratch_ram, ram_oc_bias)
++   #define ReadMemory_u32(ts, addr, ds24, lwc) ReadMemory_u32_fast((ts), (addr), (ds24), (lwc), main_ram, scratch_ram, ram_oc_bias)
++   #define WriteMemory_u8(ts, addr, val) WriteMemory_u8_fast((ts), (addr), (val), main_ram, scratch_ram)
++   #define WriteMemory_u16(ts, addr, val) WriteMemory_u16_fast((ts), (addr), (val), main_ram, scratch_ram)
++   #define WriteMemory_u32(ts, addr, val, ds24) WriteMemory_u32_fast((ts), (addr), (val), (ds24), main_ram, scratch_ram)
+    int32_t timestamp = timestamp_in;
+ #if defined(HAVE_LIGHTREC) && defined(LIGHTREC_DEBUG)
+    uint32_t oldpc;
+@@ -1124,7 +1237,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 	uint32_t result = GPR[rs] + GPR[rt];
+ 	bool ep = ((~(GPR[rs] ^ GPR[rt])) & (GPR[rs] ^ result)) & 0x80000000;
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_ADD(instr, result, GPR[rs], GPR[rt]);
+ 
+ 	DO_LDS();
+@@ -1152,7 +1265,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+         uint32_t result = GPR[rs] + immediate;
+ 	bool ep = ((~(GPR[rs] ^ immediate)) & (GPR[rs] ^ result)) & 0x80000000;
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_ADDI(instr, result, GPR[rs]);
+ 
+ 	DO_LDS();
+@@ -1179,7 +1292,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = GPR[rs] + immediate;
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_ADDIU(instr, result, GPR[rs]);
+ 
+ 	DO_LDS();
+@@ -1202,9 +1315,9 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = GPR[rs] + GPR[rt];
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_ADDU(instr, result, GPR[rs], GPR[rt]);
+-	else if ((PGXP_GetModes() & PGXP_MODE_MEMORY) && rt == 0)
++	else if ((CPU_PGXP_MODES & PGXP_MODE_MEMORY) && rt == 0)
+ 		PGXP_CPU_ADDU_Identity(instr, result, GPR[rs]);
+ 
+ 	DO_LDS();
+@@ -1227,7 +1340,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = GPR[rs] & GPR[rt];
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_AND(instr, result, GPR[rs], GPR[rt]);
+ 
+ 	DO_LDS();
+@@ -1249,7 +1362,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = GPR[rs] & immediate;
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_ANDI(instr, result, GPR[rs]);
+ 
+ 	DO_LDS();
+@@ -1531,7 +1644,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 		LDWhich = rt;
+ 		LDValue = GTE_ReadDR(rd);
+ 
+-                if (PGXP_GetModes() & PGXP_MODE_GTE)
++                if (CPU_PGXP_MODES & PGXP_MODE_GTE)
+                    PGXP_GTE_MFC2(instr, LDValue, LDValue);
+ 
+ 		break;
+@@ -1544,7 +1657,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 		GTE_WriteDR(rd, val);
+ 
+-                if (PGXP_GetModes() & PGXP_MODE_GTE)
++                if (CPU_PGXP_MODES & PGXP_MODE_GTE)
+                    PGXP_GTE_MTC2(instr, val, val);
+ 
+ 		break;
+@@ -1566,7 +1679,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 		LDWhich = rt;
+ 		LDValue = GTE_ReadCR(rd);
+ 
+-                if (PGXP_GetModes() & PGXP_MODE_GTE)
++                if (CPU_PGXP_MODES & PGXP_MODE_GTE)
+                    PGXP_GTE_CFC2(instr, LDValue, LDValue);
+ 
+ 		break;
+@@ -1579,7 +1692,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 		GTE_WriteCR(rd, val);
+ 
+-                if (PGXP_GetModes() & PGXP_MODE_GTE)
++                if (CPU_PGXP_MODES & PGXP_MODE_GTE)
+                    PGXP_GTE_CTC2(instr, val, val);
+ 
+ 		break;
+@@ -1675,7 +1788,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+          uint32_t value = ReadMemory_u32(&timestamp, address, false, true);
+          GTE_WriteDR(rt, value);
+ 
+-         if (PGXP_GetModes() & PGXP_MODE_GTE)
++         if (CPU_PGXP_MODES & PGXP_MODE_GTE)
+             PGXP_GTE_LWC2(instr, value, address);
+ 
+ 	}
+@@ -1724,7 +1837,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	 WriteMemory_u32(&timestamp, address, GTE_ReadDR(rt), false);
+ 
+-	 if (PGXP_GetModes() & PGXP_MODE_GTE)
++	 if (CPU_PGXP_MODES & PGXP_MODE_GTE)
+             PGXP_GTE_SWC2(instr, GTE_ReadDR(rt), address);
+ 	}
+ 	DO_LDS();
+@@ -1762,7 +1875,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+         }
+ 	muldiv_ts_done = timestamp + 37;
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_DIV(instr, HI, LO, GPR[rs], GPR[rt]);
+ 	DO_LDS();
+ 
+@@ -1792,7 +1905,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 	}
+  	muldiv_ts_done = timestamp + 37;
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_DIVU(instr, HI, LO, GPR[rs], GPR[rt]);
+ 
+ 	DO_LDS();
+@@ -1874,7 +1987,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	GPR[rt] = immediate << 16;
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_LUI(instr, GPR[rt]);
+ 
+     END_OPF;
+@@ -1908,7 +2021,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	GPR[rd] = HI;
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_MFHI(instr, GPR[rd], HI);
+ 
+     END_OPF;
+@@ -1943,7 +2056,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	GPR[rd] = LO;
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_MFLO(instr, GPR[rd], LO);
+ 
+     END_OPF;
+@@ -1963,7 +2076,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	DO_LDS();
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_MTHI(instr, HI, GPR[rs]);
+ 
+     END_OPF;
+@@ -1980,7 +2093,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	LO = GPR[rs];
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_MTLO(instr, LO, GPR[rs]);
+ 
+ 	DO_LDS();
+@@ -2008,7 +2121,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 	LO = result;
+ 	HI = result >> 32;
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_MULT(instr, HI, LO, GPR[rs], GPR[rt]);
+ 
+     END_OPF;
+@@ -2033,7 +2146,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 	LO = result;
+ 	HI = result >> 32;
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_MULTU(instr, HI, LO, GPR[rs], GPR[rt]);
+ 
+     END_OPF;
+@@ -2053,7 +2166,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = ~(GPR[rs] | GPR[rt]);
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_NOR(instr, result, GPR[rs], GPR[rt]);
+ 
+ 	DO_LDS();
+@@ -2076,7 +2189,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = GPR[rs] | GPR[rt];
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_OR(instr, result, GPR[rs], GPR[rt]);
+ 
+ 	DO_LDS();
+@@ -2099,7 +2212,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = GPR[rs] | immediate;
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_ORI(instr, result, GPR[rs]);
+ 
+ 	DO_LDS();
+@@ -2122,7 +2235,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = GPR[rt] << shamt;
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_SLL(instr, result, GPR[rt]);
+ 
+ 	DO_LDS();
+@@ -2146,7 +2259,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = GPR[rt] << (GPR[rs] & 0x1F);
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_SLLV(instr, result, GPR[rt], GPR[rs]);
+ 
+ 	DO_LDS();
+@@ -2169,7 +2282,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = (bool)((int32_t)GPR[rs] < (int32_t)GPR[rt]);
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_SLT(instr, result, GPR[rs], GPR[rt]);
+ 
+ 	DO_LDS();
+@@ -2192,7 +2305,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = (bool)((int32_t)GPR[rs] < (int32_t)immediate);
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_SLTI(instr, result, GPR[rs]);
+ 
+ 	DO_LDS();
+@@ -2215,7 +2328,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = (bool)(GPR[rs] < (uint32_t)immediate);
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_SLTIU(instr, result, GPR[rs]);
+ 
+ 	DO_LDS();
+@@ -2239,7 +2352,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = (bool)(GPR[rs] < GPR[rt]);
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_SLTU(instr, result, GPR[rs], GPR[rt]);
+ 
+ 	DO_LDS();
+@@ -2262,7 +2375,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = ((int32_t)GPR[rt]) >> shamt;
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_SRA(instr, result, GPR[rt]);
+ 
+ 	DO_LDS();
+@@ -2286,7 +2399,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = ((int32_t)GPR[rt]) >> (GPR[rs] & 0x1F);
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_SRAV(instr, result, GPR[rt], GPR[rs]);
+ 
+ 	DO_LDS();
+@@ -2309,7 +2422,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = GPR[rt] >> shamt;
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_SRL(instr, result, GPR[rt]);
+ 
+ 	DO_LDS();
+@@ -2332,7 +2445,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = GPR[rt] >> (GPR[rs] & 0x1F);
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_SRLV(instr, result, GPR[rt], GPR[rs]);
+ 
+ 	DO_LDS();
+@@ -2357,7 +2470,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 	uint32_t result = GPR[rs] - GPR[rt];
+ 	bool ep = (((GPR[rs] ^ GPR[rt])) & (GPR[rs] ^ result)) & 0x80000000;
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_SUB(instr, result, GPR[rs], GPR[rt]);
+ 
+ 	DO_LDS();
+@@ -2386,7 +2499,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = GPR[rs] - GPR[rt];
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_SUBU(instr, result, GPR[rs], GPR[rt]);
+ 
+ 	DO_LDS();
+@@ -2420,7 +2533,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = GPR[rs] ^ GPR[rt];
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_XOR(instr, result, GPR[rs], GPR[rt]);
+ 
+ 	DO_LDS();
+@@ -2442,7 +2555,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	uint32_t result = GPR[rs] ^ immediate;
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_CPU)
++	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
+ 		PGXP_CPU_XORI(instr, result, GPR[rs]);
+ 
+ 	DO_LDS();
+@@ -2474,7 +2587,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 	LDWhich = rt;
+ 	LDValue = (int32_t)(int8_t)ReadMemory_u8(&timestamp, address);
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_MEMORY)
++	if (CPU_PGXP_MODES & PGXP_MODE_MEMORY)
+ 		PGXP_CPU_LB(instr, LDValue, address);
+     END_OPF;
+ 
+@@ -2498,7 +2611,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+         LDWhich = rt;
+ 	LDValue = ReadMemory_u8(&timestamp, address);
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_MEMORY)
++	if (CPU_PGXP_MODES & PGXP_MODE_MEMORY)
+ 		PGXP_CPU_LBU(instr, LDValue, address);
+     END_OPF;
+ 
+@@ -2531,7 +2644,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 	 LDWhich = rt;
+          LDValue = (int32_t)(int16_t)ReadMemory_u16(&timestamp, address);
+ 	}
+-	if (PGXP_GetModes() & PGXP_MODE_MEMORY)
++	if (CPU_PGXP_MODES & PGXP_MODE_MEMORY)
+ 		PGXP_CPU_LH(instr, LDValue, address);
+     END_OPF;
+ 
+@@ -2565,7 +2678,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+          LDValue = ReadMemory_u16(&timestamp, address);
+ 	}
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_MEMORY)
++	if (CPU_PGXP_MODES & PGXP_MODE_MEMORY)
+ 		PGXP_CPU_LHU(instr, LDValue, address);
+     END_OPF;
+ 
+@@ -2600,7 +2713,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+          LDValue = ReadMemory_u32(&timestamp, address, false, false);
+ 	}
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_MEMORY)
++	if (CPU_PGXP_MODES & PGXP_MODE_MEMORY)
+ 		PGXP_CPU_LW(instr, LDValue, address);
+     END_OPF;
+ 
+@@ -2619,7 +2732,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 	WriteMemory_u8(&timestamp, address, GPR[rt]);
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_MEMORY)
++	if (CPU_PGXP_MODES & PGXP_MODE_MEMORY)
+ 		PGXP_CPU_SB(instr, GPR[rt], address);
+ 
+ 	DO_LDS();
+@@ -2646,7 +2759,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 	else
+ 	 WriteMemory_u16(&timestamp, address, GPR[rt]);
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_MEMORY)
++	if (CPU_PGXP_MODES & PGXP_MODE_MEMORY)
+ 		PGXP_CPU_SH(instr, GPR[rt], address);
+ 
+ 	DO_LDS();
+@@ -2673,7 +2786,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 	else
+ 	 WriteMemory_u32(&timestamp, address, GPR[rt], false);
+ 
+-	if (PGXP_GetModes() & PGXP_MODE_MEMORY)
++	if (CPU_PGXP_MODES & PGXP_MODE_MEMORY)
+ 		PGXP_CPU_SW(instr, GPR[rt], address);
+ 
+ 	DO_LDS();
+@@ -2721,7 +2834,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 		 break;
+ 	}
+ 
+-        if (PGXP_GetModes() & PGXP_MODE_MEMORY)
++        if (CPU_PGXP_MODES & PGXP_MODE_MEMORY)
+ 	   PGXP_CPU_LWL(instr, LDValue, address);
+ 
+     END_OPF;
+@@ -2753,7 +2866,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 	 case 3: WriteMemory_u32(&timestamp, address & ~3, GPR[rt] >> 0, false);
+ 		 break;
+ 	}
+-        if (PGXP_GetModes() & PGXP_MODE_MEMORY)
++        if (CPU_PGXP_MODES & PGXP_MODE_MEMORY)
+ 	   PGXP_CPU_SWL(instr, GPR[rt], address);
+ 
+ 	DO_LDS();
+@@ -2800,7 +2913,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 		 break;
+ 	}
+ 
+-        if (PGXP_GetModes() & PGXP_MODE_MEMORY)
++        if (CPU_PGXP_MODES & PGXP_MODE_MEMORY)
+ 	   PGXP_CPU_LWR(instr, LDValue, address);
+ 
+     END_OPF;
+@@ -2833,7 +2946,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 		 break;
+ 	}
+ 
+-        if (PGXP_GetModes() & PGXP_MODE_MEMORY)
++        if (CPU_PGXP_MODES & PGXP_MODE_MEMORY)
+ 		PGXP_CPU_SWR(instr, GPR[rt], address);
+ 
+ 
+@@ -2884,6 +2997,59 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+  return(timestamp);
+ }
++#undef ReadMemory_u8
++#undef ReadMemory_u16
++#undef ReadMemory_u32
++#undef WriteMemory_u8
++#undef WriteMemory_u16
++#undef WriteMemory_u32
++#undef DO_LDS
++#undef BEGIN_OPF
++#undef REDISPATCH
++#undef END_OPF
++#undef BRANCH_DISPATCH
++#undef DO_BRANCH
++#undef ITYPE
++#undef ITYPE_ZE
++#undef JTYPE
++#undef RTYPE
++#undef CGBEGIN
++#undef CGE
++#undef CGEND
++#endif /* CPU_RUNREAL_IMPL */
++
++#ifndef CPU_RUNREAL_IMPL
++#define CPU_RUNREAL_IMPL
++#define CPU_RUNREAL_NAME CPU_RunReal_NoPGXP
++#define CPU_PGXP_MODES 0u
++#include "cpu.c"
++#undef CPU_RUNREAL_NAME
++#undef CPU_PGXP_MODES
++
++#define CPU_RUNREAL_NAME CPU_RunReal_MemPGXP
++#define CPU_PGXP_MODES (PGXP_MODE_MEMORY | PGXP_MODE_GTE)
++#include "cpu.c"
++#undef CPU_RUNREAL_NAME
++#undef CPU_PGXP_MODES
++
++#define CPU_RUNREAL_NAME CPU_RunReal_PGXP
++#define CPU_PGXP_RUNTIME_MODES 1
++#define CPU_PGXP_MODES pgxp_modes
++#include "cpu.c"
++#undef CPU_RUNREAL_NAME
++#undef CPU_PGXP_RUNTIME_MODES
++#undef CPU_PGXP_MODES
++#undef CPU_RUNREAL_IMPL
++
++static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
++{
++   uint32_t m = PGXP_GetModes() & (PGXP_MODE_MEMORY | PGXP_MODE_GTE | PGXP_MODE_CPU);
++   if (m == 0u)
++      return CPU_RunReal_NoPGXP(self, timestamp_in);
++   if (m == (PGXP_MODE_MEMORY | PGXP_MODE_GTE))
++      return CPU_RunReal_MemPGXP(self, timestamp_in);
++   return CPU_RunReal_PGXP(self, timestamp_in);
++}
+ 
+ int32_t CPU_Run(PS_CPU *self, int32_t timestamp_in)
+ {
+@@ -2924,8 +3090,16 @@ int32_t CPU_Run(PS_CPU *self, int32_t timestamp_in)
     if (next_interpreter > 0)
        next_interpreter--;
  
@@ -1717,7 +2514,7 @@ index 7c67e17..5e9959d 100644
  #endif
     return CPU_RunReal(self, timestamp_in);
  }
-@@ -3585,12 +3660,19 @@ static void enable_ram(struct lightrec_state *state, _Bool enable)
+@@ -3585,12 +3759,19 @@ static void enable_ram(struct lightrec_state *state, _Bool enable)
  static struct lightrec_ops ops = {
  	.cop2_op = cop2_op,
  	.enable_ram = enable_ram,
@@ -1737,7 +2534,7 @@ index 7c67e17..5e9959d 100644
  };
  
  static int lightrec_plugin_init(PS_CPU *self)
-@@ -3603,11 +3685,16 @@ static int lightrec_plugin_init(PS_CPU *self)
+@@ -3603,11 +3784,16 @@ static int lightrec_plugin_init(PS_CPU *self)
  
     (void)self;
  
@@ -1757,7 +2554,7 @@ index 7c67e17..5e9959d 100644
     else
     {
        log_cb(RETRO_LOG_INFO, "Lightrec map addresses: M=0x%lx, P=0x%lx, R=0x%lx, H=0x%lx\n",
-@@ -3621,27 +3708,46 @@ static int lightrec_plugin_init(PS_CPU *self)
+@@ -3621,27 +3807,46 @@ static int lightrec_plugin_init(PS_CPU *self)
           log_cb(RETRO_LOG_INFO, "Lightrec codebuffer address: 0x%lx, size: %uMB (0x%08x)\n",
                  lightrec_codebuffer, LIGHTREC_CODEBUFFER_SIZE/(1024*1024),
                  LIGHTREC_CODEBUFFER_SIZE);
@@ -1809,7 +2606,7 @@ index 7c67e17..5e9959d 100644
  
     if (PGXP_GetModes() & (PGXP_MODE_MEMORY | PGXP_MODE_GTE))
     {
-@@ -3673,9 +3779,18 @@ static int lightrec_plugin_init(PS_CPU *self)
+@@ -3673,9 +3878,18 @@ static int lightrec_plugin_init(PS_CPU *self)
        cop_ops = &ops;
     }
  
@@ -1828,7 +2625,7 @@ index 7c67e17..5e9959d 100644
     lightrec_regs = lightrec_get_registers(lightrec_state);
  
     uint32_t flags = (psx_dynarec_invalidate?LIGHTREC_OPT_INV_DMA_ONLY:0) |
-@@ -3709,6 +3824,7 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
+@@ -3709,6 +3923,7 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
     uint32_t LDWhich;
     uint32_t LDValue;
     uint32_t      flags;
@@ -1836,7 +2633,7 @@ index 7c67e17..5e9959d 100644
  
     (void)self;
     (void)new_PC_mask;
-@@ -3762,7 +3878,10 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
+@@ -3762,7 +3977,10 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
           else
              log_cb(RETRO_LOG_ERROR, "Segfault at cycle 0x%08x\n", timestamp);
  
@@ -1848,7 +2645,7 @@ index 7c67e17..5e9959d 100644
        }
        else if (flags & LIGHTREC_EXIT_SYSCALL)
        {
-@@ -3808,6 +3927,9 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
+@@ -3808,6 +4026,9 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
  
     ACTIVE_TO_BACKING;
  
@@ -1858,7 +2655,7 @@ index 7c67e17..5e9959d 100644
     return timestamp;
  }
  
-@@ -3820,7 +3942,26 @@ void CPU_LightrecClear_method(PS_CPU *self, uint32_t addr, uint32_t size)
+@@ -3820,7 +4041,26 @@ void CPU_LightrecClear_method(PS_CPU *self, uint32_t addr, uint32_t size)
  
  static void lightrec_plugin_shutdown(void)
  {
@@ -1885,6 +2682,12 @@ index 7c67e17..5e9959d 100644
  }
  
  #endif
+@@ -3838,3 +4078,5 @@ int32_t CPU_LastEventCheckTS(void)
+ #endif
+    return cpu_last_check_ts;
+ }
++
++#endif /* !CPU_RUNREAL_IMPL */
 diff --git a/mednafen/psx/cpu.h b/mednafen/psx/cpu.h
 index 70953aa..ff7c760 100644
 --- a/mednafen/psx/cpu.h
@@ -2088,7 +2891,7 @@ index 4dd4e62..e0412b8 100644
  
  /* 40 Command_DrawLine specialisations: 2 polyline * 2 gouraud * 5 blend * 2 maskeval. */
 diff --git a/mednafen/psx/gpu_polygon.c b/mednafen/psx/gpu_polygon.c
-index 1db1f45..00d350b 100644
+index 1db1f45..8d06d78 100644
 --- a/mednafen/psx/gpu_polygon.c
 +++ b/mednafen/psx/gpu_polygon.c
 @@ -1141,6 +1141,259 @@ DRAWSPAN_T1_BMGROUP(1, 1, 2)
@@ -2351,7 +3154,127 @@ index 1db1f45..00d350b 100644
  #define DEFINE_DrawTriangle(SUFFIX, GOURAUD_LIT, TEXTURED_LIT, BM_VAL, BM_TAG, TM_LIT, MO_LIT, ME_LIT) \
  static INLINE void DrawTriangle_##SUFFIX(PS_GPU *gpu, tri_vertex *vertices, const bool pct) \
  { \
-@@ -1838,6 +2091,7 @@ static void Command_DrawPolygon_##SUFFIX(PS_GPU *gpu, const uint32_t *cb) \
+@@ -1515,66 +1768,40 @@ static void Command_DrawPolygon_##SUFFIX(PS_GPU *gpu, const uint32_t *cb) \
+       if (v == 0 || GOURAUD_LIT) \
+       { \
+          uint32_t raw_color = (*cb & 0xFFFFFF); \
+-         float pgxp_rgb[3], pgxp_pre[3], pgxp_fc[3], pgxp_t; \
+          vertices[v].r = raw_color & 0xFF; \
+          vertices[v].g = (raw_color >> 8) & 0xFF; \
+          vertices[v].b = (raw_color >> 16) & 0xFF; \
+-         /* Renderer slice: recover the GTE's pre-saturation colour where \
+-          * the shadow is accepted (v==0 covers the flat/command word, \
+-          * whose CD byte the GTE carries). The accept rule guarantees a \
+-          * refused or absent shadow degrades to the architectural bytes, \
+-          * so the miss path below is today's picture exactly. */ \
+-         vertices[v].fog[0] = vertices[v].fog[1] = 0.0f; \
+-         vertices[v].fog[2] = vertices[v].fog[3] = 0.0f; \
+-         if (PGXP_LIT && psx_pgxp_fog && psx_pgxp_color && \
+-             PGXP_GetFog(cb - baseCB, cb, pgxp_pre, pgxp_fc, &pgxp_t)) \
++         /* Renderer slice: recover the GTE's pre-saturation colour only when \
++          * psx_pgxp_color is enabled (HDR). When off, gpu_precise_*_rgb/fog \
++          * return NULL and never read vertices[v].cf or vertices[v].fog. */ \
++         if (psx_pgxp_color) \
+          { \
+-            /* Depth cue recovered: redo the console's mix HERE, per vertex,
+-             * in float, and hand the rasterizer the finished colour. Two
+-             * shipped models were measured wrong before this one. Mixing in
+-             * linearised light breaks against a black far colour (Silent
+-             * Hill: FC = 0, t -> 1): the console scales by (1 - t), the
+-             * linear round-trip by (1 - t)^(1/2.2) -- 2-3.5x too bright
+-             * across the whole fade, which reads as no fog at all.
+-             * Deferring a gamma-domain mix to the fragment shader is wrong
+-             * by interpolation ORDER: the console lerps the mixed colour
+-             * affinely, while a shader mixes interpolated (pre, t) per
+-             * fragment, and the bilinear pre*t cross-term bows each quad
+-             * interior a few counts against its neighbour -- alternating
+-             * diagonal splits render that as a checkerboard on Silent
+-             * Hill's pavement. Mix-then-interpolate in float matches the
+-             * console's order and appearance exactly, minus only the 5-bit
+-             * requantisation banding, which is the point of the feature.
+-             * The fog attribute stays zero: the shader's mix bypasses on
+-             * fog.a <= 0, and hit and miss vertices now agree to within
+-             * quantisation by construction. */ \
+-            /* Floor at zero AFTER the mix: the GTE's pre-saturation
+-             * lighting underflows below zero routinely (a negative MAC
+-             * requantizes to the architectural 0 byte, so the accept rule
+-             * passes it), and a negative vertex colour on the fp16 target
+-             * is anti-light. The mix itself runs on the unfloored values
+-             * the console used, so the reconstruction stays exact.
+-             * Over-WHITE survives where t is small; under-zero is not
+-             * light. */ \
+-            { int _fch; float _fmix; \
+-              for (_fch = 0; _fch < 3; _fch++) \
+-              { \
+-                 _fmix = pgxp_pre[_fch] + pgxp_t * (pgxp_fc[_fch] - pgxp_pre[_fch]); \
+-                 vertices[v].cf[_fch] = (_fmix > 0.0f ? _fmix : 0.0f) / 255.0f; \
+-              } \
++            float pgxp_rgb[3], pgxp_pre[3], pgxp_fc[3], pgxp_t; \
++            vertices[v].fog[0] = vertices[v].fog[1] = 0.0f; \
++            vertices[v].fog[2] = vertices[v].fog[3] = 0.0f; \
++            if (PGXP_LIT && psx_pgxp_fog && \
++                PGXP_GetFog(cb - baseCB, cb, pgxp_pre, pgxp_fc, &pgxp_t)) \
++            { \
++               { int _fch; float _fmix; \
++                 for (_fch = 0; _fch < 3; _fch++) \
++                 { \
++                    _fmix = pgxp_pre[_fch] + pgxp_t * (pgxp_fc[_fch] - pgxp_pre[_fch]); \
++                    vertices[v].cf[_fch] = (_fmix > 0.0f ? _fmix : 0.0f) / 255.0f; \
++                 } \
++               } \
++            } \
++            else if (PGXP_LIT && PGXP_GetColor(cb - baseCB, cb, pgxp_rgb)) \
++            { \
++               vertices[v].cf[0] = (pgxp_rgb[0] > 0.0f ? pgxp_rgb[0] : 0.0f) / 255.0f; \
++               vertices[v].cf[1] = (pgxp_rgb[1] > 0.0f ? pgxp_rgb[1] : 0.0f) / 255.0f; \
++               vertices[v].cf[2] = (pgxp_rgb[2] > 0.0f ? pgxp_rgb[2] : 0.0f) / 255.0f; \
++            } \
++            else \
++            { \
++               vertices[v].cf[0] = (float)vertices[v].r / 255.0f; \
++               vertices[v].cf[1] = (float)vertices[v].g / 255.0f; \
++               vertices[v].cf[2] = (float)vertices[v].b / 255.0f; \
+             } \
+-         } \
+-         else if (PGXP_LIT && PGXP_GetColor(cb - baseCB, cb, pgxp_rgb)) \
+-         { \
+-            vertices[v].cf[0] = (pgxp_rgb[0] > 0.0f ? pgxp_rgb[0] : 0.0f) / 255.0f; \
+-            vertices[v].cf[1] = (pgxp_rgb[1] > 0.0f ? pgxp_rgb[1] : 0.0f) / 255.0f; \
+-            vertices[v].cf[2] = (pgxp_rgb[2] > 0.0f ? pgxp_rgb[2] : 0.0f) / 255.0f; \
+-         } \
+-         else \
+-         { \
+-            vertices[v].cf[0] = (float)vertices[v].r / 255.0f; \
+-            vertices[v].cf[1] = (float)vertices[v].g / 255.0f; \
+-            vertices[v].cf[2] = (float)vertices[v].b / 255.0f; \
+          } \
+          cb++; \
+       } \
+@@ -1583,13 +1810,16 @@ static void Command_DrawPolygon_##SUFFIX(PS_GPU *gpu, const uint32_t *cb) \
+          vertices[v].r = vertices[0].r; \
+          vertices[v].g = vertices[0].g; \
+          vertices[v].b = vertices[0].b; \
+-         vertices[v].cf[0] = vertices[0].cf[0]; \
+-         vertices[v].cf[1] = vertices[0].cf[1]; \
+-         vertices[v].cf[2] = vertices[0].cf[2]; \
+-         vertices[v].fog[0] = vertices[0].fog[0]; \
+-         vertices[v].fog[1] = vertices[0].fog[1]; \
+-         vertices[v].fog[2] = vertices[0].fog[2]; \
+-         vertices[v].fog[3] = vertices[0].fog[3]; \
++         if (psx_pgxp_color) \
++         { \
++            vertices[v].cf[0] = vertices[0].cf[0]; \
++            vertices[v].cf[1] = vertices[0].cf[1]; \
++            vertices[v].cf[2] = vertices[0].cf[2]; \
++            vertices[v].fog[0] = vertices[0].fog[0]; \
++            vertices[v].fog[1] = vertices[0].fog[1]; \
++            vertices[v].fog[2] = vertices[0].fog[2]; \
++            vertices[v].fog[3] = vertices[0].fog[3]; \
++         } \
+       } \
+       x = sign_x_to_s32(11, ((int16_t)(*cb & 0xFFFF))); \
+       y = sign_x_to_s32(11, ((int16_t)(*cb >> 16))); \
+@@ -1838,6 +2068,7 @@ static void Command_DrawPolygon_##SUFFIX(PS_GPU *gpu, const uint32_t *cb) \
        } \
        if (rhi_intf_has_software_renderer()) \
        { \
@@ -2359,7 +3282,7 @@ index 1db1f45..00d350b 100644
           /* Perspective-correct texturing for the SW rasteriser. \
            * Eligible when this primitive came in through the PGXP \
            * path with valid w (precise[2] still carries the real \
-@@ -1852,6 +2106,12 @@ static void Command_DrawPolygon_##SUFFIX(PS_GPU *gpu, const uint32_t *cb) \
+@@ -1852,6 +2083,12 @@ static void Command_DrawPolygon_##SUFFIX(PS_GPU *gpu, const uint32_t *cb) \
                      && PGXP_texture_correction_enabled(); \
           DrawTriangle_g##GOURAUD_LIT##_t##TEXTURED_LIT##_##BM_TAG##_TM##TM_LIT##_MO##MO_LIT##_ME##ME_LIT(gpu, vertices, pct); \
        } \
@@ -2501,10 +3424,19 @@ index 4c47627..798f131 100644
  }
  
 diff --git a/mednafen/psx/gte.c b/mednafen/psx/gte.c
-index e823abb..2b2f915 100644
+index e823abb..da05e21 100644
 --- a/mednafen/psx/gte.c
 +++ b/mednafen/psx/gte.c
-@@ -165,23 +165,18 @@ static uint32_t FLAGS;	      /* Overflow flags generated by the GTE commands */
+@@ -30,6 +30,8 @@
+ #include "gte.h"
+ 
+ extern bool psx_gte_overclock;
++extern int  psx_pgxp_color;
++extern int  psx_pgxp_fog;
+ 
+ /* Notes:
+ 
+@@ -165,23 +167,18 @@ static uint32_t FLAGS;	      /* Overflow flags generated by the GTE commands */
  #include "../../beetle_psx_globals.h"
  
  /* For lightrec compatibility regs pointer must contain 64*32bits,
@@ -2538,6 +3470,194 @@ index e823abb..2b2f915 100644
  }
  
  static INLINE uint8_t Sat5(int16_t cc)
+@@ -1022,19 +1019,15 @@ static INLINE void MAC_to_RGB_FIFO(void)
+    RGB_FIFO(1) = RGB_FIFO(2);
+    RGB_FIFO(2) = packed;
+ 
+-   /* PGXP shadow of the ColorFIFO push: the architectural write above is
+-    * MACn/16 saturated to 8 bits, which discards both the 4 fractional
+-    * bits (>>4 floors) and any over-range.  Keep the pre-saturation
+-    * value, in 8-bit scale, alongside the packed word.  MACn/16.0f is
+-    * exact for |MACn| < 2^24 (division by a power of two only rounds
+-    * through the int->float conversion of MACn itself); beyond that the
+-    * value is thousands of times over-range and saturates identically
+-    * either way, so the shadow requantizes to the architectural bytes
+-    * bit-exactly across the whole domain.  Same unconditional-call
+-    * convention as the SXY push in TransformXY. */
+-   PGXP_pushRGBf((float)MAC(1) / 16.0f,
+-                 (float)MAC(2) / 16.0f,
+-                 (float)MAC(3) / 16.0f, packed);
++   /* PGXP shadow of the ColorFIFO push: only consumed when both PGXP and
++    * precise colour (HDR) are active. Skipping the float conversions, FIFO
++    * shuffle and fog-ring write when off eliminates dead work on every GTE
++    * lighting/colour instruction; PGXP_InvalidateVertexFIFO retires DR[20..22]
++    * and the fog ring on an off-to-on mode transition. */
++   if (psx_pgxp_color && PGXP_GetModes())
++      PGXP_pushRGBf((float)MAC(1) / 16.0f,
++                    (float)MAC(2) / 16.0f,
++                    (float)MAC(3) / 16.0f, packed);
+ }
+ 
+ static INLINE int16_t Lm_B(unsigned int which, int32_t value, int lm)
+@@ -1271,7 +1264,10 @@ static INLINE void check_mac_overflow(int64_t value)
+       FLAGS |= 1 << 16;
+ }
+ 
+-static INLINE void TransformXY(int64_t h_div_sz, float precise_h_div_sz, float precise_z)
++static INLINE float pgxp_precise_z(int64_t acc);
++static INLINE float pgxp_precise_h_div_sz(float precise_z);
++
++static INLINE void TransformXY(int64_t h_div_sz, int64_t precise_z_acc)
+ {
+ 
+    /* Widescreen-hack horizontal aspect scale, as Q16 fixed point
+@@ -1292,12 +1288,15 @@ static INLINE void TransformXY(int64_t h_div_sz, float precise_h_div_sz, float p
+       36045, /* 5: 21:9   (0.55) */
+       24249  /* 6: 32:9   (0.37) */
+    };
+-   unsigned ws_idx     = (unsigned)widescreen_hack_aspect_ratio_setting;
+-   int32_t  aspect_q16 = ws_aspect_q16[(ws_idx < 7) ? ws_idx : 1];
+-   int16_t  tmp;
++   int32_t aspect_q16 = 65536;
++   int16_t tmp;
+ 
+    if (widescreen_hack)
++   {
++      unsigned ws_idx = (unsigned)widescreen_hack_aspect_ratio_setting;
++      aspect_q16 = ws_aspect_q16[(ws_idx < 7) ? ws_idx : 1];
+       SET_MAC(0, F((int64_t)OFX + ((IR1 * h_div_sz * aspect_q16) >> 16)) >> 16);
++   }
+    else
+       SET_MAC(0, F((int64_t)OFX + IR1 * h_div_sz) >> 16);
+    tmp = Lm_G(0, MAC(0));
+@@ -1312,45 +1311,22 @@ static INLINE void TransformXY(int64_t h_div_sz, float precise_h_div_sz, float p
+ 
+    /* PGXP hack to add subpixel precision as well.
+     *
+-    * Gated on gMode. With PGXP off this whole block was still executing
+-    * on every transformed vertex: two conversions and a divide for the
+-    * screen offsets, the widescreen ratio, two multiply-adds, two
+-    * clamps, and then a call into PGXP_pushSXYZ2f which shuffles the
+-    * three-deep vertex FIFO and calls PGXP_CacheVertex - all so the
+-    * callee could check the mode and drop the result. The mode test
+-    * lived one level too deep.
+-    *
+-    * Nothing reads the shadow while gMode is zero: gpu_polygon.c selects
+-    * its DrawPolygon specialisation on the compile-time PGXP_LIT
+-    * parameter, so the code that would consult the FIFO is not the code
+-    * that runs. And because pgxp_precise_z and pgxp_precise_h_div_sz are
+-    * side-effect free in a non-PGXP_DIAG build, the compiler is free to
+-    * sink their work into this branch too, which takes the int64 to
+-    * double conversion and the projection divide off the path as well.
+-    *
+-    * PGXP_InvalidateVertexFIFO on the off-to-on transition covers the
+-    * one case this opens up: entries left behind from before PGXP was
+-    * enabled. They would in practice be rejected anyway, since
+-    * PGXP_GetVertex matches the stored value against the command word,
+-    * but relying on that is relying on a coincidence not happening. */
++    * Compute pgxp_precise_z and pgxp_precise_h_div_sz inside the mode check
++    * so the int64->double conversion and IEEE fdiv are never executed when
++    * PGXP is disabled (regardless of -fno-fast-math / FP exception rules). */
+    if (PGXP_GetModes())
+    {
+-      float fofx       = ((float)OFX / (float)(1 << 16));
+-      float fofy       = ((float)OFY / (float)(1 << 16));
+-      /* Same ratio as the integer path above, recovered from the Q16
+-       * constant (exact: aspect_q16 * 2^-16).  The PGXP shadow stays
+-       * float because precise_h_div_sz is float; only the ratio source
+-       * is shared so the two paths cannot drift apart. */
+-      float aspect     = widescreen_hack ? (float)aspect_q16 / 65536.0f : 1.0f;
++      float precise_z        = pgxp_precise_z(precise_z_acc);
++      float precise_h_div_sz = pgxp_precise_h_div_sz(precise_z);
++      float fofx             = ((float)OFX / (float)(1 << 16));
++      float fofy             = ((float)OFY / (float)(1 << 16));
++      float aspect           = widescreen_hack ? (float)aspect_q16 / 65536.0f : 1.0f;
+ 
+       /* Increased precision calculation (sub-pixel precision) */
+       float precise_x  = fofx + ((float)IR1 * precise_h_div_sz) * aspect;
+       float precise_y  = fofy + ((float)IR2 * precise_h_div_sz);
+ 
+-      /* Pack the freshly-written XY_FIFO[3] into a u32 for PGXP. The
+-       * previous code did `*((uint32*)&XY_FIFO[3])` which is a strict
+-       * aliasing violation; memcpy is well-defined and modern compilers
+-       * fold it into a single mov. */
++      /* Pack the freshly-written XY_FIFO[3] into a u32 for PGXP. */
+       uint32_t value;
+       memcpy(&value, &XY_FIFO(3), sizeof(value));
+ 
+@@ -1499,17 +1475,12 @@ static int32_t RTPS(uint32_t instr)
+ {
+  int64_t h_div_sz;
+  int64_t precise_z_acc;
+- float precise_z;
+- float precise_h_div_sz;
+  DECODE_FIELDS;
+ 
+  MultiplyMatrixByVector_PT(Matrices_Rot, 0, CRVectors_T, sf, lm, &precise_z_acc);
+  h_div_sz = Divide(H, Z_FIFO(3));
+ 
+- precise_z = pgxp_precise_z(precise_z_acc);
+- precise_h_div_sz  = pgxp_precise_h_div_sz(precise_z);
+-
+- TransformXY(h_div_sz, precise_h_div_sz, precise_z);
++ TransformXY(h_div_sz, precise_z_acc);
+  TransformDQ(h_div_sz);
+ 
+  return(15);
+@@ -1524,16 +1495,11 @@ static int32_t RTPT(uint32_t instr)
+  {
+   int64_t h_div_sz;
+   int64_t precise_z_acc;
+-  float precise_z;
+-  float precise_h_div_sz;
+ 
+   MultiplyMatrixByVector_PT(Matrices_Rot, i, CRVectors_T, sf, lm, &precise_z_acc);
+   h_div_sz = Divide(H, Z_FIFO(3));
+ 
+-  precise_z = pgxp_precise_z(precise_z_acc);
+-  precise_h_div_sz  = pgxp_precise_h_div_sz(precise_z);
+-
+-  TransformXY(h_div_sz, precise_h_div_sz, precise_z);
++  TransformXY(h_div_sz, precise_z_acc);
+ 
+   if(i == 2)
+    TransformDQ(h_div_sz);
+@@ -1634,7 +1600,7 @@ static INLINE void DPC(uint32_t instr)
+     * step, so the renderer's unsaturated mix would diverge from the console
+     * at the very endpoints the feature promises to match. Byte-range differences cannot clamp here; the check is uniformity.
+     * Skipping the cue degrades to the architectural post-fog bytes. */
+-   if (sf)
++   if (sf && psx_pgxp_color && psx_pgxp_fog && PGXP_GetModes())
+    {
+       int fog_ok = 1;
+       { int fi; for (fi = 0; fi < 3; fi++) {
+@@ -1688,7 +1654,7 @@ static int32_t DCPL(uint32_t instr)
+     * step, so the renderer's unsaturated mix would diverge from the console
+     * at the very endpoints the feature promises to match. DCPL's lit term reaches the clamp with bright over-range IR.
+     * Skipping the cue degrades to the architectural post-fog bytes. */
+-   if (sf)
++   if (sf && psx_pgxp_color && psx_pgxp_fog && PGXP_GetModes())
+    {
+       int fog_ok = 1;
+       { int fi; for (fi = 0; fi < 3; fi++) {
+@@ -1743,7 +1709,7 @@ static int32_t DPCS(uint32_t instr)
+     * step, so the renderer's unsaturated mix would diverge from the console
+     * at the very endpoints the feature promises to match. Byte-range differences cannot clamp here; the check is uniformity.
+     * Skipping the cue degrades to the architectural post-fog bytes. */
+-   if (sf)
++   if (sf && psx_pgxp_color && psx_pgxp_fog && PGXP_GetModes())
+    {
+       int fog_ok = 1;
+       { int fi; for (fi = 0; fi < 3; fi++) {
+@@ -1802,7 +1768,7 @@ static int32_t INTPL(uint32_t instr)
+    MAC_to_IR(lm);
+    /* Same guards as the other cue ops; IR reaches i16 full range, so the
+     * difference against FC genuinely can clamp here. */
+-   if (sf)
++   if (sf && psx_pgxp_color && psx_pgxp_fog && PGXP_GetModes())
+    {
+       int fog_ok = 1;
+       int32_t fog_ir[3];
 diff --git a/mednafen/psx/psx.h b/mednafen/psx/psx.h
 index d660727..811329a 100644
 --- a/mednafen/psx/psx.h
@@ -2550,6 +3670,25 @@ index d660727..811329a 100644
  
  extern unsigned psx_gpu_overclock_shift;
  
+diff --git a/pgxp/pgxp_gte.c b/pgxp/pgxp_gte.c
+index 0ba960c..ce5219a 100644
+--- a/pgxp/pgxp_gte.c
++++ b/pgxp/pgxp_gte.c
+@@ -99,6 +99,14 @@ void PGXP_InvalidateVertexFIFO(void)
+ 	SXY0.flags = 0;
+ 	SXY1.flags = 0;
+ 	SXY2.flags = 0;
++	/* Also retire ColorFIFO shadows (DR[20..22]) and the fog sidecar ring:
++	 * MAC_to_RGB_FIFO skips PGXP_pushRGBf while gMode is zero or precise
++	 * colour is off, so entries left behind from before a disable must not
++	 * survive an off-to-on transition. */
++	GTE_data_reg[20].flags = 0;
++	GTE_data_reg[21].flags = 0;
++	GTE_data_reg[22].flags = 0;
++	PGXP_GTE_InvalidateFogRing();
+ }
+ 
+ void PGXP_pushSXYZ2f(float _x, float _y, float _z, uint32_t _v)
 diff --git a/rhi/rhi_intf.c b/rhi/rhi_intf.c
 index fa4a623..fd2c695 100644
 --- a/rhi/rhi_intf.c
