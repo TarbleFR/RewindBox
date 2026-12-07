@@ -111574,7 +111574,7 @@ index 7e5ea54..8002970 100644
  
  void VertexProgramDecompiler::SetDSTVec(const std::string& code)
 diff --git a/rpcs3/Emu/RSX/RSXFIFO.cpp b/rpcs3/Emu/RSX/RSXFIFO.cpp
-index a36ce52..e1444ce 100644
+index a36ce52..2596c37 100644
 --- a/rpcs3/Emu/RSX/RSXFIFO.cpp
 +++ b/rpcs3/Emu/RSX/RSXFIFO.cpp
 @@ -1,4 +1,5 @@
@@ -111613,7 +111613,7 @@ index a36ce52..e1444ce 100644
  #endif
  		}
  
-@@ -65,12 +78,100 @@ namespace rsx
+@@ -65,12 +78,124 @@ namespace rsx
  
  		void FIFO_control::idle_wait()
  		{
@@ -111679,12 +111679,35 @@ index a36ce52..e1444ce 100644
 +				if (ios_always || rpcs3::ios::thermal::event_waits())
 +				{
 +					// Only for a FIFO that is empty because PUT equals the internal GET, tested on the very value the
-+					// wait compares (a PUT written after this load clears the monitor). Other empty states (a block
-+					// waiting for the rest of its commands, a memory watch spinning in place) keep the yield alone.
++					// wait compares (a PUT written after this load clears the monitor). A block waiting for the rest of
++					// its commands keeps the yield alone.
 +					// A flush request posted by another thread on another line is seen at the next turn, once the WFE has
 +					// ended (an interrupt or an event of the system): how long that takes on the device is measured
 +					// (REWINDBOX_EVENT_WAIT_LATENCY_932, THERMAL931 wfe_latency_us), not assumed.
++					//
++					// REWINDBOX_RSX_SPIN_WATCH_959: a memory watch spinning in place (the FIFO executed a jump to itself,
++					// read() returns FIFO_EMPTY while the jump word is unchanged) waits the same way on the jump word
++					// itself: the guest publishes the commands behind it by patching that word (PUT may already be
++					// ahead and does not move), so the patch clears the monitor and ends the WFE. GTA V, live capture of
++					// Core 957 (December 2026): 791,936 yields of the RSX FIFO and 882,941 Mach traps in the 5 s of
++					// window 150 (COREPROF YIELD957 rsx_fifo, SCHED918); 1,364 patched jumps starting a validation
++					// epoch in window 114 (EPOCH909 put_patched); event waits on and not one turn of this wait in
++					// window 148 (THERMAL931 rsx_idle_waits=0): PUT was past the jump, so every turn of the RSX thread
++					// was a scheduler call. What read() tests, the 1 ms grace before the park and the bounds of the
++					// turns are unchanged; a patch seen during a turn is read at once, without the yield. From this core
++					// these turns count with the others (THERMAL931 rsx_idle_waits, the WFE latency histogram).
 +					const void* ios_word = &m_ctrl->put.raw();
++					u32 ios_waiting_for = m_internal_get;
++					bool ios_spin_watch = false;
++					if (m_memwatch_addr && m_internal_get == m_memwatch_addr && !m_remaining_commands)
++					{
++						if (const u32 ios_watch_addr = m_iotable->get_addr(m_memwatch_addr); ios_watch_addr + 1)
++						{
++							ios_word = vm::base(ios_watch_addr);
++							ios_waiting_for = m_memwatch_cmp;
++							ios_spin_watch = true;
++						}
++					}
 +					const u32 ios_turns = ios_always ? rpcs3::ios::rsx_idle_park::grace_event_turns : 1;
 +					static const u64 ios_budget_ticks = rpcs3::ios::event_wait::counter_hz() / 1'000'000 * rpcs3::ios::rsx_idle_park::grace_event_budget_ns / 1'000;
 +					const u64 ios_begin_ticks = ios_always ? rpcs3::ios::event_wait::counter_now() : 0;
@@ -111695,13 +111718,14 @@ index a36ce52..e1444ce 100644
 +							break; // the turns of this device are longer than the self-test's: the yield now
 +						}
 +						const u32 ios_seen = rpcs3::ios::event_wait::load32(ios_word);
-+						be_t<u32> ios_put{};
-+						std::memcpy(&ios_put, &ios_seen, sizeof(ios_seen));
-+						if (static_cast<u32>(ios_put) != m_internal_get || m_remaining_commands)
++						be_t<u32> ios_value{};
++						std::memcpy(&ios_value, &ios_seen, sizeof(ios_seen));
++						if (static_cast<u32>(ios_value) != ios_waiting_for || m_remaining_commands)
 +						{
-+							if (ios_turn)
++							if (ios_turn || ios_spin_watch)
 +							{
-+								// The guest wrote PUT during a turn: its commands are read now, without the yield.
++								// The guest wrote PUT, or patched the jump, during a turn: its commands are read now,
++								// without the yield.
 +								return;
 +							}
 +							break;
@@ -111715,7 +111739,7 @@ index a36ce52..e1444ce 100644
  				std::this_thread::yield();
  			}
  		}
-@@ -107,6 +208,46 @@ namespace rsx
+@@ -107,6 +232,46 @@ namespace rsx
  		template <bool Full>
  		inline u32 FIFO_control::read_put() const
  		{
@@ -111762,7 +111786,7 @@ index a36ce52..e1444ce 100644
  			if constexpr (!Full)
  			{
  				return m_ctrl->put & ~3;
-@@ -120,7 +261,18 @@ namespace rsx
+@@ -120,7 +285,18 @@ namespace rsx
  
  				return m_ctrl->put.and_fetch(~3);
  			}
@@ -111781,7 +111805,7 @@ index a36ce52..e1444ce 100644
  
  		std::pair<bool, u32> FIFO_control::fetch_u32_refill(u32 addr)
  		{
-@@ -167,6 +319,30 @@ namespace rsx
+@@ -167,6 +343,30 @@ namespace rsx
  					m_cache_size = put - m_cache_addr;
  				}
  
@@ -111812,7 +111836,7 @@ index a36ce52..e1444ce 100644
  				// Atomic FIFO debug options
  				const bool force_cache_fill = g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::atomic_ordered;
  				const bool strict_fetch_ordering = g_cfg.core.rsx_fifo_accuracy >= rsx_fifo_mode::atomic_ordered;
-@@ -178,15 +354,11 @@ namespace rsx
+@@ -178,15 +378,11 @@ namespace rsx
  				u32 bytes_read = 0;
  				const auto next_cache_line = [&](u32 current)
  				{
@@ -111833,7 +111857,7 @@ index a36ce52..e1444ce 100644
  				};
  
  				// Find the next set bit after every iteration
-@@ -252,6 +424,14 @@ namespace rsx
+@@ -252,6 +448,14 @@ namespace rsx
  						i = (i + m_cache_line_count - 1) % m_cache_line_count;
  					}
  				}
@@ -111848,7 +111872,7 @@ index a36ce52..e1444ce 100644
  			}
  
  			const auto ret = read_from_ptr_unsafe<be_t<u32>>(+m_cache[0], addr - m_cache_addr);
-@@ -262,6 +442,15 @@ namespace rsx
+@@ -262,6 +466,15 @@ namespace rsx
  		{
  			invalidate_cache();
  
@@ -111864,7 +111888,7 @@ index a36ce52..e1444ce 100644
  			if (spin_cmd && m_ctrl->get == get)
  			{
  				m_memwatch_addr = get;
-@@ -394,7 +583,10 @@ namespace rsx
+@@ -394,7 +607,10 @@ namespace rsx
  			if (m_remaining_commands)
  			{
  				// Previous block aborted to wait for PUT pointer
@@ -111876,7 +111900,7 @@ index a36ce52..e1444ce 100644
  				return;
  			}
  
-@@ -451,6 +643,47 @@ namespace rsx
+@@ -451,6 +667,47 @@ namespace rsx
  				}
  			}
  
@@ -111924,7 +111948,7 @@ index a36ce52..e1444ce 100644
  			if (m_cmd & RSX_METHOD_NON_METHOD_CMD_MASK) [[unlikely]]
  			{
  				if ((m_cmd & RSX_METHOD_OLD_JUMP_CMD_MASK) == RSX_METHOD_OLD_JUMP_CMD ||
-@@ -499,6 +732,14 @@ namespace rsx
+@@ -499,6 +756,14 @@ namespace rsx
  					{
  						data.reg = FIFO_ERROR;
  					}
@@ -111939,7 +111963,7 @@ index a36ce52..e1444ce 100644
  					else
  					{
  						data.reg = FIFO_EMPTY;
-@@ -704,10 +945,24 @@ namespace rsx
+@@ -704,10 +969,24 @@ namespace rsx
  			{
  			case FIFO::FIFO_NOP:
  			{
@@ -111964,7 +111988,7 @@ index a36ce52..e1444ce 100644
  				}
  
  				fifo_ctrl->sync_get_force();
-@@ -722,10 +977,25 @@ namespace rsx
+@@ -722,10 +1001,25 @@ namespace rsx
  					performance_counters.FIFO_idle_timestamp = get_system_time();
  					performance_counters.state = FIFO::state::empty;
  					fifo_ctrl->reset_idle_wait();
@@ -111990,7 +112014,7 @@ index a36ce52..e1444ce 100644
  				}
  
  				return;
-@@ -757,6 +1027,9 @@ namespace rsx
+@@ -757,6 +1051,9 @@ namespace rsx
  					{
  						performance_counters.FIFO_idle_timestamp = get_system_time();
  						sync_point_request.release(true);
@@ -112000,7 +112024,7 @@ index a36ce52..e1444ce 100644
  					}
  
  					performance_counters.state = FIFO::state::spinning;
-@@ -805,6 +1078,9 @@ namespace rsx
+@@ -805,6 +1102,9 @@ namespace rsx
  						// Check for missing step flags, in case the user is single-stepping in the debugger
  						if ((cmd0 & RSX_METHOD_CALL_CMD_MASK) == RSX_METHOD_CALL_CMD && cpu_flag::dbg_step - state)
  						{
@@ -112010,7 +112034,7 @@ index a36ce52..e1444ce 100644
  							fifo_ctrl->set_get(cmd0 & RSX_METHOD_CALL_OFFSET_MASK);
  							last_known_code_start = ctrl->get;
  							fifo_ret_addr += 4;
-@@ -826,6 +1102,9 @@ namespace rsx
+@@ -826,6 +1126,9 @@ namespace rsx
  			state != FIFO::state::running)
  		{
  			performance_counters.state = FIFO::state::running;
@@ -112020,7 +112044,7 @@ index a36ce52..e1444ce 100644
  
  			// Hack: Delay FIFO wake-up according to setting
  			// NOTE: The typical spin setup is a NOP followed by a jump-to-self
-@@ -946,7 +1225,8 @@ namespace rsx
+@@ -946,7 +1249,8 @@ namespace rsx
  			{
  				method(m_ctx, reg, value);
  
@@ -115642,7 +115666,7 @@ index af6a25a..1fe638f 100644
  		decompiler.device_props.has_native_half_support = pdev->get_shader_types_support().allow_float16;
  	}
 diff --git a/rpcs3/Emu/RSX/VK/VKFramebuffer.cpp b/rpcs3/Emu/RSX/VK/VKFramebuffer.cpp
-index 572935e..eaff79b 100644
+index 572935e..3dffc1b 100644
 --- a/rpcs3/Emu/RSX/VK/VKFramebuffer.cpp
 +++ b/rpcs3/Emu/RSX/VK/VKFramebuffer.cpp
 @@ -24,7 +24,13 @@ namespace vk
@@ -115659,6 +115683,22 @@ index 572935e..eaff79b 100644
  		{}
  	};
  
+@@ -96,6 +102,15 @@ namespace vk
+ 		views.push_back(std::make_unique<vk::image_view>(dev, attachment, VK_IMAGE_VIEW_TYPE_2D, format, vk::default_component_map, range));
+ 		auto value = std::make_unique<vk::framebuffer_holder>(dev, renderpass, width, height, std::move(views));
+ 		auto ret = value.get();
++#ifdef RPCS3_IOS
++		// REWINDBOX_OPAQUE_PRESENT_959: this overload serves the swapchain images only (VKPresent.cpp), which every iOS
++		// frame now draws into. iOS presents from 3 drawables, so an image comes back every third frame, and
++		// remove_unused_framebuffers had dropped its framebuffer at the end of the frame before: one image view and one
++		// framebuffer were built and destroyed per frame. The cache keeps one reference to it instead; the swapchain
++		// rebuild (remove_framebuffers_with_image, once the device is idle) and clear_framebuffer_cache, called before
++		// the swapchain is destroyed, still remove it.
++		ret->add_ref();
++#endif
+ 
+ 		g_framebuffers_cache[key.encoded].push_back(std::move(value));
+ 		return ret;
 diff --git a/rpcs3/Emu/RSX/VK/VKGSRender.cpp b/rpcs3/Emu/RSX/VK/VKGSRender.cpp
 index 63cab28..fcb99d4 100644
 --- a/rpcs3/Emu/RSX/VK/VKGSRender.cpp
@@ -117323,7 +117363,7 @@ index 6cbb33c..2c6891b 100644
  	template<class T>
  	T* get_compute_task();
 diff --git a/rpcs3/Emu/RSX/VK/VKOverlays.cpp b/rpcs3/Emu/RSX/VK/VKOverlays.cpp
-index eaa2e3a..8c2db92 100644
+index eaa2e3a..d1c8592 100644
 --- a/rpcs3/Emu/RSX/VK/VKOverlays.cpp
 +++ b/rpcs3/Emu/RSX/VK/VKOverlays.cpp
 @@ -248,10 +248,18 @@ namespace vk
@@ -117360,7 +117400,22 @@ index eaa2e3a..8c2db92 100644
  	}
  
  	void attachment_clear_pass::run(vk::command_buffer& cmd, vk::framebuffer* target, VkRect2D rect, u32 clearmask, color4f color, VkRenderPass render_pass)
-@@ -859,9 +872,14 @@ namespace vk
+@@ -824,6 +837,14 @@ namespace vk
+ 		overlay_pass::run(cmd, { 0, 0, target->width(), target->height() }, target, std::vector<vk::image_view*>{}, render_pass);
+ 	}
+ 
++#ifdef RPCS3_IOS
++	void present_alpha_pass::run(vk::command_buffer& cmd, vk::framebuffer* target, VkRenderPass render_pass)
++	{
++		region = { { 0, 0 }, { target->width(), target->height() } };
++		overlay_pass::run(cmd, { 0, 0, target->width(), target->height() }, target, std::vector<vk::image_view*>{}, render_pass);
++	}
++#endif
++
+ 	stencil_clear_pass::stencil_clear_pass()
+ 	{
+ 		vs_src =
+@@ -859,9 +880,14 @@ namespace vk
  		vp.height = static_cast<f32>(h);
  		vp.minDepth = 0.f;
  		vp.maxDepth = 1.f;
@@ -117375,7 +117430,7 @@ index eaa2e3a..8c2db92 100644
  	}
  
  	void stencil_clear_pass::run(vk::command_buffer& cmd, vk::render_target* target, VkRect2D rect, u32 stencil_clear, u32 stencil_write_mask, VkRenderPass render_pass)
-@@ -933,14 +951,15 @@ namespace vk
+@@ -933,14 +959,15 @@ namespace vk
  
  	void video_out_calibration_pass::run(vk::command_buffer& cmd, const areau& viewport, vk::framebuffer* target,
  		const rsx::simple_array<vk::viewable_image*>& src, f32 gamma, bool limited_rgb,
@@ -117394,10 +117449,34 @@ index eaa2e3a..8c2db92 100644
  		config.stereo_image_count = std::min(::size32(src), 2u);
  
 diff --git a/rpcs3/Emu/RSX/VK/VKOverlays.h b/rpcs3/Emu/RSX/VK/VKOverlays.h
-index e354d23..c494090 100644
+index e354d23..90eed73 100644
 --- a/rpcs3/Emu/RSX/VK/VKOverlays.h
 +++ b/rpcs3/Emu/RSX/VK/VKOverlays.h
-@@ -240,7 +240,7 @@ namespace vk
+@@ -194,6 +194,23 @@ namespace vk
+ 		void run(vk::command_buffer& cmd, vk::framebuffer* target, VkRect2D rect, u32 clearmask, color4f color, VkRenderPass render_pass);
+ 	};
+ 
++#ifdef RPCS3_IOS
++	// REWINDBOX_OPAQUE_PRESENT_959 (VKPresent.cpp): alpha 1 over the whole swapchain image, color untouched (write
++	// mask A). The swapchain framebuffer wraps a WSI VkImage, with no vk::image to give a sample count: one sample.
++	struct present_alpha_pass : public attachment_clear_pass
++	{
++		present_alpha_pass()
++		{
++			clear_color = { 0.f, 0.f, 0.f, 1.f };
++			colormask = { 0.f, 0.f, 0.f, 1.f };
++			renderpass_config.set_color_mask(0, false, false, false, true);
++			renderpass_config.set_multisample_state(1, 0xFFFF, false, false, false);
++		}
++
++		void run(vk::command_buffer& cmd, vk::framebuffer* target, VkRenderPass render_pass);
++	};
++#endif
++
+ 	struct stencil_clear_pass : public overlay_pass
+ 	{
+ 		VkRect2D region = {};
+@@ -240,7 +257,7 @@ namespace vk
  
  		void run(vk::command_buffer& cmd, const areau& viewport, vk::framebuffer* target,
  			const rsx::simple_array<vk::viewable_image*>& src, f32 gamma, bool limited_rgb,
@@ -117797,7 +117876,7 @@ index 712505e..905061a 100644
  	}
  }
 diff --git a/rpcs3/Emu/RSX/VK/VKPresent.cpp b/rpcs3/Emu/RSX/VK/VKPresent.cpp
-index a604696..53029ff 100644
+index a604696..63c51a9 100644
 --- a/rpcs3/Emu/RSX/VK/VKPresent.cpp
 +++ b/rpcs3/Emu/RSX/VK/VKPresent.cpp
 @@ -12,6 +12,19 @@
@@ -117925,13 +118004,13 @@ index a604696..53029ff 100644
  	m_device->rebalance_memory_type_usage();
 -	vk::vmm_check_memory_usage();
 +	const auto memory_pressure = vk::vmm_check_memory_usage();
-+
-+	// Reuse the sampled severity. The old path queried process and Vulkan
-+	// memory twice per frame and could observe two different hysteresis states.
-+	m_rtts.trim(*m_current_command_buffer, memory_pressure);
  
 -	// m_rtts storage is double buffered and should be safe to tag on frame boundary
 -	m_rtts.trim(*m_current_command_buffer, vk::vmm_determine_memory_load_severity());
++	// Reuse the sampled severity. The old path queried process and Vulkan
++	// memory twice per frame and could observe two different hysteresis states.
++	m_rtts.trim(*m_current_command_buffer, memory_pressure);
++
 +#ifdef RPCS3_IOS
 +	// CELL573_TEXTURE_RESIDENCY: above the soft cap, release textures no draw has
 +	// looked up for a while. Bound textures stay; every cached descriptor of the
@@ -118112,7 +118191,17 @@ index a604696..53029ff 100644
  			single_target_pass = vk::get_renderpass(*m_device, key);
  			ensure(single_target_pass != VK_NULL_HANDLE);
  
-@@ -880,18 +1091,31 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
+@@ -788,6 +999,9 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
+ 	{
+ 		// Clear the window background to black
+ 		VkClearColorValue clear_black {};
++#ifdef RPCS3_IOS
++		clear_black.float32[3] = 1.f; // REWINDBOX_OPAQUE_PRESENT_959: opaque black (see the transfer below)
++#endif
+ 		vk::change_image_layout(*m_current_command_buffer, target_image, target_layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, subresource_range);
+ 		target_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+ 		vkCmdClearColorImage(*m_current_command_buffer, target_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear_black, 1, &subresource_range);
+@@ -880,18 +1094,31 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
  			metal_fx_input->change_layout(*m_current_command_buffer, VK_IMAGE_LAYOUT_GENERAL);
  			metal_fx_output->change_layout(*m_current_command_buffer, VK_IMAGE_LAYOUT_GENERAL);
  
@@ -118145,7 +118234,7 @@ index a604696..53029ff 100644
  			{
  				image_to_flip = metal_fx_output;
  				buffer_width = metal_fx_output->width();
-@@ -904,7 +1128,19 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
+@@ -904,7 +1131,34 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
  		}
  #endif
  
@@ -118153,20 +118242,35 @@ index a604696..53029ff 100644
 +#ifdef RPCS3_IOS
 +		// REWINDBOX_POST_AA_942 (ios/IOSPostAA942.h): the frame of a title whose own anti-aliasing is bypassed goes to
 +		// the screen through the calibration pass, which then also runs FXAA on it. One view, scaled by the pass's own
-+		// linear sampler: only the Bilinear output mode comes here (Nearest, MetalFX and FSR keep their path). The pass samples the whole source image
-+		// where the transfer below copies the displayed region only, so a source larger than that region (a cropped
-+		// surface) keeps the transfer.
-+		const bool ios_post_aa = image_to_flip && !image_to_flip2 && !avconfig.stereo_enabled &&
-+			image_to_flip->width() == buffer_width && image_to_flip->height() == buffer_height &&
-+			m_output_scaling == output_scaling_mode::bilinear && rpcs3::ios::post_aa::wanted();
++		// linear sampler: FXAA runs for the Bilinear output mode only. The pass samples the whole source image where the
++		// transfer below copies the displayed region only, so a source larger than that region (a cropped surface)
++		// keeps the transfer.
++		//
++		// REWINDBOX_OPAQUE_PRESENT_959: the image handed to iOS is opaque. The swapchain asks for an opaque composite
++		// alpha, so MoltenVK marks the CAMetalLayer opaque, and the display of an opaque layer holding pixels whose
++		// alpha is not 1 is undefined. The PS3 video output ignores alpha, but the transfer below copied the alpha of
++		// the guest's surface (an X8R8G8B8 surface keeps whatever its shaders wrote there, MetalFX passes it on) and the
++		// bars were cleared to a transparent black. Reported in GTA V (December 2026): blue artifacts in cutscenes, gone
++		// while a screenshot or a screen recording is taken, which composite the layer. The Bilinear, MetalFX and FSR
++		// outputs of a whole surface now go through the calibration pass, which writes alpha 1 in the same draw instead
++		// of the transfer (no extra pass; FSR runs its upscale first and the pass draws the result 1:1 in place of
++		// FSR's own blit); the bars are cleared to opaque black; the other transfers (Nearest, a cropped surface) are
++		// followed by an alpha-only write. The color values on the screen are unchanged. On iOS this branch is the
++		// common one; the [[unlikely]] below is only a layout hint.
++		const bool ios_whole_source = image_to_flip && !image_to_flip2 && !avconfig.stereo_enabled &&
++			image_to_flip->width() == buffer_width && image_to_flip->height() == buffer_height;
++		const bool ios_post_aa = ios_whole_source && m_output_scaling == output_scaling_mode::bilinear && rpcs3::ios::post_aa::wanted();
++		const bool ios_opaque_pass = ios_whole_source && (m_output_scaling == output_scaling_mode::bilinear ||
++			m_output_scaling == output_scaling_mode::metal_fx || m_output_scaling == output_scaling_mode::fsr);
 +#else
 +		const bool ios_post_aa = false;
++		constexpr bool ios_opaque_pass = false;
 +#endif
-+		if (!use_full_rgb_range_output || !rsx::fcmp(avconfig.gamma, 1.f) || avconfig.stereo_enabled || ios_post_aa) [[unlikely]]
++		if (!use_full_rgb_range_output || !rsx::fcmp(avconfig.gamma, 1.f) || avconfig.stereo_enabled || ios_post_aa || ios_opaque_pass) [[unlikely]]
  		{
  			if (image_to_flip) calibration_src.push_back(image_to_flip);
  			if (image_to_flip2) calibration_src.push_back(image_to_flip2);
-@@ -940,7 +1176,13 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
+@@ -940,7 +1194,13 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
  
  			vk::get_overlay_pass<vk::video_out_calibration_pass>()->run(
  				*m_current_command_buffer, areau(aspect_ratio), direct_fbo, calibration_src,
@@ -118181,6 +118285,27 @@ index a604696..53029ff 100644
  
  			direct_fbo->release();
  		}
+@@ -962,6 +1222,20 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
+ 			}
+ 
+ 			m_upscaler->scale_output(*m_current_command_buffer, image_to_flip, target_image, target_layout, rgn, UPSCALE_AND_COMMIT | UPSCALE_DEFAULT_VIEW);
++#ifdef RPCS3_IOS
++			// REWINDBOX_OPAQUE_PRESENT_959: the transfer carried the alpha of its source; the presented image is opaque.
++			vk::change_image_layout(*m_current_command_buffer, target_image, target_layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, subresource_range);
++			target_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
++
++			const auto key = vk::get_renderpass_key(m_swapchain->get_surface_format());
++			single_target_pass = vk::get_renderpass(*m_device, key);
++			ensure(single_target_pass != VK_NULL_HANDLE);
++
++			direct_fbo = vk::get_framebuffer(*m_device, m_swapchain_dims.width, m_swapchain_dims.height, VK_FALSE, single_target_pass, m_swapchain->get_surface_format(), target_image);
++			direct_fbo->add_ref();
++			vk::get_overlay_pass<vk::present_alpha_pass>()->run(*m_current_command_buffer, direct_fbo, single_target_pass);
++			direct_fbo->release();
++#endif
+ 		}
+ 	}
+ 
 diff --git a/rpcs3/Emu/RSX/VK/VKProgramBuffer.h b/rpcs3/Emu/RSX/VK/VKProgramBuffer.h
 index ad7d5a0..d050618 100644
 --- a/rpcs3/Emu/RSX/VK/VKProgramBuffer.h
