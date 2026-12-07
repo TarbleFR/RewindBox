@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "def57cb3419a4956dcb2b67fc13deea07147d62f",
-  "run": 47907121210,
-  "job": 146934496488,
+  "source": "6f773ef97c72d701e31d07273278dfb43eede0b6",
+  "run": 47917045901,
+  "job": 146969663608,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16099224107,
-  "name": "MeloNX-engine-def57cb3419a4956dcb2b67fc13deea07147d62f",
-  "bytes": 101774783,
-  "sha256": "b2f21dcb1add96d7aa00fe01bb7f2792bf0d9ab2c2eb2949b668fa44ea16f641",
-  "expiresAt": "2027-03-07T20:04:46Z",
+  "artifact": 16103927547,
+  "name": "MeloNX-engine-6f773ef97c72d701e31d07273278dfb43eede0b6",
+  "bytes": 101776922,
+  "sha256": "a9eedce6a83f813a4fcbf91efa83d77d17eefeb6d888fb6d07d12291c6076037",
+  "expiresAt": "2027-03-07T20:55:57Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "d802a42dc1cb550f590b5d75f94392e89d4229024cda069f3070e88473c3f7e7",
+      "sha256": "cb9c296da47377ce929bf2e8fec63efe1b743a96f42a061fbb0b2dac3b8d64f3",
       "bytes": 39475112
     },
     "iossimulator-arm64": {
-      "sha256": "2b359024ad2e30703abb560b5590910e88a8820249dc5238fe8a9857acfa8284",
+      "sha256": "cb9b3da31f1ccd7ff4fac04856f14a6791a1cd22c985c344dc72e9f96f89b519",
       "bytes": 39800136
     }
   },
   "identities": {
-    "ios-arm64": "01db548467d0284b7c03be7720d74583677af69d97f36db790deceab1aca0fcd",
-    "iossimulator-arm64": "f2cd856f65a9a4c16e4e4808ba4778261d3ea65c2fe87bfa643bcdaee62826a6"
+    "ios-arm64": "2602efccf176321de4e074eae0a88a752ad15dca226487f3f8e6298aab4184de",
+    "iossimulator-arm64": "28bebb0db73fdc8bd058422e8297c2f3a879d611226fee6e6438e3531eec8889"
   },
-  "contractSha256": "1a672943b19092c56babd724a8040ddd2e8e6719b7dc2720c2fdfe00f9eb5a78",
-  "resultSha256": "3a1d7a375b9a75c22e41a5040ba522cd68364bd626dc576a0a10d50947b50212",
-  "packagedFingerprint": "7f64b3c23009d110d4ec4cd0d0cffa60a5a3875410cdb2e899c1a02538ba4312",
+  "contractSha256": "e7fb3985e70c74016f91a740e9cdddd3aa6b2a98671ce3cfe03838a9558d994c",
+  "resultSha256": "bb08261dfdf0d1190ac6a567e96a0d7188375b7af26ac774894ec1993f8f70c5",
+  "packagedFingerprint": "a8df170af485ca56118ac937e32c9b9e7bf1d249c7af24e9cb64e514c9bb8a62",
   "replaces": {
-    "source": "ffd1805bc43029fa09f4202244b2da180c96a392",
-    "run": 47895100698,
-    "artifact": 16095288351,
-    "packagedFingerprint": "33b63a6134ff7e3415a6188d2f510a1faa733dc57895834fabbd62bb5e698370",
-    "reason": "Core ffd1805bc plus one adapter, every title: adapt_audio_output_reuse (CompatLayerHardwareDeviceSession.cs, AudioDeviceSession.cs) - the compatibility layer's QueueBuffer converts PCM16 into an array the session keeps (replaced only when the size changes, kept up to 512 KiB; the conversion writes every byte of it), lends it as the buffer's Data for the real session's QueueBuffer call (every backend copies it there) and gives the buffer its own samples back; a buffer registered for conversion without a downmix takes its PCM16 snapshot from the session's free snapshots of that size (at most 4, up to 256 KiB each), read from the guest at the same point as before, tracked (at most 8) until its conversion, then freed; a buffer unregistered before its conversion keeps its snapshot, a null one is passed on as before; a downmix, the same format, no data or a larger buffer keep the delivered path; FlushToHardware holds the buffers it queues (at most 4) in a stack array instead of a new one (same order, counters and calls); one uncontended lock per session. Context measured on core 866451b57 (IPA 895 capture, segment 4): the Horizon audio service thread allocates 0.56 to 0.74 MiB/s (median 0.70) in the 61 windows that report it, median 5.7 % of the process's managed allocations; every output session converts PcmInt16 to PcmFloat on the Apple backend. Checked here: fresh 199-adapter preparation, the two files only, second application refused, reversal exact, Ryujinx.Audio built with no new warning, contract 571 checks, adapter order 199; an independent review found one defect, fixed before the commit (UnregisterBuffer(null), ignored by every backend, would have thrown). The two files are declared under the existing host-thread-class gate (deferred in build-smoke; its static part already failed on the previous head). Not run on a device; audio not validated on a device; no gain claimed."
+    "source": "def57cb3419a4956dcb2b67fc13deea07147d62f",
+    "run": 47907121210,
+    "artifact": 16099224107,
+    "packagedFingerprint": "7f64b3c23009d110d4ec4cd0d0cffa60a5a3875410cdb2e899c1a02538ba4312",
+    "reason": "Core def57cb34 plus one adapter, every title: adapt_small_array_spares (MemoryOwner.cs) - an array from 1 KiB to under 85,000 bytes returned while its length is pooled waits as a small spare (at most 8 of a length, 8 MiB in all, the oldest first), released 3 s after its return as a small primary is, by its own timer; a rent of that length takes a spare in place of the primary, as for large arrays; large arrays, their spares, budgets (64 and 96 MiB) and 30 s, the lengths allocated, the search and every caller unchanged. Context measured on core 866451b57 (IPA 895 capture, segment 4, 57 windows from the eleventh, 390 s of play): 11.76 MiB/s of managed allocations; on the GPU thread texture synchronisation allocates 1.05 MiB/s (0.91 KiB per call) and the texture array updates that contain most of them 1.48 MiB/s (21 KiB per call); the code shows a texture conversion's array rented on the GPU thread and returned by the render thread after the upload, and same-length small arrays in flight together each allocated anew and dropped. Source 6f773ef97 merges the lot commit 09947e032 with another agent's IPA 897 delivery request (delivery files only). Checked here: fresh 200-adapter preparation changing MemoryOwner.cs only, adapter control on it, second application refused, Ryujinx.Graphics.Gpu with Ryujinx.Common built with no new warning, contract 571 checks, adapter order 200; an independent review found no defect. The existing streaming-memory gate (deferred in build-smoke) already failed its forward comparison on the previous head; MemoryOwner.cs joins its list. Not run on a device; no gain claimed."
   }
 }
