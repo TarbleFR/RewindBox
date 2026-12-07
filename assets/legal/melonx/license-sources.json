@@ -144,6 +144,21 @@
           "exact_copy": false
         }
       ]
+    },
+    {
+      "component": "libopus (Opus audio codec), compiled into the MeloNX engine",
+      "repository": "https://gitlab.xiph.org/xiph/opus.git",
+      "revision": "v1.5.2 (release archive opus-1.5.2.tar.gz, SHA-256 65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1)",
+      "distribution_scope": "compiled-into-embedded-runtime",
+      "files": [
+        {
+          "path": "libopus-COPYING.txt",
+          "sha256": "01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551",
+          "source_url": "https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz",
+          "upstream_path": "opus-1.5.2/COPYING",
+          "exact_copy": true
+        }
+      ]
     }
   ],
   "runtime_receipt": "MeloNX-native-identity.json in the delivered application"

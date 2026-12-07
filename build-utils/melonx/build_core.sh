@@ -37,6 +37,27 @@ test "$(dotnet --version)" = '10.0.100'
 dotnet workload install mobile-librarybuilder --skip-manifest-update
 python3 "$TASK_ROOT/build-utils/melonx/build_libhac.py" "$SOURCE_DIR" "$LIBHAC_DIR"
 python3 "$TASK_ROOT/build-utils/melonx/prepare_embedded.py" "$SOURCE_DIR"
+# RewindBox (adapt_native_opus): libopus 1.5.2, compiled into the Core by the project's RewindBoxNativeOpus target, from
+# its release archive (BSD-3-Clause), whose SHA-256 is fixed here. The target reads the extracted directory from
+# REWINDBOX_OPUS_ROOT.
+OPUS_ARCHIVE_SHA256='65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1'
+OPUS_DIRECTORY="$TASK_ROOT/.native-sources/libopus"
+OPUS_ARCHIVE="$OPUS_DIRECTORY/opus-1.5.2.tar.gz"
+mkdir -p "$OPUS_DIRECTORY"
+if [ ! -f "$OPUS_ARCHIVE" ] || [ "$(shasum -a 256 "$OPUS_ARCHIVE" | cut -d ' ' -f 1)" != "$OPUS_ARCHIVE_SHA256" ]; then
+  rm -f "$OPUS_ARCHIVE"
+  curl -fsSL --retry 4 --retry-delay 5 -o "$OPUS_ARCHIVE" 'https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz' ||
+    curl -fsSL --retry 4 --retry-delay 5 -o "$OPUS_ARCHIVE" 'https://github.com/xiph/opus/releases/download/v1.5.2/opus-1.5.2.tar.gz'
+fi
+if [ "$(shasum -a 256 "$OPUS_ARCHIVE" | cut -d ' ' -f 1)" != "$OPUS_ARCHIVE_SHA256" ]; then
+  echo "RewindBox native Opus: opus-1.5.2.tar.gz does not have the fixed SHA-256" >&2
+  exit 1
+fi
+rm -rf "$OPUS_DIRECTORY/opus-1.5.2"
+tar -xzf "$OPUS_ARCHIVE" -C "$OPUS_DIRECTORY"
+export REWINDBOX_OPUS_ROOT="$OPUS_DIRECTORY/opus-1.5.2"
+test -s "$REWINDBOX_OPUS_ROOT/include/opus.h"
+test -s "$REWINDBOX_OPUS_ROOT/COPYING"
 RUNTIME_TARGETS=(ios-arm64)
 if [ "${MELONX_BUILD_SIMULATOR:-0}" = '1' ]; then RUNTIME_TARGETS+=(iossimulator-arm64); fi
 for MELONX_RUNTIME in "${RUNTIME_TARGETS[@]}"; do
@@ -92,9 +113,27 @@ if ! grep -aq 'RewindBox suspension pending 1: g_fSuspensionPending is 1 while a
   exit 1
 fi
 echo "RewindBox suspension pending: $MELONX_RUNTIME linked against the collector's g_fSuspensionPending"
+# RewindBox (adapt_native_opus): the linked library must hold libopus and bind HardwareOpusDecoder's calls inside the
+# image: libopus' file name (__FILE__ of opus_decode_native's assertions, mapped to the archive's directory) is in it,
+# and no opus_ symbol is imported (the DirectPInvoke calls bound to the hidden definitions) or exported.
+if ! grep -aq 'opus-1.5.2/src/opus_decoder.c' "$CORE"; then
+  echo "RewindBox native Opus: libopus is missing from $MELONX_RUNTIME" >&2
+  exit 1
+fi
+if grep -Eq '(^|[[:space:]])_opus_' <<<"$YIELD_IMPORTS"; then
+  echo "RewindBox native Opus: $MELONX_RUNTIME imports an opus_ symbol" >&2
+  exit 1
+fi
+if grep -Eq '(^|[[:space:]])_opus_' "$TASK_ROOT/dist/melonx/exports.txt"; then
+  echo "RewindBox native Opus: $MELONX_RUNTIME exports an opus_ symbol" >&2
+  exit 1
+fi
+echo "RewindBox native Opus: $MELONX_RUNTIME holds libopus 1.5.2, bound inside the image (no opus_ import or export)"
 otool -L "$CORE" > "$TASK_ROOT/dist/melonx/dependencies.txt"
 xcrun vtool -show-build "$CORE" > "$TASK_ROOT/dist/melonx/platform.txt"
 cp LICENSE.txt "$TASK_ROOT/dist/melonx/MeloNX-LICENSE.txt"
+# libopus' licence, verbatim from the archive compiled into the Core (also in assets/legal/melonx for the application).
+cp "$REWINDBOX_OPUS_ROOT/COPYING" "$TASK_ROOT/dist/melonx/libopus-COPYING.txt"
 git archive HEAD | gzip > "$TASK_ROOT/dist/melonx/upstream-source.tar.gz"
 python3 - "$TASK_ROOT" "$CORE" <<'PY'
 import hashlib, json, os, subprocess, sys
