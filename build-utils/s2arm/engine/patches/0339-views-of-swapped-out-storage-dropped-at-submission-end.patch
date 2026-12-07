@@ -1,0 +1,78 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index b28cf7648..1ba183f35 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -10553,6 +10553,20 @@ static const char *tex_widen_why(const tex_t *t) {
+ //   rh (10-26 any aspect ratio): the height the core gives (s2a_widen_tex_h; 0 = keep): a screen narrower than 16:9 widens heights instead (more picture above and below), the same storage swap
+ // Every table entry that holds the old storage takes the new one (the serial and finalized-serial tables, the sharing table: later objects on that storage get it too);
+ //   the old storage leaves the residency set once the submissions that used it complete. Returns the entries moved. tex_widen and the internal resolution (rs_rescale) use it
++// RewindBox (lean 0339; upstream 2e0ea191b, D-P64B): a live texture's views cached by serial and view parameters (g_vc) and by texture ID (g_treg view / alt / ar / im) were made
++//   from the storage the swap replaces, and each one retains it. vc_find drops such a view only when the same parameters are looked up again, and an ID's view goes when the ID is
++//   registered again: a texture object the game keeps alive and no longer reads kept the replaced storage alive, out of the residency set but never freed. Upstream at an internal
++//   resolution of 1.5x (iPhone): about 1.1 GB more every 300 frames, the game killed after 25 s; at 1x no storage is swapped. The swap notes (serial, old storage) here, and
++//   rb_swap_dead_views drops at the end of the submission only the views whose root storage is the old one; views made from the new storage stay. Not measured here.
++//   S2A_RB_SWAP_DROP_VIEWS=0: nothing noted, the views stay until looked up again, as before
++typedef struct { uint64_t ser; const void *old; } rb_swap_dead_t;
++static rb_swap_dead_t *g_rb_swap_dead; static uint32_t g_rb_swap_dead_n, g_rb_swap_dead_cap;   // under g_smu; emptied by rb_swap_dead_views
++static int g_rb_swap_drop = -1;   // S2A_RB_SWAP_DROP_VIEWS, read once by tex_swap_storage before it takes g_smu
++static void rb_swap_note_locked(uint64_t ser, const void *old) {   // caller holds g_smu
++    if (g_rb_swap_drop != 1) return;
++    if (g_rb_swap_dead_n == g_rb_swap_dead_cap) { uint32_t c = g_rb_swap_dead_cap ? 2 * g_rb_swap_dead_cap : 64; rb_swap_dead_t *q = realloc(g_rb_swap_dead, c * sizeof *q); if (q) { g_rb_swap_dead = q; g_rb_swap_dead_cap = c; } }
++    if (g_rb_swap_dead_n < g_rb_swap_dead_cap) g_rb_swap_dead[g_rb_swap_dead_n++] = (rb_swap_dead_t){ser, old};
++}
+ static int rb_swap_storage_locked(id<MTLTexture> base, id<MTLTexture> w) {
+     nvn_hmap *ms[] = {&g_by_serial, &g_ghost, &g_ghost_active, &g_alias}; int n = 0;
+     // 打包贴图（NvPkg）表里存的是 NvPkg 对象，贴图在它的 tex 里：同样换掉。原先只有 tex_widen 自己换，内部分辨率（rs_rescale）换不到——新存储没人持有，
+@@ -10560,14 +10574,18 @@ static int rb_swap_storage_locked(id<MTLTexture> base, id<MTLTexture> w) {
+     for (int m = 0; m < 4; m++)
+         for (uint32_t i = 0; i < ms[m]->cap; i++) {
+             void *v = ms[m]->vals[i]; if (!v) continue;
+-            if (v == (__bridge void *)base) { CFRelease(v); ms[m]->vals[i] = (void *)CFBridgingRetain(w); n++; }
+-            else if (m == 0) { __unsafe_unretained id o = (__bridge id)v; if ([o isKindOfClass:[NvPkg class]] && ((NvPkg *)o)->tex == base) { ((NvPkg *)o)->tex = w; n++; } }
++            if (v == (__bridge void *)base) { CFRelease(v); ms[m]->vals[i] = (void *)CFBridgingRetain(w); n++;
++                if (m == 0) { uint64_t ser; memcpy(&ser, ms[0]->keys + (size_t)i * ms[0]->klen, 8); rb_swap_note_locked(ser, (__bridge const void *)base); } }   // RewindBox (lean 0339): its cached views are of the old storage
++            else if (m == 0) { __unsafe_unretained id o = (__bridge id)v; if ([o isKindOfClass:[NvPkg class]] && ((NvPkg *)o)->tex == base) { ((NvPkg *)o)->tex = w; n++;
++                uint64_t ser; memcpy(&ser, ms[0]->keys + (size_t)i * ms[0]->klen, 8); rb_swap_note_locked(ser, (__bridge const void *)base); } }   // RewindBox (lean 0339): likewise
+         }
+     if (g_alias_set && CFSetContainsValue(g_alias_set, (__bridge const void *)base)) { CFSetRemoveValue(g_alias_set, (__bridge const void *)base); CFSetAddValue(g_alias_set, (__bridge const void *)w); }
+     g_ser_gen++;
+     return n;
+ }
+ static int tex_swap_storage(id<MTLTexture> base, id<MTLTexture> w) {
++    if (g_rb_swap_drop < 0) { const char *e = getenv("S2A_RB_SWAP_DROP_VIEWS"); g_rb_swap_drop = !(e && !strcmp(e, "0"));   // RewindBox (lean 0339)
++        MLOG("RewindBox: views of a storage replaced by a swap %s (lean 0339, S2A_RB_SWAP_DROP_VIEWS)", g_rb_swap_drop ? "are dropped at the end of the submission" : "stay until looked up again, as before"); }
+     pthread_mutex_lock(&g_smu);
+     int n=rb_swap_storage_locked(base,w);
+     pthread_mutex_unlock(&g_smu);
+@@ -13411,7 +13429,31 @@ void mtl_tb2_stats(uint64_t *binds, uint64_t *made, uint64_t *fail, uint64_t *ta
+ // Textures dropped as overwritten (alias_take_over) are still retained by the texture-ID views made from them (each view retains its base): drop those views and the serial's
+ //   view-cache set, so the memory goes once the GPU is done (11-05 Ocarina of Time Mac run: without this 597 MB of evicted depth textures stayed alive through views alone).
+ //   The IDs resolve again on their next use (g_ser_gen moved at the eviction). Submit thread, at the end of the submission; takes g_rmu then g_smu as everywhere else
++// RewindBox (lean 0339; upstream 2e0ea191b): the views noted by rb_swap_note_locked. A view's root storage is its cached root (rb_tex_root, NULL when the object is the storage
++//   itself); the old storage is compared by address and never dereferenced: while a view retains it the address cannot be reused. A main ID view of the old storage takes the ID's
++//   other views with it and the ID resolves again on its next use (pool_dirty); a 3D copy of its own (alt_copy) holds no old storage. Submit thread, g_smu then g_rmu as everywhere else
++static inline const void *rb_swap_root(void *v, void *root) { return root ? root : v; }
++static void rb_swap_dead_views(void) {
++    pthread_mutex_lock(&g_smu); uint32_t n = g_rb_swap_dead_n; rb_swap_dead_t *d = n ? malloc(n * sizeof *d) : NULL; if (d) memcpy(d, g_rb_swap_dead, n * sizeof *d); else n = 0; g_rb_swap_dead_n = 0; pthread_mutex_unlock(&g_smu);
++    if (!n) return;
++    pthread_mutex_lock(&g_rmu);
++    for (uint32_t k = 0; k < n; k++) {
++        const void *old = d[k].old;
++        vc_set *s = nvn_hm_get(&g_vc, &d[k].ser);
++        for (int i = 0; s && i < VC_WAYS; i++)
++            if (s->view[i] && rb_swap_root(s->view[i], rb_tex_root((__bridge id<MTLTexture>)s->view[i], NULL)) == old) { defer_obj_unref((__bridge id)s->view[i]); CFRelease(s->view[i]); s->view[i] = NULL; }
++        for (int h = (int)(uintptr_t)nvn_hm_get(&g_treg_ser, &d[k].ser); h; h = g_treg[h - 1].ser_next) {
++            treg_t *r = &g_treg[h - 1]; g_treg_ser_walk++;
++            if (r->view && rb_swap_root(r->view, r->view_root) == old) { treg_drop_views(r); pool_dirty(0, h - 1); continue; }
++            if (r->alt && !r->alt_copy && rb_swap_root(r->alt, r->alt_root) == old) treg_drop_alt(r);
++            if ((r->ar && rb_swap_root(r->ar, r->ar_root) == old) || (r->im && rb_swap_root(r->im, r->im_root) == old)) treg_drop_ar(r);   // treg_drop_ar drops the image class view too
++        }
++    }
++    pthread_mutex_unlock(&g_rmu);
++    free(d);
++}
+ static void alias_dead_views(void) {
++    rb_swap_dead_views();   // RewindBox (lean 0339): views of a storage a swap replaced
+     pthread_mutex_lock(&g_smu); uint32_t n = g_alias_dead_n; uint64_t *ser = n ? malloc(n * sizeof *ser) : NULL; if (ser) memcpy(ser, g_alias_dead_ser, n * sizeof *ser); else n = 0; g_alias_dead_n = 0; pthread_mutex_unlock(&g_smu);
+     if (!n) return;
+     pthread_mutex_lock(&g_rmu);
