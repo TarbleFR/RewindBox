@@ -117486,7 +117486,7 @@ index e354d23..90eed73 100644
  
  	// TODO: Replace with a proper manager
 diff --git a/rpcs3/Emu/RSX/VK/VKPipelineCompiler.cpp b/rpcs3/Emu/RSX/VK/VKPipelineCompiler.cpp
-index 85e981c..a39d71f 100644
+index 85e981c..a0c1110 100644
 --- a/rpcs3/Emu/RSX/VK/VKPipelineCompiler.cpp
 +++ b/rpcs3/Emu/RSX/VK/VKPipelineCompiler.cpp
 @@ -4,6 +4,13 @@
@@ -117697,7 +117697,7 @@ index 85e981c..a39d71f 100644
  			else if (hw_threads > 8)
  			{
  				num_worker_threads = 4;
-@@ -287,14 +334,14 @@ namespace vk
+@@ -287,14 +334,28 @@ namespace vk
  			{
  				num_worker_threads = 2;
  			}
@@ -117709,6 +117709,20 @@ index 85e981c..a39d71f 100644
 -			rsx_log.notice("Async pipeline compiler auto-selected %d worker(s) for %u host thread(s).",
 -				num_worker_threads, hw_threads);
 -		}
++#ifdef RPCS3_IOS
++			else if (hw_threads >= 6)
++			{
++				// REWINDBOX_PIPE_WORKERS_960: on iOS the Metal compile of a pipeline runs in another process
++				// (MTLCompilerService) and the worker mostly waits for it: 3 to 15 ms of its own CPU for builds of 0.3 to
++				// 1.5 s, none concurrent (COREPROF SHADERSTALL538, GTA V BLES01807 on an A18 Pro, Core 957, December 2026).
++				// With one worker the builds of a new scene ran one behind the other: queues 17 jobs deep, 4,229 skipped
++				// draws in window 212, waits of 6.1 s on average and 9.4 s at most in window 214 (COREPROF PIPEQUEUE621),
++				// the objects of those draws missing meanwhile. The disk cache preload at boot already runs about five
++				// builds at once in the same service. Two workers on the 6 cores halve that backlog; the same pipelines are
++				// built, and the Shader Compiler Threads setting still overrides this choice.
++				num_worker_threads = 2;
++			}
++#endif
 +			else
 +			{
 +				num_worker_threads = 1;
@@ -117720,7 +117734,7 @@ index 85e981c..a39d71f 100644
  
  		ensure(num_worker_threads >= 1);
  		ensure(g_render_device); // "Cannot initialize pipe compiler before creating a logical device"
-@@ -318,8 +365,27 @@ namespace vk
+@@ -318,8 +379,27 @@ namespace vk
  	pipe_compiler* get_pipe_compiler()
  	{
  		ensure(g_pipe_compilers);
