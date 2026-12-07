@@ -728,6 +728,57 @@ identiques à ceux du lot 2, message MoltenVK du lot présent, `sourcePatch` `2f
 à `16060366894` (247 fichiers) : seuls `azahar_libretro`, `identity.json` et `Libretro-Licenses/LIBRETRO_CORES.txt`
 diffèrent, les 244 autres fichiers sont identiques octet pour octet. Épinglée dans `COLLECTIONS`. Aucune IPA.
 
+### Série 16, lot 4 : carte de profondeur PICA appliquée par le vertex shader, sans écriture de profondeur dans le fragment shader (7 décembre 2026)
+
+**Cause (journal et code).** Journal iPhone de la 14b (IPA 896, segment 2) : en course (25 fenêtres sur 66), une
+médiane de 12,5 dessins par image, jusqu'à 22,2, écrivent la profondeur dans le fragment shader (`fsdepth`, sur
+294 dessins). Azahar y applique la carte de profondeur PICA (`z/w × échelle + décalage`) et écrit `FragDepth`
+dès que cette carte n'est pas l'identité, avec le Z-buffer (`FramebufferConfig::ReplacesDepth`,
+`custom_depth_map` : décalques et traces décalés en profondeur) comme avec le W-buffer. Sur un GPU à tuiles Apple,
+un fragment shader qui écrit la profondeur prive le dessin du test de profondeur précoce et de l'élimination des
+surfaces cachées (HSR) : chaque échantillon couvert est ombré. Le journal ne sépare pas les deux cas.
+
+**Changement.**
+- Z-buffer avec une carte autre que l'identité, hors rendu d'ombre : le vertex shader applique la carte
+  (`gl_Position.z = z × échelle + décalage × w`, uniformes `VSUniformData::depth_scale/depth_offset/depth_map`), la
+  profondeur rastérisée est exactement celle du PICA ; le fragment shader n'écrit plus `FragDepth` et le brouillard
+  lit `gl_FragCoord.z` (générateurs SPIR-V et GLSL).
+- Le pipeline de ces dessins active `depthClampEnable` : la profondeur est bornée à [0, 1] comme sur le PICA au lieu
+  d'être découpée ; une troisième distance de découpe (`z + w ≥ 0`) rétablit le plan PICA que la borne désactive,
+  l'autre (`z ≤ 0`) existait déjà. Bit `depth_clamp` dans `RasterizationState` et dans `OptimizedHash` (l'état n'est
+  pas dynamique).
+- `libretro_vk.cpp` : le périphérique que le cœur crée pour le frontend (négociation, utilisée par le frontend iOS et
+  par le banc) active `depthClamp` quand il est pris en charge. Premier passage au banc sans cette ligne : chemin
+  inactif, compteurs inchangés.
+- Capacité `Instance::IsVertexDepthMapSupported` (`depthClamp`, `shaderClipDistance`, trois distances de découpe ;
+  désactivée avec `ENABLE_FREECAM`). Sans elle, rien ne change. W-buffer et rendu d'ombre inchangés : la profondeur
+  du W-buffer (`z × échelle + w × décalage`) n'est pas linéaire à l'écran et ne peut pas venir exactement du
+  rastériseur.
+
+**Preuves (banc lavapipe, `rbharness`).**
+- Les 30 exécutions du jeu de la série 16 : images et audio identiques au lot 3 (`ALL_FIDELITY_OK`, 30 sur 30). Les
+  six charges de stress passent de 12 à 4 dessins remplaçant la profondeur par image (les 4 restants sont en
+  W-buffer) ; autres compteurs identiques, hormis une création d'image décalée sur `immediate` et `simple_tri`
+  (bruit déjà présent entre deux cœurs où le chemin était inactif).
+- Dans ces charges, les décalques sont décalés vers l'arrière et entièrement cachés. Nouvelle charge
+  `rbstress_decal` (`tools/azahar_bench`, ajoutée à `suite.sh`) : décalques décalés vers la caméra et embrumés,
+  décalque semi-transparent aussi grand que le sol (traverse le plan proche), décalque traversant le plan lointain,
+  échelle autre que −1, profondeurs au-delà de 1 et en deçà de 0 (bornées). Ancien chemin (fragment shader) contre
+  nouveau (vertex shader) : 89 images à 1× et 35 à 10× identiques ; 17 → 4 dessins remplaçant la profondeur ;
+  instructions SPIR-V exécutées par les fragment shaders (modèle du banc) −6,2 % à 1×, −4,7 % à 10×.
+- Cache disque de shaders activé, session froide puis chaude (`rbstress_mk7c`, `rbstress_decal`) : images
+  identiques entre elles et aux sessions sans cache.
+- Compilation hôte d'`azahar_libretro` ; correctif régénéré, appliqué à la base rc5 : arbre identique.
+
+**Non mesuré sur iPhone.** Effets attendus : les dessins à carte de profondeur décalée gardent le test précoce et le
+HSR de l'A18 Pro (MoltenVK traduit `depthClampEnable` par `MTLDepthClipModeClamp`) et leur fragment shader ne calcule
+plus la profondeur. Gain non mesuré ; la part de ces dessins dans les 12,5 par image du journal n'est pas connue.
+Coût : une distance de découpe de plus et un test par sommet pour tous les dessins, deux multiplications-additions
+pour ceux à carte décalée ; des pipelines distincts pour ces dessins. `glsl_shader_gen.cpp`,
+`spv_fs_shader_gen.cpp`, `glsl_fs_shader_gen.cpp`, `pica_fs_config.{h,cpp}`, `shader_uniforms.h`, `profile.h` et
+`vk_pipeline_cache.cpp` versionnent le cache disque de shaders : la première session après la mise à jour du cœur
+recompile les shaders du jeu ; mesurer à partir de la deuxième. Fidélité graphique non validée sur appareil.
+
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 
 1. Collection compilée par le job `source-cores` de ce commit, adoptée par une IPA privée (autre session) ; la
