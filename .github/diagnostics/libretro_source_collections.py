@@ -350,6 +350,21 @@ COLLECTIONS = {
                       name='LibretroCores-3019e1ab7d7d09258e6d98242afb5a3134884fcb', bytes=56673353,
                       sha256='0cbe341c133e26b7fe7f675cc2d4c6051ab3a78279ed88d602863a33f6b71cb7',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW lot 6 (native/beetle-psx at 0e7d47ae, patch a9c32bb9): SPIR-V specialization constants (SpecId 11
+    # HD_TEXTURES on 8 textured* shaders, SpecId 12 NATIVE_COLOR on 12 primitive/feedback shaders, SpecId 13
+    # FB_FEEDBACK on 4 textured shaders, SpecId 11 SRC_PRIMARIES_IDENTITY on 6 SDR scanout/resolve shaders -> Metal
+    # DCE of hdtextures.h, native-color quantize/dither, fb-feedback and Rec.709 pow() conversion), arbitrary-size
+    # mipmap.energy.blur (registers.inv_resolution) unlocking compact LCC RedirectSlot adaptive smoothing + lazy
+    # scaled_framebuffer, exact pipeline stages in renderer_hazard/flush_render_pass/finish_reuseable_scanout,
+    # guarded FRAGMENT->COMPUTE flush barrier (cmd_had_fragment_read), lazy blit/resolve/copy/quad programs, lazy
+    # rhi_tt IO worker pool, word-wise vram_prov bitmask with fast-exit flag, and pass-level HD default uniform
+    # dedup; compared member by member with 16112746630, only mednafen_psx_hw_libretro (7def4e3c...), identity.json
+    # and Libretro-Licenses/LIBRETRO_CORES.txt differ: azahar_libretro (73bb7e3e..., direct lot 2), desmume_libretro
+    # (d466d7e5...), mednafen_psx_libretro (12eaab99...) and all 241 other files (244 total) are byte for byte identical.
+    16113407357: dict(run=47939044593, source='0e7d47ae0b3da6b8a75bea9364fbe67b8c0656e7',
+                      name='LibretroCores-0e7d47ae0b3da6b8a75bea9364fbe67b8c0656e7', bytes=56681121,
+                      sha256='57bc421b7577ae3fc8e13fefbcd949353327f314ba39b6a7b2eddbdfb9d2f499',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
