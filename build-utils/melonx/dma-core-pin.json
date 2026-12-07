@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "6f73a90ee33dc9f813b0413fdce887ebc72eb717",
-  "run": 47812862605,
-  "job": 146607500851,
+  "source": "3271ce69171e2fb869a2b41db6657f6f00dd4750",
+  "run": 47831012938,
+  "job": 146669603844,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16056887465,
-  "name": "MeloNX-engine-6f73a90ee33dc9f813b0413fdce887ebc72eb717",
-  "bytes": 101749628,
-  "sha256": "3725e35690ce0d5a76a1128c0d36a18585487fe947e37fb35d0440fa9ef02e4b",
-  "expiresAt": "2027-03-07T11:43:14Z",
+  "artifact": 16064339943,
+  "name": "MeloNX-engine-3271ce69171e2fb869a2b41db6657f6f00dd4750",
+  "bytes": 101753406,
+  "sha256": "72d65c7101c577ace80be13187e60afceda4c18aa3e5ab8b6751a083728343d2",
+  "expiresAt": "2027-03-07T13:28:55Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "37099bceab864285c65a0bfb4e6471692210ee8ec0dafd0306291827ccc82b1c",
+      "sha256": "b66b846bc1be2c0d8a4fa1f733e227dafb5dfa34cfc64f452cc2b5f0f4611684",
       "bytes": 39475064
     },
     "iossimulator-arm64": {
-      "sha256": "ec31fef1da81e99e4f63220670fc4bef6fca15b16e217208bc5f48e64e155d19",
+      "sha256": "d2b134e2ada2f604c7d9056fb1f651c7f7235871c5dcfc7e6d8ba19863f78900",
       "bytes": 39800088
     }
   },
   "identities": {
-    "ios-arm64": "2fbdd7ee2a404c2c46840d469e2dce9e74898a6f3d2548faf7f794760400b142",
-    "iossimulator-arm64": "aaed69720b5fb8bedd57f9074eaa973f47d369a6848184a079b0c30f0b7b3586"
+    "ios-arm64": "5d73ab4223f52a278373eb13433ec03d0150d78ccf24c9cfff6811fe8ac3c804",
+    "iossimulator-arm64": "39e308d7ed849b5987992bb691521099361987e6e45a4e08f30f517a5d78f048"
   },
-  "contractSha256": "accd9a0d79a1cace5cf09fd83026338e7462a236cf3e0498e4192488690ed1b2",
-  "resultSha256": "7728cbad920873de55d529a8568747e9e6d97b46fd48f9112d5ddaf791f5b674",
-  "packagedFingerprint": "12db739b1325800f6466056dba6a10d90ef45908dfb032e3f9b4ea77be524763",
+  "contractSha256": "949a4f893bebaf555e9e7179ae9d7c9ee475b1c685c2094d298618616fa901aa",
+  "resultSha256": "bc6c36f8891b2b2589a39a5aa9101141d4d9b7df2da6c0e5320f7b0021012b96",
+  "packagedFingerprint": "5a2a7c3536a559f01e814e90cf8198bd29e1097a2b06ad58ae7eac08b1ee33c5",
   "replaces": {
-    "source": "2cf9338240e99f5ca1057afbee5ebf47d020c340",
-    "run": 47660041487,
-    "artifact": 15991994080,
-    "packagedFingerprint": "3f668b8279ed5ce627eb00ce7b8050f3d88668e0cb3f326fe90faffd8d037a98",
-    "reason": "IPA 895 live capture of 7 December 2026, Hogwarts Legacy (private journals, counts only): the 4 GiB lease on two donors is never exhausted; the device stays at 4 to 8 % of available memory from t = 60 s; at t = 450 s the process's anonymous memory seen by its ledgers, the donated pages included, is 1 289 MiB resident and 5 454 MiB compressed. How much the title frees is not journaled, so not measured. One adapter added on the Option 1 Core 2cf933824, adapt_donor_kernel_zero.py (DonatedMemory.cs, PrivateMemoryAllocator.cs): a freed donated range was given to madvise(MADV_FREE_REUSABLE), which does nothing on the donors' purgeable memory and reports success, so the range kept every page, resident or compressed, until it was allocated again and cleared; it is now zeroed by the kernel (madvise(MADV_ZERO), 8 MiB a request: compressed pages dropped at once, resident ones zeroed in place), after one probe at the offer; a zeroed range handed out again is zeroed once more and verified, with the previous path as the fallback; one journal line of counts at the offer, the withdrawal and at most every 30 s after a change. Guest-visible behaviour unchanged; JIT pools, collector settings, rendering and the memory helpers untouched. 326 preparationInputs / 253 preparedMembers / 132 gates. Verified on a host only: gate donor-kernel-zero against a kernel double (113 and 145 observations), display-native 90 cases, contract 571/571, adapter order 189; authenticated build-smoke (run 47812862605: NativeAOT, ABI exports, 2 ARM64 simulator sessions; the producer defers the 132 gates). On that run's macOS runner (xnu-12377.161.15, arm64, 16 KiB pages) test/melonx_donor_kernel_probe.py observed, on memory shared the way the donors share theirs: MADV_FREE_REUSABLE accepted with every page kept, MADV_ZERO accepted across two donors' chunks and read as zero through both views, resident pages kept resident, pages never written not brought in, a refusal reported as EPERM (8 of 8 statements). Not an iPhone measurement: the drop of compressed pages is read from the XNU sources only, and no memory or frame rate gain is claimed. The Core 2cf933824 it replaces stays the one of IPAs 892 to 894; IPA 895 and 896 embed 866451b57."
+    "source": "6f73a90ee33dc9f813b0413fdce887ebc72eb717",
+    "run": 47812862605,
+    "artifact": 16056887465,
+    "packagedFingerprint": "12db739b1325800f6466056dba6a10d90ef45908dfb032e3f9b4ea77be524763",
+    "reason": "IPA 895 live capture of 7 December 2026, Hogwarts Legacy (private journals, counts only, Core 866451b57): the Vulkan memory journal reads 13 173 blocks, 833 MiB, every one a device memory of its own, 7 057 of them mapped buffers (445 MiB), and the MoltenVK census of the same process gives about 190 Metal heaps and 640 placed Metal buffers created per second of play. On MoltenVK the block size of the ordinary allocator lists is a few bytes, so each buffer is a VkDeviceMemory of its own (a Metal heap, a whole-range Metal buffer, one vkAllocateMemory, vkMapMemory, vkUnmapMemory and vkFreeMemory); only the temporary buffers of one title were pooled, in at most two blocks, and the donated arena starts at 64 KiB. One adapter added on Core 6f73a90ee, adapt_small_buffer_pools.py (BufferManager.cs, MemoryAllocator.cs, MemoryAllocatorBlockList.cs), iOS only, every title: a non-sparse buffer that needs at most 64 KiB aligned to at most a page, and for which the driver neither requires nor prefers a dedicated allocation, takes its mapped host-coherent memory from 1 MiB blocks shared with the buffers of its kind (the temporary ones in one pool, the others by size class: up to 4 KiB, 16 KiB, 64 KiB); a pool grows by a block only while its blocks hold at most 4 MiB of free space, beyond which the buffer gets memory of its own as before; a block with nothing left in it is released at once; the two-block limit of the temporary pool is replaced by that rule. Images, buffers of more than 64 KiB, device-local buffers, the donated arena, the first-fit search and range bookkeeping of a block, the fallback to an ordinary allocation, the lifetime of a buffer and the journal line are unchanged; the RAM donor changes of Core 6f73a90ee are kept. 327 preparationInputs / 253 preparedMembers / 132 gates. Verified on a host only: the adapter applies on a fresh preparation (190 adapters) and changes only its three files; Ryujinx.Graphics.Vulkan builds on Linux; contract 571/571, adapter order 190; the earlier tests of the same files give the same results before and after; authenticated build-smoke (run 47831012938: NativeAOT, ABI exports, 2 ARM64 simulator sessions; the producer defers the 132 gates). Not run on an iPhone: graphics fidelity is not validated on a device, pooled blocks have never been observed on a device (a tracked Metal heap is one unit of hazard tracking for the buffers placed on it), and no memory, heap-creation or frame rate gain is claimed. The Core 6f73a90ee it replaces is embedded in no IPA; IPA 895 and 896 embed 866451b57."
   }
 }
