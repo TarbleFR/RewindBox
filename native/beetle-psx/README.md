@@ -323,6 +323,46 @@ avertissement dans `rhi_lib_vulkan.c` et `libretro.c`). Collection `16109812632`
 
 Aucune IPA. Gain non mesuré sur iPhone.
 
+## Lot 6 — Spécialisation SPIR-V (DCE Metal), lissage adaptatif sur RedirectSlot, barrières exactes et paresseux (7 décembre 2026)
+
+Correctif `a9c32bb9` (sur la base du lot 5 `6cb3974a`). Corrections directes dans `rhi/rhi_lib_vulkan.c`,
+`rhi/rhi_spirv_reflect.h`, `rhi/rhi_tt.c`, les sources GLSL (`primitive.h`, `primitive.frag`, `hdr.h`,
+`mipmap_blur.frag`) et 23 shaders SPIR-V précompilés :
+- **Spécialisation SPIR-V et DCE Metal (`VULKAN_NUM_SPEC_CONSTANTS = 14`, 22 shaders `.inc`)** :
+  - `SpecId 11` (`HD_TEXTURES`, défaut `1`) sur les 8 shaders `textured*.frag.inc` (y compris `.ceiling*`) : coupe
+    statiquement tout `hdtextures.h` (`dFdx`/`dFdy`, `log2`, trilinéaire 8 taps, registres `LevelInfo`) lorsque aucune
+    texture HD n'est liée (`HD_TEXTURES=0`).
+  - `SpecId 12` (`NATIVE_COLOR`, défaut `1`) sur les 12 shaders `flat`, `textured*` et `feedback*` et `SpecId 13`
+    (`FB_FEEDBACK`, défaut `1`) sur les 4 shaders `textured*` : éliminent statiquement les chemins de quantification
+    RGB5/dither natif et de relecture framebuffer lorsque la passe ne les utilise pas.
+  - `SpecId 11` (`SRC_PRIMARIES_IDENTITY`, défaut `0`) sur les 6 shaders de scanout/resolve SDR (`scaled*.quad`,
+    `unscaled*.quad`, `mipmap*.resolve`) : court-circuite `sdr_to_linear`/`src_primaries_to_709`/`linear_to_sdr` et
+    leurs appels `pow()` sur la sortie par défaut Rec.709 (`psx_src_primaries == 0`).
+- **Lissage adaptatif sur `RedirectSlot` LCC (`mipmap.energy.blur.frag.inc`, `rhi_lib_vulkan.c`)** : remplacement de la
+  constante `vec2(1024.0, 512.0)` dans `mipmap.energy.blur` par `registers.inv_resolution` (identique bit à bit sur
+  `1024×512`), autorisant les chaînes de mipmaps (`mip_views`) et le flou d'énergie (`bias_fb`) directement sur les
+  `RedirectSlot` compacts sans `STORAGE_BIT` (LCC Apple GPU) tout en gardant `scaled_framebuffer` paresseux.
+- **Barrières exactes, programmes paresseux et réduction des surcoûts CPU/thread (`rhi_lib_vulkan.c`, `rhi_tt.c`)** :
+  - Stades précis dans `renderer_hazard`, `renderer_flush_render_pass` et `renderer_finish_reuseable_scanout`
+    (`FRAGMENT_SHADER_BIT` / `COLOR_ATTACHMENT_OUTPUT_BIT` au lieu de `ALL_GRAPHICS_BIT`), et barrière
+    `FRAGMENT->COMPUTE` en fin de command buffer conditionnée à `cmd_had_fragment_read`.
+  - Chargement paresseux des programmes blit/resolve/copy/quad peu fréquents dans `renderer_init_pipelines`, et création
+    paresseuse du pool IO `rhi_tt.c` uniquement à la première poussée HD (zéro thread oisif sans textures HD).
+  - Provenance VRAM (`vram_prov_op`/`vram_prov_any`) par masques 32 bits avec drapeau rapide `vram_prov_any_set`, et
+    déduplication par passe des uniformes HD par défaut (`pass_hd_default_bound`).
+
+Contrôles : application propre sur `10e4b0c6` et 60 empreintes `originalFilesSHA256` vérifiées (0 écart). Compilation
+iOS ([run 47939044593](https://github.com/TarbleFR/RewindBox/actions/runs/47939044593), commit `0e7d47ae0`, 0 erreur, 2
+avertissements `const`-qualifier mineurs sur `renderer_redirect_slot_level0_view` à nettoyer au lot 7). Collection
+`16113407357` vérifiée et épinglée :
+- `mednafen_psx_hw_libretro` `7def4e3c…` (`14 270 592` o) : Mach-O `arm64`, iOS `14.0`, `jitInterface` 1, export
+  `_rewindbox_libretro_jit_install`, exports (`2 543`), imports et dylibs identiques au pin précédent (`16112746630`) ;
+- seuls ce binaire, `identity.json` et `LIBRETRO_CORES.txt` diffèrent de `16112746630` (`azahar_libretro` `73bb7e3e…`
+  lot direct 2, `desmume_libretro` `d466d7e5…`, `mednafen_psx_libretro` `12eaab99…` et les 241 autres fichiers
+  identiques octet pour octet).
+
+Aucune IPA. Gain non mesuré sur iPhone.
+
 ## Écritures par le chemin C (Lightrec, décembre 2026)
 
 Les écritures compilées ne revalident le code en cache que si le mot écrit appartient à un bloc (bits
