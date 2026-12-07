@@ -70,8 +70,12 @@ with tempfile.TemporaryDirectory(prefix='melonx-display-') as d:
   fields.append('public '+m[1]+' '+name+' {get;set;}')
  (w/'test.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><AllowUnsafeBlocks>true</AllowUnsafeBlocks></PropertyGroup></Project>')
  (w/'Stubs.cs').write_text('''using System;using Ryujinx.Common.Configuration;
-namespace Ryujinx.Memory {static class MemoryBlock {public static ulong GetPageSize()=>16384;}'''+('''static class HostMemoryBudget {public static bool IsConstrained=>false;public static ulong FootprintBytes=>0;public static int DeviceAvailablePercent=>100;public static ulong AvailableBytes=>0;}''' if CANDIDATE else '')+'''}
-namespace Ryujinx.Common.Logging {enum LogClass {Cpu} class Log {public void Print(LogClass c,string s){}} static class Logger {public static Log Warning=new();}}
+namespace Ryujinx.Memory {static class MemoryBlock {public static ulong GetPageSize()=>16384;}
+// The donated allocator's kernel requests (adapt_uma_donor_and_diskcache_p20: discard and reuse; adapt_donor_kernel_zero:
+// madvise). On this host the allocator asks the kernel nothing (not a Darwin kernel): the doubles refuse.
+static class MemoryManagement {public static bool TryDiscard(nint address,ulong size)=>false;public static bool TryUndiscard(nint address,ulong size)=>false;}
+static class MemoryManagerUnixHelper {public static int madvise(nint address,ulong size,int advice)=>-1;}'''+('''static class HostMemoryBudget {public static bool IsConstrained=>false;public static ulong FootprintBytes=>0;public static int DeviceAvailablePercent=>100;public static ulong AvailableBytes=>0;}''' if CANDIDATE else '')+'''}
+namespace Ryujinx.Common.Logging {enum LogClass {Cpu} class Log {public void Print(LogClass c,string s){}} static class Logger {public static Log Warning=new();public static Log Info=new();}}
 namespace Ryujinx.Common.Configuration {'''+''.join(enums)+'''}
 namespace Ryujinx.Common {static class EmbeddedLaunchDiagnostics {public static void Fail(string a,string b,Exception e){}'''+('''public static void Record(string stage,string status,int code=0,string detail="",long performanceGeneration=0){}''' if CANDIDATE else '')+'''}'''+('''static class EmbeddedPerformanceDiagnostics {public static long RenderDrainInFlightMs()=>-1;}''' if CANDIDATE and DRAIN_GUARD else '')+'''}'''+('''
 namespace Ryujinx.Library {static partial class Library {public static void RecordRetentionChain(string when){}}}''' if CANDIDATE and RETENTION_CHAIN else '')+'''

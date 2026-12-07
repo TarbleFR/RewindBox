@@ -34,7 +34,7 @@ REVISION = json.loads((ROOT / 'build-utils' / 'xenia' / 'source.json').read_text
 def core_binary(**overrides) -> bytes:
     options = dict(minos=(26, 0, 0), install='@rpath/XeniaCore.framework/XeniaCore',
                    exports=['_NeoXenia_GetAPI'],
-                   dependencies=('/usr/lib/libSystem.B.dylib', '@rpath/libmetalirconverter.dylib'))
+                   dependencies=('/usr/lib/libSystem.B.dylib',))
     options.update(overrides)
     return generator.dylib(**options)
 
@@ -42,7 +42,7 @@ def core_binary(**overrides) -> bytes:
 def artifact(directory: Path, binary: bytes, *, source: str = REVISION, extra: dict | None = None) -> Path:
     report = {'framework': 'XeniaCore.framework', 'bytes': len(binary),
               'sha256': hashlib.sha256(binary).hexdigest(), 'minos': '26.0.0', 'sdk': '27.2.0',
-              'dependencies': ['/usr/lib/libSystem.B.dylib', '@rpath/libmetalirconverter.dylib'],
+              'dependencies': ['/usr/lib/libSystem.B.dylib'],
               'exports': ['_NeoXenia_GetAPI'], 'objc_classes': 0, 'source': source}
     path = directory / 'XeniaCore-test.zip'
     with zipfile.ZipFile(path, 'w') as archive:
@@ -86,23 +86,12 @@ class CorePin(unittest.TestCase):
             archive.extractall(extracted)
         self.assertEqual(self.verify(extracted), 0)
 
-    def test_the_ci_codesign_report_is_recorded(self) -> None:
-        report = self.directory / 'codesign.txt'
-        report.write_text('Executable=/x/libmetalirconverter.dylib\nIdentifier=libmetalirconverter\n'
-                          'Format=Mach-O thin (arm64)\nAuthority=Software Signing\n'
-                          'Authority=Apple Code Signing Certification Authority\nAuthority=Apple Root CA\n'
-                          'TeamIdentifier=not set\n')
-        code = core_pin.main(['pin', str(artifact(self.directory, core_binary())), '--run', '1', '--job', '2',
-                              '--attempt', '1', '--artifact', '3', '--name', 'n', '--expires', 'e',
-                              '--converter-signature', str(report)])
-        self.assertEqual(code, 0)
-        signature = json.loads(self.pin.read_text())['shaderConverterSignature']
-        self.assertEqual(signature['leaf_cn'], 'Software Signing')
-        self.assertEqual(signature['team_identifier'], 'not set')
-        report.write_text('Identifier=libmetalirconverter\nAuthority=Developer ID Application: Someone\n'
-                          'Authority=Developer ID Certification Authority\nAuthority=Apple Root CA\n')
-        with self.assertRaises(SystemExit, msg='a third-party chain to Apple Root CA is not Apple code'):
-            core_pin.converter_signature(report.read_text())
+    def test_the_pin_names_no_shader_converter(self) -> None:
+        # XeniOS 2.3.5: the Core loads no Metal Shader Converter, so its pin records none.
+        record = self.make_pin(artifact(self.directory, core_binary()))
+        self.assertNotIn('shaderConverter', record)
+        self.assertNotIn('shaderConverterSignature', record)
+        self.assertEqual(record['dependencies'], ['/usr/lib/libSystem.B.dylib'])
 
     def test_another_binary_or_artifact_is_refused(self) -> None:
         self.make_pin(artifact(self.directory, core_binary()))
@@ -111,7 +100,6 @@ class CorePin(unittest.TestCase):
         changed = artifact(other, core_binary(exports=['_NeoXenia_GetAPI'], minos=(26, 0, 0),
                                               install='@rpath/XeniaCore.framework/XeniaCore',
                                               dependencies=('/usr/lib/libSystem.B.dylib',
-                                                            '@rpath/libmetalirconverter.dylib',
                                                             '/usr/lib/libc++.1.dylib')))
         self.assertEqual(self.verify(changed), 1)
 
@@ -129,7 +117,8 @@ class CorePin(unittest.TestCase):
         for label, binary in {
             'iOS 18 image': core_binary(minos=(18, 0, 0)),
             'extra export': core_binary(exports=['_NeoXenia_GetAPI', '_main']),
-            'no converter dependency': core_binary(dependencies=('/usr/lib/libSystem.B.dylib',)),
+            'converter dependency': core_binary(dependencies=('/usr/lib/libSystem.B.dylib',
+                                                              '@rpath/libmetalirconverter.dylib')),
         }.items():
             with self.subTest(label):
                 folder = self.directory / label.replace(' ', '-')

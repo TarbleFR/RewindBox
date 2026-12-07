@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "2cf9338240e99f5ca1057afbee5ebf47d020c340",
-  "run": 47660041487,
-  "job": 146115253056,
+  "source": "3271ce69171e2fb869a2b41db6657f6f00dd4750",
+  "run": 47831012938,
+  "job": 146669603844,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 15991994080,
-  "name": "MeloNX-engine-2cf9338240e99f5ca1057afbee5ebf47d020c340",
-  "bytes": 101713356,
-  "sha256": "bffd9deb2afbf46f4af37c4a7fa23b09230ab5b7451347c9b0fd27f9b417a404",
-  "expiresAt": "2027-03-06T14:18:20Z",
+  "artifact": 16064339943,
+  "name": "MeloNX-engine-3271ce69171e2fb869a2b41db6657f6f00dd4750",
+  "bytes": 101753406,
+  "sha256": "72d65c7101c577ace80be13187e60afceda4c18aa3e5ab8b6751a083728343d2",
+  "expiresAt": "2027-03-07T13:28:55Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "e65684fc08d3bf9b951c48628dfc3855e54ba3d0dd926bdffaffc51d2d01fd1d",
-      "bytes": 39458656
+      "sha256": "b66b846bc1be2c0d8a4fa1f733e227dafb5dfa34cfc64f452cc2b5f0f4611684",
+      "bytes": 39475064
     },
     "iossimulator-arm64": {
-      "sha256": "c0cc6631d15157e6f828ee287d87e461aaa4872735a3941300adc8855253fef9",
-      "bytes": 39783544
+      "sha256": "d2b134e2ada2f604c7d9056fb1f651c7f7235871c5dcfc7e6d8ba19863f78900",
+      "bytes": 39800088
     }
   },
   "identities": {
-    "ios-arm64": "e245ddf51adaa4a8301288daaac7c1cc70c2e82704ca2b8bc88f649cd1c9f5e2",
-    "iossimulator-arm64": "e3ae133d805e4119af8f289649f1132201d23d613232f645db1df27d062a5cb9"
+    "ios-arm64": "5d73ab4223f52a278373eb13433ec03d0150d78ccf24c9cfff6811fe8ac3c804",
+    "iossimulator-arm64": "39e308d7ed849b5987992bb691521099361987e6e45a4e08f30f517a5d78f048"
   },
-  "contractSha256": "470f7a051f55213dbd88e03c06445cf9c2898ece1927db5c333917d4ab6abeb3",
-  "resultSha256": "f24dffb3240d0dc4c60be7e5abf5eea7c438d14d5d514d6ac94c60d301c74ccb",
-  "packagedFingerprint": "3f668b8279ed5ce627eb00ce7b8050f3d88668e0cb3f326fe90faffd8d037a98",
+  "contractSha256": "949a4f893bebaf555e9e7179ae9d7c9ee475b1c685c2094d298618616fa901aa",
+  "resultSha256": "bc6c36f8891b2b2589a39a5aa9101141d4d9b7df2da6c0e5320f7b0021012b96",
+  "packagedFingerprint": "5a2a7c3536a559f01e814e90cf8198bd29e1097a2b06ad58ae7eac08b1ee33c5",
   "replaces": {
-    "source": "5b429845e9e759c0eee72f929324426eccf4d0fb",
-    "run": 47646900416,
-    "artifact": 15987425015,
-    "packagedFingerprint": "90180d4426da8043fa9a8094ccf141f661dae5ecac879344d0ed21a72efd2dca",
-    "reason": "MeloNX Option 1 clean reset onto pre-AutoResearch Phase 12 base (f32131dc1, IPA 867) following full audit of Build 890 (Phase 23) and Phases 13-23: removes 72 unvalidated AutoResearch and rescue adapters (-12,795 LOC; 296 adapter calls vs 366; 325 preparationInputs / 252 preparedMembers / 162 productionChanges; blocking LOH compaction left OFF by default to avoid 1.72 s freezes) while keeping/porting 4 standalone adapters on f32131dc1: (1) adapt_uma_donor_and_diskcache_p20.py (DonatedMemory Clean+Dirty coalescing, out-of-lock clear, O(log N) InsertFreeLocked, MADV_FREE_REUSABLE, UMA resident-first reuse, DetailedSnapshot preserving 3-ulong ABI; DiskCache zero-LOH reads), (2) adapt_paged_texture_array.py (1024-slot SOH pages for large bindless TextureArray), (3) adapt_paged_image_array.py (1024-slot SOH pages for ImageArray + null-safe view access), and (4) adapt_clean_correctness_fixes.py (VtgAsComputeState.RunFragment IB routing via BufferManager.SetIndexBuffer, ExtraArrayBindingTable 4-bank Gfx/Compute separation + Clear on CommitComputeBindings/Rebind, PipelineBase ctor DynamicState.ForceAllDirty, PipelineBase.SetVertexBuffers null-slot clear preserving AttributeScalarAlignment, VertexBufferUpdater 33-slot NativeArray allocation + bounds guard); host verification: 23 .NET 10 Release projects compiled with 0 errors, contract 568/568 + recovery 24/24 PASS; authenticated build-smoke (run 47660041487) with 47 ABI exports and 2 ARM64 simulator sessions only; physical iPhone 16 Pro Max (A18 Pro) validation remains NON_CONCLUANT until measured on device."
+    "source": "6f73a90ee33dc9f813b0413fdce887ebc72eb717",
+    "run": 47812862605,
+    "artifact": 16056887465,
+    "packagedFingerprint": "12db739b1325800f6466056dba6a10d90ef45908dfb032e3f9b4ea77be524763",
+    "reason": "IPA 895 live capture of 7 December 2026, Hogwarts Legacy (private journals, counts only, Core 866451b57): the Vulkan memory journal reads 13 173 blocks, 833 MiB, every one a device memory of its own, 7 057 of them mapped buffers (445 MiB), and the MoltenVK census of the same process gives about 190 Metal heaps and 640 placed Metal buffers created per second of play. On MoltenVK the block size of the ordinary allocator lists is a few bytes, so each buffer is a VkDeviceMemory of its own (a Metal heap, a whole-range Metal buffer, one vkAllocateMemory, vkMapMemory, vkUnmapMemory and vkFreeMemory); only the temporary buffers of one title were pooled, in at most two blocks, and the donated arena starts at 64 KiB. One adapter added on Core 6f73a90ee, adapt_small_buffer_pools.py (BufferManager.cs, MemoryAllocator.cs, MemoryAllocatorBlockList.cs), iOS only, every title: a non-sparse buffer that needs at most 64 KiB aligned to at most a page, and for which the driver neither requires nor prefers a dedicated allocation, takes its mapped host-coherent memory from 1 MiB blocks shared with the buffers of its kind (the temporary ones in one pool, the others by size class: up to 4 KiB, 16 KiB, 64 KiB); a pool grows by a block only while its blocks hold at most 4 MiB of free space, beyond which the buffer gets memory of its own as before; a block with nothing left in it is released at once; the two-block limit of the temporary pool is replaced by that rule. Images, buffers of more than 64 KiB, device-local buffers, the donated arena, the first-fit search and range bookkeeping of a block, the fallback to an ordinary allocation, the lifetime of a buffer and the journal line are unchanged; the RAM donor changes of Core 6f73a90ee are kept. 327 preparationInputs / 253 preparedMembers / 132 gates. Verified on a host only: the adapter applies on a fresh preparation (190 adapters) and changes only its three files; Ryujinx.Graphics.Vulkan builds on Linux; contract 571/571, adapter order 190; the earlier tests of the same files give the same results before and after; authenticated build-smoke (run 47831012938: NativeAOT, ABI exports, 2 ARM64 simulator sessions; the producer defers the 132 gates). Not run on an iPhone: graphics fidelity is not validated on a device, pooled blocks have never been observed on a device (a tracked Metal heap is one unit of hazard tracking for the buffers placed on it), and no memory, heap-creation or frame rate gain is claimed. The Core 6f73a90ee it replaces is embedded in no IPA; IPA 895 and 896 embed 866451b57."
   }
 }

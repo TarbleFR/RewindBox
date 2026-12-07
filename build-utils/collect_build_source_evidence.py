@@ -69,7 +69,9 @@ XENIOS_CORE_RECIPE = (
     "packages/xenia_internal_bridge/core/target.cmake",
     "packages/xenia_internal_bridge/ios/Classes/XeniaCoreABI.h",
 )
-XENIOS_CORE_BUNDLED = ("Frameworks/XeniaCore.framework/XeniaCore", "Frameworks/libmetalirconverter.dylib")
+# Since XeniOS 2.3.5 XeniaCore ships alone: the deliveries up to IPA 896 also bundled Apple's
+# Frameworks/libmetalirconverter.dylib beside it.
+XENIOS_CORE_BUNDLED = ("Frameworks/XeniaCore.framework/XeniaCore",)
 XENIOS_LGPL = {
     "FFmpeg": {"path": "third_party/FFmpeg", "repository": "https://github.com/has207/FFmpeg.git",
                "branch": "xmaframes", "gitlink": "dfc5a3993b405f3a8b382756828cdfae06380c8b",

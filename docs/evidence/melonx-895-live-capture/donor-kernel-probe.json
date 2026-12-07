@@ -1,0 +1,126 @@
+{
+  "what": "Output of test/melonx_donor_kernel_probe.py on the macOS runner of the Core producer (optional step, commit marker [donor-kernel-probe]). Not a gate of the Core and not an iPhone measurement.",
+  "provenance": {
+    "repository": "TarbleFR/RewindBox",
+    "branch": "Claude",
+    "source": "6f73a90ee33dc9f813b0413fdce887ebc72eb717",
+    "workflow": ".github/workflows/melonx-core.yml",
+    "run": 47812862605,
+    "attempt": 1,
+    "job": 146607500851,
+    "step": "Read what this runner's kernel does with the donated memory requests",
+    "printedAt": "2026-12-07T11:45:30Z",
+    "runnerImage": "macos-26-arm64 20261130.0538.1"
+  },
+  "limits": [
+    "macOS virtual machine, not iOS and not an iPhone",
+    "one process plays the donor and the app",
+    "only resident pages are exercised: the drop of compressed pages is read from the XNU sources only",
+    "the times are this machine's"
+  ],
+  "report": {
+    "probe": "donor-kernel",
+    "physicalDeviceTested": false,
+    "system": "Darwin",
+    "compilerWarnings": 0,
+    "observations": {
+      "kernel": "25.6.0",
+      "version": "Darwin Kernel Version 25.6.0: Mon Oct 12 00:39:04 PDT 2026; root:xnu-12377.161.15.701.48~2/RELEASE_ARM64_VMAPPLE",
+      "machine": "arm64",
+      "pageBytes": 16384,
+      "chunkPages": 256,
+      "plain.reusable.rc": 0,
+      "plain.reusable.errno": 0,
+      "plain.reusable.footprintPages": -256,
+      "plain.reusable.reusablePages": 256,
+      "plain.reuse.rc": 0,
+      "plain.reuse.footprintPages": 256,
+      "donor.map.via": 1,
+      "donor.touch.footprintPages": 513,
+      "donor.touch.internalPages": 512,
+      "donor.touch.purgeablePages": 512,
+      "donor.touch.residentPages": 512,
+      "donor.reusable.rc": 0,
+      "donor.reusable.errno": 0,
+      "donor.reusable.footprintPages": 0,
+      "donor.reusable.reusablePages": 0,
+      "donor.reusable.residentPages": 256,
+      "donor.reusable.intact": 1,
+      "donor.reuse.rc": 0,
+      "donor.reuse.errno": 0,
+      "donor.zero.residentBefore": 8,
+      "donor.zero.rc": 0,
+      "donor.zero.errno": 0,
+      "donor.zero.residentAfter": 8,
+      "donor.zero.footprintPages": 0,
+      "donor.zero.zeroThroughRegion": 1,
+      "donor.zero.zeroThroughView": 1,
+      "donor.zero.neighboursIntact": 1,
+      "donor.zero.viewStillShared": 1,
+      "donor.probe.rc": 0,
+      "donor.probe.errno": 0,
+      "donor.probe.zero": 1,
+      "fresh.residentBefore": 0,
+      "fresh.zero.rc": 0,
+      "fresh.zero.errno": 0,
+      "fresh.zero.residentAfter": 0,
+      "fresh.zero.footprintPages": 0,
+      "fresh.read.firstByte": 0,
+      "fresh.read.residentAfter": 1,
+      "readonly.protect.rc": 0,
+      "readonly.zero.rc": -1,
+      "readonly.zero.errno": 1,
+      "readonly.zero.kept": 1,
+      "timed.bytes": 67108864,
+      "timed.zero.rc": 0,
+      "timed.zero.microseconds": 1941,
+      "timed.zero.worstSliceMicroseconds": 266,
+      "timed.zero.zero": 1,
+      "timed.clear.microseconds": 1519,
+      "timed.clear.zero": 1
+    },
+    "mapping": "XPC shared memory object (the product's path)",
+    "expectations": [
+      {
+        "statement": "plain memory: MADV_FREE_REUSABLE gives its pages back",
+        "holds": true
+      },
+      {
+        "statement": "donated memory is billed through the purgeable ledger of its owner",
+        "holds": true
+      },
+      {
+        "statement": "donated memory: MADV_FREE_REUSABLE reports success and keeps every page",
+        "holds": true
+      },
+      {
+        "statement": "donated memory: MADV_ZERO is accepted across two chunks and the range reads zero, view included",
+        "holds": true
+      },
+      {
+        "statement": "donated memory: resident pages are zeroed in place and stay resident",
+        "holds": true
+      },
+      {
+        "statement": "donated memory: the check the engine makes when a lease is offered passes",
+        "holds": true
+      },
+      {
+        "statement": "donated memory never written: MADV_ZERO brings no page in, reading a byte brings one in",
+        "holds": true
+      },
+      {
+        "statement": "a refused MADV_ZERO reports an error number and leaves the range alone",
+        "holds": true
+      }
+    ],
+    "result": "passed",
+    "timesOnThisMachine": {
+      "megabytes": 64.0,
+      "kernelZeroMilliseconds": 1.941,
+      "worstSliceMilliseconds": 0.266,
+      "clearMilliseconds": 1.519,
+      "rangeZeroAfterRequest": true
+    }
+  }
+}

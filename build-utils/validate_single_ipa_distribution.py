@@ -56,7 +56,9 @@ XENIA_EXTENSIONS = {
         'marker': 'NeoStationXeniaJITHelper',
     },
 }
-XENIA_IMAGES = ('Frameworks/XeniaCore.framework/XeniaCore', 'Frameworks/libmetalirconverter.dylib')
+# Since XeniOS 2.3.5 XeniaCore loads no Metal Shader Converter: the IPAs up to 896 also shipped
+# Frameworks/libmetalirconverter.dylib beside it.
+XENIA_IMAGES = ('Frameworks/XeniaCore.framework/XeniaCore',)
 S2ARM_IDENTITY = 'S2Arm-native-identity.json'
 S2ARM_EXTENSIONS = {
     'S2ArmJITHelper.appex': {

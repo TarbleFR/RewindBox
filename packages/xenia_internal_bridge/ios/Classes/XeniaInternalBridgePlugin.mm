@@ -62,15 +62,9 @@ static NSString* XeniaFrameworkPath(void) {
   return [frameworks stringByAppendingPathComponent:@"XeniaCore.framework/XeniaCore"];
 }
 
-// Apple's Metal Shader Converter runtime, a non-weak dependency of the Core
-// (`@rpath/libmetalirconverter.dylib`): Xenia's Metal backend cannot render
-// without it (docs/xenios-playlist.md § Shader converter). It ships in the
-// app's Frameworks folder, authenticated at packaging time by
-// build-utils/xenia/validate_shader_converter.py; it is never downloaded.
-static NSString* XeniaShaderConverterPath(void) {
-  NSString* frameworks = NSBundle.mainBundle.privateFrameworksPath;
-  return [frameworks stringByAppendingPathComponent:@"libmetalirconverter.dylib"];
-}
+// Since XeniOS 2.3.5 the Core compiles its shaders with spirv2air and loads no
+// Metal Shader Converter (docs/xenios-playlist.md § Shader converter): it needs
+// nothing beside XeniaCore.framework, so no other file is checked here.
 
 static BOOL XeniaSupportedOS(void) {
   NSOperatingSystemVersion minimum = {(NSInteger)NEO_XENIA_MINIMUM_IOS_MAJOR, 0, 0};
@@ -738,9 +732,6 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
   if (![NSFileManager.defaultManager fileExistsAtPath:XeniaFrameworkPath()]) {
     return @{@"state" : @"engineMissing", @"osVersion" : os};
   }
-  if (![NSFileManager.defaultManager fileExistsAtPath:XeniaShaderConverterPath()]) {
-    return @{@"state" : @"shaderConverterMissing", @"osVersion" : os};
-  }
   if (_loadFailure) {
     return @{@"state" : _loadFailure, @"osVersion" : os, @"detail" : self.loadDetail ?: @""};
   }
@@ -778,10 +769,6 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
   if (!XeniaSupportedOS()) return @"requiresIOS26";
   NSString* path = XeniaFrameworkPath();
   if (![NSFileManager.defaultManager fileExistsAtPath:path]) return @"engineMissing";
-  // Without it dlopen fails inside dyld with a bare "Library not loaded".
-  if (![NSFileManager.defaultManager fileExistsAtPath:XeniaShaderConverterPath()]) {
-    return @"shaderConverterMissing";
-  }
   void* handle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
   if (!handle) {
     const char* reason = dlerror();
