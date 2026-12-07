@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 957,
- "note": "RPCS3 Core 957 = Core 956 + the December 2026 GTA V (BLES01807) capture lot of Core 956 (9 files, 2 new headers IOSFrameActivity957.h and IOSYieldCensus957.h): REWINDBOX_FRAME_ACTIVITY_957 reports to iOS, with the frame work interval flags 0x47 only, the finish of a frame on time of a title keeping its cadence from the CPU time of the PPU and RSX threads (read once the guest has its flip; 6 % on-time and 1 % cadence guards, 16-frame blame, 64 to 2048 frame holds; COREPROF FRAMEWI957); REWINDBOX_YIELD_CENSUS_957 counts the scheduler yields of seven wait sites (counting only; COREPROF YIELD957). Findings of an independent review and two follow-up reviews fixed; host tests only. Compilation-only route: the Apple host harnesses were not run. Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Not run on an iPhone.",
+ "build": 958,
+ "note": "RPCS3 Core 958 = Core 957 + ZCULL final-memory accesses without the location switch (5 files, no new header): REWINDBOX_ZCULL_FINAL_MEMORY_958, from the December 2026 GTA V (BLES01807) capture of Core 957 (switch to the upstream mode at the first ZCULL report, then 333 sync waits and 1.43 s of the RSX thread per 5 s window). On 16 KiB host pages the RSX thread (labels, notify slots, conditional render results, forwarded reports), SPU DMA inside the GCM label area and guest accesses the access violation handler completes reach labels, notify slots and written reports of a page ZCULL holds locked through the unprotected view, with or without the on-demand lever; an access to a pending report still switches the location, as upstream. Same bytes; no new counter. Independent review findings addressed; host checks only. Compilation-only route: the Apple host harnesses were not run. Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Not run on an iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -15,41 +15,41 @@
     "Read the declared Core build",
     "Select the retained Core toolchain",
     "Restore compiler objects of the same frozen recipe",
-    "Authenticate the Core 957 source closure and the native dependency",
+    "Authenticate the Core 958 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 957",
-    "Verify the actual binary and write its Core 957 identity",
+    "Compile and link the actual iPhone Core 958",
+    "Verify the actual binary and write its Core 958 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 957 without an application delivery",
+    "Upload the verified Core 958 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Preserve real diagnostics including partial failures"
    ],
-   "source": "ec91d8814302b6ff59f6c925331016f0ed383817",
-   "run": 47717672585,
+   "source": "2ba69c176571761830f63710cb3d11f6fed459b9",
+   "run": 47821235947,
    "attempt": 1,
-   "job": 146297686916,
-   "artifact": 16016828033,
-   "name": "RPCS3Core-957-ec91d8814302b6ff59f6c925331016f0ed383817",
-   "bytes": 30672040,
-   "sha256": "e179cde81f4cb07a9c9486e37fbc2984c2ee9f00591aa912634758e303ae05e9",
-   "expiresAt": "2027-01-06T00:02:25Z"
+   "job": 146635985731,
+   "artifact": 16062026781,
+   "name": "RPCS3Core-958-2ba69c176571761830f63710cb3d11f6fed459b9",
+   "bytes": 30671561,
+   "sha256": "a28e25a582b5da53c6e02bceda85585b69196934d6a215802e48d53150c4f2bc",
+   "expiresAt": "2027-01-06T12:53:59Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core957",
+  "type": "rpcs3-ios-core958",
   "dylibBytes": 81325056,
-  "dylibSha256": "aee1bf05e5d5497ddb3776e861a813e4a38271caf5218a46efcd5944b1ff810c",
-  "identitySha256": "811b009cf90caae8b02ddd1ceff7e39a50e24f55b1c7f37f320ad45bdbdb0631",
+  "dylibSha256": "764f151869193f8d7bf19568043d1ecf4ec0822912efee746430b20feb8b3605",
+  "identitySha256": "e9e6255d67bc5cb12109e6cba951210e574bc90b1af88aae909d00981c06b04b",
   "proofMember": "core610-proof.json",
-  "proofSha256": "a99f5d85042bf03441824f00365cc22d2868c033f895fb393116839f059a9b94",
-  "payloadFingerprint": "2b576856b9a87668538e4225a799abb837ea9285cea0407493039b40aec3845b"
+  "proofSha256": "b1457dc976a9d693a30af7227151c3a63e283f07da36450486dcbfca0079ddb5",
+  "payloadFingerprint": "4b99e8fb142c594990439f3df8f0a66b741b31940cbb443da3d2c9c9e488631f"
  },
  "canonical": {
-  "patchSha256": "58b94f363c0e713b857a4407c43695be488082b5c9f7d5a378d63cf7312f78cc",
+  "patchSha256": "e8d17c7cebf05f66946e324445c2c2e2aea0a03897a3ddd3c8df5dc8d3dbb2e1",
   "postimages": 537,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -309,9 +309,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "42afa1c717fda4c722d8131e397cb91f90bb117f",
-  "run": 47334627911,
-  "artifact": 15841734928,
-  "payloadFingerprint": "8d8ad700d5577c26fa8e8f5f5a713f305a0f6e727485631363139df745928993"
+  "source": "ec91d8814302b6ff59f6c925331016f0ed383817",
+  "run": 47717672585,
+  "artifact": 16016828033,
+  "payloadFingerprint": "2b576856b9a87668538e4225a799abb837ea9285cea0407493039b40aec3845b"
  }
 }

@@ -17,8 +17,9 @@ enum XeniaRuntimeState {
   engineMissing,
 
   /// XeniaCore.framework is there without Apple's Metal Shader Converter
-  /// runtime (Frameworks/libmetalirconverter.dylib), which it cannot load or
-  /// render without.
+  /// runtime (Frameworks/libmetalirconverter.dylib), which the Cores up to
+  /// XeniOS 2.3.2 could not load or render without. Not reported since the
+  /// XeniOS 2.3.5 Core, which compiles its shaders with spirv2air.
   shaderConverterMissing,
 
   /// The framework is there but exposes another ABI version.

@@ -4,8 +4,8 @@
     python3 -B test/ipa_identity_engines_test.py
 
 validate_single_ipa_distribution.IDENTITY_ENGINES maps an identity file at the app root (written by the delivery step
-that embeds the engine) to the JIT helper it adds and the images it requires: XeniaCore, with XeniaJITHelper.appex,
-Frameworks/XeniaCore.framework/XeniaCore and Frameworks/libmetalirconverter.dylib. Without the file the expected sets
+that embeds the engine) to the JIT helper it adds and the images it requires: XeniaCore, with XeniaJITHelper.appex and
+Frameworks/XeniaCore.framework/XeniaCore (no Metal Shader Converter since XeniOS 2.3.5). Without the file the expected sets
 are today's and the images are refused. These tests run the four places that hold the closed sets on synthetic IPAs
 (the fixtures of single_ipa_distribution_test.py): validate_single_ipa_distribution.validate, the Dolphin
 verify_ipa.validate, validate_rpcs3_ipa.validate_helper_bundles, the standard delivery's version step (the real
@@ -40,12 +40,11 @@ from delivery_benchmark import payload_fingerprint  # noqa: E402
 APP = fixtures.APP
 HELPER = APP + 'PlugIns/XeniaJITHelper.appex/'
 CORE = APP + 'Frameworks/XeniaCore.framework/XeniaCore'
-CONVERTER = APP + 'Frameworks/libmetalirconverter.dylib'
 IDENTITY = APP + 'Xenia-native-identity.json'
 
 
 def with_xenia(members):
-    """The members plus the Xenia identity, its helper (a renamed copy of the Dolphin helper) and its two images."""
+    """The members plus the Xenia identity, its helper (a renamed copy of the Dolphin helper) and its image."""
     members = dict(members)
     original = APP + 'PlugIns/DolphinJITHelper.appex/'
     info = plistlib.loads(members[original + 'Info.plist'])
@@ -55,9 +54,7 @@ def with_xenia(members):
     info['NSExtension']['NSExtensionPrincipalClass'] = 'XeniaJITRequestHandler'
     members[HELPER + 'Info.plist'] = plistlib.dumps(info)
     members[HELPER + 'XeniaJITHelper'] = members[original + 'DolphinJITHelper']
-    members[CORE] = fixtures.packaging_image({}, filetype=6, dependencies=('@rpath/libmetalirconverter.dylib',),
-                                             rpaths=('@executable_path/Frameworks', '@loader_path/..'))
-    members[CONVERTER] = fixtures.packaging_image({}, filetype=6)
+    members[CORE] = fixtures.packaging_image({}, filetype=6, dependencies=('/usr/lib/libSystem.B.dylib',))
     members[IDENTITY] = b'{}'
     return members
 
@@ -87,7 +84,7 @@ class IdentityEngines(unittest.TestCase):
         self.assertEqual(validator.IDENTITY_ENGINES, {'Xenia-native-identity.json': (
             {'XeniaJITHelper.appex': {'bundleSuffix': '.xeniajithelper', 'principalClass': 'XeniaJITRequestHandler',
                                       'marker': 'NeoStationXeniaJITHelper'}},
-            ('Frameworks/XeniaCore.framework/XeniaCore', 'Frameworks/libmetalirconverter.dylib')),
+            ('Frameworks/XeniaCore.framework/XeniaCore',)),
             # Switch 2 (S2Arm), its contract checked by test/s2arm_validator_test.py.
             'S2Arm-native-identity.json': (
             {'S2ArmJITHelper.appex': {'bundleSuffix': '.s2armjithelper', 'principalClass': 'S2ArmJITRequestHandler',
@@ -116,7 +113,7 @@ class IdentityEngines(unittest.TestCase):
         validator_report = fixtures.SingleIPADistributionTests().validate_members(fixtures.complete_ipa_members())
         self.assertNotIn('XeniaJITHelper.appex', {entry['bundle'] for entry in validator_report['embeddedExtensions']})
 
-    def test_the_identity_adds_the_helper_and_requires_both_images(self):
+    def test_the_identity_adds_the_helper_and_requires_its_image(self):
         members = with_xenia(fixtures.complete_dolphin_packaging_members())
         self.assertEqual(len(self.check_rpcs3(members)), 6)
         case = fixtures.SingleIPADistributionTests()
@@ -124,13 +121,10 @@ class IdentityEngines(unittest.TestCase):
         self.assertIn('XeniaJITHelper.appex', {entry['bundle'] for entry in report['embeddedExtensions']})
         report = case.validate_members(members, dolphin_validator.validate)
         self.assertIn('XeniaJITHelper.appex', report['embeddedExtensions'])
-        self.assertIn({'image': CORE, 'dependency': '@rpath/libmetalirconverter.dylib', 'resolved': CONVERTER},
-                      report['resolvedDependencies'])
 
     def test_each_missing_part_is_refused(self):
         members = with_xenia(fixtures.complete_dolphin_packaging_members())
         self.refused(without(members, CORE), 'requires Frameworks/XeniaCore.framework/XeniaCore')
-        self.refused(without(members, CONVERTER), 'requires Frameworks/libmetalirconverter.dylib')
         self.refused(without(members, HELPER), 'Unexpected app-extension set')
         broken = dict(members)
         info = plistlib.loads(broken[HELPER + 'Info.plist'])
@@ -141,9 +135,9 @@ class IdentityEngines(unittest.TestCase):
     def test_engine_parts_without_the_identity_are_refused(self):
         members = with_xenia(fixtures.complete_dolphin_packaging_members())
         self.refused(without(members, IDENTITY), 'is packaged without Xenia-native-identity.json')
-        alone = without(members, IDENTITY, HELPER, CONVERTER)
+        alone = without(members, IDENTITY, HELPER)
         self.refused(alone, 'Frameworks/XeniaCore.framework/XeniaCore is packaged without')
-        helper_only = without(members, IDENTITY, CORE, CONVERTER)
+        helper_only = without(members, IDENTITY, CORE)
         self.refused(helper_only, 'Unexpected app-extension set')
 
 

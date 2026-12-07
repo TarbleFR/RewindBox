@@ -145,12 +145,13 @@ class ShaderConverterValidator(unittest.TestCase):
         self.assertRegex(PIN['shader_converter']['upstream_mirror']['signature_free_sha256'], '^[0-9a-f]{64}$')
 
     def test_the_pin_matches_the_native_bridge(self) -> None:
-        # The bridge's availability check and the packaging path agree.
+        # XeniOS 2.3.5 compiles its shaders with spirv2air: the Core loads no converter,
+        # so the bridge no longer requires one beside it.
         plugin = (ROOT / 'packages' / 'xenia_internal_bridge' / 'ios' / 'Classes' /
                   'XeniaInternalBridgePlugin.mm').read_text()
-        self.assertIn('libmetalirconverter.dylib', plugin)
-        self.assertEqual(PIN['shader_converter']['package_path'], 'Frameworks/libmetalirconverter.dylib')
-        self.assertEqual(PIN['revision'], '5533fbfd19d45f32b40283de2382e7f54248bea9')
+        self.assertNotIn('libmetalirconverter.dylib', plugin)
+        self.assertNotIn('shaderConverterMissing', plugin)
+        self.assertEqual(PIN['revision'], '0761cac73829cbb7dc2b85ba4060fe01e6d4bb27')
         # ABI 3 (get_stats, the performance overlay): the pin and the header agree.
         self.assertEqual(PIN['abi_version'], 4)
         header = (ROOT / 'packages' / 'xenia_internal_bridge' / 'ios' / 'Classes' / 'XeniaCoreABI.h').read_text()

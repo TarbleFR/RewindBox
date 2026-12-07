@@ -214,6 +214,58 @@ COLLECTIONS = {
                       name='LibretroCores-c5b8f0323b859e4f6570b685a6c7486240072a91', bytes=56613467,
                       sha256='71dc4e0c4c0c6d5583dee96ea0f1155d97cb64171cd8fddd046a3247ea028b34',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar series 14 (native/azahar at ff624aa8, patch 8c0e5299): major passes submitted as soon as they end on
+    # MoltenVK, pass_flushes and per-pass-shape diagnostics; compared member by member with 16007690003, only
+    # azahar_libretro (72135dd2...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ: desmume_libretro,
+    # mednafen_psx_hw_libretro, mednafen_psx_libretro and all 241 other files (244 total) are byte for byte identical.
+    16043394641: dict(run=47781405168, source='ff624aa81e87e475f70b29b6194c3d3e5dcdbc23',
+                      name='LibretroCores-ff624aa81e87e475f70b29b6194c3d3e5dcdbc23', bytes=56613918,
+                      sha256='d205f8aa63f6adc7cfe72d418a0cd9d836dac85f9a0f963ac324a08be14fc783',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar series 14b (native/azahar at d9788308, patch b67d35f0): series 14 plus diagnostics only (gpu_split_ms GPU
+    # time per submission of the frame, [rb-perf] azahar seq trace of pass cuts), no rendering change; compared member
+    # by member with 16043394641 and 16007690003, only azahar_libretro (804551f8...), identity.json and
+    # Libretro-Licenses/LIBRETRO_CORES.txt differ: desmume_libretro, mednafen_psx_hw_libretro, mednafen_psx_libretro
+    # and all 241 other files (244 total) are byte for byte identical.
+    16043668915: dict(run=47784139979, source='d9788308e7cc531c7c193f540c6edde0709119d0',
+                      name='LibretroCores-d9788308e7cc531c7c193f540c6edde0709119d0', bytes=56615305,
+                      sha256='c3de3569d253a9ed77fd777d2bc1c41a4518563691539745f0c508b24e03e384',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar series 16 (native/azahar at 49eb2403, patch 1d529367): a game render pass still open at the end of the
+    # frame stays open, the screens are recorded apart and submitted before it; compared member by member with
+    # 16043668915, only azahar_libretro (c382ccdd...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ:
+    # desmume_libretro, mednafen_psx_hw_libretro, mednafen_psx_libretro and all 241 other files (244 total) are byte
+    # for byte identical.
+    16059136769: dict(run=47816913358, source='49eb2403c91d077294fa00bce9ca046816fec8bf',
+                      name='LibretroCores-49eb2403c91d077294fa00bce9ca046816fec8bf', bytes=56624121,
+                      sha256='6dbe1fb1ae0eb16c9c6f82ba8932a4d31e6d514b816b958232f88fdc3e4746aa',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar series 16 lot 2 (native/azahar at bec07939, patch c26cb543): TEV products keep Azahar's clamp instead
+    # of NoContraction, so Metal gets no optnone spvFMul call; compared member by member with 16059136769, only
+    # azahar_libretro (d2487840...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ: desmume_libretro,
+    # mednafen_psx_hw_libretro, mednafen_psx_libretro and all 241 other files (244 total) are byte for byte identical.
+    16060366894: dict(run=47820026579, source='bec079394bb5c94afc662061d5d07831505990c5',
+                      name='LibretroCores-bec079394bb5c94afc662061d5d07831505990c5', bytes=56623908,
+                      sha256='8c1dbcb0d355ea830297f0c699295a4cba10bbf1cc2ef969437354590b62fbe1',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar series 16 lot 3 (native/azahar at 3f2b7dc5, patch 2f6b5383): on MoltenVK, pipelines are created without
+    # the driver VkPipelineCache and without VK_EXT_pipeline_creation_cache_control; compared member by member with
+    # 16060366894, only azahar_libretro (77001a30...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ:
+    # desmume_libretro, mednafen_psx_hw_libretro, mednafen_psx_libretro and all 241 other files (244 total) are byte
+    # for byte identical.
+    16061193924: dict(run=47824402378, source='3f2b7dc592a7b4aee0dba2e8ff40e9a2b16eaf01',
+                      name='LibretroCores-3f2b7dc592a7b4aee0dba2e8ff40e9a2b16eaf01', bytes=56624122,
+                      sha256='a384b545ed938575f3513618fd106ffcf167fba0473601767649b0c6226013df',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW lot 1 (native/beetle-psx at cb0a34d3, patch 481e75dc): an unchanged scanout the frontend was last
+    # handed is reported as a duplicate frame instead of being drawn again; compared member by member with
+    # 16061193924, only mednafen_psx_hw_libretro (2fd5166d...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt
+    # differ: azahar_libretro, desmume_libretro, mednafen_psx_libretro and all 241 other files (244 total) are byte
+    # for byte identical.
+    16064158060: dict(run=47828616383, source='cb0a34d3d449969d365796bbe0eb291c7c2c9ee9',
+                      name='LibretroCores-cb0a34d3d449969d365796bbe0eb291c7c2c9ee9', bytes=56624632,
+                      sha256='098eb0977f178ed894806de6762f96662e19b729026b9925e04779b3ef702a28',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
