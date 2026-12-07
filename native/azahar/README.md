@@ -633,6 +633,38 @@ Mach-O arm64, iOS 14.0, interface JIT 1, export `_rewindbox_libretro_jit_install
 `identity.json` et `Libretro-Licenses/LIBRETRO_CORES.txt` diffèrent, les 244 autres fichiers sont identiques octet
 pour octet. Épinglée dans `COLLECTIONS` (`.github/diagnostics/libretro_source_collections.py`). Aucune IPA.
 
+### Série 16, lot 2 : produits des étages TEV sans appel `optnone` sous Metal (7 décembre 2026)
+
+**Cause (code).** Un lot antérieur de ce correctif retirait le `clamp` d'Azahar après les combineurs TEV dont les
+entrées sont dans [0, 1] et décorait à la place le résultat de `Modulate`, `AddThenMultiply` et `Lerp` en
+`NoContraction`, pour qu'il ne soit pas fusionné dans une addition suivante. SPIRV-Cross, à la révision de
+MoltenVK 1.2.8 (`de0e72a0`), traduit chaque multiplication ainsi décorée en appel à `spvFMul`, une fonction marquée
+`[[clang::optnone]]` (ni intégrée ni optimisée par le compilateur Metal) qui calcule `fma(l, r, 0)`. MoltenVK 1.2.8
+compile en « fast math » (`MVK_CONFIG_FAST_MATH_ENABLED`, `ALWAYS` par défaut, non modifié par RewindBox) et ne règle
+pas `invariant_float_math` : ces décorations étaient la seule source de tels appels. Code Metal produit par ce
+SPIRV-Cross (MSL 3.0, iOS) depuis les SPIR-V du banc : 11 des 18 shaders de fragment distincts de huit charges
+(`mk7c`, `rbstress`, exemples citro3d) appelaient `spvFMul`, sur le résultat couleur ou alpha final ; un étage
+`Modulate` (texture × couleur) suffit. Des projets tiers sous MoltenVK rapportent un temps GPU élevé pour ce motif ;
+non mesuré ici.
+
+**Changement (`spv_fs_shader_gen.cpp`).** Pour `Modulate` et `AddThenMultiply`, qui finissent par un produit, le
+`clamp` à [0, 1] d'Azahar est rétabli à la place de la décoration : la valeur est inchangée (produit de valeurs de
+[0, 1]), le `clamp` empêche lui aussi la fusion du produit dans une addition suivante, et un `clamp` à [0, 1] est sur
+GPU Apple un modificateur de saturation de l'instruction qui le précède. `Lerp` (`FMix`, sans fonction d'aide dans
+SPIRV-Cross) garde sa décoration.
+
+**Preuves (banc lavapipe, `rbharness`, contre le lot 1).**
+- Les 30 exécutions du jeu de la série 16 (`mk7c`, `mk7d`, `mk7e`, `mk7f`, `rbstress`, `hazards`, `cover` et
+  `cover_vs` sous `RBH_POISON=1`, 19 exemples citro3d ; ×1, ×8, ×10) : **images et audio identiques**
+  (`ALL_FIDELITY_OK`).
+- Mêmes huit charges recompilées par SPIRV-Cross `de0e72a0` : aucun appel `spvFMul` (11 → 0 shaders).
+- Instructions de fragment exécutées sur lavapipe : +2 % (`mk7c-x10` 0,719 → 0,734 G), un `clamp` coûtant deux
+  instructions sur processeur ; ce compte ne représente pas le GPU Apple.
+- Compilation hôte d'`azahar_libretro` ; correctif régénéré, appliqué à la base rc5 : arbre identique.
+
+**Non mesuré sur iPhone.** Effet attendu : shaders de fragment plus courts sur toutes les scènes, menus compris ;
+fidélité graphique non validée sur appareil.
+
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 
 1. Collection compilée par le job `source-cores` de ce commit, adoptée par une IPA privée (autre session) ; la
