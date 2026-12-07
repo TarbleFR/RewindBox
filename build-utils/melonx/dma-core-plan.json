@@ -222,7 +222,8 @@
   "build-utils/melonx/adapt_descriptor_set_reuse.py",
   "build-utils/melonx/adapt_audio_output_reuse.py",
   "build-utils/melonx/adapt_small_array_spares.py",
-  "build-utils/melonx/adapt_native_opus.py"
+  "build-utils/melonx/adapt_native_opus.py",
+  "build-utils/melonx/adapt_gpu_residual_allocations.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -300,6 +301,7 @@
   "src/Ryujinx.Graphics.Gpu/Shader/ShaderInfoBuilder.cs",
   "src/Ryujinx.Graphics.Gpu/Shader/ShaderSpecializationState.cs",
   "src/Ryujinx.Graphics.Gpu/Synchronization/SynchronizationManager.cs",
+  "src/Ryujinx.Graphics.Gpu/Synchronization/Syncpoint.cs",
   "src/Ryujinx.Graphics.Gpu/Window.cs",
   "src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs",
   "src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs",
@@ -329,6 +331,7 @@
   "src/Ryujinx.Graphics.Vulkan/PipelineLayoutCache.cs",
   "src/Ryujinx.Graphics.Vulkan/PipelineLayoutCacheEntry.cs",
   "src/Ryujinx.Graphics.Vulkan/PipelineState.cs",
+  "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueueEvent.cs",
   "src/Ryujinx.Graphics.Vulkan/ResourceArray.cs",
   "src/Ryujinx.Graphics.Vulkan/Shader.cs",
   "src/Ryujinx.Graphics.Vulkan/ShaderCollection.cs",
@@ -828,6 +831,7 @@
     "src/Ryujinx.Graphics.Gpu/Shader/ShaderInfoBuilder.cs",
     "src/Ryujinx.Graphics.Gpu/Shader/ShaderSpecializationState.cs",
     "src/Ryujinx.Graphics.Gpu/Synchronization/SynchronizationManager.cs",
+    "src/Ryujinx.Graphics.Gpu/Synchronization/Syncpoint.cs",
     "src/Ryujinx.Graphics.Gpu/Window.cs",
     "src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs",
     "src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs",
@@ -855,6 +859,7 @@
     "src/Ryujinx.Graphics.Vulkan/PipelineLayoutCache.cs",
     "src/Ryujinx.Graphics.Vulkan/PipelineLayoutCacheEntry.cs",
     "src/Ryujinx.Graphics.Vulkan/PipelineState.cs",
+    "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueueEvent.cs",
     "src/Ryujinx.Graphics.Vulkan/ResourceArray.cs",
     "src/Ryujinx.Graphics.Vulkan/Shader.cs",
     "src/Ryujinx.Graphics.Vulkan/ShaderCollection.cs",
@@ -1885,6 +1890,20 @@
      "reportPath": [
       "finalSource",
       "src/Ryujinx.Graphics.Vulkan/VertexBufferUpdater.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Gpu/Synchronization/Syncpoint.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Gpu/Synchronization/Syncpoint.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueueEvent.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueueEvent.cs"
      ]
     }
    ]
