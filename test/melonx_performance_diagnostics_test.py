@@ -151,6 +151,12 @@ with tempfile.TemporaryDirectory(prefix='melonx-performance-diagnostics-') as te
     # Plan 748 rank 2: adapt_keepalive_after_ephemeral's replacements in the keep-alive (the instant of its request and two
     # summary counts), applied last and undone first; the bgc-keepalive gate executes them.
     import adapt_keepalive_after_ephemeral as _after
+    # After IPA 895: adapt_keepalive_no_collection's replacements in the keep-alive (no request any more), applied after
+    # it and undone first; the bgc-keepalive gate reads the final class.
+    import adapt_keepalive_no_collection as _no_collection
+    for _old, _new in reversed(_no_collection.PAIRS):
+        assert session_core.count(_new) <= 1
+        session_core = session_core.replace(_new, _old)
     for _old, _new in reversed(_after.PAIRS):
         assert session_core.count(_new) <= 1
         session_core = session_core.replace(_new, _old)
