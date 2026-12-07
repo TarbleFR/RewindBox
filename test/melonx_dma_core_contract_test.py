@@ -154,6 +154,7 @@ from adapt_uma_donor_and_diskcache_p20 import BASELINE as OPT1_UMA_DONOR_AND_DIS
 from adapt_paged_texture_array import BASELINE as OPT1_PAGED_TEXTURE_ARRAY  # noqa: E402
 from adapt_paged_image_array import BASELINE as OPT1_PAGED_IMAGE_ARRAY  # noqa: E402
 from adapt_clean_correctness_fixes import BASELINE as OPT1_CLEAN_CORRECTNESS_FIXES  # noqa: E402
+from adapt_donor_kernel_zero import BASELINE as P895_DONOR_KERNEL_ZERO  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -177,7 +178,7 @@ parser.add_argument('--archive', type=Path, help='Delivered 614 Core artifact (a
 args = parser.parse_args()
 checks = 0
 ARGS = ['{baseline}', '--candidate-source', '{candidate}']
-CONTROLS = {'array-snapshot-classes': 'delivered', 'tracking-delegates': 'delivered', 'bindless-array-deltas': 'delivered611', 'fragmented-reads': 'delivered609', 'performance-diagnostics': 'ada',
+CONTROLS = {'array-snapshot-classes': 'delivered', 'tracking-delegates': 'delivered', 'donor-kernel-zero': 'delivered', 'bindless-array-deltas': 'delivered611', 'fragmented-reads': 'delivered609', 'performance-diagnostics': 'ada',
             'binding-data-snapshots': 'delivered611', 'hogwarts-dma-copies': 'delivered', 'pipeline-checkpoint': 'ada',
             # Build 631: the fixtures whose receipts declare DescriptorSetUpdater.cs or TextureArray.cs, on the final source.
             'scalar-texture-descriptors': 'delivered', 'fallback-descriptor-scratch': 'delivered',
@@ -480,7 +481,10 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # (VtgAsComputeState IB routing, ExtraArrayBindingTable Gfx/Compute separation + Rebind clear, PipelineBase
            # CB#0 DynamicState.ForceAllDirty & null-VB clear, VertexBufferUpdater 33-slot NativeArray bounds).
            set(OPT1_UMA_DONOR_AND_DISKCACHE) | set(OPT1_PAGED_TEXTURE_ARRAY) |
-           set(OPT1_PAGED_IMAGE_ARRAY) | set(OPT1_CLEAN_CORRECTNESS_FIXES))
+           set(OPT1_PAGED_IMAGE_ARRAY) | set(OPT1_CLEAN_CORRECTNESS_FIXES) |
+           # After IPA 895: freed donated guest memory is zeroed by the kernel (PrivateMemoryAllocator.cs joins the
+           # production changes; DonatedMemory.cs changed already).
+           set(P895_DONOR_KERNEL_ZERO))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -859,8 +863,8 @@ if not args.helpers_only:
     # IPA 856 (phase 4): BufferModifiedRangeList.cs (adapt_guest_flush_wait_attribution) (157). IPA 861: PipelineLayoutCache.cs
     # (adapt_descriptor_set_trim) (158). ThreadedHelpers.cs (adapt_render_wake_batching) (159). Campaign 12: Pool.cs
     # (adapt_pool_pages) (160). Option 1: DonatedMemory.cs (adapt_uma_donor_and_diskcache_p20) and VertexBufferUpdater.cs
-    # (adapt_clean_correctness_fixes) (162).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 162 and
+    # (adapt_clean_correctness_fixes) (162). After IPA 895: PrivateMemoryAllocator.cs (adapt_donor_kernel_zero) (163).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 163 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1109,7 +1113,10 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_uma_donor_and_diskcache_p20.py',
                                                      'build-utils/melonx/adapt_paged_texture_array.py',
                                                      'build-utils/melonx/adapt_paged_image_array.py',
-                                                     'build-utils/melonx/adapt_clean_correctness_fixes.py'} and
+                                                     'build-utils/melonx/adapt_clean_correctness_fixes.py',
+                                                     # After IPA 895: freed donated guest memory zeroed by the
+                                                     # kernel (every title).
+                                                     'build-utils/melonx/adapt_donor_kernel_zero.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1129,6 +1136,8 @@ if not args.helpers_only:
         CHANNEL, NV_CHANNEL, PROCESSOR,
         # Option 1 clean reset on Phase 12 (f32131dc1): 1 upstream member joining prepared source (DonatedMemory.cs is already in baselinePreparedMembers).
         'src/Ryujinx.Graphics.Vulkan/VertexBufferUpdater.cs',
+        # After IPA 895: the private allocator's blocks of donated memory (adapt_donor_kernel_zero).
+        'src/Ryujinx.Cpu/PrivateMemoryAllocator.cs',
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1208,7 +1217,8 @@ if not args.helpers_only:
     # Phase 11: the texture pools' id occupancy (diagnostics only): adapt_pool_id_occupancy joins them (320).
     # Campaign 12: the texture and sampler pools' items and descriptor copies in pages (every title): adapt_pool_pages joins them (321).
     # Option 1 clean reset on Phase 12 (f32131dc1): 4 standalone adapters join them (325); VertexBufferUpdater.cs joins prepared members (252).
-    check(len(frozen['preparationInputs']) == 325 and len(frozen['preparedMembers']) == 252, 'Wrong final composition')
+    # After IPA 895: adapt_donor_kernel_zero joins them (326); PrivateMemoryAllocator.cs joins the prepared members (253).
+    check(len(frozen['preparationInputs']) == 326 and len(frozen['preparedMembers']) == 253, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
@@ -1383,6 +1393,13 @@ if not args.helpers_only:
     OUTSIDE_GPU.add(NV_CHANNEL)
     # After IPA 821: ArmProcessContext.cs (Ryujinx.HLE) is outside the GPU closure; guest-start-during-shader-load builds it.
     OUTSIDE_GPU.add('src/Ryujinx.HLE/HOS/ArmProcessContext.cs')
+    # After IPA 895: PrivateMemoryAllocator.cs (Ryujinx.Cpu) is bound by the donor-kernel-zero gate, which compiles it and
+    # DonatedMemory.cs from the final preparation, against their reversed control, with a double of the kernel.
+    check(set(gate['donor-kernel-zero']['requiredPostimages']) == set(P895_DONOR_KERNEL_ZERO) and
+          gate['donor-kernel-zero']['assertions'].get('finalPreparationBound') is True and
+          gate['donor-kernel-zero']['assertions'].get('kernel') == 'double',
+          'The donated memory change is not bound by its gate')
+    OUTSIDE_GPU.add('src/Ryujinx.Cpu/PrivateMemoryAllocator.cs')
     check(CHANGES - OUTSIDE_GPU <= set(gate['fragmented-reads']['requiredPostimages']) and
           # Library.cs and the two HLE files (Core 647) are outside the GPU/Vulkan closure; their own gates bind them.
           CHANGES - {LIBRARY} - OUTSIDE_GPU <= {b['productionPath'] for b in gate['fragmented-reads']['compiledBindings']},
