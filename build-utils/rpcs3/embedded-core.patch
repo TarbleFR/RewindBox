@@ -114802,7 +114802,7 @@ index 4925d88..c554bc1 100644
  		m_wake_event++;
  		m_wake_event.notify_one();
 diff --git a/rpcs3/Emu/RSX/VK/VKDraw.cpp b/rpcs3/Emu/RSX/VK/VKDraw.cpp
-index 77927e2..fdf04ad 100644
+index 77927e2..c927cd9 100644
 --- a/rpcs3/Emu/RSX/VK/VKDraw.cpp
 +++ b/rpcs3/Emu/RSX/VK/VKDraw.cpp
 @@ -7,8 +7,20 @@
@@ -114846,7 +114846,7 @@ index 77927e2..fdf04ad 100644
  			// This was used in a cyclic ref before, but is missing a barrier
  			// No need for a full stall, use a custom barrier instead
  			VkPipelineStageFlags src_stage;
-@@ -120,13 +145,119 @@ namespace vk
+@@ -120,13 +145,155 @@ namespace vk
  	}
  }
  
@@ -114928,6 +114928,42 @@ index 77927e2..fdf04ad 100644
 +			}
 +		}
 +	}
++
++	// REWINDBOX_DIRECT_COLOR_FEEDBACK_963: a draw that can write color and samples a bound color target (the views
++	// snapshot_color_feedback copied: color aspect, one sample, the image of a bound target of one sample per pixel)
++	// reads the target itself. The snapshot ended the render pass to copy the whole surface, about 55 full-screen copies
++	// per frame in GTA V (December 2026 capture of Core 957: 4310 copies, 3832 Mpix in 5 s), and the draw sampled the
++	// copy. The same pass end now comes first, through the target's cyclic barrier (render_target::texture_barrier: an
++	// attachment-write to shader-read barrier, feedback layout), and the draw samples the target in the next render pass.
++	// On the Apple TBDR a texture read returns what the last store left in memory: in the tile being shaded, the surface
++	// as it was before the draw, as in the copy; in a tile the GPU has already stored during this pass, or flushed by a
++	// partial render, what this draw wrote there. An offset or filtered read that crosses such a tile edge sees this
++	// draw's own output, as an immediate-mode GPU does for pixels already shaded. The barrier arms the cyclic tracker:
++	// the next draw while the target stays bound ends this pass first (the fall-out barrier, post_texture_barrier, as
++	// does a color clear), so no later draw's write reaches these reads, which the copy guaranteed by itself. When that
++	// next draw does not sample the target, whatever it writes, that is one pass end more than the copy needed (same
++	// traffic as the copy when the target is the pass's only attachment, more when depth or other targets are
++	// attached); a following feedback draw needs that pass end anyway. Counted in TEXCACHE621 feedback_barriers and
++	// post_barriers; FEEDBACK610 snapshot_* stay at 0.
++	void rewindbox_direct_color_feedback_963(vk::command_buffer& cmd, vk::surface_cache& rtts, vk::image_view* view)
++	{
++		if (view->info.subresourceRange.aspectMask != VK_IMAGE_ASPECT_COLOR_BIT || view->image()->samples() != 1)
++		{
++			return;
++		}
++
++		for (const auto& [address, surface] : rtts.m_bound_render_targets)
++		{
++			if (!surface || surface != view->image() || surface->spp != 1)
++			{
++				continue;
++			}
++
++			surface->read_barrier(cmd);
++			surface->texture_barrier(cmd);
++			return;
++		}
++	}
 +}
 +#endif
 +
@@ -114967,7 +115003,7 @@ index 77927e2..fdf04ad 100644
  }
  
  void VKGSRender::close_render_pass()
-@@ -172,14 +303,14 @@ void VKGSRender::update_draw_state()
+@@ -172,14 +339,14 @@ void VKGSRender::update_draw_state()
  	{
  		const float actual_line_width =
  			m_device->get_wide_lines_support() ? rsx::method_registers.line_width() * resolution_scaling_config.scale_factor() : 1.f;
@@ -114984,7 +115020,7 @@ index 77927e2..fdf04ad 100644
  	}
  
  	if (rsx::method_registers.stencil_test_enabled())
-@@ -187,15 +318,15 @@ void VKGSRender::update_draw_state()
+@@ -187,15 +354,15 @@ void VKGSRender::update_draw_state()
  		const bool two_sided_stencil = rsx::method_registers.two_sided_stencil_test_enabled();
  		VkStencilFaceFlags face_flag = (two_sided_stencil) ? VK_STENCIL_FACE_FRONT_BIT : VK_STENCIL_FRONT_AND_BACK;
  
@@ -115006,7 +115042,7 @@ index 77927e2..fdf04ad 100644
  		}
  	}
  
-@@ -226,12 +357,12 @@ void VKGSRender::update_draw_state()
+@@ -226,12 +393,12 @@ void VKGSRender::update_draw_state()
  			polygon_offset_bias *= 0.5f;
  		}
  
@@ -115021,7 +115057,7 @@ index 77927e2..fdf04ad 100644
  	}
  
  	if (m_device->get_depth_bounds_support())
-@@ -256,7 +387,7 @@ void VKGSRender::update_draw_state()
+@@ -256,7 +423,7 @@ void VKGSRender::update_draw_state()
  			bounds_max = std::clamp(bounds_max, 0.f, 1.f);
  		}
  
@@ -115030,7 +115066,7 @@ index 77927e2..fdf04ad 100644
  	}
  
  	bind_viewport();
-@@ -270,9 +401,47 @@ void VKGSRender::load_texture_env()
+@@ -270,9 +437,47 @@ void VKGSRender::load_texture_env()
  {
  	// Load textures
  	bool check_for_cyclic_refs = false;
@@ -115080,7 +115116,7 @@ index 77927e2..fdf04ad 100644
  		{
  			check_for_cyclic_refs |= descriptor->is_cyclic_reference;
  			return true;
-@@ -289,13 +458,18 @@ void VKGSRender::load_texture_env()
+@@ -289,13 +494,18 @@ void VKGSRender::load_texture_env()
  	};
  
  	std::lock_guard lock(m_sampler_mutex);
@@ -115104,7 +115140,7 @@ index 77927e2..fdf04ad 100644
  
  		if (!fs_sampler_state[i])
  		{
-@@ -304,17 +478,24 @@ void VKGSRender::load_texture_env()
+@@ -304,17 +514,24 @@ void VKGSRender::load_texture_env()
  
  		auto sampler_state = static_cast<vk::texture_cache::sampled_image_descriptor*>(fs_sampler_state[i].get());
  		const auto& tex = rsx::method_registers.fragment_textures[i];
@@ -115131,7 +115167,7 @@ index 77927e2..fdf04ad 100644
  
  		if (!tex.enabled())
  		{
-@@ -322,9 +503,32 @@ void VKGSRender::load_texture_env()
+@@ -322,9 +539,32 @@ void VKGSRender::load_texture_env()
  			continue;
  		}
  
@@ -115164,7 +115200,7 @@ index 77927e2..fdf04ad 100644
  			continue;
  		}
  
-@@ -333,16 +537,29 @@ void VKGSRender::load_texture_env()
+@@ -333,16 +573,29 @@ void VKGSRender::load_texture_env()
  			check_for_cyclic_refs |= true;
  		}
  
@@ -115196,7 +115232,7 @@ index 77927e2..fdf04ad 100644
  				// Nothing to change, use cached sampler
  				continue;
  			}
-@@ -383,6 +600,19 @@ void VKGSRender::load_texture_env()
+@@ -383,6 +636,19 @@ void VKGSRender::load_texture_env()
  			}
  		}
  
@@ -115216,7 +115252,7 @@ index 77927e2..fdf04ad 100644
  		VkFilter mag_filter;
  		vk::minification_filter min_filter;
  		f32 min_lod = 0.f, max_lod = 0.f;
-@@ -523,12 +753,9 @@ void VKGSRender::load_texture_env()
+@@ -523,12 +789,9 @@ void VKGSRender::load_texture_env()
  			border_color, compare_enabled, depth_compare_mode);
  	}
  
@@ -115231,7 +115267,7 @@ index 77927e2..fdf04ad 100644
  
  		if (!vs_sampler_state[i])
  		{
-@@ -537,17 +764,24 @@ void VKGSRender::load_texture_env()
+@@ -537,17 +800,24 @@ void VKGSRender::load_texture_env()
  
  		auto sampler_state = static_cast<vk::texture_cache::sampled_image_descriptor*>(vs_sampler_state[i].get());
  		const auto& tex = rsx::method_registers.vertex_textures[i];
@@ -115258,7 +115294,7 @@ index 77927e2..fdf04ad 100644
  
  		if (!rsx::method_registers.vertex_textures[i].enabled())
  		{
-@@ -555,9 +789,32 @@ void VKGSRender::load_texture_env()
+@@ -555,9 +825,32 @@ void VKGSRender::load_texture_env()
  			continue;
  		}
  
@@ -115291,7 +115327,7 @@ index 77927e2..fdf04ad 100644
  			continue;
  		}
  
-@@ -568,10 +825,13 @@ void VKGSRender::load_texture_env()
+@@ -568,10 +861,13 @@ void VKGSRender::load_texture_env()
  
  		if (!is_sampler_dirty)
  		{
@@ -115306,7 +115342,7 @@ index 77927e2..fdf04ad 100644
  			}
  
  			if (vs_sampler_handles[i])
-@@ -644,18 +904,118 @@ void VKGSRender::load_texture_env()
+@@ -644,18 +940,119 @@ void VKGSRender::load_texture_env()
  	}
  }
  
@@ -115315,7 +115351,8 @@ index 77927e2..fdf04ad 100644
 +// REWINDBOX_TEMP_COPY_OPT_954: if this draw cannot write any active color attachment pixel (exact
 +// RSX write-reachability check), sampling a bound color target cannot create a write-after-read or
 +// read-after-write hazard; skip snapshot_color_feedback() at its call sites (keeping snapshot_color_feedback
-+// itself byte-identical to the delivered Core 610 color-feedback reuse harness input).
++// itself byte-identical to the delivered Core 610 color-feedback reuse harness input). Since Core 963 those call
++// sites end the render pass instead of copying (REWINDBOX_DIRECT_COLOR_FEEDBACK_963); such a draw skips that too.
 +static bool rewindbox_color_draw_read_only_954()
  {
 -	bool out_of_memory = false;
@@ -115351,8 +115388,7 @@ index 77927e2..fdf04ad 100644
 +	return rpcs3::ios::rt_readonly954::is_attachment_read_only(st);
 +}
 +#endif
- 
--	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
++
 +vk::image_view* VKGSRender::snapshot_color_feedback(u32 texture_index, vk::image_view* view)
 +{
 +	if (vk::get_driver_vendor() != vk::driver_vendor::MVK ||
@@ -115361,13 +115397,14 @@ index 77927e2..fdf04ad 100644
 +#endif
 +		view->info.subresourceRange.aspectMask != VK_IMAGE_ASPECT_COLOR_BIT ||
 +		view->image()->samples() != 1)
- 	{
--		if (!(textures_ref & 1))
++	{
 +		return view;
 +	}
-+
+ 
+-	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
 +	for (const auto& [address, surface] : m_rtts.m_bound_render_targets)
-+	{
+ 	{
+-		if (!(textures_ref & 1))
 +		if (!surface || surface != view->image() || surface->spp != 1)
  		{
 -			// Unused TIU
@@ -115430,17 +115467,22 @@ index 77927e2..fdf04ad 100644
  		if (m_fs_binding_table->ftex_location[i] == umax)
  		{
  			// Corrupt shader table
-@@ -682,6 +1042,20 @@ bool VKGSRender::bind_texture_env()
+@@ -682,6 +1079,25 @@ bool VKGSRender::bind_texture_env()
  			}
  		}
  
 +#ifdef RPCS3_IOS
 +		vk::image_view* const census_before = view;
-+#endif
++		if (view && !ios_color_ro)
++		{
++			rewindbox_direct_color_feedback_963(*m_current_command_buffer, m_rtts, view); // REWINDBOX_DIRECT_COLOR_FEEDBACK_963
++		}
++#else
 +		if (view && !ios_color_ro && !(view = snapshot_color_feedback(i, view)))
 +		{
 +			out_of_memory = true;
 +		}
++#endif
 +#ifdef RPCS3_IOS
 +		if (census_before && view)
 +		{
@@ -115451,7 +115493,7 @@ index 77927e2..fdf04ad 100644
  		if (view) [[likely]]
  		{
  			m_program->bind_uniform({ *view, *fs_sampler_handles[i] },
-@@ -727,13 +1101,9 @@ bool VKGSRender::bind_texture_env()
+@@ -727,13 +1143,9 @@ bool VKGSRender::bind_texture_env()
  		}
  	}
  
@@ -115467,7 +115509,7 @@ index 77927e2..fdf04ad 100644
  
  		if (m_vs_binding_table->vtex_location[i] == umax)
  		{
-@@ -902,10 +1272,15 @@ bool VKGSRender::bind_interpreter_texture_env()
+@@ -902,10 +1314,15 @@ bool VKGSRender::bind_interpreter_texture_env()
  		return image->get_view(decoded_remap, base->info.subresourceRange.aspectMask);
  	};
  
@@ -115486,18 +115528,23 @@ index 77927e2..fdf04ad 100644
  
  		vk::image_view* view = nullptr;
  		auto sampler_state = static_cast<vk::texture_cache::sampled_image_descriptor*>(fs_sampler_state[i].get());
-@@ -961,6 +1336,21 @@ bool VKGSRender::bind_interpreter_texture_env()
+@@ -961,6 +1378,26 @@ bool VKGSRender::bind_interpreter_texture_env()
  			validate_image_layout_for_read_access(*m_current_command_buffer, view, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, sampler_state);
  		}
  
 +#ifdef RPCS3_IOS
 +		vk::image_view* const census_before = view;
-+#endif
++		if (!ios_color_ro)
++		{
++			rewindbox_direct_color_feedback_963(*m_current_command_buffer, m_rtts, view); // REWINDBOX_DIRECT_COLOR_FEEDBACK_963
++		}
++#else
 +		if (!ios_color_ro && !(view = snapshot_color_feedback(i, view)))
 +		{
 +			out_of_memory = true;
 +			continue;
 +		}
++#endif
 +#ifdef RPCS3_IOS
 +		if (census_before && view)
 +		{
@@ -115508,7 +115555,7 @@ index 77927e2..fdf04ad 100644
  		const int offsets[] = { 0, 16, 48, 32 };
  		auto& sampled_image_info = texture_env[offsets[static_cast<u32>(sampler_state->image_type)] + i];
  		sampled_image_info = { *view, *fs_sampler_handles[i] };
-@@ -1088,28 +1478,23 @@ void VKGSRender::emit_geometry(u32 sub_index)
+@@ -1088,28 +1525,23 @@ void VKGSRender::emit_geometry(u32 sub_index)
  	}
  
  	bool reload_state = (!m_current_draw.subdraw_id++);
@@ -115546,7 +115593,7 @@ index 77927e2..fdf04ad 100644
  		// Subpass inter-draw dependency for input attachment reads. Preserves open renderpasses.
  		for (u32 i = 0; i < current_fragment_program.mrt_buffers_count; ++i)
  		{
-@@ -1234,6 +1619,9 @@ void VKGSRender::emit_geometry(u32 sub_index)
+@@ -1234,6 +1666,9 @@ void VKGSRender::emit_geometry(u32 sub_index)
  	}
  
  	m_frame_stats.draw_exec_time += m_profiler.duration();
@@ -115556,7 +115603,7 @@ index 77927e2..fdf04ad 100644
  }
  
  void VKGSRender::begin()
-@@ -1288,19 +1676,50 @@ void VKGSRender::end()
+@@ -1288,19 +1723,50 @@ void VKGSRender::end()
  		m_current_frame->flags &= ~frame_context_state::dirty;
  	}
  
@@ -115607,7 +115654,7 @@ index 77927e2..fdf04ad 100644
  		rsx::thread::end();
  		return;
  	}
-@@ -1310,20 +1729,38 @@ void VKGSRender::end()
+@@ -1310,20 +1776,38 @@ void VKGSRender::end()
  	m_frame_stats.setup_time += m_profiler.duration();
  
  	// Apply write memory barriers
@@ -115652,7 +115699,7 @@ index 77927e2..fdf04ad 100644
  		}
  	}
  
-@@ -1335,7 +1772,10 @@ void VKGSRender::end()
+@@ -1335,7 +1819,10 @@ void VKGSRender::end()
  		}
  	}
  
@@ -115664,7 +115711,7 @@ index 77927e2..fdf04ad 100644
  
  	m_frame_stats.setup_time += m_profiler.duration();
  
-@@ -1374,6 +1814,11 @@ void VKGSRender::end()
+@@ -1374,6 +1861,11 @@ void VKGSRender::end()
  
  	m_texture_cache.release_uncached_temporary_subresources();
  	m_frame_stats.textures_upload_time += m_profiler.duration();
@@ -115676,7 +115723,7 @@ index 77927e2..fdf04ad 100644
  
  	u32 sub_index = 0;               // RSX subdraw ID
  	m_current_draw.subdraw_id = 0;   // Host subdraw ID. Invalid RSX subdraws do not increment this value
-@@ -1404,6 +1849,10 @@ void VKGSRender::end()
+@@ -1404,6 +1896,10 @@ void VKGSRender::end()
  	}
  
  	m_rtts.on_write(m_framebuffer_layout.color_write_enabled, m_framebuffer_layout.zeta_write_enabled);
