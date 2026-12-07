@@ -665,6 +665,16 @@ SPIRV-Cross) garde sa décoration.
 **Non mesuré sur iPhone.** Effet attendu : shaders de fragment plus courts sur toutes les scènes, menus compris ;
 fidélité graphique non validée sur appareil.
 
+**Compilation iOS du lot 2.** Run [47820026579](https://github.com/TarbleFR/RewindBox/actions/runs/47820026579)
+(commit `bec07939`, job `source-cores`, 13 min 36 s), réussi ; artefact
+`LibretroCores-bec079394bb5c94afc662061d5d07831505990c5` (id `16060366894`, `56 623 908` octets,
+`sha256:8c1dbcb0d355ea830297f0c699295a4cba10bbf1cc2ef969437354590b62fbe1`, expire le 21 décembre), téléchargé et
+vérifié : `azahar_libretro` `d2487840c64369efa0a7a93e93bbf6347e8ee55d5b482eb7b9fe025b21656e0b` (`17 334 680` octets,
+Mach-O arm64, iOS 14.0, SDK 26.2, interface JIT 1, export `_rewindbox_libretro_jit_install`, exports et imports
+identiques à ceux du lot 1, `sourcePatch` `c26cb543…`). Comparée membre par membre à `16059136769` (247 fichiers) :
+seuls `azahar_libretro`, `identity.json` et `Libretro-Licenses/LIBRETRO_CORES.txt` diffèrent, les 244 autres fichiers
+sont identiques octet pour octet. Épinglée dans `COLLECTIONS`. Aucune IPA.
+
 ## Protocole de vérification sur iPhone (60 images/s à 10×)
 
 1. Collection compilée par le job `source-cores` de ce commit, adoptée par une IPA privée (autre session) ; la

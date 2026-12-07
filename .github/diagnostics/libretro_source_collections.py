@@ -240,6 +240,14 @@ COLLECTIONS = {
                       name='LibretroCores-49eb2403c91d077294fa00bce9ca046816fec8bf', bytes=56624121,
                       sha256='6dbe1fb1ae0eb16c9c6f82ba8932a4d31e6d514b816b958232f88fdc3e4746aa',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar series 16 lot 2 (native/azahar at bec07939, patch c26cb543): TEV products keep Azahar's clamp instead
+    # of NoContraction, so Metal gets no optnone spvFMul call; compared member by member with 16059136769, only
+    # azahar_libretro (d2487840...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ: desmume_libretro,
+    # mednafen_psx_hw_libretro, mednafen_psx_libretro and all 241 other files (244 total) are byte for byte identical.
+    16060366894: dict(run=47820026579, source='bec079394bb5c94afc662061d5d07831505990c5',
+                      name='LibretroCores-bec079394bb5c94afc662061d5d07831505990c5', bytes=56623908,
+                      sha256='8c1dbcb0d355ea830297f0c699295a4cba10bbf1cc2ef969437354590b62fbe1',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
