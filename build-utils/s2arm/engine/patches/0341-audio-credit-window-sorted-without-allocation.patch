@@ -1,0 +1,21 @@
+diff --git a/compat/tree/src/Ryujinx.Audio/Backends/Common/PlaybackCredit.cs b/compat/tree/src/Ryujinx.Audio/Backends/Common/PlaybackCredit.cs
+index 6bcf67367..8ab59e4ad 100644
+--- a/compat/tree/src/Ryujinx.Audio/Backends/Common/PlaybackCredit.cs
++++ b/compat/tree/src/Ryujinx.Audio/Backends/Common/PlaybackCredit.cs
+@@ -151,7 +151,15 @@ namespace Ryujinx.Audio.Backends.Common
+             Span<long> s = stackalloc long[Window];
+             _bursts.AsSpan(0, _burstN).CopyTo(s);
+             s = s[.._burstN];
+-            s.Sort();
++            // RewindBox (lean 0341; upstream ef68a5036): an insertion sort, not Span.Sort. Under NativeAOT Span<long>.Sort goes through ArraySortHelper with a new comparison
++            //   delegate on every call (upstream sampling of the allocation slow path on a Mac host: a quarter of the per-frame allocations); this runs on the device's
++            //   real-time callback thread once per pull. Same order, same median, at most Window (32) entries
++            for (int i = 1; i < s.Length; i++)
++            {
++                long v = s[i]; int j = i - 1;
++                while (j >= 0 && s[j] > v) { s[j + 1] = s[j]; j--; }
++                s[j + 1] = v;
++            }
+ 
+             Volatile.Write(ref _leadBytes, Math.Min(s[_burstN / 2], _maxLeadBytes) / _bytesPerFrame * _bytesPerFrame);
+         }

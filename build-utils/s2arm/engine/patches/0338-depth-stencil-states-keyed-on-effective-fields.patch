@@ -1,0 +1,62 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 2625a92e9..b28cf7648 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -17899,21 +17899,20 @@ int nvn_pso_harvest(const char *dir) {
+     return atomic_load(&g_par_written) ? 0 : 1;
+ }
+ static id<MTLDepthStencilState> dss_get(int has_depth, int has_stencil) {
+-    struct { ds_st ds; uint32_t vm[2], wm[2]; int hd, hs; } k;
+-    memset(&k, 0, sizeof k); k.ds = S.ds; memcpy(k.vm, S.st_vmask, 8); memcpy(k.wm, S.st_wmask, 8); k.hd = has_depth; k.hs = has_stencil;
++    nvn_dss_key k = nvn_dss_key_of(S.ds, S.st_vmask, S.st_wmask, has_depth, has_stencil);   // RewindBox (lean 0338; upstream 898fcbf95): only the fields that take effect (nvn_obj.h), the descriptor built from them
+     if (!g_dss.klen) g_dss.klen = sizeof k;
+     id<MTLDepthStencilState> s = hm_get_id(&g_dss, &k);
+     if (s) return s;
+     MTLDepthStencilDescriptor *d = [MTLDepthStencilDescriptor new];
+-    if (has_depth && S.ds.dt) { d.depthCompareFunction = (MTLCompareFunction)(S.ds.df - 1); d.depthWriteEnabled = S.ds.dw; }
+-    if (has_stencil && S.ds.st) {
++    if (k.ds.dt) { d.depthCompareFunction = (MTLCompareFunction)(k.ds.df - 1); d.depthWriteEnabled = k.ds.dw; }
++    if (k.ds.st) {
+         MTLStencilDescriptor *f = [MTLStencilDescriptor new], *b = [MTLStencilDescriptor new];
+-        f.stencilCompareFunction = (MTLCompareFunction)(S.ds.sf_f - 1); f.stencilFailureOperation = (MTLStencilOperation)(S.ds.fail_f - 1);
+-        f.depthFailureOperation = (MTLStencilOperation)(S.ds.zfail_f - 1); f.depthStencilPassOperation = (MTLStencilOperation)(S.ds.zpass_f - 1);
+-        f.readMask = S.st_vmask[0]; f.writeMask = S.st_wmask[0];
+-        b.stencilCompareFunction = (MTLCompareFunction)(S.ds.sf_b - 1); b.stencilFailureOperation = (MTLStencilOperation)(S.ds.fail_b - 1);
+-        b.depthFailureOperation = (MTLStencilOperation)(S.ds.zfail_b - 1); b.depthStencilPassOperation = (MTLStencilOperation)(S.ds.zpass_b - 1);
+-        b.readMask = S.st_vmask[1]; b.writeMask = S.st_wmask[1];
++        f.stencilCompareFunction = (MTLCompareFunction)(k.ds.sf_f - 1); f.stencilFailureOperation = (MTLStencilOperation)(k.ds.fail_f - 1);
++        f.depthFailureOperation = (MTLStencilOperation)(k.ds.zfail_f - 1); f.depthStencilPassOperation = (MTLStencilOperation)(k.ds.zpass_f - 1);
++        f.readMask = k.vm[0]; f.writeMask = k.wm[0];
++        b.stencilCompareFunction = (MTLCompareFunction)(k.ds.sf_b - 1); b.stencilFailureOperation = (MTLStencilOperation)(k.ds.fail_b - 1);
++        b.depthFailureOperation = (MTLStencilOperation)(k.ds.zfail_b - 1); b.depthStencilPassOperation = (MTLStencilOperation)(k.ds.zpass_b - 1);
++        b.readMask = k.vm[1]; b.writeMask = k.wm[1];
+         d.frontFaceStencil = f; d.backFaceStencil = b;
+     }
+     s = [g_dev newDepthStencilStateWithDescriptor:d];
+diff --git a/graphics/nvn/gfx/nvn/nvn_obj.h b/graphics/nvn/gfx/nvn/nvn_obj.h
+index 43a3669e0..6ac755c31 100644
+--- a/graphics/nvn/gfx/nvn/nvn_obj.h
++++ b/graphics/nvn/gfx/nvn/nvn_obj.h
+@@ -243,6 +243,22 @@ static inline const p_bind_program *bind_program_rec(const void *a, uint32_t siz
+     return t;
+ }
+ typedef struct { int32_t kind; uint8_t bytes[0x18]; } p_bind_state;      // kind: 0 blend 1 color 2 chmask 3 ms 4 poly 5 ds
++// RewindBox (lean 0338; upstream 898fcbf95, #2393): the key of the depth/stencil state cache (nvn_mtl.m dss_get) holds only what goes into the MTLDepthStencilDescriptor: the depth
++//   write and compare function when this pass has depth and the depth test is on, both faces' stencil functions, operations and masks when it has stencil and the stencil test
++//   is on; the half that is off and the 25 unused bits of ds_st are zero. The descriptor is built from this key too, so one key always gives one descriptor. Before, the whole
++//   8 bytes of ds_st and both masks went into the key: fields Metal never sees made keys differ, and every new key built an MTLDepthStencilState on the submit thread
++//   (upstream: 13,000 to 19,000 states in an iPhone session, 128 to 151,430 in a 96-minute iPad session, 25,710 to 9 on a Mac route; not measured here)
++typedef struct { ds_st ds; uint32_t vm[2], wm[2]; } nvn_dss_key;
++static inline nvn_dss_key nvn_dss_key_of(ds_st ds, const uint32_t vm[2], const uint32_t wm[2], int has_depth, int has_stencil) {
++    nvn_dss_key k; memset(&k, 0, sizeof k);
++    if (has_depth && ds.dt) { k.ds.dt = 1; k.ds.dw = ds.dw; k.ds.df = ds.df; }
++    if (has_stencil && ds.st) {
++        k.ds.st = 1; k.ds.sf_f = ds.sf_f; k.ds.sf_b = ds.sf_b; k.ds.fail_f = ds.fail_f; k.ds.zfail_f = ds.zfail_f; k.ds.zpass_f = ds.zpass_f;
++        k.ds.fail_b = ds.fail_b; k.ds.zfail_b = ds.zfail_b; k.ds.zpass_b = ds.zpass_b;
++        k.vm[0] = vm[0]; k.vm[1] = vm[1]; k.wm[0] = wm[0]; k.wm[1] = wm[1];
++    }
++    return k;
++}
+ typedef struct { int32_t first, n; uint32_t st[16]; } p_bind_vattr;
+ typedef struct { int32_t first, n; vs_st st[16]; } p_bind_vstream;
+ typedef struct { int32_t first, n; NVNbufferRange r[16]; } p_bind_vbuf;
