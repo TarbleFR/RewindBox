@@ -377,6 +377,10 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: python3 build-utils/melonx/verify_dma_core.py retain_evidence
+    - name: Read what this runner's kernel does with the donated memory requests
+      if: ${{ contains(github.event.head_commit.message, '[donor-kernel-probe]') }}
+      continue-on-error: true
+      run: python3 test/melonx_donor_kernel_probe.py
     - name: Compile NativeAOT library and verify exported ABI
       env:
         GH_TOKEN: ${{ github.token }}

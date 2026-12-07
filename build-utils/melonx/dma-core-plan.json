@@ -209,7 +209,8 @@
   "build-utils/melonx/adapt_uma_donor_and_diskcache_p20.py",
   "build-utils/melonx/adapt_paged_texture_array.py",
   "build-utils/melonx/adapt_paged_image_array.py",
-  "build-utils/melonx/adapt_clean_correctness_fixes.py"
+  "build-utils/melonx/adapt_clean_correctness_fixes.py",
+  "build-utils/melonx/adapt_donor_kernel_zero.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -226,6 +227,7 @@
   "src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartitioned.cs",
   "src/Ryujinx.Cpu/LightningJit/Cache/DualMappedNoWxCache.cs",
   "src/Ryujinx.Cpu/LightningJit/Translator.cs",
+  "src/Ryujinx.Cpu/PrivateMemoryAllocator.cs",
   "src/Ryujinx.Graphics.GAL/IProgram.cs",
   "src/Ryujinx.Graphics.GAL/IRenderer.cs",
   "src/Ryujinx.Graphics.GAL/ITexture.cs",
@@ -572,7 +574,11 @@
   "test/melonx_bgc_suspension_pending/Probe/Program.cs",
   "test/melonx_bgc_suspension_pending/Probe/Probe.csproj",
   "test/melonx_shader_cache_parallel_read/Program.cs",
-  "test/melonx_descriptor_pool_capacity/Program.cs"
+  "test/melonx_descriptor_pool_capacity/Program.cs",
+  "test/melonx_donor_kernel_zero/Program.cs",
+  "test/melonx_donor_kernel_zero/Stubs.cs",
+  "test/melonx_donor_kernel_zero/candidate.txt",
+  "test/melonx_donor_kernel_zero/control.txt"
  ],
  "fixtureProductionInputs": [
   "src/Ryujinx.Common/EmbeddedLaunchDiagnostics.cs",
@@ -581,6 +587,8 @@
   "src/Ryujinx.Common/Memory/StructArrayHelpers.cs",
   "src/Ryujinx.Common/Utilities/BitUtils.cs",
   "src/Ryujinx.Cpu/Jit/MemoryManagerHostTracked.cs",
+  "src/Ryujinx.Cpu/PrivateMemoryAllocation.cs",
+  "src/Ryujinx.Cpu/PrivateMemoryAllocator.cs",
   "src/Ryujinx.Graphics.GAL/BufferAccess.cs",
   "src/Ryujinx.Graphics.GAL/BufferAssignment.cs",
   "src/Ryujinx.Graphics.GAL/BufferHandle.cs",
@@ -652,7 +660,10 @@
   "src/Ryujinx.Library/EmbeddedPerformance.cs",
   "src/Ryujinx.Library/EmbeddedSession.cs",
   "src/Ryujinx.Library/Library.cs",
+  "src/Ryujinx.Memory/DonatedMemory.cs",
   "src/Ryujinx.Memory/IVirtualMemoryManager.cs",
+  "src/Ryujinx.Memory/MemoryAllocationFlags.cs",
+  "src/Ryujinx.Memory/MemoryReclaim.cs",
   "src/Ryujinx.Memory/Range/IMultiRangeItem.cs",
   "src/Ryujinx.Memory/Range/INonOverlappingRange.cs",
   "src/Ryujinx.Memory/Range/IRange.cs",
@@ -5970,6 +5981,29 @@
    "requiredPostimages": [
     "src/Ryujinx.Graphics.Gpu/Image/TextureGroupHandle.cs",
     "src/Ryujinx.Memory/Tracking/MemoryTracking.cs"
+   ]
+  },
+  {
+   "name": "donor-kernel-zero",
+   "script": "test/melonx_donor_kernel_zero_test.py",
+   "report": "donor-kernel-zero-checks.json",
+   "control": "delivered",
+   "arguments": [
+    "{baseline}",
+    "--candidate-source",
+    "{candidate}"
+   ],
+   "timeoutSeconds": 1800,
+   "assertions": {
+    "result": "passed",
+    "finalPreparationBound": true,
+    "sourceKind": "finalPreparationWithReversedControl",
+    "kernel": "double",
+    "physicalDeviceTested": false
+   },
+   "requiredPostimages": [
+    "src/Ryujinx.Memory/DonatedMemory.cs",
+    "src/Ryujinx.Cpu/PrivateMemoryAllocator.cs"
    ]
   }
  ]
