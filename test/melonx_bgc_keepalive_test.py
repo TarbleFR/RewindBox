@@ -135,15 +135,9 @@ check(real['heapMiB'] >= 384, 'the live heap is large enough')
 final = dict(executed=False)
 if FINAL_PREPARATION and 'adapt_keepalive_after_ephemeral' in ORDER:
     import adapt_keepalive_after_ephemeral as after  # noqa: E402
-    # IPA 892 (live capture): adapt_device_pressure_compaction then calls its rule's poll at the top of the keep-alive's
-    # loop (one call before the sleep; nothing of the keep-alive's decision; a stub in the fixture): the only later edit
-    # of the session file, undone before the pinned baseline is compared (the digest below proves there is no other).
-    import adapt_device_pressure_compaction as device_pressure  # noqa: E402
-    check(files_edited_later('adapt_keepalive_after_ephemeral') == {after.SESSION} and after.SESSION in device_pressure.BASELINE,
-          'the session file is edited later by the device rule\'s poll only')
+    check(files_edited_later('adapt_keepalive_after_ephemeral') == set(), 'no later adapter edits the session file')
     final_text = (FINAL_SOURCE / after.SESSION).read_text(encoding='utf-8-sig')
-    check(final_text.count(device_pressure.POLL_NEW) == 1, 'adapt_device_pressure_compaction replacement once')
-    control_text = final_text.replace(device_pressure.POLL_NEW, device_pressure.POLL_OLD)
+    control_text = final_text
     for old, new in reversed(after.PAIRS):
         check(control_text.count(new) == 1, 'adapt_keepalive_after_ephemeral replacement once: ' + new.strip().splitlines()[0][:60])
         control_text = control_text.replace(new, old)
