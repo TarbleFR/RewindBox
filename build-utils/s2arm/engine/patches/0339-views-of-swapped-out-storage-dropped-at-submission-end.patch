@@ -1,8 +1,31 @@
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index b28cf7648..1ba183f35 100644
+index b28cf7648..b835f8a96 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
-@@ -10553,6 +10553,20 @@ static const char *tex_widen_why(const tex_t *t) {
+@@ -6167,6 +6167,7 @@ static int pf_r32i(MTLPixelFormat pf) { return pf == MTLPixelFormatR32Uint || pf
+ static void srgb_twin_mark(id<MTLTexture> v) { if (v) objc_setAssociatedObject(v, &g_twin_view_key, (__bridge id)kCFBooleanTrue, OBJC_ASSOCIATION_ASSIGN);
+     if (v.parentTexture) objc_setAssociatedObject(v.parentTexture, &g_twin_parent_key, (__bridge id)kCFBooleanTrue, OBJC_ASSOCIATION_ASSIGN); }   // RewindBox (patch 0071): see g_twin_parent_key
+ static int srgb_twin_view(id o) { return o && objc_getAssociatedObject(o, &g_twin_view_key) != nil; }
++static void rb_swap_drop_init(void); static void rb_swap_note_locked(uint64_t ser, const void *old);   // RewindBox (lean 0339): defined with rb_swap_storage_locked
+ static id<MTLTexture> tex_upgrade(const tex_t *t, id<MTLTexture> asked, MTLTextureUsage add, MTLPixelFormat view_pf) {
+     id holder = tex_get(t->serial);
+     // The serial holds an sRGB / linear view of the asked texture, or the asked texture is that view (upstream reference implementation, MIT, 92f223a7): the parent is upgraded and the
+@@ -6216,12 +6217,14 @@ static id<MTLTexture> tex_upgrade(const tex_t *t, id<MTLTexture> asked, MTLTextu
+         //   finalized in g_ghost / g_ghost_active) and the sharing table. Only the asking serial and the sharing table moved before: the other serials kept reading the old copy while writes
+         //   went to the new one, and the old texture stayed in g_alias_set, so an sRGB / linear view of it was never seen as stale (tex_mtl_). Slots are replaced in place (no insert, no
+         //   resize during the walk); the old texture is retired once the submissions that used it complete, the view caches follow g_ser_gen
++        rb_swap_drop_init();   // RewindBox (lean 0339): read before g_smu
+         pthread_mutex_lock(&g_smu);
+         nvn_hmap *tables[] = {&g_by_serial, &g_ghost, &g_ghost_active}; int named = 0, shared = 0;
+         for (unsigned j = 0; j < sizeof tables / sizeof *tables; j++) for (uint32_t i = 0; i < tables[j]->cap; i++) {
+             if (tables[j]->vals[i] != (__bridge void *)base) continue;
+             uint64_t serial; memcpy(&serial, tables[j]->keys + (size_t)i * tables[j]->klen, sizeof serial);
+             void *old = tables[j]->vals[i]; tables[j]->vals[i] = (void *)CFBridgingRetain(upgraded); CFRelease(old); named |= serial == t->serial;
++            if (!j) rb_swap_note_locked(serial, (__bridge const void *)base);   // RewindBox (lean 0339): its cached views are of the old storage, as after a swap
+         }
+         for (uint32_t i = 0; i < g_alias.cap; i++) {
+             if (g_alias.vals[i] != (__bridge void *)base) continue;
+@@ -10553,6 +10556,26 @@ static const char *tex_widen_why(const tex_t *t) {
  //   rh (10-26 any aspect ratio): the height the core gives (s2a_widen_tex_h; 0 = keep): a screen narrower than 16:9 widens heights instead (more picture above and below), the same storage swap
  // Every table entry that holds the old storage takes the new one (the serial and finalized-serial tables, the sharing table: later objects on that storage get it too);
  //   the old storage leaves the residency set once the submissions that used it complete. Returns the entries moved. tex_widen and the internal resolution (rs_rescale) use it
@@ -10,11 +33,17 @@ index b28cf7648..1ba183f35 100644
 +//   from the storage the swap replaces, and each one retains it. vc_find drops such a view only when the same parameters are looked up again, and an ID's view goes when the ID is
 +//   registered again: a texture object the game keeps alive and no longer reads kept the replaced storage alive, out of the residency set but never freed. Upstream at an internal
 +//   resolution of 1.5x (iPhone): about 1.1 GB more every 300 frames, the game killed after 25 s; at 1x no storage is swapped. The swap notes (serial, old storage) here, and
-+//   rb_swap_dead_views drops at the end of the submission only the views whose root storage is the old one; views made from the new storage stay. Not measured here.
++//   rb_swap_dead_views drops at the end of the submission only the views whose root storage is the old one; views made from the new storage stay. tex_upgrade (a use or
++//   a format view added) replaces the storage the same way and notes it too, as upstream does through the same function. Not measured here.
 +//   S2A_RB_SWAP_DROP_VIEWS=0: nothing noted, the views stay until looked up again, as before
 +typedef struct { uint64_t ser; const void *old; } rb_swap_dead_t;
 +static rb_swap_dead_t *g_rb_swap_dead; static uint32_t g_rb_swap_dead_n, g_rb_swap_dead_cap;   // under g_smu; emptied by rb_swap_dead_views
-+static int g_rb_swap_drop = -1;   // S2A_RB_SWAP_DROP_VIEWS, read once by tex_swap_storage before it takes g_smu
++static int g_rb_swap_drop = -1;   // S2A_RB_SWAP_DROP_VIEWS, read once by rb_swap_drop_init before g_smu is taken (tex_swap_storage, tex_upgrade)
++static void rb_swap_drop_init(void) {
++    if (g_rb_swap_drop >= 0) return;
++    const char *e = getenv("S2A_RB_SWAP_DROP_VIEWS"); g_rb_swap_drop = !(e && !strcmp(e, "0"));
++    MLOG("RewindBox: views of a storage replaced by a swap %s (lean 0339, S2A_RB_SWAP_DROP_VIEWS)", g_rb_swap_drop ? "are dropped at the end of the submission" : "stay until looked up again, as before");
++}
 +static void rb_swap_note_locked(uint64_t ser, const void *old) {   // caller holds g_smu
 +    if (g_rb_swap_drop != 1) return;
 +    if (g_rb_swap_dead_n == g_rb_swap_dead_cap) { uint32_t c = g_rb_swap_dead_cap ? 2 * g_rb_swap_dead_cap : 64; rb_swap_dead_t *q = realloc(g_rb_swap_dead, c * sizeof *q); if (q) { g_rb_swap_dead = q; g_rb_swap_dead_cap = c; } }
@@ -23,7 +52,7 @@ index b28cf7648..1ba183f35 100644
  static int rb_swap_storage_locked(id<MTLTexture> base, id<MTLTexture> w) {
      nvn_hmap *ms[] = {&g_by_serial, &g_ghost, &g_ghost_active, &g_alias}; int n = 0;
      // 打包贴图（NvPkg）表里存的是 NvPkg 对象，贴图在它的 tex 里：同样换掉。原先只有 tex_widen 自己换，内部分辨率（rs_rescale）换不到——新存储没人持有，
-@@ -10560,14 +10574,18 @@ static int rb_swap_storage_locked(id<MTLTexture> base, id<MTLTexture> w) {
+@@ -10560,14 +10583,17 @@ static int rb_swap_storage_locked(id<MTLTexture> base, id<MTLTexture> w) {
      for (int m = 0; m < 4; m++)
          for (uint32_t i = 0; i < ms[m]->cap; i++) {
              void *v = ms[m]->vals[i]; if (!v) continue;
@@ -39,12 +68,11 @@ index b28cf7648..1ba183f35 100644
      return n;
  }
  static int tex_swap_storage(id<MTLTexture> base, id<MTLTexture> w) {
-+    if (g_rb_swap_drop < 0) { const char *e = getenv("S2A_RB_SWAP_DROP_VIEWS"); g_rb_swap_drop = !(e && !strcmp(e, "0"));   // RewindBox (lean 0339)
-+        MLOG("RewindBox: views of a storage replaced by a swap %s (lean 0339, S2A_RB_SWAP_DROP_VIEWS)", g_rb_swap_drop ? "are dropped at the end of the submission" : "stay until looked up again, as before"); }
++    rb_swap_drop_init();   // RewindBox (lean 0339): read before g_smu
      pthread_mutex_lock(&g_smu);
      int n=rb_swap_storage_locked(base,w);
      pthread_mutex_unlock(&g_smu);
-@@ -13411,7 +13429,31 @@ void mtl_tb2_stats(uint64_t *binds, uint64_t *made, uint64_t *fail, uint64_t *ta
+@@ -13411,7 +13437,31 @@ void mtl_tb2_stats(uint64_t *binds, uint64_t *made, uint64_t *fail, uint64_t *ta
  // Textures dropped as overwritten (alias_take_over) are still retained by the texture-ID views made from them (each view retains its base): drop those views and the serial's
  //   view-cache set, so the memory goes once the GPU is done (11-05 Ocarina of Time Mac run: without this 597 MB of evicted depth textures stayed alive through views alone).
  //   The IDs resolve again on their next use (g_ser_gen moved at the eviction). Submit thread, at the end of the submission; takes g_rmu then g_smu as everywhere else
