@@ -155,6 +155,7 @@ from adapt_paged_texture_array import BASELINE as OPT1_PAGED_TEXTURE_ARRAY  # no
 from adapt_paged_image_array import BASELINE as OPT1_PAGED_IMAGE_ARRAY  # noqa: E402
 from adapt_clean_correctness_fixes import BASELINE as OPT1_CLEAN_CORRECTNESS_FIXES  # noqa: E402
 from adapt_donor_kernel_zero import BASELINE as P895_DONOR_KERNEL_ZERO  # noqa: E402
+from adapt_small_buffer_pools import BASELINE as P895_SMALL_BUFFER_POOLS  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -484,7 +485,9 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            set(OPT1_PAGED_IMAGE_ARRAY) | set(OPT1_CLEAN_CORRECTNESS_FIXES) |
            # After IPA 895: freed donated guest memory is zeroed by the kernel (PrivateMemoryAllocator.cs joins the
            # production changes; DonatedMemory.cs changed already).
-           set(P895_DONOR_KERNEL_ZERO))
+           set(P895_DONOR_KERNEL_ZERO) |
+           # After IPA 895: small Vulkan buffers share blocks of mapped memory (its three files changed already).
+           set(P895_SMALL_BUFFER_POOLS))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1116,7 +1119,10 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_clean_correctness_fixes.py',
                                                      # After IPA 895: freed donated guest memory zeroed by the
                                                      # kernel (every title).
-                                                     'build-utils/melonx/adapt_donor_kernel_zero.py'} and
+                                                     'build-utils/melonx/adapt_donor_kernel_zero.py',
+                                                     # After IPA 895: small Vulkan buffers share blocks of mapped
+                                                     # memory (every title).
+                                                     'build-utils/melonx/adapt_small_buffer_pools.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1218,7 +1224,8 @@ if not args.helpers_only:
     # Campaign 12: the texture and sampler pools' items and descriptor copies in pages (every title): adapt_pool_pages joins them (321).
     # Option 1 clean reset on Phase 12 (f32131dc1): 4 standalone adapters join them (325); VertexBufferUpdater.cs joins prepared members (252).
     # After IPA 895: adapt_donor_kernel_zero joins them (326); PrivateMemoryAllocator.cs joins the prepared members (253).
-    check(len(frozen['preparationInputs']) == 326 and len(frozen['preparedMembers']) == 253, 'Wrong final composition')
+    # adapt_small_buffer_pools joins them (327); its three files are members already.
+    check(len(frozen['preparationInputs']) == 327 and len(frozen['preparedMembers']) == 253, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and

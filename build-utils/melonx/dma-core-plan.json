@@ -210,7 +210,8 @@
   "build-utils/melonx/adapt_paged_texture_array.py",
   "build-utils/melonx/adapt_paged_image_array.py",
   "build-utils/melonx/adapt_clean_correctness_fixes.py",
-  "build-utils/melonx/adapt_donor_kernel_zero.py"
+  "build-utils/melonx/adapt_donor_kernel_zero.py",
+  "build-utils/melonx/adapt_small_buffer_pools.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
