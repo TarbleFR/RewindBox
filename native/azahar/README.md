@@ -983,6 +983,35 @@ et `Libretro-Licenses/LIBRETRO_CORES.txt` (ligne SHA-256 d'Azahar) diffèrent ; 
 octet pour octet.
 Non vérifié : FPS natifs, frametime, rendu et thermique sur iPhone 16 Pro (aucune IPA livrée).
 
+Optimisations production lot 1 du 7 décembre 2026 (sur base Série 16 lot 4 `d17fa34a…`, correctif
+`patchSHA256` `6bd32bedde2c8f984fb83721a9308f7adfb25dc1037cd4a5069c31b9488dedf3`, en-tête ABI inchangé
+`84c59f24…`) :
+- vrai FP16 natif dans les shaders fragment SPIR-V (`libretro_vk.cpp`, `vk_instance.{h,cpp}`, `profile.h`,
+  `vk_pipeline_cache.cpp`, `spv_fs_shader_gen.{h,cpp}`) : interrogation/activation de
+  `VK_KHR_shader_float16_int8` (`shaderFloat16`, supporté par MoltenVK 1.2.8 où `RelaxedPrecision` est
+  ignoré), émission d'`OpCapability Float16` / `OpTypeFloat 16` (`half`/`half3`/`half4` Metal) pour toute
+  l'arithmétique couleur/TEV/`Byteround`/éclairage-couleur/mélange brouillard (interfaces VS↔FS, UBOs,
+  profondeur, scissor, UV/LOD, `SampleShadow`, `ProcTex`, géométrie/LUTs d'éclairage et test alpha
+  `Equal`/`NotEqual` maintenus en FP32 strict ; `FloatToHalfBits` vérifié 0/256 écart sur `Byteround`,
+  0/65536 écart > 1 LSB sur les produits) ; alignement de la liste noire MoltenVK de
+  `VK_EXT_pipeline_creation_cache_control` dans `libretro_vk.cpp` ;
+- déduplication des `VkShaderModule` fragment (`pica_fs_config.cpp`, `vk_shader_disk_cache.cpp`,
+  `spv_fs_shader_gen.cpp`, `glsl_fs_shader_gen.cpp`) : repli de `requested_wrap` hors `ClampToBorder`,
+  mise à zéro de `requested_wrap` sous `has_custom_border_color`, normalisation de `custom_depth_map`
+  sous `vk_depth_map_in_vs` (avec simplification `!replaces_depth` dans `WriteDepth`, économisant aussi
+  2 lectures UBO + FMA sur le brouillard), normalisation de `requested_logic_op` sous `has_logic_op`,
+  de `texture0_type`/`shadow_texture_orthographic` hors usage `Texture0`, et de `lighting.config` sans LUT
+  dépendante ;
+- canonisation complète de `BlendingState` et `color_write_mask` (`vk_rasterizer.cpp`) : masquage alpha sur
+  `is_native_rgb565`, repli des canaux de mélange sans effet (`Add`/`ReverseSubtract` `(Zero, One)`),
+  extinction du mélange sur masque nul, et canonisation des facteurs morts RGB/alpha ;
+- déduplication `VertexLayout` / `PicaVSConfig` (`vk_rasterizer.{h,cpp}`) : filtrage des attributs de tableau
+  et chargeurs entiers non lus par le vertex shader (`vs_input_mask`), évitant `FlushRegion`/`memcpy` inutiles
+  et fusionnant les VS SPIR-V et PSO entre maillages.
+Vérifié statiquement : `git apply --check` / `git apply` propres sur l'archive `2127.0-rc5` vierge, 0 octet CR,
+empreintes `rewindbox-jit.patch` et `RewindBoxLibretroJit.h` contrôlées. Compilation iOS (`source-cores`) à suivre ;
+non mesuré sur iPhone.
+
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
   (effacements, HUD, ombres de jeux qui en ont, effets lisant la profondeur), FPS et `frame_ms_p95` à 9× et 10×,
