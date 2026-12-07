@@ -1,4 +1,4 @@
-From 1b001fcdd557352fe6506870e40d0cda0e1eac78 Mon Sep 17 00:00:00 2001
+From d86c258ee5d39244405d5d5c12687b2d78988e4a Mon Sep 17 00:00:00 2001
 From: dev <dev@local>
 Date: Tue, 8 Dec 2026 00:17:55 +0100
 Subject: [PATCH] nvn+dsh: keep pre-draw depth snapshot for depth-writing
@@ -14,7 +14,7 @@ Subject: [PATCH] nvn+dsh: keep pre-draw depth snapshot for depth-writing
  create mode 100644 graphics/tools/direct/dsh/Taint.cs
 
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index e950a2ce5..b4e008c2f 100644
+index 8ac9b1a1b..4191fd6b9 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
 @@ -23589,7 +23589,8 @@ static void rb_dsnap_tess_writes(void) {
@@ -23,7 +23,7 @@ index e950a2ce5..b4e008c2f 100644
      const int strict = rb_dsnap_strict();
 -    const rb_dsnap_draw dd = {S.ds.dt, S.ds.dw, S.ds.st, S.st_wmask[0], S.st_wmask[1], {S.ds.fail_f, S.ds.zfail_f, S.ds.zpass_f, S.ds.fail_b, S.ds.zfail_b, S.ds.zpass_b}};
 +    rb_dsnap_draw dd = {S.ds.dt, S.ds.dw, S.ds.st, S.st_wmask[0], S.st_wmask[1], {S.ds.fail_f, S.ds.zfail_f, S.ds.zpass_f, S.ds.fail_b, S.ds.zfail_b, S.ds.zpass_b}};
-+    if (S.ds.dt && S.ds.df == NVN_DEPTH_FUNC_NEVER) dd.dw = 0;   // upstream a6f629e7c: DEPTH_FUNC_NEVER never writes depth
++    if (S.ds.dt && S.ds.df == NVN_DEPTH_FUNC_NEVER) dd.depth_write = 0;   // upstream a6f629e7c: DEPTH_FUNC_NEVER never writes depth
      if (R.rt.depth) {
          const uint64_t dser = R.rt.depth->serial, dlo = R.rt.depth->mem ? (uint64_t)(uintptr_t)R.rt.depth->mem : 0, dsz = R.rt.depth->L.size;
          if (rb_dsnap_stales(&dd, strict, 0)) { rb_dsnap_cache_stale_tex(g_dsnap.m, dser, dlo, dsz, 1, 1); g_dsnap.after_d = 1; g_dsnap.after_s = 1; g_dsnap.after_ser = dser; g_dsnap.after_lo = dlo; g_dsnap.after_size = dsz; }
@@ -113,7 +113,7 @@ index e950a2ce5..b4e008c2f 100644
          const int strict = rb_dsnap_strict();
 -        const rb_dsnap_draw dd = {S.ds.dt, S.ds.dw, S.ds.st, S.st_wmask[0], S.st_wmask[1], {S.ds.fail_f, S.ds.zfail_f, S.ds.zpass_f, S.ds.fail_b, S.ds.zfail_b, S.ds.zpass_b}};
 +        rb_dsnap_draw dd = {S.ds.dt, S.ds.dw, S.ds.st, S.st_wmask[0], S.st_wmask[1], {S.ds.fail_f, S.ds.zfail_f, S.ds.zpass_f, S.ds.fail_b, S.ds.zfail_b, S.ds.zpass_b}};
-+        if (S.ds.dt && S.ds.df == NVN_DEPTH_FUNC_NEVER) dd.dw = 0;
++        if (S.ds.dt && S.ds.df == NVN_DEPTH_FUNC_NEVER) dd.depth_write = 0;
          if (R.rt.depth) {
              const uint64_t dser = R.rt.depth->serial, dlo = R.rt.depth->mem ? (uint64_t)(uintptr_t)R.rt.depth->mem : 0, dsz = R.rt.depth->L.size;
              if (rb_dsnap_stales(&dd, strict, 0)) {
