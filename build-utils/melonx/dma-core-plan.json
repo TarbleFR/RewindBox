@@ -218,7 +218,8 @@
   "build-utils/melonx/adapt_bgc_thread_kept.py",
   "build-utils/melonx/adapt_keepalive_no_collection.py",
   "build-utils/melonx/adapt_mirror_settle.py",
-  "build-utils/melonx/adapt_vertex_handle_rebind.py"
+  "build-utils/melonx/adapt_vertex_handle_rebind.py",
+  "build-utils/melonx/adapt_descriptor_set_reuse.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
