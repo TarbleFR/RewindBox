@@ -2,7 +2,7 @@
 
 > **6 décembre 2026.** Les anciens résultats et projections du dispositif retiré ne sont pas utilisables. Référence actuelle : série 13, vérifier [source.json](source.json) et la collection épinglée. Les contrôles de justesse, les oracles image/audio et les mesures directes restent distincts des performances physiques. Voir [AGENTS.md §6](../../AGENTS.md#6-optimisations-directes--preuve-sur-appareil).
 
-Correctif `rewindbox-jit.patch` (93 fichiers, +14371/−1897) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
+Correctif `rewindbox-jit.patch` (98 fichiers, +15799/−2110) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
 (tête de `master` au 21 novembre 2026).
 
 - **Source.** Archive « unified source » de la release, avec tous les sous-modules, vérifiée par son SHA-256 :
@@ -1018,6 +1018,37 @@ vérifié et épinglé dans `.github/diagnostics/libretro_source_collections.py`
 (`f53c464224cbf111…`, `17 351 072` o, Mach-O `arm64`, iOS `14.0.0`, interface JIT 1, export
 `_rewindbox_libretro_jit_install`, 0 import interdit, `sourcePatchSha256` `6bd32bed…`), 244 autres fichiers
 identiques octet pour octet à `16072596307`. Non livré en IPA, non mesuré sur iPhone.
+
+Optimisations production lot 2 du 7 décembre 2026 (sur base lot 1 `6bd32bed…`, correctif
+`patchSHA256` `2e92c98e7b759415567f54dd89559e650e6a07a67a2d75ddca316dc13fa975fe`, en-tête ABI inchangé
+`84c59f24…`) :
+- validation complète des remplissages de niveau 0 (`rasterizer_cache.h::ValidateSurface`) : quand un `Fill` couvre
+  tout le niveau de base d'une surface invalide (ex. effacement `256×416` suivi d'une validation viewport `240×400`),
+  valide l'intervalle complet d'un coup pour restaurer le chemin `DeferClear` + `stencil_virtual` au lieu de
+  `ClearTextureWithRenderpass` (`partial`) ;
+- prévention de la scission `C-` → `CZ` en début de passe (`vk_rasterizer.{h,cpp}`) : historique glissant de 8 paires
+  de cibles `CZ` (`cz_target_history`) attachant proactivement la profondeur sur le premier dessin couleur seule d'une
+  cible `CZ` connue (hors `shadow_rendering`, hors `depth_addr == color_addr` et hors profondeur échantillonnée comme
+  texture), fusionnant les deux effacements différés et évitant un store/reload couleur complet par trame ;
+- test de couverture plein écran convexe général (`pica_core.cpp`, `vk_rasterizer.cpp`) : remplace le test rectangle
+  exact aligné aux axes (source des `cover_reject stage=cpu reason=6 flags=0x4`) par un test quadrilatère convexe
+  à diagonale clip exacte + alignement `SanitizeVertex` ;
+- optimisations ALU/interface des shaders fragment & vertex (`spv_fs_shader_gen.{h,cpp}`, `rasterizer_accelerated.{h,cpp}`,
+  `glsl_fs_shader_gen.cpp`, `glsl_shader_gen.cpp`) : rotation par quaternion non normalisé via `s = 2 / dot(q, q)`
+  (0 `rsqrt`, 0 `OpCross` sur normale unit-Z / tangente unit-X), pré-normalisation CPU des lumières directionnelles
+  sans atténuation de distance + partage `dot(v,v)`/`rsqrt` sous atténuation de distance, mise en cache par lumière
+  de `normal_dot_view` / `hv_dot_hv` / produits scalaires / coordonnées LUT `(index, delta)` (12 entrées),
+  `clamp_highlights` par `OpSelect` `bvec3`, suppression du `Byteround` post-brouillard sous `LogicOp::Copy`,
+  déclaration paresseuse des entrées/descripteurs/capacités SPIR-V (`FinalizeEntryPoint`), et omission de
+  `normquat`/`view` dans les VS et FS GLSL sans éclairage (`-28 o/sommet` en mémoire de tuiles TBDR) ;
+- réduction CPU/UBO/échantillonneurs/PSO (`rasterizer_accelerated.cpp`, `vk_rasterizer.cpp`, `rasterizer_cache.h`,
+  `vk_graphics_pipeline.{h,cpp}`, `vk_shader_disk_cache.cpp`) : comparaison avant marquage `dirty` sur tous les blocs
+  d'uniformes, saut des écritures `TexLodScale` et `std::exp2` sur unités désactivées ou `lod_free`, canonisation
+  complète de `SamplerParams` (`lod_bias`, `*2`/`*3`, `border_color`, `mip_filter`), et hachage PSO par `spirv_id`
+  VS dédupliqué et formats d'attachements Vulkan natifs (`PL_CACHE` transférable préservé).
+Vérifié statiquement : `git apply --check` / `git apply` propres sur l'archive `2127.0-rc5` vierge, 0 octet CR,
+empreintes `rewindbox-jit.patch` et `RewindBoxLibretroJit.h` contrôlées. En attente de compilation iOS (`source-cores`).
+Non livré en IPA, non mesuré sur iPhone.
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique

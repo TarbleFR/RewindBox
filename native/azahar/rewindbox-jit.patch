@@ -3038,7 +3038,7 @@ index 0f38353..c4fa022 100644
          u64 misc;
          u64 rasterizer;
 diff --git a/src/video_core/pica/pica_core.cpp b/src/video_core/pica/pica_core.cpp
-index 6e50e11..70470f9 100644
+index 6e50e11..edd0bbc 100644
 --- a/src/video_core/pica/pica_core.cpp
 +++ b/src/video_core/pica/pica_core.cpp
 @@ -2,8 +2,10 @@
@@ -3321,7 +3321,7 @@ index 6e50e11..70470f9 100644
      }
  
      // We cannot accelerate the draw, so load and execute the vertex shader for each vertex.
-@@ -1181,79 +1338,722 @@ void PicaCore::LoadVertices(bool is_indexed) {
+@@ -1181,79 +1338,746 @@ void PicaCore::LoadVertices(bool is_indexed) {
      }
  }
  
@@ -3483,22 +3483,39 @@ index 6e50e11..70470f9 100644
 +    }
 +
 +    // Normalised device coordinates. PICA clip volume: -w <= x, y <= w and -w <= z <= 0.
++    // Match GLSL::SanitizeVertex so 1-ULP z drift on the clip boundary does not reject coverage.
 +    std::array<Common::Vec2<f32>, 6> ndc{};
 +    DrawCover cover{.flat = true, .inside = true};
-+    const f32 first_z = clip[0].z / clip[0].w;
++    f32 first_z = 0.0f;
 +    for (u32 i = 0; i < count; ++i) {
-+        const auto& p = clip[i];
++        auto& p = clip[i];
 +        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
-+            !std::isfinite(p.w) || !(p.w > 0.0f) || p.z > 0.0f || p.z < -p.w) {
++            !std::isfinite(p.w) || !(p.w > 0.0f)) {
 +            if (cover_diag_count < cover_diag_seen.size()) {
-+                const u32 flags = (p.w <= 0.0f ? 1u : 0u) | (p.z > 0.0f ? 2u : 0u) |
-+                                  (p.z < -p.w ? 4u : 0u);
++                const u32 flags = (p.w <= 0.0f ? 1u : 0u);
++                NoteCoverReject(4, count, static_cast<u32>(topology), flags);
++            }
++            return {};
++        }
++        f32 z = p.z / p.w;
++        if (z > 0.0f && z < 0.000001f) {
++            p.z = 0.0f;
++            z = 0.0f;
++        } else if (z < -1.0f && z > -1.00001f) {
++            p.z = -p.w;
++            z = -1.0f;
++        }
++        if (p.z > 0.0f || p.z < -p.w) {
++            if (cover_diag_count < cover_diag_seen.size()) {
++                const u32 flags = (p.z > 0.0f ? 2u : 0u) | (p.z < -p.w ? 4u : 0u);
 +                NoteCoverReject(4, count, static_cast<u32>(topology), flags);
 +            }
 +            return {};
 +        }
 +        ndc[i] = {p.x / p.w, p.y / p.w};
-+        const f32 z = p.z / p.w;
++        if (i == 0) {
++            first_z = z;
++        }
 +        cover.flat = cover.flat && z == first_z;
 +        // Far enough from both depth planes for a GPU rounding of z to clip nothing.
 +        cover.inside = cover.inside && z < -1e-4f && z > -1.0f + 1e-4f;
@@ -3589,88 +3606,95 @@ index 6e50e11..70470f9 100644
 +            return {};
 +        }
 +    }
-+    // Their union is an axis-aligned rectangle: four distinct corners, two x and two y values,
-+    // the triangles sharing a diagonal. It covers the viewport when it contains [-1, 1]^2: pixel
-+    // centres lie half a scaled pixel inside the viewport's edges, far more than the tolerance
-+    // below or than a GPU rounding of a corner.
-+    std::array<Common::Vec2<f32>, 4> corners{};
-+    u32 num_corners = 0;
-+    for (const auto& t : tri) {
-+        for (const u32 v : t) {
-+            bool known = false;
-+            for (u32 k = 0; k < num_corners; ++k) {
-+                known = known || (corners[k].x == ndc[v].x && corners[k].y == ndc[v].y);
++    // RewindBox: general convex-quadrilateral coverage test. Two non-culled triangles sharing an
++    // exact clip-space edge (watertight diagonal) whose unshared vertices lie strictly on opposite
++    // sides of that edge form a convex quad when all 4 boundary turns are strictly CCW. By
++    // convexity, containing the 4 inset viewport corners guarantees full coverage of [-1+tol,1-tol]^2
++    // even for slightly skewed, rotated, or 1-ULP-drifted quads.
++    u32 shared0_mask = 0;
++    u32 shared1_mask = 0;
++    u32 shared_count = 0;
++    std::array<u32, 2> shared_v0{};
++    for (u32 i = 0; i < 3; ++i) {
++        const auto& pi = clip[tri[0][i]];
++        for (u32 j = 0; j < 3; ++j) {
++            if ((shared1_mask & (1u << j)) != 0) {
++                continue;
 +            }
-+            if (!known) {
-+                if (num_corners == corners.size()) {
-+                    if (cover_diag_count < cover_diag_seen.size()) {
-+                        NoteCoverReject(6, count, static_cast<u32>(topology), 2u);
-+                    }
-+                    return {};
++            const auto& pj = clip[tri[1][j]];
++            if (pi.x == pj.x && pi.y == pj.y && pi.z == pj.z && pi.w == pj.w) {
++                if (shared_count < 2) {
++                    shared_v0[shared_count] = tri[0][i];
 +                }
-+                corners[num_corners++] = ndc[v];
++                ++shared_count;
++                shared0_mask |= 1u << i;
++                shared1_mask |= 1u << j;
++                break;
 +            }
 +        }
 +    }
-+    if (num_corners != 4) {
++    if (shared_count != 2) {
 +        if (cover_diag_count < cover_diag_seen.size()) {
-+            NoteCoverReject(6, count, static_cast<u32>(topology), 3u);
++            NoteCoverReject(6, count, static_cast<u32>(topology), 5u);
 +        }
 +        return {};
 +    }
-+    const f32 x0 = std::min({corners[0].x, corners[1].x, corners[2].x, corners[3].x});
-+    const f32 x1 = std::max({corners[0].x, corners[1].x, corners[2].x, corners[3].x});
-+    const f32 y0 = std::min({corners[0].y, corners[1].y, corners[2].y, corners[3].y});
-+    const f32 y1 = std::max({corners[0].y, corners[1].y, corners[2].y, corners[3].y});
-+    for (const auto& corner : corners) {
-+        if ((corner.x != x0 && corner.x != x1) || (corner.y != y0 && corner.y != y1)) {
++    u32 opp0_idx = 0;
++    u32 opp1_idx = 0;
++    for (u32 i = 0; i < 3; ++i) {
++        if ((shared0_mask & (1u << i)) == 0) {
++            opp0_idx = tri[0][i];
++        }
++        if ((shared1_mask & (1u << i)) == 0) {
++            opp1_idx = tri[1][i];
++        }
++    }
++    const auto cross2 = [](const Common::Vec2<f32>& p0, const Common::Vec2<f32>& p1,
++                           const Common::Vec2<f32>& q) {
++        return (p1.x - p0.x) * (q.y - p0.y) - (p1.y - p0.y) * (q.x - p0.x);
++    };
++    const auto& s0 = ndc[shared_v0[0]];
++    const auto& s1 = ndc[shared_v0[1]];
++    const auto& o0 = ndc[opp0_idx];
++    const auto& o1 = ndc[opp1_idx];
++    const f32 c0 = cross2(s0, s1, o0);
++    const f32 c1 = cross2(s0, s1, o1);
++    if (!std::isfinite(c0) || !std::isfinite(c1) ||
++        !((c0 > 0.0f && c1 < 0.0f) || (c0 < 0.0f && c1 > 0.0f))) {
++        if (cover_diag_count < cover_diag_seen.size()) {
++            NoteCoverReject(6, count, static_cast<u32>(topology), 4u);
++        }
++        return {};
++    }
++    const std::array<Common::Vec2<f32>, 4> quad =
++        (c0 > 0.0f) ? std::array<Common::Vec2<f32>, 4>{s0, o1, s1, o0}
++                    : std::array<Common::Vec2<f32>, 4>{s0, o0, s1, o1};
++    for (u32 k = 0; k < 4; ++k) {
++        const f32 turn = cross2(quad[k], quad[(k + 1) & 3u], quad[(k + 2) & 3u]);
++        if (!std::isfinite(turn) || !(turn > 0.0f)) {
 +            if (cover_diag_count < cover_diag_seen.size()) {
 +                NoteCoverReject(6, count, static_cast<u32>(topology), 4u);
 +            }
 +            return {};
 +        }
 +    }
-+    for (u32 i = 0; i < 4; ++i) {
-+        for (u32 j = i + 1; j < 4; ++j) {
-+            if (corners[i].x == corners[j].x && corners[i].y == corners[j].y) {
++    // 1e-5 of the half viewport: 0.02 scaled pixel of a 4000-pixel wide viewport.
++    constexpr f32 tol = 1e-5f;
++    constexpr std::array<Common::Vec2<f32>, 4> vp_corners = {{
++        {-1.0f + tol, -1.0f + tol},
++        {1.0f - tol, -1.0f + tol},
++        {-1.0f + tol, 1.0f - tol},
++        {1.0f - tol, 1.0f - tol},
++    }};
++    for (const auto& q : vp_corners) {
++        for (u32 k = 0; k < 4; ++k) {
++            if (!(cross2(quad[k], quad[(k + 1) & 3u], q) > 0.0f)) {
++                if (cover_diag_count < cover_diag_seen.size()) {
++                    NoteCoverReject(6, count, static_cast<u32>(topology), 6u);
++                }
 +                return {};
 +            }
 +        }
-+    }
-+    // The shared edge is a diagonal: its two ends differ in x and in y.
-+    u32 shared = 0;
-+    Common::Vec2<f32> shared_ends[2]{};
-+    for (const u32 v : tri[0]) {
-+        for (const u32 w : tri[1]) {
-+            if (ndc[v].x == ndc[w].x && ndc[v].y == ndc[w].y) {
-+                bool counted = false;
-+                for (u32 k = 0; k < shared; ++k) {
-+                    counted = counted ||
-+                              (shared_ends[k].x == ndc[v].x && shared_ends[k].y == ndc[v].y);
-+                }
-+                if (!counted) {
-+                    if (shared == 2) {
-+                        return {};
-+                    }
-+                    shared_ends[shared++] = ndc[v];
-+                }
-+            }
-+        }
-+    }
-+    if (shared != 2 || shared_ends[0].x == shared_ends[1].x ||
-+        shared_ends[0].y == shared_ends[1].y) {
-+        if (cover_diag_count < cover_diag_seen.size()) {
-+            NoteCoverReject(6, count, static_cast<u32>(topology), 5u);
-+        }
-+        return {};
-+    }
-+    // 1e-5 of the half viewport: 0.02 scaled pixel of a 4000-pixel wide viewport.
-+    constexpr f32 tol = 1e-5f;
-+    if (x0 > -1.0f + tol || x1 < 1.0f - tol || y0 > -1.0f + tol || y1 < 1.0f - tol) {
-+        if (cover_diag_count < cover_diag_seen.size()) {
-+            NoteCoverReject(6, count, static_cast<u32>(topology), 6u);
-+        }
-+        return {};
 +    }
 +    cover.covers = true;
 +    return cover;
@@ -3885,10 +3909,10 @@ index 6e50e11..70470f9 100644
 +            if (!find_info.has_draw) {
 +                find_info.depth_paddr = cur_depth;
 +            }
-+            break;
+             break;
 +        case PICA_REG_INDEX(framebuffer.framebuffer.width):
 +            cur_fb_size_reg = apply_mask(cur_fb_size_reg, value, param_mask);
-             break;
++            break;
 +        case PICA_REG_INDEX(framebuffer.framebuffer.color_format):
 +            cur_color_fmt_reg = apply_mask(cur_color_fmt_reg, value, param_mask);
 +            break;
@@ -4374,10 +4398,17 @@ index ff0dcfd..2d7b205 100644
      Memory::MemorySystem& memory;
      std::array<u32, 16> vertex_attribute_sources;
 diff --git a/src/video_core/rasterizer_accelerated.cpp b/src/video_core/rasterizer_accelerated.cpp
-index 07513d8..6945f9b 100644
+index 07513d8..23870f3 100644
 --- a/src/video_core/rasterizer_accelerated.cpp
 +++ b/src/video_core/rasterizer_accelerated.cpp
-@@ -8,6 +8,7 @@
+@@ -2,12 +2,14 @@
+ // Licensed under GPLv3 or any later version
+ // Refer to the LICENSE.txt file included.
+ 
++#include <cmath>
+ #include <cstring>
+ #include "common/alignment.h"
+ #include "common/math_util.h"
  #include "core/memory.h"
  #include "video_core/pica/pica_core.h"
  #include "video_core/rasterizer_accelerated.h"
@@ -4385,14 +4416,46 @@ index 07513d8..6945f9b 100644
  
  namespace VideoCore {
  
-@@ -174,7 +175,17 @@ void RasterizerAccelerated::SyncDrawUniforms() {
-         fs_data.depth_scale = f24::FromRaw(regs.rasterizer.viewport_depth_range).ToFloat32();
-         fs_data.depth_offset = f24::FromRaw(regs.rasterizer.viewport_depth_near_plane).ToFloat32();
-         fs_data_dirty = true;
+@@ -160,27 +162,51 @@ void RasterizerAccelerated::SyncDrawUniforms() {
+     const bool prev_flipped = std::exchange(vs_data.flip_viewport, is_flipped);
+     vs_data_dirty |= is_flipped != prev_flipped;
+ 
++    // RewindBox: compare before marking dirty across every uniform block so redundant guest
++    // register writes with identical values avoid 1360-byte UBO uploads and descriptor updates.
++    const auto assign_if_changed = [](auto& dst, const auto& val, bool& dirty_flag) {
++        if (dst != val) {
++            dst = val;
++            dirty_flag = true;
++        }
++    };
++
+     // Sync clip plane uniforms
+     if (dirty.CheckClipping()) {
+         const auto raw_clip_coef = regs.rasterizer.GetClipCoef();
+-        vs_data.enable_clip1 = regs.rasterizer.clip_enable != 0;
+-        vs_data.clip_coef = {raw_clip_coef.x.ToFloat32(), raw_clip_coef.y.ToFloat32(),
+-                             raw_clip_coef.z.ToFloat32(), raw_clip_coef.w.ToFloat32()};
+-        vs_data_dirty = true;
++        const bool enable_clip1 = regs.rasterizer.clip_enable != 0;
++        const Common::Vec4f clip_coef{raw_clip_coef.x.ToFloat32(), raw_clip_coef.y.ToFloat32(),
++                                      raw_clip_coef.z.ToFloat32(), raw_clip_coef.w.ToFloat32()};
++        assign_if_changed(vs_data.enable_clip1, static_cast<u32>(enable_clip1), vs_data_dirty);
++        assign_if_changed(vs_data.clip_coef, clip_coef, vs_data_dirty);
+     }
+ 
+     // Sync depth testing uniforms
+     if (dirty.CheckDepth()) {
+-        fs_data.depth_scale = f24::FromRaw(regs.rasterizer.viewport_depth_range).ToFloat32();
+-        fs_data.depth_offset = f24::FromRaw(regs.rasterizer.viewport_depth_near_plane).ToFloat32();
+-        fs_data_dirty = true;
++        const f32 depth_scale = f24::FromRaw(regs.rasterizer.viewport_depth_range).ToFloat32();
++        const f32 depth_offset =
++            f24::FromRaw(regs.rasterizer.viewport_depth_near_plane).ToFloat32();
++        assign_if_changed(fs_data.depth_scale, depth_scale, fs_data_dirty);
++        assign_if_changed(fs_data.depth_offset, depth_offset, fs_data_dirty);
 +        // RewindBox: the same map for the vertex shader (Profile::vk_depth_map_in_vs).
-+        vs_data.depth_scale = fs_data.depth_scale;
-+        vs_data.depth_offset = fs_data.depth_offset;
-+        vs_data_dirty = true;
++        assign_if_changed(vs_data.depth_scale, depth_scale, vs_data_dirty);
++        assign_if_changed(vs_data.depth_offset, depth_offset, vs_data_dirty);
      }
 +    // RewindBox: like the fragment shader's custom_depth_map (FramebufferConfig::IsCustomDepthMap)
 +    // and the pipeline's depth clamp, checked on every draw (shadow rendering and the depth
@@ -4403,17 +4466,187 @@ index 07513d8..6945f9b 100644
  
      // Sync alpha testing and blending uniforms
      if (dirty.CheckBlend()) {
+-        fs_data.alphatest_ref = regs.framebuffer.output_merger.alpha_test.ref;
+-        fs_data.blend_color = ColorRGBA8(regs.framebuffer.output_merger.blend_const.raw);
+-        fs_data_dirty = true;
++        assign_if_changed(fs_data.alphatest_ref,
++                          static_cast<s32>(regs.framebuffer.output_merger.alpha_test.ref),
++                          fs_data_dirty);
++        assign_if_changed(fs_data.blend_color,
++                          ColorRGBA8(regs.framebuffer.output_merger.blend_const.raw),
++                          fs_data_dirty);
+     }
+ 
+     // Sync texture unit uniforms
+@@ -188,91 +214,117 @@ void RasterizerAccelerated::SyncDrawUniforms() {
+         const auto pica_textures = regs.texturing.GetTextures();
+         for (u32 tex_index = 0; tex_index < 3; tex_index++) {
+             const auto& config = pica_textures[tex_index].config;
+-            fs_data.tex_lod_bias[tex_index] = config.lod.bias / 256.0f;
+-            fs_data.tex_border_color[tex_index] = ColorRGBA8(config.border_color.raw);
++            assign_if_changed(fs_data.tex_lod_bias[tex_index], config.lod.bias / 256.0f,
++                              fs_data_dirty);
++            assign_if_changed(fs_data.tex_border_color[tex_index],
++                              ColorRGBA8(config.border_color.raw), fs_data_dirty);
+         }
+-        fs_data_dirty = true;
+     }
+ 
+     // Sync texenv uniforms
+     if (dirty.CheckTexEnv()) {
+         const auto tev_stages = regs.texturing.GetTevStages();
+         for (std::size_t index = 0; index < tev_stages.size(); ++index) {
+-            fs_data.const_color[index] = ColorRGBA8(tev_stages[index].const_color);
++            assign_if_changed(fs_data.const_color[index], ColorRGBA8(tev_stages[index].const_color),
++                              fs_data_dirty);
+         }
+-        fs_data.tev_combiner_buffer_color =
+-            ColorRGBA8(regs.texturing.tev_combiner_buffer_color.raw);
+-        fs_data_dirty = true;
++        assign_if_changed(fs_data.tev_combiner_buffer_color,
++                          ColorRGBA8(regs.texturing.tev_combiner_buffer_color.raw), fs_data_dirty);
+     }
+ 
+     // Sync global lighting uniforms
+     if (dirty.CheckLightingAmbient()) {
+-        fs_data.lighting_global_ambient = LightColor(regs.lighting.global_ambient);
+-        fs_data_dirty = true;
++        assign_if_changed(fs_data.lighting_global_ambient, LightColor(regs.lighting.global_ambient),
++                          fs_data_dirty);
+     }
+ 
+-    // Sync light uniforms
++    // Sync light uniforms. RewindBox: pre-normalize directional lights without distance
++    // attenuation on CPU so fragment shaders skip per-fragment OpNormalize(light_vector).
+     for (u32 light_index = 0; light_index < 8; light_index++) {
+-        if (!dirty.CheckLight(light_index)) {
++        const auto& light = regs.lighting.light[light_index];
++        const bool want_norm =
++            light.config.directional != 0 && regs.lighting.IsDistAttenDisabled(light_index);
++        const bool was_norm = ((light_pos_normalized_mask >> light_index) & 1u) != 0;
++        const bool light_dirty = dirty.CheckLight(light_index);
++        if (!light_dirty && want_norm == was_norm) {
+             continue;
+         }
+ 
+-        const auto& light = regs.lighting.light[light_index];
+-        fs_data.light_src[light_index].specular_0 = LightColor(light.specular_0);
+-        fs_data.light_src[light_index].specular_1 = LightColor(light.specular_1);
+-        fs_data.light_src[light_index].diffuse = LightColor(light.diffuse);
+-        fs_data.light_src[light_index].ambient = LightColor(light.ambient);
+-        fs_data.light_src[light_index].position = {
++        Common::Vec3f pos{
+             Pica::f16::FromRaw(light.x).ToFloat32(),
+             Pica::f16::FromRaw(light.y).ToFloat32(),
+             Pica::f16::FromRaw(light.z).ToFloat32(),
+         };
+-        fs_data.light_src[light_index].spot_direction = {
+-            light.spot_x / 2047.0f, light.spot_y / 2047.0f, light.spot_z / 2047.0f};
+-        fs_data.light_src[light_index].dist_atten_bias =
+-            Pica::f20::FromRaw(light.dist_atten_bias).ToFloat32();
+-        fs_data.light_src[light_index].dist_atten_scale =
+-            Pica::f20::FromRaw(light.dist_atten_scale).ToFloat32();
+-        fs_data_dirty = true;
++        if (want_norm) {
++            const f32 len_sq = pos.x * pos.x + pos.y * pos.y + pos.z * pos.z;
++            if (len_sq > 0.0f) {
++                pos /= std::sqrt(len_sq);
++            }
++            light_pos_normalized_mask |= static_cast<u8>(1u << light_index);
++        } else {
++            light_pos_normalized_mask &= static_cast<u8>(~(1u << light_index));
++        }
++
++        auto& dst = fs_data.light_src[light_index];
++        assign_if_changed(dst.position, pos, fs_data_dirty);
++        if (light_dirty) {
++            assign_if_changed(dst.specular_0, LightColor(light.specular_0), fs_data_dirty);
++            assign_if_changed(dst.specular_1, LightColor(light.specular_1), fs_data_dirty);
++            assign_if_changed(dst.diffuse, LightColor(light.diffuse), fs_data_dirty);
++            assign_if_changed(dst.ambient, LightColor(light.ambient), fs_data_dirty);
++            const Common::Vec3f spot_dir{light.spot_x / 2047.0f, light.spot_y / 2047.0f,
++                                         light.spot_z / 2047.0f};
++            assign_if_changed(dst.spot_direction, spot_dir, fs_data_dirty);
++            assign_if_changed(dst.dist_atten_bias,
++                              Pica::f20::FromRaw(light.dist_atten_bias).ToFloat32(), fs_data_dirty);
++            assign_if_changed(dst.dist_atten_scale,
++                              Pica::f20::FromRaw(light.dist_atten_scale).ToFloat32(),
++                              fs_data_dirty);
++        }
+     }
+ 
+     // Sync fog uniforms
+     if (dirty.CheckFogColor()) {
+-        fs_data.fog_color = {
++        const Common::Vec3f fog_color{
+             regs.texturing.fog_color.r.Value() / 255.0f,
+             regs.texturing.fog_color.g.Value() / 255.0f,
+             regs.texturing.fog_color.b.Value() / 255.0f,
+         };
+-        fs_data_dirty = true;
++        assign_if_changed(fs_data.fog_color, fog_color, fs_data_dirty);
+     }
+ 
+     // Sync proctex uniforms
+     if (dirty.CheckProctex()) {
+-        fs_data.proctex_noise_f = {
++        const Common::Vec2f noise_f{
+             Pica::f16::FromRaw(regs.texturing.proctex_noise_frequency.u).ToFloat32(),
+             Pica::f16::FromRaw(regs.texturing.proctex_noise_frequency.v).ToFloat32(),
+         };
+-        fs_data.proctex_noise_a = {
++        const Common::Vec2f noise_a{
+             regs.texturing.proctex_noise_u.amplitude / 4095.0f,
+             regs.texturing.proctex_noise_v.amplitude / 4095.0f,
+         };
+-        fs_data.proctex_noise_p = {
++        const Common::Vec2f noise_p{
+             Pica::f16::FromRaw(regs.texturing.proctex_noise_u.phase).ToFloat32(),
+             Pica::f16::FromRaw(regs.texturing.proctex_noise_v.phase).ToFloat32(),
+         };
+-        fs_data.proctex_bias = Pica::f16::FromRaw(regs.texturing.proctex.bias_low |
+-                                                  (regs.texturing.proctex_lut.bias_high << 8))
+-                                   .ToFloat32();
+-        fs_data_dirty = true;
++        const f32 proctex_bias = Pica::f16::FromRaw(regs.texturing.proctex.bias_low |
++                                                    (regs.texturing.proctex_lut.bias_high << 8))
++                                     .ToFloat32();
++        assign_if_changed(fs_data.proctex_noise_f, noise_f, fs_data_dirty);
++        assign_if_changed(fs_data.proctex_noise_a, noise_a, fs_data_dirty);
++        assign_if_changed(fs_data.proctex_noise_p, noise_p, fs_data_dirty);
++        assign_if_changed(fs_data.proctex_bias, proctex_bias, fs_data_dirty);
+     }
+ 
+     // Sync shadow uniforms
+     if (dirty.CheckShadow()) {
+         const auto& shadow = regs.framebuffer.shadow;
+-        fs_data.shadow_bias_constant = Pica::f16::FromRaw(shadow.constant).ToFloat32();
+-        fs_data.shadow_bias_linear = Pica::f16::FromRaw(shadow.linear).ToFloat32();
+-        fs_data.shadow_texture_bias = regs.texturing.shadow.bias << 1;
+-        fs_data_dirty = true;
++        assign_if_changed(fs_data.shadow_bias_constant,
++                          Pica::f16::FromRaw(shadow.constant).ToFloat32(), fs_data_dirty);
++        assign_if_changed(fs_data.shadow_bias_linear, Pica::f16::FromRaw(shadow.linear).ToFloat32(),
++                          fs_data_dirty);
++        assign_if_changed(fs_data.shadow_texture_bias,
++                          static_cast<s32>(regs.texturing.shadow.bias << 1), fs_data_dirty);
+     }
+ 
+     // We have synched all uniforms, reset dirty state.
 diff --git a/src/video_core/rasterizer_accelerated.h b/src/video_core/rasterizer_accelerated.h
-index 2497643..226761a 100644
+index 2497643..af9436d 100644
 --- a/src/video_core/rasterizer_accelerated.h
 +++ b/src/video_core/rasterizer_accelerated.h
-@@ -74,6 +74,9 @@ protected:
+@@ -74,6 +74,12 @@ protected:
      Pica::Shader::Generator::FSUniformData fs_data{};
      bool vs_data_dirty = true;
      bool fs_data_dirty = true;
 +    /// RewindBox: the vertex shader applies the depth maps other than the identity
 +    /// (Pica::Shader::Profile::vk_depth_map_in_vs, set by the Vulkan rasterizer).
 +    bool vertex_depth_map = false;
++    /// RewindBox: bitmask of light slots whose fs_data.light_src[i].position is currently stored
++    /// pre-normalized on CPU (directional && IsDistAttenDisabled).
++    u8 light_pos_normalized_mask{0};
  };
  
  } // namespace VideoCore
@@ -4471,7 +4704,7 @@ index 55d6e20..0e5ff71 100644
      Common::Rectangle<u32> draw_rect;
      ViewportInfo viewport;
 diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core/rasterizer_cache/rasterizer_cache.h
-index 7313f0d..41296bc 100644
+index 7313f0d..e22e7e6 100644
 --- a/src/video_core/rasterizer_cache/rasterizer_cache.h
 +++ b/src/video_core/rasterizer_cache/rasterizer_cache.h
 @@ -130,35 +130,71 @@ void RasterizerCache<T>::TickFrame() {
@@ -4562,7 +4795,56 @@ index 7313f0d..41296bc 100644
              it = texture_cube_cache.erase(it);
          } else {
              it++;
-@@ -582,6 +618,19 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
+@@ -417,16 +453,41 @@ typename T::Sampler& RasterizerCache<T>::GetSampler(
+         }
+     };
+ 
++    using WrapMode = Pica::TexturingRegs::TextureConfig::WrapMode;
++    const auto canonical_wrap = [](WrapMode mode) {
++        switch (mode) {
++        case WrapMode::ClampToEdge2:
++            return WrapMode::ClampToEdge;
++        case WrapMode::ClampToBorder2:
++            return WrapMode::ClampToBorder;
++        case WrapMode::Repeat2:
++        case WrapMode::Repeat3:
++            return WrapMode::Repeat;
++        default:
++            return mode;
++        }
++    };
++    const WrapMode wrap_s = canonical_wrap(config.wrap_s);
++    const WrapMode wrap_t = canonical_wrap(config.wrap_t);
++    const bool uses_border =
++        wrap_s == WrapMode::ClampToBorder || wrap_t == WrapMode::ClampToBorder;
++    const u32 lod_min = config.lod.min_level;
++    const u32 lod_max = config.lod.max_level;
++    // RewindBox: canonicalize sampler fields that do not affect Vulkan/GL VkSampler creation
++    // (lod_bias is unused in sampler creation, *2/*3 wrap modes alias standard modes, border_color
++    // is unused without ClampToBorder, and mip_filter is irrelevant on single-level samplers) to
++    // collapse duplicate VkSamplers and increase descriptor set reuse.
+     const SamplerParams params = {
+         .mag_filter = get_filter(config.mag_filter),
+         .min_filter = get_filter(config.min_filter),
+-        .mip_filter = get_filter(config.mip_filter),
+-        .wrap_s = config.wrap_s,
+-        .wrap_t = config.wrap_t,
+-        .border_color = config.border_color.raw,
+-        .lod_min = config.lod.min_level,
+-        .lod_max = config.lod.max_level,
+-        .lod_bias = config.lod.bias,
++        .mip_filter =
++            lod_min >= lod_max ? TextureFilter::Nearest : get_filter(config.mip_filter),
++        .wrap_s = wrap_s,
++        .wrap_t = wrap_t,
++        .border_color = uses_border ? config.border_color.raw : 0u,
++        .lod_min = lod_min,
++        .lod_max = lod_max,
++        .lod_bias = 0,
+     };
+ 
+     auto [it, is_new] = samplers.try_emplace(params);
+@@ -582,6 +643,19 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
          return NULL_SURFACE_ID;
      }
  
@@ -4582,7 +4864,7 @@ index 7313f0d..41296bc 100644
      SurfaceParams params;
      params.addr = info.physical_address;
      params.width = info.width;
-@@ -589,7 +638,7 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
+@@ -589,7 +663,7 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
      params.levels = max_level + 1;
      params.is_tiled = true;
      params.pixel_format = PixelFormatFromTextureFormat(info.format);
@@ -4591,7 +4873,7 @@ index 7313f0d..41296bc 100644
      SurfaceFlagBits initial_flags{};
      if (info.is_shadow_source) {
          initial_flags |= SurfaceFlagBits::ShadowSource;
-@@ -612,7 +661,7 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
+@@ -612,7 +686,7 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
          SurfaceId tmp_surface_id = CreateSurface(params, initial_flags);
          Surface& src_surface = slot_surfaces[src_surface_id];
          Surface& tmp_surface = slot_surfaces[tmp_surface_id];
@@ -4600,7 +4882,7 @@ index 7313f0d..41296bc 100644
  
          const TextureBlit blit = {
              .src_level = src_surface.LevelOf(params.addr),
-@@ -630,6 +679,20 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
+@@ -630,6 +704,20 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
      }
  
      SurfaceId surface_id = GetSurface(params, ScaleMatch::Ignore, true, initial_flags);
@@ -4621,7 +4903,7 @@ index 7313f0d..41296bc 100644
      return surface_id ? surface_id : NULL_SURFACE_ID;
  }
  
-@@ -722,8 +785,30 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -722,8 +810,30 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
                                                                  bool using_depth_fb) {
      const auto& config = regs.framebuffer.framebuffer;
  
@@ -4654,7 +4936,7 @@ index 7313f0d..41296bc 100644
      const auto viewport_rect = regs.rasterizer.GetViewportRect();
      const Common::Rectangle<u32> viewport_clamped = {
          static_cast<u32>(std::clamp(viewport_rect.left, 0, framebuffer_width)),
-@@ -736,26 +821,32 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -736,26 +846,32 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
      color_params.is_tiled = true;
      color_params.res_scale = resolution_scale_factor;
      color_params.sample_count = sample_count;
@@ -4692,7 +4974,7 @@ index 7313f0d..41296bc 100644
  
      Common::Rectangle<u32> depth_rect{};
      SurfaceId depth_id{};
-@@ -769,7 +860,7 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -769,7 +885,7 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
          // Color and Depth surfaces must have the same dimensions and offsets
          if (color_rect.bottom != depth_rect.bottom || color_rect.top != depth_rect.top ||
              color_rect.left != depth_rect.left || color_rect.right != depth_rect.right) {
@@ -4701,7 +4983,7 @@ index 7313f0d..41296bc 100644
              depth_id = GetSurface(depth_params, ScaleMatch::Exact, false);
              fb_rect = slot_surfaces[color_id].GetScaledRect();
          }
-@@ -796,12 +887,19 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -796,12 +912,19 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
                          boost::icl::length(depth_vp_interval));
      }
  
@@ -4722,7 +5004,7 @@ index 7313f0d..41296bc 100644
      };
  
      auto [it, new_framebuffer] = framebuffers.try_emplace(fb_params);
-@@ -812,10 +910,50 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -812,10 +935,50 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
          it->second = slot_framebuffers.insert(runtime, fb_params, color_surface, depth_surface);
      }
  
@@ -4773,7 +5055,7 @@ index 7313f0d..41296bc 100644
  template <class T>
  typename RasterizerCache<T>::SurfaceRect_Tuple RasterizerCache<T>::GetTexCopySurface(
      const SurfaceParams& params) {
-@@ -1014,6 +1152,7 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
+@@ -1014,6 +1177,7 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
          if (validate_regions.empty()) {
              return;
          }
@@ -4781,7 +5063,29 @@ index 7313f0d..41296bc 100644
          level = surface.LevelOf(addr);
          level_interval = surface.LevelInterval(level);
      }
-@@ -1225,7 +1364,8 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
+@@ -1046,7 +1210,20 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
+             FindMatch<MatchFlags::Copy>(params, ScaleMatch::Ignore, interval);
+         if (copy_surface_id && copy_surface_id != surface_id) {
+             Surface& copy_surface = slot_surfaces[copy_surface_id];
+-            const SurfaceInterval copy_interval = copy_surface.GetCopyableInterval(params);
++            SurfaceInterval copy_interval = copy_surface.GetCopyableInterval(params);
++            // RewindBox: when a Fill covers the entire base level of an invalid surface (e.g.
++            // 256x416 color/depth clear followed by a 240x400 viewport validation), validate the
++            // full level at once so ClearTexture takes the whole-surface DeferClear /
++            // stencil_virtual fast path instead of an extra ClearTextureWithRenderpass pass.
++            if (copy_surface.type == SurfaceType::Fill && level == 0 &&
++                boost::icl::contains(surface.invalid_regions, level_interval) &&
++                copy_surface.IsRegionValid(level_interval)) {
++                const SurfaceParams full_params = surface.FromInterval(level_interval);
++                if (full_params.GetInterval() == level_interval &&
++                    copy_surface.CanCopy(full_params, level_interval)) {
++                    copy_interval = level_interval;
++                }
++            }
+             CopySurface(copy_surface, surface, copy_interval);
+             notify_validated(copy_interval);
+             continue;
+@@ -1225,7 +1402,8 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
              if (!replaced.IsCustom()) {
                  replaced.flags &= ~SurfaceFlagBits::Custom;
              }
@@ -4791,7 +5095,7 @@ index 7313f0d..41296bc 100644
          }
  
          // swap_and_insert can grow slot_surfaces, so the reference above may be dangling
-@@ -1248,8 +1388,11 @@ void RasterizerCache<T>::DownloadSurface(Surface& surface, SurfaceInterval inter
+@@ -1248,8 +1426,11 @@ void RasterizerCache<T>::DownloadSurface(Surface& surface, SurfaceInterval inter
      const u32 flush_end = boost::icl::last_next(interval);
      ASSERT(flush_start >= surface.addr && flush_end <= surface.end);
  
@@ -4804,7 +5108,7 @@ index 7313f0d..41296bc 100644
  
      const BufferTextureCopy download = {
          .buffer_offset = staging.offset,
-@@ -1381,11 +1524,18 @@ void RasterizerCache<T>::ClearAll(bool flush) {
+@@ -1381,11 +1562,18 @@ void RasterizerCache<T>::ClearAll(bool flush) {
      cached_pages -= flush_interval;
      dirty_regions.clear();
      page_table.clear();
@@ -4824,7 +5128,7 @@ index 7313f0d..41296bc 100644
          return;
      }
  
-@@ -1427,7 +1577,10 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
+@@ -1427,7 +1615,10 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
      }
  
      // Reset dirty regions
@@ -4836,7 +5140,7 @@ index 7313f0d..41296bc 100644
  }
  
  template <class T>
-@@ -1441,21 +1594,43 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
+@@ -1441,21 +1632,43 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
          return;
      }
  
@@ -4880,7 +5184,7 @@ index 7313f0d..41296bc 100644
          // If the CPU is invalidating this region we want to remove it
          // to (likely) mark the memory pages as uncached
          if (!region_owner_id && size <= 8) {
-@@ -1468,6 +1643,11 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
+@@ -1468,6 +1681,11 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
          if (!surface.IsFullyInvalid()) {
              return;
          }
@@ -4892,7 +5196,7 @@ index 7313f0d..41296bc 100644
          remove_surfaces.push_back(surface_id);
      });
  
-@@ -1480,41 +1660,66 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
+@@ -1480,41 +1698,66 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
      for (const SurfaceId surface_id : remove_surfaces) {
          UnregisterSurface(surface_id);
      }
@@ -4968,7 +5272,7 @@ index 7313f0d..41296bc 100644
      return surface_id;
  }
  
-@@ -1528,6 +1733,7 @@ void RasterizerCache<T>::RegisterSurface(SurfaceId surface_id) {
+@@ -1528,6 +1771,7 @@ void RasterizerCache<T>::RegisterSurface(SurfaceId surface_id) {
      UpdatePagesCachedCount(surface.addr, surface.size, 1);
      ForEachPage(surface.addr, surface.size,
                  [this, surface_id](u64 page) { page_table[page].push_back(surface_id); });
@@ -4976,7 +5280,7 @@ index 7313f0d..41296bc 100644
  }
  
  template <class T>
-@@ -1554,9 +1760,11 @@ void RasterizerCache<T>::UnregisterSurface(SurfaceId surface_id) {
+@@ -1554,9 +1798,11 @@ void RasterizerCache<T>::UnregisterSurface(SurfaceId surface_id) {
          surfaces.erase(vector_it);
      });
  
@@ -4989,7 +5293,7 @@ index 7313f0d..41296bc 100644
          return;
      }
  
-@@ -1572,7 +1780,8 @@ void RasterizerCache<T>::UnregisterAll() {
+@@ -1572,7 +1818,8 @@ void RasterizerCache<T>::UnregisterAll() {
          }
      }
      runtime.Finish();
@@ -6782,7 +7086,7 @@ index 3020f61..2ab77ca 100644
      vk::Sampler nearest_sampler;
  
 diff --git a/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp b/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
-index 5cf8c83..7b2ebed 100644
+index 5cf8c83..0e2d2f0 100644
 --- a/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
 +++ b/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
 @@ -11,6 +11,7 @@
@@ -6793,22 +7097,35 @@ index 5cf8c83..7b2ebed 100644
  #include "video_core/renderer_vulkan/vk_shader_util.h"
  
  namespace Vulkan {
-@@ -33,13 +34,24 @@ vk::ShaderStageFlagBits MakeShaderStage(std::size_t index) {
+@@ -32,14 +33,34 @@ vk::ShaderStageFlagBits MakeShaderStage(std::size_t index) {
+     return vk::ShaderStageFlagBits::eVertex;
  }
  
- u64 StaticPipelineInfo::OptimizedHash(const Instance& instance) const {
-+    // RewindBox: when geometry shaders are disabled (e.g. MoltenVK on iOS) or replaced by
-+    // fragment_shader_barycentric, GraphicsPipeline always binds stages[2] = nullptr. Ignoring
-+    // shader_ids[2] here collapses duplicate Vulkan/Metal pipeline compilations across GS hashes
-+    // while keeping transferable PL_CACHE serialization untouched.
+-u64 StaticPipelineInfo::OptimizedHash(const Instance& instance) const {
+-    u64 info_hash = Common::HashCombine(
+-        shader_ids[0], shader_ids[1], shader_ids[2], Common::ComputeStructHash64(vertex_layout),
+-        Common::ComputeStructHash64(attachments), Common::ComputeStructHash64(blending));
++u64 StaticPipelineInfo::OptimizedHash(const Instance& instance, u64 vs_id_override) const {
++    // RewindBox:
++    // - Use the deduplicated VS SPIR-V id when available so distinct PicaVSConfigs producing
++    //   identical GLSL share one Vulkan/Metal GraphicsPipeline while PL_CACHE stays transferable.
++    // - When geometry shaders are disabled (e.g. MoltenVK on iOS) or replaced by
++    //   fragment_shader_barycentric, GraphicsPipeline always binds stages[2] = nullptr.
++    // - Hash native Vulkan attachment formats (plus sample_count) rather than raw guest PixelFormat
++    //   so render-pass-compatible formats (e.g. RGBA8/RGB8 -> eR8G8B8A8Unorm) share one PSO.
++    const u64 vs_id = vs_id_override != 0 ? vs_id_override : shader_ids[0];
 +    const u64 gs_id =
 +        (instance.UseGeometryShaders() && !instance.IsFragmentShaderBarycentricSupported())
 +            ? shader_ids[2]
 +            : 0ULL;
-     u64 info_hash = Common::HashCombine(
--        shader_ids[0], shader_ids[1], shader_ids[2], Common::ComputeStructHash64(vertex_layout),
-+        shader_ids[0], shader_ids[1], gs_id, Common::ComputeStructHash64(vertex_layout),
-         Common::ComputeStructHash64(attachments), Common::ComputeStructHash64(blending));
++    const u64 native_attachments_hash = Common::HashCombine(
++        static_cast<u64>(instance.GetTraits(attachments.color).native),
++        static_cast<u64>(instance.GetTraits(attachments.depth).native),
++        static_cast<u64>(attachments.sample_count));
++    u64 info_hash = Common::HashCombine(vs_id, shader_ids[1], gs_id,
++                                        Common::ComputeStructHash64(vertex_layout),
++                                        native_attachments_hash,
++                                        Common::ComputeStructHash64(blending));
  
      if (!instance.IsExtendedDynamicStateSupported()) {
          info_hash = Common::HashCombine(info_hash, Common::ComputeStructHash64(rasterization),
@@ -6819,7 +7136,7 @@ index 5cf8c83..7b2ebed 100644
      }
  
      return info_hash;
-@@ -101,11 +113,30 @@ bool GraphicsPipeline::TryBuild(bool wait_built) {
+@@ -101,11 +122,30 @@ bool GraphicsPipeline::TryBuild(bool wait_built) {
      }
  
      // Fallback to (a)synchronous compilation
@@ -6851,7 +7168,7 @@ index 5cf8c83..7b2ebed 100644
  bool GraphicsPipeline::Build(bool fail_on_compile_required) {
      MICROPROFILE_SCOPE(Vulkan_Pipeline);
  
-@@ -153,7 +184,7 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
+@@ -153,7 +193,7 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
      };
  
      const vk::PipelineRasterizationStateCreateInfo raster_state = {
@@ -6860,7 +7177,7 @@ index 5cf8c83..7b2ebed 100644
          .rasterizerDiscardEnable = false,
          .cullMode = PicaToVK::CullMode(info.state.rasterization.cull_mode,
                                         info.state.rasterization.flip_viewport),
-@@ -162,10 +193,12 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
+@@ -162,10 +202,12 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
          .lineWidth = 1.0f,
      };
  
@@ -6875,7 +7192,7 @@ index 5cf8c83..7b2ebed 100644
      };
  
      const auto& blending = info.state.blending;
-@@ -305,15 +338,21 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
+@@ -305,15 +347,21 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
          pipeline_info.flags |= vk::PipelineCreateFlagBits::eFailOnPipelineCompileRequiredEXT;
      }
  
@@ -6898,7 +7215,7 @@ index 5cf8c83..7b2ebed 100644
      return true;
  }
 diff --git a/src/video_core/renderer_vulkan/vk_graphics_pipeline.h b/src/video_core/renderer_vulkan/vk_graphics_pipeline.h
-index b3d6793..71ded5b 100644
+index b3d6793..613e504 100644
 --- a/src/video_core/renderer_vulkan/vk_graphics_pipeline.h
 +++ b/src/video_core/renderer_vulkan/vk_graphics_pipeline.h
 @@ -21,7 +21,7 @@ public:
@@ -6938,7 +7255,26 @@ index b3d6793..71ded5b 100644
      }
  };
  static_assert(std::is_trivial_v<RasterizationState>);
-@@ -326,10 +329,18 @@ public:
+@@ -244,7 +247,7 @@ struct StaticPipelineInfo {
+     RasterizationState rasterization;
+     DepthStencilState depth_stencil;
+ 
+-    [[nodiscard]] u64 OptimizedHash(const Instance& instance) const;
++    [[nodiscard]] u64 OptimizedHash(const Instance& instance, u64 vs_id_override = 0) const;
+ 
+     static consteval u64 StructHash() {
+         constexpr u64 STRUCT_VERSION = 0;
+@@ -312,6 +315,9 @@ struct Shader : public Common::AsyncHandle {
+     vk::ShaderModule module;
+     vk::Device device;
+     std::string program;
++    /// RewindBox: deduplicated SPIR-V program hash (set on programmable vertex shaders so
++    /// distinct PicaVSConfigs that generate identical GLSL/SPIR-V share GraphicsPipelines).
++    u64 spirv_id{0};
+ };
+ 
+ class GraphicsPipeline : public Common::AsyncHandle {
+@@ -326,10 +332,18 @@ public:
  
      bool Build(bool fail_on_compile_required = false);
  
@@ -6957,7 +7293,7 @@ index b3d6793..71ded5b 100644
  private:
      const Instance& instance;
      RenderManager& renderpass_cache;
-@@ -342,6 +353,8 @@ private:
+@@ -342,6 +356,8 @@ private:
      PipelineInfo info;
      std::array<Shader*, 3> stages;
      bool is_pending{};
@@ -7836,7 +8172,7 @@ index 0efcdc5..9db5a28 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
-index 6b753b8..c9d7f16 100644
+index 6b753b8..20b9ece 100644
 --- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 +++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 @@ -2,6 +2,9 @@
@@ -8632,9 +8968,7 @@ index 6b753b8..c9d7f16 100644
 +        va_layout_dirty = false;
 +        pica.dirty_regs.ClearVertexLayout();
 +    }
- 
--            enable_attributes[input_reg] = true;
--            offset += vertex_attributes.GetStride(attribute_index);
++
 +    layout = cached_va_layout;
 +    enable_attributes = cached_va_enable;
 +
@@ -8654,12 +8988,14 @@ index 6b753b8..c9d7f16 100644
 +            } else {
 +                active_binding_mask |= 1u << layout.attributes[reg].binding.Value();
 +            }
-         }
++        }
 +    } else {
 +        active_binding_mask =
 +            cached_va_loaders.empty() ? 0u : ((1u << cached_va_loaders.size()) - 1u);
 +    }
  
+-            enable_attributes[input_reg] = true;
+-            offset += vertex_attributes.GetStride(attribute_index);
 +    u32 buffer_offset = 0;
 +    const u32 vertex_num = vs_input_index_max - vs_input_index_min + 1;
 +    const vk::Buffer stream_handle = stream_buffer.Handle();
@@ -8675,8 +9011,8 @@ index 6b753b8..c9d7f16 100644
 +            VertexBinding& b = layout.bindings[dst_binding];
 +            b = cached_va_layout.bindings[binding_idx];
 +            b.binding.Assign(dst_binding);
-+        }
-+
+         }
+ 
 +        const auto& loader = vertex_attributes.attribute_loaders[cached_va_loaders[binding_idx]];
 +        const u32 byte_count = loader.byte_count;
          const PAddr data_addr =
@@ -8915,13 +9251,13 @@ index 6b753b8..c9d7f16 100644
 +    };
 +    return result;
 +}
-+
-+void RasterizerVulkan::SetupFixedAttribs(u16 vs_input_mask) {
-+    const auto& vertex_attributes = regs.pipeline.vertex_attributes;
-+    VertexLayout& layout = pipeline_info.state.vertex_layout;
  
 -                offset += data_size;
 -                enable_attributes[reg] = true;
++void RasterizerVulkan::SetupFixedAttribs(u16 vs_input_mask) {
++    const auto& vertex_attributes = regs.pipeline.vertex_attributes;
++    VertexLayout& layout = pipeline_info.state.vertex_layout;
++
 +    // Reserve slot 0 for the default attribute {0, 0, 0, 1}, followed by active fixed attributes.
 +    alignas(16) std::array<Common::Vec4f, 17> fixed_data;
 +    fixed_data[0] = Common::Vec4f{0.f, 0.f, 0.f, 1.f};
@@ -9171,7 +9507,7 @@ index 6b753b8..c9d7f16 100644
  void RasterizerVulkan::SetupIndexArray() {
      const bool index_u8 = regs.pipeline.index_array.format == 0;
      const bool native_u8 = index_u8 && instance.IsIndexTypeUint8Supported();
-@@ -539,10 +1382,235 @@ void RasterizerVulkan::SetupIndexArray() {
+@@ -539,10 +1382,268 @@ void RasterizerVulkan::SetupIndexArray() {
  
      stream_buffer.Commit(index_buffer_size);
  
@@ -9222,17 +9558,32 @@ index 6b753b8..c9d7f16 100644
 +        return {};
 +    }
 +
++    std::array<Common::Vec4<f32>, 6> clip{};
 +    std::array<Common::Vec2<f32>, 6> ndc{};
 +    DrawCover cover{.flat = true, .inside = true, .uniform_rgb = true, .uniform_alpha = true};
-+    const f32 first_z = vertex_batch[0].position[2] / vertex_batch[0].position[3];
++    f32 first_z = 0.0f;
 +    for (std::size_t i = 0; i < count; ++i) {
-+        const auto& p = vertex_batch[i].position;
++        Common::Vec4<f32> p = vertex_batch[i].position;
 +        if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) ||
-+            !std::isfinite(p[3]) || !(p[3] > 0.0f) || p[2] > 0.0f || p[2] < -p[3]) {
++            !std::isfinite(p[3]) || !(p[3] > 0.0f)) {
 +            return {};
 +        }
++        f32 z = p[2] / p[3];
++        if (z > 0.0f && z < 0.000001f) {
++            p[2] = 0.0f;
++            z = 0.0f;
++        } else if (z < -1.0f && z > -1.00001f) {
++            p[2] = -p[3];
++            z = -1.0f;
++        }
++        if (p[2] > 0.0f || p[2] < -p[3]) {
++            return {};
++        }
++        clip[i] = p;
 +        ndc[i] = {p[0] / p[3], p[1] / p[3]};
-+        const f32 z = p[2] / p[3];
++        if (i == 0) {
++            first_z = z;
++        }
 +        cover.flat = cover.flat && z == first_z;
 +        cover.inside = cover.inside && z < -1e-4f && z > -1.0f + 1e-4f;
 +        for (u32 c = 0; c < 4; ++c) {
@@ -9299,59 +9650,77 @@ index 6b753b8..c9d7f16 100644
 +            return {};
 +        }
 +    }
-+    std::array<Common::Vec2<f32>, 4> corners{};
-+    u32 num_corners = 0;
-+    for (const auto& t : tri) {
-+        for (const u32 v : t) {
-+            bool known = false;
-+            for (u32 k = 0; k < num_corners; ++k) {
-+                known = known || (corners[k].x == ndc[v].x && corners[k].y == ndc[v].y);
++    // RewindBox: general convex-quadrilateral coverage test (matches PicaCore::ComputeDrawCover).
++    u32 shared0_mask = 0;
++    u32 shared1_mask = 0;
++    u32 shared_count = 0;
++    std::array<u32, 2> shared_v0{};
++    for (u32 i = 0; i < 3; ++i) {
++        const auto& pi = clip[tri[0][i]];
++        for (u32 j = 0; j < 3; ++j) {
++            if ((shared1_mask & (1u << j)) != 0) {
++                continue;
 +            }
-+            if (!known) {
-+                if (num_corners == corners.size()) {
-+                    return {};
++            const auto& pj = clip[tri[1][j]];
++            if (pi[0] == pj[0] && pi[1] == pj[1] && pi[2] == pj[2] && pi[3] == pj[3]) {
++                if (shared_count < 2) {
++                    shared_v0[shared_count] = tri[0][i];
 +                }
-+                corners[num_corners++] = ndc[v];
++                ++shared_count;
++                shared0_mask |= 1u << i;
++                shared1_mask |= 1u << j;
++                break;
 +            }
 +        }
 +    }
-+    if (num_corners != 4) {
++    if (shared_count != 2) {
 +        return {};
 +    }
-+    const f32 x0 = std::min({corners[0].x, corners[1].x, corners[2].x, corners[3].x});
-+    const f32 x1 = std::max({corners[0].x, corners[1].x, corners[2].x, corners[3].x});
-+    const f32 y0 = std::min({corners[0].y, corners[1].y, corners[2].y, corners[3].y});
-+    const f32 y1 = std::max({corners[0].y, corners[1].y, corners[2].y, corners[3].y});
-+    for (const auto& corner : corners) {
-+        if ((corner.x != x0 && corner.x != x1) || (corner.y != y0 && corner.y != y1)) {
++    u32 opp0_idx = 0;
++    u32 opp1_idx = 0;
++    for (u32 i = 0; i < 3; ++i) {
++        if ((shared0_mask & (1u << i)) == 0) {
++            opp0_idx = tri[0][i];
++        }
++        if ((shared1_mask & (1u << i)) == 0) {
++            opp1_idx = tri[1][i];
++        }
++    }
++    const auto cross2 = [](const Common::Vec2<f32>& p0, const Common::Vec2<f32>& p1,
++                           const Common::Vec2<f32>& q) {
++        return (p1.x - p0.x) * (q.y - p0.y) - (p1.y - p0.y) * (q.x - p0.x);
++    };
++    const auto& s0 = ndc[shared_v0[0]];
++    const auto& s1 = ndc[shared_v0[1]];
++    const auto& o0 = ndc[opp0_idx];
++    const auto& o1 = ndc[opp1_idx];
++    const f32 c0 = cross2(s0, s1, o0);
++    const f32 c1 = cross2(s0, s1, o1);
++    if (!std::isfinite(c0) || !std::isfinite(c1) ||
++        !((c0 > 0.0f && c1 < 0.0f) || (c0 < 0.0f && c1 > 0.0f))) {
++        return {};
++    }
++    const std::array<Common::Vec2<f32>, 4> quad =
++        (c0 > 0.0f) ? std::array<Common::Vec2<f32>, 4>{s0, o1, s1, o0}
++                    : std::array<Common::Vec2<f32>, 4>{s0, o0, s1, o1};
++    for (u32 k = 0; k < 4; ++k) {
++        const f32 turn = cross2(quad[k], quad[(k + 1) & 3u], quad[(k + 2) & 3u]);
++        if (!std::isfinite(turn) || !(turn > 0.0f)) {
 +            return {};
 +        }
 +    }
-+    u32 shared = 0;
-+    Common::Vec2<f32> shared_ends[2]{};
-+    for (const u32 v : tri[0]) {
-+        for (const u32 w : tri[1]) {
-+            if (ndc[v].x == ndc[w].x && ndc[v].y == ndc[w].y) {
-+                bool counted = false;
-+                for (u32 k = 0; k < shared; ++k) {
-+                    counted = counted ||
-+                              (shared_ends[k].x == ndc[v].x && shared_ends[k].y == ndc[v].y);
-+                }
-+                if (!counted) {
-+                    if (shared == 2) {
-+                        return {};
-+                    }
-+                    shared_ends[shared++] = ndc[v];
-+                }
++    constexpr std::array<Common::Vec2<f32>, 4> vp_corners = {{
++        {-1.0f + tol, -1.0f + tol},
++        {1.0f - tol, -1.0f + tol},
++        {-1.0f + tol, 1.0f - tol},
++        {1.0f - tol, 1.0f - tol},
++    }};
++    for (const auto& q : vp_corners) {
++        for (u32 k = 0; k < 4; ++k) {
++            if (!(cross2(quad[k], quad[(k + 1) & 3u], q) > 0.0f)) {
++                return {};
 +            }
 +        }
-+    }
-+    if (shared != 2 || shared_ends[0].x == shared_ends[1].x ||
-+        shared_ends[0].y == shared_ends[1].y) {
-+        return {};
-+    }
-+    if (x0 > -1.0f + tol || x1 < 1.0f - tol || y0 > -1.0f + tol || y1 < 1.0f - tol) {
-+        return {};
 +    }
 +    cover.covers = true;
 +    return cover;
@@ -9411,7 +9780,7 @@ index 6b753b8..c9d7f16 100644
  }
  
  void RasterizerVulkan::DrawTriangles() {
-@@ -550,6 +1618,21 @@ void RasterizerVulkan::DrawTriangles() {
+@@ -550,6 +1651,21 @@ void RasterizerVulkan::DrawTriangles() {
          return;
      }
  
@@ -9433,7 +9802,7 @@ index 6b753b8..c9d7f16 100644
      pipeline_info.state.rasterization.topology.Assign(Pica::PipelineRegs::TriangleTopology::List);
      pipeline_info.state.vertex_layout = software_layout;
  
-@@ -562,24 +1645,74 @@ void RasterizerVulkan::DrawTriangles() {
+@@ -562,24 +1678,146 @@ void RasterizerVulkan::DrawTriangles() {
  bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      MICROPROFILE_SCOPE(Vulkan_Drawing);
      SyncDrawState();
@@ -9468,6 +9837,53 @@ index 6b753b8..c9d7f16 100644
 +        } else if (!pipeline_info.state.blending.rgb_blend_emulation &&
 +                   !pipeline_info.state.blending.alpha_blend_emulation) {
 +            using_color_fb = keeps_target = true;
++        }
++    }
++    // RewindBox (tiled GPUs): when a new render pass begins with a color-only draw on a target
++    // pair previously drawn with both color and depth-stencil (e.g. a skybox/background draw
++    // right after clearing both buffers), proactively attach the depth-stencil target so the
++    // following depth-enabled draw continues the same pass instead of storing and reloading the
++    // full color attachment at internal resolution (and folds both deferred clears together).
++    bool proactive_depth = false;
++    if (!keeps_target && !shadow_rendering && using_color_fb && !using_depth_fb) {
++        const auto& config = regs.framebuffer.framebuffer;
++        const PAddr color_addr = config.GetColorBufferPhysicalAddress();
++        const PAddr depth_addr = config.GetDepthBufferPhysicalAddress();
++        if (depth_addr != 0 && depth_addr != color_addr) {
++            const PassTargets cur_targets{
++                .color_addr = color_addr,
++                .depth_addr = depth_addr,
++                .color_format = static_cast<u32>(config.color_format.Value()),
++                .depth_format = static_cast<u32>(config.depth_format.Value()),
++                .width = config.GetWidth(),
++                .height = config.GetHeight(),
++            };
++            const bool starting_new_pass = !renderpass_cache.PassOpen() ||
++                                           renderpass_cache.KeptOverFrame() ||
++                                           !(cur_targets == pass_targets);
++            if (starting_new_pass) {
++                bool known_cz = false;
++                for (u32 i = 0; i < cz_target_count; ++i) {
++                    if (cz_target_history[i] == cur_targets) {
++                        known_cz = true;
++                        break;
++                    }
++                }
++                if (known_cz) {
++                    const auto& mc = regs.texturing.main_config;
++                    const bool depth_sampled =
++                        (mc.texture0_enable != 0 &&
++                         regs.texturing.texture0.GetPhysicalAddress() == depth_addr) ||
++                        (mc.texture1_enable != 0 &&
++                         regs.texturing.texture1.GetPhysicalAddress() == depth_addr) ||
++                        (mc.texture2_enable != 0 &&
++                         regs.texturing.texture2.GetPhysicalAddress() == depth_addr);
++                    if (!depth_sampled) {
++                        using_depth_fb = true;
++                        proactive_depth = true;
++                    }
++                }
++            }
 +        }
 +    }
 +
@@ -9506,13 +9922,38 @@ index 6b753b8..c9d7f16 100644
 +            .width = config.GetWidth(),
 +            .height = config.GetHeight(),
 +        };
++        if (!proactive_depth) {
++            const PassTargets cz_entry{
++                .color_addr = kept_targets.color_addr,
++                .depth_addr = kept_targets.depth_addr,
++                .color_format = kept_targets.color_format,
++                .depth_format = kept_targets.depth_format,
++                .width = kept_targets.width,
++                .height = kept_targets.height,
++            };
++            bool known = false;
++            for (u32 i = 0; i < cz_target_count; ++i) {
++                if (cz_target_history[i] == cz_entry) {
++                    known = true;
++                    break;
++                }
++            }
++            if (!known) {
++                if (cz_target_count < MaxCZTargets) {
++                    cz_target_history[cz_target_count++] = cz_entry;
++                } else {
++                    cz_target_history[cz_target_cursor] = cz_entry;
++                    cz_target_cursor = (cz_target_cursor + 1) % MaxCZTargets;
++                }
++            }
++        }
 +    } else {
 +        kept_targets = {};
 +    }
  
      const auto draw_rect = fb_helper.DrawRect();
      if (draw_rect.GetArea() == 0) {
-@@ -590,6 +1723,127 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -590,6 +1828,127 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      pipeline_info.state.attachments.depth = framebuffer->Format(SurfaceType::Depth);
      pipeline_info.state.attachments.sample_count = framebuffer->Samples();
  
@@ -9640,7 +10081,7 @@ index 6b753b8..c9d7f16 100644
      // Update scissor uniforms
      const auto [scissor_x1, scissor_y2, scissor_x2, scissor_y1] = fb_helper.Scissor();
      if (fs_data.scissor_x1 != scissor_x1 || fs_data.scissor_x2 != scissor_x2 ||
-@@ -603,19 +1857,586 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -603,19 +1962,586 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      }
  
      // Sync and bind the texture surfaces
@@ -10230,7 +10671,7 @@ index 6b753b8..c9d7f16 100644
  
      // Configure viewport and scissor
      const auto viewport = fb_helper.Viewport();
-@@ -625,7 +2446,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -625,7 +2551,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
          viewport.x + viewport.width,
          viewport.y + viewport.height,
      };
@@ -10239,7 +10680,7 @@ index 6b753b8..c9d7f16 100644
  
      // Draw the vertex batch
      bool succeeded = true;
-@@ -641,8 +2462,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -641,8 +2567,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
          std::memcpy(buffer, vertex_batch.data(), vertex_size);
          stream_buffer.Commit(vertex_size);
  
@@ -10251,7 +10692,7 @@ index 6b753b8..c9d7f16 100644
              cmdbuf.draw(vertex_count, 1, 0, 0);
          });
      }
-@@ -651,67 +2473,110 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -651,67 +2578,108 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      return succeeded;
  }
  
@@ -10320,13 +10761,16 @@ index 6b753b8..c9d7f16 100644
 +    };
 +    const vk::Image fb_color_image =
 +        framebuffer->shadow_rendering ? vk::Image{} : framebuffer->Images()[0];
-+
-+    // RewindBox: the writes are collected, then bound by CommitSet (a new set, or the last one
-+    // when it holds the same descriptors).
-+    texture_writes.entries.clear();
  
 -    for (u32 texture_index = 0; texture_index < pica_textures.size(); ++texture_index) {
 -        const auto& texture = pica_textures[texture_index];
++    // RewindBox: the writes are collected, then bound by CommitSet (a new set, or the last one
++    // when it holds the same descriptors). Skip TexLodScale UBO updates on disabled or lod_free
++    // units (neither reads tex_lod_scale in the fragment shader) to avoid redundant UBO dirtying
++    // and std::exp2 calls.
++    const u32 lod_free_units = Pica::Shader::TextureConfig::LodFreeUnits(regs.texturing);
++    texture_writes.entries.clear();
++
 +    for (u32 texture_index = 0; texture_index < 3; ++texture_index) {
 +        const auto& config = *configs[texture_index];
  
@@ -10358,12 +10802,8 @@ index 6b753b8..c9d7f16 100644
 -                }
 -                break;
 -            }
+-            }
 +        if (!enabled[texture_index]) {
-+            const Common::Vec2f null_scale{1.0f, 1.0f};
-+            if (fs_data.TexLodScale(texture_index) != null_scale) {
-+                fs_data.TexLodScale(texture_index) = null_scale;
-+                fs_data_dirty = true;
-             }
 +            const bool is_cube =
 +                texture_index == 0 &&
 +                (config.type.Value() == TextureType::TextureCube ||
@@ -10402,7 +10842,7 @@ index 6b753b8..c9d7f16 100644
                  continue;
              }
              default:
-@@ -721,58 +2586,125 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
+@@ -721,58 +2689,129 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
  
          // Bind the texture provided by the rasterizer cache
          Surface& surface = res_cache.GetTextureSurface(texture);
@@ -10425,6 +10865,10 @@ index 6b753b8..c9d7f16 100644
              is_feedback_loop ? surface.CopyImageView() : surface.ImageView();
 -        update_queue.AddImageSampler(texture_set, texture_index, 0, texture_view, sampler.Handle());
 +        texture_writes.Add(texture_index, 0, texture_view, sampler.Handle());
++
++        if (((lod_free_units >> texture_index) & 1u) != 0) {
++            continue;
++        }
 +
 +        // RewindBox: read lod.bias directly from PICA regs (SyncTextureUnits runs before
 +        // SyncUniformData in UploadUniforms, so fs_data.tex_lod_bias may still hold the previous draw).
@@ -10549,7 +10993,7 @@ index 6b753b8..c9d7f16 100644
      using CubeFace = Pica::TexturingRegs::CubeFace;
      auto info = Pica::Texture::TextureInfo::FromPicaRegister(texture.config, texture.format);
      constexpr std::array faces = {
-@@ -789,13 +2721,13 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
+@@ -789,13 +2828,13 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
          const VideoCore::SurfaceId surface_id = res_cache.GetTextureSurface(info);
          Surface& surface = res_cache.GetSurface(surface_id);
          surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
@@ -10567,7 +11011,7 @@ index 6b753b8..c9d7f16 100644
      using CubeFace = Pica::TexturingRegs::CubeFace;
      const VideoCore::TextureCubeConfig config = {
          .px = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveX),
-@@ -811,7 +2743,8 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
+@@ -811,7 +2850,8 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
  
      Surface& surface = res_cache.GetTextureCube(config);
      Sampler& sampler = res_cache.GetSampler(texture.config);
@@ -10577,7 +11021,7 @@ index 6b753b8..c9d7f16 100644
  }
  
  void RasterizerVulkan::FlushAll() {
-@@ -836,14 +2769,44 @@ void RasterizerVulkan::ClearAll(bool flush) {
+@@ -836,14 +2876,44 @@ void RasterizerVulkan::ClearAll(bool flush) {
  }
  
  bool RasterizerVulkan::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
@@ -10622,7 +11066,7 @@ index 6b753b8..c9d7f16 100644
      return res_cache.AccelerateFill(config);
  }
  
-@@ -873,12 +2836,61 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
+@@ -873,12 +2943,61 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
      Surface& src_surface = res_cache.GetSurface(src_surface_id);
      const u32 scaled_width = src_surface.GetScaledWidth();
      const u32 scaled_height = src_surface.GetScaledHeight();
@@ -10684,7 +11128,7 @@ index 6b753b8..c9d7f16 100644
  
      return true;
  }
-@@ -1038,10 +3050,16 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
+@@ -1038,10 +3157,16 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
          return;
      }
  
@@ -10702,7 +11146,7 @@ index 6b753b8..c9d7f16 100644
  
      u32 used_bytes = 0;
  
-@@ -1060,9 +3078,8 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
+@@ -1060,9 +3185,8 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
      }
  
      if (sync_vs_pica || invalidate) {
@@ -10714,7 +11158,7 @@ index 6b753b8..c9d7f16 100644
          pipeline_cache.UpdateRange(0, offset + used_bytes);
          pica.vs_setup.uniforms_dirty = false;
          used_bytes += uniform_size_aligned_vs_pica;
-@@ -1084,6 +3101,7 @@ void RasterizerVulkan::SwitchDiskResources(u64 title_id) {
+@@ -1084,6 +3208,7 @@ void RasterizerVulkan::SwitchDiskResources(u64 title_id) {
  
      pipeline_cache.SetAccurateMul(accurate_mul);
      pipeline_cache.SwitchCache(title_id, stop_loading, switch_disk_resources_callback);
@@ -10723,7 +11167,7 @@ index 6b753b8..c9d7f16 100644
      if (switch_disk_resources_callback) {
          switch_disk_resources_callback(VideoCore::LoadCallbackStage::Complete, 0, 0, "");
 diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.h b/src/video_core/renderer_vulkan/vk_rasterizer.h
-index 3c7ebb5..940bf06 100644
+index 3c7ebb5..e045225 100644
 --- a/src/video_core/renderer_vulkan/vk_rasterizer.h
 +++ b/src/video_core/renderer_vulkan/vk_rasterizer.h
 @@ -4,6 +4,8 @@
@@ -10859,7 +11303,7 @@ index 3c7ebb5..940bf06 100644
  
      StreamBuffer stream_buffer;     ///< Vertex+Index buffer
      StreamBuffer uniform_buffer;    ///< Uniform buffer
-@@ -143,6 +218,94 @@ private:
+@@ -143,6 +218,103 @@ private:
      u32 uniform_size_aligned_vs;
      u32 uniform_size_aligned_fs;
      bool async_shaders{false};
@@ -10892,6 +11336,15 @@ index 3c7ebb5..940bf06 100644
 +        u32 height{};
 +        bool operator==(const PassTargets&) const = default;
 +    } pass_targets{};
++
++    /// RewindBox (tiled GPUs): recent render targets drawn with both color and depth-stencil.
++    /// When a new pass begins with color-only on a known CZ pair (e.g. a skybox/HUD draw after
++    /// clearing both color and depth), proactively attaching depth avoids splitting the pass into
++    /// a C- pass followed by a CZ pass (and folds both deferred clears into one pass).
++    static constexpr std::size_t MaxCZTargets = 8;
++    std::array<PassTargets, MaxCZTargets> cz_target_history{};
++    u32 cz_target_count{0};
++    u32 cz_target_cursor{0};
 +
 +    /// RewindBox: frames since the start (TickFrame), for Surface::stencil_write_frame.
 +    u64 frame_counter{1};
@@ -12904,7 +13357,7 @@ index 2179143..8281035 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_shader_disk_cache.cpp b/src/video_core/renderer_vulkan/vk_shader_disk_cache.cpp
-index db0b1eb..cbaf511 100644
+index db0b1eb..b6fe9a7 100644
 --- a/src/video_core/renderer_vulkan/vk_shader_disk_cache.cpp
 +++ b/src/video_core/renderer_vulkan/vk_shader_disk_cache.cpp
 @@ -81,6 +81,42 @@ void ShaderDiskCache::Init(const std::atomic_bool& stop_loading,
@@ -12959,7 +13412,15 @@ index db0b1eb..cbaf511 100644
      if (new_config) {
  
          LOG_NEW_OBJECT(Render_Vulkan, "New VS config {:016X}", config_hash);
-@@ -134,7 +170,7 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseProgrammableVer
+@@ -121,6 +157,7 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseProgrammableVer
+         if (new_program) {
+             LOG_NEW_OBJECT(Render_Vulkan, "New VS SPIRV {:016X}", spirv_id);
+ 
++            shader.spirv_id = spirv_id;
+             shader.program = std::move(program);
+             const vk::Device device = parent.instance.GetDevice();
+             parent.shader_workers.QueueWork([device, &shader, this, spirv_id] {
+@@ -134,7 +171,7 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseProgrammableVer
  
          AppendVSConfigProgram(vs_cache, config, setup, config_hash, spirv_id);
  
@@ -12968,7 +13429,7 @@ index db0b1eb..cbaf511 100644
      }
  
      Shader* const shader{iter_config->second};
-@@ -143,13 +179,50 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseProgrammableVer
+@@ -143,13 +180,50 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseProgrammableVer
          return {};
      }
  
@@ -13020,7 +13481,7 @@ index db0b1eb..cbaf511 100644
      const auto fs_config_hash = fs_config.Hash();
      const auto [it, new_shader] = fragment_shaders.try_emplace(fs_config_hash, parent.instance);
      auto& shader = it->second;
-@@ -187,9 +260,26 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFragmentShader(
+@@ -187,9 +261,26 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFragmentShader(
  std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFixedGeometryShader(
      const Pica::RegsInternal& regs) {
  
@@ -13047,7 +13508,7 @@ index db0b1eb..cbaf511 100644
      if (!parent.instance.UseGeometryShaders() ||
          parent.instance.IsFragmentShaderBarycentricSupported()) {
          // Even if we don't support geometry shaders, we still need to cache them
-@@ -203,8 +293,6 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFixedGeometrySh
+@@ -203,8 +294,6 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFixedGeometrySh
              };
              AppendGSConfig(gs_cache, entry, gs_config_hash);
          }
@@ -13056,7 +13517,7 @@ index db0b1eb..cbaf511 100644
      } else {
          auto [it, new_shader] = fixed_geometry_shaders.try_emplace(gs_config_hash, parent.instance);
          auto& shader = it->second;
-@@ -231,14 +319,30 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFixedGeometrySh
+@@ -231,14 +320,34 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFixedGeometrySh
              });
          }
  
@@ -13086,11 +13547,15 @@ index db0b1eb..cbaf511 100644
  
 -    u64 hash = info.Hash();
 -    u64 optimized_hash = info.state.OptimizedHash(parent.instance);
-+    const u64 optimized_hash = info.state.OptimizedHash(parent.instance);
++    const Shader* const vs_shader = parent.current_shaders[ProgramType::VS];
++    const u64 vs_id = vs_shader && vs_shader->spirv_id != 0
++                          ? vs_shader->spirv_id
++                          : info.state.shader_ids[ProgramType::VS];
++    const u64 optimized_hash = info.state.OptimizedHash(parent.instance, vs_id);
  
      auto [it, new_pipeline] = graphics_pipelines.try_emplace(optimized_hash);
      if (new_pipeline) {
-@@ -253,20 +357,26 @@ GraphicsPipeline* ShaderDiskCache::GetPipeline(const PipelineInfo& info) {
+@@ -253,20 +362,26 @@ GraphicsPipeline* ShaderDiskCache::GetPipeline(const PipelineInfo& info) {
          it.value() = std::make_unique<GraphicsPipeline>(
              parent.instance, parent.renderpass_cache, info, *parent.driver_pipeline_cache,
              *parent.pipeline_layout, parent.current_shaders, &parent.pipeline_workers);
@@ -13125,7 +13590,7 @@ index db0b1eb..cbaf511 100644
  }
  
  void ShaderDiskCache::WaitLoadCachedPipelines() {
-@@ -456,6 +566,7 @@ bool ShaderDiskCache::CacheFile::SwitchMode(CacheOpMode mode) {
+@@ -456,6 +571,7 @@ bool ShaderDiskCache::CacheFile::SwitchMode(CacheOpMode mode) {
          file.Close();
          cached_file_data_start = 0;
          cached_file_data.clear();
@@ -13133,7 +13598,7 @@ index db0b1eb..cbaf511 100644
          curr_mode = mode;
          if (next_entry_id == SIZE_MAX) {
              // Cannot append if getting total items fails
-@@ -584,6 +695,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
+@@ -584,6 +700,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
          programmable_vertex_cache.clear();
          programmable_vertex_map.clear();
          known_vertex_programs.clear();
@@ -13141,7 +13606,15 @@ index db0b1eb..cbaf511 100644
          if (regenerate_file) {
              regenerate_file->SwitchMode(CacheFile::CacheOpMode::DELETE);
          }
-@@ -767,7 +879,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
+@@ -690,6 +807,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
+                 if (new_program) {
+                     LOG_DEBUG(Render_Vulkan, "    compiling SPIRV.");
+ 
++                    iter_prog->second.spirv_id = curr.Id();
+                     const auto spirv = std::span<const u32>(
+                         reinterpret_cast<const u32*>(spirv_data), spirv_size / sizeof(u32));
+ 
+@@ -767,7 +885,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
                  LOG_DEBUG(Render_Vulkan, "    linked with existing SPIRV {:016X}.",
                            entry->spirv_entry_id);
  
@@ -13150,7 +13623,15 @@ index db0b1eb..cbaf511 100644
                  known_vertex_programs.emplace(entry->program_entry_id).second;
              } else {
                  // Cached SPIRV not found, need to recompile.
-@@ -870,7 +982,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
+@@ -848,6 +966,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
+                 if (new_spirv) {
+                     LOG_DEBUG(Render_Vulkan, "    compiling SPIRV.");
+ 
++                    iter_prog->second.spirv_id = spirv_id;
+                     auto spirv = CompileGLSL(program_glsl, vk::ShaderStageFlagBits::eVertex);
+ 
+                     iter_prog->second.module = CompileSPV(spirv, parent.instance.GetDevice());
+@@ -870,7 +989,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
                  }
  
                  // Asign the SPIRV shader to the config
@@ -13159,7 +13640,7 @@ index db0b1eb..cbaf511 100644
  
                  LOG_DEBUG(Render_Vulkan, "    linked with SPIRV {:016X}.", entry->spirv_entry_id);
              }
-@@ -1112,6 +1224,8 @@ bool ShaderDiskCache::InitGSCache(const std::atomic_bool& stop_loading,
+@@ -1112,6 +1231,8 @@ bool ShaderDiskCache::InitGSCache(const std::atomic_bool& stop_loading,
  
      auto cleanup_on_error = [&]() {
          fixed_geometry_shaders.clear();
@@ -13168,7 +13649,7 @@ index db0b1eb..cbaf511 100644
          if (regenerate_file) {
              regenerate_file->SwitchMode(CacheFile::CacheOpMode::DELETE);
          }
-@@ -1337,6 +1451,7 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
+@@ -1337,6 +1458,7 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
      auto cleanup_on_error = [&]() {
          graphics_pipelines.clear();
          loaded_cached_pipelines.clear();
@@ -13176,7 +13657,39 @@ index db0b1eb..cbaf511 100644
      };
  
      LOG_INFO(Render_Vulkan, "Loading PL disk shader cache for title {:016X}", title_id);
-@@ -1470,6 +1585,9 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
+@@ -1403,13 +1525,6 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
+             }
+ 
+             known_graphic_pipelines.emplace(curr.Id());
+-            auto pl_hash_opt = entry->pl_info.OptimizedHash(parent.instance);
+-
+-            if (graphics_pipelines.find(pl_hash_opt) != graphics_pipelines.end()) {
+-                // Multiple entries can have the same optimized hash. Skip if that's the case.
+-                LOG_DEBUG(Render_Vulkan, "    skipping.", curr.Id());
+-                continue;
+-            }
+ 
+             // Fetch all the shaders used in the pipeline,
+             // if any is missing we cannot build it.
+@@ -1433,6 +1548,17 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
+                 shaders[ProgramType::VS] = &parent.trivial_vertex_shader;
+             }
+ 
++            const u64 vs_id = shaders[ProgramType::VS]->spirv_id != 0
++                                  ? shaders[ProgramType::VS]->spirv_id
++                                  : entry->pl_info.shader_ids[ProgramType::VS];
++            auto pl_hash_opt = entry->pl_info.OptimizedHash(parent.instance, vs_id);
++
++            if (graphics_pipelines.find(pl_hash_opt) != graphics_pipelines.end()) {
++                // Multiple entries can have the same optimized hash. Skip if that's the case.
++                LOG_DEBUG(Render_Vulkan, "    skipping.", curr.Id());
++                continue;
++            }
++
+             auto it_fs = fragment_shaders.find(entry->pl_info.shader_ids[ProgramType::FS]);
+             if (it_fs == fragment_shaders.end()) {
+                 LOG_ERROR(Render_Vulkan, "Missing fragment shader {:016X} for pipeline {:016X}",
+@@ -1470,6 +1596,9 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
              if (!it_pl.value()->TryBuild(false)) {
                  loaded_cached_pipelines.push_back(it_pl.value().get());
              }
@@ -17647,7 +18160,7 @@ index eeaa672..5d70f5f 100644
  } // namespace VideoCore
 \ No newline at end of file
 diff --git a/src/video_core/shader/generator/glsl_fs_shader_gen.cpp b/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
-index 972a248..e987541 100644
+index 972a248..6deb8c2 100644
 --- a/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
 +++ b/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
 @@ -12,7 +12,7 @@ using ProcTexCombiner = TexturingRegs::ProcTexCombiner;
@@ -17723,7 +18236,55 @@ index 972a248..e987541 100644
  
      out += "if (";
      // Negate the condition if we have to keep only the pixels outside the scissor box
-@@ -1713,6 +1738,11 @@ void FragmentModule::DefineTexUnitSampler(u32 texture_unit) {
+@@ -636,14 +661,22 @@ void FragmentModule::WriteLighting() {
+         const auto& light_config = lighting.lights[light_index];
+         const std::string light_src = fmt::format("light_src[{}]", light_config.num.Value());
+ 
+-        // Compute light vector (directional or positional)
+-        if (light_config.directional) {
++        // Compute light vector (directional or positional).
++        // RewindBox: directional lights without distance attenuation are pre-normalized on CPU
++        // in RasterizerAccelerated::SyncDrawUniforms.
++        if (light_config.directional && !light_config.dist_atten_enable) {
+             out += fmt::format("light_vector = {}.position;\n", light_src);
+         } else {
+-            out += fmt::format("light_vector = {}.position + view;\n", light_src);
++            if (light_config.directional) {
++                out += fmt::format("light_vector = {}.position;\n", light_src);
++            } else {
++                out += fmt::format("light_vector = {}.position + view;\n", light_src);
++            }
++            if (light_config.dist_atten_enable) {
++                out += "light_distance = length(light_vector);\n";
++            }
++            out += "light_vector = normalize(light_vector);\n";
+         }
+-        out += fmt::format("light_distance = length(light_vector);\n", light_src);
+-        out += fmt::format("light_vector = normalize(light_vector);\n", light_src);
+ 
+         out += fmt::format("spot_dir = {}.spot_direction;\n", light_src);
+         out += "half_vector = normalize(view) + light_vector;\n";
+@@ -1278,12 +1311,14 @@ void FragmentModule::DefineInterface() {
+     define_input("vec2 texcoord1", Semantic::Texcoord1);
+     define_input("vec2 texcoord2", Semantic::Texcoord2);
+     define_input("float texcoord0_w", Semantic::Texcoord0_W);
+-    if (use_fragment_shader_barycentric) {
+-        define_input("pervertex vec4 normquats[]", Semantic::Normquat);
+-    } else {
+-        define_input("vec4 normquat", Semantic::Normquat);
++    if (config.lighting.enable) {
++        if (use_fragment_shader_barycentric) {
++            define_input("pervertex vec4 normquats[]", Semantic::Normquat);
++        } else {
++            define_input("vec4 normquat", Semantic::Normquat);
++        }
++        define_input("vec3 view", Semantic::View);
+     }
+-    define_input("vec3 view", Semantic::View);
+ 
+     // Output attributes
+     out += "layout (location = 0) out vec4 color;\n\n";
+@@ -1713,6 +1748,11 @@ void FragmentModule::DefineTexUnitSampler(u32 texture_unit) {
      case 0:
          switch (config.texture.texture0_type) {
          case TexturingRegs::TextureConfig::Texture2D:
@@ -17735,7 +18296,7 @@ index 972a248..e987541 100644
              out += "return textureLod(tex0, texcoord0, getLod(texcoord0 * "
                     "vec2(textureSize(tex0, 0))) + tex_lod_bias[0]);";
              break;
-@@ -1738,10 +1768,19 @@ void FragmentModule::DefineTexUnitSampler(u32 texture_unit) {
+@@ -1738,10 +1778,19 @@ void FragmentModule::DefineTexUnitSampler(u32 texture_unit) {
          }
          break;
      case 1:
@@ -17756,7 +18317,7 @@ index 972a248..e987541 100644
              out += "return textureLod(tex2, texcoord1, getLod(texcoord1 * "
                     "vec2(textureSize(tex2, 0))) + tex_lod_bias[2]);";
 diff --git a/src/video_core/shader/generator/glsl_shader_gen.cpp b/src/video_core/shader/generator/glsl_shader_gen.cpp
-index 19c82bf..76e3c44 100644
+index 19c82bf..28458db 100644
 --- a/src/video_core/shader/generator/glsl_shader_gen.cpp
 +++ b/src/video_core/shader/generator/glsl_shader_gen.cpp
 @@ -35,7 +35,10 @@ layout (binding = 1, std140) uniform vs_data {
@@ -17770,7 +18331,7 @@ index 19c82bf..76e3c44 100644
  )"
  #ifdef ENABLE_FREECAM
  R"(    mat4 freecam_matrix;
-@@ -78,6 +81,33 @@ constexpr std::string_view PositionOutput =
+@@ -78,8 +81,36 @@ constexpr std::string_view PositionOutput =
      "    gl_Position = vec4(vtx_pos.x, vtx_pos.y, -vtx_pos.z, vtx_pos.w);\n";
  #endif
  
@@ -17802,9 +18363,26 @@ index 19c82bf..76e3c44 100644
 +}
 +
  static std::string GetVertexInterfaceDeclaration(bool is_output, bool use_clip_planes,
-                                                  bool separable_shader) {
+-                                                 bool separable_shader) {
++                                                 bool separable_shader,
++                                                 bool emit_lighting_outputs = true) {
      std::string out;
-@@ -108,7 +138,7 @@ static std::string GetVertexInterfaceDeclaration(bool is_output, bool use_clip_p
+ 
+     const auto append_variable = [&](std::string_view var, int location) {
+@@ -94,8 +125,10 @@ static std::string GetVertexInterfaceDeclaration(bool is_output, bool use_clip_p
+     append_variable("vec2 texcoord1", ATTRIBUTE_TEXCOORD1);
+     append_variable("vec2 texcoord2", ATTRIBUTE_TEXCOORD2);
+     append_variable("float texcoord0_w", ATTRIBUTE_TEXCOORD0_W);
+-    append_variable("vec4 normquat", ATTRIBUTE_NORMQUAT);
+-    append_variable("vec3 view", ATTRIBUTE_VIEW);
++    if (emit_lighting_outputs) {
++        append_variable("vec4 normquat", ATTRIBUTE_NORMQUAT);
++        append_variable("vec3 view", ATTRIBUTE_VIEW);
++    }
+ 
+     if (is_output && separable_shader) {
+         // gl_PerVertex redeclaration is required for separate shader object
+@@ -108,7 +141,7 @@ static std::string GetVertexInterfaceDeclaration(bool is_output, bool use_clip_p
          out += "    vec4 gl_Position;\n";
  #endif
          if (use_clip_planes) {
@@ -17813,7 +18391,7 @@ index 19c82bf..76e3c44 100644
          }
          out += "};\n";
      }
-@@ -151,17 +181,7 @@ void main() {
+@@ -151,17 +184,7 @@ void main() {
          vtx_pos.y = -vtx_pos.y;
      }
  )";
@@ -17832,7 +18410,42 @@ index 19c82bf..76e3c44 100644
  
      out += "}\n";
  
-@@ -272,15 +292,7 @@ std::string GenerateVertexShader(const ShaderSetup& setup, const PicaVSConfig& c
+@@ -236,7 +259,12 @@ std::string GenerateVertexShader(const ShaderSetup& setup, const PicaVSConfig& c
+         }
+         out += "void EmitVtx() {}\n";
+     } else {
+-        out += GetVertexInterfaceDeclaration(true, extra.use_clip_planes, separable_shader);
++        // RewindBox: when lighting is disabled and no geometry shader runs, fragment shaders
++        // neither declare nor read normquat/view; omitting them saves 28 bytes/vertex of TBDR
++        // parameter memory and lets the compiler dead-code-eliminate unused VS attribute stores.
++        const bool emit_lighting_outputs = config.state.lighting_disable == 0;
++        out += GetVertexInterfaceDeclaration(true, extra.use_clip_planes, separable_shader,
++                                             emit_lighting_outputs);
+ 
+         // output attributes declaration
+         for (u32 i = 0; i < config.state.num_outputs; ++i) {
+@@ -256,12 +284,14 @@ std::string GenerateVertexShader(const ShaderSetup& setup, const PicaVSConfig& c
+             return "1.0";
+         };
+ 
+-        out += "vec4 GetVertexQuaternion() {\n";
+-        out += "    return vec4(" + semantic(VSOutputAttributes::QUATERNION_X) + ", " +
+-               semantic(VSOutputAttributes::QUATERNION_Y) + ", " +
+-               semantic(VSOutputAttributes::QUATERNION_Z) + ", " +
+-               semantic(VSOutputAttributes::QUATERNION_W) + ");\n";
+-        out += "}\n\n";
++        if (emit_lighting_outputs) {
++            out += "vec4 GetVertexQuaternion() {\n";
++            out += "    return vec4(" + semantic(VSOutputAttributes::QUATERNION_X) + ", " +
++                   semantic(VSOutputAttributes::QUATERNION_Y) + ", " +
++                   semantic(VSOutputAttributes::QUATERNION_Z) + ", " +
++                   semantic(VSOutputAttributes::QUATERNION_W) + ");\n";
++            out += "}\n\n";
++        }
+ 
+         out += "void EmitVtx() {\n";
+         out += "    vec4 vtx_pos = vec4(" + semantic(VSOutputAttributes::POSITION_X) + ", " +
+@@ -272,17 +302,11 @@ std::string GenerateVertexShader(const ShaderSetup& setup, const PicaVSConfig& c
          out += "    if (flip_viewport) {\n";
          out += "        vtx_pos.y = -vtx_pos.y;\n";
          out += "    }\n";
@@ -17847,9 +18460,29 @@ index 19c82bf..76e3c44 100644
 -        }
 +        out += GetVertexPositionOutput(extra.use_clip_planes);
  
-         out += "    normquat = GetVertexQuaternion();\n";
+-        out += "    normquat = GetVertexQuaternion();\n";
++        if (emit_lighting_outputs) {
++            out += "    normquat = GetVertexQuaternion();\n";
++        }
          out += "    vec4 vtx_color = vec4(" + semantic(VSOutputAttributes::COLOR_R) + ", " +
-@@ -374,15 +386,7 @@ struct Vertex {
+                semantic(VSOutputAttributes::COLOR_G) + ", " +
+                semantic(VSOutputAttributes::COLOR_B) + ", " +
+@@ -295,9 +319,11 @@ std::string GenerateVertexShader(const ShaderSetup& setup, const PicaVSConfig& c
+                semantic(VSOutputAttributes::TEXCOORD1_V) + ");\n\n";
+ 
+         out += "    texcoord0_w = " + semantic(VSOutputAttributes::TEXCOORD0_W) + ";\n";
+-        out += "    view = vec3(" + semantic(VSOutputAttributes::VIEW_X) + ", " +
+-               semantic(VSOutputAttributes::VIEW_Y) + ", " + semantic(VSOutputAttributes::VIEW_Z) +
+-               ");\n\n";
++        if (emit_lighting_outputs) {
++            out += "    view = vec3(" + semantic(VSOutputAttributes::VIEW_X) + ", " +
++                   semantic(VSOutputAttributes::VIEW_Y) + ", " +
++                   semantic(VSOutputAttributes::VIEW_Z) + ");\n\n";
++        }
+ 
+         out += "    texcoord2 = vec2(" + semantic(VSOutputAttributes::TEXCOORD2_U) + ", " +
+                semantic(VSOutputAttributes::TEXCOORD2_V) + ");\n\n";
+@@ -374,15 +400,7 @@ struct Vertex {
      out += "    if (flip_viewport) {\n";
      out += "        vtx_pos.y = -vtx_pos.y;\n";
      out += "    }\n";
@@ -18819,7 +19452,7 @@ index 7d01d71..75629bd 100644
      u32 b;
      alignas(16) std::array<Common::Vec4u, 4> i;
 diff --git a/src/video_core/shader/generator/spv_fs_shader_gen.cpp b/src/video_core/shader/generator/spv_fs_shader_gen.cpp
-index 62d878e..03d952e 100644
+index 62d878e..0cf9eca 100644
 --- a/src/video_core/shader/generator/spv_fs_shader_gen.cpp
 +++ b/src/video_core/shader/generator/spv_fs_shader_gen.cpp
 @@ -2,6 +2,8 @@
@@ -18831,7 +19464,7 @@ index 62d878e..03d952e 100644
  #include <boost/container/small_vector.hpp>
  #include "video_core/shader/generator/pica_fs_config.h"
  #include "video_core/shader/generator/spv_fs_shader_gen.h"
-@@ -17,16 +19,471 @@ using TextureType = TexturingRegs::TextureConfig::TextureType;
+@@ -17,16 +19,470 @@ using TextureType = TexturingRegs::TextureConfig::TextureType;
  
  constexpr u32 SPIRV_VERSION_1_3 = 0x00010300;
  
@@ -19287,7 +19920,7 @@ index 62d878e..03d952e 100644
 +                           !late_tex_has_derivatives;
 +    }
      DefineArithmeticTypes();
-     DefineUniformStructs();
+-    DefineUniformStructs();
      DefineInterface();
      for (u32 i = 0; i < NUM_TEX_UNITS; i++) {
 -        DefineTexSampler(i);
@@ -19307,8 +19940,15 @@ index 62d878e..03d952e 100644
      }
      DefineEntryPoint();
  }
-@@ -36,9 +493,10 @@ FragmentModule::~FragmentModule() = default;
+@@ -34,11 +490,17 @@ FragmentModule::FragmentModule(const FSConfig& config_, const Profile& profile_)
+ FragmentModule::~FragmentModule() = default;
+ 
  void FragmentModule::Generate() {
++    GenerateBody();
++    FinalizeEntryPoint();
++}
++
++void FragmentModule::GenerateBody() {
      AddLabel(OpLabel());
  
 -    rounded_primary_color = Byteround(OpLoad(vec_ids.Get(4), primary_color_id), 4);
@@ -19321,7 +19961,7 @@ index 62d878e..03d952e 100644
  
      // Do not do any sort of processing if it's obvious we're not going to pass the alpha test
      if (config.framebuffer.alpha_test_func == Pica::FramebufferRegs::CompareFunc::Never) {
-@@ -47,23 +505,43 @@ void FragmentModule::Generate() {
+@@ -47,23 +509,43 @@ void FragmentModule::Generate() {
          return;
      }
  
@@ -19371,7 +20011,7 @@ index 62d878e..03d952e 100644
  
      // Emulate the fog
      switch (config.texture.fog_mode) {
-@@ -78,7 +556,7 @@ void FragmentModule::Generate() {
+@@ -78,7 +560,7 @@ void FragmentModule::Generate() {
          break;
      }
  
@@ -19380,7 +20020,7 @@ index 62d878e..03d952e 100644
      switch (config.framebuffer.logic_op) {
      case FramebufferRegs::LogicOp::Clear:
          color = ConstF32(0.f, 0.f, 0.f, 0.f);
-@@ -87,14 +565,20 @@ void FragmentModule::Generate() {
+@@ -87,14 +569,23 @@ void FragmentModule::Generate() {
          color = ConstF32(1.f, 1.f, 1.f, 1.f);
          break;
      case FramebufferRegs::LogicOp::Copy:
@@ -19392,7 +20032,10 @@ index 62d878e..03d952e 100644
      case FramebufferRegs::LogicOp::NoOp:
 -        // We need to discard the color, but not necessarily the depth. This is not possible
 -        // with fragment shader alone, so we emulate this behavior with the color mask.
-+        if (config.texture.fog_mode == TexturingRegs::FogMode::Fog) {
++        // RewindBox: fog blends [0,1] values; on LogicOp::Copy the UNORM ROP rounds natively,
++        // matching final_rgb_stage and avoiding a redundant post-fog vec3 Byteround.
++        if (config.texture.fog_mode == TexturingRegs::FogMode::Fog &&
++            config.framebuffer.logic_op != FramebufferRegs::LogicOp::Copy) {
 +            const AlphaVal alpha = GetCombinerAlpha();
 +            combiner_rgb = Byteround(GetCombinerRgb(), 3);
 +            combiner_alpha = alpha;
@@ -19407,10 +20050,14 @@ index 62d878e..03d952e 100644
          break;
      default:
          LOG_CRITICAL(HW_GPU, "Unhandled logic_op {:x}",
-@@ -112,6 +596,13 @@ void FragmentModule::WriteDepth() {
+@@ -110,26 +601,39 @@ void FragmentModule::Generate() {
+ 
+ void FragmentModule::WriteDepth() {
      const Id input_pointer_id{TypePointer(spv::StorageClass::Input, f32_id)};
++    const Id frag_coord_var{GetFragCoordId()};
      const Id gl_frag_coord_z{
-         OpLoad(f32_id, OpAccessChain(input_pointer_id, gl_frag_coord_id, ConstU32(2u)))};
+-        OpLoad(f32_id, OpAccessChain(input_pointer_id, gl_frag_coord_id, ConstU32(2u)))};
++        OpLoad(f32_id, OpAccessChain(input_pointer_id, frag_coord_var, ConstU32(2u)))};
 +    if (!replaces_depth) {
 +        // RewindBox: Z-buffering with either the identity depth map (scale=-1, offset=0) or a
 +        // custom depth map already applied in the vertex shader (vk_depth_map_in_vs): the
@@ -19421,8 +20068,11 @@ index 62d878e..03d952e 100644
      const Id z_over_w{OpFNegate(f32_id, gl_frag_coord_z)};
      const Id depth_scale{GetShaderDataMember(f32_id, ConstS32(2))};
      const Id depth_offset{GetShaderDataMember(f32_id, ConstS32(3))};
-@@ -121,11 +612,16 @@ void FragmentModule::WriteDepth() {
-             OpLoad(f32_id, OpAccessChain(input_pointer_id, gl_frag_coord_id, ConstU32(3u)))};
+     depth = OpFma(f32_id, z_over_w, depth_scale, depth_offset);
+     if (config.framebuffer.depthmap_enable == Pica::RasterizerRegs::DepthBuffering::WBuffering) {
+         const Id gl_frag_coord_w{
+-            OpLoad(f32_id, OpAccessChain(input_pointer_id, gl_frag_coord_id, ConstU32(3u)))};
++            OpLoad(f32_id, OpAccessChain(input_pointer_id, frag_coord_var, ConstU32(3u)))};
          depth = OpFDiv(f32_id, depth, gl_frag_coord_w);
      }
 -    OpStore(gl_frag_depth_id, depth);
@@ -19440,7 +20090,21 @@ index 62d878e..03d952e 100644
          return;
      }
  
-@@ -185,13 +681,17 @@ void FragmentModule::WriteFog() {
+-    const Id gl_frag_coord{OpLoad(vec_ids.Get(4), gl_frag_coord_id)};
++    const Id gl_frag_coord{OpLoad(vec_ids.Get(4), GetFragCoordId())};
+     const Id gl_frag_coord_xy{OpVectorShuffle(vec_ids.Get(2), gl_frag_coord, gl_frag_coord, 0, 1)};
+ 
+     const Id scissor_x1{GetShaderDataMember(i32_id, ConstS32(6))};
+@@ -176,7 +680,7 @@ void FragmentModule::WriteFog() {
+     const Id fog_lut_offset{GetShaderDataMember(i32_id, ConstS32(10))};
+     const Id coord{OpIAdd(i32_id, OpConvertFToS(i32_id, fog_i), fog_lut_offset)};
+     if (!Sirit::ValidId(texture_buffer_lut_lf)) {
+-        texture_buffer_lut_lf = OpLoad(image_buffer_id, texture_buffer_lut_lf_id);
++        texture_buffer_lut_lf = OpLoad(image_buffer_id, GetTextureBufferLutLFId());
+     }
+     const Id fog_lut_entry_rgba{OpImageFetch(vec_ids.Get(4), texture_buffer_lut_lf, coord)};
+     const Id fog_lut_r{OpCompositeExtract(f32_id, fog_lut_entry_rgba, 0)};
+@@ -185,13 +689,17 @@ void FragmentModule::WriteFog() {
      fog_factor = OpFClamp(f32_id, fog_factor, ConstF32(0.f), ConstF32(1.f));
  
      // Blend the fog
@@ -19464,7 +20128,7 @@ index 62d878e..03d952e 100644
  }
  
  void FragmentModule::WriteGas() {
-@@ -207,493 +707,1091 @@ void FragmentModule::WriteGas() {
+@@ -207,493 +715,1197 @@ void FragmentModule::WriteGas() {
  }
  
  void FragmentModule::WriteLighting() {
@@ -19547,7 +20211,10 @@ index 62d878e..03d952e 100644
 -        const Id val2{OpVectorTimesScalar(vec_ids.Get(3), OpCross(vec_ids.Get(3), q_xyz, val1),
 -                                          ConstF32(2.f))};
 -        return OpFAdd(vec_ids.Get(3), v, val2);
--    };
++    struct LutCoord {
++        Id index{};
++        Id delta{};
+     };
 -
 -    // Perform quaternion correction in the fragment shader if fragment_shader_barycentric is
 -    // supported.
@@ -19605,20 +20272,21 @@ index 62d878e..03d952e 100644
 -    const auto lookup_lighting_lut_unsigned = [this](Id lut_index, Id pos) -> Id {
 -        const Id pos_floor{OpFloor(f32_id, OpFMul(f32_id, pos, ConstF32(256.f)))};
 -        const Id index_float{OpFClamp(f32_id, pos_floor, ConstF32(0.f), ConstF32(255.f))};
-+    const auto lookup_lighting_lut_unsigned = [this](u32 lut_index, Id pos) -> Id {
++    const auto compute_lut_coord_unsigned = [this](Id pos) -> LutCoord {
 +        const Id scaled{OpFMul(f32_id, pos, ConstF32(256.f))};
 +        const Id index_float{OpFMin(f32_id, OpFloor(f32_id, scaled), ConstF32(255.f))};
          const Id index{OpConvertFToS(i32_id, index_float)};
 -        const Id neg_index{OpFNegate(f32_id, OpConvertSToF(f32_id, index))};
 -        const Id delta{OpFma(f32_id, pos, ConstF32(256.f), neg_index)};
+-        return LookupLightingLUT(lut_index, index, delta);
 +        const Id delta{OpFSub(f32_id, scaled, index_float)};
-         return LookupLightingLUT(lut_index, index, delta);
++        return {index, delta};
      };
  
 -    const auto lookup_lighting_lut_signed = [this](Id lut_index, Id pos) -> Id {
 -        const Id pos_floor{OpFloor(f32_id, OpFMul(f32_id, pos, ConstF32(128.f)))};
 -        const Id index_float{OpFClamp(f32_id, pos_floor, ConstF32(-128.f), ConstF32(127.f))};
-+    const auto lookup_lighting_lut_signed = [this](u32 lut_index, Id pos) -> Id {
++    const auto compute_lut_coord_signed = [this](Id pos) -> LutCoord {
 +        const Id scaled{OpFMul(f32_id, pos, ConstF32(128.f))};
 +        const Id index_float{
 +            OpFClamp(f32_id, OpFloor(f32_id, scaled), ConstF32(-128.f), ConstF32(127.f))};
@@ -19628,7 +20296,8 @@ index 62d878e..03d952e 100644
 +        const Id delta{OpFSub(f32_id, scaled, index_float)};
          const Id increment{
              OpSelect(i32_id, OpSLessThan(bool_id, index, ConstS32(0)), ConstS32(256), ConstS32(0))};
-         return LookupLightingLUT(lut_index, OpIAdd(i32_id, index, increment), delta);
+-        return LookupLightingLUT(lut_index, OpIAdd(i32_id, index, increment), delta);
++        return {OpIAdd(i32_id, index, increment), delta};
      };
  
 -    // Samples the specified lookup table for specular lighting
@@ -19735,15 +20404,13 @@ index 62d878e..03d952e 100644
 -        } else {
 -            light_vector = OpFAdd(vec_ids.Get(3), light_position, view);
 -        }
-+        // Rotate the vector v by the quaternion q (sharing q_xyz)
-+        const auto quaternion_rotate = [this](Id q, Id q_xyz, Id v) -> Id {
++        // RewindBox: rotate v by unnormalized quaternion q using s = 2 / dot(q, q),
++        // algebraically identical to normalizing q first but with zero rsqrt instructions.
++        const auto quaternion_rotate_unnorm = [this](Id q_xyz, Id s_xyz, Id q_w, Id v) -> Id {
 +            const Id q_xyz_cross_v{OpCross(vec_ids.Get(3), q_xyz, v)};
-+            const Id q_w{OpCompositeExtract(f32_id, q, 3)};
 +            const Id val1{OpFAdd(vec_ids.Get(3), q_xyz_cross_v,
 +                                 OpVectorTimesScalar(vec_ids.Get(3), v, q_w))};
-+            const Id val2{OpVectorTimesScalar(vec_ids.Get(3), OpCross(vec_ids.Get(3), q_xyz, val1),
-+                                              ConstF32(2.f))};
-+            return OpFAdd(vec_ids.Get(3), v, val2);
++            return OpFAdd(vec_ids.Get(3), v, OpCross(vec_ids.Get(3), s_xyz, val1));
 +        };
  
 -        light_distance = OpLength(f32_id, light_vector);
@@ -19778,6 +20445,7 @@ index 62d878e..03d952e 100644
 -        half_vector = OpFAdd(vec_ids.Get(3), OpNormalize(vec_ids.Get(3), view), light_vector);
 +            // Perform quaternion correction in the fragment shader if fragment_shader_barycentric
 +            // is supported.
++            const Id nq_var{GetNormQuatId()};
 +            Id normquat{};
 +            if (use_fragment_shader_barycentric) {
 +                const auto are_quaternions_opposite = [&](Id qa, Id qb) {
@@ -19788,19 +20456,19 @@ index 62d878e..03d952e 100644
 +                };
 +
 +                const Id input_pointer_id{TypePointer(spv::StorageClass::Input, vec_ids.Get(4))};
-+                const Id normquat_0{OpLoad(
-+                    vec_ids.Get(4), OpAccessChain(input_pointer_id, normquat_id, ConstS32(0)))};
-+                const Id normquat_1{OpLoad(
-+                    vec_ids.Get(4), OpAccessChain(input_pointer_id, normquat_id, ConstS32(1)))};
++                const Id normquat_0{
++                    OpLoad(vec_ids.Get(4), OpAccessChain(input_pointer_id, nq_var, ConstS32(0)))};
++                const Id normquat_1{
++                    OpLoad(vec_ids.Get(4), OpAccessChain(input_pointer_id, nq_var, ConstS32(1)))};
 +                const Id normquat_1_correct{
 +                    OpSelect(vec_ids.Get(4), are_quaternions_opposite(normquat_0, normquat_1),
 +                             OpFNegate(vec_ids.Get(4), normquat_1), normquat_1)};
-+                const Id normquat_2{OpLoad(
-+                    vec_ids.Get(4), OpAccessChain(input_pointer_id, normquat_id, ConstS32(2)))};
++                const Id normquat_2{
++                    OpLoad(vec_ids.Get(4), OpAccessChain(input_pointer_id, nq_var, ConstS32(2)))};
 +                const Id normquat_2_correct{
 +                    OpSelect(vec_ids.Get(4), are_quaternions_opposite(normquat_0, normquat_2),
 +                             OpFNegate(vec_ids.Get(4), normquat_2), normquat_2)};
-+                const Id bary_coord{OpLoad(vec_ids.Get(3), gl_bary_coord_id)};
++                const Id bary_coord{OpLoad(vec_ids.Get(3), GetBaryCoordId())};
 +                const Id bary_coord_x{OpCompositeExtract(f32_id, bary_coord, 0)};
 +                const Id bary_coord_y{OpCompositeExtract(f32_id, bary_coord, 1)};
 +                const Id bary_coord_z{OpCompositeExtract(f32_id, bary_coord, 2)};
@@ -19813,7 +20481,7 @@ index 62d878e..03d952e 100644
 +                normquat = OpFAdd(vec_ids.Get(4), normquat_0_final,
 +                                  OpFAdd(vec_ids.Get(4), normquat_1_final, normquat_2_final));
 +            } else {
-+                normquat = OpLoad(vec_ids.Get(4), normquat_id);
++                normquat = OpLoad(vec_ids.Get(4), nq_var);
 +            }
  
 -        // Compute dot product of light_vector and normal, adjust if lighting is one-sided or
@@ -19823,34 +20491,53 @@ index 62d878e..03d952e 100644
 -        } else {
 -            dot_product = OpFMax(f32_id, OpDot(f32_id, light_vector, normal), ConstF32(0.f));
 +            // Rotate the surface-local normal/tangent by the interpolated normal quaternion to
-+            // convert it to eyespace.
-+            const Id normalized_normquat{OpNormalize(vec_ids.Get(4), normquat)};
-+            const Id q_xyz{
-+                OpVectorShuffle(vec_ids.Get(3), normalized_normquat, normalized_normquat, 0, 1, 2)};
++            // convert it to eyespace without OpNormalize/rsqrt (and without OpCross on unit-Z/X).
++            const Id q_dot_q{OpDot(f32_id, normquat, normquat)};
++            const Id s{OpFDiv(f32_id, ConstF32(2.f), q_dot_q)};
++            const Id q_x{OpCompositeExtract(f32_id, normquat, 0)};
++            const Id q_y{OpCompositeExtract(f32_id, normquat, 1)};
++            const Id q_z{OpCompositeExtract(f32_id, normquat, 2)};
++            const Id q_w{OpCompositeExtract(f32_id, normquat, 3)};
++            const bool need_q_xyz = (usage.need_normal && !normal_is_unit_z) ||
++                                    (usage.need_tangent && !tangent_is_unit_x);
++            const Id q_xyz{need_q_xyz ? OpVectorShuffle(vec_ids.Get(3), normquat, normquat, 0, 1, 2)
++                                      : Id{}};
++            const Id s_xyz{need_q_xyz ? OpVectorTimesScalar(vec_ids.Get(3), q_xyz, s) : Id{}};
++            const Id s_x{usage.need_normal && normal_is_unit_z
++                             ? (need_q_xyz ? OpCompositeExtract(f32_id, s_xyz, 0)
++                                           : OpFMul(f32_id, s, q_x))
++                             : Id{}};
++            const Id s_y{(usage.need_normal && normal_is_unit_z) ||
++                                 (usage.need_tangent && tangent_is_unit_x)
++                             ? (need_q_xyz ? OpCompositeExtract(f32_id, s_xyz, 1)
++                                           : OpFMul(f32_id, s, q_y))
++                             : Id{}};
++            const Id s_z{usage.need_tangent && tangent_is_unit_x
++                             ? (need_q_xyz ? OpCompositeExtract(f32_id, s_xyz, 2)
++                                           : OpFMul(f32_id, s, q_z))
++                             : Id{}};
 +            if (usage.need_normal) {
 +                if (normal_is_unit_z) {
-+                    // RewindBox: q_xyz x (0,0,1) + (0,0,1)*q_w == (q_y, -q_x, q_w) exactly.
-+                    const Id q_yxw{OpVectorShuffle(vec_ids.Get(3), normalized_normquat,
-+                                                   normalized_normquat, 1, 0, 3)};
-+                    const Id val1{OpFMul(vec_ids.Get(3), q_yxw, ConstF32(1.f, -1.f, 1.f))};
-+                    const Id val2{OpVectorTimesScalar(
-+                        vec_ids.Get(3), OpCross(vec_ids.Get(3), q_xyz, val1), ConstF32(2.f))};
-+                    normal = OpFAdd(vec_ids.Get(3), ConstF32(0.f, 0.f, 1.f), val2);
++                    const Id nx{OpFma(f32_id, s_x, q_z, OpFMul(f32_id, s_y, q_w))};
++                    const Id ny{
++                        OpFma(f32_id, s_y, q_z, OpFNegate(f32_id, OpFMul(f32_id, s_x, q_w)))};
++                    const Id nz{OpFSub(f32_id, ConstF32(1.f),
++                                       OpFma(f32_id, s_x, q_x, OpFMul(f32_id, s_y, q_y)))};
++                    normal = OpCompositeConstruct(vec_ids.Get(3), nx, ny, nz);
 +                } else {
-+                    normal = quaternion_rotate(normalized_normquat, q_xyz, surface_normal);
++                    normal = quaternion_rotate_unnorm(q_xyz, s_xyz, q_w, surface_normal);
 +                }
 +            }
 +            if (usage.need_tangent) {
 +                if (tangent_is_unit_x) {
-+                    // RewindBox: q_xyz x (1,0,0) + (1,0,0)*q_w == (q_w, q_z, -q_y) exactly.
-+                    const Id q_wzy{OpVectorShuffle(vec_ids.Get(3), normalized_normquat,
-+                                                   normalized_normquat, 3, 2, 1)};
-+                    const Id val1{OpFMul(vec_ids.Get(3), q_wzy, ConstF32(1.f, 1.f, -1.f))};
-+                    const Id val2{OpVectorTimesScalar(
-+                        vec_ids.Get(3), OpCross(vec_ids.Get(3), q_xyz, val1), ConstF32(2.f))};
-+                    tangent = OpFAdd(vec_ids.Get(3), ConstF32(1.f, 0.f, 0.f), val2);
++                    const Id tx{OpFSub(f32_id, ConstF32(1.f),
++                                       OpFma(f32_id, s_y, q_y, OpFMul(f32_id, s_z, q_z)))};
++                    const Id ty{OpFma(f32_id, s_y, q_x, OpFMul(f32_id, s_z, q_w))};
++                    const Id tz{
++                        OpFma(f32_id, s_z, q_x, OpFNegate(f32_id, OpFMul(f32_id, s_y, q_w)))};
++                    tangent = OpCompositeConstruct(vec_ids.Get(3), tx, ty, tz);
 +                } else {
-+                    tangent = quaternion_rotate(normalized_normquat, q_xyz, surface_tangent);
++                    tangent = quaternion_rotate_unnorm(q_xyz, s_xyz, q_w, surface_tangent);
 +                }
 +            }
          }
@@ -19861,9 +20548,10 @@ index 62d878e..03d952e 100644
 -        }
 +        Id view_cached{};
 +        Id normalized_view_cached{};
++        Id normal_dot_view_cached{};
 +        const auto get_view = [&]() -> Id {
 +            if (!Sirit::ValidId(view_cached)) {
-+                view_cached = OpLoad(vec_ids.Get(3), view_id);
++                view_cached = OpLoad(vec_ids.Get(3), GetViewId());
 +            }
 +            return view_cached;
 +        };
@@ -19872,6 +20560,12 @@ index 62d878e..03d952e 100644
 +                normalized_view_cached = OpNormalize(vec_ids.Get(3), get_view());
 +            }
 +            return normalized_view_cached;
++        };
++        const auto get_normal_dot_view = [&]() -> Id {
++            if (!Sirit::ValidId(normal_dot_view_cached)) {
++                normal_dot_view_cached = OpDot(f32_id, normal, get_normalized_view());
++            }
++            return normal_dot_view_cached;
 +        };
  
 -        // If enabled, compute spot light attenuation value
@@ -19921,6 +20615,20 @@ index 62d878e..03d952e 100644
 -                                         lighting.lut_d0.abs_input)};
 -            d0_lut_value = OpFMul(f32_id, ConstF32(lighting.lut_d0.GetScale()), value);
 -        }
+-
+-        Id specular_0{OpVectorTimesScalar(vec_ids.Get(3), GetLightMember(0), d0_lut_value)};
+-        if (light_config.geometric_factor_0) {
+-            specular_0 = OpVectorTimesScalar(vec_ids.Get(3), specular_0, geo_factor);
+-        }
+-
+-        // If enabled, lookup ReflectRed value, otherwise, 1.0 is used
+-        Id refl_value_r{ConstF32(1.f)};
+-        if (lighting.lut_rr.enable &&
+-            LightingRegs::IsLightingSamplerSupported(lighting.config,
+-                                                     LightingRegs::LightingSampler::ReflectRed)) {
+-            const Id value{get_lut_value(LightingRegs::LightingSampler::ReflectRed,
+-                                         light_config.num, lighting.lut_rr.type,
+-                                         lighting.lut_rr.abs_input)};
 +                lighting.config, LightingRegs::LightingSampler::Distribution1);
 +        const bool rr_enabled =
 +            need_secondary && lighting.lut_rr.enable &&
@@ -19948,22 +20656,46 @@ index 62d878e..03d952e 100644
 +                return GetShaderDataMember(member_type, ConstS32(24), light_num, ConstS32(member));
 +            };
 +
-+            // Compute light vector (directional or positional)
++            // Compute light vector (directional or positional).
++            // RewindBox: directional lights without distance attenuation are pre-normalized on
++            // CPU; lights with distance attenuation share dot(v,v) + rsqrt for both length and
++            // normalize.
 +            const Id light_position{GetLightMember(4)};
-+            Id raw_light_vector{light_config.directional
-+                                    ? light_position
-+                                    : OpFAdd(vec_ids.Get(3), light_position, get_view())};
-+
 +            Id light_distance{};
-+            if (light_config.dist_atten_enable) {
-+                light_distance = OpLength(f32_id, raw_light_vector);
++            Id light_vector{};
++            if (light_config.directional && !light_config.dist_atten_enable) {
++                light_vector = light_position;
++            } else {
++                const Id raw_light_vector{light_config.directional
++                                              ? light_position
++                                              : OpFAdd(vec_ids.Get(3), light_position, get_view())};
++                if (light_config.dist_atten_enable) {
++                    const Id len_sq{OpDot(f32_id, raw_light_vector, raw_light_vector)};
++                    const Id inv_len{OpInverseSqrt(f32_id, len_sq)};
++                    light_distance =
++                        OpSelect(f32_id, OpFOrdGreaterThan(bool_id, len_sq, ConstF32(0.f)),
++                                 OpFMul(f32_id, len_sq, inv_len), ConstF32(0.f));
++                    light_vector = OpVectorTimesScalar(vec_ids.Get(3), raw_light_vector, inv_len);
++                } else {
++                    light_vector = OpNormalize(vec_ids.Get(3), raw_light_vector);
++                }
 +            }
-+            const Id light_vector{OpNormalize(vec_ids.Get(3), raw_light_vector)};
-+
+ 
+-            refl_value_r = OpFMul(f32_id, ConstF32(lighting.lut_rr.GetScale()), value);
+-        }
++            const bool uses_geo_factor =
++                need_secondary &&
++                (light_config.geometric_factor_0 || light_config.geometric_factor_1);
 +            Id spot_dir_cached{};
 +            Id half_vector_cached{};
++            Id hv_dot_hv_cached{};
 +            Id normalized_half_vector_cached{};
 +            Id light_dot_normal_cached{};
++            Id normal_dot_half_cached{};
++            Id view_dot_half_cached{};
++            Id light_dot_spot_cached{};
++            Id cp_dot_cached{};
++            std::array<LutCoord, 12> lut_coord_cache{};
 +
 +            const auto get_spot_dir = [&]() -> Id {
 +                if (!Sirit::ValidId(spot_dir_cached)) {
@@ -19977,9 +20709,24 @@ index 62d878e..03d952e 100644
 +                }
 +                return half_vector_cached;
 +            };
++            const auto get_hv_dot_hv = [&]() -> Id {
++                if (!Sirit::ValidId(hv_dot_hv_cached)) {
++                    const Id hv{get_half_vector()};
++                    hv_dot_hv_cached = OpDot(f32_id, hv, hv);
++                }
++                return hv_dot_hv_cached;
++            };
 +            const auto get_normalized_half_vector = [&]() -> Id {
 +                if (!Sirit::ValidId(normalized_half_vector_cached)) {
-+                    normalized_half_vector_cached = OpNormalize(vec_ids.Get(3), get_half_vector());
++                    if (uses_geo_factor || Sirit::ValidId(hv_dot_hv_cached)) {
++                        const Id hv{get_half_vector()};
++                        normalized_half_vector_cached =
++                            OpVectorTimesScalar(vec_ids.Get(3), hv,
++                                                OpInverseSqrt(f32_id, get_hv_dot_hv()));
++                    } else {
++                        normalized_half_vector_cached =
++                            OpNormalize(vec_ids.Get(3), get_half_vector());
++                    }
 +                }
 +                return normalized_half_vector_cached;
 +            };
@@ -19988,6 +20735,41 @@ index 62d878e..03d952e 100644
 +                    light_dot_normal_cached = OpDot(f32_id, light_vector, normal);
 +                }
 +                return light_dot_normal_cached;
++            };
++            const auto get_normal_dot_half = [&]() -> Id {
++                if (!Sirit::ValidId(normal_dot_half_cached)) {
++                    normal_dot_half_cached = OpDot(f32_id, normal, get_normalized_half_vector());
++                }
++                return normal_dot_half_cached;
++            };
++            const auto get_view_dot_half = [&]() -> Id {
++                if (!Sirit::ValidId(view_dot_half_cached)) {
++                    view_dot_half_cached =
++                        OpDot(f32_id, get_normalized_view(), get_normalized_half_vector());
++                }
++                return view_dot_half_cached;
++            };
++            const auto get_light_dot_spot = [&]() -> Id {
++                if (!Sirit::ValidId(light_dot_spot_cached)) {
++                    light_dot_spot_cached = OpDot(f32_id, light_vector, get_spot_dir());
++                }
++                return light_dot_spot_cached;
++            };
++            const auto get_cp_dot = [&]() -> Id {
++                if (!Sirit::ValidId(cp_dot_cached)) {
++                    if (lighting.config == LightingRegs::LightingConfig::Config7) {
++                        const Id normalized_half_vector{get_normalized_half_vector()};
++                        const Id normal_dot_half_vector{get_normal_dot_half()};
++                        const Id normal_mul_dot{OpVectorTimesScalar(vec_ids.Get(3), normal,
++                                                                    normal_dot_half_vector)};
++                        const Id half_angle_proj{
++                            OpFSub(vec_ids.Get(3), normalized_half_vector, normal_mul_dot)};
++                        cp_dot_cached = OpDot(f32_id, half_angle_proj, tangent);
++                    } else {
++                        cp_dot_cached = ConstF32(0.f);
++                    }
++                }
++                return cp_dot_cached;
 +            };
 +
 +            const bool need_dot_product =
@@ -20005,66 +20787,72 @@ index 62d878e..03d952e 100644
 +                }
 +            }
  
--        Id specular_0{OpVectorTimesScalar(vec_ids.Get(3), GetLightMember(0), d0_lut_value)};
--        if (light_config.geometric_factor_0) {
--            specular_0 = OpVectorTimesScalar(vec_ids.Get(3), specular_0, geo_factor);
--        }
+-        // If enabled, lookup ReflectGreen value, otherwise, ReflectRed value is used
+-        Id refl_value_g{refl_value_r};
+-        if (lighting.lut_rg.enable &&
+-            LightingRegs::IsLightingSamplerSupported(lighting.config,
+-                                                     LightingRegs::LightingSampler::ReflectGreen)) {
+-            const Id value{get_lut_value(LightingRegs::LightingSampler::ReflectGreen,
+-                                         light_config.num, lighting.lut_rg.type,
+-                                         lighting.lut_rg.abs_input)};
 +            const auto get_lut_value = [&](LightingRegs::LightingSampler sampler, u32 light_num,
 +                                           LightingRegs::LightingLutInput input, bool abs) -> Id {
 +                const u32 sampler_index = static_cast<u32>(sampler);
-+                if (input == LightingRegs::LightingLutInput::LN && abs &&
-+                    Sirit::ValidId(dot_product) && light_num == light_config.num) {
-+                    return lookup_lighting_lut_unsigned(sampler_index, dot_product);
-+                }
-+                Id index{};
-+                switch (input) {
-+                case LightingRegs::LightingLutInput::NH:
-+                    index = OpDot(f32_id, normal, get_normalized_half_vector());
-+                    break;
-+                case LightingRegs::LightingLutInput::VH:
-+                    index = OpDot(f32_id, get_normalized_view(), get_normalized_half_vector());
-+                    break;
-+                case LightingRegs::LightingLutInput::NV:
-+                    index = OpDot(f32_id, normal, get_normalized_view());
-+                    break;
-+                case LightingRegs::LightingLutInput::LN:
-+                    index = get_light_dot_normal();
-+                    break;
-+                case LightingRegs::LightingLutInput::SP:
-+                    index = OpDot(f32_id, light_vector, get_spot_dir());
-+                    break;
-+                case LightingRegs::LightingLutInput::CP:
-+                    // CP input is only available with configuration 7
-+                    if (lighting.config == LightingRegs::LightingConfig::Config7) {
-+                        const Id normalized_half_vector{get_normalized_half_vector()};
-+                        const Id normal_dot_half_vector{
-+                            OpDot(f32_id, normal, normalized_half_vector)};
-+                        const Id normal_mul_dot{OpVectorTimesScalar(vec_ids.Get(3), normal,
-+                                                                    normal_dot_half_vector)};
-+                        const Id half_angle_proj{
-+                            OpFSub(vec_ids.Get(3), normalized_half_vector, normal_mul_dot)};
-+                        index = OpDot(f32_id, half_angle_proj, tangent);
-+                    } else {
-+                        index = ConstF32(0.f);
-+                    }
-+                    break;
-+                default:
-+                    LOG_CRITICAL(HW_GPU, "Unknown lighting LUT input {}", (int)input);
-+                    UNIMPLEMENTED();
-+                    index = ConstF32(0.f);
-+                    break;
++                const u32 input_idx = static_cast<u32>(input);
++                const bool cacheable = input_idx < 6u && light_num == light_config.num;
++                const u32 cache_slot = cacheable ? (input_idx * 2u + (abs ? 1u : 0u)) : 0u;
++                if (cacheable && Sirit::ValidId(lut_coord_cache[cache_slot].index)) {
++                    const LutCoord& cached = lut_coord_cache[cache_slot];
++                    return LookupLightingLUT(sampler_index, cached.index, cached.delta);
 +                }
 +
-+                if (abs) {
-+                    // LUT index is in the range of (0.0, 1.0)
-+                    index = lighting.lights[light_num].two_sided_diffuse
-+                                ? OpFAbs(f32_id, index)
-+                                : OpFMax(f32_id, index, ConstF32(0.f));
-+                    return lookup_lighting_lut_unsigned(sampler_index, index);
++                LutCoord coord{};
++                if (input == LightingRegs::LightingLutInput::LN && abs &&
++                    Sirit::ValidId(dot_product) && light_num == light_config.num) {
++                    coord = compute_lut_coord_unsigned(dot_product);
 +                } else {
-+                    // LUT index is in the range of (-1.0, 1.0)
-+                    return lookup_lighting_lut_signed(sampler_index, index);
++                    Id index{};
++                    switch (input) {
++                    case LightingRegs::LightingLutInput::NH:
++                        index = get_normal_dot_half();
++                        break;
++                    case LightingRegs::LightingLutInput::VH:
++                        index = get_view_dot_half();
++                        break;
++                    case LightingRegs::LightingLutInput::NV:
++                        index = get_normal_dot_view();
++                        break;
++                    case LightingRegs::LightingLutInput::LN:
++                        index = get_light_dot_normal();
++                        break;
++                    case LightingRegs::LightingLutInput::SP:
++                        index = get_light_dot_spot();
++                        break;
++                    case LightingRegs::LightingLutInput::CP:
++                        index = get_cp_dot();
++                        break;
++                    default:
++                        LOG_CRITICAL(HW_GPU, "Unknown lighting LUT input {}", (int)input);
++                        UNIMPLEMENTED();
++                        index = ConstF32(0.f);
++                        break;
++                    }
++
++                    if (abs) {
++                        // LUT index is in the range of (0.0, 1.0)
++                        index = lighting.lights[light_num].two_sided_diffuse
++                                    ? OpFAbs(f32_id, index)
++                                    : OpFMax(f32_id, index, ConstF32(0.f));
++                        coord = compute_lut_coord_unsigned(index);
++                    } else {
++                        // LUT index is in the range of (-1.0, 1.0)
++                        coord = compute_lut_coord_signed(index);
++                    }
 +                }
++                if (cacheable) {
++                    lut_coord_cache[cache_slot] = coord;
++                }
++                return LookupLightingLUT(sampler_index, coord.index, coord.delta);
 +            };
 +
 +            // If enabled, compute spot light attenuation value
@@ -20077,14 +20865,8 @@ index 62d878e..03d952e 100644
 +                spot_atten = ToColor(apply_lut_scale(value, lighting.lut_sp.GetScale()), 1);
 +            }
  
--        // If enabled, lookup ReflectRed value, otherwise, 1.0 is used
--        Id refl_value_r{ConstF32(1.f)};
--        if (lighting.lut_rr.enable &&
--            LightingRegs::IsLightingSamplerSupported(lighting.config,
--                                                     LightingRegs::LightingSampler::ReflectRed)) {
--            const Id value{get_lut_value(LightingRegs::LightingSampler::ReflectRed,
--                                         light_config.num, lighting.lut_rr.type,
--                                         lighting.lut_rr.abs_input)};
+-            refl_value_g = OpFMul(f32_id, ConstF32(lighting.lut_rg.GetScale()), value);
+-        }
 +            // If enabled, compute distance attenuation value
 +            const bool has_dist_atten = light_config.dist_atten_enable != 0;
 +            Id dist_atten{};
@@ -20095,10 +20877,20 @@ index 62d878e..03d952e 100644
 +                const Id clamped_index{OpFClamp(f32_id, index, ConstF32(0.f), ConstF32(1.f))};
 +                const u32 sampler =
 +                    static_cast<u32>(LightingRegs::DistanceAttenuationSampler(light_config.num));
-+                dist_atten = ToColor(lookup_lighting_lut_unsigned(sampler, clamped_index), 1);
++                const LutCoord dist_coord{compute_lut_coord_unsigned(clamped_index)};
++                dist_atten =
++                    ToColor(LookupLightingLUT(sampler, dist_coord.index, dist_coord.delta), 1);
 +            }
  
--            refl_value_r = OpFMul(f32_id, ConstF32(lighting.lut_rr.GetScale()), value);
+-        // If enabled, lookup ReflectBlue value, otherwise, ReflectRed value is used
+-        Id refl_value_b{refl_value_r};
+-        if (lighting.lut_rb.enable &&
+-            LightingRegs::IsLightingSamplerSupported(lighting.config,
+-                                                     LightingRegs::LightingSampler::ReflectBlue)) {
+-            const Id value{get_lut_value(LightingRegs::LightingSampler::ReflectBlue,
+-                                         light_config.num, lighting.lut_rb.type,
+-                                         lighting.lut_rb.abs_input)};
+-            refl_value_b = OpFMul(f32_id, ConstF32(lighting.lut_rb.GetScale()), value);
 -        }
 +            // Fresnel
 +            // Note: only the last entry in the light slots applies the Fresnel factor
@@ -20116,14 +20908,41 @@ index 62d878e..03d952e 100644
 +                }
 +            }
  
--        // If enabled, lookup ReflectGreen value, otherwise, ReflectRed value is used
--        Id refl_value_g{refl_value_r};
--        if (lighting.lut_rg.enable &&
+-        // Specular 1 component
+-        Id d1_lut_value{ConstF32(1.f)};
+-        if (lighting.lut_d1.enable &&
+-            LightingRegs::IsLightingSamplerSupported(
+-                lighting.config, LightingRegs::LightingSampler::Distribution1)) {
+-            // Lookup specular "distribution 1" LUT value
+-            const Id value{get_lut_value(LightingRegs::LightingSampler::Distribution1,
+-                                         light_config.num, lighting.lut_d1.type,
+-                                         lighting.lut_d1.abs_input)};
+-            d1_lut_value = OpFMul(f32_id, ConstF32(lighting.lut_d1.GetScale()), value);
+-        }
+-
+-        const Id refl_value{
+-            OpCompositeConstruct(vec_ids.Get(3), refl_value_r, refl_value_g, refl_value_b)};
+-        const Id light_specular_1{GetLightMember(1)};
+-        Id specular_1{OpFMul(vec_ids.Get(3),
+-                             OpVectorTimesScalar(vec_ids.Get(3), refl_value, d1_lut_value),
+-                             light_specular_1)};
+-        if (light_config.geometric_factor_1) {
+-            specular_1 = OpVectorTimesScalar(vec_ids.Get(3), specular_1, geo_factor);
+-        }
+-
+-        // Fresnel
+-        // Note: only the last entry in the light slots applies the Fresnel factor
+-        if (light_index == lighting.src_num - 1 && lighting.lut_fr.enable &&
 -            LightingRegs::IsLightingSamplerSupported(lighting.config,
--                                                     LightingRegs::LightingSampler::ReflectGreen)) {
--            const Id value{get_lut_value(LightingRegs::LightingSampler::ReflectGreen,
--                                         light_config.num, lighting.lut_rg.type,
--                                         lighting.lut_rg.abs_input)};
+-                                                     LightingRegs::LightingSampler::Fresnel)) {
+-            // Lookup fresnel LUT value
+-            Id value{get_lut_value(LightingRegs::LightingSampler::Fresnel, light_config.num,
+-                                   lighting.lut_fr.type, lighting.lut_fr.abs_input)};
+-            value = OpFMul(f32_id, ConstF32(lighting.lut_fr.GetScale()), value);
+-
+-            // Enabled for diffuse lighting alpha component
+-            if (lighting.enable_primary_alpha) {
+-                diffuse_sum = OpCompositeInsert(vec_ids.Get(4), value, diffuse_sum, 3);
 +            // Compute primary fragment color (diffuse lighting) function
 +            if (need_primary) {
 +                const Id light_diffuse{ToColor(Relax(GetLightMember(2)), 3)};
@@ -20152,15 +20971,16 @@ index 62d878e..03d952e 100644
 +                diffuse_rgb = Sirit::ValidId(diffuse_rgb)
 +                                  ? Relax(OpFAdd(ColorType(3), diffuse_rgb, cur_diffuse_rgb))
 +                                  : cur_diffuse_rgb;
-+            }
+             }
  
--            refl_value_g = OpFMul(f32_id, ConstF32(lighting.lut_rg.GetScale()), value);
+-            // Enabled for the specular lighting alpha component
+-            if (lighting.enable_secondary_alpha) {
+-                specular_sum = OpCompositeInsert(vec_ids.Get(4), value, specular_sum, 3);
 +            // Compute secondary fragment color (specular lighting) function
 +            if (need_secondary) {
 +                Id geo_factor{};
-+                if (light_config.geometric_factor_0 || light_config.geometric_factor_1) {
-+                    const Id hv{get_half_vector()};
-+                    const Id hv_dot_hv{OpDot(f32_id, hv, hv)};
++                if (uses_geo_factor) {
++                    const Id hv_dot_hv{get_hv_dot_hv()};
 +                    const Id dot_div_geo{
 +                        OpFMin(f32_id, OpFDiv(f32_id, dot_product, hv_dot_hv), ConstF32(1.f))};
 +                    const Id is_geo_factor_zero{OpFOrdEqual(bool_id, hv_dot_hv, ConstF32(0.f))};
@@ -20244,9 +21064,11 @@ index 62d878e..03d952e 100644
 +
 +                Id cur_specular_rgb{Relax(OpFAdd(ColorType(3), specular_0, specular_1))};
 +                if (lighting.clamp_highlights) {
-+                    const Id clamp_highlights{ToColor(OpFSign(f32_id, dot_product), 1)};
-+                    cur_specular_rgb = Relax(
-+                        OpVectorTimesScalar(ColorType(3), cur_specular_rgb, clamp_highlights));
++                    const Id gt_zero{OpFOrdGreaterThan(bool_id, dot_product, ConstF32(0.f))};
++                    const Id gt_zero3{
++                        OpCompositeConstruct(bvec_ids.Get(3), gt_zero, gt_zero, gt_zero)};
++                    cur_specular_rgb = Relax(OpSelect(ColorType(3), gt_zero3, cur_specular_rgb,
++                                                      ConstColorF(0.f, 0.f, 0.f)));
 +                }
 +                if (has_dist_atten) {
 +                    cur_specular_rgb =
@@ -20263,72 +21085,33 @@ index 62d878e..03d952e 100644
 +                specular_rgb = Sirit::ValidId(specular_rgb)
 +                                   ? Relax(OpFAdd(ColorType(3), specular_rgb, cur_specular_rgb))
 +                                   : cur_specular_rgb;
-+            }
+             }
          }
 +    }
  
--        // If enabled, lookup ReflectBlue value, otherwise, ReflectRed value is used
--        Id refl_value_b{refl_value_r};
--        if (lighting.lut_rb.enable &&
--            LightingRegs::IsLightingSamplerSupported(lighting.config,
--                                                     LightingRegs::LightingSampler::ReflectBlue)) {
--            const Id value{get_lut_value(LightingRegs::LightingSampler::ReflectBlue,
--                                         light_config.num, lighting.lut_rb.type,
--                                         lighting.lut_rb.abs_input)};
--            refl_value_b = OpFMul(f32_id, ConstF32(lighting.lut_rb.GetScale()), value);
+-        const bool shadow_primary_enable = lighting.shadow_primary && light_config.shadow_enable;
+-        const bool shadow_secondary_enable =
+-            lighting.shadow_secondary && light_config.shadow_enable;
+-        const Id shadow_rgb{OpVectorShuffle(vec_ids.Get(3), shadow, shadow, 0, 1, 2)};
+-
+-        const Id light_diffuse{GetLightMember(2)};
+-        const Id light_ambient{GetLightMember(3)};
+-        Id diffuse_mul_dot{OpVectorTimesScalar(vec_ids.Get(3), light_diffuse, dot_product)};
 +    // Apply shadow attenuation to alpha components if enabled
 +    if (usage.need_shadow_alpha) {
 +        const Id shadow_a{Relax(OpCompositeExtract(ColorType(1), shadow, 3))};
 +        if (uses_primary_fragment_alpha && lighting.enable_primary_alpha) {
 +            diffuse_alpha = Relax(OpFMul(ColorType(1), diffuse_alpha, shadow_a));
-         }
++        }
 +        if (uses_secondary_fragment_alpha && lighting.enable_secondary_alpha) {
 +            specular_alpha = Relax(OpFMul(ColorType(1), specular_alpha, shadow_a));
 +            specular_alpha_modified = true;
 +        }
 +    }
  
--        // Specular 1 component
--        Id d1_lut_value{ConstF32(1.f)};
--        if (lighting.lut_d1.enable &&
--            LightingRegs::IsLightingSamplerSupported(
--                lighting.config, LightingRegs::LightingSampler::Distribution1)) {
--            // Lookup specular "distribution 1" LUT value
--            const Id value{get_lut_value(LightingRegs::LightingSampler::Distribution1,
--                                         light_config.num, lighting.lut_d1.type,
--                                         lighting.lut_d1.abs_input)};
--            d1_lut_value = OpFMul(f32_id, ConstF32(lighting.lut_d1.GetScale()), value);
--        }
--
--        const Id refl_value{
--            OpCompositeConstruct(vec_ids.Get(3), refl_value_r, refl_value_g, refl_value_b)};
--        const Id light_specular_1{GetLightMember(1)};
--        Id specular_1{OpFMul(vec_ids.Get(3),
--                             OpVectorTimesScalar(vec_ids.Get(3), refl_value, d1_lut_value),
--                             light_specular_1)};
--        if (light_config.geometric_factor_1) {
--            specular_1 = OpVectorTimesScalar(vec_ids.Get(3), specular_1, geo_factor);
--        }
--
--        // Fresnel
--        // Note: only the last entry in the light slots applies the Fresnel factor
--        if (light_index == lighting.src_num - 1 && lighting.lut_fr.enable &&
--            LightingRegs::IsLightingSamplerSupported(lighting.config,
--                                                     LightingRegs::LightingSampler::Fresnel)) {
--            // Lookup fresnel LUT value
--            Id value{get_lut_value(LightingRegs::LightingSampler::Fresnel, light_config.num,
--                                   lighting.lut_fr.type, lighting.lut_fr.abs_input)};
--            value = OpFMul(f32_id, ConstF32(lighting.lut_fr.GetScale()), value);
--
--            // Enabled for diffuse lighting alpha component
--            if (lighting.enable_primary_alpha) {
--                diffuse_sum = OpCompositeInsert(vec_ids.Get(4), value, diffuse_sum, 3);
--            }
--
--            // Enabled for the specular lighting alpha component
--            if (lighting.enable_secondary_alpha) {
--                specular_sum = OpCompositeInsert(vec_ids.Get(4), value, specular_sum, 3);
--            }
+-        // Shadow only attenuates diffuse, not the light's ambient
+-        if (shadow_primary_enable) {
+-            diffuse_mul_dot = OpFMul(vec_ids.Get(3), diffuse_mul_dot, shadow_rgb);
 +    // Sum final lighting result as split vec3 RGB + scalar alpha (vec4 built lazily only if needed)
 +    const Id zero_vec3{ConstColorF(0.f, 0.f, 0.f)};
 +    const Id one_vec3{ConstColorF(1.f, 1.f, 1.f)};
@@ -20360,7 +21143,7 @@ index 62d878e..03d952e 100644
 +                Relax(OpFClamp(ColorType(3), specular_rgb, zero_vec3, one_vec3));
 +        } else {
 +            secondary_fragment_rgb = zero_vec3;
-         }
++        }
 +        if (uses_secondary_fragment_alpha && lighting.enable_secondary_alpha &&
 +            specular_alpha_modified) {
 +            secondary_fragment_alpha = {
@@ -20368,14 +21151,14 @@ index 62d878e..03d952e 100644
 +                std::nullopt};
 +        } else {
 +            secondary_fragment_alpha = {ConstColorF(1.f), 1.f};
-+        }
+         }
 +    }
 +}
  
--        const bool shadow_primary_enable = lighting.shadow_primary && light_config.shadow_enable;
--        const bool shadow_secondary_enable =
--            lighting.shadow_secondary && light_config.shadow_enable;
--        const Id shadow_rgb{OpVectorShuffle(vec_ids.Get(3), shadow, shadow, 0, 1, 2)};
+-        // Compute primary fragment color (diffuse lighting) function
+-        Id diffuse_sum_rgb{OpFAdd(vec_ids.Get(3), diffuse_mul_dot, light_ambient)};
+-        diffuse_sum_rgb = OpVectorTimesScalar(vec_ids.Get(3), diffuse_sum_rgb, dist_atten);
+-        diffuse_sum_rgb = OpVectorTimesScalar(vec_ids.Get(3), diffuse_sum_rgb, spot_atten);
 +FragmentModule::AlphaVal FragmentModule::ComputeStageAlpha(s32 index) {
 +    const TexturingRegs::TevStageConfig stage = config.texture.tev_stages[index];
 +    using Operation = TevStageConfig::Operation;
@@ -20391,9 +21174,14 @@ index 62d878e..03d952e 100644
 +        return GetCombinerAlpha();
 +    }
  
--        const Id light_diffuse{GetLightMember(2)};
--        const Id light_ambient{GetLightMember(3)};
--        Id diffuse_mul_dot{OpVectorTimesScalar(vec_ids.Get(3), light_diffuse, dot_product)};
+-        // Compute secondary fragment color (specular lighting) function
+-        const Id specular_01{OpFAdd(vec_ids.Get(3), specular_0, specular_1)};
+-        Id specular_sum_rgb{OpVectorTimesScalar(vec_ids.Get(3), specular_01, clamp_highlights)};
+-        specular_sum_rgb = OpVectorTimesScalar(vec_ids.Get(3), specular_sum_rgb, dist_atten);
+-        specular_sum_rgb = OpVectorTimesScalar(vec_ids.Get(3), specular_sum_rgb, spot_atten);
+-        if (shadow_secondary_enable) {
+-            specular_sum_rgb = OpFMul(vec_ids.Get(3), specular_sum_rgb, shadow_rgb);
+-        }
 +    const auto resolve_src = [&](Source src, Source src3) {
 +        return (index == 0 && src == Source::Previous) ? src3 : src;
 +    };
@@ -20401,9 +21189,11 @@ index 62d878e..03d952e 100644
 +        return src == Source::Previous || src == Source::PreviousBuffer || src == Source::Constant;
 +    };
  
--        // Shadow only attenuates diffuse, not the light's ambient
--        if (shadow_primary_enable) {
--            diffuse_mul_dot = OpFMul(vec_ids.Get(3), diffuse_mul_dot, shadow_rgb);
+-        // Accumulate the fragment colors
+-        const Id diffuse_sum_rgba{PadVectorF32(diffuse_sum_rgb, vec_ids.Get(4), 0.f)};
+-        const Id specular_sum_rgba{PadVectorF32(specular_sum_rgb, vec_ids.Get(4), 0.f)};
+-        diffuse_sum = OpFAdd(vec_ids.Get(4), diffuse_sum, diffuse_sum_rgba);
+-        specular_sum = OpFAdd(vec_ids.Get(4), specular_sum, specular_sum_rgba);
 +    const Source resolved_a1 = resolve_src(stage.alpha_source1, stage.alpha_source3);
 +    const Source resolved_a2 = resolve_src(stage.alpha_source2, stage.alpha_source3);
 +    const Source resolved_a3 = resolve_src(stage.alpha_source3, stage.alpha_source3);
@@ -20414,7 +21204,7 @@ index 62d878e..03d952e 100644
 +    // from primary_color (guaranteed [0,1] by all VS/GS/SW paths) without a vec4 Byteround.
 +    if (stage.alpha_op == Operation::Replace && resolved_a1 == Source::PrimaryColor &&
 +        index == final_alpha_stage && alpha_mult == 1 && !Sirit::ValidId(rounded_primary_color)) {
-+        const Id raw_primary{ToColor(Relax(OpLoad(vec_ids.Get(4), primary_color_id)), 4)};
++        const Id raw_primary{ToColor(Relax(OpLoad(vec_ids.Get(4), GetPrimaryColorId())), 4)};
 +        s32 comp = 3;
 +        bool invert = false;
 +        switch (stage.alpha_modifier1) {
@@ -20446,30 +21236,11 @@ index 62d878e..03d952e 100644
 +            comp = 2;
 +            invert = true;
 +            break;
-         }
--
--        // Compute primary fragment color (diffuse lighting) function
--        Id diffuse_sum_rgb{OpFAdd(vec_ids.Get(3), diffuse_mul_dot, light_ambient)};
--        diffuse_sum_rgb = OpVectorTimesScalar(vec_ids.Get(3), diffuse_sum_rgb, dist_atten);
--        diffuse_sum_rgb = OpVectorTimesScalar(vec_ids.Get(3), diffuse_sum_rgb, spot_atten);
--
--        // Compute secondary fragment color (specular lighting) function
--        const Id specular_01{OpFAdd(vec_ids.Get(3), specular_0, specular_1)};
--        Id specular_sum_rgb{OpVectorTimesScalar(vec_ids.Get(3), specular_01, clamp_highlights)};
--        specular_sum_rgb = OpVectorTimesScalar(vec_ids.Get(3), specular_sum_rgb, dist_atten);
--        specular_sum_rgb = OpVectorTimesScalar(vec_ids.Get(3), specular_sum_rgb, spot_atten);
--        if (shadow_secondary_enable) {
--            specular_sum_rgb = OpFMul(vec_ids.Get(3), specular_sum_rgb, shadow_rgb);
++        }
 +        Id a = Relax(OpCompositeExtract(ColorType(1), raw_primary, comp));
 +        if (invert) {
 +            a = Relax(OpFSub(ColorType(1), ConstColorF(1.f), a));
-         }
--
--        // Accumulate the fragment colors
--        const Id diffuse_sum_rgba{PadVectorF32(diffuse_sum_rgb, vec_ids.Get(4), 0.f)};
--        const Id specular_sum_rgba{PadVectorF32(specular_sum_rgb, vec_ids.Get(4), 0.f)};
--        diffuse_sum = OpFAdd(vec_ids.Get(4), diffuse_sum, diffuse_sum_rgba);
--        specular_sum = OpFAdd(vec_ids.Get(4), specular_sum, specular_sum_rgba);
++        }
 +        alpha_test_needs_round = true;
 +        return AlphaVal{a, std::nullopt};
      }
@@ -20712,7 +21483,7 @@ index 62d878e..03d952e 100644
 +            Id out{};
 +            if (stage.color_op == Operation::Replace && resolved_c1 == Source::PrimaryColor &&
 +                skip_vec4_byteround && !Sirit::ValidId(rounded_primary_color)) {
-+                const Id raw{ToColor(Relax(OpLoad(vec_ids.Get(4), primary_color_id)), 4)};
++                const Id raw{ToColor(Relax(OpLoad(vec_ids.Get(4), GetPrimaryColorId())), 4)};
 +                switch (stage.color_modifier1) {
 +                case ColorMod::SourceColor:
 +                    out = raw;
@@ -20980,7 +21751,7 @@ index 62d878e..03d952e 100644
      }
  }
  
-@@ -735,9 +1833,19 @@ void FragmentModule::WriteAlphaTestCondition(FramebufferRegs::CompareFunc func)
+@@ -735,9 +1947,19 @@ void FragmentModule::WriteAlphaTestCondition(FramebufferRegs::CompareFunc func)
      case CompareFunc::LessThanOrEqual:
      case CompareFunc::GreaterThan:
      case CompareFunc::GreaterThanOrEqual: {
@@ -21003,7 +21774,29 @@ index 62d878e..03d952e 100644
          const Id alphatest_ref{GetShaderDataMember(i32_id, ConstS32(1))};
          const Id alpha_comp_ref{compare(alpha_int, alphatest_ref)};
          const Id kill_label{OpLabel()};
-@@ -824,6 +1932,10 @@ Id FragmentModule::SampleShadow() {
+@@ -764,8 +1986,8 @@ Id FragmentModule::CompareShadow(Id pixel, Id z) {
+ }
+ 
+ Id FragmentModule::SampleShadow() {
+-    Id texcoord0{OpLoad(vec_ids.Get(2), texcoord_id[0])};
+-    const Id texcoord0_w{OpLoad(f32_id, texcoord0_w_id)};
++    Id texcoord0{OpLoad(vec_ids.Get(2), GetTexCoordId(0))};
++    const Id texcoord0_w{OpLoad(f32_id, GetTexCoord0WId())};
+     if (!config.texture.shadow_texture_orthographic) {
+         const Id div{OpCompositeConstruct(vec_ids.Get(2), texcoord0_w, texcoord0_w)};
+         texcoord0 = OpFDiv(vec_ids.Get(2), texcoord0, div);
+@@ -777,8 +1999,9 @@ Id FragmentModule::SampleShadow() {
+                           OpISub(i32_id, OpConvertFToS(i32_id, abs_min_w), shadow_texture_bias))};
+     const Id z{OpBitcast(u32_id, z_i32)};
+ 
+-    const Id sampled_image{OpLoad(TypeSampledImage(image2d_u32_id), tex0_id)};
++    const Id sampled_image{OpLoad(TypeSampledImage(image2d_u32_id), GetTexId(0))};
+     const Id shadow_texture{OpImage(image2d_u32_id, sampled_image)};
++    uses_image_query = true;
+     const Id px_size{OpImageQuerySizeLod(ivec_ids.Get(2), shadow_texture, ConstS32(0))};
+     const Id coord{OpFma(vec_ids.Get(2), OpConvertSToF(vec_ids.Get(2), px_size), texcoord0,
+                          ConstF32(-0.5f, -0.5f))};
+@@ -824,6 +2047,10 @@ Id FragmentModule::SampleShadow() {
  }
  
  Id FragmentModule::AppendProcTexShiftOffset(Id v, ProcTexShift mode, ProcTexClamp clamp_mode) {
@@ -21014,7 +21807,7 @@ index 62d878e..03d952e 100644
      const Id offset{clamp_mode == ProcTexClamp::MirroredRepeat ? ConstF32(1.f) : ConstF32(0.5f)};
      const Id v_i32{OpConvertFToS(i32_id, v)};
  
-@@ -835,8 +1947,6 @@ Id FragmentModule::AppendProcTexShiftOffset(Id v, ProcTexShift mode, ProcTexClam
+@@ -835,8 +2062,6 @@ Id FragmentModule::AppendProcTexShiftOffset(Id v, ProcTexShift mode, ProcTexClam
      };
  
      switch (mode) {
@@ -21023,7 +21816,7 @@ index 62d878e..03d952e 100644
      case ProcTexShift::Odd:
          return shift(false);
      case ProcTexShift::Even:
-@@ -877,7 +1987,9 @@ Id FragmentModule::AppendProcTexClamp(Id var, ProcTexClamp mode) {
+@@ -877,7 +2102,9 @@ Id FragmentModule::AppendProcTexClamp(Id var, ProcTexClamp mode) {
  
  Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id v, Id offset) {
      const auto combined = [&]() -> Id {
@@ -21034,7 +21827,7 @@ index 62d878e..03d952e 100644
          switch (combiner) {
          case ProcTexCombiner::U:
              return u;
-@@ -890,15 +2002,16 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
+@@ -890,15 +2117,16 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
          case TexturingRegs::ProcTexCombiner::Add:
              return OpFMul(f32_id, OpFAdd(f32_id, u, v), ConstF32(0.5f));
          case TexturingRegs::ProcTexCombiner::Add2:
@@ -21054,7 +21847,7 @@ index 62d878e..03d952e 100644
              return OpFMin(f32_id, OpFMul(f32_id, r, ConstF32(0.5f)), ConstF32(1.f));
          }
          default:
-@@ -910,87 +2023,51 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
+@@ -910,67 +2138,21 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
      return ProcTexLookupLUT(offset, combined);
  }
  
@@ -21090,10 +21883,8 @@ index 62d878e..03d952e 100644
 -    const Id not_border_label{OpLabel()};
 -
 -    u32 texcoord_num = texture_unit == 2 && config.texture.texture2_use_coord1 ? 1 : texture_unit;
-+    const u32 texcoord_num =
-+        texture_unit == 2 && config.texture.texture2_use_coord1 ? 1 : texture_unit;
-     const Id texcoord{OpLoad(vec_ids.Get(2), texcoord_id[texcoord_num])};
- 
+-    const Id texcoord{OpLoad(vec_ids.Get(2), texcoord_id[texcoord_num])};
+-
 -    const auto& texture_border_color = config.texture.texture_border_color[texture_unit];
 -    if (texture_border_color.enable_s || texture_border_color.enable_t) {
 -        const Id texcoord_s{OpCompositeExtract(f32_id, texcoord, 0)};
@@ -21124,10 +21915,13 @@ index 62d878e..03d952e 100644
 -
 -        AddLabel(not_border_label);
 -    }
--
++    const u32 texcoord_num =
++        texture_unit == 2 && config.texture.texture2_use_coord1 ? 1 : texture_unit;
++    const Id texcoord{OpLoad(vec_ids.Get(2), GetTexCoordId(texcoord_num))};
+ 
      // PICA's LOD formula for 2D textures.
      // This LOD formula is the same as the LOD lower limit defined in OpenGL.
-     // f(x, y) >= max{m_u, m_v, m_w}
+@@ -978,121 +2160,181 @@ void FragmentModule::DefineTexSampler(u32 texture_unit) {
      // (See OpenGL 4.6 spec, 8.14.1 - Scale Factor and Level-of-Detail)
      const auto sample_lod = [&](Id tex_id) {
          const Id sampled_image{OpLoad(TypeSampledImage(image2d_id), tex_id)};
@@ -21165,7 +21959,10 @@ index 62d878e..03d952e 100644
      };
  
      const auto sample_3d = [&](Id tex_id, bool projection) {
-@@ -1000,63 +2077,103 @@ void FragmentModule::DefineTexSampler(u32 texture_unit) {
+         const Id image_type = !projection ? image_cube_id : image2d_id;
+         const Id sampled_image{OpLoad(TypeSampledImage(image_type), tex_id)};
+-        const Id texcoord0_w{OpLoad(f32_id, texcoord0_w_id)};
++        const Id texcoord0_w{OpLoad(f32_id, GetTexCoord0WId())};
          const Id coord{OpCompositeConstruct(vec_ids.Get(3), OpCompositeExtract(f32_id, texcoord, 0),
                                              OpCompositeExtract(f32_id, texcoord, 1), texcoord0_w)};
          if (projection) {
@@ -21185,15 +21982,15 @@ index 62d878e..03d952e 100644
          case Pica::TexturingRegs::TextureConfig::Texture2D:
 -            ret_val = sample_lod(tex0_id);
 -            break;
-+            return sample_lod(tex0_id);
++            return sample_lod(GetTexId(0));
          case Pica::TexturingRegs::TextureConfig::Projection2D:
 -            ret_val = sample_3d(tex0_id, true);
 -            break;
-+            return sample_3d(tex0_id, true);
++            return sample_3d(GetTexId(0), true);
          case Pica::TexturingRegs::TextureConfig::TextureCube:
 -            ret_val = sample_3d(tex0_id, false);
 -            break;
-+            return sample_3d(tex0_id, false);
++            return sample_3d(GetTexId(0), false);
          case Pica::TexturingRegs::TextureConfig::Shadow2D:
 -            ret_val = SampleShadow();
 -            // case Pica::TexturingRegs::TextureConfig::ShadowCube:
@@ -21212,16 +22009,16 @@ index 62d878e..03d952e 100644
      case 1:
 -        ret_val = sample_lod(tex1_id);
 -        break;
-+        return sample_lod(tex1_id);
++        return sample_lod(GetTexId(1));
      case 2:
 -        ret_val = sample_lod(tex2_id);
 -        break;
-+        return sample_lod(tex2_id);
++        return sample_lod(GetTexId(2));
      default:
          UNREACHABLE();
 -        break;
 +        return zero_vec;
-     }
++    }
 +}
 +
 +void FragmentModule::DefineTexSampler(u32 texture_unit) {
@@ -21243,7 +22040,7 @@ index 62d878e..03d952e 100644
 +            const Id not_border_label{OpLabel()};
 +            const u32 texcoord_num =
 +                texture_unit == 2 && config.texture.texture2_use_coord1 ? 1 : texture_unit;
-+            const Id texcoord{OpLoad(vec_ids.Get(2), texcoord_id[texcoord_num])};
++            const Id texcoord{OpLoad(vec_ids.Get(2), GetTexCoordId(texcoord_num))};
 +            const Id texcoord_s{OpCompositeExtract(f32_id, texcoord, 0)};
 +            const Id texcoord_t{OpCompositeExtract(f32_id, texcoord, 1)};
 +
@@ -21264,8 +22061,7 @@ index 62d878e..03d952e 100644
 +
 +            OpSelectionMerge(not_border_label, spv::SelectionControlMask::MaskNone);
 +            OpBranchConditional(cond, border_label, not_border_label);
- 
--    OpReturnValue(ret_val);
++
 +            AddLabel(border_label);
 +            const Id border_color{
 +                Relax(GetShaderDataMember(vec_ids.Get(4), ConstS32(28), ConstU32(texture_unit)))};
@@ -21273,8 +22069,9 @@ index 62d878e..03d952e 100644
 +
 +            AddLabel(not_border_label);
 +        }
-+    }
-+
+     }
+ 
+-    OpReturnValue(ret_val);
 +    OpReturnValue(EmitTexSample(texture_unit));
      OpFunctionEnd();
  }
@@ -21298,7 +22095,16 @@ index 62d878e..03d952e 100644
  
      Id uv{};
      if (config.proctex.coord < 3) {
-@@ -1071,28 +2188,38 @@ Id FragmentModule::ProcTexSampler() {
+-        const Id texcoord{OpLoad(vec_ids.Get(2), texcoord_id[config.proctex.coord.Value()])};
++        const Id texcoord{OpLoad(vec_ids.Get(2), GetTexCoordId(config.proctex.coord.Value()))};
+         uv = OpFAbs(vec_ids.Get(2), texcoord);
+     } else {
+         LOG_CRITICAL(Render, "Unexpected proctex.coord >= 3");
+-        uv = OpFAbs(vec_ids.Get(2), OpLoad(vec_ids.Get(2), texcoord_id[0]));
++        uv = OpFAbs(vec_ids.Get(2), OpLoad(vec_ids.Get(2), GetTexCoordId(0)));
+     }
+ 
+     // This LOD formula is the same as the LOD upper limit defined in OpenGL.
      // f(x, y) <= m_u + m_v + m_w
      // (See OpenGL 4.6 spec, 8.14.1 - Scale Factor and Level-of-Detail)
      // Note: this is different from the one normal 2D textures use.
@@ -21357,7 +22163,7 @@ index 62d878e..03d952e 100644
  
      // Generate noise
      if (config.proctex.noise_enable) {
-@@ -1103,13 +2230,61 @@ Id FragmentModule::ProcTexSampler() {
+@@ -1103,13 +2345,61 @@ Id FragmentModule::ProcTexSampler() {
          uv = OpFAbs(vec_ids.Get(2), uv);
      }
  
@@ -21426,7 +22232,7 @@ index 62d878e..03d952e 100644
  
      // Combine and map
      const Id proctex_color_map_offset{GetShaderDataMember(i32_id, ConstS32(12))};
-@@ -1120,16 +2295,22 @@ Id FragmentModule::ProcTexSampler() {
+@@ -1120,16 +2410,22 @@ Id FragmentModule::ProcTexSampler() {
      switch (config.proctex.lut_filter) {
      case ProcTexFilter::Linear:
      case ProcTexFilter::Nearest: {
@@ -21450,7 +22256,7 @@ index 62d878e..03d952e 100644
          const Id lod_i{OpConvertFToS(i32_id, lod)};
          const Id lod_f{OpFract(f32_id, lod)};
          const Id color1{SampleProcTexColor(lut_coord, lod_i)};
-@@ -1152,12 +2333,13 @@ Id FragmentModule::ProcTexSampler() {
+@@ -1152,12 +2448,13 @@ Id FragmentModule::ProcTexSampler() {
  Id FragmentModule::Byteround(Id variable_id, u32 size) {
      if (size > 1) {
          const Id scaled_vec_id{
@@ -21469,7 +22275,16 @@ index 62d878e..03d952e 100644
      }
  }
  
-@@ -1176,34 +2358,12 @@ Id FragmentModule::ProcTexLookupLUT(Id offset, Id coord) {
+@@ -1167,7 +2464,7 @@ Id FragmentModule::ProcTexLookupLUT(Id offset, Id coord) {
+     const Id index_f{OpFSub(f32_id, coord, index_i)};
+     const Id p{OpIAdd(i32_id, OpConvertFToS(i32_id, index_i), offset)};
+     if (!Sirit::ValidId(texture_buffer_lut_rg)) {
+-        texture_buffer_lut_rg = OpLoad(image_buffer_id, texture_buffer_lut_rg_id);
++        texture_buffer_lut_rg = OpLoad(image_buffer_id, GetTextureBufferLutRGId());
+     }
+     const Id entry{OpImageFetch(vec_ids.Get(4), texture_buffer_lut_rg, p)};
+     const Id entry_r{OpCompositeExtract(f32_id, entry, 0)};
+@@ -1176,34 +2473,12 @@ Id FragmentModule::ProcTexLookupLUT(Id offset, Id coord) {
  };
  
  Id FragmentModule::ProcTexNoiseCoef(Id x) {
@@ -21510,7 +22325,7 @@ index 62d878e..03d952e 100644
  
      const Id proctex_noise_f{GetShaderDataMember(vec_ids.Get(2), ConstS32(20))};
      const Id proctex_noise_p{GetShaderDataMember(vec_ids.Get(2), ConstS32(22))};
-@@ -1214,37 +2374,121 @@ Id FragmentModule::ProcTexNoiseCoef(Id x) {
+@@ -1214,40 +2489,124 @@ Id FragmentModule::ProcTexNoiseCoef(Id x) {
      const Id frac{OpFSub(vec_ids.Get(2), grid, point)};
      const Id frac_x{OpCompositeExtract(f32_id, frac, 0)};
      const Id frac_y{OpCompositeExtract(f32_id, frac, 1)};
@@ -21606,7 +22421,7 @@ index 62d878e..03d952e 100644
 +        ivec_ids.Get(2), OpConvertFToS(ivec_ids.Get(2), noise_i2),
 +        OpCompositeConstruct(ivec_ids.Get(2), proctex_noise_lut_offset, proctex_noise_lut_offset))};
 +    if (!Sirit::ValidId(texture_buffer_lut_rg)) {
-+        texture_buffer_lut_rg = OpLoad(image_buffer_id, texture_buffer_lut_rg_id);
++        texture_buffer_lut_rg = OpLoad(image_buffer_id, GetTextureBufferLutRGId());
 +    }
 +    const Id entry_x{OpImageFetch(vec_ids.Get(4), texture_buffer_lut_rg,
 +                                  OpCompositeExtract(i32_id, noise_p2, 0))};
@@ -21657,8 +22472,12 @@ index 62d878e..03d952e 100644
 +    }
  
      if (!Sirit::ValidId(texture_buffer_lut_rgba)) {
-         texture_buffer_lut_rgba = OpLoad(image_buffer_id, texture_buffer_lut_rgba_id);
-@@ -1256,7 +2500,8 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
+-        texture_buffer_lut_rgba = OpLoad(image_buffer_id, texture_buffer_lut_rgba_id);
++        texture_buffer_lut_rgba = OpLoad(image_buffer_id, GetTextureBufferLutRGBAId());
+     }
+ 
+     const Id proctex_lut_offset{GetShaderDataMember(i32_id, ConstS32(14))};
+@@ -1256,7 +2615,8 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
      case ProcTexFilter::Linear:
      case ProcTexFilter::LinearMipmapLinear:
      case ProcTexFilter::LinearMipmapNearest: {
@@ -21668,7 +22487,7 @@ index 62d878e..03d952e 100644
          const Id lut_index_f{OpFract(f32_id, lut_coord)};
          const Id proctex_diff_lut_offset{GetShaderDataMember(i32_id, ConstS32(15))};
          const Id p1{OpIAdd(i32_id, lut_index_i, proctex_lut_offset)};
-@@ -1269,7 +2514,9 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
+@@ -1269,7 +2629,9 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
      case ProcTexFilter::Nearest:
      case ProcTexFilter::NearestMipmapLinear:
      case ProcTexFilter::NearestMipmapNearest: {
@@ -21679,7 +22498,7 @@ index 62d878e..03d952e 100644
          const Id lut_coord_rounded{OpConvertFToS(i32_id, OpRound(f32_id, lut_coord))};
          const Id p{OpIAdd(i32_id, lut_coord_rounded, proctex_lut_offset)};
          return OpImageFetch(vec_ids.Get(4), texture_buffer_lut_rgba, p);
-@@ -1279,15 +2526,15 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
+@@ -1279,15 +2641,15 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
      return Id{};
  }
  
@@ -21687,7 +22506,8 @@ index 62d878e..03d952e 100644
 +Id FragmentModule::LookupLightingLUT(u32 lut_index, Id index, Id delta) {
      // Only load the texture buffer lut once
      if (!Sirit::ValidId(texture_buffer_lut_lf)) {
-         texture_buffer_lut_lf = OpLoad(image_buffer_id, texture_buffer_lut_lf_id);
+-        texture_buffer_lut_lf = OpLoad(image_buffer_id, texture_buffer_lut_lf_id);
++        texture_buffer_lut_lf = OpLoad(image_buffer_id, GetTextureBufferLutLFId());
      }
  
 -    const Id lut_index_x{OpShiftRightArithmetic(i32_id, lut_index, ConstS32(2))};
@@ -21699,7 +22519,7 @@ index 62d878e..03d952e 100644
      const Id coord{OpIAdd(i32_id, lut_offset, index)};
      const Id entry{OpImageFetch(vec_ids.Get(4), texture_buffer_lut_lf, coord)};
      const Id entry_r{OpCompositeExtract(f32_id, entry, 0)};
-@@ -1295,32 +2542,134 @@ Id FragmentModule::LookupLightingLUT(Id lut_index, Id index, Id delta) {
+@@ -1295,32 +2657,134 @@ Id FragmentModule::LookupLightingLUT(Id lut_index, Id index, Id delta) {
      return OpFma(f32_id, entry_g, delta, entry_r);
  }
  
@@ -21764,7 +22584,7 @@ index 62d878e..03d952e 100644
      case Source::PrimaryColor:
 +        if (!Sirit::ValidId(rounded_primary_color)) {
 +            rounded_primary_color =
-+                Byteround(ToColor(Relax(OpLoad(vec_ids.Get(4), primary_color_id)), 4), 4);
++                Byteround(ToColor(Relax(OpLoad(vec_ids.Get(4), GetPrimaryColorId())), 4), 4);
 +        }
          return rounded_primary_color;
      case Source::PrimaryFragmentColor:
@@ -21841,7 +22661,7 @@ index 62d878e..03d952e 100644
      }
  }
  
-@@ -1329,80 +2678,119 @@ Id FragmentModule::AppendColorModifier(TevStageConfig::ColorModifier modifier,
+@@ -1329,80 +2793,119 @@ Id FragmentModule::AppendColorModifier(TevStageConfig::ColorModifier modifier,
      using Source = TevStageConfig::Source;
      using ColorModifier = TevStageConfig::ColorModifier;
      const TexturingRegs::TevStageConfig stage = config.texture.tev_stages[index];
@@ -21851,7 +22671,9 @@ index 62d878e..03d952e 100644
 +    const Source resolved = (index == 0 && source == Source::Previous) ? stage.color_source3.Value()
 +                                                                       : source;
 +    const Id one_vec{ConstColorF(1.f, 1.f, 1.f)};
-+
+ 
+-    const auto shuffle = [&](s32 r, s32 g, s32 b) -> Id {
+-        return OpVectorShuffle(vec_ids.Get(3), source_color, source_color, r, g, b);
 +    if (modifier == ColorModifier::SourceColor) {
 +        return GetSourceRgb(resolved, index);
 +    }
@@ -21880,9 +22702,7 @@ index 62d878e..03d952e 100644
 +                   ? Relax(OpFSub(ColorType(3), one_vec, aaa))
 +                   : aaa;
 +    }
- 
--    const auto shuffle = [&](s32 r, s32 g, s32 b) -> Id {
--        return OpVectorShuffle(vec_ids.Get(3), source_color, source_color, r, g, b);
++
 +    const Id src_rgb = GetSourceRgb(resolved, index);
 +    const auto shuffle = [&](s32 c) -> Id {
 +        return Relax(OpVectorShuffle(ColorType(3), src_rgb, src_rgb, c, c, c));
@@ -22001,7 +22821,7 @@ index 62d878e..03d952e 100644
      Id color{};
  
      switch (operation) {
-@@ -1410,35 +2798,37 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
+@@ -1410,35 +2913,37 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
          color = color_results_1;
          break;
      case Operation::Modulate:
@@ -22053,7 +22873,7 @@ index 62d878e..03d952e 100644
          break;
      default:
          color = zero_vec;
-@@ -1446,11 +2836,33 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
+@@ -1446,11 +2951,33 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
          break;
      }
  
@@ -22090,7 +22910,7 @@ index 62d878e..03d952e 100644
      using Operation = TevStageConfig::Operation;
      Id color{};
  
-@@ -1459,34 +2871,54 @@ Id FragmentModule::AppendAlphaCombiner(TevStageConfig::Operation operation) {
+@@ -1459,34 +2986,54 @@ Id FragmentModule::AppendAlphaCombiner(TevStageConfig::Operation operation) {
          color = alpha_results_1;
          break;
      case Operation::Modulate:
@@ -22155,7 +22975,7 @@ index 62d878e..03d952e 100644
  }
  
  void FragmentModule::DefineArithmeticTypes() {
-@@ -1503,12 +2935,23 @@ void FragmentModule::DefineArithmeticTypes() {
+@@ -1503,32 +3050,181 @@ void FragmentModule::DefineArithmeticTypes() {
          uvec_ids.ids[i] = Name(TypeVector(u32_id, size), fmt::format("uvec{}_id", size));
          bvec_ids.ids[i] = Name(TypeVector(bool_id, size), fmt::format("bvec{}_id", size));
      }
@@ -22171,38 +22991,187 @@ index 62d878e..03d952e 100644
  
  void FragmentModule::DefineEntryPoint() {
      AddCapability(spv::Capability::Shader);
-     AddCapability(spv::Capability::SampledBuffer);
-     AddCapability(spv::Capability::ImageQuery);
+-    AddCapability(spv::Capability::SampledBuffer);
+-    AddCapability(spv::Capability::ImageQuery);
+-    if (use_fragment_shader_barycentric) {
+-        AddCapability(spv::Capability::FragmentBarycentricKHR);
+-        AddExtension("SPV_KHR_fragment_shader_barycentric");
 +    if (use_fp16) {
 +        AddCapability(spv::Capability::Float16);
-+    }
-     if (use_fragment_shader_barycentric) {
-         AddCapability(spv::Capability::FragmentBarycentricKHR);
-         AddExtension("SPV_KHR_fragment_shader_barycentric");
-@@ -1520,15 +2963,20 @@ void FragmentModule::DefineEntryPoint() {
- 
-     boost::container::small_vector<Id, 11> interface_ids{
-         primary_color_id, texcoord_id[0], texcoord_id[1], texcoord_id[2],   texcoord0_w_id,
--        normquat_id,      view_id,        color_id,       gl_frag_coord_id, gl_frag_depth_id,
-+        normquat_id,      view_id,        color_id,       gl_frag_coord_id,
-     };
-+    if (replaces_depth) {
-+        interface_ids.push_back(gl_frag_depth_id);
-+    }
-     if (use_fragment_shader_barycentric) {
-         interface_ids.push_back(gl_bary_coord_id);
      }
+     SetMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
  
-     AddEntryPoint(spv::ExecutionModel::Fragment, main_func, "main", interface_ids);
-     AddExecutionMode(main_func, spv::ExecutionMode::OriginUpperLeft);
--    AddExecutionMode(main_func, spv::ExecutionMode::DepthReplacing);
+     const Id main_type{TypeFunction(TypeVoid())};
+-    const Id main_func{OpFunction(TypeVoid(), spv::FunctionControlMask::MaskNone, main_type)};
++    main_func = OpFunction(TypeVoid(), spv::FunctionControlMask::MaskNone, main_type);
+ 
+-    boost::container::small_vector<Id, 11> interface_ids{
+-        primary_color_id, texcoord_id[0], texcoord_id[1], texcoord_id[2],   texcoord0_w_id,
+-        normquat_id,      view_id,        color_id,       gl_frag_coord_id, gl_frag_depth_id,
+-    };
+-    if (use_fragment_shader_barycentric) {
+-        interface_ids.push_back(gl_bary_coord_id);
++    AddExecutionMode(main_func, spv::ExecutionMode::OriginUpperLeft);
 +    if (replaces_depth) {
 +        AddExecutionMode(main_func, spv::ExecutionMode::DepthReplacing);
++    }
++}
++
++void FragmentModule::FinalizeEntryPoint() {
++    // RewindBox: emit only capabilities and entry-point interface variables actually referenced
++    // by the generated fragment shader so SPIRV-Cross/Metal omit dead stage_in attributes,
++    // [[position]], unused samplers, and unused buffer arguments.
++    if (Sirit::ValidId(texture_buffer_lut_lf_id) || Sirit::ValidId(texture_buffer_lut_rg_id) ||
++        Sirit::ValidId(texture_buffer_lut_rgba_id)) {
++        AddCapability(spv::Capability::SampledBuffer);
++    }
++    if (uses_image_query) {
++        AddCapability(spv::Capability::ImageQuery);
++    }
++    if (Sirit::ValidId(gl_bary_coord_id)) {
++        AddCapability(spv::Capability::FragmentBarycentricKHR);
++        AddExtension("SPV_KHR_fragment_shader_barycentric");
+     }
+ 
++    boost::container::small_vector<Id, 11> interface_ids{};
++    const auto push_if_valid = [&](Id id) {
++        if (Sirit::ValidId(id)) {
++            interface_ids.push_back(id);
++        }
++    };
++    push_if_valid(primary_color_id);
++    push_if_valid(texcoord_id[0]);
++    push_if_valid(texcoord_id[1]);
++    push_if_valid(texcoord_id[2]);
++    push_if_valid(texcoord0_w_id);
++    push_if_valid(normquat_id);
++    push_if_valid(view_id);
++    push_if_valid(color_id);
++    push_if_valid(gl_frag_coord_id);
++    push_if_valid(gl_frag_depth_id);
++    push_if_valid(gl_bary_coord_id);
++
+     AddEntryPoint(spv::ExecutionModel::Fragment, main_func, "main", interface_ids);
+-    AddExecutionMode(main_func, spv::ExecutionMode::OriginUpperLeft);
+-    AddExecutionMode(main_func, spv::ExecutionMode::DepthReplacing);
++}
++
++Id FragmentModule::GetShaderDataId() {
++    if (!Sirit::ValidId(shader_data_id)) {
++        DefineUniformStructs();
++    }
++    return shader_data_id;
++}
++
++Id FragmentModule::GetPrimaryColorId() {
++    if (!Sirit::ValidId(primary_color_id)) {
++        primary_color_id = DefineInput(vec_ids.Get(4), 1);
++    }
++    return primary_color_id;
++}
++
++Id FragmentModule::GetTexCoordId(u32 index) {
++    if (!Sirit::ValidId(texcoord_id[index])) {
++        texcoord_id[index] = DefineInput(vec_ids.Get(2), 2 + index);
++    }
++    return texcoord_id[index];
++}
++
++Id FragmentModule::GetTexCoord0WId() {
++    if (!Sirit::ValidId(texcoord0_w_id)) {
++        texcoord0_w_id = DefineInput(f32_id, 5);
++    }
++    return texcoord0_w_id;
++}
++
++Id FragmentModule::GetNormQuatId() {
++    if (!Sirit::ValidId(normquat_id)) {
++        if (use_fragment_shader_barycentric) {
++            normquat_id = DefineInput(TypeArray(vec_ids.Get(4), ConstU32(3U)), 6);
++            Decorate(normquat_id, spv::Decoration::PerVertexKHR);
++        } else {
++            normquat_id = DefineInput(vec_ids.Get(4), 6);
++        }
++    }
++    return normquat_id;
++}
++
++Id FragmentModule::GetViewId() {
++    if (!Sirit::ValidId(view_id)) {
++        view_id = DefineInput(vec_ids.Get(3), 7);
++    }
++    return view_id;
++}
++
++Id FragmentModule::GetFragCoordId() {
++    if (!Sirit::ValidId(gl_frag_coord_id)) {
++        gl_frag_coord_id = DefineVar(vec_ids.Get(4), spv::StorageClass::Input);
++        Decorate(gl_frag_coord_id, spv::Decoration::BuiltIn, spv::BuiltIn::FragCoord);
++    }
++    return gl_frag_coord_id;
++}
++
++Id FragmentModule::GetBaryCoordId() {
++    if (!Sirit::ValidId(gl_bary_coord_id)) {
++        gl_bary_coord_id = DefineVar(vec_ids.Get(3), spv::StorageClass::Input);
++        Decorate(gl_bary_coord_id, spv::Decoration::BuiltIn, spv::BuiltIn::BaryCoordKHR);
++    }
++    return gl_bary_coord_id;
++}
++
++Id FragmentModule::GetTextureBufferLutLFId() {
++    if (!Sirit::ValidId(texture_buffer_lut_lf_id)) {
++        texture_buffer_lut_lf_id = DefineUniformConst(image_buffer_id, 0, 3);
++    }
++    return texture_buffer_lut_lf_id;
++}
++
++Id FragmentModule::GetTextureBufferLutRGId() {
++    if (!Sirit::ValidId(texture_buffer_lut_rg_id)) {
++        texture_buffer_lut_rg_id = DefineUniformConst(image_buffer_id, 0, 4);
++    }
++    return texture_buffer_lut_rg_id;
++}
++
++Id FragmentModule::GetTextureBufferLutRGBAId() {
++    if (!Sirit::ValidId(texture_buffer_lut_rgba_id)) {
++        texture_buffer_lut_rgba_id = DefineUniformConst(image_buffer_id, 0, 5);
++    }
++    return texture_buffer_lut_rgba_id;
++}
++
++Id FragmentModule::GetTexId(u32 texture_unit) {
++    switch (texture_unit) {
++    case 0:
++        if (!Sirit::ValidId(tex0_id)) {
++            const auto texture_type = config.texture.texture0_type.Value();
++            Id tex0_type{image2d_id};
++            if (texture_type == TextureType::TextureCube) {
++                tex0_type = image_cube_id;
++            } else if (texture_type == TextureType::Shadow2D) {
++                tex0_type = image2d_u32_id;
++            }
++            tex0_id = DefineUniformConst(TypeSampledImage(tex0_type), 1, 0);
++        }
++        return tex0_id;
++    case 1:
++        if (!Sirit::ValidId(tex1_id)) {
++            tex1_id = DefineUniformConst(TypeSampledImage(image2d_id), 1, 1);
++        }
++        return tex1_id;
++    case 2:
++        if (!Sirit::ValidId(tex2_id)) {
++            tex2_id = DefineUniformConst(TypeSampledImage(image2d_id), 1, 2);
++        }
++        return tex2_id;
++    default:
++        UNREACHABLE();
++        return Id{};
 +    }
  }
  
  void FragmentModule::DefineUniformStructs() {
-@@ -1546,12 +2994,14 @@ void FragmentModule::DefineUniformStructs() {
+@@ -1546,12 +3242,14 @@ void FragmentModule::DefineUniformStructs() {
                     i32_id, i32_id, i32_id, i32_id, i32_id, i32_id, f32_id, i32_id,
                     lighting_lut_array_id, vec_ids.Get(3), vec_ids.Get(2), vec_ids.Get(2),
                     vec_ids.Get(2), vec_ids.Get(3), light_src_array_id, const_color_array_id,
@@ -22220,32 +23189,71 @@ index 62d878e..03d952e 100644
  
      Decorate(lighting_lut_array_id, spv::Decoration::ArrayStride, 16u);
      Decorate(light_src_array_id, spv::Decoration::ArrayStride, 112u);
-@@ -1586,6 +3036,9 @@ void FragmentModule::DefineInterface() {
-     }
-     view_id = DefineInput(vec_ids.Get(3), 7);
+@@ -1572,53 +3270,23 @@ void FragmentModule::DefineUniformStructs() {
+ }
+ 
+ void FragmentModule::DefineInterface() {
+-    // Define interface block
+-    primary_color_id = DefineInput(vec_ids.Get(4), 1);
+-    texcoord_id[0] = DefineInput(vec_ids.Get(2), 2);
+-    texcoord_id[1] = DefineInput(vec_ids.Get(2), 3);
+-    texcoord_id[2] = DefineInput(vec_ids.Get(2), 4);
+-    texcoord0_w_id = DefineInput(f32_id, 5);
+-    if (use_fragment_shader_barycentric) {
+-        normquat_id = DefineInput(TypeArray(vec_ids.Get(4), ConstU32(3U)), 6);
+-        Decorate(normquat_id, spv::Decoration::PerVertexKHR);
+-    } else {
+-        normquat_id = DefineInput(vec_ids.Get(4), 6);
+-    }
+-    view_id = DefineInput(vec_ids.Get(3), 7);
++    // Define output color and sampler/image types; input varyings, built-in inputs, LUT buffers,
++    // and texture descriptors are declared lazily via Get*Id() only when referenced.
      color_id = DefineOutput(vec_ids.Get(4), 0);
 +    if (use_relaxed_precision) {
 +        Decorate(color_id, spv::Decoration::RelaxedPrecision);
 +    }
  
-     // Define the texture unit samplers types
+-    // Define the texture unit samplers types
++    // Define the texture unit sampler types
      image_buffer_id = TypeImage(f32_id, spv::Dim::Buffer, 0, 0, 0, 1, spv::ImageFormat::Unknown);
-@@ -1613,9 +3066,11 @@ void FragmentModule::DefineInterface() {
+     image2d_id = TypeImage(f32_id, spv::Dim::Dim2D, 0, 0, 0, 1, spv::ImageFormat::Unknown);
+     image_cube_id = TypeImage(f32_id, spv::Dim::Cube, 0, 0, 0, 1, spv::ImageFormat::Unknown);
+     image2d_u32_id = TypeImage(u32_id, spv::Dim::Dim2D, 0, 0, 0, 1, spv::ImageFormat::Unknown);
+     sampler_id = TypeSampler();
  
-     // Define built-ins
-     gl_frag_coord_id = DefineVar(vec_ids.Get(4), spv::StorageClass::Input);
+-    // Define lighting texture buffers
+-    texture_buffer_lut_lf_id = DefineUniformConst(image_buffer_id, 0, 3);
+-    texture_buffer_lut_rg_id = DefineUniformConst(image_buffer_id, 0, 4);
+-    texture_buffer_lut_rgba_id = DefineUniformConst(image_buffer_id, 0, 5);
+-
+-    // Define texture unit samplers
+-    const auto texture_type = config.texture.texture0_type.Value();
+-    Id tex0_type{image2d_id};
+-    if (texture_type == TextureType::TextureCube) {
+-        tex0_type = image_cube_id;
+-    } else if (texture_type == TextureType::Shadow2D) {
+-        tex0_type = image2d_u32_id;
+-    }
+-    tex0_id = DefineUniformConst(TypeSampledImage(tex0_type), 1, 0);
+-    tex1_id = DefineUniformConst(TypeSampledImage(image2d_id), 1, 1);
+-    tex2_id = DefineUniformConst(TypeSampledImage(image2d_id), 1, 2);
+-
+-    // Define built-ins
+-    gl_frag_coord_id = DefineVar(vec_ids.Get(4), spv::StorageClass::Input);
 -    gl_frag_depth_id = DefineVar(f32_id, spv::StorageClass::Output);
-     Decorate(gl_frag_coord_id, spv::Decoration::BuiltIn, spv::BuiltIn::FragCoord);
+-    Decorate(gl_frag_coord_id, spv::Decoration::BuiltIn, spv::BuiltIn::FragCoord);
 -    Decorate(gl_frag_depth_id, spv::Decoration::BuiltIn, spv::BuiltIn::FragDepth);
+-    if (use_fragment_shader_barycentric) {
+-        gl_bary_coord_id = DefineVar(vec_ids.Get(3), spv::StorageClass::Input);
+-        Decorate(gl_bary_coord_id, spv::Decoration::BuiltIn, spv::BuiltIn::BaryCoordKHR);
 +    if (replaces_depth) {
 +        gl_frag_depth_id = DefineVar(f32_id, spv::StorageClass::Output);
 +        Decorate(gl_frag_depth_id, spv::Decoration::BuiltIn, spv::BuiltIn::FragDepth);
-+    }
-     if (use_fragment_shader_barycentric) {
-         gl_bary_coord_id = DefineVar(vec_ids.Get(3), spv::StorageClass::Input);
-         Decorate(gl_bary_coord_id, spv::Decoration::BuiltIn, spv::BuiltIn::BaryCoordKHR);
+     }
+ }
+ 
 diff --git a/src/video_core/shader/generator/spv_fs_shader_gen.h b/src/video_core/shader/generator/spv_fs_shader_gen.h
-index a1636bc..c43f5d0 100644
+index a1636bc..0ee1cf4 100644
 --- a/src/video_core/shader/generator/spv_fs_shader_gen.h
 +++ b/src/video_core/shader/generator/spv_fs_shader_gen.h
 @@ -5,6 +5,8 @@
@@ -22270,7 +23278,17 @@ index a1636bc..c43f5d0 100644
  public:
      explicit FragmentModule(const FSConfig& config, const Profile& profile);
      ~FragmentModule();
-@@ -61,9 +69,21 @@ private:
+@@ -43,6 +51,9 @@ public:
+     void Generate();
+ 
+ private:
++    /// Emits the body of main() before FinalizeEntryPoint()
++    void GenerateBody();
++
+     /// Undos the host perspective transformation and applies the PICA one
+     void WriteDepth();
+ 
+@@ -61,9 +72,21 @@ private:
      /// Writes the code to emulate the specified TEV stage
      void WriteTevStage(s32 index);
  
@@ -22292,7 +23310,7 @@ index a1636bc..c43f5d0 100644
      /// Function for sampling the procedurally generated texture unit.
      Id ProcTexSampler();
  
-@@ -97,10 +117,16 @@ private:
+@@ -97,10 +120,16 @@ private:
      [[nodiscard]] Id SampleProcTexColor(Id lut_coord, Id level);
  
      /// Lookups the lighting LUT at the provided lut_index
@@ -22310,7 +23328,7 @@ index a1636bc..c43f5d0 100644
  
      /// Writes the color components to use for the specified TEV stage color modifier
      [[nodiscard]] Id AppendColorModifier(
-@@ -108,15 +134,17 @@ private:
+@@ -108,15 +137,17 @@ private:
          Pica::TexturingRegs::TevStageConfig::Source source, s32 tev_index);
  
      /// Writes the alpha component to use for the specified TEV stage alpha modifier
@@ -22331,7 +23349,7 @@ index a1636bc..c43f5d0 100644
  
  private:
      /// Creates a constant array of integers
-@@ -126,6 +154,96 @@ private:
+@@ -126,11 +157,101 @@ private:
          OpStore(table, table_const);
      };
  
@@ -22428,7 +23446,40 @@ index a1636bc..c43f5d0 100644
      /// Loads the member specified from the shader_data uniform struct
      template <typename... Ids>
      [[nodiscard]] Id GetShaderDataMember(Id type, Ids... ids) {
-@@ -227,10 +345,12 @@ private:
+         const Id uniform_ptr{TypePointer(spv::StorageClass::Uniform, type)};
+-        return OpLoad(type, OpAccessChain(uniform_ptr, shader_data_id, ids...));
++        return OpLoad(type, OpAccessChain(uniform_ptr, GetShaderDataId(), ids...));
+     }
+ 
+     /// Pads the provided vector by inserting args at the end
+@@ -215,8 +336,21 @@ private:
+ 
+     void DefineArithmeticTypes();
+     void DefineEntryPoint();
++    void FinalizeEntryPoint();
+     void DefineUniformStructs();
+     void DefineInterface();
++    [[nodiscard]] Id GetShaderDataId();
++    [[nodiscard]] Id GetPrimaryColorId();
++    [[nodiscard]] Id GetTexCoordId(u32 index);
++    [[nodiscard]] Id GetTexCoord0WId();
++    [[nodiscard]] Id GetNormQuatId();
++    [[nodiscard]] Id GetViewId();
++    [[nodiscard]] Id GetFragCoordId();
++    [[nodiscard]] Id GetBaryCoordId();
++    [[nodiscard]] Id GetTextureBufferLutLFId();
++    [[nodiscard]] Id GetTextureBufferLutRGId();
++    [[nodiscard]] Id GetTextureBufferLutRGBAId();
++    [[nodiscard]] Id GetTexId(u32 texture_unit);
+     Id CompareShadow(Id pixel, Id z);
+ 
+ private:
+@@ -224,13 +358,17 @@ private:
+     const Profile& profile;
+ 
+     bool use_fragment_shader_barycentric{};
++    bool uses_image_query{};
++    Id main_func{};
  
      Id void_id{};
      Id bool_id{};
@@ -22441,7 +23492,7 @@ index a1636bc..c43f5d0 100644
      VectorIds vec_ids{};
      VectorIds ivec_ids{};
      VectorIds uvec_ids{};
-@@ -252,6 +372,7 @@ private:
+@@ -252,6 +390,7 @@ private:
  
      Id gl_frag_coord_id{};
      Id gl_frag_depth_id{};
@@ -22449,7 +23500,7 @@ index a1636bc..c43f5d0 100644
      Id gl_bary_coord_id{};
      Id depth{};
  
-@@ -269,9 +390,15 @@ private:
+@@ -269,9 +408,15 @@ private:
      Id rounded_primary_color{};
      Id primary_fragment_color{};
      Id secondary_fragment_color{};
@@ -22465,7 +23516,7 @@ index a1636bc..c43f5d0 100644
  
      Id color_results_1{};
      Id color_results_2{};
-@@ -281,6 +408,23 @@ private:
+@@ -281,6 +426,23 @@ private:
      Id alpha_results_3{};
  
      Id sample_tex_unit_func[NUM_TEX_UNITS]{};
