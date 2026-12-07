@@ -1,4 +1,4 @@
-From 30fa97232ba596c9d90563afcad596f4cd8b8810 Mon Sep 17 00:00:00 2001
+From 4a0f06f4ff4cc33e10c097fbf2e8a8a1520d2cfd Mon Sep 17 00:00:00 2001
 From: dev <dev@local>
 Date: Tue, 8 Dec 2026 00:08:07 +0100
 Subject: [PATCH] nvn: increase LC_MAX to 32, selective lc_land_tex,
@@ -9,7 +9,7 @@ Subject: [PATCH] nvn: increase LC_MAX to 32, selective lc_land_tex,
  1 file changed, 174 insertions(+), 60 deletions(-)
 
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index 8ca8401a6..599e47bec 100644
+index 8ca8401a6..54f62c9c6 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
 @@ -3846,6 +3846,7 @@ static void alias_dead_views(void);
@@ -117,7 +117,7 @@ index 8ca8401a6..599e47bec 100644
          const view_t *v=depth ? &g->rt.dview : &g->rt.cview[i];
          int view=depth ? g->rt.has_dview : g->rt.has_cview[i];
 -        if (view && ((v->set_levels && v->base_level) || (v->set_layers && v->min_layer) ||
-+        if (view && ((v->set_levels && v->num_levels > 1) || (v->set_layers && v->num_layers > 1) ||
++        if (view && ((v->set_levels && v->nlevels > 1) || (v->set_layers && v->nlayers > 1) ||
              (v->set_format && v->format!=t->d.format) || v->set_target || v->set_dsmode || v->set_swizzle)) return 0;
 -        if (t->magic!=MAGIC('T','E','X',0) || !t->serial || !t->mem || !t->pool || t->has_layout ||
 -            (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || t->d.target!=NVN_TEXTURE_TARGET_2D ||
