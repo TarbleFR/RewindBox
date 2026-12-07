@@ -425,7 +425,7 @@ native dependency. See the next-release review before binary distribution.
 ## XeniOS (Xbox 360) and Apple Metal Shader Converter
 
 The Xbox 360 playlist embeds XeniaCore, built from XeniOS (Xenia for iOS,
-https://github.com/xenios-jp/XeniOS) at `5533fbfd19d45f32b40283de2382e7f54248bea9`
+https://github.com/xenios-jp/XeniOS) at `0761cac73829cbb7dc2b85ba4060fe01e6d4bb27`
 with RewindBox's guarded adaptation patch (`build-utils/xenia/`). XeniOS is
 BSD-3-Clause (`XeniOS-BSD-3-Clause.txt`); its third-party notices are in
 `xenios/XeniOS-Acknowledgements.json` and inside `XeniaCore.framework`. Its
@@ -455,9 +455,12 @@ recipe (`build-utils/xenia/` and `packages/xenia_internal_bridge/core/` in
 this app's source archive), XeniaCore.framework can be rebuilt with a
 modified FFmpeg or libmspack and put back in the app.
 
-XeniaCore uses Apple's Metal Shader Converter runtime
-(`Frameworks/libmetalirconverter.dylib`) only to convert Xbox 360 shaders.
-It is Apple software under Apple's « Software License Agreement for Metal
+Up to XeniOS 2.3.2, XeniaCore used Apple's Metal Shader Converter runtime
+(`Frameworks/libmetalirconverter.dylib`) only to convert Xbox 360 shaders,
+and RewindBox shipped it beside the Core. Since XeniOS 2.3.5 the Core
+compiles its shaders with spirv2air (BSD-3-Clause, in the acknowledgements)
+and loads no shader converter: a build with that Core ships none. For the
+builds that shipped it: it is Apple software under Apple's « Software License Agreement for Metal
 Shader Converter » (EA1844, 5/31/2023; `metal-shader-converter/`), with
 Apple's acknowledgements for the components it contains (zlib/libpng, MIT,
 BSD-2-Clause, LLVM/NCSA). The headers alone are Apache-2.0. The runtime is

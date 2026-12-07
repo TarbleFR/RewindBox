@@ -264,6 +264,11 @@ audio backend (kept at the engine default pending audio arbitration review).
 
 ## Shader converter (`libmetalirconverter.dylib`)
 
+Since XeniOS 2.3.5 (upstream `2c3845d`, 20 Nov 2026) the Core compiles every
+shader with spirv2air and loads no converter: RewindBox no longer builds
+against, ships or authenticates one (§ XeniOS 2.3.5). This section records
+the Cores up to 2.3.2 and the IPAs up to 896, which shipped it.
+
 The IPA has no separate `XeniOS.framework`, but it does embed one native
 dependency: `Payload/XeniOS.app/Frameworks/libmetalirconverter.dylib`, Apple's
 Metal Shader Converter runtime. It is a hard requirement of the Core.
@@ -319,9 +324,9 @@ deliberately not `Emulator::Pause`, `:1839-1930`), stop watchdog and
 | Hooks | `packages/xenia_internal_bridge/core/neo_xenia_core_hooks.h` | the four functions the patch calls |
 | Facade | `core/XeniaCore.mm` (ARC, this file only) | `NeoXeniaAPI` v1: one `IOSWindowedAppContext`, one `EmulatorAppIOS`, one `XeniaMetalView` and one never-presented host view controller per process (iOSWindow keeps raw pointers to both); the `XeniaAppDelegate` steps it needs (launch arguments, log file in the storage root, `InitializeLogging`, `OnInitialize`); `LaunchGame` / `SetEmulationPaused(kUser)` / `TerminateCurrentGame`; exit, launch-failure and stop-stuck callbacks turned into transaction-tagged events; `voice_chat` and `apu_phase_head_tracking` forced off; JIT through XeniOS's own `xe_check_jit_available` |
 | Pure C++ | `core/XeniaCoreInput.h` | host pad of user 0 (atomics), its `hid::InputDriver` (connected gamepad, no keystrokes, rumble not forwarded yet) and cvar application through `cvar::ConfigVars` + `LoadConfigValue` |
-| Target | `core/target.cmake`, `core/exports.txt` | `XeniaCore` SHARED framework from the same sources/libraries/embedded data as `xenia-app`, `-Werror` (`xe_target_defaults`), deployment 26.0, `-exported_symbols_list` = `_NeoXenia_GetAPI`, rpaths `@executable_path/Frameworks` and `@loader_path/..` for the converter, LICENSE and Acknowledgements copied into the framework |
-| Build | `build-utils/xenia/{prepare_source.py,build_core.sh,verify_core.py,upstream-files.json}` | pin + clean tree + 15 upstream API files by SHA-256 + `git apply`; converter validated (structure, exports, pinned digest) and `codesign`-checked as Apple's; host `xenia-shader-cc`; iOS configure/build exactly as XeniOS's `apple-publish.yml`; verification: arm64 iPhoneOS minos 26.0, install name `@rpath/XeniaCore.framework/XeniaCore`, converter as dependency, `_NeoXenia_GetAPI` the only export, no `main`, no absolute build path |
-| CI | `.github/workflows/xenia-core.yml` (dispatch only) | `checks` (macos-26): patch test on the pinned checkout, validator tests, facade C++ check, bridge plugin compiled against Flutter for iOS 18; `core` (opt-in, runner input): Xcode 27 required, Metal toolchain, submodules without DirectXShaderCompiler, `slang`/`msc`/`fetchdata`, converter from its pinned mirror, build, artifact `dist/xenia` **without** the converter |
+| Target | `core/target.cmake`, `core/exports.txt` | `XeniaCore` SHARED framework from the same sources/libraries/embedded data as `xenia-app`, `-Werror` (`xe_target_defaults`), deployment 26.0, `-exported_symbols_list` = `_NeoXenia_GetAPI`, no `LC_RPATH` since 2.3.5 (up to 2.3.2: `@executable_path/Frameworks` and `@loader_path/..` for the converter), LICENSE and Acknowledgements copied into the framework |
+| Build | `build-utils/xenia/{prepare_source.py,build_core.sh,verify_core.py,upstream-files.json}` | pin + clean tree + upstream API files by SHA-256 (22 since 2.3.5) + `git apply`; host `xenia-shader-cc`; iOS configure/build exactly as XeniOS's `apple-publish.yml`; verification: arm64 iPhoneOS minos 26.0, install name `@rpath/XeniaCore.framework/XeniaCore`, only `/usr/lib` and `/System/Library` dependencies since 2.3.5 (up to 2.3.2 the converter too, validated and `codesign`-checked as Apple's before the build), `_NeoXenia_GetAPI` the only export, no `main`, no absolute build path |
+| CI | `.github/workflows/xenia-core.yml` (dispatch only) | `checks` (macos-26): patch test on the pinned checkout, validator tests, facade C++ check, bridge plugin compiled against Flutter for iOS 18; `core` (opt-in, runner input): Xcode 27 required, Metal toolchain, submodules without DirectXShaderCompiler (and mesa since 2.3.5), `slang`/`fetchdata` (up to 2.3.2 also `msc` and the converter from its pinned mirror), build, artifact `dist/xenia` **without** any converter |
 
 Executed here (Linux, no Xcode): `test/xenia_core_patch_test.py --upstream`
 on the pinned checkout (patch applies, guards balanced, hooks/facade/bridge
@@ -332,7 +337,7 @@ mirror and the IPA copy. **Not executed:** the Objective-C++ facade and
 plugin compile, the framework build, any device run; the workflow has not
 been dispatched (Core CI belongs to the main session).
 
-Shader converter supply for CI: XeniOS's own pinned mirror
+Shader converter supply for CI, up to 2.3.2: XeniOS's own pinned mirror
 (`xenios-jp/metal-shader-converter` `ios-4.0.3`, SHA-256 `bd6b729d…37aa`),
 downloaded and compared on 10 Nov 2026: same code as the IPA copy
 (identical bytes from offset 4096 to the code signature), only the
@@ -858,6 +863,74 @@ fetched by SHA and compared directly (346 files, +49,465/−4,698 lines).
   `Network.framework` (36 dependencies). The delivery review binds this pin and the recipe that
   built it, including `build_core.sh` with the compiler cache (ab0a69c7, source-only since 733
   until this Core); the FFmpeg entry names `libswresample`.
+- Nothing of this Core has run on an iPhone.
+
+## XeniOS 2.3.5 (7 Dec 2026)
+
+The owner's update: XeniOS 2.3.5 (12326), tag `release-v2.3.5-build-12326`
+(GitHub release « 2.3.5-12326 », Latest, stable, 26 Nov 2026), commit
+`0761cac73`, the HEAD of the upstream `xenios` branch on 7 Dec 2026. Upstream
+rewrote that branch's history again: `5533fbfd1` (2.3.2) is reachable only
+through its tag `release-v2.3.2-build-11934`. Both revisions were fetched by
+SHA and compared directly (471 files, +80,979/−42,820 lines).
+
+- **No shader converter any more.** Upstream `2c3845d` (20 Nov 2026) removed
+  the Metal Shader Converter and Apple Mesa's `spirv_to_dxil`: the Metal
+  backend compiles every shader with spirv2air (submodule
+  `third_party/spirv2air` at `58375aec`, BSD-3-Clause, already in XeniOS's
+  acknowledgements). The recipe follows XeniOS's `apple-publish.yml`:
+  submodules without DirectXShaderCompiler and mesa, no `xenia-build.py msc`,
+  no converter download, signature check, link or rpath. `verify_core.py` and
+  `core_pin.py` refuse a Core with a dependency outside `/usr/lib` and
+  `/System/Library`; the pin records no converter.
+- **Patch.** Rebased: still 121 added lines in 8 files, nothing removed; only
+  the guest-swap hook moved (`IssueSwap`, now `metal_command_processor.cc:1846`).
+- **API files.** 6 of the 23 pinned files changed: `ShaderConverter.cmake` is
+  gone; `App.cmake` no longer embeds the converter; `xenia_main_ios.mm` stops
+  controller rumble when a title ends (`ResetKeystrokes`; RewindBox's input
+  driver forwards no rumble); `logging.h` adds helpers for unattended runs
+  (cvar `unattended`, off by default, not set by RewindBox); `cvar.h` moves the
+  config update date (`occlusion_query` defaults to `strict` off iOS; it stays
+  `fast` on iOS); `metal_command_processor.cc` (the hook above).
+- **Settings.** The 2 policy cvars, the cvars the facade sets itself (storage,
+  cache and content roots, log) and 12 of the 13 managed cvars
+  (`systemlink_room` included) still exist, with the same defaults.
+  `mount_cache` is gone: the engine now mounts a cache folder of its own for
+  every title (storage root `cache/<title ID>`, `\Device\cache0` and `cache1`),
+  and XeniOS's settings no longer show « Cache Drive ». RewindBox still shows
+  « Cache drive » (`lib/services/xenia_settings_service.dart`): turned off, it
+  has no effect; the facade logs `RewindBox: cvar mount_cache is not registered
+  in this Core` and the launch goes on. The `cache0` and `cache1` folders of
+  the earlier Cores stay unused in the storage root. Removing that setting
+  (Dart service, bridge and facade keys, translations, tests) is a separate
+  lot, not done here.
+- **Not active in RewindBox:** the new rumble of external-accessory
+  controllers (`hid/sdl/ea_rumble_ios.mm`, protocol `com.xiaoji.M2boot` in
+  XeniOS's own Info.plist). It is linked (ExternalAccessory), but it belongs to
+  the SDL input driver, which the embedded Core does not create (RewindBox's
+  input driver is its only one), and RewindBox declares no accessory protocol.
+- **Integration without the converter.** The bridge no longer looks for it
+  (`shaderConverterMissing` stays in the Dart enum, no longer reported);
+  `check_app_shader_converter.py` refuses an app that ships a
+  `libmetalirconverter*` file or holds an image that loads one; the IPA
+  identity images are XeniaCore alone
+  (`validate_single_ipa_distribution.XENIA_IMAGES`); the pinned-engine embed
+  copies the converter only when a manifest names it as a side image. The next
+  delivery's `components.xenia` has `sideImages: []`; the manifests up to 896
+  keep theirs and their source commit's recipe.
+- **Legal.** `XeniOS-Acknowledgements.json` is upstream's at `0761cac73` (the
+  Mesa and converter header entries are gone); `license-sources.json`, the date
+  and DXBC notices, `RewindBox-MODIFICATIONS.md`, `THIRD_PARTY_NOTICES.md` and
+  `ENGINE_CORRESPONDING_SOURCES.md` name 2.3.5. The `Legal/MetalShaderConverter`
+  notices still ship in every build (`embed_legal_bundle.py` unchanged): they
+  cover the builds up to IPA 896; dropping them is the maintainer's call.
+- **Checked here (Linux):** `prepare_source.py --check`, patch test
+  `--upstream`, Objective-C namespace, embedding, launch transaction,
+  `verify_core.py` and pin tests, the facade C++ check against the 2.3.5
+  headers, the shader converter tests (app check, validator), the IPA identity
+  engines test (its 2 `DownloadedDeliveryEngines` errors, a missing
+  `pinSha256`, predate this lot) and the pinned-engine embed cases of the
+  delivery contract test. Not run: Flutter tests, any device.
 - Nothing of this Core has run on an iPhone.
 
 ## State and limits (10 Nov 2026)
