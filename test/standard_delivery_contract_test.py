@@ -1688,9 +1688,9 @@ ENGINE_GUARD = ('if python3 -B .github/diagnostics/standard_delivery.py engine-p
                 'fi\n')
 ENGINE_STEPS = {
     'detect': 'Detect pinned engine components',
-    'download': 'Download and authenticate the pinned XeniaCore engine and its shader converter',
-    'verify': 'Verify the pinned XeniaCore engine and its shader converter',
-    'embed': 'Embed the pinned XeniaCore engine and its shader converter, then check the app',
+    'download': 'Download and authenticate the pinned XeniaCore engine and its side images',
+    'verify': 'Verify the pinned XeniaCore engine and its side images',
+    'embed': 'Embed the pinned XeniaCore engine and its side images, then check the app',
 }
 
 
@@ -1751,7 +1751,10 @@ class PinnedEngineWorkflow(unittest.TestCase):
     def test_the_embed_copies_byte_for_byte_and_never_rewrites_or_uploads_the_converter(self):
         run = step('application', ENGINE_STEPS['embed'])['run']
         self.assertIn('ditto dist/xenia/XeniaCore.framework "$APP/Frameworks/XeniaCore.framework"', run)
-        self.assertIn('cp dist/xenia-side/libmetalirconverter.dylib "$APP/Frameworks/libmetalirconverter.dylib"', run)
+        # Only when the manifest named it (download-engine fetched it): none since the XeniOS 2.3.5 Core.
+        self.assertIn('if [ -f dist/xenia-side/libmetalirconverter.dylib ]; then\n'
+                      '  cp dist/xenia-side/libmetalirconverter.dylib "$APP/Frameworks/libmetalirconverter.dylib"\n'
+                      'fi\n', run)
         self.assertIn('standard_delivery.py embed-engine xenia "$APP"', run)
         text = '\n'.join(step('application', name)['run'] for name in ENGINE_STEPS.values())
         for tool in ('install_name_tool', 'strip ', 'lipo', 'codesign', 'vtool'):
@@ -1801,7 +1804,14 @@ class PinnedEngineEmbed(EngineFixture):
     def embed(self, **options):
         return sd.engine_embed('xenia', self.manifest, self.app, root=self.root, **options)
 
+    def current(self):
+        """The shape of the XeniOS 2.3.5 Core: no side image, no converter, the XeniOS notices only."""
+        self.manifest = self.make_manifest(sideImages=[], legalFolders=['Legal/XeniOS'])
+        (self.app / 'Frameworks/libmetalirconverter.dylib').unlink()
+        shutil.rmtree(self.app / 'Legal/MetalShaderConverter')
+
     def test_the_embedded_engine_is_checked_and_its_identity_written(self):
+        self.current()
         result = self.embed()
         identity = json.loads((self.app / 'Xenia-native-identity.json').read_text())
         pin = json.loads(self.pin_path.read_text())
@@ -1813,11 +1823,19 @@ class PinnedEngineEmbed(EngineFixture):
         self.assertEqual(identity['producers'], {'engine': {'run': 1, 'attempt': 1, 'artifact': 3}})
         self.assertEqual(identity['binaries'], {'ios-arm64': pin['binaries']['ios-arm64']['sha256']})
         self.assertEqual(identity['packagedFingerprint'], pin['packagedFingerprint'])
+        self.assertEqual(identity['sideImages'], [])
+        self.assertEqual(result['checks']['build-utils/xenia/check_app_shader_converter.py'],
+                         'Shader converter use: OK (none shipped or loaded)')
+
+    def test_a_side_image_is_embedded_byte_for_byte_and_recorded(self):
+        # The manifests up to IPA 896 named Apple's shader converter as a side image; the mechanism stays.
+        result = self.embed(run_checks=False)
+        identity = json.loads((self.app / 'Xenia-native-identity.json').read_text())
         side = identity['sideImages'][0]
         self.assertEqual((side['path'], side['signatureFreeSha256']),
                          ('Frameworks/libmetalirconverter.dylib', self.mirror['signature_free_sha256']))
         self.assertEqual(side['sha256'], sha(self.image), 'the identity records the fetched bytes (before signing)')
-        self.assertIn('Shader converter use: OK', result['checks']['build-utils/xenia/check_app_shader_converter.py'])
+        self.assertEqual(result['checks'], {})
 
     def test_refusals(self):
         framework = self.app / 'Frameworks/XeniaCore.framework/XeniaCore'
@@ -1834,16 +1852,21 @@ class PinnedEngineEmbed(EngineFixture):
         with self.assertRaisesRegex(ValueError, 'embed the legal bundle'):
             self.embed()
 
-    def test_the_app_check_refuses_a_modified_converter_and_another_loader(self):
-        self.embed()
+    def test_the_app_check_refuses_a_modified_side_image_a_shipped_converter_and_a_loader(self):
         modified = converter_test.ShaderConverterValidator.signed_image(payload=b'code' * 63 + b'cod3')
         (self.app / 'Frameworks/libmetalirconverter.dylib').write_bytes(modified)
         with self.assertRaisesRegex(ValueError, 'not the fetched side image'):
-            self.embed()
+            self.embed(run_checks=False)
+        self.current()
+        self.embed()
         (self.app / 'Frameworks/libmetalirconverter.dylib').write_bytes(self.image)
+        with self.assertRaisesRegex(ValueError, 'ships no shader converter'):
+            self.embed()
+        (self.app / 'Frameworks/libmetalirconverter.dylib').unlink()
         (self.app / 'PlugIns/Other.appex').mkdir(parents=True)
-        (self.app / 'PlugIns/Other.appex/Other').write_bytes(core_pin_test.core_binary())
-        with self.assertRaisesRegex(ValueError, 'only XeniaCore'):
+        (self.app / 'PlugIns/Other.appex/Other').write_bytes(core_pin_test.core_binary(
+            dependencies=('/usr/lib/libSystem.B.dylib', '@rpath/libmetalirconverter.dylib')))
+        with self.assertRaisesRegex(ValueError, 'Other loads the shader converter'):
             self.embed()
 
     def test_the_payload_rule_and_the_evidence(self):

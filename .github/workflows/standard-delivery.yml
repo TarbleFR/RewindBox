@@ -463,10 +463,10 @@ jobs:
     - name: Detect pinned engine components
       id: engines
       run: python3 -B .github/diagnostics/standard_delivery.py engines
-    - name: Download and authenticate the pinned XeniaCore engine and its shader converter
+    - name: Download and authenticate the pinned XeniaCore engine and its side images
       if: ${{ steps.engines.outputs.xenia == 'true' }}
       run: python3 -B .github/diagnostics/standard_delivery.py download-engine xenia
-    - name: Verify the pinned XeniaCore engine and its shader converter
+    - name: Verify the pinned XeniaCore engine and its side images
       if: ${{ steps.engines.outputs.xenia == 'true' }}
       run: python3 -B .github/diagnostics/standard_delivery.py verify-engine xenia
     - name: Download and authenticate the pinned S2Arm engine, preparation library and system data
@@ -710,7 +710,9 @@ jobs:
       run: python3 build-utils/melonx/package_runtime.py --embed build/ios/DolphinDerivedData/Build/Products/Release-iphoneos/Runner.app
     - name: Embed the standalone MeloNX MoltenVK with its provenance and Apache-2.0 notice
       run: python3 build-utils/melonx/package_standalone_moltenvk.py --embed build/ios/DolphinDerivedData/Build/Products/Release-iphoneos/Runner.app
-    - name: Embed the pinned XeniaCore engine and its shader converter, then check the app
+    # Side images: the ones the manifest names (components.xenia.sideImages), fetched to dist/xenia-side by
+    # download-engine; none since the XeniOS 2.3.5 Core, Apple's shader converter for the earlier ones.
+    - name: Embed the pinned XeniaCore engine and its side images, then check the app
       if: ${{ steps.engines.outputs.xenia == 'true' }}
       shell: bash
       run: |
@@ -720,7 +722,9 @@ jobs:
         mkdir -p "$APP/Frameworks"
         rm -rf "$APP/Frameworks/XeniaCore.framework" "$APP/Frameworks/libmetalirconverter.dylib"
         ditto dist/xenia/XeniaCore.framework "$APP/Frameworks/XeniaCore.framework"
-        cp dist/xenia-side/libmetalirconverter.dylib "$APP/Frameworks/libmetalirconverter.dylib"
+        if [ -f dist/xenia-side/libmetalirconverter.dylib ]; then
+          cp dist/xenia-side/libmetalirconverter.dylib "$APP/Frameworks/libmetalirconverter.dylib"
+        fi
         python3 -B .github/diagnostics/standard_delivery.py embed-engine xenia "$APP"
     - name: Embed the pinned S2Arm engine, system data and notices, then check the app
       if: ${{ steps.engines.outputs.s2arm == 'true' }}
