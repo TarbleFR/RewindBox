@@ -1,0 +1,96 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_dlss.inc b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+index 950ce58ae..d0db9abe8 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dlss.inc
++++ b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+@@ -29,6 +29,7 @@ typedef enum { RBFxOff, RBFxAdaptive, RBFxAlways } RBFxPolicy;
+     _Atomic unsigned ready;
+     BOOL warmTried; unsigned lastTier; int drsMethod;
+     MTLPixelFormat cf, df, mf, of; NSUInteger iw, ih, ow, oh; uint32_t flags;
++    uint64_t evalNs; BOOL renewed;   // RewindBox (lean 0333): dlss_renew; the submit thread's
+ }
+ @end
+ @implementation NvDlss @end
+@@ -180,6 +181,45 @@ static id dlss_make_spatial(const p_dlss *d, id<MTLTexture> c, id<MTLTexture> o,
+     else return [sd newSpatialScalerWithDevice:g_dev];
+     return nil;
+ }
++// The temporal scaler of these four textures and flags (dlss_scaler's own construction, moved here unchanged so that dlss_renew builds the same one); nil when it cannot be made
++static id dlss_make_temporal(Class tc, const p_dlss *d, id<MTLTexture> c, id<MTLTexture> dp, id<MTLTexture> mv, id<MTLTexture> o, float maxs, BOOL m4) {
++    id sc = nil;
++    MTLFXTemporalScalerDescriptor *td = [tc new];
++    td.colorTextureFormat = c.pixelFormat; td.depthTextureFormat = dp.pixelFormat; td.motionTextureFormat = mv.pixelFormat; td.outputTextureFormat = o.pixelFormat;
++    td.inputWidth = c.width; td.inputHeight = c.height; td.outputWidth = o.width; td.outputHeight = o.height;
++    // 输入内容尺寸逐帧给（子矩形大小，动态分辨率）：比例范围放到设备上限
++    td.inputContentPropertiesEnabled = YES; td.inputContentMinScale = 1.0f; td.inputContentMaxScale = maxs;
++    td.autoExposureEnabled = (d->flags & DLF_AUTO_EXPOSURE) != 0;
++    if (m4) { if (@available(macOS 26.0, iOS 26.0, *)) { id comp = present_fx_compiler(); if (comp) sc = [td newTemporalScalerWithDevice:g_dev compiler:comp]; } }
++    else sc = [td newTemporalScalerWithDevice:g_dev];
++    if (sc) [(id<MTLFXTemporalScalerBase>)sc setDepthReversed:(d->flags & DLF_DEPTH_INVERTED) != 0];
++    return sc;
++}
++// RewindBox (lean 0333): the network's own temporal scaler is replaced by a new one when it is about to evaluate a second or more after its last evaluation. IPA 894,
++//   Fire Emblem (04007EF01F8AE000) on the iPhone A18 Pro, two sessions closed by the GPU safe stop: the command buffer that holds only this evaluation (no pass; 5 ms of GPU
++//   in play) ran 3.98 to 4.01 s, first right after a scene change whose frame took 2.07 / 2.52 s on the submit thread (so that long after the evaluation before), then on the
++//   same scaler two frames later, 4 s after the evaluation before, with kIOGPUCommandBufferCallbackErrorTimeout, which stops the session: both a second or more after the
++//   scaler's last evaluation. Why MetalFX stalls there is not known (such errors also come under heavy write-back or paging, lean 0331: not ruled out), so the new scaler is a
++//   recovery and not a cure: nothing of the old one is reused, and the history it loses is that of a picture more than a second old (its first evaluation resets).
++//   While the scaler's evaluations follow one another nothing changes. The time is the scaler's own: with the thermal spatial alternative or the reduced tiers (both off unless
++//   asked for at launch) the scaler that evaluates again after a second or more is replaced too. The new one is made on the submit thread, as the first one is, when the picture
++//   has not been upscaled by it for a second or more (a scene change, a menu, a return from the background); the line below gives the time that took. The scaler in use stays
++//   when the new one cannot be made. Metal 4, temporal, the network's own scaler only (not the reduced tiers'), for every title and device: nothing ties the stall to the
++//   title. Not measured on a device. S2A_RB_FX_RENEW_MS=0: as before (default 1000)
++static int rb_fx_renew_ms(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_FX_RENEW_MS"); long n = e && *e ? atol(e) : 1000; v = n <= 0 ? 0 : n > 60000 ? 60000 : (int)n; } return v; }
++static void dlss_renew(NvDlss *f, const p_dlss *d, id<MTLTexture> c, id<MTLTexture> dp, id<MTLTexture> mv, id<MTLTexture> o) {   // the submit thread, in dlss_eval: f's own temporal scaler is about to evaluate
++    const int ms = rb_fx_renew_ms(); const uint64_t now = bp_now(), last = f->evalNs;
++    if (!ms || f->spatial || !f->m4 || !last || now <= last || now - last < (uint64_t)ms * 1000000ull) return;
++    Class tc = dlss_class("MTLFXTemporalScalerDescriptor");
++    id sc = tc ? dlss_make_temporal(tc, d, c, dp, mv, o, [tc supportedInputContentMaxScaleForDevice:g_dev], YES) : nil;
++    id<MTLFence> fence = sc ? [g_dev newFence] : nil;
++    if (!sc || !fence) return;   // the scaler in use stays
++    [(id<MTLFXTemporalScalerBase>)sc setFence:fence];
++    id old = f->scaler; f->scaler = sc; f->renewed = YES; f->evalNs = 0;
++    defer_obj_unref(old);   // 在飞的命令缓冲可能还在用：等它们完成再放
++    MLOG("DLSS → MetalFX temporal scaler of network %#llx replaced by a new one before frame %llu's evaluation: %.0f ms since its last evaluation (threshold %d ms), made in %.1f ms (RewindBox lean 0333, S2A_RB_FX_RENEW_MS=0 keeps the scaler)",
++         (unsigned long long)f->net, (unsigned long long)atomic_load(&g_cur_frame), (now - last) / 1e6, ms, (bp_now() - now) / 1e6);
++}
+ static NvDlss *dlss_scaler(const p_dlss *d, id<MTLTexture> c, id<MTLTexture> dp, id<MTLTexture> mv, id<MTLTexture> o, NSUInteger cw, NSUInteger ch, BOOL managed) {
+     BOOL m4 = !g_m3; int free_i = -1, hit = -1;
+     for (int i = 0; i < 4; i++) { if (!g_dlss[i]) { if (free_i < 0) free_i = i; continue; } if (g_dlss[i]->net == d->network) hit = i; }
+@@ -192,17 +232,7 @@ static NvDlss *dlss_scaler(const p_dlss *d, id<MTLTexture> c, id<MTLTexture> dp,
+     float maxs = [tc supportedInputContentMaxScaleForDevice:g_dev];
+     double need = MAX((double)o.width / (double)MAX(cw, 1u), (double)o.height / (double)MAX(ch, 1u));
+     id sc = nil; BOOL spatial = NO;
+-    if (tc && need <= maxs + 1e-3) {
+-        MTLFXTemporalScalerDescriptor *td = [tc new];
+-        td.colorTextureFormat = c.pixelFormat; td.depthTextureFormat = dp.pixelFormat; td.motionTextureFormat = mv.pixelFormat; td.outputTextureFormat = o.pixelFormat;
+-        td.inputWidth = c.width; td.inputHeight = c.height; td.outputWidth = o.width; td.outputHeight = o.height;
+-        // 输入内容尺寸逐帧给（子矩形大小，动态分辨率）：比例范围放到设备上限
+-        td.inputContentPropertiesEnabled = YES; td.inputContentMinScale = 1.0f; td.inputContentMaxScale = maxs;
+-        td.autoExposureEnabled = (d->flags & DLF_AUTO_EXPOSURE) != 0;
+-        if (m4) { if (@available(macOS 26.0, iOS 26.0, *)) { id comp = present_fx_compiler(); if (comp) sc = [td newTemporalScalerWithDevice:g_dev compiler:comp]; } }
+-        else sc = [td newTemporalScalerWithDevice:g_dev];
+-        if (sc) [(id<MTLFXTemporalScalerBase>)sc setDepthReversed:(d->flags & DLF_DEPTH_INVERTED) != 0];
+-    }
++    if (tc && need <= maxs + 1e-3) sc = dlss_make_temporal(tc, d, c, dp, mv, o, maxs, m4);   // RewindBox (lean 0333): the construction, unchanged, is dlss_make_temporal
+     if (!sc) {
+         RED_ONCE(144, "DLSS：%lux%lu → %lux%lu 要放大 %.2f 倍，MetalFX 时域放大做不了（上限 %.2f 倍 / 格式 色 %lu 深 %lu 动 %lu 出 %lu），改用 MetalFX 空间放大（没有历史累积，画面更软）",
+                  (unsigned long)cw, (unsigned long)ch, (unsigned long)o.width, (unsigned long)o.height, need, maxs, (unsigned long)c.pixelFormat, (unsigned long)dp.pixelFormat,
+@@ -360,7 +390,9 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+         }
+     }
+     BOOL thermalSpatial = ss && ss == f->thermalSpatial;
+-    BOOL reset = d->reset || (ts && (f->resetAfterSpatial || f->drsWasSpatial || ((drs || fixed) && !f->encoded) || f->lastTier != (unsigned)tier));
++    if (ts && (id)ts == f->scaler) { dlss_renew(f, d, c, dp, mv, o); ts = f->scaler; }   // RewindBox (lean 0333): the network's own temporal scaler evaluates: a new one first when it last did a second or more ago
++    const BOOL own = ts && (id)ts == f->scaler;   // RewindBox (lean 0333): the scaler dlss_renew watches
++    BOOL reset = d->reset || (own && f->renewed) || (ts && (f->resetAfterSpatial || f->drsWasSpatial || ((drs || fixed) && !f->encoded) || f->lastTier != (unsigned)tier));
+     if (f->policy != RBFxOff && (!f->trialLogged || thermalSpatial != f->resetAfterSpatial)) {
+         const char *reason = "nominal";
+         if (!f->thermalSpatial) reason = "unavailable";
+@@ -482,6 +514,7 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+     }
+     // 后一侧：下一个编码器开时做全屏障（不按放宽的上一遍结尾算），也不沿用「上一编码器已全屏障」的证明
+     g_last_end_relaxed = 0; main_barrier_reset();
++    if (own) { f->evalNs = bp_now(); f->renewed = NO; }   // RewindBox (lean 0333): the time of this evaluation (dlss_renew)
+     f->encoded=YES;
+     f->drsWasSpatial = preparedSpatial != nil;
+     f->resetAfterSpatial = thermalSpatial;
