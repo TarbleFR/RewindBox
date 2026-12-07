@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "2cf9338240e99f5ca1057afbee5ebf47d020c340",
-  "run": 47660041487,
-  "job": 146115253056,
+  "source": "866451b57cd953a14f12be9078b8db13a78bacfb",
+  "run": 47708980154,
+  "job": 146269966362,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 15991994080,
-  "name": "MeloNX-engine-2cf9338240e99f5ca1057afbee5ebf47d020c340",
-  "bytes": 101713356,
-  "sha256": "bffd9deb2afbf46f4af37c4a7fa23b09230ab5b7451347c9b0fd27f9b417a404",
-  "expiresAt": "2027-03-06T14:18:20Z",
+  "artifact": 16013060859,
+  "name": "MeloNX-engine-866451b57cd953a14f12be9078b8db13a78bacfb",
+  "bytes": 101719342,
+  "sha256": "56113cd165724fced7d6576040d70fe7d0e9dc6ba5fe6c54ba6e3a285275baf6",
+  "expiresAt": "2027-03-06T22:15:34Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "e65684fc08d3bf9b951c48628dfc3855e54ba3d0dd926bdffaffc51d2d01fd1d",
-      "bytes": 39458656
+      "sha256": "508f73e702808d2b0bcc66562422644ec5fb6ac30b950e144ff663b3441d8334",
+      "bytes": 39458664
     },
     "iossimulator-arm64": {
-      "sha256": "c0cc6631d15157e6f828ee287d87e461aaa4872735a3941300adc8855253fef9",
+      "sha256": "35b42cbb53f0c4351c4b60b75fdd22e02366b6f872e8ec6650c0f59065fad2f1",
       "bytes": 39783544
     }
   },
   "identities": {
-    "ios-arm64": "e245ddf51adaa4a8301288daaac7c1cc70c2e82704ca2b8bc88f649cd1c9f5e2",
-    "iossimulator-arm64": "e3ae133d805e4119af8f289649f1132201d23d613232f645db1df27d062a5cb9"
+    "ios-arm64": "34263bbcf912b58d48de3c9f6135a449202b17f65eb11aa8d5cce4af2127e62e",
+    "iossimulator-arm64": "d8d07bfb65b3c4c0bc31373653a8ba200ecc2c6e590ab4e2bdd0932cac5ed752"
   },
-  "contractSha256": "470f7a051f55213dbd88e03c06445cf9c2898ece1927db5c333917d4ab6abeb3",
-  "resultSha256": "f24dffb3240d0dc4c60be7e5abf5eea7c438d14d5d514d6ac94c60d301c74ccb",
-  "packagedFingerprint": "3f668b8279ed5ce627eb00ce7b8050f3d88668e0cb3f326fe90faffd8d037a98",
+  "contractSha256": "2fa2816ab8dc79cbcfde5a5334e9c7f996932414df7526c1ed04e047a103306a",
+  "resultSha256": "9d870235adf60f8fd50e1c50ff95a1abcc0e3a64ceae4ae4f1f50a0cf080f8e7",
+  "packagedFingerprint": "ac217b1c7d98dab6c31b3291f146920d8c642beb9c0deb066501dc456e0a4b1f",
   "replaces": {
-    "source": "5b429845e9e759c0eee72f929324426eccf4d0fb",
-    "run": 47646900416,
-    "artifact": 15987425015,
-    "packagedFingerprint": "90180d4426da8043fa9a8094ccf141f661dae5ecac879344d0ed21a72efd2dca",
-    "reason": "MeloNX Option 1 clean reset onto pre-AutoResearch Phase 12 base (f32131dc1, IPA 867) following full audit of Build 890 (Phase 23) and Phases 13-23: removes 72 unvalidated AutoResearch and rescue adapters (-12,795 LOC; 296 adapter calls vs 366; 325 preparationInputs / 252 preparedMembers / 162 productionChanges; blocking LOH compaction left OFF by default to avoid 1.72 s freezes) while keeping/porting 4 standalone adapters on f32131dc1: (1) adapt_uma_donor_and_diskcache_p20.py (DonatedMemory Clean+Dirty coalescing, out-of-lock clear, O(log N) InsertFreeLocked, MADV_FREE_REUSABLE, UMA resident-first reuse, DetailedSnapshot preserving 3-ulong ABI; DiskCache zero-LOH reads), (2) adapt_paged_texture_array.py (1024-slot SOH pages for large bindless TextureArray), (3) adapt_paged_image_array.py (1024-slot SOH pages for ImageArray + null-safe view access), and (4) adapt_clean_correctness_fixes.py (VtgAsComputeState.RunFragment IB routing via BufferManager.SetIndexBuffer, ExtraArrayBindingTable 4-bank Gfx/Compute separation + Clear on CommitComputeBindings/Rebind, PipelineBase ctor DynamicState.ForceAllDirty, PipelineBase.SetVertexBuffers null-slot clear preserving AttributeScalarAlignment, VertexBufferUpdater 33-slot NativeArray allocation + bounds guard); host verification: 23 .NET 10 Release projects compiled with 0 errors, contract 568/568 + recovery 24/24 PASS; authenticated build-smoke (run 47660041487) with 47 ABI exports and 2 ARM64 simulator sessions only; physical iPhone 16 Pro Max (A18 Pro) validation remains NON_CONCLUANT until measured on device."
+    "source": "2cf9338240e99f5ca1057afbee5ebf47d020c340",
+    "run": 47660041487,
+    "artifact": 15991994080,
+    "packagedFingerprint": "3f668b8279ed5ce627eb00ce7b8050f3d88668e0cb3f326fe90faffd8d037a98",
+    "reason": "IPA 892 live capture of 6 December 2026, Hogwarts Legacy (two sessions that ended in play, in the foreground, with no fatal signal and no stop of the engine in the journals: cause not established): the device at 4 to 10 % of its memory available with memory warnings while the process kept 1.9 to 2.5 GiB of headroom to its own limit (the guest memory is charged to the two memory helpers), and 155 to 277 MiB left free in the large object heap before 16 of 19 journaled background collections, never given back in play. One adapter added on the Option 1 Core 2cf933824, adapt_device_pressure_compaction.py (EmbeddedMemory.cs, EmbeddedSession.cs): in play, when kern.memorystatus_level is 8 % or less and gen2 plus LOH fragmentation is 128 MiB or more, one blocking compacting collection through the existing Compact gate gives that space back to iOS, in a present gap of 100 ms or after the rule held 10 s; never in the first 10 s after the first frame, in a host pause, on an unconstrained host, while a render drain is in flight or after a stop request; at most once a minute and 8 a session, 5 min of rest after a compaction that gave back less than 64 MiB of committed heap or paused more than 400 ms. RAM donors, JIT, caches and collector settings unchanged. 326 preparationInputs / 252 preparedMembers; host verification: 10 source checks, 21 + 26 executed probe checks against the host collector, 24 of 24 injected faults detected, contract 568/568; authenticated build-smoke (run 47708980154) with 47 ABI exports and 2 ARM64 simulator sessions only, the rule's four methods present in the ios-arm64 symbols. Expected and not measured: 230 to 290 MiB given back per compaction for a pause of 0.1 to 0.7 s; whether it keeps a session from ending is unknown; no FPS gain claimed; physical iPhone validation remains NON_CONCLUANT until measured on device."
   }
 }
