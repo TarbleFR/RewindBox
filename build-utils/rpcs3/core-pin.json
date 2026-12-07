@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 958,
- "note": "RPCS3 Core 958 = Core 957 + ZCULL final-memory accesses without the location switch (5 files, no new header): REWINDBOX_ZCULL_FINAL_MEMORY_958, from the December 2026 GTA V (BLES01807) capture of Core 957 (switch to the upstream mode at the first ZCULL report, then 333 sync waits and 1.43 s of the RSX thread per 5 s window). On 16 KiB host pages the RSX thread (labels, notify slots, conditional render results, forwarded reports), SPU DMA inside the GCM label area and guest accesses the access violation handler completes reach labels, notify slots and written reports of a page ZCULL holds locked through the unprotected view, with or without the on-demand lever; an access to a pending report still switches the location, as upstream. Same bytes; no new counter. Independent review findings addressed; host checks only. Compilation-only route: the Apple host harnesses were not run. Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Not run on an iPhone.",
+ "build": 959,
+ "note": "RPCS3 Core 959 = Core 958 + the RSX idle event wait on a jump to itself and the opaque iOS present (5 files, no new header). REWINDBOX_RSX_SPIN_WATCH_959, from the December 2026 GTA V (BLES01807) capture of Core 957 (791,936 RSX FIFO yields and 882,941 Mach traps in a 5 s window, no turn of the event wait): in the memory-watch state (a jump to itself) the bounded WFE turns of the idle loop watch the jump word the guest patches instead of yielding at once on a PUT already past the jump. REWINDBOX_OPAQUE_PRESENT_959, from the blue artifacts reported in GTA V cutscenes, gone in screenshots and recordings: the image handed to the opaque CAMetalLayer is opaque (Bilinear, MetalFX and FSR outputs of a whole surface drawn by the calibration pass, which writes alpha 1, in place of the transfer that carried the guest alpha; bars cleared to opaque black; Nearest and cropped-surface transfers followed by an alpha-only write; swapchain framebuffers kept until the swapchain is rebuilt instead of rebuilt each frame); RGB values unchanged. No new counter. Two independent reviews found no correctness bug; their two cost findings were fixed (swapchain framebuffers kept in the cache, FSR drawn by the calibration pass) and a stale comment corrected. Host checks only. Compilation-only route: the Apple host harnesses were not run. Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Not run on an iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -15,41 +15,41 @@
     "Read the declared Core build",
     "Select the retained Core toolchain",
     "Restore compiler objects of the same frozen recipe",
-    "Authenticate the Core 958 source closure and the native dependency",
+    "Authenticate the Core 959 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 958",
-    "Verify the actual binary and write its Core 958 identity",
+    "Compile and link the actual iPhone Core 959",
+    "Verify the actual binary and write its Core 959 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 958 without an application delivery",
+    "Upload the verified Core 959 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Preserve real diagnostics including partial failures"
    ],
-   "source": "2ba69c176571761830f63710cb3d11f6fed459b9",
-   "run": 47821235947,
+   "source": "b802898d25c6356f5bd852b4125112a05a5d6c49",
+   "run": 47833902701,
    "attempt": 1,
-   "job": 146635985731,
-   "artifact": 16062026781,
-   "name": "RPCS3Core-958-2ba69c176571761830f63710cb3d11f6fed459b9",
-   "bytes": 30671561,
-   "sha256": "a28e25a582b5da53c6e02bceda85585b69196934d6a215802e48d53150c4f2bc",
-   "expiresAt": "2027-01-06T12:53:59Z"
+   "job": 146679641329,
+   "artifact": 16068440918,
+   "name": "RPCS3Core-959-b802898d25c6356f5bd852b4125112a05a5d6c49",
+   "bytes": 30672817,
+   "sha256": "d7605b3cda0e002a9e9535d191ba5b318c6c4ef43bf5d129887031c07741bb3a",
+   "expiresAt": "2027-01-06T14:04:38Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core958",
-  "dylibBytes": 81325056,
-  "dylibSha256": "764f151869193f8d7bf19568043d1ecf4ec0822912efee746430b20feb8b3605",
-  "identitySha256": "e9e6255d67bc5cb12109e6cba951210e574bc90b1af88aae909d00981c06b04b",
+  "type": "rpcs3-ios-core959",
+  "dylibBytes": 81325344,
+  "dylibSha256": "a5a054223a7be948d1d1ca26a1d3db2cedec20f0e304cd8d2fa50f4e1e46621f",
+  "identitySha256": "49e71926bf4ddc7f218eecf97c2e19492b0ef8dce2a8cff7deb61e5bdf4aafc2",
   "proofMember": "core610-proof.json",
-  "proofSha256": "b1457dc976a9d693a30af7227151c3a63e283f07da36450486dcbfca0079ddb5",
-  "payloadFingerprint": "4b99e8fb142c594990439f3df8f0a66b741b31940cbb443da3d2c9c9e488631f"
+  "proofSha256": "e5bc05078f59a0d83838b2dea208ea69a609f226b319b682e8ad3722c3075a6a",
+  "payloadFingerprint": "a1a9caceacb75cd423b18dd925f8cd04ee1f13a115e6038c8739e801ec5804bd"
  },
  "canonical": {
-  "patchSha256": "e8d17c7cebf05f66946e324445c2c2e2aea0a03897a3ddd3c8df5dc8d3dbb2e1",
+  "patchSha256": "2017d2d92c27711f7cc93009bf1f2e3032f0c440835ef8f7475d120f8e6f8660",
   "postimages": 537,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -309,9 +309,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "ec91d8814302b6ff59f6c925331016f0ed383817",
-  "run": 47717672585,
-  "artifact": 16016828033,
-  "payloadFingerprint": "2b576856b9a87668538e4225a799abb837ea9285cea0407493039b40aec3845b"
+  "source": "2ba69c176571761830f63710cb3d11f6fed459b9",
+  "run": 47821235947,
+  "artifact": 16062026781,
+  "payloadFingerprint": "4b99e8fb142c594990439f3df8f0a66b741b31940cbb443da3d2c9c9e488631f"
  }
 }
