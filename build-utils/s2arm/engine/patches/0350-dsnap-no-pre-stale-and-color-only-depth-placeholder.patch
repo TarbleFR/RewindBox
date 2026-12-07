@@ -1,0 +1,330 @@
+From 1b001fcdd557352fe6506870e40d0cda0e1eac78 Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Tue, 8 Dec 2026 00:17:55 +0100
+Subject: [PATCH] nvn+dsh: keep pre-draw depth snapshot for depth-writing
+ draws, DEPTH_FUNC_NEVER, and color-only depth placeholder
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m     |  55 +++++++++---
+ graphics/nvn/gfx/nvn/nvn_refl.h    |   1 +
+ graphics/nvn/gfx/nvn/nvn_refl.m    |   1 +
+ graphics/tools/direct/dsh/Dsh.cs   |   1 +
+ graphics/tools/direct/dsh/Taint.cs | 134 +++++++++++++++++++++++++++++
+ 5 files changed, 182 insertions(+), 10 deletions(-)
+ create mode 100644 graphics/tools/direct/dsh/Taint.cs
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index e950a2ce5..b4e008c2f 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -23589,7 +23589,8 @@ static void rb_dsnap_tess_writes(void) {
+     dsnap_flush_after();
+     const unsigned before = dsnap_bits();
+     const int strict = rb_dsnap_strict();
+-    const rb_dsnap_draw dd = {S.ds.dt, S.ds.dw, S.ds.st, S.st_wmask[0], S.st_wmask[1], {S.ds.fail_f, S.ds.zfail_f, S.ds.zpass_f, S.ds.fail_b, S.ds.zfail_b, S.ds.zpass_b}};
++    rb_dsnap_draw dd = {S.ds.dt, S.ds.dw, S.ds.st, S.st_wmask[0], S.st_wmask[1], {S.ds.fail_f, S.ds.zfail_f, S.ds.zpass_f, S.ds.fail_b, S.ds.zfail_b, S.ds.zpass_b}};
++    if (S.ds.dt && S.ds.df == NVN_DEPTH_FUNC_NEVER) dd.dw = 0;   // upstream a6f629e7c: DEPTH_FUNC_NEVER never writes depth
+     if (R.rt.depth) {
+         const uint64_t dser = R.rt.depth->serial, dlo = R.rt.depth->mem ? (uint64_t)(uintptr_t)R.rt.depth->mem : 0, dsz = R.rt.depth->L.size;
+         if (rb_dsnap_stales(&dd, strict, 0)) { rb_dsnap_cache_stale_tex(g_dsnap.m, dser, dlo, dsz, 1, 1); g_dsnap.after_d = 1; g_dsnap.after_s = 1; g_dsnap.after_ser = dser; g_dsnap.after_lo = dlo; g_dsnap.after_size = dsz; }
+@@ -23611,6 +23612,25 @@ static void rb_dsnap_wait_note(const sync_t *s) {
+ enum { DSNAP_POOL = 6 };
+ static uint64_t g_dsnap_made, g_dsnap_reused;
+ static uint64_t g_rb_depth_direct;
++static __strong id<MTLTexture> g_dsnap_ph[4]; static int g_dsnap_ph_next;
++static id<MTLTexture> dsnap_placeholder(MTLPixelFormat pf, MTLTextureType tt, NSUInteger samples) {   // upstream ddc4a6aa4: 1x1 depth placeholder when depth sample only feeds color RGB in a depth-only pass
++    if (!samples) samples = 1;
++    for (int i = 0; i < 4; i++) if (g_dsnap_ph[i] && g_dsnap_ph[i].pixelFormat == pf && g_dsnap_ph[i].textureType == tt && g_dsnap_ph[i].sampleCount == samples) return g_dsnap_ph[i];
++    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:1 height:1 mipmapped:NO];
++    if (tt == MTLTextureType2DMultisample) { d.textureType = tt; d.sampleCount = samples; }
++    d.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView; d.storageMode = MTLStorageModePrivate;
++    id<MTLTexture> n = [g_dev newTextureWithDescriptor:d]; if (!n) return nil;
++    res_add(n); if (g_dsnap_ph[g_dsnap_ph_next]) defer_obj_release(g_dsnap_ph[g_dsnap_ph_next]);
++    g_dsnap_ph[g_dsnap_ph_next] = n; g_dsnap_ph_next = (g_dsnap_ph_next + 1) & 3; return n;
++}
++static uint64_t dsnap_px_bytes(MTLPixelFormat pf) {   // upstream ddc4a6aa4: depth/stencil pixel byte width for g_fb_bytes
++    switch (pf) { case MTLPixelFormatDepth16Unorm: return 2; case MTLPixelFormatDepth32Float: return 4; case MTLPixelFormatDepth32Float_Stencil8: return 5;
++        case MTLPixelFormatStencil8: return 1;
++#if TARGET_OS_OSX
++        case MTLPixelFormatDepth24Unorm_Stencil8: return 4;
++#endif
++        default: return (uint64_t)MAX(mtl_pf_bytes(pf), 1u); }
++}
+ static id<MTLTexture> dsnap_storage(MTLPixelFormat pf, NSUInteger bw, NSUInteger bh, NSUInteger tl, NSUInteger nl) {
+     static __strong id<MTLTexture> pool[DSNAP_POOL]; static uint64_t used[DSNAP_POOL], tick;
+     NSUInteger w = mip_extent(bw, tl), h = mip_extent(bh, tl); int n = snap_pool_on() ? DSNAP_POOL : 1, at = 0;
+@@ -23693,6 +23713,8 @@ static void rb_reuse_session_reset(void) {
+     for (int k = 0; k < 2; k++) { while (sp[k]->n) { int i = --sp[k]->n; res_remove(sp[k]->t[i]); sp[k]->t[i] = nil; } sp[k]->held = 0; }
+     dsnap_stale();
+     g_dsnap.use = nil;
++    for (int pi = 0; pi < 4; pi++) { if (g_dsnap_ph[pi]) { res_remove(g_dsnap_ph[pi]); g_dsnap_ph[pi] = nil; } }
++    g_dsnap_ph_next = 0;
+     for (int di = 0; di < RB_DSNAP_SLOTS; di++) {
+         g_dsnap.snap[di] = nil;
+         g_dsnap.v[di][0].src = nil; g_dsnap.v[di][0].use = nil;
+@@ -23775,7 +23797,7 @@ static int fb_depth_alias_match(int tid, uint64_t ser, const alias_key *sampled)
+     pthread_mutex_lock(&g_rmu); void *tv = NULL; tex_fast_rid(tid, &tv); id<MTLTexture> t = (__bridge id<MTLTexture>)tv; pthread_mutex_unlock(&g_rmu);
+     return ds && t && (ds.parentTexture ?: ds) == (t.parentTexture ?: t);
+ }
+-static void fb_prepare_depth_tid(NvProg *pr, NvShader *fs, int tid, uint64_t sampled_ser, int reg, int *settled) {
++static void fb_prepare_depth_tid(NvProg *pr, NvShader *fs, int tid, uint64_t sampled_ser, int reg, int texu, int *settled) {
+     const tex_t *datt = R.rt.depth;
+     if (!datt || g_fb_n >= 4) return;
+     const uint64_t ser = datt->serial;
+@@ -23784,6 +23806,17 @@ static void fb_prepare_depth_tid(NvProg *pr, NvShader *fs, int tid, uint64_t sam
+     if (!t || dup) return;
+     id<MTLTexture> base = t.parentTexture ? t.parentTexture : t; NSUInteger tl = t.parentTexture ? t.parentRelativeLevel : 0, ts = t.parentTexture ? t.parentRelativeSlice : 0;
+     if (t.textureType != MTLTextureType2D || t.sampleCount != 1 || base.parentTexture) { RED_ONCE(179, "same-pass depth sampling: the sampled view cannot be copied whole (type %lu samples %lu, shader %s); left as is", (unsigned long)t.textureType, (unsigned long)t.sampleCount, fs->key); return; }
++    if (!texu && reg >= 0 && reg < 256 && (fs->rf.tex_color_only[reg >> 6] >> (reg & 63) & 1) && fs->rf.color_known) {   // upstream ddc4a6aa4: sample only feeds color RGB and this pass writes no color
++        int wr = 0; for (int i = 0; i < R.rt.n && i < 8 && !wr; i++) wr = R.rt.color[i] && (fs->rf.color_mask >> i & 1) && ((S.chmask.mask >> (4 * i)) & 0xf);
++        if (!wr) {
++            id<MTLTexture> ph = dsnap_placeholder(base.pixelFormat, t.textureType, t.sampleCount);
++            if (ph) {
++                if (g_fb_use[g_fb_n] && g_fb_use[g_fb_n] != ph) defer_obj_unref(g_fb_use[g_fb_n]);
++                g_fb_src[g_fb_n] = t; g_fb_use[g_fb_n] = ph; g_fb_rid[g_fb_n] = ph.gpuResourceID._impl; g_fb_n++; g_fb_hits++;
++                return;
++            }
++        }
++    }
+     NSUInteger nl = t.mipmapLevelCount;
+     const int want_st = rb_dsnap_pf_is_stencil(t.pixelFormat);
+     const uint64_t cur_ser_mut = rb_dsnap_ser_mut();
+@@ -23861,10 +23894,11 @@ static void fb_prepare_depth_tid(NvProg *pr, NvShader *fs, int tid, uint64_t sam
+     if (g_enc) rp_end();
+     id e = blit();
+     const MTLPixelFormat rb_bpf = base.pixelFormat;
++    const uint64_t dpb = dsnap_px_bytes(rb_bpf);
+     for (NSUInteger l = 0; l < nl; l++) { NSUInteger w = mip_extent(base.width, tl + l), h = mip_extent(base.height, tl + l);
+         enc_b_copy_texture(e, base, ts, tl + l, MTLOriginMake(0, 0, 0), MTLSizeMake(w, h, 1), snap, 0, l, MTLOriginMake(0, 0, 0));
+         if (rb_pass_why_on()) rb_fb_depth_note(rb_bpf, (uint64_t)w * h);
+-        g_fb_bytes += (uint64_t)w * h * (uint64_t)MAX(mtl_pf_bytes(rb_bpf), 1u); }
++        g_fb_bytes += (uint64_t)w * h * dpb; }
+     id<MTLTexture> use = nil;
+     if (rb_fb_direct_snap_on() && t.pixelFormat == snap.pixelFormat &&
+         t.width == snap.width && t.height == snap.height && nl == snap.mipmapLevelCount) {
+@@ -23909,22 +23943,23 @@ static void fb_prepare_depth_tid(NvProg *pr, NvShader *fs, int tid, uint64_t sam
+ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_prepare (below) follows it with the fragment stage's mark
+     g_draw_seq++; g_fb_n = 0; g_fbt.on = 0; g_fbt.fn = nil; g_fb_want_load = 0;
+     fsig_tex_reset();   // RewindBox (patch 0067): the textures this draw samples are noted from here (fsig_tex_note)
+-    {   // a draw that may write depth / stencil changes what the copy holds: stale before it and after it (patches 0314/0425/0436/0654)
++    {   // a draw that may write depth / stencil leaves the pre-draw snapshot readable during this draw and stales after it (upstream a6f629e7c; strict keeps pre-stale)
+         dsnap_flush_after();
+         const unsigned before = dsnap_bits();
+         const int strict = rb_dsnap_strict();
+-        const rb_dsnap_draw dd = {S.ds.dt, S.ds.dw, S.ds.st, S.st_wmask[0], S.st_wmask[1], {S.ds.fail_f, S.ds.zfail_f, S.ds.zpass_f, S.ds.fail_b, S.ds.zfail_b, S.ds.zpass_b}};
++        rb_dsnap_draw dd = {S.ds.dt, S.ds.dw, S.ds.st, S.st_wmask[0], S.st_wmask[1], {S.ds.fail_f, S.ds.zfail_f, S.ds.zpass_f, S.ds.fail_b, S.ds.zfail_b, S.ds.zpass_b}};
++        if (S.ds.dt && S.ds.df == NVN_DEPTH_FUNC_NEVER) dd.dw = 0;
+         if (R.rt.depth) {
+             const uint64_t dser = R.rt.depth->serial, dlo = R.rt.depth->mem ? (uint64_t)(uintptr_t)R.rt.depth->mem : 0, dsz = R.rt.depth->L.size;
+             if (rb_dsnap_stales(&dd, strict, 0)) {
+-                rb_dsnap_cache_stale_tex(g_dsnap.m, dser, dlo, dsz, 1, 1);
++                if (strict) rb_dsnap_cache_stale_tex(g_dsnap.m, dser, dlo, dsz, 1, 1);
+                 g_dsnap.after_d = 1; g_dsnap.after_s = 1; g_dsnap.after_ser = dser; g_dsnap.after_lo = dlo; g_dsnap.after_size = dsz;
+             } else if (rb_dsnap_stencil_writes(&dd, strict)) {
+-                rb_dsnap_cache_stale_tex(g_dsnap.m, dser, dlo, dsz, 0, 1);
++                if (strict) rb_dsnap_cache_stale_tex(g_dsnap.m, dser, dlo, dsz, 0, 1);
+                 g_dsnap.after_d = 0; g_dsnap.after_s = 1; g_dsnap.after_ser = dser; g_dsnap.after_lo = dlo; g_dsnap.after_size = dsz;
+             }
+         }
+-        dsnap_note(before, RB_DSW_DRAW); }
++        if (strict) dsnap_note(before, RB_DSW_DRAW); }
+     if (!g_enc) memset(g_fb_dirty, 0, sizeof g_fb_dirty);   // no pass open: the last one ended and its writes are in memory (g_fb_dirty is only reset when a pass opens; a stale 1 sent the first self-sampling draw of the next pass to ④)
+     if (g_fbc.forcing) { g_fbt.on = 1; memcpy(g_fbt.fx, g_fbc.fx, sizeof g_fbt.fx); g_fbt.fbmask = g_fbc.fbmask; memcpy(g_fbt.lmap, g_fbc.lmap, 8); g_fbt.fn = g_fbc.fn; return; }   // 双画检查的第二遍：强制 ⑤
+     if (g_fb_rebind) { if (!rb_fb_dirty_narrow_on()) args_dirty_all(); g_fb_rebind = 0; }   // the previous draw had a substituted binding: re-encode with the original bindings this time. RewindBox (patch 0324): by fb_prepare, the fragment stage, when the substitution changed
+@@ -23952,7 +23987,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+                     if (ser && (dser == ser || (dp && dp == (uint64_t)(uintptr_t)st->pool && dof == st->off))) { alias_key_of(&sampled, st); ok = 1; }
+                 }
+                 pthread_mutex_unlock(&g_rmu);
+-                if (ok && fb_depth_alias_match(tid, ser, &sampled)) fb_prepare_depth_tid(pr, fs, tid, ser, b->reg, &settled);
++                if (ok && fb_depth_alias_match(tid, ser, &sampled)) fb_prepare_depth_tid(pr, fs, tid, ser, b->reg, 1, &settled);
+             }
+         }
+     }
+@@ -23986,7 +24021,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+                 pthread_mutex_unlock(&g_rmu);
+                 if (have_sampled) dmatch = fb_depth_alias_match(tid, ser, &sampled);
+             }
+-            if (dmatch) { fb_prepare_depth_tid(pr, fs, tid, ser, b->reg, &settled); continue; }
++            if (dmatch) { fb_prepare_depth_tid(pr, fs, tid, ser, b->reg, 0, &settled); continue; }
+         }
+         for (int k = 0; k < R.rt.n && k < 8 && g_fb_n < 4; k++) {
+             const tex_t *attachment = R.rt.color[k]; if (!attachment) continue;
+diff --git a/graphics/nvn/gfx/nvn/nvn_refl.h b/graphics/nvn/gfx/nvn/nvn_refl.h
+index 59e101840..ec96e8fb2 100644
+--- a/graphics/nvn/gfx/nvn/nvn_refl.h
++++ b/graphics/nvn/gfx/nvn/nvn_refl.h
+@@ -109,6 +109,7 @@ typedef struct {
+     // 10-30 遍内自采样改片上读取（nvn_mtl.m fb_tile_try）：fragment - fc_proj 第 i 个可改采样是投影屏幕坐标（in.m.xy / in.m.w，dmsh_fetch proj_uv）；
+     //   vertex - scr_uv 第 L 位 = 插值量 locn L 是本顶点裁剪坐标的屏幕坐标（.x = (P.x + P.w) / 2、.y = (P.w - P.y) / 2、.w = P.w，main0 与 main0_z 都成立，dmsh_build scr_uv_locns）
+     uint32_t fc_proj, scr_uv;
++    uint64_t tex_color_only[4];   // upstream ddc4a6aa4 (Taint.cs): fragment texture slots 0..255 whose sample only feeds color RGB
+     uint8_t *c1;             // c1 constant segment as-is (B): c1_len bytes, malloc'd by nvn_refl_from_json (NULL without one). It was a 4 KB array; Hyrule Warriors: Age of Calamity has 6 KB segments (its soldiers' vertex shaders)
+ } nvn_refl;
+ 
+diff --git a/graphics/nvn/gfx/nvn/nvn_refl.m b/graphics/nvn/gfx/nvn/nvn_refl.m
+index 53eba2e41..cc5641aaf 100644
+--- a/graphics/nvn/gfx/nvn/nvn_refl.m
++++ b/graphics/nvn/gfx/nvn/nvn_refl.m
+@@ -225,6 +225,7 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
+             for (NSNumber *r in fe[@"mixed_regs"]) if (r.intValue >= 0 && r.intValue < 256) o->fc_mixed[r.intValue >> 6] |= 1ull << (r.intValue & 63);
+             for (NSDictionary *u in fe[@"outputs"]) { if (o->nfo >= 4) FAIL("more than 4 fetch outputs"); o->fo_color[o->nfo++] = (uint8_t)[u[@"color"] intValue]; }
+         }
++        for (NSNumber *r in [j[@"tex_color_only"] isKindOfClass:[NSArray class]] ? j[@"tex_color_only"] : @[]) if ([r isKindOfClass:[NSNumber class]] && r.intValue >= 0 && r.intValue < 256) o->tex_color_only[r.intValue >> 6] |= 1ull << (r.intValue & 63);
+         for (NSDictionary *u in j[@"first_store"]) { if (![u isKindOfClass:[NSDictionary class]]) FAIL("first_store entry is not an object"); if (o->nfirst >= 4) FAIL("more than 4 first-invocation stores");
+             int reg = [u[@"reg"] intValue], word = [u[@"word"] intValue];
+             // 反射里的 reg 是着色器内存储缓冲的序号（绑定项的 index，graphics/tools/direct/dsh/Dsh.cs first_store），宿主派发时按 NVN 存储槽取缓冲（S.ssbo[5][reg]）：
+diff --git a/graphics/tools/direct/dsh/Dsh.cs b/graphics/tools/direct/dsh/Dsh.cs
+index 84d8025f5..c6f169bfd 100644
+--- a/graphics/tools/direct/dsh/Dsh.cs
++++ b/graphics/tools/direct/dsh/Dsh.cs
+@@ -491,6 +491,7 @@ namespace S2A.Dsh
+                 refl["c1"] = Convert.ToHexStringLower(c1); refl["notes"] = notes; refl["drv_reads"] = dr; refl["drv_unfillable"] = Unfillable(dr);
+                 var binds = Reflect(stage, src, res);
+                 refl["bindings"] = binds;
++                if (stage == "ps") refl["tex_color_only"] = DshTaint.ColorOnlyTex(colorAnalysis, JsonNode.Parse(Dumps(binds)).AsArray()).Cast<object>().ToList();   // upstream ddc4a6aa4: slots whose sample only feeds color RGB (skip depth snapshot copy in depth-only passes)
+                 if (first.Count > 0)   // 宿主在派发前按序写这些字（上游参考实现（MIT）反射 first_store：reg = 存储缓冲槽，即该成员 sbuf 绑定的 index）
+                     refl["first_store"] = first.Select(f => (object)new PyDict { ["reg"] = binds.OfType<PyDict>().FirstOrDefault(b => (string)b["msl_name"] == f.Name && (string)b["kind"] == "sbuf")?["index"]
+                         ?? throw new DshError("reflection failed", "first-invocation store to " + f.Name + ", which is no storage buffer binding"), ["word"] = f.Word, ["value"] = f.Value }).ToList();
+diff --git a/graphics/tools/direct/dsh/Taint.cs b/graphics/tools/direct/dsh/Taint.cs
+new file mode 100644
+index 000000000..0ca2f2cff
+--- /dev/null
++++ b/graphics/tools/direct/dsh/Taint.cs
+@@ -0,0 +1,134 @@
++// 片元着色器里「采样结果只流向颜色输出 RGB」的贴图槽（反射 tex_color_only，宿主 nvn_mtl.m fb_prepare_depth_tid 用）。
++// 为什么要：同一遍里采样本遍深度附件，宿主要断遍 + 整张拷深度（#387）。只画深度的遍（这一笔一个颜色都不写）里，若采样结果只进颜色的 RGB，
++//   读出的值没有任何去处，拷贝白做。12-02 01006BB00C6F0000：特效粒子在 2048² 阴影图那遍里按槽 15 做阴影比较采样，结果只写颜色 RGB，每笔断遍 + 拷 2048²
++//   （D-TWYG / D-FNBJ：A16 尖峰窗每帧约 11 次、iPad 砍草约 70 次）。
++// 判法（在 SPIRV-Cross 出的原始 MSL 上，main0 函数体内；保守：拿不准一律算「有去处」，槽不进表）：
++//   ① 种子：对槽 <reg> 的贴图成员 spvDescriptorSet0.<名>，出现它的每一句都必须是「左值 = 右值;」，左值是临时量 _N（可带 .分量 / [下标]），种子 = 这些左值；
++//      出现在别的句式里（作参数单独成句、在条件里、写进输出 / 设备内存等）→ 这个槽不进表
++//   ② 传播到不动点：右值里提到任一污染量的赋值，左值（_N，带分量 / 下标的也按整个 _N 算）也污染
++//   ③ 去处：污染量出现在 if / while / for / switch / return 的条件里、出现在非「_N = …」也非「out.<颜色成员>.<x|y|z 中若干> = …」的句子里
++//      （写颜色的 w / 整个颜色、写深度 / 样本掩码 / 别的输出、设备内存、原子、函数调用语句、discard 条件……）→ 不进表
++//   只有颜色输出（[[color(n)]]）的 x / y / z 分量可以收污染值：alpha 会被 Alpha 测试读，算去处。
++//   函数体里一旦出现 goto / 指针写（->、* 解引用赋值）/ 局部函数调用语句，整份不出表（空表）。
++using System.Collections.Generic;
++using System.Linq;
++using System.Text;
++using System.Text.Json.Nodes;
++using System.Text.RegularExpressions;
++using static S2A.Dsh.Py;
++
++namespace S2A.Dsh
++{
++    public static class DshTaint
++    {
++        static readonly Regex Ident = R(@"\b_\d+\b");
++        static readonly Regex Head = R(@"^\s*(?:else\s+)?(if|while|for|switch)\s*\(");
++        static readonly Regex Assign = R(@"^\s*(?:(?:const\s+)?[A-Za-z_][\w<>, ]*?\s+)?(_\d+)((?:\.[xyzw]+|\[[^\]]*\])*)\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)\s*(.*)$", RegexOptions.Singleline);
++        static readonly Regex OutColor = R(@"^\s*out\.(m_\d+)\.([xyzw]+)\s*=(?!=)\s*(.*)$", RegexOptions.Singleline);
++        static readonly Regex SideEffect = R(@"\batomic_|\.write\(|\.atomic_|\bfence\b|->");   // 右值里带写内存的调用：污染值会写出去
++        static readonly Regex Decl = R(@"^\s*(?:const\s+)?[A-Za-z_][\w<>, ]*?\s+_\d+(?:\[[^\]]*\])?\s*$");
++
++        /// <summary>→ 采样结果只流向颜色输出 RGB 的贴图槽（升序；拿不准的槽不列）</summary>
++        public static List<long> ColorOnlyTex(string msl, JsonArray bindings)
++        {
++            var res = new List<long>();
++            int i0 = msl.IndexOf("fragment main0_out main0(", System.StringComparison.Ordinal);
++            if (i0 < 0) return res;
++            int h1 = msl.IndexOf(")\n{", i0, System.StringComparison.Ordinal);
++            if (h1 < 0) return res;
++            int b0 = h1 + 2;
++            int depth = 0, b1 = -1;
++            for (int k = b0; k < msl.Length; k++) { if (msl[k] == '{') depth++; else if (msl[k] == '}' && --depth == 0) { b1 = k; break; } }
++            if (b1 < 0) return res;
++            string body = msl.Substring(b0 + 1, b1 - b0 - 1);
++            if (Regex.IsMatch(body, @"\bgoto\b|->|^\s*\*", RegexOptions.Multiline)) return res;
++            var colors = new HashSet<string>();
++            var os = Search(@"struct main0_out\s*\{(.*?)\};", msl, RegexOptions.Singleline);
++            if (os.Success) foreach (Match m in All(@"\b(m_\d+)\s*\[\[color\(\d+\)", os.Groups[1].Value)) colors.Add(m.Groups[1].Value);
++            var stmts = Split(body);
++            if (stmts == null) return res;
++            var tex = new SortedDictionary<long, List<string>>();
++            foreach (var b in bindings)
++                if (b is JsonObject o && o["kind"] is JsonNode k && (string)k == "tex" && o["msl_name"] is JsonNode n && o["reg"] is JsonNode r && !string.IsNullOrEmpty((string)n))
++                {
++                    if (!tex.TryGetValue((long)r, out var l)) tex[(long)r] = l = new List<string>();
++                    l.Add((string)n);
++                }
++            foreach (var (reg, names) in tex)
++                if (ColorOnly(stmts, names, colors)) res.Add(reg);
++            return res;
++        }
++
++        // 句子：按 ; { } 切，再把句首的 if / while / for / switch (条件) 拆成单独的「条件句」（括号配平）
++        static List<(bool cond, string text)> Split(string body)
++        {
++            var raw = new List<string>(); var sb = new StringBuilder(); int par = 0;
++            foreach (char c in body)
++            {
++                if (c == '(') par++; else if (c == ')') par--;
++                if (par == 0 && (c == ';' || c == '{' || c == '}')) { raw.Add(sb.ToString()); sb.Clear(); continue; }
++                sb.Append(c);
++            }
++            raw.Add(sb.ToString());
++            var res = new List<(bool, string)>();
++            foreach (var s0 in raw)
++            {
++                string s = s0;
++                while (true)
++                {
++                    var h = Head.Match(s);
++                    if (!h.Success) { var e = Regex.Match(s, @"^\s*else\b"); if (e.Success) { s = s[e.Length..]; continue; } break; }
++                    int p = h.Index + h.Length - 1, d = 0, q = -1;
++                    for (int k = p; k < s.Length; k++) { if (s[k] == '(') d++; else if (s[k] == ')' && --d == 0) { q = k; break; } }
++                    if (q < 0) return null;
++                    res.Add((true, s.Substring(p, q - p + 1))); s = s[(q + 1)..];
++                }
++                if (s.Trim().Length > 0) res.Add((false, s));
++            }
++            return res;
++        }
++
++        static bool Mentions(string s, HashSet<string> taint)
++        {
++            foreach (Match m in Ident.Matches(s)) if (taint.Contains(m.Value)) return true;
++            return false;
++        }
++
++        static bool ColorOnly(List<(bool cond, string text)> stmts, List<string> names, HashSet<string> colors)
++        {
++            var taint = new HashSet<string>();
++            foreach (var (cond, s) in stmts)
++            {
++                if (!names.Any(n => Regex.IsMatch(s, @"\bspvDescriptorSet0\." + Regex.Escape(n) + @"\b"))) continue;
++                if (cond) return false;
++                var a = Assign.Match(s);
++                if (!a.Success) return false;
++                taint.Add(a.Groups[1].Value);
++            }
++            if (taint.Count == 0) return false;   // 这个槽在 main0 里没有可认的采样：不判
++            for (bool changed = true; changed;)
++            {
++                changed = false;
++                foreach (var (cond, s) in stmts)
++                {
++                    if (cond) continue;
++                    var a = Assign.Match(s);
++                    if (a.Success && !taint.Contains(a.Groups[1].Value) && Mentions(a.Groups[2].Value + a.Groups[3].Value, taint)) { taint.Add(a.Groups[1].Value); changed = true; }
++                }
++            }
++            foreach (var (cond, s) in stmts)
++            {
++                if (!Mentions(s, taint)) continue;
++                if (cond) return false;
++                if (Decl.IsMatch(s)) continue;
++                var a = Assign.Match(s);
++                if (a.Success && !SideEffect.IsMatch(a.Groups[3].Value)) continue;
++                if (a.Success) return false;
++                var o = OutColor.Match(s);
++                if (o.Success && colors.Contains(o.Groups[1].Value) && !o.Groups[2].Value.Contains('w')) continue;
++                return false;
++            }
++            return true;
++        }
++    }
++}
+-- 
+2.55.0.windows.5
+
