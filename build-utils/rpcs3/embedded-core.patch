@@ -112302,7 +112302,7 @@ index 0de96bb..0388725 100644
  
  	template<typename T>
 diff --git a/rpcs3/Emu/RSX/RSXThread.cpp b/rpcs3/Emu/RSX/RSXThread.cpp
-index dff27c6..a758973 100644
+index dff27c6..3847470 100644
 --- a/rpcs3/Emu/RSX/RSXThread.cpp
 +++ b/rpcs3/Emu/RSX/RSXThread.cpp
 @@ -1,3 +1,4 @@
@@ -112691,7 +112691,28 @@ index dff27c6..a758973 100644
  			}
  		}
  
-@@ -2708,6 +2822,12 @@ namespace rsx
+@@ -2534,11 +2648,20 @@ namespace rsx
+ 				{
+ 					m_graphics_state |= rsx::zeta_address_is_cyclic;
+ 
++#ifndef RPCS3_IOS
+ 					if (!(current_fragment_program.ctrl & (CELL_GCM_SHADER_CONTROL_DEPTH_EXPORT | RSX_SHADER_CONTROL_META_USES_DISCARD | RSX_SHADER_CONTROL_EMULATE_DEPTH_COMPARE)) &&
+ 						m_framebuffer_layout.zeta_write_enabled)
+ 					{
+ 						current_fragment_program.ctrl |= RSX_SHADER_CONTROL_DISABLE_EARLY_Z;
+ 					}
++#else
++					// REWINDBOX_KEEP_EARLY_Z_962: late Z, forced by writing gl_FragDepth = gl_FragCoord.z, lets a fragment
++					// read the depth surface before its own depth or stencil write on an immediate-mode GPU. On the Apple
++					// TBDR those writes stay in the tile memory of the open render pass and a texture read returns what the
++					// last pass end stored, early or late, so the depth write only turned off the early depth and stencil
++					// tests and hidden surface removal: every fragment of such a draw ran its shader, those the stencil
++					// test rejects included. The depth test is fed by the rasterizer again, as on RSX.
++#endif
+ 				}
+ 			}
+ 			else if (!backend_config.supports_hw_renormalization /* &&
+@@ -2708,6 +2831,12 @@ namespace rsx
  			}
  		}
  
@@ -112704,7 +112725,7 @@ index dff27c6..a758973 100644
  		if (info.emu_flip)
  		{
  			performance_counters.sampled_frames++;
-@@ -2718,6 +2838,37 @@ namespace rsx
+@@ -2718,6 +2847,37 @@ namespace rsx
  			}
  		}
  
@@ -112742,7 +112763,7 @@ index dff27c6..a758973 100644
  		last_host_flip_timestamp = get_system_time();
  	}
  
-@@ -2964,6 +3115,18 @@ namespace rsx
+@@ -2964,6 +3124,18 @@ namespace rsx
  
  		const u64 current_time = get_system_time();
  
@@ -112761,7 +112782,7 @@ index dff27c6..a758973 100644
  		if (recovered_fifo_cmds_history.size() == 20u)
  		{
  			const auto cmd_info = recovered_fifo_cmds_history.front();
-@@ -2979,6 +3142,7 @@ namespace rsx
+@@ -2979,6 +3151,7 @@ namespace rsx
  			// Erase the last command from history, keep the size of the queue the same
  			recovered_fifo_cmds_history.pop();
  		}
@@ -112769,7 +112790,7 @@ index dff27c6..a758973 100644
  
  		if (kill_itself)
  		{
-@@ -2987,9 +3151,24 @@ namespace rsx
+@@ -2987,9 +3160,24 @@ namespace rsx
  		}
  
  		// Error. Should reset the queue
@@ -112794,7 +112815,7 @@ index dff27c6..a758973 100644
  		fifo_ctrl->abort();
  
  		if (std::exchange(in_begin_end, false) && !rsx::method_registers.current_draw_clause.empty())
-@@ -2998,6 +3177,12 @@ namespace rsx
+@@ -2998,6 +3186,12 @@ namespace rsx
  			rsx::thread::end();
  		}
  
@@ -112807,7 +112828,7 @@ index dff27c6..a758973 100644
  		recovered_fifo_cmds_history.push({fifo_ctrl->last_cmd(), current_time});
  	}
  
-@@ -3135,6 +3320,14 @@ namespace rsx
+@@ -3135,6 +3329,14 @@ namespace rsx
  		}
  	}
  
@@ -112822,7 +112843,7 @@ index dff27c6..a758973 100644
  	flags32_t thread::read_barrier(u32 memory_address, u32 memory_range, bool unconditional)
  	{
  		flags32_t zcull_flags = (unconditional)? reports::sync_none : reports::sync_defer_copy;
-@@ -3219,7 +3412,7 @@ namespace rsx
+@@ -3219,7 +3421,7 @@ namespace rsx
  
  							if (ea < (rsx::constants::local_mem_base >> 20))
  							{
@@ -112831,7 +112852,7 @@ index dff27c6..a758973 100644
  							}
  						}
  
-@@ -3351,6 +3544,47 @@ namespace rsx
+@@ -3351,6 +3553,47 @@ namespace rsx
  
  	u32 thread::get_load()
  	{
@@ -112879,7 +112900,7 @@ index dff27c6..a758973 100644
  		// Average load over around 30 frames
  		if (!performance_counters.last_update_timestamp || performance_counters.sampled_frames > 30)
  		{
-@@ -3367,67 +3601,90 @@ namespace rsx
+@@ -3367,67 +3610,90 @@ namespace rsx
  			performance_counters.sampled_frames = 0;
  			performance_counters.last_update_timestamp = timestamp;
  		}
@@ -113007,7 +113028,7 @@ index dff27c6..a758973 100644
  		if (zcull_ctrl->has_pending())
  		{
  			// NOTE: This is a workaround for buggy games.
-@@ -3481,9 +3738,61 @@ namespace rsx
+@@ -3481,9 +3747,61 @@ namespace rsx
  			thread_ctrl::wait_for(30'000);
  		}
  
@@ -113069,7 +113090,7 @@ index dff27c6..a758973 100644
  	}
  
  	f64 thread::get_cached_display_refresh_rate()
-@@ -3538,6 +3847,9 @@ namespace rsx
+@@ -3538,6 +3856,9 @@ namespace rsx
  			async_flip_requested |= flip_request::emu_requested;
  
  			m_eng_interrupt_mask |= rsx::display_interrupt;
@@ -113079,7 +113100,7 @@ index dff27c6..a758973 100644
  
  			if (state & cpu_flag::exit)
  			{
-@@ -3645,6 +3957,16 @@ namespace rsx
+@@ -3645,6 +3966,16 @@ namespace rsx
  		flip_status = CELL_GCM_DISPLAY_FLIP_STATUS_DONE;
  		m_queued_flip.in_progress = false;
  
@@ -114781,7 +114802,7 @@ index 4925d88..c554bc1 100644
  		m_wake_event++;
  		m_wake_event.notify_one();
 diff --git a/rpcs3/Emu/RSX/VK/VKDraw.cpp b/rpcs3/Emu/RSX/VK/VKDraw.cpp
-index 77927e2..db17748 100644
+index 77927e2..fdf04ad 100644
 --- a/rpcs3/Emu/RSX/VK/VKDraw.cpp
 +++ b/rpcs3/Emu/RSX/VK/VKDraw.cpp
 @@ -7,8 +7,20 @@
@@ -114825,7 +114846,7 @@ index 77927e2..db17748 100644
  			// This was used in a cyclic ref before, but is missing a barrier
  			// No need for a full stall, use a custom barrier instead
  			VkPipelineStageFlags src_stage;
-@@ -120,13 +145,102 @@ namespace vk
+@@ -120,13 +145,119 @@ namespace vk
  	}
  }
  
@@ -114890,6 +114911,23 @@ index 77927e2..db17748 100644
 +			}
 +		}
 +	};
++
++	// REWINDBOX_STENCIL_ONLY_WRITE_962: the cyclic trackers of the bound surfaces, once the current draw's barriers are all in.
++	void rewindbox_on_draw_end_962(vk::surface_cache& rtts, bool will_draw)
++	{
++		if (auto ds = std::get<1>(rtts.m_bound_depth_stencil))
++		{
++			ds->rewindbox_on_draw_end_962(will_draw);
++		}
++
++		for (auto& rtt : rtts.m_bound_render_targets)
++		{
++			if (auto surface = std::get<1>(rtt))
++			{
++				surface->rewindbox_on_draw_end_962(will_draw);
++			}
++		}
++	}
 +}
 +#endif
 +
@@ -114929,7 +114967,7 @@ index 77927e2..db17748 100644
  }
  
  void VKGSRender::close_render_pass()
-@@ -172,14 +286,14 @@ void VKGSRender::update_draw_state()
+@@ -172,14 +303,14 @@ void VKGSRender::update_draw_state()
  	{
  		const float actual_line_width =
  			m_device->get_wide_lines_support() ? rsx::method_registers.line_width() * resolution_scaling_config.scale_factor() : 1.f;
@@ -114946,7 +114984,7 @@ index 77927e2..db17748 100644
  	}
  
  	if (rsx::method_registers.stencil_test_enabled())
-@@ -187,15 +301,15 @@ void VKGSRender::update_draw_state()
+@@ -187,15 +318,15 @@ void VKGSRender::update_draw_state()
  		const bool two_sided_stencil = rsx::method_registers.two_sided_stencil_test_enabled();
  		VkStencilFaceFlags face_flag = (two_sided_stencil) ? VK_STENCIL_FACE_FRONT_BIT : VK_STENCIL_FRONT_AND_BACK;
  
@@ -114968,7 +115006,7 @@ index 77927e2..db17748 100644
  		}
  	}
  
-@@ -226,12 +340,12 @@ void VKGSRender::update_draw_state()
+@@ -226,12 +357,12 @@ void VKGSRender::update_draw_state()
  			polygon_offset_bias *= 0.5f;
  		}
  
@@ -114983,7 +115021,7 @@ index 77927e2..db17748 100644
  	}
  
  	if (m_device->get_depth_bounds_support())
-@@ -256,7 +370,7 @@ void VKGSRender::update_draw_state()
+@@ -256,7 +387,7 @@ void VKGSRender::update_draw_state()
  			bounds_max = std::clamp(bounds_max, 0.f, 1.f);
  		}
  
@@ -114992,7 +115030,7 @@ index 77927e2..db17748 100644
  	}
  
  	bind_viewport();
-@@ -270,9 +384,47 @@ void VKGSRender::load_texture_env()
+@@ -270,9 +401,47 @@ void VKGSRender::load_texture_env()
  {
  	// Load textures
  	bool check_for_cyclic_refs = false;
@@ -115001,7 +115039,8 @@ index 77927e2..db17748 100644
 +	auto record_sampler_change = [&](const vk::sampler_shader_state& before, const auto& descriptor,
 +		u32 previous_address, u32 slot, bool vertex,
 +		rpcs3::ios::renderer_causality::Kind kind = rpcs3::ios::renderer_causality::Kind::sampler_refresh)
-+	{
+ 	{
+-		if (!m_texture_cache.test_if_descriptor_expired(*m_current_command_buffer, m_rtts, descriptor, tex))
 +		namespace cause = rpcs3::ios::renderer_causality;
 +		const auto after = vertex ? vk::sampler_shader_state::capture_vertex(descriptor)
 +			: vk::sampler_shader_state::capture_fragment(descriptor);
@@ -115021,8 +115060,7 @@ index 77927e2..db17748 100644
 +	};
 +#endif
 +	auto check_surface_cache_sampler_valid = [&](auto descriptor, const auto& tex, bool fragment_sampler, [[maybe_unused]] u32 slot)
- 	{
--		if (!m_texture_cache.test_if_descriptor_expired(*m_current_command_buffer, m_rtts, descriptor, tex))
++	{
 +		const bool was_cyclic = descriptor->is_cyclic_reference;
 +		const bool expired = m_texture_cache.test_if_descriptor_expired(*m_current_command_buffer, m_rtts, descriptor, tex);
 +		if (fragment_sampler && descriptor->format_class != RSX_FORMAT_CLASS_COLOR &&
@@ -115042,7 +115080,7 @@ index 77927e2..db17748 100644
  		{
  			check_for_cyclic_refs |= descriptor->is_cyclic_reference;
  			return true;
-@@ -289,13 +441,18 @@ void VKGSRender::load_texture_env()
+@@ -289,13 +458,18 @@ void VKGSRender::load_texture_env()
  	};
  
  	std::lock_guard lock(m_sampler_mutex);
@@ -115066,7 +115104,7 @@ index 77927e2..db17748 100644
  
  		if (!fs_sampler_state[i])
  		{
-@@ -304,17 +461,24 @@ void VKGSRender::load_texture_env()
+@@ -304,17 +478,24 @@ void VKGSRender::load_texture_env()
  
  		auto sampler_state = static_cast<vk::texture_cache::sampled_image_descriptor*>(fs_sampler_state[i].get());
  		const auto& tex = rsx::method_registers.fragment_textures[i];
@@ -115093,7 +115131,7 @@ index 77927e2..db17748 100644
  
  		if (!tex.enabled())
  		{
-@@ -322,9 +486,32 @@ void VKGSRender::load_texture_env()
+@@ -322,9 +503,32 @@ void VKGSRender::load_texture_env()
  			continue;
  		}
  
@@ -115126,7 +115164,7 @@ index 77927e2..db17748 100644
  			continue;
  		}
  
-@@ -333,16 +520,29 @@ void VKGSRender::load_texture_env()
+@@ -333,16 +537,29 @@ void VKGSRender::load_texture_env()
  			check_for_cyclic_refs |= true;
  		}
  
@@ -115158,7 +115196,7 @@ index 77927e2..db17748 100644
  				// Nothing to change, use cached sampler
  				continue;
  			}
-@@ -383,6 +583,19 @@ void VKGSRender::load_texture_env()
+@@ -383,6 +600,19 @@ void VKGSRender::load_texture_env()
  			}
  		}
  
@@ -115178,7 +115216,7 @@ index 77927e2..db17748 100644
  		VkFilter mag_filter;
  		vk::minification_filter min_filter;
  		f32 min_lod = 0.f, max_lod = 0.f;
-@@ -523,12 +736,9 @@ void VKGSRender::load_texture_env()
+@@ -523,12 +753,9 @@ void VKGSRender::load_texture_env()
  			border_color, compare_enabled, depth_compare_mode);
  	}
  
@@ -115193,7 +115231,7 @@ index 77927e2..db17748 100644
  
  		if (!vs_sampler_state[i])
  		{
-@@ -537,17 +747,24 @@ void VKGSRender::load_texture_env()
+@@ -537,17 +764,24 @@ void VKGSRender::load_texture_env()
  
  		auto sampler_state = static_cast<vk::texture_cache::sampled_image_descriptor*>(vs_sampler_state[i].get());
  		const auto& tex = rsx::method_registers.vertex_textures[i];
@@ -115220,7 +115258,7 @@ index 77927e2..db17748 100644
  
  		if (!rsx::method_registers.vertex_textures[i].enabled())
  		{
-@@ -555,9 +772,32 @@ void VKGSRender::load_texture_env()
+@@ -555,9 +789,32 @@ void VKGSRender::load_texture_env()
  			continue;
  		}
  
@@ -115253,7 +115291,7 @@ index 77927e2..db17748 100644
  			continue;
  		}
  
-@@ -568,10 +808,13 @@ void VKGSRender::load_texture_env()
+@@ -568,10 +825,13 @@ void VKGSRender::load_texture_env()
  
  		if (!is_sampler_dirty)
  		{
@@ -115268,7 +115306,7 @@ index 77927e2..db17748 100644
  			}
  
  			if (vs_sampler_handles[i])
-@@ -644,18 +887,118 @@ void VKGSRender::load_texture_env()
+@@ -644,18 +904,118 @@ void VKGSRender::load_texture_env()
  	}
  }
  
@@ -115313,7 +115351,8 @@ index 77927e2..db17748 100644
 +	return rpcs3::ios::rt_readonly954::is_attachment_read_only(st);
 +}
 +#endif
-+
+ 
+-	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
 +vk::image_view* VKGSRender::snapshot_color_feedback(u32 texture_index, vk::image_view* view)
 +{
 +	if (vk::get_driver_vendor() != vk::driver_vendor::MVK ||
@@ -115322,14 +115361,13 @@ index 77927e2..db17748 100644
 +#endif
 +		view->info.subresourceRange.aspectMask != VK_IMAGE_ASPECT_COLOR_BIT ||
 +		view->image()->samples() != 1)
-+	{
-+		return view;
-+	}
- 
--	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
-+	for (const auto& [address, surface] : m_rtts.m_bound_render_targets)
  	{
 -		if (!(textures_ref & 1))
++		return view;
++	}
++
++	for (const auto& [address, surface] : m_rtts.m_bound_render_targets)
++	{
 +		if (!surface || surface != view->image() || surface->spp != 1)
  		{
 -			// Unused TIU
@@ -115392,7 +115430,7 @@ index 77927e2..db17748 100644
  		if (m_fs_binding_table->ftex_location[i] == umax)
  		{
  			// Corrupt shader table
-@@ -682,6 +1025,20 @@ bool VKGSRender::bind_texture_env()
+@@ -682,6 +1042,20 @@ bool VKGSRender::bind_texture_env()
  			}
  		}
  
@@ -115413,7 +115451,7 @@ index 77927e2..db17748 100644
  		if (view) [[likely]]
  		{
  			m_program->bind_uniform({ *view, *fs_sampler_handles[i] },
-@@ -727,13 +1084,9 @@ bool VKGSRender::bind_texture_env()
+@@ -727,13 +1101,9 @@ bool VKGSRender::bind_texture_env()
  		}
  	}
  
@@ -115429,7 +115467,7 @@ index 77927e2..db17748 100644
  
  		if (m_vs_binding_table->vtex_location[i] == umax)
  		{
-@@ -902,10 +1255,15 @@ bool VKGSRender::bind_interpreter_texture_env()
+@@ -902,10 +1272,15 @@ bool VKGSRender::bind_interpreter_texture_env()
  		return image->get_view(decoded_remap, base->info.subresourceRange.aspectMask);
  	};
  
@@ -115448,7 +115486,7 @@ index 77927e2..db17748 100644
  
  		vk::image_view* view = nullptr;
  		auto sampler_state = static_cast<vk::texture_cache::sampled_image_descriptor*>(fs_sampler_state[i].get());
-@@ -961,6 +1319,21 @@ bool VKGSRender::bind_interpreter_texture_env()
+@@ -961,6 +1336,21 @@ bool VKGSRender::bind_interpreter_texture_env()
  			validate_image_layout_for_read_access(*m_current_command_buffer, view, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, sampler_state);
  		}
  
@@ -115470,7 +115508,7 @@ index 77927e2..db17748 100644
  		const int offsets[] = { 0, 16, 48, 32 };
  		auto& sampled_image_info = texture_env[offsets[static_cast<u32>(sampler_state->image_type)] + i];
  		sampled_image_info = { *view, *fs_sampler_handles[i] };
-@@ -1088,28 +1461,23 @@ void VKGSRender::emit_geometry(u32 sub_index)
+@@ -1088,28 +1478,23 @@ void VKGSRender::emit_geometry(u32 sub_index)
  	}
  
  	bool reload_state = (!m_current_draw.subdraw_id++);
@@ -115508,7 +115546,7 @@ index 77927e2..db17748 100644
  		// Subpass inter-draw dependency for input attachment reads. Preserves open renderpasses.
  		for (u32 i = 0; i < current_fragment_program.mrt_buffers_count; ++i)
  		{
-@@ -1234,6 +1602,9 @@ void VKGSRender::emit_geometry(u32 sub_index)
+@@ -1234,6 +1619,9 @@ void VKGSRender::emit_geometry(u32 sub_index)
  	}
  
  	m_frame_stats.draw_exec_time += m_profiler.duration();
@@ -115518,7 +115556,7 @@ index 77927e2..db17748 100644
  }
  
  void VKGSRender::begin()
-@@ -1288,17 +1659,44 @@ void VKGSRender::end()
+@@ -1288,19 +1676,50 @@ void VKGSRender::end()
  		m_current_frame->flags &= ~frame_context_state::dirty;
  	}
  
@@ -115562,8 +115600,14 @@ index 77927e2..db17748 100644
 +#endif
  		execute_nop_draw();
  		// m_rtts.on_write(); - breaks games for obvious reasons
++#ifdef RPCS3_IOS
++		// REWINDBOX_STENCIL_ONLY_WRITE_962: the texture barriers of this dropped draw were counted without its draw barrier.
++		rewindbox_on_draw_end_962(m_rtts, false);
++#endif
  		rsx::thread::end();
-@@ -1310,20 +1708,36 @@ void VKGSRender::end()
+ 		return;
+ 	}
+@@ -1310,20 +1729,38 @@ void VKGSRender::end()
  	m_frame_stats.setup_time += m_profiler.duration();
  
  	// Apply write memory barriers
@@ -115581,13 +115625,15 @@ index 77927e2..db17748 100644
 -			ds->change_layout(*m_current_command_buffer, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
 -			ds->reset_surface_counters();
 +#ifdef RPCS3_IOS
-+			if (!m_framebuffer_layout.zeta_write_enabled && ds->is_cyclic_read_only())
++			if ((!m_framebuffer_layout.zeta_write_enabled || ds->rewindbox_stencil_only_write_962()) && ds->is_cyclic_read_only())
 +			{
 +				// REWINDBOX_DEFER_ZETA_CYCLIC_FALLOUT: this non-cyclic draw writes neither depth nor stencil and
 +				// the depth surface is in a read-only cyclic chain. Keep GENERAL layout and the open TBDR render
 +				// pass (eliminating the layout ping-pong between read-only cyclic and read-only non-cyclic draws);
 +				// keep zeta_address_cyclic_barrier armed so the first zeta-writing non-cyclic draw immediately
 +				// restores DEPTH_STENCIL_ATTACHMENT_OPTIMAL (WAR + HiZ/DCC).
++				// REWINDBOX_STENCIL_ONLY_WRITE_962: the same for a draw that writes stencil but no depth while no draw of
++				// the chain samples stencil (its write barrier kept the chain armed); the next stencil read ends the pass.
 +				defer_zeta_cyclic_barrier = true;
 +			}
 +			else
@@ -115606,7 +115652,7 @@ index 77927e2..db17748 100644
  		}
  	}
  
-@@ -1335,7 +1749,10 @@ void VKGSRender::end()
+@@ -1335,7 +1772,10 @@ void VKGSRender::end()
  		}
  	}
  
@@ -115618,7 +115664,19 @@ index 77927e2..db17748 100644
  
  	m_frame_stats.setup_time += m_profiler.duration();
  
-@@ -1404,6 +1821,10 @@ void VKGSRender::end()
+@@ -1374,6 +1814,11 @@ void VKGSRender::end()
+ 
+ 	m_texture_cache.release_uncached_temporary_subresources();
+ 	m_frame_stats.textures_upload_time += m_profiler.duration();
++#ifdef RPCS3_IOS
++	// REWINDBOX_STENCIL_ONLY_WRITE_962: no barrier of this draw follows; a texture barrier inserted while binding counts
++	// before this draw's writes.
++	rewindbox_on_draw_end_962(m_rtts, true);
++#endif
+ 
+ 	u32 sub_index = 0;               // RSX subdraw ID
+ 	m_current_draw.subdraw_id = 0;   // Host subdraw ID. Invalid RSX subdraws do not increment this value
+@@ -1404,6 +1849,10 @@ void VKGSRender::end()
  	}
  
  	m_rtts.on_write(m_framebuffer_layout.color_write_enabled, m_framebuffer_layout.zeta_write_enabled);
@@ -119738,7 +119796,7 @@ index 7b9494c..eeed685 100644
 +#endif
 +}
 diff --git a/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp b/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp
-index 4762f5e..1c7ba75 100644
+index 4762f5e..89c9cfd 100644
 --- a/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp
 +++ b/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp
 @@ -6,6 +6,8 @@
@@ -119750,7 +119808,7 @@ index 4762f5e..1c7ba75 100644
  
  namespace vk
  {
-@@ -859,9 +861,113 @@ namespace vk
+@@ -859,22 +861,253 @@ namespace vk
  		return (scaled_w == width()) && (scaled_h == height());
  	}
  
@@ -119796,7 +119854,9 @@ index 4762f5e..1c7ba75 100644
 +	// depth chain (preserving the open TBDR render pass across consecutive read-only draws without tile hazards).
 +
 +	// REWINDBOX_RT_REACHABLE_RO_954 (ios/IOSRenderTargetReadOnly954.h): exact RSX write-reachability check.
-+	static bool rewindbox_attachment_read_only_954(bool is_depth)
++	// REWINDBOX_STENCIL_ONLY_WRITE_962: with depth_unwritten, also whether the draw can write no depth bit (it may write
++	// stencil): the same check with the stencil test left out, which can only find a depth write possible more often.
++	static bool rewindbox_attachment_read_only_954(bool is_depth, bool* depth_unwritten = nullptr)
 +	{
 +		const auto& regs = rsx::method_registers;
 +		rpcs3::ios::rt_readonly954::state st{};
@@ -119845,7 +119905,100 @@ index 4762f5e..1c7ba75 100644
 +			}
 +			st.color_write_mask = cw;
 +		}
-+		return rpcs3::ios::rt_readonly954::is_attachment_read_only(st);
++		const bool read_only = rpcs3::ios::rt_readonly954::is_attachment_read_only(st);
++		if (depth_unwritten)
++		{
++			st.stencil_test = false;
++			*depth_unwritten = read_only || rpcs3::ios::rt_readonly954::is_attachment_read_only(st);
++		}
++		return read_only;
++	}
++
++	// REWINDBOX_STENCIL_ONLY_WRITE_962: the 954 check counts a stencil write as a write of the depth surface, so each draw
++	// of a chain that samples depth and writes only stencil (deferred lighting with stencil-marked light volumes) ended
++	// the render pass with a texture barrier, and the draw between two such reads restored the attachment layout, a
++	// second pass end. On the TBDR the stencil writes stay in the tile memory of the open pass while a texture read
++	// returns what the last pass end stored, whose depth is the depth these draws keep. Such a chain may keep its render
++	// pass while no draw since its last barrier samples the stencil aspect, which only a redirected read does: a depth
++	// surface sampled through an A8R8G8B8 or D8R8G8B8 texture, paired with a stencil view by bind_texture_env.
++	// Whether a texture the fragment program samples may be such a read of this surface: any A8R8G8B8 or D8R8G8B8 texture
++	// whose bytes may overlap it, or whose address cannot be resolved (resolved as rsx::get_address does, without its
++	// exception or log).
++	bool render_target::rewindbox_may_sample_stencil_962() const
++	{
++		if (!(aspect() & VK_IMAGE_ASPECT_STENCIL_BIT))
++		{
++			return false;
++		}
++
++		const auto render = rsx::get_current_renderer();
++		const auto range = get_memory_range();
++		for (u32 textures_ref = render->current_fp_metadata.referenced_textures_mask; textures_ref; textures_ref &= textures_ref - 1)
++		{
++			const auto& tex = rsx::method_registers.fragment_textures[std::countr_zero(textures_ref)];
++			const u32 format = tex.format() & ~(CELL_GCM_TEXTURE_LN | CELL_GCM_TEXTURE_UN);
++			if (!tex.enabled() || (format != CELL_GCM_TEXTURE_A8R8G8B8 && format != CELL_GCM_TEXTURE_D8R8G8B8))
++			{
++				continue;
++			}
++
++			u32 address = umax;
++			if (tex.location() == CELL_GCM_LOCATION_LOCAL)
++			{
++				if (tex.offset() < render->local_mem_size)
++				{
++					address = rsx::constants::local_mem_base + tex.offset();
++				}
++			}
++			else if (tex.location() == CELL_GCM_LOCATION_MAIN)
++			{
++				address = render->iomap_table.get_addr(tex.offset());
++			}
++
++			if (address == umax || !range.valid())
++			{
++				return true;
++			}
++
++			// Upper bound of the bytes the texture spans: four-byte texels with a border, every slice and face, and with
++			// mipmaps its smaller levels (fewer bytes than the base level again).
++			const u64 row = std::max<u64>(tex.pitch(), u64{tex.width()} * 4) + 64;
++			const u64 span = row * (u64{tex.height()} + 8) * std::max<u16>(tex.depth(), 1) * (tex.cubemap() ? 6 : 1) *
++				(tex.mipmap() > 1 ? 2 : 1);
++			if (address <= range.end && address + span > range.start)
++			{
++				return true;
++			}
++		}
++
++		return false;
++	}
++
++	// Whether a draw that writes no depth (depth_unwritten) may keep the render pass of this surface's armed cyclic chain:
++	// no draw of the chain since its last barrier, the current one included, sampled the stencil aspect.
++	bool render_target::rewindbox_stencil_chain_962(bool depth_unwritten) const
++	{
++		return depth_unwritten && is_depth_surface() && m_cyclic_ref_tracker.is_enabled() && !m_cyclic_ref_tracker.stencil_sampled();
++	}
++
++	// The same test for the depth surface of the current draw, which has passed its write barrier.
++	bool render_target::rewindbox_stencil_only_write_962() const
++	{
++		bool depth_unwritten = false;
++		rewindbox_attachment_read_only_954(true, &depth_unwritten);
++		return rewindbox_stencil_chain_962(depth_unwritten);
++	}
++
++	// Called for each bound surface once the current draw's barriers are all in, after its descriptors are bound, or when
++	// the draw is dropped (will_draw false). Its stencil writes go to the render pass that follows its last barrier: they
++	// are marked here and not at its write barrier, which a texture barrier inserted while binding would have cleared.
++	void render_target::rewindbox_on_draw_end_962(bool will_draw)
++	{
++		m_cyclic_ref_tracker.on_draw_end();
++		if (will_draw && is_depth_surface() && m_cyclic_ref_tracker.is_enabled() && !rewindbox_attachment_read_only_954(true))
++		{
++			m_cyclic_ref_tracker.on_stencil_written();
++		}
 +	}
 +
 +#endif
@@ -119857,15 +120010,27 @@ index 4762f5e..1c7ba75 100644
 +		// REWINDBOX_DEPTH_TEST_OFF_READ_ONLY_652: the depth mask is on but the draw writes nothing (depth test off, no stencil write).
 +		const bool rewindbox_test_off_read_only = is_depth_surface() && rsx::method_registers.depth_write_enabled() &&
 +			rewindbox_depth_test_off_zeta_unwritten();
-+		const auto is_framebuffer_read_only = rewindbox_attachment_read_only_954(is_depth_surface());
++		bool depth_unwritten = false;
++		const bool fully_read_only = rewindbox_attachment_read_only_954(is_depth_surface(), is_depth_surface() ? &depth_unwritten : nullptr);
++		// REWINDBOX_STENCIL_ONLY_WRITE_962: a draw that writes only stencil and samples none counts as read-only; it skips
++		// the barrier only inside an armed chain with no stencil read since its last barrier, and a draw that samples
++		// stencil written in the open render pass never skips it.
++		const bool stencil_read = rewindbox_may_sample_stencil_962();
++		const bool stencil_only = !fully_read_only && depth_unwritten && is_depth_surface() && !stencil_read;
++		const bool is_framebuffer_read_only = fully_read_only || stencil_only;
++		const bool rewindbox_may_skip = (!stencil_only || rewindbox_stencil_chain_962(depth_unwritten)) &&
++			!(stencil_read && m_cyclic_ref_tracker.stencil_written());
 +#else
 +		constexpr bool rewindbox_test_off_read_only = false;
 +		const auto is_framebuffer_read_only = (is_depth_surface() && !rsx::method_registers.depth_write_enabled()) || rewindbox_test_off_read_only;
++		constexpr bool rewindbox_may_skip = true;
 +#endif
  		const auto supports_fbo_loops = cmd.get_command_pool().get_owner().get_framebuffer_loops_support();
  		const auto optimal_layout = supports_fbo_loops ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
  			: VK_IMAGE_LAYOUT_GENERAL;
-@@ -870,11 +976,26 @@ namespace vk
+ 
+-		if (m_cyclic_ref_tracker.can_skip() && current_layout == optimal_layout && is_framebuffer_read_only)
++		if (m_cyclic_ref_tracker.can_skip() && current_layout == optimal_layout && is_framebuffer_read_only && rewindbox_may_skip)
  		{
  			// If we have back-to-back depth-read barriers, skip subsequent ones
  			// If an actual write is happening, this flag will be automatically reset
@@ -119882,17 +120047,24 @@ index 4762f5e..1c7ba75 100644
 +			// post-loop barrier as before; a writing draw never skips.
 +			m_cyclic_ref_tracker.on_insert_texture_barrier();
 +			m_cyclic_ref_tracker.allow_skip();
++			if (stencil_read)
++			{
++				m_cyclic_ref_tracker.on_stencil_sampled(); // REWINDBOX_STENCIL_ONLY_WRITE_962
++			}
 +#endif
  			return;
  		}
  
  		vk::insert_texture_barrier(cmd, this, optimal_layout);
  		m_cyclic_ref_tracker.on_insert_texture_barrier();
++#ifdef RPCS3_IOS
++		m_cyclic_ref_tracker.on_stencil_barrier(stencil_read); // REWINDBOX_STENCIL_ONLY_WRITE_962: the chain restarts here
++#endif
 +		rpcs3::ios::texture_cache_profile::add(rpcs3::ios::texture_cache_profile::counters.feedback_barriers); // REWINDBOX_TEXCACHE_PROFILE_621
  
  		if (is_framebuffer_read_only)
  		{
-@@ -882,15 +1003,30 @@ namespace vk
+@@ -882,15 +1115,34 @@ namespace vk
  		}
  	}
  
@@ -119907,7 +120079,11 @@ index 4762f5e..1c7ba75 100644
 +		// REWINDBOX_DEPTH_TEST_OFF_READ_ONLY_652: same rule as texture_barrier for the draw that follows the chain.
 +		const bool rewindbox_test_off_read_only = is_depth_surface() && rsx::method_registers.depth_write_enabled() &&
 +			rewindbox_depth_test_off_zeta_unwritten();
-+		const bool is_framebuffer_read_only = rewindbox_attachment_read_only_954(is_depth_surface());
++		bool depth_unwritten = false;
++		const bool fully_read_only = rewindbox_attachment_read_only_954(is_depth_surface(), is_depth_surface() ? &depth_unwritten : nullptr);
++		// REWINDBOX_STENCIL_ONLY_WRITE_962: a draw that writes only stencil overwrites nothing the chain read when no draw
++		// of the chain sampled stencil (memory_barrier counts this draw's own reads first).
++		const bool is_framebuffer_read_only = fully_read_only || rewindbox_stencil_chain_962(depth_unwritten);
 +#else
 +		constexpr bool rewindbox_test_off_read_only = false;
 +		const bool is_framebuffer_read_only = (is_depth_surface() && !rsx::method_registers.depth_write_enabled()) || rewindbox_test_off_read_only;
@@ -119928,7 +120104,22 @@ index 4762f5e..1c7ba75 100644
  			return;
  		}
  
-@@ -916,6 +1052,22 @@ namespace vk
+@@ -910,12 +1162,37 @@ namespace vk
+ 			dst_stage = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+ 			src_access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+ 			dst_access = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
++#ifdef RPCS3_IOS
++			if (force_write)
++			{
++				// REWINDBOX_STENCIL_ONLY_WRITE_962: forced for a draw whose shaders may sample stencil written in the open
++				// render pass (or for a clear): make the attachment writes visible to its texture reads too.
++				dst_stage |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
++				dst_access |= VK_ACCESS_SHADER_READ_BIT;
++			}
++#endif
+ 		}
+ 
+ 		vk::insert_image_memory_barrier(cmd, value, current_layout, current_layout,
  			src_stage, dst_stage, src_access, dst_access, { aspect(), 0, 1, 0, 1 });
  
  		m_cyclic_ref_tracker.reset();
@@ -119951,11 +120142,50 @@ index 4762f5e..1c7ba75 100644
  	}
  
  	void render_target::reset_surface_counters()
+@@ -975,13 +1252,27 @@ namespace vk
+ 		{
+ 			if (current_layout == VK_IMAGE_LAYOUT_GENERAL || current_layout == VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT)
+ 			{
++#ifdef RPCS3_IOS
++				// REWINDBOX_STENCIL_ONLY_WRITE_962: a draw that samples this surface through a descriptor kept from an
++				// earlier draw inserts no texture barrier. Count its stencil reads, and if an earlier draw of the chain wrote
++				// stencil in the open render pass, end it with the fall-out barrier, which may then not be skipped.
++				const bool stencil_read = is_depth && rewindbox_may_sample_stencil_962();
++				const bool stencil_hazard = stencil_read && m_cyclic_ref_tracker.stencil_written();
++				if (stencil_read)
++				{
++					m_cyclic_ref_tracker.on_stencil_sampled();
++				}
++#else
++				constexpr bool stencil_hazard = false;
++#endif
+ 				// Flag draw barrier observed
+ 				m_cyclic_ref_tracker.on_insert_draw_barrier();
+ 
+ 				// Check if we've had more draws than barriers so far (fall-out condition)
+-				if (m_cyclic_ref_tracker.requires_post_loop_barrier())
++				// REWINDBOX_STENCIL_ONLY_WRITE_962: a stencil read of writes still in the open render pass always ends it.
++				if (m_cyclic_ref_tracker.requires_post_loop_barrier() || stencil_hazard)
+ 				{
+-					post_texture_barrier(cmd);
++					post_texture_barrier(cmd, stencil_hazard);
+ 				}
+ 			}
+ 			else
 diff --git a/rpcs3/Emu/RSX/VK/VKRenderTargets.h b/rpcs3/Emu/RSX/VK/VKRenderTargets.h
-index 3ee5010..308d19c 100644
+index 3ee5010..de5becc 100644
 --- a/rpcs3/Emu/RSX/VK/VKRenderTargets.h
 +++ b/rpcs3/Emu/RSX/VK/VKRenderTargets.h
-@@ -30,7 +30,10 @@ namespace vk
+@@ -26,11 +26,19 @@ namespace vk
+ 		u32 m_texture_barrier_count = 0;
+ 		u32 m_draw_barrier_count = 0;
+ 		bool m_allow_skip_barrier = true;
++#ifdef RPCS3_IOS
++		// REWINDBOX_STENCIL_ONLY_WRITE_962: the stencil aspect of a depth surface since its last cyclic barrier.
++		bool m_stencil_sampled = false; // a draw may have sampled it (redirected A8R8G8B8/D8R8G8B8 read)
++		bool m_stencil_written = false; // a draw may have written it, the write still in the open render pass
++#endif
+ 
  	public:
  		void on_insert_texture_barrier()
  		{
@@ -119967,7 +120197,74 @@ index 3ee5010..308d19c 100644
  			m_allow_skip_barrier = false;
  		}
  
-@@ -125,10 +128,15 @@ namespace vk
+@@ -49,6 +57,9 @@ namespace vk
+ 		{
+ 			m_texture_barrier_count = m_draw_barrier_count = 0ull;
+ 			m_allow_skip_barrier = false;
++#ifdef RPCS3_IOS
++			m_stencil_sampled = m_stencil_written = false;
++#endif
+ 		}
+ 
+ 		bool can_skip() const
+@@ -65,6 +76,43 @@ namespace vk
+ 		{
+ 			return is_enabled() && m_texture_barrier_count < m_draw_barrier_count;
+ 		}
++
++#ifdef RPCS3_IOS
++		// REWINDBOX_STENCIL_ONLY_WRITE_962: the draw's barriers are all in. A texture barrier counted after its draw barrier
++		// (inserted while binding the descriptors, or by a draw dropped before its draw barrier) left more barriers than
++		// draws, and the next draw sampling through a kept descriptor was taken for that barrier's reader: no fall-out
++		// barrier, and the writes of this draw stayed unseen. Count the draw as its draw barrier would have.
++		void on_draw_end()
++		{
++			m_draw_barrier_count = std::max(m_draw_barrier_count, m_texture_barrier_count);
++		}
++
++		void on_stencil_barrier(bool sampled)
++		{
++			m_stencil_written = false;
++			m_stencil_sampled = sampled;
++		}
++
++		void on_stencil_sampled()
++		{
++			m_stencil_sampled = true;
++		}
++
++		void on_stencil_written()
++		{
++			m_stencil_written = true;
++		}
++
++		bool stencil_sampled() const
++		{
++			return m_stencil_sampled;
++		}
++
++		bool stencil_written() const
++		{
++			return m_stencil_written;
++		}
++#endif
+ 	};
+ 
+ 	struct drawable_surface_t : public viewable_image
+@@ -104,6 +152,12 @@ namespace vk
+ 		// Build spill transfer descriptors
+ 		std::vector<VkBufferImageCopy> build_spill_transfer_descriptors(vk::image* target);
+ 
++#ifdef RPCS3_IOS
++		// REWINDBOX_STENCIL_ONLY_WRITE_962
++		bool rewindbox_may_sample_stencil_962() const;
++		bool rewindbox_stencil_chain_962(bool depth_unwritten) const;
++#endif
++
+ 	public:
+ 		u64 frame_tag = 0;              // frame id when invalidated, 0 if not invalid
+ 		u64 last_rw_access_tag = 0;     // timestamp when this object was last used
+@@ -125,10 +179,20 @@ namespace vk
  
  		// Synchronization
  		void texture_barrier(vk::command_buffer& cmd);
@@ -119981,10 +120278,15 @@ index 3ee5010..308d19c 100644
  		void read_barrier(vk::command_buffer& cmd) { memory_barrier(cmd, rsx::surface_access::shader_read); }
  		void write_barrier(vk::command_buffer& cmd) { memory_barrier(cmd, rsx::surface_access::shader_write); }
 +		bool is_cyclic_read_only() const { return m_cyclic_ref_tracker.is_enabled() && m_cyclic_ref_tracker.can_skip(); }
++#ifdef RPCS3_IOS
++		// REWINDBOX_STENCIL_ONLY_WRITE_962
++		bool rewindbox_stencil_only_write_962() const;
++		void rewindbox_on_draw_end_962(bool will_draw);
++#endif
  	};
  
  	static inline vk::render_target* as_rtt(vk::image* t)
-@@ -365,12 +373,30 @@ namespace vk
+@@ -365,12 +429,30 @@ namespace vk
  			return ds;
  		}
  
@@ -120015,7 +120317,7 @@ index 3ee5010..308d19c 100644
  			if (!sink)
  			{
  				const auto [new_w, new_h] = rsx::apply_resolution_scale<true>(
-@@ -392,6 +418,12 @@ namespace vk
+@@ -392,6 +474,12 @@ namespace vk
  					VMM_ALLOCATION_POOL_SURFACE_CACHE,
  					ref->format_class());
  
@@ -120028,7 +120330,7 @@ index 3ee5010..308d19c 100644
  				sink->add_ref();
  
  				sink->sample_layout = ref->sample_layout;
-@@ -401,7 +433,11 @@ namespace vk
+@@ -401,7 +489,11 @@ namespace vk
  				sink->format_info = ref->format_info;
  				sink->memory_usage_flags = rsx::surface_usage_flags::storage;
  				sink->state_flags = rsx::surface_state_flags::erase_bkgnd;
