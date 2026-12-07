@@ -6,12 +6,12 @@ the workflow run, job and artifact that built it, the artifact's SHA-256 (the
 zip GitHub stores), the binary's SHA-256 and size, and its packaged
 fingerprint (build-utils/delivery_benchmark.payload_fingerprint: Mach-O
 sections and ABI metadata, independent of the code signature, so the
-delivery's re-signing keeps it). The converter (libmetalirconverter.dylib) is
-never in the artifact: it is pinned by build-utils/xenia/source.json.
+delivery's re-signing keeps it). Since XeniOS 2.3.5 the Core loads no Metal
+Shader Converter: it depends on system libraries only, and the artifact
+carries nothing else.
 
   core_pin.py pin <artifact.zip> --run R --job J --attempt N --artifact ID --name NAME
                   --expires ISO8601 [--replaces-reason TEXT]
-                  [--converter-signature <codesign -dvvv output saved from the run's log>]
                   writes core-pin.json
   core_pin.py verify <artifact.zip | extracted dir> [--pin core-pin.json]
                   exits 0 only when the artifact is the pinned one (the delivery calls this)
@@ -34,6 +34,7 @@ BINARY = 'XeniaCore.framework/XeniaCore'
 REPORT = 'XeniaCore.json'
 RESOURCES = ('XeniaCore.framework/Info.plist', 'XeniaCore.framework/LICENSE.txt',
              'XeniaCore.framework/Acknowledgements.json')
+SYSTEM_DEPENDENCY_PREFIXES = ('/usr/lib/', '/System/Library/')
 sys.path.insert(0, str(ROOT / 'build-utils'))
 sys.path.insert(0, str(ROOT / 'build-utils' / 'xenia'))
 
@@ -83,8 +84,9 @@ def facts(files: dict[str, bytes]) -> dict:
         failures.append(f"not an arm64 iPhoneOS 26.0 image: {parsed['cpu']} {parsed['platform']} {parsed['minos']}")
     if parsed['install_name'] != '@rpath/XeniaCore.framework/XeniaCore':
         failures.append(f"install name {parsed['install_name']}")
-    if '@rpath/libmetalirconverter.dylib' not in parsed['dependencies']:
-        failures.append('libmetalirconverter.dylib is not a dependency')
+    foreign = [item for item in parsed['dependencies'] if not item.startswith(SYSTEM_DEPENDENCY_PREFIXES)]
+    if foreign:
+        failures.append(f'dependencies outside the system: {foreign}')
     if sorted(set(parsed['exports'])) != ['_NeoXenia_GetAPI']:
         failures.append('exports are not exactly _NeoXenia_GetAPI')
     if report.get('sha256') != sha256(binary) or report.get('bytes') != len(binary):
@@ -95,32 +97,6 @@ def facts(files: dict[str, bytes]) -> dict:
     if failures:
         raise SystemExit('XeniaCore artifact refused:\n- ' + '\n- '.join(failures))
     return {'binary': binary, 'report': report, 'revision': revision}
-
-
-def converter_signature(text: str) -> dict:
-    """What codesign itself reported in CI on the converter (build_core.sh logs codesign -dvvv,
-    then requires '=anchor apple' and the pinned identity; the build stops if either fails)."""
-    fields = {}
-    authorities = []
-    for line in text.splitlines():
-        key, sep, value = line.strip().partition('=')
-        if not sep:
-            continue
-        if key == 'Authority':
-            authorities.append(value)
-        elif key in ('Identifier', 'TeamIdentifier', 'Format', 'Signed Time', 'Timestamp'):
-            fields[key] = value
-    expected = ['Software Signing', 'Apple Code Signing Certification Authority', 'Apple Root CA']
-    if (fields.get('Identifier') != 'libmetalirconverter' or authorities != expected or
-            fields.get('TeamIdentifier', 'not set') != 'not set'):
-        raise SystemExit('converter signature report: not the pinned Apple identity: '
-                         f"{fields.get('Identifier')} {authorities} team {fields.get('TeamIdentifier')}")
-    return {'reported_by': 'codesign -dvvv in the build run (build_core.sh)',
-            'identifier': fields['Identifier'], 'team_identifier': fields.get('TeamIdentifier'),
-            'authorities': authorities, 'leaf_cn': authorities[0],
-            'requirements_satisfied': ["=anchor apple",
-                                       '=identifier "libmetalirconverter" and anchor apple and '
-                                       'certificate leaf[subject.CN] = "Software Signing"']}
 
 
 def pin(arguments) -> int:
@@ -148,12 +124,9 @@ def pin(arguments) -> int:
         'minimumOS': checked['report'].get('minos'),
         'sdk': checked['report'].get('sdk'),
         'dependencies': checked['report'].get('dependencies'),
-        'shaderConverter': json.loads(SOURCE.read_text())['shader_converter']['upstream_mirror'],
         'sdkNote': ('Built with an iOS 26 SDK unless sdk says 27: StateReporting and the external-display scene '
                     'accessory are then compiled out, absent on iOS 27 devices too (docs/xenios-playlist.md).'),
     }
-    if arguments.converter_signature:
-        record['shaderConverterSignature'] = converter_signature(Path(arguments.converter_signature).read_text())
     if previous and previous.get('run') != arguments.run:
         record['replaces'] = {key: previous.get(key) for key in ('source', 'run', 'artifact', 'packagedFingerprint')}
         record['replaces']['reason'] = arguments.replaces_reason or ''
@@ -197,7 +170,6 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument('--name', required=True)
     p.add_argument('--expires', required=True)
     p.add_argument('--replaces-reason')
-    p.add_argument('--converter-signature')
     v = sub.add_parser('verify')
     v.add_argument('artifact')
     v.add_argument('--pin', default=str(PIN))

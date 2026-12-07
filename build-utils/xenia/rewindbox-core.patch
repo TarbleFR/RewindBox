@@ -1,8 +1,8 @@
 diff --git a/cmake/ios/App.cmake b/cmake/ios/App.cmake
-index 1dc7b36..795b39a 100644
+index 3eed424..56d3d83 100644
 --- a/cmake/ios/App.cmake
 +++ b/cmake/ios/App.cmake
-@@ -219,3 +219,9 @@ add_custom_target(xenia-app-ios-package
+@@ -190,3 +190,9 @@ add_custom_target(xenia-app-ios-package
    DEPENDS xenia-app
    VERBATIM)
  xe_target_defaults(xenia-app)
@@ -13,7 +13,7 @@ index 1dc7b36..795b39a 100644
 +  include("${NEO_XENIA_ADAPTER_DIR}/core/target.cmake")
 +endif()
 diff --git a/src/xenia/app/xenia_main_ios.mm b/src/xenia/app/xenia_main_ios.mm
-index 1336ded..102e6c6 100644
+index 8226566..76b1c46 100644
 --- a/src/xenia/app/xenia_main_ios.mm
 +++ b/src/xenia/app/xenia_main_ios.mm
 @@ -62,6 +62,11 @@
@@ -97,7 +97,7 @@ index 1336ded..102e6c6 100644
  
      if (!launched_with_game) {
        app_context().CallInUIThread([this]() {
-@@ -2612,6 +2640,9 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
+@@ -2623,6 +2651,9 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
      }
  
      XELOGI("iOS: Game launched successfully");
@@ -107,7 +107,7 @@ index 1336ded..102e6c6 100644
      // A shader wait that began before the GPU existed.
      ApplyCompileThreadBoost();
      if (g_graphics_is_metal.load(std::memory_order_acquire)) {
-@@ -2639,9 +2670,11 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
+@@ -2650,9 +2681,11 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
  }
  
  std::unique_ptr<apu::AudioSystem> EmulatorAppIOS::CreateAudioSystem(cpu::Processor* processor) {
@@ -119,7 +119,7 @@ index 1336ded..102e6c6 100644
    const std::string apu_name = cvars::apu;
    if (apu_name == "phase") {
      XELOGI("Audio backend: PHASE (spatial) selected via --apu/apu cvar");
-@@ -2678,6 +2711,11 @@ std::vector<std::unique_ptr<hid::InputDriver>> EmulatorAppIOS::CreateInputDriver
+@@ -2689,6 +2722,11 @@ std::vector<std::unique_ptr<hid::InputDriver>> EmulatorAppIOS::CreateInputDriver
      ui::Window* window) {
    std::vector<std::unique_ptr<hid::InputDriver>> drivers;
  
@@ -131,7 +131,7 @@ index 1336ded..102e6c6 100644
    auto touch_driver = xe::hid::touch::Create(window, kZOrderHidInput);
    if (touch_driver && XSUCCEEDED(touch_driver->Setup())) {
      drivers.emplace_back(std::move(touch_driver));
-@@ -2688,10 +2726,19 @@ std::vector<std::unique_ptr<hid::InputDriver>> EmulatorAppIOS::CreateInputDriver
+@@ -2699,10 +2737,19 @@ std::vector<std::unique_ptr<hid::InputDriver>> EmulatorAppIOS::CreateInputDriver
    if (drivers.empty()) {
      drivers.emplace_back(xe::hid::nop::Create(window, kZOrderHidInput));
    }
@@ -222,11 +222,11 @@ index 7c4ee63..d15d0bf 100644
 +#endif
  }
 diff --git a/src/xenia/gpu/metal/metal_command_processor.cc b/src/xenia/gpu/metal/metal_command_processor.cc
-index 70d512d..05690c9 100644
+index bd56fb2..5da2145 100644
 --- a/src/xenia/gpu/metal/metal_command_processor.cc
 +++ b/src/xenia/gpu/metal/metal_command_processor.cc
-@@ -4405,10 +4405,15 @@ void MetalCommandProcessor::InitializeShaderStorage(
-   }
+@@ -1843,10 +1843,15 @@ void MetalCommandProcessor::ShutdownContext() {
+   CommandProcessor::ShutdownContext();
  }
  
 +// RewindBox embedded Core (build-utils/xenia): counts guest frames for the
