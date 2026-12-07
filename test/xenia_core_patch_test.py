@@ -261,10 +261,13 @@ def check_patch() -> None:
     if facade_keys != bridge_keys:
         fail(f'facade and bridge accept different keys: {sorted(facade_keys ^ bridge_keys)}')
     target = (CORE / 'target.cmake').read_text()
-    for needed in ('XE_NEO_EMBEDDED_CORE=1', '-exported_symbols_list', 'xenia-third-party-metal-shader-converter',
+    for needed in ('XE_NEO_EMBEDDED_CORE=1', '-exported_symbols_list',
                    'FRAMEWORK TRUE', '"-fobjc-arc"', 'xe_target_defaults(XeniaCore)'):
         if needed not in target:
             fail(f'target.cmake lacks {needed}')
+    # XeniOS 2.3.5 compiles its shaders with spirv2air: the Core links no Metal Shader Converter.
+    if 'metal-shader-converter' in target or 'libmetalirconverter' in target:
+        fail('target.cmake still links the Metal Shader Converter')
     # ABI 2: the JIT decision comes from the Core (IOSJitMemory).
     abi = (ROOT / 'packages/xenia_internal_bridge/ios/Classes/XeniaCoreABI.h').read_text()
     for needed in ('NEO_XENIA_JIT_NEEDS_TOOL', 'NEO_XENIA_JIT_TOOL_ATTACHED', 'uint32_t (*jit_state)(void);',

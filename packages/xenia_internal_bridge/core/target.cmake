@@ -8,11 +8,6 @@
 if(NOT NEO_XENIA_SOURCE_REVISION MATCHES "^[0-9a-f]+$")
   message(FATAL_ERROR "NEO_XENIA_SOURCE_REVISION (the pinned XeniOS commit) is required")
 endif()
-if(NOT TARGET xenia-third-party-metal-shader-converter)
-  message(FATAL_ERROR "XeniaCore needs the iPhoneOS Metal Shader Converter "
-                      "(XENIA_IOS_SHADER_CONVERTER_LIBRARY), validated by "
-                      "build-utils/xenia/validate_shader_converter.py")
-endif()
 
 add_library(XeniaCore SHARED
   ${CMAKE_CURRENT_SOURCE_DIR}/xenia_main_ios.mm
@@ -45,7 +40,6 @@ target_link_libraries(XeniaCore PRIVATE
   xenia-gpu xenia-gpu-metal
   xenia-helper-sdl xenia-hid xenia-hid-nop xenia-hid-sdl xenia-hid-touch
   xenia-kernel xenia-patcher xenia-ui xenia-ui-ios xenia-ui-metal xenia-vfs
-  xenia-third-party-metal-shader-converter
   capstone dxbc fmt imgui libavcodec libavformat libavutil mspack snappy xxhash
   "-framework AVFoundation" "-framework AudioToolbox" "-framework CoreFoundation"
   "-framework Foundation" "-framework GameController" "-framework Metal"
@@ -57,9 +51,6 @@ target_link_options(XeniaCore PRIVATE
   # Only the versioned C boundary: FFmpeg, fmt, SDL3, imgui, capstone and
   # mbedtls linked here stay invisible to RewindBox's other engines.
   "-Wl,-exported_symbols_list,${NEO_XENIA_ADAPTER_DIR}/core/exports.txt"
-  # App/Frameworks/libmetalirconverter.dylib, beside XeniaCore.framework.
-  "-Wl,-rpath,@executable_path/Frameworks"
-  "-Wl,-rpath,@loader_path/.."
   # XeniOS keeps -g in Release: drop the debug map (N_SO/N_OSO stabs), which
   # names every object by its absolute build path; symbols stay for nm -m.
   "-Wl,-S"
@@ -76,8 +67,8 @@ set_target_properties(XeniaCore PROPERTIES
   XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED NO
   BUILD_WITH_INSTALL_NAME_DIR TRUE
   INSTALL_NAME_DIR "@rpath"
-  # As XeniOS's own targets: no build-tree LC_RPATH (CMake would add the
-  # converter's absolute directory on the runner).
+  # As XeniOS's own targets: no build-tree LC_RPATH (CMake would otherwise add
+  # absolute directories of the runner).
   SKIP_BUILD_RPATH TRUE
 )
 # Credits travel with the binary (Xenia BSD license, XeniOS acknowledgements).

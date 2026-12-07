@@ -2,12 +2,13 @@
 """Checks the built XeniaCore.framework, then copies it to dist/xenia.
 
 Refuses anything that is not the embedded Core RewindBox's bridge expects:
-an arm64 iPhoneOS framework with minos 26.0, install name @rpath, a non-weak
-@rpath/libmetalirconverter.dylib dependency and NeoXenia_GetAPI as its only
-exported symbol; no main(), no absolute build path; no Objective-C class
-sharing a name with one of the bridge's (RTLD_LOCAL does not isolate the
-Objective-C runtime). The shader converter is never copied into dist
-(docs/xenios-playlist.md § Shader converter).
+an arm64 iPhoneOS framework with minos 26.0, install name @rpath, system
+dependencies only (no @rpath one: since XeniOS 2.3.5 the Core compiles its
+shaders with spirv2air and no longer loads Apple's Metal Shader Converter,
+@rpath/libmetalirconverter.dylib) and NeoXenia_GetAPI as its only exported
+symbol; no main(), no absolute build path; no Objective-C class sharing a
+name with one of the bridge's (RTLD_LOCAL does not isolate the Objective-C
+runtime).
 Usage: verify_core.py <ios-build-dir> <dist-dir>
 """
 from __future__ import annotations
@@ -41,6 +42,8 @@ def defined_objc_classes(nm_output: str) -> set[str]:
 
 
 FORBIDDEN_PATHS = (b'/Users/runner/', b'/Users/builder/', b'/home/runner/')
+# What iOS provides: the Core ships nothing beside itself for dyld to load.
+SYSTEM_DEPENDENCY_PREFIXES = ('/usr/lib/', '/System/Library/')
 LOAD_COMMANDS = {0x2: 'LC_SYMTAB', 0xC: 'LC_LOAD_DYLIB', 0xD: 'LC_ID_DYLIB', 0x19: 'LC_SEGMENT_64',
                  0x8000001C: 'LC_RPATH', 0x80000018: 'LC_LOAD_WEAK_DYLIB'}
 
@@ -124,8 +127,9 @@ def main() -> None:
         failures.append(f"platform {facts['platform']} minos {facts['minos']} (IOS 26.0.0 expected)")
     if facts['install_name'] != '@rpath/XeniaCore.framework/XeniaCore':
         failures.append(f"install name {facts['install_name']}")
-    if '@rpath/libmetalirconverter.dylib' not in facts['dependencies']:
-        failures.append('libmetalirconverter.dylib is not a (non-weak) dependency')
+    foreign = [item for item in facts['dependencies'] if not item.startswith(SYSTEM_DEPENDENCY_PREFIXES)]
+    if foreign:
+        failures.append(f'dependencies outside the system (the app ships none for XeniaCore): {foreign}')
     exported = sorted(set(facts['exports']))
     if exported != ['_NeoXenia_GetAPI']:
         failures.append(f'exports must be only _NeoXenia_GetAPI, found {exported[:10]}')
