@@ -44,7 +44,7 @@ sys.dont_write_bytecode = True
 FINAL_SOURCE = Path(sys.argv[sys.argv.index('--candidate-source') + 1] if '--candidate-source' in sys.argv else sys.argv[1]).resolve()
 sys.path.insert(0, str(ROOT / 'build-utils/melonx'))
 sys.path.insert(0, str(ROOT / 'test'))
-from melonx_adapter_control import control_source  # noqa: E402
+from melonx_adapter_control import control_source, files_edited_later, later_sharing  # noqa: E402
 _HOLD = []
 SOURCE, FINAL_PREPARATION = control_source(FINAL_SOURCE, 'adapt_bgc_suspension_pending', _HOLD)
 import adapt_bgc_suspension_pending as adapter  # noqa: E402
@@ -114,7 +114,17 @@ with tempfile.TemporaryDirectory(prefix='melonx-bgc-suspension-pending-') as tem
           'the adapter edits the C file only')
     candidate_text = (applied / adapter.C_FILE).read_text()
     if FINAL_PREPARATION:
-        check((FINAL_SOURCE / adapter.C_FILE).read_bytes() == (applied / adapter.C_FILE).read_bytes(), 'the given tree holds the adapter postimage')
+        final_c = (FINAL_SOURCE / adapter.C_FILE).read_bytes().decode('utf-8')
+        if adapter.C_FILE in files_edited_later('adapt_bgc_suspension_pending'):
+            # After IPA 895: adapt_bgc_thread_kept edits the C file later (the collector's keep_bgc_threads_p set again
+            # at each yield); control_source() proved that the control plus this adapter plus it is the final
+            # preparation. Its two replacements are undone from the final text, each once, before the comparison.
+            import adapt_bgc_thread_kept as kept  # noqa: E402
+            check(later_sharing('adapt_bgc_suspension_pending') == ['adapt_bgc_thread_kept'], 'only adapt_bgc_thread_kept edits the C file later')
+            for old, new in reversed(kept.PAIRS):
+                check(final_c.count(new) == 1, 'adapt_bgc_thread_kept replacement once: ' + new.strip().splitlines()[0][:60])
+                final_c = final_c.replace(new, old)
+        check(final_c.encode('utf-8') == (applied / adapter.C_FILE).read_bytes(), 'the given tree holds the adapter postimage')
         check(sha(FINAL_SOURCE / PROJECT) == sha(SOURCE / PROJECT), 'the project is the control\'s')
     try:
         adapter.apply(applied)

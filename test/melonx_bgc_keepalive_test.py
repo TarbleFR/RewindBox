@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = Path(sys.argv[sys.argv.index('--candidate-source') + 1] if '--candidate-source' in sys.argv else sys.argv[1]).resolve()
 sys.path.insert(0, str(ROOT / 'build-utils/melonx'))
 sys.path.insert(0, str(ROOT / 'test'))
-from melonx_adapter_control import ORDER, control_source, files_edited_later  # noqa: E402
+from melonx_adapter_control import ORDER, control_source, files_edited_later, later_sharing  # noqa: E402
 _HOLD = []
 FINAL_SOURCE = SOURCE
 SOURCE, FINAL_PREPARATION = control_source(SOURCE, 'adapt_bgc_keepalive', _HOLD)
@@ -135,8 +135,26 @@ check(real['heapMiB'] >= 384, 'the live heap is large enough')
 final = dict(executed=False)
 if FINAL_PREPARATION and 'adapt_keepalive_after_ephemeral' in ORDER:
     import adapt_keepalive_after_ephemeral as after  # noqa: E402
-    check(files_edited_later('adapt_keepalive_after_ephemeral') == set(), 'no later adapter edits the session file')
     final_text = (FINAL_SOURCE / after.SESSION).read_text(encoding='utf-8-sig')
+    no_collection = None
+    if 'adapt_keepalive_no_collection' in ORDER:
+        # After IPA 895: adapt_keepalive_no_collection, the only later adapter that edits the session file, ends the
+        # keep-alive's requests (the collector keeps its thread by its own flag, adapt_bgc_thread_kept). The final loop
+        # requests nothing and yields once a poll; its replacements are then undone, each once, so the class executed
+        # below is the one adapt_keepalive_after_ephemeral left (the window, the alignment and the requests it proves).
+        import adapt_keepalive_no_collection as no_collection  # noqa: E402
+        check(later_sharing('adapt_keepalive_after_ephemeral') == ['adapt_keepalive_no_collection'],
+              'only adapt_keepalive_no_collection edits the session file later')
+        final_loop = final_text[final_text.index('    private static void Loop(Run run)'):
+                                final_text.index('// RewindBox (adapt_collection_class): a collection that stops every engine thread')]
+        check('RequestBackgroundCollection();' not in final_loop and 'GC.Collect(' not in final_loop and
+              final_loop.count('System.Threading.Thread.Yield();') == 1 and 'Decide(' not in final_loop,
+              'final: the keep-alive loop requests no collection and yields once a poll')
+        for old, new in reversed(no_collection.PAIRS):
+            check(final_text.count(new) == 1, 'adapt_keepalive_no_collection replacement once: ' + new.strip().splitlines()[0][:60])
+            final_text = final_text.replace(new, old)
+    else:
+        check(files_edited_later('adapt_keepalive_after_ephemeral') == set(), 'no later adapter edits the session file')
     control_text = final_text
     for old, new in reversed(after.PAIRS):
         check(control_text.count(new) == 1, 'adapt_keepalive_after_ephemeral replacement once: ' + new.strip().splitlines()[0][:60])
@@ -261,6 +279,8 @@ inputs = ['build-utils/melonx/adapt_bgc_keepalive.py', 'build-utils/melonx/adapt
           'test/melonx_bgc_keepalive_test.py', 'test/melonx_bgc_keepalive/Program.cs', 'test/melonx_adapter_control.py']
 if final['executed']:
     inputs += ['build-utils/melonx/adapt_keepalive_after_ephemeral.py', 'test/melonx_bgc_keepalive/Final.cs']
+    if 'adapt_keepalive_no_collection' in ORDER:
+        inputs += ['build-utils/melonx/adapt_keepalive_no_collection.py']
 sdk = subprocess.run([DOTNET, '--version'], capture_output=True, text=True, check=True).stdout.strip()
 receipt = dict(result='passed', checks=checks, finalPreparationBound=FINAL_PREPARATION,
                sourceKind='finalPreparationWithReversedControl' if FINAL_PREPARATION else 'core691Preparation',
