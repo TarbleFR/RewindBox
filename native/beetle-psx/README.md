@@ -2,8 +2,8 @@
 
 > **6 décembre 2026.** Les anciens résultats et projections sont retirés comme références. Conserver le rendu et les contrôles de justesse, repartir du cœur courant et vérifier les performances sur l'appareil selon [AGENTS.md §6](../../AGENTS.md#6-optimisations-directes--preuve-sur-appareil).
 
-Correctif `lightrec-jit-abi.patch` (50 fichiers : 30 sources C/GLSL `+3688/−613` et 20 shaders SPIR-V précompilés
-`+49660/−64103`, soit `−11 368` lignes nettes), un `git diff` contre
+Correctif `lightrec-jit-abi.patch` (50 fichiers : 30 sources C/GLSL `+3812/−614` et 20 shaders SPIR-V précompilés
+`+49660/−64103`, soit `−11 245` lignes nettes), un `git diff` contre
 [libretro/beetle-psx-libretro@10e4b0c6](https://github.com/libretro/beetle-psx-libretro/tree/10e4b0c6ceae20daa65ddf436a4445dddd0982d2).
 Il active le dynarec Lightrec pour `platform=ios-arm64`, cœurs `mednafen_psx_hw` et `mednafen_psx`, sous le contrat
 de `packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h` : code écrit seulement par la vue RW,
@@ -26,6 +26,7 @@ exécutable par le cœur. Sans interface installée, aucun code n'est généré.
 | Glue Beetle (`libretro.c`, `cpu.c`, `cpu.h`, `Makefile`) | +263/−18 | `rewindbox_libretro_jit_install()` (exporté) : vérifie version/`structBytes`/pointeurs/page, prend **une seule fois par ouverture** 16 MiB (`LIGHTREC_CODEBUFFER_SIZE`), refuse sinon (valeur ≠ 0, aucune allocation). Le tampon ne fait plus partie de la réservation PSX et n'est jamais mappé ni libéré par le cœur ; il survit aux `retro_unload_game`. `code_inv` → `flush(rx, n)` de l'hôte. Sans interface : `beetle_psx(_hw)_cpu_dynarec` forcé à `disabled` (aussi pour `run_interpreter`, qui émet le dispatcher). Échec de `lightrec_init()`, `EXIT_NOMEM` ou `EXIT_SEGFAULT` : bascule vers l'interpréteur Beetle pour la suite du jeu au lieu de `exit(1)` ; la trame en cours est finie par l'interpréteur. `CPU_AssertIRQ` protégé (`lightrec_regs` nul). `lightrec_map` remis à zéro (miroirs, tampon) entre deux jeux. iOS : vues RAM par Mach VM (`vm_allocate` 2 MiB puis quatre `vm_remap` copy = FALSE, `VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE` dans la réservation, contrôle d'alias), sans `shm_open` ; échec → repli sans miroirs (code plus lent, correct). Makefile iOS : `HAVE_LIGHTREC=1` en ligne de commande ajoute `-DREWINDBOX_LIBRETRO_JIT -DLIGHTREC_CODEBUFFER_SIZE=16777216`. Les autres plateformes gardent leur disposition mémoire. |
 | Cherry-pick `ed9dabc6` (master, 18 nov. 2026) | +14/−15 | `cpu.c` + `gte.c` seulement : `lightrec_plugin_shutdown` rend le banc GTE et remet `lightrec_state`/`lightrec_regs` à `NULL` (double destruction au second chargement). |
 | Rendu Vulkan à ×16 (`rhi/rhi_lib_vulkan.c`, décembre 2026) | +352/−11 | Voir « Rendu Vulkan à ×16 » : image de sortie gardée par index de synchronisation, trame inchangée redessinée dans l'image de son index, écran noir dessiné dans cette image, mips du tampon agrandi seulement avec le lissage adaptatif, framebuffer à l'étendue d'une passe ancrée à l'origine, passe gardée ouverte au-delà d'une frontière de trame, instantanés de lecture réutilisés. |
+| Doublons de sortie (`rhi/rhi_lib_vulkan.c`, 7 déc. 2026) | +124/−1 | Voir « Rendu Vulkan à ×16 » : une image de sortie inchangée, déjà remise au frontend, est signalée en doublon au lieu d'être redessinée. |
 | Invalidation des écritures C de Lightrec (`lightrec.c`, décembre 2026) | +35/−12 | Voir « Écritures par le chemin C ». |
 | Émetteur Lightrec (`emitter.c`, décembre 2026) | +145/−4 | Voir « Lectures gardées et écritures en ligne » : défaut amont du cache de registres corrigé, écritures RAM d'adresse inconnue émises en ligne. |
 | Troisième lot ×16 et multi-axes (16 sources C/GLSL + 20 SPIR-V, 3 déc. 2026) | +2651/−507 (+49660/−64103 SPIR-V) | Voir « Troisième lot ×16 et multi-axes » : redirections 2 créneaux, tampon agrandi/SSAA/biais/profondeur paresseux, fusion des transferts VRAM 24 bits, `software_fb` adaptatif + minutage GPU exact, chemin rapide RAM sans JIT, correction busy-spin Lightrec `THREADED_RECOMPILER`, 29 pipelines paresseux, Bayer 4×4 ALU + SPIR-V optimisés, déduplication descripteurs & réutilisation anneau de sortie, 10 correctifs d'audit adversarial. |
@@ -138,6 +139,36 @@ Aucun retour à l'interpréteur, aucun mauvais `flush` ; un `flush` de plus (le 
 ## Rendu Vulkan à ×16 (décembre 2026)
 
 Le facteur ×16 est proposé en Vulkan ; GLES et logiciel restent à ×8. Vérifier le patch et la collection courants avant toute intervention. Les résultats des anciennes campagnes ont été retirés ; la performance physique reste à mesurer.
+
+**Doublons de sortie (7 décembre 2026, correctif `481e75dc`).** Session Live Debug `b491bc39` : Crash Bandicoot PAL,
+512×256, ×16, interpréteur. Les fenêtres `[rb-perf] vulkan hand-off` de 600 trames donnent 23,5 à 43 trames émulées par seconde au
+lieu de 50, avec une attente de fence de 19 à 25 ms dans les fenêtres lentes : le GPU est vraisemblablement limitant.
+En jeu, Crash dessine probablement une image neuve tous les deux vblanks (hypothèse non mesurée). Chaque vblank
+intermédiaire redessinait alors toute la sortie dans l'image de l'autre index de synchronisation (8192×4096, environ
+134 Mo lus et 67 Mo écrits) pour la même image, puis le présentateur la redessinait.
+
+Désormais, la trame est un doublon si deux conditions sont réunies :
+- le frontend sait répéter sa dernière image (`RETRO_ENVIRONMENT_GET_CAN_DUPE`, vrai dans RewindBox) ;
+- l'image d'anneau qu'il a reçue en dernier est toujours la même, avec une méta valide égale à l'état d'affichage
+  courant. C'est le test de la réutilisation existante, invalidé par toute écriture VRAM qui recoupe la zone affichée,
+  par tout changement d'affichage et par tout changement d'option.
+
+Un doublon donne `video_refresh(NULL)` : ni passe de scanout, ni remise, ni dessin du présentateur. Le pont gère déjà
+ce cas : pas de copie, et le présentateur garde l'image affichée. Le chemin analogique, à phase temporelle, est exclu.
+L'option `frame_duping` reste inchangée.
+
+Le nombre de doublons consécutifs est plafonné à 9. La 10e trame retombe sur l'index de l'image remise et la remet
+telle quelle, sans passe. Un écran fixe est ainsi remis à 5–6 Hz, et un changement de disposition, d'habillage ou de
+shader du présentateur y apparaît en 200 ms au plus.
+
+Effets attendus :
+- `[rb-perf] vulkan hand-off` du pont ne compte plus que les images remises : ses fenêtres de 600 donnent la
+  cadence des images neuves, et non plus celle des trames émulées ;
+- `FrameCount` des shaders slang n'avance qu'aux images remises (comportement existant des doublons) ;
+- le compteur FPS de l'overlay compte toujours les trames émulées.
+
+Contrôles : compilation hôte sans avertissement ; correctif appliqué sur une copie propre de `10e4b0c6`. Gain non
+mesuré sur iPhone.
 
 ## Écritures par le chemin C (Lightrec, décembre 2026)
 
