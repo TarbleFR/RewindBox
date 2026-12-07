@@ -151,11 +151,6 @@ with tempfile.TemporaryDirectory(prefix='melonx-performance-diagnostics-') as te
     # Plan 748 rank 2: adapt_keepalive_after_ephemeral's replacements in the keep-alive (the instant of its request and two
     # summary counts), applied last and undone first; the bgc-keepalive gate executes them.
     import adapt_keepalive_after_ephemeral as _after
-    # IPA 892 (live capture): adapt_device_pressure_compaction's call at the top of the keep-alive's loop, applied last and
-    # undone first; its own test (melonx_device_pressure_compaction_test.py) executes it.
-    import adapt_device_pressure_compaction as _device_pressure
-    assert session_core.count(_device_pressure.POLL_NEW) <= 1
-    session_core = session_core.replace(_device_pressure.POLL_NEW, _device_pressure.POLL_OLD)
     for _old, _new in reversed(_after.PAIRS):
         assert session_core.count(_new) <= 1
         session_core = session_core.replace(_new, _old)

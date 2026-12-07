@@ -48,7 +48,6 @@ namespace Ryujinx.Library
     internal static class EmbeddedHeapCompaction
     {
         internal static void OnPoll() => global::Program.PollStarted();
-        internal static void OnDevicePoll() { } // adapt_device_pressure_compaction's rule, called at the top of the loop
     }
 
 //__KEEPALIVE__

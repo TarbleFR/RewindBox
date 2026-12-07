@@ -209,8 +209,7 @@
   "build-utils/melonx/adapt_uma_donor_and_diskcache_p20.py",
   "build-utils/melonx/adapt_paged_texture_array.py",
   "build-utils/melonx/adapt_paged_image_array.py",
-  "build-utils/melonx/adapt_clean_correctness_fixes.py",
-  "build-utils/melonx/adapt_device_pressure_compaction.py"
+  "build-utils/melonx/adapt_clean_correctness_fixes.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
