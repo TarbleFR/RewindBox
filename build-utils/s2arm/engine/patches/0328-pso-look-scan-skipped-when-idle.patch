@@ -1,0 +1,167 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index c29fab1..0d08a6c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -18775,6 +18775,7 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
+ _Static_assert((int)RB_AK_SAMP == (int)NVN_RB_SAMP && (int)RB_AK_TEX == (int)NVN_RB_TEX && (int)RB_AK_SAMPT == (int)NVN_RB_SAMPT && (int)RB_AK_SAMPI == (int)NVN_RB_SAMPI &&
+                (int)RB_AK_TYPE_TBUF == (int)MTLTextureTypeTextureBuffer, "rb_args_ubo.h constants");
+ static __unsafe_unretained NvShader *g_rb_args_owner[6];
++static void rb_look_idle_report(uint64_t frame);   // RewindBox (lean 0328): [rb-look-window], defined after rb_look_before_load
+ static uint64_t g_rb_args_n[RB_ARGS_WHY_N], g_rb_args_clean, g_rb_args_checked, g_rb_args_report_sub;   // rebuilds by reason / in part with a clean stage (the base instance alone) / compared (=check) / the submission of the last look at the line
+ static void rb_args_report(void) {   // once per submission, from its first rebuild: a line every 300 frames
+     static uint64_t last, n0[RB_ARGS_WHY_N], clean0, checked0, reuse0;
+@@ -18794,6 +18795,7 @@ static void rb_args_report(void) {   // once per submission, from its first rebu
+          (unsigned long long)d[RB_ARGS_WHY_MODE], (unsigned long long)d[RB_ARGS_WHY_OFF], (unsigned long long)(g_rb_args_checked - checked0),
+          mode == RB_ARGS_MODE_OFF ? "0" : mode == RB_ARGS_MODE_CHECK ? "check" : "on",
+          mode == RB_ARGS_MODE_CHECK ? "; the partial ones were made in full and compared" : mode == RB_ARGS_MODE_ON ? "; a partial rebuild runs no P1-20 probe and no fresh-read note on the entries it keeps" : "");
++    rb_look_idle_report(frame);   // RewindBox (lean 0328)
+     last = frame - frame % 300; clean0 = g_rb_args_clean; checked0 = g_rb_args_checked; reuse0 = g_stat_args_reuse;
+ }
+ static int rb_args_shader_keeps(__unsafe_unretained NvShader *sh) {   // some binding of the shader is one a partial rebuild keeps (looked at once)
+@@ -19881,6 +19883,42 @@ static void rb_look_scan(const pso_key *current);
+ static uint64_t g_look_scan_libs;
+ static uint64_t g_look_memo_hits, g_look_refused, g_look_max_ns, g_look_overruns;
+ static uint64_t g_look_total_ns, g_look_scans_n;   // RewindBox (patch 0315): every bounded scan's time on the submit thread
++// RewindBox (lean 0328): CPU-LOOK-IDLE. Fire Emblem's city on the A18 Pro (session B): 65,091 bounded scans, 1.437 ms a frame of the submit thread (game thread nx-81,
++//   the city's limit in 25 of 36 windows); [pso-window] counted no pipeline queued, skipped or built in 29 of those windows. Once RB_LOOK_IDLE_RUN bind scans in a row ran to
++//   the end of their submission within the budget, met no draw whose pipeline the pending table had to start, pump or refuse (rb_look_queue counts those) and moved
++//   nothing in rb_look_idle_sig, the bind scan is skipped until the signature moves: a pipeline started by any scan, draw or skip, a pipeline built or awaited at a
++//   draw or dispatch, a draw skipped for want of one, or a library published (any thread). Probe and miss scans are unchanged, and a skipped submission has no scan
++//   yet, so its first pipeline miss scans from there (rb_look_at_miss). The cost: the start, from the bind, of a pipeline variant first met in a submission whose bind
++//   scans were skipped ([rb-look-window] misses_after_skip): in asynchronous pipeline mode that draw can be skipped for a frame or wait for its pipeline. Off by
++//   default, as that loss is not measured on the A18 Pro: every bind scan, as before. S2A_RB_LOOK_IDLE=1 (Documents/env.txt) turns the skip on for an A/B
++enum { RB_LOOK_IDLE_RUN = 16 };
++static _Atomic int g_look_idle_option;   // 0 unread, 1 off, 2 on; read again after teardown (rb_compute_drain)
++static _Atomic int g_look_idle_fresh;   // set by the teardown (rb_compute_drain): the next [rb-look-window] block only takes its bases
++static uint64_t g_look_idle_open;   // rb_look_queue: draws whose pipeline the pending table started, pumped, refused or could not look at (submit thread)
++static uint64_t g_look_idle_sig, g_look_idle_skip_sub, g_look_idle_miss0;   // the signature at the last look / the last submission skipped (0: none, serials start at 1) / misses at the first skip
++static unsigned g_look_idle_run, g_look_idle_closed;   // idle bind scans in a row / a bind scan was skipped since the last re-arm
++static uint64_t g_look_idle_skips, g_look_idle_reopen, g_look_idle_miss, g_look_bind_scans, g_look_bind_ns;   // [rb-look-window], [rb-look-budget] (submit thread)
++static int rb_look_idle_on(void) {
++    int v = atomic_load_explicit(&g_look_idle_option, memory_order_relaxed);
++    if (!v) {
++        const char *e = getenv("S2A_RB_LOOK_IDLE");
++        v = e && !strcmp(e, "1") ? 2 : 1;   // off unless "1"
++        atomic_store_explicit(&g_look_idle_option, v, memory_order_relaxed);
++        if (v == 2) MLOG("RewindBox (lean 0328): the bind lookahead is skipped after 16 bind scans in a row that found nothing to start, until a pipeline is started, built, "
++                         "awaited or skipped or a library is published (S2A_RB_LOOK_IDLE=1)");
++    }
++    return v == 2;
++}
++static uint64_t rb_look_idle_misses(void) {   // pipelines built or awaited at a draw or dispatch, and draws skipped for want of one
++    return g_bp_pso_n + atomic_load_explicit(&g_async_activity[RB_ASYNC_SKIP], memory_order_relaxed);
++}
++static uint64_t rb_look_idle_sig(void) {   // a sum of counters that only grow: any move re-arms the bind scan
++    return rb_look_idle_misses() + g_pp_kicked + atomic_load_explicit(&g_rb_demand_n, memory_order_relaxed) +
++           atomic_load_explicit(&g_rb_lib_done, memory_order_relaxed) +
++           atomic_load_explicit(&g_async_activity[RB_ASYNC_QUEUE], memory_order_relaxed) +
++           atomic_load_explicit(&g_async_activity[RB_ASYNC_SYNC], memory_order_relaxed) +
++           atomic_load_explicit(&g_async_activity[RB_ASYNC_CRITICAL_JOIN], memory_order_relaxed);
++}
+ static void pso_predict_rest(const pso_key *current) {
+     if (!g_exec_next) return;
+     uint64_t t0 = bp_now(), x0 = g_tex_mtl_n;
+@@ -19988,7 +20026,8 @@ static void rb_look_queue(const pso_key *key,NvShader *vs,NvShader *fs,int same_
+     if (pso_pair_miss(vs,fs) || !rb_pso_lanes()) return;
+     pso_key copy;
+     const pso_key *live;
+-    if (rb_pso_probe(key,&copy,&live) || pthread_mutex_trylock(&g_pp_mu)) return;
++    if (rb_pso_probe(key,&copy,&live)) return;
++    if (pthread_mutex_trylock(&g_pp_mu)) { if (rb_look_idle_on()) g_look_idle_open++; return; }   // RewindBox (lean 0328): not looked at: not idle
+     int slot=-1, active=0, found=pso_pend_find_live(live);
+     __attribute__((objc_precise_lifetime)) id retired=nil;   // a reclaimed pipeline is released at return, after g_pp_mu
+     if (found<0) {
+@@ -20018,6 +20057,7 @@ static void rb_look_queue(const pso_key *key,NvShader *vs,NvShader *fs,int same_
+             found=slot;
+         }
+     }
++    if (rb_look_idle_on() && (found<0 || ppq_waiting(found))) g_look_idle_open++;   // RewindBox (lean 0328): refused (no slot, cap, deadline), started or pumped: not idle
+     if (found>=0 && ppq_waiting(found)) {
+         if (same_pass && ppq_start_locked(found)) atomic_fetch_add_explicit(&g_rb_pass_ahead,1,memory_order_relaxed);
+         else ppq_pump_locked();
+@@ -21079,6 +21119,29 @@ static void rb_look_at_miss(const pso_key *current) {   // pso_get_vs, at a pipe
+     if (!rb_look_again_on() || !g_exec_next || g_rb_look_sub_n >= RB_LOOK_AGAIN || libs == g_rb_look_libs) return;
+     g_rb_look_sub_n++; g_rb_look_libs = libs; rb_look_note(0); pso_predict_rest(current);
+ }
++// RewindBox (lean 0328): rb_look_before_load's bind scan with S2A_RB_LOOK_IDLE on (submit thread). Looked at again at every bind that reaches it, so a move during a
++//   skipped submission re-arms its next bind; a skipped submission is counted once
++static void rb_look_idle_bind(void) {
++    const uint64_t sig = rb_look_idle_sig();
++    if (sig != g_look_idle_sig) {
++        if (g_look_idle_closed) { g_look_idle_reopen++; g_look_idle_miss += rb_look_idle_misses() - g_look_idle_miss0; g_look_idle_closed = 0; }
++        g_look_idle_sig = sig; g_look_idle_run = 0;
++    } else if (g_look_idle_run >= RB_LOOK_IDLE_RUN) {
++        if (!g_look_idle_closed) { g_look_idle_closed = 1; g_look_idle_miss0 = rb_look_idle_misses(); }
++        if (g_look_idle_skip_sub != g_sub_serial) { g_look_idle_skip_sub = g_sub_serial; g_look_idle_skips++; }
++        return;
++    }
++    const uint64_t n0 = g_look_scans_n, t0 = g_look_total_ns, o0 = g_look_idle_open;
++    const int rc = g_rc_skip;   // rb_look_scan returns at once inside a false render-enable block
++    g_exec_next=g_exec_cur; pso_predict_rest(NULL); g_exec_next=NULL;   // as before
++    if (g_look_scans_n == n0) return;   // refused by the budget: the run neither grows nor ends
++    const uint64_t sig1 = rb_look_idle_sig();
++    g_look_bind_scans++; g_look_bind_ns += g_look_total_ns - t0;
++    // Idle: not cut by the budget's deadline (spent stays under it), no draw to start, pump or refuse, nothing moved during the scan
++    if (!rc && g_look_idle_open == o0 && sig1 == sig && g_look_budget.spent < RB_LOOK_BUDGET_NS - RB_LOOK_RETURN_NS) g_look_idle_run++;
++    else g_look_idle_run = 0;
++    g_look_idle_sig = sig1;   // the scan's own starts do not re-arm the gate
++}
+ static void rb_look_before_load(const prog_t *p) {   // bind_stages, at a bind the replay reached (not the lookahead's, a redraw's, a deferred draw's or a probe's: those run under a draw, g_exec_next set)
+     if (p && p->serial && p->nstage && !g_look && !g_exec_next && g_exec_cur && (rb_async_pso() || rb_observed_workers_on()))
+         rb_async_probe(g_exec_cur,p->serial);
+@@ -21092,6 +21155,7 @@ static void rb_look_before_load(const prog_t *p) {   // bind_stages, at a bind t
+             (libs==g_look_scan_libs || g_look_budget.scans>=2)) return;
+         if (p==g_prog_last_ptr && p->serial==g_prog_last_serial &&
+             g_ser_gen==g_prog_last_gen && g_prog_last) return;
++        if (rb_look_idle_on()) { rb_look_idle_bind(); return; }   // RewindBox (lean 0328)
+         g_exec_next=g_exec_cur; pso_predict_rest(NULL); g_exec_next=NULL;
+         return;
+     }
+@@ -21116,6 +21180,30 @@ static void rb_look_before_load(const prog_t *p) {   // bind_stages, at a bind t
+     g_rb_look_libs = libs; rb_look_note(1);
+     g_exec_next = g_exec_cur; pso_predict_rest(NULL); g_exec_next = NULL;   // from this bind on (inclusive): the lookahead replays it loading nothing (bind_stages under g_look) and starts its stages beside
+ }
++// RewindBox (lean 0328): [rb-look-window], from rb_args_report's 300-frame block (the submit thread owns these counts), with S2A_RB_LOOK_IDLE on. Per frame: scans and
++//   their ms, the bind scans among them, the probe and miss scans, the submissions whose bind scans were skipped. Window totals: re-arms after a skip, misses between a
++//   first skip and its re-arm (pipelines built, awaited or skipped at a draw or dispatch), pipelines started, scans refused or past the budget, pipelines built or
++//   awaited at their first draw and that time. The first block after a teardown (a later session's), or frames that went back, only takes the bases: no line
++static uint64_t rb_look_win(uint64_t now, uint64_t *base) { uint64_t d = now >= *base ? now - *base : now; *base = now; return d; }   // a teardown's reset reads as a new start
++static void rb_look_idle_report(uint64_t frame) {
++    if (!rb_look_idle_on()) return;
++    static uint64_t f0, n0, t0, b0, bt0, sk0, ro0, m0, k0, r0, o0, d0, dt0;
++    const int fresh = atomic_exchange_explicit(&g_look_idle_fresh, 0, memory_order_relaxed) || frame < f0;   // a later session, or frames that went back: only the bases
++    if (frame < f0) f0 = 0;   // a new session's frames start again
++    const double frames = frame > f0 ? (double)(frame - f0) : 1.;
++    const uint64_t n = rb_look_win(g_look_scans_n, &n0), b = rb_look_win(g_look_bind_scans, &b0);
++    const double ms = rb_look_win(g_look_total_ns, &t0) / 1e6, bms = rb_look_win(g_look_bind_ns, &bt0) / 1e6;
++    const uint64_t sk = rb_look_win(g_look_idle_skips, &sk0), ro = rb_look_win(g_look_idle_reopen, &ro0), mi = rb_look_win(g_look_idle_miss, &m0),
++                   ki = rb_look_win(g_pp_kicked, &k0), re = rb_look_win(g_look_refused, &r0), ov = rb_look_win(g_look_overruns, &o0),
++                   de = rb_look_win(atomic_load_explicit(&g_rb_demand_n, memory_order_relaxed), &d0), dt = rb_look_win(atomic_load_explicit(&g_rb_demand_ns, memory_order_relaxed), &dt0);
++    f0 = frame;
++    if (fresh) return;
++    MLOG("[rb-look-window] frame=%llu frames=%.0f scans=%.2f scan_ms=%.3f bind_scans=%.2f bind_ms=%.3f other_scans=%.2f idle_skipped_submissions=%.2f idle_run=%u "
++         "reopen=%llu misses_after_skip=%llu kicked=%llu refused=%llu overruns=%llu demand=%llu demand_ms=%.1f (S2A_RB_LOOK_IDLE, lean 0328)",
++         (unsigned long long)frame, frames, n / frames, ms / frames, b / frames, bms / frames, (double)(n >= b ? n - b : 0) / frames,
++         sk / frames, g_look_idle_run, (unsigned long long)ro, (unsigned long long)mi, (unsigned long long)ki, (unsigned long long)re, (unsigned long long)ov,
++         (unsigned long long)de, dt / 1e6);
++}
+ static void draw(const p_draw *dw, const p_draw_idx *di);
+ static void fz_snap_take(const p_draw *dw, const p_draw_idx *di) {
+     if (g_nfzs >= 8) { g_fzs_bad = 1; return; }
+@@ -25139,11 +25227,14 @@ static int rb_compute_drain(const struct timespec *deadline) {
+         }
+         rb_compute_clear(slot);
+     }
+-    if (g_look_budget.scans) MLOG("[rb-look-budget] max_submission_ms=%.3f budget_ms=2.0 refused=%llu overruns=%llu negative_hits=%llu scans=%llu total_ms=%.1f per_frame_ms=%.3f",
++    char rb_idle[64] = "";   // RewindBox (lean 0328): the submissions whose bind scans were skipped, only with S2A_RB_LOOK_IDLE on (the line is unchanged when it is 0)
++    if (g_look_budget.scans && rb_look_idle_on()) snprintf(rb_idle, sizeof rb_idle, " idle_skipped_submissions=%llu", (unsigned long long)g_look_idle_skips);
++    if (g_look_budget.scans) MLOG("[rb-look-budget] max_submission_ms=%.3f budget_ms=2.0 refused=%llu overruns=%llu negative_hits=%llu scans=%llu total_ms=%.1f per_frame_ms=%.3f%s",
+         g_look_max_ns/1e6,(unsigned long long)g_look_refused,(unsigned long long)g_look_overruns,
+         (unsigned long long)g_look_memo_hits,(unsigned long long)g_look_scans_n,g_look_total_ns/1e6,   // RewindBox (patch 0315): scans and their time, per frame over the session
+-        atomic_load(&g_cur_frame) ? g_look_total_ns/1e6/(double)atomic_load(&g_cur_frame) : 0.);
++        atomic_load(&g_cur_frame) ? g_look_total_ns/1e6/(double)atomic_load(&g_cur_frame) : 0., rb_idle);
+     atomic_store(&g_look_budget_option,0);
++    atomic_store(&g_look_idle_option,0); g_look_idle_sig=g_look_idle_skip_sub=0; g_look_idle_run=g_look_idle_closed=0; atomic_store(&g_look_idle_fresh,1);   // RewindBox (lean 0328)
+     g_look_budget=(rb_look_budget){0};
+     memset(g_look_missing,0,sizeof g_look_missing);
+     memset(g_look_attachment,0,sizeof g_look_attachment);

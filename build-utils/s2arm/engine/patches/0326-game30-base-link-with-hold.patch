@@ -1,0 +1,100 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index a47d9b2..f9988bb 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -28546,6 +28546,29 @@ static int rb_link_game30_on(void) {
+     if (v < 0) { const char *e = getenv("S2A_RB_LINK_GAME30"); v = e && !strcmp(e, "1"); }
+     return v;
+ }
++// RewindBox (lean 0326): with the base link asked for game-30 mode (S2A_RB_LINK_GAME30=1, the bridge's Fire Emblem and Mario Kart World profiles), a promotion title's
++//   own 30 FPS period stays on the 60 Hz exact link with the frame's 33.3 ms hold, as patch 0349 keeps the fallback's frames there; patch 0237 otherwise took it to the
++//   exact 30 Hz link over patch 0115. The callback holds each frame its 33.3 ms (g_link_hold_until) and the game still waits a 33.3 ms period (nvn_be_link_wait_tick:
++//   two 60 Hz ticks), so a frame that misses its callback shows one 16.7 ms refresh later, not a whole 30 Hz period later. Fire Emblem city on the 30 Hz link
++//   (frames 5401-16200): 1,572 of 10,800 frames over 33.3 ms, 1,548 of them with the GPU done before that deadline; displayed p95 66.7 ms in 25 of 36 windows. A DM_FPS
++//   pin and the user's 30 FPS limit keep the 30 Hz link; a frame of the fallback is patch 0349's, as before. A paced video keeps the rule: the hold gives its frames
++//   the two refreshes of the 30 Hz link, and the link no longer changes rate a second into each video and a second after it (patch 0115 takes a video to 30 Hz for a
++//   base link without the hold). The drain wait (nvn_be_present_wait_taken) stops when link_sync would have applied the 30 Hz link (g_rb_game30_base_now), whatever
++//   the fps target (60 in display mode under a fallback): once the rule's continuous run has lasted the low-rate hold (lb_hold: 1 s, doubled by flapping; none while
++//   no mode is applied) and passed the cadence gate (rb_link_may_switch); it comes back as that link went back to the base rate: at once for a period it cannot show
++//   (16.7 or 50 ms) when the cadence gate lets it go, after a second of one period it can show (the fallback's 33.3 ms frames, 66.7 ms), at once when the link is
++//   turned off; before the latch, any frame out of the rule starts the run again, as it reset the link's pending period. g_low is fed as that link fed it.
++//   FPS, heat and energy on the A18 Pro: not measured.
++//   S2A_RB_GAME30_BASE_LINK=0: the exact 30 Hz link, as before
++static int rb_game30_base_link(void) {
++    static int v = -1;   // present thread only (link_sync), as rb_link_game30_on
++    if (v < 0) { const char *e = getenv("S2A_RB_GAME30_BASE_LINK"); v = !(e && !strcmp(e, "0")); }
++    return v;
++}
++static _Atomic int g_rb_game30_base_now;   // RewindBox (lean 0326): the latch below is held (written on the game's present thread, read by its acquire's drain wait)
++static int g_rb_game30_was, g_rb_game30_said;   // RewindBox (lean 0326): the rule at the last link_sync and its lines this session (present thread; reset by nvn_be_shutdown_session)
++static uint64_t g_rb_game30_since, g_rb_game30_gone, g_rb_game30_gone_key;   // RewindBox (lean 0326): when the rule's run began, when frames out of it began (now_ns; 0: none) and their period and fallback flag, present thread, reset by nvn_be_shutdown_session
++static int g_rb_game30_latched;   // RewindBox (lean 0326): link_sync would have applied the 30 Hz link (present thread, reset by nvn_be_shutdown_session)
+ __attribute__((weak)) int nvn_rb_video_paced(void) { return 0; }   // RewindBox (patch 0068): hle_nvn.c provides the strong definition
+ // RewindBox (patch 0068): why the link takes this mode, for the 'present pacing mode' line (the IPA 765 line gave none: its 30 Hz came from a 30 FPS limit that the journal never named)
+ static const char *rb_pace_why(int want, int fallback, int inexact) {
+@@ -28577,6 +28600,36 @@ static void link_sync(double period) {   // Called every frame by the game's pre
+     }
+     int exact_mode = rb_promotion_on() && want ? rb_promotion_mode(period) : 0;
+     if (exact_mode == 3 && t_rb_fb30_enqueue) exact_mode = 1;   // RewindBox (patch 0349): a frame the fallback holds (33.3 ms) stays on the 60 Hz link, a promotion title's too
++    // RewindBox (lean 0326): the game's own 30 too when the base link is asked for game-30 mode (rb_game30_base_link). The switch is read first: at 0 nothing after it runs
++    const int game30_base = exact_mode == 3 && rb_game30_base_link() && rb_link_game30_on() && fps_override() < 0 && nvn_fps_limit() != 30;
++    if (game30_base) exact_mode = 1;
++    if (game30_base != g_rb_game30_was && g_rb_game30_said < 24) {   // each start and end of the rule, 24 lines a session
++        g_rb_game30_said++;
++        MLOG("RewindBox (lean 0326): the 33.3 ms period %s at frame %llu (fps target %d, link mode %d; S2A_RB_GAME30_BASE_LINK=0: the 30 Hz link)",
++             game30_base ? "asks the 60 Hz exact display link" : "leaves the 60 Hz rule", (unsigned long long)atomic_load(&g_cur_frame), nvn_be_fps_target(), (int)atomic_load(&g_link_mode));
++    }
++    g_rb_game30_was = game30_base;
++    if (game30_base || g_rb_game30_since) {   // the drain wait's latch, as the 30 Hz link's applied mode (see above): its hold (lb_hold; none while no mode is applied), its cadence gate,
++        //   its pending period (a second of one period to leave) and g_low fed as it fed it (lb_forced_back only for a period it cannot show, not for the 20 Hz refusal)
++        const uint64_t t = now_ns(), key = (uint64_t)llround(period * 1e9) << 1 | (t_rb_fb30_enqueue != 0);
++        const int act = applied ? applied : g_link_started ? (int)atomic_load(&g_link_mode) : 0;   // link_sync's 'active' below
++        lb_tick(&g_low, t);
++        if (game30_base) {
++            g_rb_game30_gone = 0; if (!g_rb_game30_since) g_rb_game30_since = t;
++            if (!g_rb_game30_latched && (!applied || t - g_rb_game30_since >= lb_hold(&g_low)) && rb_link_may_switch(cadence_stable, act, 3)) { g_rb_game30_latched = 1; if (applied) lb_applied(&g_low, applied, 3, t); }
++        }
++        else if (!g_rb_game30_latched) g_rb_game30_since = g_rb_game30_gone = 0;   // the run starts again
++        else if (!want) { lb_applied(&g_low, 3, 0, t); g_rb_game30_since = g_rb_game30_gone = 0; g_rb_game30_latched = 0; }   // the link turned off: at once
++        else if (!applied || !link_exact(3, period)) {   // no mode applied, or a period the 30 Hz link cannot show: at once, unless the cadence gate kept that link
++            const int refused20 = fps_override() < 0 && fabs(period * 20 - 1) < 1e-6 && atomic_load(&g_link20_unavailable);   // link_sync's fallback: no gate, no forced back
++            if (refused20 || !g_link_started || rb_link_may_switch(cadence_stable, 3, 1)) { if (!refused20 && applied) lb_forced_back(&g_low, t); lb_applied(&g_low, 3, 1, t); g_rb_game30_since = g_rb_game30_gone = 0; g_rb_game30_latched = 0; }
++            else g_rb_game30_gone = 0;
++        }
++        else if (!g_rb_game30_gone || key != g_rb_game30_gone_key) { g_rb_game30_gone = t; g_rb_game30_gone_key = key; }   // a period it can show: a second of one of them
++        else if (t - g_rb_game30_gone >= LB_S) { lb_applied(&g_low, 3, 1, t); g_rb_game30_since = g_rb_game30_gone = 0; g_rb_game30_latched = 0; }
++    }
++    const int game30_held = g_rb_game30_latched;
++    atomic_store_explicit(&g_rb_game30_base_now, game30_held, memory_order_relaxed);   // RewindBox (lean 0326): before the return below
+     int base = exact_mode ? 1 : want;
+     if (want < 0 || want > 2) { g_dm_present_link = applied >= 3 ? 1 : applied; return; }
+     // Follow the current final period, never permanently lock out low rates
+@@ -28658,7 +28711,7 @@ static void link_sync(double period) {   // Called every frame by the game's pre
+         link_stop_locked();
+     }
+     MLOG("present pacing mode %d → %d (%s; S2A_FPS %d; low-rate hold %.0f s; frame %llu)", applied, want, rb_pace_why(want, fallback, inexact), nvn_fps_limit(), lb_hold(&g_low) / 1e9, (unsigned long long)atomic_load(&g_cur_frame));   // RewindBox (patch 0068): the reason and the limit; the frame stays last (t_fps_limit.sh reads $NF)
+-    lb_applied(&g_low, applied, want, now);
++    lb_applied(&g_low, applied, g_rb_game30_latched ? 3 : want, now);   // RewindBox (lean 0326): while latched, g_low sees the 30 Hz link the latch stands for (a start 0 → 1 is its 0 → 3)
+     g_link_applied = want;
+     pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu);
+ }
+@@ -28840,6 +28893,7 @@ static int rb_depth_keep_queue(double period) {   // 1 = no drain wait for this
+ void nvn_be_present_wait_taken(double period) {
+     const int keep = rb_depth_keep_queue(period);   // RewindBox (patch 0079): measured at every acquire, before the returns below
+     if (keep || !rb_present_depth() || !t_link_waited || period <= 0.025 || g_link_mode >= 3 || atomic_load(&g_present_discard)) return;
++    if (atomic_load_explicit(&g_rb_game30_base_now, memory_order_relaxed)) return;   // RewindBox (lean 0326): the game's 30 kept on the 60 Hz link keeps its queue, as on the 30 Hz link
+     pthread_mutex_lock(&g_pq_mu);
+     uint64_t tk = g_pq_in;
+     if (!g_link_owns_layer || g_pq_read >= tk || g_stall_t0) { pthread_mutex_unlock(&g_pq_mu); return; }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index b07513d..e712713 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -377,6 +377,7 @@ int nvn_be_shutdown_session(void) {
+     g_rb_drs_trial_ramp = (rb_drs_trial_ramp){0}; g_rb_drs_blip = (rb_drs_blip){0};   // RewindBox (patch 0327): with the trial they count from
+     g_rb_drs_seen = (rb_drs_seen){0}; atomic_store(&g_rb_drs_alternates, 0);   // RewindBox (patch 0344): a new session is not seen to alternate yet
+     g_link_applied = 0; g_link_hold_until = g_link_vperiod = g_link_vhalf = 0;
++    atomic_store(&g_rb_game30_base_now, 0); g_rb_game30_was = g_rb_game30_said = 0; g_rb_game30_since = g_rb_game30_gone = g_rb_game30_gone_key = 0; g_rb_game30_latched = 0;   // RewindBox (lean 0326): the next session's acquires wait as its own link_sync says
+     g_rb_display_cadence = (rb_cadence_candidate){0};
+     g_link_pending = 0; g_link_pending_since = g_link_pending_period = 0;
+     g_low = (link_backoff){0};   // 降档退避（nvn_link_backoff.h）逐局：旧局顶到 64 秒的 hold、停在低频档的 since 都不带进新局（满屏补丁线复核 11-04）
