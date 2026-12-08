@@ -2,7 +2,7 @@ From: RewindBox <rewindbox@local>
 Subject: [PATCH] 0372: extend DM_NVN_RP_AREA to viewport-bounded draws and >= 3.6 Mpx / <= 60% display targets
 
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index 9e5bd3c1b..708600d50 100644
+index 9e5bd3c1b..b60d34d95 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
 @@ -10642,6 +10642,8 @@ static int g_rp_layered;   // the pass about to open is for a vertex shader that
@@ -71,8 +71,8 @@ index 9e5bd3c1b..708600d50 100644
 +        double x0 = S.vp[0][0], y0 = S.vp[0][1], vw = S.vp[0][2], vh = S.vp[0][3];
 +        if (isfinite(x0) && isfinite(y0) && isfinite(vw) && isfinite(vh)) {
 +            double vx1 = ceil(MAX(x0, x0 + vw)), vy1 = ceil(MAX(y0, y0 + vh));
-+            NSUInteger uw = MIN(tw, (NSUInteger)MAX(vx1, 1.0));
-+            NSUInteger uh = MIN(th, (NSUInteger)MAX(vy1, 1.0));
++            NSUInteger uw = vx1 >= (double)tw ? tw : (NSUInteger)MAX(vx1, 1.0);
++            NSUInteger uh = vy1 >= (double)th ? th : (NSUInteger)MAX(vy1, 1.0);
 +            if (uw < bw) bw = uw;
 +            if (uh < bh) bh = uh;
 +            bounded = 1;

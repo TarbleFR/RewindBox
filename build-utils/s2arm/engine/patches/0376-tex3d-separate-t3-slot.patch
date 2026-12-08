@@ -1,0 +1,217 @@
+From: RewindBox <rewindbox@local>
+Subject: [PATCH] 0376: keep 3D copy of 2D texture in its own per-ID slot t3 apart from tex_fit alt (upstream 07adaeaf4 #2685)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index af5dcb427..b05c14a5a 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -13898,7 +13898,8 @@ typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t alt_
+                  const void *view_span; uint64_t view_wq, view_bcq; uint8_t view_sub;   // RewindBox (patch 0320): view_wq: its pool's write count (nvn_dirty_range_writes through view_span) taken before the look that walked its pages and found them clean, 0 = none; view_bcq: rb_bcal_quiet at its last resolution, 0 = not quiet; view_sub: that resolution ran on the submit thread. All three written at each resolution (rb_view_scope_stamp)
+                  uint64_t view_sp_seq, view_sp_ep, view_sp_frame; uint8_t view_sp;   // RewindBox (patch 0031): view_sp: the view's base is a placement sparse texture (treg_sp_note); view_sp_seq: its pool's mapping log count (nvn_sparse_log_seq) taken before the look that validated the view; view_sp_ep: the check period (g_pkg_epoch) it was last found current in; TREG_SP_UNSEEN: no look on record; view_sp_frame: g_cur_frame at that look (TREG_SP_RELOOK). Read only while view is set
+                  void *view_parent, *view_root;                                       // RewindBox (patch 0422/0684): cached immutable parentTexture / root base
+-                 void *alt, *alt_of, *alt_root; uint64_t alt_rid, alt_made; uint8_t alt_type, alt_copy;   // alt: compatible view (tex_fit) or 3D bridge copy (patch 0630)
++                 void *alt, *alt_of, *alt_root; uint64_t alt_rid; uint8_t alt_type;   // alt: compatible view (tex_fit)
++                 void *t3, *t3_of, *t3_root; uint64_t t3_rid, t3_made;   // t3: standalone 3D copy of a 2D texture (tex3d_prepare, upstream 07adaeaf4 #2685)
+                  void *ar, *ar_of, *ar_root; uint64_t ar_rid;                         // ar: the alpha-from-red view for the profile's alpha_from_red shaders (tex_alpha_red), ar_of = the view it was built from
+                  void *im, *im_of, *im_root; uint64_t im_rid;                         // im: the view an image slot reads in the shader's pixel class (img_fit), im_of = the view it was built from
+                  uint8_t tt1, gone;   // tt1: Metal texture type + 1 a pool walk found here (0 = not looked; pool_gpu skips the ID in tables of another type); gone: its memory pool was finalized (treg_drop_pool_views), until registered again
+@@ -13925,9 +13926,9 @@ static void rb_alias_hold_id(const treg_t *r, CFSetRef cands, CFMutableSetRef he
+         if (r->view_parent && (!cands || CFSetContainsValue(cands, r->view_parent))) CFSetAddValue(held, r->view_parent);
+         if (r->view_root && r->view_root != r->view_parent && (!cands || CFSetContainsValue(cands, r->view_root))) CFSetAddValue(held, r->view_root);
+     }
+-    if (__builtin_expect(r->alt || r->ar || r->im, 0)) {
+-        void *ex[9] = {r->alt, r->alt_of, r->alt_root, r->ar, r->ar_of, r->ar_root, r->im, r->im_of, r->im_root};
+-        for (int j = 0; j < 9; j++) {
++    if (__builtin_expect(r->alt || r->t3 || r->ar || r->im, 0)) {
++        void *ex[12] = {r->alt, r->alt_of, r->alt_root, r->t3, r->t3_of, r->t3_root, r->ar, r->ar_of, r->ar_root, r->im, r->im_of, r->im_root};
++        for (int j = 0; j < 12; j++) {
+             if (ex[j] && (!cands || CFSetContainsValue(cands, ex[j]))) CFSetAddValue(held, ex[j]);
+         }
+     }
+@@ -13962,17 +13963,17 @@ static void rb_th_check_slice(void) {
+     os_unfair_lock_lock(&g_rb_th_lock);
+     if (rb_th_usable(&g_rb_th)) {
+         if (sus_id >= 0 && sus_id < g_ntreg) { const treg_t *r = &g_treg[sus_id];
+-            const void *f[12] = {r->view, r->view_parent, r->view_root, r->alt, r->alt_of, r->alt_root, r->ar, r->ar_of, r->ar_root, r->im, r->im_of, r->im_root};
+-            rb_th_counted12(f);
++            const void *f[15] = {r->view, r->view_parent, r->view_root, r->alt, r->alt_of, r->alt_root, r->t3, r->t3_of, r->t3_root, r->ar, r->ar_of, r->ar_root, r->im, r->im_of, r->im_root};
++            rb_th_counted15(f);
+             if (f[sus_f] == sus_p && !rb_th_held(&g_rb_th, sus_p)) confirmed = sus_id; }
+         sus_id = -1;
+         if (next >= g_ntreg) next = 0;
+         const int span = 4096, end = g_ntreg - next < span ? g_ntreg : next + span;
+         for (int i = next; i < end; i++) { const treg_t *r = &g_treg[i];
+-            const void *f[12] = {r->view, r->view_parent, r->view_root, r->alt, r->alt_of, r->alt_root, r->ar, r->ar_of, r->ar_root, r->im, r->im_of, r->im_root};
+-            rb_th_counted12(f);
+-            const unsigned m = rb_th_missing(&g_rb_th, f, 12);
+-            if (m && first_id < 0) for (int j = 0; j < 12; j++) if (f[j] && !rb_th_held(&g_rb_th, f[j])) { first_id = i; first_f = j; first_p = f[j]; break; }
++            const void *f[15] = {r->view, r->view_parent, r->view_root, r->alt, r->alt_of, r->alt_root, r->t3, r->t3_of, r->t3_root, r->ar, r->ar_of, r->ar_root, r->im, r->im_of, r->im_root};
++            rb_th_counted15(f);
++            const unsigned m = rb_th_missing(&g_rb_th, f, 15);
++            if (m && first_id < 0) for (int j = 0; j < 15; j++) if (f[j] && !rb_th_held(&g_rb_th, f[j])) { first_id = i; first_f = j; first_p = f[j]; break; }
+             missing += m; }
+         seen = (uint64_t)(end - next); next = end;
+         if (h0 != atomic_load_explicit(&g_rb_treg_holds, memory_order_seq_cst)) { confirmed = first_id = -1; missing = 0; }
+@@ -13987,12 +13988,12 @@ static void rb_th_check_slice(void) {
+ //   class (alt, ar, im: a view kept after its ID's view was made anew holds the base it was made from), or as the parent of one of those. For the resident top (res_top: "; ..."
+ //   into o[q]). One walk of the IDs for all of them, at most four pointer compares and one parentTexture per view held; takes g_rmu only if free (res_top may run under it)
+ static void rb_treg_name(const void *const *tex, int nt, char (*o)[160]) {
+-    static const char *const how[4] = {"view", "view for another type", "alpha-from-red view", "image view"};
++    static const char *const how[5] = {"view", "view for another type", "3D copy", "alpha-from-red view", "image view"};
+     int n[RB_TOP_N] = {0}, first[RB_TOP_N] = {0}, wh[RB_TOP_N] = {0}; tex_t f0[RB_TOP_N]; uint8_t gone[RB_TOP_N] = {0};
+     if (nt > RB_TOP_N) nt = RB_TOP_N;
+     if (pthread_mutex_trylock(&g_rmu)) { for (int q = 0; q < nt; q++) if (tex[q]) snprintf(o[q], sizeof o[q], "; texture IDs not looked at (their table was busy)"); return; }
+-    for (int i = 0; i < g_ntreg; i++) { const treg_t *r = &g_treg[i]; void *const vp[4] = {r->view, r->alt, r->ar, r->im}; unsigned hit = 0;
+-        for (int j = 0; j < 4; j++) { if (!vp[j]) continue;
++    for (int i = 0; i < g_ntreg; i++) { const treg_t *r = &g_treg[i]; void *const vp[5] = {r->view, r->alt, r->t3, r->ar, r->im}; unsigned hit = 0;
++        for (int j = 0; j < 5; j++) { if (!vp[j]) continue;
+             int got = -1; for (int q = 0; q < nt && got < 0; q++) if (tex[q] && tex[q] == vp[j]) got = q;
+             if (got < 0) { __unsafe_unretained id<MTLTexture> v = (__bridge id<MTLTexture>)vp[j]; const void *pt = (__bridge const void *)v.parentTexture;   // every view an ID holds is an MTLTexture
+                 if (pt) for (int q = 0; q < nt && got < 0; q++) if (tex[q] && tex[q] == pt) got = q; }
+@@ -14079,13 +14080,15 @@ static void treg_drop_im(treg_t *r) {
+ }
+ static void treg_drop_ar(treg_t *r) { if (r->ar) { defer_obj_unref((__bridge id)r->ar); CFRelease(r->ar); rb_th_let(&r->ar, &r->ar_of, &r->ar_root); r->ar = r->ar_of = r->ar_root = NULL; r->ar_rid = 0; }
+                                      treg_drop_im(r); }   // and the image class view (img_fit)
+-// RewindBox (patch 0630): alt is a view of the base texture (tex_fit), or a 3D texture of its own holding a copy (alt_copy, tex3d_prepare): the copy is in the residency set and leaves it here
+-static void treg_drop_alt(treg_t *r) { if (r->alt) { if (r->alt_copy) defer_obj_release((__bridge id)r->alt); else defer_obj_unref((__bridge id)r->alt);
+-                                      CFRelease(r->alt); rb_th_let(&r->alt, &r->alt_of, &r->alt_root); r->alt = r->alt_of = r->alt_root = NULL; r->alt_rid = r->alt_made = 0; r->alt_copy = 0; } }
+-static void treg_drop_views(treg_t *r) {   // every view the ID caches (view, alt, ar, im): each retains its base texture
++// Upstream 07adaeaf4 (#2685): alt is a view of the base texture (tex_fit); t3 is a standalone 3D copy (tex3d_prepare) in the residency set
++static void treg_drop_alt(treg_t *r) { if (r->alt) { defer_obj_unref((__bridge id)r->alt);
++                                      CFRelease(r->alt); rb_th_let(&r->alt, &r->alt_of, &r->alt_root); r->alt = r->alt_of = r->alt_root = NULL; r->alt_rid = 0; } }
++static void treg_drop_t3(treg_t *r) { if (r->t3) { defer_obj_release((__bridge id)r->t3);
++                                     CFRelease(r->t3); rb_th_let(&r->t3, &r->t3_of, &r->t3_root); r->t3 = r->t3_of = r->t3_root = NULL; r->t3_rid = r->t3_made = 0; } }
++static void treg_drop_views(treg_t *r) {   // every view the ID caches (view, alt, ar, im): each retains its base texture; plus standalone 3D copy (t3)
+     if (rb_vmeta_forget(rb_view_meta_on(), r->view, &r->view_tt, &r->view_pf)) rb_vmeta_bump(g_rb_vmeta, RB_VMETA_DROP);   // RewindBox (patch 0352): the view's type and format go with it
+     if (r->view) { defer_obj_unref((__bridge id)r->view); CFRelease(r->view); rb_th_let(&r->view, &r->view_parent, &r->view_root); r->view = r->view_parent = r->view_root = NULL; r->alt_source_rid = r->view_rid = 0; r->view_sp = 0; }   // RewindBox (patch 0031): view_sp with it
+-    treg_drop_alt(r);   // RewindBox (patch 0630)
++    treg_drop_alt(r); treg_drop_t3(r);   // RewindBox (patch 0630 / 0376)
+     treg_drop_ar(r);
+ }
+ // Texture views by texture serial and view parameters, beside the per-ID view: KTGL (Age of Calamity) registers a texture into the next ID of a ring before every bind (about 21,000
+@@ -14169,7 +14172,7 @@ void treg_sweep_gone(void) {
+     for (uint32_t k = 0; k < g_gone_n; k++)
+         for (int h = (int)(uintptr_t)nvn_hm_get(&g_treg_ser, &g_gone[k]); h; h = g_treg[h - 1].ser_next) {
+             treg_t *r = &g_treg[h - 1]; g_treg_ser_walk++;
+-            if (r->view || r->alt || r->ar || r->im) treg_drop_views(r);
++            if (r->view || r->alt || r->t3 || r->ar || r->im) treg_drop_views(r);
+         }
+     g_gone_n = 0;
+     pthread_mutex_unlock(&g_rmu);
+@@ -14293,7 +14296,7 @@ void mtl_tb2_stats(uint64_t *binds, uint64_t *made, uint64_t *fail, uint64_t *ta
+ //   The IDs resolve again on their next use (g_ser_gen moved at the eviction). Submit thread, at the end of the submission; takes g_rmu then g_smu as everywhere else
+ // RewindBox (lean 0339; upstream 2e0ea191b): the views noted by rb_swap_note_locked. A view's root storage is its cached root (rb_tex_root, NULL when the object is the storage
+ //   itself); the old storage is compared by address and never dereferenced: while a view retains it the address cannot be reused. A main ID view of the old storage takes the ID's
+-//   other views with it and the ID resolves again on its next use (pool_dirty); a 3D copy of its own (alt_copy) holds no old storage. Submit thread, g_smu then g_rmu as everywhere else
++//   other views with it and the ID resolves again on its next use (pool_dirty); a 3D copy of its own (t3) holds no old storage. Submit thread, g_smu then g_rmu as everywhere else
+ static inline const void *rb_swap_root(void *v, void *root) { return root ? root : v; }
+ static void rb_swap_dead_views(void) {
+     pthread_mutex_lock(&g_smu); uint32_t n = g_rb_swap_dead_n; rb_swap_dead_t *d = n ? malloc(n * sizeof *d) : NULL; if (d) memcpy(d, g_rb_swap_dead, n * sizeof *d); else n = 0; g_rb_swap_dead_n = 0; pthread_mutex_unlock(&g_smu);
+@@ -14307,7 +14310,7 @@ static void rb_swap_dead_views(void) {
+         for (int h = (int)(uintptr_t)nvn_hm_get(&g_treg_ser, &d[k].ser); h; h = g_treg[h - 1].ser_next) {
+             treg_t *r = &g_treg[h - 1]; g_treg_ser_walk++;
+             if (r->view && rb_swap_root(r->view, r->view_root) == old) { treg_drop_views(r); pool_dirty(0, h - 1); continue; }
+-            if (r->alt && !r->alt_copy && rb_swap_root(r->alt, r->alt_root) == old) treg_drop_alt(r);
++            if (r->alt && rb_swap_root(r->alt, r->alt_root) == old) treg_drop_alt(r);
+             if ((r->ar && rb_swap_root(r->ar, r->ar_root) == old) || (r->im && rb_swap_root(r->im, r->im_root) == old)) treg_drop_ar(r);   // treg_drop_ar drops the image class view too
+         }
+     }
+@@ -14355,7 +14358,7 @@ void nvn_be_unreg_tex_range(int base, int n) {
+     if (base < 0 || n <= 0) return;
+     int gate = rs_registration_begin();
+     int end = base + n < g_ntreg ? base + n : g_ntreg, any = 0;
+-    for (int id_ = base; id_ < end; id_++) { treg_t *rr = &g_treg[id_]; if (!rr->ok && !rr->view && !rr->alt && !rr->ar && !rr->im) continue;
++    for (int id_ = base; id_ < end; id_++) { treg_t *rr = &g_treg[id_]; if (!rr->ok && !rr->view && !rr->alt && !rr->t3 && !rr->ar && !rr->im) continue;
+         treg_drop_views(rr); if (rr->ok) treg_ser_unlink(id_); rr->ok = 0; rr->tt1 = rr->gone = 0; pool_seen_clear(id_); pool_dirty(0, id_); any = 1;
+         if (id_ < (1 << 20)) atomic_store_explicit(&g_tser[id_], 0, memory_order_release); }
+     if (any) g_reg_gen++;
+@@ -14622,7 +14625,7 @@ static id<MTLTexture> tex_by_id(int tid) {   // Caller holds g_rmu
+         g_rb_view_changed++;
+         if (rb_vmeta_forget(rb_view_meta_on(), rp->view, &rp->view_tt, &rp->view_pf)) rb_vmeta_bump(g_rb_vmeta, RB_VMETA_DROP);   // RewindBox (patch 0352): a new view below writes its own
+         defer_obj_unref(v); CFRelease(rp->view); rb_th_let(&rp->view, &rp->view_parent, &rp->view_root); rp->view = rp->view_parent = rp->view_root = NULL; rp->alt_source_rid = rp->view_rid = 0; v = nil;
+-        if (rp->alt_copy) treg_drop_alt(rp);   // RewindBox (patch 0630): a 3D copy is of the view just let go
++        if (rp->t3) treg_drop_t3(rp);   // RewindBox (patch 0630 / 0376): a 3D copy is of the view just let go
+     }
+     treg_t r = *rp;
+     id<MTLTexture> base = resolved ?: tex_mtl(&rp->t);
+@@ -14731,7 +14734,7 @@ static int rb_tex3d_on(void);   // RewindBox (patch 0630): defined with tex3d_pr
+ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, int dpf, uint64_t *rid) {   // dpf: the declared numeric class (the zero cube below is of it)
+     treg_t *r = tid >= 0 && tid < g_ntreg ? &g_treg[tid] : NULL;
+     int registered = r && r->view_rid && r->view == (__bridge void *)t && nvn2_on() && rb_fit_fast_on();
+-    if (registered && r->alt && !r->alt_copy && r->alt_of == r->view && r->alt_source_rid == r->view_rid && r->alt_type == (uint8_t)want) {
++    if (registered && r->alt && r->alt_of == r->view && r->alt_source_rid == r->view_rid && r->alt_type == (uint8_t)want) {
+         static uint64_t hits;
+         uint64_t n = ++hits;
+         if (n >= 4096 && !(n & (n - 1)))
+@@ -14762,10 +14765,10 @@ static id<MTLTexture> tex_fit(int tid, id<MTLTexture> t, MTLTextureType want, in
+         id<MTLTexture> z = dummy_tex((int)want, dpf); *rid = g_dummy_tex_rid[want & 15][dpf & 3]; return z; }   // of the declared class (a uint cube sampler got a float zero cube, PR #490)
+     // RewindBox (patch 0630, upstream 16b0cd3c1, #674): a 2D / 2D array texture read as 3D has no view; tex3d_prepare copied it into a 3D texture before this draw
+     if (!ns && want == MTLTextureType3D && r && rb_tex3d_on()) {
+-        if (r->alt && r->alt_copy && r->alt_made && r->alt_of == (__bridge void *)t) { *rid = r->alt_rid; return (__bridge id<MTLTexture>)r->alt; }
++        if (r->t3 && r->t3_made && r->t3_of == (__bridge void *)t) { *rid = r->t3_rid; return (__bridge id<MTLTexture>)r->t3; }
+         return nil; }
+     if (!ns || !r) return nil;   // no view bridges it: the caller reports it (tex_mis_note)
+-    if (r->alt && r->alt_of == (__bridge void *)t && r->alt_type == (uint8_t)want && !r->alt_copy) { *rid = r->alt_rid; return (__bridge id<MTLTexture>)r->alt; }
++    if (r->alt && r->alt_of == (__bridge void *)t && r->alt_type == (uint8_t)want) { *rid = r->alt_rid; return (__bridge id<MTLTexture>)r->alt; }
+     treg_drop_alt(r);   // RewindBox (patch 0630)
+     // A view's level / slice ranges are relative to its source texture, so a view of t would start at t's own level 0 / layer 0: build it from t's parent at the offset t stands at
+     // (a mip- or layer-offset view read through a type-compatible view would otherwise take the parent's first levels and layers). l0 / s0 are 0 and base is t when t is not a view
+@@ -24450,7 +24453,7 @@ static void tex3d_prepare(NvProg *pr) {
+         int tid = (int)(tex_slot_h(S.tex[1], S.img[1], b->reg) & 0xfffff); id<MTLTexture> t = nil, have = nil; uint64_t made = 0;
+         pthread_mutex_lock(&g_rmu);
+         if (tid >= 0 && tid < g_ntreg && g_treg[tid].ok) { void *tv = NULL; tex_fast_rid(tid, &tv); t = (__bridge id<MTLTexture>)tv; treg_t *r = &g_treg[tid];
+-            if (t && r->alt && r->alt_copy && r->alt_of == (__bridge void *)t) { have = (__bridge id<MTLTexture>)r->alt; made = r->alt_made; } }
++            if (t && r->t3 && r->t3_of == (__bridge void *)t) { have = (__bridge id<MTLTexture>)r->t3; made = r->t3_made; } }
+         pthread_mutex_unlock(&g_rmu);
+         unsigned depth = t ? t3b_depth((int)t.textureType, T3B_TYPE_3D, (unsigned)t.sampleCount, (unsigned)t.arrayLength, t3b_pf_plain(t.pixelFormat)) : 0;
+         if (depth && (t.width > 2048 || t.height > 2048 || depth > 2048)) {   // upstream 3203b2011 (D-9SHZ): Metal 3D textures cap every dimension at 2048 and assert-abort above it
+@@ -24468,9 +24471,9 @@ static void tex3d_prepare(NvProg *pr) {
+                                       (unsigned long)t.width, (unsigned long)t.height, depth, depth == 1 ? "" : "s", (unsigned long)t.pixelFormat, fs->key, b->reg, (unsigned long long)g_t3b_made, (unsigned long long)g_t3b_copies); }
+         pthread_mutex_lock(&g_rmu);
+         int keep = 0; if (tid < g_ntreg && g_treg[tid].ok) { void *tv = NULL; tex_fast_rid(tid, &tv); treg_t *r = &g_treg[tid];
+-            if (tv == (__bridge void *)t && (!made || r->alt == (__bridge void *)have)) { if (r->alt != (__bridge void *)have) { treg_drop_alt(r); rb_treg_hold_mark(); r->alt = (void *)CFBridgingRetain(have); r->alt_of = (__bridge void *)t; r->alt_root = rb_tex_root(have, NULL); rb_th_take(r->alt, r->alt_of, r->alt_root); rb_treg_hold_mark();
+-                    r->alt_type = (uint8_t)MTLTextureType3D; r->alt_rid = have.gpuResourceID._impl; r->alt_source_rid = 0; r->alt_copy = 1; }
+-                r->alt_made = frame + 1; keep = 1; } }
++            if (tv == (__bridge void *)t && (!made || r->t3 == (__bridge void *)have)) { if (r->t3 != (__bridge void *)have) { treg_drop_t3(r); rb_treg_hold_mark(); r->t3 = (void *)CFBridgingRetain(have); r->t3_of = (__bridge void *)t; r->t3_root = rb_tex_root(have, NULL); rb_th_take(r->t3, r->t3_of, r->t3_root); rb_treg_hold_mark();
++                    r->t3_rid = have.gpuResourceID._impl; }
++                r->t3_made = frame + 1; keep = 1; } }
+         pthread_mutex_unlock(&g_rmu);
+         if (!keep) { if (!made) defer_obj_release(have); continue; }
+         src[n] = t; dst[n] = have; n++; }
+@@ -29423,8 +29426,8 @@ static void nvn_mem_detail(unsigned long long frame) {
+             for (int w = 0; w < VC_WAYS; w++) if (s->view[w]) [snap[MU_VIEWS] addObject:(__bridge id)s->view[w]];
+             if (s->rows) [snap[MU_VIEWS] addObject:(__bridge id)s->rows];
+         }
+-        for (int i = 0; i < g_ntreg; i++) { treg_t *t = &g_treg[i]; void *vs[] = {t->view,t->alt,t->ar,t->im};
+-            for (int v = 0; v < 4; v++) if (vs[v]) [snap[MU_VIEWS] addObject:(__bridge id)vs[v]];
++        for (int i = 0; i < g_ntreg; i++) { treg_t *t = &g_treg[i]; void *vs[] = {t->view,t->alt,t->t3,t->ar,t->im};
++            for (int v = 0; v < 5; v++) if (vs[v]) [snap[MU_VIEWS] addObject:(__bridge id)vs[v]];
+         }
+         pthread_mutex_unlock(&g_rmu);
+         pthread_mutex_lock(&g_res_mu);
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 1bc619422..276beaa7e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -153,7 +153,8 @@ int nvn_be_shutdown_session(void) {
+     // texture/program owners, then no-copy memory-pool buffers.
+     for (int i = 0; i < g_ntreg; i++) {
+         treg_t *t = &g_treg[i];
+-        if (t->view) CFRelease(t->view); if (t->alt) { if (t->alt_copy) res_remove((__bridge id)t->alt); CFRelease(t->alt); }   // RewindBox (patch 0630)
++        if (t->view) CFRelease(t->view); if (t->alt) CFRelease(t->alt);
++        if (t->t3) { res_remove((__bridge id)t->t3); CFRelease(t->t3); }   // RewindBox (patch 0630 / 0376)
+         if (t->ar) CFRelease(t->ar); if (t->im) CFRelease(t->im);
+     }
+     rb_range_reset();
+diff --git a/graphics/nvn/gfx/nvn/rb_treg_holds.h b/graphics/nvn/gfx/nvn/rb_treg_holds.h
+index f4024a2de..9cf354ebd 100644
+--- a/graphics/nvn/gfx/nvn/rb_treg_holds.h
++++ b/graphics/nvn/gfx/nvn/rb_treg_holds.h
+@@ -106,6 +106,7 @@ static inline void rb_th_drop3(rb_treg_holds *h, const void *a, const void *b, c
+ // The twelve hold fields of an ID (view, parent, root; alt, of, root; ar, of, root; im, of, root) as the index counts them: the view object of a triple whose
+ //   root is set reads as NULL (patch 0685). For the slice check: every pointer left must be counted.
+ static inline void rb_th_counted12(const void *f[12]) { for (int g = 0; g < 12; g += 3) if (f[g + 2]) f[g] = NULL; }
++static inline void rb_th_counted15(const void *f[15]) { for (int g = 0; g < 15; g += 3) if (f[g + 2]) f[g] = NULL; }
+ // 1: no registered ID holds any of the n candidates, what a walk of the whole registry would find. 0: not known from here (a candidate's tag is counted, or
+ //   the index is unusable): the walk answers.
+ static inline int rb_th_none_held(const rb_treg_holds *h, const void *const *cands, size_t n) {
