@@ -598,6 +598,28 @@ COLLECTIONS = {
                       name='LibretroCores-dc152432db256fa8bb2f87a76b1082415410680a', bytes=56794195,
                       sha256='0fdbd5aeb4ff8018c527915ec3e428423014cf9981b139bb244f6306847cfdeb',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar direct optimization lot 11 (native/azahar at 2e02b364b, patch 2eec538a): devirtualized
+    # Scheduler::CommandChunk (ExecFn direct pointer + trivially-destructible skip + recycled recorded_counts=0 fix +
+    # 64 KiB chunks), PipelineCache::DrawCommand fusing BindPipeline+IB+VB+draw with StateFlags::VertexInput dedup,
+    # intra-cmdlist 16-slot index/vertex upload caches (BeginCmdList/DownloadEpoch + conservative WouldWrap guard),
+    # 4-region unsigned-subtract MemorySystem::GetPhysicalPointer + zero-refcount GetPhysicalSpan, cached
+    # last_lod_bias_raw/native_rgb565_supported/TevFlatColor/cz_target_history, ShaderDiskCache 32-slot pipeline_mru
+    # + 8-slot vs_shader_cache, AppendToPrologue hoisting for non-conflicting CopyTextures and non-RT/non-level0
+    # ClearTexture, branchless MortonCopy, ResourcePool::CommitResource &gpu_tick capture fix, single-wait
+    # StreamBuffer::WaitPendingOperations, lazy HasDebuggingToolAttached() guards for DebugScope/DebugName,
+    # PICA 0xFFFFFFFF fast path + consteval guess_reg_dist_lut, lazy PerfStats::detailed_timing_enabled +
+    # RunLoop::has_pending_signal, SwitchContext same-thread fast path + has_wakeup_timer + zero-alloc AddressArbiter
+    # + HandleTable::GetRaw/GetCurrentProcessRaw + reusable SVC callbacks/HLERequestContext, ARM64 NEON bit-exact
+    # Source::MixInto + Mixers stereo downmix + ADPCM full-frame split + 1:1 StepOverSamples2 + persistent
+    # TimeStretcher buffers, Dynarmic ARM64 DSB/DMB(ISH), and SPIR-V SampleShadow interior fast path; compared member
+    # by member with 16199256831, only azahar_libretro (5a04f3af...), identity.json and
+    # Libretro-Licenses/LIBRETRO_CORES.txt differ: mednafen_psx_hw_libretro (dc16c666..., Beetle PSX lot 13),
+    # mednafen_psx_libretro (6d18fbc9..., Beetle PSX SW lot 12), desmume_libretro (d466d7e5...) and all 241 other
+    # files (244 total) are byte for byte identical.
+    16203895915: dict(run=48136733610, source='2e02b364bfd0e0aa6747f417b48202ad9150c388',
+                      name='LibretroCores-2e02b364bfd0e0aa6747f417b48202ad9150c388', bytes=56798670,
+                      sha256='45c0e06e8055c70e13e624c9d9a0d1a5d97daf9365ffd2d16a1181808b8566f7',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
