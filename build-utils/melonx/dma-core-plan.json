@@ -233,7 +233,8 @@
   "build-utils/melonx/adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths.py",
   "build-utils/melonx/adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks.py",
   "build-utils/melonx/adapt_native_loh_image_pools_and_ram_trims.py",
-  "build-utils/melonx/adapt_unified_memory_zero_copy.py"
+  "build-utils/melonx/adapt_unified_memory_zero_copy.py",
+  "build-utils/melonx/adapt_unified_rebind_and_universal_policies.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",

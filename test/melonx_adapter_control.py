@@ -93,7 +93,8 @@ ORDER = ('adapt_pipeline_warmup_parity', 'adapt_device_short_trim', 'adapt_molte
          'adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths',
          'adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks',
          'adapt_native_loh_image_pools_and_ram_trims',
-         'adapt_unified_memory_zero_copy')
+         'adapt_unified_memory_zero_copy',
+         'adapt_unified_rebind_and_universal_policies')
 
 
 def sha(path: Path) -> str:
