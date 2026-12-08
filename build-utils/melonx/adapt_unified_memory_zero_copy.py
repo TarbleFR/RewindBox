@@ -746,8 +746,13 @@ IRENDERER_PAIRS = (
 
         // RewindBox (adapt_unified_memory_zero_copy): zero-copy unified GPU buffers backed directly by guest RAM.
         bool SupportsUnifiedGpuBuffers => false;
-        bool PrepareUnifiedBufferMapping(nint address, ulong size, Action onReleased = null) => false;
-        BufferHandle CreateUnifiedBuffer(nint pointer, int size) => CreateBuffer(pointer, size);
+        bool PrepareUnifiedBufferMapping(nint address, ulong size, Action onReleased, out long importToken, bool fullGpuUsage = true)
+        {
+            importToken = 0;
+            return false;
+        }
+        BufferHandle CreateUnifiedBuffer(nint pointer, int size, long importToken) => CreateBuffer(pointer, size);
+        BufferHandle CreateImportedBuffer(nint pointer, int size, long importToken) => CreateBuffer(pointer, size);
         void EnsureUnifiedBufferIdle(BufferHandle buffer, int offset, int size) { }'''),
 )
 
@@ -769,20 +774,24 @@ CREATE_HOST_BUFFER_CMD_PAIRS = (
      '''        private nint _pointer;
         private int _size;
         private bool _unified;
+        private long _importToken;
 
-        public void Set(BufferHandle threadedHandle, nint pointer, int size, bool unified = false)
+        public void Set(BufferHandle threadedHandle, nint pointer, int size, bool unified = false, long importToken = 0)
         {
             _threadedHandle = threadedHandle;
             _pointer = pointer;
             _size = size;
             _unified = unified;
+            _importToken = importToken;
         }
 
         public static void Run(ref CreateHostBufferCommand command, ThreadedRenderer threaded, IRenderer renderer)
         {
             BufferHandle real = command._unified
-                ? renderer.CreateUnifiedBuffer(command._pointer, command._size)
-                : renderer.CreateBuffer(command._pointer, command._size);
+                ? renderer.CreateUnifiedBuffer(command._pointer, command._size, command._importToken)
+                : command._importToken != 0
+                    ? renderer.CreateImportedBuffer(command._pointer, command._size, command._importToken)
+                    : renderer.CreateBuffer(command._pointer, command._size);
             threaded.Buffers.AssignBuffer(command._threadedHandle, real);
         }'''),
 )
@@ -822,15 +831,24 @@ THREADED_RENDERER_PAIRS = (
 
         public bool SupportsUnifiedGpuBuffers => _baseRenderer.SupportsUnifiedGpuBuffers;
 
-        public bool PrepareUnifiedBufferMapping(nint address, ulong size, Action onReleased = null)
+        public bool PrepareUnifiedBufferMapping(nint address, ulong size, Action onReleased, out long importToken, bool fullGpuUsage = true)
         {
-            return _baseRenderer.PrepareUnifiedBufferMapping(address, size, onReleased);
+            return _baseRenderer.PrepareUnifiedBufferMapping(address, size, onReleased, out importToken, fullGpuUsage);
         }
 
-        public unsafe BufferHandle CreateUnifiedBuffer(nint pointer, int size)
+        public unsafe BufferHandle CreateUnifiedBuffer(nint pointer, int size, long importToken)
         {
             BufferHandle handle = Buffers.CreateBufferHandle();
-            New<CreateHostBufferCommand>()->Set(handle, pointer, size, unified: true);
+            New<CreateHostBufferCommand>()->Set(handle, pointer, size, unified: true, importToken: importToken);
+            QueueCommand();
+
+            return handle;
+        }
+
+        public unsafe BufferHandle CreateImportedBuffer(nint pointer, int size, long importToken)
+        {
+            BufferHandle handle = Buffers.CreateBufferHandle();
+            New<CreateHostBufferCommand>()->Set(handle, pointer, size, unified: false, importToken: importToken);
             QueueCommand();
 
             return handle;
@@ -1002,9 +1020,9 @@ GPU_BUFFER_PAIRS = (
 
             if (tryUnified && physicalMemory.TryPinHostRange(address, size, out nint hostPtr, out Action releasePin))
             {
-                if (context.Renderer.PrepareUnifiedBufferMapping(hostPtr, size, releasePin))
+                if (context.Renderer.PrepareUnifiedBufferMapping(hostPtr, size, releasePin, out long importToken, fullGpuUsage: true))
                 {
-                    Handle = context.Renderer.CreateUnifiedBuffer(hostPtr, (int)size);
+                    Handle = context.Renderer.CreateUnifiedBuffer(hostPtr, (int)size, importToken);
                     _isHostUnified = true;
                 }
                 else
@@ -1639,9 +1657,9 @@ TEXTURE_GROUP_PAIRS = (
                 _flushBufferImported = false;
                 if (canImport && _physicalMemory.TryPinHostRange(Storage.Range, out nint pinnedPtr, out Action releasePin))
                 {
-                    if (_context.Renderer.PrepareUnifiedBufferMapping(pinnedPtr, Storage.Size, releasePin))
+                    if (_context.Renderer.PrepareUnifiedBufferMapping(pinnedPtr, Storage.Size, releasePin, out long importToken, fullGpuUsage: false))
                     {
-                        _flushBuffer = _context.Renderer.CreateBuffer(pinnedPtr, (int)Storage.Size);
+                        _flushBuffer = _context.Renderer.CreateImportedBuffer(pinnedPtr, (int)Storage.Size, importToken);
                         _flushBufferImported = true;
                     }
                     else
@@ -1749,6 +1767,13 @@ VULKAN_RENDERER_PAIRS = (
             RenderStageTimer.MemoryUsage = allocator.UsageText;
 
             HostMemoryAllocator = new HostMemoryAllocator(MemoryAllocator, Api, hostMemoryApi, _device, MinImportedHostPointerAlignment);'''),
+    ('''            DonatedBufferAllocator.Dispose();
+
+            SurfaceApi.DestroySurface(_instance.Instance, _surface, null);''',
+     '''            DonatedBufferAllocator.Dispose();
+            HostMemoryAllocator.Dispose();
+
+            SurfaceApi.DestroySurface(_instance.Instance, _surface, null);'''),
     ('''        public bool PrepareHostMapping(nint address, ulong size)
         {
             return Capabilities.SupportsHostImportedMemory &&
@@ -1779,7 +1804,7 @@ VULKAN_RENDERER_PAIRS = (
                 Api.GetPhysicalDeviceProperties2(_physicalDevice.PhysicalDevice, &props2);
 
                 ulong alignment = hostProps.MinImportedHostPointerAlignment;
-                if (alignment == 0 || (alignment & (alignment - 1)) != 0 || alignment > 64UL * 1024)
+                if (alignment == 0 || (alignment & (alignment - 1)) != 0 || alignment > (ulong)Environment.SystemPageSize)
                 {
                     return;
                 }
@@ -1946,17 +1971,28 @@ VULKAN_RENDERER_PAIRS = (
                 HostMemoryAllocator.TryImport(BufferManager.HostImportedBufferMemoryRequirements, BufferManager.DefaultBufferMemoryFlags, address, size);
         }
 
-        public bool PrepareUnifiedBufferMapping(nint address, ulong size, Action onReleased = null)
+        public bool PrepareUnifiedBufferMapping(nint address, ulong size, Action onReleased, out long importToken, bool fullGpuUsage = true)
         {
+            importToken = 0;
             if (!Capabilities.SupportsHostImportedMemory || address == 0 || size == 0)
             {
                 return false;
             }
 
-            MemoryRequirements reqs = SupportsUnifiedGpuBuffers
+            if (fullGpuUsage && !SupportsUnifiedGpuBuffers)
+            {
+                return false;
+            }
+
+            MemoryRequirements reqs = fullGpuUsage
                 ? BufferManager.UnifiedBufferMemoryRequirements
                 : BufferManager.HostImportedBufferMemoryRequirements;
-            ulong reqAlign = Math.Max(1UL, reqs.Alignment);
+            // RewindBox (adapt_unified_memory_zero_copy): host-imported VkBuffers expose _deviceMemoryOffset directly
+            // to Metal (no MTLHeap wrapper), so full-GPU buffers must honor texel/uniform/storage offset alignment
+            // (>= 256 B) in addition to VkMemoryRequirements.alignment to prevent nil MTLTexture in MVKBufferView.
+            ulong reqAlign = fullGpuUsage
+                ? Math.Max(Math.Max(1UL, reqs.Alignment), Math.Max(Capabilities.MinResourceAlignment, 256UL))
+                : Math.Max(1UL, reqs.Alignment);
             if (reqAlign > MinImportedHostPointerAlignment ||
                 (reqAlign & (reqAlign - 1)) != 0 ||
                 ((ulong)address & (reqAlign - 1)) != 0)
@@ -1969,12 +2005,18 @@ VULKAN_RENDERER_PAIRS = (
                 BufferManager.DefaultBufferMemoryFlags,
                 address,
                 size,
-                onReleased);
+                onReleased,
+                out importToken);
         }
 
-        public BufferHandle CreateUnifiedBuffer(nint pointer, int size)
+        public BufferHandle CreateUnifiedBuffer(nint pointer, int size, long importToken)
         {
-            return BufferManager.CreateHostImported(this, pointer, size, fullGpuUsage: true);
+            return BufferManager.CreateHostImported(this, pointer, size, fullGpuUsage: true, importToken: importToken);
+        }
+
+        public BufferHandle CreateImportedBuffer(nint pointer, int size, long importToken)
+        {
+            return BufferManager.CreateHostImported(this, pointer, size, fullGpuUsage: false, importToken: importToken);
         }
 
         public void EnsureUnifiedBufferIdle(BufferHandle buffer, int offset, int size)
@@ -1988,6 +2030,42 @@ VULKAN_RENDERER_PAIRS = (
 # 15. HostMemoryAllocator.cs: zero-alloc lookups, release callbacks after vkFreeMemory, transient import
 # ---------------------------------------------------------------------------
 HOST_MEMORY_ALLOCATOR_PAIRS = (
+    ('''        private readonly struct HostMemoryAllocation
+        {
+            public readonly Auto<MemoryAllocation> Allocation;
+            public readonly nint Pointer;
+            public readonly ulong Size;
+
+            public ulong Start => (ulong)Pointer;
+            public ulong End => (ulong)Pointer + Size;
+
+            public HostMemoryAllocation(Auto<MemoryAllocation> allocation, nint pointer, ulong size)
+            {
+                Allocation = allocation;
+                Pointer = pointer;
+                Size = size;
+            }
+        }''',
+     '''        private readonly struct HostMemoryAllocation
+        {
+            public readonly Auto<MemoryAllocation> Allocation;
+            public readonly nint Pointer;
+            public readonly ulong Size;
+            public readonly int MemoryTypeIndex;
+            public readonly bool IsPinned;
+
+            public ulong Start => (ulong)Pointer;
+            public ulong End => (ulong)Pointer + Size;
+
+            public HostMemoryAllocation(Auto<MemoryAllocation> allocation, nint pointer, ulong size, int memoryTypeIndex, bool isPinned)
+            {
+                Allocation = allocation;
+                Pointer = pointer;
+                Size = size;
+                MemoryTypeIndex = memoryTypeIndex;
+                IsPinned = isPinned;
+            }
+        }'''),
     ('''        private readonly List<HostMemoryAllocation> _allocations;
         private readonly IntervalTree<ulong, HostMemoryAllocation> _allocationTree;
 
@@ -2142,8 +2220,12 @@ HOST_MEMORY_ALLOCATOR_PAIRS = (
      '''        private readonly List<HostMemoryAllocation> _allocations;
         private readonly IntervalTree<ulong, HostMemoryAllocation> _allocationTree;
         private readonly Dictionary<ulong, Action> _releaseCallbacks;
+        // RewindBox (adapt_unified_memory_zero_copy): exact prepared-import token table prevents overlapping
+        // allocations from stealing each other's reference counts when CreateHostImported runs asynchronously.
+        private readonly Dictionary<long, (Auto<MemoryAllocation> Allocation, ulong Offset)> _preparedImports;
         private readonly ulong _alignment;
         private HostMemoryAllocation[] _scratch;
+        private long _nextImportToken;
 
         public HostMemoryAllocator(
             MemoryAllocator allocator,
@@ -2161,16 +2243,40 @@ HOST_MEMORY_ALLOCATOR_PAIRS = (
             _allocations = [];
             _allocationTree = new IntervalTree<ulong, HostMemoryAllocation>();
             _releaseCallbacks = new Dictionary<ulong, Action>();
+            _preparedImports = new Dictionary<long, (Auto<MemoryAllocation> Allocation, ulong Offset)>();
             _scratch = new HostMemoryAllocation[16];
         }
 
-        public unsafe bool TryImport(
+        public bool TryImport(
+            MemoryRequirements requirements,
+            MemoryPropertyFlags flags,
+            nint pointer,
+            ulong size)
+        {
+            return TryImportCore(requirements, flags, pointer, size, onReleased: null, registerPrepared: false, out _);
+        }
+
+        public bool TryImport(
             MemoryRequirements requirements,
             MemoryPropertyFlags flags,
             nint pointer,
             ulong size,
-            Action onReleased = null)
+            Action onReleased,
+            out long importToken)
         {
+            return TryImportCore(requirements, flags, pointer, size, onReleased, registerPrepared: true, out importToken);
+        }
+
+        private unsafe bool TryImportCore(
+            MemoryRequirements requirements,
+            MemoryPropertyFlags flags,
+            nint pointer,
+            ulong size,
+            Action onReleased,
+            bool registerPrepared,
+            out long importToken)
+        {
+            importToken = 0;
             if (_hostMemoryApi == null || pointer == 0 || size == 0)
             {
                 return false;
@@ -2190,13 +2296,23 @@ HOST_MEMORY_ALLOCATOR_PAIRS = (
 
                 int count = _allocationTree.Get(start, end, ref _scratch);
 
-                // A compatible range is one where start and end completely cover the requested range.
+                // A compatible range covers start..end, matches required memory type bits, and carries a pin if needed.
                 for (int i = 0; i < count; i++)
                 {
                     HostMemoryAllocation existing = _scratch[i];
 
-                    if (start >= existing.Start && end <= existing.End && existing.Allocation.TryIncrementReferenceCount())
+                    if (start >= existing.Start &&
+                        end <= existing.End &&
+                        (onReleased == null || existing.IsPinned) &&
+                        (requirements.MemoryTypeBits & (1u << existing.MemoryTypeIndex)) != 0 &&
+                        existing.Allocation.TryIncrementReferenceCount())
                     {
+                        if (registerPrepared)
+                        {
+                            importToken = ++_nextImportToken;
+                            _preparedImports.Add(importToken, (existing.Allocation, start - existing.Start));
+                        }
+
                         // Existing allocation already pins the enclosing host range until its own release.
                         reused = true;
                         redundantRelease = onReleased;
@@ -2264,13 +2380,20 @@ HOST_MEMORY_ALLOCATOR_PAIRS = (
 
                     MemoryAllocation allocation = new(this, deviceMemory, pageAlignedPointer, 0, pageAlignedSize);
                     Auto<MemoryAllocation> allocAuto = new(allocation);
-                    HostMemoryAllocation hostAlloc = new(allocAuto, pageAlignedPointer, pageAlignedSize);
+                    HostMemoryAllocation hostAlloc = new(allocAuto, pageAlignedPointer, pageAlignedSize, memoryTypeIndex, onReleased != null);
 
                     allocAuto.IncrementReferenceCount();
                     allocAuto.Dispose(); // Kept alive by ref count only.
 
                     _allocationTree.Add(hostAlloc.Start, hostAlloc.End, hostAlloc);
                     _allocations.Add(hostAlloc);
+
+                    if (registerPrepared)
+                    {
+                        importToken = ++_nextImportToken;
+                        _preparedImports.Add(importToken, (allocAuto, start - hostAlloc.Start));
+                    }
+
                     return true;
                 }
             }
@@ -2279,12 +2402,58 @@ HOST_MEMORY_ALLOCATOR_PAIRS = (
             return true;
         }
 
+        public bool TryTakePreparedAllocation(long importToken, out Auto<MemoryAllocation> allocation, out ulong offset)
+        {
+            if (importToken != 0)
+            {
+                lock (_lock)
+                {
+                    if (_preparedImports.Remove(importToken, out (Auto<MemoryAllocation> Allocation, ulong Offset) entry))
+                    {
+                        allocation = entry.Allocation;
+                        offset = entry.Offset;
+                        return true;
+                    }
+                }
+            }
+
+            allocation = null;
+            offset = 0;
+            return false;
+        }
+
+        public void Dispose()
+        {
+            List<Auto<MemoryAllocation>> orphaned = null;
+
+            lock (_lock)
+            {
+                if (_preparedImports.Count > 0)
+                {
+                    orphaned = new List<Auto<MemoryAllocation>>(_preparedImports.Count);
+                    foreach ((Auto<MemoryAllocation> alloc, _) in _preparedImports.Values)
+                    {
+                        orphaned.Add(alloc);
+                    }
+
+                    _preparedImports.Clear();
+                }
+            }
+
+            if (orphaned != null)
+            {
+                for (int i = 0; i < orphaned.Count; i++)
+                {
+                    orphaned[i].DecrementReferenceCount();
+                }
+            }
+        }
+
         public unsafe bool TryCreateTransient(
             nint pageAlignedPointer,
             ulong pageAlignedSize,
             MemoryRequirements requirements,
             MemoryPropertyFlags flags,
-            Action onReleased,
             out Auto<MemoryAllocation> allocationAuto)
         {
             allocationAuto = null;
@@ -2337,17 +2506,22 @@ HOST_MEMORY_ALLOCATOR_PAIRS = (
                 return false;
             }
 
-            if (onReleased != null)
-            {
-                lock (_lock)
-                {
-                    _releaseCallbacks[deviceMemory.Handle] = onReleased;
-                }
-            }
-
             MemoryAllocation allocation = new(this, deviceMemory, pageAlignedPointer, 0, pageAlignedSize);
             allocationAuto = new Auto<MemoryAllocation>(allocation);
             return true;
+        }
+
+        public void AttachReleaseCallback(DeviceMemory memory, Action onReleased)
+        {
+            if (onReleased == null || memory.Handle == 0)
+            {
+                return;
+            }
+
+            lock (_lock)
+            {
+                _releaseCallbacks[memory.Handle] = onReleased;
+            }
         }
 
         public bool TryGetExistingAllocation(nint pointer, ulong size, out Auto<MemoryAllocation> allocation, out ulong offset)
@@ -2495,9 +2669,18 @@ BUFFER_MANAGER_VK_PAIRS = (
 
             return Unsafe.As<ulong, BufferHandle>(ref handle64);
         }''',
-     '''        public unsafe BufferHandle CreateHostImported(VulkanRenderer gd, nint pointer, int size, bool fullGpuUsage = false)
+     '''        public unsafe BufferHandle CreateHostImported(VulkanRenderer gd, nint pointer, int size, bool fullGpuUsage = false, long importToken = 0)
         {
-            if (!gd.HostMemoryAllocator.TryGetExistingAllocation(pointer, (ulong)size, out Auto<MemoryAllocation> allocation, out ulong offset))
+            Auto<MemoryAllocation> allocation;
+            ulong offset;
+            if (importToken != 0)
+            {
+                if (!gd.HostMemoryAllocator.TryTakePreparedAllocation(importToken, out allocation, out offset))
+                {
+                    return CreateFallbackCopiedBuffer(gd, pointer, size);
+                }
+            }
+            else if (!gd.HostMemoryAllocator.TryGetExistingAllocation(pointer, (ulong)size, out allocation, out offset))
             {
                 return CreateFallbackCopiedBuffer(gd, pointer, size);
             }
@@ -2533,7 +2716,11 @@ BUFFER_MANAGER_VK_PAIRS = (
             ulong bindOffset = rawAlloc.Offset + offset;
             gd.Api.GetBufferMemoryRequirements(_device, buffer, out MemoryRequirements reqs);
 
-            if ((reqs.Alignment > 1 && (bindOffset % reqs.Alignment) != 0) ||
+            ulong requiredAlign = fullGpuUsage
+                ? Math.Max(Math.Max(1UL, reqs.Alignment), Math.Max(gd.Capabilities.MinResourceAlignment, 256UL))
+                : Math.Max(1UL, reqs.Alignment);
+
+            if ((requiredAlign > 1 && (bindOffset % requiredAlign) != 0) ||
                 bindOffset + reqs.Size > rawAlloc.Offset + rawAlloc.Size ||
                 gd.Api.BindBufferMemory(_device, buffer, rawAlloc.Memory, bindOffset) != Result.Success)
             {
@@ -2568,11 +2755,9 @@ BUFFER_MANAGER_VK_PAIRS = (
             int dataSize,
             ulong alignedSize,
             Action onReleased,
-            out Auto<DisposableBuffer> bufferAuto,
-            out bool releasedOnFailure)
+            out Auto<DisposableBuffer> bufferAuto)
         {
             bufferAuto = null;
-            releasedOnFailure = false;
 
             if (!gd.Capabilities.SupportsHostImportedMemory || pageAlignedPtr == 0 || dataSize <= 0 || alignedSize < (ulong)dataSize)
             {
@@ -2599,7 +2784,7 @@ BUFFER_MANAGER_VK_PAIRS = (
             }
 
             gd.Api.GetBufferMemoryRequirements(_device, buffer, out MemoryRequirements reqs);
-            if (!gd.HostMemoryAllocator.TryCreateTransient(pageAlignedPtr, alignedSize, reqs, DefaultBufferMemoryFlags, onReleased, out Auto<MemoryAllocation> allocAuto))
+            if (!gd.HostMemoryAllocator.TryCreateTransient(pageAlignedPtr, alignedSize, reqs, DefaultBufferMemoryFlags, out Auto<MemoryAllocation> allocAuto))
             {
                 gd.Api.DestroyBuffer(_device, buffer, null);
                 return false;
@@ -2609,10 +2794,10 @@ BUFFER_MANAGER_VK_PAIRS = (
             {
                 gd.Api.DestroyBuffer(_device, buffer, null);
                 allocAuto.Dispose();
-                releasedOnFailure = true;
                 return false;
             }
 
+            gd.HostMemoryAllocator.AttachReleaseCallback(allocAuto.GetUnsafe().Memory, onReleased);
             bufferAuto = new Auto<DisposableBuffer>(new DisposableBuffer(gd.Api, _device, buffer), null, allocAuto);
             allocAuto.Dispose();
             return true;
@@ -2865,8 +3050,7 @@ TEXTURE_VIEW_PAIRS = (
                     dataLength,
                     alignedSize,
                     releaseNative,
-                    out Auto<DisposableBuffer> importedBuffer,
-                    out bool releasedOnFailure))
+                    out Auto<DisposableBuffer> importedBuffer))
                 {
                     try
                     {
@@ -2917,10 +3101,7 @@ TEXTURE_VIEW_PAIRS = (
                 }
                 finally
                 {
-                    if (!releasedOnFailure)
-                    {
-                        releaseNative?.Invoke();
-                    }
+                    releaseNative?.Invoke();
                 }
 
                 return;
