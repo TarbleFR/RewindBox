@@ -229,7 +229,8 @@
   "build-utils/melonx/adapt_mirror_pages_and_pass_paths.py",
   "build-utils/melonx/adapt_descriptor_cache_image_pools_and_gpu_paths.py",
   "build-utils/melonx/adapt_inline_helper_and_sampler_leases.py",
-  "build-utils/melonx/adapt_buffer_array_handles_dma_simd_and_fence_mask.py"
+  "build-utils/melonx/adapt_buffer_array_handles_dma_simd_and_fence_mask.py",
+  "build-utils/melonx/adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -279,6 +280,7 @@
   "src/Ryujinx.Graphics.Gpu/GpuContext.cs",
   "src/Ryujinx.Graphics.Gpu/GraphicsConfig.cs",
   "src/Ryujinx.Graphics.Gpu/Image/AutoDeleteCache.cs",
+  "src/Ryujinx.Graphics.Gpu/Image/PoolCache.cs",
   "src/Ryujinx.Graphics.Gpu/Image/Texture.cs",
   "src/Ryujinx.Graphics.Gpu/Image/TextureBindingsArrayCache.cs",
   "src/Ryujinx.Graphics.Gpu/Image/TextureBindingsManager.cs",
@@ -813,6 +815,7 @@
     "src/Ryujinx.Graphics.Gpu/GraphicsConfig.cs",
     "src/Ryujinx.Graphics.Gpu/Image/AutoDeleteCache.cs",
     "src/Ryujinx.Graphics.Gpu/Image/Pool.cs",
+    "src/Ryujinx.Graphics.Gpu/Image/PoolCache.cs",
     "src/Ryujinx.Graphics.Gpu/Image/Texture.cs",
     "src/Ryujinx.Graphics.Gpu/Image/TextureBindingsArrayCache.cs",
     "src/Ryujinx.Graphics.Gpu/Image/TextureBindingsManager.cs",
@@ -1946,6 +1949,13 @@
      "reportPath": [
       "finalSource",
       "src/Ryujinx.Graphics.Texture/OffsetCalculator.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Gpu/Image/PoolCache.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Gpu/Image/PoolCache.cs"
      ]
     }
    ]
