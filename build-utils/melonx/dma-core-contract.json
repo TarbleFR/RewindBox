@@ -1410,7 +1410,7 @@
   "build-utils/melonx/adapt_unified_memory_zero_copy.py": "ff873036d24964c5c8272dbe1b373691431b252761a0f6eb0d5e58dc6c7f8105",
   "build-utils/melonx/adapt_unified_rebind_and_universal_policies.py": "1ed937dd68e0e89b9f66f6a3622cfae6bb0fe41fa9b76ec5ab0b5d098b7e2208",
   "build-utils/melonx/adapt_shader_lookup_loh_pool_and_hot_allocs.py": "48291f9ea47c7640625788d48aaa4f82139f1e22f5bc4dda8add7a4ce5ab7b3b",
-  "build-utils/melonx/adapt_nxnative_hogwarts_shader_fixes.py": "0641eb478a015fe9ffa0b901acfc0534ce884acfe53404a6e14b720cc852e9ae"
+  "build-utils/melonx/adapt_nxnative_hogwarts_shader_fixes.py": "5af27e097333b074a3e360f4286f25110ced347083d82c9389e576677bcf9b78"
  },
  "preparedMembers": {
   "src/ARMeilleure/Signal/NativeSignalHandlerGenerator.cs": "c839c73e2c9c7f505a02fe294d87f93452ec9631729dd6944806bb87ef4d2bcf",
@@ -1535,7 +1535,7 @@
   "src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvDelegates.cs": "2043912d6f1020ba3290af464d8c9d06e2cdb5944fe4d99b4ae07375b908eb7a",
   "src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs": "79316fa23a2afdb3e6d25941967ed026ce4d70d77de8a2268ba31dc4ef8246ec",
   "src/Ryujinx.Graphics.Shader/Decoders/Decoder.cs": "98741c48e7d7bee0f629e193aa9b10b8c7eb1e24d37917028579c2313248c65d",
-  "src/Ryujinx.Graphics.Shader/Instructions/InstEmit.cs": "7089b827cb3f589f8dcd47693d762e1b222ac7d6fbae90285c2009a3d5c53224",
+  "src/Ryujinx.Graphics.Shader/Instructions/InstEmit.cs": "166d3aca0686ef0f12eb9f8f12787f76dbb224ead2a6449059dbf5e8484370af",
   "src/Ryujinx.Graphics.Shader/Instructions/InstEmitAluHelper.cs": "9081e3e621cad3ccffca5610c4c3df6a90b3992bd18d92def8a63e42417b78f7",
   "src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatArithmetic.cs": "e545603274af2992ca635a25f85762e52367ee2e7ac538a0862121f5e805f7d0",
   "src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatComparison.cs": "7b68a1d5e08abf00e9686d44c44dc8672747dd3e1ff245821e7db3b86def5c92",
@@ -8203,7 +8203,7 @@
   "build-utils/melonx/adapt_unified_memory_zero_copy.py": "ff873036d24964c5c8272dbe1b373691431b252761a0f6eb0d5e58dc6c7f8105",
   "build-utils/melonx/adapt_unified_rebind_and_universal_policies.py": "1ed937dd68e0e89b9f66f6a3622cfae6bb0fe41fa9b76ec5ab0b5d098b7e2208",
   "build-utils/melonx/adapt_shader_lookup_loh_pool_and_hot_allocs.py": "48291f9ea47c7640625788d48aaa4f82139f1e22f5bc4dda8add7a4ce5ab7b3b",
-  "build-utils/melonx/adapt_nxnative_hogwarts_shader_fixes.py": "0641eb478a015fe9ffa0b901acfc0534ce884acfe53404a6e14b720cc852e9ae"
+  "build-utils/melonx/adapt_nxnative_hogwarts_shader_fixes.py": "5af27e097333b074a3e360f4286f25110ced347083d82c9389e576677bcf9b78"
  },
  "freshAppleGates": 132,
  "reusedAppleGates": 14,
