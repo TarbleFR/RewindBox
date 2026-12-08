@@ -1,0 +1,637 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_geometry.inc b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+index c5bed96c2..c4fd0cd40 100644
+--- a/graphics/nvn/gfx/nvn/nvn_geometry.inc
++++ b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+@@ -206,18 +206,56 @@ static void mtk_record(id ps,const mtk_key *mk,NvShader *ts,NvShader *ms,NvShade
+ static void mtk_warm_key(const pso_skey *sk, NvShader *ts, NvShader *ms, NvShader *fs, uint32_t pad, mtk_key *mk) {
+     memset(mk, 0, sizeof *mk); mk->k = sk->k; mk->k.vs = (__bridge void *)ms; mk->k.fs = (__bridge void *)fs; mk->k.fsfn = NULL; mk->ts = (__bridge void *)ts; mk->pad = pad;
+ }
++// Prewarm a mesh shader's padded variant from its cached on-disk translation
++// (mirroring rb_warm_pair for vertex shaders).
++static id<MTLFunction> rb_warm_mesh_pad(NvShader *ms, uint32_t pad) {
++    if (!ms || !pad || dm_gfx_session_stopping()) return nil;
++    id<MTLFunction> ready = vp_fn(ms, pad);
++    if (ready) return ready;
++    @synchronized(ms) {
++        pthread_mutex_lock(&g_vp_mu);
++        if (ms->vp_st == SE_READY && (ms->vp_mask & pad) == pad) {
++            id<MTLFunction> f = ms->vp_main;
++            pthread_mutex_unlock(&g_vp_mu);
++            return f;
++        }
++        if (ms->vp_st == SE_BUSY) { pthread_mutex_unlock(&g_vp_mu); return nil; }
++        int old = ms->vp_st;
++        uint32_t mask = (old == SE_READY ? ms->vp_mask : 0u) | pad;
++        ms->vp_st = SE_BUSY;
++        pthread_mutex_unlock(&g_vp_mu);
++        uint8_t key[8];
++        BOOL valid = strnlen(ms->key, sizeof ms->key) >= 16;
++        for (unsigned i = 0; valid && i < 8; i++) {
++            unsigned byte;
++            valid = sscanf(ms->key + 2 * i, "%2x", &byte) == 1;
++            if (valid) key[i] = (uint8_t)byte;
++        }
++        char path[1200], why[300] = "source unavailable";
++        id<MTLFunction> fn = nil;
++        if (valid && !dm_shader_vpad(key, 0, NULL, mask, path, sizeof path)) {
++            fn = vp_load_padded(ms, path, why, sizeof why);
++        }
++        pthread_mutex_lock(&g_vp_mu);
++        if (fn) { ms->vp_main = fn; ms->vp_mask = mask; ms->vp_st = SE_READY; }
++        else ms->vp_st = old;
++        pthread_cond_broadcast(&g_vp_cv);
++        pthread_mutex_unlock(&g_vp_mu);
++        return fn;
++    }
++}
+ // The prewarm's build of an M row (a background worker): the shared shader objects (warm_shader → shader_load), the key the draw looks up with, the pipeline; nil when it cannot be built
+ static id mtk_warm(const pso_skey *sk, NSString *mkey, NSString *fkey, NSString *tkey, uint32_t pad, NSData **key) {
+     if (!g_mesh_ok) return nil;
+     NvShader *ms = warm_shader(mkey, sk->vs_stage), *fs = fkey.length ? warm_shader(fkey, sk->fs_stage) : nil, *ts = tkey.length ? warm_shader(tkey, 3) : nil;
+     if (!ms || ms->mesh_kind != 2 || (fkey.length && !fs) || (tkey.length && !ts)) return nil;
+     id<MTLFunction> pf = nil;
+-    if (pad && !(pf = vp_fn(ms, pad))) return nil;   // the padded variant is made at its first use on this device (vp_ask); not yet: the draw builds it then
++    if (pad && !(pf = vp_fn(ms, pad)) && !(pf = rb_warm_mesh_pad(ms, pad))) return nil;
+     mtk_key mk; mtk_warm_key(sk, ts, ms, fs, pad, &mk);
+     if (mk.k.fc && fs && !se_warm(fs, mk.k.fc)) return nil;   // a sampler-emulation variant this device has not made yet (as R rows)
+     NSError *e = nil; uint64_t t0 = bp_now();
+-    id<MTLRenderPipelineState> p = [g_dev newRenderPipelineStateWithMeshDescriptor:mtk_desc(&mk.k, ts, ms, fs, pf, 0, nil) options:MTLPipelineOptionNone reflection:nil error:&e];
+-    rb_pso_track(p, RB_MESH, nil, NO);
++    NSString *akey = par_mkey(&mk.k, ts, ms, fs, pad, 0, nil);
++    id<MTLRenderPipelineState> p = par_mesh(mtk_desc(&mk.k, ts, ms, fs, pf, 0, nil), akey, &e);
+     if (!p) { MLOG("【红】 prewarm: task / mesh pipeline refused (task %s mesh %s fragment %s): %s", ts ? ts->key : "-", ms->key, fs ? fs->key : "-", e.localizedDescription.UTF8String); return nil; }
+     NSString *names = [NSString stringWithFormat:@"task %s mesh %s%s fragment %s", ts ? ts->key : "-", ms->key, pf ? " (padded)" : "", fs ? fs->key : "-"];
+     os_unfair_lock_lock(&g_pso_mtk_lock); if (!g_mtk_names) g_mtk_names = [NSMapTable strongToStrongObjectsMapTable]; [g_mtk_names setObject:names forKey:p]; os_unfair_lock_unlock(&g_pso_mtk_lock);
+@@ -238,15 +276,14 @@ static int mtk_width(void) { static int w; if (!w) { const char *e = getenv("DM_
+ static dispatch_semaphore_t g_mtk_sem;
+ static pthread_mutex_t g_mtk_finish_mu=PTHREAD_MUTEX_INITIALIZER;
+ static pthread_cond_t g_mtk_finish_cv=PTHREAD_COND_INITIALIZER;
+-static void mtk_kick(MTLMeshRenderPipelineDescriptor *m, NSString *names, const mtk_key *key) {
++static void mtk_kick(MTLMeshRenderPipelineDescriptor *m, NSString *names, const mtk_key *key, NSString *akey) {
+     mtk_key kk = *key;
+     atomic_fetch_add(&g_mtk_inflight, 1);
+     if (!g_mtk_q) { g_mtk_q = dispatch_queue_create("dm.nvn.mesh", s2a_qos_queue_attr(DISPATCH_QUEUE_CONCURRENT, S2A_QOS_SHADER_VARIANT)); g_mtk_group = dispatch_group_create(); g_mtk_sem = dispatch_semaphore_create(mtk_width()); }
+     dispatch_group_async(g_mtk_group, g_mtk_q, ^{ @autoreleasepool {
+         dispatch_semaphore_wait(g_mtk_sem, DISPATCH_TIME_FOREVER);
+         NSError *e = nil; uint64_t t0 = bp_now();
+-        id<MTLRenderPipelineState> p = [g_dev newRenderPipelineStateWithMeshDescriptor:m options:MTLPipelineOptionNone reflection:nil error:&e];
+-        rb_pso_track(p, RB_MESH, nil, NO);
++        id<MTLRenderPipelineState> p = par_mesh(m, akey, &e);
+         dispatch_semaphore_signal(g_mtk_sem);
+         int left = atomic_fetch_sub(&g_mtk_inflight, 1) - 1;
+         if (p) MLOG("task / mesh pipeline: %s, %.1f ms in the background (frame %llu, still building %d)", names.UTF8String, (bp_now() - t0) / 1e6,
+@@ -257,11 +294,9 @@ static void mtk_kick(MTLMeshRenderPipelineDescriptor *m, NSString *names, const
+         if (mtk_pace()) { if (!g_mtk_ready) g_mtk_ready = [NSMutableArray array]; [g_mtk_ready addObject:@[[NSData dataWithBytes:&kk length:sizeof kk], p ? (id)p : NSNull.null]]; }   // held: mtk_publish delivers
+         else if (hm_get_id(&g_pso_mtk, &kk) == g_pso_mtk_building) hm_put_id(&g_pso_mtk, &kk, p ?: NSNull.null);   // the prewarm may have handed one over meanwhile: keep that one
+         os_unfair_lock_unlock(&g_pso_mtk_lock);
+-        if (rb_course_exact()) {
+-            pthread_mutex_lock(&g_mtk_finish_mu);
+-            pthread_cond_broadcast(&g_mtk_finish_cv);
+-            pthread_mutex_unlock(&g_mtk_finish_mu);
+-        }
++        pthread_mutex_lock(&g_mtk_finish_mu);
++        pthread_cond_broadcast(&g_mtk_finish_cv);
++        pthread_mutex_unlock(&g_mtk_finish_mu);
+     } });
+ }
+ // A draw that cannot be skipped waits on the submit thread for its pipeline's background build, at most mtk_budget_ms() a frame in all (DM_NVN_MESH_WAIT_MS); past the budget the draw is
+@@ -269,13 +304,22 @@ static void mtk_kick(MTLMeshRenderPipelineDescriptor *m, NSString *names, const
+ static uint64_t g_mtk_waits, g_mtk_wait_ns, g_mtk_wait_max, g_mtk_wait_over, g_mtk_wait_frame = UINT64_MAX, g_mtk_wait_frame_ns;
+ static int g_mtk_budget = -1;   // ms; -1: not read yet (t_nvn_mesh ④d sets it)
+ static int mtk_budget_ms(void) { if (g_mtk_budget < 0) { const char *e = getenv("DM_NVN_MESH_WAIT_MS"); g_mtk_budget = e ? atoi(e) : 250; } return g_mtk_budget; }
+-static id mtk_wait(const mtk_key *mk, const char *why) {
++static id mtk_wait(const mtk_key *mk, const char *why, int storage_writes) {
+     RBPSOWait rb_wait __attribute__((cleanup(rb_wait_end)))=rb_wait_begin();
+     uint64_t f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed); if (f != g_mtk_wait_frame) { g_mtk_wait_frame = f; g_mtk_wait_frame_ns = 0; }
+-    uint64_t budget = (uint64_t)mtk_budget_ms() * 1000000ull, t0 = bp_now(); __unsafe_unretained id p = nil; int done = 0;
+     // Debug pacing deliberately publishes on a future frame. Normal profile draws
+     // join their specific Metal build, including the first time a mesh is seen.
+     int exact=rb_course_exact() && !mtk_pace();
++    int fluid_cap=!exact && !storage_writes && rb_fluid_pso_on() && !rb_ref_profile_on();
++    int budget_ms = mtk_budget_ms();
++    uint64_t budget = (uint64_t)budget_ms * 1000000ull;
++    if (fluid_cap) {
++        int64_t fl = rb_fluid_budget_left_ms();
++        int fms = rb_fluid_pso_ms();
++        if (fl < fms) fms = (int)fl;
++        if (fms < budget_ms) { budget_ms = fms; budget = (uint64_t)fms * 1000000ull; }
++    }
++    uint64_t t0 = bp_now(); __unsafe_unretained id p = nil; int done = 0;
+     if (exact) {
+         DM_BLOCK_BEGIN();
+         pthread_mutex_lock(&g_mtk_finish_mu);
+@@ -288,18 +332,26 @@ static id mtk_wait(const mtk_key *mk, const char *why) {
+         }
+         pthread_mutex_unlock(&g_mtk_finish_mu);
+         DM_BLOCK_END();
+-    } else while (!mtk_pace()) {
+-        os_unfair_lock_lock(&g_pso_mtk_lock); p = hm_get_id(&g_pso_mtk, mk); os_unfair_lock_unlock(&g_pso_mtk_lock);
+-        if (p != g_pso_mtk_building) { done = 1; break; }
+-        if (g_mtk_wait_frame_ns + (bp_now() - t0) >= budget) break;
+-        usleep(200);
++    } else if (!mtk_pace()) {
++        pthread_mutex_lock(&g_mtk_finish_mu);
++        for (;;) {
++            os_unfair_lock_lock(&g_pso_mtk_lock); p = hm_get_id(&g_pso_mtk, mk); os_unfair_lock_unlock(&g_pso_mtk_lock);
++            if (p != g_pso_mtk_building) { done = 1; break; }
++            uint64_t elapsed = bp_now() - t0;
++            uint64_t used = fluid_cap ? elapsed : (g_mtk_wait_frame_ns + elapsed);
++            if (used >= budget || dm_gfx_session_stopping()) break;
++            rb_cond_wait_for(&g_mtk_finish_cv, &g_mtk_finish_mu, budget - used);
++        }
++        pthread_mutex_unlock(&g_mtk_finish_mu);
+     }
+-    uint64_t dt = bp_now() - t0; g_mtk_wait_frame_ns += dt; g_mtk_waits++; g_mtk_wait_ns += dt; if (dt > g_mtk_wait_max) g_mtk_wait_max = dt;
++    uint64_t dt = bp_now() - t0; g_mtk_wait_frame_ns += dt;
++    if (fluid_cap) g_rb_fluid_ns += dt;
++    g_mtk_waits++; g_mtk_wait_ns += dt; if (dt > g_mtk_wait_max) g_mtk_wait_max = dt;
+     atomic_fetch_add_explicit(&g_course_pso_wait_ns,dt,memory_order_relaxed);
+     if (!done) g_mtk_wait_over++;
+     // RewindBox (patch 0044): a wait past the budget is logged at powers of two of their count as well; it was one line a draw, every frame, for as long as a pipeline took to build
+     if (!(g_mtk_waits & (g_mtk_waits - 1)) || (!done && !(g_mtk_wait_over & (g_mtk_wait_over - 1)))) MLOG("task / mesh draw that cannot be skipped (%s) waited for its background pipeline %.1f ms (%s); %llu waits so far, %.1f ms in all, longest %.1f ms, %llu past the %d ms frame budget (skipped)",
+-        why, dt / 1e6, done ? "ready" : "not ready: skipped this frame", (unsigned long long)g_mtk_waits, g_mtk_wait_ns / 1e6, g_mtk_wait_max / 1e6, (unsigned long long)g_mtk_wait_over, mtk_budget_ms());
++        why, dt / 1e6, done ? "ready" : "not ready: skipped this frame", (unsigned long long)g_mtk_waits, g_mtk_wait_ns / 1e6, g_mtk_wait_max / 1e6, (unsigned long long)g_mtk_wait_over, budget_ms);
+     return done && (p != NSNull.null || exact) ? p : nil;
+ }
+ // Why a mesh draw whose pipeline is not built yet may not be skipped (nil: it may, its pipeline builds in the background); the same rules as skip_safe / first_skip_ok
+@@ -331,9 +383,12 @@ static id<MTLRenderPipelineState> mtk_pso(NvProg *raster) {
+     os_unfair_lock_lock(&g_pso_mtk_lock); __unsafe_unretained id ps = hm_get_id(&g_pso_mtk, &mk);
+     if (!ps) { if (!g_pso_mtk_building) g_pso_mtk_building = [NSObject new]; hm_put_id(&g_pso_mtk, &mk, g_pso_mtk_building); }
+     os_unfair_lock_unlock(&g_pso_mtk_lock);
++    const int storage_writes = shader_writes(ts) || shader_writes(ms) || shader_writes(fs);
+     if (ps == NSNull.null && !mk.pad && want) {
+         if (rb_course_exact()) {
+             if (rb_demand_padding(S.prog,ms,want)) return mtk_pso(raster);
++        } else if (rb_fluid_pso_on() && !rb_ref_profile_on() && !storage_writes && rb_observed_workers_on()) {
++            if (!vp_request(S.prog,ms,want,1)) vp_ask(S.prog,ms,want);
+         } else vp_ask(S.prog,ms,want);
+     }   // refused unpadded: ask for the padded variant (once; a variant that cannot be made stays failed)
+     if (ps && ps != NSNull.null && ps != g_pso_mtk_building) {   // #770: the first draw of each pipeline, with the frame and how many are still building
+@@ -360,7 +415,8 @@ static id<MTLRenderPipelineState> mtk_pso(NvProg *raster) {
+         if (fs && !g_pso_fsfn) { uint32_t need = pso_fout_need(k, fs, merged); if (need && !(fs->fn_u && need == fs->u_mask)) pso_fout_variant(raster, fs, k, merged); }
+         MTLMeshRenderPipelineDescriptor *m = mtk_desc(k, ts, ms, fs, pf, merged, g_pso_fsfn);
+         NSString *names = [NSString stringWithFormat:@"task %s mesh %s%s fragment %s", ts ? ts->key : "-", ms->key, pf ? " (padded)" : "", fs ? fs->key : "-"];
+-        mtk_kick(m, names, &mk);
++        NSString *akey = par_mkey(k, ts, ms, fs, mk.pad, merged, g_pso_fsfn);
++        mtk_kick(m, names, &mk, akey);
+         // RewindBox (patch 0044): not recorded here, when the build is asked for (S2Arm d0719d44, so that a pipeline used for a moment and slow to build still reaches the seed): an M
+         //   row is then written whatever the build does, and the prewarm builds every M row again at each start, before the first picture. A pipeline Metal refuses was built and
+         //   reported red at every start, and one whose build takes the process down (Metal has aborted in builds before, see pso_desc's callers) would take it down at every start
+@@ -369,7 +425,7 @@ static id<MTLRenderPipelineState> mtk_pso(NvProg *raster) {
+     }
+     if (!why) return nil;   // building in the background, and this draw may wait for it
+     uint64_t wait_start=bp_now();
+-    __unsafe_unretained id p = mtk_wait(&mk, why);
++    __unsafe_unretained id p = mtk_wait(&mk, why, storage_writes);
+     if (p==NSNull.null) return mtk_pso(raster); // refusal is published; retry once with the missing padded interface
+     if (p) { if (!g_mtk_drawn) g_mtk_drawn = [NSMutableSet set];
+         if (![g_mtk_drawn containsObject:p]) { [g_mtk_drawn addObject:p]; mtk_record(p,&mk,ts,ms,fs,merged,bp_now()-wait_start,NO); } }
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 222ecc7e5..574215e63 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -119,6 +119,7 @@ static void rb_gov_before_submit(void);
+ static void rb_sparse_maintain(void);
+ static void rb_ref_stage_hint(const char *raw);
+ static void warm_bump(const char *vk, const char *fk);   // 游戏登记着色器程序时把预热清单里这对着色器的管线提到队头（warm_pick）
++static void warm_bump_mesh(const char *mk, const char *fk);
+ 
+ static id<MTLDevice> g_dev;
+ // RewindBox 0171: observation only; one hook per presented frame, never per draw.
+@@ -12891,6 +12892,7 @@ static int rb_archive_preopen_on(void) {
+ #endif
+ #define RB_PAR_BUILD() rb_par_game_build()
+ #define RB_PAR_SUBMIT_THREAD() on_sub_thread()
++#define RB_PAR_MESH_KIND RB_MESH
+ #include "pso_archive.h"   // S2Arm: per-pipeline binary archive (after MacNativeGames, MIT)
+ // The first launch after upgrading has no startup-key index. Seed the
+ // worker from the actual slow recipes, followed by the reference and user
+@@ -12957,6 +12959,21 @@ static NSString *par_ckey(NvShader *cs, int fc) {   // fc: the pipeline is of th
+     if (fc) b[n++] = (char)('0' + fc);   // the key's own bytes and one more: no main0 key spells another's
+     return [@"c" stringByAppendingString:par_hash(b, n)];
+ }
++static NSString *par_mkey_skey(const pso_skey *sk, NSString *tkey, uint32_t pad) {
++    if (!sk || sk->merged) return nil;
++    struct { char tag[4]; pso_skey sk; char ts[24]; uint32_t pad; } b;
++    memset(&b, 0, sizeof b);
++    memcpy(b.tag, "M1\0", 4);
++    b.sk = *sk;
++    if (tkey.length) strlcpy(b.ts, tkey.UTF8String, sizeof b.ts);
++    b.pad = pad;
++    return par_hash(&b, sizeof b);
++}
++static NSString *par_mkey(const pso_key *k, NvShader *ts, NvShader *ms, NvShader *fs, uint32_t pad, int merged, id fsfn) {
++    if (fsfn || merged || !ms) return nil;
++    pso_skey sk; pso_skey_from(k, ms, fs, 0, NULL, &sk);
++    return par_mkey_skey(&sk, ts && ts->key[0] ? @(ts->key) : nil, pad);
++}
+ // Build the library from a .metallib file without permanently occupying a file descriptor: newLibraryWithURL keeps that file open for as long as the library object lives (one per game shader - of the 258 descriptors the iOS app permanently holds in a run, 213 are these,
+ // while the default soft limit of an iOS process is 256; new shaders created in other acts raise it further). Here the file is mapped into memory and closed immediately, and the library is built from the in-memory data; the mapping is released when the library's data object is freed
+ static __thread int t_lib_layer;
+@@ -13888,7 +13905,7 @@ static void rb_recovered_program(NvShader *vs,NvShader *fs);
+ extern void dm_shader_release_resident(const uint8_t key[8]) __attribute__((weak_import));
+ static int rb_program_stage_resident(NSString *key, NSString *stage, int depth) {
+     int st=stage_of(stage);
+-    if (st!=0 && st!=1) return 0;
++    if (st!=0 && st!=1 && st!=3 && st!=4) return 0;
+     NSString *base=[key stringByAppendingString:@"_b"];
+     NSString *identity=shader_identity(base,st,0,depth);
+     os_unfair_lock_lock(&g_shader_lock);
+@@ -13980,6 +13997,7 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only
+     }
+     prog_fold_gs(o);   // a slice-writing geometry shader: the vertex shader's layer entry points instead
+     if (o->sh[0]) warm_bump(o->sh[0]->key, o->sh[1] ? o->sh[1]->key : NULL);   // 预热还在跑：这对着色器的管线插到队头（warm_pick）
++    if (o->sh[4] && o->sh[4]->mesh_kind == 2) warm_bump_mesh(o->sh[4]->key, o->sh[1] ? o->sh[1]->key : NULL);
+     if (o->sh[0] && atomic_load_explicit(&g_recovered_pairs,memory_order_relaxed)) rb_recovered_program(o->sh[0],o->sh[1]);
+     if (o->sh[4] && !o->sh[4]->mesh_kind) {   // S2Arm tessellation: 从domain shader解析曲面细分参数（NVN2 网格着色器也在 4 号位，不是域着色器）（prog_get时，首次使用该程序绘制前）
+         uint32_t dm = o->sh[4]->tess_mode;
+@@ -17239,7 +17257,9 @@ static nvn_hmap g_rb_first_windows = {.klen=sizeof(rb_material_pair)};
+ static int rb_first_allow(rb_material_pair pair, int record) {
+     uint64_t frame=atomic_load_explicit(&g_cur_frame,memory_order_relaxed);
+     uintptr_t v=(uintptr_t)nvn_hm_get(&g_rb_first_windows,&pair);
+-    if (v) return rb_first_window(v-1, frame, rb_first_recovery() ? 4 : 2) || rb_first_reject(RB_FIRST_EXPIRED);
++    unsigned limit = (rb_fluid_pso_on() && !rb_ref_profile_on() && !rb_course_exact())
++                     ? 60u : (rb_first_recovery() ? 4u : 2u);
++    if (v) return rb_first_window(v-1, frame, limit) || rb_first_reject(RB_FIRST_EXPIRED);
+     if (g_rb_first_windows.n>=4096 || frame==UINT64_MAX) return rb_first_reject(RB_FIRST_TABLE);
+     if (record) nvn_hm_put(&g_rb_first_windows,&pair,(void *)(uintptr_t)(frame+1));
+     return 1;
+@@ -17457,6 +17477,10 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+     }
+     if (!pso_pair_ok(vs, fs, 1)) {
+         uint32_t mask=pso_pair_miss(vs,fs);
++        if (rb_fluid_pso_on() && !rb_ref_profile_on() && !rb_course_exact() &&
++            rb_observed_workers_on() && !(shader_writes(vs) || shader_writes(fs)) && skip_safe(vs, fs)) {
++            if (vp_request(pr->gp,vs,mask,1)) { g_first_skipped=1; PSO_WHY("the vertex stage %s's padded variant is being made", vs->key); return nil; }
++        }
+         if (exact) {
+             if (!rb_demand_padding(pr->gp,vs,mask)) { PSO_WHY("required vertex padding unavailable"); return nil; }
+         } else {
+@@ -17972,8 +17996,11 @@ static _Atomic unsigned g_rb_bind_jobs;
+ static _Atomic size_t g_rb_bind_bytes;
+ static void rb_prepare_bound(NSArray<NSData *> *stages, unsigned nstage, int dz) {
+     uint64_t np = atomic_fetch_add(&g_rb_bound_progs, 1) + 1;
+-    NSString *boundVertex = nil, *boundFragment = nil, *boundCompute = nil;
++    NSString *boundVertex = nil, *boundFragment = nil, *boundCompute = nil, *boundMesh = nil;
+     BOOL promote = rb_promoted_on();
++    BOOL observedLive = rb_observed_workers_on() &&
++        atomic_load_explicit(&g_wp_phase, memory_order_relaxed) == WARM_DONE &&
++        rb_cached_thermal() <= 1 && rb_metal_working_room();
+     for (NSData *snapshot in stages) {
+         const uint8_t *ctl = snapshot.bytes;
+         const uint8_t *shader = ctl + snapshot.length - nvn2_code_len(ctl);
+@@ -17989,8 +18016,19 @@ static void rb_prepare_bound(NSArray<NSData *> *stages, unsigned nstage, int dz)
+             if (slot == 0) boundVertex = [k stringByAppendingString:@"_b"];
+             if (slot == 1) boundFragment = [k stringByAppendingString:@"_b"];
+             if (slot == 5) boundCompute = [k stringByAppendingString:@"_b"];
++            if ((stage && st == 4) || (!stage && ((const uint8_t *)ctl)[0x56] == 7))
++                boundMesh = [k stringByAppendingString:@"_b"];
++        }
++        if (!stage) {
++            if (observedLive && dm_shader_ahead) {
++                dm_shader_ahead(hx, code, ctl);
++                atomic_fetch_add_explicit(&g_rb_bound_xl, 1, memory_order_relaxed);
++            } else {
++                int r = dm_shader_bound(hx, code, ctl);
++                if (r) atomic_fetch_add_explicit(r == 1 ? &g_rb_bound_xl : &g_rb_bound_re, 1, memory_order_relaxed);
++            }
++            continue;
+         }
+-        if (!stage) { int r = dm_shader_bound(hx, code, ctl); if (r) atomic_fetch_add_explicit(r == 1 ? &g_rb_bound_xl : &g_rb_bound_re, 1, memory_order_relaxed); continue; }
+         if (st < 0) continue;
+         if (!packed) dm_shader_keep_known(md, hx, code, ctl);   // RewindBox (patch 0100): this device's translations only
+         os_unfair_lock_lock(&g_shader_lock); int have = g_shcache[shader_identity([k stringByAppendingString:@"_b"], st, 0, dz)] != nil; os_unfair_lock_unlock(&g_shader_lock);
+@@ -18002,6 +18040,7 @@ static void rb_prepare_bound(NSArray<NSData *> *stages, unsigned nstage, int dz)
+                                           (st == 1 && !strcmp(hx, "cb89a2ea73e04933"));
+             if (launchDependency && rb_course_exact() && rb_spec_level() == RB_SPEC_RUN)
+                 mtl_shader_ahead_load(hx, stage.UTF8String);
++            else if (observedLive && st != 5 && rb_observed_shader([k stringByAppendingString:@"_b"], st, stage_depth_moded(st) && dz)) {}
+             else if (rb_bound_exact_on()) shader_prefetch(k, st, stage_depth_moded(st) && dz);
+             else nvn_be_shader_prefetch(md);
+             atomic_fetch_add_explicit(&g_rb_bound_pre, 1, memory_order_relaxed);
+@@ -18009,6 +18048,8 @@ static void rb_prepare_bound(NSArray<NSData *> *stages, unsigned nstage, int dz)
+     }
+     if (boundVertex && (boundFragment || nstage == 1))
+         warm_bump(boundVertex.UTF8String, boundFragment.UTF8String);
++    if (boundMesh && (boundFragment || nstage == 1))
++        warm_bump_mesh(boundMesh.UTF8String, boundFragment.UTF8String);
+     if (boundCompute && nstage == 1) warm_bump("compute", boundCompute.UTF8String);
+     if (!(np & (np - 1)) && np >= 64) MLOG("RewindBox: programs bound by the game looked at ahead of their draw: %llu; stages queued for translation %llu, taken from an earlier run's translation %llu, handed to the prefetch %llu (S2A_RB_BIND_AHEAD)",
+                                            (unsigned long long)np, (unsigned long long)atomic_load(&g_rb_bound_xl), (unsigned long long)atomic_load(&g_rb_bound_re), (unsigned long long)atomic_load(&g_rb_bound_pre));
+@@ -18127,6 +18168,75 @@ static const char *rb_par_game_build(void) {
+ static int rb_warm_first_use_on(void) {   // RewindBox (patch 0313): S2A_RB_WARM_FIRST_USE=0 keeps the earlier order
+     static int v=-1; if (v<0) { const char *e=getenv("S2A_RB_WARM_FIRST_USE"); v=!(e && !strcmp(e,"0")); } return v;
+ }
++static NSString *rb_warm_task_archive_key(WarmTask *t) {
++    if (t->kind == 1 && t->rs.count) {
++        pso_skey sk; [t->rs[0] getBytes:&sk length:sizeof sk];
++        return sk.merged || sk.fz ? nil : par_hash(&sk, sizeof sk);
++    }
++    if (t->kind == 2 && t->key.length) {
++        const char *u = t->key.UTF8String;
++        size_t n = u ? strnlen(u, 24) : 0;
++        if (!n || n >= 24) return nil;
++        char b[26]; memcpy(b, u, n);
++        if (t->fc) b[n++] = (char)('0' + t->fc);
++        return [@"c" stringByAppendingString:par_hash(b, n)];
++    }
++    if (t->kind == 4 && t->rs.count) {
++        pso_skey sk; [t->rs[0] getBytes:&sk length:sizeof sk];
++        return par_mkey_skey(&sk, t->tkey, t->pad);
++    }
++    return nil;
++}
++// RewindBox (patch 0386): cluster archived tasks by their batch-*.metalarchive file in
++// first-appearance order so each batch file is opened once instead of thrashing the
++// RB_OPEN_ARCHIVES_WARM LRU across 500-1800 files. Early-scene batches stay first;
++// unarchived/library rows preserve their relative order. S2A_RB_WARM_ARCHIVE_CLUSTER=0 disables.
++static NSMutableArray<WarmTask *> *rb_warm_cluster_archives(NSMutableArray<WarmTask *> *tasks) {
++    static int enabled = -1;
++    if (enabled < 0) { const char *e = getenv("S2A_RB_WARM_ARCHIVE_CLUSTER"); enabled = !(e && !strcmp(e, "0")); }
++    if (!enabled || tasks.count < 3 || !g_dev || !par_open_dir() || !g_par_on) return tasks;
++    pthread_mutex_lock(&g_par_mu);
++    BOOL hasBatches = g_par_bmap.count > 0;
++    pthread_mutex_unlock(&g_par_mu);
++    if (!hasBatches) return tasks;
++    NSUInteger n = tasks.count;
++    NSMutableArray *keys = [NSMutableArray arrayWithCapacity:n];
++    for (NSUInteger i = 0; i < n; i++) {
++        NSString *ak = rb_warm_task_archive_key(tasks[i]);
++        [keys addObject:ak ?: NSNull.null];
++    }
++    NSMutableArray *batches = [NSMutableArray arrayWithCapacity:n];
++    pthread_mutex_lock(&g_par_mu);
++    for (NSUInteger i = 0; i < n; i++) {
++        id ak = keys[i];
++        NSString *bf = ak != NSNull.null ? g_par_bmap[ak] : nil;
++        [batches addObject:bf ?: NSNull.null];
++    }
++    pthread_mutex_unlock(&g_par_mu);
++    NSMutableDictionary<NSString *, NSMutableArray<WarmTask *> *> *groups = [NSMutableDictionary dictionary];
++    NSUInteger clustered = 0;
++    for (NSUInteger i = 0; i < n; i++) {
++        id bf = batches[i];
++        if (bf == NSNull.null) continue;
++        NSMutableArray<WarmTask *> *g = groups[bf];
++        if (!g) groups[bf] = g = [NSMutableArray array];
++        [g addObject:tasks[i]];
++        clustered++;
++    }
++    if (clustered < 2 || groups.count >= clustered) return tasks;
++    NSMutableArray<WarmTask *> *out = [NSMutableArray arrayWithCapacity:n];
++    NSMutableSet<NSString *> *emitted = [NSMutableSet setWithCapacity:groups.count];
++    for (NSUInteger i = 0; i < n; i++) {
++        id bf = batches[i];
++        if (bf == NSNull.null) { [out addObject:tasks[i]]; continue; }
++        if ([emitted containsObject:bf]) continue;
++        [emitted addObject:bf];
++        [out addObjectsFromArray:groups[bf]];
++    }
++    MLOG("RewindBox (patch 0386): prewarm archive clustering grouped %lu tasks across %lu batch files (%lu total)",
++         (unsigned long)clustered, (unsigned long)groups.count, (unsigned long)n);
++    return out;
++}
+ static NSArray<WarmTask *> *warm_parse_list(NSArray<NSString *> *paths, long *lines,
+         NSMutableSet<NSString *> *seen, NSString *requestedReference, BOOL hotPhase, BOOL coldPhase) {
+     NSMutableArray<WarmTask *> *tasks = [NSMutableArray array];
+@@ -18279,6 +18389,7 @@ static NSArray<WarmTask *> *warm_parse_list(NSArray<NSString *> *paths, long *li
+         }
+         free(slots); free(order); free(scratch);
+     }
++    if (tasks.count > 2) tasks = rb_warm_cluster_archives(tasks);
+     if (hot.count) MLOG("RewindBox (patch 0109): prewarm promoted %lu previously slow pipelines from %lu recorded priorities",
+                         (unsigned long)priority.count, (unsigned long)hot.count);
+     if (referenceTasks.count) {
+@@ -18340,6 +18451,11 @@ static void warm_urgent_index(NSArray<WarmTask *> *tasks) {
+             if (!m[k]) m[k] = [NSMutableArray array];
+             [m[k] addObject:@(i)];
+         }
++        if (t->kind == 4) {
++            NSString *k = [NSString stringWithFormat:@"mesh|%@|%@", t->vkey, t->fkey ?: @""];
++            NSMutableArray *a = m[k]; if (!a) m[k] = a = [NSMutableArray array]; [a addObject:@(i)];
++            continue;
++        }
+         if (t->kind != 1) continue;
+         if (t->cupRank && t->cupRank<=128) cupRows[t->cupRank-1]=(long)i+1;
+         if ([t->fkey isEqual:@"eb4884ca0964a92f_b"]) for (int slot=0;slot<2;++slot) {
+@@ -18516,6 +18632,17 @@ static void warm_bump(const char *vk, const char *fk) {
+     if (added) { uint64_t n = atomic_fetch_add(&g_wu_bumped, added) + added;
+         if (!((n - added) & (n - added - 1)) || n == added) MLOG("pipeline prewarm: the game registered a program whose pipelines were still queued: %llu lines moved to the front so far (%llu taken from the front)", (unsigned long long)n, (unsigned long long)atomic_load(&g_wu_taken)); }
+ }
++static void warm_bump_mesh(const char *mk, const char *fk) {
++    if (!mk) return;
++    NSString *k = [NSString stringWithFormat:@"mesh|%s|%s", mk, fk ? fk : ""];
++    uint64_t added = 0; BOOL wake_required = NO;
++    os_unfair_lock_lock(&g_wu_lock);
++    [g_rb_tier_binds addObject:k];
++    added = rb_promote_pair_locked(k, &wake_required);
++    os_unfair_lock_unlock(&g_wu_lock);
++    if (wake_required || (added && rb_promoted_on())) rb_spec_wake(&g_spec_gate);
++    if (added) atomic_fetch_add(&g_wu_bumped, added);
++}
+ // The 795 foreground batch had all the base functions, but the fixed-function
+ // pair check deferred vertices with missing user locations to a later draw.
+ static BOOL rb_warm_pair(NvShader *vs, NvShader *fs, NSString *recipe) {
+@@ -18791,7 +18918,7 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
+     if (thermal && !migration) {
+         rb_spec_level();
+         int why0 = atomic_load_explicit(&g_spec_why, memory_order_relaxed);
+-        workers = MIN(workers, why0 == RB_SPEC_CLEAR ? 4 : why0 == RB_SPEC_FAIR ? 2 : 1);
++        workers = MIN(workers, why0 == RB_SPEC_CLEAR ? 4 : why0 == RB_SPEC_FAIR ? 3 : 1);
+     }
+     long frontCount=n;
+     if (migration) {
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index 90a1904f4..153fad0d1 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -52,6 +52,9 @@
+ #ifndef RB_PAR_WARM_FRONT_ACTIVE
+ #define RB_PAR_WARM_FRONT_ACTIVE() 0
+ #endif
++#ifndef RB_PAR_MESH_KIND
++#define RB_PAR_MESH_KIND RB_RENDER
++#endif
+ static pthread_mutex_t g_par_init_mu = PTHREAD_MUTEX_INITIALIZER;
+ static _Atomic int g_par_initialized;
+ static NSString *g_par_legacy_dir;
+@@ -485,6 +488,17 @@ static void par_drop(NSString *key) {   // its file did not give the pipeline (a
+     atomic_fetch_add(&g_par_stale, 1);
+ }
+ // One pipeline as its own file (a temporary name, then renamed)
++static BOOL par_archive_add_desc(id<MTLBinaryArchive> a, id desc, NSError **e) {
++    if (!a || !desc) return NO;
++    if ([desc isKindOfClass:MTLRenderPipelineDescriptor.class])
++        return [a addRenderPipelineFunctionsWithDescriptor:desc error:e];
++    if (@available(macOS 15.0, iOS 18.0, *)) {
++        if ([desc isKindOfClass:MTLMeshRenderPipelineDescriptor.class] &&
++            [a respondsToSelector:@selector(addMeshRenderPipelineFunctionsWithDescriptor:error:)])
++            return [a addMeshRenderPipelineFunctionsWithDescriptor:desc error:e];
++    }
++    return [a addComputePipelineFunctionsWithDescriptor:desc error:e];
++}
+ static void par_write(NSString *key, id desc) {
+     pthread_mutex_lock(&g_par_mu); BOOL have = [g_par_have containsObject:key]; pthread_mutex_unlock(&g_par_mu);
+     if (have) return;
+@@ -494,8 +508,7 @@ static void par_write(NSString *key, id desc) {
+     NSSet<NSString *> *before = par_ga_list(0);
+     @autoreleasepool {
+         id<MTLBinaryArchive> a = [g_dev newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:&e];
+-        ok = a && ([desc isKindOfClass:MTLRenderPipelineDescriptor.class] ? [a addRenderPipelineFunctionsWithDescriptor:desc error:&e]
+-                                                                          : [a addComputePipelineFunctionsWithDescriptor:desc error:&e]);
++        ok = par_archive_add_desc(a, desc, &e);
+         if (ok) ok = [a serializeToURL:[NSURL fileURLWithPath:temp] error:&e] && rename(temp.fileSystemRepresentation, path.fileSystemRepresentation) == 0;
+     }
+     par_ga_remove_new(before);
+@@ -629,7 +642,7 @@ static NSUInteger par_write_batch_try(NSArray<NSArray *> *items, RBArchiveSerial
+             }
+             NSArray *it = items[consumed];
+             NSError *e1 = nil; id desc = it[1];
+-            BOOL one = a && ([desc isKindOfClass:MTLRenderPipelineDescriptor.class] ? [a addRenderPipelineFunctionsWithDescriptor:desc error:&e1] : [a addComputePipelineFunctionsWithDescriptor:desc error:&e1]);
++            BOOL one = par_archive_add_desc(a, desc, &e1);
+             if (one) [keys addObject:it[0]]; else { e = e1; atomic_fetch_add(&g_par_write_failed, 1); }
+ #ifdef RB_ARCHIVE_TEST_AFTER_DESCRIPTOR
+             RB_ARCHIVE_TEST_AFTER_DESCRIPTOR(it[0]);
+@@ -969,6 +982,7 @@ static void par_fl_leave(NSString *key, ParFlight *mine, id result) {   // 编
+ }
+ static id<MTLRenderPipelineState> par_render_(MTLRenderPipelineDescriptor *d, NSString *key, NSError **e);
+ static id<MTLComputePipelineState> par_compute_(id<MTLFunction> fn, NSString *key, NSError **e);
++static id<MTLRenderPipelineState> par_mesh_(MTLMeshRenderPipelineDescriptor *m, NSString *key, NSError **e) API_AVAILABLE(macos(13.0), ios(16.0));
+ // A pipeline build that is still running after PAR_SLOW_MS says so, with its archive key, its functions (s<MSL digest>_<entry>: the package maps the digest to the shader key) and the building thread (11-05 Switch 2 Ocarina of Time, test device 2: the submit
+ //   thread stood inside a compute pipeline build for over 30 s on the first gameplay frame, and nothing in the log named the shader, because a build is logged only when it
+ //   returns). The note fires from a timer while the build still runs; a build that took longer than PAR_SLOW_MS also logs its time when it returns, and whether it built or failed (11-05: a compile the system killed at its 150 MB limit returned nil after 8.4 s and read as built). Nothing else changes.
+@@ -1046,6 +1060,28 @@ static id<MTLComputePipelineState> par_compute(id<MTLFunction> fn, NSString *key
+     par_fl_leave(key, mine, ps);
+     return ps;
+ }
++static __attribute__((unused)) id<MTLRenderPipelineState> par_mesh(MTLMeshRenderPipelineDescriptor *m, NSString *key, NSError **e) API_AVAILABLE(macos(13.0), ios(16.0)) {
++    rb_archive_note_startup(key);
++    if (!m) return nil;
++    id got; ParFlight *mine;
++    if (par_fl_enter(key, &got, &mine)) {
++        if (got || RB_PAR_SCOPED()) {
++            if (!got && e) *e = mine->failure;
++            return got;
++        }
++        mine = nil;
++    }
++    uint64_t rb_start = rb_pso_cap_on() ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
++    ParSlow *sw = par_slow_begin(key, "mesh", [NSString stringWithFormat:@"%@ %@ %@", m.objectFunction.name ?: @"-", m.meshFunction.name ?: @"-", m.fragmentFunction.name ?: @"-"]);
++    NSError *buildError = nil;
++    id<MTLRenderPipelineState> ps = par_mesh_(m, key, &buildError);
++    if (e && buildError) *e = buildError;
++    if (mine) mine->failure = buildError;
++    rb_recreated(key, ps, rb_start);
++    par_slow_end(sw, ps != nil);
++    par_fl_leave(key, mine, ps);
++    return ps;
++}
+ // A new reference generation replaces only its named keys. Old immutable
+ // batch files continue serving other PSOs. The append-only index publishes the
+ // replacement after serialization succeeds. Every render caller uses the same
+@@ -1159,6 +1195,54 @@ static id<MTLComputePipelineState> par_compute_(id<MTLFunction> fn, NSString *ke
+     else if (ps && key && g_par_on && (par_write_in_place || g_par_note_play || RB_PAR_SCOPED() || RB_PAR_WRITE_MODE() != RB_ARCHIVE_LEGACY)) { if (g_par_harvest) par_write(key, d); else par_note(key, d); }   // RewindBox (patch 0033): g_par_note_play
+     return ps;
+ }
++static id<MTLRenderPipelineState> par_mesh_(MTLMeshRenderPipelineDescriptor *m, NSString *key, NSError **e) API_AVAILABLE(macos(13.0), ios(16.0)) {
++    if (@available(macOS 15.0, iOS 18.0, *)) {
++        BOOL rebuild = par_reference_rebuild(key);
++        id<MTLBinaryArchive> b = rebuild ? nil : par_bundle_for(key);
++        if (b) {
++            m.binaryArchives = @[b];
++            id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithMeshDescriptor:m options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
++            m.binaryArchives = nil;
++            if (ps) { rb_pso_track(ps, RB_PAR_MESH_KIND, key, YES); par_count(1); par_scope_result(0, 1); return ps; }
++        }
++        id<MTLBinaryArchive> a = rebuild ? nil : par_archive_for(key);
++        if (a) {
++            m.binaryArchives = @[a];
++            id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithMeshDescriptor:m options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
++            m.binaryArchives = nil;
++            if (ps) { rb_pso_track(ps, RB_PAR_MESH_KIND, key, YES); par_count(1); par_scope_result(0, 1); return ps; }
++            par_drop(key);
++        }
++        id<MTLBinaryArchive> legacy = rebuild ? nil : par_legacy_for(key);
++        if (legacy) {
++            m.binaryArchives = @[legacy];
++            id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithMeshDescriptor:m options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
++            m.binaryArchives = nil;
++            if (ps) {
++                rb_pso_track(ps, RB_PAR_MESH_KIND, key, YES);
++                par_count(1); par_scope_result(0, 1);
++                par_note(key, m);
++                return ps;
++            }
++            pthread_mutex_lock(&g_par_mu);
++            [g_par_legacy_have removeObject:key];
++            pthread_mutex_unlock(&g_par_mu);
++        }
++        if (key && g_par_on) { par_count(0); par_scope_result(0, 0); }
++        uint64_t started = RB_PAR_MEASURE() ? bp_now() : 0;
++        id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithMeshDescriptor:m options:MTLPipelineOptionNone reflection:nil error:e];
++        par_scope_build(0, started);
++        rb_pso_track(ps, RB_PAR_MESH_KIND, key, NO);
++        if (ps && key && !g_par_on) rb_archive_note_before_index(key, m);
++        else if (ps && key && g_par_on && (par_write_in_place || g_par_note_play || RB_PAR_SCOPED() || RB_PAR_WRITE_MODE() != RB_ARCHIVE_LEGACY)) {
++            if (g_par_harvest) par_write(key, m); else par_note(key, m);
++        }
++        return ps;
++    }
++    id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithMeshDescriptor:m options:MTLPipelineOptionNone reflection:nil error:e];
++    rb_pso_track(ps, RB_PAR_MESH_KIND, key, NO);
++    return ps;
++}
+ 
+ 
+ // Called after session_wait_backend, the archive writer and all shader workers have drained.
+diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_registration.inc
+index 3970cfe0e..cf3da5ad2 100644
+--- a/graphics/nvn/gfx/nvn/rb_registration.inc
++++ b/graphics/nvn/gfx/nvn/rb_registration.inc
+@@ -116,9 +116,16 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
+     os_unfair_lock_lock(&g_shpre_mu);
+     if (atomic_load(&g_shpre_stopping)) { os_unfair_lock_unlock(&g_shpre_mu); return; }
+     if (loaded) rb_reg_known_add(&g_rb_registered,settled_id);
++    // During boot/prewarm keep trickle at 16 so boot bursts never stall cold
++    // prewarm. Once initial prewarm is done and thermal/memory are healthy,
++    // allow up to 32 stages so entering a new zone prepares its shaders early.
++    unsigned trickle = RB_REGISTRATION_TRICKLE;
++    if (atomic_load_explicit(&g_wp_phase, memory_order_relaxed) == WARM_DONE &&
++        rb_cached_thermal() <= 1 && rb_metal_working_room())
++        trickle = RB_REGISTRATION_TRICKLE * 2;
+     int verdict = rb_reg_verdict(loaded || rb_reg_known_has(&g_rb_registered,settled_id),
+                                  [g_rb_registering containsObject:identity],
+-                                 g_rb_registration_count,RB_REGISTRATION_TRICKLE,
++                                 g_rb_registration_count,trickle,
+                                  bytes,g_rb_registration_bytes,limit);
+     if (verdict != RB_REG_ADMIT) {
+         unsigned waiting = g_rb_registration_count;
+diff --git a/graphics/nvn/host/dsh_miss.inc b/graphics/nvn/host/dsh_miss.inc
+index 38f94c715..b0c62f143 100644
+--- a/graphics/nvn/host/dsh_miss.inc
++++ b/graphics/nvn/host/dsh_miss.inc
+@@ -585,7 +585,7 @@ static int dsh_observed_ahead(const char *key, const uint8_t hash[8], uint64_t c
+     if (!code || !control || !dsh_observed_read(header,control,sizeof header) || !nvn2_ctl(header)) return 0;
+     uint32_t ncode=0, nctl=0;
+     int st=rb_nvn2_input_stage(header,&ncode,&nctl);
+-    if ((st!=0 && st!=1 && !(st==2 && dsh_cs_ahead_on())) || !dsh_comp()) return 0;
++    if (st < 0 || (st == 2 && !dsh_cs_ahead_on()) || !dsh_comp()) return 0;
+     size_t bytes=(size_t)ncode+nctl;
+     pthread_mutex_lock(&dsh_observed_mu);
+     int slot=-1;
+@@ -652,13 +652,13 @@ static int dsh_ahead_(const char *k16, uint64_t code, const void *control, int b
+     { char sn[16];
+       if (dsh_reuse_stage(k, sn, sizeof sn)) {
+           mtl_shmap_rt_add(k, sn); atomic_fetch_add(&g_dsh_ahead_had, 1);
+-          if (!strcmp(sn, dsh_nm[0]) || !strcmp(sn, dsh_nm[1])) mtl_shader_ahead_load(k, sn);
++          if (strcmp(sn, dsh_nm[2])) mtl_shader_ahead_load(k, sn);
+           if (bound) dsh_keep_reused(k, code, control, NULL, 0);   // RewindBox (patch 0069)
+           return 2; } }
+     if (!control || !code || (uint64_t)(uintptr_t)control >= (1ull << 47) || !nvn2_ctl(control)) return 0;
+     const uint8_t *ctl = control, *cd = (const uint8_t *)(uintptr_t)code; uint32_t ncode = 0, nctl = 0;
+     int st = dsh_stage(cd, ctl, &ncode, &nctl);
+-    if ((st != 0 && st != 1 && !(st == 2 && dsh_cs_ahead_on())) || !dsh_comp()) return 0;   // not a vertex or pixel stage, or no translator: left to the first use, which reports what it cannot do; RewindBox (patch 0069): compute too
++    if (st < 0 || (st == 2 && !dsh_cs_ahead_on()) || !dsh_comp()) return 0;   // all graphics/task/mesh stages (+ compute when enabled)
+     mkdir(out, 0755);
+     dsh_dump(k, ctl, nctl, code, ncode);   // DM_NVN_SHDUMP: as the first use saves a stage it translates (dsh_nvn2_pend), which this one no longer reaches once translated here
+     dsh_job *j = calloc(1, sizeof *j + nctl); uint8_t *copy = j ? malloc(ncode) : NULL;
