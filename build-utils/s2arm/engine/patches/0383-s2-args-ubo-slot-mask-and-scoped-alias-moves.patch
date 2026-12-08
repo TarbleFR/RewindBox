@@ -1,8 +1,16 @@
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index f52a91566..1ea1e3463 100644
+index f52a91566..d6c8d3e38 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
-@@ -5548,7 +5548,7 @@ static void alias_note_write(const tex_t *t) {   // gpw_mark: the texture's stor
+@@ -5541,6 +5541,7 @@ static int alias_overwritten(const alias_key *a, int64_t lo, int64_t hi, uint64_
+     return 0;
+ }
+ static void cpu_key_gpu_write(const alias_key *k, const tex_t *t);   // with tex_cpu_content
++static int rb_view_scope_on(void);
+ static void alias_note_write(const tex_t *t) {   // gpw_mark: the texture's storage was GPU-written now
+     alias_key ak; alias_key_of(&ak, t);
+     int virt = t->pool && (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL); uint64_t vg = virt ? nvn_sparse_gen() : 0, vs = virt ? nvn_dirty_now() : 0;   // taken before the lock (the page table has its own)
+@@ -5548,7 +5549,7 @@ static void alias_note_write(const tex_t *t) {   // gpw_mark: the texture's stor
      if (shared && virt) {   // over a virtual pool: what the pages held is overwritten from here on (g_vpw)
          vpw_rec *w = nvn_hm_get(&g_vpw, &ak);
          if (!w) { if (!(w = calloc(1, sizeof *w))) MDIE("virtual-pool GPU write table allocation failed"); nvn_hm_put(&g_vpw, &ak, w); atomic_fetch_add(&g_vpw_n, 1); }
@@ -11,7 +19,7 @@ index f52a91566..1ea1e3463 100644
          w->gen = vg; w->stamp = vs; w->o = sho; w->declined = 0;
      }
      pthread_mutex_unlock(&g_smu);
-@@ -5802,7 +5802,7 @@ static void alias_take_over(const alias_key *nk) {
+@@ -5802,7 +5803,7 @@ static void alias_take_over(const alias_key *nk) {
              if (alias_recent(own) || !alias_overwritten(&k, k.off, k.off + (int64_t)kl.size, last)) continue; }
          ks[n++] = k;
      }
@@ -20,7 +28,7 @@ index f52a91566..1ea1e3463 100644
      for (uint32_t j = 0; j < n; j++) {
          void *old = nvn_hm_del(&g_alias, &ks[j]);
          if (!old) continue;
-@@ -5815,11 +5815,11 @@ static void alias_take_over(const alias_key *nk) {
+@@ -5815,11 +5816,11 @@ static void alias_take_over(const alias_key *nk) {
              superseded = 1; ndead++; rb_alias_dead_note(sk, &ks[j], nk);   // RewindBox (patch 0067)
              if (rb_view_scope_on()) { rb_serial_local_locked(sk); local_marked++; }
              if (dn < TXR_SERS && txr_on() && rb_view_keep_on()) dsk[dn++] = sk; else alias_dead_add(&sk, 1); }   // its texture-ID views go at the end of the submission (alias_dead_views: they need g_rmu, taken before g_smu)
@@ -34,7 +42,7 @@ index f52a91566..1ea1e3463 100644
          else if (!local_marked) rb_serial_local_locked(0);
          g_alias_taken += n; FSIG(fc_->taken += n; fc_->dead += ndead);
      }   // RewindBox (patch 0059): FSIG; RewindBox (patch 0067): dead
-@@ -5922,14 +5922,15 @@ static CFMutableSetRef alias_held(void) {   // caller holds g_smu: what live obj
+@@ -5922,14 +5923,15 @@ static CFMutableSetRef alias_held(void) {   // caller holds g_smu: what live obj
      }
      return held;
  }
@@ -52,7 +60,7 @@ index f52a91566..1ea1e3463 100644
      return b;
  }
  static uint64_t alias_orph_evict(void *ctx, uint64_t want) {   // the low-region ledger's give-back callback (it holds its own lock; g_smu may be held by the thread that asked: then nothing this time)
-@@ -5950,7 +5951,7 @@ static uint64_t alias_orph_evict(void *ctx, uint64_t want) {   // the low-region
+@@ -5950,7 +5952,7 @@ static uint64_t alias_orph_evict(void *ctx, uint64_t want) {   // the low-region
      CFRelease(held); if (ids) CFRelease(ids);
      uint64_t freed = 0;
      while (freed < rest && n) { uint32_t m = 0; for (uint32_t j = 1; j < n; j++) if (seen[j] < seen[m]) m = j;   // least recently looked up first; RewindBox (patch 0071 review): rest
@@ -61,7 +69,7 @@ index f52a91566..1ea1e3463 100644
      if (freed && g_orph_lv) { g_orph_lv->note(g_orph_lv_me, -(int64_t)freed); g_orph_noted -= (int64_t)freed; }
      pthread_mutex_unlock(&g_smu);
      free(ks); free(seen);
-@@ -5997,7 +5998,7 @@ static void alias_orphan_pass(void) {
+@@ -5997,7 +5999,7 @@ static void alias_orphan_pass(void) {
          if (p && p->mem && L.size) wr[nw++] = (cand_t){k, p->mem + k.off, L.size, g_alias.vals[i]};
      }
      CFRelease(held); if (ids) CFRelease(ids); if (rb_asked) CFRelease(rb_asked);
@@ -70,7 +78,7 @@ index f52a91566..1ea1e3463 100644
      pthread_mutex_unlock(&g_smu);
      const uint64_t rb_t1 = bp_now();   // RewindBox (patch 0350)
      const int rb_early = rb_orph_early_on();
-@@ -6029,7 +6030,7 @@ static void alias_orphan_pass(void) {
+@@ -6029,7 +6031,7 @@ static void alias_orphan_pass(void) {
          for (uint32_t j = 0; j < nr; j++) { void *v = nvn_hm_get(&g_alias, &wr[j].k); uint64_t seen = (uint64_t)(uintptr_t)nvn_hm_get(&g_alias_seen, &wr[j].k);
              if (!v || CFSetContainsValue(h2, v) || alias_recent(seen)) continue;   // taken up again meanwhile
              if (i2 && CFSetContainsValue(i2, v)) { atomic_fetch_add_explicit(&g_rb_orph_id_held, 1, memory_order_relaxed); continue; }   // RewindBox (patch 0312): a registered ID still reads it
@@ -79,7 +87,7 @@ index f52a91566..1ea1e3463 100644
          CFRelease(h2); if (i2) CFRelease(i2); pthread_mutex_unlock(&g_smu); }
      if (g_orph_lv) { pthread_mutex_lock(&g_smu); int64_t d = wbytes - g_orph_noted; g_orph_noted = wbytes; pthread_mutex_unlock(&g_smu); if (d) g_orph_lv->note(g_orph_lv_me, d); }   // attribution: the ledger asks the largest holders first
      if (nc || rb_dropped) g_rb_orph_backoff = 0;   // RewindBox (patch 0623)
-@@ -6177,7 +6178,7 @@ static void tex_put(uint64_t k, id o) {   // serials from 2^62 up are external t
+@@ -6177,7 +6179,7 @@ static void tex_put(uint64_t k, id o) {   // serials from 2^62 up are external t
  static void ghost_trim_all(void) {   // RewindBox (patch 0071 review), g_smu not held (the event handler, the 300-frame report): the ring's cap to where the memory state wants it, 256 slots a lock
      if (!ghost_big_on()) return;
      for (int more = 1; more; ) { pthread_mutex_lock(&g_smu); unsigned want = rb_mem_low() ? NGHOST_SMALL : NGHOST, n0 = g_ghost.n; ghost_trim(want, 256);
@@ -88,7 +96,7 @@ index f52a91566..1ea1e3463 100644
          more = g_ghost_cap != want; pthread_mutex_unlock(&g_smu); }
  }
  static int snap_share_on(void);   // RewindBox (patch 0071): defined with snp_get
-@@ -6217,7 +6218,7 @@ static void ghost_finish_submission(void) {
+@@ -6217,7 +6219,7 @@ static void ghost_finish_submission(void) {
          if (nvn_hm_get(&g_ghost, g_ghost_active.keys + (size_t)i * g_ghost_active.klen) != v) { obj_drop((__bridge id)v); dropped++; }
      }
      if (g_ghost_active.n) nvn_hm_clear(&g_ghost_active, hm_rel);
@@ -97,7 +105,7 @@ index f52a91566..1ea1e3463 100644
      pthread_mutex_unlock(&g_smu);
  }
  // NVN ⇄ GL 纹理互操作（nvnTextureBuilderSetGLTextureName；11-03 火影羁绊：Scaleform 往 GL 纹理画界面，游戏按纹理名建 NVN 纹理，场景先拷进去、界面画完再拷回 NVN 画面）。
-@@ -6258,13 +6259,18 @@ int nvn_be_tex_from_gl(tex_t *t, uint32_t gl_name) { @autoreleasepool {
+@@ -6258,13 +6260,18 @@ int nvn_be_tex_from_gl(tex_t *t, uint32_t gl_name) { @autoreleasepool {
  @implementation NvPkg
  - (void)dealloc { if (!tex_shared) res_remove(tex); if (spare) res_remove(spare); free(ph); free(pgpu); }
  @end
@@ -118,7 +126,7 @@ index f52a91566..1ea1e3463 100644
      }
      return n;
  }
-@@ -12284,7 +12290,7 @@ static void shmap_load_once(void) {
+@@ -12284,7 +12291,7 @@ static void shmap_load_once(void) {
      uint8_t tess_dom_red;   // hull：哪些域已判定没有可用的核并报过红（位 = 域编码 0–2，位 3 = 未定义的域值 3；tess_hull_pso）
      // RewindBox (patch 0325): what a rebuild in part needs of the block below (encode_args_): its bytes in the frame scratch and that scratch's generation, the serial table's
      //   generation and the check period taken before its walk, the stage it was built for; rb_ab_keeps: 0 not looked at yet, 1 no binding of the shader is kept in a partial rebuild, 2 some are
@@ -127,7 +135,7 @@ index f52a91566..1ea1e3463 100644
      // The argument buffer encoded last time
      id<MTLBuffer> ab_buf; uint64_t ab_gpu; size_t ab_off; uint64_t ab_pass, ab_size_sub, ab_pgen; uint32_t ab_binst;   // ab_pgen: g_psnap_gen when it was encoded (pool table addresses, pool_gpu)   // ABI2 additionally keys reuse by the submission owning its argument/support arenas
      uint8_t ab_ub;   // #968: that encode bound an s2a_flags.yzw copy (ub_support, an arena block of its submission): reused only within the same submission (ab_size_sub)
-@@ -15334,6 +15340,7 @@ static int rb_args_ubo_mode(void) {   // read on the replaying thread (state_op,
+@@ -15334,6 +15341,7 @@ static int rb_args_ubo_mode(void) {   // read on the replaying thread (state_op,
  }
  static uint8_t g_rb_args_causes[6];   // RB_ARGS_C_* per stage
  static uint8_t g_rb_args_other[6];    // 1 when a state restore, reset, upgrade or other unclassified site dirtied this stage
@@ -135,7 +143,7 @@ index f52a91566..1ea1e3463 100644
  static inline void rb_args_cause(int stage, unsigned cause) { g_rb_args_causes[stage] |= (uint8_t)cause; }
  static inline void rb_args_cause_all(unsigned cause) { for (int st = 0; st < 6; st++) g_rb_args_causes[st] |= (uint8_t)cause; }
  // A deferred inline update changes what the draws after it read through the uniform bindings it overlaps (they get a shadow): the argument blocks of those stages are encoded again.
-@@ -19735,7 +19742,7 @@ static uint64_t g_fb_hits, g_fb_bytes;   // draws found sampling a color attachm
+@@ -19735,7 +19743,7 @@ static uint64_t g_fb_hits, g_fb_bytes;   // draws found sampling a color attachm
  static __unsafe_unretained id<MTLTexture> g_fb_src[4]; static __strong id<MTLTexture> g_fb_use[4]; static uint64_t g_fb_rid[4];
  static uint8_t g_args_dirty[6] = {1, 1, 1, 1, 1, 1};
  static uint64_t g_args_reg_seen, g_args_dirty_seen;
@@ -144,7 +152,7 @@ index f52a91566..1ea1e3463 100644
  static inline void args_rebind_all(void) { memset(g_args_dirty, 1, sizeof g_args_dirty); }
  static inline void args_rebind_stage(int st) { g_args_dirty[st] = 1; }
  static inline void args_sync_dirty(void) {
-@@ -20645,7 +20652,11 @@ static uint8_t rb_shader_arg_flags(__unsafe_unretained NvShader *sh) {
+@@ -20645,7 +20653,11 @@ static uint8_t rb_shader_arg_flags(__unsafe_unretained NvShader *sh) {
      sh->rb_arg_flags = f;
      return f;
  }
@@ -157,7 +165,7 @@ index f52a91566..1ea1e3463 100644
      if (rb_args_ubo_mode() != RB_ARGS_MODE_ON) return 0;
      if (!(nvn_stage == 0 || nvn_stage == 1 || (nvn_stage == 3 && g_args_object) || nvn_stage == 4 || nvn_stage == 5)) return 0;
      if (size_abi || sh->ab_ub || (nvn_stage == 1 && (rs_on() || sh->rb_shadow_n))) return 0;
-@@ -20653,36 +20664,53 @@ static int rb_args_s2_can(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+@@ -20653,36 +20665,53 @@ static int rb_args_s2_can(__unsafe_unretained NvShader *sh, int nvn_stage, int s
      if (!sh->ab_buf || !sh->rb_ab_cpu || sh->ab_size_sub != g_sub_serial ||
          sh->rb_ab_agen != g_arena_gen || sh->rb_ab_stage != nvn_stage || g_rb_args_owner[nvn_stage] != sh) return 0;
      if (g_rb_args_other[nvn_stage]) return 0;
@@ -225,7 +233,7 @@ index f52a91566..1ea1e3463 100644
          case NVN_RB_DRV2:
              return !sh->rf.drv_read[2] || !handles_dirty;
          case NVN_RB_SBUFP:
-@@ -20693,14 +20721,27 @@ static int rb_args_s2_skip(__unsafe_unretained NvShader *sh, int nvn_stage, cons
+@@ -20693,14 +20722,27 @@ static int rb_args_s2_skip(__unsafe_unretained NvShader *sh, int nvn_stage, cons
              return !push_dirty;
          case NVN_RB_SBUFQ:
              return !push_dirty && !b->rw;
@@ -260,7 +268,7 @@ index f52a91566..1ea1e3463 100644
          case NVN_RB_DRV0:
              if (!sh->rf.drv_read[0]) return 1;
              if (nvn_stage == 5) return 0;   // compute DRV0 carries g_dispatch_dim, S.ubo[5], and sets g_c0_dim_buf
-@@ -20742,24 +20783,29 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+@@ -20742,24 +20784,29 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
      uint64_t rb_ser0, rb_ser_mut0, rb_pkg0;
      const int rb_why = rb_args_decide(sh, nvn_stage, size_abi, &rb_ser0, &rb_ser_mut0, &rb_pkg0);
      const int rb_chk = rb_why == RB_ARGS_PARTIAL && rb_args_ubo_mode() == RB_ARGS_MODE_CHECK, rb_part = rb_why == RB_ARGS_PARTIAL && !rb_chk;
@@ -297,7 +305,7 @@ index f52a91566..1ea1e3463 100644
              g_stat_args_reuse++;
              return 1;
          }
-@@ -20768,7 +20814,9 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+@@ -20768,7 +20815,9 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
      if (size_abi) size_abi_begin(sh, nvn_stage);
      uint32_t ubw[3] = {0, 0, 0};   // #968: this draw's s2a_flags.y / z / w (ub_note)
      int p65_ul = 0, p65_hit = 0, p65_reg = 0, p65_k = 0; uint64_t p65_tb = 0, p65_av = 0;
@@ -308,7 +316,7 @@ index f52a91566..1ea1e3463 100644
      int rb_had_dummy = (rb_part || rb_s2_part) ? sh->rb_ab_had_dummy : 0;
      uint64_t slots[NVN_REFL_MAXARG];
      const size_t rb_copy_len = arg_len < sizeof slots ? arg_len : sizeof slots;
-@@ -20789,9 +20837,11 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+@@ -20789,9 +20838,11 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
          }
      }
      if (rb_need_rmu) pthread_mutex_lock(&g_rmu);   // Acquire g_rmu only when an unskipped binding actually touches texture/sampler registration tables
@@ -322,7 +330,7 @@ index f52a91566..1ea1e3463 100644
          int reg = b->reg, aid = b->aid;
          if (b->kind == NVN_RB_GEOMETRY) { slots[aid] = g_geo_bind[reg]; continue; }
          if (b->kind == NVN_RB_UVX) { slots[aid] = uvx_fill(sh, nvn_stage); continue; }   // S2Arm widen 16:9 sampling remap (see uvx_fill)
-@@ -20801,7 +20851,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+@@ -20801,7 +20852,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
          if (b->kind == NVN_RB_CBUF) {
              const p_bind_buf *u = reg < 16 ? &S.ubo[nvn_stage][reg] : NULL;
              void *mb; uint64_t mo, gpu, pav, ul; int pk;
@@ -331,7 +339,7 @@ index f52a91566..1ea1e3463 100644
              if (enc_before && g_enc != enc_before) break;
              if (reg < NVN_UBOLEN_N) { ubcap[reg] = pav;
                if (pk && g_rb_audit_live) { uint64_t tb = (uint64_t)ubolen_vec4_cap(u, ubcap[reg]) * 16; if (__builtin_expect(tb > pav, 0)) { if (!p65_hit) { p65_k = pk; p65_reg = reg; p65_tb = tb; p65_av = pav; } p65_hit |= pk; } } }   // probe: the table actually written vs the bytes behind the pointer (0 once capped)   // the bounds table lets the shader read tb bytes
-@@ -21069,7 +21119,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+@@ -21069,7 +21120,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
          if (!passdump() && sh->ab_buf && sh->ab_size_sub == g_sub_serial && sh->ab_pass == g_pass.serial &&
              nvn_stage != 5 && !memcmp((uint8_t *)sh->ab_buf.contents + sh->ab_off, slots, arg_len)) {
              bind_args(en, nvn_stage, metal_vertex, sh->ab_buf, sh->ab_gpu, sh->ab_off, sh->rf.abi);
@@ -340,7 +348,7 @@ index f52a91566..1ea1e3463 100644
              g_args_dirty[nvn_stage] = 0; g_stat_args_reuse++; return 1;
          }
      }
-@@ -21080,10 +21130,11 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+@@ -21080,10 +21131,11 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
      sh->ab_buf = ab; sh->ab_gpu = g_cur_arena->gpu + off; sh->ab_off = off; sh->ab_pass = g_pass.serial; sh->ab_binst = g_draw_binst; sh->ab_size_sub = g_sub_serial; sh->ab_pgen = g_psnap_gen; sh->ab_ub = (uint8_t)ub_on; g_args_dirty[nvn_stage] = 0;
      // RewindBox (patch 0325): what the next rebuild in part needs of this block, and whose encode cleared the stage's mark
      sh->rb_ab_cpu = g_cur_arena->cpu + off; sh->rb_ab_agen = g_arena_gen; sh->rb_ab_ser = rb_ser0; sh->rb_ab_ser_mut = rb_ser_mut0; sh->rb_ab_pkg = rb_pkg0;
@@ -354,7 +362,7 @@ index f52a91566..1ea1e3463 100644
      g_stat_args_enc++;
      return 1;
  }
-@@ -21654,7 +21705,7 @@ static int state_op(uint32_t op, const void *a, uint32_t size) {
+@@ -21654,7 +21706,7 @@ static int state_op(uint32_t op, const void *a, uint32_t size) {
          case OP_BIND_VSTREAM: { const p_bind_vstream *b = a; if (S.nstream != b->n || memcmp(S.stream, b->st, 8 * b->n)) { memcpy(S.stream, b->st, 8 * b->n); S.nstream = b->n; g_pso_dirty = 1; } break; }
          case OP_BIND_VBUF: { p_bind_vbuf t; const p_bind_vbuf *b = bind_vbuf_rec(a, size, &t); if (b->n > 0 && b->first >= 0 && b->first + b->n <= 16 && memcmp(&S.vbuf[b->first], b->r, sizeof *b->r * b->n)) { memcpy(&S.vbuf[b->first], b->r, sizeof *b->r * b->n); g_rb_vbuf_dirty |= (uint16_t)(((1u << b->n) - 1u) << b->first); } break; }
          // RewindBox (patch 0325): a uniform binding marks a clean stage RB_ARGS_UNIFORM and leaves a marked one as it is (rb_args_ubo.h); S2A_RB_ARGS_UBO_ONLY=0: 1, as before
