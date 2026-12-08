@@ -226,7 +226,8 @@
   "build-utils/melonx/adapt_gpu_residual_allocations.py",
   "build-utils/melonx/adapt_index_draw_range.py",
   "build-utils/melonx/adapt_query_prereset_pool.py",
-  "build-utils/melonx/adapt_mirror_pages_and_pass_paths.py"
+  "build-utils/melonx/adapt_mirror_pages_and_pass_paths.py",
+  "build-utils/melonx/adapt_descriptor_cache_image_pools_and_gpu_paths.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -286,6 +287,7 @@
   "src/Ryujinx.Graphics.Gpu/Image/TexturePool.cs",
   "src/Ryujinx.Graphics.Gpu/Memory/Buffer.cs",
   "src/Ryujinx.Graphics.Gpu/Memory/BufferCache.cs",
+  "src/Ryujinx.Graphics.Gpu/Memory/BufferManager.cs",
   "src/Ryujinx.Graphics.Gpu/Memory/BufferModifiedRangeList.cs",
   "src/Ryujinx.Graphics.Gpu/Memory/CounterCache.cs",
   "src/Ryujinx.Graphics.Gpu/Memory/DeferredCounterReport.cs",
@@ -817,6 +819,7 @@
     "src/Ryujinx.Graphics.Gpu/Image/TexturePool.cs",
     "src/Ryujinx.Graphics.Gpu/Memory/Buffer.cs",
     "src/Ryujinx.Graphics.Gpu/Memory/BufferCache.cs",
+    "src/Ryujinx.Graphics.Gpu/Memory/BufferManager.cs",
     "src/Ryujinx.Graphics.Gpu/Memory/BufferModifiedRangeList.cs",
     "src/Ryujinx.Graphics.Gpu/Memory/CounterCache.cs",
     "src/Ryujinx.Graphics.Gpu/Memory/DeferredCounterReport.cs",
@@ -1916,6 +1919,13 @@
      "reportPath": [
       "finalSource",
       "src/Ryujinx.Graphics.Vulkan/IndexBufferState.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Gpu/Memory/BufferManager.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Gpu/Memory/BufferManager.cs"
      ]
     }
    ]
