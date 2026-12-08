@@ -3,296 +3,8 @@ Date: Tue, 8 Dec 2026 22:42:00 +0100
 Subject: [PATCH] nvn-mtl: Unity fallback prewarm batching, async aux MSL precompile, and fluid shlib skip
 
 ---
-diff --git a/graphics/nvn/gfx/nvn/rb_unity_msl.h b/graphics/nvn/gfx/nvn/rb_unity_msl.h
-new file mode 100644
-index 000000000..4ecd82061
---- /dev/null
-+++ b/graphics/nvn/gfx/nvn/rb_unity_msl.h
-@@ -0,0 +1,282 @@
-+// SPDX-License-Identifier: MIT
-+// On-device Unity MSL batching for DM_MSL_FALLBACK shaders.
-+// Combines eligible per-key .metal files into deterministic content-defined
-+// Metal translation units (single #include <metal_stdlib> header, per-shader
-+// namespace n<hex16> + [[host_name("s<hex16>_<entry>")]] + #undef cleanup),
-+// cutting MTLCompilerService XPC overhead and preserving MTLBinaryArchive and
-+// Apple MTLCompilerCache parity across batched prewarm and solo gameplay builds.
-+#pragma once
-+#import <Foundation/Foundation.h>
-+#include <ctype.h>
-+#include <stdlib.h>
-+#include <string.h>
-+
-+enum {
-+    RB_UNITY_CUT_MOD    = 16,
-+    RB_UNITY_MAX_KEYS   = 24,
-+    RB_UNITY_MAX_BYTES  = 320 * 1024,
-+};
-+
-+static inline int rb_unity_fallback_on(void) {
-+    static int v = -1;
-+    if (v < 0) {
-+        const char *e = getenv("S2A_RB_UNITY_FALLBACK");
-+        v = !(e && !strcmp(e, "0"));
-+    }
-+    return v;
-+}
-+
-+static inline int rb_unity_hex16(const char *pc, char out[17]) {
-+    if (!pc || strlen(pc) != 18 || pc[16] != '_' || pc[17] != 'b') return 0;
-+    for (int i = 0; i < 16; i++) {
-+        unsigned char c = (unsigned char)pc[i];
-+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
-+            return 0;
-+        out[i] = (char)tolower(c);
-+    }
-+    out[16] = '\0';
-+    return 1;
-+}
-+
-+static inline int rb_unity_is_ident_char(unsigned char c) {
-+    return isalnum(c) || c == '_';
-+}
-+
-+static inline int rb_unity_append_bytes(NSMutableString *dst, const char *p, size_t n) {
-+    if (!n) return 1;
-+    NSString *s = [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding];
-+    if (!s) return 0;
-+    [dst appendString:s];
-+    return 1;
-+}
-+
-+// Match S2A.Dsh top-level global lines hoisted once to the top of a Unity TU:
-+//   #pragma METAL ... / #pragma clang ... (rank 0)
-+//   #include <...>                        (rank 1)
-+//   using namespace metal;                (rank 2)
-+//   constant int S2A_AT [[function_constant(100)]];... (rank 3)
-+static inline int rb_unity_global_rank(const char *s, size_t n) {
-+    while (n && (*s == ' ' || *s == '\t')) { s++; n--; }
-+    while (n && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r')) n--;
-+    if (!n) return -1;
-+    if (s[0] == '#') {
-+        const char *p = s + 1;
-+        size_t r = n - 1;
-+        while (r && (*p == ' ' || *p == '\t')) { p++; r--; }
-+        if (r >= 6 && !strncmp(p, "pragma", 6) && (r == 6 || p[6] == ' ' || p[6] == '\t')) {
-+            const char *q = p + 6;
-+            size_t rq = r - 6;
-+            while (rq && (*q == ' ' || *q == '\t')) { q++; rq--; }
-+            if ((rq >= 5 && !strncmp(q, "METAL", 5) && (rq == 5 || !rb_unity_is_ident_char((unsigned char)q[5]))) ||
-+                (rq >= 5 && !strncmp(q, "clang", 5) && (rq == 5 || !rb_unity_is_ident_char((unsigned char)q[5]))))
-+                return 0;
-+            return -1;
-+        }
-+        if (r >= 7 && !strncmp(p, "include", 7) && (r == 7 || p[7] == ' ' || p[7] == '\t' || p[7] == '<')) {
-+            const char *q = p + 7;
-+            size_t rq = r - 7;
-+            while (rq && (*q == ' ' || *q == '\t')) { q++; rq--; }
-+            if (rq >= 3 && q[0] == '<' && q[rq - 1] == '>') return 1;
-+            return -1;
-+        }
-+        return -1;
-+    }
-+    if (n >= 22 && !strncmp(s, "using", 5) && (s[5] == ' ' || s[5] == '\t')) {
-+        const char *p = s + 5;
-+        size_t r = n - 5;
-+        while (r && (*p == ' ' || *p == '\t')) { p++; r--; }
-+        if (r >= 9 && !strncmp(p, "namespace", 9) && (p[9] == ' ' || p[9] == '\t')) {
-+            p += 9; r -= 9;
-+            while (r && (*p == ' ' || *p == '\t')) { p++; r--; }
-+            if (r >= 5 && !strncmp(p, "metal", 5)) {
-+                p += 5; r -= 5;
-+                while (r && (*p == ' ' || *p == '\t')) { p++; r--; }
-+                if (r == 1 && p[0] == ';') return 2;
-+            }
-+        }
-+        return -1;
-+    }
-+    if (n >= 47 && !strncmp(s, "constant int S2A_AT [[function_constant(100)]];", 47))
-+        return 3;
-+    return -1;
-+}
-+
-+// Find an entry-point name main0\w* on a single MSL line starting with optional
-+// [[...]] attributes followed by vertex/fragment/kernel/[[object]]/[[mesh]].
-+// Returns 1 and sets [*name_off, *name_len) when matched.
-+static inline int rb_unity_match_entry_line(const char *line, size_t len, size_t *name_off, size_t *name_len) {
-+    size_t i = 0;
-+    while (i < len && (line[i] == ' ' || line[i] == '\t')) i++;
-+    int has_stage = 0;
-+    while (i + 1 < len && line[i] == '[' && line[i + 1] == '[') {
-+        size_t start = i + 2;
-+        size_t j = start;
-+        while (j + 1 < len && !(line[j] == ']' && line[j + 1] == ']')) j++;
-+        if (j + 1 >= len) return 0;
-+        size_t alen = j - start;
-+        if ((alen == 6 && !strncmp(line + start, "object", 6)) ||
-+            (alen == 4 && !strncmp(line + start, "mesh", 4)))
-+            has_stage = 1;
-+        i = j + 2;
-+        while (i < len && (line[i] == ' ' || line[i] == '\t')) i++;
-+    }
-+    if (!has_stage) {
-+        if (i + 8 < len && !strncmp(line + i, "fragment", 8) && (line[i + 8] == ' ' || line[i + 8] == '\t')) {
-+            has_stage = 1; i += 8;
-+        } else if (i + 6 < len && !strncmp(line + i, "vertex", 6) && (line[i + 6] == ' ' || line[i + 6] == '\t')) {
-+            has_stage = 1; i += 6;
-+        } else if (i + 6 < len && !strncmp(line + i, "kernel", 6) && (line[i + 6] == ' ' || line[i + 6] == '\t')) {
-+            has_stage = 1; i += 6;
-+        }
-+    }
-+    if (!has_stage) return 0;
-+    size_t limit = len;
-+    for (size_t k = i; k + 1 < len; k++) {
-+        if (line[k] == '/' && line[k + 1] == '/') { limit = k; break; }
-+    }
-+    for (size_t k = i; k + 5 < limit; k++) {
-+        if (line[k] == ';') return 0;
-+        if (line[k] == 'm' && !strncmp(line + k, "main0", 5) &&
-+            (k == 0 || !rb_unity_is_ident_char((unsigned char)line[k - 1]))) {
-+            size_t e = k + 5;
-+            while (e < limit && rb_unity_is_ident_char((unsigned char)line[e])) e++;
-+            size_t p = e;
-+            while (p < limit && (line[p] == ' ' || line[p] == '\t')) p++;
-+            if (p < limit && line[p] == '(') {
-+                *name_off = k;
-+                *name_len = e - k;
-+                return 1;
-+            }
-+        }
-+    }
-+    return 0;
-+}
-+
-+// Annotate only the entry points of a solo fallback shader with
-+// [[host_name("s<hex16>_<entry>")]] so solo gameplay compiles and Unity
-+// prewarm batches produce identical MTLFunction names for MTLBinaryArchive.
-+static NSString *rb_unity_annotate_solo(NSString *src, const char *hex16) {
-+    if (!src.length || !hex16 || strlen(hex16) != 16) return nil;
-+    const char *u = src.UTF8String;
-+    if (!u || strstr(u, "[[host_name(")) return nil;
-+    size_t len = [src lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-+    NSMutableString *out = [NSMutableString stringWithCapacity:len + 256];
-+    int entries = 0;
-+    size_t pos = 0;
-+    while (pos < len) {
-+        const char *nl = memchr(u + pos, '\n', len - pos);
-+        size_t end_len = nl ? (size_t)(nl - (u + pos)) : (len - pos);
-+        size_t noff = 0, nlen = 0;
-+        if (rb_unity_match_entry_line(u + pos, end_len, &noff, &nlen)) {
-+            if (!rb_unity_append_bytes(out, u + pos, noff + nlen)) return nil;
-+            [out appendFormat:@" [[host_name(\"s%s_%.*s\")]]", hex16, (int)nlen, u + pos + noff];
-+            if (!rb_unity_append_bytes(out, u + pos + noff + nlen, end_len - (noff + nlen))) return nil;
-+            entries++;
-+        } else {
-+            if (!rb_unity_append_bytes(out, u + pos, end_len)) return nil;
-+        }
-+        if (nl) [out appendString:@"\n"];
-+        pos += end_len + (nl ? 1 : 0);
-+    }
-+    return entries > 0 ? out : nil;
-+}
-+
-+// Parse one shader for Unity batching: separates hoisted global lines,
-+// annotates main0* entry points, collects #define macro names for #undef,
-+// records #pragma METAL lines (which must match across a batch), and rejects
-+// shaders with extra [[function_constant(...)]] declarations or conditional
-+// #include/#pragma directives.
-+static int rb_unity_extract_member(NSString *src, const char *hex16,
-+                                   NSMutableSet<NSString *> *outLocalHeads,
-+                                   NSMutableSet<NSString *> *outPragmaSig,
-+                                   NSMutableString *outBody,
-+                                   NSMutableArray<NSString *> *outDefines) {
-+    if (!src.length || !hex16 || strlen(hex16) != 16) return 0;
-+    const char *u = src.UTF8String;
-+    if (!u || strstr(u, "[[host_name(")) return 0;
-+    size_t len = [src lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-+    if (len > RB_UNITY_MAX_BYTES) return 0;
-+    NSMutableString *body = [NSMutableString stringWithCapacity:len + 256];
-+    NSMutableSet<NSString *> *defSeen = [NSMutableSet set];
-+    NSMutableArray<NSString *> *defs = [NSMutableArray array];
-+    NSMutableSet<NSString *> *heads = [NSMutableSet set];
-+    NSMutableSet<NSString *> *psig = [NSMutableSet set];
-+    int if_depth = 0, entries = 0;
-+    size_t pos = 0;
-+    while (pos < len) {
-+        const char *nl = memchr(u + pos, '\n', len - pos);
-+        size_t llen = nl ? (size_t)(nl - (u + pos)) : (len - pos);
-+        const char *line = u + pos;
-+        size_t t0 = 0;
-+        while (t0 < llen && (line[t0] == ' ' || line[t0] == '\t')) t0++;
-+        size_t t1 = llen;
-+        while (t1 > t0 && (line[t1 - 1] == ' ' || line[t1 - 1] == '\t' || line[t1 - 1] == '\r')) t1--;
-+        size_t tlen = t1 - t0;
-+        const char *trimmed = line + t0;
-+
-+        int grank = rb_unity_global_rank(trimmed, tlen);
-+        if (grank >= 0) {
-+            if (if_depth > 0) return 0;
-+            NSString *hline = [[NSString alloc] initWithBytes:trimmed length:tlen encoding:NSUTF8StringEncoding];
-+            if (!hline) return 0;
-+            [heads addObject:hline];
-+            if (grank == 0) [psig addObject:hline];
-+            pos += llen + (nl ? 1 : 0);
-+            continue;
-+        }
-+        // Reject any other [[function_constant(...)]] outside the hoisted S2A_AT line
-+        // to avoid colliding function constant indices across batched shaders.
-+        if (tlen >= 19 && memmem(trimmed, tlen, "function_constant(", 18) != NULL)
-+            return 0;
-+
-+        if (tlen > 0 && trimmed[0] == '#') {
-+            const char *p = trimmed + 1;
-+            size_t r = tlen - 1;
-+            while (r && (*p == ' ' || *p == '\t')) { p++; r--; }
-+            if (r >= 2 && !strncmp(p, "if", 2) && (r == 2 || !rb_unity_is_ident_char((unsigned char)p[2]) ||
-+                (r >= 5 && !strncmp(p, "ifdef", 5)) || (r >= 6 && !strncmp(p, "ifndef", 6)))) {
-+                if_depth++;
-+            } else if (r >= 5 && !strncmp(p, "endif", 5) && (r == 5 || !rb_unity_is_ident_char((unsigned char)p[5]))) {
-+                if (if_depth > 0) if_depth--;
-+            } else if (r >= 6 && !strncmp(p, "define", 6) && (r > 6 && (p[6] == ' ' || p[6] == '\t'))) {
-+                const char *m = p + 6;
-+                size_t mr = r - 6;
-+                while (mr && (*m == ' ' || *m == '\t')) { m++; mr--; }
-+                size_t ml = 0;
-+                while (ml < mr && rb_unity_is_ident_char((unsigned char)m[ml])) ml++;
-+                if (ml > 0 && !isdigit((unsigned char)m[0])) {
-+                    NSString *dn = [[NSString alloc] initWithBytes:m length:ml encoding:NSUTF8StringEncoding];
-+                    if (dn && ![defSeen containsObject:dn]) { [defSeen addObject:dn]; [defs addObject:dn]; }
-+                }
-+            }
-+        }
-+
-+        size_t noff = 0, nlen = 0;
-+        if (rb_unity_match_entry_line(line, llen, &noff, &nlen)) {
-+            if (!rb_unity_append_bytes(body, line, noff + nlen)) return 0;
-+            [body appendFormat:@" [[host_name(\"s%s_%.*s\")]]", hex16, (int)nlen, line + noff];
-+            if (!rb_unity_append_bytes(body, line + noff + nlen, llen - (noff + nlen))) return 0;
-+            entries++;
-+        } else {
-+            if (!rb_unity_append_bytes(body, line, llen)) return 0;
-+        }
-+        if (nl) [body appendString:@"\n"];
-+        pos += llen + (nl ? 1 : 0);
-+    }
-+    if (entries <= 0 || if_depth != 0) return 0;
-+    [outLocalHeads setSet:heads];
-+    [outPragmaSig setSet:psig];
-+    [outBody setString:body];
-+    [outDefines setArray:defs];
-+    return 1;
-+}
-+
-+static NSString *rb_unity_compose_header(NSSet<NSString *> *heads) {
-+    NSArray<NSString *> *sorted = [[heads allObjects] sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
-+        int ra = rb_unity_global_rank(a.UTF8String, [a lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
-+        int rb = rb_unity_global_rank(b.UTF8String, [b lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
-+        if (ra != rb) return ra < rb ? NSOrderedAscending : NSOrderedDescending;
-+        return [a compare:b options:NSLiteralSearch];
-+    }];
-+    return [sorted componentsJoinedByString:@"\n"];
-+}
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index 574215e63..d950cef26 100644
+index 574215e63..143961ebe 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
 @@ -12312,7 +12312,7 @@ static void shmap_load_once(void) {
@@ -781,7 +493,7 @@ index 574215e63..d950cef26 100644
 +        }];
 +        NSMutableArray<NSString *> *curKeys = [NSMutableArray array];
 +        NSMutableArray<NSNumber *> *curStages = [NSMutableArray array];
-+        long long curBytes = 0;
++        __block long long curBytes = 0;
 +        void (^flushBatch)(void) = ^{
 +            if (curKeys.count >= 2) {
 +                RBUnityBatch *ub = [RBUnityBatch new];
@@ -1117,3 +829,291 @@ index 66a672127..ac4e75aea 100644
          g_rb_warm_retired = 0;
          g_rb_warm_resume = 1;
          g_warm_started = 0;
+diff --git a/graphics/nvn/gfx/nvn/rb_unity_msl.h b/graphics/nvn/gfx/nvn/rb_unity_msl.h
+new file mode 100644
+index 000000000..4ecd82061
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_unity_msl.h
+@@ -0,0 +1,282 @@
++// SPDX-License-Identifier: MIT
++// On-device Unity MSL batching for DM_MSL_FALLBACK shaders.
++// Combines eligible per-key .metal files into deterministic content-defined
++// Metal translation units (single #include <metal_stdlib> header, per-shader
++// namespace n<hex16> + [[host_name("s<hex16>_<entry>")]] + #undef cleanup),
++// cutting MTLCompilerService XPC overhead and preserving MTLBinaryArchive and
++// Apple MTLCompilerCache parity across batched prewarm and solo gameplay builds.
++#pragma once
++#import <Foundation/Foundation.h>
++#include <ctype.h>
++#include <stdlib.h>
++#include <string.h>
++
++enum {
++    RB_UNITY_CUT_MOD    = 16,
++    RB_UNITY_MAX_KEYS   = 24,
++    RB_UNITY_MAX_BYTES  = 320 * 1024,
++};
++
++static inline int rb_unity_fallback_on(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_UNITY_FALLBACK");
++        v = !(e && !strcmp(e, "0"));
++    }
++    return v;
++}
++
++static inline int rb_unity_hex16(const char *pc, char out[17]) {
++    if (!pc || strlen(pc) != 18 || pc[16] != '_' || pc[17] != 'b') return 0;
++    for (int i = 0; i < 16; i++) {
++        unsigned char c = (unsigned char)pc[i];
++        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
++            return 0;
++        out[i] = (char)tolower(c);
++    }
++    out[16] = '\0';
++    return 1;
++}
++
++static inline int rb_unity_is_ident_char(unsigned char c) {
++    return isalnum(c) || c == '_';
++}
++
++static inline int rb_unity_append_bytes(NSMutableString *dst, const char *p, size_t n) {
++    if (!n) return 1;
++    NSString *s = [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding];
++    if (!s) return 0;
++    [dst appendString:s];
++    return 1;
++}
++
++// Match S2A.Dsh top-level global lines hoisted once to the top of a Unity TU:
++//   #pragma METAL ... / #pragma clang ... (rank 0)
++//   #include <...>                        (rank 1)
++//   using namespace metal;                (rank 2)
++//   constant int S2A_AT [[function_constant(100)]];... (rank 3)
++static inline int rb_unity_global_rank(const char *s, size_t n) {
++    while (n && (*s == ' ' || *s == '\t')) { s++; n--; }
++    while (n && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r')) n--;
++    if (!n) return -1;
++    if (s[0] == '#') {
++        const char *p = s + 1;
++        size_t r = n - 1;
++        while (r && (*p == ' ' || *p == '\t')) { p++; r--; }
++        if (r >= 6 && !strncmp(p, "pragma", 6) && (r == 6 || p[6] == ' ' || p[6] == '\t')) {
++            const char *q = p + 6;
++            size_t rq = r - 6;
++            while (rq && (*q == ' ' || *q == '\t')) { q++; rq--; }
++            if ((rq >= 5 && !strncmp(q, "METAL", 5) && (rq == 5 || !rb_unity_is_ident_char((unsigned char)q[5]))) ||
++                (rq >= 5 && !strncmp(q, "clang", 5) && (rq == 5 || !rb_unity_is_ident_char((unsigned char)q[5]))))
++                return 0;
++            return -1;
++        }
++        if (r >= 7 && !strncmp(p, "include", 7) && (r == 7 || p[7] == ' ' || p[7] == '\t' || p[7] == '<')) {
++            const char *q = p + 7;
++            size_t rq = r - 7;
++            while (rq && (*q == ' ' || *q == '\t')) { q++; rq--; }
++            if (rq >= 3 && q[0] == '<' && q[rq - 1] == '>') return 1;
++            return -1;
++        }
++        return -1;
++    }
++    if (n >= 22 && !strncmp(s, "using", 5) && (s[5] == ' ' || s[5] == '\t')) {
++        const char *p = s + 5;
++        size_t r = n - 5;
++        while (r && (*p == ' ' || *p == '\t')) { p++; r--; }
++        if (r >= 9 && !strncmp(p, "namespace", 9) && (p[9] == ' ' || p[9] == '\t')) {
++            p += 9; r -= 9;
++            while (r && (*p == ' ' || *p == '\t')) { p++; r--; }
++            if (r >= 5 && !strncmp(p, "metal", 5)) {
++                p += 5; r -= 5;
++                while (r && (*p == ' ' || *p == '\t')) { p++; r--; }
++                if (r == 1 && p[0] == ';') return 2;
++            }
++        }
++        return -1;
++    }
++    if (n >= 47 && !strncmp(s, "constant int S2A_AT [[function_constant(100)]];", 47))
++        return 3;
++    return -1;
++}
++
++// Find an entry-point name main0\w* on a single MSL line starting with optional
++// [[...]] attributes followed by vertex/fragment/kernel/[[object]]/[[mesh]].
++// Returns 1 and sets [*name_off, *name_len) when matched.
++static inline int rb_unity_match_entry_line(const char *line, size_t len, size_t *name_off, size_t *name_len) {
++    size_t i = 0;
++    while (i < len && (line[i] == ' ' || line[i] == '\t')) i++;
++    int has_stage = 0;
++    while (i + 1 < len && line[i] == '[' && line[i + 1] == '[') {
++        size_t start = i + 2;
++        size_t j = start;
++        while (j + 1 < len && !(line[j] == ']' && line[j + 1] == ']')) j++;
++        if (j + 1 >= len) return 0;
++        size_t alen = j - start;
++        if ((alen == 6 && !strncmp(line + start, "object", 6)) ||
++            (alen == 4 && !strncmp(line + start, "mesh", 4)))
++            has_stage = 1;
++        i = j + 2;
++        while (i < len && (line[i] == ' ' || line[i] == '\t')) i++;
++    }
++    if (!has_stage) {
++        if (i + 8 < len && !strncmp(line + i, "fragment", 8) && (line[i + 8] == ' ' || line[i + 8] == '\t')) {
++            has_stage = 1; i += 8;
++        } else if (i + 6 < len && !strncmp(line + i, "vertex", 6) && (line[i + 6] == ' ' || line[i + 6] == '\t')) {
++            has_stage = 1; i += 6;
++        } else if (i + 6 < len && !strncmp(line + i, "kernel", 6) && (line[i + 6] == ' ' || line[i + 6] == '\t')) {
++            has_stage = 1; i += 6;
++        }
++    }
++    if (!has_stage) return 0;
++    size_t limit = len;
++    for (size_t k = i; k + 1 < len; k++) {
++        if (line[k] == '/' && line[k + 1] == '/') { limit = k; break; }
++    }
++    for (size_t k = i; k + 5 < limit; k++) {
++        if (line[k] == ';') return 0;
++        if (line[k] == 'm' && !strncmp(line + k, "main0", 5) &&
++            (k == 0 || !rb_unity_is_ident_char((unsigned char)line[k - 1]))) {
++            size_t e = k + 5;
++            while (e < limit && rb_unity_is_ident_char((unsigned char)line[e])) e++;
++            size_t p = e;
++            while (p < limit && (line[p] == ' ' || line[p] == '\t')) p++;
++            if (p < limit && line[p] == '(') {
++                *name_off = k;
++                *name_len = e - k;
++                return 1;
++            }
++        }
++    }
++    return 0;
++}
++
++// Annotate only the entry points of a solo fallback shader with
++// [[host_name("s<hex16>_<entry>")]] so solo gameplay compiles and Unity
++// prewarm batches produce identical MTLFunction names for MTLBinaryArchive.
++static NSString *rb_unity_annotate_solo(NSString *src, const char *hex16) {
++    if (!src.length || !hex16 || strlen(hex16) != 16) return nil;
++    const char *u = src.UTF8String;
++    if (!u || strstr(u, "[[host_name(")) return nil;
++    size_t len = [src lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
++    NSMutableString *out = [NSMutableString stringWithCapacity:len + 256];
++    int entries = 0;
++    size_t pos = 0;
++    while (pos < len) {
++        const char *nl = memchr(u + pos, '\n', len - pos);
++        size_t end_len = nl ? (size_t)(nl - (u + pos)) : (len - pos);
++        size_t noff = 0, nlen = 0;
++        if (rb_unity_match_entry_line(u + pos, end_len, &noff, &nlen)) {
++            if (!rb_unity_append_bytes(out, u + pos, noff + nlen)) return nil;
++            [out appendFormat:@" [[host_name(\"s%s_%.*s\")]]", hex16, (int)nlen, u + pos + noff];
++            if (!rb_unity_append_bytes(out, u + pos + noff + nlen, end_len - (noff + nlen))) return nil;
++            entries++;
++        } else {
++            if (!rb_unity_append_bytes(out, u + pos, end_len)) return nil;
++        }
++        if (nl) [out appendString:@"\n"];
++        pos += end_len + (nl ? 1 : 0);
++    }
++    return entries > 0 ? out : nil;
++}
++
++// Parse one shader for Unity batching: separates hoisted global lines,
++// annotates main0* entry points, collects #define macro names for #undef,
++// records #pragma METAL lines (which must match across a batch), and rejects
++// shaders with extra [[function_constant(...)]] declarations or conditional
++// #include/#pragma directives.
++static int rb_unity_extract_member(NSString *src, const char *hex16,
++                                   NSMutableSet<NSString *> *outLocalHeads,
++                                   NSMutableSet<NSString *> *outPragmaSig,
++                                   NSMutableString *outBody,
++                                   NSMutableArray<NSString *> *outDefines) {
++    if (!src.length || !hex16 || strlen(hex16) != 16) return 0;
++    const char *u = src.UTF8String;
++    if (!u || strstr(u, "[[host_name(")) return 0;
++    size_t len = [src lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
++    if (len > RB_UNITY_MAX_BYTES) return 0;
++    NSMutableString *body = [NSMutableString stringWithCapacity:len + 256];
++    NSMutableSet<NSString *> *defSeen = [NSMutableSet set];
++    NSMutableArray<NSString *> *defs = [NSMutableArray array];
++    NSMutableSet<NSString *> *heads = [NSMutableSet set];
++    NSMutableSet<NSString *> *psig = [NSMutableSet set];
++    int if_depth = 0, entries = 0;
++    size_t pos = 0;
++    while (pos < len) {
++        const char *nl = memchr(u + pos, '\n', len - pos);
++        size_t llen = nl ? (size_t)(nl - (u + pos)) : (len - pos);
++        const char *line = u + pos;
++        size_t t0 = 0;
++        while (t0 < llen && (line[t0] == ' ' || line[t0] == '\t')) t0++;
++        size_t t1 = llen;
++        while (t1 > t0 && (line[t1 - 1] == ' ' || line[t1 - 1] == '\t' || line[t1 - 1] == '\r')) t1--;
++        size_t tlen = t1 - t0;
++        const char *trimmed = line + t0;
++
++        int grank = rb_unity_global_rank(trimmed, tlen);
++        if (grank >= 0) {
++            if (if_depth > 0) return 0;
++            NSString *hline = [[NSString alloc] initWithBytes:trimmed length:tlen encoding:NSUTF8StringEncoding];
++            if (!hline) return 0;
++            [heads addObject:hline];
++            if (grank == 0) [psig addObject:hline];
++            pos += llen + (nl ? 1 : 0);
++            continue;
++        }
++        // Reject any other [[function_constant(...)]] outside the hoisted S2A_AT line
++        // to avoid colliding function constant indices across batched shaders.
++        if (tlen >= 19 && memmem(trimmed, tlen, "function_constant(", 18) != NULL)
++            return 0;
++
++        if (tlen > 0 && trimmed[0] == '#') {
++            const char *p = trimmed + 1;
++            size_t r = tlen - 1;
++            while (r && (*p == ' ' || *p == '\t')) { p++; r--; }
++            if (r >= 2 && !strncmp(p, "if", 2) && (r == 2 || !rb_unity_is_ident_char((unsigned char)p[2]) ||
++                (r >= 5 && !strncmp(p, "ifdef", 5)) || (r >= 6 && !strncmp(p, "ifndef", 6)))) {
++                if_depth++;
++            } else if (r >= 5 && !strncmp(p, "endif", 5) && (r == 5 || !rb_unity_is_ident_char((unsigned char)p[5]))) {
++                if (if_depth > 0) if_depth--;
++            } else if (r >= 6 && !strncmp(p, "define", 6) && (r > 6 && (p[6] == ' ' || p[6] == '\t'))) {
++                const char *m = p + 6;
++                size_t mr = r - 6;
++                while (mr && (*m == ' ' || *m == '\t')) { m++; mr--; }
++                size_t ml = 0;
++                while (ml < mr && rb_unity_is_ident_char((unsigned char)m[ml])) ml++;
++                if (ml > 0 && !isdigit((unsigned char)m[0])) {
++                    NSString *dn = [[NSString alloc] initWithBytes:m length:ml encoding:NSUTF8StringEncoding];
++                    if (dn && ![defSeen containsObject:dn]) { [defSeen addObject:dn]; [defs addObject:dn]; }
++                }
++            }
++        }
++
++        size_t noff = 0, nlen = 0;
++        if (rb_unity_match_entry_line(line, llen, &noff, &nlen)) {
++            if (!rb_unity_append_bytes(body, line, noff + nlen)) return 0;
++            [body appendFormat:@" [[host_name(\"s%s_%.*s\")]]", hex16, (int)nlen, line + noff];
++            if (!rb_unity_append_bytes(body, line + noff + nlen, llen - (noff + nlen))) return 0;
++            entries++;
++        } else {
++            if (!rb_unity_append_bytes(body, line, llen)) return 0;
++        }
++        if (nl) [body appendString:@"\n"];
++        pos += llen + (nl ? 1 : 0);
++    }
++    if (entries <= 0 || if_depth != 0) return 0;
++    [outLocalHeads setSet:heads];
++    [outPragmaSig setSet:psig];
++    [outBody setString:body];
++    [outDefines setArray:defs];
++    return 1;
++}
++
++static NSString *rb_unity_compose_header(NSSet<NSString *> *heads) {
++    NSArray<NSString *> *sorted = [[heads allObjects] sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
++        int ra = rb_unity_global_rank(a.UTF8String, [a lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
++        int rb = rb_unity_global_rank(b.UTF8String, [b lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
++        if (ra != rb) return ra < rb ? NSOrderedAscending : NSOrderedDescending;
++        return [a compare:b options:NSLiteralSearch];
++    }];
++    return [sorted componentsJoinedByString:@"\n"];
++}
