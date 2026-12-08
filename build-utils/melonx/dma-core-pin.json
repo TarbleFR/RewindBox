@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "9db28ef1576c9f0905a5dd6a86a055f2de7034a3",
-  "run": 47954498803,
-  "job": 147100866716,
+  "source": "6e8ce0f6a7f032eb7bb965870bc68df7c04873dc",
+  "run": 47965344519,
+  "job": 147137700277,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16121126890,
-  "name": "MeloNX-engine-9db28ef1576c9f0905a5dd6a86a055f2de7034a3",
-  "bytes": 102023415,
-  "sha256": "e3fd048c6f1425f4743e06e4a7e56ba12467c2c3c2e6bdbace2b472e2742f8ed",
-  "expiresAt": "2027-03-08T00:31:30Z",
+  "artifact": 16125623568,
+  "name": "MeloNX-engine-6e8ce0f6a7f032eb7bb965870bc68df7c04873dc",
+  "bytes": 102024215,
+  "sha256": "19879f63681f17534056a89adc5bb0e6aeea7a9096a56c623c4593bbef5a8cfd",
+  "expiresAt": "2027-03-08T01:46:18Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "aa65a04126b452694244b48cc0e8d69eb016e8b41a2bd1513ef77d46270f7693",
+      "sha256": "195af988b10c2b986661b2806d1271e773866860911ee99cf2f96cb054e27482",
       "bytes": 39622848
     },
     "iossimulator-arm64": {
-      "sha256": "7d28f0cea8857582030d200e578db616536058d525d7a48a4e01645e1c7ab509",
+      "sha256": "affeba9207766e009e0d9651a6dfde748c5a5710b5e528ab81c2debc105d00f1",
       "bytes": 39965544
     }
   },
   "identities": {
-    "ios-arm64": "2645d27e799a3a669862b45dd348aebb075d61f56f941521c669434161ef254f",
-    "iossimulator-arm64": "12e7696840ad49ceeaf9e9716037de281a8b40530e58616345bb999f08e70e66"
+    "ios-arm64": "0b9c45c18cdec3a2515faa6e3443a0836e76eed4c43b56fbc217f4d9824ef103",
+    "iossimulator-arm64": "17acc2bc5c507e1df44c1c86af675c92cedc586af3fa1fe1a649beb84e2d2f94"
   },
-  "contractSha256": "0098e659a6ca266e122d25f5f4830b7273d2d5fa88a6ba8792ee9aacae6ef0db",
-  "resultSha256": "93405929362fb0d7b6c658c22a7de7d5479946610a6ce0d0bdc2c95d751f2cf5",
-  "packagedFingerprint": "f4607429d0f2b0578e154e7d29cb8095ce8fbc259a14cccef90415565090e04f",
+  "contractSha256": "788af822f5c651d3703831831c69476a23d0884b741bdc38bcdc22ec566a8834",
+  "resultSha256": "e1561469f6a29e97c4b9f65a5604fa47262820c8788226816bb7724e79aac743",
+  "packagedFingerprint": "7df7b3a14bcaf7000f1c5e50b998c92c6b709ea2ae1f0a4110d786042a3ba588",
   "replaces": {
-    "source": "5e2289def334f8625d8e6771cf0ee049b90e4243",
-    "run": 47941542655,
-    "artifact": 16116481497,
-    "packagedFingerprint": "d58697ef4a0ca618cc3f3226da78cdb8fe2d9bf42fd5b72d832342a6bc10bbed",
-    "reason": "Core 5e2289def plus one adapter, every title: adapt_index_draw_range (IndexBufferState.cs, PipelineBase.cs) - a direct indexed draw binds only the indices it reads, [FirstIndex, FirstIndex + IndexCount), and starts at FirstIndex minus the first index bound, instead of the whole prefix from the buffer base (NVN compact draws carry a first index up to 65,535): the same index bytes of the same buffer, or of a mirror holding exactly them, so a pending write elsewhere in the prefix no longer uploads inside the draw or copies the prefix to a mirror, and later CPU writes outside the drawn indices no longer go through pending data, mirrors and a Rebind; the I8 to I16 conversion, topology conversions and indexed indirect draws (whole range, the GPU reads their first index) unchanged. Context measured on core 866451b57 (IPA 895 capture, segment 4): the render thread began a pass again on the framebuffer it had just ended 1,900 to 2,900 times per 5 s window after a DrawIndexed command (about 20 to 25 a frame), draw preparation took 1,271 ms per window, buffer writes waited on fences 61,190 times. Checked here: fresh preparation changing those two members only, adapter control, second application refused, Ryujinx.Graphics.Vulkan compile-checked without new warnings, contract 574 checks, adapter order (203), legal preflight. In this run both slices built with the same compiler warnings as the replaced core, and the simulator ran two fresh guest sessions and released their backing. Not run on a device; graphical fidelity not validated on a device; no gain claimed."
+    "source": "9db28ef1576c9f0905a5dd6a86a055f2de7034a3",
+    "run": 47954498803,
+    "artifact": 16121126890,
+    "packagedFingerprint": "f4607429d0f2b0578e154e7d29cb8095ce8fbc259a14cccef90415565090e04f",
+    "reason": "Core 9db28ef15 plus one adapter, every title with occlusion queries: adapt_query_prereset_pool (PipelineFull.cs) - BeginQuery resets ahead every free query of the pool (ResetFutureCounters gets int.MaxValue, clamped by CounterQueue to the pool's count) instead of the AutoFlushCounter prediction (at most 32 minus the queries since the last attachment change, else the largest count of the last 3 frames plus 10, at least 16); since adapt_query_prereset a query reset ahead keeps its mark until it is begun, the marked queries are a prefix of the pool used up when the walk runs, so each query is still reset exactly once per use and the render pass ends for a reset once per pool's worth of queries instead of once per prediction batch; resets recorded where they were, outside the pass, in the same command buffer; pool unchanged (100 queries, one more only when empty). Context measured on core 866451b57 (IPA 895 capture, segment 4, 91 play windows, 10,009 frames): the render thread began a pass again on the framebuffer it had just ended 18,275 times after a ReportCounter (1.83 a frame) for 1,827 query-cause submissions, so at least 16,448 of them came from a query not reset ahead. Checked here: fresh preparation changing that member only, adapter control, second application refused, Ryujinx.Graphics.Vulkan compile-checked without new warnings, contract 574 checks, adapter order (204), legal preflight. In this run both slices built with the same compiler warnings as the replaced core, and the simulator ran two fresh guest sessions and released their backing. Not run on a device; graphical fidelity not validated on a device; no gain claimed."
   }
 }
