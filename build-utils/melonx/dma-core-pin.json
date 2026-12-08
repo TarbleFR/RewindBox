@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "fb5dcea53aef331fcdd17290610fd94a6d9ee035",
-  "run": 48050516599,
-  "job": 147422740175,
+  "source": "18066c335d78057abb3249201225a3a6e32fefc5",
+  "run": 48078617973,
+  "job": 147520246108,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16163404403,
-  "name": "MeloNX-engine-fb5dcea53aef331fcdd17290610fd94a6d9ee035",
-  "bytes": 102194691,
-  "sha256": "8590b65df43a109fc92771c32972bc238a99dce0e4e8e590f4cc35703d100cc1",
-  "expiresAt": "2027-03-08T11:31:05Z",
+  "artifact": 16177131841,
+  "name": "MeloNX-engine-18066c335d78057abb3249201225a3a6e32fefc5",
+  "bytes": 102232764,
+  "sha256": "3ddb2eb32878fca9ffe8c6c1e164995b2e1db6ab019793992ee59865c003c56e",
+  "expiresAt": "2027-03-08T14:12:08Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "76af0281bebcb84a3360382b4e20ef83d497871f5d51e3086a6dc3e9738507d7",
-      "bytes": 39721440
+      "sha256": "8ad57ec8fc18f244de951b2930c33159fdd373542ac7afd6cdc2123c84c5e070",
+      "bytes": 39754376
     },
     "iossimulator-arm64": {
-      "sha256": "861368ca584f2842ac8617a35a4db4991bb95e9ac97471cd839f73d20c34ce45",
-      "bytes": 40064888
+      "sha256": "c6cf6acbcc0b92a0891d30d42fa6ee710df11b167e690977c97e24e5f13c1cd9",
+      "bytes": 40081560
     }
   },
   "identities": {
-    "ios-arm64": "4aa88af2c118db2758d6970450e5c88f83cf9fc51ba5126fab69c069cce18286",
-    "iossimulator-arm64": "c1fd27a6b119ba7704d45eaab7b2011888b420e6c65eb6e84571903ed77c543d"
+    "ios-arm64": "faa9d716f774a1a903e836faca0f274c585f3276474269242bf5f24f49693be4",
+    "iossimulator-arm64": "ab5f59206e18cb753c9e971b25ccbba8adb1f35d11c0a5a797301deb2097f1f4"
   },
-  "contractSha256": "e329d7e790330ce279d10174321cd49cbfc5c31d3239a83bccaed47d84a28c60",
-  "resultSha256": "772eb68cc4b898660f93a4613204a1689596a828f563c52f99af6fa043f74347",
-  "packagedFingerprint": "5f82c05a202f3f54821f8f59eef88fc8311a4218e1ba9caee6df07b61b33e348",
+  "contractSha256": "06ccec222873f06b6e6c612bc465b5f8086d2b55680b68cae34cd9777c45a32f",
+  "resultSha256": "4cf7a4446b468da1eb637680114dc5c05453f449fa454d0674c443f68e1722b1",
+  "packagedFingerprint": "2b1a65d0e0057f10f37281863366c4667bc20dec59bb16415cae0e269f5ffaa6",
   "replaces": {
-    "source": "603c50f9af7a5c6a3c92e2ec8d2ff9d5eaeac835",
-    "run": 48040212901,
-    "artifact": 16158503136,
-    "packagedFingerprint": "fd28e0f3d79dd206b50526c5711d02d10a1a2887d364785948f5a6dc10d9dd32",
-    "reason": "Core 603c50f9a plus one adapter, every title: adapt_unified_memory_zero_copy (MemoryBlock.cs, IVirtualMemoryManager.cs, RegionHandle.cs, MultiRegionHandle.cs, PrivateMemoryAllocator.cs, MemoryManagerHostTracked.cs, MemoryOwner.cs, IRenderer.cs, ThreadedRenderer.cs, CreateHostBufferCommand.cs, PhysicalMemory.cs, Buffer.cs, BufferCache.cs, ConstantBufferUpdater.cs, TextureGroup.cs, VulkanInitialization.cs, VulkanRenderer.cs, HostMemoryAllocator.cs, Vulkan/BufferManager.cs, BufferHolder.cs, TextureView.cs, TextureStorage.cs, MemoryAllocator.cs, MemoryAllocatorBlockList.cs) - (1) enable VK_EXT_external_memory_host ([MTLDevice newBufferWithBytesNoCopy:]) on iOS for MoltenVK v1.4.2+ (removing the legacy Build 529 mask) guarded by a live 1-page ProbeHostMemoryImport self-probe for both transfer and full GPU buffer usage (failing closed cleanly if refused on any device/simulator GPU), activating zero-copy linear TextureGroup.FlushIntoBuffer with MemoryBlock range pinning; (2) unify contiguous guest GPU buffers >= 16 KiB (up to 64 MiB, non-sparse, non-Internal, non-Stream) directly over guest RAM pages with zero duplicate Metal RAM, zero SetBufferData copy, zero CircularSpanPool traffic, and zero FlushImpl memcpy when no MultiRangeBuffer overlays them, protected by MemoryBlock TryPinRange/UnpinRange/deferred FreeMemoryNow, PrivateMemoryAllocator deferred frees on pinned ranges, HostMemoryAllocator post-vkFreeMemory release callbacks & zero-alloc lookups, fixed imported BufferHolder _decrementReferenceCount, write-only RegionHandle.RegisterWritePreAction (keeping PROT_READ and running outside TrackingLock on Signal and SignalPrecise), render-thread-safe EnsureBufferIdle + one-shot dynamic buffer demotion, ConstantBufferUpdater direct-write guard, GPU-ordered unified CopyBuffer/ClearBuffer, and unmapped unified buffer pruning; (3) page-align NativeBufferManager (>= 85 KB) via NativeMemory.AlignedAlloc on Apple platforms with TryDetachPageAlignedNative + transient VK_EXT_external_memory_host import in TextureView.SetData (zero staging copy, returned to NativePooling after Metal fence), shrinking permanent iOS staging rings to 8 MiB StagingBuffer, 2 MiB _textureStagingBuffer, and 16 MiB CircularSpanPool; (4) extend iOS MTLHeap placement pools to compressed images <= 1 MiB (4 MiB heaps), uncompressed non-attachment images <= 256 KiB (2 MiB heaps), and non-unified buffers <= 512 KiB (2 MiB heaps). Remaining hardware boundary: Tegra Block-Linear / BCn textures still require Apple Metal optimal-tiled MTLTextures. Checked: fresh 212-adapter preparation (270 prepared members), ORDER (212), control_source round-trip parity, contract test (590 checks), staged Git LF parity (352 inputs + 349 prepInputs), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48050516599). Not run on iPhone; no RAM/FPS gain measured; graphical fidelity not validated on device."
+    "source": "fb5dcea53aef331fcdd17290610fd94a6d9ee035",
+    "run": 48050516599,
+    "artifact": 16163404403,
+    "packagedFingerprint": "5f82c05a202f3f54821f8f59eef88fc8311a4218e1ba9caee6df07b61b33e348",
+    "reason": "Fixes reproducible pre-menu SIGSEGV (0x14 in MVKBufferView::getMTLTexture -> MVKDevice::makeResident(nil) on IPA 900 / core fb5dcea53, Hogwarts Legacy) and sibling lifetime/alignment bugs in adapt_unified_memory_zero_copy.py (IRenderer.cs, ThreadedRenderer.cs, CreateHostBufferCommand.cs, Buffer.cs, TextureGroup.cs, VulkanRenderer.cs, HostMemoryAllocator.cs, BufferManager.cs, TextureView.cs): (1) replace ambiguous IntervalTree lookup in CreateHostImported with exact prepared-import tokens (_preparedImports + TryTakePreparedAllocation + HostMemoryAllocator.Dispose) and memory-type/pin compatibility checks on TryImport reuse so merged/overlapping unified buffers cannot steal another allocation reference count and trigger premature vkFreeMemory while a VkBuffer or VkBufferView is still live; (2) enforce >= max(reqs.Alignment, MinResourceAlignment, 256) offset alignment on full-GPU host-imported buffers (whose Metal offset equals _deviceMemoryOffset with no MTLHeap wrapper) and cap ProbeHostMemoryImport alignment at Environment.SystemPageSize so MVKBufferView never receives a misaligned Metal buffer offset returning nil MTLTexture; (3) attach transient texture-upload release callbacks via HostMemoryAllocator.AttachReleaseCallback only after vkBindBufferMemory succeeds so SetDataOwner fallback never reads freed NativeMemory. Checked: 24-file Lot 22 preparation, control_source round-trip parity to Lot 21 baseline, ORDER (212), contract helpers (70 checks), LF parity (352 inputs), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48078617973). Not yet delivered or validated on physical iPhone."
   }
 }
