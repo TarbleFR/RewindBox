@@ -441,6 +441,25 @@ COLLECTIONS = {
                       name='LibretroCores-97ae7fc43c649628f8a8fa010f8f215ed2aff884', bytes=56704632,
                       sha256='b6b3923a5163b0ffe072756049a1abafa5c377228e8e8e31378677d6262dac0e',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar direct optimization lot 5 (native/azahar at 9d3bc81cc, patch 0adbba39): Dynarmic ARM64 deferred FPSR
+    # spill/reset moved out of InlinePageTableEmit{Read,Write}Memory fast paths into cold C++ fallback stubs
+    # (EmitSpillRaw/EmitResetRaw honoring emit_check_memory_abort), Release #ifndef NDEBUG around VerificationPass,
+    # and find()-guarded RelinkForDescriptor; SPIR-V fragment shader OpFClamp(0, 1) for 0-cycle Apple GPU .sat
+    # modifier (WriteLighting/can_vec4/AppendColorCombiner/AppendAlphaCombiner/AddThenMultiply), split-RGB final
+    # Replace(PrimaryColor) Byteround skip, single-op OpBitwiseAnd(index, 255) in compute_lut_coord_signed,
+    # early_alpha_test unlocked whenever late_tex_mask != 0 or ProcTex is used, and WriteFog fog_flip OpFma;
+    # unified CanonicalizeBlendState across OptimizedHash and Build (RGB565 alpha masking, depth-only attachmentCount=0,
+    # zero-mask and dead-channel normalization, no-op blend -> blendEnable=false TBDR HSR), pl_cache append moved inside
+    # if (new_pipeline), ProcTex uniform/LUT regs added to DirtyRegs::CheckFragmentShader TexUnitsIgnore; and audio DSP
+    # HLE zero-gain skips + branchless steady-state Source::MixInto + zero-front-insert AudioInterp::StepOverSamples
+    # preserving std::deque save-state layout; compared member by member with 16138440604, only azahar_libretro
+    # (115ae023...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ: desmume_libretro (d466d7e5...),
+    # mednafen_psx_hw_libretro (09441611..., Beetle PSX lot 9), mednafen_psx_libretro (b7d70bfa...) and all 241 other
+    # files (244 total) are byte for byte identical.
+    16138793429: dict(run=47993333895, source='9d3bc81cc3e1ec51c4b50d12c3f769e88ec9d327',
+                      name='LibretroCores-9d3bc81cc3e1ec51c4b50d12c3f769e88ec9d327', bytes=56704835,
+                      sha256='f9f0ccff3e6e2312d77cd01c8c89b160cce874b2524d821614d26c79ab6138ff',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
