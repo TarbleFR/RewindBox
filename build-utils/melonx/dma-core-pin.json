@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "1964f070124cb81b5d4be9966f2565c0ec47ccbb",
-  "run": 47999516233,
-  "job": 147250942888,
+  "source": "b70a0e7adc5902f80f43305f064e99f22f07cb81",
+  "run": 48015768880,
+  "job": 147304316203,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16141328529,
-  "name": "MeloNX-engine-1964f070124cb81b5d4be9966f2565c0ec47ccbb",
-  "bytes": 102064399,
-  "sha256": "db76db748a97328542587aba07dedbb9c55b3f4ce70525a2327ede6f8e3044dd",
-  "expiresAt": "2027-03-08T06:06:43Z",
+  "artifact": 16148042037,
+  "name": "MeloNX-engine-b70a0e7adc5902f80f43305f064e99f22f07cb81",
+  "bytes": 102082717,
+  "sha256": "46576d0fa847a68b428ead92df110a520a0403d44a5e616fcee57c3a49357c8f",
+  "expiresAt": "2027-03-08T08:01:54Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "3e116ca3b681b4476208dafe33dd8738e02438da3e96890f57835c12ccced609",
-      "bytes": 39655648
+      "sha256": "fb308dd2c358212a33483106f6f3d638b6c0523a56edecfc0fb0d335eec9743d",
+      "bytes": 39655624
     },
     "iossimulator-arm64": {
-      "sha256": "51ee3aeab031e54bdbabe1acb3a072ca5ac23ccacbe3e4759f61b756a51decc6",
-      "bytes": 39982072
+      "sha256": "4608deba50e97d31ad72181a7a0c27cd294bfec75fff1dc0eba99aad97d01e1f",
+      "bytes": 39982056
     }
   },
   "identities": {
-    "ios-arm64": "130b54cf0f1ffaea6cd4f7dcceeda4a2660a994c920b929a838dd5d6f1e81efb",
-    "iossimulator-arm64": "d044917fc8cfc118904a737d7a916ab6df68661ade4746740bf16b5d1db0232b"
+    "ios-arm64": "71930a147ad70c98f0de432fc42168762079dc17582b85425943b34279877f81",
+    "iossimulator-arm64": "ce0489bbe0a86444cf033b9610f6e815b214de14d1067f6b53327ec728fe5904"
   },
-  "contractSha256": "9956c151ff6ebd56180d3ad8f5c47577da705b400b881cec91216afe0050ab6c",
-  "resultSha256": "1e3011c574e6982d356d83adb3b4be387107dd116416cad7b3caefd6fa3af190",
-  "packagedFingerprint": "eb098d8a301e95e5a3b6203264a2c8430b5dd6bccd480ba50ecadcbe233e1da3",
+  "contractSha256": "d57383168cd99c7dbc6564f67a209b3b352db52150a929f7426c2b0c57b0a6aa",
+  "resultSha256": "89d7012ae3e9853bc7bd3a0e77debb78198108d0f64afb35f9248268f0f1650b",
+  "packagedFingerprint": "7dba18e4305af82d192da753d20935dc2ef4a2cffefecd1d32abeb54fcf1a6c8",
   "replaces": {
-    "source": "f9b76d3ae84a85b1ab5fc3456b7e7ba9625760ff",
-    "run": 47995983869,
-    "artifact": 16138924391,
-    "packagedFingerprint": "af173dede0eb9233d1aafb6dddf97c99cc851d766c98c918b0352a31a1038185",
-    "reason": "Core f9b76d3ae plus one adapter, every title: adapt_buffer_array_handles_dma_simd_and_fence_mask (TextureBindingsArrayCache.cs, OffsetCalculator.cs, DmaClass.cs, MultiFenceHolder.cs) - (1) replace full-constant-buffer _cachedTextureBuffer/_cachedSamplerBuffer snapshots in CacheEntryFromBuffer with an exact int[ArrayLength] _cachedHandles array (+ _cachedSamplerIndex and _handlesValid set after upload) so unrelated uniform mutations in the same CB no longer force array resets/re-uploads; (2) expose OffsetCalculator.GetOffsetWithLineOffset16 and vectorize DmaClass identity linear<->block-linear copies (bpp in {1,2,4,8}) in 64-byte GOB rows (4x Vector128<byte> at +0/+32/+256/+288) and 16-byte sectors, and skip the dead memoryManager.ReadInto copy into dstSpan on proven full-destination overwrites when tracking is off or already handled by SignalPreciseRead; (3) add atomic uint _fenceMask (16 CB slots) and stack-allocated [InlineArray(16)] in MultiFenceHolder for O(1) idle WaitForFences without ArrayPool SpanOwner rent/clear. Checked: fresh 208-adapter preparation (261 prepared members), ORDER (208), control_source reverse+forward parity, 500-case L<->BL DMA fuzz + 60 fullDestOverwrite proofs, contract test (577 checks), staged Git LF parity (348 inputs + 345 prepInputs), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 47999516233, 0 new warnings). Not run on iPhone; no gain measured; graphical fidelity not validated on device."
+    "source": "1964f070124cb81b5d4be9966f2565c0ec47ccbb",
+    "run": 47999516233,
+    "artifact": 16141328529,
+    "packagedFingerprint": "eb098d8a301e95e5a3b6203264a2c8430b5dd6bccd480ba50ecadcbe233e1da3",
+    "reason": "Core 1964f0701 plus one adapter, every title: adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths (PoolCache.cs, TextureBindingsArrayCache.cs, TextureArray.cs, Auto.cs, DescriptorSetManager.cs, DescriptorSetUpdater.cs) - (1) add PoolCache.Touch(int id) to mark live texture/sampler pool slots without re-triggering dictionary lookups; (2) content-addressed incremental CacheEntryFromBuffer (ulong key + per-slot dirty-range tracking) with tight TextureArray.SetRange writes; (3) add 2-way O(1) descriptor set cache and CmdBindDescriptorSets deduplication (using nint cb handles) plus inline TemplateDataWriter ref struct in DescriptorSetUpdater without touching DescriptorSetTemplateUpdater.cs. Checked: fresh 209-adapter preparation (262 prepared members), ORDER (209), control_source round-trip parity, contract test (578 checks), staged Git LF parity (349 inputs + 346 prepInputs), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48015768880, 0 new warnings in Lot 19 files). Not run on iPhone; no gain measured; graphical fidelity not validated on device."
   }
 }
