@@ -2403,39 +2403,64 @@ index bfa87d9..0450d52 100644
  };
  
 diff --git a/src/audio_core/codec.cpp b/src/audio_core/codec.cpp
-index 80173d8..6105ed4 100644
+index 80173d8..2ca4bd2 100644
 --- a/src/audio_core/codec.cpp
 +++ b/src/audio_core/codec.cpp
-@@ -33,6 +33,7 @@ StereoBuffer16 DecodeADPCM(const u8* const data, const std::size_t sample_count,
+@@ -31,10 +31,12 @@ StereoBuffer16 DecodeADPCM(const u8* const data, const std::size_t sample_count,
  
-     const std::size_t NUM_FRAMES =
-         (sample_count + (SAMPLES_PER_FRAME - 1)) / SAMPLES_PER_FRAME; // Round up.
+     int yn1 = state.yn1, yn2 = state.yn2;
+ 
+-    const std::size_t NUM_FRAMES =
+-        (sample_count + (SAMPLES_PER_FRAME - 1)) / SAMPLES_PER_FRAME; // Round up.
+-    for (std::size_t framei = 0; framei < NUM_FRAMES; framei++) {
+-        const int frame_header = data[framei * FRAME_LEN];
++    const std::size_t full_frames = sample_count / SAMPLES_PER_FRAME;
++    const std::size_t rem_samples = sample_count % SAMPLES_PER_FRAME;
 +    auto out_it = ret.begin();
-     for (std::size_t framei = 0; framei < NUM_FRAMES; framei++) {
-         const int frame_header = data[framei * FRAME_LEN];
++    const auto decode_frame = [&](const std::size_t framei, const std::size_t byte_pairs) {
++        const u8* frame_ptr = data + framei * FRAME_LEN;
++        const int frame_header = frame_ptr[0];
          const int scale = 1 << (frame_header & 0xF);
-@@ -61,15 +62,14 @@ StereoBuffer16 DecodeADPCM(const u8* const data, const std::size_t sample_count,
-         std::size_t outputi = framei * SAMPLES_PER_FRAME;
-         std::size_t datai = framei * FRAME_LEN + 1;
-         for (std::size_t i = 0; i < SAMPLES_PER_FRAME && outputi < sample_count; i += 2) {
+         const int idx = (frame_header >> 4) & 0x7;
+ 
+@@ -55,22 +57,23 @@ StereoBuffer16 DecodeADPCM(const u8* const data, const std::size_t sample_count,
+             // Advance output feedback.
+             yn2 = yn1;
+             yn1 = val;
+-            return (s16)val;
++            return static_cast<s16>(val);
+         };
+ 
+-        std::size_t outputi = framei * SAMPLES_PER_FRAME;
+-        std::size_t datai = framei * FRAME_LEN + 1;
+-        for (std::size_t i = 0; i < SAMPLES_PER_FRAME && outputi < sample_count; i += 2) {
 -            const s16 sample1 = decode_sample(SIGNED_NIBBLES[data[datai] >> 4]);
 -            ret[outputi].fill(sample1);
-+            const u8 byte = data[datai++];
-+            const s16 sample1 = decode_sample(SIGNED_NIBBLES[byte >> 4]);
-+            (*out_it++).fill(sample1);
-             outputi++;
- 
+-            outputi++;
+-
 -            const s16 sample2 = decode_sample(SIGNED_NIBBLES[data[datai] & 0xF]);
 -            ret[outputi].fill(sample2);
-+            const s16 sample2 = decode_sample(SIGNED_NIBBLES[byte & 0xF]);
-+            (*out_it++).fill(sample2);
-             outputi++;
+-            outputi++;
 -
 -            datai++;
++        for (std::size_t pair = 0; pair < byte_pairs; ++pair) {
++            const u8 byte = frame_ptr[1 + pair];
++            const s16 sample1 = decode_sample(SIGNED_NIBBLES[byte >> 4]);
++            *out_it++ = {sample1, sample1};
++            const s16 sample2 = decode_sample(SIGNED_NIBBLES[byte & 0xF]);
++            *out_it++ = {sample2, sample2};
          }
++    };
++
++    for (std::size_t framei = 0; framei < full_frames; ++framei) {
++        decode_frame(framei, SAMPLES_PER_FRAME / 2);
++    }
++    if (rem_samples != 0) {
++        decode_frame(full_frames, (rem_samples + 1) / 2);
      }
  
-@@ -88,15 +88,17 @@ StereoBuffer16 DecodePCM8(const unsigned num_channels, const u8* const data,
+     state.yn1 = static_cast<s16>(yn1);
+@@ -88,15 +91,17 @@ StereoBuffer16 DecodePCM8(const unsigned num_channels, const u8* const data,
      };
  
      StereoBuffer16 ret(sample_count);
@@ -2456,7 +2481,7 @@ index 80173d8..6105ed4 100644
          }
      }
  
-@@ -108,16 +110,17 @@ StereoBuffer16 DecodePCM16(const unsigned num_channels, const u8* const data,
+@@ -108,16 +113,17 @@ StereoBuffer16 DecodePCM16(const unsigned num_channels, const u8* const data,
      ASSERT(num_channels == 1 || num_channels == 2);
  
      StereoBuffer16 ret(sample_count);
@@ -2510,10 +2535,20 @@ index ba8cae2..9cfdbb8 100644
      }
  
 diff --git a/src/audio_core/hle/mixers.cpp b/src/audio_core/hle/mixers.cpp
-index d3fbde2..58d6e59 100644
+index d3fbde2..03d2365 100644
 --- a/src/audio_core/hle/mixers.cpp
 +++ b/src/audio_core/hle/mixers.cpp
-@@ -130,6 +130,9 @@ static std::array<s16, 2> AddAndClampToS16(const std::array<s16, 2>& a,
+@@ -4,6 +4,9 @@
+ 
+ #include <algorithm>
+ #include <cstddef>
++#if defined(__aarch64__) || defined(__ARM_NEON)
++#include <arm_neon.h>
++#endif
+ #include "audio_core/hle/mixers.h"
+ #include "common/assert.h"
+ #include "common/logging/log.h"
+@@ -130,6 +133,9 @@ static std::array<s16, 2> AddAndClampToS16(const std::array<s16, 2>& a,
  
  void Mixers::DownmixAndMixIntoCurrentFrame(float gain, const QuadFrame32& samples) {
      // TODO(merry): Limiter. (Currently we're performing final mixing assuming a disabled limiter.)
@@ -2523,6 +2558,39 @@ index d3fbde2..58d6e59 100644
  
      switch (state.output_format) {
      case OutputFormat::Mono:
+@@ -151,6 +157,24 @@ void Mixers::DownmixAndMixIntoCurrentFrame(float gain, const QuadFrame32& sample
+         // fallthrough
+ 
+     case OutputFormat::Stereo:
++#if defined(__aarch64__) || defined(__ARM_NEON)
++    {
++        static_assert((samples_per_frame % 2) == 0);
++        const float32x4_t vgain = vdupq_n_f32(gain);
++        for (std::size_t i = 0; i < samples_per_frame; i += 2) {
++            const float32x4_t p0 = vmulq_f32(vcvtq_f32_s32(vld1q_s32(samples[i].data())), vgain);
++            const float32x4_t p1 =
++                vmulq_f32(vcvtq_f32_s32(vld1q_s32(samples[i + 1].data())), vgain);
++            const float32x2_t sum0 = vadd_f32(vget_low_f32(p0), vget_high_f32(p0));
++            const float32x2_t sum1 = vadd_f32(vget_low_f32(p1), vget_high_f32(p1));
++            const int16x4_t downmixed =
++                vqmovn_s32(vcvtq_s32_f32(vcombine_f32(sum0, sum1)));
++            const int16x4_t acc = vld1_s16(current_frame[i].data());
++            vst1_s16(current_frame[i].data(), vqadd_s16(acc, downmixed));
++        }
++        return;
++    }
++#else
+         std::transform(
+             current_frame.begin(), current_frame.end(), samples.begin(), current_frame.begin(),
+             [gain](const std::array<s16, 2>& accumulator,
+@@ -162,6 +186,7 @@ void Mixers::DownmixAndMixIntoCurrentFrame(float gain, const QuadFrame32& sample
+                 return AddAndClampToS16(accumulator, {left, right});
+             });
+         return;
++#endif
+     }
+ 
+     UNREACHABLE_MSG("Invalid output_format {}", static_cast<std::size_t>(state.output_format));
 diff --git a/src/audio_core/hle/source.cpp b/src/audio_core/hle/source.cpp
 index 730e973..048b3fa 100644
 --- a/src/audio_core/hle/source.cpp
@@ -2862,10 +2930,10 @@ index 147726c..8008fae 100644
  
  } // namespace AudioCore::AudioInterp
 diff --git a/src/audio_core/time_stretch.cpp b/src/audio_core/time_stretch.cpp
-index 64a9a38..883a8da 100644
+index 64a9a38..522df4d 100644
 --- a/src/audio_core/time_stretch.cpp
 +++ b/src/audio_core/time_stretch.cpp
-@@ -66,31 +66,39 @@ std::size_t TimeStretcher::Process(const s16* in, std::size_t num_in, s16* out,
+@@ -66,31 +66,42 @@ std::size_t TimeStretcher::Process(const s16* in, std::size_t num_in, s16* out,
                backlog_fullness);
  
      if constexpr (std::is_floating_point<soundtouch::SAMPLETYPE>()) {
@@ -2892,10 +2960,13 @@ index 64a9a38..883a8da 100644
 +                                                                inv_s16_max);
 +            }
 +
-+            sound_touch->putSamples(in_buf.data(), static_cast<u32>(num_in));
++            sound_touch->putSamples(
++                reinterpret_cast<const soundtouch::SAMPLETYPE*>(in_buf.data()),
++                static_cast<u32>(num_in));
 +
-+            const std::size_t samples_received =
-+                sound_touch->receiveSamples(out_buf.data(), static_cast<u32>(num_out));
++            const std::size_t samples_received = sound_touch->receiveSamples(
++                reinterpret_cast<soundtouch::SAMPLETYPE*>(out_buf.data()),
++                static_cast<u32>(num_out));
 +
 +            for (std::size_t i = 0; i < (2 * samples_received); i++) {
 +                out[i] = static_cast<s16>(static_cast<float>(out_buf[i]) * s16_max);
@@ -5429,11 +5500,638 @@ index 583a979..b0364e0 100644
              }
          }
  
+diff --git a/src/core/hle/kernel/handle_table.cpp b/src/core/hle/kernel/handle_table.cpp
+index dda9f15..f46db2a 100644
+--- a/src/core/hle/kernel/handle_table.cpp
++++ b/src/core/hle/kernel/handle_table.cpp
+@@ -85,10 +85,33 @@ std::shared_ptr<Object> HandleTable::GetGeneric(Handle handle) const {
+         return kernel.GetCurrentProcess();
+     }
+ 
+-    if (!IsValid(handle)) {
++    const u16 slot = GetSlot(handle);
++    if (slot >= MAX_COUNT) {
++        return nullptr;
++    }
++    const auto& obj = objects[slot];
++    if (obj == nullptr || generations[slot] != GetGeneration(handle)) {
++        return nullptr;
++    }
++    return obj;
++}
++
++Object* HandleTable::GetGenericRaw(Handle handle) const {
++    if (handle == CurrentThread) {
++        return kernel.GetCurrentThreadManager().GetCurrentThread();
++    } else if (handle == CurrentProcess) {
++        return kernel.GetCurrentProcessRaw();
++    }
++
++    const u16 slot = GetSlot(handle);
++    if (slot >= MAX_COUNT) {
++        return nullptr;
++    }
++    Object* obj = objects[slot].get();
++    if (obj == nullptr || generations[slot] != GetGeneration(handle)) {
+         return nullptr;
+     }
+-    return objects[GetSlot(handle)];
++    return obj;
+ }
+ 
+ void HandleTable::Clear() {
+diff --git a/src/core/hle/kernel/handle_table.h b/src/core/hle/kernel/handle_table.h
+index db8d0c9..aa7e044 100644
+--- a/src/core/hle/kernel/handle_table.h
++++ b/src/core/hle/kernel/handle_table.h
+@@ -78,6 +78,10 @@ public:
+      */
+     std::shared_ptr<Object> GetGeneric(Handle handle) const;
+ 
++    /// RewindBox: non-owning lookup avoiding std::shared_ptr atomic refcount ops for non-escaping
++    /// kernel hot paths.
++    Object* GetGenericRaw(Handle handle) const;
++
+     /**
+      * Looks up a handle while verifying its type.
+      * @return Pointer to the looked-up object, or `nullptr` if the handle is not valid or its
+@@ -88,6 +92,11 @@ public:
+         return DynamicObjectCast<T>(GetGeneric(handle));
+     }
+ 
++    template <class T>
++    T* GetRaw(Handle handle) const {
++        return DynamicObjectCastRaw<T>(GetGenericRaw(handle));
++    }
++
+     /// Closes all handles held in this table.
+     void Clear();
+ 
+diff --git a/src/core/hle/kernel/hle_ipc.cpp b/src/core/hle/kernel/hle_ipc.cpp
+index c72097e..6eb97b1 100644
+--- a/src/core/hle/kernel/hle_ipc.cpp
++++ b/src/core/hle/kernel/hle_ipc.cpp
+@@ -155,6 +155,30 @@ const std::vector<u8>& HLERequestContext::GetStaticBuffer(u8 buffer_id) const {
+ 
+ void HLERequestContext::AddStaticBuffer(u8 buffer_id, std::vector<u8> data) {
+     static_buffers[buffer_id] = std::move(data);
++    static_buffers_used_mask |= static_cast<u16>(1u << buffer_id);
++}
++
++void HLERequestContext::ResetForReuse(std::shared_ptr<ServerSession> session_,
++                                      std::shared_ptr<Thread> thread_) {
++    session = std::move(session_);
++    thread = std::move(thread_);
++    cmd_buf[0] = 0;
++}
++
++void HLERequestContext::ClearForCache() {
++    session.reset();
++    thread.reset();
++    request_handles.clear();
++    request_mapped_buffers.clear();
++    if (static_buffers_used_mask != 0) {
++        u16 mask = static_buffers_used_mask;
++        static_buffers_used_mask = 0;
++        for (std::size_t i = 0; mask != 0 && i < static_buffers.size(); ++i, mask >>= 1) {
++            if (mask & 1u) {
++                static_buffers[i].clear();
++            }
++        }
++    }
+ }
+ 
+ Result HLERequestContext::PopulateFromIncomingCommandBuffer(const u32_le* src_cmdbuf,
+diff --git a/src/core/hle/kernel/hle_ipc.h b/src/core/hle/kernel/hle_ipc.h
+index 33511b3..38f33d0 100644
+--- a/src/core/hle/kernel/hle_ipc.h
++++ b/src/core/hle/kernel/hle_ipc.h
+@@ -423,6 +423,11 @@ public:
+     /// Reports an unimplemented function.
+     void ReportUnimplemented() const;
+ 
++    /// RewindBox: reset/clear helpers for reusing a cached HLERequestContext across synchronous
++    /// HLE IPC calls without per-call heap allocations.
++    void ResetForReuse(std::shared_ptr<ServerSession> session_, std::shared_ptr<Thread> thread_);
++    void ClearForCache();
++
+     class ThreadCallback;
+     friend class ThreadCallback;
+ 
+@@ -437,6 +442,7 @@ private:
+     std::array<std::vector<u8>, IPC::MAX_STATIC_BUFFERS> static_buffers;
+     // The mapped buffers will be created when the IPC request is translated
+     boost::container::small_vector<MappedBuffer, 8> request_mapped_buffers;
++    u16 static_buffers_used_mask = 0;
+ 
+     HLERequestContext();
+     template <class Archive>
+diff --git a/src/core/hle/kernel/kernel.cpp b/src/core/hle/kernel/kernel.cpp
+index 4826d54..b64cbe3 100644
+--- a/src/core/hle/kernel/kernel.cpp
++++ b/src/core/hle/kernel/kernel.cpp
+@@ -11,6 +11,7 @@
+ #include "core/hle/kernel/client_port.h"
+ #include "core/hle/kernel/config_mem.h"
+ #include "core/hle/kernel/handle_table.h"
++#include "core/hle/kernel/hle_ipc.h"
+ #include "core/hle/kernel/ipc_debugger/recorder.h"
+ #include "core/hle/kernel/kernel.h"
+ #include "core/hle/kernel/memory.h"
+@@ -67,6 +68,23 @@ std::shared_ptr<Process> KernelSystem::GetCurrentProcess() const {
+     return current_process;
+ }
+ 
++std::shared_ptr<HLERequestContext> KernelSystem::AcquireHLERequestContext(
++    std::shared_ptr<ServerSession> session, std::shared_ptr<Thread> thread) {
++    if (cached_hle_context) {
++        auto ctx = std::move(cached_hle_context);
++        ctx->ResetForReuse(std::move(session), std::move(thread));
++        return ctx;
++    }
++    return std::make_shared<HLERequestContext>(*this, std::move(session), std::move(thread));
++}
++
++void KernelSystem::ReleaseHLERequestContext(std::shared_ptr<HLERequestContext> context) {
++    if (!cached_hle_context && context && context.use_count() == 1) {
++        context->ClearForCache();
++        cached_hle_context = std::move(context);
++    }
++}
++
+ void KernelSystem::SetCurrentProcess(std::shared_ptr<Process> process) {
+     current_process = process;
+     SetCurrentMemoryPageTable(process->vm_manager.page_table);
+diff --git a/src/core/hle/kernel/kernel.h b/src/core/hle/kernel/kernel.h
+index 9431ee1..6ce4b9e 100644
+--- a/src/core/hle/kernel/kernel.h
++++ b/src/core/hle/kernel/kernel.h
+@@ -48,6 +48,7 @@ namespace Kernel {
+ 
+ class AddressArbiter;
+ class Event;
++class HLERequestContext;
+ class Mutex;
+ class CodeSet;
+ class Process;
+@@ -317,6 +318,9 @@ public:
+     }
+ 
+     std::shared_ptr<Process> GetCurrentProcess() const;
++    Process* GetCurrentProcessRaw() const noexcept {
++        return current_process.get();
++    }
+     void SetCurrentProcess(std::shared_ptr<Process> process);
+     void SetCurrentProcessForCPU(std::shared_ptr<Process> process, u32 core_id);
+ 
+@@ -382,6 +386,12 @@ public:
+         return hle_lock;
+     }
+ 
++    /// RewindBox: acquire/release a cached HLERequestContext for synchronous HLE IPC calls
++    /// without per-call 1.2 KiB heap allocation.
++    std::shared_ptr<HLERequestContext> AcquireHLERequestContext(
++        std::shared_ptr<ServerSession> session, std::shared_ptr<Thread> thread);
++    void ReleaseHLERequestContext(std::shared_ptr<HLERequestContext> context);
++
+     /// Map of named ports managed by the kernel, which can be retrieved using the ConnectToPort
+     std::unordered_map<std::string, std::shared_ptr<ClientPort>> named_ports;
+ 
+@@ -459,6 +469,7 @@ private:
+     std::shared_ptr<SharedPage::Handler> shared_page_handler;
+ 
+     std::unique_ptr<IPCDebugger::Recorder> ipc_recorder;
++    std::shared_ptr<HLERequestContext> cached_hle_context;
+ 
+     u32 next_thread_id;
+ 
+diff --git a/src/core/hle/kernel/object.h b/src/core/hle/kernel/object.h
+index 2221fc7..8a97953 100644
+--- a/src/core/hle/kernel/object.h
++++ b/src/core/hle/kernel/object.h
+@@ -88,7 +88,15 @@ std::shared_ptr<T> SharedFrom(T* raw) {
+ template <typename T>
+ inline std::shared_ptr<T> DynamicObjectCast(std::shared_ptr<Object> object) {
+     if (object != nullptr && object->GetHandleType() == T::HANDLE_TYPE) {
+-        return std::static_pointer_cast<T>(object);
++        return std::static_pointer_cast<T>(std::move(object));
++    }
++    return nullptr;
++}
++
++template <typename T>
++inline T* DynamicObjectCastRaw(Object* object) noexcept {
++    if (object != nullptr && object->GetHandleType() == T::HANDLE_TYPE) {
++        return static_cast<T*>(object);
+     }
+     return nullptr;
+ }
+diff --git a/src/core/hle/kernel/server_session.cpp b/src/core/hle/kernel/server_session.cpp
+index b952f61..f6bee81 100644
+--- a/src/core/hle/kernel/server_session.cpp
++++ b/src/core/hle/kernel/server_session.cpp
+@@ -90,8 +90,7 @@ Result ServerSession::HandleSyncRequest(std::shared_ptr<Thread> thread) {
+         kernel.memory.ReadBlock(*current_process, thread->GetCommandBufferAddress(), cmd_buf.data(),
+                                 cmd_buf.size() * sizeof(u32));
+ 
+-        auto context =
+-            std::make_shared<Kernel::HLERequestContext>(kernel, SharedFrom(this), thread);
++        auto context = kernel.AcquireHLERequestContext(SharedFrom(this), thread);
+         context->PopulateFromIncomingCommandBuffer(cmd_buf.data(), current_process);
+ 
+         hle_handler->HandleSyncRequest(*context);
+@@ -103,9 +102,13 @@ Result ServerSession::HandleSyncRequest(std::shared_ptr<Thread> thread) {
+         // wakeup callback.
+         if (thread->status == Kernel::ThreadStatus::Running) {
+             context->WriteToOutgoingCommandBuffer(cmd_buf.data(), *current_process);
++            const IPC::Header out_header{cmd_buf[0]};
++            const std::size_t write_words =
++                1u + out_header.normal_params_size + out_header.translate_params_size;
+             kernel.memory.WriteBlock(*current_process, thread->GetCommandBufferAddress(),
+-                                     cmd_buf.data(), cmd_buf.size() * sizeof(u32));
++                                     cmd_buf.data(), write_words * sizeof(u32));
+         }
++        kernel.ReleaseHLERequestContext(std::move(context));
+     }
+ 
+     if (thread->status == ThreadStatus::Running) {
 diff --git a/src/core/hle/kernel/svc.cpp b/src/core/hle/kernel/svc.cpp
-index 87b2c5e..f9583ab 100644
+index 87b2c5e..d0bb008 100644
 --- a/src/core/hle/kernel/svc.cpp
 +++ b/src/core/hle/kernel/svc.cpp
-@@ -2139,6 +2139,9 @@ Result SVC::MapProcessMemoryEx(Handle dst_process_handle, u32 dst_address,
+@@ -5,6 +5,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <chrono>
++#include <boost/container/small_vector.hpp>
+ #include <fmt/format.h>
+ #include "common/archives.h"
+ #include "common/logging/log.h"
+@@ -407,12 +408,16 @@ enum class MapMemoryExFlag {
+ class SVC : public SVCWrapper<SVC> {
+ public:
+     SVC(Core::System& system);
++    ~SVC();
+     void CallSVC(u32 immediate);
+ 
+ private:
+     Core::System& system;
+     Kernel::KernelSystem& kernel;
+     Memory::MemorySystem& memory;
++    std::shared_ptr<SVC_SyncCallback> sync_callback_no_output;
++    std::shared_ptr<SVC_SyncCallback> sync_callback_with_output;
++    std::shared_ptr<SVC_IPCCallback> ipc_callback;
+ 
+     friend class SVCWrapper<SVC>;
+ 
+@@ -661,7 +666,7 @@ Result SVC::ConnectToPort(Handle* out_handle, VAddr port_name_address) {
+ /// Makes a blocking IPC call to an OS service.
+ Result SVC::SendSyncRequest(Handle handle) {
+     std::shared_ptr<ClientSession> session =
+-        kernel.GetCurrentProcess()->handle_table.Get<ClientSession>(handle);
++        kernel.GetCurrentProcessRaw()->handle_table.Get<ClientSession>(handle);
+     R_UNLESS(session, ResultInvalidHandle);
+ 
+     LOG_TRACE(Kernel_SVC, "called handle=0x{:08X}({})", handle, session->GetName());
+@@ -725,7 +730,7 @@ Result SVC::OpenThread(Handle* out_handle, Handle process_handle, u32 thread_id)
+ /// Close a handle
+ Result SVC::CloseHandle(Handle handle) {
+     LOG_TRACE(Kernel_SVC, "Closing handle 0x{:08X}", handle);
+-    return kernel.GetCurrentProcess()->handle_table.Close(handle);
++    return kernel.GetCurrentProcessRaw()->handle_table.Close(handle);
+ }
+ 
+ static Result ReceiveIPCRequest(Kernel::KernelSystem& kernel, Memory::MemorySystem& memory,
+@@ -800,7 +805,7 @@ private:
+ 
+ /// Wait for a handle to synchronize, timeout after the specified nanoseconds
+ Result SVC::WaitSynchronization1(Handle handle, s64 nano_seconds) {
+-    auto object = kernel.GetCurrentProcess()->handle_table.Get<WaitObject>(handle);
++    WaitObject* object = kernel.GetCurrentProcessRaw()->handle_table.GetRaw<WaitObject>(handle);
+     Thread* thread = kernel.GetCurrentThreadManager().GetCurrentThread();
+     R_UNLESS(object, ResultInvalidHandle);
+ 
+@@ -810,14 +815,15 @@ Result SVC::WaitSynchronization1(Handle handle, s64 nano_seconds) {
+     if (object->ShouldWait(thread)) {
+         R_UNLESS(nano_seconds != 0, ResultTimeout);
+ 
+-        thread->wait_objects = {object};
++        thread->wait_objects.clear();
++        thread->wait_objects.push_back(SharedFrom(object));
+         object->AddWaitingThread(SharedFrom(thread));
+         thread->status = ThreadStatus::WaitSynchAny;
+ 
+         // Create an event to wake the thread up after the specified nanosecond delay has passed
+         thread->WakeAfterDelay(nano_seconds);
+ 
+-        thread->wakeup_callback = std::make_shared<SVC_SyncCallback>(false);
++        thread->wakeup_callback = sync_callback_no_output;
+ 
+         system.PrepareReschedule();
+ 
+@@ -834,9 +840,9 @@ Result SVC::WaitSynchronization1(Handle handle, s64 nano_seconds) {
+ /// Wait for the given handles to synchronize, timeout after the specified nanoseconds
+ Result SVC::WaitSynchronizationN(s32* out, VAddr handles_address, s32 handle_count, bool wait_all,
+                                  s64 nano_seconds) {
++    Process* current_process = kernel.GetCurrentProcessRaw();
+     Thread* thread = kernel.GetCurrentThreadManager().GetCurrentThread();
+-    R_UNLESS(memory.IsValidVirtualAddress(*kernel.GetCurrentProcess(), handles_address),
+-             ResultInvalidPointer);
++    R_UNLESS(memory.IsValidVirtualAddress(*current_process, handles_address), ResultInvalidPointer);
+ 
+     // NOTE: on real hardware, there is no nullptr check for 'out' (tested with firmware 4.4). If
+     // this happens, the running application will crash.
+@@ -846,13 +852,14 @@ Result SVC::WaitSynchronizationN(s32* out, VAddr handles_address, s32 handle_cou
+     R_UNLESS(handle_count >= 0, ResultOutOfRange);
+ 
+     using ObjectPtr = std::shared_ptr<WaitObject>;
+-    std::vector<ObjectPtr> objects(handle_count);
++    boost::container::small_vector<ObjectPtr, 16> objects;
++    objects.reserve(std::min<s32>(handle_count, 64));
+ 
+     for (int i = 0; i < handle_count; ++i) {
+         Handle handle = memory.Read32(handles_address + i * sizeof(Handle));
+-        auto object = kernel.GetCurrentProcess()->handle_table.Get<WaitObject>(handle);
++        auto object = current_process->handle_table.Get<WaitObject>(handle);
+         R_UNLESS(object, ResultInvalidHandle);
+-        objects[i] = object;
++        objects.push_back(std::move(object));
+     }
+ 
+     if (wait_all) {
+@@ -878,16 +885,21 @@ Result SVC::WaitSynchronizationN(s32* out, VAddr handles_address, s32 handle_cou
+         thread->status = ThreadStatus::WaitSynchAll;
+ 
+         // Add the thread to each of the objects' waiting threads.
++        auto shared_thread = SharedFrom(thread);
+         for (auto& object : objects) {
+-            object->AddWaitingThread(SharedFrom(thread));
++            object->AddWaitingThread(shared_thread);
+         }
+ 
+-        thread->wait_objects = std::move(objects);
++        thread->wait_objects.clear();
++        thread->wait_objects.reserve(objects.size());
++        for (auto& object : objects) {
++            thread->wait_objects.push_back(std::move(object));
++        }
+ 
+         // Create an event to wake the thread up after the specified nanosecond delay has passed
+         thread->WakeAfterDelay(nano_seconds);
+ 
+-        thread->wakeup_callback = std::make_shared<SVC_SyncCallback>(false);
++        thread->wakeup_callback = sync_callback_no_output;
+ 
+         system.PrepareReschedule();
+ 
+@@ -920,12 +932,17 @@ Result SVC::WaitSynchronizationN(s32* out, VAddr handles_address, s32 handle_cou
+         thread->status = ThreadStatus::WaitSynchAny;
+ 
+         // Add the thread to each of the objects' waiting threads.
++        auto shared_thread = SharedFrom(thread);
+         for (std::size_t i = 0; i < objects.size(); ++i) {
+             WaitObject* object = objects[i].get();
+-            object->AddWaitingThread(SharedFrom(thread));
++            object->AddWaitingThread(shared_thread);
+         }
+ 
+-        thread->wait_objects = std::move(objects);
++        thread->wait_objects.clear();
++        thread->wait_objects.reserve(objects.size());
++        for (auto& object : objects) {
++            thread->wait_objects.push_back(std::move(object));
++        }
+ 
+         // Note: If no handles and no timeout were given, then the thread will deadlock, this is
+         // consistent with hardware behavior.
+@@ -933,7 +950,7 @@ Result SVC::WaitSynchronizationN(s32* out, VAddr handles_address, s32 handle_cou
+         // Create an event to wake the thread up after the specified nanosecond delay has passed
+         thread->WakeAfterDelay(nano_seconds);
+ 
+-        thread->wakeup_callback = std::make_shared<SVC_SyncCallback>(true);
++        thread->wakeup_callback = sync_callback_with_output;
+ 
+         system.PrepareReschedule();
+ 
+@@ -975,22 +992,21 @@ static Result ReceiveIPCRequest(Kernel::KernelSystem& kernel, Memory::MemorySyst
+ /// In a single operation, sends a IPC reply and waits for a new request.
+ Result SVC::ReplyAndReceive(s32* index, VAddr handles_address, s32 handle_count,
+                             Handle reply_target) {
+-    R_UNLESS(memory.IsValidVirtualAddress(*kernel.GetCurrentProcess(), handles_address),
+-             ResultInvalidPointer);
++    Process* current_process = kernel.GetCurrentProcessRaw();
++    R_UNLESS(memory.IsValidVirtualAddress(*current_process, handles_address), ResultInvalidPointer);
+ 
+     // Check if 'handle_count' is invalid
+     R_UNLESS(handle_count >= 0, ResultOutOfRange);
+ 
+     using ObjectPtr = std::shared_ptr<WaitObject>;
+-    std::vector<ObjectPtr> objects(handle_count);
+-
+-    std::shared_ptr<Process> current_process = kernel.GetCurrentProcess();
++    boost::container::small_vector<ObjectPtr, 16> objects;
++    objects.reserve(std::min<s32>(handle_count, 64));
+ 
+     for (int i = 0; i < handle_count; ++i) {
+         Handle handle = memory.Read32(handles_address + i * sizeof(Handle));
+         auto object = current_process->handle_table.Get<WaitObject>(handle);
+         R_UNLESS(object, ResultInvalidHandle);
+-        objects[i] = object;
++        objects.push_back(std::move(object));
+     }
+ 
+     // We are also sending a command reply.
+@@ -1060,14 +1076,19 @@ Result SVC::ReplyAndReceive(s32* index, VAddr handles_address, s32 handle_count,
+     thread->status = ThreadStatus::WaitSynchAny;
+ 
+     // Add the thread to each of the objects' waiting threads.
++    auto shared_thread = SharedFrom(thread);
+     for (std::size_t i = 0; i < objects.size(); ++i) {
+         WaitObject* object = objects[i].get();
+-        object->AddWaitingThread(SharedFrom(thread));
++        object->AddWaitingThread(shared_thread);
+     }
+ 
+-    thread->wait_objects = std::move(objects);
++    thread->wait_objects.clear();
++    thread->wait_objects.reserve(objects.size());
++    for (auto& object : objects) {
++        thread->wait_objects.push_back(std::move(object));
++    }
+ 
+-    thread->wakeup_callback = std::make_shared<SVC_IPCCallback>(system);
++    thread->wakeup_callback = ipc_callback;
+ 
+     system.PrepareReschedule();
+ 
+@@ -1080,8 +1101,8 @@ Result SVC::ReplyAndReceive(s32* index, VAddr handles_address, s32 handle_count,
+ 
+ /// Invalidates the specified cache range (stubbed as we do not emulate cache).
+ Result SVC::InvalidateProcessDataCache(Handle process_handle, VAddr address, u32 size) {
+-    const std::shared_ptr<Process> process =
+-        kernel.GetCurrentProcess()->handle_table.Get<Process>(process_handle);
++    const Process* process =
++        kernel.GetCurrentProcessRaw()->handle_table.GetRaw<Process>(process_handle);
+     R_UNLESS(process, ResultInvalidHandle);
+ 
+     LOG_DEBUG(Kernel_SVC, "called address=0x{:08X}, size=0x{:08X}", address, size);
+@@ -1091,8 +1112,8 @@ Result SVC::InvalidateProcessDataCache(Handle process_handle, VAddr address, u32
+ 
+ /// Stores the specified cache range (stubbed as we do not emulate cache).
+ Result SVC::StoreProcessDataCache(Handle process_handle, VAddr address, u32 size) {
+-    const std::shared_ptr<Process> process =
+-        kernel.GetCurrentProcess()->handle_table.Get<Process>(process_handle);
++    const Process* process =
++        kernel.GetCurrentProcessRaw()->handle_table.GetRaw<Process>(process_handle);
+     R_UNLESS(process, ResultInvalidHandle);
+ 
+     LOG_DEBUG(Kernel_SVC, "called address=0x{:08X}, size=0x{:08X}", address, size);
+@@ -1102,8 +1123,8 @@ Result SVC::StoreProcessDataCache(Handle process_handle, VAddr address, u32 size
+ 
+ /// Flushes the specified cache range (stubbed as we do not emulate cache).
+ Result SVC::FlushProcessDataCache(Handle process_handle, VAddr address, u32 size) {
+-    const std::shared_ptr<Process> process =
+-        kernel.GetCurrentProcess()->handle_table.Get<Process>(process_handle);
++    const Process* process =
++        kernel.GetCurrentProcessRaw()->handle_table.GetRaw<Process>(process_handle);
+     R_UNLESS(process, ResultInvalidHandle);
+ 
+     LOG_DEBUG(Kernel_SVC, "called address=0x{:08X}, size=0x{:08X}", address, size);
+@@ -1132,8 +1153,8 @@ Result SVC::ArbitrateAddress(Handle handle, u32 address, u32 type, u32 value, s6
+     LOG_TRACE(Kernel_SVC, "called handle=0x{:08X}, address=0x{:08X}, type=0x{:08X}, value=0x{:08X}",
+               handle, address, type, value);
+ 
+-    std::shared_ptr<AddressArbiter> arbiter =
+-        kernel.GetCurrentProcess()->handle_table.Get<AddressArbiter>(handle);
++    AddressArbiter* arbiter =
++        kernel.GetCurrentProcessRaw()->handle_table.GetRaw<AddressArbiter>(handle);
+     R_UNLESS(arbiter, ResultInvalidHandle);
+ 
+     auto res =
+@@ -1341,8 +1362,7 @@ void SVC::ExitThread() {
+ 
+ /// Gets the priority for the specified thread
+ Result SVC::GetThreadPriority(u32* priority, Handle handle) {
+-    const std::shared_ptr<Thread> thread =
+-        kernel.GetCurrentProcess()->handle_table.Get<Thread>(handle);
++    const Thread* thread = kernel.GetCurrentProcessRaw()->handle_table.GetRaw<Thread>(handle);
+     R_UNLESS(thread, ResultInvalidHandle);
+ 
+     *priority = thread->GetPriority();
+@@ -1395,7 +1415,7 @@ Result SVC::CreateMutex(Handle* out_handle, u32 initial_locked) {
+ Result SVC::ReleaseMutex(Handle handle) {
+     LOG_TRACE(Kernel_SVC, "called handle=0x{:08X}", handle);
+ 
+-    std::shared_ptr<Mutex> mutex = kernel.GetCurrentProcess()->handle_table.Get<Mutex>(handle);
++    Mutex* mutex = kernel.GetCurrentProcessRaw()->handle_table.GetRaw<Mutex>(handle);
+     R_UNLESS(mutex, ResultInvalidHandle);
+ 
+     return mutex->Release(kernel.GetCurrentThreadManager().GetCurrentThread());
+@@ -1405,8 +1425,8 @@ Result SVC::ReleaseMutex(Handle handle) {
+ Result SVC::GetProcessId(u32* process_id, Handle process_handle) {
+     LOG_TRACE(Kernel_SVC, "called process=0x{:08X}", process_handle);
+ 
+-    const std::shared_ptr<Process> process =
+-        kernel.GetCurrentProcess()->handle_table.Get<Process>(process_handle);
++    const Process* process =
++        kernel.GetCurrentProcessRaw()->handle_table.GetRaw<Process>(process_handle);
+     R_UNLESS(process, ResultInvalidHandle);
+ 
+     *process_id = process->process_id;
+@@ -1417,8 +1437,7 @@ Result SVC::GetProcessId(u32* process_id, Handle process_handle) {
+ Result SVC::GetProcessIdOfThread(u32* process_id, Handle thread_handle) {
+     LOG_TRACE(Kernel_SVC, "called thread=0x{:08X}", thread_handle);
+ 
+-    const std::shared_ptr<Thread> thread =
+-        kernel.GetCurrentProcess()->handle_table.Get<Thread>(thread_handle);
++    const Thread* thread = kernel.GetCurrentProcessRaw()->handle_table.GetRaw<Thread>(thread_handle);
+     R_UNLESS(thread, ResultInvalidHandle);
+ 
+     const std::shared_ptr<Process> process = thread->owner_process.lock();
+@@ -1432,8 +1451,7 @@ Result SVC::GetProcessIdOfThread(u32* process_id, Handle thread_handle) {
+ Result SVC::GetThreadId(u32* thread_id, Handle handle) {
+     LOG_TRACE(Kernel_SVC, "called thread=0x{:08X}", handle);
+ 
+-    const std::shared_ptr<Thread> thread =
+-        kernel.GetCurrentProcess()->handle_table.Get<Thread>(handle);
++    const Thread* thread = kernel.GetCurrentProcessRaw()->handle_table.GetRaw<Thread>(handle);
+     R_UNLESS(thread, ResultInvalidHandle);
+ 
+     *thread_id = thread->GetThreadId();
+@@ -1462,8 +1480,7 @@ Result SVC::CreateSemaphore(Handle* out_handle, s32 initial_count, s32 max_count
+ Result SVC::ReleaseSemaphore(s32* count, Handle handle, s32 release_count) {
+     LOG_TRACE(Kernel_SVC, "called release_count={}, handle=0x{:08X}", release_count, handle);
+ 
+-    std::shared_ptr<Semaphore> semaphore =
+-        kernel.GetCurrentProcess()->handle_table.Get<Semaphore>(handle);
++    Semaphore* semaphore = kernel.GetCurrentProcessRaw()->handle_table.GetRaw<Semaphore>(handle);
+     R_UNLESS(semaphore, ResultInvalidHandle);
+ 
+     return semaphore->Release(count, release_count);
+@@ -1557,14 +1574,14 @@ Result SVC::CreateEvent(Handle* out_handle, u32 reset_type) {
+ 
+ /// Duplicates a kernel handle
+ Result SVC::DuplicateHandle(Handle* out, Handle handle) {
+-    return kernel.GetCurrentProcess()->handle_table.Duplicate(out, handle);
++    return kernel.GetCurrentProcessRaw()->handle_table.Duplicate(out, handle);
+ }
+ 
+ /// Signals an event
+ Result SVC::SignalEvent(Handle handle) {
+     LOG_TRACE(Kernel_SVC, "called event=0x{:08X}", handle);
+ 
+-    std::shared_ptr<Event> evt = kernel.GetCurrentProcess()->handle_table.Get<Event>(handle);
++    Event* evt = kernel.GetCurrentProcessRaw()->handle_table.GetRaw<Event>(handle);
+     R_UNLESS(evt, ResultInvalidHandle);
+ 
+     evt->Signal();
+@@ -1575,7 +1592,7 @@ Result SVC::SignalEvent(Handle handle) {
+ Result SVC::ClearEvent(Handle handle) {
+     LOG_TRACE(Kernel_SVC, "called event=0x{:08X}", handle);
+ 
+-    std::shared_ptr<Event> evt = kernel.GetCurrentProcess()->handle_table.Get<Event>(handle);
++    Event* evt = kernel.GetCurrentProcessRaw()->handle_table.GetRaw<Event>(handle);
+     R_UNLESS(evt, ResultInvalidHandle);
+ 
+     evt->Clear();
+@@ -1603,7 +1620,7 @@ Result SVC::CreateTimer(Handle* out_handle, u32 reset_type) {
+ Result SVC::ClearTimer(Handle handle) {
+     LOG_TRACE(Kernel_SVC, "called timer=0x{:08X}", handle);
+ 
+-    std::shared_ptr<Timer> timer = kernel.GetCurrentProcess()->handle_table.Get<Timer>(handle);
++    Timer* timer = kernel.GetCurrentProcessRaw()->handle_table.GetRaw<Timer>(handle);
+     R_UNLESS(timer, ResultInvalidHandle);
+ 
+     timer->Clear();
+@@ -1616,7 +1633,7 @@ Result SVC::SetTimer(Handle handle, s64 initial, s64 interval) {
+ 
+     R_UNLESS(initial >= 0 && interval >= 0, ResultOutOfRangeKernel);
+ 
+-    std::shared_ptr<Timer> timer = kernel.GetCurrentProcess()->handle_table.Get<Timer>(handle);
++    Timer* timer = kernel.GetCurrentProcessRaw()->handle_table.GetRaw<Timer>(handle);
+     R_UNLESS(timer, ResultInvalidHandle);
+ 
+     timer->Set(initial, interval);
+@@ -1628,7 +1645,7 @@ Result SVC::SetTimer(Handle handle, s64 initial, s64 interval) {
+ Result SVC::CancelTimer(Handle handle) {
+     LOG_TRACE(Kernel_SVC, "called timer=0x{:08X}", handle);
+ 
+-    std::shared_ptr<Timer> timer = kernel.GetCurrentProcess()->handle_table.Get<Timer>(handle);
++    Timer* timer = kernel.GetCurrentProcessRaw()->handle_table.GetRaw<Timer>(handle);
+     R_UNLESS(timer, ResultInvalidHandle);
+ 
+     timer->Cancel();
+@@ -2021,8 +2038,7 @@ Result SVC::GetProcessInfo(s64* out, Handle process_handle, u32 type) {
+ Result SVC::GetThreadInfo(s64* out, Handle thread_handle, u32 type) {
+     LOG_TRACE(Kernel_SVC, "called thread=0x{:08X} type={}", thread_handle, type);
+ 
+-    std::shared_ptr<Thread> thread =
+-        kernel.GetCurrentProcess()->handle_table.Get<Thread>(thread_handle);
++    const Thread* thread = kernel.GetCurrentProcessRaw()->handle_table.GetRaw<Thread>(thread_handle);
+     R_UNLESS(thread, ResultInvalidHandle);
+ 
+     switch (type) {
+@@ -2139,6 +2155,9 @@ Result SVC::MapProcessMemoryEx(Handle dst_process_handle, u32 dst_address,
      }
  
      dst_process->vm_manager.Reprotect(vma_res.Unwrap(), Kernel::VMAPermission::ReadWriteExecute);
@@ -5442,6 +6140,170 @@ index 87b2c5e..f9583ab 100644
 +    }
      return ResultSuccess;
  }
+ 
+@@ -2443,7 +2462,7 @@ void SVC::CallSVC(u32 immediate) {
+     // Lock the kernel mutex when we enter the kernel HLE.
+     std::scoped_lock lock{kernel.GetHLELock()};
+ 
+-    DEBUG_ASSERT_MSG(kernel.GetCurrentProcess()->status == ProcessStatus::Running,
++    DEBUG_ASSERT_MSG(kernel.GetCurrentProcessRaw()->status == ProcessStatus::Running,
+                      "Running threads from exiting processes is unimplemented");
+ 
+     const FunctionDef* info = GetSVCInfo(immediate);
+@@ -2459,7 +2478,13 @@ void SVC::CallSVC(u32 immediate) {
+     system.perf_stats->EndSVCProcessing();
+ }
+ 
+-SVC::SVC(Core::System& system) : system(system), kernel(system.Kernel()), memory(system.Memory()) {}
++SVC::SVC(Core::System& system)
++    : system(system), kernel(system.Kernel()), memory(system.Memory()),
++      sync_callback_no_output(std::make_shared<SVC_SyncCallback>(false)),
++      sync_callback_with_output(std::make_shared<SVC_SyncCallback>(true)),
++      ipc_callback(std::make_shared<SVC_IPCCallback>(system)) {}
++
++SVC::~SVC() = default;
+ 
+ u32 SVC::GetReg(std::size_t n) {
+     return system.GetRunningCore().GetReg(static_cast<int>(n));
+diff --git a/src/core/hle/kernel/thread.cpp b/src/core/hle/kernel/thread.cpp
+index 5750e16..7de8b85 100644
+--- a/src/core/hle/kernel/thread.cpp
++++ b/src/core/hle/kernel/thread.cpp
+@@ -81,6 +81,9 @@ void Thread::serialize(Archive& ar, const unsigned int file_version) {
+     }
+     ar & wakeup_callback;
+     ar & unschedule_mode;
++    if (Archive::is_loading::value) {
++        has_wakeup_timer.store(true, std::memory_order_relaxed);
++    }
+ }
+ SERIALIZE_IMPL(Thread)
+ 
+@@ -107,7 +110,10 @@ Thread* ThreadManager::GetCurrentThread() const {
+ 
+ void Thread::Stop() {
+     // Cancel any outstanding wakeup events for this thread
+-    thread_manager.kernel.timing.UnscheduleEvent(thread_manager.ThreadWakeupEventType, thread_id);
++    if (has_wakeup_timer.exchange(false, std::memory_order_acq_rel)) {
++        thread_manager.kernel.timing.UnscheduleEvent(thread_manager.ThreadWakeupEventType,
++                                                     thread_id);
++    }
+     thread_manager.wakeup_callback_table.erase(thread_id);
+ 
+     // Clean up thread from ready queue
+@@ -145,8 +151,6 @@ void Thread::Stop() {
+ 
+ void ThreadManager::SwitchContext(Thread* new_thread) {
+     Thread* previous_thread = GetCurrentThread();
+-    std::shared_ptr<Process> previous_process = nullptr;
+-
+     Core::Timing& timing = kernel.timing;
+ 
+     // On real ARM11 a thread context switch (exception entry/return) clears the CPU's local
+@@ -157,9 +161,21 @@ void ThreadManager::SwitchContext(Thread* new_thread) {
+     // desyncing multi-threaded scheduling.
+     cpu->ClearExclusiveState();
+ 
++    // RewindBox: when the highest-priority runnable thread is still the currently running thread
++    // (common after ArbitrateAddress/Mutex/Event reschedules), skip redundant context save+load,
++    // ready_queue push+remove, and process/shared_ptr refcount churn.
++    if (new_thread == previous_thread && previous_thread != nullptr &&
++        previous_thread->status == ThreadStatus::Running) {
++        previous_thread->last_running_ticks = cpu->GetTimer().GetTicks();
++        if (previous_thread->has_wakeup_timer.exchange(false, std::memory_order_acq_rel))
++            [[unlikely]] {
++            timing.UnscheduleEvent(ThreadWakeupEventType, previous_thread->thread_id);
++        }
++        return;
++    }
++
+     // Save context for previous thread
+     if (previous_thread) {
+-        previous_process = previous_thread->owner_process.lock();
+         previous_thread->last_running_ticks = cpu->GetTimer().GetTicks();
+         cpu->SaveContext(previous_thread->context);
+ 
+@@ -177,16 +193,26 @@ void ThreadManager::SwitchContext(Thread* new_thread) {
+                    "Thread must be ready to become running.");
+ 
+         // Cancel any outstanding wakeup events for this thread
+-        timing.UnscheduleEvent(ThreadWakeupEventType, new_thread->thread_id);
++        if (new_thread->has_wakeup_timer.exchange(false, std::memory_order_acq_rel)) {
++            timing.UnscheduleEvent(ThreadWakeupEventType, new_thread->thread_id);
++        }
++
++        const bool same_process =
++            previous_thread != nullptr &&
++            !previous_thread->owner_process.owner_before(new_thread->owner_process) &&
++            !new_thread->owner_process.owner_before(previous_thread->owner_process);
+ 
+         current_thread = SharedFrom(new_thread);
+ 
+         ready_queue.remove(new_thread->current_priority, new_thread);
+         new_thread->status = ThreadStatus::Running;
+ 
+-        ASSERT(current_thread->owner_process.lock());
+-        if (previous_process != current_thread->owner_process.lock()) {
+-            kernel.SetCurrentProcessForCPU(current_thread->owner_process.lock(), cpu->GetID());
++        if (!same_process) {
++            auto new_process = current_thread->owner_process.lock();
++            ASSERT(new_process);
++            kernel.SetCurrentProcessForCPU(std::move(new_process), cpu->GetID());
++        } else {
++            ASSERT(!current_thread->owner_process.expired());
+         }
+ 
+         cpu->LoadContext(new_thread->context);
+@@ -290,6 +316,8 @@ void ThreadManager::ThreadWakeupCallback(u64 thread_id, s64 cycles_late) {
+         return;
+     }
+ 
++    thread->has_wakeup_timer.store(false, std::memory_order_relaxed);
++
+     if (thread->status == ThreadStatus::WaitSynchAny ||
+         thread->status == ThreadStatus::WaitSynchAll || thread->status == ThreadStatus::WaitArb ||
+         thread->status == ThreadStatus::WaitHleEvent) {
+@@ -313,6 +341,7 @@ void Thread::WakeAfterDelay(s64 nanoseconds, bool thread_safe_mode) {
+         return;
+     std::size_t core = thread_safe_mode ? core_id : std::numeric_limits<std::size_t>::max();
+ 
++    has_wakeup_timer.store(true, std::memory_order_release);
+     thread_manager.kernel.timing.ScheduleEvent(nsToCycles(nanoseconds),
+                                                thread_manager.ThreadWakeupEventType, thread_id,
+                                                core, thread_safe_mode);
+@@ -466,6 +495,9 @@ void Thread::UpdatePriority() {
+ }
+ 
+ void Thread::BoostPriority(u32 priority) {
++    if (priority == current_priority) {
++        return;
++    }
+     // If thread was ready, adjust queues
+     if (status == ThreadStatus::Ready)
+         thread_manager.ready_queue.move(this, current_priority, priority);
+diff --git a/src/core/hle/kernel/thread.h b/src/core/hle/kernel/thread.h
+index 5bd73ec..6c6deb1 100644
+--- a/src/core/hle/kernel/thread.h
++++ b/src/core/hle/kernel/thread.h
+@@ -8,6 +8,7 @@
+ 
+ #pragma once
+ 
++#include <atomic>
+ #include <memory>
+ #include <span>
+ #include <string>
+@@ -418,6 +419,11 @@ public:
+     /// is scheduled, instead of running a full slice. Temp debugger state, so it is not serialized.
+     bool gdb_single_step = false;
+ 
++    /// RewindBox: tracks whether a ThreadWakeupEventType timer may be pending in Core::Timing so
++    /// SwitchContext/Stop can skip linear event-queue scans when no timeout was scheduled.
++    /// Not serialized; conservatively set to true on savestate load.
++    std::atomic<bool> has_wakeup_timer{false};
++
+ private:
+     ThreadManager& thread_manager;
  
 diff --git a/src/core/hle/kernel/vm_manager.cpp b/src/core/hle/kernel/vm_manager.cpp
 index 6e79801..a839d6b 100644
@@ -5511,6 +6373,27 @@ index 6e79801..a839d6b 100644
 +    }
  
      return MergeAdjacent(iter);
+ }
+diff --git a/src/core/hle/kernel/wait_object.h b/src/core/hle/kernel/wait_object.h
+index 95e804f..f5b9e22 100644
+--- a/src/core/hle/kernel/wait_object.h
++++ b/src/core/hle/kernel/wait_object.h
+@@ -73,7 +73,15 @@ private:
+ template <>
+ inline std::shared_ptr<WaitObject> DynamicObjectCast<WaitObject>(std::shared_ptr<Object> object) {
+     if (object != nullptr && object->IsWaitable()) {
+-        return std::static_pointer_cast<WaitObject>(object);
++        return std::static_pointer_cast<WaitObject>(std::move(object));
++    }
++    return nullptr;
++}
++
++template <>
++inline WaitObject* DynamicObjectCastRaw<WaitObject>(Object* object) noexcept {
++    if (object != nullptr && object->IsWaitable()) {
++        return static_cast<WaitObject*>(object);
+     }
+     return nullptr;
  }
 diff --git a/src/core/hle/service/ldr_ro/ldr_ro.cpp b/src/core/hle/service/ldr_ro/ldr_ro.cpp
 index 88a2cd7..455535c 100644
@@ -9063,7 +9946,7 @@ index 55d6e20..0e5ff71 100644
      Common::Rectangle<u32> draw_rect;
      ViewportInfo viewport;
 diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core/rasterizer_cache/rasterizer_cache.h
-index 7313f0d..33e3c37 100644
+index 7313f0d..9447924 100644
 --- a/src/video_core/rasterizer_cache/rasterizer_cache.h
 +++ b/src/video_core/rasterizer_cache/rasterizer_cache.h
 @@ -130,35 +130,71 @@ void RasterizerCache<T>::TickFrame() {
@@ -9154,7 +10037,49 @@ index 7313f0d..33e3c37 100644
              it = texture_cube_cache.erase(it);
          } else {
              it++;
-@@ -417,16 +453,65 @@ typename T::Sampler& RasterizerCache<T>::GetSampler(
+@@ -186,8 +222,11 @@ void RasterizerCache<T>::RemoveTextureCubeFace(SurfaceId surface_id) {
+ 
+ template <class T>
+ bool RasterizerCache<T>::AccelerateTextureCopy(const Pica::DisplayTransferConfig& config) {
+-    const DebugScope scope{runtime, Common::Vec4f{0.f, 0.f, 1.f, 1.f},
+-                           "RasterizerCache::AccelerateTextureCopy ({})", config.DebugName()};
++    std::optional<DebugScope> scope;
++    if (runtime.HasDebuggingToolAttached()) [[unlikely]] {
++        scope.emplace(runtime, Common::Vec4f{0.f, 0.f, 1.f, 1.f},
++                      "RasterizerCache::AccelerateTextureCopy ({})", config.DebugName());
++    }
+ 
+     // Texture copy size is aligned to 16 byte units
+     const u32 copy_size = Common::AlignDown(config.texture_copy.size, 16);
+@@ -290,8 +329,11 @@ bool RasterizerCache<T>::AccelerateTextureCopy(const Pica::DisplayTransferConfig
+ 
+ template <class T>
+ bool RasterizerCache<T>::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
+-    const DebugScope scope{runtime, Common::Vec4f{0.f, 0.f, 1.f, 1.f},
+-                           "RasterizerCache::AccelerateDisplayTransfer ({})", config.DebugName()};
++    std::optional<DebugScope> scope;
++    if (runtime.HasDebuggingToolAttached()) [[unlikely]] {
++        scope.emplace(runtime, Common::Vec4f{0.f, 0.f, 1.f, 1.f},
++                      "RasterizerCache::AccelerateDisplayTransfer ({})", config.DebugName());
++    }
+ 
+     SurfaceParams src_params;
+     src_params.addr = config.GetPhysicalInputAddress();
+@@ -362,8 +404,11 @@ bool RasterizerCache<T>::AccelerateDisplayTransfer(const Pica::DisplayTransferCo
+ 
+ template <class T>
+ bool RasterizerCache<T>::AccelerateFill(const Pica::MemoryFillConfig& config) {
+-    const DebugScope scope{runtime, Common::Vec4f{1.f, 0.f, 1.f, 1.f},
+-                           "RasterizerCache::AccelerateFill ({})", config.DebugName()};
++    std::optional<DebugScope> scope;
++    if (runtime.HasDebuggingToolAttached()) [[unlikely]] {
++        scope.emplace(runtime, Common::Vec4f{1.f, 0.f, 1.f, 1.f},
++                      "RasterizerCache::AccelerateFill ({})", config.DebugName());
++    }
+ 
+     SurfaceParams params;
+     params.addr = config.GetStartAddress();
+@@ -417,16 +462,65 @@ typename T::Sampler& RasterizerCache<T>::GetSampler(
          }
      };
  
@@ -9229,7 +10154,7 @@ index 7313f0d..33e3c37 100644
      };
  
      auto [it, is_new] = samplers.try_emplace(params);
-@@ -434,6 +519,11 @@ typename T::Sampler& RasterizerCache<T>::GetSampler(
+@@ -434,6 +528,11 @@ typename T::Sampler& RasterizerCache<T>::GetSampler(
          it->second = slot_samplers.insert(runtime, params);
      }
  
@@ -9241,7 +10166,7 @@ index 7313f0d..33e3c37 100644
      return slot_samplers[it->second];
  }
  
-@@ -582,6 +672,21 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
+@@ -582,6 +681,21 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
          return NULL_SURFACE_ID;
      }
  
@@ -9263,7 +10188,7 @@ index 7313f0d..33e3c37 100644
      SurfaceParams params;
      params.addr = info.physical_address;
      params.width = info.width;
-@@ -589,7 +694,7 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
+@@ -589,7 +703,7 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
      params.levels = max_level + 1;
      params.is_tiled = true;
      params.pixel_format = PixelFormatFromTextureFormat(info.format);
@@ -9272,7 +10197,7 @@ index 7313f0d..33e3c37 100644
      SurfaceFlagBits initial_flags{};
      if (info.is_shadow_source) {
          initial_flags |= SurfaceFlagBits::ShadowSource;
-@@ -612,7 +717,7 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
+@@ -612,7 +726,7 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
          SurfaceId tmp_surface_id = CreateSurface(params, initial_flags);
          Surface& src_surface = slot_surfaces[src_surface_id];
          Surface& tmp_surface = slot_surfaces[tmp_surface_id];
@@ -9281,7 +10206,7 @@ index 7313f0d..33e3c37 100644
  
          const TextureBlit blit = {
              .src_level = src_surface.LevelOf(params.addr),
-@@ -630,6 +735,20 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
+@@ -630,6 +744,20 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
      }
  
      SurfaceId surface_id = GetSurface(params, ScaleMatch::Ignore, true, initial_flags);
@@ -9302,7 +10227,7 @@ index 7313f0d..33e3c37 100644
      return surface_id ? surface_id : NULL_SURFACE_ID;
  }
  
-@@ -722,8 +841,30 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -722,8 +850,30 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
                                                                  bool using_depth_fb) {
      const auto& config = regs.framebuffer.framebuffer;
  
@@ -9335,7 +10260,7 @@ index 7313f0d..33e3c37 100644
      const auto viewport_rect = regs.rasterizer.GetViewportRect();
      const Common::Rectangle<u32> viewport_clamped = {
          static_cast<u32>(std::clamp(viewport_rect.left, 0, framebuffer_width)),
-@@ -736,26 +877,32 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -736,26 +886,32 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
      color_params.is_tiled = true;
      color_params.res_scale = resolution_scale_factor;
      color_params.sample_count = sample_count;
@@ -9373,7 +10298,7 @@ index 7313f0d..33e3c37 100644
  
      Common::Rectangle<u32> depth_rect{};
      SurfaceId depth_id{};
-@@ -769,7 +916,7 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -769,7 +925,7 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
          // Color and Depth surfaces must have the same dimensions and offsets
          if (color_rect.bottom != depth_rect.bottom || color_rect.top != depth_rect.top ||
              color_rect.left != depth_rect.left || color_rect.right != depth_rect.right) {
@@ -9382,7 +10307,7 @@ index 7313f0d..33e3c37 100644
              depth_id = GetSurface(depth_params, ScaleMatch::Exact, false);
              fb_rect = slot_surfaces[color_id].GetScaledRect();
          }
-@@ -796,12 +943,19 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -796,12 +952,19 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
                          boost::icl::length(depth_vp_interval));
      }
  
@@ -9403,7 +10328,7 @@ index 7313f0d..33e3c37 100644
      };
  
      auto [it, new_framebuffer] = framebuffers.try_emplace(fb_params);
-@@ -812,10 +966,50 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -812,10 +975,50 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
          it->second = slot_framebuffers.insert(runtime, fb_params, color_surface, depth_surface);
      }
  
@@ -9454,7 +10379,7 @@ index 7313f0d..33e3c37 100644
  template <class T>
  typename RasterizerCache<T>::SurfaceRect_Tuple RasterizerCache<T>::GetTexCopySurface(
      const SurfaceParams& params) {
-@@ -1014,6 +1208,7 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
+@@ -1014,6 +1217,7 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
          if (validate_regions.empty()) {
              return;
          }
@@ -9462,7 +10387,7 @@ index 7313f0d..33e3c37 100644
          level = surface.LevelOf(addr);
          level_interval = surface.LevelInterval(level);
      }
-@@ -1046,7 +1241,20 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
+@@ -1046,7 +1250,20 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
              FindMatch<MatchFlags::Copy>(params, ScaleMatch::Ignore, interval);
          if (copy_surface_id && copy_surface_id != surface_id) {
              Surface& copy_surface = slot_surfaces[copy_surface_id];
@@ -9484,7 +10409,7 @@ index 7313f0d..33e3c37 100644
              CopySurface(copy_surface, surface, copy_interval);
              notify_validated(copy_interval);
              continue;
-@@ -1225,7 +1433,8 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
+@@ -1225,7 +1442,8 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
              if (!replaced.IsCustom()) {
                  replaced.flags &= ~SurfaceFlagBits::Custom;
              }
@@ -9494,7 +10419,7 @@ index 7313f0d..33e3c37 100644
          }
  
          // swap_and_insert can grow slot_surfaces, so the reference above may be dangling
-@@ -1248,8 +1457,11 @@ void RasterizerCache<T>::DownloadSurface(Surface& surface, SurfaceInterval inter
+@@ -1248,8 +1466,11 @@ void RasterizerCache<T>::DownloadSurface(Surface& surface, SurfaceInterval inter
      const u32 flush_end = boost::icl::last_next(interval);
      ASSERT(flush_start >= surface.addr && flush_end <= surface.end);
  
@@ -9507,7 +10432,7 @@ index 7313f0d..33e3c37 100644
  
      const BufferTextureCopy download = {
          .buffer_offset = staging.offset,
-@@ -1381,11 +1593,18 @@ void RasterizerCache<T>::ClearAll(bool flush) {
+@@ -1381,11 +1602,18 @@ void RasterizerCache<T>::ClearAll(bool flush) {
      cached_pages -= flush_interval;
      dirty_regions.clear();
      page_table.clear();
@@ -9527,7 +10452,7 @@ index 7313f0d..33e3c37 100644
          return;
      }
  
-@@ -1427,7 +1646,10 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
+@@ -1427,7 +1655,10 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
      }
  
      // Reset dirty regions
@@ -9539,7 +10464,7 @@ index 7313f0d..33e3c37 100644
  }
  
  template <class T>
-@@ -1441,21 +1663,43 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
+@@ -1441,21 +1672,43 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
          return;
      }
  
@@ -9583,7 +10508,7 @@ index 7313f0d..33e3c37 100644
          // If the CPU is invalidating this region we want to remove it
          // to (likely) mark the memory pages as uncached
          if (!region_owner_id && size <= 8) {
-@@ -1468,6 +1712,11 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
+@@ -1468,6 +1721,11 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
          if (!surface.IsFullyInvalid()) {
              return;
          }
@@ -9595,7 +10520,7 @@ index 7313f0d..33e3c37 100644
          remove_surfaces.push_back(surface_id);
      });
  
-@@ -1480,41 +1729,66 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
+@@ -1480,41 +1738,66 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
      for (const SurfaceId surface_id : remove_surfaces) {
          UnregisterSurface(surface_id);
      }
@@ -9671,7 +10596,7 @@ index 7313f0d..33e3c37 100644
      return surface_id;
  }
  
-@@ -1528,6 +1802,7 @@ void RasterizerCache<T>::RegisterSurface(SurfaceId surface_id) {
+@@ -1528,6 +1811,7 @@ void RasterizerCache<T>::RegisterSurface(SurfaceId surface_id) {
      UpdatePagesCachedCount(surface.addr, surface.size, 1);
      ForEachPage(surface.addr, surface.size,
                  [this, surface_id](u64 page) { page_table[page].push_back(surface_id); });
@@ -9679,7 +10604,7 @@ index 7313f0d..33e3c37 100644
  }
  
  template <class T>
-@@ -1554,9 +1829,11 @@ void RasterizerCache<T>::UnregisterSurface(SurfaceId surface_id) {
+@@ -1554,9 +1838,11 @@ void RasterizerCache<T>::UnregisterSurface(SurfaceId surface_id) {
          surfaces.erase(vector_it);
      });
  
@@ -9692,7 +10617,7 @@ index 7313f0d..33e3c37 100644
          return;
      }
  
-@@ -1572,7 +1849,8 @@ void RasterizerCache<T>::UnregisterAll() {
+@@ -1572,7 +1858,8 @@ void RasterizerCache<T>::UnregisterAll() {
          }
      }
      runtime.Finish();
@@ -9924,20 +10849,36 @@ index 7846a8a..82cbe76 100644
      virtual void LoadDefaultDiskResources(
          [[maybe_unused]] const std::atomic_bool& stop_loading,
          [[maybe_unused]] const DiskResourceLoadCallback& callback) {}
+diff --git a/src/video_core/renderer_opengl/gl_texture_runtime.cpp b/src/video_core/renderer_opengl/gl_texture_runtime.cpp
+index 5ccfe01..6cca740 100644
+--- a/src/video_core/renderer_opengl/gl_texture_runtime.cpp
++++ b/src/video_core/renderer_opengl/gl_texture_runtime.cpp
+@@ -804,6 +804,10 @@ Sampler::Sampler(TextureRuntime&, VideoCore::SamplerParams params) {
+ 
+ Sampler::~Sampler() = default;
+ 
++bool TextureRuntime::HasDebuggingToolAttached() const noexcept {
++    return Settings::values.renderer_debug.GetValue();
++}
++
+ DebugScope::DebugScope(TextureRuntime& runtime, Common::Vec4f, std::string_view label)
+     : local_scope_depth{Settings::values.renderer_debug ? global_scope_depth++ : 0} {
+     if (!Settings::values.renderer_debug) {
 diff --git a/src/video_core/renderer_opengl/gl_texture_runtime.h b/src/video_core/renderer_opengl/gl_texture_runtime.h
-index 985fe18..61777e1 100644
+index 985fe18..9047949 100644
 --- a/src/video_core/renderer_opengl/gl_texture_runtime.h
 +++ b/src/video_core/renderer_opengl/gl_texture_runtime.h
-@@ -4,6 +4,8 @@
+@@ -4,6 +4,9 @@
  
  #pragma once
  
 +#include <limits>
++#include <string>
 +
  #include "video_core/rasterizer_cache/framebuffer_base.h"
  #include "video_core/rasterizer_cache/rasterizer_cache_base.h"
  #include "video_core/rasterizer_cache/surface_base.h"
-@@ -51,9 +53,19 @@ public:
+@@ -51,9 +54,21 @@ public:
          return GetResourceTick();
      }
  
@@ -9954,8 +10895,24 @@ index 985fe18..61777e1 100644
 +    /// RewindBox: counted by the Vulkan runtime only (render target kept across a memory fill).
 +    void NoteRetainedSurface() noexcept {}
 +
++    bool HasDebuggingToolAttached() const noexcept;
++
      /// Returns true if the provided pixel format cannot be used natively by the runtime.
      bool NeedsConversion(const Surface& surface) const;
+ 
+@@ -229,8 +244,11 @@ class DebugScope {
+ public:
+     template <typename... T>
+     explicit DebugScope(TextureRuntime& runtime, Common::Vec4f color,
+-                        fmt::format_string<T...> format, T... args)
+-        : DebugScope{runtime, color, fmt::format(format, std::forward<T>(args)...)} {}
++                        fmt::format_string<T...> format, T&&... args)
++        : DebugScope{runtime, color,
++                     runtime.HasDebuggingToolAttached()
++                         ? fmt::format(format, std::forward<T>(args)...)
++                         : std::string{}} {}
+     explicit DebugScope(TextureRuntime& runtime, Common::Vec4f, std::string_view label);
+     ~DebugScope();
  
 diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
 index 219d11c..db85f10 100644
@@ -18391,10 +19348,23 @@ index 8d6270d..4a6a902 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_resource_pool.cpp b/src/video_core/renderer_vulkan/vk_resource_pool.cpp
-index 4f9244f..dbd83b1 100644
+index 4f9244f..97ecced 100644
 --- a/src/video_core/renderer_vulkan/vk_resource_pool.cpp
 +++ b/src/video_core/renderer_vulkan/vk_resource_pool.cpp
-@@ -149,7 +149,6 @@ void DescriptorHeap::Allocate(std::size_t begin, std::size_t end) {
+@@ -20,8 +20,10 @@ ResourcePool::ResourcePool(MasterSemaphore* master_semaphore_, std::size_t grow_
+ 
+ std::size_t ResourcePool::CommitResource() {
+     u64 gpu_tick = master_semaphore->KnownGpuTick();
+-    const auto search = [this, gpu_tick](std::size_t begin,
+-                                         std::size_t end) -> std::optional<std::size_t> {
++    // RewindBox: capture gpu_tick by reference so post-Refresh() searches observe the updated tick
++    // instead of rescanning with a stale value and triggering unnecessary ManageOverflow() growth.
++    const auto search = [this, &gpu_tick](std::size_t begin,
++                                          std::size_t end) -> std::optional<std::size_t> {
+         for (std::size_t iterator = begin; iterator < end; ++iterator) {
+             if (gpu_tick >= ticks[iterator]) {
+                 ticks[iterator] = master_semaphore->CurrentTick();
+@@ -149,7 +151,6 @@ void DescriptorHeap::Allocate(std::size_t begin, std::size_t end) {
      std::array<vk::DescriptorSetLayout, DESCRIPTOR_SET_BATCH> layouts;
      layouts.fill(*descriptor_set_layout);
  
@@ -18402,7 +19372,7 @@ index 4f9244f..dbd83b1 100644
      vk::DescriptorSetAllocateInfo alloc_info = {
          .descriptorPool = *pools[current_pool],
          .descriptorSetCount = DESCRIPTOR_SET_BATCH,
-@@ -185,7 +184,6 @@ vk::DescriptorSet DescriptorHeap::Commit() {
+@@ -185,7 +186,6 @@ vk::DescriptorSet DescriptorHeap::Commit() {
  
  void DescriptorHeap::AppendDescriptorPool() {
      const vk::DescriptorPoolCreateInfo pool_info = {
@@ -19720,7 +20690,7 @@ index 568e9bc..126c604 100644
  } // namespace Vulkan
 \ No newline at end of file
 diff --git a/src/video_core/renderer_vulkan/vk_stream_buffer.cpp b/src/video_core/renderer_vulkan/vk_stream_buffer.cpp
-index 640b8f7..192d7cb 100644
+index 640b8f7..460dbdf 100644
 --- a/src/video_core/renderer_vulkan/vk_stream_buffer.cpp
 +++ b/src/video_core/renderer_vulkan/vk_stream_buffer.cpp
 @@ -91,31 +91,92 @@ u32 GetMemoryType(const vk::PhysicalDeviceMemoryProperties& properties, BufferTy
@@ -19893,6 +20863,29 @@ index 640b8f7..192d7cb 100644
                      vk::to_string(mem_type.propertyFlags));
  }
  
+@@ -272,11 +348,19 @@ void StreamBuffer::WaitPendingOperations(u64 requested_upper_bound) {
+     if (!invalidation_mark) {
+         return;
+     }
++    // RewindBox: watches are monotonically ordered by GPU tick; advance across all covered watches
++    // and perform a single Wait() on the highest tick, then clear invalidation_mark once drained.
++    u64 wait_tick = 0;
+     while (requested_upper_bound > wait_bound && wait_cursor < *invalidation_mark) {
+-        auto& watch = previous_watches[wait_cursor];
++        const auto& watch = previous_watches[wait_cursor++];
+         wait_bound = watch.upper_bound;
+-        scheduler.Wait(watch.tick);
+-        ++wait_cursor;
++        wait_tick = watch.tick;
++    }
++    if (wait_tick != 0) {
++        scheduler.Wait(wait_tick);
++    }
++    if (wait_cursor >= *invalidation_mark) {
++        invalidation_mark.reset();
+     }
+ }
+ 
 diff --git a/src/video_core/renderer_vulkan/vk_stream_buffer.h b/src/video_core/renderer_vulkan/vk_stream_buffer.h
 index 6b56210..cf3ed5b 100644
 --- a/src/video_core/renderer_vulkan/vk_stream_buffer.h
@@ -19957,7 +20950,7 @@ index 6b56210..cf3ed5b 100644
      std::vector<Watch> current_watches;           ///< Watches recorded in the current iteration.
      std::size_t current_watch_cursor{};           ///< Count of watches, reset on invalidation.
 diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_core/renderer_vulkan/vk_texture_runtime.cpp
-index 62c577d..a91ff2d 100644
+index 62c577d..c00c00d 100644
 --- a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp
 +++ b/src/video_core/renderer_vulkan/vk_texture_runtime.cpp
 @@ -4,6 +4,7 @@
@@ -21290,7 +22283,7 @@ index 62c577d..a91ff2d 100644
              vk::Offset3D{static_cast<s32>(blit.src_rect.left),
                           static_cast<s32>(blit.src_rect.bottom), 0},
              vk::Offset3D{static_cast<s32>(blit.src_rect.right), static_cast<s32>(blit.src_rect.top),
-@@ -668,95 +1743,1083 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
+@@ -668,95 +1743,1087 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
              .dstOffsets = dest_offsets,
          };
  
@@ -22152,7 +23145,9 @@ index 62c577d..a91ff2d 100644
 +    fresh.Create(handles[current].width, handles[current].height, handles[current].levels,
 +                 texture_type, traits.native, vk::SampleCountFlagBits::e1,
 +                 ImageUsage(shader_storage), ImageFlags(shader_storage), traits.aspect,
-+                 need_format_list, DebugName(current == Type::Scaled));
++                 need_format_list,
++                 instance.HasDebuggingToolAttached() ? DebugName(current == Type::Scaled)
++                                                     : std::string{});
 +    runtime.renderpass_cache.EndRendering();
 +    scheduler.RecordIndependent(
 +        [img = fresh.image, aspect = traits.aspect, storage = is_storage](vk::CommandBuffer cmdbuf) {
@@ -22194,7 +23189,7 @@ index 62c577d..a91ff2d 100644
 +void Surface::DetachAllPinnedSlots() {
 +    if (current_pin && current_pin.use_count() > 1 && handles[current]) {
 +        current_pin->detached.emplace(std::move(handles[current]));
-+    }
+     }
 +    current_pin.reset();
 +    for (RingSlot& slot : ring_slots) {
 +        if (slot.pin && slot.pin.use_count() > 1 && slot.handle) {
@@ -22202,7 +23197,7 @@ index 62c577d..a91ff2d 100644
 +        } else if (slot.handle) {
 +            runtime.Retire(std::move(slot.handle));
 +        }
-     }
++    }
 +    ring_slots.clear();
  }
  
@@ -22284,7 +23279,9 @@ index 62c577d..a91ff2d 100644
 +        Handle fresh{instance};
 +        fresh.Create(handles[type].width, handles[type].height, handles[type].levels, texture_type,
 +                     traits.native, vk::SampleCountFlagBits::e1, usage, flags, aspect,
-+                     need_format_list, DebugName(type == Type::Scaled));
++                     need_format_list,
++                     instance.HasDebuggingToolAttached() ? DebugName(type == Type::Scaled)
++                                                         : std::string{});
 +
 +        if (!keep_data || type != current) {
 +            scheduler.RecordIndependent([dst_image = fresh.image, levels = handles[type].levels,
@@ -22421,7 +23418,7 @@ index 62c577d..a91ff2d 100644
  }
  
  Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& params,
-@@ -769,17 +2832,20 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
+@@ -769,17 +2836,20 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
          return;
      }
  
@@ -22445,7 +23442,7 @@ index 62c577d..a91ff2d 100644
      const vk::Format format = traits.native;
  
      ASSERT_MSG(format != vk::Format::eUndefined && levels >= 1,
-@@ -787,28 +2853,9 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
+@@ -787,38 +2857,21 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
  
      boost::container::static_vector<vk::Image, 3> raw_images;
  
@@ -22474,17 +23471,33 @@ index 62c577d..a91ff2d 100644
 +    const vk::ImageCreateFlags flags = ImageFlags(shader_storage);
 +    const vk::ImageUsageFlags usage = ImageUsage(shader_storage);
 +    const bool need_format_list = shader_storage && instance.IsImageFormatListSupported();
++    const bool has_debug_tool = instance.HasDebuggingToolAttached();
      handles[Type::Base].Create(width, height, levels, texture_type, format,
                                 vk::SampleCountFlagBits::e1, usage, flags, traits.aspect,
-                                need_format_list, DebugName(false));
-@@ -826,22 +2873,34 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
+-                               need_format_list, DebugName(false));
++                               need_format_list, has_debug_tool ? DebugName(false) : std::string{});
+     raw_images.emplace_back(handles[Type::Base].image);
+ 
+     // Upscaled image
+     if (res_scale != 1) {
+         handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
+                                      format, vk::SampleCountFlagBits::e1, usage, flags,
+-                                     traits.aspect, need_format_list, DebugName(true));
++                                     traits.aspect, need_format_list,
++                                     has_debug_tool ? DebugName(true) : std::string{});
+         raw_images.emplace_back(handles[Type::Scaled].image);
+     }
+ 
+@@ -826,22 +2879,35 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
      if (sample_count > 1) {
          handles[Type::MultiSampled].Create(
              GetScaledWidth(), GetScaledHeight(), levels, texture_type, format,
 -            vk::SampleCountFlagBits(sample_count), traits.usage, flags, traits.aspect,
+-            need_format_list, DebugName(true, false, sample_count));
 +            vk::SampleCountFlagBits(sample_count),
 +            traits.usage & ~vk::ImageUsageFlagBits::eStorage, flags, traits.aspect,
-             need_format_list, DebugName(true, false, sample_count));
++            need_format_list,
++            has_debug_tool ? DebugName(true, false, sample_count) : std::string{});
          raw_images.emplace_back(handles[Type::MultiSampled].image);
      }
  
@@ -22521,7 +23534,26 @@ index 62c577d..a91ff2d 100644
  }
  
  Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface,
-@@ -892,15 +2951,16 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
+@@ -864,7 +2930,8 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
+         flags |= vk::ImageCreateFlagBits::eCubeCompatible;
+     }
+ 
+-    const std::string debug_name = DebugName(false, true);
++    const bool has_debug_tool = instance.HasDebuggingToolAttached();
++    const std::string debug_name = has_debug_tool ? DebugName(false, true) : std::string{};
+     handles[Type::Base].Create(mat->width, mat->height, levels, texture_type, format,
+                                vk::SampleCountFlagBits::e1, traits.usage, flags, traits.aspect,
+                                false, debug_name);
+@@ -880,7 +2947,7 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
+         handles[Type::MultiSampled].Create(
+             GetScaledWidth(), GetScaledHeight(), levels, texture_type, format,
+             vk::SampleCountFlagBits(sample_count), traits.usage, flags, traits.aspect, false,
+-            DebugName(res_scale != 1, true, sample_count));
++            has_debug_tool ? DebugName(res_scale != 1, true, sample_count) : std::string{});
+         raw_images.emplace_back(handles[Type::MultiSampled].image);
+     }
+     if (has_normal) {
+@@ -892,15 +2959,16 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
  
      current = res_scale != 1 ? Type::Scaled : Type::Base;
  
@@ -22546,7 +23578,7 @@ index 62c577d..a91ff2d 100644
  
      custom_format = mat->format;
      material = mat;
-@@ -908,7 +2968,119 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
+@@ -908,7 +2976,119 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
  
  void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                       const VideoCore::StagingData& staging) {
@@ -22667,7 +23699,7 @@ index 62c577d..a91ff2d 100644
  
      const RecordParams params = {
          .aspect = Aspect(),
-@@ -917,8 +3089,26 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
+@@ -917,8 +3097,26 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
          .src_image = Image(Type::Base),
      };
  
@@ -22696,7 +23728,7 @@ index 62c577d..a91ff2d 100644
          boost::container::static_vector<vk::BufferImageCopy, 2> buffer_image_copies;
  
          const auto rect = upload.texture_rect;
-@@ -975,9 +3165,24 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
+@@ -975,9 +3173,24 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
  
          cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, params.pipeline_flags,
                                 vk::DependencyFlagBits::eByRegion, {}, {}, write_barrier);
@@ -22722,7 +23754,7 @@ index 62c577d..a91ff2d 100644
  
      if (res_scale != 1) {
          ASSERT_MSG(handles[Type::Scaled], "Scaled allocation missing during upload");
-@@ -996,6 +3201,8 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
+@@ -996,6 +3209,8 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
  }
  
  void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
@@ -22731,7 +23763,7 @@ index 62c577d..a91ff2d 100644
      const u32 width = material->width;
      const u32 height = material->height;
      const auto color = material->textures[0];
-@@ -1070,19 +3277,158 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
+@@ -1070,19 +3285,158 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
  
  void Surface::Download(const VideoCore::BufferTextureCopy& download,
                         const VideoCore::StagingData& staging) {
@@ -22891,7 +23923,7 @@ index 62c577d..a91ff2d 100644
          const VideoCore::TextureBlit blit = {
              .src_level = download.texture_level,
              .dst_level = download.texture_level,
-@@ -1155,53 +3501,109 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
+@@ -1155,54 +3509,112 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
  }
  
  void Surface::ScaleUp(u32 new_scale, u8 new_sample_count) {
@@ -22921,6 +23953,9 @@ index 62c577d..a91ff2d 100644
      if (res_scale_modified && new_scale > 1) {
          res_scale = new_scale;
  
+-        handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
+-                                     traits.native, vk::SampleCountFlagBits::e1, traits.usage,
+-                                     flags, traits.aspect, false, DebugName(true));
 +        std::shared_ptr<PinnedSlot> base_pin_to_detach;
 +        if (handles[Type::Scaled]) {
 +            if (preserve_contents) {
@@ -22951,12 +23986,10 @@ index 62c577d..a91ff2d 100644
 +        }
 +        ring_slots.clear();
 +        view_generation = next_ring_gen++;
-         handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
--                                     traits.native, vk::SampleCountFlagBits::e1, traits.usage,
--                                     flags, traits.aspect, false, DebugName(true));
-+                                     traits.native, vk::SampleCountFlagBits::e1,
-+                                     ImageUsage(shader_storage), flags, traits.aspect,
-+                                     need_format_list, DebugName(true));
++        handles[Type::Scaled].Create(
++            GetScaledWidth(), GetScaledHeight(), levels, texture_type, traits.native,
++            vk::SampleCountFlagBits::e1, ImageUsage(shader_storage), flags, traits.aspect,
++            need_format_list, instance.HasDebuggingToolAttached() ? DebugName(true) : std::string{});
          current = Type::Scaled;
  
 -        handles[Type::Copy].Destroy();
@@ -23003,9 +24036,10 @@ index 62c577d..a91ff2d 100644
 +            // Surface destruction or base uploads cannot destroy or overwrite a still-pinned image.
 +            base_pin_to_detach->last_read_tick = runtime.GetResourceTick();
 +            base_pin_to_detach->detached.emplace(std::move(handles[Type::Base]));
-+            handles[Type::Base].Create(width, height, levels, texture_type, traits.native,
-+                                       vk::SampleCountFlagBits::e1, ImageUsage(shader_storage),
-+                                       flags, traits.aspect, need_format_list, DebugName(false));
++            handles[Type::Base].Create(
++                width, height, levels, texture_type, traits.native, vk::SampleCountFlagBits::e1,
++                ImageUsage(shader_storage), flags, traits.aspect, need_format_list,
++                instance.HasDebuggingToolAttached() ? DebugName(false) : std::string{});
 +            runtime.renderpass_cache.EndRendering();
 +            scheduler.Record([raw_images = std::array{handles[Type::Base].image},
 +                              aspect = traits.aspect,
@@ -23024,12 +24058,15 @@ index 62c577d..a91ff2d 100644
          handles[Type::MultiSampled].Create(
              GetScaledWidth(), GetScaledHeight(), levels, texture_type, traits.native,
 -            vk::SampleCountFlagBits(sample_count), traits.usage, flags, traits.aspect, false,
+-            DebugName(res_scale != 1, false, sample_count));
 +            vk::SampleCountFlagBits(sample_count), traits.usage & ~vk::ImageUsageFlagBits::eStorage,
 +            flags, traits.aspect, need_format_list,
-             DebugName(res_scale != 1, false, sample_count));
++            instance.HasDebuggingToolAttached() ? DebugName(res_scale != 1, false, sample_count)
++                                                : std::string{});
  
          // The multi-sampled image is just a transient image that is almost always immediately
-@@ -1212,11 +3614,7 @@ void Surface::ScaleUp(u32 new_scale, u8 new_sample_count) {
+         // resolved into the current image, and should not be representative of the entire surface!
+@@ -1212,11 +3624,7 @@ void Surface::ScaleUp(u32 new_scale, u8 new_sample_count) {
          runtime.renderpass_cache.EndRendering();
          scheduler.Record([raw_images = std::array{Image(Type::MultiSampled)},
                            aspect = traits.aspect](vk::CommandBuffer cmdbuf) {
@@ -23042,7 +24079,7 @@ index 62c577d..a91ff2d 100644
          });
      }
  }
-@@ -1239,9 +3637,10 @@ vk::AccessFlags Surface::AccessFlags() const noexcept {
+@@ -1239,9 +3647,10 @@ vk::AccessFlags Surface::AccessFlags() const noexcept {
              : vk::AccessFlagBits::eDepthStencilAttachmentRead |
                    vk::AccessFlagBits::eDepthStencilAttachmentWrite;
  
@@ -23054,7 +24091,7 @@ index 62c577d..a91ff2d 100644
             (is_storage ? vk::AccessFlagBits::eShaderWrite : vk::AccessFlagBits::eNone);
  }
  
-@@ -1252,13 +3651,16 @@ vk::PipelineStageFlags Surface::PipelineStageFlags() const noexcept {
+@@ -1252,13 +3661,16 @@ vk::PipelineStageFlags Surface::PipelineStageFlags() const noexcept {
                   : vk::PipelineStageFlagBits::eEarlyFragmentTests |
                         vk::PipelineStageFlagBits::eLateFragmentTests;
  
@@ -23072,7 +24109,7 @@ index 62c577d..a91ff2d 100644
      auto& copy_handle = handles[Type::Copy];
      vk::ImageLayout copy_layout = vk::ImageLayout::eGeneral;
      if (!copy_handle) {
-@@ -1266,8 +3668,11 @@ vk::ImageView Surface::CopyImageView() noexcept {
+@@ -1266,8 +3678,11 @@ vk::ImageView Surface::CopyImageView() noexcept {
          if (texture_type == VideoCore::TextureType::CubeMap) {
              flags |= vk::ImageCreateFlagBits::eCubeCompatible;
          }
@@ -23085,7 +24122,7 @@ index 62c577d..a91ff2d 100644
          copy_layout = vk::ImageLayout::eUndefined;
      }
  
-@@ -1281,8 +3686,11 @@ vk::ImageView Surface::CopyImageView() noexcept {
+@@ -1281,8 +3696,11 @@ vk::ImageView Surface::CopyImageView() noexcept {
          .dst_image = copy_handle.image,
      };
  
@@ -23099,7 +24136,7 @@ index 62c577d..a91ff2d 100644
          std::array pre_barriers = {
              vk::ImageMemoryBarrier{
                  .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
-@@ -1444,8 +3852,10 @@ void Surface::BlitScale(const VideoCore::TextureBlit& blit, bool up_scale) {
+@@ -1444,8 +3862,10 @@ void Surface::BlitScale(const VideoCore::TextureBlit& blit, bool up_scale) {
      const auto src_type = up_scale ? Type::Base : Type::Scaled;
      const auto dst_type = up_scale ? Type::Scaled : Type::Base;
  
@@ -23112,7 +24149,7 @@ index 62c577d..a91ff2d 100644
          const std::array source_offsets = {
              vk::Offset3D{static_cast<s32>(blit.src_rect.left),
                           static_cast<s32>(blit.src_rect.bottom), 0},
-@@ -1612,11 +4022,41 @@ Framebuffer::Framebuffer(TextureRuntime& runtime, const VideoCore::FramebufferPa
+@@ -1612,11 +4032,41 @@ Framebuffer::Framebuffer(TextureRuntime& runtime, const VideoCore::FramebufferPa
  }
  
  Framebuffer::~Framebuffer() {
@@ -23154,11 +24191,30 @@ index 62c577d..a91ff2d 100644
  Sampler::Sampler(TextureRuntime& runtime, const VideoCore::SamplerParams& params) {
      using TextureConfig = VideoCore::SamplerParams::TextureConfig;
  
+@@ -1673,11 +4123,14 @@ Sampler::~Sampler() = default;
+ 
+ DebugScope::DebugScope(TextureRuntime& runtime, Common::Vec4f color, std::string_view label)
+     : scheduler{runtime.GetScheduler()},
+-      has_debug_tool{runtime.GetInstance().HasDebuggingToolAttached()} {
+-    if (!has_debug_tool) {
+-        return;
++      has_debug_tool{runtime.HasDebuggingToolAttached()} {
++    if (has_debug_tool) [[unlikely]] {
++        Begin(color, std::string(label));
+     }
+-    scheduler.Record([color, label = std::string(label)](vk::CommandBuffer cmdbuf) {
++}
++
++void DebugScope::Begin(Common::Vec4f color, std::string label) {
++    scheduler.Record([color, label = std::move(label)](vk::CommandBuffer cmdbuf) {
+         const vk::DebugUtilsLabelEXT debug_label = {
+             .pLabelName = label.data(),
+             .color = std::array{color[0], color[1], color[2], color[3]},
 diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.h b/src/video_core/renderer_vulkan/vk_texture_runtime.h
-index b10fd4d..c9f1f5d 100644
+index b10fd4d..8878727 100644
 --- a/src/video_core/renderer_vulkan/vk_texture_runtime.h
 +++ b/src/video_core/renderer_vulkan/vk_texture_runtime.h
-@@ -4,7 +4,16 @@
+@@ -4,7 +4,17 @@
  
  #pragma once
  
@@ -23167,6 +24223,7 @@ index b10fd4d..c9f1f5d 100644
 +#include <memory>
 +#include <optional>
  #include <span>
++#include <string>
 +#include <string_view>
 +#include <unordered_set>
 +#include <utility>
@@ -23175,7 +24232,18 @@ index b10fd4d..c9f1f5d 100644
  #include "video_core/rasterizer_cache/framebuffer_base.h"
  #include "video_core/rasterizer_cache/rasterizer_cache_base.h"
  #include "video_core/rasterizer_cache/surface_base.h"
-@@ -138,6 +147,12 @@ public:
+@@ -119,6 +129,10 @@ public:
+         return instance;
+     }
+ 
++    bool HasDebuggingToolAttached() const noexcept {
++        return instance.HasDebuggingToolAttached();
++    }
++
+     bool SupportsCustomFormat(VideoCore::CustomPixelFormat pixel_format) const {
+         return instance.GetTraits(pixel_format).transfer_support;
+     }
+@@ -138,6 +152,12 @@ public:
      /// safely deleted.
      u64 GetResourceFreeTick();
  
@@ -23188,7 +24256,7 @@ index b10fd4d..c9f1f5d 100644
      /// Submits and waits for current GPU work.
      void Finish();
  
-@@ -167,11 +182,158 @@ public:
+@@ -167,11 +187,158 @@ public:
      /// Returns true if the provided pixel format needs convertion
      bool NeedsConversion(const Surface& surface) const;
  
@@ -23347,7 +24415,7 @@ index b10fd4d..c9f1f5d 100644
      const Instance& instance;
      Scheduler& scheduler;
      RenderManager& renderpass_cache;
-@@ -179,6 +341,67 @@ private:
+@@ -179,6 +346,67 @@ private:
      StreamBuffer upload_buffer;
      StreamBuffer download_buffer;
      u32 num_swapchain_images;
@@ -23415,7 +24483,7 @@ index b10fd4d..c9f1f5d 100644
  };
  
  class Surface : public VideoCore::SurfaceBase {
-@@ -189,6 +412,7 @@ public:
+@@ -189,6 +417,7 @@ public:
                       const VideoCore::SurfaceFlagBits& initial_flag_bits = {});
      explicit Surface(TextureRuntime& runtime, const VideoCore::SurfaceBase& surface,
                       const VideoCore::Material* materal);
@@ -23423,7 +24491,7 @@ index b10fd4d..c9f1f5d 100644
  
      Surface(const Surface&) = delete;
      Surface& operator=(const Surface&) = delete;
-@@ -196,6 +420,61 @@ public:
+@@ -196,6 +425,61 @@ public:
      Surface(Surface&& o) noexcept = default;
      Surface& operator=(Surface&& o) noexcept = default;
  
@@ -23485,7 +24553,7 @@ index b10fd4d..c9f1f5d 100644
      vk::ImageAspectFlags Aspect() const noexcept {
          return traits.aspect;
      }
-@@ -227,6 +506,17 @@ public:
+@@ -227,6 +511,17 @@ public:
          return res_scale;
      }
  
@@ -23503,7 +24571,7 @@ index b10fd4d..c9f1f5d 100644
      /// Returns a copy of the upscaled image handle, used for feedback loops.
      vk::ImageView CopyImageView() noexcept;
  
-@@ -248,10 +538,25 @@ public:
+@@ -248,10 +543,25 @@ public:
  
      /// Returns the R32 image view used for atomic load/store.
      vk::ImageView StorageView() noexcept {
@@ -23529,7 +24597,7 @@ index b10fd4d..c9f1f5d 100644
      /// Uploads pixel data in staging to a rectangle region of the surface texture
      void Upload(const VideoCore::BufferTextureCopy& upload, const VideoCore::StagingData& staging);
  
-@@ -275,6 +580,10 @@ public:
+@@ -275,6 +585,10 @@ public:
      vk::PipelineStageFlags PipelineStageFlags() const noexcept;
  
  private:
@@ -23540,7 +24608,7 @@ index b10fd4d..c9f1f5d 100644
      /// Performs blit between the scaled/unscaled images
      void BlitScale(const VideoCore::TextureBlit& blit, bool up_scale);
  
-@@ -294,6 +603,27 @@ public:
+@@ -294,6 +608,27 @@ public:
      vk::UniqueImageView storage_view;
      bool is_framebuffer{};
      bool is_storage{};
@@ -23568,7 +24636,7 @@ index b10fd4d..c9f1f5d 100644
  };
  
  class Framebuffer : public VideoCore::FramebufferParams {
-@@ -307,7 +637,7 @@ public:
+@@ -307,7 +642,7 @@ public:
  
      Framebuffer(Framebuffer&& other) noexcept
          : VideoCore::FramebufferParams(std::move(other)), instance(other.instance),
@@ -23577,7 +24645,7 @@ index b10fd4d..c9f1f5d 100644
            image_views(std::exchange(other.image_views, {})),
            framebuffer(std::exchange(other.framebuffer, VK_NULL_HANDLE)),
            render_pass(std::exchange(other.render_pass, VK_NULL_HANDLE)),
-@@ -321,6 +651,7 @@ public:
+@@ -321,6 +656,7 @@ public:
  
      Framebuffer& operator=(Framebuffer&& other) noexcept {
          VideoCore::FramebufferParams::operator=(std::move(other));
@@ -23585,7 +24653,7 @@ index b10fd4d..c9f1f5d 100644
          images = std::exchange(other.images, {});
          image_views = std::exchange(other.image_views, {});
          framebuffer = std::exchange(other.framebuffer, VK_NULL_HANDLE);
-@@ -369,8 +700,23 @@ public:
+@@ -369,8 +705,23 @@ public:
          return sample_count;
      }
  
@@ -23609,6 +24677,27 @@ index b10fd4d..c9f1f5d 100644
      // Color, Depth, ColorMSAA, DepthMSAA
      std::array<vk::Image, 4> images{};
      std::array<vk::ImageView, 4> image_views{};
+@@ -410,12 +761,18 @@ class DebugScope {
+ public:
+     template <typename... T>
+     explicit DebugScope(TextureRuntime& runtime, Common::Vec4f color,
+-                        fmt::format_string<T...> format, T... args)
+-        : DebugScope{runtime, color, fmt::format(format, std::forward<T>(args)...)} {}
++                        fmt::format_string<T...> format, T&&... args)
++        : scheduler{runtime.GetScheduler()}, has_debug_tool{runtime.HasDebuggingToolAttached()} {
++        if (has_debug_tool) [[unlikely]] {
++            Begin(color, fmt::format(format, std::forward<T>(args)...));
++        }
++    }
+     explicit DebugScope(TextureRuntime& runtime, Common::Vec4f color, std::string_view label);
+     ~DebugScope();
+ 
+ private:
++    void Begin(Common::Vec4f color, std::string label);
++
+     Scheduler& scheduler;
+     bool has_debug_tool;
+ };
 diff --git a/src/video_core/right_eye_disabler.cpp b/src/video_core/right_eye_disabler.cpp
 index 15f8d82..8a65e07 100644
 --- a/src/video_core/right_eye_disabler.cpp
