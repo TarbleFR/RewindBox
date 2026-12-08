@@ -1138,6 +1138,19 @@ présentes, 0 import interdit, `sourcePatchSha256` `68675ce6…`, validé par `l
 `f103d2f8…` et `desmume_libretro` `d466d7e5…`) identiques octet pour octet à `16136656722`. Non livré en IPA,
 non mesuré sur iPhone.
 
+Lot direct 5 (8 décembre 2026) — optimisations de production complémentaires sur Dynarmic ARM64, shaders SPIR-V fragment, déduplication PSO Vulkan, `DirtyRegs` et audio DSP HLE :
+- Dynarmic ARM64 (`externals/dynarmic/src/dynarmic/backend/arm64/{fpsr_manager.{h,cpp},emit_arm64_memory.cpp,a32_address_space.cpp,a64_address_space.cpp,address_space.cpp}`) :
+  report du spill/reset `FPSR` (`MRS`/`MSR FPSR`) hors du chemin rapide `InlinePageTableEmit{Read,Write}Memory` vers le seul repli C++ froid (`EmitSpillRaw`/`EmitResetRaw`, respectant `emit_check_memory_abort`), garde `#ifndef NDEBUG` autour d'`Optimization::VerificationPass` en build Release, et recherche `find()` dans `AddressSpace::RelinkForDescriptor` sans insertion de seaux vides ;
+- shaders fragment SPIR-V (`spv_fs_shader_gen.cpp`) : remplacement des `OpFMin(..., 1)` / `OpFMax(..., 0)` en `[0, 1]` par `OpFClamp(..., 0, 1)` (`WriteLighting`, `can_vec4`, `AppendColorCombiner`, `AppendAlphaCombiner`, somme interne `AddThenMultiply`) afin que le GPU Apple fusionne le modificateur `.sat` à 0 cycle au lieu d'un `fmin`/`fmax` séparé ; raccourci sans `Byteround` pour `Replace(PrimaryColor)` sur le chemin RGB séparé final ; masque binaire unique `OpBitwiseAnd(index, 255)` dans `compute_lut_coord_signed` ; déblocage d'`early_alpha_test` dès qu'un accès texture tardif (`late_tex_mask != 0` ou ProcTex) peut être sauté par `OpKill` ; et `OpFma(depth, -128, 128)` pour `WriteFog` (`fog_flip`) ;
+- pipelines Vulkan, cache disque et registres sales (`vk_graphics_pipeline.cpp`, `vk_shader_disk_cache.cpp`, `dirty_regs.h`) :
+  canonisation unifiée `CanonicalizeBlendState` (partagée entre `OptimizedHash` et `Build`) masquant l'alpha mort sur `RGB565`, neutralisant l'état de mélange sur passes profondeur seule (`attachments.color == Invalid`) et sur masques d'écriture nuls ou canaux morts, et rabattant les mélanges sans effet résiduels vers `blendEnable = false` (HSR TBDR) ; déplacement de l'écriture `pl_cache` dans `if (new_pipeline)` (évite `info.Hash()` et la recherche `known_graphic_pipelines` à chaque changement de pipeline déjà connu) ; ajout des registres d'uniformes/LUT ProcTex (`proctex_noise_*`, `proctex_lut_config`, `proctex_lut_data[0..7]`) à `TexUnitsIgnore` dans `DirtyRegs::CheckFragmentShader` ;
+- audio DSP HLE (`audio_core/hle/{source.cpp,mixers.cpp}`, `audio_core/interpolate.cpp`) :
+  sortie rapide si gains nuls et boucle sans branchement en régime établi (`!ramp_active`) dans `Source::MixInto`, sortie rapide si `gain == 0.0f` dans `Mixers::DownmixAndMixIntoCurrentFrame`, et indexation locale de `{state.xn2, state.xn1}` dans `AudioInterp::StepOverSamples` sans `input.insert(input.begin(), ...)` (conserve `StereoBuffer16` en `std::deque` pour la compatibilité des sauvegardes d'état).
+Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
+`rewindbox-jit.patch` (`patchSHA256` `0adbba39a2ac8eedac780711ecd7a0855c8ec088dcea597134178205ade8c487`) et
+`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilation iOS demandée (`[libretro-source-cores]`, sans IPA) ;
+non compilé, non épinglé et non mesuré sur iPhone à ce stade.
+
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
   (effacements, HUD, ombres de jeux qui en ont, effets lisant la profondeur), FPS et `frame_ms_p95` à 9× et 10×,
