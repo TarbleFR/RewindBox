@@ -1229,7 +1229,17 @@ Lot direct 8 (8 décembre 2026) — optimisations de production ciblées à part
   extension de `tex_cache` de 8 à 64 emplacements (`(addr >> 7) ^ (addr >> 15)`), cache direct 16 emplacements en ligne pour `GetSampler()` (évite `CityHash64` + `unordered_map`), caches directs `fs_shader_cache` (16 emplacements) et `pipeline_mru` (8 emplacements) dans `ShaderDiskCache`, dimensionnement exact de `stream_buffer.Map()` aux seuls chargeurs actifs dans `SetupVertexArray()` (et saut complet si 0 chargeur actif), et pointeurs `__restrict` dans la conversion u8→u16 de `SetupIndexArray()`.
 Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
 `rewindbox-jit.patch` (`patchSHA256` `e4bc11a715f13c288c6956a3cc4474c34abb9b0d4937a13be884d7d82d58f989`) et
-`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilation iOS demandée sur `Claude` (`[libretro-source-cores]`, sans IPA).
+`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilé pour iOS sur `Claude` (commit `79611f31f`,
+run [48085766399](https://github.com/TarbleFR/RewindBox/actions/runs/48085766399), `10m08s`, 0 erreur et
+0 avertissement compilateur dans les 12 fichiers modifiés) et épinglé dans `COLLECTIONS` : collection **`16181405589`**
+(`LibretroCores-79611f31fb3b2befe6453b872c66d6902e90d88e`, `56 756 183` o, SHA-256
+`15d7629221a197a7f14259eb48b4c4fcf96835bc4575b58b47659409698f533f`), `azahar_libretro`
+`59f896e2b614d1a54a4ed9b06041ea594af524d7c231233271739722825d7294` (`17 383 904` o, Mach-O `arm64`, iOS `14.0.0`,
+SDK `26.2.0`, interface JIT 1, `jitArenaBytes=134217728`, export `_rewindbox_libretro_jit_install`, 5/5 chaînes
+attendues, 0 import interdit, `sourcePatchSha256` `e4bc11a7…`, validé par `libretro_source_collections.verify()`),
+244 autres fichiers (dont `mednafen_psx_hw_libretro` `6973f968…` Beetle PSX lot 11, `mednafen_psx_libretro`
+`43aff257…` et `desmume_libretro` `d466d7e5…`) identiques octet pour octet à `16179922405`. Non livré en IPA,
+non mesuré sur iPhone.
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
