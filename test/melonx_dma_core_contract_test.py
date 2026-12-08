@@ -168,6 +168,7 @@ from adapt_small_array_spares import BASELINE as P895_SMALL_ARRAY_SPARES  # noqa
 from adapt_native_opus import BASELINE as P895_NATIVE_OPUS, DECODER as P895_NATIVE_OPUS_DECODER  # noqa: E402
 from adapt_gpu_residual_allocations import BASELINE as P895_GPU_RESIDUAL_ALLOCATIONS, SYNCPOINT as P895_GPU_RESIDUAL_SYNCPOINT  # noqa: E402
 from adapt_index_draw_range import BASELINE as P895_INDEX_DRAW_RANGE, STATE as P895_INDEX_DRAW_RANGE_STATE  # noqa: E402
+from adapt_query_prereset_pool import BASELINE as P895_QUERY_PRERESET_POOL  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -531,7 +532,9 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            set(P895_GPU_RESIDUAL_ALLOCATIONS) |
            # After IPA 895: an indexed draw binds only the indices it draws (IndexBufferState.cs joins the changes from
            # upstream; PipelineBase.cs changed already).
-           set(P895_INDEX_DRAW_RANGE))
+           set(P895_INDEX_DRAW_RANGE) |
+           # After IPA 895: every free occlusion query of the pool is reset ahead (PipelineFull.cs changed already).
+           set(P895_QUERY_PRERESET_POOL))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1204,7 +1207,10 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_gpu_residual_allocations.py',
                                                      # After IPA 895: an indexed draw binds only the indices it draws
                                                      # (every title).
-                                                     'build-utils/melonx/adapt_index_draw_range.py'} and
+                                                     'build-utils/melonx/adapt_index_draw_range.py',
+                                                     # After IPA 895: every free occlusion query of the pool is reset
+                                                     # ahead (every title with occlusion queries).
+                                                     'build-utils/melonx/adapt_query_prereset_pool.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1330,7 +1336,8 @@ if not args.helpers_only:
     # files are members already.
     # adapt_index_draw_range joins them (340); IndexBufferState.cs joins the prepared members (258), PipelineBase.cs is
     # a member already.
-    check(len(frozen['preparationInputs']) == 340 and len(frozen['preparedMembers']) == 258, 'Wrong final composition')
+    # adapt_query_prereset_pool joins them (341); PipelineFull.cs is a member already.
+    check(len(frozen['preparationInputs']) == 341 and len(frozen['preparedMembers']) == 258, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and

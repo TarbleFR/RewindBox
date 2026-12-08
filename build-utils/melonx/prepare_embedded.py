@@ -303,6 +303,7 @@ from adapt_small_array_spares import apply as adapt_small_array_spares
 from adapt_native_opus import apply as adapt_native_opus
 from adapt_gpu_residual_allocations import apply as adapt_gpu_residual_allocations
 from adapt_index_draw_range import apply as adapt_index_draw_range
+from adapt_query_prereset_pool import apply as adapt_query_prereset_pool
 
 
 def replace_once(path, old, new):
@@ -907,6 +908,7 @@ def main():
     adapted += adapt_native_opus(source)
     adapted += adapt_gpu_residual_allocations(source)
     adapted += adapt_index_draw_range(source)
+    adapted += adapt_query_prereset_pool(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1082,7 +1084,7 @@ def main():
                  'adapt_bgc_thread_kept.py', 'adapt_keepalive_no_collection.py', 'adapt_mirror_settle.py',
                  'adapt_vertex_handle_rebind.py', 'adapt_descriptor_set_reuse.py', 'adapt_audio_output_reuse.py',
                  'adapt_small_array_spares.py', 'adapt_native_opus.py', 'adapt_gpu_residual_allocations.py',
-                 'adapt_index_draw_range.py']:
+                 'adapt_index_draw_range.py', 'adapt_query_prereset_pool.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'
