@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "987f22f7108d4dc0eb860a86bfb3e89e903dca79",
-  "run": 48175291880,
-  "job": 147863575817,
+  "source": "442a691db0c4d0aad5befde494edac2dbe577a6c",
+  "run": 48178309578,
+  "job": 147874157673,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16224777720,
-  "name": "MeloNX-engine-987f22f7108d4dc0eb860a86bfb3e89e903dca79",
-  "bytes": 102427673,
-  "sha256": "abd5349e519efdc9cd6b7aad7182520276076c6dd7d06d34d4f4b7520cf3ff55",
-  "expiresAt": "2027-03-08T22:20:27Z",
+  "artifact": 16227875070,
+  "name": "MeloNX-engine-442a691db0c4d0aad5befde494edac2dbe577a6c",
+  "bytes": 102425178,
+  "sha256": "5a9167385b696d009166e1da54b0ebd1b0f8e6f3973c36b6db372c17e1f98235",
+  "expiresAt": "2027-03-08T22:37:11Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "e433066b10a624d074409d21199a473bc7fe0fcec6542b22531536ffb4d31c3e",
-      "bytes": 39885824
+      "sha256": "b7ae69d2d184f524af139e1da07ce97f9531b2ecb67c76c469d78f085ae99c4c",
+      "bytes": 39885816
     },
     "iossimulator-arm64": {
-      "sha256": "a23fe0c8592aec5b3a43dfe71e9ab5150b0c9f7916e109ae62498b1464324d2d",
-      "bytes": 40214040
+      "sha256": "ceb78a0b31718fe1b9ea320116766b8e0992bc2db6d737ddb30c2202d3ba5bac",
+      "bytes": 40214024
     }
   },
   "identities": {
-    "ios-arm64": "fb791840fa6421430b74d21ec8823e08f90506b59e35988175c7411297318980",
-    "iossimulator-arm64": "3be885a1524fbf3392e5c212bc0e6c9f5512f8184c890fc4563b86ad41e31c27"
+    "ios-arm64": "b367125660fcfd991e56d56458c6fb51f2e71c972a6628a367614efa79d948fb",
+    "iossimulator-arm64": "91b493dda9c67178c60f5b897bc17a9b8496dba94333c1ac1f47fb016603d84d"
   },
-  "contractSha256": "c711cedfa002e421d799866d8987c14041469667efa13502c7d3d39e9cbf7eac",
-  "resultSha256": "13264280bffffa80074d5a56e3527bcd35a45fc165d2dea9986f0e2611e831a8",
-  "packagedFingerprint": "11fbcb1e78b9b5ef1c7ee846e16d8433249d43897c371bf3f420c9e61e20c8ab",
+  "contractSha256": "061c30acf20dc51afe1ebe0e1190007b75a6402a09ab986db20bf8090ca6c5d7",
+  "resultSha256": "fb542351d6163351c570944087b322cda96347bc80012c6195e2eeebe53ee2d1",
+  "packagedFingerprint": "c85c89763653a59570be7ad86b8ea24acf3e3e9aab1927cd27d61d7c45742ed0",
   "replaces": {
-    "source": "d09f70b37559fb326bbbbfe8b624614727d8069c",
-    "run": 48165481691,
-    "artifact": 16220845598,
-    "packagedFingerprint": "77c0f2a08f8e8a0b8d57d32df1990989a94dc50c61eb9cc4cd0bab8a92d57417",
-    "reason": "Lots 28-31 (cumulative verified build-smoke on 987f22f71, replacing Lot 27 d09f70b37): Lot 28 (0ed114a7d, adapt_vertex_canonical_key_inline_auto_and_gpu_allocs, 6 files): canonicalize MoltenVK dynamic vertex input keys across draw/warm-up/replay (targeting 40/51 late vertex-input PSO variants = 6,597 ms in Hogwarts segment 6), inline Auto<T>.Get fast path (>3M calls/5 s), and reuse cleared GPU BufferManager/BufferCache scratch arrays; Lot 29 (17f15dc5b, adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io, 7 files, DiskCacheCommon.cs joins from upstream): lazy secondary Vulkan TextureViews (_imageViewDraw/_imageViewIdentity/_imageView2dArray), extend compressed read-only iOS image placement heap cap to 1.5 MiB (1024x1024 mipmapped textures share 4 MiB MTLHeaps), BufferHolder _hasConvertedBuffers O(1) SignalWrite guard + lazy _decrementReferenceCount delegate, MultiFenceHolder/BufferUsageBitmap inlining + combined AddReadWrite + single-unit fast path, 64 KiB SequentialScan FileStream in DiskCacheCommon.OpenFile, and O(N log N) pre-sized List + eager warm-boot clear in ParallelDiskCacheLoader (SSBU ~12.6k shader launch speed); Lot 30 (871a0b4c3 + aa2ff2968, adapt_shader_spec_lean_bindings_and_buffer_alloc_trims, 5 files, CachedShaderBindings.cs + ShaderProgramInfo.cs join from upstream): lean ShaderSpecializationState (lazy dictionaries, 2 ints replacing Dictionary<bool, int>, post-Prepare dictionary release, O(1) null-table MatchesTexture/MatchesImage, byte-identical disk serialization), ReadOnlyCollection<T>.Empty in ShaderProgramInfo, zero-LINQ CachedShaderBindings, lazy Lock + lazy delegates in GPU Buffer (replacing undisposed per-buffer ReaderWriterLockSlim), and lazy Texture._views; Lot 31 (ae8b2187b, adapt_inline_texture_binding_buffer_hits_and_inline_pool_owner, 4 files): inline single-slot TexturePoolOwner storage under a Lock with lazy _extraPoolOwners (keeping .ChannelMemoryManager invariant == 1), active-stage bitmasks in TextureBindingsManager (BitOperations.TrailingZeroCount + stage-0 CommitRenderScale early exit), and AggressiveInlining on BufferCache hit/range lookups and TextureView GetImageView/PrepareForUsage/ClearUsage. Checked: control_source round-trip parity (Lots 28/29/30/31), ORDER (221), contract helpers (70 checks), LF parity (605 checks, prod=205, prepInputs=358, preparedMembers=284), dependency recovery (24 checks), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48175291880). Not yet delivered in a new IPA or measured on physical iPhone."
+    "source": "987f22f7108d4dc0eb860a86bfb3e89e903dca79",
+    "run": 48175291880,
+    "artifact": 16224777720,
+    "packagedFingerprint": "11fbcb1e78b9b5ef1c7ee846e16d8433249d43897c371bf3f420c9e61e20c8ab",
+    "reason": "Lot 32 (verified build-smoke on 442a691db, replacing Lots 28-31 987f22f71): adapt_inline_region_handles_lazy_texture_group_and_unified_cap (8 already-changed files, 0 new upstream files): (1) RegionHandle.cs: drop unread _regions/_guestRegions Lists, store up to 3 VirtualRegions inline (_region0/_region1/_region2) with lazy _extraRegions overflow List, allocate _preActionLock lazily via Interlocked.CompareExchange, iterate inline without List enumerators, and clear region references inside TrackingLock on Dispose() (eliminating 7 Gen2 heap objects / ~264 B net per 4 KiB granular RegionHandle); (2) MultiRegionHandle.cs: remove handles.Cast<RegionHandle>() LINQ allocation on buffer merges; (3) TextureCache.cs, TextureGroup.cs & TextureGroupHandle.cs: lazily allocate incompatibleOverlaps, _incompatibleOverlaps, _overlaps (locking on the internal handle instance), and _dependencies (preserving public List properties and DeferCopy Modified=false invariant), add SignalOverlapsModifiedDirty helpers, and replace LINQ .Any/.RemoveAll/Array.Exists/empty ToArray() with direct loops; (4) Buffer.cs: raise UnifiedBufferMaxSize from 64 MiB to 256 MiB for large zero-copy unified buffers (with clean fallback if import fails); (5) BufferHolder.cs: lazily allocate ReaderWriterLockSlim _flushLock on first GetData() instead of eagerly on every Vulkan BufferHolder; (6) ShaderInfoBuilder.cs: reuse ReadOnlyCollection<T>.Empty singletons for empty descriptor/usage sets. Checked: control_source round-trip parity (Lot 32), ORDER (222), contract helpers (70 checks), LF parity (605 checks, prod=205, prepInputs=359, preparedMembers=284), dependency recovery (24 checks), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48178309578). Not yet delivered in a new IPA or measured on physical iPhone."
   }
 }
