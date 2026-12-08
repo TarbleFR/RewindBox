@@ -309,6 +309,7 @@ from adapt_descriptor_cache_image_pools_and_gpu_paths import apply as adapt_desc
 from adapt_inline_helper_and_sampler_leases import apply as adapt_inline_helper_and_sampler_leases
 from adapt_buffer_array_handles_dma_simd_and_fence_mask import apply as adapt_buffer_array_handles_dma_simd_and_fence_mask
 from adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths import apply as adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths
+from adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks import apply as adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks
 
 
 def replace_once(path, old, new):
@@ -919,6 +920,7 @@ def main():
     adapted += adapt_inline_helper_and_sampler_leases(source)
     adapted += adapt_buffer_array_handles_dma_simd_and_fence_mask(source)
     adapted += adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths(source)
+    adapted += adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1099,7 +1101,8 @@ def main():
                  'adapt_descriptor_cache_image_pools_and_gpu_paths.py',
                  'adapt_inline_helper_and_sampler_leases.py',
                  'adapt_buffer_array_handles_dma_simd_and_fence_mask.py',
-                 'adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths.py']:
+                 'adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths.py',
+                 'adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'

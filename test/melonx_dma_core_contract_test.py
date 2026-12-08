@@ -173,6 +173,11 @@ from adapt_descriptor_cache_image_pools_and_gpu_paths import BASELINE as P898_LO
 from adapt_inline_helper_and_sampler_leases import BASELINE as P898_LOT17, SAMPLER_HOLDER as P898_LOT17_SAMPLER_HOLDER  # noqa: E402
 from adapt_buffer_array_handles_dma_simd_and_fence_mask import BASELINE as P898_LOT18, OFFSET_CALC as P898_LOT18_OFFSET_CALC  # noqa: E402
 from adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths import BASELINE as P899_LOT19, POOL_CACHE as P899_LOT19_POOL_CACHE  # noqa: E402
+from adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks import (  # noqa: E402
+    BASELINE as P899_LOT20,
+    RENDER_PASS_KEY as P899_LOT20_RPK,
+    VERTEX_BUFFER_STATE as P899_LOT20_VBS,
+)
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -554,7 +559,14 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # TextureBindingsManager pool retention, content-addressed + incremental CacheEntryFromBuffer &
            # TextureArray tight-range SetRange, and O(1) 2-way WrittenSetCache + Reserve<T> + CmdBindDescriptorSets
            # dedup (PoolCache.cs joins from upstream).
-           set(P899_LOT19))
+           set(P899_LOT19) |
+           # IPA 899 lot 20 (adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks): full render-target
+           # reuse (active + inactive), zero-alloc RenderPassCacheKey, GPU BufferManager dirty checks + active VB
+           # slice, ThreadedPipeline UBO/read-only SSBO delta filter, BufferMap Null fast paths, in-place
+           # VertexBufferState reuse, and bitmask/shift BufferUsageBitmap (VertexBufferState.cs and
+           # RenderPassCacheKey.cs join from upstream; ThreadedPipeline.cs, BufferMap.cs, BufferUsageBitmap.cs enter
+           # productionChanges from baselinePreparedMembers).
+           set(P899_LOT20))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -941,8 +953,10 @@ if not args.helpers_only:
     # Ryujinx.Graphics.Vulkan/SamplerHolder.cs (adapt_inline_helper_and_sampler_leases) (171);
     # Ryujinx.Graphics.Texture/OffsetCalculator.cs (adapt_buffer_array_handles_dma_simd_and_fence_mask) (172);
     # Ryujinx.Graphics.Gpu/Image/PoolCache.cs
-    # (adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths) (173).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 173 and
+    # (adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths) (173);
+    # ThreadedPipeline.cs, BufferMap.cs, BufferUsageBitmap.cs, VertexBufferState.cs and RenderPassCacheKey.cs
+    # (adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks) (178).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 178 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1255,7 +1269,13 @@ if not args.helpers_only:
                                                      # + incremental buffer-array cache & tight TextureArray SetRange, and
                                                      # O(1) 2-way descriptor cache + Reserve<T> + CmdBindDescriptorSets
                                                      # dedup (every title).
-                                                     'build-utils/melonx/adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths.py'} and
+                                                     'build-utils/melonx/adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths.py',
+                                                     # IPA 899 lot 20: full render-target reuse, zero-alloc
+                                                     # RenderPassCacheKey, GPU BufferManager dirty checks + active VB
+                                                     # slice, ThreadedPipeline UBO/SSBO delta filter, BufferMap Null fast
+                                                     # paths, in-place VertexBufferState reuse, and bitmask/shift
+                                                     # BufferUsageBitmap (every title).
+                                                     'build-utils/melonx/adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1293,6 +1313,9 @@ if not args.helpers_only:
         P898_LOT18_OFFSET_CALC,
         # IPA 899 lot 19: PoolCache (adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths).
         P899_LOT19_POOL_CACHE,
+        # IPA 899 lot 20: VertexBufferState and RenderPassCacheKey (adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks).
+        P899_LOT20_VBS,
+        P899_LOT20_RPK,
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1399,7 +1422,9 @@ if not args.helpers_only:
     # members (261), its three other files are members already.
     # adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths joins them (346); PoolCache.cs joins the
     # prepared members (262), its five other files are members already.
-    check(len(frozen['preparationInputs']) == 346 and len(frozen['preparedMembers']) == 262, 'Wrong final composition')
+    # adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks joins them (347); VertexBufferState.cs and
+    # RenderPassCacheKey.cs join the prepared members (264), its seven other files are members already.
+    check(len(frozen['preparationInputs']) == 347 and len(frozen['preparedMembers']) == 264, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and

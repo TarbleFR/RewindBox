@@ -230,7 +230,8 @@
   "build-utils/melonx/adapt_descriptor_cache_image_pools_and_gpu_paths.py",
   "build-utils/melonx/adapt_inline_helper_and_sampler_leases.py",
   "build-utils/melonx/adapt_buffer_array_handles_dma_simd_and_fence_mask.py",
-  "build-utils/melonx/adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths.py"
+  "build-utils/melonx/adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths.py",
+  "build-utils/melonx/adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -254,6 +255,7 @@
   "src/Ryujinx.Graphics.GAL/IRenderer.cs",
   "src/Ryujinx.Graphics.GAL/ITexture.cs",
   "src/Ryujinx.Graphics.GAL/ITextureArray.cs",
+  "src/Ryujinx.Graphics.GAL/Multithreading/BufferMap.cs",
   "src/Ryujinx.Graphics.GAL/Multithreading/Commands/ImageArray/ImageArraySetImagesCommand.cs",
   "src/Ryujinx.Graphics.GAL/Multithreading/Commands/Program/ProgramCheckLinkCommand.cs",
   "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetSamplersCommand.cs",
@@ -265,6 +267,7 @@
   "src/Ryujinx.Graphics.GAL/Multithreading/Resources/ThreadedTexture.cs",
   "src/Ryujinx.Graphics.GAL/Multithreading/Resources/ThreadedTextureArray.cs",
   "src/Ryujinx.Graphics.GAL/Multithreading/ThreadedHelpers.cs",
+  "src/Ryujinx.Graphics.GAL/Multithreading/ThreadedPipeline.cs",
   "src/Ryujinx.Graphics.GAL/Multithreading/ThreadedRenderer.cs",
   "src/Ryujinx.Graphics.GAL/ProgramPipelineState.cs",
   "src/Ryujinx.Graphics.GAL/ShaderSource.cs",
@@ -322,6 +325,7 @@
   "src/Ryujinx.Graphics.Vulkan/BitMapStruct.cs",
   "src/Ryujinx.Graphics.Vulkan/BufferHolder.cs",
   "src/Ryujinx.Graphics.Vulkan/BufferManager.cs",
+  "src/Ryujinx.Graphics.Vulkan/BufferUsageBitmap.cs",
   "src/Ryujinx.Graphics.Vulkan/CommandBufferPool.cs",
   "src/Ryujinx.Graphics.Vulkan/DescriptorSetManager.cs",
   "src/Ryujinx.Graphics.Vulkan/DescriptorSetUpdater.cs",
@@ -343,6 +347,7 @@
   "src/Ryujinx.Graphics.Vulkan/PipelineLayoutCacheEntry.cs",
   "src/Ryujinx.Graphics.Vulkan/PipelineState.cs",
   "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueueEvent.cs",
+  "src/Ryujinx.Graphics.Vulkan/RenderPassCacheKey.cs",
   "src/Ryujinx.Graphics.Vulkan/ResourceArray.cs",
   "src/Ryujinx.Graphics.Vulkan/SamplerHolder.cs",
   "src/Ryujinx.Graphics.Vulkan/Shader.cs",
@@ -352,6 +357,7 @@
   "src/Ryujinx.Graphics.Vulkan/TextureArray.cs",
   "src/Ryujinx.Graphics.Vulkan/TextureStorage.cs",
   "src/Ryujinx.Graphics.Vulkan/TextureView.cs",
+  "src/Ryujinx.Graphics.Vulkan/VertexBufferState.cs",
   "src/Ryujinx.Graphics.Vulkan/VertexBufferUpdater.cs",
   "src/Ryujinx.Graphics.Vulkan/VulkanInitialization.cs",
   "src/Ryujinx.Graphics.Vulkan/VulkanRenderer.cs",
@@ -785,6 +791,7 @@
     "src/Ryujinx.Graphics.GAL/IRenderer.cs",
     "src/Ryujinx.Graphics.GAL/ITexture.cs",
     "src/Ryujinx.Graphics.GAL/ITextureArray.cs",
+    "src/Ryujinx.Graphics.GAL/Multithreading/BufferMap.cs",
     "src/Ryujinx.Graphics.GAL/Multithreading/Commands/ImageArray/ImageArraySetImagesCommand.cs",
     "src/Ryujinx.Graphics.GAL/Multithreading/Commands/Program/ProgramCheckLinkCommand.cs",
     "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetSamplersCommand.cs",
@@ -796,6 +803,7 @@
     "src/Ryujinx.Graphics.GAL/Multithreading/Resources/ThreadedTexture.cs",
     "src/Ryujinx.Graphics.GAL/Multithreading/Resources/ThreadedTextureArray.cs",
     "src/Ryujinx.Graphics.GAL/Multithreading/ThreadedHelpers.cs",
+    "src/Ryujinx.Graphics.GAL/Multithreading/ThreadedPipeline.cs",
     "src/Ryujinx.Graphics.GAL/Multithreading/ThreadedRenderer.cs",
     "src/Ryujinx.Graphics.GAL/ProgramPipelineState.cs",
     "src/Ryujinx.Graphics.GAL/ShaderSource.cs",
@@ -857,6 +865,7 @@
     "src/Ryujinx.Graphics.Vulkan/BitMapStruct.cs",
     "src/Ryujinx.Graphics.Vulkan/BufferHolder.cs",
     "src/Ryujinx.Graphics.Vulkan/BufferManager.cs",
+    "src/Ryujinx.Graphics.Vulkan/BufferUsageBitmap.cs",
     "src/Ryujinx.Graphics.Vulkan/CommandBufferPool.cs",
     "src/Ryujinx.Graphics.Vulkan/DescriptorSetManager.cs",
     "src/Ryujinx.Graphics.Vulkan/DescriptorSetUpdater.cs",
@@ -876,6 +885,7 @@
     "src/Ryujinx.Graphics.Vulkan/PipelineLayoutCacheEntry.cs",
     "src/Ryujinx.Graphics.Vulkan/PipelineState.cs",
     "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueueEvent.cs",
+    "src/Ryujinx.Graphics.Vulkan/RenderPassCacheKey.cs",
     "src/Ryujinx.Graphics.Vulkan/ResourceArray.cs",
     "src/Ryujinx.Graphics.Vulkan/SamplerHolder.cs",
     "src/Ryujinx.Graphics.Vulkan/Shader.cs",
@@ -885,6 +895,7 @@
     "src/Ryujinx.Graphics.Vulkan/TextureArray.cs",
     "src/Ryujinx.Graphics.Vulkan/TextureStorage.cs",
     "src/Ryujinx.Graphics.Vulkan/TextureView.cs",
+    "src/Ryujinx.Graphics.Vulkan/VertexBufferState.cs",
     "src/Ryujinx.Graphics.Vulkan/VertexBufferUpdater.cs",
     "src/Ryujinx.Graphics.Vulkan/VulkanInitialization.cs",
     "src/Ryujinx.Graphics.Vulkan/VulkanRenderer.cs",
@@ -1956,6 +1967,41 @@
      "reportPath": [
       "finalSource",
       "src/Ryujinx.Graphics.Gpu/Image/PoolCache.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/VertexBufferState.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Vulkan/VertexBufferState.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/RenderPassCacheKey.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Vulkan/RenderPassCacheKey.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.GAL/Multithreading/ThreadedPipeline.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.GAL/Multithreading/ThreadedPipeline.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.GAL/Multithreading/BufferMap.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.GAL/Multithreading/BufferMap.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/BufferUsageBitmap.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Vulkan/BufferUsageBitmap.cs"
      ]
     }
    ]
