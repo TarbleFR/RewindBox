@@ -620,6 +620,24 @@ COLLECTIONS = {
                       name='LibretroCores-2e02b364bfd0e0aa6747f417b48202ad9150c388', bytes=56798670,
                       sha256='45c0e06e8055c70e13e624c9d9a0d1a5d97daf9365ffd2d16a1181808b8566f7',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW lot 14 (native/beetle-psx at 845cc4c2f, patch 59e18b06): physical telemetry from IPA 902
+    # (16203895915, Live Debug c7233ff9 segment 7, Crash Bandicoot PAL x16) showed Bonus Round locked at 50.0 Hz
+    # (fence_wait_ms 1.85 ms, Lightrec avg. IPI 9.84 -> 8.598) while Native Fortress hit 45.3-46.3 Hz
+    # (fence_wait_ms 17-21 ms) correlating with +224/+240/+256 MiB scaled_framebuffer fallback and 128 MiB scanout
+    # copy; fixes in rhi/rhi_lib_vulkan.c: conservative double-precision convex polygon opaque cover rasterizer
+    # (renderer_rasterize_opaque_convex_poly), anti-merge Buffer A/B flush in fbatlas_write_fragment (vertical span
+    # > 256), LCC-enabled scaled_framebuffer without VK_IMAGE_USAGE_STORAGE_BIT when msaa == 1 via validated 332-word
+    # fragment resolve shader (resolve_to_scaled_frag_spv, lazy renderer_ensure_scaled_fb_storage on compute blits),
+    # zero-copy RedirectSlot scanout ring borrowing with COW/detach guards + automatic backoff + 4-aligned shift
+    # anchor, and dedicated allocation for ImageDomain_Transient (MTLStorageModeMemoryless) + heap->blocks recycle
+    # fix; compared member by member with 16203895915, only mednafen_psx_hw_libretro (8ba022b9...), identity.json
+    # and Libretro-Licenses/LIBRETRO_CORES.txt differ: azahar_libretro (5a04f3af..., direct lot 11),
+    # mednafen_psx_libretro (6d18fbc9..., Beetle PSX SW lot 12), desmume_libretro (d466d7e5...) and all 241 other
+    # files (244 total) are byte for byte identical.
+    16220956236: dict(run=48165714130, source='845cc4c2f1a0d0008b86574121a6984a44207c6b',
+                      name='LibretroCores-845cc4c2f1a0d0008b86574121a6984a44207c6b', bytes=56806769,
+                      sha256='f36f13f599525c699d7aaf9ff790b8699693414eda7258750737ecd53601fddd',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
