@@ -948,8 +948,12 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   // regressive per-title overrides from IPA 877/879 were removed so audited engine defaults apply.
   int metalFxProfile = setenv("S2A_RB_TENSOR_METALFX", allTitles, 0) ||
                        setenv("S2A_RB_DLSS_METALFX", allTitles, 0);
+  // Preload known shaders and archived pipelines on the loading screen before frame 1
+  // (DM_PSO_PREPARE=1, capped to DM_PSO_PREPARE_MAX_MS=30 s with "Play now" skip after 8 s;
+  // env.txt overrides via overwrite=0).
   int coldCacheProfile = setenv("S2A_RB_NVN2_DISK_CACHE", allTitles, 0) ||
-                         setenv("S2A_RB_PREWARM_AUX", allTitles, 0);
+                         setenv("S2A_RB_PREWARM_AUX", allTitles, 0) ||
+                         setenv("DM_PSO_PREPARE", allTitles, 0);
   // Frame generation for every game (engine rb_fg.h, MetalFX frame interpolation, iOS 26), off unless the player enabled it; its display
   // rate is exported by S2ArmSettingsPrepareLaunch. S2A_RB_FI_ALL (the legacy adaptive key) is read by the engine only under S2A_RB_FG=0.
   // Universal shadow scaling (S2A_RB_SHADOW_SCALE, exported by S2ArmSettingsPrepareLaunch on launch and resume),

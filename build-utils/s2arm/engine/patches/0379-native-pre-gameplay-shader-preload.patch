@@ -1,0 +1,505 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 27dac6f35..4761d7297 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -304,7 +304,7 @@ static int rb_thermal_pacing(void) {
+     return rb_direct_apple() && rb_pacing_setting(&option, "S2A_RB_THERMAL_PACING");
+ }
+ static _Atomic int g_rb_tiers_option, g_rb_live_option;
+-static _Thread_local int rb_startup_worker, rb_cold_worker;
++static _Thread_local int rb_startup_worker, rb_cold_worker, rb_warm_fair_floor;
+ static _Atomic unsigned rb_tier_cold_active;
+ static int rb_startup_tiers(void) {
+     return (nvn_rb_thermal_scope() || rb_thermal_pacing()) && rb_pacing_setting(&g_rb_tiers_option,"S2A_RB_PREWARM_TIERS");
+@@ -18170,7 +18170,7 @@ static NSArray<WarmTask *> *warm_parse_list(NSArray<NSString *> *paths, long *li
+                 }
+             }
+             if (rb_pso_cap_on() && t->kind)
+-                t->recent=(hotPhase && ([path isEqual:userPath] || [path isEqual:referenceList] || [hot containsObject:line])) ||
++                t->recent=(hotPhase && ([path isEqual:userPath] || [path isEqual:referenceList] || fromHistory || [hot containsObject:line])) ||
+                           rb_recent_task(t,recent,legacy);
+             if (required) { t->reference=reference; atomic_fetch_add(&reference->remaining,1); }
+             if (required || (t->referenceIdentity && !t->externalOnly)) [referenceTasks addObject:t];
+@@ -18373,7 +18373,9 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         }
+         // warm_prepare's foreground workers do not run inside rb_run_tiers.
+         // Its primary worker shares the nominal lease with strict verification.
+-        int startup = background ? rb_startup_worker : RB_LEASE_FOREGROUND;
++        int startup = !background ? RB_LEASE_FOREGROUND
++                    : (rb_startup_worker || rb_warm_fair_floor) ? RB_LEASE_HOT_TIER
++                    : RB_LEASE_OPTIONAL;
+         if (i < 0 && w >= 0 && !rb_spec_take_for(w, startup, lease)) {
+ #ifdef RB_REF_TEST_HELD_PICK
+             RB_REF_TEST_HELD_PICK(w);
+@@ -18688,11 +18690,21 @@ static void warm_background_rows(NSArray<WarmTask *> *tasks, _Atomic long *next,
+         rb_spec_done(&lease); rb_ref_task_done(tasks[(NSUInteger)i]->reference);
+     }
+ }
++static NSArray<WarmTask *> *g_rb_prep_hot_tasks;
++static NSArray<NSString *> *g_rb_prep_cold_paths;
++static NSMutableSet<NSString *> *g_rb_prep_seen;
++static NSString *g_rb_prep_ref;
++static void rb_warm_complete_hot(BOOL fg_completed);
++static void rb_split_manifests(NSArray<NSString *> *paths, NSMutableArray *hot, NSMutableArray *cold);
+ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePreparation) {
+     int workers = prepare_workers(); long n = (long)tasks.count; uint64_t t0 = bp_now(), lim = (uint64_t)prepare_max_ms() * 1000000ull, stall = (uint64_t)prepare_stall_ms() * 1000000ull;
+     BOOL migration = referencePreparation && rb_ref_path() != nil;
+     BOOL thermal = rb_kart_thermal_workers();
+-    if (thermal && !migration) workers=MIN(workers,2);
++    if (thermal && !migration) {
++        rb_spec_level();
++        int fair = atomic_load_explicit(&g_spec_why, memory_order_relaxed) == RB_SPEC_FAIR;
++        workers = MIN(workers, fair ? 2 : 4);
++    }
+     long frontCount=n;
+     if (migration) {
+         // warm_parse puts every required R and its stages first. Optional rows
+@@ -18708,29 +18720,46 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
+     atomic_store(&g_wp_total, lines); atomic_store(&g_wp_phase, WARM_FRONT);
+     __block _Atomic long next = 0; __block _Atomic int stop = 0;   // stop：到点放行后满核的准备工人不再领新行（剩下的交后台低优先，见下）
+     dispatch_group_t g = dispatch_group_create();
+-    qos_class_t frontQos = thermal && !migration ? QOS_CLASS_UTILITY : QOS_CLASS_USER_INITIATED;
+-    for (int w = 0; w < workers; w++) dispatch_group_async(g, dispatch_get_global_queue(frontQos, 0), ^{
+-        for (;;) {
+-            if (atomic_load(&stop)) break;
+-            int lease;
+-            long i=warm_pick_row(&next,frontCount,referencePreparation || thermal ? w : -1,&lease,migration,NO);
+-            if (i<0 || dm_gfx_session_stopping()) { rb_spec_done(&lease); break; }
+-            WarmTask *task=tasks[(NSUInteger)i];
+-            WARM_PREPARE_TASK(task);
+-            rb_spec_done(&lease);
+-            rb_ref_task_done(task->reference);
+-        }
+-    });
++    qos_class_t frontQos = QOS_CLASS_USER_INITIATED;
++    if (thermal && !migration && atomic_load_explicit(&g_spec_why, memory_order_relaxed) != RB_SPEC_CLEAR)
++        frontQos = QOS_CLASS_DEFAULT;
++    for (int w = 0; w < workers; w++) {
++        dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, frontQos, 0, ^{
++            for (;;) {
++                if (atomic_load(&stop)) break;
++                int lease;
++                long i=warm_pick_row(&next,frontCount,referencePreparation || thermal ? w : -1,&lease,migration,NO);
++                if (i<0 || dm_gfx_session_stopping() || nvn_be_stopping()) { rb_spec_done(&lease); break; }
++                WarmTask *task=tasks[(NSUInteger)i];
++                WARM_PREPARE_TASK(task);
++                rb_spec_done(&lease);
++                rb_ref_task_done(task->reference);
++            }
++        });
++        dispatch_group_async(g, dispatch_get_global_queue(frontQos, 0), work);
++#if !__has_feature(objc_arc)
++        Block_release(work);
++#endif
++    }
+     int shown = 0, late = 0; long seen = -1; uint64_t moved = t0;
+     int front = s2a_front_warm_tick(0, lines) >= 0;   // a front end decides when to stop waiting (it was told the total); else this file's guards
+     while (dispatch_group_wait(g, dispatch_time(DISPATCH_TIME_NOW, 50 * (int64_t)NSEC_PER_MSEC))) {
+         uint64_t now = bp_now(), el = now - t0; long done = g_warm_done; double rest = done ? (double)el * (double)(lines - done) / (double)done : 1e18;
+         if (done != seen) { seen = done; moved = now; }
+         wp_sample(now, done);   // the rate window keeps moving while nobody reads
++        if (!migration && (dm_gfx_session_stopping() || nvn_be_stopping())) {
++            atomic_store(&stop, 1);
++            rb_spec_wake(&g_spec_gate);
++            dispatch_group_wait(g, DISPATCH_TIME_FOREVER);
++            return 1;
++        }
+         int why;
+         if (front) why = s2a_front_warm_tick(done, lines) == 1 || atomic_load(&g_wp_play) ? WARM_WHY_PLAYER : WARM_WHY_NONE;   // the front end owns the page, its estimate and its guards
+         else why = warm_hold_why(el, now - moved, atomic_load(&g_wp_play), lim, stall);
+-        if (!why && thermal && !migration && rb_spec_level()==RB_SPEC_HOLD) why=WARM_WHY_CONFIG;
++        if (!why && thermal && !migration) {
++            rb_spec_level();
++            if (!rb_spec_foreground_allowed(&g_spec_gate)) why = WARM_WHY_CONFIG;
++        }
+         if (!why && lim && el >= lim) why = WARM_WHY_LIMIT;   // 11-05：上限对前端同样生效——到点必放行进局，前端不能延长（维护者 判据 ≤ 15 s）
+         // 11-06（异度3 测试设备1 再启动局：归档 2048 / 2048 全命中，首帧仍等满 15 s，12523 行剩 26 行）：清单每一行都已有工人领走、只剩在编的几条时不再挡首帧——
+         //   再等也不会让任何一条更早开编；游戏真用到其中一条时，首遇路径按同键等那一条在编的（不重编），用不到的不该拖住进局。在编的照常在满核工人上编完
+@@ -18756,19 +18785,29 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
+         if (frontCount<n) late=WARM_WHY_CONFIG;
+     }
+     if (late) {
+-        atomic_store(&stop, 1);   // 满核的准备工人做完手上这行就退；剩下的从同一位置交给后台 DM_PSO_BG_THREADS 路 WARM_BG_QOS（11-02 怪猎发热：别让满核 user-initiated 一直编下去）
++        atomic_store(&stop, 1);   // 满核的准备工人做完手上这行就退；剩下的从同一位置交给后台 DM_PSO_BG_THREADS 路（Nominal 走 DEFAULT，Fair+ 降 1 路 UTILITY）
++        rb_spec_wake(&g_spec_gate);
+         { const char *e = getenv("DM_PSO_BG_THREADS"); int bw = e && atoi(e) > 0 ? atoi(e) : 2; if (thermal) bw=MIN(bw,2); workers = bw;
+-          for (int w = 0; w < bw; w++) dispatch_group_async(g, dispatch_get_global_queue(WARM_BG_QOS, 0), ^{
+-              warm_background_rows(tasks, migration ? &optionalNext : &next, w, 1);
+-          }); }
++          qos_class_t bgQos = (thermal && rb_cached_thermal() >= 1) ? QOS_CLASS_UTILITY : QOS_CLASS_DEFAULT;
++          for (int w = 0; w < bw; w++) {
++              dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, bgQos, 0, ^{
++                  rb_warm_fair_floor = (!migration && w == 0) ? 1 : 0;
++                  warm_background_rows(tasks, migration ? &optionalNext : &next, w, 1);
++                  rb_warm_fair_floor = 0;
++              });
++              dispatch_group_async(g, dispatch_get_global_queue(bgQos, 0), work);
++#if !__has_feature(objc_arc)
++              Block_release(work);
++#endif
++          } }
+         atomic_store(&g_wp_why, late); atomic_store(&g_wp_phase, WARM_BG);
+         MLOG("pipeline prepare: the first frame waited %.0f ms (%s); %ld of %ld lines done, the rest goes on in the background on %d workers", (bp_now() - t0) / 1e6,
+              migration ? "mandatory reference check finished" : late == WARM_WHY_PLAYER ? "the player chose to play now" : late == WARM_WHY_STALL ? "no line finished for DM_PSO_PREPARE_STALL_MS" :
+-             late == WARM_WHY_TAIL ? "every line taken, only the ones being built left; they finish on the prepare workers" : "the cap, DM_PSO_PREPARE_MAX_MS",
++             late == WARM_WHY_TAIL ? "every line taken, only the ones being built left; they finish on the prepare workers" : late == WARM_WHY_CONFIG ? "thermal/memory/power guard" : "the cap, DM_PSO_PREPARE_MAX_MS",
+              (long)g_warm_done, lines, workers);
+         if (front) s2a_front_warm_released();
+         { long left = lines - (long)g_warm_done; pthread_mutex_lock(&g_fe_mu); fe_bg_begin(&g_fe, left > 0 ? (uint64_t)left : 0, bp_now()); pthread_mutex_unlock(&g_fe_mu); }   // fe_stat.h ②
+-        dispatch_group_notify(g, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ pthread_mutex_lock(&g_fe_mu); fe_bg_end(&g_fe, bp_now()); pthread_mutex_unlock(&g_fe_mu); warm_finish(); });
++        dispatch_group_notify(g, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ pthread_mutex_lock(&g_fe_mu); fe_bg_end(&g_fe, bp_now()); pthread_mutex_unlock(&g_fe_mu); rb_warm_complete_hot(NO); });
+         return 0;
+     }
+     MLOG("pipeline prepare: %ld lines (%llu shaders, %llu render pipelines, %llu compute pipelines) in %.2f s on %d workers before the first frame (the first frame waited %.0f ms)%s",
+@@ -18856,7 +18895,13 @@ static NSArray<NSString *> *warm_paths(int say) {
+ //   gives the exact total with its own (0, total)). The prewarm itself cannot move here: its pipelines need the depth mode the game sets later (nvn_be_set_depth_zero)
+ static void warm_announce(void) {
+     if (!prepare_on() && !rb_ref_path()) return;
+-    NSArray<NSString *> *paths = warm_paths(0); long n = 0;
++    NSArray<NSString *> *paths = warm_paths(0);
++    if (!rb_ref_path() && rb_startup_tiers() && paths.count) {
++        NSMutableArray *hot = [NSMutableArray array], *cold = [NSMutableArray array];
++        rb_split_manifests(paths, hot, cold);
++        paths = hot;
++    }
++    long n = 0;
+     for (NSString *path in paths) { NSString *txt = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+         for (NSString *l in [txt componentsSeparatedByString:@"\n"]) n += l.length && ![l hasPrefix:@"#"]; }
+     if (n <= 0) return;
+@@ -18878,6 +18923,50 @@ static void rb_split_manifests(NSArray<NSString *> *paths, NSMutableArray *hot,
+ }
+ static int g_rb_warm_retired; static _Atomic int g_rb_warm_resume;
+ #include "rb_stage_disk.inc"
++static void rb_warm_complete_hot(BOOL fg_completed) {
++    NSArray<WarmTask *> *hotTasks = g_rb_prep_hot_tasks;
++    NSArray<NSString *> *coldPaths = g_rb_prep_cold_paths;
++    NSMutableSet<NSString *> *seen = g_rb_prep_seen;
++    NSString *reference = g_rb_prep_ref;
++    g_rb_prep_hot_tasks = nil; g_rb_prep_cold_paths = nil; g_rb_prep_seen = nil; g_rb_prep_ref = nil;
++    if (!hotTasks) { warm_finish(); return; }
++    if (nvn_be_stopping() || dm_gfx_session_stopping() || !coldPaths.count) {
++        if (!nvn_be_stopping() && !dm_gfx_session_stopping()) rb_disk_launch(hotTasks, NO);
++        warm_finish();
++        return;
++    }
++    if (fg_completed) warm_tick_full(atomic_load(&g_wp_total));
++    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ @autoreleasepool {
++        long coldCount = 0;
++        NSArray<WarmTask *> *coldTasks = warm_parse_list(coldPaths, &coldCount, seen, reference, NO, YES);
++        if (!nvn_be_stopping() && !dm_gfx_session_stopping()) {
++            NSMutableArray *all = [NSMutableArray arrayWithArray:hotTasks];
++            [all addObjectsFromArray:coldTasks];
++            rb_disk_launch(all, NO);
++        }
++        if (!coldTasks.count || nvn_be_stopping() || dm_gfx_session_stopping()) { warm_finish(); return; }
++        warm_urgent_index(coldTasks);
++        atomic_fetch_add(&g_wp_total, coldCount);
++        atomic_store(&rb_tier_cold_active, 1);
++        MLOG("[rb-prewarm] tier=cold rows=%ld qos=utility workers=2", coldCount);
++        __block _Atomic long next = 0;
++        dispatch_group_t cg = dispatch_group_create();
++        for (int w = 0; w < 2; ++w) {
++            dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, QOS_CLASS_UTILITY, 0, ^{
++                rb_startup_worker = 0; rb_cold_worker = 1; rb_warm_fair_floor = 0;
++                warm_background_rows(coldTasks, &next, w, 0);
++                rb_cold_worker = 0;
++            });
++            dispatch_group_async(cg, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), work);
++#if !__has_feature(objc_arc)
++            Block_release(work);
++#endif
++        }
++        dispatch_group_wait(cg, DISPATCH_TIME_FOREVER);
++        atomic_store(&rb_tier_cold_active, 0);
++        warm_finish();
++    } });
++}
+ // A coordinator owns both indices and the shared seen set until warm_finish().
+ // A phase group includes its registered workers. Replacing g_wu_claim is safe
+ // only after those workers, and every row they handed off, have returned.
+@@ -18922,8 +19011,9 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+             dispatch_group_t ug = dispatch_group_create();
+             for (int w = 0; w < 2; ++w) {
+                 dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, QOS_CLASS_UTILITY, 0, ^{
+-                    rb_startup_worker = 0; rb_cold_worker = 0;
++                    rb_startup_worker = 0; rb_cold_worker = 0; rb_warm_fair_floor = (w == 0);
+                     warm_background_rows(tasks, &next, w, 0);
++                    rb_warm_fair_floor = 0;
+                 });
+                 dispatch_group_async(ug, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), work);
+ #if !__has_feature(objc_arc)
+@@ -18962,14 +19052,30 @@ static void warm_start_mode(int resumed) {
+     g_warm_t0 = bp_now(); atomic_store(&g_wp_t0, g_warm_t0);
+     atomic_store(&g_warm_running, 1);
+     if (rb_ref_path() || (!resumed && prepare_on())) {
+-        long lines = 0; NSArray<WarmTask *> *tasks = warm_parse(paths, &lines); warm_urgent_index(tasks); rb_disk_launch(tasks, NO);
+-        if (!lines) { MLOG("pipeline prepare: the prewarm lists hold nothing to build"); warm_finish(); }
++        long lines = 0; NSArray<WarmTask *> *tasks = nil;
++        g_rb_prep_hot_tasks = nil; g_rb_prep_cold_paths = nil; g_rb_prep_seen = nil; g_rb_prep_ref = nil;
++        if (!rb_ref_path() && rb_startup_tiers()) {
++            NSMutableArray *hot = [NSMutableArray array], *cold = [NSMutableArray array];
++            rb_split_manifests(paths, hot, cold);
++            NSMutableSet *seen = [NSMutableSet set];
++            NSString *ref = [hot.firstObject lastPathComponent];
++            NSString *reference = [ref isEqual:@"pso_reference.tsv"] ? hot.firstObject : nil;
++            tasks = warm_parse_list(hot, &lines, seen, reference, YES, NO);
++            warm_urgent_index(tasks);
++            g_rb_prep_hot_tasks = tasks;
++            g_rb_prep_cold_paths = cold.count ? cold : nil;
++            g_rb_prep_seen = seen;
++            g_rb_prep_ref = reference;
++        } else {
++            tasks = warm_parse(paths, &lines); warm_urgent_index(tasks); rb_disk_launch(tasks, NO);
++        }
++        if (!lines) { MLOG("pipeline prepare: the prewarm lists hold nothing to build"); rb_warm_complete_hot(YES); }
+         else {
+             // A committed reference list has no migration proof object. Its opening
+             // batch still obeys the same HOLD/ONE admission, even if leading
+             // reference rows were stale and the first runnable row is personal.
+             BOOL governed = rb_ref_path() != nil || [paths.firstObject.lastPathComponent isEqual:@"pso_reference.tsv"];
+-            if (warm_prepare(tasks, lines, governed)) warm_finish();
++            if (warm_prepare(tasks, lines, governed)) rb_warm_complete_hot(YES);
+         }
+         return;
+     }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 7f2cefaed..e503d6c95 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -416,6 +416,7 @@ int nvn_be_shutdown_session(void) {
+     }
+     sp_session_end();   // RewindBox (patch 0028, check C6): the placement heaps and the tile lists, once every texture of the session has gone (above; nvn_sparse_tiles.inc)
+     [g_deferred removeAllObjects]; res_commit_(1);
++    g_rb_prep_hot_tasks = nil; g_rb_prep_cold_paths = nil; g_rb_prep_seen = nil; g_rb_prep_ref = nil;
+     g_rb_warm_retired = (g_warm_started || g_rb_warm_resume) && g_shmap != nil;
+     g_rb_warm_resume = 0;   // RewindBox (patch 0072): the removals too, whatever their age
+     return 0;
+diff --git a/graphics/nvn/gfx/nvn/rb_spec_gate.h b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+index 17381154c..09e5c5761 100644
+--- a/graphics/nvn/gfx/nvn/rb_spec_gate.h
++++ b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+@@ -110,16 +110,31 @@ static inline int rb_spec_admit_startup(rb_spec_gate *gate, int worker, int star
+     pthread_mutex_lock(&gate->mutex);
+     int level = atomic_load(&gate->level);
+     unsigned limit = gate->limit;
+-    if (startup == RB_LEASE_HOT_TIER && level == RB_SPEC_RUN && limit == 2) limit = 4;
++    if ((startup == RB_LEASE_HOT_TIER || startup == RB_LEASE_FOREGROUND) &&
++        level == RB_SPEC_RUN && limit == 2) limit = 4;
+     int eligible = startup == RB_LEASE_FOREGROUND ||
+                    (startup == RB_LEASE_HOT_TIER && gate->startup_floor == RB_FLOOR_HOT_TIER);
++    int fg_fair = startup == RB_LEASE_FOREGROUND &&
++                  gate->startup_floor == RB_FLOOR_HOT_TIER && level == RB_SPEC_HOLD;
+     int floor = gate->startup_floor && eligible && worker == 0 && level == RB_SPEC_HOLD;
+-    int granted = (floor || rb_spec_worker_allowed(level, worker)) && (level == RB_SPEC_RUN || !gate->active) &&
++    int granted;
++    if (fg_fair) {
++        granted = worker >= 0 && worker < 2 && gate->active < 2;
++    } else {
++        granted = (floor || rb_spec_worker_allowed(level, worker)) && (level == RB_SPEC_RUN || !gate->active) &&
+                   (!limit || gate->active < limit);
++    }
+     if (granted) gate->active++;
+     pthread_mutex_unlock(&gate->mutex);
+     return granted;
+ }
++static inline int rb_spec_foreground_allowed(rb_spec_gate *gate) {
++    pthread_mutex_lock(&gate->mutex);
++    int level = atomic_load(&gate->level);
++    int ok = level != RB_SPEC_HOLD || gate->startup_floor != RB_FLOOR_NONE;
++    pthread_mutex_unlock(&gate->mutex);
++    return ok;
++}
+ static inline int rb_spec_admit(rb_spec_gate *gate, int worker) {
+     return rb_spec_admit_startup(gate,worker,0);
+ }
+@@ -137,6 +152,7 @@ static inline void rb_spec_release(rb_spec_gate *gate, int *lease) {
+     *lease = 0;
+     --gate->active;
+     if (gate->limit && atomic_load(&gate->level) == RB_SPEC_RUN) rb_spec_signal_locked(gate);
++    else if (gate->startup_floor == RB_FLOOR_HOT_TIER && atomic_load(&gate->level) == RB_SPEC_HOLD) rb_spec_signal_locked(gate);
+     else if (!gate->active && (atomic_load(&gate->level) == RB_SPEC_ONE || gate->startup_floor)) {
+         atomic_fetch_add(&gate->epoch, 1);
+         pthread_cond_signal(&gate->primary);
+diff --git a/graphics/nvn/gfx/nvn/rb_stage_disk.inc b/graphics/nvn/gfx/nvn/rb_stage_disk.inc
+index 183fe0252..7bfb15843 100644
+--- a/graphics/nvn/gfx/nvn/rb_stage_disk.inc
++++ b/graphics/nvn/gfx/nvn/rb_stage_disk.inc
+@@ -26,19 +26,21 @@ static void rb_stage_disk_stats(void) {
+ }
+ #define RB_DISK_SWEEP_COMPLETE_IMPL 1
+ enum rb_disk_stage_result { RB_DISK_INVALID, RB_DISK_REUSED, RB_DISK_BUILT };
++static BOOL rb_disk_stage_resident(NSString *key) {
++    if (key.length < 16) return NO;
++    int known = stage_of(shmap_stage([key substringToIndex:16]));
++    if (known < 0) return NO;
++    int depth = stage_depth_moded(known) && atomic_load(&g_depth_zero);
++    NSString *identity = shader_identity(key,known,0,depth);
++    os_unfair_lock_lock(&g_shader_lock);
++    BOOL ready = g_shcache[identity] != nil;
++    os_unfair_lock_unlock(&g_shader_lock);
++    return ready;
++}
+ static enum rb_disk_stage_result rb_disk_warm_stage(NSString *root, NSString *key, BOOL listed) {
+     int depth = atomic_load(&g_depth_zero);
+     // On a warm run, avoid opening the reflection for a known resident base stage.
+-    if (listed) {
+-        int known = stage_of(shmap_stage([key substringToIndex:16]));
+-        if (known >= 0) {
+-            NSString *identity = shader_identity(key,known,0,depth);
+-            os_unfair_lock_lock(&g_shader_lock);
+-            BOOL ready = g_shcache[identity] != nil;
+-            os_unfair_lock_unlock(&g_shader_lock);
+-            if (ready) return RB_DISK_REUSED;
+-        }
+-    }
++    if (listed && rb_disk_stage_resident(key)) return RB_DISK_REUSED;
+     static const int host[] = {0,1,5,2,3,4}; // reflection order: vs, ps, cs, gs, ts, ms
+     int stage = -1, built = 0;
+     if (!rb_translation_available(root.fileSystemRepresentation,key,fb_xfp(),1,&stage) || stage < 0 || stage >= 6)
+@@ -99,12 +101,18 @@ static void rb_disk_launch(NSArray<WarmTask *> *tasks, BOOL prime) {
+         for (NSUInteger i = 0; i < keys.count; ++i) { @autoreleasepool {
+             NSString *key = keys[i];
+             BOOL listed = i >= orphans;
++            // Fast-path: stages already loaded by warm_prepare need no speculative lease or gate park.
++            if (listed && rb_disk_stage_resident(key)) {
++                atomic_fetch_add(&g_rb_disk_listed_reused,1);
++                continue;
++            }
+             // Worker one never receives a ONE/low-power admission. Use the
+             // governor's condition wakeups, including synchronous teardown.
+             int lease = 0;
+             while (!nvn_be_stopping() && !dm_gfx_session_stopping()) {
+                 uint64_t ticket = atomic_load(&g_spec_gate.epoch);
+-                if ((!listed || !rb_disk_observed_busy()) &&
++                if (atomic_load(&g_wp_phase) != WARM_FRONT &&
++                    (!listed || !rb_disk_observed_busy()) &&
+                     NSProcessInfo.processInfo.thermalState == NSProcessInfoThermalStateNominal &&
+                     (!rb_gov_on() || rb_gov_quota(RB_GOV_PREFETCH)) && rb_spec_take(1,&lease)) break;
+                 rb_spec_park_worker(ticket,1);
+diff --git a/ios/l10n/fr.lproj/S2ArmHost.strings b/ios/l10n/fr.lproj/S2ArmHost.strings
+index e697c2954..b86b55764 100644
+--- a/ios/l10n/fr.lproj/S2ArmHost.strings
++++ b/ios/l10n/fr.lproj/S2ArmHost.strings
+@@ -5,3 +5,20 @@
+ "diag.prompt.no" = "Non merci";
+ "diag.prompt.send" = "Exporter le diagnostic";
+ "diag.prompt.title" = "Exporter le diagnostic de la dernière session ?";
++"loadpage.data" = "Préparation des données du jeu";
++"loadpage.eta.estimating" = "Estimation du temps restant";
++"loadpage.eta.minSec" = "%d min %d s";
++"loadpage.eta.minutes" = "%d min";
++"loadpage.eta.seconds" = "%d s";
++"loadpage.eta.under5s" = "Moins de 5 s";
++"loadpage.footnote" = "Le préchargement des shaders réduit fortement les saccades en jeu.";
++"loadpage.go.done" = "Shaders prêts, lancement du jeu";
++"loadpage.go.early" = "Lancement du jeu, le reste continue en arrière-plan";
++"loadpage.optimized" = "Shaders chargés : %@ / %@";
++"loadpage.remaining" = "%@ restantes";
++"loadpage.skip" = "Jouer maintenant";
++"loadpage.skip.note" = "Le reste des shaders continuera de charger en arrière-plan";
++"loadpage.step.data" = "Données du jeu";
++"loadpage.step.enter" = "Lancement";
++"loadpage.step.optimize" = "Préchargement des shaders";
++"loadpage.subtitle" = "Préchargement des shaders et pipelines pour votre appareil";
+diff --git a/ios/loadpage.m b/ios/loadpage.m
+index 1a52c00f5..934b5476e 100644
+--- a/ios/loadpage.m
++++ b/ios/loadpage.m
+@@ -6,6 +6,7 @@
+ #import <UIKit/UIKit.h>
+ #import "s2a_l10n.h"
+ #include "s2a_loadprog.h"
++#include <stdlib.h>
+ uint64_t now_ns(void);
+ 
+ // 剩余时间小字：档位同 runtime/src/loadprog.c s2a_load_eta_text（<0 估算中 / <5 秒 / 逐秒 / 分秒 / 整分），文字按 App 语言取字符串表（#316），中文值与那份 C 原句逐字相同
+@@ -63,6 +64,9 @@ UIImage *s2a_game_icon(void) { return game_icon(); }   // 提示 / 出错页（n
+ @property (nonatomic) UIProgressView *bar;
+ @property (nonatomic) UIButton *skip;
+ @property (nonatomic) UIActivityIndicatorView *spinner;
++@property (nonatomic) UIStackView *optBox;
++@property (nonatomic) uint64_t optStartNs;
++@property (nonatomic) BOOL userSkipped;
+ @property (nonatomic) NSTimer *timer;
+ @property (nonatomic) int firstRun, lastStage;
+ @end
+@@ -95,15 +99,45 @@ static UILabel *label(CGFloat size, UIFontWeight w, UIColor *c) {
+     _title = label(first ? 22 : 20, UIFontWeightSemibold, UIColor.labelColor); _title.text = nacp_title(); _title.numberOfLines = 2;
+     UILayoutGuide *g = self.safeAreaLayoutGuide;
+ 
+-    if (!first) {   // 之后的启动：图标 + 标题 + 小转圈，居中
++    if (!first) {   // 之后的启动：图标 + 标题 + 小转圈，预热进入 OPTIMIZE 时展开进度条与「先开始玩」
+         _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+         _spinner.translatesAutoresizingMaskIntoConstraints = NO; [_spinner startAnimating]; _title.textAlignment = NSTextAlignmentCenter;
+-        UIStackView *col = [[UIStackView alloc] initWithArrangedSubviews:@[_icon, _title, _spinner]]; col.axis = UILayoutConstraintAxisVertical;
+-        col.alignment = UIStackViewAlignmentCenter; col.spacing = 14; [col setCustomSpacing:22 afterView:_title]; col.translatesAutoresizingMaskIntoConstraints = NO;
++
++        _bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleBar]; _bar.translatesAutoresizingMaskIntoConstraints = NO;
++        _bar.progressTintColor = [UIColor colorWithWhite:1 alpha:0.92]; _bar.trackTintColor = [UIColor colorWithWhite:1 alpha:0.14];
++        _bar.layer.cornerRadius = 2; _bar.clipsToBounds = YES;
++        _detail = label(13, UIFontWeightRegular, UIColor.secondaryLabelColor);
++        _eta = label(13, UIFontWeightRegular, UIColor.secondaryLabelColor); _eta.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightRegular];
++        _eta.textAlignment = NSTextAlignmentRight; [_eta setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
++        _detail.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightRegular];
++        UIStackView *under = [[UIStackView alloc] initWithArrangedSubviews:@[_detail, _eta]]; under.spacing = 12;
++        UIStackView *prog = [[UIStackView alloc] initWithArrangedSubviews:@[_bar, under]]; prog.axis = UILayoutConstraintAxisVertical; prog.spacing = 8;
++
++        UIButtonConfiguration *c = [UIButtonConfiguration filledButtonConfiguration];
++        c.title = S2AL(@"loadpage.skip"); c.subtitle = S2AL(@"loadpage.skip.note");
++        c.baseBackgroundColor = [UIColor colorWithWhite:1 alpha:0.14]; c.baseForegroundColor = UIColor.labelColor;
++        c.cornerStyle = UIButtonConfigurationCornerStyleCapsule; c.titleAlignment = UIButtonConfigurationTitleAlignmentCenter;
++        c.contentInsets = NSDirectionalEdgeInsetsMake(10, 22, 10, 22);
++        c.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *a) { NSMutableDictionary *m = a.mutableCopy; m[NSFontAttributeName] = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold]; return m; };
++        c.subtitleTextAttributesTransformer = ^NSDictionary *(NSDictionary *a) { NSMutableDictionary *m = a.mutableCopy; m[NSFontAttributeName] = [UIFont systemFontOfSize:11]; m[NSForegroundColorAttributeName] = UIColor.secondaryLabelColor; return m; };
++        __weak S2ALoadPage *weakSelf = self;
++        _skip = [UIButton buttonWithConfiguration:c primaryAction:[UIAction actionWithHandler:^(UIAction *a) { (void)a; weakSelf.userSkipped = YES; s2a_load_user_skip(); }]];
++        _skip.alpha = 0; _skip.hidden = YES;
++
++        _optBox = [[UIStackView alloc] initWithArrangedSubviews:@[prog, _skip]]; _optBox.axis = UILayoutConstraintAxisVertical;
++        _optBox.alignment = UIStackViewAlignmentCenter; _optBox.spacing = 14; _optBox.translatesAutoresizingMaskIntoConstraints = NO;
++        _optBox.hidden = YES;
++
++        UIStackView *col = [[UIStackView alloc] initWithArrangedSubviews:@[_icon, _title, _spinner, _optBox]]; col.axis = UILayoutConstraintAxisVertical;
++        col.alignment = UIStackViewAlignmentCenter; col.spacing = 14; [col setCustomSpacing:18 afterView:_title]; col.translatesAutoresizingMaskIntoConstraints = NO;
+         [blur.contentView addSubview:col];
++        NSLayoutConstraint *optW = [_optBox.widthAnchor constraintEqualToConstant:420];
++        optW.priority = UILayoutPriorityDefaultHigh;
+         [NSLayoutConstraint activateConstraints:@[[_icon.widthAnchor constraintEqualToConstant:88], [_icon.heightAnchor constraintEqualToConstant:88],
+             [col.centerXAnchor constraintEqualToAnchor:g.centerXAnchor], [col.centerYAnchor constraintEqualToAnchor:g.centerYAnchor],
+-            [col.widthAnchor constraintLessThanOrEqualToAnchor:g.widthAnchor constant:-64]]];
++            [col.widthAnchor constraintLessThanOrEqualToAnchor:g.widthAnchor constant:-64],
++            optW, [_optBox.widthAnchor constraintLessThanOrEqualToAnchor:g.widthAnchor constant:-64],
++            [prog.widthAnchor constraintEqualToAnchor:_optBox.widthAnchor], [_bar.heightAnchor constraintEqualToConstant:4]]];
+         return self;
+     }
+ 
+@@ -162,7 +196,28 @@ static UILabel *label(CGFloat size, UIFontWeight w, UIColor *c) {
+     s2a_load_view v; s2a_load_snapshot(now_ns(), &v);
+     if (v.stage == S2A_LOAD_DONE) { [self.timer invalidate]; self.timer = nil;
+         [UIView animateWithDuration:0.35 animations:^{ self.alpha = 0; } completion:^(BOOL f) { (void)f; [self removeFromSuperview]; }]; return; }
+-    if (!self.firstRun) return;
++    if (!self.firstRun) {
++        if (v.stage == S2A_LOAD_OPTIMIZE && v.total > 0) {
++            uint64_t now = now_ns();
++            if (!self.optStartNs) self.optStartNs = now;
++            if (self.optBox.hidden) { self.optBox.hidden = NO; self.spinner.hidden = YES; [self.spinner stopAnimating]; }
++            float frac = (float)((double)v.done / (double)v.total);
++            if (frac > self.bar.progress) [self.bar setProgress:frac animated:YES];
++            NSNumberFormatter *nf = [NSNumberFormatter new]; nf.numberStyle = NSNumberFormatterDecimalStyle;
++            self.detail.text = [NSString stringWithFormat:S2AL(@"loadpage.optimized"), [nf stringFromNumber:@(v.done)], [nf stringFromNumber:@(v.total)]];
++            NSString *b = eta_text(v.eta_s); self.eta.text = v.eta_s >= 0 ? [NSString stringWithFormat:S2AL(@"loadpage.remaining"), b] : b;
++            const char *se = getenv("S2A_LOAD_SKIP_S"); double skipS = se && atof(se) > 0 ? atof(se) : 8.0;
++            BOOL canSkip = !self.userSkipped && (now - self.optStartNs) >= (uint64_t)(skipS * 1000000000.0) && !(v.eta_s >= 0 && v.eta_s < 5);
++            if (canSkip && self.skip.hidden) { self.skip.hidden = NO; [UIView animateWithDuration:0.4 animations:^{ self.skip.alpha = 1; }]; }
++            else if (!canSkip && !self.skip.hidden) { [UIView animateWithDuration:0.2 animations:^{ self.skip.alpha = 0; } completion:^(BOOL f) { (void)f; self.skip.hidden = YES; }]; }
++        } else if (v.stage == S2A_LOAD_ENTER && !self.optBox.hidden) {
++            [self.bar setProgress:1.0f animated:YES];
++            self.detail.text = v.go_reason == S2A_LOAD_GO_DONE ? S2AL(@"loadpage.go.done") : S2AL(@"loadpage.go.early");
++            self.eta.text = @"";
++            if (!self.skip.hidden) { self.skip.alpha = 0; self.skip.hidden = YES; }
++        }
++        return;
++    }
+     [self.bar setProgress:(float)v.frac animated:YES];
+     for (int i = 0; i < 3; i++) {
+         int done = v.stage > i, cur = v.stage == i;
