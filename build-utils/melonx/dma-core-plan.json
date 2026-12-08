@@ -227,7 +227,8 @@
   "build-utils/melonx/adapt_index_draw_range.py",
   "build-utils/melonx/adapt_query_prereset_pool.py",
   "build-utils/melonx/adapt_mirror_pages_and_pass_paths.py",
-  "build-utils/melonx/adapt_descriptor_cache_image_pools_and_gpu_paths.py"
+  "build-utils/melonx/adapt_descriptor_cache_image_pools_and_gpu_paths.py",
+  "build-utils/melonx/adapt_inline_helper_and_sampler_leases.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -339,6 +340,7 @@
   "src/Ryujinx.Graphics.Vulkan/PipelineState.cs",
   "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueueEvent.cs",
   "src/Ryujinx.Graphics.Vulkan/ResourceArray.cs",
+  "src/Ryujinx.Graphics.Vulkan/SamplerHolder.cs",
   "src/Ryujinx.Graphics.Vulkan/Shader.cs",
   "src/Ryujinx.Graphics.Vulkan/ShaderCollection.cs",
   "src/Ryujinx.Graphics.Vulkan/StagingBuffer.cs",
@@ -869,6 +871,7 @@
     "src/Ryujinx.Graphics.Vulkan/PipelineState.cs",
     "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueueEvent.cs",
     "src/Ryujinx.Graphics.Vulkan/ResourceArray.cs",
+    "src/Ryujinx.Graphics.Vulkan/SamplerHolder.cs",
     "src/Ryujinx.Graphics.Vulkan/Shader.cs",
     "src/Ryujinx.Graphics.Vulkan/ShaderCollection.cs",
     "src/Ryujinx.Graphics.Vulkan/StagingBuffer.cs",
@@ -1926,6 +1929,13 @@
      "reportPath": [
       "finalSource",
       "src/Ryujinx.Graphics.Gpu/Memory/BufferManager.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/SamplerHolder.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Vulkan/SamplerHolder.cs"
      ]
     }
    ]

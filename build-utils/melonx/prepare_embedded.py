@@ -306,6 +306,7 @@ from adapt_index_draw_range import apply as adapt_index_draw_range
 from adapt_query_prereset_pool import apply as adapt_query_prereset_pool
 from adapt_mirror_pages_and_pass_paths import apply as adapt_mirror_pages_and_pass_paths
 from adapt_descriptor_cache_image_pools_and_gpu_paths import apply as adapt_descriptor_cache_image_pools_and_gpu_paths
+from adapt_inline_helper_and_sampler_leases import apply as adapt_inline_helper_and_sampler_leases
 
 
 def replace_once(path, old, new):
@@ -913,6 +914,7 @@ def main():
     adapted += adapt_query_prereset_pool(source)
     adapted += adapt_mirror_pages_and_pass_paths(source)
     adapted += adapt_descriptor_cache_image_pools_and_gpu_paths(source)
+    adapted += adapt_inline_helper_and_sampler_leases(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1090,7 +1092,8 @@ def main():
                  'adapt_small_array_spares.py', 'adapt_native_opus.py', 'adapt_gpu_residual_allocations.py',
                  'adapt_index_draw_range.py', 'adapt_query_prereset_pool.py',
                  'adapt_mirror_pages_and_pass_paths.py',
-                 'adapt_descriptor_cache_image_pools_and_gpu_paths.py']:
+                 'adapt_descriptor_cache_image_pools_and_gpu_paths.py',
+                 'adapt_inline_helper_and_sampler_leases.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'
