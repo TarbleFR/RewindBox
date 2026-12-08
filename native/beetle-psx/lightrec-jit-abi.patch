@@ -239,7 +239,7 @@ index 656e5f7..53d59bc 100644
  
  void
 diff --git a/deps/lightrec/emitter.c b/deps/lightrec/emitter.c
-index a1177a1..ea0447b 100644
+index a1177a1..15ad496 100644
 --- a/deps/lightrec/emitter.c
 +++ b/deps/lightrec/emitter.c
 @@ -1380,85 +1380,119 @@ static void rec_exit_early(struct lightrec_cstate *state,
@@ -354,16 +354,12 @@ index a1177a1..ea0447b 100644
  	no_code = jit_bmci(tmp2, 1);
  
 -	lightrec_free_reg(reg_cache, tmp2);
+-
+-	regs_backup = lightrec_regcache_enter_branch(reg_cache);
 +	/* Cold path: widen the range of written cached code... */
 +	jit_ldxi_ui(tmp, LIGHTREC_REG_STATE, lightrec_offset(code_inv_lo));
 +	skip = jit_bler_u(tmp, addr);
 +	jit_stxi_i(lightrec_offset(code_inv_lo), LIGHTREC_REG_STATE, addr);
-+	jit_patch(skip);
- 
--	regs_backup = lightrec_regcache_enter_branch(reg_cache);
-+	jit_ldxi_ui(tmp, LIGHTREC_REG_STATE, lightrec_offset(code_inv_hi));
-+	skip = jit_bger_u(tmp, addr);
-+	jit_stxi_i(lightrec_offset(code_inv_hi), LIGHTREC_REG_STATE, addr);
 +	jit_patch(skip);
  
 -	/* Cold path: record the store opcode and exit the block at the
@@ -375,7 +371,11 @@ index a1177a1..ea0447b 100644
 -	jit_movi(tmp2, c.opcode);
 -	jit_stxi_i(lightrec_offset(code_inv_op), LIGHTREC_REG_STATE, tmp2);
 -	lightrec_free_reg(reg_cache, tmp2);
--
++	jit_ldxi_ui(tmp, LIGHTREC_REG_STATE, lightrec_offset(code_inv_hi));
++	skip = jit_bger_u(tmp, addr);
++	jit_stxi_i(lightrec_offset(code_inv_hi), LIGHTREC_REG_STATE, addr);
++	jit_patch(skip);
+ 
 -	rec_exit_early(cstate, block, offset, LIGHTREC_EXIT_CODE_INV,
 -		       get_ds_pc(block, offset, 0));
 +	/* ...flag it... */
@@ -447,35 +447,36 @@ index a1177a1..ea0447b 100644
  	lightrec_clean_reg_if_loaded(reg_cache, _jit, c.r.rd, false);
  	call_to_c_wrapper(state, block, identity.opcode,
  			  C_WRAPPER_PGXP_ADDU_IDENTITY);
-@@ -1824,6 +1898,141 @@ static void rec_store_direct(struct lightrec_cstate *cstate, const struct block
+@@ -1824,6 +1898,182 @@ static void rec_store_direct(struct lightrec_cstate *cstate, const struct block
  	lightrec_free_reg(reg_cache, tmp2);
  }
  
 +/* RewindBox: SB/SH/SW whose address is not known at compile time (IO_DIRECT,
 + * IO_RAM_GUARDED or untagged) all went through the C wrapper (lightrec_rw:
 + * map lookup, lightrec_default_s*), about 150 host instructions a store. When
-+ * the address is in the low 2 MiB of RAM at run time, store inline instead,
-+ * exactly as a store the optimizer proved to target RAM (rec_store_ram: the
-+ * cached-code check and the inline LUT invalidation, the semantics the C
-+ * store paths share); any other address takes the wrapper as before.
++ * the address is in the low 2 MiB of RAM at run time (and, under PGXP memory
++ * mode, both CPU_reg[rt] and the target RAM shadow word are invalid), store
++ * inline without spilling or resetting the register cache.
 + *
-+ * Both paths start and end with no guest register cached (stored back, then
-+ * the cache reset, as at a branch target), so the wrapper's register use on
-+ * the cold path cannot disagree with the hot path's register cache where they
-+ * join. Not in branch delay slots (the branch keeps registers across its
-+ * slot), nor when RAM has access hooks (PGXP), which only the C path runs. */
++ * All register allocations (including JIT_R1 reserved first) and rs/rt cleans
++ * happen before the first branch, so hot and cold paths keep identical
++ * regcache state (safe in branch delay slots as well as normal instructions).
++ * A code_walk_map hit falls through to the cold c_wrapper, which writes the
++ * value and calls lightrec_invalidate() directly without exiting the block. */
 +static bool rec_store_ram_inline_ok(const struct lightrec_cstate *state,
 +				    const struct block *block, u16 offset)
 +{
 +	union code c = block->opcode_list[offset].c;
 +
-+	if (offset > 0 && has_delay_slot(block->opcode_list[offset - 1].c))
-+		return false;
++#if defined(__mips__) || (NUM_REGS + NUM_TEMPS < 6)
++	return false;
++#else
 +	if (state->state->maps[PSX_MAP_KERNEL_USER_RAM].ops &&
 +	    !state->state->pgxp_mem_bitmap)
 +		return false;
 +
 +	return c.i.op == OP_SB || c.i.op == OP_SH || c.i.op == OP_SW;
++#endif
 +}
 +
 +static void rec_store_ram_inline(struct lightrec_cstate *cstate,
@@ -483,113 +484,153 @@ index a1177a1..ea0447b 100644
 +				 jit_code_t code, jit_code_t swap_code)
 +{
 +	struct regcache *reg_cache = cstate->reg_cache;
-+	const union code c = block->opcode_list[offset].c;
++	const struct opcode *op = &block->opcode_list[offset];
++	const union code c = op->c;
++	const bool is_tagged = !!LIGHTREC_FLAGS_GET_IO_MODE(op->flags);
 +	jit_state_t *_jit = block->_jit;
-+	struct native_register *regs_backup;
-+	jit_node_t *to_slow, *to_slow_seg, *to_seg_ok, *to_hot, *to_end;
-+	jit_node_t *to_slow_oob = NULL, *to_slow_reg = NULL, *to_hot2 = NULL;
-+	u8 rs, tmp;
++	jit_node_t *to_slow, *to_slow_seg, *to_seg_ok, *to_slow_oob;
++	jit_node_t *to_slow_reg = NULL, *to_slow_pgxp = NULL;
++	jit_node_t *to_hot, *to_hot2, *to_end;
++	u32 ram_limit = (c.i.op == OP_SW) ? (RAM_SIZE - 3) :
++			(c.i.op == OP_SH ? (RAM_SIZE - 1) : RAM_SIZE);
++	u8 r1, rs, rt, tmp, tmp2, src_reg;
 +
 +	_jit_note(block->_jit, __FILE__, __LINE__);
 +
-+	lightrec_storeback_regs(reg_cache, _jit);
-+	lightrec_regcache_reset(reg_cache);
++	/* Clean rs and rt to state->regs.gpr before any branch so the cold
++	 * c_wrapper reads up-to-date values while all other cached guest
++	 * registers stay live in host registers across the store. */
++	lightrec_clean_reg_if_loaded(reg_cache, _jit, c.i.rs, false);
++	if (c.i.rt && c.i.rt != c.i.rs)
++		lightrec_clean_reg_if_loaded(reg_cache, _jit, c.i.rt, false);
++
++	/* Reserve JIT_R1 first: c_wrapper clobbers JIT_R1 and saves/restores
++	 * every other JIT_R* and JIT_V*. Copy rs into tmp2 and free rs before
++	 * allocating rt so rs == rt reuses the host register cleanly. */
++	r1 = lightrec_alloc_reg(reg_cache, _jit, JIT_R1);
++	rs = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rs, 0);
++	tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
++	tmp2 = lightrec_alloc_reg_temp(reg_cache, _jit);
++	jit_movr(tmp2, rs);
++	lightrec_free_reg(reg_cache, rs);
++	rt = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rt, 0);
 +
 +	/* RAM when the base is in KUSEG, KSEG0 or KSEG1 (segment bits 000, 100
 +	 * or 101: kunseg() maps the other segments outside RAM) and both the base
 +	 * and the final address are below RAM_SIZE once the segment bits are
-+	 * cleared: there "(rs & mask) + imm" and "kunseg(rs + imm)" agree (no
-+	 * carry or borrow reaches the segment bits). Test KSEG0/KSEG1 first (the
-+	 * dominant PS1 RAM segments) so they pass in a single taken branch. */
-+	rs = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rs, 0);
-+	tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
-+	/* Segment bits 31..29 (a guest register may be held sign-extended in a
-+	 * 64-bit host register: keep the three bits only). */
-+	jit_rshi_u(tmp, rs, 29);
++	 * cleared. Test KSEG0/KSEG1 first (the dominant PS1 RAM segments). */
++	jit_rshi_u(tmp, tmp2, 29);
 +	jit_andi(tmp, tmp, 7);
 +	jit_subi(tmp, tmp, 4);
 +	to_seg_ok = jit_blei_u(tmp, 1);
 +	jit_addi(tmp, tmp, 4);
 +	to_slow_seg = jit_bnei(tmp, 0);
 +	jit_patch(to_seg_ok);
-+	jit_andi(tmp, rs, 0x1fffffff);
-+	lightrec_free_reg(reg_cache, rs);
++	jit_andi(tmp, tmp2, 0x1fffffff);
 +	to_slow = jit_bgei_u(tmp, RAM_SIZE);
 +	if (c.i.imm)
 +		jit_addi(tmp, tmp, (s16)c.i.imm);
-+	{
-+		u32 ram_limit = (c.i.op == OP_SW) ? (RAM_SIZE - 3) :
-+				(c.i.op == OP_SH ? (RAM_SIZE - 1) : RAM_SIZE);
-+		if (!cstate->state->pgxp_mem_bitmap) {
-+			to_hot = jit_blti_u(tmp, ram_limit);
-+		} else {
-+			/* RewindBox: PGXP memory-only fast-path. When CPU_reg[rt].flags
-+			 * is 0 (for SW/SH) and the target RAM word's live-valid bit in
-+			 * MemEverWritten is 0, PGXP_CPU_SW/SH/SB is a bit-exact no-op. */
-+			u8 tmp2 = lightrec_alloc_reg_temp(reg_cache, _jit);
-+			u8 tmp3 = lightrec_alloc_reg_temp(reg_cache, _jit);
++	to_slow_oob = jit_bgei_u(tmp, ram_limit);
 +
-+			to_slow_oob = jit_bgei_u(tmp, ram_limit);
-+			if (c.i.op != OP_SB) {
-+				jit_ldxi(tmp2, LIGHTREC_REG_STATE,
-+					 lightrec_offset(pgxp_cpu_reg_flags));
-+				jit_ldxi_ui(tmp2, tmp2,
-+					    (intptr_t)c.i.rt *
-+					    (intptr_t)cstate->state->pgxp_cpu_reg_stride);
-+				to_slow_reg = jit_bnei(tmp2, 0);
-+			}
-+			jit_rshi_u(tmp3, tmp, 7);
-+			jit_lshi(tmp3, tmp3, 2);
++	if (cstate->state->pgxp_mem_bitmap) {
++		jit_node_t *to_pgxp_ok;
++
++		/* PGXP memory-only guard: when CPU_reg[rt].flags is 0 (for
++		 * SW/SH) and the RAM word's live-valid bit in MemEverWritten
++		 * is 0, PGXP_CPU_SW/SH/SB is a bit-exact no-op. */
++		if (c.i.op != OP_SB) {
 +			jit_ldxi(tmp2, LIGHTREC_REG_STATE,
-+				 lightrec_offset(pgxp_mem_bitmap));
-+			jit_ldxr_ui(tmp2, tmp2, tmp3);
-+			to_hot = jit_beqi(tmp2, 0);
-+			jit_rshi_u(tmp3, tmp, 2);
-+			jit_andi(tmp3, tmp3, 31);
-+			jit_rshr_u(tmp2, tmp2, tmp3);
-+			jit_andi(tmp2, tmp2, 1);
-+			to_hot2 = jit_beqi(tmp2, 0);
-+			lightrec_free_reg(reg_cache, tmp3);
-+			lightrec_free_reg(reg_cache, tmp2);
++				 lightrec_offset(pgxp_cpu_reg_flags));
++			jit_ldxi_ui(tmp2, tmp2,
++				    (intptr_t)c.i.rt *
++				    (intptr_t)cstate->state->pgxp_cpu_reg_stride);
++			to_slow_reg = jit_bnei(tmp2, 0);
 +		}
++		jit_rshi_u(r1, tmp, 7);
++		jit_lshi(r1, r1, 2);
++		jit_ldxi(tmp2, LIGHTREC_REG_STATE,
++			 lightrec_offset(pgxp_mem_bitmap));
++		jit_ldxr_ui(tmp2, tmp2, r1);
++		to_pgxp_ok = jit_beqi(tmp2, 0);
++		jit_rshi_u(r1, tmp, 2);
++		jit_andi(r1, r1, 31);
++		jit_rshr_u(tmp2, tmp2, r1);
++		to_slow_pgxp = jit_bmsi(tmp2, 1);
++		jit_patch(to_pgxp_ok);
 +	}
-+	lightrec_free_reg(reg_cache, tmp);
 +
-+	/* Cold path under branch regcache snapshot so hot path keeps rs loaded. */
++	/* Cached-code check (code_walk_map): single CBZ fast-exit on 99%+ of
++	 * data stores. Stores hitting cached code fall through to the cold
++	 * c_wrapper, which stores and runs lightrec_invalidate() directly. */
++	jit_rshi_u(r1, tmp, 7);
++	jit_lshi(r1, r1, 2);
++	jit_add_state(r1, r1);
++	jit_ldxi_ui(tmp2, r1, lightrec_offset(code_walk_map));
++	to_hot = jit_beqi(tmp2, 0);
++	jit_rshi_u(r1, tmp, 2);
++	jit_andi(r1, r1, 31);
++	jit_rshr_u(tmp2, tmp2, r1);
++	to_hot2 = jit_bmci(tmp2, 1);
++
++	/* Cold path: non-RAM, PGXP active, or store into cached code. */
 +	jit_patch(to_slow);
 +	jit_patch(to_slow_seg);
-+	if (to_slow_oob)
-+		jit_patch(to_slow_oob);
++	jit_patch(to_slow_oob);
 +	if (to_slow_reg)
 +		jit_patch(to_slow_reg);
-+	regs_backup = lightrec_regcache_enter_branch(reg_cache);
-+	rec_io(cstate, block, offset, true, false);
-+	lightrec_storeback_regs(reg_cache, _jit);
-+	lightrec_regcache_reset(reg_cache);
-+	to_end = jit_jmpi();
-+	lightrec_regcache_leave_branch(reg_cache, regs_backup);
++	if (to_slow_pgxp)
++		jit_patch(to_slow_pgxp);
++	jit_movi(r1, (unsigned int)(is_tagged ? C_WRAPPER_RW : C_WRAPPER_RW_GENERIC)
++		     << (1 + __WORDSIZE / 32));
++	jit_ldxi(tmp2, LIGHTREC_REG_STATE, lightrec_offset(c_wrapper));
++	jit_prepare();
++	jit_pushargi(is_tagged ? c.opcode
++		     : ((lightrec_get_lut_entry(block) << 16) | offset));
++	lightrec_regcache_mark_live(reg_cache, _jit);
++	jit_callr(tmp2);
++	lightrec_regcache_mark_live(reg_cache, _jit);
++	to_end = jit_b();
 +
-+	/* Hot path: inline RAM store, with the checks of the C path it replaces
-+	 * (lightrec_default_s*): the cached-code check for every store, the
-+	 * optimizer's LIGHTREC_NO_INVALIDATE ($sp/$gp bases) ignored, and the
-+	 * LUT entry of the written word cleared in "full" mode. */
++	/* Hot path: inline RAM store at offset_ram + tmp, plus inline LUT
++	 * clear of the written word in full invalidation mode. */
 +	jit_patch(to_hot);
-+	if (to_hot2)
-+		jit_patch(to_hot2);
-+	rec_store_invalidate_blocks_check(cstate, block, offset, false);
-+	rec_store_memory(cstate, block, offset, code, swap_code,
-+			 cstate->state->offset_ram, rec_ram_mask(cstate->state),
-+			 !(cstate->state->opt_flags & LIGHTREC_OPT_INV_DMA_ONLY));
-+	lightrec_storeback_regs(reg_cache, _jit);
-+	lightrec_regcache_reset(reg_cache);
++	jit_patch(to_hot2);
++	if (cstate->state->offset_ram) {
++		jit_ldxi(tmp2, LIGHTREC_REG_STATE, lightrec_offset(offset_ram));
++		jit_addr(tmp2, tmp, tmp2);
++	} else {
++		jit_movr(tmp2, tmp);
++	}
++	src_reg = rt;
++	if (is_big_endian() && swap_code && c.i.rt) {
++		jit_new_node_ww(swap_code, r1, rt);
++		src_reg = r1;
++	}
++	jit_new_node_www(code, 0, tmp2, src_reg);
++
++	if (!(cstate->state->opt_flags & LIGHTREC_OPT_INV_DMA_ONLY)) {
++		jit_andi(tmp, tmp, ~3);
++		if (!lut_is_32bit(cstate->state))
++			jit_lshi(tmp, tmp, 1);
++		jit_add_state(tmp, tmp);
++		jit_movi(tmp2, 0);
++		if (lut_is_32bit(cstate->state))
++			jit_stxi_i(lightrec_offset(code_lut), tmp, tmp2);
++		else
++			jit_stxi(lightrec_offset(code_lut), tmp, tmp2);
++	}
 +
 +	jit_patch(to_end);
++	lightrec_free_reg(reg_cache, rt);
++	lightrec_free_reg(reg_cache, tmp2);
++	lightrec_free_reg(reg_cache, tmp);
++	lightrec_unload_reg(reg_cache, _jit, r1);
 +}
 +
  static void rec_store(struct lightrec_cstate *state,
  		      const struct block *block, u16 offset,
  		      jit_code_t code, jit_code_t swap_code)
-@@ -1865,7 +2074,13 @@ static void rec_store(struct lightrec_cstate *state,
+@@ -1865,7 +2115,13 @@ static void rec_store(struct lightrec_cstate *state,
  		/* The guarded store fast path is not yet correct in all cases;
  		 * route stores through the generic wrapper (verified to match the
  		 * unoptimized path exactly). Loads still take the fast guarded
@@ -604,7 +645,7 @@ index a1177a1..ea0447b 100644
  		rec_io(state, block, offset, true, false);
  		return;
  	case LIGHTREC_IO_SCRATCH:
-@@ -1891,13 +2106,25 @@ static void rec_store(struct lightrec_cstate *state,
+@@ -1891,13 +2147,25 @@ static void rec_store(struct lightrec_cstate *state,
  		 * faults. The direct emitter cannot tell at compile time whether
  		 * the address stays inside the backed region, so never take the
  		 * direct path: route through the generic wrapper, which resolves
@@ -631,25 +672,153 @@ index a1177a1..ea0447b 100644
  		rec_io(state, block, offset, true, false);
  		return;
  	}
-@@ -2064,6 +2291,17 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+@@ -2055,8 +2323,10 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+ 				       jit_code_t code, jit_code_t swap_code,
+ 				       bool is_unsigned)
+ {
++	const struct lightrec_state *state = cstate->state;
+ 	struct regcache *reg_cache = cstate->reg_cache;
+-	const union code c = block->opcode_list[offset].c;
++	const struct opcode *op = &block->opcode_list[offset];
++	const union code c = op->c;
+ 	jit_state_t *_jit = block->_jit;
+ 	struct native_register *regs_backup;
+ 	jit_node_t *to_ram, *to_scratch, *to_bios, *to_end;
+@@ -2064,6 +2334,118 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
  
  	_jit_note(block->_jit, __FILE__, __LINE__);
  
-+	/* RewindBox: the wrapper (cold path) and rec_load_direct (hot path) end
-+	 * with different register caches: the hot path leaves rt in a host
-+	 * register marked dirty, the wrapper writes rt in memory and clobbers
-+	 * JIT_R1 and temporaries. The code after the join assumed the hot path's
-+	 * cache, so after a cold path a stale host register replaced rt (and was
-+	 * written back over the value the wrapper loaded). Both paths now start
-+	 * with every dirty register written back and end with the cache written
-+	 * back and emptied, as at a branch target. */
++#if !defined(__mips__) && (NUM_REGS + NUM_TEMPS >= 6)
++	/* RewindBox: zero-spill register-cache-preserving guarded direct load
++	 * for mirrors_mapped hosts (including branch delay slots). All register
++	 * allocations precede the first branch so hot and cold paths share the
++	 * exact same regcache state. */
++	if (!op_flag_load_delay(op->flags) && c.i.rt != 0 &&
++	    c.i.op != OP_META_LWU && c.i.op != OP_LWC2) {
++		u32 slack = (c.i.op == OP_LW) ? 3 :
++			    ((c.i.op == OP_LH || c.i.op == OP_LHU) ? 1 : 0);
++		u8 rflags = REG_EXT | (is_unsigned ? REG_ZEXT : 0);
++		u8 r1, tmp2, rt;
++		bool same_offsets = state->offset_ram == state->offset_bios &&
++				    state->offset_ram == state->offset_scratch;
++
++		lightrec_clean_reg_if_loaded(reg_cache, _jit, c.i.rs, false);
++
++		r1 = lightrec_alloc_reg(reg_cache, _jit, JIT_R1);
++		rs = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rs, 0);
++		tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
++		tmp2 = lightrec_alloc_reg_temp(reg_cache, _jit);
++		if (c.i.imm)
++			jit_addi(tmp, rs, (s16)c.i.imm);
++		else
++			jit_movr(tmp, rs);
++		lightrec_free_reg(reg_cache, rs);
++		rt = lightrec_alloc_reg_out(reg_cache, _jit, c.i.rt, rflags);
++
++		jit_andi(tmp, tmp, 0x1fffffff);
++		to_ram = jit_blti_u(tmp, (RAM_SIZE << 2) - slack);
++		jit_subi(tmp2, tmp, 0x1f800000);
++		to_scratch = jit_blti_u(tmp2, 0x400 - slack);
++		jit_subi(tmp2, tmp2, 0x400000);
++		to_bios = jit_blti_u(tmp2, 0x80000 - slack);
++
++		/* Cold path: HW registers / parallel port / unmapped -> c_wrapper. */
++		jit_movi(r1, (unsigned int)C_WRAPPER_RW << (1 + __WORDSIZE / 32));
++		jit_ldxi(tmp2, LIGHTREC_REG_STATE, lightrec_offset(c_wrapper));
++		jit_prepare();
++		jit_pushargi(c.opcode);
++		lightrec_regcache_mark_live(reg_cache, _jit);
++		jit_callr(tmp2);
++		lightrec_regcache_mark_live(reg_cache, _jit);
++		{
++			s16 gpr_off = lightrec_offset(regs.gpr) + (c.i.rt << 2);
++			if (is_unsigned)
++				jit_ldxi_ui(rt, LIGHTREC_REG_STATE, gpr_off);
++			else
++				jit_ldxi_i(rt, LIGHTREC_REG_STATE, gpr_off);
++		}
++		to_end = jit_b();
++
++		if (same_offsets) {
++			jit_patch(to_ram);
++			jit_patch(to_scratch);
++			jit_patch(to_bios);
++			if (state->offset_ram) {
++				jit_ldxi(tmp2, LIGHTREC_REG_STATE,
++					 lightrec_offset(offset_ram));
++				jit_addr(tmp, tmp, tmp2);
++			}
++		} else {
++			jit_node_t *to_load_ram, *to_load_scratch;
++
++			jit_patch(to_ram);
++			if (state->offset_ram) {
++				jit_ldxi(tmp2, LIGHTREC_REG_STATE,
++					 lightrec_offset(offset_ram));
++				jit_addr(tmp, tmp, tmp2);
++			}
++			to_load_ram = jit_b();
++
++			jit_patch(to_scratch);
++			if (state->offset_scratch) {
++				jit_ldxi(tmp2, LIGHTREC_REG_STATE,
++					 lightrec_offset(offset_scratch));
++				jit_addr(tmp, tmp, tmp2);
++			}
++			to_load_scratch = jit_b();
++
++			jit_patch(to_bios);
++			if (state->offset_bios) {
++				jit_ldxi(tmp2, LIGHTREC_REG_STATE,
++					 lightrec_offset(offset_bios));
++				jit_addr(tmp, tmp, tmp2);
++			}
++
++			jit_patch(to_load_ram);
++			jit_patch(to_load_scratch);
++		}
++
++		jit_new_node_www(code, rt, tmp, 0);
++		if (is_big_endian() && swap_code) {
++			jit_new_node_ww(swap_code, rt, rt);
++			if (c.i.op == OP_LH)
++				jit_extr_s(rt, rt);
++			else if (c.i.op == OP_LW && __WORDSIZE == 64)
++				jit_extr_i(rt, rt);
++		}
++
++		jit_patch(to_end);
++		lightrec_free_reg(reg_cache, rt);
++		lightrec_free_reg(reg_cache, tmp2);
++		lightrec_free_reg(reg_cache, tmp);
++		lightrec_unload_reg(reg_cache, _jit, r1);
++		return;
++	}
++#endif
++
++	/* Fallback for load-delay slots, OP_META_LWU, or rt == 0. */
 +	lightrec_storeback_regs(reg_cache, _jit);
 +	lightrec_regcache_reset(reg_cache);
 +
  	rs  = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rs, 0);
  	tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
  	if (c.i.imm)
-@@ -2094,6 +2332,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+@@ -2073,14 +2455,6 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+ 	lightrec_free_reg(reg_cache, rs);
+ 	jit_andi(tmp, tmp, 0x1fffffff);
+ 
+-	/* rec_load_direct only computes correct host addresses for the regions
+-	 * it knows: RAM + mirrors [0, 0x800000), scratchpad
+-	 * [0x1f800000, 0x1f800400) and BIOS [0x1fc00000, 0x1fc80000). Every
+-	 * other address an IO_DIRECT op can resolve to (hardware registers,
+-	 * parallel port and its mirror, cache control, unmapped gaps) is either
+-	 * unbacked or uses a different offset, so it must go through the wrapper.
+-	 * Take the inline fast path only for the three backed ranges; branch to
+-	 * the wrapper cold path otherwise. */
+ 	to_ram = jit_blti_u(tmp, RAM_SIZE << 2);	/* < 0x800000: RAM+mirrors */
+ 	/* scratchpad: 0x1f800000..0x1f800400 */
+ 	jit_subi(tmp, tmp, 0x1f800000);
+@@ -2094,6 +2468,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
  	 * a cache snapshot so its mutation does not perturb the hot path. */
  	regs_backup = lightrec_regcache_enter_branch(reg_cache);
  	rec_io(cstate, block, offset, false, true);
@@ -658,7 +827,7 @@ index a1177a1..ea0447b 100644
  	to_end = jit_jmpi();
  	lightrec_regcache_leave_branch(reg_cache, regs_backup);
  
-@@ -2101,6 +2341,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+@@ -2101,6 +2477,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
  	jit_patch(to_scratch);
  	jit_patch(to_bios);
  	rec_load_direct(cstate, block, offset, code, swap_code, is_unsigned);
@@ -667,7 +836,7 @@ index a1177a1..ea0447b 100644
  
  	jit_patch(to_end);
  }
-@@ -2150,7 +2392,11 @@ static void rec_load_ram_guarded(struct lightrec_cstate *cstate,
+@@ -2150,7 +2528,11 @@ static void rec_load_ram_guarded(struct lightrec_cstate *cstate,
  	to_slow = jit_bgei_u(tmp, RAM_SIZE);
  	if (c.i.imm)
  		jit_addi(tmp, tmp, (s16)c.i.imm);
@@ -680,24 +849,23 @@ index a1177a1..ea0447b 100644
  	lightrec_free_reg(reg_cache, tmp);
  
  	jit_patch(to_slow);
-@@ -2353,6 +2599,133 @@ static void rec_load_direct(struct lightrec_cstate *cstate,
+@@ -2353,6 +2735,160 @@ static void rec_load_direct(struct lightrec_cstate *cstate,
  	lightrec_free_reg(reg_cache, tmp);
  }
  
-+/* RewindBox: LB/LBU/LH/LHU/LW whose address is not statically known (untagged
-+ * accesses on !mirrors_mapped hosts like iOS, where lightrec_rw intentionally
-+ * keeps ops untagged, or IO_DIRECT on !mirrors_mapped) otherwise take the C
-+ * wrapper (~150 host instructions per load). Mirror rec_store_ram_inline: check
-+ * KUSEG/KSEG0/KSEG1 segment bits and low-2 MiB RAM bounds at run time and load
-+ * inline via rec_load_ram on hit, falling back to rec_io on miss. */
++/* RewindBox: zero-spill inline RAM load for untagged / !mirrors_mapped
++ * accesses (and PGXP memory-only loads). All allocations (with JIT_R1 reserved
++ * first) and rs cleaning precede the first branch so hot and cold paths keep
++ * identical regcache state (zero spills, zero regcache_reset, delay-slot safe). */
 +static bool rec_load_ram_inline_ok(const struct lightrec_cstate *state,
 +				   const struct block *block, u16 offset)
 +{
 +	const struct opcode *op = &block->opcode_list[offset];
 +	union code c = op->c;
 +
-+	if (offset > 0 && has_delay_slot(block->opcode_list[offset - 1].c))
-+		return false;
++#if defined(__mips__) || (NUM_REGS + NUM_TEMPS < 6)
++	return false;
++#else
 +	if (op_flag_load_delay(op->flags))
 +		return false;
 +	if (!c.i.rt)
@@ -712,6 +880,7 @@ index a1177a1..ea0447b 100644
 +
 +	return c.i.op == OP_LB || c.i.op == OP_LBU ||
 +	       c.i.op == OP_LH || c.i.op == OP_LHU || c.i.op == OP_LW;
++#endif
 +}
 +
 +static void rec_load_ram_inline(struct lightrec_cstate *cstate,
@@ -720,43 +889,51 @@ index a1177a1..ea0447b 100644
 +				bool is_unsigned)
 +{
 +	struct regcache *reg_cache = cstate->reg_cache;
-+	const union code c = block->opcode_list[offset].c;
++	const struct opcode *op = &block->opcode_list[offset];
++	const union code c = op->c;
++	const bool is_tagged = !!LIGHTREC_FLAGS_GET_IO_MODE(op->flags);
 +	jit_state_t *_jit = block->_jit;
-+	struct native_register *regs_backup;
 +	jit_node_t *to_slow, *to_slow_seg, *to_seg_ok, *to_hot, *to_end;
 +	jit_node_t *to_slow_oob = NULL, *to_slow_reg = NULL, *to_hot2 = NULL;
 +	u32 ram_limit = (c.i.op == OP_LW) ? (RAM_SIZE - 3) :
 +			((c.i.op == OP_LH || c.i.op == OP_LHU) ? (RAM_SIZE - 1) : RAM_SIZE);
-+	u8 rs, tmp;
++	u8 rflags = REG_EXT | (is_unsigned ? REG_ZEXT : 0);
++	u8 r1, rs, tmp, tmp2, rt;
 +
 +	_jit_note(block->_jit, __FILE__, __LINE__);
 +
-+	lightrec_storeback_regs(reg_cache, _jit);
-+	lightrec_regcache_reset(reg_cache);
++	/* Sync rs to state->regs.gpr[rs] before any branch so the cold
++	 * c_wrapper reads the pre-load base even when rs == rt (lw s0, 0(s0)). */
++	lightrec_clean_reg_if_loaded(reg_cache, _jit, c.i.rs, false);
 +
++	/* Reserve JIT_R1 first so rt/tmp/tmp2 cannot alias JIT_R1. Copy rs into
++	 * tmp2 and free rs before allocating rt so rs == rt reuses the host reg
++	 * cleanly without spilling any other cached guest registers. */
++	r1 = lightrec_alloc_reg(reg_cache, _jit, JIT_R1);
 +	rs = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rs, 0);
 +	tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
-+	jit_rshi_u(tmp, rs, 29);
++	tmp2 = lightrec_alloc_reg_temp(reg_cache, _jit);
++	jit_movr(tmp2, rs);
++	lightrec_free_reg(reg_cache, rs);
++	rt = lightrec_alloc_reg_out(reg_cache, _jit, c.i.rt, rflags);
++
++	jit_rshi_u(tmp, tmp2, 29);
 +	jit_andi(tmp, tmp, 7);
 +	jit_subi(tmp, tmp, 4);
 +	to_seg_ok = jit_blei_u(tmp, 1);
 +	jit_addi(tmp, tmp, 4);
 +	to_slow_seg = jit_bnei(tmp, 0);
 +	jit_patch(to_seg_ok);
-+	jit_andi(tmp, rs, 0x1fffffff);
-+	lightrec_free_reg(reg_cache, rs);
++	jit_andi(tmp, tmp2, 0x1fffffff);
 +	to_slow = jit_bgei_u(tmp, RAM_SIZE);
 +	if (c.i.imm)
 +		jit_addi(tmp, tmp, (s16)c.i.imm);
 +	if (!cstate->state->pgxp_mem_bitmap) {
 +		to_hot = jit_blti_u(tmp, ram_limit);
 +	} else {
-+		/* RewindBox: PGXP memory-only fast-path. When CPU_reg[rt] is
-+		 * already invalid (all-zero) and (for LW) the RAM word's
-+		 * live-valid bit in MemEverWritten is 0, PGXP_CPU_LW/LB/LBU
-+		 * leaves CPU_reg[rt] unchanged. */
-+		u8 tmp2 = lightrec_alloc_reg_temp(reg_cache, _jit);
-+
++		/* PGXP memory-only fast-path: when CPU_reg[rt].flags == 0 and
++		 * (for LW) the RAM word's live-valid bit in MemEverWritten is
++		 * 0, PGXP_CPU_LW/LB/LBU leaves CPU_reg[rt] unchanged. */
 +		to_slow_oob = jit_bgei_u(tmp, ram_limit);
 +		jit_ldxi(tmp2, LIGHTREC_REG_STATE,
 +			 lightrec_offset(pgxp_cpu_reg_flags));
@@ -764,61 +941,82 @@ index a1177a1..ea0447b 100644
 +			    (intptr_t)c.i.rt *
 +			    (intptr_t)cstate->state->pgxp_cpu_reg_stride);
 +		if (c.i.op == OP_LW) {
-+			u8 tmp3 = lightrec_alloc_reg_temp(reg_cache, _jit);
-+
 +			to_slow_reg = jit_bnei(tmp2, 0);
-+			jit_rshi_u(tmp3, tmp, 7);
-+			jit_lshi(tmp3, tmp3, 2);
++			jit_rshi_u(r1, tmp, 7);
++			jit_lshi(r1, r1, 2);
 +			jit_ldxi(tmp2, LIGHTREC_REG_STATE,
 +				 lightrec_offset(pgxp_mem_bitmap));
-+			jit_ldxr_ui(tmp2, tmp2, tmp3);
++			jit_ldxr_ui(tmp2, tmp2, r1);
 +			to_hot = jit_beqi(tmp2, 0);
-+			jit_rshi_u(tmp3, tmp, 2);
-+			jit_andi(tmp3, tmp3, 31);
-+			jit_rshr_u(tmp2, tmp2, tmp3);
-+			jit_andi(tmp2, tmp2, 1);
-+			to_hot2 = jit_beqi(tmp2, 0);
-+			lightrec_free_reg(reg_cache, tmp3);
++			jit_rshi_u(r1, tmp, 2);
++			jit_andi(r1, r1, 31);
++			jit_rshr_u(tmp2, tmp2, r1);
++			to_hot2 = jit_bmci(tmp2, 1);
 +		} else {
 +			to_hot = jit_beqi(tmp2, 0);
 +		}
-+		lightrec_free_reg(reg_cache, tmp2);
 +	}
-+	lightrec_free_reg(reg_cache, tmp);
 +
-+	/* Cold path under branch regcache snapshot so hot path keeps rs loaded. */
++	/* Cold path: invoke c_wrapper directly, then reload rt with exact
++	 * extension matching rflags so both paths join identically. */
 +	jit_patch(to_slow);
 +	jit_patch(to_slow_seg);
 +	if (to_slow_oob)
 +		jit_patch(to_slow_oob);
 +	if (to_slow_reg)
 +		jit_patch(to_slow_reg);
-+	regs_backup = lightrec_regcache_enter_branch(reg_cache);
-+	rec_io(cstate, block, offset, false, true);
-+	lightrec_storeback_regs(reg_cache, _jit);
-+	lightrec_regcache_reset(reg_cache);
-+	to_end = jit_jmpi();
-+	lightrec_regcache_leave_branch(reg_cache, regs_backup);
++	jit_movi(r1, (unsigned int)(is_tagged ? C_WRAPPER_RW : C_WRAPPER_RW_GENERIC)
++		     << (1 + __WORDSIZE / 32));
++	jit_ldxi(tmp2, LIGHTREC_REG_STATE, lightrec_offset(c_wrapper));
++	jit_prepare();
++	jit_pushargi(is_tagged ? c.opcode
++		     : ((lightrec_get_lut_entry(block) << 16) | offset));
++	lightrec_regcache_mark_live(reg_cache, _jit);
++	jit_callr(tmp2);
++	lightrec_regcache_mark_live(reg_cache, _jit);
++	{
++		s16 gpr_off = lightrec_offset(regs.gpr) + (c.i.rt << 2);
++		if (is_unsigned)
++			jit_ldxi_ui(rt, LIGHTREC_REG_STATE, gpr_off);
++		else
++			jit_ldxi_i(rt, LIGHTREC_REG_STATE, gpr_off);
++	}
++	to_end = jit_b();
 +
-+	/* Hot path: inline RAM load, then storeback+reset to match join state. */
++	/* Hot path: direct RAM load at offset_ram + tmp (no redundant masking). */
 +	jit_patch(to_hot);
 +	if (to_hot2)
 +		jit_patch(to_hot2);
-+	rec_load_ram(cstate, block, offset, code, swap_code, is_unsigned);
-+	lightrec_storeback_regs(reg_cache, _jit);
-+	lightrec_regcache_reset(reg_cache);
++	if (cstate->state->offset_ram) {
++		jit_ldxi(tmp2, LIGHTREC_REG_STATE, lightrec_offset(offset_ram));
++		jit_addr(tmp, tmp, tmp2);
++	}
++	jit_new_node_www(code, rt, tmp, 0);
++	if (is_big_endian() && swap_code) {
++		jit_new_node_ww(swap_code, rt, rt);
++		if (c.i.op == OP_LH)
++			jit_extr_s(rt, rt);
++		else if (c.i.op == OP_LW && __WORDSIZE == 64)
++			jit_extr_i(rt, rt);
++	}
 +
 +	jit_patch(to_end);
++	lightrec_free_reg(reg_cache, rt);
++	lightrec_free_reg(reg_cache, tmp2);
++	lightrec_free_reg(reg_cache, tmp);
++	lightrec_unload_reg(reg_cache, _jit, r1);
 +}
 +
  static void rec_load(struct lightrec_cstate *state, const struct block *block,
  		     u16 offset, jit_code_t code, jit_code_t swap_code,
  		     bool is_unsigned)
-@@ -2408,13 +2781,31 @@ static void rec_load(struct lightrec_cstate *state, const struct block *block,
+@@ -2408,13 +2944,39 @@ static void rec_load(struct lightrec_cstate *state, const struct block *block,
  		 * compile time whether the address will stay inside the backed
  		 * region: on a mirrors_mapped host, recover the fast path with a
  		 * runtime HW-window guard. */
 -		if (state->state->mirrors_mapped) {
+-			rec_load_direct_guarded_io(state, block, offset, code, swap_code, is_unsigned);
+-			break;
 +		/* RewindBox: rec_load_direct_guarded_io writes the register cache
 +		 * back and empties it, which a load in a branch delay slot cannot
 +		 * do (the branch keeps registers, the next PC among them, across
@@ -826,16 +1024,24 @@ index a1177a1..ea0447b 100644
 +		/* LWC2 too: on the wrapper path the GTE register is written by the
 +		 * wrapper itself, and the rec_cp2_do_mtc2 after the switch would
 +		 * overwrite it with a stale REG_TEMP (upstream defect). */
-+		if (state->state->mirrors_mapped && op->i.op != OP_LWC2 &&
-+		    !(offset > 0 && has_delay_slot(block->opcode_list[offset - 1].c))) {
- 			rec_load_direct_guarded_io(state, block, offset, code, swap_code, is_unsigned);
- 			break;
- 		}
++		if (state->state->mirrors_mapped && op->i.op != OP_LWC2) {
++			bool in_ds = offset > 0 &&
++				has_delay_slot(block->opcode_list[offset - 1].c);
++			bool fast_ok = !op_flag_load_delay(op->flags) &&
++				op->i.rt != 0 && op->i.op != OP_META_LWU;
++#if defined(__mips__) || (NUM_REGS + NUM_TEMPS < 6)
++			fast_ok = false;
++#endif
++			if (fast_ok || !in_ds) {
++				rec_load_direct_guarded_io(state, block, offset, code, swap_code, is_unsigned);
++				break;
++			}
++		}
 +		if (!state->state->mirrors_mapped &&
 +		    rec_load_ram_inline_ok(state, block, offset)) {
 +			rec_load_ram_inline(state, block, offset, code, swap_code, is_unsigned);
 +			return;
-+		}
+ 		}
  		rec_io(state, block, offset, false, true);
  		return;
  	default:
@@ -847,7 +1053,7 @@ index a1177a1..ea0447b 100644
  		rec_io(state, block, offset, false, true);
  		return;
  	}
-@@ -2489,7 +2880,10 @@ static void rec_exit_early(struct lightrec_cstate *state,
+@@ -2489,7 +3051,10 @@ static void rec_exit_early(struct lightrec_cstate *state,
  
  	tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
  
@@ -859,7 +1065,7 @@ index a1177a1..ea0447b 100644
  	jit_stxi_i(lightrec_offset(exit_flags), LIGHTREC_REG_STATE, tmp);
  
  	jit_ldxi_i(tmp, LIGHTREC_REG_STATE, lightrec_offset(target_cycle));
-@@ -3019,11 +3413,14 @@ static void rec_cp0_RFE(struct lightrec_cstate *state,
+@@ -3019,11 +3584,14 @@ static void rec_cp0_RFE(struct lightrec_cstate *state,
  	jit_stxi_i(lightrec_offset(regs.cp0[12]), LIGHTREC_REG_STATE, status);
  
  	/* Exit dynarec in case there's a software interrupt.
@@ -1854,7 +2060,7 @@ index 54deaa5..b705b1d 100644
  
     if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
 diff --git a/mednafen/psx/cpu.c b/mednafen/psx/cpu.c
-index 7c67e17..c9c0895 100644
+index 7c67e17..0a92b03 100644
 --- a/mednafen/psx/cpu.c
 +++ b/mednafen/psx/cpu.c
 @@ -19,6 +19,7 @@
@@ -1988,11 +2194,11 @@ index 7c67e17..c9c0895 100644
 -   ReadAbsorbWhich             = 0;
 +   read_absorb[*ra_which_p] = 0;
 +   *ra_which_p              = 0;
- 
--   address &= addr_mask[address >> 29];
++
 +   if ((address >> 30) == 2u)
 +      address &= 0x1FFFFFFFu;
-+
+ 
+-   address &= addr_mask[address >> 29];
 +   if (MDFN_LIKELY(address < 0x00800000))
 +   {
 +      int32_t add = (int32_t)DMACycleSteal + ram_oc_bias + 2;
@@ -2039,11 +2245,11 @@ index 7c67e17..c9c0895 100644
 -   ReadAbsorbWhich             = 0;
 +   read_absorb[*ra_which_p] = 0;
 +   *ra_which_p              = 0;
-+
-+   if ((address >> 30) == 2u)
-+      address &= 0x1FFFFFFFu;
  
 -   address &= addr_mask[address >> 29];
++   if ((address >> 30) == 2u)
++      address &= 0x1FFFFFFFu;
++
 +   if (MDFN_LIKELY(address < 0x00800000))
 +   {
 +      int32_t add = (int32_t)DMACycleSteal + ram_oc_bias + (LWC_timing ? 1 : 2);
@@ -2233,7 +2439,7 @@ index 7c67e17..c9c0895 100644
     }
  }
  
-@@ -737,105 +858,135 @@ static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_
+@@ -737,105 +858,145 @@ static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_
  // Fill size of 2-words seems to work on a PS1, and even behaves as if the line size is 2 words in regards to clearing
  // the valid bits(when the tag matches, of course), but is obviously not very efficient unless running code that's just endless branching.
  //
@@ -2435,10 +2641,20 @@ index 7c67e17..c9c0895 100644
 +   LDAbsorb        = ld_absorb;
 +}
 +
++static INLINE bool pgxp_ram_word_clear(const uint32_t *bits, uint32_t addr)
++{
++   if (MDFN_LIKELY((addr & 0xDF000000u) == 0x80000000u || addr < 0x01000000u))
++   {
++      uint32_t w = bits[(addr & 0x1FFFFFu) >> 7];
++      return (w == 0u) || ((w & (1u << ((addr >> 2) & 31u))) == 0u);
++   }
++   return false;
++}
++
  static uint32_t NO_INLINE CPU_Exception(uint32_t code, uint32_t PC, const uint32_t NP, const uint32_t instr)
  {
     uint32_t handler = 0x80000080;
-@@ -888,8 +1039,47 @@ static uint32_t NO_INLINE CPU_Exception(uint32_t code, uint32_t PC, const uint32
+@@ -888,8 +1049,51 @@ static uint32_t NO_INLINE CPU_Exception(uint32_t code, uint32_t PC, const uint32
  #define GPR_RES(n) { unsigned tn = (n); ReadAbsorb[tn] = 0; }
  #define GPR_DEPRES_END ReadAbsorb[0] = back; }
  
@@ -2460,6 +2676,10 @@ index 7c67e17..c9c0895 100644
 +   uint32_t ld_absorb = LDAbsorb;
 +#ifdef CPU_PGXP_RUNTIME_MODES
 +   const uint32_t pgxp_modes = PGXP_GetModes();
++#endif
++#ifdef CPU_PGXP_HAS_MEM
++   const uint32_t * const pgxp_mem_bits = PGXP_GetMemValidBitmap();
++   const PGXP_value * const pgxp_cpu_regs = CPU_reg;
 +#endif
 +   #undef GPR
 +   #undef LO
@@ -2487,7 +2707,7 @@ index 7c67e17..c9c0895 100644
     int32_t timestamp = timestamp_in;
  #if defined(HAVE_LIGHTREC) && defined(LIGHTREC_DEBUG)
     uint32_t oldpc;
-@@ -910,7 +1100,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -910,7 +1114,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
   do
   {
@@ -2496,7 +2716,7 @@ index 7c67e17..c9c0895 100644
    {
     uint32_t instr;
     uint32_t opf;
-@@ -937,42 +1127,24 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -937,42 +1141,24 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
     // 
     // Instruction decode
     //
@@ -2546,7 +2766,7 @@ index 7c67e17..c9c0895 100644
  	if(MDFN_UNLIKELY(PC & 0x3)) \
  	{ \
  	 CP0.BADA = PC; \
-@@ -980,26 +1152,14 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -980,26 +1166,14 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	 goto OpDone; \
  	} \
  	instr = ReadInstruction(&timestamp, PC); \
@@ -2579,7 +2799,7 @@ index 7c67e17..c9c0895 100644
  	{ \
  	 const void *dispatch_target_ = op_goto_table[opf]; \
  	 __asm__ __volatile__ ("" : "+r" (dispatch_target_) : "i" (__COUNTER__)); \
-@@ -1124,7 +1284,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1124,7 +1298,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	uint32_t result = GPR[rs] + GPR[rt];
  	bool ep = ((~(GPR[rs] ^ GPR[rt])) & (GPR[rs] ^ result)) & 0x80000000;
  
@@ -2588,7 +2808,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_ADD(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -1152,7 +1312,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1152,7 +1326,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
          uint32_t result = GPR[rs] + immediate;
  	bool ep = ((~(GPR[rs] ^ immediate)) & (GPR[rs] ^ result)) & 0x80000000;
  
@@ -2597,7 +2817,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_ADDI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -1179,7 +1339,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1179,7 +1353,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] + immediate;
  
@@ -2606,7 +2826,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_ADDIU(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -1202,9 +1362,9 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1202,10 +1376,16 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] + GPR[rt];
  
@@ -2614,11 +2834,19 @@ index 7c67e17..c9c0895 100644
 +	if (CPU_PGXP_MODES & PGXP_MODE_CPU)
  		PGXP_CPU_ADDU(instr, result, GPR[rs], GPR[rt]);
 -	else if ((PGXP_GetModes() & PGXP_MODE_MEMORY) && rt == 0)
+-		PGXP_CPU_ADDU_Identity(instr, result, GPR[rs]);
 +	else if ((CPU_PGXP_MODES & PGXP_MODE_MEMORY) && rt == 0)
- 		PGXP_CPU_ADDU_Identity(instr, result, GPR[rs]);
++	{
++#ifdef CPU_PGXP_HAS_MEM
++		if (MDFN_UNLIKELY(rd != 0 && rd != rs &&
++		    (rs == 0 || (pgxp_cpu_regs[rs].flags | pgxp_cpu_regs[rd].flags) != 0)))
++			PGXP_CPU_ADDU_Identity(instr, result, GPR[rs]);
++#endif
++	}
  
  	DO_LDS();
-@@ -1227,7 +1387,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+@@ -1227,7 +1407,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] & GPR[rt];
  
@@ -2627,7 +2855,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_AND(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -1249,7 +1409,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1249,7 +1429,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] & immediate;
  
@@ -2636,7 +2864,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_ANDI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -1531,7 +1691,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1531,7 +1711,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		LDWhich = rt;
  		LDValue = GTE_ReadDR(rd);
  
@@ -2645,7 +2873,7 @@ index 7c67e17..c9c0895 100644
                     PGXP_GTE_MFC2(instr, LDValue, LDValue);
  
  		break;
-@@ -1544,7 +1704,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1544,7 +1724,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  		GTE_WriteDR(rd, val);
  
@@ -2654,7 +2882,7 @@ index 7c67e17..c9c0895 100644
                     PGXP_GTE_MTC2(instr, val, val);
  
  		break;
-@@ -1566,7 +1726,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1566,7 +1746,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		LDWhich = rt;
  		LDValue = GTE_ReadCR(rd);
  
@@ -2663,7 +2891,7 @@ index 7c67e17..c9c0895 100644
                     PGXP_GTE_CFC2(instr, LDValue, LDValue);
  
  		break;
-@@ -1579,7 +1739,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1579,7 +1759,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  		GTE_WriteCR(rd, val);
  
@@ -2672,7 +2900,7 @@ index 7c67e17..c9c0895 100644
                     PGXP_GTE_CTC2(instr, val, val);
  
  		break;
-@@ -1675,7 +1835,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1675,7 +1855,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
           uint32_t value = ReadMemory_u32(&timestamp, address, false, true);
           GTE_WriteDR(rt, value);
  
@@ -2681,7 +2909,7 @@ index 7c67e17..c9c0895 100644
              PGXP_GTE_LWC2(instr, value, address);
  
  	}
-@@ -1724,7 +1884,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1724,7 +1904,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	 WriteMemory_u32(&timestamp, address, GTE_ReadDR(rt), false);
  
@@ -2690,7 +2918,7 @@ index 7c67e17..c9c0895 100644
              PGXP_GTE_SWC2(instr, GTE_ReadDR(rt), address);
  	}
  	DO_LDS();
-@@ -1762,7 +1922,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1762,7 +1942,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
          }
  	muldiv_ts_done = timestamp + 37;
  
@@ -2699,7 +2927,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_DIV(instr, HI, LO, GPR[rs], GPR[rt]);
  	DO_LDS();
  
-@@ -1792,7 +1952,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1792,7 +1972,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	}
   	muldiv_ts_done = timestamp + 37;
  
@@ -2708,7 +2936,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_DIVU(instr, HI, LO, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -1874,7 +2034,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1874,7 +2054,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	GPR[rt] = immediate << 16;
  
@@ -2717,7 +2945,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_LUI(instr, GPR[rt]);
  
      END_OPF;
-@@ -1897,18 +2057,15 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1897,18 +2077,15 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	  muldiv_ts_done--;
  	 else
  	 {
@@ -2740,7 +2968,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_MFHI(instr, GPR[rd], HI);
  
      END_OPF;
-@@ -1932,18 +2089,15 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1932,18 +2109,15 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	  muldiv_ts_done--;
  	 else
  	 {
@@ -2763,7 +2991,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_MFLO(instr, GPR[rd], LO);
  
      END_OPF;
-@@ -1963,7 +2117,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1963,7 +2137,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	DO_LDS();
  
@@ -2772,7 +3000,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_MTHI(instr, HI, GPR[rs]);
  
      END_OPF;
-@@ -1980,7 +2134,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1980,7 +2154,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	LO = GPR[rs];
  
@@ -2781,7 +3009,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_MTLO(instr, LO, GPR[rs]);
  
  	DO_LDS();
-@@ -2008,7 +2162,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2008,7 +2182,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	LO = result;
  	HI = result >> 32;
  
@@ -2790,7 +3018,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_MULT(instr, HI, LO, GPR[rs], GPR[rt]);
  
      END_OPF;
-@@ -2033,7 +2187,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2033,7 +2207,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	LO = result;
  	HI = result >> 32;
  
@@ -2799,7 +3027,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_MULTU(instr, HI, LO, GPR[rs], GPR[rt]);
  
      END_OPF;
-@@ -2053,7 +2207,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2053,7 +2227,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = ~(GPR[rs] | GPR[rt]);
  
@@ -2808,7 +3036,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_NOR(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2076,7 +2230,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2076,7 +2250,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] | GPR[rt];
  
@@ -2817,7 +3045,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_OR(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2099,7 +2253,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2099,7 +2273,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] | immediate;
  
@@ -2826,7 +3054,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_ORI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -2122,7 +2276,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2122,7 +2296,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rt] << shamt;
  
@@ -2835,7 +3063,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_SLL(instr, result, GPR[rt]);
  
  	DO_LDS();
-@@ -2146,7 +2300,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2146,7 +2320,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rt] << (GPR[rs] & 0x1F);
  
@@ -2844,7 +3072,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_SLLV(instr, result, GPR[rt], GPR[rs]);
  
  	DO_LDS();
-@@ -2169,7 +2323,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2169,7 +2343,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = (bool)((int32_t)GPR[rs] < (int32_t)GPR[rt]);
  
@@ -2853,7 +3081,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_SLT(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2192,7 +2346,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2192,7 +2366,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = (bool)((int32_t)GPR[rs] < (int32_t)immediate);
  
@@ -2862,7 +3090,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_SLTI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -2215,7 +2369,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2215,7 +2389,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = (bool)(GPR[rs] < (uint32_t)immediate);
  
@@ -2871,7 +3099,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_SLTIU(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -2239,7 +2393,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2239,7 +2413,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = (bool)(GPR[rs] < GPR[rt]);
  
@@ -2880,7 +3108,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_SLTU(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2262,7 +2416,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2262,7 +2436,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = ((int32_t)GPR[rt]) >> shamt;
  
@@ -2889,7 +3117,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_SRA(instr, result, GPR[rt]);
  
  	DO_LDS();
-@@ -2286,7 +2440,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2286,7 +2460,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = ((int32_t)GPR[rt]) >> (GPR[rs] & 0x1F);
  
@@ -2898,7 +3126,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_SRAV(instr, result, GPR[rt], GPR[rs]);
  
  	DO_LDS();
-@@ -2309,7 +2463,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2309,7 +2483,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rt] >> shamt;
  
@@ -2907,7 +3135,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_SRL(instr, result, GPR[rt]);
  
  	DO_LDS();
-@@ -2332,7 +2486,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2332,7 +2506,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rt] >> (GPR[rs] & 0x1F);
  
@@ -2916,7 +3144,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_SRLV(instr, result, GPR[rt], GPR[rs]);
  
  	DO_LDS();
-@@ -2357,7 +2511,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2357,7 +2531,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	uint32_t result = GPR[rs] - GPR[rt];
  	bool ep = (((GPR[rs] ^ GPR[rt])) & (GPR[rs] ^ result)) & 0x80000000;
  
@@ -2925,7 +3153,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_SUB(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2386,7 +2540,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2386,7 +2560,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] - GPR[rt];
  
@@ -2934,7 +3162,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_SUBU(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2420,7 +2574,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2420,7 +2594,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] ^ GPR[rt];
  
@@ -2943,7 +3171,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_XOR(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2442,7 +2596,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2442,7 +2616,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] ^ immediate;
  
@@ -2952,25 +3180,39 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_XORI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -2474,7 +2628,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2474,8 +2648,13 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	LDWhich = rt;
  	LDValue = (int32_t)(int8_t)ReadMemory_u8(&timestamp, address);
  
 -	if (PGXP_GetModes() & PGXP_MODE_MEMORY)
+-		PGXP_CPU_LB(instr, LDValue, address);
 +	if (CPU_PGXP_MODES & PGXP_MODE_MEMORY)
- 		PGXP_CPU_LB(instr, LDValue, address);
++	{
++#ifdef CPU_PGXP_HAS_MEM
++		if (MDFN_UNLIKELY((CPU_PGXP_MODES & PGXP_MODE_CPU) || pgxp_cpu_regs[rt].flags != 0))
++			PGXP_CPU_LB(instr, LDValue, address);
++#endif
++	}
      END_OPF;
  
-@@ -2498,7 +2652,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+     //
+@@ -2498,8 +2677,13 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
          LDWhich = rt;
  	LDValue = ReadMemory_u8(&timestamp, address);
  
 -	if (PGXP_GetModes() & PGXP_MODE_MEMORY)
+-		PGXP_CPU_LBU(instr, LDValue, address);
 +	if (CPU_PGXP_MODES & PGXP_MODE_MEMORY)
- 		PGXP_CPU_LBU(instr, LDValue, address);
++	{
++#ifdef CPU_PGXP_HAS_MEM
++		if (MDFN_UNLIKELY((CPU_PGXP_MODES & PGXP_MODE_CPU) || pgxp_cpu_regs[rt].flags != 0))
++			PGXP_CPU_LBU(instr, LDValue, address);
++#endif
++	}
      END_OPF;
  
-@@ -2531,7 +2685,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+     //
+@@ -2531,7 +2715,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	 LDWhich = rt;
           LDValue = (int32_t)(int16_t)ReadMemory_u16(&timestamp, address);
  	}
@@ -2979,7 +3221,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_LH(instr, LDValue, address);
      END_OPF;
  
-@@ -2565,7 +2719,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2565,7 +2749,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
           LDValue = ReadMemory_u16(&timestamp, address);
  	}
  
@@ -2988,43 +3230,75 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_LHU(instr, LDValue, address);
      END_OPF;
  
-@@ -2600,7 +2754,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2600,8 +2784,15 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
           LDValue = ReadMemory_u32(&timestamp, address, false, false);
  	}
  
 -	if (PGXP_GetModes() & PGXP_MODE_MEMORY)
+-		PGXP_CPU_LW(instr, LDValue, address);
 +	if (CPU_PGXP_MODES & PGXP_MODE_MEMORY)
- 		PGXP_CPU_LW(instr, LDValue, address);
++	{
++#ifdef CPU_PGXP_HAS_MEM
++		if (MDFN_UNLIKELY((CPU_PGXP_MODES & PGXP_MODE_CPU) ||
++		    pgxp_cpu_regs[rt].flags != 0 ||
++		    !pgxp_ram_word_clear(pgxp_mem_bits, address)))
++			PGXP_CPU_LW(instr, LDValue, address);
++#endif
++	}
      END_OPF;
  
-@@ -2619,7 +2773,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+     //
+@@ -2619,8 +2810,13 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	WriteMemory_u8(&timestamp, address, GPR[rt]);
  
 -	if (PGXP_GetModes() & PGXP_MODE_MEMORY)
+-		PGXP_CPU_SB(instr, GPR[rt], address);
 +	if (CPU_PGXP_MODES & PGXP_MODE_MEMORY)
- 		PGXP_CPU_SB(instr, GPR[rt], address);
++	{
++#ifdef CPU_PGXP_HAS_MEM
++		if (MDFN_UNLIKELY(!pgxp_ram_word_clear(pgxp_mem_bits, address)))
++			PGXP_CPU_SB(instr, GPR[rt], address);
++#endif
++	}
  
  	DO_LDS();
-@@ -2646,7 +2800,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+     END_OPF;
+@@ -2646,8 +2842,14 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	else
  	 WriteMemory_u16(&timestamp, address, GPR[rt]);
  
 -	if (PGXP_GetModes() & PGXP_MODE_MEMORY)
+-		PGXP_CPU_SH(instr, GPR[rt], address);
 +	if (CPU_PGXP_MODES & PGXP_MODE_MEMORY)
- 		PGXP_CPU_SH(instr, GPR[rt], address);
++	{
++#ifdef CPU_PGXP_HAS_MEM
++		if (MDFN_UNLIKELY(pgxp_cpu_regs[rt].flags != 0 ||
++		    !pgxp_ram_word_clear(pgxp_mem_bits, address)))
++			PGXP_CPU_SH(instr, GPR[rt], address);
++#endif
++	}
  
  	DO_LDS();
-@@ -2673,7 +2827,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+     END_OPF;
+@@ -2673,8 +2875,14 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	else
  	 WriteMemory_u32(&timestamp, address, GPR[rt], false);
  
 -	if (PGXP_GetModes() & PGXP_MODE_MEMORY)
+-		PGXP_CPU_SW(instr, GPR[rt], address);
 +	if (CPU_PGXP_MODES & PGXP_MODE_MEMORY)
- 		PGXP_CPU_SW(instr, GPR[rt], address);
++	{
++#ifdef CPU_PGXP_HAS_MEM
++		if (MDFN_UNLIKELY(pgxp_cpu_regs[rt].flags != 0 ||
++		    !pgxp_ram_word_clear(pgxp_mem_bits, address)))
++			PGXP_CPU_SW(instr, GPR[rt], address);
++#endif
++	}
  
  	DO_LDS();
-@@ -2721,7 +2875,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+     END_OPF;
+@@ -2721,7 +2929,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		 break;
  	}
  
@@ -3033,7 +3307,7 @@ index 7c67e17..c9c0895 100644
  	   PGXP_CPU_LWL(instr, LDValue, address);
  
      END_OPF;
-@@ -2753,7 +2907,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2753,7 +2961,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	 case 3: WriteMemory_u32(&timestamp, address & ~3, GPR[rt] >> 0, false);
  		 break;
  	}
@@ -3042,7 +3316,7 @@ index 7c67e17..c9c0895 100644
  	   PGXP_CPU_SWL(instr, GPR[rt], address);
  
  	DO_LDS();
-@@ -2800,7 +2954,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2800,7 +3008,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		 break;
  	}
  
@@ -3051,7 +3325,7 @@ index 7c67e17..c9c0895 100644
  	   PGXP_CPU_LWR(instr, LDValue, address);
  
      END_OPF;
-@@ -2833,7 +2987,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2833,7 +3041,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		 break;
  	}
  
@@ -3060,7 +3334,7 @@ index 7c67e17..c9c0895 100644
  		PGXP_CPU_SWR(instr, GPR[rt], address);
  
  
-@@ -2872,7 +3026,12 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2872,7 +3080,12 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
    if (timestamp >= 0 && PC != oldpc)
       print_for_big_ass_debugger(timestamp, PC);
  #endif
@@ -3074,7 +3348,7 @@ index 7c67e17..c9c0895 100644
  
   if(gte_ts_done > 0)
    gte_ts_done -= timestamp;
-@@ -2884,6 +3043,76 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2884,6 +3097,80 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
   return(timestamp);
  }
@@ -3125,16 +3399,20 @@ index 7c67e17..c9c0895 100644
 +#undef CPU_PGXP_MODES
 +
 +#define CPU_RUNREAL_NAME CPU_RunReal_MemPGXP
++#define CPU_PGXP_HAS_MEM 1
 +#define CPU_PGXP_MODES (PGXP_MODE_MEMORY | PGXP_MODE_GTE)
 +#include "cpu.c"
 +#undef CPU_RUNREAL_NAME
++#undef CPU_PGXP_HAS_MEM
 +#undef CPU_PGXP_MODES
 +
 +#define CPU_RUNREAL_NAME CPU_RunReal_PGXP
++#define CPU_PGXP_HAS_MEM 1
 +#define CPU_PGXP_RUNTIME_MODES 1
 +#define CPU_PGXP_MODES pgxp_modes
 +#include "cpu.c"
 +#undef CPU_RUNREAL_NAME
++#undef CPU_PGXP_HAS_MEM
 +#undef CPU_PGXP_RUNTIME_MODES
 +#undef CPU_PGXP_MODES
 +#undef CPU_RUNREAL_IMPL
@@ -3151,7 +3429,7 @@ index 7c67e17..c9c0895 100644
  
  int32_t CPU_Run(PS_CPU *self, int32_t timestamp_in)
  {
-@@ -2924,8 +3153,16 @@ int32_t CPU_Run(PS_CPU *self, int32_t timestamp_in)
+@@ -2924,8 +3211,16 @@ int32_t CPU_Run(PS_CPU *self, int32_t timestamp_in)
     if (next_interpreter > 0)
        next_interpreter--;
  
@@ -3170,7 +3448,7 @@ index 7c67e17..c9c0895 100644
  #endif
     return CPU_RunReal(self, timestamp_in);
  }
-@@ -3135,11 +3372,13 @@ static void pgxp_nonhw_write_byte(struct lightrec_state *state,
+@@ -3135,11 +3430,13 @@ static void pgxp_nonhw_write_byte(struct lightrec_state *state,
  	*(uint8_t *)host = val;
  	PGXP_CPU_SB(opcode, val, mem);
  
@@ -3188,7 +3466,7 @@ index 7c67e17..c9c0895 100644
  }
  
  static void pgxp_hw_write_byte(struct lightrec_state *state,
-@@ -3170,8 +3409,10 @@ static void pgxp_nonhw_write_half(struct lightrec_state *state,
+@@ -3170,8 +3467,10 @@ static void pgxp_nonhw_write_half(struct lightrec_state *state,
  	*(uint16_t *)host = HTOLE16(val);
  	PGXP_CPU_SH(opcode, val, mem);
  
@@ -3200,7 +3478,7 @@ index 7c67e17..c9c0895 100644
  }
  
  static void pgxp_hw_write_half(struct lightrec_state *state,
-@@ -3199,27 +3440,23 @@ static void hw_write_word(struct lightrec_state *state,
+@@ -3199,27 +3498,23 @@ static void hw_write_word(struct lightrec_state *state,
  static void pgxp_nonhw_write_word(struct lightrec_state *state,
  		uint32_t opcode, void *host, uint32_t mem, uint32_t val)
  {
@@ -3241,7 +3519,7 @@ index 7c67e17..c9c0895 100644
  }
  
  static void pgxp_nonhw_write_word_unsigned(struct lightrec_state *state,
-@@ -3231,11 +3468,14 @@ static void pgxp_nonhw_write_word_unsigned(struct lightrec_state *state,
+@@ -3231,11 +3526,14 @@ static void pgxp_nonhw_write_word_unsigned(struct lightrec_state *state,
  
  	/* Unaligned store: may span two words. Match
  	 * lightrec_default_swu(): check both words and invalidate the
@@ -3259,7 +3537,7 @@ index 7c67e17..c9c0895 100644
  }
  
  static void pgxp_hw_write_word(struct lightrec_state *state,
-@@ -3380,25 +3620,16 @@ static uint32_t pgxp_nonhw_read_word(struct lightrec_state *state,
+@@ -3380,25 +3678,16 @@ static uint32_t pgxp_nonhw_read_word(struct lightrec_state *state,
  		uint32_t opcode, void *host, uint32_t mem)
  {
  	uint32_t val = LE32TOH(*(uint32_t *)host);
@@ -3294,7 +3572,7 @@ index 7c67e17..c9c0895 100644
  
  	return val;
  }
-@@ -3585,12 +3816,19 @@ static void enable_ram(struct lightrec_state *state, _Bool enable)
+@@ -3585,12 +3874,19 @@ static void enable_ram(struct lightrec_state *state, _Bool enable)
  static struct lightrec_ops ops = {
  	.cop2_op = cop2_op,
  	.enable_ram = enable_ram,
@@ -3314,7 +3592,7 @@ index 7c67e17..c9c0895 100644
  };
  
  static int lightrec_plugin_init(PS_CPU *self)
-@@ -3603,11 +3841,16 @@ static int lightrec_plugin_init(PS_CPU *self)
+@@ -3603,11 +3899,16 @@ static int lightrec_plugin_init(PS_CPU *self)
  
     (void)self;
  
@@ -3334,7 +3612,7 @@ index 7c67e17..c9c0895 100644
     else
     {
        log_cb(RETRO_LOG_INFO, "Lightrec map addresses: M=0x%lx, P=0x%lx, R=0x%lx, H=0x%lx\n",
-@@ -3621,27 +3864,46 @@ static int lightrec_plugin_init(PS_CPU *self)
+@@ -3621,27 +3922,46 @@ static int lightrec_plugin_init(PS_CPU *self)
           log_cb(RETRO_LOG_INFO, "Lightrec codebuffer address: 0x%lx, size: %uMB (0x%08x)\n",
                  lightrec_codebuffer, LIGHTREC_CODEBUFFER_SIZE/(1024*1024),
                  LIGHTREC_CODEBUFFER_SIZE);
@@ -3386,7 +3664,7 @@ index 7c67e17..c9c0895 100644
  
     if (PGXP_GetModes() & (PGXP_MODE_MEMORY | PGXP_MODE_GTE))
     {
-@@ -3673,11 +3935,29 @@ static int lightrec_plugin_init(PS_CPU *self)
+@@ -3673,11 +3993,29 @@ static int lightrec_plugin_init(PS_CPU *self)
        cop_ops = &ops;
     }
  
@@ -3416,7 +3694,7 @@ index 7c67e17..c9c0895 100644
     uint32_t flags = (psx_dynarec_invalidate?LIGHTREC_OPT_INV_DMA_ONLY:0) |
                 (psx_dynarec_spgp_opt?LIGHTREC_OPT_SP_GP_HIT_RAM:0);
  
-@@ -3709,6 +3989,7 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
+@@ -3709,6 +4047,7 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
     uint32_t LDWhich;
     uint32_t LDValue;
     uint32_t      flags;
@@ -3424,7 +3702,7 @@ index 7c67e17..c9c0895 100644
  
     (void)self;
     (void)new_PC_mask;
-@@ -3762,7 +4043,10 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
+@@ -3762,7 +4101,10 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
           else
              log_cb(RETRO_LOG_ERROR, "Segfault at cycle 0x%08x\n", timestamp);
  
@@ -3436,7 +3714,7 @@ index 7c67e17..c9c0895 100644
        }
        else if (flags & LIGHTREC_EXIT_SYSCALL)
        {
-@@ -3808,6 +4092,9 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
+@@ -3808,6 +4150,9 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
  
     ACTIVE_TO_BACKING;
  
@@ -3446,7 +3724,7 @@ index 7c67e17..c9c0895 100644
     return timestamp;
  }
  
-@@ -3820,7 +4107,26 @@ void CPU_LightrecClear_method(PS_CPU *self, uint32_t addr, uint32_t size)
+@@ -3820,7 +4165,26 @@ void CPU_LightrecClear_method(PS_CPU *self, uint32_t addr, uint32_t size)
  
  static void lightrec_plugin_shutdown(void)
  {
@@ -3473,7 +3751,7 @@ index 7c67e17..c9c0895 100644
  }
  
  #endif
-@@ -3838,3 +4144,5 @@ int32_t CPU_LastEventCheckTS(void)
+@@ -3838,3 +4202,5 @@ int32_t CPU_LastEventCheckTS(void)
  #endif
     return cpu_last_check_ts;
  }
@@ -5020,6 +5298,172 @@ index e823abb..1e67d4e 100644
  
     return(ret - 1);
  }
+diff --git a/mednafen/psx/mdec.c b/mednafen/psx/mdec.c
+index 148a365..8d5ed4c 100644
+--- a/mednafen/psx/mdec.c
++++ b/mednafen/psx/mdec.c
+@@ -261,12 +261,60 @@ static INLINE int8_t Mask9ClampS8(int32_t v)
+  * pass-2 (int8) writes non-transposed and saturates through Mask9ClampS8. */
+ static void IDCT_1D_Pass1(const int16_t *in_coeff, int16_t *out_coeff)
+ {
+-   unsigned col, x;
++   unsigned col;
++
++#if defined(MDEC_HAVE_NEON) && defined(__aarch64__)
++   const int16x8_t m0 = vld1q_s16(&IDCTMatrix[0 * 8]);
++   const int16x8_t m1 = vld1q_s16(&IDCTMatrix[1 * 8]);
++   const int16x8_t m2 = vld1q_s16(&IDCTMatrix[2 * 8]);
++   const int16x8_t m3 = vld1q_s16(&IDCTMatrix[3 * 8]);
++   const int16x8_t m4 = vld1q_s16(&IDCTMatrix[4 * 8]);
++   const int16x8_t m5 = vld1q_s16(&IDCTMatrix[5 * 8]);
++   const int16x8_t m6 = vld1q_s16(&IDCTMatrix[6 * 8]);
++   const int16x8_t m7 = vld1q_s16(&IDCTMatrix[7 * 8]);
++   const int32x4_t round_bias = vdupq_n_s32(0x4000);
++
++   for (col = 0; col < 8; col++)
++   {
++      int16x8_t c    = vld1q_s16(&in_coeff[col * 8]);
++      int16x4_t c_lo = vget_low_s16(c);
++      int16x4_t c_hi = vget_high_s16(c);
++
++      int32x4_t p0 = vmlal_s16(vmull_s16(vget_low_s16(m0), c_lo), vget_high_s16(m0), c_hi);
++      int32x4_t p1 = vmlal_s16(vmull_s16(vget_low_s16(m1), c_lo), vget_high_s16(m1), c_hi);
++      int32x4_t p2 = vmlal_s16(vmull_s16(vget_low_s16(m2), c_lo), vget_high_s16(m2), c_hi);
++      int32x4_t p3 = vmlal_s16(vmull_s16(vget_low_s16(m3), c_lo), vget_high_s16(m3), c_hi);
++      int32x4_t p4 = vmlal_s16(vmull_s16(vget_low_s16(m4), c_lo), vget_high_s16(m4), c_hi);
++      int32x4_t p5 = vmlal_s16(vmull_s16(vget_low_s16(m5), c_lo), vget_high_s16(m5), c_hi);
++      int32x4_t p6 = vmlal_s16(vmull_s16(vget_low_s16(m6), c_lo), vget_high_s16(m6), c_hi);
++      int32x4_t p7 = vmlal_s16(vmull_s16(vget_low_s16(m7), c_lo), vget_high_s16(m7), c_hi);
++
++      int32x4_t sum0 = vpaddq_s32(vpaddq_s32(p0, p1), vpaddq_s32(p2, p3));
++      int32x4_t sum1 = vpaddq_s32(vpaddq_s32(p4, p5), vpaddq_s32(p6, p7));
++      int16x8_t res  = vcombine_s16(
++            vmovn_s32(vshrq_n_s32(vaddq_s32(sum0, round_bias), 15)),
++            vmovn_s32(vshrq_n_s32(vaddq_s32(sum1, round_bias), 15)));
++
++      out_coeff[0 * 8 + col] = vgetq_lane_s16(res, 0);
++      out_coeff[1 * 8 + col] = vgetq_lane_s16(res, 1);
++      out_coeff[2 * 8 + col] = vgetq_lane_s16(res, 2);
++      out_coeff[3 * 8 + col] = vgetq_lane_s16(res, 3);
++      out_coeff[4 * 8 + col] = vgetq_lane_s16(res, 4);
++      out_coeff[5 * 8 + col] = vgetq_lane_s16(res, 5);
++      out_coeff[6 * 8 + col] = vgetq_lane_s16(res, 6);
++      out_coeff[7 * 8 + col] = vgetq_lane_s16(res, 7);
++   }
++#else
++   unsigned x;
+ 
+    for (col = 0; col < 8; col++)
+    {
+ #if defined(__SSE2__)
+       __m128i c =  _mm_load_si128((const __m128i *)&in_coeff[(col * 8)]);
++#elif defined(MDEC_HAVE_NEON)
++      int16x8_t c    = vld1q_s16(&in_coeff[col * 8]);
++      int16x4_t c_lo = vget_low_s16(c);
++      int16x4_t c_hi = vget_high_s16(c);
+ #endif
+ 
+       for (x = 0; x < 8; x++)
+@@ -281,6 +329,13 @@ static void IDCT_1D_Pass1(const int16_t *in_coeff, int16_t *out_coeff)
+          _mm_store_si128((__m128i*)tmp, sum);
+ 
+          out_coeff[(x * 8) + col] = (tmp[0] + 0x4000) >> 15;
++#elif defined(MDEC_HAVE_NEON)
++         int16x8_t m   = vld1q_s16(&IDCTMatrix[x * 8]);
++         int32x4_t acc = vmlal_s16(vmull_s16(vget_low_s16(m), c_lo), vget_high_s16(m), c_hi);
++         int32x2_t p   = vpadd_s32(vget_low_s32(acc), vget_high_s32(acc));
++         int32_t sum   = vget_lane_s32(vpadd_s32(p, p), 0);
++
++         out_coeff[(x * 8) + col] = (sum + 0x4000) >> 15;
+ #else
+          int32_t sum = 0;
+          unsigned u;
+@@ -292,16 +347,62 @@ static void IDCT_1D_Pass1(const int16_t *in_coeff, int16_t *out_coeff)
+ #endif
+       }
+    }
++#endif
+ }
+ 
+ static void IDCT_1D_Pass2(const int16_t *in_coeff, int8_t *out_coeff)
+ {
+-   unsigned col, x;
++   unsigned col;
++
++#if defined(MDEC_HAVE_NEON) && defined(__aarch64__)
++   const int16x8_t m0 = vld1q_s16(&IDCTMatrix[0 * 8]);
++   const int16x8_t m1 = vld1q_s16(&IDCTMatrix[1 * 8]);
++   const int16x8_t m2 = vld1q_s16(&IDCTMatrix[2 * 8]);
++   const int16x8_t m3 = vld1q_s16(&IDCTMatrix[3 * 8]);
++   const int16x8_t m4 = vld1q_s16(&IDCTMatrix[4 * 8]);
++   const int16x8_t m5 = vld1q_s16(&IDCTMatrix[5 * 8]);
++   const int16x8_t m6 = vld1q_s16(&IDCTMatrix[6 * 8]);
++   const int16x8_t m7 = vld1q_s16(&IDCTMatrix[7 * 8]);
++   const int32x4_t round_bias = vdupq_n_s32(0x4000);
++   const int32x4_t min_s8     = vdupq_n_s32(-128);
++   const int32x4_t max_s8     = vdupq_n_s32(127);
++
++   for (col = 0; col < 8; col++)
++   {
++      int16x8_t c    = vld1q_s16(&in_coeff[col * 8]);
++      int16x4_t c_lo = vget_low_s16(c);
++      int16x4_t c_hi = vget_high_s16(c);
++
++      int32x4_t p0 = vmlal_s16(vmull_s16(vget_low_s16(m0), c_lo), vget_high_s16(m0), c_hi);
++      int32x4_t p1 = vmlal_s16(vmull_s16(vget_low_s16(m1), c_lo), vget_high_s16(m1), c_hi);
++      int32x4_t p2 = vmlal_s16(vmull_s16(vget_low_s16(m2), c_lo), vget_high_s16(m2), c_hi);
++      int32x4_t p3 = vmlal_s16(vmull_s16(vget_low_s16(m3), c_lo), vget_high_s16(m3), c_hi);
++      int32x4_t p4 = vmlal_s16(vmull_s16(vget_low_s16(m4), c_lo), vget_high_s16(m4), c_hi);
++      int32x4_t p5 = vmlal_s16(vmull_s16(vget_low_s16(m5), c_lo), vget_high_s16(m5), c_hi);
++      int32x4_t p6 = vmlal_s16(vmull_s16(vget_low_s16(m6), c_lo), vget_high_s16(m6), c_hi);
++      int32x4_t p7 = vmlal_s16(vmull_s16(vget_low_s16(m7), c_lo), vget_high_s16(m7), c_hi);
++
++      int32x4_t sum0 = vpaddq_s32(vpaddq_s32(p0, p1), vpaddq_s32(p2, p3));
++      int32x4_t sum1 = vpaddq_s32(vpaddq_s32(p4, p5), vpaddq_s32(p6, p7));
++      int32x4_t v0   = vshrq_n_s32(vaddq_s32(sum0, round_bias), 15);
++      int32x4_t v1   = vshrq_n_s32(vaddq_s32(sum1, round_bias), 15);
++
++      /* Bit-exact Mask9ClampS8: sign-extend low 9 bits then clamp to [-128, 127]. */
++      v0 = vminq_s32(vmaxq_s32(vshrq_n_s32(vshlq_n_s32(v0, 23), 23), min_s8), max_s8);
++      v1 = vminq_s32(vmaxq_s32(vshrq_n_s32(vshlq_n_s32(v1, 23), 23), min_s8), max_s8);
++      vst1_s8(&out_coeff[col * 8], vmovn_s16(vcombine_s16(vmovn_s32(v0), vmovn_s32(v1))));
++   }
++#else
++   unsigned x;
+ 
+    for (col = 0; col < 8; col++)
+    {
+ #if defined(__SSE2__)
+       __m128i c =  _mm_load_si128((const __m128i *)&in_coeff[(col * 8)]);
++#elif defined(MDEC_HAVE_NEON)
++      int16x8_t c    = vld1q_s16(&in_coeff[col * 8]);
++      int16x4_t c_lo = vget_low_s16(c);
++      int16x4_t c_hi = vget_high_s16(c);
+ #endif
+ 
+       for (x = 0; x < 8; x++)
+@@ -316,6 +417,13 @@ static void IDCT_1D_Pass2(const int16_t *in_coeff, int8_t *out_coeff)
+          _mm_store_si128((__m128i*)tmp, sum);
+ 
+          out_coeff[(col * 8) + x] = Mask9ClampS8((tmp[0] + 0x4000) >> 15);
++#elif defined(MDEC_HAVE_NEON)
++         int16x8_t m   = vld1q_s16(&IDCTMatrix[x * 8]);
++         int32x4_t acc = vmlal_s16(vmull_s16(vget_low_s16(m), c_lo), vget_high_s16(m), c_hi);
++         int32x2_t p   = vpadd_s32(vget_low_s32(acc), vget_high_s32(acc));
++         int32_t sum   = vget_lane_s32(vpadd_s32(p, p), 0);
++
++         out_coeff[(col * 8) + x] = Mask9ClampS8((sum + 0x4000) >> 15);
+ #else
+          int32_t sum = 0;
+          unsigned u;
+@@ -327,6 +435,7 @@ static void IDCT_1D_Pass2(const int16_t *in_coeff, int8_t *out_coeff)
+ #endif
+       }
+    }
++#endif
+ }
+ 
+ static void IDCT(int16_t *in_coeff, int8_t *out_coeff)
 diff --git a/mednafen/psx/psx.h b/mednafen/psx/psx.h
 index d660727..811329a 100644
 --- a/mednafen/psx/psx.h

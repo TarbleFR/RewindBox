@@ -18,7 +18,7 @@
     }
   ],
   "patch": "native/beetle-psx/lightrec-jit-abi.patch",
-  "patchSHA256": "2850d0f19a3d5a8fa43c31f4ddf466092c075da47e45609b03baccb34eeb4948",
+  "patchSHA256": "011ba1659c3aa928f38b20aefa0b590e6bfe3176a6d187165940d8323a932b20",
   "abiHeader": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
   "abiHeaderSHA256": "84c59f2484336fa3c64bc68b51177211094083fd411f0b488fee6b79bda6bc22",
   "abiHeaderInTree": "rewindbox/RewindBoxLibretroJit.h",
@@ -47,6 +47,7 @@
     "mednafen/psx/gpu_polygon.c": "82eee4e5f840ebba59fa92781f2c8fda24133128e393ec7ea0fcee0325465169",
     "mednafen/psx/gpu_sprite.c": "76c0a052a6ca1c90a876414368d26ae98395fc9cdb0744fa714f16d3a5ad61a4",
     "mednafen/psx/gte.c": "e7ef6b1cd9cbc8030114c8975048863e7e25513147b87bbf06e53705560f5061",
+    "mednafen/psx/mdec.c": "e5001e68cc0e32b9ebc755a56703cfd98a17e129cc7fda46900523043491aef8",
     "mednafen/psx/psx.h": "f4993f35608748c918824c02f5c61bb9d2b37a72a811f611ee85b1a30d848eee",
     "mednafen/psx/spu.c": "f081394befd298e1d3e70a3982009ac9555853c4dfa92162fb7bbed7d3370a99",
     "pgxp/pgxp_cpu.c": "c4be99716edd7e77e50f5cf03edbec2a280d5f3c32c1357dcd31f01b624a4613",
