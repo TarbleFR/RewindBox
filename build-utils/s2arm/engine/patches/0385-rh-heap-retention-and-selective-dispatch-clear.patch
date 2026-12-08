@@ -1,0 +1,353 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 108e240bf..222ecc7e5 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -622,7 +622,7 @@ static void res_remove_body(id<MTLAllocation> r) {
+ // tracked heaps. g_rh_lk is a strict leaf lock; waiting heaps are dropped on memory pressure, session reset, and OOM.
+ // DM_NVN_RT_RECYCLE=0 disables.
+ enum { RH_CAP = 256u << 20 };
+-static const uint64_t RH_IDLE_NS = 3000000000ull;
++static const uint64_t RH_IDLE_NS = 30000000000ull;
+ typedef struct { void *heap; uint64_t size, t; } rh_ent;
+ static os_unfair_lock g_rh_lk = OS_UNFAIR_LOCK_INIT;
+ static rh_ent *g_rh;
+@@ -651,7 +651,7 @@ static void rh_wait(id<MTLHeap> heap) {
+ static id<MTLHeap> rh_heap(uint64_t size, NSUInteger align, MTLStorageMode sm, MTLCPUCacheMode cm, MTLHazardTrackingMode hm, int *reused) {
+     *reused = 0;
+     if (!size) return nil;
+-    uint64_t top = size + size / 2;
++    uint64_t top = size <= UINT64_MAX / 2 ? size * 2 : UINT64_MAX;
+     void *got = NULL;
+     os_unfair_lock_lock(&g_rh_lk);
+     unsigned best = g_rh_n;
+@@ -6072,6 +6072,7 @@ static void alias_orphan_pass(void) {
+         }
+     }
+ }
++static _Atomic uint64_t g_rb_prog_gen;   // advances only on program serial add/replace/delete or session reset
+ static __unsafe_unretained id serial_get(uint64_t k) { pthread_mutex_lock(&g_smu); __unsafe_unretained id o = hm_get_id(&g_by_serial, &k); pthread_mutex_unlock(&g_smu); return o; }
+ static void serial_put_kind(uint64_t k, id o, BOOL program) {
+     pthread_mutex_lock(&g_smu);
+@@ -6079,6 +6080,7 @@ static void serial_put_kind(uint64_t k, id o, BOOL program) {
+     if (old) { if (alias_has(old)) defer_obj_unref(old); else defer_obj_release(old); }
+     hm_put_id(&g_by_serial, &k, o);
+     if (program && rb_look_bounded()) atomic_fetch_add_explicit(&g_look_publication[k % RB_LOOK_NEGATIVE_SLOTS],1,memory_order_release);
++    if (program || old) atomic_fetch_add_explicit(&g_rb_prog_gen, 1, memory_order_release);
+     if (program) rb_serial_local_locked(k); else g_ser_gen++;
+     pthread_mutex_unlock(&g_smu);
+ }
+@@ -6088,6 +6090,7 @@ static void serial_del_kind(uint64_t k, BOOL program) {
+     if (old) {
+         if (alias_has(old)) defer_obj_unref(old); else defer_obj_release(old);
+         hm_del_id(&g_by_serial, &k);
++        if (program) atomic_fetch_add_explicit(&g_rb_prog_gen, 1, memory_order_release);
+         // RewindBox (patch 0320): a texture's entry leaving the table (Finalize or re-initialization, nvn_be_tex_release; a stale sRGB / linear view, tex_mtl_) changes
+         //   what this serial resolves to and no other serial's: tex_get(k') reads the entry of k' alone, and the object dropped here was either this serial's own (an
+         //   NvPkg, a buffer or twin view) or a shared texture the sharing table and its other serials keep (defer_obj_unref). Noted for its serial, as a program's is:
+@@ -13853,7 +13856,26 @@ static int tess_init(void) {
+     if (!g_tess_emit) { static int once; if (!once++) MLOG("【红】 nvn_tess_emit PSO build failed: %s", e.localizedDescription.UTF8String); return 0; }
+     return 1;
+ }
+-static const prog_t *g_prog_last_ptr; static uint64_t g_prog_last_serial, g_prog_last_gen; static NvProg *g_prog_last;
++static const prog_t *g_prog_last_ptr; static uint64_t g_prog_last_serial, g_prog_last_gen; static __unsafe_unretained NvProg *g_prog_last;
++enum { RB_PROG_CACHE_N = 64 };
++typedef struct { const prog_t *ptr; uint64_t serial; uint64_t pgen; __unsafe_unretained NvProg *prog; } rb_prog_cache_ent;
++static rb_prog_cache_ent g_rb_prog_cache[RB_PROG_CACHE_N];
++static inline void *rb_prog_cache_get(const prog_t *p) {
++    const uint64_t pgen = atomic_load_explicit(&g_rb_prog_gen, memory_order_acquire);
++    if (__builtin_expect(p == g_prog_last_ptr && p->serial == g_prog_last_serial && g_prog_last_gen == pgen && g_prog_last, 1))
++        return (__bridge void *)g_prog_last;
++    const rb_prog_cache_ent *ce = &g_rb_prog_cache[(((uintptr_t)p >> 4) ^ (uintptr_t)p->serial) & (RB_PROG_CACHE_N - 1)];
++    if (ce->ptr == p && ce->serial == p->serial && ce->pgen == pgen && ce->prog) {
++        g_prog_last_ptr = p; g_prog_last_serial = p->serial; g_prog_last_gen = pgen; g_prog_last = ce->prog;
++        return (__bridge void *)ce->prog;
++    }
++    return NULL;
++}
++static inline void rb_prog_cache_put(const prog_t *p, __unsafe_unretained NvProg *prog, uint64_t pgen) {
++    rb_prog_cache_ent *ce = &g_rb_prog_cache[(((uintptr_t)p >> 4) ^ (uintptr_t)p->serial) & (RB_PROG_CACHE_N - 1)];
++    ce->ptr = p; ce->serial = p->serial; ce->pgen = pgen; ce->prog = prog;
++    g_prog_last_ptr = p; g_prog_last_serial = p->serial; g_prog_last_gen = pgen; g_prog_last = prog;
++}
+ static _Atomic unsigned g_recovered_pairs;
+ static void rb_recovered_program(NvShader *vs,NvShader *fs);
+ // Bind keeps the original program for variants that need a live control section.
+@@ -13882,6 +13904,15 @@ static int g_rb_first_mat;
+ static const prog_t *rb_first_materialize_pair(void);
+ static const prog_t *rb_first_stage_snap_for(const prog_t *cp);
+ static int rb_first_still_bound(const prog_t *cp);
++static __unsafe_unretained NvProg *prog_get(const prog_t *cp);
++static inline void *rb_prog_get_fast(const prog_t *cp) {
++    if (__builtin_expect(cp != &g_rb_first_pair_prog && cp != g_rb_first_live &&
++                         !g_rb_first_st_snap[0] && !g_rb_first_st_snap[1], 1)) {
++        void *hit = rb_prog_cache_get(cp);
++        if (__builtin_expect(hit != NULL, 1)) return hit;
++    }
++    return (__bridge void *)prog_get(cp);
++}
+ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only on the submit thread
+     if (cp==&g_rb_first_pair_prog) {
+         cp=rb_first_materialize_pair();
+@@ -13892,10 +13923,11 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only
+         rb_first_still_bound(cp)) cp=g_rb_first_snap;
+     else if (cp && (g_rb_first_st_snap[0] || g_rb_first_st_snap[1])) cp=rb_first_stage_snap_for(cp);
+     prog_t *p = (prog_t *)cp;
+-    uint64_t gen = g_ser_gen;
+-    if (p == g_prog_last_ptr && p->serial == g_prog_last_serial && gen == g_prog_last_gen && g_prog_last) return g_prog_last;
++    const uint64_t pgen0 = atomic_load_explicit(&g_rb_prog_gen, memory_order_acquire);
++    void *cached = rb_prog_cache_get(p);
++    if (cached) return (__bridge NvProg *)cached;
+     __unsafe_unretained NvProg *have = p->serial ? serial_get(p->serial) : nil;
+-    if (have) { g_prog_last_ptr = p; g_prog_last_serial = p->serial; g_prog_last_gen = gen; g_prog_last = have; return have; }
++    if (have) { rb_prog_cache_put(p, have, pgen0); return have; }
+     shmap_load_metadata();
+     NvProg *o = [NvProg new];
+     for (unsigned i = 0; i < p->nstage; i++) {
+@@ -21328,10 +21360,10 @@ static int tba_copy(int tid, int exact) {
+ // Before a draw / dispatch: every buffer texture the stages read as 2D rows (wrapped 1D fetch) gets its GPU copy if it needs one (tba_copy). sh / stage: the program's stages (draw)
+ //   or the compute shader (dispatch, stage 5)
+ static void tba_prepare(NvShader *x0, NvShader *x1, NvShader *x2, NvShader *x3, NvShader *x4, int compute) {
+-    NvShader *sh[5] = {x0, x1, x2, x3, x4}; int made = 0;
++    __unsafe_unretained NvShader *sh[5] = {x0, x1, x2, x3, x4}; int made = 0;
+     const int rb_facts = rb_bind_facts_on();   // RewindBox (patch 0323)
+     for (int again = 0; again < 2; again++) { uint64_t ep = g_wr_epoch;   // RewindBox (patch 0077): once more when a copy landed the deferred updates (tba_copy): the copies found before it held the old epoch
+-    for (int k = 0; k < 5; k++) { NvShader *x = sh[k]; if (!x) continue; int stage = compute ? 5 : k;
++    for (int k = 0; k < 5; k++) { __unsafe_unretained NvShader *x = sh[k]; if (!x) continue; int stage = compute ? 5 : k;
+         if (rb_facts && !rb_shader_facts(x)->f1d_tex2d) continue;   // RewindBox (patch 0323): no binding of this shader passes the test below (rb_bind_facts.h f1d_tex2d); S2A_RB_BIND_FACTS=0: every binding is tested
+         for (int i = 0; i < x->rf.nb; i++) { const nvn_rbind *b = &x->rf.b[i];
+             if (b->kind != NVN_RB_TEX || !b->f1d || (MTLTextureType)b->dtt != MTLTextureType2D) continue;
+@@ -23138,14 +23170,13 @@ static void rb_look_before_load(const prog_t *p) {   // bind_stages, at a bind t
+         uint64_t libs=atomic_load_explicit(&g_rb_lib_done,memory_order_relaxed);
+         if (g_look_budget.submission==g_sub_serial && g_look_budget.scans &&
+             (libs==g_look_scan_libs || g_look_budget.scans>=2)) return;
+-        if (p==g_prog_last_ptr && p->serial==g_prog_last_serial &&
+-            g_ser_gen==g_prog_last_gen && g_prog_last) return;
++        if (rb_prog_cache_get(p)) return;
+         if (rb_look_idle_on()) { rb_look_idle_bind(); return; }   // RewindBox (lean 0328)
+         if (rb_pass_why_on()) g_rb_look_from = 3;   // RewindBox (lean 0329): [rb-submit-phases], a bind
+         g_exec_next=g_exec_cur; pso_predict_rest(NULL); g_exec_next=NULL;
+         return;
+     }
+-    if ((p == g_prog_last_ptr && p->serial == g_prog_last_serial && g_ser_gen == g_prog_last_gen && g_prog_last) || (p->serial && serial_get(p->serial))) return;   // resolved (prog_get's own cache first)
++    if (rb_prog_cache_get(p) || (p->serial && serial_get(p->serial))) return;   // resolved (prog_get's own cache first)
+     if (g_pp_submit_mark == g_sub_serial && g_rb_look_sub_n >= RB_LOOK_AGAIN) return;
+     int dz = atomic_load(&g_depth_zero), cold = 0;
+     os_unfair_lock_lock(&g_shader_lock);   // as prog_peek: the stage from the maps, the library from the cache or a build in flight
+@@ -26080,20 +26111,24 @@ static int lc_group_hits_tex(const lc_group *g, const tex_t *t) {
+     if ((g->clear_d || g->clear_s) && lc_tex_overlap(g->rt.depth, t)) return 1;
+     return 0;
+ }
++static int lc_tex_hits_range(const tex_t *t, uint64_t lo, uint64_t hi) {
++    if (!t) return 0;
++    if (!t->mem || !t->L.size) return 1;   // unknown backing: conservative hit
++    const uint64_t tm = (uint64_t)(uintptr_t)t->mem;
++    return tm < hi && lo < tm + t->L.size;
++}
++static int lc_group_hits_range(const lc_group *g, uint64_t lo, uint64_t hi) {
++    for (int i = 0; i < 8; i++) if (g->clear_c[i] && lc_tex_hits_range(g->rt.color[i], lo, hi)) return 1;
++    if ((g->clear_d || g->clear_s) && lc_tex_hits_range(g->rt.depth, lo, hi)) return 1;
++    return 0;
++}
+ static int lc_groups_overlap(const lc_group *a, const lc_group *b) {
+     for (int i = 0; i < 8; i++) if (a->clear_c[i] && lc_group_hits_tex(b, a->rt.color[i])) return 1;
+     if ((a->clear_d || a->clear_s) && lc_group_hits_tex(b, a->rt.depth)) return 1;
+     return 0;
+ }
+-// Selectively land only waiting clear groups that overlap t1 or t2 (preserving FIFO order and keeping unrelated clears deferred).
+-static void lc_land_tex(const tex_t *t1, const tex_t *t2, uint32_t why) {
+-    if (!g_nlc) return;
+-    uint8_t hit[LC_MAX] = {0}; int any = 0;
+-    for (int gi = 0; gi < g_nlc; gi++) {
+-        if (lc_group_hits_tex(&g_lc[gi], t1) || lc_group_hits_tex(&g_lc[gi], t2)) { hit[gi] = 1; any = 1; }
+-    }
+-    if (!any) return;
+-    // Transitive alias closure among waiting groups so overlapping backing spans always land in original order.
++// Transitive alias closure among waiting clear groups, then land only the selected groups in FIFO order.
++static void lc_land_selected(uint8_t hit[LC_MAX], uint32_t why) {
+     for (int changed = 1; changed; ) {
+         changed = 0;
+         for (int gi = 0; gi < g_nlc; gi++) if (!hit[gi]) {
+@@ -26109,6 +26144,16 @@ static void lc_land_tex(const tex_t *t1, const tex_t *t2, uint32_t why) {
+     lc_land_groups(run, nr, why);
+     if (nk) { memcpy(g_lc, keep, (size_t)nk * sizeof keep[0]); g_nlc = nk; }
+ }
++// Selectively land only waiting clear groups that overlap t1 or t2 (preserving FIFO order and keeping unrelated clears deferred).
++static void lc_land_tex(const tex_t *t1, const tex_t *t2, uint32_t why) {
++    if (!g_nlc) return;
++    uint8_t hit[LC_MAX] = {0}; int any = 0;
++    for (int gi = 0; gi < g_nlc; gi++) {
++        if (lc_group_hits_tex(&g_lc[gi], t1) || lc_group_hits_tex(&g_lc[gi], t2)) { hit[gi] = 1; any = 1; }
++    }
++    if (!any) return;
++    lc_land_selected(hit, why);
++}
+ static void lc_prune_empty(void) {
+     int nk = 0;
+     for (int gi = 0; gi < g_nlc; gi++) {
+@@ -26134,20 +26179,93 @@ static void lc_land_rt(const p_set_rt *rt, uint32_t why) {
+         if (lc_group_hits_rt(&g_lc[gi], rt)) { hit[gi] = 1; any = 1; }
+     }
+     if (!any) return;
+-    for (int changed = 1; changed; ) {
+-        changed = 0;
+-        for (int gi = 0; gi < g_nlc; gi++) if (!hit[gi]) {
+-            for (int gj = 0; gj < g_nlc; gj++) if (hit[gj] && lc_groups_overlap(&g_lc[gi], &g_lc[gj])) { hit[gi] = 1; changed = 1; break; }
++    lc_land_selected(hit, why);
++}
++// Selectively land waiting clear groups whose texture serial or backing range can be read/written by this compute dispatch;
++// fall back conservatively on bindless/dynamic/unknown bindings, builtin/tensor kernels, or unbounded ranges.
++static void lc_land_dispatch(NvShader *cs, uint64_t ind_addr) {
++    if (!g_nlc) return;
++    const uint32_t why = (uint32_t)RB_LC_WHY_OP | ((uint32_t)OP_DISPATCH << 8);
++    if (!cs || cs->builtin || cs->tensor == 1 || cs->rf.bindless || cs->rf.dyn) { lc_land_why(why); return; }
++    uint8_t hit[LC_MAX] = {0}; int any = 0;
++    if (ind_addr) {
++        if (ind_addr > UINT64_MAX - 12ull) { lc_land_why(why); return; }
++        for (int gi = 0; gi < g_nlc; gi++)
++            if (!hit[gi] && lc_group_hits_range(&g_lc[gi], ind_addr, ind_addr + 12ull)) { hit[gi] = 1; any = 1; }
++    }
++    for (int i = 0; i < cs->rf.nb; i++) {
++        const nvn_rbind *b = &cs->rf.b[i];
++        switch (b->kind) {
++            case NVN_RB_SUPPORT: case NVN_RB_C1: case NVN_RB_UBOLEN: case NVN_RB_SBSZ: case NVN_RB_UVX:
++            case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_SAMPI: case NVN_RB_SAMPU:
++            case NVN_RB_SAMPP: case NVN_RB_SAMPA: case NVN_RB_SAMPD:
++            case NVN_RB_PUSH: case NVN_RB_LB: case NVN_RB_DRV0: case NVN_RB_DRV2:
++                break;
++            case NVN_RB_TEX: case NVN_RB_TEXU: case NVN_RB_TBUF: case NVN_RB_TBUFU: {
++                if ((b->kind == NVN_RB_TEXU || b->kind == NVN_RB_TBUFU) && b->n) { lc_land_why(why); return; }
++                const int tid = (b->kind == NVN_RB_TEXU || b->kind == NVN_RB_TBUFU)
++                    ? ubo_tex_id(ubo_packed(5, b))
++                    : (int)(tex_slot_h(S.tex[5], S.img[5], b->reg) & 0xfffff);
++                pthread_mutex_lock(&g_rmu);
++                const tex_t *tt = tid > 0 && tid < g_ntreg && g_treg[tid].ok ? &g_treg[tid].t : NULL;
++                if (tt) {
++                    for (int gi = 0; gi < g_nlc; gi++)
++                        if (!hit[gi] && lc_group_hits_tex(&g_lc[gi], tt)) { hit[gi] = 1; any = 1; }
++                }
++                pthread_mutex_unlock(&g_rmu);
++                break;
++            }
++            case NVN_RB_IMG: case NVN_RB_IMGU: {
++                if (b->kind == NVN_RB_IMG && b->reg >= 32) { lc_land_why(why); return; }
++                const int tid = img_tid(b, 5);
++                pthread_mutex_lock(&g_rmu);
++                const tex_t *tt = tid > 0 && tid < g_ntreg && g_treg[tid].ok ? &g_treg[tid].t : NULL;
++                if (tt) {
++                    for (int gi = 0; gi < g_nlc; gi++)
++                        if (!hit[gi] && lc_group_hits_tex(&g_lc[gi], tt)) { hit[gi] = 1; any = 1; }
++                }
++                pthread_mutex_unlock(&g_rmu);
++                break;
++            }
++            case NVN_RB_CBUF: case NVN_RB_UBOP: case NVN_RB_SBUFP: {
++                if (b->reg >= 16) { lc_land_why(why); return; }
++                const p_bind_buf *u = b->kind == NVN_RB_SBUFP ? &S.ssbo[5][b->reg] : &S.ubo[5][b->reg];
++                if (!u->addr) break;
++                if (!u->size || u->addr + u->size < u->addr) { lc_land_why(why); return; }
++                for (int gi = 0; gi < g_nlc; gi++)
++                    if (!hit[gi] && lc_group_hits_range(&g_lc[gi], u->addr, u->addr + u->size)) { hit[gi] = 1; any = 1; }
++                break;
++            }
++            case NVN_RB_SBUFQ: {
++                uint64_t addr = 0;
++                memcpy(&addr, S.push[1][b->reg & (NVN2_PUSH_SLOTS - 1)] + b->off, 8);
++                addr = nvn_ga2ca(addr);
++                if (!addr) break;
++                void *mb; uint64_t mo, gpu;
++                if (!mtl_gpu_addr(addr, 1, &mb, &mo, &gpu)) break;
++                const uint64_t sz = sbw_to_end(mb, mo);
++                if (!sz || addr + sz < addr) { lc_land_why(why); return; }
++                for (int gi = 0; gi < g_nlc; gi++)
++                    if (!hit[gi] && lc_group_hits_range(&g_lc[gi], addr, addr + sz)) { hit[gi] = 1; any = 1; }
++                break;
++            }
++            default:
++                lc_land_why(why);
++                return;
+         }
+     }
+-    if (g_enc) rp_end();
+-    lc_group run[LC_MAX], keep[LC_MAX]; int nr = 0, nk = 0;
+-    for (int gi = 0; gi < g_nlc; gi++) {
+-        if (hit[gi]) run[nr++] = g_lc[gi]; else keep[nk++] = g_lc[gi];
++    for (int i = 0; i < cs->rf.nfirst; i++) {
++        const unsigned reg = cs->rf.first[i].reg;
++        if (reg >= 16) { lc_land_why(why); return; }
++        const p_bind_buf *u = &S.ssbo[5][reg];
++        if (!u->addr) continue;
++        const uint64_t at = 4ull * cs->rf.first[i].word;
++        if (u->size && at + 4 > u->size) continue;
++        if (u->addr > UINT64_MAX - at - 4ull) { lc_land_why(why); return; }
++        for (int gi = 0; gi < g_nlc; gi++)
++            if (!hit[gi] && lc_group_hits_range(&g_lc[gi], u->addr + at, u->addr + at + 4ull)) { hit[gi] = 1; any = 1; }
+     }
+-    g_nlc = 0;
+-    lc_land_groups(run, nr, why);
+-    if (nk) { memcpy(g_lc, keep, (size_t)nk * sizeof keep[0]); g_nlc = nk; }
++    if (any) lc_land_selected(hit, why);
+ }
+ static int lc_pr_writes_mem(NvProg *pr) {
+     if (!pr) return 1;
+@@ -26234,7 +26352,7 @@ static int lc_keeps(uint32_t op) {
+         case OP_TF_BIND: case OP_TF_STATE: case OP_RAST_DISCARD: case OP_PRIM_RESTART: case OP_SET_PATCH_SIZE: case OP_ALPHA_REF: case OP_BARRIER: case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_RENDER_COND:
+         case OP_UPDATE_UB: case OP_COPY_B2B: case OP_CLEAR_BUF:
+         case OP_RESET_COUNTER: case OP_REPORT_COUNTER: case OP_WAIT_SYNC: case OP_PUSH_CONST: case OP_PUSH_CONST_PTR:
+-        case OP_COPY_T2T: case OP_CLEAR_TEX: return 1;   // COPY_T2T / CLEAR_TEX selectively land conflicting clears in nvn_be_exec via lc_land_tex
++        case OP_COPY_T2T: case OP_CLEAR_TEX: case OP_DISPATCH: return 1;   // COPY_T2T / CLEAR_TEX / DISPATCH selectively land conflicting clears before executing
+         default: return 0;
+     }
+ }
+@@ -26996,13 +27114,14 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+     g_udc_precise = 0;   // only this draw's own udc_note_draw may cover its encode (a draw that returned without encoding leaves no stale cover)
+     g_udc_lmap = NULL; g_udc_fsfn = 0;   // the output map is this draw's own too: the one a previous (on-chip read / merged) draw used must not judge the next pass's lookahead (pass_color_unwritten) or a geometry / tessellation draw's writes (11-06 TotK: tiled lights black outside the lit tiles)
+     g_draw_binst = (uint32_t)(dw ? dw->base_instance : di ? di->base_instance : 0);   // c0 + 0x644 of the stages that read the driver segment (encode_args)
+-    if (!g_geo_program && S.prog) {
+-        NvProg *geometry_program = prog_get(S.prog);
+-        if (geometry_program && geometry_program->sh[2] && geometry_program->sh[2]->geo_vertices) {
++    __unsafe_unretained NvProg *pr = g_geo_program;
++    if (!pr && S.prog) {
++        pr = (__bridge NvProg *)rb_prog_get_fast(S.prog);
++        if (pr && pr->sh[2] && pr->sh[2]->geo_vertices) {
+             if ((dw && dw->mdi_cnt && !mdi_live(dw->mdi_cnt, dw->mdi_i)) || (di && di->mdi_cnt && !mdi_live(di->mdi_cnt, di->mdi_i))) return;
+             if (g_nlc) lc_land_why(RB_LC_WHY_OTHER);
+             if (!g_enc && !g_gr.active) rb_mdx_ahead();   // RewindBox (patch 0072): before the geometry draw's pass (not inside a geometry run, whose lanes a compute would end)
+-            draw_widen(geometry_program, dw, di); geo_draw(geometry_program, dw, di); return;
++            draw_widen(pr, dw, di); geo_draw(pr, dw, di); return;
+         }
+     }
+     if (!g_geo_program) geo_run_flush();   // any other draw ends a geometry run (nvn_geometry.inc ①)
+@@ -27011,7 +27130,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+     if (mdx_on && mdx_next(dw, di)) return;   // the next draw of a masked multi-draw: only the draw is encoded
+     g_mdxc.next = NULL;
+     if (!S.prog) { BAD_ERR(); RED_ONCE(18, "no program bound before the draw"); PD("Z %llu draw skipped: no program bound", g_stat_pass + !g_enc); return; }
+-    __unsafe_unretained NvProg *pr = g_geo_program ? g_geo_program : prog_get(S.prog);
++    if (!pr) pr = (__bridge NvProg *)rb_prog_get_fast(S.prog);
+     for (int stage = 0; stage < 5; stage++) if (!img_atomic_prepare(pr->sh[stage], stage)) return;
+     if (!g_defer_replaying && !g_fbc.forcing && !g_fz.active) {
+         for (int stage = 0; stage < 5; stage++) if (pr->sh[stage]) img_wr_prescan(pr->sh[stage], stage);
+@@ -28016,8 +28135,10 @@ static void dispatch(const p_dispatch *dp) {
+     void *ib = NULL; uint64_t io = 0, ig = 0;
+     if (dp->ind && !mtl_gpu_addr(dp->ind, 12, &ib, &io, &ig)) { RED_ONCE(94, "indirect dispatch skipped: argument address %#llx is in no memory pool", (unsigned long long)dp->ind); return; }
+     if (dp->ind) { static int once; if (!once++) MLOG("indirect dispatch: first time (the GPU reads the threadgroup counts from %#llx)", (unsigned long long)dp->ind); }
+-    NvShader *cs = prog_get(S.cprog)->sh[5];
++    __unsafe_unretained NvProg *cp = (__bridge NvProg *)rb_prog_get_fast(S.cprog);
++    __unsafe_unretained NvShader *cs = cp ? cp->sh[5] : nil;
+     if (!cs) { RED_ONCE(28, "the dispatched program has no compute shader (or it is not mapped)"); return; }
++    if (g_nlc) lc_land_dispatch(cs, dp->ind);
+     FSIG(fc_->disp++; fc_->hash = (fc_->hash ^ fsig_shkey(cs)) * 0x100000001b3ull);   // RewindBox (patch 0059): a dispatch is part of the list
+     if (cs->tensor == 1) { tensor_standin(cs); return; }   // S2Arm 11-05: the game's own tensor-core upscaling network: not dispatched (nvn_tensor.inc)
+     g_gmem_disp_all++; if (gmem_uses(cs)) g_gmem_disp++;   // 原始内存池表动态占比（gmem_count_draw）
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index bfa0f1591..66a672127 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -263,6 +263,8 @@ int nvn_be_shutdown_session(void) {
+     memset(g_rb_first_refused,0,sizeof g_rb_first_refused);
+     nvn_hm_clear(&g_rb_first_windows,NULL); g_rb_first_scene_depth=0;
+     g_prog_last = nil; g_prog_last_ptr = NULL; g_prog_last_serial = g_prog_last_gen = 0;
++    memset(g_rb_prog_cache, 0, sizeof g_rb_prog_cache);
++    atomic_fetch_add_explicit(&g_rb_prog_gen, 1, memory_order_release);
+     memset(&g_bind_cache, 0, sizeof g_bind_cache);
+     g_pp_prog = g_pp_cprog = NULL; g_pp_rt = NULL;
+     defer_clear_all(); pend_reset(); state_reset(); memset(&R, 0, sizeof R);
