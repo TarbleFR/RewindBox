@@ -5127,6 +5127,403 @@ index 88a2cd7..455535c 100644
      slot->loaded_crs = 0;
      rb.Push(result);
  }
+diff --git a/src/core/hw/y2r.cpp b/src/core/hw/y2r.cpp
+index 5e77bf5..1b86cc3 100644
+--- a/src/core/hw/y2r.cpp
++++ b/src/core/hw/y2r.cpp
+@@ -5,7 +5,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <cstddef>
+-#include <memory>
++#include <cstring>
+ #include "common/assert.h"
+ #include "common/color.h"
+ #include "common/common_types.h"
+@@ -29,51 +29,103 @@ template <InputFormat input_format>
+ static void ConvertYUVToRGB(const u8* input_Y, const u8* input_U, const u8* input_V,
+                             ImageTile output[], unsigned int width, unsigned int height,
+                             const CoefficientSet& coefficients) {
+-
+-    for (unsigned int y = 0; y < height; ++y) {
+-        for (unsigned int x = 0; x < width; ++x) {
+-            s32 Y;
+-            s32 U;
+-            s32 V;
+-            if constexpr (input_format == InputFormat::YUV422_Indiv8 ||
+-                          input_format == InputFormat::YUV422_Indiv16) {
+-                Y = input_Y[y * width + x];
+-                U = input_U[(y * width + x) / 2];
+-                V = input_V[(y * width + x) / 2];
+-            } else if constexpr (input_format == InputFormat::YUV420_Indiv8 ||
+-                                 input_format == InputFormat::YUV420_Indiv16) {
+-                Y = input_Y[y * width + x];
+-                U = input_U[((y / 2) * width + x) / 2];
+-                V = input_V[((y / 2) * width + x) / 2];
+-            } else if constexpr (input_format == InputFormat::YUYV422_Interleaved) {
+-                Y = input_Y[(y * width + x) * 2];
+-                U = input_Y[(y * width + (x / 2) * 2) * 2 + 1];
+-                V = input_Y[(y * width + (x / 2) * 2) * 2 + 3];
+-            } else {
+-                UNREACHABLE_MSG("Unknown Y2R input format {}", input_format);
+-                return;
++    // This conversion process is bit-exact with hardware, as far as could be tested.
++    // RewindBox: hoist fixed-point coefficients, iterate per 8x8 tile without per-pixel
++    // divisions/modulos, and compute shared chroma products once per 2x2 (4:2:0) or 2x1 (4:2:2).
++    const s32 c0 = coefficients[0];
++    const s32 c1 = coefficients[1];
++    const s32 c2 = coefficients[2];
++    const s32 c3 = coefficients[3];
++    const s32 c4 = coefficients[4];
++    const s32 r_off = coefficients[5] + 0x18;
++    const s32 g_off = coefficients[6] + 0x18;
++    const s32 b_off = coefficients[7] + 0x18;
++
++    const auto pack_pixel = [c0, r_off, g_off, b_off](s32 Y, s32 r_uv, s32 g_uv, s32 b_uv) -> u32 {
++        const s32 cY = c0 * Y;
++        const s32 r = ((cY + r_uv) >> 3) + r_off;
++        const s32 g = ((cY + g_uv) >> 3) + g_off;
++        const s32 b = ((cY + b_uv) >> 3) + b_off;
++        return (static_cast<u32>(std::clamp(r >> 5, 0, 0xFF)) << 24) |
++               (static_cast<u32>(std::clamp(g >> 5, 0, 0xFF)) << 16) |
++               (static_cast<u32>(std::clamp(b >> 5, 0, 0xFF)) << 8);
++    };
++
++    const unsigned int num_tiles = width >> 3;
++    const unsigned int half_w = width >> 1;
++
++    if constexpr (input_format == InputFormat::YUV420_Indiv8 ||
++                  input_format == InputFormat::YUV420_Indiv16) {
++        for (unsigned int y = 0; y < height; y += 2) {
++            const bool has_next_row = (y + 1) < height;
++            const u8* y_row0 = input_Y + y * width;
++            const u8* y_row1 = has_next_row ? (y_row0 + width) : nullptr;
++            const u8* u_row = input_U + (y >> 1) * half_w;
++            const u8* v_row = input_V + (y >> 1) * half_w;
++            for (unsigned int tile = 0; tile < num_tiles; ++tile) {
++                u32* out0 = &output[tile][y * 8];
++                u32* out1 = has_next_row ? &output[tile][(y + 1) * 8] : nullptr;
++                const unsigned int x0 = tile * 8;
++                const unsigned int c_idx = tile * 4;
++                for (unsigned int k = 0; k < 4; ++k) {
++                    const s32 U = u_row[c_idx + k];
++                    const s32 V = v_row[c_idx + k];
++                    const s32 r_uv = c1 * V;
++                    const s32 g_uv = -c2 * V - c3 * U;
++                    const s32 b_uv = c4 * U;
++                    const unsigned int px = x0 + k * 2;
++                    out0[k * 2 + 0] = pack_pixel(y_row0[px + 0], r_uv, g_uv, b_uv);
++                    out0[k * 2 + 1] = pack_pixel(y_row0[px + 1], r_uv, g_uv, b_uv);
++                    if (has_next_row) {
++                        out1[k * 2 + 0] = pack_pixel(y_row1[px + 0], r_uv, g_uv, b_uv);
++                        out1[k * 2 + 1] = pack_pixel(y_row1[px + 1], r_uv, g_uv, b_uv);
++                    }
++                }
++            }
++        }
++    } else if constexpr (input_format == InputFormat::YUV422_Indiv8 ||
++                         input_format == InputFormat::YUV422_Indiv16) {
++        for (unsigned int y = 0; y < height; ++y) {
++            const u8* y_row = input_Y + y * width;
++            const u8* u_row = input_U + y * half_w;
++            const u8* v_row = input_V + y * half_w;
++            for (unsigned int tile = 0; tile < num_tiles; ++tile) {
++                u32* out = &output[tile][y * 8];
++                const unsigned int x0 = tile * 8;
++                const unsigned int c_idx = tile * 4;
++                for (unsigned int k = 0; k < 4; ++k) {
++                    const s32 U = u_row[c_idx + k];
++                    const s32 V = v_row[c_idx + k];
++                    const s32 r_uv = c1 * V;
++                    const s32 g_uv = -c2 * V - c3 * U;
++                    const s32 b_uv = c4 * U;
++                    const unsigned int px = x0 + k * 2;
++                    out[k * 2 + 0] = pack_pixel(y_row[px + 0], r_uv, g_uv, b_uv);
++                    out[k * 2 + 1] = pack_pixel(y_row[px + 1], r_uv, g_uv, b_uv);
++                }
++            }
++        }
++    } else if constexpr (input_format == InputFormat::YUYV422_Interleaved) {
++        for (unsigned int y = 0; y < height; ++y) {
++            const u8* row = input_Y + y * width * 2;
++            for (unsigned int tile = 0; tile < num_tiles; ++tile) {
++                u32* out = &output[tile][y * 8];
++                const u8* p = row + tile * 16;
++                for (unsigned int k = 0; k < 4; ++k) {
++                    const s32 U = p[1];
++                    const s32 V = p[3];
++                    const s32 r_uv = c1 * V;
++                    const s32 g_uv = -c2 * V - c3 * U;
++                    const s32 b_uv = c4 * U;
++                    out[k * 2 + 0] = pack_pixel(p[0], r_uv, g_uv, b_uv);
++                    out[k * 2 + 1] = pack_pixel(p[2], r_uv, g_uv, b_uv);
++                    p += 4;
++                }
+             }
+-
+-            // This conversion process is bit-exact with hardware, as far as could be tested.
+-            auto& c = coefficients;
+-            s32 cY = c[0] * Y;
+-
+-            s32 r = cY + c[1] * V;
+-            s32 g = cY - c[2] * V - c[3] * U;
+-            s32 b = cY + c[4] * U;
+-
+-            const s32 rounding_offset = 0x18;
+-            r = (r >> 3) + c[5] + rounding_offset;
+-            g = (g >> 3) + c[6] + rounding_offset;
+-            b = (b >> 3) + c[7] + rounding_offset;
+-
+-            unsigned int tile = x / 8;
+-            unsigned int tile_x = x % 8;
+-            u32* out = &output[tile][y * 8 + tile_x];
+-            *out = ((u32)std::clamp(r >> 5, 0, 0xFF) << 24) |
+-                   ((u32)std::clamp(g >> 5, 0, 0xFF) << 16) |
+-                   ((u32)std::clamp(b >> 5, 0, 0xFF) << 8);
+         }
++    } else {
++        UNREACHABLE_MSG("Unknown Y2R input format {}", input_format);
++        return;
+     }
+ }
+ 
+@@ -88,8 +140,12 @@ static void ReceiveData(Memory::MemorySystem& memory, u8* output, ConversionBuff
+     ASSERT(amount_of_data % output_unit == 0);
+ 
+     while (amount_of_data > 0) {
+-        for (std::size_t i = 0; i < output_unit; ++i) {
+-            output[i] = input[i * N];
++        if constexpr (N == 1) {
++            std::memcpy(output, input, output_unit);
++        } else {
++            for (std::size_t i = 0; i < output_unit; ++i) {
++                output[i] = input[i * N];
++            }
+         }
+ 
+         output += output_unit;
+@@ -166,13 +222,6 @@ static const u8 morton_lut[TILE_SIZE] = {
+     // clang-format on
+ };
+ 
+-static void RotateTile0(const ImageTile& input, ImageTile& output, int height,
+-                        const u8 out_map[64]) {
+-    for (int i = 0; i < height * 8; ++i) {
+-        output[out_map[i]] = input[i];
+-    }
+-}
+-
+ static void RotateTile90(const ImageTile& input, ImageTile& output, int height,
+                          const u8 out_map[64]) {
+     int out_i = 0;
+@@ -270,10 +319,12 @@ void PerformConversion(Memory::MemorySystem& memory, ConversionConfiguration cvt
+     std::size_t num_tiles = cvt.input_line_width / 8;
+     ASSERT(num_tiles <= MAX_TILES);
+ 
+-    // Buffer used as a CDMA source/target.
+-    std::unique_ptr<u8[]> data_buffer(new u8[cvt.input_line_width * 8 * 4]);
+-    // Intermediate storage for decoded 8x8 image tiles. Always stored as RGB32.
+-    std::unique_ptr<ImageTile[]> tiles(new ImageTile[num_tiles]);
++    // RewindBox: reuse thread-local scratch buffers (MAX_TILES = 128 -> 32 KiB each) instead of
++    // heap-allocating two temporary buffers on every Y2R conversion.
++    thread_local std::array<u8, MAX_TILES * 8 * 8 * 4> data_buffer_storage;
++    thread_local std::array<ImageTile, MAX_TILES> tiles_storage;
++    u8* const data_buffer = data_buffer_storage.data();
++    ImageTile* const tiles = tiles_storage.data();
+     ImageTile tmp_tile;
+ 
+     // LUT used to remap writes to a tile. Used to allow linear or swizzled output without
+@@ -294,7 +345,7 @@ void PerformConversion(Memory::MemorySystem& memory, ConversionConfiguration cvt
+         // Total size in pixels of incoming data required for this strip.
+         const std::size_t row_data_size = row_height * cvt.input_line_width;
+ 
+-        u8* input_Y = data_buffer.get();
++        u8* input_Y = data_buffer;
+         u8* input_U = input_Y + 8 * cvt.input_line_width;
+         u8* input_V = input_U + 8 * cvt.input_line_width / 2;
+ 
+@@ -303,7 +354,7 @@ void PerformConversion(Memory::MemorySystem& memory, ConversionConfiguration cvt
+             ReceiveData<1>(memory, input_Y, cvt.src_Y, row_data_size);
+             ReceiveData<1>(memory, input_U, cvt.src_U, row_data_size / 2);
+             ReceiveData<1>(memory, input_V, cvt.src_V, row_data_size / 2);
+-            ConvertYUVToRGB<InputFormat::YUV422_Indiv8>(input_Y, input_U, input_V, tiles.get(),
++            ConvertYUVToRGB<InputFormat::YUV422_Indiv8>(input_Y, input_U, input_V, tiles,
+                                                         cvt.input_line_width, row_height,
+                                                         cvt.coefficients);
+             break;
+@@ -311,7 +362,7 @@ void PerformConversion(Memory::MemorySystem& memory, ConversionConfiguration cvt
+             ReceiveData<1>(memory, input_Y, cvt.src_Y, row_data_size);
+             ReceiveData<1>(memory, input_U, cvt.src_U, row_data_size / 4);
+             ReceiveData<1>(memory, input_V, cvt.src_V, row_data_size / 4);
+-            ConvertYUVToRGB<InputFormat::YUV420_Indiv8>(input_Y, input_U, input_V, tiles.get(),
++            ConvertYUVToRGB<InputFormat::YUV420_Indiv8>(input_Y, input_U, input_V, tiles,
+                                                         cvt.input_line_width, row_height,
+                                                         cvt.coefficients);
+             break;
+@@ -319,7 +370,7 @@ void PerformConversion(Memory::MemorySystem& memory, ConversionConfiguration cvt
+             ReceiveData<2>(memory, input_Y, cvt.src_Y, row_data_size);
+             ReceiveData<2>(memory, input_U, cvt.src_U, row_data_size / 2);
+             ReceiveData<2>(memory, input_V, cvt.src_V, row_data_size / 2);
+-            ConvertYUVToRGB<InputFormat::YUV422_Indiv16>(input_Y, input_U, input_V, tiles.get(),
++            ConvertYUVToRGB<InputFormat::YUV422_Indiv16>(input_Y, input_U, input_V, tiles,
+                                                          cvt.input_line_width, row_height,
+                                                          cvt.coefficients);
+             break;
+@@ -327,7 +378,7 @@ void PerformConversion(Memory::MemorySystem& memory, ConversionConfiguration cvt
+             ReceiveData<2>(memory, input_Y, cvt.src_Y, row_data_size);
+             ReceiveData<2>(memory, input_U, cvt.src_U, row_data_size / 4);
+             ReceiveData<2>(memory, input_V, cvt.src_V, row_data_size / 4);
+-            ConvertYUVToRGB<InputFormat::YUV420_Indiv16>(input_Y, input_U, input_V, tiles.get(),
++            ConvertYUVToRGB<InputFormat::YUV420_Indiv16>(input_Y, input_U, input_V, tiles,
+                                                          cvt.input_line_width, row_height,
+                                                          cvt.coefficients);
+             break;
+@@ -335,77 +386,96 @@ void PerformConversion(Memory::MemorySystem& memory, ConversionConfiguration cvt
+             input_U = nullptr;
+             input_V = nullptr;
+             ReceiveData<1>(memory, input_Y, cvt.src_YUYV, row_data_size * 2);
+-            ConvertYUVToRGB<InputFormat::YUYV422_Interleaved>(input_Y, input_U, input_V,
+-                                                              tiles.get(), cvt.input_line_width,
+-                                                              row_height, cvt.coefficients);
++            ConvertYUVToRGB<InputFormat::YUYV422_Interleaved>(input_Y, input_U, input_V, tiles,
++                                                              cvt.input_line_width, row_height,
++                                                              cvt.coefficients);
+             break;
+         default:
+             UNREACHABLE_MSG("Unknown Y2R input format {}", cvt.input_format);
+             return;
+         }
+ 
+-        u32* output_buffer = reinterpret_cast<u32*>(data_buffer.get());
+-
+-        for (std::size_t i = 0; i < num_tiles; ++i) {
+-            int image_strip_width = 0;
+-            int output_stride = 0;
+-
+-            switch (cvt.rotation) {
+-            case Rotation::None:
+-                RotateTile0(tiles[i], tmp_tile, row_height, tile_remap);
+-                image_strip_width = cvt.input_line_width;
+-                output_stride = 8;
+-                break;
+-            case Rotation::Clockwise_90:
+-                RotateTile90(tiles[i], tmp_tile, row_height, tile_remap);
+-                image_strip_width = 8;
+-                output_stride = 8 * row_height;
+-                break;
+-            case Rotation::Clockwise_180:
+-                // For 180 and 270 degree rotations we also invert the order of tiles in the strip,
+-                // since the rotates are done individually on each tile.
+-                RotateTile180(tiles[num_tiles - i - 1], tmp_tile, row_height, tile_remap);
+-                image_strip_width = cvt.input_line_width;
+-                output_stride = 8;
+-                break;
+-            case Rotation::Clockwise_270:
+-                RotateTile270(tiles[num_tiles - i - 1], tmp_tile, row_height, tile_remap);
+-                image_strip_width = 8;
+-                output_stride = 8 * row_height;
+-                break;
++        u32* output_buffer = reinterpret_cast<u32*>(data_buffer);
++
++        if (cvt.rotation == Rotation::None) {
++            if (cvt.block_alignment == BlockAlignment::Block8x8) {
++                for (std::size_t i = 0; i < num_tiles; ++i) {
++                    const ImageTile& src = tiles[i];
++                    for (int j = 0; j < 64; ++j) {
++                        output_buffer[morton_lut[j]] = src[j];
++                    }
++                    output_buffer += TILE_SIZE;
++                }
++            } else {
++                for (std::size_t i = 0; i < num_tiles; ++i) {
++                    const ImageTile& src = tiles[i];
++                    for (unsigned int ry = 0; ry < row_height; ++ry) {
++                        std::memcpy(output_buffer + ry * cvt.input_line_width, &src[ry * 8],
++                                    8 * sizeof(u32));
++                    }
++                    output_buffer += 8;
++                }
+             }
+-
+-            switch (cvt.block_alignment) {
+-            case BlockAlignment::Linear:
+-                WriteTileToOutput(output_buffer, tmp_tile, row_height, image_strip_width);
+-                output_buffer += output_stride;
+-                break;
+-            case BlockAlignment::Block8x8:
+-                WriteTileToOutput(output_buffer, tmp_tile, 8, 8);
+-                output_buffer += TILE_SIZE;
+-                break;
++        } else {
++            for (std::size_t i = 0; i < num_tiles; ++i) {
++                int image_strip_width = 0;
++                int output_stride = 0;
++
++                switch (cvt.rotation) {
++                case Rotation::None:
++                    UNREACHABLE();
++                    break;
++                case Rotation::Clockwise_90:
++                    RotateTile90(tiles[i], tmp_tile, row_height, tile_remap);
++                    image_strip_width = 8;
++                    output_stride = 8 * row_height;
++                    break;
++                case Rotation::Clockwise_180:
++                    // For 180 and 270 degree rotations we also invert the order of tiles in the
++                    // strip, since the rotates are done individually on each tile.
++                    RotateTile180(tiles[num_tiles - i - 1], tmp_tile, row_height, tile_remap);
++                    image_strip_width = cvt.input_line_width;
++                    output_stride = 8;
++                    break;
++                case Rotation::Clockwise_270:
++                    RotateTile270(tiles[num_tiles - i - 1], tmp_tile, row_height, tile_remap);
++                    image_strip_width = 8;
++                    output_stride = 8 * row_height;
++                    break;
++                }
++
++                switch (cvt.block_alignment) {
++                case BlockAlignment::Linear:
++                    WriteTileToOutput(output_buffer, tmp_tile, row_height, image_strip_width);
++                    output_buffer += output_stride;
++                    break;
++                case BlockAlignment::Block8x8:
++                    WriteTileToOutput(output_buffer, tmp_tile, 8, 8);
++                    output_buffer += TILE_SIZE;
++                    break;
++                }
+             }
+         }
+ 
+         switch (cvt.output_format) {
+         case OutputFormat::RGBA8:
+-            SendData<OutputFormat::RGBA8>(memory, reinterpret_cast<u32*>(data_buffer.get()),
+-                                          cvt.dst, static_cast<int>(row_data_size),
++            SendData<OutputFormat::RGBA8>(memory, reinterpret_cast<u32*>(data_buffer), cvt.dst,
++                                          static_cast<int>(row_data_size),
+                                           static_cast<u8>(cvt.alpha));
+             break;
+         case OutputFormat::RGB8:
+-            SendData<OutputFormat::RGB8>(memory, reinterpret_cast<u32*>(data_buffer.get()), cvt.dst,
++            SendData<OutputFormat::RGB8>(memory, reinterpret_cast<u32*>(data_buffer), cvt.dst,
+                                          static_cast<int>(row_data_size),
+                                          static_cast<u8>(cvt.alpha));
+             break;
+         case OutputFormat::RGB5A1:
+-            SendData<OutputFormat::RGB5A1>(memory, reinterpret_cast<u32*>(data_buffer.get()),
+-                                           cvt.dst, static_cast<int>(row_data_size),
++            SendData<OutputFormat::RGB5A1>(memory, reinterpret_cast<u32*>(data_buffer), cvt.dst,
++                                           static_cast<int>(row_data_size),
+                                            static_cast<u8>(cvt.alpha));
+             break;
+         case OutputFormat::RGB565:
+-            SendData<OutputFormat::RGB565>(memory, reinterpret_cast<u32*>(data_buffer.get()),
+-                                           cvt.dst, static_cast<int>(row_data_size),
++            SendData<OutputFormat::RGB565>(memory, reinterpret_cast<u32*>(data_buffer), cvt.dst,
++                                           static_cast<int>(row_data_size),
+                                            static_cast<u8>(cvt.alpha));
+             break;
+         default:
 diff --git a/src/core/memory.cpp b/src/core/memory.cpp
 index c1dbbd0..4be8e38 100644
 --- a/src/core/memory.cpp
@@ -7829,7 +8226,7 @@ index 55d6e20..0e5ff71 100644
      Common::Rectangle<u32> draw_rect;
      ViewportInfo viewport;
 diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core/rasterizer_cache/rasterizer_cache.h
-index 7313f0d..ec9f798 100644
+index 7313f0d..33e3c37 100644
 --- a/src/video_core/rasterizer_cache/rasterizer_cache.h
 +++ b/src/video_core/rasterizer_cache/rasterizer_cache.h
 @@ -130,35 +130,71 @@ void RasterizerCache<T>::TickFrame() {
@@ -7920,7 +8317,7 @@ index 7313f0d..ec9f798 100644
              it = texture_cube_cache.erase(it);
          } else {
              it++;
-@@ -417,16 +453,63 @@ typename T::Sampler& RasterizerCache<T>::GetSampler(
+@@ -417,16 +453,65 @@ typename T::Sampler& RasterizerCache<T>::GetSampler(
          }
      };
  
@@ -7942,8 +8339,10 @@ index 7313f0d..ec9f798 100644
 +    const WrapMode wrap_t = canonical_wrap(config.wrap_t);
 +    const bool uses_border =
 +        wrap_s == WrapMode::ClampToBorder || wrap_t == WrapMode::ClampToBorder;
-+    const u32 lod_min = config.lod.min_level;
-+    const u32 lod_max = config.lod.max_level;
++    const u32 lod_max = use_custom_textures
++                            ? static_cast<u32>(config.lod.max_level)
++                            : (MipLevels(config.width, config.height, config.lod.max_level) - 1u);
++    const u32 lod_min = std::min<u32>(config.lod.min_level, lod_max);
 +    const auto mag_filter = get_filter(config.mag_filter);
 +    const auto min_filter = get_filter(config.min_filter);
 +    const auto mip_filter =
@@ -7993,7 +8392,7 @@ index 7313f0d..ec9f798 100644
      };
  
      auto [it, is_new] = samplers.try_emplace(params);
-@@ -434,6 +517,11 @@ typename T::Sampler& RasterizerCache<T>::GetSampler(
+@@ -434,6 +519,11 @@ typename T::Sampler& RasterizerCache<T>::GetSampler(
          it->second = slot_samplers.insert(runtime, params);
      }
  
@@ -8005,7 +8404,7 @@ index 7313f0d..ec9f798 100644
      return slot_samplers[it->second];
  }
  
-@@ -582,6 +670,21 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
+@@ -582,6 +672,21 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
          return NULL_SURFACE_ID;
      }
  
@@ -8027,7 +8426,7 @@ index 7313f0d..ec9f798 100644
      SurfaceParams params;
      params.addr = info.physical_address;
      params.width = info.width;
-@@ -589,7 +692,7 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
+@@ -589,7 +694,7 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
      params.levels = max_level + 1;
      params.is_tiled = true;
      params.pixel_format = PixelFormatFromTextureFormat(info.format);
@@ -8036,7 +8435,7 @@ index 7313f0d..ec9f798 100644
      SurfaceFlagBits initial_flags{};
      if (info.is_shadow_source) {
          initial_flags |= SurfaceFlagBits::ShadowSource;
-@@ -612,7 +715,7 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
+@@ -612,7 +717,7 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
          SurfaceId tmp_surface_id = CreateSurface(params, initial_flags);
          Surface& src_surface = slot_surfaces[src_surface_id];
          Surface& tmp_surface = slot_surfaces[tmp_surface_id];
@@ -8045,7 +8444,7 @@ index 7313f0d..ec9f798 100644
  
          const TextureBlit blit = {
              .src_level = src_surface.LevelOf(params.addr),
-@@ -630,6 +733,20 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
+@@ -630,6 +735,20 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
      }
  
      SurfaceId surface_id = GetSurface(params, ScaleMatch::Ignore, true, initial_flags);
@@ -8066,7 +8465,7 @@ index 7313f0d..ec9f798 100644
      return surface_id ? surface_id : NULL_SURFACE_ID;
  }
  
-@@ -722,8 +839,30 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -722,8 +841,30 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
                                                                  bool using_depth_fb) {
      const auto& config = regs.framebuffer.framebuffer;
  
@@ -8099,7 +8498,7 @@ index 7313f0d..ec9f798 100644
      const auto viewport_rect = regs.rasterizer.GetViewportRect();
      const Common::Rectangle<u32> viewport_clamped = {
          static_cast<u32>(std::clamp(viewport_rect.left, 0, framebuffer_width)),
-@@ -736,26 +875,32 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -736,26 +877,32 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
      color_params.is_tiled = true;
      color_params.res_scale = resolution_scale_factor;
      color_params.sample_count = sample_count;
@@ -8137,7 +8536,7 @@ index 7313f0d..ec9f798 100644
  
      Common::Rectangle<u32> depth_rect{};
      SurfaceId depth_id{};
-@@ -769,7 +914,7 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -769,7 +916,7 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
          // Color and Depth surfaces must have the same dimensions and offsets
          if (color_rect.bottom != depth_rect.bottom || color_rect.top != depth_rect.top ||
              color_rect.left != depth_rect.left || color_rect.right != depth_rect.right) {
@@ -8146,7 +8545,7 @@ index 7313f0d..ec9f798 100644
              depth_id = GetSurface(depth_params, ScaleMatch::Exact, false);
              fb_rect = slot_surfaces[color_id].GetScaledRect();
          }
-@@ -796,12 +941,19 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -796,12 +943,19 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
                          boost::icl::length(depth_vp_interval));
      }
  
@@ -8167,7 +8566,7 @@ index 7313f0d..ec9f798 100644
      };
  
      auto [it, new_framebuffer] = framebuffers.try_emplace(fb_params);
-@@ -812,10 +964,50 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -812,10 +966,50 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
          it->second = slot_framebuffers.insert(runtime, fb_params, color_surface, depth_surface);
      }
  
@@ -8218,7 +8617,7 @@ index 7313f0d..ec9f798 100644
  template <class T>
  typename RasterizerCache<T>::SurfaceRect_Tuple RasterizerCache<T>::GetTexCopySurface(
      const SurfaceParams& params) {
-@@ -1014,6 +1206,7 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
+@@ -1014,6 +1208,7 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
          if (validate_regions.empty()) {
              return;
          }
@@ -8226,7 +8625,7 @@ index 7313f0d..ec9f798 100644
          level = surface.LevelOf(addr);
          level_interval = surface.LevelInterval(level);
      }
-@@ -1046,7 +1239,20 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
+@@ -1046,7 +1241,20 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
              FindMatch<MatchFlags::Copy>(params, ScaleMatch::Ignore, interval);
          if (copy_surface_id && copy_surface_id != surface_id) {
              Surface& copy_surface = slot_surfaces[copy_surface_id];
@@ -8248,7 +8647,7 @@ index 7313f0d..ec9f798 100644
              CopySurface(copy_surface, surface, copy_interval);
              notify_validated(copy_interval);
              continue;
-@@ -1225,7 +1431,8 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
+@@ -1225,7 +1433,8 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
              if (!replaced.IsCustom()) {
                  replaced.flags &= ~SurfaceFlagBits::Custom;
              }
@@ -8258,7 +8657,7 @@ index 7313f0d..ec9f798 100644
          }
  
          // swap_and_insert can grow slot_surfaces, so the reference above may be dangling
-@@ -1248,8 +1455,11 @@ void RasterizerCache<T>::DownloadSurface(Surface& surface, SurfaceInterval inter
+@@ -1248,8 +1457,11 @@ void RasterizerCache<T>::DownloadSurface(Surface& surface, SurfaceInterval inter
      const u32 flush_end = boost::icl::last_next(interval);
      ASSERT(flush_start >= surface.addr && flush_end <= surface.end);
  
@@ -8271,7 +8670,7 @@ index 7313f0d..ec9f798 100644
  
      const BufferTextureCopy download = {
          .buffer_offset = staging.offset,
-@@ -1381,11 +1591,18 @@ void RasterizerCache<T>::ClearAll(bool flush) {
+@@ -1381,11 +1593,18 @@ void RasterizerCache<T>::ClearAll(bool flush) {
      cached_pages -= flush_interval;
      dirty_regions.clear();
      page_table.clear();
@@ -8291,7 +8690,7 @@ index 7313f0d..ec9f798 100644
          return;
      }
  
-@@ -1427,7 +1644,10 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
+@@ -1427,7 +1646,10 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
      }
  
      // Reset dirty regions
@@ -8303,7 +8702,7 @@ index 7313f0d..ec9f798 100644
  }
  
  template <class T>
-@@ -1441,21 +1661,43 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
+@@ -1441,21 +1663,43 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
          return;
      }
  
@@ -8347,7 +8746,7 @@ index 7313f0d..ec9f798 100644
          // If the CPU is invalidating this region we want to remove it
          // to (likely) mark the memory pages as uncached
          if (!region_owner_id && size <= 8) {
-@@ -1468,6 +1710,11 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
+@@ -1468,6 +1712,11 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
          if (!surface.IsFullyInvalid()) {
              return;
          }
@@ -8359,7 +8758,7 @@ index 7313f0d..ec9f798 100644
          remove_surfaces.push_back(surface_id);
      });
  
-@@ -1480,41 +1727,66 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
+@@ -1480,41 +1729,66 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
      for (const SurfaceId surface_id : remove_surfaces) {
          UnregisterSurface(surface_id);
      }
@@ -8435,7 +8834,7 @@ index 7313f0d..ec9f798 100644
      return surface_id;
  }
  
-@@ -1528,6 +1800,7 @@ void RasterizerCache<T>::RegisterSurface(SurfaceId surface_id) {
+@@ -1528,6 +1802,7 @@ void RasterizerCache<T>::RegisterSurface(SurfaceId surface_id) {
      UpdatePagesCachedCount(surface.addr, surface.size, 1);
      ForEachPage(surface.addr, surface.size,
                  [this, surface_id](u64 page) { page_table[page].push_back(surface_id); });
@@ -8443,7 +8842,7 @@ index 7313f0d..ec9f798 100644
  }
  
  template <class T>
-@@ -1554,9 +1827,11 @@ void RasterizerCache<T>::UnregisterSurface(SurfaceId surface_id) {
+@@ -1554,9 +1829,11 @@ void RasterizerCache<T>::UnregisterSurface(SurfaceId surface_id) {
          surfaces.erase(vector_it);
      });
  
@@ -8456,7 +8855,7 @@ index 7313f0d..ec9f798 100644
          return;
      }
  
-@@ -1572,7 +1847,8 @@ void RasterizerCache<T>::UnregisterAll() {
+@@ -1572,7 +1849,8 @@ void RasterizerCache<T>::UnregisterAll() {
          }
      }
      runtime.Finish();
@@ -11560,7 +11959,7 @@ index 0efcdc5..9db5a28 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
-index 6b753b8..37d9b15 100644
+index 6b753b8..5223222 100644
 --- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 +++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 @@ -2,6 +2,9 @@
@@ -12642,7 +13041,9 @@ index 6b753b8..37d9b15 100644
 +            }
 +            worklist.emplace_back(start, clamped_end);
 +        };
-+
+ 
+-                const u32 data_size = sizeof(float) * static_cast<u32>(data.size());
+-                std::memcpy(fixed_ptr + offset, data.data(), data_size);
 +        while (!worklist.empty() && !conservative) {
 +            const auto [start, end] = worklist.back();
 +            worklist.pop_back();
@@ -12732,8 +13133,12 @@ index 6b753b8..37d9b15 100644
 +        }
 +    }
  
--                const u32 data_size = sizeof(float) * static_cast<u32>(data.size());
--                std::memcpy(fixed_ptr + offset, data.data(), data_size);
+-                VertexAttribute& attribute = layout.attributes[reg];
+-                attribute.binding.Assign(layout.binding_count);
+-                attribute.location.Assign(reg);
+-                attribute.offset.Assign(offset);
+-                attribute.type.Assign(Pica::PipelineRegs::VertexAttributeFormat::FLOAT);
+-                attribute.size.Assign(4);
 +    const u16 result = conservative ? u16{0xFFFFu} : mask;
 +    entry = VSInputMaskEntry{
 +        .program_hash = program_hash,
@@ -12744,19 +13149,13 @@ index 6b753b8..37d9b15 100644
 +    return result;
 +}
  
--                VertexAttribute& attribute = layout.attributes[reg];
--                attribute.binding.Assign(layout.binding_count);
--                attribute.location.Assign(reg);
--                attribute.offset.Assign(offset);
--                attribute.type.Assign(Pica::PipelineRegs::VertexAttributeFormat::FLOAT);
--                attribute.size.Assign(4);
-+void RasterizerVulkan::SetupFixedAttribs(u16 vs_input_mask) {
-+    const auto& vertex_attributes = regs.pipeline.vertex_attributes;
-+    VertexLayout& layout = pipeline_info.state.vertex_layout;
- 
 -                offset += data_size;
 -                enable_attributes[reg] = true;
 -            }
++void RasterizerVulkan::SetupFixedAttribs(u16 vs_input_mask) {
++    const auto& vertex_attributes = regs.pipeline.vertex_attributes;
++    VertexLayout& layout = pipeline_info.state.vertex_layout;
++
 +    // Reserve slot 0 for the default attribute {0, 0, 0, 1}, followed by active fixed attributes.
 +    alignas(16) std::array<Common::Vec4f, 17> fixed_data;
 +    fixed_data[0] = Common::Vec4f{0.f, 0.f, 0.f, 1.f};
@@ -12786,7 +13185,7 @@ index 6b753b8..37d9b15 100644
 +    for (u32 reg = 0; reg < 16; ++reg) {
 +        if (fixed_attr_for_reg[reg] < 0) {
 +            continue;
-+        }
+         }
 +        const u32 i = static_cast<u32>(fixed_attr_for_reg[reg]);
 +        const auto& attr = pica.input_default_attributes[i];
 +        const u16 bit = static_cast<u16>(1u << i);
@@ -12796,7 +13195,7 @@ index 6b753b8..37d9b15 100644
 +            cached_default_f32[i] = Common::Vec4f{attr.x.ToFloat32(), attr.y.ToFloat32(),
 +                                                  attr.z.ToFloat32(), attr.w.ToFloat32()};
 +            cached_default_valid_mask |= bit;
-         }
++        }
 +        const u32 offset = count * sizeof(Common::Vec4f);
 +        fixed_data[count++] = cached_default_f32[i];
 +
@@ -13004,7 +13403,14 @@ index 6b753b8..37d9b15 100644
 +
 +    return true;
 +}
-+
+ 
+-    scheduler.Record([this, params](vk::CommandBuffer cmdbuf) {
+-        std::array<vk::DeviceSize, 16> offsets;
+-        std::transform(params.bindings.begin(), params.bindings.end(), offsets.begin(),
+-                       [](u32 offset) { return static_cast<vk::DeviceSize>(offset); });
+-        cmdbuf.bindVertexBuffers(0, params.binding_count, vertex_buffers.data(), offsets.data());
+-        if (params.is_indexed) {
+-            cmdbuf.drawIndexed(params.vertex_count, 1, 0, params.vertex_offset, 0);
 +u32 RasterizerVulkan::SetupTriangleFanIndexArray(bool is_indexed) {
 +    const u32 num_vertices = regs.pipeline.num_vertices;
 +    const u32 num_tris = num_vertices - 2;
@@ -13015,14 +13421,7 @@ index 6b753b8..37d9b15 100644
 +    const vk::IndexType index_type = use_u32 ? vk::IndexType::eUint32 : vk::IndexType::eUint16;
 +
 +    auto [index_ptr, index_offset, _] = stream_buffer.Map(index_buffer_size, elem_size);
- 
--    scheduler.Record([this, params](vk::CommandBuffer cmdbuf) {
--        std::array<vk::DeviceSize, 16> offsets;
--        std::transform(params.bindings.begin(), params.bindings.end(), offsets.begin(),
--                       [](u32 offset) { return static_cast<vk::DeviceSize>(offset); });
--        cmdbuf.bindVertexBuffers(0, params.binding_count, vertex_buffers.data(), offsets.data());
--        if (params.is_indexed) {
--            cmdbuf.drawIndexed(params.vertex_count, 1, 0, params.vertex_offset, 0);
++
 +    if (is_indexed) {
 +        const bool index_u8 = regs.pipeline.index_array.format == 0;
 +        const u8* index_data =
@@ -13530,7 +13929,7 @@ index 6b753b8..37d9b15 100644
      pipeline_info.state.rasterization.topology.Assign(Pica::PipelineRegs::TriangleTopology::List);
      pipeline_info.state.vertex_layout = software_layout;
  
-@@ -562,24 +1976,146 @@ void RasterizerVulkan::DrawTriangles() {
+@@ -562,60 +1976,959 @@ void RasterizerVulkan::DrawTriangles() {
  bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      MICROPROFILE_SCOPE(Vulkan_Drawing);
      SyncDrawState();
@@ -13681,7 +14080,34 @@ index 6b753b8..37d9b15 100644
  
      const auto draw_rect = fb_helper.DrawRect();
      if (draw_rect.GetArea() == 0) {
-@@ -590,32 +2126,800 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
++        if (!accelerate) {
++            vertex_batch.clear();
++        }
+         return true;
+     }
+ 
++    // RewindBox: the PICA scissor keeping the inside of its box (Include) is applied by the
++    // Vulkan scissor, intersected with the draw rectangle; the fragment shader no longer
++    // discards for it (FragmentModule::WriteScissor). Same pixels, see E03 in the README.
++    Common::Rectangle<u32> scissor = draw_rect;
++    if (regs.rasterizer.scissor_test.mode == Pica::RasterizerRegs::ScissorMode::Include) {
++        const auto [scissor_x1, scissor_y2, scissor_x2, scissor_y1] = fb_helper.Scissor();
++        const auto clamp_to = [](s32 value, u32 low, u32 high) {
++            return static_cast<u32>(std::clamp<s64>(value, low, high));
++        };
++        scissor.left = clamp_to(scissor_x1, draw_rect.left, draw_rect.right);
++        scissor.right = clamp_to(scissor_x2, scissor.left, draw_rect.right);
++        scissor.bottom = clamp_to(scissor_y1, draw_rect.bottom, draw_rect.top);
++        scissor.top = clamp_to(scissor_y2, scissor.bottom, draw_rect.top);
++        if (scissor.GetArea() == 0) {
++            if (!accelerate) {
++                vertex_batch.clear();
++            }
++            return true;
++        }
++    }
++
+     pipeline_info.state.attachments.color = framebuffer->Format(SurfaceType::Color);
      pipeline_info.state.attachments.depth = framebuffer->Format(SurfaceType::Depth);
      pipeline_info.state.attachments.sample_count = framebuffer->Samples();
  
@@ -14014,21 +14440,6 @@ index 6b753b8..37d9b15 100644
 +                depth_surface.populated_by_copy = false;
 +            }
 +        }
-+    }
-+
-+    // RewindBox: the PICA scissor keeping the inside of its box (Include) is applied by the
-+    // Vulkan scissor, intersected with the draw rectangle; the fragment shader no longer
-+    // discards for it (FragmentModule::WriteScissor). Same pixels, see E03 in the README.
-+    Common::Rectangle<u32> scissor = draw_rect;
-+    if (regs.rasterizer.scissor_test.mode == Pica::RasterizerRegs::ScissorMode::Include) {
-+        const auto [scissor_x1, scissor_y2, scissor_x2, scissor_y1] = fb_helper.Scissor();
-+        const auto clamp_to = [](s32 value, u32 low, u32 high) {
-+            return static_cast<u32>(std::clamp<s64>(value, low, high));
-+        };
-+        scissor.left = clamp_to(scissor_x1, draw_rect.left, draw_rect.right);
-+        scissor.right = clamp_to(scissor_x2, scissor.left, draw_rect.right);
-+        scissor.bottom = clamp_to(scissor_y1, draw_rect.bottom, draw_rect.top);
-+        scissor.top = clamp_to(scissor_y2, scissor.bottom, draw_rect.top);
 +    }
 +
 +    // RewindBox: flush any deferred mid-pass D24S8 CopyTextures before a draw that writes
@@ -14381,9 +14792,9 @@ index 6b753b8..37d9b15 100644
 +            // The draw continues the open pass, or begins one (a pass kept open over the end of
 +            // the frame, beyond its trimmed extent, another render area).
 +            const bool is_open_same =
-+                renderpass_cache.ContinuesPass(framebuffer, fb_rect, stencil_plan, draw_rect);
-+            const auto pred = renderpass_cache.PredictedRenderArea(framebuffer, fb_rect,
-+                                                                   stencil_plan, draw_rect);
++                renderpass_cache.ContinuesPass(framebuffer, fb_rect, stencil_plan, scissor);
++            const auto pred =
++                renderpass_cache.PredictedRenderArea(framebuffer, fb_rect, stencil_plan, scissor);
 +            const u32 pred_w = pred.width;
 +            const u32 pred_h = pred.height;
 +            const bool has_deferred_clear = renderpass_cache.HasDeferredClearFor(framebuffer);
@@ -14426,8 +14837,8 @@ index 6b753b8..37d9b15 100644
 +                    }
 +                }
 +            } else {
-+                const u32 dr_right = std::max(draw_rect.left, draw_rect.right);
-+                const u32 dr_top = std::max(draw_rect.bottom, draw_rect.top);
++                const u32 dr_right = std::max(scissor.left, scissor.right);
++                const u32 dr_top = std::max(scissor.bottom, scissor.top);
 +                if (cs.IsCurrentSlotPinned()) {
 +                    const bool clip_copy =
 +                        !is_open_same && fb_rect.left == 0 && fb_rect.bottom == 0 && pred_w > 0 &&
@@ -14464,8 +14875,8 @@ index 6b753b8..37d9b15 100644
 +        }
 +    }
 +    const u64 passes_before = RewindBoxPerf::counters.passes;
-+    renderpass_cache.BeginRendering(framebuffer, fb_helper.FramebufferRect(), stencil_plan,
-+                                    draw_rect, pass_cover);
++    renderpass_cache.BeginRendering(framebuffer, fb_helper.FramebufferRect(), stencil_plan, scissor,
++                                    pass_cover);
 +    {
 +        const auto& config = regs.framebuffer.framebuffer;
 +        pass_targets = PassTargets{
@@ -14478,7 +14889,7 @@ index 6b753b8..37d9b15 100644
 +        };
 +    }
 +    if (RewindBoxPerf::counters.passes != passes_before) {
-+        NotePassShape(draw_rect, using_color_fb, using_depth_fb);
++        NotePassShape(scissor, using_color_fb, using_depth_fb);
 +        if (RewindBoxPerf::SeqEvent()) {
 +            const vk::Rect2D area = renderpass_cache.CurrentRenderArea();
 +            LOG_INFO(Render_Vulkan,
@@ -14487,16 +14898,16 @@ index 6b753b8..37d9b15 100644
 +                     RewindBoxPerf::seq_frame, pass_targets.color_format, pass_targets.color_addr,
 +                     pass_targets.depth_format, pass_targets.depth_addr, pass_targets.width,
 +                     pass_targets.height, using_color_fb ? "C" : "-", using_depth_fb ? "Z" : "-",
-+                     area.extent.width, area.extent.height, draw_rect.left, draw_rect.bottom,
-+                     draw_rect.right, draw_rect.top);
++                     area.extent.width, area.extent.height, scissor.left, scissor.bottom,
++                     scissor.right, scissor.top);
 +        }
 +    }
-+    renderpass_cache.NoteDraw(draw_rect);
++    renderpass_cache.NoteDraw(scissor);
 +    renderpass_cache.NoteBound(draw_bound);
  
      // Configure viewport and scissor
      const auto viewport = fb_helper.Viewport();
-@@ -625,14 +2929,25 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -625,14 +2938,25 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
          viewport.x + viewport.width,
          viewport.y + viewport.height,
      };
@@ -14525,7 +14936,7 @@ index 6b753b8..37d9b15 100644
  
          const u32 vertex_count = static_cast<u32>(vertex_batch.size());
          const u32 vertex_size = vertex_count * sizeof(HardwareVertex);
-@@ -641,8 +2956,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -641,8 +2965,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
          std::memcpy(buffer, vertex_batch.data(), vertex_size);
          stream_buffer.Commit(vertex_size);
  
@@ -14537,7 +14948,7 @@ index 6b753b8..37d9b15 100644
              cmdbuf.draw(vertex_count, 1, 0, 0);
          });
      }
-@@ -651,67 +2967,117 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -651,67 +2976,117 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      return succeeded;
  }
  
@@ -14697,7 +15108,7 @@ index 6b753b8..37d9b15 100644
                  continue;
              }
              default:
-@@ -721,58 +3087,135 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
+@@ -721,58 +3096,135 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
  
          // Bind the texture provided by the rasterizer cache
          Surface& surface = res_cache.GetTextureSurface(texture);
@@ -14855,7 +15266,7 @@ index 6b753b8..37d9b15 100644
      using CubeFace = Pica::TexturingRegs::CubeFace;
      auto info = Pica::Texture::TextureInfo::FromPicaRegister(texture.config, texture.format);
      constexpr std::array faces = {
-@@ -789,13 +3232,13 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
+@@ -789,13 +3241,13 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
          const VideoCore::SurfaceId surface_id = res_cache.GetTextureSurface(info);
          Surface& surface = res_cache.GetSurface(surface_id);
          surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
@@ -14873,7 +15284,7 @@ index 6b753b8..37d9b15 100644
      using CubeFace = Pica::TexturingRegs::CubeFace;
      const VideoCore::TextureCubeConfig config = {
          .px = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveX),
-@@ -811,7 +3254,8 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
+@@ -811,7 +3263,8 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
  
      Surface& surface = res_cache.GetTextureCube(config);
      Sampler& sampler = res_cache.GetSampler(texture.config);
@@ -14883,7 +15294,7 @@ index 6b753b8..37d9b15 100644
  }
  
  void RasterizerVulkan::FlushAll() {
-@@ -836,14 +3280,44 @@ void RasterizerVulkan::ClearAll(bool flush) {
+@@ -836,14 +3289,44 @@ void RasterizerVulkan::ClearAll(bool flush) {
  }
  
  bool RasterizerVulkan::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
@@ -14928,7 +15339,7 @@ index 6b753b8..37d9b15 100644
      return res_cache.AccelerateFill(config);
  }
  
-@@ -873,12 +3347,61 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
+@@ -873,12 +3356,61 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
      Surface& src_surface = res_cache.GetSurface(src_surface_id);
      const u32 scaled_width = src_surface.GetScaledWidth();
      const u32 scaled_height = src_surface.GetScaledHeight();
@@ -14990,7 +15401,7 @@ index 6b753b8..37d9b15 100644
  
      return true;
  }
-@@ -1038,10 +3561,16 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
+@@ -1038,10 +3570,16 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
          return;
      }
  
@@ -15008,7 +15419,7 @@ index 6b753b8..37d9b15 100644
  
      u32 used_bytes = 0;
  
-@@ -1060,9 +3589,8 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
+@@ -1060,9 +3598,8 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
      }
  
      if (sync_vs_pica || invalidate) {
@@ -15020,7 +15431,7 @@ index 6b753b8..37d9b15 100644
          pipeline_cache.UpdateRange(0, offset + used_bytes);
          pica.vs_setup.uniforms_dirty = false;
          used_bytes += uniform_size_aligned_vs_pica;
-@@ -1084,6 +3612,7 @@ void RasterizerVulkan::SwitchDiskResources(u64 title_id) {
+@@ -1084,6 +3621,7 @@ void RasterizerVulkan::SwitchDiskResources(u64 title_id) {
  
      pipeline_cache.SetAccurateMul(accurate_mul);
      pipeline_cache.SwitchCache(title_id, stop_loading, switch_disk_resources_callback);
@@ -15284,7 +15695,7 @@ index 3c7ebb5..52fb2e3 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_render_manager.cpp b/src/video_core/renderer_vulkan/vk_render_manager.cpp
-index 4ac6928..080e50f 100644
+index 4ac6928..dc62f1e 100644
 --- a/src/video_core/renderer_vulkan/vk_render_manager.cpp
 +++ b/src/video_core/renderer_vulkan/vk_render_manager.cpp
 @@ -2,12 +2,14 @@
@@ -15420,7 +15831,7 @@ index 4ac6928..080e50f 100644
          },
      };
      const RenderPass new_pass = {
-@@ -42,10 +134,475 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer,
+@@ -42,10 +134,479 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer,
          .clears = {},
          .do_clear = false,
      };
@@ -15458,7 +15869,11 @@ index 4ac6928..080e50f 100644
 +            if (entry) {
 +                entry->width = right;
 +                entry->height = top;
++                entry->shrink_max_w = 0;
++                entry->shrink_max_h = 0;
++                entry->shrink_streak = 0;
 +            }
++            trim_split_ending = true;
 +        } else {
 +            // RewindBox: a draw writes the stencil of a pass begun without storing it. Nothing has
 +            // written the plane yet: a new pass clears it to the same value again and stores it.
@@ -15897,7 +16312,7 @@ index 4ac6928..080e50f 100644
  }
  
  void RenderManager::BeginRendering(const RenderPass& new_pass) {
-@@ -54,7 +611,11 @@ void RenderManager::BeginRendering(const RenderPass& new_pass) {
+@@ -54,7 +615,11 @@ void RenderManager::BeginRendering(const RenderPass& new_pass) {
          return;
      }
  
@@ -15910,7 +16325,7 @@ index 4ac6928..080e50f 100644
      scheduler.Record([info = new_pass](vk::CommandBuffer cmdbuf) {
          const vk::RenderPassBeginInfo renderpass_begin_info = {
              .renderPass = info.render_pass,
-@@ -73,6 +634,11 @@ void RenderManager::EndRendering() {
+@@ -73,6 +638,11 @@ void RenderManager::EndRendering() {
      if (!pass.render_pass) {
          return;
      }
@@ -15922,7 +16337,7 @@ index 4ac6928..080e50f 100644
  
      scheduler.Record([images = images, aspects = aspects,
                        shadow_rendering = shadow_rendering](vk::CommandBuffer cmdbuf) {
-@@ -125,15 +691,77 @@ void RenderManager::EndRendering() {
+@@ -125,15 +695,97 @@ void RenderManager::EndRendering() {
                                 num_barriers, barriers.data());
      });
  
@@ -15962,9 +16377,29 @@ index 4ac6928..080e50f 100644
 +                               .first_right = pass_first_right,
 +                               .first_top = pass_first_top};
 +        }
-+        entry->width = std::max(entry->width, drawn_x1);
-+        entry->height = std::max(entry->height, drawn_y1);
++        if (drawn_x1 > entry->width || drawn_y1 > entry->height) {
++            entry->width = std::max(entry->width, drawn_x1);
++            entry->height = std::max(entry->height, drawn_y1);
++            entry->shrink_max_w = 0;
++            entry->shrink_max_h = 0;
++            entry->shrink_streak = 0;
++        } else if (!trim_split_ending && (drawn_x1 < entry->width || drawn_y1 < entry->height)) {
++            entry->shrink_max_w = std::max(entry->shrink_max_w, drawn_x1);
++            entry->shrink_max_h = std::max(entry->shrink_max_h, drawn_y1);
++            if (++entry->shrink_streak >= 16u) {
++                entry->width = entry->shrink_max_w;
++                entry->height = entry->shrink_max_h;
++                entry->shrink_max_w = 0;
++                entry->shrink_max_h = 0;
++                entry->shrink_streak = 0;
++            }
++        } else {
++            entry->shrink_max_w = 0;
++            entry->shrink_max_h = 0;
++            entry->shrink_streak = 0;
++        }
 +    }
++    trim_split_ending = false;
 +    trim_width = trim_height = 0;
 +    drawn_x0 = drawn_y0 = ~0u;
 +    drawn_x1 = drawn_y1 = 0;
@@ -16001,7 +16436,7 @@ index 4ac6928..080e50f 100644
          scheduler.Flush();
          num_draws = 0;
      }
-@@ -160,7 +788,7 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
+@@ -160,7 +812,7 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
      const u32 samples_index = static_cast<u32>(std::bit_width(sample_count) - 1);
  
      vk::UniqueRenderPass& renderpass =
@@ -16010,7 +16445,7 @@ index 4ac6928..080e50f 100644
      if (!renderpass) {
          const vk::Format color_format = instance.GetTraits(color).native;
          const vk::Format depth_format = instance.GetTraits(depth).native;
-@@ -176,8 +804,104 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
+@@ -176,8 +828,104 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
      return *renderpass;
  }
  
@@ -16115,7 +16550,7 @@ index 4ac6928..080e50f 100644
  
      boost::container::static_vector<vk::AttachmentDescription, 2> attachments{};
      bool use_color = false;
-@@ -189,7 +913,7 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
+@@ -189,7 +937,7 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
          attachments.emplace_back(vk::AttachmentDescription{
              .format = color,
              .samples = vk::SampleCountFlagBits::e1,
@@ -16124,7 +16559,7 @@ index 4ac6928..080e50f 100644
              .storeOp = vk::AttachmentStoreOp::eStore,
              .stencilLoadOp = vk::AttachmentLoadOp::eDontCare,
              .stencilStoreOp = vk::AttachmentStoreOp::eDontCare,
-@@ -209,10 +933,10 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
+@@ -209,10 +957,10 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
          attachments.emplace_back(vk::AttachmentDescription{
              .format = depth,
              .samples = vk::SampleCountFlagBits::e1,
@@ -16139,7 +16574,7 @@ index 4ac6928..080e50f 100644
              .finalLayout = vk::ImageLayout::eGeneral,
          });
 diff --git a/src/video_core/renderer_vulkan/vk_render_manager.h b/src/video_core/renderer_vulkan/vk_render_manager.h
-index 8d6270d..c68214f 100644
+index 8d6270d..95072c5 100644
 --- a/src/video_core/renderer_vulkan/vk_render_manager.h
 +++ b/src/video_core/renderer_vulkan/vk_render_manager.h
 @@ -4,8 +4,13 @@
@@ -16412,7 +16847,7 @@ index 8d6270d..c68214f 100644
      /// Creates an MSAA renderpass configured appropriately and stores it in cached_renderpasses
      vk::UniqueRenderPass CreateRenderPassMSAA(vk::Format color, vk::Format depth,
                                                vk::AttachmentLoadOp load_op,
-@@ -71,14 +300,56 @@ private:
+@@ -71,14 +300,60 @@ private:
  private:
      const Instance& instance;
      Scheduler& scheduler;
@@ -16433,12 +16868,16 @@ index 8d6270d..c68214f 100644
 +        u32 first_top{};
 +        u32 width{};
 +        u32 height{};
++        u32 shrink_max_w{};
++        u32 shrink_max_h{};
++        u8 shrink_streak{};
 +    };
 +    // RewindBox: logical targets and first draw edges of the open pass (TrimEntry key).
 +    u32 pass_color_id{};
 +    u32 pass_depth_id{};
 +    u32 pass_first_right{};
 +    u32 pass_first_top{};
++    bool trim_split_ending{};
 +    std::array<TrimEntry, 32> trim_history{};
 +    u32 trim_next{};
 +    u32 trim_width{};
@@ -21302,10 +21741,10 @@ index b10fd4d..62c7f31 100644
      std::array<vk::Image, 4> images{};
      std::array<vk::ImageView, 4> image_views{};
 diff --git a/src/video_core/right_eye_disabler.cpp b/src/video_core/right_eye_disabler.cpp
-index 15f8d82..4d70e2c 100644
+index 15f8d82..8a65e07 100644
 --- a/src/video_core/right_eye_disabler.cpp
 +++ b/src/video_core/right_eye_disabler.cpp
-@@ -2,50 +2,852 @@
+@@ -2,50 +2,880 @@
  // Licensed under GPLv3 or any later version
  // Refer to the LICENSE.txt file included.
  
@@ -21356,7 +21795,7 @@ index 15f8d82..4d70e2c 100644
 +        return false;
 +    }
 +    if (out_addr == fb_addr) {
-+        return true;
+         return true;
 +    }
 +    if (out_bytes == 0 || out_bytes > MAX_LCD_XFER_BYTES || fb_addr < out_addr) {
 +        return false;
@@ -21417,6 +21856,7 @@ index 15f8d82..4d70e2c 100644
 +void RightEyeDisabler::RecordTopFb(u32 active_fb, PAddr left_addr, PAddr raw_right_addr) {
 +    const u32 idx = active_fb == 0 ? 0u : 1u;
 +    if (left_addr != 0) {
++        last_swap_left_fb = left_addr;
 +        RecordRingFb(known_left_fbs, left_addr, frame_seq);
 +        EraseRingFb(known_right_fbs, left_addr);
 +    }
@@ -21488,7 +21928,7 @@ index 15f8d82..4d70e2c 100644
 +         fb0.address_right1 != fb0.address_left2) ||
 +        (fb0.address_right2 != 0 && fb0.address_right2 != fb0.address_left1 &&
 +         fb0.address_right2 != fb0.address_left2)) {
-         return true;
++        return true;
 +    }
 +    return false;
 +}
@@ -21611,6 +22051,8 @@ index 15f8d82..4d70e2c 100644
 +    report_end_frame_pending = false;
 +    top_screen_buf = 0;
 +    blocked_screen_buf = 0;
++    left_transfer_out = 0;
++    left_transfer_out_bytes = 0;
 +    if (clear_left_src) {
 +        left_transfer_src = 0;
 +    }
@@ -21633,6 +22075,7 @@ index 15f8d82..4d70e2c 100644
 +    diag_kind_count = {};
 +    frame_seq = 1;
 +    enable_for_frame = false;
++    last_swap_left_fb = 0;
 +    raw_right_fb = {};
 +    known_left_fbs = {};
 +    known_right_fbs = {};
@@ -21695,8 +22138,7 @@ index 15f8d82..4d70e2c 100644
 +        DisarmSeparateRightTarget();
 +    }
 +}
- 
--    constexpr u32 top_screen_size = 0x00469000;
++
 +void RightEyeDisabler::NoteDrawTarget(PAddr color_addr, PAddr depth_addr, u32 vp_height,
 +                                      u32 color_bytes, u32 depth_bytes) {
 +    if (!enabled || !enable_for_frame) {
@@ -21733,7 +22175,8 @@ index 15f8d82..4d70e2c 100644
 +    if (separate_right_permanently_disabled) {
 +        return;
 +    }
-+
+ 
+-    constexpr u32 top_screen_size = 0x00469000;
 +    // Check depth-buffer sharing against ANY non-right draw (bottom screen, left eye, offscreen,
 +    // shadow map) before filtering by top-screen viewport height.
 +    const bool is_right_color =
@@ -21756,7 +22199,8 @@ index 15f8d82..4d70e2c 100644
 +            non_right_depth_bufs[non_right_depth_count++] = depth_addr;
 +        }
 +    }
-+
+ 
+-    if (report_end_frame_pending) {
 +    if (vp_height != TOP_SCREEN_VP_HEIGHT || color_addr == 0) {
 +        return;
 +    }
@@ -21800,8 +22244,18 @@ index 15f8d82..4d70e2c 100644
 +    }
 +    if (!enable_for_frame)
 +        return Pica::CmdListExecMode::Normal;
- 
-     if (report_end_frame_pending) {
++
++    // RewindBox: an asynchronous SetBufferSwap(0) for the previous frame's double-buffered LCD
++    // slot can arrive between the new frame's left-eye transfer and its right-eye command list.
++    // Do not wipe top_screen_transfered mid-pair; flush the pending end-of-frame once the right
++    // eye finishes (or if the incoming draw list is not a top-screen right eye).
++    const bool defer_pending_end_frame =
++        report_end_frame_pending && top_screen_transfered && !top_screen_blocked &&
++        !pattern1_candidate_transferred && !pattern1_permanently_disabled &&
++        HasAnyKnownRightFb() &&
++        (last_swap_left_fb == 0 || left_transfer_out == 0 ||
++         !TransferTargetsAddr(left_transfer_out, left_transfer_out_bytes, last_swap_left_fb));
++    if (report_end_frame_pending && !defer_pending_end_frame) {
          ReportEndFrame();
          report_end_frame_pending = false;
 +        if (!enable_for_frame) {
@@ -21830,6 +22284,18 @@ index 15f8d82..4d70e2c 100644
 +
 +    const bool check_single_target = top_screen_transfered;
 +    auto guess = gpu.impl->pica.GuessCmdRenderProperties(addr, size, check_single_target);
++
++    if (defer_pending_end_frame && guess.has_draw && !guess.has_top_viewport &&
++        !cmd_trigger_blocked && !pattern1_candidate_seen) {
++        // Incoming draw list is not a top-screen right eye (e.g. bottom screen): flush the
++        // deferred previous-frame boundary now and let this draw list run normally.
++        top_screen_transfered = false;
++        ReportEndFrame();
++        report_end_frame_pending = false;
++        cmd_queue_trigger_happened = true;
++        UpdateWatchRightEye();
++        return Pica::CmdListExecMode::Normal;
++    }
 +
 +    if (guess.has_draw && guess.has_top_viewport && !top_screen_blocked) {
          if (top_screen_buf == 0) {
@@ -22097,6 +22563,8 @@ index 15f8d82..4d70e2c 100644
              top_screen_transfered = true;
 +            top_screen_buf = src_address;
 +            left_transfer_src = src_address;
++            left_transfer_out = effective_out;
++            left_transfer_out_bytes = out_bytes;
 +            if (pattern1_left_depth_buf == 0) {
 +                const auto& fb = gpu.impl->pica.regs.internal.framebuffer.framebuffer;
 +                if (fb.GetColorBufferPhysicalAddress() == src_address) {
@@ -22172,7 +22640,7 @@ index 15f8d82..4d70e2c 100644
              return false;
          }
      }
-@@ -54,20 +856,115 @@ bool RightEyeDisabler::ShouldAllowDisplayTransfer(PAddr src_address, size_t size
+@@ -54,20 +884,123 @@ bool RightEyeDisabler::ShouldAllowDisplayTransfer(PAddr src_address, size_t size
          display_tranfer_happened = true;
      return true;
  }
@@ -22246,7 +22714,7 @@ index 15f8d82..4d70e2c 100644
 +    }
 +    enable_for_frame = next_enable;
  
-     if (display_tranfer_happened) {
+-    if (display_tranfer_happened) {
 -        top_screen_drawn = false;
 -        top_screen_transfered = false;
 -        top_screen_blocked = false;
@@ -22254,6 +22722,15 @@ index 15f8d82..4d70e2c 100644
 -        cmd_trigger_blocked = false;
 -        display_tranfer_happened = false;
 -        top_screen_buf = 0;
++    // RewindBox: if SetBufferSwap(0) is presenting the previous frame's left LCD buffer while
++    // the GPU queue already completed the new frame's left-eye DisplayTransfer and has not yet
++    // finished its right-eye DisplayTransfer, defer the reset until the right-eye pair completes.
++    const bool mid_pattern1_pair =
++        enable_for_frame && HasAnyKnownRightFb() && !pattern1_permanently_disabled &&
++        top_screen_transfered && !top_screen_blocked && !pattern1_candidate_transferred &&
++        last_swap_left_fb != 0 && left_transfer_out != 0 &&
++        !TransferTargetsAddr(left_transfer_out, left_transfer_out_bytes, last_swap_left_fb);
++    if (display_tranfer_happened && !mid_pattern1_pair) {
 +        frame_seq++;
 +        bool clear_watch = !enable_for_frame;
 +        if (pattern1_candidate_seen) {
@@ -22297,7 +22774,7 @@ index 15f8d82..4d70e2c 100644
          report_end_frame_pending = true;
      }
 diff --git a/src/video_core/right_eye_disabler.h b/src/video_core/right_eye_disabler.h
-index eeaa672..60bbce1 100644
+index eeaa672..dedd478 100644
 --- a/src/video_core/right_eye_disabler.h
 +++ b/src/video_core/right_eye_disabler.h
 @@ -4,8 +4,14 @@
@@ -22315,7 +22792,7 @@ index eeaa672..60bbce1 100644
  namespace VideoCore {
  class GPU;
  
-@@ -13,30 +19,149 @@ class RightEyeDisabler {
+@@ -13,30 +19,152 @@ class RightEyeDisabler {
  public:
      RightEyeDisabler(GPU& gpu) : gpu{gpu} {}
  
@@ -22415,6 +22892,9 @@ index eeaa672..60bbce1 100644
      PAddr top_screen_buf = 0;
 +    PAddr blocked_screen_buf = 0;
 +    PAddr left_transfer_src = 0;
++    PAddr left_transfer_out = 0;
++    u64 left_transfer_out_bytes = 0;
++    PAddr last_swap_left_fb = 0;
 +    PAddr left_depth_buf = 0;
 +    PAddr pattern1_left_depth_buf = 0;
 +    std::array<PAddr, 2> raw_right_fb{};
@@ -23067,7 +23547,7 @@ index 19c82bf..28458db 100644
      out += "    vec4 vtx_quat = GetVertexQuaternion(vtx);\n";
      out += "    normquat = mix(vtx_quat, -vtx_quat, bvec4(quats_opposite));\n\n";
 diff --git a/src/video_core/shader/generator/pica_fs_config.cpp b/src/video_core/shader/generator/pica_fs_config.cpp
-index 537b9be..d5bc80f 100644
+index 537b9be..f9fa0ab 100644
 --- a/src/video_core/shader/generator/pica_fs_config.cpp
 +++ b/src/video_core/shader/generator/pica_fs_config.cpp
 @@ -2,6 +2,9 @@
@@ -23192,10 +23672,24 @@ index 537b9be..d5bc80f 100644
  }
  
  void FramebufferConfig::ApplyProfile(const Profile& profile) {
-@@ -56,19 +140,89 @@ void FramebufferConfig::ApplyProfile(const Profile& profile) {
+@@ -56,19 +140,107 @@ void FramebufferConfig::ApplyProfile(const Profile& profile) {
      }
  }
  
++namespace {
++
++[[nodiscard]] constexpr u32 EffectiveMaxMipLevel(u32 width, u32 height, u32 max_level) noexcept {
++    u32 levels = 1;
++    while (width > 8 && height > 8 && levels <= max_level) {
++        levels++;
++        width >>= 1;
++        height >>= 1;
++    }
++    return levels - 1;
++}
++
++} // namespace
++
 +u32 TextureConfig::LodFreeUnits(const Pica::TexturingRegs& regs) {
 +    const auto textures = regs.GetTextures();
 +    u32 units = 0;
@@ -23205,7 +23699,9 @@ index 537b9be..d5bc80f 100644
 +            (unit == 0 && regs.texture0.type != Pica::TexturingRegs::TextureConfig::Texture2D)) {
 +            continue;
 +        }
-+        if (texture.config.lod.min_level >= texture.config.lod.max_level &&
++        const u32 eff_max_level = EffectiveMaxMipLevel(texture.config.width, texture.config.height,
++                                                       texture.config.lod.max_level);
++        if (texture.config.lod.min_level >= eff_max_level &&
 +            texture.config.min_filter == texture.config.mag_filter) {
 +            units |= 1u << unit;
 +        }
@@ -23222,7 +23718,9 @@ index 537b9be..d5bc80f 100644
 +            (unit == 0 && regs.texture0.type != Pica::TexturingRegs::TextureConfig::Texture2D)) {
 +            continue;
 +        }
-+        if (texture.config.lod.min_level >= texture.config.lod.max_level &&
++        const u32 eff_max_level = EffectiveMaxMipLevel(texture.config.width, texture.config.height,
++                                                       texture.config.lod.max_level);
++        if (texture.config.lod.min_level >= eff_max_level &&
 +            texture.config.min_filter != texture.config.mag_filter) {
 +            units |= 1u << unit;
 +        }
@@ -23286,7 +23784,7 @@ index 537b9be..d5bc80f 100644
  
          texture_border_color[tex_index].enable_s.Assign(false);
          texture_border_color[tex_index].enable_t.Assign(false);
-@@ -76,16 +230,50 @@ TextureConfig::TextureConfig(const Pica::TexturingRegs& regs) {
+@@ -76,16 +248,50 @@ TextureConfig::TextureConfig(const Pica::TexturingRegs& regs) {
  
      const auto& stages = regs.GetTevStages();
      for (std::size_t i = 0; i < tev_stages.size(); i++) {
@@ -23312,11 +23810,11 @@ index 537b9be..d5bc80f 100644
 +            if (!keep_c3_for_prev) {
 +                s.color_source3.Assign(Stage::Source::PrimaryColor);
 +            }
-+        }
+         }
 +        if (cn < 2) {
 +            s.color_source2.Assign(Stage::Source::PrimaryColor);
 +            s.color_modifier2.Assign(Stage::ColorModifier::SourceColor);
-         }
++        }
 +
 +        if (s.color_op == Stage::Operation::Dot3_RGBA) {
 +            s.sources_raw &= 0xFFF;
@@ -23346,7 +23844,7 @@ index 537b9be..d5bc80f 100644
      }
  }
  
-@@ -115,19 +303,18 @@ LightConfig::LightConfig(const Pica::LightingRegs& regs) {
+@@ -115,19 +321,18 @@ LightConfig::LightConfig(const Pica::LightingRegs& regs) {
      enable_primary_alpha.Assign(regs.config0.enable_primary_alpha);
      enable_secondary_alpha.Assign(regs.config0.enable_secondary_alpha);
      bump_mode.Assign(regs.config0.bump_mode);
@@ -23376,7 +23874,7 @@ index 537b9be..d5bc80f 100644
      for (u32 light_index = 0; light_index <= regs.max_light_index; ++light_index) {
          const u32 num = regs.light_enable.GetNum(light_index);
          const auto& light = regs.light[num];
-@@ -137,53 +324,86 @@ LightConfig::LightConfig(const Pica::LightingRegs& regs) {
+@@ -137,53 +342,86 @@ LightConfig::LightConfig(const Pica::LightingRegs& regs) {
          lights[light_index].geometric_factor_0.Assign(light.config.geometric_factor_0 != 0);
          lights[light_index].geometric_factor_1.Assign(light.config.geometric_factor_1 != 0);
          lights[light_index].dist_atten_enable.Assign(!regs.IsDistAttenDisabled(num));
@@ -23388,10 +23886,8 @@ index 537b9be..d5bc80f 100644
 +        lights[light_index].shadow_enable.Assign(shadow_on);
 +        any_spot_atten |= spot_on;
 +        any_light_shadow |= shadow_on;
-     }
- 
--    lut_d0.enable.Assign(regs.config1.disable_lut_d0 == 0);
--    if (lut_d0.enable) {
++    }
++
 +    if (regs.config0.enable_shadow != 0) {
 +        const bool sh_primary = regs.config0.shadow_primary != 0 && any_light_shadow;
 +        const bool sh_secondary = regs.config0.shadow_secondary != 0 && any_light_shadow;
@@ -23410,8 +23906,10 @@ index 537b9be..d5bc80f 100644
 +        for (u32 light_index = 0; light_index <= regs.max_light_index; ++light_index) {
 +            lights[light_index].shadow_enable.Assign(0);
 +        }
-+    }
-+
+     }
+ 
+-    lut_d0.enable.Assign(regs.config1.disable_lut_d0 == 0);
+-    if (lut_d0.enable) {
 +    using Sampler = Pica::LightingRegs::LightingSampler;
 +    if (regs.config1.disable_lut_d0 == 0 &&
 +        Pica::LightingRegs::IsLightingSamplerSupported(config, Sampler::Distribution0)) {
@@ -23482,7 +23980,7 @@ index 537b9be..d5bc80f 100644
          lut_rb.abs_input.Assign(regs.abs_lut_input.disable_rb == 0);
          lut_rb.type.Assign(regs.lut_input.rb.Value());
          lut_rb.SetScale(regs.lut_scale.GetScale(regs.lut_scale.rb));
-@@ -200,23 +420,395 @@ ProcTexConfig::ProcTexConfig(const Pica::TexturingRegs& regs) {
+@@ -200,23 +438,395 @@ ProcTexConfig::ProcTexConfig(const Pica::TexturingRegs& regs) {
      u_clamp.Assign(regs.proctex.u_clamp);
      v_clamp.Assign(regs.proctex.v_clamp);
      color_combiner.Assign(regs.proctex.color_combiner);
@@ -24106,7 +24604,7 @@ index 7d01d71..75629bd 100644
      u32 b;
      alignas(16) std::array<Common::Vec4u, 4> i;
 diff --git a/src/video_core/shader/generator/spv_fs_shader_gen.cpp b/src/video_core/shader/generator/spv_fs_shader_gen.cpp
-index 62d878e..a1eb91a 100644
+index 62d878e..1940638 100644
 --- a/src/video_core/shader/generator/spv_fs_shader_gen.cpp
 +++ b/src/video_core/shader/generator/spv_fs_shader_gen.cpp
 @@ -2,6 +2,8 @@
@@ -24894,7 +25392,7 @@ index 62d878e..a1eb91a 100644
  }
  
  void FragmentModule::WriteGas() {
-@@ -207,493 +781,1307 @@ void FragmentModule::WriteGas() {
+@@ -207,493 +781,1326 @@ void FragmentModule::WriteGas() {
  }
  
  void FragmentModule::WriteLighting() {
@@ -25446,6 +25944,7 @@ index 62d878e..a1eb91a 100644
 +            Id spot_dir_cached{};
 +            Id half_vector_cached{};
 +            Id hv_dot_hv_cached{};
++            Id inv_hv_len_cached{};
 +            Id normalized_half_vector_cached{};
 +            Id light_dot_normal_cached{};
 +            Id normal_dot_half_cached{};
@@ -25473,17 +25972,16 @@ index 62d878e..a1eb91a 100644
 +                }
 +                return hv_dot_hv_cached;
 +            };
++            const auto get_inv_hv_len = [&]() -> Id {
++                if (!Sirit::ValidId(inv_hv_len_cached)) {
++                    inv_hv_len_cached = OpInverseSqrt(f32_id, get_hv_dot_hv());
++                }
++                return inv_hv_len_cached;
++            };
 +            const auto get_normalized_half_vector = [&]() -> Id {
 +                if (!Sirit::ValidId(normalized_half_vector_cached)) {
-+                    if (uses_geo_factor || Sirit::ValidId(hv_dot_hv_cached)) {
-+                        const Id hv{get_half_vector()};
-+                        normalized_half_vector_cached =
-+                            OpVectorTimesScalar(vec_ids.Get(3), hv,
-+                                                OpInverseSqrt(f32_id, get_hv_dot_hv()));
-+                    } else {
-+                        normalized_half_vector_cached =
-+                            OpNormalize(vec_ids.Get(3), get_half_vector());
-+                    }
++                    normalized_half_vector_cached =
++                        OpVectorTimesScalar(vec_ids.Get(3), get_half_vector(), get_inv_hv_len());
 +                }
 +                return normalized_half_vector_cached;
 +            };
@@ -25495,14 +25993,33 @@ index 62d878e..a1eb91a 100644
 +            };
 +            const auto get_normal_dot_half = [&]() -> Id {
 +                if (!Sirit::ValidId(normal_dot_half_cached)) {
-+                    normal_dot_half_cached = OpDot(f32_id, normal, get_normalized_half_vector());
++                    if (Sirit::ValidId(normalized_half_vector_cached)) {
++                        normal_dot_half_cached = OpDot(f32_id, normal, normalized_half_vector_cached);
++                    } else if (Sirit::ValidId(normal_dot_view_cached) &&
++                               Sirit::ValidId(light_dot_normal_cached)) {
++                        // N·(V + L) / |V + L| = (N·V + N·L) * rsqrt(|V + L|^2)
++                        normal_dot_half_cached = OpFMul(
++                            f32_id, OpFAdd(f32_id, normal_dot_view_cached, light_dot_normal_cached),
++                            get_inv_hv_len());
++                    } else {
++                        // Avoid materializing vec3 normalized_half_vector when only N·H is needed.
++                        normal_dot_half_cached =
++                            OpFMul(f32_id, OpDot(f32_id, normal, get_half_vector()),
++                                   get_inv_hv_len());
++                    }
 +                }
 +                return normal_dot_half_cached;
 +            };
 +            const auto get_view_dot_half = [&]() -> Id {
 +                if (!Sirit::ValidId(view_dot_half_cached)) {
-+                    view_dot_half_cached =
-+                        OpDot(f32_id, get_normalized_view(), get_normalized_half_vector());
++                    if (Sirit::ValidId(normalized_half_vector_cached)) {
++                        view_dot_half_cached =
++                            OpDot(f32_id, get_normalized_view(), normalized_half_vector_cached);
++                    } else {
++                        view_dot_half_cached = OpFMul(
++                            f32_id, OpDot(f32_id, get_normalized_view(), get_half_vector()),
++                            get_inv_hv_len());
++                    }
 +                }
 +                return view_dot_half_cached;
 +            };
@@ -26123,17 +26640,26 @@ index 62d878e..a1eb91a 100644
 +        default:
 +            res = 0.f;
 +            break;
-+        }
+         }
+-        if (lighting.enable_secondary_alpha) {
+-            specular_sum = OpFMul(vec_ids.Get(4), specular_sum, shadow_a_vec);
 +        res = std::clamp(res, 0.f, 1.f);
 +        res = std::nearbyint(res * 255.f) * (1.f / 255.f);
 +        if (alpha_mult != 1) {
 +            res = std::clamp(res * static_cast<f32>(alpha_mult), 0.f, 1.f);
          }
--        if (lighting.enable_secondary_alpha) {
--            specular_sum = OpFMul(vec_ids.Get(4), specular_sum, shadow_a_vec);
 +        return AlphaVal{ConstColorF(res), res};
-+    }
-+
+     }
+ 
+-    // Sum final lighting result
+-    const Id lighting_global_ambient{GetShaderDataMember(vec_ids.Get(3), ConstS32(23))};
+-    const Id lighting_global_ambient_rgba{
+-        PadVectorF32(lighting_global_ambient, vec_ids.Get(4), 0.f)};
+-    const Id zero_vec{ConstF32(0.f, 0.f, 0.f, 0.f)};
+-    const Id one_vec{ConstF32(1.f, 1.f, 1.f, 1.f)};
+-    diffuse_sum = OpFAdd(vec_ids.Get(4), diffuse_sum, lighting_global_ambient_rgba);
+-    primary_fragment_color = OpFClamp(vec_ids.Get(4), diffuse_sum, zero_vec, one_vec);
+-    secondary_fragment_color = OpFClamp(vec_ids.Get(4), specular_sum, zero_vec, one_vec);
 +    alpha_results_1 = a1.id;
 +    alpha_results_2 = a2.id;
 +    alpha_results_3 = a3.id;
@@ -26156,18 +26682,8 @@ index 62d878e..a1eb91a 100644
 +            rounded_u8 = Relax(
 +                OpRound(ColorType(1), Relax(OpFMul(ColorType(1), combined, ConstColorF(255.f)))));
 +            alpha_output = Relax(OpFMul(ColorType(1), rounded_u8, ConstColorF(1.f / 255.f)));
-         }
-     }
--
--    // Sum final lighting result
--    const Id lighting_global_ambient{GetShaderDataMember(vec_ids.Get(3), ConstS32(23))};
--    const Id lighting_global_ambient_rgba{
--        PadVectorF32(lighting_global_ambient, vec_ids.Get(4), 0.f)};
--    const Id zero_vec{ConstF32(0.f, 0.f, 0.f, 0.f)};
--    const Id one_vec{ConstF32(1.f, 1.f, 1.f, 1.f)};
--    diffuse_sum = OpFAdd(vec_ids.Get(4), diffuse_sum, lighting_global_ambient_rgba);
--    primary_fragment_color = OpFClamp(vec_ids.Get(4), diffuse_sum, zero_vec, one_vec);
--    secondary_fragment_color = OpFClamp(vec_ids.Get(4), specular_sum, zero_vec, one_vec);
++        }
++    }
 +    if (alpha_mult != 1) {
 +        alpha_output = Relax(
 +            OpFMul(ColorType(1), alpha_output, ConstColorF(static_cast<float>(alpha_mult))));
@@ -26194,18 +26710,9 @@ index 62d878e..a1eb91a 100644
 -                stage.color_modifier1 == TevStageConfig::ColorModifier::SourceColor &&
 -                stage.alpha_modifier1 == TevStageConfig::AlphaModifier::SourceAlpha &&
 -                stage.GetColorMultiplier() == 1 && stage.GetAlphaMultiplier() == 1);
--    };
--
--    if (!is_passthrough_tev_stage(stage)) {
--        color_results_1 = AppendColorModifier(stage.color_modifier1, stage.color_source1, index);
--        color_results_2 = AppendColorModifier(stage.color_modifier2, stage.color_source2, index);
--        color_results_3 = AppendColorModifier(stage.color_modifier3, stage.color_source3, index);
 +    const bool rgb_live = stage_rgb_live[index];
 +    const bool alpha_live = stage_alpha_live[index] && !early_alpha_done;
- 
--        // Round the output of each TEV stage to maintain the PICA's 8 bits of precision
--        Id color_output{Byteround(AppendColorCombiner(stage.color_op), 3)};
--        Id alpha_output{};
++
 +    const auto resolve_src = [&](Source src, Source src3) {
 +        return (index == 0 && src == Source::Previous) ? src3 : src;
 +    };
@@ -26255,8 +26762,17 @@ index 62d878e..a1eb91a 100644
 +        default:
 +            return one_vec;
 +        }
-+    };
+     };
  
+-    if (!is_passthrough_tev_stage(stage)) {
+-        color_results_1 = AppendColorModifier(stage.color_modifier1, stage.color_source1, index);
+-        color_results_2 = AppendColorModifier(stage.color_modifier2, stage.color_source2, index);
+-        color_results_3 = AppendColorModifier(stage.color_modifier3, stage.color_source3, index);
+-
+-        // Round the output of each TEV stage to maintain the PICA's 8 bits of precision
+-        Id color_output{Byteround(AppendColorCombiner(stage.color_op), 3)};
+-        Id alpha_output{};
+-
 -        if (stage.color_op == TevStageConfig::Operation::Dot3_RGBA) {
 -            // result of Dot3_RGBA operation is also placed to the alpha component
 -            alpha_output = OpCompositeExtract(f32_id, color_output, 0);
@@ -26629,7 +27145,7 @@ index 62d878e..a1eb91a 100644
      }
  }
  
-@@ -735,9 +2123,19 @@ void FragmentModule::WriteAlphaTestCondition(FramebufferRegs::CompareFunc func)
+@@ -735,9 +2142,19 @@ void FragmentModule::WriteAlphaTestCondition(FramebufferRegs::CompareFunc func)
      case CompareFunc::LessThanOrEqual:
      case CompareFunc::GreaterThan:
      case CompareFunc::GreaterThanOrEqual: {
@@ -26652,7 +27168,7 @@ index 62d878e..a1eb91a 100644
          const Id alphatest_ref{GetShaderDataMember(i32_id, ConstS32(1))};
          const Id alpha_comp_ref{compare(alpha_int, alphatest_ref)};
          const Id kill_label{OpLabel()};
-@@ -764,8 +2162,8 @@ Id FragmentModule::CompareShadow(Id pixel, Id z) {
+@@ -764,8 +2181,8 @@ Id FragmentModule::CompareShadow(Id pixel, Id z) {
  }
  
  Id FragmentModule::SampleShadow() {
@@ -26663,7 +27179,7 @@ index 62d878e..a1eb91a 100644
      if (!config.texture.shadow_texture_orthographic) {
          const Id div{OpCompositeConstruct(vec_ids.Get(2), texcoord0_w, texcoord0_w)};
          texcoord0 = OpFDiv(vec_ids.Get(2), texcoord0, div);
-@@ -777,8 +2175,9 @@ Id FragmentModule::SampleShadow() {
+@@ -777,8 +2194,9 @@ Id FragmentModule::SampleShadow() {
                            OpISub(i32_id, OpConvertFToS(i32_id, abs_min_w), shadow_texture_bias))};
      const Id z{OpBitcast(u32_id, z_i32)};
  
@@ -26674,7 +27190,7 @@ index 62d878e..a1eb91a 100644
      const Id px_size{OpImageQuerySizeLod(ivec_ids.Get(2), shadow_texture, ConstS32(0))};
      const Id coord{OpFma(vec_ids.Get(2), OpConvertSToF(vec_ids.Get(2), px_size), texcoord0,
                           ConstF32(-0.5f, -0.5f))};
-@@ -824,6 +2223,10 @@ Id FragmentModule::SampleShadow() {
+@@ -824,6 +2242,10 @@ Id FragmentModule::SampleShadow() {
  }
  
  Id FragmentModule::AppendProcTexShiftOffset(Id v, ProcTexShift mode, ProcTexClamp clamp_mode) {
@@ -26685,7 +27201,7 @@ index 62d878e..a1eb91a 100644
      const Id offset{clamp_mode == ProcTexClamp::MirroredRepeat ? ConstF32(1.f) : ConstF32(0.5f)};
      const Id v_i32{OpConvertFToS(i32_id, v)};
  
-@@ -835,8 +2238,6 @@ Id FragmentModule::AppendProcTexShiftOffset(Id v, ProcTexShift mode, ProcTexClam
+@@ -835,8 +2257,6 @@ Id FragmentModule::AppendProcTexShiftOffset(Id v, ProcTexShift mode, ProcTexClam
      };
  
      switch (mode) {
@@ -26694,7 +27210,7 @@ index 62d878e..a1eb91a 100644
      case ProcTexShift::Odd:
          return shift(false);
      case ProcTexShift::Even:
-@@ -877,7 +2278,9 @@ Id FragmentModule::AppendProcTexClamp(Id var, ProcTexClamp mode) {
+@@ -877,7 +2297,9 @@ Id FragmentModule::AppendProcTexClamp(Id var, ProcTexClamp mode) {
  
  Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id v, Id offset) {
      const auto combined = [&]() -> Id {
@@ -26705,7 +27221,7 @@ index 62d878e..a1eb91a 100644
          switch (combiner) {
          case ProcTexCombiner::U:
              return u;
-@@ -890,15 +2293,16 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
+@@ -890,15 +2312,16 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
          case TexturingRegs::ProcTexCombiner::Add:
              return OpFMul(f32_id, OpFAdd(f32_id, u, v), ConstF32(0.5f));
          case TexturingRegs::ProcTexCombiner::Add2:
@@ -26725,7 +27241,7 @@ index 62d878e..a1eb91a 100644
              return OpFMin(f32_id, OpFMul(f32_id, r, ConstF32(0.5f)), ConstF32(1.f));
          }
          default:
-@@ -910,67 +2314,49 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
+@@ -910,67 +2333,49 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
      return ProcTexLookupLUT(offset, combined);
  }
  
@@ -26826,7 +27342,7 @@ index 62d878e..a1eb91a 100644
  
      // PICA's LOD formula for 2D textures.
      // This LOD formula is the same as the LOD lower limit defined in OpenGL.
-@@ -978,121 +2364,169 @@ void FragmentModule::DefineTexSampler(u32 texture_unit) {
+@@ -978,121 +2383,169 @@ void FragmentModule::DefineTexSampler(u32 texture_unit) {
      // (See OpenGL 4.6 spec, 8.14.1 - Scale Factor and Level-of-Detail)
      const auto sample_lod = [&](Id tex_id) {
          const Id sampled_image{OpLoad(TypeSampledImage(image2d_id), tex_id)};
@@ -27061,7 +27577,7 @@ index 62d878e..a1eb91a 100644
  
      // Generate noise
      if (config.proctex.noise_enable) {
-@@ -1103,13 +2537,61 @@ Id FragmentModule::ProcTexSampler() {
+@@ -1103,13 +2556,61 @@ Id FragmentModule::ProcTexSampler() {
          uv = OpFAbs(vec_ids.Get(2), uv);
      }
  
@@ -27130,7 +27646,7 @@ index 62d878e..a1eb91a 100644
  
      // Combine and map
      const Id proctex_color_map_offset{GetShaderDataMember(i32_id, ConstS32(12))};
-@@ -1120,16 +2602,22 @@ Id FragmentModule::ProcTexSampler() {
+@@ -1120,16 +2621,22 @@ Id FragmentModule::ProcTexSampler() {
      switch (config.proctex.lut_filter) {
      case ProcTexFilter::Linear:
      case ProcTexFilter::Nearest: {
@@ -27154,7 +27670,7 @@ index 62d878e..a1eb91a 100644
          const Id lod_i{OpConvertFToS(i32_id, lod)};
          const Id lod_f{OpFract(f32_id, lod)};
          const Id color1{SampleProcTexColor(lut_coord, lod_i)};
-@@ -1152,12 +2640,13 @@ Id FragmentModule::ProcTexSampler() {
+@@ -1152,12 +2659,13 @@ Id FragmentModule::ProcTexSampler() {
  Id FragmentModule::Byteround(Id variable_id, u32 size) {
      if (size > 1) {
          const Id scaled_vec_id{
@@ -27173,7 +27689,7 @@ index 62d878e..a1eb91a 100644
      }
  }
  
-@@ -1167,7 +2656,7 @@ Id FragmentModule::ProcTexLookupLUT(Id offset, Id coord) {
+@@ -1167,7 +2675,7 @@ Id FragmentModule::ProcTexLookupLUT(Id offset, Id coord) {
      const Id index_f{OpFSub(f32_id, coord, index_i)};
      const Id p{OpIAdd(i32_id, OpConvertFToS(i32_id, index_i), offset)};
      if (!Sirit::ValidId(texture_buffer_lut_rg)) {
@@ -27182,7 +27698,7 @@ index 62d878e..a1eb91a 100644
      }
      const Id entry{OpImageFetch(vec_ids.Get(4), texture_buffer_lut_rg, p)};
      const Id entry_r{OpCompositeExtract(f32_id, entry, 0)};
-@@ -1176,34 +2665,12 @@ Id FragmentModule::ProcTexLookupLUT(Id offset, Id coord) {
+@@ -1176,34 +2684,12 @@ Id FragmentModule::ProcTexLookupLUT(Id offset, Id coord) {
  };
  
  Id FragmentModule::ProcTexNoiseCoef(Id x) {
@@ -27223,7 +27739,7 @@ index 62d878e..a1eb91a 100644
  
      const Id proctex_noise_f{GetShaderDataMember(vec_ids.Get(2), ConstS32(20))};
      const Id proctex_noise_p{GetShaderDataMember(vec_ids.Get(2), ConstS32(22))};
-@@ -1214,40 +2681,124 @@ Id FragmentModule::ProcTexNoiseCoef(Id x) {
+@@ -1214,40 +2700,124 @@ Id FragmentModule::ProcTexNoiseCoef(Id x) {
      const Id frac{OpFSub(vec_ids.Get(2), grid, point)};
      const Id frac_x{OpCompositeExtract(f32_id, frac, 0)};
      const Id frac_y{OpCompositeExtract(f32_id, frac, 1)};
@@ -27375,7 +27891,7 @@ index 62d878e..a1eb91a 100644
      }
  
      const Id proctex_lut_offset{GetShaderDataMember(i32_id, ConstS32(14))};
-@@ -1256,7 +2807,8 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
+@@ -1256,7 +2826,8 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
      case ProcTexFilter::Linear:
      case ProcTexFilter::LinearMipmapLinear:
      case ProcTexFilter::LinearMipmapNearest: {
@@ -27385,7 +27901,7 @@ index 62d878e..a1eb91a 100644
          const Id lut_index_f{OpFract(f32_id, lut_coord)};
          const Id proctex_diff_lut_offset{GetShaderDataMember(i32_id, ConstS32(15))};
          const Id p1{OpIAdd(i32_id, lut_index_i, proctex_lut_offset)};
-@@ -1269,7 +2821,9 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
+@@ -1269,7 +2840,9 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
      case ProcTexFilter::Nearest:
      case ProcTexFilter::NearestMipmapLinear:
      case ProcTexFilter::NearestMipmapNearest: {
@@ -27396,7 +27912,7 @@ index 62d878e..a1eb91a 100644
          const Id lut_coord_rounded{OpConvertFToS(i32_id, OpRound(f32_id, lut_coord))};
          const Id p{OpIAdd(i32_id, lut_coord_rounded, proctex_lut_offset)};
          return OpImageFetch(vec_ids.Get(4), texture_buffer_lut_rgba, p);
-@@ -1279,15 +2833,15 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
+@@ -1279,15 +2852,15 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
      return Id{};
  }
  
@@ -27417,7 +27933,7 @@ index 62d878e..a1eb91a 100644
      const Id coord{OpIAdd(i32_id, lut_offset, index)};
      const Id entry{OpImageFetch(vec_ids.Get(4), texture_buffer_lut_lf, coord)};
      const Id entry_r{OpCompositeExtract(f32_id, entry, 0)};
-@@ -1295,32 +2849,134 @@ Id FragmentModule::LookupLightingLUT(Id lut_index, Id index, Id delta) {
+@@ -1295,32 +2868,171 @@ Id FragmentModule::LookupLightingLUT(Id lut_index, Id index, Id delta) {
      return OpFma(f32_id, entry_g, delta, entry_r);
  }
  
@@ -27481,8 +27997,16 @@ index 62d878e..a1eb91a 100644
      switch (source) {
      case Source::PrimaryColor:
 +        if (!Sirit::ValidId(rounded_primary_color)) {
-+            rounded_primary_color =
-+                Byteround(ToColor(Relax(OpLoad(vec_ids.Get(4), GetPrimaryColorId())), 4), 4);
++            if (Sirit::ValidId(rounded_primary_rgb) || Sirit::ValidId(rounded_primary_alpha)) {
++                rounded_primary_color = Relax(OpCompositeConstruct(
++                    ColorType(4), GetSourceRgb(Source::PrimaryColor, index),
++                    GetSourceAlpha(Source::PrimaryColor, index).id));
++            } else {
++                if (!Sirit::ValidId(primary_color_raw)) {
++                    primary_color_raw = Relax(OpLoad(vec_ids.Get(4), GetPrimaryColorId()));
++                }
++                rounded_primary_color = Byteround(ToColor(primary_color_raw, 4), 4);
++            }
 +        }
          return rounded_primary_color;
      case Source::PrimaryFragmentColor:
@@ -27531,6 +28055,21 @@ index 62d878e..a1eb91a 100644
 +Id FragmentModule::GetSourceRgb(TevStageConfig::Source source, s32 index) {
 +    using Source = TevStageConfig::Source;
 +    switch (source) {
++    case Source::PrimaryColor:
++        if (!Sirit::ValidId(rounded_primary_rgb)) {
++            if (Sirit::ValidId(rounded_primary_color)) {
++                rounded_primary_rgb = Relax(OpVectorShuffle(ColorType(3), rounded_primary_color,
++                                                            rounded_primary_color, 0, 1, 2));
++            } else {
++                if (!Sirit::ValidId(primary_color_raw)) {
++                    primary_color_raw = Relax(OpLoad(vec_ids.Get(4), GetPrimaryColorId()));
++                }
++                const Id rgb = Relax(
++                    OpVectorShuffle(vec_ids.Get(3), primary_color_raw, primary_color_raw, 0, 1, 2));
++                rounded_primary_rgb = Byteround(ToColor(rgb, 3), 3);
++            }
++        }
++        return rounded_primary_rgb;
 +    case Source::PrimaryFragmentColor:
 +        return primary_fragment_rgb;
 +    case Source::SecondaryFragmentColor:
@@ -27547,6 +28086,20 @@ index 62d878e..a1eb91a 100644
 +FragmentModule::AlphaVal FragmentModule::GetSourceAlpha(TevStageConfig::Source source, s32 index) {
 +    using Source = TevStageConfig::Source;
 +    switch (source) {
++    case Source::PrimaryColor:
++        if (!Sirit::ValidId(rounded_primary_alpha)) {
++            if (Sirit::ValidId(rounded_primary_color)) {
++                rounded_primary_alpha =
++                    Relax(OpCompositeExtract(ColorType(1), rounded_primary_color, 3));
++            } else {
++                if (!Sirit::ValidId(primary_color_raw)) {
++                    primary_color_raw = Relax(OpLoad(vec_ids.Get(4), GetPrimaryColorId()));
++                }
++                const Id a = Relax(OpCompositeExtract(f32_id, primary_color_raw, 3));
++                rounded_primary_alpha = Byteround(ToColor(a, 1), 1);
++            }
++        }
++        return AlphaVal{rounded_primary_alpha, std::nullopt};
 +    case Source::PrimaryFragmentColor:
 +        return primary_fragment_alpha;
 +    case Source::SecondaryFragmentColor:
@@ -27559,7 +28112,7 @@ index 62d878e..a1eb91a 100644
      }
  }
  
-@@ -1329,80 +2985,119 @@ Id FragmentModule::AppendColorModifier(TevStageConfig::ColorModifier modifier,
+@@ -1329,80 +3041,119 @@ Id FragmentModule::AppendColorModifier(TevStageConfig::ColorModifier modifier,
      using Source = TevStageConfig::Source;
      using ColorModifier = TevStageConfig::ColorModifier;
      const TexturingRegs::TevStageConfig stage = config.texture.tev_stages[index];
@@ -27585,7 +28138,7 @@ index 62d878e..a1eb91a 100644
 +            return ConstColorF(v, v, v);
 +        }
 +        if (resolved == Source::PrimaryFragmentColor ||
-+            resolved == Source::SecondaryFragmentColor ||
++            resolved == Source::SecondaryFragmentColor || resolved == Source::PrimaryColor ||
 +            (resolved == Source::Previous && !Sirit::ValidId(combiner_output))) {
 +            const Id av = modifier == ColorModifier::OneMinusSourceAlpha
 +                              ? Relax(OpFSub(ColorType(1), ConstColorF(1.f), a.id))
@@ -27669,7 +28222,7 @@ index 62d878e..a1eb91a 100644
 -    const auto component = [&](s32 c) -> Id { return OpCompositeExtract(f32_id, source_alpha, c); };
 +    const auto component = [&](s32 c) -> Id {
 +        if (resolved == Source::PrimaryFragmentColor ||
-+            resolved == Source::SecondaryFragmentColor ||
++            resolved == Source::SecondaryFragmentColor || resolved == Source::PrimaryColor ||
 +            (resolved == Source::Previous && !Sirit::ValidId(combiner_output))) {
 +            return Relax(OpCompositeExtract(ColorType(1), GetSourceRgb(resolved, index), c));
 +        }
@@ -27719,7 +28272,7 @@ index 62d878e..a1eb91a 100644
      Id color{};
  
      switch (operation) {
-@@ -1410,35 +3105,38 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
+@@ -1410,35 +3161,38 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
          color = color_results_1;
          break;
      case Operation::Modulate:
@@ -27773,7 +28326,7 @@ index 62d878e..a1eb91a 100644
          break;
      default:
          color = zero_vec;
-@@ -1446,11 +3144,28 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
+@@ -1446,11 +3200,28 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
          break;
      }
  
@@ -27805,7 +28358,7 @@ index 62d878e..a1eb91a 100644
      using Operation = TevStageConfig::Operation;
      Id color{};
  
-@@ -1459,34 +3174,50 @@ Id FragmentModule::AppendAlphaCombiner(TevStageConfig::Operation operation) {
+@@ -1459,34 +3230,50 @@ Id FragmentModule::AppendAlphaCombiner(TevStageConfig::Operation operation) {
          color = alpha_results_1;
          break;
      case Operation::Modulate:
@@ -27867,7 +28420,7 @@ index 62d878e..a1eb91a 100644
  }
  
  void FragmentModule::DefineArithmeticTypes() {
-@@ -1503,32 +3234,181 @@ void FragmentModule::DefineArithmeticTypes() {
+@@ -1503,32 +3290,181 @@ void FragmentModule::DefineArithmeticTypes() {
          uvec_ids.ids[i] = Name(TypeVector(u32_id, size), fmt::format("uvec{}_id", size));
          bvec_ids.ids[i] = Name(TypeVector(bool_id, size), fmt::format("bvec{}_id", size));
      }
@@ -28063,7 +28616,7 @@ index 62d878e..a1eb91a 100644
  }
  
  void FragmentModule::DefineUniformStructs() {
-@@ -1546,12 +3426,14 @@ void FragmentModule::DefineUniformStructs() {
+@@ -1546,12 +3482,14 @@ void FragmentModule::DefineUniformStructs() {
                     i32_id, i32_id, i32_id, i32_id, i32_id, i32_id, f32_id, i32_id,
                     lighting_lut_array_id, vec_ids.Get(3), vec_ids.Get(2), vec_ids.Get(2),
                     vec_ids.Get(2), vec_ids.Get(3), light_src_array_id, const_color_array_id,
@@ -28081,7 +28634,7 @@ index 62d878e..a1eb91a 100644
  
      Decorate(lighting_lut_array_id, spv::Decoration::ArrayStride, 16u);
      Decorate(light_src_array_id, spv::Decoration::ArrayStride, 112u);
-@@ -1572,53 +3454,23 @@ void FragmentModule::DefineUniformStructs() {
+@@ -1572,53 +3510,23 @@ void FragmentModule::DefineUniformStructs() {
  }
  
  void FragmentModule::DefineInterface() {
@@ -28145,7 +28698,7 @@ index 62d878e..a1eb91a 100644
  }
  
 diff --git a/src/video_core/shader/generator/spv_fs_shader_gen.h b/src/video_core/shader/generator/spv_fs_shader_gen.h
-index a1636bc..ce9b2a4 100644
+index a1636bc..5132973 100644
 --- a/src/video_core/shader/generator/spv_fs_shader_gen.h
 +++ b/src/video_core/shader/generator/spv_fs_shader_gen.h
 @@ -5,6 +5,8 @@
@@ -28396,8 +28949,14 @@ index a1636bc..ce9b2a4 100644
      Id gl_bary_coord_id{};
      Id depth{};
  
-@@ -269,9 +412,15 @@ private:
+@@ -266,12 +409,21 @@ private:
+     Id texture_buffer_lut_rg{};
+     Id texture_buffer_lut_rgba{};
+ 
++    Id primary_color_raw{};
      Id rounded_primary_color{};
++    Id rounded_primary_rgb{};
++    Id rounded_primary_alpha{};
      Id primary_fragment_color{};
      Id secondary_fragment_color{};
 +    Id primary_fragment_rgb{};
@@ -28412,7 +28971,7 @@ index a1636bc..ce9b2a4 100644
  
      Id color_results_1{};
      Id color_results_2{};
-@@ -281,6 +430,32 @@ private:
+@@ -281,6 +433,32 @@ private:
      Id alpha_results_3{};
  
      Id sample_tex_unit_func[NUM_TEX_UNITS]{};

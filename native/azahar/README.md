@@ -2,7 +2,7 @@
 
 > **6 décembre 2026.** Les anciens résultats et projections du dispositif retiré ne sont pas utilisables. Référence actuelle : série 13, vérifier [source.json](source.json) et la collection épinglée. Les contrôles de justesse, les oracles image/audio et les mesures directes restent distincts des performances physiques. Voir [AGENTS.md §6](../../AGENTS.md#6-optimisations-directes--preuve-sur-appareil).
 
-Correctif `rewindbox-jit.patch` (119 fichiers, +19156/−2588) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
+Correctif `rewindbox-jit.patch` (120 fichiers, +19511/−2700) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
 (tête de `master` au 21 novembre 2026).
 
 - **Source.** Archive « unified source » de la release, avec tous les sous-modules, vérifiée par son SHA-256 :
@@ -1265,6 +1265,21 @@ attendues, 0 import interdit, `sourcePatchSha256` `da45dc6c…`, validé par `li
 244 autres fichiers (dont `mednafen_psx_hw_libretro` `6973f968…` Beetle PSX lot 11, `mednafen_psx_libretro`
 `43aff257…` et `desmume_libretro` `d466d7e5…`) identiques octet pour octet à `16181405589`. Non livré en IPA,
 non mesuré sur iPhone.
+
+Lot direct 10 (8 décembre 2026) — optimisations de production ciblées à partir des journaux IPA 901 (Lot 9) et de l'audit GPU/CPU Azahar :
+- rognage de passe et couverture sur ciseau effectif + rétrécissement `TrimEntry` (`renderer_vulkan/{vk_rasterizer.cpp,vk_render_manager.{h,cpp}}`) :
+  calcul de `scissor` (`draw_rect` intersecté avec `ScissorMode::Include`) dès `Draw()` avec retour anticipé si aire nulle (vidage de `vertex_batch` en voie logicielle), passage de `scissor` au lieu de `draw_rect` non cisaillé à `ContinuesPass`, `PredictedRenderArea`, `BeginRendering`, `NoteDraw` et aux tests `clip_copy`/`stale_tail` (corrige la perte de rognage `+1,92 Mpx/passe` et la chute `cover_color = 0,00` observées sur Souk Maskass en IPA 901), et hystérésis de rétrécissement `TrimEntry` (16 passes consécutives plus petites, neutralisée sur `trim_split_ending`) afin qu'une passe ponctuellement plus grande ne verrouille plus indéfiniment le rognage ;
+- préservation du couple œil gauche→droit dans `RightEyeDisabler` lors d'un `SetBufferSwap(0)` asynchrone (`video_core/right_eye_disabler.{h,cpp}`) :
+  suivi de `last_swap_left_fb` (`RecordTopFb`) et de `left_transfer_out`/`left_transfer_out_bytes` (`ShouldAllowDisplayTransfer`) ; report de `ReportEndFrame()` (`report_end_frame_pending`) lorsque `SetBufferSwap(0)` présente encore le tampon LCD gauche de la trame précédente entre le transfert œil gauche et la fin de l'œil droit de la trame courante, avec vidage dès l'achèvement de l'œil droit ou l'arrivée d'un dessin hors écran haut (corrige la passe œil droit `2560×4160` superflue + `split_other`/`resumed` observées sur Podium et Menus en IPA 901) ;
+- bornage de niveau mip effectif pour `LodFreeUnits`/`LodSingleLevelUnits` et canonisation de sampler (`shader/generator/pica_fs_config.cpp`, `rasterizer_cache/rasterizer_cache.h`) :
+  alignement de `eff_max_level` sur la limite matérielle PICA `8×8` (`MipLevels(width, height, lod.max_level) - 1`, identique à `GetTextureSurface`) dans `LodFreeUnits`/`LodSingleLevelUnits` et dans `GetSampler()` (hors textures personnalisées), avec `lod_min = min(lod_min, lod_max)` (garantit `minLod <= maxLod`, promeut davantage d'unités en `lod_free`/`lod_single_level` et augmente la réutilisation de `VkSampler`/descripteurs) ;
+- éclairage SPIR-V sans matérialisation de `normalized_half_vector` et arrondi `PrimaryColor` par composante (`shader/generator/spv_fs_shader_gen.{h,cpp}`) :
+  mise en cache de `inv_hv_len = OpInverseSqrt(hv_dot_hv)` par lumière, calcul de `N·H` par `(N·V + N·L) * inv_hv_len` (lorsque `N·V` et `N·L` sont déjà en cache) ou `dot(N, hv) * inv_hv_len` et de `V·H` par `dot(V, hv) * inv_hv_len` (supprime 3 `FMUL` et 3 registres `vec3` vivants hors `Config7`), et `Byteround` séparé `vec3`/scalaire sur `PrimaryColor` dans `GetSourceRgb`/`GetSourceAlpha`/`AppendColorModifier`/`AppendAlphaModifier` ;
+- conversion Y2R sans allocation tas et chroma factorisé (`core/hw/y2r.cpp`) :
+  tampons de travail `thread_local` fixes (`MAX_TILES = 128`, 0 `new[]` par appel), `std::memcpy` dans `ReceiveData<1>`, facteurs chromatiques calculés une fois par bloc `2×2` (`YUV420`) ou paire `2×1` (`YUV422`) bit-à-bit exacts sans division/modulo par pixel, et écriture directe Morton/linéaire en `Rotation::None` sans passage par `tmp_tile`/`WriteTileToOutput`.
+Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
+`rewindbox-jit.patch` (`patchSHA256` `246be86ccdecee76cc3aac3fa8f09928c1566c3aa2944085c41f76a6b184908c`) et
+`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilation iOS demandée sur `Claude` (non encore compilé ni épinglé, non livré en IPA, non mesuré sur iPhone).
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
