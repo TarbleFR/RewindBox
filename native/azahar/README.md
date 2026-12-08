@@ -2,7 +2,7 @@
 
 > **6 décembre 2026.** Les anciens résultats et projections du dispositif retiré ne sont pas utilisables. Référence actuelle : série 13, vérifier [source.json](source.json) et la collection épinglée. Les contrôles de justesse, les oracles image/audio et les mesures directes restent distincts des performances physiques. Voir [AGENTS.md §6](../../AGENTS.md#6-optimisations-directes--preuve-sur-appareil).
 
-Correctif `rewindbox-jit.patch` (104 fichiers, +16080/−2187) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
+Correctif `rewindbox-jit.patch` (110 fichiers, +16865/−2303) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
 (tête de `master` au 21 novembre 2026).
 
 - **Source.** Archive « unified source » de la release, avec tous les sous-modules, vérifiée par son SHA-256 :
@@ -1160,6 +1160,21 @@ attendues, 0 import interdit, `sourcePatchSha256` `0adbba39…`, validé par `li
 244 autres fichiers (dont `mednafen_psx_hw_libretro` `09441611…` Beetle PSX lot 9, `mednafen_psx_libretro`
 `b7d70bfa…` et `desmume_libretro` `d466d7e5…`) identiques octet pour octet à `16138440604`. Non livré en IPA,
 non mesuré sur iPhone.
+
+Lot direct 6 (8 décembre 2026) — optimisations de production ciblées à partir des journaux IPA 899 (segment 4) et de l'audit `video_core` :
+- `RightEyeDisabler` multi-listes de commandes Pattern 1 (`src/video_core/right_eye_disabler.{h,cpp}`) :
+  prise en charge des yeux droits émis en plusieurs listes PICA consécutives sur la même cible propre avant le `DisplayTransfer` droit (jusqu'à `MAX_PATTERN1_CMDLISTS = 16`, ex. MK7 effacement + scène 3D/2D qui désarmait jusque-là en `p1_disarm flags=6`), préservation de l'état `cmd_trigger_blocked` sur listes sans dessin ou hors-écran disjointes, et réinitialisation de `cmd_trigger_blocked` en cas de désarmement `NotifyReadRange`, en conservant la confirmation 3 trames et toutes les gardes de lecture arrière ;
+- fusion directe `StaleTail` dans `DetachAndCopyForPartialWrite` (`vk_texture_runtime.cpp`, `vk_rasterizer.cpp`) :
+  lorsqu'un emplacement épinglé possède un `StaleTail` contenu dans la zone copiée (`clean_rect <= (width, height)`, ex. bascule `2400×3200 → 2400×4000`), copie directe de `clean_rect` depuis `old_pin` et des bandes restantes depuis `backup_pin` vers le nouvel emplacement dans une seule passe de transfert, sans matérialiser dans l'emplacement épinglé ni copier la marge externe inutile ;
+- élimination complète de la sortie couleur morte (`pica/dirty_regs.h`, `shader/generator/{pica_fs_config.{h,cpp},spv_fs_shader_gen.cpp}`, `vk_pipeline_cache.cpp`, `vk_rasterizer.{h,cpp}`) :
+  nouveau champ `FramebufferConfig::color_out_unused` (hors `StructHash`, compatible cache disque) quand aucun canal couleur effectif n'est écrit (masque couleur nul ou mélange indépendant de la source, hors ombre et gaz), extension d'`alpha_out_unused` aux masques alpha nuls, alignement de `QueryBlendEmulation` sur `eff_color_mask`, réduction des passes profondeur/stencil seules (`alpha_test == Always`) en shader fragment SPIR-V trivial (sans TEV, éclairage, brouillard ni textures) et saut des recherches de textures/utilitaires dans `SyncTextureUnits`/`SyncUtilityTextures` via des descripteurs nuls en cache ;
+- suppression de `regs.pipeline.num_vertices <= 6` de `wait_built` (`vk_rasterizer.cpp`) :
+  élargissement de `is_small_offscreen` à `< 240×320` (protège les cibles hors-écran 64..256), application uniforme à `DrawTriangles`, laissant les quads UI/HUD sur écrans principaux compiler en asynchrone sans gel synchrone ;
+- apprentissage immédiat `needs_early_flush = true` (`vk_texture_runtime.cpp`) :
+  sur premier téléchargement complet d'une petite surface `D24S8` `populated_by_copy`, évite le second arrêt `scheduler.Finish()` à froid (`d24s8_prestaged_same`).
+Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
+`rewindbox-jit.patch` (`patchSHA256` `850043c69b9c0ffcf725ce6049fad5976c30a1682495199cd32c261a2e59ab07`) et
+`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilation iOS en attente (sans IPA, non mesuré sur iPhone).
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
