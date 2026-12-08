@@ -239,7 +239,7 @@ index 656e5f7..53d59bc 100644
  
  void
 diff --git a/deps/lightrec/emitter.c b/deps/lightrec/emitter.c
-index a1177a1..213850f 100644
+index a1177a1..b194dcf 100644
 --- a/deps/lightrec/emitter.c
 +++ b/deps/lightrec/emitter.c
 @@ -119,6 +119,44 @@ static void lightrec_emit_end_of_block(struct lightrec_cstate *state,
@@ -287,7 +287,7 @@ index a1177a1..213850f 100644
  	} else {
  		lightrec_jump_to_eob(state, _jit);
  	}
-@@ -1380,85 +1418,119 @@ static void rec_exit_early(struct lightrec_cstate *state,
+@@ -1380,85 +1418,133 @@ static void rec_exit_early(struct lightrec_cstate *state,
  
  /* Emit a check of the per-page cached-code flags for the target address
   * of a store opcode. If the page contains cached code that has not been
@@ -399,9 +399,22 @@ index a1177a1..213850f 100644
  	no_code = jit_bmci(tmp2, 1);
  
 -	lightrec_free_reg(reg_cache, tmp2);
--
++	/* Cold path: invalidate the written code_lut entry (in full invalidation
++	 * mode; hot-path data stores have code_walk_map == 0 and never need to
++	 * touch code_lut), widen the range of written cached code... */
++	if (!(cstate->state->opt_flags & LIGHTREC_OPT_INV_DMA_ONLY)) {
++		jit_andi(tmp2, addr, ~3);
++		if (!lut_is_32bit(cstate->state))
++			jit_lshi(tmp2, tmp2, 1);
++		jit_add_state(tmp2, tmp2);
++		jit_movi(tmp, 0);
++		if (lut_is_32bit(cstate->state))
++			jit_stxi_i(lightrec_offset(code_lut), tmp2, tmp);
++		else
++			jit_stxi(lightrec_offset(code_lut), tmp2, tmp);
++	}
+ 
 -	regs_backup = lightrec_regcache_enter_branch(reg_cache);
-+	/* Cold path: widen the range of written cached code... */
 +	jit_ldxi_ui(tmp, LIGHTREC_REG_STATE, lightrec_offset(code_inv_lo));
 +	skip = jit_bler_u(tmp, addr);
 +	jit_stxi_i(lightrec_offset(code_inv_lo), LIGHTREC_REG_STATE, addr);
@@ -445,7 +458,7 @@ index a1177a1..213850f 100644
  }
  
  static void rec_store_memory(struct lightrec_cstate *cstate,
-@@ -1699,6 +1771,46 @@ static void rec_pgxp_addu_identity(struct lightrec_cstate *state,
+@@ -1699,6 +1785,46 @@ static void rec_pgxp_addu_identity(struct lightrec_cstate *state,
  	identity.r.rs = c.r.rs;
  	identity.r.rd = c.r.rd;
  
@@ -492,7 +505,7 @@ index a1177a1..213850f 100644
  	lightrec_clean_reg_if_loaded(reg_cache, _jit, c.r.rd, false);
  	call_to_c_wrapper(state, block, identity.opcode,
  			  C_WRAPPER_PGXP_ADDU_IDENTITY);
-@@ -1788,20 +1900,30 @@ static void rec_store_direct(struct lightrec_cstate *cstate, const struct block
+@@ -1788,20 +1914,30 @@ static void rec_store_direct(struct lightrec_cstate *cstate, const struct block
  
  		to_end = jit_b();
  		jit_patch(to_not_ram);
@@ -532,7 +545,7 @@ index a1177a1..213850f 100644
  
  	rt = lightrec_alloc_reg_in(reg_cache, _jit, in_reg, 0);
  	src_reg = rt;
-@@ -1824,6 +1946,182 @@ static void rec_store_direct(struct lightrec_cstate *cstate, const struct block
+@@ -1824,6 +1960,162 @@ static void rec_store_direct(struct lightrec_cstate *cstate, const struct block
  	lightrec_free_reg(reg_cache, tmp2);
  }
  
@@ -573,7 +586,7 @@ index a1177a1..213850f 100644
 +	const union code c = op->c;
 +	const bool is_tagged = !!LIGHTREC_FLAGS_GET_IO_MODE(op->flags);
 +	jit_state_t *_jit = block->_jit;
-+	jit_node_t *to_slow, *to_slow_seg, *to_seg_ok, *to_slow_oob;
++	jit_node_t *to_slow, *to_slow_oob;
 +	jit_node_t *to_slow_reg = NULL, *to_slow_pgxp = NULL;
 +	jit_node_t *to_hot, *to_hot2, *to_end;
 +	u32 ram_limit = (c.i.op == OP_SW) ? (RAM_SIZE - 3) :
@@ -600,18 +613,10 @@ index a1177a1..213850f 100644
 +	lightrec_free_reg(reg_cache, rs);
 +	rt = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rt, 0);
 +
-+	/* RAM when the base is in KUSEG, KSEG0 or KSEG1 (segment bits 000, 100
-+	 * or 101: kunseg() maps the other segments outside RAM) and both the base
-+	 * and the final address are below RAM_SIZE once the segment bits are
-+	 * cleared. Test KSEG0/KSEG1 first (the dominant PS1 RAM segments). */
-+	jit_rshi_u(tmp, tmp2, 29);
-+	jit_andi(tmp, tmp, 7);
-+	jit_subi(tmp, tmp, 4);
-+	to_seg_ok = jit_blei_u(tmp, 1);
-+	jit_addi(tmp, tmp, 4);
-+	to_slow_seg = jit_bnei(tmp, 0);
-+	jit_patch(to_seg_ok);
-+	jit_andi(tmp, tmp2, 0x1fffffff);
++	/* Fast KUSEG/KSEG0 RAM check (2 instructions, 1 branch): clears bit 31
++	 * so 0x00000000..0x001FFFFF and 0x80000000..0x801FFFFF pass directly
++	 * while KSEG1/I/O/scratchpad/mirrors fall through to c_wrapper. */
++	jit_andi(tmp, tmp2, 0x7fffffff);
 +	to_slow = jit_bgei_u(tmp, RAM_SIZE);
 +	if (c.i.imm)
 +		jit_addi(tmp, tmp, (s16)c.i.imm);
@@ -659,7 +664,6 @@ index a1177a1..213850f 100644
 +
 +	/* Cold path: non-RAM, PGXP active, or store into cached code. */
 +	jit_patch(to_slow);
-+	jit_patch(to_slow_seg);
 +	jit_patch(to_slow_oob);
 +	if (to_slow_reg)
 +		jit_patch(to_slow_reg);
@@ -676,8 +680,9 @@ index a1177a1..213850f 100644
 +	lightrec_regcache_mark_live(reg_cache, _jit);
 +	to_end = jit_b();
 +
-+	/* Hot path: inline RAM store at offset_ram + tmp, plus inline LUT
-+	 * clear of the written word in full invalidation mode. */
++	/* Hot path: inline RAM store at offset_ram + tmp. Because code_walk_map
++	 * is marked for every precompiled/compiled LUT entry, reaching here with
++	 * code_walk_map == 0 guarantees code_lut[tmp & ~3] is already NULL. */
 +	jit_patch(to_hot);
 +	jit_patch(to_hot2);
 +	if (cstate->state->offset_ram) {
@@ -693,18 +698,6 @@ index a1177a1..213850f 100644
 +	}
 +	jit_new_node_www(code, 0, tmp2, src_reg);
 +
-+	if (!(cstate->state->opt_flags & LIGHTREC_OPT_INV_DMA_ONLY)) {
-+		jit_andi(tmp, tmp, ~3);
-+		if (!lut_is_32bit(cstate->state))
-+			jit_lshi(tmp, tmp, 1);
-+		jit_add_state(tmp, tmp);
-+		jit_movi(tmp2, 0);
-+		if (lut_is_32bit(cstate->state))
-+			jit_stxi_i(lightrec_offset(code_lut), tmp, tmp2);
-+		else
-+			jit_stxi(lightrec_offset(code_lut), tmp, tmp2);
-+	}
-+
 +	jit_patch(to_end);
 +	lightrec_free_reg(reg_cache, rt);
 +	lightrec_free_reg(reg_cache, tmp2);
@@ -715,7 +708,29 @@ index a1177a1..213850f 100644
  static void rec_store(struct lightrec_cstate *state,
  		      const struct block *block, u16 offset,
  		      jit_code_t code, jit_code_t swap_code)
-@@ -1865,7 +2163,13 @@ static void rec_store(struct lightrec_cstate *state,
+@@ -1832,14 +2124,15 @@ static void rec_store(struct lightrec_cstate *state,
+ 	u32 mode = LIGHTREC_FLAGS_GET_IO_MODE(flags);
+ 	bool in_ds = offset > 0 &&
+ 		has_delay_slot(block->opcode_list[offset - 1].c);
+-	/* In DMA-only invalidation mode, stores normally skip the inline
+-	 * LUT invalidation; the per-word code check catches the ones that
+-	 * overwrite cached code. That check cannot be emitted for stores
+-	 * in branch delay slots (the block cannot be exited there), so
+-	 * those keep the inline invalidation even in DMA-only mode. */
++	/* In full invalidation mode, single-word RAM stores outside delay slots
++	 * run rec_store_invalidate_blocks() whose cold path clears code_lut when
++	 * code_walk_map == 1; hot data stores (code_walk_map == 0) have a
++	 * guaranteed-NULL code_lut slot and skip the 4 MiB LUT write completely.
++	 * Stores in branch delay slots and two-word SWU keep inline LUT clears. */
+ 	bool no_invalidate = op_flag_no_invalidate(flags) ||
+ 		(!in_ds &&
+-		 (state->state->opt_flags & LIGHTREC_OPT_INV_DMA_ONLY));
++		 (block->opcode_list[offset].c.i.op != OP_META_SWU ||
++		  (state->state->opt_flags & LIGHTREC_OPT_INV_DMA_ONLY)));
+ 	union code c = block->opcode_list[offset].c;
+ 	bool is_swc2 = c.i.op == OP_SWC2;
+ 
+@@ -1865,7 +2158,13 @@ static void rec_store(struct lightrec_cstate *state,
  		/* The guarded store fast path is not yet correct in all cases;
  		 * route stores through the generic wrapper (verified to match the
  		 * unoptimized path exactly). Loads still take the fast guarded
@@ -730,7 +745,7 @@ index a1177a1..213850f 100644
  		rec_io(state, block, offset, true, false);
  		return;
  	case LIGHTREC_IO_SCRATCH:
-@@ -1891,13 +2195,25 @@ static void rec_store(struct lightrec_cstate *state,
+@@ -1891,13 +2190,25 @@ static void rec_store(struct lightrec_cstate *state,
  		 * faults. The direct emitter cannot tell at compile time whether
  		 * the address stays inside the backed region, so never take the
  		 * direct path: route through the generic wrapper, which resolves
@@ -757,7 +772,7 @@ index a1177a1..213850f 100644
  		rec_io(state, block, offset, true, false);
  		return;
  	}
-@@ -2055,8 +2371,10 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+@@ -2055,8 +2366,10 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
  				       jit_code_t code, jit_code_t swap_code,
  				       bool is_unsigned)
  {
@@ -769,7 +784,7 @@ index a1177a1..213850f 100644
  	jit_state_t *_jit = block->_jit;
  	struct native_register *regs_backup;
  	jit_node_t *to_ram, *to_scratch, *to_bios, *to_end;
-@@ -2064,6 +2382,118 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+@@ -2064,6 +2377,118 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
  
  	_jit_note(block->_jit, __FILE__, __LINE__);
  
@@ -888,7 +903,7 @@ index a1177a1..213850f 100644
  	rs  = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rs, 0);
  	tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
  	if (c.i.imm)
-@@ -2073,14 +2503,6 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+@@ -2073,14 +2498,6 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
  	lightrec_free_reg(reg_cache, rs);
  	jit_andi(tmp, tmp, 0x1fffffff);
  
@@ -903,7 +918,7 @@ index a1177a1..213850f 100644
  	to_ram = jit_blti_u(tmp, RAM_SIZE << 2);	/* < 0x800000: RAM+mirrors */
  	/* scratchpad: 0x1f800000..0x1f800400 */
  	jit_subi(tmp, tmp, 0x1f800000);
-@@ -2094,6 +2516,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+@@ -2094,6 +2511,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
  	 * a cache snapshot so its mutation does not perturb the hot path. */
  	regs_backup = lightrec_regcache_enter_branch(reg_cache);
  	rec_io(cstate, block, offset, false, true);
@@ -912,7 +927,7 @@ index a1177a1..213850f 100644
  	to_end = jit_jmpi();
  	lightrec_regcache_leave_branch(reg_cache, regs_backup);
  
-@@ -2101,6 +2525,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
+@@ -2101,6 +2520,8 @@ static void rec_load_direct_guarded_io(struct lightrec_cstate *cstate,
  	jit_patch(to_scratch);
  	jit_patch(to_bios);
  	rec_load_direct(cstate, block, offset, code, swap_code, is_unsigned);
@@ -921,7 +936,7 @@ index a1177a1..213850f 100644
  
  	jit_patch(to_end);
  }
-@@ -2150,7 +2576,11 @@ static void rec_load_ram_guarded(struct lightrec_cstate *cstate,
+@@ -2150,7 +2571,11 @@ static void rec_load_ram_guarded(struct lightrec_cstate *cstate,
  	to_slow = jit_bgei_u(tmp, RAM_SIZE);
  	if (c.i.imm)
  		jit_addi(tmp, tmp, (s16)c.i.imm);
@@ -934,7 +949,7 @@ index a1177a1..213850f 100644
  	lightrec_free_reg(reg_cache, tmp);
  
  	jit_patch(to_slow);
-@@ -2262,16 +2692,24 @@ static void rec_load_direct(struct lightrec_cstate *cstate,
+@@ -2262,16 +2687,24 @@ static void rec_load_direct(struct lightrec_cstate *cstate,
  	if (op->i.op == OP_META_LWU)
  		imm = LIGHTNING_UNALIGNED_32BIT;
  
@@ -967,7 +982,7 @@ index a1177a1..213850f 100644
  			reg_imm = lightrec_alloc_reg_temp_with_value(reg_cache, _jit,
  								     addr_mask);
  			jit_andi(tmp, addr_reg, BIT(28));
-@@ -2280,62 +2718,63 @@ static void rec_load_direct(struct lightrec_cstate *cstate,
+@@ -2280,62 +2713,63 @@ static void rec_load_direct(struct lightrec_cstate *cstate,
  			jit_andr(rt, addr_reg, tmp);
  
  			lightrec_free_reg(reg_cache, reg_imm);
@@ -1070,7 +1085,7 @@ index a1177a1..213850f 100644
  
  	jit_new_node_www(code, rt, rt, imm);
  
-@@ -2350,7 +2789,160 @@ static void rec_load_direct(struct lightrec_cstate *cstate,
+@@ -2350,7 +2784,160 @@ static void rec_load_direct(struct lightrec_cstate *cstate,
  
  	lightrec_free_reg(reg_cache, addr_reg);
  	lightrec_free_reg(reg_cache, rt);
@@ -1231,7 +1246,7 @@ index a1177a1..213850f 100644
  }
  
  static void rec_load(struct lightrec_cstate *state, const struct block *block,
-@@ -2408,13 +3000,39 @@ static void rec_load(struct lightrec_cstate *state, const struct block *block,
+@@ -2408,13 +2995,39 @@ static void rec_load(struct lightrec_cstate *state, const struct block *block,
  		 * compile time whether the address will stay inside the backed
  		 * region: on a mirrors_mapped host, recover the fast path with a
  		 * runtime HW-window guard. */
@@ -1274,7 +1289,7 @@ index a1177a1..213850f 100644
  		rec_io(state, block, offset, false, true);
  		return;
  	}
-@@ -2489,7 +3107,10 @@ static void rec_exit_early(struct lightrec_cstate *state,
+@@ -2489,7 +3102,10 @@ static void rec_exit_early(struct lightrec_cstate *state,
  
  	tmp = lightrec_alloc_reg_temp(reg_cache, _jit);
  
@@ -1286,7 +1301,7 @@ index a1177a1..213850f 100644
  	jit_stxi_i(lightrec_offset(exit_flags), LIGHTREC_REG_STATE, tmp);
  
  	jit_ldxi_i(tmp, LIGHTREC_REG_STATE, lightrec_offset(target_cycle));
-@@ -3019,11 +3640,14 @@ static void rec_cp0_RFE(struct lightrec_cstate *state,
+@@ -3019,11 +3635,14 @@ static void rec_cp0_RFE(struct lightrec_cstate *state,
  	jit_stxi_i(lightrec_offset(regs.cp0[12]), LIGHTREC_REG_STATE, status);
  
  	/* Exit dynarec in case there's a software interrupt.
@@ -1369,7 +1384,7 @@ index 16fc2cc..4d0daed 100644
  		*lut_entry = ptr;
  }
 diff --git a/deps/lightrec/lightrec.c b/deps/lightrec/lightrec.c
-index 6a10b3e..f495f4c 100644
+index 6a10b3e..c114c1e 100644
 --- a/deps/lightrec/lightrec.c
 +++ b/deps/lightrec/lightrec.c
 @@ -39,9 +39,15 @@ static u32 lightrec_mfc2(struct lightrec_state *state, u8 reg);
@@ -1679,7 +1694,15 @@ index 6a10b3e..f495f4c 100644
  
  	/* The code LUT will be set to this address when the block at the target
  	 * PC has been preprocessed but not yet compiled by the threaded
-@@ -1915,7 +2010,7 @@ static void lightrec_free_function(struct lightrec_state *state, void *fn)
+@@ -1848,6 +1943,7 @@ static struct block * lightrec_precompile_block(struct lightrec_state *state,
+ 	else
+ 		addr = state->get_next_block;
+ 	lut_write(state, lut_offset(pc), addr);
++	lightrec_mark_block_pages(state, block);
+ 
+ 	pr_debug("Blocks created: %u\n", ++state->nb_precompile);
+ 
+@@ -1915,7 +2011,7 @@ static void lightrec_free_function(struct lightrec_state *state, void *fn)
  {
  	if (lightrec_has_code_buffer(state)) {
  		pr_debug("Freeing code block at 0x%" PRIxPTR "\n", (uintptr_t) fn);
@@ -1688,7 +1711,7 @@ index 6a10b3e..f495f4c 100644
  	}
  }
  
-@@ -2050,7 +2145,8 @@ int lightrec_compile_block_code(struct lightrec_cstate *cstate,
+@@ -2050,7 +2146,8 @@ int lightrec_compile_block_code(struct lightrec_cstate *cstate,
  	c = lightrec_malloc(state, MEM_FOR_LIGHTREC,
  			    sizeof(*c) + cstate->nb_targets * sizeof(c->targets[0]));
  	if (!c) {
@@ -1698,7 +1721,7 @@ index 6a10b3e..f495f4c 100644
  		lightrec_unregister(MEM_FOR_CODE, new_code_size);
  		block->_jit = oldjit;
  		jit_clear_state();
-@@ -2337,19 +2433,23 @@ u32 lightrec_execute(struct lightrec_state *state, u32 pc, u32 target_cycle)
+@@ -2337,19 +2434,23 @@ u32 lightrec_execute(struct lightrec_state *state, u32 pc, u32 target_cycle)
  			 * it. */
  			lightrec_handle_spgp_slow(state);
  
@@ -1731,7 +1754,7 @@ index 6a10b3e..f495f4c 100644
  		state->target_cycle = target_cycle;
  	} while (state->current_cycle < state->target_cycle);
  
-@@ -2464,7 +2564,10 @@ struct lightrec_state * lightrec_init(char *argv0,
+@@ -2464,7 +2565,10 @@ struct lightrec_state * lightrec_init(char *argv0,
  	const struct lightrec_mem_map *codebuf_map = &maps[PSX_MAP_CODE_BUFFER];
  	const struct lightrec_mem_map *map;
  	struct lightrec_state *state;
@@ -1742,7 +1765,7 @@ index 6a10b3e..f495f4c 100644
  	void *tlsf = NULL;
  	bool with_32bit_lut = false;
  	size_t lut_size;
-@@ -2480,8 +2583,22 @@ struct lightrec_state * lightrec_init(char *argv0,
+@@ -2480,8 +2584,22 @@ struct lightrec_state * lightrec_init(char *argv0,
  	else
  		pr_debug("No optional cop2_notify callback in lightrec_ops\n");
  
@@ -1767,7 +1790,7 @@ index 6a10b3e..f495f4c 100644
  		if (!ENABLE_THREADED_COMPILER) {
  			tlsf = tlsf_create_with_pool(codebuf_map->address,
  						     codebuf_map->length);
-@@ -2491,9 +2608,21 @@ struct lightrec_state * lightrec_init(char *argv0,
+@@ -2491,9 +2609,21 @@ struct lightrec_state * lightrec_init(char *argv0,
  			}
  		}
  
@@ -1791,7 +1814,7 @@ index 6a10b3e..f495f4c 100644
  		}
  	}
  
-@@ -2511,8 +2640,11 @@ struct lightrec_state * lightrec_init(char *argv0,
+@@ -2511,8 +2641,11 @@ struct lightrec_state * lightrec_init(char *argv0,
  	lightrec_register(MEM_FOR_LIGHTREC, sizeof(*state) + lut_size);
  
  	state->tlsf = tlsf;
@@ -1803,7 +1826,7 @@ index 6a10b3e..f495f4c 100644
  	state->cycles_per_op = 2;
  	state->cycles_per_op_mem = 0;
  
-@@ -2589,6 +2721,11 @@ struct lightrec_state * lightrec_init(char *argv0,
+@@ -2589,6 +2722,11 @@ struct lightrec_state * lightrec_init(char *argv0,
  	if (state->with_32bit_lut)
  		pr_info("Using 32-bit LUT\n");
  
@@ -1815,7 +1838,7 @@ index 6a10b3e..f495f4c 100644
  	return state;
  
  err_free_dispatcher:
-@@ -2687,6 +2824,18 @@ void lightrec_set_unsafe_opt_flags(struct lightrec_state *state, u32 flags)
+@@ -2687,6 +2825,18 @@ void lightrec_set_unsafe_opt_flags(struct lightrec_state *state, u32 flags)
  	state->opt_flags = flags;
  }
  
@@ -2482,7 +2505,7 @@ index 54deaa5..b705b1d 100644
  
     if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
 diff --git a/mednafen/psx/cpu.c b/mednafen/psx/cpu.c
-index 7c67e17..af9a958 100644
+index 7c67e17..8791f65 100644
 --- a/mednafen/psx/cpu.c
 +++ b/mednafen/psx/cpu.c
 @@ -19,6 +19,7 @@
@@ -2548,7 +2571,7 @@ index 7c67e17..af9a958 100644
     {
        lightrec_regs->cp0[CP0REG_CAUSE] &= ~(1 << (10 + which));
  
-@@ -519,81 +538,145 @@ uint32_t CPU_GetBIU(PS_CPU *self)
+@@ -519,81 +538,179 @@ uint32_t CPU_GetBIU(PS_CPU *self)
   * apply to the 32-bit path - the 8 and 16 variants drop those
   * arguments. */
  
@@ -2571,15 +2594,24 @@ index 7c67e17..af9a958 100644
 +   *ra_which_p = 0;
  
 -   address &= addr_mask[address >> 29];
-+   if ((address >> 30) == 2u)
-+      address &= 0x1FFFFFFFu;
-+
-+   if (MDFN_LIKELY(address < 0x00800000))
++   if (MDFN_LIKELY((address & 0x7FFFFFFFu) < 0x00800000u))
 +   {
 +      int32_t add = (int32_t)DMACycleSteal + ram_oc_bias + 2;
 +      *timestamp += ((read_fudge >> 4) & 2) + add;
 +      *ld_absorb_p = add;
 +      return main_ram[address & 0x1FFFFF];
++   }
++
++   if ((address >> 30) == 2u)
++   {
++      address &= 0x1FFFFFFFu;
++      if (address < 0x00800000u)
++      {
++         int32_t add = (int32_t)DMACycleSteal + ram_oc_bias + 2;
++         *timestamp += ((read_fudge >> 4) & 2) + add;
++         *ld_absorb_p = add;
++         return main_ram[address & 0x1FFFFF];
++      }
 +   }
  
     if (address >= 0x1F800000 && address <= 0x1F8003FF)
@@ -2624,17 +2656,26 @@ index 7c67e17..af9a958 100644
 +      *ra_mask_p &= ~(1u << *ra_which_p);
 +   }
 +   *ra_which_p = 0;
- 
--   address &= addr_mask[address >> 29];
-+   if ((address >> 30) == 2u)
-+      address &= 0x1FFFFFFFu;
 +
-+   if (MDFN_LIKELY(address < 0x00800000))
++   if (MDFN_LIKELY((address & 0x7FFFFFFFu) < 0x00800000u))
 +   {
 +      int32_t add = (int32_t)DMACycleSteal + ram_oc_bias + 2;
 +      *timestamp += ((read_fudge >> 4) & 2) + add;
 +      *ld_absorb_p = add;
 +      return LoadU16_LE((const uint16_t *)(main_ram + (address & 0x1FFFFF)));
++   }
+ 
+-   address &= addr_mask[address >> 29];
++   if ((address >> 30) == 2u)
++   {
++      address &= 0x1FFFFFFFu;
++      if (address < 0x00800000u)
++      {
++         int32_t add = (int32_t)DMACycleSteal + ram_oc_bias + 2;
++         *timestamp += ((read_fudge >> 4) & 2) + add;
++         *ld_absorb_p = add;
++         return LoadU16_LE((const uint16_t *)(main_ram + (address & 0x1FFFFF)));
++      }
 +   }
  
     if (address >= 0x1F800000 && address <= 0x1F8003FF)
@@ -2679,12 +2720,8 @@ index 7c67e17..af9a958 100644
 +      *ra_mask_p &= ~(1u << *ra_which_p);
 +   }
 +   *ra_which_p = 0;
- 
--   address &= addr_mask[address >> 29];
-+   if ((address >> 30) == 2u)
-+      address &= 0x1FFFFFFFu;
 +
-+   if (MDFN_LIKELY(address < 0x00800000))
++   if (MDFN_LIKELY((address & 0x7FFFFFFFu) < 0x00800000u))
 +   {
 +      int32_t add = (int32_t)DMACycleSteal + ram_oc_bias + (LWC_timing ? 1 : 2);
 +      *timestamp += ((read_fudge >> 4) & 2) + add;
@@ -2697,6 +2734,26 @@ index 7c67e17..af9a958 100644
 +               | ((uint32_t)main_ram[off + 2] << 16)) & 0xFFFFFF;
 +      }
 +      return LoadU32_LE((const uint32_t *)(main_ram + (address & 0x1FFFFF)));
++   }
+ 
+-   address &= addr_mask[address >> 29];
++   if ((address >> 30) == 2u)
++   {
++      address &= 0x1FFFFFFFu;
++      if (address < 0x00800000u)
++      {
++         int32_t add = (int32_t)DMACycleSteal + ram_oc_bias + (LWC_timing ? 1 : 2);
++         *timestamp += ((read_fudge >> 4) & 2) + add;
++         *ld_absorb_p = add;
++         if (DS24)
++         {
++            uint32_t off = address & 0x1FFFFF;
++            return ((uint32_t)main_ram[off]
++                  | ((uint32_t)main_ram[off + 1] << 8)
++                  | ((uint32_t)main_ram[off + 2] << 16)) & 0xFFFFFF;
++         }
++         return LoadU32_LE((const uint32_t *)(main_ram + (address & 0x1FFFFF)));
++      }
 +   }
  
     if (address >= 0x1F800000 && address <= 0x1F8003FF)
@@ -2720,7 +2777,7 @@ index 7c67e17..af9a958 100644
  
     lts = *timestamp;
     if (DS24)
-@@ -606,8 +689,10 @@ static INLINE uint32_t ReadMemory_u32(int32_t *timestamp, uint32_t address, bool
+@@ -606,8 +723,10 @@ static INLINE uint32_t ReadMemory_u32(int32_t *timestamp, uint32_t address, bool
     else
        lts += 2;
  
@@ -2733,24 +2790,32 @@ index 7c67e17..af9a958 100644
  
     return ret;
  }
-@@ -642,60 +727,101 @@ static INLINE void WriteMemory_IsC_misc(uint32_t address, uint32_t value)
+@@ -642,60 +761,130 @@ static INLINE void WriteMemory_IsC_misc(uint32_t address, uint32_t value)
     }
  }
  
 -static INLINE void WriteMemory_u8(int32_t *timestamp, uint32_t address, uint32_t value)
 +static INLINE void WriteMemory_u8_fast(int32_t *timestamp, uint32_t address, uint32_t value,
-+      uint8_t *main_ram, uint8_t *scratch_ram, int32_t *next_ev_p, uint32_t *ipc_p)
++      uint8_t *main_ram, uint8_t *scratch_ram, uint32_t sr_isc, int32_t *next_ev_p, uint32_t *ipc_p)
  {
-    if (MDFN_LIKELY(!(CP0.SR & 0x10000)))
+-   if (MDFN_LIKELY(!(CP0.SR & 0x10000)))
++   if (MDFN_LIKELY(!sr_isc))
     {
 -      address &= addr_mask[address >> 29];
-+      if ((address >> 30) == 2u)
-+         address &= 0x1FFFFFFFu;
-+
-+      if (MDFN_LIKELY(address < 0x00800000))
++      if (MDFN_LIKELY((address & 0x7FFFFFFFu) < 0x00800000u))
 +      {
 +         main_ram[address & 0x1FFFFF] = (uint8_t)value;
 +         return;
++      }
++
++      if ((address >> 30) == 2u)
++      {
++         address &= 0x1FFFFFFFu;
++         if (address < 0x00800000u)
++         {
++            main_ram[address & 0x1FFFFF] = (uint8_t)value;
++            return;
++         }
 +      }
  
        if (address >= 0x1F800000 && address <= 0x1F8003FF)
@@ -2774,18 +2839,26 @@ index 7c67e17..af9a958 100644
  
 -static INLINE void WriteMemory_u16(int32_t *timestamp, uint32_t address, uint32_t value)
 +static INLINE void WriteMemory_u16_fast(int32_t *timestamp, uint32_t address, uint32_t value,
-+      uint8_t *main_ram, uint8_t *scratch_ram, int32_t *next_ev_p, uint32_t *ipc_p)
++      uint8_t *main_ram, uint8_t *scratch_ram, uint32_t sr_isc, int32_t *next_ev_p, uint32_t *ipc_p)
  {
-    if (MDFN_LIKELY(!(CP0.SR & 0x10000)))
+-   if (MDFN_LIKELY(!(CP0.SR & 0x10000)))
++   if (MDFN_LIKELY(!sr_isc))
     {
 -      address &= addr_mask[address >> 29];
-+      if ((address >> 30) == 2u)
-+         address &= 0x1FFFFFFFu;
-+
-+      if (MDFN_LIKELY(address < 0x00800000))
++      if (MDFN_LIKELY((address & 0x7FFFFFFFu) < 0x00800000u))
 +      {
 +         StoreU16_LE((uint16_t *)(main_ram + (address & 0x1FFFFF)), (uint16_t)value);
 +         return;
++      }
++
++      if ((address >> 30) == 2u)
++      {
++         address &= 0x1FFFFFFFu;
++         if (address < 0x00800000u)
++         {
++            StoreU16_LE((uint16_t *)(main_ram + (address & 0x1FFFFF)), (uint16_t)value);
++            return;
++         }
 +      }
  
        if (address >= 0x1F800000 && address <= 0x1F8003FF)
@@ -2809,15 +2882,13 @@ index 7c67e17..af9a958 100644
  
 -static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_t value, bool DS24)
 +static INLINE void WriteMemory_u32_fast(int32_t *timestamp, uint32_t address, uint32_t value, bool DS24,
-+      uint8_t *main_ram, uint8_t *scratch_ram, int32_t *next_ev_p, uint32_t *ipc_p)
++      uint8_t *main_ram, uint8_t *scratch_ram, uint32_t sr_isc, int32_t *next_ev_p, uint32_t *ipc_p)
  {
-    if (MDFN_LIKELY(!(CP0.SR & 0x10000)))
+-   if (MDFN_LIKELY(!(CP0.SR & 0x10000)))
++   if (MDFN_LIKELY(!sr_isc))
     {
 -      address &= addr_mask[address >> 29];
-+      if ((address >> 30) == 2u)
-+         address &= 0x1FFFFFFFu;
-+
-+      if (MDFN_LIKELY(address < 0x00800000))
++      if (MDFN_LIKELY((address & 0x7FFFFFFFu) < 0x00800000u))
 +      {
 +         if (DS24)
 +         {
@@ -2829,6 +2900,24 @@ index 7c67e17..af9a958 100644
 +         else
 +            StoreU32_LE((uint32_t *)(main_ram + (address & 0x1FFFFF)), value);
 +         return;
++      }
++
++      if ((address >> 30) == 2u)
++      {
++         address &= 0x1FFFFFFFu;
++         if (address < 0x00800000u)
++         {
++            if (DS24)
++            {
++               uint32_t off = address & 0x1FFFFF;
++               main_ram[off + 0] = (uint8_t)(value >> 0);
++               main_ram[off + 1] = (uint8_t)(value >> 8);
++               main_ram[off + 2] = (uint8_t)(value >> 16);
++            }
++            else
++               StoreU32_LE((uint32_t *)(main_ram + (address & 0x1FFFFF)), value);
++            return;
++         }
 +      }
  
        if (address >= 0x1F800000 && address <= 0x1F8003FF)
@@ -2847,7 +2936,7 @@ index 7c67e17..af9a958 100644
           return;
        }
  
-@@ -703,6 +829,8 @@ static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_
+@@ -703,6 +892,8 @@ static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_
           PSX_MemWrite24(*timestamp, address, value);
        else
           PSX_MemWrite32(*timestamp, address, value);
@@ -2856,7 +2945,7 @@ index 7c67e17..af9a958 100644
        return;
     }
  
-@@ -711,9 +839,14 @@ static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_
+@@ -711,9 +902,14 @@ static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_
     if ((BIU & 0x081) == 0x080)
     {
        if (DS24)
@@ -2873,7 +2962,7 @@ index 7c67e17..af9a958 100644
     }
  }
  
-@@ -737,105 +870,153 @@ static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_
+@@ -737,105 +933,153 @@ static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_
  // Fill size of 2-words seems to work on a PS1, and even behaves as if the line size is 2 words in regards to clearing
  // the valid bits(when the tag matches, of course), but is obviously not very efficient unless running code that's just endless branching.
  //
@@ -3096,7 +3185,7 @@ index 7c67e17..af9a958 100644
  static uint32_t NO_INLINE CPU_Exception(uint32_t code, uint32_t PC, const uint32_t NP, const uint32_t instr)
  {
     uint32_t handler = 0x80000080;
-@@ -883,13 +1064,64 @@ static uint32_t NO_INLINE CPU_Exception(uint32_t code, uint32_t PC, const uint32
+@@ -883,13 +1127,65 @@ static uint32_t NO_INLINE CPU_Exception(uint32_t code, uint32_t PC, const uint32
  
  //
  //
@@ -3127,6 +3216,7 @@ index 7c67e17..af9a958 100644
 +   const __ICache * const icache = ICache;
 +   int32_t local_next_event_ts = next_event_ts;
 +   uint32_t local_ipcache = IPCache;
++   uint32_t local_sr_isc = CP0.SR & 0x10000u;
 +   uint8_t ra_which = ReadAbsorbWhich;
 +   uint8_t read_fudge = ReadFudge;
 +   uint32_t ld_absorb = LDAbsorb;
@@ -3161,13 +3251,13 @@ index 7c67e17..af9a958 100644
 +   #define ReadMemory_u8(ts, addr) ReadMemory_u8_fast((ts), (addr), main_ram, scratch_ram, ram_oc_bias, read_absorb, &ra_which, &ra_mask, read_fudge, &ld_absorb, &local_next_event_ts, &local_ipcache)
 +   #define ReadMemory_u16(ts, addr) ReadMemory_u16_fast((ts), (addr), main_ram, scratch_ram, ram_oc_bias, read_absorb, &ra_which, &ra_mask, read_fudge, &ld_absorb, &local_next_event_ts, &local_ipcache)
 +   #define ReadMemory_u32(ts, addr, ds24, lwc) ReadMemory_u32_fast((ts), (addr), (ds24), (lwc), main_ram, scratch_ram, ram_oc_bias, read_absorb, &ra_which, &ra_mask, read_fudge, &ld_absorb, &local_next_event_ts, &local_ipcache)
-+   #define WriteMemory_u8(ts, addr, val) WriteMemory_u8_fast((ts), (addr), (val), main_ram, scratch_ram, &local_next_event_ts, &local_ipcache)
-+   #define WriteMemory_u16(ts, addr, val) WriteMemory_u16_fast((ts), (addr), (val), main_ram, scratch_ram, &local_next_event_ts, &local_ipcache)
-+   #define WriteMemory_u32(ts, addr, val, ds24) WriteMemory_u32_fast((ts), (addr), (val), (ds24), main_ram, scratch_ram, &local_next_event_ts, &local_ipcache)
++   #define WriteMemory_u8(ts, addr, val) WriteMemory_u8_fast((ts), (addr), (val), main_ram, scratch_ram, local_sr_isc, &local_next_event_ts, &local_ipcache)
++   #define WriteMemory_u16(ts, addr, val) WriteMemory_u16_fast((ts), (addr), (val), main_ram, scratch_ram, local_sr_isc, &local_next_event_ts, &local_ipcache)
++   #define WriteMemory_u32(ts, addr, val, ds24) WriteMemory_u32_fast((ts), (addr), (val), (ds24), main_ram, scratch_ram, local_sr_isc, &local_next_event_ts, &local_ipcache)
     int32_t timestamp = timestamp_in;
  #if defined(HAVE_LIGHTREC) && defined(LIGHTREC_DEBUG)
     uint32_t oldpc;
-@@ -899,6 +1131,13 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -899,6 +1195,13 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
     uint32_t LDWhich;
     uint32_t LDValue;
  
@@ -3181,7 +3271,7 @@ index 7c67e17..af9a958 100644
     gte_ts_done += timestamp;
     muldiv_ts_done += timestamp;
  
-@@ -910,7 +1149,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -910,7 +1213,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
   do
   {
@@ -3190,7 +3280,7 @@ index 7c67e17..af9a958 100644
    {
     uint32_t instr;
     uint32_t opf;
-@@ -937,42 +1176,44 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -937,42 +1240,44 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
     // 
     // Instruction decode
     //
@@ -3262,7 +3352,7 @@ index 7c67e17..af9a958 100644
  	if(MDFN_UNLIKELY(PC & 0x3)) \
  	{ \
  	 CP0.BADA = PC; \
-@@ -980,26 +1221,17 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -980,26 +1285,17 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	 goto OpDone; \
  	} \
  	instr = ReadInstruction(&timestamp, PC); \
@@ -3298,7 +3388,7 @@ index 7c67e17..af9a958 100644
  	{ \
  	 const void *dispatch_target_ = op_goto_table[opf]; \
  	 __asm__ __volatile__ ("" : "+r" (dispatch_target_) : "i" (__COUNTER__)); \
-@@ -1124,7 +1356,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1124,7 +1420,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	uint32_t result = GPR[rs] + GPR[rt];
  	bool ep = ((~(GPR[rs] ^ GPR[rt])) & (GPR[rs] ^ result)) & 0x80000000;
  
@@ -3307,7 +3397,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_ADD(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -1152,7 +1384,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1152,7 +1448,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
          uint32_t result = GPR[rs] + immediate;
  	bool ep = ((~(GPR[rs] ^ immediate)) & (GPR[rs] ^ result)) & 0x80000000;
  
@@ -3316,7 +3406,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_ADDI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -1179,7 +1411,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1179,7 +1475,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] + immediate;
  
@@ -3325,7 +3415,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_ADDIU(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -1202,10 +1434,16 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1202,10 +1498,16 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] + GPR[rt];
  
@@ -3345,7 +3435,7 @@ index 7c67e17..af9a958 100644
  
  	DO_LDS();
  
-@@ -1227,7 +1465,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1227,7 +1529,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] & GPR[rt];
  
@@ -3354,7 +3444,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_AND(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -1249,7 +1487,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1249,7 +1551,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] & immediate;
  
@@ -3363,7 +3453,15 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_ANDI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -1531,7 +1769,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1458,6 +1760,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+ 
+ 		 case CP0REG_SR:
+ 			CP0.SR = val & ~( (0x3 << 26) | (0x3 << 23) | (0x3 << 6));
++			local_sr_isc = CP0.SR & 0x10000u;
+ 			CPU_RecalcIPCache();
+ 			break;
+ 		}
+@@ -1531,7 +1834,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		LDWhich = rt;
  		LDValue = GTE_ReadDR(rd);
  
@@ -3372,7 +3470,7 @@ index 7c67e17..af9a958 100644
                     PGXP_GTE_MFC2(instr, LDValue, LDValue);
  
  		break;
-@@ -1544,7 +1782,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1544,7 +1847,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  		GTE_WriteDR(rd, val);
  
@@ -3381,7 +3479,7 @@ index 7c67e17..af9a958 100644
                     PGXP_GTE_MTC2(instr, val, val);
  
  		break;
-@@ -1566,7 +1804,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1566,7 +1869,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		LDWhich = rt;
  		LDValue = GTE_ReadCR(rd);
  
@@ -3390,7 +3488,7 @@ index 7c67e17..af9a958 100644
                     PGXP_GTE_CFC2(instr, LDValue, LDValue);
  
  		break;
-@@ -1579,7 +1817,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1579,7 +1882,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  		GTE_WriteCR(rd, val);
  
@@ -3399,7 +3497,7 @@ index 7c67e17..af9a958 100644
                     PGXP_GTE_CTC2(instr, val, val);
  
  		break;
-@@ -1675,7 +1913,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1675,7 +1978,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
           uint32_t value = ReadMemory_u32(&timestamp, address, false, true);
           GTE_WriteDR(rt, value);
  
@@ -3408,7 +3506,7 @@ index 7c67e17..af9a958 100644
              PGXP_GTE_LWC2(instr, value, address);
  
  	}
-@@ -1724,7 +1962,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1724,7 +2027,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	 WriteMemory_u32(&timestamp, address, GTE_ReadDR(rt), false);
  
@@ -3417,7 +3515,7 @@ index 7c67e17..af9a958 100644
              PGXP_GTE_SWC2(instr, GTE_ReadDR(rt), address);
  	}
  	DO_LDS();
-@@ -1762,7 +2000,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1762,7 +2065,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
          }
  	muldiv_ts_done = timestamp + 37;
  
@@ -3426,7 +3524,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_DIV(instr, HI, LO, GPR[rs], GPR[rt]);
  	DO_LDS();
  
-@@ -1792,7 +2030,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1792,7 +2095,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	}
   	muldiv_ts_done = timestamp + 37;
  
@@ -3435,7 +3533,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_DIVU(instr, HI, LO, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -1874,7 +2112,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1874,7 +2177,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	GPR[rt] = immediate << 16;
  
@@ -3444,7 +3542,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_LUI(instr, GPR[rt]);
  
      END_OPF;
-@@ -1897,18 +2135,24 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1897,18 +2200,24 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	  muldiv_ts_done--;
  	 else
  	 {
@@ -3475,7 +3573,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_MFHI(instr, GPR[rd], HI);
  
      END_OPF;
-@@ -1932,18 +2176,24 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1932,18 +2241,24 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	  muldiv_ts_done--;
  	 else
  	 {
@@ -3506,7 +3604,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_MFLO(instr, GPR[rd], LO);
  
      END_OPF;
-@@ -1963,7 +2213,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1963,7 +2278,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	DO_LDS();
  
@@ -3515,7 +3613,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_MTHI(instr, HI, GPR[rs]);
  
      END_OPF;
-@@ -1980,7 +2230,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1980,7 +2295,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	LO = GPR[rs];
  
@@ -3524,7 +3622,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_MTLO(instr, LO, GPR[rs]);
  
  	DO_LDS();
-@@ -2008,7 +2258,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2008,7 +2323,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	LO = result;
  	HI = result >> 32;
  
@@ -3533,7 +3631,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_MULT(instr, HI, LO, GPR[rs], GPR[rt]);
  
      END_OPF;
-@@ -2033,7 +2283,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2033,7 +2348,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	LO = result;
  	HI = result >> 32;
  
@@ -3542,7 +3640,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_MULTU(instr, HI, LO, GPR[rs], GPR[rt]);
  
      END_OPF;
-@@ -2053,7 +2303,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2053,7 +2368,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = ~(GPR[rs] | GPR[rt]);
  
@@ -3551,7 +3649,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_NOR(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2076,7 +2326,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2076,7 +2391,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] | GPR[rt];
  
@@ -3560,7 +3658,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_OR(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2099,7 +2349,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2099,7 +2414,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] | immediate;
  
@@ -3569,7 +3667,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_ORI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -2122,7 +2372,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2122,7 +2437,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rt] << shamt;
  
@@ -3578,7 +3676,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_SLL(instr, result, GPR[rt]);
  
  	DO_LDS();
-@@ -2146,7 +2396,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2146,7 +2461,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rt] << (GPR[rs] & 0x1F);
  
@@ -3587,7 +3685,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_SLLV(instr, result, GPR[rt], GPR[rs]);
  
  	DO_LDS();
-@@ -2169,7 +2419,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2169,7 +2484,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = (bool)((int32_t)GPR[rs] < (int32_t)GPR[rt]);
  
@@ -3596,7 +3694,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_SLT(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2192,7 +2442,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2192,7 +2507,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = (bool)((int32_t)GPR[rs] < (int32_t)immediate);
  
@@ -3605,7 +3703,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_SLTI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -2215,7 +2465,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2215,7 +2530,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = (bool)(GPR[rs] < (uint32_t)immediate);
  
@@ -3614,7 +3712,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_SLTIU(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -2239,7 +2489,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2239,7 +2554,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = (bool)(GPR[rs] < GPR[rt]);
  
@@ -3623,7 +3721,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_SLTU(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2262,7 +2512,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2262,7 +2577,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = ((int32_t)GPR[rt]) >> shamt;
  
@@ -3632,7 +3730,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_SRA(instr, result, GPR[rt]);
  
  	DO_LDS();
-@@ -2286,7 +2536,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2286,7 +2601,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = ((int32_t)GPR[rt]) >> (GPR[rs] & 0x1F);
  
@@ -3641,7 +3739,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_SRAV(instr, result, GPR[rt], GPR[rs]);
  
  	DO_LDS();
-@@ -2309,7 +2559,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2309,7 +2624,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rt] >> shamt;
  
@@ -3650,7 +3748,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_SRL(instr, result, GPR[rt]);
  
  	DO_LDS();
-@@ -2332,7 +2582,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2332,7 +2647,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rt] >> (GPR[rs] & 0x1F);
  
@@ -3659,7 +3757,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_SRLV(instr, result, GPR[rt], GPR[rs]);
  
  	DO_LDS();
-@@ -2357,7 +2607,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2357,7 +2672,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	uint32_t result = GPR[rs] - GPR[rt];
  	bool ep = (((GPR[rs] ^ GPR[rt])) & (GPR[rs] ^ result)) & 0x80000000;
  
@@ -3668,7 +3766,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_SUB(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2386,7 +2636,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2386,7 +2701,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] - GPR[rt];
  
@@ -3677,7 +3775,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_SUBU(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2420,7 +2670,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2420,7 +2735,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] ^ GPR[rt];
  
@@ -3686,7 +3784,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_XOR(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2442,7 +2692,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2442,7 +2757,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] ^ immediate;
  
@@ -3695,7 +3793,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_XORI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -2474,8 +2724,13 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2474,8 +2789,13 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	LDWhich = rt;
  	LDValue = (int32_t)(int8_t)ReadMemory_u8(&timestamp, address);
  
@@ -3711,7 +3809,7 @@ index 7c67e17..af9a958 100644
      END_OPF;
  
      //
-@@ -2498,8 +2753,13 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2498,8 +2818,13 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
          LDWhich = rt;
  	LDValue = ReadMemory_u8(&timestamp, address);
  
@@ -3727,7 +3825,7 @@ index 7c67e17..af9a958 100644
      END_OPF;
  
      //
-@@ -2531,7 +2791,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2531,7 +2856,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	 LDWhich = rt;
           LDValue = (int32_t)(int16_t)ReadMemory_u16(&timestamp, address);
  	}
@@ -3736,7 +3834,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_LH(instr, LDValue, address);
      END_OPF;
  
-@@ -2565,7 +2825,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2565,7 +2890,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
           LDValue = ReadMemory_u16(&timestamp, address);
  	}
  
@@ -3745,7 +3843,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_LHU(instr, LDValue, address);
      END_OPF;
  
-@@ -2600,8 +2860,15 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2600,8 +2925,15 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
           LDValue = ReadMemory_u32(&timestamp, address, false, false);
  	}
  
@@ -3763,7 +3861,7 @@ index 7c67e17..af9a958 100644
      END_OPF;
  
      //
-@@ -2619,8 +2886,13 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2619,8 +2951,13 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	WriteMemory_u8(&timestamp, address, GPR[rt]);
  
@@ -3779,7 +3877,7 @@ index 7c67e17..af9a958 100644
  
  	DO_LDS();
      END_OPF;
-@@ -2646,8 +2918,14 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2646,8 +2983,14 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	else
  	 WriteMemory_u16(&timestamp, address, GPR[rt]);
  
@@ -3796,7 +3894,7 @@ index 7c67e17..af9a958 100644
  
  	DO_LDS();
      END_OPF;
-@@ -2673,8 +2951,14 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2673,8 +3016,14 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	else
  	 WriteMemory_u32(&timestamp, address, GPR[rt], false);
  
@@ -3813,7 +3911,7 @@ index 7c67e17..af9a958 100644
  
  	DO_LDS();
      END_OPF;
-@@ -2721,7 +3005,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2721,7 +3070,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		 break;
  	}
  
@@ -3822,7 +3920,7 @@ index 7c67e17..af9a958 100644
  	   PGXP_CPU_LWL(instr, LDValue, address);
  
      END_OPF;
-@@ -2753,7 +3037,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2753,7 +3102,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	 case 3: WriteMemory_u32(&timestamp, address & ~3, GPR[rt] >> 0, false);
  		 break;
  	}
@@ -3831,7 +3929,7 @@ index 7c67e17..af9a958 100644
  	   PGXP_CPU_SWL(instr, GPR[rt], address);
  
  	DO_LDS();
-@@ -2800,7 +3084,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2800,7 +3149,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		 break;
  	}
  
@@ -3840,7 +3938,7 @@ index 7c67e17..af9a958 100644
  	   PGXP_CPU_LWR(instr, LDValue, address);
  
      END_OPF;
-@@ -2833,7 +3117,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2833,7 +3182,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		 break;
  	}
  
@@ -3849,7 +3947,7 @@ index 7c67e17..af9a958 100644
  		PGXP_CPU_SWR(instr, GPR[rt], address);
  
  
-@@ -2872,7 +3156,12 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2872,7 +3221,12 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
    if (timestamp >= 0 && PC != oldpc)
       print_for_big_ass_debugger(timestamp, PC);
  #endif
@@ -3863,7 +3961,7 @@ index 7c67e17..af9a958 100644
  
   if(gte_ts_done > 0)
    gte_ts_done -= timestamp;
-@@ -2884,6 +3173,82 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2884,6 +3238,82 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
   return(timestamp);
  }
@@ -3946,7 +4044,7 @@ index 7c67e17..af9a958 100644
  
  int32_t CPU_Run(PS_CPU *self, int32_t timestamp_in)
  {
-@@ -2924,8 +3289,16 @@ int32_t CPU_Run(PS_CPU *self, int32_t timestamp_in)
+@@ -2924,8 +3354,16 @@ int32_t CPU_Run(PS_CPU *self, int32_t timestamp_in)
     if (next_interpreter > 0)
        next_interpreter--;
  
@@ -3965,7 +4063,7 @@ index 7c67e17..af9a958 100644
  #endif
     return CPU_RunReal(self, timestamp_in);
  }
-@@ -3135,11 +3508,13 @@ static void pgxp_nonhw_write_byte(struct lightrec_state *state,
+@@ -3135,11 +3573,13 @@ static void pgxp_nonhw_write_byte(struct lightrec_state *state,
  	*(uint8_t *)host = val;
  	PGXP_CPU_SB(opcode, val, mem);
  
@@ -3983,7 +4081,7 @@ index 7c67e17..af9a958 100644
  }
  
  static void pgxp_hw_write_byte(struct lightrec_state *state,
-@@ -3170,8 +3545,10 @@ static void pgxp_nonhw_write_half(struct lightrec_state *state,
+@@ -3170,8 +3610,10 @@ static void pgxp_nonhw_write_half(struct lightrec_state *state,
  	*(uint16_t *)host = HTOLE16(val);
  	PGXP_CPU_SH(opcode, val, mem);
  
@@ -3995,7 +4093,7 @@ index 7c67e17..af9a958 100644
  }
  
  static void pgxp_hw_write_half(struct lightrec_state *state,
-@@ -3199,27 +3576,23 @@ static void hw_write_word(struct lightrec_state *state,
+@@ -3199,27 +3641,23 @@ static void hw_write_word(struct lightrec_state *state,
  static void pgxp_nonhw_write_word(struct lightrec_state *state,
  		uint32_t opcode, void *host, uint32_t mem, uint32_t val)
  {
@@ -4036,7 +4134,7 @@ index 7c67e17..af9a958 100644
  }
  
  static void pgxp_nonhw_write_word_unsigned(struct lightrec_state *state,
-@@ -3231,11 +3604,14 @@ static void pgxp_nonhw_write_word_unsigned(struct lightrec_state *state,
+@@ -3231,11 +3669,14 @@ static void pgxp_nonhw_write_word_unsigned(struct lightrec_state *state,
  
  	/* Unaligned store: may span two words. Match
  	 * lightrec_default_swu(): check both words and invalidate the
@@ -4054,7 +4152,7 @@ index 7c67e17..af9a958 100644
  }
  
  static void pgxp_hw_write_word(struct lightrec_state *state,
-@@ -3380,25 +3756,16 @@ static uint32_t pgxp_nonhw_read_word(struct lightrec_state *state,
+@@ -3380,25 +3821,16 @@ static uint32_t pgxp_nonhw_read_word(struct lightrec_state *state,
  		uint32_t opcode, void *host, uint32_t mem)
  {
  	uint32_t val = LE32TOH(*(uint32_t *)host);
@@ -4089,7 +4187,7 @@ index 7c67e17..af9a958 100644
  
  	return val;
  }
-@@ -3585,12 +3952,19 @@ static void enable_ram(struct lightrec_state *state, _Bool enable)
+@@ -3585,12 +4017,19 @@ static void enable_ram(struct lightrec_state *state, _Bool enable)
  static struct lightrec_ops ops = {
  	.cop2_op = cop2_op,
  	.enable_ram = enable_ram,
@@ -4109,7 +4207,7 @@ index 7c67e17..af9a958 100644
  };
  
  static int lightrec_plugin_init(PS_CPU *self)
-@@ -3603,11 +3977,16 @@ static int lightrec_plugin_init(PS_CPU *self)
+@@ -3603,11 +4042,16 @@ static int lightrec_plugin_init(PS_CPU *self)
  
     (void)self;
  
@@ -4129,7 +4227,7 @@ index 7c67e17..af9a958 100644
     else
     {
        log_cb(RETRO_LOG_INFO, "Lightrec map addresses: M=0x%lx, P=0x%lx, R=0x%lx, H=0x%lx\n",
-@@ -3621,27 +4000,46 @@ static int lightrec_plugin_init(PS_CPU *self)
+@@ -3621,27 +4065,46 @@ static int lightrec_plugin_init(PS_CPU *self)
           log_cb(RETRO_LOG_INFO, "Lightrec codebuffer address: 0x%lx, size: %uMB (0x%08x)\n",
                  lightrec_codebuffer, LIGHTREC_CODEBUFFER_SIZE/(1024*1024),
                  LIGHTREC_CODEBUFFER_SIZE);
@@ -4181,7 +4279,7 @@ index 7c67e17..af9a958 100644
  
     if (PGXP_GetModes() & (PGXP_MODE_MEMORY | PGXP_MODE_GTE))
     {
-@@ -3673,11 +4071,29 @@ static int lightrec_plugin_init(PS_CPU *self)
+@@ -3673,11 +4136,29 @@ static int lightrec_plugin_init(PS_CPU *self)
        cop_ops = &ops;
     }
  
@@ -4211,7 +4309,7 @@ index 7c67e17..af9a958 100644
     uint32_t flags = (psx_dynarec_invalidate?LIGHTREC_OPT_INV_DMA_ONLY:0) |
                 (psx_dynarec_spgp_opt?LIGHTREC_OPT_SP_GP_HIT_RAM:0);
  
-@@ -3709,6 +4125,7 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
+@@ -3709,6 +4190,7 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
     uint32_t LDWhich;
     uint32_t LDValue;
     uint32_t      flags;
@@ -4219,7 +4317,7 @@ index 7c67e17..af9a958 100644
  
     (void)self;
     (void)new_PC_mask;
-@@ -3762,7 +4179,10 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
+@@ -3762,7 +4244,10 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
           else
              log_cb(RETRO_LOG_ERROR, "Segfault at cycle 0x%08x\n", timestamp);
  
@@ -4231,7 +4329,7 @@ index 7c67e17..af9a958 100644
        }
        else if (flags & LIGHTREC_EXIT_SYSCALL)
        {
-@@ -3808,6 +4228,9 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
+@@ -3808,6 +4293,9 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
  
     ACTIVE_TO_BACKING;
  
@@ -4241,7 +4339,7 @@ index 7c67e17..af9a958 100644
     return timestamp;
  }
  
-@@ -3820,7 +4243,26 @@ void CPU_LightrecClear_method(PS_CPU *self, uint32_t addr, uint32_t size)
+@@ -3820,7 +4308,26 @@ void CPU_LightrecClear_method(PS_CPU *self, uint32_t addr, uint32_t size)
  
  static void lightrec_plugin_shutdown(void)
  {
@@ -4268,7 +4366,7 @@ index 7c67e17..af9a958 100644
  }
  
  #endif
-@@ -3838,3 +4280,5 @@ int32_t CPU_LastEventCheckTS(void)
+@@ -3838,3 +4345,5 @@ int32_t CPU_LastEventCheckTS(void)
  #endif
     return cpu_last_check_ts;
  }
@@ -6797,7 +6895,7 @@ index 9e0172d..6631349 100644
                          uint16_t x, uint16_t y,
                          uint16_t w, uint16_t h);
 diff --git a/rhi/rhi_lib_vulkan.c b/rhi/rhi_lib_vulkan.c
-index 0442a38..05e7843 100644
+index 0442a38..62373ea 100644
 --- a/rhi/rhi_lib_vulkan.c
 +++ b/rhi/rhi_lib_vulkan.c
 @@ -1519,6 +1519,7 @@ static IntrusivePODWrapperPipeline *vk_pipeline_map_emplace_yield(
@@ -7020,7 +7118,7 @@ index 0442a38..05e7843 100644
        TextureTrackerSaveState *tracker_state;
     };
     typedef struct SaveState SaveState;
-+#define REDIRECT_SLOTS 2
++#define REDIRECT_SLOTS 4
 +   struct RedirectSlot
 +   {
 +      ImageHandle target;
@@ -7042,7 +7140,7 @@ index 0442a38..05e7843 100644
     struct Renderer
     {
           /* batch-7 out-of-line methods -> free functions. */
-@@ -5900,15 +5994,68 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -5900,15 +5994,81 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
           FilterExclude sprite_filter_exclude;
           FilterExclude polygon_2d_filter_exclude;
           ImageHandle scaled_framebuffer;
@@ -7078,18 +7176,31 @@ index 0442a38..05e7843 100644
           ImageViewHandleVec scaled_views;
           FBAtlas atlas;
     uint32_t vram_gpu_written[VRAM_PROV_WORDS];
-+         /* RewindBox: exact CPU-known VRAM transparency metadata for Hardware
-+          * HSR + Early-Z (SpecId 14 ALPHA_TEST) and black letterbox detection:
++         /* RewindBox: exact CPU-known VRAM transparency & STP (bit 15) metadata
++          * for Hardware HSR + Early-Z (SpecId 14 ALPHA_TEST), semi-transparent
++          * pass culling/promotion, and black letterbox detection:
 +          * - vram_clut16_zero[y * 64 + (x >> 4)]: bit i == 1 iff CLUT entry
 +          *   (x+i, y) is 0x0000 or unknown/GPU-written (0xFFFF = unknown).
++          * - vram_clut16_stp0[y * 64 + (x >> 4)]: bit i == 1 iff CLUT entry
++          *   (x+i, y) is non-zero with bit 15 == 0 (opaque) or unknown.
++          * - vram_clut16_stp1[y * 64 + (x >> 4)]: bit i == 1 iff CLUT entry
++          *   (x+i, y) has bit 15 == 1 (semi-transparent) or unknown.
 +          * - vram_blk_nibbles[by * 128 + bx]: bitmask of 4-bit nibbles present
 +          *   in the 8x8 VRAM block (0xFFFF = unknown).
-+          * - vram_blk_flags[by * 128 + bx]: VRAM_BLK_* validity/zero summary. */
++          * - vram_blk_flags[by * 128 + bx]: VRAM_BLK_* validity/zero/STP summary. */
 +         #define VRAM_BLK_KNOWN         1u
 +         #define VRAM_BLK_HAS_ZERO_WORD 2u
 +         #define VRAM_BLK_HAS_ZERO_BYTE 4u
 +         #define VRAM_BLK_ALL_ZERO_WORD 8u
++         #define VRAM_BLK_HAS_STP0_WORD 16u
++         #define VRAM_BLK_HAS_STP1_WORD 32u
++         #define VRAM_TEX_HAS_ZERO      1u
++         #define VRAM_TEX_HAS_STP0      2u
++         #define VRAM_TEX_HAS_STP1      4u
++         #define VRAM_TEX_ALL           7u
 +         uint16_t vram_clut16_zero[FB_HEIGHT * (FB_WIDTH / 16u)];
++         uint16_t vram_clut16_stp0[FB_HEIGHT * (FB_WIDTH / 16u)];
++         uint16_t vram_clut16_stp1[FB_HEIGHT * (FB_WIDTH / 16u)];
 +         uint16_t vram_blk_nibbles[NUM_BLOCKS_X * NUM_BLOCKS_Y];
 +         uint8_t  vram_blk_flags[NUM_BLOCKS_X * NUM_BLOCKS_Y];
 +         uint32_t vram_meta_tracked[VRAM_PROV_WORDS];
@@ -7111,7 +7222,7 @@ index 0442a38..05e7843 100644
           bool texture_tracking_enabled;
           TextureTracker *tracker;
  
-@@ -5994,7 +6141,6 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -5994,7 +6154,6 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
              Program *mipmap_energy_blur;
           } pipelines;
  
@@ -7119,7 +7230,7 @@ index 0442a38..05e7843 100644
           /* 256x1 R32_UINT copy of the selected CLUT, filled by
            * renderer_preserve_palette when a write is about to overwrite the
            * row in VRAM; bound at set 0 binding 5 (uPalette). */
-@@ -6006,12 +6152,71 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6006,12 +6165,71 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
  
           OpaqueQueue queue;
           unsigned primitive_index;
@@ -7191,7 +7302,7 @@ index 0442a38..05e7843 100644
           /* Analog path intermediates. sig holds the modulated signal at the
            * CRTC base clock, sep the separated luma/chroma; both are RG16F and
            * bipolar (composite swings negative and the comb produces negative
-@@ -6024,6 +6229,15 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6024,6 +6242,15 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
           ImageHandle analog_dec;   /* decoded (luma,C1,C2) at base rate */
           ImageHandle analog_rgb;   /* after the chroma trap, RGB at base rate */
           ImageHandle analog_out;
@@ -7207,7 +7318,7 @@ index 0442a38..05e7843 100644
           /* Running subcarrier phase, in cycles, kept in [0,1).
            *
            * Advanced once per field by the field's *total* line count times the
-@@ -6089,6 +6303,150 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6089,6 +6316,150 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
     static void renderer_render_semi_transparent_primitives(Renderer *self);
     static void renderer_semi_transparent_set_state(Renderer *self,
           const SemiTransparentState *state);
@@ -7358,7 +7469,7 @@ index 0442a38..05e7843 100644
     /* End the current render pass and transition the reusable scanout image from
        colour-attachment to shader-read-only, then record it as the last scanout.
        Shared tail of the scanout-to-texture paths. */
-@@ -6097,12 +6455,58 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6097,12 +6468,58 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
        commandbuffer_end_render_pass(cbh_get(&self->cmd));
  
        commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->reuseable_scanout), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -7418,7 +7529,7 @@ index 0442a38..05e7843 100644
     static ImageHandle renderer_scanout_to_texture(Renderer *self);
     static VkFormat renderer_hdr_scanout_format(Renderer *self);
     static bool renderer_analog_active(Renderer *self);
-@@ -6122,6 +6526,7 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6122,6 +6539,7 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
           const TextureWindow *window);
     static void renderer_reset_scissor_queue(Renderer *self);
     static void renderer_reset_queue(Renderer *self);
@@ -7426,7 +7537,7 @@ index 0442a38..05e7843 100644
     static void renderer_preserve_palette(Renderer *self,
           unsigned x, unsigned y, unsigned width);
     static void renderer_ensure_command_buffer(Renderer *self)
-@@ -6130,17 +6535,43 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6130,17 +6548,43 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
           self->cmd = device_request_command_buffer(self->device, Type_Generic);
     }
  
@@ -7478,7 +7589,7 @@ index 0442a38..05e7843 100644
     }
  
     static void renderer_set_opaque_primitive_spec_constants(Renderer *self,
-@@ -6162,6 +6593,14 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6162,6 +6606,14 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
              (self->scaled_fb_format == VK_FORMAT_R16G16B16A16_SFLOAT) ? (psx_pgxp_color && psx_pgxp_fog) : 0);
        commandbuffer_set_specialization_constant(cmd, SpecConstIndex_FramebufferFloat16,
              self->scaled_fb_format == VK_FORMAT_R16G16B16A16_SFLOAT);
@@ -7493,7 +7604,7 @@ index 0442a38..05e7843 100644
     }
  
     static void renderer_render_semi_transparent_opaque_texture_primitives(Renderer *self){
-@@ -6218,31 +6657,46 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6218,31 +6670,46 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
     {
        if (cbh_is_valid(&self->cmd))
        {
@@ -7560,7 +7671,7 @@ index 0442a38..05e7843 100644
     static INLINE Fence renderer_flush_and_signal(Renderer *self)
     {
        Fence fence;
-@@ -6357,6 +6811,8 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6357,6 +6824,8 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
           int x1,
           int x2)
     {
@@ -7569,7 +7680,7 @@ index 0442a38..05e7843 100644
        self->render_state.horiz_start = x1;
        self->render_state.horiz_end = x2;
     }
-@@ -6364,6 +6820,8 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6364,6 +6833,8 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
           int y1,
           int y2)
     {
@@ -7578,7 +7689,7 @@ index 0442a38..05e7843 100644
        self->render_state.vert_start = y1;
        self->render_state.vert_end = y2;
     }
-@@ -6663,6 +7121,10 @@ static INLINE void fbcolor_to_rgba32f(float *v, uint32_t color)
+@@ -6663,6 +7134,10 @@ static INLINE void fbcolor_to_rgba32f(float *v, uint32_t color)
  }
  
  
@@ -7589,7 +7700,7 @@ index 0442a38..05e7843 100644
  static void renderer_init(Renderer *self,
        Device *device_,
        unsigned scaling_,
-@@ -6694,6 +7156,10 @@ static void renderer_init(Renderer *self,
+@@ -6694,6 +7169,10 @@ static void renderer_init(Renderer *self,
     self->texture_tracking_enabled = false;
     self->primitive_index = 0;
     self->render_pass_is_feedback = false;
@@ -7600,7 +7711,7 @@ index 0442a38..05e7843 100644
     self->quad.data = NULL;
  
     /* ImageHandle is now a plain struct with no default member initializer;
-@@ -6702,20 +7168,45 @@ static void renderer_init(Renderer *self,
+@@ -6702,20 +7181,45 @@ static void renderer_init(Renderer *self,
     self->cmd.data                     = NULL;
     self->quad.data                    = NULL;
     self->scaled_framebuffer.data      = NULL;
@@ -7647,7 +7758,7 @@ index 0442a38..05e7843 100644
     fbatlas_init(&self->atlas);
     self->tracker = NULL; /* created below via texture_tracker_new once the GPU backend is up */
     /* Sanity check settings, 16x IR with 16x MSAA will exhaust most GPUs VRAM alone. */
-@@ -6782,8 +7273,33 @@ static void renderer_init(Renderer *self,
+@@ -6782,8 +7286,35 @@ static void renderer_init(Renderer *self,
     };
     ih_move(&self->framebuffer, device_create_image(self->device, &info, state ? &initial_vram : NULL));
     image_set_layout(ih_get(&self->framebuffer), Layout_General);
@@ -7666,6 +7777,8 @@ index 0442a38..05e7843 100644
 +   {
 +      unsigned bi;
 +      memset(self->vram_clut16_zero, 0xff, sizeof(self->vram_clut16_zero));
++      memset(self->vram_clut16_stp0, 0x00, sizeof(self->vram_clut16_stp0));
++      memset(self->vram_clut16_stp1, 0x00, sizeof(self->vram_clut16_stp1));
 +      memset(self->vram_meta_tracked, 0xff, sizeof(self->vram_meta_tracked));
 +      if (self->vram_shadow)
 +         memset(self->vram_shadow_valid, 0xff, sizeof(self->vram_shadow_valid));
@@ -7683,7 +7796,7 @@ index 0442a38..05e7843 100644
  
     {
        struct ImageCreateInfo palette_info = image_create_info_render_target(256, 1, VK_FORMAT_R32_UINT);
-@@ -6793,12 +7309,6 @@ static void renderer_init(Renderer *self,
+@@ -6793,12 +7324,6 @@ static void renderer_init(Renderer *self,
        image_set_layout(ih_get(&self->palette_cache), Layout_General);
     }
  
@@ -7696,7 +7809,7 @@ index 0442a38..05e7843 100644
     info.width *= self->scaling;
     info.height *= self->scaling;
     /* Decide the scaled-framebuffer colour format. HDR negotiation completes
-@@ -6816,21 +7326,36 @@ static void renderer_init(Renderer *self,
+@@ -6816,21 +7341,36 @@ static void renderer_init(Renderer *self,
              VK_IMAGE_TILING_OPTIMAL))
        self->scaled_fb_format = VK_FORMAT_R16G16B16A16_SFLOAT;
     info.format = self->scaled_fb_format;
@@ -7743,7 +7856,7 @@ index 0442a38..05e7843 100644
     }
  
     /* Check for support. */
-@@ -6898,20 +7423,17 @@ static void renderer_init(Renderer *self,
+@@ -6898,20 +7438,17 @@ static void renderer_init(Renderer *self,
     {
        VkClearValue _clear_zero;
        memset(&_clear_zero, 0, sizeof(_clear_zero));
@@ -7769,7 +7882,7 @@ index 0442a38..05e7843 100644
     { static const float quad_data[] = {
        -128, -128, +127, -128, -128, +127, +127, +127,
     };
-@@ -6929,7 +7451,6 @@ static void renderer_init(Renderer *self,
+@@ -6929,7 +7466,6 @@ static void renderer_init(Renderer *self,
        texture_tracker_load_state(self->tracker, state->tracker_state);
     }
  
@@ -7777,7 +7890,7 @@ index 0442a38..05e7843 100644
     }
     }
     self->valid = true;}
-@@ -6985,20 +7506,115 @@ static void renderer_save_vram_state(Renderer *self, SaveState *out){
+@@ -6985,20 +7521,115 @@ static void renderer_save_vram_state(Renderer *self, SaveState *out){
     bh_reset(&buffer);
  }
  
@@ -7896,7 +8009,7 @@ index 0442a38..05e7843 100644
  
     if (self->msaa > 1)
     {
-@@ -7006,8 +7622,6 @@ static void renderer_init_primitive_pipelines(Renderer *self)
+@@ -7006,8 +7637,6 @@ static void renderer_init_primitive_pipelines(Renderer *self)
              self->scaling > 1 ? textured_frag : textured_msaa_frag,
              self->scaling > 1 ? sizeof(textured_frag) : sizeof(textured_msaa_frag));
        self->pipelines.textured_unscaled = device_request_program_graphics_code(self->device, textured_vert, sizeof(textured_vert), textured_msaa_unscaled_frag, sizeof(textured_msaa_unscaled_frag));
@@ -7905,7 +8018,7 @@ index 0442a38..05e7843 100644
     }
     else
     {
-@@ -7015,15 +7629,11 @@ static void renderer_init_primitive_pipelines(Renderer *self)
+@@ -7015,15 +7644,11 @@ static void renderer_init_primitive_pipelines(Renderer *self)
        {
           self->pipelines.textured_scaled = device_request_program_graphics_code(self->device, textured_vert, sizeof(textured_vert), textured_frag, sizeof(textured_frag));
           self->pipelines.textured_unscaled = device_request_program_graphics_code(self->device, textured_vert, sizeof(textured_vert), textured_unscaled_frag, sizeof(textured_unscaled_frag));
@@ -7921,7 +8034,7 @@ index 0442a38..05e7843 100644
        }
     }
  }
-@@ -7064,126 +7674,182 @@ static void renderer_init_primitive_feedback_pipelines(Renderer *self)
+@@ -7064,126 +7689,182 @@ static void renderer_init_primitive_feedback_pipelines(Renderer *self)
     }
  }
  
@@ -8214,7 +8327,7 @@ index 0442a38..05e7843 100644
  
     renderer_init_primitive_pipelines(self);
     renderer_init_primitive_feedback_pipelines(self);
-@@ -7228,7 +7894,8 @@ static void renderer_clear_rect(Renderer *self,
+@@ -7228,7 +7909,8 @@ static void renderer_clear_rect(Renderer *self,
        vram_prov_op(self, (int)rect->x, (int)rect->y,
              (int)rect->width, (int)rect->height, 1);
     }
@@ -8224,7 +8337,7 @@ index 0442a38..05e7843 100644
     fbatlas_clear_rect(&self->atlas, rect, fb_color);
  
     VK_ASSERT(rect->x + rect->width <= FB_WIDTH);
-@@ -7403,114 +8070,927 @@ static void renderer_copy_vram_to_cpu_synchronous(Renderer *self,
+@@ -7403,114 +8085,927 @@ static void renderer_copy_vram_to_cpu_synchronous(Renderer *self,
     }
  }
  
@@ -9225,7 +9338,7 @@ index 0442a38..05e7843 100644
     VkRect2D *resolves_ssaa = (VkRect2D *)malloc((resolves_count ? resolves_count : 1) * sizeof(VkRect2D));
     unsigned resolves_n = 0;
     { unsigned y; for (y = top; y < bottom; y++) { unsigned x; for (x = left; x < right; x++) {
-@@ -7521,7 +9001,19 @@ static void renderer_ssaa_framebuffer(Renderer *self)
+@@ -7521,7 +9016,19 @@ static void renderer_ssaa_framebuffer(Renderer *self)
           resolves_ssaa[resolves_n++] = r;
        } } }
  
@@ -9245,7 +9358,7 @@ index 0442a38..05e7843 100644
  
     commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_Samples, self->msaa);
     commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_FilterMode, 1);
-@@ -7545,6 +9037,7 @@ static void renderer_ssaa_framebuffer(Renderer *self)
+@@ -7545,6 +9052,7 @@ static void renderer_ssaa_framebuffer(Renderer *self)
        memcpy(ptr, resolves_ssaa + i, to_run * sizeof(VkRect2D));
        commandbuffer_set_specialization_constant_mask(cbh_get(&self->cmd), -1);
        commandbuffer_dispatch(cbh_get(&self->cmd), 1, 1, to_run);
@@ -9253,7 +9366,7 @@ index 0442a38..05e7843 100644
     } }
     free(resolves_ssaa);
     }
-@@ -7721,6 +9214,7 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
+@@ -7721,6 +9229,7 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
  
@@ -9261,7 +9374,7 @@ index 0442a38..05e7843 100644
        commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_Samples, self->msaa);
        commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_ResolveEotf, psx_hdr_sdr_eotf);
        commandbuffer_set_specialization_constant_mask(cbh_get(&self->cmd),
-@@ -7737,6 +9231,14 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
+@@ -7737,6 +9246,14 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
        commandbuffer_barrier_simple(cbh_get(&self->cmd),
           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
@@ -9276,7 +9389,7 @@ index 0442a38..05e7843 100644
     }
  
     render_scale = scaled ? self->scaling : 1;
-@@ -7748,8 +9250,10 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
+@@ -7748,8 +9265,10 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
              : VK_FORMAT_A1R5G5B5_UNORM_PACK16); /* Default to 15bit color for now */
  
     info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -9289,7 +9402,7 @@ index 0442a38..05e7843 100644
  
     render_pass_info_defaults(&rp);
     rp.color_attachments[0] = image_get_view(ih_get(&self->reuseable_scanout));
-@@ -7766,6 +9270,10 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
+@@ -7766,6 +9285,10 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
     commandbuffer_begin_render_pass(cbh_get(&self->cmd), &rp, VK_SUBPASS_CONTENTS_INLINE);
     commandbuffer_set_quad_state(cbh_get(&self->cmd));
  
@@ -9300,7 +9413,7 @@ index 0442a38..05e7843 100644
     if (scaled)
     {
        commandbuffer_set_program(cbh_get(&self->cmd), psx_hdr_active ? self->pipelines.hdr_scaled_quad_blitter : self->pipelines.scaled_quad_blitter);
-@@ -7791,7 +9299,7 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
+@@ -7791,7 +9314,7 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
                  { (float)(vram_rect.width) / FB_WIDTH, (float)(vram_rect.height) / FB_HEIGHT },
                  { (vram_rect.x + 0.5f) / FB_WIDTH, (vram_rect.y + 0.5f) / FB_HEIGHT },
                  { (vram_rect.x + vram_rect.width - 0.5f) / FB_WIDTH, (vram_rect.y + vram_rect.height - 0.5f) / FB_HEIGHT },
@@ -9309,7 +9422,7 @@ index 0442a38..05e7843 100644
  
     if (psx_hdr_active)
     {
-@@ -7837,7 +9345,15 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
+@@ -7837,7 +9360,15 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
     }
     commandbuffer_set_vertex_attrib(cbh_get(&self->cmd), 0, 0, VK_FORMAT_R32G32_SFLOAT, 0);
     commandbuffer_set_primitive_topology(cbh_get(&self->cmd), VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
@@ -9325,7 +9438,7 @@ index 0442a38..05e7843 100644
  
     renderer_finish_reuseable_scanout(self);
  
-@@ -7910,6 +9426,20 @@ static unsigned renderer_analog_divisor(Renderer *self)
+@@ -7910,6 +9441,20 @@ static unsigned renderer_analog_divisor(Renderer *self)
   * estimate at neighbouring samples along the line, and the demodulator in
   * `resolve` needs a finished chroma signal, so neither can be folded into its
   * predecessor without re-deriving a full filter per tap. */
@@ -9346,7 +9459,7 @@ index 0442a38..05e7843 100644
  static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsigned native_h,
                                           unsigned out_w, unsigned out_h)
  {
-@@ -7947,6 +9477,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -7947,6 +9492,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
     if (out_w == 0 || out_h == 0 || sig_w == 0 || sig_h == 0)
        return self->reuseable_scanout;
  
@@ -9355,7 +9468,7 @@ index 0442a38..05e7843 100644
     /* ---- pass 0: resolve supersampling down to native ----
      * Skipped at 1x, where the scanout already is native. */
     if (resolve_ss)
-@@ -7955,7 +9487,7 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -7955,7 +9502,7 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
        ImageCreateInfo info = image_create_info_render_target(native_w, native_h, VK_FORMAT_R16G16B16A16_SFLOAT);
        info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
        info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -9364,7 +9477,7 @@ index 0442a38..05e7843 100644
  
        push.src_size[0]    = (float)out_w;
        push.src_size[1]    = (float)out_h;
-@@ -7965,7 +9497,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -7965,7 +9512,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
  
        commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->analog_native),
           VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -9374,7 +9487,7 @@ index 0442a38..05e7843 100644
           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
  
        render_pass_info_defaults(&rp);
-@@ -7996,15 +9529,17 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -7996,15 +9544,17 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
     { ImageCreateInfo info = image_create_info_render_target(sig_w, sig_h, VK_FORMAT_R16G16_SFLOAT);
     info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -9396,7 +9509,7 @@ index 0442a38..05e7843 100644
     }
  
     /* ---- RGB/SCART: one band-limit pass, then straight to the resolve ----
-@@ -8022,7 +9557,7 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -8022,7 +9572,7 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
        ImageCreateInfo info = image_create_info_render_target(sig_w, sig_h, VK_FORMAT_R16G16B16A16_SFLOAT);
        info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
        info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -9405,7 +9518,7 @@ index 0442a38..05e7843 100644
  
        push.src_size[0] = (float)native_w;
        push.src_size[1] = (float)native_h;
-@@ -8030,7 +9565,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -8030,7 +9580,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
  
        commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->analog_rgb),
           VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -9415,7 +9528,7 @@ index 0442a38..05e7843 100644
           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
  
        render_pass_info_defaults(&rp);
-@@ -8087,7 +9623,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -8087,7 +9638,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
  
     commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->analog_sig),
        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -9425,7 +9538,7 @@ index 0442a38..05e7843 100644
        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
  
     render_pass_info_defaults(&rp);
-@@ -8125,7 +9662,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -8125,7 +9677,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
  
     commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->analog_sep),
        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -9435,7 +9548,7 @@ index 0442a38..05e7843 100644
        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
  
     render_pass_info_defaults(&rp);
-@@ -8170,7 +9708,7 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -8170,7 +9723,7 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
     ImageCreateInfo info = image_create_info_render_target(sig_w, sig_h, VK_FORMAT_R16G16B16A16_SFLOAT);
     info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -9444,7 +9557,7 @@ index 0442a38..05e7843 100644
  
     push.sig_size[0] = (float)sig_w;
     push.sig_size[1] = (float)sig_h;
-@@ -8186,7 +9724,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -8186,7 +9739,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
  
     commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->analog_dec),
        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -9454,7 +9567,7 @@ index 0442a38..05e7843 100644
        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
  
     render_pass_info_defaults(&rp);
-@@ -8250,7 +9789,7 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -8250,7 +9804,7 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
  
     info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     info.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -9463,7 +9576,7 @@ index 0442a38..05e7843 100644
  
     push.sig_size[0] = (float)sig_w;
     push.sig_size[1] = (float)sig_h;
-@@ -8279,7 +9818,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -8279,7 +9833,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
  
     commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->analog_rgb),
        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
@@ -9473,7 +9586,7 @@ index 0442a38..05e7843 100644
        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
  
     commandbuffer_set_program(cbh_get(&self->cmd),
-@@ -8330,7 +9870,8 @@ resolve:
+@@ -8330,7 +9885,8 @@ resolve:
  
     commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->analog_out),
        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -9483,7 +9596,7 @@ index 0442a38..05e7843 100644
        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
  
     render_pass_info_defaults(&rp);
-@@ -8380,6 +9921,65 @@ static VkFormat renderer_hdr_scanout_format(Renderer *self)
+@@ -8380,6 +9936,65 @@ static VkFormat renderer_hdr_scanout_format(Renderer *self)
     return self->hdr_scanout_format;
  }
  
@@ -9549,7 +9662,7 @@ index 0442a38..05e7843 100644
  static ImageHandle renderer_scanout_to_texture(Renderer *self)
  {
     VkViewport old_vp;
-@@ -8394,34 +9994,117 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8394,34 +10009,117 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
      * than psx_hdr_active throughout the tail of this function. */
     const bool analog   = renderer_analog_active(self);
     const bool hdr_quad = psx_hdr_active && !analog;
@@ -9674,7 +9787,7 @@ index 0442a38..05e7843 100644
  
        { RenderPassInfo rp;
        render_pass_info_defaults(&rp);
-@@ -8429,6 +10112,14 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8429,6 +10127,14 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
        rp.num_color_attachments = 1;
        rp.clear_attachments = 1;
        rp.store_attachments = 1;
@@ -9689,7 +9802,7 @@ index 0442a38..05e7843 100644
  
        commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->reuseable_scanout), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                           VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-@@ -8436,6 +10127,12 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8436,6 +10142,12 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
  
        commandbuffer_begin_render_pass(cbh_get(&self->cmd), &rp, VK_SUBPASS_CONTENTS_INLINE);
        renderer_finish_reuseable_scanout(self);
@@ -9702,7 +9815,7 @@ index 0442a38..05e7843 100644
        return self->reuseable_scanout;
        }
        }
-@@ -8443,8 +10140,13 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8443,8 +10155,13 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
  
     { bool bpp24 = self->render_state.scanout_mode == ScanoutMode_BGR24;
     bool ssaa = self->render_state.scanout_filter == ScanoutFilter_SSAA && self->scaling != 1;
@@ -9716,7 +9829,7 @@ index 0442a38..05e7843 100644
     if (rect->x + rect->width > FB_WIDTH)
     {
        read_rect.x = 0;
-@@ -8455,23 +10157,244 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8455,23 +10172,244 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
        read_rect.y = 0;
        read_rect.height = FB_HEIGHT;
     }
@@ -9967,7 +10080,7 @@ index 0442a38..05e7843 100644
     else if (self->msaa > 1)
     {
        renderer_ensure_command_buffer(self);
-@@ -8504,6 +10427,7 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8504,6 +10442,7 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
           commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_ResolveEotf, psx_hdr_sdr_eotf);
           commandbuffer_set_specialization_constant_mask(cbh_get(&self->cmd),
              (1u << SpecConstIndex_Samples) | (1u << SpecConstIndex_ResolveEotf));
@@ -9975,7 +10088,7 @@ index 0442a38..05e7843 100644
           commandbuffer_set_program(cbh_get(&self->cmd),
              self->scaled_fb_format == VK_FORMAT_R16G16B16A16_SFLOAT
                 ? self->pipelines.msaa_resolve_weighted
-@@ -8516,12 +10440,53 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8516,12 +10455,53 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
           commandbuffer_barrier_simple(cbh_get(&self->cmd),
              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
@@ -10030,7 +10143,7 @@ index 0442a38..05e7843 100644
  
     renderer_ensure_command_buffer(self);
  
-@@ -8543,8 +10508,267 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8543,8 +10523,267 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
                 !self->render_state.native_color ? VK_FORMAT_A1R5G5B5_UNORM_PACK16 : VK_FORMAT_R8G8B8A8_UNORM));
  
     info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -10300,7 +10413,7 @@ index 0442a38..05e7843 100644
  
     render_pass_info_defaults(&rp);
     rp.color_attachments[0] = image_get_view(ih_get(&self->reuseable_scanout));
-@@ -8553,7 +10777,11 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8553,7 +10792,11 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
  
     memset(&rp.clear_color[0], 0, sizeof(rp.clear_color[0]));
     /* rp.clear_color[0] = {60.0f/256.0f, 230.0f/256.0f, 60.0f/256.0f, 0}; */
@@ -10313,7 +10426,7 @@ index 0442a38..05e7843 100644
  
     commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->reuseable_scanout), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-@@ -8563,12 +10791,13 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8563,12 +10806,13 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
     commandbuffer_set_quad_state(cbh_get(&self->cmd));
  
     old_vp = *commandbuffer_get_viewport(cbh_get(&self->cmd));
@@ -10333,7 +10446,7 @@ index 0442a38..05e7843 100644
  
     commandbuffer_set_viewport(cbh_get(&self->cmd), &new_vp);
  
-@@ -8596,9 +10825,15 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8596,9 +10840,15 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
     dither = (self->render_state.scanout_mode == ScanoutMode_ABGR1555_Dither) &&
        !self->render_state.native_color && !psx_hdr_active;
  
@@ -10350,7 +10463,7 @@ index 0442a38..05e7843 100644
           commandbuffer_set_program(cbh_get(&self->cmd), hdr_quad ? self->pipelines.hdr_bpp24_yuv_quad_blitter : self->pipelines.bpp24_yuv_quad_blitter);
        else
           commandbuffer_set_program(cbh_get(&self->cmd), hdr_quad ? self->pipelines.hdr_bpp24_quad_blitter : self->pipelines.bpp24_quad_blitter);
-@@ -8606,6 +10841,8 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8606,6 +10856,8 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
     }
     else if (ssaa)
     {
@@ -10359,7 +10472,7 @@ index 0442a38..05e7843 100644
        if (dither)
           commandbuffer_set_program(cbh_get(&self->cmd), self->pipelines.unscaled_dither_quad_blitter);
        else
-@@ -8613,14 +10850,42 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8613,14 +10865,42 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
  
        commandbuffer_set_texture_view_stock(cbh_get(&self->cmd), 0, 0, image_get_view(ih_get(&self->framebuffer_ssaa)), StockSampler_NearestWrap);
     }
@@ -10409,7 +10522,7 @@ index 0442a38..05e7843 100644
     }
     else
     {
-@@ -8630,18 +10895,31 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8630,18 +10910,31 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
         * already false under HDR (forced above), so the dither branch is SDR
         * only. */
        using_mipmap = true;
@@ -10444,7 +10557,7 @@ index 0442a38..05e7843 100644
        { struct DitherData
        {
           float range;
-@@ -8673,7 +10951,17 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8673,7 +10966,17 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
     }
  
     commandbuffer_set_vertex_binding(cbh_get(&self->cmd), 0, bh_get(&self->quad), 0, 8, VK_VERTEX_INPUT_RATE_VERTEX);
@@ -10463,7 +10576,7 @@ index 0442a38..05e7843 100644
     {
        float offset[2];
        float scale[2];
-@@ -8681,11 +10969,13 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8681,11 +10984,13 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
        float uv_max[2];
        float max_bias;
     };
@@ -10482,7 +10595,7 @@ index 0442a38..05e7843 100644
  
     if (hdr_quad && using_mipmap)
     {
-@@ -8797,7 +11087,123 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8797,7 +11102,123 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
     }
     commandbuffer_set_vertex_attrib(cbh_get(&self->cmd), 0, 0, VK_FORMAT_R32G32_SFLOAT, 0);
     commandbuffer_set_primitive_topology(cbh_get(&self->cmd), VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
@@ -10606,7 +10719,7 @@ index 0442a38..05e7843 100644
  
     renderer_finish_reuseable_scanout(self);
  
-@@ -8823,12 +11229,41 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8823,12 +11244,41 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
              display_rect.height * render_scale);
     }
  
@@ -10648,7 +10761,7 @@ index 0442a38..05e7843 100644
  }
  
  static void renderer_hazard(Renderer *self, StatusFlags flags)
-@@ -8839,10 +11274,10 @@ static void renderer_hazard(Renderer *self, StatusFlags flags)
+@@ -8839,10 +11289,10 @@ static void renderer_hazard(Renderer *self, StatusFlags flags)
     VkAccessFlags dst_access = 0;
  
     if (flags & (STATUS_FRAGMENT_FB_READ | STATUS_FRAGMENT_SFB_READ))
@@ -10661,7 +10774,7 @@ index 0442a38..05e7843 100644
        src_access |= VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
        dst_access |= VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
     }
-@@ -8905,6 +11340,11 @@ static void renderer_hazard(Renderer *self, StatusFlags flags)
+@@ -8905,6 +11355,11 @@ static void renderer_hazard(Renderer *self, StatusFlags flags)
     VK_ASSERT(dst_stages);
     renderer_ensure_command_buffer(self);
     commandbuffer_barrier_simple(cbh_get(&self->cmd), src_stages, src_access, dst_stages, dst_access);
@@ -10673,7 +10786,7 @@ index 0442a38..05e7843 100644
  }
  
  static void renderer_flush_resolves(Renderer *self)
-@@ -8918,55 +11358,89 @@ static void renderer_flush_resolves(Renderer *self)
+@@ -8918,55 +11373,89 @@ static void renderer_flush_resolves(Renderer *self)
     if (!Rect2DVec_empty(&self->queue.scaled_resolves))
     {
        unsigned size;
@@ -10805,7 +10918,7 @@ index 0442a38..05e7843 100644
     }
  
     Rect2DVec_clear(&self->queue.scaled_resolves);
-@@ -8978,6 +11452,17 @@ static void renderer_resolve(Renderer *self,
+@@ -8978,6 +11467,17 @@ static void renderer_resolve(Renderer *self,
        unsigned x,
        unsigned y)
  {
@@ -10823,7 +10936,7 @@ index 0442a38..05e7843 100644
     if (target_domain == Domain_Scaled)
        {
           VkRect2D _vpush = { { (int)(x), (int)(y) }, { BLOCK_WIDTH, BLOCK_HEIGHT } };
-@@ -9020,88 +11505,920 @@ static HdTextureHandle renderer_get_hd_texture_index(Renderer *self,
+@@ -9020,88 +11520,1050 @@ static HdTextureHandle renderer_get_hd_texture_index(Renderer *self,
     return hd_handle_make_none();
  }
  
@@ -10934,7 +11047,12 @@ index 0442a38..05e7843 100644
 +   self->vram_blk_nibbles[bidx] = 0xffffu;
 +   self->vram_blk_flags[bidx] = 0u;
 +   for (yy = 0u; yy < 8u; yy++)
-+      self->vram_clut16_zero[((y_base + yy) << 6) | clut_col] |= clut_bits;
++   {
++      unsigned cidx = ((y_base + yy) << 6) | clut_col;
++      self->vram_clut16_zero[cidx] |= clut_bits;
++      self->vram_clut16_stp0[cidx] |= clut_bits;
++      self->vram_clut16_stp1[cidx] |= clut_bits;
++   }
 +   renderer_vram_alpha_cache_inval_pages(self, 1u << (((by >> 5) << 4) | (bx >> 3)));
 +}
  
@@ -10957,6 +11075,8 @@ index 0442a38..05e7843 100644
 +   if (rect->width >= FB_WIDTH && rect->height >= FB_HEIGHT)
 +   {
 +      memset(self->vram_clut16_zero, 0xff, sizeof(self->vram_clut16_zero));
++      memset(self->vram_clut16_stp0, 0xff, sizeof(self->vram_clut16_stp0));
++      memset(self->vram_clut16_stp1, 0xff, sizeof(self->vram_clut16_stp1));
 +      memset(self->vram_blk_nibbles, 0xff, sizeof(self->vram_blk_nibbles));
 +      memset(self->vram_blk_flags, 0, sizeof(self->vram_blk_flags));
 +      memset(self->vram_meta_tracked, 0, sizeof(self->vram_meta_tracked));
@@ -11052,7 +11172,9 @@ index 0442a38..05e7843 100644
 +   for (y = 0u; y < FB_HEIGHT; y++)
 +   {
 +      const uint32_t *row = vram32 + y * FB_WIDTH;
-+      uint16_t *clut_row = &self->vram_clut16_zero[y << 6];
++      uint16_t *clut_z = &self->vram_clut16_zero[y << 6];
++      uint16_t *clut_s0 = &self->vram_clut16_stp0[y << 6];
++      uint16_t *clut_s1 = &self->vram_clut16_stp1[y << 6];
 +      if (self->vram_shadow)
 +      {
 +         uint16_t *srow = self->vram_shadow + y * FB_WIDTH;
@@ -11063,11 +11185,21 @@ index 0442a38..05e7843 100644
 +      for (c = 0u; c < FB_WIDTH / 16u; c++)
 +      {
 +         const uint32_t *p = row + (c << 4);
-+         uint16_t zm = 0u;
++         uint16_t zm = 0u, s0m = 0u, s1m = 0u;
 +         for (k = 0u; k < 16u; k++)
-+            if ((p[k] & 0x7fffffffu) == 0u)
-+               zm |= (uint16_t)(1u << k);
-+         clut_row[c] = zm;
++         {
++            uint32_t w32 = p[k];
++            uint16_t bit = (uint16_t)(1u << k);
++            if ((w32 & 0x7fffffffu) == 0u)
++               zm |= bit;
++            else if (w32 & 0x8000u)
++               s1m |= bit;
++            else
++               s0m |= bit;
++         }
++         clut_z[c] = zm;
++         clut_s0[c] = s0m;
++         clut_s1[c] = s1m;
 +      }
 +   }
 +   for (by = 0u; by < NUM_BLOCKS_Y; by++)
@@ -11078,6 +11210,8 @@ index 0442a38..05e7843 100644
 +         bool has_zw = false;
 +         bool has_zb = false;
 +         bool all_zw = true;
++         bool has_stp0 = false;
++         bool has_stp1 = false;
 +         bool clean_16 = true;
 +         unsigned bidx = (by << 7) | bx;
 +         for (yy = 0u; yy < 8u; yy++)
@@ -11098,14 +11232,22 @@ index 0442a38..05e7843 100644
 +               if ((w32 & 0x7fffffffu) == 0u)
 +                  has_zw = true;
 +               else
++               {
 +                  all_zw = false;
++                  if (w32 & 0x8000u)
++                     has_stp1 = true;
++                  else
++                     has_stp0 = true;
++               }
 +            }
 +         }
 +         self->vram_blk_nibbles[bidx] = nib;
 +         self->vram_blk_flags[bidx] = (uint8_t)(VRAM_BLK_KNOWN |
 +               (has_zw ? VRAM_BLK_HAS_ZERO_WORD : 0u) |
 +               (has_zb ? VRAM_BLK_HAS_ZERO_BYTE : 0u) |
-+               (all_zw ? VRAM_BLK_ALL_ZERO_WORD : 0u));
++               (all_zw ? VRAM_BLK_ALL_ZERO_WORD : 0u) |
++               (has_stp0 ? VRAM_BLK_HAS_STP0_WORD : 0u) |
++               (has_stp1 ? VRAM_BLK_HAS_STP1_WORD : 0u));
 +         if (clean_16 && self->vram_shadow)
 +            self->vram_shadow_valid[(by << 2) | (bx >> 5)] |= (1u << (bx & 31u));
 +      }
@@ -11162,7 +11304,9 @@ index 0442a38..05e7843 100644
 +   for (oy = ny; oy < ny + h; oy++)
 +   {
 +      const uint16_t *row = vram + oy * FB_WIDTH;
-+      uint16_t *clut_row = &self->vram_clut16_zero[oy << 6];
++      uint16_t *clut_z = &self->vram_clut16_zero[oy << 6];
++      uint16_t *clut_s0 = &self->vram_clut16_stp0[oy << 6];
++      uint16_t *clut_s1 = &self->vram_clut16_stp1[oy << 6];
 +      for (c = c0; c <= c1; c++)
 +      {
 +         unsigned lo = (c == c0) ? (nx & 15u) : 0u;
@@ -11172,28 +11316,52 @@ index 0442a38..05e7843 100644
 +            uint16_t clear_bits = (lo == 0u && hi == 15u)
 +                  ? 0xffffu
 +                  : (uint16_t)(((1u << (hi - lo + 1u)) - 1u) << lo);
-+            clut_row[c] &= (uint16_t)~clear_bits;
++            clut_z[c] &= (uint16_t)~clear_bits;
++            clut_s0[c] &= (uint16_t)~clear_bits;
++            clut_s1[c] |= clear_bits;
 +         }
 +         else if (lo == 0u && hi == 15u)
 +         {
 +            const uint16_t *p = row + (c << 4);
-+            uint16_t zm = 0u;
++            uint16_t zm = 0u, s0m = 0u, s1m = 0u;
 +            unsigned k;
 +            for (k = 0u; k < 16u; k++)
-+               if (p[k] == 0u)
-+                  zm |= (uint16_t)(1u << k);
-+            clut_row[c] = zm;
++            {
++               uint16_t pv = p[k];
++               uint16_t bit = (uint16_t)(1u << k);
++               if (pv == 0u)
++                  zm |= bit;
++               else if (pv & 0x8000u)
++                  s1m |= bit;
++               else
++                  s0m |= bit;
++            }
++            clut_z[c] = zm;
++            clut_s0[c] = s0m;
++            clut_s1[c] = s1m;
 +         }
 +         else
 +         {
 +            const uint16_t *p = row + (c << 4);
 +            uint16_t clear_bits = (uint16_t)(((1u << (hi - lo + 1u)) - 1u) << lo);
-+            uint16_t zm = (uint16_t)(clut_row[c] & ~clear_bits);
++            uint16_t zm = (uint16_t)(clut_z[c] & ~clear_bits);
++            uint16_t s0m = (uint16_t)(clut_s0[c] & ~clear_bits);
++            uint16_t s1m = (uint16_t)(clut_s1[c] & ~clear_bits);
 +            unsigned k;
 +            for (k = lo; k <= hi; k++)
-+               if (p[k] == 0u)
-+                  zm |= (uint16_t)(1u << k);
-+            clut_row[c] = zm;
++            {
++               uint16_t pv = p[k];
++               uint16_t bit = (uint16_t)(1u << k);
++               if (pv == 0u)
++                  zm |= bit;
++               else if (pv & 0x8000u)
++                  s1m |= bit;
++               else
++                  s0m |= bit;
++            }
++            clut_z[c] = zm;
++            clut_s0[c] = s0m;
++            clut_s1[c] = s1m;
 +         }
 +      }
 +   }
@@ -11217,6 +11385,8 @@ index 0442a38..05e7843 100644
 +         bool has_zw = false;
 +         bool has_zb = false;
 +         bool all_zw = true;
++         bool has_stp0 = false;
++         bool has_stp1 = false;
 +         unsigned yy, xx;
 +         unsigned widx = (by << 2) | (bx >> 5);
 +         uint32_t bbit = 1u << (bx & 31u);
@@ -11240,7 +11410,13 @@ index 0442a38..05e7843 100644
 +               if (v == 0u)
 +                  has_zw = true;
 +               else
++               {
 +                  all_zw = false;
++                  if (v & 0x8000u)
++                     has_stp1 = true;
++                  else
++                     has_stp0 = true;
++               }
 +            }
 +         }
 +         if (full_blk)
@@ -11249,7 +11425,9 @@ index 0442a38..05e7843 100644
 +            self->vram_blk_flags[bidx] = (uint8_t)(VRAM_BLK_KNOWN |
 +                  (has_zw ? VRAM_BLK_HAS_ZERO_WORD : 0u) |
 +                  (has_zb ? VRAM_BLK_HAS_ZERO_BYTE : 0u) |
-+                  (all_zw ? VRAM_BLK_ALL_ZERO_WORD : 0u));
++                  (all_zw ? VRAM_BLK_ALL_ZERO_WORD : 0u) |
++                  (has_stp0 ? VRAM_BLK_HAS_STP0_WORD : 0u) |
++                  (has_stp1 ? VRAM_BLK_HAS_STP1_WORD : 0u));
 +         }
 +         else
 +         {
@@ -11260,6 +11438,10 @@ index 0442a38..05e7843 100644
 +               self->vram_blk_flags[bidx] |= VRAM_BLK_HAS_ZERO_BYTE;
 +            if (!all_zw)
 +               self->vram_blk_flags[bidx] &= (uint8_t)~VRAM_BLK_ALL_ZERO_WORD;
++            if (has_stp0)
++               self->vram_blk_flags[bidx] |= VRAM_BLK_HAS_STP0_WORD;
++            if (has_stp1)
++               self->vram_blk_flags[bidx] |= VRAM_BLK_HAS_STP1_WORD;
 +         }
 +      }
 +   }
@@ -11337,11 +11519,12 @@ index 0442a38..05e7843 100644
 +   return true;
 +}
 +
-+static bool renderer_primitive_needs_alpha_test(Renderer *self,
++static uint8_t renderer_primitive_classify_vram(Renderer *self,
 +      unsigned shift, bool filtering, bool scaled_read,
 +      HdTextureHandle hd_texture_index, const TTRect *sampled_vram)
 +{
 +   bool tex_window_noop;
++   bool filter_forces_alpha;
 +   unsigned pal_x, pal_y;
 +   unsigned wx, wy, w, h;
 +   unsigned lo_rem = 0u;
@@ -11349,19 +11532,20 @@ index 0442a38..05e7843 100644
 +   uint8_t u_rem = 0u;
 +   uint32_t hash;
 +   struct VramAlphaCacheEntry *ce;
-+   bool needs = true;
++   uint8_t possible = VRAM_TEX_ALL;
++   uint8_t res;
 +
 +   if (self->render_state.texture_mode == TextureMode_None)
-+      return false;
++      return 0u;
 +   if (scaled_read ||
 +       self->atlas.palette_cache_saved ||
 +       !hd_handle_is_none(&hd_texture_index))
-+      return true;
-+   if (filtering &&
-+       self->primitive_filter_mode != FilterMode_NearestNeighbor &&
-+       self->primitive_filter_mode != FilterMode_Bilinear &&
-+       self->primitive_filter_mode != FilterMode_Bilinear3Point)
-+      return true;
++      return VRAM_TEX_ALL;
++
++   filter_forces_alpha = filtering &&
++         self->primitive_filter_mode != FilterMode_NearestNeighbor &&
++         self->primitive_filter_mode != FilterMode_Bilinear &&
++         self->primitive_filter_mode != FilterMode_Bilinear3Point;
 +
 +   tex_window_noop = (self->render_state.texture_window.mask_x == 0xffu &&
 +                      self->render_state.texture_window.mask_y == 0xffu &&
@@ -11371,35 +11555,58 @@ index 0442a38..05e7843 100644
 +   pal_x = (shift != 0u) ? self->render_state.palette_offset_x : 0u;
 +   pal_y = (shift != 0u) ? self->render_state.palette_offset_y : 0u;
 +
++   /* Fast O(1) CLUT classification: works even with an active texture window. */
 +   if (shift == 2u) /* 4-bpp CLUT (16 entries) */
 +   {
-+      uint16_t zmask;
++      unsigned cidx;
++      uint16_t zmask, s0mask, s1mask;
 +      if ((pal_x & 15u) != 0u || pal_x >= FB_WIDTH || pal_y >= FB_HEIGHT)
-+         return true;
-+      zmask = self->vram_clut16_zero[(pal_y << 6) | (pal_x >> 4)];
-+      if (zmask == 0u)
-+         return false;
-+      if (zmask == 0xffffu)
-+         return true;
++         return VRAM_TEX_ALL;
++      cidx = (pal_y << 6) | (pal_x >> 4);
++      zmask  = self->vram_clut16_zero[cidx];
++      s0mask = self->vram_clut16_stp0[cidx];
++      s1mask = self->vram_clut16_stp1[cidx];
++      possible = (uint8_t)((zmask ? VRAM_TEX_HAS_ZERO : 0u) |
++                           (s0mask ? VRAM_TEX_HAS_STP0 : 0u) |
++                           (s1mask ? VRAM_TEX_HAS_STP1 : 0u));
++      if ((possible & (possible - 1u)) == 0u ||
++          ((zmask == 0u || zmask == 0xffffu) &&
++           (s0mask == 0u || s0mask == 0xffffu) &&
++           (s1mask == 0u || s1mask == 0xffffu)))
++         return (uint8_t)(possible | (filter_forces_alpha ? VRAM_TEX_HAS_ZERO : 0u));
 +   }
 +   else if (shift == 1u) /* 8-bpp CLUT (256 entries) */
 +   {
 +      unsigned base_col, k;
-+      const uint16_t *clut_row;
-+      uint16_t z_any = 0u;
++      const uint16_t *clut_z, *clut_s0, *clut_s1;
++      uint16_t z_any = 0u, s0_any = 0u, s1_any = 0u;
++      uint16_t z_all = 0xffffu, s0_all = 0xffffu, s1_all = 0xffffu;
 +      if ((pal_x & 15u) != 0u || pal_x >= FB_WIDTH || pal_y >= FB_HEIGHT)
-+         return true;
++         return VRAM_TEX_ALL;
 +      base_col = pal_x >> 4;
-+      clut_row = &self->vram_clut16_zero[pal_y << 6];
++      clut_z  = &self->vram_clut16_zero[pal_y << 6];
++      clut_s0 = &self->vram_clut16_stp0[pal_y << 6];
++      clut_s1 = &self->vram_clut16_stp1[pal_y << 6];
 +      for (k = 0u; k < 16u; k++)
-+         z_any |= clut_row[(base_col + k) & 63u];
-+      if (z_any == 0u)
-+         return false;
++      {
++         unsigned ci = (base_col + k) & 63u;
++         z_any  |= clut_z[ci];  z_all  &= clut_z[ci];
++         s0_any |= clut_s0[ci]; s0_all &= clut_s0[ci];
++         s1_any |= clut_s1[ci]; s1_all &= clut_s1[ci];
++      }
++      possible = (uint8_t)((z_any ? VRAM_TEX_HAS_ZERO : 0u) |
++                           (s0_any ? VRAM_TEX_HAS_STP0 : 0u) |
++                           (s1_any ? VRAM_TEX_HAS_STP1 : 0u));
++      if ((possible & (possible - 1u)) == 0u ||
++          ((z_any == 0u || z_all == 0xffffu) &&
++           (s0_any == 0u || s0_all == 0xffffu) &&
++           (s1_any == 0u || s1_all == 0xffffu)))
++         return (uint8_t)(possible | (filter_forces_alpha ? VRAM_TEX_HAS_ZERO : 0u));
 +   }
 +
-+   if (!tex_window_noop || !sampled_vram->width || !sampled_vram->height ||
++   if (!sampled_vram->width || !sampled_vram->height ||
 +       sampled_vram->width > FB_WIDTH || sampled_vram->height > FB_HEIGHT)
-+      return true;
++      return (uint8_t)(possible | (filter_forces_alpha ? VRAM_TEX_HAS_ZERO : 0u));
 +
 +   wx = sampled_vram->x & (FB_WIDTH - 1u);
 +   wy = sampled_vram->y & (FB_HEIGHT - 1u);
@@ -11408,13 +11615,16 @@ index 0442a38..05e7843 100644
 +
 +   if (shift != 0u)
 +   {
-+      unsigned u_lo = self->render_state.UVLimits.min_u;
-+      unsigned u_hi = self->render_state.UVLimits.max_u;
-+      if (u_lo <= u_hi && u_hi < 256u && w == ((u_hi >> shift) - (u_lo >> shift) + 1u))
++      if (tex_window_noop)
 +      {
-+         unsigned rem_mask = (1u << shift) - 1u;
-+         lo_rem = u_lo & rem_mask;
-+         hi_rem = u_hi & rem_mask;
++         unsigned u_lo = self->render_state.UVLimits.min_u;
++         unsigned u_hi = self->render_state.UVLimits.max_u;
++         if (u_lo <= u_hi && u_hi < 256u && w == ((u_hi >> shift) - (u_lo >> shift) + 1u))
++         {
++            unsigned rem_mask = (1u << shift) - 1u;
++            lo_rem = u_lo & rem_mask;
++            hi_rem = u_hi & rem_mask;
++         }
 +      }
 +      u_rem = (uint8_t)(lo_rem | (hi_rem << 2));
 +   }
@@ -11429,97 +11639,112 @@ index 0442a38..05e7843 100644
 +       ce->w == (uint16_t)w && ce->h == (uint16_t)h &&
 +       ce->pal_x == (uint16_t)pal_x && ce->pal_y == (uint16_t)pal_y &&
 +       ce->shift == (uint8_t)shift && ce->u_rem == u_rem)
-+      return ce->needs_alpha != 0u;
++      return (uint8_t)(ce->needs_alpha | (filter_forces_alpha ? VRAM_TEX_HAS_ZERO : 0u));
 +
-+   /* Fast coarse 8x8 block check first; on false positive, refine with exact
-+    * CPU VRAM shadow scan so 4-bpp packed atlases and 8-bpp sparse CLUTs keep
-+    * Apple A18 Pro Hardware HSR + Early-Z active. */
++   res = possible;
++
++   /* Fast coarse 8x8 block check first; on any remaining ambiguity, refine with
++    * exact CPU VRAM shadow scan so 4-bpp packed atlases, 8-bpp sparse CLUTs,
++    * and semi-transparent STP flags stay exact for Hardware HSR + pass culling. */
 +   if (shift == 2u)
 +   {
-+      uint16_t zmask = self->vram_clut16_zero[(pal_y << 6) | (pal_x >> 4)];
++      unsigned cidx = (pal_y << 6) | (pal_x >> 4);
++      uint16_t zmask  = self->vram_clut16_zero[cidx];
++      uint16_t s0mask = self->vram_clut16_stp0[cidx];
++      uint16_t s1mask = self->vram_clut16_stp1[cidx];
 +      unsigned bx0 = wx >> 3;
 +      unsigned bx_end = (wx + w - 1u) >> 3;
 +      unsigned by0 = wy >> 3;
 +      unsigned by_end = (wy + h - 1u) >> 3;
 +      unsigned by, bx;
-+      bool blk_ok = true;
-+      for (by = by0; by <= by_end && blk_ok; by++)
++      bool all_known = true;
++      uint16_t blk_nib = 0u;
++      for (by = by0; by <= by_end && all_known; by++)
 +      {
 +         unsigned rby = by & (NUM_BLOCKS_Y - 1u);
 +         for (bx = bx0; bx <= bx_end; bx++)
 +         {
 +            unsigned bidx = (rby << 7) | (bx & (NUM_BLOCKS_X - 1u));
-+            if (!(self->vram_blk_flags[bidx] & VRAM_BLK_KNOWN) ||
-+                (self->vram_blk_nibbles[bidx] & zmask) != 0u)
++            if (!(self->vram_blk_flags[bidx] & VRAM_BLK_KNOWN))
 +            {
-+               blk_ok = false;
++               all_known = false;
 +               break;
 +            }
++            blk_nib |= self->vram_blk_nibbles[bidx];
 +         }
 +      }
-+      if (blk_ok)
-+         needs = false;
-+      else if (self->vram_shadow && (uint32_t)w * (uint32_t)h <= 65536u &&
-+               renderer_vram_shadow_blocks_valid(self, wx, wy, w, h))
++      if (all_known)
 +      {
-+         unsigned dy, dx;
-+         needs = false;
-+         for (dy = 0u; dy < h && !needs; dy++)
++         res = (uint8_t)(((blk_nib & zmask) ? VRAM_TEX_HAS_ZERO : 0u) |
++                         ((blk_nib & s0mask) ? VRAM_TEX_HAS_STP0 : 0u) |
++                         ((blk_nib & s1mask) ? VRAM_TEX_HAS_STP1 : 0u));
++      }
++      if ((res & (res - 1u)) != 0u && self->vram_shadow && (uint32_t)w * (uint32_t)h <= 65536u &&
++          renderer_vram_shadow_blocks_valid(self, wx, wy, w, h))
++      {
 +         {
-+            const uint16_t *row = self->vram_shadow + ((wy + dy) & (FB_HEIGHT - 1u)) * FB_WIDTH;
-+            for (dx = 0u; dx < w; dx++)
++            unsigned dy, dx;
++            uint16_t used = 0u;
++            uint8_t found = 0u;
++            for (dy = 0u; dy < h && found != res; dy++)
 +            {
-+               uint16_t v = row[(wx + dx) & (FB_WIDTH - 1u)];
-+               if (dx > 0u && dx + 1u < w)
++               const uint16_t *row = self->vram_shadow + ((wy + dy) & (FB_HEIGHT - 1u)) * FB_WIDTH;
++               for (dx = 0u; dx < w; dx++)
 +               {
-+                  if (((zmask >> (v & 0xfu)) |
-+                       (zmask >> ((v >> 4) & 0xfu)) |
-+                       (zmask >> ((v >> 8) & 0xfu)) |
-+                       (zmask >> (v >> 12))) & 1u)
++                  uint16_t v = row[(wx + dx) & (FB_WIDTH - 1u)];
++                  uint16_t m;
++                  if (dx > 0u && dx + 1u < w)
 +                  {
-+                     needs = true;
-+                     break;
++                     m = (uint16_t)((1u << (v & 0xfu)) |
++                                    (1u << ((v >> 4) & 0xfu)) |
++                                    (1u << ((v >> 8) & 0xfu)) |
++                                    (1u << (v >> 12)));
 +                  }
-+               }
-+               else
-+               {
-+                  unsigned n0 = (dx == 0u) ? lo_rem : 0u;
-+                  unsigned n1 = (dx + 1u == w) ? hi_rem : 3u;
-+                  unsigned n;
-+                  for (n = n0; n <= n1; n++)
++                  else
 +                  {
-+                     if ((zmask >> ((v >> (n << 2)) & 0xfu)) & 1u)
-+                     {
-+                        needs = true;
++                     unsigned n0 = (dx == 0u) ? lo_rem : 0u;
++                     unsigned n1 = (dx + 1u == w) ? hi_rem : 3u;
++                     unsigned n;
++                     m = 0u;
++                     for (n = n0; n <= n1; n++)
++                        m |= (uint16_t)(1u << ((v >> (n << 2)) & 0xfu));
++                  }
++                  if (m & (uint16_t)~used)
++                  {
++                     used |= m;
++                     found = (uint8_t)(((used & zmask) ? VRAM_TEX_HAS_ZERO : 0u) |
++                                       ((used & s0mask) ? VRAM_TEX_HAS_STP0 : 0u) |
++                                       ((used & s1mask) ? VRAM_TEX_HAS_STP1 : 0u));
++                     if (found == res)
 +                        break;
-+                     }
 +                  }
-+                  if (needs)
-+                     break;
 +               }
 +            }
++            res = found;
 +         }
 +      }
 +   }
 +   else if (shift == 1u)
 +   {
 +      unsigned base_col = pal_x >> 4;
-+      const uint16_t *clut_row = &self->vram_clut16_zero[pal_y << 6];
-+      uint16_t z0 = clut_row[base_col];
++      const uint16_t *clut_z  = &self->vram_clut16_zero[pal_y << 6];
++      const uint16_t *clut_s0 = &self->vram_clut16_stp0[pal_y << 6];
++      const uint16_t *clut_s1 = &self->vram_clut16_stp1[pal_y << 6];
++      uint16_t z0 = clut_z[base_col];
 +      uint16_t zrest = 0u;
 +      unsigned k;
-+      bool blk_ok = false;
++      bool blk_no_zero = false;
 +      for (k = 1u; k < 16u; k++)
-+         zrest |= clut_row[(base_col + k) & 63u];
-+      if (z0 == 1u && zrest == 0u)
++         zrest |= clut_z[(base_col + k) & 63u];
++      if ((res & VRAM_TEX_HAS_ZERO) && z0 == 1u && zrest == 0u)
 +      {
 +         unsigned bx0 = wx >> 3;
 +         unsigned bx_end = (wx + w - 1u) >> 3;
 +         unsigned by0 = wy >> 3;
 +         unsigned by_end = (wy + h - 1u) >> 3;
 +         unsigned by, bx;
-+         blk_ok = true;
-+         for (by = by0; by <= by_end && blk_ok; by++)
++         blk_no_zero = true;
++         for (by = by0; by <= by_end && blk_no_zero; by++)
 +         {
 +            unsigned rby = by & (NUM_BLOCKS_Y - 1u);
 +            for (bx = bx0; bx <= bx_end; bx++)
@@ -11528,44 +11753,49 @@ index 0442a38..05e7843 100644
 +               uint8_t f = self->vram_blk_flags[bidx];
 +               if (!(f & VRAM_BLK_KNOWN) || (f & VRAM_BLK_HAS_ZERO_BYTE))
 +               {
-+                  blk_ok = false;
++                  blk_no_zero = false;
 +                  break;
 +               }
 +            }
 +         }
++         if (blk_no_zero)
++            res &= (uint8_t)~VRAM_TEX_HAS_ZERO;
 +      }
-+      if (blk_ok)
-+         needs = false;
-+      else if (self->vram_shadow && (uint32_t)w * (uint32_t)h <= 65536u &&
-+               renderer_vram_shadow_blocks_valid(self, wx, wy, w, h))
++      if ((res & (res - 1u)) != 0u && self->vram_shadow && (uint32_t)w * (uint32_t)h <= 65536u &&
++          renderer_vram_shadow_blocks_valid(self, wx, wy, w, h))
 +      {
-+         unsigned dy, dx;
-+         needs = false;
-+         for (dy = 0u; dy < h && !needs; dy++)
 +         {
-+            const uint16_t *row = self->vram_shadow + ((wy + dy) & (FB_HEIGHT - 1u)) * FB_WIDTH;
-+            for (dx = 0u; dx < w; dx++)
++            unsigned dy, dx;
++            uint8_t found = 0u;
++            for (dy = 0u; dy < h && found != res; dy++)
 +            {
-+               uint16_t v = row[(wx + dx) & (FB_WIDTH - 1u)];
-+               if (dx > 0u || lo_rem == 0u)
++               const uint16_t *row = self->vram_shadow + ((wy + dy) & (FB_HEIGHT - 1u)) * FB_WIDTH;
++               for (dx = 0u; dx < w; dx++)
 +               {
-+                  unsigned b0 = v & 0xffu;
-+                  if ((clut_row[(base_col + (b0 >> 4)) & 63u] >> (b0 & 15u)) & 1u)
++                  uint16_t v = row[(wx + dx) & (FB_WIDTH - 1u)];
++                  if (dx > 0u || lo_rem == 0u)
 +                  {
-+                     needs = true;
-+                     break;
++                     unsigned b0 = v & 0xffu;
++                     unsigned ci = (base_col + (b0 >> 4)) & 63u;
++                     unsigned bit = 1u << (b0 & 15u);
++                     if (clut_z[ci] & bit)  found |= VRAM_TEX_HAS_ZERO;
++                     if (clut_s0[ci] & bit) found |= VRAM_TEX_HAS_STP0;
++                     if (clut_s1[ci] & bit) found |= VRAM_TEX_HAS_STP1;
 +                  }
-+               }
-+               if (dx + 1u < w || hi_rem == 1u)
-+               {
-+                  unsigned b1 = v >> 8;
-+                  if ((clut_row[(base_col + (b1 >> 4)) & 63u] >> (b1 & 15u)) & 1u)
++                  if (dx + 1u < w || hi_rem == 1u)
 +                  {
-+                     needs = true;
-+                     break;
++                     unsigned b1 = v >> 8;
++                     unsigned ci = (base_col + (b1 >> 4)) & 63u;
++                     unsigned bit = 1u << (b1 & 15u);
++                     if (clut_z[ci] & bit)  found |= VRAM_TEX_HAS_ZERO;
++                     if (clut_s0[ci] & bit) found |= VRAM_TEX_HAS_STP0;
++                     if (clut_s1[ci] & bit) found |= VRAM_TEX_HAS_STP1;
 +                  }
++                  if (found == res)
++                     break;
 +               }
 +            }
++            res = found;
 +         }
 +      }
 +   }
@@ -11576,39 +11806,52 @@ index 0442a38..05e7843 100644
 +      unsigned by0 = wy >> 3;
 +      unsigned by_end = (wy + h - 1u) >> 3;
 +      unsigned by, bx;
-+      bool blk_ok = true;
-+      for (by = by0; by <= by_end && blk_ok; by++)
++      bool all_known = true;
++      uint8_t blk_or = 0u;
++      for (by = by0; by <= by_end && all_known; by++)
 +      {
 +         unsigned rby = by & (NUM_BLOCKS_Y - 1u);
 +         for (bx = bx0; bx <= bx_end; bx++)
 +         {
 +            unsigned bidx = (rby << 7) | (bx & (NUM_BLOCKS_X - 1u));
 +            uint8_t f = self->vram_blk_flags[bidx];
-+            if (!(f & VRAM_BLK_KNOWN) || (f & VRAM_BLK_HAS_ZERO_WORD))
++            if (!(f & VRAM_BLK_KNOWN))
 +            {
-+               blk_ok = false;
++               all_known = false;
 +               break;
 +            }
++            blk_or |= f;
 +         }
 +      }
-+      if (blk_ok)
-+         needs = false;
-+      else if (self->vram_shadow && (uint32_t)w * (uint32_t)h <= 65536u &&
-+               renderer_vram_shadow_blocks_valid(self, wx, wy, w, h))
++      if (all_known)
 +      {
-+         unsigned dy, dx;
-+         needs = false;
-+         for (dy = 0u; dy < h && !needs; dy++)
++         res = (uint8_t)(((blk_or & VRAM_BLK_HAS_ZERO_WORD) ? VRAM_TEX_HAS_ZERO : 0u) |
++                         ((blk_or & VRAM_BLK_HAS_STP0_WORD) ? VRAM_TEX_HAS_STP0 : 0u) |
++                         ((blk_or & VRAM_BLK_HAS_STP1_WORD) ? VRAM_TEX_HAS_STP1 : 0u));
++      }
++      if ((res & (res - 1u)) != 0u && self->vram_shadow && (uint32_t)w * (uint32_t)h <= 65536u &&
++          renderer_vram_shadow_blocks_valid(self, wx, wy, w, h))
++      {
 +         {
-+            const uint16_t *row = self->vram_shadow + ((wy + dy) & (FB_HEIGHT - 1u)) * FB_WIDTH;
-+            for (dx = 0u; dx < w; dx++)
++            unsigned dy, dx;
++            uint8_t found = 0u;
++            for (dy = 0u; dy < h && found != res; dy++)
 +            {
-+               if (row[(wx + dx) & (FB_WIDTH - 1u)] == 0u)
++               const uint16_t *row = self->vram_shadow + ((wy + dy) & (FB_HEIGHT - 1u)) * FB_WIDTH;
++               for (dx = 0u; dx < w; dx++)
 +               {
-+                  needs = true;
-+                  break;
++                  uint16_t v = row[(wx + dx) & (FB_WIDTH - 1u)];
++                  if (v == 0u)
++                     found |= VRAM_TEX_HAS_ZERO;
++                  else if (v & 0x8000u)
++                     found |= VRAM_TEX_HAS_STP1;
++                  else
++                     found |= VRAM_TEX_HAS_STP0;
++                  if (found == res)
++                     break;
 +               }
 +            }
++            res = found;
 +         }
 +      }
 +   }
@@ -11622,11 +11865,11 @@ index 0442a38..05e7843 100644
 +   ce->pal_y = (uint16_t)pal_y;
 +   ce->shift = (uint8_t)shift;
 +   ce->u_rem = u_rem;
-+   ce->needs_alpha = needs ? 1u : 0u;
++   ce->needs_alpha = res;
 +   self->vram_cache_pages |= renderer_vram_rect_page_mask(wx, wy, w, h);
 +   if (shift != 0u)
 +      self->vram_cache_pages |= renderer_vram_rect_page_mask(pal_x, pal_y, shift == 1u ? 256u : 16u, 1u);
-+   return needs;
++   return (uint8_t)(res | (filter_forces_alpha ? VRAM_TEX_HAS_ZERO : 0u));
 +}
 +
 +/* --- GPU-written VRAM provenance (see vram_gpu_written) --- */
@@ -11811,21 +12054,21 @@ index 0442a38..05e7843 100644
     for (i = 0; i < count; i++)
        if (vertices[i].cf[0] != neutral ||
            vertices[i].cf[1] != neutral ||
-@@ -9112,10 +12429,11 @@ static bool vertices_have_neutral_modulation(const Vertex *vertices,
+@@ -9112,10 +12574,11 @@ static bool vertices_have_neutral_modulation(const Vertex *vertices,
  }
  
  static void renderer_build_attribs(Renderer *self, BufferVertex *output, const Vertex *vertices, unsigned count, HdTextureHandle *hd_texture_index_out,
 -   bool *filtering_out, bool *scaled_read_out, unsigned *shift_out, bool *offset_uv_out){
-+   bool *filtering_out, bool *scaled_read_out, uint8_t *scaled_src_out, unsigned *shift_out, bool *offset_uv_out, bool *alpha_test_out){
++   bool *filtering_out, bool *scaled_read_out, uint8_t *scaled_src_out, unsigned *shift_out, bool *offset_uv_out, uint8_t *tex_flags_out){
        int16_t param;
        float z;
 -   unsigned shift; bool filtering, scaled_read, offset_uv; HdTextureHandle hd_texture_index = hd_handle_make_none(); /* local working copies; written back to *_out at function end. hd_texture_index MUST be initialised: it is only assigned for textured primitives (hd_texture_vram.height > 0); untextured draws would otherwise write back an uninitialised garbage HD handle (benign zeros at -O0, real garbage at -O3 -> bogus handles -> stale-handle flood and crashes). */
 +      uint8_t scaled_src = 0;
-+   unsigned shift; bool filtering, scaled_read, offset_uv, alpha_test; HdTextureHandle hd_texture_index = hd_handle_make_none(); /* local working copies; written back to *_out at function end. hd_texture_index MUST be initialised: it is only assigned for textured primitives (hd_texture_vram.height > 0); untextured draws would otherwise write back an uninitialised garbage HD handle (benign zeros at -O0, real garbage at -O3 -> bogus handles -> stale-handle flood and crashes). */
++   unsigned shift; bool filtering, scaled_read, offset_uv; uint8_t tex_flags; HdTextureHandle hd_texture_index = hd_handle_make_none(); /* local working copies; written back to *_out at function end. hd_texture_index MUST be initialised: it is only assigned for textured primitives (hd_texture_vram.height > 0); untextured draws would otherwise write back an uninitialised garbage HD handle (benign zeros at -O0, real garbage at -O3 -> bogus handles -> stale-handle flood and crashes). */
     switch (self->render_state.texture_mode)
     {
     case TextureMode_Palette4bpp:
-@@ -9283,13 +12601,63 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
+@@ -9283,13 +12746,63 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
        else
           scaled_read = false;
     }
@@ -11891,7 +12134,7 @@ index 0442a38..05e7843 100644
  
     /* Look up the hd texture index This is done here at the end of the function
      * because the `allocate_depth` call above can call `reset_queue` which would
-@@ -9305,8 +12673,11 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
+@@ -9305,8 +12818,11 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
      * the retained copy (uPalette) instead of VRAM. Set right after
      * renderer_allocate_depth, which is what resolves it for this draw. */
     if (shift != 0 && self->atlas.palette_cache_saved)
@@ -11904,7 +12147,7 @@ index 0442a38..05e7843 100644
        bool fastpath_capable_out = false;
        bool cache_hit = false;
        hd_texture_index = renderer_get_hd_texture_index(self, &hd_texture_vram, &fastpath_capable_out, &cache_hit);
-@@ -9351,8 +12722,12 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
+@@ -9351,8 +12867,12 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
        }
        if (feedback)
        {
@@ -11918,15 +12161,15 @@ index 0442a38..05e7843 100644
           {
              static unsigned _fb_n;
              if (_fb_n < 8 || (_fb_n % 512) == 0)
-@@ -9405,14 +12780,17 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
+@@ -9405,14 +12925,20 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
  
        output[i].color[3] = self->render_state.force_mask_bit ? 1.0f : 0.0f;
     } }
 -   *hd_texture_index_out = hd_texture_index; *filtering_out = filtering; *scaled_read_out = scaled_read; *shift_out = shift; *offset_uv_out = offset_uv;
 +
-+   alpha_test = renderer_primitive_needs_alpha_test(self, shift, filtering,
++   tex_flags = renderer_primitive_classify_vram(self, shift, filtering,
 +         scaled_read, hd_texture_index, &sampled_vram);
-+   *hd_texture_index_out = hd_texture_index; *filtering_out = filtering; *scaled_read_out = scaled_read; *scaled_src_out = scaled_src; *shift_out = shift; *offset_uv_out = offset_uv; *alpha_test_out = alpha_test;
++   *hd_texture_index_out = hd_texture_index; *filtering_out = filtering; *scaled_read_out = scaled_read; *scaled_src_out = scaled_src; *shift_out = shift; *offset_uv_out = offset_uv; *tex_flags_out = tex_flags;
     }
     }
     }
@@ -11934,12 +12177,39 @@ index 0442a38..05e7843 100644
  
  static BufferVertexVec * renderer_select_pipeline(Renderer *self, unsigned prims, int scissor, HdTextureHandle hd_texture,
 -   bool filtering, bool scaled_read, unsigned shift, bool offset_uv){
-+   bool filtering, bool scaled_read, uint8_t scaled_src, unsigned shift, bool offset_uv, bool alpha_test){
++   bool filtering, bool scaled_read, uint8_t scaled_src, unsigned shift, bool offset_uv, uint8_t tex_flags,
++   bool *skip_semi_trans_out){
++   bool alpha_test = (tex_flags & VRAM_TEX_HAS_ZERO) != 0u;
++   *skip_semi_trans_out = false;
     /* For mask testing, force primitives through the serialized blend path. */
     if (self->render_state.mask_test)
        return NULL;
-@@ -9426,7 +12804,7 @@ static BufferVertexVec * renderer_select_pipeline(Renderer *self, unsigned prims
+@@ -9424,9 +12950,31 @@ static BufferVertexVec * renderer_select_pipeline(Renderer *self, unsigned prims
+    {
+       if (self->render_state.semi_transparent != SemiTransparentMode_None)
        {
++         bool has_stp0 = (tex_flags & VRAM_TEX_HAS_STP0) != 0u;
++         bool has_stp1 = (tex_flags & VRAM_TEX_HAS_STP1) != 0u;
++         /* RewindBox: exact STP (bit 15) classification for textured semi-trans:
++          * - No STP=1 texels (nearest): promote straight into opaque_textured
++          *   and skip the semi-transparent pass (depth LESS already rejects it;
++          *   unlocks Apple GPU Hardware HSR + Early-Z + opaque_cover).
++          * - No STP=0 texels: semi_transparent_opaque would discard 100% of
++          *   fragments; skip it completely (eliminates double geometry + OpKill). */
++         if (!has_stp1 && (!filtering || self->primitive_filter_mode == FilterMode_NearestNeighbor))
++         {
++            *skip_semi_trans_out = true;
++            if (!has_stp0)
++               return NULL;
++            { unsigned i; for (i = 0; i < prims; i++) {
++               PrimitiveInfo _pi = primitive_info_make(PrimitiveInfoVec_size(&self->queue.opaque_textured_scissor), scissor, hd_texture,
++                  filtering, scaled_read, scaled_src, shift, offset_uv, alpha_test);
++               PrimitiveInfoVec_push(&self->queue.opaque_textured_scissor, &_pi);
++            } }
++            return &self->queue.opaque_textured;
++         }
++         if (!has_stp0)
++            return NULL;
           { unsigned i; for (i = 0; i < prims; i++) {
              PrimitiveInfo _pi = primitive_info_make(PrimitiveInfoVec_size(&self->queue.semi_transparent_opaque_scissor), scissor, hd_texture,
 -               filtering, scaled_read, shift, offset_uv);
@@ -11947,7 +12217,7 @@ index 0442a38..05e7843 100644
              PrimitiveInfoVec_push(&self->queue.semi_transparent_opaque_scissor, &_pi);
           } }
           return &self->queue.semi_transparent_opaque;
-@@ -9435,7 +12813,7 @@ static BufferVertexVec * renderer_select_pipeline(Renderer *self, unsigned prims
+@@ -9435,7 +12983,7 @@ static BufferVertexVec * renderer_select_pipeline(Renderer *self, unsigned prims
        {
           { unsigned i; for (i = 0; i < prims; i++) {
              PrimitiveInfo _pi = primitive_info_make(PrimitiveInfoVec_size(&self->queue.opaque_textured_scissor), scissor, hd_texture,
@@ -11956,7 +12226,7 @@ index 0442a38..05e7843 100644
              PrimitiveInfoVec_push(&self->queue.opaque_textured_scissor, &_pi);
           } }
           return &self->queue.opaque_textured;
-@@ -9447,7 +12825,7 @@ static BufferVertexVec * renderer_select_pipeline(Renderer *self, unsigned prims
+@@ -9447,7 +12995,7 @@ static BufferVertexVec * renderer_select_pipeline(Renderer *self, unsigned prims
     {
        { unsigned i; for (i = 0; i < prims; i++) {
           PrimitiveInfo _pi = primitive_info_make(PrimitiveInfoVec_size(&self->queue.opaque_scissor), scissor, hd_texture,
@@ -11965,7 +12235,7 @@ index 0442a38..05e7843 100644
           PrimitiveInfoVec_push(&self->queue.opaque_scissor, &_pi);
        } }
        return &self->queue.opaque;
-@@ -9572,14 +12950,332 @@ static void renderer_build_line_quad(Renderer *self,
+@@ -9572,14 +13120,332 @@ static void renderer_build_line_quad(Renderer *self,
     }
  }
  
@@ -12305,7 +12575,7 @@ index 0442a38..05e7843 100644
  }
  
  static void renderer_draw_triangle(Renderer *self, const Vertex *vertices)
-@@ -9589,22 +13285,28 @@ static void renderer_draw_triangle(Renderer *self, const Vertex *vertices)
+@@ -9589,25 +13455,34 @@ static void renderer_draw_triangle(Renderer *self, const Vertex *vertices)
     if (!self->render_state.draw_rect.width || !self->render_state.draw_rect.height)
        return;
  
@@ -12319,11 +12589,14 @@ index 0442a38..05e7843 100644
     unsigned shift = 0;
     bool offset_uv = false;
 -   renderer_build_attribs(self, vert, vertices, 3, &hd_texture_index, &filtering, &scaled_read, &shift, &offset_uv);
-+   bool alpha_test = true;
-+   renderer_build_attribs(self, vert, vertices, 3, &hd_texture_index, &filtering, &scaled_read, &scaled_src, &shift, &offset_uv, &alpha_test);
++   uint8_t tex_flags = VRAM_TEX_ALL;
++   bool alpha_test;
++   bool skip_semi_trans = false;
++   renderer_build_attribs(self, vert, vertices, 3, &hd_texture_index, &filtering, &scaled_read, &scaled_src, &shift, &offset_uv, &tex_flags);
++   alpha_test = (tex_flags & VRAM_TEX_HAS_ZERO) != 0u;
     { const int scissor_index = self->queue.scissor_invariant ? -1 : (int)(Rect2DVec_size(&self->queue.scissors) - 1);
 -   BufferVertexVec *out = renderer_select_pipeline(self, 1, scissor_index, hd_texture_index, filtering, scaled_read, shift, offset_uv);
-+   BufferVertexVec *out = renderer_select_pipeline(self, 1, scissor_index, hd_texture_index, filtering, scaled_read, scaled_src, shift, offset_uv, alpha_test);
++   BufferVertexVec *out = renderer_select_pipeline(self, 1, scissor_index, hd_texture_index, filtering, scaled_read, scaled_src, shift, offset_uv, tex_flags, &skip_semi_trans);
     if (out)
     {
        {
@@ -12331,13 +12604,17 @@ index 0442a38..05e7843 100644
           for (i = 0; i < 3; i++) BufferVertexVec_push(out, &vert[i]);
        }
 +      if ((self->render_state.texture_mode == TextureMode_None || !alpha_test) &&
-+          self->render_state.semi_transparent == SemiTransparentMode_None &&
++          (self->render_state.semi_transparent == SemiTransparentMode_None || skip_semi_trans) &&
 +          !self->render_state.mask_test)
 +         renderer_track_opaque_triangle(self, vert);
     }
  
-    if (self->render_state.mask_test || self->render_state.semi_transparent != SemiTransparentMode_None)
-@@ -9624,15 +13326,16 @@ static void renderer_draw_triangle(Renderer *self, const Vertex *vertices)
+-   if (self->render_state.mask_test || self->render_state.semi_transparent != SemiTransparentMode_None)
++   if (!skip_semi_trans && (self->render_state.mask_test || self->render_state.semi_transparent != SemiTransparentMode_None))
+    {
+       if (filtering)
+          filtering = !renderer_get_filer_exclude(self, FilterExcludeOpaqueAndSemiTrans);
+@@ -9624,15 +13499,16 @@ static void renderer_draw_triangle(Renderer *self, const Vertex *vertices)
                                                 self->render_state.native_color,
                                                 filtering,
                                                 scaled_read,
@@ -12360,7 +12637,7 @@ index 0442a38..05e7843 100644
     }
     }
     }
-@@ -9645,7 +13348,7 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
+@@ -9645,7 +13521,7 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
     if (!self->render_state.draw_rect.width || !self->render_state.draw_rect.height)
        return;
  
@@ -12369,7 +12646,7 @@ index 0442a38..05e7843 100644
  
     /* build_attribs may flush the queues, thus calling reset_queue and
      * invalidating any pre-existing HdTextureHandle. self->tracker.no_hd_texture
-@@ -9657,11 +13360,13 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
+@@ -9657,11 +13533,16 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
     hd_texture_index = hd_handle_make_none();
     { bool filtering = false;
     bool scaled_read = false;
@@ -12377,26 +12654,33 @@ index 0442a38..05e7843 100644
     unsigned shift = 0;
     bool offset_uv = false;
 -   renderer_build_attribs(self, vert, vertices, 4, &hd_texture_index, &filtering, &scaled_read, &shift, &offset_uv);
-+   bool alpha_test = true;
-+   renderer_build_attribs(self, vert, vertices, 4, &hd_texture_index, &filtering, &scaled_read, &scaled_src, &shift, &offset_uv, &alpha_test);
++   uint8_t tex_flags = VRAM_TEX_ALL;
++   bool alpha_test;
++   bool skip_semi_trans = false;
++   renderer_build_attribs(self, vert, vertices, 4, &hd_texture_index, &filtering, &scaled_read, &scaled_src, &shift, &offset_uv, &tex_flags);
++   alpha_test = (tex_flags & VRAM_TEX_HAS_ZERO) != 0u;
     { const int scissor_index = self->queue.scissor_invariant ? -1 : (int)(Rect2DVec_size(&self->queue.scissors) - 1);
 -   BufferVertexVec *out = renderer_select_pipeline(self, 2, scissor_index, hd_texture_index, filtering, scaled_read, shift, offset_uv);
-+   BufferVertexVec *out = renderer_select_pipeline(self, 2, scissor_index, hd_texture_index, filtering, scaled_read, scaled_src, shift, offset_uv, alpha_test);
++   BufferVertexVec *out = renderer_select_pipeline(self, 2, scissor_index, hd_texture_index, filtering, scaled_read, scaled_src, shift, offset_uv, tex_flags, &skip_semi_trans);
  
     if (out)
     {
-@@ -9671,6 +13376,10 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
+@@ -9671,9 +13552,13 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
        BufferVertexVec_push(out, &vert[3]);
        BufferVertexVec_push(out, &vert[2]);
        BufferVertexVec_push(out, &vert[1]);
 +      if ((self->render_state.texture_mode == TextureMode_None || !alpha_test) &&
-+          self->render_state.semi_transparent == SemiTransparentMode_None &&
++          (self->render_state.semi_transparent == SemiTransparentMode_None || skip_semi_trans) &&
 +          !self->render_state.mask_test)
 +         renderer_track_opaque_quad(self, vert);
     }
  
-    if (self->render_state.mask_test || self->render_state.semi_transparent != SemiTransparentMode_None)
-@@ -9685,8 +13394,10 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
+-   if (self->render_state.mask_test || self->render_state.semi_transparent != SemiTransparentMode_None)
++   if (!skip_semi_trans && (self->render_state.mask_test || self->render_state.semi_transparent != SemiTransparentMode_None))
+    {
+       if (filtering)
+          filtering = !renderer_get_filer_exclude(self, FilterExcludeOpaqueAndSemiTrans);
+@@ -9685,8 +13570,10 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
           self->render_state.native_color,
           filtering,
           scaled_read,
@@ -12408,7 +12692,7 @@ index 0442a38..05e7843 100644
        BufferVertexVec_push(&self->queue.semi_transparent, &vert[0]);
        BufferVertexVec_push(&self->queue.semi_transparent, &vert[1]);
        BufferVertexVec_push(&self->queue.semi_transparent, &vert[2]);
-@@ -9696,8 +13407,8 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
+@@ -9696,8 +13583,8 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
        SemiTransparentStateVec_push(&self->queue.semi_transparent_state, &state);
        SemiTransparentStateVec_push(&self->queue.semi_transparent_state, &state);
  
@@ -12419,7 +12703,7 @@ index 0442a38..05e7843 100644
        }
     }
     }
-@@ -9711,7 +13422,7 @@ static void renderer_clear_quad(Renderer *self,
+@@ -9711,7 +13598,7 @@ static void renderer_clear_quad(Renderer *self,
  {
     float z;
     TextureMode old;
@@ -12428,7 +12712,7 @@ index 0442a38..05e7843 100644
     old = fbatlas_set_texture_mode(&self->atlas, TextureMode_None);
     z   = renderer_allocate_depth(self, Domain_Unscaled, rect);
     fbatlas_set_texture_mode(&self->atlas, old);
-@@ -9737,14 +13448,15 @@ static void renderer_clear_quad(Renderer *self,
+@@ -9737,14 +13624,15 @@ static void renderer_clear_quad(Renderer *self,
     BufferVertexVec_push(&self->queue.opaque, &pos2);
     BufferVertexVec_push(&self->queue.opaque, &pos1);
     {
@@ -12446,11 +12730,19 @@ index 0442a38..05e7843 100644
     if (candidate)
        {
           ClearCandidate _vpush = { *rect, fb_color, z };
-@@ -9796,108 +13508,991 @@ static void renderer_preserve_palette(Renderer *self,
-    extent.width = first; extent.height = 1; extent.depth = 1;
-    commandbuffer_copy_image(cbh_get(&self->cmd), dst, src, &dst_offset, &src_offset, &extent);
+@@ -9791,113 +13679,1000 @@ static void renderer_preserve_palette(Renderer *self,
+          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
+          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
  
--   if (first < width)
+-   first = width < FB_WIDTH - x ? width : FB_WIDTH - x;
+-   src_offset.x = (int32_t)x; src_offset.y = (int32_t)y; src_offset.z = 0;
+-   extent.width = first; extent.height = 1; extent.depth = 1;
+-   commandbuffer_copy_image(cbh_get(&self->cmd), dst, src, &dst_offset, &src_offset, &extent);
++   first = width < FB_WIDTH - x ? width : FB_WIDTH - x;
++   src_offset.x = (int32_t)x; src_offset.y = (int32_t)y; src_offset.z = 0;
++   extent.width = first; extent.height = 1; extent.depth = 1;
++   commandbuffer_copy_image(cbh_get(&self->cmd), dst, src, &dst_offset, &src_offset, &extent);
++
 +   if (first < width)
 +   {
 +      /* The row wraps at the VRAM edge, as the software fetch does. */
@@ -13030,10 +13322,14 @@ index 0442a38..05e7843 100644
 +          * per-frame bounding-box height jitter (e.g. 232/236/240) reuses the
 +          * exact same RedirectSlot and transient depth buffer with zero
 +          * mid-gameplay MTLTexture reallocations. */
-+         unsigned bw = (shift_span_w <= 320u) ? 320u :
++         unsigned bw = (shift_span_w <= 64u)  ? 64u  :
++                       (shift_span_w <= 128u) ? 128u :
++                       (shift_span_w <= 320u) ? 320u :
 +                       (shift_span_w <= 512u) ? 512u :
 +                       (shift_span_w <= 640u) ? 640u : FB_WIDTH;
-+         unsigned bh = (shift_span_h <= 256u) ? 256u :
++         unsigned bh = (shift_span_h <= 64u)  ? 64u  :
++                       (shift_span_h <= 128u) ? 128u :
++                       (shift_span_h <= 256u) ? 256u :
 +                       (shift_span_h <= 480u) ? 480u : FB_HEIGHT;
 +         img_w = bw * self->scaling;
 +         img_h = bh * self->scaling;
@@ -13195,7 +13491,8 @@ index 0442a38..05e7843 100644
 +         }
 +      }
 +   }
-+
+ 
+-   if (first < width)
 +   /* Materialize any other active slot overlapped by this pass's destination rect. */
 +   for (s = 0; s < REDIRECT_SLOTS; s++)
     {
@@ -13525,7 +13822,7 @@ index 0442a38..05e7843 100644
     info.num_color_attachments = 1;
     info.store_attachments = 1 << 0;
     info.op_flags = RENDER_PASS_OP_CLEAR_DEPTH_STENCIL_BIT;
-@@ -9907,8 +14502,6 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
+@@ -9907,8 +14682,6 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
     info.subpasses = &subpass;
     subpass.num_color_attachments = 1;
  
@@ -13534,7 +13831,7 @@ index 0442a38..05e7843 100644
     subpass.color_attachments[0] = 0;
     if (self->render_pass_is_feedback)
     {
-@@ -9922,14 +14515,79 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
+@@ -9922,14 +14695,79 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
        fbcolor_to_rgba32f(info.clear_color[0].float32, clear_candidate->color);
        info.clear_attachments = 1 << 0;
     }
@@ -13618,7 +13915,7 @@ index 0442a38..05e7843 100644
  
     /* The primitives in this pass may sample the scaled framebuffer as a texture
      * (scaled_read: a primitive that textures from previously-rendered content),
-@@ -9941,18 +14599,37 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
+@@ -9941,18 +14779,37 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
      * STORAGE_WRITE). Order the compute writes before the pass reads them. One
      * memory barrier per render-pass flush; the GENERAL->GENERAL layout is
      * unchanged so no decompress/transition cost is incurred. */
@@ -13664,7 +13961,7 @@ index 0442a38..05e7843 100644
     renderer_render_opaque_primitives(self);
     renderer_render_opaque_texture_primitives(self);
     renderer_render_semi_transparent_opaque_texture_primitives(self);
-@@ -9960,35 +14637,86 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
+@@ -9960,35 +14817,86 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
  
     commandbuffer_end_render_pass(cbh_get(&self->cmd));
  
@@ -13762,7 +14059,7 @@ index 0442a38..05e7843 100644
     else
        commandbuffer_set_texture_view_stock(cbh_get(&self->cmd), 0, 0, image_get_view(ih_get(&self->framebuffer)), StockSampler_NearestClamp);
     if (textured)
-@@ -10007,12 +14735,18 @@ static void renderer_dispatch_set_scaled_read_texture(Renderer *self,
+@@ -10007,12 +14915,18 @@ static void renderer_dispatch_set_scaled_read_texture(Renderer *self,
  static bool renderer_primitive_info_sort_gt(const PrimitiveInfo *a,
        const PrimitiveInfo *b)
  {
@@ -13781,7 +14078,7 @@ index 0442a38..05e7843 100644
     if (a->filtering != b->filtering)
        return a->filtering > b->filtering;
     if (hd_handle_ne(&a->hd_texture_index, &b->hd_texture_index))
-@@ -10038,54 +14772,111 @@ static void renderer_dispatch(Renderer *self,
+@@ -10038,54 +14952,111 @@ static void renderer_dispatch(Renderer *self,
        PrimitiveInfoVec *scissors,
        bool textured){
     unsigned to_draw;
@@ -13910,7 +14207,7 @@ index 0442a38..05e7843 100644
           commandbuffer_draw(cbh_get(&self->cmd), 3 * to_draw, 1, 3 * last_draw, 0);
           last_draw = i;
  
-@@ -10096,14 +14887,17 @@ static void renderer_dispatch(Renderer *self,
+@@ -10096,14 +15067,17 @@ static void renderer_dispatch(Renderer *self,
           if (hd_handle_ne(&(*PrimitiveInfoVec_at(scissors, i)).hd_texture_index, &hd_texture)) {
              hd_texture = (*PrimitiveInfoVec_at(scissors, i)).hd_texture_index;
              renderer_hd_texture_uniforms(self, hd_texture);
@@ -13930,7 +14227,7 @@ index 0442a38..05e7843 100644
           }
           if ((*PrimitiveInfoVec_at(scissors, i)).shift != shift) {
              shift = (*PrimitiveInfoVec_at(scissors, i)).shift;
-@@ -10113,14 +14907,18 @@ static void renderer_dispatch(Renderer *self,
+@@ -10113,14 +15087,18 @@ static void renderer_dispatch(Renderer *self,
              offset_uv = (*PrimitiveInfoVec_at(scissors, i)).offset_uv;
              commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_OffsetUV, (int)offset_uv);
           }
@@ -13950,7 +14247,7 @@ index 0442a38..05e7843 100644
  }
  
  static void renderer_render_opaque_primitives(Renderer *self){
-@@ -10156,20 +14954,20 @@ static void renderer_hd_texture_uniforms(Renderer *self,
+@@ -10156,20 +15134,20 @@ static void renderer_hd_texture_uniforms(Renderer *self,
        int32_t texel_rect_width;
        int32_t texel_rect_height;
     };
@@ -13979,7 +14276,7 @@ index 0442a38..05e7843 100644
     if (hd_img)
        image_release_reference(hd_img);
     hd.texture = NULL;
-@@ -10239,6 +15037,7 @@ static bool renderer_semi_trans_batch_wants_sub_floor(const Renderer *self,
+@@ -10239,6 +15217,7 @@ static bool renderer_semi_trans_batch_wants_sub_floor(const Renderer *self,
   * re-set by the next renderer_semi_transparent_set_state call. */
  static void renderer_emit_sub_floor(Renderer *self, unsigned first_vertex)
  {
@@ -13987,7 +14284,7 @@ index 0442a38..05e7843 100644
     commandbuffer_set_program(cbh_get(&self->cmd), self->pipelines.flat_floor);
     commandbuffer_set_blend_enable(cbh_get(&self->cmd), true);
     commandbuffer_set_blend_op(cbh_get(&self->cmd), VK_BLEND_OP_MAX, VK_BLEND_OP_MAX);
-@@ -10262,7 +15061,9 @@ static void renderer_emit_sub_floor(Renderer *self, unsigned first_vertex)
+@@ -10262,7 +15241,9 @@ static void renderer_emit_sub_floor(Renderer *self, unsigned first_vertex)
  static void renderer_emit_sub_ceiling(Renderer *self, const SemiTransparentState *state,
        unsigned first_prim, unsigned count)
  {
@@ -13998,7 +14295,7 @@ index 0442a38..05e7843 100644
        ? (state->scaled_read ? self->pipelines.textured_ceiling_scaled : self->pipelines.textured_ceiling_unscaled)
        : self->pipelines.flat_ceiling;
     commandbuffer_set_program(cbh_get(&self->cmd), prog);
-@@ -10276,6 +15077,45 @@ static void renderer_emit_sub_ceiling(Renderer *self, const SemiTransparentState
+@@ -10276,6 +15257,45 @@ static void renderer_emit_sub_ceiling(Renderer *self, const SemiTransparentState
     commandbuffer_set_specialization_constant_mask(cbh_get(&self->cmd), -1);
  }
  
@@ -14044,30 +14341,16 @@ index 0442a38..05e7843 100644
  static void renderer_render_semi_transparent_primitives(Renderer *self){
     SemiTransparentState last_state;
     unsigned to_draw;
-@@ -10341,34 +15181,46 @@ static void renderer_render_semi_transparent_primitives(Renderer *self){
-          fv[fi].z = 0.5f;
-          fv[fi].w = 1.0f;
-       }
--   }
--
--   last_state = *SemiTransparentStateVec_at(&self->queue.semi_transparent_state, 0);
--
--   renderer_semi_transparent_set_state(self, &last_state);
--
--   /* These pixels are blended, so we have to render them in-order.
+@@ -10348,27 +15368,39 @@ static void renderer_render_semi_transparent_primitives(Renderer *self){
+    renderer_semi_transparent_set_state(self, &last_state);
+ 
+    /* These pixels are blended, so we have to render them in-order.
 -    * Batch up as long as we can. */
 -   { unsigned i; for (i = 1; i < prims; i++) {
 -      /* Preserve per-primitive boundaries for feedback reads and native-
 -       * colour draws; later primitives may overlap earlier ones. */
 -      if (renderer_semi_trans_needs_separate_draw(self, &last_state) ||
 -          !semi_transparent_state_eq(&last_state, SemiTransparentStateVec_at(&self->queue.semi_transparent_state, i)))
-+   }
-+
-+   last_state = *SemiTransparentStateVec_at(&self->queue.semi_transparent_state, 0);
-+
-+   renderer_semi_transparent_set_state(self, &last_state);
-+
-+   /* These pixels are blended, so we have to render them in-order.
 +    * Batch up as long as we can. Feedback primitives with identical state and
 +    * strictly disjoint screen coverage (e.g. convex quad halves or separate
 +    * sprites/particles) share a draw call without an intervening pixel barrier. */
@@ -14115,7 +14398,7 @@ index 0442a38..05e7843 100644
           if (renderer_semi_trans_batch_wants_sub_floor(self, &last_state))
              renderer_emit_sub_ceiling(self, &last_state, last_draw_offset, to_draw);
           commandbuffer_draw(cbh_get(&self->cmd), to_draw * 3, 1, last_draw_offset * 3, 0);
-@@ -10378,7 +15230,7 @@ static void renderer_render_semi_transparent_primitives(Renderer *self){
+@@ -10378,7 +15410,7 @@ static void renderer_render_semi_transparent_primitives(Renderer *self){
              renderer_emit_sub_floor(self, nverts);
           last_draw_offset = i;
  
@@ -14124,7 +14407,7 @@ index 0442a38..05e7843 100644
           renderer_semi_transparent_set_state(self, &last_state);
        }
     } }
-@@ -10410,6 +15262,49 @@ static void renderer_flush_blit(Renderer *self,
+@@ -10410,6 +15442,49 @@ static void renderer_flush_blit(Renderer *self,
  
     if (scaled)
     {
@@ -14174,7 +14457,7 @@ index 0442a38..05e7843 100644
        if (self->msaa > 1)
        {
           commandbuffer_set_storage_texture(cbh_get(&self->cmd), 0, 0, image_get_view(ih_get(&self->scaled_framebuffer_msaa)));
-@@ -10434,6 +15329,7 @@ static void renderer_flush_blit(Renderer *self,
+@@ -10434,6 +15509,7 @@ static void renderer_flush_blit(Renderer *self,
        void *ptr = commandbuffer_allocate_constant_data(cbh_get(&self->cmd), 1, 0, to_blit * sizeof(BlitInfo));
        memcpy(ptr, BlitInfoVec_data((struct BlitInfoVec *)infos) + i, to_blit * sizeof(BlitInfo));
        commandbuffer_dispatch(cbh_get(&self->cmd), scale, scale, to_blit);
@@ -14182,7 +14465,7 @@ index 0442a38..05e7843 100644
     } }
  }
  
-@@ -10447,6 +15343,7 @@ static void renderer_blit_vram(Renderer *self,
+@@ -10447,6 +15523,7 @@ static void renderer_blit_vram(Renderer *self,
      * content whether or not the source blocks were marked. */
     vram_prov_op(self, (int)dst->x, (int)dst->y,
           (int)dst->width, (int)dst->height, 1);
@@ -14190,7 +14473,7 @@ index 0442a38..05e7843 100644
  
     /* Happens a lot in Square games for some reason. */
     if (rect_eq(dst, src))
-@@ -10460,7 +15357,7 @@ static void renderer_blit_vram(Renderer *self,
+@@ -10460,7 +15537,7 @@ static void renderer_blit_vram(Renderer *self,
        "renderer_blit_vram(self, dst={%i, %i, %i x %i}, src={%i, %i, %i x %i}).\n", dst->x, dst->y, dst->width, dst->height, src->x, src->y, src->width, src->height
     );
  #endif
@@ -14199,7 +14482,7 @@ index 0442a38..05e7843 100644
     domain = fbatlas_blit_vram(&self->atlas, dst, src);
  
     if (self->texture_tracking_enabled) {
-@@ -10488,9 +15385,16 @@ static void renderer_blit_vram(Renderer *self,
+@@ -10488,9 +15565,16 @@ static void renderer_blit_vram(Renderer *self,
           { src->x, src->y }, { dst->x, dst->y }, { dst->width, dst->height }, (int)(factor),
        };
        commandbuffer_push_constants(cbh_get(&self->cmd), &push, 0, sizeof(push));
@@ -14216,7 +14499,7 @@ index 0442a38..05e7843 100644
           if (self->msaa > 1)
           {
              commandbuffer_set_storage_texture(cbh_get(&self->cmd), 0, 0, image_get_view(ih_get(&self->scaled_framebuffer_msaa)));
-@@ -10514,6 +15418,7 @@ static void renderer_blit_vram(Renderer *self,
+@@ -10514,6 +15598,7 @@ static void renderer_blit_vram(Renderer *self,
                                         self->pipelines.blit_vram_cached_unscaled);
           commandbuffer_dispatch(cbh_get(&self->cmd), factor, factor, 1);
        }
@@ -14224,7 +14507,7 @@ index 0442a38..05e7843 100644
        /* LOG("Intersecting blit_vram, hitting slow path (src: %u, %u, dst: %u,
         * %u, size: %u, %u)\n", src.x, src.y, dst.x, dst.y, dst.width,
         * dst.height); */
-@@ -10523,18 +15428,164 @@ static void renderer_blit_vram(Renderer *self,
+@@ -10523,18 +15608,164 @@ static void renderer_blit_vram(Renderer *self,
     {
        if (domain == Domain_Scaled)
        {
@@ -14401,7 +14684,7 @@ index 0442a38..05e7843 100644
        }
        else
        {
-@@ -10765,17 +15816,85 @@ static TTGpuBackend vk_tt_make_backend(Renderer *self)
+@@ -10765,17 +15996,110 @@ static TTGpuBackend vk_tt_make_backend(Renderer *self)
     return vt;
  }
  
@@ -14415,6 +14698,31 @@ index 0442a38..05e7843 100644
 +   *out_texel_offset = 0u;
 +   renderer_invalidate_scanout_rect(self, rect);
 +   renderer_invalidate_mip_rect(self, rect);
++   /* RewindBox: an unmasked CPU->VRAM upload completely covering a RedirectSlot
++    * (e.g. savestate restore 1024x512 or full-buffer upload) overwrites it in
++    * Domain_Unscaled immediately; drop the dead slot instead of materializing
++    * it and permanently allocating a 300-512 MiB uncompressed scaled_framebuffer. */
++   if (!self->render_state.mask_test)
++   {
++      unsigned rx = rect->x & (FB_WIDTH - 1u);
++      unsigned ry = rect->y & (FB_HEIGHT - 1u);
++      unsigned s;
++      for (s = 0u; s < REDIRECT_SLOTS; s++)
++      {
++         const TTRect *sr = &self->redirect_slots[s].rect;
++         bool cov_x, cov_y;
++         if (!sr->width)
++            continue;
++         cov_x = (rect->width >= FB_WIDTH) ||
++                 (rx <= sr->x && rx + rect->width >= sr->x + sr->width) ||
++                 (rx + rect->width > FB_WIDTH && (rx + rect->width - FB_WIDTH) >= sr->x + sr->width);
++         cov_y = (rect->height >= FB_HEIGHT) ||
++                 (ry <= sr->y && ry + rect->height >= sr->y + sr->height) ||
++                 (ry + rect->height > FB_HEIGHT && (ry + rect->height - FB_HEIGHT) >= sr->y + sr->height);
++         if (cov_x && cov_y)
++            self->redirect_slots[s].rect.width = 0u;
++      }
++   }
 +   renderer_materialize_intersecting_redirects(self, rect);
     fbatlas_load_image(&self->atlas, rect);
     /* CPU-uploaded pixels replace any GPU-written provenance. */
@@ -14491,7 +14799,7 @@ index 0442a38..05e7843 100644
     { BufferCreateInfo buffer_create_info;
     buffer_create_info.domain = BufferDomain_Host;
     buffer_create_info.size = size;
-@@ -10793,6 +15912,7 @@ static BufferHandle renderer_copy_cpu_to_vram(Renderer *self, const TTRect *rect
+@@ -10793,6 +16117,7 @@ static BufferHandle renderer_copy_cpu_to_vram(Renderer *self, const TTRect *rect
     };
  
     renderer_ensure_command_buffer(self);
@@ -14499,7 +14807,7 @@ index 0442a38..05e7843 100644
     commandbuffer_set_program(cbh_get(&self->cmd), self->render_state.mask_test ? self->pipelines.copy_to_vram_masked : self->pipelines.copy_to_vram);
     commandbuffer_set_storage_texture(cbh_get(&self->cmd), 0, 0, image_get_view(ih_get(&self->framebuffer)));
  
-@@ -10813,6 +15933,7 @@ static BufferHandle renderer_copy_cpu_to_vram(Renderer *self, const TTRect *rect
+@@ -10813,6 +16138,7 @@ static BufferHandle renderer_copy_cpu_to_vram(Renderer *self, const TTRect *rect
           { struct Push push = { small_rect, 0, self->render_state.force_mask_bit ? 0x8000u : 0u };
           commandbuffer_push_constants(cbh_get(&self->cmd), &push, 0, sizeof(push));
           commandbuffer_dispatch(cbh_get(&self->cmd), (small_rect.width + 7) >> 3, (small_rect.height + 7) >> 3, 1);
@@ -14507,7 +14815,7 @@ index 0442a38..05e7843 100644
           bvh_reset(&view);
           }
           }
-@@ -10833,6 +15954,7 @@ static BufferHandle renderer_copy_cpu_to_vram(Renderer *self, const TTRect *rect
+@@ -10833,6 +16159,7 @@ static BufferHandle renderer_copy_cpu_to_vram(Renderer *self, const TTRect *rect
  
        /* TODO: Batch up work. */
        commandbuffer_dispatch(cbh_get(&self->cmd), (rect->width + 7) >> 3, (rect->height + 7) >> 3, 1);
@@ -14515,7 +14823,7 @@ index 0442a38..05e7843 100644
        bvh_reset(&view);
        }
     }
-@@ -10848,18 +15970,25 @@ static void renderer_fini(Renderer *self)
+@@ -10848,18 +16175,25 @@ static void renderer_fini(Renderer *self)
     renderer_flush(self);
     texture_tracker_free(self->tracker); /* heap tracker: explicit teardown */
     self->tracker = NULL;
@@ -14543,7 +14851,7 @@ index 0442a38..05e7843 100644
     /* Analog path intermediates. These are recreated every frame, so ih_move
      * drops the previous one and nothing accumulates while running - but this
      * list is what releases the last set, and it is maintained by hand. */
-@@ -10869,6 +15998,11 @@ static void renderer_fini(Renderer *self)
+@@ -10869,6 +16203,11 @@ static void renderer_fini(Renderer *self)
     ih_reset(&self->analog_dec);
     ih_reset(&self->analog_rgb);
     ih_reset(&self->analog_out);
@@ -14555,7 +14863,7 @@ index 0442a38..05e7843 100644
     bh_reset(&self->quad);
     imageview_vec_destroy(&self->scaled_views); /* release scaled image views (was member teardown) */
     /* Free the per-frame draw-self->queue arrays (POD_VEC backing storage). */
-@@ -10889,6 +16023,8 @@ static void renderer_fini(Renderer *self)
+@@ -10889,6 +16228,8 @@ static void renderer_fini(Renderer *self)
     BlitInfoVec_free_storage(&self->queue.unscaled_masked_blits);
     Rect2DVec_free_storage(&self->queue.scissors);
     ClearCandidateVec_free_storage(&self->queue.clear_candidates);
@@ -14564,7 +14872,7 @@ index 0442a38..05e7843 100644
  }
  
  static bool renderer_is_valid(const Renderer *self) { return self->valid; }
-@@ -10916,8 +16052,32 @@ static void renderer_reset_queue(Renderer *self)
+@@ -10916,8 +16257,32 @@ static void renderer_reset_queue(Renderer *self)
     PrimitiveInfoVec_clear(&self->queue.semi_transparent_opaque_scissor);
     ClearCandidateVec_clear(&self->queue.clear_candidates);
     Rect2DVec_clear(&self->queue.scaled_texture_reads);
@@ -14597,7 +14905,7 @@ index 0442a38..05e7843 100644
  
     renderer_reset_scissor_queue(self);
  
-@@ -10930,7 +16090,7 @@ static void renderer_semi_transparent_set_state(Renderer *self,
+@@ -10930,7 +16295,7 @@ static void renderer_semi_transparent_set_state(Renderer *self,
        const SemiTransparentState *state){
     if (state->scaled_read)
        commandbuffer_set_texture_view_stock(cbh_get(&self->cmd), 0, 0,
@@ -14606,7 +14914,7 @@ index 0442a38..05e7843 100644
     else
        commandbuffer_set_texture_view_stock(cbh_get(&self->cmd), 0, 0, image_get_view(ih_get(&self->framebuffer)), StockSampler_NearestClamp);
     renderer_hd_texture_uniforms(self, state->hd_texture_index);
-@@ -10955,6 +16115,16 @@ static void renderer_semi_transparent_set_state(Renderer *self,
+@@ -10955,6 +16320,16 @@ static void renderer_semi_transparent_set_state(Renderer *self,
      * everywhere else. 1 = check-mask (historical behaviour), 0 = the routed
      * non-masked subtractive case. */
     commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_MaskTest, state->masked ? 1 : 0);
@@ -14623,7 +14931,7 @@ index 0442a38..05e7843 100644
  
     if (state->scissor_index < 0)
        commandbuffer_set_scissor(cbh_get(&self->cmd), &self->queue.default_scissor);
-@@ -12439,7 +17609,7 @@ static void alloc_init(struct Allocator *self)
+@@ -12439,7 +17814,7 @@ static void alloc_init(struct Allocator *self)
     self->global_allocator = NULL;
     self->memory_type = 0;
  
@@ -14632,7 +14940,7 @@ index 0442a38..05e7843 100644
        classallocator_set_parent(&self->classes[i], &self->classes[i + 1]);
  
     classallocator_set_tiling_mask(alloc_get_class_allocator(self, MEMORY_CLASS_SMALL), ~0u);
-@@ -12450,10 +17620,13 @@ static void alloc_init(struct Allocator *self)
+@@ -12450,10 +17825,13 @@ static void alloc_init(struct Allocator *self)
     classallocator_set_sub_block_size(alloc_get_class_allocator(self, MEMORY_CLASS_SMALL), 128);
     classallocator_set_sub_block_size(alloc_get_class_allocator(self, MEMORY_CLASS_MEDIUM), 128 * BLOCK_NUM_SUB_BLOCKS); /* 4K */
  
@@ -14648,7 +14956,7 @@ index 0442a38..05e7843 100644
  }
  
  /* Teardown counterpart to alloc_init. Each class allocator owns a MiniHeap
-@@ -14066,6 +19239,11 @@ static uint32_t *stackalloc_u32_allocate_cleared(struct StackAllocatorU32 *a,
+@@ -14066,6 +19444,11 @@ static uint32_t *stackalloc_u32_allocate_cleared(struct StackAllocatorU32 *a,
           self->attachments[self->num_attachments++] = att;
        }
  
@@ -14660,7 +14968,7 @@ index 0442a38..05e7843 100644
        { VkFramebufferCreateInfo fb_info = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
        fb_info.renderPass = render_pass_get_render_pass(rp);
        fb_info.attachmentCount = num_views;
-@@ -14112,6 +19290,8 @@ static uint32_t *stackalloc_u32_allocate_cleared(struct StackAllocatorU32 *a,
+@@ -14112,6 +19495,8 @@ static uint32_t *stackalloc_u32_allocate_cleared(struct StackAllocatorU32 *a,
           hasher_u64(&h, info->depth_stencil->cookie_base.cookie);
  
        hasher_u32(&h, info->layer);
@@ -14669,7 +14977,7 @@ index 0442a38..05e7843 100644
  
        hash = hasher_get(&h);
  
-@@ -14201,6 +19381,9 @@ static VkOffset3D cb_add_offset(const VkOffset3D *a, const VkOffset3D *b)
+@@ -14201,6 +19586,9 @@ static VkOffset3D cb_add_offset(const VkOffset3D *a, const VkOffset3D *b)
        self->dirty_vbos  = 0;
        self->active_vbos = 0;
        self->is_compute  = true;
@@ -14679,7 +14987,7 @@ index 0442a38..05e7843 100644
        memset(&self->potential_static_state, 0, sizeof(self->potential_static_state));
  
        /* vbo_block/ubo_block are plain BufferBlock structs now; the old default
-@@ -14613,6 +19796,9 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -14613,6 +20001,9 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
  
        self->current_contents = contents;
        commandbuffer_begin_graphics(self);
@@ -14689,7 +14997,7 @@ index 0442a38..05e7843 100644
        }
     }
  
-@@ -14920,7 +20106,40 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -14920,7 +20311,40 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
        hasher_u64(&h, self->compatible_render_pass->intrusive_node.key);
        hasher_u32(&h, self->current_subpass);
        hasher_u64(&h, self->current_program->intrusive_node.key);
@@ -14731,7 +15039,7 @@ index 0442a38..05e7843 100644
  
        if (self->static_state.state.blend_enable)
        {
-@@ -14970,10 +20189,20 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -14970,10 +20394,20 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
           const VkPushConstantRange *range = &pipeline_layout_get_resource_layout(self->current_layout)->push_constant_range;
           if (range->stageFlags != 0)
           {
@@ -14752,7 +15060,7 @@ index 0442a38..05e7843 100644
           }
        }
     }
-@@ -15004,10 +20233,20 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -15004,10 +20438,20 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
           const VkPushConstantRange *range = &pipeline_layout_get_resource_layout(self->current_layout)->push_constant_range;
           if (range->stageFlags != 0)
           {
@@ -14773,7 +15081,7 @@ index 0442a38..05e7843 100644
           }
        }
  
-@@ -15079,6 +20318,11 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -15079,6 +20523,11 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
        VK_ASSERT(self->framebuffer);
        VK_ASSERT(rect->offset.x >= 0);
        VK_ASSERT(rect->offset.y >= 0);
@@ -14785,7 +15093,7 @@ index 0442a38..05e7843 100644
        self->scissor = *rect;
        commandbuffer_set_dirty(self, COMMAND_BUFFER_DIRTY_SCISSOR_BIT);
     }
-@@ -15089,6 +20333,8 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -15089,6 +20538,8 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
           VkDeviceSize range)
     {
        VK_ASSERT(offset + range <= VULKAN_PUSH_CONSTANT_SIZE);
@@ -14794,7 +15102,7 @@ index 0442a38..05e7843 100644
        memcpy(self->bindings.push_constant_data + offset, data, range);
        commandbuffer_set_dirty(self, COMMAND_BUFFER_DIRTY_PUSH_CONSTANTS_BIT);
     }
-@@ -15537,8 +20783,37 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -15537,8 +20988,37 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
           vkUpdateDescriptorSets(device_get_device(self->device), write_count, writes, 0, NULL);
        }
  
@@ -14834,7 +15142,7 @@ index 0442a38..05e7843 100644
     }
  
     static void commandbuffer_flush_descriptor_sets(struct CommandBuffer *self)
-@@ -16830,7 +22105,7 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -16830,7 +22310,7 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
        deviceallocator_set_supports_dedicated_allocation(&self->managers.memory, self->ext.supports_dedicated);
        semaphoremanager_init(&self->managers.semaphore, self->device);
        fencemanager_init(&self->managers.fence, self->device);
@@ -14843,7 +15151,7 @@ index 0442a38..05e7843 100644
        bufferpool_init(&self->managers.ubo, self, 256 * 1024, max_((VkDeviceSize)16u, self->gpu_props.limits.minUniformBufferOffsetAlignment),
              VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     }
-@@ -17913,7 +23188,7 @@ static void device_next_frame_context(Device *self)
+@@ -17913,7 +23393,7 @@ static void device_next_frame_context(Device *self)
              int _bi;
              for (_bi = 0; _bi < da_alloc_vec_size(&heap->blocks); _bi++)
                 recycle_bytes += (uint64_t)da_alloc_vec_at(&heap->blocks, _bi)->size;
@@ -14852,7 +15160,7 @@ index 0442a38..05e7843 100644
              {
                 da_heap_garbage_collect(heap, self->device);
                 recycle_bytes = 0;
-@@ -18544,8 +23819,9 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -18544,8 +24024,9 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        if (info.mipLevels == 0)
           info.mipLevels = image_num_miplevels(&info.extent);
  
@@ -14864,7 +15172,7 @@ index 0442a38..05e7843 100644
  
        if (!device_image_format_is_supported(self, create_info->format, image_usage_to_features(info.usage), info.tiling))
        {
-@@ -19271,6 +24547,11 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19271,6 +24752,11 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        unsigned xbegin;
        if (fbatlas_inside_render_pass(self, rect))
           fbatlas_flush_render_pass(self);
@@ -14876,7 +15184,7 @@ index 0442a38..05e7843 100644
  
        xbegin = rect->x / BLOCK_WIDTH;
        xend = (rect->x + rect->width - 1) / BLOCK_WIDTH;
-@@ -19506,6 +24787,29 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19506,6 +24992,29 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        }
     }
  
@@ -14906,7 +15214,7 @@ index 0442a38..05e7843 100644
     static bool fbatlas_inside_render_pass(FBAtlas *self, const TTRect *rect)
     {
        unsigned ybegin;
-@@ -19559,7 +24863,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19559,7 +25068,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
  
     static void fbatlas_extend_render_pass(FBAtlas *self,
           const TTRect *rect,
@@ -14916,7 +15224,7 @@ index 0442a38..05e7843 100644
     {
        TTRect scissored_rect;
        bool scissor_invariant = !scissor || rect_contains(&self->renderpass.scissor, rect);
-@@ -19572,12 +24877,17 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19572,12 +25082,17 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        if (!self->renderpass.inside)
        {
           self->renderpass.rect = scissored_rect;
@@ -14935,7 +15243,7 @@ index 0442a38..05e7843 100644
           rect_extend_bounding_box(&self->renderpass.rect, &scissored_rect);
  
           /* Avoid sync/write domain flushing our own render pass. */
-@@ -19586,9 +24896,13 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19586,9 +25101,13 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
           /* If we cleared the screen and we created a clear candidate,
            * everything inside this render pass can be safely discarded. */
           if (!scissor && rect_eq(&scissored_rect, &self->renderpass.rect))
@@ -14950,7 +15258,7 @@ index 0442a38..05e7843 100644
           if (fbatlas_write_domain(self, Domain_Scaled, Stage_Fragment, &self->renderpass.rect))
           {
              /* If render pass was flushed here due to write-after-read hazards,
-@@ -19680,6 +24994,17 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19680,6 +25199,17 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        bool palette_retained = false;
        TTRect scissored = rect_scissor(rect, &self->renderpass.scissor);
  
@@ -14968,7 +15276,7 @@ index 0442a38..05e7843 100644
        switch (self->renderpass.texture_mode)
        {
           case TextureMode_Palette4bpp:
-@@ -19733,7 +25058,7 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19733,7 +25263,7 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
           }
        }
  
@@ -14977,7 +15285,7 @@ index 0442a38..05e7843 100644
        /* Extend may submit or discard the previous pass. Associate this
         * primitive only with the pass that will actually queue it. */
        fbatlas_mark_blocks(self->pending_fragment_write, &scissored);
-@@ -19755,7 +25080,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19755,7 +25285,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
           fbatlas_flush_render_pass(self);
  
        fbatlas_palette_preserve(self, rect);
@@ -14987,7 +15295,7 @@ index 0442a38..05e7843 100644
        /* GP0 fills ignore the draw-area scissor. */
        fbatlas_mark_blocks(self->pending_fragment_write, rect);
  
-@@ -19924,6 +25250,19 @@ static ScanoutHandleVec scanout_handles;
+@@ -19924,6 +25455,19 @@ static ScanoutHandleVec scanout_handles;
  static SaveState save_state;
  static bool inside_frame;
  static bool has_software_fb;
@@ -15007,7 +15315,7 @@ index 0442a38..05e7843 100644
  static bool scaled_uv_offset;
  static int filter_exclude_sprites;
  static int filter_exclude_2d_polygons;
-@@ -20161,6 +25500,7 @@ static void vk_context_destroy(void)
+@@ -20161,6 +25705,7 @@ static void vk_context_destroy(void)
      * prepare_frame started no longer has valid per-frame state. Clear the flag
      * so a finalize_frame arriving after the rebuild skips the present instead
      * of operating on the freshly-rebuilt-but-not-yet-started context. */
@@ -15015,7 +15323,7 @@ index 0442a38..05e7843 100644
     inside_frame = false;
  
     savestate_destroy(&save_state);
-@@ -20178,6 +25518,10 @@ static void vk_context_destroy(void)
+@@ -20178,6 +25723,10 @@ static void vk_context_destroy(void)
     renderer = NULL;
     device = NULL;
     context = NULL;
@@ -15026,7 +15334,7 @@ index 0442a38..05e7843 100644
  
     /* Free the deferred-op storage. The earlier defer queue
      * never cleared on destroy, which meant any ops queued in the
-@@ -20313,13 +25657,34 @@ void rhi_vulkan_refresh_variables(void)
+@@ -20313,13 +25862,34 @@ void rhi_vulkan_refresh_variables(void)
     unsigned old_scaling;
     struct retro_variable var = {0};
  
@@ -15061,7 +15369,7 @@ index 0442a38..05e7843 100644
     }
     else
        /* If 'BEETLE_OPT(renderer_software_fb)' option is not found, then
-@@ -20599,6 +25964,16 @@ void rhi_vulkan_refresh_variables(void)
+@@ -20599,6 +26169,16 @@ void rhi_vulkan_refresh_variables(void)
     option_display.key = BEETLE_OPT(replace_textures);
     environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
  
@@ -15078,7 +15386,7 @@ index 0442a38..05e7843 100644
     var.key = BEETLE_OPT(frame_duping);
     if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
     {
-@@ -20713,6 +26088,7 @@ void rhi_vulkan_prepare_frame(void)
+@@ -20713,6 +26293,7 @@ void rhi_vulkan_prepare_frame(void)
     inside_frame = true;
     device_flush_frame_nolock(device);
     vulkan->wait_sync_index(vulkan->handle);
@@ -15086,7 +15394,7 @@ index 0442a38..05e7843 100644
     ensure_sync_index_resources();
     device_next_frame_context(device);
  
-@@ -20721,6 +26097,20 @@ void rhi_vulkan_prepare_frame(void)
+@@ -20721,6 +26302,20 @@ void rhi_vulkan_prepare_frame(void)
     if (renderer == NULL)
        return;
  
@@ -15107,7 +15415,7 @@ index 0442a38..05e7843 100644
     renderer->scaled_uv_offset = scaled_uv_offset;
     renderer->primitive_filter_mode = (FilterMode)(filter_mode);
     renderer->sprite_filter_exclude = (FilterExclude)(filter_exclude_sprites);
-@@ -20764,14 +26154,26 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+@@ -20764,14 +26359,26 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
     if (!inside_frame)
        return;
  
@@ -15135,7 +15443,7 @@ index 0442a38..05e7843 100644
        video_refresh_cb(NULL, prev_frame_width, prev_frame_height, 0);
  
        inside_frame = false;
-@@ -20823,7 +26225,23 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+@@ -20823,7 +26430,23 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
     else
        renderer->render_state.scanout_mdec_filter = ScanoutFilter_None;
  
@@ -15159,7 +15467,7 @@ index 0442a38..05e7843 100644
     index = vulkan->get_sync_index(vulkan->handle);
  
     /* The swapchain may have been recreated since prepare_frame ran this
-@@ -20859,7 +26277,7 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+@@ -20859,7 +26482,7 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
     image->create_info.components.r                    = VK_COMPONENT_SWIZZLE_R;
     image->create_info.components.g                    = VK_COMPONENT_SWIZZLE_G;
     image->create_info.components.b                    = VK_COMPONENT_SWIZZLE_B;
@@ -15168,7 +15476,7 @@ index 0442a38..05e7843 100644
     image->create_info.image                           = image_get_image(ih_get(&scanout));
     image->image_layout                                = 
        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-@@ -20868,11 +26286,15 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+@@ -20868,11 +26491,15 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
  
     vulkan->set_image(vulkan->handle, image, 0,
           NULL, VK_QUEUE_FAMILY_IGNORED);
@@ -15186,7 +15494,7 @@ index 0442a38..05e7843 100644
        static int dump_n;
        if (++dump_n == 100)
        {
-@@ -20909,13 +26331,39 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+@@ -20909,13 +26536,39 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
           bh_reset(&buf);
        }
     }
@@ -15230,7 +15538,7 @@ index 0442a38..05e7843 100644
     }
  }
  
-@@ -21128,6 +26576,8 @@ void rhi_vulkan_push_triangle(
+@@ -21128,6 +26781,8 @@ void rhi_vulkan_push_triangle(
  {
     if (!renderer)
        return;
@@ -15239,7 +15547,7 @@ index 0442a38..05e7843 100644
  
     renderer->render_state.texture_color_modulate = texture_blend_mode == 2;
     renderer->render_state.primitive_dither = dither;
-@@ -21179,6 +26629,8 @@ void rhi_vulkan_push_quad(
+@@ -21179,6 +26834,8 @@ void rhi_vulkan_push_quad(
  {
     if (!renderer)
        return;
@@ -15248,7 +15556,7 @@ index 0442a38..05e7843 100644
  
     renderer->render_state.texture_color_modulate = texture_blend_mode == 2;
     renderer->render_state.primitive_dither = dither;
-@@ -21223,6 +26675,8 @@ void rhi_vulkan_push_line(
+@@ -21223,6 +26880,8 @@ void rhi_vulkan_push_line(
  {
     if (!renderer)
        return;
@@ -15257,7 +15565,7 @@ index 0442a38..05e7843 100644
  
     renderer->render_state.texture_mode = TextureMode_None;
     fbatlas_set_texture_mode(&renderer->atlas, TextureMode_None);
-@@ -21243,31 +26697,19 @@ void rhi_vulkan_push_line(
+@@ -21243,31 +26902,19 @@ void rhi_vulkan_push_line(
     }
  }
  
@@ -15293,7 +15601,7 @@ index 0442a38..05e7843 100644
  
        /* The row loop has two independent invariants: x-wrap (dual_copy)
         * and y-wrap. Both are determined entirely by (x, y, w, h) before
-@@ -21326,6 +26768,7 @@ void rhi_vulkan_load_image(
+@@ -21326,6 +26973,7 @@ void rhi_vulkan_load_image(
           }
        }
        device_unmap_host_buffer(renderer->device, bh_get(&handle), MEMORY_ACCESS_WRITE_BIT);
@@ -15301,7 +15609,7 @@ index 0442a38..05e7843 100644
  
        /* This is called on state loading. */
        if (!inside_frame)
-@@ -21338,12 +26781,144 @@ void rhi_vulkan_load_image(
+@@ -21338,12 +26986,144 @@ void rhi_vulkan_load_image(
     }
  }
  
@@ -15446,7 +15754,7 @@ index 0442a38..05e7843 100644
     {
        TTRect _r = { x, y, w, h };
        renderer_copy_vram_to_cpu_synchronous(renderer, &_r, vram);
-@@ -21357,8 +26932,12 @@ void rhi_vulkan_fill_rect(uint32_t color,
+@@ -21357,8 +27137,12 @@ void rhi_vulkan_fill_rect(uint32_t color,
  {
     if (renderer)
     {
@@ -15461,7 +15769,7 @@ index 0442a38..05e7843 100644
     }
  }
  
-@@ -21369,6 +26948,8 @@ void rhi_vulkan_copy_rect(uint16_t src_x, uint16_t src_y,
+@@ -21369,6 +27153,8 @@ void rhi_vulkan_copy_rect(uint16_t src_x, uint16_t src_y,
  {
     if (!renderer)
        return;
@@ -15470,7 +15778,7 @@ index 0442a38..05e7843 100644
     renderer->render_state.mask_test      = mask_test;
     renderer->render_state.force_mask_bit = set_mask;
     {
-@@ -21393,7 +26974,27 @@ void rhi_vulkan_toggle_display(bool status)
+@@ -21393,7 +27179,27 @@ void rhi_vulkan_toggle_display(bool status)
  
  bool rhi_vulkan_has_software_renderer(void)
  {
