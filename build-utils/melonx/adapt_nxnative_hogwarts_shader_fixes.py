@@ -145,7 +145,7 @@ EMIT_RAM_NEW = '''        public static void Ram(EmitterContext context)
 
             // RewindBox (adapt_nxnative_hogwarts_shader_fixes, adapted from seedds/nxnative MIT):
             // mark SAM/RAM boundaries for SampleMask zero-gradient cube shadow comparison lowering.
-            context.Add(Instruction.Ram, null);
+            context.Add(Ryujinx.Graphics.Shader.IntermediateRepresentation.Instruction.Ram, null);
         }'''
 
 EMIT_SAM_OLD = '''        public static void Sam(EmitterContext context)
@@ -161,7 +161,7 @@ EMIT_SAM_NEW = '''        public static void Sam(EmitterContext context)
 
             // RewindBox (adapt_nxnative_hogwarts_shader_fixes, adapted from seedds/nxnative MIT):
             // mark SAM/RAM boundaries for SampleMask zero-gradient cube shadow comparison lowering.
-            context.Add(Instruction.Sam, null);
+            context.Add(Ryujinx.Graphics.Shader.IntermediateRepresentation.Instruction.Sam, null);
         }'''
 
 # 5. InstEmitAluHelper.cs: integer-bit FMZ & FTZ helpers immune to Metal MTLMathModeFast
