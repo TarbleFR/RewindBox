@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "6e8ce0f6a7f032eb7bb965870bc68df7c04873dc",
-  "run": 47965344519,
-  "job": 147137700277,
+  "source": "95eee4eda982540c746d5d4703e8ddcb340c6b4a",
+  "run": 47989203173,
+  "job": 147217040290,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16125623568,
-  "name": "MeloNX-engine-6e8ce0f6a7f032eb7bb965870bc68df7c04873dc",
-  "bytes": 102024215,
-  "sha256": "19879f63681f17534056a89adc5bb0e6aeea7a9096a56c623c4593bbef5a8cfd",
-  "expiresAt": "2027-03-08T01:46:18Z",
+  "artifact": 16137271259,
+  "name": "MeloNX-engine-95eee4eda982540c746d5d4703e8ddcb340c6b4a",
+  "bytes": 102027618,
+  "sha256": "5c90881d83a8ccfb515c7702da1433e68b417c98910b90b2755cc4d3d60ad20a",
+  "expiresAt": "2027-03-08T04:47:12Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "195af988b10c2b986661b2806d1271e773866860911ee99cf2f96cb054e27482",
-      "bytes": 39622848
+      "sha256": "c3c33d4e7563baac8346e42ecb2ca4b66201fe66f35de94b4f85b0282ad0c78a",
+      "bytes": 39639240
     },
     "iossimulator-arm64": {
-      "sha256": "affeba9207766e009e0d9651a6dfde748c5a5710b5e528ab81c2debc105d00f1",
+      "sha256": "386dced033822a43d800c9077031f7fe6314804e3491c345f9ea4d7b78467a5f",
       "bytes": 39965544
     }
   },
   "identities": {
-    "ios-arm64": "0b9c45c18cdec3a2515faa6e3443a0836e76eed4c43b56fbc217f4d9824ef103",
-    "iossimulator-arm64": "17acc2bc5c507e1df44c1c86af675c92cedc586af3fa1fe1a649beb84e2d2f94"
+    "ios-arm64": "4bd5eb1513ca344877e7ab7d3a26aa281ad9741923affc37210d5e375547fc24",
+    "iossimulator-arm64": "da58179f4a5babcba813c7cf71003f5268dfb7d1dbbf02a021eeadfb4c2da5fa"
   },
-  "contractSha256": "788af822f5c651d3703831831c69476a23d0884b741bdc38bcdc22ec566a8834",
-  "resultSha256": "e1561469f6a29e97c4b9f65a5604fa47262820c8788226816bb7724e79aac743",
-  "packagedFingerprint": "7df7b3a14bcaf7000f1c5e50b998c92c6b709ea2ae1f0a4110d786042a3ba588",
+  "contractSha256": "63c04047f18b721dd59e9190d2cf1f02fabd97416d73563c50d7a4de8501a968",
+  "resultSha256": "7f6b5c9e3586615fbfe77b8d93553133fa8da6805c8100de4a098e94794c7b47",
+  "packagedFingerprint": "30b46e8a42231017925da4d12f616e2813db9ed085cc288540d88d17cb661297",
   "replaces": {
-    "source": "9db28ef1576c9f0905a5dd6a86a055f2de7034a3",
-    "run": 47954498803,
-    "artifact": 16121126890,
-    "packagedFingerprint": "f4607429d0f2b0578e154e7d29cb8095ce8fbc259a14cccef90415565090e04f",
-    "reason": "Core 9db28ef15 plus one adapter, every title with occlusion queries: adapt_query_prereset_pool (PipelineFull.cs) - BeginQuery resets ahead every free query of the pool (ResetFutureCounters gets int.MaxValue, clamped by CounterQueue to the pool's count) instead of the AutoFlushCounter prediction (at most 32 minus the queries since the last attachment change, else the largest count of the last 3 frames plus 10, at least 16); since adapt_query_prereset a query reset ahead keeps its mark until it is begun, the marked queries are a prefix of the pool used up when the walk runs, so each query is still reset exactly once per use and the render pass ends for a reset once per pool's worth of queries instead of once per prediction batch; resets recorded where they were, outside the pass, in the same command buffer; pool unchanged (100 queries, one more only when empty). Context measured on core 866451b57 (IPA 895 capture, segment 4, 91 play windows, 10,009 frames): the render thread began a pass again on the framebuffer it had just ended 18,275 times after a ReportCounter (1.83 a frame) for 1,827 query-cause submissions, so at least 16,448 of them came from a query not reset ahead. Checked here: fresh preparation changing that member only, adapter control, second application refused, Ryujinx.Graphics.Vulkan compile-checked without new warnings, contract 574 checks, adapter order (204), legal preflight. In this run both slices built with the same compiler warnings as the replaced core, and the simulator ran two fresh guest sessions and released their backing. Not run on a device; graphical fidelity not validated on a device; no gain claimed."
+    "source": "6e8ce0f6a7f032eb7bb965870bc68df7c04873dc",
+    "run": 47965344519,
+    "artifact": 16125623568,
+    "packagedFingerprint": "7df7b3a14bcaf7000f1c5e50b998c92c6b709ea2ae1f0a4110d786042a3ba588",
+    "reason": "Core 6e8ce0f6a plus one adapter, every title: adapt_mirror_pages_and_pass_paths (BufferHolder.cs, TextureArray.cs, GpuContext.cs, TextureManager.cs, TextureBindingsManager.cs, DescriptorSetUpdater.cs, PipelineBase.cs) - (1) replace BufferHolder._pendingData contiguous LOH backing arrays with 16 KiB SOH chunks rented from ArrayPool<byte>.Shared (allocated only for touched pages, returned on settle with upload-depth guard) to eliminate the IPA 898 renderDrain LOH churn regression (22-48.4 MiB/s, 694 MiB LOH, 375-446 MiB dead LOH fragmentation, 1-3 Gen2 GCs/5s, 1,417 ms stall) and settle idle ranges in ClearMirrors before UploadPendingData; (2) keep TextureArray._attachmentMembers incremental across MoveStorage via _addedStorages so single bindless pool edits no longer walk ~3,500 unchanged non-attachment storages (130-147 ms/5s); (3) track LastTextureBindingsManager on GpuContext so consecutive compute dispatches (or graphics draws) on the same channel skip redundant RebindHost() and ExtraArrayBindings.Clear(), and clear cached host slots on TextureBuffer binds; (4) raise read-only StorageBufferMaxMirrorable from 0x2000 to 0x20000 (128 KiB) and record ClearBuffer/CopyBuffer onto GetPreloadCommandBuffer() when active render pass has no usage or mirrors on the affected buffer ranges in Cbs. Checked: fresh 205-adapter preparation, ORDER (205), control_source reverse+forward parity, contract test (574 checks), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 47989203173). Not run on iPhone; no gain measured; graphical fidelity not validated on device."
   }
 }
