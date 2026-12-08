@@ -9946,7 +9946,7 @@ index 55d6e20..0e5ff71 100644
      Common::Rectangle<u32> draw_rect;
      ViewportInfo viewport;
 diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core/rasterizer_cache/rasterizer_cache.h
-index 7313f0d..9447924 100644
+index 7313f0d..726a1a7 100644
 --- a/src/video_core/rasterizer_cache/rasterizer_cache.h
 +++ b/src/video_core/rasterizer_cache/rasterizer_cache.h
 @@ -130,35 +130,71 @@ void RasterizerCache<T>::TickFrame() {
@@ -10037,7 +10037,7 @@ index 7313f0d..9447924 100644
              it = texture_cube_cache.erase(it);
          } else {
              it++;
-@@ -186,8 +222,11 @@ void RasterizerCache<T>::RemoveTextureCubeFace(SurfaceId surface_id) {
+@@ -186,8 +222,12 @@ void RasterizerCache<T>::RemoveTextureCubeFace(SurfaceId surface_id) {
  
  template <class T>
  bool RasterizerCache<T>::AccelerateTextureCopy(const Pica::DisplayTransferConfig& config) {
@@ -10045,13 +10045,14 @@ index 7313f0d..9447924 100644
 -                           "RasterizerCache::AccelerateTextureCopy ({})", config.DebugName()};
 +    std::optional<DebugScope> scope;
 +    if (runtime.HasDebuggingToolAttached()) [[unlikely]] {
-+        scope.emplace(runtime, Common::Vec4f{0.f, 0.f, 1.f, 1.f},
-+                      "RasterizerCache::AccelerateTextureCopy ({})", config.DebugName());
++        scope.emplace(
++            runtime, Common::Vec4f{0.f, 0.f, 1.f, 1.f},
++            fmt::format("RasterizerCache::AccelerateTextureCopy ({})", config.DebugName()));
 +    }
  
      // Texture copy size is aligned to 16 byte units
      const u32 copy_size = Common::AlignDown(config.texture_copy.size, 16);
-@@ -290,8 +329,11 @@ bool RasterizerCache<T>::AccelerateTextureCopy(const Pica::DisplayTransferConfig
+@@ -290,8 +330,12 @@ bool RasterizerCache<T>::AccelerateTextureCopy(const Pica::DisplayTransferConfig
  
  template <class T>
  bool RasterizerCache<T>::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
@@ -10059,13 +10060,14 @@ index 7313f0d..9447924 100644
 -                           "RasterizerCache::AccelerateDisplayTransfer ({})", config.DebugName()};
 +    std::optional<DebugScope> scope;
 +    if (runtime.HasDebuggingToolAttached()) [[unlikely]] {
-+        scope.emplace(runtime, Common::Vec4f{0.f, 0.f, 1.f, 1.f},
-+                      "RasterizerCache::AccelerateDisplayTransfer ({})", config.DebugName());
++        scope.emplace(
++            runtime, Common::Vec4f{0.f, 0.f, 1.f, 1.f},
++            fmt::format("RasterizerCache::AccelerateDisplayTransfer ({})", config.DebugName()));
 +    }
  
      SurfaceParams src_params;
      src_params.addr = config.GetPhysicalInputAddress();
-@@ -362,8 +404,11 @@ bool RasterizerCache<T>::AccelerateDisplayTransfer(const Pica::DisplayTransferCo
+@@ -362,8 +406,11 @@ bool RasterizerCache<T>::AccelerateDisplayTransfer(const Pica::DisplayTransferCo
  
  template <class T>
  bool RasterizerCache<T>::AccelerateFill(const Pica::MemoryFillConfig& config) {
@@ -10074,12 +10076,12 @@ index 7313f0d..9447924 100644
 +    std::optional<DebugScope> scope;
 +    if (runtime.HasDebuggingToolAttached()) [[unlikely]] {
 +        scope.emplace(runtime, Common::Vec4f{1.f, 0.f, 1.f, 1.f},
-+                      "RasterizerCache::AccelerateFill ({})", config.DebugName());
++                      fmt::format("RasterizerCache::AccelerateFill ({})", config.DebugName()));
 +    }
  
      SurfaceParams params;
      params.addr = config.GetStartAddress();
-@@ -417,16 +462,65 @@ typename T::Sampler& RasterizerCache<T>::GetSampler(
+@@ -417,16 +464,65 @@ typename T::Sampler& RasterizerCache<T>::GetSampler(
          }
      };
  
@@ -10154,7 +10156,7 @@ index 7313f0d..9447924 100644
      };
  
      auto [it, is_new] = samplers.try_emplace(params);
-@@ -434,6 +528,11 @@ typename T::Sampler& RasterizerCache<T>::GetSampler(
+@@ -434,6 +530,11 @@ typename T::Sampler& RasterizerCache<T>::GetSampler(
          it->second = slot_samplers.insert(runtime, params);
      }
  
@@ -10166,7 +10168,7 @@ index 7313f0d..9447924 100644
      return slot_samplers[it->second];
  }
  
-@@ -582,6 +681,21 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
+@@ -582,6 +683,21 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
          return NULL_SURFACE_ID;
      }
  
@@ -10188,7 +10190,7 @@ index 7313f0d..9447924 100644
      SurfaceParams params;
      params.addr = info.physical_address;
      params.width = info.width;
-@@ -589,7 +703,7 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
+@@ -589,7 +705,7 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
      params.levels = max_level + 1;
      params.is_tiled = true;
      params.pixel_format = PixelFormatFromTextureFormat(info.format);
@@ -10197,7 +10199,7 @@ index 7313f0d..9447924 100644
      SurfaceFlagBits initial_flags{};
      if (info.is_shadow_source) {
          initial_flags |= SurfaceFlagBits::ShadowSource;
-@@ -612,7 +726,7 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
+@@ -612,7 +728,7 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
          SurfaceId tmp_surface_id = CreateSurface(params, initial_flags);
          Surface& src_surface = slot_surfaces[src_surface_id];
          Surface& tmp_surface = slot_surfaces[tmp_surface_id];
@@ -10206,7 +10208,7 @@ index 7313f0d..9447924 100644
  
          const TextureBlit blit = {
              .src_level = src_surface.LevelOf(params.addr),
-@@ -630,6 +744,20 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
+@@ -630,6 +746,20 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
      }
  
      SurfaceId surface_id = GetSurface(params, ScaleMatch::Ignore, true, initial_flags);
@@ -10227,7 +10229,7 @@ index 7313f0d..9447924 100644
      return surface_id ? surface_id : NULL_SURFACE_ID;
  }
  
-@@ -722,8 +850,30 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -722,8 +852,30 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
                                                                  bool using_depth_fb) {
      const auto& config = regs.framebuffer.framebuffer;
  
@@ -10260,7 +10262,7 @@ index 7313f0d..9447924 100644
      const auto viewport_rect = regs.rasterizer.GetViewportRect();
      const Common::Rectangle<u32> viewport_clamped = {
          static_cast<u32>(std::clamp(viewport_rect.left, 0, framebuffer_width)),
-@@ -736,26 +886,32 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -736,26 +888,32 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
      color_params.is_tiled = true;
      color_params.res_scale = resolution_scale_factor;
      color_params.sample_count = sample_count;
@@ -10298,7 +10300,7 @@ index 7313f0d..9447924 100644
  
      Common::Rectangle<u32> depth_rect{};
      SurfaceId depth_id{};
-@@ -769,7 +925,7 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -769,7 +927,7 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
          // Color and Depth surfaces must have the same dimensions and offsets
          if (color_rect.bottom != depth_rect.bottom || color_rect.top != depth_rect.top ||
              color_rect.left != depth_rect.left || color_rect.right != depth_rect.right) {
@@ -10307,7 +10309,7 @@ index 7313f0d..9447924 100644
              depth_id = GetSurface(depth_params, ScaleMatch::Exact, false);
              fb_rect = slot_surfaces[color_id].GetScaledRect();
          }
-@@ -796,12 +952,19 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -796,12 +954,19 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
                          boost::icl::length(depth_vp_interval));
      }
  
@@ -10328,7 +10330,7 @@ index 7313f0d..9447924 100644
      };
  
      auto [it, new_framebuffer] = framebuffers.try_emplace(fb_params);
-@@ -812,10 +975,50 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
+@@ -812,10 +977,50 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
          it->second = slot_framebuffers.insert(runtime, fb_params, color_surface, depth_surface);
      }
  
@@ -10379,7 +10381,7 @@ index 7313f0d..9447924 100644
  template <class T>
  typename RasterizerCache<T>::SurfaceRect_Tuple RasterizerCache<T>::GetTexCopySurface(
      const SurfaceParams& params) {
-@@ -1014,6 +1217,7 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
+@@ -1014,6 +1219,7 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
          if (validate_regions.empty()) {
              return;
          }
@@ -10387,7 +10389,7 @@ index 7313f0d..9447924 100644
          level = surface.LevelOf(addr);
          level_interval = surface.LevelInterval(level);
      }
-@@ -1046,7 +1250,20 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
+@@ -1046,7 +1252,20 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
              FindMatch<MatchFlags::Copy>(params, ScaleMatch::Ignore, interval);
          if (copy_surface_id && copy_surface_id != surface_id) {
              Surface& copy_surface = slot_surfaces[copy_surface_id];
@@ -10409,7 +10411,7 @@ index 7313f0d..9447924 100644
              CopySurface(copy_surface, surface, copy_interval);
              notify_validated(copy_interval);
              continue;
-@@ -1225,7 +1442,8 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
+@@ -1225,7 +1444,8 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
              if (!replaced.IsCustom()) {
                  replaced.flags &= ~SurfaceFlagBits::Custom;
              }
@@ -10419,7 +10421,7 @@ index 7313f0d..9447924 100644
          }
  
          // swap_and_insert can grow slot_surfaces, so the reference above may be dangling
-@@ -1248,8 +1466,11 @@ void RasterizerCache<T>::DownloadSurface(Surface& surface, SurfaceInterval inter
+@@ -1248,8 +1468,11 @@ void RasterizerCache<T>::DownloadSurface(Surface& surface, SurfaceInterval inter
      const u32 flush_end = boost::icl::last_next(interval);
      ASSERT(flush_start >= surface.addr && flush_end <= surface.end);
  
@@ -10432,7 +10434,7 @@ index 7313f0d..9447924 100644
  
      const BufferTextureCopy download = {
          .buffer_offset = staging.offset,
-@@ -1381,11 +1602,18 @@ void RasterizerCache<T>::ClearAll(bool flush) {
+@@ -1381,11 +1604,18 @@ void RasterizerCache<T>::ClearAll(bool flush) {
      cached_pages -= flush_interval;
      dirty_regions.clear();
      page_table.clear();
@@ -10452,7 +10454,7 @@ index 7313f0d..9447924 100644
          return;
      }
  
-@@ -1427,7 +1655,10 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
+@@ -1427,7 +1657,10 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
      }
  
      // Reset dirty regions
@@ -10464,7 +10466,7 @@ index 7313f0d..9447924 100644
  }
  
  template <class T>
-@@ -1441,21 +1672,43 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
+@@ -1441,21 +1674,43 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
          return;
      }
  
@@ -10508,7 +10510,7 @@ index 7313f0d..9447924 100644
          // If the CPU is invalidating this region we want to remove it
          // to (likely) mark the memory pages as uncached
          if (!region_owner_id && size <= 8) {
-@@ -1468,6 +1721,11 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
+@@ -1468,6 +1723,11 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
          if (!surface.IsFullyInvalid()) {
              return;
          }
@@ -10520,7 +10522,7 @@ index 7313f0d..9447924 100644
          remove_surfaces.push_back(surface_id);
      });
  
-@@ -1480,41 +1738,66 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
+@@ -1480,41 +1740,66 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
      for (const SurfaceId surface_id : remove_surfaces) {
          UnregisterSurface(surface_id);
      }
@@ -10596,7 +10598,7 @@ index 7313f0d..9447924 100644
      return surface_id;
  }
  
-@@ -1528,6 +1811,7 @@ void RasterizerCache<T>::RegisterSurface(SurfaceId surface_id) {
+@@ -1528,6 +1813,7 @@ void RasterizerCache<T>::RegisterSurface(SurfaceId surface_id) {
      UpdatePagesCachedCount(surface.addr, surface.size, 1);
      ForEachPage(surface.addr, surface.size,
                  [this, surface_id](u64 page) { page_table[page].push_back(surface_id); });
@@ -10604,7 +10606,7 @@ index 7313f0d..9447924 100644
  }
  
  template <class T>
-@@ -1554,9 +1838,11 @@ void RasterizerCache<T>::UnregisterSurface(SurfaceId surface_id) {
+@@ -1554,9 +1840,11 @@ void RasterizerCache<T>::UnregisterSurface(SurfaceId surface_id) {
          surfaces.erase(vector_it);
      });
  
@@ -10617,7 +10619,7 @@ index 7313f0d..9447924 100644
          return;
      }
  
-@@ -1572,7 +1858,8 @@ void RasterizerCache<T>::UnregisterAll() {
+@@ -1572,7 +1860,8 @@ void RasterizerCache<T>::UnregisterAll() {
          }
      }
      runtime.Finish();
