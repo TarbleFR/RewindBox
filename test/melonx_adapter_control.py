@@ -89,7 +89,8 @@ ORDER = ('adapt_pipeline_warmup_parity', 'adapt_device_short_trim', 'adapt_molte
          'adapt_small_array_spares', 'adapt_native_opus', 'adapt_gpu_residual_allocations',
          'adapt_index_draw_range', 'adapt_query_prereset_pool', 'adapt_mirror_pages_and_pass_paths',
          'adapt_descriptor_cache_image_pools_and_gpu_paths', 'adapt_inline_helper_and_sampler_leases',
-         'adapt_buffer_array_handles_dma_simd_and_fence_mask')
+         'adapt_buffer_array_handles_dma_simd_and_fence_mask',
+         'adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths')
 
 
 def sha(path: Path) -> str:
