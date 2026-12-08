@@ -1,0 +1,1448 @@
+From: RewindBox <noreply@rewindbox.local>
+Date: Tue, 8 Dec 2026 22:42:00 +0100
+Subject: [PATCH] RewindBox (0390): Metal 4 MTL4Compiler, Flexible PSOs, adaptive compilation concurrency, and safe two-phase archive compaction
+
+---
+diff --git a/graphics/nvn/gfx/nvn/rb_flex_pso.h b/graphics/nvn/gfx/nvn/rb_flex_pso.h
+new file mode 100644
+index 000000000..51e879ab9
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_flex_pso.h
+@@ -0,0 +1,529 @@
++// RewindBox (patch 0390): Metal 4 dedicated MTL4Compiler + Flexible PSO specialization
++// + bounded on-disk MTL4Archive base cache for the direct NVN/NVN2 renderer.
++//
++// Design grounded in Apple's Metal 4 pipeline guidelines and S2Arm GAL's iOS 26 findings:
++//  - Primary serializer-free MTL4Compiler (rb_m4_compiler) handles synchronous base builds
++//    and fast color/blend/writeMask/depth-stencil specialization on existing QoS/thermal
++//    workers (never shares a compiler with a serializer, and never mixes async
++//    completionHandler with a serializer: avoids Apple MTLHashKey::getHashTools and
++//    dispatch_data_create_map crashes observed in S2Arm gal_core.m).
++//  - Unspecialized base PSOs are deduplicated in flight (RBFlexFlight with QoS donation),
++//    cached in a bounded RAM LRU (RB_FLEX_BASE_MAX), and persisted asynchronously on a
++//    separate serial utility capture compiler using CaptureBinaries ONLY (never combined
++//    with CaptureDescriptors) under a dedicated rwlock into <pipelines>/flex/*.mtl4archive.
++//  - Open MTL4Archive handles stay strictly bounded (RB_FLEX_OPEN_MAX) to protect iOS
++//    low VA space.
++//  - Any unsupported variant, Metal 3 path (g_m3), or Metal 4 refusal returns nil so
++//    pso_archive.h transparently falls back to [g_dev newRenderPipelineStateWithDescriptor:].
++//  - Opt-outs: S2A_RB_FLEX_PSO=0 (disable Flexible PSOs), S2A_RB_FLEX_ARCHIVE=0 (RAM only).
++#pragma once
++#import <Metal/Metal.h>
++#include <CommonCrypto/CommonDigest.h>
++#include <pthread.h>
++#include <pthread/qos.h>
++#include <os/lock.h>
++#include <stdatomic.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++enum {
++    RB_FLEX_BASE_MAX = 2048,
++    RB_FLEX_OPEN_MAX = 32,
++    RB_FLEX_FLUSH_BATCH = 32,
++    RB_FLEX_PEND_CAP = 256,
++};
++
++@interface RBFlexCtx : NSObject {
++@public
++    NSString *baseKey;
++    id<MTLLibrary> vsLib, fsLib;
++    NSString *vsName, *fsName;
++    uint8_t vsFC, fsFC, fsAt, fsMsOff;
++}
++@end
++@implementation RBFlexCtx @end
++
++@interface RBFlexFlight : NSObject {
++@public
++    dispatch_group_t done;
++    id<MTLRenderPipelineState> base;
++    pthread_t builder;
++}
++@end
++@implementation RBFlexFlight @end
++
++static int rb_flex_pso_on(void) {
++    static int on = -1;
++    if (on < 0) {
++        const char *e = getenv("S2A_RB_FLEX_PSO");
++        on = !(e && !strcmp(e, "0"));
++    }
++    return on;
++}
++
++static int rb_flex_archive_on(void) {
++    static int on = -1;
++    if (on < 0) {
++        const char *e = getenv("S2A_RB_FLEX_ARCHIVE");
++        on = !(e && !strcmp(e, "0"));
++    }
++    return on;
++}
++
++static NSString *rb_flex_sha256_hex(const void *bytes, size_t n) {
++    uint8_t d[CC_SHA256_DIGEST_LENGTH];
++    CC_SHA256(bytes, (CC_LONG)n, d);
++    NSMutableString *s = [NSMutableString stringWithCapacity:40];
++    for (int i = 0; i < 20; i++) [s appendFormat:@"%02x", d[i]];
++    return s;
++}
++
++// ARC forbids __strong ObjC pointers in __thread storage; carry a retained CFTypeRef.
++static __thread void *t_rb_flex_ctx;
++static inline void *rb_flex_scope_push(RBFlexCtx *ctx) {
++    void *prev = t_rb_flex_ctx;
++    t_rb_flex_ctx = ctx ? (void *)CFBridgingRetain(ctx) : NULL;
++    return prev;
++}
++static inline void rb_flex_scope_pop(void *prev) {
++    void *cur = t_rb_flex_ctx;
++    t_rb_flex_ctx = prev;
++    if (cur) CFRelease(cur);
++}
++
++// Primary serializer-free MTL4Compiler shared with MetalFX (nvn_present_fx.inc).
++API_AVAILABLE(macos(26.0), ios(26.0))
++static id rb_m4_compiler(void) {
++    static id comp;
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        if (!g_dev || g_m3) return;
++        NSError *e = nil;
++        comp = [g_dev newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&e];
++        if (!comp) MLOG("RewindBox (0390): MTL4Compiler creation failed: %s", e ? e.localizedDescription.UTF8String : "?");
++    });
++    return comp;
++}
++
++static pthread_mutex_t g_rb_flex_mu = PTHREAD_MUTEX_INITIALIZER;
++static NSMutableDictionary<NSString *, id<MTLRenderPipelineState>> *g_rb_flex_bases;
++static NSMutableOrderedSet<NSString *> *g_rb_flex_base_lru;
++static NSMutableDictionary<NSString *, RBFlexFlight *> *g_rb_flex_flights;
++
++// On-disk <pipelines>/flex/ MTL4Archive state (file-scope typed as id to keep iOS 18 / macOS 15 avail clean).
++static NSString *g_rb_flex_dir;
++static NSMutableDictionary<NSString *, NSString *> *g_rb_flex_idx;        // baseKey -> filename
++static NSMutableDictionary<NSString *, id> *g_rb_flex_open;               // filename -> id<MTL4Archive>
++static NSMutableOrderedSet<NSString *> *g_rb_flex_open_lru;
++static NSMutableSet<NSString *> *g_rb_flex_captured;                      // baseKeys queued or archived
++
++// Separate capture compiler + CaptureBinaries serializer (only touched on serial g_rb_flex_cap_q).
++static dispatch_queue_t g_rb_flex_cap_q;
++static id g_rb_flex_cap_comp, g_rb_flex_ser;
++static NSMutableArray<NSString *> *g_rb_flex_pend;
++static pthread_rwlock_t g_rb_flex_ser_rw = PTHREAD_RWLOCK_INITIALIZER;
++static _Atomic int g_rb_flex_stopping;
++static _Atomic uint64_t g_rb_flex_epoch;
++static _Atomic int g_rb_flex_flush_sched;
++static _Atomic int g_rb_flex_cap_inflight;
++
++static int rb_flex_capture_ok(void);
++
++static dispatch_queue_t rb_flex_cap_queue(void) {
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        g_rb_flex_cap_q = dispatch_queue_create(
++            "s2a.rb.flex.capture",
++            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, s2a_qos(S2A_QOS_IO_BG), 0));
++    });
++    return g_rb_flex_cap_q;
++}
++
++API_AVAILABLE(macos(26.0), ios(26.0))
++static id rb_flex_fn_desc(id<MTLLibrary> lib, NSString *name, uint8_t hasFC, uint8_t at, uint8_t msoff) {
++    if (!lib || !name.length) return nil;
++    MTL4LibraryFunctionDescriptor *lf = [MTL4LibraryFunctionDescriptor new];
++    lf.library = lib;
++    lf.name = name;
++    if (!hasFC && !at && !msoff) return lf;
++    MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
++    if (at) { int32_t a = (int32_t)at; [cv setConstantValue:&a type:MTLDataTypeInt withName:@"S2A_AT"]; }
++    if (msoff) { bool b = true; [cv setConstantValue:&b type:MTLDataTypeBool withName:@"S2A_MSOFF"]; }
++    MTL4SpecializedFunctionDescriptor *sf = [MTL4SpecializedFunctionDescriptor new];
++    sf.functionDescriptor = lf;
++    sf.constantValues = cv;
++    return sf;
++}
++
++API_AVAILABLE(macos(26.0), ios(26.0))
++static MTL4RenderPipelineDescriptor *rb_flex_make_desc(MTLRenderPipelineDescriptor *d3, RBFlexCtx *ctx, int unspec) {
++    if (!d3 || !ctx || !ctx->vsLib || !ctx->vsName.length) return nil;
++    id vf = rb_flex_fn_desc(ctx->vsLib, ctx->vsName, ctx->vsFC, 0, 0);
++    if (!vf) return nil;
++    id ff = nil;
++    if (ctx->fsLib && ctx->fsName.length) {
++        ff = rb_flex_fn_desc(ctx->fsLib, ctx->fsName, ctx->fsFC, ctx->fsAt, ctx->fsMsOff);
++        if (!ff) return nil;
++    }
++    MTL4RenderPipelineDescriptor *d4 = [MTL4RenderPipelineDescriptor new];
++    d4.vertexFunctionDescriptor = vf;
++    d4.fragmentFunctionDescriptor = ff;
++    d4.rasterizationEnabled = YES;
++    d4.rasterSampleCount = d3.rasterSampleCount ? d3.rasterSampleCount : 1;
++    d4.inputPrimitiveTopology = d3.inputPrimitiveTopology;
++    d4.alphaToCoverageState = d3.alphaToCoverageEnabled ? MTL4AlphaToCoverageStateEnabled : MTL4AlphaToCoverageStateDisabled;
++    d4.alphaToOneState = d3.alphaToOneEnabled ? MTL4AlphaToOneStateEnabled : MTL4AlphaToOneStateDisabled;
++    if (d3.vertexDescriptor) d4.vertexDescriptor = [d3.vertexDescriptor copy];
++    if (unspec) {
++        for (int i = 0; i < 8; i++) {
++            MTL4RenderPipelineColorAttachmentDescriptor *c = d4.colorAttachments[i];
++            c.pixelFormat = MTLPixelFormatUnspecialized;
++            c.blendingState = MTL4BlendStateUnspecialized;
++            c.writeMask = MTLColorWriteMaskUnspecialized;
++            c.sourceRGBBlendFactor = c.destinationRGBBlendFactor =
++            c.sourceAlphaBlendFactor = c.destinationAlphaBlendFactor = MTLBlendFactorUnspecialized;
++            c.rgbBlendOperation = c.alphaBlendOperation = MTLBlendOperationUnspecialized;
++        }
++    } else {
++        for (int i = 0; i < 8; i++) {
++            MTLRenderPipelineColorAttachmentDescriptor *s = d3.colorAttachments[i];
++            if (s.pixelFormat == MTLPixelFormatInvalid) continue;
++            MTL4RenderPipelineColorAttachmentDescriptor *c = d4.colorAttachments[i];
++            c.pixelFormat = s.pixelFormat;
++            MTLColorWriteMask wm = s.writeMask;
++            if (s.pixelFormat == MTLPixelFormatRGB9E5Float && wm != MTLColorWriteMaskNone && wm != MTLColorWriteMaskAll)
++                wm = MTLColorWriteMaskAll;
++            c.writeMask = wm;
++            if (s.blendingEnabled) {
++                c.blendingState = MTL4BlendStateEnabled;
++                c.sourceRGBBlendFactor = s.sourceRGBBlendFactor;
++                c.destinationRGBBlendFactor = s.destinationRGBBlendFactor;
++                c.sourceAlphaBlendFactor = s.sourceAlphaBlendFactor;
++                c.destinationAlphaBlendFactor = s.destinationAlphaBlendFactor;
++                c.rgbBlendOperation = s.rgbBlendOperation;
++                c.alphaBlendOperation = s.alphaBlendOperation;
++            } else {
++                c.blendingState = MTL4BlendStateDisabled;
++            }
++        }
++    }
++    return d4;
++}
++
++// Runs strictly on serial g_rb_flex_cap_q.
++API_AVAILABLE(macos(26.0), ios(26.0))
++static void rb_flex_flush_on_q(void) {
++    atomic_store(&g_rb_flex_flush_sched, 0);
++    if (!g_rb_flex_pend.count || !g_rb_flex_ser) return;
++    pthread_mutex_lock(&g_rb_flex_mu);
++    NSString *dir = g_rb_flex_dir;
++    pthread_mutex_unlock(&g_rb_flex_mu);
++    if (!dir.length) { [g_rb_flex_pend removeAllObjects]; return; }
++    NSString *fname = [NSString stringWithFormat:@"flex-%llx-%d.mtl4archive",
++                       (unsigned long long)clock_gettime_nsec_np(CLOCK_REALTIME), getpid()];
++    NSString *path = [dir stringByAppendingPathComponent:fname];
++    NSString *tmp = [path stringByAppendingString:@".tmp"];
++    NSError *e = nil;
++    pthread_rwlock_wrlock(&g_rb_flex_ser_rw);
++    BOOL ok = [(id<MTL4PipelineDataSetSerializer>)g_rb_flex_ser serializeAsArchiveAndFlushToURL:[NSURL fileURLWithPath:tmp] error:&e];
++    pthread_rwlock_unlock(&g_rb_flex_ser_rw);
++    if (!ok) {
++        unlink(tmp.fileSystemRepresentation);
++        if (e && [e.localizedDescription rangeOfString:@"Nothing"].location != NSNotFound) [g_rb_flex_pend removeAllObjects];
++        return;
++    }
++    if (rename(tmp.fileSystemRepresentation, path.fileSystemRepresentation) != 0) {
++        unlink(tmp.fileSystemRepresentation);
++        return;
++    }
++    NSMutableString *lines = [NSMutableString stringWithCapacity:g_rb_flex_pend.count * 72];
++    for (NSString *k in g_rb_flex_pend) [lines appendFormat:@"%@\t%@\n", k, fname];
++    NSString *idxPath = [dir stringByAppendingPathComponent:@"flex.idx"];
++    FILE *fp = fopen(idxPath.fileSystemRepresentation, "a");
++    if (!fp) { unlink(path.fileSystemRepresentation); return; }
++    int w = fputs(lines.UTF8String, fp);
++    int c = fclose(fp);
++    if (w == EOF || c != 0) { unlink(path.fileSystemRepresentation); return; }
++    NSArray<NSString *> *flushed = [g_rb_flex_pend copy];
++    [g_rb_flex_pend removeAllObjects];
++    pthread_mutex_lock(&g_rb_flex_mu);
++    if ([g_rb_flex_dir isEqualToString:dir]) {
++        if (!g_rb_flex_idx) g_rb_flex_idx = [NSMutableDictionary dictionary];
++        for (NSString *k in flushed) g_rb_flex_idx[k] = fname;
++    }
++    pthread_mutex_unlock(&g_rb_flex_mu);
++}
++
++API_AVAILABLE(macos(26.0), ios(26.0))
++static void rb_flex_capture_enqueue(NSString *baseKey, MTL4RenderPipelineDescriptor *baseDesc) {
++    if (!rb_flex_archive_on() || !baseKey.length || !baseDesc || atomic_load(&g_rb_flex_stopping) || nvn_be_stopping()) return;
++    pthread_mutex_lock(&g_rb_flex_mu);
++    if (!g_rb_flex_dir.length || g_rb_flex_idx[baseKey] || [g_rb_flex_captured containsObject:baseKey] ||
++        atomic_load(&g_rb_flex_cap_inflight) >= RB_FLEX_PEND_CAP) {
++        pthread_mutex_unlock(&g_rb_flex_mu);
++        return;
++    }
++    if (!g_rb_flex_captured) g_rb_flex_captured = [NSMutableSet set];
++    [g_rb_flex_captured addObject:baseKey];
++    pthread_mutex_unlock(&g_rb_flex_mu);
++    atomic_fetch_add(&g_rb_flex_cap_inflight, 1);
++    uint64_t epoch = atomic_load(&g_rb_flex_epoch);
++    dispatch_async(rb_flex_cap_queue(), ^{ @autoreleasepool {
++        atomic_fetch_sub(&g_rb_flex_cap_inflight, 1);
++        if (epoch != atomic_load(&g_rb_flex_epoch) || atomic_load(&g_rb_flex_stopping) || nvn_be_stopping() || dm_gfx_session_stopping())
++            return;
++        if (atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) || !rb_flex_capture_ok()) {
++            pthread_mutex_lock(&g_rb_flex_mu);
++            [g_rb_flex_captured removeObject:baseKey];
++            pthread_mutex_unlock(&g_rb_flex_mu);
++            return;
++        }
++        if (!g_rb_flex_cap_comp) {
++            MTL4PipelineDataSetSerializerDescriptor *sd = [MTL4PipelineDataSetSerializerDescriptor new];
++            sd.configuration = MTL4PipelineDataSetSerializerConfigurationCaptureBinaries;
++            id ser = [g_dev newPipelineDataSetSerializerWithDescriptor:sd];
++            if (!ser) return;
++            MTL4CompilerDescriptor *cd = [MTL4CompilerDescriptor new];
++            cd.pipelineDataSetSerializer = ser;
++            NSError *ce = nil;
++            id comp = [g_dev newCompilerWithDescriptor:cd error:&ce];
++            if (!comp) return;
++            g_rb_flex_ser = ser;
++            g_rb_flex_cap_comp = comp;
++        }
++        NSError *e = nil;
++        pthread_rwlock_rdlock(&g_rb_flex_ser_rw);
++        id<MTLRenderPipelineState> p = [(id<MTL4Compiler>)g_rb_flex_cap_comp newRenderPipelineStateWithDescriptor:baseDesc compilerTaskOptions:nil error:&e];
++        pthread_rwlock_unlock(&g_rb_flex_ser_rw);
++        if (!p) {
++            pthread_mutex_lock(&g_rb_flex_mu);
++            [g_rb_flex_captured removeObject:baseKey];
++            pthread_mutex_unlock(&g_rb_flex_mu);
++            return;
++        }
++        if (!g_rb_flex_pend) g_rb_flex_pend = [NSMutableArray array];
++        [g_rb_flex_pend addObject:baseKey];
++        if (g_rb_flex_pend.count >= RB_FLEX_FLUSH_BATCH) {
++            rb_flex_flush_on_q();
++        } else if (!atomic_exchange(&g_rb_flex_flush_sched, 1)) {
++            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * (int64_t)NSEC_PER_SEC), rb_flex_cap_queue(), ^{ @autoreleasepool {
++                if (epoch == atomic_load(&g_rb_flex_epoch) && !atomic_load(&g_rb_flex_stopping)) rb_flex_flush_on_q();
++            } });
++        }
++    } });
++}
++
++API_AVAILABLE(macos(26.0), ios(26.0))
++static id<MTLRenderPipelineState> rb_flex_archive_load_base(NSString *baseKey, MTL4RenderPipelineDescriptor *baseDesc) {
++    if (!rb_flex_archive_on() || !baseKey.length || !baseDesc) return nil;
++    pthread_mutex_lock(&g_rb_flex_mu);
++    NSString *dir = g_rb_flex_dir;
++    NSString *fname = dir.length ? g_rb_flex_idx[baseKey] : nil;
++    id arch = fname ? g_rb_flex_open[fname] : nil;
++    if (arch) {
++        [g_rb_flex_open_lru removeObject:fname];
++        [g_rb_flex_open_lru addObject:fname];
++    }
++    pthread_mutex_unlock(&g_rb_flex_mu);
++    if (!fname) return nil;
++    if (!arch) {
++        NSString *path = [dir stringByAppendingPathComponent:fname];
++        NSError *e = nil;
++        arch = [g_dev newArchiveWithURL:[NSURL fileURLWithPath:path] error:&e];
++        if (!arch) {
++            pthread_mutex_lock(&g_rb_flex_mu);
++            if ([g_rb_flex_idx[baseKey] isEqualToString:fname]) [g_rb_flex_idx removeObjectForKey:baseKey];
++            pthread_mutex_unlock(&g_rb_flex_mu);
++            return nil;
++        }
++        NSMutableArray *evicted = nil;
++        pthread_mutex_lock(&g_rb_flex_mu);
++        if ([g_rb_flex_dir isEqualToString:dir]) {
++            if (!g_rb_flex_open) g_rb_flex_open = [NSMutableDictionary dictionary];
++            if (!g_rb_flex_open_lru) g_rb_flex_open_lru = [NSMutableOrderedSet orderedSet];
++            id existing = g_rb_flex_open[fname];
++            if (existing) {
++                arch = existing;
++            } else {
++                g_rb_flex_open[fname] = arch;
++            }
++            [g_rb_flex_open_lru removeObject:fname];
++            [g_rb_flex_open_lru addObject:fname];
++            while (g_rb_flex_open_lru.count > RB_FLEX_OPEN_MAX) {
++                NSString *old = g_rb_flex_open_lru.firstObject;
++                [g_rb_flex_open_lru removeObjectAtIndex:0];
++                id oldObj = g_rb_flex_open[old];
++                if (oldObj) {
++                    if (!evicted) evicted = [NSMutableArray array];
++                    [evicted addObject:oldObj];
++                }
++                [g_rb_flex_open removeObjectForKey:old];
++            }
++        }
++        pthread_mutex_unlock(&g_rb_flex_mu);
++        (void)evicted;
++    }
++    return [(id<MTL4Archive>)arch newRenderPipelineStateWithDescriptor:baseDesc error:nil];
++}
++
++API_AVAILABLE(macos(26.0), ios(26.0))
++static id<MTLRenderPipelineState> rb_flex_get_base(RBFlexCtx *ctx, MTLRenderPipelineDescriptor *d3) {
++    NSString *bkey = ctx->baseKey;
++    if (!bkey.length) return nil;
++    pthread_mutex_lock(&g_rb_flex_mu);
++    id<MTLRenderPipelineState> base = g_rb_flex_bases[bkey];
++    if (base) {
++        [g_rb_flex_base_lru removeObject:bkey];
++        [g_rb_flex_base_lru addObject:bkey];
++        pthread_mutex_unlock(&g_rb_flex_mu);
++        return base;
++    }
++    RBFlexFlight *flight = g_rb_flex_flights[bkey];
++    if (flight) {
++        pthread_override_t ov = flight->builder && !pthread_equal(flight->builder, pthread_self())
++            ? pthread_override_qos_class_start_np(flight->builder, qos_class_self(), 0) : NULL;
++        pthread_mutex_unlock(&g_rb_flex_mu);
++        dispatch_group_wait(flight->done, DISPATCH_TIME_FOREVER);
++        if (ov) pthread_override_qos_class_end_np(ov);
++        return flight->base;
++    }
++    flight = [RBFlexFlight new];
++    flight->done = dispatch_group_create();
++    dispatch_group_enter(flight->done);
++    flight->builder = pthread_self();
++    if (!g_rb_flex_flights) g_rb_flex_flights = [NSMutableDictionary dictionary];
++    g_rb_flex_flights[bkey] = flight;
++    pthread_mutex_unlock(&g_rb_flex_mu);
++
++    MTL4RenderPipelineDescriptor *baseDesc = rb_flex_make_desc(d3, ctx, 1);
++    BOOL fromArchive = NO;
++    if (baseDesc) {
++        base = rb_flex_archive_load_base(bkey, baseDesc);
++        if (base) {
++            fromArchive = YES;
++        } else {
++            id comp = rb_m4_compiler();
++            if (comp) {
++                NSError *be = nil;
++                base = [(id<MTL4Compiler>)comp newRenderPipelineStateWithDescriptor:baseDesc compilerTaskOptions:nil error:&be];
++            }
++        }
++    }
++
++    NSMutableArray *evicted = nil;
++    pthread_mutex_lock(&g_rb_flex_mu);
++    flight->base = base;
++    [g_rb_flex_flights removeObjectForKey:bkey];
++    if (base) {
++        if (!g_rb_flex_bases) g_rb_flex_bases = [NSMutableDictionary dictionary];
++        if (!g_rb_flex_base_lru) g_rb_flex_base_lru = [NSMutableOrderedSet orderedSet];
++        g_rb_flex_bases[bkey] = base;
++        [g_rb_flex_base_lru removeObject:bkey];
++        [g_rb_flex_base_lru addObject:bkey];
++        while (g_rb_flex_base_lru.count > RB_FLEX_BASE_MAX) {
++            NSString *old = g_rb_flex_base_lru.firstObject;
++            [g_rb_flex_base_lru removeObjectAtIndex:0];
++            id oldBase = g_rb_flex_bases[old];
++            if (oldBase) {
++                if (!evicted) evicted = [NSMutableArray array];
++                [evicted addObject:oldBase];
++            }
++            [g_rb_flex_bases removeObjectForKey:old];
++        }
++    }
++    pthread_mutex_unlock(&g_rb_flex_mu);
++    dispatch_group_leave(flight->done);
++    (void)evicted;
++
++    if (base && !fromArchive && baseDesc) rb_flex_capture_enqueue(bkey, baseDesc);
++    return base;
++}
++
++static id<MTLRenderPipelineState> rb_flex_try_render(MTLRenderPipelineDescriptor *d3, NSError **e) {
++    (void)e;
++    void *raw = t_rb_flex_ctx;
++    if (!raw || g_m3 || !g_dev || !d3 || !d3.rasterizationEnabled || !rb_flex_pso_on()) return nil;
++    RBFlexCtx *ctx = (__bridge RBFlexCtx *)raw;
++    if (@available(macOS 26.0, iOS 26.0, *)) {
++        id comp = rb_m4_compiler();
++        if (!comp) return nil;
++        id<MTLRenderPipelineState> base = rb_flex_get_base(ctx, d3);
++        if (!base) return nil;
++        MTL4RenderPipelineDescriptor *specDesc = rb_flex_make_desc(d3, ctx, 0);
++        if (!specDesc) return nil;
++        NSError *se = nil;
++        return [(id<MTL4Compiler>)comp newRenderPipelineStateBySpecializationWithDescriptor:specDesc pipeline:base error:&se];
++    }
++    return nil;
++}
++
++static void rb_flex_open_dir(NSString *parDir) {
++    if (g_m3 || !parDir.length || !rb_flex_pso_on() || !rb_flex_archive_on()) return;
++    if (@available(macOS 26.0, iOS 26.0, *)) {
++        NSString *fdir = [parDir stringByAppendingPathComponent:@"flex"];
++        NSFileManager *fm = NSFileManager.defaultManager;
++        if (![fm createDirectoryAtPath:fdir withIntermediateDirectories:YES attributes:nil error:nil]) return;
++        NSArray<NSString *> *names = [fm contentsOfDirectoryAtPath:fdir error:nil] ?: @[];
++        NSSet<NSString *> *onDisk = [NSSet setWithArray:names];
++        NSMutableDictionary<NSString *, NSString *> *idx = [NSMutableDictionary dictionary];
++        NSMutableSet<NSString *> *liveFiles = [NSMutableSet set];
++        NSString *idxPath = [fdir stringByAppendingPathComponent:@"flex.idx"];
++        NSString *txt = [NSString stringWithContentsOfFile:idxPath encoding:NSUTF8StringEncoding error:nil];
++        NSUInteger rawRows = 0;
++        for (NSString *ln in [txt componentsSeparatedByString:@"\n"]) {
++            if (!ln.length) continue;
++            NSRange tab = [ln rangeOfString:@"\t"];
++            if (tab.location != 40) continue;
++            NSString *k = [ln substringToIndex:40];
++            NSString *f = [ln substringFromIndex:41];
++            if (![f hasPrefix:@"flex-"] || ![f hasSuffix:@".mtl4archive"] || ![onDisk containsObject:f]) continue;
++            rawRows++;
++            idx[k] = f;
++        }
++        for (NSString *k in idx) [liveFiles addObject:idx[k]];
++        // Compact flex.idx atomically if redundant rows accumulated, then GC orphaned archives/temps.
++        if (idx.count && rawRows > idx.count + 64 && rawRows * 4 > idx.count * 5) {
++            NSMutableString *out = [NSMutableString stringWithCapacity:idx.count * 72];
++            for (NSString *k in idx) [out appendFormat:@"%@\t%@\n", k, idx[k]];
++            (void)[out writeToFile:idxPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
++        }
++        for (NSString *name in names) {
++            if ([name hasSuffix:@".tmp"] ||
++                ([name hasPrefix:@"flex-"] && [name hasSuffix:@".mtl4archive"] && ![liveFiles containsObject:name]))
++                unlink([fdir stringByAppendingPathComponent:name].fileSystemRepresentation);
++        }
++        pthread_mutex_lock(&g_rb_flex_mu);
++        g_rb_flex_dir = fdir;
++        g_rb_flex_idx = idx;
++        g_rb_flex_open = [NSMutableDictionary dictionary];
++        g_rb_flex_open_lru = [NSMutableOrderedSet orderedSet];
++        g_rb_flex_captured = [NSMutableSet set];
++        pthread_mutex_unlock(&g_rb_flex_mu);
++    }
++}
++
++static void rb_flex_retire_session(void) {
++    atomic_store(&g_rb_flex_stopping, 1);
++    atomic_fetch_add(&g_rb_flex_epoch, 1);
++    if (g_rb_flex_cap_q) {
++        dispatch_semaphore_t done = dispatch_semaphore_create(0);
++        dispatch_async(g_rb_flex_cap_q, ^{ @autoreleasepool {
++            if (@available(macOS 26.0, iOS 26.0, *)) rb_flex_flush_on_q();
++            [g_rb_flex_pend removeAllObjects];
++            g_rb_flex_cap_comp = nil;
++            g_rb_flex_ser = nil;
++            dispatch_semaphore_signal(done);
++        } });
++        (void)dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * (int64_t)NSEC_PER_SEC));
++    }
++    NSDictionary *oldBases = nil, *oldOpen = nil;
++    pthread_mutex_lock(&g_rb_flex_mu);
++    oldBases = g_rb_flex_bases; g_rb_flex_bases = nil; g_rb_flex_base_lru = nil;
++    oldOpen = g_rb_flex_open; g_rb_flex_open = nil; g_rb_flex_open_lru = nil;
++    g_rb_flex_dir = nil;
++    g_rb_flex_idx = nil;
++    g_rb_flex_captured = nil;
++    pthread_mutex_unlock(&g_rb_flex_mu);
++    (void)oldBases; (void)oldOpen;
++    atomic_store(&g_rb_flex_stopping, 0);
++}
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 90e9f0f07..96994ed27 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -8,6 +8,7 @@
+ #include <uuid/uuid.h>
+ #include <sys/sysctl.h>
+ #include <objc/runtime.h>   // objc_*AssociatedObject: the integer storage an RGBA8 atomic image is a view of (tex_upgrade, defer_drain)
++#include <objc/message.h>   // RewindBox (patch 0390): dynamic shouldMaximizeConcurrentCompilation governance
+ #include <mach/mach_time.h>
+ #include <mach/mach.h>
+ #include <dlfcn.h>
+@@ -7632,6 +7633,7 @@ static uint64_t rb_spec_min_free(void) {
+     return (uint64_t)x << 20;
+ }
+ static pthread_mutex_t rb_kart_sample_mu = PTHREAD_MUTEX_INITIALIZER;
++static void rb_mtl_sync_compile_concurrency(int thermal, int lowPower, uint64_t headroom);
+ static int rb_spec_level(void) {
+     int adaptive = rb_thermal_pacing();
+     int strict = adaptive || rb_kart_option(RB_KART_WORKERS);
+@@ -7680,6 +7682,7 @@ static int rb_spec_level(void) {
+                  av >= rb_spec_min_free() && rb_metal_working_room() && now >= atomic_load(&g_spec_pressure_until))
+             startupFloor = RB_FLOOR_SERIOUS_FG;
+         int was = rb_spec_publish_plan(&g_spec_gate, level, strict ? 2 : 0, startupFloor);
++        rb_mtl_sync_compile_concurrency(th, low, av);
+         if (strict) {
+             static unsigned lastStartup; // rb_kart_sample_mu
+             unsigned startup = level == RB_SPEC_RUN ? 4u : startupFloor == RB_FLOOR_HOT_TIER ? 3u : ((startupFloor == RB_FLOOR_NOMINAL || startupFloor == RB_FLOOR_SERIOUS_FG) || level == RB_SPEC_ONE ? 1u : 0u);
+@@ -7744,6 +7747,60 @@ static int rb_session_fair_ok(void) {
+            atomic_load_explicit(&g_spec_why, memory_order_relaxed) == RB_SPEC_FAIR &&
+            !NSProcessInfo.processInfo.isLowPowerModeEnabled;
+ }
++// RewindBox (patch 0390): native Metal compilation concurrency governed by phase, thermal state,
++// Low Power Mode, memory headroom, and device maximumConcurrentCompilationTaskCount.
++// Opt-out: S2A_RB_MTL_CONC_ADAPT=0.
++static _Atomic int g_rb_mtl_max_conc = -1;
++static int rb_mtl_conc_adapt_on(void) {
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("S2A_RB_MTL_CONC_ADAPT"); on = !(e && !strcmp(e, "0")); }
++    return on;
++}
++static NSUInteger rb_mtl_device_compile_slots(void) {
++    static NSUInteger slots;
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        if (@available(macOS 13.3, iOS 26.0, *)) {
++            if (g_dev && [g_dev respondsToSelector:@selector(maximumConcurrentCompilationTaskCount)])
++                slots = g_dev.maximumConcurrentCompilationTaskCount;
++        }
++    });
++    return slots;
++}
++static void rb_mtl_set_max_concurrent(BOOL on) {
++    if (!g_dev || !rb_mtl_conc_adapt_on()) return;
++    int want = on ? 1 : 0;
++    if (atomic_load_explicit(&g_rb_mtl_max_conc, memory_order_relaxed) == want) return;
++    if (![g_dev respondsToSelector:@selector(setShouldMaximizeConcurrentCompilation:)]) {
++        atomic_store_explicit(&g_rb_mtl_max_conc, want, memory_order_relaxed);
++        return;
++    }
++    if (atomic_exchange_explicit(&g_rb_mtl_max_conc, want, memory_order_acq_rel) == want) return;
++    ((void (*)(id, SEL, BOOL))objc_msgSend)(g_dev, @selector(setShouldMaximizeConcurrentCompilation:), on);
++}
++static void rb_mtl_sync_compile_concurrency(int thermal, int lowPower, uint64_t headroom) {
++    BOOL want = (atomic_load_explicit(&g_wp_phase, memory_order_relaxed) == WARM_FRONT) &&
++                !nvn_be_stopping() && thermal == 0 && !lowPower &&
++                (headroom == UINT64_MAX || headroom > (1024ull << 20)) && rb_metal_working_room();
++    rb_mtl_set_max_concurrent(want);
++}
++static int rb_par_compact_ok(void) {
++    if (nvn_be_stopping() || dm_gfx_session_stopping()) return 0;
++    if (atomic_load_explicit(&g_wp_phase, memory_order_relaxed) != WARM_DONE) return 0;
++    if (rb_cached_thermal() != 0 || NSProcessInfo.processInfo.isLowPowerModeEnabled) return 0;
++#if TARGET_OS_IPHONE
++    if (rb_ios_headroom() <= (1536ull << 20)) return 0;
++#endif
++    return rb_metal_working_room() != 0;
++}
++static int rb_flex_capture_ok(void) {
++    if (nvn_be_stopping() || dm_gfx_session_stopping()) return 0;
++    if (rb_cached_thermal() > 1 || NSProcessInfo.processInfo.isLowPowerModeEnabled) return 0;
++#if TARGET_OS_IPHONE
++    if (rb_ios_headroom() <= (1024ull << 20)) return 0;
++#endif
++    return rb_metal_working_room() != 0;
++}
+ static int rb_session_try_worker(int *lease, int *fair_slot, int wait) {
+     *lease = 0; *fair_slot = 0;
+     if (rb_kart_try_worker(lease)) return 1;
+@@ -12396,6 +12453,7 @@ static void shmap_load_once(void) {
+     uint64_t d2d[4];   // texture slots 0-255 whose sampler type the offline translation did not know and took as 2D (library resolution_scale_reasons "unknown_missing_fact:sampler_type:...slot=N"; audit #1534 P1-20 probe)
+     NSString *ventry, *fnpfx; id<MTLFunction> vfn; int vfn_state;   // fnpfx: a batched library's function name prefix s<key>_ (json fn_prefix, dmsh_build.py unity_flush); ventry stays the logical entry name
+     NSString *rb_msl; id rb_ic_ps[4]; uint64_t rb_ic_mask[4]; uint8_t rb_ic_st[4], rb_bl, rb_unity_fb;   // RewindBox (patch 0073): rb_msl: a compute shader's fallback translation compiled here (shader_build); its image class variants by mask (rb_icls_pick, rb_ic_st SE_* as se_st); rb_bl: 1 + reads textures through handles (rb_sh_bl); rb_unity_fb: compiled with canonical fallback host_name prefix
++    id<MTLLibrary> rb_fn_lib, rb_vfn_lib, rb_vp_lib; NSString *rb_fn_name, *rb_fnu_name, *rb_vfn_name, *rb_vp_name; uint8_t rb_fn_fc, rb_fnu_fc, rb_vfn_fc, rb_vp_fc;   // RewindBox (patch 0390): library + entry metadata for Metal 4 Flexible PSO descriptors
+     uint32_t spill, spill_slot; } @end   // spill: a compute shader's shared memory moved to a device buffer, bytes per threadgroup, bound at spill_slot (dmsh_build.py spill_fix; dispatch)   // vertex: the entry point loaded (by the depth mode); vfn: the same entry of the shadow-input library <key>_bv (vin_fn; state 0 untried, 1 loaded, 2 failed)
+ @implementation NvShader
+ - (void)dealloc { free(rf.c1); free(rf.b); }
+@@ -12976,6 +13034,11 @@ static int rb_archive_preopen_on(void) {
+ #define RB_PAR_BUILD() rb_par_game_build()
+ #define RB_PAR_SUBMIT_THREAD() on_sub_thread()
+ #define RB_PAR_MESH_KIND RB_MESH
++#include "rb_flex_pso.h"   // RewindBox (patch 0390): Metal 4 MTL4Compiler + Flexible PSO specialization + flex MTL4Archive
++#define RB_PAR_FLEX_TRY(d, e) rb_flex_try_render((d), (e))
++#define RB_PAR_FLEX_OPEN_DIR(dir) rb_flex_open_dir((dir))
++#define RB_PAR_FLEX_RETIRE() rb_flex_retire_session()
++#define RB_PAR_COMPACT_OK() rb_par_compact_ok()
+ #include "pso_archive.h"   // S2Arm: per-pipeline binary archive (after MacNativeGames, MIT)
+ // The first launch after upgrading has no startup-key index. Seed the
+ // worker from the actual slow recipes, followed by the reference and user
+@@ -13888,6 +13951,8 @@ static NvShader *shader_build_attempt(NSString *pc, int stage, int layer, int de
+                 if ([v isKindOfClass:[NSDictionary class]] && v[@"output_control_points"]) { o->tess_ocp = [v[@"output_control_points"] unsignedIntValue]; break; } } }
+         else o->tess_ocp = 0;   // domain: ocp无意义
+     }
++    o->rb_fn_lib = lib; o->rb_fn_name = fnn(o, entry); o->rb_fn_fc = (uint8_t)(o->fn.functionConstantsDictionary.count != 0);
++    if (o->fn_u) { o->rb_fnu_name = fnn(o, j[@"entry_u"]); o->rb_fnu_fc = (uint8_t)(o->fn_u.functionConstantsDictionary.count != 0 || o->rb_fn_fc); }
+     if (o->fn.functionConstantsDictionary.count) {
+         if (stage == 1 && o->fn.functionConstantsDictionary[@"S2A_AT"]) { o->has_atms = 1; o->at_lib = lib; o->at_main = fnn(o, entry); o->at_u = o->fn_u ? fnn(o, j[@"entry_u"]) : nil; }   // gap families 34 / 37 (fs_atms_fn)
+         NSError *fe = nil; id<MTLFunction> f = [lib newFunctionWithName:fnn(o, entry) constantValues:[MTLFunctionConstantValues new] error:&fe];
+@@ -16359,11 +16424,12 @@ static id<MTLFunction> vin_fn(NvShader *vs) {   // the shadow-input entry point,
+     if (!vs->vfn_state) {
+         vs->vfn_state = 2;
+         size_t kl = strlen(vs->key); NSString *path = [NSString stringWithFormat:@"%.*s_bv", (int)(kl > 2 ? kl - 2 : kl), vs->key];
+-        NSError *e = nil; id<MTLLibrary> lib = lib_from_pack(path.UTF8String, &e); id<MTLFunction> f = lib && vs->ventry ? [lib newFunctionWithName:fnn(vs, vs->ventry)] : nil;   // a batched _bv library carries the _b batch's prefix (dmsh_build.py vin_flush)
+-        if (f && f.functionConstantsDictionary.count) f = [lib newFunctionWithName:fnn(vs, vs->ventry) constantValues:[MTLFunctionConstantValues new] error:&e];   // as shader_load
++        NSError *e = nil; id<MTLLibrary> lib = lib_from_pack(path.UTF8String, &e); NSString *vn = fnn(vs, vs->ventry); id<MTLFunction> f = lib && vs->ventry ? [lib newFunctionWithName:vn] : nil;   // a batched _bv library carries the _b batch's prefix (dmsh_build.py vin_flush)
++        uint8_t vfc = (uint8_t)(f && f.functionConstantsDictionary.count != 0);
++        if (vfc) f = [lib newFunctionWithName:vn constantValues:[MTLFunctionConstantValues new] error:&e];   // as shader_load
+         const char *why = !lib ? "no library" : !f ? "no entry point" : NULL;
+         if (f && vs->rf.nb && argcheck_on() && [f newArgumentEncoderWithBufferIndex:vs->rf.abi].encodedLength != vs->arg_len) { why = "its argument buffer differs from the base library's"; f = nil; }   // asks Metal only under S2A_ARGCHECK (shader_args_init)
+-        if (f) { vs->vfn = f; vs->vfn_state = 1; g_vin_loaded++; }
++        if (f) { vs->vfn = f; vs->rb_vfn_lib = lib; vs->rb_vfn_name = vn; vs->rb_vfn_fc = vfc; vs->vfn_state = 1; g_vin_loaded++; }
+         else if (g_vin_failed++ < 8) MLOG("【红】 shadow-input library of %s not usable (%s%s%s): its integer inputs keep the CPU conversion", vs->key, why, e ? ": " : "", e ? e.localizedDescription.UTF8String : "");
+     }
+     id<MTLFunction> f = vs->vfn_state == 1 ? vs->vfn : nil;
+@@ -16829,7 +16895,7 @@ static id<MTLFunction> vp_fn(NvShader *vs, uint32_t miss) {   // the padded vari
+     return f;
+ }
+ // Make the variant and load it: S2A.Dsh writes it from the guest code / control (code 0: none to make it from). → the shader's entry point in it, nil with why
+-static id<MTLFunction> vp_load_padded(NvShader *vs, const char *path, char *why, size_t n) {
++static id<MTLFunction> vp_load_padded(NvShader *vs, const char *path, char *why, size_t n, id<MTLLibrary> *outLib, uint8_t *outFC) {
+     NSString *src = [NSString stringWithContentsOfFile:@(path) encoding:NSUTF8StringEncoding error:nil];
+     if (!src || ![src hasPrefix:@"// s2a:vs-pad 1 "]) { snprintf(why, n, "%s %s", path, src ? "is of another format" : "is unreadable"); return nil; }
+     t_rb_binst_reads = 0; t_rb_binst_seen = 0; if (vs->rb_bi) src = rb_msl_base_instance(src, vs->key);   // RewindBox (patch 0066): the padded variant reads its base instance as its shader's entry points do: rewritten only when they were (rb_bi 0: the library container, S2A_RB_BASE_INSTANCE=0 or refused by Metal, whose entries read c0 + 0x644)
+@@ -16837,19 +16903,23 @@ static id<MTLFunction> vp_load_padded(NvShader *vs, const char *path, char *why,
+     if (!lib && t_rb_binst_reads) { rb_binst_refused(vs->key, e); e = nil; NSString *s0 = [NSString stringWithContentsOfFile:@(path) encoding:NSUTF8StringEncoding error:nil]; if (s0) lib = rb_source_library(s0, rb_async_pso(), &e); }
+     t_rb_binst_reads = 0; t_rb_binst_seen = 0;   // RewindBox (patch 0066): Metal refused the rewritten variant: as translated, as in shader_build
+     if (!lib) { snprintf(why, n, "failed to build: %s", e.localizedDescription.UTF8String); return nil; }
+-    id<MTLFunction> f = lib_entry(lib, vs->ventry);   // the logical entry the library's function is (main0 / main0_z / the layer ones); a source library has no name prefix
++    id<MTLFunction> rawF = vs->ventry ? [lib newFunctionWithName:vs->ventry] : nil;   // the logical entry the library's function is (main0 / main0_z / the layer ones); a source library has no name prefix
++    uint8_t fc = (uint8_t)(rawF && rawF.functionConstantsDictionary.count != 0);
++    id<MTLFunction> f = fc ? [lib newFunctionWithName:vs->ventry constantValues:[MTLFunctionConstantValues new] error:&e] : rawF;
+     NSUInteger al = f && vs->rf.nb ? [f newArgumentEncoderWithBufferIndex:vs->rf.abi].encodedLength : vs->arg_len;
+     if (!f || al != vs->arg_len) { snprintf(why, n, "%s", f ? "it takes another argument buffer than the library's entry" : "it has no such entry"); return nil; }
++    if (outLib) *outLib = lib;
++    if (outFC) *outFC = fc;
+     return f;
+ }
+-static id<MTLFunction> vp_build(NvShader *vs, const uint8_t md[8], uint64_t code, const void *ctl, uint32_t mask, char *why, size_t n) {
++static id<MTLFunction> vp_build(NvShader *vs, const uint8_t md[8], uint64_t code, const void *ctl, uint32_t mask, char *why, size_t n, id<MTLLibrary> *outLib, uint8_t *outFC) {
+     if (!code) { snprintf(why, n, "the game no longer holds its control section to translate it"); return nil; }
+     char path[1200]; int rc = dm_shader_vpad(md, code, ctl, mask, path, sizeof path);
+     if (rc) { snprintf(why, n, "%s", rc == 3 ? "its translation already writes those outputs (or has no main0_out to add them to)" : "the device could not make it"); return nil; }
+-    return vp_load_padded(vs,path,why,n);
++    return vp_load_padded(vs, path, why, n, outLib, outFC);
+ }
+-static void vp_done(NvShader *vs, id<MTLFunction> f, uint32_t mask, const char *why, uint64_t t0, const char *how) {
+-    pthread_mutex_lock(&g_vp_mu); if (f) { vs->vp_main = f; vs->vp_mask = mask; } vs->vp_st = f ? SE_READY : SE_FAIL; pthread_cond_broadcast(&g_vp_cv); pthread_mutex_unlock(&g_vp_mu);
++static void vp_done(NvShader *vs, id<MTLFunction> f, id<MTLLibrary> vpLib, uint8_t vpFC, uint32_t mask, const char *why, uint64_t t0, const char *how) {
++    pthread_mutex_lock(&g_vp_mu); if (f) { vs->vp_main = f; vs->vp_mask = mask; vs->rb_vp_lib = vpLib; vs->rb_vp_name = vs->ventry; vs->rb_vp_fc = vpFC; } vs->vp_st = f ? SE_READY : SE_FAIL; pthread_cond_broadcast(&g_vp_cv); pthread_mutex_unlock(&g_vp_mu);
+     atomic_fetch_add(f ? &g_vp_made : &g_vp_failed, 1);
+     fprintf(stderr, "[s2a] 顶点补齐变体：程序号 %s 顶点 %.16s 补 user(locn) 掩码 %#x %s%s %.1f ms%s%s\n", s2a_nvn_game_id(), vs->key, mask, how, f ? "完成" : "失败", (bp_now() - t0) / 1e6, f ? "" : "：", f ? "" : why);
+     if (!f) MLOG("【红】 vertex shader %s has no padded variant for user(locn) mask %#x: %s; draws pairing it with such a fragment shader stay skipped", vs->key, mask, why);
+@@ -16873,7 +16943,7 @@ static int vp_request(const prog_t *p, NvShader *vs, uint32_t miss, int observed
+     const prog_t *gp = (const prog_t *)vp_pick_prog(p, vp_bst_at, 5, vs->key, md, vp_stage_of_at, NULL, &at);
+     if (at < 0) { static unsigned n; if (!n++ || !(n & (n - 1))) MLOG("顶点补齐变体：%s 在绘制 program 与 5 个按阶段绑定的 program 里都没有有效控制段（%u 次）", vs->key, n); }
+     if (!observed && (se_sync() || rb_course_exact() || rb_async_pso() ||
+-        (rb_first_draw_on() && rb_observed_workers_on()))) { char why[300] = ""; id<MTLFunction> f = vp_build(vs, md, at < 0 ? 0 : gp->sd[at].data, at < 0 ? NULL : gp->sd[at].control, want, why, sizeof why); vp_done(vs, f, want, why, t0, "同步现编"); return f != nil; }
++        (rb_first_draw_on() && rb_observed_workers_on()))) { char why[300] = ""; id<MTLLibrary> vpLib = nil; uint8_t vpFC = 0; id<MTLFunction> f = vp_build(vs, md, at < 0 ? 0 : gp->sd[at].data, at < 0 ? NULL : gp->sd[at].control, want, why, sizeof why, &vpLib, &vpFC); vp_done(vs, f, vpLib, vpFC, want, why, t0, "同步现编"); return f != nil; }
+     uint64_t code = 0; const void *ctl = NULL; void *snap = at < 0 ? NULL : dm_shader_snap(gp->sd[at].data, gp->sd[at].control, &code, &ctl); uint64_t key; memcpy(&key, md, 8);
+     if (observed && !snap) {
+         pthread_mutex_lock(&g_vp_mu); vs->vp_st=st; pthread_cond_broadcast(&g_vp_cv);
+@@ -16885,8 +16955,9 @@ static int vp_request(const prog_t *p, NvShader *vs, uint32_t miss, int observed
+     dispatch_block_t build = ^{ @autoreleasepool {
+         if (dm_gfx_session_stopping()) { free(snap); pthread_mutex_lock(&g_vp_mu); vs->vp_st = SE_NONE; pthread_cond_broadcast(&g_vp_cv); pthread_mutex_unlock(&g_vp_mu); return; }
+         uint8_t m[8]; memcpy(m, &key, 8); char why[300] = "";
+-        id<MTLFunction> f = vp_build(vs, m, code, ctl, want, why, sizeof why); free(snap);
+-        vp_done(vs, f, want, why, t0, "后台编");
++        id<MTLLibrary> vpLib = nil; uint8_t vpFC = 0;
++        id<MTLFunction> f = vp_build(vs, m, code, ctl, want, why, sizeof why, &vpLib, &vpFC); free(snap);
++        vp_done(vs, f, vpLib, vpFC, want, why, t0, "后台编");
+     } };
+     if (!observed) dispatch_async(q,build);
+     else if (!rb_observed_enqueue(build)) {
+@@ -17035,6 +17106,87 @@ static MTLRenderPipelineDescriptor *pso_desc_capture(const pso_key *k, NvShader
+ static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvShader *fs, id<MTLFunction> fsfn, int merged) {
+     return pso_desc_capture(k, vs, fs, fsfn, merged, NULL);
+ }
++// RewindBox (patch 0390): build a Metal 4 Flexible PSO specialization context matching d.
++// Returns nil on Metal 3, unsupported variants, or any ambiguity so Metal 3 fallback runs.
++static RBFlexCtx *rb_flex_ctx_for(const pso_key *k, NvShader *vs, NvShader *fs, id<MTLFunction> fsfn, int merged, MTLRenderPipelineDescriptor *d) {
++    if (g_m3 || !rb_flex_pso_on() || !k || !vs || !d || !d.rasterizationEnabled) return nil;
++    if (merged || fsfn || k->fsfn || k->fc) return nil;
++    id<MTLLibrary> vsLib = nil; NSString *vsName = nil; uint8_t vsFC = 0, vsTag = 0; uint32_t vpMask = 0;
++    id<MTLFunction> vf = d.vertexFunction;
++    if (!vf) return nil;
++    if (vs->vfn && vf == vs->vfn) {
++        os_unfair_lock_lock(&g_vin_lock);
++        vsLib = vs->rb_vfn_lib; vsName = vs->rb_vfn_name; vsFC = vs->rb_vfn_fc;
++        os_unfair_lock_unlock(&g_vin_lock);
++        vsTag = 1;
++    } else if (vf == vs->fn) {
++        vsLib = vs->rb_fn_lib; vsName = vs->rb_fn_name; vsFC = vs->rb_fn_fc;
++        vsTag = 0;
++    } else {
++        pthread_mutex_lock(&g_vp_mu);
++        if (vs->vp_st == SE_READY && vf == vs->vp_main) {
++            vsLib = vs->rb_vp_lib; vsName = vs->rb_vp_name; vsFC = vs->rb_vp_fc; vpMask = vs->vp_mask;
++            vsTag = 2;
++        }
++        pthread_mutex_unlock(&g_vp_mu);
++    }
++    if (!vsLib || !vsName.length) return nil;
++    id<MTLLibrary> fsLib = nil; NSString *fsName = nil; uint8_t fsFC = 0, fsAt = 0, fsMsOff = 0, fsTag = 0;
++    id<MTLFunction> ff = d.fragmentFunction;
++    if (ff) {
++        if (!fs) return nil;
++        if (ff == fs->fn) {
++            fsLib = fs->rb_fn_lib; fsName = fs->rb_fn_name; fsFC = fs->rb_fn_fc; fsTag = 1;
++        } else if (fs->fn_u && ff == fs->fn_u) {
++            fsLib = fs->rb_fn_lib; fsName = fs->rb_fnu_name; fsFC = fs->rb_fnu_fc; fsTag = 2;
++        } else if (fs->has_atms && (k->at || k->msoff)) {
++            if (ff == fs_atms_fn(fs, 0, k->at, k->msoff)) {
++                fsLib = fs->at_lib; fsName = fs->at_main; fsFC = 1; fsAt = k->at; fsMsOff = k->msoff; fsTag = 3;
++            } else if (fs->fn_u && ff == fs_atms_fn(fs, 1, k->at, k->msoff)) {
++                fsLib = fs->at_lib; fsName = fs->at_u; fsFC = 1; fsAt = k->at; fsMsOff = k->msoff; fsTag = 4;
++            } else {
++                return nil;
++            }
++        } else {
++            return nil;
++        }
++        if (!fsLib || !fsName.length) return nil;
++    }
++    struct {
++        uint32_t magic;
++        uint32_t samples, topo, vpMask;
++        uint8_t a2c, a2o, vsTag, vsFC, vsDepthZero, vsLayerOut, vsBi, vsUnity;
++        uint8_t fsTag, fsFC, fsAt, fsMsOff, fsUnity, pad[3];
++        char vsKey[24], fsKey[24];
++        typeof(k->attr) attr;
++        typeof(k->stream) stream;
++    } hdr;
++    memset(&hdr, 0, sizeof hdr);
++    hdr.magic = 0x52424631u;
++    hdr.samples = (uint32_t)(d.rasterSampleCount ? d.rasterSampleCount : 1);
++    hdr.topo = (uint32_t)d.inputPrimitiveTopology;
++    hdr.vpMask = vpMask;
++    hdr.a2c = d.alphaToCoverageEnabled ? 1 : 0;
++    hdr.a2o = d.alphaToOneEnabled ? 1 : 0;
++    hdr.vsTag = vsTag; hdr.vsFC = vsFC; hdr.vsDepthZero = (uint8_t)(vs->load_depth_zero != 0);
++    hdr.vsLayerOut = (uint8_t)(vs->layer_out != 0); hdr.vsBi = vs->rb_bi; hdr.vsUnity = vs->rb_unity_fb;
++    hdr.fsTag = fsTag; hdr.fsFC = fsFC; hdr.fsAt = fsAt; hdr.fsMsOff = fsMsOff;
++    hdr.fsUnity = fs ? fs->rb_unity_fb : 0;
++    memcpy(hdr.vsKey, vs->key, sizeof hdr.vsKey);
++    if (fs) memcpy(hdr.fsKey, fs->key, sizeof hdr.fsKey);
++    memcpy(&hdr.attr, &k->attr, sizeof hdr.attr);
++    memcpy(&hdr.stream, &k->stream, sizeof hdr.stream);
++    NSMutableData *buf = [NSMutableData dataWithBytes:&hdr length:sizeof hdr];
++    const char *vn = vsName.UTF8String ?: "";
++    [buf appendBytes:vn length:strlen(vn) + 1];
++    const char *fn = fsName ? (fsName.UTF8String ?: "") : "";
++    [buf appendBytes:fn length:strlen(fn) + 1];
++    RBFlexCtx *ctx = [RBFlexCtx new];
++    ctx->baseKey = rb_flex_sha256_hex(buf.bytes, buf.length);
++    ctx->vsLib = vsLib; ctx->vsName = vsName; ctx->vsFC = vsFC;
++    ctx->fsLib = fsLib; ctx->fsName = fsName; ctx->fsFC = fsFC; ctx->fsAt = fsAt; ctx->fsMsOff = fsMsOff;
++    return ctx;
++}
+ // Bytes of a pipeline key that pso_desc never reads go to 0, so one Metal descriptor is one key (S2Arm 10-25). The game leaves blend state, channel masks and blend-enable bits on targets
+ // it does not draw to, or on targets whose blending is off; kept in the key they split one pipeline into several builds, and keys from elsewhere (recorded seeds of other runs, community
+ // pipeline data) never matched them: in Mario Kart 8 Deluxe's recorded keys, 279 of 400 carried blend bytes of targets with blending off. Normal passes only: a merged pass reads target i's
+@@ -17105,7 +17257,7 @@ static uint64_t g_pp_submit_mark, g_pp_kicked, g_pp_taken, g_pp_dropped;   // Wh
+ //   Now the lookahead's guesses (pso_predict_rest) wait in the table and compile on S2A_RB_PSO_LANES lanes (default 2) in the order they were kicked, and a pipeline a draw needs
+ //   (the draw at hand's kick, a first-use skip, or pso_pend_take reaching a guess no lane has started) starts at once at user-interactive QoS beside the lanes, never behind them.
+ //   The build is the same (par_render on the same descriptor). S2A_RB_PSO_LANES=0: every kick on the global queue at once, as before
+-static struct { id d; NSString *pkey; NvShader *typed_fs; uint32_t typed_need; uint64_t seq; int run, guess, live; } g_ppq[PSO_PEND_MAX];   // a kicked slot's build: d set = waiting for a lane; run = started; guess = kicked by the lookahead (g_pp_mu)
++static struct { id d; NSString *pkey; RBFlexCtx *flex; NvShader *typed_fs; uint32_t typed_need; uint64_t seq; int run, guess, live; } g_ppq[PSO_PEND_MAX];   // a kicked slot's build: d set = waiting for a lane; run = started; guess = kicked by the lookahead (g_pp_mu)
+ // A pending payload is a ready Metal descriptor or a captured key. Both are
+ // retained and transferred by the same queue and required-draw takeover.
+ @interface RBLookRecipe : NSObject {
+@@ -17129,7 +17281,7 @@ static int rb_pso_lanes(void) {   // read once (submit thread)
+ // The Metal test can hold the real owner of an accepted PSO slot while replay consumes it.
+ static dispatch_block_t rb_test_pso_owner;
+ #endif
+-static void ppq_build(int slot, id payload, NSString *requestedKey) {   // a lane or a block started at once; d / pkey were taken out of g_ppq under g_pp_mu
++static void ppq_build(int slot, id payload, NSString *requestedKey, RBFlexCtx *flex) {   // a lane or a block started at once; d / pkey / flex were taken out of g_ppq under g_pp_mu
+     id<MTLRenderPipelineState> ps; NSError *e=nil; uint64_t b0=0;
+     @autoreleasepool {
+         // One builder owns this descriptor and slot until it publishes done.
+@@ -17140,17 +17292,20 @@ static void ppq_build(int slot, id payload, NSString *requestedKey) {   // a lan
+             RBLookRecipe *recipe=payload;
+             d=pso_desc(&recipe->key,recipe->vertex,recipe->fragment,nil,0);
+             pkey=par_rkey(&recipe->key,recipe->vertex,recipe->fragment,0,nil);
++            flex=rb_flex_ctx_for(&recipe->key,recipe->vertex,recipe->fragment,nil,0,d);
+         } else d=payload;
+         NvShader *fs = g_ppq[slot].typed_fs;
+         if (fs) {
+             id<MTLFunction> fn = fs_typed_fn(fs, g_ppq[slot].typed_need);
+-            if (fn) d.fragmentFunction = fn;
++            if (fn) { d.fragmentFunction = fn; flex = nil; }
+             g_ppq[slot].typed_fs = nil;
+         }
+ #ifdef RB_TEST_FIRST_FRAME
+         if (rb_test_pso_owner) rb_test_pso_owner();
+ #endif
++        void *fprev = rb_flex_scope_push(flex);
+         b0=bp_now(); ps=par_render(d,pkey,&e);
++        rb_flex_scope_pop(fprev);
+     }
+     uint64_t b1=bp_now();
+     pthread_mutex_lock(&g_pp_mu); g_pp[slot].ps = ps; g_pp[slot].error = rb_async_pso() ? e : nil;
+@@ -17173,9 +17328,10 @@ static int ppq_schedule_locked(int at, BOOL demand) {
+         }
+         id desc=g_ppq[at].d;
+         NSString *key=g_ppq[at].pkey;
+-        g_ppq[at].d=nil; g_ppq[at].pkey=nil;
++        RBFlexCtx *flex=g_ppq[at].flex;
++        g_ppq[at].d=nil; g_ppq[at].pkey=nil; g_ppq[at].flex=nil;
+         pthread_mutex_unlock(&g_pp_mu);
+-        ppq_build(at,desc,key);
++        ppq_build(at,desc,key,flex);
+     };
+     if (demand) {
+         static uint64_t starts, takeovers;
+@@ -17196,17 +17352,18 @@ static void ppq_demand_locked(int at) {
+ }
+ static int ppq_start_locked(int at) {   // caller holds g_pp_mu: slot at's build starts now, beside the lanes
+     if (rb_live_lane() && rb_observed_workers_on()) return ppq_schedule_locked(at,NO);
+-    id d = g_ppq[at].d; NSString *pk = g_ppq[at].pkey; g_ppq[at].d = nil; g_ppq[at].pkey = nil; g_ppq[at].run = 1;
++    id d = g_ppq[at].d; NSString *pk = g_ppq[at].pkey; RBFlexCtx *flex = g_ppq[at].flex; g_ppq[at].d = nil; g_ppq[at].pkey = nil; g_ppq[at].flex = nil; g_ppq[at].run = 1;
+     if (rb_observed_workers_on()) {
+-        if (!rb_observed_enqueue(^{ ppq_build(at,d,pk); })) {
++        if (!rb_observed_enqueue(^{ ppq_build(at,d,pk,flex); })) {
+             // The background table no longer owns this build. Its real draw
+             // retries or uses its existing required synchronous path.
+             g_ppq[at].run = 0;
+             g_ppq[at].d = d;
+             g_ppq[at].pkey = pk;
++            g_ppq[at].flex = flex;
+             return 0;
+         }
+-    } else dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{ ppq_build(at, d, pk); });
++    } else dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{ ppq_build(at, d, pk, flex); });
+     g_ppq_now++;
+     return 1;
+ }
+@@ -17214,7 +17371,7 @@ static int ppq_hurry_locked(int at) {
+     if (!ppq_waiting(at) || ppq_start_locked(at)) return 1;
+     // The two observed workers and their bounded backlog are occupied. Do not
+     // wait on an unclaimed optional slot which the thermal governor can cancel.
+-    g_ppq[at].d=nil; g_ppq[at].pkey=nil; g_ppq[at].typed_fs=nil;
++    g_ppq[at].d=nil; g_ppq[at].pkey=nil; g_ppq[at].flex=nil; g_ppq[at].typed_fs=nil;
+     g_pp[at].used=0;
+     pthread_cond_broadcast(&g_pp_cv);
+     return 0;
+@@ -17232,16 +17389,16 @@ static void ppq_lane(void) {   // a lane: the oldest waiting build, until none i
+             // queued guess after the last lane exits.
+             if (g_ppq_lanes <= 1 || !rb_session_fair_ok()) {
+                 for (int i=0; i<PSO_PEND_MAX; i++) if (ppq_waiting(i)) {
+-                    g_ppq[i].d=nil; g_ppq[i].pkey=nil; g_ppq[i].typed_fs=nil;
++                    g_ppq[i].d=nil; g_ppq[i].pkey=nil; g_ppq[i].flex=nil; g_ppq[i].typed_fs=nil;
+                     g_pp[i].used=0;
+                 }
+                 pthread_cond_broadcast(&g_pp_cv);
+             }
+             break;
+         }
+-        id d = g_ppq[at].d; NSString *pk = g_ppq[at].pkey; g_ppq[at].d = nil; g_ppq[at].pkey = nil; g_ppq[at].run = 1; g_ppq_lane++;
++        id d = g_ppq[at].d; NSString *pk = g_ppq[at].pkey; RBFlexCtx *flex = g_ppq[at].flex; g_ppq[at].d = nil; g_ppq[at].pkey = nil; g_ppq[at].flex = nil; g_ppq[at].run = 1; g_ppq_lane++;
+         pthread_mutex_unlock(&g_pp_mu);
+-        ppq_build(at, d, pk);
++        ppq_build(at, d, pk, flex);
+         rb_session_done_worker(&lease, &fair_slot);
+         pthread_mutex_lock(&g_pp_mu);
+     }
+@@ -17306,6 +17463,7 @@ static void pso_pend_kick(const pso_key *k, NvShader *vs, NvShader *fs, int now)
+     const int lanes = observed || (now==RB_PSO_REQUIRED && rb_live_lane()) || rb_pso_lanes();
+     uint32_t typed = 0;
+     MTLRenderPipelineDescriptor *d = pso_desc_capture(k, vs, fs, nil, 0, lanes && (observed || rb_async_pso()) ? &typed : NULL);
++    RBFlexCtx *flex = typed ? nil : rb_flex_ctx_for(k, vs, fs, nil, 0, d);
+     g_pp_kicked++; NSString *pkey = par_rkey(k, vs, fs, 0, nil);
+     if (rb_pso_mode()) {
+         rb_async_note(RB_ASYNC_QUEUE);
+@@ -17314,10 +17472,10 @@ static void pso_pend_kick(const pso_key *k, NvShader *vs, NvShader *fs, int now)
+     if (lanes) {   // RewindBox (patch 0069): the build waits in the table for a lane, or starts at once for the draw at hand
+         pthread_mutex_lock(&g_pp_mu);
+         g_ppq[slot].typed_fs = typed ? fs : nil; g_ppq[slot].typed_need = typed;
+-        g_ppq[slot].d = d; g_ppq[slot].pkey = pkey; g_ppq[slot].run = 0; g_ppq[slot].live = 0; g_ppq[slot].guess = !now; g_ppq[slot].seq = ++g_ppq_seq;
++        g_ppq[slot].d = d; g_ppq[slot].pkey = pkey; g_ppq[slot].flex = flex; g_ppq[slot].run = 0; g_ppq[slot].live = 0; g_ppq[slot].guess = !now; g_ppq[slot].seq = ++g_ppq_seq;
+         if (now || observed) {
+             if (!(now==RB_PSO_REQUIRED && rb_live_lane() ? ppq_schedule_locked(slot,YES) : ppq_start_locked(slot))) {
+-                g_ppq[slot].d = nil; g_ppq[slot].pkey = nil; g_ppq[slot].typed_fs = nil;
++                g_ppq[slot].d = nil; g_ppq[slot].pkey = nil; g_ppq[slot].flex = nil; g_ppq[slot].typed_fs = nil;
+                 g_pp[slot].used = 0;
+             } else if (now==RB_PSO_SAME_PASS)
+                 atomic_fetch_add_explicit(&g_rb_pass_ahead,1,memory_order_relaxed);
+@@ -17325,7 +17483,7 @@ static void pso_pend_kick(const pso_key *k, NvShader *vs, NvShader *fs, int now)
+         pthread_mutex_unlock(&g_pp_mu); return;
+     }
+     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+-        NSError *e = nil; id<MTLRenderPipelineState> ps = par_render(d, pkey, &e);
++        NSError *e = nil; void *fprev = rb_flex_scope_push(flex); id<MTLRenderPipelineState> ps = par_render(d, pkey, &e); rb_flex_scope_pop(fprev);
+         pthread_mutex_lock(&g_pp_mu); g_pp[slot].ps = ps; g_pp[slot].error = rb_async_pso() ? e : nil; g_pp[slot].done = 1; pthread_cond_broadcast(&g_pp_cv); pthread_mutex_unlock(&g_pp_mu);
+     });
+ }
+@@ -17900,14 +18058,21 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+         if (!settled) {
+             if (rb_pso_mode()) rb_async_note(RB_ASYNC_SYNC);
+             d=pso_desc(&k,vs,fs,ms_fn ? ms_fn : g_pso_fsfn,g_pso_lmap!=NULL);
++            RBFlexCtx *flex = rb_flex_ctx_for(&k, vs, fs, ms_fn ? ms_fn : g_pso_fsfn, g_pso_lmap != NULL, d);
++            void *fprev = rb_flex_scope_push(flex);
+             ps=par_render(d,akey,&e);
++            rb_flex_scope_pop(fprev);
+         }
+         // A vertex shader that writes the layer (render_target_array_index) needs the pipeline's input primitive class, which the reflection does not record and the pipeline key does not hold.
+         // Pokémon Legends: Z-A has two (b29f08619f379a83, 57246f9a04af8529, layered full-screen passes); Metal names the reason, the shader is marked and every later pipeline with it gets the
+         // triangle class (layered draws are triangle lists; a line or point draw with such a shader would fail validation)
+         if (!ps && !vs->layer_out && [e.localizedDescription containsString:@"render_target_array_index"]) {
+             vs->layer_out = 1; MLOG("vertex shader %s writes the layer: its pipelines get the triangle input primitive class", vs->key);
+-            e = nil; d = pso_desc(&k, vs, fs, ms_fn ? ms_fn : g_pso_fsfn, g_pso_lmap != NULL); ps = par_render(d, akey, &e);
++            e = nil; d = pso_desc(&k, vs, fs, ms_fn ? ms_fn : g_pso_fsfn, g_pso_lmap != NULL);
++            RBFlexCtx *flex = rb_flex_ctx_for(&k, vs, fs, ms_fn ? ms_fn : g_pso_fsfn, g_pso_lmap != NULL, d);
++            void *fprev = rb_flex_scope_push(flex);
++            ps = par_render(d, akey, &e);
++            rb_flex_scope_pop(fprev);
+         }
+         fu_build = bp_now() - fu_t0 - fu_take;
+     }
+@@ -19042,11 +19207,12 @@ static BOOL rb_warm_pair(NvShader *vs, NvShader *fs, NSString *recipe) {
+         }
+         char path[1200], why[300]="source unavailable";
+         id<MTLFunction> fn=nil;
++        id<MTLLibrary> vpLib=nil; uint8_t vpFC=0;
+         if (valid && !dm_shader_vpad(key,0,NULL,mask,path,sizeof path)) {
+-            fn=vp_load_padded(vs,path,why,sizeof why);
++            fn=vp_load_padded(vs,path,why,sizeof why,&vpLib,&vpFC);
+         }
+         pthread_mutex_lock(&g_vp_mu);
+-        if (fn) { vs->vp_main=fn; vs->vp_mask=mask; vs->vp_st=SE_READY; }
++        if (fn) { vs->vp_main=fn; vs->vp_mask=mask; vs->rb_vp_lib=vpLib; vs->rb_vp_name=vs->ventry; vs->rb_vp_fc=vpFC; vs->vp_st=SE_READY; }
+         else vs->vp_st=old;
+         pthread_cond_broadcast(&g_vp_cv); pthread_mutex_unlock(&g_vp_mu);
+         MLOG("RewindBox prewarm vertex padding %s mask %#x pair %s: %s",vs->key,mask,recipe.length ? recipe.UTF8String : (fs ? fs->key : "-"),fn ? "ready" : why);
+@@ -19151,9 +19317,15 @@ static void warm_task_(WarmTask *t) {
+                 MLOG("RewindBox reference key changed %s -> %s after shader reflection and device normalization",
+                      t->referenceIdentity.UTF8String, akey ? akey.UTF8String : "(unarchivable)");
+             MTLRenderPipelineDescriptor *descriptor=pso_desc(&k,vs,fs,fsfn,sk.merged);
+-            NSError *e=nil; id ps=par_render(descriptor,akey,&e);
++            NSError *e=nil;
++            RBFlexCtx *flex=rb_flex_ctx_for(&k,vs,fs,fsfn,sk.merged,descriptor);
++            void *fprev=rb_flex_scope_push(flex);
++            id ps=par_render(descriptor,akey,&e);
++            rb_flex_scope_pop(fprev);
+             if (!ps && !vs->layer_out && [e.localizedDescription containsString:@"render_target_array_index"]) {   // a vertex shader that writes the layer (see pso_get_)
+-                vs->layer_out=1; e=nil; descriptor=pso_desc(&k,vs,fs,fsfn,sk.merged); ps=par_render(descriptor,akey,&e); }
++                vs->layer_out=1; e=nil; descriptor=pso_desc(&k,vs,fs,fsfn,sk.merged);
++                flex=rb_flex_ctx_for(&k,vs,fs,fsfn,sk.merged,descriptor);
++                fprev=rb_flex_scope_push(flex); ps=par_render(descriptor,akey,&e); rb_flex_scope_pop(fprev); }
+             g_warm_done++;
+             if (!ps) { MLOG("【红】 background render pipeline creation failed: %s", e.localizedDescription.UTF8String); continue; }
+             WarmItem *item = [WarmItem new]; item->kind = 1; item->transition = g_rb_picked_hint; item->vs_key = t->vkey; item->fs_key = t->fkey; item->vs = vs; item->fs = fs; item->fsfn = fsfn; item->pso = k; item->object = ps;
+@@ -19179,6 +19351,7 @@ static void warm_finish(void) {
+     if (g_par_on) MLOG("pipeline archive after the prewarm: %llu builds from the archive, %llu compiled (written beside it, in the background), %llu stale files dropped",
+                        (unsigned long long)g_par_hits, (unsigned long long)g_par_misses, (unsigned long long)g_par_stale);
+     atomic_store(&g_wp_phase, WARM_DONE);   // the host's progress (nvn_warm.h)
++    rb_mtl_set_max_concurrent(NO);
+     par_warm_front_ended(0);
+     warm_urgent_end();
+     if (atomic_load(&g_fu_yield_n)) MLOG("pipeline prewarm: workers held back %llu times while the submit thread waited for a first-use pipeline, %.1f ms in all", (unsigned long long)atomic_load(&g_fu_yield_n), atomic_load(&g_fu_yield_ns) / 1e6);
+@@ -19373,10 +19546,15 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
+     int workers = prepare_workers(); long n = (long)tasks.count; uint64_t t0 = bp_now(), lim = (uint64_t)prepare_max_ms() * 1000000ull, stall = (uint64_t)prepare_stall_ms() * 1000000ull;
+     BOOL migration = referencePreparation && rb_ref_path() != nil;
+     BOOL thermal = rb_kart_thermal_workers();
++    NSUInteger devSlots = rb_mtl_conc_adapt_on() ? rb_mtl_device_compile_slots() : 0;
+     if (thermal && !migration) {
+         rb_spec_level();
+         int why0 = atomic_load_explicit(&g_spec_why, memory_order_relaxed);
+-        workers = MIN(workers, why0 == RB_SPEC_CLEAR ? 4 : why0 == RB_SPEC_FAIR ? 3 : 1);
++        int nomCap = devSlots > 0 ? MIN((int)devSlots, 6) : 4;
++        int fairCap = devSlots > 0 ? MIN((int)devSlots, 3) : 3;
++        workers = MIN(workers, why0 == RB_SPEC_CLEAR ? nomCap : why0 == RB_SPEC_FAIR ? fairCap : 1);
++    } else if (!getenv("DM_PSO_PREPARE_THREADS") && devSlots > 0) {
++        workers = MIN(workers, MAX(2, (int)devSlots));
+     }
+     long frontCount=n;
+     if (migration) {
+@@ -19391,6 +19569,13 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
+     }
+     __block _Atomic long optionalNext=frontCount;
+     atomic_store(&g_wp_total, lines); atomic_store(&g_wp_phase, WARM_FRONT);
++    {
++        uint64_t av0 = UINT64_MAX;
++#if TARGET_OS_IPHONE
++        av0 = rb_ios_headroom();
++#endif
++        rb_mtl_sync_compile_concurrency(rb_cached_thermal(), NSProcessInfo.processInfo.isLowPowerModeEnabled ? 1 : 0, av0);
++    }
+     __block _Atomic long next = 0; __block _Atomic int stop = 0;   // stop：到点放行后满核的准备工人不再领新行（剩下的交后台低优先，见下）
+     dispatch_group_t g = dispatch_group_create();
+     qos_class_t frontQos = QOS_CLASS_USER_INITIATED;
+@@ -19425,6 +19610,7 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
+         wp_sample(now, done);   // the rate window keeps moving while nobody reads
+         if (!migration && (dm_gfx_session_stopping() || nvn_be_stopping())) {
+             atomic_store(&stop, 1);
++            rb_mtl_set_max_concurrent(NO);
+             rb_spec_wake(&g_spec_gate);
+             dispatch_group_wait(g, DISPATCH_TIME_FOREVER);
+             return 1;
+@@ -19477,6 +19663,7 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
+ #endif
+           } }
+         atomic_store(&g_wp_why, late); atomic_store(&g_wp_phase, WARM_BG);
++        rb_mtl_set_max_concurrent(NO);
+         par_warm_front_ended(1);
+         MLOG("pipeline prepare: the first frame waited %.0f ms (%s); %ld of %ld lines done, the rest goes on in the background on %d workers", (bp_now() - t0) / 1e6,
+              migration ? "mandatory reference check finished" : late == WARM_WHY_PLAYER ? "the player chose to play now" : late == WARM_WHY_STALL ? "no line finished for DM_PSO_PREPARE_STALL_MS" :
+@@ -19487,6 +19674,7 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
+         dispatch_group_notify(g, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ pthread_mutex_lock(&g_fe_mu); fe_bg_end(&g_fe, bp_now()); pthread_mutex_unlock(&g_fe_mu); rb_warm_complete_hot(NO); });
+         return 0;
+     }
++    rb_mtl_set_max_concurrent(NO);
+     MLOG("pipeline prepare: %ld lines (%llu shaders, %llu render pipelines, %llu compute pipelines) in %.2f s on %d workers before the first frame (the first frame waited %.0f ms)%s",
+          lines, (unsigned long long)g_warm_shaders, (unsigned long long)g_warm_rps, (unsigned long long)g_warm_cps, (bp_now() - t0) / 1e9, workers, (bp_now() - t0) / 1e6, shown ? ", a long wait" : "");
+     return 1;
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fx.inc b/graphics/nvn/gfx/nvn/nvn_present_fx.inc
+index db3db5ed0..a7adc6fcb 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fx.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fx.inc
+@@ -35,14 +35,7 @@ static Class present_fx_class(void) {
+ }
+ API_AVAILABLE(macos(26.0), ios(26.0))
+ static id present_fx_compiler(void) {
+-    static id comp;
+-    static dispatch_once_t once;
+-    dispatch_once(&once, ^{
+-        NSError *e = nil;
+-        comp = [g_dev newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&e];
+-        if (!comp) MLOG("【红】 MetalFX：建 Metal 4 编译器失败 %s", e.localizedDescription.UTF8String);
+-    });
+-    return comp;
++    return rb_m4_compiler();
+ }
+ // 本槽的放大器与两张图（尺寸 / 后端变了才重建）；nil = 这一帧不用 MetalFX
+ static NvPresentFX *present_fx_prepare(int slot, NSUInteger iw, NSUInteger ih, NSUInteger ow, NSUInteger oh, BOOL m4) {
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 38f02e82f..495858142 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -12,6 +12,7 @@ int nvn_be_request_stop(void) {
+     rb_spec_wake(&g_spec_gate);
+     rb_fu_wake();
+     par_begin_close();
++    rb_mtl_set_max_concurrent(NO);
+     atomic_store(&g_present_discard, 1);
+     atomic_store(&g_link_stop, 1);
+     pthread_mutex_lock(&g_pq_mu);
+@@ -255,7 +256,7 @@ int nvn_be_shutdown_session(void) {
+     nvn_hm_clear(&g_ir, free); nvn_hm_clear(&g_rt_seen, NULL); nvn_hm_clear(&g_rt_seen_mem, NULL); nvn_hm_clear(&g_rt_fresh, NULL);
+     memset(g_rt_sticky, 0, sizeof g_rt_sticky); g_rt_sticky_n = 0;   // RewindBox (patch 0049): storage drawn into belongs to this session's guest memory (rt_sticky_add)
+     g_rt_history_frame = 0; g_rt_history_valid = 0;
+-    for (int i = 0; i < PSO_PEND_MAX; i++) { g_pp[i].ps = nil; g_pp[i].error = nil; g_pp[i].used = g_pp[i].done = g_pp[i].late = 0; }
++    for (int i = 0; i < PSO_PEND_MAX; i++) { g_pp[i].ps = nil; g_pp[i].error = nil; g_pp[i].used = g_pp[i].done = g_pp[i].late = 0; g_ppq[i].d = nil; g_ppq[i].pkey = nil; g_ppq[i].flex = nil; g_ppq[i].typed_fs = nil; }
+     atomic_store_explicit(&g_rb_fluid_pso, -1, memory_order_relaxed);   // RewindBox (patch 0419): next session reads S2A_RB_FLUID_PSO anew
+     g_geo_program = nil; g_pso_fsfn = nil; g_pso_lmap = NULL;
+     atomic_store(&g_rb_first_recovery_option,0); atomic_store(&g_rb_first_draw_option,0); g_rb_first_ro=nil; g_rb_first_indexed=NULL;
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index 153fad0d1..f08b92704 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -55,6 +55,18 @@
+ #ifndef RB_PAR_MESH_KIND
+ #define RB_PAR_MESH_KIND RB_RENDER
+ #endif
++#ifndef RB_PAR_FLEX_TRY
++#define RB_PAR_FLEX_TRY(d, e) ((id<MTLRenderPipelineState>)nil)
++#endif
++#ifndef RB_PAR_FLEX_OPEN_DIR
++#define RB_PAR_FLEX_OPEN_DIR(dir) ((void)(dir))
++#endif
++#ifndef RB_PAR_FLEX_RETIRE
++#define RB_PAR_FLEX_RETIRE() ((void)0)
++#endif
++#ifndef RB_PAR_COMPACT_OK
++#define RB_PAR_COMPACT_OK() 0
++#endif
+ static pthread_mutex_t g_par_init_mu = PTHREAD_MUTEX_INITIALIZER;
+ static _Atomic int g_par_initialized;
+ static NSString *g_par_legacy_dir;
+@@ -84,6 +96,18 @@ static int g_par_note_play;                                              // set
+ static int g_rb_archive_batch32;
+ static int g_rb_archive_coalesce;                                       // RewindBox (patch 0094): set once with the archive
+ static NSMutableArray *g_par_todo;                                       // @[key, descriptor] noted by the prewarm, written beside it (par_writer)
++// RewindBox (patch 0390): safe two-phase archive compaction (startup GC + idle 32-key repacking).
++enum { RB_PAR_COMPACT_FRAG_MAX = 8, RB_PAR_COMPACT_BATCH_MIN = 64, RB_PAR_COMPACT_SINGLE_MIN = 32, RB_PAR_COMPACT_MAX_BATCHES = 4 };
++static int g_par_has_frags, g_par_frag_singles, g_par_compact_batches;   // under g_par_mu (g_par_has_frags read relaxed after init)
++static NSMutableSet<NSString *> *g_par_frag_files;                       // batch-*.metalarchive with 1..8 live keys (g_par_mu)
++static NSMutableSet<NSString *> *g_par_compact_seen;                     // keys already staged for live repacking this session (g_par_mu)
++static NSMutableArray *g_par_compact_todo;                               // @[key, descriptor] collecting up to PAR_BATCH (g_par_mu)
++static NSArray *g_par_compact_ready;                                     // full PAR_BATCH waiting for idle par_writer (g_par_mu)
++static int rb_archive_compact_on(void) {
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("S2A_RB_ARCHIVE_COMPACT"); on = !(e && !strcmp(e, "0")); }
++    return on;
++}
+ 
+ static NSDictionary *par_identity(id<MTLDevice> dev) {
+     NSMutableDictionary *idn = [@{@"schema": @1, @"chain": @DMSH_CHAIN, @"gpu": dev.name ?: @"?",
+@@ -240,6 +264,101 @@ static uint64_t par_read_inventory(NSString *dir, NSMutableSet *have, NSMutableD
+     if (batchCount) *batchCount = bfiles.count;
+     return bytes;
+ }
++// RewindBox (patch 0390) Phase 1: startup compaction on the writable cache directory only.
++// Runs single-threaded inside par_init_dir before g_par_on = 1. Atomically rewrites batches.tsv
++// when redundant rows or absorbed .rows journals exist, removes 0-ref orphan batch files,
++// superseded single-key files and stale .tmp files only after rename succeeds, and records
++// tiny fragment batches (1..8 live keys when > 64 batches) for idle Phase 2 repacking.
++static void par_compact_startup(NSString *dir, NSUInteger batchCount) {
++    if (!dir.length || g_par_harvest || !rb_archive_compact_on()) return;
++    NSFileManager *fm = NSFileManager.defaultManager;
++    NSArray<NSString *> *names = [fm contentsOfDirectoryAtPath:dir error:nil] ?: @[];
++    NSMutableDictionary<NSString *, NSNumber *> *livePerFile = [NSMutableDictionary dictionaryWithCapacity:batchCount + 1];
++    for (NSString *key in g_par_bmap) {
++        NSString *bf = g_par_bmap[key];
++        livePerFile[bf] = @([livePerFile[bf] unsignedIntegerValue] + 1);
++    }
++    NSString *idxPath = [dir stringByAppendingPathComponent:@"batches.tsv"];
++    NSUInteger rawRows = 0;
++    {
++        __attribute__((objc_precise_lifetime)) NSData *idx = [NSData dataWithContentsOfFile:idxPath options:NSDataReadingMappedIfSafe error:nil];
++        const char *cursor = idx.bytes; size_t left = idx.length; char rk[42], rn[80];
++        while (rb_archive_index_next(&cursor, &left, rk, rn)) rawRows++;
++    }
++    NSMutableArray<NSString *> *orphanBatches = [NSMutableArray array];
++    NSMutableArray<NSString *> *supersededSingles = [NSMutableArray array];
++    NSMutableArray<NSString *> *absorbedJournals = [NSMutableArray array];
++    NSMutableArray<NSString *> *staleTemps = [NSMutableArray array];
++    NSUInteger liveSingles = 0;
++    for (NSString *name in names) {
++        if ([name hasSuffix:@".metalarchive.tmp"] || [name isEqualToString:@"batches.tsv.compact.tmp"]) {
++            [staleTemps addObject:name];
++        } else if ([name hasPrefix:@"batch-"] && [name hasSuffix:@".metalarchive.rows"]) {
++            [absorbedJournals addObject:name];
++        } else if ([name hasPrefix:@"batch-"] && [name hasSuffix:@".metalarchive"]) {
++            if ([livePerFile[name] unsignedIntegerValue] == 0) [orphanBatches addObject:name];
++        } else if ([name hasSuffix:@".metalarchive"]) {
++            NSString *k = name.stringByDeletingPathExtension;
++            if (g_par_bmap[k]) [supersededSingles addObject:name];
++            else liveSingles++;
++        }
++    }
++    BOOL needRewrite = g_par_bmap.count > 0 &&
++        ((rawRows > g_par_bmap.count + 64 && rawRows * 4 > g_par_bmap.count * 5) || absorbedJournals.count > 0);
++    BOOL rewriteOk = YES;
++    if (needRewrite) {
++        NSMutableString *out = [NSMutableString stringWithCapacity:g_par_bmap.count * 84];
++        for (NSString *key in g_par_bmap) [out appendFormat:@"%@\t%@\n", key, g_par_bmap[key]];
++        NSData *utf8 = [out dataUsingEncoding:NSUTF8StringEncoding];
++        NSString *tmpPath = [dir stringByAppendingPathComponent:@"batches.tsv.compact.tmp"];
++        int fd = open(tmpPath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
++        rewriteOk = NO;
++        if (fd >= 0 && utf8) {
++            const uint8_t *p = utf8.bytes; size_t rem = utf8.length;
++            BOOL wOk = YES;
++            while (rem > 0) {
++                ssize_t w = write(fd, p, rem);
++                if (w <= 0) { if (errno == EINTR) continue; wOk = NO; break; }
++                p += (size_t)w; rem -= (size_t)w;
++            }
++            if (wOk && fsync(fd) == 0 && close(fd) == 0) {
++                if (rename(tmpPath.fileSystemRepresentation, idxPath.fileSystemRepresentation) == 0) rewriteOk = YES;
++            } else {
++                close(fd);
++            }
++            if (!rewriteOk) unlink(tmpPath.fileSystemRepresentation);
++        } else if (fd >= 0) {
++            close(fd);
++            unlink(tmpPath.fileSystemRepresentation);
++        }
++    }
++    if (rewriteOk) {
++        NSUInteger removed = 0;
++        for (NSString *name in staleTemps) unlink([dir stringByAppendingPathComponent:name].fileSystemRepresentation);
++        for (NSString *name in absorbedJournals) unlink([dir stringByAppendingPathComponent:name].fileSystemRepresentation);
++        for (NSString *name in orphanBatches) if (unlink([dir stringByAppendingPathComponent:name].fileSystemRepresentation) == 0) removed++;
++        for (NSString *name in supersededSingles) if (unlink([dir stringByAppendingPathComponent:name].fileSystemRepresentation) == 0) removed++;
++        if (needRewrite || removed)
++            MLOG("RewindBox (0390): archive startup compaction: rows %lu -> %lu, removed %lu orphan/superseded files, %lu journals",
++                 (unsigned long)rawRows, (unsigned long)g_par_bmap.count, (unsigned long)removed, (unsigned long)absorbedJournals.count);
++    }
++    NSMutableSet<NSString *> *frags = nil;
++    if (batchCount > RB_PAR_COMPACT_BATCH_MIN) {
++        frags = [NSMutableSet set];
++        for (NSString *bf in livePerFile) {
++            NSUInteger c = [livePerFile[bf] unsignedIntegerValue];
++            if (c >= 1 && c <= RB_PAR_COMPACT_FRAG_MAX) [frags addObject:bf];
++        }
++        if (!frags.count) frags = nil;
++    }
++    g_par_frag_files = frags;
++    g_par_frag_singles = liveSingles > RB_PAR_COMPACT_SINGLE_MIN ? 1 : 0;
++    g_par_compact_batches = 0;
++    g_par_compact_seen = nil;
++    g_par_compact_todo = nil;
++    g_par_compact_ready = nil;
++    g_par_has_frags = (frags != nil || g_par_frag_singles) ? 1 : 0;
++}
+ static BOOL par_stamp_conflicts(NSDictionary *stamp, NSDictionary *current) {
+     if (![stamp isKindOfClass:NSDictionary.class]) return NO;
+     for (NSString *field in @[@"schema", @"chain", @"gpu", @"osBuild"]) {
+@@ -343,6 +462,8 @@ static void par_init_dir(void) {
+     g_par_bmap = [NSMutableDictionary dictionary];
+     NSUInteger nb = 0;
+     uint64_t bytes = par_read_inventory(g_par_dir, g_par_have, g_par_bmap, &nb);
++    par_compact_startup(g_par_dir, nb);
++    if (!g_par_harvest) RB_PAR_FLEX_OPEN_DIR(g_par_dir);
+     g_par_on = 1;
+     MLOG("pipeline archive %s: %lu pipelines (%lu in %lu batch files, the rest one file each; %.1f MB), %s", g_par_dir.UTF8String, (unsigned long)g_par_have.count,
+          (unsigned long)g_par_bmap.count, (unsigned long)nb, bytes / 1048576.0, RB_PAR_PREOPEN() ? "startup archive preopen enabled" : "opened when used");
+@@ -672,6 +793,46 @@ static NSUInteger par_write_batch_try(NSArray<NSArray *> *items, RBArchiveSerial
+ static __attribute__((unused)) NSUInteger par_write_batch(NSArray<NSArray *> *items) {
+     return par_write_batch_try(items, NULL);
+ }
++// RewindBox (patch 0390) Phase 2: consolidate fragmented live entries into one full 32-key batch
++// when the writer is idle, device is Nominal, and no draw is waiting. Old immutable batch files
++// remain untouched until next startup Phase 1 safely unlinks 0-ref orphans.
++static void par_write_compact_batch(NSArray<NSArray *> *items) {
++    if (!items.count || !g_par_dir.length) return;
++    NSString *name = [NSString stringWithFormat:@"batch-c-%llx-%d.metalarchive",
++                      (unsigned long long)clock_gettime_nsec_np(CLOCK_REALTIME), getpid()];
++    NSString *path = [g_par_dir stringByAppendingPathComponent:name];
++    NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithCapacity:items.count];
++    NSError *e = nil; BOOL ok = NO, refused = NO;
++    pthread_mutex_lock(&g_par_wmu); int lk = par_ga_lock();
++    int lease = 0;
++    uint64_t closing = atomic_load(&g_par_close_until);
++    if (closing || atomic_load(&g_fu_waiting) || !RB_PAR_COMPACT_OK() || !par_admit_write(0, RB_PAR_WRITE_MODE(), &lease)) {
++        par_ga_unlock(lk); pthread_mutex_unlock(&g_par_wmu);
++        return;
++    }
++    NSSet<NSString *> *before = par_ga_list(0);
++    @autoreleasepool {
++        id<MTLBinaryArchive> a = [g_dev newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:&e];
++        for (NSArray *it in items) {
++            if (atomic_load(&g_par_close_until) || atomic_load(&g_fu_waiting) || !RB_PAR_COMPACT_OK()) break;
++            NSError *e1 = nil;
++            if (par_archive_add_desc(a, it[1], &e1)) [keys addObject:it[0]];
++        }
++        // Only commit if we consolidated at least half a full batch; never create a new tiny fragment.
++        if (keys.count >= (PAR_BATCH / 2 > 1 ? PAR_BATCH / 2 : 1))
++            ok = par_serialize(a, path, keys, &refused, &e);
++        par_ga_remove_new(before);
++    }
++    par_ga_unlock(lk); pthread_mutex_unlock(&g_par_wmu);
++    rb_spec_done(&lease);
++    if (ok) {
++        pthread_mutex_lock(&g_par_mu);
++        for (NSString *key in keys) { g_par_bmap[key] = name; [g_par_have addObject:key]; }
++        g_par_compact_batches++;
++        pthread_mutex_unlock(&g_par_mu);
++        MLOG("RewindBox (0390): compacted %lu fragmented archive keys into %s", (unsigned long)keys.count, name.UTF8String);
++    }
++}
+ // Under g_par_mu: pending keys include the batch the sole writer is serializing.
+ static NSMutableSet<NSString *> *g_par_pending_keys;
+ static pthread_cond_t g_par_idle = PTHREAD_COND_INITIALIZER;
+@@ -829,16 +990,27 @@ static void par_writer(void) { @autoreleasepool {
+         }
+         int had_warm = g_rb_archive_has_warm;
+         NSArray *batch = n ? [g_par_todo subarrayWithRange:NSMakeRange(0, n)] : nil;
++        NSArray *compactBatch = nil;
+         if (n) {
+             [g_par_todo removeObjectsInRange:NSMakeRange(0, n)];
+             if (!g_par_todo.count) g_rb_archive_has_warm = 0;
+             else if (g_rb_archive_batch32 && n == PAR_BATCH)
+                 g_rb_archive_first = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++        } else if (deadline) {
++            g_par_compact_ready = nil;
++            [g_par_compact_todo removeAllObjects];
++            g_par_writer = 0;
++            pthread_cond_broadcast(&g_par_idle);
++        } else if (g_par_compact_ready.count >= PAR_BATCH && g_par_compact_batches < RB_PAR_COMPACT_MAX_BATCHES &&
++                   !atomic_load(&g_fu_waiting) && RB_PAR_COMPACT_OK()) {
++            compactBatch = g_par_compact_ready;
++            g_par_compact_ready = nil;
+         } else {
+             g_par_writer = 0;
+             pthread_cond_broadcast(&g_par_idle);
+         }
+         pthread_mutex_unlock(&g_par_mu);
++        if (compactBatch) { par_write_compact_batch(compactBatch); continue; }
+         if (!batch) break;
+         if (serial && !(serial & (serial - 1)))
+             MLOG("RewindBox (patch 0094): pipeline archive play batch %llu, %lu entries, %llu delays, %llu for first use",
+@@ -908,6 +1080,37 @@ static void par_note(NSString *key, id desc) {
+     pthread_mutex_unlock(&g_par_mu);
+     if (start) dispatch_async(s2a_qos_global(S2A_QOS_IO_BG), ^{ par_writer(); });
+ }
++static void par_compact_offer(NSString *key, id desc) {
++    if (!g_par_has_frags || !key || !desc || g_par_harvest || !rb_archive_compact_on()) return;
++    if (atomic_load(&g_fu_waiting) || atomic_load(&g_par_close_until) || !RB_PAR_COMPACT_OK()) return;
++    int start = 0;
++    pthread_mutex_lock(&g_par_mu);
++    if (!g_par_on || g_par_compact_batches >= RB_PAR_COMPACT_MAX_BATCHES) {
++        pthread_mutex_unlock(&g_par_mu);
++        return;
++    }
++    if (g_par_compact_ready.count >= PAR_BATCH) {
++        if (!g_par_writer) { g_par_writer = 1; start = 1; }
++        pthread_mutex_unlock(&g_par_mu);
++        if (start) dispatch_async(s2a_qos_global(S2A_QOS_IO_BG), ^{ par_writer(); });
++        return;
++    }
++    NSString *bf = g_par_bmap[key];
++    BOOL fragmented = bf ? [g_par_frag_files containsObject:bf] : (g_par_frag_singles && [g_par_have containsObject:key]);
++    if (fragmented && ![g_par_compact_seen containsObject:key] && ![g_par_pending_keys containsObject:key]) {
++        if (!g_par_compact_seen) g_par_compact_seen = [NSMutableSet set];
++        if (!g_par_compact_todo) g_par_compact_todo = [NSMutableArray arrayWithCapacity:PAR_BATCH];
++        [g_par_compact_seen addObject:key];
++        [g_par_compact_todo addObject:@[key, [desc copy]]];
++        if (g_par_compact_todo.count >= PAR_BATCH) {
++            g_par_compact_ready = [g_par_compact_todo copy];
++            [g_par_compact_todo removeAllObjects];
++            if (!g_par_writer) { g_par_writer = 1; start = 1; }
++        }
++    }
++    pthread_mutex_unlock(&g_par_mu);
++    if (start) dispatch_async(s2a_qos_global(S2A_QOS_IO_BG), ^{ par_writer(); });
++}
+ // After the prewarm: how far the writer is (it goes on until what the prewarm noted is written)
+ // Share the existing thermal pending limit while the initial catalogue is being
+ // built. A permanently disabled archive never retains a descriptor.
+@@ -1125,7 +1328,7 @@ static id<MTLRenderPipelineState> par_render_(MTLRenderPipelineDescriptor *d, NS
+         d.binaryArchives = @[a];
+         id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+         d.binaryArchives = nil;
+-        if (ps) { rb_pso_track(ps, RB_RENDER, key, YES); par_count(1); par_scope_result(0, 1); rb_par_last_way = 1; return ps; }
++        if (ps) { rb_pso_track(ps, RB_RENDER, key, YES); par_count(1); par_scope_result(0, 1); rb_par_last_way = 1; par_compact_offer(key, d); return ps; }
+         par_drop(key);
+     }
+     id<MTLBinaryArchive> legacy = rebuild ? nil : par_legacy_for(key);
+@@ -1145,7 +1348,8 @@ static id<MTLRenderPipelineState> par_render_(MTLRenderPipelineDescriptor *d, NS
+     }
+     if (key && g_par_on) { par_count(0); par_scope_result(0, 0); }
+     uint64_t started = RB_PAR_MEASURE() ? bp_now() : 0, rb_c0 = bp_now();
+-    id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithDescriptor:d error:e];
++    id<MTLRenderPipelineState> ps = RB_PAR_FLEX_TRY(d, e);
++    if (!ps) ps = [g_dev newRenderPipelineStateWithDescriptor:d error:e];
+     rb_par_last_way = 2; rb_par_last_compile_ns = bp_now() - rb_c0;
+     par_scope_build(0, started);
+     if (ps && rebuild) atomic_fetch_add(&g_par_reference_created,1);
+@@ -1168,7 +1372,7 @@ static id<MTLComputePipelineState> par_compute_(id<MTLFunction> fn, NSString *ke
+         d.binaryArchives = @[a];
+         id<MTLComputePipelineState> ps = [g_dev newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+         d.binaryArchives = nil;
+-        if (ps) { rb_pso_track(ps, RB_COMPUTE, key, YES); par_count(1); par_scope_result(1, 1); return ps; }
++        if (ps) { rb_pso_track(ps, RB_COMPUTE, key, YES); par_count(1); par_scope_result(1, 1); par_compact_offer(key, d); return ps; }
+         par_drop(key);
+     }
+     id<MTLBinaryArchive> legacy = par_legacy_for(key);
+@@ -1210,7 +1414,7 @@ static id<MTLRenderPipelineState> par_mesh_(MTLMeshRenderPipelineDescriptor *m,
+             m.binaryArchives = @[a];
+             id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithMeshDescriptor:m options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+             m.binaryArchives = nil;
+-            if (ps) { rb_pso_track(ps, RB_PAR_MESH_KIND, key, YES); par_count(1); par_scope_result(0, 1); return ps; }
++            if (ps) { rb_pso_track(ps, RB_PAR_MESH_KIND, key, YES); par_count(1); par_scope_result(0, 1); par_compact_offer(key, m); return ps; }
+             par_drop(key);
+         }
+         id<MTLBinaryArchive> legacy = rebuild ? nil : par_legacy_for(key);
+@@ -1247,6 +1451,7 @@ static id<MTLRenderPipelineState> par_mesh_(MTLMeshRenderPipelineDescriptor *m,
+ 
+ // Called after session_wait_backend, the archive writer and all shader workers have drained.
+ static void par_retire_session(void) {
++    RB_PAR_FLEX_RETIRE();
+     rb_archive_preopen_retire();
+     pthread_mutex_lock(&g_par_init_mu);
+     pthread_mutex_lock(&g_par_mu);
+@@ -1256,6 +1461,11 @@ static void par_retire_session(void) {
+     g_par_open = nil;
+     g_rb_recent_archives = nil;
+     g_par_reference_fresh = nil;
++    g_par_frag_files = nil;
++    g_par_compact_seen = nil;
++    g_par_compact_todo = nil;
++    g_par_compact_ready = nil;
++    g_par_has_frags = g_par_frag_singles = g_par_compact_batches = 0;
+     atomic_store(&g_par_reference_left, 0);
+     g_par_bundle_files = g_par_on = g_par_note_play = 0;
+     atomic_store_explicit(&g_par_initialized, 0, memory_order_release);
+diff --git a/graphics/nvn/tools/mtl4_baseline.txt b/graphics/nvn/tools/mtl4_baseline.txt
+index c09e86b68..b5f999070 100644
+--- a/graphics/nvn/tools/mtl4_baseline.txt
++++ b/graphics/nvn/tools/mtl4_baseline.txt
+@@ -1,3 +1,4 @@
+-227
++252
+ # 第一行是基线数（graphics/gate.sh 只读第一行）。只许减不许增；增加必须在下面写明原因，并由画面线在 PR 上认可。
+ # 10-30 226 → 227（帧率能耗线 e60/metalfx-video）：直连上屏 MetalFX 空间放大在 Metal 4 下只能经 Metal 4 编译器建放大器（newSpatialScalerWithDevice:compiler:），nvn_present_fx.inc 的 MTL4CompilerDescriptor 一处，没有 Metal 3 / 包装函数替代。
++# RewindBox patch 0390 (221 actual -> 252): dedicated MTL4Compiler + Flexible PSO specialization + bounded flex MTL4Archive in rb_flex_pso.h (+32, all guarded by API_AVAILABLE(26.0) / !g_m3), sharing rb_m4_compiler() with nvn_present_fx.inc (-1).
