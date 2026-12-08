@@ -192,6 +192,10 @@ from adapt_shader_lookup_loh_pool_and_hot_allocs import (  # noqa: E402
     BASELINE as P900_LOT24,
     MEMORY_STREAM_MANAGER as P900_LOT24_MSM,
 )
+from adapt_nxnative_hogwarts_shader_fixes import (  # noqa: E402
+    BASELINE as P900_LOT25,
+    NEW_UPSTREAM_GPU as P900_LOT25_NEW_UPSTREAM,
+)
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -610,7 +614,14 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # (MemoryStreamManager.cs joins from upstream via host-thread-class), TBDR 6 ms non-paced draw
            # auto-flush timer, idle BufferHolder.SetData fence check, pooled stackalloc GPFifo host command
            # buffers, and stackalloc/ArrayPool Syscall.ReplyAndReceive*.
-           set(P900_LOT24))
+           set(P900_LOT24) |
+           # Lot 25 (adapt_nxnative_hogwarts_shader_fixes, adapted from seedds/nxnative MIT):
+           # SampleMask pass for SAM/RAM zero-gradient cube shadow comparisons (2,440 Hogwarts sites),
+           # spilled LocalMemory bindless buffer-texture handle recovery (55 Hogwarts compute fetches),
+           # c[1] embedded literal exclusion in GlobalToStorage, integer-bit Maxwell FP32 .FMZ and comparison .FTZ
+           # guards immune to MTLMathModeFast, SPIR-V GlslNMin/NMax/NClamp (Metal precise::min/max/clamp),
+           # EarlyFragmentTests/DepthReplacing validity guard, and host shader cache CodeGenVersion bump.
+           set(P900_LOT25))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1004,8 +1015,9 @@ if not args.helpers_only:
     # MemoryBlock.cs, IVirtualMemoryManager.cs, RegionHandle.cs, MultiRegionHandle.cs, MemoryManagerHostTracked.cs,
     # CreateHostBufferCommand.cs, ConstantBufferUpdater.cs and HostMemoryAllocator.cs
     # (adapt_unified_memory_zero_copy) (189);
-    # MemoryStreamManager.cs (adapt_shader_lookup_loh_pool_and_hot_allocs) (190).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 190 and
+    # MemoryStreamManager.cs (adapt_shader_lookup_loh_pool_and_hot_allocs) (190);
+    # 10 Ryujinx.Graphics.Shader upstream files + BindlessElimination.cs (adapt_nxnative_hogwarts_shader_fixes) (201).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 201 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1344,7 +1356,12 @@ if not args.helpers_only:
                                                      # IPA 900 lot 24 (zero-alloc ShaderLookup + specialization MRU,
                                                      # bounded 64 KiB SOH MemoryStreamManager, TBDR draw auto-flush,
                                                      # idle BufferHolder fence check, stackalloc GPFifo & Syscall).
-                                                     'build-utils/melonx/adapt_shader_lookup_loh_pool_and_hot_allocs.py'} and
+                                                     'build-utils/melonx/adapt_shader_lookup_loh_pool_and_hot_allocs.py',
+                                                     # Lot 25 (Hogwarts Legacy / Apple Silicon shader fixes adapted
+                                                     # from seedds/nxnative MIT: SampleMask SAM/RAM, spilled bindless
+                                                     # local handles, c[1] GlobalToStorage, FP32 .FMZ/.FTZ, NMin/NMax/
+                                                     # NClamp, EarlyZ guard, CodeGenVersion bump).
+                                                     'build-utils/melonx/adapt_nxnative_hogwarts_shader_fixes.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1392,6 +1409,8 @@ if not args.helpers_only:
         *P899_LOT22_NEW_UPSTREAM,
         # IPA 900 lot 24: MemoryStreamManager (adapt_shader_lookup_loh_pool_and_hot_allocs).
         P900_LOT24_MSM,
+        # Lot 25: 10 Ryujinx.Graphics.Shader upstream files (adapt_nxnative_hogwarts_shader_fixes).
+        *P900_LOT25_NEW_UPSTREAM,
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1508,7 +1527,9 @@ if not args.helpers_only:
     # adapt_unified_rebind_and_universal_policies joins them (350); its five files are members already (270).
     # adapt_shader_lookup_loh_pool_and_hot_allocs joins them (351); MemoryStreamManager.cs joins the prepared
     # members (271), its thirteen other files are members already.
-    check(len(frozen['preparationInputs']) == 351 and len(frozen['preparedMembers']) == 271, 'Wrong final composition')
+    # adapt_nxnative_hogwarts_shader_fixes joins them (352); 10 Ryujinx.Graphics.Shader files join the prepared
+    # members (281), its three other files are members already.
+    check(len(frozen['preparationInputs']) == 352 and len(frozen['preparedMembers']) == 281, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and

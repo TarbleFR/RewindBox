@@ -235,7 +235,8 @@
   "build-utils/melonx/adapt_native_loh_image_pools_and_ram_trims.py",
   "build-utils/melonx/adapt_unified_memory_zero_copy.py",
   "build-utils/melonx/adapt_unified_rebind_and_universal_policies.py",
-  "build-utils/melonx/adapt_shader_lookup_loh_pool_and_hot_allocs.py"
+  "build-utils/melonx/adapt_shader_lookup_loh_pool_and_hot_allocs.py",
+  "build-utils/melonx/adapt_nxnative_hogwarts_shader_fixes.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -325,7 +326,18 @@
   "src/Ryujinx.Graphics.Gpu/Synchronization/Syncpoint.cs",
   "src/Ryujinx.Graphics.Gpu/Window.cs",
   "src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs",
+  "src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvDelegates.cs",
   "src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs",
+  "src/Ryujinx.Graphics.Shader/Decoders/Decoder.cs",
+  "src/Ryujinx.Graphics.Shader/Instructions/InstEmit.cs",
+  "src/Ryujinx.Graphics.Shader/Instructions/InstEmitAluHelper.cs",
+  "src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatArithmetic.cs",
+  "src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatComparison.cs",
+  "src/Ryujinx.Graphics.Shader/IntermediateRepresentation/Instruction.cs",
+  "src/Ryujinx.Graphics.Shader/Translation/FeatureFlags.cs",
+  "src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs",
+  "src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs",
+  "src/Ryujinx.Graphics.Shader/Translation/Optimizations/Optimizer.cs",
   "src/Ryujinx.Graphics.Texture/OffsetCalculator.cs",
   "src/Ryujinx.Graphics.Vulkan/Auto.cs",
   "src/Ryujinx.Graphics.Vulkan/AutoFlushCounter.cs",
@@ -875,7 +887,18 @@
     "src/Ryujinx.Graphics.Gpu/Synchronization/Syncpoint.cs",
     "src/Ryujinx.Graphics.Gpu/Window.cs",
     "src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs",
+    "src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvDelegates.cs",
     "src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs",
+    "src/Ryujinx.Graphics.Shader/Decoders/Decoder.cs",
+    "src/Ryujinx.Graphics.Shader/Instructions/InstEmit.cs",
+    "src/Ryujinx.Graphics.Shader/Instructions/InstEmitAluHelper.cs",
+    "src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatArithmetic.cs",
+    "src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatComparison.cs",
+    "src/Ryujinx.Graphics.Shader/IntermediateRepresentation/Instruction.cs",
+    "src/Ryujinx.Graphics.Shader/Translation/FeatureFlags.cs",
+    "src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs",
+    "src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs",
+    "src/Ryujinx.Graphics.Shader/Translation/Optimizations/Optimizer.cs",
     "src/Ryujinx.Graphics.Texture/OffsetCalculator.cs",
     "src/Ryujinx.Graphics.Vulkan/Auto.cs",
     "src/Ryujinx.Graphics.Vulkan/AutoFlushCounter.cs",
@@ -2074,6 +2097,83 @@
      "reportPath": [
       "finalSource",
       "src/Ryujinx.Graphics.Gpu/Engine/Threed/ConstantBufferUpdater.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Shader/IntermediateRepresentation/Instruction.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Shader/IntermediateRepresentation/Instruction.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Shader/Translation/FeatureFlags.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Shader/Translation/FeatureFlags.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Shader/Decoders/Decoder.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Shader/Decoders/Decoder.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Shader/Instructions/InstEmit.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Shader/Instructions/InstEmit.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Shader/Instructions/InstEmitAluHelper.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Shader/Instructions/InstEmitAluHelper.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatArithmetic.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatArithmetic.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatComparison.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatComparison.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Shader/Translation/Optimizations/Optimizer.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Shader/Translation/Optimizations/Optimizer.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvDelegates.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvDelegates.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs"
      ]
     }
    ]

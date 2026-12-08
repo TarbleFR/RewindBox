@@ -314,6 +314,7 @@ from adapt_native_loh_image_pools_and_ram_trims import apply as adapt_native_loh
 from adapt_unified_memory_zero_copy import apply as adapt_unified_memory_zero_copy
 from adapt_unified_rebind_and_universal_policies import apply as adapt_unified_rebind_and_universal_policies
 from adapt_shader_lookup_loh_pool_and_hot_allocs import apply as adapt_shader_lookup_loh_pool_and_hot_allocs
+from adapt_nxnative_hogwarts_shader_fixes import apply as adapt_nxnative_hogwarts_shader_fixes
 
 
 def replace_once(path, old, new):
@@ -929,6 +930,7 @@ def main():
     adapted += adapt_unified_memory_zero_copy(source)
     adapted += adapt_unified_rebind_and_universal_policies(source)
     adapted += adapt_shader_lookup_loh_pool_and_hot_allocs(source)
+    adapted += adapt_nxnative_hogwarts_shader_fixes(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1114,7 +1116,8 @@ def main():
                  'adapt_native_loh_image_pools_and_ram_trims.py',
                  'adapt_unified_memory_zero_copy.py',
                  'adapt_unified_rebind_and_universal_policies.py',
-                 'adapt_shader_lookup_loh_pool_and_hot_allocs.py']:
+                 'adapt_shader_lookup_loh_pool_and_hot_allocs.py',
+                 'adapt_nxnative_hogwarts_shader_fixes.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'

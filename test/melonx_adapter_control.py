@@ -95,7 +95,8 @@ ORDER = ('adapt_pipeline_warmup_parity', 'adapt_device_short_trim', 'adapt_molte
          'adapt_native_loh_image_pools_and_ram_trims',
          'adapt_unified_memory_zero_copy',
          'adapt_unified_rebind_and_universal_policies',
-         'adapt_shader_lookup_loh_pool_and_hot_allocs')
+         'adapt_shader_lookup_loh_pool_and_hot_allocs',
+         'adapt_nxnative_hogwarts_shader_fixes')
 
 
 def sha(path: Path) -> str:
