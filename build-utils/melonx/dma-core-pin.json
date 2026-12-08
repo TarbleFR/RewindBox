@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "d09f70b37559fb326bbbbfe8b624614727d8069c",
-  "run": 48165481691,
-  "job": 147829108909,
+  "source": "987f22f7108d4dc0eb860a86bfb3e89e903dca79",
+  "run": 48175291880,
+  "job": 147863575817,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16220845598,
-  "name": "MeloNX-engine-d09f70b37559fb326bbbbfe8b624614727d8069c",
-  "bytes": 102426577,
-  "sha256": "bbf002837a9dcecbb4d3460741b2d218ed4a141d23dbb1c25ad66b01f2308401",
-  "expiresAt": "2027-03-08T21:27:57Z",
+  "artifact": 16224777720,
+  "name": "MeloNX-engine-987f22f7108d4dc0eb860a86bfb3e89e903dca79",
+  "bytes": 102427673,
+  "sha256": "abd5349e519efdc9cd6b7aad7182520276076c6dd7d06d34d4f4b7520cf3ff55",
+  "expiresAt": "2027-03-08T22:20:27Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "51496d5b2913096a5250a60815934bb051d3cc4d0c83813167f84ad96b61062a",
-      "bytes": 39886096
+      "sha256": "e433066b10a624d074409d21199a473bc7fe0fcec6542b22531536ffb4d31c3e",
+      "bytes": 39885824
     },
     "iossimulator-arm64": {
-      "sha256": "8b87688f2dc2fe58c9feb3afdf45d565107667b91165055f19ddd8342851eb08",
-      "bytes": 40214312
+      "sha256": "a23fe0c8592aec5b3a43dfe71e9ab5150b0c9f7916e109ae62498b1464324d2d",
+      "bytes": 40214040
     }
   },
   "identities": {
-    "ios-arm64": "a312f53dc24e8018c21937ce81c5537c943cb09ce3889f219478758fce94b652",
-    "iossimulator-arm64": "d105557469ebac64132f797eab0208753e9b2dc3e11ec142f0289b86ab9016cb"
+    "ios-arm64": "fb791840fa6421430b74d21ec8823e08f90506b59e35988175c7411297318980",
+    "iossimulator-arm64": "3be885a1524fbf3392e5c212bc0e6c9f5512f8184c890fc4563b86ad41e31c27"
   },
-  "contractSha256": "da558e9e19472c2ebe7129981a3a9d876cf0628dd5b8e4526ab411b9c7171c96",
-  "resultSha256": "2b1d8b1352a0d75cef1470282b1fd344780dca0ce19539fae307f6b86ea289c4",
-  "packagedFingerprint": "77c0f2a08f8e8a0b8d57d32df1990989a94dc50c61eb9cc4cd0bab8a92d57417",
+  "contractSha256": "c711cedfa002e421d799866d8987c14041469667efa13502c7d3d39e9cbf7eac",
+  "resultSha256": "13264280bffffa80074d5a56e3527bcd35a45fc165d2dea9986f0e2611e831a8",
+  "packagedFingerprint": "11fbcb1e78b9b5ef1c7ee846e16d8433249d43897c371bf3f420c9e61e20c8ab",
   "replaces": {
-    "source": "43e02a1a056c0a5b01b9eb6c7416b748500745a3",
-    "run": 48106359703,
-    "artifact": 16190267384,
-    "packagedFingerprint": "cb5595d641817e1841a3631e5d7f35c4df56ae876218ce51c151ea78fbaa1aea",
-    "reason": "Lot 27 (adapt_shader_fixes_lean_compute_priority_and_launch_speed, 9 already-changed files, 0 new upstream files, addressing IPA 902 Hogwarts Legacy segment 6 and SSBU launch regression): (1) Optimizer.cs: fix Lot 25 TryLowerSampleMaskComparison NRE (1/2,419 Hogwarts shaders) by clearing extra dests and shrinking _dests to length 1 before TurnIntoCopy plus null guard in SampleMaskSourceLane; (2) BindlessElimination.cs: recover spilled local-memory single-cbuf handles for ImageLoad/ImageStore/ImageAtomic TextureBuffer accesses (fixing the 10 remaining ImageStore TextureBuffer Bindless warnings) with UnwrapCopies/UnwrapLocalMemoryLoad and strict single-cbuf guard; (3) InstEmitFloatArithmetic.cs, InstEmitFloatComparison.cs, DiskCacheHostStorage.cs: remove heavy per-instruction .FMZ/.FTZ bitcast IR expansion (root cause of SSBU launch slowdown, 17.4 GiB Hogwarts translation garbage, 15.2 s GC pauses and 206.5 ms average MTLLibrary compile) while retaining all zero-overhead Lot 25 fixes (SampleMask, RecoverLocalMemoryHandles, GlobalToStorage c[1], GlslNMin/NMax/NClamp, EarlyFragmentTests/DepthReplacing) + SpirvNanScrub and bumping UnscrubbedCodeGenVersion to 7353 + 0x5242_0004 for clean one-time cache refresh; (4) ShaderCollection.cs: mirror graphics draw-wait priority tracking for compute pipelines (_computePipelineScheduledCompiles, _initialComputeWarmUpTask, ResolveScheduledComputeCompile, promotion + WaitForPipelineAtDraw(task, head)), targeting the 7,568 ms compute stall; (5) BackgroundCompilationScheduler.cs: trim SkippableDrawWait (CapMs=1, ElapsedShare=16) targeting 98%-failing brief waits (524.4 ms wasted); (6) ThreadedProgram.cs & ParallelDiskCacheLoader.cs: lock-free _publishedLinkStatus fast path in CheckProgramLink, Vulkan-only 32-entry validation queue with 8-program non-blocking cushion (targeting 2,045 sync ProgramCheckLink waits = 2,815 ms on Hogwarts and ~12.6k cache on SSBU), and ThreadCount capped at Math.Clamp(ProcessorCount - 1, 2, 4) (4 on 6-core A18 Pro). Checked: control_source round-trip parity (9 files), ORDER (217), contract helpers (70 checks), LF parity (602 checks), dependency recovery (24 checks), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48165481691, 10m21s). Not yet delivered or validated on physical iPhone."
+    "source": "d09f70b37559fb326bbbbfe8b624614727d8069c",
+    "run": 48165481691,
+    "artifact": 16220845598,
+    "packagedFingerprint": "77c0f2a08f8e8a0b8d57d32df1990989a94dc50c61eb9cc4cd0bab8a92d57417",
+    "reason": "Lots 28-31 (cumulative verified build-smoke on 987f22f71, replacing Lot 27 d09f70b37): Lot 28 (0ed114a7d, adapt_vertex_canonical_key_inline_auto_and_gpu_allocs, 6 files): canonicalize MoltenVK dynamic vertex input keys across draw/warm-up/replay (targeting 40/51 late vertex-input PSO variants = 6,597 ms in Hogwarts segment 6), inline Auto<T>.Get fast path (>3M calls/5 s), and reuse cleared GPU BufferManager/BufferCache scratch arrays; Lot 29 (17f15dc5b, adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io, 7 files, DiskCacheCommon.cs joins from upstream): lazy secondary Vulkan TextureViews (_imageViewDraw/_imageViewIdentity/_imageView2dArray), extend compressed read-only iOS image placement heap cap to 1.5 MiB (1024x1024 mipmapped textures share 4 MiB MTLHeaps), BufferHolder _hasConvertedBuffers O(1) SignalWrite guard + lazy _decrementReferenceCount delegate, MultiFenceHolder/BufferUsageBitmap inlining + combined AddReadWrite + single-unit fast path, 64 KiB SequentialScan FileStream in DiskCacheCommon.OpenFile, and O(N log N) pre-sized List + eager warm-boot clear in ParallelDiskCacheLoader (SSBU ~12.6k shader launch speed); Lot 30 (871a0b4c3 + aa2ff2968, adapt_shader_spec_lean_bindings_and_buffer_alloc_trims, 5 files, CachedShaderBindings.cs + ShaderProgramInfo.cs join from upstream): lean ShaderSpecializationState (lazy dictionaries, 2 ints replacing Dictionary<bool, int>, post-Prepare dictionary release, O(1) null-table MatchesTexture/MatchesImage, byte-identical disk serialization), ReadOnlyCollection<T>.Empty in ShaderProgramInfo, zero-LINQ CachedShaderBindings, lazy Lock + lazy delegates in GPU Buffer (replacing undisposed per-buffer ReaderWriterLockSlim), and lazy Texture._views; Lot 31 (ae8b2187b, adapt_inline_texture_binding_buffer_hits_and_inline_pool_owner, 4 files): inline single-slot TexturePoolOwner storage under a Lock with lazy _extraPoolOwners (keeping .ChannelMemoryManager invariant == 1), active-stage bitmasks in TextureBindingsManager (BitOperations.TrailingZeroCount + stage-0 CommitRenderScale early exit), and AggressiveInlining on BufferCache hit/range lookups and TextureView GetImageView/PrepareForUsage/ClearUsage. Checked: control_source round-trip parity (Lots 28/29/30/31), ORDER (221), contract helpers (70 checks), LF parity (605 checks, prod=205, prepInputs=358, preparedMembers=284), dependency recovery (24 checks), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48175291880). Not yet delivered in a new IPA or measured on physical iPhone."
   }
 }
