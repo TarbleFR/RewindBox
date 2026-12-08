@@ -539,7 +539,7 @@ index 000000000..51e879ab9
 +    atomic_store(&g_rb_flex_stopping, 0);
 +}
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index 90e9f0f07..96994ed27 100644
+index 90e9f0f07..e13b9eaa0 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
 @@ -8,6 +8,7 @@
@@ -677,11 +677,11 @@ index 90e9f0f07..96994ed27 100644
  }
  // Make the variant and load it: S2A.Dsh writes it from the guest code / control (code 0: none to make it from). → the shader's entry point in it, nil with why
 -static id<MTLFunction> vp_load_padded(NvShader *vs, const char *path, char *why, size_t n) {
-+static id<MTLFunction> vp_load_padded(NvShader *vs, const char *path, char *why, size_t n, id<MTLLibrary> *outLib, uint8_t *outFC) {
++static id<MTLFunction> vp_load_padded_ex(NvShader *vs, const char *path, char *why, size_t n, id<MTLLibrary> *outLib, uint8_t *outFC) {
      NSString *src = [NSString stringWithContentsOfFile:@(path) encoding:NSUTF8StringEncoding error:nil];
      if (!src || ![src hasPrefix:@"// s2a:vs-pad 1 "]) { snprintf(why, n, "%s %s", path, src ? "is of another format" : "is unreadable"); return nil; }
      t_rb_binst_reads = 0; t_rb_binst_seen = 0; if (vs->rb_bi) src = rb_msl_base_instance(src, vs->key);   // RewindBox (patch 0066): the padded variant reads its base instance as its shader's entry points do: rewritten only when they were (rb_bi 0: the library container, S2A_RB_BASE_INSTANCE=0 or refused by Metal, whose entries read c0 + 0x644)
-@@ -16837,19 +16903,23 @@ static id<MTLFunction> vp_load_padded(NvShader *vs, const char *path, char *why,
+@@ -16837,19 +16903,26 @@ static id<MTLFunction> vp_load_padded(NvShader *vs, const char *path, char *why,
      if (!lib && t_rb_binst_reads) { rb_binst_refused(vs->key, e); e = nil; NSString *s0 = [NSString stringWithContentsOfFile:@(path) encoding:NSUTF8StringEncoding error:nil]; if (s0) lib = rb_source_library(s0, rb_async_pso(), &e); }
      t_rb_binst_reads = 0; t_rb_binst_seen = 0;   // RewindBox (patch 0066): Metal refused the rewritten variant: as translated, as in shader_build
      if (!lib) { snprintf(why, n, "failed to build: %s", e.localizedDescription.UTF8String); return nil; }
@@ -696,12 +696,15 @@ index 90e9f0f07..96994ed27 100644
      return f;
  }
 -static id<MTLFunction> vp_build(NvShader *vs, const uint8_t md[8], uint64_t code, const void *ctl, uint32_t mask, char *why, size_t n) {
++static id<MTLFunction> vp_load_padded(NvShader *vs, const char *path, char *why, size_t n) {
++    return vp_load_padded_ex(vs, path, why, n, NULL, NULL);
++}
 +static id<MTLFunction> vp_build(NvShader *vs, const uint8_t md[8], uint64_t code, const void *ctl, uint32_t mask, char *why, size_t n, id<MTLLibrary> *outLib, uint8_t *outFC) {
      if (!code) { snprintf(why, n, "the game no longer holds its control section to translate it"); return nil; }
      char path[1200]; int rc = dm_shader_vpad(md, code, ctl, mask, path, sizeof path);
      if (rc) { snprintf(why, n, "%s", rc == 3 ? "its translation already writes those outputs (or has no main0_out to add them to)" : "the device could not make it"); return nil; }
 -    return vp_load_padded(vs,path,why,n);
-+    return vp_load_padded(vs, path, why, n, outLib, outFC);
++    return vp_load_padded_ex(vs, path, why, n, outLib, outFC);
  }
 -static void vp_done(NvShader *vs, id<MTLFunction> f, uint32_t mask, const char *why, uint64_t t0, const char *how) {
 -    pthread_mutex_lock(&g_vp_mu); if (f) { vs->vp_main = f; vs->vp_mask = mask; } vs->vp_st = f ? SE_READY : SE_FAIL; pthread_cond_broadcast(&g_vp_cv); pthread_mutex_unlock(&g_vp_mu);
@@ -710,7 +713,7 @@ index 90e9f0f07..96994ed27 100644
      atomic_fetch_add(f ? &g_vp_made : &g_vp_failed, 1);
      fprintf(stderr, "[s2a] 顶点补齐变体：程序号 %s 顶点 %.16s 补 user(locn) 掩码 %#x %s%s %.1f ms%s%s\n", s2a_nvn_game_id(), vs->key, mask, how, f ? "完成" : "失败", (bp_now() - t0) / 1e6, f ? "" : "：", f ? "" : why);
      if (!f) MLOG("【红】 vertex shader %s has no padded variant for user(locn) mask %#x: %s; draws pairing it with such a fragment shader stay skipped", vs->key, mask, why);
-@@ -16873,7 +16943,7 @@ static int vp_request(const prog_t *p, NvShader *vs, uint32_t miss, int observed
+@@ -16873,7 +16946,7 @@ static int vp_request(const prog_t *p, NvShader *vs, uint32_t miss, int observed
      const prog_t *gp = (const prog_t *)vp_pick_prog(p, vp_bst_at, 5, vs->key, md, vp_stage_of_at, NULL, &at);
      if (at < 0) { static unsigned n; if (!n++ || !(n & (n - 1))) MLOG("顶点补齐变体：%s 在绘制 program 与 5 个按阶段绑定的 program 里都没有有效控制段（%u 次）", vs->key, n); }
      if (!observed && (se_sync() || rb_course_exact() || rb_async_pso() ||
@@ -719,7 +722,7 @@ index 90e9f0f07..96994ed27 100644
      uint64_t code = 0; const void *ctl = NULL; void *snap = at < 0 ? NULL : dm_shader_snap(gp->sd[at].data, gp->sd[at].control, &code, &ctl); uint64_t key; memcpy(&key, md, 8);
      if (observed && !snap) {
          pthread_mutex_lock(&g_vp_mu); vs->vp_st=st; pthread_cond_broadcast(&g_vp_cv);
-@@ -16885,8 +16955,9 @@ static int vp_request(const prog_t *p, NvShader *vs, uint32_t miss, int observed
+@@ -16885,8 +16958,9 @@ static int vp_request(const prog_t *p, NvShader *vs, uint32_t miss, int observed
      dispatch_block_t build = ^{ @autoreleasepool {
          if (dm_gfx_session_stopping()) { free(snap); pthread_mutex_lock(&g_vp_mu); vs->vp_st = SE_NONE; pthread_cond_broadcast(&g_vp_cv); pthread_mutex_unlock(&g_vp_mu); return; }
          uint8_t m[8]; memcpy(m, &key, 8); char why[300] = "";
@@ -731,7 +734,7 @@ index 90e9f0f07..96994ed27 100644
      } };
      if (!observed) dispatch_async(q,build);
      else if (!rb_observed_enqueue(build)) {
-@@ -17035,6 +17106,87 @@ static MTLRenderPipelineDescriptor *pso_desc_capture(const pso_key *k, NvShader
+@@ -17035,6 +17109,85 @@ static MTLRenderPipelineDescriptor *pso_desc_capture(const pso_key *k, NvShader
  static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvShader *fs, id<MTLFunction> fsfn, int merged) {
      return pso_desc_capture(k, vs, fs, fsfn, merged, NULL);
  }
@@ -787,8 +790,6 @@ index 90e9f0f07..96994ed27 100644
 +        uint8_t a2c, a2o, vsTag, vsFC, vsDepthZero, vsLayerOut, vsBi, vsUnity;
 +        uint8_t fsTag, fsFC, fsAt, fsMsOff, fsUnity, pad[3];
 +        char vsKey[24], fsKey[24];
-+        typeof(k->attr) attr;
-+        typeof(k->stream) stream;
 +    } hdr;
 +    memset(&hdr, 0, sizeof hdr);
 +    hdr.magic = 0x52424631u;
@@ -803,9 +804,9 @@ index 90e9f0f07..96994ed27 100644
 +    hdr.fsUnity = fs ? fs->rb_unity_fb : 0;
 +    memcpy(hdr.vsKey, vs->key, sizeof hdr.vsKey);
 +    if (fs) memcpy(hdr.fsKey, fs->key, sizeof hdr.fsKey);
-+    memcpy(&hdr.attr, &k->attr, sizeof hdr.attr);
-+    memcpy(&hdr.stream, &k->stream, sizeof hdr.stream);
 +    NSMutableData *buf = [NSMutableData dataWithBytes:&hdr length:sizeof hdr];
++    [buf appendBytes:k->attr length:sizeof k->attr];
++    [buf appendBytes:k->stream length:sizeof k->stream];
 +    const char *vn = vsName.UTF8String ?: "";
 +    [buf appendBytes:vn length:strlen(vn) + 1];
 +    const char *fn = fsName ? (fsName.UTF8String ?: "") : "";
@@ -819,7 +820,7 @@ index 90e9f0f07..96994ed27 100644
  // Bytes of a pipeline key that pso_desc never reads go to 0, so one Metal descriptor is one key (S2Arm 10-25). The game leaves blend state, channel masks and blend-enable bits on targets
  // it does not draw to, or on targets whose blending is off; kept in the key they split one pipeline into several builds, and keys from elsewhere (recorded seeds of other runs, community
  // pipeline data) never matched them: in Mario Kart 8 Deluxe's recorded keys, 279 of 400 carried blend bytes of targets with blending off. Normal passes only: a merged pass reads target i's
-@@ -17105,7 +17257,7 @@ static uint64_t g_pp_submit_mark, g_pp_kicked, g_pp_taken, g_pp_dropped;   // Wh
+@@ -17105,7 +17258,7 @@ static uint64_t g_pp_submit_mark, g_pp_kicked, g_pp_taken, g_pp_dropped;   // Wh
  //   Now the lookahead's guesses (pso_predict_rest) wait in the table and compile on S2A_RB_PSO_LANES lanes (default 2) in the order they were kicked, and a pipeline a draw needs
  //   (the draw at hand's kick, a first-use skip, or pso_pend_take reaching a guess no lane has started) starts at once at user-interactive QoS beside the lanes, never behind them.
  //   The build is the same (par_render on the same descriptor). S2A_RB_PSO_LANES=0: every kick on the global queue at once, as before
@@ -828,16 +829,20 @@ index 90e9f0f07..96994ed27 100644
  // A pending payload is a ready Metal descriptor or a captured key. Both are
  // retained and transferred by the same queue and required-draw takeover.
  @interface RBLookRecipe : NSObject {
-@@ -17129,7 +17281,7 @@ static int rb_pso_lanes(void) {   // read once (submit thread)
+@@ -17129,28 +17282,31 @@ static int rb_pso_lanes(void) {   // read once (submit thread)
  // The Metal test can hold the real owner of an accepted PSO slot while replay consumes it.
  static dispatch_block_t rb_test_pso_owner;
  #endif
 -static void ppq_build(int slot, id payload, NSString *requestedKey) {   // a lane or a block started at once; d / pkey were taken out of g_ppq under g_pp_mu
-+static void ppq_build(int slot, id payload, NSString *requestedKey, RBFlexCtx *flex) {   // a lane or a block started at once; d / pkey / flex were taken out of g_ppq under g_pp_mu
++static void ppq_build(int slot, id payload, NSString *requestedKey, RBFlexCtx *requestedFlex) {   // a lane or a block started at once; d / pkey / flex were taken out of g_ppq under g_pp_mu
      id<MTLRenderPipelineState> ps; NSError *e=nil; uint64_t b0=0;
      @autoreleasepool {
          // One builder owns this descriptor and slot until it publishes done.
-@@ -17140,17 +17292,20 @@ static void ppq_build(int slot, id payload, NSString *requestedKey) {   // a lan
+         // Demand supplies a descriptor. A bounded prediction supplies the
+         // original render key and strong shader references for this worker.
+-        MTLRenderPipelineDescriptor *d; NSString *pkey=requestedKey;
++        MTLRenderPipelineDescriptor *d; NSString *pkey=requestedKey; RBFlexCtx *flex=requestedFlex;
+         if ([payload isKindOfClass:RBLookRecipe.class]) {
              RBLookRecipe *recipe=payload;
              d=pso_desc(&recipe->key,recipe->vertex,recipe->fragment,nil,0);
              pkey=par_rkey(&recipe->key,recipe->vertex,recipe->fragment,0,nil);
@@ -859,7 +864,7 @@ index 90e9f0f07..96994ed27 100644
      }
      uint64_t b1=bp_now();
      pthread_mutex_lock(&g_pp_mu); g_pp[slot].ps = ps; g_pp[slot].error = rb_async_pso() ? e : nil;
-@@ -17173,9 +17328,10 @@ static int ppq_schedule_locked(int at, BOOL demand) {
+@@ -17173,9 +17329,10 @@ static int ppq_schedule_locked(int at, BOOL demand) {
          }
          id desc=g_ppq[at].d;
          NSString *key=g_ppq[at].pkey;
@@ -872,7 +877,7 @@ index 90e9f0f07..96994ed27 100644
      };
      if (demand) {
          static uint64_t starts, takeovers;
-@@ -17196,17 +17352,18 @@ static void ppq_demand_locked(int at) {
+@@ -17196,17 +17353,18 @@ static void ppq_demand_locked(int at) {
  }
  static int ppq_start_locked(int at) {   // caller holds g_pp_mu: slot at's build starts now, beside the lanes
      if (rb_live_lane() && rb_observed_workers_on()) return ppq_schedule_locked(at,NO);
@@ -894,7 +899,7 @@ index 90e9f0f07..96994ed27 100644
      g_ppq_now++;
      return 1;
  }
-@@ -17214,7 +17371,7 @@ static int ppq_hurry_locked(int at) {
+@@ -17214,7 +17372,7 @@ static int ppq_hurry_locked(int at) {
      if (!ppq_waiting(at) || ppq_start_locked(at)) return 1;
      // The two observed workers and their bounded backlog are occupied. Do not
      // wait on an unclaimed optional slot which the thermal governor can cancel.
@@ -903,7 +908,7 @@ index 90e9f0f07..96994ed27 100644
      g_pp[at].used=0;
      pthread_cond_broadcast(&g_pp_cv);
      return 0;
-@@ -17232,16 +17389,16 @@ static void ppq_lane(void) {   // a lane: the oldest waiting build, until none i
+@@ -17232,16 +17390,16 @@ static void ppq_lane(void) {   // a lane: the oldest waiting build, until none i
              // queued guess after the last lane exits.
              if (g_ppq_lanes <= 1 || !rb_session_fair_ok()) {
                  for (int i=0; i<PSO_PEND_MAX; i++) if (ppq_waiting(i)) {
@@ -923,7 +928,7 @@ index 90e9f0f07..96994ed27 100644
          rb_session_done_worker(&lease, &fair_slot);
          pthread_mutex_lock(&g_pp_mu);
      }
-@@ -17306,6 +17463,7 @@ static void pso_pend_kick(const pso_key *k, NvShader *vs, NvShader *fs, int now)
+@@ -17306,6 +17464,7 @@ static void pso_pend_kick(const pso_key *k, NvShader *vs, NvShader *fs, int now)
      const int lanes = observed || (now==RB_PSO_REQUIRED && rb_live_lane()) || rb_pso_lanes();
      uint32_t typed = 0;
      MTLRenderPipelineDescriptor *d = pso_desc_capture(k, vs, fs, nil, 0, lanes && (observed || rb_async_pso()) ? &typed : NULL);
@@ -931,7 +936,7 @@ index 90e9f0f07..96994ed27 100644
      g_pp_kicked++; NSString *pkey = par_rkey(k, vs, fs, 0, nil);
      if (rb_pso_mode()) {
          rb_async_note(RB_ASYNC_QUEUE);
-@@ -17314,10 +17472,10 @@ static void pso_pend_kick(const pso_key *k, NvShader *vs, NvShader *fs, int now)
+@@ -17314,10 +17473,10 @@ static void pso_pend_kick(const pso_key *k, NvShader *vs, NvShader *fs, int now)
      if (lanes) {   // RewindBox (patch 0069): the build waits in the table for a lane, or starts at once for the draw at hand
          pthread_mutex_lock(&g_pp_mu);
          g_ppq[slot].typed_fs = typed ? fs : nil; g_ppq[slot].typed_need = typed;
@@ -944,7 +949,7 @@ index 90e9f0f07..96994ed27 100644
                  g_pp[slot].used = 0;
              } else if (now==RB_PSO_SAME_PASS)
                  atomic_fetch_add_explicit(&g_rb_pass_ahead,1,memory_order_relaxed);
-@@ -17325,7 +17483,7 @@ static void pso_pend_kick(const pso_key *k, NvShader *vs, NvShader *fs, int now)
+@@ -17325,7 +17484,7 @@ static void pso_pend_kick(const pso_key *k, NvShader *vs, NvShader *fs, int now)
          pthread_mutex_unlock(&g_pp_mu); return;
      }
      dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -953,7 +958,7 @@ index 90e9f0f07..96994ed27 100644
          pthread_mutex_lock(&g_pp_mu); g_pp[slot].ps = ps; g_pp[slot].error = rb_async_pso() ? e : nil; g_pp[slot].done = 1; pthread_cond_broadcast(&g_pp_cv); pthread_mutex_unlock(&g_pp_mu);
      });
  }
-@@ -17900,14 +18058,21 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+@@ -17900,14 +18059,21 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
          if (!settled) {
              if (rb_pso_mode()) rb_async_note(RB_ASYNC_SYNC);
              d=pso_desc(&k,vs,fs,ms_fn ? ms_fn : g_pso_fsfn,g_pso_lmap!=NULL);
@@ -976,14 +981,14 @@ index 90e9f0f07..96994ed27 100644
          }
          fu_build = bp_now() - fu_t0 - fu_take;
      }
-@@ -19042,11 +19207,12 @@ static BOOL rb_warm_pair(NvShader *vs, NvShader *fs, NSString *recipe) {
+@@ -19042,11 +19208,12 @@ static BOOL rb_warm_pair(NvShader *vs, NvShader *fs, NSString *recipe) {
          }
          char path[1200], why[300]="source unavailable";
          id<MTLFunction> fn=nil;
 +        id<MTLLibrary> vpLib=nil; uint8_t vpFC=0;
          if (valid && !dm_shader_vpad(key,0,NULL,mask,path,sizeof path)) {
 -            fn=vp_load_padded(vs,path,why,sizeof why);
-+            fn=vp_load_padded(vs,path,why,sizeof why,&vpLib,&vpFC);
++            fn=vp_load_padded_ex(vs,path,why,sizeof why,&vpLib,&vpFC);
          }
          pthread_mutex_lock(&g_vp_mu);
 -        if (fn) { vs->vp_main=fn; vs->vp_mask=mask; vs->vp_st=SE_READY; }
@@ -991,7 +996,7 @@ index 90e9f0f07..96994ed27 100644
          else vs->vp_st=old;
          pthread_cond_broadcast(&g_vp_cv); pthread_mutex_unlock(&g_vp_mu);
          MLOG("RewindBox prewarm vertex padding %s mask %#x pair %s: %s",vs->key,mask,recipe.length ? recipe.UTF8String : (fs ? fs->key : "-"),fn ? "ready" : why);
-@@ -19151,9 +19317,15 @@ static void warm_task_(WarmTask *t) {
+@@ -19151,9 +19318,15 @@ static void warm_task_(WarmTask *t) {
                  MLOG("RewindBox reference key changed %s -> %s after shader reflection and device normalization",
                       t->referenceIdentity.UTF8String, akey ? akey.UTF8String : "(unarchivable)");
              MTLRenderPipelineDescriptor *descriptor=pso_desc(&k,vs,fs,fsfn,sk.merged);
@@ -1009,7 +1014,7 @@ index 90e9f0f07..96994ed27 100644
              g_warm_done++;
              if (!ps) { MLOG("【红】 background render pipeline creation failed: %s", e.localizedDescription.UTF8String); continue; }
              WarmItem *item = [WarmItem new]; item->kind = 1; item->transition = g_rb_picked_hint; item->vs_key = t->vkey; item->fs_key = t->fkey; item->vs = vs; item->fs = fs; item->fsfn = fsfn; item->pso = k; item->object = ps;
-@@ -19179,6 +19351,7 @@ static void warm_finish(void) {
+@@ -19179,6 +19352,7 @@ static void warm_finish(void) {
      if (g_par_on) MLOG("pipeline archive after the prewarm: %llu builds from the archive, %llu compiled (written beside it, in the background), %llu stale files dropped",
                         (unsigned long long)g_par_hits, (unsigned long long)g_par_misses, (unsigned long long)g_par_stale);
      atomic_store(&g_wp_phase, WARM_DONE);   // the host's progress (nvn_warm.h)
@@ -1017,7 +1022,7 @@ index 90e9f0f07..96994ed27 100644
      par_warm_front_ended(0);
      warm_urgent_end();
      if (atomic_load(&g_fu_yield_n)) MLOG("pipeline prewarm: workers held back %llu times while the submit thread waited for a first-use pipeline, %.1f ms in all", (unsigned long long)atomic_load(&g_fu_yield_n), atomic_load(&g_fu_yield_ns) / 1e6);
-@@ -19373,10 +19546,15 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
+@@ -19373,10 +19547,15 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
      int workers = prepare_workers(); long n = (long)tasks.count; uint64_t t0 = bp_now(), lim = (uint64_t)prepare_max_ms() * 1000000ull, stall = (uint64_t)prepare_stall_ms() * 1000000ull;
      BOOL migration = referencePreparation && rb_ref_path() != nil;
      BOOL thermal = rb_kart_thermal_workers();
@@ -1034,7 +1039,7 @@ index 90e9f0f07..96994ed27 100644
      }
      long frontCount=n;
      if (migration) {
-@@ -19391,6 +19569,13 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
+@@ -19391,6 +19570,13 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
      }
      __block _Atomic long optionalNext=frontCount;
      atomic_store(&g_wp_total, lines); atomic_store(&g_wp_phase, WARM_FRONT);
@@ -1048,7 +1053,7 @@ index 90e9f0f07..96994ed27 100644
      __block _Atomic long next = 0; __block _Atomic int stop = 0;   // stop：到点放行后满核的准备工人不再领新行（剩下的交后台低优先，见下）
      dispatch_group_t g = dispatch_group_create();
      qos_class_t frontQos = QOS_CLASS_USER_INITIATED;
-@@ -19425,6 +19610,7 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
+@@ -19425,6 +19611,7 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
          wp_sample(now, done);   // the rate window keeps moving while nobody reads
          if (!migration && (dm_gfx_session_stopping() || nvn_be_stopping())) {
              atomic_store(&stop, 1);
@@ -1056,7 +1061,7 @@ index 90e9f0f07..96994ed27 100644
              rb_spec_wake(&g_spec_gate);
              dispatch_group_wait(g, DISPATCH_TIME_FOREVER);
              return 1;
-@@ -19477,6 +19663,7 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
+@@ -19477,6 +19664,7 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
  #endif
            } }
          atomic_store(&g_wp_why, late); atomic_store(&g_wp_phase, WARM_BG);
@@ -1064,7 +1069,7 @@ index 90e9f0f07..96994ed27 100644
          par_warm_front_ended(1);
          MLOG("pipeline prepare: the first frame waited %.0f ms (%s); %ld of %ld lines done, the rest goes on in the background on %d workers", (bp_now() - t0) / 1e6,
               migration ? "mandatory reference check finished" : late == WARM_WHY_PLAYER ? "the player chose to play now" : late == WARM_WHY_STALL ? "no line finished for DM_PSO_PREPARE_STALL_MS" :
-@@ -19487,6 +19674,7 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
+@@ -19487,6 +19675,7 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
          dispatch_group_notify(g, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ pthread_mutex_lock(&g_fe_mu); fe_bg_end(&g_fe, bp_now()); pthread_mutex_unlock(&g_fe_mu); rb_warm_complete_hot(NO); });
          return 0;
      }
