@@ -1307,7 +1307,17 @@ Lot direct 11 (8 décembre 2026) — optimisations de production transversales V
   capture par référence `&gpu_tick` dans `ResourcePool::CommitResource` (corrige le bogue amont où les recherches après `master_semaphore->Refresh()` réutilisaient l'ancien `gpu_tick` et provoquaient des croissances `ManageOverflow()` inutiles), attente unique sur le plus haut tick couvert + réinitialisation `invalidation_mark` dans `StreamBuffer::WaitPendingOperations`, et garde `HasDebuggingToolAttached()` avant `fmt::format` / `DebugName()` dans `DebugScope`, `RasterizerCache::{AccelerateTextureCopy,AccelerateDisplayTransfer,AccelerateFill}` et la création de surfaces Vulkan (supprime les allocations `std::string` de débogage inutilisées par trame).
 Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
 `rewindbox-jit.patch` (`patchSHA256` `2eec538a1c918dd84ebce941df16fad3d24f07cb3524d7d4a2cca07dd3fddf27`) et
-`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilation iOS demandée sur `Claude` (non encore compilé ni épinglé, non livré en IPA, non mesuré sur iPhone).
+`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilé pour iOS sur `Claude` (commit `2e02b364b`,
+run [48136733610](https://github.com/TarbleFR/RewindBox/actions/runs/48136733610), `14m32s`, 0 erreur et
+0 avertissement compilateur dans les 48 fichiers modifiés) et épinglé dans `COLLECTIONS` : collection **`16203895915`**
+(`LibretroCores-2e02b364bfd0e0aa6747f417b48202ad9150c388`, `56 798 670` o, SHA-256
+`45c0e06e8055c70e13e624c9d9a0d1a5d97daf9365ffd2d16a1181808b8566f7`), `azahar_libretro`
+`5a04f3af53c93888c8f5e22fe2604a275c3e032b163700ba256d85070aab9f2f` (`17 465 904` o, Mach-O `arm64`, iOS `14.0.0`,
+interface JIT 1, `jitArenaBytes=134217728`, export `_rewindbox_libretro_jit_install`, 5/5 chaînes attendues,
+0 import interdit, 0 nouveau symbole indéfini, `sourcePatchSha256` `2eec538a…`, validé par
+`libretro_source_collections.verify()`), 244 autres fichiers (dont `mednafen_psx_hw_libretro` `dc16c666…`
+Beetle PSX lot 13, `mednafen_psx_libretro` `6d18fbc9…` Beetle PSX SW lot 12 et `desmume_libretro` `d466d7e5…`)
+identiques octet pour octet à `16199256831`. Non livré en IPA, non mesuré sur iPhone.
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
