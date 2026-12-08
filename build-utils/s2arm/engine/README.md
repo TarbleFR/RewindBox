@@ -1773,5 +1773,8 @@ Suite de `0372`–`0377` (`376` patchs sur `6b6a5715`). Correctif du crash syst�
 | --- | --- | --- |
 | `0378-fix-tensor-standin-ro-fx-slots.patch` | aucun | Aligne `tensor_standin()` (`nvn_tensor.inc:194–196`) sur le contrat `RO_FX` / `dlss_fx_run()` de `0346` (`a[10]=rc[0]`, `a[11]=rc[1]`, `a[12]=1`, `a[5]=0`, `rec_put(RO_FX, 6)` avec `r->a[5]=rec_obj(nil)`), et ajoute en défense en profondeur la garde `if (mark && g_gp_heap)` dans `dlss_fx_run()` (`nvn_dlss.inc:387,391`). |
 
+**Compilation iPhoneOS et épinglage (`0378`) :**
 - **Vérification pré-push (`0378`)** : rejeu propre sur `6b6a571553f7` (`376` patchs, `0` octet d'écart sur `nvn_tensor.inc` et `nvn_dlss.inc`, `0` symbole `MTL4` ajouté), `tools/weak_link_decl.py check` OK, `test/s2arm_engine_exports_test.py` OK (`17/17` exports).
-- **Compilation iPhoneOS : en cours (`s2arm-engine.yml`). Validation physique A18 Pro : `NON_CONCLUANT` (non mesuré sur appareil).**
+- **Compilation iPhoneOS verte du premier coup** sur `a83d4390e` (`s2arm-engine.yml`, [run 48029196895](https://github.com/TarbleFR/RewindBox/actions/runs/48029196895)) : `engine (macos-15)` et `engine (macos-26)` verts ; artefact `s2arm-engine-framework-a83d4390eadaf6e96bdb860b6438d0b4c1e27502` **`16152449063`** (`25 759 863` o, SHA-256 `4256e405fdaf7716…`, expire `2027-01-07T09:35:24Z`).
+- **Épinglé** dans [`engine-pin.json`](../engine-pin.json) : `packagedFingerprint` **`33662187d07a7e60…`**, binaire `S2ArmEngine` **`116 977 736` o** (`+0` o par rapport à `0372`–`0377`, SHA-256 `fee22f414b779f42…`) ; `NS2Pro` (`148 512` o / `08a4abe87c8f4c94…`), `S2ArmShaderXfp.txt` (`17` o / `ff27ab24225d19bb…`), `prepare` `14544697879` et `sysdata` `13863124984` conservés octet pour octet ; `376` patchs, `159` exports, `engine_pin.py verify` OK ×3 (moteur, `prepare`, `sysdata`).
+- **Validation physique A18 Pro : `NON_CONCLUANT` (non mesuré sur appareil).**
