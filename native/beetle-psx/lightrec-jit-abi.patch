@@ -1658,7 +1658,7 @@ index 54deaa5..b705b1d 100644
  
     if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
 diff --git a/mednafen/psx/cpu.c b/mednafen/psx/cpu.c
-index 7c67e17..84e2a23 100644
+index 7c67e17..bff7164 100644
 --- a/mednafen/psx/cpu.c
 +++ b/mednafen/psx/cpu.c
 @@ -19,6 +19,7 @@
@@ -2029,7 +2029,7 @@ index 7c67e17..84e2a23 100644
     }
  }
  
-@@ -737,105 +857,128 @@ static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_
+@@ -737,105 +857,135 @@ static INLINE void WriteMemory_u32(int32_t *timestamp, uint32_t address, uint32_
  // Fill size of 2-words seems to work on a PS1, and even behaves as if the line size is 2 words in regards to clearing
  // the valid bits(when the tag matches, of course), but is obviously not very efficient unless running code that's just endless branching.
  //
@@ -2204,7 +2204,7 @@ index 7c67e17..84e2a23 100644
 +   {
 +      read_absorb[*ra_which_p] = 0;
 +      *ra_which_p = 0;
-+      s_cpu.ReadAbsorbWhich = 0;
++      ReadAbsorbWhich = 0;
 +      return ReadInstruction_Miss(timestamp, address);
 +   }
 +   return ic->Data;
@@ -2224,10 +2224,17 @@ index 7c67e17..84e2a23 100644
 +   *ipc_p = IPCache;
 +}
 +
++static INLINE void CPU_SyncAbsorbOut(uint8_t ra_which, uint8_t read_fudge, uint32_t ld_absorb)
++{
++   ReadAbsorbWhich = ra_which;
++   ReadFudge       = read_fudge;
++   LDAbsorb        = ld_absorb;
++}
++
  static uint32_t NO_INLINE CPU_Exception(uint32_t code, uint32_t PC, const uint32_t NP, const uint32_t instr)
  {
     uint32_t handler = 0x80000080;
-@@ -888,8 +1031,47 @@ static uint32_t NO_INLINE CPU_Exception(uint32_t code, uint32_t PC, const uint32
+@@ -888,8 +1038,47 @@ static uint32_t NO_INLINE CPU_Exception(uint32_t code, uint32_t PC, const uint32
  #define GPR_RES(n) { unsigned tn = (n); ReadAbsorb[tn] = 0; }
  #define GPR_DEPRES_END ReadAbsorb[0] = back; }
  
@@ -2240,13 +2247,13 @@ index 7c67e17..84e2a23 100644
 +   uint8_t * const scratch_ram = ScratchRAM->data8;
 +   const int32_t ram_oc_bias = psx_gte_overclock ? 0 : 3;
 +   uint32_t * const gpr = self->GPR_full;
-+   uint8_t * const read_absorb = self->ReadAbsorb;
-+   const __ICache * const icache = self->ic.ICache;
++   uint8_t * const read_absorb = ReadAbsorb;
++   const __ICache * const icache = ICache;
 +   int32_t local_next_event_ts = next_event_ts;
 +   uint32_t local_ipcache = IPCache;
-+   uint8_t ra_which = self->ReadAbsorbWhich;
-+   uint8_t read_fudge = self->ReadFudge;
-+   uint32_t ld_absorb = self->LDAbsorb;
++   uint8_t ra_which = ReadAbsorbWhich;
++   uint8_t read_fudge = ReadFudge;
++   uint32_t ld_absorb = LDAbsorb;
 +#ifdef CPU_PGXP_RUNTIME_MODES
 +   const uint32_t pgxp_modes = PGXP_GetModes();
 +#endif
@@ -2276,7 +2283,7 @@ index 7c67e17..84e2a23 100644
     int32_t timestamp = timestamp_in;
  #if defined(HAVE_LIGHTREC) && defined(LIGHTREC_DEBUG)
     uint32_t oldpc;
-@@ -910,7 +1092,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -910,7 +1099,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
   do
   {
@@ -2285,7 +2292,7 @@ index 7c67e17..84e2a23 100644
    {
     uint32_t instr;
     uint32_t opf;
-@@ -937,42 +1119,24 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -937,42 +1126,24 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
     // 
     // Instruction decode
     //
@@ -2335,7 +2342,7 @@ index 7c67e17..84e2a23 100644
  	if(MDFN_UNLIKELY(PC & 0x3)) \
  	{ \
  	 CP0.BADA = PC; \
-@@ -980,26 +1144,14 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -980,26 +1151,14 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	 goto OpDone; \
  	} \
  	instr = ReadInstruction(&timestamp, PC); \
@@ -2368,7 +2375,7 @@ index 7c67e17..84e2a23 100644
  	{ \
  	 const void *dispatch_target_ = op_goto_table[opf]; \
  	 __asm__ __volatile__ ("" : "+r" (dispatch_target_) : "i" (__COUNTER__)); \
-@@ -1124,7 +1276,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1124,7 +1283,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	uint32_t result = GPR[rs] + GPR[rt];
  	bool ep = ((~(GPR[rs] ^ GPR[rt])) & (GPR[rs] ^ result)) & 0x80000000;
  
@@ -2377,7 +2384,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_ADD(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -1152,7 +1304,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1152,7 +1311,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
          uint32_t result = GPR[rs] + immediate;
  	bool ep = ((~(GPR[rs] ^ immediate)) & (GPR[rs] ^ result)) & 0x80000000;
  
@@ -2386,7 +2393,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_ADDI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -1179,7 +1331,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1179,7 +1338,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] + immediate;
  
@@ -2395,7 +2402,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_ADDIU(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -1202,9 +1354,9 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1202,9 +1361,9 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] + GPR[rt];
  
@@ -2407,7 +2414,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_ADDU_Identity(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -1227,7 +1379,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1227,7 +1386,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] & GPR[rt];
  
@@ -2416,7 +2423,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_AND(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -1249,7 +1401,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1249,7 +1408,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] & immediate;
  
@@ -2425,7 +2432,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_ANDI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -1531,7 +1683,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1531,7 +1690,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		LDWhich = rt;
  		LDValue = GTE_ReadDR(rd);
  
@@ -2434,7 +2441,7 @@ index 7c67e17..84e2a23 100644
                     PGXP_GTE_MFC2(instr, LDValue, LDValue);
  
  		break;
-@@ -1544,7 +1696,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1544,7 +1703,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  		GTE_WriteDR(rd, val);
  
@@ -2443,7 +2450,7 @@ index 7c67e17..84e2a23 100644
                     PGXP_GTE_MTC2(instr, val, val);
  
  		break;
-@@ -1566,7 +1718,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1566,7 +1725,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		LDWhich = rt;
  		LDValue = GTE_ReadCR(rd);
  
@@ -2452,7 +2459,7 @@ index 7c67e17..84e2a23 100644
                     PGXP_GTE_CFC2(instr, LDValue, LDValue);
  
  		break;
-@@ -1579,7 +1731,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1579,7 +1738,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  		GTE_WriteCR(rd, val);
  
@@ -2461,7 +2468,7 @@ index 7c67e17..84e2a23 100644
                     PGXP_GTE_CTC2(instr, val, val);
  
  		break;
-@@ -1675,7 +1827,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1675,7 +1834,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
           uint32_t value = ReadMemory_u32(&timestamp, address, false, true);
           GTE_WriteDR(rt, value);
  
@@ -2470,7 +2477,7 @@ index 7c67e17..84e2a23 100644
              PGXP_GTE_LWC2(instr, value, address);
  
  	}
-@@ -1724,7 +1876,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1724,7 +1883,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	 WriteMemory_u32(&timestamp, address, GTE_ReadDR(rt), false);
  
@@ -2479,7 +2486,7 @@ index 7c67e17..84e2a23 100644
              PGXP_GTE_SWC2(instr, GTE_ReadDR(rt), address);
  	}
  	DO_LDS();
-@@ -1762,7 +1914,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1762,7 +1921,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
          }
  	muldiv_ts_done = timestamp + 37;
  
@@ -2488,7 +2495,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_DIV(instr, HI, LO, GPR[rs], GPR[rt]);
  	DO_LDS();
  
-@@ -1792,7 +1944,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1792,7 +1951,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	}
   	muldiv_ts_done = timestamp + 37;
  
@@ -2497,7 +2504,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_DIVU(instr, HI, LO, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -1874,7 +2026,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1874,7 +2033,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	GPR[rt] = immediate << 16;
  
@@ -2506,7 +2513,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_LUI(instr, GPR[rt]);
  
      END_OPF;
-@@ -1897,18 +2049,15 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1897,18 +2056,15 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	  muldiv_ts_done--;
  	 else
  	 {
@@ -2529,7 +2536,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_MFHI(instr, GPR[rd], HI);
  
      END_OPF;
-@@ -1932,18 +2081,15 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1932,18 +2088,15 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	  muldiv_ts_done--;
  	 else
  	 {
@@ -2552,7 +2559,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_MFLO(instr, GPR[rd], LO);
  
      END_OPF;
-@@ -1963,7 +2109,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1963,7 +2116,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	DO_LDS();
  
@@ -2561,7 +2568,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_MTHI(instr, HI, GPR[rs]);
  
      END_OPF;
-@@ -1980,7 +2126,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -1980,7 +2133,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	LO = GPR[rs];
  
@@ -2570,7 +2577,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_MTLO(instr, LO, GPR[rs]);
  
  	DO_LDS();
-@@ -2008,7 +2154,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2008,7 +2161,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	LO = result;
  	HI = result >> 32;
  
@@ -2579,7 +2586,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_MULT(instr, HI, LO, GPR[rs], GPR[rt]);
  
      END_OPF;
-@@ -2033,7 +2179,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2033,7 +2186,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	LO = result;
  	HI = result >> 32;
  
@@ -2588,7 +2595,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_MULTU(instr, HI, LO, GPR[rs], GPR[rt]);
  
      END_OPF;
-@@ -2053,7 +2199,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2053,7 +2206,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = ~(GPR[rs] | GPR[rt]);
  
@@ -2597,7 +2604,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_NOR(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2076,7 +2222,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2076,7 +2229,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] | GPR[rt];
  
@@ -2606,7 +2613,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_OR(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2099,7 +2245,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2099,7 +2252,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] | immediate;
  
@@ -2615,7 +2622,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_ORI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -2122,7 +2268,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2122,7 +2275,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rt] << shamt;
  
@@ -2624,7 +2631,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_SLL(instr, result, GPR[rt]);
  
  	DO_LDS();
-@@ -2146,7 +2292,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2146,7 +2299,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rt] << (GPR[rs] & 0x1F);
  
@@ -2633,7 +2640,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_SLLV(instr, result, GPR[rt], GPR[rs]);
  
  	DO_LDS();
-@@ -2169,7 +2315,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2169,7 +2322,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = (bool)((int32_t)GPR[rs] < (int32_t)GPR[rt]);
  
@@ -2642,7 +2649,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_SLT(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2192,7 +2338,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2192,7 +2345,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = (bool)((int32_t)GPR[rs] < (int32_t)immediate);
  
@@ -2651,7 +2658,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_SLTI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -2215,7 +2361,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2215,7 +2368,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = (bool)(GPR[rs] < (uint32_t)immediate);
  
@@ -2660,7 +2667,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_SLTIU(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -2239,7 +2385,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2239,7 +2392,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = (bool)(GPR[rs] < GPR[rt]);
  
@@ -2669,7 +2676,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_SLTU(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2262,7 +2408,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2262,7 +2415,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = ((int32_t)GPR[rt]) >> shamt;
  
@@ -2678,7 +2685,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_SRA(instr, result, GPR[rt]);
  
  	DO_LDS();
-@@ -2286,7 +2432,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2286,7 +2439,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = ((int32_t)GPR[rt]) >> (GPR[rs] & 0x1F);
  
@@ -2687,7 +2694,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_SRAV(instr, result, GPR[rt], GPR[rs]);
  
  	DO_LDS();
-@@ -2309,7 +2455,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2309,7 +2462,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rt] >> shamt;
  
@@ -2696,7 +2703,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_SRL(instr, result, GPR[rt]);
  
  	DO_LDS();
-@@ -2332,7 +2478,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2332,7 +2485,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rt] >> (GPR[rs] & 0x1F);
  
@@ -2705,7 +2712,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_SRLV(instr, result, GPR[rt], GPR[rs]);
  
  	DO_LDS();
-@@ -2357,7 +2503,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2357,7 +2510,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	uint32_t result = GPR[rs] - GPR[rt];
  	bool ep = (((GPR[rs] ^ GPR[rt])) & (GPR[rs] ^ result)) & 0x80000000;
  
@@ -2714,7 +2721,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_SUB(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2386,7 +2532,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2386,7 +2539,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] - GPR[rt];
  
@@ -2723,7 +2730,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_SUBU(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2420,7 +2566,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2420,7 +2573,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] ^ GPR[rt];
  
@@ -2732,7 +2739,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_XOR(instr, result, GPR[rs], GPR[rt]);
  
  	DO_LDS();
-@@ -2442,7 +2588,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2442,7 +2595,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	uint32_t result = GPR[rs] ^ immediate;
  
@@ -2741,7 +2748,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_XORI(instr, result, GPR[rs]);
  
  	DO_LDS();
-@@ -2474,7 +2620,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2474,7 +2627,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	LDWhich = rt;
  	LDValue = (int32_t)(int8_t)ReadMemory_u8(&timestamp, address);
  
@@ -2750,7 +2757,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_LB(instr, LDValue, address);
      END_OPF;
  
-@@ -2498,7 +2644,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2498,7 +2651,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
          LDWhich = rt;
  	LDValue = ReadMemory_u8(&timestamp, address);
  
@@ -2759,7 +2766,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_LBU(instr, LDValue, address);
      END_OPF;
  
-@@ -2531,7 +2677,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2531,7 +2684,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	 LDWhich = rt;
           LDValue = (int32_t)(int16_t)ReadMemory_u16(&timestamp, address);
  	}
@@ -2768,7 +2775,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_LH(instr, LDValue, address);
      END_OPF;
  
-@@ -2565,7 +2711,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2565,7 +2718,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
           LDValue = ReadMemory_u16(&timestamp, address);
  	}
  
@@ -2777,7 +2784,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_LHU(instr, LDValue, address);
      END_OPF;
  
-@@ -2600,7 +2746,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2600,7 +2753,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
           LDValue = ReadMemory_u32(&timestamp, address, false, false);
  	}
  
@@ -2786,7 +2793,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_LW(instr, LDValue, address);
      END_OPF;
  
-@@ -2619,7 +2765,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2619,7 +2772,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
  	WriteMemory_u8(&timestamp, address, GPR[rt]);
  
@@ -2795,7 +2802,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_SB(instr, GPR[rt], address);
  
  	DO_LDS();
-@@ -2646,7 +2792,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2646,7 +2799,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	else
  	 WriteMemory_u16(&timestamp, address, GPR[rt]);
  
@@ -2804,7 +2811,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_SH(instr, GPR[rt], address);
  
  	DO_LDS();
-@@ -2673,7 +2819,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2673,7 +2826,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	else
  	 WriteMemory_u32(&timestamp, address, GPR[rt], false);
  
@@ -2813,7 +2820,7 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_SW(instr, GPR[rt], address);
  
  	DO_LDS();
-@@ -2721,7 +2867,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2721,7 +2874,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		 break;
  	}
  
@@ -2822,7 +2829,7 @@ index 7c67e17..84e2a23 100644
  	   PGXP_CPU_LWL(instr, LDValue, address);
  
      END_OPF;
-@@ -2753,7 +2899,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2753,7 +2906,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  	 case 3: WriteMemory_u32(&timestamp, address & ~3, GPR[rt] >> 0, false);
  		 break;
  	}
@@ -2831,7 +2838,7 @@ index 7c67e17..84e2a23 100644
  	   PGXP_CPU_SWL(instr, GPR[rt], address);
  
  	DO_LDS();
-@@ -2800,7 +2946,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2800,7 +2953,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		 break;
  	}
  
@@ -2840,7 +2847,7 @@ index 7c67e17..84e2a23 100644
  	   PGXP_CPU_LWR(instr, LDValue, address);
  
      END_OPF;
-@@ -2833,7 +2979,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2833,7 +2986,7 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  		 break;
  	}
  
@@ -2849,14 +2856,12 @@ index 7c67e17..84e2a23 100644
  		PGXP_CPU_SWR(instr, GPR[rt], address);
  
  
-@@ -2872,7 +3018,14 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2872,7 +3025,12 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
    if (timestamp >= 0 && PC != oldpc)
       print_for_big_ass_debugger(timestamp, PC);
  #endif
 - } while(MDFN_LIKELY(PSX_EventHandler(timestamp)));
-+  self->ReadAbsorbWhich = ra_which;
-+  self->ReadFudge = read_fudge;
-+  self->LDAbsorb = ld_absorb;
++  CPU_SyncAbsorbOut(ra_which, read_fudge, ld_absorb);
 +  if(MDFN_UNLIKELY(!PSX_EventHandler(timestamp)))
 +   break;
 +  local_next_event_ts = next_event_ts;
@@ -2865,7 +2870,7 @@ index 7c67e17..84e2a23 100644
  
   if(gte_ts_done > 0)
    gte_ts_done -= timestamp;
-@@ -2884,6 +3037,76 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
+@@ -2884,6 +3042,76 @@ static int32_t CPU_RunReal(PS_CPU *self, int32_t timestamp_in)
  
   return(timestamp);
  }
@@ -2942,7 +2947,7 @@ index 7c67e17..84e2a23 100644
  
  int32_t CPU_Run(PS_CPU *self, int32_t timestamp_in)
  {
-@@ -2924,8 +3147,16 @@ int32_t CPU_Run(PS_CPU *self, int32_t timestamp_in)
+@@ -2924,8 +3152,16 @@ int32_t CPU_Run(PS_CPU *self, int32_t timestamp_in)
     if (next_interpreter > 0)
        next_interpreter--;
  
@@ -2961,7 +2966,7 @@ index 7c67e17..84e2a23 100644
  #endif
     return CPU_RunReal(self, timestamp_in);
  }
-@@ -3135,11 +3366,13 @@ static void pgxp_nonhw_write_byte(struct lightrec_state *state,
+@@ -3135,11 +3371,13 @@ static void pgxp_nonhw_write_byte(struct lightrec_state *state,
  	*(uint8_t *)host = val;
  	PGXP_CPU_SB(opcode, val, mem);
  
@@ -2979,7 +2984,7 @@ index 7c67e17..84e2a23 100644
  }
  
  static void pgxp_hw_write_byte(struct lightrec_state *state,
-@@ -3170,8 +3403,10 @@ static void pgxp_nonhw_write_half(struct lightrec_state *state,
+@@ -3170,8 +3408,10 @@ static void pgxp_nonhw_write_half(struct lightrec_state *state,
  	*(uint16_t *)host = HTOLE16(val);
  	PGXP_CPU_SH(opcode, val, mem);
  
@@ -2991,7 +2996,7 @@ index 7c67e17..84e2a23 100644
  }
  
  static void pgxp_hw_write_half(struct lightrec_state *state,
-@@ -3199,27 +3434,23 @@ static void hw_write_word(struct lightrec_state *state,
+@@ -3199,27 +3439,23 @@ static void hw_write_word(struct lightrec_state *state,
  static void pgxp_nonhw_write_word(struct lightrec_state *state,
  		uint32_t opcode, void *host, uint32_t mem, uint32_t val)
  {
@@ -3032,7 +3037,7 @@ index 7c67e17..84e2a23 100644
  }
  
  static void pgxp_nonhw_write_word_unsigned(struct lightrec_state *state,
-@@ -3231,11 +3462,14 @@ static void pgxp_nonhw_write_word_unsigned(struct lightrec_state *state,
+@@ -3231,11 +3467,14 @@ static void pgxp_nonhw_write_word_unsigned(struct lightrec_state *state,
  
  	/* Unaligned store: may span two words. Match
  	 * lightrec_default_swu(): check both words and invalidate the
@@ -3050,7 +3055,7 @@ index 7c67e17..84e2a23 100644
  }
  
  static void pgxp_hw_write_word(struct lightrec_state *state,
-@@ -3380,25 +3614,16 @@ static uint32_t pgxp_nonhw_read_word(struct lightrec_state *state,
+@@ -3380,25 +3619,16 @@ static uint32_t pgxp_nonhw_read_word(struct lightrec_state *state,
  		uint32_t opcode, void *host, uint32_t mem)
  {
  	uint32_t val = LE32TOH(*(uint32_t *)host);
@@ -3085,7 +3090,7 @@ index 7c67e17..84e2a23 100644
  
  	return val;
  }
-@@ -3585,12 +3810,19 @@ static void enable_ram(struct lightrec_state *state, _Bool enable)
+@@ -3585,12 +3815,19 @@ static void enable_ram(struct lightrec_state *state, _Bool enable)
  static struct lightrec_ops ops = {
  	.cop2_op = cop2_op,
  	.enable_ram = enable_ram,
@@ -3105,7 +3110,7 @@ index 7c67e17..84e2a23 100644
  };
  
  static int lightrec_plugin_init(PS_CPU *self)
-@@ -3603,11 +3835,16 @@ static int lightrec_plugin_init(PS_CPU *self)
+@@ -3603,11 +3840,16 @@ static int lightrec_plugin_init(PS_CPU *self)
  
     (void)self;
  
@@ -3125,7 +3130,7 @@ index 7c67e17..84e2a23 100644
     else
     {
        log_cb(RETRO_LOG_INFO, "Lightrec map addresses: M=0x%lx, P=0x%lx, R=0x%lx, H=0x%lx\n",
-@@ -3621,27 +3858,46 @@ static int lightrec_plugin_init(PS_CPU *self)
+@@ -3621,27 +3863,46 @@ static int lightrec_plugin_init(PS_CPU *self)
           log_cb(RETRO_LOG_INFO, "Lightrec codebuffer address: 0x%lx, size: %uMB (0x%08x)\n",
                  lightrec_codebuffer, LIGHTREC_CODEBUFFER_SIZE/(1024*1024),
                  LIGHTREC_CODEBUFFER_SIZE);
@@ -3177,7 +3182,7 @@ index 7c67e17..84e2a23 100644
  
     if (PGXP_GetModes() & (PGXP_MODE_MEMORY | PGXP_MODE_GTE))
     {
-@@ -3673,9 +3929,18 @@ static int lightrec_plugin_init(PS_CPU *self)
+@@ -3673,9 +3934,18 @@ static int lightrec_plugin_init(PS_CPU *self)
        cop_ops = &ops;
     }
  
@@ -3196,7 +3201,7 @@ index 7c67e17..84e2a23 100644
     lightrec_regs = lightrec_get_registers(lightrec_state);
  
     uint32_t flags = (psx_dynarec_invalidate?LIGHTREC_OPT_INV_DMA_ONLY:0) |
-@@ -3709,6 +3974,7 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
+@@ -3709,6 +3979,7 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
     uint32_t LDWhich;
     uint32_t LDValue;
     uint32_t      flags;
@@ -3204,7 +3209,7 @@ index 7c67e17..84e2a23 100644
  
     (void)self;
     (void)new_PC_mask;
-@@ -3762,7 +4028,10 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
+@@ -3762,7 +4033,10 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
           else
              log_cb(RETRO_LOG_ERROR, "Segfault at cycle 0x%08x\n", timestamp);
  
@@ -3216,7 +3221,7 @@ index 7c67e17..84e2a23 100644
        }
        else if (flags & LIGHTREC_EXIT_SYSCALL)
        {
-@@ -3808,6 +4077,9 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
+@@ -3808,6 +4082,9 @@ static int32_t lightrec_plugin_execute(PS_CPU *self, int32_t timestamp)
  
     ACTIVE_TO_BACKING;
  
@@ -3226,7 +3231,7 @@ index 7c67e17..84e2a23 100644
     return timestamp;
  }
  
-@@ -3820,7 +4092,26 @@ void CPU_LightrecClear_method(PS_CPU *self, uint32_t addr, uint32_t size)
+@@ -3820,7 +4097,26 @@ void CPU_LightrecClear_method(PS_CPU *self, uint32_t addr, uint32_t size)
  
  static void lightrec_plugin_shutdown(void)
  {
@@ -3253,7 +3258,7 @@ index 7c67e17..84e2a23 100644
  }
  
  #endif
-@@ -3838,3 +4129,5 @@ int32_t CPU_LastEventCheckTS(void)
+@@ -3838,3 +4134,5 @@ int32_t CPU_LastEventCheckTS(void)
  #endif
     return cpu_last_check_ts;
  }
