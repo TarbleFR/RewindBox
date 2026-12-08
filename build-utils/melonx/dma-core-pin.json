@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "5e2289def334f8625d8e6771cf0ee049b90e4243",
-  "run": 47941542655,
-  "job": 147056063446,
+  "source": "9db28ef1576c9f0905a5dd6a86a055f2de7034a3",
+  "run": 47954498803,
+  "job": 147100866716,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16116481497,
-  "name": "MeloNX-engine-5e2289def334f8625d8e6771cf0ee049b90e4243",
-  "bytes": 102021659,
-  "sha256": "678198b7870e2666750c31f30eb6691c2e4bf3fac9f7ab652440e28a85c98da1",
-  "expiresAt": "2027-03-07T23:09:37Z",
+  "artifact": 16121126890,
+  "name": "MeloNX-engine-9db28ef1576c9f0905a5dd6a86a055f2de7034a3",
+  "bytes": 102023415,
+  "sha256": "e3fd048c6f1425f4743e06e4a7e56ba12467c2c3c2e6bdbace2b472e2742f8ed",
+  "expiresAt": "2027-03-08T00:31:30Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "e28f57eb169cca9244480d8407c128b66ab7020b90e8ccea98de0fc82078caa5",
+      "sha256": "aa65a04126b452694244b48cc0e8d69eb016e8b41a2bd1513ef77d46270f7693",
       "bytes": 39622848
     },
     "iossimulator-arm64": {
-      "sha256": "cde353c9f4572e90db02168f0d5b7548c9f7b6b67948e789d755cb6fe8268e9d",
+      "sha256": "7d28f0cea8857582030d200e578db616536058d525d7a48a4e01645e1c7ab509",
       "bytes": 39965544
     }
   },
   "identities": {
-    "ios-arm64": "2d51fdbda40f4f59e9895b3415e16eb89194cde02994925860c81d33d86b8774",
-    "iossimulator-arm64": "1d70679718cadd9a84fe5c7b7edaf8c4550b35d4d5db85cabb314b84f1a3722f"
+    "ios-arm64": "2645d27e799a3a669862b45dd348aebb075d61f56f941521c669434161ef254f",
+    "iossimulator-arm64": "12e7696840ad49ceeaf9e9716037de281a8b40530e58616345bb999f08e70e66"
   },
-  "contractSha256": "8c62507f1e386ac87fa4532168561fc2a03ac5b15a9b9a85875362db65ef77da",
-  "resultSha256": "c3dfa96882d920ebc7701eb6e5fe929ad26ce2f503d6d13bb2c514310637565d",
-  "packagedFingerprint": "d58697ef4a0ca618cc3f3226da78cdb8fe2d9bf42fd5b72d832342a6bc10bbed",
+  "contractSha256": "0098e659a6ca266e122d25f5f4830b7273d2d5fa88a6ba8792ee9aacae6ef0db",
+  "resultSha256": "93405929362fb0d7b6c658c22a7de7d5479946610a6ce0d0bdc2c95d751f2cf5",
+  "packagedFingerprint": "f4607429d0f2b0578e154e7d29cb8095ce8fbc259a14cccef90415565090e04f",
   "replaces": {
-    "source": "270f26abf2ab1d0d3fd6d5e566924ad27c94eb0f",
-    "run": 47933057103,
-    "artifact": 16111113288,
-    "packagedFingerprint": "54d33c5e51bae2a5f72d07d9577a2e0081ab8b7e4cb13d556c2d36cb490dff31",
-    "reason": "Core 270f26abf plus one adapter, every title: adapt_gpu_residual_allocations (SemaphoreUpdater.cs, DeferredCounterReport.cs, MemoryManager.cs, ShaderCache.cs, Syncpoint.cs, Vulkan CounterQueueEvent.cs) - a counter report passes its result through a pooled relay (256 kept) instead of two closures and three delegates per report; the deferred report keeps its memory manager, physical memory, address and ticks instead of two capturing delegates; the payload report writes its counter data directly; the fragmented Read<T> reads into the value itself; the shader cache compares the guest code with mapped memory page by page instead of copying it; a syncpoint increment removes its reached waiters in an ordered loop instead of RemoveAll with a closure; the Vulkan counter event locks on itself instead of a separate Lock object; written values, their order, completion and invalidation unchanged. Context measured on core 866451b57 (IPA 895 capture, segment 4, 57 windows, 390 s of play): 11.76 MiB/s of managed allocations, 3.74 MiB/s of them on the GPU thread, gen0 pauses of 25 to 137 ms. Checked here: fresh preparation changing those six members only, adapter control, second application refused, Gpu and Vulkan projects compile-checked without new warnings, IL allocation sites, contract 573 checks, adapter order (202), legal preflight. In this run both slices built, and the simulator ran two fresh guest sessions and released their backing. Not run on a device; graphical fidelity not validated on a device; no gain claimed."
+    "source": "5e2289def334f8625d8e6771cf0ee049b90e4243",
+    "run": 47941542655,
+    "artifact": 16116481497,
+    "packagedFingerprint": "d58697ef4a0ca618cc3f3226da78cdb8fe2d9bf42fd5b72d832342a6bc10bbed",
+    "reason": "Core 5e2289def plus one adapter, every title: adapt_index_draw_range (IndexBufferState.cs, PipelineBase.cs) - a direct indexed draw binds only the indices it reads, [FirstIndex, FirstIndex + IndexCount), and starts at FirstIndex minus the first index bound, instead of the whole prefix from the buffer base (NVN compact draws carry a first index up to 65,535): the same index bytes of the same buffer, or of a mirror holding exactly them, so a pending write elsewhere in the prefix no longer uploads inside the draw or copies the prefix to a mirror, and later CPU writes outside the drawn indices no longer go through pending data, mirrors and a Rebind; the I8 to I16 conversion, topology conversions and indexed indirect draws (whole range, the GPU reads their first index) unchanged. Context measured on core 866451b57 (IPA 895 capture, segment 4): the render thread began a pass again on the framebuffer it had just ended 1,900 to 2,900 times per 5 s window after a DrawIndexed command (about 20 to 25 a frame), draw preparation took 1,271 ms per window, buffer writes waited on fences 61,190 times. Checked here: fresh preparation changing those two members only, adapter control, second application refused, Ryujinx.Graphics.Vulkan compile-checked without new warnings, contract 574 checks, adapter order (203), legal preflight. In this run both slices built with the same compiler warnings as the replaced core, and the simulator ran two fresh guest sessions and released their backing. Not run on a device; graphical fidelity not validated on a device; no gain claimed."
   }
 }
