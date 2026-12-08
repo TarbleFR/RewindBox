@@ -18,7 +18,7 @@
     }
   ],
   "patch": "native/beetle-psx/lightrec-jit-abi.patch",
-  "patchSHA256": "a19aaead42ab431ca2c8b08262ad014e1168b61c953171c0fd3ddbe999262103",
+  "patchSHA256": "2850d0f19a3d5a8fa43c31f4ddf466092c075da47e45609b03baccb34eeb4948",
   "abiHeader": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
   "abiHeaderSHA256": "84c59f2484336fa3c64bc68b51177211094083fd411f0b488fee6b79bda6bc22",
   "abiHeaderInTree": "rewindbox/RewindBoxLibretroJit.h",
