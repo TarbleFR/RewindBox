@@ -2612,17 +2612,17 @@ DSU_FIELDS_NEW = '''        private readonly BufferHolder _dummyBuffer;
         private readonly SamplerHolder _dummySampler;
         private readonly Auto<DisposableImageView> _dummyImageViewAuto;
         private readonly Auto<DisposableSampler> _dummySamplerAuto;
-        private ulong _dummyReferencedCbHandle;
+        private nint _dummyReferencedCbHandle;
         private ImageView _dummyImageViewValue;
         private Silk.NET.Vulkan.Sampler _dummySamplerValue;
 
         // RewindBox (adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths): per-bind-point tracking of the
         // currently bound DescriptorSet handles on the active command buffer + pipeline layout to elide redundant
         // CmdBindDescriptorSets P/Invoke + MoltenVK calls.
-        private ulong _boundGraphicsCbHandle;
+        private nint _boundGraphicsCbHandle;
         private ulong _boundGraphicsLayoutHandle;
         private ulong[] _boundGraphicsSets = new ulong[16];
-        private ulong _boundComputeCbHandle;
+        private nint _boundComputeCbHandle;
         private ulong _boundComputeLayoutHandle;
         private ulong[] _boundComputeSets = new ulong[16];'''
 
@@ -2637,7 +2637,7 @@ DSU_CTOR_NEW = '''            _dummyImageViewAuto = _dummyTexture.GetImageView()
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void EnsureDummyReferenced(CommandBufferScoped cbs)
         {
-            ulong cbHandle = cbs.CommandBuffer.Handle;
+            nint cbHandle = cbs.CommandBuffer.Handle;
             if (_dummyReferencedCbHandle != cbHandle)
             {
                 _dummyImageViewValue = _dummyImageViewAuto.Get(cbs).Value;
@@ -2663,7 +2663,7 @@ DSU_CTOR_NEW = '''            _dummyImageViewAuto = _dummyTexture.GetImageView()
             int setIndex,
             DescriptorSet[] sets)
         {
-            ulong cbHandle = cbs.CommandBuffer.Handle;
+            nint cbHandle = cbs.CommandBuffer.Handle;
             ulong layoutHandle = layout.Handle;
 
             if (sets.Length == 1 && (uint)setIndex < 64u)

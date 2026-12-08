@@ -1385,7 +1385,7 @@
   "build-utils/melonx/adapt_descriptor_cache_image_pools_and_gpu_paths.py": "e25ba98fd0a182b2ab755c290148bacc15c9d5d4fe4a316d5f9e9a1dce42ba35",
   "build-utils/melonx/adapt_inline_helper_and_sampler_leases.py": "7f3604851d03181604b810dcba03ad4868f6767fb47767292e2efa4e0ff56dc7",
   "build-utils/melonx/adapt_buffer_array_handles_dma_simd_and_fence_mask.py": "a850cdd7de4c6f1c82c71f0c3078a80cac28e99a8b826333a3961d268843f256",
-  "build-utils/melonx/adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths.py": "5b0a6f8f3e901a3fe80934182e4b1f3cdbd8cfad1394837cb08b34b1b77ead67"
+  "build-utils/melonx/adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths.py": "e691fdf2bff96d271ab72b203d1f0da87c44ee4e42157a428802366273361f34"
  },
  "preparedMembers": {
   "src/ARMeilleure/Signal/NativeSignalHandlerGenerator.cs": "c839c73e2c9c7f505a02fe294d87f93452ec9631729dd6944806bb87ef4d2bcf",
@@ -1520,7 +1520,7 @@
   "src/Ryujinx.Graphics.Vulkan/CacheByRange.cs": "d373e84ad9ca8d9d512588d79f45e2c7e9cbe82d8ec645dfa99e439929a3723f",
   "src/Ryujinx.Graphics.Vulkan/CommandBufferPool.cs": "4a28f8bc5a0acb76d9c32ff458dcb2e0d4a1faaf25eb8b154cc1986877031d56",
   "src/Ryujinx.Graphics.Vulkan/DescriptorSetManager.cs": "f4ff1414a6f5f73af5c3c4f5f9811e6e8b5566a7f12066c68b42c8ec3d5c663c",
-  "src/Ryujinx.Graphics.Vulkan/DescriptorSetUpdater.cs": "68996f567eb08fe257c91ae6b1c2f4ef675c8fdc1c0f4099155ac63403104aef",
+  "src/Ryujinx.Graphics.Vulkan/DescriptorSetUpdater.cs": "1321d68358beee579e91d8173ebc6bc015a22721c756716ff730e1e5b60b260f",
   "src/Ryujinx.Graphics.Vulkan/FenceHelper.cs": "47f8be10790136853a0fb3ddedeb6452c82fa67ca6469307dee3b5d3882320b2",
   "src/Ryujinx.Graphics.Vulkan/FenceHolder.cs": "c6c791a5cd137fa3db9ce0abab7ce36615eb695bf5a18ef5d1eec67168d7c96f",
   "src/Ryujinx.Graphics.Vulkan/FramebufferParams.cs": "b37a2d560ef54814d349f7b5598eb03e21c3bc2488881b3701e9df01b2518216",
@@ -7932,7 +7932,7 @@
   "test/melonx_worker_main_cache_lookup_test.py": "0af71719002fb26137cdbf4087c8d70a8a71137e640b7db03adee735ba265b77",
   "build-utils/melonx/prepare_embedded.py": "c7e6e2d16a453c514f9729747569ae7a37be12998dd5798060ebfa8b33e9a637",
   "build-utils/melonx/adapt_buffer_array_handles_dma_simd_and_fence_mask.py": "a850cdd7de4c6f1c82c71f0c3078a80cac28e99a8b826333a3961d268843f256",
-  "build-utils/melonx/adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths.py": "5b0a6f8f3e901a3fe80934182e4b1f3cdbd8cfad1394837cb08b34b1b77ead67"
+  "build-utils/melonx/adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths.py": "e691fdf2bff96d271ab72b203d1f0da87c44ee4e42157a428802366273361f34"
  },
  "freshAppleGates": 132,
  "reusedAppleGates": 14,
