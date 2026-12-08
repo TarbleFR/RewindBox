@@ -3058,4 +3058,4 @@ def apply(source):
         for old, new in pairs:
             once(path, old, new)
 
-    return tuple(BASELINE)
+    return [source / rel for rel in BASELINE]
