@@ -396,6 +396,21 @@ COLLECTIONS = {
                       name='LibretroCores-8eeb835091544144673e6441eb592ce8d00719e7', bytes=56698677,
                       sha256='1006f1af756ca1f6b6d8929b0062691a5a12a8066ad89253916934bdc1620de9',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW & SW lot 8 (native/beetle-psx at 537ecb180, patch 2850d0f1): PGXP clean-zero invariant +
+    # PGXP_GetMemValidBitmap export, Lightrec+PGXP inline RAM load/store fast-paths (untagged when pgxp_mem_bitmap != NULL)
+    # and inline PGXP_CPU_ADDU_Identity fast-skip (no spill, delay-slot safe), Vulkan 1:1 SDR scaled scanout via
+    # hardware vkCmdCopyImage (with one-time black-border tracking and VK_COMPONENT_SWIZZLE_ONE), PAL/letterbox partial
+    # RedirectSlot scanout (fbatlas_is_all_unscaled) avoiding 121 MiB RedirectSlot materialization and 512 MiB
+    # scaled_framebuffer allocation, block-aligned fbatlas_clear_rect sync skip in fbatlas_extend_render_pass,
+    # StockSampler_NearestClamp for adaptive smoothing mipmaps (4x fewer taps), and incremental dirty-rect mipmaps inside
+    # RedirectSlot; compared member by member with 16134160894, only mednafen_psx_hw_libretro (6207279f...),
+    # mednafen_psx_libretro (f103d2f8...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ: azahar_libretro
+    # (d7a27881..., direct lot 3), desmume_libretro (d466d7e5...) and all 241 other files (243 total) are byte for byte
+    # identical.
+    16136656722: dict(run=47988454816, source='537ecb18046401d75440718f3ef215a553464945',
+                      name='LibretroCores-537ecb18046401d75440718f3ef215a553464945', bytes=56703312,
+                      sha256='94f04ae36ad93fbaa75e770c338de4718d297d254562a72f6bd39cf50d887c34',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 

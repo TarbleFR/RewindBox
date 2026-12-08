@@ -404,6 +404,41 @@ Contrôles :
 
 Aucune IPA. Gain non mesuré sur iPhone.
 
+## Optimisation directe ×16 — lot 8 (8 décembre 2026)
+
+Correctif `2850d0f1…` (66 fichiers sur `10e4b0c6`), commit `537ecb180`, compilé sur iOS (`ios-arm64`) par
+[run 47988454816](https://github.com/TarbleFR/RewindBox/actions/runs/47988454816) (`9m55s`, 0 erreur, 0 avertissement
+dans les fichiers modifiés). Collection **`16136656722`** vérifiée et épinglée :
+
+- **PGXP + Lightrec JIT (`pgxp/pgxp_mem.h`, `pgxp_mem.c`, `pgxp_cpu.c`, `pgxp_gte.c`, `deps/lightrec/lightrec.h`, `lightrec-private.h`, `lightrec.c`, `emitter.c`, `mednafen/psx/cpu.c`)** :
+  - invariant zéro propre (`memset` de `PGXP_value` à chaque invalidation de `CPU_reg[r].flags`) et export de
+    `PGXP_GetMemValidBitmap()` ;
+  - enregistrement des tables PGXP rapides dans Lightrec (`lightrec_set_pgxp_fast_tables`) en mode mémoire seule
+    (`PGXP_MODE_MEMORY && !PGXP_MODE_CPU`) ;
+  - opérations RAM laissées non étiquetées dans `lightrec_rw` lorsque `pgxp_mem_bitmap != NULL`, chemins rapides RAM en
+    ligne dans `rec_load_ram_inline` (`LW`/`LB`/`LBU`) et `rec_store_ram_inline` (`SW`/`SH`/`SB`), et saut rapide en
+    ligne `flags_rs | flags_rd == 0` dans `rec_pgxp_addu_identity` (sans spill de registres, sûr en créneau de retard).
+- **Vulkan ×16 (`rhi/rhi_lib_vulkan.c`)** :
+  - voie matérielle `vkCmdCopyImage` pour la sortie SDR 1:1 agrandie (`VK_IMAGE_USAGE_TRANSFER_DST_BIT` sur les 3 sites
+    `renderer_new_scanout`, effacement unique des bordures noires suivi par `copy_borders_clean` + `copy_x/y/w/h` dans
+    `ScanoutRingMeta`, `VK_COMPONENT_SWIZZLE_ONE` dans `rhi_vulkan_finalize_frame`) ;
+  - sortie `RedirectSlot` partielle PAL/letterbox (`fbatlas_is_all_unscaled`) évitant la matérialisation 121 Mio et
+    l'allocation de `scaled_framebuffer` 512 Mio quand `display_fb_rect` dépasse `slot->rect` ;
+  - omission de `fbatlas_sync_domain` sur `fbatlas_clear_rect` aligné blocs lors de `fbatlas_extend_render_pass` ;
+  - `StockSampler_NearestClamp` aux 4 sites `mipmap_energy`/`mipmap_blur` du lissage adaptatif (4× moins d'échantillons,
+    exact au bit près) ;
+  - mipmaps incrémentaux par rectangle sale (`mip_valid` + `mip_dirty_rect`) dans `RedirectSlot`
+    (`renderer_mipmap_redirect_slot`).
+
+Contrôles :
+- `mednafen_psx_hw_libretro` `6207279f…` (`14 303 648` o) et `mednafen_psx_libretro` `f103d2f8…` (`9 757 392` o) :
+  Mach-O `arm64`, iOS `14.0`, `jitInterface` 1, export `_rewindbox_libretro_jit_install`, 0 nouveau symbole indéfini ;
+- comparé membre à membre avec `16134160894` (lot 7), seuls ces 2 binaires, `identity.json` et `LIBRETRO_CORES.txt`
+  diffèrent (`azahar_libretro` `d7a27881…` lot direct 3, `desmume_libretro` `d466d7e5…` et les 241 autres fichiers,
+  soit 243/247 fichiers, sont identiques octet pour octet).
+
+Aucune IPA. Gain non mesuré sur iPhone.
+
 ## Écritures par le chemin C (Lightrec, décembre 2026)
 
 Les écritures compilées ne revalident le code en cache que si le mot écrit appartient à un bloc (bits
