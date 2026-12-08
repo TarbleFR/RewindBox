@@ -1,0 +1,95 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 08980fa80..aa28ba478 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -10581,6 +10581,11 @@ static void size_abi_target(MTLRenderPassColorAttachmentDescriptorArray *colors,
+                             MTLRenderPassDepthAttachmentDescriptor *depth,
+                             MTLRenderPassStencilAttachmentDescriptor *stencil, const p_set_rt *rt);
+ static int g_rp_layered;   // the pass about to open is for a vertex shader that writes the layer (draw → rp_begin_ex)
++// Render area of the open pass (0: whole attachments; upstream 7952d00e2, ported from nxnative c8521eeb, MIT).
++// On large targets (>= 8M pixels, e.g. 3840x2160 display targets or 4096x4096+ atlases) with no clears and a scissor
++// covering <= 50% of the target, open the pass at the scissor's far corner so TBDR neither loads nor stores outside it
++// (Metal preserves pixels outside renderTargetWidth/Height). DM_NVN_RP_AREA=0 turns it off.
++static NSUInteger g_rp_aw, g_rp_ah; static int g_rp_whole;
+ static id<MTLRenderPipelineState> g_enc_pso; static id<MTLDepthStencilState> g_enc_dss;   // Already set on this encoder (not set again if identical)
+ // Dynamic state already sent on the open render encoder: each draw used to send all nine (stencil reference, viewport, scissor, cull, winding, fill, depth bias, depth clip, blend colour);
+ // now a value is sent only when it differs. g_ed.ok holds one bit per item and is cleared for every new encoder and after a clear triangle (which sets its own)
+@@ -10966,7 +10971,7 @@ static void rp_end(void) { if (!g_rlane) geo_run_flush(); if (g_enc) { AP_B;
+     if (g_rb_disp_mask) rb_disp_flush();   // RewindBox (lean 0329): [rb-disp-crop]
+     if (g_rb_all_loaded) g_rb_final_rw++;
+     g_rb_all_loaded = 0; g_rb_discard_mask = 0; g_rb_next_clear_mask = 0; g_rb_sealed_clear_mask = 0; g_rb_cov_mask = 0;
+-    enc_r_end_pass(g_enc); zskip_commit_clears(); g_enc = nil; g_rt_merged = 0; g_rt_range_active = g_rt_range_pending = 0;
++    enc_r_end_pass(g_enc); zskip_commit_clears(); g_enc = nil; g_rp_aw = g_rp_ah = 0; g_rt_merged = 0; g_rt_range_active = g_rt_range_pending = 0;
+     if (g_rb_shadow_native) rb_shadow_finish();
+     ts_after(); ms_after(); if (g_lp.count) lp_finish(); fz_end();
+     if (g_nubd && g_nubd >= ubd_lazy()) ubd_flush();   // the inline updates deferred in this pass, in order (see mtl_sub_update); across passes they wait for the next copy or dispatch (blit_raw)
+@@ -11327,8 +11332,9 @@ static void attach(MTLRenderPassAttachmentDescriptor *a, const tex_t *t, const v
+ // mode 1 (clear_only): a pass opened only to land pending clears, attaching only the attachments that have clears; mode 2: the lookahead proves this pass does not use depth-stencil, so depth is not attached.
+ // clear_only: a pass opened only to land pending clears, attaching only the attachments that have clears - the other attachments are not touched by this pass, and attaching them costs a pointless load and store on TBDR
+ // (Mac character select screen: the color-clear pass drags along a 400x225 depth load and store)
++static int rpa_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_RP_AREA"); v = !(e && !strcmp(e, "0")); if (!v) MLOG("DM_NVN_RP_AREA=0: passes on very large targets cover the whole target"); } return v; }
+ static id rp_begin_ex(int clear_only);
+-static id rp_begin(void) { return rp_begin_ex(0); }
++static id rp_begin(void) { if (g_enc && g_rp_aw) rp_end(); g_rp_whole = 1; id e = rp_begin_ex(0); g_rp_whole = 0; return e; }
+ static id rp_begin_ex_(int clear_only);
+ static id rp_begin_ex(int clear_only) { AP_B; id e = rp_begin_ex_(clear_only); AP_E(1); return e; }
+ static void bare_dims(NSUInteger *w, NSUInteger *h);
+@@ -11743,6 +11749,21 @@ static id rp_begin_ex_(int clear_only) {
+         }
+         return nil;
+     }
++    g_rp_aw = g_rp_ah = 0;
++    if (rpa_on() && !g_rp_whole && !clear_only && !bare && R.has_sc && !g_rp_layered && !tbdr_on() &&
++        g_wd <= 0 && !rs_on() && !g_fb_want_load && !g_rb_shadow_native &&
++        !any_clear && !g_rb_cov_mask) {
++        NSUInteger tw = 0, th = 0; pass_dims(pd, (NSUInteger)R.rt.n, &tw, &th);
++        if (tw * th >= 8000000u) {
++            NSUInteger w = MIN(tw, (NSUInteger)MAX((long)R.sc.x + R.sc.w, 1)), h = MIN(th, (NSUInteger)MAX((long)R.sc.y + R.sc.h, 1));
++            if (w * h * 2 <= tw * th) {
++                pd.renderTargetWidth = w; pd.renderTargetHeight = h; g_rp_aw = w; g_rp_ah = h;
++                static int once; if (!once++) MLOG("render area: a pass on a %lux%lu target opened at %lux%lu, its scissor's far corner (first case pass %llu; DM_NVN_RP_AREA=0 turns it off)",
++                                                   (unsigned long)tw, (unsigned long)th, (unsigned long)w, (unsigned long)h, g_stat_pass + 1);
++                PD("A %llu render area %lux%lu of %lux%lu", g_stat_pass + 1, (unsigned long)w, (unsigned long)h, (unsigned long)tw, (unsigned long)th);
++            }
++        }
++    }
+     for (int i = 0; i < R.rt.n && i < 8; i++) if (R.rt.color[i] && zskip_zero_clear(i) && !bcrt_is(pd.colorAttachments[i].texture)) {
+         g_zskip_cand_ok[i] = 1; g_zskip_cand[i] = (zskip_zero){R.rt.color[i]->serial, (uint16_t)(R.rt.has_cview[i] && R.rt.cview[i].set_levels ? R.rt.cview[i].base_level : 0), (uint16_t)(R.rt.has_cview[i] && R.rt.cview[i].set_layers ? R.rt.cview[i].min_layer : 0)};
+     }
+@@ -25898,8 +25919,8 @@ static void draw_tex(const p_draw_tex *t) {
+     float r[4] = {t->src[0] / gw, t->src[2] / gw, t->src[1] / gh, t->src[3] / gh};
+     if (x1 < x0) { float q = r[0]; r[0] = r[1]; r[1] = q; }   // a mirrored destination walks the source the other way (Ryujinx)
+     if (y1 < y0) { float q = r[2]; r[2] = r[3]; r[3] = q; }
+-    if (g_enc && g_pass.layered) rp_end();
+-    id en = rp_begin_ex(0);   // plain id as in draw(): the encoder is a Metal 3 one on NXGAL_BE=mtl3 (mtl4_count ratchet)
++    if (g_enc && (g_pass.layered || g_rp_aw)) rp_end();   // DrawTexture opens a whole-target pass (see g_rp_aw)
++    g_rp_whole = 1; id en = rp_begin_ex(0); g_rp_whole = 0;   // plain id as in draw(): the encoder is a Metal 3 one on NXGAL_BE=mtl3 (mtl4_count ratchet)
+     if (!en) return;   // rp_begin_ex said why
+     if (pf_int_kind((MTLPixelFormat)g_pass.cfmt[0]) || !g_pass.cfmt[0]) {
+         if (!once[2]++) MLOG("【红】 DrawTexture: target 0 is %s (format %u): not drawn (first case)", g_pass.cfmt[0] ? "an integer target" : "not bound", g_pass.cfmt[0]);
+@@ -26308,6 +26329,10 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+         g_fz_fallback++; rp_end(); }
+ 
+ 
++    if (g_enc && g_rp_aw && (!R.has_sc || g_wd > 0 || rs_on() ||
++        MIN((long)R.sc.x + R.sc.w, (long)g_pass.tw) > (long)g_rp_aw ||
++        MIN((long)R.sc.y + R.sc.h, (long)g_pass.th) > (long)g_rp_ah)) rp_end();   // leaves the pass's render area (see g_rp_aw)
++
+     { RB_PH_SCOPE(RB_PH_FEEDBACK); fb_prepare(pr); }   // same-pass feedback sampling: copy the snapshot first (see fb_prepare); RewindBox (lean 0329): its phase
+     if (R.has_sc && !g_enc) {
+         NSUInteger tw0 = 0, th0 = 0; rt_dims(&tw0, &th0);
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fit.h b/graphics/nvn/gfx/nvn/nvn_present_fit.h
+index 8e1ca0c5a..4aa3210a2 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fit.h
++++ b/graphics/nvn/gfx/nvn/nvn_present_fit.h
+@@ -18,8 +18,8 @@ static inline int pf_crop_fit(const int in[4], uint64_t sw, uint64_t sh, int out
+     int64_t w = (int64_t)sw - in[0], h = (int64_t)sh - in[1];
+     if (w > in[2]) w = in[2];
+     if (h > in[3]) h = in[3];
+-    if (w * 9 > h * 16) w = h * 16 / 9;        // wider than 16:9: keep the height
+-    else if (w * 9 < h * 16) h = w * 9 / 16;   // narrower: keep the width
++    if (w * 9 > h * 16) w = h * 16 / 9;                     // wider than 16:9: keep the height
++    else if (w * 9 < h * 16 && h < in[3]) h = w * 9 / 16;   // narrower and height clipped too: keep width; full-height narrower part kept whole (upstream c1d5cb766)
+     if (w <= 0 || h <= 0) return -1;
+     out[2] = (int)w; out[3] = (int)h;
+     return 1;
