@@ -1396,7 +1396,7 @@
   "build-utils/melonx/adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths.py": "e691fdf2bff96d271ab72b203d1f0da87c44ee4e42157a428802366273361f34",
   "build-utils/melonx/adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks.py": "2207748e86340bdb59277c3613901a64450d4ef45faf59cd69228b46e2840f4a",
   "build-utils/melonx/adapt_native_loh_image_pools_and_ram_trims.py": "742f0f6173c7021ff59e9717562265fc3097770b0ac661a4c8d2be4f0b9430bd",
-  "build-utils/melonx/adapt_unified_memory_zero_copy.py": "0bc1420ca7a4acb62955a13d75d5cdcbb6e8b3026c7b1a998178bb5b96b561ef"
+  "build-utils/melonx/adapt_unified_memory_zero_copy.py": "f230f92a4f02a7667dab8a80f77567c9e71027dc413efe98c86ae7798be4c894"
  },
  "preparedMembers": {
   "src/ARMeilleure/Signal/NativeSignalHandlerGenerator.cs": "c839c73e2c9c7f505a02fe294d87f93452ec9631729dd6944806bb87ef4d2bcf",
@@ -1570,7 +1570,7 @@
   "src/Ryujinx.Graphics.Vulkan/VertexBufferUpdater.cs": "28df125624fecb08e461d700920992ba7533eb1d150d15dc678b851fb5c5f687",
   "src/Ryujinx.Graphics.Vulkan/VulkanException.cs": "6a889a31001fa3973eebcaafe9eb82615a840a791edb823ef0379c5db1120294",
   "src/Ryujinx.Graphics.Vulkan/VulkanInitialization.cs": "9ffb49565ea73fbbe0240bae44537a037cd76d5e371f9b4c5b1a33de9fcbd9f8",
-  "src/Ryujinx.Graphics.Vulkan/VulkanRenderer.cs": "3e92461c3c69fac851657b21d4448f6ddb91c9f8ab4502392024c32f7af378b4",
+  "src/Ryujinx.Graphics.Vulkan/VulkanRenderer.cs": "aa5bcd6cfe22c57fed0f833ce963fba9bf74ead4fd22ba1b92ac0d523db515af",
   "src/Ryujinx.Graphics.Vulkan/Window.cs": "72fb8335e66a126db5311fd6d57dead938e422e3021064d95f3d4049efe7b088",
   "src/Ryujinx.HLE/EmbeddedCheatReport.cs": "de5cdcd1cbf88aad71916b902e57625b47afbff3f811214b54e62b882b1673b0",
   "src/Ryujinx.HLE/EmbeddedFirmwareArchive.cs": "d0f87ab671e8b701c4e986e4b748d1a20686e66069b42f0a46d6deaef2ba287f",
@@ -8071,7 +8071,7 @@
   "build-utils/melonx/adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths.py": "e691fdf2bff96d271ab72b203d1f0da87c44ee4e42157a428802366273361f34",
   "build-utils/melonx/adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks.py": "2207748e86340bdb59277c3613901a64450d4ef45faf59cd69228b46e2840f4a",
   "build-utils/melonx/adapt_native_loh_image_pools_and_ram_trims.py": "742f0f6173c7021ff59e9717562265fc3097770b0ac661a4c8d2be4f0b9430bd",
-  "build-utils/melonx/adapt_unified_memory_zero_copy.py": "0bc1420ca7a4acb62955a13d75d5cdcbb6e8b3026c7b1a998178bb5b96b561ef"
+  "build-utils/melonx/adapt_unified_memory_zero_copy.py": "f230f92a4f02a7667dab8a80f77567c9e71027dc413efe98c86ae7798be4c894"
  },
  "freshAppleGates": 132,
  "reusedAppleGates": 14,

@@ -1861,7 +1861,7 @@ VULKAN_RENDERER_PAIRS = (
                 SharingMode = SharingMode.Exclusive,
             };
 
-            if (Api.CreateBuffer(_device, in createInfo, null, out Silk.NET.Vulkan.Buffer buffer) != Result.Success)
+            if (Api.CreateBuffer(_device, in createInfo, null, out Silk.NET.Vulkan.Buffer buffer) != Silk.NET.Vulkan.Result.Success)
             {
                 return false;
             }
@@ -1879,7 +1879,7 @@ VULKAN_RENDERER_PAIRS = (
                 {
                     SType = StructureType.MemoryHostPointerPropertiesExt,
                 };
-                if (hostMemoryApi.GetMemoryHostPointerProperties(_device, ExternalMemoryHandleTypeFlags.HostAllocationBitExt, ptr, &hostProps) != Result.Success)
+                if (hostMemoryApi.GetMemoryHostPointerProperties(_device, ExternalMemoryHandleTypeFlags.HostAllocationBitExt, ptr, &hostProps) != Silk.NET.Vulkan.Result.Success)
                 {
                     return false;
                 }
@@ -1909,12 +1909,12 @@ VULKAN_RENDERER_PAIRS = (
                     MemoryTypeIndex = (uint)memType,
                 };
 
-                if (Api.AllocateMemory(_device, in allocInfo, null, out memory) != Result.Success)
+                if (Api.AllocateMemory(_device, in allocInfo, null, out memory) != Silk.NET.Vulkan.Result.Success)
                 {
                     return false;
                 }
 
-                return Api.BindBufferMemory(_device, buffer, memory, 0) == Result.Success;
+                return Api.BindBufferMemory(_device, buffer, memory, 0) == Silk.NET.Vulkan.Result.Success;
             }
             finally
             {
