@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "fc8c3898cebf1468fcda8036f69d5937bbf536dd",
-  "run": 48090098221,
-  "job": 147561087455,
+  "source": "716cd4c8238bb7708ff0026e4ac75e3d651e255f",
+  "run": 48093697126,
+  "job": 147573935461,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16182351370,
-  "name": "MeloNX-engine-fc8c3898cebf1468fcda8036f69d5937bbf536dd",
-  "bytes": 102235332,
-  "sha256": "df405f840a80819e776507d1e0d576026407e890cad9976073529d0717d2caf7",
-  "expiresAt": "2027-03-08T15:09:40Z",
+  "artifact": 16184252564,
+  "name": "MeloNX-engine-716cd4c8238bb7708ff0026e4ac75e3d651e255f",
+  "bytes": 102260819,
+  "sha256": "2f9380b9dca42ea24cf233ee147055e0740e8a02ccc0c5154081c60b0751320e",
+  "expiresAt": "2027-03-08T15:27:03Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "39c9d1e2838c5b6bf3f0b8a0c4c4c14265cb3ac1a6b1b5a166129847ebf88661",
-      "bytes": 39754376
+      "sha256": "a87a2bcbe8fbb2c7d9c4b04d1b4554e6d0205d887a70f921fc8af7fffb343591",
+      "bytes": 39770832
     },
     "iossimulator-arm64": {
-      "sha256": "24e662f090cd84ae72474f80c73934e444a5b619551db71d60be2deef0113742",
-      "bytes": 40098088
+      "sha256": "f6a850070134efa9a60698a9f8af439df11d4dd9494ee953e1440888689a8e61",
+      "bytes": 40098152
     }
   },
   "identities": {
-    "ios-arm64": "396c7ea18be179cabb669858a85c0a600fed9f908f0baf922bec1667d62aa536",
-    "iossimulator-arm64": "18d68e019c045969dc5c5130d10efe0c18f13ce3ec6fbc2ea71434b8b27c7a29"
+    "ios-arm64": "99492997b6134d3f6632980d1830ce19ce719277258285816bc88ba7770d9cd2",
+    "iossimulator-arm64": "256fd652f0d3a8fa84e08c953263b22d1d907db9780268273dc40388115fcc16"
   },
-  "contractSha256": "6e72d20e0a5f8cea76e7ff2da75c341316690d17ae0f286dc2a570a3b6ea9098",
-  "resultSha256": "60af7c67a73e7d509d2561cb543f05850990d4dfb88f7058b90b9d6e8bb31112",
-  "packagedFingerprint": "da113a8ede905480ae98046994e3ead401edc4623b675a876ffc528cd8f21f97",
+  "contractSha256": "561d281cc364b7373db1e0a7c95e116ea56d6a3db6c2f2919503753ea979556d",
+  "resultSha256": "139d9eb1d246bcd0e72211c78143b0ba2f9c8d33923d3247ddcd78856857d77d",
+  "packagedFingerprint": "5c52b82d0a3be1b4853e34908ad3cff8f8bd0b18f1ec9f5df4d84ca130c63a0f",
   "replaces": {
-    "source": "18066c335d78057abb3249201225a3a6e32fefc5",
-    "run": 48078617973,
-    "artifact": 16177131841,
-    "packagedFingerprint": "2b1a65d0e0057f10f37281863366c4667bc20dec59bb16415cae0e269f5ffaa6",
-    "reason": "Lot 23 (adapt_unified_rebind_and_universal_policies) derived from physical iPhone IPA 900 Segment 5 capture (Super Smash Bros. Ultimate black 3D models/stage + fatal crash logs): (1) BufferManager.cs: retry CommitGraphicsBindings and CommitComputeBindings (bounded 4 passes) when mid-commit DemoteFromHostUnified() deletes a unified handle and raises _rebind, deferring ClearBufferTextureBindings until !_rebind and preserving pending graphics rebinds across compute dispatches (root cause of Smash Ultimate black 3D models after mid-commit demotion); (2) Buffer.cs: latch _wasDemoted across merges and pending _demoteRequested checks to stop unify -> CPU-write stall -> demote -> merge -> re-unify oscillation; (3) RegionHandle.cs: mark Dirty=true in RegisterWritePreAction when clearing _volatile so SynchronizeMemory re-arms PROT_READ protection; (4) Vulkan/BufferManager.cs: fall back cleanly to CreateWithHandle in CreateHostImported on missing prepared token and destroy VkBuffer + free MemoryAllocation on BindBufferMemory failure even when !poolSmallBuffer; (5) Library.cs: promote 6 proven universal policies (ProgressAwareForcedSyncpointWait, IncrementalArrayDescriptors, ArrayReferenceLeases, ExtendedDynamicState, DrawWaitPriority, CoalesceTextureStorage) from hogwarts-only to all titles while preserving Hogwarts-specific policies. Checked: 5-file Lot 23 preparation, control_source round-trip parity to Lot 22 fix baseline, ORDER (213), contract helpers (70 checks), LF parity (590 checks), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48090098221). Not yet delivered or validated on physical iPhone."
+    "source": "fc8c3898cebf1468fcda8036f69d5937bbf536dd",
+    "run": 48090098221,
+    "artifact": 16182351370,
+    "packagedFingerprint": "da113a8ede905480ae98046994e3ead401edc4623b675a876ffc528cd8f21f97",
+    "reason": "Lot 24 (adapt_shader_lookup_loh_pool_and_hot_allocs) derived from physical iPhone IPA 900 Segment 5 capture (Super Smash Bros. Ultimate): (1) Zero-alloc ShaderLookup + MRU ShaderSpecializationList cache (MemoryManager.cs, PartitionHashTable.cs, PartitionedHashTable.cs, ShaderCacheHashTable.cs, ComputeShaderCacheHashTable.cs, ShaderCache.cs): cache (Program, SpecList) per ShaderAddresses/gpuVa so alternating specializations resolve in O(1) with 0 allocs, and replace SortedList + boxed ShaderCodeAccessor + fragmented byte[] GetSpanMapped with stack-allocated InlineMappedDataAccessor (16-entry InlineArray hash cache + ArrayPool<byte>.Shared) + TryGetContiguousSpanMapped/ReadMappedInto; (2) Bounded SOH RecyclableMemoryStreamManager (MemoryStreamManager.cs): 64 KiB blocks (below 85 KB LOH threshold -> compactable SOH), 4 MiB exponential large buffer cap, and 4 MiB small/large free-pool caps stopping permanent LOH hoarding after PPTC/font/stream loads; (3) TBDR mid-pass draw auto-flush (AutoFlushCounter.cs): raise non-paced TBDR speculative draw flush timer from 1.5 ms to 6 ms to reduce mid-pass render-pass splits without delaying SyncManager waits or inter-pass flushes; (4) Hot-path CPU/alloc trims: MultiFenceHolder.HasAnyFence fast-path skipping Stopwatch/PD.Measure in BufferHolder.SetData on idle host-mapped buffers, stackalloc + _wordPool.Rent in GPFifoDevice/GpuChannel/NvHostChannelDeviceFile for SubmitGpfifo host command buffers, and stackalloc/ArrayPool<KSynchronizationObject> with try/finally cleanup in Syscall.ReplyAndReceive*. Checked: 14-file Lot 24 preparation, control_source round-trip parity to Lot 23 baseline, ORDER (214), contract helpers (70 checks), LF parity (590 checks), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48093697126). Not yet delivered or validated on physical iPhone."
   }
 }
