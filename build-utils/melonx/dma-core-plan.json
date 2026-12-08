@@ -239,7 +239,8 @@
   "build-utils/melonx/adapt_nxnative_hogwarts_shader_fixes.py",
   "build-utils/melonx/adapt_lazy_loadop_clear_and_tbdr_pass_reuse.py",
   "build-utils/melonx/adapt_shader_fixes_lean_compute_priority_and_launch_speed.py",
-  "build-utils/melonx/adapt_vertex_canonical_key_inline_auto_and_gpu_allocs.py"
+  "build-utils/melonx/adapt_vertex_canonical_key_inline_auto_and_gpu_allocs.py",
+  "build-utils/melonx/adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -315,6 +316,7 @@
   "src/Ryujinx.Graphics.Gpu/Memory/PhysicalMemory.cs",
   "src/Ryujinx.Graphics.Gpu/Shader/ComputeShaderCacheHashTable.cs",
   "src/Ryujinx.Graphics.Gpu/Shader/DiskCache/BinarySerializer.cs",
+  "src/Ryujinx.Graphics.Gpu/Shader/DiskCache/DiskCacheCommon.cs",
   "src/Ryujinx.Graphics.Gpu/Shader/DiskCache/DiskCacheGuestStorage.cs",
   "src/Ryujinx.Graphics.Gpu/Shader/DiskCache/DiskCacheHostStorage.cs",
   "src/Ryujinx.Graphics.Gpu/Shader/DiskCache/ParallelDiskCacheLoader.cs",

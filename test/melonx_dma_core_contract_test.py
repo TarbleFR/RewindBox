@@ -199,6 +199,10 @@ from adapt_nxnative_hogwarts_shader_fixes import (  # noqa: E402
 from adapt_lazy_loadop_clear_and_tbdr_pass_reuse import BASELINE as P900_LOT26  # noqa: E402
 from adapt_shader_fixes_lean_compute_priority_and_launch_speed import BASELINE as P902_LOT27  # noqa: E402
 from adapt_vertex_canonical_key_inline_auto_and_gpu_allocs import BASELINE as P902_LOT28  # noqa: E402
+from adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io import (  # noqa: E402
+    BASELINE as P902_LOT29,
+    NEW_UPSTREAM_GPU as P902_LOT29_NEW_UPSTREAM,
+)
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -641,7 +645,14 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # across draw/warm-up/replay, targeting 40/51 late vertex-input PSO variants = 6,597 ms), inline
            # Auto<T>.Get fast path, and reuse cleared scratch arrays in GPU BufferManager and BufferCache across 6
            # already-changed files.
-           set(P902_LOT28))
+           set(P902_LOT28) |
+           # Lot 29 (adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io):
+           # Lazy secondary Vulkan TextureViews (_imageViewDraw/_imageViewIdentity/_imageView2dArray), 1.5 MiB
+           # compressed iOS image placement heap cap (1024x1024 mipmapped textures), BufferHolder _hasConvertedBuffers
+           # guard + lazy delegate, MultiFenceHolder/BufferUsageBitmap inline + AddReadWrite + single-unit fast path,
+           # 64 KiB SequentialScan shader cache I/O (DiskCacheCommon.cs joins from upstream), and O(N log N) pre-sized
+           # ParallelDiskCacheLoader list across 7 files.
+           set(P902_LOT29))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1037,8 +1048,9 @@ if not args.helpers_only:
     # (adapt_unified_memory_zero_copy) (189);
     # MemoryStreamManager.cs (adapt_shader_lookup_loh_pool_and_hot_allocs) (190);
     # 10 Ryujinx.Graphics.Shader upstream files + BindlessElimination.cs (adapt_nxnative_hogwarts_shader_fixes) (201);
-    # RenderPassHolder.cs (adapt_lazy_loadop_clear_and_tbdr_pass_reuse) (202).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 202 and
+    # RenderPassHolder.cs (adapt_lazy_loadop_clear_and_tbdr_pass_reuse) (202);
+    # DiskCacheCommon.cs (adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io) (203).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 203 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1393,7 +1405,12 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_shader_fixes_lean_compute_priority_and_launch_speed.py',
                                                      # Lot 28 (MoltenVK canonical vertex input keys, inline Auto<T>.Get
                                                      # fast path, reusable GPU BufferManager/BufferCache scratch).
-                                                     'build-utils/melonx/adapt_vertex_canonical_key_inline_auto_and_gpu_allocs.py'} and
+                                                     'build-utils/melonx/adapt_vertex_canonical_key_inline_auto_and_gpu_allocs.py',
+                                                     # Lot 29 (lazy secondary Vulkan TextureViews, 1.5 MiB compressed
+                                                     # iOS image placement pool, BufferHolder/MultiFenceHolder/
+                                                     # BufferUsageBitmap hot paths, 64 KiB DiskCacheCommon I/O,
+                                                     # O(N log N) ParallelDiskCacheLoader).
+                                                     'build-utils/melonx/adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1443,6 +1460,8 @@ if not args.helpers_only:
         P900_LOT24_MSM,
         # Lot 25: 10 Ryujinx.Graphics.Shader upstream files (adapt_nxnative_hogwarts_shader_fixes).
         *P900_LOT25_NEW_UPSTREAM,
+        # Lot 29: DiskCacheCommon.cs (adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io).
+        *P902_LOT29_NEW_UPSTREAM,
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1564,7 +1583,9 @@ if not args.helpers_only:
     # adapt_lazy_loadop_clear_and_tbdr_pass_reuse joins them (353); all six files are members already (281).
     # adapt_shader_fixes_lean_compute_priority_and_launch_speed joins them (354); all nine files are members already (281).
     # adapt_vertex_canonical_key_inline_auto_and_gpu_allocs joins them (355); all six files are members already (281).
-    check(len(frozen['preparationInputs']) == 355 and len(frozen['preparedMembers']) == 281, 'Wrong final composition')
+    # adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io joins them (356); DiskCacheCommon.cs joins the
+    # prepared members (282), its six other files are members already.
+    check(len(frozen['preparationInputs']) == 356 and len(frozen['preparedMembers']) == 282, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
