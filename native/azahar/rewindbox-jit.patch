@@ -531,22 +531,38 @@ index 835566b..fe577f4 100644
  
          void* read_memory_8;
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.cpp
-index 1ecb542..c5e6911 100644
+index 1ecb542..fb6d1eb 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.cpp
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.cpp
-@@ -191,6 +191,44 @@ static void EmitAddCycles(oaknut::CodeGenerator& code, EmitContext& ctx, size_t
+@@ -191,6 +191,201 @@ static void EmitAddCycles(oaknut::CodeGenerator& code, EmitContext& ctx, size_t
      }
  }
  
-+static bool PreservesTrackedCpsrFlags(IR::Opcode op) {
-+    switch (op) {
++static bool PreservesTrackedCpsrFlags(const IR::Inst* inst) {
++    switch (inst->GetOpcode()) {
 +    case IR::Opcode::Void:
 +    case IR::Opcode::Identity:
++    case IR::Opcode::GetCarryFromOp:
++    case IR::Opcode::GetOverflowFromOp:
++    case IR::Opcode::GetGEFromOp:
++    case IR::Opcode::GetUpperFromOp:
++    case IR::Opcode::GetLowerFromOp:
++    case IR::Opcode::GetCFlagFromNZCV:
++    case IR::Opcode::NZCVFromPackedFlags:
 +    case IR::Opcode::PushRSB:
++    case IR::Opcode::ConditionalSelect32:
++    case IR::Opcode::ConditionalSelect64:
++    case IR::Opcode::ConditionalSelectNZCV:
 +    case IR::Opcode::A32SetCpsrNZCV:
 +    case IR::Opcode::A32SetCpsrNZCVRaw:
 +    case IR::Opcode::A32SetCpsrNZ:
 +    case IR::Opcode::A32SetCpsrNZC:
++    case IR::Opcode::A32GetCpsr:
++    case IR::Opcode::A32GetCFlag:
++    case IR::Opcode::A32OrQFlag:
++    case IR::Opcode::A32GetGEFlags:
++    case IR::Opcode::A32SetGEFlags:
++    case IR::Opcode::A32SetGEFlagsCompressed:
 +    case IR::Opcode::A32SetCheckBit:
 +    case IR::Opcode::A32GetRegister:
 +    case IR::Opcode::A32SetRegister:
@@ -570,7 +586,148 @@ index 1ecb542..c5e6911 100644
 +    case IR::Opcode::A32WriteMemory16:
 +    case IR::Opcode::A32WriteMemory32:
 +    case IR::Opcode::A32WriteMemory64:
++    case IR::Opcode::Pack2x32To1x64:
++    case IR::Opcode::Pack2x64To1x128:
++    case IR::Opcode::LeastSignificantWord:
++    case IR::Opcode::LeastSignificantHalf:
++    case IR::Opcode::LeastSignificantByte:
++    case IR::Opcode::MostSignificantWord:
++    case IR::Opcode::MostSignificantBit:
++    case IR::Opcode::TestBit:
++    case IR::Opcode::ArithmeticShiftRight64:
++    case IR::Opcode::RotateRight64:
++    case IR::Opcode::RotateRightExtended:
++    case IR::Opcode::LogicalShiftLeftMasked32:
++    case IR::Opcode::LogicalShiftLeftMasked64:
++    case IR::Opcode::LogicalShiftRightMasked32:
++    case IR::Opcode::LogicalShiftRightMasked64:
++    case IR::Opcode::ArithmeticShiftRightMasked32:
++    case IR::Opcode::ArithmeticShiftRightMasked64:
++    case IR::Opcode::RotateRightMasked32:
++    case IR::Opcode::RotateRightMasked64:
++    case IR::Opcode::Mul32:
++    case IR::Opcode::Mul64:
++    case IR::Opcode::SignedMultiplyHigh64:
++    case IR::Opcode::UnsignedMultiplyHigh64:
++    case IR::Opcode::UnsignedDiv32:
++    case IR::Opcode::UnsignedDiv64:
++    case IR::Opcode::SignedDiv32:
++    case IR::Opcode::SignedDiv64:
++    case IR::Opcode::Eor32:
++    case IR::Opcode::Eor64:
++    case IR::Opcode::Or32:
++    case IR::Opcode::Or64:
++    case IR::Opcode::Not32:
++    case IR::Opcode::Not64:
++    case IR::Opcode::SignExtendByteToWord:
++    case IR::Opcode::SignExtendHalfToWord:
++    case IR::Opcode::SignExtendByteToLong:
++    case IR::Opcode::SignExtendHalfToLong:
++    case IR::Opcode::SignExtendWordToLong:
++    case IR::Opcode::ZeroExtendByteToWord:
++    case IR::Opcode::ZeroExtendHalfToWord:
++    case IR::Opcode::ZeroExtendByteToLong:
++    case IR::Opcode::ZeroExtendHalfToLong:
++    case IR::Opcode::ZeroExtendWordToLong:
++    case IR::Opcode::ZeroExtendLongToQuad:
++    case IR::Opcode::ByteReverseWord:
++    case IR::Opcode::ByteReverseHalf:
++    case IR::Opcode::ByteReverseDual:
++    case IR::Opcode::CountLeadingZeros32:
++    case IR::Opcode::CountLeadingZeros64:
++    case IR::Opcode::ExtractRegister32:
++    case IR::Opcode::ExtractRegister64:
++    case IR::Opcode::ReplicateBit32:
++    case IR::Opcode::ReplicateBit64:
++    case IR::Opcode::FPAbs32:
++    case IR::Opcode::FPAbs64:
++    case IR::Opcode::FPAdd32:
++    case IR::Opcode::FPAdd64:
++    case IR::Opcode::FPDiv32:
++    case IR::Opcode::FPDiv64:
++    case IR::Opcode::FPMax32:
++    case IR::Opcode::FPMax64:
++    case IR::Opcode::FPMaxNumeric32:
++    case IR::Opcode::FPMaxNumeric64:
++    case IR::Opcode::FPMin32:
++    case IR::Opcode::FPMin64:
++    case IR::Opcode::FPMinNumeric32:
++    case IR::Opcode::FPMinNumeric64:
++    case IR::Opcode::FPMul32:
++    case IR::Opcode::FPMul64:
++    case IR::Opcode::FPMulAdd32:
++    case IR::Opcode::FPMulAdd64:
++    case IR::Opcode::FPMulSub32:
++    case IR::Opcode::FPMulSub64:
++    case IR::Opcode::FPMulX32:
++    case IR::Opcode::FPMulX64:
++    case IR::Opcode::FPNeg32:
++    case IR::Opcode::FPNeg64:
++    case IR::Opcode::FPRecipEstimate32:
++    case IR::Opcode::FPRecipEstimate64:
++    case IR::Opcode::FPRecipExponent32:
++    case IR::Opcode::FPRecipExponent64:
++    case IR::Opcode::FPRecipStepFused32:
++    case IR::Opcode::FPRecipStepFused64:
++    case IR::Opcode::FPRoundInt32:
++    case IR::Opcode::FPRoundInt64:
++    case IR::Opcode::FPRSqrtEstimate32:
++    case IR::Opcode::FPRSqrtEstimate64:
++    case IR::Opcode::FPRSqrtStepFused32:
++    case IR::Opcode::FPRSqrtStepFused64:
++    case IR::Opcode::FPSqrt32:
++    case IR::Opcode::FPSqrt64:
++    case IR::Opcode::FPSub32:
++    case IR::Opcode::FPSub64:
++    case IR::Opcode::FPHalfToDouble:
++    case IR::Opcode::FPHalfToSingle:
++    case IR::Opcode::FPSingleToDouble:
++    case IR::Opcode::FPSingleToHalf:
++    case IR::Opcode::FPDoubleToHalf:
++    case IR::Opcode::FPDoubleToSingle:
++    case IR::Opcode::FPDoubleToFixedS16:
++    case IR::Opcode::FPDoubleToFixedS32:
++    case IR::Opcode::FPDoubleToFixedS64:
++    case IR::Opcode::FPDoubleToFixedU16:
++    case IR::Opcode::FPDoubleToFixedU32:
++    case IR::Opcode::FPDoubleToFixedU64:
++    case IR::Opcode::FPSingleToFixedS16:
++    case IR::Opcode::FPSingleToFixedS32:
++    case IR::Opcode::FPSingleToFixedS64:
++    case IR::Opcode::FPSingleToFixedU16:
++    case IR::Opcode::FPSingleToFixedU32:
++    case IR::Opcode::FPSingleToFixedU64:
++    case IR::Opcode::FPFixedU16ToSingle:
++    case IR::Opcode::FPFixedS16ToSingle:
++    case IR::Opcode::FPFixedU16ToDouble:
++    case IR::Opcode::FPFixedS16ToDouble:
++    case IR::Opcode::FPFixedU32ToSingle:
++    case IR::Opcode::FPFixedS32ToSingle:
++    case IR::Opcode::FPFixedU32ToDouble:
++    case IR::Opcode::FPFixedS32ToDouble:
++    case IR::Opcode::FPFixedU64ToDouble:
++    case IR::Opcode::FPFixedU64ToSingle:
++    case IR::Opcode::FPFixedS64ToDouble:
++    case IR::Opcode::FPFixedS64ToSingle:
 +        return true;
++    case IR::Opcode::LogicalShiftLeft32:
++    case IR::Opcode::LogicalShiftLeft64:
++    case IR::Opcode::LogicalShiftRight32:
++    case IR::Opcode::LogicalShiftRight64:
++    case IR::Opcode::ArithmeticShiftRight32:
++        return inst->GetArg(1).IsImmediate();
++    case IR::Opcode::RotateRight32:
++        return inst->GetArg(1).IsImmediate() || !inst->HasAssociatedPseudoOperation();
++    case IR::Opcode::Add32:
++    case IR::Opcode::Add64:
++    case IR::Opcode::Sub32:
++    case IR::Opcode::Sub64:
++        return !inst->HasAssociatedPseudoOperation() && inst->GetArg(2).IsImmediate();
++    case IR::Opcode::And32:
++    case IR::Opcode::And64:
++    case IR::Opcode::AndNot32:
++    case IR::Opcode::AndNot64:
++        return !inst->HasAssociatedPseudoOperation();
 +    default:
 +        return false;
 +    }
@@ -579,11 +736,28 @@ index 1ecb542..c5e6911 100644
  EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const EmitConfig& conf, FastmemManager& fastmem_manager) {
      if (conf.very_verbose_debugging_output) {
          std::puts(IR::DumpBlock(block).c_str());
-@@ -242,6 +280,11 @@ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const E
+@@ -211,10 +406,16 @@ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const E
+         oaknut::Label pass;
+ 
+         pass = conf.emit_cond(code, ctx, ctx.block.GetCondition());
++        const bool pass_nzcv = ctx.cpsr_nzcv_in_host_flags;
++        const bool pass_nz = ctx.cpsr_nz_in_host_flags;
++        ctx.cpsr_nzcv_in_host_flags = false;
++        ctx.cpsr_nz_in_host_flags = false;
+         EmitAddCycles(code, ctx, ctx.block.ConditionFailedCycleCount());
+         conf.emit_condition_failed_terminal(code, ctx);
+ 
+         code.l(pass);
++        ctx.cpsr_nzcv_in_host_flags = pass_nzcv;
++        ctx.cpsr_nz_in_host_flags = pass_nz;
+     }
+ 
+     for (auto iter = block.begin(); iter != block.end(); ++iter) {
+@@ -242,6 +443,11 @@ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const E
              break;
          }
  
-+        if (!PreservesTrackedCpsrFlags(inst->GetOpcode())) {
++        if (!PreservesTrackedCpsrFlags(inst)) {
 +            ctx.cpsr_nzcv_in_host_flags = false;
 +            ctx.cpsr_nz_in_host_flags = false;
 +        }
@@ -614,7 +788,7 @@ index 58ccb0e..59831a4 100644
      // Debugging
      bool very_verbose_debugging_output;
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
-index 909dde7..c3799c9 100644
+index 909dde7..8caf760 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
 @@ -7,6 +7,7 @@
@@ -625,7 +799,7 @@ index 909dde7..c3799c9 100644
  #include "dynarmic/backend/arm64/abi.h"
  #include "dynarmic/backend/arm64/emit_arm64.h"
  #include "dynarmic/backend/arm64/emit_context.h"
-@@ -22,11 +23,14 @@ namespace Dynarmic::Backend::Arm64 {
+@@ -22,11 +23,16 @@ namespace Dynarmic::Backend::Arm64 {
  
  using namespace oaknut::util;
  
@@ -640,11 +814,13 @@ index 909dde7..c3799c9 100644
 +    if (!ctx.cpsr_nzcv_in_host_flags && !(nz_only && ctx.cpsr_nz_in_host_flags)) {
 +        code.LDR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
 +        code.MSR(oaknut::SystemReg::NZCV, Xscratch0);
++        ctx.cpsr_nzcv_in_host_flags = true;
++        ctx.cpsr_nz_in_host_flags = true;
 +    }
      code.B(static_cast<oaknut::Cond>(cond), pass);
      return pass;
  }
-@@ -118,14 +122,55 @@ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::Po
+@@ -118,16 +124,61 @@ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::Po
      EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);
  }
  
@@ -658,8 +834,7 @@ index 909dde7..c3799c9 100644
 +    // end of the time slice goes through the dispatcher, which fills the slot.
 +    if (ctx.conf.HasOptimization(OptimizationFlag::FastDispatch) && !is_single_step && ctx.conf.fast_dispatch_table_pointer != 0) {
 +        oaknut::Label slice_done, miss;
- 
--    // TODO: Implement FastDispatchHint optimization
++
 +        if (ctx.conf.enable_cycle_counting) {
 +            code.CMP(Xticks, 0);
 +            code.B(LE, slice_done);
@@ -687,7 +862,8 @@ index 909dde7..c3799c9 100644
 +
 +        code.l(miss);
 +        EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcherSlow);
-+
+ 
+-    // TODO: Implement FastDispatchHint optimization
 +        code.l(slice_done);
 +        EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);
 +        return;
@@ -698,12 +874,102 @@ index 909dde7..c3799c9 100644
  
  void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::If terminal, IR::LocationDescriptor initial_location, bool is_single_step) {
      oaknut::Label pass = EmitA32Cond(code, ctx, terminal.if_);
++    const bool pass_nzcv = ctx.cpsr_nzcv_in_host_flags;
++    const bool pass_nz = ctx.cpsr_nz_in_host_flags;
 +    ctx.cpsr_nzcv_in_host_flags = false;
 +    ctx.cpsr_nz_in_host_flags = false;
      EmitA32Terminal(code, ctx, terminal.else_, initial_location, is_single_step);
      code.l(pass);
++    ctx.cpsr_nzcv_in_host_flags = pass_nzcv;
++    ctx.cpsr_nz_in_host_flags = pass_nz;
      EmitA32Terminal(code, ctx, terminal.then_, initial_location, is_single_step);
-@@ -399,19 +444,27 @@ void EmitIR<IR::Opcode::A32SetCpsr>(oaknut::CodeGenerator& code, EmitContext& ct
+ }
+ 
+@@ -258,15 +309,23 @@ void EmitIR<IR::Opcode::A32GetExtendedRegister64>(oaknut::CodeGenerator& code, E
+ template<>
+ void EmitIR<IR::Opcode::A32SetRegister>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     const A32::Reg reg = inst->GetArg(0).GetA32RegRef();
++    const size_t offset = offsetof(A32JitState, regs) + sizeof(u32) * static_cast<size_t>(reg);
+ 
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    if (args[1].IsImmediate() && args[1].GetImmediateU32() == 0) {
++        code.STR(WZR, Xstate, offset);
++        return;
++    }
++    if (!args[1].IsImmediate() && args[1].IsInFpr()) {
++        auto Svalue = ctx.reg_alloc.ReadS(args[1]);
++        RegAlloc::Realize(Svalue);
++        code.STR(Svalue, Xstate, offset);
++        return;
++    }
+ 
+     auto Wvalue = ctx.reg_alloc.ReadW(args[1]);
+     RegAlloc::Realize(Wvalue);
+-
+-    // TODO: Detect if Gpr vs Fpr is more appropriate
+-
+-    code.STR(Wvalue, Xstate, offsetof(A32JitState, regs) + sizeof(u32) * static_cast<size_t>(reg));
++    code.STR(Wvalue, Xstate, offset);
+ }
+ 
+ template<>
+@@ -274,14 +333,23 @@ void EmitIR<IR::Opcode::A32SetExtendedRegister32>(oaknut::CodeGenerator& code, E
+     const A32::ExtReg reg = inst->GetArg(0).GetA32ExtRegRef();
+     ASSERT(A32::IsSingleExtReg(reg));
+     const size_t index = static_cast<size_t>(reg) - static_cast<size_t>(A32::ExtReg::S0);
++    const size_t offset = offsetof(A32JitState, ext_regs) + sizeof(u32) * index;
+ 
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    if (args[1].IsImmediate() && args[1].GetImmediateU32() == 0) {
++        code.STR(WZR, Xstate, offset);
++        return;
++    }
++    if (args[1].IsImmediate() || args[1].IsInGpr()) {
++        auto Wvalue = ctx.reg_alloc.ReadW(args[1]);
++        RegAlloc::Realize(Wvalue);
++        code.STR(Wvalue, Xstate, offset);
++        return;
++    }
++
+     auto Svalue = ctx.reg_alloc.ReadS(args[1]);
+     RegAlloc::Realize(Svalue);
+-
+-    // TODO: Detect if Gpr vs Fpr is more appropriate
+-
+-    code.STR(Svalue, Xstate, offsetof(A32JitState, ext_regs) + sizeof(u32) * index);
++    code.STR(Svalue, Xstate, offset);
+ }
+ 
+ template<>
+@@ -289,14 +357,23 @@ void EmitIR<IR::Opcode::A32SetExtendedRegister64>(oaknut::CodeGenerator& code, E
+     const A32::ExtReg reg = inst->GetArg(0).GetA32ExtRegRef();
+     ASSERT(A32::IsDoubleExtReg(reg));
+     const size_t index = static_cast<size_t>(reg) - static_cast<size_t>(A32::ExtReg::D0);
++    const size_t offset = offsetof(A32JitState, ext_regs) + 2 * sizeof(u32) * index;
+ 
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    if (args[1].IsImmediate() && args[1].GetImmediateU64() == 0) {
++        code.STR(XZR, Xstate, offset);
++        return;
++    }
++    if (args[1].IsImmediate() || args[1].IsInGpr()) {
++        auto Xvalue = ctx.reg_alloc.ReadX(args[1]);
++        RegAlloc::Realize(Xvalue);
++        code.STR(Xvalue, Xstate, offset);
++        return;
++    }
++
+     auto Dvalue = ctx.reg_alloc.ReadD(args[1]);
+     RegAlloc::Realize(Dvalue);
+-
+-    // TODO: Detect if Gpr vs Fpr is more appropriate
+-
+-    code.STR(Dvalue, Xstate, offsetof(A32JitState, ext_regs) + 2 * sizeof(u32) * index);
++    code.STR(Dvalue, Xstate, offset);
+ }
+ 
+ template<>
+@@ -399,19 +476,27 @@ void EmitIR<IR::Opcode::A32SetCpsr>(oaknut::CodeGenerator& code, EmitContext& ct
  template<>
  void EmitIR<IR::Opcode::A32SetCpsrNZCV>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
      auto args = ctx.reg_alloc.GetArgumentInfo(inst);
@@ -731,7 +997,7 @@ index 909dde7..c3799c9 100644
  }
  
  template<>
-@@ -430,6 +483,8 @@ void EmitIR<IR::Opcode::A32SetCpsrNZCVQ>(oaknut::CodeGenerator& code, EmitContex
+@@ -430,6 +515,8 @@ void EmitIR<IR::Opcode::A32SetCpsrNZCVQ>(oaknut::CodeGenerator& code, EmitContex
  template<>
  void EmitIR<IR::Opcode::A32SetCpsrNZ>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
      auto args = ctx.reg_alloc.GetArgumentInfo(inst);
@@ -740,7 +1006,7 @@ index 909dde7..c3799c9 100644
  
      auto Wnz = ctx.reg_alloc.ReadW(args[0]);
      RegAlloc::Realize(Wnz);
-@@ -440,11 +495,15 @@ void EmitIR<IR::Opcode::A32SetCpsrNZ>(oaknut::CodeGenerator& code, EmitContext&
+@@ -440,11 +527,15 @@ void EmitIR<IR::Opcode::A32SetCpsrNZ>(oaknut::CodeGenerator& code, EmitContext&
      code.AND(Wscratch0, Wscratch0, 0x30000000);
      code.ORR(Wscratch0, Wscratch0, Wnz);
      code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
@@ -756,7 +1022,7 @@ index 909dde7..c3799c9 100644
  
      // TODO: Track latent value
  
-@@ -492,6 +551,8 @@ void EmitIR<IR::Opcode::A32SetCpsrNZC>(oaknut::CodeGenerator& code, EmitContext&
+@@ -492,6 +583,8 @@ void EmitIR<IR::Opcode::A32SetCpsrNZC>(oaknut::CodeGenerator& code, EmitContext&
              code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
          }
      }
@@ -765,11 +1031,500 @@ index 909dde7..c3799c9 100644
  }
  
  template<>
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_data_processing.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_data_processing.cpp
+index 0439514..ccd57c3 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_data_processing.cpp
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_data_processing.cpp
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include <cstddef>
++#include <type_traits>
+ 
+ #include <fmt/ostream.h>
+ #include <oaknut/oaknut.hpp>
+@@ -199,43 +200,96 @@ void EmitIR<IR::Opcode::TestBit>(oaknut::CodeGenerator& code, EmitContext& ctx,
+     code.UBFX(Xresult, Xoperand, args[1].GetImmediateU8(), 1);
+ }
+ 
+-template<>
+-void EmitIR<IR::Opcode::ConditionalSelect32>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
++static bool HostFlagsValidForCond(const EmitContext& ctx, IR::Cond cond) {
++    if (ctx.cpsr_nzcv_in_host_flags) {
++        return true;
++    }
++    const bool nz_only = cond == IR::Cond::EQ || cond == IR::Cond::NE ||
++                         cond == IR::Cond::MI || cond == IR::Cond::PL;
++    return nz_only && ctx.cpsr_nz_in_host_flags;
++}
++
++template<size_t bitsize, bool allow_fpr>
++static void EmitConditionalSelect(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
++    static_assert(bitsize == 32 || bitsize == 64);
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+     const IR::Cond cond = args[0].GetImmediateCond();
+-    auto Wresult = ctx.reg_alloc.WriteW(inst);
+-    auto Wthen = ctx.reg_alloc.ReadW(args[1]);
+-    auto Welse = ctx.reg_alloc.ReadW(args[2]);
+-    RegAlloc::Realize(Wresult, Wthen, Welse);
+-    ctx.reg_alloc.SpillFlags();
++    const bool reuse_flags = HostFlagsValidForCond(ctx, cond);
++
++    const auto ensure_flags = [&] {
++        if (!reuse_flags) {
++            ctx.reg_alloc.SpillFlags();
++            code.LDR(Wscratch0, Xstate, ctx.conf.state_nzcv_offset);
++            code.MSR(oaknut::SystemReg::NZCV, Xscratch0);
++            ctx.cpsr_nzcv_in_host_flags = true;
++            ctx.cpsr_nz_in_host_flags = true;
++        }
++    };
++
++    if constexpr (allow_fpr) {
++        if (!args[1].IsImmediate() && !args[2].IsImmediate() && args[1].IsInFpr() && args[2].IsInFpr()) {
++            auto Vresult = ctx.reg_alloc.WriteVec<bitsize>(inst);
++            auto Vthen = ctx.reg_alloc.ReadVec<bitsize>(args[1]);
++            auto Velse = ctx.reg_alloc.ReadVec<bitsize>(args[2]);
++            RegAlloc::Realize(Vresult, Vthen, Velse);
++            ensure_flags();
++            code.FCSEL(*Vresult, *Vthen, *Velse, static_cast<oaknut::Cond>(cond));
++            return;
++        }
++    }
++
++    const bool then_zero = allow_fpr && args[1].IsImmediate() &&
++                           (bitsize == 32 ? args[1].GetImmediateU32() == 0 : args[1].GetImmediateU64() == 0);
++    const bool else_zero = allow_fpr && args[2].IsImmediate() &&
++                           (bitsize == 32 ? args[2].GetImmediateU32() == 0 : args[2].GetImmediateU64() == 0);
++
++    using RegT = std::conditional_t<bitsize == 32, oaknut::WReg, oaknut::XReg>;
++    const RegT zero_reg = [&] {
++        if constexpr (bitsize == 32) {
++            return RegT{WZR};
++        } else {
++            return RegT{XZR};
++        }
++    }();
+ 
+-    // TODO: FSEL for fprs
++    auto Rresult = ctx.reg_alloc.WriteReg<bitsize>(inst);
++    if (then_zero && else_zero) {
++        RegAlloc::Realize(Rresult);
++        code.MOV(*Rresult, zero_reg);
++        return;
++    }
++    if (then_zero) {
++        auto Relse = ctx.reg_alloc.ReadReg<bitsize>(args[2]);
++        RegAlloc::Realize(Rresult, Relse);
++        ensure_flags();
++        code.CSEL(*Rresult, zero_reg, *Relse, static_cast<oaknut::Cond>(cond));
++    } else if (else_zero) {
++        auto Rthen = ctx.reg_alloc.ReadReg<bitsize>(args[1]);
++        RegAlloc::Realize(Rresult, Rthen);
++        ensure_flags();
++        code.CSEL(*Rresult, *Rthen, zero_reg, static_cast<oaknut::Cond>(cond));
++    } else {
++        auto Rthen = ctx.reg_alloc.ReadReg<bitsize>(args[1]);
++        auto Relse = ctx.reg_alloc.ReadReg<bitsize>(args[2]);
++        RegAlloc::Realize(Rresult, Rthen, Relse);
++        ensure_flags();
++        code.CSEL(*Rresult, *Rthen, *Relse, static_cast<oaknut::Cond>(cond));
++    }
++}
+ 
+-    code.LDR(Wscratch0, Xstate, ctx.conf.state_nzcv_offset);
+-    code.MSR(oaknut::SystemReg::NZCV, Xscratch0);
+-    code.CSEL(Wresult, Wthen, Welse, static_cast<oaknut::Cond>(cond));
++template<>
++void EmitIR<IR::Opcode::ConditionalSelect32>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
++    EmitConditionalSelect<32, true>(code, ctx, inst);
+ }
+ 
+ template<>
+ void EmitIR<IR::Opcode::ConditionalSelect64>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+-    const IR::Cond cond = args[0].GetImmediateCond();
+-    auto Xresult = ctx.reg_alloc.WriteX(inst);
+-    auto Xthen = ctx.reg_alloc.ReadX(args[1]);
+-    auto Xelse = ctx.reg_alloc.ReadX(args[2]);
+-    RegAlloc::Realize(Xresult, Xthen, Xelse);
+-    ctx.reg_alloc.SpillFlags();
+-
+-    // TODO: FSEL for fprs
+-
+-    code.LDR(Wscratch0, Xstate, ctx.conf.state_nzcv_offset);
+-    code.MSR(oaknut::SystemReg::NZCV, Xscratch0);
+-    code.CSEL(Xresult, Xthen, Xelse, static_cast<oaknut::Cond>(cond));
++    EmitConditionalSelect<64, true>(code, ctx, inst);
+ }
+ 
+ template<>
+ void EmitIR<IR::Opcode::ConditionalSelectNZCV>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    EmitIR<IR::Opcode::ConditionalSelect32>(code, ctx, inst);
++    EmitConditionalSelect<32, false>(code, ctx, inst);
+ }
+ 
+ template<>
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_floating_point.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_floating_point.cpp
+index 22ec0ec..3b92c83 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_floating_point.cpp
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_floating_point.cpp
+@@ -3,6 +3,7 @@
+  * SPDX-License-Identifier: 0BSD
+  */
+ 
++#include <iterator>
+ #include <oaknut/oaknut.hpp>
+ 
+ #include "dynarmic/backend/arm64/a32_jitstate.h"
+@@ -31,6 +32,16 @@ static void EmitTwoOp(oaknut::CodeGenerator&, EmitContext& ctx, IR::Inst* inst,
+     emit(Vresult, Voperand);
+ }
+ 
++template<size_t bitsize, typename EmitFn>
++static void EmitTwoOpNoFpsr(oaknut::CodeGenerator&, EmitContext& ctx, IR::Inst* inst, EmitFn emit) {
++    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    auto Vresult = ctx.reg_alloc.WriteVec<bitsize>(inst);
++    auto Voperand = ctx.reg_alloc.ReadVec<bitsize>(args[0]);
++    RegAlloc::Realize(Vresult, Voperand);
++
++    emit(Vresult, Voperand);
++}
++
+ template<size_t bitsize, typename EmitFn>
+ static void EmitThreeOp(oaknut::CodeGenerator&, EmitContext& ctx, IR::Inst* inst, EmitFn emit) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+@@ -70,13 +81,127 @@ static void EmitConvert(oaknut::CodeGenerator&, EmitContext& ctx, IR::Inst* inst
+     emit(Vto, Vfrom);
+ }
+ 
++template<size_t bitsize_to>
++static bool ShouldWriteFixedToFpr(const IR::Block& block, const IR::Inst* inst) {
++    if constexpr (bitsize_to != 32 && bitsize_to != 64) {
++        return false;
++    } else {
++        if (inst->UseCount() != 1) {
++            return false;
++        }
++        auto it = std::next(IR::Block::const_iterator{inst});
++        for (size_t scanned = 0; it != block.cend() && scanned < 8; ++it, ++scanned) {
++            const IR::Inst& user = *it;
++            bool uses_inst = false;
++            const size_t num_args = user.NumArgs();
++            for (size_t i = 0; i < num_args; ++i) {
++                const IR::Value arg = user.GetArg(i);
++                if (!arg.IsImmediate() && arg.GetInst() == inst) {
++                    uses_inst = true;
++                    break;
++                }
++            }
++            if (!uses_inst) {
++                continue;
++            }
++            const IR::Opcode op = user.GetOpcode();
++            if constexpr (bitsize_to == 32) {
++                return op == IR::Opcode::A32SetExtendedRegister32 &&
++                       !user.GetArg(1).IsImmediate() && user.GetArg(1).GetInst() == inst;
++            } else {
++                return op == IR::Opcode::A32SetExtendedRegister64 &&
++                       !user.GetArg(1).IsImmediate() && user.GetArg(1).GetInst() == inst;
++            }
++        }
++        return false;
++    }
++}
++
+ template<size_t bitsize_from, size_t bitsize_to, bool is_signed>
+ static void EmitToFixed(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+-    auto Rto = ctx.reg_alloc.WriteReg<std::max<size_t>(bitsize_to, 32)>(inst);
+-    auto Vfrom = ctx.reg_alloc.ReadVec<bitsize_from>(args[0]);
+     const size_t fbits = args[1].GetImmediateU8();
+     const auto rounding_mode = static_cast<FP::RoundingMode>(args[2].GetImmediateU8());
++
++    if constexpr (bitsize_from == bitsize_to && (bitsize_to == 32 || bitsize_to == 64)) {
++        if (ShouldWriteFixedToFpr<bitsize_to>(ctx.block, inst)) {
++            auto Vto = ctx.reg_alloc.WriteVec<bitsize_to>(inst);
++            auto Vfrom = ctx.reg_alloc.ReadVec<bitsize_from>(args[0]);
++            RegAlloc::Realize(Vto, Vfrom);
++            ctx.fpsr.Load();
++
++            if (rounding_mode == FP::RoundingMode::TowardsZero) {
++                if constexpr (is_signed) {
++                    if (fbits) {
++                        code.FCVTZS(*Vto, *Vfrom, fbits);
++                    } else {
++                        code.FCVTZS(*Vto, *Vfrom);
++                    }
++                } else {
++                    if (fbits) {
++                        code.FCVTZU(*Vto, *Vfrom, fbits);
++                    } else {
++                        code.FCVTZU(*Vto, *Vfrom);
++                    }
++                }
++            } else {
++                ASSERT(fbits == 0);
++                if constexpr (is_signed) {
++                    switch (rounding_mode) {
++                    case FP::RoundingMode::ToNearest_TieEven:
++                        code.FCVTNS(*Vto, *Vfrom);
++                        break;
++                    case FP::RoundingMode::TowardsPlusInfinity:
++                        code.FCVTPS(*Vto, *Vfrom);
++                        break;
++                    case FP::RoundingMode::TowardsMinusInfinity:
++                        code.FCVTMS(*Vto, *Vfrom);
++                        break;
++                    case FP::RoundingMode::TowardsZero:
++                        code.FCVTZS(*Vto, *Vfrom);
++                        break;
++                    case FP::RoundingMode::ToNearest_TieAwayFromZero:
++                        code.FCVTAS(*Vto, *Vfrom);
++                        break;
++                    case FP::RoundingMode::ToOdd:
++                        ASSERT_FALSE("Unimplemented");
++                        break;
++                    default:
++                        ASSERT_FALSE("Invalid RoundingMode");
++                        break;
++                    }
++                } else {
++                    switch (rounding_mode) {
++                    case FP::RoundingMode::ToNearest_TieEven:
++                        code.FCVTNU(*Vto, *Vfrom);
++                        break;
++                    case FP::RoundingMode::TowardsPlusInfinity:
++                        code.FCVTPU(*Vto, *Vfrom);
++                        break;
++                    case FP::RoundingMode::TowardsMinusInfinity:
++                        code.FCVTMU(*Vto, *Vfrom);
++                        break;
++                    case FP::RoundingMode::TowardsZero:
++                        code.FCVTZU(*Vto, *Vfrom);
++                        break;
++                    case FP::RoundingMode::ToNearest_TieAwayFromZero:
++                        code.FCVTAU(*Vto, *Vfrom);
++                        break;
++                    case FP::RoundingMode::ToOdd:
++                        ASSERT_FALSE("Unimplemented");
++                        break;
++                    default:
++                        ASSERT_FALSE("Invalid RoundingMode");
++                        break;
++                    }
++                }
++            }
++            return;
++        }
++    }
++
++    auto Rto = ctx.reg_alloc.WriteReg<std::max<size_t>(bitsize_to, 32)>(inst);
++    auto Vfrom = ctx.reg_alloc.ReadVec<bitsize_from>(args[0]);
+     RegAlloc::Realize(Rto, Vfrom);
+     ctx.fpsr.Load();
+ 
+@@ -160,27 +285,49 @@ static void EmitToFixed(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst*
+ template<size_t bitsize_from, size_t bitsize_to, typename EmitFn>
+ static void EmitFromFixed(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst, EmitFn emit) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+-    auto Vto = ctx.reg_alloc.WriteVec<bitsize_to>(inst);
+-    auto Rfrom = ctx.reg_alloc.ReadReg<std::max<size_t>(bitsize_from, 32)>(args[0]);
+     const size_t fbits = args[1].GetImmediateU8();
+     const auto rounding_mode = static_cast<FP::RoundingMode>(args[2].GetImmediateU8());
+-    RegAlloc::Realize(Vto, Rfrom);
+-    ctx.fpsr.Load();
+-
+-    if (rounding_mode == ctx.FPCR().RMode()) {
+-        emit(Vto, Rfrom, fbits);
+-    } else {
+-        FP::FPCR new_fpcr = ctx.FPCR();
+-        new_fpcr.RMode(rounding_mode);
++    // RewindBox: converting <=16-bit integer to FP32 or <=32-bit integer to FP64 with fbits==0
++    // is always exact (no rounding, overflow, underflow, NaN or inexact), so FPSR and FPCR.RMode
++    // are neither read nor modified.
++    constexpr bool exact_if_zero_fbits =
++        (bitsize_to == 64 && bitsize_from <= 32) || (bitsize_to == 32 && bitsize_from <= 16);
++    const bool is_exact = fbits == 0 && exact_if_zero_fbits;
++
++    const auto emit_with_rmode = [&](auto& Vto, auto& from) {
++        if (!is_exact) {
++            ctx.fpsr.Load();
++        }
++        if (is_exact || rounding_mode == ctx.FPCR().RMode()) {
++            emit(*Vto, *from, static_cast<u8>(fbits));
++        } else {
++            FP::FPCR new_fpcr = ctx.FPCR();
++            new_fpcr.RMode(rounding_mode);
+ 
+-        code.MOV(Wscratch0, new_fpcr.Value());
+-        code.MSR(oaknut::SystemReg::FPCR, Xscratch0);
++            code.MOV(Wscratch0, new_fpcr.Value());
++            code.MSR(oaknut::SystemReg::FPCR, Xscratch0);
+ 
+-        emit(Vto, Rfrom, fbits);
++            emit(*Vto, *from, static_cast<u8>(fbits));
+ 
+-        code.MOV(Wscratch0, ctx.FPCR().Value());
+-        code.MSR(oaknut::SystemReg::FPCR, Xscratch0);
++            code.MOV(Wscratch0, ctx.FPCR().Value());
++            code.MSR(oaknut::SystemReg::FPCR, Xscratch0);
++        }
++    };
++
++    if constexpr (bitsize_from == bitsize_to && (bitsize_from == 32 || bitsize_from == 64)) {
++        if (!args[0].IsImmediate() && args[0].IsInFpr()) {
++            auto Vto = ctx.reg_alloc.WriteVec<bitsize_to>(inst);
++            auto Vfrom = ctx.reg_alloc.ReadVec<bitsize_from>(args[0]);
++            RegAlloc::Realize(Vto, Vfrom);
++            emit_with_rmode(Vto, Vfrom);
++            return;
++        }
+     }
++
++    auto Vto = ctx.reg_alloc.WriteVec<bitsize_to>(inst);
++    auto Rfrom = ctx.reg_alloc.ReadReg<std::max<size_t>(bitsize_from, 32)>(args[0]);
++    RegAlloc::Realize(Vto, Rfrom);
++    emit_with_rmode(Vto, Rfrom);
+ }
+ 
+ template<>
+@@ -193,12 +340,13 @@ void EmitIR<IR::Opcode::FPAbs16>(oaknut::CodeGenerator& code, EmitContext& ctx,
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPAbs32>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    EmitTwoOp<32>(code, ctx, inst, [&](auto& Sresult, auto& Soperand) { code.FABS(Sresult, Soperand); });
++    // RewindBox: FABS is a sign-bit operation and never reads FPCR or writes FPSR.
++    EmitTwoOpNoFpsr<32>(code, ctx, inst, [&](auto& Sresult, auto& Soperand) { code.FABS(Sresult, Soperand); });
+ }
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPAbs64>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    EmitTwoOp<64>(code, ctx, inst, [&](auto& Dresult, auto& Doperand) { code.FABS(Dresult, Doperand); });
++    EmitTwoOpNoFpsr<64>(code, ctx, inst, [&](auto& Dresult, auto& Doperand) { code.FABS(Dresult, Doperand); });
+ }
+ 
+ template<>
+@@ -366,12 +514,13 @@ void EmitIR<IR::Opcode::FPNeg16>(oaknut::CodeGenerator& code, EmitContext& ctx,
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPNeg32>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    EmitTwoOp<32>(code, ctx, inst, [&](auto& Sresult, auto& Soperand) { code.FNEG(Sresult, Soperand); });
++    // RewindBox: FNEG is a sign-bit operation and never reads FPCR or writes FPSR.
++    EmitTwoOpNoFpsr<32>(code, ctx, inst, [&](auto& Sresult, auto& Soperand) { code.FNEG(Sresult, Soperand); });
+ }
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPNeg64>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    EmitTwoOp<64>(code, ctx, inst, [&](auto& Dresult, auto& Doperand) { code.FNEG(Dresult, Doperand); });
++    EmitTwoOpNoFpsr<64>(code, ctx, inst, [&](auto& Dresult, auto& Doperand) { code.FNEG(Dresult, Doperand); });
+ }
+ 
+ template<>
+@@ -724,7 +873,7 @@ void EmitIR<IR::Opcode::FPSingleToFixedU64>(oaknut::CodeGenerator& code, EmitCon
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPFixedU16ToSingle>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    EmitFromFixed<16, 32>(code, ctx, inst, [&](auto& Sto, auto& Wfrom, u8 fbits) {
++    EmitFromFixed<16, 32>(code, ctx, inst, [&](auto Sto, auto Wfrom, u8 fbits) {
+         code.LSL(Wscratch0, Wfrom, 16);
+         code.UCVTF(Sto, Wscratch0, fbits + 16);
+     });
+@@ -732,7 +881,7 @@ void EmitIR<IR::Opcode::FPFixedU16ToSingle>(oaknut::CodeGenerator& code, EmitCon
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPFixedS16ToSingle>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    EmitFromFixed<16, 32>(code, ctx, inst, [&](auto& Sto, auto& Wfrom, u8 fbits) {
++    EmitFromFixed<16, 32>(code, ctx, inst, [&](auto Sto, auto Wfrom, u8 fbits) {
+         code.LSL(Wscratch0, Wfrom, 16);
+         code.SCVTF(Sto, Wscratch0, fbits + 16);
+     });
+@@ -740,7 +889,7 @@ void EmitIR<IR::Opcode::FPFixedS16ToSingle>(oaknut::CodeGenerator& code, EmitCon
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPFixedU16ToDouble>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    EmitFromFixed<16, 64>(code, ctx, inst, [&](auto& Dto, auto& Wfrom, u8 fbits) {
++    EmitFromFixed<16, 64>(code, ctx, inst, [&](auto Dto, auto Wfrom, u8 fbits) {
+         code.LSL(Wscratch0, Wfrom, 16);
+         code.UCVTF(Dto, Wscratch0, fbits + 16);
+     });
+@@ -748,7 +897,7 @@ void EmitIR<IR::Opcode::FPFixedU16ToDouble>(oaknut::CodeGenerator& code, EmitCon
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPFixedS16ToDouble>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    EmitFromFixed<16, 64>(code, ctx, inst, [&](auto& Dto, auto& Wfrom, u8 fbits) {
++    EmitFromFixed<16, 64>(code, ctx, inst, [&](auto Dto, auto Wfrom, u8 fbits) {
+         code.LSL(Wscratch0, Wfrom, 16);
+         code.SCVTF(Dto, Wscratch0, fbits + 16);
+     });
+@@ -756,46 +905,42 @@ void EmitIR<IR::Opcode::FPFixedS16ToDouble>(oaknut::CodeGenerator& code, EmitCon
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPFixedU32ToSingle>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    // TODO: Consider fpr source
+-    EmitFromFixed<32, 32>(code, ctx, inst, [&](auto& Sto, auto& Wfrom, u8 fbits) { fbits ? code.UCVTF(Sto, Wfrom, fbits) : code.UCVTF(Sto, Wfrom); });
++    EmitFromFixed<32, 32>(code, ctx, inst, [&](auto Sto, auto from, u8 fbits) { fbits ? code.UCVTF(Sto, from, fbits) : code.UCVTF(Sto, from); });
+ }
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPFixedS32ToSingle>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    // TODO: Consider fpr source
+-    EmitFromFixed<32, 32>(code, ctx, inst, [&](auto& Sto, auto& Wfrom, u8 fbits) { fbits ? code.SCVTF(Sto, Wfrom, fbits) : code.SCVTF(Sto, Wfrom); });
++    EmitFromFixed<32, 32>(code, ctx, inst, [&](auto Sto, auto from, u8 fbits) { fbits ? code.SCVTF(Sto, from, fbits) : code.SCVTF(Sto, from); });
+ }
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPFixedU32ToDouble>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    EmitFromFixed<32, 64>(code, ctx, inst, [&](auto& Dto, auto& Wfrom, u8 fbits) { fbits ? code.UCVTF(Dto, Wfrom, fbits) : code.UCVTF(Dto, Wfrom); });
++    EmitFromFixed<32, 64>(code, ctx, inst, [&](auto Dto, auto Wfrom, u8 fbits) { fbits ? code.UCVTF(Dto, Wfrom, fbits) : code.UCVTF(Dto, Wfrom); });
+ }
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPFixedS32ToDouble>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    EmitFromFixed<32, 64>(code, ctx, inst, [&](auto& Dto, auto& Wfrom, u8 fbits) { fbits ? code.SCVTF(Dto, Wfrom, fbits) : code.SCVTF(Dto, Wfrom); });
++    EmitFromFixed<32, 64>(code, ctx, inst, [&](auto Dto, auto Wfrom, u8 fbits) { fbits ? code.SCVTF(Dto, Wfrom, fbits) : code.SCVTF(Dto, Wfrom); });
+ }
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPFixedU64ToDouble>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    // TODO: Consider fpr source
+-    EmitFromFixed<64, 64>(code, ctx, inst, [&](auto& Dto, auto& Xfrom, u8 fbits) { fbits ? code.UCVTF(Dto, Xfrom, fbits) : code.UCVTF(Dto, Xfrom); });
++    EmitFromFixed<64, 64>(code, ctx, inst, [&](auto Dto, auto from, u8 fbits) { fbits ? code.UCVTF(Dto, from, fbits) : code.UCVTF(Dto, from); });
+ }
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPFixedU64ToSingle>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    EmitFromFixed<64, 32>(code, ctx, inst, [&](auto& Sto, auto& Xfrom, u8 fbits) { fbits ? code.UCVTF(Sto, Xfrom, fbits) : code.UCVTF(Sto, Xfrom); });
++    EmitFromFixed<64, 32>(code, ctx, inst, [&](auto Sto, auto Xfrom, u8 fbits) { fbits ? code.UCVTF(Sto, Xfrom, fbits) : code.UCVTF(Sto, Xfrom); });
+ }
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPFixedS64ToDouble>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    // TODO: Consider fpr source
+-    EmitFromFixed<64, 64>(code, ctx, inst, [&](auto& Dto, auto& Xfrom, u8 fbits) { fbits ? code.SCVTF(Dto, Xfrom, fbits) : code.SCVTF(Dto, Xfrom); });
++    EmitFromFixed<64, 64>(code, ctx, inst, [&](auto Dto, auto from, u8 fbits) { fbits ? code.SCVTF(Dto, from, fbits) : code.SCVTF(Dto, from); });
+ }
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPFixedS64ToSingle>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    EmitFromFixed<64, 32>(code, ctx, inst, [&](auto& Sto, auto& Xfrom, u8 fbits) { fbits ? code.SCVTF(Sto, Xfrom, fbits) : code.SCVTF(Sto, Xfrom); });
++    EmitFromFixed<64, 32>(code, ctx, inst, [&](auto Sto, auto Xfrom, u8 fbits) { fbits ? code.SCVTF(Sto, Xfrom, fbits) : code.SCVTF(Sto, Xfrom); });
+ }
+ 
+ }  // namespace Dynarmic::Backend::Arm64
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_memory.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
-index 339e2c5..bbd9ffc 100644
+index 339e2c5..827b1f8 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
-@@ -132,6 +132,8 @@ template<size_t bitsize>
+@@ -5,6 +5,7 @@
+ 
+ #include "dynarmic/backend/arm64/emit_arm64_memory.h"
+ 
++#include <iterator>
+ #include <optional>
+ #include <utility>
+ 
+@@ -132,6 +133,8 @@ template<size_t bitsize>
  void CallbackOnlyEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
      auto args = ctx.reg_alloc.GetArgumentInfo(inst);
      ctx.reg_alloc.PrepareForCall({}, args[1]);
@@ -778,7 +1533,7 @@ index 339e2c5..bbd9ffc 100644
      const bool ordered = IsOrdered(args[2].GetImmediateAccType());
  
      EmitRelocation(code, ctx, ReadMemoryLinkTarget(bitsize));
-@@ -151,6 +153,8 @@ template<size_t bitsize>
+@@ -151,6 +154,8 @@ template<size_t bitsize>
  void CallbackOnlyEmitExclusiveReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
      auto args = ctx.reg_alloc.GetArgumentInfo(inst);
      ctx.reg_alloc.PrepareForCall({}, args[1]);
@@ -787,7 +1542,7 @@ index 339e2c5..bbd9ffc 100644
      const bool ordered = IsOrdered(args[2].GetImmediateAccType());
  
      code.MOV(Wscratch0, 1);
-@@ -172,6 +176,8 @@ template<size_t bitsize>
+@@ -172,6 +177,8 @@ template<size_t bitsize>
  void CallbackOnlyEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
      auto args = ctx.reg_alloc.GetArgumentInfo(inst);
      ctx.reg_alloc.PrepareForCall({}, args[1], args[2]);
@@ -796,7 +1551,7 @@ index 339e2c5..bbd9ffc 100644
      const bool ordered = IsOrdered(args[3].GetImmediateAccType());
  
      if (ordered) {
-@@ -187,6 +193,8 @@ template<size_t bitsize>
+@@ -187,6 +194,8 @@ template<size_t bitsize>
  void CallbackOnlyEmitExclusiveWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
      auto args = ctx.reg_alloc.GetArgumentInfo(inst);
      ctx.reg_alloc.PrepareForCall({}, args[1], args[2]);
@@ -805,7 +1560,7 @@ index 339e2c5..bbd9ffc 100644
      const bool ordered = IsOrdered(args[3].GetImmediateAccType());
  
      oaknut::Label end;
-@@ -402,6 +410,15 @@ CodePtr EmitMemoryStr(oaknut::CodeGenerator& code, int value_idx, oaknut::XReg X
+@@ -402,9 +411,196 @@ CodePtr EmitMemoryStr(oaknut::CodeGenerator& code, int value_idx, oaknut::XReg X
      return fastmem_location;
  }
  
@@ -818,19 +1573,200 @@ index 339e2c5..bbd9ffc 100644
 +    return !detects_misalignment && !checks_top_bits && !ctx.conf.check_halt_on_memory_access;
 +}
 +
++template<size_t bitsize>
++bool PrefersFprForRead(const IR::Block& block, const IR::Inst* inst) {
++    if constexpr (bitsize != 32 && bitsize != 64) {
++        return false;
++    } else {
++        const size_t total_uses = inst->UseCount();
++        if (total_uses == 0) {
++            return false;
++        }
++        size_t matched_uses = 0;
++        auto it = std::next(IR::Block::const_iterator{inst});
++        for (size_t scanned = 0; it != block.cend() && scanned < 16 && matched_uses < total_uses; ++it, ++scanned) {
++            const IR::Inst& user = *it;
++            const size_t num_args = user.NumArgs();
++            for (size_t i = 0; i < num_args; ++i) {
++                const IR::Value arg = user.GetArg(i);
++                if (arg.IsImmediate() || arg.GetInst() != inst) {
++                    continue;
++                }
++                const IR::Opcode op = user.GetOpcode();
++                bool fpr_use = false;
++                if constexpr (bitsize == 32) {
++                    switch (op) {
++                    case IR::Opcode::A32SetExtendedRegister32:
++                        fpr_use = (i == 1);
++                        break;
++                    case IR::Opcode::A32WriteMemory32:
++                        fpr_use = (i == 2);
++                        break;
++                    case IR::Opcode::FPAbs32:
++                    case IR::Opcode::FPAdd32:
++                    case IR::Opcode::FPDiv32:
++                    case IR::Opcode::FPMax32:
++                    case IR::Opcode::FPMaxNumeric32:
++                    case IR::Opcode::FPMin32:
++                    case IR::Opcode::FPMinNumeric32:
++                    case IR::Opcode::FPMul32:
++                    case IR::Opcode::FPMulAdd32:
++                    case IR::Opcode::FPMulSub32:
++                    case IR::Opcode::FPMulX32:
++                    case IR::Opcode::FPNeg32:
++                    case IR::Opcode::FPRecipEstimate32:
++                    case IR::Opcode::FPRecipExponent32:
++                    case IR::Opcode::FPRecipStepFused32:
++                    case IR::Opcode::FPRoundInt32:
++                    case IR::Opcode::FPRSqrtEstimate32:
++                    case IR::Opcode::FPRSqrtStepFused32:
++                    case IR::Opcode::FPSqrt32:
++                    case IR::Opcode::FPSub32:
++                    case IR::Opcode::FPSingleToDouble:
++                    case IR::Opcode::FPSingleToHalf:
++                    case IR::Opcode::FPSingleToFixedS16:
++                    case IR::Opcode::FPSingleToFixedS32:
++                    case IR::Opcode::FPSingleToFixedS64:
++                    case IR::Opcode::FPSingleToFixedU16:
++                    case IR::Opcode::FPSingleToFixedU32:
++                    case IR::Opcode::FPSingleToFixedU64:
++                    case IR::Opcode::FPFixedS32ToSingle:
++                    case IR::Opcode::FPFixedU32ToSingle:
++                        fpr_use = true;
++                        break;
++                    case IR::Opcode::FPCompare32:
++                        fpr_use = (i == 0 || i == 1);
++                        break;
++                    default:
++                        fpr_use = false;
++                        break;
++                    }
++                } else {
++                    switch (op) {
++                    case IR::Opcode::A32SetExtendedRegister64:
++                        fpr_use = (i == 1);
++                        break;
++                    case IR::Opcode::A32WriteMemory64:
++                        fpr_use = (i == 2);
++                        break;
++                    case IR::Opcode::FPAbs64:
++                    case IR::Opcode::FPAdd64:
++                    case IR::Opcode::FPDiv64:
++                    case IR::Opcode::FPMax64:
++                    case IR::Opcode::FPMaxNumeric64:
++                    case IR::Opcode::FPMin64:
++                    case IR::Opcode::FPMinNumeric64:
++                    case IR::Opcode::FPMul64:
++                    case IR::Opcode::FPMulAdd64:
++                    case IR::Opcode::FPMulSub64:
++                    case IR::Opcode::FPMulX64:
++                    case IR::Opcode::FPNeg64:
++                    case IR::Opcode::FPRecipEstimate64:
++                    case IR::Opcode::FPRecipExponent64:
++                    case IR::Opcode::FPRecipStepFused64:
++                    case IR::Opcode::FPRoundInt64:
++                    case IR::Opcode::FPRSqrtEstimate64:
++                    case IR::Opcode::FPRSqrtStepFused64:
++                    case IR::Opcode::FPSqrt64:
++                    case IR::Opcode::FPSub64:
++                    case IR::Opcode::FPDoubleToHalf:
++                    case IR::Opcode::FPDoubleToSingle:
++                    case IR::Opcode::FPDoubleToFixedS16:
++                    case IR::Opcode::FPDoubleToFixedS32:
++                    case IR::Opcode::FPDoubleToFixedS64:
++                    case IR::Opcode::FPDoubleToFixedU16:
++                    case IR::Opcode::FPDoubleToFixedU32:
++                    case IR::Opcode::FPDoubleToFixedU64:
++                    case IR::Opcode::FPFixedS64ToDouble:
++                    case IR::Opcode::FPFixedU64ToDouble:
++                        fpr_use = true;
++                        break;
++                    case IR::Opcode::FPCompare64:
++                        fpr_use = (i == 0 || i == 1);
++                        break;
++                    default:
++                        fpr_use = false;
++                        break;
++                    }
++                }
++                if (!fpr_use) {
++                    return false;
++                }
++                ++matched_uses;
++            }
++        }
++        return matched_uses == total_uses;
++    }
++}
++
  template<size_t bitsize>
  void InlinePageTableEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
      auto args = ctx.reg_alloc.GetArgumentInfo(inst);
-@@ -414,17 +431,29 @@ void InlinePageTableEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx
++    const bool ordered = IsOrdered(args[2].GetImmediateAccType());
++    const bool spill_fpsr = ctx.fpsr.IsLoaded();
++
++    // RewindBox: load directly into an FPR when every use of a non-ordered 32/64-bit read
++    // consumes an FPR (VFP VLDR / scalar FP chains), avoiding cross-bank FMOV.
++    if constexpr (bitsize == 32 || bitsize == 64) {
++        if (!ordered && PrefersFprForRead<bitsize>(ctx.block, inst)) {
++            auto Xaddr = ctx.reg_alloc.ReadX(args[1]);
++            auto Vvalue = ctx.reg_alloc.WriteVec<bitsize>(inst);
++            if (!InlinePageTablePreservesNZCV<bitsize>(ctx)) {
++                ctx.reg_alloc.SpillFlags();
++                ctx.cpsr_nzcv_in_host_flags = false;
++                ctx.cpsr_nz_in_host_flags = false;
++            }
++            RegAlloc::Realize(Xaddr, Vvalue);
++
++            SharedLabel fallback = GenSharedLabel(), end = GenSharedLabel();
++            const bool extend32 =
++                ctx.conf.absolute_offset_page_table && ctx.conf.page_table_address_space_bits == 32;
++            const auto [Xbase, Xoffset] = InlinePageTableEmitVAddrLookup<bitsize>(code, ctx, Xaddr, fallback);
++            const auto index_ext = extend32 ? oaknut::IndexExt::UXTW : oaknut::IndexExt::LSL;
++            const auto Roffset = extend32 ? oaknut::RReg{Xoffset.toW()} : oaknut::RReg{Xoffset};
++            code.LDR(*Vvalue, Xbase, Roffset, index_ext);
++
++            ctx.deferred_emits.emplace_back([&code, &ctx, inst, Xaddr = *Xaddr, Vvalue = *Vvalue, spill_fpsr, fallback, end] {
++                code.l(*fallback);
++                if (spill_fpsr) {
++                    ctx.fpsr.EmitSpillRaw();
++                }
++                code.MOV(Xscratch0, Xaddr);
++                EmitRelocation(code, ctx, WrappedReadMemoryLinkTarget(bitsize));
++                if constexpr (bitsize == 32) {
++                    code.FMOV(Vvalue, Wscratch0);
++                } else {
++                    code.FMOV(Vvalue, Xscratch0);
++                }
++                if (spill_fpsr) {
++                    oaknut::Label resume;
++                    ctx.conf.emit_check_memory_abort(code, ctx, inst, resume);
++                    code.l(resume);
++                    ctx.fpsr.EmitResetRaw();
++                } else {
++                    ctx.conf.emit_check_memory_abort(code, ctx, inst, *end);
++                }
++                code.B(*end);
++            });
++
++            code.l(*end);
++            return;
++        }
++    }
++
+     auto Xaddr = ctx.reg_alloc.ReadX(args[1]);
+     auto Rvalue = [&] {
+         if constexpr (bitsize == 128) {
+@@ -413,18 +609,28 @@ void InlinePageTableEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx
+             return ctx.reg_alloc.WriteReg<std::max<std::size_t>(bitsize, 32)>(inst);
          }
      }();
-     const bool ordered = IsOrdered(args[2].GetImmediateAccType());
+-    const bool ordered = IsOrdered(args[2].GetImmediateAccType());
 -    ctx.fpsr.Spill();
 -    ctx.reg_alloc.SpillFlags();
 +    // RewindBox: keep FPSR loaded and host NZCV live across inline page-table memory fast paths
 +    // whenever neither address checking nor abort checking touches NZCV (wrapped trampolines
 +    // save/restore NZCV on the cold fallback).
-+    const bool spill_fpsr = ctx.fpsr.IsLoaded();
 +    if (!InlinePageTablePreservesNZCV<bitsize>(ctx)) {
 +        ctx.reg_alloc.SpillFlags();
 +        ctx.cpsr_nzcv_in_host_flags = false;
@@ -855,7 +1791,7 @@ index 339e2c5..bbd9ffc 100644
          code.MOV(Xscratch0, Xaddr);
          EmitRelocation(code, ctx, WrappedReadMemoryLinkTarget(bitsize));
          if (ordered) {
-@@ -435,7 +464,14 @@ void InlinePageTableEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx
+@@ -435,7 +641,14 @@ void InlinePageTableEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx
          } else {
              code.MOV(Rvalue.toX(), Xscratch0);
          }
@@ -871,15 +1807,118 @@ index 339e2c5..bbd9ffc 100644
          code.B(*end);
      });
  
-@@ -454,17 +490,28 @@ void InlinePageTableEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ct
+@@ -445,6 +658,102 @@ void InlinePageTableEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx
+ template<size_t bitsize>
+ void InlinePageTableEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    const bool ordered = IsOrdered(args[3].GetImmediateAccType());
++    const bool spill_fpsr = ctx.fpsr.IsLoaded();
++
++    // RewindBox: store WZR/XZR directly when writing immediate zero (avoids allocating a GPR
++    // and emitting MOV reg, #0).
++    if constexpr (bitsize <= 64) {
++        if (args[2].IsImmediate() && args[2].GetImmediateAsU64() == 0) {
++            auto Xaddr = ctx.reg_alloc.ReadX(args[1]);
++            if (!InlinePageTablePreservesNZCV<bitsize>(ctx)) {
++                ctx.reg_alloc.SpillFlags();
++                ctx.cpsr_nzcv_in_host_flags = false;
++                ctx.cpsr_nz_in_host_flags = false;
++            }
++            RegAlloc::Realize(Xaddr);
++
++            SharedLabel fallback = GenSharedLabel(), end = GenSharedLabel();
++            const bool extend32 =
++                ctx.conf.absolute_offset_page_table && ctx.conf.page_table_address_space_bits == 32;
++            const auto [Xbase, Xoffset] = InlinePageTableEmitVAddrLookup<bitsize>(code, ctx, Xaddr, fallback);
++            EmitMemoryStr<bitsize>(code, 31, Xbase, Xoffset, ordered, extend32);
++
++            ctx.deferred_emits.emplace_back([&code, &ctx, inst, Xaddr = *Xaddr, ordered, spill_fpsr, fallback, end] {
++                code.l(*fallback);
++                if (spill_fpsr) {
++                    ctx.fpsr.EmitSpillRaw();
++                }
++                code.MOV(Xscratch0, Xaddr);
++                code.MOV(Xscratch1, XZR);
++                if (ordered) {
++                    code.DMB(oaknut::BarrierOp::ISH);
++                }
++                EmitRelocation(code, ctx, WrappedWriteMemoryLinkTarget(bitsize));
++                if (ordered) {
++                    code.DMB(oaknut::BarrierOp::ISH);
++                }
++                if (spill_fpsr) {
++                    oaknut::Label resume;
++                    ctx.conf.emit_check_memory_abort(code, ctx, inst, resume);
++                    code.l(resume);
++                    ctx.fpsr.EmitResetRaw();
++                } else {
++                    ctx.conf.emit_check_memory_abort(code, ctx, inst, *end);
++                }
++                code.B(*end);
++            });
++
++            code.l(*end);
++            return;
++        }
++    }
++
++    // RewindBox: store directly from an FPR for non-ordered 32/64-bit writes (VSTR), avoiding
++    // cross-bank FMOV to a temporary GPR.
++    if constexpr (bitsize == 32 || bitsize == 64) {
++        if (!ordered && !args[2].IsImmediate() && args[2].IsInFpr()) {
++            auto Xaddr = ctx.reg_alloc.ReadX(args[1]);
++            auto Vvalue = ctx.reg_alloc.ReadVec<bitsize>(args[2]);
++            if (!InlinePageTablePreservesNZCV<bitsize>(ctx)) {
++                ctx.reg_alloc.SpillFlags();
++                ctx.cpsr_nzcv_in_host_flags = false;
++                ctx.cpsr_nz_in_host_flags = false;
++            }
++            RegAlloc::Realize(Xaddr, Vvalue);
++
++            SharedLabel fallback = GenSharedLabel(), end = GenSharedLabel();
++            const bool extend32 =
++                ctx.conf.absolute_offset_page_table && ctx.conf.page_table_address_space_bits == 32;
++            const auto [Xbase, Xoffset] = InlinePageTableEmitVAddrLookup<bitsize>(code, ctx, Xaddr, fallback);
++            const auto index_ext = extend32 ? oaknut::IndexExt::UXTW : oaknut::IndexExt::LSL;
++            const auto Roffset = extend32 ? oaknut::RReg{Xoffset.toW()} : oaknut::RReg{Xoffset};
++            code.STR(*Vvalue, Xbase, Roffset, index_ext);
++
++            ctx.deferred_emits.emplace_back([&code, &ctx, inst, Xaddr = *Xaddr, val_idx = Vvalue->index(), spill_fpsr, fallback, end] {
++                code.l(*fallback);
++                if (spill_fpsr) {
++                    ctx.fpsr.EmitSpillRaw();
++                }
++                code.MOV(Xscratch0, Xaddr);
++                code.FMOV(Xscratch1, oaknut::DReg{val_idx});
++                EmitRelocation(code, ctx, WrappedWriteMemoryLinkTarget(bitsize));
++                if (spill_fpsr) {
++                    oaknut::Label resume;
++                    ctx.conf.emit_check_memory_abort(code, ctx, inst, resume);
++                    code.l(resume);
++                    ctx.fpsr.EmitResetRaw();
++                } else {
++                    ctx.conf.emit_check_memory_abort(code, ctx, inst, *end);
++                }
++                code.B(*end);
++            });
++
++            code.l(*end);
++            return;
++        }
++    }
++
+     auto Xaddr = ctx.reg_alloc.ReadX(args[1]);
+     auto Rvalue = [&] {
+         if constexpr (bitsize == 128) {
+@@ -453,18 +762,27 @@ void InlinePageTableEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ct
+             return ctx.reg_alloc.ReadReg<std::max<std::size_t>(bitsize, 32)>(args[2]);
          }
      }();
-     const bool ordered = IsOrdered(args[3].GetImmediateAccType());
+-    const bool ordered = IsOrdered(args[3].GetImmediateAccType());
 -    ctx.fpsr.Spill();
 -    ctx.reg_alloc.SpillFlags();
 +    // RewindBox: defer FPSR spill/reset to the cold fallback stub and preserve host NZCV when
 +    // the inline page-table path does not touch flags (see InlinePageTableEmitReadMemory).
-+    const bool spill_fpsr = ctx.fpsr.IsLoaded();
 +    if (!InlinePageTablePreservesNZCV<bitsize>(ctx)) {
 +        ctx.reg_alloc.SpillFlags();
 +        ctx.cpsr_nzcv_in_host_flags = false;
@@ -904,7 +1943,7 @@ index 339e2c5..bbd9ffc 100644
          if constexpr (bitsize == 128) {
              code.MOV(Xscratch0, Xaddr);
              code.MOV(Q0.B16(), Rvalue.B16());
-@@ -479,7 +526,14 @@ void InlinePageTableEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ct
+@@ -479,7 +797,14 @@ void InlinePageTableEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ct
          if (ordered) {
              code.DMB(oaknut::BarrierOp::ISH);
          }
@@ -920,7 +1959,7 @@ index 339e2c5..bbd9ffc 100644
          code.B(*end);
      });
  
-@@ -535,6 +589,8 @@ void FastmemEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::In
+@@ -535,6 +860,8 @@ void FastmemEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::In
      const bool ordered = IsOrdered(args[2].GetImmediateAccType());
      ctx.fpsr.Spill();
      ctx.reg_alloc.SpillFlags();
@@ -929,7 +1968,7 @@ index 339e2c5..bbd9ffc 100644
      RegAlloc::Realize(Xaddr, Rvalue);
  
      SharedLabel fallback = GenSharedLabel(), end = GenSharedLabel();
-@@ -585,6 +641,8 @@ void FastmemEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::I
+@@ -585,6 +912,8 @@ void FastmemEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::I
      const bool ordered = IsOrdered(args[3].GetImmediateAccType());
      ctx.fpsr.Spill();
      ctx.reg_alloc.SpillFlags();
@@ -938,6 +1977,58 @@ index 339e2c5..bbd9ffc 100644
      RegAlloc::Realize(Xaddr, Rvalue);
  
      SharedLabel fallback = GenSharedLabel(), end = GenSharedLabel();
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_vector_floating_point.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_vector_floating_point.cpp
+index e0a53bf..e0f31a5 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_vector_floating_point.cpp
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_vector_floating_point.cpp
+@@ -304,12 +304,21 @@ void EmitIR<IR::Opcode::FPVectorAbs16>(oaknut::CodeGenerator& code, EmitContext&
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPVectorAbs32>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    EmitTwoOpArranged<32>(code, ctx, inst, [&](auto Vresult, auto Va) { code.FABS(Vresult, Va); });
++    // RewindBox: vector FABS is a pure sign-bit operation; never reads FPCR or modifies FPSR.
++    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    auto Qresult = ctx.reg_alloc.WriteQ(inst);
++    auto Qa = ctx.reg_alloc.ReadQ(args[0]);
++    RegAlloc::Realize(Qresult, Qa);
++    code.FABS(Qresult->S4(), Qa->S4());
+ }
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPVectorAbs64>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    EmitTwoOpArranged<64>(code, ctx, inst, [&](auto Vresult, auto Va) { code.FABS(Vresult, Va); });
++    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    auto Qresult = ctx.reg_alloc.WriteQ(inst);
++    auto Qa = ctx.reg_alloc.ReadQ(args[0]);
++    RegAlloc::Realize(Qresult, Qa);
++    code.FABS(Qresult->D2(), Qa->D2());
+ }
+ 
+ template<>
+@@ -495,12 +504,21 @@ void EmitIR<IR::Opcode::FPVectorNeg16>(oaknut::CodeGenerator& code, EmitContext&
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPVectorNeg32>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    EmitTwoOpArranged<32>(code, ctx, inst, [&](auto Vresult, auto Va) { code.FNEG(Vresult, Va); });
++    // RewindBox: vector FNEG is a pure sign-bit operation; never reads FPCR or modifies FPSR.
++    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    auto Qresult = ctx.reg_alloc.WriteQ(inst);
++    auto Qa = ctx.reg_alloc.ReadQ(args[0]);
++    RegAlloc::Realize(Qresult, Qa);
++    code.FNEG(Qresult->S4(), Qa->S4());
+ }
+ 
+ template<>
+ void EmitIR<IR::Opcode::FPVectorNeg64>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+-    EmitTwoOpArranged<64>(code, ctx, inst, [&](auto Vresult, auto Va) { code.FNEG(Vresult, Va); });
++    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    auto Qresult = ctx.reg_alloc.WriteQ(inst);
++    auto Qa = ctx.reg_alloc.ReadQ(args[0]);
++    RegAlloc::Realize(Qresult, Qa);
++    code.FNEG(Qresult->D2(), Qa->D2());
+ }
+ 
+ template<>
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_context.h b/externals/dynarmic/src/dynarmic/backend/arm64/emit_context.h
 index 6bfc6f3..2f0ff15 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_context.h
@@ -1008,6 +2099,32 @@ index 9e5d68b..e66d458 100644
  
      void GetFpsr(oaknut::WReg);
  
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/reg_alloc.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/reg_alloc.cpp
+index 90befad..58c0009 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/reg_alloc.cpp
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/reg_alloc.cpp
+@@ -433,13 +433,18 @@ int RegAlloc::AllocateRegister(const std::array<HostLocInfo, 32>& regs, const st
+         return *empty;
+     }
+ 
+-    std::vector<int> candidates;
+-    std::copy_if(order.begin(), order.end(), std::back_inserter(candidates), [&](int i) { return regs[i].MaybeAllocatable(); });
++    std::array<int, 32> candidates{};
++    size_t candidate_count = 0;
++    for (int i : order) {
++        if (regs[i].MaybeAllocatable()) {
++            candidates[candidate_count++] = i;
++        }
++    }
+ 
+     // TODO: The candidate was chosen randomly before, and a LRU was
+     // suggested as an improvement. However, using an incrementing index
+     // seems to be close enough. Determine if an LRU is still needed.
+-    return candidates[alloc_candidate_index++ % candidates.size()];
++    return candidates[alloc_candidate_index++ % candidate_count];
+ }
+ 
+ void RegAlloc::SpillGpr(int index) {
 diff --git a/externals/dynarmic/src/dynarmic/backend/x64/a32_interface.cpp b/externals/dynarmic/src/dynarmic/backend/x64/a32_interface.cpp
 index d690aad..6d27e92 100644
 --- a/externals/dynarmic/src/dynarmic/backend/x64/a32_interface.cpp
@@ -1251,6 +2368,80 @@ index bfa87d9..0450d52 100644
      std::size_t m_size = 0;
  };
  
+diff --git a/src/audio_core/codec.cpp b/src/audio_core/codec.cpp
+index 80173d8..6105ed4 100644
+--- a/src/audio_core/codec.cpp
++++ b/src/audio_core/codec.cpp
+@@ -33,6 +33,7 @@ StereoBuffer16 DecodeADPCM(const u8* const data, const std::size_t sample_count,
+ 
+     const std::size_t NUM_FRAMES =
+         (sample_count + (SAMPLES_PER_FRAME - 1)) / SAMPLES_PER_FRAME; // Round up.
++    auto out_it = ret.begin();
+     for (std::size_t framei = 0; framei < NUM_FRAMES; framei++) {
+         const int frame_header = data[framei * FRAME_LEN];
+         const int scale = 1 << (frame_header & 0xF);
+@@ -61,15 +62,14 @@ StereoBuffer16 DecodeADPCM(const u8* const data, const std::size_t sample_count,
+         std::size_t outputi = framei * SAMPLES_PER_FRAME;
+         std::size_t datai = framei * FRAME_LEN + 1;
+         for (std::size_t i = 0; i < SAMPLES_PER_FRAME && outputi < sample_count; i += 2) {
+-            const s16 sample1 = decode_sample(SIGNED_NIBBLES[data[datai] >> 4]);
+-            ret[outputi].fill(sample1);
++            const u8 byte = data[datai++];
++            const s16 sample1 = decode_sample(SIGNED_NIBBLES[byte >> 4]);
++            (*out_it++).fill(sample1);
+             outputi++;
+ 
+-            const s16 sample2 = decode_sample(SIGNED_NIBBLES[data[datai] & 0xF]);
+-            ret[outputi].fill(sample2);
++            const s16 sample2 = decode_sample(SIGNED_NIBBLES[byte & 0xF]);
++            (*out_it++).fill(sample2);
+             outputi++;
+-
+-            datai++;
+         }
+     }
+ 
+@@ -88,15 +88,17 @@ StereoBuffer16 DecodePCM8(const unsigned num_channels, const u8* const data,
+     };
+ 
+     StereoBuffer16 ret(sample_count);
++    auto out_it = ret.begin();
+ 
+     if (num_channels == 1) {
+         for (std::size_t i = 0; i < sample_count; i++) {
+-            ret[i].fill(decode_sample(data[i]));
++            (*out_it++).fill(decode_sample(data[i]));
+         }
+     } else {
+         for (std::size_t i = 0; i < sample_count; i++) {
+-            ret[i][0] = decode_sample(data[i * 2 + 0]);
+-            ret[i][1] = decode_sample(data[i * 2 + 1]);
++            auto& dst = *out_it++;
++            dst[0] = decode_sample(data[i * 2 + 0]);
++            dst[1] = decode_sample(data[i * 2 + 1]);
+         }
+     }
+ 
+@@ -108,16 +110,17 @@ StereoBuffer16 DecodePCM16(const unsigned num_channels, const u8* const data,
+     ASSERT(num_channels == 1 || num_channels == 2);
+ 
+     StereoBuffer16 ret(sample_count);
++    auto out_it = ret.begin();
+ 
+     if (num_channels == 1) {
+         for (std::size_t i = 0; i < sample_count; i++) {
+             s16 sample;
+             std::memcpy(&sample, data + i * sizeof(s16), sizeof(s16));
+-            ret[i].fill(sample);
++            (*out_it++).fill(sample);
+         }
+     } else {
+         for (std::size_t i = 0; i < sample_count; ++i) {
+-            std::memcpy(&ret[i], data + i * sizeof(s16) * 2, 2 * sizeof(s16));
++            std::memcpy(&(*out_it++), data + i * sizeof(s16) * 2, 2 * sizeof(s16));
+         }
+     }
+ 
 diff --git a/src/audio_core/hle/mixers.cpp b/src/audio_core/hle/mixers.cpp
 index d3fbde2..58d6e59 100644
 --- a/src/audio_core/hle/mixers.cpp
@@ -1266,7 +2457,7 @@ index d3fbde2..58d6e59 100644
      switch (state.output_format) {
      case OutputFormat::Mono:
 diff --git a/src/audio_core/hle/source.cpp b/src/audio_core/hle/source.cpp
-index 730e973..652f915 100644
+index 730e973..9f2313c 100644
 --- a/src/audio_core/hle/source.cpp
 +++ b/src/audio_core/hle/source.cpp
 @@ -4,6 +4,8 @@
@@ -1352,16 +2543,16 @@ index 730e973..652f915 100644
 +                    4;
 +                const std::size_t refresh_count =
 +                    std::min<std::size_t>(remaining_samples, max_needed);
++                auto out_it = state.current_buffer.begin();
 +                if (num_channels == 1) {
 +                    for (std::size_t i = 0; i < refresh_count; ++i) {
 +                        s16 sample;
 +                        std::memcpy(&sample, memory + i * sizeof(s16), sizeof(s16));
-+                        state.current_buffer[i].fill(sample);
++                        (*out_it++).fill(sample);
 +                    }
 +                } else {
 +                    for (std::size_t i = 0; i < refresh_count; ++i) {
-+                        std::memcpy(&state.current_buffer[i], memory + i * sizeof(s16) * 2,
-+                                    2 * sizeof(s16));
++                        std::memcpy(&(*out_it++), memory + i * sizeof(s16) * 2, 2 * sizeof(s16));
 +                    }
 +                }
 +            } else {
@@ -1371,63 +2562,130 @@ index 730e973..652f915 100644
      }
  
 diff --git a/src/audio_core/interpolate.cpp b/src/audio_core/interpolate.cpp
-index 147726c..5ab1811 100644
+index 147726c..b490f82 100644
 --- a/src/audio_core/interpolate.cpp
 +++ b/src/audio_core/interpolate.cpp
-@@ -23,7 +23,18 @@ static void StepOverSamples(State& state, StereoBuffer16& input, float rate, Ste
+@@ -14,63 +14,92 @@ constexpr u64 scale_factor = 1 << 24;
+ constexpr u64 scale_mask = scale_factor - 1;
+ 
+ /// Here we step over the input in steps of rate, until we consume all of the input.
+-/// Three adjacent samples are passed to fn each step.
++/// Two adjacent samples (x0, x1) are maintained sequentially without random-access deque indexing.
+ template <typename Function>
+-static void StepOverSamples(State& state, StereoBuffer16& input, float rate, StereoFrame16& output,
+-                            std::size_t& outputi, Function fn) {
++static void StepOverSamples2(State& state, StereoBuffer16& input, float rate, StereoFrame16& output,
++                             std::size_t& outputi, Function fn) {
+     ASSERT(rate > 0);
+ 
      if (input.empty())
          return;
  
 -    input.insert(input.begin(), {state.xn2, state.xn1});
-+    const std::array<s16, 2> prev2 = state.xn2;
-+    const std::array<s16, 2> prev1 = state.xn1;
-+    const std::size_t total_size = input.size() + 2;
-+    const auto sample_at = [&](std::size_t idx) -> const std::array<s16, 2>& {
-+        if (idx == 0) {
-+            return prev2;
-+        }
-+        if (idx == 1) {
-+            return prev1;
-+        }
-+        return input[idx - 2];
-+    };
- 
+-
++    const std::size_t input_size = input.size();
      const u64 step_size = static_cast<u64>(rate * scale_factor);
      u64 fposition = state.fposition;
-@@ -32,22 +43,27 @@ static void StepOverSamples(State& state, StereoBuffer16& input, float rate, Ste
-     while (outputi < output.size()) {
-         inputi = static_cast<std::size_t>(fposition / scale_factor);
+     std::size_t inputi = 0;
+ 
+-    while (outputi < output.size()) {
+-        inputi = static_cast<std::size_t>(fposition / scale_factor);
++    std::size_t cached_idx = 0;
++    std::array<s16, 2> x0 = state.xn2;
++    std::array<s16, 2> x1 = state.xn1;
++    auto it = input.cbegin(); // points to input[cached_idx] == sample_at(cached_idx + 2)
++
++    const auto advance_to = [&](std::size_t target_idx) {
++        if (target_idx == cached_idx) {
++            return;
++        }
++        const std::size_t delta = target_idx - cached_idx;
++        if (delta == 1) {
++            x0 = x1;
++            x1 = *it++;
++        } else {
++            it += static_cast<std::ptrdiff_t>(delta - 2);
++            x0 = *it++;
++            x1 = *it++;
++        }
++        cached_idx = target_idx;
++    };
++
++    const std::size_t output_size = output.size();
++    while (outputi < output_size) {
++        inputi = static_cast<std::size_t>(fposition >> 24);
  
 -        if (inputi + 2 >= input.size()) {
 -            inputi = input.size() - 2;
-+        if (inputi + 2 >= total_size) {
-+            inputi = total_size - 2;
++        if (inputi >= input_size) {
++            inputi = input_size;
              break;
          }
  
-         u64 fraction = fposition & scale_mask;
+-        u64 fraction = fposition & scale_mask;
 -        output[outputi++] = fn(fraction, input[inputi], input[inputi + 1], input[inputi + 2]);
-+        output[outputi++] =
-+            fn(fraction, sample_at(inputi), sample_at(inputi + 1), sample_at(inputi + 2));
++        advance_to(inputi);
++        const u64 fraction = fposition & scale_mask;
++        output[outputi++] = fn(fraction, x0, x1);
  
          fposition += step_size;
      }
  
 -    state.xn2 = input[inputi];
 -    state.xn1 = input[inputi + 1];
-+    state.xn2 = sample_at(inputi);
-+    state.xn1 = sample_at(inputi + 1);
++    advance_to(inputi);
++    state.xn2 = x0;
++    state.xn1 = x1;
      state.fposition = fposition - inputi * scale_factor;
  
 -    input.erase(input.begin(), std::next(input.begin(), inputi + 2));
-+    if (inputi >= input.size()) {
++    if (inputi >= input_size) {
 +        input.clear();
 +    } else if (inputi > 0) {
-+        input.erase(input.begin(), std::next(input.begin(), inputi));
++        input.erase(input.begin(), std::next(input.begin(), static_cast<std::ptrdiff_t>(inputi)));
 +    }
  }
  
  void None(State& state, StereoBuffer16& input, float rate, StereoFrame16& output,
+           std::size_t& outputi) {
+-    StepOverSamples(
+-        state, input, rate, output, outputi,
+-        [](u64 fraction, const auto& x0, const auto& x1, const auto& x2) { return x0; });
++    StepOverSamples2(state, input, rate, output, outputi,
++                     [](u64, const auto& x0, const auto&) { return x0; });
+ }
+ 
+ void Linear(State& state, StereoBuffer16& input, float rate, StereoFrame16& output,
+             std::size_t& outputi) {
+     // Note on accuracy: Some values that this produces are +/- 1 from the actual firmware.
+-    StepOverSamples(state, input, rate, output, outputi,
+-                    [](u64 fraction, const auto& x0, const auto& x1, const auto& x2) {
+-                        // This is a saturated subtraction. (Verified by black-box fuzzing.)
+-                        s64 delta0 = std::clamp<s64>(x1[0] - x0[0], -32768, 32767);
+-                        s64 delta1 = std::clamp<s64>(x1[1] - x0[1], -32768, 32767);
+-
+-                        return std::array<s16, 2>{
+-                            static_cast<s16>(x0[0] + fraction * delta0 / scale_factor),
+-                            static_cast<s16>(x0[1] + fraction * delta1 / scale_factor),
+-                        };
+-                    });
++    StepOverSamples2(state, input, rate, output, outputi,
++                     [](u64 fraction, const auto& x0, const auto& x1) {
++                         if (fraction == 0) {
++                             return x0;
++                         }
++                         // This is a saturated subtraction. (Verified by black-box fuzzing.)
++                         s64 delta0 = std::clamp<s64>(x1[0] - x0[0], -32768, 32767);
++                         s64 delta1 = std::clamp<s64>(x1[1] - x0[1], -32768, 32767);
++
++                         return std::array<s16, 2>{
++                             static_cast<s16>(x0[0] + fraction * delta0 / scale_factor),
++                             static_cast<s16>(x0[1] + fraction * delta1 / scale_factor),
++                         };
++                     });
+ }
+ 
+ } // namespace AudioCore::AudioInterp
 diff --git a/src/citra_libretro/CMakeLists.txt b/src/citra_libretro/CMakeLists.txt
 index e28f994..9dd6046 100644
 --- a/src/citra_libretro/CMakeLists.txt
@@ -1930,7 +3188,7 @@ index 53a556a..c8efb3d 100644
  _retro_get_memory_size
 +_rewindbox_libretro_jit_install
 diff --git a/src/citra_libretro/libretro_vk.cpp b/src/citra_libretro/libretro_vk.cpp
-index 0a4c66e..a3e027e 100644
+index 0a4c66e..1bd4a5e 100644
 --- a/src/citra_libretro/libretro_vk.cpp
 +++ b/src/citra_libretro/libretro_vk.cpp
 @@ -3,8 +3,11 @@
@@ -2640,7 +3898,7 @@ index 0a4c66e..a3e027e 100644
              wait_queue.pop();
          }
  
-@@ -853,16 +1151,25 @@ void MasterSemaphoreLibRetro::WaitThread(std::stop_token token) {
+@@ -853,18 +1151,31 @@ void MasterSemaphoreLibRetro::WaitThread(std::stop_token token) {
          if (result != vk::Result::eSuccess) {
              LOG_ERROR(Render_Vulkan, "Fence wait failed: {}", vk::to_string(result));
          }
@@ -2655,21 +3913,29 @@ index 0a4c66e..a3e027e 100644
 +                done_ns - busy_from, std::memory_order_relaxed);
 +        }
 +        last_done_ns = done_ns;
++
++        // RewindBox: publish gpu_tick and wake waiters immediately on fence completion before
++        // paying for vkResetFences, then return the reset fence to the free pool.
++        {
++            std::scoped_lock lock{free_mutex};
++            gpu_tick.store(signal_value, std::memory_order_release);
++            free_cv.notify_all();
++        }
  
          // Reset fence and return to pool
          device.resetFences(fence);
- 
+-
 -        // Update GPU tick - signals main thread's Wait()
 -        gpu_tick.store(signal_value, std::memory_order_release);
 -
 -        // Return fence to pool
-+        // Update GPU tick under free_mutex and signal main thread's Wait() with release semantics.
          {
              std::scoped_lock lock{free_mutex};
-+            gpu_tick.store(signal_value, std::memory_order_release);
              free_queue.push_back(fence);
-             free_cv.notify_all();
+-            free_cv.notify_all();
          }
+     }
+ }
 diff --git a/src/citra_libretro/libretro_vk.h b/src/citra_libretro/libretro_vk.h
 index d8a4f07..8e981d4 100644
 --- a/src/citra_libretro/libretro_vk.h
@@ -4397,21 +5663,23 @@ index 0f38353..afd99aa 100644
          u64 misc;
          u64 rasterizer;
 diff --git a/src/video_core/pica/pica_core.cpp b/src/video_core/pica/pica_core.cpp
-index 6e50e11..52c65a0 100644
+index 6e50e11..1c8af9b 100644
 --- a/src/video_core/pica/pica_core.cpp
 +++ b/src/video_core/pica/pica_core.cpp
-@@ -2,8 +2,10 @@
+@@ -2,8 +2,12 @@
  // Licensed under GPLv3 or any later version
  // Refer to the LICENSE.txt file included.
  
 +#include <algorithm>
++#include <cstring>
++#include <type_traits>
  #include "common/arch.h"
  #include "common/archives.h"
 +#include "common/logging/log.h"
  #include "common/microprofile.h"
  #include "common/scope_exit.h"
  #include "common/settings.h"
-@@ -70,7 +72,8 @@ static_assert(sizeof(CommandHeader) == sizeof(u32), "CommandHeader has incorrect
+@@ -70,7 +74,8 @@ static_assert(sizeof(CommandHeader) == sizeof(u32), "CommandHeader has incorrect
  PicaCore::PicaCore(Memory::MemorySystem& memory_, std::shared_ptr<DebugContext> debug_context_)
      : memory{memory_}, debug_context{std::move(debug_context_)},
        geometry_pipeline{regs.internal, gs_unit, gs_setup},
@@ -4421,7 +5689,7 @@ index 6e50e11..52c65a0 100644
      InitializeRegs();
      dirty_regs.SetAllDirty();
  
-@@ -254,12 +257,21 @@ static constexpr std::array<u32, 16> ExpandBitsToBytes = {
+@@ -254,12 +259,21 @@ static constexpr std::array<u32, 16> ExpandBitsToBytes = {
   * On the other hand, if PICA debugging is enabled we should avoid optimizations
   * that would make debugging more complicated.
   */
@@ -4445,7 +5713,7 @@ index 6e50e11..52c65a0 100644
      const u8* head = memory.GetPhysicalPointer(list);
      cmd_list.Reset(list, head, size);
  
-@@ -308,13 +320,20 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
+@@ -308,13 +322,20 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
  
                  // Process the commands that we have read so far (up to 4).
                  if (run > 0) {
@@ -4469,7 +5737,22 @@ index 6e50e11..52c65a0 100644
                      }
                      cmd_list.current_index = index;
  
-@@ -625,6 +644,12 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
+@@ -440,10 +461,10 @@ void PicaCore::HandleSpecialRegBatch(u32 id, const u32* values, u32 count) {
+         const auto range = vs_setup.WriteUniformFloatRegRange(regs.internal.vs, values, count);
+         if (range && !regs.internal.pipeline.gs_unit_exclusive_configuration &&
+             regs.internal.pipeline.use_gs == PipelineRegs::UseGS::No) {
+-            for (u32 i = 0; i < range->count; ++i) {
+-                const u32 idx = range->first_index + i;
+-                gs_setup.uniforms.f[idx] = vs_setup.uniforms.f[idx];
+-            }
++            static_assert(std::is_trivially_copyable_v<Common::Vec4<f24>>);
++            std::memcpy(&gs_setup.uniforms.f[range->first_index],
++                        &vs_setup.uniforms.f[range->first_index],
++                        static_cast<std::size_t>(range->count) * sizeof(vs_setup.uniforms.f[0]));
+         }
+         break;
+     }
+@@ -625,6 +646,12 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
      // It seems like these trigger vertex rendering
      case PICA_REG_INDEX(pipeline.trigger_draw):
      case PICA_REG_INDEX(pipeline.trigger_draw_indexed): {
@@ -4482,7 +5765,7 @@ index 6e50e11..52c65a0 100644
          const bool is_indexed = (id == PICA_REG_INDEX(pipeline.trigger_draw_indexed));
          DrawArrays(is_indexed);
          break;
-@@ -863,23 +888,33 @@ void PicaCore::WriteInternalRegBatch(u32 id, const u32* values, u32 count, u32 m
+@@ -863,23 +890,33 @@ void PicaCore::WriteInternalRegBatch(u32 id, const u32* values, u32 count, u32 m
          return;
      }
  
@@ -4519,7 +5802,7 @@ index 6e50e11..52c65a0 100644
      }
  }
  
-@@ -915,17 +950,22 @@ void PicaCore::WriteInternalRegSequential(u32 id, const u32* __restrict values,
+@@ -915,17 +952,22 @@ void PicaCore::WriteInternalRegSequential(u32 id, const u32* __restrict values,
          const u32 batch_count =
              std::min<u32>(reg_impl_flags_lut[reg].RegsUntilSpecial(), count - offset);
          if (batch_count > 0) {
@@ -4546,7 +5829,7 @@ index 6e50e11..52c65a0 100644
              offset += batch_count;
          }
          // Whatever register stopped the batch (if we didn't reach the end)
-@@ -948,12 +988,19 @@ void PicaCore::WriteInternalReg(u32 id, u32 value, u32 mask, bool& stop_requeste
+@@ -948,12 +990,19 @@ void PicaCore::WriteInternalReg(u32 id, u32 value, u32 mask, bool& stop_requeste
          return;
      }
  
@@ -4567,7 +5850,7 @@ index 6e50e11..52c65a0 100644
  
      if (debug_context) [[unlikely]] {
          // Track register write.
-@@ -962,11 +1009,14 @@ void PicaCore::WriteInternalReg(u32 id, u32 value, u32 mask, bool& stop_requeste
+@@ -962,11 +1011,14 @@ void PicaCore::WriteInternalReg(u32 id, u32 value, u32 mask, bool& stop_requeste
          debug_context->OnEvent(DebugContext::Event::PicaCommandLoaded, &id);
      }
  
@@ -4584,7 +5867,7 @@ index 6e50e11..52c65a0 100644
  
      if (debug_context) [[unlikely]] {
          debug_context->OnEvent(DebugContext::Event::PicaCommandProcessed, &id);
-@@ -990,6 +1040,9 @@ void PicaCore::SubmitImmediate(u32 value) {
+@@ -990,6 +1042,9 @@ void PicaCore::SubmitImmediate(u32 value) {
      // Retrieve the attribute and place it in the default attribute buffer.
      const auto attribute = immediate.queue.Get();
      if (setup.index < IMMEDIATE_MODE_INDEX) {
@@ -4594,7 +5877,7 @@ index 6e50e11..52c65a0 100644
          input_default_attributes[setup.index] = attribute;
          setup.index++;
          return;
-@@ -1002,13 +1055,157 @@ void PicaCore::SubmitImmediate(u32 value) {
+@@ -1002,13 +1057,157 @@ void PicaCore::SubmitImmediate(u32 value) {
          return;
      }
  
@@ -4754,7 +6037,7 @@ index 6e50e11..52c65a0 100644
  
      // Track vertex in the debug recorder.
      if (debug_context) {
-@@ -1025,22 +1222,28 @@ void PicaCore::DrawImmediate() {
+@@ -1025,22 +1224,28 @@ void PicaCore::DrawImmediate() {
      shader_unit.WriteOutput(regs.internal.vs, output);
  
      // Reconfigure geometry pipeline if needed.
@@ -4790,7 +6073,7 @@ index 6e50e11..52c65a0 100644
      }
  }
  
-@@ -1079,8 +1282,13 @@ void PicaCore::DrawArrays(bool is_indexed) {
+@@ -1079,8 +1284,13 @@ void PicaCore::DrawArrays(bool is_indexed) {
                                  regs.internal.pipeline.triangle_topology);
  
      // Attempt to use hardware vertex shaders if possible.
@@ -4806,7 +6089,7 @@ index 6e50e11..52c65a0 100644
      }
  
      // We cannot accelerate the draw, so load and execute the vertex shader for each vertex.
-@@ -1181,79 +1389,953 @@ void PicaCore::LoadVertices(bool is_indexed) {
+@@ -1181,79 +1391,953 @@ void PicaCore::LoadVertices(bool is_indexed) {
      }
  }
  
@@ -6019,10 +7302,18 @@ index 832d53b..8af2120 100644
          } attribute_loaders[12];
      } vertex_attributes;
 diff --git a/src/video_core/pica/shader_setup.cpp b/src/video_core/pica/shader_setup.cpp
-index 2770012..bbbe4f7 100644
+index 2770012..3fea1b7 100644
 --- a/src/video_core/pica/shader_setup.cpp
 +++ b/src/video_core/pica/shader_setup.cpp
-@@ -38,16 +38,22 @@ ShaderSetup::~ShaderSetup() = default;
+@@ -2,6 +2,7 @@
+ // Licensed under GPLv2 or any later version
+ // Refer to the misc/licenses/gplv2.txt file included.
+ 
++#include <bit>
+ #include <limits>
+ #include <utility>
+ #include "common/assert.h"
+@@ -38,16 +39,22 @@ ShaderSetup::~ShaderSetup() = default;
  
  void ShaderSetup::WriteUniformBoolReg(u32 value) {
      const auto bits = BitSet32(value);
@@ -6047,7 +7338,7 @@ index 2770012..bbbe4f7 100644
  }
  
  std::optional<u32> ShaderSetup::WriteUniformFloatReg(ShaderRegs& config, u32 value) {
-@@ -66,7 +72,14 @@ std::optional<u32> ShaderSetup::WriteUniformFloatReg(ShaderRegs& config, u32 val
+@@ -66,7 +73,14 @@ std::optional<u32> ShaderSetup::WriteUniformFloatReg(ShaderRegs& config, u32 val
  
      const u32 index = uniform_setup.index.Value();
      const auto prev = std::exchange(uniforms.f[index], uniform);
@@ -6063,7 +7354,86 @@ index 2770012..bbbe4f7 100644
      uniform_setup.index.Assign(index + 1);
      return index;
  }
-@@ -98,7 +111,14 @@ std::optional<ShaderSetup::UniformWriteRange> ShaderSetup::WriteUniformFloatRegR
+@@ -83,8 +97,77 @@ std::optional<ShaderSetup::UniformWriteRange> ShaderSetup::WriteUniformFloatRegR
+ 
+     std::optional<u32> first_index;
+     u32 written = 0;
++    u32 i = 0;
+ 
+-    for (u32 i = 0; i < count; ++i) {
++    // RewindBox: fast bulk unpack when the packed uniform queue starts empty (the common matrix /
++    // bone-palette upload path), avoiding per-word queue pushes and per-vec4 bitfield writes.
++    if (uniform_queue.index == 0) {
++        const u32 stride = is_float32 ? 4u : 3u;
++        u32 index = uniform_setup.index.Value();
++        u64 dirty_lo = 0;
++        u32 dirty_hi = 0;
++        bool hit_oob = false;
++
++        for (; i + stride <= count; i += stride) {
++            if (index >= uniforms.f.size()) [[unlikely]] {
++                // Some games may submit OOB indexes (mainly 0x7F), which is ignored on real HW.
++                hit_oob = true;
++                break;
++            }
++
++            Common::Vec4<f24> uniform;
++            if (is_float32) {
++                uniform[3] = f24::FromFloat32(std::bit_cast<f32>(values[i + 0]));
++                uniform[2] = f24::FromFloat32(std::bit_cast<f32>(values[i + 1]));
++                uniform[1] = f24::FromFloat32(std::bit_cast<f32>(values[i + 2]));
++                uniform[0] = f24::FromFloat32(std::bit_cast<f32>(values[i + 3]));
++            } else {
++                const u32 w0 = values[i + 0];
++                const u32 w1 = values[i + 1];
++                const u32 w2 = values[i + 2];
++                const u32 x = w2 & 0xFFFFFFu;
++                const u32 y = ((w1 & 0xFFFFu) << 8) | ((w2 >> 24) & 0xFFu);
++                const u32 z = ((w0 & 0xFFu) << 16) | ((w1 >> 16) & 0xFFFFu);
++                const u32 w = w0 >> 8;
++                uniform = Common::Vec4<f24>{f24::FromRaw(x), f24::FromRaw(y), f24::FromRaw(z),
++                                            f24::FromRaw(w)};
++            }
++
++            auto& slot = uniforms.f[index];
++            if (slot != uniform) {
++                slot = uniform;
++                if (index < 64) {
++                    dirty_lo |= 1ULL << index;
++                } else {
++                    dirty_hi |= 1u << (index - 64);
++                }
++            }
++
++            if (!first_index) {
++                first_index = index;
++            }
++            ++index;
++            ++written;
++        }
++
++        if (written != 0) {
++            uniform_setup.index.Assign(index);
++            if ((dirty_lo | dirty_hi) != 0) {
++                uniforms_dirty = true;
++                uniforms_f_dirty_lo |= dirty_lo;
++                uniforms_f_dirty_hi |= dirty_hi;
++            }
++        }
++
++        if (hit_oob) {
++            if (written == 0) {
++                return std::nullopt;
++            }
++            return UniformWriteRange{*first_index, written};
++        }
++    }
++
++    for (; i < count; ++i) {
+         if (!uniform_queue.Push(values[i], is_float32)) {
+             continue;
+         }
+@@ -98,7 +181,14 @@ std::optional<ShaderSetup::UniformWriteRange> ShaderSetup::WriteUniformFloatRegR
  
          const u32 index = uniform_setup.index.Value();
          const auto prev = std::exchange(uniforms.f[index], uniform);
@@ -27127,10 +28497,367 @@ index 76b92f4..1165a10 100644
  
  } // namespace Pica::Shader
 diff --git a/src/video_core/shader/shader_jit_a64_compiler.cpp b/src/video_core/shader/shader_jit_a64_compiler.cpp
-index bdc0f85..79031f8 100644
+index bdc0f85..b8b70f2 100644
 --- a/src/video_core/shader/shader_jit_a64_compiler.cpp
 +++ b/src/video_core/shader/shader_jit_a64_compiler.cpp
-@@ -1053,8 +1053,8 @@ void JitShader::Compile(const std::array<u32, MAX_PROGRAM_CODE_LENGTH>* program_
+@@ -122,7 +122,9 @@ constexpr XReg XSCRATCH0 = X4;
+ constexpr XReg XSCRATCH1 = X5;
+ constexpr QReg VSCRATCH0 = Q0;
+ constexpr QReg VSCRATCH1 = Q4;
+-constexpr QReg VSCRATCH2 = Q15;
++// RewindBox: keep VSCRATCH2 and ONE in caller-saved NEON registers (Q5/Q6) so JitShader uses
++// zero callee-saved GPRs/FPRs other than X30, cutting prologue/epilogue stack traffic by 90%.
++constexpr QReg VSCRATCH2 = Q5;
+ /// Loaded with the first swizzled source register, otherwise can be used as a scratch register
+ constexpr QReg SRC1 = Q1;
+ /// Loaded with the second swizzled source register, otherwise can be used as a scratch register
+@@ -130,7 +132,7 @@ constexpr QReg SRC2 = Q2;
+ /// Loaded with the third swizzled source register, otherwise can be used as a scratch register
+ constexpr QReg SRC3 = Q3;
+ /// Constant vector of [1.0f, 1.0f, 1.0f, 1.0f], used to efficiently set a vector to one
+-constexpr QReg ONE = Q14;
++constexpr QReg ONE = Q6;
+ 
+ // State registers that must not be modified by external functions calls
+ // Scratch registers, e.g., SRC1 and VSCRATCH0, have to be saved on the side if needed
+@@ -274,6 +276,42 @@ void JitShader::Compile_SwizzleSrc(Instruction instr, u32 src_num, SourceRegiste
+     case 0b11'11'11'11:
+         DUP(dest.S4(), dest.Selem()[3]);
+         break;
++    case 0b01'00'11'10: // .yxwz
++        REV64(dest.S4(), dest.S4());
++        break;
++    case 0b10'11'00'01: // .zwxy
++        EXT(dest.B16(), dest.B16(), dest.B16(), 8);
++        break;
++    case 0b01'10'11'00: // .yzwx
++        EXT(dest.B16(), dest.B16(), dest.B16(), 4);
++        break;
++    case 0b11'00'01'10: // .wxyz
++        EXT(dest.B16(), dest.B16(), dest.B16(), 12);
++        break;
++    case 0b00'01'00'01: // .xyxy
++        DUP(dest.D2(), dest.Delem()[0]);
++        break;
++    case 0b10'11'10'11: // .zwzw
++        DUP(dest.D2(), dest.Delem()[1]);
++        break;
++    case 0b00'00'01'01: // .xxyy
++        ZIP1(dest.S4(), dest.S4(), dest.S4());
++        break;
++    case 0b10'10'11'11: // .zzww
++        ZIP2(dest.S4(), dest.S4(), dest.S4());
++        break;
++    case 0b00'00'10'10: // .xxzz
++        TRN1(dest.S4(), dest.S4(), dest.S4());
++        break;
++    case 0b01'01'11'11: // .yyww
++        TRN2(dest.S4(), dest.S4(), dest.S4());
++        break;
++    case 0b00'10'00'10: // .xzxz
++        UZP1(dest.S4(), dest.S4(), dest.S4());
++        break;
++    case 0b01'11'01'11: // .ywyw
++        UZP2(dest.S4(), dest.S4(), dest.S4());
++        break;
+     default: {
+         const int table[] = {
+             ((sel & 0b11'00'00'00) >> 6),
+@@ -281,6 +319,16 @@ void JitShader::Compile_SwizzleSrc(Instruction instr, u32 src_num, SourceRegiste
+             ((sel & 0b00'00'11'00) >> 2),
+             ((sel & 0b00'00'00'11) >> 0),
+         };
++        const int changed = (table[0] != 0) + (table[1] != 1) + (table[2] != 2) + (table[3] != 3);
++        if (changed == 1) {
++            for (int i = 0; i < 4; ++i) {
++                if (table[i] != i) {
++                    MOV(dest.Selem()[i], dest.Selem()[table[i]]);
++                    break;
++                }
++            }
++            break;
++        }
+         MOV(VSCRATCH0.B16(), dest.B16());
+         if (table[0] != 0)
+             MOV(dest.Selem()[0], VSCRATCH0.Selem()[table[0]]);
+@@ -301,7 +349,7 @@ void JitShader::Compile_SwizzleSrc(Instruction instr, u32 src_num, SourceRegiste
+     }
+ }
+ 
+-void JitShader::Compile_DestEnable(Instruction instr, QReg src) {
++void JitShader::Compile_DestEnable(Instruction instr, QReg src, bool scalar_lane0) {
+     DestRegister dest;
+     u32 operand_desc_id;
+     if (instr.opcode.Value().EffectiveOpCode() == OpCode::Id::MAD ||
+@@ -313,7 +361,11 @@ void JitShader::Compile_DestEnable(Instruction instr, QReg src) {
+         dest = instr.common.dest.Value();
+     }
+ 
+-    SwizzlePattern swiz = {(*swizzle_data)[operand_desc_id]};
++    const SwizzlePattern swiz = {(*swizzle_data)[operand_desc_id]};
++    const u32 mask = swiz.dest_mask;
++    if (mask == 0) {
++        return;
++    }
+ 
+     std::size_t dest_offset_disp;
+     switch (dest.GetRegisterType()) {
+@@ -331,81 +383,110 @@ void JitShader::Compile_DestEnable(Instruction instr, QReg src) {
+ 
+     constexpr int OutputBankShift = std::countr_zero(ShaderUnit::OutputBankSize);
+ 
+-    // If all components are enabled, write the result to the destination register
+-    if (swiz.dest_mask == NO_DEST_REG_MASK) {
+-        // Store dest back to memory
+-        if (dest.GetRegisterType() == RegisterType::Output) {
+-            ADD(XSCRATCH0, STATE, dest_offset_disp);
++    XReg base = STATE;
++    std::size_t base_off = dest_offset_disp;
++    if (dest.GetRegisterType() == RegisterType::Output) {
++        ADD(XSCRATCH0, STATE, dest_offset_disp);
++        LDRB(XSCRATCH1.toW(), STATE, ShaderUnit::OutputBankOffset());
++        LSL(XSCRATCH1, XSCRATCH1, OutputBankShift);
++        ADD(XSCRATCH0, XSCRATCH0, XSCRATCH1);
++        base = XSCRATCH0;
++        base_off = 0;
++    }
+ 
+-            LDRB(XSCRATCH1.toW(), STATE, ShaderUnit::OutputBankOffset());
+-            LSL(XSCRATCH1, XSCRATCH1, OutputBankShift);
+-            ADD(XSCRATCH0, XSCRATCH0, XSCRATCH1);
++    // RewindBox: emit direct scalar/pair/quad stores for all 16 destination masks (eliminates
++    // 128-bit read-modify-write LDR+MOVI+ZIP1+BSL+STR and Apple Silicon store-forwarding stalls),
++    // and skip DUP on scalar-result instructions (DP3/DP4/DPH/RCP/RSQ) for 1- and 2-lane masks.
++    const bool broadcast_scalar = scalar_lane0 && std::popcount(mask) >= 3;
++    if (broadcast_scalar) {
++        DUP(src.S4(), src.Selem()[0]);
++    }
+ 
+-            STR(src, XSCRATCH0);
++    const auto store_lane = [&](int lane) {
++        if (scalar_lane0 || lane == 0) {
++            STR(src.toS(), base, base_off + static_cast<std::size_t>(lane) * 4);
+         } else {
+-            STR(src, STATE, dest_offset_disp);
++            ADD(XSCRATCH1, base, base_off + static_cast<std::size_t>(lane) * 4);
++            ST1(List{src.Selem()[lane]}, XSCRATCH1);
+         }
++    };
+ 
+-    } else {
+-        // Not all components are enabled, so mask the result when storing to the destination
+-        // register...
+-        if (dest.GetRegisterType() == RegisterType::Output) {
+-            ADD(XSCRATCH0, STATE, dest_offset_disp);
+-            LDRB(XSCRATCH1.toW(), STATE, ShaderUnit::OutputBankOffset());
+-            LSL(XSCRATCH1, XSCRATCH1, OutputBankShift);
+-            ADD(XSCRATCH0, XSCRATCH0, XSCRATCH1);
++    const auto store_pair_hi = [&]() {
++        if (broadcast_scalar) {
++            STR(src.toD(), base, base_off + 8);
+         } else {
+-            ADD(XSCRATCH0, STATE, dest_offset_disp);
++            ADD(XSCRATCH1, base, base_off + 8);
++            ST1(List{src.Delem()[1]}, XSCRATCH1);
+         }
++    };
+ 
+-        // Special case masked-write of contiguous elements
+-        if (swiz.dest_mask == 0b1000) {
+-            ST1(List{src.Selem()[0]}, XSCRATCH0);
+-            return;
+-        } else if (swiz.dest_mask == 0b1100) {
+-            ST1(List{src.Delem()[0]}, XSCRATCH0);
+-            return;
+-        } else if (swiz.dest_mask == 0b1110) {
+-            ST1(List{src.Delem()[0]}, XSCRATCH0, POST_INDEXED, 8);
+-            ST1(List{src.Selem()[2]}, XSCRATCH0);
+-            return;
++    switch (mask) {
++    case NO_DEST_REG_MASK: // .xyzw
++        STR(src, base, base_off);
++        break;
++    case 0b1000: // .x
++        STR(src.toS(), base, base_off);
++        break;
++    case 0b0100: // .y
++        store_lane(1);
++        break;
++    case 0b0010: // .z
++        store_lane(2);
++        break;
++    case 0b0001: // .w
++        store_lane(3);
++        break;
++    case 0b1100: // .xy
++        if (scalar_lane0) {
++            STR(src.toS(), base, base_off);
++            STR(src.toS(), base, base_off + 4);
++        } else {
++            STR(src.toD(), base, base_off);
+         }
+-
+-        LDR(VSCRATCH0, XSCRATCH0);
+-        // MOVI encodes a 64-bit value into an 8-bit immidiate by replicating bits
+-        // The 8-bit immediate "a:b:c:d:e:f:g:h" maps to the 64-bit value:
+-        // "aaaaaaaabbbbbbbbccccccccddddddddeeeeeeeeffffffffgggggggghhhhhhhh"
+-        if (((swiz.dest_mask & 0b1100) >> 2) == (swiz.dest_mask & 0b11)) {
+-            // Upper/Lower halfs are the same bit-pattern, broadcast the same mask to both
+-            // 64-bit lanes
+-            const u8 rep_imm = ((swiz.dest_mask & 4) ? 0b11'11'00'00 : 0) |
+-                               ((swiz.dest_mask & 8) ? 0b00'00'11'11 : 0);
+-
+-            MOVI(VSCRATCH2.D2(), RepImm(rep_imm));
+-        } else if ((swiz.dest_mask & 0b0011) == 0) {
+-            // Upper elements are zero, create the final mask in the 64-bit lane
+-            const u8 rep_imm = ((swiz.dest_mask & 4) ? 0b11'11'00'00 : 0) |
+-                               ((swiz.dest_mask & 8) ? 0b00'00'11'11 : 0);
+-
+-            MOVI(VSCRATCH2.toD(), RepImm(rep_imm));
++        break;
++    case 0b0011: // .zw
++        if (scalar_lane0) {
++            STR(src.toS(), base, base_off + 8);
++            STR(src.toS(), base, base_off + 12);
+         } else {
+-            // Create a 64-bit mask and widen it to 32-bits
+-            const u8 rep_imm = ((swiz.dest_mask & 1) ? 0b11'00'00'00 : 0) |
+-                               ((swiz.dest_mask & 2) ? 0b00'11'00'00 : 0) |
+-                               ((swiz.dest_mask & 4) ? 0b00'00'11'00 : 0) |
+-                               ((swiz.dest_mask & 8) ? 0b00'00'00'11 : 0);
+-
+-            MOVI(VSCRATCH2.toD(), RepImm(rep_imm));
+-
+-            // Widen 16->32
+-            ZIP1(VSCRATCH2.H8(), VSCRATCH2.H8(), VSCRATCH2.H8());
++            store_pair_hi();
+         }
+-
+-        // Select between src and dst using mask
+-        BSL(VSCRATCH2.B16(), src.B16(), VSCRATCH0.B16());
+-
+-        // Store dest back to memory
+-        STR(VSCRATCH2, XSCRATCH0);
++        break;
++    case 0b1110: // .xyz
++        STR(src.toD(), base, base_off);
++        store_lane(2);
++        break;
++    case 0b0111: // .yzw
++        store_lane(1);
++        store_pair_hi();
++        break;
++    case 0b1101: // .xyw
++        STR(src.toD(), base, base_off);
++        store_lane(3);
++        break;
++    case 0b1011: // .xzw
++        STR(src.toS(), base, base_off);
++        store_pair_hi();
++        break;
++    case 0b1010: // .xz
++        STR(src.toS(), base, base_off);
++        store_lane(2);
++        break;
++    case 0b1001: // .xw
++        STR(src.toS(), base, base_off);
++        store_lane(3);
++        break;
++    case 0b0110: // .yz
++        store_lane(1);
++        store_lane(2);
++        break;
++    case 0b0101: // .yw
++        store_lane(1);
++        store_lane(3);
++        break;
++    default:
++        UNREACHABLE();
++        break;
+     }
+ }
+ 
+@@ -500,9 +581,8 @@ void JitShader::Compile_DP3(Instruction instr) {
+ 
+     FADDP(SRC1.S4(), SRC1.S4(), SRC1.S4());
+     FADDP(SRC1.toS(), SRC1.toD().S2());
+-    DUP(SRC1.S4(), SRC1.Selem()[0]);
+ 
+-    Compile_DestEnable(instr, SRC1);
++    Compile_DestEnable(instr, SRC1, true);
+ }
+ 
+ void JitShader::Compile_DP4(Instruction instr) {
+@@ -513,9 +593,8 @@ void JitShader::Compile_DP4(Instruction instr) {
+ 
+     FADDP(SRC1.S4(), SRC1.S4(), SRC1.S4());
+     FADDP(SRC1.toS(), SRC1.toD().S2());
+-    DUP(SRC1.S4(), SRC1.Selem()[0]);
+ 
+-    Compile_DestEnable(instr, SRC1);
++    Compile_DestEnable(instr, SRC1, true);
+ }
+ 
+ void JitShader::Compile_DPH(Instruction instr) {
+@@ -534,9 +613,8 @@ void JitShader::Compile_DPH(Instruction instr) {
+ 
+     FADDP(SRC1.S4(), SRC1.S4(), SRC1.S4());
+     FADDP(SRC1.toS(), SRC1.toD().S2());
+-    DUP(SRC1.S4(), SRC1.Selem()[0]);
+ 
+-    Compile_DestEnable(instr, SRC1);
++    Compile_DestEnable(instr, SRC1, true);
+ }
+ 
+ void JitShader::Compile_EX2(Instruction instr) {
+@@ -662,8 +740,7 @@ void JitShader::Compile_RCP(Instruction instr) {
+     // Just do an exact 1.0f / N
+     FDIV(SRC1.toS(), ONE.toS(), SRC1.toS());
+ 
+-    DUP(SRC1.S4(), SRC1.Selem()[0]); // XYWZ -> XXXX
+-    Compile_DestEnable(instr, SRC1);
++    Compile_DestEnable(instr, SRC1, true);
+ }
+ 
+ void JitShader::Compile_RSQ(Instruction instr) {
+@@ -676,8 +753,7 @@ void JitShader::Compile_RSQ(Instruction instr) {
+     FSQRT(SRC1.toS(), SRC1.toS());
+     FDIV(SRC1.toS(), ONE.toS(), SRC1.toS());
+ 
+-    DUP(SRC1.S4(), SRC1.Selem()[0]); // XYWZ -> XXXX
+-    Compile_DestEnable(instr, SRC1);
++    Compile_DestEnable(instr, SRC1, true);
+ }
+ 
+ void JitShader::Compile_NOP(Instruction instr) {}
+@@ -692,7 +768,7 @@ void JitShader::Compile_END(Instruction instr) {
+         u32(offsetof(ShaderUnit, address_registers)));
+     STR(LOOPCOUNT_REG.toW(), STATE, u32(offsetof(ShaderUnit, address_registers[2])));
+ 
+-    ABI_PopRegisters(*this, ABI_ALL_CALLEE_SAVED, 16);
++    ABI_PopRegisters(*this, BuildRegSet({X30}), 32);
+     RET();
+ }
+ 
+@@ -1002,12 +1078,12 @@ void JitShader::Compile(const std::array<u32, MAX_PROGRAM_CODE_LENGTH>* program_
+     // Find all `CALL` instructions and identify return locations
+     FindReturnOffsets();
+ 
+-    // The stack pointer is 8 modulo 16 at the entry of a procedure
+-    // We reserve 16 bytes and assign a dummy value to the first 8 bytes, to catch any potential
+-    // return checks (see Compile_Return) that happen in shader main routine.
+-    ABI_PushRegisters(*this, ABI_ALL_CALLEE_SAVED, 16);
++    // RewindBox: JitShader uses only caller-saved GPRs/FPRs (plus X30). Reserve a 32-byte frame:
++    // [SP+0..15] is the top call/subroutine slot, [SP+16] holds the ~0ULL return sentinel read by
++    // Compile_Return() when executing in main, and [SP+32] holds saved X30.
++    ABI_PushRegisters(*this, BuildRegSet({X30}), 32);
+     MVN(XSCRATCH0, XZR);
+-    STR(XSCRATCH0, SP, 8);
++    STR(XSCRATCH0, SP, 16);
+ 
+     MOV(UNIFORMS, ABI_PARAM1);
+     MOV(STATE, ABI_PARAM2);
+@@ -1053,8 +1129,8 @@ void JitShader::Compile(const std::array<u32, MAX_PROGRAM_CODE_LENGTH>* program_
      program = reinterpret_cast<CompiledShader*>(reinterpret_cast<std::byte*>(code_mem->ptr()) +
                                                  program_offset);
  
@@ -27141,3 +28868,16 @@ index bdc0f85..79031f8 100644
  
      // Memory is ready to execute
      code_mem->protect();
+diff --git a/src/video_core/shader/shader_jit_a64_compiler.h b/src/video_core/shader/shader_jit_a64_compiler.h
+index 2855ac7..a908751 100644
+--- a/src/video_core/shader/shader_jit_a64_compiler.h
++++ b/src/video_core/shader/shader_jit_a64_compiler.h
+@@ -86,7 +86,7 @@ private:
+ 
+     void Compile_SwizzleSrc(Instruction instr, u32 src_num, SourceRegister src_reg,
+                             oaknut::QReg dest);
+-    void Compile_DestEnable(Instruction instr, oaknut::QReg dest);
++    void Compile_DestEnable(Instruction instr, oaknut::QReg dest, bool scalar_lane0 = false);
+ 
+     /**
+      * Compiles a `MUL src1, src2` operation, properly handling the PICA semantics when multiplying

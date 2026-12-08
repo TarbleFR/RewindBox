@@ -2,7 +2,7 @@
 
 > **6 décembre 2026.** Les anciens résultats et projections du dispositif retiré ne sont pas utilisables. Référence actuelle : série 13, vérifier [source.json](source.json) et la collection épinglée. Les contrôles de justesse, les oracles image/audio et les mesures directes restent distincts des performances physiques. Voir [AGENTS.md §6](../../AGENTS.md#6-optimisations-directes--preuve-sur-appareil).
 
-Correctif `rewindbox-jit.patch` (113 fichiers, +18093/−2381) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
+Correctif `rewindbox-jit.patch` (119 fichiers, +19156/−2588) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
 (tête de `master` au 21 novembre 2026).
 
 - **Source.** Archive « unified source » de la release, avec tous les sous-modules, vérifiée par son SHA-256 :
@@ -1240,6 +1240,21 @@ attendues, 0 import interdit, `sourcePatchSha256` `e4bc11a7…`, validé par `li
 244 autres fichiers (dont `mednafen_psx_hw_libretro` `6973f968…` Beetle PSX lot 11, `mednafen_psx_libretro`
 `43aff257…` et `desmume_libretro` `d466d7e5…`) identiques octet pour octet à `16179922405`. Non livré en IPA,
 non mesuré sur iPhone.
+
+Lot direct 9 (8 décembre 2026) — optimisations de production transversales Dynarmic ARM64, JIT shaders PICA ARM64, uniformes PICA, audio HLE et synchronisation Vulkan :
+- Dynarmic ARM64 — élision `FPSR`/`FPCR` et conversion FPR directe (`externals/dynarmic/src/dynarmic/backend/arm64/{emit_arm64_floating_point.cpp,emit_arm64_vector_floating_point.cpp}`) :
+  suppression de `ctx.fpsr.Load()` (sérialisation `MSR FPSR` + spill `MRS FPSR`) sur les opérations de signe pures `FPAbs32/64`, `FPNeg32/64`, `FPVectorAbs32/64`, `FPVectorNeg32/64` (ainsi que `MaybeStandardFPSCRValue`/`MSR FPCR` sur les variantes vectorielles), et sur les conversions exactes `EmitFromFixed` (`fbits == 0`, `bitsize_from <= 32 -> 64` ou `<= 16 -> 32`, sans arrondi ni exception possible) ; utilisation directe des instructions AdvSIMD scalaires `SCVTF`/`UCVTF` (source FPR) et `FCVT{Z,N,P,M,A}{S,U}` (destination FPR lorsque le seul consommateur dans le bloc est `A32SetExtendedRegister32/64`) afin d'éliminer les `FMOV` inter-banques sur les `VCVT` VFP ;
+- Dynarmic ARM64 — réutilisation `NZCV`, `FCSEL`, zéros `WZR`/`XZR` et transferts mémoire/registres sans `FMOV` (`emit_arm64.cpp`, `emit_arm64_a32.cpp`, `emit_arm64_data_processing.cpp`, `emit_arm64_memory.cpp`, `reg_alloc.cpp`) :
+  extension de `PreservesTrackedCpsrFlags(const IR::Inst*)` à l'ensemble des opcodes ALU/décalages/bit/mul/div/extensions/FP scalaires/sélecteurs ne modifiant pas `NZCV`, réutilisation et verrouillage des drapeaux hôtes `NZCV` dans `ConditionalSelect32/64/NZCV` et `EmitA32Cond` (y compris entrée des blocs conditionnels dans `EmitArm64` et branche `then_` de `EmitA32Terminal(If)`), `FCSEL` direct sur opérandes FPR, `WZR`/`XZR` sur immédiats nuls dans `ConditionalSelect32/64`, `A32SetRegister`, `A32SetExtendedRegister32/64` et `InlinePageTableEmitWriteMemory`, accès directs `STR`/`LDR` FPR↔GPR/mémoire (`A32SetRegister` FPR, `A32SetExtendedRegister32/64` GPR/immédiat, `InlinePageTableEmitReadMemory<32/64>` vers FPR quand tous les usages du bloc consomment un FPR, `InlinePageTableEmitWriteMemory<32/64>` depuis FPR), et tableau fixe `std::array<int, 32>` dans `RegAlloc::AllocateRegister` (0 allocation tas sur spill) ;
+- JIT shaders PICA ARM64 (`src/video_core/shader/shader_jit_a64_compiler.{h,cpp}`) :
+  déplacement de `VSCRATCH2`/`ONE` dans les registres NEON caller-saved `Q5`/`Q6`, réduisant le prologue/épilogue de `ABI_ALL_CALLEE_SAVED` (20 transferts mémoire / 224 o par sommet) à `X30` seul (2 transferts + sentinelle de retour exacte `[SP+16]`), remplacement de tous les masques de destination (16/16) dans `Compile_DestEnable` par 1 à 2 écritures scalaires/paires directes sans lecture-modification-écriture 128 bits ni aléa store-forwarding (`DUP` élidé sur `DP3`/`DP4`/`DPH`/`RCP`/`RSQ` pour masques 1–2 composantes), et 12 swizzles NEON en une instruction (`REV64`, `EXT`, `DUP D`, `ZIP1/2`, `TRN1/2`, `UZP1/2`) + copie directe sans scratch sur swizzle 1 voie dans `Compile_SwizzleSrc` ;
+- uniformes PICA en bloc (`src/video_core/pica/{shader_setup.cpp,pica_core.cpp}`) :
+  décompression directe par pas de 4 mots (`f32`) ou 3 mots (`f24`) dans `ShaderSetup::WriteUniformFloatRegRange` lorsque `uniform_queue.index == 0` (index mis à jour une seule fois, comportement OOB conservé), et `std::memcpy` pour la synchronisation `vs_setup -> gs_setup` ;
+- audio DSP HLE et réveil fence Vulkan (`src/audio_core/{interpolate.cpp,codec.cpp,hle/source.cpp}`, `src/citra_libretro/libretro_vk.cpp`) :
+  suppression de la lecture inutile `sample_at(inputi + 2)` et parcours séquentiel par itérateur `std::deque` avec paire `(x0, x1)` en cache dans `AudioInterp::None`/`Linear` (bit-à-bit identique vérifié sur 5 000 cas limites aléatoires), écritures séquentielles par itérateur dans `DecodeADPCM`/`DecodePCM8`/`DecodePCM16` et le rafraîchissement PCM16 de `Source::GenerateFrame`, et publication de `gpu_tick` + `free_cv.notify_all()` avant `device.resetFences(fence)` dans `MasterSemaphoreLibRetro::WaitThread`.
+Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
+`rewindbox-jit.patch` (`patchSHA256` `84fd36b60907a6f93db5b890a5043e3325516e2c431a1622ac0f46b4337b8431`) et
+`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilation iOS demandée sur `Claude` (`[libretro-source-cores]`, sans IPA).
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
