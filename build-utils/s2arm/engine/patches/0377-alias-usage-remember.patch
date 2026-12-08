@@ -1,0 +1,83 @@
+From: RewindBox <rewindbox@local>
+Subject: [PATCH] 0377: remember learned tex_upgrade usages per alias_key on texture recreation (upstream 66eb6fbf7)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index b05c14a5a..27dac6f35 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -5424,6 +5424,23 @@ static void alias_key_of(alias_key *k, const tex_t *t) {
+ static nvn_hmap g_alias = {.klen = sizeof(alias_key)};
+ static nvn_hmap g_alias_seen = {.klen = sizeof(alias_key)};   // key → g_fence + 1 at its last lookup or creation (alias_take_over spares entries looked up lately)
+ static nvn_hmap g_alias_wrote = {.klen = sizeof(alias_key)};   // key → g_fence + 1 at its last GPU write (gpw_mark), under g_smu
++// Upstream S2Arm 66eb6fbf7: key → extra MTLTextureUsage learned from tex_upgrade (under g_smu, capped at 4096)
++static nvn_hmap g_alias_usage = {.klen = sizeof(alias_key)};
++static _Atomic uint32_t g_alias_usage_n;
++static void alias_usage_drop_pool_locked(const void *pool) {
++    if (!g_alias_usage.n || !pool) return;
++    alias_key *dk = NULL; uint32_t dn = 0, dc = 0; uint64_t pk = (uint64_t)(uintptr_t)pool;
++    for (uint32_t i = 0; i < g_alias_usage.cap; i++) {
++        if (!g_alias_usage.vals[i]) continue;
++        alias_key k; memcpy(&k, g_alias_usage.keys + (size_t)i * g_alias_usage.klen, sizeof k);
++        if (k.pool != pk) continue;
++        if (dn == dc) { uint32_t nc = dc ? 2 * dc : 16; alias_key *q = realloc(dk, nc * sizeof *q); if (!q) break; dk = q; dc = nc; }
++        dk[dn++] = k;
++    }
++    for (uint32_t i = 0; i < dn; i++) nvn_hm_del(&g_alias_usage, &dk[i]);
++    atomic_store_explicit(&g_alias_usage_n, g_alias_usage.n, memory_order_relaxed);
++    free(dk);
++}
+ // GPU writes over a virtual pool, for the textures read through its page table there (#2382):
+ //   key → the mapping generation and dirty stamp at the shared texture's last GPU write (alias_note_write), under g_smu: a sampled texture over that storage reads the shared texture
+ //   while no mapping in its range changed and the CPU wrote none of its physical pages since (vpkg_gpu_shared). g_vpw_n counts keys, read without the lock to skip the lookup
+@@ -5471,6 +5488,7 @@ void nvn_be_alias_drop_pool(const void *pool) {
+         if (pkg_unshare(o)) defer_obj_unref(o); else defer_obj_release(o);
+     }
+     if (n) { g_ser_gen++; g_alias_evicted += n; }
++    alias_usage_drop_pool_locked(pool);
+     txr_drop_pool(pool);   // RewindBox (patch 0071)
+     pthread_mutex_unlock(&g_smu);
+     free(ks);
+@@ -6575,6 +6593,18 @@ static id<MTLTexture> tex_upgrade(const tex_t *t, id<MTLTexture> asked, MTLTextu
+     //   over its range is recorded (cpu_unc_drop, at the head of the attachment's own tex_mtl_), so the upgrade of Mario Kart World's terrain tiles found a bare texture and 0048
+     //   learnt nothing. Only tex_desc(t, 1) reads the table: a key learnt here acts on the next packaged texture made over this storage, which cpu_unc_drop then hands over with the use
+     if (add & MTLTextureUsageRenderTarget) rt_sticky_add(t);
++    if (!root && !view && !pkg_holder && t && t->pool && !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL)) {
++        MTLTextureUsage learn = add & (MTLTextureUsagePixelFormatView | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget);
++        if (learn) {
++            alias_key ak; alias_key_of(&ak, t);
++            pthread_mutex_lock(&g_smu);
++            if (g_alias_usage.n >= 4096 && !nvn_hm_get(&g_alias_usage, &ak)) nvn_hm_clear(&g_alias_usage, NULL);
++            MTLTextureUsage prev = (MTLTextureUsage)(uintptr_t)nvn_hm_get(&g_alias_usage, &ak);
++            nvn_hm_put(&g_alias_usage, &ak, (void *)(uintptr_t)(prev | learn));
++            atomic_store_explicit(&g_alias_usage_n, g_alias_usage.n, memory_order_relaxed);
++            pthread_mutex_unlock(&g_smu);
++        }
++    }
+     MLOG("texture upgraded to allow %s ser=%llu base format %lu → view format %lu (upgrades=%llu; RewindBox: %ux%ux%u levels %u NVN format %#x flags %#x, %s)", root ? "image atomics (R32 storage, an RGBA8 view of the same bytes in its place)" : add & MTLTextureUsageRenderTarget ? "render-target use" : add & MTLTextureUsageShaderWrite ? "shader writes" : "format views", t->serial, (unsigned long)base.pixelFormat, (unsigned long)view_pf, ++g_pfv_upgrades,
+          t->d.width, t->d.height, t->d.depth, t->d.levels, t->d.format, t->d.flags, pkg_holder ? "packaged or CPU-written" : "GPU texture");
+     return upgraded_view ? upgraded_view : upgraded;
+@@ -10344,6 +10374,12 @@ static id<MTLTexture> tex_mtl_for_pass(const tex_t *ct, id<MTLTexture> __strong
+     if (!mt) {
+         MTLTextureDescriptor *d = tex_desc(t, 0);
+         if (!d) return nil;
++        if (atomic_load_explicit(&g_alias_usage_n, memory_order_relaxed) && t->pool && !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL)) {
++            pthread_mutex_lock(&g_smu);
++            MTLTextureUsage extra = (MTLTextureUsage)(uintptr_t)nvn_hm_get(&g_alias_usage, &ak);
++            pthread_mutex_unlock(&g_smu);
++            if (extra) d.usage |= extra;
++        }
+         mt = txr_take(&ak, d, t->serial); txr_back = mt != nil;   // RewindBox (patch 0071): one of this Metal shape a resize let go, the GPU done with it; filled below as a new one
+         if (!mt) mt = rh_texture(t, d);
+         if (!mt) mt = [g_dev newTextureWithDescriptor:d];
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 276beaa7e..7f2cefaed 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -169,6 +169,7 @@ int nvn_be_shutdown_session(void) {
+     nvn_hm_clear(&g_vc, vc_set_free);
+     nvn_hm_clear(&g_by_serial, session_resource_release);
+     nvn_hm_clear(&g_alias, session_resource_release);
++    nvn_hm_clear(&g_alias_usage, NULL); atomic_store_explicit(&g_alias_usage_n, 0, memory_order_relaxed);
+     g_rb_orph_skip = g_rb_orph_backoff = 0;   // RewindBox (patch 0623): the next session's first orphan passes run, whatever this one's last passes let go
+     nvn_hm_clear(&g_ghost, hm_rel);
+     // A subsequent hosted session may select different render options. Keep

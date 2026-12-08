@@ -1,5 +1,5 @@
 From: RewindBox <rewindbox@local>
-Subject: [PATCH] 0373: skip unchanged draw_pass_state checks and unchanged bind_vbufs slots via dirty bitmasks
+Subject: [PATCH] 0373: dirty-bit fast-skip in draw_pass_state and dirty-slot bitmask in bind_vbufs
 
 diff --git a/graphics/nvn/gfx/nvn/nvn_geometry.inc b/graphics/nvn/gfx/nvn/nvn_geometry.inc
 index 545228553..353987b35 100644
@@ -51,7 +51,7 @@ index 545228553..353987b35 100644
      static int once; if (!once++) MLOG("rasterizer discard: vertex shader %s that writes storage run for its writes (%s, %llu vertices, %d instances)", vs->key, di0 ? "indexed" : "array", (unsigned long long)span, instances);
      return 1;
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index 708600d50..b256d6297 100644
+index b60d34d95..af5dcb427 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
 @@ -248,6 +248,7 @@ static id g_vt, g_ft, g_ct, g_up_ct, g_ot;   // a Metal 4 argument table on Meta
@@ -88,7 +88,7 @@ index 708600d50..b256d6297 100644
 +enum { ED_SREF = 1, ED_VP = 2, ED_SC = 4, ED_CULL = 8, ED_WIND = 16, ED_FILL = 32, ED_BIAS = 64, ED_CLIP = 128, ED_BLEND = 256,
 +       ED_ALL = ED_SREF | ED_VP | ED_SC | ED_CULL | ED_WIND | ED_FILL | ED_BIAS | ED_CLIP | ED_BLEND };
 +static unsigned g_ed_clean; static int g_ed_origin_ll;
-+static inline void rb_ed_reset(void) { rb_ed_reset(); g_ed_clean = 0; }
++static inline void rb_ed_reset(void) { g_ed.ok = 0; g_ed_clean = 0; }
 +static inline void rb_ed_dirty(unsigned bits) { g_ed_clean &= ~bits; }
  static int g_enc_vis, g_enc_has_vis;   // This encoder's current visibility count mode (0 off / slot number + 1), and whether a visibility buffer is attached
  static int g_pso_dirty = 1, g_dss_dirty = 1;   // Pipeline / depth-stencil related state was changed during replay
