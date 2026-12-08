@@ -675,6 +675,26 @@ Contrôles :
 
 Aucune IPA. Gain du lot 14 non mesuré sur iPhone.
 
+## Optimisation directe ×16 — lot 15 (8 décembre 2026)
+
+Correctif `0d353256…` (`rhi/rhi_lib_vulkan.c` seul modifié par rapport au lot 14), commit `0b6de294e`, compilé sur iOS (`ios-arm64`) par [run 48169879196](https://github.com/TarbleFR/RewindBox/actions/runs/48169879196) (`17m24s`, 0 erreur, 0 avertissement dans `rhi_lib_vulkan.c`). Collection **`16223682963`** vérifiée et épinglée :
+- **Généralisation du scanout zéro copie à toutes les résolutions PS1 + garde de bordures noires (`renderer_flush_render_pass`)** :
+  - `can_borrow_ring` correspond désormais directement aux dimensions d'affichage `cur_disp` (`256×240`, `320×224`, `320×240`, `368×240`, `512×216`, `512×240`, `512×256`, `640×480`…), avec ancrages multiples de 4 horizontaux (`0 / 320 / 512 / display_fb_xstart`) et verticaux (`0 / 240 / 256 / display_fb_ystart`) et filtre de taille écran (`rect >= cur_disp / 2`) empêchant les petits RTT hors écran de détourner `scanout_ring` ;
+  - garde de propreté des bordures noires : l'emprunt d'un `scanout_ring` non plein-cadre n'est activé que si `copy_borders_clean` couvre déjà le rectangle et si `ra_ox == 0 && ra_oy == 0` ou si l'effacement matériel est noir pur (`clear_is_black`), tout en conservant `rm->copy_borders_clean` sur effacement matériel noir à `(0, 0)` (zéro copie COW spurieuse ni défaut de bordure en letterbox).
+- **Chemins rapides bitmask O(1) dans `FBAtlas` (`fbatlas_*`)** :
+  - ajout de trois masques `1 Kio` (`texture_rendered`, `texture_read_bits`, `tex_read_ready_unscaled`) manipulés par masques de ligne 4 mots (`fbatlas_compute_row_mask`, prouvés exacts à 100 % sur `20 010` cas aléatoires et aux bornes avec bouclage VRAM) :
+  - `fbatlas_texture_rendered()` (appelé jusqu'à 2× par primitive texturée) remplace le balayage bloc par bloc par un test bitmask sur 32 blocs/mot (avec sortie O(1) quand aucun bloc rendu n'est actif) ;
+  - `fbatlas_flush_render_pass()` efface `STATUS_TEXTURE_READ` de façon creuse via `texture_read_bits` au lieu de balayer les `8 192` blocs (`32 Kio`) ;
+  - `fbatlas_read_texture(Domain_Unscaled)` court-circuite en O(1) les boucles `fbatlas_sync_domain`/`fbatlas_read_domain` répétées sur une fenêtre de texture et une CLUT déjà synchronisées dans la passe courante (invalidation sur toute écriture/résolution/barrière/extension de passe, compteur `tex_read_barrier_gen` garantissant l'ordre exact des barrières palette) ;
+  - `fbatlas_mark_blocks()` passe à l'écriture par mots de ligne 32 bits.
+
+Contrôles :
+- `mednafen_psx_hw_libretro` `0b2e38a4…` (`14 385 600` o) : Mach-O `arm64`, `platform=2`, `fileType=6`, iOS `14.0.0`, `jitInterface` 1, arène `16 Mio`, export `_rewindbox_libretro_jit_install` + ABI libretro complet, `0` nouveau symbole indéfini, `0` avertissement dans `rhi_lib_vulkan.c` ;
+- comparé membre à membre avec `16221889225` (Azahar lot direct 12 + Beetle lot 14), seuls `mednafen_psx_hw_libretro`, `identity.json` et `LIBRETRO_CORES.txt` diffèrent (`azahar_libretro` `2baa29e5…`, `mednafen_psx_libretro` `6d18fbc9…`, `desmume_libretro` `d466d7e5…` et les 241 autres fichiers, soit 244/247 fichiers, sont identiques octet pour octet) ;
+- validation programmatique `libretro_source_collections.verify(spec, macho)` réussie.
+
+Aucune IPA. Gain du lot 15 non mesuré sur iPhone ; tous les axes Beetle PSX HW/SW examinés.
+
 ## Écritures par le chemin C (Lightrec, décembre 2026)
 
 Les écritures compilées ne revalident le code en cache que si le mot écrit appartient à un bloc (bits
