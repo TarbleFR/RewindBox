@@ -1,0 +1,180 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 4761d7297..56d22dcdb 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -7563,10 +7563,13 @@ static int rb_spec_level(void) {
+         int startupFloor = RB_FLOOR_NONE;
+         if (rb_spec_nominal_startup(th, av)) startupFloor = RB_FLOOR_NOMINAL;
+         else if (adaptive && th == 1 && why == RB_SPEC_FAIR && !low) startupFloor = RB_FLOOR_HOT_TIER;
++        else if (adaptive && th == 2 && why == RB_SPEC_HOT && !low &&
++                 av >= rb_spec_min_free() && rb_metal_working_room() && now >= atomic_load(&g_spec_pressure_until))
++            startupFloor = RB_FLOOR_SERIOUS_FG;
+         int was = rb_spec_publish_plan(&g_spec_gate, level, strict ? 2 : 0, startupFloor);
+         if (strict) {
+             static unsigned lastStartup; // rb_kart_sample_mu
+-            unsigned startup = level == RB_SPEC_RUN ? 4u : (startupFloor || level == RB_SPEC_ONE ? 1u : 0u);
++            unsigned startup = level == RB_SPEC_RUN ? 4u : ((startupFloor == RB_FLOOR_HOT_TIER || startupFloor == RB_FLOOR_NOMINAL) || level == RB_SPEC_ONE ? 1u : 0u);
+             if (!prev || was != level || startup != lastStartup)
+                 MLOG("[RB-PSO-WORKERS] thermal=%d startup_limit=%u speculative_limit=%u qos=utility",
+                      th, startup, level == RB_SPEC_HOLD ? 0u : level == RB_SPEC_ONE ? 1u : 2u);
+@@ -18508,14 +18511,28 @@ static void warm_task(WarmTask *t) {
+ }
+ static void warm_task_(WarmTask *t) {
+     BOOL context=rb_warm_context; rb_warm_context=NO;
++    BOOL skipPso = NO;
+     if (rb_gov_on() && t->kind && !t->reference && !context) {
+         uint64_t live[4];
+         unsigned plan = atomic_load(&rb_gov_plan);
+         uint64_t cap = rb_gov_share(plan,RB_GOV_PIPELINE);
+         if (!nvn_rb_pso_snapshot(live) && (live[3] >= cap ||
+-            live[0] + live[1] + live[2] >= rb_gov_pso_count(plan))) { g_warm_done++; return; }
+-    }
+-    if (rb_pso_cap_on() && t->kind && !t->reference && !context && !t->recent) {
++            live[0] + live[1] + live[2] >= rb_gov_pso_count(plan))) skipPso = YES;
++    }
++    if (!skipPso && rb_pso_cap_on() && t->kind && !t->reference && !context && !t->recent) {
++        skipPso = YES;
++    }
++    if (skipPso) {
++        if (atomic_load(&g_wp_phase) == WARM_FRONT) {
++            @autoreleasepool {
++                if (t->kind == 2 && t->key.length) (void)warm_shader(t->key, 5);
++                else if (t->kind == 1 && t->rs.count) {
++                    pso_skey sk; [t->rs[0] getBytes:&sk length:sizeof sk];
++                    if (t->vkey.length) (void)warm_shader(t->vkey, sk.vs_stage);
++                    if (t->fkey.length) (void)warm_shader(t->fkey, sk.fs_stage);
++                }
++            }
++        }
+         g_warm_done++; return;
+     }
+     @autoreleasepool {
+@@ -18702,8 +18719,8 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
+     BOOL thermal = rb_kart_thermal_workers();
+     if (thermal && !migration) {
+         rb_spec_level();
+-        int fair = atomic_load_explicit(&g_spec_why, memory_order_relaxed) == RB_SPEC_FAIR;
+-        workers = MIN(workers, fair ? 2 : 4);
++        int why0 = atomic_load_explicit(&g_spec_why, memory_order_relaxed);
++        workers = MIN(workers, why0 == RB_SPEC_CLEAR ? 4 : why0 == RB_SPEC_FAIR ? 2 : 1);
+     }
+     long frontCount=n;
+     if (migration) {
+@@ -18721,8 +18738,11 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
+     __block _Atomic long next = 0; __block _Atomic int stop = 0;   // stop：到点放行后满核的准备工人不再领新行（剩下的交后台低优先，见下）
+     dispatch_group_t g = dispatch_group_create();
+     qos_class_t frontQos = QOS_CLASS_USER_INITIATED;
+-    if (thermal && !migration && atomic_load_explicit(&g_spec_why, memory_order_relaxed) != RB_SPEC_CLEAR)
+-        frontQos = QOS_CLASS_DEFAULT;
++    if (thermal && !migration) {
++        int why0 = atomic_load_explicit(&g_spec_why, memory_order_relaxed);
++        if (why0 == RB_SPEC_HOT) frontQos = QOS_CLASS_UTILITY;
++        else if (why0 != RB_SPEC_CLEAR) frontQos = QOS_CLASS_DEFAULT;
++    }
+     for (int w = 0; w < workers; w++) {
+         dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, frontQos, 0, ^{
+             for (;;) {
+@@ -18923,6 +18943,40 @@ static void rb_split_manifests(NSArray<NSString *> *paths, NSMutableArray *hot,
+ }
+ static int g_rb_warm_retired; static _Atomic int g_rb_warm_resume;
+ #include "rb_stage_disk.inc"
++static void rb_append_disk_shaders(NSMutableArray<WarmTask *> *tasks, long *lines) {
++    if (!(nvn_rb_thermal_scope() || rb_direct_apple()) || nvn_be_stopping() || dm_gfx_session_stopping()) return;
++    const char *flag = getenv("S2A_RB_STAGE_DISK_WARM"), *all = getenv("S2A_RB_NVN2_DISK_CACHE");
++    if ((flag && !strcmp(flag, "0")) || (!flag && all && !strcmp(all, "0"))) return;
++    const char *path = getenv("DM_MSL_FALLBACK");
++    if (!path || !*path || !strcmp(path, "/dev/null")) return;
++    NSString *root = @(path);
++    NSMutableSet<NSString *> *covered = [NSMutableSet setWithCapacity:tasks.count];
++    for (WarmTask *t in tasks) {
++        if (t->key) [covered addObject:t->key];
++        if (t->vkey) [covered addObject:t->vkey];
++        if (t->fkey) [covered addObject:t->fkey];
++        if (t->tkey) [covered addObject:t->tkey];
++    }
++    NSUInteger orphans = 0;
++    NSArray<NSString *> *keys = rb_disk_stage_candidates(root, covered, NO, &orphans, ^BOOL{ return nvn_be_stopping(); });
++    if (!keys.count || nvn_be_stopping()) return;
++    static const int host[] = {0, 1, 5, 2, 3, 4}; // reflection order: vs, ps, cs, gs, ts, ms
++    const char *xfp = fb_xfp();
++    unsigned long added = 0;
++    for (NSString *key in keys) {
++        if (nvn_be_stopping() || dm_gfx_session_stopping()) break;
++        int st = -1;
++        if (!rb_translation_available(root.fileSystemRepresentation, key, xfp, 1, &st) || st < 0 || st >= 6) continue;
++        WarmTask *t = [WarmTask new];
++        t->kind = 0;
++        t->key = key;
++        t->stage = host[st];
++        [tasks addObject:t];
++        (*lines)++;
++        added++;
++    }
++    if (added) MLOG("pipeline prepare: queued %lu additional on-disk shaders for pre-gameplay preloading (%lu scanned)", added, (unsigned long)keys.count);
++}
+ static void rb_warm_complete_hot(BOOL fg_completed) {
+     NSArray<WarmTask *> *hotTasks = g_rb_prep_hot_tasks;
+     NSArray<NSString *> *coldPaths = g_rb_prep_cold_paths;
+@@ -19048,7 +19102,22 @@ static void warm_start_mode(int resumed) {
+     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ pso_user_seen_load(); });   // the record's dedupe set, off the submit thread (pso_user_seen_load)
+     rb_disk_launch(nil, YES);
+     NSArray<NSString *> *paths = warm_paths(1);
+-    if (!paths) { rb_disk_launch(@[], NO); dm_shader_retranslate_kept(); return; }   // RewindBox (patch 0069): no prewarm, so no warm_finish
++    if (!paths) {
++        if (!resumed && prepare_on() && !rb_ref_path() && rb_startup_tiers()) {
++            long diskLines = 0;
++            NSMutableArray<WarmTask *> *diskTasks = [NSMutableArray array];
++            rb_append_disk_shaders(diskTasks, &diskLines);
++            if (diskLines > 0) {
++                g_warm_t0 = bp_now(); atomic_store(&g_wp_t0, g_warm_t0);
++                atomic_store(&g_warm_running, 1);
++                warm_urgent_index(diskTasks);
++                g_rb_prep_hot_tasks = diskTasks; g_rb_prep_cold_paths = nil; g_rb_prep_seen = nil; g_rb_prep_ref = nil;
++                if (warm_prepare(diskTasks, diskLines, NO)) rb_warm_complete_hot(YES);
++                return;
++            }
++        }
++        rb_disk_launch(@[], NO); dm_shader_retranslate_kept(); return;
++    }   // RewindBox (patch 0069): no prewarm, so no warm_finish
+     g_warm_t0 = bp_now(); atomic_store(&g_wp_t0, g_warm_t0);
+     atomic_store(&g_warm_running, 1);
+     if (rb_ref_path() || (!resumed && prepare_on())) {
+@@ -19060,7 +19129,9 @@ static void warm_start_mode(int resumed) {
+             NSMutableSet *seen = [NSMutableSet set];
+             NSString *ref = [hot.firstObject lastPathComponent];
+             NSString *reference = [ref isEqual:@"pso_reference.tsv"] ? hot.firstObject : nil;
+-            tasks = warm_parse_list(hot, &lines, seen, reference, YES, NO);
++            NSMutableArray<WarmTask *> *hotTasks = [warm_parse_list(hot, &lines, seen, reference, YES, NO) mutableCopy];
++            rb_append_disk_shaders(hotTasks, &lines);
++            tasks = hotTasks;
+             warm_urgent_index(tasks);
+             g_rb_prep_hot_tasks = tasks;
+             g_rb_prep_cold_paths = cold.count ? cold : nil;
+diff --git a/graphics/nvn/gfx/nvn/rb_spec_gate.h b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+index 09e5c5761..0ab8852a8 100644
+--- a/graphics/nvn/gfx/nvn/rb_spec_gate.h
++++ b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+@@ -45,7 +45,7 @@ static inline int rb_spec_thermal_tier(int reason, int thermal, int strict) {
+ // The synchronous foreground preparation (the first submission waits for it)
+ // uses worker 0 under either startup floor. The optional background hot tier
+ // uses it only under the Fair floor, never to grow memory past the Metal room.
+-enum { RB_FLOOR_NONE, RB_FLOOR_HOT_TIER, RB_FLOOR_NOMINAL };
++enum { RB_FLOOR_NONE, RB_FLOOR_HOT_TIER, RB_FLOOR_NOMINAL, RB_FLOOR_SERIOUS_FG };
+ enum { RB_LEASE_OPTIONAL, RB_LEASE_HOT_TIER, RB_LEASE_FOREGROUND };
+ static inline int rb_spec_nominal_startup(int thermal, uint64_t available) {
+     return thermal == 0 && available != UINT64_MAX && available > (UINT64_C(3000) << 20);
+@@ -116,10 +116,14 @@ static inline int rb_spec_admit_startup(rb_spec_gate *gate, int worker, int star
+                    (startup == RB_LEASE_HOT_TIER && gate->startup_floor == RB_FLOOR_HOT_TIER);
+     int fg_fair = startup == RB_LEASE_FOREGROUND &&
+                   gate->startup_floor == RB_FLOOR_HOT_TIER && level == RB_SPEC_HOLD;
++    int fg_serious = startup == RB_LEASE_FOREGROUND &&
++                     gate->startup_floor == RB_FLOOR_SERIOUS_FG && level == RB_SPEC_HOLD;
+     int floor = gate->startup_floor && eligible && worker == 0 && level == RB_SPEC_HOLD;
+     int granted;
+     if (fg_fair) {
+         granted = worker >= 0 && worker < 2 && gate->active < 2;
++    } else if (fg_serious) {
++        granted = worker == 0 && !gate->active;
+     } else {
+         granted = (floor || rb_spec_worker_allowed(level, worker)) && (level == RB_SPEC_RUN || !gate->active) &&
+                   (!limit || gate->active < limit);
