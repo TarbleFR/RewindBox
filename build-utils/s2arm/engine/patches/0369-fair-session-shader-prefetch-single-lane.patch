@@ -1,0 +1,141 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 6f936f7bb..ce1635543 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -7580,6 +7580,44 @@ int rb_kart_try_worker(int *lease) {
+     return !rb_kart_thermal_workers() || rb_spec_take(0,lease);
+ }
+ void rb_spec_done(int *lease) { rb_spec_release(&g_spec_gate, lease); }
++// Session-active shader libraries and lookahead PSOs (shader_prefetch, mtl_shader_ahead_load,
++// shader_urgent, ppq_lane): unlike cold disk-archive speculation, dropping them at thermal state 1
++// (Fair) forces synchronous submit-thread compilation (1-2.8 s freezes) without saving energy.
++// Admit at most 1 bounded utility worker at Fair when headroom/Metal room are healthy and Low Power
++// Mode is off; Serious/Critical (>= 2), low memory, and Low Power Mode remain strictly held.
++static pthread_mutex_t g_rb_fair_session_mu = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t g_rb_fair_session_cv = PTHREAD_COND_INITIALIZER;
++static int g_rb_fair_session_busy;
++static int rb_session_fair_ok(void) {
++    return !nvn_be_stopping() &&
++           atomic_load_explicit(&g_spec_why, memory_order_relaxed) == RB_SPEC_FAIR &&
++           !NSProcessInfo.processInfo.isLowPowerModeEnabled;
++}
++static int rb_session_try_worker(int *lease, int *fair_slot, int wait) {
++    *lease = 0; *fair_slot = 0;
++    if (rb_kart_try_worker(lease)) return 1;
++    if (!rb_session_fair_ok()) return 0;
++    pthread_mutex_lock(&g_rb_fair_session_mu);
++    while (g_rb_fair_session_busy) {
++        if (!wait || !rb_session_fair_ok()) { pthread_mutex_unlock(&g_rb_fair_session_mu); return 0; }
++        rb_cond_wait_for(&g_rb_fair_session_cv, &g_rb_fair_session_mu, 20000000ull);
++    }
++    if (!rb_session_fair_ok()) { pthread_mutex_unlock(&g_rb_fair_session_mu); return 0; }
++    g_rb_fair_session_busy = 1;
++    *fair_slot = 1;
++    pthread_mutex_unlock(&g_rb_fair_session_mu);
++    return 1;
++}
++static void rb_session_done_worker(int *lease, int *fair_slot) {
++    rb_spec_done(lease);
++    if (*fair_slot) {
++        *fair_slot = 0;
++        pthread_mutex_lock(&g_rb_fair_session_mu);
++        g_rb_fair_session_busy = 0;
++        pthread_cond_signal(&g_rb_fair_session_cv);
++        pthread_mutex_unlock(&g_rb_fair_session_mu);
++    }
++}
+ int rb_spec_take_optional(void) {
+     for (;;) {
+         uint64_t ticket = atomic_load(&g_spec_gate.epoch);
+@@ -16649,23 +16687,25 @@ static void ppq_lane(void) {   // a lane: the oldest waiting build, until none i
+     for (;;) {
+         int at = -1; for (int i = 0; i < PSO_PEND_MAX; i++) if (ppq_waiting(i) && (at < 0 || g_ppq[i].seq < g_ppq[at].seq)) at = i;
+         if (at < 0) break;
+-        int lease = 0;
+-        if (!rb_kart_try_worker(&lease)) {
++        int lease = 0, fair_slot = 0;
++        if (!rb_session_try_worker(&lease, &fair_slot, 0)) {
+             // Only unclaimed guesses can be withdrawn. A draw that already
+             // promoted one has set run under this mutex. Future demand can
+             // rebuild from its own descriptor; teardown must not wait on a
+             // queued guess after the last lane exits.
+-            for (int i=0; i<PSO_PEND_MAX; i++) if (ppq_waiting(i)) {
+-                g_ppq[i].d=nil; g_ppq[i].pkey=nil; g_ppq[i].typed_fs=nil;
+-                g_pp[i].used=0;
++            if (g_ppq_lanes <= 1 || !rb_session_fair_ok()) {
++                for (int i=0; i<PSO_PEND_MAX; i++) if (ppq_waiting(i)) {
++                    g_ppq[i].d=nil; g_ppq[i].pkey=nil; g_ppq[i].typed_fs=nil;
++                    g_pp[i].used=0;
++                }
++                pthread_cond_broadcast(&g_pp_cv);
+             }
+-            pthread_cond_broadcast(&g_pp_cv);
+             break;
+         }
+         id d = g_ppq[at].d; NSString *pk = g_ppq[at].pkey; g_ppq[at].d = nil; g_ppq[at].pkey = nil; g_ppq[at].run = 1; g_ppq_lane++;
+         pthread_mutex_unlock(&g_pp_mu);
+         ppq_build(at, d, pk);
+-        rb_spec_done(&lease);
++        rb_session_done_worker(&lease, &fair_slot);
+         pthread_mutex_lock(&g_pp_mu);
+     }
+     g_ppq_lanes--; pthread_mutex_unlock(&g_pp_mu);
+@@ -17606,8 +17646,8 @@ static void shader_urgent(NSString *k, int st) {
+     shq_init(&g_shurg, "dm.nvn.sh-urg", s2a_qos(S2A_QOS_SHADER_URGENT));
+     atomic_fetch_add(&g_shurg_live, 1);
+     shq_async(&g_shurg, k, ^{ @autoreleasepool {
+-        int lease = 0;
+-        if (!atomic_load(&g_shpre_stopping) && rb_kart_try_worker(&lease)) {
++        int lease = 0, fair_slot = 0;
++        if (!atomic_load(&g_shpre_stopping) && rb_session_try_worker(&lease, &fair_slot, 1)) {
+             uint64_t t0 = bp_now();
+             NSString *pc = key ?: [k stringByAppendingString:@"_b"];
+             if (shader_loadable(pc) && (unique ? shader_load_depth(pc, st, 0, depth, NULL, NULL) : shader_load(pc, st, 0))) {
+@@ -17615,7 +17655,7 @@ static void shader_urgent(NSString *k, int st) {
+                 if (!(n & (n - 1)) && n >= 16) MLOG("shader lookahead loads: %llu libraries loaded beside the submit thread for later draws of their submission, %.1f ms in all", (unsigned long long)n, ns / 1e6);
+             }
+         }
+-        rb_spec_done(&lease);
++        rb_session_done_worker(&lease, &fair_slot);
+         if (identity) {
+             os_unfair_lock_lock(&g_shpre_mu);
+             [g_rb_shurg_queued removeObject:identity];
+@@ -17666,15 +17706,15 @@ void mtl_shader_ahead_load(const char *k16, const char *stage) {
+     }
+     shq_init(&g_shurg, "dm.nvn.sh-urg", s2a_qos(S2A_QOS_SHADER_URGENT));
+     shq_async(&g_shurg, k, ^{ @autoreleasepool {
+-        int lease = 0;
+-        if (!atomic_load(&g_shpre_stopping) && rb_kart_try_worker(&lease)) {
++        int lease = 0, fair_slot = 0;
++        if (!atomic_load(&g_shpre_stopping) && rb_session_try_worker(&lease, &fair_slot, 1)) {
+             uint64_t t0 = bp_now();
+             if (shader_loadable(key) && (identity ? shader_load_depth(key, st, 0, depth, NULL, NULL) : shader_load(key, st, 0))) {
+                 uint64_t n = atomic_fetch_add(&g_shahead_n, 1) + 1, ns = atomic_fetch_add(&g_shahead_ns, bp_now() - t0) + (bp_now() - t0);
+                 if (!(n & (n - 1)) && n >= 16) MLOG("RewindBox: libraries of stages translated ahead: %llu loaded beside the submit thread, %.1f ms in all", (unsigned long long)n, ns / 1e6);
+             }
+         }
+-        rb_spec_done(&lease);
++        rb_session_done_worker(&lease, &fair_slot);
+         if (identity) {
+             os_unfair_lock_lock(&g_shpre_mu);
+             [g_rb_shahead_claimed removeObject:identity];
+@@ -17709,8 +17749,8 @@ static void shader_prefetch(NSString *k, int stage_hint, int depth) {
+             st = stage ? stage_of(stage) : -1;
+         }
+         if (st < 0) return;
+-        int lease = 0;
+-        if (!rb_kart_try_worker(&lease)) {
++        int lease = 0, fair_slot = 0;
++        if (!rb_session_try_worker(&lease, &fair_slot, 1)) {
+             os_unfair_lock_lock(&g_shpre_mu);
+             [g_shpre_seen removeObject:idkey];
+             os_unfair_lock_unlock(&g_shpre_mu);
+@@ -17720,7 +17760,7 @@ static void shader_prefetch(NSString *k, int stage_hint, int depth) {
+         NvShader *sh = nil;
+         if (shader_loadable(key)) sh = stage_hint >= 0 ? shader_load_depth(key, st, 0, depth, NULL, NULL) : shader_load(key, st, 0);
+         else atomic_fetch_add_explicit(&g_cold_skips, 1, memory_order_relaxed);
+-        rb_spec_done(&lease);
++        rb_session_done_worker(&lease, &fair_slot);
+         if (!sh) {
+             if (stage_hint >= 0) {
+                 os_unfair_lock_lock(&g_shpre_mu);

@@ -1,0 +1,183 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index ce1635543..39d6bd624 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -4073,7 +4073,9 @@ static void alias_dead_views(void);
+ static void snp_maint(void);   // RewindBox (patch 0071 review): the snapshot pools' sweep and pressure release (defined with fb_prepare)
+ static const char *cctx_snap(void);   // What is in this submission (printed into the failure line on error; defined before nvn_be_exec)
+ static void lc_land(void); static int g_nlc;   // lazy clears waiting (lc_push; fb_prepare lands them before a feedback read)
++static int g_lc_take_kept;   // draw_impl's lc_take kept non-conflicting foreign clears queued for later passes
+ static void lc_land_tex(const tex_t *t1, const tex_t *t2, uint32_t why);
++static void lc_land_rt(const p_set_rt *rt, uint32_t why);
+ // RewindBox (lean 0329): [rb-lc-why] (S2A_RB_PASS_WHY). Why waiting clears (lc_push) land in clear-only passes of their own (lc_land) instead of becoming a later pass's
+ //   load action: the caller names the cause (lc_land_why), lc_land takes it first and counts the passes it opened (g_lc_landed, combined pairs included) and their stored
+ //   bytes (g_bw_store, after sd_finish). Feedback: fb_prepare_ and the 3D copies it asks for (tex3d_prepare). Callers in the .inc files count as other
+@@ -11651,10 +11653,16 @@ static void size_clears(id pd0) {
+ static id rp_begin_ex_(int clear_only) {
+     if (g_enc) return g_enc;
+     RB_PH_SCOPE(RB_PH_PASS);   // RewindBox (lean 0329): [rb-submit-phases]
+-    // Clears still waiting (lc_push) land before any pass opens: they are older than whatever this pass writes. Only a draw used to collect them (lc_take), so a pass opened
+-    //   by a triangle clear (clear_color_tri / clear_ds_tri) or another writer left them waiting until the submission's end, where they wiped what the pass had drawn
+-    //   (11-06 The Legend of Zelda: Skyward Sword HD: full clear to 0 → SetRenderTargets → scissored clear → video quad, the whole screen black). lc_land sets g_nlc to 0 first
+-    if (g_nlc) lc_land_why(RB_LC_WHY_PASS);   // RewindBox (lean 0329): the cause, for [rb-lc-why]
++    // Clears still waiting (lc_push) land before any pass opens unless draw_impl's lc_take already
++    // proved no conflict with R.rt and kept unrelated foreign clears queued for their own target passes.
++    // Triangle clears (clear_color_tri / clear_ds_tri) and clear-only passes have lc_kept == 0 and land
++    // everything first (Skyward Sword HD / t_nvn_lc_order).
++    const int lc_kept = g_lc_take_kept;
++    g_lc_take_kept = 0;
++    if (g_nlc) {
++        if (!clear_only && lc_kept) lc_land_rt(&R.rt, RB_LC_WHY_PASS);
++        else lc_land_why(RB_LC_WHY_PASS);   // RewindBox (lean 0329): the cause, for [rb-lc-why]
++    }
+     memset(g_zskip_cand_ok, 0, sizeof g_zskip_cand_ok);
+     g_enc_mode = clear_only; g_pass_swrite = 0; memset(g_fb_dirty, 0, sizeof g_fb_dirty); g_fb_loaded = 0;
+     if (!R.has_rt) { RED_ONCE(3, "no render target set before the draw"); return nil; }
+@@ -25759,6 +25767,62 @@ static void lc_land_tex(const tex_t *t1, const tex_t *t2, uint32_t why) {
+     lc_land_groups(run, nr, why);
+     if (nk) { memcpy(g_lc, keep, (size_t)nk * sizeof keep[0]); g_nlc = nk; }
+ }
++static void lc_prune_empty(void) {
++    int nk = 0;
++    for (int gi = 0; gi < g_nlc; gi++) {
++        const lc_group *g = &g_lc[gi];
++        int any = g->clear_d || g->clear_s;
++        for (int i = 0; i < 8 && !any; i++) any = g->clear_c[i];
++        if (any) { if (nk != gi) g_lc[nk] = g_lc[gi]; nk++; }
++    }
++    g_nlc = nk;
++}
++static int lc_group_hits_rt(const lc_group *g, const p_set_rt *rt) {
++    if (!rt) return 0;
++    for (int i = 0; i < rt->n && i < 8; i++) if (rt->color[i] && lc_group_hits_tex(g, rt->color[i])) return 1;
++    if (rt->depth && lc_group_hits_tex(g, rt->depth)) return 1;
++    return 0;
++}
++// Selectively land waiting clear groups overlapping any attachment in rt (with transitive alias closure),
++// leaving unrelated foreign target clears queued so their own render passes can adopt them as MTLLoadActionClear.
++static void lc_land_rt(const p_set_rt *rt, uint32_t why) {
++    if (!g_nlc) return;
++    uint8_t hit[LC_MAX] = {0}; int any = 0;
++    for (int gi = 0; gi < g_nlc; gi++) {
++        if (lc_group_hits_rt(&g_lc[gi], rt)) { hit[gi] = 1; any = 1; }
++    }
++    if (!any) return;
++    for (int changed = 1; changed; ) {
++        changed = 0;
++        for (int gi = 0; gi < g_nlc; gi++) if (!hit[gi]) {
++            for (int gj = 0; gj < g_nlc; gj++) if (hit[gj] && lc_groups_overlap(&g_lc[gi], &g_lc[gj])) { hit[gi] = 1; changed = 1; break; }
++        }
++    }
++    if (g_enc) rp_end();
++    lc_group run[LC_MAX], keep[LC_MAX]; int nr = 0, nk = 0;
++    for (int gi = 0; gi < g_nlc; gi++) {
++        if (hit[gi]) run[nr++] = g_lc[gi]; else keep[nk++] = g_lc[gi];
++    }
++    g_nlc = 0;
++    lc_land_groups(run, nr, why);
++    if (nk) { memcpy(g_lc, keep, (size_t)nk * sizeof keep[0]); g_nlc = nk; }
++}
++static int lc_pr_writes_mem(NvProg *pr) {
++    if (!pr) return 1;
++    for (int st = 0; st < 5; st++) {
++        __unsafe_unretained NvShader *sh = pr->sh[st];
++        if (!sh || sh->stage >= 6) continue;
++        for (int i = 0; i < sh->rf.nb; i++) {
++            const nvn_rbind *b = &sh->rf.b[i];
++            if (b->kind == NVN_RB_TEXA || b->kind == NVN_RB_IMGA || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_GMEML) return 1;
++            if (b->rw && (b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_SBUFQ || b->kind == NVN_RB_GMEM || b->kind == NVN_RB_IMG)) {
++                if (b->kind == NVN_RB_SBUFP && b->reg < 32 && (sh->sb_ro >> b->reg & 1)) continue;
++                return 1;
++            }
++        }
++    }
++    return 0;
++}
+ // SetRenderTargets with clears pending and no draw since: the clears wait instead of opening a pass
+ static void lc_push(void) {
+     if (g_nlc == LC_MAX) lc_land_why(RB_LC_WHY_FULL);   // RewindBox (lean 0329): the cause, for [rb-lc-why]
+@@ -25795,9 +25859,11 @@ static int rb_lc_would_take(void) {
+     return 0;
+ }
+ static void rb_lc_sampled_note(int s) { g_rb_lc_cause = s == 1 ? RB_LC_WHY_NOPROG : s == 2 ? RB_LC_WHY_BINDLESS : RB_LC_WHY_SAMPLED; if (s >= 1 && s <= 3 && rb_lc_would_take()) g_rb_lc_attach[s - 1]++; }
+-// The draw about to open a pass: its attachments take the waiting clears of the same subresources (the newest one; the pass's own pending clear is newer still), the rest land first
++// The draw about to open a pass: its attachments take the waiting clears of the same subresources (the newest one; the pass's own pending clear is newer still);
++// non-overlapping foreign clears stay queued for their own target passes unless the draw samples/writes arbitrary memory or special replay/TBDR modes are active.
+ static void lc_take(NvProg *pr) {
+     { const int rb_s = lc_sampled(pr); if (rb_s) { if (rb_pass_why_on()) rb_lc_sampled_note(rb_s); lc_land(); return; } }   // RewindBox (lean 0329): why, for [rb-lc-why]
++    if (lc_pr_writes_mem(pr)) { lc_land_why(RB_LC_WHY_SAMPLED); return; }
+     for (int gi = g_nlc - 1; gi >= 0; gi--) { lc_group *g = &g_lc[gi];
+         for (int i = 0; i < 8; i++) if (g->clear_c[i])
+             for (int j = 0; j < R.rt.n && j < 8; j++) if (R.rt.color[j] && !rt_dup_slot(&R.rt, j) && !nvn_fmt_bc(R.rt.color[j]->d.format) && lc_same(&g->rt, i, &R.rt, j)) {
+@@ -25807,6 +25873,13 @@ static void lc_take(NvProg *pr) {
+             if (g->clear_d) { if (!R.clear_d) { R.clear_d = 1; R.cd = g->cd; } g->clear_d = 0; }
+             if (g->clear_s) { if (!R.clear_s) { R.clear_s = 1; R.cs = g->cs; } g->clear_s = 0; }
+             g_lc_taken++; } }
++    lc_prune_empty();
++    if (!g_nlc) return;
++    if (!tbdr_on() && !g_defer_replaying && !g_fz.active && !g_hoist_n && !g_rlane && !g_rb_shadow_native && !g_geo_program) {
++        lc_land_rt(&R.rt, RB_LC_WHY_FOREIGN);
++        if (g_nlc) g_lc_take_kept = 1;
++        return;
++    }
+     lc_land_why(RB_LC_WHY_FOREIGN);   // RewindBox (lean 0329): clears of other subresources, for [rb-lc-why]
+ }
+ // The operations a waiting clear can wait across: they neither read nor write textures
+@@ -26523,7 +26596,9 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
+     draw_impl(dw,di);
+     g_rb_shadow_draw_ok=saved;
+ }
++static void rb_lc_kept_end(int *p) { if (*p) g_lc_take_kept = 0; }
+ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
++    int rb_lc_scope __attribute__((cleanup(rb_lc_kept_end))) = 1;
+     int prior_rs_scope __attribute__((cleanup(rs_restore_draw_scope))) = g_rs_native_draw;
+     if (rs_on() && rs_retain_on()) {
+         int special = g_geo_program || g_mtk.on || S.tf_on || S.rast_discard ||
+@@ -26531,7 +26606,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+         NvProg *program = !special && S.prog ? prog_get(S.prog) : nil;
+         if (!rs_prepare_work(program, 0)) return;
+     }
+-    if (dw && dw->prim == DM_PRIM_MESH_TASKS && !g_mtk.on) { if (!g_enc) rb_mdx_ahead(); mesh_tasks_draw(dw); return; }   // NVN2 task / mesh draw: binds its stages and comes back with its pixel stage (nvn_geometry.inc). RewindBox (patch 0072): rb_mdx_ahead
++    if (dw && dw->prim == DM_PRIM_MESH_TASKS && !g_mtk.on) { if (g_nlc) lc_land_why(RB_LC_WHY_OTHER); if (!g_enc) rb_mdx_ahead(); mesh_tasks_draw(dw); return; }   // NVN2 task / mesh draw: binds its stages and comes back with its pixel stage (nvn_geometry.inc). RewindBox (patch 0072): rb_mdx_ahead
+     g_udc_precise = 0;   // only this draw's own udc_note_draw may cover its encode (a draw that returned without encoding leaves no stale cover)
+     g_udc_lmap = NULL; g_udc_fsfn = 0;   // the output map is this draw's own too: the one a previous (on-chip read / merged) draw used must not judge the next pass's lookahead (pass_color_unwritten) or a geometry / tessellation draw's writes (11-06 TotK: tiled lights black outside the lit tiles)
+     g_draw_binst = (uint32_t)(dw ? dw->base_instance : di ? di->base_instance : 0);   // c0 + 0x644 of the stages that read the driver segment (encode_args)
+@@ -26539,6 +26614,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+         NvProg *geometry_program = prog_get(S.prog);
+         if (geometry_program && geometry_program->sh[2] && geometry_program->sh[2]->geo_vertices) {
+             if ((dw && dw->mdi_cnt && !mdi_live(dw->mdi_cnt, dw->mdi_i)) || (di && di->mdi_cnt && !mdi_live(di->mdi_cnt, di->mdi_i))) return;
++            if (g_nlc) lc_land_why(RB_LC_WHY_OTHER);
+             if (!g_enc && !g_gr.active) rb_mdx_ahead();   // RewindBox (patch 0072): before the geometry draw's pass (not inside a geometry run, whose lanes a compute would end)
+             draw_widen(geometry_program, dw, di); geo_draw(geometry_program, dw, di); return;
+         }
+@@ -26560,13 +26636,20 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+         }
+     }
+     draw_gs_check(pr);   // a geometry stage left with no function (see prog_fold_gs)
+-    if (S.rast_discard) { if (!S.tf_on && sx_draw(pr, dw, di)) return; tf_draw(pr, dw, di); return; }   // the vertex stage only: transform feedback capture, a vertex shader's storage writes (sx_draw), or nothing (tf_draw)
++    if (S.rast_discard) { if (g_nlc) lc_land_why(RB_LC_WHY_OTHER); if (!S.tf_on && sx_draw(pr, dw, di)) return; tf_draw(pr, dw, di); return; }   // the vertex stage only: transform feedback capture, a vertex shader's storage writes (sx_draw), or nothing (tf_draw)
+     if (g_nubd && (g_enc || ubd_lazy()) && ubd_conflict(pr, dw, di)) { g_ubd_conflicts++; rp_end(); ubd_land(); }   // land the deferred inline updates before this draw (see ubd_conflict)
+     if (zskip_can_draw(pr)) {   // Zero-source skip: the output is always 0, writing 0 over 0, so this draw changes no result (see zskip_can_draw)
+         g_zskip_count++; { static int once; if (!once++) MLOG("zero-source skip: first case pass %llu", g_stat_pass + 1); }
+         PD("N %llu zero-source draw skipped", g_stat_pass + 1); return; }
+     gmem_count_draw(pr);
+-    if (g_nlc && !g_enc) lc_take(pr);   // waiting clears: this pass's load actions, or landed before it (see lc_take)
++    if (g_nlc) {
++        if (!g_enc) lc_take(pr);   // waiting clears: this pass's load actions, or landed before it (see lc_take)
++        else {
++            const int rb_s = lc_sampled(pr);
++            if (rb_s) { if (rb_pass_why_on()) rb_lc_sampled_note(rb_s); lc_land(); }
++            else if (lc_pr_writes_mem(pr)) lc_land_why(RB_LC_WHY_SAMPLED);
++        }
++    }
+     if (!mdx_on && !g_enc) rb_mdx_ahead();   // RewindBox (patch 0072): the pass's masked multi-draws copied before it opens, and before this draw's own GPU copies (tba_prepare, ixc_run): the masking's compute lands the deferred inline updates (enc_c_begin -> ubd_land_compute), which moves g_wr_epoch and would leave the copies made before it stale
+     tba_prepare(pr->sh[0], pr->sh[1], pr->sh[2], pr->sh[3], pr->sh[4], 0);   // #309: unaligned buffer textures read as 2D rows, copied on the GPU before this draw (see tba_ent)
+     if (ixc_wanted(dw, di) && !ixc_find(dw, di)) ixc_run(dw, di);   // indirect quads / fans / 8-bit indices: converted on the GPU before the render pass, at their own place in the replay (see ixc_run)
+@@ -26610,6 +26693,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+     // aborted inside Metal (10-26 test device 2, cold run, frame 1758: SIGABRT under pso_get_ right after two such draws)
+     { int prim = dw ? dw->prim : di->prim;
+       if (prim == 14) {   // S2Arm tessellation: patches（曲面细分）
++          if (g_nlc) lc_land_why(RB_LC_WHY_TESS);
+           { int u = 0; if (g_rt_merged && rb_cont_mode() && rb_cont_reads_rt(pr, &u)) { if (u) g_rb_cont_split_unknown++; else g_rb_cont_split_read++;   // RewindBox (patch 0342 review): tess_draw continues the open pass without the split below
+                 PD("M %llu a tessellation draw in the continued pass may sample an attachment; split here", g_stat_pass); rp_end(); } }
+           rb_dsnap_tess_writes(); draw_widen(pr, dw, di); tess_draw(pr, dw, di); return;

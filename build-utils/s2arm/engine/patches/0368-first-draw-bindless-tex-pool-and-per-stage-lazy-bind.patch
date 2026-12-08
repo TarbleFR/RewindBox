@@ -1,0 +1,317 @@
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index d9e2eebce..3caa32a9b 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -1078,22 +1078,24 @@ const prog_t *nvn_prog_snap_get(uint64_t serial, uint8_t keys[6][8], uint8_t *ok
+     return &e->snap;
+ }
+ int nvn_prog_snap_fill_pair(const prog_t *snapshot, const uint8_t keys[6][8]) {
+-    if (!snapshot || snapshot->nstage != 2 ||
++    if (!snapshot || (snapshot->nstage != 1 && snapshot->nstage != 2) ||
+         nvn_prog_snap_get(snapshot->serial, NULL, NULL, NULL) != snapshot) return 0;
+-    // Recording another bind can also publish keys. The pair is one decision:
+-    // on a conflict neither half is added to the immutable serial snapshot.
++    const unsigned n = snapshot->nstage;
++    const uint8_t want = (uint8_t)((1u << n) - 1u);
++    // Recording another bind can also publish keys. The update is one decision:
++    // on a conflict no half is added to the immutable serial snapshot.
+     pthread_mutex_lock(&g_ps_mu);
+     psnap_ent *entry = ps_find(atomic_load_explicit(&g_ps_tab, memory_order_relaxed), snapshot->serial);
+     const prog_keys_t *old = atomic_load_explicit(&entry->ks, memory_order_relaxed);
+     int valid = 1;
+-    for (unsigned i = 0; i < 2; ++i)
++    for (unsigned i = 0; i < n; ++i)
+         if ((old->ok & (1u << i)) && memcmp(old->key[i], keys[i], 8)) valid = 0;
+-    if (valid && (old->ok & 3) != 3) {
++    if (valid && (old->ok & want) != want) {
+         prog_keys_t *next = malloc(sizeof *next);
+         if (next) {
+             *next = *old;
+-            memcpy(next->key, keys, 2 * sizeof next->key[0]);
+-            next->ok |= 3;
++            memcpy(next->key, keys, n * sizeof next->key[0]);
++            next->ok |= want;
+             atomic_store_explicit(&entry->ks, next, memory_order_release);
+         } else valid = 0;
+     }
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index c906cc828..6f936f7bb 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -13237,9 +13237,20 @@ static int rb_first_stage_ro(NSDictionary *j, int stage) {
+         if (![k isKindOfClass:NSString.class] || ![t isKindOfClass:NSString.class] ||
+             (b[@"atomic"] && (![b[@"atomic"] isKindOfClass:NSNumber.class] || [b[@"atomic"] boolValue])) ||
+             (b[@"rw"] && (![b[@"rw"] isKindOfClass:NSNumber.class] || [b[@"rw"] boolValue]))) return 0;
+-        // Dsh.PoolArrays emits dm_pool_mark for sampled texture pools: the shader
+-        // writes a residency-feedback bitmap through a nested GPU address.
+-        if ([k isEqual:@"tex_pool"]) return 0;
++        // Dsh.PoolArrays emits dm_pool_mark for sampled texture pools, which only marks our host residency
++        // feedback bitmap (never guest memory). Skipping a single cold first draw leaves no guest side effect.
++        if ([k isEqual:@"tex_pool"]) {
++            t=b[@"elem"];
++            if (![t isKindOfClass:NSString.class]) return 0;
++            if (([t hasPrefix:@"texture"] || [t hasPrefix:@"depth"]) &&
++                (![t containsString:@"access::"] || [t containsString:@"access::sample>"] || [t containsString:@"access::read>"]) &&
++                ![t containsString:@"access::write"] && ![t containsString:@"access::read_write"]) continue;
++            return 0;
++        }
++        if ([k isEqual:@"ubo_ptr"]) {
++            if ([t hasPrefix:@"const device "] || [t hasPrefix:@"constant "]) continue;
++            return 0;
++        }
+         if ([k isEqual:@"samp_pool"]) {
+             t=b[@"elem"];
+             if (![t isEqual:@"sampler"]) return 0;
+@@ -13742,11 +13753,25 @@ static int rb_program_stage_resident(NSString *key, NSString *stage, int depth)
+     return resident;
+ }
+ static const prog_t *g_rb_first_live, *g_rb_first_snap;
++static const prog_t *g_rb_first_st_live[2], *g_rb_first_st_snap[2];
++static const prog_t g_rb_first_pair_prog;
++static int g_rb_first_mat;
++static void rb_first_materialize_pair(void);
+ static int rb_first_still_bound(const prog_t *cp);
+ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only on the submit thread
++    if (cp==&g_rb_first_pair_prog) {
++        rb_first_materialize_pair();
++        cp=S.prog;
++        if (!cp || cp==&g_rb_first_pair_prog) return nil;
++    }
+     if (cp==g_rb_first_live && cp && g_rb_first_snap &&
+         (cp->serial!=g_rb_first_snap->serial || cp->magic!=MAGIC('P','R','O','G')) &&
+         rb_first_still_bound(cp)) cp=g_rb_first_snap;
++    else if (cp) for (int st=0;st<2;st++) {
++        if (cp==g_rb_first_st_live[st] && g_rb_first_st_snap[st] &&
++            (cp->serial!=g_rb_first_st_snap[st]->serial || cp->magic!=MAGIC('P','R','O','G')) &&
++            !g_look && S.bst[st]==cp && S.bser[st]==g_rb_first_st_snap[st]->serial) { cp=g_rb_first_st_snap[st]; break; }
++    }
+     prog_t *p = (prog_t *)cp;
+     uint64_t gen = g_ser_gen;
+     if (p == g_prog_last_ptr && p->serial == g_prog_last_serial && gen == g_prog_last_gen && g_prog_last) return g_prog_last;
+@@ -15481,6 +15506,61 @@ static const prog_t *rb_first_bind_snapshot(const prog_t *p, int stages) {
+     prog_keys_put(snap,keys,ok);
+     return snap;
+ }
++static int rb_first_replay_stage_key(const prog_t *live, const prog_t *snap, uint8_t key[8], int *out_stage) {
++    if (!nvn_prog_snap_fill_pair || live == snap || !nvn2_on() ||
++        !rb_pacing_setting(&g_rb_first_replay_keys_option, "S2A_RB_FIRST_DRAW_REPLAY_KEYS")) return 0;
++    prog_t program;
++    if (!rb_first_read(live, &program, sizeof program) || program.magic != MAGIC('P','R','O','G') ||
++        !program.serial || program.serial != snap->serial || program.nstage != 1 ||
++        program.sd[0].data != snap->sd[0].data) return 0;
++    uint8_t ctl[0xd8];
++    if (!rb_first_read(program.sd[0].control, ctl, sizeof ctl) || !nvn2_ctl(ctl) || ctl[0x56] > 1) return 0;
++    uint32_t size = nvn2_code_len(ctl);
++    if (!program.sd[0].data || !size || size > (1u << 20)) return 0;
++    uint8_t *code = malloc(size);
++    if (!code) return 0;
++    int complete = rb_first_read((const void *)(uintptr_t)program.sd[0].data, code, size) &&
++                   rb_code_set(code, size);
++    if (complete) nvn2_key(ctl, code, key);
++    free(code);
++    if (!complete) return 0;
++    prog_t now;
++    if (!rb_first_read(live, &now, sizeof now) || now.serial != program.serial ||
++        now.nstage != 1 || now.magic != program.magic ||
++        memcmp(&now.sd[0], &program.sd[0], sizeof now.sd[0])) return 0;
++    *out_stage = ctl[0x56];
++    return 1;
++}
++static const prog_t *rb_first_bind_stage_snapshot(const prog_t *p, int stages, int *out_stage) {
++    *out_stage = -1;
++    if (!rb_first_draw_on() || !rb_observed_workers_on() || g_rb_first_mat || !p->serial || p->nstage != 1 ||
++        !(stages & 3) || !nvn_prog_snap_get || serial_get(p->serial)) return NULL;
++    uint8_t keys[6][8], ok=0;
++    const prog_t *snap=nvn_prog_snap_get(p->serial,keys,&ok,NULL);
++    if (!snap || snap->nstage != 1) return NULL;
++    int recover = (ok & 1) == 0, st = -1;
++    if (recover && !rb_first_replay_stage_key(p, snap, keys[0], &st)) return NULL;
++    int mask=0;
++    if (prog_look_mask(p,&mask,recover ? keys : NULL) && (mask==1 || mask==2)) st = mask == 1 ? 0 : 1;
++    else if (st < 0) {
++        if (!rb_first_recovery() || recover || p!=snap) return NULL;
++        char hex[17];
++        for (int j=0;j<8;j++) snprintf(hex+2*j,3,"%02x",keys[0][j]);
++        st = rb_first_reflected_stage([@(hex) stringByAppendingString:@"_b"]);
++    }
++    if (st < 0 || st > 1 || !(stages & (1 << st))) return NULL;
++    if (recover && !nvn_prog_snap_fill_pair(snap, keys)) return NULL;
++    ok |= 1;
++    (void)prog_peek(p);
++    prog_keys_put(snap,keys,ok);
++    *out_stage = st;
++    return snap;
++}
++static int rb_first_stage_lazy(int st) {
++    return !g_look && !g_rb_first_mat && S.bst[st] && g_rb_first_st_snap[st] &&
++           S.bst[st]==g_rb_first_st_live[st] && S.bser[st]==g_rb_first_st_snap[st]->serial &&
++           !serial_get(S.bser[st]);
++}
+ static void rb_look_before_load(const prog_t *p);   // RewindBox (patch 0085): defined after the lookahead (pso_predict_rest_)
+ static const prog_t *bind_stages(const prog_t *p, int stages) {
+     // A program binds only the stages it has shaders for: Taiko no Tatsujin (0100383012646000, 10-30) makes one program per stage and binds each with
+@@ -15500,11 +15580,21 @@ static const prog_t *bind_stages(const prog_t *p, int stages) {
+     } else
+     if (p) {
+         if (p==g_rb_first_live && g_rb_first_snap && p->serial!=g_rb_first_snap->serial) g_rb_first_live=g_rb_first_snap=NULL;
++        for (int st=0;st<2;st++) if (p==g_rb_first_st_live[st] && g_rb_first_st_snap[st] && p->serial!=g_rb_first_st_snap[st]->serial) g_rb_first_st_live[st]=g_rb_first_st_snap[st]=NULL;
+         rb_look_before_load(p);
+         const prog_t *lazy=rb_first_bind_snapshot(p,stages);
+-        if (lazy) { g_rb_first_live=p; g_rb_first_snap=lazy; }
+-        else { __unsafe_unretained NvProg *pr=prog_get(p);
+-            if (pr && !pr->unres && pr->smask) stages &= pr->smask | ~0x3; }
++        if (lazy) { g_rb_first_live=p; g_rb_first_snap=lazy; g_rb_first_st_live[0]=g_rb_first_st_live[1]=g_rb_first_st_snap[0]=g_rb_first_st_snap[1]=NULL; }
++        else {
++            int lazy_st=-1;
++            const prog_t *slazy=rb_first_bind_stage_snapshot(p,stages,&lazy_st);
++            if (slazy && lazy_st>=0) {
++                stages &= (1 << lazy_st) | ~0x3;
++                g_rb_first_st_live[lazy_st]=p; g_rb_first_st_snap[lazy_st]=slazy;
++            } else {
++                __unsafe_unretained NvProg *pr=prog_get(p);
++                if (pr && !pr->unres && pr->smask) stages &= pr->smask | ~0x3;
++            }
++        }
+     }   // RewindBox (patch 0085): rb_look_before_load
+     for (int st = 0; st < 5; st++) if (stages >> st & 1) { S.bst[st] = p; S.bser[st] = p ? p->serial : 0; }
+     // A stage this bind leaves alone still names the program of an earlier bind, maybe from an earlier submission: the game may have finalized or reused that object since, and
+@@ -15517,6 +15607,8 @@ static const prog_t *bind_stages(const prog_t *p, int stages) {
+     if (!v) return NULL;
+     int same = 1; for (int st = 1; st < 5; st++) if (S.bst[st] && S.bst[st] != v) same = 0;
+     if (same && S.bst[1] == v) return v;
++    if (!g_look && !g_rb_first_mat && !S.bst[2] && !S.bst[3] && !S.bst[4] && (rb_first_stage_lazy(0) || rb_first_stage_lazy(1)))
++        return &g_rb_first_pair_prog;
+     prog_t *cp = g_bind_cache.cp; const prog_t *(*ck)[5] = g_bind_cache.ck; uint64_t (*cs)[5] = g_bind_cache.cs; int ncp = g_bind_cache.ncp;
+     for (int i = 0; i < ncp; i++) {
+         int hit = 1; for (int st = 0; st < 5 && hit; st++) hit = ck[i][st] == S.bst[st] && (!S.bst[st] || cs[i][st] == S.bst[st]->serial);
+@@ -15535,6 +15627,15 @@ static const prog_t *bind_stages(const prog_t *p, int stages) {
+     { static int once; if (!once++) MLOG("per-stage program binding: first combined program (vertex %s fragment %s)", o->sh[0] ? o->sh[0]->key : "-", o->sh[1] ? o->sh[1]->key : "-"); }
+     return &cp[i];
+ }
++static void rb_first_materialize_pair(void) {
++    if (S.prog != &g_rb_first_pair_prog || g_rb_first_mat) return;
++    g_rb_first_mat = 1;
++    S.prog = bind_stages(NULL, 0);
++    g_pso_dirty = 1;
++    g_rb_first_mat = 0;
++    g_rb_first_st_live[0] = g_rb_first_st_live[1] = NULL;
++    g_rb_first_st_snap[0] = g_rb_first_st_snap[1] = NULL;
++}
+ // S.prog after S was copied back from a saved state (the precompile prediction, the fusion probe and redraw, deferred draws). A combined program is a slot of the ring above, and binds
+ // replayed after the save can give the slot the saved pointer names to another combination. AI: THE SOMNIUM FILES (Unity 2017.4) binds its vertex and fragment programs apart; the
+ // prediction over a 280-draw submission (pso_predict_rest) made more than NCMP combinations, and the draw after it ran Legacy Shaders/VertexLit's shadow vertex shader with
+@@ -15546,6 +15647,9 @@ static void prog_resolve(void) {
+ }
+ static void state_reset(void) {
+     memset(&S, 0, sizeof S);
++    g_rb_first_live = g_rb_first_snap = NULL;
++    g_rb_first_st_live[0] = g_rb_first_st_live[1] = NULL;
++    g_rb_first_st_snap[0] = g_rb_first_st_snap[1] = NULL;
+     g_pso_dirty = g_dss_dirty = 1;
+     for (int i = 0; i < 8; i++) S.blend[i] = (blend_st){i, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO, NVN_BLEND_EQUATION_ADD, NVN_BLEND_EQUATION_ADD};
+     S.color = (color_st){0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS}; S.chmask.mask = 0xffffffffu;
+@@ -21264,7 +21368,7 @@ static void rt_sub(const p_set_rt *r, int k, uint64_t *ser, int *lv, int *sl);
+ //   (shader_get), and on the submit thread at that. Super Mario Party (11-02, pso_1102, frame 953): a lookahead through prog_get loaded the libraries of the rest of the submission
+ //   first, the first draw's wait came to 8.5 s and the frame to 38 s (68 libraries)
+ static __unsafe_unretained NvProg *prog_peek_jobs(const prog_t *p, int referenced) {
+-    if (!p) return nil;
++    if (!p || p == &g_rb_first_pair_prog) return nil;
+     __unsafe_unretained NvProg *have = p->serial ? serial_get(p->serial) : nil;
+     if (have) return have;
+     int ok = p->nstage > 0, dz = atomic_load(&g_depth_zero), nm = 0, nu = 0; NSString *mk[6]; int ms[6]; unsigned ui[6]; char uk[6][17];
+@@ -26271,6 +26375,51 @@ static int rb_first_library_pair(rb_material_pair pair, NSString * __strong cons
+     return 1;
+ }
+ static int rb_first_skip_libraries(const p_draw_idx *di) {
++    if (S.prog == &g_rb_first_pair_prog) {
++        if (!S.bst[0] || !S.bst[1] || S.bst[2] || S.bst[3] || S.bst[4] || !S.bser[0] || !S.bser[1]) return 0;
++        __unsafe_unretained NvProg *loaded[2] = { serial_get(S.bser[0]), serial_get(S.bser[1]) };
++        if (loaded[0] && loaded[1]) return 0;
++        NSString *names[2] = { nil, nil };
++        rb_material_pair pair = {0};
++        int blocked = -1;
++        for (int st = 0; st < 2; st++) {
++            if (loaded[st]) {
++                __unsafe_unretained NvShader *sh = loaded[st]->sh[st];
++                if (!sh || sh->stage != st || !sh->key[0]) { blocked = RB_FIRST_REFLECTION; continue; }
++                names[st] = @(sh->key);
++                uint64_t parsed = strtoull(sh->key, NULL, 16), value = parsed ? parsed : 1;
++                if (!st) pair.vs = value; else pair.fs = value;
++                continue;
++            }
++            const prog_t *snap = (S.bst[st] == g_rb_first_st_live[st] && g_rb_first_st_snap[st] && S.bser[st] == g_rb_first_st_snap[st]->serial)
++                                 ? g_rb_first_st_snap[st] : (nvn_prog_snap_get ? nvn_prog_snap_get(S.bser[st], NULL, NULL, NULL) : NULL);
++            uint8_t md[8]; char key[17];
++            if (!snap || snap->nstage != 1 || !prog_key(snap, 0, md)) { blocked = RB_FIRST_REFLECTION; continue; }
++            for (int j = 0; j < 8; j++) snprintf(key + 2 * j, 3, "%02x", md[j]);
++            NSString *base = @(key), *full = [base stringByAppendingString:@"_b"], *stage = shmap_stage(base);
++            int got = stage ? stage_of(stage) : rb_first_reflected_stage(full);
++            if (got != st) {
++                if (!stage && got == -1 && rb_first_recovery() && dm_shader_ahead) {
++                    prog_t live;
++                    if (S.bst[st] != snap && rb_first_read(S.bst[st], &live, sizeof live) &&
++                        live.magic == MAGIC('P','R','O','G') && live.serial == snap->serial &&
++                        live.nstage == 1 && live.sd[0].data == snap->sd[0].data)
++                        dm_shader_ahead(key, live.sd[0].data, live.sd[0].control);
++                }
++                if (blocked != RB_FIRST_STORAGE) blocked = rb_first_proof_failure(got);
++                continue;
++            }
++            names[st] = full;
++            uint64_t parsed = strtoull(key, NULL, 16), value = parsed ? parsed : 1;
++            if (!st) pair.vs = value; else pair.fs = value;
++        }
++        if (blocked >= 0) {
++            if (rb_first_recovery()) for (int st = 0; st < 2; st++)
++                if (names[st] && !loaded[st]) rb_observed_shader(names[st], st, atomic_load(&g_depth_zero));
++            return rb_first_reject(blocked);
++        }
++        return rb_first_library_pair(pair, names, rb_observed_shader, di);
++    }
+     const prog_t *p=g_rb_first_snap;
+     if (!p || S.prog!=g_rb_first_live || S.bst[0]!=S.prog || S.bst[1]!=S.prog ||
+         S.bser[0]!=p->serial || S.bser[1]!=p->serial) return 0;
+@@ -26319,11 +26468,12 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di);
+ static void draw(const p_draw *dw, const p_draw_idx *di) {
+     RB_PH_SCOPE(RB_PH_DRAW);   // RewindBox (lean 0329): [rb-submit-phases], to every return
+     p_draw_idx shape;
+-    if (g_rb_first_snap && rb_first_draw_on() && rb_observed_workers_on() &&
++    if ((g_rb_first_snap || S.prog == &g_rb_first_pair_prog) && rb_first_draw_on() && rb_observed_workers_on() &&
+         rb_first_skip_libraries(rb_first_shape(dw,di,&shape))) {
+         g_udc_precise=0; g_udc_lmap=NULL; g_udc_fsfn=0; g_mdxc.next=NULL;
+         return;
+     }
++    if (S.prog == &g_rb_first_pair_prog) rb_first_materialize_pair();
+     int descriptor_scope __attribute__((cleanup(rs_descriptor_scope_end))) = rs_descriptor_scope_begin();
+     if (!rb_shadow_on()) { draw_impl(dw,di); return; }
+     int saved=g_rb_shadow_draw_ok;
+diff --git a/graphics/nvn/gfx/nvn/nvn_xqueue.inc b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+index ff8365916..89d052f3b 100644
+--- a/graphics/nvn/gfx/nvn/nvn_xqueue.inc
++++ b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+@@ -158,6 +158,7 @@ static void xq_vbuf_save(xq_state *x, int slot) {
+     if (old) { x->vb[slot] = (xq_vbuf){lo, hi, old->base, old->gpu, old->buf}; xq_buf_hold_add(old->buf); }
+ }
+ static void *xq_state_save_at(int before_begin) {
++    if (!before_begin && S.prog == &g_rb_first_pair_prog) rb_first_materialize_pair();
+     size_t k = before_begin ? 0 : g_rc_npend, n = sizeof(xq_state) + k * sizeof(uint64_t); xq_state *x = calloc(1, n); if (!x) MDIE("no memory for a parked queue's state");
+     memcpy(&x->s, &S, sizeof S); memcpy(&x->r, &R, sizeof R); x->rc_skip = before_begin ? 0 : g_rc_skip; x->nrc = k; if (k) memcpy(x->rc, g_rc_pend, k * sizeof(uint64_t));
+     for (int i = 0; i < 16; i++) xq_vbuf_save(x, i);
+diff --git a/graphics/nvn/tests/rb_first_draw_flight.inc b/graphics/nvn/tests/rb_first_draw_flight.inc
+index 02bedf72a..06e3fe0c4 100644
+--- a/graphics/nvn/tests/rb_first_draw_flight.inc
++++ b/graphics/nvn/tests/rb_first_draw_flight.inc
+@@ -130,8 +130,11 @@ static void rb_test_first_draw(void) {
+               "a verified stage is usable before its shader-map registration");
+         j[@"bindings"]=@[@{@"kind":@"sbuf",@"msl_type":@"device uint *",@"rw":@YES}];
+         CHECK(!rb_first_stage_ro(j,st) && rb_first_stage_storage(j),"stage %d storage write is critical",st);
+-        j[@"bindings"]=@[@{@"kind":@"tex_pool",@"msl_type":@"constant spvPool_t*",@"elem":@"texture2d<float>"}];
+-        CHECK(!rb_first_stage_ro(j,st),"texture pool writes its residency feedback even when sampling only");
++        j[@"bindings"]=@[@{@"kind":@"tex_pool",@"msl_type":@"constant spvPool_t*",@"elem":@"texture2d<float>"},
++                         @{@"kind":@"ubo_ptr",@"msl_type":@"const device uint*"}];
++        CHECK(rb_first_stage_ro(j,st),"read-only texture pool and ubo_ptr are eligible (dm_pool_mark is host residency feedback only)");
++        j[@"bindings"]=@[@{@"kind":@"tex_pool",@"msl_type":@"constant spvPool_t*",@"elem":@"texture2d<float, access::write>"}];
++        CHECK(!rb_first_stage_ro(j,st),"writable texture pool element is not eligible");
+         j[@"bindings"]=@[@{@"kind":@"unknown",@"msl_type":@"constant uint*"}];
+         CHECK(!rb_first_stage_ro(j,st),"unknown stage resource fails closed");
+     }

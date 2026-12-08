@@ -1,0 +1,45 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 39d6bd624..8c74c4964 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -27418,8 +27418,8 @@ static int disp_ranges(NvShader *cs, int indirect, disp_rng *o) {   // 1 with th
+     if (!cs || indirect || !disp_mode()) return 0;
+     for (int i = 0; i < cs->rf.nb; i++) { const nvn_rbind *b = &cs->rf.b[i];
+         switch (b->kind) {
+-            case NVN_RB_SUPPORT: case NVN_RB_C1: case NVN_RB_UBOLEN: case NVN_RB_SBSZ: case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_SAMPI: case NVN_RB_SAMPU: case NVN_RB_SAMPP: case NVN_RB_PUSH: case NVN_RB_LB: case NVN_RB_DRV0: case NVN_RB_DRV2: break;   // host tables and samplers
+-            case NVN_RB_TEXP: {   // Switch 2 bindless texture pool: read-only unless marked writable
++            case NVN_RB_SUPPORT: case NVN_RB_C1: case NVN_RB_UBOLEN: case NVN_RB_SBSZ: case NVN_RB_UVX: case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_SAMPI: case NVN_RB_SAMPU: case NVN_RB_SAMPP: case NVN_RB_SAMPA: case NVN_RB_SAMPD: case NVN_RB_PUSH: case NVN_RB_LB: case NVN_RB_DRV0: case NVN_RB_DRV2: break;   // host tables and samplers
++            case NVN_RB_TEXP: case NVN_RB_TEXA: case NVN_RB_TEXD: {   // Switch 2 bindless/dynamic texture pools/arrays: read-only unless marked writable
+                 if (b->rw) return 0;
+                 o->reads_texp = 1;
+                 break; }
+@@ -27486,21 +27486,24 @@ static int disp_ranges(NvShader *cs, int indirect, disp_rng *o) {   // 1 with th
+ static int disp_hits(const disp_rng *rg) {   // whether this dispatch must come after the operations since the last barrier (or its ranges do not fit the tables)
+     if (g_bw_n == 1 && g_bw_lo[0] == 0 && g_bw_hi[0] == ~0ull) return 1;   // "everything written" wildcard
+     if (g_dw_ser_n + rg->nws > DW_MAX || g_dr_ser_n + rg->nrs > DW_MAX) return 1;
+-    if ((rg->reads_texp && (g_bw_n || g_dw_ser_n)) || (rg->nws && g_dr_texp)) return 1;
+-    for (int i = 0; i < rg->nrs; i++) if (dw_ser_hit(rg->rser[i])) return 1;
+-    for (int i = 0; i < rg->nws; i++) if (dw_ser_hit(rg->wser[i]) || dr_ser_hit(rg->wser[i])) return 1;
+-    if (disp_mode() == 2) {   // against copies by ranges; against earlier dispatches by game barrier + actual range overlap (wait_event/wait_sync always force barrier)
++    if (disp_mode() == 2) {   // against copies by ranges; against earlier dispatches by game barrier + actual range/texture overlap (wait_event/wait_sync always force barrier)
+         if (g_dsp_game_bar >= 2) return 1;
+         if (g_dw_n + rg->nw > DW_MAX || g_dr_n + rg->nr > DW_MAX) return 1;
++        if (rg->reads_texp && g_bw_n) return 1;
+         for (int i = 0; i < rg->nr; i++) if (bw_hit(rg->rlo[i], rg->rhi[i])) return 1;
+         for (int i = 0; i < rg->nw; i++) if (bw_hit(rg->wlo[i], rg->whi[i]) || br_hit(rg->wlo[i], rg->whi[i])) return 1;
+         if (g_dsp_game_bar) {
+-            if (rg->reads_texp && g_dw_n) return 1;
++            if ((rg->reads_texp && (g_dw_n || g_dw_ser_n)) || (rg->nws && g_dr_texp)) return 1;
++            for (int i = 0; i < rg->nrs; i++) if (dw_ser_hit(rg->rser[i])) return 1;
++            for (int i = 0; i < rg->nws; i++) if (dw_ser_hit(rg->wser[i]) || dr_ser_hit(rg->wser[i])) return 1;
+             for (int i = 0; i < rg->nr; i++) if (dw_hit(rg->rlo[i], rg->rhi[i])) return 1;
+             for (int i = 0; i < rg->nw; i++) if (dw_hit(rg->wlo[i], rg->whi[i]) || dr_hit(rg->wlo[i], rg->whi[i])) return 1;
+         }
+         return 0;
+     }
++    if ((rg->reads_texp && (g_bw_n || g_dw_ser_n)) || (rg->nws && g_dr_texp)) return 1;
++    for (int i = 0; i < rg->nrs; i++) if (dw_ser_hit(rg->rser[i])) return 1;
++    for (int i = 0; i < rg->nws; i++) if (dw_ser_hit(rg->wser[i]) || dr_ser_hit(rg->wser[i])) return 1;
+     if (g_bw_n + rg->nw > BW_MAX || g_br_n + rg->nr > BW_MAX) return 1;
+     for (int i = 0; i < rg->nr; i++) if (bw_hit(rg->rlo[i], rg->rhi[i])) return 1;
+     for (int i = 0; i < rg->nw; i++) if (bw_hit(rg->wlo[i], rg->whi[i]) || br_hit(rg->wlo[i], rg->whi[i])) return 1;
