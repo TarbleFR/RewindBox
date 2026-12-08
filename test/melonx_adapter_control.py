@@ -101,7 +101,8 @@ ORDER = ('adapt_pipeline_warmup_parity', 'adapt_device_short_trim', 'adapt_molte
          'adapt_shader_fixes_lean_compute_priority_and_launch_speed',
          'adapt_vertex_canonical_key_inline_auto_and_gpu_allocs',
          'adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io',
-         'adapt_shader_spec_lean_bindings_and_buffer_alloc_trims')
+         'adapt_shader_spec_lean_bindings_and_buffer_alloc_trims',
+         'adapt_inline_texture_binding_buffer_hits_and_inline_pool_owner')
 
 
 def sha(path: Path) -> str:
