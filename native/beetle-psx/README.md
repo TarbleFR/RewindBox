@@ -654,6 +654,27 @@ Contrôles :
 
 Aucune IPA. Gain du lot 13 non mesuré sur iPhone.
 
+## Observation physique IPA 902 et optimisation directe ×16 — lot 14 (8 décembre 2026)
+
+**Observation physique IPA 902 (`16203895915`, lots 1–13, Live Debug `c7233ff9` segment 7 arrêté, Crash Bandicoot PAL ×16 `8192×4096` avec Lightrec JIT 2 ouvriers, `14 147` trames PAL)** :
+- `avg. IPI` Lightrec abaissé de `9,84` à **`8,598`** (`−12,6 %`), remise directe Metal `direct=600/600` sur chaque fenêtre de jeu ;
+- Bonus Round (W7) verrouillé à **`50,00 Hz`** (`fence_wait_ms` `1,85 ms`) ;
+- Native Fortress (W4/W5/W8/W9) entre **`45,3` et `46,3 Hz`** (`fence_wait_ms` `17–21 ms`), corrélé (`1,000`) aux pics `[hdcache] alloc` `+224/+240/+256 Mio` (`512×448/480/512 × 16`) causés par le repli `!use_redirect` vers `scaled_framebuffer` (avec `VK_IMAGE_USAGE_STORAGE_BIT`, coupant la compression LCC du GPU Apple) et par la copie de scanout `128 Mio → 128 Mio` (`vkCmdCopyImage`).
+
+**Correctif lot 14 (`59e18b06…`, `rhi/rhi_lib_vulkan.c` seul modifié par rapport au lot 13)**, commit `845cc4c2f`, compilé sur iOS (`ios-arm64`) par [run 48165714130](https://github.com/TarbleFR/RewindBox/actions/runs/48165714130) (`13m43s`, 0 erreur, 0 avertissement dans `rhi_lib_vulkan.c`). Collection **`16220956236`** vérifiée et épinglée :
+- **Couverture opaque par polygones convexes (`renderer_rasterize_opaque_convex_poly`)** : rastériseur conservateur en double précision (`eps = 1e-4*(|nx|+|ny|)`) branché sur `renderer_track_opaque_quad` (quads convexes `v0→v1→v3→v2` + repli 2 triangles) et `renderer_track_opaque_triangle`, validé à 0 faux positif sur 15 000 tests.
+- **Découpe anti-fusion tampons A/B (`fbatlas_write_fragment`)** : ferme une passe de taille écran (`w >= 256`, `160 <= h <= 256`) lorsqu'un dessin disjoint porterait l'emprise verticale `> 256`, évitant les fusions `512×448/480/512`.
+- **`scaled_framebuffer` compatible LCC (`resolve_to_scaled_frag_spv`, `renderer_ensure_scaled_fb_storage`)** : suppression de `VK_IMAGE_USAGE_STORAGE_BIT` lorsque `msaa == 1` ; `renderer_flush_resolves` exécute une passe fragment unique (shader SPIR-V 1.0 de 332 mots validé bit-exact `0,0 ULP` par rapport à `abgr1555()` sur 20 009 valeurs VRAM 32 bits, regroupement des blocs `8×8` en bandes horizontales, `LOAD_OP_DONT_CARE` sur couverture pleine) et promotion paresseuse `STORAGE_BIT` uniquement aux deux sites rares de blit compute (`renderer_flush_blit` et `renderer_blit_vram` auto-recouvrant).
+- **Scanout zéro copie pour `RedirectSlot` (`can_borrow_ring`, `zero_copy`)** : ajout de `VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT` + `Layout_General` sur les images `scanout_ring` compatibles (`LibretroVulkanRenderer.m` accepte `VK_IMAGE_LAYOUT_GENERAL` en remise directe), ancrage propre multiple de 4 (`0 / 240 / 256`), emprunt direct de `scanout_ring[cur_ring_idx]` hors protection avec gardes COW/détachement (`renderer_cow_redirect_slot`, `renderer_detach_scanout_image_from_redirects`) et temporisation automatique (`scanout_borrow_cooldown = 120` après 3 détachements) ; supprime l'effacement plein écran et la copie `128 Mio → 128 Mio` (y compris sur `partial_has_slot_border` en ne copiant que la bande de bordure).
+- **Mémoire transitoire dédiée (`ImageDomain_Transient`)** : `deviceallocator_allocate_image_memory(..., force_dedicated)` force `alloc_allocate_dedicated` (pour `MTLStorageModeMemoryless` sous MoltenVK) et `deviceallocator_allocate` ne recycle `heap->blocks` que hors allocation dédiée.
+
+Contrôles :
+- `mednafen_psx_hw_libretro` `8ba022b9…` (`14 385 592` o) : Mach-O `arm64`, `platform=2`, `fileType=6`, iOS `14.0.0`, `jitInterface` 1, arène `16 Mio`, export `_rewindbox_libretro_jit_install` + ABI libretro complet, `0` nouveau symbole indéfini, `0` avertissement dans `rhi_lib_vulkan.c` ;
+- comparé membre à membre avec `16203895915` (IPA 902 : Azahar lot 11 + Beetle lot 13), seuls `mednafen_psx_hw_libretro`, `identity.json` et `LIBRETRO_CORES.txt` diffèrent (`azahar_libretro` `5a04f3af…`, `mednafen_psx_libretro` `6d18fbc9…`, `desmume_libretro` `d466d7e5…` et les 241 autres fichiers, soit 244/247 fichiers, sont identiques octet pour octet) ;
+- validation programmatique `libretro_source_collections.verify(spec, macho)` réussie.
+
+Aucune IPA. Gain du lot 14 non mesuré sur iPhone.
+
 ## Écritures par le chemin C (Lightrec, décembre 2026)
 
 Les écritures compilées ne revalident le code en cache que si le mot écrit appartient à un bloc (bits
