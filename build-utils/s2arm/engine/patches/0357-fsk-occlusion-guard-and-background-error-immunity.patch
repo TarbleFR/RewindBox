@@ -1,0 +1,133 @@
+From 23769cd4e4e0882fe3a6624f6e22547b917899c0 Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Tue, 8 Dec 2026 00:39:47 +0100
+Subject: [PATCH] nvn: guard first-use skip under occlusion queries and exempt
+ background GPU rejections (upstream d9325f888, 083d9e149, f667a5f79)
+
+---
+ graphics/nvn/gfx/nvn/nvn_geometry.inc   |  1 +
+ graphics/nvn/gfx/nvn/nvn_mtl.m          | 33 ++++++++++++++++++++-----
+ graphics/nvn/gfx/nvn/nvn_present_fi.inc |  4 ++-
+ 3 files changed, 31 insertions(+), 7 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_geometry.inc b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+index 982259be3..545228553 100644
+--- a/graphics/nvn/gfx/nvn/nvn_geometry.inc
++++ b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+@@ -274,6 +274,7 @@ static id mtk_wait(const mtk_key *mk, const char *why) {
+ static const char *mtk_sync_why(NvShader *ts, NvShader *ms, NvShader *fs) {
+     if (!first_skip_on()) return "first-use skip off (DM_NVN_FIRST_SKIP=0)";
+     if (shader_writes(ts) || shader_writes(ms) || shader_writes(fs)) return "a stage writes storage";
++    if (!zskip_vis_dead()) return "an occlusion query counts it";
+     if (over_prepass()) return "RewindBox: a draw over a depth prepass (depth EQUAL, no depth write)";   // RewindBox (patch 0046), nvn_mtl.m over_prepass
+     for (int i = 0; i < R.rt.n; i++) if (R.rt.color[i] && !rt_fresh_now(R.rt.color[i])) return "a target not started fresh this frame";
+     if (R.rt.depth && !rt_fresh_now(R.rt.depth)) return "a target not started fresh this frame";
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 139db5d53..692c5f522 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -451,6 +451,22 @@ int mtl_gpu_err_fatal(NSError *e) {
+     if (fatal & 1) return 1;            // 有本进程的 Hang / Timeout / PageFault 原因名
+     return fatal && !victim;            // 只有 Metal 3 错误码：被牵连 / 被拒收的那几种不算
+ }
++// Upstream S2Arm 083d9e149: background GPU submissions refused by iOS/macOS are blameless (not a shader fault).
++// Match error domain + code on every leaf underlying error (mixed with hang/timeout/OOM is still blamed).
++static int gpu_err_bg_leaf(NSError *e) {
++    if ([e.domain isEqualToString:@"IOGPUCommandQueueErrorDomain"]) return e.code == 6;
++    if ([e.domain isEqualToString:@"MTL4CommandQueueErrorDomain"]) return e.code == 2;
++    if ([e.domain isEqualToString:MTLCommandBufferErrorDomain]) return e.code == MTLCommandBufferErrorNotPermitted;
++    return 0;
++}
++static void gpu_err_bg_walk(NSError *e, int depth, unsigned *hit, unsigned *other) {
++    if (!e || depth > 6) { ++*other; return; }
++    unsigned kids = 0; id u = e.userInfo[NSUnderlyingErrorKey], m = e.userInfo[@"NSMultipleUnderlyingErrorsKey"];
++    if ([u isKindOfClass:NSError.class]) { kids++; gpu_err_bg_walk(u, depth + 1, hit, other); }
++    if ([m isKindOfClass:NSArray.class]) for (id x in (NSArray *)m) if ([x isKindOfClass:NSError.class]) { kids++; gpu_err_bg_walk(x, depth + 1, hit, other); }
++    if (!kids) { if (gpu_err_bg_leaf(e)) ++*hit; else ++*other; }
++}
++static int gpu_err_background(NSError *err) { if (!err) return 0; unsigned hit = 0, other = 0; gpu_err_bg_walk(err, 0, &hit, &other); return hit && !other; }
+ static void res_drop_all(void);
+ // 安全停：唯一置位处。why = 第一条错误原文
+ void mtl_gpu_halt(const char *why) {
+@@ -12307,7 +12323,8 @@ static NSString *quar_path(void) { NSString *u = pso_user_path(); return u ? [u.
+ //   a pair that really faults is pinned again the first time it does
+ // v3（11-23，D-9R4S #2077）：GPU 挂死 / 超时前约 10 秒本进程在大量写盘或缺页读入（客体内存文件后备写回、分页）时也不怪程序对——
+ //   v2 把这种挂死时那次提交新建的程序对记进文件，一局 3 GB / 10 s 写回下挂死 5 次、5 对无辜绘制以后每局开局就跳过。v2 文件分不清哪些是这样记进去的，同样整份作废重学
+-#define QUAR_HEAD "# gpu_quarantine v3: program pairs whose first commit faulted (not GPU memory exhaustion, not a hang under heavy write-back / paging)"
++// v4 (upstream S2Arm 083d9e149): commits refused by the OS while in the background are not blamed on any program pair; v3 entries are dropped and relearned.
++#define QUAR_HEAD "# gpu_quarantine v4: program pairs whose first commit faulted (not GPU memory exhaustion, not a hang under heavy write-back / paging, not refused in the background)"
+ static void quar_load(void) {   // caller holds g_quar_mu
+     if (g_quar) return;
+     g_quar = [NSMutableSet set]; g_quar_new = [NSMutableArray array];
+@@ -12342,6 +12359,7 @@ static NSArray<NSString *> *quar_take(void) {   // submit thread, at commit: thi
+ //   Metal 3 MTLCommandBufferErrorOutOfMemory; Metal 4 nests the reason in its underlying errors, which the description carries)
+ static int quar_blameless(NSError *err) {
+     if (!err) return 0;
++    if (gpu_err_background(err)) return 1;
+     if ([err.domain isEqualToString:MTLCommandBufferErrorDomain] && err.code == MTLCommandBufferErrorOutOfMemory) return 1;
+     return [err.description containsString:@"OutOfMemory"] || [err.description containsString:@"Insufficient Memory"];
+ }
+@@ -12378,7 +12396,7 @@ static int quar_io_heavy(uint64_t now, uint64_t w, uint64_t p, uint64_t *dw, uin
+ }
+ static void quar_fault(NSArray<NSString *> *sus, NSError *err) {   // completion: a commit faulted
+     if (!quar_on()) return;
+-    if (quar_blameless(err)) { static int n; if (n++ < 4) MLOG("GPU error quarantine: the commit ran out of GPU memory, no program pair blamed (%lu new in it)", (unsigned long)sus.count); return; }
++    if (quar_blameless(err)) { static int n; if (n++ < 4) MLOG("GPU error quarantine: %s, no program pair blamed (%lu new in it)", gpu_err_background(err) ? "the system refused the commit in the background" : "the commit ran out of GPU memory", (unsigned long)sus.count); return; }
+     { uint64_t r, w, p, dw = 0, dp = 0; double secs = 0; int heavy = 0;
+       if (quar_hang(err) && !quar_disk_io(&r, &w, &p)) { pthread_mutex_lock(&g_quar_mu); heavy = quar_io_heavy(now_ns(), w, p, &dw, &dp, &secs); pthread_mutex_unlock(&g_quar_mu); }
+       if (heavy) { static int n; if (n++ < 8) MLOG("GPU error quarantine: GPU hang while this process wrote %llu MB and paged in %llu times in the last %.1f s (memory write-back / paging): no program pair blamed (%lu new in it)",
+@@ -16774,13 +16792,13 @@ static int rb_first_copy_clear(void);
+ static int g_first_skipped;   // pso_get_ returned nil to skip this draw (the draw counts it instead of logging a failure)
+ static uint64_t g_fsk_draws, g_fsk_frames, g_fsk_run, g_fsk_run_max, g_fsk_last_f, g_fsk_occl;   // g_fsk_occl: skipped while an occlusion query counted (its sample count reads low that frame)
+ static int shader_writes(NvShader *s) { if (!s) return 0; for (int i = 0; i < s->rf.nb; i++) if (s->rf.b[i].rw) return 1; return 0; }
+-static uint64_t g_fsk_no[5], g_fsk_no_n;   // why a first use was built here instead: [0] a shader writes storage [1] a target is loaded, not started fresh [2] a target not drawn every frame [3] background table full [4] RewindBox (patch 0046): a draw over a depth prepass
+-static const char *const g_fsk_no_s[5] = {"a shader writes storage", "a target not started fresh this frame", "a target not drawn in the last two frames", "background table full", "RewindBox: a draw over a depth prepass"};
++static uint64_t g_fsk_no[6], g_fsk_no_n;   // why a first use was built here instead: [0] a shader writes storage [1] a target is loaded, not started fresh [2] a target not drawn every frame [3] background table full [4] RewindBox (patch 0046): a draw over a depth prepass [5] an occlusion query counts it
++static const char *const g_fsk_no_s[6] = {"a shader writes storage", "a target not started fresh this frame", "a target not drawn in the last two frames", "background table full", "RewindBox: a draw over a depth prepass", "an occlusion query counts it"};
+ static int fsk_no(int i) {
+     g_fsk_no[i]++; uint64_t n = ++g_fsk_no_n;
+-    if (!(n & (n - 1))) MLOG("first-use skip: %llu first uses built on the submit thread instead (%s %llu, %s %llu, %s %llu, %s %llu, %s %llu); %llu draws skipped so far",
++    if (!(n & (n - 1))) MLOG("first-use skip: %llu first uses built on the submit thread instead (%s %llu, %s %llu, %s %llu, %s %llu, %s %llu, %s %llu); %llu draws skipped so far",
+                              (unsigned long long)n, g_fsk_no_s[0], (unsigned long long)g_fsk_no[0], g_fsk_no_s[1], (unsigned long long)g_fsk_no[1], g_fsk_no_s[2], (unsigned long long)g_fsk_no[2],
+-                             g_fsk_no_s[3], (unsigned long long)g_fsk_no[3], g_fsk_no_s[4], (unsigned long long)g_fsk_no[4], (unsigned long long)g_fsk_draws);
++                             g_fsk_no_s[3], (unsigned long long)g_fsk_no[3], g_fsk_no_s[4], (unsigned long long)g_fsk_no[4], g_fsk_no_s[5], (unsigned long long)g_fsk_no[5], (unsigned long long)g_fsk_draws);
+     return 0;
+ }
+ // RewindBox (patch 0046): a draw that tests depth EQUAL without writing it draws over the depth another draw laid this frame (a depth prepass, then the scenery's colour draws).
+@@ -16810,8 +16828,10 @@ static int rb_pso_draw_inert(NvProg *pr, NvShader *vs) {
+         if (R.rt.color[i] && ((S.chmask.mask >> (4*i)) & 15u)) return 0;
+     return 1;
+ }
++static int zskip_vis_dead(void);
+ static int skip_safe(NvShader *vs, NvShader *fs) {
+     if (shader_writes(vs) || shader_writes(fs)) return 0;
++    if (!zskip_vis_dead()) return 0;   // upstream S2Arm d9325f888: do not skip a draw counted by an active occlusion query
+     if (over_prepass()) return 0;   // RewindBox (patch 0046)
+     for (int i = 0; i < R.rt.n; i++) if (R.rt.color[i] && (!rt_fresh_now(R.rt.color[i]) || !rt_seen_steady(R.rt.color[i]))) return 0;
+     if (R.rt.depth && (!rt_fresh_now(R.rt.depth) || !rt_seen_steady(R.rt.depth))) return 0;
+@@ -16837,6 +16857,7 @@ static void rb_late_wait_note(int hurried) {
+ static int first_skip_ok(const pso_key *k, NvShader *vs, NvShader *fs) {
+     if (!first_skip_on()) return 0;
+     if (shader_writes(vs) || shader_writes(fs)) return FSKN(0);
++    if (!zskip_vis_dead()) return FSKN(5);   // upstream S2Arm d9325f888: an occlusion query counts it
+     if (over_prepass()) return FSKN(4);   // RewindBox (patch 0046)
+     // Drawn every frame is not enough: a temporal history, accumulated decals or a partly updated shadow atlas are attached every frame and drawn on top of the last frame's content
+     //   (direct line 10-26): a draw skipped there leaves its hole for good. Only a target started fresh this frame (cleared / covered) gets it back next frame
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fi.inc b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+index 78a9e55c8..60c1e4e1f 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fi.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fi.inc
+@@ -799,7 +799,9 @@ static int fi_commit(NvPresentFI *f, uint64_t ticket, int s, id<CAMetalDrawable>
+     //   rb_press_release wait for it (Metal 4 does not keep the textures it reads alive); its errors go to mtl_gpu_cb_error (the GPU's safe stop, the residency report)
+     __block double t_commit = 0;   // RewindBox (fixup of 0675, review M1): set right before the commit below
+     fb_add(o, ^(id fbk) { NSError *fe = [fbk error]; int good = fbk && !fe;
+-                                if (fe && !mtl_gpu_cb_error(fe, "frame interpolation", (uint64_t)s)) MLOG("【红】 frame interpolation command buffer error (slot %d): %s", s, fe.description.UTF8String);
++                                int bg = gpu_err_background(fe);
++                                if (bg) MLOG("frame interpolation command buffer not run (slot %d): the system refuses GPU work in the background; that frame is not displayed", s);
++                                else if (fe && !mtl_gpu_cb_error(fe, "frame interpolation", (uint64_t)s)) MLOG("【红】 frame interpolation command buffer error (slot %d): %s", s, fe.description.UTF8String);
+                                 double gs = [fbk GPUStartTime], ge = [fbk GPUEndTime];
+                                 double gms = gs > 0 && ge >= gs ? (ge - gs) * 1000 : -1;
+                                 // Consume per-slot feedback before another encoder can reuse its buffers.
+-- 
+2.55.0.windows.5
+
