@@ -1,0 +1,223 @@
+From 828918e0291d8d8be26970a52f313c5a70a80232 Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Tue, 8 Dec 2026 00:47:38 +0100
+Subject: [PATCH] nvn: recycled MTLHeap pool for private render targets and
+ rscale on Metal 3 and Metal 4 (upstream 4620d6733)
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m          | 132 +++++++++++++++++++++++-
+ graphics/nvn/gfx/nvn/nvn_rscale_ops.inc |   3 +-
+ 2 files changed, 132 insertions(+), 3 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 5d105a8dc..ddb1cb170 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -584,10 +584,11 @@ static void big_tex_res(id<MTLAllocation> r, int line) {   // RewindBox (patch 0
+ //   改后同局 freed but alive 0、GPU 已分配 1920 MB
+ // RewindBox (patch 0028): an MTLAllocation, so that a placement heap (not an MTLResource) goes in and out of the residency set too (nvn_sparse_tiles.inc), as upstream's res_add_at
+ //   (seedds/nxnative 1d4b8e82, dm/gfx/nvn/nvn_mtl.m:294 at 0c078130, MIT, Copyright (c) 2026 seedds). The bodies are unchanged; every caller passes a texture or a buffer as before
++static char g_rh_owner_key;   // recycled-heap texture -> NvRecycledHeap owner (rh_place); the heap itself is resident, not each placed texture
+ static void res_add_at_body(id<MTLAllocation> r, int line);
+ static void res_add_at(id<MTLAllocation> r, int line) { @autoreleasepool { res_add_at_body(r, line); } }
+ static void res_add_at_body(id<MTLAllocation> r, int line) {
+-    if (!r) return;
++    if (!r || objc_getAssociatedObject(r, &g_rh_owner_key)) return;
+     pthread_mutex_lock(&g_res_mu);
+     if (!g_res_objects) g_res_objects = [NSHashTable weakObjectsHashTable];
+     if ([g_res_objects containsObject:r]) { pthread_mutex_unlock(&g_res_mu); return; }   // already resident (a shared texture resolved again): marking the set dirty would cost a commit that changes nothing
+@@ -603,7 +604,7 @@ static int pool_pin_retire(void *r);   // a pool table names it (pool_ent_put):
+ static void res_remove_body(id<MTLAllocation> r);   // RewindBox (patch 0028): an MTLAllocation, as res_add_at
+ static void res_remove(id<MTLAllocation> r) { @autoreleasepool { res_remove_body(r); } }
+ static void res_remove_body(id<MTLAllocation> r) {
+-    if (!r) return;
++    if (!r || objc_getAssociatedObject(r, &g_rh_owner_key)) return;
+     pthread_mutex_lock(&g_res_mu);
+     if (![g_res_objects containsObject:r]) { pthread_mutex_unlock(&g_res_mu); return; }
+     if (pool_pin_retire((__bridge void *)r)) { pthread_mutex_unlock(&g_res_mu); return; }
+@@ -614,6 +615,128 @@ static void res_remove_body(id<MTLAllocation> r) {
+     g_rb_res_rm_bytes += r.allocatedSize; if (!g_rb_res_rm_frame) g_rb_res_rm_frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed) + 1;   // RewindBox (patch 0072)
+     pthread_mutex_unlock(&g_res_mu);
+ }
++// Recycled texture heaps for private GPU render targets / shader-write textures and internal-resolution rescales
++// (upstream S2Arm 4620d6733): avoids repeated Metal texture allocations and residency-set commits on dynamic-resolution
++// changes, depth/stencil, MSAA, and temporary targets. Metal 4 uses placement heaps (untracked); Metal 3 uses automatic
++// tracked heaps. g_rh_lk is a strict leaf lock; waiting heaps are dropped on memory pressure, session reset, and OOM.
++// DM_NVN_RT_RECYCLE=0 disables.
++enum { RH_CAP = 256u << 20 };
++static const uint64_t RH_IDLE_NS = 3000000000ull;
++typedef struct { void *heap; uint64_t size, t; } rh_ent;
++static os_unfair_lock g_rh_lk = OS_UNFAIR_LOCK_INIT;
++static rh_ent *g_rh;
++static unsigned g_rh_n, g_rh_cap;
++static uint64_t g_rh_bytes;
++static int rb_mem_low(void);
++static int rh_on(void) { static int m = -1; if (m < 0) { const char *e = getenv("DM_NVN_RT_RECYCLE"); m = !(e && !strcmp(e, "0")); } return m; }
++static void rh_wait(id<MTLHeap> heap) {
++    if (!heap) return;
++    rh_ent e = {(void *)CFBridgingRetain(heap), (uint64_t)heap.size, clock_gettime_nsec_np(CLOCK_MONOTONIC)};
++    os_unfair_lock_lock(&g_rh_lk);
++    if (g_rh_n == g_rh_cap) {
++        unsigned c = g_rh_cap ? 2 * g_rh_cap : 64;
++        rh_ent *q = realloc(g_rh, c * sizeof *q);
++        if (!q) { os_unfair_lock_unlock(&g_rh_lk); CFBridgingRelease(e.heap); return; }
++        g_rh = q; g_rh_cap = c;
++    }
++    g_rh[g_rh_n++] = e;
++    g_rh_bytes += e.size;
++    os_unfair_lock_unlock(&g_rh_lk);
++}
++@interface NvRecycledHeap : NSObject { @public id<MTLHeap> heap; } @end
++@implementation NvRecycledHeap
++- (void)dealloc { rh_wait(heap); }
++@end
++static id<MTLHeap> rh_heap(uint64_t size, NSUInteger align, MTLStorageMode sm, MTLCPUCacheMode cm, MTLHazardTrackingMode hm, int *reused) {
++    *reused = 0;
++    if (!size) return nil;
++    uint64_t top = size + size / 2;
++    void *got = NULL;
++    os_unfair_lock_lock(&g_rh_lk);
++    unsigned best = g_rh_n;
++    for (unsigned i = 0; i < g_rh_n; i++) {
++        if (g_rh[i].size < size || g_rh[i].size > top || (best < g_rh_n && g_rh[i].size >= g_rh[best].size)) continue;
++        id<MTLHeap> h = (__bridge id<MTLHeap>)g_rh[i].heap;
++        if (h.storageMode != sm || h.cpuCacheMode != cm || h.hazardTrackingMode != hm) continue;
++        if (g_m3 && [h maxAvailableSizeWithAlignment:align] < size) continue;
++        best = i;
++    }
++    if (best < g_rh_n) { got = g_rh[best].heap; g_rh_bytes -= g_rh[best].size; g_rh[best] = g_rh[--g_rh_n]; }
++    os_unfair_lock_unlock(&g_rh_lk);
++    if (got) { *reused = 1; return CFBridgingRelease(got); }
++    uint64_t hsz = size + size / 8;
++    if (align > 1) hsz = (hsz + (uint64_t)align - 1) & ~((uint64_t)align - 1);
++    MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
++    hd.type = g_m3 ? MTLHeapTypeAutomatic : MTLHeapTypePlacement;
++    hd.size = (NSUInteger)hsz;
++    hd.storageMode = sm;
++    hd.cpuCacheMode = cm;
++    hd.hazardTrackingMode = hm;
++    id<MTLHeap> h = [g_dev newHeapWithDescriptor:hd];
++    if (h) res_add((id<MTLAllocation>)h);
++    return h;
++}
++static id<MTLTexture> rh_place(MTLTextureDescriptor *d) {
++    if (!rh_on() || rb_mem_low() || d.storageMode != MTLStorageModePrivate || d.textureType == MTLTextureTypeTextureBuffer) return nil;
++    MTLSizeAndAlign need = [g_dev heapTextureSizeAndAlignWithDescriptor:d];
++    if (!need.size) return nil;
++    MTLHazardTrackingMode orig_hm = d.hazardTrackingMode;
++    MTLHazardTrackingMode want_hm = g_m3 ? MTLHazardTrackingModeTracked : MTLHazardTrackingModeUntracked;
++    int reused = 0;
++    id<MTLHeap> heap = rh_heap((uint64_t)need.size, need.align, d.storageMode, d.cpuCacheMode, want_hm, &reused);
++    d.hazardTrackingMode = want_hm;
++    id<MTLTexture> mt = !heap ? nil : g_m3 ? [heap newTextureWithDescriptor:d] : [heap newTextureWithDescriptor:d offset:0];
++    d.hazardTrackingMode = orig_hm;
++    if (!mt) {
++        if (heap) { if (reused) rh_wait(heap); else res_remove((id<MTLAllocation>)heap); }
++        return nil;
++    }
++    NvRecycledHeap *owner = [NvRecycledHeap new];
++    owner->heap = heap;
++    objc_setAssociatedObject(mt, &g_rh_owner_key, owner, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    return mt;
++}
++static id<MTLTexture> rh_texture(const tex_t *t, MTLTextureDescriptor *d) {
++    if (!t->pool || !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) ||
++        !(d.usage & (MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite)) ||
++        (t->d.flags & (NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE |
++                       NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_SPARSE | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)))
++        return nil;
++    return rh_place(d);
++}
++static void rh_trim(void) {
++    if (!g_rh_n) return;
++    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
++    uint64_t cap = rb_mem_low() ? 0 : RH_CAP;
++    void *drop[64];
++    unsigned nd = 0;
++    os_unfair_lock_lock(&g_rh_lk);
++    while (g_rh_n && nd < 64) {
++        unsigned old = 0;
++        for (unsigned i = 1; i < g_rh_n; i++) if (g_rh[i].t < g_rh[old].t) old = i;
++        if (cap && now - g_rh[old].t < RH_IDLE_NS && g_rh_bytes <= cap) break;
++        drop[nd++] = g_rh[old].heap;
++        g_rh_bytes -= g_rh[old].size;
++        g_rh[old] = g_rh[--g_rh_n];
++    }
++    os_unfair_lock_unlock(&g_rh_lk);
++    for (unsigned i = 0; i < nd; i++) { id<MTLHeap> h = CFBridgingRelease(drop[i]); res_remove((id<MTLAllocation>)h); }
++}
++static void rh_drop_all(void) {
++    for (;;) {
++        void *drop[64];
++        unsigned nd = 0;
++        os_unfair_lock_lock(&g_rh_lk);
++        while (g_rh_n && nd < 64) {
++            drop[nd++] = g_rh[--g_rh_n].heap;
++            g_rh_bytes -= g_rh[g_rh_n].size;
++        }
++        if (!g_rh_n) g_rh_bytes = 0;
++        os_unfair_lock_unlock(&g_rh_lk);
++        if (!nd) break;
++        for (unsigned i = 0; i < nd; i++) { id<MTLHeap> h = CFBridgingRelease(drop[i]); res_remove((id<MTLAllocation>)h); }
++    }
++}
+ // ---------- Metal 3 argument tables (#279 D3-3) ----------
+ // Metal 4 binds a buffer by its GPU address (MTL4ArgumentTable setAddress) and a texture / sampler by its resource ID; the old encoders take the objects (setVertexBuffer:offset:atIndex: …).
+ // Addresses go back to buffer + offset through m3_buf_at; helper passes hold their objects and bind them directly (tab_buf / tab_tex / tab_samp). DmTable3 stands in for
+@@ -717,6 +840,7 @@ static void res_drop_all(void) { @autoreleasepool {
+     [g_res removeAllAllocations]; [g_res commit];
+     g_res_dirty = 0; g_rb_res_add = 0; g_rb_res_rm_bytes = 0; g_rb_res_rm_frame = 0;
+     pthread_mutex_unlock(&g_res_mu);
++    rh_drop_all();
+     MLOG("【红】 GPU 内存用满安全停：驻留集清空，放掉 %lu 个对象、%llu MB", (unsigned long)n, (unsigned long long)(b >> 20));
+ } }
+ // Since the last call: residency commits (count, time), additions by source line (count, MB; the four largest by bytes) and removals
+@@ -1834,6 +1958,7 @@ void nvn_be_sub_begin(void) {
+     rb_audit_sub_begin();   // RewindBox (patch 0322)
+     g_sub_serial++; g_pkg_epoch++; g_sub_vgen = nvn_sparse_gen(); wd_sub_begin(); g_seg = 0; seg_clk_put(g_sclk); g_sclk = NULL; rc_retire(); g_rc_npend = 0; g_rc_skip = 0;   // RewindBox (patch 0031): g_sub_vgen
+     defer_drain();
++    rh_trim();
+     defer_reset();
+     void treg_sweep_gone(void); treg_sweep_gone();
+     warm_claim();
+@@ -6009,6 +6134,7 @@ static int snap_share_on(void);   // RewindBox (patch 0071): defined with snp_ge
+ static void rb_dlss_spare_drop(void);
+ static void rb_press_release(void) {   // RewindBox (patch 0071 review): the memory-pressure event handler (a utility queue; any frame or none): the kept shared textures go, the ring comes down
+     rb_dlss_spare_drop();
++    rh_drop_all();
+     // RewindBox (patch 0071): what goes was released only behind the next submission (g_fence + 1; the views with alias_dead_views, the snapshot pools with snp_maint, at its end), so
+     //   none of it while the game was parked or in the background. With no submission open (g_rb_sub_open; g_rb_open_mu, held to the end, keeps one from beginning and the session
+     //   from ending) and the GPU done (submissions, uploads, presents), the kept shared textures let go two submissions ago or more (txr_out's fence), the texture-ID views of the
+@@ -10162,6 +10288,7 @@ static id<MTLTexture> tex_mtl_for_pass(const tex_t *ct, id<MTLTexture> __strong
+         MTLTextureDescriptor *d = tex_desc(t, 0);
+         if (!d) return nil;
+         mt = txr_take(&ak, d, t->serial); txr_back = mt != nil;   // RewindBox (patch 0071): one of this Metal shape a resize let go, the GPU done with it; filled below as a new one
++        if (!mt) mt = rh_texture(t, d);
+         if (!mt) mt = [g_dev newTextureWithDescriptor:d];
+         if (!mt) { RED_ONCE(2, "failed to create MTLTexture ser=%llu %ux%u format %#x target %d samples %d levels %u", (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, t->d.target, t->d.samples, t->d.levels); return nil; }
+         res_add(mt);
+@@ -23925,6 +24052,7 @@ static void rb_reuse_session_reset(void) {
+     g_ghost_cap = NGHOST; atomic_store(&g_snp_give, 0); atomic_store(&g_snp_sweep, 0);   // review
+     atomic_store(&g_rb_low_until, 0);   // RewindBox (patch 0071): g_cur_frame starts again at 0 with the next session (nvn_session.inc): this session's low state must not hold it
+     pthread_mutex_unlock(&g_smu);
++    rh_drop_all();
+     // Every view retains its base, including guest attachments and snapshots.
+     // The backend has drained its work, so park must release these as well.
+     for (unsigned i = 0; i < FB_VIEW_SLOTS; i++) {
+diff --git a/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc b/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
+index bb8bc9501..c58e99d2e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
++++ b/graphics/nvn/gfx/nvn/nvn_rscale_ops.inc
+@@ -32,7 +32,8 @@ static id<MTLTexture> rs_rescale_to(id<MTLTexture> base, double factor, const ch
+     // 新存储一定当渲染目标用（缩放拷贝画进去、之后游戏在上面画）：旧存储没有渲染目标用途时补上（打包贴图建时不带，copy_t2t_draw 见目标没有这一用途就画不了，
+     //   11-09 #312 暗黑地牢2：1280x720 RG11B10Float 颜色目标「缩放拷贝画不了，不缩」，同遍深度却缩了）
+     d.usage = base.usage | (mtl_fmt_block(base.pixelFormat) ? 0 : MTLTextureUsageRenderTarget);
+-    id<MTLTexture> n = [g_dev newTextureWithDescriptor:d];
++    id<MTLTexture> n = rh_place(d);
++    if (!n) n = [g_dev newTextureWithDescriptor:d];
+     if (!n) { g_rs_fail++; RED_ONCE(114, "内部分辨率：%lux%lu 格式 %lu 的存储换成 %lux%lu 失败（建不出），不缩", (unsigned long)base.width, (unsigned long)base.height, (unsigned long)base.pixelFormat, (unsigned long)w, (unsigned long)h);
+         if (!i || i->state != RS_SCALED) rs_set_info(base, RS_BLACK, 0, 0); return nil; }
+     res_add(n);
+-- 
+2.55.0.windows.5
+

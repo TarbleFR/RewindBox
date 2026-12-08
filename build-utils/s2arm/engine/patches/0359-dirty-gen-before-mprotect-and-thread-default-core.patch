@@ -1,0 +1,67 @@
+From 9deb9426b3658c9d066f52cafc4787bba5e02eff Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Tue, 8 Dec 2026 00:46:29 +0100
+Subject: [PATCH] runtime,nvn: publish dirty write gen before mprotect(RW) and
+ resolve thread ideal core -2 (upstream e99f5cb02, 26801946f)
+
+---
+ graphics/nvn/gfx/nvn/nvn_dirty.c | 9 ++++++---
+ runtime/src/thread.c             | 7 +++++--
+ 2 files changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_dirty.c b/graphics/nvn/gfx/nvn/nvn_dirty.c
+index ec8496f1b..756741c34 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dirty.c
++++ b/graphics/nvn/gfx/nvn/nvn_dirty.c
+@@ -328,8 +328,12 @@ static int unprotect_span_pages(range_t *r, uintptr_t first, uintptr_t last) {
+         k++;
+     }
+     const int counted = rb_wseq_open(r);   // RewindBox (patch 0320): before the pages can be written
++    // Upstream S2Arm e99f5cb02: publish the write generation before mprotect(RW) so another thread writing right after
++    // mprotect cannot be observed as "not dirty" by concurrent packaged-texture hashing (which does not inspect PG_BUSY).
++    const uint64_t g = atomic_fetch_add(&g_now, 1) + 1;
++    for (uintptr_t k = first; k <= last; k++) atomic_store(&r->gen[k], g);
+     if (mp(r->base + (first << g_shift), (last - first + 1) << g_shift, PROT_READ | PROT_WRITE) != 0) {
+-        // 失败：不推进代际，按认领前状态回退，并标记跟踪不可靠（跨 VMA 的 mprotect 可能部分成功，不能假定整段未变）
++        // 失败：按认领前状态回退，并标记跟踪不可靠（跨 VMA 的 mprotect 可能部分成功，不能假定整段未变）
+         for (uintptr_t k = first; k <= last; k++) {
+             uint8_t st = atomic_load(&r->state[k]);
+             if (st == PG_BUSY) atomic_store(&r->state[k], PG_PROT);
+@@ -339,8 +343,7 @@ static int unprotect_span_pages(range_t *r, uintptr_t first, uintptr_t last) {
+         rb_wseq_close(r, counted);   // RewindBox (patch 0320): a failed mprotect may have landed in part
+         return 0;
+     }
+-    const uint64_t g = atomic_fetch_add(&g_now, 1) + 1;
+-    for (uintptr_t k = first; k <= last; k++) { atomic_store(&r->gen[k], g); sparse_note(r, k); atomic_store(&r->state[k], PG_NONE); }   // RewindBox (patch 0025): sparse_note
++    for (uintptr_t k = first; k <= last; k++) { sparse_note(r, k); atomic_store(&r->state[k], PG_NONE); }   // RewindBox (patch 0025): sparse_note
+     rb_wseq_close(r, counted);   // RewindBox (patch 0320): after the generations
+     return 1;
+ }
+diff --git a/runtime/src/thread.c b/runtime/src/thread.c
+index 66cb500e4..7cc07df51 100644
+--- a/runtime/src/thread.c
++++ b/runtime/src/thread.c
+@@ -3087,8 +3087,10 @@ static int svc_thread_impl(thr_t *me, int num, uint64_t *regs) {
+         // 还没进游戏代码：算在系统调用里（调度计数不把「已启动、未到 thread_main 取核」的空窗记成不持核在跑），游戏入口线程进门 svc_exit 取核时清
+         atomic_store(&t->in_svc, 1);
+         t->entry = regs[1]; t->arg = regs[2]; t->stack_top = regs[3] & ~0xFull;
+-        t->prio = (int)regs[4]; t->core = (int)regs[5]; t->mask = t->core >= 0 ? 1ull << t->core : 7;
+-        if (hz_core() && t->core == -2) { t->core = g_def_core; t->mask = 1ull << g_def_core; }
++        // Upstream S2Arm 26801946f: ideal core -2 ("process default") resolves to NPDM g_def_core on store so a later
++        // SetThreadCoreMask(-3, mask) never tests bit -2 and aborts with InvalidCombination (0xE801).
++        t->prio = (int)regs[4]; t->core = (int)regs[5] == -2 ? g_def_core : (int)regs[5]; t->mask = (int)regs[5] >= 0 ? 1ull << t->core : 7;
++        if (hz_core() && (int)regs[5] == -2) t->mask = 1ull << g_def_core;
+         t->base_prio = t->prio;
+         glock(); t->handle = h_new(S2A_OBJ_THREAD, t, 0); if (t->handle) { t->id = g_next_id++; t->all = g_all; g_all = t; } pthread_mutex_unlock(&G);
+         if (!t->handle) { pthread_cond_destroy(&t->cv); free(t); regs[0] = R_OUT_OF_RES; return 1; }
+@@ -3169,6 +3171,7 @@ static int svc_thread_impl(thr_t *me, int num, uint64_t *regs) {
+             int *pc = t->pinned ? &t->pin_core : &t->core;   // 钉核期间只改钉前存的那份，解钉时生效（Ryujinx 同）
+             //   原理想核是 -1 时，Ryujinx 的 1UL << -1 与 Horizon（arm64 移位按 64 取模）都查第 63 位 → 实际总是 InvalidCombination，照抄
+             if (c == -3 && !(m >> (*pc & 63) & 1)) { pthread_mutex_unlock(&G); regs[0] = 0xE801; return 1; }
++            if (c == -2) c = g_def_core;   // upstream S2Arm 26801946f: resolve -2 to NPDM default core
+             if (c >= 0 || c == -1) *pc = c;
+             if (m) { if (t->pinned) t->pin_mask = m; else t->mask = m; } }
+         pthread_mutex_unlock(&G);
+-- 
+2.55.0.windows.5
+
