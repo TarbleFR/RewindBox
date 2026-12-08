@@ -1,0 +1,99 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 7100bedb4..f52a91566 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -5714,7 +5714,14 @@ static int txr_fits(id o) {   // a fill defines it whole when it is taken back (
+         && !objc_getAssociatedObject(t, &k_rs_info);   // review: nor one with an internal-resolution record (S2A_RES_SCALE < 1): another texture would be scaled by its canvas
+ }
+ static void txr_out(int i, int press) {   // caller holds g_smu: entry i goes, released as before, and its serials' views with it
+-    alias_dead_add(g_txr[i].ser, g_txr[i].nser); defer_obj_release_at(g_txr_t[i], g_txr[i].fence); g_txr_bytes -= g_txr[i].bytes; g_ser_gen++;   // review: _at its fence (any thread)
++    alias_dead_add(g_txr[i].ser, g_txr[i].nser); defer_obj_release_at(g_txr_t[i], g_txr[i].fence); g_txr_bytes -= g_txr[i].bytes;   // review: _at its fence (any thread)
++    if (rb_view_scope_on()) {
++        if (g_txr[i].nser > 0) {
++            for (int j = 0; j < g_txr[i].nser; j++) rb_serial_local_locked(g_txr[i].ser[j]);
++        } else {
++            rb_serial_local_locked(0);
++        }
++    } else g_ser_gen++;
+     if (press) g_txr_press++; else g_txr_out++;
+     int l = --g_txr_n; g_txr_t[i] = g_txr_t[l]; memmove(&g_txr[i], &g_txr[l], sizeof g_txr[i]); g_txr_t[l] = nil;   // memmove: the key's padding is hashed and compared as bytes
+ }
+@@ -5795,6 +5802,7 @@ static void alias_take_over(const alias_key *nk) {
+             if (alias_recent(own) || !alias_overwritten(&k, k.off, k.off + (int64_t)kl.size, last)) continue; }
+         ks[n++] = k;
+     }
++    int need_global = 0; uint32_t local_marked = 0;
+     for (uint32_t j = 0; j < n; j++) {
+         void *old = nvn_hm_del(&g_alias, &ks[j]);
+         if (!old) continue;
+@@ -5805,11 +5813,16 @@ static void alias_take_over(const alias_key *nk) {
+         for (uint32_t i = 0; i < g_by_serial.cap; i++) if (g_by_serial.vals[i] == (__bridge void *)o) {   // live objects over overwritten storage: their next use makes the texture anew (tex_mtl_)
+             uint64_t sk; memcpy(&sk, g_by_serial.keys + (size_t)i * g_by_serial.klen, sizeof sk); defer_obj_unref(o); hm_del_id(&g_by_serial, &sk); i = (uint32_t)-1; g_alias_dead++;   // deletion shifts entries: rescan
+             superseded = 1; ndead++; rb_alias_dead_note(sk, &ks[j], nk);   // RewindBox (patch 0067)
++            if (rb_view_scope_on()) { rb_serial_local_locked(sk); local_marked++; }
+             if (dn < TXR_SERS && txr_on() && rb_view_keep_on()) dsk[dn++] = sk; else alias_dead_add(&sk, 1); }   // its texture-ID views go at the end of the submission (alias_dead_views: they need g_rmu, taken before g_smu)
+-        if (pkg_unshare(o) || serial_holds(&g_ghost, o) || serial_holds(&g_ghost_active, o)) { alias_dead_add(dsk, dn); defer_obj_unref(o); }
++        if (pkg_unshare(o) || serial_holds(&g_ghost, o) || serial_holds(&g_ghost_active, o)) { need_global = 1; alias_dead_add(dsk, dn); defer_obj_unref(o); }
+         else if ((rb_sparse_budget_on() && (superseded || (atomic_load(&rb_gov_plan) & 3u) == RB_GOV_CRITICAL)) || !txr_keep(o, &ks[j], dsk, dn)) { alias_dead_add(dsk, dn); defer_obj_release(o); }   // RewindBox (patch 0071): kept for reuse, else released as before
+     }
+-    if (n) { g_ser_gen++; g_alias_taken += n; FSIG(fc_->taken += n; fc_->dead += ndead); }   // RewindBox (patch 0059): FSIG; RewindBox (patch 0067): dead
++    if (n) {
++        if (!rb_view_scope_on() || need_global) g_ser_gen++;
++        else if (!local_marked) rb_serial_local_locked(0);
++        g_alias_taken += n; FSIG(fc_->taken += n; fc_->dead += ndead);
++    }   // RewindBox (patch 0059): FSIG; RewindBox (patch 0067): dead
+ }
+ // #357 unreferenced shared textures: no live object, finalized serial or texture ID resolves to them; the game has finalized every texture over that storage. NVN keeps the storage's
+ //   bytes, so an object rebuilt there with the same description must still find them (why the table keeps such textures at all); each goes once that no longer holds:
+@@ -20640,7 +20653,8 @@ static int rb_args_s2_can(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+     if (!sh->ab_buf || !sh->rb_ab_cpu || sh->ab_size_sub != g_sub_serial ||
+         sh->rb_ab_agen != g_arena_gen || sh->rb_ab_stage != nvn_stage || g_rb_args_owner[nvn_stage] != sh) return 0;
+     if (g_rb_args_other[nvn_stage]) return 0;
+-    if ((sh->rb_ab_had_dummy ? sh->rb_ab_ser != ser0 : sh->rb_ab_ser_mut != ser_mut0) || sh->rb_ab_pkg != pkg0) return 0;
++    if ((rb_shader_arg_flags(sh) & RB_SH_RMU) &&
++        ((sh->rb_ab_had_dummy ? sh->rb_ab_ser != ser0 : sh->rb_ab_ser_mut != ser_mut0) || sh->rb_ab_pkg != pkg0)) return 0;
+     if (nvn_stage != 5 && sh->ab_pass != g_pass.serial && sh->size_abi && sh->size_exact) return 0;
+     if (nvn_stage == 1 && (sh->rb_ab_had_fb || (g_fb_n && g_fb_seq == g_draw_seq))) return 0;
+     uint8_t causes = g_rb_args_causes[nvn_stage];
+@@ -26158,7 +26172,7 @@ static int lc_keeps(uint32_t op) {
+         case OP_POLY_OFFSET: case OP_VIEWPORTS: case OP_DEPTH_RANGE: case OP_DEPTH_CLAMP: case OP_VP_SWIZZLE: case OP_BLEND_COLOR:
+         case OP_TF_BIND: case OP_TF_STATE: case OP_RAST_DISCARD: case OP_PRIM_RESTART: case OP_SET_PATCH_SIZE: case OP_ALPHA_REF: case OP_BARRIER: case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_RENDER_COND:
+         case OP_UPDATE_UB: case OP_COPY_B2B: case OP_CLEAR_BUF:
+-        case OP_RESET_COUNTER: case OP_PUSH_CONST: case OP_PUSH_CONST_PTR:
++        case OP_RESET_COUNTER: case OP_REPORT_COUNTER: case OP_WAIT_SYNC: case OP_PUSH_CONST: case OP_PUSH_CONST_PTR:
+         case OP_COPY_T2T: case OP_CLEAR_TEX: return 1;   // COPY_T2T / CLEAR_TEX selectively land conflicting clears in nvn_be_exec via lc_land_tex
+         default: return 0;
+     }
+@@ -28726,13 +28740,22 @@ int nvn_be_fps_target(void) { int env = fps_override(); return env > 0 ? env : n
+ // recorded a copy from it (main+0x305e64, frame start) and before that frame's submit had even returned: the host was building pipelines inside the submit for 300 ms, and committed the
+ // copy only at its end, so the subtitle band's gradient (BC3, 32x512) came out as the next texture's blocks. Committed at the first pass boundary, the copies run while the host encodes the rest
+ static int cut_draws(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_CUT"); v = e ? atoi(e) : 64; MLOG("segmented submission: a segment is submitted between passes every %d draws (DM_NVN_CUT, 0 = off)", v); } return v; }
++static int cut_pass_draws(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *ep = getenv("DM_NVN_CUT_PASS"), *e = getenv("DM_NVN_CUT");
++        int base = cut_draws();
++        v = ep ? atoi(ep) : e ? base : (base > 0 ? base * 4 : 0);
++    }
++    return v;
++}
+ static uint64_t g_cut_draw0, g_cuts, g_copy_cuts, g_cut_busy;   // g_cut_busy: boundaries kept without a commit (GPU still busy)
+ // The count starts with the submission (nvn_be_sub_begin; upstream reference implementation, MIT). It used to start at the submission's first sub_cut, which only a render target change reaches (OP_SET_RT):
+ // the draws a submission makes into the target it inherited, before its first target change, were never counted, and the first segment came that many draws late
+ static int rb_next_draw_may_cut(void) {
+     // The current draw is counted after its PSO lookup. The following recorded
+     // draw calls sub_cut_pass before it chooses its actual attachments.
+-    int limit=cut_draws();
++    int limit=cut_pass_draws();
+     return limit>0 && g_stat_draw-g_cut_draw0>=(uint64_t)(limit-1);
+ }
+ static void sub_cut_begin(void) { g_cut_draw0 = g_stat_draw; }
+@@ -28823,7 +28846,7 @@ static void sub_cut(void) {
+ //   不拆：合并 / 提前 / 推迟中的遍（g_fz、g_hoist_n、g_defer_*：它们的跳过表跨编码器边界就错），与 sub_cut 自己的守卫一致。DM_NVN_CUT=0 时同样关闭
+ static uint64_t g_pass_cuts;   // 遍内切段次数（hle_nvn.c 的 split submits 行）
+ static void sub_cut_pass(void) {   // 一笔绘制之前（nvn_be_exec 的 OP_DRAW / OP_DRAW_IDX）
+-    int n = cut_draws();
++    int n = cut_pass_draws();
+     if (!g_enc || !g_cb || n <= 0 || g_stat_draw - g_cut_draw0 < (uint64_t)n) return;
+     if (atomic_load_explicit(&g_seg_inflight, memory_order_relaxed) > 0) return;
+     if (g_hoist_n || g_defer_nact || g_defer_pend || g_fz.active) return;

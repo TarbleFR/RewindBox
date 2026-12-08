@@ -1,0 +1,268 @@
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 3caa32a9b..48570a48b 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -2912,6 +2912,7 @@ NVN_NOPROTO(nvnDlssNetworkBuilderGetOptimalSettings, void, const void *b, int *o
+     LOG("[nvn] DLSS 最佳渲染尺寸：输出 %ux%u 方法 %u → 最佳 %dx%d、最大 %dx%d、最小 %dx%d（宿主 MetalFX 时域放大，上限 %d 倍）", nvn2_get32(b, DLB_OUT_W), nvn2_get32(b, DLB_OUT_H),
+         nvn2_get32(b, DLB_METHOD), o[0], o[1], o[2], o[3], o[4], o[5], DLSS_HOST_MAX_SCALE);
+ }
++__attribute__((weak)) void nvn_be_dlss_prewarm(void) {}
+ NVN_NOPROTO(nvnDlssNetworkInitialize, NVNboolean, void *n, const void *b) {
+     memset(n, 0, DLN_SIZE);
+     nvn2_putp(n, DLN_DEVICE, nvn2_getp(b, DLB_DEVICE)); nvn2_putp(n, DLN_POOL, nvn2_getp(b, DLB_POOL)); memcpy((uint8_t *)n + DLN_IDS, (const uint8_t *)b + DLB_IDS, 32 * 4);
+@@ -2920,6 +2921,7 @@ NVN_NOPROTO(nvnDlssNetworkInitialize, NVNboolean, void *n, const void *b) {
+     nvn2_put32(n, DLN_MAX_W, nvn2_get32(b, DLB_OUT_W)); nvn2_put32(n, DLN_MAX_H, nvn2_get32(b, DLB_OUT_H));   // Resize 的上限（nvnDlssNetworkResize）
+     LOG("[nvn] DLSS 网络 %p：输出 %ux%u 方法 %u 预设 %u 标志 %#x 条目 %u（宿主按 MetalFX 时域放大回放）", n, nvn2_get32(b, DLB_OUT_W), nvn2_get32(b, DLB_OUT_H), nvn2_get32(b, DLB_METHOD),
+         nvn2_get32(b, DLB_PRESET), nvn2_get32(b, DLB_FLAGS), nvn2_get32(b, DLB_MAXENT));
++    nvn_be_dlss_prewarm();
+     return 1;
+ }
+ NVN_NOPROTO(nvnDlssNetworkFinalize, void, void *n) { memset(n, 0, DLN_SIZE); }
+diff --git a/graphics/nvn/gfx/nvn/nvn_dlss.inc b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+index 1fbefb575..3a6c44487 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dlss.inc
++++ b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+@@ -37,10 +37,25 @@ static NvDlss *g_dlss[4];
+ static uint64_t g_dlss_evals, g_dlss_skips;
+ 
+ static Class dlss_class(const char *name) {
+-    static int opened; if (!opened) { opened = 1; dlopen("/System/Library/Frameworks/MetalFX.framework/MetalFX", RTLD_LAZY); }
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{ dlopen("/System/Library/Frameworks/MetalFX.framework/MetalFX", RTLD_LAZY); });
+     Class c = NSClassFromString(@(name));
+     return c && [c supportsDevice:g_dev] ? c : nil;
+ }
++void nvn_be_dlss_prewarm(void) {
++    static _Atomic int started;
++    if (!g_dev || nvn_be_stopping() || dm_gfx_session_stopping()) return;
++    if (atomic_exchange(&started, 1)) return;
++    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ @autoreleasepool {
++        if (nvn_be_stopping() || dm_gfx_session_stopping()) return;
++        (void)dlss_class("MTLFXTemporalScalerDescriptor");
++        if (!g_m3) {
++            if (@available(macOS 26.0, iOS 26.0, *)) {
++                (void)present_fx_compiler();
++            }
++        }
++    }});
++}
+ #include "nvn_drs_fx_extent.h"
+ #include "nvn_drs_fx_descriptor.h"
+ static int rb_drs_enabled(void);
+diff --git a/graphics/nvn/gfx/nvn/nvn_geometry.inc b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+index 353987b35..c5bed96c2 100644
+--- a/graphics/nvn/gfx/nvn/nvn_geometry.inc
++++ b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+@@ -3,6 +3,38 @@
+ #define GEO_RED(...) do { nvn_be_bad_draw_feat(); MLOG(__VA_ARGS__); } while (0)   // S2Arm: a geometry draw dropped counts for the picture check (mtl_bad_draws)
+ static NvProg *g_geo_program;
+ static uint64_t g_geo_indices, g_geo_index_bytes, g_geo_args;
++static os_unfair_lock g_geo_pack_mu = OS_UNFAIR_LOCK_INIT;
++static id<MTLComputePipelineState> g_geo_pack_pso;
++static int g_geo_pack_failed;
++static id<MTLComputePipelineState> geo_pack_build(int report_error) {
++    os_unfair_lock_lock(&g_geo_pack_mu);
++    id<MTLComputePipelineState> p = g_geo_pack_pso;
++    int bad = g_geo_pack_failed;
++    os_unfair_lock_unlock(&g_geo_pack_mu);
++    if (p || bad) return p;
++    id<MTLDevice> dev = g_dev;
++    if (!dev) return nil;
++    NSError *e = nil;
++    id<MTLLibrary> lib = rb_compile_auxiliary(dev, @(k_nvn_geo_pack_msl), nil, &e);
++    id<MTLComputePipelineState> built = lib ? [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"geo_pack_indices"] error:&e] : nil;
++    os_unfair_lock_lock(&g_geo_pack_mu);
++    if (!g_geo_pack_pso) {
++        if (built) g_geo_pack_pso = built;
++        else if (report_error) g_geo_pack_failed = 1;
++    }
++    p = g_geo_pack_pso;
++    os_unfair_lock_unlock(&g_geo_pack_mu);
++    if (!p && report_error) GEO_RED("【红】 geometry index compaction: %s", e ? e.localizedDescription.UTF8String : "failed");
++    return p;
++}
++static void rb_geo_pack_prewarm(void) {
++    static _Atomic int started;
++    if (!g_dev || nvn_be_stopping() || dm_gfx_session_stopping()) return;
++    if (atomic_exchange(&started, 1)) return;
++    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ @autoreleasepool {
++        if (!nvn_be_stopping() && !dm_gfx_session_stopping()) (void)geo_pack_build(0);
++    }});
++}
+ static void draw(const p_draw *dw, const p_draw_idx *di);
+ static void lc_land(void);
+ 
+@@ -698,10 +730,8 @@ static void geo_draw(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0) {
+     if (!gs->geo_pso) { NSError *e = nil; gs->geo_pso = [g_dev newComputePipelineStateWithFunction:gs->fn error:&e];
+         if (!gs->geo_pso) { gs->geo_pso_bad = 1; GEO_RED("【红】 geometry compute %s: %s（之后这支的几何绘制跳过、不重建）", gs->key, e.localizedDescription.UTF8String); return; } }
+     if (gs->geo_pso.maxTotalThreadsPerThreadgroup < 32) { GEO_RED("【红】 geometry kernel cannot run a 32-thread group"); return; }
+-    static id<MTLComputePipelineState> pack;
+-    if (!pack) { NSError *e = nil; id<MTLLibrary> lib = rb_compile_auxiliary(g_dev,@(k_nvn_geo_pack_msl),nil,&e);
+-        if (lib) pack = [g_dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"geo_pack_indices"] error:&e];
+-        if (!pack) { GEO_RED("【红】 geometry index compaction: %s", e.localizedDescription.UTF8String); return; } }
++    id<MTLComputePipelineState> pack = geo_pack_build(1);
++    if (!pack) return;
+ 
+     // Index scratch kept across draws (submit thread only; 11-06 quality line: two malloc / free per geometry draw were a measurable share of the submit thread)
+     static uint32_t *order, *unique; static size_t idx_cap;
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index a062fcae9..7100bedb4 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -7569,7 +7569,7 @@ static int rb_spec_level(void) {
+         int was = rb_spec_publish_plan(&g_spec_gate, level, strict ? 2 : 0, startupFloor);
+         if (strict) {
+             static unsigned lastStartup; // rb_kart_sample_mu
+-            unsigned startup = level == RB_SPEC_RUN ? 4u : ((startupFloor == RB_FLOOR_HOT_TIER || startupFloor == RB_FLOOR_NOMINAL) || level == RB_SPEC_ONE ? 1u : 0u);
++            unsigned startup = level == RB_SPEC_RUN ? 4u : startupFloor == RB_FLOOR_HOT_TIER ? 3u : ((startupFloor == RB_FLOOR_NOMINAL || startupFloor == RB_FLOOR_SERIOUS_FG) || level == RB_SPEC_ONE ? 1u : 0u);
+             if (!prev || was != level || startup != lastStartup)
+                 MLOG("[RB-PSO-WORKERS] thermal=%d startup_limit=%u speculative_limit=%u qos=utility",
+                      th, startup, level == RB_SPEC_HOLD ? 0u : level == RB_SPEC_ONE ? 1u : 2u);
+@@ -18461,7 +18461,7 @@ static void warm_bump(const char *vk, const char *fk) {
+ static BOOL rb_warm_pair(NvShader *vs, NvShader *fs, NSString *recipe) {
+     uint32_t missing = pso_pair_miss(vs,fs);
+     if (!missing || vp_fn(vs,missing)) return YES;
+-    if (!recipe || !vs || ![recipe length] || dm_gfx_session_stopping()) return NO;
++    if (!vs || dm_gfx_session_stopping()) return NO;
+     // Serialise requests for different masks on the same vertex. A live
+     // compilation keeps ownership; the normal draw path can always retry.
+     @synchronized(vs) {
+@@ -18489,7 +18489,7 @@ static BOOL rb_warm_pair(NvShader *vs, NvShader *fs, NSString *recipe) {
+         if (fn) { vs->vp_main=fn; vs->vp_mask=mask; vs->vp_st=SE_READY; }
+         else vs->vp_st=old;
+         pthread_cond_broadcast(&g_vp_cv); pthread_mutex_unlock(&g_vp_mu);
+-        MLOG("RewindBox reference vertex padding %s mask %#x recipe %s: %s",vs->key,mask,recipe.UTF8String,fn ? "ready" : why);
++        MLOG("RewindBox prewarm vertex padding %s mask %#x pair %s: %s",vs->key,mask,recipe.length ? recipe.UTF8String : (fs ? fs->key : "-"),fn ? "ready" : why);
+         return fn!=nil;
+     }
+ }
+@@ -19103,8 +19103,10 @@ static void rb_warm_at_submit(void) {
+     if (atomic_load_explicit(&g_shmap_ready, memory_order_acquire) ||
+         (getenv("DM_NVN_SHMAP") && (rb_ref_path() || prepare_on()))) shmap_load();
+ }
++static void rb_geo_pack_prewarm(void);
+ static void warm_start_mode(int resumed) {
+     if (atomic_exchange(&g_warm_started, 1)) return;
++    rb_geo_pack_prewarm();
+     if (rb_direct_profile_on()) {
+         const char *build = s2a_main_build_id ? s2a_main_build_id() : NULL;
+         rb_profile_begin(pso_user_path(), s2a_nvn_game_id(), build);
+diff --git a/graphics/nvn/gfx/nvn/rb_spec_gate.h b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+index 0ab8852a8..05ee2b823 100644
+--- a/graphics/nvn/gfx/nvn/rb_spec_gate.h
++++ b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+@@ -121,7 +121,7 @@ static inline int rb_spec_admit_startup(rb_spec_gate *gate, int worker, int star
+     int floor = gate->startup_floor && eligible && worker == 0 && level == RB_SPEC_HOLD;
+     int granted;
+     if (fg_fair) {
+-        granted = worker >= 0 && worker < 2 && gate->active < 2;
++        granted = worker >= 0 && worker < 3 && gate->active < 3;
+     } else if (fg_serious) {
+         granted = worker == 0 && !gate->active;
+     } else {
+diff --git a/graphics/nvn/host/dsh_miss.inc b/graphics/nvn/host/dsh_miss.inc
+index 56ba275d4..38f94c715 100644
+--- a/graphics/nvn/host/dsh_miss.inc
++++ b/graphics/nvn/host/dsh_miss.inc
+@@ -364,7 +364,7 @@ void dm_shader_retranslate_kept(void) {
+     pthread_mutex_lock(&mu); int again = !strcmp(last, out); if (!again) snprintf(last, sizeof last, "%s", out); pthread_mutex_unlock(&mu);
+     char *o = again ? NULL : strdup(out); if (!o) return;
+     atomic_fetch_add(&g_dsh_rk_busy, 1);   // before the block: a session drain from now on waits for it
+-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
++    dispatch_async(dispatch_get_global_queue(QOS_CLASS_BACKGROUND, 0), ^{
+         DIR *d = opendir(o);
+         uint64_t seen = 0, made = 0, failed = 0, left = 0, t0 = now_ns(); int stop = 0, max = dsh_rk_max(); struct dirent *de;
+         while (d && (de = readdir(d))) {
+@@ -375,6 +375,8 @@ void dm_shader_retranslate_kept(void) {
+             const char *cur = getenv("DM_MSL_FALLBACK"); if (!cur || strcmp(cur, o)) { stop = 1; break; }   // another game's session began: its own start makes its pass
+             if (dsh_have(o, k)) continue;
+             if (made + failed >= (uint64_t)max) { left++; continue; }   // past the bound: only counted
++            if (made + failed > 0) usleep(50000);   // pace background retranslations during active gameplay so .NET GC & audio stay smooth
++            if (nvn_be_stopping()) { stop = 1; break; }
+             int lease = 0;
+             while (!nvn_be_stopping()) {
+                 while (atomic_load(&g_dsh_bg_q) && !nvn_be_stopping()) usleep(5000);
+@@ -943,8 +945,8 @@ int dm_shader_vpad(const uint8_t key[8], uint64_t code, const void *control, uin
+     int st = control && code ? dsh_stage((const uint8_t *)(uintptr_t)code, control, &ncode, &nctl) : -1;
+     if (!control && !code && out && *out) {
+         int cachedStage = -1;
+-        if (!dsh_current_stage(out, k, &cachedStage) || cachedStage != 0) return 1;
+-        st = 0;
++        if (!dsh_current_stage(out, k, &cachedStage) || (cachedStage != 0 && cachedStage != 5)) return 1;
++        st = cachedStage;
+     }
+     if (!comp || (st == 0 && !fv) || !out || !*out || (st != 0 && st != 5)) { LOG("【红】直连：%s %s 要补齐变体 %#x，做不了（%s）", st == 5 ? "网格" : "顶点", k, mask, !comp || !fv ? "S2A.Aot 没链进来" : !out || !*out ? "没设 DM_MSL_FALLBACK" : "不是顶点 / 网格着色器或认不出"); return 1; }   // 5 = 网格（dsh_stage），宿主侧改文本补（dm_mesh_pad_src）
+     mkdir(out, 0755);
+diff --git a/graphics/nvn/host_adapt.m b/graphics/nvn/host_adapt.m
+index 0bbf76104..be49e44eb 100644
+--- a/graphics/nvn/host_adapt.m
++++ b/graphics/nvn/host_adapt.m
+@@ -8,6 +8,7 @@
+ #include "../../runtime/include/s2a_gfx_mode.h"
+ #include "../../runtime/include/s2a_direct_host.h"
+ #include "../../runtime/include/s2a_docs.h"   // 文档根唯一取法（S2A_DOCS，否则 $HOME/Documents）
++#include "../../runtime/include/s2a_loadprog.h"
+ #include "../track/s2a_track.h"
+ #include "gfx/nvn/nvn_count.h"
+ #include "gfx/nvn/nvn_drvscan.h"      // dm_nvn_driver_api：游戏自带驱动报的 NVN API 版本；dm_nvn_driver_nvrm_rgba8：驱动的 NvColorFormat 编码
+@@ -592,11 +593,17 @@ static void *fail_watch(void *arg) {
+     (void)arg;
+     pw_state pw = {0}; uint64_t pd = 0, pf = 0, pe = 0; int base = 0;   // 画面检查（host/pic_watch.inc）：上一秒的累计，base = 有没有可比的上一秒
+     unsigned long long last = 0; double idle = 0, wait_first = 0;
++    void (*load_snap)(uint64_t, s2a_load_view *) = (void (*)(uint64_t, s2a_load_view *))dlsym(RTLD_DEFAULT, "s2a_load_snapshot");
+     for (;;) {
+         sleep(1);
+         if (atomic_load(&g_suspended)) { idle = 0; base = 0; continue; }
+         unsigned long long f = direct_frames();
+         if (!f) {
++            if (load_snap) {
++                s2a_load_view lv;
++                load_snap(now_ns(), &lv);
++                if (lv.stage == S2A_LOAD_OPTIMIZE) continue;   // pre-gameplay shader preload is active (loadprog enforces its own stall watchdog)
++            }
+             if (++wait_first != 90) continue;   // 只在第 90 秒报一次、打一次现场，之后照常等首帧
+             // 首帧前卡死留现场（出图停住看门首帧后才武装）：先打游戏线程表 + 宿主线程栈，同出图停住看门（runtime/src/ap_host.c）
+             void (*td)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_thread_dump");
+diff --git a/ios/loadpage.m b/ios/loadpage.m
+index 934b5476e..35a33ef43 100644
+--- a/ios/loadpage.m
++++ b/ios/loadpage.m
+@@ -66,7 +66,7 @@ UIImage *s2a_game_icon(void) { return game_icon(); }   // 提示 / 出错页（n
+ @property (nonatomic) UIActivityIndicatorView *spinner;
+ @property (nonatomic) UIStackView *optBox;
+ @property (nonatomic) uint64_t optStartNs;
+-@property (nonatomic) BOOL userSkipped;
++@property (nonatomic) BOOL userSkipped, skipShown;
+ @property (nonatomic) NSTimer *timer;
+ @property (nonatomic) int firstRun, lastStage;
+ @end
+@@ -207,13 +207,14 @@ static UILabel *label(CGFloat size, UIFontWeight w, UIColor *c) {
+             self.detail.text = [NSString stringWithFormat:S2AL(@"loadpage.optimized"), [nf stringFromNumber:@(v.done)], [nf stringFromNumber:@(v.total)]];
+             NSString *b = eta_text(v.eta_s); self.eta.text = v.eta_s >= 0 ? [NSString stringWithFormat:S2AL(@"loadpage.remaining"), b] : b;
+             const char *se = getenv("S2A_LOAD_SKIP_S"); double skipS = se && atof(se) > 0 ? atof(se) : 8.0;
+-            BOOL canSkip = !self.userSkipped && (now - self.optStartNs) >= (uint64_t)(skipS * 1000000000.0) && !(v.eta_s >= 0 && v.eta_s < 5);
+-            if (canSkip && self.skip.hidden) { self.skip.hidden = NO; [UIView animateWithDuration:0.4 animations:^{ self.skip.alpha = 1; }]; }
++            BOOL canSkip = !self.userSkipped && (self.skipShown || ((now - self.optStartNs) >= (uint64_t)(skipS * 1000000000.0) && !(v.eta_s >= 0 && v.eta_s < 5)));
++            if (canSkip && self.skip.hidden) { self.skipShown = YES; self.skip.hidden = NO; [UIView animateWithDuration:0.4 animations:^{ self.skip.alpha = 1; }]; }
+             else if (!canSkip && !self.skip.hidden) { [UIView animateWithDuration:0.2 animations:^{ self.skip.alpha = 0; } completion:^(BOOL f) { (void)f; self.skip.hidden = YES; }]; }
+         } else if (v.stage == S2A_LOAD_ENTER && !self.optBox.hidden) {
+             [self.bar setProgress:1.0f animated:YES];
+             self.detail.text = v.go_reason == S2A_LOAD_GO_DONE ? S2AL(@"loadpage.go.done") : S2AL(@"loadpage.go.early");
+             self.eta.text = @"";
++            self.skipShown = NO;
+             if (!self.skip.hidden) { self.skip.alpha = 0; self.skip.hidden = YES; }
+         }
+         return;
+@@ -232,8 +233,10 @@ static UILabel *label(CGFloat size, UIFontWeight w, UIColor *c) {
+         self.detail.text = [NSString stringWithFormat:S2AL(@"loadpage.optimized"), [nf stringFromNumber:@(v.done)], [nf stringFromNumber:@(v.total)]];
+         NSString *b = eta_text(v.eta_s); self.eta.text = v.eta_s >= 0 ? [NSString stringWithFormat:S2AL(@"loadpage.remaining"), b] : b;
+     } else { self.detail.text = v.go_reason == S2A_LOAD_GO_DONE ? S2AL(@"loadpage.go.done") : S2AL(@"loadpage.go.early"); self.eta.text = @""; }
+-    if (v.can_skip && self.skip.hidden) { self.skip.hidden = NO; [UIView animateWithDuration:0.4 animations:^{ self.skip.alpha = 1; }]; }
+-    else if (!v.can_skip && !self.skip.hidden) { [UIView animateWithDuration:0.2 animations:^{ self.skip.alpha = 0; } completion:^(BOOL f) { (void)f; self.skip.hidden = YES; }]; }
++    BOOL firstCanSkip = !self.userSkipped && v.stage == S2A_LOAD_OPTIMIZE && (v.can_skip || self.skipShown);
++    if (v.stage != S2A_LOAD_OPTIMIZE) self.skipShown = NO;
++    if (firstCanSkip && self.skip.hidden) { self.skipShown = YES; self.skip.hidden = NO; [UIView animateWithDuration:0.4 animations:^{ self.skip.alpha = 1; }]; }
++    else if (!firstCanSkip && !self.skip.hidden) { [UIView animateWithDuration:0.2 animations:^{ self.skip.alpha = 0; } completion:^(BOOL f) { (void)f; self.skip.hidden = YES; }]; }
+ }
+ @end
+ 
