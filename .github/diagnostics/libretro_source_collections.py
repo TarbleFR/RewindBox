@@ -411,6 +411,21 @@ COLLECTIONS = {
                       name='LibretroCores-537ecb18046401d75440718f3ef215a553464945', bytes=56703312,
                       sha256='94f04ae36ad93fbaa75e770c338de4718d297d254562a72f6bd39cf50d887c34',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar direct optimization lot 4 (native/azahar at ce1a32aff, patch 68675ce6): unconditional
+    # LearnD24S8Readback(addr, true) on d24s8_prestaged_same (covers split=0 sun readbacks) + cold split_pass
+    # forwarding, clipped DetachAndCopyForPartialWrite to predicted rect with StaleTail preservation,
+    # citra_async_shader_compilation option (default on iOS) with expanded sync guard + zero-frame-delay TryBuild +
+    # canonical VS fixed-attrib order + StaticPipelineInfo/FSConfig dead-field dedup, early_alpha_test unlocked for
+    # multi-textured shaders via pre-kill explicit Tex2D LOD + Shadow2D/non-mip ProcTex + nearbyint constant-alpha fix,
+    # opaque present_pipelines_opaque fast-path, and PassCover::depth_clear for linear Z-buffer depth maps; compared
+    # member by member with 16136656722, only azahar_libretro (ce437230...), identity.json and
+    # Libretro-Licenses/LIBRETRO_CORES.txt differ: desmume_libretro (d466d7e5...), mednafen_psx_hw_libretro
+    # (6207279f..., Beetle PSX lot 8), mednafen_psx_libretro (f103d2f8...) and all 241 other files (244 total) are
+    # byte for byte identical.
+    16137047031: dict(run=47988866732, source='ce1a32aff9c39322902c9c52e66ce6eae552c93b',
+                      name='LibretroCores-ce1a32aff9c39322902c9c52e66ce6eae552c93b', bytes=56705176,
+                      sha256='f6c51e86828af126ee0e41311ab1f918b22e915d71b795d04efc3d9a8af2efc0',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 

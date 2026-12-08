@@ -1125,8 +1125,18 @@ Lot direct 4 (8 décembre 2026) — optimisations de production ciblées sur le 
 - `PassCover::depth_clear` étendu aux cartes de profondeur Z-buffer linéaires (`vk_rasterizer.cpp`).
 Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
 `rewindbox-jit.patch` (`patchSHA256` `68675ce6e1bf6376bcebee1b935b10998c22434b95638b18debd5c2a7ee5a393`) et
-`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilation iOS demandée (`[libretro-source-cores]`, sans IPA) ;
-non compilé, non épinglé et non mesuré sur iPhone à ce stade.
+`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilé pour iOS sur `Claude` (commit `ce1a32aff`,
+run [47988866732](https://github.com/TarbleFR/RewindBox/actions/runs/47988866732), `15m04s`, 0 erreur et
+0 avertissement compilateur dans les 11 fichiers modifiés sous `src/`, sans IPA) et épinglé dans `COLLECTIONS` :
+collection **`16137047031`** (`LibretroCores-ce1a32aff9c39322902c9c52e66ce6eae552c93b`, `56 705 176` o, SHA-256
+`f6c51e86828af126ee0e41311ab1f918b22e915d71b795d04efc3d9a8af2efc0`), `azahar_libretro`
+`ce437230aaa7237c978f43fd108f35896f9104cd5c3be8c86ac8f4070745c692` (`17 351 112` o, Mach-O `arm64`, iOS `14.0.0`,
+SDK `26.2.0`, interface JIT 1, `jitArenaBytes=134217728`, export `_rewindbox_libretro_jit_install`, chaînes
+`2127.0-rc5`/`6f293a24…`/`citra_use_cpu_jit`/`citra_use_shader_jit`/`citra_use_fastinterp`/`citra_async_shader_compilation`
+présentes, 0 import interdit, `sourcePatchSha256` `68675ce6…`, validé par `libretro_source_collections.verify()`),
+244 autres fichiers (dont `mednafen_psx_hw_libretro` `6207279f…` Beetle PSX lot 8, `mednafen_psx_libretro`
+`f103d2f8…` et `desmume_libretro` `d466d7e5…`) identiques octet pour octet à `16136656722`. Non livré en IPA,
+non mesuré sur iPhone.
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
