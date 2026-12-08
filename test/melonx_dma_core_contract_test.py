@@ -169,6 +169,7 @@ from adapt_native_opus import BASELINE as P895_NATIVE_OPUS, DECODER as P895_NATI
 from adapt_gpu_residual_allocations import BASELINE as P895_GPU_RESIDUAL_ALLOCATIONS, SYNCPOINT as P895_GPU_RESIDUAL_SYNCPOINT  # noqa: E402
 from adapt_index_draw_range import BASELINE as P895_INDEX_DRAW_RANGE, STATE as P895_INDEX_DRAW_RANGE_STATE  # noqa: E402
 from adapt_query_prereset_pool import BASELINE as P895_QUERY_PRERESET_POOL  # noqa: E402
+from adapt_descriptor_cache_image_pools_and_gpu_paths import BASELINE as P898_LOT16, BUFFER_MANAGER as P898_LOT16_BUFFER_MANAGER  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -534,7 +535,11 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # upstream; PipelineBase.cs changed already).
            set(P895_INDEX_DRAW_RANGE) |
            # After IPA 895: every free occlusion query of the pool is reset ahead (PipelineFull.cs changed already).
-           set(P895_QUERY_PRERESET_POOL))
+           set(P895_QUERY_PRERESET_POOL) |
+           # IPA 898 lot 16: multi-slot descriptor reuse cache, small compressed non-attachment image pooling on iOS,
+           # precise GPU-thread semaphore/counter tracking, pooled ReadOnlyRegion CB reads, and targeted compute rebind
+           # (Ryujinx.Graphics.Gpu/Memory/BufferManager.cs joins from upstream; the other ten files changed already).
+           set(P898_LOT16))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -916,8 +921,9 @@ if not args.helpers_only:
     # (adapt_clean_correctness_fixes) (162). After IPA 895: PrivateMemoryAllocator.cs (adapt_donor_kernel_zero) (163);
     # CompatLayerHardwareDeviceSession.cs and AudioDeviceSession.cs (adapt_audio_output_reuse) (165);
     # HardwareOpusDecoder.cs (adapt_native_opus) (166); Syncpoint.cs and CounterQueueEvent.cs
-    # (adapt_gpu_residual_allocations) (168); IndexBufferState.cs (adapt_index_draw_range) (169).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 169 and
+    # (adapt_gpu_residual_allocations) (168); IndexBufferState.cs (adapt_index_draw_range) (169);
+    # Ryujinx.Graphics.Gpu/Memory/BufferManager.cs (adapt_descriptor_cache_image_pools_and_gpu_paths) (170).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 170 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1214,7 +1220,11 @@ if not args.helpers_only:
                                                      # After IPA 898 (lot 15): paged SOH mirror pending data,
                                                      # incremental texture-array attachments, compute binding
                                                      # persistence, and pass-preserving buffer ops (every title).
-                                                     'build-utils/melonx/adapt_mirror_pages_and_pass_paths.py'} and
+                                                     'build-utils/melonx/adapt_mirror_pages_and_pass_paths.py',
+                                                     # IPA 898 lot 16: associative descriptor cache, small compressed
+                                                     # image pools on iOS, precise semaphore tracking, pooled CB reads,
+                                                     # and targeted compute buffer dirtying (every title).
+                                                     'build-utils/melonx/adapt_descriptor_cache_image_pools_and_gpu_paths.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1244,6 +1254,8 @@ if not args.helpers_only:
         P895_GPU_RESIDUAL_SYNCPOINT,
         # After IPA 895: the Vulkan index buffer state (adapt_index_draw_range).
         P895_INDEX_DRAW_RANGE_STATE,
+        # IPA 898 lot 16: the GPU BufferManager (adapt_descriptor_cache_image_pools_and_gpu_paths).
+        P898_LOT16_BUFFER_MANAGER,
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1342,7 +1354,9 @@ if not args.helpers_only:
     # a member already.
     # adapt_query_prereset_pool joins them (341); PipelineFull.cs is a member already.
     # adapt_mirror_pages_and_pass_paths joins them (342); all seven files are members already.
-    check(len(frozen['preparationInputs']) == 342 and len(frozen['preparedMembers']) == 258, 'Wrong final composition')
+    # adapt_descriptor_cache_image_pools_and_gpu_paths joins them (343); Ryujinx.Graphics.Gpu/Memory/BufferManager.cs
+    # joins the prepared members (259), its ten other files are members already.
+    check(len(frozen['preparationInputs']) == 343 and len(frozen['preparedMembers']) == 259, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
