@@ -1429,7 +1429,12 @@ if not args.helpers_only:
                                                      # Lot 31 (inline single-slot Texture._poolOwners, active-stage
                                                      # bitmasks in TextureBindingsManager, inlined BufferCache hit/range
                                                      # lookups and TextureView usage hot paths).
-                                                     'build-utils/melonx/adapt_inline_texture_binding_buffer_hits_and_inline_pool_owner.py'} and
+                                                     'build-utils/melonx/adapt_inline_texture_binding_buffer_hits_and_inline_pool_owner.py',
+                                                     # Lot 32 (inline 3-slot RegionHandle + lazy Lock, zero-LINQ
+                                                     # MultiRegionHandle, lazy TextureCache/TextureGroup/
+                                                     # TextureGroupHandle lists, 256 MiB unified buffer cap,
+                                                     # lazy BufferHolder._flushLock, empty ShaderInfoBuilder sets).
+                                                     'build-utils/melonx/adapt_inline_region_handles_lazy_texture_group_and_unified_cap.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1609,7 +1614,8 @@ if not args.helpers_only:
     # adapt_shader_spec_lean_bindings_and_buffer_alloc_trims joins them (357); CachedShaderBindings.cs and
     # ShaderProgramInfo.cs join the prepared members (284), its three other files are members already.
     # adapt_inline_texture_binding_buffer_hits_and_inline_pool_owner joins them (358); all four files are members already (284).
-    check(len(frozen['preparationInputs']) == 358 and len(frozen['preparedMembers']) == 284, 'Wrong final composition')
+    # adapt_inline_region_handles_lazy_texture_group_and_unified_cap joins them (359); all eight files are members already (284).
+    check(len(frozen['preparationInputs']) == 359 and len(frozen['preparedMembers']) == 284, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
