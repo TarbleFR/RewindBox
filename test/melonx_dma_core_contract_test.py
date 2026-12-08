@@ -197,6 +197,7 @@ from adapt_nxnative_hogwarts_shader_fixes import (  # noqa: E402
     NEW_UPSTREAM_GPU as P900_LOT25_NEW_UPSTREAM,
 )
 from adapt_lazy_loadop_clear_and_tbdr_pass_reuse import BASELINE as P900_LOT26  # noqa: E402
+from adapt_shader_fixes_lean_compute_priority_and_launch_speed import BASELINE as P902_LOT27  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -627,7 +628,13 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # Native TBDR AttachmentLoadOp.Clear (MTLLoadActionClear) lazy-clear folding across 6 already-prepared
            # Vulkan files (FramebufferParams, RenderPassHolder, PipelineBase, PipelineFull, VulkanRenderer,
            # BufferHolder — RenderPassHolder enters productionChanges from baselinePreparedMembers).
-           set(P900_LOT26))
+           set(P900_LOT26) |
+           # Lot 27 (adapt_shader_fixes_lean_compute_priority_and_launch_speed):
+           # Fix Lot 25 SampleMask NRE + 10 spilled ImageStore handles, revert heavy .FMZ/.FTZ per-instruction IR
+           # bitcast bloat slowing SSBU/Hogwarts, mirror graphics draw-wait priority for compute (7.57 s freeze),
+           # trim 98%-failing SkippableDrawWait, and add lock-free CheckProgramLink + Vulkan 32-in-flight cache load
+           # + capped guest translation workers across 9 already-changed files.
+           set(P902_LOT27))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1372,7 +1379,11 @@ if not args.helpers_only:
                                                      # Lot 26 (native TBDR AttachmentLoadOp.Clear / MTLLoadActionClear
                                                      # lazy-clear folding + pass preservation across SetBufferData/
                                                      # ClearBuffer/CopyBuffer/BeginQuery; inspired by seedds/nxnative MIT).
-                                                     'build-utils/melonx/adapt_lazy_loadop_clear_and_tbdr_pass_reuse.py'} and
+                                                     'build-utils/melonx/adapt_lazy_loadop_clear_and_tbdr_pass_reuse.py',
+                                                     # Lot 27 (SampleMask NRE fix, ImageStore spilled handles, remove
+                                                     # .FMZ/.FTZ IR bloat, compute draw-wait priority, SkippableDrawWait
+                                                     # trim, lock-free CheckProgramLink + Vulkan cache load & workers).
+                                                     'build-utils/melonx/adapt_shader_fixes_lean_compute_priority_and_launch_speed.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1541,7 +1552,8 @@ if not args.helpers_only:
     # adapt_nxnative_hogwarts_shader_fixes joins them (352); 10 Ryujinx.Graphics.Shader files join the prepared
     # members (281), its three other files are members already.
     # adapt_lazy_loadop_clear_and_tbdr_pass_reuse joins them (353); all six files are members already (281).
-    check(len(frozen['preparationInputs']) == 353 and len(frozen['preparedMembers']) == 281, 'Wrong final composition')
+    # adapt_shader_fixes_lean_compute_priority_and_launch_speed joins them (354); all nine files are members already (281).
+    check(len(frozen['preparationInputs']) == 354 and len(frozen['preparedMembers']) == 281, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
