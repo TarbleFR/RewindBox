@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "bb60345d1d96656873a69e084c1d9662d2a5f3e6",
-  "run": 48019518378,
-  "job": 147316826448,
+  "source": "603c50f9af7a5c6a3c92e2ec8d2ff9d5eaeac835",
+  "run": 48040212901,
+  "job": 147387274691,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16148819839,
-  "name": "MeloNX-engine-bb60345d1d96656873a69e084c1d9662d2a5f3e6",
-  "bytes": 102076591,
-  "sha256": "bb4854b102bab74fe8a4c8c506b5c514956c6eaa4438aac47365f874e77443ed",
-  "expiresAt": "2027-03-08T08:26:01Z",
+  "artifact": 16158503136,
+  "name": "MeloNX-engine-603c50f9af7a5c6a3c92e2ec8d2ff9d5eaeac835",
+  "bytes": 102133877,
+  "sha256": "8324f8e6ab879349c88bad76de81353b4c108b9afc10d650954b62ff5e79b4bb",
+  "expiresAt": "2027-03-08T10:29:25Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "85850c2bf9987b546decfe708063cee36accc3095f9870bf236938a6dddbf1f7",
-      "bytes": 39639264
+      "sha256": "3e91c4fede8fc9684c441f5bf3188443b884e4b43f02270e31c7972802ba3ef4",
+      "bytes": 39688496
     },
     "iossimulator-arm64": {
-      "sha256": "428396141ed5bc603bef20101af63bfac63d9835166432264ee3031f3c864c74",
-      "bytes": 39982072
+      "sha256": "cbcdb6dcdbae49b7138d32fd320ef793050cfa34e3c714e44cc10a750a6537f9",
+      "bytes": 40015176
     }
   },
   "identities": {
-    "ios-arm64": "2b9f584e35d16cf95a9018eaac7c13a6a39a3398eccfd1c5f83ffa468cce28e1",
-    "iossimulator-arm64": "bcd07a064e8bead23419fd7b103a23f07c3f7b39f06f94c6b219073404d90e39"
+    "ios-arm64": "b8de7ee5edf97a74ba5b7ffda753f8efc3aeb38431e575ecfbd204231bf92204",
+    "iossimulator-arm64": "9cffba4160675c7d1b693e54729dc4381d4502e8612df38f329e65c2a35e671b"
   },
-  "contractSha256": "52b8229c3fc87c0bbac6f2634df61546b4d150d3f6fa13867a70cce7862ada0f",
-  "resultSha256": "9f4cfa6225e3c888507262a7b3ee7288f532cbc7c50486ffd31d1e7828988cef",
-  "packagedFingerprint": "2e25620e09f5cde4f2ce32865e4130518410f72f753ebb9c9b26b990e9639f65",
+  "contractSha256": "729a20515d4140173b0dc1c4b4d2b5e4e590d2fd1cd023ef96aea8347515a62e",
+  "resultSha256": "34139f41c6edb728bf74538e8831966eada8446fc68c7193f4856b6f4c703607",
+  "packagedFingerprint": "fd28e0f37c13fbe4ac1d054af4fd5700330508ddfa825fa777e35e145bf09b56",
   "replaces": {
-    "source": "b70a0e7adc5902f80f43305f064e99f22f07cb81",
-    "run": 48015768880,
-    "artifact": 16148042037,
-    "packagedFingerprint": "7dba18e4305af82d192da753d20935dc2ef4a2cffefecd1d32abeb54fcf1a6c8",
-    "reason": "Core b70a0e7ad plus one adapter, every title: adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks (Gpu/Memory/BufferManager.cs, ThreadedRenderer.cs, ThreadedPipeline.cs, BufferMap.cs, BufferUsageBitmap.cs, VertexBufferState.cs, RenderPassCacheKey.cs, FramebufferParams.cs, PipelineBase.cs) - (1) generalize SetRenderTargets pass reuse via FramebufferParams.MatchesTargets (Color+Depth, MRT+Depth, Depth-only, active + inactive passes with exact attachment/extent/format/sample/no-duplicate/feedback-loop guards) and replace LINQ SequenceEqual in RenderPassCacheKey with a direct ReferenceEquals loop; (2) check equality before dirtying index/vertex/uniform buffers in GPU BufferManager and slice CommitGraphicsBindings SetVertexBuffers span to the highest enabled VB slot; (3) increment ThreadedRenderer.BufferDeletionEpoch unconditionally, delta-filter SetUniformBuffers and read-only SetStorageBuffers on GPU.MainThread in ThreadedPipeline (with DrawTexture slot-1 invalidation), and fast-path BufferHandle.Null/empty spans in BufferMap; (4) add in-place VertexBufferState.TryUpdateSameBuffer and skip SetVertexBuffers pre-pass when _vertexHandleRecorded == 0; (5) use power-of-two shift and per-CB atomic read/write bitmasks in BufferUsageBitmap. Checked: fresh 210-adapter preparation (264 prepared members), ORDER (210), control_source round-trip parity, contract test (583 checks), staged Git LF parity (350 inputs + 347 prepInputs), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48019518378, 0 new warnings). Not run on iPhone; no gain measured; graphical fidelity not validated on device."
+    "source": "bb60345d1d96656873a69e084c1d9662d2a5f3e6",
+    "run": 48019518378,
+    "artifact": 16148819839,
+    "packagedFingerprint": "2e25620e09f5cde4f2ce32865e4130518410f72f753ebb9c9b26b990e9639f65",
+    "reason": "Core bb60345d1 plus one adapter, every title: adapt_native_loh_image_pools_and_ram_trims (MemoryOwner.cs, CircularSpanPool.cs, ThreadedRenderer.cs, NsoExecutable.cs, IFile.cs, Texture.cs, TextureStorage.cs, MemoryAllocator.cs, MemoryAllocatorBlockList.cs, Vulkan/BufferManager.cs, StagingBuffer.cs, PersistentFlushBuffer.cs, BufferHolder.cs, TextureView.cs, PipelineLayoutCacheEntry.cs, PipelineLayoutCache.cs, BufferCache.cs, GpuContext.cs, LightningJit/Translator.cs) - (1) move unmanaged MemoryOwner<T> >= 85 KB off the .NET LOH onto NativeMemory with a bounded 16 MiB / 5 s pool + finalizer safety net, back the 32 MiB CircularSpanPool with NativeMemory.AllocZeroed (disposed after _baseRenderer.Dispose), move Texture._currentData to MemoryOwner<byte>, stream-scan NsoExecutable.PrintRoSectionInfo in 64 KiB SOH chunks (eliminating ~80-120 MiB boot LOH string), and rent MemoryOwner<byte> in IFile.Write; (2) enable working iOS 2 MiB small-image placement pools (drop PrefersDedicatedAllocation keeping RequiresDedicatedAllocation + BindImageMemory fallback, up to 256 KiB compressed / 64 KiB uncompressed, alignment <= 64 KiB), extend iOS buffer pools to 128 KiB, raise MaxPooledFreeBytes to 8 MiB buffers / 16 MiB images, and size _textureStagingBuffer to 8 MiB on iOS via configurable StagingBuffer; (3) cap PersistentFlushBuffer at 1 MiB per thread using transient BufferHolder via PinnedSpan disposeAction for > 1 MiB readbacks; (4) fix PipelineLayoutCacheEntry.TrimDescriptorSets over-retention (keep=inUse when peak==0, decay _slotPeak down to 0, tighten active margin, free all-idle manual DS lists when idle) and raise trim budget/tighten idleEpochs; (5) pressure-aware BufferCache cold age (15s at <=5%, 25s at <=8%), safe cold eviction of never-written MultiRangeBuffers on !SupportsSparseBuffer with recreation fallback, faster GpuContext unreferenced escalation (<=7%, 15s), and skip LightningJit _oldFuncs enqueue when _dualMappedNoWxCache != null. Checked: fresh 211-adapter preparation (266 prepared members), ORDER (211), control_source round-trip parity, contract test (584 checks), staged Git LF parity (351 inputs + 348 prepInputs), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48040212901). Not run on iPhone; no RAM/FPS gain measured; graphical fidelity not validated on device."
   }
 }
