@@ -426,6 +426,21 @@ COLLECTIONS = {
                       name='LibretroCores-ce1a32aff9c39322902c9c52e66ce6eae552c93b', bytes=56705176,
                       sha256='f6c51e86828af126ee0e41311ab1f918b22e915d71b795d04efc3d9a8af2efc0',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW & SW lot 9 (native/beetle-psx at 97ae7fc43, patch 011ba165): zero-spill register-cache-preserving
+    # Lightrec inline RAM load/store (rec_load_ram_inline, rec_store_ram_inline, and mirrors_mapped
+    # rec_load_direct_guarded_io: eliminates lightrec_storeback_regs + lightrec_regcache_reset around every untagged/
+    # guarded RAM access, preserves all cached host registers, delay-slot safe, single-load offset_ram, direct
+    # code_walk_map CBZ fast-exit falling through to c_wrapper on code overwrite), inline PGXP memory-only fast-path
+    # in the non-JIT interpreter CPU_RunReal_MemPGXP/PGXP (hoisted pgxp_mem_bits + pgxp_cpu_regs guarding ADDU_Identity,
+    # LB, LBU, LW, SB, SH, SW), and ARM64 NEON register-resident 8x8 MDEC IDCT (IDCT_1D_Pass1/Pass2 using vpaddq_s32 +
+    # vectorized Mask9ClampS8); compared member by member with 16137047031, only mednafen_psx_hw_libretro (09441611...),
+    # mednafen_psx_libretro (b7d70bfa...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ: azahar_libretro
+    # (ce437230..., direct lot 4), desmume_libretro (d466d7e5...) and all 241 other files (243 total) are byte for byte
+    # identical.
+    16138440604: dict(run=47991324815, source='97ae7fc43c649628f8a8fa010f8f215ed2aff884',
+                      name='LibretroCores-97ae7fc43c649628f8a8fa010f8f215ed2aff884', bytes=56704632,
+                      sha256='b6b3923a5163b0ffe072756049a1abafa5c377228e8e8e31378677d6262dac0e',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
