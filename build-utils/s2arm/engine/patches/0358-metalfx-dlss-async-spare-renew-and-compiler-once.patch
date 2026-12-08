@@ -1,0 +1,194 @@
+From c17d9988081dad31d0ee03af56e1832367ad0c24 Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Tue, 8 Dec 2026 00:40:30 +0100
+Subject: [PATCH] nvn: async spare temporal scaler for dlss_renew and
+ dispatch_once present_fx_compiler
+
+---
+ graphics/nvn/gfx/nvn/nvn_dlss.inc       | 100 +++++++++++++++++++++---
+ graphics/nvn/gfx/nvn/nvn_mtl.m          |   2 +
+ graphics/nvn/gfx/nvn/nvn_present_fx.inc |   9 ++-
+ 3 files changed, 97 insertions(+), 14 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_dlss.inc b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+index 06334c8c1..e28608a7e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dlss.inc
++++ b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+@@ -29,7 +29,7 @@ typedef enum { RBFxOff, RBFxAdaptive, RBFxAlways } RBFxPolicy;
+     _Atomic unsigned ready;
+     BOOL warmTried; unsigned lastTier; int drsMethod;
+     MTLPixelFormat cf, df, mf, of; NSUInteger iw, ih, ow, oh; uint32_t flags;
+-    uint64_t evalNs; BOOL renewed;   // RewindBox (lean 0333): dlss_renew; the submit thread's
++    uint64_t evalNs; BOOL renewed, spareTried;   // RewindBox (lean 0333): dlss_renew; async spare temporal scaler
+ }
+ @end
+ @implementation NvDlss @end
+@@ -52,6 +52,43 @@ static NvDlss *g_drs_fx_family;
+ static uint64_t g_drs_fx_inputs[3];
+ static _Atomic uint64_t g_drs_fx_generation;
+ static _Atomic int g_drs_fx_job;
++// Async spare temporal scaler for dlss_renew (avoids 66-134 ms submit-thread freeze on scene transitions).
++// Owned solely under g_dlss_spare_mu; dropped immediately on session reset or memory pressure.
++typedef struct {
++    uint64_t net;
++    MTLPixelFormat cf, df, mf, of;
++    NSUInteger iw, ih, ow, oh;
++    uint32_t flags;
++} rb_dlss_spare_key_t;
++static os_unfair_lock g_dlss_spare_mu = OS_UNFAIR_LOCK_INIT;
++static id<MTLFXTemporalScalerBase> g_dlss_spare;
++static rb_dlss_spare_key_t g_dlss_spare_key;
++static _Atomic uint64_t g_dlss_spare_gen;
++static _Atomic int g_dlss_spare_job;
++static int rb_dlss_spare_matches(NvDlss *f) {
++    return g_dlss_spare && g_dlss_spare_key.net == f->net && g_dlss_spare_key.cf == f->cf &&
++           g_dlss_spare_key.df == f->df && g_dlss_spare_key.mf == f->mf && g_dlss_spare_key.of == f->of &&
++           g_dlss_spare_key.iw == f->iw && g_dlss_spare_key.ih == f->ih &&
++           g_dlss_spare_key.ow == f->ow && g_dlss_spare_key.oh == f->oh && g_dlss_spare_key.flags == f->flags;
++}
++static void rb_dlss_spare_drop(void) {
++    atomic_fetch_add_explicit(&g_dlss_spare_gen, 1, memory_order_release);
++    os_unfair_lock_lock(&g_dlss_spare_mu);
++    g_dlss_spare = nil;
++    memset(&g_dlss_spare_key, 0, sizeof g_dlss_spare_key);
++    os_unfair_lock_unlock(&g_dlss_spare_mu);
++}
++static id<MTLFXTemporalScalerBase> dlss_spare_take(NvDlss *f) {
++    id<MTLFXTemporalScalerBase> s = nil;
++    os_unfair_lock_lock(&g_dlss_spare_mu);
++    if (rb_dlss_spare_matches(f)) {
++        s = g_dlss_spare;
++        g_dlss_spare = nil;
++        memset(&g_dlss_spare_key, 0, sizeof g_dlss_spare_key);
++    }
++    os_unfair_lock_unlock(&g_dlss_spare_mu);
++    return s;
++}
+ static unsigned rb_drs_fx_ready_mask(void) {
+     return g_drs_fx_family ? 1u | atomic_load_explicit(&g_drs_fx_family->ready, memory_order_acquire) : 1u;
+ }
+@@ -75,6 +112,7 @@ static int rb_drs_fx_usage(unsigned tier, NSUInteger need[4]) {
+ static void rb_drs_fx_reset_session(void) {
+     atomic_fetch_add_explicit(&g_drs_fx_generation, 1, memory_order_relaxed);
+     g_drs_fx_family=nil; memset(g_drs_fx_inputs, 0, sizeof g_drs_fx_inputs);
++    rb_dlss_spare_drop();
+ }
+ 
+ static BOOL dlss_drs_shape(const p_dlss *d, const tex_t *inputs[3], id<MTLTexture> __strong tex[3],
+@@ -207,18 +245,60 @@ static id dlss_make_temporal(Class tc, const p_dlss *d, id<MTLTexture> c, id<MTL
+ //   when the new one cannot be made. Metal 4, temporal, the network's own scaler only (not the reduced tiers'), for every title and device: nothing ties the stall to the
+ //   title. Not measured on a device. S2A_RB_FX_RENEW_MS=0: as before (default 1000)
+ static int rb_fx_renew_ms(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_FX_RENEW_MS"); long n = e && *e ? atol(e) : 1000; v = n <= 0 ? 0 : n > 60000 ? 60000 : (int)n; } return v; }
++static void dlss_spare_warm(NvDlss *f) {
++    if (!rb_fx_renew_ms() || f->spatial || !f->m4 || f->spareTried || rb_mem_low()) return;
++    uint64_t ws = pool_dev_ws();
++    if (!ws || rb_device_allocated_bytes(g_dev) >= ws / 2) return;
++    if (@available(macOS 26.0, iOS 26.0, *)) {
++        Class cl = dlss_class("MTLFXTemporalScalerDescriptor");
++        if (!cl || ![cl instancesRespondToSelector:@selector(setRequiresSynchronousInitialization:)]) { f->spareTried = YES; return; }
++        id<MTLDevice> dev = g_dev;
++        id comp = present_fx_compiler();
++        if (!comp) { f->spareTried = YES; return; }
++        os_unfair_lock_lock(&g_dlss_spare_mu);
++        int already = rb_dlss_spare_matches(f);
++        os_unfair_lock_unlock(&g_dlss_spare_mu);
++        if (already) { f->spareTried = YES; return; }
++        int expected = 0;
++        if (!atomic_compare_exchange_strong(&g_dlss_spare_job, &expected, 1)) return;
++        f->spareTried = YES;
++        rb_dlss_spare_key_t key = { f->net, f->cf, f->df, f->mf, f->of, f->iw, f->ih, f->ow, f->oh, f->flags };
++        uint64_t gen = atomic_load_explicit(&g_dlss_spare_gen, memory_order_acquire);
++        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ @autoreleasepool {
++            id<MTLFXTemporalScalerBase> s = nil;
++            if (gen == atomic_load_explicit(&g_dlss_spare_gen, memory_order_acquire) && !rb_mem_low()) {
++                float maxs = [cl supportedInputContentMaxScaleForDevice:dev];
++                s = rb_fx_make_temporal(cl, dev, comp, key.iw, key.ih, key.ow, key.oh, key.cf, key.df, key.mf, key.of,
++                                        (key.flags & DLF_AUTO_EXPOSURE) != 0, (key.flags & DLF_DEPTH_INVERTED) != 0, maxs);
++            }
++            if (s) {
++                os_unfair_lock_lock(&g_dlss_spare_mu);
++                if (gen == atomic_load_explicit(&g_dlss_spare_gen, memory_order_acquire) && !rb_mem_low()) {
++                    g_dlss_spare = s;
++                    g_dlss_spare_key = key;
++                }
++                os_unfair_lock_unlock(&g_dlss_spare_mu);
++            }
++            atomic_store_explicit(&g_dlss_spare_job, 0, memory_order_release);
++        }});
++    }
++}
+ static void dlss_renew(NvDlss *f, const p_dlss *d, id<MTLTexture> c, id<MTLTexture> dp, id<MTLTexture> mv, id<MTLTexture> o) {   // the submit thread, in dlss_eval: f's own temporal scaler is about to evaluate
+     const int ms = rb_fx_renew_ms(); const uint64_t now = bp_now(), last = f->evalNs;
+     if (!ms || f->spatial || !f->m4 || !last || now <= last || now - last < (uint64_t)ms * 1000000ull) return;
+-    Class tc = dlss_class("MTLFXTemporalScalerDescriptor");
+-    id sc = tc ? dlss_make_temporal(tc, d, c, dp, mv, o, [tc supportedInputContentMaxScaleForDevice:g_dev], YES) : nil;
+-    id<MTLFence> fence = sc ? [g_dev newFence] : nil;
+-    if (!sc || !fence) return;   // the scaler in use stays
+-    [(id<MTLFXTemporalScalerBase>)sc setFence:fence];
+-    id old = f->scaler; f->scaler = sc; f->renewed = YES; f->evalNs = 0;
++    id sc = dlss_spare_take(f);
++    int from_spare = sc != nil;
++    if (!sc) {
++        Class tc = dlss_class("MTLFXTemporalScalerDescriptor");
++        sc = tc ? dlss_make_temporal(tc, d, c, dp, mv, o, [tc supportedInputContentMaxScaleForDevice:g_dev], YES) : nil;
++        id<MTLFence> fence = sc ? [g_dev newFence] : nil;
++        if (!sc || !fence) return;   // the scaler in use stays
++        [(id<MTLFXTemporalScalerBase>)sc setFence:fence];
++    }
++    id old = f->scaler; f->scaler = sc; f->renewed = YES; f->evalNs = 0; f->spareTried = NO;
+     defer_obj_unref(old);   // 在飞的命令缓冲可能还在用：等它们完成再放
+-    MLOG("DLSS → MetalFX temporal scaler of network %#llx replaced by a new one before frame %llu's evaluation: %.0f ms since its last evaluation (threshold %d ms), made in %.1f ms (RewindBox lean 0333, S2A_RB_FX_RENEW_MS=0 keeps the scaler)",
+-         (unsigned long long)f->net, (unsigned long long)atomic_load(&g_cur_frame), (now - last) / 1e6, ms, (bp_now() - now) / 1e6);
++    MLOG("DLSS → MetalFX temporal scaler of network %#llx replaced by a %s before frame %llu's evaluation: %.0f ms since its last evaluation (threshold %d ms), took %.1f ms (RewindBox lean 0333, S2A_RB_FX_RENEW_MS=0 keeps the scaler)",
++         (unsigned long long)f->net, from_spare ? "pre-built spare" : "new one", (unsigned long long)atomic_load(&g_cur_frame), (now - last) / 1e6, ms, (bp_now() - now) / 1e6);
+ }
+ static NvDlss *dlss_scaler(const p_dlss *d, id<MTLTexture> c, id<MTLTexture> dp, id<MTLTexture> mv, id<MTLTexture> o, NSUInteger cw, NSUInteger ch, BOOL managed) {
+     BOOL m4 = !g_m3; int free_i = -1, hit = -1;
+@@ -531,7 +611,7 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+     }
+     // 后一侧：下一个编码器开时做全屏障（不按放宽的上一遍结尾算），也不沿用「上一编码器已全屏障」的证明
+     g_last_end_relaxed = 0; main_barrier_reset();
+-    if (own) { f->evalNs = bp_now(); f->renewed = NO; }   // RewindBox (lean 0333): the time of this evaluation (dlss_renew)
++    if (own) { f->evalNs = bp_now(); f->renewed = NO; dlss_spare_warm(f); }   // RewindBox (lean 0333): the time of this evaluation (dlss_renew)
+     f->encoded=YES;
+     f->drsWasSpatial = preparedSpatial != nil;
+     f->resetAfterSpatial = thermalSpatial;
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 692c5f522..5d105a8dc 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -6006,7 +6006,9 @@ static void ghost_trim_all(void) {   // RewindBox (patch 0071 review), g_smu not
+         more = g_ghost_cap != want; pthread_mutex_unlock(&g_smu); }
+ }
+ static int snap_share_on(void);   // RewindBox (patch 0071): defined with snp_get
++static void rb_dlss_spare_drop(void);
+ static void rb_press_release(void) {   // RewindBox (patch 0071 review): the memory-pressure event handler (a utility queue; any frame or none): the kept shared textures go, the ring comes down
++    rb_dlss_spare_drop();
+     // RewindBox (patch 0071): what goes was released only behind the next submission (g_fence + 1; the views with alias_dead_views, the snapshot pools with snp_maint, at its end), so
+     //   none of it while the game was parked or in the background. With no submission open (g_rb_sub_open; g_rb_open_mu, held to the end, keeps one from beginning and the session
+     //   from ending) and the GPU done (submissions, uploads, presents), the kept shared textures let go two submissions ago or more (txr_out's fence), the texture-ID views of the
+diff --git a/graphics/nvn/gfx/nvn/nvn_present_fx.inc b/graphics/nvn/gfx/nvn/nvn_present_fx.inc
+index a2c7ce61e..db3db5ed0 100644
+--- a/graphics/nvn/gfx/nvn/nvn_present_fx.inc
++++ b/graphics/nvn/gfx/nvn/nvn_present_fx.inc
+@@ -35,12 +35,13 @@ static Class present_fx_class(void) {
+ }
+ API_AVAILABLE(macos(26.0), ios(26.0))
+ static id present_fx_compiler(void) {
+-    static id comp; static int tried;
+-    if (!tried) {
+-        tried = 1; NSError *e = nil;
++    static id comp;
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        NSError *e = nil;
+         comp = [g_dev newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&e];
+         if (!comp) MLOG("【红】 MetalFX：建 Metal 4 编译器失败 %s", e.localizedDescription.UTF8String);
+-    }
++    });
+     return comp;
+ }
+ // 本槽的放大器与两张图（尺寸 / 后端变了才重建）；nil = 这一帧不用 MetalFX
+-- 
+2.55.0.windows.5
+

@@ -1,0 +1,38 @@
+From b065a7a6b87bbf05fb02ce43a26563c97d528c59 Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Tue, 8 Dec 2026 00:38:57 +0100
+Subject: [PATCH] dsh: mesh shader invariant position and fp contract(off)
+ (upstream cecf47cee, 4f236350d)
+
+---
+ graphics/tools/direct/dsh/MeshStage.cs | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/graphics/tools/direct/dsh/MeshStage.cs b/graphics/tools/direct/dsh/MeshStage.cs
+index de0d549b4..c2968d912 100644
+--- a/graphics/tools/direct/dsh/MeshStage.cs
++++ b/graphics/tools/direct/dsh/MeshStage.cs
+@@ -144,7 +144,9 @@ namespace S2A.Dsh
+             var names = ps.Select(Name).ToList();
+             var plain = ps.Select(p => s_attr.Replace(p, "")).ToList();
+             // 计算核本体改成内联函数，阶段内存由包装持有：本体里的提前返回（没东西可写的线程）回到包装，照样交输出。线程变量留在本体里：每线程调一次，同计算核
+-            string src = msl[..m.Index] + "static inline __attribute__((always_inline)) void dm_stage_body(" + string.Join(", ", plain.Append($"threadgroup spvUnsafeArray<uint, {words}>& {mem}")) + ")\n{\n"
++            // Upstream S2Arm 4f236350d: disable implicit FMUL+FADD contraction in mesh shaders so depth prepass and shading mesh shaders produce identical vertex positions
++            // (guest FFMA already emits explicit fma(); task stages do not emit vertex positions).
++            string src = msl[..m.Index] + (kind == "ms" ? "#pragma METAL fp contract(off)\n" : "") + "static inline __attribute__((always_inline)) void dm_stage_body(" + string.Join(", ", plain.Append($"threadgroup spvUnsafeArray<uint, {words}>& {mem}")) + ")\n{\n"
+                 + (local.Length > 0 ? "    " + local + "\n" : "") + msl[(m.Index + m.Length)..];
+             string call = "dm_stage_body(" + string.Join(", ", names.Append(mem)) + ");";
+             // 线程号 / 线程组号：计算核参数里有就用它的（一个属性在函数里只能出现一次），没有就包装自己加参数
+@@ -186,7 +188,8 @@ namespace S2A.Dsh
+             var vm = Members(i.Vertex);
+             var pm = Members(i.Primitive);
+             if (!vm.Any(x => x.N == null)) throw new DshError("mesh stage failed", "ms: SPH 没开位置分量");
+-            head += "struct dm_vertex_t {\n    float4 position [[position]];\n" + string.Concat(vm.Where(x => x.N != null).Select(x => $"    float4 a{x.N} [[user(locn{x.N})]];\n")) + "};\n"
++            // Upstream S2Arm cecf47cee: mark mesh shader output position invariant (matching vertex shaders' [[position, invariant]]) to prevent 1-ULP depth-prepass Z mismatch.
++            head += "struct dm_vertex_t {\n    float4 position [[position, invariant]];\n" + string.Concat(vm.Where(x => x.N != null).Select(x => $"    float4 a{x.N} [[user(locn{x.N})]];\n")) + "};\n"
+                   + (pm.Count > 0 ? "struct dm_prim_t {\n" + string.Concat(pm.Select(x => $"    float4 p{x.N} [[user(locn{x.N})]];\n")) + "};\n" : "")
+                   + $"using dm_mesh_t = metal::mesh<dm_vertex_t, {(pm.Count > 0 ? "dm_prim_t" : "void")}, {i.MaxV}, {i.MaxP}, metal::topology::triangle>;\n";
+             string Block(string v) => $"{outw}u + ({v} / {BLOCK}u) * {vstride}u + {v} % {BLOCK}u";
+-- 
+2.55.0.windows.5
+
