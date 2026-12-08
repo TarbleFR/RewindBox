@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "18066c335d78057abb3249201225a3a6e32fefc5",
-  "run": 48078617973,
-  "job": 147520246108,
+  "source": "fc8c3898cebf1468fcda8036f69d5937bbf536dd",
+  "run": 48090098221,
+  "job": 147561087455,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16177131841,
-  "name": "MeloNX-engine-18066c335d78057abb3249201225a3a6e32fefc5",
-  "bytes": 102232764,
-  "sha256": "3ddb2eb32878fca9ffe8c6c1e164995b2e1db6ab019793992ee59865c003c56e",
-  "expiresAt": "2027-03-08T14:12:08Z",
+  "artifact": 16182351370,
+  "name": "MeloNX-engine-fc8c3898cebf1468fcda8036f69d5937bbf536dd",
+  "bytes": 102235332,
+  "sha256": "df405f840a80819e776507d1e0d576026407e890cad9976073529d0717d2caf7",
+  "expiresAt": "2027-03-08T15:09:40Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "8ad57ec8fc18f244de951b2930c33159fdd373542ac7afd6cdc2123c84c5e070",
+      "sha256": "39c9d1e2838c5b6bf3f0b8a0c4c4c14265cb3ac1a6b1b5a166129847ebf88661",
       "bytes": 39754376
     },
     "iossimulator-arm64": {
-      "sha256": "c6cf6acbcc0b92a0891d30d42fa6ee710df11b167e690977c97e24e5f13c1cd9",
-      "bytes": 40081560
+      "sha256": "24e662f090cd84ae72474f80c73934e444a5b619551db71d60be2deef0113742",
+      "bytes": 40098088
     }
   },
   "identities": {
-    "ios-arm64": "faa9d716f774a1a903e836faca0f274c585f3276474269242bf5f24f49693be4",
-    "iossimulator-arm64": "ab5f59206e18cb753c9e971b25ccbba8adb1f35d11c0a5a797301deb2097f1f4"
+    "ios-arm64": "396c7ea18be179cabb669858a85c0a600fed9f908f0baf922bec1667d62aa536",
+    "iossimulator-arm64": "18d68e019c045969dc5c5130d10efe0c18f13ce3ec6fbc2ea71434b8b27c7a29"
   },
-  "contractSha256": "06ccec222873f06b6e6c612bc465b5f8086d2b55680b68cae34cd9777c45a32f",
-  "resultSha256": "4cf7a4446b468da1eb637680114dc5c05453f449fa454d0674c443f68e1722b1",
-  "packagedFingerprint": "2b1a65d0e0057f10f37281863366c4667bc20dec59bb16415cae0e269f5ffaa6",
+  "contractSha256": "6e72d20e0a5f8cea76e7ff2da75c341316690d17ae0f286dc2a570a3b6ea9098",
+  "resultSha256": "60af7c67a73e7d509d2561cb543f05850990d4dfb88f7058b90b9d6e8bb31112",
+  "packagedFingerprint": "da113a8ede905480ae98046994e3ead401edc4623b675a876ffc528cd8f21f97",
   "replaces": {
-    "source": "fb5dcea53aef331fcdd17290610fd94a6d9ee035",
-    "run": 48050516599,
-    "artifact": 16163404403,
-    "packagedFingerprint": "5f82c05a202f3f54821f8f59eef88fc8311a4218e1ba9caee6df07b61b33e348",
-    "reason": "Fixes reproducible pre-menu SIGSEGV (0x14 in MVKBufferView::getMTLTexture -> MVKDevice::makeResident(nil) on IPA 900 / core fb5dcea53, Hogwarts Legacy) and sibling lifetime/alignment bugs in adapt_unified_memory_zero_copy.py (IRenderer.cs, ThreadedRenderer.cs, CreateHostBufferCommand.cs, Buffer.cs, TextureGroup.cs, VulkanRenderer.cs, HostMemoryAllocator.cs, BufferManager.cs, TextureView.cs): (1) replace ambiguous IntervalTree lookup in CreateHostImported with exact prepared-import tokens (_preparedImports + TryTakePreparedAllocation + HostMemoryAllocator.Dispose) and memory-type/pin compatibility checks on TryImport reuse so merged/overlapping unified buffers cannot steal another allocation reference count and trigger premature vkFreeMemory while a VkBuffer or VkBufferView is still live; (2) enforce >= max(reqs.Alignment, MinResourceAlignment, 256) offset alignment on full-GPU host-imported buffers (whose Metal offset equals _deviceMemoryOffset with no MTLHeap wrapper) and cap ProbeHostMemoryImport alignment at Environment.SystemPageSize so MVKBufferView never receives a misaligned Metal buffer offset returning nil MTLTexture; (3) attach transient texture-upload release callbacks via HostMemoryAllocator.AttachReleaseCallback only after vkBindBufferMemory succeeds so SetDataOwner fallback never reads freed NativeMemory. Checked: 24-file Lot 22 preparation, control_source round-trip parity to Lot 21 baseline, ORDER (212), contract helpers (70 checks), LF parity (352 inputs), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48078617973). Not yet delivered or validated on physical iPhone."
+    "source": "18066c335d78057abb3249201225a3a6e32fefc5",
+    "run": 48078617973,
+    "artifact": 16177131841,
+    "packagedFingerprint": "2b1a65d0e0057f10f37281863366c4667bc20dec59bb16415cae0e269f5ffaa6",
+    "reason": "Lot 23 (adapt_unified_rebind_and_universal_policies) derived from physical iPhone IPA 900 Segment 5 capture (Super Smash Bros. Ultimate black 3D models/stage + fatal crash logs): (1) BufferManager.cs: retry CommitGraphicsBindings and CommitComputeBindings (bounded 4 passes) when mid-commit DemoteFromHostUnified() deletes a unified handle and raises _rebind, deferring ClearBufferTextureBindings until !_rebind and preserving pending graphics rebinds across compute dispatches (root cause of Smash Ultimate black 3D models after mid-commit demotion); (2) Buffer.cs: latch _wasDemoted across merges and pending _demoteRequested checks to stop unify -> CPU-write stall -> demote -> merge -> re-unify oscillation; (3) RegionHandle.cs: mark Dirty=true in RegisterWritePreAction when clearing _volatile so SynchronizeMemory re-arms PROT_READ protection; (4) Vulkan/BufferManager.cs: fall back cleanly to CreateWithHandle in CreateHostImported on missing prepared token and destroy VkBuffer + free MemoryAllocation on BindBufferMemory failure even when !poolSmallBuffer; (5) Library.cs: promote 6 proven universal policies (ProgressAwareForcedSyncpointWait, IncrementalArrayDescriptors, ArrayReferenceLeases, ExtendedDynamicState, DrawWaitPriority, CoalesceTextureStorage) from hogwarts-only to all titles while preserving Hogwarts-specific policies. Checked: 5-file Lot 23 preparation, control_source round-trip parity to Lot 22 fix baseline, ORDER (213), contract helpers (70 checks), LF parity (590 checks), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48090098221). Not yet delivered or validated on physical iPhone."
   }
 }
