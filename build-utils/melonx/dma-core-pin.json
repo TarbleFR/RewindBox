@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "716cd4c8238bb7708ff0026e4ac75e3d651e255f",
-  "run": 48093697126,
-  "job": 147573935461,
+  "source": "43e02a1a056c0a5b01b9eb6c7416b748500745a3",
+  "run": 48106359703,
+  "job": 147619073197,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16184252564,
-  "name": "MeloNX-engine-716cd4c8238bb7708ff0026e4ac75e3d651e255f",
-  "bytes": 102260819,
-  "sha256": "2f9380b9dca42ea24cf233ee147055e0740e8a02ccc0c5154081c60b0751320e",
-  "expiresAt": "2027-03-08T15:27:03Z",
+  "artifact": 16190267384,
+  "name": "MeloNX-engine-43e02a1a056c0a5b01b9eb6c7416b748500745a3",
+  "bytes": 102424794,
+  "sha256": "87a243a93ff6e0de619c1299b71bdad88e03f50e24b2a484ea6b4da08c80a328",
+  "expiresAt": "2027-03-08T16:28:27Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "a87a2bcbe8fbb2c7d9c4b04d1b4554e6d0205d887a70f921fc8af7fffb343591",
-      "bytes": 39770832
+      "sha256": "9e20755427e8da105231154246b6ba17bdc5e765b4b02f36e090fff3d6180a45",
+      "bytes": 39886096
     },
     "iossimulator-arm64": {
-      "sha256": "f6a850070134efa9a60698a9f8af439df11d4dd9494ee953e1440888689a8e61",
-      "bytes": 40098152
+      "sha256": "39ad994e5afe41106d61462761054e37aa133469b9b9eddfac2f9daf05b8807c",
+      "bytes": 40214312
     }
   },
   "identities": {
-    "ios-arm64": "99492997b6134d3f6632980d1830ce19ce719277258285816bc88ba7770d9cd2",
-    "iossimulator-arm64": "256fd652f0d3a8fa84e08c953263b22d1d907db9780268273dc40388115fcc16"
+    "ios-arm64": "c39d4761f46ba1bf3f333a84a475f65c64829c2ef21fb145ee91b25dc6d38b4d",
+    "iossimulator-arm64": "86facd20a52dddebaa721bf21585ee0730c75672e7fe018728a46319a45f6646"
   },
-  "contractSha256": "561d281cc364b7373db1e0a7c95e116ea56d6a3db6c2f2919503753ea979556d",
-  "resultSha256": "139d9eb1d246bcd0e72211c78143b0ba2f9c8d33923d3247ddcd78856857d77d",
-  "packagedFingerprint": "5c52b82d0a3be1b4853e34908ad3cff8f8bd0b18f1ec9f5df4d84ca130c63a0f",
+  "contractSha256": "fa5877dcc776cabc9ab70a4653ac421d4e5c1c0371923747b52d714fe07ee53f",
+  "resultSha256": "35cb3ef2e41d59b5a98e56af8b480d78dc60d4195b8a6a5ac1b4e6c1a17aba39",
+  "packagedFingerprint": "cb5595d641817e1841a3631e5d7f35c4df56ae876218ce51c151ea78fbaa1aea",
   "replaces": {
-    "source": "fc8c3898cebf1468fcda8036f69d5937bbf536dd",
-    "run": 48090098221,
-    "artifact": 16182351370,
-    "packagedFingerprint": "da113a8ede905480ae98046994e3ead401edc4623b675a876ffc528cd8f21f97",
-    "reason": "Lot 24 (adapt_shader_lookup_loh_pool_and_hot_allocs) derived from physical iPhone IPA 900 Segment 5 capture (Super Smash Bros. Ultimate): (1) Zero-alloc ShaderLookup + MRU ShaderSpecializationList cache (MemoryManager.cs, PartitionHashTable.cs, PartitionedHashTable.cs, ShaderCacheHashTable.cs, ComputeShaderCacheHashTable.cs, ShaderCache.cs): cache (Program, SpecList) per ShaderAddresses/gpuVa so alternating specializations resolve in O(1) with 0 allocs, and replace SortedList + boxed ShaderCodeAccessor + fragmented byte[] GetSpanMapped with stack-allocated InlineMappedDataAccessor (16-entry InlineArray hash cache + ArrayPool<byte>.Shared) + TryGetContiguousSpanMapped/ReadMappedInto; (2) Bounded SOH RecyclableMemoryStreamManager (MemoryStreamManager.cs): 64 KiB blocks (below 85 KB LOH threshold -> compactable SOH), 4 MiB exponential large buffer cap, and 4 MiB small/large free-pool caps stopping permanent LOH hoarding after PPTC/font/stream loads; (3) TBDR mid-pass draw auto-flush (AutoFlushCounter.cs): raise non-paced TBDR speculative draw flush timer from 1.5 ms to 6 ms to reduce mid-pass render-pass splits without delaying SyncManager waits or inter-pass flushes; (4) Hot-path CPU/alloc trims: MultiFenceHolder.HasAnyFence fast-path skipping Stopwatch/PD.Measure in BufferHolder.SetData on idle host-mapped buffers, stackalloc + _wordPool.Rent in GPFifoDevice/GpuChannel/NvHostChannelDeviceFile for SubmitGpfifo host command buffers, and stackalloc/ArrayPool<KSynchronizationObject> with try/finally cleanup in Syscall.ReplyAndReceive*. Checked: 14-file Lot 24 preparation, control_source round-trip parity to Lot 23 baseline, ORDER (214), contract helpers (70 checks), LF parity (590 checks), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48093697126). Not yet delivered or validated on physical iPhone."
+    "source": "716cd4c8238bb7708ff0026e4ac75e3d651e255f",
+    "run": 48093697126,
+    "artifact": 16184252564,
+    "packagedFingerprint": "5c52b82d0a3be1b4853e34908ad3cff8f8bd0b18f1ec9f5df4d84ca130c63a0f",
+    "reason": "Lots 25-26 (adapt_nxnative_hogwarts_shader_fixes + adapt_lazy_loadop_clear_and_tbdr_pass_reuse, adapted/inspired from open-source seedds/nxnative MIT License): Lot 25 (13 files, standalone build-smoke run 48102443376 passed on 1e3bc2a60): (1) SampleMask pass (Instruction.cs, FeatureFlags.cs, Decoder.cs, InstEmit.cs, Optimizer.cs) lowering 2,440 SAM/RAM zero-gradient cube shadow comparison regions across 97 pixel and 77 compute Hogwarts Legacy (0100F7E00C70E000) shaders to explicit LOD 0 + local result; (2) BindlessElimination.RecoverLocalMemoryHandles (BindlessElimination.cs, Optimizer.cs) recovering 55 buffer-texture fetches spilled through thread-local memory across 7 Hogwarts compute shaders; (3) GlobalToStorage.cs excluding embedded compiler literal bank c[1] from storage buffer bases; (4) InstEmitAluHelper.cs, InstEmitFloatArithmetic.cs, InstEmitFloatComparison.cs integer-bit Maxwell FP32 .FMZ (9 Ffma*/Fmul* forms) and comparison .FTZ denormal flush (10 Fcmp*/Fset*/Fsetp* forms) immune to Metal MTLMathModeFast; (5) SpirvDelegates.cs & SpirvGenerator.cs emitting GLSL.std.450 NMin/NMax/NClamp (Metal precise::min/max/clamp matching Maxwell FMNMX on NaN) and guarding EarlyFragmentTests against DepthReplacing; (6) DiskCacheHostStorage.cs bumping UnscrubbedCodeGenVersion (+1) for one-time host SPIR-V refresh. Lot 26 (6 already-prepared Vulkan files: FramebufferParams.cs, RenderPassHolder.cs, PipelineBase.cs, PipelineFull.cs, VulkanRenderer.cs, BufferHolder.cs): native Apple Silicon TBDR AttachmentLoadOp.Clear (MTLLoadActionClear) lazy-clear folding via lazily cached render-pass-compatible VkRenderPass clear variants, immediate _framebuffer.Get(Cbs) dependency registration, ordering flushes on EndRenderPass/barriers, and EndActiveRenderPassDelegate preserving folded clears across SetBufferData/ClearBuffer/CopyBuffer/BeginQuery. Checked: control_source round-trip parity (13+6 files), ORDER (216), contract helpers (70 checks), LF parity (602 checks), dependency recovery (24 checks), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48106359703). Not yet delivered or validated on physical iPhone."
   }
 }
