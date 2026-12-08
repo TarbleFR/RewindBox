@@ -439,6 +439,41 @@ Contrôles :
 
 Aucune IPA. Gain non mesuré sur iPhone.
 
+## Optimisation directe ×16 — lot 9 (8 décembre 2026)
+
+Correctif `011ba165…` (67 fichiers sur `10e4b0c6`, ajout de `mednafen/psx/mdec.c`), commit `97ae7fc43`, compilé sur
+iOS (`ios-arm64`) par [run 47991324815](https://github.com/TarbleFR/RewindBox/actions/runs/47991324815) (`15m24s`,
+0 erreur, 0 avertissement dans les 14 fichiers modifiés). Collection **`16138440604`** vérifiée et épinglée :
+
+- **Lightrec JIT sans vidage du cache de registres (`deps/lightrec/emitter.c`)** :
+  - réécriture sans spill ni réinitialisation du cache de registres de `rec_load_ram_inline`, `rec_store_ram_inline`
+    et du chemin `mirrors_mapped` de `rec_load_direct_guarded_io` ;
+  - réservation préalable de `JIT_R1` et allocation complète avant le premier branchement (sûr en créneau de retard et
+    dans le cas `rs == rt`), préservation de tous les autres registres invités en cache (suppression de
+    `lightrec_storeback_regs` + `lightrec_regcache_reset` autour de chaque lecture/écriture RAM), chargement direct
+    `offset_ram` en une instruction et contrôle `code_walk_map` en `CBZ` basculant directement vers `c_wrapper` sur
+    écriture de code en cache.
+- **Interpréteur sans JIT (`mednafen/psx/cpu.c`)** :
+  - remontée locale de `pgxp_mem_bits = PGXP_GetMemValidBitmap()` et `pgxp_cpu_regs = CPU_reg` dans
+    `CPU_RunReal_MemPGXP` et `CPU_RunReal_PGXP` (sous garde `!(CPU_PGXP_MODES & PGXP_MODE_CPU)` pour les lectures) ;
+  - voie rapide en ligne `MDFN_UNLIKELY(...)` sur `ADDU_Identity`, `LB`, `LBU`, `LW`, `SB`, `SH` et `SW` évitant les
+    appels inter-unités de traduction (et le clobber des registres appelants) sur les accès ordinaires sans données
+    PGXP actives.
+- **MDEC ARM64 NEON (`mednafen/psx/mdec.c`)** :
+  - vectorisation de `IDCT_1D_Pass1` et `IDCT_1D_Pass2` sous `MDEC_HAVE_NEON` : matrice `IDCTMatrix` 8×8 maintenue en
+    registres NEON `m0..m7`, produits scalaires par `vmull_s16`/`vmlal_s16` + réductions `vpaddq_s32` sur AArch64 (et
+    repli `vpadd_s32` ARMv7), arrondi `(sum + 0x4000) >> 15` et `Mask9ClampS8` vectorisés bit-exacts avec écriture
+    contiguë 8 octets `vst1_s8`.
+
+Contrôles :
+- `mednafen_psx_hw_libretro` `09441611…` (`14 287 264` o) et `mednafen_psx_libretro` `b7d70bfa…` (`9 757 392` o) :
+  Mach-O `arm64`, iOS `14.0`, `jitInterface` 1, export `_rewindbox_libretro_jit_install`, 0 nouveau symbole indéfini ;
+- comparé membre à membre avec `16137047031` (Azahar lot 4 + Beetle lot 8), seuls ces 2 binaires, `identity.json` et
+  `LIBRETRO_CORES.txt` diffèrent (`azahar_libretro` `ce437230…` lot direct 4, `desmume_libretro` `d466d7e5…` et les
+  241 autres fichiers, soit 243/247 fichiers, sont identiques octet pour octet).
+
+Aucune IPA. Gain non mesuré sur iPhone.
+
 ## Écritures par le chemin C (Lightrec, décembre 2026)
 
 Les écritures compilées ne revalident le code en cache que si le mot écrit appartient à un bloc (bits
