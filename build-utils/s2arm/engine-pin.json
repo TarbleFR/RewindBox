@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "4249c693409f062ec69de98bcc00cb9199380711ec1c1187861f156d3bd458df",
+  "packagedFingerprint": "33662187d07a7e608ec0c5c1d76fdef309fd0bc912e987860e700a2c6a2ec065",
   "producers": {
     "engine": {
-      "run": 48024893655,
+      "run": 48029196895,
       "attempt": 1,
-      "artifact": 16152072558,
-      "name": "s2arm-engine-framework-3f406be240a5cac3c5188ee501df9a18220f402a",
-      "bytes": 25760127,
-      "sha256": "6de8eb975080da9a8e760c117fcfeb94e6d58994d2c18de1df2b5e9029ecdfdb",
-      "headSha": "3f406be240a5cac3c5188ee501df9a18220f402a",
+      "artifact": 16152449063,
+      "name": "s2arm-engine-framework-a83d4390eadaf6e96bdb860b6438d0b4c1e27502",
+      "bytes": 25759863,
+      "sha256": "4256e405fdaf77168cf91be738f62b828713644b27b08eeb9ca7531eeaede41f",
+      "headSha": "a83d4390eadaf6e96bdb860b6438d0b4c1e27502",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-07T09:14:07Z",
+      "expiresAt": "2027-01-07T09:35:24Z",
       "members": {
-        "S2ArmEngine.framework.zip": "8c96d1cff3919198c17b033a9c9022b72a44dc9f72892e6a6cf451d45b350cce",
-        "NS2Pro.framework.zip": "e9bdf0c0ca820117f266fd57b6365c2c6e0bc6f9130b90a275ac4bcd34ff530e"
+        "S2ArmEngine.framework.zip": "bd43654bf39c1086fd0879af384969e06ead66011ae7162dbaaa44e4f7bcebed",
+        "NS2Pro.framework.zip": "708d0d9558786d53f372c3434018b6cb3af04521a92dc9e2c54b6d0cd1a18022"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "6de8eb975080da9a8e760c117fcfeb94e6d58994d2c18de1df2b5e9029ecdfdb",
+    "engine": "4256e405fdaf77168cf91be738f62b828713644b27b08eeb9ca7531eeaede41f",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "a845ff62146426827bd1de964431d7882977dd9bf40b02dbace59bec591d9391",
+      "sha256": "fee22f414b779f42577dade58299d47c7ca876e38a26d10bd20bb79f38902607",
       "bytes": 116977736,
-      "fingerprint": "4249c693409f062ec69de98bcc00cb9199380711ec1c1187861f156d3bd458df"
+      "fingerprint": "33662187d07a7e608ec0c5c1d76fdef309fd0bc912e987860e700a2c6a2ec065"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 48024893655,
+      "run": 48029196895,
       "attempt": 1,
-      "head_sha": "3f406be240a5cac3c5188ee501df9a18220f402a",
+      "head_sha": "a83d4390eadaf6e96bdb860b6438d0b4c1e27502",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -1650,11 +1650,15 @@
         {
           "name": "0377-alias-usage-remember.patch",
           "sha256": "6f573f5ab95bd14958274cf86549659182d06fc5227fe2bb47f26fc89d7f90ae"
+        },
+        {
+          "name": "0378-fix-tensor-standin-ro-fx-slots.patch",
+          "sha256": "45ca9b7a9a4e7018d6361fee385eba1de073ab6408e40607effee501011f5e7b"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "8c96d1cff3919198c17b033a9c9022b72a44dc9f72892e6a6cf451d45b350cce",
-        "NS2Pro.framework.zip": "e9bdf0c0ca820117f266fd57b6365c2c6e0bc6f9130b90a275ac4bcd34ff530e"
+        "S2ArmEngine.framework.zip": "bd43654bf39c1086fd0879af384969e06ead66011ae7162dbaaa44e4f7bcebed",
+        "NS2Pro.framework.zip": "708d0d9558786d53f372c3434018b6cb3af04521a92dc9e2c54b6d0cd1a18022"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
