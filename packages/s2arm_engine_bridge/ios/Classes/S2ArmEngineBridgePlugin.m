@@ -942,18 +942,11 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   int automaticProbeProfile = setenv("S2A_RB_AUTO_PROBE", "0", 0);
   int saveRestoreProfile = setenv("S2A_RB_SAVE_PROFILE", "1", 0);
   int saveTitleSlots = setenv("S2A_RB_SAVE_TITLE_SLOTS", "1", 0);
-  // IPA 877 / ar880 / ar881: keep MetalFX spatial & temporal defaults and cold-cache pipeline
-  // disk/aux prewarm (env.txt and explicit user settings always win via overwrite=0; never alters
-  // native cadence or resolution). S2A_RB_GPU_FX_PREFIX stays opt-in OFF per engine patch 0830;
-  // regressive per-title overrides from IPA 877/879 were removed so audited engine defaults apply.
-  int metalFxProfile = setenv("S2A_RB_TENSOR_METALFX", allTitles, 0) ||
-                       setenv("S2A_RB_DLSS_METALFX", allTitles, 0);
   // Preload 100% of known shaders (including all on-disk translations) and archived pipelines
   // on the loading screen before frame 1 across every game launched in S2Arm (DM_PSO_PREPARE=1,
   // generous 300 s safety ceiling with thermal step-down 4->2->1 and stall/memory guards, plus
   // optional "Play now" button after 5 s; env.txt always overrides via overwrite=0).
   int coldCacheProfile = setenv("S2A_RB_NVN2_DISK_CACHE", allTitles, 0) ||
-                         setenv("S2A_RB_PREWARM_AUX", allTitles, 0) ||
                          setenv("DM_PSO_PREPARE", allTitles, 0) ||
                          setenv("DM_PSO_PREPARE_MAX_MS", "300000", 0) ||
                          setenv("S2A_LOAD_SKIP_S", "5", 0);
@@ -970,8 +963,7 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   if ([perfProfile isEqualToString:@"thermalDrs"]) {
     perfProfileStatus = setenv("S2A_RB_DRS_THERMAL", "1", 0) || setenv("S2A_RB_FAIR_SCALE", "0.85", 0);
   } else if ([perfProfile isEqualToString:@"performance"]) {
-    perfProfileStatus = setenv("S2A_RB_DRS_THERMAL", "0", 0) || setenv("S2A_RB_FLUID_PSO_MS", "6", 0) ||
-                        setenv("S2A_RB_ALLOC_FRAME_MB", "32", 0);
+    perfProfileStatus = setenv("S2A_RB_DRS_THERMAL", "0", 0) || setenv("S2A_RB_FLUID_PSO_MS", "6", 0);
   } else {
     perfProfileStatus = setenv("S2A_RB_DRS_THERMAL", "0", 0);
   }
@@ -981,7 +973,7 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
                        pipelinePriorityProfile || shaderCompletionProfile || pipelineLookaheadProfile ||
                        uniformBoundsProfile || waitProbeProfile || frameKeyProfile ||
                        displayTicksProfile || noLockProfile || residencyCensusProfile || shaderVariantProfile || automaticProbeProfile ||
-                       saveRestoreProfile || saveTitleSlots || metalFxProfile || coldCacheProfile ||
+                       saveRestoreProfile || saveTitleSlots || coldCacheProfile ||
                        frameInterpolationProfile || frameInterpolationAllProfile || screenMaxHzProfile ||
                        fluidPsoProfile || perfProfileStatus;
   s2arm_journal("gameProfile", profileFailed ? "failed" : "selected",
