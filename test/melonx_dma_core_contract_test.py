@@ -188,6 +188,10 @@ from adapt_unified_memory_zero_copy import (  # noqa: E402
     NEW_UPSTREAM_GPU as P899_LOT22_NEW_UPSTREAM,
 )
 from adapt_unified_rebind_and_universal_policies import BASELINE as P900_LOT23  # noqa: E402
+from adapt_shader_lookup_loh_pool_and_hot_allocs import (  # noqa: E402
+    BASELINE as P900_LOT24,
+    MEMORY_STREAM_MANAGER as P900_LOT24_MSM,
+)
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -600,7 +604,13 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # promote six title-independent policies (IncrementalArrayDescriptors, ArrayReferenceLeases,
            # ExtendedDynamicState, DrawWaitPriority, ProgressAwareForcedSyncpointWait, CoalesceTextureStorage)
            # to all titles. All five edited files are already prepared members.
-           set(P900_LOT23))
+           set(P900_LOT23) |
+           # IPA 900 lot 24 (adapt_shader_lookup_loh_pool_and_hot_allocs): zero-alloc InlineMappedDataAccessor +
+           # MRU ShaderSpecializationList cache for ShaderLookup, bounded 64 KiB SOH RecyclableMemoryStreamManager
+           # (MemoryStreamManager.cs joins from upstream via host-thread-class), TBDR 6 ms non-paced draw
+           # auto-flush timer, idle BufferHolder.SetData fence check, pooled stackalloc GPFifo host command
+           # buffers, and stackalloc/ArrayPool Syscall.ReplyAndReceive*.
+           set(P900_LOT24))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -993,8 +1003,9 @@ if not args.helpers_only:
     # CircularSpanPool.cs, NsoExecutable.cs and IFile.cs (adapt_native_loh_image_pools_and_ram_trims) (181);
     # MemoryBlock.cs, IVirtualMemoryManager.cs, RegionHandle.cs, MultiRegionHandle.cs, MemoryManagerHostTracked.cs,
     # CreateHostBufferCommand.cs, ConstantBufferUpdater.cs and HostMemoryAllocator.cs
-    # (adapt_unified_memory_zero_copy) (189).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 189 and
+    # (adapt_unified_memory_zero_copy) (189);
+    # MemoryStreamManager.cs (adapt_shader_lookup_loh_pool_and_hot_allocs) (190).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 190 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1329,7 +1340,11 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_unified_memory_zero_copy.py',
                                                      # IPA 900 lot 23 (mid-commit unified rebind fix, fallback/tracking
                                                      # hardening, universal policy promotion; every title).
-                                                     'build-utils/melonx/adapt_unified_rebind_and_universal_policies.py'} and
+                                                     'build-utils/melonx/adapt_unified_rebind_and_universal_policies.py',
+                                                     # IPA 900 lot 24 (zero-alloc ShaderLookup + specialization MRU,
+                                                     # bounded 64 KiB SOH MemoryStreamManager, TBDR draw auto-flush,
+                                                     # idle BufferHolder fence check, stackalloc GPFifo & Syscall).
+                                                     'build-utils/melonx/adapt_shader_lookup_loh_pool_and_hot_allocs.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1375,6 +1390,8 @@ if not args.helpers_only:
         P899_LOT21_IFILE,
         # IPA 899 lot 22: MemoryBlock, MultiRegionHandle, CreateHostBufferCommand, HostMemoryAllocator (adapt_unified_memory_zero_copy).
         *P899_LOT22_NEW_UPSTREAM,
+        # IPA 900 lot 24: MemoryStreamManager (adapt_shader_lookup_loh_pool_and_hot_allocs).
+        P900_LOT24_MSM,
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1489,7 +1506,9 @@ if not args.helpers_only:
     # CreateHostBufferCommand.cs and HostMemoryAllocator.cs join the prepared members (270), its twenty other files
     # are members already.
     # adapt_unified_rebind_and_universal_policies joins them (350); its five files are members already (270).
-    check(len(frozen['preparationInputs']) == 350 and len(frozen['preparedMembers']) == 270, 'Wrong final composition')
+    # adapt_shader_lookup_loh_pool_and_hot_allocs joins them (351); MemoryStreamManager.cs joins the prepared
+    # members (271), its thirteen other files are members already.
+    check(len(frozen['preparationInputs']) == 351 and len(frozen['preparedMembers']) == 271, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
@@ -1533,12 +1552,12 @@ if not args.helpers_only:
     # snapshot by theirs. After IPA 895: the two Ryujinx.Audio files of adapt_audio_output_reuse are bound by the same
     # gate, whose production Ryujinx.Audio compiles their final source; likewise the Ryujinx.Horizon decoder of
     # adapt_native_opus, which its production HLE closure compiles (Ryujinx.Library.csproj stays bound by runtime-yield).
-    check(set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) | {P895_NATIVE_OPUS_DECODER, P899_LOT21_NSO, P899_LOT21_IFILE} ==
+    check(set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) | {P895_NATIVE_OPUS_DECODER, P899_LOT21_NSO, P899_LOT21_IFILE, P900_LOT24_MSM} ==
           set(gate['host-thread-class']['requiredPostimages']) and
           gate['host-thread-class']['assertions'].get('productionHleBuilt') is True and
           set(gate['diagnostics-snapshot-reuse']['requiredPostimages']) == {JOURNAL_FILE, 'src/Ryujinx.Library/EmbeddedRuntime.cs'},
           'The Core 733 changes are not bound by their gates')
-    OUTSIDE_GPU |= set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) | {P895_NATIVE_OPUS_DECODER, P899_LOT21_NSO, P899_LOT21_IFILE}
+    OUTSIDE_GPU |= set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) | {P895_NATIVE_OPUS_DECODER, P899_LOT21_NSO, P899_LOT21_IFILE, P900_LOT24_MSM}
     # Core 737: NpadManager.cs (Ryujinx.Input) is bound by its gate, which builds the production Ryujinx.Input from the final
     # preparation.
     check(set(C737_NPAD_CONFIG_SNAPSHOT) == set(gate['npad-config-snapshot']['requiredPostimages']) and
