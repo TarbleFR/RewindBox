@@ -1,0 +1,82 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_dlss.inc b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+index e28608a7e..d42e14adb 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dlss.inc
++++ b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+@@ -29,7 +29,7 @@ typedef enum { RBFxOff, RBFxAdaptive, RBFxAlways } RBFxPolicy;
+     _Atomic unsigned ready;
+     BOOL warmTried; unsigned lastTier; int drsMethod;
+     MTLPixelFormat cf, df, mf, of; NSUInteger iw, ih, ow, oh; uint32_t flags;
+-    uint64_t evalNs; BOOL renewed, spareTried;   // RewindBox (lean 0333): dlss_renew; async spare temporal scaler
++    uint64_t evalNs, renewNs; BOOL renewed, spareTried;   // RewindBox (lean 0333 / 0362): dlss_renew; async spare temporal scaler
+ }
+ @end
+ @implementation NvDlss @end
+@@ -228,7 +228,14 @@ static id dlss_make_temporal(Class tc, const p_dlss *d, id<MTLTexture> c, id<MTL
+     // 输入内容尺寸逐帧给（子矩形大小，动态分辨率）：比例范围放到设备上限
+     td.inputContentPropertiesEnabled = YES; td.inputContentMinScale = 1.0f; td.inputContentMaxScale = maxs;
+     td.autoExposureEnabled = (d->flags & DLF_AUTO_EXPOSURE) != 0;
+-    if (m4) { if (@available(macOS 26.0, iOS 26.0, *)) { id comp = present_fx_compiler(); if (comp) sc = [td newTemporalScalerWithDevice:g_dev compiler:comp]; } }
++    if (m4) {
++        if (@available(macOS 26.0, iOS 26.0, *)) {
++            if ([td respondsToSelector:@selector(setRequiresSynchronousInitialization:)])
++                td.requiresSynchronousInitialization = YES;
++            id comp = present_fx_compiler();
++            if (comp) sc = [td newTemporalScalerWithDevice:g_dev compiler:comp];
++        }
++    }
+     else sc = [td newTemporalScalerWithDevice:g_dev];
+     if (sc) [(id<MTLFXTemporalScalerBase>)sc setDepthReversed:(d->flags & DLF_DEPTH_INVERTED) != 0];
+     return sc;
+@@ -246,9 +253,9 @@ static id dlss_make_temporal(Class tc, const p_dlss *d, id<MTLTexture> c, id<MTL
+ //   title. Not measured on a device. S2A_RB_FX_RENEW_MS=0: as before (default 1000)
+ static int rb_fx_renew_ms(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_FX_RENEW_MS"); long n = e && *e ? atol(e) : 1000; v = n <= 0 ? 0 : n > 60000 ? 60000 : (int)n; } return v; }
+ static void dlss_spare_warm(NvDlss *f) {
+-    if (!rb_fx_renew_ms() || f->spatial || !f->m4 || f->spareTried || rb_mem_low()) return;
+-    uint64_t ws = pool_dev_ws();
+-    if (!ws || rb_device_allocated_bytes(g_dev) >= ws / 2) return;
++    if (!rb_fx_renew_ms() || f->spatial || !f->m4 || f->spareTried || rb_mem_low() ||
++        dm_gfx_session_stopping() || nvn_be_stopping()) return;
++    if (rb_metal_working_room() < (64ull << 20)) return;
+     if (@available(macOS 26.0, iOS 26.0, *)) {
+         Class cl = dlss_class("MTLFXTemporalScalerDescriptor");
+         if (!cl || ![cl instancesRespondToSelector:@selector(setRequiresSynchronousInitialization:)]) { f->spareTried = YES; return; }
+@@ -266,14 +273,16 @@ static void dlss_spare_warm(NvDlss *f) {
+         uint64_t gen = atomic_load_explicit(&g_dlss_spare_gen, memory_order_acquire);
+         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ @autoreleasepool {
+             id<MTLFXTemporalScalerBase> s = nil;
+-            if (gen == atomic_load_explicit(&g_dlss_spare_gen, memory_order_acquire) && !rb_mem_low()) {
++            if (gen == atomic_load_explicit(&g_dlss_spare_gen, memory_order_acquire) && !rb_mem_low() &&
++                !dm_gfx_session_stopping() && !nvn_be_stopping()) {
+                 float maxs = [cl supportedInputContentMaxScaleForDevice:dev];
+                 s = rb_fx_make_temporal(cl, dev, comp, key.iw, key.ih, key.ow, key.oh, key.cf, key.df, key.mf, key.of,
+                                         (key.flags & DLF_AUTO_EXPOSURE) != 0, (key.flags & DLF_DEPTH_INVERTED) != 0, maxs);
+             }
+             if (s) {
+                 os_unfair_lock_lock(&g_dlss_spare_mu);
+-                if (gen == atomic_load_explicit(&g_dlss_spare_gen, memory_order_acquire) && !rb_mem_low()) {
++                if (gen == atomic_load_explicit(&g_dlss_spare_gen, memory_order_acquire) && !rb_mem_low() &&
++                    !dm_gfx_session_stopping() && !nvn_be_stopping()) {
+                     g_dlss_spare = s;
+                     g_dlss_spare_key = key;
+                 }
+@@ -284,8 +293,11 @@ static void dlss_spare_warm(NvDlss *f) {
+     }
+ }
+ static void dlss_renew(NvDlss *f, const p_dlss *d, id<MTLTexture> c, id<MTLTexture> dp, id<MTLTexture> mv, id<MTLTexture> o) {   // the submit thread, in dlss_eval: f's own temporal scaler is about to evaluate
++    if (dm_gfx_session_stopping() || nvn_be_stopping()) return;
+     const int ms = rb_fx_renew_ms(); const uint64_t now = bp_now(), last = f->evalNs;
+     if (!ms || f->spatial || !f->m4 || !last || now <= last || now - last < (uint64_t)ms * 1000000ull) return;
++    const uint64_t cooldown_ns = (uint64_t)(ms > 1250 ? ms * 4 : 5000) * 1000000ull;
++    if (f->renewNs && now > f->renewNs && now - f->renewNs < cooldown_ns) return;
+     id sc = dlss_spare_take(f);
+     int from_spare = sc != nil;
+     if (!sc) {
+@@ -295,7 +307,7 @@ static void dlss_renew(NvDlss *f, const p_dlss *d, id<MTLTexture> c, id<MTLTextu
+         if (!sc || !fence) return;   // the scaler in use stays
+         [(id<MTLFXTemporalScalerBase>)sc setFence:fence];
+     }
+-    id old = f->scaler; f->scaler = sc; f->renewed = YES; f->evalNs = 0; f->spareTried = NO;
++    id old = f->scaler; f->scaler = sc; f->renewed = YES; f->evalNs = 0; f->renewNs = now; f->spareTried = NO;
+     defer_obj_unref(old);   // 在飞的命令缓冲可能还在用：等它们完成再放
+     MLOG("DLSS → MetalFX temporal scaler of network %#llx replaced by a %s before frame %llu's evaluation: %.0f ms since its last evaluation (threshold %d ms), took %.1f ms (RewindBox lean 0333, S2A_RB_FX_RENEW_MS=0 keeps the scaler)",
+          (unsigned long long)f->net, from_spare ? "pre-built spare" : "new one", (unsigned long long)atomic_load(&g_cur_frame), (now - last) / 1e6, ms, (bp_now() - now) / 1e6);
