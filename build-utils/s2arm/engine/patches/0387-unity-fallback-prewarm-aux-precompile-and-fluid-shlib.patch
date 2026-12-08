@@ -1,0 +1,1119 @@
+From: RewindBox <noreply@rewindbox.local>
+Date: Tue, 8 Dec 2026 22:42:00 +0100
+Subject: [PATCH] nvn-mtl: Unity fallback prewarm batching, async aux MSL precompile, and fluid shlib skip
+
+---
+diff --git a/graphics/nvn/gfx/nvn/rb_unity_msl.h b/graphics/nvn/gfx/nvn/rb_unity_msl.h
+new file mode 100644
+index 000000000..4ecd82061
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_unity_msl.h
+@@ -0,0 +1,282 @@
++// SPDX-License-Identifier: MIT
++// On-device Unity MSL batching for DM_MSL_FALLBACK shaders.
++// Combines eligible per-key .metal files into deterministic content-defined
++// Metal translation units (single #include <metal_stdlib> header, per-shader
++// namespace n<hex16> + [[host_name("s<hex16>_<entry>")]] + #undef cleanup),
++// cutting MTLCompilerService XPC overhead and preserving MTLBinaryArchive and
++// Apple MTLCompilerCache parity across batched prewarm and solo gameplay builds.
++#pragma once
++#import <Foundation/Foundation.h>
++#include <ctype.h>
++#include <stdlib.h>
++#include <string.h>
++
++enum {
++    RB_UNITY_CUT_MOD    = 16,
++    RB_UNITY_MAX_KEYS   = 24,
++    RB_UNITY_MAX_BYTES  = 320 * 1024,
++};
++
++static inline int rb_unity_fallback_on(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_UNITY_FALLBACK");
++        v = !(e && !strcmp(e, "0"));
++    }
++    return v;
++}
++
++static inline int rb_unity_hex16(const char *pc, char out[17]) {
++    if (!pc || strlen(pc) != 18 || pc[16] != '_' || pc[17] != 'b') return 0;
++    for (int i = 0; i < 16; i++) {
++        unsigned char c = (unsigned char)pc[i];
++        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
++            return 0;
++        out[i] = (char)tolower(c);
++    }
++    out[16] = '\0';
++    return 1;
++}
++
++static inline int rb_unity_is_ident_char(unsigned char c) {
++    return isalnum(c) || c == '_';
++}
++
++static inline int rb_unity_append_bytes(NSMutableString *dst, const char *p, size_t n) {
++    if (!n) return 1;
++    NSString *s = [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding];
++    if (!s) return 0;
++    [dst appendString:s];
++    return 1;
++}
++
++// Match S2A.Dsh top-level global lines hoisted once to the top of a Unity TU:
++//   #pragma METAL ... / #pragma clang ... (rank 0)
++//   #include <...>                        (rank 1)
++//   using namespace metal;                (rank 2)
++//   constant int S2A_AT [[function_constant(100)]];... (rank 3)
++static inline int rb_unity_global_rank(const char *s, size_t n) {
++    while (n && (*s == ' ' || *s == '\t')) { s++; n--; }
++    while (n && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r')) n--;
++    if (!n) return -1;
++    if (s[0] == '#') {
++        const char *p = s + 1;
++        size_t r = n - 1;
++        while (r && (*p == ' ' || *p == '\t')) { p++; r--; }
++        if (r >= 6 && !strncmp(p, "pragma", 6) && (r == 6 || p[6] == ' ' || p[6] == '\t')) {
++            const char *q = p + 6;
++            size_t rq = r - 6;
++            while (rq && (*q == ' ' || *q == '\t')) { q++; rq--; }
++            if ((rq >= 5 && !strncmp(q, "METAL", 5) && (rq == 5 || !rb_unity_is_ident_char((unsigned char)q[5]))) ||
++                (rq >= 5 && !strncmp(q, "clang", 5) && (rq == 5 || !rb_unity_is_ident_char((unsigned char)q[5]))))
++                return 0;
++            return -1;
++        }
++        if (r >= 7 && !strncmp(p, "include", 7) && (r == 7 || p[7] == ' ' || p[7] == '\t' || p[7] == '<')) {
++            const char *q = p + 7;
++            size_t rq = r - 7;
++            while (rq && (*q == ' ' || *q == '\t')) { q++; rq--; }
++            if (rq >= 3 && q[0] == '<' && q[rq - 1] == '>') return 1;
++            return -1;
++        }
++        return -1;
++    }
++    if (n >= 22 && !strncmp(s, "using", 5) && (s[5] == ' ' || s[5] == '\t')) {
++        const char *p = s + 5;
++        size_t r = n - 5;
++        while (r && (*p == ' ' || *p == '\t')) { p++; r--; }
++        if (r >= 9 && !strncmp(p, "namespace", 9) && (p[9] == ' ' || p[9] == '\t')) {
++            p += 9; r -= 9;
++            while (r && (*p == ' ' || *p == '\t')) { p++; r--; }
++            if (r >= 5 && !strncmp(p, "metal", 5)) {
++                p += 5; r -= 5;
++                while (r && (*p == ' ' || *p == '\t')) { p++; r--; }
++                if (r == 1 && p[0] == ';') return 2;
++            }
++        }
++        return -1;
++    }
++    if (n >= 47 && !strncmp(s, "constant int S2A_AT [[function_constant(100)]];", 47))
++        return 3;
++    return -1;
++}
++
++// Find an entry-point name main0\w* on a single MSL line starting with optional
++// [[...]] attributes followed by vertex/fragment/kernel/[[object]]/[[mesh]].
++// Returns 1 and sets [*name_off, *name_len) when matched.
++static inline int rb_unity_match_entry_line(const char *line, size_t len, size_t *name_off, size_t *name_len) {
++    size_t i = 0;
++    while (i < len && (line[i] == ' ' || line[i] == '\t')) i++;
++    int has_stage = 0;
++    while (i + 1 < len && line[i] == '[' && line[i + 1] == '[') {
++        size_t start = i + 2;
++        size_t j = start;
++        while (j + 1 < len && !(line[j] == ']' && line[j + 1] == ']')) j++;
++        if (j + 1 >= len) return 0;
++        size_t alen = j - start;
++        if ((alen == 6 && !strncmp(line + start, "object", 6)) ||
++            (alen == 4 && !strncmp(line + start, "mesh", 4)))
++            has_stage = 1;
++        i = j + 2;
++        while (i < len && (line[i] == ' ' || line[i] == '\t')) i++;
++    }
++    if (!has_stage) {
++        if (i + 8 < len && !strncmp(line + i, "fragment", 8) && (line[i + 8] == ' ' || line[i + 8] == '\t')) {
++            has_stage = 1; i += 8;
++        } else if (i + 6 < len && !strncmp(line + i, "vertex", 6) && (line[i + 6] == ' ' || line[i + 6] == '\t')) {
++            has_stage = 1; i += 6;
++        } else if (i + 6 < len && !strncmp(line + i, "kernel", 6) && (line[i + 6] == ' ' || line[i + 6] == '\t')) {
++            has_stage = 1; i += 6;
++        }
++    }
++    if (!has_stage) return 0;
++    size_t limit = len;
++    for (size_t k = i; k + 1 < len; k++) {
++        if (line[k] == '/' && line[k + 1] == '/') { limit = k; break; }
++    }
++    for (size_t k = i; k + 5 < limit; k++) {
++        if (line[k] == ';') return 0;
++        if (line[k] == 'm' && !strncmp(line + k, "main0", 5) &&
++            (k == 0 || !rb_unity_is_ident_char((unsigned char)line[k - 1]))) {
++            size_t e = k + 5;
++            while (e < limit && rb_unity_is_ident_char((unsigned char)line[e])) e++;
++            size_t p = e;
++            while (p < limit && (line[p] == ' ' || line[p] == '\t')) p++;
++            if (p < limit && line[p] == '(') {
++                *name_off = k;
++                *name_len = e - k;
++                return 1;
++            }
++        }
++    }
++    return 0;
++}
++
++// Annotate only the entry points of a solo fallback shader with
++// [[host_name("s<hex16>_<entry>")]] so solo gameplay compiles and Unity
++// prewarm batches produce identical MTLFunction names for MTLBinaryArchive.
++static NSString *rb_unity_annotate_solo(NSString *src, const char *hex16) {
++    if (!src.length || !hex16 || strlen(hex16) != 16) return nil;
++    const char *u = src.UTF8String;
++    if (!u || strstr(u, "[[host_name(")) return nil;
++    size_t len = [src lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
++    NSMutableString *out = [NSMutableString stringWithCapacity:len + 256];
++    int entries = 0;
++    size_t pos = 0;
++    while (pos < len) {
++        const char *nl = memchr(u + pos, '\n', len - pos);
++        size_t end_len = nl ? (size_t)(nl - (u + pos)) : (len - pos);
++        size_t noff = 0, nlen = 0;
++        if (rb_unity_match_entry_line(u + pos, end_len, &noff, &nlen)) {
++            if (!rb_unity_append_bytes(out, u + pos, noff + nlen)) return nil;
++            [out appendFormat:@" [[host_name(\"s%s_%.*s\")]]", hex16, (int)nlen, u + pos + noff];
++            if (!rb_unity_append_bytes(out, u + pos + noff + nlen, end_len - (noff + nlen))) return nil;
++            entries++;
++        } else {
++            if (!rb_unity_append_bytes(out, u + pos, end_len)) return nil;
++        }
++        if (nl) [out appendString:@"\n"];
++        pos += end_len + (nl ? 1 : 0);
++    }
++    return entries > 0 ? out : nil;
++}
++
++// Parse one shader for Unity batching: separates hoisted global lines,
++// annotates main0* entry points, collects #define macro names for #undef,
++// records #pragma METAL lines (which must match across a batch), and rejects
++// shaders with extra [[function_constant(...)]] declarations or conditional
++// #include/#pragma directives.
++static int rb_unity_extract_member(NSString *src, const char *hex16,
++                                   NSMutableSet<NSString *> *outLocalHeads,
++                                   NSMutableSet<NSString *> *outPragmaSig,
++                                   NSMutableString *outBody,
++                                   NSMutableArray<NSString *> *outDefines) {
++    if (!src.length || !hex16 || strlen(hex16) != 16) return 0;
++    const char *u = src.UTF8String;
++    if (!u || strstr(u, "[[host_name(")) return 0;
++    size_t len = [src lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
++    if (len > RB_UNITY_MAX_BYTES) return 0;
++    NSMutableString *body = [NSMutableString stringWithCapacity:len + 256];
++    NSMutableSet<NSString *> *defSeen = [NSMutableSet set];
++    NSMutableArray<NSString *> *defs = [NSMutableArray array];
++    NSMutableSet<NSString *> *heads = [NSMutableSet set];
++    NSMutableSet<NSString *> *psig = [NSMutableSet set];
++    int if_depth = 0, entries = 0;
++    size_t pos = 0;
++    while (pos < len) {
++        const char *nl = memchr(u + pos, '\n', len - pos);
++        size_t llen = nl ? (size_t)(nl - (u + pos)) : (len - pos);
++        const char *line = u + pos;
++        size_t t0 = 0;
++        while (t0 < llen && (line[t0] == ' ' || line[t0] == '\t')) t0++;
++        size_t t1 = llen;
++        while (t1 > t0 && (line[t1 - 1] == ' ' || line[t1 - 1] == '\t' || line[t1 - 1] == '\r')) t1--;
++        size_t tlen = t1 - t0;
++        const char *trimmed = line + t0;
++
++        int grank = rb_unity_global_rank(trimmed, tlen);
++        if (grank >= 0) {
++            if (if_depth > 0) return 0;
++            NSString *hline = [[NSString alloc] initWithBytes:trimmed length:tlen encoding:NSUTF8StringEncoding];
++            if (!hline) return 0;
++            [heads addObject:hline];
++            if (grank == 0) [psig addObject:hline];
++            pos += llen + (nl ? 1 : 0);
++            continue;
++        }
++        // Reject any other [[function_constant(...)]] outside the hoisted S2A_AT line
++        // to avoid colliding function constant indices across batched shaders.
++        if (tlen >= 19 && memmem(trimmed, tlen, "function_constant(", 18) != NULL)
++            return 0;
++
++        if (tlen > 0 && trimmed[0] == '#') {
++            const char *p = trimmed + 1;
++            size_t r = tlen - 1;
++            while (r && (*p == ' ' || *p == '\t')) { p++; r--; }
++            if (r >= 2 && !strncmp(p, "if", 2) && (r == 2 || !rb_unity_is_ident_char((unsigned char)p[2]) ||
++                (r >= 5 && !strncmp(p, "ifdef", 5)) || (r >= 6 && !strncmp(p, "ifndef", 6)))) {
++                if_depth++;
++            } else if (r >= 5 && !strncmp(p, "endif", 5) && (r == 5 || !rb_unity_is_ident_char((unsigned char)p[5]))) {
++                if (if_depth > 0) if_depth--;
++            } else if (r >= 6 && !strncmp(p, "define", 6) && (r > 6 && (p[6] == ' ' || p[6] == '\t'))) {
++                const char *m = p + 6;
++                size_t mr = r - 6;
++                while (mr && (*m == ' ' || *m == '\t')) { m++; mr--; }
++                size_t ml = 0;
++                while (ml < mr && rb_unity_is_ident_char((unsigned char)m[ml])) ml++;
++                if (ml > 0 && !isdigit((unsigned char)m[0])) {
++                    NSString *dn = [[NSString alloc] initWithBytes:m length:ml encoding:NSUTF8StringEncoding];
++                    if (dn && ![defSeen containsObject:dn]) { [defSeen addObject:dn]; [defs addObject:dn]; }
++                }
++            }
++        }
++
++        size_t noff = 0, nlen = 0;
++        if (rb_unity_match_entry_line(line, llen, &noff, &nlen)) {
++            if (!rb_unity_append_bytes(body, line, noff + nlen)) return 0;
++            [body appendFormat:@" [[host_name(\"s%s_%.*s\")]]", hex16, (int)nlen, line + noff];
++            if (!rb_unity_append_bytes(body, line + noff + nlen, llen - (noff + nlen))) return 0;
++            entries++;
++        } else {
++            if (!rb_unity_append_bytes(body, line, llen)) return 0;
++        }
++        if (nl) [body appendString:@"\n"];
++        pos += llen + (nl ? 1 : 0);
++    }
++    if (entries <= 0 || if_depth != 0) return 0;
++    [outLocalHeads setSet:heads];
++    [outPragmaSig setSet:psig];
++    [outBody setString:body];
++    [outDefines setArray:defs];
++    return 1;
++}
++
++static NSString *rb_unity_compose_header(NSSet<NSString *> *heads) {
++    NSArray<NSString *> *sorted = [[heads allObjects] sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
++        int ra = rb_unity_global_rank(a.UTF8String, [a lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
++        int rb = rb_unity_global_rank(b.UTF8String, [b lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
++        if (ra != rb) return ra < rb ? NSOrderedAscending : NSOrderedDescending;
++        return [a compare:b options:NSLiteralSearch];
++    }];
++    return [sorted componentsJoinedByString:@"\n"];
++}
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 574215e63..d950cef26 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -12312,7 +12312,7 @@ static void shmap_load_once(void) {
+     uint64_t mis[4];   // mis: texture slots 0-255 already reported for a type mismatch (tex_mis_note)
+     uint64_t d2d[4];   // texture slots 0-255 whose sampler type the offline translation did not know and took as 2D (library resolution_scale_reasons "unknown_missing_fact:sampler_type:...slot=N"; audit #1534 P1-20 probe)
+     NSString *ventry, *fnpfx; id<MTLFunction> vfn; int vfn_state;   // fnpfx: a batched library's function name prefix s<key>_ (json fn_prefix, dmsh_build.py unity_flush); ventry stays the logical entry name
+-    NSString *rb_msl; id rb_ic_ps[4]; uint64_t rb_ic_mask[4]; uint8_t rb_ic_st[4], rb_bl;   // RewindBox (patch 0073): rb_msl: a compute shader's fallback translation compiled here (shader_build); its image class variants by mask (rb_icls_pick, rb_ic_st SE_* as se_st); rb_bl: 1 + reads textures through handles (rb_sh_bl)
++    NSString *rb_msl; id rb_ic_ps[4]; uint64_t rb_ic_mask[4]; uint8_t rb_ic_st[4], rb_bl, rb_unity_fb;   // RewindBox (patch 0073): rb_msl: a compute shader's fallback translation compiled here (shader_build); its image class variants by mask (rb_icls_pick, rb_ic_st SE_* as se_st); rb_bl: 1 + reads textures through handles (rb_sh_bl); rb_unity_fb: compiled with canonical fallback host_name prefix
+     uint32_t spill, spill_slot; } @end   // spill: a compute shader's shared memory moved to a device buffer, bytes per threadgroup, bound at spill_slot (dmsh_build.py spill_fix; dispatch)   // vertex: the entry point loaded (by the depth mode); vfn: the same entry of the shadow-input library <key>_bv (vin_fn; state 0 untried, 1 loaded, 2 failed)
+ @implementation NvShader
+ - (void)dealloc { free(rf.c1); free(rf.b); }
+@@ -13316,10 +13316,146 @@ __attribute__((weak)) int dm_shader_repair_msl(const char *dir, const char *key,
+ }
+ // Associate concrete MSL compare calls with immutable reflection indices. Only
+ // source actually compiled for this library is evidence; opaque metallibs are skipped.
++#include "rb_unity_msl.h"
++@interface RBUnityEntry : NSObject { @public
++    id<MTLLibrary> lib; NSString *fnpfx; NSString *digest; NSString *dir;
++    int has_layer; unsigned rb_bi_n; int rb_bi_seen;
++} @end
++@implementation RBUnityEntry @end
++@interface RBUnityBatch : NSObject { @public
++    NSArray<NSString *> *keys; NSArray<NSNumber *> *stages; NSString *dir;
++    int state; pthread_t builder; dispatch_group_t done;
++} @end
++@implementation RBUnityBatch @end
++static os_unfair_lock g_rb_unity_mu = OS_UNFAIR_LOCK_INIT;
++static NSMutableDictionary<NSString *, RBUnityEntry *> *g_rb_unity_libs;
++static NSMutableDictionary<NSString *, RBUnityBatch *> *g_rb_unity_plan;
++static void rb_unity_plan_end(void) {
++    os_unfair_lock_lock(&g_rb_unity_mu);
++    g_rb_unity_plan = nil;
++    g_rb_unity_libs = nil;
++    os_unfair_lock_unlock(&g_rb_unity_mu);
++}
++static RBUnityEntry *rb_unity_take_or_build(NSString *pc, NSString *dir) {
++    if (!rb_unity_fallback_on() || !pc.length || !dir.length) return nil;
++    os_unfair_lock_lock(&g_rb_unity_mu);
++    RBUnityEntry *hit = g_rb_unity_libs[pc];
++    if (hit && [hit->dir isEqualToString:dir]) { os_unfair_lock_unlock(&g_rb_unity_mu); return hit; }
++    RBUnityBatch *batch = g_rb_unity_plan[pc];
++    if (!batch || ![batch->dir isEqualToString:dir] || on_sub_thread() || nvn_be_stopping() || dm_gfx_session_stopping()) {
++        os_unfair_lock_unlock(&g_rb_unity_mu);
++        return nil;
++    }
++    if (batch->state == 2) { os_unfair_lock_unlock(&g_rb_unity_mu); return nil; }
++    if (batch->state == 1) {
++        pthread_override_t ov = batch->builder && !pthread_equal(batch->builder, pthread_self())
++            ? pthread_override_qos_class_start_np(batch->builder, qos_class_self(), 0) : NULL;
++        dispatch_group_t dg = batch->done;
++        os_unfair_lock_unlock(&g_rb_unity_mu);
++        if (dg) dispatch_group_wait(dg, DISPATCH_TIME_FOREVER);
++        if (ov) pthread_override_qos_class_end_np(ov);
++        os_unfair_lock_lock(&g_rb_unity_mu);
++        hit = g_rb_unity_libs[pc];
++        os_unfair_lock_unlock(&g_rb_unity_mu);
++        return (hit && [hit->dir isEqualToString:dir]) ? hit : nil;
++    }
++    batch->state = 1;
++    batch->builder = pthread_self();
++    dispatch_group_t dg = dispatch_group_create();
++    batch->done = dg;
++    dispatch_group_enter(dg);
++    os_unfair_lock_unlock(&g_rb_unity_mu);
++
++    @autoreleasepool {
++        NSMutableSet<NSString *> *allHeads = [NSMutableSet set];
++        NSSet<NSString *> *batchPragmaSig = nil;
++        NSMutableArray<NSDictionary *> *accepted = [NSMutableArray arrayWithCapacity:batch->keys.count];
++        NSUInteger nkeys = batch->keys.count;
++        for (NSUInteger i = 0; i < nkeys; i++) {
++            if (nvn_be_stopping() || dm_gfx_session_stopping()) break;
++            NSString *k = batch->keys[i];
++            int st = [batch->stages[i] intValue];
++            char hex16[17];
++            if (!rb_unity_hex16(k.UTF8String, hex16)) continue;
++            NSString *jpath = [dir stringByAppendingFormat:@"/%@.json", k];
++            NSData *jd = [NSData dataWithContentsOfFile:jpath];
++            NSDictionary *j = jd ? [NSJSONSerialization JSONObjectWithData:jd options:0 error:nil] : nil;
++            if (![j isKindOfClass:[NSDictionary class]] || !fb_json_current(j) || j[@"gs_slice"] ||
++                ![j[@"entry"] isKindOfClass:[NSString class]] || ![j[@"entry"] hasPrefix:@"main0"] ||
++                ([j[@"fn_prefix"] isKindOfClass:[NSString class]] && [j[@"fn_prefix"] length]) ||
++                ([j[@"fn_lib"] isKindOfClass:[NSString class]] && [j[@"fn_lib"] length])) continue;
++            NSString *mpath = [dir stringByAppendingFormat:@"/%@.metal", k];
++            NSString *orig = [NSString stringWithContentsOfFile:mpath encoding:NSUTF8StringEncoding error:nil];
++            if (!orig.length) continue;
++            NSString *dig = rb_msl_digest(orig);
++            os_unfair_lock_lock(&g_shader_lock);
++            NSString *refused = g_rb_rejected_msl[mpath];
++            os_unfair_lock_unlock(&g_shader_lock);
++            if (refused && dig && [refused isEqual:dig]) continue;
++            int hasLayer = [orig containsString:@"render_target_array_index"];
++            NSString *used = st == 0 ? rb_msl_base_instance(orig, k.UTF8String) : orig;
++            unsigned biN = t_rb_binst_reads; int biSeen = t_rb_binst_seen;
++            t_rb_binst_reads = 0; t_rb_binst_seen = 0;
++            NSMutableSet<NSString *> *localHeads = [NSMutableSet set];
++            NSMutableSet<NSString *> *pragmaSig = [NSMutableSet set];
++            NSMutableString *body = [NSMutableString string];
++            NSMutableArray<NSString *> *defs = [NSMutableArray array];
++            if (!rb_unity_extract_member(used, hex16, localHeads, pragmaSig, body, defs)) continue;
++            if (!batchPragmaSig) batchPragmaSig = [pragmaSig copy];
++            else if (![batchPragmaSig isEqualToSet:pragmaSig]) continue;
++            [allHeads unionSet:localHeads];
++            [accepted addObject:@{
++                @"key": k, @"hex": @(hex16), @"body": body, @"defs": defs,
++                @"digest": dig ?: @"", @"layer": @(hasLayer), @"biN": @(biN), @"biSeen": @(biSeen),
++            }];
++        }
++        if (accepted.count >= 2 && !nvn_be_stopping() && !dm_gfx_session_stopping()) {
++            NSString *header = rb_unity_compose_header(allHeads);
++            NSMutableString *tu = [NSMutableString stringWithCapacity:header.length + accepted.count * 8192];
++            [tu appendString:header];
++            [tu appendString:@"\n"];
++            for (NSDictionary *m in accepted) {
++                [tu appendFormat:@"namespace n%@ {\n%@\n}\n", m[@"hex"], m[@"body"]];
++                for (NSString *d in m[@"defs"]) [tu appendFormat:@"#undef %@\n", d];
++            }
++            NSError *be = nil;
++            id<MTLLibrary> lib = rb_compile_source(tu, &be);
++            if (lib) {
++                os_unfair_lock_lock(&g_rb_unity_mu);
++                if (!g_rb_unity_libs) g_rb_unity_libs = [NSMutableDictionary dictionary];
++                for (NSDictionary *m in accepted) {
++                    RBUnityEntry *e = [RBUnityEntry new];
++                    e->lib = lib;
++                    e->fnpfx = [NSString stringWithFormat:@"s%@_", m[@"hex"]];
++                    e->digest = m[@"digest"];
++                    e->dir = dir;
++                    e->has_layer = [m[@"layer"] intValue];
++                    e->rb_bi_n = [m[@"biN"] unsignedIntValue];
++                    e->rb_bi_seen = [m[@"biSeen"] intValue];
++                    g_rb_unity_libs[m[@"key"]] = e;
++                }
++                os_unfair_lock_unlock(&g_rb_unity_mu);
++            }
++        }
++    }
++
++    os_unfair_lock_lock(&g_rb_unity_mu);
++    batch->state = 2;
++    batch->builder = 0;
++    batch->done = nil;
++    hit = g_rb_unity_libs[pc];
++    os_unfair_lock_unlock(&g_rb_unity_mu);
++    dispatch_group_leave(dg);
++    return (hit && [hit->dir isEqualToString:dir]) ? hit : nil;
++}
++
+ static void rb_shadow_reflect(NvShader *sh, NSDictionary *json, NSString *source) {
+     if (!source || sh->stage != 1 || !rb_shadow_on() || !sh->fn || sh->rf.pool || sh->rf.dyn) return;
+     rb_shadow_call pairs[RB_SHADOW_MAX_CALLS];
+-    int count = rb_shadow_calls(source.UTF8String, sh->fn.name.UTF8String, pairs);
++    NSString *fnName = sh->fn.name;
++    if (sh->fnpfx.length && [fnName hasPrefix:sh->fnpfx])
++        fnName = [fnName substringFromIndex:sh->fnpfx.length];
++    int count = rb_shadow_calls(source.UTF8String, fnName.UTF8String, pairs);
+     if (!count) return;
+     NSArray *members = json[@"bindings"];
+     for (int p = 0; p < count; p++) {
+@@ -13454,6 +13590,9 @@ static NvShader *shader_build_attempt(NSString *pc, int stage, int layer, int de
+     if (lib && ul) { os_unfair_lock_lock(&ulock); if (!ulibs) ulibs = [NSMutableDictionary dictionary]; if (!ulibs[ul]) ulibs[ul] = lib; else lib = ulibs[ul]; os_unfair_lock_unlock(&ulock); }
+     NSString *rb_src = nil;   // RewindBox (patch 0073): a compute shader's fallback source compiled here (NvShader rb_msl, rb_icls_pick)
+     NSString *fallbackPath = nil, *original = nil, *refused = nil, *digest = nil;
++    NSString *rb_unity_pfx = nil;
++    int rb_unity_hit = 0;
++    unsigned rb_bi_n = 0; int rb_bi_seen = 0;
+     if (captured) {
+         fallbackPath = [dir stringByAppendingPathComponent:[pc stringByAppendingString:@".metal"]];
+         original = [NSString stringWithContentsOfFile:fallbackPath encoding:NSUTF8StringEncoding error:nil];
+@@ -13469,17 +13608,45 @@ static NvShader *shader_build_attempt(NSString *pc, int stage, int layer, int de
+     }
+     if (!lib && dir != g_msl_dir) {   // S2Arm fallback: MSL source compiled here, same options as the offline chain (dm_msl_opts)
+         fallbackPath = [dir stringByAppendingPathComponent:[pc stringByAppendingString:@".metal"]];
+-        NSString *src = [NSString stringWithContentsOfFile:fallbackPath encoding:NSUTF8StringEncoding error:&e];
+-        original = src;
+-        os_unfair_lock_lock(&g_shader_lock);
+-        refused = g_rb_rejected_msl[fallbackPath];
+-        os_unfair_lock_unlock(&g_shader_lock);
+-        if (refused && src && [refused isEqual:(digest = rb_msl_digest(src))]) src = nil;
+-        if (src && stage == 0) src = rb_msl_base_instance(src, pc.UTF8String);   // RewindBox (patch 0066)
+-        if (src) lib = rb_stage_library(src, stage, &e);
+-        if (lib) { rb_src = fallbackPath; MLOG("shader %s loaded from the fallback translation (%s)", pc.UTF8String, fb); }
++        RBUnityEntry *ue = (![j[@"fn_prefix"] isKindOfClass:[NSString class]] || ![j[@"fn_prefix"] length])
++            ? rb_unity_take_or_build(pc, dir) : nil;
++        if (ue && ue->lib) {
++            lib = ue->lib;
++            rb_unity_pfx = ue->fnpfx;
++            rb_unity_hit = 1;
++            t_lib_layer = ue->has_layer;
++            rb_bi_n = ue->rb_bi_n;
++            rb_bi_seen = ue->rb_bi_seen;
++            rb_src = fallbackPath;
++            MLOG("shader %s loaded from the fallback translation (%s)", pc.UTF8String, fb);
++        }
++        if (!lib) {
++            NSString *src = [NSString stringWithContentsOfFile:fallbackPath encoding:NSUTF8StringEncoding error:&e];
++            original = src;
++            os_unfair_lock_lock(&g_shader_lock);
++            refused = g_rb_rejected_msl[fallbackPath];
++            os_unfair_lock_unlock(&g_shader_lock);
++            if (refused && src && [refused isEqual:(digest = rb_msl_digest(src))]) src = nil;
++            if (src && stage == 0) src = rb_msl_base_instance(src, pc.UTF8String);   // RewindBox (patch 0066)
++            char hex16[17];
++            NSString *annotated = nil;
++            if (src && rb_unity_fallback_on() &&
++                [j[@"entry"] isKindOfClass:[NSString class]] && [j[@"entry"] hasPrefix:@"main0"] &&
++                (![j[@"fn_prefix"] isKindOfClass:[NSString class]] || ![j[@"fn_prefix"] length]) &&
++                rb_unity_hex16(pc.UTF8String, hex16)) {
++                annotated = rb_unity_annotate_solo(src, hex16);
++                if (annotated) {
++                    lib = rb_stage_library(annotated, stage, &e);
++                    if (lib) { rb_unity_pfx = [NSString stringWithFormat:@"s%s_", hex16]; rb_unity_hit = 1; }
++                    else { e = nil; }
++                }
++            }
++            if (!lib && src) lib = rb_stage_library(src, stage, &e);
++            if (lib) { rb_src = fallbackPath; MLOG("shader %s loaded from the fallback translation (%s)", pc.UTF8String, fb); }
++        }
+     }
+-    unsigned rb_bi_n = t_rb_binst_reads; int rb_bi_seen = t_rb_binst_seen; t_rb_binst_reads = 0; t_rb_binst_seen = 0;   // RewindBox (patch 0066): what rb_msl_base_instance did to the source compiled above
++    if (!rb_unity_hit) { rb_bi_n = t_rb_binst_reads; rb_bi_seen = t_rb_binst_seen; }
++    t_rb_binst_reads = 0; t_rb_binst_seen = 0;   // RewindBox (patch 0066): what rb_msl_base_instance did to the source compiled above
+     if (!lib && rb_bi_n && captured) {
+         rb_binst_refused(pc.UTF8String, e);
+         rb_bi_n = rb_bi_seen = 0; e = nil;
+@@ -13505,7 +13672,8 @@ static NvShader *shader_build_attempt(NSString *pc, int stage, int layer, int de
+     if (layer && !j[@"entry_layer"]) { MLOG("【红】 vertex shader %s has no layer entry points", pc.UTF8String); return nil; }
+     NvShader *o = [NvShader new]; o->gs_loc = o->lay_loc = -1;
+     if (stage == 5) o->rb_msl = rb_src;   // RewindBox (patch 0073)
+-    o->fnpfx = [j[@"fn_prefix"] isKindOfClass:[NSString class]] ? j[@"fn_prefix"] : @"";
++    o->fnpfx = rb_unity_pfx ? rb_unity_pfx : ([j[@"fn_prefix"] isKindOfClass:[NSString class]] ? j[@"fn_prefix"] : @"");
++    o->rb_unity_fb = (uint8_t)(rb_unity_hit != 0);
+     if (stage == 0 && [j[@"layer_from"] isKindOfClass:[NSDictionary class]]) { o->lay_loc = [j[@"layer_from"][@"loc"] intValue]; o->lay_comp = [[j[@"layer_from"][@"comp"] description] UTF8String][0]; }
+     char err[160];
+     if (nvn_refl_from_json(j, &o->rf, err, sizeof err)) { MLOG("【红】 shader %s reflection conversion failed: %s", pc.UTF8String, err); return nil; }
+@@ -13552,11 +13720,14 @@ static NvShader *shader_build_attempt(NSString *pc, int stage, int layer, int de
+     if (!o->fn) { MLOG("【红】 shader %s: no entry point %s in its library", pc.UTF8String, entry.UTF8String); return nil; }
+     // writes the layer (render_target_array_index, named in the library's metadata): its passes are layered and its pipelines get an input class (pso_desc). A library with layer entry points
+     // names it for those alone: its main0 / main0_z write no layer
+-    if (stage == 0) o->layer_out = layer || ((o->fnpfx.length ? [j[@"writes_layer"] boolValue] : t_lib_layer) && !j[@"entry_layer"]);   // a batched library holds other keys' functions too: its own MSL says (json writes_layer)
++    if (stage == 0) o->layer_out = layer || ((rb_unity_hit ? t_lib_layer : (o->fnpfx.length ? [j[@"writes_layer"] boolValue] : t_lib_layer)) && !j[@"entry_layer"]);   // a batched library holds other keys' functions too: its own MSL says (json writes_layer)
+     // A function that declares function constants cannot go into a pipeline until it is specialized, even when every constant is optional. SPIRV-Cross declares one for shaders that read a
+     // texel buffer (spvLinearTextureAlignmentOverride, used only through is_function_constant_defined; one of Pokémon Legends: Z-A's imgui pixel shaders, 2bd5037003980716): an empty set of
+     // values keeps its default. Without it the first pipeline with that shader failed Metal's validation (`fragmentFunction main0 cannot be used to build a pipeline state`)
+-    if (stage == 1 && rb_src && original) rb_shadow_reflect(o, j, original);
++    if (stage == 1 && rb_src) {
++        if (!original && fallbackPath && rb_shadow_on()) original = [NSString stringWithContentsOfFile:fallbackPath encoding:NSUTF8StringEncoding error:nil];
++        if (original) rb_shadow_reflect(o, j, original);
++    }
+     if (j[@"entry_tf"]) {   // transform feedback capture entry point (dmsh_build.py vs_tf) and the bytes per vertex of each feedback buffer
+         o->tf_fn = lib_entry(lib, fnn(o, j[@"entry_tf"])); NSArray *ts = j[@"tf_strides"];
+         for (NSUInteger b = 0; b < 4 && b < ts.count; b++) o->tf_stride[b] = (uint16_t)[ts[b] unsignedIntValue];
+@@ -13646,7 +13817,10 @@ static NvShader *shader_build_attempt(NSString *pc, int stage, int layer, int de
+         if (sscanf(f.UTF8String, "%d:%d", &r, &n) == 2 && r >= 0 && r < 16 && n > 0) o->cb_ext[r] = (uint32_t)n;
+         else if (sscanf(f.UTF8String, "c%d:%d", &r, &n) == 2 && r >= 0 && r < 16 && n > 0) o->cb_cext[r] = (uint32_t)n;
+         else if (sscanf(f.UTF8String, "s%d", &r) == 1 && r >= 0 && r < 32) o->sb_ro |= 1u << r; }
+-    if (j[@"rb_uniform_v1"]) rb_uniform_apply(o,j,original,fb_xfp());
++    if (j[@"rb_uniform_v1"]) {
++        if (!original && fallbackPath) original = [NSString stringWithContentsOfFile:fallbackPath encoding:NSUTF8StringEncoding error:nil];
++        rb_uniform_apply(o,j,original,fb_xfp());
++    }
+     if (o->rf.has_c1) c1_store(o);
+     return o;
+ }
+@@ -13832,17 +14006,120 @@ int mtl_shlib_has(const char *key) {
+     if (!p && !g_libpack_ok) { struct stat st; return !stat([NSString stringWithFormat:@"%@/%s.json", g_msl_dir, name].UTF8String, &st); }
+     int ok; uint64_t k = lp_key(name, &ok); return p && ok && p->idx && lp_find(p, k, LP_K_BJSON) != NULL;
+ }
++static os_unfair_lock g_builtin_mu = OS_UNFAIR_LOCK_INIT;
++static id<MTLLibrary> rb_builtin_lib_get(NSError **error) {
++    os_unfair_lock_lock(&g_builtin_mu);
++    id<MTLLibrary> lib = g_builtin_lib;
++    os_unfair_lock_unlock(&g_builtin_mu);
++    if (lib) return lib;
++    id<MTLDevice> dev = g_dev;
++    if (!dev) return nil;
++    id<MTLLibrary> built = rb_compile_auxiliary(dev, @(k_nvn_builtin_msl), nil, error);
++    os_unfair_lock_lock(&g_builtin_mu);
++    if (!g_builtin_lib && built) g_builtin_lib = built;
++    lib = g_builtin_lib;
++    os_unfair_lock_unlock(&g_builtin_mu);
++    return lib;
++}
++static os_unfair_lock g_rb_aux_common_mu = OS_UNFAIR_LOCK_INIT;
++static id<MTLLibrary> g_rb_aux_common_lib;
++static __unsafe_unretained id<MTLDevice> g_rb_aux_common_dev;
++static int g_rb_aux_common_state; // 0 idle, 1 building, 2 done
++static pthread_t g_rb_aux_common_builder;
++static dispatch_group_t g_rb_aux_common_done;
++static const char *const k_rb_aux_common_msl =
++    "#include <metal_stdlib>\nusing namespace metal;\n"
++    "struct RB_Aux_CPV { float4 p [[position]]; };\n"
++    "struct RB_Aux_CPD { float d [[depth(any)]]; };\n"
++    "struct RB_Aux_CPDS { float d [[depth(any)]]; uint s [[stencil]]; };\n"
++    "vertex RB_Aux_CPV rb_aux_cp_vs(uint id [[vertex_id]]) { float2 uv = float2((id << 1) & 2, id & 2); RB_Aux_CPV o; o.p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); return o; }\n"
++    "fragment float4 rb_aux_cp_fs(RB_Aux_CPV in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant float4 *p [[buffer(0)]]) {\n"
++    "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; return t.sample(s, st / p[1].zw, level(0)); }\n"
++    "fragment RB_Aux_CPD rb_aux_cp_fsd(RB_Aux_CPV in [[stage_in]], depth2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant float4 *p [[buffer(0)]]) {\n"
++    "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; RB_Aux_CPD o; o.d = t.read(uint2(st)); return o; }\n"
++    "fragment RB_Aux_CPDS rb_aux_cp_fsds(RB_Aux_CPV in [[stage_in]], depth2d<float> t [[texture(0)]], texture2d<uint> ts [[texture(1)]], constant float4 *p [[buffer(0)]]) {\n"
++    "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; RB_Aux_CPDS o; o.d = t.read(uint2(st)); o.s = ts.read(uint2(st)).r; return o; }\n"
++    "fragment float4 rb_aux_cp_fsms(RB_Aux_CPV in [[stage_in]], texture2d_ms<float> t [[texture(0)]], constant float4 *p [[buffer(0)]]) {\n"
++    "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; uint2 c = uint2(st); uint n = t.get_num_samples(); float4 a = 0;\n"
++    "  for (uint i = 0; i < n; i++) a += t.read(c, i); return a / float(n); }\n"
++    "struct RB_Aux_PRV { float4 p [[position]]; float2 uv; };\n"
++    "struct RB_Aux_Crop { float4 rect; float4 edge; };\n"
++    "vertex RB_Aux_PRV rb_aux_pr_vs(uint id [[vertex_id]]) { float2 uv = float2((id << 1) & 2, id & 2); RB_Aux_PRV o; o.p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); o.uv = uv; return o; }\n"
++    "fragment float4 rb_aux_pr_fs(RB_Aux_PRV in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant RB_Aux_Crop& c [[buffer(0)]]) {\n"
++    "  return t.sample(s, clamp(in.uv * c.rect.zw + c.rect.xy, c.edge.xy, c.edge.zw)); }\n"
++    "vertex RB_Aux_PRV rb_aux_dt_vs(uint id [[vertex_id]]) { float2 c = float2(id & 1, id >> 1); RB_Aux_PRV o; o.p = float4(c.x * 2 - 1, 1 - c.y * 2, 0, 1); o.uv = c; return o; }\n"
++    "fragment float4 rb_aux_dt_fs(RB_Aux_PRV in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant float4 *r [[buffer(0)]]) {\n"
++    "  return t.sample(s, float2(mix(r[0].x, r[0].y, in.uv.x), mix(r[0].z, r[0].w, in.uv.y))); }\n"
++    "vertex RB_Aux_CPV rb_aux_clr_vs(uint i [[vertex_id]], device const float *z [[buffer(0)]]) { RB_Aux_CPV o; o.p = float4(float2(float((i << 1) & 2), float(i & 2)) * 2.0 - 1.0, z[0], 1.0); return o; }\n"
++    "struct RB_Aux_C0F { float4 c [[color(0)]]; }; fragment RB_Aux_C0F rb_aux_clr_fs_0_0(device const float4 *v [[buffer(0)]]) { RB_Aux_C0F o; o.c = v[0]; return o; }\n"
++    "struct RB_Aux_C0U { uint4 c [[color(0)]]; }; fragment RB_Aux_C0U rb_aux_clr_fs_0_1(device const uint4 *v [[buffer(0)]]) { RB_Aux_C0U o; o.c = v[0]; return o; }\n"
++    "struct RB_Aux_C0I { int4 c [[color(0)]]; }; fragment RB_Aux_C0I rb_aux_clr_fs_0_2(device const int4 *v [[buffer(0)]]) { RB_Aux_C0I o; o.c = v[0]; return o; }\n"
++    "struct RB_Aux_C1F { float4 c [[color(1)]]; }; fragment RB_Aux_C1F rb_aux_clr_fs_1_0(device const float4 *v [[buffer(0)]]) { RB_Aux_C1F o; o.c = v[0]; return o; }\n"
++    "struct RB_Aux_C2F { float4 c [[color(2)]]; }; fragment RB_Aux_C2F rb_aux_clr_fs_2_0(device const float4 *v [[buffer(0)]]) { RB_Aux_C2F o; o.c = v[0]; return o; }\n"
++    "struct RB_Aux_C3F { float4 c [[color(3)]]; }; fragment RB_Aux_C3F rb_aux_clr_fs_3_0(device const float4 *v [[buffer(0)]]) { RB_Aux_C3F o; o.c = v[0]; return o; }\n";
++static id<MTLLibrary> rb_aux_common_lib(void) {
++    id<MTLDevice> dev = g_dev;
++    if (!dev) return nil;
++    os_unfair_lock_lock(&g_rb_aux_common_mu);
++    if (g_rb_aux_common_dev != dev) {
++        g_rb_aux_common_dev = dev;
++        g_rb_aux_common_lib = nil;
++        g_rb_aux_common_state = 0;
++        g_rb_aux_common_done = nil;
++    }
++    if (g_rb_aux_common_lib) { id<MTLLibrary> l = g_rb_aux_common_lib; os_unfair_lock_unlock(&g_rb_aux_common_mu); return l; }
++    if (g_rb_aux_common_state == 2) { os_unfair_lock_unlock(&g_rb_aux_common_mu); return nil; }
++    if (g_rb_aux_common_state == 1) {
++        pthread_override_t ov = g_rb_aux_common_builder && !pthread_equal(g_rb_aux_common_builder, pthread_self())
++            ? pthread_override_qos_class_start_np(g_rb_aux_common_builder, qos_class_self(), 0) : NULL;
++        dispatch_group_t dg = g_rb_aux_common_done;
++        os_unfair_lock_unlock(&g_rb_aux_common_mu);
++        if (dg) dispatch_group_wait(dg, DISPATCH_TIME_FOREVER);
++        if (ov) pthread_override_qos_class_end_np(ov);
++        os_unfair_lock_lock(&g_rb_aux_common_mu);
++        id<MTLLibrary> l = (g_rb_aux_common_dev == dev) ? g_rb_aux_common_lib : nil;
++        os_unfair_lock_unlock(&g_rb_aux_common_mu);
++        return l;
++    }
++    g_rb_aux_common_state = 1;
++    g_rb_aux_common_builder = pthread_self();
++    dispatch_group_t dg = dispatch_group_create();
++    g_rb_aux_common_done = dg;
++    dispatch_group_enter(dg);
++    os_unfair_lock_unlock(&g_rb_aux_common_mu);
++
++    NSError *e = nil;
++    id<MTLLibrary> built = rb_compile_auxiliary(dev, @(k_rb_aux_common_msl), nil, &e);
++    os_unfair_lock_lock(&g_rb_aux_common_mu);
++    if (g_rb_aux_common_dev == dev) {
++        g_rb_aux_common_lib = built;
++        g_rb_aux_common_state = 2;
++        g_rb_aux_common_builder = 0;
++        g_rb_aux_common_done = nil;
++    }
++    os_unfair_lock_unlock(&g_rb_aux_common_mu);
++    dispatch_group_leave(dg);
++    return built;
++}
++static void rb_aux_common_prewarm(void) {
++    static _Atomic int started;
++    if (!g_dev || nvn_be_stopping() || dm_gfx_session_stopping()) return;
++    if (atomic_exchange(&started, 1)) return;
++    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ @autoreleasepool {
++        if (!nvn_be_stopping() && !dm_gfx_session_stopping()) (void)rb_aux_common_lib();
++        if (!nvn_be_stopping() && !dm_gfx_session_stopping()) { NSError *e = nil; (void)rb_builtin_lib_get(&e); }
++    }});
++}
+ static NvShader *builtin_get(const char *ctl) {
+     for (unsigned i = 0; i < sizeof k_nvn_builtin_map / sizeof *k_nvn_builtin_map; i++) {
+         if (strcmp(ctl, k_nvn_builtin_map[i].ctl)) continue;
+         if (!g_builtin) g_builtin = [NSMutableDictionary dictionary];
+         NvShader *o = g_builtin[@(ctl)];
+         if (o) return o;
+-        if (!g_builtin_lib) {
+-            NSError *e = nil; g_builtin_lib = rb_compile_auxiliary(g_dev,@(k_nvn_builtin_msl),nil,&e);
+-            if (!g_builtin_lib) MDIE("embedded compute kernel MSL compile failed: %s", e.localizedDescription.UTF8String);
+-        }
+-        o = [NvShader new]; o->fn = [g_builtin_lib newFunctionWithName:@(k_nvn_builtin_map[i].fn)]; o->stage = 5; o->builtin = k_nvn_builtin_map[i].fn;
++        NSError *e = nil;
++        id<MTLLibrary> blib = rb_builtin_lib_get(&e);
++        if (!blib) MDIE("embedded compute kernel MSL compile failed: %s", e.localizedDescription.UTF8String);
++        o = [NvShader new]; o->fn = [blib newFunctionWithName:@(k_nvn_builtin_map[i].fn)]; o->stage = 5; o->builtin = k_nvn_builtin_map[i].fn;
+         g_builtin[@(ctl)] = o;
+         return o;
+     }
+@@ -15675,8 +15952,9 @@ static int rb_first_disk_pair(const uint8_t keys[6][8]) {
+     }
+     return mask==3;
+ }
++static int rb_fluid_shlib_on(void);
+ static const prog_t *rb_first_bind_snapshot(const prog_t *p, int stages) {
+-    if (!rb_first_draw_on() || !rb_observed_workers_on() || !p->serial || p->nstage != 2 || (stages & 3) != 3 ||
++    if (!((rb_first_draw_on() && rb_observed_workers_on()) || rb_fluid_shlib_on()) || !p->serial || p->nstage != 2 || (stages & 3) != 3 ||
+         !nvn_prog_snap_get || serial_get(p->serial)) return NULL;
+     uint8_t keys[6][8], ok=0;
+     const prog_t *snap=nvn_prog_snap_get(p->serial,keys,&ok,NULL);
+@@ -15726,7 +16004,7 @@ static int rb_first_replay_stage_key(const prog_t *live, const prog_t *snap, uin
+ }
+ static const prog_t *rb_first_bind_stage_snapshot(const prog_t *p, int stages, int *out_stage) {
+     *out_stage = -1;
+-    if (!rb_first_draw_on() || !rb_observed_workers_on() || g_rb_first_mat || !p->serial || p->nstage != 1 ||
++    if (!((rb_first_draw_on() && rb_observed_workers_on()) || rb_fluid_shlib_on()) || g_rb_first_mat || !p->serial || p->nstage != 1 ||
+         !(stages & 3) || !nvn_prog_snap_get || serial_get(p->serial)) return NULL;
+     uint8_t keys[6][8], ok=0;
+     const prog_t *snap=nvn_prog_snap_get(p->serial,keys,&ok,NULL);
+@@ -16978,11 +17256,14 @@ static int rb_fluid_pso_on(void) {
+     int v = atomic_load_explicit(&g_rb_fluid_pso, memory_order_relaxed);
+     if (v < 0) {
+         const char *e = getenv("S2A_RB_FLUID_PSO");
+-        v = e ? (!strcmp(e, "1") ? 1 : 0) : nvn_rb_thermal_scope();
++        v = e ? (!strcmp(e, "1") ? 1 : 0) : (nvn_rb_thermal_scope() || rb_direct_apple());
+         if (e || v) atomic_store_explicit(&g_rb_fluid_pso, v, memory_order_relaxed);
+     }
+     return v != 0;
+ }
++static int rb_fluid_shlib_on(void) {
++    return rb_fluid_pso_on() && !rb_ref_profile_on() && !rb_course_exact() && first_skip_on();
++}
+ static int rb_fluid_pso_ms(void) {
+     static int v = -1;
+     if (v < 0) {
+@@ -18814,6 +19095,7 @@ static void warm_finish(void) {
+                                           (unsigned long long)atomic_load(&g_spec_parks), atomic_load(&g_spec_parked_ns) / 1e9, (unsigned long long)atomic_load(&g_spec_changes), k_spec_why[atomic_load(&g_spec_why)]);
+     if (!dm_gfx_session_stopping() && !nvn_be_stopping()) warm_tick_full(atomic_load(&g_wp_total));
+     par_flush_bg();
++    rb_unity_plan_end();
+     atomic_store(&g_warm_running, 0);   // session drain can now tear down the old session
+ }
+ // Wait for the background warm-up to finish (at most timeout_ms): returns how many milliseconds were actually waited, 0 if it is not running. On first install the system shader cache is fully cold; if warm-up is slower than the player entering a run,
+@@ -18911,7 +19193,91 @@ static NSMutableSet<NSString *> *g_rb_prep_seen;
+ static NSString *g_rb_prep_ref;
+ static void rb_warm_complete_hot(BOOL fg_completed);
+ static void rb_split_manifests(NSArray<NSString *> *paths, NSMutableArray *hot, NSMutableArray *cold);
++static void rb_unity_plan_begin(NSArray<WarmTask *> *tasks) {
++    if (!rb_unity_fallback_on() || !tasks.count || nvn_be_stopping() || dm_gfx_session_stopping()) return;
++    const char *fb = getenv("DM_MSL_FALLBACK");
++    if (!fb || !*fb || !strcmp(fb, "/dev/null")) return;
++    NSString *dir = @(fb);
++    NSMutableDictionary<NSString *, NSNumber *> *stageMap = [NSMutableDictionary dictionaryWithCapacity:tasks.count];
++    NSMutableDictionary<NSString *, NSNumber *> *hotMap = [NSMutableDictionary dictionaryWithCapacity:tasks.count];
++    void (^noteKey)(NSString *, int, int) = ^(NSString *k, int st, int hot) {
++        char hex16[17];
++        if (!k.length || !rb_unity_hex16(k.UTF8String, hex16)) return;
++        if (!stageMap[k]) stageMap[k] = @(st);
++        if (hot || !hotMap[k]) hotMap[k] = @(hot);
++    };
++    for (WarmTask *t in tasks) {
++        if (t->kind == 0) noteKey(t->key, t->stage, 0);
++        else if (t->kind == 2) noteKey(t->key, 5, 1);
++        else if (t->kind == 4) {
++            noteKey(t->tkey, 3, 1); noteKey(t->vkey, 4, 1); noteKey(t->fkey, 1, 1);
++        } else if (t->kind == 1 && t->rs.count) {
++            pso_skey sk; [t->rs[0] getBytes:&sk length:sizeof sk];
++            noteKey(t->vkey, sk.vs_stage, 1);
++            noteKey(t->fkey, sk.fs_stage, 1);
++        }
++    }
++    if (stageMap.count < 2) return;
++    // Partition deterministically by (hot_pso, is_mesh_stage) and sort keys lexicographically
++    // so content-defined chunking produces stable batches across launches for MTLCompilerCache.
++    NSMutableArray<NSDictionary *> *buckets[4] = {
++        [NSMutableArray array], [NSMutableArray array], [NSMutableArray array], [NSMutableArray array]
++    };
++    const char *dirFs = dir.fileSystemRepresentation;
++    char pathBuf[PATH_MAX];
++    for (NSString *k in stageMap) {
++        int st = [stageMap[k] intValue];
++        if (st == 2) continue; // geometry stage uses dedicated handling
++        snprintf(pathBuf, sizeof pathBuf, "%s/%s.metal", dirFs, k.UTF8String);
++        struct stat stbuf;
++        if (stat(pathBuf, &stbuf) != 0 || !S_ISREG(stbuf.st_mode) || stbuf.st_size <= 0 || stbuf.st_size > RB_UNITY_MAX_BYTES)
++            continue;
++        int bidx = ([hotMap[k] intValue] ? 0 : 2) + (st == 4 ? 1 : 0);
++        [buckets[bidx] addObject:@{@"key": k, @"stage": @(st), @"size": @((long long)stbuf.st_size)}];
++    }
++    NSMutableDictionary<NSString *, RBUnityBatch *> *plan = [NSMutableDictionary dictionary];
++    for (int b = 0; b < 4; b++) {
++        if (buckets[b].count < 2) continue;
++        [buckets[b] sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *c) {
++            return [a[@"key"] compare:c[@"key"] options:NSLiteralSearch];
++        }];
++        NSMutableArray<NSString *> *curKeys = [NSMutableArray array];
++        NSMutableArray<NSNumber *> *curStages = [NSMutableArray array];
++        long long curBytes = 0;
++        void (^flushBatch)(void) = ^{
++            if (curKeys.count >= 2) {
++                RBUnityBatch *ub = [RBUnityBatch new];
++                ub->keys = [curKeys copy];
++                ub->stages = [curStages copy];
++                ub->dir = dir;
++                for (NSString *k in ub->keys) plan[k] = ub;
++            }
++            [curKeys removeAllObjects];
++            [curStages removeAllObjects];
++            curBytes = 0;
++        };
++        for (NSDictionary *item in buckets[b]) {
++            NSString *k = item[@"key"];
++            long long sz = [item[@"size"] longLongValue];
++            uint64_t kv = strtoull(k.UTF8String, NULL, 16);
++            if (curKeys.count > 0 && ((kv % RB_UNITY_CUT_MOD) == 0 || curKeys.count >= RB_UNITY_MAX_KEYS || curBytes + sz > RB_UNITY_MAX_BYTES))
++                flushBatch();
++            [curKeys addObject:k];
++            [curStages addObject:item[@"stage"]];
++            curBytes += sz;
++        }
++        flushBatch();
++    }
++    if (!plan.count) return;
++    os_unfair_lock_lock(&g_rb_unity_mu);
++    if (!g_rb_unity_plan) g_rb_unity_plan = plan;
++    else {
++        for (NSString *k in plan) if (!g_rb_unity_plan[k]) g_rb_unity_plan[k] = plan[k];
++    }
++    os_unfair_lock_unlock(&g_rb_unity_mu);
++}
+ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePreparation) {
++    rb_unity_plan_begin(tasks);
+     int workers = prepare_workers(); long n = (long)tasks.count; uint64_t t0 = bp_now(), lim = (uint64_t)prepare_max_ms() * 1000000ull, stall = (uint64_t)prepare_stall_ms() * 1000000ull;
+     BOOL migration = referencePreparation && rb_ref_path() != nil;
+     BOOL thermal = rb_kart_thermal_workers();
+@@ -19198,6 +19564,7 @@ static void rb_warm_complete_hot(BOOL fg_completed) {
+             rb_disk_launch(all, NO);
+         }
+         if (!coldTasks.count || nvn_be_stopping() || dm_gfx_session_stopping()) { warm_finish(); return; }
++        rb_unity_plan_begin(coldTasks);
+         warm_urgent_index(coldTasks);
+         atomic_fetch_add(&g_wp_total, coldCount);
+         atomic_store(&rb_tier_cold_active, 1);
+@@ -19237,6 +19604,7 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+         NSArray *tasks=warm_parse_list(list,&count,seen,reference,!phase,phase);
+         [all addObjectsFromArray:tasks];
+         if ((phase || !cold.count) && !nvn_be_stopping()) { rb_disk_launch(all,NO); all=nil; }
++        rb_unity_plan_begin(tasks);
+         warm_urgent_index(tasks);
+         atomic_fetch_add(&g_wp_total,count);
+         int workers=phase ? 2 : 4;
+@@ -19296,6 +19664,7 @@ static void rb_geo_pack_prewarm(void);
+ static void warm_start_mode(int resumed) {
+     if (atomic_exchange(&g_warm_started, 1)) return;
+     rb_geo_pack_prewarm();
++    rb_aux_common_prewarm();
+     if (rb_direct_profile_on()) {
+         const char *build = s2a_main_build_id ? s2a_main_build_id() : NULL;
+         rb_profile_begin(pso_user_path(), s2a_nvn_game_id(), build);
+@@ -19361,7 +19730,7 @@ static void warm_start_mode(int resumed) {
+     //   workers keep the compile load off the cores the game and the system need (six at user-initiated were the heat above)
+     const int async = rb_async_pso();
+     const qos_class_t qos = async ? QOS_CLASS_UTILITY : WARM_BG_QOS;
+-    dispatch_async(dispatch_get_global_queue(qos, 0), ^{ @autoreleasepool { long lines = 0; NSArray<WarmTask *> *ts = warm_parse(paths, &lines); warm_urgent_index(ts); rb_disk_launch(ts, NO);
++    dispatch_async(dispatch_get_global_queue(qos, 0), ^{ @autoreleasepool { long lines = 0; NSArray<WarmTask *> *ts = warm_parse(paths, &lines); rb_unity_plan_begin(ts); warm_urgent_index(ts); rb_disk_launch(ts, NO);
+         atomic_store(&g_wp_total, lines); atomic_store(&g_wp_why, WARM_WHY_CONFIG); atomic_store(&g_wp_phase, WARM_BG);
+         const char *e = getenv("DM_PSO_BG_THREADS"); int workers = e && atoi(e) > 0 ? atoi(e) : 2;
+         if ((async || rb_kart_thermal_workers()) && workers > 2) workers = 2;
+@@ -26829,9 +27198,15 @@ static void draw_tex(const p_draw_tex *t) {
+     static int failed, once[6]; static NSMutableDictionary<NSData *, id<MTLRenderPipelineState>> *psos;
+     if (failed) return;
+     if (!g_dt_vs) {
+-        const char *src = rb_texture_copy_msl();
+-        NSError *e = nil; id<MTLLibrary> lib = rb_compile_auxiliary(g_dev,@(src),nil,&e);
+-        id<MTLFunction> vf = [lib newFunctionWithName:@"dt_vs"], ff = [lib newFunctionWithName:@"dt_fs"];
++        NSError *e = nil;
++        id<MTLLibrary> lib = rb_aux_common_lib();
++        id<MTLFunction> vf = lib ? [lib newFunctionWithName:@"rb_aux_dt_vs"] : nil;
++        id<MTLFunction> ff = lib ? [lib newFunctionWithName:@"rb_aux_dt_fs"] : nil;
++        if (!vf || !ff) {
++            const char *src = rb_texture_copy_msl();
++            lib = rb_compile_auxiliary(g_dev,@(src),nil,&e);
++            vf = [lib newFunctionWithName:@"dt_vs"]; ff = [lib newFunctionWithName:@"dt_fs"];
++        }
+         g_dt_tab = vf && ff ? rec_table(tab_new(1, 1, 1, &e)) : nil;
+         if (!g_dt_tab) { failed = 1; MLOG("【红】 DrawTexture: cannot build its shaders / argument table: %s; DrawTexture draws nothing", e.localizedDescription.UTF8String); return; }
+         NvShader *v = [NvShader new], *f = [NvShader new];
+@@ -27063,6 +27438,52 @@ static int rb_first_reflected_stage(NSString *key) {
+     if (g_rb_first_ro.count<4096) g_rb_first_ro[key]=@(stage);
+     return stage;
+ }
++static _Atomic int g_rb_fluid_sh_inflight;
++static int rb_first_fluid_enqueue(NSString *key, int st, int dz) {
++    if (rb_observed_workers_on()) return rb_observed_shader(key, st, dz);
++    if (nvn_be_stopping() || dm_gfx_session_stopping()) return 0;
++    if (atomic_fetch_add_explicit(&g_rb_fluid_sh_inflight, 1, memory_order_relaxed) >= 4) {
++        atomic_fetch_sub_explicit(&g_rb_fluid_sh_inflight, 1, memory_order_relaxed);
++        return 0;
++    }
++    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ @autoreleasepool {
++        if (!nvn_be_stopping() && !dm_gfx_session_stopping()) (void)shader_load_depth(key, st, 0, dz, NULL, NULL);
++        atomic_fetch_sub_explicit(&g_rb_fluid_sh_inflight, 1, memory_order_relaxed);
++    }});
++    return 1;
++}
++static int rb_first_fluid_stage_ro(NSString *key, int wantStage) {
++    NSData *data = json_from_pack(key.UTF8String);
++    BOOL fallback = !data;
++    if (!data) {
++        const char *dir = getenv("DM_MSL_FALLBACK");
++        if (dir && *dir) data = [NSData dataWithContentsOfFile:[NSString stringWithFormat:@"%s/%@.json", dir, key]];
++    }
++    NSDictionary *j = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
++    if (![j isKindOfClass:NSDictionary.class] || ![j[@"key"] isEqual:key] ||
++        ![j[@"chain"] isEqual:@DMSH_CHAIN] || (fallback && !fb_json_current(j))) return 0;
++    if (![j[@"route"] isEqual:@"B"] || ![j[@"stage"] isEqual:(wantStage == 0 ? @"vs" : @"ps")] ||
++        j[@"geometry"] || j[@"gs_slice"] || j[@"tess_mode"] || [j[@"writes_layer"] boolValue] ||
++        rb_first_stage_storage(j)) return 0;
++    return 1;
++}
++static int rb_first_fluid_scene_ok(void) {
++    if (S.tf_on || S.rast_discard || g_vis_counting || g_enc_vis || g_rc_skip ||
++        g_fz.active || g_fz_checking || g_defer_replaying || g_gr.active ||
++        g_geo_program || g_mtk.on || g_rlane || g_rp_layered ||
++        g_fbc.pending || g_fbc.forcing || g_fbt.on ||
++        !R.has_rt || R.rt.n < 1 || R.rt.n > 8) return 0;
++    int visible = 0;
++    for (int i = 0; i < R.rt.n; i++) {
++        const tex_t *t = R.rt.color[i];
++        if (!t) continue;
++        if (!t->serial || (t->d.flags & NVN_TEXTURE_FLAGS_DISPLAY) || xv_present(t->serial)) return 0;
++        if (!((S.chmask.mask >> (4 * i)) & 15)) continue;
++        if (!R.clear_c[i] && !rt_fresh_now(t) && !rt_seen_steady(t)) return 0;
++        visible = 1;
++    }
++    return visible;
++}
+ static int rb_first_library_pair(rb_material_pair pair, NSString * __strong const names[2],
+                                  int (*enqueue)(NSString *,int,int), const p_draw_idx *di) {
+     int missing[2]={0}, building[2]={0}, dz=atomic_load_explicit(&g_depth_zero,memory_order_relaxed);
+@@ -27082,12 +27503,21 @@ static int rb_first_library_pair(rb_material_pair pair, NSString * __strong cons
+     int accepted=1;
+     for (int st=0;st<2;st++)
+         if (missing[st] && !building[st] && !enqueue(names[st],st,dz)) accepted=0;
++    int strict_ok = 1, strict_fail = 0;
+     for (int st=0;st<2;st++) {
+         int proof=have[st] ? (have[st]->rb_first_ro && !have[st]->layer_out ? st :
+                              have[st]->rb_first_storage ? -2 : -3) : rb_first_reflected_stage(names[st]);
+-        if (proof!=st) return rb_first_reject(rb_first_proof_failure(proof));
++        if (proof!=st) { strict_ok = 0; strict_fail = rb_first_proof_failure(proof); break; }
++    }
++    if (strict_ok && (!rb_first_scene(di) || !rb_first_copy_clear())) { strict_ok = 0; strict_fail = RB_FIRST_PASS; }
++    if (!strict_ok) {
++        if (!rb_fluid_shlib_on() || !accepted || !rb_first_fluid_scene_ok()) return rb_first_reject(strict_fail);
++        for (int st = 0; st < 2; st++) {
++            int ro = have[st] ? (!shader_writes(have[st]) && !have[st]->layer_out && !have[st]->rb_first_storage)
++                              : rb_first_fluid_stage_ro(names[st], st);
++            if (!ro) return rb_first_reject(strict_fail);
++        }
+     }
+-    if (!rb_first_scene(di) || !rb_first_copy_clear()) return rb_first_reject(RB_FIRST_PASS);
+     if (!accepted) return rb_first_reject(RB_FIRST_QUEUE);
+     if (!rb_first_allow(pair,1)) return 0;
+     atomic_fetch_add_explicit(&g_rb_first_shlib_skips,1,memory_order_relaxed);
+@@ -27134,11 +27564,11 @@ static int rb_first_skip_libraries(const p_draw_idx *di) {
+             if (!st) pair.vs = value; else pair.fs = value;
+         }
+         if (blocked >= 0) {
+-            if (rb_first_recovery()) for (int st = 0; st < 2; st++)
+-                if (names[st] && !loaded[st]) rb_observed_shader(names[st], st, atomic_load(&g_depth_zero));
++            if (rb_first_recovery() || rb_fluid_shlib_on()) for (int st = 0; st < 2; st++)
++                if (names[st] && !loaded[st]) rb_first_fluid_enqueue(names[st], st, atomic_load(&g_depth_zero));
+             return rb_first_reject(blocked);
+         }
+-        return rb_first_library_pair(pair, names, rb_observed_shader, di);
++        return rb_first_library_pair(pair, names, rb_first_fluid_enqueue, di);
+     }
+     const prog_t *p=g_rb_first_snap;
+     if (!p || S.prog!=g_rb_first_live || S.bst[0]!=S.prog || S.bst[1]!=S.prog ||
+@@ -27171,11 +27601,11 @@ static int rb_first_skip_libraries(const p_draw_idx *di) {
+         if (!st) pair.vs=value; else pair.fs=value;
+     }
+     if (blocked>=0) {
+-        if (rb_first_recovery()) for (int st=0;st<2;st++)
+-            if (names[st]) rb_observed_shader(names[st],st,atomic_load(&g_depth_zero));
++        if (rb_first_recovery() || rb_fluid_shlib_on()) for (int st=0;st<2;st++)
++            if (names[st]) rb_first_fluid_enqueue(names[st],st,atomic_load(&g_depth_zero));
+         return rb_first_reject(blocked);
+     }
+-    return rb_first_library_pair(pair,names,rb_observed_shader,di);
++    return rb_first_library_pair(pair,names,rb_first_fluid_enqueue,di);
+ }
+ // Only the shape fields are used by the first-use policy. A transform-feedback
+ // draw gets its count from a GPU buffer and must follow its actual encode path.
+@@ -27212,7 +27642,8 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di);
+ static void draw(const p_draw *dw, const p_draw_idx *di) {
+     RB_PH_SCOPE(RB_PH_DRAW);   // RewindBox (lean 0329): [rb-submit-phases], to every return
+     p_draw_idx shape;
+-    if ((g_rb_first_snap || S.prog == &g_rb_first_pair_prog) && rb_first_draw_on() && rb_observed_workers_on() &&
++    if ((g_rb_first_snap || S.prog == &g_rb_first_pair_prog) &&
++        ((rb_first_draw_on() && rb_observed_workers_on()) || rb_fluid_shlib_on()) &&
+         rb_first_skip_libraries(rb_first_shape(dw,di,&shape))) {
+         g_udc_precise=0; g_udc_lmap=NULL; g_udc_fsfn=0; g_mdxc.next=NULL;
+         return;
+@@ -27717,7 +28148,7 @@ static uint64_t rb_icls_mask(NvShader *cs) {
+     return m;
+ }
+ static void rb_icls_kick(NvShader *cs, int k, uint64_t m) {
+-    NSString *path = cs->rb_msl, *entry = fnn(cs, cs->ventry);
++    NSString *path = cs->rb_msl, *entry = cs->rb_unity_fb ? cs->ventry : fnn(cs, cs->ventry);
+     uint64_t t0 = bp_now();
+     dispatch_async(rb_icls_queue(), ^{ @autoreleasepool {
+         id<MTLComputePipelineState> ps = nil; char why[200] = "";
+@@ -28604,24 +29035,33 @@ static int copy_t2t_draw_impl(id<MTLTexture> s, id<MTLTexture> d, unsigned sl, u
+     int ms = s.textureType == MTLTextureType2DMultisample || s.textureType == MTLTextureType2DMultisampleArray;
+     if (mtl_fmt_block(d.pixelFormat) || !(d.usage & MTLTextureUsageRenderTarget) || (ms && depth) || (!ms && s.sampleCount > 1) || d.sampleCount > 1) return 0;
+     if (!pso) {
+-        static const char *src =
+-            "#include <metal_stdlib>\nusing namespace metal;\n"
+-            "struct V { float4 p [[position]]; };\n"
+-            "vertex V vs(uint id [[vertex_id]]) { float2 uv = float2((id << 1) & 2, id & 2); V o; o.p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); return o; }\n"
+-            // p[0] = source origin (texels) + source texels per destination texel, p[1] = destination origin + source level size
+-            "fragment float4 fs(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant float4 *p [[buffer(0)]]) {\n"
+-            "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; return t.sample(s, st / p[1].zw, level(0)); }\n"
+-            "struct D { float d [[depth(any)]]; };\n"
+-            "fragment D fsd(V in [[stage_in]], depth2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant float4 *p [[buffer(0)]]) {\n"
+-            "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; D o; o.d = t.read(uint2(st)); return o; }\n"
+-            "struct DS { float d [[depth(any)]]; uint s [[stencil]]; };\n"
+-            "fragment DS fsds(V in [[stage_in]], depth2d<float> t [[texture(0)]], texture2d<uint> ts [[texture(1)]], constant float4 *p [[buffer(0)]]) {\n"
+-            "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; DS o; o.d = t.read(uint2(st)); o.s = ts.read(uint2(st)).r; return o; }\n"
+-            "fragment float4 fsms(V in [[stage_in]], texture2d_ms<float> t [[texture(0)]], constant float4 *p [[buffer(0)]]) {\n"
+-            "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; uint2 c = uint2(st); uint n = t.get_num_samples(); float4 a = 0;\n"
+-            "  for (uint i = 0; i < n; i++) a += t.read(c, i); return a / float(n); }\n";
+-        NSError *e = nil; id<MTLLibrary> lib = rb_compile_auxiliary(g_dev,@(src),nil,&e);
+-        vf = [lib newFunctionWithName:@"vs"]; ff = [lib newFunctionWithName:@"fs"]; fd = [lib newFunctionWithName:@"fsd"]; fds = [lib newFunctionWithName:@"fsds"]; fms = [lib newFunctionWithName:@"fsms"];
++        NSError *e = nil;
++        id<MTLLibrary> lib = rb_aux_common_lib();
++        if (lib) {
++            vf = [lib newFunctionWithName:@"rb_aux_cp_vs"]; ff = [lib newFunctionWithName:@"rb_aux_cp_fs"];
++            fd = [lib newFunctionWithName:@"rb_aux_cp_fsd"]; fds = [lib newFunctionWithName:@"rb_aux_cp_fsds"];
++            fms = [lib newFunctionWithName:@"rb_aux_cp_fsms"];
++        }
++        if (!vf || !ff || !fd || !fds || !fms) {
++            static const char *src =
++                "#include <metal_stdlib>\nusing namespace metal;\n"
++                "struct V { float4 p [[position]]; };\n"
++                "vertex V vs(uint id [[vertex_id]]) { float2 uv = float2((id << 1) & 2, id & 2); V o; o.p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); return o; }\n"
++                // p[0] = source origin (texels) + source texels per destination texel, p[1] = destination origin + source level size
++                "fragment float4 fs(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant float4 *p [[buffer(0)]]) {\n"
++                "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; return t.sample(s, st / p[1].zw, level(0)); }\n"
++                "struct D { float d [[depth(any)]]; };\n"
++                "fragment D fsd(V in [[stage_in]], depth2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant float4 *p [[buffer(0)]]) {\n"
++                "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; D o; o.d = t.read(uint2(st)); return o; }\n"
++                "struct DS { float d [[depth(any)]]; uint s [[stencil]]; };\n"
++                "fragment DS fsds(V in [[stage_in]], depth2d<float> t [[texture(0)]], texture2d<uint> ts [[texture(1)]], constant float4 *p [[buffer(0)]]) {\n"
++                "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; DS o; o.d = t.read(uint2(st)); o.s = ts.read(uint2(st)).r; return o; }\n"
++                "fragment float4 fsms(V in [[stage_in]], texture2d_ms<float> t [[texture(0)]], constant float4 *p [[buffer(0)]]) {\n"
++                "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; uint2 c = uint2(st); uint n = t.get_num_samples(); float4 a = 0;\n"
++                "  for (uint i = 0; i < n; i++) a += t.read(c, i); return a / float(n); }\n";
++            lib = rb_compile_auxiliary(g_dev,@(src),nil,&e);
++            vf = [lib newFunctionWithName:@"vs"]; ff = [lib newFunctionWithName:@"fs"]; fd = [lib newFunctionWithName:@"fsd"]; fds = [lib newFunctionWithName:@"fsds"]; fms = [lib newFunctionWithName:@"fsms"];
++        }
+         MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new]; dd.depthCompareFunction = MTLCompareFunctionAlways; dd.depthWriteEnabled = YES; dss = [g_dev newDepthStencilStateWithDescriptor:dd];
+         MTLStencilDescriptor *sd_ = [MTLStencilDescriptor new]; sd_.stencilCompareFunction = MTLCompareFunctionAlways; sd_.depthStencilPassOperation = MTLStencilOperationReplace;   // Replace writes the [[stencil]] output
+         dd.frontFaceStencil = dd.backFaceStencil = sd_; dss_s = [g_dev newDepthStencilStateWithDescriptor:dd];
+@@ -29187,9 +29627,20 @@ typedef struct { int32_t slot, kind, mask; uint32_t cfmt[8], dfmt, sfmt, samples
+ static id<MTLRenderPipelineState> clr_pso(const clr_key *k) {
+     static NSMutableDictionary<NSData *, id<MTLRenderPipelineState>> *cache; if (!cache) cache = [NSMutableDictionary dictionary];
+     NSData *kd = [NSData dataWithBytes:k length:sizeof *k]; id<MTLRenderPipelineState> ps = cache[kd]; if (ps) return ps;
+-    id<MTLLibrary> lib = clr_lib(k->slot < 0 ? 0 : k->slot, k->slot < 0 ? 0 : k->kind); if (!lib) return nil;
++    int slot = k->slot < 0 ? 0 : k->slot, kind = k->slot < 0 ? 0 : k->kind;
++    id<MTLFunction> vfn = nil, ffn = nil;
++    id<MTLLibrary> common = (slot == 0 || (slot <= 3 && kind == 0)) ? rb_aux_common_lib() : nil;
++    if (common) {
++        vfn = [common newFunctionWithName:@"rb_aux_clr_vs"];
++        if (k->slot >= 0) ffn = [common newFunctionWithName:[NSString stringWithFormat:@"rb_aux_clr_fs_%d_%d", slot, kind]];
++    }
++    if (!vfn || (k->slot >= 0 && !ffn)) {
++        id<MTLLibrary> lib = clr_lib(slot, kind); if (!lib) return nil;
++        vfn = [lib newFunctionWithName:@"clr_vs"];
++        ffn = k->slot >= 0 ? [lib newFunctionWithName:@"clr_fs"] : nil;
++    }
+     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+-    d.vertexFunction = [lib newFunctionWithName:@"clr_vs"]; if (k->slot >= 0) d.fragmentFunction = [lib newFunctionWithName:@"clr_fs"];
++    d.vertexFunction = vfn; if (k->slot >= 0) d.fragmentFunction = ffn;
+     for (int i = 0; i < 8; i++) if (k->cfmt[i]) { d.colorAttachments[i].pixelFormat = (MTLPixelFormat)k->cfmt[i]; d.colorAttachments[i].writeMask = MTLColorWriteMaskNone; }   // the other attachments stay as they are
+     if (k->slot >= 0) d.colorAttachments[k->slot].writeMask = (MTLColorWriteMask)((k->mask & 1 ? MTLColorWriteMaskRed : 0) | (k->mask & 2 ? MTLColorWriteMaskGreen : 0) | (k->mask & 4 ? MTLColorWriteMaskBlue : 0) | (k->mask & 8 ? MTLColorWriteMaskAlpha : 0));
+     d.depthAttachmentPixelFormat = (MTLPixelFormat)k->dfmt; d.stencilAttachmentPixelFormat = (MTLPixelFormat)k->sfmt; d.rasterSampleCount = k->samples ? k->samples : 1;
+@@ -30981,17 +31432,23 @@ void mtl_present_test_stall(uint64_t ns) { g_present_stall_ns = ns; }
+ static void present_pipeline(MTLPixelFormat format) {
+     present_options();
+     if (!g_blit_pso || g_blit_fmt != format) {
+-        static const char *src_msl =
+-            "#include <metal_stdlib>\nusing namespace metal;\n"
+-            "struct V { float4 p [[position]]; float2 uv; };\n"
+-            "vertex V vs(uint id [[vertex_id]]) { float2 uv = float2((id << 1) & 2, id & 2); V o; o.p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); o.uv = uv; return o; }\n"
+-            "struct Crop { float4 rect; float4 edge; };\n"
+-            "fragment float4 fs(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]]) { return t.sample(s, clamp(in.uv * c.rect.zw + c.rect.xy, c.edge.xy, c.edge.zw)); }\n";
+         NSError *e = nil;
+-        id<MTLLibrary> lib = rb_compile_auxiliary(g_dev,@(src_msl),nil,&e);
+-        if (!lib) MDIE("present shader compile failed %s", e.localizedDescription.UTF8String);
++        id<MTLLibrary> lib = rb_aux_common_lib();
++        id<MTLFunction> vf = lib ? [lib newFunctionWithName:@"rb_aux_pr_vs"] : nil;
++        id<MTLFunction> ff = lib ? [lib newFunctionWithName:@"rb_aux_pr_fs"] : nil;
++        if (!vf || !ff) {
++            static const char *src_msl =
++                "#include <metal_stdlib>\nusing namespace metal;\n"
++                "struct V { float4 p [[position]]; float2 uv; };\n"
++                "vertex V vs(uint id [[vertex_id]]) { float2 uv = float2((id << 1) & 2, id & 2); V o; o.p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); o.uv = uv; return o; }\n"
++                "struct Crop { float4 rect; float4 edge; };\n"
++                "fragment float4 fs(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]]) { return t.sample(s, clamp(in.uv * c.rect.zw + c.rect.xy, c.edge.xy, c.edge.zw)); }\n";
++            lib = rb_compile_auxiliary(g_dev,@(src_msl),nil,&e);
++            if (!lib) MDIE("present shader compile failed %s", e.localizedDescription.UTF8String);
++            vf = [lib newFunctionWithName:@"vs"]; ff = [lib newFunctionWithName:@"fs"];
++        }
+         MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+-        pd.vertexFunction = [lib newFunctionWithName:@"vs"]; pd.fragmentFunction = [lib newFunctionWithName:@"fs"];
++        pd.vertexFunction = vf; pd.fragmentFunction = ff;
+         pd.colorAttachments[0].pixelFormat = format;
+         g_blit_pso = [g_dev newRenderPipelineStateWithDescriptor:pd error:&e];
+         if (!g_blit_pso) MDIE("present pipeline failed %s", e.localizedDescription.UTF8String);
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 66a672127..ac4e75aea 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -444,6 +444,7 @@ void nvn_be_begin_session(void) {
+     atomic_store_explicit(&rb_pso_session_mode, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_shader_stats_option, 0, memory_order_relaxed);
+     if (g_rb_warm_retired) {
++        rb_unity_plan_end();
+         g_rb_warm_retired = 0;
+         g_rb_warm_resume = 1;
+         g_warm_started = 0;
