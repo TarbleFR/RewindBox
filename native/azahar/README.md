@@ -2,7 +2,7 @@
 
 > **6 décembre 2026.** Les anciens résultats et projections du dispositif retiré ne sont pas utilisables. Référence actuelle : série 13, vérifier [source.json](source.json) et la collection épinglée. Les contrôles de justesse, les oracles image/audio et les mesures directes restent distincts des performances physiques. Voir [AGENTS.md §6](../../AGENTS.md#6-optimisations-directes--preuve-sur-appareil).
 
-Correctif `rewindbox-jit.patch` (113 fichiers, +17305/−2365) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
+Correctif `rewindbox-jit.patch` (113 fichiers, +18093/−2381) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
 (tête de `master` au 21 novembre 2026).
 
 - **Source.** Archive « unified source » de la release, avec tous les sous-modules, vérifiée par son SHA-256 :
@@ -1213,6 +1213,23 @@ attendues, 0 import interdit, `sourcePatchSha256` `d16ca0e5…`, validé par `li
 244 autres fichiers (dont `mednafen_psx_hw_libretro` `f541c7bd…` Beetle PSX lot 10, `mednafen_psx_libretro`
 `79592540…` et `desmume_libretro` `d466d7e5…`) identiques octet pour octet à `16148344352`. Non livré en IPA,
 non mesuré sur iPhone.
+
+Lot direct 8 (8 décembre 2026) — optimisations de production ciblées à partir des journaux IPA 900 (Lot 7) et de l'audit PICA/Vulkan/SPIR-V/caches :
+- coalescence des dessins en mode immédiat PICA (`pica/pica_core.{h,cpp}`) :
+  regroupement des sommets consécutifs soumis via `vs_default_attributes_setup.set_value[0..2]` en un seul `rasterizer->DrawTriangles()` jusqu'à la prochaine écriture de registre non immédiat, la fin de `ProcessCmdList` (`SCOPE_EXIT`) ou 4096 sommets (invariance d'état de sauvegarde préservée, `SetupBatch`/`geometry_pipeline.Setup` appelés une seule fois par lot), divisant par 2 les appels de dessin immédiats et permettant à `ComputeSoftwareDrawCover()` de voir les quads complets (rejet `cover_reject stage=vk reason=10` levé) ;
+- couverture pleine fenêtre multi-triangles étanche (`pica/pica_core.cpp`, `renderer_vulkan/vk_rasterizer.cpp`) :
+  extension de `ComputeDrawCover` et `ComputeSoftwareDrawCover` jusqu'à 64 triangles (listes/shaders ≤ 192 sommets, strips/fans ≤ 66 sommets, déduplication des sommets indexés) par canonisation clip-space exacte `(x, y, z, w)` et annulation d'arêtes orientées opposées vérifiant un unique cycle Jordan CCW d'indice 1 englobant `[-1+tol, 1-tol]²` à aire exacte, pour débloquer `LOAD_OP_DONT_CARE`/`CLEAR` et éviter `DetachAndCopyForPartialWrite` sur les effacements en grille/bandes ;
+- complétion de `TevFlatColor` et `noop_blend` (`renderer_vulkan/vk_rasterizer.cpp`) :
+  identités de court-circuit `[0, 1]` canal par canal sur `color_op` (RGB) et `Op::Subtract` (RGB + alpha), plus reconnaissance des facteurs constants (`ConstantColor`/`OneMinusConstantColor`/`ConstantAlpha`/`OneMinusConstantAlpha`) évalués depuis `blend_const` pour désactiver `blendEnable` (HSR matériel Apple TBDR et déduplication PSO) ;
+- départ anticipé GPU sur sonde profondeur `D24S8` mi-passe (`renderer_vulkan/vk_texture_runtime.{h,cpp}`) :
+  apprentissage par hystérésis `needs_midpass_flush` (promotion après 2 ruptures forcées même trame `flushed_deferred_split`, désarmement automatique après 2 pré-staging non consommés afin de ne jamais perturber les jeux ping-pong) : dans `CopyTextures` (`whole_dest && D24S8`), termine la passe, propage `source.stencil_virtual` sans `MaterializeStencil(source)`, puis enregistre immédiatement `copyImage` + `TryPreStageDepth` + `scheduler.Flush()` pour recouvrir le travail GPU et le CPU avant `Surface::Download()` ;
+- optimisations ALU SPIR-V fragment et LOD (`shader/generator/{spv_fs_shader_gen.{h,cpp},pica_fs_config.cpp}`) :
+  fusion `OpFma` dans `WriteLighting` (diffus ombré/non ombré, accumulation atténuée diffus/spéculaire, somme spéculaire 0+1, `perturbation`, `quaternion_rotate_unnorm`, `get_cp_dot`, barycentrique), calcul de `grad_max = max(|dFdx(uv)|, |dFdy(uv)|)` avant mise à l'échelle par `lod_scale` positif et mise en cache dans `main()` par `texcoord_num` (partage `OpDPdx`/`OpDPdy` entre unités 1 et 2 quand `texture2_use_coord1` est actif), et assouplissement `min_level >= max_level` dans `LodFreeUnits`/`LodSingleLevelUnits` ;
+- chemins chauds CPU Vulkan et caches (`rasterizer_cache/rasterizer_cache{_base,}.h`, `renderer_vulkan/{vk_shader_disk_cache.{h,cpp},vk_rasterizer.cpp}`) :
+  extension de `tex_cache` de 8 à 64 emplacements (`(addr >> 7) ^ (addr >> 15)`), cache direct 16 emplacements en ligne pour `GetSampler()` (évite `CityHash64` + `unordered_map`), caches directs `fs_shader_cache` (16 emplacements) et `pipeline_mru` (8 emplacements) dans `ShaderDiskCache`, dimensionnement exact de `stream_buffer.Map()` aux seuls chargeurs actifs dans `SetupVertexArray()` (et saut complet si 0 chargeur actif), et pointeurs `__restrict` dans la conversion u8→u16 de `SetupIndexArray()`.
+Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
+`rewindbox-jit.patch` (`patchSHA256` `e4bc11a715f13c288c6956a3cc4474c34abb9b0d4937a13be884d7d82d58f989`) et
+`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilation iOS demandée sur `Claude` (`[libretro-source-cores]`, sans IPA).
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
