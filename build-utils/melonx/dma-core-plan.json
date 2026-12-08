@@ -223,7 +223,8 @@
   "build-utils/melonx/adapt_audio_output_reuse.py",
   "build-utils/melonx/adapt_small_array_spares.py",
   "build-utils/melonx/adapt_native_opus.py",
-  "build-utils/melonx/adapt_gpu_residual_allocations.py"
+  "build-utils/melonx/adapt_gpu_residual_allocations.py",
+  "build-utils/melonx/adapt_index_draw_range.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -319,6 +320,7 @@
   "src/Ryujinx.Graphics.Vulkan/FramebufferParams.cs",
   "src/Ryujinx.Graphics.Vulkan/HelperShader.cs",
   "src/Ryujinx.Graphics.Vulkan/ImageArray.cs",
+  "src/Ryujinx.Graphics.Vulkan/IndexBufferState.cs",
   "src/Ryujinx.Graphics.Vulkan/MemoryAllocator.cs",
   "src/Ryujinx.Graphics.Vulkan/MemoryAllocatorBlockList.cs",
   "src/Ryujinx.Graphics.Vulkan/MoltenVK/MVKInitialization.cs",
@@ -849,6 +851,7 @@
     "src/Ryujinx.Graphics.Vulkan/FramebufferParams.cs",
     "src/Ryujinx.Graphics.Vulkan/HelperShader.cs",
     "src/Ryujinx.Graphics.Vulkan/ImageArray.cs",
+    "src/Ryujinx.Graphics.Vulkan/IndexBufferState.cs",
     "src/Ryujinx.Graphics.Vulkan/MoltenVK/MVKInitialization.cs",
     "src/Ryujinx.Graphics.Vulkan/MultiFenceHolder.cs",
     "src/Ryujinx.Graphics.Vulkan/PersistentFlushBuffer.cs",
@@ -1904,6 +1907,13 @@
      "reportPath": [
       "finalSource",
       "src/Ryujinx.Graphics.Vulkan/Queries/CounterQueueEvent.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Vulkan/IndexBufferState.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Vulkan/IndexBufferState.cs"
      ]
     }
    ]
