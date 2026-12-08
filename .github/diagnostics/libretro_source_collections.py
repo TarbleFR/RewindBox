@@ -478,6 +478,21 @@ COLLECTIONS = {
                       name='LibretroCores-886ff59ffacce14ba4e702a25d8335765dbb5642', bytes=56740563,
                       sha256='8066c9a4ce6f8a8c922658f5a06c8b06d3dc718d0b0d155745b0156a05bb43f3',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar direct optimization lot 7 (native/azahar at 2a2c7813a, patch d16ca0e5): Dynarmic ARM64 prelude ASM
+    # fast_dispatch_table probe + ReturnToDispatcherSlow + idle Xfastmem (X25) table base register on non-fastmem
+    # hosts, live host NZCV preserved across InlinePageTableEmit{Read,Write}Memory (wrapped trampolines save/restore
+    # NZCV) and EmitA32Cond host-flags elision of LDR cpsr_nzcv + MSR NZCV; SPIR-V fragment barycentric scalar
+    # weight sign-flip ((-q)*b == q*(-b)) + FP32 lighting scalar factor fusion; GLSL VS narrow-mask/3-lane
+    # sanitize_mul + exact DPH/DPHI .w bypass; stack-allocated RasterizerMarkRegionCached; Vulkan UBO skip for
+    # tex_lod_bias (lazy GLSL fallback sync) and hardware custom border color; and bounded in-place looping PCM16
+    # audio refresh; compared member by member with 16148344352, only azahar_libretro (d923728f...), identity.json
+    # and Libretro-Licenses/LIBRETRO_CORES.txt differ: desmume_libretro (d466d7e5...), mednafen_psx_hw_libretro
+    # (f541c7bd..., Beetle PSX lot 10), mednafen_psx_libretro (79592540...) and all 241 other files (244 total)
+    # are byte for byte identical.
+    16151386212: dict(run=48021910250, source='2a2c7813afcb379fd42e91ffdcbed11412b5149b',
+                      name='LibretroCores-2a2c7813afcb379fd42e91ffdcbed11412b5149b', bytes=56744303,
+                      sha256='f42c568cab73ed9f96adf44538f9961b45981445e22bf080f548b10047acff34',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
