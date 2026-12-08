@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "95eee4eda982540c746d5d4703e8ddcb340c6b4a",
-  "run": 47989203173,
-  "job": 147217040290,
+  "source": "1bf890bd4aaa22a34bffce103b3b9db85a4b8576",
+  "run": 47993290714,
+  "job": 147230460861,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16137271259,
-  "name": "MeloNX-engine-95eee4eda982540c746d5d4703e8ddcb340c6b4a",
-  "bytes": 102027618,
-  "sha256": "5c90881d83a8ccfb515c7702da1433e68b417c98910b90b2755cc4d3d60ad20a",
-  "expiresAt": "2027-03-08T04:47:12Z",
+  "artifact": 16138991546,
+  "name": "MeloNX-engine-1bf890bd4aaa22a34bffce103b3b9db85a4b8576",
+  "bytes": 102045234,
+  "sha256": "029bb22e2fdb03547fa36954a9e80e33956c08f549114e3ed5aaad90bebd0f09",
+  "expiresAt": "2027-03-08T05:18:56Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "c3c33d4e7563baac8346e42ecb2ca4b66201fe66f35de94b4f85b0282ad0c78a",
-      "bytes": 39639240
+      "sha256": "e33a264fd68c33d3e7932b0e5d31e6c3b5a085dfee3967843a80b81b14f31bc3",
+      "bytes": 39639256
     },
     "iossimulator-arm64": {
-      "sha256": "386dced033822a43d800c9077031f7fe6314804e3491c345f9ea4d7b78467a5f",
-      "bytes": 39965544
+      "sha256": "e92b75cd1c2eec4672d05ffea17a152d0d343eae422528de91d380c64bba4757",
+      "bytes": 39982072
     }
   },
   "identities": {
-    "ios-arm64": "4bd5eb1513ca344877e7ab7d3a26aa281ad9741923affc37210d5e375547fc24",
-    "iossimulator-arm64": "da58179f4a5babcba813c7cf71003f5268dfb7d1dbbf02a021eeadfb4c2da5fa"
+    "ios-arm64": "3104ecc15f4e38af0abb41f1372d243fddb44d168a158674082f867e844e2d44",
+    "iossimulator-arm64": "a704234cfddba5d83406963314882e71ca68aefff3a02af29e53529dface473a"
   },
-  "contractSha256": "63c04047f18b721dd59e9190d2cf1f02fabd97416d73563c50d7a4de8501a968",
-  "resultSha256": "7f6b5c9e3586615fbfe77b8d93553133fa8da6805c8100de4a098e94794c7b47",
-  "packagedFingerprint": "30b46e8a42231017925da4d12f616e2813db9ed085cc288540d88d17cb661297",
+  "contractSha256": "b18a5be6f32f082d3e2b1561e2e0acdd80dd4bfd89b772de86d69ed2d339fcd5",
+  "resultSha256": "de4aa8aea86a00952908f7d1eaf50d53545cc3920e4675cde3444c87ccad39e7",
+  "packagedFingerprint": "9349d3492a8d809ada7f6883231e60f1a966f34e2bc22d9c3ecaeca388503e63",
   "replaces": {
-    "source": "6e8ce0f6a7f032eb7bb965870bc68df7c04873dc",
-    "run": 47965344519,
-    "artifact": 16125623568,
-    "packagedFingerprint": "7df7b3a14bcaf7000f1c5e50b998c92c6b709ea2ae1f0a4110d786042a3ba588",
-    "reason": "Core 6e8ce0f6a plus one adapter, every title: adapt_mirror_pages_and_pass_paths (BufferHolder.cs, TextureArray.cs, GpuContext.cs, TextureManager.cs, TextureBindingsManager.cs, DescriptorSetUpdater.cs, PipelineBase.cs) - (1) replace BufferHolder._pendingData contiguous LOH backing arrays with 16 KiB SOH chunks rented from ArrayPool<byte>.Shared (allocated only for touched pages, returned on settle with upload-depth guard) to eliminate the IPA 898 renderDrain LOH churn regression (22-48.4 MiB/s, 694 MiB LOH, 375-446 MiB dead LOH fragmentation, 1-3 Gen2 GCs/5s, 1,417 ms stall) and settle idle ranges in ClearMirrors before UploadPendingData; (2) keep TextureArray._attachmentMembers incremental across MoveStorage via _addedStorages so single bindless pool edits no longer walk ~3,500 unchanged non-attachment storages (130-147 ms/5s); (3) track LastTextureBindingsManager on GpuContext so consecutive compute dispatches (or graphics draws) on the same channel skip redundant RebindHost() and ExtraArrayBindings.Clear(), and clear cached host slots on TextureBuffer binds; (4) raise read-only StorageBufferMaxMirrorable from 0x2000 to 0x20000 (128 KiB) and record ClearBuffer/CopyBuffer onto GetPreloadCommandBuffer() when active render pass has no usage or mirrors on the affected buffer ranges in Cbs. Checked: fresh 205-adapter preparation, ORDER (205), control_source reverse+forward parity, contract test (574 checks), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 47989203173). Not run on iPhone; no gain measured; graphical fidelity not validated on device."
+    "source": "95eee4eda982540c746d5d4703e8ddcb340c6b4a",
+    "run": 47989203173,
+    "artifact": 16137271259,
+    "packagedFingerprint": "30b46e8a42231017925da4d12f616e2813db9ed085cc288540d88d17cb661297",
+    "reason": "Core 95eee4eda plus one adapter, every title: adapt_descriptor_cache_image_pools_and_gpu_paths (ShaderCollection.cs, TextureStorage.cs, MemoryAllocator.cs, MemoryManager.cs, SemaphoreUpdater.cs, DmaClass.cs, GPFifoClass.cs, TextureBindingsManager.cs, TextureBindingsArrayCache.cs, ShaderSpecializationState.cs, Ryujinx.Graphics.Gpu/Memory/BufferManager.cs) - (1) replace single-slot descriptor set reuse cache with a per-set associative cache (8/4/2/1 slots, flat SOH byte[] capped at 8 KiB for <=4 KiB templates and 16 KiB max, 64-bit FNV-1a hash filter before SequenceEqual, O(1) generation reset clearing set refs, cleared on Dispose); (2) pool small (<=64 KiB, alignment <= page size) compressed non-attachment sampled textures on iOS (BlockWidth > 1, Samples <= 1, no color/depth attachment usage, vkGetImageMemoryRequirements2 not requiring/preferring dedicated) into ForBuffer=false 1 MiB MemoryAllocatorBlockList pools with fail-safe dedicated fallback on BindImageMemory failure; (3) add MemoryManager.WriteTrackedResource<T> and use it on GPU.MainThread semaphore/counter writes (WriteCounterReport, SemaphoreUpdater ReleaseSemaphore/Payload, DmaClass ReleaseSemaphore, GPFifoClass Semaphored) so unrelated GPU writes sharing a 4 KiB/16 KiB guest page do not trigger ExternalFlush stalls (ResultRelay.OnResult consumer thread stays on Write); (4) switch the three Physical.GetSpan(MultiRange) CB handle readers (TextureBindingsManager, TextureBindingsArrayCache, ShaderSpecializationState) to pooled Physical.GetReadOnlyRegion(MultiRange) with try/finally disposal and zero-byte unbound short-circuit; (5) dirty only _gpStorageBuffersDirty/_gpUniformBuffersDirty (and _transformFeedbackBuffersDirty when !SupportsTransformFeedback) in Gpu BufferManager.CommitComputeBindings() instead of full Rebind(). Checked: fresh 206-adapter preparation (259 prepared members), ORDER (206), control_source reverse+forward parity, contract test (575 checks), staged Git LF parity, build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 47993290714). Not run on iPhone; no gain measured; graphical fidelity not validated on device."
   }
 }
