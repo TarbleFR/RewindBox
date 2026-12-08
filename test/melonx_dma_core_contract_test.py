@@ -187,6 +187,7 @@ from adapt_unified_memory_zero_copy import (  # noqa: E402
     BASELINE as P899_LOT22,
     NEW_UPSTREAM_GPU as P899_LOT22_NEW_UPSTREAM,
 )
+from adapt_unified_rebind_and_universal_policies import BASELINE as P900_LOT23  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -593,7 +594,13 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # MultiRegionHandle.cs, CreateHostBufferCommand.cs, HostMemoryAllocator.cs) join from upstream; four
            # prepared files (IVirtualMemoryManager.cs, RegionHandle.cs, MemoryManagerHostTracked.cs,
            # ConstantBufferUpdater.cs) enter productionChanges from baselinePreparedMembers.
-           set(P899_LOT22))
+           set(P899_LOT22) |
+           # IPA 900 lot 23 (adapt_unified_rebind_and_universal_policies): fix mid-commit _rebind wipe after
+           # unified buffer demotion (black 3D scene regression), harden demotion/tracking/fallback paths, and
+           # promote six title-independent policies (IncrementalArrayDescriptors, ArrayReferenceLeases,
+           # ExtendedDynamicState, DrawWaitPriority, ProgressAwareForcedSyncpointWait, CoalesceTextureStorage)
+           # to all titles. All five edited files are already prepared members.
+           set(P900_LOT23))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1319,7 +1326,10 @@ if not args.helpers_only:
                                                      # buffers with pinning & write-pre-action demotion, zero-copy
                                                      # texture uploads, smaller iOS staging rings, extended MTLHeap
                                                      # placement pools; every title).
-                                                     'build-utils/melonx/adapt_unified_memory_zero_copy.py'} and
+                                                     'build-utils/melonx/adapt_unified_memory_zero_copy.py',
+                                                     # IPA 900 lot 23 (mid-commit unified rebind fix, fallback/tracking
+                                                     # hardening, universal policy promotion; every title).
+                                                     'build-utils/melonx/adapt_unified_rebind_and_universal_policies.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1478,7 +1488,8 @@ if not args.helpers_only:
     # adapt_unified_memory_zero_copy joins them (349); MemoryBlock.cs, MultiRegionHandle.cs,
     # CreateHostBufferCommand.cs and HostMemoryAllocator.cs join the prepared members (270), its twenty other files
     # are members already.
-    check(len(frozen['preparationInputs']) == 349 and len(frozen['preparedMembers']) == 270, 'Wrong final composition')
+    # adapt_unified_rebind_and_universal_policies joins them (350); its five files are members already (270).
+    check(len(frozen['preparationInputs']) == 350 and len(frozen['preparedMembers']) == 270, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
