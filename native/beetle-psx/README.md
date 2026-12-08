@@ -363,6 +363,47 @@ avertissements `const`-qualifier mineurs sur `renderer_redirect_slot_level0_view
 
 Aucune IPA. Gain non mesuré sur iPhone.
 
+## Optimisation directe ×16 — lot 7 (8 décembre 2026)
+
+Correctif `a19aaead…` (66 fichiers sur `10e4b0c6`), commit `8eeb83509`, compilé sur iOS (`ios-arm64`) par
+[run 47982284087](https://github.com/TarbleFR/RewindBox/actions/runs/47982284087) (`14m57s`, 0 erreur, 0 avertissement
+dans les 13 fichiers modifiés). Collection **`16134160894`** vérifiée et épinglée :
+
+- **Chaîne de compilation (`Makefile`)** : `-fno-math-errno` sous `ios-arm64`.
+- **GTE (`mednafen/psx/gte.c`)** : déroulement des boucles de `MultiplyMatrixByVector` / `MultiplyMatrixByVector_PT`
+  avec drapeaux locaux, et aiguillage direct `switch (code)` dans `GTE_Instruction`.
+- **DMA / GPU / SPU (`mednafen/psx/dma.c`, `gpu.c`, `spu.c`)** :
+  - voie rapide en registres pour les rafales DMA Ch2 liste chaînée (`CRModeCache == 0x00000401`) ;
+  - garde `Commands[...].len` dans `GPU_WriteCB`/`GPU_UpdateInt` et voie rapide 2 pixels sans mise à l'échelle dans
+    `INCMD_FBWRITE` (`!sw && upscale_shift == 0`) ;
+  - remontée des invariants de boucle et fusion des masques `VoiceOn | VoiceOff` / `VoiceOn | Noise_Mode` dans
+    `SPU_UpdateFromCDC`.
+- **Interpréteur CPU (`mednafen/psx/cpu.c`)** : masque KSEG0/KSEG1 sans branchement, mise en cache locale de `gpr`,
+  `icache`, `local_next_event_ts`, `local_ipcache` et des compteurs d'absorption (`CPU_SyncAbsorbOut`), décodage `opf`
+  en un décalage, attente `MFHI`/`MFLO` en O(1), priorité `MDFN_LIKELY` sur `OP_LW`/`OP_SW` et alignement des écritures
+  PGXP avec `lightrec_store_clear_word`.
+- **Lightrec JIT (`deps/lightrec/recompiler.c`, `emitter.c`, `lightrec.c`, `lightrec.h`)** : plafond à 2 ouvriers de
+  recompilation sur iOS (arène TLSF 2,5× plus grande par ouvrier, moins de réveils et de chauffe), test `CBZ` précoce
+  sur `code_walk_map`, garde KSEG0/KSEG1 en premier dans `rec_load_ram_inline`/`rec_store_ram_inline`, instantané
+  `regcache` autour de `rec_io` froid, export `lightrec_store_clear_word` et voie rapide RAM 2 Mio dans
+  `lightrec_get_map`.
+- **PGXP (`pgxp/pgxp_mem.c`, `pgxp_mem.h`, `pgxp_cpu.c`, `pgxp_gte.c`, `pgxp_gpu.c`)** : `PGXP_ConvertAddress` sans
+  branchement, conversion de `MemEverWritten` en bitmap exacte de validité vivante (`MemBitClear` sur écritures
+  non-PGXP évitant la lecture/écriture de `UserMem` 14,4 Mo sur les mots ordinaires) et garde `PGXP_VERTEX_CACHE` sur
+  `PGXP_CacheVertex`/`PGXP_GetCachedVertex`.
+- **Vulkan (`rhi/rhi_lib_vulkan.c`)** : déduplication de `commandbuffer_set_scissor` et
+  `commandbuffer_push_constants`, et correction des 2 avertissements `const`-qualifier du lot 6 sur
+  `renderer_redirect_slot_level0_view`.
+
+Contrôles :
+- `mednafen_psx_hw_libretro` `bd124811…` (`14 287 112` o) et `mednafen_psx_libretro` `8c583d50…` (`9 757 240` o) :
+  Mach-O `arm64`, iOS `14.0`, `jitInterface` 1, export `_rewindbox_libretro_jit_install`, 0 nouveau symbole indéfini ;
+- comparé membre à membre avec `16116089051` (IPA 898), seuls ces 2 binaires, `identity.json` et `LIBRETRO_CORES.txt`
+  diffèrent (`azahar_libretro` `d7a27881…` lot direct 3, `desmume_libretro` `d466d7e5…` et les 241 autres fichiers,
+  soit 243/247 fichiers, sont identiques octet pour octet).
+
+Aucune IPA. Gain non mesuré sur iPhone.
+
 ## Écritures par le chemin C (Lightrec, décembre 2026)
 
 Les écritures compilées ne revalident le code en cache que si le mot écrit appartient à un bloc (bits
