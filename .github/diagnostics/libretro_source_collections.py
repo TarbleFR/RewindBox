@@ -582,6 +582,22 @@ COLLECTIONS = {
                       name='LibretroCores-1862ac218ba3d35c624596f8b194565718b79340', bytes=56791631,
                       sha256='eff60c5b7d8f36a8626f49624d7b69c779ccad6aee169a25e1660266f76f6569',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW lot 13 (native/beetle-psx at dc152432d, patch 6adfddf2): SPIR-V fragment shader optimizations
+    # across all 12 remaining hot scanout/mipmap/unscaled shaders — SpecId 12 (DITHER_SHIFT, aliased cleanly with
+    # SpecConstIndex_NativeColor on distinct pipelines) compile-time fast path in scaled/unscaled dither quad and
+    # mipmap dither resolve shaders (eliminates 4 DitherInfo UBO loads + 1 FMul across 33.5M pixels per 3D frame,
+    # 100% FP32 bit-exact), SpecId 11 (SRC_PRIMARIES_IDENTITY) branch hoisted before registers.sdr_eotf/src_primaries
+    # push-constant loads in all 6 SDR scanout/mipmap shaders, and direct integer SClamp(FToS(uv), vTexLimits.xy,
+    # vTexLimits.zw) replacing 4x ConvertSToF + vec2 FClamp across all 26 paired clamp_coord+sample_vram_atlas sites
+    # in all 4 unscaled textured shaders plus both unscaled feedback shaders (preserving unpaired jinc2/3point calls);
+    # GLSL dither.h/vram.h kept in sync; compared member by member with 16197010625, only mednafen_psx_hw_libretro
+    # (dc16c666...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ: mednafen_psx_libretro (6d18fbc9...,
+    # Beetle PSX SW lot 12), azahar_libretro (a470bce5..., direct lot 10), desmume_libretro (d466d7e5...) and all 241
+    # other files (244 total) are byte for byte identical.
+    16199256831: dict(run=48127172298, source='dc152432db256fa8bb2f87a76b1082415410680a',
+                      name='LibretroCores-dc152432db256fa8bb2f87a76b1082415410680a', bytes=56794195,
+                      sha256='0fdbd5aeb4ff8018c527915ec3e428423014cf9981b139bb244f6306847cfdeb',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 

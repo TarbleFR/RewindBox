@@ -631,6 +631,29 @@ Contrôles :
 
 Aucune IPA. Gain du lot 12 non mesuré sur iPhone.
 
+## Optimisation directe ×16 — lot 13 (8 décembre 2026)
+
+Correctif `6adfddf2…` (68 fichiers sur `10e4b0c6`), commit `dc152432d`, compilé sur iOS (`ios-arm64`) par
+[run 48127172298](https://github.com/TarbleFR/RewindBox/actions/runs/48127172298) (`16m37s`, 0 erreur, 0 avertissement
+hors `-Winitializer-overrides` dans les fichiers modifiés). Collection **`16199256831`** vérifiée et épinglée :
+
+- **Shaders SPIR-V de scanout et résolution mipmap (`rhi/rhi_lib_vulkan.c`, `dither.h`, 6 `.inc` précompilés)** :
+  - ajout de `SpecId 12` (`DITHER_SHIFT`, aliasant `SpecConstIndex_NativeColor` sur des pipelines distincts) dans `scaled.dither.quad.frag.inc`, `unscaled.dither.quad.frag.inc` et `mipmap.dither.resolve.frag.inc` : voie rapide spécialisée à la compilation utilisant `DITHER_SHIFT` et les littéraux `31.0f` / `1.0f/31.0f` (`dither_scale = 1.0f`, 100 % bit-exact FP32), supprimant les 4 lectures UBO `DitherInfo` et 1 `FMul` par pixel sur `33,5 M` pixels à chaque trame 3D ;
+  - remontée du branchement `SpecId 11` (`SRC_PRIMARIES_IDENTITY`) avant les 2 lectures de push-constants (`registers.sdr_eotf`, `registers.src_primaries`) dans les 6 shaders SDR (`scaled.dither.quad`, `unscaled.dither.quad`, `mipmap.dither.resolve`, `scaled.quad`, `unscaled.quad`, `mipmap.resolve`), permettant à Metal d'éliminer les deux lectures et tout le bloc de rotation de primaires en Rec.709 par défaut.
+- **Shaders SPIR-V texturés / feedback non mis à l'échelle (`vram.h`, 6 `.inc` précompilés)** :
+  - remplacement de `clamp_coord(vUV)` flottant (`4× OpConvertSToF + vec2 FClamp`) suivi de `OpConvertFToS` par un `SClamp(OpConvertFToS(uv), vTexLimits.xy, vTexLimits.zw)` entier direct (mathématiquement identique pour tout `vUV` fini et `0 <= min <= max`) sur les 26 appels appariés `clamp_coord + sample_vram_atlas` des 4 shaders `textured{,.ceiling}{,.msaa}.unscaled.frag.inc` (les 2 appels non appariés `jinc2`/`3point` restent intacts via `sample_vram_atlas_clamped`) et dans `feedback{,.msaa}.unscaled.frag.inc`.
+
+Contrôles :
+- `mednafen_psx_hw_libretro` `dc16c666…` (`14 369 200` o) : Mach-O `arm64`, iOS `14.0`, `jitInterface` 1, export
+  `_rewindbox_libretro_jit_install`, 0 nouveau symbole indéfini, 0 nouvel import interdit ;
+- comparé membre à membre avec `16197010625` (Azahar lot 10 + Beetle lot 12), seuls `mednafen_psx_hw_libretro`,
+  `identity.json` et `LIBRETRO_CORES.txt` diffèrent (`mednafen_psx_libretro` `6d18fbc9…` lot 12, `azahar_libretro`
+  `a470bce5…` lot direct 10, `desmume_libretro` `d466d7e5…` et les 241 autres fichiers, soit 244/247 fichiers, sont
+  identiques octet pour octet) ;
+- validation programmatique `libretro_source_collections.verify(spec, macho)` réussie.
+
+Aucune IPA. Gain du lot 13 non mesuré sur iPhone.
+
 ## Écritures par le chemin C (Lightrec, décembre 2026)
 
 Les écritures compilées ne revalident le code en cache que si le mot écrit appartient à un bloc (bits
