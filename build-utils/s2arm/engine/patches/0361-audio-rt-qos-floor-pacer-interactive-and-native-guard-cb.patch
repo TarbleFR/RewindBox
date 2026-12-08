@@ -1,5 +1,5 @@
 diff --git a/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs b/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs
-index 926b7876a..88ef3e4c2 100644
+index 926b7876a..534b7873c 100644
 --- a/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs
 +++ b/compat/tree/src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs
 @@ -113,10 +113,74 @@ namespace Ryujinx.Audio.Backends.Apple
@@ -36,7 +36,7 @@ index 926b7876a..88ef3e4c2 100644
 +                int clockMode = cb != 0 ? s2a_audio_guard_clock_mode(Stopwatch.GetTimestamp(), Stopwatch.Frequency) : -1;
 +                if (cb == 0 || clockMode < 0) return;
 +                NativeGuardContext* ctx = (NativeGuardContext*)NativeMemory.AllocZeroed((nuint)sizeof(NativeGuardContext));
-+                ctx->WakeSem = _guardWake;
++                ctx->WakeSem = (long)_guardWake;
 +                ctx->ClockMode = clockMode;
 +                _guardCtx = ctx;
 +                _nativeGuardCb = cb;
@@ -64,7 +64,7 @@ index 926b7876a..88ef3e4c2 100644
 +            if (ctx != null)
 +            {
 +                long* hb = ctx->Handbacks;
-+                for (int i = 0; i < NumBuffers; i++) Volatile.Write(ref hb[i], 0);
++                for (int i = 0; i < NumBuffers; i++) Volatile.Write(ref hb[i], 0L);
 +            }
 +        }
 +        private unsafe void SignalGuard()
@@ -149,7 +149,7 @@ index 926b7876a..88ef3e4c2 100644
 +                    {
 +                        DisarmNativeGuardQueue();
 +                        if (disposed == 0) ClearGuardHandbacks();
-+                        else if (_guardCtx != null) _nativeGuardLeaked = true;
++                        else if (_nativeGuardCb != 0) _nativeGuardLeaked = true;
 +                    }
                      newRc = CreateQueue();
  
@@ -170,7 +170,7 @@ index 926b7876a..88ef3e4c2 100644
 -            nint callbackPtr = Marshal.GetFunctionPointerForDelegate(_callbackDelegate);
 -            nint userData = GCHandle.ToIntPtr(_gcHandle);
 +            bool useNative = Guard && _guardCtx != null && _nativeGuardCb != 0;
-+            if (useNative) Volatile.Write(ref _guardCtx->AudioQueue, 0);
++            if (useNative) Volatile.Write(ref _guardCtx->AudioQueue, 0L);
 +            nint callbackPtr = useNative ? _nativeGuardCb : Marshal.GetFunctionPointerForDelegate(_callbackDelegate);
 +            nint userData = useNative ? (nint)_guardCtx : GCHandle.ToIntPtr(_gcHandle);
              int result = AudioQueueNewOutput(ref format, callbackPtr, userData, nint.Zero, nint.Zero, 0, out _audioQueue);
@@ -191,7 +191,7 @@ index 926b7876a..88ef3e4c2 100644
 +                    if (useNative)
 +                    {
 +                        long* bufs = _guardCtx->Buffers;
-+                        Volatile.Write(ref bufs[i], _audioQueueBuffers[i]);
++                        Volatile.Write(ref bufs[i], (long)_audioQueueBuffers[i]);
 +                    }
                      var buffer = (AudioQueueBuffer*)_audioQueueBuffers[i];
                      requested += buffer->AudioDataBytesCapacity;
@@ -200,7 +200,7 @@ index 926b7876a..88ef3e4c2 100644
                      Interlocked.Add(ref HeapBufferBytes, BufferBytes);
                  }
              }
-+            if (useNative) Volatile.Write(ref _guardCtx->AudioQueue, _audioQueue);
++            if (useNative) Volatile.Write(ref _guardCtx->AudioQueue, (long)_audioQueue);
  
              if (Guard) Console.Error.WriteLine($"[RB-AUDIO-GUARD] wire_bytes={wired} requested_bytes={requested} wire_errno={wireError}");
              return 0;
@@ -230,7 +230,7 @@ index 926b7876a..88ef3e4c2 100644
                      if (oldest < 0) break;
 -                    _processingReturn = Interlocked.Exchange(ref _handbacks[oldest], 0);
 +                    _processingReturn = nativeHb != null
-+                        ? Interlocked.Exchange(ref nativeHb[oldest], 0)
++                        ? Interlocked.Exchange(ref nativeHb[oldest], 0L)
 +                        : Interlocked.Exchange(ref _handbacks[oldest], 0);
                      int played = _pump.Returned(oldest);
                      if (played>0)
@@ -244,9 +244,9 @@ index 926b7876a..88ef3e4c2 100644
 +        {
 +            NativeGuardContext* ctx = _guardCtx;
 +            if (ctx == null) return;
-+            Volatile.Write(ref ctx->AudioQueue, 0);
++            Volatile.Write(ref ctx->AudioQueue, 0L);
 +            long* bufs = ctx->Buffers;
-+            for (int i = 0; i < NumBuffers; i++) Volatile.Write(ref bufs[i], 0);
++            for (int i = 0; i < NumBuffers; i++) Volatile.Write(ref bufs[i], 0L);
 +        }
 +
 +        private unsafe void FreeNativeGuard()
@@ -256,8 +256,8 @@ index 926b7876a..88ef3e4c2 100644
 +            _nativeGuardCb = 0;
 +            if (ctx != null)
 +            {
-+                Volatile.Write(ref ctx->AudioQueue, 0);
-+                Volatile.Write(ref ctx->WakeSem, 0);
++                Volatile.Write(ref ctx->AudioQueue, 0L);
++                Volatile.Write(ref ctx->WakeSem, 0L);
 +                NativeMemory.Free(ctx);
 +            }
 +        }
@@ -276,8 +276,8 @@ index 926b7876a..88ef3e4c2 100644
 +                leaked = _nativeGuardLeaked;
 +                if (ctx != null)
 +                {
-+                    Volatile.Write(ref ctx->AudioQueue, 0);
-+                    Volatile.Write(ref ctx->WakeSem, 0);
++                    Volatile.Write(ref ctx->AudioQueue, 0L);
++                    Volatile.Write(ref ctx->WakeSem, 0L);
 +                }
 +                wake = _guardWake;
 +                _guardWake = 0;
@@ -344,7 +344,7 @@ index 3b32470dd..89a2794f5 100644
              Processor.Wait();
  
 diff --git a/compat/tree/src/Ryujinx.Common/S2ARealtime.cs b/compat/tree/src/Ryujinx.Common/S2ARealtime.cs
-index cce20a9ae..9d3de6dfc 100644
+index cce20a9ae..61afd4d7b 100644
 --- a/compat/tree/src/Ryujinx.Common/S2ARealtime.cs
 +++ b/compat/tree/src/Ryujinx.Common/S2ARealtime.cs
 @@ -60,13 +60,14 @@ namespace Ryujinx.Common
@@ -365,7 +365,7 @@ index cce20a9ae..9d3de6dfc 100644
          }
  
          // S2A_AUDIO_SCHED=utility / interactive：不设实时调度，只给该档 QoS（10-25 Spare-host 马车8 直连：utility 每 10 秒断供 25–30 次、渲染丢 285 周期，不可用）
-@@ -104,15 +105,20 @@ namespace Ryujinx.Common
+@@ -104,16 +105,21 @@ namespace Ryujinx.Common
                  Preemptible = 1,
              };
  
@@ -376,7 +376,7 @@ index cce20a9ae..9d3de6dfc 100644
 +            // shader compilation workers.
 +            bool wantQosFloor = OperatingSystem.IsIOS() && string.IsNullOrEmpty(Sched) &&
 +                Environment.GetEnvironmentVariable("S2A_RB_AUDIO_PACE_QOS") != "0";
-+            int qrc = wantQosFloor ? pthread_set_qos_class_self_np(QosClassUserInteractive, 0) : 0;
++            int floorRc = wantQosFloor ? pthread_set_qos_class_self_np(QosClassUserInteractive, 0) : 0;
 +
              uint self = mach_thread_self();
              int rc = thread_policy_set(self, ThreadTimeConstraintPolicy, ref p, ThreadTimeConstraintPolicyCount);
@@ -388,9 +388,11 @@ index cce20a9ae..9d3de6dfc 100644
 +            if (rc != 0 && wantQosFloor)
              {
 -                int qrc=pthread_set_qos_class_self_np(QosClassUserInteractive,0);
-                 Console.Error.WriteLine($"[RB-AUDIO-SCHED] renderer RT rc={rc}; interactive fallback rc={qrc}");
+-                Console.Error.WriteLine($"[RB-AUDIO-SCHED] renderer RT rc={rc}; interactive fallback rc={qrc}");
++                Console.Error.WriteLine($"[RB-AUDIO-SCHED] renderer RT rc={rc}; interactive fallback rc={floorRc}");
              }
  
+             Console.Error.WriteLine($"[S2A 声音] {who}：实时调度{(rc == 0 ? "已设" : $"没设上（rc {rc}）")}（周期 {periodNs / 1e6:F1} ms、计算 {computationNs / 1e6:F1} ms、期限 {constraintNs / 1e6:F1} ms）");
 diff --git a/runtime/src/os.c b/runtime/src/os.c
 index 817433e16..5624a50b7 100644
 --- a/runtime/src/os.c
