@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "fc3a2c4e1455d10bc128e1f2a8b0aa8bcfccd4bc0980f73839b2640a94676edb",
+  "packagedFingerprint": "50c99795f40261d419c33fb0e5745262add3cd3b82082f0f3859d0374fbac984",
   "producers": {
     "engine": {
-      "run": 48173090784,
+      "run": 48181536148,
       "attempt": 1,
-      "artifact": 16225070426,
-      "name": "s2arm-engine-framework-9d88c4540d1f31af66aaf4a6578365b4b6358694",
-      "bytes": 25796923,
-      "sha256": "b6fded33c67f103f18209fdee37b450af6ed87645ce74cdd793e3f92cd6f788d",
-      "headSha": "9d88c4540d1f31af66aaf4a6578365b4b6358694",
+      "artifact": 16226753488,
+      "name": "s2arm-engine-framework-1a158218bf9654d89b6bdd59cb0e8fbbd078c3e5",
+      "bytes": 25811875,
+      "sha256": "025e54c95e4dad2c8cb12bc231e4093aecee97364a0ba35b3cd7802f949d7943",
+      "headSha": "1a158218bf9654d89b6bdd59cb0e8fbbd078c3e5",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-07T22:25:56Z",
+      "expiresAt": "2027-01-07T23:11:19Z",
       "members": {
-        "S2ArmEngine.framework.zip": "c9b79487010acfcf593daa049d60b1d0565c9beca1366bd2e311697d607a2488",
-        "NS2Pro.framework.zip": "eb22d9abc535dbadb1e3852abaa6f6ee624c4ba3f44aea464cc2fc24e30d7cc1"
+        "S2ArmEngine.framework.zip": "df25f0f52e3010f3b767e1015fe8f8397e9476501b908bb74bf427f4a915f783",
+        "NS2Pro.framework.zip": "1711b9ad80b9e432761de950976ad49c08a34036e218c6bff561cd5e6da0027b"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "b6fded33c67f103f18209fdee37b450af6ed87645ce74cdd793e3f92cd6f788d",
+    "engine": "025e54c95e4dad2c8cb12bc231e4093aecee97364a0ba35b3cd7802f949d7943",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "5e7ea15ce669fa777b096c2d6a8c9f779b62065cbdcee3cf3e0b43f135adc81e",
-      "bytes": 117052552,
-      "fingerprint": "fc3a2c4e1455d10bc128e1f2a8b0aa8bcfccd4bc0980f73839b2640a94676edb"
+      "sha256": "263488c22bf05235b6e765e75dd191dde51c67aa6e5af93203845fc6b6a97889",
+      "bytes": 117089976,
+      "fingerprint": "50c99795f40261d419c33fb0e5745262add3cd3b82082f0f3859d0374fbac984"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 48173090784,
+      "run": 48181536148,
       "attempt": 1,
-      "head_sha": "9d88c4540d1f31af66aaf4a6578365b4b6358694",
+      "head_sha": "1a158218bf9654d89b6bdd59cb0e8fbbd078c3e5",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -1698,11 +1698,15 @@
         {
           "name": "0389-small-auto-heap-pool-selective-lazy-clears-and-precise-dsnap-dispatch.patch",
           "sha256": "ef8e4dd91c663f265e9d83ab7126af8ce308b13d80ee83a14cdf2c805e85576c"
+        },
+        {
+          "name": "0390-metal4-compiler-flex-pso-adaptive-concurrency-and-archive-compaction.patch",
+          "sha256": "c0bc40f02db5e51ee3567156e1cd2361e35ced778ba37a45c43d659f8dd884b8"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "c9b79487010acfcf593daa049d60b1d0565c9beca1366bd2e311697d607a2488",
-        "NS2Pro.framework.zip": "eb22d9abc535dbadb1e3852abaa6f6ee624c4ba3f44aea464cc2fc24e30d7cc1"
+        "S2ArmEngine.framework.zip": "df25f0f52e3010f3b767e1015fe8f8397e9476501b908bb74bf427f4a915f783",
+        "NS2Pro.framework.zip": "1711b9ad80b9e432761de950976ad49c08a34036e218c6bff561cd5e6da0027b"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
