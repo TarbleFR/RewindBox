@@ -13,7 +13,7 @@
     "root": "azahar-unified-source-2127.0-rc5"
   },
   "patch": "native/azahar/rewindbox-jit.patch",
-  "patchSHA256": "b62d4e334aad0efffcaf4f82ccc996669b3d0f09e521e566268ba30599c0288a",
+  "patchSHA256": "2eec538a1c918dd84ebce941df16fad3d24f07cb3524d7d4a2cca07dd3fddf27",
   "abiHeader": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
   "abiHeaderSHA256": "84c59f2484336fa3c64bc68b51177211094083fd411f0b488fee6b79bda6bc22",
   "abiHeaderInTree": "src/citra_libretro/RewindBoxLibretroJit.h",

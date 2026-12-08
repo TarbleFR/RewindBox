@@ -20224,7 +20224,7 @@ index 2179143..db0e657 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_shader_disk_cache.cpp b/src/video_core/renderer_vulkan/vk_shader_disk_cache.cpp
-index db0b1eb..7d35bdb 100644
+index db0b1eb..de6e04a 100644
 --- a/src/video_core/renderer_vulkan/vk_shader_disk_cache.cpp
 +++ b/src/video_core/renderer_vulkan/vk_shader_disk_cache.cpp
 @@ -81,6 +81,45 @@ void ShaderDiskCache::Init(const std::atomic_bool& stop_loading,
@@ -20507,7 +20507,7 @@ index db0b1eb..7d35bdb 100644
          programmable_vertex_cache.clear();
          programmable_vertex_map.clear();
          known_vertex_programs.clear();
-+        last_vs_shader = nullptr;
++        vs_shader_cache.fill({});
          if (regenerate_file) {
              regenerate_file->SwitchMode(CacheFile::CacheOpMode::DELETE);
          }
