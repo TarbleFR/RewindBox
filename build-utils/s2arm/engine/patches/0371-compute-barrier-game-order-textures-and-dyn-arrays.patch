@@ -1,8 +1,8 @@
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index 39d6bd624..8c74c4964 100644
+index 726326a8a..9e5bd3c1b 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
-@@ -27418,8 +27418,8 @@ static int disp_ranges(NvShader *cs, int indirect, disp_rng *o) {   // 1 with th
+@@ -27426,8 +27426,8 @@ static int disp_ranges(NvShader *cs, int indirect, disp_rng *o) {   // 1 with th
      if (!cs || indirect || !disp_mode()) return 0;
      for (int i = 0; i < cs->rf.nb; i++) { const nvn_rbind *b = &cs->rf.b[i];
          switch (b->kind) {
@@ -13,7 +13,7 @@ index 39d6bd624..8c74c4964 100644
                  if (b->rw) return 0;
                  o->reads_texp = 1;
                  break; }
-@@ -27486,21 +27486,24 @@ static int disp_ranges(NvShader *cs, int indirect, disp_rng *o) {   // 1 with th
+@@ -27494,21 +27494,24 @@ static int disp_ranges(NvShader *cs, int indirect, disp_rng *o) {   // 1 with th
  static int disp_hits(const disp_rng *rg) {   // whether this dispatch must come after the operations since the last barrier (or its ranges do not fit the tables)
      if (g_bw_n == 1 && g_bw_lo[0] == 0 && g_bw_hi[0] == ~0ull) return 1;   // "everything written" wildcard
      if (g_dw_ser_n + rg->nws > DW_MAX || g_dr_ser_n + rg->nrs > DW_MAX) return 1;

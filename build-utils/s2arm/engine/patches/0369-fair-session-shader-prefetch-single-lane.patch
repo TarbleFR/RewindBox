@@ -1,5 +1,5 @@
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index 6f936f7bb..ce1635543 100644
+index 2bad78f1e..3d2898b8e 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
 @@ -7580,6 +7580,44 @@ int rb_kart_try_worker(int *lease) {
@@ -47,7 +47,7 @@ index 6f936f7bb..ce1635543 100644
  int rb_spec_take_optional(void) {
      for (;;) {
          uint64_t ticket = atomic_load(&g_spec_gate.epoch);
-@@ -16649,23 +16687,25 @@ static void ppq_lane(void) {   // a lane: the oldest waiting build, until none i
+@@ -16657,23 +16695,25 @@ static void ppq_lane(void) {   // a lane: the oldest waiting build, until none i
      for (;;) {
          int at = -1; for (int i = 0; i < PSO_PEND_MAX; i++) if (ppq_waiting(i) && (at < 0 || g_ppq[i].seq < g_ppq[at].seq)) at = i;
          if (at < 0) break;
@@ -80,7 +80,7 @@ index 6f936f7bb..ce1635543 100644
          pthread_mutex_lock(&g_pp_mu);
      }
      g_ppq_lanes--; pthread_mutex_unlock(&g_pp_mu);
-@@ -17606,8 +17646,8 @@ static void shader_urgent(NSString *k, int st) {
+@@ -17614,8 +17654,8 @@ static void shader_urgent(NSString *k, int st) {
      shq_init(&g_shurg, "dm.nvn.sh-urg", s2a_qos(S2A_QOS_SHADER_URGENT));
      atomic_fetch_add(&g_shurg_live, 1);
      shq_async(&g_shurg, k, ^{ @autoreleasepool {
@@ -91,7 +91,7 @@ index 6f936f7bb..ce1635543 100644
              uint64_t t0 = bp_now();
              NSString *pc = key ?: [k stringByAppendingString:@"_b"];
              if (shader_loadable(pc) && (unique ? shader_load_depth(pc, st, 0, depth, NULL, NULL) : shader_load(pc, st, 0))) {
-@@ -17615,7 +17655,7 @@ static void shader_urgent(NSString *k, int st) {
+@@ -17623,7 +17663,7 @@ static void shader_urgent(NSString *k, int st) {
                  if (!(n & (n - 1)) && n >= 16) MLOG("shader lookahead loads: %llu libraries loaded beside the submit thread for later draws of their submission, %.1f ms in all", (unsigned long long)n, ns / 1e6);
              }
          }
@@ -100,7 +100,7 @@ index 6f936f7bb..ce1635543 100644
          if (identity) {
              os_unfair_lock_lock(&g_shpre_mu);
              [g_rb_shurg_queued removeObject:identity];
-@@ -17666,15 +17706,15 @@ void mtl_shader_ahead_load(const char *k16, const char *stage) {
+@@ -17674,15 +17714,15 @@ void mtl_shader_ahead_load(const char *k16, const char *stage) {
      }
      shq_init(&g_shurg, "dm.nvn.sh-urg", s2a_qos(S2A_QOS_SHADER_URGENT));
      shq_async(&g_shurg, k, ^{ @autoreleasepool {
@@ -119,7 +119,7 @@ index 6f936f7bb..ce1635543 100644
          if (identity) {
              os_unfair_lock_lock(&g_shpre_mu);
              [g_rb_shahead_claimed removeObject:identity];
-@@ -17709,8 +17749,8 @@ static void shader_prefetch(NSString *k, int stage_hint, int depth) {
+@@ -17717,8 +17757,8 @@ static void shader_prefetch(NSString *k, int stage_hint, int depth) {
              st = stage ? stage_of(stage) : -1;
          }
          if (st < 0) return;
@@ -130,7 +130,7 @@ index 6f936f7bb..ce1635543 100644
              os_unfair_lock_lock(&g_shpre_mu);
              [g_shpre_seen removeObject:idkey];
              os_unfair_lock_unlock(&g_shpre_mu);
-@@ -17720,7 +17760,7 @@ static void shader_prefetch(NSString *k, int stage_hint, int depth) {
+@@ -17728,7 +17768,7 @@ static void shader_prefetch(NSString *k, int stage_hint, int depth) {
          NvShader *sh = nil;
          if (shader_loadable(key)) sh = stage_hint >= 0 ? shader_load_depth(key, st, 0, depth, NULL, NULL) : shader_load(key, st, 0);
          else atomic_fetch_add_explicit(&g_cold_skips, 1, memory_order_relaxed);
