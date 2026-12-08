@@ -183,6 +183,10 @@ from adapt_native_loh_image_pools_and_ram_trims import (  # noqa: E402
     IFILE as P899_LOT21_IFILE,
     NSO_EXECUTABLE as P899_LOT21_NSO,
 )
+from adapt_unified_memory_zero_copy import (  # noqa: E402
+    BASELINE as P899_LOT22,
+    NEW_UPSTREAM_GPU as P899_LOT22_NEW_UPSTREAM,
+)
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -579,7 +583,17 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # pressure-aware BufferCache cold/MultiRangeBuffer eviction, faster GpuContext escalation, and LightningJit
            # _oldFuncs guard on iOS dual-mapped arena (NsoExecutable.cs and IFile.cs join from upstream via
            # host-thread-class; CircularSpanPool.cs enters productionChanges from baselinePreparedMembers).
-           set(P899_LOT21))
+           set(P899_LOT21) |
+           # IPA 899 lot 22 (adapt_unified_memory_zero_copy): true UMA zero-copy unified memory on Apple Silicon /
+           # MoltenVK v1.4.2+ — live-probed VK_EXT_external_memory_host on iOS, zero-copy unified guest GPU buffers
+           # (>= 16 KiB) with MemoryBlock range pinning, deferred PrivateMemoryAllocator frees, write-only
+           # RegionHandle pre-action + one-shot dynamic demotion, zero-copy page-aligned NativeMemory texture uploads,
+           # smaller iOS staging rings (8/2/16 MiB), and extended MTLHeap placement pools (1 MiB compressed / 256 KiB
+           # uncompressed images, 512 KiB non-unified buffers). Four upstream files (MemoryBlock.cs,
+           # MultiRegionHandle.cs, CreateHostBufferCommand.cs, HostMemoryAllocator.cs) join from upstream; four
+           # prepared files (IVirtualMemoryManager.cs, RegionHandle.cs, MemoryManagerHostTracked.cs,
+           # ConstantBufferUpdater.cs) enter productionChanges from baselinePreparedMembers.
+           set(P899_LOT22))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -969,8 +983,11 @@ if not args.helpers_only:
     # (adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths) (173);
     # ThreadedPipeline.cs, BufferMap.cs, BufferUsageBitmap.cs, VertexBufferState.cs and RenderPassCacheKey.cs
     # (adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks) (178);
-    # CircularSpanPool.cs, NsoExecutable.cs and IFile.cs (adapt_native_loh_image_pools_and_ram_trims) (181).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 181 and
+    # CircularSpanPool.cs, NsoExecutable.cs and IFile.cs (adapt_native_loh_image_pools_and_ram_trims) (181);
+    # MemoryBlock.cs, IVirtualMemoryManager.cs, RegionHandle.cs, MultiRegionHandle.cs, MemoryManagerHostTracked.cs,
+    # CreateHostBufferCommand.cs, ConstantBufferUpdater.cs and HostMemoryAllocator.cs
+    # (adapt_unified_memory_zero_copy) (189).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 189 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1296,7 +1313,13 @@ if not args.helpers_only:
                                                      # descriptor peak decay & idle manual DS cleanup, BufferCache cold
                                                      # & read-only MultiRangeBuffer trim, GpuContext escalation, and
                                                      # LightningJit _oldFuncs guard (every title).
-                                                     'build-utils/melonx/adapt_native_loh_image_pools_and_ram_trims.py'} and
+                                                     'build-utils/melonx/adapt_native_loh_image_pools_and_ram_trims.py',
+                                                     # IPA 899 lot 22: true UMA zero-copy unified memory on Apple
+                                                     # Silicon / MoltenVK v1.4.2+ (live-probed host import, unified GPU
+                                                     # buffers with pinning & write-pre-action demotion, zero-copy
+                                                     # texture uploads, smaller iOS staging rings, extended MTLHeap
+                                                     # placement pools; every title).
+                                                     'build-utils/melonx/adapt_unified_memory_zero_copy.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1340,6 +1363,8 @@ if not args.helpers_only:
         # IPA 899 lot 21: NsoExecutable and IFile (adapt_native_loh_image_pools_and_ram_trims).
         P899_LOT21_NSO,
         P899_LOT21_IFILE,
+        # IPA 899 lot 22: MemoryBlock, MultiRegionHandle, CreateHostBufferCommand, HostMemoryAllocator (adapt_unified_memory_zero_copy).
+        *P899_LOT22_NEW_UPSTREAM,
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1450,7 +1475,10 @@ if not args.helpers_only:
     # RenderPassCacheKey.cs join the prepared members (264), its seven other files are members already.
     # adapt_native_loh_image_pools_and_ram_trims joins them (348); NsoExecutable.cs and IFile.cs join the prepared
     # members (266), its seventeen other files are members already.
-    check(len(frozen['preparationInputs']) == 348 and len(frozen['preparedMembers']) == 266, 'Wrong final composition')
+    # adapt_unified_memory_zero_copy joins them (349); MemoryBlock.cs, MultiRegionHandle.cs,
+    # CreateHostBufferCommand.cs and HostMemoryAllocator.cs join the prepared members (270), its twenty other files
+    # are members already.
+    check(len(frozen['preparationInputs']) == 349 and len(frozen['preparedMembers']) == 270, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
