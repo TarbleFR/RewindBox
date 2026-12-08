@@ -1785,8 +1785,8 @@ VULKAN_RENDERER_PAIRS = (
                 }
 
                 minAlignment = Math.Max((ulong)Environment.SystemPageSize, alignment);
-                BufferUsageFlags transferUsage = BufferUsageFlags.TransferSrcBit | BufferUsageFlags.TransferDstBit;
-                BufferUsageFlags fullUsage = BufferManager.GetFullUnifiedBufferUsage(supportsIndirect);
+                Silk.NET.Vulkan.BufferUsageFlags transferUsage = Silk.NET.Vulkan.BufferUsageFlags.TransferSrcBit | Silk.NET.Vulkan.BufferUsageFlags.TransferDstBit;
+                Silk.NET.Vulkan.BufferUsageFlags fullUsage = BufferManager.GetFullUnifiedBufferUsage(supportsIndirect);
 
                 bool transferPropOk = SupportsExternalHostUsage(transferUsage);
                 bool fullPropOk = SupportsExternalHostUsage(fullUsage);
@@ -1826,7 +1826,7 @@ VULKAN_RENDERER_PAIRS = (
             }
         }
 
-        private unsafe bool SupportsExternalHostUsage(BufferUsageFlags usage)
+        private unsafe bool SupportsExternalHostUsage(Silk.NET.Vulkan.BufferUsageFlags usage)
         {
             PhysicalDeviceExternalBufferInfo info = new()
             {
@@ -1845,7 +1845,7 @@ VULKAN_RENDERER_PAIRS = (
                 mem.CompatibleHandleTypes.HasFlag(ExternalMemoryHandleTypeFlags.HostAllocationBitExt);
         }
 
-        private unsafe bool TestSingleHostImport(ExtExternalMemoryHost hostMemoryApi, void* ptr, ulong size, BufferUsageFlags usage)
+        private unsafe bool TestSingleHostImport(ExtExternalMemoryHost hostMemoryApi, void* ptr, ulong size, Silk.NET.Vulkan.BufferUsageFlags usage)
         {
             ExternalMemoryBufferCreateInfo extInfo = new()
             {
