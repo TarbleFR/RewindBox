@@ -1174,7 +1174,19 @@ Lot direct 6 (8 décembre 2026) — optimisations de production ciblées à part
   sur premier téléchargement complet d'une petite surface `D24S8` `populated_by_copy`, évite le second arrêt `scheduler.Finish()` à froid (`d24s8_prestaged_same`).
 Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
 `rewindbox-jit.patch` (`patchSHA256` `850043c69b9c0ffcf725ce6049fad5976c30a1682495199cd32c261a2e59ab07`) et
-`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilation iOS en attente (sans IPA, non mesuré sur iPhone).
+`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilé pour iOS sur `Claude` (source Azahar `0b7e52693`,
+empaqueté dans le run [48017307054](https://github.com/TarbleFR/RewindBox/actions/runs/48017307054) sur `886ff59ff`,
+`15m19s`, 0 erreur et 0 avertissement compilateur dans les 10 fichiers modifiés d'Azahar ; le run précédent
+`48016137671` avait déjà compilé le même binaire Azahar `7003e0da…` avant d'échouer sur `mednafen_psx_hw` d'un commit
+antérieur) et épinglé dans `COLLECTIONS` : collection **`16148344352`**
+(`LibretroCores-886ff59ffacce14ba4e702a25d8335765dbb5642`, `56 740 563` o, SHA-256
+`8066c9a4ce6f8a8c922658f5a06c8b06d3dc718d0b0d155745b0156a05bb43f3`), `azahar_libretro`
+`7003e0da0c8eaf4d309a826721c140b776ce33124747c7a5c974e9986cbba24c` (`17 367 496` o, Mach-O `arm64`, iOS `14.0.0`,
+SDK `26.2.0`, interface JIT 1, `jitArenaBytes=134217728`, export `_rewindbox_libretro_jit_install`, 6/6 chaînes
+attendues, 0 import interdit, `sourcePatchSha256` `850043c6…`, validé par `libretro_source_collections.verify()`),
+242 autres fichiers (dont `desmume_libretro` `d466d7e5…`) identiques octet pour octet à `16138793429` (et
+`mednafen_psx_hw_libretro` `f541c7bd…` / `mednafen_psx_libretro` `79592540…` de Beetle PSX lot 10 vérifiés).
+Non livré en IPA, non mesuré sur iPhone.
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
