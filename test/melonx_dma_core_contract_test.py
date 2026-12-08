@@ -203,6 +203,10 @@ from adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io import ( 
     BASELINE as P902_LOT29,
     NEW_UPSTREAM_GPU as P902_LOT29_NEW_UPSTREAM,
 )
+from adapt_shader_spec_lean_bindings_and_buffer_alloc_trims import (  # noqa: E402
+    BASELINE as P902_LOT30,
+    NEW_UPSTREAM_GPU as P902_LOT30_NEW_UPSTREAM,
+)
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -652,7 +656,13 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # guard + lazy delegate, MultiFenceHolder/BufferUsageBitmap inline + AddReadWrite + single-unit fast path,
            # 64 KiB SequentialScan shader cache I/O (DiskCacheCommon.cs joins from upstream), and O(N log N) pre-sized
            # ParallelDiskCacheLoader list across 7 files.
-           set(P902_LOT29))
+           set(P902_LOT29) |
+           # Lot 30 (adapt_shader_spec_lean_bindings_and_buffer_alloc_trims):
+           # Lean ShaderSpecializationState (lazy dictionaries + 2 ints for pool lengths + post-Prepare dictionary
+           # release), ReadOnlyCollection<T>.Empty in ShaderProgramInfo, zero-LINQ CachedShaderBindings, lazy Lock
+           # + lazy delegates in GPU Buffer, and lazy Texture._views across 5 files (CachedShaderBindings.cs and
+           # ShaderProgramInfo.cs join from upstream).
+           set(P902_LOT30))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1049,8 +1059,9 @@ if not args.helpers_only:
     # MemoryStreamManager.cs (adapt_shader_lookup_loh_pool_and_hot_allocs) (190);
     # 10 Ryujinx.Graphics.Shader upstream files + BindlessElimination.cs (adapt_nxnative_hogwarts_shader_fixes) (201);
     # RenderPassHolder.cs (adapt_lazy_loadop_clear_and_tbdr_pass_reuse) (202);
-    # DiskCacheCommon.cs (adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io) (203).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 203 and
+    # DiskCacheCommon.cs (adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io) (203);
+    # CachedShaderBindings.cs and ShaderProgramInfo.cs (adapt_shader_spec_lean_bindings_and_buffer_alloc_trims) (205).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 205 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1410,7 +1421,11 @@ if not args.helpers_only:
                                                      # iOS image placement pool, BufferHolder/MultiFenceHolder/
                                                      # BufferUsageBitmap hot paths, 64 KiB DiskCacheCommon I/O,
                                                      # O(N log N) ParallelDiskCacheLoader).
-                                                     'build-utils/melonx/adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io.py'} and
+                                                     'build-utils/melonx/adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io.py',
+                                                     # Lot 30 (lean ShaderSpecializationState, ReadOnlyCollection.Empty
+                                                     # in ShaderProgramInfo, zero-LINQ CachedShaderBindings, lazy Buffer
+                                                     # Lock/delegates, lazy Texture._views).
+                                                     'build-utils/melonx/adapt_shader_spec_lean_bindings_and_buffer_alloc_trims.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1462,6 +1477,8 @@ if not args.helpers_only:
         *P900_LOT25_NEW_UPSTREAM,
         # Lot 29: DiskCacheCommon.cs (adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io).
         *P902_LOT29_NEW_UPSTREAM,
+        # Lot 30: CachedShaderBindings.cs and ShaderProgramInfo.cs (adapt_shader_spec_lean_bindings_and_buffer_alloc_trims).
+        *P902_LOT30_NEW_UPSTREAM,
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1585,7 +1602,9 @@ if not args.helpers_only:
     # adapt_vertex_canonical_key_inline_auto_and_gpu_allocs joins them (355); all six files are members already (281).
     # adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io joins them (356); DiskCacheCommon.cs joins the
     # prepared members (282), its six other files are members already.
-    check(len(frozen['preparationInputs']) == 356 and len(frozen['preparedMembers']) == 282, 'Wrong final composition')
+    # adapt_shader_spec_lean_bindings_and_buffer_alloc_trims joins them (357); CachedShaderBindings.cs and
+    # ShaderProgramInfo.cs join the prepared members (284), its three other files are members already.
+    check(len(frozen['preparationInputs']) == 357 and len(frozen['preparedMembers']) == 284, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and

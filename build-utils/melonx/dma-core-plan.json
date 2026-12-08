@@ -240,7 +240,8 @@
   "build-utils/melonx/adapt_lazy_loadop_clear_and_tbdr_pass_reuse.py",
   "build-utils/melonx/adapt_shader_fixes_lean_compute_priority_and_launch_speed.py",
   "build-utils/melonx/adapt_vertex_canonical_key_inline_auto_and_gpu_allocs.py",
-  "build-utils/melonx/adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io.py"
+  "build-utils/melonx/adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io.py",
+  "build-utils/melonx/adapt_shader_spec_lean_bindings_and_buffer_alloc_trims.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -314,6 +315,7 @@
   "src/Ryujinx.Graphics.Gpu/Memory/DeferredCounterReport.cs",
   "src/Ryujinx.Graphics.Gpu/Memory/MemoryManager.cs",
   "src/Ryujinx.Graphics.Gpu/Memory/PhysicalMemory.cs",
+  "src/Ryujinx.Graphics.Gpu/Shader/CachedShaderBindings.cs",
   "src/Ryujinx.Graphics.Gpu/Shader/ComputeShaderCacheHashTable.cs",
   "src/Ryujinx.Graphics.Gpu/Shader/DiskCache/BinarySerializer.cs",
   "src/Ryujinx.Graphics.Gpu/Shader/DiskCache/DiskCacheCommon.cs",
@@ -339,6 +341,7 @@
   "src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatArithmetic.cs",
   "src/Ryujinx.Graphics.Shader/Instructions/InstEmitFloatComparison.cs",
   "src/Ryujinx.Graphics.Shader/IntermediateRepresentation/Instruction.cs",
+  "src/Ryujinx.Graphics.Shader/ShaderProgramInfo.cs",
   "src/Ryujinx.Graphics.Shader/Translation/FeatureFlags.cs",
   "src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs",
   "src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs",
