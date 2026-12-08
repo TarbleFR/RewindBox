@@ -311,6 +311,7 @@ from adapt_buffer_array_handles_dma_simd_and_fence_mask import apply as adapt_bu
 from adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths import apply as adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths
 from adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks import apply as adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks
 from adapt_native_loh_image_pools_and_ram_trims import apply as adapt_native_loh_image_pools_and_ram_trims
+from adapt_unified_memory_zero_copy import apply as adapt_unified_memory_zero_copy
 
 
 def replace_once(path, old, new):
@@ -923,6 +924,7 @@ def main():
     adapted += adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths(source)
     adapted += adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks(source)
     adapted += adapt_native_loh_image_pools_and_ram_trims(source)
+    adapted += adapt_unified_memory_zero_copy(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1105,7 +1107,8 @@ def main():
                  'adapt_buffer_array_handles_dma_simd_and_fence_mask.py',
                  'adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths.py',
                  'adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks.py',
-                 'adapt_native_loh_image_pools_and_ram_trims.py']:
+                 'adapt_native_loh_image_pools_and_ram_trims.py',
+                 'adapt_unified_memory_zero_copy.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'
