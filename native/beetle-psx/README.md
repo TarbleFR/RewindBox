@@ -533,6 +533,72 @@ Contrôles :
 
 Aucune IPA. Gain du lot 10 non mesuré sur iPhone.
 
+## Optimisation directe ×16 — lot 11 (8 décembre 2026)
+
+Constat physique préalable (IPA 900, collection `16151386212` incluant lots 1–10, `uuid=7059F7B6-9BC9-3E90-8BC9-83B1032F4AB0`,
+Live Debug `c7233ff9` segment 4 arrêté, Crash Bandicoot PAL ×16 avec Lightrec JIT 2 ouvriers) :
+- moyenne session `14 265` trames en `310,03 s` actives (`312,747 s` moins `2,72 s` de pause menu) = **`46,01 Hz`
+  (`92,0 %`)** (vs `34,6 Hz` IPA 897, `41,17 Hz` IPA 899), 10 fenêtres `[rb-perf]` (`direct=600/600`, `slot_wait_ms`
+  `0,003–0,004 ms`, `handoff_ms` `0,215–0,270 ms`) entre **`42,40 Hz` et `47,81 Hz`** (`fence_wait_ms`
+  `1,424–23,644 ms`, `max_ms` `33,229–43,520 ms`), HUD vidéo `47,2–48,0` FPS en plans serrés (`GPU 1,2–1,5 ms`) et
+  `37,4–42,0` FPS sur plans 3D larges (`GPU 10,0–13,0 ms` sous contention DRAM), fidélité visuelle 100 % nette sur 8
+  clips MP4 (0 régression du lot 10) ;
+- **cause dominante prouvée par le journal** : `[Vulkan]: Device memory allocated` à `1 209 Mio` au boot (`640×472×16`)
+  puis `1 530 → 1 006 → 1 486 → 1 006 → 1 486 Mio` sur 43 relevés consécutifs de jeu `512×256×16` (`1 486 = 526 + 480`
+  `scaled_framebuffer` `1024×480` non compressé avec `STORAGE_BIT` + `480` `transient_depth` `16384×7680`), démontrant
+  que les trames 3D retombaient encore dans `!use_redirect` (sans LCC Apple GPU et avec charge mémoire DRAM de
+  `480 Mio`) ; Lightrec confirme `Using 32-bit LUT`, `CODE 2437 Kio` pour `247 Kio` MIPS (`avg. IPI 9,84`,
+  `offset_ram == offset_bios == offset_scratch`, `mirrors_mapped = true`).
+
+Correctif `b7994224…` (68 fichiers sur `10e4b0c6`), commit `074fffc1f`, compilé sur iOS (`ios-arm64`) par
+[run 48084663034](https://github.com/TarbleFR/RewindBox/actions/runs/48084663034) (`16m08s`, 0 erreur, 0 avertissement
+hors `-Winitializer-overrides` dans les fichiers Beetle PSX modifiés). Collection **`16179922405`** vérifiée et
+épinglée :
+
+- **GPU Vulkan ×16 — élimination du repli `480 Mio` `scaled_framebuffer` / `transient_depth` (`rhi/rhi_lib_vulkan.c`)** :
+  - `fbatlas_write_fragment` : vidage de la passe ouverte quand `GP0(E3h/E4h)` déplace le rectangle de dessin vers une
+    zone VRAM totalement disjointe (`!rect_intersects(&renderpass.rect, &renderpass.scissor)`), avant le verrouillage de
+    palette et `fbatlas_read_texture` (empêche la fusion Buffer A + Buffer B sur `kept_pass_valid` quand le ciel est
+    effacé par polygones au lieu de `GP0(02h)`) ;
+  - `renderer_resolve` : matérialisation `Domain_Scaled` différée dans `renderer_flush_resolves` (avec garde
+    `redirect_continue` et flush pré-sélection dans `renderer_blit_vram`) pour ne plus matérialiser de `RedirectSlot` sur
+    les `scaled_resolves` recouverts abandonnés en passe pleine couverture ;
+  - couverture opaque exacte au pixel : remplacement du tableau borné à 16 rectangles par un bitmap `opaque_cover_bits`
+    de 64 Kio (`512×16` mots `uint64_t`, remise à zéro paresseuse `[y_min, y_max)`) + anneau de 4 triangles droits +
+    suivi `pass_was_all_zero` (`1 Kio`) permettant `LOAD_OP_CLEAR {0,0,0,0}` exact au bit près sur `RedirectSlot` LCC
+    quand chaque pixel découvert de `rect` appartient à un bloc `8×8` prouvé `0x0000` avant la passe ;
+  - `RedirectSlot` décalés pour toute origine `(rect->x, rect->y)` (suppression du blocage `(x & 3) == 0 && (y & 3) == 0`)
+    via `origin_x = rect->x & ~3u`, `origin_y = rect->y & ~3u` (phase de trame `gl_FragCoord & 3` exacte au bit près,
+    `render_area` ancré à `(0, 0)` + `fb_extent` pour conserver `MTLLoadActionClear/DontCare` matériel avec
+    `default_scissor` exact sur `rect`) sur l'ensemble des 8 sites consommateurs ;
+  - scanout multi-slots sans matérialisation (`renderer_scanout_to_texture`) : sélection du slot d'intersection maximale
+    + `partial_border_slots[4]` servant directement toute bordure contenue dans l'autre `RedirectSlot` (ex. `display_fb`
+    PAL `512×256` chevauchant 16 lignes du second tampon à `y=240`) sur les deux voies `vkCmdCopyImage` et quad ;
+  - généralisation de `pure_clear` à tout effacement `GP0(02h)` pur aligné `8×8` `> 640×512` (ex. `1024×480`) vers le
+    `framebuffer` 2 Mio `VK_FORMAT_R32_UINT` (`commandbuffer_copy_buffer_to_image_blits`), profondeur de repli bornée
+    par paliers `(ox+pw, oy+ph)` et extension `redirect_continue` dans le palier alloué quand les bordures ajoutées sont
+    couvertes ;
+  - déverrouillage de `SpecId 14` (`ALPHA_TEST=0`) sur les primitives `SEMI_TRANS` et opaques masquées sans texel
+    `0x0000` (`SemiTransparentState.alpha_test`, 0 modification SPIR-V requise, déverrouillant l'Early-Z A18 Pro sur la
+    géométrie semi-transparente occluse).
+- **Lightrec JIT (`deps/lightrec/regcache.c`, `deps/lightrec/emitter.c`)** :
+  - score d'éviction `reg_evict_cost` préservant `offset_ram` en registre au-dessus des constantes nulles et registres
+    MIPS propres (tout en gardant `REG_IS_DIRTY` prioritaire) et chargement 1 instruction (`jit_ldxi` 4 o au lieu de
+    `jit_movi` 12 o) sur défaut de cache ;
+  - suppression de l'allocation temporaire prématurée auto-évinçante dans `rec_load_direct` (`mirrors_mapped`) et
+    réutilisation `rec_add_offset` dans `rec_store_direct` (`offset_ram == offset_scratch`).
+
+Contrôles :
+- `mednafen_psx_hw_libretro` `6973f968…` (`14 352 808` o) et `mednafen_psx_libretro` `43aff257…` (`9 806 544` o) :
+  Mach-O `arm64`, iOS `14.0`, `jitInterface` 1, export `_rewindbox_libretro_jit_install`, 0 nouveau symbole indéfini, 0
+  import interdit ;
+- comparé membre à membre avec `16151386212` (IPA 900 : Azahar lot 7 + Beetle lot 10), seuls `mednafen_psx_hw_libretro`,
+  `mednafen_psx_libretro`, `identity.json` et `LIBRETRO_CORES.txt` diffèrent (`azahar_libretro` `d923728f…` lot direct 7,
+  `desmume_libretro` `d466d7e5…` et les 241 autres fichiers, soit 243/247 fichiers, sont identiques octet pour octet) ;
+- validation programmatique `libretro_source_collections.verify(spec, macho)` réussie.
+
+Aucune IPA. Gain du lot 11 non mesuré sur iPhone.
+
 ## Écritures par le chemin C (Lightrec, décembre 2026)
 
 Les écritures compilées ne revalident le code en cache que si le mot écrit appartient à un bloc (bits
