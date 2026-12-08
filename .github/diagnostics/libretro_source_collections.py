@@ -638,6 +638,25 @@ COLLECTIONS = {
                       name='LibretroCores-845cc4c2f1a0d0008b86574121a6984a44207c6b', bytes=56806769,
                       sha256='f36f13f599525c699d7aaf9ff790b8699693414eda7258750737ecd53601fddd',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar direct optimization lot 12 (native/azahar at ba7d460dc, patch 220f7590): driven by IPA 902
+    # (16203895915, Live Debug 1ec0d049 segment 7, Mario Kart 7 EUR x10, 34/43 windows at 59.4-60.1 FPS and
+    # 20/21 non-sun-probe race windows locked at 60.0 FPS; residual drops on 4 sun-probe windows at 55.8-58.1 FPS
+    # and 3 menu windows at 54.0-58.0 FPS); fixes double scheduler.Flush() on mid-pass D24S8 pre-staging
+    # (EndRendering(bool allow_flush) + DeferredDepthCopy::mark_midpass_flushed + same_split_streak reset on
+    # non-split downloads), fuses copyImage -> BlitHelper::DepthToBuffer layout barrier (eTransferDstOptimal ->
+    # eDepthStencilReadOnlyOptimal via AcquirePreStageSlot/RecordPreStageDepth), unlocks SPIR-V early_alpha_test
+    # for constant lit PrimaryFragmentColor.a/SecondaryFragmentColor.a and RGB stages reading Previous.a
+    # (early_stage_alpha[6]), splits uses_{primary,secondary}_fragment_{rgb,alpha} lighting dead-code elimination,
+    # folds exact 0.0/1.0 operands in ComputeStageAlpha, converts alpha directly via OpConvertFToS (OpRound on
+    # FP16), and simplifies scalar 1.0-x / primary_color_raw reuse / scalar Dot3 clamp; compared member by member
+    # with 16220956236, only azahar_libretro (2baa29e5...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt
+    # differ: mednafen_psx_hw_libretro (8ba022b9..., Beetle PSX HW lot 14), mednafen_psx_libretro (6d18fbc9...,
+    # Beetle PSX SW lot 12), desmume_libretro (d466d7e5...) and all 241 other files (244 total) are byte for byte
+    # identical.
+    16221889225: dict(run=48168235225, source='ba7d460dcbe9f2c1c463e133b33d7ab13aa0d3a7',
+                      name='LibretroCores-ba7d460dcbe9f2c1c463e133b33d7ab13aa0d3a7', bytes=56808277,
+                      sha256='8f093d473bf2716cf72672513cc8dcb39fb11e7325ab0c9407d4d3d94e4635ab',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 

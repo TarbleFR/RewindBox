@@ -1332,8 +1332,17 @@ Lot direct 12 (8 décembre 2026) — optimisations de production ciblées d'apr�
   autorisation de `early_alpha_test` lorsque l'alpha TEV lit `PrimaryFragmentColor.a`/`SecondaryFragmentColor.a` sans Fresnel ni `shadow_alpha` (constante connue `1.0`/`0.0` initialisée avant `early_alpha_test`, permettant aux `41–73` dessins `alpha_test` par trame en course de sauter `WriteLighting()` + `WriteFog()` + TEV RGB sur les pixels rejetés) ainsi que lorsque les étapes RGB lisent `Previous.a` (conservation par étape dans `early_stage_alpha[6]`), séparation stricte `uses_{primary,secondary}_fragment_{rgb,alpha}` dans `pica_fs_config.cpp` et `spv_fs_shader_gen.{h,cpp}` (n'exécute plus l'éclairage diffus/spéculaire RGB, `spot_atten`/`dist_atten` ni les lumières `0..src_num-2` lorsque seul l'alpha d'éclairage est consommé, tout en préservant `lighting.enable` et la mise en page `FSConfig`), pliage algébrique exact des opérandes constants `0.0`/`1.0` dans `ComputeStageAlpha` (dont `Modulate(Texture0.a, 1.0) → Texture0.a` sans `OpFMul`/`OpFClamp`, plus constante `0.0` pour `Texture0` désactivée / `Texture3` inactive), conversion directe `OpConvertFToS(i32_id, half)` sans `FromColor` dans `WriteAlphaTestCondition` (avec `OpRound` garanti en FP16 pour exactitude 256/256), `1.0 - x` scalaire avant diffusion et réutilisation de `primary_color_raw` dans `WriteTevStage`/`AppendColorModifier`, et clamp scalaire avant diffusion pour `Dot3_RGB`/`Dot3_RGBA`.
 Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
 `rewindbox-jit.patch` (`patchSHA256` `220f759086b4b1c54ad0960db00b61a2f5c6a78f3f72b83568a0b24918652703`) et
-`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilation iOS demandée sur `Claude` (en attente). Non livré en
-IPA, non mesuré sur iPhone.
+`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilé pour iOS sur `Claude` (commit `ba7d460dc`,
+run [48168235225](https://github.com/TarbleFR/RewindBox/actions/runs/48168235225), `15m52s`, 0 erreur et
+0 avertissement compilateur dans les 9 fichiers modifiés) et épinglé dans `COLLECTIONS` : collection **`16221889225`**
+(`LibretroCores-ba7d460dcbe9f2c1c463e133b33d7ab13aa0d3a7`, `56 808 277` o, SHA-256
+`8f093d473bf2716cf72672513cc8dcb39fb11e7325ab0c9407d4d3d94e4635ab`), `azahar_libretro`
+`2baa29e5d885798df0284bdc43f07f197fb420d39aa606e05ab7d619e939ff8a` (`17 465 912` o, Mach-O `arm64`, iOS `14.0.0`,
+interface JIT 1, `jitArenaBytes=134217728`, export `_rewindbox_libretro_jit_install`, 5/5 chaînes attendues,
+0 import interdit, 0 nouveau symbole indéfini, `sourcePatchSha256` `220f7590…`, validé par
+`libretro_source_collections.verify()`), 244 autres fichiers (dont `mednafen_psx_hw_libretro` `8ba022b9…`
+Beetle PSX HW lot 14, `mednafen_psx_libretro` `6d18fbc9…` Beetle PSX SW lot 12 et `desmume_libretro` `d466d7e5…`)
+identiques octet pour octet à `16220956236`. Non livré en IPA, non mesuré sur iPhone.
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
