@@ -2,7 +2,7 @@
 
 > **6 décembre 2026.** Les anciens résultats et projections du dispositif retiré ne sont pas utilisables. Référence actuelle : série 13, vérifier [source.json](source.json) et la collection épinglée. Les contrôles de justesse, les oracles image/audio et les mesures directes restent distincts des performances physiques. Voir [AGENTS.md §6](../../AGENTS.md#6-optimisations-directes--preuve-sur-appareil).
 
-Correctif `rewindbox-jit.patch` (141 fichiers, +21194/−3065) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
+Correctif `rewindbox-jit.patch` (141 fichiers, +21196/−3065) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
 (tête de `master` au 21 novembre 2026).
 
 - **Source.** Archive « unified source » de la release, avec tous les sous-modules, vérifiée par son SHA-256 :
@@ -1306,7 +1306,7 @@ Lot direct 11 (8 décembre 2026) — optimisations de production transversales V
 - allocateur Vulkan, attentes `StreamBuffer` et formatage `DebugScope`/`DebugName` paresseux (`renderer_vulkan/{vk_resource_pool.cpp,vk_stream_buffer.cpp,vk_texture_runtime.{h,cpp}}`, `renderer_opengl/gl_texture_runtime.{h,cpp}`, `rasterizer_cache/rasterizer_cache.h`) :
   capture par référence `&gpu_tick` dans `ResourcePool::CommitResource` (corrige le bogue amont où les recherches après `master_semaphore->Refresh()` réutilisaient l'ancien `gpu_tick` et provoquaient des croissances `ManageOverflow()` inutiles), attente unique sur le plus haut tick couvert + réinitialisation `invalidation_mark` dans `StreamBuffer::WaitPendingOperations`, et garde `HasDebuggingToolAttached()` avant `fmt::format` / `DebugName()` dans `DebugScope`, `RasterizerCache::{AccelerateTextureCopy,AccelerateDisplayTransfer,AccelerateFill}` et la création de surfaces Vulkan (supprime les allocations `std::string` de débogage inutilisées par trame).
 Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
-`rewindbox-jit.patch` (`patchSHA256` `6ff31c5c5a09e9d3a1b1a5e787f8abba791bcc4c56bdec21371a134f286e2444`) et
+`rewindbox-jit.patch` (`patchSHA256` `b62d4e334aad0efffcaf4f82ccc996669b3d0f09e521e566268ba30599c0288a`) et
 `RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilation iOS demandée sur `Claude` (non encore compilé ni épinglé, non livré en IPA, non mesuré sur iPhone).
 
 Pas encore vérifié :
