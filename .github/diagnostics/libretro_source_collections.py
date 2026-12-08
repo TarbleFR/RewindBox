@@ -380,6 +380,22 @@ COLLECTIONS = {
                       name='LibretroCores-84bd81997e88e733047be069272355379193793b', bytes=56681873,
                       sha256='a3ea69223966d83e2181419b9a12d78f17b268df65b94b05f59d9926a1e69816',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW & SW lot 7 (native/beetle-psx at 8eeb83509, patch a19aaead): ios-arm64 -fno-math-errno,
+    # GTE unrolled MultiplyMatrixByVector/_PT + direct switch(code) dispatch, DMA Ch2 linked-list register-resident
+    # burst fast-path, GPU INCMD_FBWRITE 2-pixel unscaled fast-path + Commands[...].len guard, SPU hoisted loop
+    # invariants & combined voice masks, CPU interpreter branchless KSEG0/KSEG1 + local gpr/icache/absorb caches +
+    # single-shift opf decode + O(1) MFHI/MFLO + OP_LW/SW likely branches + lightrec_store_clear_word alignment,
+    # Lightrec iOS 2-worker cap + early CBZ code_walk_map + KSEG0/KSEG1-first inline load/store + regcache snapshot
+    # around cold rec_io + main 2 MiB RAM fast-path in lightrec_get_map, PGXP live-valid bitmap (MemBitClear skip
+    # of 14.4 MB UserMem for non-PGXP words) + PGXP_VERTEX_CACHE gate, and Vulkan scissor/push-constant dedup +
+    # lot 6 const-qualifier cleanup; compared member by member with 16116089051, only mednafen_psx_hw_libretro
+    # (bd124811...), mednafen_psx_libretro (8c583d50...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt
+    # differ: azahar_libretro (d7a27881..., direct lot 3), desmume_libretro (d466d7e5...) and all 241 other files
+    # (243 total) are byte for byte identical.
+    16134160894: dict(run=47982284087, source='8eeb835091544144673e6441eb592ce8d00719e7',
+                      name='LibretroCores-8eeb835091544144673e6441eb592ce8d00719e7', bytes=56698677,
+                      sha256='1006f1af756ca1f6b6d8929b0062691a5a12a8066ad89253916934bdc1620de9',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
