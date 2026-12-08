@@ -773,7 +773,7 @@ CSB_LOOP_NEW = '''                // RewindBox (adapt_shader_spec_lean_bindings_
 
                     for (int j = 0; j < texCount; j++)
                     {
-                        TextureDescriptor descriptor = textures[j];
+                        var descriptor = textures[j];
                         Target target = descriptor.Type != SamplerType.None ? ShaderTexture.GetTarget(descriptor.Type) : default;
 
                         texArray[j] = new(
@@ -813,7 +813,7 @@ CSB_LOOP_NEW = '''                // RewindBox (adapt_shader_spec_lean_bindings_
 
                     for (int j = 0; j < imgCount; j++)
                     {
-                        TextureDescriptor descriptor = images[j];
+                        var descriptor = images[j];
                         Target target = ShaderTexture.GetTarget(descriptor.Type);
                         FormatInfo formatInfo = ShaderTexture.GetFormatInfo(descriptor.Format);
 
