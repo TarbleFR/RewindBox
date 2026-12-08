@@ -1,0 +1,38 @@
+From: RewindBox <rewindbox@local>
+Subject: [PATCH] 0378: fix tensor_standin RO_FX slot alignment after 0346 and guard g_gp_heap in dlss_fx_run
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_dlss.inc b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+index 69163093d..1fbefb575 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dlss.inc
++++ b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+@@ -384,11 +384,11 @@ static void dlss_fx_run(id cb, const uint64_t *a) {
+     // timestamps and stays alive until the last command buffer has completed.
+     NSUInteger mark = (NSUInteger)a[13];
+     if (@available(macOS 26.0, iOS 26.0, *)) {
+-        if (mark) [cb writeTimestampIntoHeap:g_gp_heap atIndex:mark - 1];
++        if (mark && g_gp_heap) [cb writeTimestampIntoHeap:g_gp_heap atIndex:mark - 1];
+     }
+     [(id)s encodeToCommandBuffer:cb];
+     if (@available(macOS 26.0, iOS 26.0, *)) {
+-        if (mark) [cb writeTimestampIntoHeap:g_gp_heap atIndex:mark];
++        if (mark && g_gp_heap) [cb writeTimestampIntoHeap:g_gp_heap atIndex:mark];
+     }
+ }
+ // 这张图满足放大器要的用途（读 / 写 / 渲染目标），不满足就升级（tex_upgrade：同格式同尺寸新建、拷内容、换进序号表）
+diff --git a/graphics/nvn/gfx/nvn/nvn_tensor.inc b/graphics/nvn/gfx/nvn/nvn_tensor.inc
+index e2c839295..bb1502a4b 100644
+--- a/graphics/nvn/gfx/nvn/nvn_tensor.inc
++++ b/graphics/nvn/gfx/nvn/nvn_tensor.inc
+@@ -191,9 +191,9 @@ static void tensor_standin(NvShader *cs) {
+         if (!tensor_sq_pass(c, in)) { g_tensor_red++; return; }
+         (void)blit(); enc_close_blit();
+     }
+-    uint64_t a[15] = {0}; a[11] = rc[0]; a[12] = rc[1]; a[13] = 1;   // 输入内容宽高：有效区域（不成立 / 这一族以外 = 整张输入图）
+-    if (rec_on()) { rec_t *r = rec_put(RO_FX, 5); memcpy(r->a, a, sizeof a); r->a[0] = rec_obj(f->scaler); r->a[1] = rec_obj(in); r->a[2] = rec_obj(nil); r->a[3] = rec_obj(nil); r->a[4] = rec_obj(ot); }
+-    else { a[0] = (uint64_t)(__bridge void *)f->scaler; a[1] = (uint64_t)(__bridge void *)in; a[4] = (uint64_t)(__bridge void *)ot; dlss_fx_run(g_cb, a); }
++    uint64_t a[15] = {0}; a[10] = rc[0]; a[11] = rc[1]; a[12] = 1;   // 输入内容宽高：有效区域（不成立 / 这一族以外 = 整张输入图）；匹配 dlss_fx_run (patch 0346)
++    if (rec_on()) { rec_t *r = rec_put(RO_FX, 6); memcpy(r->a, a, sizeof a); r->a[0] = rec_obj(f->scaler); r->a[1] = rec_obj(in); r->a[2] = rec_obj(nil); r->a[3] = rec_obj(nil); r->a[4] = rec_obj(ot); r->a[5] = rec_obj(nil); }
++    else { a[0] = (uint64_t)(__bridge void *)f->scaler; a[1] = (uint64_t)(__bridge void *)in; a[4] = (uint64_t)(__bridge void *)ot; a[5] = 0; dlss_fx_run(g_cb, a); }
+     if (part) {   // 拷贝编码器开时等此前全部工作（含 MetalFX），把临时图拷到输出区域起点
+         enc_b_copy_texture(blit(), ot, 0, 0, MTLOriginMake(0, 0, 0), MTLSizeMake(rc[4], rc[5], 1), o, 0, 0, MTLOriginMake(rc[2], rc[3], 0));
+         enc_close_blit();
