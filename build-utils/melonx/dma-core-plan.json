@@ -234,7 +234,8 @@
   "build-utils/melonx/adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks.py",
   "build-utils/melonx/adapt_native_loh_image_pools_and_ram_trims.py",
   "build-utils/melonx/adapt_unified_memory_zero_copy.py",
-  "build-utils/melonx/adapt_unified_rebind_and_universal_policies.py"
+  "build-utils/melonx/adapt_unified_rebind_and_universal_policies.py",
+  "build-utils/melonx/adapt_shader_lookup_loh_pool_and_hot_allocs.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -247,6 +248,7 @@
   "src/Ryujinx.Common/EmbeddedLaunchDiagnostics.cs",
   "src/Ryujinx.Common/EmbeddedPerformanceDiagnostics.cs",
   "src/Ryujinx.Common/Memory/MemoryOwner.cs",
+  "src/Ryujinx.Common/Memory/MemoryStreamManager.cs",
   "src/Ryujinx.Common/PreciseSleep/NanosleepPool.cs",
   "src/Ryujinx.Common/PreciseSleep/PreciseSleepHelper.cs",
   "src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartition.cs",
@@ -5073,6 +5075,7 @@
     "src/Ryujinx.Audio/Common/AudioDeviceSession.cs",
     "src/Ryujinx.Audio/Renderer/Dsp/AudioProcessor.cs",
     "src/Ryujinx.Audio/Renderer/Server/AudioRendererManager.cs",
+    "src/Ryujinx.Common/Memory/MemoryStreamManager.cs",
     "src/Ryujinx.Common/PreciseSleep/NanosleepPool.cs",
     "src/Ryujinx.HLE/HOS/Kernel/Common/KTimeManager.cs",
     "src/Ryujinx.HLE/HOS/Kernel/KernelContext.cs",
