@@ -1,0 +1,229 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index aa28ba478..0abce6759 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -5375,6 +5375,22 @@ static void rb_serial_local(uint64_t serial) {
+     rb_serial_local_locked(serial);
+     pthread_mutex_unlock(&g_smu);
+ }
++// Lock-free snapshot of serial-table mutations (g_ser_gen - g_rb_ser_add) and optional addition count.
++// Pure additions of brand-new live serials (tex_put rb_add) advance both counts together and leave
++// the mutation count unchanged; every replacement, eviction, finalize, upgrade or takeover advances it.
++static inline uint64_t rb_ser_split(uint64_t *out_add) {
++    uint64_t g1 = atomic_load_explicit(&g_ser_gen, memory_order_acquire);
++    uint64_t a = atomic_load_explicit(&g_rb_ser_add, memory_order_acquire);
++    uint64_t g2 = atomic_load_explicit(&g_ser_gen, memory_order_acquire);
++    if (__builtin_expect(g1 != g2, 0)) {
++        pthread_mutex_lock(&g_smu);
++        g1 = atomic_load_explicit(&g_ser_gen, memory_order_relaxed);
++        a = atomic_load_explicit(&g_rb_ser_add, memory_order_relaxed);
++        pthread_mutex_unlock(&g_smu);
++    }
++    if (out_add) *out_add = a;
++    return g1 - a;
++}
+ // Textures shared by storage (non-packaged): key = memory pool + offset + texture description. An NVN texture object is only a descriptor; an object rebuilt over the same storage with the same description is the same texture;
+ // SMBW rebuilds its transient render targets on new objects every frame and never Finalizes them, so building one per serial leaked about 13 MB of GPU memory per frame. Textures here are kept resident by the sharing table,
+ // and when the serial table replaces / deletes them it only drops its reference (defer_obj_unref), never removing them from the residency set. Entries go when their pool is finalized (nvn_be_alias_drop_pool)
+@@ -10142,7 +10158,7 @@ static id<MTLTexture> tex_mtl_for_pass(const tex_t *ct, id<MTLTexture> __strong
+                 if (pk->spare && pk->spare != nt) defer_obj_release(pk->spare);   // still in use, or of another shape: retired as before
+                 if (pk->sparse) sparse_view(pk, t);
+                 zb_report(t, pk->sparse ? (unsigned)pk->vbase : 0, "re-upload");
+-                pk->spare = old; pk->spare_fence = g_fence + 1; if (rb_tex_budget_on() && on_sub_thread()) rb_spare_record(pk); if (!pk->sparse) rb_serial_local(t->serial); else g_ser_gen++; pk->stamp = st; pk->vgen = pk->vseen = vg; pk->check_epoch = g_pkg_epoch; pk->span = nvn_dirty_span(t->mem, t->L.size); pk->seen = nvn_dirty_now(); g_pkg_reuploads++; if (rb_tex_budget_on()) atomic_fetch_add_explicit(&rb_tex_full, 1, memory_order_relaxed); if (dirtycheck() && !pk->sparse) pk->hash = full_hash(t->mem, t->L.size); }
++                pk->spare = old; pk->spare_fence = g_fence + 1; if (rb_tex_budget_on() && on_sub_thread()) rb_spare_record(pk); if (!pk->sparse || rb_view_scope_on()) rb_serial_local(t->serial); else g_ser_gen++; pk->stamp = st; pk->vgen = pk->vseen = vg; pk->check_epoch = g_pkg_epoch; pk->span = nvn_dirty_span(t->mem, t->L.size); pk->seen = nvn_dirty_now(); g_pkg_reuploads++; if (rb_tex_budget_on()) atomic_fetch_add_explicit(&rb_tex_full, 1, memory_order_relaxed); if (dirtycheck() && !pk->sparse) pk->hash = full_hash(t->mem, t->L.size); }
+             return pk->view ? pk->view : pk->tex;
+         }
+         if (!have && t->serial < (1ull << 62) && !nvn_be_tex_is_live(t->serial)) ghost_miss_note(t, "uploaded again from guest memory");   // RewindBox (patch 0071)
+@@ -12157,7 +12173,7 @@ static void shmap_load_once(void) {
+     uint8_t tess_dom_red;   // hull：哪些域已判定没有可用的核并报过红（位 = 域编码 0–2，位 3 = 未定义的域值 3；tess_hull_pso）
+     // RewindBox (patch 0325): what a rebuild in part needs of the block below (encode_args_): its bytes in the frame scratch and that scratch's generation, the serial table's
+     //   generation and the check period taken before its walk, the stage it was built for; rb_ab_keeps: 0 not looked at yet, 1 no binding of the shader is kept in a partial rebuild, 2 some are
+-    const uint8_t *rb_ab_cpu; uint64_t rb_ab_agen, rb_ab_ser, rb_ab_pkg; uint8_t rb_ab_stage, rb_ab_keeps;
++    const uint8_t *rb_ab_cpu; uint64_t rb_ab_agen, rb_ab_ser, rb_ab_ser_mut, rb_ab_pkg; uint8_t rb_ab_stage, rb_ab_keeps, rb_ab_had_dummy;
+     // The argument buffer encoded last time
+     id<MTLBuffer> ab_buf; uint64_t ab_gpu; size_t ab_off; uint64_t ab_pass, ab_size_sub, ab_pgen; uint32_t ab_binst;   // ab_pgen: g_psnap_gen when it was encoded (pool table addresses, pool_gpu)   // ABI2 additionally keys reuse by the submission owning its argument/support arenas
+     uint8_t ab_ub;   // #968: that encode bound an s2a_flags.yzw copy (ub_support, an arena block of its submission): reused only within the same submission (ab_size_sub)
+@@ -19096,14 +19112,17 @@ static void pool_dirty(int samp, int id_) { if (atomic_load_explicit(&g_ptab_any
+ // g_seen_todo) and put into the tables. The IDs shaders read are looked up again when a texture changed somewhere (g_ser_gen: storage swapped or taken over, a shared texture replaced
+ // while its old one stays alive elsewhere, a target first written) or guest memory did (a CPU-written texture is checked against guest writes only when it is looked up, tex_by_id
+ // view_pkg): what nothing retires or registers still reaches what shaders read within a submission. Shaders read a few hundred of the tens of thousands of IDs
+-static uint64_t g_seen_dirty = ~0ull, g_seen_ser = ~0ull;
++static uint64_t g_seen_dirty = ~0ull, g_seen_ser = ~0ull, g_seen_add = ~0ull;
+ static uint64_t g_seen_vgen, g_seen_spframe, g_seen_sp_rechecks;   // RewindBox (patch 0031): g_sub_vgen at the last scan that compared it; frame of the last TREG_SP_RELOOK recheck; scans a sparse mapping alone sent to the recheck (log line). Reset with the session
+ static void pool_seen_scan(void) {
+     if (!g_seen_ptr || g_seen_sub == g_sub_serial) return;
+     g_seen_sub = g_sub_serial;
+     pool_walk_frame();
+     const uint32_t *w = g_seen_ptr; unsigned words = MIN((unsigned)g_ntreg / 32 + 1, (unsigned)POOL_SEEN_WORDS);
+-    uint64_t dg = nvn_dirty_now(), sg = g_ser_gen; int recheck = dg != g_seen_dirty || sg != g_seen_ser; g_seen_dirty = dg; g_seen_ser = sg;
++    uint64_t dg = nvn_dirty_now(), sa = 0, sm = rb_ser_split(&sa);
++    int recheck = dg != g_seen_dirty || sm != g_seen_ser;
++    int recheck_missing = !recheck && sa != g_seen_add;
++    g_seen_dirty = dg; g_seen_ser = sm; g_seen_add = sa;
+     // RewindBox (patch 0031): a sparse mapping (any pool, nvn_sparse_gen) also looks the IDs shaders read up again once an ID view holds a placement sparse texture: the IDs a pool table
+     //   names reach tex_fast_rid only here, and a mapping moves neither generation above (treg_sp_fresh then sends a flagged one down the slow path, which follows it). The generation is
+     //   the one this submission began with (g_sub_vgen), not the current one: an ID found current earlier in this check period is kept by treg_sp_fresh, so a mapping made since is
+@@ -19127,6 +19146,9 @@ static void pool_seen_scan(void) {
+         if (recheck) for (uint32_t bits = g_seen_done[i] & ~g_seen_todo[i]; bits; bits &= bits - 1) {
+             int id_ = (int)i * 32 + __builtin_ctz(bits);
+             if (id_ < g_ntreg && g_treg[id_].ok) { pool_tex_update(id_, 0); g_pool_upd_seen++; }
++        } else if (recheck_missing) for (uint32_t bits = g_seen_done[i] & ~g_seen_todo[i]; bits; bits &= bits - 1) {
++            int id_ = (int)i * 32 + __builtin_ctz(bits);
++            if (id_ < g_ntreg && g_treg[id_].ok && !g_treg[id_].view) { pool_tex_update(id_, 0); g_pool_upd_seen++; }
+         }
+     }
+ }
+@@ -19270,6 +19292,7 @@ static void pool_session_reset(void) {
+     for (int s = 0; s < 2; s++) pool_dset_clear(&g_pdirty[s]);
+     pool_dset_clear(&g_pleft);
+     memset(g_seen_done, 0, sizeof g_seen_done); memset(g_seen_todo, 0, sizeof g_seen_todo); g_seen_sub = ~0ull;
++    g_seen_dirty = g_seen_ser = g_seen_add = ~0ull;
+     g_seen_vgen = g_seen_spframe = g_seen_sp_rechecks = 0; g_sub_vgen = 0; g_treg_sp_any = 0; g_treg_sp_ids = g_treg_sp_moved = g_treg_sp_off = g_treg_sp_twin = 0;   // RewindBox (patch 0031, check C6): with the session
+     if (g_seen_ptr) memset(g_seen_ptr, 0, POOL_SEEN_WORDS * 4);
+     g_psnap_gen++;
+@@ -20124,9 +20147,10 @@ static int rb_args_shader_keeps(__unsafe_unretained NvShader *sh) {   // some bi
+ }
+ // How this rebuild is made (RB_ARGS_PARTIAL, or in full and why), counted. *ser0 / *pkg0: the serial table's generation and the check period, taken here, before the walk,
+ //   as tex_by_id takes them before its lookup: a move during the walk leaves the block recorded with the older value, and its next rebuild is a full one
+-static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int size_abi, uint64_t *ser0, uint64_t *pkg0) {
++static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int size_abi, uint64_t *ser0, uint64_t *ser_mut0, uint64_t *pkg0) {
+     if (__builtin_expect(g_rb_args_report_sub != g_sub_serial, 0)) { g_rb_args_report_sub = g_sub_serial; rb_args_report(); }
+-    *ser0 = atomic_load_explicit(&g_ser_gen, memory_order_relaxed); *pkg0 = g_pkg_epoch;
++    uint64_t sa = 0, sm = rb_ser_split(&sa);
++    *ser0 = sm + sa; *ser_mut0 = sm; *pkg0 = g_pkg_epoch;
+     rb_args_gate g; memset(&g, 0, sizeof g);
+     g.mode = (uint8_t)rb_args_ubo_mode();
+     if (g.mode != RB_ARGS_MODE_OFF) {
+@@ -20138,7 +20162,7 @@ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+         g.kept = (uint8_t)rb_args_shader_keeps(sh);
+         g.have = sh->ab_buf != nil && sh->rb_ab_cpu != NULL;
+         g.same_pass = sh->ab_pass == g_pass.serial; g.same_sub = sh->ab_size_sub == g_sub_serial; g.same_arena = sh->rb_ab_agen == g_arena_gen; g.same_stage = sh->rb_ab_stage == nvn_stage;
+-        g.same_views = sh->rb_ab_ser == *ser0 && sh->rb_ab_pkg == *pkg0;
++        g.same_views = (sh->rb_ab_had_dummy ? sh->rb_ab_ser == *ser0 : sh->rb_ab_ser_mut == *ser_mut0) && sh->rb_ab_pkg == *pkg0;
+         g.owner = g_rb_args_owner[nvn_stage] == sh;
+     }
+     const int why = rb_args_why(&g);
+@@ -20151,14 +20175,14 @@ static int rb_args_decide(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+ }
+ // Switch 2 extended partial argument rebuild (keeps rb_args_ubo.h & t_rb_args_ubo.c contracts untouched; disabled when S2A_RB_ARGS_UBO_ONLY != on):
+ // Covers VS/FS/Object/Mesh stages, PUSH-only dirty draws, baseInstance without DRV0, and Switch 2 bindings (C1/SUPPORT/TEXP/SAMPP/ro-SBUFP/SBSZ/DRV2).
+-static int rb_args_s2_can(__unsafe_unretained NvShader *sh, int nvn_stage, int size_abi, uint64_t ser0, uint64_t pkg0, uint8_t *out_causes) {
++static int rb_args_s2_can(__unsafe_unretained NvShader *sh, int nvn_stage, int size_abi, uint64_t ser0, uint64_t ser_mut0, uint64_t pkg0, uint8_t *out_causes) {
+     if (rb_args_ubo_mode() != RB_ARGS_MODE_ON) return 0;
+     if (!(nvn_stage == 0 || nvn_stage == 1 || (nvn_stage == 3 && g_args_object) || nvn_stage == 4)) return 0;
+     if (size_abi || sh->ab_ub || (nvn_stage == 1 && rs_on())) return 0;
+     if (passdump() || g_res_check_on || g_td_frame >= 0 || g_wd > 0 || g_fold_any || (rs_on() && rs_retain_on())) return 0;
+     if (!sh->ab_buf || !sh->rb_ab_cpu || sh->ab_pass != g_pass.serial || sh->ab_size_sub != g_sub_serial ||
+         sh->rb_ab_agen != g_arena_gen || sh->rb_ab_stage != nvn_stage || g_rb_args_owner[nvn_stage] != sh ||
+-        sh->rb_ab_ser != ser0 || sh->rb_ab_pkg != pkg0) return 0;
++        (sh->rb_ab_had_dummy ? sh->rb_ab_ser != ser0 : sh->rb_ab_ser_mut != ser_mut0) || sh->rb_ab_pkg != pkg0) return 0;
+     uint8_t causes = (uint8_t)(g_rb_args_causes[nvn_stage] | (nvn_stage == 1 && g_fb_n && g_fb_seq == g_draw_seq ? RB_ARGS_C_FEEDBACK : 0));
+     if (causes & ~(uint8_t)(RB_ARGS_C_UNIFORM | RB_ARGS_C_PUSH)) return 0;
+     if (sh->rf.pool && (sh->ab_pgen != g_psnap_gen || !pool_gpu_settled())) return 0;
+@@ -20224,11 +20248,11 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     NSUInteger arg_len = sh->arg_len;
+     int size_abi = sh->size_abi && sh->size_exact && sh->nts;   // only exact ABI2 programs with texture entries build a per-draw table; without them the table follows the pass (size_abi_pass_support); legacy_1x keeps main's support buffer binding byte for byte (10-31 iPhone A/B: +6–11% CPU otherwise)
+     // RewindBox (patch 0325): in part (the kept entries from the previous block, the walk below skips their bindings), or in full; =check: in full, then compared
+-    uint64_t rb_ser0, rb_pkg0;
+-    const int rb_why = rb_args_decide(sh, nvn_stage, size_abi, &rb_ser0, &rb_pkg0);
++    uint64_t rb_ser0, rb_ser_mut0, rb_pkg0;
++    const int rb_why = rb_args_decide(sh, nvn_stage, size_abi, &rb_ser0, &rb_ser_mut0, &rb_pkg0);
+     const int rb_chk = rb_why == RB_ARGS_PARTIAL && rb_args_ubo_mode() == RB_ARGS_MODE_CHECK, rb_part = rb_why == RB_ARGS_PARTIAL && !rb_chk;
+     uint8_t rb_s2_causes = 0;
+-    const int rb_s2_part = !rb_part && !rb_chk && rb_args_s2_can(sh, nvn_stage, size_abi, rb_ser0, rb_pkg0, &rb_s2_causes);
++    const int rb_s2_part = !rb_part && !rb_chk && rb_args_s2_can(sh, nvn_stage, size_abi, rb_ser0, rb_ser_mut0, rb_pkg0, &rb_s2_causes);
+     if (rb_s2_part) {
+         int any_work = 0;
+         for (int i = 0; i < sh->rf.nb; i++) if (!rb_args_s2_skip(sh, &sh->rf.b[i], rb_s2_causes)) { any_work = 1; break; }
+@@ -20243,6 +20267,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     uint32_t ubw[3] = {0, 0, 0};   // #968: this draw's s2a_flags.y / z / w (ub_note)
+     int p65_ul = 0, p65_hit = 0, p65_reg = 0, p65_k = 0; uint64_t p65_tb = 0, p65_av = 0;
+     int ul_aid = -1; uint64_t ubcap[NVN_UBOLEN_N]; for (int r = 0; r < NVN_UBOLEN_N; r++) ubcap[r] = UINT64_MAX;   // P1-65: bytes behind each uniform slot's pointer this draw (CBUF branch); the table is filled after the loop   // audit #1534 P1-65 probe: the shader has a bounds table / which risk points this table hit (1 widen copy, 2 pool end) / first hit
++    int rb_had_dummy = (rb_part || rb_s2_part) ? sh->rb_ab_had_dummy : 0;
+     uint64_t slots[NVN_REFL_MAXARG]; memset(slots, 0, arg_len < sizeof slots ? arg_len : sizeof slots);   // only the bytes that are copied out (they used to be zeroed in full, before the reuse check too)
+     if (rb_part || rb_s2_part) memcpy(slots, rb_prev, arg_len < sizeof slots ? arg_len : sizeof slots);   // RewindBox (patch 0325 + Lot 3): copy kept entries from previous block
+     #define USE(r, u) do { (void)(u); if (__builtin_expect(g_res_check_on, 0)) res_check((r), sh->key, reg); } while (0)
+@@ -20295,7 +20320,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+                 if (t && g_fb_n && g_fb_seq == g_draw_seq && nvn_stage == 1)
+                     for (int q = 0; q < g_fb_n; q++) if (t == g_fb_src[q]) { t = g_fb_use[q]; trid = g_fb_rid[q]; break; }
+                 if (t && rb_vmeta_tt(t, tid) != (MTLTextureType)b->dtt) { uint64_t r2 = 0; id<MTLTexture> v = tex_fit_elem(tid, t, (MTLTextureType)b->dtt, &r2); t = v; trid = v ? r2 : 0; }   // a handle the shader does not pick here may be another kind; RewindBox (patch 0352): rb_vmeta_tt
+-                if (!t) { t = dummy_tex(b->dtt, b->dpf); trid = g_dummy_tex_rid[b->dtt & 15][b->dpf & 3]; } else { real |= 1ull << k; rs_bind_check(t, sh, nvn_stage, 1, b, tid, nil); }   // internal resolution: arrays of handles are not scaled
++                if (!t) { rb_had_dummy = 1; t = dummy_tex(b->dtt, b->dpf); trid = g_dummy_tex_rid[b->dtt & 15][b->dpf & 3]; } else { real |= 1ull << k; rs_bind_check(t, sh, nvn_stage, 1, b, tid, nil); }   // internal resolution: arrays of handles are not scaled
+                 if (bl && tid >= 0) PD("B %llu st%d texu [%d] tid=%d %s", g_stat_pass, nvn_stage, k, tid, tv ? "real" : "dummy");
+                 slots[aid + k] = trid;
+                 USE(t, MTLResourceUsageRead);
+@@ -20344,7 +20369,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+             if (sh->rb_shadow_n && nvn_stage==1) rb_shadow_observe(sh,b,tid,t);
+             rs_bind_check(t, sh, nvn_stage, 0, b, tid, size_view);   // S2Arm internal resolution: read where scaling is not supported → back to 1 at the next safe point
+             if (t && tid >= 0 && tid < g_ntreg && g_treg[tid].ok) { fsig_tex_note(g_treg[tid].t.serial); rb_fresh_read(&g_treg[tid].t, sh->key, nvn_stage); }   // RewindBox (patch 0067): the draw's textures (frames.txt), a new texture read before it was written
+-            if (!t) { t = dummy_tex(b->dtt, b->dpf); trid = g_dummy_tex_rid[b->dtt & 15][b->dpf & 3]; }
++            if (!t) { rb_had_dummy = 1; t = dummy_tex(b->dtt, b->dpf); trid = g_dummy_tex_rid[b->dtt & 15][b->dpf & 3]; }
+             slots[aid] = trid;
+             USE(t, MTLResourceUsageRead);
+         } else if (b->kind == NVN_RB_IMG || b->kind == NVN_RB_IMGU) {   // Writable texture: NVN image slot r (BindImages) ↔ D3D u_r; IMGU: its handle in a uniform buffer
+@@ -20371,7 +20396,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+             if (t && b->rw && tid < g_ntreg && g_treg[tid].ok) wd_flat_written(g_treg[tid].t.serial);   // S2Arm widen: its content changes, so the horizontal-detail measurement no longer holds
+             size_abi_texture(sh, nvn_stage, b, tid, size_view, t);
+             rs_bind_check(t, sh, nvn_stage, 2, b, tid, nil);   // S2Arm internal resolution
+-            if (!t) { t = dummy_img(b->dtt, b->dpf, b->atomic_image); trid = t.gpuResourceID._impl; }   // Unbound: D3D semantics discard the write - write into a dedicated dummy texture so the set that reads 0 is not polluted
++            if (!t) { rb_had_dummy = 1; t = dummy_img(b->dtt, b->dpf, b->atomic_image); trid = t.gpuResourceID._impl; }   // Unbound: D3D semantics discard the write - write into a dedicated dummy texture so the set that reads 0 is not polluted
+             slots[aid] = trid;
+             USE(t, MTLResourceUsageRead | MTLResourceUsageWrite);
+         } else if (b->kind == NVN_RB_IMGA) {   // image atomics: the storage of the image in slot r. A buffer texture is a view of its memory pool (tex_mtl), so the texture reads and the atomics see the same words
+@@ -20393,7 +20418,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+             if (bl) PD("B %llu st%d tbuf reg%d tid=%d %s ser=%llu fmt=%#x n=%u mem=%p", g_stat_pass, nvn_stage, reg, tid, t ? "real" : "dummy", t && tid < g_ntreg ? g_treg[tid].t.serial : 0ull,
+                        tid < g_ntreg ? g_treg[tid].t.d.format : 0, tid < g_ntreg ? g_treg[tid].t.d.width : 0, tid < g_ntreg ? (void *)g_treg[tid].t.mem : NULL);
+             if (!t) t = tbuf_expand(tid, 0, &trid);   // buffer textures of an expanded format: expanded copy (see tbuf_expand)
+-            if (!t) { t = dummy_tbuf(b->dpf); trid = g_dummy_tbuf_rid[b->dpf & 3]; }
++            if (!t) { rb_had_dummy = 1; t = dummy_tbuf(b->dpf); trid = g_dummy_tbuf_rid[b->dpf & 3]; }
+             slots[aid] = trid;
+             USE(t, MTLResourceUsageRead);
+         } else if (b->kind == NVN_RB_TEXD) {   // dynamic handle array (profile key tex_dyn_slots): element k = the texture in slot k (combined, else separate), since c2 holds slot indices for this shader (see DRV2 below)
+@@ -20404,10 +20429,10 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+                 if (b->dtt == (uint8_t)MTLTextureTypeTextureBuffer) {
+                     if (t && rb_vmeta_tt(t, tid) != MTLTextureTypeTextureBuffer) t = nil;   // a slot the shader does not pick here may hold another kind of texture; RewindBox (patch 0352): rb_vmeta_tt, here and below
+                     if (!t) t = tbuf_expand(tid, 0, &trid);   // buffer textures of an expanded format: expanded copy (see tbuf_expand)
+-                    if (!t) { t = dummy_tbuf(b->dpf); trid = g_dummy_tbuf_rid[b->dpf & 3]; }
++                    if (!t) { rb_had_dummy = 1; t = dummy_tbuf(b->dpf); trid = g_dummy_tbuf_rid[b->dpf & 3]; }
+                 } else {
+                     if (t && rb_vmeta_tt(t, tid) != (MTLTextureType)b->dtt) { uint64_t r2 = 0; id<MTLTexture> v = tex_fit_elem(tid, t, (MTLTextureType)b->dtt, &r2); t = v; trid = v ? r2 : 0; }
+-                    if (!t) { t = dummy_tex(b->dtt, b->dpf); trid = g_dummy_tex_rid[b->dtt & 15][b->dpf & 3]; }
++                    if (!t) { rb_had_dummy = 1; t = dummy_tex(b->dtt, b->dpf); trid = g_dummy_tex_rid[b->dtt & 15][b->dpf & 3]; }
+                 }
+                 if (bl && tv) PD("B %llu st%d texd [%d] tid=%d %s", g_stat_pass, nvn_stage, k, tid, tv ? "real" : "dummy");
+                 if (tv && trid && trid != g_dummy_tbuf_rid[b->dpf & 3] && trid != g_dummy_tex_rid[b->dtt & 15][b->dpf & 3]) { real |= 1ull << k; rs_bind_check(t, sh, nvn_stage, 1, b, tid, nil); }   // internal resolution: arrays of handles are not scaled
+@@ -20427,7 +20452,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+                 int tid = (int)(c2_handle(nvn_stage, b->off + 8u * k) & 0xfffff);
+                 void *tv = NULL; uint64_t trid = tex_fast_rid(tid, &tv); __unsafe_unretained id<MTLTexture> t = (__bridge id<MTLTexture>)tv;
+                 if (t && rb_vmeta_tt(t, tid) != (MTLTextureType)b->dtt) { uint64_t r2 = 0; id<MTLTexture> v = tex_fit_elem(tid, t, (MTLTextureType)b->dtt, &r2); t = v; trid = v ? r2 : 0; }   // an element the shader does not pick here may be another kind; RewindBox (patch 0352): rb_vmeta_tt
+-                if (!t) { t = dummy_tex(b->dtt, b->dpf); trid = g_dummy_tex_rid[b->dtt & 15][b->dpf & 3]; } else { real |= 1ull << k; rs_bind_check(t, sh, nvn_stage, 1, b, tid, nil); }   // internal resolution: arrays of handles are not scaled
++                if (!t) { rb_had_dummy = 1; t = dummy_tex(b->dtt, b->dpf); trid = g_dummy_tex_rid[b->dtt & 15][b->dpf & 3]; } else { real |= 1ull << k; rs_bind_check(t, sh, nvn_stage, 1, b, tid, nil); }   // internal resolution: arrays of handles are not scaled
+                 if (bl && tv) PD("B %llu st%d texa [%d] tid=%d %s", g_stat_pass, nvn_stage, k, tid, tv ? "real" : "dummy");
+                 slots[aid + k] = trid;
+                 USE(t, MTLResourceUsageRead);
+@@ -20541,7 +20566,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     bind_args(en, nvn_stage, metal_vertex, ab, g_cur_arena->gpu + off, off, sh->rf.abi);
+     sh->ab_buf = ab; sh->ab_gpu = g_cur_arena->gpu + off; sh->ab_off = off; sh->ab_pass = g_pass.serial; sh->ab_binst = g_draw_binst; sh->ab_size_sub = g_sub_serial; sh->ab_pgen = g_psnap_gen; sh->ab_ub = (uint8_t)ub_on; g_args_dirty[nvn_stage] = 0;
+     // RewindBox (patch 0325): what the next rebuild in part needs of this block, and whose encode cleared the stage's mark
+-    sh->rb_ab_cpu = g_cur_arena->cpu + off; sh->rb_ab_agen = g_arena_gen; sh->rb_ab_ser = rb_ser0; sh->rb_ab_pkg = rb_pkg0; sh->rb_ab_stage = (uint8_t)nvn_stage;
++    sh->rb_ab_cpu = g_cur_arena->cpu + off; sh->rb_ab_agen = g_arena_gen; sh->rb_ab_ser = rb_ser0; sh->rb_ab_ser_mut = rb_ser_mut0; sh->rb_ab_pkg = rb_pkg0; sh->rb_ab_stage = (uint8_t)nvn_stage; sh->rb_ab_had_dummy = (uint8_t)rb_had_dummy;
+     g_rb_args_owner[nvn_stage] = sh; g_rb_args_causes[nvn_stage] = 0;
+     g_stat_args_enc++;
+     return 1;
+@@ -23927,15 +23952,7 @@ static int rb_dsnap_pf_is_stencil(MTLPixelFormat vf) {
+         ;
+ }
+ static inline uint64_t rb_dsnap_ser_mut(void) {
+-    uint64_t g1 = atomic_load_explicit(&g_ser_gen, memory_order_acquire);
+-    uint64_t a = atomic_load_explicit(&g_rb_ser_add, memory_order_acquire);
+-    uint64_t g2 = atomic_load_explicit(&g_ser_gen, memory_order_acquire);
+-    if (g1 == g2) return g1 - a;
+-    pthread_mutex_lock(&g_smu);
+-    g1 = atomic_load_explicit(&g_ser_gen, memory_order_relaxed);
+-    a = atomic_load_explicit(&g_rb_ser_add, memory_order_relaxed);
+-    pthread_mutex_unlock(&g_smu);
+-    return g1 - a;
++    return rb_ser_split(NULL);
+ }
+ static void dsnap_flush_after(void) {
+     if (g_dsnap.after_d || g_dsnap.after_s) {
