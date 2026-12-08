@@ -493,6 +493,24 @@ COLLECTIONS = {
                       name='LibretroCores-2a2c7813afcb379fd42e91ffdcbed11412b5149b', bytes=56744303,
                       sha256='f42c568cab73ed9f96adf44538f9961b45981445e22bf080f548b10047acff34',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW & SW lot 11 (native/beetle-psx at 074fffc1f, patch b7994224): eliminates the 480 MiB uncompressed
+    # scaled_framebuffer(1024x480) + 480 MiB transient_depth fallback observed on IPA 900 (Crash Bandicoot PAL x16):
+    # disjoint-scissor render-pass flush in fbatlas_write_fragment, deferred Domain_Scaled redirect materialization in
+    # renderer_resolve, exact 64 KiB pixel-level opaque_cover_bits + 4-entry pending right-triangle ring + provably
+    # all-zero 0x0000 border LOAD_OP_CLEAR {0,0,0,0} (pass_was_all_zero), arbitrary non-4-aligned shifted RedirectSlots
+    # via 4-aligned origin_x/origin_y (bit-exact gl_FragCoord dither phase + hardware LoadAction), multi-slot scanout
+    # (partial_border_slots) across both vkCmdCopyImage and quad paths without materializing both double-buffer slots,
+    # generalized large (>640x512) 8x8-aligned pure_clear to 2 MiB R32_UINT framebuffer, tiered fallback depth sizing +
+    # covered-border redirect_continue expansion, SpecId 14 ALPHA_TEST=0 unlocked for SEMI_TRANS and masked-opaque draws
+    # without 0x0000 texels (A18 Pro Early-Z), and Lightrec regcache offset_ram retention + single-LDR load + self-evict
+    # fixes in rec_load_direct/rec_store_direct; compared member by member with 16151386212, only
+    # mednafen_psx_hw_libretro (6973f968...), mednafen_psx_libretro (43aff257...), identity.json and
+    # Libretro-Licenses/LIBRETRO_CORES.txt differ: azahar_libretro (d923728f..., direct lot 7), desmume_libretro
+    # (d466d7e5...) and all 241 other files (243 total) are byte for byte identical.
+    16179922405: dict(run=48084663034, source='074fffc1f23c174b71023767132f96a993cb1380',
+                      name='LibretroCores-074fffc1f23c174b71023767132f96a993cb1380', bytes=56748303,
+                      sha256='727d8821c83e8308b1505b540e39132fc413d0c463afda1659994a618c82dd32',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
