@@ -231,7 +231,8 @@
   "build-utils/melonx/adapt_inline_helper_and_sampler_leases.py",
   "build-utils/melonx/adapt_buffer_array_handles_dma_simd_and_fence_mask.py",
   "build-utils/melonx/adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths.py",
-  "build-utils/melonx/adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks.py"
+  "build-utils/melonx/adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks.py",
+  "build-utils/melonx/adapt_native_loh_image_pools_and_ram_trims.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -260,6 +261,7 @@
   "src/Ryujinx.Graphics.GAL/Multithreading/Commands/Program/ProgramCheckLinkCommand.cs",
   "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetSamplersCommand.cs",
   "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetTexturesCommand.cs",
+  "src/Ryujinx.Graphics.GAL/Multithreading/Model/CircularSpanPool.cs",
   "src/Ryujinx.Graphics.GAL/Multithreading/Model/ThreadedArrayPool.cs",
   "src/Ryujinx.Graphics.GAL/Multithreading/Resources/ProgramQueue.cs",
   "src/Ryujinx.Graphics.GAL/Multithreading/Resources/ThreadedImageArray.cs",
@@ -375,6 +377,7 @@
   "src/Ryujinx.HLE/HOS/Services/Account/Acc/AccountService/IManagerForApplication.cs",
   "src/Ryujinx.HLE/HOS/Services/Account/Acc/AccountService/ManagerServer.cs",
   "src/Ryujinx.HLE/HOS/Services/Bluetooth/BluetoothDriver/BluetoothEventManager.cs",
+  "src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IFile.cs",
   "src/Ryujinx.HLE/HOS/Services/Nifm/StaticService/IGeneralService.cs",
   "src/Ryujinx.HLE/HOS/Services/Nv/NvDrvServices/NvHostChannel/NvHostChannelDeviceFile.cs",
   "src/Ryujinx.HLE/HOS/Services/Nv/NvDrvServices/NvHostCtrl/Types/NvHostEvent.cs",
@@ -389,6 +392,7 @@
   "src/Ryujinx.HLE/HOS/Services/Time/TimeSharedMemory.cs",
   "src/Ryujinx.HLE/HOS/TamperMachine.cs",
   "src/Ryujinx.HLE/HleConfiguration.cs",
+  "src/Ryujinx.HLE/Loaders/Executables/NsoExecutable.cs",
   "src/Ryujinx.HLE/Loaders/Processes/ProcessLoaderHelper.cs",
   "src/Ryujinx.HLE/PerformanceStatistics.cs",
   "src/Ryujinx.HLE/Switch.cs",
@@ -796,6 +800,7 @@
     "src/Ryujinx.Graphics.GAL/Multithreading/Commands/Program/ProgramCheckLinkCommand.cs",
     "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetSamplersCommand.cs",
     "src/Ryujinx.Graphics.GAL/Multithreading/Commands/TextureArray/TextureArraySetTexturesCommand.cs",
+    "src/Ryujinx.Graphics.GAL/Multithreading/Model/CircularSpanPool.cs",
     "src/Ryujinx.Graphics.GAL/Multithreading/Model/ThreadedArrayPool.cs",
     "src/Ryujinx.Graphics.GAL/Multithreading/Resources/ProgramQueue.cs",
     "src/Ryujinx.Graphics.GAL/Multithreading/Resources/ThreadedImageArray.cs",
@@ -2002,6 +2007,13 @@
      "reportPath": [
       "finalSource",
       "src/Ryujinx.Graphics.Vulkan/BufferUsageBitmap.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.GAL/Multithreading/Model/CircularSpanPool.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.GAL/Multithreading/Model/CircularSpanPool.cs"
      ]
     }
    ]
@@ -5007,7 +5019,9 @@
     "src/Ryujinx.HLE/HOS/Kernel/Common/KTimeManager.cs",
     "src/Ryujinx.HLE/HOS/Kernel/KernelContext.cs",
     "src/Ryujinx.HLE/HOS/Kernel/Threading/KThread.cs",
+    "src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IFile.cs",
     "src/Ryujinx.HLE/HOS/Services/SurfaceFlinger/SurfaceFlinger.cs",
+    "src/Ryujinx.HLE/Loaders/Executables/NsoExecutable.cs",
     "src/Ryujinx.Horizon/Sdk/Codec/Detail/HardwareOpusDecoder.cs"
    ]
   },
