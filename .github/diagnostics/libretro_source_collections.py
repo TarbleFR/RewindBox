@@ -566,6 +566,22 @@ COLLECTIONS = {
                       name='LibretroCores-81cecfe47e652092a145a34ec47d715edf1ea464', bytes=56775122,
                       sha256='2da6e15884be2e63c8aa094df3f63afcc66ca681b71112123baeaf3d427c271d',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar direct optimization lot 10 (native/azahar at 1862ac218, patch f1f6296d): effective scissor trim/cover
+    # (intersect draw_rect with ScissorMode::Include before ContinuesPass/PredictedRenderArea/BeginRendering/NoteDraw,
+    # empty-scissor early exit) + Shrink TrimEntry hysteresis (16 consecutive smaller passes) + Apple TBDR / native
+    # FoldedClearTrim (BeginRenderingWithClears trimmed with clear-backed StaleTail materialized lazily on 1-2 bands),
+    # RightEyeDisabler mid-pair SetBufferSwap(0) deferral preserving left->right pairs, effective 8x8 mip-level clamp
+    # in LodFreeUnits/LodSingleLevelUnits/GetSampler + CheckTexSize FS invalidation + minLod<=maxLod clamping, fused
+    # bindIndexBuffer + bindVertexBuffers + drawIndexed Record, SPIR-V lighting without normalized_half_vector +
+    # per-component PrimaryColor Byteround, and zero-alloc thread_local Y2R with factored 2x2/2x1 chroma; compared
+    # member by member with 16194322947, only azahar_libretro (a470bce5...), identity.json and
+    # Libretro-Licenses/LIBRETRO_CORES.txt differ: mednafen_psx_hw_libretro (2f4d48d4..., Beetle PSX lot 12),
+    # mednafen_psx_libretro (6d18fbc9...), desmume_libretro (d466d7e5...) and all 241 other files (244 total) are
+    # byte for byte identical.
+    16197010625: dict(run=48120702869, source='1862ac218ba3d35c624596f8b194565718b79340',
+                      name='LibretroCores-1862ac218ba3d35c624596f8b194565718b79340', bytes=56791631,
+                      sha256='eff60c5b7d8f36a8626f49624d7b69c779ccad6aee169a25e1660266f76f6569',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 

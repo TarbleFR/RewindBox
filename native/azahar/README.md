@@ -1281,7 +1281,16 @@ Lot direct 10 (8 décembre 2026) — optimisations de production ciblées à par
   tampons de travail `thread_local` fixes (`MAX_TILES = 128`, 0 `new[]` par appel), `std::memcpy` dans `ReceiveData<1>`, facteurs chromatiques calculés une fois par bloc `2×2` (`YUV420`) ou paire `2×1` (`YUV422`) bit-à-bit exacts sans division/modulo par pixel, et écriture directe Morton/linéaire en `Rotation::None` sans passage par `tmp_tile`/`WriteTileToOutput`.
 Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
 `rewindbox-jit.patch` (`patchSHA256` `f1f6296d46fc4ea565abcfbee2a2827b8c08a8f6faad0375cbb235ffc3040a57`) et
-`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilation iOS demandée sur `Claude` (non encore compilé ni épinglé, non livré en IPA, non mesuré sur iPhone).
+`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilé pour iOS sur `Claude` (commit `1862ac218`,
+run [48120702869](https://github.com/TarbleFR/RewindBox/actions/runs/48120702869), `14m33s`, 0 erreur et
+0 avertissement compilateur dans les 14 fichiers modifiés) et épinglé dans `COLLECTIONS` : collection **`16197010625`**
+(`LibretroCores-1862ac218ba3d35c624596f8b194565718b79340`, `56 791 631` o, SHA-256
+`eff60c5b7d8f36a8626f49624d7b69c779ccad6aee169a25e1660266f76f6569`), `azahar_libretro`
+`a470bce500992b7ce279b80bfeb14136b7364b9cbc4bab7a2f6df2843a32f162` (`17 482 360` o, Mach-O `arm64`, iOS `14.0.0`,
+interface JIT 1, `jitArenaBytes=134217728`, export `_rewindbox_libretro_jit_install`, 5/5 chaînes attendues,
+0 import interdit, `sourcePatchSha256` `f1f6296d…`, validé par `libretro_source_collections.verify()`), 244 autres
+fichiers (dont `mednafen_psx_hw_libretro` `2f4d48d4…` Beetle PSX lot 12, `mednafen_psx_libretro` `6d18fbc9…` et
+`desmume_libretro` `d466d7e5…`) identiques octet pour octet à `16194322947`. Non livré en IPA, non mesuré sur iPhone.
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
