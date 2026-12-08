@@ -597,7 +597,39 @@ Contrôles :
   `desmume_libretro` `d466d7e5…` et les 241 autres fichiers, soit 243/247 fichiers, sont identiques octet pour octet) ;
 - validation programmatique `libretro_source_collections.verify(spec, macho)` réussie.
 
-Aucune IPA. Gain du lot 11 non mesuré sur iPhone.
+Embarqué dans l'IPA privée 901 (`16184192347`) et mesuré sur iPhone 16 Pro (Live Debug `c7233ff9` segment 5 arrêté,
+Crash Bandicoot PAL ×16 avec Lightrec JIT 2 ouvriers) :
+- régression `480 Mio` `scaled_framebuffer` / `transient_depth` éliminée sur les deux scènes 3D (`[Vulkan]: Device memory allocated` stabilisé sans oscillation `1 530 → 1 006 → 1 486 Mio` tant qu'aucun upload CPU→VRAM ne recouvre un `RedirectSlot`) ;
+- Tawna Bonus Round (fenêtre W2) : **`50,00 Hz` verrouillés (`100 %`)**, `fence_wait_ms` `6,80 ms` (`T_gpu ≈ 26,8 ms` par trame unique 3D, HUD `EMU 8,8–9,6 ms`) ;
+- Native Fortress (fenêtres W3/W4) : **`45,8–46,9 Hz` (`91,6–93,8 %`)**, `fence_wait_ms` `18,6–20,7 ms` (`T_gpu ≈ 38,6–40,7 ms`, pics `50–59 ms` lors du tourbillon de Crash et de l'éclatement de caisses, où chaque primitive semi-transparente texturée exécutait deux passes `semi_transparent_opaque` + `semi_transparent`).
+
+## Optimisation directe ×16 — lot 12 (8 décembre 2026)
+
+Correctif `baa2cdc1…` (68 fichiers sur `10e4b0c6`), commit `81cecfe47`, compilé sur iOS (`ios-arm64`) par
+[run 48118758126](https://github.com/TarbleFR/RewindBox/actions/runs/48118758126) (`10m40s`, 0 erreur, 0 avertissement
+hors `-Winitializer-overrides` dans les 4 fichiers modifiés). Collection **`16194322947`** vérifiée et épinglée :
+
+- **GPU Vulkan ×16 (`rhi/rhi_lib_vulkan.c`)** :
+  - classification exacte du bit STP (bit 15) des primitives semi-transparentes texturées (`vram_clut16_stp0` + `vram_clut16_stp1`, `VRAM_BLK_HAS_STP0_WORD` / `VRAM_BLK_HAS_STP1_WORD`, champ 3 bits `VRAM_TEX_HAS_ZERO | VRAM_TEX_HAS_STP0 | VRAM_TEX_HAS_STP1` dans `VramAlphaCacheEntry.needs_alpha`, actif même sous `texture_window` via `rhi_sampled_vram_rect`, sortie rapide O(1) `(res & (res - 1u)) == 0u`) : supprime totalement la passe `semi_transparent_opaque` quand `!has_stp0` (0 sommet, 0 fragment, 0 double lecture VRAM sur fumée/tourbillon/éclats) et promeut directement en `opaque_textured` quand `!has_stp1 && !mask_test && nearest` (déverrouillant HSR matériel + Early-Z + `opaque_cover_bits`) ;
+  - suppression de la fuite permanente `300–512 Mio` sur `scaled_framebuffer` dans `renderer_copy_cpu_to_vram` : quand `!mask_test` et l'upload recouvre un `RedirectSlot` (test `cov_x && cov_y` sûr au bouclage VRAM), invalide `slot->rect.width = 0` sans matérialiser ;
+  - `REDIRECT_SLOTS` porté de `2` à `4` avec paliers compacts `64×64` et `128×128`.
+- **Lightrec JIT (`deps/lightrec/lightrec.c`, `deps/lightrec/emitter.c`)** :
+  - ajout de `lightrec_mark_block_pages(state, block)` après `lut_write` dans `lightrec_precompile_block()`, établissant l'invariant exact `code_lut[w] != NULL => code_walk_map[w] == 1` ;
+  - déplacement de l'écriture `code_lut[addr & ~3] = 0` dans la branche froide de `rec_store_invalidate_blocks_check` (supprime la pollution mémoire `code_lut` 4 Mio sur le chemin chaud des `SB`/`SH`/`SW` hors créneau de retard) et test de segment KUSEG/KSEG0 réduit de 7 instructions / 2 branches à 2 instructions / 1 branche dans `rec_store_ram_inline`.
+- **Interpréteur CPU sans JIT (`mednafen/psx/cpu.c`)** :
+  - voie rapide RAM KUSEG/KSEG0 en un seul test (`(address & 0x7FFFFFFFu) < 0x00800000u`) sur les 6 aides `ReadMemory_u{8,16,32}_fast` et `WriteMemory_u{8,16,32}_fast` (repli KSEG1 préservé) ;
+  - mise en cache registre de `CP0.SR & 0x10000u` (`local_sr_isc`) dans `CPU_RUNREAL_NAME`, synchronisée au seul point d'écriture `CP0REG_SR` (`MTC0`).
+
+Contrôles :
+- `mednafen_psx_hw_libretro` `2f4d48d4…` (`14 369 192` o) et `mednafen_psx_libretro` `6d18fbc9…` (`9 806 544` o) :
+  Mach-O `arm64`, iOS `14.0`, `jitInterface` 1, export `_rewindbox_libretro_jit_install`, 0 nouveau symbole indéfini, 0
+  import interdit ;
+- comparé membre à membre avec `16184192347` (IPA 901 : Azahar lot 9 + Beetle lot 11), seuls `mednafen_psx_hw_libretro`,
+  `mednafen_psx_libretro`, `identity.json` et `LIBRETRO_CORES.txt` diffèrent (`azahar_libretro` `e3826c5b…` lot direct 9,
+  `desmume_libretro` `d466d7e5…` et les 241 autres fichiers, soit 243/247 fichiers, sont identiques octet pour octet) ;
+- validation programmatique `libretro_source_collections.verify(spec, macho)` réussie.
+
+Aucune IPA. Gain du lot 12 non mesuré sur iPhone.
 
 ## Écritures par le chemin C (Lightrec, décembre 2026)
 
