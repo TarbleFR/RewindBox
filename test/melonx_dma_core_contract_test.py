@@ -178,6 +178,11 @@ from adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks import (  
     RENDER_PASS_KEY as P899_LOT20_RPK,
     VERTEX_BUFFER_STATE as P899_LOT20_VBS,
 )
+from adapt_native_loh_image_pools_and_ram_trims import (  # noqa: E402
+    BASELINE as P899_LOT21,
+    IFILE as P899_LOT21_IFILE,
+    NSO_EXECUTABLE as P899_LOT21_NSO,
+)
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -566,7 +571,15 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # VertexBufferState reuse, and bitmask/shift BufferUsageBitmap (VertexBufferState.cs and
            # RenderPassCacheKey.cs join from upstream; ThreadedPipeline.cs, BufferMap.cs, BufferUsageBitmap.cs enter
            # productionChanges from baselinePreparedMembers).
-           set(P899_LOT20))
+           set(P899_LOT20) |
+           # IPA 899 lot 21 (adapt_native_loh_image_pools_and_ram_trims): off-LOH NativeMemory backing for
+           # MemoryOwner >= 85 KB & CircularSpanPool (32 MiB) & Texture._currentData, zero-LOH NsoExecutable RO scan,
+           # pooled IFile.Write, working iOS 2 MiB small-image pools & 128 KiB buffer pools, 8 MiB texture staging
+           # ring, 1 MiB capped PersistentFlushBuffer, fixed descriptor set peak decay & idle manual DS cleanup,
+           # pressure-aware BufferCache cold/MultiRangeBuffer eviction, faster GpuContext escalation, and LightningJit
+           # _oldFuncs guard on iOS dual-mapped arena (NsoExecutable.cs and IFile.cs join from upstream via
+           # host-thread-class; CircularSpanPool.cs enters productionChanges from baselinePreparedMembers).
+           set(P899_LOT21))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -955,8 +968,9 @@ if not args.helpers_only:
     # Ryujinx.Graphics.Gpu/Image/PoolCache.cs
     # (adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths) (173);
     # ThreadedPipeline.cs, BufferMap.cs, BufferUsageBitmap.cs, VertexBufferState.cs and RenderPassCacheKey.cs
-    # (adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks) (178).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 178 and
+    # (adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks) (178);
+    # CircularSpanPool.cs, NsoExecutable.cs and IFile.cs (adapt_native_loh_image_pools_and_ram_trims) (181).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 181 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1275,7 +1289,14 @@ if not args.helpers_only:
                                                      # slice, ThreadedPipeline UBO/SSBO delta filter, BufferMap Null fast
                                                      # paths, in-place VertexBufferState reuse, and bitmask/shift
                                                      # BufferUsageBitmap (every title).
-                                                     'build-utils/melonx/adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks.py'} and
+                                                     'build-utils/melonx/adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks.py',
+                                                     # IPA 899 lot 21: off-LOH NativeMemory MemoryOwner/CircularSpanPool,
+                                                     # zero-LOH NSO RO scan, pooled IFile.Write, iOS 2 MiB image pools &
+                                                     # 128 KiB buffer pools, 8 MiB texture staging, 1 MiB flush cap,
+                                                     # descriptor peak decay & idle manual DS cleanup, BufferCache cold
+                                                     # & read-only MultiRangeBuffer trim, GpuContext escalation, and
+                                                     # LightningJit _oldFuncs guard (every title).
+                                                     'build-utils/melonx/adapt_native_loh_image_pools_and_ram_trims.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1316,6 +1337,9 @@ if not args.helpers_only:
         # IPA 899 lot 20: VertexBufferState and RenderPassCacheKey (adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks).
         P899_LOT20_VBS,
         P899_LOT20_RPK,
+        # IPA 899 lot 21: NsoExecutable and IFile (adapt_native_loh_image_pools_and_ram_trims).
+        P899_LOT21_NSO,
+        P899_LOT21_IFILE,
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1424,7 +1448,9 @@ if not args.helpers_only:
     # prepared members (262), its five other files are members already.
     # adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks joins them (347); VertexBufferState.cs and
     # RenderPassCacheKey.cs join the prepared members (264), its seven other files are members already.
-    check(len(frozen['preparationInputs']) == 347 and len(frozen['preparedMembers']) == 264, 'Wrong final composition')
+    # adapt_native_loh_image_pools_and_ram_trims joins them (348); NsoExecutable.cs and IFile.cs join the prepared
+    # members (266), its seventeen other files are members already.
+    check(len(frozen['preparationInputs']) == 348 and len(frozen['preparedMembers']) == 266, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
@@ -1468,12 +1494,12 @@ if not args.helpers_only:
     # snapshot by theirs. After IPA 895: the two Ryujinx.Audio files of adapt_audio_output_reuse are bound by the same
     # gate, whose production Ryujinx.Audio compiles their final source; likewise the Ryujinx.Horizon decoder of
     # adapt_native_opus, which its production HLE closure compiles (Ryujinx.Library.csproj stays bound by runtime-yield).
-    check(set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) | {P895_NATIVE_OPUS_DECODER} ==
+    check(set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) | {P895_NATIVE_OPUS_DECODER, P899_LOT21_NSO, P899_LOT21_IFILE} ==
           set(gate['host-thread-class']['requiredPostimages']) and
           gate['host-thread-class']['assertions'].get('productionHleBuilt') is True and
           set(gate['diagnostics-snapshot-reuse']['requiredPostimages']) == {JOURNAL_FILE, 'src/Ryujinx.Library/EmbeddedRuntime.cs'},
           'The Core 733 changes are not bound by their gates')
-    OUTSIDE_GPU |= set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) | {P895_NATIVE_OPUS_DECODER}
+    OUTSIDE_GPU |= set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) | {P895_NATIVE_OPUS_DECODER, P899_LOT21_NSO, P899_LOT21_IFILE}
     # Core 737: NpadManager.cs (Ryujinx.Input) is bound by its gate, which builds the production Ryujinx.Input from the final
     # preparation.
     check(set(C737_NPAD_CONFIG_SNAPSHOT) == set(gate['npad-config-snapshot']['requiredPostimages']) and
