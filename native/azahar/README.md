@@ -1090,8 +1090,43 @@ compilateur dans `src/` et `emit_arm64_memory.cpp`, workflow IPA `47944899714` i
 interface JIT 1, `jitArenaBytes=134217728`, export `_rewindbox_libretro_jit_install`, 5/5 chaînes attendues,
 0 import interdit, `sourcePatchSha256` `4543f68e…`, validé par `libretro_source_collections.verify()`), 244 autres
 fichiers (dont `mednafen_psx_hw_libretro` `7def4e3c…` lot 6, `mednafen_psx_libretro` `12eaab99…` et
-`desmume_libretro` `d466d7e5…`) identiques octet pour octet à `16113407357`. Non livré en IPA, non mesuré sur
-iPhone.
+`desmume_libretro` `d466d7e5…`) identiques octet pour octet à `16113407357`. Embarqué dans l'IPA privée 898 et mesuré sur iPhone 16 Pro
+(Live Debug `1ec0d049`, segment 3, Mario Kart 7 à ×10) : course stable à `59,9–60,0` FPS sur 14 fenêtres propres
+(`gpu_ms` `8,24–15,29 ms`, `gpu_split_ms` `6,6–7,8 / 6,3–7,0 / 1,0–1,3 ms`, `direct=600/600`) ; chutes résiduelles
+limitées aux gels de première compilation PSO (`pipeline_wait_ms` `22–202 ms`, `max` `38–118 ms`, 14 des 15 pics
+`over33` hors soleil) et aux relectures D24S8 `8×8` du soleil (`55,0–57,2` FPS, `p99` `36–43 ms`,
+`d24s8_prestaged_same split=0`) ; menu MK7 à `55,4–55,8` FPS (`gpu_ms` `17,92–18,06 ms`, `gpu_split_ms`
+`5,48 / 11,93 / 0,63 ms`, contre `49,9` FPS sur IPA 897).
+
+Lot direct 4 (8 décembre 2026) — optimisations de production ciblées sur le segment 3 (iPhone 16 Pro, MK7 ×10) :
+- apprentissage `needs_early_flush` des relectures D24S8 (`vk_texture_runtime.cpp`) : appel inconditionnel à
+  `LearnD24S8Readback(addr, true)` dans la branche `d24s8_prestaged_same` (sans condition `split_pass`, car le
+  soleil MK7 touche `split=0` après fermeture de passe) et transmission de `split_pass` sur le premier téléchargement
+  froid ;
+- copie rognée sur `DetachAndCopyForPartialWrite` (`vk_texture_runtime.{h,cpp}`, `vk_rasterizer.cpp`) : lors d'une
+  écriture partielle sur une cible épinglée par `DeferredBlit` sans effacement complet (`fills=0`, `cover_color=0`),
+  copie limitée à la zone prédite `(pred_w × pred_h)` (ex. `2400×4000` au lieu de `2560×4160`) avec conservation de
+  la bande extérieure dans `StaleTail` ;
+- suppression des gels synchrones de première compilation PSO et déduplication (`core_settings.cpp`,
+  `vk_rasterizer.{h,cpp}`, `vk_graphics_pipeline.cpp`, `pica_fs_config.cpp`) : exposition de
+  `citra_async_shader_compilation` (activée par défaut sous `IOS`, désactivée sur bureau), garde synchrone renforcée
+  (`num_vertices <= 6`, `shadow_rendering`, `pass_cover.Any()`, `stencil_plan.writes`, petites cibles hors-écran
+  `< 240×240`), suppression du délai d'une trame dans `GraphicsPipeline::TryBuild(false)` lorsque `shader_workers`
+  compile encore, ordre canonique par registre VS `0..15` dans `SetupFixedAttribs`, normalisation des foulées
+  alignées et de l'état de mélange effectif dans `StaticPipelineInfo::OptimizedHash`, et mise à zéro des champs
+  morts (`shadow_enable`, `spot_atten_enable`, `ProcTex` sans mipmap / sans alpha séparé) dans `pica_fs_config.cpp` ;
+- déblocage d'`early_alpha_test` sur matériaux multi-texturés (`spv_fs_shader_gen.{h,cpp}`) : précalcul de la LOD
+  explicite (`ComputeTex2DLod`) en flux uniforme avant `OpKill` pour les textures 2D tardives sans bordure émulée,
+  autorisation des textures tardives `Shadow2D` (`OpImageFetch`) et `ProcTex` sans mipmap (zéro dérivée), et
+  correction d'arrondi (`std::nearbyint`) dans `WriteAlphaTestCondition` pour les alphas constants ;
+- pipeline de présentation opaque (`renderer_vulkan.{h,cpp}`) : création et liaison de `present_pipelines_opaque`
+  (`blendEnable = false`) pour le cas nominal à opacité `1.0`, avec bascule paresseuse sur `present_pipelines`
+  uniquement si `bottom_opacity < 1.0` ou `top_opacity < 1.0` ;
+- `PassCover::depth_clear` étendu aux cartes de profondeur Z-buffer linéaires (`vk_rasterizer.cpp`).
+Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
+`rewindbox-jit.patch` (`patchSHA256` `68675ce6e1bf6376bcebee1b935b10998c22434b95638b18debd5c2a7ee5a393`) et
+`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilation iOS demandée (`[libretro-source-cores]`, sans IPA) ;
+non compilé, non épinglé et non mesuré sur iPhone à ce stade.
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
