@@ -171,6 +171,7 @@ from adapt_index_draw_range import BASELINE as P895_INDEX_DRAW_RANGE, STATE as P
 from adapt_query_prereset_pool import BASELINE as P895_QUERY_PRERESET_POOL  # noqa: E402
 from adapt_descriptor_cache_image_pools_and_gpu_paths import BASELINE as P898_LOT16, BUFFER_MANAGER as P898_LOT16_BUFFER_MANAGER  # noqa: E402
 from adapt_inline_helper_and_sampler_leases import BASELINE as P898_LOT17, SAMPLER_HOLDER as P898_LOT17_SAMPLER_HOLDER  # noqa: E402
+from adapt_buffer_array_handles_dma_simd_and_fence_mask import BASELINE as P898_LOT18, OFFSET_CALC as P898_LOT18_OFFSET_CALC  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -543,7 +544,11 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            set(P898_LOT16) |
            # IPA 898 lot 17: inline HelperShader.Blit/Clear on the active command buffer (guarded by HasActiveQueries)
            # and leased SamplerHolder references in TextureArray (SamplerHolder.cs joins from upstream).
-           set(P898_LOT17))
+           set(P898_LOT17) |
+           # IPA 898 lot 18: handle-only CacheEntryFromBuffer matching, 16B/64B Vector128 block-linear DMA copy +
+           # full-overwrite ReadInto elision, and bitmask/InlineArray MultiFenceHolder WaitForFences
+           # (OffsetCalculator.cs joins from upstream).
+           set(P898_LOT18))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -927,8 +932,9 @@ if not args.helpers_only:
     # HardwareOpusDecoder.cs (adapt_native_opus) (166); Syncpoint.cs and CounterQueueEvent.cs
     # (adapt_gpu_residual_allocations) (168); IndexBufferState.cs (adapt_index_draw_range) (169);
     # Ryujinx.Graphics.Gpu/Memory/BufferManager.cs (adapt_descriptor_cache_image_pools_and_gpu_paths) (170);
-    # Ryujinx.Graphics.Vulkan/SamplerHolder.cs (adapt_inline_helper_and_sampler_leases) (171).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 171 and
+    # Ryujinx.Graphics.Vulkan/SamplerHolder.cs (adapt_inline_helper_and_sampler_leases) (171);
+    # Ryujinx.Graphics.Texture/OffsetCalculator.cs (adapt_buffer_array_handles_dma_simd_and_fence_mask) (172).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 172 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1232,7 +1238,11 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_descriptor_cache_image_pools_and_gpu_paths.py',
                                                      # IPA 898 lot 17: inline HelperShader Blit/Clear and leased
                                                      # TextureArray samplers (every title).
-                                                     'build-utils/melonx/adapt_inline_helper_and_sampler_leases.py'} and
+                                                     'build-utils/melonx/adapt_inline_helper_and_sampler_leases.py',
+                                                     # IPA 898 lot 18: handle-only buffer-array cache, SIMD block-linear
+                                                     # DMA copy + full-overwrite ReadInto elision, and bitmask fence
+                                                     # wait (every title).
+                                                     'build-utils/melonx/adapt_buffer_array_handles_dma_simd_and_fence_mask.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1266,6 +1276,8 @@ if not args.helpers_only:
         P898_LOT16_BUFFER_MANAGER,
         # IPA 898 lot 17: the Vulkan SamplerHolder (adapt_inline_helper_and_sampler_leases).
         P898_LOT17_SAMPLER_HOLDER,
+        # IPA 898 lot 18: the texture OffsetCalculator (adapt_buffer_array_handles_dma_simd_and_fence_mask).
+        P898_LOT18_OFFSET_CALC,
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1368,7 +1380,9 @@ if not args.helpers_only:
     # joins the prepared members (259), its ten other files are members already.
     # adapt_inline_helper_and_sampler_leases joins them (344); SamplerHolder.cs joins the prepared members (260),
     # its three other files are members already.
-    check(len(frozen['preparationInputs']) == 344 and len(frozen['preparedMembers']) == 260, 'Wrong final composition')
+    # adapt_buffer_array_handles_dma_simd_and_fence_mask joins them (345); OffsetCalculator.cs joins the prepared
+    # members (261), its three other files are members already.
+    check(len(frozen['preparationInputs']) == 345 and len(frozen['preparedMembers']) == 261, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and

@@ -228,7 +228,8 @@
   "build-utils/melonx/adapt_query_prereset_pool.py",
   "build-utils/melonx/adapt_mirror_pages_and_pass_paths.py",
   "build-utils/melonx/adapt_descriptor_cache_image_pools_and_gpu_paths.py",
-  "build-utils/melonx/adapt_inline_helper_and_sampler_leases.py"
+  "build-utils/melonx/adapt_inline_helper_and_sampler_leases.py",
+  "build-utils/melonx/adapt_buffer_array_handles_dma_simd_and_fence_mask.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -311,6 +312,7 @@
   "src/Ryujinx.Graphics.Gpu/Window.cs",
   "src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs",
   "src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs",
+  "src/Ryujinx.Graphics.Texture/OffsetCalculator.cs",
   "src/Ryujinx.Graphics.Vulkan/Auto.cs",
   "src/Ryujinx.Graphics.Vulkan/AutoFlushCounter.cs",
   "src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs",
@@ -844,6 +846,7 @@
     "src/Ryujinx.Graphics.Gpu/Window.cs",
     "src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs",
     "src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs",
+    "src/Ryujinx.Graphics.Texture/OffsetCalculator.cs",
     "src/Ryujinx.Graphics.Vulkan/Auto.cs",
     "src/Ryujinx.Graphics.Vulkan/AutoFlushCounter.cs",
     "src/Ryujinx.Graphics.Vulkan/BackgroundCompilationScheduler.cs",
@@ -1936,6 +1939,13 @@
      "reportPath": [
       "finalSource",
       "src/Ryujinx.Graphics.Vulkan/SamplerHolder.cs"
+     ]
+    },
+    {
+     "productionPath": "src/Ryujinx.Graphics.Texture/OffsetCalculator.cs",
+     "reportPath": [
+      "finalSource",
+      "src/Ryujinx.Graphics.Texture/OffsetCalculator.cs"
      ]
     }
    ]
