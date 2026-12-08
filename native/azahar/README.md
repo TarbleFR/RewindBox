@@ -1353,8 +1353,18 @@ Lot direct 13 (8 décembre 2026) — optimisations finales Dynarmic IR/ARM64 et 
   détection `UnmappedVertexColorMask(regs.rasterizer)` des canaux `COLOR_R/G/B/A` absents de `vs_output_attributes[0..vs_output_total-1]` (valant `1.0` dans les shaders matériels comme dans `OutputVertex`, clé `tev_flat_cache_unmapped_color` ajoutée au cache `tev_flat_cache`) permettant de connaître l'alpha/RGB `PrimaryColor` même hors premier dessin `cover`, et extension de la canonisation `Draw()` aux écritures sans effet (`out == dst` → masquage de `color_write_mask` pour `alpha == 0/1` ou source nulle sous `Add`/`ReverseSubtract`) et aux mélanges sans effet (`out == src` → `blend_enable = 0`, réactivant le HSR matériel Apple TBDR) pour `SourceAlpha`/`OneMinusSourceAlpha`/`SourceColor`/`OneMinusSourceColor` connus plats.
 Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
 `rewindbox-jit.patch` (`patchSHA256` `0acb9b3665f78a65fc4e033a51d5df467caa09b9eab3b6f0e373128e03ad15e3`) et
-`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilation iOS demandée sur `Claude` (en attente). Non livré en
-IPA, non mesuré sur iPhone.
+`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilé pour iOS sur `Claude` (commit `41d29638f`,
+run [48174021564](https://github.com/TarbleFR/RewindBox/actions/runs/48174021564), tentative 2 après coupure DNS
+transitoire sur fetch `desmume` en tentative 1, `13m46s`, 0 erreur et 0 avertissement compilateur dans les 10 fichiers
+modifiés) et épinglé dans `COLLECTIONS` : collection **`16224919578`**
+(`LibretroCores-41d29638f6ea90e94a5e33c432aeaea63769e0f7`, `56 845 852` o, SHA-256
+`12eed0de630fc110265b866a247f581470b168319e40f368bbac35b8b949bd4d`), `azahar_libretro`
+`c8d71fadb0f60173b1fadcb405075500003c055711e06b23f58eeadc0efca443` (`17 630 312` o, Mach-O `arm64`, iOS `14.0.0`,
+interface JIT 1, `jitArenaBytes=134217728`, export `_rewindbox_libretro_jit_install`, 5/5 chaînes attendues,
+0 import interdit, 0 nouveau symbole indéfini, `sourcePatchSha256` `0acb9b36…`, validé par
+`libretro_source_collections.verify()`), 244 autres fichiers (dont `mednafen_psx_hw_libretro` `0b2e38a4…`
+Beetle PSX HW lot 15, `mednafen_psx_libretro` `6d18fbc9…` Beetle PSX SW lot 12 et `desmume_libretro` `d466d7e5…`)
+identiques octet pour octet à `16223682963`. Non livré en IPA, non mesuré sur iPhone.
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
