@@ -549,6 +549,23 @@ COLLECTIONS = {
                       name='LibretroCores-4ea122b584419af69a27c3cfb823ff21eb4ac4ca', bytes=56770546,
                       sha256='c21a0c116089050390d3809ba43261750bdafb396d651357775a546bde0b0bd6',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW & SW lot 12 (native/beetle-psx at 81cecfe47, patch baa2cdc1): exact STP bit-15 classification
+    # for textured semi-transparent primitives (vram_clut16_stp0/stp1 + VRAM_BLK_HAS_STP0/1_WORD + 3-bit
+    # VramAlphaCacheEntry.needs_alpha active even with texture_window, O(1) single-class early exit: skips
+    # semi_transparent_opaque pass when !has_stp0, promotes directly to opaque_textured unlocking A18 Pro HSR+Early-Z
+    # + opaque_cover_bits when !has_stp1 && !mask_test && nearest), RedirectSlot CPU-upload discard without
+    # materializing scaled_framebuffer (fixes 300-512 MiB permanent leak on video/VRAM uploads), REDIRECT_SLOTS
+    # raised 2->4 with compact 64x64/128x128 bucket tiers; Lightrec JIT cold-path code_lut clear in
+    # rec_store_invalidate_blocks_check (backed by lightrec_mark_block_pages in lightrec_precompile_block) and
+    # 2-instruction/1-branch KUSEG/KSEG0 check in rec_store_ram_inline; non-JIT interpreter 1-test KUSEG/KSEG0 RAM
+    # fast-path across all 6 ReadMemory/WriteMemory helpers + register-cached CP0.SR.IsC (local_sr_isc); compared
+    # member by member with 16184192347, only mednafen_psx_hw_libretro (2f4d48d4...), mednafen_psx_libretro
+    # (6d18fbc9...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ: azahar_libretro (e3826c5b...,
+    # direct lot 9), desmume_libretro (d466d7e5...) and all 241 other files (243 total) are byte for byte identical.
+    16194322947: dict(run=48118758126, source='81cecfe47e652092a145a34ec47d715edf1ea464',
+                      name='LibretroCores-81cecfe47e652092a145a34ec47d715edf1ea464', bytes=56775122,
+                      sha256='2da6e15884be2e63c8aa094df3f63afcc66ca681b71112123baeaf3d427c271d',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
