@@ -2,7 +2,7 @@
 
 > **6 décembre 2026.** Les anciens résultats et projections du dispositif retiré ne sont pas utilisables. Référence actuelle : série 13, vérifier [source.json](source.json) et la collection épinglée. Les contrôles de justesse, les oracles image/audio et les mesures directes restent distincts des performances physiques. Voir [AGENTS.md §6](../../AGENTS.md#6-optimisations-directes--preuve-sur-appareil).
 
-Correctif `rewindbox-jit.patch` (141 fichiers, +21196/−3065) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
+Correctif `rewindbox-jit.patch` (141 fichiers, +21389/−3095) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
 (tête de `master` au 21 novembre 2026).
 
 - **Source.** Archive « unified source » de la release, avec tous les sous-modules, vérifiée par son SHA-256 :
@@ -1317,7 +1317,23 @@ interface JIT 1, `jitArenaBytes=134217728`, export `_rewindbox_libretro_jit_inst
 0 import interdit, 0 nouveau symbole indéfini, `sourcePatchSha256` `2eec538a…`, validé par
 `libretro_source_collections.verify()`), 244 autres fichiers (dont `mednafen_psx_hw_libretro` `dc16c666…`
 Beetle PSX lot 13, `mednafen_psx_libretro` `6d18fbc9…` Beetle PSX SW lot 12 et `desmume_libretro` `d466d7e5…`)
-identiques octet pour octet à `16199256831`. Non livré en IPA, non mesuré sur iPhone.
+identiques octet pour octet à `16199256831`. Livré dans l'IPA privée **902** (`5e8d6bcc`, run `48152430135`) et
+mesuré sur iPhone A18 Pro (Mario Kart 7 EUR, 10×, `out=2000x2400`, `cpu=dynarmic`, `shader=jit`, `direct=600/600`,
+UUID `E6D4E555-DA01-38D8-950D-A0DF8A235A0E`, 43 fenêtres / 25 800 trames) : `34/43` fenêtres à `59,4–60,1` FPS
+(`20/21` fenêtres de course hors sonde soleil verrouillées à `60,0` FPS, `over33=0`, `p99=18,5–22,3` ms,
+`cpu=5,8–7,0` ms, `vk=1,68–1,94` ms, `dispatch_per_s=642–905/s`) ; seules baisses observées : 4 fenêtres de course
+avec sonde profondeur soleil (`55,8–58,1` FPS, `w42` `fin=2,05` ms, `p99=41,02` ms, `split[3]=0,75` ms) et 3 fenêtres
+de menus (`54,0–58,0` FPS, `w04` `gpu=18,53` ms, `split=3,94/13,85/0,73/0,00`, `drw=104`, surdessin mélangé 10×).
+
+Lot direct 12 (8 décembre 2026) — optimisations de production ciblées d'après les mesures iPhone IPA 902 (Lot 11) et l'audit Vulkan / shaders SPIR-V :
+- suppression du double `scheduler.Flush()` sur pré-mise en tampon D24S8 (`needs_midpass_flush` et voie non différée) et fusion de barrière `copyImage → DepthToBuffer` (`renderer_vulkan/{vk_render_manager.{h,cpp},vk_blit_helper.{h,cpp},vk_texture_runtime.{h,cpp}}`) :
+  ajout de `allow_flush` à `RenderManager::EndRendering(bool allow_flush = true)` et de `mark_midpass_flushed` dans `DeferredDepthCopy` afin que la voie `needs_midpass_flush` passe par `pending_depth_copies` + `on_end_rendering` (un seul `scheduler.Flush()` regroupant `endRenderPass + copyImage + DepthToBuffer`, au lieu d'un `pass_flush` isolé suivi d'un second `Flush()` sur la sonde soleil), même regroupement sur la voie non différée (`EndRendering(!want_d24s8_early_flush)`), réinitialisation de `same_split_streak` sur téléchargement non scindé dans `NoteD24S8DownloadOutcome`, et pré-acquisition du créneau (`AcquirePreStageSlot` / `RecordPreStageDepth`) permettant à `copyImage` de laisser `dst_image` en `eTransferDstOptimal` pour que `BlitHelper::DepthToBuffer(..., initial_layout)` le transitionne directement vers `eDepthStencilReadOnlyOptimal` (supprime une transition `eGeneral` + barrière intermédiaire et restreint la source d'étape à `eTransfer`) ;
+- déblocage de `early_alpha_test` sur matériaux éclairés à alpha constant et lectures `Previous.a`, découpage vivacité éclairage RGB vs alpha, pliage algébrique TEV alpha et conversion directe FP16 → `i32` (`shader/generator/{pica_fs_config.cpp,spv_fs_shader_gen.{h,cpp}}`) :
+  autorisation de `early_alpha_test` lorsque l'alpha TEV lit `PrimaryFragmentColor.a`/`SecondaryFragmentColor.a` sans Fresnel ni `shadow_alpha` (constante connue `1.0`/`0.0` initialisée avant `early_alpha_test`, permettant aux `41–73` dessins `alpha_test` par trame en course de sauter `WriteLighting()` + `WriteFog()` + TEV RGB sur les pixels rejetés) ainsi que lorsque les étapes RGB lisent `Previous.a` (conservation par étape dans `early_stage_alpha[6]`), séparation stricte `uses_{primary,secondary}_fragment_{rgb,alpha}` dans `pica_fs_config.cpp` et `spv_fs_shader_gen.{h,cpp}` (n'exécute plus l'éclairage diffus/spéculaire RGB, `spot_atten`/`dist_atten` ni les lumières `0..src_num-2` lorsque seul l'alpha d'éclairage est consommé, tout en préservant `lighting.enable` et la mise en page `FSConfig`), pliage algébrique exact des opérandes constants `0.0`/`1.0` dans `ComputeStageAlpha` (dont `Modulate(Texture0.a, 1.0) → Texture0.a` sans `OpFMul`/`OpFClamp`, plus constante `0.0` pour `Texture0` désactivée / `Texture3` inactive), conversion directe `OpConvertFToS(i32_id, half)` sans `FromColor` dans `WriteAlphaTestCondition` (avec `OpRound` garanti en FP16 pour exactitude 256/256), `1.0 - x` scalaire avant diffusion et réutilisation de `primary_color_raw` dans `WriteTevStage`/`AppendColorModifier`, et clamp scalaire avant diffusion pour `Dot3_RGB`/`Dot3_RGBA`.
+Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
+`rewindbox-jit.patch` (`patchSHA256` `220f759086b4b1c54ad0960db00b61a2f5c6a78f3f72b83568a0b24918652703`) et
+`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilation iOS demandée sur `Claude` (en attente). Non livré en
+IPA, non mesuré sur iPhone.
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
