@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "43e02a1a056c0a5b01b9eb6c7416b748500745a3",
-  "run": 48106359703,
-  "job": 147619073197,
+  "source": "d09f70b37559fb326bbbbfe8b624614727d8069c",
+  "run": 48165481691,
+  "job": 147829108909,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16190267384,
-  "name": "MeloNX-engine-43e02a1a056c0a5b01b9eb6c7416b748500745a3",
-  "bytes": 102424794,
-  "sha256": "87a243a93ff6e0de619c1299b71bdad88e03f50e24b2a484ea6b4da08c80a328",
-  "expiresAt": "2027-03-08T16:28:27Z",
+  "artifact": 16220845598,
+  "name": "MeloNX-engine-d09f70b37559fb326bbbbfe8b624614727d8069c",
+  "bytes": 102426577,
+  "sha256": "bbf002837a9dcecbb4d3460741b2d218ed4a141d23dbb1c25ad66b01f2308401",
+  "expiresAt": "2027-03-08T21:27:57Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "9e20755427e8da105231154246b6ba17bdc5e765b4b02f36e090fff3d6180a45",
+      "sha256": "51496d5b2913096a5250a60815934bb051d3cc4d0c83813167f84ad96b61062a",
       "bytes": 39886096
     },
     "iossimulator-arm64": {
-      "sha256": "39ad994e5afe41106d61462761054e37aa133469b9b9eddfac2f9daf05b8807c",
+      "sha256": "8b87688f2dc2fe58c9feb3afdf45d565107667b91165055f19ddd8342851eb08",
       "bytes": 40214312
     }
   },
   "identities": {
-    "ios-arm64": "c39d4761f46ba1bf3f333a84a475f65c64829c2ef21fb145ee91b25dc6d38b4d",
-    "iossimulator-arm64": "86facd20a52dddebaa721bf21585ee0730c75672e7fe018728a46319a45f6646"
+    "ios-arm64": "a312f53dc24e8018c21937ce81c5537c943cb09ce3889f219478758fce94b652",
+    "iossimulator-arm64": "d105557469ebac64132f797eab0208753e9b2dc3e11ec142f0289b86ab9016cb"
   },
-  "contractSha256": "fa5877dcc776cabc9ab70a4653ac421d4e5c1c0371923747b52d714fe07ee53f",
-  "resultSha256": "35cb3ef2e41d59b5a98e56af8b480d78dc60d4195b8a6a5ac1b4e6c1a17aba39",
-  "packagedFingerprint": "cb5595d641817e1841a3631e5d7f35c4df56ae876218ce51c151ea78fbaa1aea",
+  "contractSha256": "da558e9e19472c2ebe7129981a3a9d876cf0628dd5b8e4526ab411b9c7171c96",
+  "resultSha256": "2b1d8b1352a0d75cef1470282b1fd344780dca0ce19539fae307f6b86ea289c4",
+  "packagedFingerprint": "77c0f2a08f8e8a0b8d57d32df1990989a94dc50c61eb9cc4cd0bab8a92d57417",
   "replaces": {
-    "source": "716cd4c8238bb7708ff0026e4ac75e3d651e255f",
-    "run": 48093697126,
-    "artifact": 16184252564,
-    "packagedFingerprint": "5c52b82d0a3be1b4853e34908ad3cff8f8bd0b18f1ec9f5df4d84ca130c63a0f",
-    "reason": "Lots 25-26 (adapt_nxnative_hogwarts_shader_fixes + adapt_lazy_loadop_clear_and_tbdr_pass_reuse, adapted/inspired from open-source seedds/nxnative MIT License): Lot 25 (13 files, standalone build-smoke run 48102443376 passed on 1e3bc2a60): (1) SampleMask pass (Instruction.cs, FeatureFlags.cs, Decoder.cs, InstEmit.cs, Optimizer.cs) lowering 2,440 SAM/RAM zero-gradient cube shadow comparison regions across 97 pixel and 77 compute Hogwarts Legacy (0100F7E00C70E000) shaders to explicit LOD 0 + local result; (2) BindlessElimination.RecoverLocalMemoryHandles (BindlessElimination.cs, Optimizer.cs) recovering 55 buffer-texture fetches spilled through thread-local memory across 7 Hogwarts compute shaders; (3) GlobalToStorage.cs excluding embedded compiler literal bank c[1] from storage buffer bases; (4) InstEmitAluHelper.cs, InstEmitFloatArithmetic.cs, InstEmitFloatComparison.cs integer-bit Maxwell FP32 .FMZ (9 Ffma*/Fmul* forms) and comparison .FTZ denormal flush (10 Fcmp*/Fset*/Fsetp* forms) immune to Metal MTLMathModeFast; (5) SpirvDelegates.cs & SpirvGenerator.cs emitting GLSL.std.450 NMin/NMax/NClamp (Metal precise::min/max/clamp matching Maxwell FMNMX on NaN) and guarding EarlyFragmentTests against DepthReplacing; (6) DiskCacheHostStorage.cs bumping UnscrubbedCodeGenVersion (+1) for one-time host SPIR-V refresh. Lot 26 (6 already-prepared Vulkan files: FramebufferParams.cs, RenderPassHolder.cs, PipelineBase.cs, PipelineFull.cs, VulkanRenderer.cs, BufferHolder.cs): native Apple Silicon TBDR AttachmentLoadOp.Clear (MTLLoadActionClear) lazy-clear folding via lazily cached render-pass-compatible VkRenderPass clear variants, immediate _framebuffer.Get(Cbs) dependency registration, ordering flushes on EndRenderPass/barriers, and EndActiveRenderPassDelegate preserving folded clears across SetBufferData/ClearBuffer/CopyBuffer/BeginQuery. Checked: control_source round-trip parity (13+6 files), ORDER (216), contract helpers (70 checks), LF parity (602 checks), dependency recovery (24 checks), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48106359703). Not yet delivered or validated on physical iPhone."
+    "source": "43e02a1a056c0a5b01b9eb6c7416b748500745a3",
+    "run": 48106359703,
+    "artifact": 16190267384,
+    "packagedFingerprint": "cb5595d641817e1841a3631e5d7f35c4df56ae876218ce51c151ea78fbaa1aea",
+    "reason": "Lot 27 (adapt_shader_fixes_lean_compute_priority_and_launch_speed, 9 already-changed files, 0 new upstream files, addressing IPA 902 Hogwarts Legacy segment 6 and SSBU launch regression): (1) Optimizer.cs: fix Lot 25 TryLowerSampleMaskComparison NRE (1/2,419 Hogwarts shaders) by clearing extra dests and shrinking _dests to length 1 before TurnIntoCopy plus null guard in SampleMaskSourceLane; (2) BindlessElimination.cs: recover spilled local-memory single-cbuf handles for ImageLoad/ImageStore/ImageAtomic TextureBuffer accesses (fixing the 10 remaining ImageStore TextureBuffer Bindless warnings) with UnwrapCopies/UnwrapLocalMemoryLoad and strict single-cbuf guard; (3) InstEmitFloatArithmetic.cs, InstEmitFloatComparison.cs, DiskCacheHostStorage.cs: remove heavy per-instruction .FMZ/.FTZ bitcast IR expansion (root cause of SSBU launch slowdown, 17.4 GiB Hogwarts translation garbage, 15.2 s GC pauses and 206.5 ms average MTLLibrary compile) while retaining all zero-overhead Lot 25 fixes (SampleMask, RecoverLocalMemoryHandles, GlobalToStorage c[1], GlslNMin/NMax/NClamp, EarlyFragmentTests/DepthReplacing) + SpirvNanScrub and bumping UnscrubbedCodeGenVersion to 7353 + 0x5242_0004 for clean one-time cache refresh; (4) ShaderCollection.cs: mirror graphics draw-wait priority tracking for compute pipelines (_computePipelineScheduledCompiles, _initialComputeWarmUpTask, ResolveScheduledComputeCompile, promotion + WaitForPipelineAtDraw(task, head)), targeting the 7,568 ms compute stall; (5) BackgroundCompilationScheduler.cs: trim SkippableDrawWait (CapMs=1, ElapsedShare=16) targeting 98%-failing brief waits (524.4 ms wasted); (6) ThreadedProgram.cs & ParallelDiskCacheLoader.cs: lock-free _publishedLinkStatus fast path in CheckProgramLink, Vulkan-only 32-entry validation queue with 8-program non-blocking cushion (targeting 2,045 sync ProgramCheckLink waits = 2,815 ms on Hogwarts and ~12.6k cache on SSBU), and ThreadCount capped at Math.Clamp(ProcessorCount - 1, 2, 4) (4 on 6-core A18 Pro). Checked: control_source round-trip parity (9 files), ORDER (217), contract helpers (70 checks), LF parity (602 checks), dependency recovery (24 checks), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48165481691, 10m21s). Not yet delivered or validated on physical iPhone."
   }
 }
