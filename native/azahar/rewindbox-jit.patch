@@ -1513,7 +1513,7 @@ index 22ec0ec..3b92c83 100644
  
  }  // namespace Dynarmic::Backend::Arm64
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_memory.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
-index 339e2c5..827b1f8 100644
+index 339e2c5..2945661 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
 @@ -5,6 +5,7 @@
@@ -1807,7 +1807,7 @@ index 339e2c5..827b1f8 100644
          code.B(*end);
      });
  
-@@ -445,6 +658,102 @@ void InlinePageTableEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx
+@@ -445,6 +658,120 @@ void InlinePageTableEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx
  template<size_t bitsize>
  void InlinePageTableEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
      auto args = ctx.reg_alloc.GetArgumentInfo(inst);
@@ -1817,7 +1817,21 @@ index 339e2c5..827b1f8 100644
 +    // RewindBox: store WZR/XZR directly when writing immediate zero (avoids allocating a GPR
 +    // and emitting MOV reg, #0).
 +    if constexpr (bitsize <= 64) {
-+        if (args[2].IsImmediate() && args[2].GetImmediateAsU64() == 0) {
++        const auto is_imm_zero = [&]() -> bool {
++            if (!args[2].IsImmediate()) {
++                return false;
++            }
++            if constexpr (bitsize == 8) {
++                return args[2].GetImmediateU8() == 0;
++            } else if constexpr (bitsize == 16) {
++                return args[2].GetImmediateU16() == 0;
++            } else if constexpr (bitsize == 32) {
++                return args[2].GetImmediateU32() == 0;
++            } else {
++                return args[2].GetImmediateU64() == 0;
++            }
++        };
++        if (is_imm_zero()) {
 +            auto Xaddr = ctx.reg_alloc.ReadX(args[1]);
 +            if (!InlinePageTablePreservesNZCV<bitsize>(ctx)) {
 +                ctx.reg_alloc.SpillFlags();
@@ -1889,7 +1903,11 @@ index 339e2c5..827b1f8 100644
 +                    ctx.fpsr.EmitSpillRaw();
 +                }
 +                code.MOV(Xscratch0, Xaddr);
-+                code.FMOV(Xscratch1, oaknut::DReg{val_idx});
++                if constexpr (bitsize == 32) {
++                    code.FMOV(Wscratch1, oaknut::SReg{val_idx});
++                } else {
++                    code.FMOV(Xscratch1, oaknut::DReg{val_idx});
++                }
 +                EmitRelocation(code, ctx, WrappedWriteMemoryLinkTarget(bitsize));
 +                if (spill_fpsr) {
 +                    oaknut::Label resume;
@@ -1910,7 +1928,7 @@ index 339e2c5..827b1f8 100644
      auto Xaddr = ctx.reg_alloc.ReadX(args[1]);
      auto Rvalue = [&] {
          if constexpr (bitsize == 128) {
-@@ -453,18 +762,27 @@ void InlinePageTableEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ct
+@@ -453,18 +780,27 @@ void InlinePageTableEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ct
              return ctx.reg_alloc.ReadReg<std::max<std::size_t>(bitsize, 32)>(args[2]);
          }
      }();
@@ -1943,7 +1961,7 @@ index 339e2c5..827b1f8 100644
          if constexpr (bitsize == 128) {
              code.MOV(Xscratch0, Xaddr);
              code.MOV(Q0.B16(), Rvalue.B16());
-@@ -479,7 +797,14 @@ void InlinePageTableEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ct
+@@ -479,7 +815,14 @@ void InlinePageTableEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ct
          if (ordered) {
              code.DMB(oaknut::BarrierOp::ISH);
          }
@@ -1959,7 +1977,7 @@ index 339e2c5..827b1f8 100644
          code.B(*end);
      });
  
-@@ -535,6 +860,8 @@ void FastmemEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::In
+@@ -535,6 +878,8 @@ void FastmemEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::In
      const bool ordered = IsOrdered(args[2].GetImmediateAccType());
      ctx.fpsr.Spill();
      ctx.reg_alloc.SpillFlags();
@@ -1968,7 +1986,7 @@ index 339e2c5..827b1f8 100644
      RegAlloc::Realize(Xaddr, Rvalue);
  
      SharedLabel fallback = GenSharedLabel(), end = GenSharedLabel();
-@@ -585,6 +912,8 @@ void FastmemEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::I
+@@ -585,6 +930,8 @@ void FastmemEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::I
      const bool ordered = IsOrdered(args[3].GetImmediateAccType());
      ctx.fpsr.Spill();
      ctx.reg_alloc.SpillFlags();
