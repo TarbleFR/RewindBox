@@ -1253,8 +1253,18 @@ Lot direct 9 (8 décembre 2026) — optimisations de production transversales Dy
 - audio DSP HLE et réveil fence Vulkan (`src/audio_core/{interpolate.cpp,codec.cpp,hle/source.cpp}`, `src/citra_libretro/libretro_vk.cpp`) :
   suppression de la lecture inutile `sample_at(inputi + 2)` et parcours séquentiel par itérateur `std::deque` avec paire `(x0, x1)` en cache dans `AudioInterp::None`/`Linear` (bit-à-bit identique vérifié sur 5 000 cas limites aléatoires), écritures séquentielles par itérateur dans `DecodeADPCM`/`DecodePCM8`/`DecodePCM16` et le rafraîchissement PCM16 de `Source::GenerateFrame`, et publication de `gpu_tick` + `free_cv.notify_all()` avant `device.resetFences(fence)` dans `MasterSemaphoreLibRetro::WaitThread`.
 Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
-`rewindbox-jit.patch` (`patchSHA256` `84fd36b60907a6f93db5b890a5043e3325516e2c431a1622ac0f46b4337b8431`) et
-`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilation iOS demandée sur `Claude` (`[libretro-source-cores]`, sans IPA).
+`rewindbox-jit.patch` (`patchSHA256` `da45dc6cc6b773ee5769c24cc23b7088fedae59fd59a99ee5f51a4a5e876913d`) et
+`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilé pour iOS sur `Claude` (commit `4ea122b58`,
+run [48094358416](https://github.com/TarbleFR/RewindBox/actions/runs/48094358416), `14m54s`, 0 erreur et
+0 avertissement compilateur dans les 15 fichiers modifiés) et épinglé dans `COLLECTIONS` : collection **`16184192347`**
+(`LibretroCores-4ea122b584419af69a27c3cfb823ff21eb4ac4ca`, `56 770 546` o, SHA-256
+`c21a0c116089050390d3809ba43261750bdafb396d651357775a546bde0b0bd6`), `azahar_libretro`
+`e3826c5b9c34c2de06c84ffecdaa5ab55de173c54bffe18b3cdc18087f49cd79` (`17 465 968` o, Mach-O `arm64`, iOS `14.0.0`,
+interface JIT 1, `jitArenaBytes=134217728`, export `_rewindbox_libretro_jit_install`, 5/5 chaînes
+attendues, 0 import interdit, `sourcePatchSha256` `da45dc6c…`, validé par `libretro_source_collections.verify()`),
+244 autres fichiers (dont `mednafen_psx_hw_libretro` `6973f968…` Beetle PSX lot 11, `mednafen_psx_libretro`
+`43aff257…` et `desmume_libretro` `d466d7e5…`) identiques octet pour octet à `16181405589`. Non livré en IPA,
+non mesuré sur iPhone.
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
