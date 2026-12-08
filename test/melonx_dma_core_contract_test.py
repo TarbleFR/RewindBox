@@ -1210,7 +1210,11 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_index_draw_range.py',
                                                      # After IPA 895: every free occlusion query of the pool is reset
                                                      # ahead (every title with occlusion queries).
-                                                     'build-utils/melonx/adapt_query_prereset_pool.py'} and
+                                                     'build-utils/melonx/adapt_query_prereset_pool.py',
+                                                     # After IPA 898 (lot 15): paged SOH mirror pending data,
+                                                     # incremental texture-array attachments, compute binding
+                                                     # persistence, and pass-preserving buffer ops (every title).
+                                                     'build-utils/melonx/adapt_mirror_pages_and_pass_paths.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1337,7 +1341,8 @@ if not args.helpers_only:
     # adapt_index_draw_range joins them (340); IndexBufferState.cs joins the prepared members (258), PipelineBase.cs is
     # a member already.
     # adapt_query_prereset_pool joins them (341); PipelineFull.cs is a member already.
-    check(len(frozen['preparationInputs']) == 341 and len(frozen['preparedMembers']) == 258, 'Wrong final composition')
+    # adapt_mirror_pages_and_pass_paths joins them (342); all seven files are members already.
+    check(len(frozen['preparationInputs']) == 342 and len(frozen['preparedMembers']) == 258, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and

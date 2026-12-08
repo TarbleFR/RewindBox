@@ -225,7 +225,8 @@
   "build-utils/melonx/adapt_native_opus.py",
   "build-utils/melonx/adapt_gpu_residual_allocations.py",
   "build-utils/melonx/adapt_index_draw_range.py",
-  "build-utils/melonx/adapt_query_prereset_pool.py"
+  "build-utils/melonx/adapt_query_prereset_pool.py",
+  "build-utils/melonx/adapt_mirror_pages_and_pass_paths.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
