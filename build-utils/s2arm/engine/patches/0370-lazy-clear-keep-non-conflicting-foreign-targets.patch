@@ -1,5 +1,5 @@
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index ce1635543..39d6bd624 100644
+index 3d2898b8e..726326a8a 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
 @@ -4073,7 +4073,9 @@ static void alias_dead_views(void);
@@ -33,7 +33,7 @@ index ce1635543..39d6bd624 100644
      memset(g_zskip_cand_ok, 0, sizeof g_zskip_cand_ok);
      g_enc_mode = clear_only; g_pass_swrite = 0; memset(g_fb_dirty, 0, sizeof g_fb_dirty); g_fb_loaded = 0;
      if (!R.has_rt) { RED_ONCE(3, "no render target set before the draw"); return nil; }
-@@ -25759,6 +25767,62 @@ static void lc_land_tex(const tex_t *t1, const tex_t *t2, uint32_t why) {
+@@ -25767,6 +25775,62 @@ static void lc_land_tex(const tex_t *t1, const tex_t *t2, uint32_t why) {
      lc_land_groups(run, nr, why);
      if (nk) { memcpy(g_lc, keep, (size_t)nk * sizeof keep[0]); g_nlc = nk; }
  }
@@ -96,7 +96,7 @@ index ce1635543..39d6bd624 100644
  // SetRenderTargets with clears pending and no draw since: the clears wait instead of opening a pass
  static void lc_push(void) {
      if (g_nlc == LC_MAX) lc_land_why(RB_LC_WHY_FULL);   // RewindBox (lean 0329): the cause, for [rb-lc-why]
-@@ -25795,9 +25859,11 @@ static int rb_lc_would_take(void) {
+@@ -25803,9 +25867,11 @@ static int rb_lc_would_take(void) {
      return 0;
  }
  static void rb_lc_sampled_note(int s) { g_rb_lc_cause = s == 1 ? RB_LC_WHY_NOPROG : s == 2 ? RB_LC_WHY_BINDLESS : RB_LC_WHY_SAMPLED; if (s >= 1 && s <= 3 && rb_lc_would_take()) g_rb_lc_attach[s - 1]++; }
@@ -109,7 +109,7 @@ index ce1635543..39d6bd624 100644
      for (int gi = g_nlc - 1; gi >= 0; gi--) { lc_group *g = &g_lc[gi];
          for (int i = 0; i < 8; i++) if (g->clear_c[i])
              for (int j = 0; j < R.rt.n && j < 8; j++) if (R.rt.color[j] && !rt_dup_slot(&R.rt, j) && !nvn_fmt_bc(R.rt.color[j]->d.format) && lc_same(&g->rt, i, &R.rt, j)) {
-@@ -25807,6 +25873,13 @@ static void lc_take(NvProg *pr) {
+@@ -25815,6 +25881,13 @@ static void lc_take(NvProg *pr) {
              if (g->clear_d) { if (!R.clear_d) { R.clear_d = 1; R.cd = g->cd; } g->clear_d = 0; }
              if (g->clear_s) { if (!R.clear_s) { R.clear_s = 1; R.cs = g->cs; } g->clear_s = 0; }
              g_lc_taken++; } }
@@ -123,7 +123,7 @@ index ce1635543..39d6bd624 100644
      lc_land_why(RB_LC_WHY_FOREIGN);   // RewindBox (lean 0329): clears of other subresources, for [rb-lc-why]
  }
  // The operations a waiting clear can wait across: they neither read nor write textures
-@@ -26523,7 +26596,9 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
+@@ -26531,7 +26604,9 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
      draw_impl(dw,di);
      g_rb_shadow_draw_ok=saved;
  }
@@ -133,7 +133,7 @@ index ce1635543..39d6bd624 100644
      int prior_rs_scope __attribute__((cleanup(rs_restore_draw_scope))) = g_rs_native_draw;
      if (rs_on() && rs_retain_on()) {
          int special = g_geo_program || g_mtk.on || S.tf_on || S.rast_discard ||
-@@ -26531,7 +26606,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+@@ -26539,7 +26614,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
          NvProg *program = !special && S.prog ? prog_get(S.prog) : nil;
          if (!rs_prepare_work(program, 0)) return;
      }
@@ -142,7 +142,7 @@ index ce1635543..39d6bd624 100644
      g_udc_precise = 0;   // only this draw's own udc_note_draw may cover its encode (a draw that returned without encoding leaves no stale cover)
      g_udc_lmap = NULL; g_udc_fsfn = 0;   // the output map is this draw's own too: the one a previous (on-chip read / merged) draw used must not judge the next pass's lookahead (pass_color_unwritten) or a geometry / tessellation draw's writes (11-06 TotK: tiled lights black outside the lit tiles)
      g_draw_binst = (uint32_t)(dw ? dw->base_instance : di ? di->base_instance : 0);   // c0 + 0x644 of the stages that read the driver segment (encode_args)
-@@ -26539,6 +26614,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+@@ -26547,6 +26622,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
          NvProg *geometry_program = prog_get(S.prog);
          if (geometry_program && geometry_program->sh[2] && geometry_program->sh[2]->geo_vertices) {
              if ((dw && dw->mdi_cnt && !mdi_live(dw->mdi_cnt, dw->mdi_i)) || (di && di->mdi_cnt && !mdi_live(di->mdi_cnt, di->mdi_i))) return;
@@ -150,7 +150,7 @@ index ce1635543..39d6bd624 100644
              if (!g_enc && !g_gr.active) rb_mdx_ahead();   // RewindBox (patch 0072): before the geometry draw's pass (not inside a geometry run, whose lanes a compute would end)
              draw_widen(geometry_program, dw, di); geo_draw(geometry_program, dw, di); return;
          }
-@@ -26560,13 +26636,20 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+@@ -26568,13 +26644,20 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
          }
      }
      draw_gs_check(pr);   // a geometry stage left with no function (see prog_fold_gs)
@@ -173,7 +173,7 @@ index ce1635543..39d6bd624 100644
      if (!mdx_on && !g_enc) rb_mdx_ahead();   // RewindBox (patch 0072): the pass's masked multi-draws copied before it opens, and before this draw's own GPU copies (tba_prepare, ixc_run): the masking's compute lands the deferred inline updates (enc_c_begin -> ubd_land_compute), which moves g_wr_epoch and would leave the copies made before it stale
      tba_prepare(pr->sh[0], pr->sh[1], pr->sh[2], pr->sh[3], pr->sh[4], 0);   // #309: unaligned buffer textures read as 2D rows, copied on the GPU before this draw (see tba_ent)
      if (ixc_wanted(dw, di) && !ixc_find(dw, di)) ixc_run(dw, di);   // indirect quads / fans / 8-bit indices: converted on the GPU before the render pass, at their own place in the replay (see ixc_run)
-@@ -26610,6 +26693,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+@@ -26618,6 +26701,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
      // aborted inside Metal (10-26 test device 2, cold run, frame 1758: SIGABRT under pso_get_ right after two such draws)
      { int prim = dw ? dw->prim : di->prim;
        if (prim == 14) {   // S2Arm tessellation: patches（曲面细分）

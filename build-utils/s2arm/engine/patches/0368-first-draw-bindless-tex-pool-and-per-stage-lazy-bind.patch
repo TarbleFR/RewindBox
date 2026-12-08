@@ -35,7 +35,7 @@ index d9e2eebce..3caa32a9b 100644
          } else valid = 0;
      }
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index c906cc828..6f936f7bb 100644
+index c906cc828..2bad78f1e 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
 @@ -13237,9 +13237,20 @@ static int rb_first_stage_ro(NSDictionary *j, int stage) {
@@ -62,33 +62,29 @@ index c906cc828..6f936f7bb 100644
          if ([k isEqual:@"samp_pool"]) {
              t=b[@"elem"];
              if (![t isEqual:@"sampler"]) return 0;
-@@ -13742,11 +13753,25 @@ static int rb_program_stage_resident(NSString *key, NSString *stage, int depth)
+@@ -13742,11 +13753,21 @@ static int rb_program_stage_resident(NSString *key, NSString *stage, int depth)
      return resident;
  }
  static const prog_t *g_rb_first_live, *g_rb_first_snap;
 +static const prog_t *g_rb_first_st_live[2], *g_rb_first_st_snap[2];
 +static const prog_t g_rb_first_pair_prog;
 +static int g_rb_first_mat;
-+static void rb_first_materialize_pair(void);
++static const prog_t *rb_first_materialize_pair(void);
++static const prog_t *rb_first_stage_snap_for(const prog_t *cp);
  static int rb_first_still_bound(const prog_t *cp);
  static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only on the submit thread
 +    if (cp==&g_rb_first_pair_prog) {
-+        rb_first_materialize_pair();
-+        cp=S.prog;
++        cp=rb_first_materialize_pair();
 +        if (!cp || cp==&g_rb_first_pair_prog) return nil;
 +    }
      if (cp==g_rb_first_live && cp && g_rb_first_snap &&
          (cp->serial!=g_rb_first_snap->serial || cp->magic!=MAGIC('P','R','O','G')) &&
          rb_first_still_bound(cp)) cp=g_rb_first_snap;
-+    else if (cp) for (int st=0;st<2;st++) {
-+        if (cp==g_rb_first_st_live[st] && g_rb_first_st_snap[st] &&
-+            (cp->serial!=g_rb_first_st_snap[st]->serial || cp->magic!=MAGIC('P','R','O','G')) &&
-+            !g_look && S.bst[st]==cp && S.bser[st]==g_rb_first_st_snap[st]->serial) { cp=g_rb_first_st_snap[st]; break; }
-+    }
++    else if (cp && (g_rb_first_st_snap[0] || g_rb_first_st_snap[1])) cp=rb_first_stage_snap_for(cp);
      prog_t *p = (prog_t *)cp;
      uint64_t gen = g_ser_gen;
      if (p == g_prog_last_ptr && p->serial == g_prog_last_serial && gen == g_prog_last_gen && g_prog_last) return g_prog_last;
-@@ -15481,6 +15506,61 @@ static const prog_t *rb_first_bind_snapshot(const prog_t *p, int stages) {
+@@ -15481,6 +15502,61 @@ static const prog_t *rb_first_bind_snapshot(const prog_t *p, int stages) {
      prog_keys_put(snap,keys,ok);
      return snap;
  }
@@ -150,7 +146,7 @@ index c906cc828..6f936f7bb 100644
  static void rb_look_before_load(const prog_t *p);   // RewindBox (patch 0085): defined after the lookahead (pso_predict_rest_)
  static const prog_t *bind_stages(const prog_t *p, int stages) {
      // A program binds only the stages it has shaders for: Taiko no Tatsujin (0100383012646000, 10-30) makes one program per stage and binds each with
-@@ -15500,11 +15580,21 @@ static const prog_t *bind_stages(const prog_t *p, int stages) {
+@@ -15500,23 +15576,38 @@ static const prog_t *bind_stages(const prog_t *p, int stages) {
      } else
      if (p) {
          if (p==g_rb_first_live && g_rb_first_snap && p->serial!=g_rb_first_snap->serial) g_rb_first_live=g_rb_first_snap=NULL;
@@ -175,7 +171,17 @@ index c906cc828..6f936f7bb 100644
      }   // RewindBox (patch 0085): rb_look_before_load
      for (int st = 0; st < 5; st++) if (stages >> st & 1) { S.bst[st] = p; S.bser[st] = p ? p->serial : 0; }
      // A stage this bind leaves alone still names the program of an earlier bind, maybe from an earlier submission: the game may have finalized or reused that object since, and
-@@ -15517,6 +15607,8 @@ static const prog_t *bind_stages(const prog_t *p, int stages) {
+     // reading it gave prog_get garbage (Diablo III, 10-26 cold run: keys_hash read a control pointer 0x20200ffffffff and crashed; the stage's program was gone, its pointer kept)
+     for (int st = 0; st < 5; st++) { const prog_t *q = S.bst[st];
+         if (q && !(q->magic == MAGIC('P', 'R', 'O', 'G') && q->serial == S.bser[st])) {
+-            S.bst[st] = prog_by_serial(S.bser[st]);
+-            static unsigned n; if (!n++ || !(n & (n - 1))) MLOG("stage %d keeps a program %p finalized or reused since its bind: its shaders are taken by the bind-time serial %llu (%u times so far)", st, (const void *)q, (unsigned long long)S.bser[st], n); } }
++            if (st < 2 && q == g_rb_first_st_live[st] && g_rb_first_st_snap[st] && S.bser[st] == g_rb_first_st_snap[st]->serial)
++                S.bst[st] = g_rb_first_st_snap[st];
++            else {
++                S.bst[st] = prog_by_serial(S.bser[st]);
++                static unsigned n; if (!n++ || !(n & (n - 1))) MLOG("stage %d keeps a program %p finalized or reused since its bind: its shaders are taken by the bind-time serial %llu (%u times so far)", st, (const void *)q, (unsigned long long)S.bser[st], n); } } }
+     const prog_t *v = S.bst[0] ? S.bst[0] : S.bst[4];   // an NVN2 program with a mesh stage (at 4, nvn2_cmd.h) has no vertex stage (interface contract item 5)
      if (!v) return NULL;
      int same = 1; for (int st = 1; st < 5; st++) if (S.bst[st] && S.bst[st] != v) same = 0;
      if (same && S.bst[1] == v) return v;
@@ -184,23 +190,32 @@ index c906cc828..6f936f7bb 100644
      prog_t *cp = g_bind_cache.cp; const prog_t *(*ck)[5] = g_bind_cache.ck; uint64_t (*cs)[5] = g_bind_cache.cs; int ncp = g_bind_cache.ncp;
      for (int i = 0; i < ncp; i++) {
          int hit = 1; for (int st = 0; st < 5 && hit; st++) hit = ck[i][st] == S.bst[st] && (!S.bst[st] || cs[i][st] == S.bst[st]->serial);
-@@ -15535,6 +15627,15 @@ static const prog_t *bind_stages(const prog_t *p, int stages) {
+@@ -15535,6 +15626,24 @@ static const prog_t *bind_stages(const prog_t *p, int stages) {
      { static int once; if (!once++) MLOG("per-stage program binding: first combined program (vertex %s fragment %s)", o->sh[0] ? o->sh[0]->key : "-", o->sh[1] ? o->sh[1]->key : "-"); }
      return &cp[i];
  }
-+static void rb_first_materialize_pair(void) {
-+    if (S.prog != &g_rb_first_pair_prog || g_rb_first_mat) return;
++static const prog_t *rb_first_stage_snap_for(const prog_t *cp) {
++    if (!g_look) for (int st = 0; st < 2; st++) {
++        if (cp == g_rb_first_st_live[st] && g_rb_first_st_snap[st] &&
++            (cp->serial != g_rb_first_st_snap[st]->serial || cp->magic != MAGIC('P', 'R', 'O', 'G')) &&
++            S.bst[st] == cp && S.bser[st] == g_rb_first_st_snap[st]->serial) return g_rb_first_st_snap[st];
++    }
++    return cp;
++}
++static const prog_t *rb_first_materialize_pair(void) {
++    if (S.prog != &g_rb_first_pair_prog || g_rb_first_mat) return S.prog;
 +    g_rb_first_mat = 1;
 +    S.prog = bind_stages(NULL, 0);
 +    g_pso_dirty = 1;
 +    g_rb_first_mat = 0;
 +    g_rb_first_st_live[0] = g_rb_first_st_live[1] = NULL;
 +    g_rb_first_st_snap[0] = g_rb_first_st_snap[1] = NULL;
++    return S.prog;
 +}
  // S.prog after S was copied back from a saved state (the precompile prediction, the fusion probe and redraw, deferred draws). A combined program is a slot of the ring above, and binds
  // replayed after the save can give the slot the saved pointer names to another combination. AI: THE SOMNIUM FILES (Unity 2017.4) binds its vertex and fragment programs apart; the
  // prediction over a 280-draw submission (pso_predict_rest) made more than NCMP combinations, and the draw after it ran Legacy Shaders/VertexLit's shadow vertex shader with
-@@ -15546,6 +15647,9 @@ static void prog_resolve(void) {
+@@ -15546,6 +15655,9 @@ static void prog_resolve(void) {
  }
  static void state_reset(void) {
      memset(&S, 0, sizeof S);
@@ -210,7 +225,7 @@ index c906cc828..6f936f7bb 100644
      g_pso_dirty = g_dss_dirty = 1;
      for (int i = 0; i < 8; i++) S.blend[i] = (blend_st){i, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO, NVN_BLEND_EQUATION_ADD, NVN_BLEND_EQUATION_ADD};
      S.color = (color_st){0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS}; S.chmask.mask = 0xffffffffu;
-@@ -21264,7 +21368,7 @@ static void rt_sub(const p_set_rt *r, int k, uint64_t *ser, int *lv, int *sl);
+@@ -21264,7 +21376,7 @@ static void rt_sub(const p_set_rt *r, int k, uint64_t *ser, int *lv, int *sl);
  //   (shader_get), and on the submit thread at that. Super Mario Party (11-02, pso_1102, frame 953): a lookahead through prog_get loaded the libraries of the rest of the submission
  //   first, the first draw's wait came to 8.5 s and the frame to 38 s (68 libraries)
  static __unsafe_unretained NvProg *prog_peek_jobs(const prog_t *p, int referenced) {
@@ -219,7 +234,7 @@ index c906cc828..6f936f7bb 100644
      __unsafe_unretained NvProg *have = p->serial ? serial_get(p->serial) : nil;
      if (have) return have;
      int ok = p->nstage > 0, dz = atomic_load(&g_depth_zero), nm = 0, nu = 0; NSString *mk[6]; int ms[6]; unsigned ui[6]; char uk[6][17];
-@@ -26271,6 +26375,51 @@ static int rb_first_library_pair(rb_material_pair pair, NSString * __strong cons
+@@ -26271,6 +26383,51 @@ static int rb_first_library_pair(rb_material_pair pair, NSString * __strong cons
      return 1;
  }
  static int rb_first_skip_libraries(const p_draw_idx *di) {
@@ -271,7 +286,7 @@ index c906cc828..6f936f7bb 100644
      const prog_t *p=g_rb_first_snap;
      if (!p || S.prog!=g_rb_first_live || S.bst[0]!=S.prog || S.bst[1]!=S.prog ||
          S.bser[0]!=p->serial || S.bser[1]!=p->serial) return 0;
-@@ -26319,11 +26468,12 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di);
+@@ -26319,11 +26476,12 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di);
  static void draw(const p_draw *dw, const p_draw_idx *di) {
      RB_PH_SCOPE(RB_PH_DRAW);   // RewindBox (lean 0329): [rb-submit-phases], to every return
      p_draw_idx shape;
