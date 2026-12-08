@@ -13,10 +13,53 @@ index b234cd2..495cd2b 100644
      find_path(MACH_EXC_DEFS_DIR "mach/mach_exc.defs")
      if (NOT MACH_EXC_DEFS_DIR)
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.cpp
-index bbdf925..f1c367a 100644
+index bbdf925..786b593 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.cpp
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.cpp
-@@ -158,6 +158,11 @@ static void* EmitExclusiveWriteCallTrampoline(oaknut::CodeGenerator& code, const
+@@ -53,13 +53,19 @@ static void* EmitWrappedReadCallTrampoline(oaknut::CodeGenerator& code, T* this_
+     constexpr u64 save_regs = ABI_CALLER_SAVE & ~ToRegList(Xscratch0);
+ 
+     void* target = code.xptr<void*>();
+-    ABI_PushRegisters(code, save_regs, 0);
++    ABI_PushRegisters(code, save_regs, 16);
++    // RewindBox: preserve host NZCV across cold page-table fallback calls so inline page-table
++    // reads/writes do not have to spill live flags on the hot path.
++    code.MRS(Xscratch2, oaknut::SystemReg::NZCV);
++    code.STR(Xscratch2, SP, 0);
+     code.LDR(X0, l_this);
+     code.MOV(X1, Xscratch0);
+     code.LDR(Xscratch0, l_addr);
+     code.BLR(Xscratch0);
+     code.MOV(Xscratch0, X0);
+-    ABI_PopRegisters(code, save_regs, 0);
++    code.LDR(Xscratch2, SP, 0);
++    code.MSR(oaknut::SystemReg::NZCV, Xscratch2);
++    ABI_PopRegisters(code, save_regs, 16);
+     code.RET();
+ 
+     code.align(8);
+@@ -108,13 +114,18 @@ static void* EmitWrappedWriteCallTrampoline(oaknut::CodeGenerator& code, T* this
+     constexpr u64 save_regs = ABI_CALLER_SAVE;
+ 
+     void* target = code.xptr<void*>();
+-    ABI_PushRegisters(code, save_regs, 0);
++    ABI_PushRegisters(code, save_regs, 16);
++    // RewindBox: preserve host NZCV across cold page-table fallback calls.
++    code.MRS(Xscratch2, oaknut::SystemReg::NZCV);
++    code.STR(Xscratch2, SP, 0);
+     code.LDR(X0, l_this);
+     code.MOV(X1, Xscratch0);
+     code.MOV(X2, Xscratch1);
+     code.LDR(Xscratch0, l_addr);
+     code.BLR(Xscratch0);
+-    ABI_PopRegisters(code, save_regs, 0);
++    code.LDR(Xscratch2, SP, 0);
++    code.MSR(oaknut::SystemReg::NZCV, Xscratch2);
++    ABI_PopRegisters(code, save_regs, 16);
+     code.RET();
+ 
+     code.align(8);
+@@ -158,6 +169,11 @@ static void* EmitExclusiveWriteCallTrampoline(oaknut::CodeGenerator& code, const
  A32AddressSpace::A32AddressSpace(const A32::UserConfig& conf)
          : AddressSpace(conf.code_cache_size)
          , conf(conf) {
@@ -28,7 +71,7 @@ index bbdf925..f1c367a 100644
      EmitPrelude();
  }
  
-@@ -176,7 +181,9 @@ IR::Block A32AddressSpace::GenerateIR(IR::LocationDescriptor descriptor) const {
+@@ -176,7 +192,9 @@ IR::Block A32AddressSpace::GenerateIR(IR::LocationDescriptor descriptor) const {
          Optimization::DeadCodeElimination(ir_block);
      }
      Optimization::IdentityRemovalPass(ir_block);
@@ -38,7 +81,74 @@ index bbdf925..f1c367a 100644
  
      return ir_block;
  }
-@@ -323,7 +330,12 @@ void A32AddressSpace::EmitPrelude() {
+@@ -234,6 +252,10 @@ void A32AddressSpace::EmitPrelude() {
+         }
+         if (conf.fastmem_pointer) {
+             code.MOV(Xfastmem, *conf.fastmem_pointer);
++        } else if (fast_dispatch_table) {
++            // RewindBox: reuse the idle Xfastmem callee-saved register to hold the
++            // fast_dispatch_table base pointer on non-fastmem hosts (iOS).
++            code.MOV(Xfastmem, mcl::bit_cast<u64>(fast_dispatch_table.get()));
+         }
+ 
+         if (conf.HasOptimization(OptimizationFlag::ReturnStackBuffer)) {
+@@ -273,6 +295,10 @@ void A32AddressSpace::EmitPrelude() {
+         }
+         if (conf.fastmem_pointer) {
+             code.MOV(Xfastmem, *conf.fastmem_pointer);
++        } else if (fast_dispatch_table) {
++            // RewindBox: reuse the idle Xfastmem callee-saved register to hold the
++            // fast_dispatch_table base pointer on non-fastmem hosts (iOS).
++            code.MOV(Xfastmem, mcl::bit_cast<u64>(fast_dispatch_table.get()));
+         }
+ 
+         if (conf.HasOptimization(OptimizationFlag::ReturnStackBuffer)) {
+@@ -306,7 +332,7 @@ void A32AddressSpace::EmitPrelude() {
+ 
+     prelude_info.return_to_dispatcher = code.xptr<void*>();
+     {
+-        oaknut::Label l_this, l_addr;
++        oaknut::Label l_this, l_addr, slow_call;
+ 
+         code.LDAR(Wscratch0, Xhalt);
+         code.CBNZ(Wscratch0, return_from_run_code);
+@@ -316,6 +342,35 @@ void A32AddressSpace::EmitPrelude() {
+             code.B(LE, return_from_run_code);
+         }
+ 
++        if (fast_dispatch_table) {
++            // RewindBox: probe the direct-mapped fast dispatch table in ASM before calling into
++            // C++ (catches RSB misses after run_code entry and ReturnToDispatch terminals).
++            static_assert(offsetof(A32JitState, regs) + 16 * sizeof(u32) ==
++                          offsetof(A32JitState, upper_location_descriptor));
++            code.LDUR(X0, Xstate, offsetof(A32JitState, regs) + 15 * sizeof(u32));
++            code.EOR(Xscratch0, X0, X0, LSR, 32);
++            code.UBFX(Xscratch0, Xscratch0, 1, AddressSpace::fast_dispatch_table_bits);
++            if (!conf.fastmem_pointer) {
++                code.ADD(Xscratch0, Xfastmem, Xscratch0, LSL, 4);
++            } else {
++                code.MOV(Xscratch1, mcl::bit_cast<u64>(fast_dispatch_table.get()));
++                code.ADD(Xscratch0, Xscratch1, Xscratch0, LSL, 4);
++            }
++            code.LDP(Xscratch1, Xscratch2, Xscratch0);
++            code.CMP(X0, Xscratch1);
++            code.B(NE, slow_call);
++            code.BR(Xscratch2);
++        }
++
++        prelude_info.return_to_dispatcher_slow = code.xptr<void*>();
++        if (fast_dispatch_table) {
++            // Direct miss jump from inline FastDispatchHint skips the top halt check.
++            // (Xticks <= 0 was already routed to return_to_dispatcher.)
++            code.LDAR(Wscratch0, Xhalt);
++            code.CBNZ(Wscratch0, return_from_run_code);
++        }
++
++        code.l(slow_call);
+         code.LDR(X0, l_this);
+         code.MOV(X1, Xstate);
+         code.LDR(Xscratch0, l_addr);
+@@ -323,7 +378,12 @@ void A32AddressSpace::EmitPrelude() {
          code.BR(X0);
  
          const auto fn = [](A32AddressSpace& self, A32JitState& context) -> CodePtr {
@@ -52,7 +162,7 @@ index bbdf925..f1c367a 100644
          };
  
          code.align(8);
-@@ -409,6 +421,7 @@ EmitConfig A32AddressSpace::GetEmitConfig() {
+@@ -409,6 +469,7 @@ EmitConfig A32AddressSpace::GetEmitConfig() {
          .state_exclusive_state_offset = offsetof(A32JitState, exclusive_state),
  
          .coprocessors = conf.coprocessors,
@@ -100,10 +210,96 @@ index 6b38c41..bcf8bf1 100644
      impl->InvalidateCacheRange(start_address, length);
  }
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/a64_address_space.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/a64_address_space.cpp
-index d4fe9a9..08e04ae 100644
+index d4fe9a9..7006327 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/a64_address_space.cpp
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/a64_address_space.cpp
-@@ -345,7 +345,9 @@ IR::Block A64AddressSpace::GenerateIR(IR::LocationDescriptor descriptor) const {
+@@ -52,13 +52,18 @@ static void* EmitWrappedReadCallTrampoline(oaknut::CodeGenerator& code, T* this_
+     constexpr u64 save_regs = ABI_CALLER_SAVE & ~ToRegList(Xscratch0);
+ 
+     void* target = code.xptr<void*>();
+-    ABI_PushRegisters(code, save_regs, 0);
++    ABI_PushRegisters(code, save_regs, 16);
++    // RewindBox: preserve host NZCV across cold page-table fallback calls.
++    code.MRS(Xscratch2, oaknut::SystemReg::NZCV);
++    code.STR(Xscratch2, SP, 0);
+     code.LDR(X0, l_this);
+     code.MOV(X1, Xscratch0);
+     code.LDR(Xscratch0, l_addr);
+     code.BLR(Xscratch0);
+     code.MOV(Xscratch0, X0);
+-    ABI_PopRegisters(code, save_regs, 0);
++    code.LDR(Xscratch2, SP, 0);
++    code.MSR(oaknut::SystemReg::NZCV, Xscratch2);
++    ABI_PopRegisters(code, save_regs, 16);
+     code.RET();
+ 
+     code.align(8);
+@@ -107,13 +112,18 @@ static void* EmitWrappedWriteCallTrampoline(oaknut::CodeGenerator& code, T* this
+     constexpr u64 save_regs = ABI_CALLER_SAVE;
+ 
+     void* target = code.xptr<void*>();
+-    ABI_PushRegisters(code, save_regs, 0);
++    ABI_PushRegisters(code, save_regs, 16);
++    // RewindBox: preserve host NZCV across cold page-table fallback calls.
++    code.MRS(Xscratch2, oaknut::SystemReg::NZCV);
++    code.STR(Xscratch2, SP, 0);
+     code.LDR(X0, l_this);
+     code.MOV(X1, Xscratch0);
+     code.MOV(X2, Xscratch1);
+     code.LDR(Xscratch0, l_addr);
+     code.BLR(Xscratch0);
+-    ABI_PopRegisters(code, save_regs, 0);
++    code.LDR(Xscratch2, SP, 0);
++    code.MSR(oaknut::SystemReg::NZCV, Xscratch2);
++    ABI_PopRegisters(code, save_regs, 16);
+     code.RET();
+ 
+     code.align(8);
+@@ -190,14 +200,19 @@ static void* EmitWrappedRead128CallTrampoline(oaknut::CodeGenerator& code, A64::
+     constexpr u64 save_regs = ABI_CALLER_SAVE & ~ToRegList(Q0);
+ 
+     void* target = code.xptr<void*>();
+-    ABI_PushRegisters(code, save_regs, 0);
++    ABI_PushRegisters(code, save_regs, 16);
++    // RewindBox: preserve host NZCV across cold page-table fallback calls.
++    code.MRS(Xscratch2, oaknut::SystemReg::NZCV);
++    code.STR(Xscratch2, SP, 0);
+     code.LDR(X0, l_this);
+     code.MOV(X1, Xscratch0);
+     code.LDR(Xscratch0, l_addr);
+     code.BLR(Xscratch0);
+     code.FMOV(D0, X0);
+     code.FMOV(V0.D()[1], X1);
+-    ABI_PopRegisters(code, save_regs, 0);
++    code.LDR(Xscratch2, SP, 0);
++    code.MSR(oaknut::SystemReg::NZCV, Xscratch2);
++    ABI_PopRegisters(code, save_regs, 16);
+     code.RET();
+ 
+     code.align(8);
+@@ -272,14 +287,19 @@ static void* EmitWrappedWrite128CallTrampoline(oaknut::CodeGenerator& code, A64:
+     constexpr u64 save_regs = ABI_CALLER_SAVE;
+ 
+     void* target = code.xptr<void*>();
+-    ABI_PushRegisters(code, save_regs, 0);
++    ABI_PushRegisters(code, save_regs, 16);
++    // RewindBox: preserve host NZCV across cold page-table fallback calls.
++    code.MRS(Xscratch2, oaknut::SystemReg::NZCV);
++    code.STR(Xscratch2, SP, 0);
+     code.LDR(X0, l_this);
+     code.MOV(X1, Xscratch0);
+     code.FMOV(X2, D0);
+     code.FMOV(X3, V0.D()[1]);
+     code.LDR(Xscratch0, l_addr);
+     code.BLR(Xscratch0);
+-    ABI_PopRegisters(code, save_regs, 0);
++    code.LDR(Xscratch2, SP, 0);
++    code.MSR(oaknut::SystemReg::NZCV, Xscratch2);
++    ABI_PopRegisters(code, save_regs, 16);
+     code.RET();
+ 
+     code.align(8);
+@@ -345,7 +365,9 @@ IR::Block A64AddressSpace::GenerateIR(IR::LocationDescriptor descriptor) const {
      if (conf.HasOptimization(OptimizationFlag::MiscIROpt)) {
          Optimization::A64MergeInterpretBlocksPass(ir_block, conf.callbacks);
      }
@@ -113,8 +309,16 @@ index d4fe9a9..08e04ae 100644
  
      return ir_block;
  }
+@@ -481,6 +503,7 @@ void A64AddressSpace::EmitPrelude() {
+     }
+ 
+     prelude_info.return_to_dispatcher = code.xptr<void*>();
++    prelude_info.return_to_dispatcher_slow = prelude_info.return_to_dispatcher;
+     {
+         oaknut::Label l_this, l_addr;
+ 
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
-index 2c7ae77..9458d75 100644
+index 2c7ae77..80f4ecd 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
 @@ -3,6 +3,7 @@
@@ -202,7 +406,7 @@ index 2c7ae77..9458d75 100644
          ClearCache();
      }
  
-@@ -136,7 +178,7 @@ void AddressSpace::Link(EmittedBlockInfo& block_info) {
+@@ -136,13 +178,16 @@ void AddressSpace::Link(EmittedBlockInfo& block_info) {
      using namespace oaknut::util;
  
      for (auto [ptr_offset, target] : block_info.relocations) {
@@ -211,7 +415,16 @@ index 2c7ae77..9458d75 100644
          c.set_xptr(reinterpret_cast<u32*>(block_info.entry_point + ptr_offset));
  
          switch (target) {
-@@ -276,7 +318,7 @@ void AddressSpace::LinkBlockLinks(const CodePtr entry_point, const CodePtr targe
+         case LinkTarget::ReturnToDispatcher:
+             c.B(prelude_info.return_to_dispatcher);
+             break;
++        case LinkTarget::ReturnToDispatcherSlow:
++            c.B(prelude_info.return_to_dispatcher_slow);
++            break;
+         case LinkTarget::ReturnFromRunCode:
+             c.B(prelude_info.return_from_run_code);
+             break;
+@@ -276,7 +321,7 @@ void AddressSpace::LinkBlockLinks(const CodePtr entry_point, const CodePtr targe
      using namespace oaknut::util;
  
      for (auto [ptr_offset, type] : block_relocations_list) {
@@ -220,7 +433,7 @@ index 2c7ae77..9458d75 100644
          c.set_xptr(reinterpret_cast<u32*>(entry_point + ptr_offset));
  
          switch (type) {
-@@ -301,7 +343,11 @@ void AddressSpace::LinkBlockLinks(const CodePtr entry_point, const CodePtr targe
+@@ -301,7 +346,11 @@ void AddressSpace::LinkBlockLinks(const CodePtr entry_point, const CodePtr targe
  }
  
  void AddressSpace::RelinkForDescriptor(IR::LocationDescriptor target_descriptor, CodePtr target_ptr) {
@@ -234,7 +447,7 @@ index 2c7ae77..9458d75 100644
              const EmittedBlockInfo& block_info = block_iter->second;
  
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h
-index 835566b..663a8e6 100644
+index 835566b..fe577f4 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h
 @@ -6,6 +6,7 @@
@@ -309,11 +522,88 @@ index 835566b..663a8e6 100644
      struct PreludeInfo {
          std::ptrdiff_t end_of_prelude;
  
+@@ -90,6 +141,7 @@ protected:
+         RunCodeFuncType run_code;
+         RunCodeFuncType step_code;
+         void* return_to_dispatcher;
++        void* return_to_dispatcher_slow;
+         void* return_from_run_code;
+ 
+         void* read_memory_8;
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.cpp
+index 1ecb542..c5e6911 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.cpp
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.cpp
+@@ -191,6 +191,44 @@ static void EmitAddCycles(oaknut::CodeGenerator& code, EmitContext& ctx, size_t
+     }
+ }
+ 
++static bool PreservesTrackedCpsrFlags(IR::Opcode op) {
++    switch (op) {
++    case IR::Opcode::Void:
++    case IR::Opcode::Identity:
++    case IR::Opcode::PushRSB:
++    case IR::Opcode::A32SetCpsrNZCV:
++    case IR::Opcode::A32SetCpsrNZCVRaw:
++    case IR::Opcode::A32SetCpsrNZ:
++    case IR::Opcode::A32SetCpsrNZC:
++    case IR::Opcode::A32SetCheckBit:
++    case IR::Opcode::A32GetRegister:
++    case IR::Opcode::A32SetRegister:
++    case IR::Opcode::A32GetExtendedRegister32:
++    case IR::Opcode::A32GetExtendedRegister64:
++    case IR::Opcode::A32SetExtendedRegister32:
++    case IR::Opcode::A32SetExtendedRegister64:
++    case IR::Opcode::A32GetVector:
++    case IR::Opcode::A32SetVector:
++    case IR::Opcode::A32GetFpscrNZCV:
++    case IR::Opcode::A32SetFpscrNZCV:
++    case IR::Opcode::A32DataSynchronizationBarrier:
++    case IR::Opcode::A32DataMemoryBarrier:
++    case IR::Opcode::A32UpdateUpperLocationDescriptor:
++    case IR::Opcode::A32ClearExclusive:
++    case IR::Opcode::A32ReadMemory8:
++    case IR::Opcode::A32ReadMemory16:
++    case IR::Opcode::A32ReadMemory32:
++    case IR::Opcode::A32ReadMemory64:
++    case IR::Opcode::A32WriteMemory8:
++    case IR::Opcode::A32WriteMemory16:
++    case IR::Opcode::A32WriteMemory32:
++    case IR::Opcode::A32WriteMemory64:
++        return true;
++    default:
++        return false;
++    }
++}
++
+ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const EmitConfig& conf, FastmemManager& fastmem_manager) {
+     if (conf.very_verbose_debugging_output) {
+         std::puts(IR::DumpBlock(block).c_str());
+@@ -242,6 +280,11 @@ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const E
+             break;
+         }
+ 
++        if (!PreservesTrackedCpsrFlags(inst->GetOpcode())) {
++            ctx.cpsr_nzcv_in_host_flags = false;
++            ctx.cpsr_nz_in_host_flags = false;
++        }
++
+         reg_alloc.UpdateAllUses();
+         reg_alloc.AssertAllUnlocked();
+ 
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.h b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.h
-index 58ccb0e..3028186 100644
+index 58ccb0e..59831a4 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.h
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.h
-@@ -158,6 +158,9 @@ struct EmitConfig {
+@@ -42,6 +42,7 @@ using CodePtr = std::byte*;
+ 
+ enum class LinkTarget {
+     ReturnToDispatcher,
++    ReturnToDispatcherSlow,
+     ReturnFromRunCode,
+     ReadMemory8,
+     ReadMemory16,
+@@ -158,6 +159,9 @@ struct EmitConfig {
  
      // A32 specific
      std::array<std::shared_ptr<A32::Coprocessor>, 16> coprocessors{};
@@ -324,7 +614,7 @@ index 58ccb0e..3028186 100644
      // Debugging
      bool very_verbose_debugging_output;
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
-index 909dde7..54f8c7e 100644
+index 909dde7..c3799c9 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
 @@ -7,6 +7,7 @@
@@ -335,7 +625,26 @@ index 909dde7..54f8c7e 100644
  #include "dynarmic/backend/arm64/abi.h"
  #include "dynarmic/backend/arm64/emit_arm64.h"
  #include "dynarmic/backend/arm64/emit_context.h"
-@@ -118,10 +119,40 @@ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::Po
+@@ -22,11 +23,14 @@ namespace Dynarmic::Backend::Arm64 {
+ 
+ using namespace oaknut::util;
+ 
+-oaknut::Label EmitA32Cond(oaknut::CodeGenerator& code, EmitContext&, IR::Cond cond) {
++oaknut::Label EmitA32Cond(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Cond cond) {
+     oaknut::Label pass;
+-    // TODO: Flags in host flags
+-    code.LDR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
+-    code.MSR(oaknut::SystemReg::NZCV, Xscratch0);
++    const bool nz_only = cond == IR::Cond::EQ || cond == IR::Cond::NE ||
++                         cond == IR::Cond::MI || cond == IR::Cond::PL;
++    if (!ctx.cpsr_nzcv_in_host_flags && !(nz_only && ctx.cpsr_nz_in_host_flags)) {
++        code.LDR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
++        code.MSR(oaknut::SystemReg::NZCV, Xscratch0);
++    }
+     code.B(static_cast<oaknut::Cond>(cond), pass);
+     return pass;
+ }
+@@ -118,14 +122,55 @@ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::Po
      EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);
  }
  
@@ -348,50 +657,185 @@ index 909dde7..54f8c7e 100644
 +    // location value and slot as AddressSpace::FastDispatchIndex; a miss, an empty slot or the
 +    // end of the time slice goes through the dispatcher, which fills the slot.
 +    if (ctx.conf.HasOptimization(OptimizationFlag::FastDispatch) && !is_single_step && ctx.conf.fast_dispatch_table_pointer != 0) {
-+        oaknut::Label fail;
-+
-+        if (ctx.conf.enable_cycle_counting) {
-+            code.CMP(Xticks, 0);
-+            code.B(LE, fail);
-+        } else {
-+            code.LDAR(Wscratch0, Xhalt);
-+            code.CBNZ(Wscratch0, fail);
-+        }
++        oaknut::Label slice_done, miss;
  
 -    // TODO: Implement FastDispatchHint optimization
++        if (ctx.conf.enable_cycle_counting) {
++            code.CMP(Xticks, 0);
++            code.B(LE, slice_done);
++        } else {
++            code.LDAR(Wscratch0, Xhalt);
++            code.CBNZ(Wscratch0, slice_done);
++        }
++
 +        static_assert(offsetof(A32JitState, regs) + 16 * sizeof(u32) == offsetof(A32JitState, upper_location_descriptor));
 +        code.LDUR(X0, Xstate, offsetof(A32JitState, regs) + 15 * sizeof(u32));
 +
 +        code.EOR(Xscratch0, X0, X0, LSR, 32);
 +        code.UBFX(Xscratch0, Xscratch0, 1, AddressSpace::fast_dispatch_table_bits);
-+        code.MOV(Xscratch1, ctx.conf.fast_dispatch_table_pointer);
-+        code.ADD(Xscratch0, Xscratch1, Xscratch0, LSL, 4);
++        if (!ctx.conf.fastmem_pointer) {
++            code.ADD(Xscratch0, Xfastmem, Xscratch0, LSL, 4);
++        } else {
++            code.MOV(Xscratch1, ctx.conf.fast_dispatch_table_pointer);
++            code.ADD(Xscratch0, Xscratch1, Xscratch0, LSL, 4);
++        }
 +        code.LDP(Xscratch1, Xscratch2, Xscratch0);
 +
 +        code.CMP(X0, Xscratch1);
-+        code.B(NE, fail);
++        code.B(NE, miss);
 +        code.BR(Xscratch2);
 +
-+        code.l(fail);
++        code.l(miss);
++        EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcherSlow);
++
++        code.l(slice_done);
++        EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);
++        return;
 +    }
 +
 +    EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);
  }
  
  void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::If terminal, IR::LocationDescriptor initial_location, bool is_single_step) {
+     oaknut::Label pass = EmitA32Cond(code, ctx, terminal.if_);
++    ctx.cpsr_nzcv_in_host_flags = false;
++    ctx.cpsr_nz_in_host_flags = false;
+     EmitA32Terminal(code, ctx, terminal.else_, initial_location, is_single_step);
+     code.l(pass);
+     EmitA32Terminal(code, ctx, terminal.then_, initial_location, is_single_step);
+@@ -399,19 +444,27 @@ void EmitIR<IR::Opcode::A32SetCpsr>(oaknut::CodeGenerator& code, EmitContext& ct
+ template<>
+ void EmitIR<IR::Opcode::A32SetCpsrNZCV>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    const bool from_host_flags =
++        !args[0].IsImmediate() && args[0].CurrentLocationKind() == HostLoc::Kind::Flags;
+     auto Wnzcv = ctx.reg_alloc.ReadW(args[0]);
+     RegAlloc::Realize(Wnzcv);
+ 
+     code.STR(Wnzcv, Xstate, offsetof(A32JitState, cpsr_nzcv));
++    ctx.cpsr_nzcv_in_host_flags = from_host_flags;
++    ctx.cpsr_nz_in_host_flags = from_host_flags;
+ }
+ 
+ template<>
+ void EmitIR<IR::Opcode::A32SetCpsrNZCVRaw>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    const bool from_host_flags =
++        !args[0].IsImmediate() && args[0].CurrentLocationKind() == HostLoc::Kind::Flags;
+     auto Wnzcv = ctx.reg_alloc.ReadW(args[0]);
+     RegAlloc::Realize(Wnzcv);
+ 
+     code.STR(Wnzcv, Xstate, offsetof(A32JitState, cpsr_nzcv));
++    ctx.cpsr_nzcv_in_host_flags = from_host_flags;
++    ctx.cpsr_nz_in_host_flags = from_host_flags;
+ }
+ 
+ template<>
+@@ -430,6 +483,8 @@ void EmitIR<IR::Opcode::A32SetCpsrNZCVQ>(oaknut::CodeGenerator& code, EmitContex
+ template<>
+ void EmitIR<IR::Opcode::A32SetCpsrNZ>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    const bool from_host_flags =
++        !args[0].IsImmediate() && args[0].CurrentLocationKind() == HostLoc::Kind::Flags;
+ 
+     auto Wnz = ctx.reg_alloc.ReadW(args[0]);
+     RegAlloc::Realize(Wnz);
+@@ -440,11 +495,15 @@ void EmitIR<IR::Opcode::A32SetCpsrNZ>(oaknut::CodeGenerator& code, EmitContext&
+     code.AND(Wscratch0, Wscratch0, 0x30000000);
+     code.ORR(Wscratch0, Wscratch0, Wnz);
+     code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
++    ctx.cpsr_nzcv_in_host_flags = false;
++    ctx.cpsr_nz_in_host_flags = from_host_flags;
+ }
+ 
+ template<>
+ void EmitIR<IR::Opcode::A32SetCpsrNZC>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    const bool from_host_flags =
++        !args[0].IsImmediate() && args[0].CurrentLocationKind() == HostLoc::Kind::Flags;
+ 
+     // TODO: Track latent value
+ 
+@@ -492,6 +551,8 @@ void EmitIR<IR::Opcode::A32SetCpsrNZC>(oaknut::CodeGenerator& code, EmitContext&
+             code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
+         }
+     }
++    ctx.cpsr_nzcv_in_host_flags = false;
++    ctx.cpsr_nz_in_host_flags = from_host_flags;
+ }
+ 
+ template<>
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_memory.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
-index 339e2c5..60fc666 100644
+index 339e2c5..bbd9ffc 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_memory.cpp
-@@ -414,17 +414,24 @@ void InlinePageTableEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx
+@@ -132,6 +132,8 @@ template<size_t bitsize>
+ void CallbackOnlyEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+     ctx.reg_alloc.PrepareForCall({}, args[1]);
++    ctx.cpsr_nzcv_in_host_flags = false;
++    ctx.cpsr_nz_in_host_flags = false;
+     const bool ordered = IsOrdered(args[2].GetImmediateAccType());
+ 
+     EmitRelocation(code, ctx, ReadMemoryLinkTarget(bitsize));
+@@ -151,6 +153,8 @@ template<size_t bitsize>
+ void CallbackOnlyEmitExclusiveReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+     ctx.reg_alloc.PrepareForCall({}, args[1]);
++    ctx.cpsr_nzcv_in_host_flags = false;
++    ctx.cpsr_nz_in_host_flags = false;
+     const bool ordered = IsOrdered(args[2].GetImmediateAccType());
+ 
+     code.MOV(Wscratch0, 1);
+@@ -172,6 +176,8 @@ template<size_t bitsize>
+ void CallbackOnlyEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+     ctx.reg_alloc.PrepareForCall({}, args[1], args[2]);
++    ctx.cpsr_nzcv_in_host_flags = false;
++    ctx.cpsr_nz_in_host_flags = false;
+     const bool ordered = IsOrdered(args[3].GetImmediateAccType());
+ 
+     if (ordered) {
+@@ -187,6 +193,8 @@ template<size_t bitsize>
+ void CallbackOnlyEmitExclusiveWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+     ctx.reg_alloc.PrepareForCall({}, args[1], args[2]);
++    ctx.cpsr_nzcv_in_host_flags = false;
++    ctx.cpsr_nz_in_host_flags = false;
+     const bool ordered = IsOrdered(args[3].GetImmediateAccType());
+ 
+     oaknut::Label end;
+@@ -402,6 +410,15 @@ CodePtr EmitMemoryStr(oaknut::CodeGenerator& code, int value_idx, oaknut::XReg X
+     return fastmem_location;
+ }
+ 
++template<size_t bitsize>
++bool InlinePageTablePreservesNZCV(const EmitContext& ctx) {
++    const size_t unused_top_bits = 64 - ctx.conf.page_table_address_space_bits;
++    const bool detects_misalignment =
++        bitsize != 8 && (ctx.conf.detect_misaligned_access_via_page_table & bitsize) != 0;
++    const bool checks_top_bits = !ctx.conf.silently_mirror_page_table && unused_top_bits != 0;
++    return !detects_misalignment && !checks_top_bits && !ctx.conf.check_halt_on_memory_access;
++}
++
+ template<size_t bitsize>
+ void InlinePageTableEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+@@ -414,17 +431,29 @@ void InlinePageTableEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx
          }
      }();
      const bool ordered = IsOrdered(args[2].GetImmediateAccType());
 -    ctx.fpsr.Spill();
-+    // RewindBox: keep FPSR loaded across inline page-table memory fast paths (pure integer/load
-+    // instructions never touch FPSR). Spill and reset FPSR only inside the cold C++ fallback stub.
+-    ctx.reg_alloc.SpillFlags();
++    // RewindBox: keep FPSR loaded and host NZCV live across inline page-table memory fast paths
++    // whenever neither address checking nor abort checking touches NZCV (wrapped trampolines
++    // save/restore NZCV on the cold fallback).
 +    const bool spill_fpsr = ctx.fpsr.IsLoaded();
-     ctx.reg_alloc.SpillFlags();
++    if (!InlinePageTablePreservesNZCV<bitsize>(ctx)) {
++        ctx.reg_alloc.SpillFlags();
++        ctx.cpsr_nzcv_in_host_flags = false;
++        ctx.cpsr_nz_in_host_flags = false;
++    }
      RegAlloc::Realize(Xaddr, Rvalue);
  
      SharedLabel fallback = GenSharedLabel(), end = GenSharedLabel();
@@ -411,7 +855,7 @@ index 339e2c5..60fc666 100644
          code.MOV(Xscratch0, Xaddr);
          EmitRelocation(code, ctx, WrappedReadMemoryLinkTarget(bitsize));
          if (ordered) {
-@@ -435,7 +442,14 @@ void InlinePageTableEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx
+@@ -435,7 +464,14 @@ void InlinePageTableEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx
          } else {
              code.MOV(Rvalue.toX(), Xscratch0);
          }
@@ -427,14 +871,20 @@ index 339e2c5..60fc666 100644
          code.B(*end);
      });
  
-@@ -454,17 +468,23 @@ void InlinePageTableEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ct
+@@ -454,17 +490,28 @@ void InlinePageTableEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ct
          }
      }();
      const bool ordered = IsOrdered(args[3].GetImmediateAccType());
 -    ctx.fpsr.Spill();
-+    // RewindBox: defer FPSR spill/reset to the cold fallback stub (see InlinePageTableEmitReadMemory).
+-    ctx.reg_alloc.SpillFlags();
++    // RewindBox: defer FPSR spill/reset to the cold fallback stub and preserve host NZCV when
++    // the inline page-table path does not touch flags (see InlinePageTableEmitReadMemory).
 +    const bool spill_fpsr = ctx.fpsr.IsLoaded();
-     ctx.reg_alloc.SpillFlags();
++    if (!InlinePageTablePreservesNZCV<bitsize>(ctx)) {
++        ctx.reg_alloc.SpillFlags();
++        ctx.cpsr_nzcv_in_host_flags = false;
++        ctx.cpsr_nz_in_host_flags = false;
++    }
      RegAlloc::Realize(Xaddr, Rvalue);
  
      SharedLabel fallback = GenSharedLabel(), end = GenSharedLabel();
@@ -454,7 +904,7 @@ index 339e2c5..60fc666 100644
          if constexpr (bitsize == 128) {
              code.MOV(Xscratch0, Xaddr);
              code.MOV(Q0.B16(), Rvalue.B16());
-@@ -479,7 +499,14 @@ void InlinePageTableEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ct
+@@ -479,7 +526,14 @@ void InlinePageTableEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ct
          if (ordered) {
              code.DMB(oaknut::BarrierOp::ISH);
          }
@@ -470,6 +920,40 @@ index 339e2c5..60fc666 100644
          code.B(*end);
      });
  
+@@ -535,6 +589,8 @@ void FastmemEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::In
+     const bool ordered = IsOrdered(args[2].GetImmediateAccType());
+     ctx.fpsr.Spill();
+     ctx.reg_alloc.SpillFlags();
++    ctx.cpsr_nzcv_in_host_flags = false;
++    ctx.cpsr_nz_in_host_flags = false;
+     RegAlloc::Realize(Xaddr, Rvalue);
+ 
+     SharedLabel fallback = GenSharedLabel(), end = GenSharedLabel();
+@@ -585,6 +641,8 @@ void FastmemEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::I
+     const bool ordered = IsOrdered(args[3].GetImmediateAccType());
+     ctx.fpsr.Spill();
+     ctx.reg_alloc.SpillFlags();
++    ctx.cpsr_nzcv_in_host_flags = false;
++    ctx.cpsr_nz_in_host_flags = false;
+     RegAlloc::Realize(Xaddr, Rvalue);
+ 
+     SharedLabel fallback = GenSharedLabel(), end = GenSharedLabel();
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_context.h b/externals/dynarmic/src/dynarmic/backend/arm64/emit_context.h
+index 6bfc6f3..2f0ff15 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_context.h
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_context.h
+@@ -42,6 +42,11 @@ struct EmitContext {
+ 
+     std::vector<std::function<void()>> deferred_emits;
+ 
++    // RewindBox: tracks whether host NZCV currently mirrors A32JitState::cpsr_nzcv (all 4 bits
++    // or at least N/Z), letting EmitA32Cond skip redundant LDR+MSR NZCV reloads.
++    bool cpsr_nzcv_in_host_flags = false;
++    bool cpsr_nz_in_host_flags = false;
++
+     FP::FPCR FPCR(bool fpcr_controlled = true) const {
+         const FP::FPCR fpcr = conf.descriptor_to_fpcr(block.Location());
+         return fpcr_controlled ? fpcr : fpcr.ASIMDStandardValue();
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/fpsr_manager.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/fpsr_manager.cpp
 index 1c61474..627bf56 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/fpsr_manager.cpp
@@ -782,10 +1266,19 @@ index d3fbde2..58d6e59 100644
      switch (state.output_format) {
      case OutputFormat::Mono:
 diff --git a/src/audio_core/hle/source.cpp b/src/audio_core/hle/source.cpp
-index 730e973..a5a774a 100644
+index 730e973..652f915 100644
 --- a/src/audio_core/hle/source.cpp
 +++ b/src/audio_core/hle/source.cpp
-@@ -34,19 +34,34 @@ void Source::MixInto(QuadFrame32& dest, std::size_t intermediate_mix_id) {
+@@ -4,6 +4,8 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <cmath>
++#include <cstring>
+ #include "audio_core/codec.h"
+ #include "audio_core/hle/common.h"
+ #include "audio_core/hle/source.h"
+@@ -34,19 +36,34 @@ void Source::MixInto(QuadFrame32& dest, std::size_t intermediate_mix_id) {
      }
  
      const bool ramp_active = state.gain_ramp_active.at(intermediate_mix_id);
@@ -828,7 +1321,7 @@ index 730e973..a5a774a 100644
  
          // Conversion from stereo (current_frame) to quadraphonic (dest) occurs here.
          dest[samplei][0] += static_cast<s32>(gain0 * current_frame[samplei][0]);
-@@ -55,10 +70,8 @@ void Source::MixInto(QuadFrame32& dest, std::size_t intermediate_mix_id) {
+@@ -55,10 +72,8 @@ void Source::MixInto(QuadFrame32& dest, std::size_t intermediate_mix_id) {
          dest[samplei][3] += static_cast<s32>(gain3 * current_frame[samplei][1]);
      }
  
@@ -841,6 +1334,42 @@ index 730e973..a5a774a 100644
  }
  
  void Source::Reset() {
+@@ -386,7 +401,34 @@ void Source::GenerateFrame() {
+ 
+         if (memory) {
+             const u32 remaining_samples = state.current_buffer_length - state.current_sample_number;
+-            state.current_buffer = Codec::DecodePCM16(num_channels, memory, remaining_samples);
++            if (state.current_buffer.size() == remaining_samples) {
++                // RewindBox: refresh only the prefix this frame's interpolation can read in-place,
++                // avoiding full-buffer heap allocation and re-decoding 200 times per second.
++                const std::size_t initial_offset =
++                    static_cast<std::size_t>(state.interp_state.fposition >> 24);
++                const std::size_t max_needed =
++                    initial_offset +
++                    static_cast<std::size_t>(
++                        std::ceil(static_cast<double>(current_frame.size()) *
++                                  static_cast<double>(state.rate_multiplier))) +
++                    4;
++                const std::size_t refresh_count =
++                    std::min<std::size_t>(remaining_samples, max_needed);
++                if (num_channels == 1) {
++                    for (std::size_t i = 0; i < refresh_count; ++i) {
++                        s16 sample;
++                        std::memcpy(&sample, memory + i * sizeof(s16), sizeof(s16));
++                        state.current_buffer[i].fill(sample);
++                    }
++                } else {
++                    for (std::size_t i = 0; i < refresh_count; ++i) {
++                        std::memcpy(&state.current_buffer[i], memory + i * sizeof(s16) * 2,
++                                    2 * sizeof(s16));
++                    }
++                }
++            } else {
++                state.current_buffer = Codec::DecodePCM16(num_channels, memory, remaining_samples);
++            }
+         }
+     }
+ 
 diff --git a/src/audio_core/interpolate.cpp b/src/audio_core/interpolate.cpp
 index 147726c..5ab1811 100644
 --- a/src/audio_core/interpolate.cpp
@@ -3315,7 +3844,7 @@ index 88a2cd7..455535c 100644
      rb.Push(result);
  }
 diff --git a/src/core/memory.cpp b/src/core/memory.cpp
-index c1dbbd0..36d4b73 100644
+index c1dbbd0..4be8e38 100644
 --- a/src/core/memory.cpp
 +++ b/src/core/memory.cpp
 @@ -590,11 +590,11 @@ T MemorySystem::Read(const std::shared_ptr<PageTable>& page_table, const VAddr v
@@ -3396,6 +3925,39 @@ index c1dbbd0..36d4b73 100644
      }
  
      if (impl->current_page_table->attributes[vaddr >> CITRA_PAGE_BITS] ==
+@@ -991,9 +987,31 @@ void MemorySystem::RasterizerMarkRegionCached(PAddr start, u32 size, bool cached
+ 
+     u32 num_pages = ((start + size - 1) >> CITRA_PAGE_BITS) - (start >> CITRA_PAGE_BITS) + 1;
+     PAddr paddr = start;
++    const PAddr plg_fb_addr = Plugin3GXFramebufferAddress();
+ 
+     for (unsigned i = 0; i < num_pages; ++i, paddr += CITRA_PAGE_SIZE) {
+-        for (VAddr vaddr : PhysicalToVirtualAddressForRasterizer(paddr)) {
++        // RewindBox: inline physical->virtual mapping on stack (0..2 entries) to avoid heap
++        // allocating a std::vector<VAddr> on every 4 KiB page.
++        std::array<VAddr, 2> vaddrs{};
++        u32 vaddr_count = 0;
++        if (paddr >= VRAM_PADDR && paddr < VRAM_PADDR_END) {
++            vaddrs[vaddr_count++] = paddr - VRAM_PADDR + VRAM_VADDR;
++        } else if (plg_fb_addr && paddr >= plg_fb_addr &&
++                   paddr < plg_fb_addr + PLUGIN_3GX_FB_SIZE) {
++            vaddrs[vaddr_count++] = paddr - plg_fb_addr + PLUGIN_3GX_FB_VADDR;
++        } else if (paddr >= FCRAM_PADDR && paddr < FCRAM_PADDR_END) {
++            vaddrs[vaddr_count++] = paddr - FCRAM_PADDR + LINEAR_HEAP_VADDR;
++            vaddrs[vaddr_count++] = paddr - FCRAM_PADDR + NEW_LINEAR_HEAP_VADDR;
++        } else if (paddr >= FCRAM_PADDR_END && paddr < FCRAM_N3DS_PADDR_END) {
++            vaddrs[vaddr_count++] = paddr - FCRAM_PADDR + NEW_LINEAR_HEAP_VADDR;
++        } else {
++            LOG_ERROR(HW_Memory,
++                      "Trying to use invalid physical address for rasterizer: {:08X} at PC 0x{:08X}",
++                      paddr, impl->GetPC());
++        }
++
++        for (u32 vi = 0; vi < vaddr_count; ++vi) {
++            const VAddr vaddr = vaddrs[vi];
+             impl->cache_marker.Mark(vaddr, cached);
+             for (auto& page_table : impl->page_table_list) {
+                 PageType& page_type = page_table->attributes[vaddr >> CITRA_PAGE_BITS];
 diff --git a/src/core/memory.h b/src/core/memory.h
 index d490734..5a27b9c 100644
 --- a/src/core/memory.h
@@ -5283,7 +5845,7 @@ index ff0dcfd..2d7b205 100644
      Memory::MemorySystem& memory;
      std::array<u32, 16> vertex_attribute_sources;
 diff --git a/src/video_core/rasterizer_accelerated.cpp b/src/video_core/rasterizer_accelerated.cpp
-index 07513d8..23870f3 100644
+index 07513d8..cb3cad7 100644
 --- a/src/video_core/rasterizer_accelerated.cpp
 +++ b/src/video_core/rasterizer_accelerated.cpp
 @@ -2,12 +2,14 @@
@@ -5301,7 +5863,7 @@ index 07513d8..23870f3 100644
  
  namespace VideoCore {
  
-@@ -160,27 +162,51 @@ void RasterizerAccelerated::SyncDrawUniforms() {
+@@ -160,119 +162,173 @@ void RasterizerAccelerated::SyncDrawUniforms() {
      const bool prev_flipped = std::exchange(vs_data.flip_viewport, is_flipped);
      vs_data_dirty |= is_flipped != prev_flipped;
  
@@ -5363,16 +5925,21 @@ index 07513d8..23870f3 100644
      }
  
      // Sync texture unit uniforms
-@@ -188,91 +214,117 @@ void RasterizerAccelerated::SyncDrawUniforms() {
+-    if (dirty.CheckTexUnits()) {
++    if (dirty.CheckTexUnits() && (sync_fs_tex_lod_bias || sync_fs_border_color)) {
          const auto pica_textures = regs.texturing.GetTextures();
          for (u32 tex_index = 0; tex_index < 3; tex_index++) {
              const auto& config = pica_textures[tex_index].config;
 -            fs_data.tex_lod_bias[tex_index] = config.lod.bias / 256.0f;
 -            fs_data.tex_border_color[tex_index] = ColorRGBA8(config.border_color.raw);
-+            assign_if_changed(fs_data.tex_lod_bias[tex_index], config.lod.bias / 256.0f,
-+                              fs_data_dirty);
-+            assign_if_changed(fs_data.tex_border_color[tex_index],
-+                              ColorRGBA8(config.border_color.raw), fs_data_dirty);
++            if (sync_fs_tex_lod_bias) {
++                assign_if_changed(fs_data.tex_lod_bias[tex_index], config.lod.bias / 256.0f,
++                                  fs_data_dirty);
++            }
++            if (sync_fs_border_color) {
++                assign_if_changed(fs_data.tex_border_color[tex_index],
++                                  ColorRGBA8(config.border_color.raw), fs_data_dirty);
++            }
          }
 -        fs_data_dirty = true;
      }
@@ -5519,16 +6086,20 @@ index 07513d8..23870f3 100644
  
      // We have synched all uniforms, reset dirty state.
 diff --git a/src/video_core/rasterizer_accelerated.h b/src/video_core/rasterizer_accelerated.h
-index 2497643..af9436d 100644
+index 2497643..1e7325b 100644
 --- a/src/video_core/rasterizer_accelerated.h
 +++ b/src/video_core/rasterizer_accelerated.h
-@@ -74,6 +74,12 @@ protected:
+@@ -74,6 +74,16 @@ protected:
      Pica::Shader::Generator::FSUniformData fs_data{};
      bool vs_data_dirty = true;
      bool fs_data_dirty = true;
 +    /// RewindBox: the vertex shader applies the depth maps other than the identity
 +    /// (Pica::Shader::Profile::vk_depth_map_in_vs, set by the Vulkan rasterizer).
 +    bool vertex_depth_map = false;
++    /// RewindBox: skip dirtying fs_data for tex_lod_bias / tex_border_color when the active
++    /// backend does not read them from the FS UBO (SPIR-V FS + custom border color samplers).
++    bool sync_fs_tex_lod_bias = true;
++    bool sync_fs_border_color = true;
 +    /// RewindBox: bitmask of light slots whose fs_data.light_src[i].position is currently stored
 +    /// pre-normalized on CPU (directional && IsDistAttenDisabled).
 +    u8 light_pos_normalized_mask{0};
@@ -9275,7 +9846,7 @@ index 0efcdc5..9db5a28 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
-index 6b753b8..c83c37a 100644
+index 6b753b8..866fc20 100644
 --- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 +++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 @@ -2,6 +2,9 @@
@@ -9770,13 +10341,17 @@ index 6b753b8..c83c37a 100644
        uniform_buffer{instance, scheduler, vk::BufferUsageFlagBits::eUniformBuffer,
                       UNIFORM_BUFFER_SIZE},
        texture_buffer{instance, scheduler, vk::BufferUsageFlagBits::eUniformTexelBuffer,
-@@ -90,6 +535,13 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
+@@ -90,6 +535,17 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
      MakeSoftwareVertexLayout();
      pipeline_info.state.vertex_layout = software_layout;
  
 +    // RewindBox: the vertex shader applies the depth maps other than the identity (the same
 +    // capability as PipelineCache's Profile::vk_depth_map_in_vs).
 +    vertex_depth_map = instance.IsVertexDepthMapSupported();
++    // RewindBox: SPIR-V FS reads TexLodScale (synced per active non-LOD-free unit) instead of
++    // fs_data.tex_lod_bias, and hardware custom border color samplers avoid fs_data.tex_border_color.
++    sync_fs_tex_lod_bias = !Settings::values.spirv_shader_gen.GetValue();
++    sync_fs_border_color = !instance.IsCustomBorderColorSupported();
 +
 +    // Seed incremental VS uniform shadow from current PICA state (required after RecreateRenderer).
 +    vs_pica_data.SetFromRegs(pica.vs_setup);
@@ -9784,7 +10359,7 @@ index 6b753b8..c83c37a 100644
      const vk::Device device = instance.GetDevice();
      texture_lf_view = device.createBufferViewUnique({
          .buffer = texture_lf_buffer.Handle(),
-@@ -123,29 +575,40 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
+@@ -123,29 +579,40 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
  
      const auto texture_set = pipeline_cache.Acquire(DescriptorHeapType::Texture);
      Surface& null_surface = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
@@ -9831,7 +10406,7 @@ index 6b753b8..c83c37a 100644
  }
  
  void RasterizerVulkan::LoadDefaultDiskResources(
-@@ -169,6 +632,7 @@ void RasterizerVulkan::LoadDefaultDiskResources(
+@@ -169,6 +636,7 @@ void RasterizerVulkan::LoadDefaultDiskResources(
      } else {
          pipeline_cache.SetProgramID(program_id);
          pipeline_cache.LoadCache(stop_loading, callback);
@@ -9839,7 +10414,7 @@ index 6b753b8..c83c37a 100644
      }
  
      if (callback) {
-@@ -177,60 +641,104 @@ void RasterizerVulkan::LoadDefaultDiskResources(
+@@ -177,60 +645,104 @@ void RasterizerVulkan::LoadDefaultDiskResources(
  }
  
  void RasterizerVulkan::SyncDrawState() {
@@ -9975,7 +10550,7 @@ index 6b753b8..c83c37a 100644
      pipeline_info.dynamic_info.stencil_reference = stencil_test.reference_value;
      pipeline_info.dynamic_info.stencil_compare_mask = stencil_test.input_mask;
      // SyncStencilWriteMask();
-@@ -270,53 +778,115 @@ void RasterizerVulkan::SetupVertexArray() {
+@@ -270,53 +782,115 @@ void RasterizerVulkan::SetupVertexArray() {
      const u32 stride_alignment = instance.GetMinVertexStrideAlignment();
  
      VertexLayout& layout = pipeline_info.state.vertex_layout;
@@ -10127,7 +10702,7 @@ index 6b753b8..c83c37a 100644
          res_cache.FlushRegion(data_addr, data_size);
  
          const MemoryRef src_ref = memory.GetPhysicalRef(data_addr);
-@@ -330,71 +900,242 @@ void RasterizerVulkan::SetupVertexArray() {
+@@ -330,71 +904,242 @@ void RasterizerVulkan::SetupVertexArray() {
          u8* dst_ptr = array_ptr + buffer_offset;
  
          // Align stride up if required by Vulkan implementation.
@@ -10391,7 +10966,7 @@ index 6b753b8..c83c37a 100644
 +    for (u32 reg = 0; reg < 16; ++reg) {
 +        if (fixed_attr_for_reg[reg] < 0) {
 +            continue;
-+        }
+         }
 +        const u32 i = static_cast<u32>(fixed_attr_for_reg[reg]);
 +        const auto& attr = pica.input_default_attributes[i];
 +        const u16 bit = static_cast<u16>(1u << i);
@@ -10401,7 +10976,7 @@ index 6b753b8..c83c37a 100644
 +            cached_default_f32[i] = Common::Vec4f{attr.x.ToFloat32(), attr.y.ToFloat32(),
 +                                                  attr.z.ToFloat32(), attr.w.ToFloat32()};
 +            cached_default_valid_mask |= bit;
-         }
++        }
 +        const u32 offset = count * sizeof(Common::Vec4f);
 +        fixed_data[count++] = cached_default_f32[i];
 +
@@ -10414,7 +10989,7 @@ index 6b753b8..c83c37a 100644
      }
  
      // Loop one more time to find unused attributes and assign them to the default one
-@@ -402,22 +1143,60 @@ void RasterizerVulkan::SetupFixedAttribs() {
+@@ -402,22 +1147,60 @@ void RasterizerVulkan::SetupFixedAttribs() {
      // errors if the shader ever decides to use it.
      for (u32 i = 0; i < 16; i++) {
          if (!enable_attributes[i]) {
@@ -10482,7 +11057,7 @@ index 6b753b8..c83c37a 100644
  }
  
  bool RasterizerVulkan::SetupVertexShader() {
-@@ -447,6 +1226,7 @@ bool RasterizerVulkan::SetupGeometryShader() {
+@@ -447,6 +1230,7 @@ bool RasterizerVulkan::SetupGeometryShader() {
  }
  
  bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
@@ -10490,7 +11065,7 @@ index 6b753b8..c83c37a 100644
      if (regs.pipeline.use_gs != Pica::PipelineRegs::UseGS::No) {
          if (regs.pipeline.gs_config.mode != Pica::PipelineRegs::GSMode::Point) {
              return false;
-@@ -456,12 +1236,15 @@ bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
+@@ -456,12 +1240,15 @@ bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
          }
      }
  
@@ -10512,7 +11087,7 @@ index 6b753b8..c83c37a 100644
      }
  
      // Vertex data setup might involve scheduler flushes so perform it
-@@ -483,37 +1266,146 @@ bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
+@@ -483,37 +1270,146 @@ bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
      return Draw(true, is_indexed);
  }
  
@@ -10679,7 +11254,7 @@ index 6b753b8..c83c37a 100644
  }
  
  void RasterizerVulkan::SetupIndexArray() {
-@@ -539,10 +1431,268 @@ void RasterizerVulkan::SetupIndexArray() {
+@@ -539,10 +1435,268 @@ void RasterizerVulkan::SetupIndexArray() {
  
      stream_buffer.Commit(index_buffer_size);
  
@@ -10952,7 +11527,7 @@ index 6b753b8..c83c37a 100644
  }
  
  void RasterizerVulkan::DrawTriangles() {
-@@ -550,6 +1700,21 @@ void RasterizerVulkan::DrawTriangles() {
+@@ -550,6 +1704,21 @@ void RasterizerVulkan::DrawTriangles() {
          return;
      }
  
@@ -10974,7 +11549,7 @@ index 6b753b8..c83c37a 100644
      pipeline_info.state.rasterization.topology.Assign(Pica::PipelineRegs::TriangleTopology::List);
      pipeline_info.state.vertex_layout = software_layout;
  
-@@ -562,24 +1727,146 @@ void RasterizerVulkan::DrawTriangles() {
+@@ -562,24 +1731,146 @@ void RasterizerVulkan::DrawTriangles() {
  bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      MICROPROFILE_SCOPE(Vulkan_Drawing);
      SyncDrawState();
@@ -11125,7 +11700,7 @@ index 6b753b8..c83c37a 100644
  
      const auto draw_rect = fb_helper.DrawRect();
      if (draw_rect.GetArea() == 0) {
-@@ -590,32 +1877,751 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -590,32 +1881,767 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      pipeline_info.state.attachments.depth = framebuffer->Format(SurfaceType::Depth);
      pipeline_info.state.attachments.sample_count = framebuffer->Samples();
  
@@ -11347,6 +11922,22 @@ index 6b753b8..c83c37a 100644
      // Sync the LUTs within the texture buffer
      SyncAndUploadLUTs();
      SyncAndUploadLUTsLF();
++    // RewindBox: when a draw falls back to the GLSL FS generator (ShadowCube, shadow rendering,
++    // or min/max blend emulation), lazily sync fs_data.tex_lod_bias before uploading FS uniforms.
++    if (!sync_fs_tex_lod_bias &&
++        (shadow_rendering ||
++         regs.texturing.texture0.type == Pica::TexturingRegs::TextureConfig::ShadowCube ||
++         pipeline_info.state.blending.rgb_blend_emulation ||
++         pipeline_info.state.blending.alpha_blend_emulation)) [[unlikely]] {
++        const auto pica_textures = regs.texturing.GetTextures();
++        for (u32 tex_index = 0; tex_index < 3; tex_index++) {
++            const f32 bias = pica_textures[tex_index].config.lod.bias / 256.0f;
++            if (fs_data.tex_lod_bias[tex_index] != bias) {
++                fs_data.tex_lod_bias[tex_index] = bias;
++                fs_data_dirty = true;
++            }
++        }
++    }
      UploadUniforms(accelerate);
  
 -    // Begin rendering
@@ -11891,7 +12482,7 @@ index 6b753b8..c83c37a 100644
  
      // Configure viewport and scissor
      const auto viewport = fb_helper.Viewport();
-@@ -625,14 +2631,25 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -625,14 +2651,25 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
          viewport.x + viewport.width,
          viewport.y + viewport.height,
      };
@@ -11920,7 +12511,7 @@ index 6b753b8..c83c37a 100644
  
          const u32 vertex_count = static_cast<u32>(vertex_batch.size());
          const u32 vertex_size = vertex_count * sizeof(HardwareVertex);
-@@ -641,8 +2658,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -641,8 +2678,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
          std::memcpy(buffer, vertex_batch.data(), vertex_size);
          stream_buffer.Commit(vertex_size);
  
@@ -11932,7 +12523,7 @@ index 6b753b8..c83c37a 100644
              cmdbuf.draw(vertex_count, 1, 0, 0);
          });
      }
-@@ -651,67 +2669,117 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -651,67 +2689,117 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      return succeeded;
  }
  
@@ -12011,16 +12602,16 @@ index 6b753b8..c83c37a 100644
 +    };
 +    const vk::Image fb_color_image =
 +        framebuffer->shadow_rendering ? vk::Image{} : framebuffer->Images()[0];
-+
+ 
+-    for (u32 texture_index = 0; texture_index < pica_textures.size(); ++texture_index) {
+-        const auto& texture = pica_textures[texture_index];
 +    // RewindBox: the writes are collected, then bound by CommitSet (a new set, or the last one
 +    // when it holds the same descriptors). Skip TexLodScale UBO updates on disabled or lod_free
 +    // units (neither reads tex_lod_scale in the fragment shader) to avoid redundant UBO dirtying
 +    // and std::exp2 calls.
 +    const u32 lod_free_units = Pica::Shader::TextureConfig::LodFreeUnits(regs.texturing);
 +    texture_writes.entries.clear();
- 
--    for (u32 texture_index = 0; texture_index < pica_textures.size(); ++texture_index) {
--        const auto& texture = pica_textures[texture_index];
++
 +    for (u32 texture_index = 0; texture_index < 3; ++texture_index) {
 +        const auto& config = *configs[texture_index];
  
@@ -12092,7 +12683,7 @@ index 6b753b8..c83c37a 100644
                  continue;
              }
              default:
-@@ -721,58 +2789,135 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
+@@ -721,58 +2809,135 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
  
          // Bind the texture provided by the rasterizer cache
          Surface& surface = res_cache.GetTextureSurface(texture);
@@ -12250,7 +12841,7 @@ index 6b753b8..c83c37a 100644
      using CubeFace = Pica::TexturingRegs::CubeFace;
      auto info = Pica::Texture::TextureInfo::FromPicaRegister(texture.config, texture.format);
      constexpr std::array faces = {
-@@ -789,13 +2934,13 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
+@@ -789,13 +2954,13 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
          const VideoCore::SurfaceId surface_id = res_cache.GetTextureSurface(info);
          Surface& surface = res_cache.GetSurface(surface_id);
          surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
@@ -12268,7 +12859,7 @@ index 6b753b8..c83c37a 100644
      using CubeFace = Pica::TexturingRegs::CubeFace;
      const VideoCore::TextureCubeConfig config = {
          .px = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveX),
-@@ -811,7 +2956,8 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
+@@ -811,7 +2976,8 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
  
      Surface& surface = res_cache.GetTextureCube(config);
      Sampler& sampler = res_cache.GetSampler(texture.config);
@@ -12278,7 +12869,7 @@ index 6b753b8..c83c37a 100644
  }
  
  void RasterizerVulkan::FlushAll() {
-@@ -836,14 +2982,44 @@ void RasterizerVulkan::ClearAll(bool flush) {
+@@ -836,14 +3002,44 @@ void RasterizerVulkan::ClearAll(bool flush) {
  }
  
  bool RasterizerVulkan::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
@@ -12323,7 +12914,7 @@ index 6b753b8..c83c37a 100644
      return res_cache.AccelerateFill(config);
  }
  
-@@ -873,12 +3049,61 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
+@@ -873,12 +3069,61 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
      Surface& src_surface = res_cache.GetSurface(src_surface_id);
      const u32 scaled_width = src_surface.GetScaledWidth();
      const u32 scaled_height = src_surface.GetScaledHeight();
@@ -12385,7 +12976,7 @@ index 6b753b8..c83c37a 100644
  
      return true;
  }
-@@ -1038,10 +3263,16 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
+@@ -1038,10 +3283,16 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
          return;
      }
  
@@ -12403,7 +12994,7 @@ index 6b753b8..c83c37a 100644
  
      u32 used_bytes = 0;
  
-@@ -1060,9 +3291,8 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
+@@ -1060,9 +3311,8 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
      }
  
      if (sync_vs_pica || invalidate) {
@@ -12415,7 +13006,7 @@ index 6b753b8..c83c37a 100644
          pipeline_cache.UpdateRange(0, offset + used_bytes);
          pica.vs_setup.uniforms_dirty = false;
          used_bytes += uniform_size_aligned_vs_pica;
-@@ -1084,6 +3314,7 @@ void RasterizerVulkan::SwitchDiskResources(u64 title_id) {
+@@ -1084,6 +3334,7 @@ void RasterizerVulkan::SwitchDiskResources(u64 title_id) {
  
      pipeline_cache.SetAccurateMul(accurate_mul);
      pipeline_cache.SwitchCache(title_id, stop_loading, switch_disk_resources_callback);
@@ -19830,6 +20421,264 @@ index 972a248..6deb8c2 100644
          if (config.texture.texture2_use_coord1) {
              out += "return textureLod(tex2, texcoord1, getLod(texcoord1 * "
                     "vec2(textureSize(tex2, 0))) + tex_lod_bias[2]);";
+diff --git a/src/video_core/shader/generator/glsl_shader_decompiler.cpp b/src/video_core/shader/generator/glsl_shader_decompiler.cpp
+index 784b73d..88bace3 100644
+--- a/src/video_core/shader/generator/glsl_shader_decompiler.cpp
++++ b/src/video_core/shader/generator/glsl_shader_decompiler.cpp
+@@ -417,6 +417,24 @@ private:
+         shader.AddLine("{} = {};", dest, src);
+     }
+ 
++    static std::string BuildMaskedSource(bool negate, std::string_view base_reg,
++                                         std::string_view full_sel, const SwizzlePattern& swizzle,
++                                         u32& out_lanes, std::string& out_dest_mask) {
++        std::string masked_sel;
++        out_dest_mask.clear();
++        for (u32 i = 0; i < 4; ++i) {
++            if (swizzle.DestComponentEnabled(static_cast<int>(i))) {
++                masked_sel += full_sel[i];
++                out_dest_mask += "xyzw"[i];
++            }
++        }
++        out_lanes = static_cast<u32>(masked_sel.size());
++        if (out_lanes == 0) {
++            return {};
++        }
++        return fmt::format("{}{}.{}", negate ? "-" : "", base_reg, masked_sel);
++    }
++
+     /**
+      * Compiles a single instruction from PICA to GLSL.
+      * @param offset the offset of the PICA shader instruction.
+@@ -440,15 +458,17 @@ private:
+             const bool is_inverted =
+                 (0 != (instr.opcode.Value().GetInfo().subtype & OpCode::Info::SrcInversed));
+ 
+-            std::string src1 = swizzle.negate_src1 ? "-" : "";
+-            src1 += GetSourceRegister(instr.common.GetSrc1(is_inverted),
+-                                      !is_inverted * instr.common.address_register_index);
+-            src1 += "." + GetSelectorSrc1(swizzle);
++            const std::string src1_base = GetSourceRegister(
++                instr.common.GetSrc1(is_inverted), !is_inverted * instr.common.address_register_index);
++            const std::string src1_sel = GetSelectorSrc1(swizzle);
++            std::string src1 = fmt::format("{}{}.{}", swizzle.negate_src1 ? "-" : "", src1_base,
++                                           src1_sel);
+ 
+-            std::string src2 = swizzle.negate_src2 ? "-" : "";
+-            src2 += GetSourceRegister(instr.common.GetSrc2(is_inverted),
+-                                      is_inverted * instr.common.address_register_index);
+-            src2 += "." + GetSelectorSrc2(swizzle);
++            const std::string src2_base = GetSourceRegister(
++                instr.common.GetSrc2(is_inverted), is_inverted * instr.common.address_register_index);
++            const std::string src2_sel = GetSelectorSrc2(swizzle);
++            std::string src2 = fmt::format("{}{}.{}", swizzle.negate_src2 ? "-" : "", src2_base,
++                                           src2_sel);
+ 
+             std::string dest_reg = GetDestRegister(instr.common.dest.Value());
+ 
+@@ -460,8 +480,18 @@ private:
+ 
+             case OpCode::Id::MUL: {
+                 if (sanitize_mul) {
+-                    SetDest(swizzle, dest_reg, fmt::format("sanitize_mul({}, {})", src1, src2), 4,
+-                            4);
++                    u32 lanes = 0;
++                    std::string dest_mask;
++                    const std::string s1 = BuildMaskedSource(swizzle.negate_src1, src1_base,
++                                                             src1_sel, swizzle, lanes, dest_mask);
++                    if (!dest_reg.empty() && lanes > 0) {
++                        u32 lanes2 = 0;
++                        std::string mask2;
++                        const std::string s2 = BuildMaskedSource(
++                            swizzle.negate_src2, src2_base, src2_sel, swizzle, lanes2, mask2);
++                        shader.AddLine("{}.{} = sanitize_mul({}, {});", dest_reg, dest_mask, s1,
++                                       s2);
++                    }
+                 } else {
+                     SetDest(swizzle, dest_reg, fmt::format("{} * {}", src1, src2), 4, 4);
+                 }
+@@ -475,8 +505,23 @@ private:
+ 
+             case OpCode::Id::MAX: {
+                 if (sanitize_mul) {
+-                    SetDest(swizzle, dest_reg,
+-                            fmt::format("mix({1}, {0}, greaterThan({0}, {1}))", src1, src2), 4, 4);
++                    u32 lanes = 0;
++                    std::string dest_mask;
++                    const std::string s1 = BuildMaskedSource(swizzle.negate_src1, src1_base,
++                                                             src1_sel, swizzle, lanes, dest_mask);
++                    if (!dest_reg.empty() && lanes > 0) {
++                        u32 lanes2 = 0;
++                        std::string mask2;
++                        const std::string s2 = BuildMaskedSource(
++                            swizzle.negate_src2, src2_base, src2_sel, swizzle, lanes2, mask2);
++                        if (lanes == 1) {
++                            shader.AddLine("{0}.{1} = (({2}) > ({3}) ? ({2}) : ({3}));", dest_reg,
++                                           dest_mask, s1, s2);
++                        } else {
++                            shader.AddLine("{0}.{1} = mix({3}, {2}, greaterThan({2}, {3}));",
++                                           dest_reg, dest_mask, s1, s2);
++                        }
++                    }
+                 } else {
+                     SetDest(swizzle, dest_reg, fmt::format("max({}, {})", src1, src2), 4, 4);
+                 }
+@@ -485,8 +530,23 @@ private:
+ 
+             case OpCode::Id::MIN: {
+                 if (sanitize_mul) {
+-                    SetDest(swizzle, dest_reg,
+-                            fmt::format("mix({1}, {0}, lessThan({0}, {1}))", src1, src2), 4, 4);
++                    u32 lanes = 0;
++                    std::string dest_mask;
++                    const std::string s1 = BuildMaskedSource(swizzle.negate_src1, src1_base,
++                                                             src1_sel, swizzle, lanes, dest_mask);
++                    if (!dest_reg.empty() && lanes > 0) {
++                        u32 lanes2 = 0;
++                        std::string mask2;
++                        const std::string s2 = BuildMaskedSource(
++                            swizzle.negate_src2, src2_base, src2_sel, swizzle, lanes2, mask2);
++                        if (lanes == 1) {
++                            shader.AddLine("{0}.{1} = (({2}) < ({3}) ? ({2}) : ({3}));", dest_reg,
++                                           dest_mask, s1, s2);
++                        } else {
++                            shader.AddLine("{0}.{1} = mix({3}, {2}, lessThan({2}, {3}));", dest_reg,
++                                           dest_mask, s1, s2);
++                        }
++                    }
+                 } else {
+                     SetDest(swizzle, dest_reg, fmt::format("min({}, {})", src1, src2), 4, 4);
+                 }
+@@ -500,19 +560,35 @@ private:
+                 OpCode::Id opcode = instr.opcode.Value().EffectiveOpCode();
+                 std::string dot;
+                 if (opcode == OpCode::Id::DP3) {
++                    const std::string s1_3 = fmt::format("{}{}.{}", swizzle.negate_src1 ? "-" : "",
++                                                         src1_base, src1_sel.substr(0, 3));
++                    const std::string s2_3 = fmt::format("{}{}.{}", swizzle.negate_src2 ? "-" : "",
++                                                         src2_base, src2_sel.substr(0, 3));
++                    if (sanitize_mul) {
++                        dot = fmt::format("dot(sanitize_mul({}, {}), vec3(1.0))", s1_3, s2_3);
++                    } else {
++                        dot = fmt::format("dot({}, {})", s1_3, s2_3);
++                    }
++                } else if (opcode == OpCode::Id::DPH || opcode == OpCode::Id::DPHI) {
+                     if (sanitize_mul) {
+-                        dot = fmt::format("dot(vec3(sanitize_mul({}, {})), vec3(1.0))", src1, src2);
++                        // RewindBox: sanitize_mul(1.0, x) === x for all IEEE-754 floats (finite,
++                        // 0, Inf, NaN), so only the 3 multiplied lanes need sanitize_mul.
++                        const std::string s1_3 = fmt::format(
++                            "{}{}.{}", swizzle.negate_src1 ? "-" : "", src1_base,
++                            src1_sel.substr(0, 3));
++                        const std::string s2_3 = fmt::format(
++                            "{}{}.{}", swizzle.negate_src2 ? "-" : "", src2_base,
++                            src2_sel.substr(0, 3));
++                        const std::string s2_w = fmt::format(
++                            "{}{}.{}", swizzle.negate_src2 ? "-" : "", src2_base, src2_sel[3]);
++                        dot = fmt::format("(dot(sanitize_mul({}, {}), vec3(1.0)) + {})", s1_3, s2_3,
++                                          s2_w);
+                     } else {
+-                        dot = fmt::format("dot(vec3({}), vec3({}))", src1, src2);
++                        dot = fmt::format("dot({}, {})", src1, src2);
+                     }
+                 } else {
+                     if (sanitize_mul) {
+-                        const std::string src1_ =
+-                            (opcode == OpCode::Id::DPH || opcode == OpCode::Id::DPHI)
+-                                ? fmt::format("vec4({}.xyz, 1.0)", src1)
+-                                : std::move(src1);
+-
+-                        dot = fmt::format("dot(sanitize_mul({}, {}), vec4(1.0))", src1_, src2);
++                        dot = fmt::format("dot(sanitize_mul({}, {}), vec4(1.0))", src1, src2);
+                     } else {
+                         dot = fmt::format("dot({}, {})", src1, src2);
+                     }
+@@ -622,19 +698,14 @@ private:
+                 (instr.opcode.Value().EffectiveOpCode() == OpCode::Id::MADI)) {
+                 bool is_inverted = (instr.opcode.Value().EffectiveOpCode() == OpCode::Id::MADI);
+ 
+-                std::string src1 = swizzle.negate_src1 ? "-" : "";
+-                src1 += GetSourceRegister(instr.mad.GetSrc1(is_inverted), 0);
+-                src1 += "." + GetSelectorSrc1(swizzle);
+-
+-                std::string src2 = swizzle.negate_src2 ? "-" : "";
+-                src2 += GetSourceRegister(instr.mad.GetSrc2(is_inverted),
+-                                          !is_inverted * instr.mad.address_register_index);
+-                src2 += "." + GetSelectorSrc2(swizzle);
+-
+-                std::string src3 = swizzle.negate_src3 ? "-" : "";
+-                src3 += GetSourceRegister(instr.mad.GetSrc3(is_inverted),
+-                                          is_inverted * instr.mad.address_register_index);
+-                src3 += "." + GetSelectorSrc3(swizzle);
++                const std::string src1_base = GetSourceRegister(instr.mad.GetSrc1(is_inverted), 0);
++                const std::string src1_sel = GetSelectorSrc1(swizzle);
++                const std::string src2_base = GetSourceRegister(
++                    instr.mad.GetSrc2(is_inverted), !is_inverted * instr.mad.address_register_index);
++                const std::string src2_sel = GetSelectorSrc2(swizzle);
++                const std::string src3_base = GetSourceRegister(
++                    instr.mad.GetSrc3(is_inverted), is_inverted * instr.mad.address_register_index);
++                const std::string src3_sel = GetSelectorSrc3(swizzle);
+ 
+                 std::string dest_reg =
+                     (instr.mad.dest.Value() < 0x10)
+@@ -644,9 +715,27 @@ private:
+                         : "";
+ 
+                 if (sanitize_mul) {
+-                    SetDest(swizzle, dest_reg,
+-                            fmt::format("sanitize_mul({}, {}) + {}", src1, src2, src3), 4, 4);
++                    u32 lanes = 0;
++                    std::string dest_mask;
++                    const std::string s1 = BuildMaskedSource(swizzle.negate_src1, src1_base,
++                                                             src1_sel, swizzle, lanes, dest_mask);
++                    if (!dest_reg.empty() && lanes > 0) {
++                        u32 lanes2 = 0, lanes3 = 0;
++                        std::string mask2, mask3;
++                        const std::string s2 = BuildMaskedSource(
++                            swizzle.negate_src2, src2_base, src2_sel, swizzle, lanes2, mask2);
++                        const std::string s3 = BuildMaskedSource(
++                            swizzle.negate_src3, src3_base, src3_sel, swizzle, lanes3, mask3);
++                        shader.AddLine("{}.{} = sanitize_mul({}, {}) + {};", dest_reg, dest_mask,
++                                       s1, s2, s3);
++                    }
+                 } else {
++                    const std::string src1 = fmt::format("{}{}.{}", swizzle.negate_src1 ? "-" : "",
++                                                         src1_base, src1_sel);
++                    const std::string src2 = fmt::format("{}{}.{}", swizzle.negate_src2 ? "-" : "",
++                                                         src2_base, src2_sel);
++                    const std::string src3 = fmt::format("{}{}.{}", swizzle.negate_src3 ? "-" : "",
++                                                         src3_base, src3_sel);
+                     SetDest(swizzle, dest_reg, fmt::format("{} * {} + {}", src1, src2, src3), 4, 4);
+                 }
+             } else {
+@@ -825,13 +914,23 @@ private:
+ 
+     void Generate() {
+         if (sanitize_mul) {
+-            shader.AddLine("vec4 sanitize_mul(vec4 lhs, vec4 rhs) {{");
++            shader.AddLine("float sanitize_mul(float lhs, float rhs) {{");
+             ++shader.scope;
+-            shader.AddLine("vec4 product = lhs * rhs;");
+-            shader.AddLine("return mix(product, mix(mix(vec4(0.0), product, isnan(rhs)), product, "
+-                           "isnan(lhs)), isnan(product));");
++            shader.AddLine("float product = lhs * rhs;");
++            shader.AddLine("return isnan(product) ? ((isnan(lhs) || isnan(rhs)) ? product : 0.0) "
++                           ": product;");
+             --shader.scope;
+             shader.AddLine("}}\n");
++            for (u32 n = 2; n <= 4; ++n) {
++                shader.AddLine("vec{0} sanitize_mul(vec{0} lhs, vec{0} rhs) {{", n);
++                ++shader.scope;
++                shader.AddLine("vec{} product = lhs * rhs;", n);
++                shader.AddLine("return mix(product, mix(mix(vec{}(0.0), product, isnan(rhs)), "
++                               "product, isnan(lhs)), isnan(product));",
++                               n);
++                --shader.scope;
++                shader.AddLine("}}\n");
++            }
+         }
+ 
+         shader.AddLine("vec4 get_offset_register(int base_index, int offset) {{");
 diff --git a/src/video_core/shader/generator/glsl_shader_gen.cpp b/src/video_core/shader/generator/glsl_shader_gen.cpp
 index 19c82bf..28458db 100644
 --- a/src/video_core/shader/generator/glsl_shader_gen.cpp
@@ -21053,7 +21902,7 @@ index 7d01d71..75629bd 100644
      u32 b;
      alignas(16) std::array<Common::Vec4u, 4> i;
 diff --git a/src/video_core/shader/generator/spv_fs_shader_gen.cpp b/src/video_core/shader/generator/spv_fs_shader_gen.cpp
-index 62d878e..10a0c57 100644
+index 62d878e..e4b8d14 100644
 --- a/src/video_core/shader/generator/spv_fs_shader_gen.cpp
 +++ b/src/video_core/shader/generator/spv_fs_shader_gen.cpp
 @@ -2,6 +2,8 @@
@@ -21841,7 +22690,7 @@ index 62d878e..10a0c57 100644
  }
  
  void FragmentModule::WriteGas() {
-@@ -207,493 +781,1240 @@ void FragmentModule::WriteGas() {
+@@ -207,493 +781,1257 @@ void FragmentModule::WriteGas() {
  }
  
  void FragmentModule::WriteLighting() {
@@ -22159,36 +23008,32 @@ index 62d878e..10a0c57 100644
 +            const Id nq_var{GetNormQuatId()};
 +            Id normquat{};
 +            if (use_fragment_shader_barycentric) {
-+                const auto are_quaternions_opposite = [&](Id qa, Id qb) {
-+                    const Id dot_q{OpDot(f32_id, qa, qb)};
-+                    const Id dot_le_zero{OpFOrdLessThan(bool_id, dot_q, ConstF32(0.f))};
-+                    return OpCompositeConstruct(bvec_ids.Get(4), dot_le_zero, dot_le_zero,
-+                                                dot_le_zero, dot_le_zero);
-+                };
-+
++                // RewindBox: flip the scalar barycentric weights instead of negating/selecting
++                // full vec4 quaternions ((-q) * b == q * (-b) bit-exact in IEEE-754).
 +                const Id input_pointer_id{TypePointer(spv::StorageClass::Input, vec_ids.Get(4))};
 +                const Id normquat_0{
 +                    OpLoad(vec_ids.Get(4), OpAccessChain(input_pointer_id, nq_var, ConstS32(0)))};
 +                const Id normquat_1{
 +                    OpLoad(vec_ids.Get(4), OpAccessChain(input_pointer_id, nq_var, ConstS32(1)))};
-+                const Id normquat_1_correct{
-+                    OpSelect(vec_ids.Get(4), are_quaternions_opposite(normquat_0, normquat_1),
-+                             OpFNegate(vec_ids.Get(4), normquat_1), normquat_1)};
 +                const Id normquat_2{
 +                    OpLoad(vec_ids.Get(4), OpAccessChain(input_pointer_id, nq_var, ConstS32(2)))};
-+                const Id normquat_2_correct{
-+                    OpSelect(vec_ids.Get(4), are_quaternions_opposite(normquat_0, normquat_2),
-+                             OpFNegate(vec_ids.Get(4), normquat_2), normquat_2)};
 +                const Id bary_coord{OpLoad(vec_ids.Get(3), GetBaryCoordId())};
 +                const Id bary_coord_x{OpCompositeExtract(f32_id, bary_coord, 0)};
 +                const Id bary_coord_y{OpCompositeExtract(f32_id, bary_coord, 1)};
 +                const Id bary_coord_z{OpCompositeExtract(f32_id, bary_coord, 2)};
++                const auto flip_bary_if_opposite = [&](Id qa, Id qb, Id bary) {
++                    const Id dot_lt_zero{
++                        OpFOrdLessThan(bool_id, OpDot(f32_id, qa, qb), ConstF32(0.f))};
++                    return OpSelect(f32_id, dot_lt_zero, OpFNegate(f32_id, bary), bary);
++                };
++                const Id bary_y_signed{flip_bary_if_opposite(normquat_0, normquat_1, bary_coord_y)};
++                const Id bary_z_signed{flip_bary_if_opposite(normquat_0, normquat_2, bary_coord_z)};
 +                const Id normquat_0_final{
 +                    OpVectorTimesScalar(vec_ids.Get(4), normquat_0, bary_coord_x)};
 +                const Id normquat_1_final{
-+                    OpVectorTimesScalar(vec_ids.Get(4), normquat_1_correct, bary_coord_y)};
++                    OpVectorTimesScalar(vec_ids.Get(4), normquat_1, bary_y_signed)};
 +                const Id normquat_2_final{
-+                    OpVectorTimesScalar(vec_ids.Get(4), normquat_2_correct, bary_coord_z)};
++                    OpVectorTimesScalar(vec_ids.Get(4), normquat_2, bary_z_signed)};
 +                normquat = OpFAdd(vec_ids.Get(4), normquat_0_final,
 +                                  OpFAdd(vec_ids.Get(4), normquat_1_final, normquat_2_final));
 +            } else {
@@ -22331,15 +23176,6 @@ index 62d878e..10a0c57 100644
 -        if (light_config.geometric_factor_0) {
 -            specular_0 = OpVectorTimesScalar(vec_ids.Get(3), specular_0, geo_factor);
 -        }
--
--        // If enabled, lookup ReflectRed value, otherwise, 1.0 is used
--        Id refl_value_r{ConstF32(1.f)};
--        if (lighting.lut_rr.enable &&
--            LightingRegs::IsLightingSamplerSupported(lighting.config,
--                                                     LightingRegs::LightingSampler::ReflectRed)) {
--            const Id value{get_lut_value(LightingRegs::LightingSampler::ReflectRed,
--                                         light_config.num, lighting.lut_rr.type,
--                                         lighting.lut_rr.abs_input)};
 +                lighting.config, LightingRegs::LightingSampler::Distribution1);
 +        const bool rr_enabled =
 +            need_secondary && lighting.lut_rr.enable &&
@@ -22392,8 +23228,14 @@ index 62d878e..10a0c57 100644
 +                }
 +            }
  
--            refl_value_r = OpFMul(f32_id, ConstF32(lighting.lut_rr.GetScale()), value);
--        }
+-        // If enabled, lookup ReflectRed value, otherwise, 1.0 is used
+-        Id refl_value_r{ConstF32(1.f)};
+-        if (lighting.lut_rr.enable &&
+-            LightingRegs::IsLightingSamplerSupported(lighting.config,
+-                                                     LightingRegs::LightingSampler::ReflectRed)) {
+-            const Id value{get_lut_value(LightingRegs::LightingSampler::ReflectRed,
+-                                         light_config.num, lighting.lut_rr.type,
+-                                         lighting.lut_rr.abs_input)};
 +            const bool uses_geo_factor =
 +                need_secondary &&
 +                (light_config.geometric_factor_0 || light_config.geometric_factor_1);
@@ -22497,14 +23339,8 @@ index 62d878e..10a0c57 100644
 +                }
 +            }
  
--        // If enabled, lookup ReflectGreen value, otherwise, ReflectRed value is used
--        Id refl_value_g{refl_value_r};
--        if (lighting.lut_rg.enable &&
--            LightingRegs::IsLightingSamplerSupported(lighting.config,
--                                                     LightingRegs::LightingSampler::ReflectGreen)) {
--            const Id value{get_lut_value(LightingRegs::LightingSampler::ReflectGreen,
--                                         light_config.num, lighting.lut_rg.type,
--                                         lighting.lut_rg.abs_input)};
+-            refl_value_r = OpFMul(f32_id, ConstF32(lighting.lut_rr.GetScale()), value);
+-        }
 +            const auto get_lut_value = [&](LightingRegs::LightingSampler sampler, u32 light_num,
 +                                           LightingRegs::LightingLutInput input, bool abs) -> Id {
 +                const u32 sampler_index = static_cast<u32>(sampler);
@@ -22567,19 +23403,25 @@ index 62d878e..10a0c57 100644
 +
 +            // If enabled, compute spot light attenuation value
 +            const bool has_spot_atten = light_config.spot_atten_enable && spot_supported;
-+            Id spot_atten{};
++            Id spot_atten_f32{};
 +            if (has_spot_atten) {
 +                const Id value{get_lut_value(
 +                    LightingRegs::SpotlightAttenuationSampler(light_config.num), light_config.num,
 +                    lighting.lut_sp.type, lighting.lut_sp.abs_input)};
-+                spot_atten = ToColor(apply_lut_scale(value, lighting.lut_sp.GetScale()), 1);
++                spot_atten_f32 = apply_lut_scale(value, lighting.lut_sp.GetScale());
 +            }
  
--            refl_value_g = OpFMul(f32_id, ConstF32(lighting.lut_rg.GetScale()), value);
--        }
+-        // If enabled, lookup ReflectGreen value, otherwise, ReflectRed value is used
+-        Id refl_value_g{refl_value_r};
+-        if (lighting.lut_rg.enable &&
+-            LightingRegs::IsLightingSamplerSupported(lighting.config,
+-                                                     LightingRegs::LightingSampler::ReflectGreen)) {
+-            const Id value{get_lut_value(LightingRegs::LightingSampler::ReflectGreen,
+-                                         light_config.num, lighting.lut_rg.type,
+-                                         lighting.lut_rg.abs_input)};
 +            // If enabled, compute distance attenuation value
 +            const bool has_dist_atten = light_config.dist_atten_enable != 0;
-+            Id dist_atten{};
++            Id dist_atten_f32{};
 +            if (has_dist_atten) {
 +                const Id dist_atten_scale{GetLightMember(7)};
 +                const Id dist_atten_bias{GetLightMember(6)};
@@ -22588,8 +23430,21 @@ index 62d878e..10a0c57 100644
 +                const u32 sampler =
 +                    static_cast<u32>(LightingRegs::DistanceAttenuationSampler(light_config.num));
 +                const LutCoord dist_coord{compute_lut_coord_unsigned(clamped_index)};
-+                dist_atten =
-+                    ToColor(LookupLightingLUT(sampler, dist_coord.index, dist_coord.delta), 1);
++                dist_atten_f32 = LookupLightingLUT(sampler, dist_coord.index, dist_coord.delta);
++            }
+ 
+-            refl_value_g = OpFMul(f32_id, ConstF32(lighting.lut_rg.GetScale()), value);
+-        }
++            // RewindBox: fuse scalar distance * spotlight attenuation once in FP32 before scaling
++            // both diffuse and specular vec3 colors.
++            const bool has_atten = has_dist_atten || has_spot_atten;
++            Id atten{};
++            if (has_dist_atten && has_spot_atten) {
++                atten = ToColor(OpFMul(f32_id, dist_atten_f32, spot_atten_f32), 1);
++            } else if (has_dist_atten) {
++                atten = ToColor(dist_atten_f32, 1);
++            } else if (has_spot_atten) {
++                atten = ToColor(spot_atten_f32, 1);
 +            }
  
 -        // If enabled, lookup ReflectBlue value, otherwise, ReflectRed value is used
@@ -22668,13 +23523,9 @@ index 62d878e..10a0c57 100644
 +                }
 +
 +                Id cur_diffuse_rgb{Relax(OpFAdd(ColorType(3), diffuse_mul_dot, light_ambient))};
-+                if (has_dist_atten) {
++                if (has_atten) {
 +                    cur_diffuse_rgb =
-+                        Relax(OpVectorTimesScalar(ColorType(3), cur_diffuse_rgb, dist_atten));
-+                }
-+                if (has_spot_atten) {
-+                    cur_diffuse_rgb =
-+                        Relax(OpVectorTimesScalar(ColorType(3), cur_diffuse_rgb, spot_atten));
++                        Relax(OpVectorTimesScalar(ColorType(3), cur_diffuse_rgb, atten));
 +                }
 +                diffuse_rgb = Sirit::ValidId(diffuse_rgb)
 +                                  ? Relax(OpFAdd(ColorType(3), diffuse_rgb, cur_diffuse_rgb))
@@ -22686,29 +23537,33 @@ index 62d878e..10a0c57 100644
 -                specular_sum = OpCompositeInsert(vec_ids.Get(4), value, specular_sum, 3);
 +            // Compute secondary fragment color (specular lighting) function
 +            if (need_secondary) {
-+                Id geo_factor{};
++                Id geo_factor_f32{};
 +                if (uses_geo_factor) {
 +                    const Id hv_dot_hv{get_hv_dot_hv()};
 +                    const Id dot_div_geo{
 +                        OpFMin(f32_id, OpFDiv(f32_id, dot_product, hv_dot_hv), ConstF32(1.f))};
 +                    const Id is_geo_factor_zero{OpFOrdEqual(bool_id, hv_dot_hv, ConstF32(0.f))};
-+                    geo_factor = ToColor(
-+                        OpSelect(f32_id, is_geo_factor_zero, ConstF32(0.f), dot_div_geo), 1);
++                    geo_factor_f32 =
++                        OpSelect(f32_id, is_geo_factor_zero, ConstF32(0.f), dot_div_geo);
 +                }
 +
-+                // Specular 0 component
++                // Specular 0 component (fuse scalar d0 * geo_factor in FP32 before scaling vec3)
 +                Id specular_0{ToColor(Relax(GetLightMember(0)), 3)};
++                Id spec0_scale_f32{};
 +                if (d0_enabled) {
 +                    const Id value{get_lut_value(LightingRegs::LightingSampler::Distribution0,
 +                                                 light_config.num, lighting.lut_d0.type,
 +                                                 lighting.lut_d0.abs_input)};
-+                    const Id d0_lut_value{
-+                        ToColor(apply_lut_scale(value, lighting.lut_d0.GetScale()), 1)};
-+                    specular_0 =
-+                        Relax(OpVectorTimesScalar(ColorType(3), specular_0, d0_lut_value));
++                    spec0_scale_f32 = apply_lut_scale(value, lighting.lut_d0.GetScale());
 +                }
 +                if (light_config.geometric_factor_0) {
-+                    specular_0 = Relax(OpVectorTimesScalar(ColorType(3), specular_0, geo_factor));
++                    spec0_scale_f32 = Sirit::ValidId(spec0_scale_f32)
++                                          ? OpFMul(f32_id, spec0_scale_f32, geo_factor_f32)
++                                          : geo_factor_f32;
++                }
++                if (Sirit::ValidId(spec0_scale_f32)) {
++                    specular_0 = Relax(OpVectorTimesScalar(ColorType(3), specular_0,
++                                                           ToColor(spec0_scale_f32, 1)));
 +                }
 +
 +                // Reflectance + Specular 1 component
@@ -22744,30 +23599,44 @@ index 62d878e..10a0c57 100644
 +
 +                const Id light_specular_1{ToColor(Relax(GetLightMember(1)), 3)};
 +                Id specular_1{};
-+                if (!rr_enabled && !rg_enabled && !rb_enabled) {
-+                    specular_1 =
-+                        d1_enabled
-+                            ? Relax(OpVectorTimesScalar(ColorType(3), light_specular_1,
-+                                                        ToColor(d1_lut_value, 1)))
-+                            : light_specular_1;
-+                } else if (!rg_enabled && !rb_enabled) {
-+                    const Id scale{d1_enabled ? OpFMul(f32_id, refl_value_r, d1_lut_value)
-+                                              : refl_value_r};
-+                    specular_1 = Relax(
-+                        OpVectorTimesScalar(ColorType(3), light_specular_1, ToColor(scale, 1)));
++                if (!rg_enabled && !rb_enabled) {
++                    Id scale_f32{};
++                    if (rr_enabled) {
++                        scale_f32 = refl_value_r;
++                    }
++                    if (d1_enabled) {
++                        scale_f32 = Sirit::ValidId(scale_f32)
++                                        ? OpFMul(f32_id, scale_f32, d1_lut_value)
++                                        : d1_lut_value;
++                    }
++                    if (light_config.geometric_factor_1) {
++                        scale_f32 = Sirit::ValidId(scale_f32)
++                                        ? OpFMul(f32_id, scale_f32, geo_factor_f32)
++                                        : geo_factor_f32;
++                    }
++                    specular_1 = Sirit::ValidId(scale_f32)
++                                     ? Relax(OpVectorTimesScalar(ColorType(3), light_specular_1,
++                                                                 ToColor(scale_f32, 1)))
++                                     : light_specular_1;
 +                } else {
 +                    Id refl_value{ToColor(
 +                        Relax(OpCompositeConstruct(vec_ids.Get(3), refl_value_r, refl_value_g,
 +                                                   refl_value_b)),
 +                        3)};
++                    Id scale_f32{};
 +                    if (d1_enabled) {
++                        scale_f32 = d1_lut_value;
++                    }
++                    if (light_config.geometric_factor_1) {
++                        scale_f32 = Sirit::ValidId(scale_f32)
++                                        ? OpFMul(f32_id, scale_f32, geo_factor_f32)
++                                        : geo_factor_f32;
++                    }
++                    if (Sirit::ValidId(scale_f32)) {
 +                        refl_value = Relax(OpVectorTimesScalar(ColorType(3), refl_value,
-+                                                               ToColor(d1_lut_value, 1)));
++                                                               ToColor(scale_f32, 1)));
 +                    }
 +                    specular_1 = Relax(OpFMul(ColorType(3), refl_value, light_specular_1));
-+                }
-+                if (light_config.geometric_factor_1) {
-+                    specular_1 = Relax(OpVectorTimesScalar(ColorType(3), specular_1, geo_factor));
 +                }
 +
 +                Id cur_specular_rgb{Relax(OpFAdd(ColorType(3), specular_0, specular_1))};
@@ -22778,13 +23647,9 @@ index 62d878e..10a0c57 100644
 +                    cur_specular_rgb = Relax(OpSelect(ColorType(3), gt_zero3, cur_specular_rgb,
 +                                                      ConstColorF(0.f, 0.f, 0.f)));
 +                }
-+                if (has_dist_atten) {
++                if (has_atten) {
 +                    cur_specular_rgb =
-+                        Relax(OpVectorTimesScalar(ColorType(3), cur_specular_rgb, dist_atten));
-+                }
-+                if (has_spot_atten) {
-+                    cur_specular_rgb =
-+                        Relax(OpVectorTimesScalar(ColorType(3), cur_specular_rgb, spot_atten));
++                        Relax(OpVectorTimesScalar(ColorType(3), cur_specular_rgb, atten));
 +                }
 +                if (lighting.enable_shadow && lighting.shadow_secondary &&
 +                    light_config.shadow_enable) {
@@ -23510,7 +24375,7 @@ index 62d878e..10a0c57 100644
      }
  }
  
-@@ -735,9 +2056,19 @@ void FragmentModule::WriteAlphaTestCondition(FramebufferRegs::CompareFunc func)
+@@ -735,9 +2073,19 @@ void FragmentModule::WriteAlphaTestCondition(FramebufferRegs::CompareFunc func)
      case CompareFunc::LessThanOrEqual:
      case CompareFunc::GreaterThan:
      case CompareFunc::GreaterThanOrEqual: {
@@ -23533,7 +24398,7 @@ index 62d878e..10a0c57 100644
          const Id alphatest_ref{GetShaderDataMember(i32_id, ConstS32(1))};
          const Id alpha_comp_ref{compare(alpha_int, alphatest_ref)};
          const Id kill_label{OpLabel()};
-@@ -764,8 +2095,8 @@ Id FragmentModule::CompareShadow(Id pixel, Id z) {
+@@ -764,8 +2112,8 @@ Id FragmentModule::CompareShadow(Id pixel, Id z) {
  }
  
  Id FragmentModule::SampleShadow() {
@@ -23544,7 +24409,7 @@ index 62d878e..10a0c57 100644
      if (!config.texture.shadow_texture_orthographic) {
          const Id div{OpCompositeConstruct(vec_ids.Get(2), texcoord0_w, texcoord0_w)};
          texcoord0 = OpFDiv(vec_ids.Get(2), texcoord0, div);
-@@ -777,8 +2108,9 @@ Id FragmentModule::SampleShadow() {
+@@ -777,8 +2125,9 @@ Id FragmentModule::SampleShadow() {
                            OpISub(i32_id, OpConvertFToS(i32_id, abs_min_w), shadow_texture_bias))};
      const Id z{OpBitcast(u32_id, z_i32)};
  
@@ -23555,7 +24420,7 @@ index 62d878e..10a0c57 100644
      const Id px_size{OpImageQuerySizeLod(ivec_ids.Get(2), shadow_texture, ConstS32(0))};
      const Id coord{OpFma(vec_ids.Get(2), OpConvertSToF(vec_ids.Get(2), px_size), texcoord0,
                           ConstF32(-0.5f, -0.5f))};
-@@ -824,6 +2156,10 @@ Id FragmentModule::SampleShadow() {
+@@ -824,6 +2173,10 @@ Id FragmentModule::SampleShadow() {
  }
  
  Id FragmentModule::AppendProcTexShiftOffset(Id v, ProcTexShift mode, ProcTexClamp clamp_mode) {
@@ -23566,7 +24431,7 @@ index 62d878e..10a0c57 100644
      const Id offset{clamp_mode == ProcTexClamp::MirroredRepeat ? ConstF32(1.f) : ConstF32(0.5f)};
      const Id v_i32{OpConvertFToS(i32_id, v)};
  
-@@ -835,8 +2171,6 @@ Id FragmentModule::AppendProcTexShiftOffset(Id v, ProcTexShift mode, ProcTexClam
+@@ -835,8 +2188,6 @@ Id FragmentModule::AppendProcTexShiftOffset(Id v, ProcTexShift mode, ProcTexClam
      };
  
      switch (mode) {
@@ -23575,7 +24440,7 @@ index 62d878e..10a0c57 100644
      case ProcTexShift::Odd:
          return shift(false);
      case ProcTexShift::Even:
-@@ -877,7 +2211,9 @@ Id FragmentModule::AppendProcTexClamp(Id var, ProcTexClamp mode) {
+@@ -877,7 +2228,9 @@ Id FragmentModule::AppendProcTexClamp(Id var, ProcTexClamp mode) {
  
  Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id v, Id offset) {
      const auto combined = [&]() -> Id {
@@ -23586,7 +24451,7 @@ index 62d878e..10a0c57 100644
          switch (combiner) {
          case ProcTexCombiner::U:
              return u;
-@@ -890,15 +2226,16 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
+@@ -890,15 +2243,16 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
          case TexturingRegs::ProcTexCombiner::Add:
              return OpFMul(f32_id, OpFAdd(f32_id, u, v), ConstF32(0.5f));
          case TexturingRegs::ProcTexCombiner::Add2:
@@ -23606,7 +24471,7 @@ index 62d878e..10a0c57 100644
              return OpFMin(f32_id, OpFMul(f32_id, r, ConstF32(0.5f)), ConstF32(1.f));
          }
          default:
-@@ -910,67 +2247,40 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
+@@ -910,67 +2264,40 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
      return ProcTexLookupLUT(offset, combined);
  }
  
@@ -23698,7 +24563,7 @@ index 62d878e..10a0c57 100644
  
      // PICA's LOD formula for 2D textures.
      // This LOD formula is the same as the LOD lower limit defined in OpenGL.
-@@ -978,121 +2288,168 @@ void FragmentModule::DefineTexSampler(u32 texture_unit) {
+@@ -978,121 +2305,168 @@ void FragmentModule::DefineTexSampler(u32 texture_unit) {
      // (See OpenGL 4.6 spec, 8.14.1 - Scale Factor and Level-of-Detail)
      const auto sample_lod = [&](Id tex_id) {
          const Id sampled_image{OpLoad(TypeSampledImage(image2d_id), tex_id)};
@@ -23932,7 +24797,7 @@ index 62d878e..10a0c57 100644
  
      // Generate noise
      if (config.proctex.noise_enable) {
-@@ -1103,13 +2460,61 @@ Id FragmentModule::ProcTexSampler() {
+@@ -1103,13 +2477,61 @@ Id FragmentModule::ProcTexSampler() {
          uv = OpFAbs(vec_ids.Get(2), uv);
      }
  
@@ -24001,7 +24866,7 @@ index 62d878e..10a0c57 100644
  
      // Combine and map
      const Id proctex_color_map_offset{GetShaderDataMember(i32_id, ConstS32(12))};
-@@ -1120,16 +2525,22 @@ Id FragmentModule::ProcTexSampler() {
+@@ -1120,16 +2542,22 @@ Id FragmentModule::ProcTexSampler() {
      switch (config.proctex.lut_filter) {
      case ProcTexFilter::Linear:
      case ProcTexFilter::Nearest: {
@@ -24025,7 +24890,7 @@ index 62d878e..10a0c57 100644
          const Id lod_i{OpConvertFToS(i32_id, lod)};
          const Id lod_f{OpFract(f32_id, lod)};
          const Id color1{SampleProcTexColor(lut_coord, lod_i)};
-@@ -1152,12 +2563,13 @@ Id FragmentModule::ProcTexSampler() {
+@@ -1152,12 +2580,13 @@ Id FragmentModule::ProcTexSampler() {
  Id FragmentModule::Byteround(Id variable_id, u32 size) {
      if (size > 1) {
          const Id scaled_vec_id{
@@ -24044,7 +24909,7 @@ index 62d878e..10a0c57 100644
      }
  }
  
-@@ -1167,7 +2579,7 @@ Id FragmentModule::ProcTexLookupLUT(Id offset, Id coord) {
+@@ -1167,7 +2596,7 @@ Id FragmentModule::ProcTexLookupLUT(Id offset, Id coord) {
      const Id index_f{OpFSub(f32_id, coord, index_i)};
      const Id p{OpIAdd(i32_id, OpConvertFToS(i32_id, index_i), offset)};
      if (!Sirit::ValidId(texture_buffer_lut_rg)) {
@@ -24053,7 +24918,7 @@ index 62d878e..10a0c57 100644
      }
      const Id entry{OpImageFetch(vec_ids.Get(4), texture_buffer_lut_rg, p)};
      const Id entry_r{OpCompositeExtract(f32_id, entry, 0)};
-@@ -1176,34 +2588,12 @@ Id FragmentModule::ProcTexLookupLUT(Id offset, Id coord) {
+@@ -1176,34 +2605,12 @@ Id FragmentModule::ProcTexLookupLUT(Id offset, Id coord) {
  };
  
  Id FragmentModule::ProcTexNoiseCoef(Id x) {
@@ -24094,7 +24959,7 @@ index 62d878e..10a0c57 100644
  
      const Id proctex_noise_f{GetShaderDataMember(vec_ids.Get(2), ConstS32(20))};
      const Id proctex_noise_p{GetShaderDataMember(vec_ids.Get(2), ConstS32(22))};
-@@ -1214,40 +2604,124 @@ Id FragmentModule::ProcTexNoiseCoef(Id x) {
+@@ -1214,40 +2621,124 @@ Id FragmentModule::ProcTexNoiseCoef(Id x) {
      const Id frac{OpFSub(vec_ids.Get(2), grid, point)};
      const Id frac_x{OpCompositeExtract(f32_id, frac, 0)};
      const Id frac_y{OpCompositeExtract(f32_id, frac, 1)};
@@ -24246,7 +25111,7 @@ index 62d878e..10a0c57 100644
      }
  
      const Id proctex_lut_offset{GetShaderDataMember(i32_id, ConstS32(14))};
-@@ -1256,7 +2730,8 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
+@@ -1256,7 +2747,8 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
      case ProcTexFilter::Linear:
      case ProcTexFilter::LinearMipmapLinear:
      case ProcTexFilter::LinearMipmapNearest: {
@@ -24256,7 +25121,7 @@ index 62d878e..10a0c57 100644
          const Id lut_index_f{OpFract(f32_id, lut_coord)};
          const Id proctex_diff_lut_offset{GetShaderDataMember(i32_id, ConstS32(15))};
          const Id p1{OpIAdd(i32_id, lut_index_i, proctex_lut_offset)};
-@@ -1269,7 +2744,9 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
+@@ -1269,7 +2761,9 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
      case ProcTexFilter::Nearest:
      case ProcTexFilter::NearestMipmapLinear:
      case ProcTexFilter::NearestMipmapNearest: {
@@ -24267,7 +25132,7 @@ index 62d878e..10a0c57 100644
          const Id lut_coord_rounded{OpConvertFToS(i32_id, OpRound(f32_id, lut_coord))};
          const Id p{OpIAdd(i32_id, lut_coord_rounded, proctex_lut_offset)};
          return OpImageFetch(vec_ids.Get(4), texture_buffer_lut_rgba, p);
-@@ -1279,15 +2756,15 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
+@@ -1279,15 +2773,15 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
      return Id{};
  }
  
@@ -24288,7 +25153,7 @@ index 62d878e..10a0c57 100644
      const Id coord{OpIAdd(i32_id, lut_offset, index)};
      const Id entry{OpImageFetch(vec_ids.Get(4), texture_buffer_lut_lf, coord)};
      const Id entry_r{OpCompositeExtract(f32_id, entry, 0)};
-@@ -1295,32 +2772,134 @@ Id FragmentModule::LookupLightingLUT(Id lut_index, Id index, Id delta) {
+@@ -1295,32 +2789,134 @@ Id FragmentModule::LookupLightingLUT(Id lut_index, Id index, Id delta) {
      return OpFma(f32_id, entry_g, delta, entry_r);
  }
  
@@ -24430,7 +25295,7 @@ index 62d878e..10a0c57 100644
      }
  }
  
-@@ -1329,80 +2908,119 @@ Id FragmentModule::AppendColorModifier(TevStageConfig::ColorModifier modifier,
+@@ -1329,80 +2925,119 @@ Id FragmentModule::AppendColorModifier(TevStageConfig::ColorModifier modifier,
      using Source = TevStageConfig::Source;
      using ColorModifier = TevStageConfig::ColorModifier;
      const TexturingRegs::TevStageConfig stage = config.texture.tev_stages[index];
@@ -24590,7 +25455,7 @@ index 62d878e..10a0c57 100644
      Id color{};
  
      switch (operation) {
-@@ -1410,35 +3028,38 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
+@@ -1410,35 +3045,38 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
          color = color_results_1;
          break;
      case Operation::Modulate:
@@ -24644,7 +25509,7 @@ index 62d878e..10a0c57 100644
          break;
      default:
          color = zero_vec;
-@@ -1446,11 +3067,28 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
+@@ -1446,11 +3084,28 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
          break;
      }
  
@@ -24676,7 +25541,7 @@ index 62d878e..10a0c57 100644
      using Operation = TevStageConfig::Operation;
      Id color{};
  
-@@ -1459,34 +3097,50 @@ Id FragmentModule::AppendAlphaCombiner(TevStageConfig::Operation operation) {
+@@ -1459,34 +3114,50 @@ Id FragmentModule::AppendAlphaCombiner(TevStageConfig::Operation operation) {
          color = alpha_results_1;
          break;
      case Operation::Modulate:
@@ -24738,7 +25603,7 @@ index 62d878e..10a0c57 100644
  }
  
  void FragmentModule::DefineArithmeticTypes() {
-@@ -1503,32 +3157,181 @@ void FragmentModule::DefineArithmeticTypes() {
+@@ -1503,32 +3174,181 @@ void FragmentModule::DefineArithmeticTypes() {
          uvec_ids.ids[i] = Name(TypeVector(u32_id, size), fmt::format("uvec{}_id", size));
          bvec_ids.ids[i] = Name(TypeVector(bool_id, size), fmt::format("bvec{}_id", size));
      }
@@ -24934,7 +25799,7 @@ index 62d878e..10a0c57 100644
  }
  
  void FragmentModule::DefineUniformStructs() {
-@@ -1546,12 +3349,14 @@ void FragmentModule::DefineUniformStructs() {
+@@ -1546,12 +3366,14 @@ void FragmentModule::DefineUniformStructs() {
                     i32_id, i32_id, i32_id, i32_id, i32_id, i32_id, f32_id, i32_id,
                     lighting_lut_array_id, vec_ids.Get(3), vec_ids.Get(2), vec_ids.Get(2),
                     vec_ids.Get(2), vec_ids.Get(3), light_src_array_id, const_color_array_id,
@@ -24952,7 +25817,7 @@ index 62d878e..10a0c57 100644
  
      Decorate(lighting_lut_array_id, spv::Decoration::ArrayStride, 16u);
      Decorate(light_src_array_id, spv::Decoration::ArrayStride, 112u);
-@@ -1572,53 +3377,23 @@ void FragmentModule::DefineUniformStructs() {
+@@ -1572,53 +3394,23 @@ void FragmentModule::DefineUniformStructs() {
  }
  
  void FragmentModule::DefineInterface() {

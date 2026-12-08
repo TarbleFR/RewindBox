@@ -2,7 +2,7 @@
 
 > **6 décembre 2026.** Les anciens résultats et projections du dispositif retiré ne sont pas utilisables. Référence actuelle : série 13, vérifier [source.json](source.json) et la collection épinglée. Les contrôles de justesse, les oracles image/audio et les mesures directes restent distincts des performances physiques. Voir [AGENTS.md §6](../../AGENTS.md#6-optimisations-directes--preuve-sur-appareil).
 
-Correctif `rewindbox-jit.patch` (110 fichiers, +16865/−2303) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
+Correctif `rewindbox-jit.patch` (113 fichiers, +17305/−2365) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
 (tête de `master` au 21 novembre 2026).
 
 - **Source.** Archive « unified source » de la release, avec tous les sous-modules, vérifiée par son SHA-256 :
@@ -1187,6 +1187,21 @@ attendues, 0 import interdit, `sourcePatchSha256` `850043c6…`, validé par `li
 242 autres fichiers (dont `desmume_libretro` `d466d7e5…`) identiques octet pour octet à `16138793429` (et
 `mednafen_psx_hw_libretro` `f541c7bd…` / `mednafen_psx_libretro` `79592540…` de Beetle PSX lot 10 vérifiés).
 Non livré en IPA, non mesuré sur iPhone.
+
+Lot direct 7 (8 décembre 2026) — optimisations de production ciblées sur Dynarmic ARM64, SPIR-V fragment, décompilateur GLSL vertex, mémoire et audio HLE :
+- Dynarmic ARM64 fast-dispatch en prélude + registre `Xfastmem` dédié (`address_space.{h,cpp}`, `emit_arm64.h`, `a32_address_space.cpp`, `a64_address_space.cpp`, `emit_arm64_a32.cpp`) :
+  sondage ASM de `fast_dispatch_table` directement dans `prelude_info.return_to_dispatcher` (après contrôle `Xhalt`/`Xticks`) avant tout appel C++ `tsl::robin_map::find` (capte les défauts RSB à froid après chaque entrée `run_code` et les terminaux `ReturnToDispatch`), ajout de `prelude_info.return_to_dispatcher_slow` / `LinkTarget::ReturnToDispatcherSlow` pour éviter un double sondage sur échec `FastDispatchHint`, et réutilisation du registre callee-saved `Xfastmem` (`X25`, inutilisé sans fastmem sur iOS) pour conserver la base de `fast_dispatch_table` (économie de 3–4 `MOVZ/MOVK` à chaque branchement indirect) ;
+- Dynarmic ARM64 conservation des drapeaux `NZCV` sur page-table en ligne et branches (`a32_address_space.cpp`, `a64_address_space.cpp`, `emit_arm64_memory.cpp`, `emit_context.h`, `emit_arm64.cpp`, `emit_arm64_a32.cpp`) :
+  sauvegarde/restauration de `NZCV` dans les trampolines froids `EmitWrapped{Read,Write}{,128}CallTrampoline`, suppression du `SpillFlags()` systématique dans `InlinePageTableEmit{Read,Write}Memory` lorsque le chemin rapide ne touche pas `NZCV` (`!detects_misalignment && !checks_top_bits && !check_halt_on_memory_access`, cas Apple LP64), et suivi explicite `cpsr_nzcv_in_host_flags`/`cpsr_nz_in_host_flags` depuis `A32SetCpsrNZCV*`/`A32SetCpsrNZ*` à travers une liste blanche stricte d'opcodes sans effet sur `NZCV` afin d'éliminer les rechargements `LDR cpsr_nzcv; MSR NZCV` redondants dans `EmitA32Cond` ;
+- SPIR-V fragment (`spv_fs_shader_gen.cpp`) :
+  inversion scalaire des poids barycentriques (`bary_y`/`bary_z`) au lieu de nier/sélectionner deux `vec4` complets pour la correction de quaternions (`(-q) * b == q * (-b)` exact au bit près en IEEE-754, -8 registres FP32 vivants), et fusion en FP32 des facteurs scalaires (`dist_atten * spot_atten`, `d0 * geo_factor`, `refl_r * d1 * geo_factor`) avant la mise à l'échelle `vec3` dans `WriteLighting()` ;
+- décompilateur GLSL vertex (`glsl_shader_decompiler.cpp`) :
+  surcharges `float`/`vec2`/`vec3`/`vec4` de `sanitize_mul`, masquage des opérandes `MUL`/`MAD`/`MAX`/`MIN` aux seules `1..3` voies écrites, `DP3` sur 3 voies uniquement, et contournement exact de `.w` dans `DPH`/`DPHI` (`sanitize_mul(1.0, x) === x` pour tout flottant IEEE-754) ;
+- CPU mémoire/Vulkan/audio (`core/memory.cpp`, `video_core/rasterizer_accelerated.{h,cpp}`, `video_core/renderer_vulkan/vk_rasterizer.cpp`, `audio_core/hle/source.cpp`) :
+  correspondance physique→virtuelle sur pile (`std::array<VAddr, 2>`, 0 allocation tas) dans `MemorySystem::RasterizerMarkRegionCached`, suppression des salissures UBO `fs_data_dirty` sur `tex_lod_bias` (synchronisé paresseusement sur le seul repli GLSL FS) et `tex_border_color` (quand `IsCustomBorderColorSupported()` est actif) sous Vulkan, et rafraîchissement borné en place du préfixe consommable des tampons PCM16 bouclés dans `Source::GenerateFrame()` (sans réallocation ni décodage complet 200 fois/s).
+Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
+`rewindbox-jit.patch` (`patchSHA256` `d16ca0e56a25b3b85473f5257404a7e6f2a8cd6997b327139844e325d84256df`) et
+`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilation iOS en attente (sans IPA, non mesuré sur iPhone).
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
