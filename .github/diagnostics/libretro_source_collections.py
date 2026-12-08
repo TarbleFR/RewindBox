@@ -657,6 +657,23 @@ COLLECTIONS = {
                       name='LibretroCores-ba7d460dcbe9f2c1c463e133b33d7ab13aa0d3a7', bytes=56808277,
                       sha256='8f093d473bf2716cf72672513cc8dcb39fb11e7325ab0c9407d4d3d94e4635ab',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW lot 15 (native/beetle-psx at 0b6de294e, patch 0d353256): universal PS1 resolution zero-copy
+    # RedirectSlot scanout ring borrowing (matching any cur_disp such as 256x240, 320x224, 320x240, 368x240,
+    # 512x216, 512x240, 512x256, 640x480 with 4-aligned X anchors 0/320/512/display_fb_xstart and Y anchors
+    # 0/240/256/display_fb_ystart, main-framebuffer size filter preventing small RTTs from stealing scanout_ring,
+    # and clean-black top/left border safety guard eliminating spurious COW detaches while keeping
+    # copy_borders_clean on black hardware clears) + O(1) 1 KiB word-at-a-time FBAtlas bitmasks (texture_rendered
+    # mirroring STATUS_TEXTURE_RENDERED, sparse texture_read_bits replacing 8,192-block sweep in
+    # fbatlas_flush_render_pass, tex_read_ready_unscaled fast-path skipping redundant sync/read loops in
+    # fbatlas_read_texture, and 4-word row masks in fbatlas_mark_blocks; 20,010 randomized+edge wraparound cases
+    # verified 100% exact); compared member by member with 16221889225, only mednafen_psx_hw_libretro
+    # (0b2e38a4...), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ: azahar_libretro (2baa29e5...,
+    # direct lot 12), mednafen_psx_libretro (6d18fbc9..., Beetle PSX SW lot 12), desmume_libretro (d466d7e5...)
+    # and all 241 other files (244 total) are byte for byte identical.
+    16223682963: dict(run=48169879196, source='0b6de294e1948bc2c96d0fdff24f000b39004d17',
+                      name='LibretroCores-0b6de294e1948bc2c96d0fdff24f000b39004d17', bytes=56809831,
+                      sha256='5e410ece3ae6d9ca37b378f38dedd1ae463efb29428ddc6327c137ed765dce45',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
