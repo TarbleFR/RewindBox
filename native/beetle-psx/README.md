@@ -474,6 +474,65 @@ Contrôles :
 
 Aucune IPA. Gain non mesuré sur iPhone.
 
+## Optimisation directe ×16 — lot 10 (8 décembre 2026)
+
+Constat physique préalable (IPA 899, collection `16138793429` incluant lots 1–9, Live Debug `c7233ff9` segment 3 arrêté,
+Crash Bandicoot PAL ×16 avec Lightrec JIT 2 ouvriers) : vitesse émulée passée de `34,6 Hz` (`69,2 %`) à `41,17 Hz`
+(`82,3 %`), `fence_wait_ms` en jeu stable réduit de `25,4–53,9 ms` (`max_ms` `86,1 ms`) à `22,45–22,66 ms` (`max_ms`
+`44,98–46,85 ms`, soit ~`45,5 ms` GPU par trame unique ×16 face à `40,0 ms` requis à 50 Hz) et `[hdcache] alloc`
+totalement stabilisé à `1 209 Mio` (menus) → `1 530 Mio` constant sur 46 relevés consécutifs (0 oscillation, `4 Mio`
+récupérables).
+
+Correctif `3a6a8f42…` (67 fichiers sur `10e4b0c6`), commit `886ff59ff`, compilé sur iOS (`ios-arm64`) par
+[run 48017307054](https://github.com/TarbleFR/RewindBox/actions/runs/48017307054) (`15m19s`, 0 erreur, 0 avertissement
+hors `-Winitializer-overrides` dans les fichiers Beetle PSX modifiés). Collection **`16148344352`** vérifiée et
+épinglée :
+
+- **GPU Vulkan ×16 — HSR matériel + Early-Z A18 Pro (`rhi/rhi_lib_vulkan.c`, `rhi/rhi_spirv_reflect.h`, `primitive.frag`, `vram.h`, 13 shaders `.frag.inc`)** :
+  - ajout de `SpecId 14` (`ALPHA_TEST`, défaut `1`) dans les 4 shaders texturés hors plafond : suppression statique des
+    3 `OpKill` (`discard`) quand `ALPHA_TEST = 0` et `TRANSPARENCY_MODE == OPAQUE`, déverrouillant le HSR matériel et
+    l'Early-Z TBDR de l'Apple A18 Pro ;
+  - ajout de `SpecId 15` (`PALETTE_CACHE`, défaut `1`) dans les 13 shaders texturés/feedback (`sample_vram_atlas`) ;
+  - tri avant-arrière des primitives opaques plaçant les polygones solides `!alpha_test` en premier afin de peupler le
+    tampon de profondeur pour le rejet Early-Z des découpes alpha restantes ;
+  - ombre VRAM CPU exacte 1 Mio (`vram_shadow`) + bitset `vram_shadow_valid` + cache direct-mapped 512 entrées indexé
+    par `(sampled_vram, pal_x, pal_y, shift, u_rem, gen)` et invalidé par masque de pages 32 bits (`vram_cache_pages`,
+    aucune purge causée par les effacements/dessins des tampons d'affichage) ; élimine les faux positifs sur atlas 4 bpp
+    compacts, CLUT 8 bpp clairsemées contenant des entrées `0x0000` inutilisées et textures 16 bpp ; alimente aussi
+    `full_opaque_cover` pour les quads/triangles droits texturés solides ;
+  - voie matérielle `vkCmdCopyImage` (`MTLBlitCommandEncoder` avec LCC) pour les blits VRAM→VRAM `Domain_Scaled`
+    non-chevauchants, non-masqués, `!force_mask_bit`, sans bouclage et `msaa == 1` (préservant la contenance
+    `RedirectSlot`, les barrières pré/post exactes et `mip_dirty_rect` via `rect_extend_bounding_box`), ainsi que pour
+    les bordures noires prouvées (`renderer_vram_rect_is_all_zero`) sur `partial_slot` PAL/letterbox.
+- **Lissage adaptatif (`rhi/shaders_vulkan/mipmap_blur.frag`, `mipmap.energy.blur.frag.inc`, `rhi/rhi_lib_vulkan.c`)** :
+  - remplacement du flou 9 taps au plus proche par un filtre tente bilinéaire 4 taps mathématiquement identique
+    (`(±0.5, ±0.5) * inv_resolution`, `StockSampler_LinearClamp`, 386 mots SPIR-V contre ~1050, poids intérieurs et
+    clamping bords/coins identiques) ; déverrouillage de `partial_slot` avec `adaptive_smoothing == true`.
+- **Lightrec JIT (`deps/lightrec/lightrec-private.h`, `deps/lightrec/lightrec.c`, `deps/lightrec/emitter.c`)** :
+  - `code_lut` relatif 32 bits sur ARM64 64 bits (`code_exec_base = exec_start - 4`, réduisant la LUT de `5,0 → 2,5 Mio`,
+    densité L1/L2 doublée, suppression des décalages `LSL #1` dans le dispatcher et les 3 chemins d'invalidation) ;
+  - dispatch direct en ligne dans `lightrec_emit_end_of_block` pour cibles RAM statiques (`J`, `JAL`, branchements
+    conditionnels externes — zéro SMC, 100 % cohérent W^X iOS et invalidations `code_lut`, `BR` dédié par site dans le
+    BTB de l'A18 Pro) ;
+  - test RAM prioritaire `jit_bmsi(JIT_V0, BIT(28))` dans `generate_dispatcher` (5 → 2 instructions sur ~99,9 % des
+    retours RAM).
+- **Interpréteur CPU sans JIT (`mednafen/psx/cpu.c`)** :
+  - `local_bdbt` en registre (supprime l'écriture globale `s_cpu.BDBT = 0` à chaque instruction), masque 32 bits
+    `ra_mask` des `ReadAbsorb[0..31]` non nuls (évite 5 lectures/écritures et blocages de store-forwarding sur ~85 % des
+    instructions) et `DO_LDS()` rapide évitant l'écriture vers l'emplacement factice 34 quand `LDWhich == 0x22` — exact
+    au cycle et compatible sauvegardes d'état.
+
+Contrôles :
+- `mednafen_psx_hw_libretro` `f541c7bd…` (`14 352 800` o) et `mednafen_psx_libretro` `79592540…` (`9 806 544` o) :
+  Mach-O `arm64`, iOS `14.0`, `jitInterface` 1, export `_rewindbox_libretro_jit_install`, 0 nouveau symbole indéfini, 0
+  import interdit ;
+- comparé membre à membre avec `16138793429` (IPA 899 : Azahar lot 5 + Beetle lot 9), seuls `mednafen_psx_hw_libretro`,
+  `mednafen_psx_libretro`, `azahar_libretro` (`7003e0da…`, lot direct 6 inclus et préservé), `identity.json` et
+  `LIBRETRO_CORES.txt` diffèrent (`desmume_libretro` `d466d7e5…` et les 241 autres fichiers, soit 242/247 fichiers, sont
+  identiques octet pour octet).
+
+Aucune IPA. Gain du lot 10 non mesuré sur iPhone.
+
 ## Écritures par le chemin C (Lightrec, décembre 2026)
 
 Les écritures compilées ne revalident le code en cache que si le mot écrit appartient à un bloc (bits

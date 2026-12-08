@@ -461,14 +461,19 @@ COLLECTIONS = {
                       sha256='f9f0ccff3e6e2312d77cd01c8c89b160cce874b2524d821614d26c79ab6138ff',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
     # Azahar direct optimization lot 6 (native/azahar at 0b7e52693, patch 850043c6) + Beetle PSX lot 10
-    # (native/beetle-psx at 886ff59ff, patch 3a6a8f42): multi-cmdlist Pattern 1 right-eye skip (up to 16 cmdlists),
-    # direct StaleTail merge in DetachAndCopyForPartialWrite, dead color-out FS strip (color_out_unused +
+    # (native/beetle-psx at 886ff59ff, patch 3a6a8f42): Azahar — multi-cmdlist Pattern 1 right-eye skip (up to 16
+    # cmdlists), direct StaleTail merge in DetachAndCopyForPartialWrite, dead color-out FS strip (color_out_unused +
     # alpha_out_unused + cached null descriptors), async UI/quad pipeline compilation (num_vertices <= 6 removed
     # from wait_built, is_small_offscreen < 240x320), and immediate D24S8 needs_early_flush learning on first full
-    # download; compared member by member with 16138793429, only azahar_libretro (7003e0da...),
-    # mednafen_psx_hw_libretro (f541c7bd...), mednafen_psx_libretro (79592540...), identity.json and
-    # Libretro-Licenses/LIBRETRO_CORES.txt differ: desmume_libretro (d466d7e5...) and all 241 other files (242 total)
-    # are byte for byte identical.
+    # download; Beetle PSX — SpecId 14 ALPHA_TEST (eliminates OpKill for A18 Pro HW HSR + Early-Z) and SpecId 15
+    # PALETTE_CACHE across 13 textured/feedback SPIR-V shaders with exact 1 MiB CPU vram_shadow + 512-entry
+    # page-masked alpha-test cache and solid-first opaque sort, vkCmdCopyImage hardware fast-path for VRAM blits
+    # and all-zero partial_slot borders, 4-tap bilinear tent adaptive-smoothing blur + partial_slot unlock,
+    # Lightrec 32-bit relative code_lut (2.5 MiB) + inline direct RAM dispatch + RAM-first dispatcher check, and
+    # non-JIT interpreter ra_mask/local_bdbt/fast DO_LDS; compared member by member with 16138793429, only
+    # azahar_libretro (7003e0da...), mednafen_psx_hw_libretro (f541c7bd...), mednafen_psx_libretro (79592540...),
+    # identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ: desmume_libretro (d466d7e5...) and all 241
+    # other files (242 total) are byte for byte identical.
     16148344352: dict(run=48017307054, source='886ff59ffacce14ba4e702a25d8335765dbb5642',
                       name='LibretroCores-886ff59ffacce14ba4e702a25d8335765dbb5642', bytes=56740563,
                       sha256='8066c9a4ce6f8a8c922658f5a06c8b06d3dc718d0b0d155745b0156a05bb43f3',
