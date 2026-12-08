@@ -1,0 +1,50 @@
+From: RewindBox <rewindbox@local>
+Subject: [PATCH] 0374: O(log N) find_span via g_rix in nvn_dirty.c and -O2 for nvn_dirty/nvn_tex/nvn_deswizzle
+
+diff --git a/graphics/nvn/Makefile b/graphics/nvn/Makefile
+index 0d00e178c..62340c17c 100644
+--- a/graphics/nvn/Makefile
++++ b/graphics/nvn/Makefile
+@@ -75,7 +75,7 @@ $(OUT)/mac/libnvn.a: $(SRCS) $(HDRS) Makefile $(SRCSTAMP)
+ $(OUT)/ios/libnvn.a: $(SRCS) $(HDRS) Makefile $(SRCSTAMP) $(HOTSTAMP)
+ 	@mkdir -p $(OUT)/ios
+ 	d=$$(mktemp -d $@.o.XXXXXX) && trap 'rm -rf "$$d" "$@.$$$$"' EXIT \
+-	  && (cd "$$d" && for f in $(addprefix $(ROOT)/graphics/nvn/,$(SRCS)); do opt=-Os; case "$$f" in */gfx/nvn/nvn_mtl.m|*/gfx/nvn/hle_nvn.c) opt='$(S2A_RB_NVN_HOT_OPT)';; esac; clang $(PFX) -std=gnu11 $$opt -g -fobjc-arc $(IOS_FLAGS) $(WARN) $(INC) -c $$f -o $$(echo $$f | sed 's|.*/gfx/nvn/||; s|/|_|g').o || exit 1; done) \
++	  && (cd "$$d" && for f in $(addprefix $(ROOT)/graphics/nvn/,$(SRCS)); do opt=-Os; case "$$f" in */gfx/nvn/nvn_mtl.m|*/gfx/nvn/hle_nvn.c|*/gfx/nvn/nvn_dirty.c|*/gfx/nvn/nvn_tex.c|*/gfx/nvn/nvn_deswizzle.c) opt='$(S2A_RB_NVN_HOT_OPT)';; esac; clang $(PFX) -std=gnu11 $$opt -g -fobjc-arc $(IOS_FLAGS) $(WARN) $(INC) -c $$f -o $$(echo $$f | sed 's|.*/gfx/nvn/||; s|/|_|g').o || exit 1; done) \
+ 	  && ar rcs $@.$$$$ "$$d"/*.o && { $(LIBCHK); } && mv -f $@.$$$$ $@
+ 
+ # GL 层运行时兜底的 GLSL 翻译（gfx/gl/gl_xlate.c，含改写层 gl_glsl_es.c）+ glslang 静态库 → libglx.a：只链进宿主与 iOS App（graphics/build.mk）。
+diff --git a/graphics/nvn/gfx/nvn/nvn_dirty.c b/graphics/nvn/gfx/nvn/nvn_dirty.c
+index 756741c34..d867a68a8 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dirty.c
++++ b/graphics/nvn/gfx/nvn/nvn_dirty.c
+@@ -262,6 +262,29 @@ static range_t *find_span(uintptr_t a, size_t len) {
+         range_t *r = rg(k);
+         if (live_at(k) && !atomic_load_explicit(&r->ovl, memory_order_relaxed) && a >= r->base && a + len <= r->end && a + len > r->base + g_pg && a + g_pg < r->end) return r;
+     }
++    if (a < UINTPTR_MAX && a + len >= a) {
++        uint64_t epoch = atomic_load_explicit(&g_table_epoch, memory_order_acquire);
++        rix_t *x = NULL;
++        int u = rix_upper(&x, epoch, a + 1);
++        if (u >= 0) {
++            int nr_rix = atomic_load_explicit(&g_nr, memory_order_acquire);
++            uintptr_t e = a + len;
++            int best = -1;
++            for (int j = u - 1; j >= 0 && RL(x->e[j].mx) >= e; j--) {
++                if (RL(x->e[j].base) <= a && RL(x->e[j].end) >= e) {
++                    int s = RL(x->e[j].slot);
++                    if (s >= 0 && s < nr_rix && (best < 0 || s < best)) {
++                        range_t *r = rg(s);
++                        if (live_at(s) && a >= r->base && e <= r->end) best = s;
++                    }
++                }
++            }
++            if (rix_stable(epoch)) {
++                if (best >= 0) { atomic_store_explicit(&g_span_last, best, memory_order_relaxed); return rg(best); }
++                return NULL;
++            }
++        }
++    }
+     for (int i = 0; i < n; i++) { range_t *r = rg(i); if (live_at(i) && a >= r->base && a + len <= r->end) { atomic_store_explicit(&g_span_last, i, memory_order_relaxed); return r; } }
+     return NULL;
+ }

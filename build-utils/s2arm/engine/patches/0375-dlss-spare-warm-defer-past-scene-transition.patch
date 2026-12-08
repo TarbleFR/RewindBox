@@ -1,0 +1,34 @@
+From: RewindBox <rewindbox@local>
+Subject: [PATCH] 0375: defer async MetalFX spare scaler build by 8 steady frames after dlss_renew
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_dlss.inc b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+index d42e14adb..69163093d 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dlss.inc
++++ b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+@@ -29,7 +29,7 @@ typedef enum { RBFxOff, RBFxAdaptive, RBFxAlways } RBFxPolicy;
+     _Atomic unsigned ready;
+     BOOL warmTried; unsigned lastTier; int drsMethod;
+     MTLPixelFormat cf, df, mf, of; NSUInteger iw, ih, ow, oh; uint32_t flags;
+-    uint64_t evalNs, renewNs; BOOL renewed, spareTried;   // RewindBox (lean 0333 / 0362): dlss_renew; async spare temporal scaler
++    uint64_t evalNs, renewNs; uint32_t evalsSinceRenew; BOOL renewed, spareTried;   // RewindBox (lean 0333 / 0362): dlss_renew; async spare temporal scaler
+ }
+ @end
+ @implementation NvDlss @end
+@@ -307,7 +307,7 @@ static void dlss_renew(NvDlss *f, const p_dlss *d, id<MTLTexture> c, id<MTLTextu
+         if (!sc || !fence) return;   // the scaler in use stays
+         [(id<MTLFXTemporalScalerBase>)sc setFence:fence];
+     }
+-    id old = f->scaler; f->scaler = sc; f->renewed = YES; f->evalNs = 0; f->renewNs = now; f->spareTried = NO;
++    id old = f->scaler; f->scaler = sc; f->renewed = YES; f->evalNs = 0; f->renewNs = now; f->evalsSinceRenew = 0; f->spareTried = NO;
+     defer_obj_unref(old);   // 在飞的命令缓冲可能还在用：等它们完成再放
+     MLOG("DLSS → MetalFX temporal scaler of network %#llx replaced by a %s before frame %llu's evaluation: %.0f ms since its last evaluation (threshold %d ms), took %.1f ms (RewindBox lean 0333, S2A_RB_FX_RENEW_MS=0 keeps the scaler)",
+          (unsigned long long)f->net, from_spare ? "pre-built spare" : "new one", (unsigned long long)atomic_load(&g_cur_frame), (now - last) / 1e6, ms, (bp_now() - now) / 1e6);
+@@ -623,7 +623,7 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+     }
+     // 后一侧：下一个编码器开时做全屏障（不按放宽的上一遍结尾算），也不沿用「上一编码器已全屏障」的证明
+     g_last_end_relaxed = 0; main_barrier_reset();
+-    if (own) { f->evalNs = bp_now(); f->renewed = NO; dlss_spare_warm(f); }   // RewindBox (lean 0333): the time of this evaluation (dlss_renew)
++    if (own) { f->evalNs = bp_now(); f->renewed = NO; if (!f->renewNs || ++f->evalsSinceRenew >= 8) dlss_spare_warm(f); }   // RewindBox (lean 0333 / 0375): warm spare after steady frames, outside scene-transition burst
+     f->encoded=YES;
+     f->drsWasSpatial = preparedSpatial != nil;
+     f->resetAfterSpatial = thermalSpatial;

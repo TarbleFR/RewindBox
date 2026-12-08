@@ -1,0 +1,102 @@
+From: RewindBox <rewindbox@local>
+Subject: [PATCH] 0372: extend DM_NVN_RP_AREA to viewport-bounded draws and >= 3.6 Mpx / <= 60% display targets
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 9e5bd3c1b..708600d50 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -10642,6 +10642,8 @@ static int g_rp_layered;   // the pass about to open is for a vertex shader that
+ // covering <= 50% of the target, open the pass at the scissor's far corner so TBDR neither loads nor stores outside it
+ // (Metal preserves pixels outside renderTargetWidth/Height). DM_NVN_RP_AREA=0 turns it off.
+ static NSUInteger g_rp_aw, g_rp_ah; static int g_rp_whole;
++static int rb_rpa_first_prim(void);
++static int rb_rpa_bounds(int prim, NSUInteger tw, NSUInteger th, NSUInteger *ow, NSUInteger *oh);
+ static id<MTLRenderPipelineState> g_enc_pso; static id<MTLDepthStencilState> g_enc_dss;   // Already set on this encoder (not set again if identical)
+ // Dynamic state already sent on the open render encoder: each draw used to send all nine (stencil reference, viewport, scissor, cull, winding, fill, depth bias, depth clip, blend colour);
+ // now a value is sent only when it differs. g_ed.ok holds one bit per item and is cleared for every new encoder and after a clear triangle (which sets its own)
+@@ -11814,15 +11816,15 @@ static id rp_begin_ex_(int clear_only) {
+         return nil;
+     }
+     g_rp_aw = g_rp_ah = 0;
+-    if (rpa_on() && !g_rp_whole && !clear_only && !bare && R.has_sc && !g_rp_layered && !tbdr_on() &&
++    if (rpa_on() && !g_rp_whole && !clear_only && !bare && !g_rp_layered && !tbdr_on() &&
+         g_wd <= 0 && !rs_on() && !g_fb_want_load && !g_rb_shadow_native &&
+-        !any_clear && !g_rb_cov_mask) {
++        !any_clear && !g_rb_cov_mask && !g_rtdup_n && !g_nbcrt) {
+         NSUInteger tw = 0, th = 0; pass_dims(pd, (NSUInteger)R.rt.n, &tw, &th);
+-        if (tw * th >= 8000000u) {
+-            NSUInteger w = MIN(tw, (NSUInteger)MAX((long)R.sc.x + R.sc.w, 1)), h = MIN(th, (NSUInteger)MAX((long)R.sc.y + R.sc.h, 1));
+-            if (w * h * 2 <= tw * th) {
++        if (tw * th >= 3600000u) {
++            NSUInteger w = tw, h = th;
++            if (rb_rpa_bounds(rb_rpa_first_prim(), tw, th, &w, &h) && w * h * 5 <= tw * th * 3) {
+                 pd.renderTargetWidth = w; pd.renderTargetHeight = h; g_rp_aw = w; g_rp_ah = h;
+-                static int once; if (!once++) MLOG("render area: a pass on a %lux%lu target opened at %lux%lu, its scissor's far corner (first case pass %llu; DM_NVN_RP_AREA=0 turns it off)",
++                static int once; if (!once++) MLOG("render area: a pass on a %lux%lu target opened at %lux%lu, its clip far corner (first case pass %llu; DM_NVN_RP_AREA=0 turns it off)",
+                                                    (unsigned long)tw, (unsigned long)th, (unsigned long)w, (unsigned long)h, g_stat_pass + 1);
+                 PD("A %llu render area %lux%lu of %lux%lu", g_stat_pass + 1, (unsigned long)w, (unsigned long)h, (unsigned long)tw, (unsigned long)th);
+             }
+@@ -25942,13 +25944,14 @@ static int draw_pass_state(id en, NvShader *fs) {   // en: the render encoder (t
+         if (sw == 0x100) { v.originY += v.height; v.height = -v.height; }
+         else if (sw) RED_ONCE(108, "viewport swizzle %d,%d,%d,%d not implemented (drawn unswizzled)", S.vp_sw[0][0], S.vp_sw[0][1] ^ 2, S.vp_sw[0][2] ^ 4, S.vp_sw[0][3] ^ 6); }
+       if (!(g_ed.ok & ED_VP) || memcmp(&g_ed.vp, &v, sizeof v)) { enc_r_viewport(en, v); g_ed.vp = v; g_ed.ok |= ED_VP; } }
+-    MTLScissorRect sc = {0, 0, tw, th};
++    NSUInteger stw = g_rp_aw ? g_rp_aw : tw, sth = g_rp_ah ? g_rp_ah : th;
++    MTLScissorRect sc = {0, 0, stw, sth};
+     if (R.has_sc) {
+         p_scissor rs = R.sc; if (g_wd > 0) { s2a_widen_map_scissor(g_wd_mode, &rs.x, &rs.w); s2a_widen_map_scissor_y(g_wd_mode, &rs.y, &rs.h); }   // S2Arm widen
+         if (g_wd > 0 && wd_tr_on()) MLOG("S2Arm widen trace: frame %llu scissor %d,%d %dx%d -> %d,%d %dx%d mode %d", (unsigned long long)g_wd_frame, R.sc.x, R.sc.y, R.sc.w, R.sc.h, rs.x, rs.y, rs.w, rs.h, g_wd_mode);   // 11-02 怪猎对话框正文被切：剪刀原值 / 换算后对照（追踪行只打视口）
+         long sx = rs.x, sy = rs.y, sw = rs.w, sh = rs.h; rs_rect(g_pass.rs, &sx, &sy, &sw, &sh);   // S2Arm internal resolution: canvas → storage
+         long x0 = sx < 0 ? 0 : sx, y0 = sy <= 0 ? 0 : sy, x1 = sx + sw, y1 = sy + sh;
+-        if (x1 > (long)tw) x1 = tw; if (y1 > (long)th) y1 = th;
++        if (x1 > (long)stw) x1 = (long)stw; if (y1 > (long)sth) y1 = (long)sth;
+         if (x1 <= x0 || y1 <= y0) { PD("Z %llu draw skipped: empty scissor (%d,%d %dx%d, target %lux%lu)", g_stat_pass, rs.x, rs.y, rs.w, rs.h, (unsigned long)tw, (unsigned long)th); return 0; }
+         sc = (MTLScissorRect){(NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0)};
+     }
+@@ -26585,6 +26588,30 @@ static const p_draw_idx *rb_first_shape(const p_draw *dw, const p_draw_idx *di,
+     *shape=(p_draw_idx){.prim=dw->prim,.count=dw->count,.instances=dw->instances,.ind=dw->ind,.mdi_cnt=dw->mdi_cnt};
+     return shape;
+ }
++static int rb_rpa_first_prim(void) { return g_fd_dw ? g_fd_dw->prim : g_fd_di ? g_fd_di->prim : 0; }
++static int rb_rpa_bounds(int prim, NSUInteger tw, NSUInteger th, NSUInteger *ow, NSUInteger *oh) {
++    NSUInteger bw = tw, bh = th; int bounded = 0;
++    if (R.has_sc) {
++        NSUInteger sw = MIN(tw, (NSUInteger)MAX((long)R.sc.x + R.sc.w, 1L));
++        NSUInteger sh = MIN(th, (NSUInteger)MAX((long)R.sc.y + R.sc.h, 1L));
++        if (sw < bw) bw = sw;
++        if (sh < bh) bh = sh;
++        bounded = 1;
++    }
++    if (S.has_vp && prim != 0 && !g_mtk.on && !g_geo_program) {
++        double x0 = S.vp[0][0], y0 = S.vp[0][1], vw = S.vp[0][2], vh = S.vp[0][3];
++        if (isfinite(x0) && isfinite(y0) && isfinite(vw) && isfinite(vh)) {
++            double vx1 = ceil(MAX(x0, x0 + vw)), vy1 = ceil(MAX(y0, y0 + vh));
++            NSUInteger uw = MIN(tw, (NSUInteger)MAX(vx1, 1.0));
++            NSUInteger uh = MIN(th, (NSUInteger)MAX(vy1, 1.0));
++            if (uw < bw) bw = uw;
++            if (uh < bh) bh = uh;
++            bounded = 1;
++        }
++    }
++    *ow = bw; *oh = bh;
++    return bounded;
++}
+ static void draw_impl(const p_draw *dw, const p_draw_idx *di);
+ static void draw(const p_draw *dw, const p_draw_idx *di) {
+     RB_PH_SCOPE(RB_PH_DRAW);   // RewindBox (lean 0329): [rb-submit-phases], to every return
+@@ -26726,9 +26753,12 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+         g_fz_fallback++; rp_end(); }
+ 
+ 
+-    if (g_enc && g_rp_aw && (!R.has_sc || g_wd > 0 || rs_on() ||
+-        MIN((long)R.sc.x + R.sc.w, (long)g_pass.tw) > (long)g_rp_aw ||
+-        MIN((long)R.sc.y + R.sc.h, (long)g_pass.th) > (long)g_rp_ah)) rp_end();   // leaves the pass's render area (see g_rp_aw)
++    if (g_enc && g_rp_aw) {
++        NSUInteger rpw = g_pass.tw, rph = g_pass.th;
++        int rp_prim = dw ? dw->prim : di->prim;
++        if (g_wd > 0 || rs_on() || !rb_rpa_bounds(rp_prim, g_pass.tw, g_pass.th, &rpw, &rph) ||
++            rpw > g_rp_aw || rph > g_rp_ah) rp_end();   // leaves the pass's render area (see g_rp_aw)
++    }
+ 
+     { RB_PH_SCOPE(RB_PH_FEEDBACK); fb_prepare(pr); }   // same-pass feedback sampling: copy the snapshot first (see fb_prepare); RewindBox (lean 0329): its phase
+     if (R.has_sc && !g_enc) {
