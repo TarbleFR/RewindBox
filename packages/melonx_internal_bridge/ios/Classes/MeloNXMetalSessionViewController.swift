@@ -75,7 +75,8 @@ private final class MeloNXMetalSurface: UIView {
     var metalLayer: MeloNXObservedMetalLayer { layer as! MeloNXObservedMetalLayer }
     override func layoutSubviews() {
         super.layoutSubviews()
-        let scale = window?.screen.scale ?? traitCollection.displayScale
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let scale = max(1, window?.windowScene?.screen.scale ?? traitCollection.displayScale)
         metalLayer.contentsScale = scale
         metalLayer.drawableSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
     }
@@ -383,8 +384,8 @@ final class MeloNXMetalSessionViewController: UIViewController {
         let paused = !pauseReasons.isEmpty
         let changed = lastAppliedPaused != paused
         lastAppliedPaused = paused
-        perf?.setPaused(paused)
-        MeloNXLiveCapture.shared.setPaused(paused)
+        perf?.setPaused(!pauseReasons.isEmpty)
+        MeloNXLiveCapture.shared.setPaused(!pauseReasons.isEmpty)
         if changed { surface.metalLayer.restartPacing() }
         router?.suspend(paused)
         if let skinSession, !paused {
@@ -400,7 +401,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
         } else {
             skinSession?.sync()
         }
-        if changed || generation != nil { host.setPaused(paused) }
+        if changed || generation != nil { host.setPaused(!pauseReasons.isEmpty) }
     }
     // The computer that receives the performance journal while the game runs (tools/melonx/live_capture.py prints the
     // address to enter). Private IPv4 addresses only; empty turns the copy off. The journal files stay complete either way.
@@ -560,7 +561,8 @@ final class MeloNXMetalSessionViewController: UIViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         visible = false; updateMemoryGraph()
-        if isBeingDismissed || presentingViewController == nil { closing = true; router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop() }
+        if isBeingDismissed || presentingViewController == nil { closing = true }
+        if isBeingDismissed || presentingViewController == nil { router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop() }
     }
     deinit {
         perf?.stop()
