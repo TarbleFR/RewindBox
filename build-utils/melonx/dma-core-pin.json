@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "aefbe3f20c98ab8778170fdf9f9853cb2580304d",
-  "run": 48292562504,
-  "job": 148263554939,
+  "source": "b418a791f51344851227a2513fbb336b8c0d7901",
+  "run": 48296114773,
+  "job": 148275831889,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16279769944,
-  "name": "MeloNX-engine-aefbe3f20c98ab8778170fdf9f9853cb2580304d",
-  "bytes": 102446924,
-  "sha256": "fc40245e37c8c43600d8330b3884849c24fb3cd46cd06dbde4889f415f5bc6ca",
-  "expiresAt": "2027-03-09T11:33:22Z",
+  "artifact": 16281097439,
+  "name": "MeloNX-engine-b418a791f51344851227a2513fbb336b8c0d7901",
+  "bytes": 102467388,
+  "sha256": "8be026026aff74f7d6f5c29a44f99b724ea913320d949c0aade1f2059b2de6b4",
+  "expiresAt": "2027-03-09T11:54:20Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "038c3c7363bcbf8b708966714f088bf4b471b9ce5c7576fbcdc845f1edb1e008",
-      "bytes": 39885840
+      "sha256": "c7b7f849f350ab440ea096c60b31c2c4d468f6f63923e569399689a7e5b819e4",
+      "bytes": 39902248
     },
     "iossimulator-arm64": {
-      "sha256": "2df22377a2fa0a7d2f43c55bbba90f49a6bf3a86269d1e947a081109156e5126",
-      "bytes": 40230568
+      "sha256": "7fb22e5271e96b67118b22db145b20bf92457d034c5fb0a6c5b62a97ce86abd3",
+      "bytes": 40230600
     }
   },
   "identities": {
-    "ios-arm64": "1375261990e97c22db465f8ebec7b3dfeec7f61d4aea5fbed8435f7df4787917",
-    "iossimulator-arm64": "6dd9828152b9096aa8f4493c5ea4bfe812d69177abd5e9508b8aad77af0c958a"
+    "ios-arm64": "6df66ad26b055f5004569eb74b175e29b22b0ea5223f953f164a166b4aed8c0e",
+    "iossimulator-arm64": "f0e91d7bb6fdc3f3c594c240fc84c388c857895bfe86097b40021d3f200f8f6b"
   },
-  "contractSha256": "79ccc5ec582c0096c1487ef15b666904cbd35c6d7613057e0fdf35fb71602847",
-  "resultSha256": "f3c5da71c97699400d813fc8ca5d8e32ecc5699d3c4e1aa9e581354cac70b568",
-  "packagedFingerprint": "fba637057c286c0b100571623c3c4dcc6ca4f7da7dd1f997cd05cb6f220f2690",
+  "contractSha256": "ee23199c8f3a62349670bd3ef33bd8980112f04d657c19660808ce02df00166b",
+  "resultSha256": "d157ec6169760026e2361a2e6e1fbfe0aa79a336db9d00ff72e4f98ea4df0055",
+  "packagedFingerprint": "aa07496b7cacba102baa4f7befcf78d789165eed0222f726e7bb44cd1c200839",
   "replaces": {
-    "source": "9cc4bf88f4b0132f64897570c8a4076af26eb1b8",
-    "run": 48288637483,
-    "artifact": 16276617690,
-    "packagedFingerprint": "c2952d02d215ac7dbac2dfdafbfdec296a55589cfe7fa1c38f7a2251906dbf99",
-    "reason": "Lot 34 (verified build-smoke on aefbe3f20, replacing Lot 33 9cc4bf88f): adapt_vertex_attr_mask_replay_priority_and_cache_launch (8 files, zero new upstream files): (Axis C1) SPIR-V vertex-input location mask scan into ShaderCollection.VertexInputLocationMask with symmetric dead-attribute pruning, location sorting, and unused binding compaction in PipelineState.CanonicalizeVertexInput across all 5 canonicalization sites; (Axis C2) QueueBackgroundGraphicsPipeline promotes underlying scheduler task symmetrically with Compute; (Axis C3) PipelineVariantJournal.LowDevicePercent 8 -> 4, memory-hold recovery Pump() kick in NoteLate/NoteReplayUsed, and BackgroundCompilationScheduler HighWarmupBurst 4 -> 1; (Axis C4) bounded 100 ms worker MainCache retry in EnterMainLookupAfterBusy (aborting on checkpoint/dispose); (Axis C5) ProgramQueue.MaxConcurrentCompilations 8 -> 32 + immediate publish of linked programs + non-blocking PeekLinkStatus() in ParallelDiskCacheLoader.CheckCompilation(); (Axis B5) off-LOH NativeMemory.Alloc/Free scratch in BufferHolder.UploadPendingData for >= 64 KiB uploads."
+    "source": "aefbe3f20c98ab8778170fdf9f9853cb2580304d",
+    "run": 48292562504,
+    "artifact": 16279769944,
+    "packagedFingerprint": "fba637057c286c0b100571623c3c4dcc6ca4f7da7dd1f997cd05cb6f220f2690",
+    "reason": "Lot 35 (verified build-smoke on b418a791f, replacing Lot 34 aefbe3f20): adapt_descriptor_persistence_aligned_vb_and_sync_pacing (9 files, zero new upstream files): (Axis D1) PipelineBase.SetVertexBuffers aligned stride divisor uses max(VertexBufferAlignment, MaxBufferFormatScalarSize) so MoltenVK stride % 4 == 0 VBs enter the fast aligned path, reuse bindings via TryUpdateSameBuffer, avoid spurious pipelineChanged/pass splits, and clear _vertexBuffersDirty; (Axis D2) defer SetProgram(compute) EndRenderPass (ComputeBarrier now calls EndRenderPass unconditionally, matching DispatchCompute/DispatchComputeIndirect) and raise VB/IB/SSBO mirror caps from 128 KiB to 256 KiB; (Axis D3) cross-CB persistent Sets 1/2/3 (Storage/Texture/Image) in ShaderCollection/PLCE/DescriptorSetUpdater validated by Auto.DescriptorResourceEpoch (compile-time folded under NativeAOT), with in-place idle set rewrite, per-CB fallback when in flight, and TrimDescriptorSets integration; (Axis D4) Vulkan 14.2.2 prefix-compatible layout set retention in SetProgram, BindDescriptorSetIfNeeded, and UpdateAndBindUniformBufferPd; (Axis D5) same-view fast path and conditional struct writes in SetTextureAndSampler/SetImage eliminating redundant GC write barriers and FeedbackLoopHazards churn; (Axis D6) update StrictSyncPacer._lastStrictTicks via NoteSubmitted() on forced strict submits; (Axis E1) pause purely speculative pipeline queue compiles at ThermalState >= Serious (2) while keeping _demandQueue and _shaderQueue at 0 ms delay."
   }
 }
