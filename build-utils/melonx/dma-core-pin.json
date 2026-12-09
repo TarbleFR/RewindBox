@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "b418a791f51344851227a2513fbb336b8c0d7901",
-  "run": 48296114773,
-  "job": 148275831889,
+  "source": "ac84a9aeb435893cd02e2da306f9699bcb8f5e14",
+  "run": 48325248155,
+  "job": 148378438290,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16281097439,
-  "name": "MeloNX-engine-b418a791f51344851227a2513fbb336b8c0d7901",
-  "bytes": 102467388,
-  "sha256": "8be026026aff74f7d6f5c29a44f99b724ea913320d949c0aade1f2059b2de6b4",
-  "expiresAt": "2027-03-09T11:54:20Z",
+  "artifact": 16296059036,
+  "name": "MeloNX-engine-ac84a9aeb435893cd02e2da306f9699bcb8f5e14",
+  "bytes": 102487407,
+  "sha256": "ba6425c9f36920d36ddcdcab44d0cefed3fd555267387e3411b2da263a02724a",
+  "expiresAt": "2027-03-09T14:33:17Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "c7b7f849f350ab440ea096c60b31c2c4d468f6f63923e569399689a7e5b819e4",
-      "bytes": 39902248
+      "sha256": "397a100537f5003ea37eb22b479f18d732699786c7479429eebdbec95ca19807",
+      "bytes": 39902312
     },
     "iossimulator-arm64": {
-      "sha256": "7fb22e5271e96b67118b22db145b20bf92457d034c5fb0a6c5b62a97ce86abd3",
-      "bytes": 40230600
+      "sha256": "224178a5fc89ef00863e0c603e5fd1e68a140b763259d7f85ac19c2874f7895b",
+      "bytes": 40247160
     }
   },
   "identities": {
-    "ios-arm64": "6df66ad26b055f5004569eb74b175e29b22b0ea5223f953f164a166b4aed8c0e",
-    "iossimulator-arm64": "f0e91d7bb6fdc3f3c594c240fc84c388c857895bfe86097b40021d3f200f8f6b"
+    "ios-arm64": "c24d866e9cdef15d5418084be1c9174ba62a35c75a6a7c56099ac861a162af3d",
+    "iossimulator-arm64": "2dbf358801e00bf00f60364e3e6c7cafef4c8ad9cf8294f0241e0eb95e8d1e59"
   },
-  "contractSha256": "ee23199c8f3a62349670bd3ef33bd8980112f04d657c19660808ce02df00166b",
-  "resultSha256": "d157ec6169760026e2361a2e6e1fbfe0aa79a336db9d00ff72e4f98ea4df0055",
-  "packagedFingerprint": "aa07496b7cacba102baa4f7befcf78d789165eed0222f726e7bb44cd1c200839",
+  "contractSha256": "9fb3b89798ebe22e8469550c54c7877253f58a5aecc12c3c7abb836e0191e623",
+  "resultSha256": "c9261b6fff85d5a12111a764713fa97d8acbfe0f68cb2c0972b1d5be58f0048d",
+  "packagedFingerprint": "5d4aa5baa3c66ea86e91c7eb55e211b00c8f2849c2a7b57d47b6f5cc95bdf0da",
   "replaces": {
-    "source": "aefbe3f20c98ab8778170fdf9f9853cb2580304d",
-    "run": 48292562504,
-    "artifact": 16279769944,
-    "packagedFingerprint": "fba637057c286c0b100571623c3c4dcc6ca4f7da7dd1f997cd05cb6f220f2690",
-    "reason": "Lot 35 (verified build-smoke on b418a791f, replacing Lot 34 aefbe3f20): adapt_descriptor_persistence_aligned_vb_and_sync_pacing (9 files, zero new upstream files): (Axis D1) PipelineBase.SetVertexBuffers aligned stride divisor uses max(VertexBufferAlignment, MaxBufferFormatScalarSize) so MoltenVK stride % 4 == 0 VBs enter the fast aligned path, reuse bindings via TryUpdateSameBuffer, avoid spurious pipelineChanged/pass splits, and clear _vertexBuffersDirty; (Axis D2) defer SetProgram(compute) EndRenderPass (ComputeBarrier now calls EndRenderPass unconditionally, matching DispatchCompute/DispatchComputeIndirect) and raise VB/IB/SSBO mirror caps from 128 KiB to 256 KiB; (Axis D3) cross-CB persistent Sets 1/2/3 (Storage/Texture/Image) in ShaderCollection/PLCE/DescriptorSetUpdater validated by Auto.DescriptorResourceEpoch (compile-time folded under NativeAOT), with in-place idle set rewrite, per-CB fallback when in flight, and TrimDescriptorSets integration; (Axis D4) Vulkan 14.2.2 prefix-compatible layout set retention in SetProgram, BindDescriptorSetIfNeeded, and UpdateAndBindUniformBufferPd; (Axis D5) same-view fast path and conditional struct writes in SetTextureAndSampler/SetImage eliminating redundant GC write barriers and FeedbackLoopHazards churn; (Axis D6) update StrictSyncPacer._lastStrictTicks via NoteSubmitted() on forced strict submits; (Axis E1) pause purely speculative pipeline queue compiles at ThermalState >= Serious (2) while keeping _demandQueue and _shaderQueue at 0 ms delay."
+    "source": "ac84a9aeb435893cd02e2da306f9699bcb8f5e14",
+    "run": 48325248155,
+    "artifact": 16296059036,
+    "packagedFingerprint": "5d4aa5baa3c66ea86e91c7eb55e211b00c8f2849c2a7b57d47b6f5cc95bdf0da",
+    "reason": "Lot 36 (verified build-smoke on ac84a9aeb, replacing Lot 35 b418a791f): adapt_concurrent_main_cache_setprogram_epoch_and_teardown (11 already-tracked upstream files, 0 new upstream files): (Axis C6) PipelineCacheManager.cs: create MainCache without ExternallySynchronizedBitExt and add internal ReaderWriterLockSlim _mainConcurrentLock (keeping Lock PipelineCreationLock and all reflection-probe signatures intact): shared ReadLock for concurrent vkCreate*Pipelines lookups/creations on MainCache (unlocking parallel MoltenVK lazy library & Metal PSO compiles), exclusive WriteLock only for merges, checkpoints, recycle, and disposal; (Axis C7) ShaderCollection.cs: immediately promote play-time compute warm-ups (!fromCache), detach initial warm-up from SetProgram for all compileInBackground programs (_detachedWarmUp = warmUpInitialPipeline), and promote shader modules on blocking CheckProgramLink (zero draw/dispatch omissions); (Axis C8) ParallelDiskCacheLoader.cs: drain already-linked programs via lock-free PeekLinkStatus() in EnqueueForValidation and CheckCompilationBlocking before invoking synchronous CheckProgramLink(true); (Axis D7a) Auto.cs, ShaderCollection.cs & DescriptorSetUpdater.cs: replace global DescriptorResourceEpoch with a 256-entry handle-hashed seqlock ring (zero locks on hot read path, Thread.MemoryBarrier ordering) and per-slot SlotEpochs/SlotBucketMasks validation plus 16/8/4/2/1 capacity (<= 8 KiB SOH, TrimDescriptorSets intact); (Axis D7b) DescriptorSetManager.cs: keep first pool at MaxSets=8 and scale hot replacement pools (replacing && !updateAfterBind && descriptorsCount <= 64) to RolloverMaxSets=32 (<= 16 KiB Metal page) with OOM fallback; (Axis D8) PipelineFull.cs & HelperShader.cs: add _queriesPaused + PauseActiveQueries()/ResumeActiveQueries() (with depth-only stencil guard) so HelperShader Clear/Blit records inline even when HasActiveQueries is true; (Axis B6) VulkanRenderer.cs & HostMemoryAllocator.cs: snapshot and release Textures/Samplers before allocator teardown and free any remaining _allocations/_releaseCallbacks on HostMemoryAllocator.Dispose(); (Axis B8) Switch.cs: lower LargeObjectHeapRequest.MinimumFreeBytes from 256 MiB to 128 MiB (CompactOnce only on runtime next blocking Gen2 under <= 15% device memory; never forces GC.Collect). Checked: _reverse round-trip parity (11 files), ORDER (226), contract checks (605), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48325248155). Not yet delivered in a new IPA or measured on physical iPhone."
   }
 }
