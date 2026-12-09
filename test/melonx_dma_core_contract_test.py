@@ -207,6 +207,11 @@ from adapt_shader_spec_lean_bindings_and_buffer_alloc_trims import (  # noqa: E4
     BASELINE as P902_LOT30,
     NEW_UPSTREAM_GPU as P902_LOT30_NEW_UPSTREAM,
 )
+from adapt_lifecycle_pause_ram_stability_and_unified_retention import (  # noqa: E402
+    BASELINE as P903_LOT33,
+    HLE_POSTIMAGES as P903_LOT33_HLE_POSTIMAGES,
+    NEW_UPSTREAM_HLE as P903_LOT33_NEW_UPSTREAM,
+)
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -662,7 +667,15 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # release), ReadOnlyCollection<T>.Empty in ShaderProgramInfo, zero-LINQ CachedShaderBindings, lazy Lock
            # + lazy delegates in GPU Buffer, and lazy Texture._views across 5 files (CachedShaderBindings.cs and
            # ShaderProgramInfo.cs join from upstream).
-           set(P902_LOT30))
+           set(P902_LOT30) |
+           # Lot 33 (adapt_lifecycle_pause_ram_stability_and_unified_retention):
+           # Axis A3 pause GPU drain + idle input loop in WindowBase, Axis B1 removal of 30 s escalated
+           # deviceCritical trim thrash in GpuContext, Axis B2 bool EnsureUnifiedBufferIdle + UBO redundancy
+           # short-circuit + thresholded unified buffer demotion, Axis B3 512 KiB compressed image pool cap +
+           # 1/2 MiB image blocks + pressure-aware MaxPooledFreeBytes, and Axis B4 off-LOH NativeMemory
+           # NsoExecutable with immediate disposal (IExecutable, KipExecutable, NroExecutable, FileSystemExtensions
+           # join from upstream; ProcessLoader enters productionChanges from baselinePreparedMembers).
+           set(P903_LOT33))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1060,8 +1073,10 @@ if not args.helpers_only:
     # 10 Ryujinx.Graphics.Shader upstream files + BindlessElimination.cs (adapt_nxnative_hogwarts_shader_fixes) (201);
     # RenderPassHolder.cs (adapt_lazy_loadop_clear_and_tbdr_pass_reuse) (202);
     # DiskCacheCommon.cs (adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io) (203);
-    # CachedShaderBindings.cs and ShaderProgramInfo.cs (adapt_shader_spec_lean_bindings_and_buffer_alloc_trims) (205).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 205 and
+    # CachedShaderBindings.cs and ShaderProgramInfo.cs (adapt_shader_spec_lean_bindings_and_buffer_alloc_trims) (205);
+    # IExecutable.cs, KipExecutable.cs, NroExecutable.cs, FileSystemExtensions.cs and ProcessLoader.cs
+    # (adapt_lifecycle_pause_ram_stability_and_unified_retention) (210).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 210 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1434,7 +1449,13 @@ if not args.helpers_only:
                                                      # MultiRegionHandle, lazy TextureCache/TextureGroup/
                                                      # TextureGroupHandle lists, 256 MiB unified buffer cap,
                                                      # lazy BufferHolder._flushLock, empty ShaderInfoBuilder sets).
-                                                     'build-utils/melonx/adapt_inline_region_handles_lazy_texture_group_and_unified_cap.py'} and
+                                                     'build-utils/melonx/adapt_inline_region_handles_lazy_texture_group_and_unified_cap.py',
+                                                     # Lot 33 (Axis A3 pause GPU drain + idle input loop, Axis B1
+                                                     # 30 s escalation trim removal, Axis B2 thresholded unified
+                                                     # buffer demotion + UBO redundancy skip, Axis B3 512 KiB image
+                                                     # pool cap + pressure-aware pooled free ceiling, Axis B4
+                                                     # off-LOH NativeMemory NsoExecutable).
+                                                     'build-utils/melonx/adapt_lifecycle_pause_ram_stability_and_unified_retention.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1488,6 +1509,8 @@ if not args.helpers_only:
         *P902_LOT29_NEW_UPSTREAM,
         # Lot 30: CachedShaderBindings.cs and ShaderProgramInfo.cs (adapt_shader_spec_lean_bindings_and_buffer_alloc_trims).
         *P902_LOT30_NEW_UPSTREAM,
+        # Lot 33: IExecutable.cs, KipExecutable.cs, NroExecutable.cs and FileSystemExtensions.cs (adapt_lifecycle_pause_ram_stability_and_unified_retention).
+        *P903_LOT33_NEW_UPSTREAM,
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1615,7 +1638,8 @@ if not args.helpers_only:
     # ShaderProgramInfo.cs join the prepared members (284), its three other files are members already.
     # adapt_inline_texture_binding_buffer_hits_and_inline_pool_owner joins them (358); all four files are members already (284).
     # adapt_inline_region_handles_lazy_texture_group_and_unified_cap joins them (359); all eight files are members already (284).
-    check(len(frozen['preparationInputs']) == 359 and len(frozen['preparedMembers']) == 284, 'Wrong final composition')
+    # adapt_lifecycle_pause_ram_stability_and_unified_retention joins them (360); four HLE files join the prepared members (288).
+    check(len(frozen['preparationInputs']) == 360 and len(frozen['preparedMembers']) == 288, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
@@ -1659,12 +1683,12 @@ if not args.helpers_only:
     # snapshot by theirs. After IPA 895: the two Ryujinx.Audio files of adapt_audio_output_reuse are bound by the same
     # gate, whose production Ryujinx.Audio compiles their final source; likewise the Ryujinx.Horizon decoder of
     # adapt_native_opus, which its production HLE closure compiles (Ryujinx.Library.csproj stays bound by runtime-yield).
-    check(set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) | {P895_NATIVE_OPUS_DECODER, P899_LOT21_NSO, P899_LOT21_IFILE, P900_LOT24_MSM} ==
+    check(set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) | {P895_NATIVE_OPUS_DECODER, P899_LOT21_NSO, P899_LOT21_IFILE, P900_LOT24_MSM} | set(P903_LOT33_HLE_POSTIMAGES) ==
           set(gate['host-thread-class']['requiredPostimages']) and
           gate['host-thread-class']['assertions'].get('productionHleBuilt') is True and
           set(gate['diagnostics-snapshot-reuse']['requiredPostimages']) == {JOURNAL_FILE, 'src/Ryujinx.Library/EmbeddedRuntime.cs'},
           'The Core 733 changes are not bound by their gates')
-    OUTSIDE_GPU |= set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) | {P895_NATIVE_OPUS_DECODER, P899_LOT21_NSO, P899_LOT21_IFILE, P900_LOT24_MSM}
+    OUTSIDE_GPU |= set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) | {P895_NATIVE_OPUS_DECODER, P899_LOT21_NSO, P899_LOT21_IFILE, P900_LOT24_MSM} | set(P903_LOT33_HLE_POSTIMAGES)
     # Core 737: NpadManager.cs (Ryujinx.Input) is bound by its gate, which builds the production Ryujinx.Input from the final
     # preparation.
     check(set(C737_NPAD_CONFIG_SNAPSHOT) == set(gate['npad-config-snapshot']['requiredPostimages']) and

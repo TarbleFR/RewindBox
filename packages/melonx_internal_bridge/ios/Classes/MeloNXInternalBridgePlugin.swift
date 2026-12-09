@@ -537,6 +537,10 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                 stage = "memory"
                 try MeloNXMemoryLease.shared.prepare(runtime:runtime,enabled:settings["donateMemory"] as? Bool ?? true,
                     isCurrent:{ [weak self] in self?.isCurrent(token) == true })
+                guard isCurrent(token) else {
+                    _ = MeloNXMemoryLease.shared.retire(runtime:runtime, reason:"cancelled after memory prepare")
+                    return
+                }
                 DispatchQueue.main.async { [self] in
                     // The arena and helper detach have succeeded independently
                     // of UIKit. A presentation failure must not reattach a helper
@@ -646,7 +650,13 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                         // The engine starts in viewDidAppear, after its Metal view is attached.
                         // Avoid putting the modal animation on every game's launch path.
                         presenter.present(view,animated:false) {
-                            guard self.isCurrent(token), view.viewIfLoaded?.window != nil else { return }
+                            guard self.isCurrent(token) else { return }
+                            guard view.viewIfLoaded?.window != nil || view.presentingViewController != nil else {
+                                if self.sessionView === view { self.sessionView = nil }
+                                if self.host?.isSessionActive != true { self.host = nil }
+                                self.failLaunch("presentationUnavailable", diagnostic:"UIKit did not attach the embedded MeloNX view to a live foreground window.", stage:"presentation")
+                                return
+                            }
                             MeloNXLaunchJournal.record("presentation", "passed", detail:"Embedded MeloNX view attached to the foreground application window.")
                         }
                     }
@@ -730,12 +740,12 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
     private func installAudioObservers() {
         let center = NotificationCenter.default
         audioObservers.append(center.addObserver(forName:UIApplication.didBecomeActiveNotification,object:nil,queue:.main) { [weak self] _ in
-            guard let self, self.previousAudio != nil else { return }
+            guard let self, self.previousAudio != nil, !self.retiringMemory, (self.starting || self.host?.isSessionActive == true) else { return }
             do { try self.activateAudio(reason:"foreground") }
             catch { MeloNXLaunchJournal.record("audio","failed",detail:String(describing:error)) }
         })
         audioObservers.append(center.addObserver(forName:AVAudioSession.routeChangeNotification,object:AVAudioSession.sharedInstance(),queue:.main) { [weak self] _ in
-            guard let self, self.previousAudio != nil else { return }
+            guard let self, self.previousAudio != nil, !self.retiringMemory, (self.starting || self.host?.isSessionActive == true) else { return }
             let audio = AVAudioSession.sharedInstance()
             guard audio.category != .playback || audio.mode != .default || !audio.categoryOptions.isEmpty else { return }
             do { try self.activateAudio(reason:"ownershipRestored") }
@@ -745,7 +755,7 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
         // Siri, a recording's microphone, another app); only an end that
         // allows resuming reactivates it, as before.
         audioObservers.append(center.addObserver(forName:AVAudioSession.interruptionNotification,object:AVAudioSession.sharedInstance(),queue:.main) { [weak self] event in
-            guard let self, self.previousAudio != nil else { return }
+            guard let self, self.previousAudio != nil, !self.retiringMemory, (self.starting || self.host?.isSessionActive == true) else { return }
             let type = (event.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
             let raw = (event.userInfo?[AVAudioSessionInterruptionOptionKey] as? NSNumber)?.uintValue
             let ended = type == AVAudioSession.InterruptionType.ended.rawValue

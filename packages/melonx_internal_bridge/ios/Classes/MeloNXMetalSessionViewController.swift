@@ -118,6 +118,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
     private var ready = false
     private var closing = false
     private var pauseReasons = Set<String>()
+    private var lastAppliedPaused: Bool?
     private var observers: [NSObjectProtocol] = []
     private let surface = MeloNXMetalSurface()
     private let spinner = UIActivityIndicatorView(style:.large)
@@ -194,8 +195,28 @@ final class MeloNXMetalSessionViewController: UIViewController {
             graph.heightAnchor.constraint(equalToConstant:MeloNXMemoryGraph.barSize.height)
         ])
         updateMemoryGraph()
-        for (name, pause) in [(UIApplication.willResignActiveNotification,true),(UIApplication.didBecomeActiveNotification,false)] {
-            observers.append(NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { [weak self] _ in self?.setPause("application",enabled:pause); self?.updateMemoryGraph() })
+        for (name, reason, pause) in [(UIApplication.willResignActiveNotification,"application",true),
+                                      (UIApplication.didBecomeActiveNotification,"application",false),
+                                      (UIApplication.didEnterBackgroundNotification,"background",true),
+                                      (UIApplication.willEnterForegroundNotification,"background",false)] {
+            observers.append(NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { [weak self] _ in
+                guard let self, !self.closing else { return }
+                if name == UIApplication.didBecomeActiveNotification { self.pauseReasons.remove("background") }
+                self.setPause(reason,enabled:pause); self.updateMemoryGraph()
+            })
+        }
+        for (name, reason, pause) in [(UIScene.willDeactivateNotification,"application",true),
+                                      (UIScene.didActivateNotification,"application",false),
+                                      (UIScene.didEnterBackgroundNotification,"background",true),
+                                      (UIScene.willEnterForegroundNotification,"background",false)] {
+            observers.append(NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { [weak self] event in
+                guard let self, !self.closing,
+                      let scene = event.object as? UIScene,
+                      let myScene = self.view.window?.windowScene,
+                      scene === myScene else { return }
+                if name == UIScene.didActivateNotification { self.pauseReasons.remove("background") }
+                self.setPause(reason,enabled:pause); self.updateMemoryGraph()
+            })
         }
         // One app.log line per transition, appended before the handler returns
         // (MeloNXLaunchJournal.persist). A journal ending after
@@ -209,7 +230,8 @@ final class MeloNXMetalSessionViewController: UIViewController {
                               (UIApplication.willEnterForegroundNotification,"willEnterForeground"),
                               (UIApplication.didBecomeActiveNotification,"didBecomeActive"),
                               (UIApplication.didReceiveMemoryWarningNotification,"memoryWarning")] {
-            observers.append(NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { _ in
+            observers.append(NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { [weak self] _ in
+                guard let self, !self.closing else { return }
                 MeloNXLaunchJournal.record("lifecycle",event,detail:"memory " + MeloNXMetalSessionViewController.memoryField())
             })
         }
@@ -242,7 +264,19 @@ final class MeloNXMetalSessionViewController: UIViewController {
             skin.interactive = { [weak self] in guard let self else { return false }; return self.presentedViewController == nil && !self.closing && self.pauseReasons.isEmpty }
             skinSession = skin; skin.sync()
         }
-        if UIApplication.shared.applicationState != .active { pauseReasons.insert("application") }
+        let sceneState = view.window?.windowScene?.activationState
+        let appState = UIApplication.shared.applicationState
+        if sceneState == .background || appState == .background {
+            pauseReasons.insert("background")
+            pauseReasons.insert("application")
+        } else if (sceneState != nil && sceneState != .foregroundActive) || appState != .active {
+            pauseReasons.insert("application")
+            pauseReasons.remove("background")
+        } else {
+            pauseReasons.remove("application")
+            pauseReasons.remove("background")
+        }
+        lastAppliedPaused = nil
         applyPause()
     }
     // One "[MeloNX:perf]" line per second in app.log (MeloNXPerfJournal).
@@ -318,8 +352,8 @@ final class MeloNXMetalSessionViewController: UIViewController {
                     MeloNXStdioCapture.end(); UIApplication.shared.isIdleTimerDisabled = false
                     self?.skinSession?.close(); self?.skinSession = nil
                     self?.router?.close(); MeloNXTextInput.shared.detach(self); self?.closing = true; self?.updateMemoryGraph()
-                    if let self, self.presentingViewController != nil {
-                        self.dismiss(animated:false) { finished(result) }
+                    if let self, let presenter = self.presentingViewController {
+                        presenter.dismiss(animated:false) { finished(result) }
                     } else { finished(result) }
                 }
         } catch {
@@ -346,11 +380,14 @@ final class MeloNXMetalSessionViewController: UIViewController {
         applyPause()
     }
     private func applyPause() {
-        perf?.setPaused(!pauseReasons.isEmpty)
-        MeloNXLiveCapture.shared.setPaused(!pauseReasons.isEmpty)
-        surface.metalLayer.restartPacing()
-        router?.suspend(!pauseReasons.isEmpty)
-        if let skinSession, pauseReasons.isEmpty {
+        let paused = !pauseReasons.isEmpty
+        let changed = lastAppliedPaused != paused
+        lastAppliedPaused = paused
+        perf?.setPaused(paused)
+        MeloNXLiveCapture.shared.setPaused(paused)
+        if changed { surface.metalLayer.restartPacing() }
+        router?.suspend(paused)
+        if let skinSession, !paused {
             // A menu action can run while its sheet is still being dismissed: the
             // skin is synced again once the sheet has gone (MeloNXSkinInteraction.h),
             // so its touches answer the first contact after the menu.
@@ -363,7 +400,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
         } else {
             skinSession?.sync()
         }
-        host.setPaused(!pauseReasons.isEmpty)
+        if changed || generation != nil { host.setPaused(paused) }
     }
     // The computer that receives the performance journal while the game runs (tools/melonx/live_capture.py prints the
     // address to enter). Private IPv4 addresses only; empty turns the copy off. The journal files stay complete either way.
@@ -428,7 +465,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
     private func updateMemoryGraph() {
         let enabled = settings["showRamGraph"] as? Bool ?? true
         memoryGraph?.isHidden = !enabled
-        memoryGraph?.setSampling(enabled && visible && !closing && UIApplication.shared.applicationState == .active)
+        memoryGraph?.setSampling(enabled && visible && !closing && !pauseReasons.contains("background") && UIApplication.shared.applicationState == .active)
     }
     private func showFormats() {
         guard !closing else { return }
@@ -523,7 +560,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         visible = false; updateMemoryGraph()
-        if isBeingDismissed || presentingViewController == nil { router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop() }
+        if isBeingDismissed || presentingViewController == nil { closing = true; router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop() }
     }
     deinit {
         perf?.stop()
