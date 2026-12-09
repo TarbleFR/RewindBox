@@ -2,7 +2,7 @@
 
 > **6 décembre 2026.** Les anciens résultats et projections du dispositif retiré ne sont pas utilisables. Référence actuelle : série 13, vérifier [source.json](source.json) et la collection épinglée. Les contrôles de justesse, les oracles image/audio et les mesures directes restent distincts des performances physiques. Voir [AGENTS.md §6](../../AGENTS.md#6-optimisations-directes--preuve-sur-appareil).
 
-Correctif `rewindbox-jit.patch` (141 fichiers, +21389/−3095) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
+Correctif `rewindbox-jit.patch` (143 fichiers, +23137/−3155) appliqué à la source officielle 2127.0-rc5, révision `6f293a24`
 (tête de `master` au 21 novembre 2026).
 
 - **Source.** Archive « unified source » de la release, avec tous les sous-modules, vérifiée par son SHA-256 :
@@ -1364,7 +1364,26 @@ interface JIT 1, `jitArenaBytes=134217728`, export `_rewindbox_libretro_jit_inst
 0 import interdit, 0 nouveau symbole indéfini, `sourcePatchSha256` `0acb9b36…`, validé par
 `libretro_source_collections.verify()`), 244 autres fichiers (dont `mednafen_psx_hw_libretro` `0b2e38a4…`
 Beetle PSX HW lot 15, `mednafen_psx_libretro` `6d18fbc9…` Beetle PSX SW lot 12 et `desmume_libretro` `d466d7e5…`)
-identiques octet pour octet à `16223682963`. Non livré en IPA, non mesuré sur iPhone.
+identiques octet pour octet à `16223682963`. Livré dans l'IPA privée **903** (UUID `D51C16B6-AF97-3C12-B459-CAE8B7CFB3A2`)
+et mesuré sur iPhone A18 Pro (capture `1ec0d0495f91443f8704db052ff60904` segment 8, Mario Kart 7 EUR, 10×,
+`out=2000x2400`, `cpu=dynarmic`, `shader=jit`, `direct=600/600`, 69 fenêtres / 41 400 trames) : `w55` (course
+sans sonde soleil) à `60,0` FPS (`gpu_ms=14,74` ms, `rt_mpx=14,4`, `resumed=0,00`, `finish_ms=0,00`, `over33=0`) ;
+principal goulet identifié sur les fenêtres avec sonde profondeur soleil (`w54` : `47,5` FPS, `gpu_ms=18,64` ms
+`+3,90` ms, `rt_mpx=18,8` `+4,4` Mpx, `resumed=0,46`, `split_other=xfer_drawn=0,45`, `finish_ms=7,22` ms, `over33=39`,
+`p99=38,19` ms) causé par le verrouillage permanent de `needs_midpass_flush` malgré une passe 1B `<= 20` dessins
+(`pass_flushes == 1,50 - xfer_drawn`), ainsi qu'une forte charge fragmentaire sur circuit 2 (`draws=161–414`,
+`alpha_test=24–111`, `stencil=42–78`, `lod_free=35–93`, écran du bas `2400x4000` `gpu_split[1]=11,5–14,4` ms).
+
+Lot direct 14 (9 décembre 2026) — optimisations de production ciblées d'après les mesures iPhone IPA 903 (segment 8) et l'audit Vulkan / SPIR-V :
+- suppression de la scission préemptive mi-passe D24S8 (`renderer_vulkan/vk_texture_runtime.{h,cpp}`) :
+  retrait du verrouillage `needs_midpass_flush` / `same_split_streak` / `unused_midpass_streak` / `was_midpass_flushed` (`NoteD24S8DownloadOutcome`, `NoteD24S8UnusedMidpass`) dans `CopyTextures` et `Surface::Download` tout en conservant `pending_depth_copies` + `needs_early_flush` (pré-mise en tampon asynchrone à la fermeture naturelle de la passe, avec vidage exact sur hasard de recouvrement écriture profondeur/stencil ou `Download()` en cours de passe) ; évite la scission TBDR `+9,6` Mpx (`+116` Mo) sur les fenêtres sonde soleil ;
+- TEV 3 voies sur dessins opaques et pliage des constantes RGB uniformes (`shader/generator/spv_fs_shader_gen.{h,cpp}`) :
+  restriction de `can_vec4` à `alpha_live` (sur GPU scalaire TBDR comme l'A18 Pro, `OpVectorShuffle`/`OpCompositeConstruct` sont des alias de registres à 0 cycle alors que `half4` exécute +33 % d'ALU FP16 scalaire et occupe +33 % de registres couleur sur un canal alpha mort) ; ajout du suivi de constantes RGB uniformes (`primary_fragment_rgb_const`, `secondary_fragment_rgb_const`, `combiner_rgb_const`, `GetColorModifierUniformConst`) et du pliage algébrique complet/identités `0.0`/`1.0` dans `WriteTevStage` avant `AppendColorModifier` (élimine les étapes TEV sans effet telles que `Add(Previous, SecondaryFragmentColor==0)` sans lumière spéculaire ou éclairage désactivé, `Modulate`/`Lerp` avec `PrimaryFragmentColor.a == 1.0`, `Texture0` désactivée ou `Texture3` inactive, ainsi que leurs `Byteround` et lectures mortes) ;
+- évaluation statique `alpha_test`, élimination CPU des dessins morts, canonisation profondeur/stencil, liaison paresseuse des unités de texture vivantes et suppression de la voie morte `shadow_reading` (`shader/generator/pica_fs_config.{h,cpp}`, `renderer_vulkan/{vk_shader_disk_cache.{h,cpp},vk_pipeline_cache.{h,cpp},vk_rasterizer.{h,cpp}}`) :
+  ajout de `FSOverride` (`AlphaTestAlways`, `ColorOutUnused`, `AlphaOutUnused`) et `FSResource` (`out_used_tex_mask`) sans modifier la mise en page ni `StructHash()` de `FSConfig`/`FramebufferConfig`, fusion de `LodFreeUnits` + `LodSingleLevelUnits` en un seul passage `TextureConfig::LodUnitsMask` mis en cache dans `RasterizerVulkan` (invalidation sur `dirty_regs.tex_units != 0`), extension de `TevFlatColor` à `lighting.disable`, `Texture0` `Disabled` et `Texture3` inactif ; évaluation statique `AlphaTestStatic` (`Always`/`Never`/`Dynamic` par registres + `TevFlatColor`) avant `GetFramebufferSurfaces` (débloque le HSR/Early-Z matériel et `PassCover` sur tests tautologiques, et saute entièrement sur CPU les dessins morts `alpha_test == Never`, `stencil == Never` sans écriture ou `depth == Never` sans modification stencil), canonisation dans `SyncDrawState()` du stencil sans effet (`Always` avec `write_mask == 0` ou `Keep`/`Keep`, sans écraser `dynamic_info.stencil_*` hors stencil actif) et de la profondeur sans effet (`Always` sans écriture → `depth_test_enable = false`), appel de `UseFragmentShader` avant `SyncTextureUnits` pour ne résoudre/lier que les unités dans `used_tex_mask` (et ignorer `Texture0` `Disabled`), et suppression dans `SyncUtilityTextures` de la branche morte `shadow_reading` (`shadow_buffer` set 2 binding 0 n'est déclaré qu'en `shadow_rendering`, les ombres d'éclairage lisent `tex[shadow_selector]` en set 1 ; unifie tous les dessins hors écriture d'ombre sur un unique descripteur nul réutilisé sans migration `EnsureShaderStorage()`).
+Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
+`rewindbox-jit.patch` (`patchSHA256` `80560688081979f443ef420b0c93d54eaab69b5a8ae2a4718391baf9187a77be`) et
+`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. En attente de compilation iOS (`libretro-cores.yml`). Non mesuré sur iPhone.
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
