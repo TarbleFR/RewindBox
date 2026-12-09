@@ -761,6 +761,24 @@ COLLECTIONS = {
                       name='LibretroCores-867cfec3ef4a840b8fa21e46c4f9dfb3859a7b8b', bytes=56864053,
                       sha256='c482d9b5d85a0a4d5dd037ba98f768a0affc6d0da3a60613d7104bb76b74fcdc',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar lot 16 (deep optimization Axes 1-6, native/azahar at eda866405, patch 1de9ecba): forward TEV uniform
+    # constant folding + commutative canonicalization + early_alpha_test unlock for initial PreviousBuffer.a /
+    # disabled Texture3 / constant lighting; inline SPIR-V FS content-hash deduplication (fragment_spirv_cache +
+    # fs_id_override) + dedicated 1-thread MoltenVK prewarm_worker + emulated vertex attribute / Subtract(One,Zero)
+    # canonicalization; RightEyeDisabler shared color watch retirement eliminating permanent p1_disarm on MK7
+    # menu->race; Dynarmic ARM64 8-byte aligned A32JitState PC pair + 64-bit fused A32BXWritePC + GPR-free NZCV
+    # stores + direct FPR loads; Scheduler empty_cv + lock-free MasterSemaphoreLibRetro gpu_tick publish +
+    # TickFrame CPU/worker overlap + MoltenVK >=2 Mpx major-pass flush + NEON Audio HLE gain ramp; streaming ZSTD
+    # savestates (ZstdOutputStreamBuf/ZstdInputStreamBuf + zero-copy LoadStateBuffer) eliminating +710 MiB RAM spike
+    # + 32 MiB iOS VMA blocks; compared member by member with 16298212091, only azahar_libretro (08e2998e...,
+    # 17 646 936 B, +0/-0 undefined symbols, 0 compiler warnings in azahar-build.log), identity.json and
+    # Libretro-Licenses/LIBRETRO_CORES.txt differ: mednafen_psx_hw_libretro (47202df3..., Beetle PSX HW lot 19),
+    # mednafen_psx_libretro (6d18fbc9..., Beetle PSX SW lot 12), desmume_libretro (d466d7e5...) and all 241 other
+    # files (244/247) are byte for byte identical.
+    16299957685: dict(run=48331474804, source='eda86640511e866cfcbf3648226b436fbede0ff7',
+                      name='LibretroCores-eda86640511e866cfcbf3648226b436fbede0ff7', bytes=56874485,
+                      sha256='ec4c62b49cf85d2f009e558af01f7218988af9b2fe0fa519d82c60a3ab02d743',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
