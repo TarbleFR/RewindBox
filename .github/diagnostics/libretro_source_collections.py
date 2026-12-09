@@ -930,6 +930,25 @@ COLLECTIONS = {
                       name='LibretroCores-7e3f7348837d7c4ae0ca5de109a89e27c955efae', bytes=56899411,
                       sha256='92d3c316fa0532cbe6486c2c50e2be228826a5e3ff2bfcfc798a4487370a6cb4',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar lot 18 (Axe 4 Dynarmic ARM64 deep optimization from IPA 906 segment 11, native/azahar at 70b9a709a,
+    # patch f3be8c38: Opt 4A lock-free atomic CheatEngine::has_cheats + cached Core::System::plg_ldr_raw +
+    # globally monotonic VMManager::vma_generation & 1-entry RO Code VMA cache in IsReadOnlyMemory; Opt 4B
+    # zero-heap RegAlloc with std::span orders, SmallInlineList<4/8>, pseudo-op-only defined_pseudo_ops and
+    # active/realized bitmasks; Opt 4C 4 KiB page-bucketed BlockRangeInformation replacing boost::icl::interval_map;
+    # Opt 4D compact StoredBlockInfo + SmallPodList relocations/block_references + sorted-vector reverse_block_entries
+    # + targeted RelinkForDescriptor I-cache flush; Opt 4E consecutive adjacent A32 LDP/STP pairing on [Xstate, #off])
+    # + Beetle PSX HW/SW lot 27 (4fd2608a1, patch 9f71a013: L8 direct 1x scanout, L9 GP0(80h) redirect copy, L10
+    # Lightrec IO_DIRECT/PGXP ADDU zero-spill, 0 compiler warning in rhi_lib_vulkan.c/renderer.cpp): 0 compiler
+    # warning in azahar-build.log; compared member by member with 16339676587, only azahar_libretro (806cc3ad...,
+    # 17 679 656 B, UUID DB8AFFCA-3C44-3AC8-B4CC-62EC15A0385E, +0/-0 undefined symbols, 5/5 expected strings,
+    # 0 forbidden imports), mednafen_psx_hw_libretro (cf687413..., 14 451 296 B, +0/-0 undefined symbols),
+    # mednafen_psx_libretro (4c94c3b7..., 9 806 680 B, +0/-0 undefined symbols), identity.json and
+    # Libretro-Licenses/LIBRETRO_CORES.txt differ: desmume_libretro (d466d7e5...) and all 241 other files (242/247)
+    # are byte for byte identical.
+    16340694145: dict(run=48417771004, source='70b9a709a23c8f690513fae92c154985be573805',
+                      name='LibretroCores-70b9a709a23c8f690513fae92c154985be573805', bytes=56900433,
+                      sha256='18d4cf5d861c2656aefb2c250592c8430c6de92eba3226664c522b35108e8c77',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
