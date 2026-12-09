@@ -871,6 +871,26 @@ COLLECTIONS = {
                       name='LibretroCores-4162c1cf9d35240f94c1dc94322e909b7d2c15e5', bytes=56882130,
                       sha256='1670b9cd5c817552f433a6e71b32f3751e372fd2fd395ff0bf21683004a84024',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW & SW lot 24 (Axes 4-5 deep optimization + cross-axis sync fix, native/beetle-psx at
+    # e1734f323, patch 324ddd58) + Azahar lot 17 (78a04bcca, preserved byte-identical):
+    # Axe 4.2: canonicalizes SpecConstIndex_PaletteCache = (shift != 0 && pass_has_palette_cache) in
+    # renderer_set_opaque_primitive_spec_constants/renderer_dispatch/renderer_semi_transparent_set_state
+    # (eliminating 2x dead PSO splits on 16bpp direct textures); Cross-axis fix: adds one-time
+    # COLOR_ATTACHMENT|TRANSFER -> COMPUTE_SHADER image barrier on slot->target before reclaim resolve batches
+    # in renderer_reclaim_idle_gpu_memory; Axe 5: extends lightrec_set_pgxp_fast_tables with gte_data_flags and
+    # gte_ctrl_flags, adds zero-spill inline AArch64 fast paths in rec_cp2_do_mfc2/CFC2/mtc2/CTC2 and inline
+    # RAM fast paths rec_lwc2_ram_inline/rec_swc2_ram_inline under PGXP Memory-Only & non-PGXP, adds cached
+    # pgxp_gte_data/ctrl zero-flag fast guards and eliminates redundant GTE_ReadDR in interpreter SWC2 (cpu.c),
+    # and adds bit-exact early return in ValidateAndCopyMem16 (pgxp_mem.c) when !MemBitTest(paddr); 0 warnings
+    # (outside upstream -Winitializer-overrides) across both cores; compared member by member with 16317459598,
+    # only mednafen_psx_hw_libretro (32826d46..., 14 434 904 B, +0/-0 undefined symbols), mednafen_psx_libretro
+    # (e080da3d..., 9 806 680 B, +0/-0 undefined symbols), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt
+    # differ: azahar_libretro (da4df41a..., lot 17), desmume_libretro (d466d7e5...) and all 241 other files
+    # (243/247) are byte for byte identical.
+    16323605531: dict(run=48374486032, source='e1734f323b113aa0c46f44197c8931c28466cb6c',
+                      name='LibretroCores-e1734f323b113aa0c46f44197c8931c28466cb6c', bytes=56888893,
+                      sha256='fa7e072eba844e4f95ce2eb9a00667032563a73b55462a081d5c76983066e9f3',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
