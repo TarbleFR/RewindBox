@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "ac84a9aeb435893cd02e2da306f9699bcb8f5e14",
-  "run": 48325248155,
-  "job": 148378438290,
+  "source": "e704ee293946512a82d47d1d8704e67eca60185d",
+  "run": 48329868896,
+  "job": 148395043267,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16296059036,
-  "name": "MeloNX-engine-ac84a9aeb435893cd02e2da306f9699bcb8f5e14",
-  "bytes": 102487407,
-  "sha256": "ba6425c9f36920d36ddcdcab44d0cefed3fd555267387e3411b2da263a02724a",
-  "expiresAt": "2027-03-09T14:33:17Z",
+  "artifact": 16298652202,
+  "name": "MeloNX-engine-e704ee293946512a82d47d1d8704e67eca60185d",
+  "bytes": 102495512,
+  "sha256": "43bee565ec3e6ae02644b825c196b00c88577b92e790410ed6a13d87eb62b0d6",
+  "expiresAt": "2027-03-09T14:55:41Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "397a100537f5003ea37eb22b479f18d732699786c7479429eebdbec95ca19807",
-      "bytes": 39902312
+      "sha256": "2ead7a77c563e23b15750987f9c5e6fe57687b2bcf90d918e913b2db463bee94",
+      "bytes": 39918712
     },
     "iossimulator-arm64": {
-      "sha256": "224178a5fc89ef00863e0c603e5fd1e68a140b763259d7f85ac19c2874f7895b",
-      "bytes": 40247160
+      "sha256": "0fc732e5787cccab5d0b8e3ee2c6ef5c0e381ecae43cd34c8f536cb3190d5b1b",
+      "bytes": 40247192
     }
   },
   "identities": {
-    "ios-arm64": "c24d866e9cdef15d5418084be1c9174ba62a35c75a6a7c56099ac861a162af3d",
-    "iossimulator-arm64": "2dbf358801e00bf00f60364e3e6c7cafef4c8ad9cf8294f0241e0eb95e8d1e59"
+    "ios-arm64": "0e30ac71d0154c114cb24d0684d179449b4a8150558bd15d4d9941e0e759592d",
+    "iossimulator-arm64": "4965538e858bd014f013c53072074de9c6946dc85cee2f042c30ba7560550dbb"
   },
-  "contractSha256": "9fb3b89798ebe22e8469550c54c7877253f58a5aecc12c3c7abb836e0191e623",
-  "resultSha256": "c9261b6fff85d5a12111a764713fa97d8acbfe0f68cb2c0972b1d5be58f0048d",
-  "packagedFingerprint": "5d4aa5baa3c66ea86e91c7eb55e211b00c8f2849c2a7b57d47b6f5cc95bdf0da",
+  "contractSha256": "9c83e4b7a2b5a6234f7ad33e8b466fadee7e807905fdd192d9ff9ab552ddae01",
+  "resultSha256": "603bed7c600db40a0559c3bd913ff431041ec82fa825e4a59c8953cb04ecf458",
+  "packagedFingerprint": "cfb68946b8e419f049d3de24cc7760ad8caffef5bdb43e83a5c17692cb66087c",
   "replaces": {
     "source": "ac84a9aeb435893cd02e2da306f9699bcb8f5e14",
     "run": 48325248155,
     "artifact": 16296059036,
     "packagedFingerprint": "5d4aa5baa3c66ea86e91c7eb55e211b00c8f2849c2a7b57d47b6f5cc95bdf0da",
-    "reason": "Lot 36 (verified build-smoke on ac84a9aeb, replacing Lot 35 b418a791f): adapt_concurrent_main_cache_setprogram_epoch_and_teardown (11 already-tracked upstream files, 0 new upstream files): (Axis C6) PipelineCacheManager.cs: create MainCache without ExternallySynchronizedBitExt and add internal ReaderWriterLockSlim _mainConcurrentLock (keeping Lock PipelineCreationLock and all reflection-probe signatures intact): shared ReadLock for concurrent vkCreate*Pipelines lookups/creations on MainCache (unlocking parallel MoltenVK lazy library & Metal PSO compiles), exclusive WriteLock only for merges, checkpoints, recycle, and disposal; (Axis C7) ShaderCollection.cs: immediately promote play-time compute warm-ups (!fromCache), detach initial warm-up from SetProgram for all compileInBackground programs (_detachedWarmUp = warmUpInitialPipeline), and promote shader modules on blocking CheckProgramLink (zero draw/dispatch omissions); (Axis C8) ParallelDiskCacheLoader.cs: drain already-linked programs via lock-free PeekLinkStatus() in EnqueueForValidation and CheckCompilationBlocking before invoking synchronous CheckProgramLink(true); (Axis D7a) Auto.cs, ShaderCollection.cs & DescriptorSetUpdater.cs: replace global DescriptorResourceEpoch with a 256-entry handle-hashed seqlock ring (zero locks on hot read path, Thread.MemoryBarrier ordering) and per-slot SlotEpochs/SlotBucketMasks validation plus 16/8/4/2/1 capacity (<= 8 KiB SOH, TrimDescriptorSets intact); (Axis D7b) DescriptorSetManager.cs: keep first pool at MaxSets=8 and scale hot replacement pools (replacing && !updateAfterBind && descriptorsCount <= 64) to RolloverMaxSets=32 (<= 16 KiB Metal page) with OOM fallback; (Axis D8) PipelineFull.cs & HelperShader.cs: add _queriesPaused + PauseActiveQueries()/ResumeActiveQueries() (with depth-only stencil guard) so HelperShader Clear/Blit records inline even when HasActiveQueries is true; (Axis B6) VulkanRenderer.cs & HostMemoryAllocator.cs: snapshot and release Textures/Samplers before allocator teardown and free any remaining _allocations/_releaseCallbacks on HostMemoryAllocator.Dispose(); (Axis B8) Switch.cs: lower LargeObjectHeapRequest.MinimumFreeBytes from 256 MiB to 128 MiB (CompactOnce only on runtime next blocking Gen2 under <= 15% device memory; never forces GC.Collect). Checked: _reverse round-trip parity (11 files), ORDER (226), contract checks (605), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48325248155). Not yet delivered in a new IPA or measured on physical iPhone."
+    "reason": "Lot 37 (verified build-smoke on e704ee293, replacing Lot 36 ac84a9aeb): adapt_query_prereset_tbdr_flush_pooled_hostcode_and_parallel_codetable (8 already-tracked upstream files, 0 new upstream files; BufferedQuery.cs and CounterQueue.cs enter productionChanges from baselinePreparedMembers): (Axis D9) BufferedQuery.cs, CounterQueue.cs & PipelineFull.cs: idempotent BufferedQuery.PoolReset skip when _resetSequence matches resetSequence, unify CounterQueue.ResetFutureCounters lock from _queryPool to _lock (fixing concurrent Queue<BufferedQuery> race with EventConsumer ReturnQueryObject), raise QueryPoolInitialSize 100 -> 256, O(1) _unresetPoolCount fast-path skip, and opportunistic Gd.ResetFutureCounters(CommandBuffer, int.MaxValue) inside PipelineFull.SignalRenderPassEnd() (targeting Hogwarts 311 same-framebuffer splits after ReportCounter); (Axis D10) AutoFlushCounter.cs: add _tbdrFramebufferFlushTimer = 4 ms on TBDR GPUs when !SubmitPacing.Paced (keeping Paced at 6 ms and desktop at 1 ms; targeting SSBU 509 attachment auto-flushes / 5 s); (Axis B9) ShaderBinarySerializer.cs, DiskCacheHostStorage.cs & ParallelDiskCacheLoader.cs: add TryUnpack(byte[], int, out ShaderSource[]) overload, pool Vulkan disk-cache hostCode buffers (<= MaximumHostCodeSize = 2 MiB) via ArrayPool<byte>.Shared with exception/unpack/ProgramReadAhead.End ring cleanup, and return entry.BinaryCode in ProcessCompiledProgram ONLY when result == ProgramLinkStatus.Success (guaranteed all Shader.Compile vkCreateShaderModule calls finished; targeting SSBU 930 MiB / 10 GC pauses and Hogwarts 284 MiB boot LOH churn); (Axis C9) ShaderCacheHashTable.cs: parallelize the 6 independent stage IdCache registrations in AddRange via Parallel.For when activeSlots >= 2 && codes >= 256, iterating each slot in exact program order for bit-for-bit identical IDs and hash tables (targeting SSBU 1,836 ms codeTable load). Checked: _reverse round-trip parity (8 files), ORDER (227), contract checks (607), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48329868896). Not yet delivered in a new IPA or measured on physical iPhone."
   }
 }
