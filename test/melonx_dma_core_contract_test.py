@@ -212,6 +212,7 @@ from adapt_lifecycle_pause_ram_stability_and_unified_retention import (  # noqa:
     HLE_POSTIMAGES as P903_LOT33_HLE_POSTIMAGES,
     NEW_UPSTREAM_HLE as P903_LOT33_NEW_UPSTREAM,
 )
+from adapt_query_prereset_tbdr_flush_pooled_hostcode_and_parallel_codetable import BASELINE as P904_LOT37  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -675,7 +676,13 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # 1/2 MiB image blocks + pressure-aware MaxPooledFreeBytes, and Axis B4 off-LOH NativeMemory
            # NsoExecutable with immediate disposal (IExecutable, KipExecutable, NroExecutable, FileSystemExtensions
            # join from upstream; ProcessLoader enters productionChanges from baselinePreparedMembers).
-           set(P903_LOT33))
+           set(P903_LOT33) |
+           # Lot 37 (adapt_query_prereset_tbdr_flush_pooled_hostcode_and_parallel_codetable):
+           # CounterQueue _lock fix + 256 pool + idempotent BufferedQuery.PoolReset + opportunistic pass-end
+           # pre-reset, TBDR 4 ms attachment auto-flush pacing, ArrayPool<byte> Vulkan hostCode pooling, and
+           # parallel stage IdCache registration in ShaderCacheHashTable.AddRange (BufferedQuery.cs and
+           # CounterQueue.cs enter productionChanges from baselinePreparedMembers).
+           set(P904_LOT37))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1075,8 +1082,9 @@ if not args.helpers_only:
     # DiskCacheCommon.cs (adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io) (203);
     # CachedShaderBindings.cs and ShaderProgramInfo.cs (adapt_shader_spec_lean_bindings_and_buffer_alloc_trims) (205);
     # IExecutable.cs, KipExecutable.cs, NroExecutable.cs, FileSystemExtensions.cs and ProcessLoader.cs
-    # (adapt_lifecycle_pause_ram_stability_and_unified_retention) (210).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 210 and
+    # (adapt_lifecycle_pause_ram_stability_and_unified_retention) (210);
+    # BufferedQuery.cs and CounterQueue.cs (adapt_query_prereset_tbdr_flush_pooled_hostcode_and_parallel_codetable) (212).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 212 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1477,7 +1485,12 @@ if not args.helpers_only:
                                                      # + 32-set rollover descriptor pools, Axis D8 query-safe inline
                                                      # HelperShader Clear/Blit, Axis B6 VulkanRenderer/HostMemoryAllocator
                                                      # teardown ordering, Axis B8 128 MiB LOH CompactOnce threshold).
-                                                     'build-utils/melonx/adapt_concurrent_main_cache_setprogram_epoch_and_teardown.py'} and
+                                                     'build-utils/melonx/adapt_concurrent_main_cache_setprogram_epoch_and_teardown.py',
+                                                     # Lot 37 (Axis D9 CounterQueue _lock fix + 256 pool + idempotent
+                                                     # PoolReset + opportunistic pass-end pre-reset, Axis D10 4 ms TBDR
+                                                     # attachment auto-flush pacing, Axis B9 ArrayPool<byte>.Shared
+                                                     # Vulkan hostCode pooling, Axis C9 parallel stage IdCache AddRange).
+                                                     'build-utils/melonx/adapt_query_prereset_tbdr_flush_pooled_hostcode_and_parallel_codetable.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1664,7 +1677,8 @@ if not args.helpers_only:
     # adapt_vertex_attr_mask_replay_priority_and_cache_launch joins them (361); all eight files are members already (288).
     # adapt_descriptor_persistence_aligned_vb_and_sync_pacing joins them (362); all nine files are members already (288).
     # adapt_concurrent_main_cache_setprogram_epoch_and_teardown joins them (363); all eleven files are members already (288).
-    check(len(frozen['preparationInputs']) == 363 and len(frozen['preparedMembers']) == 288, 'Wrong final composition')
+    # adapt_query_prereset_tbdr_flush_pooled_hostcode_and_parallel_codetable joins them (364); all eight files are members already (288).
+    check(len(frozen['preparationInputs']) == 364 and len(frozen['preparedMembers']) == 288, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
