@@ -243,7 +243,8 @@
   "build-utils/melonx/adapt_lazy_texture_views_image_pool_buffer_hotpaths_and_launch_io.py",
   "build-utils/melonx/adapt_shader_spec_lean_bindings_and_buffer_alloc_trims.py",
   "build-utils/melonx/adapt_inline_texture_binding_buffer_hits_and_inline_pool_owner.py",
-  "build-utils/melonx/adapt_inline_region_handles_lazy_texture_group_and_unified_cap.py"
+  "build-utils/melonx/adapt_inline_region_handles_lazy_texture_group_and_unified_cap.py",
+  "build-utils/melonx/adapt_lifecycle_pause_ram_stability_and_unified_retention.py"
  ],
  "productionChanges": [
   "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -423,7 +424,12 @@
   "src/Ryujinx.HLE/HOS/Services/Time/TimeSharedMemory.cs",
   "src/Ryujinx.HLE/HOS/TamperMachine.cs",
   "src/Ryujinx.HLE/HleConfiguration.cs",
+  "src/Ryujinx.HLE/Loaders/Executables/IExecutable.cs",
+  "src/Ryujinx.HLE/Loaders/Executables/KipExecutable.cs",
+  "src/Ryujinx.HLE/Loaders/Executables/NroExecutable.cs",
   "src/Ryujinx.HLE/Loaders/Executables/NsoExecutable.cs",
+  "src/Ryujinx.HLE/Loaders/Processes/Extensions/FileSystemExtensions.cs",
+  "src/Ryujinx.HLE/Loaders/Processes/ProcessLoader.cs",
   "src/Ryujinx.HLE/Loaders/Processes/ProcessLoaderHelper.cs",
   "src/Ryujinx.HLE/PerformanceStatistics.cs",
   "src/Ryujinx.HLE/Switch.cs",
@@ -5202,7 +5208,12 @@
     "src/Ryujinx.HLE/HOS/Services/Fs/FileSystemProxy/IFile.cs",
     "src/Ryujinx.HLE/HOS/Services/SurfaceFlinger/SurfaceFlinger.cs",
     "src/Ryujinx.HLE/Loaders/Executables/NsoExecutable.cs",
-    "src/Ryujinx.Horizon/Sdk/Codec/Detail/HardwareOpusDecoder.cs"
+    "src/Ryujinx.Horizon/Sdk/Codec/Detail/HardwareOpusDecoder.cs",
+    "src/Ryujinx.HLE/Loaders/Executables/IExecutable.cs",
+    "src/Ryujinx.HLE/Loaders/Executables/KipExecutable.cs",
+    "src/Ryujinx.HLE/Loaders/Executables/NroExecutable.cs",
+    "src/Ryujinx.HLE/Loaders/Processes/Extensions/FileSystemExtensions.cs",
+    "src/Ryujinx.HLE/Loaders/Processes/ProcessLoader.cs"
    ]
   },
   {
