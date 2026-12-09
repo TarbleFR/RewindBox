@@ -18,7 +18,7 @@
     }
   ],
   "patch": "native/beetle-psx/lightrec-jit-abi.patch",
-  "patchSHA256": "eb0abb51c9d16c59215c9402edb82f196ccfa93be9c47d19fcfa9ba2ea4397e8",
+  "patchSHA256": "0e27c524a2e8b49556d086d9dafab53eb4229e6b266119a1836ea2acb1e526ca",
   "abiHeader": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
   "abiHeaderSHA256": "84c59f2484336fa3c64bc68b51177211094083fd411f0b488fee6b79bda6bc22",
   "abiHeaderInTree": "rewindbox/RewindBoxLibretroJit.h",
@@ -36,6 +36,7 @@
     "deps/lightrec/lightrec.h": "685dc398c7f237b54586a6d1bc5e1c6bca6b6656c9b40419c9a1194b9d41ce5d",
     "deps/lightrec/recompiler.c": "7d6d01150f07f31ec49a8a37927c082805d7fcef71208e488eac4c0484510947",
     "deps/lightrec/regcache.c": "5ea038ce27ed6909ae93ac200e56a17a962c9314b4002186085c67405717419c",
+    "deps/lightrec/regcache.h": "2ba9f2db1c42c06de8b9f19f01cf0eaca6dc5fb6484514c45abb4c3d9f3bbe4f",
     "include/lightning-actual.h": "f8ad552bbf6f3b6eb30be3427ed0688cc91fc49f3866be5e05ce604f7738d771",
     "include/lightning.h": "88b576f116b3275f87f711cb35abf4abf6aade2a93175d2352d689246c03ca15",
     "libretro.c": "9923fe0bc41904291b04c378309bb8361114d24042b2f7e46a36d2c5436dbf3d",
