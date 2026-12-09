@@ -851,6 +851,26 @@ COLLECTIONS = {
                       name='LibretroCores-4b574ef7f715cd2f41c9950a2b8d4098ef2c97e9', bytes=56878232,
                       sha256='ba966e05fdd3d8cafc859d25de1ab9f05be2e90f7baf4f81765af7addd848027',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW lot 23 (Axes 2-4 deep optimization from IPA 905 segment 10 Crash Bandicoot PAL x16 capture,
+    # native/beetle-psx at 4162c1cf9, patch df499873) + Azahar lot 17 (78a04bcca, preserved byte-identical):
+    # Axe 2: skips MoltenVK 1.2.8 MTLRenderCommandEncoder split (commandbuffer_pixel_barrier) on screen-disjoint
+    # feedback primitives since last_barrier_prim (preserving Apple TBDR clear/opaque flush barrier via
+    # had_prior_writes), culls pre-clear (z >= pass_clear_z) semi-transparent primitives and drops
+    # render_pass_is_feedback when none remain, elides duplicate FRAG->COMPUTE hazard and pre-read slot->target
+    # barriers; Axe 3: evicts idle scaled_framebuffer (256-512 MiB) via 256-block resolve batches and stale active
+    # RedirectSlots (128-314 MiB) outside display_fb_rect after 300 idle frames, and copies only up to 4
+    # non-overwritten strips (or zero-copy drop) on partial-overlap RedirectSlot materialization; Axe 4.1: adds
+    # slim single-function nearest-neighbor unscaled textured fragment SPIR-V (textured_unscaled_nearest_frag_spv,
+    # 1250 words / 5 KB / 293 insns / 0 calls vs 24743 words / 5951 insns / 337 calls, 28800/28800 bit-exact
+    # across all 96 SpecId combinations) skipping renderer_hd_texture_uniforms when active; 0 warnings in
+    # rhi_lib_vulkan.c; compared member by member with 16316652903, only mednafen_psx_hw_libretro (fdae718a...,
+    # 14 434 904 B, +0/-0 undefined symbols), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ:
+    # azahar_libretro (da4df41a..., lot 17), mednafen_psx_libretro (3f27a488..., lot 21), desmume_libretro
+    # (d466d7e5...) and all 241 other files (244/247) are byte for byte identical.
+    16317459598: dict(run=48372061831, source='4162c1cf9d35240f94c1dc94322e909b7d2c15e5',
+                      name='LibretroCores-4162c1cf9d35240f94c1dc94322e909b7d2c15e5', bytes=56882130,
+                      sha256='1670b9cd5c817552f433a6e71b32f3751e372fd2fd395ff0bf21683004a84024',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
