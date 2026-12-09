@@ -1397,7 +1397,7 @@ Lot direct 15 (9 décembre 2026) — réduction de la surcharge CPU/encodage Mol
 - évitement de `sanitize_mul` sur produits identiques `x * (±x)` dans les vertex shaders (`shader/generator/glsl_shader_decompiler.cpp`) :
   sous `shaders_accurate_mul`, `MUL`, `MAD`, `DP3`, `DP4` et `DPH`/`DPHI` dont les deux opérandes désignent exactement le même registre et swizzle (au signe près, ex. `DP3 r, r` pour la normalisation de vecteurs) émettent directement `s1 * s2` / `dot(s1, s2)` (exact bit à bit sur tout flottant IEEE-754, jamais `0 * Inf`).
 Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
-`rewindbox-jit.patch` (`patchSHA256` `f0c633da8c7cf8e13167d9d87441ecac8e4368f886e52628b54019ae27685e4b`) et
+`rewindbox-jit.patch` (`patchSHA256` `6a54045b43d74d125c342beb1d2f7be092d8d6e71bce692ab89e29e5e071ba64`) et
 `RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. En attente de compilation iOS (`libretro-cores.yml`). Non mesuré sur iPhone.
 
 Pas encore vérifié :

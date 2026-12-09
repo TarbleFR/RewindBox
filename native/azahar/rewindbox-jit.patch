@@ -15313,7 +15313,7 @@ index 0efcdc5..a180a1b 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
-index 6b753b8..fff39a4 100644
+index 6b753b8..4f84819 100644
 --- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 +++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 @@ -2,6 +2,9 @@
@@ -17688,7 +17688,7 @@ index 6b753b8..fff39a4 100644
 +        const auto& at = regs.framebuffer.output_merger.alpha_test;
 +        if (at.enable) {
 +            const auto func = at.func.Value();
-+            const s32 ref = static_cast<s32>(at.reference);
++            const s32 ref = static_cast<s32>(at.ref);
 +            if (func == CompareFunc::Always ||
 +                (func == CompareFunc::GreaterThanOrEqual && ref == 0) ||
 +                (func == CompareFunc::LessThanOrEqual && ref == 255)) {
