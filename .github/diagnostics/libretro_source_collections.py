@@ -907,6 +907,29 @@ COLLECTIONS = {
                       name='LibretroCores-b9c5538d1228d37e684f4063904796b6aff20b7c', bytes=56889152,
                       sha256='e6db36e46cacd78ad558d2a8ea1b8f7757ec0961635dc0d07b21e5e956ccb287',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW lot 26 (Axe 1 deep optimization from IPA 906 segment 11 Crash Bandicoot PAL x16 capture,
+    # native/beetle-psx at 7e3f73488, patch be6de7f1) + Azahar lot 17 (78a04bcca, preserved byte-identical):
+    # L1 removes -eps (1e-4) in renderer_rasterize_opaque_convex_poly (recovering 1,452 outer border pixels on
+    # paired triangles for full_opaque_cover); L2 extends resolve.comp / resolve.unscaled.comp.inc (!MSAA,
+    # FILTER_MODE==0) with offsets[z].zw src_xy for direct unscaled_resolves & idle reclaim from shifted
+    # RedirectSlots without materialization (slot->read_stages |= 4u + pre-pass COMPUTE barrier); L3 extracts
+    # renderer_resolve_blocks_to_image_frag (load_mode 0/1/2) to resolve scaled_resolves directly into active
+    # RedirectSlots (renderer_flush_resolves & redirect_continue); L4 zero-copy 8-aligned full-edge trim in
+    # renderer_copy_cpu_to_vram + skip_rect in renderer_materialize_redirect_slot_ex; L5 partial-pass shifted
+    # RedirectSlot seeding from 1x framebuffer/zero + skips scaled_framebuffer for non-STATUS_SFB_ONLY/black
+    # partial_slot borders; L6 tightens info.fb_extent to (ox+pw, oy+ph) on shifted !use_redirect fallbacks;
+    # L7 bounded (<=2x area) sub-rect reuse in renderer_new_scanout (!analog), idle scanout_ring slot alignment
+    # in renderer_scanout_may_repeat (!black, eliminates 47s 83.5 MiB ring stranding & W3 copied=9 burst), and
+    # rp.render_area/fb_extent clamp in scanout_quad_fallback; 1 benign -Wincompatible-pointer-types-discards-
+    # qualifiers warning on dst_view (already fixed in lot 27 4fd2608a1); compared member by member with
+    # 16322989321, only mednafen_psx_hw_libretro (71b4433f..., 14 451 296 B, +0/-0 undefined symbols),
+    # identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ: azahar_libretro (da4df41a..., lot 17),
+    # mednafen_psx_libretro (bd69b46b..., lot 25), desmume_libretro (d466d7e5...) and all 241 other files
+    # (244/247) are byte for byte identical.
+    16339676587: dict(run=48410917525, source='7e3f7348837d7c4ae0ca5de109a89e27c955efae',
+                      name='LibretroCores-7e3f7348837d7c4ae0ca5de109a89e27c955efae', bytes=56899411,
+                      sha256='92d3c316fa0532cbe6486c2c50e2be228826a5e3ff2bfcfc798a4487370a6cb4',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
