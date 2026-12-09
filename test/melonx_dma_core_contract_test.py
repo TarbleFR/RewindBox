@@ -1469,7 +1469,15 @@ if not args.helpers_only:
                                                      # Axis D5 same-view texture/image fast path & skip GC write
                                                      # barriers, Axis D6 StrictSyncPacer forced-submit update,
                                                      # Axis E1 thermal throttle for speculative pipeline compiles).
-                                                     'build-utils/melonx/adapt_descriptor_persistence_aligned_vb_and_sync_pacing.py'} and
+                                                     'build-utils/melonx/adapt_descriptor_persistence_aligned_vb_and_sync_pacing.py',
+                                                     # Lot 36 (Axis C6 concurrent MainCache Flags=0 + ReaderWriterLockSlim,
+                                                     # Axis C7 detached play-time SetProgram warm-up & compute promotion,
+                                                     # Axis C8 non-blocking PeekLinkStatus disk-cache validation drain,
+                                                     # Axis D7 64-bucket handle-hashed DescriptorResourceEpoch seqlock ring
+                                                     # + 32-set rollover descriptor pools, Axis D8 query-safe inline
+                                                     # HelperShader Clear/Blit, Axis B6 VulkanRenderer/HostMemoryAllocator
+                                                     # teardown ordering, Axis B8 128 MiB LOH CompactOnce threshold).
+                                                     'build-utils/melonx/adapt_concurrent_main_cache_setprogram_epoch_and_teardown.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1655,7 +1663,8 @@ if not args.helpers_only:
     # adapt_lifecycle_pause_ram_stability_and_unified_retention joins them (360); four HLE files join the prepared members (288).
     # adapt_vertex_attr_mask_replay_priority_and_cache_launch joins them (361); all eight files are members already (288).
     # adapt_descriptor_persistence_aligned_vb_and_sync_pacing joins them (362); all nine files are members already (288).
-    check(len(frozen['preparationInputs']) == 362 and len(frozen['preparedMembers']) == 288, 'Wrong final composition')
+    # adapt_concurrent_main_cache_setprogram_epoch_and_teardown joins them (363); all eleven files are members already (288).
+    check(len(frozen['preparationInputs']) == 363 and len(frozen['preparedMembers']) == 288, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
