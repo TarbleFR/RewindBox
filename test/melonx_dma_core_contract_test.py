@@ -214,6 +214,7 @@ from adapt_lifecycle_pause_ram_stability_and_unified_retention import (  # noqa:
 )
 from adapt_query_prereset_tbdr_flush_pooled_hostcode_and_parallel_codetable import BASELINE as P904_LOT37  # noqa: E402
 from adapt_exact_descriptor_epoch_uniform_persist_workers_and_queries import BASELINE as P905_LOT38  # noqa: E402
+from adapt_demand_compile_relief_pool_hysteresis_and_bindless_sync import BASELINE as P906_LOT39  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -689,7 +690,15 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # persistent caching + expanded PersistentSetSlotCapacity (D12), universal guarded 2nd compile
            # worker + 2-thread Normal Vulkan _shaderQueue + 64-slot validation window (C10/C11), CounterQueue
            # 384 pool + batch-32 growth + accurate unreset scan (D13), and load-scoped HostCodePool (B10).
-           set(P905_LOT38))
+           set(P905_LOT38) |
+           # Lot 39 (adapt_demand_compile_relief_pool_hysteresis_and_bindless_sync):
+           # Opt-in 2nd compile worker default off (C12), disk-cached compute demoted below graphics
+           # replays + PrebuildBurst=8 (C13), 250 ms post-demand cooldown + <=8% low-RAM pause on
+           # _lowPriorityQueue (C14), severe-only descriptor trim hysteresis + 2x PersistentSetCache
+           # lifetime (D14), 32 KiB SOH PersistentSetSlotCapacity + SetUniformBuffers/SetStorageBuffers
+           # local handle cache (D15), and O(1) BindlessArrayMembershipCount eliminating 1 Hz 9k-texture
+           # SynchronizeMemory full walks (B11).
+           set(P906_LOT39))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1504,7 +1513,14 @@ if not args.helpers_only:
                                                      # universal guarded 2nd compile worker + 2-thread Normal _shaderQueue
                                                      # + 64-slot window, Axis D13 CounterQueue 384 pool + batch-32 growth
                                                      # + accurate unreset scan, Axis B10 load-scoped HostCodePool).
-                                                     'build-utils/melonx/adapt_exact_descriptor_epoch_uniform_persist_workers_and_queries.py'} and
+                                                     'build-utils/melonx/adapt_exact_descriptor_epoch_uniform_persist_workers_and_queries.py',
+                                                     # Lot 39 (Axis C12 opt-in 2nd compile worker, Axis C13 cached
+                                                     # compute below replays + PrebuildBurst=8, Axis C14 250 ms
+                                                     # post-demand cooldown + <=8% low-RAM speculative pause, Axis D14
+                                                     # severe-only descriptor trim hysteresis, Axis D15 32 KiB SOH
+                                                     # PersistentSetSlotCapacity + uniform/storage local handle cache,
+                                                     # Axis B11 O(1) BindlessArrayMembershipCount eliminating 1 Hz walk).
+                                                     'build-utils/melonx/adapt_demand_compile_relief_pool_hysteresis_and_bindless_sync.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1693,7 +1709,8 @@ if not args.helpers_only:
     # adapt_concurrent_main_cache_setprogram_epoch_and_teardown joins them (363); all eleven files are members already (288).
     # adapt_query_prereset_tbdr_flush_pooled_hostcode_and_parallel_codetable joins them (364); all eight files are members already (288).
     # adapt_exact_descriptor_epoch_uniform_persist_workers_and_queries joins them (365); all ten files are members already (288).
-    check(len(frozen['preparationInputs']) == 365 and len(frozen['preparedMembers']) == 288, 'Wrong final composition')
+    # adapt_demand_compile_relief_pool_hysteresis_and_bindless_sync joins them (366); all ten files are members already (288).
+    check(len(frozen['preparationInputs']) == 366 and len(frozen['preparedMembers']) == 288, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
