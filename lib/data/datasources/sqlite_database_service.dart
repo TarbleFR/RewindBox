@@ -77,11 +77,28 @@ class SqliteDatabaseService {
   static Future<Map<String, List<DatabaseGameModel>>> loadDatabase() async {
     try {
       final detectedSystems = await SqliteService.getUserDetectedSystems();
-      final database = <String, List<DatabaseGameModel>>{};
+      final database = <String, List<DatabaseGameModel>>{
+        for (final system in detectedSystems)
+          system.folderName: <DatabaseGameModel>[],
+      };
 
-      for (final system in detectedSystems) {
-        final games = await SqliteService.getRomsForSystem(system.folderName);
-        database[system.folderName] = games;
+      if (database.isEmpty) return database;
+
+      final folderBySystemId = <String, String>{
+        for (final system in detectedSystems)
+          if (system.id != null) system.id!: system.folderName,
+      };
+
+      // Load all games in a single SQLite JOIN instead of N*(system+folders+extensions+roms) queries.
+      final allGames = await SqliteService.getAllGames();
+      for (final game in allGames) {
+        final folder =
+            (game.appSystemId != null
+                ? folderBySystemId[game.appSystemId!]
+                : null) ??
+            game.systemFolderName;
+        if (folder == null) continue;
+        database[folder]?.add(game);
       }
 
       return database;

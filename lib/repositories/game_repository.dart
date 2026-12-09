@@ -296,6 +296,10 @@ class GameRepository {
       }
     }
 
+    if (deletedMedia > 0) {
+      FileProvider.invalidateAllMediaCaches();
+    }
+
     return deletedMedia;
   }
 

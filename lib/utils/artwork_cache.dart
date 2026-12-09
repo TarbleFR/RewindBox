@@ -43,6 +43,7 @@ List<String> scrapedArtworkPaths(
 /// `artworkVersion` / `imageVersion` counters), because an [Image] whose
 /// provider compares equal never re-resolves on its own.
 Future<void> evictScrapedArtwork(Iterable<String> paths) async {
+  FileProvider.invalidateAllMediaCaches();
   for (final path in paths) {
     if (path.isEmpty) continue;
     try {

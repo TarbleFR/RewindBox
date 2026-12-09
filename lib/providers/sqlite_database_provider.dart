@@ -30,6 +30,22 @@ class SqliteDatabaseProvider extends ChangeNotifier {
   /// Whether the provider has finished its initial data load.
   bool _initialized = false;
 
+  // Derived aggregates invalidated whenever [_database] mutates, avoiding O(N)
+  // full-library scans and sorts on every Systems grid/carousel rebuild.
+  int? _cachedTotalGames;
+  int? _cachedTotalFavorites;
+  int? _cachedTotalPlayedGames;
+  bool _hasCachedMostRecent = false;
+  DatabaseGameModel? _cachedMostRecentGame;
+
+  void _invalidateDerivedCaches() {
+    _cachedTotalGames = null;
+    _cachedTotalFavorites = null;
+    _cachedTotalPlayedGames = null;
+    _hasCachedMostRecent = false;
+    _cachedMostRecentGame = null;
+  }
+
   // Getters
   Map<String, List<DatabaseGameModel>> get database => _database;
   String? get error => _error;
@@ -63,6 +79,7 @@ class SqliteDatabaseProvider extends ChangeNotifier {
 
     try {
       _database = await GameRepository.loadDatabase();
+      _invalidateDerivedCaches();
       _log.i('Database loaded: ${_database.length} systems with games');
     } catch (e) {
       _error = 'Error loading database: $e';
@@ -79,6 +96,7 @@ class SqliteDatabaseProvider extends ChangeNotifier {
     try {
       final games = await GameRepository.loadGamesForSystem(systemFolderName);
       _database[systemFolderName] = games;
+      _invalidateDerivedCaches();
       notifyListeners();
       return games;
     } catch (e) {
@@ -138,6 +156,7 @@ class SqliteDatabaseProvider extends ChangeNotifier {
             isFavorite: !games[gameIndex].isFavorite,
           );
           games[gameIndex] = updatedGame;
+          _invalidateDerivedCaches();
           notifyListeners();
         }
       }
@@ -165,6 +184,7 @@ class SqliteDatabaseProvider extends ChangeNotifier {
             playTime: (games[gameIndex].playTime ?? 0) + 1,
           );
           games[gameIndex] = updatedGame;
+          _invalidateDerivedCaches();
           notifyListeners();
         }
       }
@@ -188,6 +208,7 @@ class SqliteDatabaseProvider extends ChangeNotifier {
         );
         if (gameIndex != -1) {
           games[gameIndex] = updatedGame;
+          _invalidateDerivedCaches();
           notifyListeners();
         }
       }
@@ -221,6 +242,26 @@ class SqliteDatabaseProvider extends ChangeNotifier {
 
   /// Returns a list of recently played games across all systems, sorted by timestamp.
   List<DatabaseGameModel> getRecentlyPlayedGames([int limit = 10]) {
+    if (limit <= 0) return const [];
+    if (limit == 1) {
+      if (!_hasCachedMostRecent) {
+        DatabaseGameModel? newest;
+        for (final games in _database.values) {
+          for (final game in games) {
+            final played = game.lastPlayed;
+            if (played != null &&
+                (newest == null || played.isAfter(newest.lastPlayed!))) {
+              newest = game;
+            }
+          }
+        }
+        _cachedMostRecentGame = newest;
+        _hasCachedMostRecent = true;
+      }
+      final newest = _cachedMostRecentGame;
+      return newest == null ? const [] : <DatabaseGameModel>[newest];
+    }
+
     final playedGames = <DatabaseGameModel>[];
 
     for (final games in _database.values) {
@@ -260,25 +301,39 @@ class SqliteDatabaseProvider extends ChangeNotifier {
 
   /// Returns the total number of games currently indexed in the database.
   int get totalGames {
-    return _database.values
-        .map((games) => games.length)
-        .fold(0, (sum, count) => sum + count);
+    final cached = _cachedTotalGames;
+    if (cached != null) return cached;
+    var count = 0;
+    for (final games in _database.values) {
+      count += games.length;
+    }
+    return _cachedTotalGames = count;
   }
 
   /// Returns the total number of games marked as favorites (excluding music).
   int get totalFavorites {
-    return _database.entries
-        .where((entry) => entry.key != 'music')
-        .expand((entry) => entry.value)
-        .where((game) => game.isFavorite)
-        .length;
+    final cached = _cachedTotalFavorites;
+    if (cached != null) return cached;
+    var count = 0;
+    for (final entry in _database.entries) {
+      if (entry.key == 'music') continue;
+      for (final game in entry.value) {
+        if (game.isFavorite) count++;
+      }
+    }
+    return _cachedTotalFavorites = count;
   }
 
   /// Returns the total number of games that have been played at least once.
   int get totalPlayedGames {
-    return _database.values
-        .expand((games) => games)
-        .where((game) => game.lastPlayed != null)
-        .length;
+    final cached = _cachedTotalPlayedGames;
+    if (cached != null) return cached;
+    var count = 0;
+    for (final games in _database.values) {
+      for (final game in games) {
+        if (game.lastPlayed != null) count++;
+      }
+    }
+    return _cachedTotalPlayedGames = count;
   }
 }

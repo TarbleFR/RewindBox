@@ -66,7 +66,9 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
   StreamSubscription<bool>? _powerSubscription;
   bool _isTelevision = false;
   DateTime _now = DateTime.now();
+  Timer? _initialTimeTimer;
   Timer? _timeUpdateTimer;
+  Timer? _batteryRetryTimer;
   late final List<FocusNode> _tabFocusNodes;
 
   @override
@@ -86,7 +88,6 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
     _getBatteryLevel();
     _listenToBatteryState();
     ControllerBatteryService.instance.attach();
-    _updateTime();
     _startTimeUpdateTimer();
     if (Platform.isAndroid) {
       PermissionService.isTelevision().then((isTV) {
@@ -98,7 +99,9 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _initialTimeTimer?.cancel();
     _timeUpdateTimer?.cancel();
+    _batteryRetryTimer?.cancel();
     _batteryStateSubscription?.cancel();
     _powerSubscription?.cancel();
     ControllerBatteryService.instance.detach();
@@ -115,7 +118,9 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
         state,
       ) {
         if (mounted) {
-          setState(() => _batteryState = state);
+          if (_batteryState != state) {
+            setState(() => _batteryState = state);
+          }
           unawaited(_getBatteryLevel());
         }
       });
@@ -134,13 +139,22 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
     }
   }
 
+  void _stopTimeUpdateTimer() {
+    _initialTimeTimer?.cancel();
+    _initialTimeTimer = null;
+    _timeUpdateTimer?.cancel();
+    _timeUpdateTimer = null;
+  }
+
   void _startTimeUpdateTimer() {
+    _stopTimeUpdateTimer();
     // Calculate how many seconds remain until the next minute
     final now = DateTime.now();
     final secondsUntilNextMinute = 60 - now.second;
 
-    // Create initial timer that fires at the start of the next minute
-    Future.delayed(Duration(seconds: secondsUntilNextMinute), () {
+    // Create initial cancellable timer that fires at the start of the next minute
+    _initialTimeTimer = Timer(Duration(seconds: secondsUntilNextMinute), () {
+      _initialTimeTimer = null;
       if (mounted) {
         _updateTime();
         // Then create a periodic timer every 60 seconds
@@ -166,18 +180,17 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
         /* Unsupported platforms retain the static fallback. */
       }
       if (mounted) {
-        setState(() {
-          // On Linux, 0% often indicates no battery (desktop), so we treat it as such
-          if (Platform.isLinux && level == 0) {
-            _batteryLevel = -1;
-          } else {
-            _batteryLevel = level;
-          }
-        });
+        // On Linux, 0% often indicates no battery (desktop), so we treat it as such
+        final nextLevel = (Platform.isLinux && level == 0) ? -1 : level;
+        if (_batteryLevel != nextLevel) {
+          setState(() {
+            _batteryLevel = nextLevel;
+          });
+        }
       }
     } catch (e) {
       // Fallback for devices without battery (e.g., desktops)
-      if (mounted) {
+      if (mounted && _batteryLevel != -1) {
         setState(() {
           _batteryLevel = -1; // Indicate no battery
         });
@@ -186,7 +199,9 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
       // switched on: read again shortly instead of waiting a minute.
       if (!_batteryRetried && Platform.isIOS) {
         _batteryRetried = true;
-        Future<void>.delayed(const Duration(seconds: 2), () {
+        _batteryRetryTimer?.cancel();
+        _batteryRetryTimer = Timer(const Duration(seconds: 2), () {
+          _batteryRetryTimer = null;
           if (mounted) _getBatteryLevel();
         });
       }
@@ -199,7 +214,14 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(_getBatteryLevel());
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_getBatteryLevel());
+      _updateTime();
+      _startTimeUpdateTimer();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _stopTimeUpdateTimer();
+    }
   }
 
   /// Resolves the appropriate Material Symbols battery icon based on charge

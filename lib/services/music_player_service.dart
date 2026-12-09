@@ -129,50 +129,70 @@ class MusicPlayerService extends ChangeNotifier {
   bool _wasPlayingBeforePause = false;
   int _resumeIndexAfterPause = -1;
 
-  final _positionController = StreamController<Duration>.broadcast();
-  final _durationController = StreamController<Duration>.broadcast();
-  final _playerStateController = StreamController<bool>.broadcast();
+  late final _positionController = StreamController<Duration>.broadcast(
+    onListen: _syncStreamTimers,
+    onCancel: _syncStreamTimers,
+  );
+  late final _durationController = StreamController<Duration>.broadcast(
+    onListen: _syncStreamTimers,
+    onCancel: _syncStreamTimers,
+  );
   Timer? _positionTimer;
   Timer? _durationTimer;
-  Timer? _playerStateTimer;
 
   Stream<Duration> get onPositionChanged => _positionController.stream;
   Stream<Duration> get onDurationChanged => _durationController.stream;
 
-  void _startStreamTimers() {
-    _positionTimer?.cancel();
-    _durationTimer?.cancel();
-    _playerStateTimer?.cancel();
-    _positionTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
-      final isActive = _currentIndex == _activeIndex;
-      _positionController.add(
-        (isActive && _currentHandle != null)
-            ? SoLoud.instance.getPosition(_currentHandle!)
-            : Duration.zero,
-      );
-    });
-    _durationTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      final isActive = _currentIndex == _activeIndex;
-      _durationController.add(
-        (isActive && _currentSource != null)
-            ? SoLoud.instance.getLength(_currentSource!)
-            : Duration.zero,
-      );
-    });
-    _playerStateTimer = Timer.periodic(
-      const Duration(milliseconds: 500),
-      (_) => _playerStateController.add(_isPlaying),
-    );
+  void _startStreamTimers() => _syncStreamTimers();
+
+  void _syncStreamTimers() {
+    final canPoll = _isAppActive && _isInitialized;
+
+    if (canPoll && _positionController.hasListener) {
+      _positionTimer ??= Timer.periodic(const Duration(milliseconds: 200), (_) {
+        if (!_positionController.hasListener) {
+          _positionTimer?.cancel();
+          _positionTimer = null;
+          return;
+        }
+        final isActive = _currentIndex == _activeIndex;
+        _positionController.add(
+          (isActive && _currentHandle != null)
+              ? SoLoud.instance.getPosition(_currentHandle!)
+              : Duration.zero,
+        );
+      });
+    } else {
+      _positionTimer?.cancel();
+      _positionTimer = null;
+    }
+
+    if (canPoll && _durationController.hasListener) {
+      _durationTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!_durationController.hasListener) {
+          _durationTimer?.cancel();
+          _durationTimer = null;
+          return;
+        }
+        final isActive = _currentIndex == _activeIndex;
+        _durationController.add(
+          (isActive && _currentSource != null)
+              ? SoLoud.instance.getLength(_currentSource!)
+              : Duration.zero,
+        );
+      });
+    } else {
+      _durationTimer?.cancel();
+      _durationTimer = null;
+    }
   }
 
   void appPaused() {
     _isAppActive = false;
     _positionTimer?.cancel();
     _durationTimer?.cancel();
-    _playerStateTimer?.cancel();
     _positionTimer = null;
     _durationTimer = null;
-    _playerStateTimer = null;
 
     // Release the shared audio engine while backgrounded. An initialized
     // SoLoud engine keeps its output device (and mixing callback) running

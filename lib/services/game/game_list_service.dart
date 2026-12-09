@@ -25,12 +25,7 @@ class GameListService {
   static final RegExp _parenthesesRegex = RegExp(r'\([^)]*\)');
   static final RegExp _bracketsRegex = RegExp(r'\[[^\]]*\]');
   static final RegExp _whitespaceRegex = RegExp(r'\s+');
-
-  static bool _hasScreenscraperRealName(DatabaseGameModel dbGame) {
-    return GameModel.resolveDatabaseNamesForDisplay(
-      dbGame,
-    ).hasMeaningfulScrapedName;
-  }
+  static final RegExp _spaceBeforeExtensionRegex = RegExp(r'\s+(?=\.[^.]+$)');
 
   /// Sanitizes a filename for display in the UI based on user preferences.
   ///
@@ -61,7 +56,7 @@ class GameListService {
     }
     name = name.replaceAll(_whitespaceRegex, ' ').trim();
     if (!hideExtension) {
-      name = name.replaceAll(RegExp(r'\s+(?=\.[^.]+$)'), '');
+      name = name.replaceAll(_spaceBeforeExtensionRegex, '');
     }
     return name;
   }
@@ -69,7 +64,7 @@ class GameListService {
   static String _formatListNameFromScrapedTitle(String rawTitle) {
     String name = rawTitle.trim();
     name = name.replaceAll(_whitespaceRegex, ' ').trim();
-    name = name.replaceAll(RegExp(r'\s+(?=\.[^.]+$)'), '');
+    name = name.replaceAll(_spaceBeforeExtensionRegex, '');
     return name;
   }
 
@@ -89,7 +84,7 @@ class GameListService {
       'rpcs3-library://',
     );
     final resolvedNames = GameModel.resolveDatabaseNamesForDisplay(dbGame);
-    final scraped = _hasScreenscraperRealName(dbGame);
+    final scraped = resolvedNames.hasMeaningfulScrapedName;
     final coalesced = resolvedNames.displayName;
 
     if (preferFileName && !isRpcs3Virtual) {
@@ -151,18 +146,9 @@ class GameListService {
             )
             .toList();
 
-        final systemIds = databaseGames
-            .map((g) => g.appSystemId)
-            .whereType<String>()
-            .toSet();
-
-        final settingsBySystem = <String, Map<String, dynamic>>{};
-        final extensionsBySystem = <String, Set<String>>{};
-        for (final sid in systemIds) {
-          settingsBySystem[sid] = await SystemRepository.getSystemSettings(sid);
-          final exts = await SystemRepository.getExtensionsForSystem(sid);
-          extensionsBySystem[sid] = exts.map((e) => e.toLowerCase()).toSet();
-        }
+        final settingsBySystem = await SystemRepository.getAllSystemSettings();
+        final extensionsBySystem =
+            await SystemRepository.getExtensionsBySystemIdMap();
 
         return databaseGames.map((dbGame) {
           final sid = dbGame.appSystemId ?? '';
@@ -275,18 +261,9 @@ class GameListService {
   static Future<List<GameModel>> _loadFavoriteGames() async {
     final databaseGames = await GameRepository.getFavoriteGames();
 
-    final systemIds = databaseGames
-        .map((g) => g.appSystemId)
-        .whereType<String>()
-        .toSet();
-
-    final settingsBySystem = <String, Map<String, dynamic>>{};
-    final extensionsBySystem = <String, Set<String>>{};
-    for (final sid in systemIds) {
-      settingsBySystem[sid] = await SystemRepository.getSystemSettings(sid);
-      final exts = await SystemRepository.getExtensionsForSystem(sid);
-      extensionsBySystem[sid] = exts.map((e) => e.toLowerCase()).toSet();
-    }
+    final settingsBySystem = await SystemRepository.getAllSystemSettings();
+    final extensionsBySystem =
+        await SystemRepository.getExtensionsBySystemIdMap();
 
     return databaseGames.map((dbGame) {
       final sid = dbGame.appSystemId ?? '';

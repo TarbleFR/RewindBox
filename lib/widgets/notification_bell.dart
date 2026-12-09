@@ -87,29 +87,24 @@ class _NotificationBellState extends State<NotificationBell>
       valueListenable: GlobalNotificationService().notifier,
       builder: (context, notifications, _) {
         final hasNotifications = notifications.isNotEmpty;
+        final bellIcon = Icon(
+          hasNotifications
+              ? Symbols.notifications_active_rounded
+              : Symbols.notifications_rounded,
+          color: hasNotifications
+              ? AppThemes.getCustomColors(context).warningColor
+              : Theme.of(context).colorScheme.onSurface,
+          size: 14.r,
+        );
         return GestureDetector(
           onTap: () => _toggleDropdown(context),
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              AnimatedBuilder(
-                animation: _pulseAnimation,
-                builder: (context, child) {
-                  return Opacity(
-                    opacity: hasNotifications ? _pulseAnimation.value : 1.0,
-                    child: child,
-                  );
-                },
-                child: Icon(
-                  hasNotifications
-                      ? Symbols.notifications_active_rounded
-                      : Symbols.notifications_rounded,
-                  color: hasNotifications
-                      ? AppThemes.getCustomColors(context).warningColor
-                      : Theme.of(context).colorScheme.onSurface,
-                  size: 14.r,
-                ),
-              ),
+          child: RepaintBoundary(
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                hasNotifications
+                    ? FadeTransition(opacity: _pulseAnimation, child: bellIcon)
+                    : bellIcon,
               if (hasNotifications)
                 Positioned(
                   top: 0,
@@ -127,7 +122,8 @@ class _NotificationBellState extends State<NotificationBell>
                     ),
                   ),
                 ),
-            ],
+              ],
+            ),
           ),
         );
       },

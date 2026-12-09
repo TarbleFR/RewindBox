@@ -375,48 +375,61 @@ class GameModel {
         : const ['png', 'jpg', 'jpeg'];
 
     if (fileProvider != null && fileProvider.isInitialized) {
-      for (final mediaName in lookupNames) {
-        for (final extension in imageExtensions) {
-          final candidate = fileProvider.getMediaPath(
-            systemFolderName,
-            imageType,
-            mediaName,
-            extension,
-          );
-          if (File(candidate).existsSync()) return candidate;
+      final cacheKey =
+          'img|$systemFolderName|$imageType|$romname|${titleId ?? ''}|${romPath ?? ''}';
+      return fileProvider.resolveCachedMedia(cacheKey, () {
+        for (final mediaName in lookupNames) {
+          for (final extension in imageExtensions) {
+            final candidate = fileProvider.getMediaPath(
+              systemFolderName,
+              imageType,
+              mediaName,
+              extension,
+            );
+            if (File(candidate).existsSync()) {
+              return (path: candidate, exists: true);
+            }
+          }
+
+          // Fallback for filenames that must be used literally rather than
+          // extension-stripped by FileProvider.
+          for (final extension in imageExtensions) {
+            final literalCandidate = path.join(
+              fileProvider.getMediaDirectoryPath(),
+              systemFolderName,
+              imageType,
+              '$mediaName.$extension',
+            );
+            if (File(literalCandidate).existsSync()) {
+              return (path: literalCandidate, exists: true);
+            }
+          }
         }
 
-        // Fallback for filenames that must be used literally rather than
-        // extension-stripped by FileProvider.
-        for (final extension in imageExtensions) {
-          final literalCandidate = path.join(
-            fileProvider.getMediaDirectoryPath(),
+        // ES-DE read-time fallback remains based on the real ROM filename.
+        for (final candidate in fileProvider.getEsdeMediaCandidates(
+          systemFolderName,
+          imageType,
+          romname,
+        )) {
+          if (File(candidate).existsSync()) {
+            return (path: candidate, exists: true);
+          }
+        }
+
+        // Return the canonical expected path even when no file exists yet. For
+        // MeloNX this is Title-ID based, which also makes scrape cache eviction
+        // target the exact path ScreenScraper writes.
+        return (
+          path: fileProvider.getMediaPath(
             systemFolderName,
             imageType,
-            '$mediaName.$extension',
-          );
-          if (File(literalCandidate).existsSync()) return literalCandidate;
-        }
-      }
-
-      // ES-DE read-time fallback remains based on the real ROM filename.
-      for (final candidate in fileProvider.getEsdeMediaCandidates(
-        systemFolderName,
-        imageType,
-        romname,
-      )) {
-        if (File(candidate).existsSync()) return candidate;
-      }
-
-      // Return the canonical expected path even when no file exists yet. For
-      // MeloNX this is Title-ID based, which also makes scrape cache eviction
-      // target the exact path ScreenScraper writes.
-      return fileProvider.getMediaPath(
-        systemFolderName,
-        imageType,
-        lookupNames.first,
-        'png',
-      );
+            lookupNames.first,
+            'png',
+          ),
+          exists: false,
+        );
+      }).path;
     }
 
     // Manual filesystem lookup logic.
@@ -539,32 +552,45 @@ class GameModel {
     final lookupNames = _mediaLookupNames();
 
     if (fileProvider != null && fileProvider.isInitialized) {
-      // First resolve NeoStation's own media directory. For MeloNX the Title ID
-      // is tried first, matching the key used by the ScreenScraper downloader.
-      for (final mediaName in lookupNames) {
-        final candidate = fileProvider.getVideoPath(
-          systemFolderName,
-          mediaName,
+      final cacheKey =
+          'vid|$systemFolderName|$romname|${titleId ?? ''}|${romPath ?? ''}';
+      return fileProvider.resolveCachedMedia(cacheKey, () {
+        // First resolve NeoStation's own media directory. For MeloNX the Title ID
+        // is tried first, matching the key used by the ScreenScraper downloader.
+        for (final mediaName in lookupNames) {
+          final candidate = fileProvider.getVideoPath(
+            systemFolderName,
+            mediaName,
+          );
+          if (File(candidate).existsSync()) {
+            return (path: candidate, exists: true);
+          }
+
+          // Literal fallback for keys that FileProvider must not transform.
+          final literalCandidate = path.join(
+            fileProvider.getMediaDirectoryPath(),
+            systemFolderName,
+            'videos',
+            '$mediaName.mp4',
+          );
+          if (File(literalCandidate).existsSync()) {
+            return (path: literalCandidate, exists: true);
+          }
+        }
+
+        // Keep ES-DE as a fallback based on the actual ROM filename.
+        final esde = fileProvider.getEsdeVideoPath(systemFolderName, romname);
+        if (esde != null && File(esde).existsSync()) {
+          return (path: esde, exists: true);
+        }
+
+        // Return the canonical NeoStation path even if the file does not exist
+        // yet, so media caching and later downloads use the same Title-ID key.
+        return (
+          path: fileProvider.getVideoPath(systemFolderName, lookupNames.first),
+          exists: false,
         );
-        if (File(candidate).existsSync()) return candidate;
-
-        // Literal fallback for keys that FileProvider must not transform.
-        final literalCandidate = path.join(
-          fileProvider.getMediaDirectoryPath(),
-          systemFolderName,
-          'videos',
-          '$mediaName.mp4',
-        );
-        if (File(literalCandidate).existsSync()) return literalCandidate;
-      }
-
-      // Keep ES-DE as a fallback based on the actual ROM filename.
-      final esde = fileProvider.getEsdeVideoPath(systemFolderName, romname);
-      if (esde != null && File(esde).existsSync()) return esde;
-
-      // Return the canonical NeoStation path even if the file does not exist
-      // yet, so media caching and later downloads use the same Title-ID key.
-      return fileProvider.getVideoPath(systemFolderName, lookupNames.first);
+      }).path;
     }
 
     // Manual filesystem lookup logic mirrors getImagePath().

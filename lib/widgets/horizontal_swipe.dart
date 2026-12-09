@@ -57,33 +57,57 @@ class HorizontalSwipe extends StatefulWidget {
   State<HorizontalSwipe> createState() => _HorizontalSwipeState();
 }
 
-class _HorizontalSwipeState extends State<HorizontalSwipe> {
+class _HorizontalSwipeState extends State<HorizontalSwipe>
+    with SingleTickerProviderStateMixin {
   double _dx = 0;
-  bool _dragging = false;
-  bool _committed = false;
+  double _feedbackLimit = 0;
+  late final ValueNotifier<double> _offset = ValueNotifier<double>(0);
+  AnimationController? _settleController;
+  double _settleStart = 0;
+
+  void _cancelSettle() {
+    _settleController?.stop();
+  }
+
+  void _updateOffset(double rawDx) {
+    final limit = _feedbackLimit;
+    final clamped = limit > 0 ? rawDx.clamp(-limit, limit).toDouble() : rawDx;
+    if (_offset.value != clamped) {
+      _offset.value = clamped;
+    }
+  }
 
   void _startDrag(DragStartDetails _) {
-    setState(() {
-      _dx = 0;
-      _dragging = true;
-      _committed = false;
-    });
+    _dx = 0;
+    if (!widget.dragFeedback) return;
+    _cancelSettle();
+    if (_offset.value != 0) _offset.value = 0;
   }
 
   void _updateDrag(DragUpdateDetails details) {
-    if (!widget.dragFeedback) {
-      _dx += details.delta.dx;
-      return;
-    }
-    setState(() => _dx += details.delta.dx);
+    _dx += details.delta.dx;
+    if (!widget.dragFeedback) return;
+    _updateOffset(_dx);
   }
 
   void _settleBack() {
-    setState(() {
-      _dx = 0;
-      _dragging = false;
-      _committed = false;
-    });
+    _dx = 0;
+    if (!widget.dragFeedback) return;
+    final from = _offset.value;
+    if (from == 0) return;
+    if (widget.settleDuration == Duration.zero) {
+      _offset.value = 0;
+      return;
+    }
+    _settleStart = from;
+    final controller = _settleController ??=
+        AnimationController(vsync: this, duration: widget.settleDuration)
+          ..addListener(() {
+            final t = Curves.easeOutCubic.transform(_settleController!.value);
+            _offset.value = _settleStart * (1.0 - t);
+          });
+    controller.duration = widget.settleDuration;
+    controller.forward(from: 0);
   }
 
   void _endDrag(DragEndDetails details) {
@@ -103,11 +127,11 @@ class _HorizontalSwipeState extends State<HorizontalSwipe> {
       return;
     }
 
-    setState(() {
-      _dx = 0;
-      _dragging = false;
-      _committed = true;
-    });
+    _dx = 0;
+    if (widget.dragFeedback) {
+      _cancelSettle();
+      if (_offset.value != 0) _offset.value = 0;
+    }
 
     if (leftAllowed) {
       widget.onSwipeLeft?.call();
@@ -117,16 +141,31 @@ class _HorizontalSwipeState extends State<HorizontalSwipe> {
   }
 
   @override
+  void dispose() {
+    _settleController?.dispose();
+    _offset.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    if (!widget.dragFeedback) {
+      return GestureDetector(
+        behavior: widget.behavior,
+        onHorizontalDragStart: _startDrag,
+        onHorizontalDragUpdate: _updateDrag,
+        onHorizontalDragEnd: _endDrag,
+        onHorizontalDragCancel: _settleBack,
+        child: widget.child,
+      );
+    }
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.hasBoundedWidth
             ? constraints.maxWidth
             : MediaQuery.sizeOf(context).width;
-        final limit = width * widget.maxFeedbackFraction;
-        final targetOffset = widget.dragFeedback
-            ? _dx.clamp(-limit, limit).toDouble()
-            : 0.0;
+        _feedbackLimit = width * widget.maxFeedbackFraction;
 
         return GestureDetector(
           behavior: widget.behavior,
@@ -135,17 +174,13 @@ class _HorizontalSwipeState extends State<HorizontalSwipe> {
           onHorizontalDragEnd: _endDrag,
           onHorizontalDragCancel: _settleBack,
           child: ClipRect(
-            child: TweenAnimationBuilder<double>(
-              tween: Tween<double>(begin: 0, end: targetOffset),
-              duration: _dragging || _committed
-                  ? Duration.zero
-                  : widget.settleDuration,
-              curve: Curves.easeOutCubic,
+            child: ValueListenableBuilder<double>(
+              valueListenable: _offset,
               builder: (context, offset, child) => Transform.translate(
                 offset: Offset(offset, 0),
                 child: child,
               ),
-              child: widget.child,
+              child: RepaintBoundary(child: widget.child),
             ),
           ),
         );

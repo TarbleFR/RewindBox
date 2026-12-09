@@ -398,65 +398,77 @@ class _ConsolePlaylistRoute<T> extends PageRoute<T> {
               : 1 - const Interval(0.34, 0.85).transform(value);
           // Keep the real page at one stable element path and its final viewport
           // size throughout. Reparenting it at completion would restart loading,
-          // input layers and playlist scroll state.
+          // input layers and playlist scroll state. Once settled (value >= 1.0),
+          // replace the 3 transition-only sibling slots with SizedBox.shrink()
+          // so steady-state playlist browsing pays zero full-screen overdraw.
+          final settled = value >= 1.0;
           return Stack(
             fit: StackFit.expand,
             children: [
-              ColoredBox(color: Colors.black.withValues(alpha: 0.12 * flight)),
-              Positioned.fromRect(
-                key: const ValueKey('console-bubble-flight'),
-                rect: rect,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(radius),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      ColoredBox(
-                        color: Theme.of(context).scaffoldBackgroundColor,
-                      ),
-                      if (_image != null)
-                        Opacity(
-                          opacity: artOpacity,
-                          child: RawImage(
-                            image: _image,
-                            fit: BoxFit.contain,
-                            filterQuality: FilterQuality.medium,
-                          ),
+              settled
+                  ? const SizedBox.shrink()
+                  : ColoredBox(
+                      color: Colors.black.withValues(alpha: 0.12 * flight),
+                    ),
+              settled
+                  ? const SizedBox.shrink()
+                  : Positioned.fromRect(
+                      key: const ValueKey('console-bubble-flight'),
+                      rect: rect,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(radius),
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            ColoredBox(
+                              color: Theme.of(context).scaffoldBackgroundColor,
+                            ),
+                            if (_image != null)
+                              Opacity(
+                                opacity: artOpacity,
+                                child: RawImage(
+                                  image: _image,
+                                  fit: BoxFit.contain,
+                                  filterQuality: FilterQuality.medium,
+                                ),
+                              ),
+                          ],
                         ),
-                    ],
-                  ),
-                ),
-              ),
+                      ),
+                    ),
               Positioned.fill(
                 child: ClipPath(
                   clipper: _BubbleRevealClipper(rect, radius),
-                  clipBehavior: value == 1 ? Clip.none : Clip.antiAlias,
+                  clipBehavior: settled ? Clip.none : Clip.antiAlias,
                   child: Opacity(opacity: reveal, child: page),
                 ),
               ),
-              Positioned.fromRect(
-                rect: rect,
-                child: IgnorePointer(
-                  child: CustomPaint(
-                    key: const ValueKey('console-bubble-liquid-shell'),
-                    painter: NeoGlassLensPainter(
-                      selected: true,
-                      radius: radius,
-                      // No lens rim around an art pack shown without its
-                      // system bubble; the flight and reveal stay the same.
-                      opacity:
-                          reduced ||
-                              !LiquidGlassTheme.of(
-                                context,
-                              ).settings.showSystemBubbles
-                          ? 0
-                          : 1 - flight,
-                      highContrast:
-                          MediaQuery.maybeOf(context)?.highContrast ?? false,
+              settled
+                  ? const SizedBox.shrink()
+                  : Positioned.fromRect(
+                      rect: rect,
+                      child: IgnorePointer(
+                        child: CustomPaint(
+                          key: const ValueKey('console-bubble-liquid-shell'),
+                          painter: NeoGlassLensPainter(
+                            selected: true,
+                            radius: radius,
+                            // No lens rim around an art pack shown without its
+                            // system bubble; the flight and reveal stay the same.
+                            opacity:
+                                reduced ||
+                                    !LiquidGlassTheme.of(
+                                      context,
+                                    ).settings.showSystemBubbles
+                                ? 0
+                                : 1 - flight,
+                            highContrast:
+                                MediaQuery.maybeHighContrastOf(context) ??
+                                false,
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-              ),
             ],
           );
         },

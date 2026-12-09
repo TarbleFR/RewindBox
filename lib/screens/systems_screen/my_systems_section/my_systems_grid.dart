@@ -16,6 +16,7 @@ import 'package:neostation/models/my_systems.dart';
 import 'package:neostation/models/system_model.dart';
 import 'package:neostation/screens/app_screen.dart';
 import 'package:neostation/services/sfx_service.dart';
+import 'package:neostation/services/startup_timeline.dart';
 import 'package:provider/provider.dart';
 import '../../../utils/gamepad_nav.dart';
 import '../../../services/game_service.dart';
@@ -80,8 +81,49 @@ class MySystems extends StatelessWidget {
     return PopScope(
       canPop:
           false, // Maintain application flow by preventing raw hardware back navigation.
-      child: Consumer2<SqliteConfigProvider, SqliteDatabaseProvider>(
-        builder: (context, configProvider, dbProvider, child) {
+      child: Selector2<SqliteConfigProvider, SqliteDatabaseProvider, int>(
+        selector: (_, configProvider, dbProvider) {
+          final recent = configProvider.config.hideRecentCard
+              ? null
+              : dbProvider.getRecentlyPlayedGames(1).firstOrNull;
+          return Object.hash(
+            configProvider.isGlobalScanning,
+            configProvider.isScanning,
+            configProvider.isLoading,
+            configProvider.hasRomFolder,
+            configProvider.hasDetectedSystems,
+            configProvider.config.systemViewMode,
+            configProvider.config.systemGridColumns,
+            configProvider.config.hideRecentCard,
+            configProvider.totalGames,
+            Object.hashAll(
+              configProvider.detectedSystems.map(
+                (s) => Object.hash(
+                  s.id,
+                  s.folderName,
+                  s.realName,
+                  s.romCount,
+                  s.color,
+                  s.color1,
+                  s.color2,
+                  s.customBackgroundPath,
+                  s.customLogoPath,
+                  s.hideLogo,
+                  s.imageVersion,
+                ),
+              ),
+            ),
+            Object.hashAll(configProvider.hiddenSystemFolders),
+            dbProvider.totalFavorites,
+            recent?.romPath,
+            recent?.realName,
+            recent?.isFavorite,
+            recent?.lastPlayed,
+          );
+        },
+        builder: (context, _, child) {
+          final configProvider = context.read<SqliteConfigProvider>();
+          final dbProvider = context.read<SqliteDatabaseProvider>();
           // PHASE 1: Blocking Initialization.
           // If a high-priority system scan is active (e.g., first run), show a blocking status.
           if (configProvider.isGlobalScanning) {
@@ -98,7 +140,14 @@ class MySystems extends StatelessWidget {
           final Widget systemsWidget;
           final glacier = GlacierLayout.active(context);
           if (configProvider.config.systemViewMode == 'carousel' && glacier) {
-            final allSystems = _buildAllSystems(context, configProvider);
+            final allSystems = _buildAllSystems(
+              context,
+              configProvider,
+              dbProvider,
+            );
+            if (allSystems.isEmpty) {
+              return GridEmptyState(configProvider: configProvider);
+            }
             final currentSystem = selectedIndex < allSystems.length
                 ? allSystems[selectedIndex]
                 : allSystems[0];
@@ -118,7 +167,14 @@ class MySystems extends StatelessWidget {
               ),
             );
           } else if (configProvider.config.systemViewMode == 'carousel') {
-            final allSystems = _buildAllSystems(context, configProvider);
+            final allSystems = _buildAllSystems(
+              context,
+              configProvider,
+              dbProvider,
+            );
+            if (allSystems.isEmpty) {
+              return GridEmptyState(configProvider: configProvider);
+            }
             final currentSystem = selectedIndex < allSystems.length
                 ? allSystems[selectedIndex]
                 : allSystems[0];
@@ -148,7 +204,11 @@ class MySystems extends StatelessWidget {
               ],
             );
           } else {
-            systemsWidget = _buildSystemsGrid(context, configProvider);
+            systemsWidget = _buildSystemsGrid(
+              context,
+              configProvider,
+              dbProvider,
+            );
           }
 
           // If a non-blocking background scan is active, overlay a progress toast.
@@ -174,9 +234,9 @@ class MySystems extends StatelessWidget {
   List<SystemInfo> _buildAllSystems(
     BuildContext context,
     SqliteConfigProvider configProvider,
+    SqliteDatabaseProvider dbProvider,
   ) {
     final fileProvider = Provider.of<FileProvider>(context, listen: false);
-    final dbProvider = Provider.of<SqliteDatabaseProvider>(context);
     return buildSystemsList(
       context: context,
       configProvider: configProvider,
@@ -189,8 +249,12 @@ class MySystems extends StatelessWidget {
   Widget _buildSystemsGrid(
     BuildContext context,
     SqliteConfigProvider configProvider,
+    SqliteDatabaseProvider dbProvider,
   ) {
-    final allSystems = _buildAllSystems(context, configProvider);
+    final allSystems = _buildAllSystems(context, configProvider, dbProvider);
+    if (allSystems.isEmpty) {
+      return GridEmptyState(configProvider: configProvider);
+    }
 
     // Bound check the selected index for safety.
     final currentSystem = selectedIndex < allSystems.length
@@ -411,7 +475,7 @@ class MySystems extends StatelessWidget {
             Provider.of<SqliteDatabaseProvider>(
               context,
               listen: false,
-            ).refresh();
+            ).refreshSystem(gameSystemModel.folderName);
           },
           onLaunchFailed: (ctx, r) async {
             achievementsController.stop(hidePanel: true);
@@ -820,6 +884,7 @@ class _SystemCardGridViewState extends State<SystemCardGridView> {
   void dispose() {
     _cardSizeLabelTimer?.cancel();
     _cardSizeLabel.dispose();
+    _pullProgress.dispose();
     // Shared singleton — detach our listener, never dispose the instance.
     _secondaryDisplayState?.removeListener(_onSecondaryStateChanged);
     _cleanupGamepad();
@@ -858,7 +923,7 @@ class _SystemCardGridViewState extends State<SystemCardGridView> {
     final glacierDims = _glacierDims;
     if (widget.glacier && glacierDims != null) return glacierDims;
     final screenWidth =
-        customWidth ?? (MediaQuery.of(context).size.width - 12.0.r);
+        customWidth ?? (MediaQuery.sizeOf(context).width - 12.0.r);
     return calculateGridDimensions(
       screenWidth: screenWidth,
       cols: _cols,
@@ -948,29 +1013,30 @@ class _SystemCardGridViewState extends State<SystemCardGridView> {
         return Stack(
           children: [
             grid,
-            ValueListenableBuilder<double>(
-              valueListenable: _pullProgress,
-              builder: (context, progress, child) {
-                return AnimatedOpacity(
-                  opacity: progress > 0 ? 1.0 : 0.0,
-                  duration: const Duration(milliseconds: 150),
-                  child: IgnorePointer(
-                    child: Container(
-                      alignment: Alignment.topCenter,
-                      padding: EdgeInsets.only(top: 16.r),
-                      child: SizedBox(
-                        width: 32.r,
-                        height: 32.r,
-                        child: CircularProgressIndicator(
-                          value: progress >= 1.0 ? null : progress,
-                          strokeWidth: 3,
+            if (Platform.isAndroid)
+              ValueListenableBuilder<double>(
+                valueListenable: _pullProgress,
+                builder: (context, progress, child) {
+                  return AnimatedOpacity(
+                    opacity: progress > 0 ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 150),
+                    child: IgnorePointer(
+                      child: Container(
+                        alignment: Alignment.topCenter,
+                        padding: EdgeInsets.only(top: 16.r),
+                        child: SizedBox(
+                          width: 32.r,
+                          height: 32.r,
+                          child: CircularProgressIndicator(
+                            value: progress >= 1.0 ? null : progress,
+                            strokeWidth: 3,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                );
-              },
-            ),
+                  );
+                },
+              ),
             ValueListenableBuilder<String?>(
               valueListenable: _cardSizeLabel,
               builder: (context, label, child) {

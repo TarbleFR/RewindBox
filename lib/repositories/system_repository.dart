@@ -131,6 +131,9 @@ class SystemRepository {
     String actualFolderName,
   ) => SqliteService.addDetectedSystem(systemId, actualFolderName);
 
+  static Future<void> ensureDetectedSystemsBatch(List<SystemModel> systems) =>
+      SqliteService.ensureDetectedSystemsBatch(systems);
+
   static Future<void> removeDetectedSystem(String systemId) =>
       SqliteService.removeDetectedSystem(systemId);
 
@@ -150,10 +153,16 @@ class SystemRepository {
   static Future<int> getRomCountForSystem(String systemId) =>
       SqliteService.getRomCountForSystem(systemId);
 
+  static Future<Map<String, int>> getRomCountsBySystemId() =>
+      SqliteService.getRomCountsBySystemId();
+
   // ── System settings ───────────────────────────────────────────────────────
 
   static Future<Map<String, dynamic>> getSystemSettings(String systemId) =>
       SqliteService.getSystemSettings(systemId);
+
+  static Future<Map<String, Map<String, dynamic>>> getAllSystemSettings() =>
+      SqliteService.getAllSystemSettings();
 
   static Future<Set<String>> getExtensionsForSystem(String systemId) =>
       SqliteService.getExtensionsForSystem(systemId);
@@ -165,6 +174,9 @@ class SystemRepository {
 
   static Future<Map<String, Set<String>>> getSystemExtensionsMap() =>
       SqliteService.getSystemExtensionsMap();
+
+  static Future<Map<String, Set<String>>> getExtensionsBySystemIdMap() =>
+      SqliteService.getExtensionsBySystemIdMap();
 
   // ── System statistics ──────────────────────────────────────────────────────
 

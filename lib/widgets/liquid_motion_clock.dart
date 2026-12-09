@@ -111,12 +111,11 @@ class LiquidMotionPaint extends StatefulWidget {
 class _LiquidMotionPaintState extends State<LiquidMotionPaint> {
   bool _attached = false;
   void _sync() {
-    final media = MediaQuery.maybeOf(context);
     final active =
         widget.active &&
         TickerMode.valuesOf(context).enabled &&
-        !(media?.disableAnimations ?? false) &&
-        !(media?.accessibleNavigation ?? false);
+        !(MediaQuery.maybeDisableAnimationsOf(context) ?? false) &&
+        !(MediaQuery.maybeAccessibleNavigationOf(context) ?? false);
     if (_attached == active) return;
     _attached = active;
     if (active) {

@@ -8,6 +8,8 @@ import 'package:video_player/video_player.dart';
 
 import '../../utils/image_utils.dart';
 import '../../services/frontend_media_gate.dart';
+import '../../services/glass_performance_governor.dart';
+import '../../services/user_activity_monitor.dart';
 
 /// Renders animated background media from the local filesystem.
 ///
@@ -30,14 +32,18 @@ class ShaderGifWidget extends StatefulWidget {
 
 class _ShaderGifWidgetState extends State<ShaderGifWidget>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  static ui.FragmentProgram? _programCache;
   ui.FragmentProgram? _program;
+  ui.FragmentShader? _shader;
   List<ui.Image> _frames = [];
-  List<Duration> _frameDurations = [];
+  List<int> _cumulativeFrameEndMicros = const [];
+  int _totalCycleMicros = 0;
 
-  double _currentFrameIndex = 0;
+  final ValueNotifier<int> _frameIndexNotifier = ValueNotifier<int>(0);
   Ticker? _ticker;
   Duration _elapsedSinceStart = Duration.zero;
-  Duration _lastTick = Duration.zero;
+  Duration? _lastTick;
+  bool _foreground = true;
 
   VideoPlayerController? _videoController;
   bool _videoReady = false;
@@ -47,9 +53,15 @@ class _ShaderGifWidgetState extends State<ShaderGifWidget>
   @override
   void initState() {
     super.initState();
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     WidgetsBinding.instance.addObserver(this);
     FrontendMediaGate.instance.register(this, _suspendMedia);
     FrontendMediaGate.instance.addListener(_onMediaGateChanged);
+    GlassPerformanceGovernor.instance.addListener(_syncGifTicker);
+    UserActivityMonitor.instance
+      ..ensureStarted()
+      ..addListener(_syncGifTicker);
     _loadMedia();
   }
 
@@ -95,14 +107,22 @@ class _ShaderGifWidgetState extends State<ShaderGifWidget>
   }
 
   Future<void> _loadShader() async {
-    if (_program != null) return;
+    if (_program != null && _shader != null) return;
+    if (_programCache != null) {
+      _program = _programCache;
+      _shader ??= _program!.fragmentShader();
+      if (mounted) setState(() {});
+      return;
+    }
     try {
       final program = await ui.FragmentProgram.fromAsset(
         'assets/shaders/gif_player.frag',
       );
+      _programCache = program;
       if (mounted) {
         setState(() {
           _program = program;
+          _shader ??= program.fragmentShader();
         });
       }
     } catch (e) {
@@ -172,8 +192,9 @@ class _ShaderGifWidgetState extends State<ShaderGifWidget>
       frame.dispose();
     }
     _frames = [];
-    _frameDurations = [];
-    _currentFrameIndex = 0;
+    _cumulativeFrameEndMicros = const [];
+    _totalCycleMicros = 0;
+    _frameIndexNotifier.value = 0;
   }
 
   Future<void> _loadGif() async {
@@ -220,10 +241,19 @@ class _ShaderGifWidgetState extends State<ShaderGifWidget>
       codec.dispose();
 
       if (mounted && !FrontendMediaGate.instance.blocked && !ImageUtils.isVideo(widget.imagePath)) {
+        const minFrameMicros = 33000;
+        final ends = List<int>.filled(durations.length, 0);
+        int acc = 0;
+        for (int i = 0; i < durations.length; i++) {
+          final dur = durations[i].inMicroseconds;
+          acc += dur < minFrameMicros ? minFrameMicros : dur;
+          ends[i] = acc;
+        }
         setState(() {
           _frames = decodedFrames;
-          _frameDurations = durations;
-          _currentFrameIndex = 0;
+          _cumulativeFrameEndMicros = ends;
+          _totalCycleMicros = acc;
+          _frameIndexNotifier.value = 0;
         });
         _startAnimation();
       } else {
@@ -236,57 +266,71 @@ class _ShaderGifWidgetState extends State<ShaderGifWidget>
     }
   }
 
+  bool get _canRunGifTicker =>
+      _frames.length > 1 &&
+      _totalCycleMicros > 0 &&
+      _foreground &&
+      !FrontendMediaGate.instance.blocked &&
+      !UserActivityMonitor.instance.idle &&
+      GlassPerformanceGovernor.instance.decorativeMotion;
+
+  void _syncGifTicker() {
+    final ticker = _ticker;
+    if (ticker == null) return;
+    if (_canRunGifTicker) {
+      if (!ticker.isActive) {
+        _lastTick = null;
+        ticker.start();
+      }
+    } else {
+      ticker.stop();
+    }
+  }
+
   void _startAnimation() {
     _ticker?.dispose();
     _ticker = createTicker(_onTick);
     _elapsedSinceStart = Duration.zero;
-    _lastTick = Duration.zero;
-    if (!FrontendMediaGate.instance.blocked) _ticker!.start();
+    _lastTick = null;
+    _syncGifTicker();
   }
 
   void _onTick(Duration elapsed) {
-    if (_frameDurations.isEmpty || FrontendMediaGate.instance.blocked) return;
-
-    final delta = elapsed - _lastTick;
-    _lastTick = elapsed;
-    _elapsedSinceStart += delta;
-
-    Duration totalCycleDuration = _frameDurations.fold(
-      Duration.zero,
-      (prev, curr) => prev + curr,
-    );
-
-    final minCycle = Duration(milliseconds: 33 * _frames.length);
-    if (totalCycleDuration < minCycle) {
-      totalCycleDuration = minCycle;
+    if (_cumulativeFrameEndMicros.isEmpty ||
+        _totalCycleMicros <= 0 ||
+        FrontendMediaGate.instance.blocked) {
+      return;
     }
 
-    final Duration currentCycleTime = Duration(
-      microseconds:
-          _elapsedSinceStart.inMicroseconds % totalCycleDuration.inMicroseconds,
-    );
+    final last = _lastTick;
+    _lastTick = elapsed;
+    if (last == null) return;
+    final delta = elapsed - last;
+    _elapsedSinceStart += delta;
 
-    Duration accumulated = Duration.zero;
-    for (int i = 0; i < _frames.length; i++) {
-      Duration frameDur = _frameDurations[i];
-      if (frameDur < const Duration(milliseconds: 33)) {
-        frameDur = const Duration(milliseconds: 33);
-      }
+    final int cycleMicros =
+        _elapsedSinceStart.inMicroseconds % _totalCycleMicros;
 
-      accumulated += frameDur;
-      if (currentCycleTime < accumulated) {
-        if (mounted && _currentFrameIndex != i.toDouble()) {
-          setState(() {
-            _currentFrameIndex = i.toDouble();
-          });
-        }
-        break;
+    int lo = 0;
+    int hi = _cumulativeFrameEndMicros.length - 1;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (cycleMicros < _cumulativeFrameEndMicros[mid]) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
       }
+    }
+    if (_frameIndexNotifier.value != lo) {
+      _frameIndexNotifier.value = lo;
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    _syncGifTicker();
+
     final controller = _videoController;
     if (controller == null || !_videoReady) return;
 
@@ -305,11 +349,15 @@ class _ShaderGifWidgetState extends State<ShaderGifWidget>
     _mediaGeneration++;
     FrontendMediaGate.instance.unregister(this);
     FrontendMediaGate.instance.removeListener(_onMediaGateChanged);
+    GlassPerformanceGovernor.instance.removeListener(_syncGifTicker);
+    UserActivityMonitor.instance.removeListener(_syncGifTicker);
     WidgetsBinding.instance.removeObserver(this);
     final controller = _videoController;
     _videoController = null;
     if (controller != null) unawaited(controller.dispose());
     _ticker?.dispose();
+    _frameIndexNotifier.dispose();
+    _shader?.dispose();
     for (final frame in _frames) {
       frame.dispose();
     }
@@ -348,37 +396,42 @@ class _ShaderGifWidgetState extends State<ShaderGifWidget>
       return _buildVideo();
     }
 
-    if (_program == null || _frames.isEmpty) {
+    if (_program == null || _shader == null || _frames.isEmpty) {
       return const SizedBox.shrink();
     }
 
-    final int index = _currentFrameIndex.toInt().clamp(0, _frames.length - 1);
-    final ui.Image currentFrame = _frames[index];
-
-    return CustomPaint(
-      painter: _ShaderGifPainter(
-        shader: _program!.fragmentShader(),
-        currentFrame: currentFrame,
-        fit: widget.fit,
+    return RepaintBoundary(
+      child: CustomPaint(
+        painter: _ShaderGifPainter(
+          shader: _shader!,
+          frames: _frames,
+          frameIndexNotifier: _frameIndexNotifier,
+          fit: widget.fit,
+        ),
+        child: const SizedBox.expand(),
       ),
-      child: const SizedBox.expand(),
     );
   }
 }
 
 class _ShaderGifPainter extends CustomPainter {
   final ui.FragmentShader shader;
-  final ui.Image currentFrame;
+  final List<ui.Image> frames;
+  final ValueNotifier<int> frameIndexNotifier;
   final BoxFit fit;
 
   _ShaderGifPainter({
     required this.shader,
-    required this.currentFrame,
+    required this.frames,
+    required this.frameIndexNotifier,
     required this.fit,
-  });
+  }) : super(repaint: frameIndexNotifier);
 
   @override
   void paint(ui.Canvas canvas, ui.Size size) {
+    if (frames.isEmpty) return;
+    final int index = frameIndexNotifier.value.clamp(0, frames.length - 1);
+    final ui.Image currentFrame = frames[index];
     shader.setFloat(0, size.width);
     shader.setFloat(1, size.height);
     shader.setFloat(2, currentFrame.width.toDouble());
@@ -400,6 +453,9 @@ class _ShaderGifPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _ShaderGifPainter oldDelegate) {
-    return oldDelegate.currentFrame != currentFrame;
+    return oldDelegate.frames != frames ||
+        oldDelegate.shader != shader ||
+        oldDelegate.fit != fit ||
+        oldDelegate.frameIndexNotifier != frameIndexNotifier;
   }
 }

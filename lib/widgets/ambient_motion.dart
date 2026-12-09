@@ -51,10 +51,9 @@ mixin AmbientMotion<T extends StatefulWidget> on State<T> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final media = MediaQuery.maybeOf(context);
     _ambientReduced =
-        (media?.disableAnimations ?? false) ||
-        (media?.accessibleNavigation ?? false);
+        (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ||
+        (MediaQuery.maybeAccessibleNavigationOf(context) ?? false);
     // A build follows didChangeDependencies: no extra rebuild needed.
     _updateAmbientMotion(rebuild: false);
   }

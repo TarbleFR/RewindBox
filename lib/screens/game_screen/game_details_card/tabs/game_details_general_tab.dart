@@ -38,7 +38,7 @@ class GameDetailsGeneralTab extends StatelessWidget {
       'wheels',
       fileProvider,
     );
-    final wheelExists = File(wheelPath).existsSync();
+    final wheelExists = fileProvider.cachedFileExists(wheelPath);
 
     return Positioned.fill(
       left: 10.r,
@@ -69,7 +69,7 @@ class GameDetailsGeneralTab extends StatelessWidget {
                           ),
                           fit: BoxFit.contain,
                           filterQuality: FilterQuality.low,
-                          cacheWidth: 256,
+                          cacheWidth: 640,
                           isAntiAlias: false,
                           color: Theme.of(
                             context,

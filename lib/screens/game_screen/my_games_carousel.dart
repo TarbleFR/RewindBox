@@ -52,6 +52,7 @@ class GamesCarousel extends StatefulWidget {
 
   /// Clears artwork dimension caches after files are added or overwritten.
   static void evictArtworkCaches(Iterable<String> paths) {
+    FileProvider.invalidateAllMediaCaches();
     if (paths.isEmpty) {
       _GamesCarouselState._imgSizeCache.clear();
       return;
@@ -200,11 +201,26 @@ class _GamesCarouselState extends State<GamesCarousel> {
 
   static const String _favoritesLabel = '★';
 
-  bool get _hasFavoriteGames => widget.games.any((g) => g.isFavorite == true);
+  List<GameModel>? _cachedLettersSource;
+  bool _cachedHasFavoriteGames = false;
+  List<String>? _cachedUniqueLetters;
 
-  List<String> get _uniqueLetters {
+  void _ensureLetterCache() {
+    if (identical(_cachedLettersSource, widget.games) &&
+        _cachedUniqueLetters != null) {
+      return;
+    }
+    _cachedLettersSource = widget.games;
+    var hasFav = false;
+    for (final game in widget.games) {
+      if (game.isFavorite == true) {
+        hasFav = true;
+        break;
+      }
+    }
+    _cachedHasFavoriteGames = hasFav;
     final letters = <String>[];
-    if (_hasFavoriteGames) {
+    if (hasFav) {
       letters.add(_favoritesLabel);
     }
     for (final game in widget.games) {
@@ -218,7 +234,17 @@ class _GamesCarouselState extends State<GamesCarousel> {
         letters.add(letter);
       }
     }
-    return letters;
+    _cachedUniqueLetters = letters;
+  }
+
+  bool get _hasFavoriteGames {
+    _ensureLetterCache();
+    return _cachedHasFavoriteGames;
+  }
+
+  List<String> get _uniqueLetters {
+    _ensureLetterCache();
+    return _cachedUniqueLetters!;
   }
 
   String _getLetterForGame(GameModel game) {
@@ -254,6 +280,7 @@ class _GamesCarouselState extends State<GamesCarousel> {
     GameLegendVisibility.hidden.addListener(_onLegendVisibilityChanged);
     _loadBoxPreferences();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       _scrollToCurrentLetter();
       _updateBackground();
       _loadAchievementsForSelectedGame();
@@ -263,28 +290,41 @@ class _GamesCarouselState extends State<GamesCarousel> {
   @override
   void didUpdateWidget(GamesCarousel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.games != oldWidget.games) {
+      _letterWidthCache.clear();
+      _cachedLettersSource = null;
+      _cachedUniqueLetters = null;
+      _chromeSig = null;
+      if (widget.games.isEmpty) {
+        _currentIndex = 0;
+        _settledIndex = 0;
+      } else {
+        if (_currentIndex >= widget.games.length) {
+          _currentIndex = widget.games.length - 1;
+        }
+        if (_settledIndex >= widget.games.length) {
+          _settledIndex = _currentIndex;
+        }
+      }
+    }
     if (widget.selectedIndex != oldWidget.selectedIndex &&
         widget.selectedIndex != _currentIndex) {
-      setState(() {
-        _currentIndex = widget.selectedIndex.clamp(0, _gamesLength - 1);
-        _settledIndex = _currentIndex; // external jump: settle immediately
-      });
+      _currentIndex = _gamesLength > 0
+          ? widget.selectedIndex.clamp(0, _gamesLength - 1)
+          : 0;
+      _settledIndex = _currentIndex; // external jump: settle immediately
       _settleTimer?.cancel();
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
         _carouselKey.currentState?.jumpToPage(_currentIndex);
         _scrollToCurrentLetter();
         _updateBackground();
       });
       _scheduleAchievementsLoad();
     }
-    if (widget.games != oldWidget.games) {
-      _letterWidthCache.clear();
-      if (_currentIndex >= widget.games.length) {
-        _currentIndex = 0;
-      }
-    }
     if (widget.artworkVersion != oldWidget.artworkVersion) {
       _fileExistsCache.clear();
+      widget.fileProvider.invalidateMediaCache();
       _lastBgIndex = -1;
       // A scrape can add a preview video to the settled game, which changes
       // whether the footer's mute pill applies — the cache above no longer
@@ -722,8 +762,10 @@ class _GamesCarouselState extends State<GamesCarousel> {
   /// Existence of an artwork file, asked once per path: the visible cards are
   /// rebuilt on every selection move, each with a synchronous stat on the UI
   /// thread. The cache is emptied when the artwork changes (artworkVersion).
-  bool _cachedExists(String path) =>
-      _fileExistsCache.putIfAbsent(path, () => File(path).existsSync());
+  bool _cachedExists(String path) => _fileExistsCache.putIfAbsent(
+    path,
+    () => widget.fileProvider.cachedFileExists(path),
+  );
 
   Widget _withRainbowSelection({
     required Widget child,
@@ -757,14 +799,16 @@ class _GamesCarouselState extends State<GamesCarousel> {
   Widget _buildFanartCard(GameModel game, bool isSelected) {
     final theme = Theme.of(context);
     final folder = _folderForGame(game);
-    final screenshotPath = game.getScreenshotPath(folder, widget.fileProvider);
-    final hasScreenshot = _cachedExists(screenshotPath);
     final fanartPath = game.getImagePath(
       folder,
       'fanarts',
       widget.fileProvider,
     );
     final hasFanart = _cachedExists(fanartPath);
+    final screenshotPath = hasFanart
+        ? ''
+        : game.getScreenshotPath(folder, widget.fileProvider);
+    final hasScreenshot = !hasFanart && _cachedExists(screenshotPath);
     final bgPath = hasFanart
         ? fanartPath
         : (hasScreenshot ? screenshotPath : '');

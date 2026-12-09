@@ -43,28 +43,31 @@ class GameDetailsBox2dTab extends StatefulWidget {
 
 class _GameDetailsBox2dTabState extends State<GameDetailsBox2dTab> {
   double _imageAspectRatio = 3 / 4;
+  String? _measuredKey;
 
   ImageStream? _currentImageStream;
   ImageStreamListener? _currentImageListener;
 
   void _loadImageAspectRatio(String path) {
-    if (path.isEmpty) return;
-
-    final File file = File(path);
-    if (!file.existsSync()) return;
+    final key = '$path|${widget.imageVersion}';
+    if (path.isEmpty || _measuredKey == key) return;
+    if (!widget.fileProvider.cachedFileExists(path)) return;
+    _measuredKey = key;
 
     _removeImageListener();
 
-    final Image image = Image.file(file);
-    final ImageStream stream = image.image.resolve(const ImageConfiguration());
+    final provider = ResizeImage(FileImage(File(path)), width: 768);
+    final ImageStream stream = provider.resolve(const ImageConfiguration());
 
     final listener = ImageStreamListener((
       ImageInfo info,
       bool synchronousCall,
     ) {
-      if (!mounted) return;
+      if (!mounted || _measuredKey != key) return;
       final double aspectRatio = info.image.width / info.image.height;
-      if (aspectRatio <= 0) return;
+      if (aspectRatio <= 0 || (_imageAspectRatio - aspectRatio).abs() < 0.001) {
+        return;
+      }
 
       void update() {
         setState(() {
@@ -201,7 +204,7 @@ class _GameDetailsBox2dTabState extends State<GameDetailsBox2dTab> {
       'box2d',
       widget.fileProvider,
     );
-    final box2dExists = File(box2dPath).existsSync();
+    final box2dExists = widget.fileProvider.cachedFileExists(box2dPath);
 
     if (box2dExists && widget.onInspectBox != null) {
       return _box3d(box2dPath);

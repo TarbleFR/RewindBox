@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:neostation/providers/sqlite_config_provider.dart';
 import 'package:neostation/services/game_service.dart';
+import 'package:neostation/services/glass_performance_governor.dart';
 import 'package:neostation/services/music_player_service.dart';
 import 'package:provider/provider.dart';
 
@@ -45,12 +46,23 @@ class _AppLifecycleHandlerState extends State<AppLifecycleHandler>
   }
 
   @override
+  void didHaveMemoryPressure() {
+    super.didHaveMemoryPressure();
+    // Evict offscreen decoded artwork immediately while preserving live
+    // onscreen images (no visual flash), and engage glass relief.
+    PaintingBinding.instance.imageCache.clear();
+    GlassPerformanceGovernor.instance.noteMemoryPressure();
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) async {
     super.didChangeAppLifecycleState(state);
 
     if (state == AppLifecycleState.resumed) {
       FocusManager.instance.primaryFocus?.unfocus();
-      await SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+      try {
+        await SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+      } catch (_) {}
       await GameService.handleAppResumed();
       if (!mounted) return;
 

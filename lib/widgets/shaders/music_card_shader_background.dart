@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
+import '../ambient_motion.dart';
+
 class MusicCardShaderBackground extends StatefulWidget {
   const MusicCardShaderBackground({
     super.key,
@@ -24,24 +26,37 @@ class MusicCardShaderBackground extends StatefulWidget {
 }
 
 class _MusicCardShaderBackgroundState extends State<MusicCardShaderBackground>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, AmbientMotion {
   static ui.FragmentProgram? _programCache;
   static ui.Image? _diskImageCache;
 
   ui.FragmentProgram? _program;
+  ui.FragmentShader? _shader;
   ui.Image? _coverImage;
   ui.Image? _diskImage;
   Object? _shaderLoadError;
   late final Ticker _ticker;
-  Duration _lastElapsed = Duration.zero;
+  Duration? _lastElapsed;
   double _time = 0.0;
   final ValueNotifier<double> _timeNotifier = ValueNotifier(0.0);
 
   @override
   void initState() {
     super.initState();
-    _ticker = createTicker(_onTick)..start();
+    _ticker = createTicker(_onTick);
     _loadResources();
+  }
+
+  @override
+  void onAmbientMotionChanged(bool allowed) {
+    if (allowed) {
+      if (!_ticker.isActive) {
+        _lastElapsed = null;
+        _ticker.start();
+      }
+    } else {
+      _ticker.stop();
+    }
   }
 
   @override
@@ -59,6 +74,7 @@ class _MusicCardShaderBackgroundState extends State<MusicCardShaderBackground>
   Future<void> _loadShader() async {
     if (_programCache != null) {
       _program = _programCache;
+      _shader ??= _program!.fragmentShader();
       if (mounted) setState(() {});
       return;
     }
@@ -70,6 +86,7 @@ class _MusicCardShaderBackgroundState extends State<MusicCardShaderBackground>
 
       _programCache = program;
       _program = program;
+      _shader ??= program.fragmentShader();
       _shaderLoadError = null;
       if (mounted) setState(() {});
     } catch (e) {
@@ -95,17 +112,24 @@ class _MusicCardShaderBackgroundState extends State<MusicCardShaderBackground>
 
   Future<void> _loadCoverImage() async {
     try {
-      final image = await _decodeImage(widget.coverBytes);
+      final image = await _decodeImage(widget.coverBytes, targetWidth: 512);
+      if (!mounted) {
+        image.dispose();
+        return;
+      }
       _coverImage?.dispose();
       _coverImage = image;
-      if (mounted) setState(() {});
+      setState(() {});
     } catch (e) {
       debugPrint('Error decoding cover image for music card shader: $e');
     }
   }
 
-  Future<ui.Image> _decodeImage(Uint8List bytes) async {
-    final codec = await ui.instantiateImageCodec(bytes);
+  Future<ui.Image> _decodeImage(Uint8List bytes, {int? targetWidth}) async {
+    final codec = await ui.instantiateImageCodec(
+      bytes,
+      targetWidth: targetWidth,
+    );
     final frame = await codec.getNextFrame();
     codec.dispose();
     return frame.image;
@@ -113,8 +137,10 @@ class _MusicCardShaderBackgroundState extends State<MusicCardShaderBackground>
 
   void _onTick(Duration elapsed) {
     if (!mounted) return;
-    final delta = (elapsed - _lastElapsed).inMicroseconds / 1000000.0;
+    final last = _lastElapsed;
     _lastElapsed = elapsed;
+    if (last == null) return;
+    final delta = (elapsed - last).inMicroseconds / 1000000.0;
     _time += delta;
     _timeNotifier.value = _time;
   }
@@ -123,6 +149,7 @@ class _MusicCardShaderBackgroundState extends State<MusicCardShaderBackground>
   void dispose() {
     _ticker.dispose();
     _timeNotifier.dispose();
+    _shader?.dispose();
     _coverImage?.dispose();
     super.dispose();
   }
@@ -131,6 +158,7 @@ class _MusicCardShaderBackgroundState extends State<MusicCardShaderBackground>
   Widget build(BuildContext context) {
     if (_shaderLoadError != null ||
         _program == null ||
+        _shader == null ||
         _coverImage == null ||
         _diskImage == null) {
       return ClipRRect(
@@ -138,27 +166,32 @@ class _MusicCardShaderBackgroundState extends State<MusicCardShaderBackground>
         child: Image.memory(
           widget.coverBytes,
           fit: BoxFit.cover,
+          cacheWidth: 512,
           filterQuality: FilterQuality.medium,
           gaplessPlayback: true,
         ),
       );
     }
 
+    Widget canvas = RepaintBoundary(
+      child: CustomPaint(
+        painter: _MusicCardShaderPainter(
+          shader: _shader!,
+          coverImage: _coverImage!,
+          diskImage: _diskImage!,
+          tintColor: widget.tintColor,
+          timeNotifier: _timeNotifier,
+        ),
+        child: const SizedBox.expand(),
+      ),
+    );
+    if (widget.opacity < 1.0) {
+      canvas = Opacity(opacity: widget.opacity, child: canvas);
+    }
+
     return ClipRRect(
       borderRadius: BorderRadius.circular(widget.borderRadius),
-      child: Opacity(
-        opacity: widget.opacity,
-        child: CustomPaint(
-          painter: _MusicCardShaderPainter(
-            shader: _program!.fragmentShader(),
-            coverImage: _coverImage!,
-            diskImage: _diskImage!,
-            tintColor: widget.tintColor,
-            timeNotifier: _timeNotifier,
-          ),
-          child: const SizedBox.expand(),
-        ),
-      ),
+      child: canvas,
     );
   }
 }

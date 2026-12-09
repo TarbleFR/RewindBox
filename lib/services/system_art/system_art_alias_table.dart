@@ -23,6 +23,7 @@ class SystemArtAliasTable {
   final Map<String, String> _owners;
 
   static final RegExp _plainName = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
+  static final RegExp _combiningMarks = RegExp('[̀-̈]');
   static final Map<String, SystemArtAliasTable?> _cache = {};
 
   int get keyCount => _owners.length;
@@ -91,7 +92,7 @@ class SystemArtAliasTable {
   /// fold case.
   static String normalize(String value) {
     var text = value.trim();
-    if (text.contains(RegExp('[̀-̈]'))) {
+    if (text.contains(_combiningMarks)) {
       const marks = {
         '́': 'áéíóúý',
         '̀': 'àèìòùỳ',

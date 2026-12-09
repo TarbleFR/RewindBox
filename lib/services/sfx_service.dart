@@ -73,35 +73,37 @@ class SfxService {
       }
 
       final allPaths = <String>[..._navSounds, _enterSound, _backSound];
-      for (final soundPath in allPaths) {
-        try {
-          AudioSource? source;
-          var retries = 0;
-          while (source == null && retries < 2) {
-            try {
-              source = await SoLoud.instance.loadAsset(soundPath);
-            } catch (error) {
-              retries++;
-              if (retries < 2) {
-                _log.w(
-                  '[SfxService] Retrying load for $soundPath '
-                  '($retries/2)...',
-                );
-                await Future<void>.delayed(const Duration(milliseconds: 200));
-              } else {
-                rethrow;
+      await Future.wait<void>(
+        allPaths.map((soundPath) async {
+          try {
+            AudioSource? source;
+            var retries = 0;
+            while (source == null && retries < 2) {
+              try {
+                source = await SoLoud.instance.loadAsset(soundPath);
+              } catch (error) {
+                retries++;
+                if (retries < 2) {
+                  _log.w(
+                    '[SfxService] Retrying load for $soundPath '
+                    '($retries/2)...',
+                  );
+                  await Future<void>.delayed(const Duration(milliseconds: 200));
+                } else {
+                  rethrow;
+                }
               }
             }
-          }
 
-          if (source != null) {
-            _sources[soundPath] = source;
-            _log.d('[SfxService] Loaded: $soundPath');
+            if (source != null) {
+              _sources[soundPath] = source;
+              _log.d('[SfxService] Loaded: $soundPath');
+            }
+          } catch (error) {
+            _log.w('[SfxService] Could not load $soundPath: $error');
           }
-        } catch (error) {
-          _log.w('[SfxService] Could not load $soundPath: $error');
-        }
-      }
+        }),
+      );
 
       _isInitialized = true;
       _log.i(

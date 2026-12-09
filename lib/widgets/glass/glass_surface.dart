@@ -161,15 +161,17 @@ class GlassSurface extends StatelessWidget {
             ),
     );
 
-    Widget surface = ClipRRect(
-      borderRadius: borderRadius,
-      child: sigma > 0
-          ? BackdropFilter(
+    Widget surface = sigma > 0
+        ? ClipRRect(
+            borderRadius: borderRadius,
+            child: BackdropFilter(
               filter: ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
               child: decorated,
-            )
-          : decorated,
-    );
+            ),
+          )
+        : borderRadius == BorderRadius.zero
+        ? decorated
+        : ClipRRect(borderRadius: borderRadius, child: decorated);
 
     final shadows = [
       ...glass.shadows(context, shadow ?? defaultShadow(role)),

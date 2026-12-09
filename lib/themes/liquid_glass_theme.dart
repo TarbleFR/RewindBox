@@ -133,17 +133,16 @@ class LiquidGlassTheme extends ThemeExtension<LiquidGlassTheme> {
   // Accessibility
 
   static bool highContrastOf(BuildContext context) =>
-      MediaQuery.maybeOf(context)?.highContrast ?? false;
+      MediaQuery.maybeHighContrastOf(context) ?? false;
 
   static bool reduceMotionOf(BuildContext context) {
-    final media = MediaQuery.maybeOf(context);
     final features =
         WidgetsBinding.instance.platformDispatcher.accessibilityFeatures;
     return features.reduceMotion ||
         features.disableAnimations ||
         features.accessibleNavigation ||
-        (media?.disableAnimations ?? false) ||
-        (media?.accessibleNavigation ?? false);
+        (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ||
+        (MediaQuery.maybeAccessibleNavigationOf(context) ?? false);
   }
 
   /// Decorative motion (floating cards, lens drift, sheen drift) runs only

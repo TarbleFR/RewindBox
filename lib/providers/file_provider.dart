@@ -36,6 +36,73 @@ class FileProvider extends ChangeNotifier {
   /// Cached map of supported file extensions per system, loaded from the database.
   Map<String, Set<String>> _systemExtensions = {};
 
+  static final RegExp _digitsOnlyRe = RegExp(r'^\d+$');
+  static final RegExp _versionExtRe = RegExp(r'^v\d+');
+
+  /// Global invalidation epoch bumped whenever scraped/edited artwork changes.
+  static int _globalMediaCacheEpoch = 0;
+  static const int _maxMediaCacheEntries = 4096;
+
+  /// Invalidates every [FileProvider] instance's in-memory media path cache.
+  static void invalidateAllMediaCaches() {
+    _globalMediaCacheEpoch++;
+  }
+
+  int _mediaCacheEpoch = _globalMediaCacheEpoch;
+  final Map<String, ({String path, bool exists})> _mediaResolutionCache = {};
+  final Map<String, bool> _fileExistsCache = {};
+
+  void _syncMediaCacheEpoch() {
+    if (_mediaCacheEpoch != _globalMediaCacheEpoch) {
+      _mediaResolutionCache.clear();
+      _fileExistsCache.clear();
+      _mediaCacheEpoch = _globalMediaCacheEpoch;
+    }
+  }
+
+  /// Resolves a media path via [resolve] once per [key], caching both the
+  /// chosen path and whether it exists on disk so UI `build()` paths do not
+  /// repeat synchronous `File.existsSync()` storms.
+  ({String path, bool exists}) resolveCachedMedia(
+    String key,
+    ({String path, bool exists}) Function() resolve,
+  ) {
+    _syncMediaCacheEpoch();
+    final cached = _mediaResolutionCache[key];
+    if (cached != null) return cached;
+    final resolved = resolve();
+    if (_mediaResolutionCache.length >= _maxMediaCacheEntries) {
+      _mediaResolutionCache.clear();
+    }
+    _mediaResolutionCache[key] = resolved;
+    if (_fileExistsCache.length >= _maxMediaCacheEntries) {
+      _fileExistsCache.clear();
+    }
+    _fileExistsCache[resolved.path] = resolved.exists;
+    return resolved;
+  }
+
+  /// Cached synchronous existence check for media files under this provider.
+  bool cachedFileExists(String filePath) {
+    if (filePath.isEmpty) return false;
+    _syncMediaCacheEpoch();
+    final cached = _fileExistsCache[filePath];
+    if (cached != null) return cached;
+    final exists = File(filePath).existsSync();
+    if (_fileExistsCache.length >= _maxMediaCacheEntries) {
+      _fileExistsCache.clear();
+    }
+    _fileExistsCache[filePath] = exists;
+    return exists;
+  }
+
+  /// Drops cached media path resolutions for this provider.
+  void invalidateMediaCache() {
+    _mediaResolutionCache.clear();
+    _fileExistsCache.clear();
+    _mediaCacheEpoch = _globalMediaCacheEpoch;
+  }
+
   /// Absolute path to the user's ES-DE application folder, or null if the ES-DE
   /// import is not configured. Used for read-time fallback artwork resolution.
   String? _esdeRoot;
@@ -135,6 +202,7 @@ class FileProvider extends ChangeNotifier {
 
       _systemExtensions = await SystemRepository.getSystemExtensionsMap();
       await _loadEsdeConfig();
+      invalidateMediaCache();
       _isInitialized = true;
       notifyListeners();
     } catch (e) {
@@ -214,7 +282,7 @@ class FileProvider extends ChangeNotifier {
     }
 
     final isVersion =
-        RegExp(r'^\d+$').hasMatch(ext) || RegExp(r'^v\d+').hasMatch(ext);
+        _digitsOnlyRe.hasMatch(ext) || _versionExtRe.hasMatch(ext);
     if (isVersion) return romName;
 
     if (_commonRomExts.contains(ext)) {
@@ -380,6 +448,7 @@ class FileProvider extends ChangeNotifier {
   /// listeners so views re-resolve artwork.
   Future<void> refreshEsde() async {
     await _loadEsdeConfig();
+    invalidateMediaCache();
     notifyListeners();
   }
 
@@ -458,6 +527,7 @@ class FileProvider extends ChangeNotifier {
     _esdeRoot = null;
     _esdeSystemDirs = {};
     _esdeMediaSubdirs = {};
+    invalidateMediaCache();
     _isInitialized = false;
     notifyListeners();
   }
