@@ -105,7 +105,8 @@ ORDER = ('adapt_pipeline_warmup_parity', 'adapt_device_short_trim', 'adapt_molte
          'adapt_inline_texture_binding_buffer_hits_and_inline_pool_owner',
          'adapt_inline_region_handles_lazy_texture_group_and_unified_cap',
          'adapt_lifecycle_pause_ram_stability_and_unified_retention',
-         'adapt_vertex_attr_mask_replay_priority_and_cache_launch')
+         'adapt_vertex_attr_mask_replay_priority_and_cache_launch',
+         'adapt_descriptor_persistence_aligned_vb_and_sync_pacing')
 
 
 def sha(path: Path) -> str:

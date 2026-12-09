@@ -1461,7 +1461,15 @@ if not args.helpers_only:
                                                      # replays & ShareWithMain + HighWarmupBurst=1, Axis C4 100 ms
                                                      # worker main-lock retry, Axis C5 ProgramQueue=32 +
                                                      # PeekLinkStatus launch, Axis B5 off-LOH UploadPendingData).
-                                                     'build-utils/melonx/adapt_vertex_attr_mask_replay_priority_and_cache_launch.py'} and
+                                                     'build-utils/melonx/adapt_vertex_attr_mask_replay_priority_and_cache_launch.py',
+                                                     # Lot 35 (Axis D1 MoltenVK aligned VB fast path, Axis D2
+                                                     # deferred compute EndRenderPass + 256 KiB mirror cap,
+                                                     # Axis D3 cross-CB persistent Sets 1/2/3 with epoch/trim,
+                                                     # Axis D4 prefix-compatible pipeline layout set retention,
+                                                     # Axis D5 same-view texture/image fast path & skip GC write
+                                                     # barriers, Axis D6 StrictSyncPacer forced-submit update,
+                                                     # Axis E1 thermal throttle for speculative pipeline compiles).
+                                                     'build-utils/melonx/adapt_descriptor_persistence_aligned_vb_and_sync_pacing.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1646,7 +1654,8 @@ if not args.helpers_only:
     # adapt_inline_region_handles_lazy_texture_group_and_unified_cap joins them (359); all eight files are members already (284).
     # adapt_lifecycle_pause_ram_stability_and_unified_retention joins them (360); four HLE files join the prepared members (288).
     # adapt_vertex_attr_mask_replay_priority_and_cache_launch joins them (361); all eight files are members already (288).
-    check(len(frozen['preparationInputs']) == 361 and len(frozen['preparedMembers']) == 288, 'Wrong final composition')
+    # adapt_descriptor_persistence_aligned_vb_and_sync_pacing joins them (362); all nine files are members already (288).
+    check(len(frozen['preparationInputs']) == 362 and len(frozen['preparedMembers']) == 288, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
