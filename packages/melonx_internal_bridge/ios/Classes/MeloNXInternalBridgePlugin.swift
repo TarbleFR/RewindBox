@@ -627,6 +627,7 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                                 // Retire donated guest memory and return freed malloc pages to iOS
                                 // before signaling session end, so switching immediately to 3DS or
                                 // another console never overlaps donor teardown.
+                                if self.host?.isSessionActive != true { self.restoreAudio() }
                                 self.retiringMemory = true
                                 self.libraryQueue.async { [self] in
                                     var retired = MeloNXMemoryLease.shared.retire(runtime:runtime)
@@ -740,12 +741,12 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
     private func installAudioObservers() {
         let center = NotificationCenter.default
         audioObservers.append(center.addObserver(forName:UIApplication.didBecomeActiveNotification,object:nil,queue:.main) { [weak self] _ in
-            guard let self, self.previousAudio != nil, !self.retiringMemory, (self.starting || self.host?.isSessionActive == true) else { return }
+            guard let self, self.previousAudio != nil else { return }
             do { try self.activateAudio(reason:"foreground") }
             catch { MeloNXLaunchJournal.record("audio","failed",detail:String(describing:error)) }
         })
         audioObservers.append(center.addObserver(forName:AVAudioSession.routeChangeNotification,object:AVAudioSession.sharedInstance(),queue:.main) { [weak self] _ in
-            guard let self, self.previousAudio != nil, !self.retiringMemory, (self.starting || self.host?.isSessionActive == true) else { return }
+            guard let self, self.previousAudio != nil else { return }
             let audio = AVAudioSession.sharedInstance()
             guard audio.category != .playback || audio.mode != .default || !audio.categoryOptions.isEmpty else { return }
             do { try self.activateAudio(reason:"ownershipRestored") }
@@ -755,7 +756,7 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
         // Siri, a recording's microphone, another app); only an end that
         // allows resuming reactivates it, as before.
         audioObservers.append(center.addObserver(forName:AVAudioSession.interruptionNotification,object:AVAudioSession.sharedInstance(),queue:.main) { [weak self] event in
-            guard let self, self.previousAudio != nil, !self.retiringMemory, (self.starting || self.host?.isSessionActive == true) else { return }
+            guard let self, self.previousAudio != nil else { return }
             let type = (event.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
             let raw = (event.userInfo?[AVAudioSessionInterruptionOptionKey] as? NSNumber)?.uintValue
             let ended = type == AVAudioSession.InterruptionType.ended.rawValue

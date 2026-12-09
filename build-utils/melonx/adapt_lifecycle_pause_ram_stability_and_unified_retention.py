@@ -598,6 +598,19 @@ CBU_NEW = '''                Span<byte> data = MemoryMarshal.Cast<int, byte>(_ub
                 }'''
 
 # --- 4. MemoryAllocatorBlockList.cs, TextureStorage.cs, Library.cs (Axis B3: image pool & pooled free tightening) ---
+BL_POLICY_OLD = '''namespace Ryujinx.Graphics.Vulkan
+{
+    class MemoryAllocatorBlockList : IDisposable'''
+
+BL_POLICY_NEW = '''namespace Ryujinx.Graphics.Vulkan
+{
+    public static class VulkanMemoryPoolPolicy
+    {
+        public static Func<int> DeviceAvailablePercent { get; set; }
+    }
+
+    class MemoryAllocatorBlockList : IDisposable'''
+
 BL_OLD = '''        internal const int PooledImageBlockSize = 2 * 1024 * 1024;
         internal const int PooledLargeImageBlockSize = 4 * 1024 * 1024;
 
@@ -610,13 +623,12 @@ BL_NEW = '''        // RewindBox (adapt_lifecycle_pause_ram_stability_and_unifie
         // iOS global device pressure (<= 12% device memory available).
         internal const int PooledImageBlockSize = 1024 * 1024;
         internal const int PooledLargeImageBlockSize = 2 * 1024 * 1024;
-        internal static Func<int> DeviceAvailablePercent;
 
         private long MaxPooledFreeBytes
         {
             get
             {
-                int device = DeviceAvailablePercent?.Invoke() ?? -1;
+                int device = VulkanMemoryPoolPolicy.DeviceAvailablePercent?.Invoke() ?? -1;
                 if (device >= 0 && device <= 12)
                 {
                     return ForBuffer ? 1L * 1024 * 1024 : 2L * 1024 * 1024;
@@ -634,7 +646,7 @@ TS_NEW = '''                // RewindBox (adapt_lifecycle_pause_ram_stability_an
 
 LIB_OLD = '''            Ryujinx.Graphics.Vulkan.AdaptiveCompileWorker.AvailableBytes = static () => Ryujinx.Memory.HostMemoryBudget.AvailableBytes;'''
 LIB_NEW = '''            Ryujinx.Graphics.Vulkan.AdaptiveCompileWorker.AvailableBytes = static () => Ryujinx.Memory.HostMemoryBudget.AvailableBytes;
-            Ryujinx.Graphics.Vulkan.MemoryAllocatorBlockList.DeviceAvailablePercent = static () => Ryujinx.Memory.HostMemoryBudget.DeviceAvailablePercent;'''
+            Ryujinx.Graphics.Vulkan.VulkanMemoryPoolPolicy.DeviceAvailablePercent = static () => Ryujinx.Memory.HostMemoryBudget.DeviceAvailablePercent;'''
 
 # --- 5. IExecutable / NsoExecutable / KipExecutable / NroExecutable / ModLoader / FileSystemExtensions / ProcessLoader (Axis B4) ---
 IEXEC_OLD = '''        byte[] Program { get; }'''
@@ -949,7 +961,9 @@ def apply(source: Path) -> list[Path]:
 
     once(source / CONSTANT_BUFFER_UPDATER, CBU_OLD, CBU_NEW)
 
-    once(source / BLOCK_LIST, BL_OLD, BL_NEW)
+    bl = source / BLOCK_LIST
+    once(bl, BL_POLICY_OLD, BL_POLICY_NEW)
+    once(bl, BL_OLD, BL_NEW)
     once(source / TEXTURE_STORAGE, TS_OLD, TS_NEW)
     once(source / LIBRARY, LIB_OLD, LIB_NEW)
 
