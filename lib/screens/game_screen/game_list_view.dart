@@ -80,6 +80,7 @@ class GameListViewState extends State<GameListView>
   late final CenteredScrollController _centeredScrollController;
   late AnimationController _selectionController;
   late Animation<double> _selectionAnimation;
+  late final Listenable _highlightListenable;
 
   // Constants for pixel-perfect highlight positioning. Rows with a 3D box
   // are taller so that the box stays legible.
@@ -90,9 +91,11 @@ class GameListViewState extends State<GameListView>
   /// Width of the box thumbnail column and the gap after it.
   double get _thumbWidth => _showsBoxes ? 30.r : 0;
   double get _thumbGap => _showsBoxes ? 6.r : 0;
+  double get _titleInnerInset => _showsBoxes ? 2.r : 0;
 
   int _boxProfileGen = 0;
   final Map<String, double> _titleWidths = {};
+  static const int _maxTitleWidthCacheEntries = 256;
 
   /// Public API to trigger list scrolling from the parent widget.
   void scrollToIndex(
@@ -129,6 +132,10 @@ class GameListViewState extends State<GameListView>
     _selectionAnimation = AlwaysStoppedAnimation(
       widget.selectedIndex.toDouble(),
     );
+    _highlightListenable = Listenable.merge([
+      _selectionController,
+      _centeredScrollController.scrollController,
+    ]);
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -256,6 +263,23 @@ class GameListViewState extends State<GameListView>
     final theme = Theme.of(context);
     final itemHeight = _itemHeightBase.r;
     final totalItemHeight = itemHeight;
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2;
+    final highlightColor = theme.colorScheme.primary;
+    final highlightRadius =
+        theme.extension<CornerRadii>()?.radiusInternal ??
+        BorderRadius.circular(14.r);
+    final selectedTextStyle = TextStyle(
+      fontWeight: FontWeight.bold,
+      fontSize: 11.r,
+      color: theme.colorScheme.onPrimary,
+      fontFamily: theme.textTheme.bodyMedium?.fontFamily,
+    );
+    final unselectedTextStyle = TextStyle(
+      fontWeight: FontWeight.normal,
+      fontSize: 11.r,
+      color: theme.colorScheme.onSurface,
+      fontFamily: theme.textTheme.bodyMedium?.fontFamily,
+    );
     _centeredScrollController.setItemExtent(totalItemHeight, paddingTop: 2.r);
 
     return Column(
@@ -265,54 +289,50 @@ class GameListViewState extends State<GameListView>
         Expanded(
           child: Stack(
             children: [
-              // Highlight Layer: Dynamically follows the selected index with smooth interpolation.
-              AnimatedBuilder(
-                animation: Listenable.merge([
-                  _selectionController,
-                  _centeredScrollController.scrollController,
-                ]),
-                builder: (context, child) {
-                  if (!_centeredScrollController.scrollController.hasClients) {
-                    return const SizedBox.shrink();
-                  }
-
-                  final double scrollOffset =
-                      _centeredScrollController.scrollController.offset;
-                  final double currentSelection = _selectionAnimation.value;
-
-                  // Absolute viewport positioning: (Index * ItemHeight) + Padding - ScrollOffset.
-                  final double topPosition =
-                      (currentSelection * totalItemHeight) + 2.r - scrollOffset;
-
-                  final highlightColor = theme.colorScheme.primary;
-                  final highlightRadius =
-                      theme.extension<CornerRadii>()?.radiusInternal ??
-                      BorderRadius.circular(14.r);
-
-                  if (_showsBoxes) {
-                    // The halo marks the selected title only: it never
-                    // covers the box thumbnail or the rest of the row.
-                    return _titleHighlight(
-                      theme,
-                      top: topPosition,
-                      itemHeight: itemHeight,
-                      color: highlightColor,
-                      radius: highlightRadius,
-                    );
-                  }
-
-                  return Positioned(
-                    top: topPosition,
-                    left: 8.r,
-                    right: 8.r,
-                    height: itemHeight,
+              // Highlight Layer: Dynamically follows the selected index with smooth
+              // paint-only translation (no per-frame Stack relayout or LayoutBuilder).
+              if (_showsBoxes)
+                Positioned.fill(
+                  child: _titleHighlight(
+                    theme,
+                    itemHeight: itemHeight,
+                    totalItemHeight: totalItemHeight,
+                    color: highlightColor,
+                    radius: highlightRadius,
+                  ),
+                )
+              else
+                Positioned(
+                  top: 0,
+                  left: 8.r,
+                  right: 8.r,
+                  height: itemHeight,
+                  child: AnimatedBuilder(
+                    animation: _highlightListenable,
+                    builder: (context, child) {
+                      if (!_centeredScrollController
+                          .scrollController
+                          .hasClients) {
+                        return const SizedBox.shrink();
+                      }
+                      final double scrollOffset =
+                          _centeredScrollController.scrollController.offset;
+                      final double topPosition =
+                          (_selectionAnimation.value * totalItemHeight) +
+                          2.r -
+                          scrollOffset;
+                      return Transform.translate(
+                        offset: Offset(0, topPosition),
+                        child: child,
+                      );
+                    },
                     child: RepaintBoundary(
                       child: RainbowSelectionBorder(
                         borderRadius: highlightRadius,
                         borderWidth: 2.r,
                         glowWidth: 4.r,
                         glowBlur: 3.r,
-                        child: Container(
+                        child: DecoratedBox(
                           decoration: BoxDecoration(
                             color: highlightColor,
                             borderRadius: highlightRadius,
@@ -329,9 +349,8 @@ class GameListViewState extends State<GameListView>
                         ),
                       ),
                     ),
-                  );
-                },
-              ),
+                  ),
+                ),
 
               // Foreground Content: The actual game list items.
               ValueListenableBuilder<int>(
@@ -376,8 +395,8 @@ class GameListViewState extends State<GameListView>
                             child: Row(
                               children: [
                                 if (_showsBoxes) ...[
-                                  _boxThumbnail(game, itemHeight),
-                                  SizedBox(width: _thumbGap),
+                                  _boxThumbnail(game, itemHeight, dpr, theme),
+                                  SizedBox(width: _thumbGap + _titleInnerInset),
                                 ],
                                 if (game.isFavorite == true)
                                   Container(
@@ -392,24 +411,10 @@ class GameListViewState extends State<GameListView>
                                   ),
                                 Expanded(
                                   child: RepaintBoundary(
-                                    child: AnimatedDefaultTextStyle(
-                                      duration: const Duration(
-                                        milliseconds: 200,
-                                      ),
-                                      curve: Curves.easeOut,
-                                      style: TextStyle(
-                                        fontWeight: isSelected
-                                            ? FontWeight.bold
-                                            : FontWeight.normal,
-                                        fontSize: 11.r,
-                                        color: isSelected
-                                            ? theme.colorScheme.onPrimary
-                                            : theme.colorScheme.onSurface,
-                                        fontFamily: theme
-                                            .textTheme
-                                            .bodyMedium
-                                            ?.fontFamily,
-                                      ),
+                                    child: DefaultTextStyle(
+                                      style: isSelected
+                                          ? selectedTextStyle
+                                          : unselectedTextStyle,
                                       child: MarqueeText(
                                         text: GameUtils.formatGameName(
                                           game.name.isNotEmpty
@@ -421,6 +426,8 @@ class GameListViewState extends State<GameListView>
                                     ),
                                   ),
                                 ),
+                                if (_showsBoxes)
+                                  SizedBox(width: _titleInnerInset),
                               ],
                             ),
                           ),
@@ -442,7 +449,12 @@ class GameListViewState extends State<GameListView>
   /// The game's box, small and slightly turned, left of its title. A tap on
   /// it opens the box viewer; a game without a front scan keeps a blank slot
   /// so that every title starts at the same place.
-  Widget _boxThumbnail(GameModel game, double itemHeight) {
+  Widget _boxThumbnail(
+    GameModel game,
+    double itemHeight,
+    double dpr,
+    ThemeData theme,
+  ) {
     final fp = widget.fileProvider!;
     final folder = GameBoxLibrary.folderFor(game, widget.system, isAllMode: widget.isAllMode);
     final front = GameBoxLibrary.mediaPath(
@@ -452,7 +464,6 @@ class GameListViewState extends State<GameListView>
       fp,
       artworkVersion: widget.artworkVersion,
     );
-    final theme = Theme.of(context);
     if (front == null) {
       return SizedBox(
         width: _thumbWidth,
@@ -468,7 +479,6 @@ class GameListViewState extends State<GameListView>
     GameBoxLibrary.ensureProfile(systemId, () {
       if (mounted) setState(() => _boxProfileGen++);
     });
-    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2;
     // Decoded at the thumbnail's own size, in 32 px steps.
     final decode = (((_thumbWidth * dpr * 1.5) / 32).ceil() * 32).clamp(64, 256).toInt();
     return GestureDetector(
@@ -507,17 +517,21 @@ class GameListViewState extends State<GameListView>
   double _titleWidth(GameModel game, ThemeData theme) {
     final text = GameUtils.formatGameName(game.name.isNotEmpty ? game.name : game.romname);
     final key = '${game.isFavorite == true}|$text|${11.r}';
-    return _titleWidths.putIfAbsent(key, () {
-      final painter = TextPainter(
-        text: TextSpan(text: text, style: _selectedTitleStyle(theme)),
-        maxLines: 1,
-        textDirection: TextDirection.ltr,
-        textScaler: MediaQuery.textScalerOf(context),
-      )..layout();
-      final width = painter.width + (game.isFavorite == true ? 15.r : 0);
-      painter.dispose();
-      return width;
-    });
+    final cached = _titleWidths[key];
+    if (cached != null) return cached;
+    if (_titleWidths.length >= _maxTitleWidthCacheEntries) {
+      _titleWidths.clear();
+    }
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: _selectedTitleStyle(theme)),
+      maxLines: 1,
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    final width = painter.width + (game.isFavorite == true ? 15.r : 0);
+    painter.dispose();
+    _titleWidths[key] = width;
+    return width;
   }
 
   /// The rainbow halo around the selected title: it follows the selection,
@@ -525,52 +539,81 @@ class GameListViewState extends State<GameListView>
   /// thumbnail outside.
   Widget _titleHighlight(
     ThemeData theme, {
-    required double top,
     required double itemHeight,
+    required double totalItemHeight,
     required Color color,
     required BorderRadius radius,
   }) {
+    if (widget.games.isEmpty) return const SizedBox.shrink();
     final index = widget.selectedIndex.clamp(0, widget.games.length - 1);
-    final pad = 6.r;
-    // List padding, row padding, thumbnail and its gap.
-    final left = 8.r + 8.r + _thumbWidth + _thumbGap - pad;
-    return LayoutBuilder(builder: (context, constraints) {
-      final available = constraints.maxWidth - left - 8.r;
-      final target = widget.games.isEmpty
-          ? 0.0
-          : (_titleWidth(widget.games[index], theme) + 2 * pad).clamp(24.r, available).toDouble();
-      final height = itemHeight - 8.r;
-      return Stack(children: [
-        Positioned(
-          top: top + (itemHeight - height) / 2,
-          left: left,
-          height: height,
-          child: TweenAnimationBuilder<double>(
-            tween: Tween(end: target),
-            duration: Duration(milliseconds: widget.isNavigatingFast ? 90 : 180),
-            curve: Curves.easeOutCubic,
-            builder: (context, width, _) => SizedBox(
-              key: const ValueKey('list_title_halo'),
-              width: width,
-              child: RepaintBoundary(
-                child: RainbowSelectionBorder(
-                  borderRadius: radius,
-                  borderWidth: 2.r,
-                  glowWidth: 4.r,
-                  glowBlur: 3.r,
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: color,
-                      borderRadius: radius,
-                    ),
+    final pad = 8.r;
+    // List padding, row padding, thumbnail, gap and title inner inset.
+    final left = 8.r + 8.r + _thumbWidth + _thumbGap + _titleInnerInset - pad;
+    final height = itemHeight - 8.r;
+    final pill = RepaintBoundary(
+      child: RainbowSelectionBorder(
+        borderRadius: radius,
+        borderWidth: 2.r,
+        glowWidth: 4.r,
+        glowBlur: 3.r,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: radius,
+          ),
+        ),
+      ),
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final available = (constraints.maxWidth - left - 8.r)
+            .clamp(24.r, double.infinity)
+            .toDouble();
+        final target = (_titleWidth(widget.games[index], theme) + 2 * pad)
+            .clamp(24.r, available)
+            .toDouble();
+        return Stack(
+          children: [
+            Positioned(
+              top: (itemHeight - height) / 2,
+              left: left,
+              height: height,
+              child: AnimatedBuilder(
+                animation: _highlightListenable,
+                builder: (context, child) {
+                  if (!_centeredScrollController.scrollController.hasClients) {
+                    return const SizedBox.shrink();
+                  }
+                  final double scrollOffset =
+                      _centeredScrollController.scrollController.offset;
+                  final double topPosition =
+                      (_selectionAnimation.value * totalItemHeight) +
+                      2.r -
+                      scrollOffset;
+                  return Transform.translate(
+                    offset: Offset(0, topPosition),
+                    child: child,
+                  );
+                },
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween(end: target),
+                  duration: Duration(
+                    milliseconds: widget.isNavigatingFast ? 90 : 180,
                   ),
+                  curve: Curves.easeOutCubic,
+                  builder: (context, width, child) => SizedBox(
+                    key: const ValueKey('list_title_halo'),
+                    width: width,
+                    child: child,
+                  ),
+                  child: pill,
                 ),
               ),
             ),
-          ),
-        ),
-      ]);
-    });
+          ],
+        );
+      },
+    );
   }
 
   /// System Branding Header: Renders the system logo.

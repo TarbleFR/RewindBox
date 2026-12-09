@@ -198,6 +198,7 @@ class _SystemGamesListState extends State<SystemGamesList> {
   // Task orchestration timers.
   Timer? _musicExtractionTimer;
   Timer? _fastNavEndTimer; // Detects the end of rapid scrolling.
+  Timer? _letterClearTimer; // Clears letter overlay after a letter-jump burst.
 
   // Rapid navigation state.
   bool _isNavigatingFast = false;
@@ -545,6 +546,8 @@ class _SystemGamesListState extends State<SystemGamesList> {
 
     _videoTimer?.cancel();
     _musicExtractionTimer?.cancel();
+    _fastNavEndTimer?.cancel();
+    _letterClearTimer?.cancel();
     _videoBackdrop.value = null;
     final linger = _backdropLinger;
     if (linger != null && !linger.isCompleted) linger.complete();
@@ -614,9 +617,11 @@ class _SystemGamesListState extends State<SystemGamesList> {
     }
     _lastNavTime = now;
 
-    // Resolve current alphabetical letter for navigation overlays.
+    // Resolve current alphabetical letter only for letter-jump bursts.
     final game = _games[newIndex];
-    final letter = LetterJump.letterFor(game);
+    final letter = forceFast ? LetterJump.letterFor(game) : null;
+    _letterClearTimer?.cancel();
+    _letterClearTimer = null;
 
     void select() {
       // The art shown so far stays until the selection rests.
@@ -627,7 +632,11 @@ class _SystemGamesListState extends State<SystemGamesList> {
       _localizedDescription = null;
       _isNavigatingFast = isFast;
       _isLetterJumping = forceFast;
-      _currentLetter = letter;
+      if (forceFast) {
+        _currentLetter = letter;
+      } else {
+        _currentLetter = null;
+      }
     }
 
     // The carousel and the grid already show the move: nothing here to
@@ -665,15 +674,19 @@ class _SystemGamesListState extends State<SystemGamesList> {
           }
           _performBackgroundOperationsForSelectedGame(force: true);
 
-          Timer(const Duration(milliseconds: 200), () {
-            if (mounted && !_isNavigatingFast) {
-              if (_showsSelectionHere) {
-                setState(() => _currentLetter = null);
-              } else {
-                _currentLetter = null;
+          if (_currentLetter != null) {
+            _letterClearTimer?.cancel();
+            _letterClearTimer = Timer(const Duration(milliseconds: 200), () {
+              _letterClearTimer = null;
+              if (mounted && !_isNavigatingFast && _currentLetter != null) {
+                if (_showsSelectionHere) {
+                  setState(() => _currentLetter = null);
+                } else {
+                  _currentLetter = null;
+                }
               }
-            }
-          });
+            });
+          }
         }
       },
     );
@@ -939,15 +952,16 @@ class _SystemGamesListState extends State<SystemGamesList> {
                     ? _buildLoadingState()
                     : _games.isEmpty
                     ? _buildEmptyState()
-                    : Consumer<SqliteConfigProvider>(
-                        builder: (context, configProvider, child) {
+                    : Selector<SqliteConfigProvider, String>(
+                        selector: (_, configProvider) =>
+                            configProvider.config.gameViewMode,
+                        builder: (context, gameViewMode, child) {
                           if (widget.system.folderName == 'music') {
                             return _buildGamesList();
                           }
-                          if (configProvider.config.gameViewMode == 'grid') {
+                          if (gameViewMode == 'grid') {
                             return _buildGamesGrid();
-                          } else if (configProvider.config.gameViewMode ==
-                              'carousel') {
+                          } else if (gameViewMode == 'carousel') {
                             return _buildGamesCarousel();
                           }
                           return _buildGamesList();
