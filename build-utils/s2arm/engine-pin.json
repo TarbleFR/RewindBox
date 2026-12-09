@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "c85248ec5af4a650c7e1555e76f032e42db9177d42769924286659013435a6e3",
+  "packagedFingerprint": "b83a0be79338dfd9a66562f2c85f09aa64046c967009f7476e061fda51a87602",
   "producers": {
     "engine": {
-      "run": 48300007387,
+      "run": 48333022752,
       "attempt": 1,
-      "artifact": 16285261381,
-      "name": "s2arm-engine-framework-7cee5f219216a58c37d58d91819adad01aab6d8d",
-      "bytes": 26368959,
-      "sha256": "a51247e54bdeba080256e20c4fa7cc7cbc7452a03b0a3eff6d202c86b98d73c9",
-      "headSha": "7cee5f219216a58c37d58d91819adad01aab6d8d",
+      "artifact": 16299663986,
+      "name": "s2arm-engine-framework-b184c048ccfe46d744cd9f0445999bf71149a55f",
+      "bytes": 25780849,
+      "sha256": "f474a97afc33f3feda3d0ed29f8b785ce6832389645d753fbf6dbfe7e2768cf2",
+      "headSha": "b184c048ccfe46d744cd9f0445999bf71149a55f",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-08T12:33:12Z",
+      "expiresAt": "2027-01-08T15:24:43Z",
       "members": {
-        "S2ArmEngine.framework.zip": "0397e706c09dd9ff9b5161dac6ba4f0dcdbb83be04f821c92c156d67f8bed851",
-        "NS2Pro.framework.zip": "3c69dc477505ae6bee3820433e455f45e5924437a569339c5d473e9e574c7ff0"
+        "S2ArmEngine.framework.zip": "89427552c232d676ac2d4c48c1f2903dae4a34eb728e564fe4648e0aaa83a998",
+        "NS2Pro.framework.zip": "2d580f5211a41e3d8ced92adc261accadd5d7d7761b7964d1840bd964a7ae092"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "a51247e54bdeba080256e20c4fa7cc7cbc7452a03b0a3eff6d202c86b98d73c9",
+    "engine": "f474a97afc33f3feda3d0ed29f8b785ce6832389645d753fbf6dbfe7e2768cf2",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -106,12 +106,12 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "0abdb9fecb50d6e6961e473142e42013fd49ff6bf4b8562c2fd251f0df5af146",
-      "bytes": 118531480,
-      "fingerprint": "c85248ec5af4a650c7e1555e76f032e42db9177d42769924286659013435a6e3"
+      "sha256": "ea41c78207677575755b3ede8c893a5edc9a920fcaaf3580bad997b8c58305d1",
+      "bytes": 116998960,
+      "fingerprint": "b83a0be79338dfd9a66562f2c85f09aa64046c967009f7476e061fda51a87602"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
-      "sha256": "1b4ae0c5def3a33909cc08f75b2768b2d61fb04b026137a79a423c186879acce",
+      "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
       "bytes": 17
     },
     "S2ArmEngine.framework/en.lproj/InfoPlist.strings": {
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 48300007387,
+      "run": 48333022752,
       "attempt": 1,
-      "head_sha": "7cee5f219216a58c37d58d91819adad01aab6d8d",
+      "head_sha": "b184c048ccfe46d744cd9f0445999bf71149a55f",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -1688,57 +1688,25 @@
           "sha256": "cbc5f64619f3b97c7575a752b4fc53adab67918a14f69995092733704fa4c615"
         },
         {
-          "name": "0387-unity-fallback-prewarm-aux-precompile-and-fluid-shlib.patch",
-          "sha256": "e6b8968fd26a04d14d67f51c08fd9b9c3c170c38578ec857de1236b505db1a84"
-        },
-        {
-          "name": "0388-s2-args-epoch-sizeabi-and-pool-gpu-fastpath.patch",
-          "sha256": "9377d083464824bcc41a961241d807f25fc211f9687e81513ed7fd53812e139b"
-        },
-        {
-          "name": "0389-small-auto-heap-pool-selective-lazy-clears-and-precise-dsnap-dispatch.patch",
-          "sha256": "ef8e4dd91c663f265e9d83ab7126af8ce308b13d80ee83a14cdf2c805e85576c"
-        },
-        {
-          "name": "0390-metal4-compiler-flex-pso-adaptive-concurrency-and-archive-compaction.patch",
-          "sha256": "c0bc40f02db5e51ee3567156e1cd2361e35ced778ba37a45c43d659f8dd884b8"
-        },
-        {
-          "name": "0391-ibuilder-msl-opt-size-once-target-guard-and-prewarm-headroom.patch",
-          "sha256": "996b225a6993baa6aff73f0f91d4cce99b4bb48cdaf49aa1d5c67f7e6cf0f1d8"
-        },
-        {
-          "name": "0392-ibuilder-ondevice-spirv-to-air-metallib-compiler.patch",
-          "sha256": "b8c61dcd13e4b7e92e1a9d1b8ed7835bdd5e4809db3a339db0acaef3d11d87c5"
-        },
-        {
-          "name": "0393-guest-fluid-shlib-bindless-gmem-mesh-and-compute-preload.patch",
-          "sha256": "aed5fcf68d0c8e82784080ae58d92da5763170b7d457eaf0846344992f831a0f"
-        },
-        {
-          "name": "0394-flex-pso-depth-only-alloc-ring-24-lazy-clears-and-gmem-dispatch-order.patch",
-          "sha256": "679d7b10909d4e8f30af10eb53da5066c2bbea28a82fa5782def05c6009eed60"
-        },
-        {
-          "name": "0395-s2-args-sync-gmem-texp-pool-seen-vc-base-view-buckets-and-guest-range-thermal.patch",
-          "sha256": "2888f56a62ca8812b6a92b66d853aa8560cad68af68003e2fff662699b96abd4"
+          "name": "0387-clean-ingame-shader-loading-and-fidelity.patch",
+          "sha256": "a718ed1e7c1f5f08a840c54ba0c5abd9fd74529271fede108d470fcbe02970f4"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "0397e706c09dd9ff9b5161dac6ba4f0dcdbb83be04f821c92c156d67f8bed851",
-        "NS2Pro.framework.zip": "3c69dc477505ae6bee3820433e455f45e5924437a569339c5d473e9e574c7ff0"
+        "S2ArmEngine.framework.zip": "89427552c232d676ac2d4c48c1f2903dae4a34eb728e564fe4648e0aaa83a998",
+        "NS2Pro.framework.zip": "2d580f5211a41e3d8ced92adc261accadd5d7d7761b7964d1840bd964a7ae092"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
-        "sha256": "d7d09b4544625cf82809864814152c17ea0744ff9b394f26fbe52fcbef913db5",
-        "files": 39
+        "sha256": "5d75baf36f9ee6a2d72501513f7f7745c512c13f61bb608cf41f6c3654e26d48",
+        "files": 36
       }
     },
     "licenses": {
       "path": "Legal/S2Arm",
       "manifest": "license-sources.json",
-      "sha256": "d7d09b4544625cf82809864814152c17ea0744ff9b394f26fbe52fcbef913db5",
-      "files": 39
+      "sha256": "5d75baf36f9ee6a2d72501513f7f7745c512c13f61bb608cf41f6c3654e26d48",
+      "files": 36
     },
     "preparePatches": [
       {
