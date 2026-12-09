@@ -948,13 +948,11 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   int automaticProbeProfile = setenv("S2A_RB_AUTO_PROBE", "0", 0);
   int saveRestoreProfile = setenv("S2A_RB_SAVE_PROFILE", "1", 0);
   int saveTitleSlots = setenv("S2A_RB_SAVE_TITLE_SLOTS", "1", 0);
-  // Bounded critical pre-gameplay pipeline warmup before frame 1 across every Switch 2 title
-  // (DM_PSO_PREPARE=1, 12 s foreground ceiling with thermal/memory guards, remaining work
-  // continuing in the background; env.txt always overrides via overwrite=0).
+  // Launch directly into gameplay with no blocking pre-game loading screen (DM_PSO_PREPARE=0);
+  // persistent disk caches warm in the background and shaders are preloaded in-game as bound.
+  // env.txt always overrides via overwrite=0.
   int coldCacheProfile = setenv("S2A_RB_NVN2_DISK_CACHE", allTitles, 0) ||
-                         setenv("DM_PSO_PREPARE", allTitles, 0) ||
-                         setenv("DM_PSO_PREPARE_MAX_MS", "12000", 0) ||
-                         setenv("S2A_LOAD_SKIP_S", "5", 0);
+                         setenv("DM_PSO_PREPARE", "0", 0);
   // Frame generation for every game (engine rb_fg.h, MetalFX frame interpolation, iOS 26), off unless the player enabled it; its display
   // rate is exported by S2ArmSettingsPrepareLaunch. S2A_RB_FI_ALL (the legacy adaptive key) is read by the engine only under S2A_RB_FG=0.
   // Universal shadow scaling (S2A_RB_SHADOW_SCALE, exported by S2ArmSettingsPrepareLaunch on launch and resume),

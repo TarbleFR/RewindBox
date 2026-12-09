@@ -1,0 +1,462 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_geometry.inc b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+index c4fd0cd40..f6bdafe43 100644
+--- a/graphics/nvn/gfx/nvn/nvn_geometry.inc
++++ b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+@@ -305,20 +305,16 @@ static uint64_t g_mtk_waits, g_mtk_wait_ns, g_mtk_wait_max, g_mtk_wait_over, g_m
+ static int g_mtk_budget = -1;   // ms; -1: not read yet (t_nvn_mesh ④d sets it)
+ static int mtk_budget_ms(void) { if (g_mtk_budget < 0) { const char *e = getenv("DM_NVN_MESH_WAIT_MS"); g_mtk_budget = e ? atoi(e) : 250; } return g_mtk_budget; }
+ static id mtk_wait(const mtk_key *mk, const char *why, int storage_writes) {
++    (void)storage_writes;
+     RBPSOWait rb_wait __attribute__((cleanup(rb_wait_end)))=rb_wait_begin();
+     uint64_t f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed); if (f != g_mtk_wait_frame) { g_mtk_wait_frame = f; g_mtk_wait_frame_ns = 0; }
+     // Debug pacing deliberately publishes on a future frame. Normal profile draws
+     // join their specific Metal build, including the first time a mesh is seen.
++    // RewindBox (patch 0387): mtk_wait is only called for non-skippable mesh draws; never
++    // truncate its wait down to the 6-12 ms fluid cap and drop visible geometry.
+     int exact=rb_course_exact() && !mtk_pace();
+-    int fluid_cap=!exact && !storage_writes && rb_fluid_pso_on() && !rb_ref_profile_on();
+     int budget_ms = mtk_budget_ms();
+     uint64_t budget = (uint64_t)budget_ms * 1000000ull;
+-    if (fluid_cap) {
+-        int64_t fl = rb_fluid_budget_left_ms();
+-        int fms = rb_fluid_pso_ms();
+-        if (fl < fms) fms = (int)fl;
+-        if (fms < budget_ms) { budget_ms = fms; budget = (uint64_t)fms * 1000000ull; }
+-    }
+     uint64_t t0 = bp_now(); __unsafe_unretained id p = nil; int done = 0;
+     if (exact) {
+         DM_BLOCK_BEGIN();
+@@ -338,14 +334,13 @@ static id mtk_wait(const mtk_key *mk, const char *why, int storage_writes) {
+             os_unfair_lock_lock(&g_pso_mtk_lock); p = hm_get_id(&g_pso_mtk, mk); os_unfair_lock_unlock(&g_pso_mtk_lock);
+             if (p != g_pso_mtk_building) { done = 1; break; }
+             uint64_t elapsed = bp_now() - t0;
+-            uint64_t used = fluid_cap ? elapsed : (g_mtk_wait_frame_ns + elapsed);
++            uint64_t used = g_mtk_wait_frame_ns + elapsed;
+             if (used >= budget || dm_gfx_session_stopping()) break;
+             rb_cond_wait_for(&g_mtk_finish_cv, &g_mtk_finish_mu, budget - used);
+         }
+         pthread_mutex_unlock(&g_mtk_finish_mu);
+     }
+     uint64_t dt = bp_now() - t0; g_mtk_wait_frame_ns += dt;
+-    if (fluid_cap) g_rb_fluid_ns += dt;
+     g_mtk_waits++; g_mtk_wait_ns += dt; if (dt > g_mtk_wait_max) g_mtk_wait_max = dt;
+     atomic_fetch_add_explicit(&g_course_pso_wait_ns,dt,memory_order_relaxed);
+     if (!done) g_mtk_wait_over++;
+@@ -385,7 +380,7 @@ static id<MTLRenderPipelineState> mtk_pso(NvProg *raster) {
+     os_unfair_lock_unlock(&g_pso_mtk_lock);
+     const int storage_writes = shader_writes(ts) || shader_writes(ms) || shader_writes(fs);
+     if (ps == NSNull.null && !mk.pad && want) {
+-        if (rb_course_exact()) {
++        if (rb_course_exact() || !first_skip_on()) {
+             if (rb_demand_padding(S.prog,ms,want)) return mtk_pso(raster);
+         } else if (rb_fluid_pso_on() && !rb_ref_profile_on() && !storage_writes && rb_observed_workers_on()) {
+             if (!vp_request(S.prog,ms,want,1)) vp_ask(S.prog,ms,want);
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 574215e63..fbc10be6f 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -7593,13 +7593,10 @@ static int rb_spec_level(void) {
+         int startupFloor = RB_FLOOR_NONE;
+         if (rb_spec_nominal_startup(th, av)) startupFloor = RB_FLOOR_NOMINAL;
+         else if (adaptive && th == 1 && why == RB_SPEC_FAIR && !low) startupFloor = RB_FLOOR_HOT_TIER;
+-        else if (adaptive && th == 2 && why == RB_SPEC_HOT && !low &&
+-                 av >= rb_spec_min_free() && rb_metal_working_room() && now >= atomic_load(&g_spec_pressure_until))
+-            startupFloor = RB_FLOOR_SERIOUS_FG;
+         int was = rb_spec_publish_plan(&g_spec_gate, level, strict ? 2 : 0, startupFloor);
+         if (strict) {
+             static unsigned lastStartup; // rb_kart_sample_mu
+-            unsigned startup = level == RB_SPEC_RUN ? 4u : startupFloor == RB_FLOOR_HOT_TIER ? 3u : ((startupFloor == RB_FLOOR_NOMINAL || startupFloor == RB_FLOOR_SERIOUS_FG) || level == RB_SPEC_ONE ? 1u : 0u);
++            unsigned startup = level == RB_SPEC_RUN ? 4u : startupFloor == RB_FLOOR_HOT_TIER ? 2u : (startupFloor == RB_FLOOR_NOMINAL || level == RB_SPEC_ONE ? 1u : 0u);
+             if (!prev || was != level || startup != lastStartup)
+                 MLOG("[RB-PSO-WORKERS] thermal=%d startup_limit=%u speculative_limit=%u qos=utility",
+                      th, startup, level == RB_SPEC_HOLD ? 0u : level == RB_SPEC_ONE ? 1u : 2u);
+@@ -11493,11 +11490,9 @@ static int rb_first_draw_on(void) {
+ static int first_skip_on(void) {
+     static int v = -1;
+     if (v < 0) { const char *e = getenv("DM_NVN_FIRST_SKIP");
+-#if TARGET_OS_IPHONE
+-        v = !(e && !strcmp(e, "0"));
+-#else
++        // RewindBox (patch 0387): default off for intact visual fidelity so visible draws
++        // are never silently omitted as a performance shortcut. Opt-in via DM_NVN_FIRST_SKIP=1.
+         v = e && !strcmp(e, "1");
+-#endif
+         MLOG("first-use skip %s: draws whose pipeline compiles in the background %s (DM_NVN_FIRST_SKIP)", v ? "on" : "off", v ? "are skipped until it is ready" : "wait for it"); }
+     return v;
+ }
+@@ -17257,8 +17252,7 @@ static nvn_hmap g_rb_first_windows = {.klen=sizeof(rb_material_pair)};
+ static int rb_first_allow(rb_material_pair pair, int record) {
+     uint64_t frame=atomic_load_explicit(&g_cur_frame,memory_order_relaxed);
+     uintptr_t v=(uintptr_t)nvn_hm_get(&g_rb_first_windows,&pair);
+-    unsigned limit = (rb_fluid_pso_on() && !rb_ref_profile_on() && !rb_course_exact())
+-                     ? 60u : (rb_first_recovery() ? 4u : 2u);
++    unsigned limit = rb_first_recovery() ? 4u : 2u;
+     if (v) return rb_first_window(v-1, frame, limit) || rb_first_reject(RB_FIRST_EXPIRED);
+     if (g_rb_first_windows.n>=4096 || frame==UINT64_MAX) return rb_first_reject(RB_FIRST_TABLE);
+     if (record) nvn_hm_put(&g_rb_first_windows,&pair,(void *)(uintptr_t)(frame+1));
+@@ -17477,11 +17471,11 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+     }
+     if (!pso_pair_ok(vs, fs, 1)) {
+         uint32_t mask=pso_pair_miss(vs,fs);
+-        if (rb_fluid_pso_on() && !rb_ref_profile_on() && !rb_course_exact() &&
++        if (first_skip_on() && rb_fluid_pso_on() && !rb_ref_profile_on() && !rb_course_exact() &&
+             rb_observed_workers_on() && !(shader_writes(vs) || shader_writes(fs)) && skip_safe(vs, fs)) {
+             if (vp_request(pr->gp,vs,mask,1)) { g_first_skipped=1; PSO_WHY("the vertex stage %s's padded variant is being made", vs->key); return nil; }
+         }
+-        if (exact) {
++        if (exact || !first_skip_on()) {
+             if (!rb_demand_padding(pr->gp,vs,mask)) { PSO_WHY("required vertex padding unavailable"); return nil; }
+         } else {
+             if (vp_ask(pr->gp,vs,mask)) { PSO_WHY("the vertex stage %s's padded variant is being made", vs->key); return nil; }
+@@ -17494,7 +17488,7 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+     RBPSOWait rb_wait __attribute__((cleanup(rb_wait_end)))=rb_wait_begin();
+     const int fluid_mode = rb_fluid_pso_on() && !rb_ref_profile_on();
+     const int storage_writes = shader_writes(vs) || shader_writes(fs);
+-    int pp_late = 0, may_skip = (!exact || (fluid_mode && !storage_writes)) && skip_safe(vs, fs);
++    int pp_late = 0, may_skip = first_skip_on() && (!exact || (fluid_mode && !storage_writes)) && skip_safe(vs, fs);
+     // Not queued: compile it in the background too and wait the same bounded time, instead of compiling here with no limit (the same compiler service, the same queue).
+     //   The first miss of a submission kicks the later misses of the submission out to compile beside it (pso_predict_rest) before this draw waits: since 93dc5957e (10-26) the wait
+     //   came first and took the pipeline, so the lookahead below never ran and every first use of a scene compiled one after another (Super Mario Party, census 11-02, frame 30722:
+@@ -17783,6 +17777,10 @@ static int rb_observed_shader(NSString *key, int stage, int depth) {
+ }
+ __attribute__((visibility("hidden")))
+ void rb_observed_stage_load(const char *hex, const char *name, int on_worker) {
++    if (name && !strcmp(name, "compute_safe")) {
++        rb_observed_shader_load([@(hex) stringByAppendingString:@"_b"], 5, 0, on_worker);
++        return;
++    }
+     int st = stage_of(@(name));
+     if (st != 5) rb_observed_shader_load([@(hex) stringByAppendingString:@"_b"],st,atomic_load(&g_depth_zero),on_worker);
+ }
+@@ -17999,7 +17997,7 @@ static void rb_prepare_bound(NSArray<NSData *> *stages, unsigned nstage, int dz)
+     NSString *boundVertex = nil, *boundFragment = nil, *boundCompute = nil, *boundMesh = nil;
+     BOOL promote = rb_promoted_on();
+     BOOL observedLive = rb_observed_workers_on() &&
+-        atomic_load_explicit(&g_wp_phase, memory_order_relaxed) == WARM_DONE &&
++        atomic_load_explicit(&g_wp_phase, memory_order_relaxed) != WARM_FRONT &&
+         rb_cached_thermal() <= 1 && rb_metal_working_room();
+     for (NSData *snapshot in stages) {
+         const uint8_t *ctl = snapshot.bytes;
+@@ -18040,7 +18038,8 @@ static void rb_prepare_bound(NSArray<NSData *> *stages, unsigned nstage, int dz)
+                                           (st == 1 && !strcmp(hx, "cb89a2ea73e04933"));
+             if (launchDependency && rb_course_exact() && rb_spec_level() == RB_SPEC_RUN)
+                 mtl_shader_ahead_load(hx, stage.UTF8String);
+-            else if (observedLive && st != 5 && rb_observed_shader([k stringByAppendingString:@"_b"], st, stage_depth_moded(st) && dz)) {}
++            else if (observedLive && (st != 5 || !nvn2_hmma_count(shader, nvn2_code_len(ctl))) &&
++                     rb_observed_shader([k stringByAppendingString:@"_b"], st, stage_depth_moded(st) && dz)) {}
+             else if (rb_bound_exact_on()) shader_prefetch(k, st, stage_depth_moded(st) && dz);
+             else nvn_be_shader_prefetch(md);
+             atomic_fetch_add_explicit(&g_rb_bound_pre, 1, memory_order_relaxed);
+@@ -18193,7 +18192,8 @@ static NSString *rb_warm_task_archive_key(WarmTask *t) {
+ // unarchived/library rows preserve their relative order. S2A_RB_WARM_ARCHIVE_CLUSTER=0 disables.
+ static NSMutableArray<WarmTask *> *rb_warm_cluster_archives(NSMutableArray<WarmTask *> *tasks) {
+     static int enabled = -1;
+-    if (enabled < 0) { const char *e = getenv("S2A_RB_WARM_ARCHIVE_CLUSTER"); enabled = !(e && !strcmp(e, "0")); }
++    // RewindBox (patch 0387): preserve exact first-use order by default (opt-in via S2A_RB_WARM_ARCHIVE_CLUSTER=1).
++    if (enabled < 0) { const char *e = getenv("S2A_RB_WARM_ARCHIVE_CLUSTER"); enabled = e && !strcmp(e, "1"); }
+     if (!enabled || tasks.count < 3 || !g_dev || !par_open_dir() || !g_par_on) return tasks;
+     pthread_mutex_lock(&g_par_mu);
+     BOOL hasBatches = g_par_bmap.count > 0;
+@@ -18702,6 +18702,14 @@ static void warm_task(WarmTask *t) {
+     }, 1)) dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+     rb_warm_context = NO;
+ }
++static int rb_ios_prewarm_headroom_ok(void) {
++#if TARGET_OS_IPHONE
++    uint64_t room = rb_ios_headroom();
++    return room == UINT64_MAX || room >= (384ull << 20);
++#else
++    return 1;
++#endif
++}
+ static void warm_task_(WarmTask *t) {
+     BOOL context=rb_warm_context; rb_warm_context=NO;
+     BOOL skipPso = NO;
+@@ -18757,8 +18765,9 @@ static void warm_task_(WarmTask *t) {
+         }
+         pso_skey sk; [t->rs[0] getBytes:&sk length:sizeof sk];
+         NvShader *vs = warm_shader(t->vkey, sk.vs_stage), *fs = t->fkey.length ? warm_shader(t->fkey, sk.fs_stage) : nil;
+-        for (NSData *row in t->rs) {
++        for (NSData *row in t->rs) { @autoreleasepool {
+             if (dm_gfx_session_stopping() || nvn_be_stopping()) break;
++            if (!t->reference && !rb_ios_prewarm_headroom_ok()) { g_warm_done++; continue; }
+             if ((fu_yield_on() || rb_cold_worker) && atomic_load(&g_fu_waiting)) fu_yield_wait();
+             [row getBytes:&sk length:sizeof sk];
+             if (!vs || (t->fkey.length && !fs) || !rb_warm_pair(vs,fs,t->referenceIdentity)) {
+@@ -18790,7 +18799,7 @@ static void warm_task_(WarmTask *t) {
+                 item->drawRecipe=[NSData dataWithBytes:&drawRecipe length:sizeof drawRecipe];
+             }
+             warm_enqueue(item); g_warm_rps++;
+-        }
++        } }
+     }
+ }
+ static void warm_finish(void) {
+@@ -18852,14 +18861,10 @@ static void warm_tick_full(long total) { if (!atomic_exchange(&g_wp_full_sent, 1
+ //   31 条等的管线 31 条都在清单里，只是后台还没排到。判据（维护者 10-29）：首装一次性 loading ≤ 15 s、之后不卡 → 首帧前满核编清单最前面（首遇先后）的，
+ //   15 s（DM_PSO_PREPARE_MAX_MS）到点必放行、前端也不能延长，剩下的交给后台 DM_PSO_BG_THREADS 路 utility（同 11-02 的后台）
+ static int prepare_on(void) {
+-    // Explicit blocking preparation is still available for controlled comparisons.
+-    if (rb_startup_tiers() || rb_async_pso() || rb_kart_thermal_workers()) {
+-        const char *option = getenv("DM_PSO_PREPARE");
+-        return option && !strcmp(option, "1");
+-    }
+-    static int v = -1;
+-    if (v < 0) { const char *e = getenv("DM_PSO_PREPARE"); v = !(e && !strcmp(e, "0")); }
+-    return v;
++    // RewindBox (patch 0387): non-blocking startup by default so games launch directly into
++    // gameplay while cached pipelines warm in the background. Opt-in via DM_PSO_PREPARE=1.
++    const char *option = getenv("DM_PSO_PREPARE");
++    return option && !strcmp(option, "1");
+ }
+ static int prepare_workers(void) {
+     const char *e = getenv("DM_PSO_PREPARE_THREADS"); int n = e ? atoi(e) : 0;
+@@ -18918,7 +18923,7 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
+     if (thermal && !migration) {
+         rb_spec_level();
+         int why0 = atomic_load_explicit(&g_spec_why, memory_order_relaxed);
+-        workers = MIN(workers, why0 == RB_SPEC_CLEAR ? 4 : why0 == RB_SPEC_FAIR ? 3 : 1);
++        workers = MIN(workers, why0 == RB_SPEC_CLEAR ? 4 : why0 == RB_SPEC_FAIR ? 2 : 1);
+     }
+     long frontCount=n;
+     if (migration) {
+@@ -19143,6 +19148,8 @@ static void rb_split_manifests(NSArray<NSString *> *paths, NSMutableArray *hot,
+ static int g_rb_warm_retired; static _Atomic int g_rb_warm_resume;
+ #include "rb_stage_disk.inc"
+ static void rb_append_disk_shaders(NSMutableArray<WarmTask *> *tasks, long *lines) {
++    const char *frontDisk = getenv("S2A_RB_STAGE_DISK_FRONT");
++    if (!frontDisk || strcmp(frontDisk, "1")) return;
+     if (!(nvn_rb_thermal_scope() || rb_direct_apple()) || nvn_be_stopping() || dm_gfx_session_stopping()) return;
+     const char *flag = getenv("S2A_RB_STAGE_DISK_WARM"), *all = getenv("S2A_RB_NVN2_DISK_CACHE");
+     if ((flag && !strcmp(flag, "0")) || (!flag && all && !strcmp(all, "0"))) return;
+@@ -21916,25 +21923,42 @@ static void rt_sub(const p_set_rt *r, int k, uint64_t *ser, int *lv, int *sl);
+ // The lookahead's program lookup: the resolved program when every stage's shader is already loaded, nil otherwise. It never loads, waits for a prefetch or compiles: prog_get would
+ //   (shader_get), and on the submit thread at that. Super Mario Party (11-02, pso_1102, frame 953): a lookahead through prog_get loaded the libraries of the rest of the submission
+ //   first, the first draw's wait came to 8.5 s and the frame to 38 s (68 libraries)
++static int rb_peek_compute_hmma(const prog_t *p, unsigned idx) {
++    if (!nvn2_on() || !p || idx >= p->nstage) return 0;
++    uint8_t ctl[0xd8];
++    if (!rb_first_read(p->sd[idx].control, ctl, sizeof ctl) || !nvn2_ctl(ctl)) return 1;
++    uint32_t ncode = 0;
++    memcpy(&ncode, ctl + 0x44, 4);
++    if (!p->sd[idx].data || !ncode || ncode > (1u << 22)) return 1;
++    uint8_t *code = malloc(ncode);
++    if (!code) return 1;
++    int has = !rb_first_read((const void *)(uintptr_t)p->sd[idx].data, code, ncode) || nvn2_hmma_count(code, ncode) != 0;
++    free(code);
++    return has;
++}
+ static __unsafe_unretained NvProg *prog_peek_jobs(const prog_t *p, int referenced) {
+     if (!p || p == &g_rb_first_pair_prog) return nil;
+     __unsafe_unretained NvProg *have = p->serial ? serial_get(p->serial) : nil;
+     if (have) return have;
+-    int ok = p->nstage > 0, dz = atomic_load(&g_depth_zero), nm = 0, nu = 0; NSString *mk[6]; int ms[6]; unsigned ui[6]; char uk[6][17];
++    int ok = p->nstage > 0, dz = atomic_load(&g_depth_zero), nm = 0, nu = 0; NSString *mk[6]; int ms[6]; unsigned mi[6], ui[6]; char uk[6][17];
+     os_unfair_lock_lock(&g_shader_lock);
+     for (unsigned i = 0; i < p->nstage && i < 6; i++) {
+         uint8_t md[8]; char hx[17]; prog_key(p, i, md);
+         for (int b = 0; b < 8; b++) snprintf(hx + 2 * b, 3, "%02x", md[b]);
+         NSString *k = @(hx), *stage = shmap_stage(k); int st = stage ? stage_of(stage) : -1;
+         if (st < 0) { ok = 0; if (!stage) { memcpy(uk[nu], hx, sizeof hx); ui[nu++] = i; } }   // RewindBox (patch 0040): no stage in the map: handed to dm_shader_ahead below
+-        else if (!g_shcache[shader_identity([k stringByAppendingString:@"_b"], st, 0, dz)]) { ok = 0; mk[nm] = k; ms[nm++] = st; }
++        else if (!g_shcache[shader_identity([k stringByAppendingString:@"_b"], st, 0, dz)]) { ok = 0; mk[nm] = k; ms[nm] = st; mi[nm++] = i; }
+     }
+     os_unfair_lock_unlock(&g_shader_lock);
+     // Many callers inspect programs for binds that may be replaced before any draw,
+     // or for a hypothetical pass merge. Only replay's draw/dispatch cursor can
+     // promote those stages to the two observed lanes.
+     if (!referenced && rb_observed_workers_on()) return ok ? prog_get(p) : nil;
+-    for (int i = 0; i < nm; i++) shader_urgent(mk[i], ms[i]);   // not loaded: loaded beside the submit thread for when its draw comes (this lookahead skips the draw)
++    for (int i = 0; i < nm; i++) {
++        if (ms[i] == 5 && rb_observed_workers_on()) {
++            if (!rb_peek_compute_hmma(p, mi[i])) rb_observed_shader([mk[i] stringByAppendingString:@"_b"], 5, 0);
++        } else shader_urgent(mk[i], ms[i]);   // not loaded: loaded beside the submit thread for when its draw comes (this lookahead skips the draw)
++    }
+     // RewindBox (patch 0040): a Switch 2 stage that is not translated yet is translated beside the submit thread and its library then loaded on the urgent lanes (dsh_miss.inc
+     //   dm_shader_ahead, which takes Switch 2 control sections only and each key once); it was left for the submit thread to translate and compile at its draw
+     if (dm_shader_ahead) for (int i = 0; i < nu; i++) dm_shader_ahead(uk[i], p->sd[ui[i]].data, p->sd[ui[i]].control);
+diff --git a/graphics/nvn/gfx/nvn/rb_fluid_pso_rule.h b/graphics/nvn/gfx/nvn/rb_fluid_pso_rule.h
+index e52e43524..4819b0a88 100644
+--- a/graphics/nvn/gfx/nvn/rb_fluid_pso_rule.h
++++ b/graphics/nvn/gfx/nvn/rb_fluid_pso_rule.h
+@@ -53,7 +53,10 @@ typedef struct {
+ static inline rb_fluid_pso_out rb_fluid_pso_decide(const rb_fluid_pso_in *in) {
+     rb_fluid_pso_out o = {0};
+     const int fluid_active = in->fluid_on && !in->ref_profile;
+-    const int fluid_eligible = fluid_active && (in->may_skip || !in->storage_writes);
++    // RewindBox (patch 0387): never skip a draw that skip_safe() / first_skip_on() deemed
++    // non-skippable (storage writes, occlusion queries, over depth prepass, persistent targets,
++    // or default intact-fidelity mode). Only explicitly skippable draws may cap.
++    const int fluid_eligible = fluid_active && in->may_skip;
+     o.fluid_active = fluid_active;
+     o.fluid_cap = fluid_eligible;
+     o.required = !fluid_eligible &&
+@@ -107,7 +110,8 @@ static inline rb_fluid_pso_out rb_fluid_pso_decide(const rb_fluid_pso_in *in) {
+ static inline int rb_fluid_pso_skip_sync(int fluid_on, int ref_profile,
+                                          int may_skip, int storage_writes,
+                                          int64_t fluid_left_ms, int64_t pso_left_ms) {
+-    if (fluid_on && !ref_profile && (may_skip || !storage_writes))
++    (void)storage_writes;
++    if (fluid_on && !ref_profile && may_skip)
+         return fluid_left_ms <= 0;
+     return may_skip && pso_left_ms <= 0;
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_registration.inc
+index cf3da5ad2..3b20d7fcb 100644
+--- a/graphics/nvn/gfx/nvn/rb_registration.inc
++++ b/graphics/nvn/gfx/nvn/rb_registration.inc
+@@ -120,7 +120,7 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
+     // prewarm. Once initial prewarm is done and thermal/memory are healthy,
+     // allow up to 32 stages so entering a new zone prepares its shaders early.
+     unsigned trickle = RB_REGISTRATION_TRICKLE;
+-    if (atomic_load_explicit(&g_wp_phase, memory_order_relaxed) == WARM_DONE &&
++    if (atomic_load_explicit(&g_wp_phase, memory_order_relaxed) != WARM_FRONT &&
+         rb_cached_thermal() <= 1 && rb_metal_working_room())
+         trickle = RB_REGISTRATION_TRICKLE * 2;
+     int verdict = rb_reg_verdict(loaded || rb_reg_known_has(&g_rb_registered,settled_id),
+diff --git a/graphics/nvn/gfx/nvn/rb_spec_gate.h b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+index 05ee2b823..0ab8852a8 100644
+--- a/graphics/nvn/gfx/nvn/rb_spec_gate.h
++++ b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+@@ -121,7 +121,7 @@ static inline int rb_spec_admit_startup(rb_spec_gate *gate, int worker, int star
+     int floor = gate->startup_floor && eligible && worker == 0 && level == RB_SPEC_HOLD;
+     int granted;
+     if (fg_fair) {
+-        granted = worker >= 0 && worker < 3 && gate->active < 3;
++        granted = worker >= 0 && worker < 2 && gate->active < 2;
+     } else if (fg_serious) {
+         granted = worker == 0 && !gate->active;
+     } else {
+diff --git a/graphics/nvn/gfx/nvn/rb_stage_disk.inc b/graphics/nvn/gfx/nvn/rb_stage_disk.inc
+index 7bfb15843..8034d307b 100644
+--- a/graphics/nvn/gfx/nvn/rb_stage_disk.inc
++++ b/graphics/nvn/gfx/nvn/rb_stage_disk.inc
+@@ -91,10 +91,19 @@ static void rb_disk_launch(NSArray<WarmTask *> *tasks, BOOL prime) {
+         }
+         recipes = nil; // a long thermal pause must not retain every recipe
+         NSUInteger orphans = 0;
++        const char *orphansEnv = getenv("S2A_RB_STAGE_DISK_ORPHANS");
++        BOOL includeOrphans = orphansEnv && !strcmp(orphansEnv, "1");
+         BOOL complete = rb_disk_setting("S2A_RB_STAGE_DISK_COMPLETE");
++        if (!includeOrphans && !complete) return;
+         NSArray<NSString *> *keys = rb_disk_stage_candidates(root,covered,complete,&orphans,^BOOL{ return nvn_be_stopping(); });
+         if (nvn_be_stopping()) return;
+         covered = nil;
++        if (!includeOrphans && orphans) {
++            // RewindBox (patch 0387): skip unlisted on-disk orphan .metal shaders by default
++            // so background warming never compiles thousands of unused stages.
++            keys = orphans < keys.count ? [keys subarrayWithRange:NSMakeRange(orphans, keys.count - orphans)] : @[];
++            orphans = 0;
++        }
+         atomic_store(&g_rb_disk_unlisted,orphans);
+         atomic_store(&g_rb_disk_listed,keys.count - orphans);
+         MLOG("[rb-shader-disk] unlisted=%lu disk_stage_scan=complete listed=%lu",(unsigned long)orphans,(unsigned long)(keys.count - orphans));
+@@ -108,8 +117,10 @@ static void rb_disk_launch(NSArray<WarmTask *> *tasks, BOOL prime) {
+             }
+             // Worker one never receives a ONE/low-power admission. Use the
+             // governor's condition wakeups, including synchronous teardown.
++            if (!rb_ios_prewarm_headroom_ok()) break;
+             int lease = 0;
+             while (!nvn_be_stopping() && !dm_gfx_session_stopping()) {
++                if (!rb_ios_prewarm_headroom_ok()) break;
+                 uint64_t ticket = atomic_load(&g_spec_gate.epoch);
+                 if (atomic_load(&g_wp_phase) != WARM_FRONT &&
+                     (!listed || !rb_disk_observed_busy()) &&
+diff --git a/graphics/nvn/host/dsh_miss.inc b/graphics/nvn/host/dsh_miss.inc
+index b0c62f143..23439d1b0 100644
+--- a/graphics/nvn/host/dsh_miss.inc
++++ b/graphics/nvn/host/dsh_miss.inc
+@@ -272,14 +272,63 @@ static uint8_t *dsh_read_input(const char *out, const char *k, uint32_t h[4], in
+     if (!ok) { atomic_fetch_add(&g_rb_stage_input_rejections, 1); free(b); return 0; }
+     return b;
+ }
++// RewindBox (patch 0387): remember failed dm_shader_retranslate inputs by
++// (key, ino, mtime, size) within the current DM_MSL_FALLBACK directory so
++// broken/unsupported kept stages are not retried over and over while repaired
++// files (new inode/mtime/size) retry cleanly.
++typedef struct { uint64_t key, ino; int64_t mtime_s, mtime_ns, size; } dsh_re_fail_ent;
++static pthread_mutex_t g_dsh_re_fail_mu = PTHREAD_MUTEX_INITIALIZER;
++static char g_dsh_re_fail_dir[1200];
++static dsh_re_fail_ent g_dsh_re_fail_tab[512];
++static unsigned g_dsh_re_fail_n;
++static int dsh_re_stat_in(const char *out, const char *k, dsh_re_fail_ent *e) {
++    char p[1200]; struct stat st;
++    if (snprintf(p, sizeof p, "%s/%s_b.in", out, k) >= (int)sizeof p || stat(p, &st) != 0) return 0;
++    e->key = strtoull(k, NULL, 16);
++    e->ino = (uint64_t)st.st_ino;
++#ifdef __APPLE__
++    e->mtime_s = (int64_t)st.st_mtimespec.tv_sec;
++    e->mtime_ns = (int64_t)st.st_mtimespec.tv_nsec;
++#else
++    e->mtime_s = (int64_t)st.st_mtim.tv_sec;
++    e->mtime_ns = (int64_t)st.st_mtim.tv_nsec;
++#endif
++    e->size = (int64_t)st.st_size;
++    return 1;
++}
++static int dsh_re_is_failed(const char *out, const dsh_re_fail_ent *e) {
++    pthread_mutex_lock(&g_dsh_re_fail_mu);
++    int hit = 0;
++    if (!strcmp(g_dsh_re_fail_dir, out)) {
++        for (unsigned i = 0; i < g_dsh_re_fail_n; i++) {
++            const dsh_re_fail_ent *f = &g_dsh_re_fail_tab[i];
++            if (f->key == e->key && f->ino == e->ino && f->mtime_s == e->mtime_s &&
++                f->mtime_ns == e->mtime_ns && f->size == e->size) { hit = 1; break; }
++        }
++    }
++    pthread_mutex_unlock(&g_dsh_re_fail_mu);
++    return hit;
++}
++static void dsh_re_note_failed(const char *out, const dsh_re_fail_ent *e) {
++    pthread_mutex_lock(&g_dsh_re_fail_mu);
++    if (strcmp(g_dsh_re_fail_dir, out)) { snprintf(g_dsh_re_fail_dir, sizeof g_dsh_re_fail_dir, "%s", out); g_dsh_re_fail_n = 0; }
++    for (unsigned i = 0; i < g_dsh_re_fail_n; i++) {
++        if (g_dsh_re_fail_tab[i].key == e->key) { g_dsh_re_fail_tab[i] = *e; pthread_mutex_unlock(&g_dsh_re_fail_mu); return; }
++    }
++    if (g_dsh_re_fail_n < (unsigned)(sizeof g_dsh_re_fail_tab / sizeof g_dsh_re_fail_tab[0]))
++        g_dsh_re_fail_tab[g_dsh_re_fail_n++] = *e;
++    pthread_mutex_unlock(&g_dsh_re_fail_mu);
++}
+ int dm_shader_retranslate(const char *k16) {
+     if (nvn_be_stopping()) return 0;
+     const char *out = getenv("DM_MSL_FALLBACK"); char k[17]; snprintf(k, sizeof k, "%.16s", k16);
+     if (!out || !*out || strlen(k) != 16) return 0;
+     if (dsh_have(out, k)) return 1;
++    dsh_re_fail_ent sig = {0}; int have_sig = dsh_re_stat_in(out, k, &sig);
++    if (have_sig && dsh_re_is_failed(out, &sig)) return 0;
+     dsh_comp_fn comp = dsh_comp(); if (!comp || !dsh_in_on()) return 0;
+     uint32_t h[4]; uint8_t *b = dsh_read_input(out,k,h,nvn2_on());
+-    if (!b) return 0;
++    if (!b) { if (have_sig) dsh_re_note_failed(out, &sig); return 0; }
+     dsh_yield_late();   // RewindBox (patch 0069)
+     for (uint64_t wy = now_ns(); atomic_load(&g_dsh_bg_q) > 0 && !nvn_be_stopping() && now_ns() - wy < 2000000000ull; )
+         usleep(5000);
+@@ -288,7 +337,7 @@ int dm_shader_retranslate(const char *k16) {
+     int rc = dsh_translate_locked(comp, k, (int)h[1], b + h[2], h[3], b, h[2], out, 1);
+     free(b);
+     atomic_fetch_add(&g_dsh_re_ns, now_ns() - t0);
+-    if (rc) { uint64_t f = atomic_fetch_add(&g_dsh_re_fail, 1) + 1; if (f <= 4) LOG("RewindBox: a stale translation could not be made again at the start: %s (%s) rc=%d; left to its first draw", k, dsh_nm[h[1]], rc); return 0; }
++    if (rc) { if (have_sig) dsh_re_note_failed(out, &sig); uint64_t f = atomic_fetch_add(&g_dsh_re_fail, 1) + 1; if (f <= 4) LOG("RewindBox: a stale translation could not be made again at the start: %s (%s) rc=%d; left to its first draw", k, dsh_nm[h[1]], rc); return 0; }
+     if (!t_dsh_src_made) return 1;
+     uint64_t m = atomic_fetch_add(&g_dsh_re_n, 1) + 1;
+     if (m == 1 || !(m & (m - 1))) LOG("RewindBox: translations of an earlier translator made again at the start from their kept bytes: %llu so far (%.1f ms in all, %llu failed)",
+@@ -356,7 +405,7 @@ static void dsh_schedule_guess(dispatch_queue_t queue, dispatch_block_t task) {
+         task = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS,QOS_CLASS_UTILITY,0,task);
+     dispatch_async(queue,task);
+ }
+-static int dsh_rk_max(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_REKEPT_MAX"); v = e && *e ? atoi(e) : 256; if (v < 0) v = 0; } return v; }
++static int dsh_rk_max(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_REKEPT_MAX"); v = e && *e ? atoi(e) : 32; if (v < 0) v = 0; } return v; }
+ void dm_shader_retranslate_kept(void) {
+     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static char last[1200];
+     const char *out = getenv("DM_MSL_FALLBACK"); const char *e = getenv("S2A_RB_REKEPT");
+@@ -620,7 +669,9 @@ static int dsh_observed_ahead(const char *key, const uint8_t hash[8], uint64_t c
+                         atomic_fetch_add(&g_dsh_ahead_ok,1);
+                         atomic_fetch_add(&g_dsh_ahead_ns,now_ns()-start);
+                     } else atomic_fetch_add(&g_dsh_ahead_dup,1);
+-                    mtl_shmap_rt_add(name,dsh_nm[st]); rb_observed_stage_load(name,dsh_nm[st],1);
++                    mtl_shmap_rt_add(name,dsh_nm[st]);
++                    const char *load_stage = (st == 2 && !nvn2_hmma_count(data + nctl, ncode)) ? "compute_safe" : dsh_nm[st];
++                    rb_observed_stage_load(name,load_stage,1);
+                 } else atomic_fetch_add(&g_dsh_ahead_failed,1);
+             }
+             free(path); free(name); free(data);
