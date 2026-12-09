@@ -796,6 +796,25 @@ COLLECTIONS = {
                       name='LibretroCores-3acc82fd596602ed1c2e9438a560fc39116a8d34', bytes=56875722,
                       sha256='67d2bdac01a2d35f5ad072f7081582709ba92c801126d8c38ee9d25229970eef',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW/SW lot 21 (Axe 5 CPU/Lightrec JIT/interpreter/GPU timing, native/beetle-psx at b19514a48,
+    # patch 0e27c524) + Azahar lot 16 (native/azahar at eda866405, preserved byte-identical): adds
+    # lightrec_reg_is_dirty and non-clearing lightrec_storeback_reg_if_dirty (deps/lightrec/regcache.{h,c});
+    # moves rs/rt dirty storeback exclusively to cold path, caches offset_ram across loads/stores via
+    # lightrec_alloc_reg_temp_with_value before branches, eliminates redundant movr, and collapses KUSEG/KSEG0
+    # RAM bounds check to a single unsigned branch in rec_load_ram_inline and rec_store_ram_inline (emitter.c);
+    # adds constant-UV O(1) fast path and monotonic K={16,8,4} cache-line chunk skipping in
+    # DrawTriangle_TimingOnly (gpu_polygon.c, verified bit-exact over 10,000 randomized scanlines); outlines
+    # ReadInstruction_Slow (NO_INLINE), shares AdELTrap label across ~60 REDISPATCH sites, and fast-guards
+    # ra_mask == 0 in cpu.c; 0 non-initializer-overrides compiler warnings across all modified files; compared
+    # member by member with 16299809992, only mednafen_psx_hw_libretro (306b5ce0..., 14 418 520 B, +0/-0
+    # undefined symbols), mednafen_psx_libretro (3f27a488..., 9 806 680 B, +0/-0 undefined symbols),
+    # identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ: azahar_libretro (08e2998e..., 17 646 936 B,
+    # byte-identical to 16299957685), desmume_libretro (d466d7e5...) and all 241 other files (243/247) are
+    # byte for byte identical.
+    16304305955: dict(run=48338963887, source='b19514a4854d55365182b12394abd91f804123b8',
+                      name='LibretroCores-b19514a4854d55365182b12394abd91f804123b8', bytes=56874516,
+                      sha256='df878b51b65421137a3134de0c67328035d689cce5961f50edade9d3276a2f07',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
