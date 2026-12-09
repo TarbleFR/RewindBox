@@ -779,6 +779,23 @@ COLLECTIONS = {
                       name='LibretroCores-eda86640511e866cfcbf3648226b436fbede0ff7', bytes=56874485,
                       sha256='ec4c62b49cf85d2f009e558af01f7218988af9b2fe0fa519d82c60a3ab02d743',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW lot 20 (Axe 4 SPIR-V shaders & pipelines, native/beetle-psx at 3acc82fd5, patch eb0abb51) +
+    # Azahar lot 16 (native/azahar at eda866405, preserved byte-identical): raises spec-constant bound 16 -> 20
+    # in rhi_spirv_reflect.h and rhi_lib_vulkan.c; patches 6 unscaled textured/ceiling/feedback SPIR-V shaders
+    # with SpecId 16 VRAM_PURE_16BIT (bypassing 15-op 24-bit LSB unpack in abgr1555(), proven 0 ULP, gated per
+    # pass by vram_shadow_valid) and SpecId 17 TEX_WINDOW_NOOP (bypassing vWindow mask/or after SClamp when
+    # mask=0xff/or=0/UV<=255); fuses DITHER_SHIFT >= 0 in 3 scanout dither SPIR-V shaders to hardware GLSL.std.450
+    # Fma (proven 0-diff bit-exact); binds persistent static 16-byte dither_dummy_ubo (0 per-frame UBO allocs &
+    # stable descriptor-set cookie); fixes false draw splits on flat offset_uv and FilterMode_NearestNeighbor
+    # filtering; raises disjoint feedback batch cap 32 -> 64; compared member by member with 16298212091, only
+    # mednafen_psx_hw_libretro (e9eb2545..., 14 418 384 B, +0/-0 undefined symbols), azahar_libretro (08e2998e...,
+    # 17 646 936 B, byte-identical to 16299957685), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ:
+    # mednafen_psx_libretro (6d18fbc9..., Beetle PSX SW lot 12), desmume_libretro (d466d7e5...) and all 241 other
+    # files (243/247 vs 16298212091, 244/247 vs 16299957685) are byte for byte identical.
+    16299809992: dict(run=48332151631, source='3acc82fd596602ed1c2e9438a560fc39116a8d34',
+                      name='LibretroCores-3acc82fd596602ed1c2e9438a560fc39116a8d34', bytes=56875722,
+                      sha256='67d2bdac01a2d35f5ad072f7081582709ba92c801126d8c38ee9d25229970eef',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
