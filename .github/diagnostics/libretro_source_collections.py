@@ -692,6 +692,26 @@ COLLECTIONS = {
                       name='LibretroCores-41d29638f6ea90e94a5e33c432aeaea63769e0f7', bytes=56845852,
                       sha256='12eed0de630fc110265b866a247f581470b168319e40f368bbac35b8b949bd4d',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW lot 16 (native/beetle-psx at 233479a07, patch 22383be5): driven by IPA 903 physical session
+    # (16224919578, Live Debug c7233ff9 segment 8 stopped, Crash Bandicoot PAL x16 8192x4096 with Lightrec JIT
+    # 2 workers, 16 537 frames, 8 MP4 clips verified 0 visual defects: locked 50.0 FPS / EMU 4.7-5.7 ms in 1st
+    # tunnel & chase, then abrupt 4.5x GPU cliff at 2nd tunnel / motionless / end-of-level altar to EMU 22.2-27.9 ms
+    # and fence_wait_ms 10.35->34.11 ms, dropping immediately back to 5.5 ms / 50.0 FPS on respawn); fixes
+    # renderer_build_attribs calling vram_prov_op(..., 2) with unscissored primitive bbox instead of
+    # rect_scissor(&rect, &render_state.draw_rect) (which wiped VRAM alpha/STP metadata on untouched texture/CLUT
+    # pages x>=512, falsely enabling ALPHA_TEST/OpKill + FB_FEEDBACK + double semi-trans passes + !use_redirect
+    # scaled_framebuffer fallback), preserves exact vram_shadow + block/CLUT metadata across non-overlapping
+    # unscaled MoveImage (GP0 80h) blits with early no-op exit, handles wrapping non-masked LoadImage uploads
+    # via 4-tile split + exact 64-texel partial-block rescan + vram_shadow/CLUT zeroing on clear_rect(0), and
+    # extends zero-copy scanout_ring borrowing to centered/offset PAL rects via hardware MTLLoadActionClear;
+    # compared member by member with 16224919578, only mednafen_psx_hw_libretro (cdc2c13d..., 14 385 608 B),
+    # identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ: azahar_libretro (c8d71fad..., direct lot 13),
+    # mednafen_psx_libretro (6d18fbc9..., Beetle PSX SW lot 12), desmume_libretro (d466d7e5...) and all 241 other
+    # files (244/247) are byte for byte identical.
+    16272596591: dict(run=48279285893, source='233479a07a741ceeaae0e7c21e24074c2661211a',
+                      name='LibretroCores-233479a07a741ceeaae0e7c21e24074c2661211a', bytes=56848826,
+                      sha256='8191bf88eb7aebf538d44485b8023bbdb968f033368a7a4e55767bc5639ef47f',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 

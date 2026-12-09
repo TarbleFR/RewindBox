@@ -695,6 +695,27 @@ Contrôles :
 
 Aucune IPA. Gain du lot 15 non mesuré sur iPhone ; tous les axes Beetle PSX HW/SW examinés.
 
+## Observation physique IPA 903 et optimisation directe ×16 — lot 16 (9 décembre 2026)
+
+**Observation physique IPA 903 (`16224919578`, lots 1–15, `uuid=BCCBF711-D279-3069-BDDB-845123304016`, Live Debug `c7233ff9` segment 8 arrêté, Crash Bandicoot PAL ×16 `8192×4096` avec Lightrec JIT 2 ouvriers `avg. IPI 8,55–8,56`, `16 537` trames, 8 clips MP4 Fastlink vérifiés à `0` défaut visuel)** :
+- `direct=600/600` (`slot_wait_ms` `0,003–0,004 ms`, `handoff_ms` `0,246–0,320 ms`), `[hdcache] alloc` totalement plat à `1 466 Mio` sur 25 relevés consécutifs (zéro réallocation en jeu) ;
+- 1er tunnel et 1re poursuite Boulders (`4d106e6a.mp4` `00:00–00:15`) : **`50,0 FPS` verrouillés (`100 %`)**, `EMU 4,7–5,7 ms`, `GPU 0,7–1,1 ms` ;
+- 2e tunnel, arrêt immobile dans le tunnel, 2e poursuite et autel statique de fin de niveau (`4d106e6a` `00:16–00:37`, `efe51092..09439fd9`) : décrochage GPU brutal ×4,5 (`EMU` passe à `22,2–27,9 ms`, `32–42 FPS`, `fence_wait_ms` grimpe de `10,35` à **`34,11 ms`**, `max_ms` `51,4–58,0 ms`), puis retour instantané à **`50,0 FPS` (`EMU 5,5–6,5 ms`, `GPU 0,6–0,9 ms`)** dès la réapparition (`00:38–00:39`, excluant le bridage thermique).
+- **Cause racine prouvée dans `rhi/rhi_lib_vulkan.c` (`renderer_build_attribs`)** : `vram_prov_op(self, rect.x, rect.y, rect.width, rect.height, 2)` recevait la boîte englobante **non cisaillée** des primitives 3D au lieu de `rect_scissor(&rect, &self->render_state.draw_rect)`. Tout triangle 3D dépassant `x >= 512` ou `y >= 216/240` invalidait les métadonnées alpha/STP (`vram_blk_flags`, `vram_blk_nibbles`, `vram_shadow_valid`, `vram_clut16_*`) et posait `vram_gpu_written = 1` sur les pages de textures/CLUT intactes (`x = 512..1023`), forçant `ALPHA_TEST=1` (`OpKill`/`discard` cassant HSR matériel + Early-Z sur Apple A18 Pro), `FB_FEEDBACK=1`, la double passe semi-transparente et le repli `!use_redirect` vers `scaled_framebuffer` + copie de scanout `128 Mio`.
+
+**Correctif lot 16 (`22383be5…`, `rhi/rhi_lib_vulkan.c` seul modifié par rapport au lot 15)**, commit `233479a07`, compilé sur iOS (`ios-arm64`) par [run 48279285893](https://github.com/TarbleFR/RewindBox/actions/runs/48279285893) (`18m03s`, 0 erreur, 0 avertissement dans `rhi/rhi_lib_vulkan.c`). Collection **`16272596591`** vérifiée et épinglée :
+- **`renderer_build_attribs`** : cisaillage exact de `rect` contre `&self->render_state.draw_rect` (`TTRect draw_scissored = rect_scissor(&rect, &self->render_state.draw_rect)`) avant `vram_prov_op(..., 2)` (omis si vide).
+- **`renderer_blit_vram` (`GP0(80h)` `MoveImage`)** : sortie rapide déplacée avant toute invalidation si `rect_eq(dst, src)` ou vide ; sur copie `Domain_Unscaled` non masquée, disjointe, sans bouclage, sans provenance GPU sur `src` et `vram_shadow` valide, recopie exacte de `vram_shadow` (avec `| 0x8000u` si `force_mask_bit`), recalcul exact des métadonnées blocs/CLUT via `renderer_vram_meta_load_u16` et effacement de provenance GPU sur les blocs `8×8` alignés de `dst`.
+- **`renderer_vram_meta_load_u16` & `renderer_vram_meta_clear_rect`** : découpage en jusqu'à 4 tuiles sans bouclage sur uploads non masqués, saut du `memcpy` auto-recouvrant quand `vram == self->vram_shadow && !set_mask`, rebalayage exact des 64 texels depuis `vram_shadow` sur écriture partielle d'un bloc valide (sans cumul monotone de drapeaux périmés), et mise à zéro exacte de `vram_shadow`/`vram_shadow_valid`/`vram_clut16_*` sur `clear_rect(0)` (vérifié à 100 % sur 400 opérations aléatoires + 20 000 contrôles d'invariants).
+- **`renderer_flush_render_pass` (`can_borrow_ring`)** : extension de l'emprunt zéro copie `scanout_ring` aux rectangles PAL centrés/décalés (`bra_x != 0 || bra_y != 0`) quand `clear_candidate == NULL && !cover_needs_clear_black` et bordures couvertes, en forçant l'effacement noir matériel `MTLLoadActionClear {0,0,0,0}`.
+
+Contrôles :
+- `mednafen_psx_hw_libretro` `cdc2c13d…` (`14 385 608` o) : Mach-O `arm64`, iOS `14.0.0`, `jitInterface` 1, arène `16 Mio`, export `_rewindbox_libretro_jit_install`, `0` nouveau symbole indéfini, `0` avertissement dans `rhi/rhi_lib_vulkan.c` ;
+- comparé membre à membre avec `16224919578` (IPA 903 : Azahar lot direct 13 + Beetle lot 15), seuls `mednafen_psx_hw_libretro`, `identity.json` et `LIBRETRO_CORES.txt` diffèrent (`azahar_libretro` `c8d71fad…`, `mednafen_psx_libretro` `6d18fbc9…`, `desmume_libretro` `d466d7e5…` et les 241 autres fichiers, soit 244/247 fichiers, sont identiques octet pour octet) ;
+- validation programmatique `libretro_source_collections.verify(spec, macho)` réussie.
+
+Aucune IPA. Gain du lot 16 non mesuré sur iPhone.
+
 ## Écritures par le chemin C (Lightrec, décembre 2026)
 
 Les écritures compilées ne revalident le code en cache que si le mot écrit appartient à un bloc (bits
