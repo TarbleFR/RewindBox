@@ -6899,7 +6899,7 @@ index 9e0172d..6631349 100644
                          uint16_t x, uint16_t y,
                          uint16_t w, uint16_t h);
 diff --git a/rhi/rhi_lib_vulkan.c b/rhi/rhi_lib_vulkan.c
-index 0442a38..97081ab 100644
+index 0442a38..2f81eec 100644
 --- a/rhi/rhi_lib_vulkan.c
 +++ b/rhi/rhi_lib_vulkan.c
 @@ -1519,6 +1519,7 @@ static IntrusivePODWrapperPipeline *vk_pipeline_map_emplace_yield(
@@ -7347,7 +7347,7 @@ index 0442a38..97081ab 100644
     };
  
     struct SaveState
-@@ -5847,6 +6087,25 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -5847,6 +6087,26 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
        TextureTrackerSaveState *tracker_state;
     };
     typedef struct SaveState SaveState;
@@ -7365,6 +7365,7 @@ index 0442a38..97081ab 100644
 +      unsigned w;
 +      unsigned h;
 +      unsigned mip_levels;
++      unsigned idle_frames;
 +      bool shifted;
 +      bool mip_dirty;
 +      bool mip_valid;
@@ -7373,12 +7374,13 @@ index 0442a38..97081ab 100644
     struct Renderer
     {
           /* batch-7 out-of-line methods -> free functions. */
-@@ -5900,15 +6159,82 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -5900,15 +6160,84 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
           FilterExclude sprite_filter_exclude;
           FilterExclude polygon_2d_filter_exclude;
           ImageHandle scaled_framebuffer;
 +         unsigned scaled_fb_w;
 +         unsigned scaled_fb_h;
++         unsigned scaled_fb_idle_frames;
 +         bool scaled_fb_has_storage;
 +         struct RedirectSlot redirect_slots[REDIRECT_SLOTS];
 +         bool compute_write_pending;
@@ -7395,6 +7397,7 @@ index 0442a38..97081ab 100644
           ImageHandle scaled_read_snapshot;
 +         unsigned scaled_read_snapshot_w;
 +         unsigned scaled_read_snapshot_h;
++         unsigned scaled_read_snapshot_idle_frames;
           bool scaled_read_snapshot_failed;
           ImageHandle bias_framebuffer;
 +         /* RewindBox: per-8x8-block validity tracking for adaptive smoothing
@@ -7456,7 +7459,7 @@ index 0442a38..97081ab 100644
           bool texture_tracking_enabled;
           TextureTracker *tracker;
  
-@@ -5937,6 +6263,7 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -5937,6 +6266,7 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
              Program *hdr_bpp24_quad_blitter;
              Program *hdr_bpp24_yuv_quad_blitter;
              Program *resolve_to_scaled;
@@ -7464,7 +7467,7 @@ index 0442a38..97081ab 100644
              Program *resolve_to_unscaled;
              Program *msaa_resolve_weighted;       /* light-domain MSAA resolve, Karis-weighted (rgba16f) */
              Program *msaa_resolve_weighted_sdr;   /* light-domain MSAA resolve, plain box (rgba8) */
-@@ -5994,7 +6321,6 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -5994,7 +6324,6 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
              Program *mipmap_energy_blur;
           } pipelines;
  
@@ -7472,7 +7475,7 @@ index 0442a38..97081ab 100644
           /* 256x1 R32_UINT copy of the selected CLUT, filled by
            * renderer_preserve_palette when a write is about to overwrite the
            * row in VRAM; bound at set 0 binding 5 (uPalette). */
-@@ -6006,12 +6332,73 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6006,12 +6335,73 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
  
           OpaqueQueue queue;
           unsigned primitive_index;
@@ -7546,7 +7549,7 @@ index 0442a38..97081ab 100644
           /* Analog path intermediates. sig holds the modulated signal at the
            * CRTC base clock, sep the separated luma/chroma; both are RG16F and
            * bipolar (composite swings negative and the comb produces negative
-@@ -6024,6 +6411,15 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6024,6 +6414,15 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
           ImageHandle analog_dec;   /* decoded (luma,C1,C2) at base rate */
           ImageHandle analog_rgb;   /* after the chroma trap, RGB at base rate */
           ImageHandle analog_out;
@@ -7562,7 +7565,7 @@ index 0442a38..97081ab 100644
           /* Running subcarrier phase, in cycles, kept in [0,1).
            *
            * Advanced once per field by the field's *total* line count times the
-@@ -6089,20 +6485,224 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6089,20 +6488,230 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
     static void renderer_render_semi_transparent_primitives(Renderer *self);
     static void renderer_semi_transparent_set_state(Renderer *self,
           const SemiTransparentState *state);
@@ -7759,10 +7762,13 @@ index 0442a38..97081ab 100644
 +    * MoltenVK, a new MTLTexture of up to 157 MB at 16x) every frame, and a
 +    * frontend that lends one image per sync index directly could never do
 +    * so. */
++   static void renderer_detach_inactive_image_from_redirects(Renderer *self, const Image *img);
++   static void renderer_reclaim_idle_gpu_memory(Renderer *self);
 +   static void renderer_new_scanout(Renderer *self, const ImageCreateInfo *info)
 +   {
 +      unsigned idx = renderer_scanout_index & 3u;
 +      ImageHandle *slot = &self->scanout_ring[idx];
++      const Image *old_ring = NULL;
 +      self->scanout_ring_meta[idx].valid = false;
 +      self->scanout_picture_w = 0;
 +      self->scanout_picture_h = 0;
@@ -7776,7 +7782,10 @@ index 0442a38..97081ab 100644
 +            ih_assign(&self->reuseable_scanout, slot);
 +            return;
 +         }
++         old_ring = ih_get(slot);
 +      }
++      if (old_ring)
++         renderer_detach_inactive_image_from_redirects(self, old_ring);
 +      ih_move(&self->reuseable_scanout, device_create_image(self->device, info, NULL));
 +      if (ih_is_valid(&self->reuseable_scanout) &&
 +          self->msaa == 1 && self->scaling > 1 &&
@@ -7789,7 +7798,7 @@ index 0442a38..97081ab 100644
     static ImageHandle renderer_scanout_to_texture(Renderer *self);
     static VkFormat renderer_hdr_scanout_format(Renderer *self);
     static bool renderer_analog_active(Renderer *self);
-@@ -6122,6 +6722,7 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6122,6 +6731,7 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
           const TextureWindow *window);
     static void renderer_reset_scissor_queue(Renderer *self);
     static void renderer_reset_queue(Renderer *self);
@@ -7797,7 +7806,7 @@ index 0442a38..97081ab 100644
     static void renderer_preserve_palette(Renderer *self,
           unsigned x, unsigned y, unsigned width);
     static void renderer_ensure_command_buffer(Renderer *self)
-@@ -6130,17 +6731,43 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6130,17 +6740,43 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
           self->cmd = device_request_command_buffer(self->device, Type_Generic);
     }
  
@@ -7849,7 +7858,7 @@ index 0442a38..97081ab 100644
     }
  
     static void renderer_set_opaque_primitive_spec_constants(Renderer *self,
-@@ -6162,6 +6789,14 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6162,6 +6798,14 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
              (self->scaled_fb_format == VK_FORMAT_R16G16B16A16_SFLOAT) ? (psx_pgxp_color && psx_pgxp_fog) : 0);
        commandbuffer_set_specialization_constant(cmd, SpecConstIndex_FramebufferFloat16,
              self->scaled_fb_format == VK_FORMAT_R16G16B16A16_SFLOAT);
@@ -7864,7 +7873,7 @@ index 0442a38..97081ab 100644
     }
  
     static void renderer_render_semi_transparent_opaque_texture_primitives(Renderer *self){
-@@ -6218,31 +6853,46 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6218,31 +6862,47 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
     {
        if (cbh_is_valid(&self->cmd))
        {
@@ -7925,13 +7934,14 @@ index 0442a38..97081ab 100644
 +         device_submit(self->device, &self->cmd, NULL, 0, NULL);
 +      }
 +      cbh_reset(&self->cmd);
++      renderer_reclaim_idle_gpu_memory(self);
 +      device_sync_buffer_blocks(self->device);
 +      device_end_frame_nolock(self->device);
 +   }
     static INLINE Fence renderer_flush_and_signal(Renderer *self)
     {
        Fence fence;
-@@ -6357,6 +7007,8 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6357,6 +7017,8 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
           int x1,
           int x2)
     {
@@ -7940,7 +7950,7 @@ index 0442a38..97081ab 100644
        self->render_state.horiz_start = x1;
        self->render_state.horiz_end = x2;
     }
-@@ -6364,6 +7016,8 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6364,6 +7026,8 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
           int y1,
           int y2)
     {
@@ -7949,7 +7959,7 @@ index 0442a38..97081ab 100644
        self->render_state.vert_start = y1;
        self->render_state.vert_end = y2;
     }
-@@ -6425,6 +7079,95 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
+@@ -6425,6 +7089,95 @@ static bool owned_u32_empty(const struct OwnedU32Buf *b) { return b->n == 0; }
     static const uint32_t resolve_to_scaled_hdr16[] =
  #include "shaders_vulkan/prebuilt/resolve.hdr16.scaled.comp.inc"
        ;
@@ -8045,7 +8055,7 @@ index 0442a38..97081ab 100644
     static const uint32_t resolve_to_msaa_scaled[] =
  #include "shaders_vulkan/prebuilt/resolve.msaa.scaled.comp.inc"
        ;
-@@ -6663,6 +7406,10 @@ static INLINE void fbcolor_to_rgba32f(float *v, uint32_t color)
+@@ -6663,6 +7416,10 @@ static INLINE void fbcolor_to_rgba32f(float *v, uint32_t color)
  }
  
  
@@ -8056,7 +8066,7 @@ index 0442a38..97081ab 100644
  static void renderer_init(Renderer *self,
        Device *device_,
        unsigned scaling_,
-@@ -6694,6 +7441,10 @@ static void renderer_init(Renderer *self,
+@@ -6694,6 +7451,10 @@ static void renderer_init(Renderer *self,
     self->texture_tracking_enabled = false;
     self->primitive_index = 0;
     self->render_pass_is_feedback = false;
@@ -8067,7 +8077,7 @@ index 0442a38..97081ab 100644
     self->quad.data = NULL;
  
     /* ImageHandle is now a plain struct with no default member initializer;
-@@ -6702,20 +7453,48 @@ static void renderer_init(Renderer *self,
+@@ -6702,20 +7463,48 @@ static void renderer_init(Renderer *self,
     self->cmd.data                     = NULL;
     self->quad.data                    = NULL;
     self->scaled_framebuffer.data      = NULL;
@@ -8117,7 +8127,7 @@ index 0442a38..97081ab 100644
     fbatlas_init(&self->atlas);
     self->tracker = NULL; /* created below via texture_tracker_new once the GPU backend is up */
     /* Sanity check settings, 16x IR with 16x MSAA will exhaust most GPUs VRAM alone. */
-@@ -6782,8 +7561,35 @@ static void renderer_init(Renderer *self,
+@@ -6782,8 +7571,35 @@ static void renderer_init(Renderer *self,
     };
     ih_move(&self->framebuffer, device_create_image(self->device, &info, state ? &initial_vram : NULL));
     image_set_layout(ih_get(&self->framebuffer), Layout_General);
@@ -8155,7 +8165,7 @@ index 0442a38..97081ab 100644
  
     {
        struct ImageCreateInfo palette_info = image_create_info_render_target(256, 1, VK_FORMAT_R32_UINT);
-@@ -6793,12 +7599,6 @@ static void renderer_init(Renderer *self,
+@@ -6793,12 +7609,6 @@ static void renderer_init(Renderer *self,
        image_set_layout(ih_get(&self->palette_cache), Layout_General);
     }
  
@@ -8168,7 +8178,7 @@ index 0442a38..97081ab 100644
     info.width *= self->scaling;
     info.height *= self->scaling;
     /* Decide the scaled-framebuffer colour format. HDR negotiation completes
-@@ -6816,21 +7616,37 @@ static void renderer_init(Renderer *self,
+@@ -6816,21 +7626,37 @@ static void renderer_init(Renderer *self,
              VK_IMAGE_TILING_OPTIMAL))
        self->scaled_fb_format = VK_FORMAT_R16G16B16A16_SFLOAT;
     info.format = self->scaled_fb_format;
@@ -8216,7 +8226,7 @@ index 0442a38..97081ab 100644
     }
  
     /* Check for support. */
-@@ -6898,20 +7714,17 @@ static void renderer_init(Renderer *self,
+@@ -6898,20 +7724,17 @@ static void renderer_init(Renderer *self,
     {
        VkClearValue _clear_zero;
        memset(&_clear_zero, 0, sizeof(_clear_zero));
@@ -8242,7 +8252,7 @@ index 0442a38..97081ab 100644
     { static const float quad_data[] = {
        -128, -128, +127, -128, -128, +127, +127, +127,
     };
-@@ -6929,7 +7742,6 @@ static void renderer_init(Renderer *self,
+@@ -6929,7 +7752,6 @@ static void renderer_init(Renderer *self,
        texture_tracker_load_state(self->tracker, state->tracker_state);
     }
  
@@ -8250,7 +8260,7 @@ index 0442a38..97081ab 100644
     }
     }
     self->valid = true;}
-@@ -6985,20 +7797,115 @@ static void renderer_save_vram_state(Renderer *self, SaveState *out){
+@@ -6985,20 +7807,115 @@ static void renderer_save_vram_state(Renderer *self, SaveState *out){
     bh_reset(&buffer);
  }
  
@@ -8369,7 +8379,7 @@ index 0442a38..97081ab 100644
  
     if (self->msaa > 1)
     {
-@@ -7006,8 +7913,6 @@ static void renderer_init_primitive_pipelines(Renderer *self)
+@@ -7006,8 +7923,6 @@ static void renderer_init_primitive_pipelines(Renderer *self)
              self->scaling > 1 ? textured_frag : textured_msaa_frag,
              self->scaling > 1 ? sizeof(textured_frag) : sizeof(textured_msaa_frag));
        self->pipelines.textured_unscaled = device_request_program_graphics_code(self->device, textured_vert, sizeof(textured_vert), textured_msaa_unscaled_frag, sizeof(textured_msaa_unscaled_frag));
@@ -8378,7 +8388,7 @@ index 0442a38..97081ab 100644
     }
     else
     {
-@@ -7015,15 +7920,11 @@ static void renderer_init_primitive_pipelines(Renderer *self)
+@@ -7015,15 +7930,11 @@ static void renderer_init_primitive_pipelines(Renderer *self)
        {
           self->pipelines.textured_scaled = device_request_program_graphics_code(self->device, textured_vert, sizeof(textured_vert), textured_frag, sizeof(textured_frag));
           self->pipelines.textured_unscaled = device_request_program_graphics_code(self->device, textured_vert, sizeof(textured_vert), textured_unscaled_frag, sizeof(textured_unscaled_frag));
@@ -8394,7 +8404,7 @@ index 0442a38..97081ab 100644
        }
     }
  }
-@@ -7064,126 +7965,190 @@ static void renderer_init_primitive_feedback_pipelines(Renderer *self)
+@@ -7064,126 +7975,190 @@ static void renderer_init_primitive_feedback_pipelines(Renderer *self)
     }
  }
  
@@ -8688,7 +8698,7 @@ index 0442a38..97081ab 100644
  
     renderer_init_primitive_pipelines(self);
     renderer_init_primitive_feedback_pipelines(self);
-@@ -7228,7 +8193,8 @@ static void renderer_clear_rect(Renderer *self,
+@@ -7228,7 +8203,8 @@ static void renderer_clear_rect(Renderer *self,
        vram_prov_op(self, (int)rect->x, (int)rect->y,
              (int)rect->width, (int)rect->height, 1);
     }
@@ -8698,7 +8708,7 @@ index 0442a38..97081ab 100644
     fbatlas_clear_rect(&self->atlas, rect, fb_color);
  
     VK_ASSERT(rect->x + rect->width <= FB_WIDTH);
-@@ -7403,11 +8369,788 @@ static void renderer_copy_vram_to_cpu_synchronous(Renderer *self,
+@@ -7403,11 +8379,956 @@ static void renderer_copy_vram_to_cpu_synchronous(Renderer *self,
     }
  }
  
@@ -8723,7 +8733,10 @@ index 0442a38..97081ab 100644
 +   if (ih_is_valid(&self->scaled_framebuffer) &&
 +       imageview_vec_size(&self->scaled_views) > 0 &&
 +       self->scaled_fb_w >= need_w && self->scaled_fb_h >= need_h)
++   {
++      self->scaled_fb_idle_frames = 0u;
 +      return true;
++   }
 +
 +   if (need_w <= 320u && self->scaled_fb_w <= 320u)
 +      want_w = 320u;
@@ -8806,6 +8819,7 @@ index 0442a38..97081ab 100644
 +   ih_move(&self->scaled_framebuffer, fresh);
 +   self->scaled_fb_w = want_w;
 +   self->scaled_fb_h = want_h;
++   self->scaled_fb_idle_frames = 0u;
 +   imageview_vec_destroy(&self->scaled_views);
 +   imageview_vec_init(&self->scaled_views);
 +   {
@@ -8829,7 +8843,10 @@ index 0442a38..97081ab 100644
 +   ImageHandle fresh;
 +   unsigned levels;
 +   if (self->msaa > 1 || self->scaled_fb_has_storage)
++   {
++      self->scaled_fb_idle_frames = 0u;
 +      return true;
++   }
 +   self->scaled_fb_has_storage = true;
 +   if (!ih_is_valid(&self->scaled_framebuffer))
 +      return true;
@@ -8867,6 +8884,7 @@ index 0442a38..97081ab 100644
 +         VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
 +
 +   ih_move(&self->scaled_framebuffer, fresh);
++   self->scaled_fb_idle_frames = 0u;
 +   imageview_vec_destroy(&self->scaled_views);
 +   imageview_vec_init(&self->scaled_views);
 +   {
@@ -9220,6 +9238,7 @@ index 0442a38..97081ab 100644
 +   renderer_snapshot_invalidate(self, &slot->rect);
 +   renderer_invalidate_mip_rect(self, &slot->rect);
 +   slot->rect.width = 0;
++   slot->idle_frames = 0u;
 +}
 +
 +static void renderer_materialize_redirect(Renderer *self)
@@ -9371,8 +9390,164 @@ index 0442a38..97081ab 100644
 +         ih_reset(&slot->target);
 +         slot->w = 0u;
 +         slot->h = 0u;
++         slot->idle_frames = 0u;
 +      }
 +   }
++}
++
++/* RewindBox: release inactive RedirectSlot references to a replaced scanout_ring
++ * image immediately so resolution transitions (e.g. 640x472 BIOS -> 512x256
++ * gameplay) do not pin 295 MiB stale scanout textures indefinitely. */
++static void renderer_detach_inactive_image_from_redirects(Renderer *self, const Image *img)
++{
++   unsigned s;
++   if (!img)
++      return;
++   for (s = 0u; s < REDIRECT_SLOTS; s++)
++   {
++      struct RedirectSlot *slot = &self->redirect_slots[s];
++      if (slot->rect.width == 0u && slot->target.data == img)
++      {
++         renderer_reset_redirect_slot_mips(slot);
++         ih_reset(&slot->target);
++         slot->w = 0u;
++         slot->h = 0u;
++         slot->idle_frames = 0u;
++      }
++   }
++}
++
++/* RewindBox: reclaim idle GPU images whose contents are provably unused so
++ * unified RAM stays bounded across BIOS/menu/gameplay transitions:
++ * - inactive RedirectSlots (rect.width == 0) after 180 frames (~3-3.6 s);
++ * - idle scaled_read_snapshot after 300 frames (~5-6 s);
++ * - idle scaled_framebuffer (+ bias_framebuffer) after 300 frames when msaa==1
++ *   and every FBAtlas block outside active RedirectSlots is STATUS_FB_ONLY or
++ *   STATUS_FB_PREFER (downgrading STATUS_FB_PREFER -> STATUS_FB_ONLY so the 1x
++ *   framebuffer remains authoritative for any future lazy re-resolve). */
++static void renderer_reclaim_idle_gpu_memory(Renderer *self)
++{
++   unsigned s;
++   bool reclaimed_any = false;
++
++   if (self->atlas.renderpass.inside)
++      return;
++
++   for (s = 0u; s < REDIRECT_SLOTS; s++)
++   {
++      struct RedirectSlot *slot = &self->redirect_slots[s];
++      if (slot->rect.width != 0u)
++      {
++         slot->idle_frames = 0u;
++      }
++      else if (ih_is_valid(&slot->target) || ih_is_valid(&slot->bias_fb))
++      {
++         if (++slot->idle_frames >= 180u)
++         {
++            renderer_reset_redirect_slot_mips(slot);
++            ih_reset(&slot->target);
++            slot->w = 0u;
++            slot->h = 0u;
++            slot->idle_frames = 0u;
++            reclaimed_any = true;
++         }
++      }
++   }
++
++   if (ih_is_valid(&self->scaled_read_snapshot))
++   {
++      if (++self->scaled_read_snapshot_idle_frames >= 300u)
++      {
++         ih_reset(&self->scaled_read_snapshot);
++         self->scaled_read_snapshot_w = 0u;
++         self->scaled_read_snapshot_h = 0u;
++         self->snapshot_rect_count = 0u;
++         self->scaled_read_snapshot_idle_frames = 0u;
++         reclaimed_any = true;
++      }
++   }
++
++   if (self->msaa == 1u && ih_is_valid(&self->scaled_framebuffer) &&
++       Rect2DVec_empty(&self->queue.scaled_resolves) &&
++       Rect2DVec_empty(&self->queue.unscaled_resolves) &&
++       Rect2DVec_empty(&self->queue.scaled_texture_reads) &&
++       BlitInfoVec_empty(&self->queue.scaled_blits) &&
++       BlitInfoVec_empty(&self->queue.scaled_masked_blits))
++   {
++      if (++self->scaled_fb_idle_frames >= 300u)
++      {
++         bool has_live_sfb = false;
++         unsigned by, bx;
++         for (by = 0u; by < NUM_BLOCKS_Y && !has_live_sfb; by++)
++         {
++            unsigned y0 = by * BLOCK_HEIGHT;
++            unsigned y1 = y0 + BLOCK_HEIGHT;
++            for (bx = 0u; bx < NUM_BLOCKS_X; bx++)
++            {
++               unsigned own = self->atlas.fb_info[by * NUM_BLOCKS_X + bx] & STATUS_OWNERSHIP_MASK;
++               if (own == STATUS_SFB_ONLY || own == STATUS_SFB_PREFER)
++               {
++                  unsigned x0 = bx * BLOCK_WIDTH;
++                  unsigned x1 = x0 + BLOCK_WIDTH;
++                  bool in_slot = false;
++                  for (s = 0u; s < REDIRECT_SLOTS; s++)
++                  {
++                     const struct RedirectSlot *slot = &self->redirect_slots[s];
++                     if (slot->rect.width != 0u && ih_is_valid(&slot->target) &&
++                         x0 >= slot->rect.x && x1 <= slot->rect.x + slot->rect.width &&
++                         y0 >= slot->rect.y && y1 <= slot->rect.y + slot->rect.height)
++                     {
++                        in_slot = true;
++                        break;
++                     }
++                  }
++                  if (!in_slot)
++                  {
++                     has_live_sfb = true;
++                     break;
++                  }
++               }
++            }
++         }
++         if (!has_live_sfb)
++         {
++            unsigned bi;
++            for (bi = 0u; bi < NUM_BLOCKS_X * NUM_BLOCKS_Y; bi++)
++            {
++               StatusFlags f = self->atlas.fb_info[bi];
++               unsigned own = f & STATUS_OWNERSHIP_MASK;
++               if (own == STATUS_FB_ONLY || own == STATUS_FB_PREFER)
++                  self->atlas.fb_info[bi] = (StatusFlags)(
++                        (f & ~(STATUS_OWNERSHIP_MASK | STATUS_SFB_READ | STATUS_SFB_WRITE)) |
++                        STATUS_FB_ONLY);
++            }
++            imageview_vec_destroy(&self->scaled_views);
++            imageview_vec_init(&self->scaled_views);
++            ih_reset(&self->scaled_framebuffer);
++            self->scaled_fb_w = 0u;
++            self->scaled_fb_h = 0u;
++            self->scaled_fb_has_storage = false;
++            self->scaled_fb_idle_frames = 0u;
++            self->snapshot_rect_count = 0u;
++            renderer_invalidate_all_mips(self);
++            if (ih_is_valid(&self->bias_framebuffer))
++            {
++               ih_reset(&self->bias_framebuffer);
++               memset(self->bias_valid, 0, sizeof(self->bias_valid));
++               self->bias_layout_initialized = false;
++            }
++            reclaimed_any = true;
++         }
++         else
++         {
++            /* Throttle re-checks to once per 60 frames while live SFB blocks remain. */
++            self->scaled_fb_idle_frames = 240u;
++         }
++      }
++   }
++
++   if (reclaimed_any)
++      self->scaled_read_snapshot_failed = false;
 +}
 +
 +/* RewindBox: gives the scaled framebuffer its mip chain when adaptive
@@ -9388,7 +9563,10 @@ index 0442a38..97081ab 100644
 +   if (ih_is_valid(&self->scaled_framebuffer) &&
 +       (unsigned)imageview_vec_size(&self->scaled_views) >= want &&
 +       self->scaled_fb_w >= FB_WIDTH && self->scaled_fb_h >= FB_HEIGHT)
++   {
++      self->scaled_fb_idle_frames = 0u;
 +      return;
++   }
 +   renderer_materialize_redirect(self);
 +   if (!renderer_ensure_scaled_fb(self, FB_WIDTH, FB_HEIGHT))
 +      return;
@@ -9487,12 +9665,13 @@ index 0442a38..97081ab 100644
     if (rect.x + rect.width > FB_WIDTH)
     {
        rect.x = 0;
-@@ -7418,85 +9161,324 @@ static void renderer_mipmap_framebuffer(Renderer *self)
+@@ -7418,85 +9339,325 @@ static void renderer_mipmap_framebuffer(Renderer *self)
        rect.y = 0;
        rect.height = FB_HEIGHT;
     }
 +   if (!ih_is_valid(&self->scaled_framebuffer) || imageview_vec_size(&self->scaled_views) == 0)
 +      return;
++   self->scaled_fb_idle_frames = 0u;
     levels = imageview_vec_size(&self->scaled_views);
  
 +   if (!renderer_ensure_bias_framebuffer(self))
@@ -9867,7 +10046,7 @@ index 0442a38..97081ab 100644
  }
  
  static void renderer_ssaa_framebuffer(Renderer *self)
-@@ -7521,7 +9503,19 @@ static void renderer_ssaa_framebuffer(Renderer *self)
+@@ -7521,7 +9682,19 @@ static void renderer_ssaa_framebuffer(Renderer *self)
           resolves_ssaa[resolves_n++] = r;
        } } }
  
@@ -9887,7 +10066,7 @@ index 0442a38..97081ab 100644
  
     commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_Samples, self->msaa);
     commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_FilterMode, 1);
-@@ -7545,6 +9539,7 @@ static void renderer_ssaa_framebuffer(Renderer *self)
+@@ -7545,6 +9718,7 @@ static void renderer_ssaa_framebuffer(Renderer *self)
        memcpy(ptr, resolves_ssaa + i, to_run * sizeof(VkRect2D));
        commandbuffer_set_specialization_constant_mask(cbh_get(&self->cmd), -1);
        commandbuffer_dispatch(cbh_get(&self->cmd), 1, 1, to_run);
@@ -9895,7 +10074,7 @@ index 0442a38..97081ab 100644
     } }
     free(resolves_ssaa);
     }
-@@ -7721,6 +9716,7 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
+@@ -7721,6 +9895,7 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
  
@@ -9903,7 +10082,7 @@ index 0442a38..97081ab 100644
        commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_Samples, self->msaa);
        commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_ResolveEotf, psx_hdr_sdr_eotf);
        commandbuffer_set_specialization_constant_mask(cbh_get(&self->cmd),
-@@ -7737,6 +9733,14 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
+@@ -7737,6 +9912,14 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
        commandbuffer_barrier_simple(cbh_get(&self->cmd),
           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
@@ -9918,7 +10097,7 @@ index 0442a38..97081ab 100644
     }
  
     render_scale = scaled ? self->scaling : 1;
-@@ -7748,8 +9752,13 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
+@@ -7748,8 +9931,13 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
              : VK_FORMAT_A1R5G5B5_UNORM_PACK16); /* Default to 15bit color for now */
  
     info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -9934,7 +10113,7 @@ index 0442a38..97081ab 100644
  
     render_pass_info_defaults(&rp);
     rp.color_attachments[0] = image_get_view(ih_get(&self->reuseable_scanout));
-@@ -7759,13 +9768,19 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
+@@ -7759,13 +9947,19 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
     memset(&rp.clear_color[0], 0, sizeof(rp.clear_color[0]));
     rp.clear_attachments = 1;
  
@@ -9955,7 +10134,7 @@ index 0442a38..97081ab 100644
     if (scaled)
     {
        commandbuffer_set_program(cbh_get(&self->cmd), psx_hdr_active ? self->pipelines.hdr_scaled_quad_blitter : self->pipelines.scaled_quad_blitter);
-@@ -7791,7 +9806,7 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
+@@ -7791,7 +9985,7 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
                  { (float)(vram_rect.width) / FB_WIDTH, (float)(vram_rect.height) / FB_HEIGHT },
                  { (vram_rect.x + 0.5f) / FB_WIDTH, (vram_rect.y + 0.5f) / FB_HEIGHT },
                  { (vram_rect.x + vram_rect.width - 0.5f) / FB_WIDTH, (vram_rect.y + vram_rect.height - 0.5f) / FB_HEIGHT },
@@ -9964,7 +10143,7 @@ index 0442a38..97081ab 100644
  
     if (psx_hdr_active)
     {
-@@ -7837,7 +9852,15 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
+@@ -7837,7 +10031,15 @@ static ImageHandle renderer_scanout_vram_to_texture(Renderer *self, bool scaled)
     }
     commandbuffer_set_vertex_attrib(cbh_get(&self->cmd), 0, 0, VK_FORMAT_R32G32_SFLOAT, 0);
     commandbuffer_set_primitive_topology(cbh_get(&self->cmd), VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
@@ -9980,7 +10159,7 @@ index 0442a38..97081ab 100644
  
     renderer_finish_reuseable_scanout(self);
  
-@@ -7910,6 +9933,20 @@ static unsigned renderer_analog_divisor(Renderer *self)
+@@ -7910,6 +10112,20 @@ static unsigned renderer_analog_divisor(Renderer *self)
   * estimate at neighbouring samples along the line, and the demodulator in
   * `resolve` needs a finished chroma signal, so neither can be folded into its
   * predecessor without re-deriving a full filter per tap. */
@@ -10001,7 +10180,7 @@ index 0442a38..97081ab 100644
  static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsigned native_h,
                                           unsigned out_w, unsigned out_h)
  {
-@@ -7947,6 +9984,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -7947,6 +10163,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
     if (out_w == 0 || out_h == 0 || sig_w == 0 || sig_h == 0)
        return self->reuseable_scanout;
  
@@ -10010,7 +10189,7 @@ index 0442a38..97081ab 100644
     /* ---- pass 0: resolve supersampling down to native ----
      * Skipped at 1x, where the scanout already is native. */
     if (resolve_ss)
-@@ -7955,7 +9994,7 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -7955,7 +10173,7 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
        ImageCreateInfo info = image_create_info_render_target(native_w, native_h, VK_FORMAT_R16G16B16A16_SFLOAT);
        info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
        info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -10019,7 +10198,7 @@ index 0442a38..97081ab 100644
  
        push.src_size[0]    = (float)out_w;
        push.src_size[1]    = (float)out_h;
-@@ -7965,7 +10004,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -7965,7 +10183,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
  
        commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->analog_native),
           VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -10029,7 +10208,7 @@ index 0442a38..97081ab 100644
           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
  
        render_pass_info_defaults(&rp);
-@@ -7996,15 +10036,17 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -7996,15 +10215,17 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
     { ImageCreateInfo info = image_create_info_render_target(sig_w, sig_h, VK_FORMAT_R16G16_SFLOAT);
     info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -10051,7 +10230,7 @@ index 0442a38..97081ab 100644
     }
  
     /* ---- RGB/SCART: one band-limit pass, then straight to the resolve ----
-@@ -8022,7 +10064,7 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -8022,7 +10243,7 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
        ImageCreateInfo info = image_create_info_render_target(sig_w, sig_h, VK_FORMAT_R16G16B16A16_SFLOAT);
        info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
        info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -10060,7 +10239,7 @@ index 0442a38..97081ab 100644
  
        push.src_size[0] = (float)native_w;
        push.src_size[1] = (float)native_h;
-@@ -8030,7 +10072,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -8030,7 +10251,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
  
        commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->analog_rgb),
           VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -10070,7 +10249,7 @@ index 0442a38..97081ab 100644
           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
  
        render_pass_info_defaults(&rp);
-@@ -8087,7 +10130,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -8087,7 +10309,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
  
     commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->analog_sig),
        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -10080,7 +10259,7 @@ index 0442a38..97081ab 100644
        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
  
     render_pass_info_defaults(&rp);
-@@ -8125,7 +10169,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -8125,7 +10348,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
  
     commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->analog_sep),
        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -10090,7 +10269,7 @@ index 0442a38..97081ab 100644
        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
  
     render_pass_info_defaults(&rp);
-@@ -8170,7 +10215,7 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -8170,7 +10394,7 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
     ImageCreateInfo info = image_create_info_render_target(sig_w, sig_h, VK_FORMAT_R16G16B16A16_SFLOAT);
     info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -10099,7 +10278,7 @@ index 0442a38..97081ab 100644
  
     push.sig_size[0] = (float)sig_w;
     push.sig_size[1] = (float)sig_h;
-@@ -8186,7 +10231,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -8186,7 +10410,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
  
     commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->analog_dec),
        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -10109,7 +10288,7 @@ index 0442a38..97081ab 100644
        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
  
     render_pass_info_defaults(&rp);
-@@ -8250,7 +10296,7 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -8250,7 +10475,7 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
  
     info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     info.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -10118,7 +10297,7 @@ index 0442a38..97081ab 100644
  
     push.sig_size[0] = (float)sig_w;
     push.sig_size[1] = (float)sig_h;
-@@ -8279,7 +10325,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
+@@ -8279,7 +10504,8 @@ static ImageHandle renderer_analog_apply(Renderer *self, unsigned native_w, unsi
  
     commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->analog_rgb),
        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
@@ -10128,7 +10307,7 @@ index 0442a38..97081ab 100644
        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
  
     commandbuffer_set_program(cbh_get(&self->cmd),
-@@ -8330,7 +10377,8 @@ resolve:
+@@ -8330,7 +10556,8 @@ resolve:
  
     commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&self->analog_out),
        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -10138,7 +10317,7 @@ index 0442a38..97081ab 100644
        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
  
     render_pass_info_defaults(&rp);
-@@ -8380,6 +10428,65 @@ static VkFormat renderer_hdr_scanout_format(Renderer *self)
+@@ -8380,6 +10607,65 @@ static VkFormat renderer_hdr_scanout_format(Renderer *self)
     return self->hdr_scanout_format;
  }
  
@@ -10204,7 +10383,7 @@ index 0442a38..97081ab 100644
  static ImageHandle renderer_scanout_to_texture(Renderer *self)
  {
     VkViewport old_vp;
-@@ -8394,34 +10501,125 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8394,34 +10680,125 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
      * than psx_hdr_active throughout the tail of this function. */
     const bool analog   = renderer_analog_active(self);
     const bool hdr_quad = psx_hdr_active && !analog;
@@ -10337,7 +10516,7 @@ index 0442a38..97081ab 100644
  
        { RenderPassInfo rp;
        render_pass_info_defaults(&rp);
-@@ -8429,13 +10627,29 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8429,13 +10806,29 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
        rp.num_color_attachments = 1;
        rp.clear_attachments = 1;
        rp.store_attachments = 1;
@@ -10368,7 +10547,7 @@ index 0442a38..97081ab 100644
        return self->reuseable_scanout;
        }
        }
-@@ -8443,8 +10657,13 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8443,8 +10836,13 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
  
     { bool bpp24 = self->render_state.scanout_mode == ScanoutMode_BGR24;
     bool ssaa = self->render_state.scanout_filter == ScanoutFilter_SSAA && self->scaling != 1;
@@ -10382,7 +10561,7 @@ index 0442a38..97081ab 100644
     if (rect->x + rect->width > FB_WIDTH)
     {
        read_rect.x = 0;
-@@ -8455,23 +10674,244 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8455,23 +10853,244 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
        read_rect.y = 0;
        read_rect.height = FB_HEIGHT;
     }
@@ -10633,7 +10812,7 @@ index 0442a38..97081ab 100644
     else if (self->msaa > 1)
     {
        renderer_ensure_command_buffer(self);
-@@ -8504,6 +10944,7 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8504,6 +11123,7 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
           commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_ResolveEotf, psx_hdr_sdr_eotf);
           commandbuffer_set_specialization_constant_mask(cbh_get(&self->cmd),
              (1u << SpecConstIndex_Samples) | (1u << SpecConstIndex_ResolveEotf));
@@ -10641,7 +10820,7 @@ index 0442a38..97081ab 100644
           commandbuffer_set_program(cbh_get(&self->cmd),
              self->scaled_fb_format == VK_FORMAT_R16G16B16A16_SFLOAT
                 ? self->pipelines.msaa_resolve_weighted
-@@ -8516,12 +10957,53 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8516,12 +11136,53 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
           commandbuffer_barrier_simple(cbh_get(&self->cmd),
              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
@@ -10696,7 +10875,7 @@ index 0442a38..97081ab 100644
  
     renderer_ensure_command_buffer(self);
  
-@@ -8543,8 +11025,405 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8543,8 +11204,407 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
                 !self->render_state.native_color ? VK_FORMAT_A1R5G5B5_UNORM_PACK16 : VK_FORMAT_R8G8B8A8_UNORM));
  
     info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -10777,6 +10956,8 @@ index 0442a38..97081ab 100644
 +            : (ih_is_valid(&self->scaled_framebuffer) ? ih_get(&self->scaled_framebuffer) : NULL);
 +      if (copy_src && image_get_format(copy_src) == info.format)
 +      {
++         if (copy_slot < 0)
++            self->scaled_fb_idle_frames = 0u;
 +         unsigned src_w_px = image_get_width(copy_src, 0);
 +         unsigned src_h_px = image_get_height(copy_src, 0);
 +         unsigned dst_w_px = display_rect.width * render_scale;
@@ -11104,7 +11285,7 @@ index 0442a38..97081ab 100644
  
     render_pass_info_defaults(&rp);
     rp.color_attachments[0] = image_get_view(ih_get(&self->reuseable_scanout));
-@@ -8553,9 +11432,15 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8553,9 +11613,15 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
  
     memset(&rp.clear_color[0], 0, sizeof(rp.clear_color[0]));
     /* rp.clear_color[0] = {60.0f/256.0f, 230.0f/256.0f, 60.0f/256.0f, 0}; */
@@ -11122,7 +11303,7 @@ index 0442a38..97081ab 100644
                        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
  
-@@ -8563,12 +11448,14 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8563,12 +11629,14 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
     commandbuffer_set_quad_state(cbh_get(&self->cmd));
  
     old_vp = *commandbuffer_get_viewport(cbh_get(&self->cmd));
@@ -11143,7 +11324,7 @@ index 0442a38..97081ab 100644
  
     commandbuffer_set_viewport(cbh_get(&self->cmd), &new_vp);
  
-@@ -8596,9 +11483,15 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8596,9 +11664,15 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
     dither = (self->render_state.scanout_mode == ScanoutMode_ABGR1555_Dither) &&
        !self->render_state.native_color && !psx_hdr_active;
  
@@ -11160,7 +11341,7 @@ index 0442a38..97081ab 100644
           commandbuffer_set_program(cbh_get(&self->cmd), hdr_quad ? self->pipelines.hdr_bpp24_yuv_quad_blitter : self->pipelines.bpp24_yuv_quad_blitter);
        else
           commandbuffer_set_program(cbh_get(&self->cmd), hdr_quad ? self->pipelines.hdr_bpp24_quad_blitter : self->pipelines.bpp24_quad_blitter);
-@@ -8606,6 +11499,8 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8606,6 +11680,8 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
     }
     else if (ssaa)
     {
@@ -11169,7 +11350,7 @@ index 0442a38..97081ab 100644
        if (dither)
           commandbuffer_set_program(cbh_get(&self->cmd), self->pipelines.unscaled_dither_quad_blitter);
        else
-@@ -8613,14 +11508,42 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8613,14 +11689,44 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
  
        commandbuffer_set_texture_view_stock(cbh_get(&self->cmd), 0, 0, image_get_view(ih_get(&self->framebuffer_ssaa)), StockSampler_NearestWrap);
     }
@@ -11193,6 +11374,8 @@ index 0442a38..97081ab 100644
 +                  : NULL);
 +      if (src_view)
 +      {
++         if (active_slot < 0)
++            self->scaled_fb_idle_frames = 0u;
 +         if (!hdr_quad || dither)
 +            renderer_ensure_quad_pipeline(self, false, false, true, dither);
 +         if (dither)
@@ -11218,7 +11401,7 @@ index 0442a38..97081ab 100644
     }
     else
     {
-@@ -8630,18 +11553,31 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8630,18 +11736,32 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
         * already false under HDR (forced above), so the dither branch is SDR
         * only. */
        using_mipmap = true;
@@ -11240,6 +11423,7 @@ index 0442a38..97081ab 100644
 +      }
 +      else
 +      {
++         self->scaled_fb_idle_frames = 0u;
 +         commandbuffer_set_texture_view_stock(cbh_get(&self->cmd), 0, 0,
 +               image_get_view(ih_get(&self->scaled_framebuffer)), StockSampler_TrilinearWrap);
 +         commandbuffer_set_texture_view_stock(cbh_get(&self->cmd), 0, 1,
@@ -11253,7 +11437,7 @@ index 0442a38..97081ab 100644
        { struct DitherData
        {
           float range;
-@@ -8664,16 +11600,28 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8664,16 +11784,28 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
              tmp >>= 1;
           }
           dither->dither_shift = shift;
@@ -11283,7 +11467,7 @@ index 0442a38..97081ab 100644
     {
        float offset[2];
        float scale[2];
-@@ -8681,11 +11629,13 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8681,11 +11813,13 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
        float uv_max[2];
        float max_bias;
     };
@@ -11302,7 +11486,7 @@ index 0442a38..97081ab 100644
  
     if (hdr_quad && using_mipmap)
     {
-@@ -8797,7 +11747,129 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8797,7 +11931,131 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
     }
     commandbuffer_set_vertex_attrib(cbh_get(&self->cmd), 0, 0, VK_FORMAT_R32G32_SFLOAT, 0);
     commandbuffer_set_primitive_topology(cbh_get(&self->cmd), VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
@@ -11358,6 +11542,8 @@ index 0442a38..97081ab 100644
 +            const ImageView *bview = (b_slot >= 0)
 +                  ? renderer_redirect_slot_level0_view(&self->redirect_slots[b_slot])
 +                  : iv_get(imageview_vec_at(&self->scaled_views, 0));
++            if (b_slot < 0)
++               self->scaled_fb_idle_frames = 0u;
 +            if (!hdr_quad || dither)
 +               renderer_ensure_quad_pipeline(self, false, false, true, dither);
 +            if (dither)
@@ -11432,7 +11618,7 @@ index 0442a38..97081ab 100644
  
     renderer_finish_reuseable_scanout(self);
  
-@@ -8823,12 +11895,41 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
+@@ -8823,12 +12081,41 @@ static ImageHandle renderer_scanout_to_texture(Renderer *self)
              display_rect.height * render_scale);
     }
  
@@ -11474,7 +11660,7 @@ index 0442a38..97081ab 100644
  }
  
  static void renderer_hazard(Renderer *self, StatusFlags flags)
-@@ -8839,10 +11940,10 @@ static void renderer_hazard(Renderer *self, StatusFlags flags)
+@@ -8839,10 +12126,10 @@ static void renderer_hazard(Renderer *self, StatusFlags flags)
     VkAccessFlags dst_access = 0;
  
     if (flags & (STATUS_FRAGMENT_FB_READ | STATUS_FRAGMENT_SFB_READ))
@@ -11487,7 +11673,7 @@ index 0442a38..97081ab 100644
        src_access |= VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
        dst_access |= VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
     }
-@@ -8905,6 +12006,11 @@ static void renderer_hazard(Renderer *self, StatusFlags flags)
+@@ -8905,6 +12192,11 @@ static void renderer_hazard(Renderer *self, StatusFlags flags)
     VK_ASSERT(dst_stages);
     renderer_ensure_command_buffer(self);
     commandbuffer_barrier_simple(cbh_get(&self->cmd), src_stages, src_access, dst_stages, dst_access);
@@ -11499,7 +11685,7 @@ index 0442a38..97081ab 100644
  }
  
  static void renderer_flush_resolves(Renderer *self)
-@@ -8918,55 +12024,279 @@ static void renderer_flush_resolves(Renderer *self)
+@@ -8918,55 +12210,279 @@ static void renderer_flush_resolves(Renderer *self)
     if (!Rect2DVec_empty(&self->queue.scaled_resolves))
     {
        unsigned size;
@@ -11818,7 +12004,7 @@ index 0442a38..97081ab 100644
     }
  
     Rect2DVec_clear(&self->queue.scaled_resolves);
-@@ -8978,6 +12308,17 @@ static void renderer_resolve(Renderer *self,
+@@ -8978,6 +12494,17 @@ static void renderer_resolve(Renderer *self,
        unsigned x,
        unsigned y)
  {
@@ -11836,7 +12022,7 @@ index 0442a38..97081ab 100644
     if (target_domain == Domain_Scaled)
        {
           VkRect2D _vpush = { { (int)(x), (int)(y) }, { BLOCK_WIDTH, BLOCK_HEIGHT } };
-@@ -9020,37 +12361,1055 @@ static HdTextureHandle renderer_get_hd_texture_index(Renderer *self,
+@@ -9020,37 +12547,1055 @@ static HdTextureHandle renderer_get_hd_texture_index(Renderer *self,
     return hd_handle_make_none();
  }
  
@@ -12906,7 +13092,7 @@ index 0442a38..97081ab 100644
        return false;
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
-@@ -9058,41 +13417,88 @@ static bool vram_prov_any(Renderer *self, int x, int y, int w, int h)
+@@ -9058,41 +13603,92 @@ static bool vram_prov_any(Renderer *self, int x, int y, int w, int h)
        return false;
     if (x + w > (int)FB_WIDTH)  w = (int)FB_WIDTH  - x;
     if (y + h > (int)FB_HEIGHT) h = (int)FB_HEIGHT - y;
@@ -12967,7 +13153,10 @@ index 0442a38..97081ab 100644
 +   if (ih_is_valid(&self->scaled_read_snapshot) &&
 +       self->scaled_read_snapshot_w >= need_w &&
 +       self->scaled_read_snapshot_h >= need_h)
++   {
++      self->scaled_read_snapshot_idle_frames = 0u;
 +      return true;
++   }
 +
 +   want_w = need_w > self->scaled_read_snapshot_w ? need_w : self->scaled_read_snapshot_w;
 +   want_h = need_h > self->scaled_read_snapshot_h ? need_h : self->scaled_read_snapshot_h;
@@ -12999,6 +13188,7 @@ index 0442a38..97081ab 100644
 +   ih_move(&self->scaled_read_snapshot, fresh);
 +   self->scaled_read_snapshot_w = want_w;
 +   self->scaled_read_snapshot_h = want_h;
++   self->scaled_read_snapshot_idle_frames = 0u;
 +   self->snapshot_rect_count = 0;
 +
 +   renderer_ensure_command_buffer(self);
@@ -13010,7 +13200,7 @@ index 0442a38..97081ab 100644
     return true;
  }
  
-@@ -9112,10 +13518,11 @@ static bool vertices_have_neutral_modulation(const Vertex *vertices,
+@@ -9112,10 +13708,11 @@ static bool vertices_have_neutral_modulation(const Vertex *vertices,
  }
  
  static void renderer_build_attribs(Renderer *self, BufferVertex *output, const Vertex *vertices, unsigned count, HdTextureHandle *hd_texture_index_out,
@@ -13024,7 +13214,7 @@ index 0442a38..97081ab 100644
     switch (self->render_state.texture_mode)
     {
     case TextureMode_Palette4bpp:
-@@ -9283,13 +13690,71 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
+@@ -9283,13 +13880,71 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
        else
           scaled_read = false;
     }
@@ -13099,7 +13289,7 @@ index 0442a38..97081ab 100644
  
     /* Look up the hd texture index This is done here at the end of the function
      * because the `allocate_depth` call above can call `reset_queue` which would
-@@ -9305,8 +13770,11 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
+@@ -9305,8 +13960,11 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
      * the retained copy (uPalette) instead of VRAM. Set right after
      * renderer_allocate_depth, which is what resolves it for this draw. */
     if (shift != 0 && self->atlas.palette_cache_saved)
@@ -13112,7 +13302,7 @@ index 0442a38..97081ab 100644
        bool fastpath_capable_out = false;
        bool cache_hit = false;
        hd_texture_index = renderer_get_hd_texture_index(self, &hd_texture_vram, &fastpath_capable_out, &cache_hit);
-@@ -9351,8 +13819,12 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
+@@ -9351,8 +14009,12 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
        }
        if (feedback)
        {
@@ -13126,7 +13316,7 @@ index 0442a38..97081ab 100644
           {
              static unsigned _fb_n;
              if (_fb_n < 8 || (_fb_n % 512) == 0)
-@@ -9405,14 +13877,20 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
+@@ -9405,14 +14067,20 @@ static void renderer_build_attribs(Renderer *self, BufferVertex *output, const V
  
        output[i].color[3] = self->render_state.force_mask_bit ? 1.0f : 0.0f;
     } }
@@ -13149,7 +13339,7 @@ index 0442a38..97081ab 100644
     /* For mask testing, force primitives through the serialized blend path. */
     if (self->render_state.mask_test)
        return NULL;
-@@ -9424,9 +13902,31 @@ static BufferVertexVec * renderer_select_pipeline(Renderer *self, unsigned prims
+@@ -9424,9 +14092,31 @@ static BufferVertexVec * renderer_select_pipeline(Renderer *self, unsigned prims
     {
        if (self->render_state.semi_transparent != SemiTransparentMode_None)
        {
@@ -13182,7 +13372,7 @@ index 0442a38..97081ab 100644
              PrimitiveInfoVec_push(&self->queue.semi_transparent_opaque_scissor, &_pi);
           } }
           return &self->queue.semi_transparent_opaque;
-@@ -9435,7 +13935,7 @@ static BufferVertexVec * renderer_select_pipeline(Renderer *self, unsigned prims
+@@ -9435,7 +14125,7 @@ static BufferVertexVec * renderer_select_pipeline(Renderer *self, unsigned prims
        {
           { unsigned i; for (i = 0; i < prims; i++) {
              PrimitiveInfo _pi = primitive_info_make(PrimitiveInfoVec_size(&self->queue.opaque_textured_scissor), scissor, hd_texture,
@@ -13191,7 +13381,7 @@ index 0442a38..97081ab 100644
              PrimitiveInfoVec_push(&self->queue.opaque_textured_scissor, &_pi);
           } }
           return &self->queue.opaque_textured;
-@@ -9447,7 +13947,7 @@ static BufferVertexVec * renderer_select_pipeline(Renderer *self, unsigned prims
+@@ -9447,7 +14137,7 @@ static BufferVertexVec * renderer_select_pipeline(Renderer *self, unsigned prims
     {
        { unsigned i; for (i = 0; i < prims; i++) {
           PrimitiveInfo _pi = primitive_info_make(PrimitiveInfoVec_size(&self->queue.opaque_scissor), scissor, hd_texture,
@@ -13200,7 +13390,7 @@ index 0442a38..97081ab 100644
           PrimitiveInfoVec_push(&self->queue.opaque_scissor, &_pi);
        } }
        return &self->queue.opaque;
-@@ -9582,6 +14082,525 @@ static void renderer_draw_line(Renderer *self, const Vertex *vertices)
+@@ -9582,6 +14272,525 @@ static void renderer_draw_line(Renderer *self, const Vertex *vertices)
     renderer_draw_quad(self, vert);
  }
  
@@ -13726,7 +13916,7 @@ index 0442a38..97081ab 100644
  static void renderer_draw_triangle(Renderer *self, const Vertex *vertices)
  {
     HdTextureHandle hd_texture_index;
-@@ -9589,25 +14608,34 @@ static void renderer_draw_triangle(Renderer *self, const Vertex *vertices)
+@@ -9589,25 +14798,34 @@ static void renderer_draw_triangle(Renderer *self, const Vertex *vertices)
     if (!self->render_state.draw_rect.width || !self->render_state.draw_rect.height)
        return;
  
@@ -13765,7 +13955,7 @@ index 0442a38..97081ab 100644
     {
        if (filtering)
           filtering = !renderer_get_filer_exclude(self, FilterExcludeOpaqueAndSemiTrans);
-@@ -9624,15 +14652,16 @@ static void renderer_draw_triangle(Renderer *self, const Vertex *vertices)
+@@ -9624,15 +14842,16 @@ static void renderer_draw_triangle(Renderer *self, const Vertex *vertices)
                                                 self->render_state.native_color,
                                                 filtering,
                                                 scaled_read,
@@ -13788,7 +13978,7 @@ index 0442a38..97081ab 100644
     }
     }
     }
-@@ -9645,7 +14674,7 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
+@@ -9645,7 +14864,7 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
     if (!self->render_state.draw_rect.width || !self->render_state.draw_rect.height)
        return;
  
@@ -13797,7 +13987,7 @@ index 0442a38..97081ab 100644
  
     /* build_attribs may flush the queues, thus calling reset_queue and
      * invalidating any pre-existing HdTextureHandle. self->tracker.no_hd_texture
-@@ -9657,11 +14686,16 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
+@@ -9657,11 +14876,16 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
     hd_texture_index = hd_handle_make_none();
     { bool filtering = false;
     bool scaled_read = false;
@@ -13816,7 +14006,7 @@ index 0442a38..97081ab 100644
  
     if (out)
     {
-@@ -9671,9 +14705,13 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
+@@ -9671,9 +14895,13 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
        BufferVertexVec_push(out, &vert[3]);
        BufferVertexVec_push(out, &vert[2]);
        BufferVertexVec_push(out, &vert[1]);
@@ -13831,7 +14021,7 @@ index 0442a38..97081ab 100644
     {
        if (filtering)
           filtering = !renderer_get_filer_exclude(self, FilterExcludeOpaqueAndSemiTrans);
-@@ -9685,8 +14723,10 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
+@@ -9685,8 +14913,10 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
           self->render_state.native_color,
           filtering,
           scaled_read,
@@ -13843,7 +14033,7 @@ index 0442a38..97081ab 100644
        BufferVertexVec_push(&self->queue.semi_transparent, &vert[0]);
        BufferVertexVec_push(&self->queue.semi_transparent, &vert[1]);
        BufferVertexVec_push(&self->queue.semi_transparent, &vert[2]);
-@@ -9696,8 +14736,8 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
+@@ -9696,8 +14926,8 @@ static void renderer_draw_quad(Renderer *self, const Vertex *vertices)
        SemiTransparentStateVec_push(&self->queue.semi_transparent_state, &state);
        SemiTransparentStateVec_push(&self->queue.semi_transparent_state, &state);
  
@@ -13854,7 +14044,7 @@ index 0442a38..97081ab 100644
        }
     }
     }
-@@ -9711,7 +14751,7 @@ static void renderer_clear_quad(Renderer *self,
+@@ -9711,7 +14941,7 @@ static void renderer_clear_quad(Renderer *self,
  {
     float z;
     TextureMode old;
@@ -13863,7 +14053,7 @@ index 0442a38..97081ab 100644
     old = fbatlas_set_texture_mode(&self->atlas, TextureMode_None);
     z   = renderer_allocate_depth(self, Domain_Unscaled, rect);
     fbatlas_set_texture_mode(&self->atlas, old);
-@@ -9737,14 +14777,15 @@ static void renderer_clear_quad(Renderer *self,
+@@ -9737,14 +14967,15 @@ static void renderer_clear_quad(Renderer *self,
     BufferVertexVec_push(&self->queue.opaque, &pos2);
     BufferVertexVec_push(&self->queue.opaque, &pos1);
     {
@@ -13881,7 +14071,7 @@ index 0442a38..97081ab 100644
     if (candidate)
        {
           ClearCandidate _vpush = { *rect, fb_color, z };
-@@ -9811,34 +14852,199 @@ static void renderer_preserve_palette(Renderer *self,
+@@ -9811,34 +15042,202 @@ static void renderer_preserve_palette(Renderer *self,
           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
  }
  
@@ -14024,6 +14214,8 @@ index 0442a38..97081ab 100644
           ih_get(&self->scaled_read_snapshot);
 +   if (!dst)
 +      return;
++   if (self->msaa == 1u)
++      self->scaled_read_snapshot_idle_frames = 0u;
  
 -   renderer_flush_blits(self);
 -   renderer_flush_resolves(self);
@@ -14063,6 +14255,7 @@ index 0442a38..97081ab 100644
 +
 +   if (need_fb_src)
 +   {
++      self->scaled_fb_idle_frames = 0u;
 +      commandbuffer_image_barrier(cbh_get(&self->cmd), src,
 +            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
 +            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
@@ -14094,7 +14287,7 @@ index 0442a38..97081ab 100644
     commandbuffer_image_barrier(cbh_get(&self->cmd), dst,
           VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-@@ -9851,7 +15057,7 @@ static void renderer_snapshot_scaled_texture_reads(Renderer *self)
+@@ -9851,7 +15250,7 @@ static void renderer_snapshot_scaled_texture_reads(Renderer *self)
     for (i = 0; i < Rect2DVec_size(&self->queue.scaled_texture_reads); i++)
     {
        const VkRect2D *rect = Rect2DVec_at(&self->queue.scaled_texture_reads, i);
@@ -14103,7 +14296,7 @@ index 0442a38..97081ab 100644
           rect->offset.x * (int32_t)self->scaling,
           rect->offset.y * (int32_t)self->scaling, 0
        };
-@@ -9862,42 +15068,947 @@ static void renderer_snapshot_scaled_texture_reads(Renderer *self)
+@@ -9862,42 +15261,947 @@ static void renderer_snapshot_scaled_texture_reads(Renderer *self)
  
        if (self->msaa > 1)
           commandbuffer_resolve_image(cbh_get(&self->cmd),
@@ -15069,7 +15262,7 @@ index 0442a38..97081ab 100644
     info.num_color_attachments = 1;
     info.store_attachments = 1 << 0;
     info.op_flags = RENDER_PASS_OP_CLEAR_DEPTH_STENCIL_BIT;
-@@ -9907,8 +16018,6 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
+@@ -9907,8 +16211,6 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
     info.subpasses = &subpass;
     subpass.num_color_attachments = 1;
  
@@ -15078,7 +15271,7 @@ index 0442a38..97081ab 100644
     subpass.color_attachments[0] = 0;
     if (self->render_pass_is_feedback)
     {
-@@ -9922,14 +16031,79 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
+@@ -9922,14 +16224,79 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
        fbcolor_to_rgba32f(info.clear_color[0].float32, clear_candidate->color);
        info.clear_attachments = 1 << 0;
     }
@@ -15162,7 +15355,7 @@ index 0442a38..97081ab 100644
  
     /* The primitives in this pass may sample the scaled framebuffer as a texture
      * (scaled_read: a primitive that textures from previously-rendered content),
-@@ -9941,18 +16115,65 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
+@@ -9941,18 +16308,65 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
      * STORAGE_WRITE). Order the compute writes before the pass reads them. One
      * memory barrier per render-pass flush; the GENERAL->GENERAL layout is
      * unchanged so no decompress/transition cost is incurred. */
@@ -15236,7 +15429,7 @@ index 0442a38..97081ab 100644
     renderer_render_opaque_primitives(self);
     renderer_render_opaque_texture_primitives(self);
     renderer_render_semi_transparent_opaque_texture_primitives(self);
-@@ -9960,35 +16181,86 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
+@@ -9960,35 +16374,97 @@ static void renderer_flush_render_pass(Renderer *self, const TTRect *rect)
  
     commandbuffer_end_render_pass(cbh_get(&self->cmd));
  
@@ -15250,6 +15443,7 @@ index 0442a38..97081ab 100644
 +   if (use_redirect)
 +   {
 +      struct RedirectSlot *slot = &self->redirect_slots[target_slot];
++      slot->idle_frames = 0u;
 +      commandbuffer_image_barrier(cbh_get(&self->cmd), ih_get(&slot->target),
 +            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
 +            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
@@ -15283,6 +15477,7 @@ index 0442a38..97081ab 100644
 +   }
 +   else
 +   {
++      self->scaled_fb_idle_frames = 0u;
 +      /* Render passes are implicitly synchronized. */
 +      commandbuffer_image_barrier(cbh_get(&self->cmd), self->msaa > 1 ? ih_get(&self->scaled_framebuffer_msaa) : ih_get(&self->scaled_framebuffer),
 +            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
@@ -15307,16 +15502,25 @@ index 0442a38..97081ab 100644
 -      return image_get_view(ih_get(&self->scaled_read_snapshot));
 +   {
 +      if (!self->pass_scaled_read_from_fb && ih_is_valid(&self->scaled_read_snapshot))
++      {
++         self->scaled_read_snapshot_idle_frames = 0u;
 +         return image_get_view(ih_get(&self->scaled_read_snapshot));
++      }
 +      if (imageview_vec_size(&self->scaled_views) > 0)
++      {
++         self->scaled_fb_idle_frames = 0u;
 +         return iv_get(imageview_vec_at(&self->scaled_views, 0));
++      }
 +      return image_get_view(ih_get(&self->framebuffer));
 +   }
     if (self->scaling > 1 || self->msaa == 1)
 -      return iv_get(imageview_vec_at(&self->scaled_views, 0));
 +   {
 +      if (imageview_vec_size(&self->scaled_views) > 0)
++      {
++         self->scaled_fb_idle_frames = 0u;
 +         return iv_get(imageview_vec_at(&self->scaled_views, 0));
++      }
 +      return image_get_view(ih_get(&self->framebuffer));
 +   }
     return image_get_view(ih_get(&self->scaled_framebuffer_msaa));
@@ -15334,7 +15538,7 @@ index 0442a38..97081ab 100644
     else
        commandbuffer_set_texture_view_stock(cbh_get(&self->cmd), 0, 0, image_get_view(ih_get(&self->framebuffer)), StockSampler_NearestClamp);
     if (textured)
-@@ -10007,12 +16279,18 @@ static void renderer_dispatch_set_scaled_read_texture(Renderer *self,
+@@ -10007,12 +16483,18 @@ static void renderer_dispatch_set_scaled_read_texture(Renderer *self,
  static bool renderer_primitive_info_sort_gt(const PrimitiveInfo *a,
        const PrimitiveInfo *b)
  {
@@ -15353,7 +15557,7 @@ index 0442a38..97081ab 100644
     if (a->filtering != b->filtering)
        return a->filtering > b->filtering;
     if (hd_handle_ne(&a->hd_texture_index, &b->hd_texture_index))
-@@ -10038,54 +16316,111 @@ static void renderer_dispatch(Renderer *self,
+@@ -10038,54 +16520,111 @@ static void renderer_dispatch(Renderer *self,
        PrimitiveInfoVec *scissors,
        bool textured){
     unsigned to_draw;
@@ -15482,7 +15686,7 @@ index 0442a38..97081ab 100644
           commandbuffer_draw(cbh_get(&self->cmd), 3 * to_draw, 1, 3 * last_draw, 0);
           last_draw = i;
  
-@@ -10096,14 +16431,17 @@ static void renderer_dispatch(Renderer *self,
+@@ -10096,14 +16635,17 @@ static void renderer_dispatch(Renderer *self,
           if (hd_handle_ne(&(*PrimitiveInfoVec_at(scissors, i)).hd_texture_index, &hd_texture)) {
              hd_texture = (*PrimitiveInfoVec_at(scissors, i)).hd_texture_index;
              renderer_hd_texture_uniforms(self, hd_texture);
@@ -15502,7 +15706,7 @@ index 0442a38..97081ab 100644
           }
           if ((*PrimitiveInfoVec_at(scissors, i)).shift != shift) {
              shift = (*PrimitiveInfoVec_at(scissors, i)).shift;
-@@ -10113,14 +16451,18 @@ static void renderer_dispatch(Renderer *self,
+@@ -10113,14 +16655,18 @@ static void renderer_dispatch(Renderer *self,
              offset_uv = (*PrimitiveInfoVec_at(scissors, i)).offset_uv;
              commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_OffsetUV, (int)offset_uv);
           }
@@ -15522,7 +15726,7 @@ index 0442a38..97081ab 100644
  }
  
  static void renderer_render_opaque_primitives(Renderer *self){
-@@ -10156,20 +16498,20 @@ static void renderer_hd_texture_uniforms(Renderer *self,
+@@ -10156,20 +16702,20 @@ static void renderer_hd_texture_uniforms(Renderer *self,
        int32_t texel_rect_width;
        int32_t texel_rect_height;
     };
@@ -15551,7 +15755,7 @@ index 0442a38..97081ab 100644
     if (hd_img)
        image_release_reference(hd_img);
     hd.texture = NULL;
-@@ -10239,6 +16581,7 @@ static bool renderer_semi_trans_batch_wants_sub_floor(const Renderer *self,
+@@ -10239,6 +16785,7 @@ static bool renderer_semi_trans_batch_wants_sub_floor(const Renderer *self,
   * re-set by the next renderer_semi_transparent_set_state call. */
  static void renderer_emit_sub_floor(Renderer *self, unsigned first_vertex)
  {
@@ -15559,7 +15763,7 @@ index 0442a38..97081ab 100644
     commandbuffer_set_program(cbh_get(&self->cmd), self->pipelines.flat_floor);
     commandbuffer_set_blend_enable(cbh_get(&self->cmd), true);
     commandbuffer_set_blend_op(cbh_get(&self->cmd), VK_BLEND_OP_MAX, VK_BLEND_OP_MAX);
-@@ -10262,7 +16605,9 @@ static void renderer_emit_sub_floor(Renderer *self, unsigned first_vertex)
+@@ -10262,7 +16809,9 @@ static void renderer_emit_sub_floor(Renderer *self, unsigned first_vertex)
  static void renderer_emit_sub_ceiling(Renderer *self, const SemiTransparentState *state,
        unsigned first_prim, unsigned count)
  {
@@ -15570,7 +15774,7 @@ index 0442a38..97081ab 100644
        ? (state->scaled_read ? self->pipelines.textured_ceiling_scaled : self->pipelines.textured_ceiling_unscaled)
        : self->pipelines.flat_ceiling;
     commandbuffer_set_program(cbh_get(&self->cmd), prog);
-@@ -10276,6 +16621,45 @@ static void renderer_emit_sub_ceiling(Renderer *self, const SemiTransparentState
+@@ -10276,6 +16825,45 @@ static void renderer_emit_sub_ceiling(Renderer *self, const SemiTransparentState
     commandbuffer_set_specialization_constant_mask(cbh_get(&self->cmd), -1);
  }
  
@@ -15616,7 +15820,7 @@ index 0442a38..97081ab 100644
  static void renderer_render_semi_transparent_primitives(Renderer *self){
     SemiTransparentState last_state;
     unsigned to_draw;
-@@ -10348,27 +16732,39 @@ static void renderer_render_semi_transparent_primitives(Renderer *self){
+@@ -10348,27 +16936,39 @@ static void renderer_render_semi_transparent_primitives(Renderer *self){
     renderer_semi_transparent_set_state(self, &last_state);
  
     /* These pixels are blended, so we have to render them in-order.
@@ -15673,7 +15877,7 @@ index 0442a38..97081ab 100644
           if (renderer_semi_trans_batch_wants_sub_floor(self, &last_state))
              renderer_emit_sub_ceiling(self, &last_state, last_draw_offset, to_draw);
           commandbuffer_draw(cbh_get(&self->cmd), to_draw * 3, 1, last_draw_offset * 3, 0);
-@@ -10378,7 +16774,7 @@ static void renderer_render_semi_transparent_primitives(Renderer *self){
+@@ -10378,7 +16978,7 @@ static void renderer_render_semi_transparent_primitives(Renderer *self){
              renderer_emit_sub_floor(self, nverts);
           last_draw_offset = i;
  
@@ -15682,7 +15886,7 @@ index 0442a38..97081ab 100644
           renderer_semi_transparent_set_state(self, &last_state);
        }
     } }
-@@ -10410,6 +16806,49 @@ static void renderer_flush_blit(Renderer *self,
+@@ -10410,6 +17010,49 @@ static void renderer_flush_blit(Renderer *self,
  
     if (scaled)
     {
@@ -15732,7 +15936,7 @@ index 0442a38..97081ab 100644
        if (self->msaa > 1)
        {
           commandbuffer_set_storage_texture(cbh_get(&self->cmd), 0, 0, image_get_view(ih_get(&self->scaled_framebuffer_msaa)));
-@@ -10434,6 +16873,7 @@ static void renderer_flush_blit(Renderer *self,
+@@ -10434,6 +17077,7 @@ static void renderer_flush_blit(Renderer *self,
        void *ptr = commandbuffer_allocate_constant_data(cbh_get(&self->cmd), 1, 0, to_blit * sizeof(BlitInfo));
        memcpy(ptr, BlitInfoVec_data((struct BlitInfoVec *)infos) + i, to_blit * sizeof(BlitInfo));
        commandbuffer_dispatch(cbh_get(&self->cmd), scale, scale, to_blit);
@@ -15740,7 +15944,7 @@ index 0442a38..97081ab 100644
     } }
  }
  
-@@ -10443,10 +16883,6 @@ static void renderer_blit_vram(Renderer *self,
+@@ -10443,10 +17087,6 @@ static void renderer_blit_vram(Renderer *self,
     Domain domain;
     VK_ASSERT(dst->width == src->width);
     VK_ASSERT(dst->height == src->height);
@@ -15751,7 +15955,7 @@ index 0442a38..97081ab 100644
  
     /* Happens a lot in Square games for some reason. */
     if (rect_eq(dst, src))
-@@ -10460,9 +16896,55 @@ static void renderer_blit_vram(Renderer *self,
+@@ -10460,9 +17100,55 @@ static void renderer_blit_vram(Renderer *self,
        "renderer_blit_vram(self, dst={%i, %i, %i x %i}, src={%i, %i, %i x %i}).\n", dst->x, dst->y, dst->width, dst->height, src->x, src->y, src->width, src->height
     );
  #endif
@@ -15808,7 +16012,7 @@ index 0442a38..97081ab 100644
     if (self->texture_tracking_enabled) {
        texture_tracker_blit(self->tracker, *dst, *src);
     }
-@@ -10488,9 +16970,16 @@ static void renderer_blit_vram(Renderer *self,
+@@ -10488,9 +17174,16 @@ static void renderer_blit_vram(Renderer *self,
           { src->x, src->y }, { dst->x, dst->y }, { dst->width, dst->height }, (int)(factor),
        };
        commandbuffer_push_constants(cbh_get(&self->cmd), &push, 0, sizeof(push));
@@ -15825,7 +16029,7 @@ index 0442a38..97081ab 100644
           if (self->msaa > 1)
           {
              commandbuffer_set_storage_texture(cbh_get(&self->cmd), 0, 0, image_get_view(ih_get(&self->scaled_framebuffer_msaa)));
-@@ -10514,6 +17003,7 @@ static void renderer_blit_vram(Renderer *self,
+@@ -10514,6 +17207,7 @@ static void renderer_blit_vram(Renderer *self,
                                         self->pipelines.blit_vram_cached_unscaled);
           commandbuffer_dispatch(cbh_get(&self->cmd), factor, factor, 1);
        }
@@ -15833,7 +16037,7 @@ index 0442a38..97081ab 100644
        /* LOG("Intersecting blit_vram, hitting slow path (src: %u, %u, dst: %u,
         * %u, size: %u, %u)\n", src.x, src.y, dst.x, dst.y, dst.width,
         * dst.height); */
-@@ -10523,18 +17013,190 @@ static void renderer_blit_vram(Renderer *self,
+@@ -10523,18 +17217,190 @@ static void renderer_blit_vram(Renderer *self,
     {
        if (domain == Domain_Scaled)
        {
@@ -16036,7 +16240,7 @@ index 0442a38..97081ab 100644
        }
        else
        {
-@@ -10765,17 +17427,110 @@ static TTGpuBackend vk_tt_make_backend(Renderer *self)
+@@ -10765,17 +17631,110 @@ static TTGpuBackend vk_tt_make_backend(Renderer *self)
     return vt;
  }
  
@@ -16151,7 +16355,7 @@ index 0442a38..97081ab 100644
     { BufferCreateInfo buffer_create_info;
     buffer_create_info.domain = BufferDomain_Host;
     buffer_create_info.size = size;
-@@ -10793,6 +17548,7 @@ static BufferHandle renderer_copy_cpu_to_vram(Renderer *self, const TTRect *rect
+@@ -10793,6 +17752,7 @@ static BufferHandle renderer_copy_cpu_to_vram(Renderer *self, const TTRect *rect
     };
  
     renderer_ensure_command_buffer(self);
@@ -16159,7 +16363,7 @@ index 0442a38..97081ab 100644
     commandbuffer_set_program(cbh_get(&self->cmd), self->render_state.mask_test ? self->pipelines.copy_to_vram_masked : self->pipelines.copy_to_vram);
     commandbuffer_set_storage_texture(cbh_get(&self->cmd), 0, 0, image_get_view(ih_get(&self->framebuffer)));
  
-@@ -10813,6 +17569,7 @@ static BufferHandle renderer_copy_cpu_to_vram(Renderer *self, const TTRect *rect
+@@ -10813,6 +17773,7 @@ static BufferHandle renderer_copy_cpu_to_vram(Renderer *self, const TTRect *rect
           { struct Push push = { small_rect, 0, self->render_state.force_mask_bit ? 0x8000u : 0u };
           commandbuffer_push_constants(cbh_get(&self->cmd), &push, 0, sizeof(push));
           commandbuffer_dispatch(cbh_get(&self->cmd), (small_rect.width + 7) >> 3, (small_rect.height + 7) >> 3, 1);
@@ -16167,7 +16371,7 @@ index 0442a38..97081ab 100644
           bvh_reset(&view);
           }
           }
-@@ -10833,6 +17590,7 @@ static BufferHandle renderer_copy_cpu_to_vram(Renderer *self, const TTRect *rect
+@@ -10833,6 +17794,7 @@ static BufferHandle renderer_copy_cpu_to_vram(Renderer *self, const TTRect *rect
  
        /* TODO: Batch up work. */
        commandbuffer_dispatch(cbh_get(&self->cmd), (rect->width + 7) >> 3, (rect->height + 7) >> 3, 1);
@@ -16175,7 +16379,7 @@ index 0442a38..97081ab 100644
        bvh_reset(&view);
        }
     }
-@@ -10848,18 +17606,25 @@ static void renderer_fini(Renderer *self)
+@@ -10848,18 +17810,25 @@ static void renderer_fini(Renderer *self)
     renderer_flush(self);
     texture_tracker_free(self->tracker); /* heap tracker: explicit teardown */
     self->tracker = NULL;
@@ -16203,7 +16407,7 @@ index 0442a38..97081ab 100644
     /* Analog path intermediates. These are recreated every frame, so ih_move
      * drops the previous one and nothing accumulates while running - but this
      * list is what releases the last set, and it is maintained by hand. */
-@@ -10869,6 +17634,11 @@ static void renderer_fini(Renderer *self)
+@@ -10869,6 +17838,11 @@ static void renderer_fini(Renderer *self)
     ih_reset(&self->analog_dec);
     ih_reset(&self->analog_rgb);
     ih_reset(&self->analog_out);
@@ -16215,7 +16419,7 @@ index 0442a38..97081ab 100644
     bh_reset(&self->quad);
     imageview_vec_destroy(&self->scaled_views); /* release scaled image views (was member teardown) */
     /* Free the per-frame draw-self->queue arrays (POD_VEC backing storage). */
-@@ -10889,6 +17659,8 @@ static void renderer_fini(Renderer *self)
+@@ -10889,6 +17863,8 @@ static void renderer_fini(Renderer *self)
     BlitInfoVec_free_storage(&self->queue.unscaled_masked_blits);
     Rect2DVec_free_storage(&self->queue.scissors);
     ClearCandidateVec_free_storage(&self->queue.clear_candidates);
@@ -16224,7 +16428,7 @@ index 0442a38..97081ab 100644
  }
  
  static bool renderer_is_valid(const Renderer *self) { return self->valid; }
-@@ -10916,8 +17688,32 @@ static void renderer_reset_queue(Renderer *self)
+@@ -10916,8 +17892,32 @@ static void renderer_reset_queue(Renderer *self)
     PrimitiveInfoVec_clear(&self->queue.semi_transparent_opaque_scissor);
     ClearCandidateVec_clear(&self->queue.clear_candidates);
     Rect2DVec_clear(&self->queue.scaled_texture_reads);
@@ -16257,7 +16461,7 @@ index 0442a38..97081ab 100644
  
     renderer_reset_scissor_queue(self);
  
-@@ -10930,7 +17726,7 @@ static void renderer_semi_transparent_set_state(Renderer *self,
+@@ -10930,7 +17930,7 @@ static void renderer_semi_transparent_set_state(Renderer *self,
        const SemiTransparentState *state){
     if (state->scaled_read)
        commandbuffer_set_texture_view_stock(cbh_get(&self->cmd), 0, 0,
@@ -16266,7 +16470,7 @@ index 0442a38..97081ab 100644
     else
        commandbuffer_set_texture_view_stock(cbh_get(&self->cmd), 0, 0, image_get_view(ih_get(&self->framebuffer)), StockSampler_NearestClamp);
     renderer_hd_texture_uniforms(self, state->hd_texture_index);
-@@ -10955,6 +17751,16 @@ static void renderer_semi_transparent_set_state(Renderer *self,
+@@ -10955,6 +17955,16 @@ static void renderer_semi_transparent_set_state(Renderer *self,
      * everywhere else. 1 = check-mask (historical behaviour), 0 = the routed
      * non-masked subtractive case. */
     commandbuffer_set_specialization_constant(cbh_get(&self->cmd), SpecConstIndex_MaskTest, state->masked ? 1 : 0);
@@ -16283,7 +16487,7 @@ index 0442a38..97081ab 100644
  
     if (state->scissor_index < 0)
        commandbuffer_set_scissor(cbh_get(&self->cmd), &self->queue.default_scissor);
-@@ -12439,7 +19245,7 @@ static void alloc_init(struct Allocator *self)
+@@ -12439,7 +19449,7 @@ static void alloc_init(struct Allocator *self)
     self->global_allocator = NULL;
     self->memory_type = 0;
  
@@ -16292,7 +16496,7 @@ index 0442a38..97081ab 100644
        classallocator_set_parent(&self->classes[i], &self->classes[i + 1]);
  
     classallocator_set_tiling_mask(alloc_get_class_allocator(self, MEMORY_CLASS_SMALL), ~0u);
-@@ -12450,10 +19256,13 @@ static void alloc_init(struct Allocator *self)
+@@ -12450,10 +19460,13 @@ static void alloc_init(struct Allocator *self)
     classallocator_set_sub_block_size(alloc_get_class_allocator(self, MEMORY_CLASS_SMALL), 128);
     classallocator_set_sub_block_size(alloc_get_class_allocator(self, MEMORY_CLASS_MEDIUM), 128 * BLOCK_NUM_SUB_BLOCKS); /* 4K */
  
@@ -16308,7 +16512,7 @@ index 0442a38..97081ab 100644
  }
  
  /* Teardown counterpart to alloc_init. Each class allocator owns a MiniHeap
-@@ -12494,11 +19303,14 @@ static void deviceallocator_init(struct DeviceAllocator *self,
+@@ -12494,11 +19507,14 @@ static void deviceallocator_init(struct DeviceAllocator *self,
  }
  
  static bool deviceallocator_allocate_image_memory(struct DeviceAllocator *self, uint32_t size, uint32_t alignment, uint32_t memory_type,
@@ -16324,7 +16528,7 @@ index 0442a38..97081ab 100644
     { VkImageMemoryRequirementsInfo2KHR info = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2_KHR };
     info.image = image;
  
-@@ -12614,8 +19426,10 @@ static bool deviceallocator_allocate(struct DeviceAllocator *self, uint32_t size
+@@ -12614,8 +19630,10 @@ static bool deviceallocator_allocate(struct DeviceAllocator *self, uint32_t size
     bool host_visible;
     struct DeviceAllocatorHeap *heap = da_heap_vec_at(&self->heaps, self->mem_props.memoryTypes[memory_type].heapIndex);
  
@@ -16336,7 +16540,7 @@ index 0442a38..97081ab 100644
     { size_t i; for (i = 0; i < (size_t)da_alloc_vec_size(&heap->blocks); i++) {
        if (da_alloc_vec_at(&heap->blocks, (int)i)->size == size && da_alloc_vec_at(&heap->blocks, (int)i)->type == memory_type)
        {
-@@ -14066,6 +20880,11 @@ static uint32_t *stackalloc_u32_allocate_cleared(struct StackAllocatorU32 *a,
+@@ -14066,6 +21084,11 @@ static uint32_t *stackalloc_u32_allocate_cleared(struct StackAllocatorU32 *a,
           self->attachments[self->num_attachments++] = att;
        }
  
@@ -16348,7 +16552,7 @@ index 0442a38..97081ab 100644
        { VkFramebufferCreateInfo fb_info = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
        fb_info.renderPass = render_pass_get_render_pass(rp);
        fb_info.attachmentCount = num_views;
-@@ -14112,6 +20931,8 @@ static uint32_t *stackalloc_u32_allocate_cleared(struct StackAllocatorU32 *a,
+@@ -14112,6 +21135,8 @@ static uint32_t *stackalloc_u32_allocate_cleared(struct StackAllocatorU32 *a,
           hasher_u64(&h, info->depth_stencil->cookie_base.cookie);
  
        hasher_u32(&h, info->layer);
@@ -16357,7 +16561,7 @@ index 0442a38..97081ab 100644
  
        hash = hasher_get(&h);
  
-@@ -14201,6 +21022,9 @@ static VkOffset3D cb_add_offset(const VkOffset3D *a, const VkOffset3D *b)
+@@ -14201,6 +21226,9 @@ static VkOffset3D cb_add_offset(const VkOffset3D *a, const VkOffset3D *b)
        self->dirty_vbos  = 0;
        self->active_vbos = 0;
        self->is_compute  = true;
@@ -16367,7 +16571,7 @@ index 0442a38..97081ab 100644
        memset(&self->potential_static_state, 0, sizeof(self->potential_static_state));
  
        /* vbo_block/ubo_block are plain BufferBlock structs now; the old default
-@@ -14613,6 +21437,9 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -14613,6 +21641,9 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
  
        self->current_contents = contents;
        commandbuffer_begin_graphics(self);
@@ -16377,7 +16581,7 @@ index 0442a38..97081ab 100644
        }
     }
  
-@@ -14920,7 +21747,40 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -14920,7 +21951,40 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
        hasher_u64(&h, self->compatible_render_pass->intrusive_node.key);
        hasher_u32(&h, self->current_subpass);
        hasher_u64(&h, self->current_program->intrusive_node.key);
@@ -16419,7 +16623,7 @@ index 0442a38..97081ab 100644
  
        if (self->static_state.state.blend_enable)
        {
-@@ -14970,10 +21830,20 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -14970,10 +22034,20 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
           const VkPushConstantRange *range = &pipeline_layout_get_resource_layout(self->current_layout)->push_constant_range;
           if (range->stageFlags != 0)
           {
@@ -16440,7 +16644,7 @@ index 0442a38..97081ab 100644
           }
        }
     }
-@@ -15004,10 +21874,20 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -15004,10 +22078,20 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
           const VkPushConstantRange *range = &pipeline_layout_get_resource_layout(self->current_layout)->push_constant_range;
           if (range->stageFlags != 0)
           {
@@ -16461,7 +16665,7 @@ index 0442a38..97081ab 100644
           }
        }
  
-@@ -15079,6 +21959,11 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -15079,6 +22163,11 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
        VK_ASSERT(self->framebuffer);
        VK_ASSERT(rect->offset.x >= 0);
        VK_ASSERT(rect->offset.y >= 0);
@@ -16473,7 +16677,7 @@ index 0442a38..97081ab 100644
        self->scissor = *rect;
        commandbuffer_set_dirty(self, COMMAND_BUFFER_DIRTY_SCISSOR_BIT);
     }
-@@ -15089,6 +21974,8 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -15089,6 +22178,8 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
           VkDeviceSize range)
     {
        VK_ASSERT(offset + range <= VULKAN_PUSH_CONSTANT_SIZE);
@@ -16482,7 +16686,7 @@ index 0442a38..97081ab 100644
        memcpy(self->bindings.push_constant_data + offset, data, range);
        commandbuffer_set_dirty(self, COMMAND_BUFFER_DIRTY_PUSH_CONSTANTS_BIT);
     }
-@@ -15537,8 +22424,37 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -15537,8 +22628,37 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
           vkUpdateDescriptorSets(device_get_device(self->device), write_count, writes, 0, NULL);
        }
  
@@ -16522,7 +16726,7 @@ index 0442a38..97081ab 100644
     }
  
     static void commandbuffer_flush_descriptor_sets(struct CommandBuffer *self)
-@@ -16830,7 +23746,7 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
+@@ -16830,7 +23950,7 @@ static void fixup_src_stage(VkPipelineStageFlags *src_stages, bool fixup)
        deviceallocator_set_supports_dedicated_allocation(&self->managers.memory, self->ext.supports_dedicated);
        semaphoremanager_init(&self->managers.semaphore, self->device);
        fencemanager_init(&self->managers.fence, self->device);
@@ -16531,7 +16735,7 @@ index 0442a38..97081ab 100644
        bufferpool_init(&self->managers.ubo, self, 256 * 1024, max_((VkDeviceSize)16u, self->gpu_props.limits.minUniformBufferOffsetAlignment),
              VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     }
-@@ -17913,7 +24829,7 @@ static void device_next_frame_context(Device *self)
+@@ -17913,7 +25033,7 @@ static void device_next_frame_context(Device *self)
              int _bi;
              for (_bi = 0; _bi < da_alloc_vec_size(&heap->blocks); _bi++)
                 recycle_bytes += (uint64_t)da_alloc_vec_at(&heap->blocks, _bi)->size;
@@ -16540,7 +16744,7 @@ index 0442a38..97081ab 100644
              {
                 da_heap_garbage_collect(heap, self->device);
                 recycle_bytes = 0;
-@@ -18544,8 +25460,9 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -18544,8 +25664,9 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        if (info.mipLevels == 0)
           info.mipLevels = image_num_miplevels(&info.extent);
  
@@ -16552,7 +16756,7 @@ index 0442a38..97081ab 100644
  
        if (!device_image_format_is_supported(self, create_info->format, image_usage_to_features(info.usage), info.tiling))
        {
-@@ -18571,7 +25488,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -18571,7 +25692,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
  
        if (!deviceallocator_allocate_image_memory(&self->managers.memory, reqs.size, reqs.alignment, memory_type,
                 ALLOCATION_TILING_OPTIMAL,
@@ -16562,7 +16766,7 @@ index 0442a38..97081ab 100644
        {
           LOGE("Failed to allocate image memory (type %u, size: %u).\n", (unsigned)(memory_type), (unsigned)(reqs.size));
           image_resource_holder_fini(&holder);
-@@ -19075,26 +25993,17 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19075,26 +26197,17 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        { unsigned y; for (y = ybegin; y <= yend; y++)
           { unsigned x; for (x = xbegin; x <= xend; x++) (*fbatlas_info(self, x, y)) &= ~STATUS_TEXTURE_RENDERED; } }
        }
@@ -16594,7 +16798,7 @@ index 0442a38..97081ab 100644
     }
  
     static Domain fbatlas_blit_vram(FBAtlas *self,
-@@ -19135,11 +26044,21 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19135,11 +26248,21 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
           unsigned i_max = (dst_xend - dst_xbegin) < (src_xend - src_xbegin)
              ? (dst_xend - dst_xbegin) : (src_xend - src_xbegin);
           { unsigned j; for (j = 0; j <= j_max; j++) { unsigned i; for (i = 0; i <= i_max; i++) {
@@ -16619,7 +16823,7 @@ index 0442a38..97081ab 100644
              } } }
        }
  
-@@ -19240,12 +26159,21 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19240,12 +26363,21 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        shifted.x += self->renderpass.texture_offset_x;
        shifted.y += self->renderpass.texture_offset_y;
  
@@ -16644,7 +16848,7 @@ index 0442a38..97081ab 100644
        if (palette && read_palette)
           fbatlas_sync_domain(self, domain, &palette_rect);
  
-@@ -19257,8 +26185,25 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19257,8 +26389,25 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        }
  
        fbatlas_read_domain(self, domain, Stage_FragmentTexture, &shifted);
@@ -16672,7 +16876,7 @@ index 0442a38..97081ab 100644
        }
     }
  
-@@ -19271,6 +26216,11 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19271,6 +26420,11 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        unsigned xbegin;
        if (fbatlas_inside_render_pass(self, rect))
           fbatlas_flush_render_pass(self);
@@ -16684,7 +16888,7 @@ index 0442a38..97081ab 100644
  
        xbegin = rect->x / BLOCK_WIDTH;
        xend = (rect->x + rect->width - 1) / BLOCK_WIDTH;
-@@ -19329,6 +26279,7 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19329,6 +26483,7 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        { unsigned y; for (y = ybegin; y <= yend; y++)
           { unsigned x; for (x = xbegin; x <= xend; x++) (*fbatlas_info(self, x, y)) = ((*fbatlas_info(self, x, y)) & ~STATUS_OWNERSHIP_MASK) | resolve_domains; } }
  
@@ -16692,7 +16896,7 @@ index 0442a38..97081ab 100644
        return (write_domains & STATUS_FRAGMENT_SFB_READ) != 0;
        }
     }
-@@ -19396,6 +26347,11 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19396,6 +26551,11 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
  
        { unsigned y; for (y = ybegin; y <= yend; y++)
           { unsigned x; for (x = xbegin; x <= xend; x++) (*fbatlas_info(self, x, y)) |= resolve_domains; } }
@@ -16704,7 +16908,7 @@ index 0442a38..97081ab 100644
        }
     }
  
-@@ -19430,6 +26386,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19430,6 +26590,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        if ((bits & dirty_bits) == 0)
           return;
  
@@ -16713,7 +16917,7 @@ index 0442a38..97081ab 100644
        /* For scaled domain,
         * we need to blit from unscaled domain to scaled. */
        { unsigned hazard_domains;
-@@ -19506,6 +26464,29 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19506,6 +26668,29 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        }
     }
  
@@ -16743,7 +16947,7 @@ index 0442a38..97081ab 100644
     static bool fbatlas_inside_render_pass(FBAtlas *self, const TTRect *rect)
     {
        unsigned ybegin;
-@@ -19534,9 +26515,25 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19534,9 +26719,25 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        if (!self->renderpass.inside)
           return;
  
@@ -16772,7 +16976,7 @@ index 0442a38..97081ab 100644
  
        self->renderpass.inside = false;
        { const TTRect *rect = &self->renderpass.rect;
-@@ -19550,6 +26547,10 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19550,6 +26751,10 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        {
           uint32_t iter, bit;
           uint32_t pending = self->pending_fragment_write[i];
@@ -16783,7 +16987,7 @@ index 0442a38..97081ab 100644
           FOR_EACH_BIT(pending, iter, bit)
              self->fb_info[i * 32 + bit] |= STATUS_TEXTURE_RENDERED;
           self->pending_fragment_write[i] = 0;
-@@ -19559,7 +26560,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19559,7 +26764,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
  
     static void fbatlas_extend_render_pass(FBAtlas *self,
           const TTRect *rect,
@@ -16793,7 +16997,7 @@ index 0442a38..97081ab 100644
     {
        TTRect scissored_rect;
        bool scissor_invariant = !scissor || rect_contains(&self->renderpass.scissor, rect);
-@@ -19572,12 +26574,17 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19572,12 +26778,17 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        if (!self->renderpass.inside)
        {
           self->renderpass.rect = scissored_rect;
@@ -16812,7 +17016,7 @@ index 0442a38..97081ab 100644
           rect_extend_bounding_box(&self->renderpass.rect, &scissored_rect);
  
           /* Avoid sync/write domain flushing our own render pass. */
-@@ -19586,9 +26593,13 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19586,9 +26797,13 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
           /* If we cleared the screen and we created a clear candidate,
            * everything inside this render pass can be safely discarded. */
           if (!scissor && rect_eq(&scissored_rect, &self->renderpass.rect))
@@ -16827,7 +17031,7 @@ index 0442a38..97081ab 100644
           if (fbatlas_write_domain(self, Domain_Scaled, Stage_Fragment, &self->renderpass.rect))
           {
              /* If render pass was flushed here due to write-after-read hazards,
-@@ -19680,6 +26691,30 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19680,6 +26895,30 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        bool palette_retained = false;
        TTRect scissored = rect_scissor(rect, &self->renderpass.scissor);
  
@@ -16858,7 +17062,7 @@ index 0442a38..97081ab 100644
        switch (self->renderpass.texture_mode)
        {
           case TextureMode_Palette4bpp:
-@@ -19733,7 +26768,7 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19733,7 +26972,7 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
           }
        }
  
@@ -16867,7 +17071,7 @@ index 0442a38..97081ab 100644
        /* Extend may submit or discard the previous pass. Associate this
         * primitive only with the pass that will actually queue it. */
        fbatlas_mark_blocks(self->pending_fragment_write, &scissored);
-@@ -19755,7 +26790,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19755,7 +26994,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
           fbatlas_flush_render_pass(self);
  
        fbatlas_palette_preserve(self, rect);
@@ -16877,7 +17081,7 @@ index 0442a38..97081ab 100644
        /* GP0 fills ignore the draw-area scissor. */
        fbatlas_mark_blocks(self->pending_fragment_write, rect);
  
-@@ -19770,6 +26806,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19770,6 +27010,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        { unsigned y; for (y = ybegin; y <= yend; y++)
           { unsigned x; for (x = xbegin; x <= xend; x++) (*fbatlas_info(self, x, y)) &= ~STATUS_TEXTURE_RENDERED; } }
        }
@@ -16886,7 +17090,7 @@ index 0442a38..97081ab 100644
     }
  
     static void fbatlas_discard_render_pass(FBAtlas *self)
-@@ -19777,6 +26815,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19777,6 +27019,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
        self->renderpass.inside = false;
        memset(self->pending_fragment_write, 0,
              sizeof(self->pending_fragment_write));
@@ -16895,7 +17099,7 @@ index 0442a38..97081ab 100644
        renderer_reset_queue(self->listener);
     }
  
-@@ -19805,6 +26845,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
+@@ -19805,6 +27049,8 @@ static void image_resource_holder_fini(struct ImageResourceHolder *self)
  
        { unsigned _i; for (_i = 0; _i < NUM_BLOCKS_X * NUM_BLOCKS_Y; _i++)
           self->fb_info[_i] &= ~domains; }
@@ -16904,7 +17108,7 @@ index 0442a38..97081ab 100644
     }
  
     static void fbatlas_pipeline_barrier(FBAtlas *self, StatusFlags domains)
-@@ -19924,6 +26966,19 @@ static ScanoutHandleVec scanout_handles;
+@@ -19924,6 +27170,19 @@ static ScanoutHandleVec scanout_handles;
  static SaveState save_state;
  static bool inside_frame;
  static bool has_software_fb;
@@ -16924,7 +17128,7 @@ index 0442a38..97081ab 100644
  static bool scaled_uv_offset;
  static int filter_exclude_sprites;
  static int filter_exclude_2d_polygons;
-@@ -20161,6 +27216,7 @@ static void vk_context_destroy(void)
+@@ -20161,6 +27420,7 @@ static void vk_context_destroy(void)
      * prepare_frame started no longer has valid per-frame state. Clear the flag
      * so a finalize_frame arriving after the rebuild skips the present instead
      * of operating on the freshly-rebuilt-but-not-yet-started context. */
@@ -16932,7 +17136,7 @@ index 0442a38..97081ab 100644
     inside_frame = false;
  
     savestate_destroy(&save_state);
-@@ -20178,6 +27234,10 @@ static void vk_context_destroy(void)
+@@ -20178,6 +27438,10 @@ static void vk_context_destroy(void)
     renderer = NULL;
     device = NULL;
     context = NULL;
@@ -16943,7 +17147,7 @@ index 0442a38..97081ab 100644
  
     /* Free the deferred-op storage. The earlier defer queue
      * never cleared on destroy, which meant any ops queued in the
-@@ -20313,13 +27373,34 @@ void rhi_vulkan_refresh_variables(void)
+@@ -20313,13 +27577,34 @@ void rhi_vulkan_refresh_variables(void)
     unsigned old_scaling;
     struct retro_variable var = {0};
  
@@ -16978,7 +17182,7 @@ index 0442a38..97081ab 100644
     }
     else
        /* If 'BEETLE_OPT(renderer_software_fb)' option is not found, then
-@@ -20599,6 +27680,16 @@ void rhi_vulkan_refresh_variables(void)
+@@ -20599,6 +27884,16 @@ void rhi_vulkan_refresh_variables(void)
     option_display.key = BEETLE_OPT(replace_textures);
     environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &option_display);
  
@@ -16995,7 +17199,7 @@ index 0442a38..97081ab 100644
     var.key = BEETLE_OPT(frame_duping);
     if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
     {
-@@ -20713,6 +27804,7 @@ void rhi_vulkan_prepare_frame(void)
+@@ -20713,6 +28008,7 @@ void rhi_vulkan_prepare_frame(void)
     inside_frame = true;
     device_flush_frame_nolock(device);
     vulkan->wait_sync_index(vulkan->handle);
@@ -17003,7 +17207,7 @@ index 0442a38..97081ab 100644
     ensure_sync_index_resources();
     device_next_frame_context(device);
  
-@@ -20721,6 +27813,20 @@ void rhi_vulkan_prepare_frame(void)
+@@ -20721,6 +28017,20 @@ void rhi_vulkan_prepare_frame(void)
     if (renderer == NULL)
        return;
  
@@ -17024,7 +17228,7 @@ index 0442a38..97081ab 100644
     renderer->scaled_uv_offset = scaled_uv_offset;
     renderer->primitive_filter_mode = (FilterMode)(filter_mode);
     renderer->sprite_filter_exclude = (FilterExclude)(filter_exclude_sprites);
-@@ -20764,14 +27870,26 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+@@ -20764,14 +28074,26 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
     if (!inside_frame)
        return;
  
@@ -17052,7 +17256,7 @@ index 0442a38..97081ab 100644
        video_refresh_cb(NULL, prev_frame_width, prev_frame_height, 0);
  
        inside_frame = false;
-@@ -20823,7 +27941,23 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+@@ -20823,7 +28145,23 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
     else
        renderer->render_state.scanout_mdec_filter = ScanoutFilter_None;
  
@@ -17076,7 +17280,7 @@ index 0442a38..97081ab 100644
     index = vulkan->get_sync_index(vulkan->handle);
  
     /* The swapchain may have been recreated since prepare_frame ran this
-@@ -20859,20 +27993,25 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+@@ -20859,20 +28197,25 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
     image->create_info.components.r                    = VK_COMPONENT_SWIZZLE_R;
     image->create_info.components.g                    = VK_COMPONENT_SWIZZLE_G;
     image->create_info.components.b                    = VK_COMPONENT_SWIZZLE_B;
@@ -17106,7 +17310,7 @@ index 0442a38..97081ab 100644
        static int dump_n;
        if (++dump_n == 100)
        {
-@@ -20890,13 +28029,13 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+@@ -20890,13 +28233,13 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
           { VkOffset3D o = { 0, 0, 0 };
             VkExtent3D e = { w, h, 1 };
             commandbuffer_image_barrier(cbh_get(&c), ih_get(&scanout),
@@ -17122,7 +17326,7 @@ index 0442a38..97081ab 100644
                   VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
                   VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT); }
           device_submit(renderer->device, &c, NULL, 0, NULL);
-@@ -20909,13 +28048,39 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
+@@ -20909,13 +28252,39 @@ void rhi_vulkan_finalize_frame(const void *fb, unsigned width,
           bh_reset(&buf);
        }
     }
@@ -17166,7 +17370,7 @@ index 0442a38..97081ab 100644
     }
  }
  
-@@ -21128,6 +28293,8 @@ void rhi_vulkan_push_triangle(
+@@ -21128,6 +28497,8 @@ void rhi_vulkan_push_triangle(
  {
     if (!renderer)
        return;
@@ -17175,7 +17379,7 @@ index 0442a38..97081ab 100644
  
     renderer->render_state.texture_color_modulate = texture_blend_mode == 2;
     renderer->render_state.primitive_dither = dither;
-@@ -21179,6 +28346,8 @@ void rhi_vulkan_push_quad(
+@@ -21179,6 +28550,8 @@ void rhi_vulkan_push_quad(
  {
     if (!renderer)
        return;
@@ -17184,7 +17388,7 @@ index 0442a38..97081ab 100644
  
     renderer->render_state.texture_color_modulate = texture_blend_mode == 2;
     renderer->render_state.primitive_dither = dither;
-@@ -21223,6 +28392,8 @@ void rhi_vulkan_push_line(
+@@ -21223,6 +28596,8 @@ void rhi_vulkan_push_line(
  {
     if (!renderer)
        return;
@@ -17193,7 +17397,7 @@ index 0442a38..97081ab 100644
  
     renderer->render_state.texture_mode = TextureMode_None;
     fbatlas_set_texture_mode(&renderer->atlas, TextureMode_None);
-@@ -21243,31 +28414,19 @@ void rhi_vulkan_push_line(
+@@ -21243,31 +28618,19 @@ void rhi_vulkan_push_line(
     }
  }
  
@@ -17229,7 +17433,7 @@ index 0442a38..97081ab 100644
  
        /* The row loop has two independent invariants: x-wrap (dual_copy)
         * and y-wrap. Both are determined entirely by (x, y, w, h) before
-@@ -21326,6 +28485,7 @@ void rhi_vulkan_load_image(
+@@ -21326,6 +28689,7 @@ void rhi_vulkan_load_image(
           }
        }
        device_unmap_host_buffer(renderer->device, bh_get(&handle), MEMORY_ACCESS_WRITE_BIT);
@@ -17237,7 +17441,7 @@ index 0442a38..97081ab 100644
  
        /* This is called on state loading. */
        if (!inside_frame)
-@@ -21338,12 +28498,144 @@ void rhi_vulkan_load_image(
+@@ -21338,12 +28702,144 @@ void rhi_vulkan_load_image(
     }
  }
  
@@ -17382,7 +17586,7 @@ index 0442a38..97081ab 100644
     {
        TTRect _r = { x, y, w, h };
        renderer_copy_vram_to_cpu_synchronous(renderer, &_r, vram);
-@@ -21357,8 +28649,12 @@ void rhi_vulkan_fill_rect(uint32_t color,
+@@ -21357,8 +28853,12 @@ void rhi_vulkan_fill_rect(uint32_t color,
  {
     if (renderer)
     {
@@ -17397,7 +17601,7 @@ index 0442a38..97081ab 100644
     }
  }
  
-@@ -21369,6 +28665,8 @@ void rhi_vulkan_copy_rect(uint16_t src_x, uint16_t src_y,
+@@ -21369,6 +28869,8 @@ void rhi_vulkan_copy_rect(uint16_t src_x, uint16_t src_y,
  {
     if (!renderer)
        return;
@@ -17406,7 +17610,7 @@ index 0442a38..97081ab 100644
     renderer->render_state.mask_test      = mask_test;
     renderer->render_state.force_mask_bit = set_mask;
     {
-@@ -21393,7 +28691,27 @@ void rhi_vulkan_toggle_display(bool status)
+@@ -21393,7 +28895,27 @@ void rhi_vulkan_toggle_display(bool status)
  
  bool rhi_vulkan_has_software_renderer(void)
  {
