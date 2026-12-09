@@ -272,7 +272,7 @@ class WithTheIdentityFile(unittest.TestCase):
             'dotnet/Gommon/content/LICENSE', 'dotnet/Open.Nat.V2/LICENSE', 'dotnet/Ryujinx.LibHac/LICENSE',
             'dotnet/System.IO.Hashing/THIRD-PARTY-NOTICES.TXT', 'System.IO.Hashing/LICENSE.TXT',
             'Humanizer/license.txt', 'RecyclableMemoryStream/LICENSE', 'NetCoreServer/LICENSE', 'MsgPack.Cli/LICENSE.txt',
-            'deko3d/LICENSE'))
+            'deko3d/LICENSE', 'iBuilder/LICENSE', 'spirv2air/LICENSE', 'SPIRV-Headers/LICENSE'))
         for path in legal.S2ARM_REQUIRED_NOTICES:
             with self.subTest(missing=path):
                 texts = {name: data for name, data in notice_files().items()

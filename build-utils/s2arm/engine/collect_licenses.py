@@ -126,6 +126,23 @@ PINNED_URLS = (
      'https://raw.githubusercontent.com/devkitPro/deko3d/373bfd43d8b2d805fa2eb7d406dbb823032df958/LICENSE',
      'a0b4cee8af79009481c8dd619bf51c1c909f92893b44c51e0b6dfb27fb7edd83', 853,
      '373bfd43d8b2d805fa2eb7d406dbb823032df958'),
+    ('iBuilder AIR translator v0.2.0 (Absenti/iBuilder, linked in libdsx.a)', 'MIT',
+     'iBuilder/LICENSE',
+     'https://raw.githubusercontent.com/Absenti/iBuilder/d7fd8bf677a78ba4e808c6ed28a470ce6d756c85/LICENSE',
+     '045df61c3d529500b47086ffcabbd066879ce42b468d3315fd1030b6252a0c47', 1064,
+     'd7fd8bf677a78ba4e808c6ed28a470ce6d756c85'),
+    ('spirv2air (vendored via Absenti/iBuilder v0.2.0, linked in libdsx.a)', 'BSD-3-Clause',
+     'spirv2air/LICENSE',
+     'https://raw.githubusercontent.com/Absenti/iBuilder/d7fd8bf677a78ba4e808c6ed28a470ce6d756c85/'
+     'crates/ibuilder-air/vendor/spirv2air/LICENSE',
+     'f39763d661e9c51fdbef4371d100c2c6e82225a5e8ad453f52ca50342cd5db9f', 1505,
+     'd7fd8bf677a78ba4e808c6ed28a470ce6d756c85'),
+    ('SPIRV-Headers grammar (via Absenti/iBuilder v0.2.0, generated spirv_grammar.gen.h in libdsx.a)', 'MIT',
+     'SPIRV-Headers/LICENSE',
+     'https://raw.githubusercontent.com/Absenti/iBuilder/d7fd8bf677a78ba4e808c6ed28a470ce6d756c85/'
+     'crates/ibuilder-air/spirv-grammar/LICENSE',
+     '2125d58eb8dac504b0873fa84c978e8fe3a572461c0213887acacd8299adcdc7', 1628,
+     'd7fd8bf677a78ba4e808c6ed28a470ce6d756c85'),
 )
 # The compiler's host package (runtime.<host>.Microsoft.DotNet.ILCompiler), collected when the build restored one.
 HOST_COMPILER = re.compile(r'runtime\.([a-z0-9][a-z0-9.-]*)\.microsoft\.dotnet\.ilcompiler')
