@@ -1383,7 +1383,9 @@ Lot direct 14 (9 décembre 2026) — optimisations de production ciblées d'apr�
   ajout de `FSOverride` (`AlphaTestAlways`, `ColorOutUnused`, `AlphaOutUnused`) et `FSResource` (`out_used_tex_mask`) sans modifier la mise en page ni `StructHash()` de `FSConfig`/`FramebufferConfig`, fusion de `LodFreeUnits` + `LodSingleLevelUnits` en un seul passage `TextureConfig::LodUnitsMask` mis en cache dans `RasterizerVulkan` (invalidation sur `dirty_regs.tex_units != 0`), extension de `TevFlatColor` à `lighting.disable`, `Texture0` `Disabled` et `Texture3` inactif ; évaluation statique `AlphaTestStatic` (`Always`/`Never`/`Dynamic` par registres + `TevFlatColor`) avant `GetFramebufferSurfaces` (débloque le HSR/Early-Z matériel et `PassCover` sur tests tautologiques, et saute entièrement sur CPU les dessins morts `alpha_test == Never`, `stencil == Never` sans écriture ou `depth == Never` sans modification stencil), canonisation dans `SyncDrawState()` du stencil sans effet (`Always` avec `write_mask == 0` ou `Keep`/`Keep`, sans écraser `dynamic_info.stencil_*` hors stencil actif) et de la profondeur sans effet (`Always` sans écriture → `depth_test_enable = false`), appel de `UseFragmentShader` avant `SyncTextureUnits` pour ne résoudre/lier que les unités dans `used_tex_mask` (et ignorer `Texture0` `Disabled`), et suppression dans `SyncUtilityTextures` de la branche morte `shadow_reading` (`shadow_buffer` set 2 binding 0 n'est déclaré qu'en `shadow_rendering`, les ombres d'éclairage lisent `tex[shadow_selector]` en set 1 ; unifie tous les dessins hors écriture d'ombre sur un unique descripteur nul réutilisé sans migration `EnsureShaderStorage()`).
 Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
 `rewindbox-jit.patch` (`patchSHA256` `80560688081979f443ef420b0c93d54eaab69b5a8ae2a4718391baf9187a77be`) et
-`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. En cours de compilation iOS (run `48283902618` sur `429170a36`, puis inclus dans le lot cumulatif 15 ci-dessous). Non mesuré sur iPhone.
+`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Le run iOS `48283902618` sur `429170a36` a échoué à la compilation
+(`vk_rasterizer.cpp:2288`, nom de champ `at.reference` au lieu de `at.ref`) ; corrigé et compilé/épinglé avec le lot
+cumulatif 14+15 ci-dessous (commit `1a990f45b`, run `48287365368`, collection `16274878825`). Non mesuré sur iPhone.
 
 Lot direct 15 (9 décembre 2026) — réduction de la surcharge CPU/encodage MoltenVK, déduplication PSO/mélange et pliage SPIR-V/VS :
 - cache MRU de pipelines sensible à `VK_EXT_extended_dynamic_state` (`renderer_vulkan/vk_shader_disk_cache.{h,cpp}`) :
@@ -1398,7 +1400,19 @@ Lot direct 15 (9 décembre 2026) — réduction de la surcharge CPU/encodage Mol
   sous `shaders_accurate_mul`, `MUL`, `MAD`, `DP3`, `DP4` et `DPH`/`DPHI` dont les deux opérandes désignent exactement le même registre et swizzle (au signe près, ex. `DP3 r, r` pour la normalisation de vecteurs) émettent directement `s1 * s2` / `dot(s1, s2)` (exact bit à bit sur tout flottant IEEE-754, jamais `0 * Inf`).
 Vérifié statiquement : `git apply --check` propre sur l'archive `2127.0-rc5` vierge, 0 octet CR, empreintes
 `rewindbox-jit.patch` (`patchSHA256` `6a54045b43d74d125c342beb1d2f7be092d8d6e71bce692ab89e29e5e071ba64`) et
-`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. En attente de compilation iOS (`libretro-cores.yml`). Non mesuré sur iPhone.
+`RewindBoxLibretroJit.h` (`84c59f24…`) contrôlées. Compilé pour iOS sur `Claude` (commit cumulatif lots 14+15
+`1a990f45b`, run [48287365368](https://github.com/TarbleFR/RewindBox/actions/runs/48287365368), `16m41s`, 0 erreur et
+0 avertissement compilateur dans `azahar-build.log`) et épinglé dans `COLLECTIONS` : collection **`16274878825`**
+(`LibretroCores-1a990f45b827dd9cba92d964e187f9565bc51d55`, `56 851 754` o, SHA-256
+`188bec4ba12797361365d81e04203f681592a95f54422593d0f0f668a23a3d23`), `azahar_libretro`
+`91806aed642818530be71b5c93785546d877077b33323e0b296b24ea6cbc5db4` (`17 630 520` o, Mach-O `arm64`, iOS `14.0.0`,
+interface JIT 1, `jitArenaBytes=134217728`, export `_rewindbox_libretro_jit_install`, 5/5 chaînes attendues,
+0 import interdit, 1 nouveau symbole indéfini `libc++.1.dylib` standard `std::string::compare`,
+`sourcePatchSha256` `6a54045b…`, validé par `libretro_source_collections.verify()`), 243/247 fichiers (dont
+`mednafen_psx_libretro` `6d18fbc9…` Beetle PSX SW lot 12 et `desmume_libretro` `d466d7e5…`) identiques octet pour
+octet à `16272596591` (embarque également Beetle PSX HW lot 17 `b260ab923` : `mednafen_psx_hw_libretro`
+`1861a1141d2775b360438699cbe5b2f70e500c0b05426188667995dd66cf4773`, `14 385 608` o, patch `73e8aa35…`, 0 erreur et
+0 avertissement dans `rhi_lib_vulkan.c`). Non livré en IPA, non mesuré sur iPhone.
 
 Pas encore vérifié :
 - sur iPhone : `folded` proche de `deferred`, `created` proche de 0 en course, `retained` non nul, image identique
