@@ -891,6 +891,22 @@ COLLECTIONS = {
                       name='LibretroCores-e1734f323b113aa0c46f44197c8931c28466cb6c', bytes=56888893,
                       sha256='fa7e072eba844e4f95ce2eb9a00667032563a73b55462a081d5c76983066e9f3',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW & SW lot 25 (cross-axis audit closure polish, native/beetle-psx at b9c5538d1,
+    # patch 6725efd6) + Azahar lot 17 (78a04bcca, preserved byte-identical):
+    # sets need_initial_barrier = true after full-framebuffer renderer_emit_sub_floor in
+    # renderer_render_semi_transparent_primitives (HDR non-multipass Vulkan Sync Validation safety before
+    # a subsequent screen-disjoint masked feedback draw), and moves rec_lwc2_ram_inline_ok ahead of
+    # !mirrors_mapped in rec_load LIGHTREC_IO_DIRECT so non-PGXP iOS LWC2 loads also take the zero-spill
+    # inline RAM path instead of rec_io; 0 warnings (outside upstream -Winitializer-overrides) across both
+    # cores; compared member by member with 16323605531, only mednafen_psx_hw_libretro (4a32dbbb...,
+    # 14 434 904 B, +0/-0 undefined symbols), mednafen_psx_libretro (bd69b46b..., 9 806 680 B, +0/-0
+    # undefined symbols), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ: azahar_libretro
+    # (da4df41a..., lot 17), desmume_libretro (d466d7e5...) and all 241 other files (243/247) are byte for
+    # byte identical.
+    16322989321: dict(run=48378300392, source='b9c5538d1228d37e684f4063904796b6aff20b7c',
+                      name='LibretroCores-b9c5538d1228d37e684f4063904796b6aff20b7c', bytes=56889152,
+                      sha256='e6db36e46cacd78ad558d2a8ea1b8f7757ec0961635dc0d07b21e5e956ccb287',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
