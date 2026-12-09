@@ -835,6 +835,22 @@ COLLECTIONS = {
                       name='LibretroCores-78a04bcca44d66b545dd97c47cd4f2c52965ba50', bytes=56877600,
                       sha256='e90867dabbd5d02ba8654995d73a534673611be1924963809097f6cfe4ce3323',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW lot 22 (Axe 1 deep optimization from IPA 905 segment 10 Crash Bandicoot PAL x16 capture,
+    # native/beetle-psx at 4b574ef7f, patch cd2a77c3) + Azahar lot 17 (78a04bcca, preserved byte-identical):
+    # passes exact sampled_vram to fbatlas_write_fragment/fbatlas_read_texture (fixing 1-word-wide 4bpp/8bpp
+    # texture window over-read across 8x8 VRAM blocks); extracts renderer_scan_uv_triangle and extends exact
+    # conservative dilated UV-triangle HSR/STP refinement to non-axis-aligned quads with canonical quad cache
+    # key (1024-entry alpha/tri caches, area cap 16384) and culls provably all-0x0000 opaque textured draws;
+    # collapses 4 redundant SDR fixed-function BlendMode shader variants to 1 in renderer_semi_transparent_set_state;
+    # raises OPAQUE_TRI_PENDING_MAX 16 -> 32; 0 warnings in rhi_lib_vulkan.c; compared member by member with
+    # 16314039637, only mednafen_psx_hw_libretro (2b1f4ec4..., 14 418 528 B, +0/-0 undefined symbols),
+    # identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ: azahar_libretro (da4df41a..., lot 17),
+    # mednafen_psx_libretro (3f27a488..., lot 21), desmume_libretro (d466d7e5...) and all 241 other files
+    # (244/247) are byte for byte identical.
+    16316652903: dict(run=48368319078, source='4b574ef7f715cd2f41c9950a2b8d4098ef2c97e9',
+                      name='LibretroCores-4b574ef7f715cd2f41c9950a2b8d4098ef2c97e9', bytes=56878232,
+                      sha256='ba966e05fdd3d8cafc859d25de1ab9f05be2e90f7baf4f81765af7addd848027',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
