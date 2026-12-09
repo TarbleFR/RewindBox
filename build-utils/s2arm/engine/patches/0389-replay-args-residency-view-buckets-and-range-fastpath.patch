@@ -1,0 +1,256 @@
+From: RewindBox <noreply@rewindbox.local>
+Subject: [PATCH] S2Arm: cut submit-thread CPU (args reuse, residency batching, 4096 view buckets, pool_seen_scan, guest-range fastpath)
+
+- Narrow mesh_tasks_draw invalidation to stages 0/3/4 and VB_SLOT(13).
+- Keep g_rb_args_other intact in args_sync_dirty so rb_args_s2_can skips non-RMU
+  shaders and selectively updates RMU/GMEM/TEXP bindings (also under 0.75x scale).
+- Expand RB_VIEW_BUCKETS from 1024 to 4096 and batch-skip unchanged views in pool_seen_scan.
+- Coalesce small removal-only MTLResidencySet commits up to 16 frames / 16 MiB when
+  memory headroom is healthy (immediate flush on additions, pressure, or force=1).
+- Short-circuit nvn_be_guest_range_hint before locking/dispatching when refused.
+---
+diff --git a/graphics/nvn/gfx/nvn/nvn_geometry.inc b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+index f6bdafe43..d6cf57f80 100644
+--- a/graphics/nvn/gfx/nvn/nvn_geometry.inc
++++ b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+@@ -464,7 +464,11 @@ static void mesh_tasks_draw(const p_draw *dw) {
+     g_geo_program = raster;
+     p_draw triangle = {.prim = 4, .count = 3, .instances = 1};
+     draw(&triangle, NULL);
+-    g_geo_program = nil; g_mtk.on = 0; g_mtk.ts = g_mtk.ms = nil; args_dirty_all();
++    g_geo_program = nil; g_mtk.on = 0; g_mtk.ts = g_mtk.ms = nil;
++    // RewindBox (patch 0389): mtk_encode only touches g_vt (shared with stage 0 + VB_SLOT(13)),
++    // g_ot (stage 3) and mesh (stage 4); keep fragment (1), geometry (2) and compute (5) intact.
++    args_rebind_stage(0); args_rebind_stage(3); args_rebind_stage(4);
++    g_rb_vbuf_dirty |= 1u << 13;
+     if (g_mtk.miss) { g_mtk_wait++; return; }
+     swrite_note(pr);   // the task / mesh stages' storage writes (draw() saw the pixel stage alone)
+     if (!g_mtk_n++) MLOG("task / mesh: first draw (%s), task %s mesh %s fragment %s, %u workgroups from %u", ind ? "indirect" : "direct", ts ? ts->key : "-", ms->key, pr->sh[1] ? pr->sh[1]->key : "-",
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 3f0b96c9c..1e23fbd16 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -819,14 +819,22 @@ static void res_check(id r, const char *what, int reg) {
+         MLOG("【红】 missing residency #%d: %s slot %d %s %p (parent chain %d deep) allocated %lu B storage mode %lu%s", nbad, what, reg, is_tex ? "texture" : "buffer", (__bridge void *)a, hops, (unsigned long)a.allocatedSize, (unsigned long)a.storageMode,
+              t ? [NSString stringWithFormat:@" format %lu %lux%lu type %lu usage %#lx", (unsigned long)t.pixelFormat, (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.textureType, (unsigned long)t.usage].UTF8String : ""); }
+ }
++static int rb_mem_low(void);
+ static void res_commit_(int force);
+ static void res_commit(void) { res_commit_(0); }
+ static void res_commit_(int force) {   // RewindBox (patch 0072): force = removals too, whatever their age (session end)
++    const int mem_low = !force ? rb_mem_low() : 1;
+     pthread_mutex_lock(&g_res_mu);
+     // RewindBox (patch 0022): the commit in its own pool. It applies the removals of retired staging; on the submit thread, outside a local pool, what it
+     //   autoreleases stayed alive until the submission ended (IPA 741: ~1.3 GB of retired staging, see rb_up_pieces)
+-    // RewindBox (patch 0072): only removals, under 32 MB, all from this frame: they wait for a later commit (see rb_res_once_on)
+-    if (g_res_dirty && !force && !g_rb_res_add && g_rb_res_rm_bytes < (32ull << 20) && g_rb_res_rm_frame == atomic_load_explicit(&g_cur_frame, memory_order_relaxed) + 1 && rb_res_once_on()) g_rb_res_putoff++;
++    // RewindBox (patch 0072 + 0389): batch small removal-only commits for up to 16 frames (under 16 MiB)
++    //   while memory headroom is healthy so isolated retires piggyback on the next addition commit; flush
++    //   immediately on additions, memory pressure, >= 16 MiB retired, or force=1.
++    const uint64_t fnow = atomic_load_explicit(&g_cur_frame, memory_order_relaxed) + 1;
++    const int defer_rm = !force && !g_rb_res_add && rb_res_once_on() && (
++        (!mem_low && g_rb_res_rm_bytes < (16ull << 20) && g_rb_res_rm_frame && fnow >= g_rb_res_rm_frame && (fnow - g_rb_res_rm_frame) < 16) ||
++        (g_rb_res_rm_bytes < (32ull << 20) && g_rb_res_rm_frame == fnow));
++    if (g_res_dirty && defer_rm) g_rb_res_putoff++;
+     else if (g_res_dirty) { uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); @autoreleasepool { [g_res commit]; } g_res_dirty = 0; g_rs_commits++; uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; g_rs_commit_ns += dt;
+         t_rb_res_ns += dt; if (g_rb_res_add) g_rb_res_c_add++; else g_rb_res_c_rm++; g_rb_res_add = 0; g_rb_res_rm_bytes = 0; g_rb_res_rm_frame = 0; }   // RewindBox (patch 0072)
+     pthread_mutex_unlock(&g_res_mu);
+@@ -12296,7 +12304,7 @@ static void shmap_load_once(void) {
+     uint8_t tess_dom_red;   // hull：哪些域已判定没有可用的核并报过红（位 = 域编码 0–2，位 3 = 未定义的域值 3；tess_hull_pso）
+     // RewindBox (patch 0325): what a rebuild in part needs of the block below (encode_args_): its bytes in the frame scratch and that scratch's generation, the serial table's
+     //   generation and the check period taken before its walk, the stage it was built for; rb_ab_keeps: 0 not looked at yet, 1 no binding of the shader is kept in a partial rebuild, 2 some are
+-    const uint8_t *rb_ab_cpu; uint64_t rb_ab_agen, rb_ab_ser, rb_ab_ser_mut, rb_ab_pkg, rb_ab_ubd, rb_ab_wr; uint32_t rb_ab_sbw, rb_ab_pend, rb_ab_ubd_seq; int rb_ab_npend; uint64_t rb_ab_ubcap[NVN_UBOLEN_N]; uint8_t rb_ab_stage, rb_ab_keeps, rb_ab_had_dummy, rb_ab_had_fb, rb_arg_flags;
++    const uint8_t *rb_ab_cpu; uint64_t rb_ab_agen, rb_ab_ser, rb_ab_ser_mut, rb_ab_pkg, rb_ab_ubd, rb_ab_wr, rb_ab_reg, rb_ab_dirty, rb_ab_gmem_sub, rb_ab_gmem_gen, rb_ab_gmem_rgen; uint32_t rb_ab_sbw, rb_ab_pend, rb_ab_ubd_seq; int rb_ab_npend; uint64_t rb_ab_ubcap[NVN_UBOLEN_N]; uint8_t rb_ab_stage, rb_ab_keeps, rb_ab_had_dummy, rb_ab_had_fb, rb_arg_flags;
+     // The argument buffer encoded last time
+     id<MTLBuffer> ab_buf; uint64_t ab_gpu; size_t ab_off; uint64_t ab_pass, ab_size_sub, ab_pgen; uint32_t ab_binst;   // ab_pgen: g_psnap_gen when it was encoded (pool table addresses, pool_gpu)   // ABI2 additionally keys reuse by the submission owning its argument/support arenas
+     uint8_t ab_ub;   // #968: that encode bound an s2a_flags.yzw copy (ub_support, an arena block of its submission): reused only within the same submission (ab_size_sub)
+@@ -19800,6 +19808,8 @@ static void pool_seen_scan(void) {
+             if (!recheck && g_seen_sp_rechecks++ < 4) MLOG("RewindBox: pool tables: the texture IDs shaders read are looked up again after a sparse mapping (%llu so far)", (unsigned long long)g_seen_sp_rechecks);
+             recheck = 1; }
+         if (f - g_seen_spframe >= TREG_SP_RELOOK) { g_seen_spframe = f; recheck = 1; } }
++    const int rb_filter = recheck && rb_view_keep_on() && rb_view_scope_on();
++    uint64_t rb_sg = 0, rb_sa = 0, rb_local = 0;
+     for (unsigned i = 0; i < words; i++) {
+         uint32_t fresh = w[i] & ~g_seen_done[i];
+         if (fresh) { g_seen_done[i] |= fresh; g_seen_todo[i] |= fresh; }
+@@ -19811,9 +19821,45 @@ static void pool_seen_scan(void) {
+             g_seen_todo[i] &= ~(1u << b);
+             pool_tex_update(id_, 0); g_pool_upd_seen++;
+         }
+-        if (recheck) for (uint32_t bits = g_seen_done[i] & ~g_seen_todo[i]; bits; bits &= bits - 1) {
+-            int id_ = (int)i * 32 + __builtin_ctz(bits);
+-            if (id_ < g_ntreg && g_treg[id_].ok) { pool_tex_update(id_, 0); g_pool_upd_seen++; }
++        if (recheck) {
++            uint32_t cand = g_seen_done[i] & ~g_seen_todo[i];
++            uint32_t keep_mask = 0;
++            if (cand && rb_filter) {
++                // RewindBox (patch 0389): batch-verify unchanged live views under one g_smu lock per 32-ID word.
++                pthread_mutex_lock(&g_smu);
++                rb_sg = g_ser_gen; rb_sa = g_rb_ser_add; rb_local = g_view_epoch.writes;
++                for (uint32_t bits = cand; bits; bits &= bits - 1) {
++                    int b = __builtin_ctz(bits), id_ = (int)i * 32 + b;
++                    if (id_ <= 0 || id_ >= g_ntreg) continue;
++                    treg_t *r = &g_treg[id_];
++                    if (!r->ok || !r->view || !r->view_sa || r->view_sp || r->gone || !r->view_sub) continue;
++                    if (r->t.pool && (r->t.pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL)) continue;
++                    if (fmt_compressed(r->t.d.format)) continue;
++                    if (g_pleft.n && g_pleft.bits && (g_pleft.bits[(uint32_t)id_ >> 5] & (1u << (id_ & 31)))) continue;
++                    uint64_t latest = g_view_epoch.bucket[rb_view_bucket(r->t.serial)];
++                    int moves = rb_vs_moves(rb_sg, rb_sa, rb_local, latest, r->view_ser, r->view_sa, r->view_local);
++                    if (moves > RB_VS_SCOPED) continue;
++                    if (r->t.serial < (1ull << 62) && !nvn_hm_get(&g_tex_live, &r->t.serial)) continue;
++                    keep_mask |= 1u << b;
++                }
++                pthread_mutex_unlock(&g_smu);
++            }
++            for (uint32_t bits = cand; bits; bits &= bits - 1) {
++                int b = __builtin_ctz(bits), id_ = (int)i * 32 + b;
++                if (id_ >= g_ntreg || !g_treg[id_].ok) continue;
++                if (keep_mask & (1u << b)) {
++                    treg_t *r = &g_treg[id_];
++                    int data_ok = !r->view_pkg || r->view_dirty == dg || r->view_ep == g_pkg_epoch;
++                    if (!data_ok && rb_view_range_on() && r->view_wq)
++                        data_ok = nvn_dirty_range_writes(&r->view_span, r->t.mem, r->t.L.size) == r->view_wq;
++                    if (data_ok) {
++                        r->view_ser = rb_sg; r->view_sa = rb_sa; r->view_local = rb_local;
++                        if (r->view_pkg) { r->view_dirty = dg; r->view_ep = g_pkg_epoch; }
++                        continue;
++                    }
++                }
++                pool_tex_update(id_, 0); g_pool_upd_seen++;
++            }
+         } else if (recheck_missing) for (uint32_t bits = g_seen_done[i] & ~g_seen_todo[i]; bits; bits &= bits - 1) {
+             int id_ = (int)i * 32 + __builtin_ctz(bits);
+             if (id_ < g_ntreg && g_treg[id_].ok && !g_treg[id_].view) { pool_tex_update(id_, 0); g_pool_upd_seen++; }
+@@ -19971,14 +20017,18 @@ static uint64_t g_fb_depth, g_fb_depth_reuse;   // draws that sampled their own
+ static uint64_t g_fb_hits, g_fb_bytes;   // draws found sampling a color attachment of their own pass / bytes copied into snapshots (fb_report)
+ static __unsafe_unretained id<MTLTexture> g_fb_src[4]; static __strong id<MTLTexture> g_fb_use[4]; static uint64_t g_fb_rid[4];
+ static uint8_t g_args_dirty[6] = {1, 1, 1, 1, 1, 1};
+-static uint64_t g_args_reg_seen, g_args_dirty_seen;
++static uint64_t g_args_reg_seen, g_args_dirty_seen, g_rb_st_reg_gen, g_rb_st_dirty_gen;
+ static inline void args_dirty_all(void) { memset(g_args_dirty, 1, sizeof g_args_dirty); memset(g_rb_args_other, 1, sizeof g_rb_args_other); memset(g_rb_ubo_dirty, 0xff, sizeof g_rb_ubo_dirty); }
+ static inline void args_rebind_all(void) { memset(g_args_dirty, 1, sizeof g_args_dirty); }
+ static inline void args_rebind_stage(int st) { g_args_dirty[st] = 1; }
+ static inline void args_sync_dirty(void) {
+     uint64_t reg = g_reg_gen, dirty = nvn_dirty_now();
+     if (reg != g_args_reg_seen || dirty != g_args_dirty_seen) {
+-        g_args_reg_seen = reg; g_args_dirty_seen = dirty; args_dirty_all();
++        // RewindBox (patch 0389): preserve g_rb_args_other / g_rb_ubo_dirty so rb_args_s2_can
++        // skips unaffected UBO/SSBO shaders and selectively refreshes RMU bindings only.
++        if (reg != g_args_reg_seen) { g_args_reg_seen = reg; g_rb_st_reg_gen++; }
++        if (dirty != g_args_dirty_seen) { g_args_dirty_seen = dirty; g_rb_st_dirty_gen++; }
++        args_rebind_all();
+         rb_args_cause_all(RB_ARGS_C_REGISTRY);   // RewindBox (patch 0325): for the [rb-args] line
+     }
+ }
+@@ -20885,12 +20935,14 @@ static uint8_t rb_shader_arg_flags(__unsafe_unretained NvShader *sh) {
+ enum {
+     RB_ARGS_S2_TEX  = 1u << 8,   // serial table mutation or pkg_epoch moved: re-check texture/image/tex-pool bindings only
+     RB_ARGS_S2_POOL = 1u << 9,   // sh->rf.pool table needs pool_gpu() check: re-run TEXP/SAMPP bindings only
++    RB_ARGS_S2_GMEM = 1u << 10,  // gmem_map buffer/residency changed: re-run NVN_RB_GMEM bindings only
+ };
+ static int rb_args_s2_can(__unsafe_unretained NvShader *sh, int nvn_stage, int size_abi, uint64_t ser0, uint64_t ser_mut0, uint64_t pkg0, uint16_t *out_causes, uint16_t *out_ubo_mask) {
+     if (rb_args_ubo_mode() != RB_ARGS_MODE_ON) return 0;
+     if (!(nvn_stage == 0 || nvn_stage == 1 || (nvn_stage == 3 && g_args_object) || nvn_stage == 4 || nvn_stage == 5)) return 0;
++    const uint8_t flags = rb_shader_arg_flags(sh);
+     if (size_abi || sh->ab_ub || (nvn_stage == 1 && (rs_on() || sh->rb_shadow_n))) return 0;
+-    if (passdump() || g_res_check_on || g_td_frame >= 0 || g_wd > 0 || g_fold_any || (rs_on() && rs_retain_on())) return 0;
++    if (passdump() || g_res_check_on || g_td_frame >= 0 || g_wd > 0 || g_fold_any || (rs_on() && rs_retain_on() && (nvn_stage == 1 || (flags & RB_SH_RMU)))) return 0;
+     if (!sh->ab_buf || !sh->rb_ab_cpu || sh->ab_size_sub != g_sub_serial ||
+         sh->rb_ab_agen != g_arena_gen || sh->rb_ab_stage != nvn_stage || g_rb_args_owner[nvn_stage] != sh) return 0;
+     if (g_rb_args_other[nvn_stage]) return 0;
+@@ -20898,10 +20950,18 @@ static int rb_args_s2_can(__unsafe_unretained NvShader *sh, int nvn_stage, int s
+     if (nvn_stage == 1 && (sh->rb_ab_had_fb || (g_fb_n && g_fb_seq == g_draw_seq))) return 0;
+     uint16_t causes = g_rb_args_causes[nvn_stage];
+     causes &= (uint16_t)~RB_ARGS_C_PROGRAM;   // g_rb_args_owner[nvn_stage] == sh: same NvShader* last encoded this stage
+-    if (causes & ~(uint16_t)(RB_ARGS_C_UNIFORM | RB_ARGS_C_PUSH | RB_ARGS_C_STORAGE | RB_ARGS_C_HANDLES)) return 0;
+-    if ((rb_shader_arg_flags(sh) & RB_SH_RMU) &&
+-        ((sh->rb_ab_had_dummy ? sh->rb_ab_ser != ser0 : sh->rb_ab_ser_mut != ser_mut0) || sh->rb_ab_pkg != pkg0))
+-        causes |= RB_ARGS_S2_TEX;
++    if (causes & ~(uint16_t)(RB_ARGS_C_UNIFORM | RB_ARGS_C_PUSH | RB_ARGS_C_STORAGE | RB_ARGS_C_HANDLES | RB_ARGS_C_REGISTRY)) return 0;
++    if (flags & RB_SH_RMU) {
++        if (sh->rb_ab_reg != g_rb_st_reg_gen) causes |= RB_ARGS_C_HANDLES | RB_ARGS_S2_TEX;
++        else if (sh->rb_ab_dirty != g_rb_st_dirty_gen) causes |= RB_ARGS_S2_TEX;
++        if ((sh->rb_ab_had_dummy ? sh->rb_ab_ser != ser0 : sh->rb_ab_ser_mut != ser_mut0) || sh->rb_ab_pkg != pkg0)
++            causes |= RB_ARGS_S2_TEX;
++    }
++    if ((flags & RB_SH_GMEM_GEO) &&
++        (!g_gmem_buf || g_gscan_sub != g_sub_serial || sh->rb_ab_gmem_sub != g_sub_serial ||
++         sh->rb_ab_gmem_gen != g_gmem_gen || sh->rb_ab_gmem_rgen != g_gmem_built_rgen ||
++         g_gmem_gen != atomic_load(&g_pool_gen) || g_gmem_built_rgen != g_gmem_rgen))
++        causes |= RB_ARGS_S2_GMEM;
+     uint16_t ubo_mask = (causes & RB_ARGS_C_UNIFORM) ? g_rb_ubo_dirty[nvn_stage] : 0;
+     if (g_sbw_gen != sh->rb_ab_sbw || g_pend_gen != sh->rb_ab_pend || g_npend != sh->rb_ab_npend ||
+         g_ubd_gen != sh->rb_ab_ubd || g_ubd_seq != sh->rb_ab_ubd_seq || g_wr_epoch != sh->rb_ab_wr) {
+@@ -20921,16 +20981,19 @@ static int rb_args_s2_skip(__unsafe_unretained NvShader *sh, int nvn_stage, cons
+     const int handles_dirty = (causes & RB_ARGS_C_HANDLES) != 0;
+     const int tex_dirty     = (causes & RB_ARGS_S2_TEX) != 0;
+     const int pool_dirty    = (causes & RB_ARGS_S2_POOL) != 0;
++    const int gmem_dirty    = (causes & RB_ARGS_S2_GMEM) != 0;
+     switch (b->kind) {
+         case NVN_RB_C1: case NVN_RB_SUPPORT:
+             return 1;
++        case NVN_RB_GMEM:
++            return !gmem_dirty;
+         case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_SAMPI:
+         case NVN_RB_SAMPD: case NVN_RB_SAMPA:
+             return !handles_dirty;
+         case NVN_RB_SAMPP:
+             return !handles_dirty && !pool_dirty;
+         case NVN_RB_TEXP:
+-            return !handles_dirty && !tex_dirty && !pool_dirty;
++            return !handles_dirty && !pool_dirty;
+         case NVN_RB_TEXD: case NVN_RB_TEXA:
+             return !handles_dirty && !tex_dirty;
+         case NVN_RB_LB:
+@@ -21033,6 +21096,8 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+             if (nvn_stage != 5) sh->ab_pass = g_pass.serial;
+             sh->ab_binst = g_draw_binst; sh->ab_pgen = g_psnap_gen;
+             sh->rb_ab_ser = rb_ser0; sh->rb_ab_ser_mut = rb_ser_mut0; sh->rb_ab_pkg = rb_pkg0;
++            sh->rb_ab_reg = g_rb_st_reg_gen; sh->rb_ab_dirty = g_rb_st_dirty_gen;
++            sh->rb_ab_gmem_sub = g_gscan_sub; sh->rb_ab_gmem_gen = g_gmem_gen; sh->rb_ab_gmem_rgen = g_gmem_built_rgen;
+             sh->rb_ab_sbw = g_sbw_gen; sh->rb_ab_pend = g_pend_gen; sh->rb_ab_npend = g_npend;
+             sh->rb_ab_ubd = g_ubd_gen; sh->rb_ab_ubd_seq = g_ubd_seq; sh->rb_ab_wr = g_wr_epoch;
+             g_args_dirty[nvn_stage] = 0; g_rb_args_causes[nvn_stage] = 0; g_rb_args_other[nvn_stage] = 0; g_rb_ubo_dirty[nvn_stage] = 0;
+@@ -21360,6 +21425,8 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     sh->ab_buf = ab; sh->ab_gpu = g_cur_arena->gpu + off; sh->ab_off = off; sh->ab_pass = g_pass.serial; sh->ab_binst = g_draw_binst; sh->ab_size_sub = g_sub_serial; sh->ab_pgen = g_psnap_gen; sh->ab_ub = (uint8_t)ub_on; g_args_dirty[nvn_stage] = 0;
+     // RewindBox (patch 0325): what the next rebuild in part needs of this block, and whose encode cleared the stage's mark
+     sh->rb_ab_cpu = g_cur_arena->cpu + off; sh->rb_ab_agen = g_arena_gen; sh->rb_ab_ser = rb_ser0; sh->rb_ab_ser_mut = rb_ser_mut0; sh->rb_ab_pkg = rb_pkg0;
++    sh->rb_ab_reg = g_rb_st_reg_gen; sh->rb_ab_dirty = g_rb_st_dirty_gen;
++    sh->rb_ab_gmem_sub = g_gscan_sub; sh->rb_ab_gmem_gen = g_gmem_gen; sh->rb_ab_gmem_rgen = g_gmem_built_rgen;
+     sh->rb_ab_sbw = g_sbw_gen; sh->rb_ab_pend = g_pend_gen; sh->rb_ab_npend = g_npend; sh->rb_ab_ubd = g_ubd_gen; sh->rb_ab_ubd_seq = g_ubd_seq; sh->rb_ab_wr = g_wr_epoch;
+     memcpy(sh->rb_ab_ubcap, ubcap, sizeof ubcap);
+     sh->rb_ab_stage = (uint8_t)nvn_stage; sh->rb_ab_had_dummy = (uint8_t)rb_had_dummy;
+diff --git a/graphics/nvn/gfx/nvn/rb_guest_range.inc b/graphics/nvn/gfx/nvn/rb_guest_range.inc
+index b92cb6e0c..02264dd04 100644
+--- a/graphics/nvn/gfx/nvn/rb_guest_range.inc
++++ b/graphics/nvn/gfx/nvn/rb_guest_range.inc
+@@ -35,7 +35,14 @@ static void rb_range_read(uint64_t address,uint64_t bytes,uint64_t epoch,uint64_
+ void nvn_be_guest_range_hint(rb_guest_hint h) {
+     uint64_t addr,length;
+     if (h.source>=RB_RANGE_KINDS || !rb_stream_window(h.base,h.capacity,h.offset,h.bytes,&addr,&length) ||
+-        dm_gfx_session_stopping() || nvn_be_stopping() || pthread_mutex_trylock(&rb_ranges_lock)) return;
++        dm_gfx_session_stopping() || nvn_be_stopping()) return;
++    // RewindBox (patch 0389): short-circuit before lock/dispatch when worker would immediately refuse.
++    if (atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) ||
++        rb_cached_thermal()>=2 || rb_mem_low() || !rb_wn_on() || !rb_ra_scale(RA_BIND)) {
++        atomic_fetch_add_explicit(&rb_ranges_refused,1,memory_order_relaxed);
++        return;
++    }
++    if (pthread_mutex_trylock(&rb_ranges_lock)) return;
+     length=MIN(length,(uint64_t)RB_HINT_MAX_ITEM);
+     uint64_t now=bp_now()/NSEC_PER_MSEC,epoch=atomic_load(&rb_ra_backing_epoch);
+     if (rb_ranges_epoch!=epoch) { memset(rb_ranges,0,sizeof rb_ranges); rb_ranges_epoch=epoch; }
+diff --git a/graphics/nvn/gfx/nvn/rb_view_epoch.h b/graphics/nvn/gfx/nvn/rb_view_epoch.h
+index 1f16671b0..e7f42671c 100644
+--- a/graphics/nvn/gfx/nvn/rb_view_epoch.h
++++ b/graphics/nvn/gfx/nvn/rb_view_epoch.h
+@@ -3,7 +3,7 @@
+ 
+ #include <stdint.h>
+ 
+-enum { RB_VIEW_BUCKETS = 1024 };
++enum { RB_VIEW_BUCKETS = 4096 };
+ typedef struct {
+     uint64_t writes;
+     uint64_t bucket[RB_VIEW_BUCKETS];
