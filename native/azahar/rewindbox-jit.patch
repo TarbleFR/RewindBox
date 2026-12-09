@@ -380,7 +380,7 @@ index 609b06c..ea8daf1 100644
  using RegisterList = u64;
  
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
-index 2c7ae77..a43750a 100644
+index 2c7ae77..e278358 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
 @@ -3,7 +3,10 @@
@@ -493,7 +493,7 @@ index 2c7ae77..a43750a 100644
      block_entries.clear();
      reverse_block_entries.clear();
      block_infos.clear();
-@@ -107,42 +160,62 @@ size_t AddressSpace::GetRemainingSize() {
+@@ -107,42 +160,63 @@ size_t AddressSpace::GetRemainingSize() {
      return code_cache_size - static_cast<size_t>(code.offset());
  }
  
@@ -519,10 +519,8 @@ index 2c7ae77..a43750a 100644
  
      Link(block_info);
 -    RelinkForDescriptor(block.Location(), block_info.entry_point);
-+    RegisterNewBasicBlock(block, block_info);
  
 -    mem.invalidate(reinterpret_cast<u32*>(block_info.entry_point), block_info.size);
--    ProtectCodeMemory();
 +    if (!block_info.block_relocations.empty() || !block_info.fastmem_patch_info.empty()) {
 +        StoredBlockInfo stored;
 +        stored.entry_point = entry_point;
@@ -534,14 +532,15 @@ index 2c7ae77..a43750a 100644
 +        }
 +        ASSERT(block_infos.emplace(entry_point, std::move(stored)).second);
 +    }
- 
--    RegisterNewBasicBlock(block, block_info);
++
 +    RelinkForDescriptor(block.Location(), entry_point);
++
++    mem.invalidate(reinterpret_cast<u32*>(entry_point), size);
+     ProtectCodeMemory();
+ 
+     RegisterNewBasicBlock(block, block_info);
  
 -    return block_info;
-+    mem.invalidate(reinterpret_cast<u32*>(entry_point), size);
-+    ProtectCodeMemory();
-+
 +    return EmittedBlockSpan{entry_point, size};
  }
  
@@ -568,7 +567,7 @@ index 2c7ae77..a43750a 100644
          case LinkTarget::ReturnFromRunCode:
              c.B(prelude_info.return_from_run_code);
              break;
-@@ -263,55 +336,71 @@ void AddressSpace::Link(EmittedBlockInfo& block_info) {
+@@ -263,55 +337,71 @@ void AddressSpace::Link(EmittedBlockInfo& block_info) {
          default:
              ASSERT_FALSE("Invalid relocation target");
          }
@@ -674,7 +673,7 @@ index 2c7ae77..a43750a 100644
  }
  
  FakeCall AddressSpace::FastmemCallback(u64 host_pc) {
-@@ -324,12 +413,13 @@ FakeCall AddressSpace::FastmemCallback(u64 host_pc) {
+@@ -324,12 +414,13 @@ FakeCall AddressSpace::FastmemCallback(u64 host_pc) {
          }
  
          const auto block_info = block_infos.find(entry_point);
@@ -692,7 +691,7 @@ index 2c7ae77..a43750a 100644
          }
  
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h
-index 835566b..da2db7e 100644
+index 835566b..0a3dfff 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h
 @@ -5,8 +5,10 @@
@@ -745,7 +744,7 @@ index 835566b..da2db7e 100644
  protected:
      virtual EmitConfig GetEmitConfig() = 0;
      virtual void RegisterNewBasicBlock(const IR::Block& block, const EmittedBlockInfo& block_info) = 0;
-@@ -61,10 +94,22 @@ protected:
+@@ -61,10 +94,49 @@ protected:
  #endif
      }
  
@@ -759,6 +758,33 @@ index 835566b..da2db7e 100644
 +        size_t size = 0;
 +        SmallPodList<BlockRelocation, 2> block_relocations;
 +        std::unique_ptr<tsl::robin_map<std::ptrdiff_t, FastmemPatchInfo>> fastmem_patch_info;
++
++        StoredBlockInfo() = default;
++        ~StoredBlockInfo() = default;
++        StoredBlockInfo(StoredBlockInfo&& other) noexcept
++                : entry_point{other.entry_point}
++                , size{other.size}
++                , block_relocations{std::move(other.block_relocations)}
++                , fastmem_patch_info{std::move(other.fastmem_patch_info)} {}
++        StoredBlockInfo& operator=(StoredBlockInfo&& other) noexcept {
++            if (this != &other) {
++                entry_point = other.entry_point;
++                size = other.size;
++                block_relocations = std::move(other.block_relocations);
++                fastmem_patch_info = std::move(other.fastmem_patch_info);
++            }
++            return *this;
++        }
++        StoredBlockInfo(const StoredBlockInfo&) = delete;
++        StoredBlockInfo& operator=(const StoredBlockInfo&) = delete;
++
++        friend void swap(StoredBlockInfo& a, StoredBlockInfo& b) noexcept {
++            using std::swap;
++            swap(a.entry_point, b.entry_point);
++            swap(a.size, b.size);
++            swap(a.block_relocations, b.block_relocations);
++            swap(a.fastmem_patch_info, b.fastmem_patch_info);
++        }
 +    };
 +
      size_t GetRemainingSize();
@@ -771,7 +797,7 @@ index 835566b..da2db7e 100644
      void RelinkForDescriptor(IR::LocationDescriptor target_descriptor, CodePtr target_ptr);
  
      FakeCall FastmemCallback(u64 host_pc);
-@@ -76,13 +121,32 @@ protected:
+@@ -76,13 +148,32 @@ protected:
      // A IR::LocationDescriptor will have one current CodePtr.
      // However, there can be multiple other CodePtrs which are older, previously invalidated blocks.
      tsl::robin_map<IR::LocationDescriptor, CodePtr> block_entries;
@@ -807,7 +833,7 @@ index 835566b..da2db7e 100644
      struct PreludeInfo {
          std::ptrdiff_t end_of_prelude;
  
-@@ -90,6 +154,7 @@ protected:
+@@ -90,6 +181,7 @@ protected:
          RunCodeFuncType run_code;
          RunCodeFuncType step_code;
          void* return_to_dispatcher;
@@ -1295,7 +1321,7 @@ index 1ecb542..3a05d79 100644
      case BlockRelocationType::Branch:
          code.NOP();
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.h b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.h
-index 58ccb0e..f039ac9 100644
+index 58ccb0e..6626c20 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.h
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.h
 @@ -8,6 +8,7 @@
@@ -1314,19 +1340,33 @@ index 58ccb0e..f039ac9 100644
      ReturnFromRunCode,
      ReadMemory8,
      ReadMemory16,
-@@ -94,15 +96,80 @@ enum class BlockRelocationType {
+@@ -84,8 +86,8 @@ enum class LinkTarget {
+ };
+ 
+ struct Relocation {
+-    std::ptrdiff_t code_offset;
+-    LinkTarget target;
++    std::ptrdiff_t code_offset = 0;
++    LinkTarget target = LinkTarget::ReturnToDispatcher;
+ };
+ 
+ enum class BlockRelocationType {
+@@ -94,16 +96,110 @@ enum class BlockRelocationType {
  };
  
  struct BlockRelocation {
-+    IR::LocationDescriptor target;
-     std::ptrdiff_t code_offset;
-     BlockRelocationType type;
- };
- 
+-    std::ptrdiff_t code_offset;
+-    BlockRelocationType type;
++    IR::LocationDescriptor target{0};
++    std::ptrdiff_t code_offset = 0;
++    BlockRelocationType type = BlockRelocationType::Branch;
++};
++
 +template<typename T, size_t InlineCap>
 +class SmallPodList final {
 +public:
 +    SmallPodList() = default;
++    ~SmallPodList() = default;
 +    SmallPodList(SmallPodList&& other) noexcept
 +            : inline_data{other.inline_data}
 +            , inline_count{std::exchange(other.inline_count, 0)}
@@ -1341,6 +1381,13 @@ index 58ccb0e..f039ac9 100644
 +    }
 +    SmallPodList(const SmallPodList&) = delete;
 +    SmallPodList& operator=(const SmallPodList&) = delete;
++
++    friend void swap(SmallPodList& a, SmallPodList& b) noexcept {
++        using std::swap;
++        swap(a.inline_data, b.inline_data);
++        swap(a.inline_count, b.inline_count);
++        swap(a.overflow, b.overflow);
++    }
 +
 +    bool empty() const noexcept { return inline_count == 0; }
 +
@@ -1385,8 +1432,8 @@ index 58ccb0e..f039ac9 100644
 +    std::array<T, InlineCap> inline_data{};
 +    size_t inline_count = 0;
 +    std::unique_ptr<std::vector<T>> overflow;
-+};
-+
+ };
+ 
  struct EmittedBlockInfo {
 -    CodePtr entry_point;
 -    size_t size;
@@ -1397,9 +1444,31 @@ index 58ccb0e..f039ac9 100644
 +    SmallPodList<Relocation, 8> relocations;
 +    SmallPodList<BlockRelocation, 2> block_relocations;
      tsl::robin_map<std::ptrdiff_t, FastmemPatchInfo> fastmem_patch_info;
++
++    EmittedBlockInfo() = default;
++    ~EmittedBlockInfo() = default;
++    EmittedBlockInfo(EmittedBlockInfo&& other)
++            : entry_point{other.entry_point}
++            , size{other.size}
++            , relocations{std::move(other.relocations)}
++            , block_relocations{std::move(other.block_relocations)}
++            , fastmem_patch_info{std::move(other.fastmem_patch_info)} {}
++    EmittedBlockInfo& operator=(EmittedBlockInfo&& other) {
++        if (this != &other) {
++            entry_point = other.entry_point;
++            size = other.size;
++            relocations = std::move(other.relocations);
++            block_relocations = std::move(other.block_relocations);
++            fastmem_patch_info = std::move(other.fastmem_patch_info);
++        }
++        return *this;
++    }
++    EmittedBlockInfo(const EmittedBlockInfo&) = delete;
++    EmittedBlockInfo& operator=(const EmittedBlockInfo&) = delete;
  };
  
-@@ -158,6 +225,9 @@ struct EmitConfig {
+ struct EmitConfig {
+@@ -158,6 +254,9 @@ struct EmitConfig {
  
      // A32 specific
      std::array<std::shared_ptr<A32::Coprocessor>, 16> coprocessors{};
@@ -1409,7 +1478,7 @@ index 58ccb0e..f039ac9 100644
  
      // Debugging
      bool very_verbose_debugging_output;
-@@ -177,5 +247,8 @@ void EmitA32ConditionFailedTerminal(oaknut::CodeGenerator& code, EmitContext& ct
+@@ -177,5 +276,8 @@ void EmitA32ConditionFailedTerminal(oaknut::CodeGenerator& code, EmitContext& ct
  void EmitA64ConditionFailedTerminal(oaknut::CodeGenerator& code, EmitContext& ctx);
  void EmitA32CheckMemoryAbort(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst, oaknut::Label& end);
  void EmitA64CheckMemoryAbort(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst, oaknut::Label& end);
@@ -1419,7 +1488,7 @@ index 58ccb0e..f039ac9 100644
  
  }  // namespace Dynarmic::Backend::Arm64
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
-index 909dde7..ebbec66 100644
+index 909dde7..4ae61d4 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
 @@ -3,10 +3,13 @@
@@ -1713,7 +1782,7 @@ index 909dde7..ebbec66 100644
 +    case IR::Opcode::A32SetRegister: {
 +        const size_t r1 = static_cast<size_t>(first->GetArg(0).GetA32RegRef());
 +        const size_t r2 = static_cast<size_t>(second->GetArg(0).GetA32RegRef());
-+        if (r1 + 1 != r2 && r2 + 1 != r1) {
++        if (r1 >= 16 || r2 >= 16 || (r1 + 1 != r2 && r2 + 1 != r1)) {
 +            return false;
 +        }
 +        const bool swapped = r1 > r2;
@@ -4748,7 +4817,7 @@ index 90befad..25d560a 100644
      ASSERT_FALSE("RegAlloc::ValueInfo: Value not found");
  }
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/reg_alloc.h b/externals/dynarmic/src/dynarmic/backend/arm64/reg_alloc.h
-index 96801d4..8db50c7 100644
+index 96801d4..5de5eb8 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/reg_alloc.h
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/reg_alloc.h
 @@ -6,8 +6,10 @@
@@ -4771,7 +4840,7 @@ index 96801d4..8db50c7 100644
  
  #include "dynarmic/backend/arm64/stack_layout.h"
  #include "dynarmic/ir/cond.h"
-@@ -136,8 +137,81 @@ private:
+@@ -136,32 +137,143 @@ private:
      std::optional<T> reg;
  };
  
@@ -4779,6 +4848,7 @@ index 96801d4..8db50c7 100644
 +class SmallInlineList final {
 +public:
 +    SmallInlineList() = default;
++    ~SmallInlineList() = default;
 +    SmallInlineList(SmallInlineList&& other) noexcept
 +            : inline_data{other.inline_data}
 +            , inline_count{std::exchange(other.inline_count, 0)}
@@ -4793,6 +4863,13 @@ index 96801d4..8db50c7 100644
 +    }
 +    SmallInlineList(const SmallInlineList&) = delete;
 +    SmallInlineList& operator=(const SmallInlineList&) = delete;
++
++    friend void swap(SmallInlineList& a, SmallInlineList& b) noexcept {
++        using std::swap;
++        swap(a.inline_data, b.inline_data);
++        swap(a.inline_count, b.inline_count);
++        swap(a.overflow, b.overflow);
++    }
 +
 +    bool empty() const noexcept { return inline_count == 0; }
 +
@@ -4854,8 +4931,32 @@ index 96801d4..8db50c7 100644
      size_t locked = 0;
      bool realized = false;
      size_t uses_this_inst = 0;
-@@ -146,22 +220,29 @@ struct HostLocInfo final {
+     size_t accumulated_uses = 0;
+     size_t expected_uses = 0;
  
++    HostLocInfo() = default;
++    ~HostLocInfo() = default;
++    HostLocInfo(HostLocInfo&& other) noexcept
++            : values{std::move(other.values)}
++            , locked{other.locked}
++            , realized{other.realized}
++            , uses_this_inst{other.uses_this_inst}
++            , accumulated_uses{other.accumulated_uses}
++            , expected_uses{other.expected_uses} {}
++    HostLocInfo& operator=(HostLocInfo&& other) noexcept {
++        if (this != &other) {
++            values = std::move(other.values);
++            locked = other.locked;
++            realized = other.realized;
++            uses_this_inst = other.uses_this_inst;
++            accumulated_uses = other.accumulated_uses;
++            expected_uses = other.expected_uses;
++        }
++        return *this;
++    }
++    HostLocInfo(const HostLocInfo&) = delete;
++    HostLocInfo& operator=(const HostLocInfo&) = delete;
++
      bool Contains(const IR::Inst*) const;
      void SetupScratchLocation();
 -    void SetupLocation(const IR::Inst*);
@@ -4887,7 +4988,7 @@ index 96801d4..8db50c7 100644
  
      auto ReadX(Argument& arg) { return RAReg<oaknut::XReg>{*this, RWType::Read, arg.value, nullptr}; }
      auto ReadW(Argument& arg) { return RAReg<oaknut::WReg>{*this, RWType::Read, arg.value, nullptr}; }
-@@ -311,7 +392,7 @@ private:
+@@ -311,7 +423,7 @@ private:
      template<HostLoc::Kind kind>
      int RealizeReadWriteImpl(const IR::Value& read_value, const IR::Inst* write_value);
  
@@ -4896,7 +4997,7 @@ index 96801d4..8db50c7 100644
      void SpillGpr(int index);
      void SpillFpr(int index);
      int FindFreeSpill() const;
-@@ -323,19 +404,35 @@ private:
+@@ -323,19 +435,35 @@ private:
      HostLocInfo& ValueInfo(HostLoc host_loc);
      HostLocInfo& ValueInfo(const IR::Inst* value);
  
@@ -4935,7 +5036,7 @@ index 96801d4..8db50c7 100644
  };
  
  template<typename T>
-@@ -343,6 +440,7 @@ RAReg<T>::RAReg(RegAlloc& reg_alloc, RWType rw, const IR::Value& read_value, con
+@@ -343,6 +471,7 @@ RAReg<T>::RAReg(RegAlloc& reg_alloc, RWType rw, const IR::Value& read_value, con
          : reg_alloc{reg_alloc}, rw{rw}, read_value{read_value}, write_value{write_value} {
      if (rw != RWType::Write && !read_value.IsImmediate()) {
          reg_alloc.ValueInfo(read_value.GetInst()).locked++;
@@ -4943,7 +5044,7 @@ index 96801d4..8db50c7 100644
      }
  }
  
-@@ -350,9 +448,10 @@ template<typename T>
+@@ -350,9 +479,10 @@ template<typename T>
  RAReg<T>::~RAReg() {
      if (rw != RWType::Write && !read_value.IsImmediate()) {
          reg_alloc.ValueInfo(read_value.GetInst()).locked--;
@@ -9816,26 +9917,47 @@ index 5bd73ec..6c6deb1 100644
      ThreadManager& thread_manager;
  
 diff --git a/src/core/hle/kernel/vm_manager.cpp b/src/core/hle/kernel/vm_manager.cpp
-index 6e79801..f890ae4 100644
+index 6e79801..36d4aaf 100644
 --- a/src/core/hle/kernel/vm_manager.cpp
 +++ b/src/core/hle/kernel/vm_manager.cpp
-@@ -71,6 +71,7 @@ void VMManager::Reset() {
+@@ -3,6 +3,7 @@
+ // Refer to the misc/licenses/gplv2.txt file included.
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <iterator>
+ #include <boost/serialization/map.hpp>
+ #include <boost/serialization/shared_ptr.hpp>
+@@ -19,6 +20,12 @@ SERIALIZE_EXPORT_IMPL(Kernel::VirtualMemoryArea)
+ 
+ namespace Kernel {
+ 
++static std::atomic<u64> next_vma_generation{2};
++
++static u64 NextVMAGeneration() noexcept {
++    return next_vma_generation.fetch_add(1, std::memory_order_relaxed);
++}
++
+ static const char* GetMemoryStateName(MemoryState state) {
+     static const char* names[] = {
+         "Free",   "Reserved",   "IO",      "Static", "Code",      "Private",
+@@ -71,6 +78,7 @@ void VMManager::Reset() {
  
      page_table->Clear();
  
-+    ++vma_generation;
++    vma_generation = NextVMAGeneration();
      UpdatePageTableForVMA(initial_vma);
  }
  
-@@ -126,6 +127,7 @@ ResultVal<VMManager::VMAHandle> VMManager::MapBackingMemory(VAddr target, Memory
+@@ -126,6 +134,7 @@ ResultVal<VMManager::VMAHandle> VMManager::MapBackingMemory(VAddr target, Memory
      final_vma.permissions = VMAPermission::ReadWrite;
      final_vma.meminfo_state = state;
      final_vma.backing_memory = memory;
-+    ++vma_generation;
++    vma_generation = NextVMAGeneration();
      UpdatePageTableForVMA(final_vma);
  
      return MergeAdjacent(vma_handle);
-@@ -158,15 +160,28 @@ Result VMManager::ChangeMemoryState(VAddr target, u32 size, MemoryState expected
+@@ -158,15 +167,28 @@ Result VMManager::ChangeMemoryState(VAddr target, u32 size, MemoryState expected
  
      CASCADE_RESULT(auto vma, CarveVMARange(target, size));
  
@@ -9857,14 +9979,14 @@ index 6e79801..f890ae4 100644
          UpdatePageTableForVMA(vma->second);
          vma = std::next(MergeAdjacent(vma));
      }
-+    ++vma_generation;
++    vma_generation = NextVMAGeneration();
 +    if (invalidate_ro_cache && Core::System::GetInstance().IsPoweredOn()) {
 +        Core::System::GetInstance().ClearInstructionCache();
 +    }
  
      return ResultSuccess;
  }
-@@ -175,12 +190,20 @@ VMManager::VMAIter VMManager::Unmap(VMAIter vma_handle) {
+@@ -175,12 +197,20 @@ VMManager::VMAIter VMManager::Unmap(VMAIter vma_handle) {
      ASSERT(!is_locked);
  
      VirtualMemoryArea& vma = vma_handle->second;
@@ -9877,7 +9999,7 @@ index 6e79801..f890ae4 100644
      vma.meminfo_state = MemoryState::Free;
      vma.backing_memory = nullptr;
  
-+    ++vma_generation;
++    vma_generation = NextVMAGeneration();
      UpdatePageTableForVMA(vma);
 +    if (was_ro_code && Core::System::GetInstance().IsPoweredOn()) {
 +        Core::System::GetInstance().ClearInstructionCache();
@@ -9885,7 +10007,7 @@ index 6e79801..f890ae4 100644
  
      return MergeAdjacent(vma_handle);
  }
-@@ -208,8 +231,17 @@ VMManager::VMAHandle VMManager::Reprotect(VMAHandle vma_handle, VMAPermission ne
+@@ -208,8 +238,17 @@ VMManager::VMAHandle VMManager::Reprotect(VMAHandle vma_handle, VMAPermission ne
      VMAIter iter = StripIterConstness(vma_handle);
  
      VirtualMemoryArea& vma = iter->second;
@@ -9895,7 +10017,7 @@ index 6e79801..f890ae4 100644
 +                             vma.meminfo_state == MemoryState::Code;
 +    const bool perms_changed = vma.permissions != new_perms;
      vma.permissions = new_perms;
-+    ++vma_generation;
++    vma_generation = NextVMAGeneration();
      UpdatePageTableForVMA(vma);
 +    if (was_ro_code && perms_changed && Core::System::GetInstance().IsPoweredOn()) {
 +        Core::System::GetInstance().ClearInstructionCache();
@@ -9903,7 +10025,7 @@ index 6e79801..f890ae4 100644
  
      return MergeAdjacent(iter);
  }
-@@ -371,8 +403,7 @@ void VMManager::UpdatePageTableForVMA(const VirtualMemoryArea& vma) {
+@@ -371,8 +410,7 @@ void VMManager::UpdatePageTableForVMA(const VirtualMemoryArea& vma) {
          break;
      }
  
@@ -9913,11 +10035,11 @@ index 6e79801..f890ae4 100644
          plgldr->OnMemoryChanged(process, Core::System::GetInstance().Kernel());
  }
  
-@@ -403,6 +434,7 @@ void VMManager::serialize(Archive& ar, const unsigned int) {
+@@ -403,6 +441,7 @@ void VMManager::serialize(Archive& ar, const unsigned int) {
      ar & page_table;
      if (Archive::is_loading::value) {
          is_locked = true;
-+        ++vma_generation;
++        vma_generation = NextVMAGeneration();
      }
  }
  SERIALIZE_IMPL(VMManager)
