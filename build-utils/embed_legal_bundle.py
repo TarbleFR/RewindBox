@@ -99,6 +99,8 @@ S2ARM_REQUIRED_NOTICES = (
     "Humanizer/license.txt", "RecyclableMemoryStream/LICENSE", "NetCoreServer/LICENSE", "MsgPack.Cli/LICENSE.txt",
     # The deko3d texture layout ported into nvn_tex.c (libnvn.a).
     "deko3d/LICENSE",
+    # On-device direct SPIR-V -> Apple Metal AIR compiler vendored into libdsx.a (patch 0392).
+    "iBuilder/LICENSE", "spirv2air/LICENSE", "SPIRV-Headers/LICENSE",
 )
 S2ARM_NO_NINTENDO_DATA = (
     "No Nintendo data ships with the S2Arm engine in this application: no system file, firmware, key, font or game "

@@ -194,3 +194,13 @@ submission cause counters (0329). These changes to the S2Arm sources are
 provided under Apache-2.0; the new header rb_link_lead.h carries the MIT
 license, like the other RewindBox headers. No new third-party dependency or
 Nintendo data is added.
+
+RewindBox patches 0390 through 0392 (9 December 2026) add Metal 4 dedicated
+compiler / Flexible PSO / adaptive concurrency / archive compaction (0390),
+runtime MSL optimization-level, stage-disk cache, target admission guard and
+prewarm headroom fixes adapted from Absenti/iBuilder v0.2.0 (0391, MIT), and
+on-device direct SPIR-V to Apple Metal AIR (.metallib) translation in libdsx.a
+(0392) vendoring Absenti/iBuilder v0.2.0 (MIT, commit d7fd8bf677a7), spirv2air
+(BSD-3-Clause), and generated SPIRV-Headers grammar tables (MIT). Their exact
+licence texts ship in iBuilder/LICENSE, spirv2air/LICENSE and
+SPIRV-Headers/LICENSE beside this file. No Nintendo data is added.
