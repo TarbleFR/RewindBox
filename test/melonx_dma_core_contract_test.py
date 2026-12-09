@@ -1455,7 +1455,13 @@ if not args.helpers_only:
                                                      # buffer demotion + UBO redundancy skip, Axis B3 512 KiB image
                                                      # pool cap + pressure-aware pooled free ceiling, Axis B4
                                                      # off-LOH NativeMemory NsoExecutable).
-                                                     'build-utils/melonx/adapt_lifecycle_pause_ram_stability_and_unified_retention.py'} and
+                                                     'build-utils/melonx/adapt_lifecycle_pause_ram_stability_and_unified_retention.py',
+                                                     # Lot 34 (Axis C1 SPIR-V vertex-input location mask pruning,
+                                                     # Axis C2 graphics queue wrapper promotion, Axis C3 unblock
+                                                     # replays & ShareWithMain + HighWarmupBurst=1, Axis C4 100 ms
+                                                     # worker main-lock retry, Axis C5 ProgramQueue=32 +
+                                                     # PeekLinkStatus launch, Axis B5 off-LOH UploadPendingData).
+                                                     'build-utils/melonx/adapt_vertex_attr_mask_replay_priority_and_cache_launch.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1639,7 +1645,8 @@ if not args.helpers_only:
     # adapt_inline_texture_binding_buffer_hits_and_inline_pool_owner joins them (358); all four files are members already (284).
     # adapt_inline_region_handles_lazy_texture_group_and_unified_cap joins them (359); all eight files are members already (284).
     # adapt_lifecycle_pause_ram_stability_and_unified_retention joins them (360); four HLE files join the prepared members (288).
-    check(len(frozen['preparationInputs']) == 360 and len(frozen['preparedMembers']) == 288, 'Wrong final composition')
+    # adapt_vertex_attr_mask_replay_priority_and_cache_launch joins them (361); all eight files are members already (288).
+    check(len(frozen['preparationInputs']) == 361 and len(frozen['preparedMembers']) == 288, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
