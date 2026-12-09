@@ -712,6 +712,23 @@ COLLECTIONS = {
                       name='LibretroCores-233479a07a741ceeaae0e7c21e24074c2661211a', bytes=56848826,
                       sha256='8191bf88eb7aebf538d44485b8023bbdb968f033368a7a4e55767bc5639ef47f',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW lot 17 (native/beetle-psx at b260ab923, patch 73e8aa35) + Azahar direct lots 14-15 (native/azahar
+    # at 1a990f45b): Beetle PSX HW reclaims idle unified GPU memory across BIOS/menu/gameplay transitions (1 466 MiB
+    # steady / 1 837 MiB peak observed on IPA 903 segment 8) by immediately detaching inactive RedirectSlots holding
+    # a replaced scanout_ring image on resolution change (renderer_new_scanout ->
+    # renderer_detach_inactive_image_from_redirects) and running deferred GPU-synchronized idle reclamation in
+    # renderer_end_frame (renderer_reclaim_idle_gpu_memory: inactive RedirectSlots after 180 frames,
+    # scaled_read_snapshot after 300 frames, and msaa==1 scaled_framebuffer + bias_framebuffer after 300 frames when
+    # queues are empty and every FBAtlas block outside active RedirectSlots is STATUS_FB_ONLY/STATUS_FB_PREFER,
+    # downgrading STATUS_FB_PREFER -> STATUS_FB_ONLY while leaving active RedirectSlot blocks intact); compared
+    # member by member with 16272596591, only mednafen_psx_hw_libretro (1861a114..., 14 385 608 B), azahar_libretro
+    # (91806aed..., 17 630 520 B, direct lots 14-15), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ:
+    # mednafen_psx_libretro (6d18fbc9..., Beetle PSX SW lot 12), desmume_libretro (d466d7e5...) and all 241 other
+    # files (243/247) are byte for byte identical.
+    16274878825: dict(run=48287365368, source='1a990f45b827dd9cba92d964e187f9565bc51d55',
+                      name='LibretroCores-1a990f45b827dd9cba92d964e187f9565bc51d55', bytes=56851754,
+                      sha256='188bec4ba12797361365d81e04203f681592a95f54422593d0f0f668a23a3d23',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 

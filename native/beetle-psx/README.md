@@ -716,6 +716,23 @@ Contrôles :
 
 Aucune IPA. Gain du lot 16 non mesuré sur iPhone.
 
+## Optimisation directe ×16 — lot 17 (9 décembre 2026)
+
+Correctif `73e8aa35…` (`rhi/rhi_lib_vulkan.c` seul modifié par rapport au lot 16), commit `b260ab923` (intégré au run conjoint [48287365368](https://github.com/TarbleFR/RewindBox/actions/runs/48287365368) sur `1a990f45b` avec Azahar direct lots 14–15, `16m41s`, 0 erreur, 0 avertissement dans `rhi/rhi_lib_vulkan.c`). Collection **`16274878825`** vérifiée et épinglée :
+- **Récupération mémoire unifiée GPU (`rhi/rhi_lib_vulkan.c`)** — motivée par `[hdcache] alloc` figé à `1 466 Mio` sur 15 000 trames de jeu `512×256×16` et culminant à `1 837 Mio` au reset BIOS `10240×7552` dans la session 8 IPA 903 :
+  - **`renderer_new_scanout` → `renderer_detach_inactive_image_from_redirects`** : détache immédiatement les `RedirectSlot` inactifs (`rect.width == 0`) conservant une référence vers une ancienne image `scanout_ring` remplacée lors d'un changement de résolution (empêche la rétention permanente des images BIOS `295 Mio`) ;
+  - **`renderer_end_frame` → `renderer_reclaim_idle_gpu_memory`** (destruction différée Granite après soumission, 0 barrière ni stall supplémentaire, omis si une passe reste ouverte) :
+    - libère les `RedirectSlot` inactifs (`rect.width == 0`) après `180` trames d'inactivité (`~3–3,6 s`) ;
+    - libère `scaled_read_snapshot` après `300` trames d'inactivité (`~5–6 s`) ;
+    - libère `scaled_framebuffer` (+ `scaled_views` + `bias_framebuffer`) après `300` trames d'inactivité lorsque `msaa == 1`, les files de résolutions/blits sont vides et **chaque** bloc `8×8` `FBAtlas` hors `RedirectSlot` actif (inclusion stricte `8×8` préservant les bords non alignés) est en `STATUS_FB_ONLY` ou `STATUS_FB_PREFER` (rétrograde `STATUS_FB_PREFER → STATUS_FB_ONLY` en nettoyant `STATUS_SFB_*` sans toucher aux blocs des `RedirectSlot` actifs ; revérification espacée toutes les 60 trames si un bloc hors slot reste vivant).
+
+Contrôles :
+- `mednafen_psx_hw_libretro` `1861a114…` (`14 385 608` o) : Mach-O `arm64`, `platform=2`, `fileType=6`, iOS `14.0.0`, `jitInterface` 1, arène `16 Mio`, export `_rewindbox_libretro_jit_install`, `0` nouveau symbole indéfini, `0` avertissement dans `rhi/rhi_lib_vulkan.c` ;
+- comparé membre à membre avec `16272596591` (lot 16), seuls `mednafen_psx_hw_libretro`, `azahar_libretro` (`91806aed…`, `17 630 520` o, Azahar direct lots 14–15), `identity.json` et `LIBRETRO_CORES.txt` diffèrent (`mednafen_psx_libretro` `6d18fbc9…` lot 12, `desmume_libretro` `d466d7e5…` et les 241 autres fichiers, soit 243/247 fichiers, sont identiques octet pour octet) ;
+- validation programmatique `libretro_source_collections.verify(spec, macho)` réussie.
+
+Aucune IPA. Gain du lot 17 non mesuré sur iPhone ; tous les axes Beetle PSX HW/SW examinés.
+
 ## Écritures par le chemin C (Lightrec, décembre 2026)
 
 Les écritures compilées ne revalident le code en cache que si le mot écrit appartient à un bloc (bits
