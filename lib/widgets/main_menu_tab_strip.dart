@@ -111,7 +111,7 @@ class _MainMenuTabStripState extends State<MainMenuTabStrip>
 
   void _suspend() {
     if (!mounted || !_reduced) return;
-    if (_motion.value == 1 && _from == _to && _carry == (0, 0, 0)) return;
+    if (_motion.value == 1 && _from == _to && _carry == (0.0, 0.0, 0.0)) return;
     setState(_settle);
   }
 

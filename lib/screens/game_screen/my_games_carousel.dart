@@ -202,7 +202,6 @@ class _GamesCarouselState extends State<GamesCarousel> {
   static const String _favoritesLabel = '★';
 
   List<GameModel>? _cachedLettersSource;
-  bool _cachedHasFavoriteGames = false;
   List<String>? _cachedUniqueLetters;
 
   void _ensureLetterCache() {
@@ -218,7 +217,6 @@ class _GamesCarouselState extends State<GamesCarousel> {
         break;
       }
     }
-    _cachedHasFavoriteGames = hasFav;
     final letters = <String>[];
     if (hasFav) {
       letters.add(_favoritesLabel);
@@ -235,11 +233,6 @@ class _GamesCarouselState extends State<GamesCarousel> {
       }
     }
     _cachedUniqueLetters = letters;
-  }
-
-  bool get _hasFavoriteGames {
-    _ensureLetterCache();
-    return _cachedHasFavoriteGames;
   }
 
   List<String> get _uniqueLetters {
