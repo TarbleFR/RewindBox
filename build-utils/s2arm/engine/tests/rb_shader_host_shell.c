@@ -13,3 +13,8 @@ void s2a_rb_guest_input_release(void) {
     fputs("unexpected iOS controller release in macOS shader test\n", stderr);
     abort();
 }
+
+void s2a_ios_clear_applied_graphics_settings(void) {
+    fputs("unexpected iOS graphics settings clear in macOS shader test\n", stderr);
+    abort();
+}
