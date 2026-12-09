@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "442a691db0c4d0aad5befde494edac2dbe577a6c",
-  "run": 48178309578,
-  "job": 147874157673,
+  "source": "9cc4bf88f4b0132f64897570c8a4076af26eb1b8",
+  "run": 48288637483,
+  "job": 148249919944,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16227875070,
-  "name": "MeloNX-engine-442a691db0c4d0aad5befde494edac2dbe577a6c",
-  "bytes": 102425178,
-  "sha256": "5a9167385b696d009166e1da54b0ebd1b0f8e6f3973c36b6db372c17e1f98235",
-  "expiresAt": "2027-03-08T22:37:11Z",
+  "artifact": 16276617690,
+  "name": "MeloNX-engine-9cc4bf88f4b0132f64897570c8a4076af26eb1b8",
+  "bytes": 102435698,
+  "sha256": "02c8e434fd6411e5b790c9271ec0392515d591355e551965a63f765cd6d45a94",
+  "expiresAt": "2027-03-09T11:10:15Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "b7ae69d2d184f524af139e1da07ce97f9531b2ecb67c76c469d78f085ae99c4c",
-      "bytes": 39885816
+      "sha256": "bccd2bd3b105d493e1420a2f7ec97e15906ce5c94f0016c92541392f25792200",
+      "bytes": 39885832
     },
     "iossimulator-arm64": {
-      "sha256": "ceb78a0b31718fe1b9ea320116766b8e0992bc2db6d737ddb30c2202d3ba5bac",
-      "bytes": 40214024
+      "sha256": "f19447338d69b406931eb6da3c8e4b24b713919a2dd875926752202627299084",
+      "bytes": 40214056
     }
   },
   "identities": {
-    "ios-arm64": "b367125660fcfd991e56d56458c6fb51f2e71c972a6628a367614efa79d948fb",
-    "iossimulator-arm64": "91b493dda9c67178c60f5b897bc17a9b8496dba94333c1ac1f47fb016603d84d"
+    "ios-arm64": "5bd542499ddcf07eb9be350bf4f9913a89bd03b7198954d01282ef8dad5b9fbb",
+    "iossimulator-arm64": "c2407d71e57fa81c703d11258c9c767717fbe0eb0d685a5b64940799b084b344"
   },
-  "contractSha256": "061c30acf20dc51afe1ebe0e1190007b75a6402a09ab986db20bf8090ca6c5d7",
-  "resultSha256": "fb542351d6163351c570944087b322cda96347bc80012c6195e2eeebe53ee2d1",
-  "packagedFingerprint": "c85c89763653a59570be7ad86b8ea24acf3e3e9aab1927cd27d61d7c45742ed0",
+  "contractSha256": "31bd5f3c2ede9c13de2470f75c390b185918007f7b6994bc869757e32567fd61",
+  "resultSha256": "cabbff997e6b625f9fef55fd0f70684bb625dc947932d3f6a49a985de43a69e8",
+  "packagedFingerprint": "c2952d02d215ac7dbac2dfdafbfdec296a55589cfe7fa1c38f7a2251906dbf99",
   "replaces": {
-    "source": "987f22f7108d4dc0eb860a86bfb3e89e903dca79",
-    "run": 48175291880,
-    "artifact": 16224777720,
-    "packagedFingerprint": "11fbcb1e78b9b5ef1c7ee846e16d8433249d43897c371bf3f420c9e61e20c8ab",
-    "reason": "Lot 32 (verified build-smoke on 442a691db, replacing Lots 28-31 987f22f71): adapt_inline_region_handles_lazy_texture_group_and_unified_cap (8 already-changed files, 0 new upstream files): (1) RegionHandle.cs: drop unread _regions/_guestRegions Lists, store up to 3 VirtualRegions inline (_region0/_region1/_region2) with lazy _extraRegions overflow List, allocate _preActionLock lazily via Interlocked.CompareExchange, iterate inline without List enumerators, and clear region references inside TrackingLock on Dispose() (eliminating 7 Gen2 heap objects / ~264 B net per 4 KiB granular RegionHandle); (2) MultiRegionHandle.cs: remove handles.Cast<RegionHandle>() LINQ allocation on buffer merges; (3) TextureCache.cs, TextureGroup.cs & TextureGroupHandle.cs: lazily allocate incompatibleOverlaps, _incompatibleOverlaps, _overlaps (locking on the internal handle instance), and _dependencies (preserving public List properties and DeferCopy Modified=false invariant), add SignalOverlapsModifiedDirty helpers, and replace LINQ .Any/.RemoveAll/Array.Exists/empty ToArray() with direct loops; (4) Buffer.cs: raise UnifiedBufferMaxSize from 64 MiB to 256 MiB for large zero-copy unified buffers (with clean fallback if import fails); (5) BufferHolder.cs: lazily allocate ReaderWriterLockSlim _flushLock on first GetData() instead of eagerly on every Vulkan BufferHolder; (6) ShaderInfoBuilder.cs: reuse ReadOnlyCollection<T>.Empty singletons for empty descriptor/usage sets. Checked: control_source round-trip parity (Lot 32), ORDER (222), contract helpers (70 checks), LF parity (605 checks, prod=205, prepInputs=359, preparedMembers=284), dependency recovery (24 checks), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48178309578). Not yet delivered in a new IPA or measured on physical iPhone."
+    "source": "442a691db0c4d0aad5befde494edac2dbe577a6c",
+    "run": 48178309578,
+    "artifact": 16227875070,
+    "packagedFingerprint": "c85c89763653a59570be7ad86b8ea24acf3e3e9aab1927cd27d61d7c45742ed0",
+    "reason": "Lot 33 (verified build-smoke on 9cc4bf88f, replacing Lot 32 442a691db): adapt_lifecycle_pause_ram_stability_and_unified_retention (18 files, 5 new upstream files: IExecutable.cs, NsoExecutable.cs, KipExecutable.cs, NroExecutable.cs, ModLoader.cs, FileSystemExtensions.cs, ProcessLoader.cs plus existing WindowBase/GpuContext/Vulkan/Buffer files): (Axis A) WindowBase.cs embedded pause flushes ThreadedRenderer commands once before WaitUntilResumed, skips UpdateFrame while paused, uses 50ms/4ms event waits instead of 1kHz polling, and restarts _chrono on resume; (Axis B1) GpuContext.cs removes 30s escalated promotion to deviceCritical flush+capacity eviction at device 4-7% when process headroom >= 768 MiB while preserving real Critical <= 3%, iOS Critical, and low-headroom safety valves; (Axis B2) IRenderer/ThreadedRenderer/VulkanRenderer/BufferManager/Buffer/ConstantBufferUpdater return waitedOnGpu from EnsureBufferIdle, short-circuit unchanged UBOs before direct CPU write, raise unified buffer demotion thresholds (<= 2 MiB: >= 2 GPU waits or >= 4 writes; > 2 MiB: >= 16 GPU waits only), and prevent small demotions from poisoning > 2 MiB merged buffers; (Axis B3) MemoryAllocatorBlockList/TextureStorage/Library cap iOS compressed image pooling at 512 KiB with 1/2 MiB pool blocks, public VulkanMemoryPoolPolicy.DeviceAvailablePercent, and tighter MaxPooledFreeBytes (1/2 MiB under device <= 12%); (Axis B4) off-LOH NativeMemory-backed disposable NsoExecutable (IExecutable.Program Span<byte>) disposed immediately after ProcessLoaderHelper.LoadNsos and in ModLoader. Checked: ORDER (223), contract LF parity (605 checks, prod=210, prepInputs=360, preparedMembers=288), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48288637483). Not yet delivered in a new IPA or measured on physical iPhone."
   }
 }
