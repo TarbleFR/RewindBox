@@ -1,0 +1,841 @@
+From e18ea6122961401d1794c102af93eb6e67c7344c Mon Sep 17 00:00:00 2001
+From: Tarble FR <f9wynyv9qy@privaterelay.appleid.com>
+Date: Wed, 9 Dec 2026 15:46:01 +0100
+Subject: [PATCH] S2Arm 0396: consolidate launch reliability, xfp/archive cache
+ parity, bounded prewarm and intact draw fidelity
+
+---
+ graphics/nvn/gfx/nvn/nvn_geometry.inc    |  16 +--
+ graphics/nvn/gfx/nvn/nvn_mtl.m           | 139 ++++++++++++-----------
+ graphics/nvn/gfx/nvn/pso_archive.h       |   4 +-
+ graphics/nvn/gfx/nvn/rb_flex_pso.h       |   6 +-
+ graphics/nvn/gfx/nvn/rb_fluid_pso_rule.h |  10 +-
+ graphics/nvn/gfx/nvn/rb_spec_gate.h      |   2 +-
+ graphics/nvn/gfx/nvn/rb_stage_disk.inc   |   9 ++
+ graphics/nvn/gfx/nvn/rb_unity_msl.h      |   5 +-
+ graphics/nvn/host/dsh_miss.inc           |  54 ++++++++-
+ graphics/nvn/host/rb_priority_stage.inc  |   3 +-
+ graphics/tools/direct/dsh/Dsh.cs         | 121 +-------------------
+ graphics/tools/direct/dsh/SpvCross.cs    |  81 -------------
+ 12 files changed, 161 insertions(+), 289 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_geometry.inc b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+index 2752eaa68..8c34ba0d7 100644
+--- a/graphics/nvn/gfx/nvn/nvn_geometry.inc
++++ b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+@@ -305,20 +305,16 @@ static uint64_t g_mtk_waits, g_mtk_wait_ns, g_mtk_wait_max, g_mtk_wait_over, g_m
+ static int g_mtk_budget = -1;   // ms; -1: not read yet (t_nvn_mesh ④d sets it)
+ static int mtk_budget_ms(void) { if (g_mtk_budget < 0) { const char *e = getenv("DM_NVN_MESH_WAIT_MS"); g_mtk_budget = e ? atoi(e) : 250; } return g_mtk_budget; }
+ static id mtk_wait(const mtk_key *mk, const char *why, int storage_writes) {
++    (void)storage_writes;
+     RBPSOWait rb_wait __attribute__((cleanup(rb_wait_end)))=rb_wait_begin();
+     uint64_t f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed); if (f != g_mtk_wait_frame) { g_mtk_wait_frame = f; g_mtk_wait_frame_ns = 0; }
+     // Debug pacing deliberately publishes on a future frame. Normal profile draws
+     // join their specific Metal build, including the first time a mesh is seen.
++    // RewindBox (patch 0396): mtk_wait is only called when why != NULL (the mesh draw cannot
++    // be skipped); never truncate its wait down to the 6-12 ms fluid cap and drop visible geometry.
+     int exact=rb_course_exact() && !mtk_pace();
+-    int fluid_cap=!exact && !storage_writes && rb_fluid_pso_on() && !rb_ref_profile_on();
+     int budget_ms = mtk_budget_ms();
+     uint64_t budget = (uint64_t)budget_ms * 1000000ull;
+-    if (fluid_cap) {
+-        int64_t fl = rb_fluid_budget_left_ms();
+-        int fms = rb_fluid_pso_ms();
+-        if (fl < fms) fms = (int)fl;
+-        if (fms < budget_ms) { budget_ms = fms; budget = (uint64_t)fms * 1000000ull; }
+-    }
+     uint64_t t0 = bp_now(); __unsafe_unretained id p = nil; int done = 0;
+     if (exact) {
+         DM_BLOCK_BEGIN();
+@@ -338,14 +334,13 @@ static id mtk_wait(const mtk_key *mk, const char *why, int storage_writes) {
+             os_unfair_lock_lock(&g_pso_mtk_lock); p = hm_get_id(&g_pso_mtk, mk); os_unfair_lock_unlock(&g_pso_mtk_lock);
+             if (p != g_pso_mtk_building) { done = 1; break; }
+             uint64_t elapsed = bp_now() - t0;
+-            uint64_t used = fluid_cap ? elapsed : (g_mtk_wait_frame_ns + elapsed);
++            uint64_t used = g_mtk_wait_frame_ns + elapsed;
+             if (used >= budget || dm_gfx_session_stopping()) break;
+             rb_cond_wait_for(&g_mtk_finish_cv, &g_mtk_finish_mu, budget - used);
+         }
+         pthread_mutex_unlock(&g_mtk_finish_mu);
+     }
+     uint64_t dt = bp_now() - t0; g_mtk_wait_frame_ns += dt;
+-    if (fluid_cap) g_rb_fluid_ns += dt;
+     g_mtk_waits++; g_mtk_wait_ns += dt; if (dt > g_mtk_wait_max) g_mtk_wait_max = dt;
+     atomic_fetch_add_explicit(&g_course_pso_wait_ns,dt,memory_order_relaxed);
+     if (!done) g_mtk_wait_over++;
+@@ -358,6 +353,7 @@ static id mtk_wait(const mtk_key *mk, const char *why, int storage_writes) {
+ static const char *mtk_sync_why(NvShader *ts, NvShader *ms, NvShader *fs) {
+     if (!first_skip_on()) return "first-use skip off (DM_NVN_FIRST_SKIP=0)";
+     if (shader_writes(ts) || shader_writes(ms) || shader_writes(fs)) return "a stage writes storage";
++    if (rb_skip_once_guard_on() && (g_pass.once_target || g_pass.layered)) return "RewindBox: one-shot or layered pass";
+     if (!zskip_vis_dead()) return "an occlusion query counts it";
+     if (over_prepass()) return "RewindBox: a draw over a depth prepass (depth EQUAL, no depth write)";   // RewindBox (patch 0046), nvn_mtl.m over_prepass
+     for (int i = 0; i < R.rt.n; i++) if (R.rt.color[i] && !rt_fresh_now(R.rt.color[i])) return "a target not started fresh this frame";
+@@ -385,7 +381,7 @@ static id<MTLRenderPipelineState> mtk_pso(NvProg *raster) {
+     os_unfair_lock_unlock(&g_pso_mtk_lock);
+     const int storage_writes = shader_writes(ts) || shader_writes(ms) || shader_writes(fs);
+     if (ps == NSNull.null && !mk.pad && want) {
+-        if (rb_course_exact()) {
++        if (rb_course_exact() || !first_skip_on()) {
+             if (rb_demand_padding(S.prog,ms,want)) return mtk_pso(raster);
+         } else if (rb_fluid_pso_on() && !rb_ref_profile_on() && !storage_writes && rb_observed_workers_on()) {
+             if (!vp_request(S.prog,ms,want,1)) vp_ask(S.prog,ms,want);
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index ea28d1594..34fd1c536 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -233,7 +233,7 @@ static id<MTLCommandQueue> g_q3;
+ static id<MTLFence> g_fence3;   // Metal 3: orders the encoders of g_q3, across command buffers too (the queue barriers of Metal 4): each waits for it when it begins and updates it when it ends (m3_wait, m4_end)
+ static dispatch_queue_t g_feedback_q;
+ static _Atomic uint32_t g_present_qos;
+-#define ALLOC_MAX 24
++#define ALLOC_MAX 8
+ static id<MTL4CommandAllocator> g_alloc4[ALLOC_MAX]; static int g_alloc_n, g_alloc_cur;   // Command allocator pool of the main submission: at start pick one the GPU has finished with, create a new one if there is none (wait only at the cap)
+ // RewindBox (patch 0082): the upload ring has RB_UP_MAX slots, rb_up_n() of them used (3 before). IPA 773 test (Mario Kart World, iPhone17,2, races): a frame is submitted in about 8 pieces and
+ //   each piece's uploads are one batch, so the fourth batch of a frame waited in up_begin for the batch of three pieces before to finish on the GPU, which runs it after the previous frame's
+@@ -2074,19 +2074,9 @@ void nvn_be_sub_begin(void) {
+     if (!g_m3) {
+         int alloc_i = -1, can_reset = 1; uint64_t done = g_done;
+         for (int i = 0; i < g_alloc_n; i++) if (g_alloc_fence[i] <= done) { alloc_i = i; break; }
+-        if (alloc_i < 0 && g_alloc_n < ALLOC_MAX) {
+-            int can_grow = g_alloc_n < 8;
+-            if (!can_grow && !rb_mem_low()) {
+-                uint64_t alloc_bytes = 0;
+-                for (int i = 0; i < g_alloc_n; i++) if (g_alloc4[i]) alloc_bytes += [g_alloc4[i] allocatedSize];
+-                can_grow = alloc_bytes < (48ull << 20);
+-            }
+-            if (can_grow) {
+-                NSError *ae = nil; MTL4CommandAllocatorDescriptor *ad = [MTL4CommandAllocatorDescriptor new];
+-                g_alloc4[g_alloc_n] = [g_dev newCommandAllocatorWithDescriptor:ad error:&ae]; if (!g_alloc4[g_alloc_n]) MDIE("failed to create a new MTL4CommandAllocator: %s", ae.localizedDescription.UTF8String);
+-                alloc_i = g_alloc_n++; g_alloc_grown++;
+-            }
+-        }
++        if (alloc_i < 0 && g_alloc_n < ALLOC_MAX) { NSError *ae = nil; MTL4CommandAllocatorDescriptor *ad = [MTL4CommandAllocatorDescriptor new];
++            g_alloc4[g_alloc_n] = [g_dev newCommandAllocatorWithDescriptor:ad error:&ae]; if (!g_alloc4[g_alloc_n]) MDIE("failed to create a new MTL4CommandAllocator: %s", ae.localizedDescription.UTF8String);
++            alloc_i = g_alloc_n++; g_alloc_grown++; }
+         if (alloc_i < 0) { alloc_i = 0; for (int i = 1; i < g_alloc_n; i++) if (g_alloc_fence[i] < g_alloc_fence[alloc_i]) alloc_i = i; g_alloc_waits++; if (!nvn_be_wait(g_alloc_fence[alloc_i], UINT64_MAX)) { rec_drain(); can_reset = 0; } }   // RewindBox (patch 0337/0361): cancelled wait proves nothing about GPU completion; drain encode worker and keep in-flight allocator memory
+         g_alloc_cur = alloc_i;
+         if (can_reset) [g_alloc4[alloc_i] reset];
+@@ -7693,14 +7683,13 @@ static int rb_spec_level(void) {
+         int startupFloor = RB_FLOOR_NONE;
+         if (rb_spec_nominal_startup(th, av)) startupFloor = RB_FLOOR_NOMINAL;
+         else if (adaptive && th == 1 && why == RB_SPEC_FAIR && !low) startupFloor = RB_FLOOR_HOT_TIER;
+-        else if (adaptive && th == 2 && why == RB_SPEC_HOT && !low &&
+-                 av >= rb_spec_min_free() && rb_metal_working_room() && now >= atomic_load(&g_spec_pressure_until))
+-            startupFloor = RB_FLOOR_SERIOUS_FG;
++        // RewindBox (patch 0396): do not hold foreground prewarm active at thermal >= Serious;
++        // release immediately to gameplay instead of cooking the device on the loading screen.
+         int was = rb_spec_publish_plan(&g_spec_gate, level, strict ? 2 : 0, startupFloor);
+         rb_mtl_sync_compile_concurrency(th, low, av);
+         if (strict) {
+             static unsigned lastStartup; // rb_kart_sample_mu
+-            unsigned startup = level == RB_SPEC_RUN ? 4u : startupFloor == RB_FLOOR_HOT_TIER ? 3u : ((startupFloor == RB_FLOOR_NOMINAL || startupFloor == RB_FLOOR_SERIOUS_FG) || level == RB_SPEC_ONE ? 1u : 0u);
++            unsigned startup = level == RB_SPEC_RUN ? 4u : startupFloor == RB_FLOOR_HOT_TIER ? 2u : ((startupFloor == RB_FLOOR_NOMINAL || startupFloor == RB_FLOOR_SERIOUS_FG) || level == RB_SPEC_ONE ? 1u : 0u);
+             if (!prev || was != level || startup != lastStartup)
+                 MLOG("[RB-PSO-WORKERS] thermal=%d startup_limit=%u speculative_limit=%u qos=utility",
+                      th, startup, level == RB_SPEC_HOLD ? 0u : level == RB_SPEC_ONE ? 1u : 2u);
+@@ -7768,7 +7757,9 @@ static int rb_session_fair_ok(void) {
+ static _Atomic int g_rb_mtl_max_conc = -1;
+ static int rb_mtl_conc_adapt_on(void) {
+     static int on = -1;
+-    if (on < 0) { const char *e = getenv("S2A_RB_MTL_CONC_ADAPT"); on = !(e && !strcmp(e, "0")); }
++    // RewindBox (patch 0396): keep shouldMaximizeConcurrentCompilation off by default on iOS
++    // to prevent pre-gameplay thermal ramp to Serious. Opt-in via S2A_RB_MTL_CONC_ADAPT=1.
++    if (on < 0) { const char *e = getenv("S2A_RB_MTL_CONC_ADAPT"); on = (e && !strcmp(e, "1")) ? 1 : 0; }
+     return on;
+ }
+ static NSUInteger rb_mtl_device_compile_slots(void) {
+@@ -11679,11 +11670,9 @@ static int rb_first_draw_on(void) {
+ static int first_skip_on(void) {
+     static int v = -1;
+     if (v < 0) { const char *e = getenv("DM_NVN_FIRST_SKIP");
+-#if TARGET_OS_IPHONE
+-        v = !(e && !strcmp(e, "0"));
+-#else
+-        v = e && !strcmp(e, "1");
+-#endif
++        // RewindBox (patch 0396): off by default everywhere so visible draws (depth, RO, color,
++        // task/mesh) are never silently omitted as a performance shortcut. Opt-in via DM_NVN_FIRST_SKIP=1.
++        v = (e && !strcmp(e, "1")) ? 1 : 0;
+         MLOG("first-use skip %s: draws whose pipeline compiles in the background %s (DM_NVN_FIRST_SKIP)", v ? "on" : "off", v ? "are skipped until it is ready" : "wait for it"); }
+     return v;
+ }
+@@ -13258,15 +13247,16 @@ static int lp_kind_of(const char *name, int json) {
+ // XPC compile / PSO setup time and library cache footprint. S2A_RB_MTL_OPT_SIZE=0 restores Default.
+ static int rb_mtl_opt_size_on(void) {
+     static int v = -1;
+-    if (v < 0) { const char *e = getenv("S2A_RB_MTL_OPT_SIZE"); v = !(e && !strcmp(e, "0")); }
++    // RewindBox (patch 0396): off by default to preserve Apple Default GPU shader optimization
++    // and MTLCompilerCache parity. Opt-in via S2A_RB_MTL_OPT_SIZE=1.
++    if (v < 0) { const char *e = getenv("S2A_RB_MTL_OPT_SIZE"); v = (e && !strcmp(e, "1")) ? 1 : 0; }
+     return v;
+ }
+-// RewindBox (patch 0392): On-device direct SPIR-V -> Apple Metal AIR (.metallib) loader toggle.
+-// Loads <key>_b.metallib written by S2A.Dsh when valid; self-heals to <key>_b.metal if Metal rejects it.
+-// S2A_RB_AIR_EMIT=0 disables loading on-device AIR libraries.
++// RewindBox (patch 0392/0396): On-device direct SPIR-V -> Apple Metal AIR (.metallib) loader toggle.
++// Off by default until A/B proven; MSL reference path stays authoritative. Opt-in via S2A_RB_AIR_EMIT=1.
+ static int rb_air_emit_on(void) {
+     static int v = -1;
+-    if (v < 0) { const char *e = getenv("S2A_RB_AIR_EMIT"); v = !(e && !strcmp(e, "0")); }
++    if (v < 0) { const char *e = getenv("S2A_RB_AIR_EMIT"); v = (e && !strcmp(e, "1")) ? 1 : 0; }
+     return v;
+ }
+ static _Atomic uint32_t g_rb_air_emit_hits, g_rb_air_emit_fallbacks;
+@@ -18062,8 +18052,7 @@ static nvn_hmap g_rb_first_windows = {.klen=sizeof(rb_material_pair)};
+ static int rb_first_allow(rb_material_pair pair, int record) {
+     uint64_t frame=atomic_load_explicit(&g_cur_frame,memory_order_relaxed);
+     uintptr_t v=(uintptr_t)nvn_hm_get(&g_rb_first_windows,&pair);
+-    unsigned limit = (rb_fluid_pso_on() && !rb_ref_profile_on() && !rb_course_exact())
+-                     ? 60u : (rb_first_recovery() ? 4u : 2u);
++    unsigned limit = rb_first_recovery() ? 4u : 2u;
+     if (v) return rb_first_window(v-1, frame, limit) || rb_first_reject(RB_FIRST_EXPIRED);
+     if (g_rb_first_windows.n>=4096 || frame==UINT64_MAX) return rb_first_reject(RB_FIRST_TABLE);
+     if (record) nvn_hm_put(&g_rb_first_windows,&pair,(void *)(uintptr_t)(frame+1));
+@@ -18154,6 +18143,7 @@ static void rb_late_wait_note(int hurried) {
+ static int first_skip_ok(const pso_key *k, NvShader *vs, NvShader *fs) {
+     if (!first_skip_on()) return 0;
+     if (shader_writes(vs) || shader_writes(fs)) return FSKN(0);
++    if (rb_skip_once_guard_on() && (g_pass.once_target || g_pass.layered)) return FSKN(1);
+     if (!zskip_vis_dead()) return FSKN(5);   // upstream S2Arm d9325f888: an occlusion query counts it
+     if (over_prepass()) return FSKN(4);   // RewindBox (patch 0046)
+     // Drawn every frame is not enough: a temporal history, accumulated decals or a partly updated shadow atlas are attached every frame and drawn on top of the last frame's content
+@@ -18292,11 +18282,11 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+     }
+     if (!pso_pair_ok(vs, fs, 1)) {
+         uint32_t mask=pso_pair_miss(vs,fs);
+-        if (rb_fluid_pso_on() && !rb_ref_profile_on() && !rb_course_exact() &&
++        if (first_skip_on() && rb_fluid_pso_on() && !rb_ref_profile_on() && !rb_course_exact() &&
+             rb_observed_workers_on() && !(shader_writes(vs) || shader_writes(fs)) && skip_safe(vs, fs)) {
+             if (vp_request(pr->gp,vs,mask,1)) { g_first_skipped=1; PSO_WHY("the vertex stage %s's padded variant is being made", vs->key); return nil; }
+         }
+-        if (exact) {
++        if (exact || !first_skip_on()) {
+             if (!rb_demand_padding(pr->gp,vs,mask)) { PSO_WHY("required vertex padding unavailable"); return nil; }
+         } else {
+             if (vp_ask(pr->gp,vs,mask)) { PSO_WHY("the vertex stage %s's padded variant is being made", vs->key); return nil; }
+@@ -18309,7 +18299,7 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+     RBPSOWait rb_wait __attribute__((cleanup(rb_wait_end)))=rb_wait_begin();
+     const int fluid_mode = rb_fluid_pso_on() && !rb_ref_profile_on();
+     const int storage_writes = shader_writes(vs) || shader_writes(fs);
+-    int pp_late = 0, may_skip = (!exact || (fluid_mode && !storage_writes)) && skip_safe(vs, fs);
++    int pp_late = 0, may_skip = first_skip_on() && (!exact || (fluid_mode && !storage_writes)) && skip_safe(vs, fs);
+     // Not queued: compile it in the background too and wait the same bounded time, instead of compiling here with no limit (the same compiler service, the same queue).
+     //   The first miss of a submission kicks the later misses of the submission out to compile beside it (pso_predict_rest) before this draw waits: since 93dc5957e (10-26) the wait
+     //   came first and took the pipeline, so the lookahead below never ran and every first use of a scene compiled one after another (Super Mario Party, census 11-02, frame 30722:
+@@ -19027,9 +19017,14 @@ static NSMutableArray<WarmTask *> *rb_warm_cluster_archives(NSMutableArray<WarmT
+     pthread_mutex_unlock(&g_par_mu);
+     if (!hasBatches) return tasks;
+     NSUInteger n = tasks.count;
++    // RewindBox (patch 0396): preserve the opening critical head (first 512 tasks) in strict
++    // first-use priority order and cluster subsequent tasks inside bounded 512-task windows so
++    // late-game pipelines never jump ahead of opening-scene pipelines while avoiding archive LRU thrash.
++    const NSUInteger headExact = 512, window = 512;
++    if (n <= headExact + 2) return tasks;
+     NSMutableArray *keys = [NSMutableArray arrayWithCapacity:n];
+     for (NSUInteger i = 0; i < n; i++) {
+-        NSString *ak = rb_warm_task_archive_key(tasks[i]);
++        NSString *ak = i < headExact ? nil : rb_warm_task_archive_key(tasks[i]);
+         [keys addObject:ak ?: NSNull.null];
+     }
+     NSMutableArray *batches = [NSMutableArray arrayWithCapacity:n];
+@@ -19040,28 +19035,39 @@ static NSMutableArray<WarmTask *> *rb_warm_cluster_archives(NSMutableArray<WarmT
+         [batches addObject:bf ?: NSNull.null];
+     }
+     pthread_mutex_unlock(&g_par_mu);
+-    NSMutableDictionary<NSString *, NSMutableArray<WarmTask *> *> *groups = [NSMutableDictionary dictionary];
+-    NSUInteger clustered = 0;
+-    for (NSUInteger i = 0; i < n; i++) {
+-        id bf = batches[i];
+-        if (bf == NSNull.null) continue;
+-        NSMutableArray<WarmTask *> *g = groups[bf];
+-        if (!g) groups[bf] = g = [NSMutableArray array];
+-        [g addObject:tasks[i]];
+-        clustered++;
+-    }
+-    if (clustered < 2 || groups.count >= clustered) return tasks;
+     NSMutableArray<WarmTask *> *out = [NSMutableArray arrayWithCapacity:n];
+-    NSMutableSet<NSString *> *emitted = [NSMutableSet setWithCapacity:groups.count];
+-    for (NSUInteger i = 0; i < n; i++) {
+-        id bf = batches[i];
+-        if (bf == NSNull.null) { [out addObject:tasks[i]]; continue; }
+-        if ([emitted containsObject:bf]) continue;
+-        [emitted addObject:bf];
+-        [out addObjectsFromArray:groups[bf]];
+-    }
+-    MLOG("RewindBox (patch 0386): prewarm archive clustering grouped %lu tasks across %lu batch files (%lu total)",
+-         (unsigned long)clustered, (unsigned long)groups.count, (unsigned long)n);
++    for (NSUInteger i = 0; i < headExact; i++) [out addObject:tasks[i]];
++    NSUInteger totalClustered = 0, totalGroups = 0;
++    for (NSUInteger start = headExact; start < n; start += window) {
++        NSUInteger end = MIN(n, start + window);
++        NSMutableDictionary<NSString *, NSMutableArray<WarmTask *> *> *groups = [NSMutableDictionary dictionary];
++        NSUInteger clustered = 0;
++        for (NSUInteger i = start; i < end; i++) {
++            id bf = batches[i];
++            if (bf == NSNull.null) continue;
++            NSMutableArray<WarmTask *> *g = groups[bf];
++            if (!g) groups[bf] = g = [NSMutableArray array];
++            [g addObject:tasks[i]];
++            clustered++;
++        }
++        if (clustered < 2 || groups.count >= clustered) {
++            for (NSUInteger i = start; i < end; i++) [out addObject:tasks[i]];
++            continue;
++        }
++        totalClustered += clustered;
++        totalGroups += groups.count;
++        NSMutableSet<NSString *> *emitted = [NSMutableSet setWithCapacity:groups.count];
++        for (NSUInteger i = start; i < end; i++) {
++            id bf = batches[i];
++            if (bf == NSNull.null) { [out addObject:tasks[i]]; continue; }
++            if ([emitted containsObject:bf]) continue;
++            [emitted addObject:bf];
++            [out addObjectsFromArray:groups[bf]];
++        }
++    }
++    if (!totalClustered) return tasks;
++    MLOG("RewindBox (patch 0386/0396): windowed prewarm archive clustering kept first %lu tasks exact and grouped %lu tail tasks across %lu batch windows (%lu total)",
++         (unsigned long)headExact, (unsigned long)totalClustered, (unsigned long)totalGroups, (unsigned long)n);
+     return out;
+ }
+ static NSArray<WarmTask *> *warm_parse_list(NSArray<NSString *> *paths, long *lines,
+@@ -19706,7 +19712,7 @@ static int prepare_workers(void) {
+ //   the background as before, when the player taps "play now" (s2a_warm_play_now), when no line has finished for DM_PSO_PREPARE_STALL_MS (default 20000) or after DM_PSO_PREPARE_MAX_MS
+ //   (default 30000 since 11-06, 维护者: 15000 since 11-05 left cold first runs half compiled; see prepare_on; it binds with a front end too; 0 = none for either). Both are set from device measurements of whole lists (Monster Hunter Rise 10-26: 17625 seed lines, 77 s in all).
+ //   Returns 1 when everything was built before it returned, 0 when the rest goes on in the background (warm_finish runs when they end)
+-static int prepare_max_ms(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_PSO_PREPARE_MAX_MS"); v = e ? atoi(e) : 30000; } return v; }   // 11-06 维护者：30 s（原 11-05 定 15 s，冷装首玩编不完；8 s 后可「先开始玩」照旧）
++static int prepare_max_ms(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_PSO_PREPARE_MAX_MS"); v = e ? atoi(e) : 15000; } return v; }   // RewindBox (patch 0396): bounded 15 s default cap when unset (host bridge sets 12 s)
+ static int prepare_stall_ms(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_PSO_PREPARE_STALL_MS"); v = e ? atoi(e) : 20000; } return v; }
+ // The progress the host reads (nvn_warm.h): phase / why / total are written by the prewarm, done is g_warm_done, the rate comes from a small ring sampled by whoever reads (under g_wp_mu)
+ static pthread_mutex_t g_wp_mu = PTHREAD_MUTEX_INITIALIZER; static warm_ring g_wp_ring;
+@@ -19883,8 +19889,8 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
+     if (thermal && !migration) {
+         rb_spec_level();
+         int why0 = atomic_load_explicit(&g_spec_why, memory_order_relaxed);
+-        int nomCap = devSlots > 0 ? MIN((int)devSlots, 6) : 4;
+-        int fairCap = devSlots > 0 ? MIN((int)devSlots, 3) : 3;
++        int nomCap = devSlots > 0 ? MIN((int)devSlots, 4) : 4;
++        int fairCap = devSlots > 0 ? MIN((int)devSlots, 2) : 2;
+         workers = MIN(workers, why0 == RB_SPEC_CLEAR ? nomCap : why0 == RB_SPEC_FAIR ? fairCap : 1);
+     } else if (!getenv("DM_PSO_PREPARE_THREADS") && devSlots > 0) {
+         workers = MIN(workers, MAX(2, (int)devSlots));
+@@ -20127,6 +20133,10 @@ static int g_rb_warm_retired; static _Atomic int g_rb_warm_resume;
+ #include "rb_stage_disk.inc"
+ static void rb_append_disk_shaders(NSMutableArray<WarmTask *> *tasks, long *lines) {
+     if (!(nvn_rb_thermal_scope() || rb_direct_apple()) || nvn_be_stopping() || dm_gfx_session_stopping()) return;
++    // RewindBox (patch 0396): never dump thousands of unlisted on-disk .metal files into the
++    // blocking foreground WARM_FRONT queue by default. Opt-in via S2A_RB_STAGE_DISK_FRONT=1.
++    const char *front = getenv("S2A_RB_STAGE_DISK_FRONT");
++    if (!front || strcmp(front, "1")) return;
+     const char *flag = getenv("S2A_RB_STAGE_DISK_WARM"), *all = getenv("S2A_RB_NVN2_DISK_CACHE");
+     if ((flag && !strcmp(flag, "0")) || (!flag && all && !strcmp(all, "0"))) return;
+     const char *path = getenv("DM_MSL_FALLBACK");
+@@ -28451,21 +28461,18 @@ static int rb_first_fluid_stage_ro(NSString *key, int wantStage) {
+ static int rb_first_fluid_scene_ok(void) {
+     if (S.tf_on || S.rast_discard || g_vis_counting || g_enc_vis || g_rc_skip ||
+         g_fz.active || g_fz_checking || g_defer_replaying || g_gr.active ||
+-        g_geo_program || g_mtk.on || g_rlane || g_rp_layered ||
++        g_geo_program || g_mtk.on || g_rlane || g_rp_layered || over_prepass() ||
+         (rb_skip_once_guard_on() && (g_pass.once_target || g_pass.layered)) ||
+         g_fbc.pending || g_fbc.forcing || g_fbt.on ||
+-        !R.has_rt || R.rt.n > 8) return 0;
+-    if (R.rt.n == 0) {
+-        const tex_t *d = R.rt.depth;
+-        return d && d->serial && S.ds.dw && (R.clear_d || rt_fresh_now(d)) && rt_seen_steady(d);
+-    }
++        !R.has_rt || R.rt.n < 1 || R.rt.n > 8) return 0;
++    if (R.rt.depth && (!rt_fresh_now(R.rt.depth) || !rt_seen_steady(R.rt.depth))) return 0;
+     int visible = 0;
+     for (int i = 0; i < R.rt.n; i++) {
+         const tex_t *t = R.rt.color[i];
+         if (!t) continue;
+         if (!t->serial || (t->d.flags & NVN_TEXTURE_FLAGS_DISPLAY) || xv_present(t->serial)) return 0;
+         if (!((S.chmask.mask >> (4 * i)) & 15)) continue;
+-        if (!R.clear_c[i] && !rt_fresh_now(t) && !rt_seen_steady(t)) return 0;
++        if (!rt_fresh_now(t) || !rt_seen_steady(t)) return 0;
+         visible = 1;
+     }
+     return visible;
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index f08b92704..1c0d8876f 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -105,7 +105,9 @@ static NSMutableArray *g_par_compact_todo;                               // @[ke
+ static NSArray *g_par_compact_ready;                                     // full PAR_BATCH waiting for idle par_writer (g_par_mu)
+ static int rb_archive_compact_on(void) {
+     static int on = -1;
+-    if (on < 0) { const char *e = getenv("S2A_RB_ARCHIVE_COMPACT"); on = !(e && !strcmp(e, "0")); }
++    // RewindBox (patch 0396): off by default so live Phase 2 repacking never rewrites batches.tsv
++    // behind verified graphics generations. Opt-in via S2A_RB_ARCHIVE_COMPACT=1.
++    if (on < 0) { const char *e = getenv("S2A_RB_ARCHIVE_COMPACT"); on = (e && !strcmp(e, "1")) ? 1 : 0; }
+     return on;
+ }
+ 
+diff --git a/graphics/nvn/gfx/nvn/rb_flex_pso.h b/graphics/nvn/gfx/nvn/rb_flex_pso.h
+index 738305a89..573a1a3d7 100644
+--- a/graphics/nvn/gfx/nvn/rb_flex_pso.h
++++ b/graphics/nvn/gfx/nvn/rb_flex_pso.h
+@@ -56,7 +56,9 @@ static int rb_flex_pso_on(void) {
+     static int on = -1;
+     if (on < 0) {
+         const char *e = getenv("S2A_RB_FLEX_PSO");
+-        on = !(e && !strcmp(e, "0"));
++        // RewindBox (patch 0396): opt-in until A/B proven on A18 Pro; default uses standard
++        // Metal 4 + single persistent MTLBinaryArchive cache without a duplicate flex/ cache.
++        on = (e && !strcmp(e, "1")) ? 1 : 0;
+     }
+     return on;
+ }
+@@ -65,7 +67,7 @@ static int rb_flex_archive_on(void) {
+     static int on = -1;
+     if (on < 0) {
+         const char *e = getenv("S2A_RB_FLEX_ARCHIVE");
+-        on = !(e && !strcmp(e, "0"));
++        on = (e && !strcmp(e, "1")) ? 1 : 0;
+     }
+     return on;
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_fluid_pso_rule.h b/graphics/nvn/gfx/nvn/rb_fluid_pso_rule.h
+index e52e43524..69dfdeeb1 100644
+--- a/graphics/nvn/gfx/nvn/rb_fluid_pso_rule.h
++++ b/graphics/nvn/gfx/nvn/rb_fluid_pso_rule.h
+@@ -53,7 +53,10 @@ typedef struct {
+ static inline rb_fluid_pso_out rb_fluid_pso_decide(const rb_fluid_pso_in *in) {
+     rb_fluid_pso_out o = {0};
+     const int fluid_active = in->fluid_on && !in->ref_profile;
+-    const int fluid_eligible = fluid_active && (in->may_skip || !in->storage_writes);
++    // RewindBox (patch 0396): never skip a draw that skip_safe() / first_skip_on() deemed
++    // non-skippable (over depth prepass, persistent/one-shot/layered targets, occlusion queries,
++    // storage writes, or default intact-fidelity mode). Only explicitly skippable draws may cap.
++    const int fluid_eligible = fluid_active && in->may_skip;
+     o.fluid_active = fluid_active;
+     o.fluid_cap = fluid_eligible;
+     o.required = !fluid_eligible &&
+@@ -84,7 +87,7 @@ static inline rb_fluid_pso_out rb_fluid_pso_decide(const rb_fluid_pso_in *in) {
+         return o;
+     }
+ 
+-    // Legacy / strict / storage-writing path: exact 0430 semantics.
++    // Legacy / strict / intact-fidelity path: wait for the pipeline instead of omitting draws.
+     int ms = in->may_skip ? in->pso_wait_ms : in->pso_unsafe_ms;
+     if (in->may_skip) {
+         int64_t left = in->late_wait ? in->late_left_ms : in->frame_left_ms;
+@@ -107,7 +110,8 @@ static inline rb_fluid_pso_out rb_fluid_pso_decide(const rb_fluid_pso_in *in) {
+ static inline int rb_fluid_pso_skip_sync(int fluid_on, int ref_profile,
+                                          int may_skip, int storage_writes,
+                                          int64_t fluid_left_ms, int64_t pso_left_ms) {
+-    if (fluid_on && !ref_profile && (may_skip || !storage_writes))
++    (void)storage_writes;
++    if (fluid_on && !ref_profile && may_skip)
+         return fluid_left_ms <= 0;
+     return may_skip && pso_left_ms <= 0;
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_spec_gate.h b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+index 05ee2b823..0ab8852a8 100644
+--- a/graphics/nvn/gfx/nvn/rb_spec_gate.h
++++ b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+@@ -121,7 +121,7 @@ static inline int rb_spec_admit_startup(rb_spec_gate *gate, int worker, int star
+     int floor = gate->startup_floor && eligible && worker == 0 && level == RB_SPEC_HOLD;
+     int granted;
+     if (fg_fair) {
+-        granted = worker >= 0 && worker < 3 && gate->active < 3;
++        granted = worker >= 0 && worker < 2 && gate->active < 2;
+     } else if (fg_serious) {
+         granted = worker == 0 && !gate->active;
+     } else {
+diff --git a/graphics/nvn/gfx/nvn/rb_stage_disk.inc b/graphics/nvn/gfx/nvn/rb_stage_disk.inc
+index 39388d1a3..2a87ff377 100644
+--- a/graphics/nvn/gfx/nvn/rb_stage_disk.inc
++++ b/graphics/nvn/gfx/nvn/rb_stage_disk.inc
+@@ -91,10 +91,19 @@ static void rb_disk_launch(NSArray<WarmTask *> *tasks, BOOL prime) {
+         }
+         recipes = nil; // a long thermal pause must not retain every recipe
+         NSUInteger orphans = 0;
++        const char *orphansEnv = getenv("S2A_RB_STAGE_DISK_ORPHANS");
++        BOOL includeOrphans = orphansEnv && !strcmp(orphansEnv, "1");
+         BOOL complete = rb_disk_setting("S2A_RB_STAGE_DISK_COMPLETE");
++        if (!includeOrphans && !complete) return;
+         NSArray<NSString *> *keys = rb_disk_stage_candidates(root,covered,complete,&orphans,^BOOL{ return nvn_be_stopping(); });
+         if (nvn_be_stopping()) return;
+         covered = nil;
++        if (!includeOrphans && orphans) {
++            // RewindBox (patch 0396): skip unlisted on-disk orphan .metal shaders by default
++            // so background warming never compiles thousands of unused stages.
++            keys = orphans < keys.count ? [keys subarrayWithRange:NSMakeRange(orphans, keys.count - orphans)] : @[];
++            orphans = 0;
++        }
+         atomic_store(&g_rb_disk_unlisted,orphans);
+         atomic_store(&g_rb_disk_listed,keys.count - orphans);
+         MLOG("[rb-shader-disk] unlisted=%lu disk_stage_scan=complete listed=%lu",(unsigned long)orphans,(unsigned long)(keys.count - orphans));
+diff --git a/graphics/nvn/gfx/nvn/rb_unity_msl.h b/graphics/nvn/gfx/nvn/rb_unity_msl.h
+index 4ecd82061..ddd46e965 100644
+--- a/graphics/nvn/gfx/nvn/rb_unity_msl.h
++++ b/graphics/nvn/gfx/nvn/rb_unity_msl.h
+@@ -21,7 +21,10 @@ static inline int rb_unity_fallback_on(void) {
+     static int v = -1;
+     if (v < 0) {
+         const char *e = getenv("S2A_RB_UNITY_FALLBACK");
+-        v = !(e && !strcmp(e, "0"));
++        // RewindBox (patch 0396): off by default so fallback shaders keep canonical main0
++        // function names compatible with existing MTLBinaryArchive caches and avoid 24-shader
++        // batch stalls on single first-use misses. Opt-in via S2A_RB_UNITY_FALLBACK=1.
++        v = (e && !strcmp(e, "1")) ? 1 : 0;
+     }
+     return v;
+ }
+diff --git a/graphics/nvn/host/dsh_miss.inc b/graphics/nvn/host/dsh_miss.inc
+index d99a99ced..465fa0a11 100644
+--- a/graphics/nvn/host/dsh_miss.inc
++++ b/graphics/nvn/host/dsh_miss.inc
+@@ -272,14 +272,62 @@ static uint8_t *dsh_read_input(const char *out, const char *k, uint32_t h[4], in
+     if (!ok) { atomic_fetch_add(&g_rb_stage_input_rejections, 1); free(b); return 0; }
+     return b;
+ }
++// RewindBox (patch 0396): memoize failed retranslations per (directory, key, input inode/mtime/size)
++// so deterministic refusals never loop across repeated warmup/background passes while a repaired
++// input file on disk (new inode/mtime/size) retries cleanly.
++typedef struct { uint64_t key, ino; int64_t mtime_s, mtime_ns, size; } dsh_re_fail_ent;
++static pthread_mutex_t g_dsh_re_fail_mu = PTHREAD_MUTEX_INITIALIZER;
++static char g_dsh_re_fail_dir[1200];
++static dsh_re_fail_ent g_dsh_re_fail_tab[512];
++static unsigned g_dsh_re_fail_n;
++static int dsh_re_stat_in(const char *out, const char *k16, dsh_re_fail_ent *e) {
++    char p[1200]; struct stat st;
++    if (snprintf(p, sizeof p, "%s/%s_b.in", out, k16) >= (int)sizeof p || stat(p, &st) != 0) return 0;
++    e->key = strtoull(k16, NULL, 16);
++    e->ino = (uint64_t)st.st_ino;
++#ifdef __APPLE__
++    e->mtime_s = (int64_t)st.st_mtimespec.tv_sec;
++    e->mtime_ns = (int64_t)st.st_mtimespec.tv_nsec;
++#else
++    e->mtime_s = (int64_t)st.st_mtim.tv_sec;
++    e->mtime_ns = (int64_t)st.st_mtim.tv_nsec;
++#endif
++    e->size = (int64_t)st.st_size;
++    return 1;
++}
++static int dsh_re_is_failed(const char *out, const dsh_re_fail_ent *e) {
++    pthread_mutex_lock(&g_dsh_re_fail_mu);
++    int hit = 0;
++    if (!strcmp(g_dsh_re_fail_dir, out)) {
++        for (unsigned i = 0; i < g_dsh_re_fail_n; i++) {
++            const dsh_re_fail_ent *f = &g_dsh_re_fail_tab[i];
++            if (f->key == e->key && f->ino == e->ino && f->mtime_s == e->mtime_s &&
++                f->mtime_ns == e->mtime_ns && f->size == e->size) { hit = 1; break; }
++        }
++    }
++    pthread_mutex_unlock(&g_dsh_re_fail_mu);
++    return hit;
++}
++static void dsh_re_note_failed(const char *out, const dsh_re_fail_ent *e) {
++    pthread_mutex_lock(&g_dsh_re_fail_mu);
++    if (strcmp(g_dsh_re_fail_dir, out)) { snprintf(g_dsh_re_fail_dir, sizeof g_dsh_re_fail_dir, "%s", out); g_dsh_re_fail_n = 0; }
++    for (unsigned i = 0; i < g_dsh_re_fail_n; i++) {
++        if (g_dsh_re_fail_tab[i].key == e->key) { g_dsh_re_fail_tab[i] = *e; pthread_mutex_unlock(&g_dsh_re_fail_mu); return; }
++    }
++    if (g_dsh_re_fail_n < (unsigned)(sizeof g_dsh_re_fail_tab / sizeof g_dsh_re_fail_tab[0]))
++        g_dsh_re_fail_tab[g_dsh_re_fail_n++] = *e;
++    pthread_mutex_unlock(&g_dsh_re_fail_mu);
++}
+ int dm_shader_retranslate(const char *k16) {
+     if (nvn_be_stopping()) return 0;
+     const char *out = getenv("DM_MSL_FALLBACK"); char k[17]; snprintf(k, sizeof k, "%.16s", k16);
+     if (!out || !*out || strlen(k) != 16) return 0;
+     if (dsh_have(out, k)) return 1;
++    dsh_re_fail_ent sig = {0}; int have_sig = dsh_re_stat_in(out, k, &sig);
++    if (have_sig && dsh_re_is_failed(out, &sig)) return 0;
+     dsh_comp_fn comp = dsh_comp(); if (!comp || !dsh_in_on()) return 0;
+     uint32_t h[4]; uint8_t *b = dsh_read_input(out,k,h,nvn2_on());
+-    if (!b) return 0;
++    if (!b) { if (have_sig) dsh_re_note_failed(out, &sig); return 0; }
+     dsh_yield_late();   // RewindBox (patch 0069)
+     for (uint64_t wy = now_ns(); atomic_load(&g_dsh_bg_q) > 0 && !nvn_be_stopping() && now_ns() - wy < 2000000000ull; )
+         usleep(5000);
+@@ -288,7 +336,7 @@ int dm_shader_retranslate(const char *k16) {
+     int rc = dsh_translate_locked(comp, k, (int)h[1], b + h[2], h[3], b, h[2], out, 1);
+     free(b);
+     atomic_fetch_add(&g_dsh_re_ns, now_ns() - t0);
+-    if (rc) { uint64_t f = atomic_fetch_add(&g_dsh_re_fail, 1) + 1; if (f <= 4) LOG("RewindBox: a stale translation could not be made again at the start: %s (%s) rc=%d; left to its first draw", k, dsh_nm[h[1]], rc); return 0; }
++    if (rc) { if (have_sig) dsh_re_note_failed(out, &sig); uint64_t f = atomic_fetch_add(&g_dsh_re_fail, 1) + 1; if (f <= 4) LOG("RewindBox: a stale translation could not be made again at the start: %s (%s) rc=%d; left to its first draw", k, dsh_nm[h[1]], rc); return 0; }
+     if (!t_dsh_src_made) return 1;
+     uint64_t m = atomic_fetch_add(&g_dsh_re_n, 1) + 1;
+     if (m == 1 || !(m & (m - 1))) LOG("RewindBox: translations of an earlier translator made again at the start from their kept bytes: %llu so far (%.1f ms in all, %llu failed)",
+@@ -356,7 +404,7 @@ static void dsh_schedule_guess(dispatch_queue_t queue, dispatch_block_t task) {
+         task = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS,QOS_CLASS_UTILITY,0,task);
+     dispatch_async(queue,task);
+ }
+-static int dsh_rk_max(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_REKEPT_MAX"); v = e && *e ? atoi(e) : 256; if (v < 0) v = 0; } return v; }
++static int dsh_rk_max(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_REKEPT_MAX"); v = e && *e ? atoi(e) : 32; if (v < 0) v = 0; } return v; }
+ void dm_shader_retranslate_kept(void) {
+     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static char last[1200];
+     const char *out = getenv("DM_MSL_FALLBACK"); const char *e = getenv("S2A_RB_REKEPT");
+diff --git a/graphics/nvn/host/rb_priority_stage.inc b/graphics/nvn/host/rb_priority_stage.inc
+index e7e187d60..5dc1e9a94 100644
+--- a/graphics/nvn/host/rb_priority_stage.inc
++++ b/graphics/nvn/host/rb_priority_stage.inc
+@@ -20,7 +20,8 @@ static NSString *rb_stage_file_digest(NSString *path) {
+ 
+ static int rb_stage_product_name(NSString *name,NSString *key) {
+     if (![name.lastPathComponent isEqual:name] || ![name hasPrefix:[key stringByAppendingString:@"_"]]) return 0;
+-    return [name.pathExtension isEqual:@"metal"] || [name.pathExtension isEqual:@"json"];
++    NSString *ext=name.pathExtension;
++    return [ext isEqual:@"metal"] || [ext isEqual:@"json"] || [ext isEqual:@"metallib"];
+ }
+ 
+ static NSDictionary *rb_stage_product_files(NSString *dir,NSString *key) {
+diff --git a/graphics/tools/direct/dsh/Dsh.cs b/graphics/tools/direct/dsh/Dsh.cs
+index 537c36799..c6f169bfd 100644
+--- a/graphics/tools/direct/dsh/Dsh.cs
++++ b/graphics/tools/direct/dsh/Dsh.cs
+@@ -124,7 +124,6 @@ namespace S2A.Dsh
+ 
+         public static IEnumerable<string> OutNames(string key)
+         {
+-            yield return key + "_b.metallib";   // RewindBox (patch 0392): remove stale on-device AIR library before recompile
+             foreach (var s in new[] { "_b", "_bg0", "_bg1", "_bg2", "_bg3", "_bg4", "_bgv", "_bgs0", "_bgs1", "_bgs2", "_bgs3", "_bgs4", "_bgc" })
+                 foreach (var e in new[] { ".metal", ".json" }) yield return key + s + e;
+         }
+@@ -156,7 +155,6 @@ namespace S2A.Dsh
+             // Retain only this stage's final compiler input; a VS retranslating
+             // with integer attributes replaces the first version here.
+             byte[] uniformSpv;
+-            byte[] airHardenedSpv;   // RewindBox (patch 0392): final hardened SPIR-V for on-device direct AIR emission
+             bool verifyUniforms;
+             string Spv => Path.Combine(W, Key + ".spv");
+ 
+@@ -373,11 +371,7 @@ namespace S2A.Dsh
+             string Msl(string spvPath, string status = "MSL failed", string resKey = null)   // resKey：资源表取别的键的（直通几何只算副作用的核 .side.spv 与本键同一份存储缓冲表）
+             {
+                 byte[] hardened = NxgalSpvCross.Harden(XIo.ReadAllBytes(spvPath));
+-                if (spvPath == Spv)
+-                {
+-                    airHardenedSpv = hardened;
+-                    if (verifyUniforms) uniformSpv = hardened;
+-                }
++                if (verifyUniforms && spvPath == Spv) uniformSpv = hardened;
+                 var s = Xc.Msl(hardened, out var e);
+                 if (s == null) throw new DshError(status, Sl(e ?? "", 0, 160));
+                 s = GatherOffsets(s);   // 四偏移 gather 拆成四次常量偏移（见 GatherOffsets）
+@@ -405,118 +399,6 @@ namespace S2A.Dsh
+                 File.WriteAllText(tmp, text, new UTF8Encoding(false)); File.Move(tmp, p, true);
+             }
+             void SaveJson(string name, PyDict refl) { var v = new PyDict(refl); v["chain_metal"] = ChainMetal; Save(name, Dumps(v)); }
+-            void SaveBytes(string name, byte[] data)
+-            {
+-                Written.Add(name);
+-                string p = Path.Combine(Out, name), tmp = p + ".tmp-" + Environment.ProcessId + "-" + Environment.CurrentManagedThreadId;
+-                File.WriteAllBytes(tmp, data); File.Move(tmp, p, true);
+-            }
+-            static int MslArrayLen(string ty)
+-            {
+-                if (string.IsNullOrEmpty(ty) || !ty.StartsWith("array<", StringComparison.Ordinal) || !ty.EndsWith('>')) return 0;
+-                int c = ty.LastIndexOf(", ", StringComparison.Ordinal);
+-                if (c < 0) return 0;
+-                int i = c + 2, n = 0;
+-                while (i < ty.Length - 1 && ty[i] >= '0' && ty[i] <= '9') { n = n * 10 + (ty[i] - '0'); i++; }
+-                return n;
+-            }
+-            // RewindBox (patch 0392): Direct SPIR-V -> Apple Metal AIR (.metallib) emission on device.
+-            // Keeps <key>_b.metal alongside <key>_b.metallib so variant tools (_ft/_vp/_se) and runtime fallback remain intact.
+-            void TryEmitAir(string stage, JsonObject j, string srcBeforeAtms, string full, PyDict refl, List<object> binds,
+-                            List<object> pad, PyDict lay, string fu, uint uMask, uint spill,
+-                            List<(string Name, long Word, long Value)> first, object deviceVin)
+-            {
+-                if (PackOut || Xc is not NxgalSpvCross || airHardenedSpv == null) return;
+-                if (!DshCApi.ReadEnvToggle("S2A_RB_AIR_EMIT")) return;
+-                if (stage != "vs" && stage != "ps" && stage != "cs") return;
+-                if (j["tf"] != null || deviceVin != null || spill != 0 || first.Count > 0) return;
+-                if (full.Contains("dm_pool_read_1d", StringComparison.Ordinal) ||
+-                    full.Contains("dm_pool_mark(", StringComparison.Ordinal) ||
+-                    full.Contains("spvPool_", StringComparison.Ordinal) ||
+-                    full.Contains("dmsh_hmma16816_f16", StringComparison.Ordinal) ||
+-                    full.Contains("simdgroup_multiply_accumulate", StringComparison.Ordinal) ||
+-                    full.Contains("vertex_value<", StringComparison.Ordinal) ||
+-                    full.Contains("dm_pv", StringComparison.Ordinal) ||
+-                    full.Contains("spvBufferSizeConstants", StringComparison.Ordinal) ||
+-                    full.Contains("raster_order_group(", StringComparison.Ordinal) ||
+-                    full.Contains("[[buffer(25)]]", StringComparison.Ordinal))
+-                    return;
+-                if ((stage == "ps" || stage == "cs") && HelperSamples(srcBeforeAtms)) return;
+-                if (stage == "ps" && srcBeforeAtms.Contains("[[sample_mask]]", StringComparison.Ordinal)) return;
+-
+-                // Build exact spvDescriptorSetBuffer0 layout from reflection so spv_to_air verifies every [[id(n)]].
+-                var layout = new List<(string Name, int ArgId, int N)>(binds.Count);
+-                int maxSlot = 0;
+-                bool hasUvx = false, hasLb = false;
+-                foreach (var obj in binds)
+-                {
+-                    if (obj is not PyDict bd) return;
+-                    if (!bd.TryGetValue("msl_name", out var nmObj) || nmObj is not string nm || nm.Length == 0) return;
+-                    if (!bd.TryGetValue("arg_id", out var aidObj) || aidObj is not long aidL || aidL < 0 || aidL > int.MaxValue) return;
+-                    int aid = (int)aidL;
+-                    string mt = bd.TryGetValue("msl_type", out var mtObj) ? mtObj as string : null;
+-                    int arrN = MslArrayLen(mt);
+-                    layout.Add((nm, aid, arrN));
+-                    int endSlot = aid + (arrN > 0 ? arrN : 1);
+-                    if (endSlot > maxSlot) maxSlot = endSlot;
+-                    if (nm == UVX) hasUvx = true;
+-                    else if (nm == LB) hasLb = true;
+-                }
+-
+-                uint flags = 0;
+-                int layerFromLoc = -1;
+-                uint layerFromComp = 0;
+-                uint[] vsPadArr = null;
+-                uint psUMask = 0;
+-                bool wantBi = false, wantAtms = false;
+-                if (stage == "vs")
+-                {
+-                    flags |= 0x01u;     // emit_vs_depth_variants (main0 + main0_z)
+-                    flags |= 0x08u;     // emit_vs_geometry_capture (main0_gs)
+-                    flags |= 0x20000u;  // s2a_flat_gs_capture (S2Arm 2-field dm_geometry_capture)
+-                    if (DshCApi.ReadEnvToggle("S2A_RB_BASE_INSTANCE")) { flags |= 0x10u; wantBi = true; }
+-                    if (refl.ContainsKey("s2a_push")) flags |= 0x1000u;   // s2a_vs_push [[buffer(13)]]
+-                    if (lay != null && lay.TryGetValue("loc", out var lo) && lo is long ll &&
+-                        lay.TryGetValue("comp", out var co) && co is string cs && cs.Length == 1)
+-                    {
+-                        int ci = "xyzw".IndexOf(cs[0]);
+-                        if (ci < 0) return;
+-                        layerFromLoc = (int)ll;
+-                        layerFromComp = (uint)ci;
+-                    }
+-                    if (pad != null && pad.Count > 0)
+-                    {
+-                        vsPadArr = new uint[pad.Count];
+-                        for (int i = 0; i < pad.Count; i++) vsPadArr[i] = Convert.ToUInt32(pad[i], CultureInfo.InvariantCulture);
+-                    }
+-                }
+-                else if (stage == "ps")
+-                {
+-                    if (full.Contains("early_fragment_tests", StringComparison.Ordinal)) flags |= 0x20u;
+-                    if (full.Contains("s2a_half_mask", StringComparison.Ordinal)) flags |= 0x2000u;
+-                    if (full.Contains("S2A_AT_ON", StringComparison.Ordinal)) { flags |= 0x4000u; wantAtms = true; }
+-                    if (hasUvx) flags |= 0x8000u;
+-                    if (hasLb) flags |= 0x10000u;
+-                    if (fu != null) { if (uMask == 0) return; psUMask = uMask; }
+-                }
+-                else if (stage == "cs")
+-                {
+-                    if (hasLb) flags |= 0x10000u;
+-                }
+-
+-                byte platform = OperatingSystem.IsIOS() ? (byte)1 : (byte)0;
+-                ushort minMajor = OperatingSystem.IsIOS() ? (ushort)18 : (ushort)15;
+-                byte[] air = NxgalSpvCross.EmitAir(
+-                    airHardenedSpv, platform, minMajor, 0,
+-                    flags, layerFromLoc, layerFromComp,
+-                    maxSlot, layout.ToArray(),
+-                    vsPadArr, psUMask, out _);
+-                if (air == null) return;
+-                SaveBytes(Key + "_b.metallib", air);
+-                refl["air"] = true;
+-                if (wantBi) refl["air_bi"] = true;
+-                if (wantAtms) refl["air_atms"] = true;
+-            }
+ 
+             string SourceOf() => T.Loc.TryGetValue(Key, out var l) ? $"{l.Pkg}#{l.Index}" : "s2a_dsh";
+             object PcPaired() => T.PcOf.TryGetValue(Key, out var p) ? p : null;
+@@ -650,7 +532,6 @@ namespace S2A.Dsh
+                 if (res["cbuf_use"] is JsonNode cu) refl["cbuf_use"] = (string)cu;   // 宽屏：每个常量寄存器读哪些 vec4（同 dmsh_build.py，宿主交给 s2a_widen_shader）
+                 if (verifyUniforms) RbUniformExtents.Record(refl, uniformSpv, res, full);
+                 foreach (var field in ScaleMetadata(res)) refl[field.Key] = field.Value;
+-                TryEmitAir(stage, j, src, full, refl, binds, pad, lay, fu, uMask, spill, first, deviceVin);
+                 SaveJson(Key + "_b.json", refl);
+                 if (PackOut && stage == "vs") VinFinish(full);   // 同 dmsh_build.py finish：vin_finish(key, open(msl).read(), refl)，msl 此时 = 写出的 _b.metal（全部入口、压平后）
+                 if (PackOut && stage == "ps") { FtFinish(src, refl); BfFinish(src, refl); }   // 同 fetch_finish(key, src, refl)：src = color_round 之后、未接 main0_u（fs_uint 只出 fu，不改 src）
+diff --git a/graphics/tools/direct/dsh/SpvCross.cs b/graphics/tools/direct/dsh/SpvCross.cs
+index 0f8ca6369..882e4f40f 100644
+--- a/graphics/tools/direct/dsh/SpvCross.cs
++++ b/graphics/tools/direct/dsh/SpvCross.cs
+@@ -56,87 +56,6 @@ namespace S2A.Dsh
+         [DllImport("dsx")] static extern int nxgal_dmsh_spill(byte* src, uint slot, out IntPtr text, out uint bytes, byte* err, ulong errlen);
+         [DllImport("dsx")] static extern uint* nxgal_spv_harden(uint* spv, uint nw, out uint onw);
+         [DllImport("dsx")] static extern void nxgal_spv_free(void* p);
+-        // RewindBox (patch 0392): On-device direct SPIR-V -> Apple Metal AIR (.metallib) compiler (Absenti/iBuilder v0.2.0 + spirv2air)
+-        [StructLayout(LayoutKind.Sequential)]
+-        internal struct AirSlotNative { public IntPtr Name; public int ArgId; public int N; }
+-        [DllImport("dsx")] static extern int nxgal_dmsh_air(
+-            byte* spv, ulong len,
+-            byte platform, ushort minMajor, ushort minMinor,
+-            uint flags,
+-            int layerFromLoc, uint layerFromComp,
+-            int expectedArgbuf0Slots,
+-            AirSlotNative* argbuf0Layout, int argbuf0LayoutCount,
+-            uint* vsPadLocs, ulong vsPadCount,
+-            uint psUMask,
+-            out IntPtr outBuf, out ulong outLen,
+-            byte* err, ulong errlen);
+-        [DllImport("dsx")] static extern void nxgal_dmsh_air_free(IntPtr p);
+-
+-        internal static byte[] EmitAir(
+-            byte[] spv, byte platform, ushort minMajor, ushort minMinor,
+-            uint flags, int layerFromLoc, uint layerFromComp,
+-            int expectedArgbuf0Slots, (string Name, int ArgId, int N)[] layout,
+-            uint[] vsPadLocs, uint psUMask, out string err)
+-        {
+-            err = null;
+-            if (spv == null || spv.Length < 20 || (spv.Length & 3) != 0) { err = "invalid spv"; return null; }
+-            int nSlots = layout?.Length ?? 0;
+-            var nativeSlots = nSlots > 0 ? new AirSlotNative[nSlots] : null;
+-            try
+-            {
+-                for (int i = 0; i < nSlots; i++)
+-                {
+-                    nativeSlots[i] = new AirSlotNative
+-                    {
+-                        Name = Marshal.StringToCoTaskMemUTF8(layout[i].Name),
+-                        ArgId = layout[i].ArgId,
+-                        N = layout[i].N,
+-                    };
+-                }
+-                byte* eb = stackalloc byte[512]; eb[0] = 0;
+-                IntPtr outPtr = IntPtr.Zero; ulong outLen = 0;
+-                int rc;
+-                fixed (byte* sp = spv)
+-                fixed (AirSlotNative* lp = nativeSlots)
+-                fixed (uint* pp = vsPadLocs)
+-                {
+-                    rc = nxgal_dmsh_air(
+-                        sp, (ulong)spv.Length,
+-                        platform, minMajor, minMinor,
+-                        flags, layerFromLoc, layerFromComp,
+-                        expectedArgbuf0Slots,
+-                        lp, layout != null ? nSlots : -1,
+-                        pp, (ulong)(vsPadLocs?.Length ?? 0),
+-                        psUMask,
+-                        out outPtr, out outLen,
+-                        eb, 512);
+-                }
+-                if (rc != 0 || outPtr == IntPtr.Zero || outLen < 4 || outLen > int.MaxValue)
+-                {
+-                    if (outPtr != IntPtr.Zero) nxgal_dmsh_air_free(outPtr);
+-                    err = Marshal.PtrToStringUTF8((IntPtr)eb) ?? $"nxgal_dmsh_air rc={rc}";
+-                    return null;
+-                }
+-                try
+-                {
+-                    var res = new byte[(int)outLen];
+-                    Marshal.Copy(outPtr, res, 0, res.Length);
+-                    if (res[0] != (byte)'M' || res[1] != (byte)'T' || res[2] != (byte)'L' || res[3] != (byte)'B')
+-                    {
+-                        err = "output missing MTLB header";
+-                        return null;
+-                    }
+-                    return res;
+-                }
+-                finally { nxgal_dmsh_air_free(outPtr); }
+-            }
+-            finally
+-            {
+-                if (nativeSlots != null)
+-                    for (int i = 0; i < nSlots; i++)
+-                        if (nativeSlots[i].Name != IntPtr.Zero) Marshal.FreeCoTaskMem(nativeSlots[i].Name);
+-            }
+-        }
+ 
+         /// <summary>越界钳位（#1204 T1）：与通用路径同一份 graphics/dsx/gal_spvx.c（直连口径 nxgal_spv_harden），交 SPIRV-Cross 之前改写 SPIR-V。
+         /// Metal 没有 robustBufferAccess：常量 / 存储缓冲越界读钳到末元素、越界写与原子不执行；直连不加循环上限。常量缓冲界长表 gal_ubo_len（按 NVN 槽）与
+-- 
+2.55.0.windows.5
+

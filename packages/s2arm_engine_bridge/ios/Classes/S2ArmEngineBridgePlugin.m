@@ -709,6 +709,11 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
   });
 }
 
+static BOOL S2ArmStrictGraphicsPrepareEnabled(void) {
+  const char *strict = getenv("S2A_RB_STRICT_GRAPHICS_PREPARE");
+  return strict && strcmp(strict, "1") == 0;
+}
+
 // Patch 0010: the game the player quit was parked (its guests, services, GPU and memory retired, its code pages kept). It
 // boots again in the same view controller: no dlopen, no configure, no JIT transaction (the same code pages are reused).
 - (NSDictionary *)resumeParkedGame:(NSString *)gid {
@@ -721,12 +726,13 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
     self.parkedGameId = nil;
     return launchFail(@"engineRestartRequired", @"resume", @"The engine has no parked session to resume.");
   }
+  BOOL strictGraphicsPrepare = S2ArmStrictGraphicsPrepareEnabled();
   if (self.graphicsGeneration) {
     self.graphicsSession = NSUUID.UUID.UUIDString;
     setenv("S2A_RB_CUP_SESSION", self.graphicsSession.UTF8String, 1);
     S2ArmExportGraphicsEvidence(self.graphicsGeneration, self.graphicsSession, self.graphicsReady ? @"reused" : @"resumed");
   }
-  if (self.graphicsGeneration && self.graphicsReady) {
+  if (self.graphicsGeneration && (self.graphicsReady || !strictGraphicsPrepare)) {
     unsetenv("S2A_RB_PREPARE_PROFILE");
     unsetenv("S2A_RB_GPU_GENERATION");
   }
@@ -766,7 +772,7 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
                              return;
                            } else {
                              [self attachSessionMenuTo:vc stop:stop];
-                             if (self.graphicsGeneration && !self.graphicsReady) {
+                             if (self.graphicsGeneration && !self.graphicsReady && strictGraphicsPrepare) {
                                s2arm_graphics_status_fn status = (s2arm_graphics_status_fn)dlsym(RTLD_DEFAULT, S2ARM_GRAPHICS_STATUS);
                                if (status) [self monitorGraphics:self.graphicsGeneration inView:vc.view status:status];
                              }
@@ -942,13 +948,12 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   int automaticProbeProfile = setenv("S2A_RB_AUTO_PROBE", "0", 0);
   int saveRestoreProfile = setenv("S2A_RB_SAVE_PROFILE", "1", 0);
   int saveTitleSlots = setenv("S2A_RB_SAVE_TITLE_SLOTS", "1", 0);
-  // Preload 100% of known shaders (including all on-disk translations) and archived pipelines
-  // on the loading screen before frame 1 across every game launched in S2Arm (DM_PSO_PREPARE=1,
-  // generous 300 s safety ceiling with thermal step-down 4->2->1 and stall/memory guards, plus
-  // optional "Play now" button after 5 s; env.txt always overrides via overwrite=0).
+  // Bounded critical pre-gameplay pipeline warmup before frame 1 across every Switch 2 title
+  // (DM_PSO_PREPARE=1, 12 s foreground ceiling with thermal/memory guards, remaining work
+  // continuing in the background; env.txt always overrides via overwrite=0).
   int coldCacheProfile = setenv("S2A_RB_NVN2_DISK_CACHE", allTitles, 0) ||
                          setenv("DM_PSO_PREPARE", allTitles, 0) ||
-                         setenv("DM_PSO_PREPARE_MAX_MS", "300000", 0) ||
+                         setenv("DM_PSO_PREPARE_MAX_MS", "12000", 0) ||
                          setenv("S2A_LOAD_SKIP_S", "5", 0);
   // Frame generation for every game (engine rb_fg.h, MetalFX frame interpolation, iOS 26), off unless the player enabled it; its display
   // rate is exported by S2ArmSettingsPrepareLaunch. S2A_RB_FI_ALL (the legacy adaptive key) is read by the engine only under S2A_RB_FG=0.
@@ -1004,13 +1009,19 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
 
   S2ArmGraphicsGeneration *generation = self.graphicsGeneration;
   s2arm_graphics_status_fn graphicsStatus = NULL;
-  BOOL pendingGPU = generation && !self.graphicsReady;
+  // Decouple exhaustive reference-profile sealing (stageInputs + S2A_RB_PREPARE_PROFILE) from
+  // normal game launch: reuse the staged compatible cache directly (every shader and Metal
+  // binary archive is still strictly validated per artifact at runtime). Opt-in via
+  // S2A_RB_STRICT_GRAPHICS_PREPARE=1 when sealing a full reference profile.
+  BOOL strictGraphicsPrepare = S2ArmStrictGraphicsPrepareEnabled();
+  BOOL pendingGPU = generation && !self.graphicsReady && strictGraphicsPrepare;
   if (generation) {
     if (![generation.gid isEqual:gid] || ![generation.gameDir isEqual:docs.stringByDeletingLastPathComponent])
       return launchFail(S2ArmErrorPrepareFailed, @"graphics", @"The planned graphics generation belongs to another game.");
     self.graphicsSession = NSUUID.UUID.UUIDString;
     setenv("S2A_RB_CUP_SESSION", self.graphicsSession.UTF8String, 1);
-    S2ArmExportGraphicsEvidence(generation, self.graphicsSession, pendingGPU ? @"starting" : @"reused");
+    S2ArmExportGraphicsEvidence(generation, self.graphicsSession,
+                                pendingGPU ? @"starting" : (self.graphicsReady ? @"reused" : @"resumed"));
     if (pendingGPU) {
       s2arm_graphics_prepare_fn prepare = (s2arm_graphics_prepare_fn)dlsym(engine, S2ARM_GRAPHICS_PREPARE);
       graphicsStatus = (s2arm_graphics_status_fn)dlsym(engine, S2ARM_GRAPHICS_STATUS);
@@ -1040,7 +1051,7 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
         (pendingGPU ? setenv("S2A_RB_PREPARE_PROFILE", profile.fileSystemRepresentation, 1) : unsetenv("S2A_RB_PREPARE_PROFILE")) ||
         (pendingGPU ? setenv("S2A_RB_GPU_GENERATION", generation.wire.lastPathComponent.fileSystemRepresentation, 1) : unsetenv("S2A_RB_GPU_GENERATION")))
       return launchFail(S2ArmErrorPrepareFailed, @"graphics", @"Could not select the graphics cache.");
-    s2arm_journal("graphics", pendingGPU ? "staged" : "verifiedGeneration", NULL);
+    s2arm_journal("graphics", pendingGPU ? "staged" : (self.graphicsReady ? "verifiedGeneration" : "reusedDirectCache"), NULL);
   }
 
   if (pendingGPU && universal && (self.jitSession.finished || !S2ArmHostHasLiveDebugger())) {
