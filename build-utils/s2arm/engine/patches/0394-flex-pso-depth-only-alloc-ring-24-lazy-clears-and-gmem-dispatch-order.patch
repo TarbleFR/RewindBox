@@ -1,0 +1,387 @@
+From b325ac2b398275dfa3d29d4b0553a564d2bc519a Mon Sep 17 00:00:00 2001
+From: Tarble FR <f9wynyv9qy@privaterelay.appleid.com>
+Date: Wed, 9 Dec 2026 12:55:23 +0100
+Subject: [PATCH] S2Arm 0394: Flexible PSO depth-only, ALLOC_MAX=24 cap 48 MiB,
+ lazy clears mesh/event/copy_t2t, RO GMEM dispatch order and dsnap storage
+ bookkeeping
+
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_geometry.inc b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+index c4fd0cd40..c475e0c25 100644
+--- a/graphics/nvn/gfx/nvn/nvn_geometry.inc
++++ b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+@@ -464,6 +464,10 @@ static void mesh_tasks_draw(const p_draw *dw) {
+     }
+     NvProg *raster = pr->geo_raster;   // the pixel stage alone (geo_draw keeps its reader program here; a mesh program has no geometry stage)
+     if (!raster || raster->sh[0] || raster->sh[1] != pr->sh[1]) { raster = [NvProg new]; raster->sh[1] = pr->sh[1]; raster->gp = pr->gp; pr->geo_raster = raster; }
++    if (g_nlc) {
++        if (!g_enc) lc_take(pr);
++        else lc_land_draw_conflicts(pr);
++    }
+     mtk_publish();   // #770 S2A_MESH_PACE: deliver held pipelines first
+     g_mtk.on = 1; g_mtk.miss = 0; g_mtk.ts = ts; g_mtk.ms = ms; g_mtk.first = (uint32_t)dw->first; g_mtk.count = (uint32_t)dw->count; g_mtk.ind = ind;
+     g_geo_program = raster;
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index cb33bc912..1073b710b 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -233,7 +233,7 @@ static id<MTLCommandQueue> g_q3;
+ static id<MTLFence> g_fence3;   // Metal 3: orders the encoders of g_q3, across command buffers too (the queue barriers of Metal 4): each waits for it when it begins and updates it when it ends (m3_wait, m4_end)
+ static dispatch_queue_t g_feedback_q;
+ static _Atomic uint32_t g_present_qos;
+-#define ALLOC_MAX 8
++#define ALLOC_MAX 24
+ static id<MTL4CommandAllocator> g_alloc4[ALLOC_MAX]; static int g_alloc_n, g_alloc_cur;   // Command allocator pool of the main submission: at start pick one the GPU has finished with, create a new one if there is none (wait only at the cap)
+ // RewindBox (patch 0082): the upload ring has RB_UP_MAX slots, rb_up_n() of them used (3 before). IPA 773 test (Mario Kart World, iPhone17,2, races): a frame is submitted in about 8 pieces and
+ //   each piece's uploads are one batch, so the fourth batch of a frame waited in up_begin for the batch of three pieces before to finish on the GPU, which runs it after the previous frame's
+@@ -2070,9 +2070,19 @@ void nvn_be_sub_begin(void) {
+     if (!g_m3) {
+         int alloc_i = -1, can_reset = 1; uint64_t done = g_done;
+         for (int i = 0; i < g_alloc_n; i++) if (g_alloc_fence[i] <= done) { alloc_i = i; break; }
+-        if (alloc_i < 0 && g_alloc_n < ALLOC_MAX) { NSError *ae = nil; MTL4CommandAllocatorDescriptor *ad = [MTL4CommandAllocatorDescriptor new];
+-            g_alloc4[g_alloc_n] = [g_dev newCommandAllocatorWithDescriptor:ad error:&ae]; if (!g_alloc4[g_alloc_n]) MDIE("failed to create a new MTL4CommandAllocator: %s", ae.localizedDescription.UTF8String);
+-            alloc_i = g_alloc_n++; g_alloc_grown++; }
++        if (alloc_i < 0 && g_alloc_n < ALLOC_MAX) {
++            int can_grow = g_alloc_n < 8;
++            if (!can_grow && !rb_mem_low()) {
++                uint64_t alloc_bytes = 0;
++                for (int i = 0; i < g_alloc_n; i++) if (g_alloc4[i]) alloc_bytes += [g_alloc4[i] allocatedSize];
++                can_grow = alloc_bytes < (48ull << 20);
++            }
++            if (can_grow) {
++                NSError *ae = nil; MTL4CommandAllocatorDescriptor *ad = [MTL4CommandAllocatorDescriptor new];
++                g_alloc4[g_alloc_n] = [g_dev newCommandAllocatorWithDescriptor:ad error:&ae]; if (!g_alloc4[g_alloc_n]) MDIE("failed to create a new MTL4CommandAllocator: %s", ae.localizedDescription.UTF8String);
++                alloc_i = g_alloc_n++; g_alloc_grown++;
++            }
++        }
+         if (alloc_i < 0) { alloc_i = 0; for (int i = 1; i < g_alloc_n; i++) if (g_alloc_fence[i] < g_alloc_fence[alloc_i]) alloc_i = i; g_alloc_waits++; if (!nvn_be_wait(g_alloc_fence[alloc_i], UINT64_MAX)) { rec_drain(); can_reset = 0; } }   // RewindBox (patch 0337/0361): cancelled wait proves nothing about GPU completion; drain encode worker and keep in-flight allocator memory
+         g_alloc_cur = alloc_i;
+         if (can_reset) [g_alloc4[alloc_i] reset];
+@@ -2087,7 +2097,7 @@ void nvn_be_sub_begin(void) {
+     int pick = -1;
+     for (int i = 0; i < g_vis_ring_n; i++) if (g_vis_ring[i].fence <= g_done) { pick = i; break; }
+     if (pick < 0 && g_vis_ring_n < VIS_RING) pick = g_vis_ring_n++;
+-    if (pick < 0) { uint64_t oldest = UINT64_MAX; for (int i = 0; i < VIS_RING; i++) if (g_vis_ring[i].fence < oldest) { oldest = g_vis_ring[i].fence; pick = i; } if (oldest > g_done) nvn_be_wait(oldest, UINT64_MAX); }
++    if (pick < 0) { uint64_t oldest = UINT64_MAX; for (int i = 0; i < g_vis_ring_n; i++) if (g_vis_ring[i].fence < oldest) { oldest = g_vis_ring[i].fence; pick = i; } if (oldest > g_done) nvn_be_wait(oldest, UINT64_MAX); }
+     vis_fold();   // the picked buffer's submission has completed: its slots still in the table are read now, before the new submission overwrites them
+     g_vis_ring_i = pick; g_vis_ring[pick].fence = UINT64_MAX;
+     if (!g_vis_ring[pick].buf) { g_vis_ring[pick].buf = [g_dev newBufferWithLength:VIS_SLOTS * 8 options:MTLResourceStorageModeShared]; res_add(g_vis_ring[pick].buf); }
+@@ -2884,7 +2894,7 @@ static uint64_t g_bw_lo[BW_MAX], g_bw_hi[BW_MAX], g_br_lo[BW_MAX], g_br_hi[BW_MA
+ //   event wait or a sync wait since the last dispatch on the shared encoder). Emptied at every barrier and every new copy encoder; not used with DM_NVN_DISPATCH_RANGE=0 / range
+ enum { DW_MAX = 256 };
+ static uint64_t g_dw_lo[DW_MAX], g_dw_hi[DW_MAX], g_dr_lo[DW_MAX], g_dr_hi[DW_MAX]; static int g_dw_n, g_dr_n, g_dsp_game_bar;
+-static uint64_t g_dw_ser[DW_MAX], g_dr_ser[DW_MAX]; static int g_dw_ser_n, g_dr_ser_n, g_dr_texp;
++static uint64_t g_dw_ser[DW_MAX], g_dr_ser[DW_MAX]; static int g_dw_ser_n, g_dr_ser_n, g_dr_texp, g_dr_gmem;
+ static uint64_t g_blit_splits;   // copies / buffer updates / fills that ended an open draw pass (the residency set line; a pass ended this way stores and the next one reloads its attachments)
+ uint64_t nvn_be_blit_splits(void) { return g_blit_splits; }
+ static int enc_open(void);
+@@ -2926,7 +2936,7 @@ static id<MTL4ComputeCommandEncoder> blit_open_k(int cmp) {
+         }
+         else { g_blit = enc_b_begin(g_cb); main_barrier_begin(g_blit, 0, 0); }
+         if (rb_pass_why_on()) g_rb_do_gen++;   // RewindBox (lean 0329): [rb-dispatch-order], a new shared encoder
+-        gp_begin(g_blit, 'C', nil); g_bw_n = g_br_n = g_dw_n = g_dr_n = g_dw_ser_n = g_dr_ser_n = g_dr_texp = g_dsp_game_bar = 0; g_blit_ops = 0; g_blit_ct = 0; }
++        gp_begin(g_blit, 'C', nil); g_bw_n = g_br_n = g_dw_n = g_dr_n = g_dw_ser_n = g_dr_ser_n = g_dr_texp = g_dr_gmem = g_dsp_game_bar = 0; g_blit_ops = 0; g_blit_ct = 0; }
+     return g_blit;
+ }
+ static id<MTL4ComputeCommandEncoder> blit_open(void) { return blit_open_k(0); }
+@@ -2955,7 +2965,7 @@ static void blit_barrier(void) {
+     // Metal 3: compute encoders have a barrier inside them (memoryBarrierWithScope, iOS 12 on); copy encoders have none, so the copy encoder ends and a new one begins after the fence.
+     // Callers take g_blit again after this
+     else if (!off) { enc_b_end(g_blit); g_blit = nil; blit_open_k(0); g_blit_splits3++; }
+-    g_bw_n = g_br_n = g_dw_n = g_dr_n = g_dw_ser_n = g_dr_ser_n = g_dr_texp = g_dsp_game_bar = 0; g_blit_ops = 0; g_blit_barriers++;
++    g_bw_n = g_br_n = g_dw_n = g_dr_n = g_dw_ser_n = g_dr_ser_n = g_dr_texp = g_dr_gmem = g_dsp_game_bar = 0; g_blit_ops = 0; g_blit_barriers++;
+ }
+ uint64_t mtl_blit_barriers(void) { return g_blit_barriers; }
+ static int bw_hit(uint64_t lo, uint64_t hi) { for (int i = 0; i < g_bw_n; i++) if (lo < g_bw_hi[i] && g_bw_lo[i] < hi) return 1; return 0; }
+@@ -2967,7 +2977,7 @@ static int dr_ser_hit(uint64_t ser) { for (int i = 0; i < g_dr_ser_n; i++) if (g
+ // RewindBox (lean 0335; upstream c3e4aa460): whether a copy / update / fill reading [rlo, rhi) and writing [wlo, whi) depends on an operation since the last barrier (or a table has
+ //   no room): among copies as before, and against the dispatches ordered by the game's barriers (g_dw / g_dr), which the copies' tables do not hold
+ static int blit_conflict(uint64_t rlo, uint64_t rhi, uint64_t wlo, uint64_t whi) {
+-    return g_dr_texp || g_bw_n == BW_MAX || g_br_n == BW_MAX || (rhi > rlo && (bw_hit(rlo, rhi) || dw_hit(rlo, rhi))) || bw_hit(wlo, whi) || br_hit(wlo, whi) || dw_hit(wlo, whi) || dr_hit(wlo, whi);
++    return g_dr_texp || g_dr_gmem || g_bw_n == BW_MAX || g_br_n == BW_MAX || (rhi > rlo && (bw_hit(rlo, rhi) || dw_hit(rlo, rhi))) || bw_hit(wlo, whi) || br_hit(wlo, whi) || dw_hit(wlo, whi) || dr_hit(wlo, whi);
+ }
+ // buffer → buffer / fill: reads [rlo, rhi) (0, 0 when nothing is read), writes [wlo, whi)
+ static uint64_t g_wr_epoch;   // Bumped by every buffer write outside a render pass (copy / update / fill, texture → buffer, dispatch): indirect-draw conversions made before it are stale (ixc_run)
+@@ -25633,7 +25643,11 @@ static int rb_dsnap_cached_storage(id<MTLTexture> tex) {
+ static void rb_dsnap_forget_storage(id<MTLTexture> tex) {
+     if (!tex) return;
+     for (int i = 0; i < RB_DSNAP_SLOTS; i++) if (g_dsnap.snap[i] == tex) {
+-        dsnap_gone_note(&g_dsnap.m[i], RB_DSW_STORAGE);
++        const int was_valid = g_dsnap.m[i].depth_valid || g_dsnap.m[i].stencil_valid;
++        if (was_valid) {
++            dsnap_gone_note(&g_dsnap.m[i], RB_DSW_STORAGE);
++            g_rb_dsnap_pool_forget++;
++        }
+         for (int j = 0; j < 2; j++) {
+             id<MTLTexture> use = g_dsnap.v[i][j].use;
+             if (g_dsnap.use == use) g_dsnap.use = nil;
+@@ -25642,7 +25656,6 @@ static void rb_dsnap_forget_storage(id<MTLTexture> tex) {
+         }
+         if (g_dsnap_base[i]) { defer_obj_unref(g_dsnap_base[i]); g_dsnap_base[i] = nil; }
+         g_dsnap.snap[i] = nil; g_dsnap.m[i] = (rb_dsnap_slot){0};
+-        g_rb_dsnap_pool_forget++;
+     }
+ }
+ static int rb_dsnap_pool_touch(id<MTLTexture> tex) {
+@@ -26828,6 +26841,8 @@ static void tf_draw(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
+        (unsigned long long)S.tf_off[0], (unsigned long long)S.tf_off[1], (unsigned long long)S.tf_off[2], (unsigned long long)S.tf_off[3]);
+ }
+ 
++static void lc_take(NvProg *pr);
++static void lc_land_draw_conflicts(NvProg *pr);
+ #include "nvn_geometry.inc"
+ // RewindBox (patch 0044): what first uses cost the picture in each window of 300 frames. The lines above count over the whole session and are written at powers of two of
+ //   their count, which cannot be laid beside a recording: the maintainer's recordings of 15 November show objects drawn all black for seconds, and their logs cannot say
+@@ -27229,6 +27244,92 @@ static void lc_land_selected(uint8_t hit[LC_MAX], uint32_t why) {
+     lc_land_groups(run, nr, why);
+     if (nk) { memcpy(g_lc, keep, (size_t)nk * sizeof keep[0]); g_nlc = nk; }
+ }
++static void lc_prune_empty(void);
++static int lc_copy_sub_overlap(const p_set_rt *a, int ka, const tex_t *t, int has_v, const view_t *v, const NVNcopyRegion *r) {
++    const tex_t *ta = (ka == 8) ? a->depth : a->color[ka];
++    if (!ta || !t) return 0;
++    if (ta->serial && t->serial && ta->serial == t->serial) {
++        const int ha = (ka == 8) ? a->has_dview : a->has_cview[ka];
++        const view_t *va = (ka == 8) ? &a->dview : &a->cview[ka];
++        const uint32_t la = (ha && va->set_levels) ? (uint32_t)va->base_level : 0u;
++        const uint32_t lb = (has_v && v->set_levels) ? (uint32_t)v->base_level : 0u;
++        if (la != lb) return 0;
++        if (t->d.target != 2) {
++            const int sa_one = (ha && va->set_layers && va->nlayers == 1) ||
++                               ((!ha || !va->set_layers) && ta->d.target != 6 && ta->d.target != 7 && ta->d.depth <= 1);
++            if (sa_one) {
++                const uint32_t xa = (ha && va->set_layers) ? (uint32_t)va->min_layer : 0u;
++                const uint32_t bs = (has_v && v->set_layers) ? (uint32_t)v->min_layer : 0u;
++                const uint32_t z0 = r->zoffset >= 0 ? (uint32_t)r->zoffset : 0u;
++                const uint32_t nd = r->depth > 0 ? (uint32_t)r->depth : 1u;
++                if (xa < bs + z0 || xa >= bs + z0 + nd) return 0;
++            }
++        }
++        return 1;
++    }
++    return lc_tex_overlap(ta, t);
++}
++static int lc_copy_group_hits(const lc_group *g, const tex_t *t, int has_v, const view_t *v, const NVNcopyRegion *r) {
++    if (!t) return 0;
++    for (int i = 0; i < 8; i++) if (g->clear_c[i] && lc_copy_sub_overlap(&g->rt, i, t, has_v, v, r)) return 1;
++    if ((g->clear_d || g->clear_s) && lc_copy_sub_overlap(&g->rt, 8, t, has_v, v, r)) return 1;
++    return 0;
++}
++// Subresource-precise lazy-clear resolution for OP_COPY_T2T:
++// elides dead color clears completely overwritten by a full-subresource copy from a non-conflicting source,
++// then selectively lands only genuinely overlapping waiting clear groups.
++static void lc_prepare_copy_t2t(const p_copy_t2t *ct, uint32_t why) {
++    if (!g_nlc || !ct) return;
++    int src_hits = 0, dst_alias = 0;
++    for (int gi = 0; gi < g_nlc; gi++) {
++        if (ct->src && lc_copy_group_hits(&g_lc[gi], ct->src, ct->has_sv, &ct->sv, &ct->sr)) src_hits = 1;
++        if (ct->dst && ct->dst->serial) {
++            const lc_group *g = &g_lc[gi];
++            for (int i = 0; i < 8; i++) if (g->clear_c[i] && g->rt.color[i] && g->rt.color[i]->serial != ct->dst->serial && lc_tex_overlap(g->rt.color[i], ct->dst)) dst_alias = 1;
++            if ((g->clear_d || g->clear_s) && g->rt.depth && g->rt.depth->serial != ct->dst->serial && lc_tex_overlap(g->rt.depth, ct->dst)) dst_alias = 1;
++        }
++    }
++    if (!src_hits && !dst_alias && ct->src && ct->dst && ct->dst->serial && !(ct->flags & DM_COPY_RESOLVE) &&
++        ct->src->d.samples <= 1 && ct->dst->d.samples <= 1 && ct->dst->d.target != 2 && !nvn_fmt_bc(ct->dst->d.format) &&
++        !(ct->has_dv && (ct->dv.set_format || ct->dv.set_dsmode))) {
++        const uint32_t dl = (ct->has_dv && ct->dv.set_levels) ? (uint32_t)ct->dv.base_level : 0u;
++        const int dw = (int)MAX(ct->dst->d.width >> dl, 1u);
++        const int dh = (int)MAX(ct->dst->d.height >> dl, 1u);
++        if (ct->dr.xoffset == 0 && ct->dr.yoffset == 0 && ct->dr.width == dw && ct->dr.height == dh) {
++            const uint32_t bs = (ct->has_dv && ct->dv.set_layers) ? (uint32_t)ct->dv.min_layer : 0u;
++            const uint32_t z0 = ct->dr.zoffset >= 0 ? (uint32_t)ct->dr.zoffset : 0u;
++            const uint32_t nd = ct->dr.depth > 0 ? (uint32_t)ct->dr.depth : 1u;
++            const uint32_t dlo = bs + z0, dhi = dlo + nd;
++            int elided = 0;
++            for (int gi = 0; gi < g_nlc; gi++) {
++                lc_group *g = &g_lc[gi];
++                for (int i = 0; i < 8; i++) if (g->clear_c[i] && g->rt.color[i] && g->rt.color[i]->serial == ct->dst->serial) {
++                    const int ha = g->rt.has_cview[i];
++                    const view_t *va = &g->rt.cview[i];
++                    const uint32_t la = (ha && va->set_levels) ? (uint32_t)va->base_level : 0u;
++                    if (la != dl) continue;
++                    const int sa_one = (ha && va->set_layers && va->nlayers == 1) ||
++                                       ((!ha || !va->set_layers) && g->rt.color[i]->d.target != 6 && g->rt.color[i]->d.target != 7 && g->rt.color[i]->d.depth <= 1);
++                    if (sa_one) {
++                        const uint32_t xa = (ha && va->set_layers) ? (uint32_t)va->min_layer : 0u;
++                        if (xa >= dlo && xa < dhi) { g->clear_c[i] = 0; elided = 1; }
++                    }
++                }
++            }
++            if (elided) lc_prune_empty();
++        }
++    }
++    if (!g_nlc) return;
++    uint8_t hit[LC_MAX] = {0}; int any = 0;
++    for (int gi = 0; gi < g_nlc; gi++) {
++        if ((ct->src && lc_copy_group_hits(&g_lc[gi], ct->src, ct->has_sv, &ct->sv, &ct->sr)) ||
++            (ct->dst && lc_copy_group_hits(&g_lc[gi], ct->dst, ct->has_dv, &ct->dv, &ct->dr))) {
++            hit[gi] = 1; any = 1;
++        }
++    }
++    if (!any) return;
++    lc_land_selected(hit, why);
++}
+ // Selectively land only waiting clear groups that overlap t1 or t2 (preserving FIFO order and keeping unrelated clears deferred).
+ static void lc_land_tex(const tex_t *t1, const tex_t *t2, uint32_t why) {
+     if (!g_nlc) return;
+@@ -27524,8 +27625,8 @@ static int lc_keeps(uint32_t op) {
+         case OP_POLY_OFFSET: case OP_VIEWPORTS: case OP_DEPTH_RANGE: case OP_DEPTH_CLAMP: case OP_VP_SWIZZLE: case OP_BLEND_COLOR:
+         case OP_TF_BIND: case OP_TF_STATE: case OP_RAST_DISCARD: case OP_PRIM_RESTART: case OP_SET_PATCH_SIZE: case OP_ALPHA_REF: case OP_BARRIER: case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_RENDER_COND:
+         case OP_UPDATE_UB: case OP_COPY_B2B: case OP_CLEAR_BUF:
+-        case OP_RESET_COUNTER: case OP_REPORT_COUNTER: case OP_WAIT_SYNC: case OP_PUSH_CONST: case OP_PUSH_CONST_PTR:
+-        case OP_COPY_T2T: case OP_CLEAR_TEX: case OP_DISPATCH: return 1;   // COPY_T2T / CLEAR_TEX / DISPATCH selectively land conflicting clears before executing
++        case OP_RESET_COUNTER: case OP_REPORT_COUNTER: case OP_WAIT_SYNC: case OP_SIGNAL_EVENT: case OP_PUSH_CONST: case OP_PUSH_CONST_PTR:
++        case OP_COPY_T2T: case OP_CLEAR_TEX: case OP_DISPATCH: return 1;   // COPY_T2T / CLEAR_TEX / DISPATCH / SIGNAL_EVENT selectively land conflicting clears before executing
+         default: return 0;
+     }
+ }
+@@ -28444,7 +28545,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+         NvProg *program = !special && S.prog ? prog_get(S.prog) : nil;
+         if (!rs_prepare_work(program, 0)) return;
+     }
+-    if (dw && dw->prim == DM_PRIM_MESH_TASKS && !g_mtk.on) { if (g_nlc) lc_land_why(RB_LC_WHY_OTHER); if (!g_enc) rb_mdx_ahead(); mesh_tasks_draw(dw); return; }   // NVN2 task / mesh draw: binds its stages and comes back with its pixel stage (nvn_geometry.inc). RewindBox (patch 0072): rb_mdx_ahead
++    if (dw && dw->prim == DM_PRIM_MESH_TASKS && !g_mtk.on) { if (!g_enc) rb_mdx_ahead(); mesh_tasks_draw(dw); return; }   // NVN2 task / mesh draw: binds its stages and comes back with its pixel stage (nvn_geometry.inc). RewindBox (patch 0072): rb_mdx_ahead
+     g_udc_precise = 0;   // only this draw's own udc_note_draw may cover its encode (a draw that returned without encoding leaves no stale cover)
+     g_udc_lmap = NULL; g_udc_fsfn = 0;   // the output map is this draw's own too: the one a previous (on-chip read / merged) draw used must not judge the next pass's lookahead (pass_color_unwritten) or a geometry / tessellation draw's writes (11-06 TotK: tiled lights black outside the lit tiles)
+     g_draw_binst = (uint32_t)(dw ? dw->base_instance : di ? di->base_instance : 0);   // c0 + 0x644 of the stages that read the driver segment (encode_args)
+@@ -28481,7 +28582,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+         g_zskip_count++; { static int once; if (!once++) MLOG("zero-source skip: first case pass %llu", g_stat_pass + 1); }
+         PD("N %llu zero-source draw skipped", g_stat_pass + 1); return; }
+     gmem_count_draw(pr);
+-    if (g_nlc) {
++    if (g_nlc && !g_mtk.on) {
+         if (!g_enc) lc_take(pr);   // waiting clears: this pass's load actions, or landed before it (see lc_take)
+         else lc_land_draw_conflicts(pr);
+     }
+@@ -29235,7 +29336,7 @@ static int dispatch_own(void) {
+ //   DM_NVN_DISPATCH_RANGE=0: a barrier before every dispatch, as before. range: dispatches are ordered among themselves by their ranges too (a read of an earlier write, a write
+ //   over an earlier write or read), whatever the game's barriers. The upstream counters, their log line and the alt:<N> mode are not taken
+ enum { DR_MAX = 32 };
+-typedef struct { int nw, nr, nws, nrs, reads_texp; uint64_t wlo[DR_MAX], whi[DR_MAX], rlo[DR_MAX], rhi[DR_MAX], wser[DR_MAX], rser[DR_MAX]; } disp_rng;
++typedef struct { int nw, nr, nws, nrs, reads_texp, reads_gmem; uint64_t wlo[DR_MAX], whi[DR_MAX], rlo[DR_MAX], rhi[DR_MAX], wser[DR_MAX], rser[DR_MAX]; } disp_rng;
+ static int disp_mode(void) {   // 0 a barrier before each dispatch, 1 between dispatches by ranges, 2 by the game's barriers
+     static int mode = -1; if (mode < 0) { const char *e = getenv("DM_NVN_DISPATCH_RANGE"); mode = e && !strcmp(e, "0") ? 0 : e && !strcmp(e, "range") ? 1 : 2; }
+     return mode;
+@@ -29252,7 +29353,7 @@ static int dr_add_ser(uint64_t *arr, int *n, uint64_t s) {
+     arr[(*n)++] = s; return 1;
+ }
+ static int disp_ranges(NvShader *cs, int indirect, disp_rng *o) {   // 1 with the dispatch's ranges, 0 when they cannot be known
+-    o->nw = o->nr = o->nws = o->nrs = o->reads_texp = 0;
++    o->nw = o->nr = o->nws = o->nrs = o->reads_texp = o->reads_gmem = 0;
+     if (!cs || indirect || !disp_mode()) return 0;
+     for (int i = 0; i < cs->rf.nb; i++) { const nvn_rbind *b = &cs->rf.b[i];
+         switch (b->kind) {
+@@ -29261,6 +29362,10 @@ static int disp_ranges(NvShader *cs, int indirect, disp_rng *o) {   // 1 with th
+                 if (b->rw) return 0;
+                 o->reads_texp = 1;
+                 break; }
++            case NVN_RB_GMEM: {   // global memory table: read-only unless marked writable; tracked separately for buffer+texture RAW/WAR
++                if (b->rw) return 0;
++                o->reads_gmem = 1;
++                break; }
+             case NVN_RB_TEX: case NVN_RB_TEXU: {   // sampled texture: track serial + backing range; reject buffer/linear views
+                 if (b->f1d || b->dtt == (uint8_t)MTLTextureTypeTextureBuffer || (b->kind == NVN_RB_TEXU && b->n)) return 0;
+                 const int tid = b->kind == NVN_RB_TEXU ? ubo_tex_id(ubo_packed(5, b)) : (int)(tex_slot_h(S.tex[5], S.img[5], b->reg) & 0xfffff);
+@@ -29319,7 +29424,7 @@ static int disp_ranges(NvShader *cs, int indirect, disp_rng *o) {   // 1 with th
+                 break; }
+             default: return 0;
+         } }
+-    return o->nr != 0 || o->nrs != 0 || o->nws != 0 || o->reads_texp;
++    return o->nr != 0 || o->nrs != 0 || o->nws != 0 || o->reads_texp || o->reads_gmem;
+ }
+ static int disp_hits(const disp_rng *rg) {   // whether this dispatch must come after the operations since the last barrier (or its ranges do not fit the tables)
+     if (g_bw_n == 1 && g_bw_lo[0] == 0 && g_bw_hi[0] == ~0ull) return 1;   // "everything written" wildcard
+@@ -29327,11 +29432,11 @@ static int disp_hits(const disp_rng *rg) {   // whether this dispatch must come
+     if (disp_mode() == 2) {   // against copies by ranges; against earlier dispatches by game barrier + actual range/texture overlap (wait_event/wait_sync always force barrier)
+         if (g_dsp_game_bar >= 2) return 1;
+         if (g_dw_n + rg->nw > DW_MAX || g_dr_n + rg->nr > DW_MAX) return 1;
+-        if (rg->reads_texp && g_bw_n) return 1;
++        if ((rg->reads_texp || rg->reads_gmem) && g_bw_n) return 1;
+         for (int i = 0; i < rg->nr; i++) if (bw_hit(rg->rlo[i], rg->rhi[i])) return 1;
+         for (int i = 0; i < rg->nw; i++) if (bw_hit(rg->wlo[i], rg->whi[i]) || br_hit(rg->wlo[i], rg->whi[i])) return 1;
+         if (g_dsp_game_bar) {
+-            if ((rg->reads_texp && (g_dw_n || g_dw_ser_n)) || (rg->nws && g_dr_texp)) return 1;
++            if (((rg->reads_texp || rg->reads_gmem) && (g_dw_n || g_dw_ser_n)) || (rg->nws && g_dr_texp) || ((rg->nw || rg->nws) && g_dr_gmem)) return 1;
+             for (int i = 0; i < rg->nrs; i++) if (dw_ser_hit(rg->rser[i])) return 1;
+             for (int i = 0; i < rg->nws; i++) if (dw_ser_hit(rg->wser[i]) || dr_ser_hit(rg->wser[i])) return 1;
+             for (int i = 0; i < rg->nr; i++) if (dw_hit(rg->rlo[i], rg->rhi[i])) return 1;
+@@ -29339,7 +29444,7 @@ static int disp_hits(const disp_rng *rg) {   // whether this dispatch must come
+         }
+         return 0;
+     }
+-    if ((rg->reads_texp && (g_bw_n || g_dw_ser_n)) || (rg->nws && g_dr_texp)) return 1;
++    if (((rg->reads_texp || rg->reads_gmem) && (g_bw_n || g_dw_ser_n)) || (rg->nws && g_dr_texp) || ((rg->nw || rg->nws) && g_dr_gmem)) return 1;
+     for (int i = 0; i < rg->nrs; i++) if (dw_ser_hit(rg->rser[i])) return 1;
+     for (int i = 0; i < rg->nws; i++) if (dw_ser_hit(rg->wser[i]) || dr_ser_hit(rg->wser[i])) return 1;
+     if (g_bw_n + rg->nw > BW_MAX || g_br_n + rg->nr > BW_MAX) return 1;
+@@ -29351,10 +29456,11 @@ static void dw_put(uint64_t *lo, uint64_t *hi, int *n, uint64_t a, uint64_t b) {
+ static void ser_put(uint64_t *arr, int *n, uint64_t s) { for (int k = 0; k < *n; k++) if (arr[k] == s) return; if (*n >= DW_MAX) return; arr[(*n)++] = s; }
+ // This dispatch in the tables (after its barrier, if any: the ranges fit): its ranges when they are known, "everything written" otherwise (the next copy or dispatch gets a barrier)
+ static void disp_note(const disp_rng *rg) {
+-    if (!rg) { g_bw_lo[0] = 0; g_bw_hi[0] = ~0ull; g_bw_n = 1; g_br_n = g_dw_n = g_dr_n = g_dw_ser_n = g_dr_ser_n = g_dr_texp = 0; g_blit_ops = 1; return; }
++    if (!rg) { g_bw_lo[0] = 0; g_bw_hi[0] = ~0ull; g_bw_n = 1; g_br_n = g_dw_n = g_dr_n = g_dw_ser_n = g_dr_ser_n = g_dr_texp = g_dr_gmem = 0; g_blit_ops = 1; return; }
+     for (int i = 0; i < rg->nws; i++) ser_put(g_dw_ser, &g_dw_ser_n, rg->wser[i]);
+     for (int i = 0; i < rg->nrs; i++) ser_put(g_dr_ser, &g_dr_ser_n, rg->rser[i]);
+     if (rg->reads_texp) g_dr_texp = 1;
++    if (rg->reads_gmem) g_dr_gmem = 1;
+     if (disp_mode() == 2) {
+         for (int i = 0; i < rg->nw; i++) dw_put(g_dw_lo, g_dw_hi, &g_dw_n, rg->wlo[i], rg->whi[i]);
+         for (int i = 0; i < rg->nr; i++) dw_put(g_dr_lo, g_dr_hi, &g_dr_n, rg->rlo[i], rg->rhi[i]);
+@@ -30688,6 +30794,7 @@ void nvn_be_exec(const uint8_t *p) {
+                     if (ev_wait(val, m & ~NVN_EV_WAIT, v, p + h.size)) { PD("Y parked at the wait (cross-queue order)"); xq_unwind_push(p + h.size); g_exec_cur = NULL; return; }
+                     g_last_end_relaxed = 0;   // RewindBox (patch 0353): not parked, the wait may be met by a signal earlier in this command buffer (its own queue's), which only the barriers order: a draw pass begun next takes the full barrier (a pass still open ends with the relaxed one, as before)
+                     break; }
++                if (g_nlc) lc_land_why((uint32_t)RB_LC_WHY_OP | ((uint32_t)OP_SIGNAL_EVENT << 8));
+                 PD("Y signal_event cmd=%p dst=%p mode=%u value=%u", p, val, m, v); mtl_sub_event(val, m, v); break; }
+             case OP_REPORT_COUNTER: { uint64_t t, ad; memcpy(&t, a, 8); memcpy(&ad, (const uint8_t *)a + 8, 8); g_cnt_report[t & 31]++;
+                 PD("Q report type=%llu cmd=%p dst=%#llx", (unsigned long long)t, p, (unsigned long long)ad);
+@@ -30837,7 +30944,7 @@ void nvn_be_exec(const uint8_t *p) {
+             case OP_RAST_DISCARD: PD("Y rasterizer discard %d", ((const p_rast_discard *)a)->on); state_op(h.op, a, h.size); break;
+             case OP_COPY_B2T: dsnap_stale_tex(((const p_copy_b2t *)a)->tex); copy_b2t(a); break;
+             case OP_COPY_T2B: copy_t2b(a); break;
+-            case OP_COPY_T2T: { const p_copy_t2t *ct = a; lc_push_pending(); if (g_nlc) lc_land_tex(ct->src, ct->dst, (uint32_t)RB_LC_WHY_OP | (uint32_t)OP_COPY_T2T << 8); dsnap_stale_tex(ct->dst); copy_t2t(ct); break; }
++            case OP_COPY_T2T: { const p_copy_t2t *ct = a; lc_push_pending(); if (g_nlc) lc_prepare_copy_t2t(ct, (uint32_t)RB_LC_WHY_OP | ((uint32_t)OP_COPY_T2T << 8)); dsnap_stale_tex(ct->dst); copy_t2t(ct); break; }
+             case OP_DLSS: dlss_eval(a, h.size); break;   // NVN2 EvaluateDlss → MetalFX temporal upscale (nvn_dlss.inc)
+             case OP_PUSH_CONST: case OP_PUSH_CONST_PTR: state_op(h.op, a, h.size); break;
+             case OP_CLEAR_TEX: { const p_clear_tex *cx = a; lc_push_pending(); if (g_nlc) lc_land_tex(cx->tex, NULL, (uint32_t)RB_LC_WHY_OP | (uint32_t)OP_CLEAR_TEX << 8); clear_tex_replay(cx); break; }
+diff --git a/graphics/nvn/gfx/nvn/rb_flex_pso.h b/graphics/nvn/gfx/nvn/rb_flex_pso.h
+index 51e879ab9..738305a89 100644
+--- a/graphics/nvn/gfx/nvn/rb_flex_pso.h
++++ b/graphics/nvn/gfx/nvn/rb_flex_pso.h
+@@ -175,14 +175,16 @@ static MTL4RenderPipelineDescriptor *rb_flex_make_desc(MTLRenderPipelineDescript
+     d4.alphaToOneState = d3.alphaToOneEnabled ? MTL4AlphaToOneStateEnabled : MTL4AlphaToOneStateDisabled;
+     if (d3.vertexDescriptor) d4.vertexDescriptor = [d3.vertexDescriptor copy];
+     if (unspec) {
+-        for (int i = 0; i < 8; i++) {
+-            MTL4RenderPipelineColorAttachmentDescriptor *c = d4.colorAttachments[i];
+-            c.pixelFormat = MTLPixelFormatUnspecialized;
+-            c.blendingState = MTL4BlendStateUnspecialized;
+-            c.writeMask = MTLColorWriteMaskUnspecialized;
+-            c.sourceRGBBlendFactor = c.destinationRGBBlendFactor =
+-            c.sourceAlphaBlendFactor = c.destinationAlphaBlendFactor = MTLBlendFactorUnspecialized;
+-            c.rgbBlendOperation = c.alphaBlendOperation = MTLBlendOperationUnspecialized;
++        if (ff) {
++            for (int i = 0; i < 8; i++) {
++                MTL4RenderPipelineColorAttachmentDescriptor *c = d4.colorAttachments[i];
++                c.pixelFormat = MTLPixelFormatUnspecialized;
++                c.blendingState = MTL4BlendStateUnspecialized;
++                c.writeMask = MTLColorWriteMaskUnspecialized;
++                c.sourceRGBBlendFactor = c.destinationRGBBlendFactor =
++                c.sourceAlphaBlendFactor = c.destinationAlphaBlendFactor = MTLBlendFactorUnspecialized;
++                c.rgbBlendOperation = c.alphaBlendOperation = MTLBlendOperationUnspecialized;
++            }
+         }
+     } else {
+         for (int i = 0; i < 8; i++) {
+@@ -449,6 +451,7 @@ static id<MTLRenderPipelineState> rb_flex_try_render(MTLRenderPipelineDescriptor
+         if (!comp) return nil;
+         id<MTLRenderPipelineState> base = rb_flex_get_base(ctx, d3);
+         if (!base) return nil;
++        if (!ctx->fsLib || !ctx->fsName.length) return base;
+         MTL4RenderPipelineDescriptor *specDesc = rb_flex_make_desc(d3, ctx, 0);
+         if (!specDesc) return nil;
+         NSError *se = nil;
+-- 
+2.55.0.windows.5
+
