@@ -108,7 +108,8 @@ ORDER = ('adapt_pipeline_warmup_parity', 'adapt_device_short_trim', 'adapt_molte
          'adapt_vertex_attr_mask_replay_priority_and_cache_launch',
          'adapt_descriptor_persistence_aligned_vb_and_sync_pacing',
          'adapt_concurrent_main_cache_setprogram_epoch_and_teardown',
-         'adapt_query_prereset_tbdr_flush_pooled_hostcode_and_parallel_codetable')
+         'adapt_query_prereset_tbdr_flush_pooled_hostcode_and_parallel_codetable',
+         'adapt_exact_descriptor_epoch_uniform_persist_workers_and_queries')
 
 
 def sha(path: Path) -> str:
