@@ -213,6 +213,7 @@ from adapt_lifecycle_pause_ram_stability_and_unified_retention import (  # noqa:
     NEW_UPSTREAM_HLE as P903_LOT33_NEW_UPSTREAM,
 )
 from adapt_query_prereset_tbdr_flush_pooled_hostcode_and_parallel_codetable import BASELINE as P904_LOT37  # noqa: E402
+from adapt_exact_descriptor_epoch_uniform_persist_workers_and_queries import BASELINE as P905_LOT38  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -682,7 +683,13 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # pre-reset, TBDR 4 ms attachment auto-flush pacing, ArrayPool<byte> Vulkan hostCode pooling, and
            # parallel stage IdCache registration in ShaderCacheHashTable.AddRange (BufferedQuery.cs and
            # CounterQueue.cs enter productionChanges from baselinePreparedMembers).
-           set(P904_LOT37))
+           set(P904_LOT37) |
+           # Lot 38 (adapt_exact_descriptor_epoch_uniform_persist_workers_and_queries):
+           # 4096-entry block-indexed exact-handle DescriptorResourceEpoch (D11), non-mirrored Set 0 Uniform
+           # persistent caching + expanded PersistentSetSlotCapacity (D12), universal guarded 2nd compile
+           # worker + 2-thread Normal Vulkan _shaderQueue + 64-slot validation window (C10/C11), CounterQueue
+           # 384 pool + batch-32 growth + accurate unreset scan (D13), and load-scoped HostCodePool (B10).
+           set(P905_LOT38))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1490,7 +1497,14 @@ if not args.helpers_only:
                                                      # PoolReset + opportunistic pass-end pre-reset, Axis D10 4 ms TBDR
                                                      # attachment auto-flush pacing, Axis B9 ArrayPool<byte>.Shared
                                                      # Vulkan hostCode pooling, Axis C9 parallel stage IdCache AddRange).
-                                                     'build-utils/melonx/adapt_query_prereset_tbdr_flush_pooled_hostcode_and_parallel_codetable.py'} and
+                                                     'build-utils/melonx/adapt_query_prereset_tbdr_flush_pooled_hostcode_and_parallel_codetable.py',
+                                                     # Lot 38 (Axis D11 exact-handle 4096-entry block-indexed
+                                                     # DescriptorResourceEpoch, Axis D12 non-mirrored Set 0 Uniform
+                                                     # persistence + expanded PersistentSetSlotCapacity, Axis C10/C11
+                                                     # universal guarded 2nd compile worker + 2-thread Normal _shaderQueue
+                                                     # + 64-slot window, Axis D13 CounterQueue 384 pool + batch-32 growth
+                                                     # + accurate unreset scan, Axis B10 load-scoped HostCodePool).
+                                                     'build-utils/melonx/adapt_exact_descriptor_epoch_uniform_persist_workers_and_queries.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1678,7 +1692,8 @@ if not args.helpers_only:
     # adapt_descriptor_persistence_aligned_vb_and_sync_pacing joins them (362); all nine files are members already (288).
     # adapt_concurrent_main_cache_setprogram_epoch_and_teardown joins them (363); all eleven files are members already (288).
     # adapt_query_prereset_tbdr_flush_pooled_hostcode_and_parallel_codetable joins them (364); all eight files are members already (288).
-    check(len(frozen['preparationInputs']) == 364 and len(frozen['preparedMembers']) == 288, 'Wrong final composition')
+    # adapt_exact_descriptor_epoch_uniform_persist_workers_and_queries joins them (365); all ten files are members already (288).
+    check(len(frozen['preparationInputs']) == 365 and len(frozen['preparedMembers']) == 288, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
