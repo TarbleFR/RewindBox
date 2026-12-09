@@ -1425,7 +1425,7 @@
   "build-utils/melonx/adapt_shader_spec_lean_bindings_and_buffer_alloc_trims.py": "767b3909c62851eefaa89f5ad42a51ba92c025d7c0c1845a5b4ec0428114459e",
   "build-utils/melonx/adapt_inline_texture_binding_buffer_hits_and_inline_pool_owner.py": "01c19e47850c22971ba0851dd8c009bc9995b0d5de71f9c841bd929f16cf073e",
   "build-utils/melonx/adapt_inline_region_handles_lazy_texture_group_and_unified_cap.py": "855b2e9501e68862722e091ea3bbf6c24164b5c9943fd4f1dedc5c6a09bca758",
-  "build-utils/melonx/adapt_lifecycle_pause_ram_stability_and_unified_retention.py": "aa82cd7f29775a08f0c2cd8050e34d788188b847c51f8cbf4390aa5cb7517e7e"
+  "build-utils/melonx/adapt_lifecycle_pause_ram_stability_and_unified_retention.py": "f31690dfd7ae7efd886896bae7babd0e57862f3380a832aa8caadf07aadb80b7"
  },
  "preparedMembers": {
   "src/ARMeilleure/Signal/NativeSignalHandlerGenerator.cs": "c839c73e2c9c7f505a02fe294d87f93452ec9631729dd6944806bb87ef4d2bcf",
@@ -1586,7 +1586,7 @@
   "src/Ryujinx.Graphics.Vulkan/ImageArray.cs": "d0f5e4066da0ed0651683e0db397403aa08628495b32a5208c8a3a69b2498413",
   "src/Ryujinx.Graphics.Vulkan/IndexBufferState.cs": "e7e6edff9fbb7c207b191fbc03b299628f96e70989d7da22e514adfca60bca74",
   "src/Ryujinx.Graphics.Vulkan/MemoryAllocator.cs": "3377debdaf7d35066d86454cd51cc7bb2ac38b716d3be2b0d8d5b2c8052665f0",
-  "src/Ryujinx.Graphics.Vulkan/MemoryAllocatorBlockList.cs": "facb990fcacc9076a57cf55b94f11e48a7966da0deeab4e104c165b5597ea806",
+  "src/Ryujinx.Graphics.Vulkan/MemoryAllocatorBlockList.cs": "59073a0944b6f5fdd11676d4d5fa81b28736837adc6943bd35fb70ebc8ba5485",
   "src/Ryujinx.Graphics.Vulkan/MoltenVK/MVKInitialization.cs": "087fa705f78aec3ae5b2b3ef463d2bb97e96a5feeeb30f611f226eecc5608f95",
   "src/Ryujinx.Graphics.Vulkan/MultiFenceHolder.cs": "3e012553d33a687ad78d2087a3241bf63abd9e44672c2c89f31d5073cffb0d64",
   "src/Ryujinx.Graphics.Vulkan/PersistentFlushBuffer.cs": "0e078d34511d9ea0fb785457a5b429b5e6db81b04cf267403a43d36f9ce72c9d",
@@ -1695,7 +1695,7 @@
   "src/Ryujinx.Library/EmbeddedUnrealProjectProbe.cs": "acb035903fa7be136e5a4063d40954a258867028d673a5da3bc7d35b3bc3c797",
   "src/Ryujinx.Library/EmbeddedWindowLifetime.cs": "c2a4e8b87af11aadb158d3ef03298306676f62efe804479cde5dc4c18c321650",
   "src/Ryujinx.Library/GameInfo.cs": "0440117a037f172588e6ebec09ec6efe6b59141ceee9e47c059625f6228c0f70",
-  "src/Ryujinx.Library/Library.cs": "5c933d0546789d3911465690107e21fa229f5761267cbfb862f0ccd29e397f40",
+  "src/Ryujinx.Library/Library.cs": "51d6f7d235c8ae0d9e86897e5590d14a3b18be76ff3310415a25455061fa93ac",
   "src/Ryujinx.Library/Native/NativeTouchDriver.cs": "357c7f7343a7a0312d0722707a47ea502b540df2c723ec18d6edfe82044e2fd2",
   "src/Ryujinx.Library/RewindBoxRuntimeYield.c": "edd8eae913e2a9bac12b4339c2b36e6ec51e8ae25206caaa165c68634172f325",
   "src/Ryujinx.Library/Ryujinx.Library.csproj": "30dc8b94a5c5a8dddc55f188bf30b568aa71507a523946b5547229109a13b5fa",
