@@ -73,8 +73,9 @@ class StartupTimeline {
         try {
           callback();
         } catch (error, stack) {
-          LoggerService.instance.w(
+          LoggerService.instance.log(
             'Post-interactive startup task failed: $error',
+            level: LogLevel.warning,
             error: error,
             stackTrace: stack,
           );
