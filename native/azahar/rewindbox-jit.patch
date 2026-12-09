@@ -13,7 +13,7 @@ index b234cd2..495cd2b 100644
      find_path(MACH_EXC_DEFS_DIR "mach/mach_exc.defs")
      if (NOT MACH_EXC_DEFS_DIR)
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.cpp
-index bbdf925..5be8aba 100644
+index bbdf925..6a55e3d 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.cpp
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.cpp
 @@ -53,13 +53,19 @@ static void* EmitWrappedReadCallTrampoline(oaknut::CodeGenerator& code, T* this_
@@ -126,7 +126,7 @@ index bbdf925..5be8aba 100644
  
          code.LDAR(Wscratch0, Xhalt);
          code.CBNZ(Wscratch0, return_from_run_code);
-@@ -316,6 +350,35 @@ void A32AddressSpace::EmitPrelude() {
+@@ -316,6 +350,36 @@ void A32AddressSpace::EmitPrelude() {
              code.B(LE, return_from_run_code);
          }
  
@@ -135,7 +135,8 @@ index bbdf925..5be8aba 100644
 +            // C++ (catches RSB misses after run_code entry and ReturnToDispatch terminals).
 +            static_assert(offsetof(A32JitState, regs) + 16 * sizeof(u32) ==
 +                          offsetof(A32JitState, upper_location_descriptor));
-+            code.LDUR(X0, Xstate, offsetof(A32JitState, regs) + 15 * sizeof(u32));
++            static_assert((offsetof(A32JitState, regs) + 15 * sizeof(u32)) % 8 == 0);
++            code.LDR(X0, Xstate, offsetof(A32JitState, regs) + 15 * sizeof(u32));
 +            code.EOR(Xscratch0, X0, X0, LSR, 32);
 +            code.UBFX(Xscratch0, Xscratch0, 1, AddressSpace::fast_dispatch_table_bits);
 +            if (!conf.fastmem_pointer) {
@@ -162,7 +163,7 @@ index bbdf925..5be8aba 100644
          code.LDR(X0, l_this);
          code.MOV(X1, Xstate);
          code.LDR(Xscratch0, l_addr);
-@@ -323,7 +386,12 @@ void A32AddressSpace::EmitPrelude() {
+@@ -323,7 +387,12 @@ void A32AddressSpace::EmitPrelude() {
          code.BR(X0);
  
          const auto fn = [](A32AddressSpace& self, A32JitState& context) -> CodePtr {
@@ -176,7 +177,7 @@ index bbdf925..5be8aba 100644
          };
  
          code.align(8);
-@@ -409,6 +477,7 @@ EmitConfig A32AddressSpace::GetEmitConfig() {
+@@ -409,6 +478,7 @@ EmitConfig A32AddressSpace::GetEmitConfig() {
          .state_exclusive_state_offset = offsetof(A32JitState, exclusive_state),
  
          .coprocessors = conf.coprocessors,
@@ -223,6 +224,30 @@ index 6b38c41..bcf8bf1 100644
  void Jit::InvalidateCacheRange(std::uint32_t start_address, std::size_t length) {
      impl->InvalidateCacheRange(start_address, length);
  }
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/a32_jitstate.h b/externals/dynarmic/src/dynarmic/backend/arm64/a32_jitstate.h
+index 978bf84..307ea3f 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/a32_jitstate.h
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/a32_jitstate.h
+@@ -23,14 +23,17 @@ struct A32JitState {
+     u32 fpsr = 0;
+     u32 fpsr_nzcv = 0;
+ 
++    // RewindBox: keep exclusive_state before regs so regs[15] + upper_location_descriptor form an
++    // 8-byte aligned 64-bit pair (offset 88) for single-instruction aligned LDR/STR in A32BXWritePC,
++    // PopRSBHint, FastDispatchHint, and return_to_dispatcher, with zero padding before ext_regs.
++    u32 exclusive_state = 0;
++
+     std::array<u32, 16> regs{};
+ 
+     u32 upper_location_descriptor;
+ 
+     alignas(16) std::array<u32, 64> ext_regs{};
+ 
+-    u32 exclusive_state = 0;
+-
+     u32 Cpsr() const;
+     void SetCpsr(u32 cpsr);
+ 
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/a64_address_space.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/a64_address_space.cpp
 index d4fe9a9..7006327 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/a64_address_space.cpp
@@ -1021,10 +1046,16 @@ index 58ccb0e..42072b8 100644
  
  }  // namespace Dynarmic::Backend::Arm64
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
-index 909dde7..65f47ec 100644
+index 909dde7..cd762b0 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
-@@ -7,6 +7,7 @@
+@@ -3,10 +3,13 @@
+  * SPDX-License-Identifier: 0BSD
+  */
+ 
++#include <iterator>
++
+ #include <mcl/bit/bit_field.hpp>
  #include <oaknut/oaknut.hpp>
  
  #include "dynarmic/backend/arm64/a32_jitstate.h"
@@ -1032,7 +1063,7 @@ index 909dde7..65f47ec 100644
  #include "dynarmic/backend/arm64/abi.h"
  #include "dynarmic/backend/arm64/emit_arm64.h"
  #include "dynarmic/backend/arm64/emit_context.h"
-@@ -22,11 +23,16 @@ namespace Dynarmic::Backend::Arm64 {
+@@ -22,11 +25,16 @@ namespace Dynarmic::Backend::Arm64 {
  
  using namespace oaknut::util;
  
@@ -1053,7 +1084,17 @@ index 909dde7..65f47ec 100644
      code.B(static_cast<oaknut::Cond>(cond), pass);
      return pass;
  }
-@@ -118,16 +124,61 @@ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::Po
+@@ -106,7 +114,8 @@ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::Po
+         code.LDP(Xscratch0, Xscratch1, X2, offsetof(StackLayout, rsb));
+ 
+         static_assert(offsetof(A32JitState, regs) + 16 * sizeof(u32) == offsetof(A32JitState, upper_location_descriptor));
+-        code.LDUR(X0, Xstate, offsetof(A32JitState, regs) + 15 * sizeof(u32));
++        static_assert((offsetof(A32JitState, regs) + 15 * sizeof(u32)) % 8 == 0);
++        code.LDR(X0, Xstate, offsetof(A32JitState, regs) + 15 * sizeof(u32));
+ 
+         code.CMP(X0, Xscratch0);
+         code.B(NE, fail);
+@@ -118,16 +127,62 @@ void EmitA32Terminal(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Term::Po
      EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);
  }
  
@@ -1077,7 +1118,8 @@ index 909dde7..65f47ec 100644
 +        }
 +
 +        static_assert(offsetof(A32JitState, regs) + 16 * sizeof(u32) == offsetof(A32JitState, upper_location_descriptor));
-+        code.LDUR(X0, Xstate, offsetof(A32JitState, regs) + 15 * sizeof(u32));
++        static_assert((offsetof(A32JitState, regs) + 15 * sizeof(u32)) % 8 == 0);
++        code.LDR(X0, Xstate, offsetof(A32JitState, regs) + 15 * sizeof(u32));
 +
 +        code.EOR(Xscratch0, X0, X0, LSR, 32);
 +        code.UBFX(Xscratch0, Xscratch0, 1, AddressSpace::fast_dispatch_table_bits);
@@ -1095,13 +1137,13 @@ index 909dde7..65f47ec 100644
 +
 +        code.l(miss);
 +        EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcherSlow);
- 
--    // TODO: Implement FastDispatchHint optimization
++
 +        code.l(slice_done);
 +        EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);
 +        return;
 +    }
-+
+ 
+-    // TODO: Implement FastDispatchHint optimization
 +    EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);
  }
  
@@ -1118,7 +1160,104 @@ index 909dde7..65f47ec 100644
      EmitA32Terminal(code, ctx, terminal.then_, initial_location, is_single_step);
  }
  
-@@ -258,15 +309,23 @@ void EmitIR<IR::Opcode::A32GetExtendedRegister64>(oaknut::CodeGenerator& code, E
+@@ -197,16 +252,93 @@ void EmitIR<IR::Opcode::A32SetCheckBit>(oaknut::CodeGenerator& code, EmitContext
+     }
+ }
+ 
++static bool PrefersFprForA32Reg(const IR::Block& block, const IR::Inst* inst) {
++    const size_t total_uses = inst->UseCount();
++    if (total_uses == 0) {
++        return false;
++    }
++    size_t matched_uses = 0;
++    auto it = std::next(IR::Block::const_iterator{inst});
++    for (size_t scanned = 0; it != block.cend() && scanned < 16 && matched_uses < total_uses; ++it, ++scanned) {
++        const IR::Inst& user = *it;
++        const size_t num_args = user.NumArgs();
++        for (size_t i = 0; i < num_args; ++i) {
++            const IR::Value arg = user.GetArg(i);
++            if (arg.IsImmediate() || arg.GetInst() != inst) {
++                continue;
++            }
++            const IR::Opcode op = user.GetOpcode();
++            bool fpr_use = false;
++            switch (op) {
++            case IR::Opcode::A32SetExtendedRegister32:
++                fpr_use = (i == 1);
++                break;
++            case IR::Opcode::FPAbs32:
++            case IR::Opcode::FPAdd32:
++            case IR::Opcode::FPDiv32:
++            case IR::Opcode::FPMax32:
++            case IR::Opcode::FPMaxNumeric32:
++            case IR::Opcode::FPMin32:
++            case IR::Opcode::FPMinNumeric32:
++            case IR::Opcode::FPMul32:
++            case IR::Opcode::FPMulAdd32:
++            case IR::Opcode::FPMulSub32:
++            case IR::Opcode::FPMulX32:
++            case IR::Opcode::FPNeg32:
++            case IR::Opcode::FPRecipEstimate32:
++            case IR::Opcode::FPRecipExponent32:
++            case IR::Opcode::FPRecipStepFused32:
++            case IR::Opcode::FPRoundInt32:
++            case IR::Opcode::FPRSqrtEstimate32:
++            case IR::Opcode::FPRSqrtStepFused32:
++            case IR::Opcode::FPSqrt32:
++            case IR::Opcode::FPSub32:
++            case IR::Opcode::FPSingleToDouble:
++            case IR::Opcode::FPSingleToHalf:
++            case IR::Opcode::FPSingleToFixedS16:
++            case IR::Opcode::FPSingleToFixedS32:
++            case IR::Opcode::FPSingleToFixedS64:
++            case IR::Opcode::FPSingleToFixedU16:
++            case IR::Opcode::FPSingleToFixedU32:
++            case IR::Opcode::FPSingleToFixedU64:
++            case IR::Opcode::FPFixedS32ToSingle:
++            case IR::Opcode::FPFixedU32ToSingle:
++                fpr_use = true;
++                break;
++            case IR::Opcode::FPCompare32:
++                fpr_use = (i == 0 || i == 1);
++                break;
++            default:
++                fpr_use = false;
++                break;
++            }
++            if (!fpr_use) {
++                return false;
++            }
++            ++matched_uses;
++        }
++    }
++    return matched_uses == total_uses;
++}
++
+ template<>
+ void EmitIR<IR::Opcode::A32GetRegister>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     const A32::Reg reg = inst->GetArg(0).GetA32RegRef();
++    const size_t offset = offsetof(A32JitState, regs) + sizeof(u32) * static_cast<size_t>(reg);
++
++    // RewindBox: ARM32 softfp passes/returns floats in r0..r3; load directly into an FPR when
++    // every consumer is an FP/ext-reg operation, avoiding GPR pressure and cross-bank FMOV.
++    if (PrefersFprForA32Reg(ctx.block, inst)) {
++        auto Sresult = ctx.reg_alloc.WriteS(inst);
++        RegAlloc::Realize(Sresult);
++        code.LDR(Sresult, Xstate, offset);
++        return;
++    }
+ 
+     auto Wresult = ctx.reg_alloc.WriteW(inst);
+     RegAlloc::Realize(Wresult);
+ 
+-    // TODO: Detect if Gpr vs Fpr is more appropriate
+-
+-    code.LDR(Wresult, Xstate, offsetof(A32JitState, regs) + sizeof(u32) * static_cast<size_t>(reg));
++    code.LDR(Wresult, Xstate, offset);
+ }
+ 
+ template<>
+@@ -258,15 +390,23 @@ void EmitIR<IR::Opcode::A32GetExtendedRegister64>(oaknut::CodeGenerator& code, E
  template<>
  void EmitIR<IR::Opcode::A32SetRegister>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
      const A32::Reg reg = inst->GetArg(0).GetA32RegRef();
@@ -1146,7 +1285,7 @@ index 909dde7..65f47ec 100644
  }
  
  template<>
-@@ -274,14 +333,23 @@ void EmitIR<IR::Opcode::A32SetExtendedRegister32>(oaknut::CodeGenerator& code, E
+@@ -274,14 +414,23 @@ void EmitIR<IR::Opcode::A32SetExtendedRegister32>(oaknut::CodeGenerator& code, E
      const A32::ExtReg reg = inst->GetArg(0).GetA32ExtRegRef();
      ASSERT(A32::IsSingleExtReg(reg));
      const size_t index = static_cast<size_t>(reg) - static_cast<size_t>(A32::ExtReg::S0);
@@ -1174,7 +1313,7 @@ index 909dde7..65f47ec 100644
  }
  
  template<>
-@@ -289,14 +357,23 @@ void EmitIR<IR::Opcode::A32SetExtendedRegister64>(oaknut::CodeGenerator& code, E
+@@ -289,14 +438,23 @@ void EmitIR<IR::Opcode::A32SetExtendedRegister64>(oaknut::CodeGenerator& code, E
      const A32::ExtReg reg = inst->GetArg(0).GetA32ExtRegRef();
      ASSERT(A32::IsDoubleExtReg(reg));
      const size_t index = static_cast<size_t>(reg) - static_cast<size_t>(A32::ExtReg::D0);
@@ -1202,18 +1341,26 @@ index 909dde7..65f47ec 100644
  }
  
  template<>
-@@ -399,19 +476,27 @@ void EmitIR<IR::Opcode::A32SetCpsr>(oaknut::CodeGenerator& code, EmitContext& ct
+@@ -399,19 +557,42 @@ void EmitIR<IR::Opcode::A32SetCpsr>(oaknut::CodeGenerator& code, EmitContext& ct
  template<>
  void EmitIR<IR::Opcode::A32SetCpsrNZCV>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
      auto args = ctx.reg_alloc.GetArgumentInfo(inst);
 +    const bool from_host_flags =
 +        !args[0].IsImmediate() && args[0].CurrentLocationKind() == HostLoc::Kind::Flags;
++    if (from_host_flags) {
++        // RewindBox: store host NZCV directly via Xscratch0 without allocating/spilling a GPR.
++        code.MRS(Xscratch0, oaknut::SystemReg::NZCV);
++        code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
++        ctx.cpsr_nzcv_in_host_flags = true;
++        ctx.cpsr_nz_in_host_flags = true;
++        return;
++    }
      auto Wnzcv = ctx.reg_alloc.ReadW(args[0]);
      RegAlloc::Realize(Wnzcv);
  
      code.STR(Wnzcv, Xstate, offsetof(A32JitState, cpsr_nzcv));
-+    ctx.cpsr_nzcv_in_host_flags = from_host_flags;
-+    ctx.cpsr_nz_in_host_flags = from_host_flags;
++    ctx.cpsr_nzcv_in_host_flags = false;
++    ctx.cpsr_nz_in_host_flags = false;
  }
  
  template<>
@@ -1221,30 +1368,48 @@ index 909dde7..65f47ec 100644
      auto args = ctx.reg_alloc.GetArgumentInfo(inst);
 +    const bool from_host_flags =
 +        !args[0].IsImmediate() && args[0].CurrentLocationKind() == HostLoc::Kind::Flags;
++    if (from_host_flags) {
++        code.MRS(Xscratch0, oaknut::SystemReg::NZCV);
++        code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
++        ctx.cpsr_nzcv_in_host_flags = true;
++        ctx.cpsr_nz_in_host_flags = true;
++        return;
++    }
      auto Wnzcv = ctx.reg_alloc.ReadW(args[0]);
      RegAlloc::Realize(Wnzcv);
  
      code.STR(Wnzcv, Xstate, offsetof(A32JitState, cpsr_nzcv));
-+    ctx.cpsr_nzcv_in_host_flags = from_host_flags;
-+    ctx.cpsr_nz_in_host_flags = from_host_flags;
++    ctx.cpsr_nzcv_in_host_flags = false;
++    ctx.cpsr_nz_in_host_flags = false;
  }
  
  template<>
-@@ -430,6 +515,8 @@ void EmitIR<IR::Opcode::A32SetCpsrNZCVQ>(oaknut::CodeGenerator& code, EmitContex
+@@ -430,6 +611,19 @@ void EmitIR<IR::Opcode::A32SetCpsrNZCVQ>(oaknut::CodeGenerator& code, EmitContex
  template<>
  void EmitIR<IR::Opcode::A32SetCpsrNZ>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
      auto args = ctx.reg_alloc.GetArgumentInfo(inst);
 +    const bool from_host_flags =
 +        !args[0].IsImmediate() && args[0].CurrentLocationKind() == HostLoc::Kind::Flags;
++
++    if (from_host_flags) {
++        code.MRS(Xscratch1, oaknut::SystemReg::NZCV);
++        code.LDR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
++        code.AND(Wscratch0, Wscratch0, 0x30000000);
++        code.ORR(Wscratch0, Wscratch0, Wscratch1);
++        code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
++        ctx.cpsr_nzcv_in_host_flags = false;
++        ctx.cpsr_nz_in_host_flags = true;
++        return;
++    }
  
      auto Wnz = ctx.reg_alloc.ReadW(args[0]);
      RegAlloc::Realize(Wnz);
-@@ -440,11 +527,15 @@ void EmitIR<IR::Opcode::A32SetCpsrNZ>(oaknut::CodeGenerator& code, EmitContext&
+@@ -440,11 +634,15 @@ void EmitIR<IR::Opcode::A32SetCpsrNZ>(oaknut::CodeGenerator& code, EmitContext&
      code.AND(Wscratch0, Wscratch0, 0x30000000);
      code.ORR(Wscratch0, Wscratch0, Wnz);
      code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
 +    ctx.cpsr_nzcv_in_host_flags = false;
-+    ctx.cpsr_nz_in_host_flags = from_host_flags;
++    ctx.cpsr_nz_in_host_flags = false;
  }
  
  template<>
@@ -1255,7 +1420,35 @@ index 909dde7..65f47ec 100644
  
      // TODO: Track latent value
  
-@@ -492,6 +583,8 @@ void EmitIR<IR::Opcode::A32SetCpsrNZC>(oaknut::CodeGenerator& code, EmitContext&
+@@ -467,6 +665,27 @@ void EmitIR<IR::Opcode::A32SetCpsrNZC>(oaknut::CodeGenerator& code, EmitContext&
+             code.ORR(Wscratch0, Wscratch0, Wc);
+             code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
+         }
++    } else if (from_host_flags) {
++        if (args[1].IsImmediate()) {
++            const u32 carry = args[1].GetImmediateU1() ? 0x2000'0000 : 0;
++            code.MRS(Xscratch1, oaknut::SystemReg::NZCV);
++            code.LDR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
++            code.AND(Wscratch0, Wscratch0, 0x10000000);
++            code.ORR(Wscratch0, Wscratch0, Wscratch1);
++            if (carry) {
++                code.ORR(Wscratch0, Wscratch0, carry);
++            }
++            code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
++        } else {
++            auto Wc = ctx.reg_alloc.ReadW(args[1]);
++            RegAlloc::Realize(Wc);
++            code.MRS(Xscratch1, oaknut::SystemReg::NZCV);
++            code.LDR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
++            code.AND(Wscratch0, Wscratch0, 0x10000000);
++            code.ORR(Wscratch0, Wscratch0, Wscratch1);
++            code.ORR(Wscratch0, Wscratch0, Wc);
++            code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
++        }
+     } else {
+         if (args[1].IsImmediate()) {
+             const u32 carry = args[1].GetImmediateU1() ? 0x2000'0000 : 0;
+@@ -492,6 +711,8 @@ void EmitIR<IR::Opcode::A32SetCpsrNZC>(oaknut::CodeGenerator& code, EmitContext&
              code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
          }
      }
@@ -1264,7 +1457,36 @@ index 909dde7..65f47ec 100644
  }
  
  template<>
-@@ -632,12 +725,13 @@ void EmitIR<IR::Opcode::A32ExceptionRaised>(oaknut::CodeGenerator& code, EmitCon
+@@ -554,6 +775,7 @@ void EmitIR<IR::Opcode::A32BXWritePC>(oaknut::CodeGenerator& code, EmitContext&
+     const u32 upper_without_t = (A32::LocationDescriptor{ctx.block.EndLocation()}.SetSingleStepping(false).UniqueHash() >> 32) & 0xFFFFFFFE;
+ 
+     static_assert(offsetof(A32JitState, regs) + 16 * sizeof(u32) == offsetof(A32JitState, upper_location_descriptor));
++    static_assert((offsetof(A32JitState, regs) + 15 * sizeof(u32)) % 8 == 0);
+ 
+     if (args[0].IsImmediate()) {
+         const u32 new_pc = args[0].GetImmediateU32();
+@@ -561,7 +783,7 @@ void EmitIR<IR::Opcode::A32BXWritePC>(oaknut::CodeGenerator& code, EmitContext&
+         const u32 new_upper = upper_without_t | (mcl::bit::get_bit<0>(new_pc) ? 1 : 0);
+ 
+         code.MOV(Xscratch0, (u64{new_upper} << 32) | (new_pc & mask));
+-        code.STUR(Xscratch0, Xstate, offsetof(A32JitState, regs) + 15 * sizeof(u32));
++        code.STR(Xscratch0, Xstate, offsetof(A32JitState, regs) + 15 * sizeof(u32));
+     } else {
+         auto Wpc = ctx.reg_alloc.ReadW(args[0]);
+         RegAlloc::Realize(Wpc);
+@@ -573,7 +795,10 @@ void EmitIR<IR::Opcode::A32BXWritePC>(oaknut::CodeGenerator& code, EmitContext&
+         code.BIC(Wscratch1, Wpc, Wscratch1);
+         code.MOV(Wscratch0, upper_without_t);
+         code.CINC(Wscratch0, Wscratch0, NE);
+-        code.STP(Wscratch1, Wscratch0, Xstate, offsetof(A32JitState, regs) + 15 * sizeof(u32));
++        // RewindBox: pack (new_pc, new_upper) into a single aligned 64-bit STR matching the 64-bit
++        // LDR in PopRSBHint/FastDispatchHint/return_to_dispatcher (avoids 2x32->64 forwarding stall).
++        code.ORR(Xscratch1, Xscratch1, Xscratch0, LSL, 32);
++        code.STR(Xscratch1, Xstate, offsetof(A32JitState, regs) + 15 * sizeof(u32));
+     }
+ }
+ 
+@@ -632,12 +857,13 @@ void EmitIR<IR::Opcode::A32ExceptionRaised>(oaknut::CodeGenerator& code, EmitCon
  
  template<>
  void EmitIR<IR::Opcode::A32DataSynchronizationBarrier>(oaknut::CodeGenerator& code, EmitContext&, IR::Inst*) {
@@ -1280,6 +1502,18 @@ index 909dde7..65f47ec 100644
  }
  
  template<>
+@@ -698,6 +924,11 @@ void EmitIR<IR::Opcode::A32GetFpscrNZCV>(oaknut::CodeGenerator& code, EmitContex
+ template<>
+ void EmitIR<IR::Opcode::A32SetFpscrNZCV>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
++    if (!args[0].IsImmediate() && args[0].CurrentLocationKind() == HostLoc::Kind::Flags) {
++        code.MRS(Xscratch0, oaknut::SystemReg::NZCV);
++        code.STR(Wscratch0, Xstate, offsetof(A32JitState, fpsr_nzcv));
++        return;
++    }
+     auto Wnzcv = ctx.reg_alloc.ReadW(args[0]);
+     RegAlloc::Realize(Wnzcv);
+ 
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_data_processing.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_data_processing.cpp
 index 0439514..ccd57c3 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_data_processing.cpp
@@ -3842,7 +4076,7 @@ index d3fbde2..03d2365 100644
  
      UNREACHABLE_MSG("Invalid output_format {}", static_cast<std::size_t>(state.output_format));
 diff --git a/src/audio_core/hle/source.cpp b/src/audio_core/hle/source.cpp
-index 730e973..048b3fa 100644
+index 730e973..af4f34e 100644
 --- a/src/audio_core/hle/source.cpp
 +++ b/src/audio_core/hle/source.cpp
 @@ -4,6 +4,11 @@
@@ -3857,7 +4091,7 @@ index 730e973..048b3fa 100644
  #include "audio_core/codec.h"
  #include "audio_core/hle/common.h"
  #include "audio_core/hle/source.h"
-@@ -34,31 +39,98 @@ void Source::MixInto(QuadFrame32& dest, std::size_t intermediate_mix_id) {
+@@ -34,31 +39,141 @@ void Source::MixInto(QuadFrame32& dest, std::size_t intermediate_mix_id) {
      }
  
      const bool ramp_active = state.gain_ramp_active.at(intermediate_mix_id);
@@ -3950,6 +4184,28 @@ index 730e973..048b3fa 100644
 +    if (rear_zero) {
 +        const float delta0 = gains[0] - ramp_start[0];
 +        const float delta1 = gains[1] - ramp_start[1];
++#if defined(__aarch64__) || defined(__ARM_NEON)
++        static_assert((samples_per_frame % 2) == 0);
++        const std::array<float, 4> start_arr = {ramp_start[0], ramp_start[1], ramp_start[0],
++                                                ramp_start[1]};
++        const std::array<float, 4> delta_arr = {delta0, delta1, delta0, delta1};
++        const float32x4_t vstart = vld1q_f32(start_arr.data());
++        const float32x4_t vdelta = vld1q_f32(delta_arr.data());
++        for (std::size_t samplei = 0; samplei < samples_per_frame; samplei += 2) {
++            const float p0 = static_cast<float>(samplei) * ramp_scale;
++            const float p1 = static_cast<float>(samplei + 1) * ramp_scale;
++            const std::array<float, 4> prog_arr = {p0, p0, p1, p1};
++            const float32x4_t vgain =
++                vaddq_f32(vstart, vmulq_f32(vdelta, vld1q_f32(prog_arr.data())));
++            const int16x4_t raw = vld1_s16(&current_frame[samplei][0]);
++            const float32x4_t vf = vcvtq_f32_s32(vmovl_s16(raw));
++            const int32x4_t prod = vcvtq_s32_f32(vmulq_f32(vf, vgain));
++            const int32x2_t d0 = vld1_s32(&dest[samplei][0]);
++            const int32x2_t d1 = vld1_s32(&dest[samplei + 1][0]);
++            vst1_s32(&dest[samplei][0], vadd_s32(d0, vget_low_s32(prod)));
++            vst1_s32(&dest[samplei + 1][0], vadd_s32(d1, vget_high_s32(prod)));
++        }
++#else
 +        for (std::size_t samplei = 0; samplei < samples_per_frame; samplei++) {
 +            const float progress = static_cast<float>(samplei) * ramp_scale;
 +            const float gain0 = ramp_start[0] + delta0 * progress;
@@ -3957,7 +4213,27 @@ index 730e973..048b3fa 100644
 +            dest[samplei][0] += static_cast<s32>(gain0 * current_frame[samplei][0]);
 +            dest[samplei][1] += static_cast<s32>(gain1 * current_frame[samplei][1]);
 +        }
++#endif
 +    } else {
++#if defined(__aarch64__) || defined(__ARM_NEON)
++        static_assert((samples_per_frame % 2) == 0);
++        const float32x4_t vstart = vld1q_f32(ramp_start.data());
++        const float32x4_t vdelta = vsubq_f32(vld1q_f32(gains.data()), vstart);
++        for (std::size_t samplei = 0; samplei < samples_per_frame; samplei += 2) {
++            const float p0 = static_cast<float>(samplei) * ramp_scale;
++            const float p1 = static_cast<float>(samplei + 1) * ramp_scale;
++            const float32x4_t vgain0 = vaddq_f32(vstart, vmulq_f32(vdelta, vdupq_n_f32(p0)));
++            const float32x4_t vgain1 = vaddq_f32(vstart, vmulq_f32(vdelta, vdupq_n_f32(p1)));
++            const int16x4_t raw = vld1_s16(&current_frame[samplei][0]);
++            const float32x4_t vf = vcvtq_f32_s32(vmovl_s16(raw));
++            const float32x2_t s0 = vget_low_f32(vf);
++            const float32x2_t s1 = vget_high_f32(vf);
++            const int32x4_t prod0 = vcvtq_s32_f32(vmulq_f32(vcombine_f32(s0, s0), vgain0));
++            const int32x4_t prod1 = vcvtq_s32_f32(vmulq_f32(vcombine_f32(s1, s1), vgain1));
++            vst1q_s32(&dest[samplei][0], vaddq_s32(vld1q_s32(&dest[samplei][0]), prod0));
++            vst1q_s32(&dest[samplei + 1][0], vaddq_s32(vld1q_s32(&dest[samplei + 1][0]), prod1));
++        }
++#else
 +        for (std::size_t samplei = 0; samplei < samples_per_frame; samplei++) {
 +            const float progress = static_cast<float>(samplei) * ramp_scale;
 +            const float gain0 = ramp_start[0] + (gains[0] - ramp_start[0]) * progress;
@@ -3971,6 +4247,7 @@ index 730e973..048b3fa 100644
 +            dest[samplei][2] += static_cast<s32>(gain2 * current_frame[samplei][0]);
 +            dest[samplei][3] += static_cast<s32>(gain3 * current_frame[samplei][1]);
 +        }
++#endif
      }
 +
 +    state.gain_ramp_start.at(intermediate_mix_id) = gains;
@@ -3978,7 +4255,7 @@ index 730e973..048b3fa 100644
  }
  
  void Source::Reset() {
-@@ -386,7 +458,34 @@ void Source::GenerateFrame() {
+@@ -386,7 +501,34 @@ void Source::GenerateFrame() {
  
          if (memory) {
              const u32 remaining_samples = state.current_buffer_length - state.current_sample_number;
@@ -4344,10 +4621,18 @@ index 0000000..fa70a90
 +
 +#endif /* REWINDBOX_LIBRETRO_JIT_H */
 diff --git a/src/citra_libretro/citra_libretro.cpp b/src/citra_libretro/citra_libretro.cpp
-index 54df4dc..aabf984 100644
+index 54df4dc..db826b2 100644
 --- a/src/citra_libretro/citra_libretro.cpp
 +++ b/src/citra_libretro/citra_libretro.cpp
-@@ -32,6 +32,9 @@
+@@ -4,6 +4,7 @@
+ 
+ #include <list>
+ #include <numeric>
++#include <span>
+ #include <vector>
+ #include <math.h>
+ #include <stdint.h>
+@@ -32,6 +33,9 @@
  #include "citra_libretro/core_settings.h"
  #include "citra_libretro/environment.h"
  #include "citra_libretro/input/input_factory.h"
@@ -4357,7 +4642,7 @@ index 54df4dc..aabf984 100644
  
  #include "common/arch.h"
  #if CITRA_ARCH(x86_64)
-@@ -100,6 +103,11 @@ void retro_deinit() {
+@@ -100,6 +104,11 @@ void retro_deinit() {
  
      delete emu_instance;
  
@@ -4369,7 +4654,7 @@ index 54df4dc..aabf984 100644
      Common::Log::Stop();
  }
  
-@@ -270,6 +278,12 @@ void retro_run() {
+@@ -270,6 +279,12 @@ void retro_run() {
          screen_swap_button_state = screen_swap_btn;
      }
  
@@ -4382,7 +4667,7 @@ index 54df4dc..aabf984 100644
  #ifdef ENABLE_OPENGL
      if (Settings::values.graphics_api.GetValue() == Settings::GraphicsAPI::OpenGL) {
          // We can't assume that the frontend has been nice and preserved all OpenGL settings. Reset.
-@@ -522,6 +536,9 @@ bool retro_load_game(const struct retro_game_info* info) {
+@@ -522,6 +537,9 @@ bool retro_load_game(const struct retro_game_info* info) {
      }
  #endif
  
@@ -4392,6 +4677,18 @@ index 54df4dc..aabf984 100644
      UpdateSettings();
  
      // If using HW rendering, don't actually load the game here. azahar wants
+@@ -738,9 +756,9 @@ bool retro_unserialize(const void* data, size_t size) {
+         return false;
+     }
+ 
+-    std::vector<u8> buffer(static_cast<const u8*>(data), static_cast<const u8*>(data) + size);
++    const std::span<const u8> buffer{static_cast<const u8*>(data), size};
+     try {
+-        return system.LoadStateBuffer(std::move(buffer));
++        return system.LoadStateBuffer(buffer);
+     } catch (const std::exception& e) {
+         LOG_ERROR(Frontend, "Error loading state: {}", e.what());
+         return false;
 diff --git a/src/citra_libretro/core_settings.cpp b/src/citra_libretro/core_settings.cpp
 index 7b43e31..50b147e 100644
 --- a/src/citra_libretro/core_settings.cpp
@@ -4773,7 +5070,7 @@ index 53a556a..c8efb3d 100644
  _retro_get_memory_size
 +_rewindbox_libretro_jit_install
 diff --git a/src/citra_libretro/libretro_vk.cpp b/src/citra_libretro/libretro_vk.cpp
-index 0a4c66e..1bd4a5e 100644
+index 0a4c66e..01cc990 100644
 --- a/src/citra_libretro/libretro_vk.cpp
 +++ b/src/citra_libretro/libretro_vk.cpp
 @@ -3,8 +3,11 @@
@@ -5438,7 +5735,7 @@ index 0a4c66e..1bd4a5e 100644
  
      vulkan_intf->set_image(vulkan_intf->handle, &persistent_libretro_image, 0, nullptr,
                             instance.GetGraphicsQueueFamilyIndex());
-@@ -770,8 +1058,11 @@ MasterSemaphoreLibRetro::~MasterSemaphoreLibRetro() {
+@@ -770,8 +1058,13 @@ MasterSemaphoreLibRetro::~MasterSemaphoreLibRetro() {
  void MasterSemaphoreLibRetro::Refresh() {}
  
  void MasterSemaphoreLibRetro::Wait(u64 tick) {
@@ -5447,21 +5744,29 @@ index 0a4c66e..1bd4a5e 100644
 +    }
      std::unique_lock lock{free_mutex};
 -    free_cv.wait(lock, [this, tick] { return gpu_tick.load(std::memory_order_relaxed) >= tick; });
-+    free_cv.wait(lock, [this, tick] { return gpu_tick.load(std::memory_order_acquire) >= tick; });
++    wait_count.fetch_add(1, std::memory_order_seq_cst);
++    free_cv.wait(lock, [this, tick] { return gpu_tick.load(std::memory_order_seq_cst) >= tick; });
++    wait_count.fetch_sub(1, std::memory_order_relaxed);
  }
  
  void MasterSemaphoreLibRetro::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore wait,
-@@ -825,7 +1116,8 @@ void MasterSemaphoreLibRetro::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore
+@@ -823,9 +1116,14 @@ void MasterSemaphoreLibRetro::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore
+     }
+ 
      // Enqueue fence for wait thread to process
++    bool was_empty = false;
      {
          std::scoped_lock lock{wait_mutex};
 -        wait_queue.emplace(fence, signal_value);
++        was_empty = wait_queue.empty();
 +        wait_queue.push(
 +            Waitable{fence, signal_value, RewindBoxPerf::NowNs(), RewindBoxPerf::submit_label});
++    }
++    if (was_empty) {
          wait_cv.notify_one();
      }
  }
-@@ -836,6 +1128,8 @@ void MasterSemaphoreLibRetro::WaitThread(std::stop_token token) {
+@@ -836,6 +1134,8 @@ void MasterSemaphoreLibRetro::WaitThread(std::stop_token token) {
      while (!token.stop_requested()) {
          vk::Fence fence;
          u64 signal_value;
@@ -5470,7 +5775,7 @@ index 0a4c66e..1bd4a5e 100644
  
          // Wait for work
          {
-@@ -844,7 +1138,11 @@ void MasterSemaphoreLibRetro::WaitThread(std::stop_token token) {
+@@ -844,7 +1144,11 @@ void MasterSemaphoreLibRetro::WaitThread(std::stop_token token) {
              if (token.stop_requested()) {
                  return;
              }
@@ -5483,7 +5788,7 @@ index 0a4c66e..1bd4a5e 100644
              wait_queue.pop();
          }
  
-@@ -853,18 +1151,31 @@ void MasterSemaphoreLibRetro::WaitThread(std::stop_token token) {
+@@ -853,18 +1157,31 @@ void MasterSemaphoreLibRetro::WaitThread(std::stop_token token) {
          if (result != vk::Result::eSuccess) {
              LOG_ERROR(Render_Vulkan, "Fence wait failed: {}", vk::to_string(result));
          }
@@ -5499,11 +5804,11 @@ index 0a4c66e..1bd4a5e 100644
 +        }
 +        last_done_ns = done_ns;
 +
-+        // RewindBox: publish gpu_tick and wake waiters immediately on fence completion before
-+        // paying for vkResetFences, then return the reset fence to the free pool.
-+        {
++        // RewindBox: publish gpu_tick immediately on fence completion before paying for
++        // vkResetFences, skipping free_mutex/notify_all when no waiter is blocked in Wait().
++        gpu_tick.store(signal_value, std::memory_order_seq_cst);
++        if (wait_count.load(std::memory_order_seq_cst) != 0) [[unlikely]] {
 +            std::scoped_lock lock{free_mutex};
-+            gpu_tick.store(signal_value, std::memory_order_release);
 +            free_cv.notify_all();
 +        }
  
@@ -5522,10 +5827,18 @@ index 0a4c66e..1bd4a5e 100644
      }
  }
 diff --git a/src/citra_libretro/libretro_vk.h b/src/citra_libretro/libretro_vk.h
-index d8a4f07..8e981d4 100644
+index d8a4f07..3de9a22 100644
 --- a/src/citra_libretro/libretro_vk.h
 +++ b/src/citra_libretro/libretro_vk.h
-@@ -56,7 +56,13 @@ class MasterSemaphore;
+@@ -4,6 +4,7 @@
+ 
+ #pragma once
+ 
++#include <atomic>
+ #include <memory>
+ #include <variant>
+ #include <fmt/format.h>
+@@ -56,7 +57,13 @@ class MasterSemaphore;
  
  /// LibRetro-specific MasterSemaphore implementation
  class MasterSemaphoreLibRetro : public MasterSemaphore {
@@ -5540,7 +5853,7 @@ index d8a4f07..8e981d4 100644
  
  public:
      explicit MasterSemaphoreLibRetro(const Instance& instance);
-@@ -67,6 +73,11 @@ public:
+@@ -67,6 +74,11 @@ public:
      void SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore wait, vk::Semaphore signal,
                      u64 signal_value) override;
  
@@ -5552,16 +5865,17 @@ index d8a4f07..8e981d4 100644
  private:
      void WaitThread(std::stop_token token);
      vk::Fence GetFreeFence();
-@@ -78,6 +89,8 @@ private:
+@@ -78,6 +90,9 @@ private:
      std::mutex wait_mutex;
      std::condition_variable free_cv;
      std::condition_variable_any wait_cv;
++    std::atomic<u32> wait_count{0};
 +    /// RewindBox: completion time of the previous submission (wait thread only).
 +    u64 last_done_ns{};
      std::jthread wait_thread;
  };
  
-@@ -91,6 +104,9 @@ struct Frame {
+@@ -91,6 +106,9 @@ struct Frame {
      vk::Framebuffer framebuffer;
      vk::Image image;
      vk::ImageView image_view;
@@ -5571,7 +5885,7 @@ index d8a4f07..8e981d4 100644
      vk::Semaphore render_ready;
      vk::Fence present_done;
      vk::CommandBuffer cmdbuf;
-@@ -134,12 +150,18 @@ private:
+@@ -134,12 +152,18 @@ private:
      /// Creates the render pass for LibRetro output
      vk::RenderPass CreateRenderpass();
  
@@ -5592,7 +5906,7 @@ index d8a4f07..8e981d4 100644
      /// Creates frame resources
      void CreateFrameResources();
  
-@@ -151,12 +173,8 @@ private:
+@@ -151,12 +175,8 @@ private:
      const Instance& instance;
      [[maybe_unused]] Scheduler& scheduler;
  
@@ -5881,6 +6195,348 @@ index 1d8e0f3..2a3fd9a 100644
      SwitchableSetting<s32, true> cpu_clock_percentage{100, 5, 400, Keys::cpu_clock_percentage};
      SwitchableSetting<bool> is_new_3ds{true, Keys::is_new_3ds};
      SwitchableSetting<bool> lle_applets{true, Keys::lle_applets};
+diff --git a/src/common/zstd_compression.cpp b/src/common/zstd_compression.cpp
+index 24ff0ae..6ecf75d 100644
+--- a/src/common/zstd_compression.cpp
++++ b/src/common/zstd_compression.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include <algorithm>
+ #include <chrono>
++#include <cstring>
+ #include <ctime>
+ #include <mutex>
+ #include <sstream>
+@@ -87,6 +88,246 @@ std::vector<u8> DecompressDataZSTD(std::span<const u8> compressed) {
+     return decompressed;
+ }
+ 
++ZstdOutputStreamBuf::ZstdOutputStreamBuf(std::vector<u8>& output_, s32 compression_level)
++    : output{output_} {
++    ZSTD_CCtx* ctx = ZSTD_createCCtx();
++    if (!ctx) {
++        LOG_ERROR(Common, "Failed to create ZSTD compression context");
++        failed = true;
++        return;
++    }
++    cctx = ctx;
++
++    const s32 level = compression_level == 0
++                          ? ZSTD_CLEVEL_DEFAULT
++                          : std::clamp(compression_level, ZSTD_minCLevel(), ZSTD_maxCLevel());
++    const std::size_t set_res = ZSTD_CCtx_setParameter(ctx, ZSTD_c_compressionLevel, level);
++    if (ZSTD_isError(set_res)) {
++        LOG_ERROR(Common, "Failed to set ZSTD compression level: {} ({})",
++                  ZSTD_getErrorName(set_res), set_res);
++        failed = true;
++        return;
++    }
++
++    in_buf.resize(std::max<std::size_t>(ZSTD_CStreamInSize(), 65536));
++    out_chunk_size = std::max<std::size_t>(ZSTD_CStreamOutSize(), 65536);
++    setp(in_buf.data(), in_buf.data() + in_buf.size());
++}
++
++ZstdOutputStreamBuf::~ZstdOutputStreamBuf() {
++    if (cctx) {
++        ZSTD_freeCCtx(static_cast<ZSTD_CCtx*>(cctx));
++        cctx = nullptr;
++    }
++}
++
++bool ZstdOutputStreamBuf::CompressSpan(const u8* data, std::size_t size, bool finish) {
++    if (failed || !cctx) {
++        return false;
++    }
++    if (size == 0 && !finish) {
++        return true;
++    }
++
++    static constexpr u8 empty_byte = 0;
++    auto* ctx = static_cast<ZSTD_CCtx*>(cctx);
++    const ZSTD_EndDirective mode = finish ? ZSTD_e_end : ZSTD_e_continue;
++    ZSTD_inBuffer input{data ? data : &empty_byte, size, 0};
++
++    while (true) {
++        const std::size_t old_size = output.size();
++        output.resize(old_size + out_chunk_size);
++        ZSTD_outBuffer out{output.data() + old_size, out_chunk_size, 0};
++        const std::size_t rem = ZSTD_compressStream2(ctx, &out, &input, mode);
++        output.resize(old_size + out.pos);
++        if (ZSTD_isError(rem)) {
++            LOG_ERROR(Common, "Error streaming ZSTD compression: {} ({})", ZSTD_getErrorName(rem),
++                      rem);
++            failed = true;
++            return false;
++        }
++        if (finish) {
++            if (rem == 0) {
++                break;
++            }
++        } else if (input.pos >= input.size) {
++            break;
++        }
++    }
++    return true;
++}
++
++bool ZstdOutputStreamBuf::FlushBuffered() {
++    const std::ptrdiff_t buffered = pptr() - pbase();
++    if (buffered <= 0) {
++        return !failed;
++    }
++    setp(in_buf.data(), in_buf.data() + in_buf.size());
++    return CompressSpan(reinterpret_cast<const u8*>(in_buf.data()),
++                        static_cast<std::size_t>(buffered), false);
++}
++
++ZstdOutputStreamBuf::int_type ZstdOutputStreamBuf::overflow(int_type ch) {
++    if (failed || !FlushBuffered()) {
++        return traits_type::eof();
++    }
++    if (!traits_type::eq_int_type(ch, traits_type::eof())) {
++        *pptr() = traits_type::to_char_type(ch);
++        pbump(1);
++    }
++    return traits_type::not_eof(ch);
++}
++
++std::streamsize ZstdOutputStreamBuf::xsputn(const char* s, std::streamsize n) {
++    if (failed || n <= 0) {
++        return 0;
++    }
++    const std::size_t count = static_cast<std::size_t>(n);
++    const std::size_t avail = static_cast<std::size_t>(epptr() - pptr());
++    if (count <= avail) {
++        std::memcpy(pptr(), s, count);
++        pbump(static_cast<int>(count));
++        return n;
++    }
++    if (!FlushBuffered()) {
++        return 0;
++    }
++    if (count >= in_buf.size()) {
++        return CompressSpan(reinterpret_cast<const u8*>(s), count, false) ? n : 0;
++    }
++    std::memcpy(pptr(), s, count);
++    pbump(static_cast<int>(count));
++    return n;
++}
++
++int ZstdOutputStreamBuf::sync() {
++    return FlushBuffered() ? 0 : -1;
++}
++
++bool ZstdOutputStreamBuf::Finish() {
++    if (finished) {
++        return !failed;
++    }
++    finished = true;
++    if (failed || !FlushBuffered()) {
++        return false;
++    }
++    return CompressSpan(nullptr, 0, true);
++}
++
++ZstdInputStreamBuf::ZstdInputStreamBuf(std::span<const u8> compressed)
++    : src_data{compressed.data()}, src_size{compressed.size()} {
++    ZSTD_DCtx* ctx = ZSTD_createDCtx();
++    if (!ctx) {
++        LOG_ERROR(Common, "Failed to create ZSTD decompression context");
++        failed = true;
++        return;
++    }
++    dctx = ctx;
++    out_buf.resize(std::max<std::size_t>(ZSTD_DStreamOutSize(), 65536));
++    setg(out_buf.data(), out_buf.data(), out_buf.data());
++}
++
++ZstdInputStreamBuf::~ZstdInputStreamBuf() {
++    if (dctx) {
++        ZSTD_freeDCtx(static_cast<ZSTD_DCtx*>(dctx));
++        dctx = nullptr;
++    }
++}
++
++ZstdInputStreamBuf::int_type ZstdInputStreamBuf::underflow() {
++    if (gptr() < egptr()) {
++        return traits_type::to_int_type(*gptr());
++    }
++    if (failed || eof_reached || !dctx) {
++        return traits_type::eof();
++    }
++
++    auto* ctx = static_cast<ZSTD_DCtx*>(dctx);
++    while (true) {
++        const std::size_t prev_pos = src_pos;
++        ZSTD_inBuffer in{src_data, src_size, src_pos};
++        ZSTD_outBuffer out{out_buf.data(), out_buf.size(), 0};
++        const std::size_t ret = ZSTD_decompressStream(ctx, &out, &in);
++        src_pos = in.pos;
++        if (ZSTD_isError(ret)) {
++            LOG_ERROR(Common, "Error streaming ZSTD decompression: {} ({})", ZSTD_getErrorName(ret),
++                      ret);
++            failed = true;
++            return traits_type::eof();
++        }
++        if (out.pos > 0) {
++            setg(out_buf.data(), out_buf.data(), out_buf.data() + out.pos);
++            return traits_type::to_int_type(*gptr());
++        }
++        if (ret == 0 && src_pos == src_size) {
++            eof_reached = true;
++            return traits_type::eof();
++        }
++        if (src_pos == prev_pos) {
++            LOG_ERROR(Common, "Truncated or stalled ZSTD stream ({} bytes remaining)",
++                      src_size - src_pos);
++            failed = true;
++            eof_reached = true;
++            return traits_type::eof();
++        }
++    }
++}
++
++std::streamsize ZstdInputStreamBuf::xsgetn(char* s, std::streamsize n) {
++    if (n <= 0) {
++        return 0;
++    }
++    std::streamsize total = 0;
++    while (total < n) {
++        const std::ptrdiff_t avail = egptr() - gptr();
++        if (avail > 0) {
++            const std::streamsize take = std::min<std::streamsize>(n - total, avail);
++            std::memcpy(s + total, gptr(), static_cast<std::size_t>(take));
++            gbump(static_cast<int>(take));
++            total += take;
++            continue;
++        }
++        if (failed || eof_reached || !dctx) {
++            break;
++        }
++        const std::size_t remaining = static_cast<std::size_t>(n - total);
++        if (remaining >= out_buf.size()) {
++            const std::size_t prev_pos = src_pos;
++            ZSTD_inBuffer in{src_data, src_size, src_pos};
++            ZSTD_outBuffer out{s + total, remaining, 0};
++            const std::size_t ret =
++                ZSTD_decompressStream(static_cast<ZSTD_DCtx*>(dctx), &out, &in);
++            src_pos = in.pos;
++            if (ZSTD_isError(ret)) {
++                LOG_ERROR(Common, "Error streaming ZSTD decompression: {} ({})",
++                          ZSTD_getErrorName(ret), ret);
++                failed = true;
++                break;
++            }
++            total += static_cast<std::streamsize>(out.pos);
++            if (out.pos == 0) {
++                if (ret == 0 && src_pos == src_size) {
++                    eof_reached = true;
++                    break;
++                }
++                if (src_pos == prev_pos) {
++                    LOG_ERROR(Common, "Truncated or stalled ZSTD stream ({} bytes remaining)",
++                              src_size - src_pos);
++                    failed = true;
++                    eof_reached = true;
++                    break;
++                }
++            }
++            continue;
++        }
++        if (traits_type::eq_int_type(underflow(), traits_type::eof())) {
++            break;
++        }
++    }
++    return total;
++}
++
+ } // namespace Common::Compression
+ 
+ namespace FileUtil {
+diff --git a/src/common/zstd_compression.h b/src/common/zstd_compression.h
+index 606bb5f..78ae1de 100644
+--- a/src/common/zstd_compression.h
++++ b/src/common/zstd_compression.h
+@@ -9,6 +9,7 @@
+ #pragma once
+ 
+ #include <span>
++#include <streambuf>
+ #include <unordered_map>
+ #include <vector>
+ 
+@@ -57,6 +58,70 @@ namespace Common::Compression {
+  */
+ [[nodiscard]] std::vector<u8> DecompressDataZSTD(std::span<const u8> compressed);
+ 
++/**
++ * Streaming std::streambuf that compresses written bytes with Zstandard directly into an output
++ * vector, avoiding materializing large uncompressed serialization buffers (e.g. 267 MiB savestate).
++ */
++class ZstdOutputStreamBuf final : public std::streambuf {
++public:
++    explicit ZstdOutputStreamBuf(std::vector<u8>& output, s32 compression_level = 0);
++    ~ZstdOutputStreamBuf() override;
++
++    ZstdOutputStreamBuf(const ZstdOutputStreamBuf&) = delete;
++    ZstdOutputStreamBuf& operator=(const ZstdOutputStreamBuf&) = delete;
++
++    [[nodiscard]] bool Finish();
++    [[nodiscard]] bool Failed() const noexcept {
++        return failed;
++    }
++
++protected:
++    int_type overflow(int_type ch) override;
++    std::streamsize xsputn(const char* s, std::streamsize n) override;
++    int sync() override;
++
++private:
++    bool FlushBuffered();
++    bool CompressSpan(const u8* data, std::size_t size, bool finish);
++
++    std::vector<u8>& output;
++    void* cctx{nullptr};
++    std::vector<char> in_buf;
++    std::size_t out_chunk_size{0};
++    bool finished{false};
++    bool failed{false};
++};
++
++/**
++ * Streaming std::streambuf that decompresses a Zstandard frame on the fly into sequential reads,
++ * avoiding allocating a full decompressed copy in memory during savestate loading.
++ */
++class ZstdInputStreamBuf final : public std::streambuf {
++public:
++    explicit ZstdInputStreamBuf(std::span<const u8> compressed);
++    ~ZstdInputStreamBuf() override;
++
++    ZstdInputStreamBuf(const ZstdInputStreamBuf&) = delete;
++    ZstdInputStreamBuf& operator=(const ZstdInputStreamBuf&) = delete;
++
++    [[nodiscard]] bool Failed() const noexcept {
++        return failed;
++    }
++
++protected:
++    int_type underflow() override;
++    std::streamsize xsgetn(char* s, std::streamsize n) override;
++
++private:
++    const u8* src_data{nullptr};
++    std::size_t src_size{0};
++    std::size_t src_pos{0};
++    void* dctx{nullptr};
++    std::vector<char> out_buf;
++    bool eof_reached{false};
++    bool failed{false};
++};
++
+ } // namespace Common::Compression
+ 
+ namespace FileUtil {
 diff --git a/src/core/arm/dynarmic/arm_dynarmic.cpp b/src/core/arm/dynarmic/arm_dynarmic.cpp
 index 216b409..99dcf3b 100644
 --- a/src/core/arm/dynarmic/arm_dynarmic.cpp
@@ -6574,10 +7230,18 @@ index f55b92a..67633da 100644
      return status;
  }
 diff --git a/src/core/core.h b/src/core/core.h
-index d412e8d..5f0aec7 100644
+index d412e8d..4e99a76 100644
 --- a/src/core/core.h
 +++ b/src/core/core.h
-@@ -250,6 +250,20 @@ public:
+@@ -8,6 +8,7 @@
+ #include <chrono>
+ #include <memory>
+ #include <mutex>
++#include <span>
+ #include <string>
+ #include <boost/optional.hpp>
+ #include <boost/serialization/version.hpp>
+@@ -250,6 +251,20 @@ public:
          }
      }
  
@@ -6598,7 +7262,16 @@ index d412e8d..5f0aec7 100644
      /**
       * Gets a reference to the emulated DSP.
       * @returns A reference to the emulated DSP.
-@@ -542,6 +556,7 @@ private:
+@@ -397,7 +412,7 @@ public:
+ 
+     std::vector<u8> SaveStateBuffer() const;
+ 
+-    bool LoadStateBuffer(std::vector<u8> buffer);
++    bool LoadStateBuffer(std::span<const u8> buffer);
+ 
+     /// Applies any changes to settings to this core instance.
+     void ApplySettings();
+@@ -542,6 +557,7 @@ private:
      Common::Event pending_work_event;
  
      std::atomic_bool is_powered_on{};
@@ -6606,7 +7279,7 @@ index d412e8d..5f0aec7 100644
  
      SaveStateStatus save_state_status = SaveStateStatus::NONE;
      SaveStateStatus save_state_request_status = SaveStateStatus::NONE;
-@@ -559,8 +574,9 @@ private:
+@@ -559,8 +575,9 @@ private:
      u64 title_id;
  
      std::mutex signal_mutex;
@@ -8615,6 +9288,167 @@ index b36ae0d..022f42c 100644
      }
      packet.SetPacketDataSize(0);
      packet.SendReply();
+diff --git a/src/core/savestate.cpp b/src/core/savestate.cpp
+index 2337bcc..c66a5d5 100644
+--- a/src/core/savestate.cpp
++++ b/src/core/savestate.cpp
+@@ -3,7 +3,10 @@
+ // Refer to the LICENSE.txt file included.
+ 
+ #include <chrono>
+-#include <sstream>
++#include <cstring>
++#include <istream>
++#include <ostream>
++#include <span>
+ #include <cryptopp/hex.h>
+ #include <fmt/ranges.h>
+ #include "common/archives.h"
+@@ -153,14 +156,21 @@ void System::SaveState(u32 slot) const {
+         }
+     }
+ 
+-    std::ostringstream sstream{std::ios_base::binary};
+-    // Serialize
+-    oarchive oa{sstream};
+-    oa&* this;
+-
+-    const std::string& str{sstream.str()};
+-    const auto data = std::span<const u8>{reinterpret_cast<const u8*>(str.data()), str.size()};
+-    auto buffer = Common::Compression::CompressDataZSTDDefault(data);
++    // RewindBox: stream boost::archive directly into ZSTD to avoid materializing ~270+ MiB
++    // uncompressed stringstream + str() + compressBound copies (eliminates the +710 MiB spike).
++    std::vector<u8> buffer;
++    buffer.reserve(4 * 1024 * 1024);
++    {
++        Common::Compression::ZstdOutputStreamBuf zbuf{buffer};
++        std::ostream sstream{&zbuf};
++        {
++            oarchive oa{sstream};
++            oa&* this;
++        }
++        if (!sstream.good() || !zbuf.Finish()) {
++            throw std::runtime_error("Error compressing save state");
++        }
++    }
+ 
+     const u64 movie_id = movie.GetCurrentMovieID();
+     const auto path = GetSaveStatePath(title_id, movie_id, slot);
+@@ -209,10 +219,8 @@ void System::LoadState(u32 slot) {
+     const u64 movie_id = movie.GetCurrentMovieID();
+     const auto path = GetSaveStatePath(title_id, movie_id, slot);
+ 
+-    std::vector<u8> decompressed;
++    std::vector<u8> buffer(FileUtil::GetSize(path) - sizeof(CSTHeader));
+     {
+-        std::vector<u8> buffer(FileUtil::GetSize(path) - sizeof(CSTHeader));
+-
+         FileUtil::IOFile file(path, "rb");
+ 
+         // load header
+@@ -232,27 +240,36 @@ void System::LoadState(u32 slot) {
+         if (file.ReadBytes(buffer.data(), buffer.size()) != buffer.size()) {
+             throw std::runtime_error("Could not read from file at " + path);
+         }
+-        decompressed = Common::Compression::DecompressDataZSTD(buffer);
+     }
+-    std::istringstream sstream{
+-        std::string{reinterpret_cast<char*>(decompressed.data()), decompressed.size()},
+-        std::ios_base::binary};
+-    decompressed.clear();
++
++    Common::Compression::ZstdInputStreamBuf zbuf{buffer};
++    std::istream sstream{&zbuf};
+ 
+     // Deserialize
+     iarchive ia{sstream};
+     ia&* this;
++    if (zbuf.Failed()) {
++        throw std::runtime_error("Error decompressing save state");
++    }
+ }
+ 
+ std::vector<u8> System::SaveStateBuffer() const {
+-    std::ostringstream sstream{std::ios_base::binary};
+-    // Serialize
+-    oarchive oa{sstream};
+-    oa&* this;
+-
+-    const std::string& str{sstream.str()};
+-    const auto data = std::span<const u8>{reinterpret_cast<const u8*>(str.data()), str.size()};
+-    auto buffer = Common::Compression::CompressDataZSTDDefault(data);
++    // RewindBox: reserve CSTHeader at the front and stream boost::archive directly into ZSTD.
++    // Avoids simultaneous ostringstream (~300-512 MiB) + str() (~270 MiB) + ZSTD_compressBound
++    // (~271 MiB) + unreserved result vector copies observed as a +710 MiB RAM spike on iOS.
++    std::vector<u8> result(sizeof(CSTHeader));
++    result.reserve(sizeof(CSTHeader) + 8 * 1024 * 1024);
++    {
++        Common::Compression::ZstdOutputStreamBuf zbuf{result};
++        std::ostream sstream{&zbuf};
++        {
++            oarchive oa{sstream};
++            oa&* this;
++        }
++        if (!sstream.good() || !zbuf.Finish()) {
++            throw std::runtime_error("Error compressing save state");
++        }
++    }
+ 
+     CSTHeader header{};
+     header.filetype = header_magic_bytes;
+@@ -274,21 +291,23 @@ std::vector<u8> System::SaveStateBuffer() const {
+     std::memcpy(header.build_version.data(), build_version.c_str(),
+                 std::min(build_version.length(), sizeof(header.build_version) - 1));
+ 
+-    std::vector<u8> result((u8*)&header, (u8*)&header + sizeof(header));
+-    std::copy(buffer.begin(), buffer.end(), std::back_inserter(result));
++    std::memcpy(result.data(), &header, sizeof(header));
++    if (result.capacity() > result.size() + 4 * 1024 * 1024) {
++        result.shrink_to_fit();
++    }
+ 
+     return result;
+ }
+ 
+-bool System::LoadStateBuffer(std::vector<u8> buffer) {
+-    CSTHeader header;
++bool System::LoadStateBuffer(std::span<const u8> buffer) {
++    CSTHeader header{};
+ 
+     if (buffer.size() < sizeof(header)) {
+         LOG_ERROR(Core, "Save state too small");
+         return false;
+     }
+ 
+-    header = *((CSTHeader*)buffer.data());
++    std::memcpy(&header, buffer.data(), sizeof(header));
+ 
+     if (header.filetype != header_magic_bytes) {
+         LOG_ERROR(Core, "Invalid save state");
+@@ -307,19 +326,14 @@ bool System::LoadStateBuffer(std::vector<u8> buffer) {
+         return false;
+     }
+ 
+-    std::vector<u8> state(buffer.begin() + sizeof(CSTHeader), buffer.end());
+-    auto decompressed = Common::Compression::DecompressDataZSTD(state);
+-
+-    std::istringstream sstream{
+-        std::string{reinterpret_cast<char*>(decompressed.data()), decompressed.size()},
+-        std::ios_base::binary};
+-    decompressed.clear();
++    Common::Compression::ZstdInputStreamBuf zbuf{buffer.subspan(sizeof(CSTHeader))};
++    std::istream sstream{&zbuf};
+ 
+-    // Deserialize
++    // Deserialize directly from streaming ZSTD without duplicating compressed or uncompressed RAM.
+     iarchive ia{sstream};
+     ia&* this;
+ 
+-    return true;
++    return !zbuf.Failed();
+ }
+ 
+ } // namespace Core
 diff --git a/src/video_core/CMakeLists.txt b/src/video_core/CMakeLists.txt
 index 528072c..8d3747d 100644
 --- a/src/video_core/CMakeLists.txt
@@ -13809,7 +14643,7 @@ index 3020f61..e96f9f2 100644
      vk::Sampler nearest_sampler;
  
 diff --git a/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp b/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
-index 5cf8c83..318d0d6 100644
+index 5cf8c83..b9429ad 100644
 --- a/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
 +++ b/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
 @@ -11,6 +11,7 @@
@@ -13820,7 +14654,7 @@ index 5cf8c83..318d0d6 100644
  #include "video_core/renderer_vulkan/vk_shader_util.h"
  
  namespace Vulkan {
-@@ -32,14 +33,137 @@ vk::ShaderStageFlagBits MakeShaderStage(std::size_t index) {
+@@ -32,14 +33,154 @@ vk::ShaderStageFlagBits MakeShaderStage(std::size_t index) {
      return vk::ShaderStageFlagBits::eVertex;
  }
  
@@ -13896,6 +14730,16 @@ index 5cf8c83..318d0d6 100644
 +                eff.dst_alpha = blending.dst_alpha_blend_factor;
 +            }
 +        }
++        // RewindBox: src * 1 - dst * 0 == src on [0,1] clamped PICA color/alpha, identical to
++        // Add(One, Zero), so canonicalize Subtract(One, Zero) to Add(One, Zero) before no-op check.
++        if (eff.color_eq == BlendEquation::Subtract && eff.src_color == BlendFactor::One &&
++            eff.dst_color == BlendFactor::Zero) {
++            eff.color_eq = BlendEquation::Add;
++        }
++        if (eff.alpha_eq == BlendEquation::Subtract && eff.src_alpha == BlendFactor::One &&
++            eff.dst_alpha == BlendFactor::Zero) {
++            eff.alpha_eq = BlendEquation::Add;
++        }
 +        const bool rgb_noop = eff.src_color == BlendFactor::One &&
 +                              eff.dst_color == BlendFactor::Zero &&
 +                              eff.color_eq == BlendEquation::Add;
@@ -13913,17 +14757,20 @@ index 5cf8c83..318d0d6 100644
 +
 +} // namespace
 +
-+u64 StaticPipelineInfo::OptimizedHash(const Instance& instance, u64 vs_id_override) const {
++u64 StaticPipelineInfo::OptimizedHash(const Instance& instance, u64 vs_id_override,
++                                      u64 fs_id_override) const {
 +    // RewindBox:
-+    // - Use the deduplicated VS SPIR-V id when available so distinct PicaVSConfigs producing
-+    //   identical GLSL share one Vulkan/Metal GraphicsPipeline while PL_CACHE stays transferable.
++    // - Use deduplicated VS/FS SPIR-V ids when available so distinct PicaVSConfigs or FSConfigs
++    //   producing identical SPIR-V share one Vulkan/Metal GraphicsPipeline while PL_CACHE stays
++    //   transferable.
 +    // - When geometry shaders are disabled (e.g. MoltenVK on iOS) or replaced by
 +    //   fragment_shader_barycentric, GraphicsPipeline always binds stages[2] = nullptr.
 +    // - Hash native Vulkan attachment formats (plus sample_count) rather than raw guest PixelFormat
 +    //   so render-pass-compatible formats (e.g. RGBA8/RGB8 -> eR8G8B8A8Unorm) share one PSO.
-+    // - Hash aligned vertex binding strides (matching GraphicsPipeline::Build) and effective
-+    //   blending state (ignoring dead logic_op / blend factors) to collapse duplicate PSOs.
++    // - Hash aligned vertex binding strides, effective emulated attribute sizes (matching
++    //   GraphicsPipeline::Build), and effective blending state to collapse duplicate PSOs.
 +    const u64 vs_id = vs_id_override != 0 ? vs_id_override : shader_ids[0];
++    const u64 fs_id = fs_id_override != 0 ? fs_id_override : shader_ids[1];
 +    const u64 gs_id =
 +        (instance.UseGeometryShaders() && !instance.IsFragmentShaderBarycentricSupported())
 +            ? shader_ids[2]
@@ -13944,12 +14791,16 @@ index 5cf8c83..318d0d6 100644
 +        hash_layout.bindings[i] = b;
 +    }
 +    for (u32 i = 0; i < vertex_layout.attribute_count && i < MAX_VERTEX_ATTRIBUTES; ++i) {
-+        hash_layout.attributes[i] = vertex_layout.attributes[i];
++        VertexAttribute a = vertex_layout.attributes[i];
++        if (instance.GetTraits(a.type, a.size).needs_emulation) {
++            a.size.Assign(4);
++        }
++        hash_layout.attributes[i] = a;
 +    }
 +
 +    const u64 blending_key = CanonicalizeBlendState(*this, instance).Key();
 +
-+    u64 info_hash = Common::HashCombine(vs_id, shader_ids[1], gs_id,
++    u64 info_hash = Common::HashCombine(vs_id, fs_id, gs_id,
 +                                        Common::ComputeStructHash64(hash_layout),
 +                                        native_attachments_hash, blending_key);
  
@@ -13962,9 +14813,15 @@ index 5cf8c83..318d0d6 100644
      }
  
      return info_hash;
-@@ -88,24 +212,41 @@ bool GraphicsPipeline::TryBuild(bool wait_built) {
+@@ -87,25 +228,63 @@ bool GraphicsPipeline::TryBuild(bool wait_built) {
+     if (is_pending) {
          return wait_built;
      }
++    if (build_state.load(std::memory_order_acquire) != 0) {
++        // Already claimed by background prewarm (or finished just now); avoid duplicate queueing.
++        is_pending = true;
++        return wait_built;
++    }
  
 -    // If the shaders haven't been compiled yet, we cannot proceed.
      const bool shaders_pending = std::any_of(
@@ -13995,6 +14852,22 @@ index 5cf8c83..318d0d6 100644
      return wait_built;
  }
  
++void GraphicsPipeline::TryPrewarm(Common::ThreadWorker& prewarm_worker,
++                                  const std::shared_ptr<std::atomic_bool>& cancel_flag) {
++    if (IsDone()) {
++        return;
++    }
++    prewarm_worker.QueueWork([this, cancel_flag] {
++        if (cancel_flag && cancel_flag->load(std::memory_order_acquire)) {
++            return;
++        }
++        u8 expected = 0;
++        if (build_state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) {
++            Build();
++        }
++    });
++}
++
 +void GraphicsPipeline::BuildOrWait() {
 +    if (IsDone()) {
 +        return;
@@ -14010,7 +14883,7 @@ index 5cf8c83..318d0d6 100644
  bool GraphicsPipeline::Build(bool fail_on_compile_required) {
      MICROPROFILE_SCOPE(Vulkan_Pipeline);
  
-@@ -153,7 +294,7 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
+@@ -153,7 +332,7 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
      };
  
      const vk::PipelineRasterizationStateCreateInfo raster_state = {
@@ -14019,7 +14892,7 @@ index 5cf8c83..318d0d6 100644
          .rasterizerDiscardEnable = false,
          .cullMode = PicaToVK::CullMode(info.state.rasterization.cull_mode,
                                         info.state.rasterization.flip_viewport),
-@@ -162,50 +303,31 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
+@@ -162,50 +341,31 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
          .lineWidth = 1.0f,
      };
  
@@ -14087,7 +14960,18 @@ index 5cf8c83..318d0d6 100644
          .blendConstants = std::array{1.0f, 1.0f, 1.0f, 1.0f},
      };
  
-@@ -305,15 +427,21 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
+@@ -276,7 +436,9 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
+             continue;
+         }
+ 
+-        shader->WaitDone();
++        if (!shader->IsDone()) {
++            shader->WaitDone();
++        }
+         shader_stages[shader_count++] = vk::PipelineShaderStageCreateInfo{
+             .stage = MakeShaderStage(i),
+             .module = shader->Handle(),
+@@ -305,15 +467,21 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
          pipeline_info.flags |= vk::PipelineCreateFlagBits::eFailOnPipelineCompileRequiredEXT;
      }
  
@@ -14110,10 +14994,19 @@ index 5cf8c83..318d0d6 100644
      return true;
  }
 diff --git a/src/video_core/renderer_vulkan/vk_graphics_pipeline.h b/src/video_core/renderer_vulkan/vk_graphics_pipeline.h
-index b3d6793..613e504 100644
+index b3d6793..e9fbbb9 100644
 --- a/src/video_core/renderer_vulkan/vk_graphics_pipeline.h
 +++ b/src/video_core/renderer_vulkan/vk_graphics_pipeline.h
-@@ -21,7 +21,7 @@ public:
+@@ -4,6 +4,8 @@
+ 
+ #pragma once
+ 
++#include <memory>
++
+ #include "common/hash.h"
+ #include "common/thread_worker.h"
+ #include "video_core/pica/regs_pipeline.h"
+@@ -21,7 +23,7 @@ public:
      AsyncHandle(bool is_done_ = false) : is_done{is_done_} {}
  
      [[nodiscard]] bool IsDone() noexcept {
@@ -14122,7 +15015,7 @@ index b3d6793..613e504 100644
      }
  
      void WaitDone() noexcept {
-@@ -31,7 +31,7 @@ public:
+@@ -31,7 +33,7 @@ public:
  
      void MarkDone(bool done = true) noexcept {
          std::scoped_lock lock{mutex};
@@ -14131,7 +15024,7 @@ index b3d6793..613e504 100644
          condvar.notify_all();
      }
  
-@@ -61,6 +61,9 @@ union RasterizationState {
+@@ -61,6 +63,9 @@ union RasterizationState {
      BitField<0, 2, Pica::PipelineRegs::TriangleTopology> topology;
      BitField<4, 2, Pica::RasterizerRegs::CullMode> cull_mode;
      BitField<6, 1, u8> flip_viewport;
@@ -14141,7 +15034,7 @@ index b3d6793..613e504 100644
  
      static consteval u64 StructHash() {
          constexpr u64 STRUCT_VERSION = 0;
-@@ -73,7 +76,7 @@ union RasterizationState {
+@@ -73,7 +78,7 @@ union RasterizationState {
  
                                     // fields
                                     FIELD_HASH(topology), FIELD_HASH(cull_mode),
@@ -14150,27 +15043,37 @@ index b3d6793..613e504 100644
      }
  };
  static_assert(std::is_trivial_v<RasterizationState>);
-@@ -244,7 +247,7 @@ struct StaticPipelineInfo {
+@@ -244,7 +249,8 @@ struct StaticPipelineInfo {
      RasterizationState rasterization;
      DepthStencilState depth_stencil;
  
 -    [[nodiscard]] u64 OptimizedHash(const Instance& instance) const;
-+    [[nodiscard]] u64 OptimizedHash(const Instance& instance, u64 vs_id_override = 0) const;
++    [[nodiscard]] u64 OptimizedHash(const Instance& instance, u64 vs_id_override = 0,
++                                    u64 fs_id_override = 0) const;
  
      static consteval u64 StructHash() {
          constexpr u64 STRUCT_VERSION = 0;
-@@ -312,6 +315,9 @@ struct Shader : public Common::AsyncHandle {
+@@ -312,6 +318,10 @@ struct Shader : public Common::AsyncHandle {
      vk::ShaderModule module;
      vk::Device device;
      std::string program;
-+    /// RewindBox: deduplicated SPIR-V program hash (set on programmable vertex shaders so
-+    /// distinct PicaVSConfigs that generate identical GLSL/SPIR-V share GraphicsPipelines).
++    /// RewindBox: deduplicated SPIR-V program hash (set on programmable vertex shaders and
++    /// SPIR-V fragment shaders so distinct configs producing identical SPIR-V share VkShaderModules
++    /// and GraphicsPipelines).
 +    u64 spirv_id{0};
  };
  
  class GraphicsPipeline : public Common::AsyncHandle {
-@@ -326,10 +332,18 @@ public:
+@@ -324,12 +334,26 @@ public:
  
+     bool TryBuild(bool wait_built);
+ 
++    /// RewindBox: queues low-priority disk-cache prewarming on a dedicated single worker thread
++    /// without marking the pipeline pending on the live pool, so live draws immediately promote
++    /// unstarted pipelines onto pipeline_workers and shutdown/title-switch cancels cleanly.
++    void TryPrewarm(Common::ThreadWorker& prewarm_worker,
++                    const std::shared_ptr<std::atomic_bool>& cancel_flag);
++
      bool Build(bool fail_on_compile_required = false);
  
 +    /// RewindBox: claims and builds this pipeline immediately on the calling thread if it is still
@@ -14188,7 +15091,7 @@ index b3d6793..613e504 100644
  private:
      const Instance& instance;
      RenderManager& renderpass_cache;
-@@ -342,6 +356,8 @@ private:
+@@ -342,6 +366,8 @@ private:
      PipelineInfo info;
      std::array<Shader*, 3> stages;
      bool is_pending{};
@@ -14198,7 +15101,7 @@ index b3d6793..613e504 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_instance.cpp b/src/video_core/renderer_vulkan/vk_instance.cpp
-index 077541c..2d3eab6 100644
+index 077541c..8f86113 100644
 --- a/src/video_core/renderer_vulkan/vk_instance.cpp
 +++ b/src/video_core/renderer_vulkan/vk_instance.cpp
 @@ -403,7 +403,8 @@ bool Instance::CreateDevice() {
@@ -14277,6 +15180,28 @@ index 077541c..2d3eab6 100644
  #undef PROP_GET
  #undef FEAT_SET
  
+@@ -669,13 +688,20 @@ void Instance::CreateAllocator() {
+         .vkGetDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr,
+     };
+ 
+-    const VmaAllocatorCreateInfo allocator_info = {
++    VmaAllocatorCreateInfo allocator_info = {
+         .physicalDevice = physical_device,
+         .device = GetDevice(),
+         .pVulkanFunctions = &functions,
+         .instance = GetInstance(),
+         .vulkanApiVersion = TargetVulkanApiVersion,
+     };
++#ifdef IOS
++    // RewindBox (unified memory): use 32 MiB VMA blocks instead of the 256 MiB default so
++    // high-resolution render targets (>= 16 MiB, e.g. 2400x4000 color/depth at 10x) receive
++    // dedicated allocations released immediately to iOS on destruction rather than staying
++    // pinned in a 256 MiB heap block by small textures.
++    allocator_info.preferredLargeHeapBlockSize = 32 * 1024 * 1024;
++#endif
+ 
+     const VkResult result = vmaCreateAllocator(&allocator_info, &allocator);
+     if (result != VK_SUCCESS) {
 diff --git a/src/video_core/renderer_vulkan/vk_instance.h b/src/video_core/renderer_vulkan/vk_instance.h
 index 80682ca..da48806 100644
 --- a/src/video_core/renderer_vulkan/vk_instance.h
@@ -14376,7 +15301,7 @@ index f147128..3197f1a 100644
      std::atomic<u64> gpu_tick{0};     ///< Current known GPU tick.
      std::atomic<u64> current_tick{1}; ///< Current logical tick.
 diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
-index 675bb4c..59627f0 100644
+index 675bb4c..65e0448 100644
 --- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
 +++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
 @@ -18,6 +18,7 @@
@@ -14387,19 +15312,20 @@ index 675bb4c..59627f0 100644
  #include "video_core/renderer_vulkan/vk_scheduler.h"
  #include "video_core/renderer_vulkan/vk_shader_util.h"
  #include "video_core/shader/generator/glsl_fs_shader_gen.h"
-@@ -86,9 +87,11 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
+@@ -86,9 +87,12 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                               RenderManager& renderpass_cache_, DescriptorUpdateQueue& update_queue_)
      : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
        update_queue{update_queue_},
 +      use_driver_pipeline_cache{instance.GetDriverID() != vk::DriverIdKHR::eMoltenvk},
        num_worker_threads{std::max(std::thread::hardware_concurrency(), 2U) / 2},
        pipeline_workers{num_worker_threads, "Pipeline workers"},
++      prewarm_worker{1, "Pipeline prewarm"},
        shader_workers{num_worker_threads, "Shader workers"},
 +      cache_io_worker{1, "Pipeline cache IO"},
        descriptor_heaps{
            DescriptorHeap{instance, scheduler.GetMasterSemaphore(), BUFFER_BINDINGS, 32},
            DescriptorHeap{instance, scheduler.GetMasterSemaphore(), TEXTURE_BINDINGS<1>},
-@@ -110,6 +113,8 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
+@@ -110,6 +114,8 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
          .has_logic_op = !instance.NeedsLogicOpEmulation(),
          .vk_disable_spirv_optimizer = Settings::values.disable_spirv_optimizer.GetValue(),
          .vk_use_spirv_generator = Settings::values.spirv_shader_gen.GetValue(),
@@ -14408,11 +15334,15 @@ index 675bb4c..59627f0 100644
          .is_vulkan = true,
      };
  
-@@ -147,11 +152,105 @@ void PipelineCache::BuildLayout() {
+@@ -147,11 +153,109 @@ void PipelineCache::BuildLayout() {
  }
  
  PipelineCache::~PipelineCache() {
 +    scheduler.WaitWorker();
++    for (const auto& cache : disk_caches) {
++        cache->CancelPrewarm();
++    }
++    prewarm_worker.WaitForRequests();
      pipeline_workers.WaitForRequests();
      shader_workers.WaitForRequests();
 +    cache_io_worker.WaitForRequests();
@@ -14514,13 +15444,17 @@ index 675bb4c..59627f0 100644
  void PipelineCache::LoadCache(const std::atomic_bool& stop_loading,
                                const VideoCore::DiskResourceLoadCallback& callback) {
      const bool flag_set = SetCacheLoadFlag(GetProgramID());
-@@ -171,8 +270,15 @@ void PipelineCache::SwitchCache(u64 title_id, const std::atomic_bool& stop_loadi
+@@ -171,8 +275,19 @@ void PipelineCache::SwitchCache(u64 title_id, const std::atomic_bool& stop_loadi
          return;
      }
  
 +    // Drain VulkanWorker (which may execute GraphicsPipeline::BuildOrWait) and all background
 +    // workers before saving or replacing driver_pipeline_cache / ShaderDiskCache.
 +    scheduler.WaitWorker();
++    for (const auto& cache : disk_caches) {
++        cache->CancelPrewarm();
++    }
++    prewarm_worker.WaitForRequests();
 +    pipeline_workers.WaitForRequests();
 +    shader_workers.WaitForRequests();
 +    cache_io_worker.WaitForRequests();
@@ -14531,7 +15465,7 @@ index 675bb4c..59627f0 100644
          vk::PipelineCacheCreateInfo cache_info{};
          try {
              driver_pipeline_cache = instance.GetDevice().createPipelineCacheUnique(cache_info);
-@@ -190,6 +296,10 @@ void PipelineCache::SwitchCache(u64 title_id, const std::atomic_bool& stop_loadi
+@@ -190,6 +305,10 @@ void PipelineCache::SwitchCache(u64 title_id, const std::atomic_bool& stop_loadi
      if (curr_disk_cache) {
          SaveDriverPipelineDiskCache();
      }
@@ -14542,7 +15476,7 @@ index 675bb4c..59627f0 100644
      SetProgramID(title_id);
      LoadDriverPipelineDiskCache(stop_loading, nullptr);
  
-@@ -220,7 +330,7 @@ bool PipelineCache::SetCacheLoadFlag(u64 title_id) {
+@@ -220,7 +339,7 @@ bool PipelineCache::SetCacheLoadFlag(u64 title_id) {
  }
  
  void PipelineCache::QueueClearCacheLoadFlag(u64 title_id) {
@@ -14551,7 +15485,7 @@ index 675bb4c..59627f0 100644
          disk_cache->WaitLoadCachedPipelines();
          FileUtil::Delete(path);
      });
-@@ -233,17 +343,31 @@ std::string PipelineCache::GetLoadFlagPath(u64 title_id) const {
+@@ -233,17 +352,31 @@ std::string PipelineCache::GetLoadFlagPath(u64 title_id) const {
  void PipelineCache::LoadDriverPipelineDiskCache(
      const std::atomic_bool& stop_loading, const VideoCore::DiskResourceLoadCallback& callback) {
      vk::PipelineCacheCreateInfo cache_info{};
@@ -14583,7 +15517,7 @@ index 675bb4c..59627f0 100644
              if (allow_fallback) {
                  // Fall back to empty cache
                  cache_info.initialDataSize = 0;
-@@ -259,6 +383,7 @@ void PipelineCache::LoadDriverPipelineDiskCache(
+@@ -259,6 +392,7 @@ void PipelineCache::LoadDriverPipelineDiskCache(
          if (callback) {
              callback(VideoCore::LoadCallbackStage::Build, 1, 1, "Driver Pipeline Cache");
          }
@@ -14591,7 +15525,7 @@ index 675bb4c..59627f0 100644
      };
  
      // Try to load existing pipeline cache if disk cache is enabled and directories exist
-@@ -311,7 +436,7 @@ void PipelineCache::LoadDriverPipelineDiskCache(
+@@ -311,7 +445,7 @@ void PipelineCache::LoadDriverPipelineDiskCache(
  
  void PipelineCache::SaveDriverPipelineDiskCache() {
      // Save Vulkan pipeline cache
@@ -14600,7 +15534,7 @@ index 675bb4c..59627f0 100644
          return;
      }
  
-@@ -324,17 +449,19 @@ void PipelineCache::SaveDriverPipelineDiskCache() {
+@@ -324,17 +458,19 @@ void PipelineCache::SaveDriverPipelineDiskCache() {
      const auto cache_file_path =
          fmt::format("{}{:016X}-{:X}{:X}.bin", cache_dir, program_id, vendor_id, device_id);
  
@@ -14628,7 +15562,7 @@ index 675bb4c..59627f0 100644
      }
  }
  
-@@ -406,7 +533,27 @@ void PipelineCache::SwitchDiskCache(u64 title_id, const std::atomic_bool& stop_l
+@@ -406,7 +542,27 @@ void PipelineCache::SwitchDiskCache(u64 title_id, const std::atomic_bool& stop_l
      }
  }
  
@@ -14657,7 +15591,7 @@ index 675bb4c..59627f0 100644
      MICROPROFILE_SCOPE(Vulkan_Bind);
  
      for (u32 i = 0; i < MAX_SHADER_STAGES; i++) {
-@@ -419,122 +566,393 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
+@@ -419,122 +575,393 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
      }
  
      const bool is_dirty = scheduler.IsStateDirty(StateFlags::Pipeline);
@@ -14803,7 +15737,7 @@ index 675bb4c..59627f0 100644
 +        if (ext_dyn) {
 +            dyn_mask |= DynCullMode | DynFrontFace | DynDepthCompareOp | DynDepthTestEnable |
 +                        DynDepthWriteEnable | DynTopology | DynStencilTestEnable;
-+        }
+         }
 +    } else {
 +        const auto& cur_dyn = current_info.dynamic_info;
 +        const auto& dyn = info.dynamic_info;
@@ -14811,7 +15745,7 @@ index 675bb4c..59627f0 100644
 +        const auto& ds = info.state.depth_stencil;
 +        if (dyn.viewport != cur_dyn.viewport) {
 +            dyn_mask |= DynViewport;
-         }
++        }
 +        if (dyn.scissor != cur_dyn.scissor) {
 +            dyn_mask |= DynScissor;
 +        }
@@ -15141,7 +16075,7 @@ index 675bb4c..59627f0 100644
  
      return true;
  }
-@@ -613,9 +1031,10 @@ void PipelineCache::UseTrivialGeometryShader() {
+@@ -613,9 +1040,10 @@ void PipelineCache::UseTrivialGeometryShader() {
  }
  
  void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
@@ -15154,7 +16088,7 @@ index 675bb4c..59627f0 100644
  
      if (res.has_value()) {
          current_shaders[ProgramType::FS] = (*res).second;
-@@ -625,10 +1044,33 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
+@@ -625,10 +1053,33 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
  
  void PipelineCache::QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rgb_emulation,
                                          bool& alpha_emulation) const {
@@ -15193,7 +16127,7 @@ index 675bb4c..59627f0 100644
  
  bool PipelineCache::IsCacheValid(std::span<const u8> data) const {
 diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.h b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
-index 0efcdc5..a180a1b 100644
+index 0efcdc5..aaf9777 100644
 --- a/src/video_core/renderer_vulkan/vk_pipeline_cache.h
 +++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
 @@ -54,6 +54,12 @@ public:
@@ -15258,7 +16192,7 @@ index 0efcdc5..a180a1b 100644
  private:
      friend ShaderDiskCache;
  
-@@ -161,16 +189,40 @@ private:
+@@ -161,16 +189,43 @@ private:
      DescriptorUpdateQueue& update_queue;
  
      Pica::Shader::Profile profile{};
@@ -15271,6 +16205,9 @@ index 0efcdc5..a180a1b 100644
      vk::UniquePipelineLayout pipeline_layout;
      std::size_t num_worker_threads;
      Common::ThreadWorker pipeline_workers;
++    /// RewindBox: single-thread background prewarm queue for MoltenVK disk-cached pipelines so
++    /// boot/menu prewarming does not starve live pipeline compilations or peg 3 CPU cores.
++    Common::ThreadWorker prewarm_worker;
      Common::ThreadWorker shader_workers;
 +    Common::ThreadWorker cache_io_worker;
      PipelineInfo current_info{};
@@ -15299,7 +16236,7 @@ index 0efcdc5..a180a1b 100644
  
      std::array<u64, MAX_SHADER_STAGES> shader_hashes;
      std::array<Shader*, MAX_SHADER_STAGES> current_shaders;
-@@ -182,6 +234,12 @@ private:
+@@ -182,6 +237,12 @@ private:
      std::shared_ptr<ShaderDiskCache> curr_disk_cache{};
  
      std::unordered_set<u64> load_flag_titles;
@@ -15313,7 +16250,7 @@ index 0efcdc5..a180a1b 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
-index 6b753b8..4f84819 100644
+index 6b753b8..5a1991d 100644
 --- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 +++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
 @@ -2,6 +2,9 @@
@@ -15967,7 +16904,7 @@ index 6b753b8..4f84819 100644
      const vk::Device device = instance.GetDevice();
      texture_lf_view = device.createBufferViewUnique({
          .buffer = texture_lf_buffer.Handle(),
-@@ -123,29 +720,40 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
+@@ -123,29 +720,45 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
  
      const auto texture_set = pipeline_cache.Acquire(DescriptorHeapType::Texture);
      Surface& null_surface = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
@@ -16004,17 +16941,23 @@ index 6b753b8..4f84819 100644
  RasterizerVulkan::~RasterizerVulkan() = default;
  
  void RasterizerVulkan::TickFrame() {
+-    scheduler.WaitWorker();
 +    frame_counter++;
-+    const u64 wait_start = RewindBoxPerf::NowNs();
-     scheduler.WaitWorker();
-+    RewindBoxPerf::counters.worker_ns += RewindBoxPerf::NowNs() - wait_start;
++    // RewindBox: overlap end-of-frame CPU maintenance (which only destroys resources whose
++    // gpu_tick has already completed, or queues disk pipeline-cache I/O) with VulkanWorker
++    // encoding and submitting the frame's present pass, then wait for VulkanWorker before
++    // returning to the LibRetro frontend (whose endHandOffFrame submits slot->fence on the
++    // shared queue).
      res_cache.TickFrame();
 +    runtime.CollectRetired();
 +    pipeline_cache.TickFrame();
++    const u64 wait_start = RewindBoxPerf::NowNs();
++    scheduler.WaitWorker();
++    RewindBoxPerf::counters.worker_ns += RewindBoxPerf::NowNs() - wait_start;
  }
  
  void RasterizerVulkan::LoadDefaultDiskResources(
-@@ -169,6 +777,7 @@ void RasterizerVulkan::LoadDefaultDiskResources(
+@@ -169,6 +782,7 @@ void RasterizerVulkan::LoadDefaultDiskResources(
      } else {
          pipeline_cache.SetProgramID(program_id);
          pipeline_cache.LoadCache(stop_loading, callback);
@@ -16022,7 +16965,7 @@ index 6b753b8..4f84819 100644
      }
  
      if (callback) {
-@@ -177,85 +786,166 @@ void RasterizerVulkan::LoadDefaultDiskResources(
+@@ -177,85 +791,166 @@ void RasterizerVulkan::LoadDefaultDiskResources(
  }
  
  void RasterizerVulkan::SyncDrawState() {
@@ -16239,7 +17182,7 @@ index 6b753b8..4f84819 100644
  
      /**
       * The Nintendo 3DS has 12 attribute loaders which are used to tell the GPU
-@@ -270,131 +960,468 @@ void RasterizerVulkan::SetupVertexArray() {
+@@ -270,131 +965,468 @@ void RasterizerVulkan::SetupVertexArray() {
      const u32 stride_alignment = instance.GetMinVertexStrideAlignment();
  
      VertexLayout& layout = pipeline_info.state.vertex_layout;
@@ -16798,7 +17741,7 @@ index 6b753b8..4f84819 100644
      }
  
      // Loop one more time to find unused attributes and assign them to the default one
-@@ -402,22 +1429,60 @@ void RasterizerVulkan::SetupFixedAttribs() {
+@@ -402,22 +1434,60 @@ void RasterizerVulkan::SetupFixedAttribs() {
      // errors if the shader ever decides to use it.
      for (u32 i = 0; i < 16; i++) {
          if (!enable_attributes[i]) {
@@ -16866,7 +17809,7 @@ index 6b753b8..4f84819 100644
  }
  
  bool RasterizerVulkan::SetupVertexShader() {
-@@ -447,6 +1512,7 @@ bool RasterizerVulkan::SetupGeometryShader() {
+@@ -447,6 +1517,7 @@ bool RasterizerVulkan::SetupGeometryShader() {
  }
  
  bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
@@ -16874,7 +17817,7 @@ index 6b753b8..4f84819 100644
      if (regs.pipeline.use_gs != Pica::PipelineRegs::UseGS::No) {
          if (regs.pipeline.gs_config.mode != Pica::PipelineRegs::GSMode::Point) {
              return false;
-@@ -456,21 +1522,74 @@ bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
+@@ -456,21 +1527,74 @@ bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
          }
      }
  
@@ -16958,7 +17901,7 @@ index 6b753b8..4f84819 100644
      SetupVertexArray();
  
      if (!SetupVertexShader()) {
-@@ -483,55 +1602,174 @@ bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
+@@ -483,55 +1607,174 @@ bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
      return Draw(true, is_indexed);
  }
  
@@ -17164,7 +18107,7 @@ index 6b753b8..4f84819 100644
          }
      } else {
          std::memcpy(index_ptr, index_data, index_buffer_size);
-@@ -539,18 +1777,452 @@ void RasterizerVulkan::SetupIndexArray() {
+@@ -539,15 +1782,449 @@ void RasterizerVulkan::SetupIndexArray() {
  
      stream_buffer.Commit(index_buffer_size);
  
@@ -17206,9 +18149,7 @@ index 6b753b8..4f84819 100644
 +    const std::size_t count = vertex_batch.size();
 +    if (count < 3 || count > MAX_COVER_VERTS || (count % 3) != 0) {
 +        return {};
-     }
--
--    pipeline_info.state.rasterization.topology.Assign(Pica::PipelineRegs::TriangleTopology::List);
++    }
 +    const auto& raster = regs.rasterizer;
 +    const auto& merger = regs.framebuffer.output_merger;
 +    const auto& fb = regs.framebuffer.framebuffer;
@@ -17620,13 +18561,10 @@ index 6b753b8..4f84819 100644
 +            (static_cast<u32>(merger.depth_write_enable != 0) << 8) |
 +            (static_cast<u32>(merger.depth_test_func.Value()) << 9);
 +        NotePassCoverReject(10, static_cast<u16>(merger.depth_color_mask), flags);
-+    }
-+
-+    pipeline_info.state.rasterization.topology.Assign(Pica::PipelineRegs::TriangleTopology::List);
-     pipeline_info.state.vertex_layout = software_layout;
+     }
  
-     pipeline_cache.UseTrivialVertexShader();
-@@ -562,60 +2234,1368 @@ void RasterizerVulkan::DrawTriangles() {
+     pipeline_info.state.rasterization.topology.Assign(Pica::PipelineRegs::TriangleTopology::List);
+@@ -562,60 +2239,1368 @@ void RasterizerVulkan::DrawTriangles() {
  bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
      MICROPROFILE_SCOPE(Vulkan_Drawing);
      SyncDrawState();
@@ -18323,18 +19261,18 @@ index 6b753b8..4f84819 100644
 +            }
 +        }
 +    }
-+
-+    // Update scissor uniforms (only read by fragment shader on Vulkan in Exclude mode)
-+    if (regs.rasterizer.scissor_test.mode == Pica::RasterizerRegs::ScissorMode::Exclude) {
-+        const auto [scissor_x1, scissor_y2, scissor_x2, scissor_y1] = fb_helper.Scissor();
-+        if (fs_data.scissor_x1 != scissor_x1 || fs_data.scissor_x2 != scissor_x2 ||
-+            fs_data.scissor_y1 != scissor_y1 || fs_data.scissor_y2 != scissor_y2) {
  
 -        fs_data.scissor_x1 = scissor_x1;
 -        fs_data.scissor_x2 = scissor_x2;
 -        fs_data.scissor_y1 = scissor_y1;
 -        fs_data.scissor_y2 = scissor_y2;
 -        fs_data_dirty = true;
++    // Update scissor uniforms (only read by fragment shader on Vulkan in Exclude mode)
++    if (regs.rasterizer.scissor_test.mode == Pica::RasterizerRegs::ScissorMode::Exclude) {
++        const auto [scissor_x1, scissor_y2, scissor_x2, scissor_y1] = fb_helper.Scissor();
++        if (fs_data.scissor_x1 != scissor_x1 || fs_data.scissor_x2 != scissor_x2 ||
++            fs_data.scissor_y1 != scissor_y1 || fs_data.scissor_y2 != scissor_y2) {
++
 +            fs_data.scissor_x1 = scissor_x1;
 +            fs_data.scissor_x2 = scissor_x2;
 +            fs_data.scissor_y1 = scissor_y1;
@@ -19014,7 +19952,7 @@ index 6b753b8..4f84819 100644
  
      // Configure viewport and scissor
      const auto viewport = fb_helper.Viewport();
-@@ -625,15 +3605,21 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -625,15 +3610,21 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
          viewport.x + viewport.width,
          viewport.y + viewport.height,
      };
@@ -19029,8 +19967,8 @@ index 6b753b8..4f84819 100644
 +    const bool is_small_offscreen =
 +        framebuffer->Width() < 240 * framebuffer->Scale() ||
 +        framebuffer->Height() < 320 * framebuffer->Scale();
-+    const bool wait_built = !async_shaders || shadow_rendering || pass_cover.Any() ||
-+                            stencil_plan.writes || is_small_offscreen;
++    const bool wait_built = !async_shaders || shadow_rendering || pass_cover.color ||
++                            pass_cover.depth || stencil_plan.writes || is_small_offscreen;
      if (accelerate) {
 -        succeeded = AccelerateDrawBatchInternal(is_indexed);
 +        succeeded = AccelerateDrawBatchInternal(is_indexed, wait_built);
@@ -19040,7 +19978,7 @@ index 6b753b8..4f84819 100644
          const u32 vertex_count = static_cast<u32>(vertex_batch.size());
          const u32 vertex_size = vertex_count * sizeof(HardwareVertex);
          const auto [buffer, offset, _] = stream_buffer.Map(vertex_size, sizeof(HardwareVertex));
-@@ -641,77 +3627,141 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+@@ -641,77 +3632,141 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
          std::memcpy(buffer, vertex_batch.data(), vertex_size);
          stream_buffer.Commit(vertex_size);
  
@@ -19230,7 +20168,7 @@ index 6b753b8..4f84819 100644
                  continue;
              }
              default:
-@@ -721,58 +3771,109 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
+@@ -721,58 +3776,109 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
  
          // Bind the texture provided by the rasterizer cache
          Surface& surface = res_cache.GetTextureSurface(texture);
@@ -19376,7 +20314,7 @@ index 6b753b8..4f84819 100644
      using CubeFace = Pica::TexturingRegs::CubeFace;
      auto info = Pica::Texture::TextureInfo::FromPicaRegister(texture.config, texture.format);
      constexpr std::array faces = {
-@@ -789,13 +3890,13 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
+@@ -789,13 +3895,13 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
          const VideoCore::SurfaceId surface_id = res_cache.GetTextureSurface(info);
          Surface& surface = res_cache.GetSurface(surface_id);
          surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
@@ -19394,7 +20332,7 @@ index 6b753b8..4f84819 100644
      using CubeFace = Pica::TexturingRegs::CubeFace;
      const VideoCore::TextureCubeConfig config = {
          .px = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveX),
-@@ -811,10 +3912,16 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
+@@ -811,10 +3917,16 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
  
      Surface& surface = res_cache.GetTextureCube(config);
      Sampler& sampler = res_cache.GetSampler(texture.config);
@@ -19412,7 +20350,7 @@ index 6b753b8..4f84819 100644
      res_cache.FlushAll();
  }
  
-@@ -823,27 +3930,63 @@ void RasterizerVulkan::FlushRegion(PAddr addr, u32 size) {
+@@ -823,27 +3935,63 @@ void RasterizerVulkan::FlushRegion(PAddr addr, u32 size) {
  }
  
  void RasterizerVulkan::InvalidateRegion(PAddr addr, u32 size) {
@@ -19476,7 +20414,7 @@ index 6b753b8..4f84819 100644
      return res_cache.AccelerateFill(config);
  }
  
-@@ -873,12 +4016,61 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
+@@ -873,12 +4021,61 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
      Surface& src_surface = res_cache.GetSurface(src_surface_id);
      const u32 scaled_width = src_surface.GetScaledWidth();
      const u32 scaled_height = src_surface.GetScaledHeight();
@@ -19538,7 +20476,7 @@ index 6b753b8..4f84819 100644
  
      return true;
  }
-@@ -1038,10 +4230,16 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
+@@ -1038,10 +4235,16 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
          return;
      }
  
@@ -19556,7 +20494,7 @@ index 6b753b8..4f84819 100644
  
      u32 used_bytes = 0;
  
-@@ -1060,9 +4258,8 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
+@@ -1060,9 +4263,8 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
      }
  
      if (sync_vs_pica || invalidate) {
@@ -19568,7 +20506,7 @@ index 6b753b8..4f84819 100644
          pipeline_cache.UpdateRange(0, offset + used_bytes);
          pica.vs_setup.uniforms_dirty = false;
          used_bytes += uniform_size_aligned_vs_pica;
-@@ -1084,6 +4281,7 @@ void RasterizerVulkan::SwitchDiskResources(u64 title_id) {
+@@ -1084,6 +4286,7 @@ void RasterizerVulkan::SwitchDiskResources(u64 title_id) {
  
      pipeline_cache.SetAccurateMul(accurate_mul);
      pipeline_cache.SwitchCache(title_id, stop_loading, switch_disk_resources_callback);
@@ -19895,7 +20833,7 @@ index 3c7ebb5..3cc22b4 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_render_manager.cpp b/src/video_core/renderer_vulkan/vk_render_manager.cpp
-index 4ac6928..074bab6 100644
+index 4ac6928..333478f 100644
 --- a/src/video_core/renderer_vulkan/vk_render_manager.cpp
 +++ b/src/video_core/renderer_vulkan/vk_render_manager.cpp
 @@ -2,12 +2,14 @@
@@ -20587,7 +21525,7 @@ index 4ac6928..074bab6 100644
  
      scheduler.Record([images = images, aspects = aspects,
                        shadow_rendering = shadow_rendering](vk::CommandBuffer cmdbuf) {
-@@ -125,15 +740,97 @@ void RenderManager::EndRendering() {
+@@ -125,15 +740,105 @@ void RenderManager::EndRendering() {
                                 num_barriers, barriers.data());
      });
  
@@ -20599,6 +21537,8 @@ index 4ac6928..074bab6 100644
 +    bound_images.clear();
 +
      // Reset state.
++    const u64 pass_pixels = u64{trim_width ? trim_width : pass.render_area.extent.width} *
++                            (trim_height ? trim_height : pass.render_area.extent.height);
 +    stencil_dropped = false;
 +    kept_over_frame = false;
 +    last_framebuffer = pass.framebuffer;
@@ -20678,15 +21618,21 @@ index 4ac6928..074bab6 100644
 +    // whole previous frame (about 8.5 ms each). Same commands in the same order on the same
 +    // queue; only the submission boundaries move. Not while a clear is held for a later pass:
 +    // the submission would record it on its own instead of folding it into that pass.
++    const bool is_moltenvk = instance.GetDriverID() == vk::DriverId::eMoltenvk;
 +    const bool flush_major_pass =
-+        instance.ShouldFlush() ||
-+        (instance.GetDriverID() == vk::DriverId::eMoltenvk && deferred_clears.empty());
-+    if (allow_flush && num_draws > MinDrawsToFlush && flush_major_pass && !scheduler.IsSubmitting()) {
++        instance.ShouldFlush() || (is_moltenvk && deferred_clears.empty());
++    // RewindBox (MoltenVK): at high internal resolutions (e.g. 8x-10x), a full-screen pass
++    // (>= 2 Mpx, e.g. 2400x3200/2400x4000 menus or UI screens) with 4..20 draws still takes
++    // several milliseconds on the Apple TBDR GPU. Flush it on close so the GPU starts right
++    // away instead of sitting idle until Present and spiking fence_wait_ms.
++    const bool major_pass =
++        num_draws > MinDrawsToFlush || (is_moltenvk && num_draws >= 4 && pass_pixels >= 2'000'000ull);
++    if (allow_flush && major_pass && flush_major_pass && !scheduler.IsSubmitting()) {
 +        RewindBoxPerf::counters.pass_flushes++;
          scheduler.Flush();
          num_draws = 0;
      }
-@@ -160,7 +857,7 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
+@@ -160,7 +865,7 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
      const u32 samples_index = static_cast<u32>(std::bit_width(sample_count) - 1);
  
      vk::UniqueRenderPass& renderpass =
@@ -20695,7 +21641,7 @@ index 4ac6928..074bab6 100644
      if (!renderpass) {
          const vk::Format color_format = instance.GetTraits(color).native;
          const vk::Format depth_format = instance.GetTraits(depth).native;
-@@ -176,8 +873,104 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
+@@ -176,8 +881,104 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
      return *renderpass;
  }
  
@@ -20800,7 +21746,7 @@ index 4ac6928..074bab6 100644
  
      boost::container::static_vector<vk::AttachmentDescription, 2> attachments{};
      bool use_color = false;
-@@ -189,7 +982,7 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
+@@ -189,7 +990,7 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
          attachments.emplace_back(vk::AttachmentDescription{
              .format = color,
              .samples = vk::SampleCountFlagBits::e1,
@@ -20809,7 +21755,7 @@ index 4ac6928..074bab6 100644
              .storeOp = vk::AttachmentStoreOp::eStore,
              .stencilLoadOp = vk::AttachmentLoadOp::eDontCare,
              .stencilStoreOp = vk::AttachmentStoreOp::eDontCare,
-@@ -209,10 +1002,10 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
+@@ -209,10 +1010,10 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
          attachments.emplace_back(vk::AttachmentDescription{
              .format = depth,
              .samples = vk::SampleCountFlagBits::e1,
@@ -21403,7 +22349,7 @@ index 0000000..2049609
 +
 +} // namespace Vulkan::RewindBoxPerf
 diff --git a/src/video_core/renderer_vulkan/vk_scheduler.cpp b/src/video_core/renderer_vulkan/vk_scheduler.cpp
-index e7d3085..d4f0748 100644
+index e7d3085..7c42756 100644
 --- a/src/video_core/renderer_vulkan/vk_scheduler.cpp
 +++ b/src/video_core/renderer_vulkan/vk_scheduler.cpp
 @@ -7,6 +7,7 @@
@@ -21446,7 +22392,20 @@ index e7d3085..d4f0748 100644
  }
  
  void Scheduler::WaitWorker() {
-@@ -91,7 +95,9 @@ void Scheduler::WaitWorker() {
+@@ -82,7 +86,11 @@ void Scheduler::WaitWorker() {
+     // Ensure the queue is drained.
+     {
+         std::unique_lock ql{queue_mutex};
+-        event_cv.wait(ql, [this] { return work_queue.empty(); });
++        if (!work_queue.empty()) {
++            wait_worker_waiting = true;
++            empty_cv.wait(ql, [this] { return work_queue.empty(); });
++            wait_worker_waiting = false;
++        }
+     }
+ 
+     // Now wait for execution to finish.
+@@ -91,7 +99,9 @@ void Scheduler::WaitWorker() {
  }
  
  void Scheduler::Wait(u64 tick) {
@@ -21457,7 +22416,7 @@ index e7d3085..d4f0748 100644
          // Make sure we are not waiting for the current tick without signalling
          Flush();
      }
-@@ -99,7 +105,14 @@ void Scheduler::Wait(u64 tick) {
+@@ -99,19 +109,95 @@ void Scheduler::Wait(u64 tick) {
  }
  
  void Scheduler::DispatchWork() {
@@ -21473,22 +22432,24 @@ index e7d3085..d4f0748 100644
          return;
      }
  
-@@ -107,11 +120,72 @@ void Scheduler::DispatchWork() {
+     on_dispatch();
  
-     {
-         std::scoped_lock ql{queue_mutex};
--        work_queue.push(std::move(chunk));
++    bool was_empty = false;
++    {
++        std::scoped_lock ql{queue_mutex};
++        was_empty = work_queue.empty();
 +        for (auto& held : held_chunks) {
 +            work_queue.push(std::move(held));
 +        }
 +        if (!chunk->Empty()) {
 +            work_queue.push(std::move(chunk));
 +        }
-     }
++    }
 +    held_chunks.clear();
- 
-     event_cv.notify_all();
--    AcquireNewChunk();
++
++    if (was_empty) {
++        event_cv.notify_one();
++    }
 +    if (!chunk) {
 +        AcquireNewChunk();
 +    }
@@ -21509,16 +22470,23 @@ index e7d3085..d4f0748 100644
 +        return;
 +    }
 +    on_dispatch();
-+    {
-+        std::scoped_lock ql{queue_mutex};
++    bool was_empty = false;
+     {
+         std::scoped_lock ql{queue_mutex};
+-        work_queue.push(std::move(chunk));
++        was_empty = work_queue.empty();
 +        for (auto& held : held_chunks) {
 +            work_queue.push(std::move(held));
 +        }
-+    }
+     }
 +    held_chunks.clear();
-+    event_cv.notify_all();
++    if (was_empty) {
++        event_cv.notify_one();
++    }
 +}
-+
+ 
+-    event_cv.notify_all();
+-    AcquireNewChunk();
 +void Scheduler::RecordPrologue() {
 +    FoldApart();
 +    ClosePrologue();
@@ -21548,7 +22516,18 @@ index e7d3085..d4f0748 100644
  }
  
  void Scheduler::WorkerThread(std::stop_token stop_token) {
-@@ -150,12 +224,20 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
+@@ -124,7 +210,9 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
+ 
+         work = std::move(work_queue.front());
+         work_queue.pop();
+-        event_cv.notify_all();
++        if (wait_worker_waiting && work_queue.empty()) [[unlikely]] {
++            empty_cv.notify_one();
++        }
+         return true;
+     }};
+ 
+@@ -150,12 +238,20 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
              // Perform the work, tracking whether the chunk was a submission
              // before executing.
              const bool has_submit = work->HasSubmit();
@@ -21569,7 +22548,7 @@ index e7d3085..d4f0748 100644
          }
  
          {
-@@ -177,14 +259,29 @@ void Scheduler::AllocateWorkerCommandBuffers() {
+@@ -177,14 +273,29 @@ void Scheduler::AllocateWorkerCommandBuffers() {
  }
  
  void Scheduler::SubmitExecution(vk::Semaphore signal_semaphore, vk::Semaphore wait_semaphore) {
@@ -21601,7 +22580,7 @@ index e7d3085..d4f0748 100644
          master_semaphore->SubmitWork(cmdbuf, wait_semaphore, signal_semaphore, signal_value);
      });
  
-@@ -199,14 +296,106 @@ void Scheduler::SubmitExecution(vk::Semaphore signal_semaphore, vk::Semaphore wa
+@@ -199,14 +310,106 @@ void Scheduler::SubmitExecution(vk::Semaphore signal_semaphore, vk::Semaphore wa
  }
  
  void Scheduler::AcquireNewChunk() {
@@ -21713,11 +22692,14 @@ index e7d3085..d4f0748 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_scheduler.h b/src/video_core/renderer_vulkan/vk_scheduler.h
-index 2179143..db0e657 100644
+index 2179143..920f25d 100644
 --- a/src/video_core/renderer_vulkan/vk_scheduler.h
 +++ b/src/video_core/renderer_vulkan/vk_scheduler.h
-@@ -6,7 +6,10 @@
+@@ -4,9 +4,13 @@
  
+ #pragma once
+ 
++#include <condition_variable>
  #include <functional>
  #include <memory>
 +#include <mutex>
@@ -21727,7 +22709,7 @@ index 2179143..db0e657 100644
  #include "common/alignment.h"
  #include "common/common_funcs.h"
  #include "common/polyfill_thread.h"
-@@ -19,6 +22,7 @@ enum class StateFlags {
+@@ -19,6 +23,7 @@ enum class StateFlags {
      AllDirty = 0,
      Pipeline = 1 << 0,
      DescriptorSets = 1 << 1,
@@ -21735,7 +22717,7 @@ index 2179143..db0e657 100644
  };
  DECLARE_ENUM_FLAG_OPERATORS(StateFlags)
  
-@@ -50,13 +54,121 @@ public:
+@@ -50,13 +55,121 @@ public:
      /// Records the command to the current chunk.
      template <typename T>
      void Record(T&& command) {
@@ -21858,7 +22840,7 @@ index 2179143..db0e657 100644
      /// Marks the provided state as non dirty
      void MarkStateNonDirty(StateFlags flag) noexcept {
          state |= flag;
-@@ -87,6 +199,22 @@ public:
+@@ -87,6 +200,22 @@ public:
          return master_semaphore->CurrentTick();
      }
  
@@ -21881,7 +22863,7 @@ index 2179143..db0e657 100644
      /// Returns true when a tick has been triggered by the GPU.
      [[nodiscard]] bool IsFree(u64 tick) const noexcept {
          return master_semaphore->IsFree(tick);
-@@ -100,60 +228,53 @@ public:
+@@ -100,60 +229,53 @@ public:
      std::mutex submit_mutex;
  
  private:
@@ -21961,7 +22943,7 @@ index 2179143..db0e657 100644
              } else {
                  first = last;
              }
-@@ -180,7 +301,7 @@ private:
+@@ -180,7 +302,7 @@ private:
          std::size_t recorded_counts = 0;
          std::size_t command_offset = 0;
          bool submit = false;
@@ -21970,7 +22952,7 @@ index 2179143..db0e657 100644
      };
  
  private:
-@@ -192,6 +313,48 @@ private:
+@@ -192,6 +314,48 @@ private:
  
      void AcquireNewChunk();
  
@@ -22019,7 +23001,7 @@ index 2179143..db0e657 100644
  private:
      std::unique_ptr<MasterSemaphore> master_semaphore;
      CommandPool command_pool;
-@@ -202,12 +365,26 @@ private:
+@@ -202,12 +366,28 @@ private:
      StateFlags state{};
      std::function<void()> on_submit;
      std::function<void()> on_dispatch;
@@ -22037,6 +23019,8 @@ index 2179143..db0e657 100644
      std::mutex reserve_mutex;
      std::mutex queue_mutex;
      std::condition_variable_any event_cv;
++    std::condition_variable empty_cv;
++    bool wait_worker_waiting{false};
      std::jthread worker_thread;
      bool use_worker_thread;
 +    bool in_submit{false};
@@ -22047,10 +23031,18 @@ index 2179143..db0e657 100644
  
  } // namespace Vulkan
 diff --git a/src/video_core/renderer_vulkan/vk_shader_disk_cache.cpp b/src/video_core/renderer_vulkan/vk_shader_disk_cache.cpp
-index db0b1eb..287f8f0 100644
+index db0b1eb..c4dd6ab 100644
 --- a/src/video_core/renderer_vulkan/vk_shader_disk_cache.cpp
 +++ b/src/video_core/renderer_vulkan/vk_shader_disk_cache.cpp
-@@ -81,6 +81,45 @@ void ShaderDiskCache::Init(const std::atomic_bool& stop_loading,
+@@ -4,6 +4,7 @@
+ 
+ #include "common/common_paths.h"
+ #include "common/file_util.h"
++#include "common/hash.h"
+ #include "common/scm_rev.h"
+ #include "common/settings.h"
+ #include "common/static_lru_cache.h"
+@@ -81,6 +82,45 @@ void ShaderDiskCache::Init(const std::atomic_bool& stop_loading,
  std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseProgrammableVertexShader(
      const Pica::RegsInternal& regs, Pica::ShaderSetup& setup, const VertexLayout& layout) {
  
@@ -22096,7 +23088,7 @@ index db0b1eb..287f8f0 100644
      PicaVSConfig config{regs, setup};
  
      // Transfer vertex attributes to the VS config
-@@ -96,7 +135,7 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseProgrammableVer
+@@ -96,7 +136,7 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseProgrammableVer
  
      const auto config_hash = config.Hash();
  
@@ -22105,7 +23097,7 @@ index db0b1eb..287f8f0 100644
      if (new_config) {
  
          LOG_NEW_OBJECT(Render_Vulkan, "New VS config {:016X}", config_hash);
-@@ -121,6 +160,7 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseProgrammableVer
+@@ -121,6 +161,7 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseProgrammableVer
          if (new_program) {
              LOG_NEW_OBJECT(Render_Vulkan, "New VS SPIRV {:016X}", spirv_id);
  
@@ -22113,7 +23105,7 @@ index db0b1eb..287f8f0 100644
              shader.program = std::move(program);
              const vk::Device device = parent.instance.GetDevice();
              parent.shader_workers.QueueWork([device, &shader, this, spirv_id] {
-@@ -134,7 +174,7 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseProgrammableVer
+@@ -134,7 +175,7 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseProgrammableVer
  
          AppendVSConfigProgram(vs_cache, config, setup, config_hash, spirv_id);
  
@@ -22122,7 +23114,7 @@ index db0b1eb..287f8f0 100644
      }
  
      Shader* const shader{iter_config->second};
-@@ -143,14 +183,64 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseProgrammableVer
+@@ -143,53 +184,150 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseProgrammableVer
          return {};
      }
  
@@ -22181,24 +23173,89 @@ index db0b1eb..287f8f0 100644
 +        fs_config.framebuffer.requested_logic_op = Pica::FramebufferRegs::LogicOp::Copy;
 +    }
      const auto fs_config_hash = fs_config.Hash();
+-    const auto [it, new_shader] = fragment_shaders.try_emplace(fs_config_hash, parent.instance);
+-    auto& shader = it->second;
 +    auto& fs_slot =
 +        fs_shader_cache[((fs_config_hash ^ (fs_config_hash >> 16)) & (fs_shader_cache.size() - 1))];
 +    if (fs_slot.shader != nullptr && fs_slot.hash == fs_config_hash) {
 +        return std::make_pair(fs_config_hash, fs_slot.shader);
 +    }
 +
-     const auto [it, new_shader] = fragment_shaders.try_emplace(fs_config_hash, parent.instance);
-     auto& shader = it->second;
++    auto [iter_config, new_shader] = fragment_shaders_map.try_emplace(fs_config_hash);
  
-@@ -181,15 +271,36 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFragmentShader(
-         });
+     if (new_shader) {
+         LOG_NEW_OBJECT(Render_Vulkan, "New FS config {:016X}", fs_config_hash);
+ 
+-        parent.shader_workers.QueueWork([fs_config, user, this, &shader, fs_config_hash]() {
+-            std::vector<u32> spirv;
+-            const bool use_spirv = parent.profile.vk_use_spirv_generator;
+-            if (use_spirv && !fs_config.UsesSpirvIncompatibleConfig()) {
+-                spirv = SPIRV::GenerateFragmentShader(fs_config, parent.profile);
+-                shader.module = CompileSPV(spirv, parent.instance.GetDevice());
+-            } else {
+-                const std::string code =
+-                    GLSL::GenerateFragmentShader(fs_config, user, parent.profile);
+-                spirv = CompileGLSL(code, vk::ShaderStageFlagBits::eFragment);
++        const bool use_spirv = parent.profile.vk_use_spirv_generator &&
++                               !fs_config.UsesSpirvIncompatibleConfig();
++        if (use_spirv) {
++            // RewindBox: Sirit SPIR-V emission is fast (~20-40 us) and VkShaderModule creation on
++            // MoltenVK only copies SPIR-V bytes without compiling MSL. Emit inline and deduplicate
++            // identical SPIR-V modules by content hash so distinct FSConfigs share VkShaderModule,
++            // Metal MTLLibrary, and GraphicsPipeline (via fs_id_override).
++            std::vector<u32> spirv = SPIRV::GenerateFragmentShader(fs_config, parent.profile);
++            const u64 spirv_id =
++                Common::ComputeHash64(spirv.data(), spirv.size() * sizeof(u32));
++            auto [iter_spirv, new_spirv] =
++                fragment_spirv_cache.try_emplace(spirv_id, parent.instance);
++            auto& shader = iter_spirv->second;
++            if (new_spirv) {
++                shader.spirv_id = spirv_id;
+                 shader.module = CompileSPV(spirv, parent.instance.GetDevice());
++                shader.MarkDone();
+             }
+-            shader.MarkDone();
++            iter_config.value() = &shader;
+ 
+             if (user.IsCacheable()) {
+-                // Only cache to disk if the user config is cacheable
++                // Keep transferable FS_CACHE keyed by fs_config_hash.
+                 AppendFSSPIRV(fs_cache, spirv, fs_config_hash);
+                 FSConfigEntry entry{.version = FSConfigEntry::EXPECTED_VERSION,
+                                     .fs_config = fs_config};
+                 AppendFSConfig(fs_cache, entry, fs_config_hash);
+             }
+-        });
++        } else {
++            const auto [it_glsl, _] = fragment_shaders.try_emplace(fs_config_hash, parent.instance);
++            auto& shader = it_glsl->second;
++            iter_config.value() = &shader;
++
++            parent.shader_workers.QueueWork([fs_config, user, this, &shader, fs_config_hash]() {
++                const std::string code =
++                    GLSL::GenerateFragmentShader(fs_config, user, parent.profile);
++                std::vector<u32> spirv = CompileGLSL(code, vk::ShaderStageFlagBits::eFragment);
++                shader.module = CompileSPV(spirv, parent.instance.GetDevice());
++                shader.MarkDone();
++
++                if (user.IsCacheable()) {
++                    // Only cache to disk if the user config is cacheable
++                    AppendFSSPIRV(fs_cache, spirv, fs_config_hash);
++                    FSConfigEntry entry{.version = FSConfigEntry::EXPECTED_VERSION,
++                                        .fs_config = fs_config};
++                    AppendFSConfig(fs_cache, entry, fs_config_hash);
++                }
++            });
++        }
      }
  
+-    return std::make_pair(fs_config_hash, &shader);
++    Shader* const shader = iter_config->second;
 +    fs_slot = {
 +        .hash = fs_config_hash,
-+        .shader = &shader,
++        .shader = shader,
 +    };
-     return std::make_pair(fs_config_hash, &shader);
++    return std::make_pair(fs_config_hash, shader);
  }
  
  std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFixedGeometryShader(
@@ -22227,7 +23284,7 @@ index db0b1eb..287f8f0 100644
      if (!parent.instance.UseGeometryShaders() ||
          parent.instance.IsFragmentShaderBarycentricSupported()) {
          // Even if we don't support geometry shaders, we still need to cache them
-@@ -203,8 +314,6 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFixedGeometrySh
+@@ -203,8 +341,6 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFixedGeometrySh
              };
              AppendGSConfig(gs_cache, entry, gs_config_hash);
          }
@@ -22236,7 +23293,7 @@ index db0b1eb..287f8f0 100644
      } else {
          auto [it, new_shader] = fixed_geometry_shaders.try_emplace(gs_config_hash, parent.instance);
          auto& shader = it->second;
-@@ -231,14 +340,89 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFixedGeometrySh
+@@ -231,14 +367,93 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFixedGeometrySh
              });
          }
  
@@ -22326,11 +23383,15 @@ index db0b1eb..287f8f0 100644
 +    const u64 vs_id = vs_shader && vs_shader->spirv_id != 0
 +                          ? vs_shader->spirv_id
 +                          : info.state.shader_ids[ProgramType::VS];
-+    const u64 optimized_hash = info.state.OptimizedHash(parent.instance, vs_id);
++    const Shader* const fs_shader = parent.current_shaders[ProgramType::FS];
++    const u64 fs_id = fs_shader && fs_shader->spirv_id != 0
++                          ? fs_shader->spirv_id
++                          : info.state.shader_ids[ProgramType::FS];
++    const u64 optimized_hash = info.state.OptimizedHash(parent.instance, vs_id, fs_id);
  
      auto [it, new_pipeline] = graphics_pipelines.try_emplace(optimized_hash);
      if (new_pipeline) {
-@@ -253,20 +437,28 @@ GraphicsPipeline* ShaderDiskCache::GetPipeline(const PipelineInfo& info) {
+@@ -253,29 +468,47 @@ GraphicsPipeline* ShaderDiskCache::GetPipeline(const PipelineInfo& info) {
          it.value() = std::make_unique<GraphicsPipeline>(
              parent.instance, parent.renderpass_cache, info, *parent.driver_pipeline_cache,
              *parent.pipeline_layout, parent.current_shaders, &parent.pipeline_workers);
@@ -22368,7 +23429,26 @@ index db0b1eb..287f8f0 100644
  }
  
  void ShaderDiskCache::WaitLoadCachedPipelines() {
-@@ -456,6 +648,7 @@ bool ShaderDiskCache::CacheFile::SwitchMode(CacheOpMode mode) {
++    if (prewarm_queued) {
++        prewarm_done.WaitDone();
++        prewarm_queued = false;
++    }
+     for (GraphicsPipeline* const pipeline : loaded_cached_pipelines) {
+         pipeline->WaitDone();
+     }
+     loaded_cached_pipelines.clear();
+ }
+ 
++void ShaderDiskCache::CancelPrewarm() noexcept {
++    if (prewarm_cancel) {
++        prewarm_cancel->store(true, std::memory_order_release);
++    }
++}
++
+ ShaderDiskCache::SourceFileCacheVersionHash ShaderDiskCache::GetSourceFileCacheVersionHash() {
+     SourceFileCacheVersionHash hash{};
+     const std::size_t length = std::min(std::strlen(Common::g_shader_cache_version), hash.size());
+@@ -456,6 +689,7 @@ bool ShaderDiskCache::CacheFile::SwitchMode(CacheOpMode mode) {
          file.Close();
          cached_file_data_start = 0;
          cached_file_data.clear();
@@ -22376,7 +23456,7 @@ index db0b1eb..287f8f0 100644
          curr_mode = mode;
          if (next_entry_id == SIZE_MAX) {
              // Cannot append if getting total items fails
-@@ -584,6 +777,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
+@@ -584,6 +818,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
          programmable_vertex_cache.clear();
          programmable_vertex_map.clear();
          known_vertex_programs.clear();
@@ -22384,7 +23464,7 @@ index db0b1eb..287f8f0 100644
          if (regenerate_file) {
              regenerate_file->SwitchMode(CacheFile::CacheOpMode::DELETE);
          }
-@@ -690,6 +884,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
+@@ -690,6 +925,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
                  if (new_program) {
                      LOG_DEBUG(Render_Vulkan, "    compiling SPIRV.");
  
@@ -22392,7 +23472,7 @@ index db0b1eb..287f8f0 100644
                      const auto spirv = std::span<const u32>(
                          reinterpret_cast<const u32*>(spirv_data), spirv_size / sizeof(u32));
  
-@@ -767,7 +962,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
+@@ -767,7 +1003,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
                  LOG_DEBUG(Render_Vulkan, "    linked with existing SPIRV {:016X}.",
                            entry->spirv_entry_id);
  
@@ -22401,7 +23481,7 @@ index db0b1eb..287f8f0 100644
                  known_vertex_programs.emplace(entry->program_entry_id).second;
              } else {
                  // Cached SPIRV not found, need to recompile.
-@@ -848,6 +1043,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
+@@ -848,6 +1084,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
                  if (new_spirv) {
                      LOG_DEBUG(Render_Vulkan, "    compiling SPIRV.");
  
@@ -22409,7 +23489,7 @@ index db0b1eb..287f8f0 100644
                      auto spirv = CompileGLSL(program_glsl, vk::ShaderStageFlagBits::eVertex);
  
                      iter_prog->second.module = CompileSPV(spirv, parent.instance.GetDevice());
-@@ -870,7 +1066,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
+@@ -870,7 +1107,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
                  }
  
                  // Asign the SPIRV shader to the config
@@ -22418,15 +23498,107 @@ index db0b1eb..287f8f0 100644
  
                  LOG_DEBUG(Render_Vulkan, "    linked with SPIRV {:016X}.", entry->spirv_entry_id);
              }
-@@ -895,6 +1091,7 @@ bool ShaderDiskCache::InitFSCache(const std::atomic_bool& stop_loading,
+@@ -894,7 +1131,10 @@ bool ShaderDiskCache::InitFSCache(const std::atomic_bool& stop_loading,
+     std::unique_ptr<CacheFile> regenerate_file;
  
      auto cleanup_on_error = [&]() {
++        fragment_spirv_cache.clear();
          fragment_shaders.clear();
++        fragment_shaders_map.clear();
 +        fs_shader_cache.fill({});
          if (regenerate_file) {
              regenerate_file->SwitchMode(CacheFile::CacheOpMode::DELETE);
          }
-@@ -1112,6 +1309,8 @@ bool ShaderDiskCache::InitGSCache(const std::atomic_bool& stop_loading,
+@@ -985,15 +1225,18 @@ bool ShaderDiskCache::InitFSCache(const std::atomic_bool& stop_loading,
+ 
+                 const u8* spirv_data = curr.Data().data();
+                 const size_t spirv_size = curr.Data().size();
++                const u64 spirv_id = Common::ComputeHash64(spirv_data, spirv_size);
+ 
+                 auto [iter_spirv, new_program] =
+-                    fragment_shaders.try_emplace(curr.Id(), parent.instance);
++                    fragment_spirv_cache.try_emplace(spirv_id, parent.instance);
++                bool spirv_ok = true;
+                 if (new_program) {
+                     LOG_DEBUG(Render_Vulkan, "    compiling SPIRV.");
+ 
+                     const auto spirv = std::span<const u32>(
+                         reinterpret_cast<const u32*>(spirv_data), spirv_size / sizeof(u32));
+ 
++                    iter_spirv->second.spirv_id = spirv_id;
+                     iter_spirv->second.module = CompileSPV(spirv, parent.instance.GetDevice());
+                     iter_spirv->second.MarkDone();
+ 
+@@ -1001,9 +1244,13 @@ bool ShaderDiskCache::InitFSCache(const std::atomic_bool& stop_loading,
+                         // Compilation failed for some reason, remove from cache to let it
+                         // be regenerated at runtime or during config processing.
+                         LOG_ERROR(Render_Vulkan, "Unexpected program compilation failure");
+-                        fragment_shaders.erase(iter_spirv);
++                        fragment_spirv_cache.erase(iter_spirv);
++                        spirv_ok = false;
+                     }
+                 }
++                if (spirv_ok) {
++                    fragment_shaders_map.insert_or_assign(curr.Id(), &iter_spirv->second);
++                }
+             }
+ 
+             if (callback) {
+@@ -1031,7 +1278,7 @@ bool ShaderDiskCache::InitFSCache(const std::atomic_bool& stop_loading,
+ 
+         LOG_DEBUG(Render_Vulkan, "Linking {:016X}.", offset.first);
+ 
+-        if (fragment_shaders.find(offset.first) != fragment_shaders.end()) {
++        if (fragment_shaders_map.find(offset.first) != fragment_shaders_map.end()) {
+             // SPIRV of config was already compiled, no need to regenerate
+             // it from the cache. This can only happen if we are not regenerating
+             // the cache.
+@@ -1057,33 +1304,34 @@ bool ShaderDiskCache::InitFSCache(const std::atomic_bool& stop_loading,
+             continue;
+         }
+ 
+-        const auto [it, new_shader] = fragment_shaders.try_emplace(fs_config_hash, parent.instance);
+-        auto& shader = it->second;
+-
+         std::vector<u32> spirv;
+         if (parent.profile.vk_use_spirv_generator &&
+             !entry->fs_config.UsesSpirvIncompatibleConfig()) {
+             // Use SPIRV generator directly
+-
+             spirv = SPIRV::GenerateFragmentShader(entry->fs_config, parent.profile);
+-            shader.module = CompileSPV(spirv, parent.instance.GetDevice());
+         } else {
+             // Use GLSL generator then convert to SPIRV
+-
+             UserConfig user{};
+             const std::string code_glsl =
+                 GLSL::GenerateFragmentShader(entry->fs_config, user, parent.profile);
+ 
+             if (code_glsl.empty()) {
+-                LOG_ERROR(Render_Vulkan, "Failed to retrieve programmable vertex shader");
+-                fragment_shaders.erase(it);
++                LOG_ERROR(Render_Vulkan, "Failed to retrieve fragment shader");
+                 continue;
+             }
+ 
+             spirv = CompileGLSL(code_glsl, vk::ShaderStageFlagBits::eFragment);
+-            shader.module = CompileSPV(spirv, parent.instance.GetDevice());
+         }
+-        shader.MarkDone();
++
++        const u64 spirv_id = Common::ComputeHash64(spirv.data(), spirv.size() * sizeof(u32));
++        auto [iter_spirv, new_spirv] =
++            fragment_spirv_cache.try_emplace(spirv_id, parent.instance);
++        if (new_spirv) {
++            iter_spirv->second.spirv_id = spirv_id;
++            iter_spirv->second.module = CompileSPV(spirv, parent.instance.GetDevice());
++            iter_spirv->second.MarkDone();
++        }
++        fragment_shaders_map.insert_or_assign(fs_config_hash, &iter_spirv->second);
+ 
+         if (regenerate_file) {
+             // Append the config and SPIRV to the new file.
+@@ -1112,6 +1360,8 @@ bool ShaderDiskCache::InitGSCache(const std::atomic_bool& stop_loading,
  
      auto cleanup_on_error = [&]() {
          fixed_geometry_shaders.clear();
@@ -22435,15 +23607,25 @@ index db0b1eb..287f8f0 100644
          if (regenerate_file) {
              regenerate_file->SwitchMode(CacheFile::CacheOpMode::DELETE);
          }
-@@ -1337,6 +1536,7 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
+@@ -1334,9 +1584,17 @@ bool ShaderDiskCache::InitGSCache(const std::atomic_bool& stop_loading,
+ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
+                                   const VideoCore::DiskResourceLoadCallback& callback) {
+ 
++    prewarm_cancel = std::make_shared<std::atomic_bool>(false);
++    prewarm_queued = false;
++
      auto cleanup_on_error = [&]() {
++        CancelPrewarm();
++        parent.prewarm_worker.WaitForRequests();
++        parent.pipeline_workers.WaitForRequests();
++        prewarm_queued = false;
          graphics_pipelines.clear();
          loaded_cached_pipelines.clear();
 +        pipeline_mru.fill({});
      };
  
      LOG_INFO(Render_Vulkan, "Loading PL disk shader cache for title {:016X}", title_id);
-@@ -1403,13 +1603,6 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
+@@ -1403,13 +1661,6 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
              }
  
              known_graphic_pipelines.emplace(curr.Id());
@@ -22457,26 +23639,50 @@ index db0b1eb..287f8f0 100644
  
              // Fetch all the shaders used in the pipeline,
              // if any is missing we cannot build it.
-@@ -1433,6 +1626,17 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
+@@ -1433,13 +1684,27 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
                  shaders[ProgramType::VS] = &parent.trivial_vertex_shader;
              }
  
+-            auto it_fs = fragment_shaders.find(entry->pl_info.shader_ids[ProgramType::FS]);
+-            if (it_fs == fragment_shaders.end()) {
++            auto it_fs = fragment_shaders_map.find(entry->pl_info.shader_ids[ProgramType::FS]);
++            if (it_fs == fragment_shaders_map.end()) {
+                 LOG_ERROR(Render_Vulkan, "Missing fragment shader {:016X} for pipeline {:016X}",
+                           entry->pl_info.shader_ids[ProgramType::FS], curr.Id());
+                 continue;
+             }
+-            shaders[ProgramType::FS] = &it_fs->second;
++            shaders[ProgramType::FS] = it_fs->second;
++
 +            const u64 vs_id = shaders[ProgramType::VS]->spirv_id != 0
 +                                  ? shaders[ProgramType::VS]->spirv_id
 +                                  : entry->pl_info.shader_ids[ProgramType::VS];
-+            auto pl_hash_opt = entry->pl_info.OptimizedHash(parent.instance, vs_id);
++            const u64 fs_id = shaders[ProgramType::FS]->spirv_id != 0
++                                  ? shaders[ProgramType::FS]->spirv_id
++                                  : entry->pl_info.shader_ids[ProgramType::FS];
++            auto pl_hash_opt = entry->pl_info.OptimizedHash(parent.instance, vs_id, fs_id);
 +
 +            if (graphics_pipelines.find(pl_hash_opt) != graphics_pipelines.end()) {
 +                // Multiple entries can have the same optimized hash. Skip if that's the case.
 +                LOG_DEBUG(Render_Vulkan, "    skipping.", curr.Id());
 +                continue;
 +            }
-+
-             auto it_fs = fragment_shaders.find(entry->pl_info.shader_ids[ProgramType::FS]);
-             if (it_fs == fragment_shaders.end()) {
-                 LOG_ERROR(Render_Vulkan, "Missing fragment shader {:016X} for pipeline {:016X}",
-@@ -1470,6 +1674,9 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
-             if (!it_pl.value()->TryBuild(false)) {
+ 
+             if (parent.instance.UseGeometryShaders() &&
+                 !parent.instance.IsFragmentShaderBarycentricSupported() &&
+@@ -1466,10 +1731,18 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
+                 parent.instance, parent.renderpass_cache, info, *parent.driver_pipeline_cache,
+                 *parent.pipeline_layout, shaders, &parent.pipeline_workers);
+ 
+-            // The cached shaders are compiled above, so a pipeline that is not built yet was queued
+-            if (!it_pl.value()->TryBuild(false)) {
++            // RewindBox: on MoltenVK (!use_driver_pipeline_cache), prewarm disk-cached pipelines on
++            // the dedicated single-thread prewarm_worker so boot/menu prewarming does not starve
++            // live draws on pipeline_workers or peg 3 CPU cores for ~30s before a race.
++            if (!parent.use_driver_pipeline_cache) {
++                it_pl.value()->TryPrewarm(parent.prewarm_worker, prewarm_cancel);
++                prewarm_queued = true;
++            } else if (!it_pl.value()->TryBuild(false)) {
                  loaded_cached_pipelines.push_back(it_pl.value().get());
              }
 +            if (!parent.driver_cache_loaded_from_disk) {
@@ -22485,11 +23691,30 @@ index db0b1eb..287f8f0 100644
  
              LOG_DEBUG(Render_Vulkan, "    built.");
  
+@@ -1478,6 +1751,10 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
+         }
+     }
+ 
++    if (prewarm_queued) {
++        parent.prewarm_worker.QueueWork([this] { prewarm_done.MarkDone(); });
++    }
++
+     // Switch to append mode to receive new entries.
+     return pl_cache.SwitchMode(CacheFile::CacheOpMode::APPEND);
+ }
 diff --git a/src/video_core/renderer_vulkan/vk_shader_disk_cache.h b/src/video_core/renderer_vulkan/vk_shader_disk_cache.h
-index 568e9bc..ffe12b5 100644
+index 568e9bc..207f3b9 100644
 --- a/src/video_core/renderer_vulkan/vk_shader_disk_cache.h
 +++ b/src/video_core/renderer_vulkan/vk_shader_disk_cache.h
-@@ -34,7 +34,8 @@ public:
+@@ -4,6 +4,7 @@
+ 
+ #pragma once
+ 
++#include <memory>
+ #include <mutex>
+ #include <optional>
+ #include <unordered_set>
+@@ -34,7 +35,8 @@ public:
      std::optional<std::pair<u64, Shader* const>> UseProgrammableVertexShader(
          const Pica::RegsInternal& regs, Pica::ShaderSetup& setup, const VertexLayout& layout);
      std::optional<std::pair<u64, Shader* const>> UseFragmentShader(
@@ -22499,7 +23724,17 @@ index 568e9bc..ffe12b5 100644
      std::optional<std::pair<u64, Shader* const>> UseFixedGeometryShader(
          const Pica::RegsInternal& regs);
  
-@@ -294,6 +295,10 @@ private:
+@@ -43,6 +45,9 @@ public:
+     /// Waits until the pipelines queued while loading the cache are built
+     void WaitLoadCachedPipelines();
+ 
++    /// RewindBox: cancels any remaining low-priority prewarm tasks on shutdown or title switch.
++    void CancelPrewarm() noexcept;
++
+     u64 GetProgramID() const {
+         return title_id;
+     }
+@@ -294,6 +299,10 @@ private:
  
          bool SwitchMode(CacheOpMode mode);
  
@@ -22510,7 +23745,7 @@ index 568e9bc..ffe12b5 100644
      private:
          bool ReadFromFileCached(void* dst, size_t absolute_pos, size_t size);
  
-@@ -348,19 +353,61 @@ private:
+@@ -348,19 +357,66 @@ private:
      PipelineCache& parent;
      u64 title_id;
  
@@ -22555,7 +23790,9 @@ index 568e9bc..ffe12b5 100644
 +        StaticPipelineInfo state{};
 +    };
  
++    std::unordered_map<u64, Shader> fragment_spirv_cache;
      std::unordered_map<u64, Shader> fragment_shaders;
++    tsl::robin_map<u64, Shader*, Common::IdentityHash<u64>> fragment_shaders_map;
 +    std::array<FSShaderSlot, 16> fs_shader_cache{};
  
      std::unordered_map<size_t, Shader> fixed_geometry_shaders;
@@ -22569,6 +23806,9 @@ index 568e9bc..ffe12b5 100644
          graphics_pipelines;
      std::unordered_set<u64> known_graphic_pipelines;
      std::vector<GraphicsPipeline*> loaded_cached_pipelines;
++    std::shared_ptr<std::atomic_bool> prewarm_cancel{std::make_shared<std::atomic_bool>(false)};
++    Common::AsyncHandle prewarm_done{};
++    bool prewarm_queued{};
 +    std::array<PipelineCacheSlot, 64> pipeline_mru{};
  };
  
@@ -26556,10 +27796,10 @@ index b10fd4d..e6eb552 100644
      bool has_debug_tool;
  };
 diff --git a/src/video_core/right_eye_disabler.cpp b/src/video_core/right_eye_disabler.cpp
-index 15f8d82..8a65e07 100644
+index 15f8d82..51a0b42 100644
 --- a/src/video_core/right_eye_disabler.cpp
 +++ b/src/video_core/right_eye_disabler.cpp
-@@ -2,50 +2,880 @@
+@@ -2,50 +2,891 @@
  // Licensed under GPLv3 or any later version
  // Refer to the LICENSE.txt file included.
  
@@ -27401,6 +28641,17 @@ index 15f8d82..8a65e07 100644
 +            (src_address == top_screen_buf ||
 +             (blocked_screen_buf != 0 && src_address == blocked_screen_buf))) {
              top_screen_blocked = true;
++            // RewindBox: the right-eye DisplayTransfer matched a known right-eye LCD FB, proving
++            // the skipped CmdList really was the right eye. When the right eye shared the left
++            // eye's color target (pattern1_watch_buf == left_transfer_src), that buffer still
++            // holds the fresh left-eye frame for 2D mode — retire the color read-watch (keeping
++            // any distinct right-eye depth watch armed) so menu->race fades or loading-screen
++            // re-transfers reading the shared top RT never falsely trigger permanent p1_disarm.
++            if (pattern1_watch_buf != 0 && pattern1_watch_buf == left_transfer_src) {
++                pattern1_watch_buf = 0;
++                pattern1_watch_color_bytes = 0;
++                pattern1_watch_active = (pattern1_watch_depth_buf != 0);
++            }
 +            UpdateWatchRightEye();
 +            if (cmd_queue_trigger_happened)
 +                display_tranfer_happened = true;
@@ -27455,7 +28706,7 @@ index 15f8d82..8a65e07 100644
              return false;
          }
      }
-@@ -54,20 +884,123 @@ bool RightEyeDisabler::ShouldAllowDisplayTransfer(PAddr src_address, size_t size
+@@ -54,20 +895,128 @@ bool RightEyeDisabler::ShouldAllowDisplayTransfer(PAddr src_address, size_t size
          display_tranfer_happened = true;
      return true;
  }
@@ -27553,6 +28804,11 @@ index 15f8d82..8a65e07 100644
 +                TransferTargetsRightFb(pattern1_candidate_out, pattern1_candidate_out_bytes);
 +            if (pattern1_candidate_transferred && out_matches_right_fb &&
 +                !pattern1_permanently_disabled) {
++                if (pattern1_watch_buf != 0 && pattern1_watch_buf == left_transfer_src) {
++                    pattern1_watch_buf = 0;
++                    pattern1_watch_color_bytes = 0;
++                    pattern1_watch_active = (pattern1_watch_depth_buf != 0);
++                }
 +                pattern1_candidate_frames++;
 +                // Require 3 confirmed frames so all double- and triple-buffer right-eye LCD slots
 +                // have been registered in known_right_fbs before skipping begins.
@@ -28387,15 +29643,18 @@ index 19c82bf..28458db 100644
      out += "    vec4 vtx_quat = GetVertexQuaternion(vtx);\n";
      out += "    normquat = mix(vtx_quat, -vtx_quat, bvec4(quats_opposite));\n\n";
 diff --git a/src/video_core/shader/generator/pica_fs_config.cpp b/src/video_core/shader/generator/pica_fs_config.cpp
-index 537b9be..47f3e06 100644
+index 537b9be..809ee82 100644
 --- a/src/video_core/shader/generator/pica_fs_config.cpp
 +++ b/src/video_core/shader/generator/pica_fs_config.cpp
-@@ -2,33 +2,122 @@
+@@ -2,33 +2,125 @@
  // Licensed under GPLv3 or any later version
  // Refer to the LICENSE.txt file included.
  
 +#include <algorithm>
++#include <cmath>
 +#include <cstring>
++#include <optional>
++#include <utility>
 +#include "video_core/pica_types.h"
  #include "video_core/shader/generator/pica_fs_config.h"
  
@@ -28410,14 +29669,13 @@ index 537b9be..47f3e06 100644
 -    alpha_test_func.Assign(output_merger.alpha_test.enable
 -                               ? output_merger.alpha_test.func.Value()
 -                               : Pica::FramebufferRegs::CompareFunc::Always);
--
--    alphablend_enable.Assign(output_merger.alphablend_enable);
--    requested_logic_op = output_merger.logic_op;
 +    alpha_test_func.Assign(
 +        ((overrides & FSOverride::AlphaTestAlways) != 0 || !output_merger.alpha_test.enable)
 +            ? Pica::FramebufferRegs::CompareFunc::Always
 +            : output_merger.alpha_test.func.Value());
-+
+ 
+-    alphablend_enable.Assign(output_merger.alphablend_enable);
+-    requested_logic_op = output_merger.logic_op;
 +    const bool hw_blend_enable = output_merger.alphablend_enable != 0;
 +    custom_depth_map.Assign(IsCustomDepthMap(regs));
 +
@@ -28477,7 +29735,11 @@ index 537b9be..47f3e06 100644
      logic_op.Assign(Pica::FramebufferRegs::LogicOp::Copy);
 +    requested_logic_op = (hw_blend_enable || no_color_out) ? Pica::FramebufferRegs::LogicOp::Copy
 +                                                           : output_merger.logic_op.Value();
-+
+ 
+-    if (alphablend_enable) {
+-        requested_rgb_blend.eq = output_merger.alpha_blending.blend_equation_rgb.Value();
+-        requested_rgb_blend.src_factor = output_merger.alpha_blending.factor_source_rgb;
+-        requested_rgb_blend.dst_factor = output_merger.alpha_blending.factor_dest_rgb;
 +    bool needs_minmax = false;
 +    if (hw_blend_enable && !no_color_out) {
 +        if ((eff_color_mask & 0x7u) != 0) {
@@ -28491,11 +29753,6 @@ index 537b9be..47f3e06 100644
 +            }
 +        }
  
--    if (alphablend_enable) {
--        requested_rgb_blend.eq = output_merger.alpha_blending.blend_equation_rgb.Value();
--        requested_rgb_blend.src_factor = output_merger.alpha_blending.factor_source_rgb;
--        requested_rgb_blend.dst_factor = output_merger.alpha_blending.factor_dest_rgb;
--
 -        requested_alpha_blend.eq = output_merger.alpha_blending.blend_equation_a.Value();
 -        requested_alpha_blend.src_factor = output_merger.alpha_blending.factor_source_a;
 -        requested_alpha_blend.dst_factor = output_merger.alpha_blending.factor_dest_a;
@@ -28528,7 +29785,7 @@ index 537b9be..47f3e06 100644
  }
  
  void FramebufferConfig::ApplyProfile(const Profile& profile) {
-@@ -56,19 +145,101 @@ void FramebufferConfig::ApplyProfile(const Profile& profile) {
+@@ -56,19 +148,101 @@ void FramebufferConfig::ApplyProfile(const Profile& profile) {
      }
  }
  
@@ -28634,7 +29891,7 @@ index 537b9be..47f3e06 100644
  
          texture_border_color[tex_index].enable_s.Assign(false);
          texture_border_color[tex_index].enable_t.Assign(false);
-@@ -76,16 +247,50 @@ TextureConfig::TextureConfig(const Pica::TexturingRegs& regs) {
+@@ -76,16 +250,50 @@ TextureConfig::TextureConfig(const Pica::TexturingRegs& regs) {
  
      const auto& stages = regs.GetTevStages();
      for (std::size_t i = 0; i < tev_stages.size(); i++) {
@@ -28694,7 +29951,7 @@ index 537b9be..47f3e06 100644
      }
  }
  
-@@ -115,19 +320,18 @@ LightConfig::LightConfig(const Pica::LightingRegs& regs) {
+@@ -115,19 +323,18 @@ LightConfig::LightConfig(const Pica::LightingRegs& regs) {
      enable_primary_alpha.Assign(regs.config0.enable_primary_alpha);
      enable_secondary_alpha.Assign(regs.config0.enable_secondary_alpha);
      bump_mode.Assign(regs.config0.bump_mode);
@@ -28724,7 +29981,7 @@ index 537b9be..47f3e06 100644
      for (u32 light_index = 0; light_index <= regs.max_light_index; ++light_index) {
          const u32 num = regs.light_enable.GetNum(light_index);
          const auto& light = regs.light[num];
-@@ -137,53 +341,86 @@ LightConfig::LightConfig(const Pica::LightingRegs& regs) {
+@@ -137,53 +344,86 @@ LightConfig::LightConfig(const Pica::LightingRegs& regs) {
          lights[light_index].geometric_factor_0.Assign(light.config.geometric_factor_0 != 0);
          lights[light_index].geometric_factor_1.Assign(light.config.geometric_factor_1 != 0);
          lights[light_index].dist_atten_enable.Assign(!regs.IsDistAttenDisabled(num));
@@ -28736,8 +29993,10 @@ index 537b9be..47f3e06 100644
 +        lights[light_index].shadow_enable.Assign(shadow_on);
 +        any_spot_atten |= spot_on;
 +        any_light_shadow |= shadow_on;
-+    }
-+
+     }
+ 
+-    lut_d0.enable.Assign(regs.config1.disable_lut_d0 == 0);
+-    if (lut_d0.enable) {
 +    if (regs.config0.enable_shadow != 0) {
 +        const bool sh_primary = regs.config0.shadow_primary != 0 && any_light_shadow;
 +        const bool sh_secondary = regs.config0.shadow_secondary != 0 && any_light_shadow;
@@ -28756,10 +30015,8 @@ index 537b9be..47f3e06 100644
 +        for (u32 light_index = 0; light_index <= regs.max_light_index; ++light_index) {
 +            lights[light_index].shadow_enable.Assign(0);
 +        }
-     }
- 
--    lut_d0.enable.Assign(regs.config1.disable_lut_d0 == 0);
--    if (lut_d0.enable) {
++    }
++
 +    using Sampler = Pica::LightingRegs::LightingSampler;
 +    if (regs.config1.disable_lut_d0 == 0 &&
 +        Pica::LightingRegs::IsLightingSamplerSupported(config, Sampler::Distribution0)) {
@@ -28830,7 +30087,7 @@ index 537b9be..47f3e06 100644
          lut_rb.abs_input.Assign(regs.abs_lut_input.disable_rb == 0);
          lut_rb.type.Assign(regs.lut_input.rb.Value());
          lut_rb.SetScale(regs.lut_scale.GetScale(regs.lut_scale.rb));
-@@ -200,23 +437,420 @@ ProcTexConfig::ProcTexConfig(const Pica::TexturingRegs& regs) {
+@@ -200,23 +440,1003 @@ ProcTexConfig::ProcTexConfig(const Pica::TexturingRegs& regs) {
      u_clamp.Assign(regs.proctex.u_clamp);
      v_clamp.Assign(regs.proctex.v_clamp);
      color_combiner.Assign(regs.proctex.color_combiner);
@@ -28885,6 +30142,7 @@ index 537b9be..47f3e06 100644
 +    bool uses_secondary_frag_rgb = false;
 +    bool uses_primary_frag_alpha = false;
 +    bool uses_secondary_frag_alpha = false;
++    bool tex0_disabled_referenced = false;
 +    u32 used_tex_units = 0;
 +    s32 last_buffer_reader = -1;
 +    u32 live_buffer_mask = 0;
@@ -28893,21 +30151,29 @@ index 537b9be..47f3e06 100644
 +    const auto mark_source = [&](Source source, bool reads_alpha, s32 stage_index) {
 +        switch (source) {
 +        case Source::PrimaryFragmentColor:
-+            if (reads_alpha) {
-+                uses_primary_frag_alpha = true;
-+            } else {
-+                uses_primary_frag_rgb = true;
++            if (lighting.enable) {
++                if (reads_alpha) {
++                    uses_primary_frag_alpha = true;
++                } else {
++                    uses_primary_frag_rgb = true;
++                }
 +            }
 +            break;
 +        case Source::SecondaryFragmentColor:
-+            if (reads_alpha) {
-+                uses_secondary_frag_alpha = true;
-+            } else {
-+                uses_secondary_frag_rgb = true;
++            if (lighting.enable) {
++                if (reads_alpha) {
++                    uses_secondary_frag_alpha = true;
++                } else if (lighting.src_num > 0) {
++                    uses_secondary_frag_rgb = true;
++                }
 +            }
 +            break;
 +        case Source::Texture0:
-+            used_tex_units |= 1u << 0;
++            if (texture.texture0_type == Pica::TexturingRegs::TextureConfig::Disabled) {
++                tex0_disabled_referenced = true;
++            } else {
++                used_tex_units |= 1u << 0;
++            }
 +            break;
 +        case Source::Texture1:
 +            used_tex_units |= 1u << 1;
@@ -28916,7 +30182,9 @@ index 537b9be..47f3e06 100644
 +            used_tex_units |= 1u << 2;
 +            break;
 +        case Source::Texture3:
-+            used_tex_units |= 1u << 3;
++            if (proctex.enable) {
++                used_tex_units |= 1u << 3;
++            }
 +            break;
 +        case Source::PreviousBuffer:
 +            last_buffer_reader = std::max(last_buffer_reader, stage_index);
@@ -28932,6 +30200,576 @@ index 537b9be..47f3e06 100644
 +    }
 +
 +    if (framebuffer.alpha_test_func != Pica::FramebufferRegs::CompareFunc::Never) {
++        // RewindBox: forward compile-time uniform-constant propagation and canonicalization
++        // before backward liveness (SPIR-V-compatible shaders). Folds identity/annihilator TEV
++        // stages (e.g. Add(Prev, SecFrag==0), Modulate(Prev.a, PrimFrag.a==1)), resolves stage-0
++        // Previous->source3, and canonicalizes commutative operand order to collapse duplicate FS
++        // modules/PSOs, drop dead textures/lighting, and avoid stealing final_rgb/alpha_stage.
++        if (spirv_compatible) {
++            const bool lighting_can_fresnel =
++                lighting.enable && lighting.src_num > 0 && lighting.lut_fr.enable &&
++                Pica::LightingRegs::IsLightingSamplerSupported(
++                    lighting.config, Pica::LightingRegs::LightingSampler::Fresnel);
++            const bool lighting_can_shadow_alpha =
++                lighting.enable && lighting.enable_shadow && lighting.shadow_alpha;
++            const bool prim_alpha_dynamic = lighting.enable && lighting.enable_primary_alpha &&
++                                            (lighting_can_fresnel || lighting_can_shadow_alpha);
++            const bool sec_alpha_dynamic = lighting.enable && lighting.enable_secondary_alpha &&
++                                           (lighting_can_fresnel || lighting_can_shadow_alpha);
++            const std::optional<f32> prim_rgb_const =
++                lighting.enable ? std::nullopt : std::optional<f32>{0.f};
++            const std::optional<f32> sec_rgb_const =
++                (lighting.enable && lighting.src_num > 0) ? std::nullopt : std::optional<f32>{0.f};
++            const std::optional<f32> prim_a_const =
++                !lighting.enable ? std::optional<f32>{0.f}
++                                 : (prim_alpha_dynamic ? std::nullopt : std::optional<f32>{1.f});
++            const std::optional<f32> sec_a_const =
++                !lighting.enable ? std::optional<f32>{0.f}
++                                 : (sec_alpha_dynamic ? std::nullopt : std::optional<f32>{1.f});
++            const bool tex0_disabled =
++                texture.texture0_type == Pica::TexturingRegs::TextureConfig::Disabled;
++
++            const auto is_unit_range = [](Source src) {
++                return src == Source::PrimaryColor || src == Source::Previous ||
++                       src == Source::PreviousBuffer || src == Source::Constant ||
++                       src == Source::PrimaryFragmentColor ||
++                       src == Source::SecondaryFragmentColor || src == Source::Texture0 ||
++                       src == Source::Texture1 || src == Source::Texture2;
++            };
++            const auto color_mod_rank = [](ColorMod m) -> u32 {
++                switch (m) {
++                case ColorMod::SourceColor:
++                    return 0;
++                case ColorMod::OneMinusSourceColor:
++                    return 1;
++                case ColorMod::SourceRed:
++                    return 2;
++                case ColorMod::OneMinusSourceRed:
++                    return 3;
++                case ColorMod::SourceGreen:
++                    return 4;
++                case ColorMod::OneMinusSourceGreen:
++                    return 5;
++                case ColorMod::SourceBlue:
++                    return 6;
++                case ColorMod::OneMinusSourceBlue:
++                    return 7;
++                case ColorMod::SourceAlpha:
++                    return 8;
++                case ColorMod::OneMinusSourceAlpha:
++                    return 9;
++                default:
++                    return 10;
++                }
++            };
++            const auto alpha_mod_rank = [](AlphaMod m) -> u32 {
++                switch (m) {
++                case AlphaMod::SourceAlpha:
++                    return 0;
++                case AlphaMod::OneMinusSourceAlpha:
++                    return 1;
++                case AlphaMod::SourceRed:
++                    return 2;
++                case AlphaMod::OneMinusSourceRed:
++                    return 3;
++                case AlphaMod::SourceGreen:
++                    return 4;
++                case AlphaMod::OneMinusSourceGreen:
++                    return 5;
++                case AlphaMod::SourceBlue:
++                    return 6;
++                case AlphaMod::OneMinusSourceBlue:
++                    return 7;
++                default:
++                    return 10;
++                }
++            };
++            const auto is_commutative_pair = [](Operation op) {
++                return op == Operation::Modulate || op == Operation::Add ||
++                       op == Operation::AddSigned || op == Operation::MultiplyThenAdd ||
++                       op == Operation::AddThenMultiply || op == Operation::Dot3_RGB ||
++                       op == Operation::Dot3_RGBA;
++            };
++            const auto eval_const_op = [](Operation op, f32 v1, f32 v2, f32 v3, u32 mult) -> f32 {
++                f32 res = 0.f;
++                switch (op) {
++                case Operation::Replace:
++                    res = v1;
++                    break;
++                case Operation::Modulate:
++                    res = v1 * v2;
++                    break;
++                case Operation::Add:
++                    res = v1 + v2;
++                    break;
++                case Operation::AddSigned:
++                    res = v1 + v2 - 0.5f;
++                    break;
++                case Operation::Lerp:
++                    res = v2 * (1.f - v3) + v1 * v3;
++                    break;
++                case Operation::Subtract:
++                    res = v1 - v2;
++                    break;
++                case Operation::MultiplyThenAdd:
++                    res = v1 * v2 + v3;
++                    break;
++                case Operation::AddThenMultiply:
++                    res = std::min(v1 + v2, 1.f) * v3;
++                    break;
++                default:
++                    res = 0.f;
++                    break;
++                }
++                res = std::clamp(res, 0.f, 1.f);
++                res = std::nearbyint(res * 255.f) * (1.f / 255.f);
++                if (mult != 1) {
++                    res = std::clamp(res * static_cast<f32>(mult), 0.f, 1.f);
++                }
++                return res;
++            };
++            const auto is_zero = [](const std::optional<f32>& v) {
++                return v.has_value() && *v == 0.f;
++            };
++            const auto is_one = [](const std::optional<f32>& v) {
++                return v.has_value() && *v == 1.f;
++            };
++
++            std::optional<f32> cur_rgb_const{0.f};
++            std::optional<f32> cur_a_const{0.f};
++            std::optional<f32> buf_rgb_const{0.f};
++            std::optional<f32> buf_a_const{0.f};
++            std::optional<f32> next_buf_rgb_const{};
++            std::optional<f32> next_buf_a_const{};
++
++            const auto get_src_const = [&](Source src, bool reads_alpha,
++                                           std::size_t stage_idx) -> std::optional<f32> {
++                switch (src) {
++                case Source::PrimaryFragmentColor:
++                    return reads_alpha ? prim_a_const : prim_rgb_const;
++                case Source::SecondaryFragmentColor:
++                    return reads_alpha ? sec_a_const : sec_rgb_const;
++                case Source::Texture0:
++                    return tex0_disabled ? std::optional<f32>{0.f} : std::nullopt;
++                case Source::Texture3:
++                    return !proctex.enable ? std::optional<f32>{0.f} : std::nullopt;
++                case Source::PreviousBuffer:
++                    return reads_alpha ? buf_a_const : buf_rgb_const;
++                case Source::Previous:
++                    if (stage_idx == 0) {
++                        return std::nullopt;
++                    }
++                    return reads_alpha ? cur_a_const : cur_rgb_const;
++                default:
++                    return std::nullopt;
++                }
++            };
++            const auto get_cmod_const = [&](ColorMod mod, Source src,
++                                            std::size_t stage_idx) -> std::optional<f32> {
++                const bool reads_alpha = color_mod_reads_alpha(mod);
++                const bool invert = mod == ColorMod::OneMinusSourceColor ||
++                                    mod == ColorMod::OneMinusSourceAlpha ||
++                                    mod == ColorMod::OneMinusSourceRed ||
++                                    mod == ColorMod::OneMinusSourceGreen ||
++                                    mod == ColorMod::OneMinusSourceBlue;
++                const auto base = get_src_const(src, reads_alpha, stage_idx);
++                if (!base.has_value()) {
++                    return std::nullopt;
++                }
++                return invert ? (1.f - *base) : *base;
++            };
++            const auto get_amod_const = [&](AlphaMod mod, Source src,
++                                            std::size_t stage_idx) -> std::optional<f32> {
++                const bool reads_alpha = alpha_mod_reads_alpha(mod);
++                const bool invert = mod == AlphaMod::OneMinusSourceAlpha ||
++                                    mod == AlphaMod::OneMinusSourceRed ||
++                                    mod == AlphaMod::OneMinusSourceGreen ||
++                                    mod == AlphaMod::OneMinusSourceBlue;
++                const auto base = get_src_const(src, reads_alpha, stage_idx);
++                if (!base.has_value()) {
++                    return std::nullopt;
++                }
++                return invert ? (1.f - *base) : *base;
++            };
++            const auto pick_zero_source = [&](std::size_t stage_idx) -> std::optional<Source> {
++                if (!proctex.enable) {
++                    return Source::Texture3;
++                }
++                if (!lighting.enable) {
++                    return Source::PrimaryFragmentColor;
++                }
++                if (tex0_disabled) {
++                    return Source::Texture0;
++                }
++                if (stage_idx == 0) {
++                    return Source::PreviousBuffer;
++                }
++                return std::nullopt;
++            };
++
++            for (std::size_t i = 0; i < texture.tev_stages.size(); ++i) {
++                Stage s = texture.tev_stages[i];
++                bool modified = false;
++
++                // Canonicalize stage-0 Previous->source3 when source3 != Previous.
++                if (i == 0) {
++                    const u32 cn = TevOpNumSources(s.color_op);
++                    if (s.color_source3 != Source::Previous) {
++                        bool resolved_any = false;
++                        if (s.color_source1 == Source::Previous) {
++                            s.color_source1.Assign(s.color_source3.Value());
++                            resolved_any = true;
++                        }
++                        if (cn >= 2 && s.color_source2 == Source::Previous) {
++                            s.color_source2.Assign(s.color_source3.Value());
++                            resolved_any = true;
++                        }
++                        if (resolved_any && cn < 3) {
++                            s.color_source3.Assign(Source::PrimaryColor);
++                        }
++                        modified |= resolved_any;
++                    }
++                    if (s.color_op != Operation::Dot3_RGBA) {
++                        const u32 an = TevOpNumSources(s.alpha_op);
++                        if (s.alpha_source3 != Source::Previous) {
++                            bool resolved_any = false;
++                            if (s.alpha_source1 == Source::Previous) {
++                                s.alpha_source1.Assign(s.alpha_source3.Value());
++                                resolved_any = true;
++                            }
++                            if (an >= 2 && s.alpha_source2 == Source::Previous) {
++                                s.alpha_source2.Assign(s.alpha_source3.Value());
++                                resolved_any = true;
++                            }
++                            if (resolved_any && an < 3) {
++                                s.alpha_source3.Assign(Source::PrimaryColor);
++                            }
++                            modified |= resolved_any;
++                        }
++                    }
++                }
++
++                // Forward constant evaluation + fold for color channel.
++                std::optional<f32> next_rgb_const{};
++                if (s.color_op != Operation::Dot3_RGB && s.color_op != Operation::Dot3_RGBA) {
++                    const u32 cn = TevOpNumSources(s.color_op);
++                    const u32 cm = s.GetColorMultiplier();
++                    const Source r1 =
++                        (i == 0 && s.color_source1 == Source::Previous) ? s.color_source3.Value()
++                                                                        : s.color_source1.Value();
++                    const Source r2 =
++                        (i == 0 && s.color_source2 == Source::Previous) ? s.color_source3.Value()
++                                                                        : s.color_source2.Value();
++                    const Source r3 = s.color_source3.Value();
++                    const auto c1 = get_cmod_const(s.color_modifier1, r1, i);
++                    const auto c2 =
++                        cn >= 2 ? get_cmod_const(s.color_modifier2, r2, i) : std::nullopt;
++                    const auto c3 =
++                        cn >= 3 ? get_cmod_const(s.color_modifier3, r3, i) : std::nullopt;
++
++                    std::optional<f32> folded_const;
++                    s32 folded_pass_idx = -1;
++                    if (c1.has_value() && (cn < 2 || c2.has_value()) &&
++                        (cn < 3 || c3.has_value())) {
++                        const f32 res = eval_const_op(s.color_op, *c1, cn >= 2 ? *c2 : 0.f,
++                                                      cn >= 3 ? *c3 : 0.f, cm);
++                        next_rgb_const = res;
++                        if (res == 0.f || res == 1.f) {
++                            folded_const = res;
++                        }
++                    } else {
++                        switch (s.color_op) {
++                        case Operation::Modulate:
++                            if (is_zero(c1) || is_zero(c2)) {
++                                folded_const = 0.f;
++                            } else if (is_one(c2) && is_unit_range(r1)) {
++                                folded_pass_idx = 0;
++                            } else if (is_one(c1) && is_unit_range(r2)) {
++                                folded_pass_idx = 1;
++                            }
++                            break;
++                        case Operation::Add:
++                            if ((is_one(c1) && is_unit_range(r2)) ||
++                                (is_one(c2) && is_unit_range(r1))) {
++                                folded_const = 1.f;
++                            } else if (is_zero(c2) && is_unit_range(r1)) {
++                                folded_pass_idx = 0;
++                            } else if (is_zero(c1) && is_unit_range(r2)) {
++                                folded_pass_idx = 1;
++                            }
++                            break;
++                        case Operation::Subtract:
++                            if ((is_zero(c1) && is_unit_range(r2)) ||
++                                (is_one(c2) && is_unit_range(r1))) {
++                                folded_const = 0.f;
++                            } else if (is_zero(c2) && is_unit_range(r1)) {
++                                folded_pass_idx = 0;
++                            }
++                            break;
++                        case Operation::Lerp:
++                            if (is_one(c3) && is_unit_range(r1)) {
++                                folded_pass_idx = 0;
++                            } else if (is_zero(c3) && is_unit_range(r2)) {
++                                folded_pass_idx = 1;
++                            }
++                            break;
++                        case Operation::MultiplyThenAdd:
++                            if (is_one(c3) && is_unit_range(r1) && is_unit_range(r2)) {
++                                folded_const = 1.f;
++                            } else if ((is_zero(c1) || is_zero(c2)) && is_unit_range(r3)) {
++                                folded_pass_idx = 2;
++                            } else if (is_zero(c3) && is_one(c2) && is_unit_range(r1)) {
++                                folded_pass_idx = 0;
++                            } else if (is_zero(c3) && is_one(c1) && is_unit_range(r2)) {
++                                folded_pass_idx = 1;
++                            }
++                            break;
++                        case Operation::AddThenMultiply:
++                            if (is_zero(c3) || (is_zero(c1) && is_zero(c2))) {
++                                folded_const = 0.f;
++                            } else if (is_one(c3) && is_zero(c2) && is_unit_range(r1)) {
++                                folded_pass_idx = 0;
++                            } else if (is_one(c3) && is_zero(c1) && is_unit_range(r2)) {
++                                folded_pass_idx = 1;
++                            } else if (((is_one(c1) && is_unit_range(r2)) ||
++                                        (is_one(c2) && is_unit_range(r1))) &&
++                                       is_unit_range(r3)) {
++                                folded_pass_idx = 2;
++                            }
++                            break;
++                        default:
++                            break;
++                        }
++                        if (folded_const.has_value()) {
++                            next_rgb_const = *folded_const;
++                        }
++                    }
++
++                    if (folded_const.has_value()) {
++                        if (const auto zero_src = pick_zero_source(i); zero_src.has_value()) {
++                            s.color_op.Assign(Operation::Replace);
++                            s.color_source1.Assign(*zero_src);
++                            s.color_modifier1.Assign(*folded_const == 0.f
++                                                         ? ColorMod::SourceColor
++                                                         : ColorMod::OneMinusSourceColor);
++                            s.color_source2.Assign(Source::PrimaryColor);
++                            s.color_source3.Assign(Source::PrimaryColor);
++                            s.color_modifier2.Assign(ColorMod::SourceColor);
++                            s.color_modifier3.Assign(ColorMod::SourceColor);
++                            s.color_scale.Assign(0);
++                            modified = true;
++                        }
++                    } else if (folded_pass_idx >= 0) {
++                        const Source pass_src =
++                            folded_pass_idx == 0 ? r1 : (folded_pass_idx == 1 ? r2 : r3);
++                        const ColorMod pass_mod =
++                            folded_pass_idx == 0
++                                ? s.color_modifier1.Value()
++                                : (folded_pass_idx == 1 ? s.color_modifier2.Value()
++                                                        : s.color_modifier3.Value());
++                        if (!(i == 0 && pass_src == Source::Previous)) {
++                            s.color_op.Assign(Operation::Replace);
++                            s.color_source1.Assign(pass_src);
++                            s.color_modifier1.Assign(pass_mod);
++                            s.color_source2.Assign(Source::PrimaryColor);
++                            s.color_source3.Assign(Source::PrimaryColor);
++                            s.color_modifier2.Assign(ColorMod::SourceColor);
++                            s.color_modifier3.Assign(ColorMod::SourceColor);
++                            modified = true;
++                        }
++                    }
++                }
++
++                // Forward constant evaluation + fold for alpha channel.
++                std::optional<f32> next_a_const{};
++                if (s.color_op != Operation::Dot3_RGBA) {
++                    const u32 an = TevOpNumSources(s.alpha_op);
++                    const u32 am = s.GetAlphaMultiplier();
++                    const Source r1 =
++                        (i == 0 && s.alpha_source1 == Source::Previous) ? s.alpha_source3.Value()
++                                                                        : s.alpha_source1.Value();
++                    const Source r2 =
++                        (i == 0 && s.alpha_source2 == Source::Previous) ? s.alpha_source3.Value()
++                                                                        : s.alpha_source2.Value();
++                    const Source r3 = s.alpha_source3.Value();
++                    const auto c1 = get_amod_const(s.alpha_modifier1, r1, i);
++                    const auto c2 =
++                        an >= 2 ? get_amod_const(s.alpha_modifier2, r2, i) : std::nullopt;
++                    const auto c3 =
++                        an >= 3 ? get_amod_const(s.alpha_modifier3, r3, i) : std::nullopt;
++
++                    std::optional<f32> folded_const;
++                    s32 folded_pass_idx = -1;
++                    if (c1.has_value() && (an < 2 || c2.has_value()) &&
++                        (an < 3 || c3.has_value())) {
++                        const f32 res = eval_const_op(s.alpha_op, *c1, an >= 2 ? *c2 : 0.f,
++                                                      an >= 3 ? *c3 : 0.f, am);
++                        next_a_const = res;
++                        if (res == 0.f || res == 1.f) {
++                            folded_const = res;
++                        }
++                    } else {
++                        switch (s.alpha_op) {
++                        case Operation::Modulate:
++                            if (is_zero(c1) || is_zero(c2)) {
++                                folded_const = 0.f;
++                            } else if (is_one(c2) && is_unit_range(r1)) {
++                                folded_pass_idx = 0;
++                            } else if (is_one(c1) && is_unit_range(r2)) {
++                                folded_pass_idx = 1;
++                            }
++                            break;
++                        case Operation::Add:
++                            if ((is_one(c1) && is_unit_range(r2)) ||
++                                (is_one(c2) && is_unit_range(r1))) {
++                                folded_const = 1.f;
++                            } else if (is_zero(c2) && is_unit_range(r1)) {
++                                folded_pass_idx = 0;
++                            } else if (is_zero(c1) && is_unit_range(r2)) {
++                                folded_pass_idx = 1;
++                            }
++                            break;
++                        case Operation::Subtract:
++                            if ((is_zero(c1) && is_unit_range(r2)) ||
++                                (is_one(c2) && is_unit_range(r1))) {
++                                folded_const = 0.f;
++                            } else if (is_zero(c2) && is_unit_range(r1)) {
++                                folded_pass_idx = 0;
++                            }
++                            break;
++                        case Operation::Lerp:
++                            if (is_one(c3) && is_unit_range(r1)) {
++                                folded_pass_idx = 0;
++                            } else if (is_zero(c3) && is_unit_range(r2)) {
++                                folded_pass_idx = 1;
++                            }
++                            break;
++                        case Operation::MultiplyThenAdd:
++                            if (is_one(c3) && is_unit_range(r1) && is_unit_range(r2)) {
++                                folded_const = 1.f;
++                            } else if ((is_zero(c1) || is_zero(c2)) && is_unit_range(r3)) {
++                                folded_pass_idx = 2;
++                            } else if (is_zero(c3) && is_one(c2) && is_unit_range(r1)) {
++                                folded_pass_idx = 0;
++                            } else if (is_zero(c3) && is_one(c1) && is_unit_range(r2)) {
++                                folded_pass_idx = 1;
++                            }
++                            break;
++                        case Operation::AddThenMultiply:
++                            if (is_zero(c3) || (is_zero(c1) && is_zero(c2))) {
++                                folded_const = 0.f;
++                            } else if (is_one(c3) && is_zero(c2) && is_unit_range(r1)) {
++                                folded_pass_idx = 0;
++                            } else if (is_one(c3) && is_zero(c1) && is_unit_range(r2)) {
++                                folded_pass_idx = 1;
++                            } else if (((is_one(c1) && is_unit_range(r2)) ||
++                                        (is_one(c2) && is_unit_range(r1))) &&
++                                       is_unit_range(r3)) {
++                                folded_pass_idx = 2;
++                            }
++                            break;
++                        default:
++                            break;
++                        }
++                        if (folded_const.has_value()) {
++                            next_a_const = *folded_const;
++                        }
++                    }
++
++                    if (folded_const.has_value()) {
++                        if (const auto zero_src = pick_zero_source(i); zero_src.has_value()) {
++                            s.alpha_op.Assign(Operation::Replace);
++                            s.alpha_source1.Assign(*zero_src);
++                            s.alpha_modifier1.Assign(*folded_const == 0.f
++                                                         ? AlphaMod::SourceAlpha
++                                                         : AlphaMod::OneMinusSourceAlpha);
++                            s.alpha_source2.Assign(Source::PrimaryColor);
++                            s.alpha_source3.Assign(Source::PrimaryColor);
++                            s.alpha_modifier2.Assign(AlphaMod::SourceAlpha);
++                            s.alpha_modifier3.Assign(AlphaMod::SourceAlpha);
++                            s.alpha_scale.Assign(0);
++                            modified = true;
++                        }
++                    } else if (folded_pass_idx >= 0) {
++                        const Source pass_src =
++                            folded_pass_idx == 0 ? r1 : (folded_pass_idx == 1 ? r2 : r3);
++                        const AlphaMod pass_mod =
++                            folded_pass_idx == 0
++                                ? s.alpha_modifier1.Value()
++                                : (folded_pass_idx == 1 ? s.alpha_modifier2.Value()
++                                                        : s.alpha_modifier3.Value());
++                        if (!(i == 0 && pass_src == Source::Previous)) {
++                            s.alpha_op.Assign(Operation::Replace);
++                            s.alpha_source1.Assign(pass_src);
++                            s.alpha_modifier1.Assign(pass_mod);
++                            s.alpha_source2.Assign(Source::PrimaryColor);
++                            s.alpha_source3.Assign(Source::PrimaryColor);
++                            s.alpha_modifier2.Assign(AlphaMod::SourceAlpha);
++                            s.alpha_modifier3.Assign(AlphaMod::SourceAlpha);
++                            modified = true;
++                        }
++                    }
++                }
++
++                // Canonicalize commutative operand order (preserving RGB/Alpha pairing for vec4).
++                if (is_commutative_pair(s.color_op)) {
++                    const u32 s1 = static_cast<u32>(s.color_source1.Value());
++                    const u32 s2 = static_cast<u32>(s.color_source2.Value());
++                    const u32 m1 = color_mod_rank(s.color_modifier1.Value());
++                    const u32 m2 = color_mod_rank(s.color_modifier2.Value());
++                    if (s1 > s2 || (s1 == s2 && m1 > m2)) {
++                        const Source tmp_s = s.color_source1.Value();
++                        const ColorMod tmp_m = s.color_modifier1.Value();
++                        s.color_source1.Assign(s.color_source2.Value());
++                        s.color_modifier1.Assign(s.color_modifier2.Value());
++                        s.color_source2.Assign(tmp_s);
++                        s.color_modifier2.Assign(tmp_m);
++                        modified = true;
++                    }
++                }
++                if (s.color_op != Operation::Dot3_RGBA && is_commutative_pair(s.alpha_op)) {
++                    const u32 s1 = static_cast<u32>(s.alpha_source1.Value());
++                    const u32 s2 = static_cast<u32>(s.alpha_source2.Value());
++                    const u32 m1 = alpha_mod_rank(s.alpha_modifier1.Value());
++                    const u32 m2 = alpha_mod_rank(s.alpha_modifier2.Value());
++                    if (s1 > s2 || (s1 == s2 && m1 > m2)) {
++                        const Source tmp_s = s.alpha_source1.Value();
++                        const AlphaMod tmp_m = s.alpha_modifier1.Value();
++                        s.alpha_source1.Assign(s.alpha_source2.Value());
++                        s.alpha_modifier1.Assign(s.alpha_modifier2.Value());
++                        s.alpha_source2.Assign(tmp_s);
++                        s.alpha_modifier2.Assign(tmp_m);
++                        modified = true;
++                    }
++                }
++
++                if (modified) {
++                    if (s.color_op == Operation::Dot3_RGBA) {
++                        s.sources_raw &= 0xFFFu;
++                        s.modifiers_raw &= 0xFFFu;
++                        s.ops_raw &= 0xFu;
++                    }
++                    texture.tev_stages[i].sources_raw = s.sources_raw & 0x0FFF0FFFu;
++                    texture.tev_stages[i].modifiers_raw = s.modifiers_raw & 0x007FFFFFu;
++                    texture.tev_stages[i].ops_raw = s.ops_raw & 0x000F000Fu;
++                    texture.tev_stages[i].scales_raw = s.scales_raw & 0x00030003u;
++                }
++
++                cur_rgb_const = next_rgb_const;
++                cur_a_const = next_a_const;
++                buf_rgb_const = next_buf_rgb_const;
++                buf_a_const = next_buf_a_const;
++                if (i < 4) {
++                    if (TevStageUpdatesCombinerBufferColor(static_cast<u32>(i))) {
++                        next_buf_rgb_const = cur_rgb_const;
++                    }
++                    if (TevStageUpdatesCombinerBufferAlpha(static_cast<u32>(i))) {
++                        next_buf_a_const = cur_a_const;
++                    }
++                }
++            }
++        }
++
 +        const bool out_color_used =
 +            !spirv_compatible ||
 +            (!framebuffer.color_out_unused &&
@@ -29238,7 +31076,9 @@ index 537b9be..47f3e06 100644
 +    texture.lod_free.Assign(texture.lod_free & (used_tex_units & 0x7u));
 +    texture.lod_single_level.Assign(texture.lod_single_level & (used_tex_units & 0x7u));
 +    if (!(used_tex_units & 1u)) {
-+        texture.texture0_type.Assign(Pica::TexturingRegs::TextureConfig::Texture2D);
++        if (!tex0_disabled_referenced) {
++            texture.texture0_type.Assign(Pica::TexturingRegs::TextureConfig::Texture2D);
++        }
 +        texture.shadow_texture_orthographic.Assign(0);
 +    }
 +    if (!(used_tex_units & (1u << 2))) {
@@ -29520,7 +31360,7 @@ index 7d01d71..75629bd 100644
      u32 b;
      alignas(16) std::array<Common::Vec4u, 4> i;
 diff --git a/src/video_core/shader/generator/spv_fs_shader_gen.cpp b/src/video_core/shader/generator/spv_fs_shader_gen.cpp
-index 62d878e..449d7d0 100644
+index 62d878e..6363688 100644
 --- a/src/video_core/shader/generator/spv_fs_shader_gen.cpp
 +++ b/src/video_core/shader/generator/spv_fs_shader_gen.cpp
 @@ -2,6 +2,9 @@
@@ -29533,7 +31373,7 @@ index 62d878e..449d7d0 100644
  #include <boost/container/small_vector.hpp>
  #include "video_core/shader/generator/pica_fs_config.h"
  #include "video_core/shader/generator/spv_fs_shader_gen.h"
-@@ -17,16 +20,542 @@ using TextureType = TexturingRegs::TextureConfig::TextureType;
+@@ -17,16 +20,558 @@ using TextureType = TexturingRegs::TextureConfig::TextureType;
  
  constexpr u32 SPIRV_VERSION_1_3 = 0x00010300;
  
@@ -29724,21 +31564,27 @@ index 62d878e..449d7d0 100644
 +        using Source = TevStageConfig::Source;
 +        switch (source) {
 +        case Source::PrimaryFragmentColor:
-+            if (reads_alpha) {
-+                uses_primary_fragment_alpha = true;
-+            } else {
-+                uses_primary_fragment_rgb = true;
++            if (config.lighting.enable) {
++                if (reads_alpha) {
++                    uses_primary_fragment_alpha = true;
++                } else {
++                    uses_primary_fragment_rgb = true;
++                }
 +            }
 +            break;
 +        case Source::SecondaryFragmentColor:
-+            if (reads_alpha) {
-+                uses_secondary_fragment_alpha = true;
-+            } else {
-+                uses_secondary_fragment_rgb = true;
++            if (config.lighting.enable) {
++                if (reads_alpha) {
++                    uses_secondary_fragment_alpha = true;
++                } else if (config.lighting.src_num > 0) {
++                    uses_secondary_fragment_rgb = true;
++                }
 +            }
 +            break;
 +        case Source::Texture0:
-+            used_tex_units |= 1u << 0;
++            if (config.texture.texture0_type != TextureType::Disabled) {
++                used_tex_units |= 1u << 0;
++            }
 +            break;
 +        case Source::Texture1:
 +            used_tex_units |= 1u << 1;
@@ -29747,7 +31593,9 @@ index 62d878e..449d7d0 100644
 +            used_tex_units |= 1u << 2;
 +            break;
 +        case Source::Texture3:
-+            used_tex_units |= 1u << 3;
++            if (config.proctex.enable) {
++                used_tex_units |= 1u << 3;
++            }
 +            break;
 +        case Source::PreviousBuffer:
 +            last_buffer_reader = std::max(last_buffer_reader, stage_index);
@@ -29937,24 +31785,32 @@ index 62d878e..449d7d0 100644
 +                                can_early_alpha = false;
 +                            }
 +                        } else if (srcs[k] == Source::PreviousBuffer) {
-+                            can_early_alpha = false;
 +                            if (reads_alpha) {
 +                                cur_buf_alpha_live = true;
 +                            } else {
 +                                cur_buf_rgb_live = true;
++                                if (i > 0) {
++                                    can_early_alpha = false;
++                                }
 +                            }
 +                        } else if (srcs[k] == Source::PrimaryFragmentColor) {
-+                            if (!reads_alpha || prim_alpha_dynamic) {
++                            if (config.lighting.enable && (!reads_alpha || prim_alpha_dynamic)) {
 +                                can_early_alpha = false;
 +                            }
 +                        } else if (srcs[k] == Source::SecondaryFragmentColor) {
-+                            if (!reads_alpha || sec_alpha_dynamic) {
++                            if (config.lighting.enable &&
++                                ((!reads_alpha && config.lighting.src_num > 0) ||
++                                 (reads_alpha && sec_alpha_dynamic))) {
 +                                can_early_alpha = false;
 +                            }
 +                        } else if (srcs[k] == Source::Texture3) {
-+                            can_early_alpha = false;
++                            if (config.proctex.enable) {
++                                can_early_alpha = false;
++                            }
 +                        } else if (srcs[k] == Source::Texture0) {
-+                            early_alpha_tex_mask |= 1u << 0;
++                            if (config.texture.texture0_type != TextureType::Disabled) {
++                                early_alpha_tex_mask |= 1u << 0;
++                            }
 +                        } else if (srcs[k] == Source::Texture1) {
 +                            early_alpha_tex_mask |= 1u << 1;
 +                        } else if (srcs[k] == Source::Texture2) {
@@ -30081,7 +31937,7 @@ index 62d878e..449d7d0 100644
      }
      DefineEntryPoint();
  }
-@@ -34,11 +563,21 @@ FragmentModule::FragmentModule(const FSConfig& config_, const Profile& profile_)
+@@ -34,11 +579,21 @@ FragmentModule::FragmentModule(const FSConfig& config_, const Profile& profile_)
  FragmentModule::~FragmentModule() = default;
  
  void FragmentModule::Generate() {
@@ -30106,7 +31962,7 @@ index 62d878e..449d7d0 100644
  
      // Do not do any sort of processing if it's obvious we're not going to pass the alpha test
      if (config.framebuffer.alpha_test_func == Pica::FramebufferRegs::CompareFunc::Never) {
-@@ -47,59 +586,115 @@ void FragmentModule::Generate() {
+@@ -47,59 +602,119 @@ void FragmentModule::Generate() {
          return;
      }
  
@@ -30132,6 +31988,10 @@ index 62d878e..449d7d0 100644
 +    combiner_alpha = {ConstColorF(0.f), 0.f};
 +
 +    if (early_alpha_test) {
++        if (init_buf_alpha_live) {
++            early_buf_alpha =
++                ToColor(Relax(GetShaderDataMember(f32_id, ConstS32(26), ConstS32(3))), 1);
++        }
 +        for (s32 index = 0; index < static_cast<s32>(config.texture.tev_stages.size()); ++index) {
 +            if (stage_alpha_live[index]) {
 +                combiner_alpha = ComputeStageAlpha(index);
@@ -30259,7 +32119,7 @@ index 62d878e..449d7d0 100644
      }
  
      // Write output color
-@@ -110,26 +705,39 @@ void FragmentModule::Generate() {
+@@ -110,26 +725,39 @@ void FragmentModule::Generate() {
  
  void FragmentModule::WriteDepth() {
      const Id input_pointer_id{TypePointer(spv::StorageClass::Input, f32_id)};
@@ -30304,7 +32164,7 @@ index 62d878e..449d7d0 100644
      const Id gl_frag_coord_xy{OpVectorShuffle(vec_ids.Get(2), gl_frag_coord, gl_frag_coord, 0, 1)};
  
      const Id scissor_x1{GetShaderDataMember(i32_id, ConstS32(6))};
-@@ -165,7 +773,7 @@ void FragmentModule::WriteFog() {
+@@ -165,7 +793,7 @@ void FragmentModule::WriteFog() {
      // Get index into fog LUT
      Id fog_index{};
      if (config.texture.fog_flip) {
@@ -30313,7 +32173,7 @@ index 62d878e..449d7d0 100644
      } else {
          fog_index = OpFMul(f32_id, depth, ConstF32(128.f));
      }
-@@ -176,7 +784,7 @@ void FragmentModule::WriteFog() {
+@@ -176,7 +804,7 @@ void FragmentModule::WriteFog() {
      const Id fog_lut_offset{GetShaderDataMember(i32_id, ConstS32(10))};
      const Id coord{OpIAdd(i32_id, OpConvertFToS(i32_id, fog_i), fog_lut_offset)};
      if (!Sirit::ValidId(texture_buffer_lut_lf)) {
@@ -30322,7 +32182,7 @@ index 62d878e..449d7d0 100644
      }
      const Id fog_lut_entry_rgba{OpImageFetch(vec_ids.Get(4), texture_buffer_lut_lf, coord)};
      const Id fog_lut_r{OpCompositeExtract(f32_id, fog_lut_entry_rgba, 0)};
-@@ -185,13 +793,18 @@ void FragmentModule::WriteFog() {
+@@ -185,13 +813,18 @@ void FragmentModule::WriteFog() {
      fog_factor = OpFClamp(f32_id, fog_factor, ConstF32(0.f), ConstF32(1.f));
  
      // Blend the fog
@@ -30347,7 +32207,7 @@ index 62d878e..449d7d0 100644
  }
  
  void FragmentModule::WriteGas() {
-@@ -207,493 +820,1657 @@ void FragmentModule::WriteGas() {
+@@ -207,493 +840,1657 @@ void FragmentModule::WriteGas() {
  }
  
  void FragmentModule::WriteLighting() {
@@ -31457,7 +33317,11 @@ index 62d878e..449d7d0 100644
 +            std::nullopt};
 +    }
 +}
-+
+ 
+-        // Compute primary fragment color (diffuse lighting) function
+-        Id diffuse_sum_rgb{OpFAdd(vec_ids.Get(3), diffuse_mul_dot, light_ambient)};
+-        diffuse_sum_rgb = OpVectorTimesScalar(vec_ids.Get(3), diffuse_sum_rgb, dist_atten);
+-        diffuse_sum_rgb = OpVectorTimesScalar(vec_ids.Get(3), diffuse_sum_rgb, spot_atten);
 +FragmentModule::AlphaVal FragmentModule::ComputeStageAlpha(s32 index) {
 +    const TexturingRegs::TevStageConfig stage = config.texture.tev_stages[index];
 +    using Operation = TevStageConfig::Operation;
@@ -31472,11 +33336,7 @@ index 62d878e..449d7d0 100644
 +    if (alpha_passthrough) {
 +        return GetCombinerAlpha();
 +    }
- 
--        // Compute primary fragment color (diffuse lighting) function
--        Id diffuse_sum_rgb{OpFAdd(vec_ids.Get(3), diffuse_mul_dot, light_ambient)};
--        diffuse_sum_rgb = OpVectorTimesScalar(vec_ids.Get(3), diffuse_sum_rgb, dist_atten);
--        diffuse_sum_rgb = OpVectorTimesScalar(vec_ids.Get(3), diffuse_sum_rgb, spot_atten);
++
 +    const auto resolve_src = [&](Source src, Source src3) {
 +        return (index == 0 && src == Source::Previous) ? src3 : src;
 +    };
@@ -31642,7 +33502,7 @@ index 62d878e..449d7d0 100644
 +            folded_pass_idx = 0;
 +        } else if (is_const_zero(c1) && IsUnitRangeSource(resolved_a2)) {
 +            folded_pass_idx = 1;
-+        }
+         }
 +        break;
 +    case Operation::Subtract:
 +        if ((is_const_zero(c1) && IsUnitRangeSource(resolved_a2)) ||
@@ -31650,7 +33510,7 @@ index 62d878e..449d7d0 100644
 +            folded_const = 0.f;
 +        } else if (is_const_zero(c2) && IsUnitRangeSource(resolved_a1)) {
 +            folded_pass_idx = 0;
-         }
++        }
 +        break;
 +    case Operation::Lerp:
 +        if (is_const_one(c3) && IsUnitRangeSource(resolved_a1)) {
@@ -32429,7 +34289,7 @@ index 62d878e..449d7d0 100644
      }
  }
  
-@@ -735,9 +2512,19 @@ void FragmentModule::WriteAlphaTestCondition(FramebufferRegs::CompareFunc func)
+@@ -735,9 +2532,19 @@ void FragmentModule::WriteAlphaTestCondition(FramebufferRegs::CompareFunc func)
      case CompareFunc::LessThanOrEqual:
      case CompareFunc::GreaterThan:
      case CompareFunc::GreaterThanOrEqual: {
@@ -32452,7 +34312,7 @@ index 62d878e..449d7d0 100644
          const Id alphatest_ref{GetShaderDataMember(i32_id, ConstS32(1))};
          const Id alpha_comp_ref{compare(alpha_int, alphatest_ref)};
          const Id kill_label{OpLabel()};
-@@ -764,8 +2551,8 @@ Id FragmentModule::CompareShadow(Id pixel, Id z) {
+@@ -764,8 +2571,8 @@ Id FragmentModule::CompareShadow(Id pixel, Id z) {
  }
  
  Id FragmentModule::SampleShadow() {
@@ -32463,7 +34323,7 @@ index 62d878e..449d7d0 100644
      if (!config.texture.shadow_texture_orthographic) {
          const Id div{OpCompositeConstruct(vec_ids.Get(2), texcoord0_w, texcoord0_w)};
          texcoord0 = OpFDiv(vec_ids.Get(2), texcoord0, div);
-@@ -777,8 +2564,9 @@ Id FragmentModule::SampleShadow() {
+@@ -777,8 +2584,9 @@ Id FragmentModule::SampleShadow() {
                            OpISub(i32_id, OpConvertFToS(i32_id, abs_min_w), shadow_texture_bias))};
      const Id z{OpBitcast(u32_id, z_i32)};
  
@@ -32474,7 +34334,7 @@ index 62d878e..449d7d0 100644
      const Id px_size{OpImageQuerySizeLod(ivec_ids.Get(2), shadow_texture, ConstS32(0))};
      const Id coord{OpFma(vec_ids.Get(2), OpConvertSToF(vec_ids.Get(2), px_size), texcoord0,
                           ConstF32(-0.5f, -0.5f))};
-@@ -786,34 +2574,69 @@ Id FragmentModule::SampleShadow() {
+@@ -786,34 +2594,69 @@ Id FragmentModule::SampleShadow() {
      const Id f{OpFSub(vec_ids.Get(2), coord, coord_floor)};
      const Id i{OpConvertFToS(ivec_ids.Get(2), coord_floor)};
  
@@ -32558,7 +34418,7 @@ index 62d878e..449d7d0 100644
      const Id f_yy{OpVectorShuffle(vec_ids.Get(2), f, f, 1, 1)};
      const Id t{OpFMix(vec_ids.Get(2), s_xy, s_zw, f_yy)};
      const Id t_x{OpCompositeExtract(f32_id, t, 0)};
-@@ -824,6 +2647,10 @@ Id FragmentModule::SampleShadow() {
+@@ -824,6 +2667,10 @@ Id FragmentModule::SampleShadow() {
  }
  
  Id FragmentModule::AppendProcTexShiftOffset(Id v, ProcTexShift mode, ProcTexClamp clamp_mode) {
@@ -32569,7 +34429,7 @@ index 62d878e..449d7d0 100644
      const Id offset{clamp_mode == ProcTexClamp::MirroredRepeat ? ConstF32(1.f) : ConstF32(0.5f)};
      const Id v_i32{OpConvertFToS(i32_id, v)};
  
-@@ -835,8 +2662,6 @@ Id FragmentModule::AppendProcTexShiftOffset(Id v, ProcTexShift mode, ProcTexClam
+@@ -835,8 +2682,6 @@ Id FragmentModule::AppendProcTexShiftOffset(Id v, ProcTexShift mode, ProcTexClam
      };
  
      switch (mode) {
@@ -32578,7 +34438,7 @@ index 62d878e..449d7d0 100644
      case ProcTexShift::Odd:
          return shift(false);
      case ProcTexShift::Even:
-@@ -877,7 +2702,9 @@ Id FragmentModule::AppendProcTexClamp(Id var, ProcTexClamp mode) {
+@@ -877,7 +2722,9 @@ Id FragmentModule::AppendProcTexClamp(Id var, ProcTexClamp mode) {
  
  Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id v, Id offset) {
      const auto combined = [&]() -> Id {
@@ -32589,7 +34449,7 @@ index 62d878e..449d7d0 100644
          switch (combiner) {
          case ProcTexCombiner::U:
              return u;
-@@ -890,15 +2717,16 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
+@@ -890,15 +2737,16 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
          case TexturingRegs::ProcTexCombiner::Add:
              return OpFMul(f32_id, OpFAdd(f32_id, u, v), ConstF32(0.5f));
          case TexturingRegs::ProcTexCombiner::Add2:
@@ -32609,7 +34469,7 @@ index 62d878e..449d7d0 100644
              return OpFMin(f32_id, OpFMul(f32_id, r, ConstF32(0.5f)), ConstF32(1.f));
          }
          default:
-@@ -910,67 +2738,49 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
+@@ -910,67 +2758,49 @@ Id FragmentModule::AppendProcTexCombineAndMap(ProcTexCombiner combiner, Id u, Id
      return ProcTexLookupLUT(offset, combined);
  }
  
@@ -32710,7 +34570,7 @@ index 62d878e..449d7d0 100644
  
      // PICA's LOD formula for 2D textures.
      // This LOD formula is the same as the LOD lower limit defined in OpenGL.
-@@ -978,121 +2788,169 @@ void FragmentModule::DefineTexSampler(u32 texture_unit) {
+@@ -978,121 +2808,169 @@ void FragmentModule::DefineTexSampler(u32 texture_unit) {
      // (See OpenGL 4.6 spec, 8.14.1 - Scale Factor and Level-of-Detail)
      const auto sample_lod = [&](Id tex_id) {
          const Id sampled_image{OpLoad(TypeSampledImage(image2d_id), tex_id)};
@@ -32800,9 +34660,10 @@ index 62d878e..449d7d0 100644
          UNREACHABLE();
 -        break;
 +        return zero_vec;
-+    }
+     }
 +}
-+
+ 
+-    OpReturnValue(ret_val);
 +void FragmentModule::DefineTexSampler(u32 texture_unit) {
 +    const Id func_type{TypeFunction(vec_ids.Get(4))};
 +    sample_tex_unit_func[texture_unit] =
@@ -32851,9 +34712,8 @@ index 62d878e..449d7d0 100644
 +
 +            AddLabel(not_border_label);
 +        }
-     }
- 
--    OpReturnValue(ret_val);
++    }
++
 +    OpReturnValue(EmitTexSample(texture_unit, false));
      OpFunctionEnd();
  }
@@ -32945,7 +34805,7 @@ index 62d878e..449d7d0 100644
  
      // Generate noise
      if (config.proctex.noise_enable) {
-@@ -1103,13 +2961,61 @@ Id FragmentModule::ProcTexSampler() {
+@@ -1103,13 +2981,61 @@ Id FragmentModule::ProcTexSampler() {
          uv = OpFAbs(vec_ids.Get(2), uv);
      }
  
@@ -33014,7 +34874,7 @@ index 62d878e..449d7d0 100644
  
      // Combine and map
      const Id proctex_color_map_offset{GetShaderDataMember(i32_id, ConstS32(12))};
-@@ -1120,16 +3026,22 @@ Id FragmentModule::ProcTexSampler() {
+@@ -1120,16 +3046,22 @@ Id FragmentModule::ProcTexSampler() {
      switch (config.proctex.lut_filter) {
      case ProcTexFilter::Linear:
      case ProcTexFilter::Nearest: {
@@ -33038,7 +34898,7 @@ index 62d878e..449d7d0 100644
          const Id lod_i{OpConvertFToS(i32_id, lod)};
          const Id lod_f{OpFract(f32_id, lod)};
          const Id color1{SampleProcTexColor(lut_coord, lod_i)};
-@@ -1152,12 +3064,13 @@ Id FragmentModule::ProcTexSampler() {
+@@ -1152,12 +3084,13 @@ Id FragmentModule::ProcTexSampler() {
  Id FragmentModule::Byteround(Id variable_id, u32 size) {
      if (size > 1) {
          const Id scaled_vec_id{
@@ -33057,7 +34917,7 @@ index 62d878e..449d7d0 100644
      }
  }
  
-@@ -1167,7 +3080,7 @@ Id FragmentModule::ProcTexLookupLUT(Id offset, Id coord) {
+@@ -1167,7 +3100,7 @@ Id FragmentModule::ProcTexLookupLUT(Id offset, Id coord) {
      const Id index_f{OpFSub(f32_id, coord, index_i)};
      const Id p{OpIAdd(i32_id, OpConvertFToS(i32_id, index_i), offset)};
      if (!Sirit::ValidId(texture_buffer_lut_rg)) {
@@ -33066,7 +34926,7 @@ index 62d878e..449d7d0 100644
      }
      const Id entry{OpImageFetch(vec_ids.Get(4), texture_buffer_lut_rg, p)};
      const Id entry_r{OpCompositeExtract(f32_id, entry, 0)};
-@@ -1176,34 +3089,12 @@ Id FragmentModule::ProcTexLookupLUT(Id offset, Id coord) {
+@@ -1176,34 +3109,12 @@ Id FragmentModule::ProcTexLookupLUT(Id offset, Id coord) {
  };
  
  Id FragmentModule::ProcTexNoiseCoef(Id x) {
@@ -33107,7 +34967,7 @@ index 62d878e..449d7d0 100644
  
      const Id proctex_noise_f{GetShaderDataMember(vec_ids.Get(2), ConstS32(20))};
      const Id proctex_noise_p{GetShaderDataMember(vec_ids.Get(2), ConstS32(22))};
-@@ -1214,40 +3105,124 @@ Id FragmentModule::ProcTexNoiseCoef(Id x) {
+@@ -1214,40 +3125,124 @@ Id FragmentModule::ProcTexNoiseCoef(Id x) {
      const Id frac{OpFSub(vec_ids.Get(2), grid, point)};
      const Id frac_x{OpCompositeExtract(f32_id, frac, 0)};
      const Id frac_y{OpCompositeExtract(f32_id, frac, 1)};
@@ -33259,7 +35119,7 @@ index 62d878e..449d7d0 100644
      }
  
      const Id proctex_lut_offset{GetShaderDataMember(i32_id, ConstS32(14))};
-@@ -1256,7 +3231,8 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
+@@ -1256,7 +3251,8 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
      case ProcTexFilter::Linear:
      case ProcTexFilter::LinearMipmapLinear:
      case ProcTexFilter::LinearMipmapNearest: {
@@ -33269,7 +35129,7 @@ index 62d878e..449d7d0 100644
          const Id lut_index_f{OpFract(f32_id, lut_coord)};
          const Id proctex_diff_lut_offset{GetShaderDataMember(i32_id, ConstS32(15))};
          const Id p1{OpIAdd(i32_id, lut_index_i, proctex_lut_offset)};
-@@ -1269,7 +3245,9 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
+@@ -1269,7 +3265,9 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
      case ProcTexFilter::Nearest:
      case ProcTexFilter::NearestMipmapLinear:
      case ProcTexFilter::NearestMipmapNearest: {
@@ -33280,7 +35140,7 @@ index 62d878e..449d7d0 100644
          const Id lut_coord_rounded{OpConvertFToS(i32_id, OpRound(f32_id, lut_coord))};
          const Id p{OpIAdd(i32_id, lut_coord_rounded, proctex_lut_offset)};
          return OpImageFetch(vec_ids.Get(4), texture_buffer_lut_rgba, p);
-@@ -1279,15 +3257,15 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
+@@ -1279,15 +3277,15 @@ Id FragmentModule::SampleProcTexColor(Id lut_coord, Id level) {
      return Id{};
  }
  
@@ -33301,7 +35161,7 @@ index 62d878e..449d7d0 100644
      const Id coord{OpIAdd(i32_id, lut_offset, index)};
      const Id entry{OpImageFetch(vec_ids.Get(4), texture_buffer_lut_lf, coord)};
      const Id entry_r{OpCompositeExtract(f32_id, entry, 0)};
-@@ -1295,33 +3273,335 @@ Id FragmentModule::LookupLightingLUT(Id lut_index, Id index, Id delta) {
+@@ -1295,33 +3293,344 @@ Id FragmentModule::LookupLightingLUT(Id lut_index, Id index, Id delta) {
      return OpFma(f32_id, entry_g, delta, entry_r);
  }
  
@@ -33484,6 +35344,15 @@ index 62d878e..449d7d0 100644
 +        }
 +        return AlphaVal{Relax(OpCompositeExtract(ColorType(1), SampleTexUnitColor(3), 3)),
 +                        std::nullopt};
++    case Source::PreviousBuffer:
++        if (index == 0) {
++            return AlphaVal{ConstColorF(0.f), 0.f};
++        }
++        if (early_alpha_test && !early_alpha_done) {
++            return AlphaVal{early_buf_alpha, std::nullopt};
++        }
++        return AlphaVal{Relax(OpCompositeExtract(ColorType(1), combiner_buffer, 3)),
++                        std::nullopt};
 +    case Source::Previous:
 +        if (early_alpha_done) {
 +            return index > 0 ? early_stage_alpha[index - 1]
@@ -33644,7 +35513,7 @@ index 62d878e..449d7d0 100644
  }
  
  Id FragmentModule::AppendColorModifier(TevStageConfig::ColorModifier modifier,
-@@ -1329,80 +3609,122 @@ Id FragmentModule::AppendColorModifier(TevStageConfig::ColorModifier modifier,
+@@ -1329,80 +3638,122 @@ Id FragmentModule::AppendColorModifier(TevStageConfig::ColorModifier modifier,
      using Source = TevStageConfig::Source;
      using ColorModifier = TevStageConfig::ColorModifier;
      const TexturingRegs::TevStageConfig stage = config.texture.tev_stages[index];
@@ -33807,7 +35676,7 @@ index 62d878e..449d7d0 100644
      Id color{};
  
      switch (operation) {
-@@ -1410,47 +3732,67 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
+@@ -1410,47 +3761,67 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
          color = color_results_1;
          break;
      case Operation::Modulate:
@@ -33894,7 +35763,7 @@ index 62d878e..449d7d0 100644
      using Operation = TevStageConfig::Operation;
      Id color{};
  
-@@ -1459,34 +3801,50 @@ Id FragmentModule::AppendAlphaCombiner(TevStageConfig::Operation operation) {
+@@ -1459,34 +3830,50 @@ Id FragmentModule::AppendAlphaCombiner(TevStageConfig::Operation operation) {
          color = alpha_results_1;
          break;
      case Operation::Modulate:
@@ -33956,7 +35825,7 @@ index 62d878e..449d7d0 100644
  }
  
  void FragmentModule::DefineArithmeticTypes() {
-@@ -1503,32 +3861,181 @@ void FragmentModule::DefineArithmeticTypes() {
+@@ -1503,32 +3890,181 @@ void FragmentModule::DefineArithmeticTypes() {
          uvec_ids.ids[i] = Name(TypeVector(u32_id, size), fmt::format("uvec{}_id", size));
          bvec_ids.ids[i] = Name(TypeVector(bool_id, size), fmt::format("bvec{}_id", size));
      }
@@ -34152,7 +36021,7 @@ index 62d878e..449d7d0 100644
  }
  
  void FragmentModule::DefineUniformStructs() {
-@@ -1546,12 +4053,14 @@ void FragmentModule::DefineUniformStructs() {
+@@ -1546,12 +4082,14 @@ void FragmentModule::DefineUniformStructs() {
                     i32_id, i32_id, i32_id, i32_id, i32_id, i32_id, f32_id, i32_id,
                     lighting_lut_array_id, vec_ids.Get(3), vec_ids.Get(2), vec_ids.Get(2),
                     vec_ids.Get(2), vec_ids.Get(3), light_src_array_id, const_color_array_id,
@@ -34170,7 +36039,7 @@ index 62d878e..449d7d0 100644
  
      Decorate(lighting_lut_array_id, spv::Decoration::ArrayStride, 16u);
      Decorate(light_src_array_id, spv::Decoration::ArrayStride, 112u);
-@@ -1572,53 +4081,23 @@ void FragmentModule::DefineUniformStructs() {
+@@ -1572,53 +4110,23 @@ void FragmentModule::DefineUniformStructs() {
  }
  
  void FragmentModule::DefineInterface() {
@@ -34234,7 +36103,7 @@ index 62d878e..449d7d0 100644
  }
  
 diff --git a/src/video_core/shader/generator/spv_fs_shader_gen.h b/src/video_core/shader/generator/spv_fs_shader_gen.h
-index a1636bc..8d5d07d 100644
+index a1636bc..48c2113 100644
 --- a/src/video_core/shader/generator/spv_fs_shader_gen.h
 +++ b/src/video_core/shader/generator/spv_fs_shader_gen.h
 @@ -5,6 +5,8 @@
@@ -34522,7 +36391,7 @@ index a1636bc..8d5d07d 100644
  
      Id color_results_1{};
      Id color_results_2{};
-@@ -281,6 +448,33 @@ private:
+@@ -281,6 +448,34 @@ private:
      Id alpha_results_3{};
  
      Id sample_tex_unit_func[NUM_TEX_UNITS]{};
@@ -34546,6 +36415,7 @@ index a1636bc..8d5d07d 100644
 +    bool uses_secondary_fragment_alpha{};
 +    bool early_alpha_test{};
 +    bool early_alpha_done{};
++    Id early_buf_alpha{};
 +    std::array<AlphaVal, NUM_TEV_STAGES> early_stage_alpha{};
 +    u32 precompute_lod_mask{};
 +    std::array<Id, NUM_NON_PROC_TEX_UNITS> precomputed_tex_lod{};
