@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "9cc4bf88f4b0132f64897570c8a4076af26eb1b8",
-  "run": 48288637483,
-  "job": 148249919944,
+  "source": "aefbe3f20c98ab8778170fdf9f9853cb2580304d",
+  "run": 48292562504,
+  "job": 148263554939,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16276617690,
-  "name": "MeloNX-engine-9cc4bf88f4b0132f64897570c8a4076af26eb1b8",
-  "bytes": 102435698,
-  "sha256": "02c8e434fd6411e5b790c9271ec0392515d591355e551965a63f765cd6d45a94",
-  "expiresAt": "2027-03-09T11:10:15Z",
+  "artifact": 16279769944,
+  "name": "MeloNX-engine-aefbe3f20c98ab8778170fdf9f9853cb2580304d",
+  "bytes": 102446924,
+  "sha256": "fc40245e37c8c43600d8330b3884849c24fb3cd46cd06dbde4889f415f5bc6ca",
+  "expiresAt": "2027-03-09T11:33:22Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "bccd2bd3b105d493e1420a2f7ec97e15906ce5c94f0016c92541392f25792200",
-      "bytes": 39885832
+      "sha256": "038c3c7363bcbf8b708966714f088bf4b471b9ce5c7576fbcdc845f1edb1e008",
+      "bytes": 39885840
     },
     "iossimulator-arm64": {
-      "sha256": "f19447338d69b406931eb6da3c8e4b24b713919a2dd875926752202627299084",
-      "bytes": 40214056
+      "sha256": "2df22377a2fa0a7d2f43c55bbba90f49a6bf3a86269d1e947a081109156e5126",
+      "bytes": 40230568
     }
   },
   "identities": {
-    "ios-arm64": "5bd542499ddcf07eb9be350bf4f9913a89bd03b7198954d01282ef8dad5b9fbb",
-    "iossimulator-arm64": "c2407d71e57fa81c703d11258c9c767717fbe0eb0d685a5b64940799b084b344"
+    "ios-arm64": "1375261990e97c22db465f8ebec7b3dfeec7f61d4aea5fbed8435f7df4787917",
+    "iossimulator-arm64": "6dd9828152b9096aa8f4493c5ea4bfe812d69177abd5e9508b8aad77af0c958a"
   },
-  "contractSha256": "31bd5f3c2ede9c13de2470f75c390b185918007f7b6994bc869757e32567fd61",
-  "resultSha256": "cabbff997e6b625f9fef55fd0f70684bb625dc947932d3f6a49a985de43a69e8",
-  "packagedFingerprint": "c2952d02d215ac7dbac2dfdafbfdec296a55589cfe7fa1c38f7a2251906dbf99",
+  "contractSha256": "79ccc5ec582c0096c1487ef15b666904cbd35c6d7613057e0fdf35fb71602847",
+  "resultSha256": "f3c5da71c97699400d813fc8ca5d8e32ecc5699d3c4e1aa9e581354cac70b568",
+  "packagedFingerprint": "fba637057c286c0b100571623c3c4dcc6ca4f7da7dd1f997cd05cb6f220f2690",
   "replaces": {
-    "source": "442a691db0c4d0aad5befde494edac2dbe577a6c",
-    "run": 48178309578,
-    "artifact": 16227875070,
-    "packagedFingerprint": "c85c89763653a59570be7ad86b8ea24acf3e3e9aab1927cd27d61d7c45742ed0",
-    "reason": "Lot 33 (verified build-smoke on 9cc4bf88f, replacing Lot 32 442a691db): adapt_lifecycle_pause_ram_stability_and_unified_retention (18 files, 5 new upstream files: IExecutable.cs, NsoExecutable.cs, KipExecutable.cs, NroExecutable.cs, ModLoader.cs, FileSystemExtensions.cs, ProcessLoader.cs plus existing WindowBase/GpuContext/Vulkan/Buffer files): (Axis A) WindowBase.cs embedded pause flushes ThreadedRenderer commands once before WaitUntilResumed, skips UpdateFrame while paused, uses 50ms/4ms event waits instead of 1kHz polling, and restarts _chrono on resume; (Axis B1) GpuContext.cs removes 30s escalated promotion to deviceCritical flush+capacity eviction at device 4-7% when process headroom >= 768 MiB while preserving real Critical <= 3%, iOS Critical, and low-headroom safety valves; (Axis B2) IRenderer/ThreadedRenderer/VulkanRenderer/BufferManager/Buffer/ConstantBufferUpdater return waitedOnGpu from EnsureBufferIdle, short-circuit unchanged UBOs before direct CPU write, raise unified buffer demotion thresholds (<= 2 MiB: >= 2 GPU waits or >= 4 writes; > 2 MiB: >= 16 GPU waits only), and prevent small demotions from poisoning > 2 MiB merged buffers; (Axis B3) MemoryAllocatorBlockList/TextureStorage/Library cap iOS compressed image pooling at 512 KiB with 1/2 MiB pool blocks, public VulkanMemoryPoolPolicy.DeviceAvailablePercent, and tighter MaxPooledFreeBytes (1/2 MiB under device <= 12%); (Axis B4) off-LOH NativeMemory-backed disposable NsoExecutable (IExecutable.Program Span<byte>) disposed immediately after ProcessLoaderHelper.LoadNsos and in ModLoader. Checked: ORDER (223), contract LF parity (605 checks, prod=210, prepInputs=360, preparedMembers=288), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48288637483). Not yet delivered in a new IPA or measured on physical iPhone."
+    "source": "9cc4bf88f4b0132f64897570c8a4076af26eb1b8",
+    "run": 48288637483,
+    "artifact": 16276617690,
+    "packagedFingerprint": "c2952d02d215ac7dbac2dfdafbfdec296a55589cfe7fa1c38f7a2251906dbf99",
+    "reason": "Lot 34 (verified build-smoke on aefbe3f20, replacing Lot 33 9cc4bf88f): adapt_vertex_attr_mask_replay_priority_and_cache_launch (8 files, zero new upstream files): (Axis C1) SPIR-V vertex-input location mask scan into ShaderCollection.VertexInputLocationMask with symmetric dead-attribute pruning, location sorting, and unused binding compaction in PipelineState.CanonicalizeVertexInput across all 5 canonicalization sites; (Axis C2) QueueBackgroundGraphicsPipeline promotes underlying scheduler task symmetrically with Compute; (Axis C3) PipelineVariantJournal.LowDevicePercent 8 -> 4, memory-hold recovery Pump() kick in NoteLate/NoteReplayUsed, and BackgroundCompilationScheduler HighWarmupBurst 4 -> 1; (Axis C4) bounded 100 ms worker MainCache retry in EnterMainLookupAfterBusy (aborting on checkpoint/dispose); (Axis C5) ProgramQueue.MaxConcurrentCompilations 8 -> 32 + immediate publish of linked programs + non-blocking PeekLinkStatus() in ParallelDiskCacheLoader.CheckCompilation(); (Axis B5) off-LOH NativeMemory.Alloc/Free scratch in BufferHolder.UploadPendingData for >= 64 KiB uploads."
   }
 }
