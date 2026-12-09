@@ -6899,7 +6899,7 @@ index 9e0172d..6631349 100644
                          uint16_t x, uint16_t y,
                          uint16_t w, uint16_t h);
 diff --git a/rhi/rhi_lib_vulkan.c b/rhi/rhi_lib_vulkan.c
-index 0442a38..2f81eec 100644
+index 0442a38..ee0b672 100644
 --- a/rhi/rhi_lib_vulkan.c
 +++ b/rhi/rhi_lib_vulkan.c
 @@ -1519,6 +1519,7 @@ static IntrusivePODWrapperPipeline *vk_pipeline_map_emplace_yield(
@@ -10956,8 +10956,6 @@ index 0442a38..2f81eec 100644
 +            : (ih_is_valid(&self->scaled_framebuffer) ? ih_get(&self->scaled_framebuffer) : NULL);
 +      if (copy_src && image_get_format(copy_src) == info.format)
 +      {
-+         if (copy_slot < 0)
-+            self->scaled_fb_idle_frames = 0u;
 +         unsigned src_w_px = image_get_width(copy_src, 0);
 +         unsigned src_h_px = image_get_height(copy_src, 0);
 +         unsigned dst_w_px = display_rect.width * render_scale;
@@ -10966,6 +10964,8 @@ index 0442a38..2f81eec 100644
 +               ? (copy_rect->x - self->redirect_slots[copy_slot].origin_x) : copy_rect->x;
 +         unsigned copy_ry = (copy_slot >= 0 && self->redirect_slots[copy_slot].shifted)
 +               ? (copy_rect->y - self->redirect_slots[copy_slot].origin_y) : copy_rect->y;
++         if (copy_slot < 0)
++            self->scaled_fb_idle_frames = 0u;
 +         if ((copy_rx + copy_rect->width) * render_scale <= src_w_px &&
 +             (copy_ry + copy_rect->height) * render_scale <= src_h_px)
 +         {
