@@ -815,6 +815,26 @@ COLLECTIONS = {
                       name='LibretroCores-b19514a4854d55365182b12394abd91f804123b8', bytes=56874516,
                       sha256='df878b51b65421137a3134de0c67328035d689cce5961f50edade9d3276a2f07',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Azahar direct lot 17 (Axes 1-6 deep optimization from IPA 905 segment 10 Mario Kart 7 EUR Neo Bowser City
+    # capture, native/azahar at 78a04bcca, patch 1f8bb0a2) + Beetle PSX HW/SW lot 21 (native/beetle-psx at
+    # b19514a48, preserved byte-identical): adds read-only AsyncHandle::IsDone() const /
+    # ShaderDiskCache::IsPipelineReady / PipelineCache::IsCurrentPipelineReady and demotes pass_cover.color/depth
+    # (LOAD_OP_DONT_CARE -> LOAD_OP_LOAD while preserving CLEAR covers) when an async PSO is not compiled yet
+    # (eliminating 71.6-146.2 ms pipeline_wait_ms stalls on fullscreen cover draws); adds bit-exact 2-rect GPU
+    # acceleration in RasterizerCache::AccelerateTextureCopy + 2-rect whole_dest support in Vulkan
+    # TextureRuntime::CopyTextures for tile-aligned non-row-aligned linear TextureCopy (e.g. MK7 Neo Bowser City
+    # 0x18102F80 -> 0x181DED00 rain reflection crop, eliminating synchronous 20.7-25.7 ms DownloadSurface + 128 KB
+    # re-upload); defers RightEyeDisabler color-only read disarm on shared left_transfer_src until strict right-eye
+    # DisplayTransfer confirmation or frame end (preventing permanent false p1_disarm and full right-eye doubling);
+    # 0 compiler warnings in azahar-build.log; compared member by member with 16304305955, only azahar_libretro
+    # (da4df41a..., 17 663 328 B, +0/-0 undefined symbols), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt
+    # differ: mednafen_psx_hw_libretro (306b5ce0..., Beetle PSX HW lot 21), mednafen_psx_libretro (3f27a488...,
+    # Beetle PSX SW lot 21), desmume_libretro (d466d7e5...) and all 241 other files (244/247) are byte for byte
+    # identical.
+    16314039637: dict(run=48365654601, source='78a04bcca44d66b545dd97c47cd4f2c52965ba50',
+                      name='LibretroCores-78a04bcca44d66b545dd97c47cd4f2c52965ba50', bytes=56877600,
+                      sha256='e90867dabbd5d02ba8654995d73a534673611be1924963809097f6cfe4ce3323',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
