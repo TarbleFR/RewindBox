@@ -172,7 +172,7 @@ index 0e58250ce4c5edfc5b1de5e1f12c46f3e7bfc5ee..afe6029dd87d49df16e0d400f9f6dc01
 +#endif
 +}
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index 9bd236802f8480ba7cce6c604a0f12e4aae26f21..e7e3ec301f70ec0b0b4da209d818a267e5a897c6 100644
+index 9bd236802f8480ba7cce6c604a0f12e4aae26f21..a9cd04a0c4af7ba6d0337889a30647798fb834d7 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
 @@ -13246,6 +13246,15 @@ static int rb_mtl_opt_size_on(void) {
@@ -187,7 +187,7 @@ index 9bd236802f8480ba7cce6c604a0f12e4aae26f21..e7e3ec301f70ec0b0b4da209d818a267
 +    if (v < 0) { const char *e = getenv("S2A_RB_AIR_EMIT"); v = !(e && !strcmp(e, "0")); }
 +    return v;
 +}
-+static _Atomic uint32_t g_rb_air_hits, g_rb_air_fallbacks;
++static _Atomic uint32_t g_rb_air_emit_hits, g_rb_air_emit_fallbacks;
  static MTLCompileOptions *dm_msl_opts(void) {
      MTLCompileOptions *co = [MTLCompileOptions new]; co.preserveInvariance = YES; co.mathMode = MTLMathModeRelaxed;
      if (@available(iOS 16.0, macOS 13.0, *)) {
@@ -234,17 +234,17 @@ index 9bd236802f8480ba7cce6c604a0f12e4aae26f21..e7e3ec301f70ec0b0b4da209d818a267
 +                        fallbackPath = [dir stringByAppendingPathComponent:[pc stringByAppendingString:@".metal"]];
 +                        rb_src = fallbackPath;
 +                        if (stage == 0) { rb_bi_n = [j[@"air_bi"] boolValue] ? 1u : 0u; rb_bi_seen = 1; }
-+                        uint32_t h = atomic_fetch_add_explicit(&g_rb_air_hits, 1, memory_order_relaxed) + 1;
++                        uint32_t h = atomic_fetch_add_explicit(&g_rb_air_emit_hits, 1, memory_order_relaxed) + 1;
 +                        if (h <= 4 || !(h & (h - 1)))
 +                            MLOG("[rb-air] loaded on-device AIR metallib %s (hits=%u, fallbacks=%u)",
-+                                 pc.UTF8String, h, atomic_load_explicit(&g_rb_air_fallbacks, memory_order_relaxed));
++                                 pc.UTF8String, h, atomic_load_explicit(&g_rb_air_emit_fallbacks, memory_order_relaxed));
 +                    } else {
 +                        lib = nil;
 +                        e = [NSError errorWithDomain:@"RewindBoxAIR" code:1 userInfo:@{NSLocalizedDescriptionKey: @"entry or S2A_AT check failed"}];
 +                    }
 +                }
 +                if (!lib && airTagged) {
-+                    uint32_t f = atomic_fetch_add_explicit(&g_rb_air_fallbacks, 1, memory_order_relaxed) + 1;
++                    uint32_t f = atomic_fetch_add_explicit(&g_rb_air_emit_fallbacks, 1, memory_order_relaxed) + 1;
 +                    if (f <= 8 || !(f & (f - 1)))
 +                        MLOG("[rb-air] rejected on-device AIR %s (%s): falling back to .metal (fallbacks=%u)",
 +                             pc.UTF8String, e ? e.localizedDescription.UTF8String : "load failed", f);
