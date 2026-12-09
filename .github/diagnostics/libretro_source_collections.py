@@ -729,6 +729,22 @@ COLLECTIONS = {
                       name='LibretroCores-1a990f45b827dd9cba92d964e187f9565bc51d55', bytes=56851754,
                       sha256='188bec4ba12797361365d81e04203f681592a95f54422593d0f0f668a23a3d23',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW lot 18 (Axe 1 Vulkan x16 passes, native/beetle-psx at 4f8eea434, patch 53db054c): eliminates
+    # spurious mid-frame render-pass splits on stale STATUS_FRAGMENT_SFB_READ (splits only on genuine intra-pass
+    # STATUS_TEXTURE_READ with tight prev_rect flush and pre-read flush preserving scaled_texture_reads), subdivides
+    # partial_slot multi-slot borders (PARTIAL_BORDERS_MAX=8) with black-border draw skip via MTLLoadActionClear,
+    # extends exact renderer_vram_meta_clear_rect to non-zero fills and partial 8x8 border rescan, adds general
+    # shared-diagonal convex-quad cover pairing + clear_black_w/h continuation, adds exact +-1-dilated UV-triangle
+    # alpha refinement (512-entry cache) + non-wrapping texture-window narrowing to recover ALPHA_TEST=0 HSR/Early-Z,
+    # and scopes adaptive-smoothing mip barriers per level with MTLLoadActionDontCare; compared member by member with
+    # 16274878825, only mednafen_psx_hw_libretro (6f04dc9b..., 14 402 000 B), identity.json and
+    # Libretro-Licenses/LIBRETRO_CORES.txt differ: azahar_libretro (91806aed..., direct lots 14-15),
+    # mednafen_psx_libretro (6d18fbc9..., Beetle PSX SW lot 12), desmume_libretro (d466d7e5...) and all 241 other
+    # files (244/247) are byte for byte identical.
+    16295952472: dict(run=48323708912, source='4f8eea434901c6f00bf3bdf2937e77d36d2836fe',
+                      name='LibretroCores-4f8eea434901c6f00bf3bdf2937e77d36d2836fe', bytes=56862239,
+                      sha256='209018576835b1a10e6c05c66004768cc3aecdabbacda7042c706dcba8e9d168',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
