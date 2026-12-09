@@ -112,8 +112,7 @@ NEW_PACKAGE_FILES = {   # the packages with kept code whose archive carries a te
 }
 PACKAGE_FILES.update(NEW_PACKAGE_FILES)
 PINNED_PATHS = ('Humanizer/license.txt', 'RecyclableMemoryStream/LICENSE', 'NetCoreServer/LICENSE', 'MsgPack.Cli/LICENSE.txt',
-                'System.IO.Hashing/LICENSE.TXT', 'deko3d/LICENSE',
-                'iBuilder/LICENSE', 'spirv2air/LICENSE', 'SPIRV-Headers/LICENSE')
+                'System.IO.Hashing/LICENSE.TXT', 'deko3d/LICENSE')
 
 
 def pinned_text(path):
@@ -365,7 +364,7 @@ class PinnedUrlTable(unittest.TestCase):
     def test_the_table(self):
         self.assertEqual(sorted(path for _, _, path, _, _, _, _ in collector.PINNED_URLS), sorted(PINNED_PATHS))
         for component, licence, path, url, digest, size, commit in collector.PINNED_URLS:
-            self.assertRegex(url, r'^https://raw\.githubusercontent\.com/[^/]+/[^/]+/[0-9a-f]{40}/[^/\s]+(?:/[^/\s]+)*$', path)
+            self.assertRegex(url, r'^https://raw\.githubusercontent\.com/[^/]+/[^/]+/[0-9a-f]{40}/[^/]+$', path)
             self.assertIn(f'/{commit}/', url)
             self.assertRegex(digest, r'^[0-9a-f]{64}$')
             self.assertGreater(size, 0)
