@@ -1328,7 +1328,12 @@ class SqliteService {
       await _onDowngrade(adapter, currentVersion, _databaseVersion);
     }
 
-    await adapter.execute('PRAGMA user_version = $_databaseVersion;');
+    if (currentVersion != _databaseVersion) {
+      await adapter.execute('PRAGMA user_version = $_databaseVersion;');
+    }
+
+    // Ensure composite lookup indexes exist on upgraded/existing databases too.
+    await _ensureHotQueryIndexes(adapter);
 
     _initialized = true;
     _log.i('Database initialized');
@@ -2073,6 +2078,8 @@ class SqliteService {
     const indexes = [
       // Indexes for user_roms
       'CREATE INDEX IF NOT EXISTS idx_user_roms_app_system_id ON user_roms(app_system_id);',
+      'CREATE INDEX IF NOT EXISTS idx_user_roms_system_filename ON user_roms(app_system_id, filename);',
+      'CREATE INDEX IF NOT EXISTS idx_user_roms_last_played ON user_roms(last_played);',
       'CREATE INDEX IF NOT EXISTS idx_user_roms_ra_hash ON user_roms(ra_hash);',
       'CREATE INDEX IF NOT EXISTS idx_user_roms_ss_hash ON user_roms(ss_hash);',
       'CREATE INDEX IF NOT EXISTS idx_user_roms_filename ON user_roms(filename);',
@@ -2082,6 +2089,7 @@ class SqliteService {
       // Indexes for user_screenscraper_metadata
       'CREATE INDEX IF NOT EXISTS idx_user_screenscraper_metadata_filename ON user_screenscraper_metadata(filename);',
       'CREATE INDEX IF NOT EXISTS idx_user_screenscraper_metadata_app_system_id ON user_screenscraper_metadata(app_system_id);',
+      'CREATE INDEX IF NOT EXISTS idx_usm_system_filename ON user_screenscraper_metadata(app_system_id, filename);',
       'CREATE INDEX IF NOT EXISTS idx_user_screenscraper_metadata_developer ON user_screenscraper_metadata(developer);',
       'CREATE INDEX IF NOT EXISTS idx_user_screenscraper_metadata_publisher ON user_screenscraper_metadata(publisher);',
       'CREATE INDEX IF NOT EXISTS idx_user_screenscraper_metadata_genre ON user_screenscraper_metadata(genre);',
@@ -2106,6 +2114,23 @@ class SqliteService {
 
     for (final sql in indexes) {
       await db.execute(sql);
+    }
+  }
+
+  /// Ensures composite indexes used by library/metadata joins exist on already
+  /// initialized databases without altering schema version.
+  Future<void> _ensureHotQueryIndexes(DatabaseExecutorAdapter db) async {
+    const hotIndexes = [
+      'CREATE INDEX IF NOT EXISTS idx_user_roms_system_filename ON user_roms(app_system_id, filename);',
+      'CREATE INDEX IF NOT EXISTS idx_user_roms_last_played ON user_roms(last_played);',
+      'CREATE INDEX IF NOT EXISTS idx_usm_system_filename ON user_screenscraper_metadata(app_system_id, filename);',
+    ];
+    for (final sql in hotIndexes) {
+      try {
+        await db.execute(sql);
+      } catch (e) {
+        _log.w('Could not ensure hot index ($sql): $e');
+      }
     }
   }
 
@@ -2584,14 +2609,29 @@ class SqliteService {
 
   static Future<void> _replaceUserRomFolders(List<String> folders) async {
     final db = await instance.database;
+    final desired = <String>[];
+    final seen = <String>{};
+    for (final folder in folders) {
+      if (folder.isNotEmpty && seen.add(folder)) {
+        desired.add(folder);
+      }
+    }
+    final existingRows = await db.query(
+      'user_rom_folders',
+      columns: ['path'],
+      orderBy: 'id ASC',
+    );
+    final existing = [
+      for (final row in existingRows) row['path']?.toString() ?? '',
+    ];
+    if (listEquals(existing, desired)) return;
+
     await db.transaction((txn) async {
       await txn.delete('user_rom_folders');
-      for (final folder in folders) {
-        if (folder.isNotEmpty) {
-          await txn.insert('user_rom_folders', {
-            'path': folder,
-          }, conflictAlgorithm: ConflictAlgorithm.ignore);
-        }
+      for (final folder in desired) {
+        await txn.insert('user_rom_folders', {
+          'path': folder,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
       }
     });
   }
@@ -2939,6 +2979,20 @@ class SqliteService {
     return {};
   }
 
+  /// Retrieves settings for all systems in a single query, keyed by app_system_id.
+  static Future<Map<String, Map<String, dynamic>>> getAllSystemSettings() async {
+    final db = await instance.database;
+    final results = await db.query('user_system_settings');
+    final map = <String, Map<String, dynamic>>{};
+    for (final row in results) {
+      final sid = row['app_system_id']?.toString();
+      if (sid != null && sid.isNotEmpty) {
+        map[sid] = row;
+      }
+    }
+    return map;
+  }
+
   static Future<void> _updateSystemSetting(
     String systemId,
     String column,
@@ -3096,7 +3150,7 @@ class SqliteService {
 
     final results = await db.rawQuery('''
       SELECT s.*, uds.actual_folder_name,
-             (SELECT COUNT(*) FROM user_roms ur WHERE ur.app_system_id = s.id) as rom_count,
+             COALESCE(rc.rom_count, 0) as rom_count,
              ss.recursive_scan,
              ss.hide_extension,
              ss.hide_parentheses,
@@ -3108,9 +3162,14 @@ class SqliteService {
       FROM app_systems s
       LEFT JOIN user_detected_systems uds ON s.id = uds.app_system_id
       LEFT JOIN user_system_settings ss ON s.id = ss.app_system_id
+      LEFT JOIN (
+        SELECT app_system_id, COUNT(*) AS rom_count
+        FROM user_roms
+        GROUP BY app_system_id
+      ) rc ON s.id = rc.app_system_id
       WHERE uds.app_system_id IS NOT NULL
-         OR (SELECT COUNT(*) FROM user_roms ur WHERE ur.app_system_id = s.id) > 0
-         OR (s.folder_name = 'favorites' AND (SELECT COUNT(*) FROM user_roms WHERE is_favorite = 1 AND app_system_id != 'music') > 0)
+         OR COALESCE(rc.rom_count, 0) > 0
+         OR (s.folder_name = 'favorites' AND EXISTS (SELECT 1 FROM user_roms WHERE is_favorite = 1 AND app_system_id != 'music'))
       ORDER BY s.real_name ASC
     ''');
 
@@ -3162,6 +3221,38 @@ class SqliteService {
       'app_system_id': systemId,
       'actual_folder_name': actualFolderName,
     }, conflictAlgorithm: ConflictAlgorithm.ignore);
+  }
+
+  /// Ensures all [systems] exist in `user_detected_systems` with a single read
+  /// fast-path (zero write transactions when already persisted) and one atomic
+  /// transaction only for genuinely missing rows.
+  static Future<void> ensureDetectedSystemsBatch(
+    List<SystemModel> systems,
+  ) async {
+    if (systems.isEmpty) return;
+    final db = await instance.database;
+    final existingRows = await db.query(
+      'user_detected_systems',
+      columns: ['app_system_id'],
+    );
+    final existingIds = <String>{
+      for (final row in existingRows)
+        if (row['app_system_id'] != null) row['app_system_id'].toString(),
+    };
+    final missing = <SystemModel>[
+      for (final system in systems)
+        if (!existingIds.contains(system.id.toString())) system,
+    ];
+    if (missing.isEmpty) return;
+
+    await db.transaction((txn) async {
+      for (final system in missing) {
+        await txn.insert('user_detected_systems', {
+          'app_system_id': system.id.toString(),
+          'actual_folder_name': system.folderName,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+    });
   }
 
   /// Removes a system from the detected systems registry.
@@ -4016,33 +4107,37 @@ class SqliteService {
       final osId = int.tryParse(osRow.first['id']?.toString() ?? '');
       if (osId == null) return;
 
+      // Load all emulators for this OS in a single query instead of 2 queries
+      // per system (~160 queries on every cold boot).
+      final allEmulators = await db.rawQuery(
+        '''
+        SELECT e.system_id, e.unique_identifier, e.is_standalone, e.is_default,
+               e.is_default_core, e.is_default_standalone, uc.is_user_default
+        FROM app_emulators e
+        LEFT JOIN user_emulator_config uc ON e.unique_identifier = uc.emulator_unique_id
+        WHERE e.os_id = ?
+        ORDER BY e.name ASC
+        ''',
+        [osId],
+      );
+
+      final coresBySystem = <String, List<Map<String, Object?>>>{};
+      final standalonesBySystem = <String, List<Map<String, Object?>>>{};
+      for (final row in allEmulators) {
+        final sid = row['system_id']?.toString();
+        if (sid == null) continue;
+        if (row['is_standalone'] == 1) {
+          standalonesBySystem.putIfAbsent(sid, () => []).add(row);
+        } else {
+          coresBySystem.putIfAbsent(sid, () => []).add(row);
+        }
+      }
+
       for (final system in systems) {
         final systemId = system['id'].toString();
+        final cores = coresBySystem[systemId] ?? const [];
+        final standalones = standalonesBySystem[systemId] ?? const [];
 
-        final cores = await db.rawQuery(
-          'SELECT * FROM app_emulators '
-          'WHERE system_id = ? AND is_standalone = 0 AND os_id = ? '
-          'ORDER BY name ASC',
-          [systemId, osId],
-        );
-        final standalones = await db.rawQuery(
-          '''
-          SELECT e.*, uc.is_user_default
-          FROM app_emulators e
-          LEFT JOIN user_emulator_config uc ON e.unique_identifier = uc.emulator_unique_id
-          WHERE e.system_id = ? AND e.is_standalone = 1 AND e.os_id = ?
-          ORDER BY e.name ASC
-          ''',
-          [systemId, osId],
-        );
-
-        // "Is anything already designated for this (system, os)?" — and a
-        // standalone counts. Asking only the cores made every all-standalone
-        // system (switch, xbox360) look undesignated on every single database
-        // open, so the seeding below ran again and flagged the alphabetically
-        // first standalone *alongside* the one the systems JSON had chosen:
-        // AX360e next to AX360e (Free), Benji-SC next to Eden. That is where
-        // the duplicate defaults v108 repairs came from.
         final hasAppDefault =
             cores.any((c) => c['is_default'] == 1) ||
             standalones.any((s) => s['is_default'] == 1);
@@ -4065,12 +4160,6 @@ class SqliteService {
 
         if (hasAppDefault) continue;
 
-        // Nothing designated at all — seed the app-level default. Preference:
-        // the core the systems JSON marks as canonical, then the standalone it
-        // marks, then any standalone (more likely to work out of the box than
-        // an unverifiable core), then any core. Falling straight to "any
-        // standalone" meant an alphabetical guess overrode a seed that had a
-        // perfectly good answer — the paid AX360e ahead of AX360e (Free).
         final seed =
             cores.where((c) => c['is_default_core'] == 1).firstOrNull ??
             standalones
@@ -4095,19 +4184,17 @@ class SqliteService {
   /// Flags well-known standalone emulators as compatible with RetroAchievements.
   Future<void> _fixAchievementCompatibility(DatabaseExecutorAdapter db) async {
     try {
-      final emuNames = [
-        'PPSSPP Standalone',
-        'NetherSX2 Standalone',
-        'DuckStation Standalone',
-        'PCSX2 Standalone',
-      ];
-
-      for (final name in emuNames) {
-        await db.rawUpdate(
-          'UPDATE app_emulators SET is_ra_compatible = 1 WHERE name = ?',
-          [name],
-        );
-      }
+      await db.rawUpdate(
+        'UPDATE app_emulators SET is_ra_compatible = 1 '
+        'WHERE (is_ra_compatible IS NULL OR is_ra_compatible != 1) '
+        'AND name IN (?, ?, ?, ?)',
+        [
+          'PPSSPP Standalone',
+          'NetherSX2 Standalone',
+          'DuckStation Standalone',
+          'PCSX2 Standalone',
+        ],
+      );
     } catch (e) {
       _log.e('Failed to flag achievement-compatible emulators', error: e);
     }
@@ -4596,6 +4683,22 @@ class SqliteService {
     return game.getDescriptionForLanguage(lang);
   }
 
+  /// Retrieves ROM counts for all systems in a single GROUP BY query, keyed by app_system_id.
+  static Future<Map<String, int>> getRomCountsBySystemId() async {
+    final db = await instance.database;
+    final results = await db.rawQuery(
+      'SELECT app_system_id, COUNT(*) as count FROM user_roms GROUP BY app_system_id',
+    );
+    final counts = <String, int>{};
+    for (final row in results) {
+      final sid = row['app_system_id']?.toString();
+      if (sid != null && sid.isNotEmpty) {
+        counts[sid] = (row['count'] as int?) ?? 0;
+      }
+    }
+    return counts;
+  }
+
   /// Retrieves the set of valid file extensions for a specific system.
   static Future<Set<String>> getExtensionsForSystem(String systemId) async {
     final db = await instance.database;
@@ -4607,6 +4710,21 @@ class SqliteService {
     return results
         .map((row) => (row['extension'].toString()).toLowerCase())
         .toSet();
+  }
+
+  /// Generates a mapping of system IDs to their lowercase supported extensions in one query.
+  static Future<Map<String, Set<String>>> getExtensionsBySystemIdMap() async {
+    final db = await instance.database;
+    final results = await db.query('app_system_extensions');
+    final Map<String, Set<String>> extensionMap = {};
+    for (final row in results) {
+      final sid = row['system_id']?.toString();
+      if (sid == null || sid.isEmpty) continue;
+      extensionMap
+          .putIfAbsent(sid, () => {})
+          .add((row['extension'].toString()).toLowerCase());
+    }
+    return extensionMap;
   }
 
   /// Generates a mapping of system folder names to their supported file extensions.

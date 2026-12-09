@@ -283,7 +283,10 @@ class _GameDetailsCardListState extends State<GameDetailsCardList>
       if (!mounted) return;
       if (restoredTab == DetailTab.wheel) {
         // Reset primary UI 'Game Info' overlay to ensure clean state transitions.
-        context.read<SqliteConfigProvider>().updateShowGameInfo(false);
+        final config = context.read<SqliteConfigProvider>();
+        if (config.config.showGameInfo) {
+          config.updateShowGameInfo(false);
+        }
       } else {
         _setTab(restoredTab, persist: false);
       }
@@ -372,7 +375,6 @@ class _GameDetailsCardListState extends State<GameDetailsCardList>
     );
     widget.onRegisterTriggerAction?.call(_handleTriggerAction);
     widget.onRegisterSecondaryAction?.call(_handleSecondaryAction);
-    widget.onRegisterCloseOverlays?.call(_closeAllOverlays);
 
     _loadVideoConfig();
 
@@ -412,18 +414,16 @@ class _GameDetailsCardListState extends State<GameDetailsCardList>
         oldWidget.game.name != widget.game.name ||
         oldWidget.game.showRomFileNameSubtitle !=
             widget.game.showRomFileNameSubtitle) {
-      setState(() {
-        _game = widget.game;
-        _currentGameInfo = null;
-        _currentIdentity = null;
-        _isLoadingAchievements = false;
+      _game = widget.game;
+      _currentGameInfo = null;
+      _currentIdentity = null;
+      _isLoadingAchievements = false;
 
-        if (_effectiveSystem.folderName == 'android') {
-          _androidAppIconFuture = AndroidService.getAppIcon(
-            widget.game.romPath ?? '',
-          );
-        }
-      });
+      if (_effectiveSystem.folderName == 'android') {
+        _androidAppIconFuture = AndroidService.getAppIcon(
+          widget.game.romPath ?? '',
+        );
+      }
 
       if (!widget.isNavigatingFast) {
         _loadAchievementsForGame(forceRefresh: false);

@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import '../services/frontend_media_gate.dart';
+import '../services/glass_performance_governor.dart';
 import '../services/user_activity_monitor.dart';
 import '../themes/liquid_glass_theme.dart';
 
@@ -22,7 +23,7 @@ abstract final class NeoBubbleStyle {
 
   static Color fill(BuildContext context, {bool selected = true}) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final contrast = MediaQuery.maybeOf(context)?.highContrast ?? false;
+    final contrast = MediaQuery.maybeHighContrastOf(context) ?? false;
     final base = contrast
         ? (selected ? 0.27 : 0.12)
         : (selected ? 0.14 : 0.045);
@@ -81,69 +82,76 @@ class NeoGlassBubble extends StatelessWidget {
   final EdgeInsetsGeometry? padding;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final shortest = math.min(constraints.maxWidth, constraints.maxHeight);
-      final resolved = radius ?? (shortest.isFinite ? shortest * 0.46 : 24.0);
-      final borderRadius = BorderRadius.circular(resolved);
-      final dark = Theme.of(context).brightness == Brightness.dark;
-      final contrast = MediaQuery.maybeOf(context)?.highContrast ?? false;
-      final light = _BubbleLight.of(context);
-      final material = DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: borderRadius,
-          color: NeoBubbleStyle.fill(context, selected: selected),
-          gradient: LinearGradient(
-            begin: const Alignment(-0.8, -1),
-            end: const Alignment(0.65, 1),
-            stops: const [0, 0.22, 0.64, 1],
-            colors: [
-              Colors.white.withValues(alpha: selected ? 0.22 : 0.10),
-              Colors.white.withValues(alpha: selected ? 0.045 : 0.015),
-              (dark ? Colors.black : Colors.white).withValues(alpha: 0.025),
-              Colors.white.withValues(alpha: selected ? 0.11 : 0.035),
-            ],
-          ),
-          border: Border.all(
-            color: NeoBubbleStyle.rim(context, selected: selected),
-            width: selected ? 1.2 : 0.8,
-          ),
-        ),
-        child: CustomPaint(
-          foregroundPainter: NeoGlassLensPainter(
-            selected: selected,
-            radius: resolved,
-            highContrast: contrast,
-            light: light,
-          ),
-          child: padding == null
-              ? child
-              : Padding(padding: padding!, child: child),
-        ),
-      );
-      return DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: borderRadius,
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: selected ? 0.20 : 0.10),
-              blurRadius: selected ? 12 : 6,
-              offset: const Offset(0, 4),
-            ),
+  Widget build(BuildContext context) {
+    if (radius != null) {
+      return _buildWithRadius(context, radius!);
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final shortest = math.min(constraints.maxWidth, constraints.maxHeight);
+        final resolved = shortest.isFinite ? shortest * 0.46 : 24.0;
+        return _buildWithRadius(context, resolved);
+      },
+    );
+  }
+
+  Widget _buildWithRadius(BuildContext context, double resolved) {
+    final borderRadius = BorderRadius.circular(resolved);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final contrast = MediaQuery.maybeHighContrastOf(context) ?? false;
+    final light = _BubbleLight.of(context);
+    final material = DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: borderRadius,
+        color: NeoBubbleStyle.fill(context, selected: selected),
+        gradient: LinearGradient(
+          begin: const Alignment(-0.8, -1),
+          end: const Alignment(0.65, 1),
+          stops: const [0, 0.22, 0.64, 1],
+          colors: [
+            Colors.white.withValues(alpha: selected ? 0.22 : 0.10),
+            Colors.white.withValues(alpha: selected ? 0.045 : 0.015),
+            (dark ? Colors.black : Colors.white).withValues(alpha: 0.025),
+            Colors.white.withValues(alpha: selected ? 0.11 : 0.035),
           ],
         ),
-        child: ClipRRect(
-          borderRadius: borderRadius,
-          child: blur && !(MediaQuery.maybeOf(context)?.highContrast ?? false)
-              ? BackdropFilter(
-                  filter: ui.ImageFilter.blur(sigmaX: 5, sigmaY: 5),
-                  child: material,
-                )
-              : material,
+        border: Border.all(
+          color: NeoBubbleStyle.rim(context, selected: selected),
+          width: selected ? 1.2 : 0.8,
         ),
-      );
-    },
-  );
+      ),
+      child: CustomPaint(
+        foregroundPainter: NeoGlassLensPainter(
+          selected: selected,
+          radius: resolved,
+          highContrast: contrast,
+          light: light,
+        ),
+        child: padding == null ? child : Padding(padding: padding!, child: child),
+      ),
+    );
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: borderRadius,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: selected ? 0.20 : 0.10),
+            blurRadius: selected ? 12 : 6,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: borderRadius,
+        child: blur && !contrast
+            ? BackdropFilter(
+                filter: ui.ImageFilter.blur(sigmaX: 5, sigmaY: 5),
+                child: material,
+              )
+            : material,
+      ),
+    );
+  }
 }
 
 /// Optical depth painted over the artwork: a thick clear edge, a reflected
@@ -309,6 +317,7 @@ class _NeoBubbleMotionState extends State<NeoBubbleMotion>
     );
     WidgetsBinding.instance.addObserver(this);
     FrontendMediaGate.instance.addListener(_mediaChanged);
+    GlassPerformanceGovernor.instance.addListener(_syncMotion);
     // The selected bubble floats only while the player is around: an idle
     // menu holds it still instead of rendering every vsync.
     UserActivityMonitor.instance
@@ -358,7 +367,8 @@ class _NeoBubbleMotionState extends State<NeoBubbleMotion>
         !_reduced &&
         _foreground &&
         _tickerEnabled &&
-        !FrontendMediaGate.instance.blocked;
+        !FrontendMediaGate.instance.blocked &&
+        GlassPerformanceGovernor.instance.decorativeMotion;
     if (canFloat && !UserActivityMonitor.instance.idle) {
       if (!_float.isAnimating) _float.repeat(reverse: true);
     } else if (canFloat) {
@@ -381,6 +391,7 @@ class _NeoBubbleMotionState extends State<NeoBubbleMotion>
   @override
   void dispose() {
     UserActivityMonitor.instance.removeListener(_syncMotion);
+    GlassPerformanceGovernor.instance.removeListener(_syncMotion);
     FrontendMediaGate.instance.removeListener(_mediaChanged);
     WidgetsBinding.instance.removeObserver(this);
     _float.dispose();

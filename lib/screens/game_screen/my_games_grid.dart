@@ -53,6 +53,7 @@ class GamesGrid extends StatefulWidget {
   static void evictArtworkCaches(Iterable<String> paths) {
     // The 3D boxes resolve their scans through the same shared cache.
     GameBoxLibrary.evictAll();
+    FileProvider.invalidateAllMediaCaches();
     if (paths.isEmpty) {
       _GamesGridState._imageSizeCache.clear();
       _GameCardImageState._existsCache.clear();
@@ -202,7 +203,10 @@ class _GamesGridState extends State<GamesGrid> {
     if (_imageSizeCache.containsKey(path)) return _imageSizeCache[path];
     try {
       final file = File(path);
-      if (!file.existsSync()) return null;
+      if (!file.existsSync()) {
+        _imageSizeCache[path] = null;
+        return null;
+      }
       final raf = file.openSync();
       try {
         final header = Uint8List(24);
@@ -246,6 +250,7 @@ class _GamesGridState extends State<GamesGrid> {
         raf.closeSync();
       }
     } catch (_) {}
+    _imageSizeCache[path] = null;
     return null;
   }
 
@@ -337,9 +342,10 @@ class _GamesGridState extends State<GamesGrid> {
   }
 
   /// Height/width ratio for a card, INDEPENDENT of the current card width.
-  /// This is the expensive lookup (DB string parse or image-header read) that
-  /// [_measureCards] caches into [_cardHOverW]. Note `_cardHeightFor(i)` equals
-  /// `_cardWidth * _heightRatioFor(i)`.
+  /// Reads only in-memory data (DB metadata or already-cached image dimensions)
+  /// so the O(n) [_measureCards] pass never blocks the UI thread with disk I/O
+  /// across hundreds of off-screen games. Visible cards trigger lazy header
+  /// loading in [_ensureDims].
   double _heightRatioFor(int index) {
     if (_isFanart) return 1.0;
 
@@ -355,29 +361,31 @@ class _GamesGridState extends State<GamesGrid> {
         }
       }
     }
-    // 2. From file header
+    // 2. From already-cached file header (zero disk I/O during O(n) layout).
     final path = _box2dPath(index);
-    final size = _readImageSize(path);
+    final size = _imageSizeCache[path];
     if (size != null && size.width > 0 && size.height > 0) {
-      // Save to DB for next time
-      final ratio = '${size.width.toInt()}/${size.height.toInt()}';
-      _scheduleAspectRatioSave(game, ratio);
       return size.height / size.width;
     }
-    return 1.0; // 1:1 fallback
+    return 1.0; // 1:1 fallback until _ensureDims loads visible cards
   }
 
-  /// Measures every card's aspect ratio into [_cardHOverW]. This is the only
-  /// O(n) width-INDEPENDENT pass and is deliberately kept out of the per-frame
-  /// path so a width animation (Select+B reflow) never re-reads image headers.
+  /// Measures every card's aspect ratio into [_cardHOverW]. Strictly in-memory
+  /// so opening a large playlist never stalls the UI thread reading headers for
+  /// off-screen cards.
   void _measureCards() {
     final n = widget.games.length;
     _cardHOverW = List<double>.filled(n, 1.0);
     _loadedDims.clear();
     if (!_isFanart) {
       for (int i = 0; i < n; i++) {
+        final game = widget.games[i];
         _cardHOverW[i] = _heightRatioFor(i);
-        if (_imageSizeCache.containsKey(_box2dPath(i))) _loadedDims.add(i);
+        if ((game.box2dAspectRatio != null &&
+                game.box2dAspectRatio!.isNotEmpty) ||
+            _imageSizeCache.containsKey(_box2dPath(i))) {
+          _loadedDims.add(i);
+        }
       }
     }
     _needsMeasure = false;
@@ -493,19 +501,26 @@ class _GamesGridState extends State<GamesGrid> {
   void _ensureDims(int index) {
     if (_isFanart) return;
     if (_loadedDims.contains(index)) return;
+    final game = widget.games[index];
     final path = _box2dPath(index);
     final hadBefore = _imageSizeCache.containsKey(path);
     final size = _readImageSize(path); // touches cache, fills in dimension
     _loadedDims.add(index);
-    if (!hadBefore && size != null && !_dimReloadScheduled) {
-      _needsDimReload = true;
-      _dimReloadScheduled = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _dimReloadScheduled = false;
-        if (mounted && _needsDimReload) {
-          setState(() {});
-        }
-      });
+    if (!hadBefore && size != null && size.width > 0 && size.height > 0) {
+      _scheduleAspectRatioSave(
+        game,
+        '${size.width.toInt()}/${size.height.toInt()}',
+      );
+      if (!_dimReloadScheduled) {
+        _needsDimReload = true;
+        _dimReloadScheduled = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _dimReloadScheduled = false;
+          if (mounted && _needsDimReload) {
+            setState(() {});
+          }
+        });
+      }
     }
   }
 
@@ -1624,11 +1639,12 @@ class _GamesGridState extends State<GamesGrid> {
     ThemeData theme,
   ) {
     final fanartPath = _fanartPath(index);
-    final screenshotPath = _screenshotPath(index);
+    final hasFanart = widget.fileProvider.cachedFileExists(fanartPath);
+    final screenshotPath = hasFanart ? '' : _screenshotPath(index);
+    final hasScreenshot =
+        !hasFanart && widget.fileProvider.cachedFileExists(screenshotPath);
     final wheelsPath = _wheelsPath(index);
-    final hasFanart = File(fanartPath).existsSync();
-    final hasScreenshot = !hasFanart && File(screenshotPath).existsSync();
-    final hasWheel = File(wheelsPath).existsSync();
+    final hasWheel = widget.fileProvider.cachedFileExists(wheelsPath);
     final bgPath = hasFanart
         ? fanartPath
         : (hasScreenshot ? screenshotPath : '');

@@ -71,12 +71,20 @@ class SearchCriteria {
   };
 }
 
+final RegExp _yearRegex = RegExp(r'(\d{4})');
+
 /// Extracts a 4-digit year from a raw year / ISO release-date string.
 String? searchYearOf(DatabaseGameModel g) {
   final raw = g.year?.trim();
   if (raw == null || raw.isEmpty) return null;
-  final m = RegExp(r'(\d{4})').firstMatch(raw);
+  final m = _yearRegex.firstMatch(raw);
   return m?.group(1);
+}
+
+List<String> _sortCaseInsensitive(Iterable<String> values) {
+  final keyed = [for (final v in values) (value: v, lower: v.toLowerCase())];
+  keyed.sort((a, b) => a.lower.compareTo(b.lower));
+  return [for (final entry in keyed) entry.value];
 }
 
 /// Distinct, case-insensitively sorted, non-empty values produced by [pick].
@@ -89,8 +97,7 @@ List<String> distinctOptions(
     final v = pick(g)?.trim();
     if (v != null && v.isNotEmpty) set.add(v);
   }
-  return set.toList()
-    ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+  return _sortCaseInsensitive(set);
 }
 
 /// Distinct 4-digit years present in [games], sorted newest first.
@@ -134,12 +141,27 @@ List<DatabaseGameModel> filterAndSortGames(
   Iterable<DatabaseGameModel> games,
   SearchCriteria criteria,
 ) {
-  return games.where((g) => matchesCriteria(g, criteria)).toList()
-    ..sort((a, b) {
-      final an = (a.realName ?? a.filename).toLowerCase();
-      final bn = (b.realName ?? b.filename).toLowerCase();
-      return an.compareTo(bn);
-    });
+  final query = criteria.query.trim().toLowerCase();
+  final hasQuery = query.isNotEmpty;
+  final platform = criteria.platform;
+  final developer = criteria.developer;
+  final genre = criteria.genre;
+  final year = criteria.year;
+  final rating = criteria.rating;
+
+  final keyed = <({DatabaseGameModel game, String lowerName})>[];
+  for (final g in games) {
+    if (platform != null && g.systemRealName != platform) continue;
+    if (developer != null && (g.developer?.trim() ?? '') != developer) continue;
+    if (genre != null && (g.genre?.trim() ?? '') != genre) continue;
+    if (year != null && searchYearOf(g) != year) continue;
+    if (rating != null && searchRatingBucket(g.rating) != rating) continue;
+    final lowerName = (g.realName ?? g.filename).toLowerCase();
+    if (hasQuery && !lowerName.contains(query)) continue;
+    keyed.add((game: g, lowerName: lowerName));
+  }
+  keyed.sort((a, b) => a.lowerName.compareTo(b.lowerName));
+  return [for (final entry in keyed) entry.game];
 }
 
 /// The option sets offered by the filter chips for a given selection.
@@ -176,81 +198,114 @@ class SearchFacets {
   };
 }
 
-/// Derives the per-dimension filter options available under [criteria].
+/// Derives the per-dimension filter options available under [criteria] in a
+/// single pass over [games] (instead of five independent full-library scans).
 SearchFacets computeFacets(
   Iterable<DatabaseGameModel> games,
   SearchCriteria criteria,
 ) {
-  final all = games is List<DatabaseGameModel> ? games : games.toList();
+  final query = criteria.query.trim().toLowerCase();
+  final hasQuery = query.isNotEmpty;
+  final reqPlatform = criteria.platform;
+  final reqDeveloper = criteria.developer;
+  final reqGenre = criteria.genre;
+  final reqYear = criteria.year;
+  final reqRating = criteria.rating;
+
+  final platforms = <String>{};
+  final developers = <String>{};
+  final genres = <String>{};
+  final years = <String>{};
+  final ratings = <int>{};
+
+  for (final g in games) {
+    if (hasQuery) {
+      final lowerName = (g.realName ?? g.filename).toLowerCase();
+      if (!lowerName.contains(query)) continue;
+    }
+
+    final gPlatform = g.systemRealName;
+    final gPlatformTrim = gPlatform?.trim();
+    final gDeveloper = g.developer?.trim();
+    final gGenre = g.genre?.trim();
+    final gYear = searchYearOf(g);
+    final gRating = searchRatingBucket(g.rating);
+
+    final okPlatform = reqPlatform == null || gPlatform == reqPlatform;
+    final okDeveloper =
+        reqDeveloper == null || (gDeveloper ?? '') == reqDeveloper;
+    final okGenre = reqGenre == null || (gGenre ?? '') == reqGenre;
+    final okYear = reqYear == null || gYear == reqYear;
+    final okRating = reqRating == null || gRating == reqRating;
+
+    final mismatches =
+        (okPlatform ? 0 : 1) +
+        (okDeveloper ? 0 : 1) +
+        (okGenre ? 0 : 1) +
+        (okYear ? 0 : 1) +
+        (okRating ? 0 : 1);
+
+    if (mismatches >= 2) continue;
+
+    if (mismatches == 0) {
+      if (gPlatformTrim != null && gPlatformTrim.isNotEmpty) {
+        platforms.add(gPlatformTrim);
+      }
+      if (gDeveloper != null && gDeveloper.isNotEmpty) {
+        developers.add(gDeveloper);
+      }
+      if (gGenre != null && gGenre.isNotEmpty) {
+        genres.add(gGenre);
+      }
+      if (gYear != null) {
+        years.add(gYear);
+      }
+      if (gRating != null) {
+        ratings.add(gRating);
+      }
+    } else {
+      // Exactly one dimension failed: this game is a valid candidate only for
+      // that single failed dimension (matches every *other* dimension).
+      if (!okPlatform) {
+        if (gPlatformTrim != null && gPlatformTrim.isNotEmpty) {
+          platforms.add(gPlatformTrim);
+        }
+      } else if (!okDeveloper) {
+        if (gDeveloper != null && gDeveloper.isNotEmpty) {
+          developers.add(gDeveloper);
+        }
+      } else if (!okGenre) {
+        if (gGenre != null && gGenre.isNotEmpty) {
+          genres.add(gGenre);
+        }
+      } else if (!okYear) {
+        if (gYear != null) {
+          years.add(gYear);
+        }
+      } else {
+        if (gRating != null) {
+          ratings.add(gRating);
+        }
+      }
+    }
+  }
+
+  if (reqPlatform != null) platforms.add(reqPlatform);
+  if (reqDeveloper != null) developers.add(reqDeveloper);
+  if (reqGenre != null) genres.add(reqGenre);
+  if (reqYear != null) years.add(reqYear);
+  if (reqRating != null) ratings.add(reqRating);
+
+  final sortedYears = years.toList()..sort((a, b) => b.compareTo(a));
+  final sortedRatings = ratings.toList()..sort();
+
   return SearchFacets(
-    platforms: _facet(all, criteria, kFilterPlatform, (g) => g.systemRealName),
-    developers: _facet(all, criteria, kFilterDeveloper, (g) => g.developer),
-    genres: _facet(all, criteria, kFilterGenre, (g) => g.genre),
-    years: _yearFacet(all, criteria),
-    ratings: _ratingFacet(all, criteria),
+    platforms: _sortCaseInsensitive(platforms),
+    developers: _sortCaseInsensitive(developers),
+    genres: _sortCaseInsensitive(genres),
+    years: sortedYears,
+    ratings: sortedRatings,
   );
-}
-
-/// Candidate games for [dimension]'s facet: everything matching the other
-/// dimensions of [criteria].
-Iterable<DatabaseGameModel> _candidates(
-  List<DatabaseGameModel> games,
-  SearchCriteria criteria,
-  String dimension,
-) {
-  final scoped = criteria.without(dimension);
-  return games.where((g) => matchesCriteria(g, scoped));
-}
-
-/// Options for a string-valued dimension.
-///
-/// An active value is kept in the list even when nothing matches it any more
-/// (a query that strands the current selection), so the chip stays consistent
-/// with its picker and the user can still cycle off it.
-List<String> _facet(
-  List<DatabaseGameModel> games,
-  SearchCriteria criteria,
-  String dimension,
-  String? Function(DatabaseGameModel) pick,
-) {
-  final options = distinctOptions(
-    _candidates(games, criteria, dimension),
-    pick,
-  );
-  final active = criteria.valueOf(dimension);
-  if (active != null && !options.contains(active)) {
-    options
-      ..add(active)
-      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
-  }
-  return options;
-}
-
-List<String> _yearFacet(
-  List<DatabaseGameModel> games,
-  SearchCriteria criteria,
-) {
-  final years = distinctYears(_candidates(games, criteria, kFilterYear));
-  final active = criteria.year;
-  if (active != null && !years.contains(active)) {
-    years
-      ..add(active)
-      ..sort((a, b) => b.compareTo(a));
-  }
-  return years;
-}
-
-/// Scores actually present in the candidate set — a library of 7s and 8s
-/// offers 7 and 8, not the whole 1..10 range.
-List<int> _ratingFacet(List<DatabaseGameModel> games, SearchCriteria criteria) {
-  final scores = <int>{};
-  for (final g in _candidates(games, criteria, kFilterRating)) {
-    final bucket = searchRatingBucket(g.rating);
-    if (bucket != null) scores.add(bucket);
-  }
-  final active = criteria.rating;
-  if (active != null) scores.add(active);
-  return scores.toList()..sort();
 }
 
 /// Cycles through [options] with an "Any" (null) slot at the head, moving by

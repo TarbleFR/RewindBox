@@ -681,13 +681,12 @@ void main() async {
   if (Platform.isIOS) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(
-        Future<void>.delayed(
-          const Duration(milliseconds: 750),
-          _prepareIosFilesWorkspaceAfterStartup,
-        ),
+        Future<void>.delayed(const Duration(milliseconds: 750), () {
+          unawaited(_prepareIosFilesWorkspaceAfterStartup());
+          unawaited(_refreshBundledSkinsAfterStartup());
+        }),
       );
       unawaited(S2ArmInternalService.stageGraphicsAtStartup());
-      unawaited(_refreshBundledSkinsAfterStartup());
     });
   }
 
@@ -708,10 +707,12 @@ void main() async {
 
   // Background music initialization removed
 
-  // Initialize SFX service for navigation sounds (fire-and-forget).
-  SfxService().init().then((_) {
-    // Apply the persisted enabled/disabled preference immediately.
-    SfxService().setEnabled(sqliteConfigProvider.config.sfxEnabled);
+  // Apply the persisted enabled/disabled preference immediately, then warm up
+  // SoLoud once the startup opening fade finishes so CoreAudio/FFI init cannot
+  // block the opening animation frames on iOS.
+  SfxService().setEnabled(sqliteConfigProvider.config.sfxEnabled);
+  StartupTimeline.runAfterInteractive(() {
+    unawaited(SfxService().init());
   });
 }
 
@@ -987,6 +988,36 @@ class MyApp extends StatefulWidget {
 
 class _MyAppState extends State<MyApp> {
   Locale? _locale;
+  ThemeData? _cachedSourceTheme;
+  ThemeData? _cachedAppTheme;
+
+  static const PageTransitionsTheme _pageTransitionsTheme =
+      PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: FadeUpwardsPageTransitionsBuilder(),
+          TargetPlatform.iOS: FadeUpwardsPageTransitionsBuilder(),
+          TargetPlatform.windows: FadeUpwardsPageTransitionsBuilder(),
+          TargetPlatform.macOS: FadeUpwardsPageTransitionsBuilder(),
+          TargetPlatform.linux: FadeUpwardsPageTransitionsBuilder(),
+        },
+      );
+
+  ThemeData _resolveAppTheme(ThemeData sourceTheme) {
+    final cached = _cachedAppTheme;
+    if (cached != null && identical(_cachedSourceTheme, sourceTheme)) {
+      return cached;
+    }
+    final resolved = sourceTheme.copyWith(
+      textTheme: GoogleFonts.antaTextTheme(sourceTheme.textTheme),
+      iconTheme: const IconThemeData(fill: 1.0),
+      visualDensity: VisualDensity.adaptivePlatformDensity,
+      materialTapTargetSize: MaterialTapTargetSize.padded,
+      pageTransitionsTheme: _pageTransitionsTheme,
+    );
+    _cachedSourceTheme = sourceTheme;
+    _cachedAppTheme = resolved;
+    return resolved;
+  }
 
   @override
   void initState() {
@@ -1108,28 +1139,7 @@ class _MyAppState extends State<MyApp> {
                           ),
                         );
                       },
-                      theme: themeProvider.currentTheme.copyWith(
-                        textTheme: GoogleFonts.antaTextTheme(
-                          themeProvider.currentTheme.textTheme,
-                        ),
-                        iconTheme: const IconThemeData(fill: 1.0),
-                        visualDensity: VisualDensity.adaptivePlatformDensity,
-                        materialTapTargetSize: MaterialTapTargetSize.padded,
-                        pageTransitionsTheme: PageTransitionsTheme(
-                          builders: {
-                            TargetPlatform.android:
-                                FadeUpwardsPageTransitionsBuilder(),
-                            TargetPlatform.iOS:
-                                FadeUpwardsPageTransitionsBuilder(),
-                            TargetPlatform.windows:
-                                FadeUpwardsPageTransitionsBuilder(),
-                            TargetPlatform.macOS:
-                                FadeUpwardsPageTransitionsBuilder(),
-                            TargetPlatform.linux:
-                                FadeUpwardsPageTransitionsBuilder(),
-                          },
-                        ),
-                      ),
+                      theme: _resolveAppTheme(themeProvider.currentTheme),
                       home: PermissionCheckWrapper(
                         child: AppLifecycleHandler(child: MainScreen()),
                       ),

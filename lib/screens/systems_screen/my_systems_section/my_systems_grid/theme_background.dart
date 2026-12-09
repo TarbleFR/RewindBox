@@ -76,57 +76,66 @@ extension _ThemeBackground on _SystemCardGridViewState {
   }
 
   void _precacheSystemBackgrounds() {
-    if (!mounted) return;
-    final systems = _toSystemCards(widget.systems);
-    for (final sys in systems) {
-      if (sys.isGame) {
-        final wheel = sys.customWheelImage;
-        if (wheel != null && wheel.isNotEmpty) {
-          final file = File(wheel);
-          if (file.existsSync()) {
-            precacheImage(ResizeImage(FileImage(file), width: 256), context);
+    StartupTimeline.runAfterInteractive(() {
+      if (!mounted) return;
+      FileProvider? fileProvider;
+      try {
+        fileProvider = Provider.of<FileProvider>(context, listen: false);
+      } catch (_) {}
+      bool exists(String p) => fileProvider != null
+          ? fileProvider.cachedFileExists(p)
+          : File(p).existsSync();
+      final systems = _toSystemCards(widget.systems);
+      for (final sys in systems) {
+        if (sys.isGame) {
+          final wheel = sys.customWheelImage;
+          if (wheel != null && wheel.isNotEmpty && exists(wheel)) {
+            precacheImage(ResizeImage(FileImage(File(wheel)), width: 512), context);
           }
-        }
-        final customBg = sys.customBackgroundPath;
-        if (customBg != null &&
-            customBg.isNotEmpty &&
-            !_isVideoBackground(customBg)) {
-          final file = File(customBg);
-          if (file.existsSync()) {
-            precacheImage(ResizeImage(FileImage(file), width: 1024), context);
+          final customBg = sys.customBackgroundPath;
+          if (customBg != null &&
+              customBg.isNotEmpty &&
+              !_isVideoBackground(customBg) &&
+              exists(customBg)) {
+            precacheImage(ResizeImage(FileImage(File(customBg)), width: 512), context);
           }
-        }
-      } else {
-        final customBg = sys.customBackgroundPath;
-        if (customBg != null &&
-            customBg.isNotEmpty &&
-            !_isVideoBackground(customBg)) {
-          final file = File(customBg);
-          if (file.existsSync()) {
-            precacheImage(ResizeImage(FileImage(file), width: 512), context);
-          }
-        } else if (customBg == null || customBg.isEmpty) {
-          final folderName = sys.primaryFolderName ?? sys.folderName ?? '';
-          final themeBg = _themeBackgrounds[folderName];
-          if (themeBg != null &&
-              themeBg.isNotEmpty &&
-              !_isVideoBackground(themeBg)) {
-            final file = File(themeBg);
-            if (file.existsSync()) {
-              precacheImage(ResizeImage(FileImage(file), width: 512), context);
+        } else {
+          final customBg = sys.customBackgroundPath;
+          if (customBg != null &&
+              customBg.isNotEmpty &&
+              !_isVideoBackground(customBg)) {
+            if (exists(customBg)) {
+              precacheImage(
+                ResizeImage(FileImage(File(customBg)), width: 512),
+                context,
+              );
+            }
+          } else if (customBg == null || customBg.isEmpty) {
+            final folderName = sys.primaryFolderName ?? sys.folderName ?? '';
+            final themeBg = _themeBackgrounds[folderName];
+            if (themeBg != null &&
+                themeBg.isNotEmpty &&
+                !_isVideoBackground(themeBg) &&
+                exists(themeBg)) {
+              precacheImage(
+                ResizeImage(FileImage(File(themeBg)), width: 512),
+                context,
+              );
             }
           }
-        }
 
-        final customLogo = sys.customLogoPath;
-        if (customLogo != null && customLogo.isNotEmpty) {
-          final file = File(customLogo);
-          if (file.existsSync()) {
-            precacheImage(ResizeImage(FileImage(file), width: 512), context);
+          final customLogo = sys.customLogoPath;
+          if (customLogo != null && customLogo.isNotEmpty && exists(customLogo)) {
+            // Matches SystemCard._buildSystemLogo cacheWidth: 256 so the
+            // precached image actually hits Flutter's imageCache.
+            precacheImage(
+              ResizeImage(FileImage(File(customLogo)), width: 256),
+              context,
+            );
           }
         }
       }
-    }
+    });
   }
 
   /// Synchronizes the current selection with the secondary hardware display
@@ -190,8 +199,10 @@ extension _ThemeBackground on _SystemCardGridViewState {
       final fileProvider = Provider.of<FileProvider>(context, listen: false);
       final fanartPath = game.getImagePath(gameFolder, 'fanarts', fileProvider);
       final wheelPath = game.getImagePath(gameFolder, 'wheels', fileProvider);
-      final hasFanart = fanartPath.isNotEmpty && File(fanartPath).existsSync();
-      final hasWheel = wheelPath.isNotEmpty && File(wheelPath).existsSync();
+      final hasFanart =
+          fanartPath.isNotEmpty && fileProvider.cachedFileExists(fanartPath);
+      final hasWheel =
+          wheelPath.isNotEmpty && fileProvider.cachedFileExists(wheelPath);
       final backgroundColor = Theme.of(
         context,
       ).scaffoldBackgroundColor.toARGB32();

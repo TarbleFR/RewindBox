@@ -39,19 +39,26 @@ class GameBoxLibrary {
     FileProvider fileProvider, {
     int artworkVersion = 0,
   }) {
-    final key = '$systemFolder|$mediaFolder|${game.romname}|$artworkVersion';
+    final key =
+        '${fileProvider.getMediaDirectoryPath()}|$systemFolder|$mediaFolder|${game.romname}|$artworkVersion';
     final cached = _paths.putIfAbsent(key, () {
       final path = game.getImagePath(systemFolder, mediaFolder, fileProvider);
-      return File(path).existsSync() ? path : '';
+      return fileProvider.cachedFileExists(path) ? path : '';
     });
     return cached.isEmpty ? null : cached;
   }
 
   /// Forgets the cached scans of [romname] (faces fetched in the viewer).
-  static void evict(String romname) => _paths.removeWhere((key, _) => key.contains('|$romname|'));
+  static void evict(String romname) {
+    _paths.removeWhere((key, _) => key.contains('|$romname|'));
+    FileProvider.invalidateAllMediaCaches();
+  }
 
   /// Forgets every cached scan (after a scrape).
-  static void evictAll() => _paths.clear();
+  static void evictAll() {
+    _paths.clear();
+    FileProvider.invalidateAllMediaCaches();
+  }
 
   /// Loads the declared media of [systemId] once (families of consoles
   /// without a dedicated profile), then calls [onLoaded] to redraw.

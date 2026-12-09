@@ -29,6 +29,9 @@ class CenteredScrollController with WindowListener, WidgetsBindingObserver {
   static final _log = LoggerService.instance;
 
   Timer? _debounceTimer;
+  Timer? _initDelayTimer;
+  Timer? _recenterDelayTimer;
+  bool _disposed = false;
   int? _currentSelectedIndex;
   int _totalItems = 0;
   Size? _lastSize;
@@ -79,16 +82,23 @@ class CenteredScrollController with WindowListener, WidgetsBindingObserver {
 
     if (Platform.isAndroid || Platform.isIOS) {
       WidgetsBinding.instance.addObserver(this);
-      _lastSize = MediaQuery.of(context).size;
+      _lastSize = MediaQuery.sizeOf(context);
     }
 
-    // Perform an initial centering after the frame is rendered.
+    // Perform an initial centering immediately after the first frame is laid out.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      Future.delayed(const Duration(milliseconds: 100), () {
-        if (scrollController.hasClients) {
-          scrollToIndex(initialIndex, immediate: true);
-        }
-      });
+      if (_disposed) return;
+      if (scrollController.hasClients) {
+        _jumpToIndex(initialIndex);
+      } else {
+        _initDelayTimer?.cancel();
+        _initDelayTimer = Timer(const Duration(milliseconds: 100), () {
+          _initDelayTimer = null;
+          if (!_disposed && scrollController.hasClients) {
+            scrollToIndex(initialIndex, immediate: true);
+          }
+        });
+      }
     });
   }
 
@@ -126,11 +136,12 @@ class CenteredScrollController with WindowListener, WidgetsBindingObserver {
 
     if (Platform.isAndroid || Platform.isIOS) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!scrollController.hasClients) return;
+        if (_disposed || !scrollController.hasClients) return;
 
-        final currentSize = MediaQuery.of(
-          scrollController.position.context.notificationContext!,
-        ).size;
+        final notificationCtx =
+            scrollController.position.context.notificationContext;
+        if (notificationCtx == null || !notificationCtx.mounted) return;
+        final currentSize = MediaQuery.sizeOf(notificationCtx);
 
         if (_lastSize != null) {
           final widthChanged =
@@ -159,13 +170,17 @@ class CenteredScrollController with WindowListener, WidgetsBindingObserver {
 
     // Sequential post-frame callbacks to ensure the layout has fully settled before re-centering.
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_disposed) return;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          Future.delayed(const Duration(milliseconds: 200), () {
-            if (scrollController.hasClients && _currentSelectedIndex != null) {
-              _performRecenter(_currentSelectedIndex!);
-            }
-          });
+        if (_disposed) return;
+        _recenterDelayTimer?.cancel();
+        _recenterDelayTimer = Timer(const Duration(milliseconds: 120), () {
+          _recenterDelayTimer = null;
+          if (!_disposed &&
+              scrollController.hasClients &&
+              _currentSelectedIndex != null) {
+            _performRecenter(_currentSelectedIndex!);
+          }
         });
       });
     });
@@ -288,7 +303,10 @@ class CenteredScrollController with WindowListener, WidgetsBindingObserver {
 
   /// Unregisters listeners and disposes of the underlying controller.
   void dispose() {
+    _disposed = true;
     _debounceTimer?.cancel();
+    _initDelayTimer?.cancel();
+    _recenterDelayTimer?.cancel();
     rebuildNotifier.dispose();
 
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {

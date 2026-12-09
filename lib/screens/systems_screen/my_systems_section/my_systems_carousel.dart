@@ -73,6 +73,11 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
   /// lock-step instead of lagging until the page settles.
   final ValueNotifier<double> _pageOffsetNotifier = ValueNotifier(0.0);
 
+  /// Rounded selected index for the foreground label track — only emits when
+  /// the scroll crosses a midpoint instead of rebuilding the entire Row at
+  /// 120 Hz on every fractional scroll delta.
+  final ValueNotifier<int> _selectedLabelIndexNotifier = ValueNotifier(0);
+
   /// Hardware navigation manager for this specific view layer.
   late GamepadNavigation _gamepadNav;
 
@@ -120,6 +125,7 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
     super.initState();
     _currentIndex = widget.selectedIndex;
     _pageOffsetNotifier.value = _currentIndex.toDouble();
+    _selectedLabelIndexNotifier.value = _currentIndex;
     _initializeGamepad();
 
     if (Platform.isAndroid) {
@@ -171,9 +177,9 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
     // Sync external index changes with internal carousel state.
     if (widget.selectedIndex != oldWidget.selectedIndex &&
         widget.selectedIndex != _currentIndex) {
-      setState(() {
-        _currentIndex = widget.selectedIndex;
-      });
+      _currentIndex = widget.selectedIndex;
+      _pageOffsetNotifier.value = _currentIndex.toDouble();
+      _selectedLabelIndexNotifier.value = _currentIndex;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _carouselKey.currentState?.jumpToPage(_currentIndex);
       });
@@ -192,6 +198,9 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
     _tvSelectionFollower?.cancel();
     _cleanupGamepad();
     _pageOffsetNotifier.dispose();
+    _selectedLabelIndexNotifier.dispose();
+    _pullOffsetNotifier.dispose();
+    _pullProgress.dispose();
     _scrollController.dispose();
     _achievementsController.dispose();
     super.dispose();
@@ -348,7 +357,7 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
             Provider.of<SqliteDatabaseProvider>(
               context,
               listen: false,
-            ).refresh();
+            ).refreshSystem(gameSystemModel.folderName);
           },
           onLaunchFailed: (ctx, r) async {
             _achievementsController.stop(hidePanel: true);
@@ -738,12 +747,23 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
             );
           }
 
+          if (_currentIndex >= allSystems.length) {
+            _currentIndex = allSystems.length - 1;
+            _selectedLabelIndexNotifier.value = _currentIndex;
+          } else if (_currentIndex < 0) {
+            _currentIndex = 0;
+            _selectedLabelIndexNotifier.value = 0;
+          }
+
           // Trigger background update only when the displayed index changes.
           if (_lastBackgroundBuildIndex != _currentIndex) {
             _lastBackgroundBuildIndex = _currentIndex;
+            final targetIndex = _currentIndex;
             WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) {
-                _updateBackground(allSystems[_currentIndex]);
+              if (mounted &&
+                  targetIndex >= 0 &&
+                  targetIndex < allSystems.length) {
+                _updateBackground(allSystems[targetIndex]);
               }
             });
           }
@@ -865,11 +885,22 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
                           },
                           onPageScrolled: (page) {
                             _pageOffsetNotifier.value = page;
+                            final rounded = page.round().clamp(
+                              0,
+                              allSystems.length - 1,
+                            );
+                            if (_selectedLabelIndexNotifier.value != rounded) {
+                              _selectedLabelIndexNotifier.value = rounded;
+                            }
                             _scrollToPage(page);
                           },
                           onPageChanged: (index, reason) {
                             if (reason == CarouselPageChangeReason.manual) {
                               SfxService().playNavSound();
+                            }
+                            _lastBackgroundBuildIndex = index;
+                            if (_selectedLabelIndexNotifier.value != index) {
+                              _selectedLabelIndexNotifier.value = index;
                             }
                             setState(() {
                               _currentIndex = index;
@@ -924,7 +955,8 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
                       Positioned.fill(
                         child: ValueListenableBuilder<double>(
                           valueListenable: _pageOffsetNotifier,
-                          builder: (context, page, _) {
+                          child: const NeoGlassBubble(child: SizedBox.expand()),
+                          builder: (context, page, indicatorChild) {
                             final (left, width) = _cursorRect(page, widths);
                             return Stack(
                               children: [
@@ -933,9 +965,7 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
                                   top: 0,
                                   bottom: 0,
                                   width: width,
-                                  child: const NeoGlassBubble(
-                                    child: SizedBox.expand(),
-                                  ),
+                                  child: indicatorChild!,
                                 ),
                               ],
                             );
@@ -946,10 +976,10 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
                       // Foreground text track. Transparent background so the
                       // selector and surface backgrounds show through, while
                       // the selected label uses onPrimary for contrast.
-                      ValueListenableBuilder<double>(
-                        valueListenable: _pageOffsetNotifier,
-                        builder: (context, page, _) {
-                          final selectedIndex = page.round().clamp(
+                      ValueListenableBuilder<int>(
+                        valueListenable: _selectedLabelIndexNotifier,
+                        builder: (context, rawSelectedIndex, _) {
+                          final selectedIndex = rawSelectedIndex.clamp(
                             0,
                             allSystems.length - 1,
                           );

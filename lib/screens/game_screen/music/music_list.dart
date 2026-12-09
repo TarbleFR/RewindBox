@@ -381,21 +381,18 @@ class _PulsatingIndicatorState extends State<_PulsatingIndicator>
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _animation,
-      builder: (context, child) {
-        return Transform.scale(
-          scale: _animation.value,
-          child: Opacity(
-            opacity: _animation.value,
-            child: Icon(
-              Symbols.headphones_rounded,
-              size: 14.r,
-              color: Colors.white,
-            ),
+    return RepaintBoundary(
+      child: FadeTransition(
+        opacity: _animation,
+        child: ScaleTransition(
+          scale: _animation,
+          child: Icon(
+            Symbols.headphones_rounded,
+            size: 14.r,
+            color: Colors.white,
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }

@@ -27,10 +27,17 @@ class CustomMainMenuBackground extends StatelessWidget {
       );
     }
 
+    final size = MediaQuery.maybeSizeOf(context);
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
+    final decodeWidth = size != null && size.width > 0
+        ? (size.width * dpr).round().clamp(1, 2560)
+        : 1920;
+
     return Image.file(
       file,
       key: ValueKey('main_menu_custom_background_$path'),
       fit: BoxFit.cover,
+      cacheWidth: decodeWidth,
       gaplessPlayback: true,
       filterQuality: FilterQuality.medium,
       errorBuilder: (_, _, _) => const SizedBox.shrink(),

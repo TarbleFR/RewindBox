@@ -1573,10 +1573,11 @@ class _SearchScreenState extends State<SearchScreen> {
     final key = '$folder/${g.filename}';
     if (_artCache.containsKey(key)) return _artCache[key];
 
+    final fp = context.read<FileProvider>();
     final resolved = GameModel.fromDatabaseModel(
       g,
-    ).getImagePath(folder, 'box2d', context.read<FileProvider>());
-    final exists = resolved.isNotEmpty && File(resolved).existsSync();
+    ).getImagePath(folder, 'box2d', fp);
+    final exists = resolved.isNotEmpty && fp.cachedFileExists(resolved);
     return _artCache[key] = exists ? resolved : null;
   }
 
@@ -1603,6 +1604,7 @@ class _SearchScreenState extends State<SearchScreen> {
           ? Image.file(
               File(artPath),
               fit: BoxFit.contain,
+              cacheWidth: 160,
               filterQuality: FilterQuality.medium,
             )
           : Icon(

@@ -42,6 +42,7 @@ class ThemeProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   String _currentThemeName = 'system';
   String? _customBackgroundPath;
+  bool _customBackgroundExists = false;
   InterfaceStyleSettings _interfaceStyle = InterfaceStyleSettings.defaults;
   final GlassPerformanceGovernor _governor = GlassPerformanceGovernor.instance;
 
@@ -107,8 +108,8 @@ class ThemeProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   String? get customBackgroundPath {
     final value = _customBackgroundPath;
-    if (value == null || value.isEmpty) return null;
-    return File(value).existsSync() ? value : null;
+    if (value == null || value.isEmpty || !_customBackgroundExists) return null;
+    return value;
   }
 
   bool get hasCustomBackground => customBackgroundPath != null;
@@ -387,11 +388,13 @@ class ThemeProvider extends ChangeNotifier with WidgetsBindingObserver {
 
       if (resolved == null) {
         _customBackgroundPath = null;
+        _customBackgroundExists = false;
         await prefs.remove(_customBackgroundPreferenceKey);
         return;
       }
 
       _customBackgroundPath = resolved.path;
+      _customBackgroundExists = true;
       // Store a container-independent value from now on. The actual absolute
       // path is rebuilt from ConfigService.getUserDataPath() at every startup.
       await prefs.setString(
@@ -500,6 +503,7 @@ class ThemeProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     _customBackgroundPath = destination.path;
+    _customBackgroundExists = true;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       _customBackgroundPreferenceKey,
@@ -512,6 +516,7 @@ class ThemeProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> clearCustomBackground() async {
     final oldPath = _customBackgroundPath;
     _customBackgroundPath = null;
+    _customBackgroundExists = false;
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_customBackgroundPreferenceKey);

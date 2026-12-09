@@ -289,6 +289,8 @@ class _SystemGamesListState extends State<SystemGamesList> {
       context.read<RetroAchievementsProvider>();
 
   // Memoized providers for lifecycle management.
+  static int _lastInvalidatedArtworkRevision = 0;
+
   late SqliteConfigProvider _configProvider;
   late SqliteDatabaseProvider _databaseProvider;
   late ScrapingProvider _scrapingProvider;
@@ -320,7 +322,9 @@ class _SystemGamesListState extends State<SystemGamesList> {
     _lastArtworkRevision = _scrapingProvider.artworkRevision;
     _scrapingProvider.addListener(_onScrapingUpdated);
     _artworkVersion = _lastArtworkRevision;
-    _invalidateArtworkCaches();
+    if (_lastArtworkRevision != _lastInvalidatedArtworkRevision) {
+      _invalidateArtworkCaches();
+    }
 
     GameLegendVisibility.hidden.addListener(_onLegendVisibilityChanged);
     CarouselVideoBackground.enabled.addListener(_onCarouselVideoChoice);
@@ -407,6 +411,8 @@ class _SystemGamesListState extends State<SystemGamesList> {
   }
 
   void _invalidateArtworkCaches() {
+    _lastInvalidatedArtworkRevision = _lastArtworkRevision;
+    FileProvider.invalidateAllMediaCaches();
     GamesGrid.evictArtworkCaches(const []);
     GamesCarousel.evictArtworkCaches(const []);
     final imageCache = PaintingBinding.instance.imageCache;
@@ -1752,13 +1758,25 @@ class _SystemGamesListState extends State<SystemGamesList> {
   /// The list panel's glass. A BackdropFilter reads and filters the whole
   /// backdrop on every frame the list scrolls, even at sigma 0 (the blur
   /// budget is 0 under a game or a memory warning): like GlassSurface, no
-  /// filter at all then.
+  /// filter at all then. Keeping the BackdropFilter in its own RepaintBoundary
+  /// sibling behind the scrolling list isolates list repaints from the glass
+  /// layer.
   Widget _listPanelBackdrop(Widget child) {
     final sigma = ChromeSurface.glassBlur(context, GlassSurfaceRole.panel);
     if (sigma <= 0) return child;
-    return BackdropFilter(
-      filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
-      child: child,
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        Positioned.fill(
+          child: IgnorePointer(
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+        RepaintBoundary(child: child),
+      ],
     );
   }
 
@@ -1824,10 +1842,9 @@ class _SystemGamesListState extends State<SystemGamesList> {
     final safeLeftInset = Platform.isIOS
         ? MediaQuery.viewPaddingOf(context).left
         : 0.0;
+    final padding = MediaQuery.paddingOf(context);
     final availableHeight =
-        MediaQuery.of(context).size.height -
-        MediaQuery.of(context).padding.top -
-        MediaQuery.of(context).padding.bottom;
+        MediaQuery.sizeOf(context).height - padding.top - padding.bottom;
     final isMusic = widget.system.folderName == 'music';
 
     return Stack(
@@ -2006,10 +2023,9 @@ class _SystemGamesListState extends State<SystemGamesList> {
           'list_fanart_${game.romPath ?? game.romname}_v$artworkVersion',
         ),
         builder: (context) {
-          final file = File(fanartPath);
-          if (file.existsSync()) {
+          if (_fileProvider.cachedFileExists(fanartPath)) {
             return Image.file(
-              file,
+              File(fanartPath),
               fit: BoxFit.cover,
               width: double.infinity,
               height: double.infinity,

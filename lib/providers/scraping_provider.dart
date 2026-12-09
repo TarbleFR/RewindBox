@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import 'file_provider.dart';
+
 /// Defines the operational status of an individual scraping thread.
 enum ThreadStatus {
   /// The thread is waiting for a new task.
@@ -181,6 +183,7 @@ class ScrapingProvider extends ChangeNotifier {
   }
 
   void markArtworkUpdated() {
+    FileProvider.invalidateAllMediaCaches();
     _artworkRevision++;
     notifyListeners();
   }

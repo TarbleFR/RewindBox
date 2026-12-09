@@ -101,6 +101,7 @@ class _SystemCardState extends State<SystemCard> {
   bool _isResolvingMusicCover = false;
   String? _coverResolutionPath;
   String? _lastActiveTrackPath;
+  bool _listeningToMusic = false;
 
   String? _themeBackgroundPath;
   bool _themeBackgroundExists = false;
@@ -129,9 +130,23 @@ class _SystemCardState extends State<SystemCard> {
     _contentStackKey = GlobalKey(
       debugLabel: 'system_card_${widget.info.title}',
     );
-    _musicPlayerService.addListener(_handleMusicStateChanged);
-    _handleMusicStateChanged();
+    _syncMusicListener();
     _resolveWheelFile();
+  }
+
+  void _syncMusicListener() {
+    final wantsMusic = widget.info.folderName == 'music';
+    if (wantsMusic == _listeningToMusic) return;
+    _listeningToMusic = wantsMusic;
+    if (wantsMusic) {
+      _musicPlayerService.addListener(_handleMusicStateChanged);
+      _handleMusicStateChanged();
+    } else {
+      _musicPlayerService.removeListener(_handleMusicStateChanged);
+      _resolvedMusicCoverBytes = null;
+      _coverResolutionPath = null;
+      _lastActiveTrackPath = null;
+    }
   }
 
   void _resolveWheelFile() {
@@ -157,6 +172,9 @@ class _SystemCardState extends State<SystemCard> {
       _themeBackgroundPath = null;
       _lastThemeFolder = '';
     }
+    if (oldWidget.info.folderName != widget.info.folderName) {
+      _syncMusicListener();
+    }
     if (oldWidget.info.customWheelImage != widget.info.customWheelImage ||
         folderChanged) {
       _resolveWheelFile();
@@ -165,7 +183,10 @@ class _SystemCardState extends State<SystemCard> {
 
   @override
   void dispose() {
-    _musicPlayerService.removeListener(_handleMusicStateChanged);
+    if (_listeningToMusic) {
+      _musicPlayerService.removeListener(_handleMusicStateChanged);
+      _listeningToMusic = false;
+    }
     _focusNode.dispose();
     super.dispose();
   }

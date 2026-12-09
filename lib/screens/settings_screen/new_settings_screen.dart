@@ -423,9 +423,9 @@ class _NewSettingsScreenState extends State<NewSettingsScreen> {
     // Rebuild the side menu when the secondary connection changes so the
     // Secondary Display category appears/disappears with it. Clamp the menu
     // cursor in case the list shrank under it.
-    final secondaryActive = context
-        .watch<SqliteConfigProvider>()
-        .isSecondaryActive;
+    final secondaryActive = context.select<SqliteConfigProvider, bool>(
+      (p) => p.isSecondaryActive,
+    );
     if (secondaryActive != _menuIncludesSecondary) {
       _initializeMenuItems();
       _selectedMenuIndex = _selectedMenuIndex.clamp(0, _menuItems.length - 1);
@@ -464,7 +464,7 @@ class _NewSettingsScreenState extends State<NewSettingsScreen> {
       showSheen: false,
       fillColor: panel ? null : Colors.transparent,
       shadow: panel ? null : GlassShadow.none,
-      width: MediaQuery.of(context).size.width * 0.25,
+      width: MediaQuery.sizeOf(context).width * 0.25,
       child: ListView.builder(
         padding: EdgeInsets.symmetric(
           horizontal: glass.margin * 0.45,

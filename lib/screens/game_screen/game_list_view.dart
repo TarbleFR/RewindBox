@@ -78,7 +78,6 @@ class GameListView extends StatefulWidget {
 class GameListViewState extends State<GameListView>
     with WidgetsBindingObserver, TickerProviderStateMixin {
   late final CenteredScrollController _centeredScrollController;
-  late List<FocusNode> _gameFocusNodes;
   late AnimationController _selectionController;
   late Animation<double> _selectionAnimation;
 
@@ -131,11 +130,6 @@ class GameListViewState extends State<GameListView>
       widget.selectedIndex.toDouble(),
     );
 
-    _gameFocusNodes = List.generate(
-      widget.games.length,
-      (_) => FocusNode(skipTraversal: true),
-    );
-
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _centeredScrollController.initialize(
@@ -153,7 +147,6 @@ class GameListViewState extends State<GameListView>
 
     if (oldWidget.games.length != widget.games.length) {
       _centeredScrollController.updateTotalItems(widget.games.length);
-      _updateFocusNodes();
     }
 
     if (oldWidget.selectedIndex != widget.selectedIndex) {
@@ -193,24 +186,7 @@ class GameListViewState extends State<GameListView>
     WidgetsBinding.instance.removeObserver(this);
     _centeredScrollController.dispose();
     _selectionController.dispose();
-    for (final node in _gameFocusNodes) {
-      node.dispose();
-    }
     super.dispose();
-  }
-
-  void _updateFocusNodes() {
-    final newCount = widget.games.length;
-    if (newCount < _gameFocusNodes.length) {
-      for (int i = newCount; i < _gameFocusNodes.length; i++) {
-        _gameFocusNodes[i].dispose();
-      }
-      _gameFocusNodes.removeRange(newCount, _gameFocusNodes.length);
-    } else {
-      for (int i = _gameFocusNodes.length; i < newCount; i++) {
-        _gameFocusNodes.add(FocusNode(skipTraversal: true));
-      }
-    }
   }
 
   @override
@@ -364,6 +340,7 @@ class GameListViewState extends State<GameListView>
                   return ListView.builder(
                     key: ValueKey('games_list_rebuild_$rebuildCount'),
                     controller: _centeredScrollController.scrollController,
+                    itemExtent: totalItemHeight,
                     padding: EdgeInsets.symmetric(
                       vertical: 2.r,
                       horizontal: 8.r,

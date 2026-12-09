@@ -582,11 +582,11 @@ extension _SecondaryDisplay on _SystemGamesListState {
       'fanarts',
       _fileProvider,
     );
-    bool exists = File(imagePath).existsSync();
+    bool exists = _fileProvider.cachedFileExists(imagePath);
 
     if (!exists) {
       imagePath = game.getScreenshotPath(systemFolderName, _fileProvider);
-      exists = File(imagePath).existsSync();
+      exists = _fileProvider.cachedFileExists(imagePath);
     }
 
     final ImageProvider imageProvider;

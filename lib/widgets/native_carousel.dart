@@ -462,15 +462,21 @@ class NativeCarouselState extends State<NativeCarousel> {
                                 pageWidth *
                                 (page - index).sign;
 
+                      final Matrix4 matrix = Matrix4.diagonal3Values(
+                        scale,
+                        scale,
+                        1.0,
+                      );
+                      if (pull != 0.0) {
+                        matrix.setTranslationRaw(pull, 0.0, 0.0);
+                      }
+
                       return Opacity(
                         opacity: opacity,
-                        child: Transform.translate(
-                          offset: Offset(pull, 0),
-                          child: Transform.scale(
-                            scale: scale,
-                            alignment: Alignment.center,
-                            child: child,
-                          ),
+                        child: Transform(
+                          transform: matrix,
+                          alignment: Alignment.center,
+                          child: child,
                         ),
                       );
                     },
@@ -589,6 +595,9 @@ class ConsoleCoverFlowDelegate extends FlowDelegate {
       BoxConstraints.tight(Size.square(extent));
   @override
   Size getSize(BoxConstraints constraints) => constraints.biggest;
+  static final Matrix4 _perspectiveMatrix = Matrix4.identity()
+    ..setEntry(3, 2, .0013);
+
   Matrix4 transformFor(int index, Size viewport) {
     final offset = index - page.value, distance = offset.abs();
     final sign = offset.sign;
@@ -600,7 +609,7 @@ class ConsoleCoverFlowDelegate extends FlowDelegate {
     final scale = reduced ? 1.0 : (1 - distance * .14).clamp(.54, 1.0);
     return Matrix4.identity()
       ..translateByDouble(viewport.width / 2 + x, viewport.height / 2, 0, 1)
-      ..multiply(Matrix4.identity()..setEntry(3, 2, .0013))
+      ..multiply(_perspectiveMatrix)
       ..translateByDouble(
         0,
         reduced ? 0 : distance * 5,
@@ -636,5 +645,5 @@ class ConsoleCoverFlowDelegate extends FlowDelegate {
       old.page != page ||
       old.extent != extent ||
       old.reduced != reduced ||
-      old.indices.toString() != indices.toString();
+      !listEquals(old.indices, indices);
 }

@@ -27,6 +27,12 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
     private var audioSessionObservers: [NSObjectProtocol] = []
     private var audioSessionKnownActive = false
     private var melonxOwnsAudioSession = false
+    /// Dedicated serial queue for blocking AVAudioSession IPC (`mediaserverd`)
+    /// requested from Dart, keeping Flutter's merged UI/platform thread free.
+    private static let audioSessionQueue = DispatchQueue(
+        label: "com.rewindbox.audioSession",
+        qos: .userInitiated
+    )
     private let retroArchHandoff = RetroArchURLHandoff()
     private var retroArchBackgroundTask = UIBackgroundTaskIdentifier.invalid
     private var incomingUrlReady = false
@@ -581,20 +587,47 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
     private func configureAudioSessionForSilentMode(
         result: @escaping FlutterResult
     ) {
-        do {
-            result(
-                try applySilentModeAudioSession(
-                    forceActivation: true
-                )
-            )
-        } catch {
-            result(
-                FlutterError(
-                    code: "AUDIO_SESSION_FAILED",
-                    message: error.localizedDescription,
-                    details: nil
-                )
-            )
+        if melonxOwnsAudioSession {
+            result(true)
+            return
+        }
+        ExternalFolderAccessPlugin.audioSessionQueue.async { [weak self] in
+            do {
+                let session = AVAudioSession.sharedInstance()
+                let desiredOptions: AVAudioSession.CategoryOptions = [
+                    .mixWithOthers
+                ]
+                let categoryNeedsUpdate =
+                    session.category != .ambient ||
+                    session.mode != .default ||
+                    session.categoryOptions != desiredOptions
+
+                if categoryNeedsUpdate {
+                    try session.setCategory(
+                        .ambient,
+                        mode: .default,
+                        options: desiredOptions
+                    )
+                }
+
+                try session.setActive(true)
+                DispatchQueue.main.async {
+                    if let strongSelf = self, !strongSelf.melonxOwnsAudioSession {
+                        strongSelf.audioSessionKnownActive = true
+                    }
+                    result(true)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    result(
+                        FlutterError(
+                            code: "AUDIO_SESSION_FAILED",
+                            message: error.localizedDescription,
+                            details: nil
+                        )
+                    )
+                }
+            }
         }
     }
 

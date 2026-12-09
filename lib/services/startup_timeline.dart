@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'logger_service.dart';
 
 /// Startup timeline written to app.log.
@@ -13,13 +15,26 @@ class StartupTimeline {
 
   static final Stopwatch _clock = Stopwatch();
   static int _last = 0;
+  static final List<void Function()> _afterInteractive = <void Function()>[];
 
   /// Starts the clock; called first thing in `main()`.
   static void start() {
+    _afterInteractive.clear();
     _clock
       ..reset()
       ..start();
     _last = 0;
+  }
+
+  /// Runs [callback] immediately once the startup overlay has finished fading
+  /// out (or in tests where [start] was never called); otherwise queues it so
+  /// heavy audio/I/O warmup cannot stall the 240 ms opening animation.
+  static void runAfterInteractive(void Function() callback) {
+    if (!_clock.isRunning) {
+      callback();
+      return;
+    }
+    _afterInteractive.add(callback);
   }
 
   /// Logs the time since the previous mark under [step]. No-op once the
@@ -50,5 +65,21 @@ class StartupTimeline {
     if (!_clock.isRunning) return;
     mark('interactive');
     _clock.stop();
+    if (_afterInteractive.isEmpty) return;
+    final callbacks = List<void Function()>.of(_afterInteractive);
+    _afterInteractive.clear();
+    Timer.run(() {
+      for (final callback in callbacks) {
+        try {
+          callback();
+        } catch (error, stack) {
+          LoggerService.instance.w(
+            'Post-interactive startup task failed: $error',
+            error: error,
+            stackTrace: stack,
+          );
+        }
+      }
+    });
   }
 }

@@ -66,29 +66,26 @@ class _RainbowSelectionBorderState extends State<RainbowSelectionBorder>
 
   @override
   Widget build(BuildContext context) {
-    if (!ambientMotionAllowed) {
-      return _buildFrame(progress: _controller.value, child: widget.child);
-    }
-
-    return AnimatedBuilder(
-      animation: _controller,
-      child: widget.child,
-      builder: (context, child) {
-        return _buildFrame(progress: _controller.value, child: child!);
-      },
-    );
-  }
-
-  Widget _buildFrame({required double progress, required Widget child}) {
-    return CustomPaint(
-      foregroundPainter: _RainbowBorderPainter(
-        progress: progress,
-        borderRadius: widget.borderRadius,
-        borderWidth: widget.borderWidth,
-        glowBlur: widget.glowBlur,
-        glowWidth: widget.glowWidth,
-      ),
-      child: child,
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        RepaintBoundary(child: widget.child),
+        Positioned.fill(
+          child: IgnorePointer(
+            child: RepaintBoundary(
+              child: CustomPaint(
+                painter: _RainbowBorderPainter(
+                  animation: _controller,
+                  borderRadius: widget.borderRadius,
+                  borderWidth: widget.borderWidth,
+                  glowBlur: widget.glowBlur,
+                  glowWidth: widget.glowWidth,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -107,19 +104,19 @@ class _RainbowBorderPainter extends CustomPainter {
     Color(0xFFFF3B30),
   ];
 
-  final double progress;
+  final Animation<double> animation;
   final BorderRadius borderRadius;
   final double borderWidth;
   final double glowBlur;
   final double glowWidth;
 
   const _RainbowBorderPainter({
-    required this.progress,
+    required this.animation,
     required this.borderRadius,
     required this.borderWidth,
     required this.glowBlur,
     required this.glowWidth,
-  });
+  }) : super(repaint: animation);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -130,7 +127,7 @@ class _RainbowBorderPainter extends CustomPainter {
     final rrect = borderRadius.toRRect(rect).deflate(inset);
     final shader = SweepGradient(
       colors: _colors,
-      transform: GradientRotation(progress * math.pi * 2),
+      transform: GradientRotation(animation.value * math.pi * 2),
     ).createShader(rect);
 
     if (glowBlur > 0 && glowWidth > 0) {
@@ -151,7 +148,7 @@ class _RainbowBorderPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _RainbowBorderPainter oldDelegate) {
-    return progress != oldDelegate.progress ||
+    return animation != oldDelegate.animation ||
         borderRadius != oldDelegate.borderRadius ||
         borderWidth != oldDelegate.borderWidth ||
         glowBlur != oldDelegate.glowBlur ||

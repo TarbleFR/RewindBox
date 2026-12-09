@@ -515,13 +515,14 @@ extension SqliteConfigScanning on SqliteConfigProvider {
           .expand((m) => m.keys.map((k) => k.toLowerCase()))
           .toSet();
 
+      // Fetch all system ROM counts in a single GROUP BY query instead of ~80 individual COUNT queries.
+      final romCountsBySystem = await SystemRepository.getRomCountsBySystemId();
+
       // First pass: collect all systems except 'all'
       for (final system in allSystems) {
         if (system.folderName == 'all') continue;
 
-        final romCount = await SystemRepository.getRomCountForSystem(
-          system.id!,
-        );
+        final romCount = romCountsBySystem[system.id!] ?? 0;
 
         bool hasFolderWhenNonRecursive = false;
         if (!system.recursiveScan) {

@@ -68,6 +68,7 @@ extension SqliteConfigMutators on SqliteConfigProvider {
   }
 
   Future<void> updateHideRecentCard(bool value) async {
+    if (_config.hideRecentCard == value) return;
     _config = _config.copyWith(hideRecentCard: value);
     await SqliteConfigService.saveConfig(_config);
     _notify();
@@ -75,6 +76,7 @@ extension SqliteConfigMutators on SqliteConfigProvider {
 
   /// Persists whether the game action-button legend is hidden (Select + B).
   Future<void> updateLegendHidden(bool value) async {
+    if (_config.legendHidden == value) return;
     _config = _config.copyWith(legendHidden: value);
     await SqliteConfigService.saveConfig(_config);
     _notify();
@@ -105,6 +107,7 @@ extension SqliteConfigMutators on SqliteConfigProvider {
 
   /// Toggles the visibility of detailed game metadata in the UI.
   Future<void> updateShowGameInfo(bool show) async {
+    if (_config.showGameInfo == show) return;
     _config = _config.copyWith(showGameInfo: show);
     await SqliteConfigService.saveConfig(_config);
     _notify();
@@ -112,6 +115,7 @@ extension SqliteConfigMutators on SqliteConfigProvider {
 
   /// Configures whether the application should shut down the host OS upon exit (Arcade/Cabinet mode).
   Future<void> updateBartopExitPoweroff(bool value) async {
+    if (_config.bartopExitPoweroff == value) return;
     _config = _config.copyWith(bartopExitPoweroff: value);
     await SqliteConfigService.saveConfig(_config);
     _notify();
@@ -119,6 +123,7 @@ extension SqliteConfigMutators on SqliteConfigProvider {
 
   /// Updates whether startup scan is enabled
   Future<void> updateScanOnStartup(bool value) async {
+    if (_config.scanOnStartup == value) return;
     _config = _config.copyWith(scanOnStartup: value);
     await SqliteConfigService.saveConfig(_config);
     _notify();
@@ -126,6 +131,7 @@ extension SqliteConfigMutators on SqliteConfigProvider {
 
   /// Updates whether hidden files/folders are ignored during ROM scans.
   Future<void> updateIgnoreHiddenFiles(bool ignoreHiddenFiles) async {
+    if (_config.ignoreHiddenFiles == ignoreHiddenFiles) return;
     _config = _config.copyWith(ignoreHiddenFiles: ignoreHiddenFiles);
     await SqliteConfigService.saveConfig(_config);
     _notify();
@@ -133,6 +139,7 @@ extension SqliteConfigMutators on SqliteConfigProvider {
 
   /// Updates whether the header clock uses a 12-hour (AM/PM) format.
   Future<void> updateUse12HourClock(bool value) async {
+    if (_config.use12HourClock == value) return;
     _config = _config.copyWith(use12HourClock: value);
     await SqliteConfigService.saveConfig(_config);
     _notify();

@@ -101,7 +101,12 @@ extension _LaunchFlow on _SystemGamesListState {
       _databaseDirty = false;
       _suppressNextDbReload = true;
       try {
-        await _databaseProvider.refresh();
+        final folder = widget.system.folderName;
+        if (folder == 'all' || folder == SystemFolderNames.favorites) {
+          await _databaseProvider.refresh();
+        } else {
+          await _databaseProvider.refreshSystem(folder);
+        }
       } finally {
         _suppressNextDbReload = false;
       }

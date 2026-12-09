@@ -326,14 +326,9 @@ class SqliteConfigProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       // SELF-HEALING: If we have detected systems (from ROMs) but they aren't in uds table
-      // (happens when upgrading from buggy 0.1.7), ensure they are persisted.
+      // (happens when upgrading from buggy 0.1.7), ensure they are persisted in one pass.
       if (_detectedSystems.isNotEmpty) {
-        for (final system in _detectedSystems) {
-          await SystemRepository.addDetectedSystem(
-            system.id.toString(),
-            system.folderName,
-          );
-        }
+        await SystemRepository.ensureDetectedSystemsBatch(_detectedSystems);
       }
       if (_config.hideBottomScreen && Platform.isAndroid) {
         // ignore: unawaited_futures
