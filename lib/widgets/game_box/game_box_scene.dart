@@ -292,16 +292,18 @@ class GameBoxScene extends StatelessWidget {
   /// [child] under the light of its face (docs/game-box-3d.md § 20).
   Widget _lit(ProjectedFace f, Widget child) {
     final light = lightOf(f);
-    if (light.isEmpty) return child;
-    final lit = Stack(fit: StackFit.expand, children: [
-      child,
-      IgnorePointer(child: CustomPaint(painter: light)),
-    ]);
+    final Widget lit = light.isEmpty
+        ? child
+        : Stack(fit: StackFit.expand, children: [
+            child,
+            IgnorePointer(child: CustomPaint(painter: light)),
+          ]);
     // The light stays on the face's own outline: a disc's circle, the
     // rounded corners of a shell or a case (docs/game-box-3d.md § 30).
+    // Clip once here rather than nesting a second ClipRRect inside _surface.
     final surface = f.face.surface;
     final flatSupport = surface == BoxSurface.supportFront || surface == BoxSurface.supportBack;
-    if (flatSupport && (model.fittedSupportSize?.$4 ?? false)) return ClipOval(child: lit);
+    if (!light.isEmpty && flatSupport && (model.fittedSupportSize?.$4 ?? false)) return ClipOval(child: lit);
     final r = f.face.cornerRadius * f.pxPerMm;
     if (r > 0.5) return ClipRRect(borderRadius: BorderRadius.circular(r), child: lit);
     return lit;
@@ -431,9 +433,9 @@ class GameBoxScene extends StatelessWidget {
     final mm = f.pxPerMm;
     switch (f.face.surface) {
       case BoxSurface.front:
-        return _rounded(f, _front(f, mm));
+        return _front(f, mm);
       case BoxSurface.back:
-        return _rounded(f, _back(f, mm));
+        return _back(f, mm);
       case BoxSurface.spine:
         return _spineLeft(f, mm);
       case BoxSurface.spineRight:
@@ -474,13 +476,10 @@ class GameBoxScene extends StatelessWidget {
           ),
         );
       case BoxSurface.lidInner:
-        return _rounded(
-          f,
-          CustomPaint(
-            painter: GameBoxLidInnerPainter(
-              kind: _profile.caseKind,
-              color: _profile.resolvedInteriorColor,
-            ),
+        return CustomPaint(
+          painter: GameBoxLidInnerPainter(
+            kind: _profile.caseKind,
+            color: _profile.resolvedInteriorColor,
           ),
         );
       case BoxSurface.supportFront:
@@ -498,12 +497,6 @@ class GameBoxScene extends StatelessWidget {
       case BoxSurface.supportEdge:
         return ColoredBox(color: _supportEdgeColor);
     }
-  }
-
-  Widget _rounded(ProjectedFace f, Widget child) {
-    final r = f.face.cornerRadius * f.pxPerMm;
-    if (r <= 0.5) return child;
-    return ClipRRect(borderRadius: BorderRadius.circular(r), child: child);
   }
 
   // Front ---------------------------------------------------------------------

@@ -175,10 +175,7 @@ class GameDetailsCardList extends StatefulWidget {
   State<GameDetailsCardList> createState() => _GameDetailsCardListState();
 }
 
-class _GameDetailsCardListState extends State<GameDetailsCardList>
-    with TickerProviderStateMixin {
-  late AnimationController _animationController;
-
+class _GameDetailsCardListState extends State<GameDetailsCardList> {
   static final _log = LoggerService.instance;
 
   // Local state for the game model to reflect dynamic updates (e.g., scraping).
@@ -298,10 +295,6 @@ class _GameDetailsCardListState extends State<GameDetailsCardList>
       );
     }
 
-    _animationController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 300),
-    );
     // Trigger achievement hydration unless the user is rapidly scrolling through the library.
     if (!widget.isNavigatingFast) {
       _loadAchievementsForGame();
@@ -477,7 +470,6 @@ class _GameDetailsCardListState extends State<GameDetailsCardList>
   void dispose() {
     widget.retroAchievementsProvider.removeListener(_onRAProviderChanged);
     _secondaryState?.removeListener(_onSecondaryStateChanged);
-    _animationController.dispose();
     _videoDelayTimer?.cancel();
     _muteButtonFocusNode.dispose();
     _achievementsButtonFocusNode.dispose();
@@ -683,6 +675,8 @@ class _GameDetailsCardListState extends State<GameDetailsCardList>
             maintainInteractivity: true,
             child: GameDetailsScreenshotVideoTab(
               screenshotPath: screenshotPath,
+              fileProvider: widget.fileProvider,
+              isVisible: _currentTab == DetailTab.screenshotVideo,
               isVideoDelayActive: _isVideoDelayActive,
               videoController: widget.videoController,
               imageVersion: _artworkImageVersion,

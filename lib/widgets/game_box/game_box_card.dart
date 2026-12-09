@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:neostation/services/game_box/game_box_enhance.dart';
 import 'package:neostation/services/game_box/game_box_media.dart';
 import 'package:neostation/services/game_box/game_box_preferences.dart';
+import 'package:neostation/services/game_box/game_box_profile.dart';
 import 'package:neostation/widgets/game_box/game_box_art_loader.dart';
 import 'package:neostation/widgets/game_box/game_box_geometry.dart';
 import 'package:neostation/widgets/game_box/game_box_scene.dart';
@@ -60,21 +61,42 @@ class GameBoxCard extends StatefulWidget {
 /// opened) replaces the scan as soon as it is ready.
 class _GameBoxCardState extends State<GameBoxCard> {
   StreamSubscription<String>? _changes;
+  Widget? _cachedScene;
+  GameBoxProfile? _cachedBaseProfile;
 
   @override
   void initState() {
     super.initState();
     _changes = GameBoxEnhance.changes.listen((path) {
       if (!mounted) return;
-      if (path.isEmpty || path == widget.frontPath || path == widget.spinePath) setState(() {});
+      if (path.isEmpty || path == widget.frontPath || path == widget.spinePath) {
+        setState(() => _cachedScene = null);
+      }
     });
     _lookUp();
   }
 
+  static bool _samePose(BoxPose a, BoxPose b) =>
+      a.yaw == b.yaw &&
+      a.pitch == b.pitch &&
+      a.zoom == b.zoom &&
+      a.panX == b.panX &&
+      a.panY == b.panY &&
+      a.perspective == b.perspective;
+
   @override
   void didUpdateWidget(GameBoxCard old) {
     super.didUpdateWidget(old);
-    if (old.frontPath != widget.frontPath || old.spinePath != widget.spinePath) _lookUp();
+    if (old.frontPath != widget.frontPath || old.spinePath != widget.spinePath) {
+      _cachedScene = null;
+      _lookUp();
+    } else if (old.title != widget.title ||
+        old.systemId != widget.systemId ||
+        old.decodeWidth != widget.decodeWidth ||
+        old.fitPadding != widget.fitPadding ||
+        !_samePose(old.pose, widget.pose)) {
+      _cachedScene = null;
+    }
   }
 
   @override
@@ -90,24 +112,39 @@ class _GameBoxCardState extends State<GameBoxCard> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _buildScene(GameBoxProfile baseProfile) {
     final size = GameBoxImageSize.of(widget.frontPath);
     final aspect = size == null || size.height == 0 ? null : size.width / size.height;
     // Rigid cases keep their physical size; only cardboard boxes (and tall
     // jewel inserts) follow their art (docs/game-box-3d.md § 13).
-    final profile = GameBoxProfiles.of(widget.systemId).withFrontAspect(aspect);
+    final profile = baseProfile.withFrontAspect(aspect);
     final media = GameBoxLocalMedia(front: widget.frontPath, spine: widget.spinePath);
-    final art = GameBoxArtSet(media: media, title: widget.title)
-        .art(detailed: false, compactWidth: widget.decodeWidth, profile: profile);
-    return ExcludeSemantics(
-      child: GameBoxScene(
-        model: GameBoxModel(profile, cornerSegments: widget.compact ? 3 : 8),
-        art: art,
-        pose: widget.pose,
-        rotationSafeFit: false,
-        fitPadding: widget.fitPadding,
+    final art = GameBoxArtSet(media: media, title: widget.title).art(
+      detailed: false,
+      compactWidth: widget.decodeWidth,
+      profile: profile,
+      frontSizeHint: size,
+    );
+    return RepaintBoundary(
+      child: ExcludeSemantics(
+        child: GameBoxScene(
+          model: GameBoxModel(profile, cornerSegments: widget.compact ? 3 : 8),
+          art: art,
+          pose: widget.pose,
+          rotationSafeFit: false,
+          fitPadding: widget.fitPadding,
+        ),
       ),
     );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final baseProfile = GameBoxProfiles.of(widget.systemId);
+    if (_cachedScene == null || !identical(_cachedBaseProfile, baseProfile)) {
+      _cachedBaseProfile = baseProfile;
+      _cachedScene = _buildScene(baseProfile);
+    }
+    return _cachedScene!;
   }
 }

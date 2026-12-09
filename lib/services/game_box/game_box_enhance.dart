@@ -208,8 +208,10 @@ class GameBoxEnhance {
   static Directory? debugDirectory;
 
   static final Map<String, GameBoxEnhanced?> _ready = {};
+  static final Set<String> _missed = {};
   static final Map<String, Future<GameBoxEnhanced?>> _running = {};
   static final Map<String, Future<(GameBoxEnhanced?,)?>> _looking = {};
+  static Future<Directory>? _cachedDirectory;
 
   /// How long the selection must rest on a game before its box is corrected
   /// in the background ([prepareSoon]): longer than the steps of a held
@@ -245,6 +247,7 @@ class GameBoxEnhance {
   /// Forgets the copy of [path] (its file was replaced).
   static void evict(String path) {
     _ready.remove(path);
+    _missed.remove(path);
     _running.remove(path);
     _looking.remove(path);
   }
@@ -252,8 +255,10 @@ class GameBoxEnhance {
   @visibleForTesting
   static void clearMemory() {
     _ready.clear();
+    _missed.clear();
     _running.clear();
     _looking.clear();
+    _cachedDirectory = null;
     _soonTimer?.cancel();
     _soonTimer = null;
     _soonGeneration++;
@@ -264,11 +269,20 @@ class GameBoxEnhance {
   @visibleForTesting
   static bool get debugSoonPending => _soonTimer != null;
 
-  static Future<Directory> _directory() async {
+  static Future<Directory> _directory() {
     final override = debugDirectory;
-    if (override != null) return override;
-    final support = await getApplicationSupportDirectory();
-    return Directory(p.join(support.path, 'NeoStation', 'GameBox', 'enhanced'));
+    if (override != null) return Future.value(override);
+    final existing = _cachedDirectory;
+    if (existing != null) return existing;
+    late final Future<Directory> pending;
+    pending = getApplicationSupportDirectory().then(
+      (support) => Directory(p.join(support.path, 'NeoStation', 'GameBox', 'enhanced')),
+    );
+    _cachedDirectory = pending;
+    return pending.catchError((Object error, StackTrace stack) {
+      if (identical(_cachedDirectory, pending)) _cachedDirectory = null;
+      Error.throwWithStackTrace(error, stack);
+    });
   }
 
   /// Examines [path] and corrects the defects found (see the class), from
@@ -276,6 +290,7 @@ class GameBoxEnhance {
   /// or cannot be read; the original is never changed.
   static Future<GameBoxEnhanced?> prepare(String path) {
     if (_ready.containsKey(path)) return Future.value(_ready[path]);
+    _missed.remove(path);
     return _running[path] ??= _prepare(path).then((r) {
       _running.remove(path);
       _ready[path] = r;
@@ -290,6 +305,7 @@ class GameBoxEnhance {
   /// a copy made once shows everywhere, after a restart too.
   static Future<GameBoxEnhanced?> cached(String path) async {
     if (_ready.containsKey(path)) return _ready[path];
+    if (_missed.contains(path)) return null;
     final running = _running[path];
     if (running != null) return running;
     await _knowEnabled();
@@ -298,7 +314,13 @@ class GameBoxEnhance {
     final found = await (_looking[path] ??= _lookUp(path).whenComplete(() {
       _looking.remove(path);
     }));
-    if (found == null) return null;
+    if (found == null) {
+      if (!_ready.containsKey(path) && !_running.containsKey(path)) {
+        _missed.add(path);
+      }
+      return null;
+    }
+    _missed.remove(path);
     if (!_ready.containsKey(path)) {
       _ready[path] = found.$1;
       if (found.$1 != null) _changes.add(path);

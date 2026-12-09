@@ -133,6 +133,7 @@ class GameBoxArtSet {
     GameBoxBackDetails? composedBack,
     String composedBackLabel = '',
     String? gameLogoPath,
+    Size? frontSizeHint,
   }) {
     final compact = compactWidth != null && !detailed;
     final frontPath = _usable(media.front, checks) ? media.front : null;
@@ -148,7 +149,11 @@ class GameBoxArtSet {
     var spineWindow = GameBoxArtLayout.full;
     String? backFile = back;
     String? frontFile = frontPath;
-    final frontSize = frontFile == null ? null : GameBoxImageSize.of(frontFile);
+    final frontSize = frontFile == null
+        ? null
+        : (frontSizeHint != null && frontFile == media.front
+            ? frontSizeHint
+            : GameBoxImageSize.of(frontFile));
     final wrap = profile == null ? null : GameBoxWrapLayout.forProfile(profile);
 
     if (profile != null && frontFile != null) {
@@ -211,8 +216,12 @@ class GameBoxArtSet {
         }
       }
     }
+    Size? classifiedBackSize;
+    String? classifiedBackFile;
     if (profile != null && backFile != null && backWindow == GameBoxArtLayout.full) {
       final size = GameBoxImageSize.of(backFile);
+      classifiedBackSize = size;
+      classifiedBackFile = backFile;
       backNature = GameBoxArtClassifier.classify(
         profile: profile,
         size: size,
@@ -231,13 +240,21 @@ class GameBoxArtSet {
       }
     }
 
-    final shownFrontSize = frontFile == null ? null : GameBoxImageSize.of(frontFile);
-    final spineSize = spinePath == null ? null : GameBoxImageSize.of(spinePath);
+    final shownFrontSize = frontFile == null
+        ? null
+        : (frontFile == frontPath ? frontSize : GameBoxImageSize.of(frontFile));
+    final spineSize = spinePath == null
+        ? null
+        : (spinePath == frontFile ? shownFrontSize : GameBoxImageSize.of(spinePath));
     final spineAspect = spineSize == null || spineWindow == GameBoxArtLayout.full || spineSize.height <= 0
         ? null
         : spineSize.width * spineWindow.width / (spineSize.height * spineWindow.height);
     final landscape = spineWindow == GameBoxArtLayout.full && spineSize != null && spineSize.width > spineSize.height;
-    final backSize = backFile == null ? null : GameBoxImageSize.of(backFile);
+    final backSize = backFile == null
+        ? null
+        : (backFile == classifiedBackFile
+            ? classifiedBackSize
+            : (backFile == frontFile ? shownFrontSize : GameBoxImageSize.of(backFile)));
     return GameBoxArt(
       title: title,
       front: _face(frontFile, detailed: detailed, width: compact ? compactWidth : browseWidth),

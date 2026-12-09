@@ -4,12 +4,15 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
+import '../../../../providers/file_provider.dart';
 import '../../../../providers/sqlite_config_provider.dart';
 import '../../../../services/sfx_service.dart';
 import '../../../../themes/corner_radii.dart';
 
 class GameDetailsScreenshotVideoTab extends StatefulWidget {
   final String screenshotPath;
+  final FileProvider? fileProvider;
+  final bool isVisible;
   final bool isVideoDelayActive;
   final VideoPlayerController? videoController;
   final int imageVersion;
@@ -18,6 +21,8 @@ class GameDetailsScreenshotVideoTab extends StatefulWidget {
   const GameDetailsScreenshotVideoTab({
     super.key,
     required this.screenshotPath,
+    this.fileProvider,
+    this.isVisible = true,
     required this.isVideoDelayActive,
     this.videoController,
     required this.imageVersion,
@@ -32,6 +37,7 @@ class GameDetailsScreenshotVideoTab extends StatefulWidget {
 class _GameDetailsScreenshotVideoTabState
     extends State<GameDetailsScreenshotVideoTab> {
   final Map<String, double> _imageAspectRatios = {};
+  static const int _maxAspectRatioCacheEntries = 64;
   String? _checkedExistsKey;
   bool _checkedExists = false;
   String? _measuringKey;
@@ -41,6 +47,8 @@ class _GameDetailsScreenshotVideoTabState
 
   bool _screenshotExists(String path) {
     if (path.isEmpty) return false;
+    final fp = widget.fileProvider;
+    if (fp != null) return fp.cachedFileExists(path);
     final key = '$path|${widget.imageVersion}';
     if (_checkedExistsKey == key) return _checkedExists;
     _checkedExistsKey = key;
@@ -77,6 +85,9 @@ class _GameDetailsScreenshotVideoTabState
 
       void update() {
         setState(() {
+          if (_imageAspectRatios.length >= _maxAspectRatioCacheEntries) {
+            _imageAspectRatios.clear();
+          }
           _imageAspectRatios[key] = aspectRatio;
         });
       }
@@ -111,6 +122,14 @@ class _GameDetailsScreenshotVideoTabState
 
   @override
   Widget build(BuildContext context) {
+    // When another details tab is active (Wheel, Box, Info, Achievements), skip
+    // disk existence checks and screenshot decoding for every browsed game.
+    if (!widget.isVisible) {
+      _removeImageListener();
+      _measuringKey = null;
+      return const SizedBox.shrink();
+    }
+
     final screenshotPath = widget.screenshotPath;
 
     final bool hasVideo =
