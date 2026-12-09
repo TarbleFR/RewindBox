@@ -745,6 +745,22 @@ COLLECTIONS = {
                       name='LibretroCores-4f8eea434901c6f00bf3bdf2937e77d36d2836fe', bytes=56862239,
                       sha256='209018576835b1a10e6c05c66004768cc3aecdabbacda7042c706dcba8e9d168',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW lot 19 (Axes 2 & 3 Vulkan sync/fences/UMA, native/beetle-psx at 867cfec3e, patch 119ffd4f):
+    # replaces unconditional FRAGMENT_SHADER->COMPUTE tail barrier with lazy pure execution dependency
+    # (pending_fragment_read_for_compute) emitted right before compute dispatches, tracks per-RedirectSlot
+    # read_stages for minimal WAR-only pre-pass barriers (skipped on redirect_continue/unread slots), replaces
+    # heap vectors in vkQueueSubmit with zero-alloc stack arrays, narrows remaining ALL_COMMANDS barriers to
+    # exact stages/accesses, adds zero-stall vram_shadow readback + persistent reusable readback_buf (300-frame
+    # idle reclaim), raises VBO pool blocks 512 KiB -> 2 MiB, adds 224-line RedirectSlot height tier with
+    # non-shrinking 256-line reuse, and adds hardware vkCmdCopyImage fast path for non-overlapping unmasked
+    # unscaled VRAM blits; compared member by member with 16295952472, only mednafen_psx_hw_libretro
+    # (47202df3..., 14 418 384 B), identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ:
+    # azahar_libretro (91806aed..., direct lots 14-15), mednafen_psx_libretro (6d18fbc9..., Beetle PSX SW lot 12),
+    # desmume_libretro (d466d7e5...) and all 241 other files (244/247) are byte for byte identical.
+    16298212091: dict(run=48328197635, source='867cfec3ef4a840b8fa21e46c4f9dfb3859a7b8b',
+                      name='LibretroCores-867cfec3ef4a840b8fa21e46c4f9dfb3859a7b8b', bytes=56864053,
+                      sha256='c482d9b5d85a0a4d5dd037ba98f768a0affc6d0da3a60613d7104bb76b74fcdc',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
