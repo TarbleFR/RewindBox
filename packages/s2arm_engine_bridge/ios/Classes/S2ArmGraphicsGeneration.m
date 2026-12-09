@@ -204,7 +204,7 @@ static NSString *_Nullable shippedShaderXfp(void) {
       BOOL differentXfp = [sealedSeed[@"revision"] unsignedIntegerValue] == kMarioKartGraphicsRevision &&
                           !([sealedSeed[@"xfp"] isEqual:_identity[@"xfp"]] || (!sealedSeed[@"xfp"] && !_identity[@"xfp"]));
       if ([seed hasPrefix:[seedHash stringByAppendingString:@"."]] && [sealedSeed isEqual:compatible] &&
-          (olderRevision || differentXfp)) {
+          (olderRevision || (differentXfp && !safePrior))) {
         _source = folder; _seedSlot = seed;
       }
     }
