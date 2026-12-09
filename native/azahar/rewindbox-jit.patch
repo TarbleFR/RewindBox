@@ -356,19 +356,45 @@ index d4fe9a9..7006327 100644
      {
          oaknut::Label l_this, l_addr;
  
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/abi.h b/externals/dynarmic/src/dynarmic/backend/arm64/abi.h
+index 609b06c..ea8daf1 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/abi.h
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/abi.h
+@@ -5,6 +5,7 @@
+ 
+ #pragma once
+ 
++#include <array>
+ #include <initializer_list>
+ #include <stdexcept>
+ #include <type_traits>
+@@ -48,8 +49,8 @@ constexpr auto Rscratch1() {
+     }
+ }
+ 
+-constexpr std::initializer_list<int> GPR_ORDER{19, 20, 21, 22, 23, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8};
+-constexpr std::initializer_list<int> FPR_ORDER{8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
++constexpr std::array<int, 21> GPR_ORDER{19, 20, 21, 22, 23, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8};
++constexpr std::array<int, 24> FPR_ORDER{8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
+ 
+ using RegisterList = u64;
+ 
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
-index 2c7ae77..80f4ecd 100644
+index 2c7ae77..a43750a 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
-@@ -3,6 +3,7 @@
+@@ -3,7 +3,10 @@
   * SPDX-License-Identifier: 0BSD
   */
  
++#include <algorithm>
 +#include <chrono>
  #include <cstdio>
++#include <limits>
  
  #include <mcl/bit_cast.hpp>
-@@ -23,7 +24,7 @@ namespace Dynarmic::Backend::Arm64 {
+ 
+@@ -23,7 +26,7 @@ namespace Dynarmic::Backend::Arm64 {
  AddressSpace::AddressSpace(size_t code_cache_size)
          : code_cache_size(code_cache_size)
          , mem(code_cache_size)
@@ -377,23 +403,53 @@ index 2c7ae77..80f4ecd 100644
          , fastmem_manager(exception_handler) {
      ASSERT_MSG(code_cache_size <= 128 * 1024 * 1024, "code_cache_size > 128 MiB not currently supported");
  
-@@ -65,12 +66,50 @@ CodePtr AddressSpace::GetOrEmit(IR::LocationDescriptor descriptor) {
+@@ -43,7 +46,12 @@ CodePtr AddressSpace::Get(IR::LocationDescriptor descriptor) {
+ }
+ 
+ std::optional<IR::LocationDescriptor> AddressSpace::ReverseGetLocation(CodePtr host_pc) {
+-    if (auto iter = reverse_block_entries.upper_bound(host_pc); iter != reverse_block_entries.begin()) {
++    auto iter = std::upper_bound(
++        reverse_block_entries.begin(), reverse_block_entries.end(), host_pc,
++        [](CodePtr pc, const std::pair<CodePtr, IR::LocationDescriptor>& entry) {
++            return pc < entry.first;
++        });
++    if (iter != reverse_block_entries.begin()) {
+         // upper_bound locates the first value greater than host_pc, so we need to decrement
+         --iter;
+         return iter->second;
+@@ -52,7 +60,12 @@ std::optional<IR::LocationDescriptor> AddressSpace::ReverseGetLocation(CodePtr h
+ }
+ 
+ CodePtr AddressSpace::ReverseGetEntryPoint(CodePtr host_pc) {
+-    if (auto iter = reverse_block_entries.upper_bound(host_pc); iter != reverse_block_entries.begin()) {
++    auto iter = std::upper_bound(
++        reverse_block_entries.begin(), reverse_block_entries.end(), host_pc,
++        [](CodePtr pc, const std::pair<CodePtr, IR::LocationDescriptor>& entry) {
++            return pc < entry.first;
++        });
++    if (iter != reverse_block_entries.begin()) {
+         // upper_bound locates the first value greater than host_pc, so we need to decrement
+         --iter;
+         return iter->first;
+@@ -65,12 +78,50 @@ CodePtr AddressSpace::GetOrEmit(IR::LocationDescriptor descriptor) {
          return block_entry;
      }
  
 +    const auto start = std::chrono::steady_clock::now();
      IR::Block ir_block = GenerateIR(descriptor);
+-    const EmittedBlockInfo block_info = Emit(std::move(ir_block));
+-    return block_info.entry_point;
 +    const u64 guest_instructions = ir_block.CycleCount();
-     const EmittedBlockInfo block_info = Emit(std::move(ir_block));
++    const EmittedBlockSpan block_span = Emit(std::move(ir_block));
 +    stat_compiled_blocks++;
-+    stat_compiled_bytes += block_info.size;
++    stat_compiled_bytes += block_span.size;
 +    stat_compiled_guest_instructions += guest_instructions;
 +    stat_compile_ns += static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
 +                                            std::chrono::steady_clock::now() - start)
 +                                            .count());
-     return block_info.entry_point;
- }
- 
++    return block_span.entry_point;
++}
++
 +void AddressSpace::ClearFastDispatchTable() {
 +    if (!fast_dispatch_table) {
 +        return;
@@ -418,8 +474,8 @@ index 2c7ae77..80f4ecd 100644
 +        .dispatcher_lookups = stat_dispatcher_lookups,
 +        .compiled_guest_instructions = stat_compiled_guest_instructions,
 +    };
-+}
-+
+ }
+ 
  void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescriptor>& descriptors) {
 +    // The fast dispatch table may point into the blocks removed below.
 +    ClearFastDispatchTable();
@@ -428,7 +484,7 @@ index 2c7ae77..80f4ecd 100644
      UnprotectCodeMemory();
  
      for (const auto& descriptor : descriptors) {
-@@ -90,6 +129,8 @@ void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescri
+@@ -90,6 +141,8 @@ void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescri
  }
  
  void AddressSpace::ClearCache() {
@@ -437,19 +493,68 @@ index 2c7ae77..80f4ecd 100644
      block_entries.clear();
      reverse_block_entries.clear();
      block_infos.clear();
-@@ -109,6 +150,7 @@ size_t AddressSpace::GetRemainingSize() {
+@@ -107,42 +160,62 @@ size_t AddressSpace::GetRemainingSize() {
+     return code_cache_size - static_cast<size_t>(code.offset());
+ }
  
- EmittedBlockInfo AddressSpace::Emit(IR::Block block) {
+-EmittedBlockInfo AddressSpace::Emit(IR::Block block) {
++AddressSpace::EmittedBlockSpan AddressSpace::Emit(IR::Block block) {
      if (GetRemainingSize() < 1024 * 1024) {
 +        stat_full_clears++;
          ClearCache();
      }
  
-@@ -136,13 +178,16 @@ void AddressSpace::Link(EmittedBlockInfo& block_info) {
+     UnprotectCodeMemory();
+ 
+     EmittedBlockInfo block_info = EmitArm64(code, std::move(block), GetEmitConfig(), fastmem_manager);
++    const CodePtr entry_point = block_info.entry_point;
++    const size_t size = block_info.size;
+ 
+-    ASSERT(block_entries.insert({block.Location(), block_info.entry_point}).second);
+-    ASSERT(reverse_block_entries.insert({block_info.entry_point, block.Location()}).second);
+-    ASSERT(block_infos.insert({block_info.entry_point, block_info}).second);
++    ASSERT(block_entries.insert({block.Location(), entry_point}).second);
++    ASSERT(reverse_block_entries.empty() || reverse_block_entries.back().first < entry_point);
++    reverse_block_entries.emplace_back(entry_point, block.Location());
+ 
+     Link(block_info);
+-    RelinkForDescriptor(block.Location(), block_info.entry_point);
++    RegisterNewBasicBlock(block, block_info);
+ 
+-    mem.invalidate(reinterpret_cast<u32*>(block_info.entry_point), block_info.size);
+-    ProtectCodeMemory();
++    if (!block_info.block_relocations.empty() || !block_info.fastmem_patch_info.empty()) {
++        StoredBlockInfo stored;
++        stored.entry_point = entry_point;
++        stored.size = size;
++        stored.block_relocations = std::move(block_info.block_relocations);
++        if (!block_info.fastmem_patch_info.empty()) {
++            stored.fastmem_patch_info = std::make_unique<tsl::robin_map<std::ptrdiff_t, FastmemPatchInfo>>(
++                std::move(block_info.fastmem_patch_info));
++        }
++        ASSERT(block_infos.emplace(entry_point, std::move(stored)).second);
++    }
+ 
+-    RegisterNewBasicBlock(block, block_info);
++    RelinkForDescriptor(block.Location(), entry_point);
+ 
+-    return block_info;
++    mem.invalidate(reinterpret_cast<u32*>(entry_point), size);
++    ProtectCodeMemory();
++
++    return EmittedBlockSpan{entry_point, size};
+ }
+ 
+-void AddressSpace::Link(EmittedBlockInfo& block_info) {
++void AddressSpace::Link(const EmittedBlockInfo& block_info) {
+     using namespace oaknut;
      using namespace oaknut::util;
  
-     for (auto [ptr_offset, target] : block_info.relocations) {
+-    for (auto [ptr_offset, target] : block_info.relocations) {
 -        CodeGenerator c{mem.ptr(), mem.ptr()};
++    block_info.relocations.ForEach([&](const Relocation& reloc) {
++        const auto ptr_offset = reloc.code_offset;
++        const auto target = reloc.target;
 +        CodeGenerator c{mem.wptr(), mem.ptr()};
          c.set_xptr(reinterpret_cast<u32*>(block_info.entry_point + ptr_offset));
  
@@ -463,16 +568,72 @@ index 2c7ae77..80f4ecd 100644
          case LinkTarget::ReturnFromRunCode:
              c.B(prelude_info.return_from_run_code);
              break;
-@@ -276,7 +321,7 @@ void AddressSpace::LinkBlockLinks(const CodePtr entry_point, const CodePtr targe
+@@ -263,55 +336,71 @@ void AddressSpace::Link(EmittedBlockInfo& block_info) {
+         default:
+             ASSERT_FALSE("Invalid relocation target");
+         }
+-    }
++    });
+ 
+-    for (auto [target_descriptor, list] : block_info.block_relocations) {
+-        block_references[target_descriptor].insert(block_info.entry_point);
+-        LinkBlockLinks(block_info.entry_point, Get(target_descriptor), list);
+-    }
++    block_info.block_relocations.ForEach([&](const BlockRelocation& reloc) {
++        auto& refs = block_references[reloc.target];
++        if (refs.empty() || refs.back() != block_info.entry_point) {
++            refs.emplace_back(block_info.entry_point);
++        }
++        LinkBlockLink(block_info.entry_point, Get(reloc.target), reloc.code_offset, reloc.type);
++    });
+ }
+ 
+-void AddressSpace::LinkBlockLinks(const CodePtr entry_point, const CodePtr target_ptr, const std::vector<BlockRelocation>& block_relocations_list) {
++void AddressSpace::LinkBlockLink(const CodePtr entry_point, const CodePtr target_ptr, const std::ptrdiff_t ptr_offset, const BlockRelocationType type) {
+     using namespace oaknut;
      using namespace oaknut::util;
  
-     for (auto [ptr_offset, type] : block_relocations_list) {
+-    for (auto [ptr_offset, type] : block_relocations_list) {
 -        CodeGenerator c{mem.ptr(), mem.ptr()};
-+        CodeGenerator c{mem.wptr(), mem.ptr()};
-         c.set_xptr(reinterpret_cast<u32*>(entry_point + ptr_offset));
+-        c.set_xptr(reinterpret_cast<u32*>(entry_point + ptr_offset));
++    CodeGenerator c{mem.wptr(), mem.ptr()};
++    c.set_xptr(reinterpret_cast<u32*>(entry_point + ptr_offset));
  
-         switch (type) {
-@@ -301,7 +346,11 @@ void AddressSpace::LinkBlockLinks(const CodePtr entry_point, const CodePtr targe
+-        switch (type) {
+-        case BlockRelocationType::Branch:
+-            if (target_ptr) {
+-                c.B((void*)target_ptr);
+-            } else {
+-                c.NOP();
+-            }
+-            break;
+-        case BlockRelocationType::MoveToScratch1:
+-            if (target_ptr) {
+-                c.ADRL(Xscratch1, (void*)target_ptr);
+-            } else {
+-                c.ADRL(Xscratch1, prelude_info.return_to_dispatcher);
+-            }
+-            break;
+-        default:
+-            ASSERT_FALSE("Invalid BlockRelocationType");
++    switch (type) {
++    case BlockRelocationType::Branch:
++        if (target_ptr) {
++            c.B((void*)target_ptr);
++        } else {
++            c.NOP();
++        }
++        break;
++    case BlockRelocationType::MoveToScratch1:
++        if (target_ptr) {
++            c.ADRL(Xscratch1, (void*)target_ptr);
++        } else {
++            c.ADRL(Xscratch1, prelude_info.return_to_dispatcher);
+         }
++        break;
++    default:
++        ASSERT_FALSE("Invalid BlockRelocationType");
+     }
  }
  
  void AddressSpace::RelinkForDescriptor(IR::LocationDescriptor target_descriptor, CodePtr target_ptr) {
@@ -481,23 +642,72 @@ index 2c7ae77..80f4ecd 100644
 +    if (ref_iter == block_references.end()) {
 +        return;
 +    }
-+    for (auto code_ptr : ref_iter->second) {
++    ref_iter->second.ForEach([&](CodePtr code_ptr) {
          if (auto block_iter = block_infos.find(code_ptr); block_iter != block_infos.end()) {
-             const EmittedBlockInfo& block_info = block_iter->second;
+-            const EmittedBlockInfo& block_info = block_iter->second;
+-
+-            if (auto relocation_iter = block_info.block_relocations.find(target_descriptor); relocation_iter != block_info.block_relocations.end()) {
+-                LinkBlockLinks(block_info.entry_point, target_ptr, relocation_iter->second);
++            const StoredBlockInfo& block_info = block_iter->second;
++            std::ptrdiff_t min_offset = std::numeric_limits<std::ptrdiff_t>::max();
++            std::ptrdiff_t max_end = 0;
++
++            block_info.block_relocations.ForEach([&](const BlockRelocation& reloc) {
++                if (reloc.target == target_descriptor) {
++                    LinkBlockLink(block_info.entry_point, target_ptr, reloc.code_offset, reloc.type);
++                    min_offset = std::min(min_offset, reloc.code_offset);
++                    const std::ptrdiff_t patch_bytes =
++                        reloc.type == BlockRelocationType::MoveToScratch1 ? 8 : 4;
++                    max_end = std::max(max_end, reloc.code_offset + patch_bytes);
++                }
++            });
++
++            if (max_end > min_offset) {
++                mem.invalidate(reinterpret_cast<u32*>(block_info.entry_point + min_offset),
++                               static_cast<size_t>(max_end - min_offset));
+             }
+-
+-            mem.invalidate(reinterpret_cast<u32*>(block_info.entry_point), block_info.size);
+         }
+-    }
++    });
+ }
+ 
+ FakeCall AddressSpace::FastmemCallback(u64 host_pc) {
+@@ -324,12 +413,13 @@ FakeCall AddressSpace::FastmemCallback(u64 host_pc) {
+         }
+ 
+         const auto block_info = block_infos.find(entry_point);
+-        if (block_info == block_infos.end()) {
++        if (block_info == block_infos.end() || !block_info->second.fastmem_patch_info) {
+             goto fail;
+         }
+ 
+-        const auto patch_entry = block_info->second.fastmem_patch_info.find(host_ptr - entry_point);
+-        if (patch_entry == block_info->second.fastmem_patch_info.end()) {
++        const auto& patch_map = *block_info->second.fastmem_patch_info;
++        const auto patch_entry = patch_map.find(host_ptr - entry_point);
++        if (patch_entry == patch_map.end()) {
+             goto fail;
+         }
  
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h
-index 835566b..fe577f4 100644
+index 835566b..da2db7e 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/address_space.h
-@@ -6,6 +6,7 @@
+@@ -5,8 +5,10 @@
+ 
  #pragma once
  
- #include <map>
+-#include <map>
 +#include <memory>
  #include <optional>
++#include <utility>
++#include <vector>
  
  #include <mcl/stdint.hpp>
-@@ -45,6 +46,37 @@ public:
+ #include <oaknut/code_block.hpp>
+@@ -45,6 +47,37 @@ public:
  
      void DumpDisassembly() const;
  
@@ -535,7 +745,43 @@ index 835566b..fe577f4 100644
  protected:
      virtual EmitConfig GetEmitConfig() = 0;
      virtual void RegisterNewBasicBlock(const IR::Block& block, const EmittedBlockInfo& block_info) = 0;
-@@ -83,6 +115,25 @@ protected:
+@@ -61,10 +94,22 @@ protected:
+ #endif
+     }
+ 
++    struct EmittedBlockSpan {
++        CodePtr entry_point;
++        size_t size;
++    };
++
++    struct StoredBlockInfo {
++        CodePtr entry_point = nullptr;
++        size_t size = 0;
++        SmallPodList<BlockRelocation, 2> block_relocations;
++        std::unique_ptr<tsl::robin_map<std::ptrdiff_t, FastmemPatchInfo>> fastmem_patch_info;
++    };
++
+     size_t GetRemainingSize();
+-    EmittedBlockInfo Emit(IR::Block ir_block);
+-    void Link(EmittedBlockInfo& block);
+-    void LinkBlockLinks(const CodePtr entry_point, const CodePtr target_ptr, const std::vector<BlockRelocation>& block_relocations_list);
++    EmittedBlockSpan Emit(IR::Block ir_block);
++    void Link(const EmittedBlockInfo& block);
++    void LinkBlockLink(CodePtr entry_point, CodePtr target_ptr, std::ptrdiff_t ptr_offset, BlockRelocationType type);
+     void RelinkForDescriptor(IR::LocationDescriptor target_descriptor, CodePtr target_ptr);
+ 
+     FakeCall FastmemCallback(u64 host_pc);
+@@ -76,13 +121,32 @@ protected:
+     // A IR::LocationDescriptor will have one current CodePtr.
+     // However, there can be multiple other CodePtrs which are older, previously invalidated blocks.
+     tsl::robin_map<IR::LocationDescriptor, CodePtr> block_entries;
+-    std::map<CodePtr, IR::LocationDescriptor> reverse_block_entries;
+-    tsl::robin_map<CodePtr, EmittedBlockInfo> block_infos;
+-    tsl::robin_map<IR::LocationDescriptor, tsl::robin_set<CodePtr>> block_references;
++    std::vector<std::pair<CodePtr, IR::LocationDescriptor>> reverse_block_entries;
++    tsl::robin_map<CodePtr, StoredBlockInfo> block_infos;
++    tsl::robin_map<IR::LocationDescriptor, SmallPodList<CodePtr, 2>> block_references;
+ 
      ExceptionHandler exception_handler;
      FastmemManager fastmem_manager;
  
@@ -561,7 +807,7 @@ index 835566b..fe577f4 100644
      struct PreludeInfo {
          std::ptrdiff_t end_of_prelude;
  
-@@ -90,6 +141,7 @@ protected:
+@@ -90,6 +154,7 @@ protected:
          RunCodeFuncType run_code;
          RunCodeFuncType step_code;
          void* return_to_dispatcher;
@@ -570,10 +816,19 @@ index 835566b..fe577f4 100644
  
          void* read_memory_8;
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.cpp
-index 1ecb542..6d4a189 100644
+index 1ecb542..3a05d79 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.cpp
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.cpp
-@@ -191,6 +191,409 @@ static void EmitAddCycles(oaknut::CodeGenerator& code, EmitContext& ctx, size_t
+@@ -5,6 +5,8 @@
+ 
+ #include "dynarmic/backend/arm64/emit_arm64.h"
+ 
++#include <iterator>
++
+ #include <oaknut/oaknut.hpp>
+ 
+ #include "dynarmic/backend/arm64/abi.h"
+@@ -191,6 +193,409 @@ static void EmitAddCycles(oaknut::CodeGenerator& code, EmitContext& ctx, size_t
      }
  }
  
@@ -983,7 +1238,7 @@ index 1ecb542..6d4a189 100644
  EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const EmitConfig& conf, FastmemManager& fastmem_manager) {
      if (conf.very_verbose_debugging_output) {
          std::puts(IR::DumpBlock(block).c_str());
-@@ -211,10 +614,16 @@ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const E
+@@ -211,15 +616,31 @@ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const E
          oaknut::Label pass;
  
          pass = conf.emit_cond(code, ctx, ctx.block.GetCondition());
@@ -1000,7 +1255,22 @@ index 1ecb542..6d4a189 100644
      }
  
      for (auto iter = block.begin(); iter != block.end(); ++iter) {
-@@ -242,6 +651,14 @@ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const E
+         IR::Inst* inst = &*iter;
+ 
++        if (!conf.very_verbose_debugging_output) {
++            const auto next_iter = std::next(iter);
++            if (next_iter != block.end() && TryEmitA32RegisterPair(code, ctx, inst, &*next_iter)) {
++                ++iter;
++                reg_alloc.UpdateAllUses();
++                reg_alloc.AssertAllUnlocked();
++                continue;
++            }
++        }
++
+         switch (inst->GetOpcode()) {
+ #define OPCODE(name, type, ...)                    \
+     case IR::Opcode::name:                         \
+@@ -242,6 +663,14 @@ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const E
              break;
          }
  
@@ -1015,11 +1285,28 @@ index 1ecb542..6d4a189 100644
          reg_alloc.UpdateAllUses();
          reg_alloc.AssertAllUnlocked();
  
+@@ -273,7 +702,7 @@ void EmitRelocation(oaknut::CodeGenerator& code, EmitContext& ctx, LinkTarget li
+ }
+ 
+ void EmitBlockLinkRelocation(oaknut::CodeGenerator& code, EmitContext& ctx, const IR::LocationDescriptor& descriptor, BlockRelocationType type) {
+-    ctx.ebi.block_relocations[descriptor].emplace_back(BlockRelocation{code.xptr<CodePtr>() - ctx.ebi.entry_point, type});
++    ctx.ebi.block_relocations.emplace_back(BlockRelocation{descriptor, code.xptr<CodePtr>() - ctx.ebi.entry_point, type});
+     switch (type) {
+     case BlockRelocationType::Branch:
+         code.NOP();
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.h b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.h
-index 58ccb0e..42072b8 100644
+index 58ccb0e..f039ac9 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.h
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64.h
-@@ -42,6 +42,7 @@ using CodePtr = std::byte*;
+@@ -8,6 +8,7 @@
+ #include <array>
+ #include <cstddef>
+ #include <memory>
++#include <utility>
+ #include <vector>
+ 
+ #include <mcl/stdint.hpp>
+@@ -42,6 +43,7 @@ using CodePtr = std::byte*;
  
  enum class LinkTarget {
      ReturnToDispatcher,
@@ -1027,7 +1314,92 @@ index 58ccb0e..42072b8 100644
      ReturnFromRunCode,
      ReadMemory8,
      ReadMemory16,
-@@ -158,6 +159,9 @@ struct EmitConfig {
+@@ -94,15 +96,80 @@ enum class BlockRelocationType {
+ };
+ 
+ struct BlockRelocation {
++    IR::LocationDescriptor target;
+     std::ptrdiff_t code_offset;
+     BlockRelocationType type;
+ };
+ 
++template<typename T, size_t InlineCap>
++class SmallPodList final {
++public:
++    SmallPodList() = default;
++    SmallPodList(SmallPodList&& other) noexcept
++            : inline_data{other.inline_data}
++            , inline_count{std::exchange(other.inline_count, 0)}
++            , overflow{std::move(other.overflow)} {}
++    SmallPodList& operator=(SmallPodList&& other) noexcept {
++        if (this != &other) {
++            inline_data = other.inline_data;
++            inline_count = std::exchange(other.inline_count, 0);
++            overflow = std::move(other.overflow);
++        }
++        return *this;
++    }
++    SmallPodList(const SmallPodList&) = delete;
++    SmallPodList& operator=(const SmallPodList&) = delete;
++
++    bool empty() const noexcept { return inline_count == 0; }
++
++    void clear() noexcept {
++        inline_count = 0;
++        if (overflow) [[unlikely]] {
++            overflow->clear();
++        }
++    }
++
++    const T& back() const noexcept {
++        if (overflow && !overflow->empty()) [[unlikely]] {
++            return overflow->back();
++        }
++        return inline_data[inline_count - 1];
++    }
++
++    void emplace_back(const T& value) {
++        if (inline_count < InlineCap) [[likely]] {
++            inline_data[inline_count++] = value;
++            return;
++        }
++        if (!overflow) [[unlikely]] {
++            overflow = std::make_unique<std::vector<T>>();
++        }
++        overflow->push_back(value);
++    }
++
++    template<typename Fn>
++    void ForEach(Fn&& fn) const {
++        for (size_t i = 0; i < inline_count; ++i) {
++            fn(inline_data[i]);
++        }
++        if (overflow) [[unlikely]] {
++            for (const T& v : *overflow) {
++                fn(v);
++            }
++        }
++    }
++
++private:
++    std::array<T, InlineCap> inline_data{};
++    size_t inline_count = 0;
++    std::unique_ptr<std::vector<T>> overflow;
++};
++
+ struct EmittedBlockInfo {
+-    CodePtr entry_point;
+-    size_t size;
+-    std::vector<Relocation> relocations;
+-    tsl::robin_map<IR::LocationDescriptor, std::vector<BlockRelocation>> block_relocations;
++    CodePtr entry_point = nullptr;
++    size_t size = 0;
++    SmallPodList<Relocation, 8> relocations;
++    SmallPodList<BlockRelocation, 2> block_relocations;
+     tsl::robin_map<std::ptrdiff_t, FastmemPatchInfo> fastmem_patch_info;
+ };
+ 
+@@ -158,6 +225,9 @@ struct EmitConfig {
  
      // A32 specific
      std::array<std::shared_ptr<A32::Coprocessor>, 16> coprocessors{};
@@ -1037,16 +1409,17 @@ index 58ccb0e..42072b8 100644
  
      // Debugging
      bool very_verbose_debugging_output;
-@@ -177,5 +181,7 @@ void EmitA32ConditionFailedTerminal(oaknut::CodeGenerator& code, EmitContext& ct
+@@ -177,5 +247,8 @@ void EmitA32ConditionFailedTerminal(oaknut::CodeGenerator& code, EmitContext& ct
  void EmitA64ConditionFailedTerminal(oaknut::CodeGenerator& code, EmitContext& ctx);
  void EmitA32CheckMemoryAbort(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst, oaknut::Label& end);
  void EmitA64CheckMemoryAbort(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst, oaknut::Label& end);
 +bool IsA32InlineMemoryOp(const IR::Inst* inst);
 +bool PreservesScratch2NonMemory(const IR::Inst* inst);
++bool TryEmitA32RegisterPair(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* first, IR::Inst* second);
  
  }  // namespace Dynarmic::Backend::Arm64
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
-index 909dde7..cd762b0 100644
+index 909dde7..ebbec66 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
 @@ -3,10 +3,13 @@
@@ -1134,7 +1507,8 @@ index 909dde7..cd762b0 100644
 +        code.CMP(X0, Xscratch1);
 +        code.B(NE, miss);
 +        code.BR(Xscratch2);
-+
+ 
+-    // TODO: Implement FastDispatchHint optimization
 +        code.l(miss);
 +        EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcherSlow);
 +
@@ -1142,8 +1516,7 @@ index 909dde7..cd762b0 100644
 +        EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);
 +        return;
 +    }
- 
--    // TODO: Implement FastDispatchHint optimization
++
 +    EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);
  }
  
@@ -1160,7 +1533,7 @@ index 909dde7..cd762b0 100644
      EmitA32Terminal(code, ctx, terminal.then_, initial_location, is_single_step);
  }
  
-@@ -197,16 +252,93 @@ void EmitIR<IR::Opcode::A32SetCheckBit>(oaknut::CodeGenerator& code, EmitContext
+@@ -197,16 +252,348 @@ void EmitIR<IR::Opcode::A32SetCheckBit>(oaknut::CodeGenerator& code, EmitContext
      }
  }
  
@@ -1251,13 +1624,267 @@ index 909dde7..cd762b0 100644
      RegAlloc::Realize(Wresult);
  
 -    // TODO: Detect if Gpr vs Fpr is more appropriate
--
--    code.LDR(Wresult, Xstate, offsetof(A32JitState, regs) + sizeof(u32) * static_cast<size_t>(reg));
 +    code.LDR(Wresult, Xstate, offset);
++}
++
++bool TryEmitA32RegisterPair(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* first, IR::Inst* second) {
++    const IR::Opcode op = first->GetOpcode();
++    if (second->GetOpcode() != op) {
++        return false;
++    }
+ 
+-    code.LDR(Wresult, Xstate, offsetof(A32JitState, regs) + sizeof(u32) * static_cast<size_t>(reg));
++    switch (op) {
++    case IR::Opcode::A32GetRegister: {
++        if (first->UseCount() == 0 || second->UseCount() == 0) {
++            return false;
++        }
++        const size_t r1 = static_cast<size_t>(first->GetArg(0).GetA32RegRef());
++        const size_t r2 = static_cast<size_t>(second->GetArg(0).GetA32RegRef());
++        if (r1 >= 15 || r2 >= 15 || (r1 + 1 != r2 && r2 + 1 != r1)) {
++            return false;
++        }
++        const bool fpr1 = PrefersFprForA32Reg(ctx.block, first);
++        const bool fpr2 = PrefersFprForA32Reg(ctx.block, second);
++        if (fpr1 != fpr2) {
++            return false;
++        }
++        const bool swapped = r1 > r2;
++        const size_t low_offset = offsetof(A32JitState, regs) + sizeof(u32) * (swapped ? r2 : r1);
++        if (fpr1) {
++            auto S1 = ctx.reg_alloc.WriteS(first);
++            auto S2 = ctx.reg_alloc.WriteS(second);
++            RegAlloc::Realize(S1, S2);
++            code.LDP(swapped ? *S2 : *S1, swapped ? *S1 : *S2, Xstate, low_offset);
++        } else {
++            auto W1 = ctx.reg_alloc.WriteW(first);
++            auto W2 = ctx.reg_alloc.WriteW(second);
++            RegAlloc::Realize(W1, W2);
++            code.LDP(swapped ? *W2 : *W1, swapped ? *W1 : *W2, Xstate, low_offset);
++        }
++        return true;
++    }
++    case IR::Opcode::A32GetExtendedRegister32: {
++        if (first->UseCount() == 0 || second->UseCount() == 0) {
++            return false;
++        }
++        const A32::ExtReg er1 = first->GetArg(0).GetA32ExtRegRef();
++        const A32::ExtReg er2 = second->GetArg(0).GetA32ExtRegRef();
++        ASSERT(A32::IsSingleExtReg(er1) && A32::IsSingleExtReg(er2));
++        const size_t i1 = static_cast<size_t>(er1) - static_cast<size_t>(A32::ExtReg::S0);
++        const size_t i2 = static_cast<size_t>(er2) - static_cast<size_t>(A32::ExtReg::S0);
++        if (i1 + 1 != i2 && i2 + 1 != i1) {
++            return false;
++        }
++        const bool swapped = i1 > i2;
++        const size_t low_offset = offsetof(A32JitState, ext_regs) + sizeof(u32) * (swapped ? i2 : i1);
++        if (low_offset > 252) {
++            return false;
++        }
++        auto S1 = ctx.reg_alloc.WriteS(first);
++        auto S2 = ctx.reg_alloc.WriteS(second);
++        RegAlloc::Realize(S1, S2);
++        code.LDP(swapped ? *S2 : *S1, swapped ? *S1 : *S2, Xstate, low_offset);
++        return true;
++    }
++    case IR::Opcode::A32GetExtendedRegister64: {
++        if (first->UseCount() == 0 || second->UseCount() == 0) {
++            return false;
++        }
++        const A32::ExtReg er1 = first->GetArg(0).GetA32ExtRegRef();
++        const A32::ExtReg er2 = second->GetArg(0).GetA32ExtRegRef();
++        ASSERT(A32::IsDoubleExtReg(er1) && A32::IsDoubleExtReg(er2));
++        const size_t i1 = static_cast<size_t>(er1) - static_cast<size_t>(A32::ExtReg::D0);
++        const size_t i2 = static_cast<size_t>(er2) - static_cast<size_t>(A32::ExtReg::D0);
++        if (i1 + 1 != i2 && i2 + 1 != i1) {
++            return false;
++        }
++        const bool swapped = i1 > i2;
++        const size_t low_offset = offsetof(A32JitState, ext_regs) + 2 * sizeof(u32) * (swapped ? i2 : i1);
++        if (low_offset > 504) {
++            return false;
++        }
++        auto D1 = ctx.reg_alloc.WriteD(first);
++        auto D2 = ctx.reg_alloc.WriteD(second);
++        RegAlloc::Realize(D1, D2);
++        code.LDP(swapped ? *D2 : *D1, swapped ? *D1 : *D2, Xstate, low_offset);
++        return true;
++    }
++    case IR::Opcode::A32SetRegister: {
++        const size_t r1 = static_cast<size_t>(first->GetArg(0).GetA32RegRef());
++        const size_t r2 = static_cast<size_t>(second->GetArg(0).GetA32RegRef());
++        if (r1 + 1 != r2 && r2 + 1 != r1) {
++            return false;
++        }
++        const bool swapped = r1 > r2;
++        const size_t low_offset = offsetof(A32JitState, regs) + sizeof(u32) * (swapped ? r2 : r1);
++        const IR::Value v1 = first->GetArg(1);
++        const IR::Value v2 = second->GetArg(1);
++        const bool z1 = v1.IsImmediate() && v1.GetImmediateAsU64() == 0;
++        const bool z2 = v2.IsImmediate() && v2.GetImmediateAsU64() == 0;
++        if (z1 && z2) {
++            code.STP(WZR, WZR, Xstate, low_offset);
++            return true;
++        }
++        const bool fpr1 = ctx.reg_alloc.PeekLocationKind(v1) == HostLoc::Kind::Fpr;
++        const bool fpr2 = ctx.reg_alloc.PeekLocationKind(v2) == HostLoc::Kind::Fpr;
++        if (fpr1 != fpr2) {
++            return false;
++        }
++        auto args1 = ctx.reg_alloc.GetArgumentInfo(first);
++        auto args2 = ctx.reg_alloc.GetArgumentInfo(second);
++        if (fpr1) {
++            auto S1 = ctx.reg_alloc.ReadS(args1[1]);
++            auto S2 = ctx.reg_alloc.ReadS(args2[1]);
++            RegAlloc::Realize(S1, S2);
++            code.STP(swapped ? *S2 : *S1, swapped ? *S1 : *S2, Xstate, low_offset);
++        } else if (z1) {
++            auto W2 = ctx.reg_alloc.ReadW(args2[1]);
++            RegAlloc::Realize(W2);
++            if (swapped) {
++                code.STP(*W2, WZR, Xstate, low_offset);
++            } else {
++                code.STP(WZR, *W2, Xstate, low_offset);
++            }
++        } else if (z2) {
++            auto W1 = ctx.reg_alloc.ReadW(args1[1]);
++            RegAlloc::Realize(W1);
++            if (swapped) {
++                code.STP(WZR, *W1, Xstate, low_offset);
++            } else {
++                code.STP(*W1, WZR, Xstate, low_offset);
++            }
++        } else {
++            auto W1 = ctx.reg_alloc.ReadW(args1[1]);
++            auto W2 = ctx.reg_alloc.ReadW(args2[1]);
++            RegAlloc::Realize(W1, W2);
++            code.STP(swapped ? *W2 : *W1, swapped ? *W1 : *W2, Xstate, low_offset);
++        }
++        return true;
++    }
++    case IR::Opcode::A32SetExtendedRegister32: {
++        const A32::ExtReg er1 = first->GetArg(0).GetA32ExtRegRef();
++        const A32::ExtReg er2 = second->GetArg(0).GetA32ExtRegRef();
++        ASSERT(A32::IsSingleExtReg(er1) && A32::IsSingleExtReg(er2));
++        const size_t i1 = static_cast<size_t>(er1) - static_cast<size_t>(A32::ExtReg::S0);
++        const size_t i2 = static_cast<size_t>(er2) - static_cast<size_t>(A32::ExtReg::S0);
++        if (i1 + 1 != i2 && i2 + 1 != i1) {
++            return false;
++        }
++        const bool swapped = i1 > i2;
++        const size_t low_offset = offsetof(A32JitState, ext_regs) + sizeof(u32) * (swapped ? i2 : i1);
++        if (low_offset > 252) {
++            return false;
++        }
++        const IR::Value v1 = first->GetArg(1);
++        const IR::Value v2 = second->GetArg(1);
++        const bool z1 = v1.IsImmediate() && v1.GetImmediateAsU64() == 0;
++        const bool z2 = v2.IsImmediate() && v2.GetImmediateAsU64() == 0;
++        if (z1 && z2) {
++            code.STP(WZR, WZR, Xstate, low_offset);
++            return true;
++        }
++        const bool gpr1 = v1.IsImmediate() || ctx.reg_alloc.PeekLocationKind(v1) == HostLoc::Kind::Gpr;
++        const bool gpr2 = v2.IsImmediate() || ctx.reg_alloc.PeekLocationKind(v2) == HostLoc::Kind::Gpr;
++        if (gpr1 != gpr2) {
++            return false;
++        }
++        auto args1 = ctx.reg_alloc.GetArgumentInfo(first);
++        auto args2 = ctx.reg_alloc.GetArgumentInfo(second);
++        if (!gpr1) {
++            auto S1 = ctx.reg_alloc.ReadS(args1[1]);
++            auto S2 = ctx.reg_alloc.ReadS(args2[1]);
++            RegAlloc::Realize(S1, S2);
++            code.STP(swapped ? *S2 : *S1, swapped ? *S1 : *S2, Xstate, low_offset);
++        } else if (z1) {
++            auto W2 = ctx.reg_alloc.ReadW(args2[1]);
++            RegAlloc::Realize(W2);
++            if (swapped) {
++                code.STP(*W2, WZR, Xstate, low_offset);
++            } else {
++                code.STP(WZR, *W2, Xstate, low_offset);
++            }
++        } else if (z2) {
++            auto W1 = ctx.reg_alloc.ReadW(args1[1]);
++            RegAlloc::Realize(W1);
++            if (swapped) {
++                code.STP(WZR, *W1, Xstate, low_offset);
++            } else {
++                code.STP(*W1, WZR, Xstate, low_offset);
++            }
++        } else {
++            auto W1 = ctx.reg_alloc.ReadW(args1[1]);
++            auto W2 = ctx.reg_alloc.ReadW(args2[1]);
++            RegAlloc::Realize(W1, W2);
++            code.STP(swapped ? *W2 : *W1, swapped ? *W1 : *W2, Xstate, low_offset);
++        }
++        return true;
++    }
++    case IR::Opcode::A32SetExtendedRegister64: {
++        const A32::ExtReg er1 = first->GetArg(0).GetA32ExtRegRef();
++        const A32::ExtReg er2 = second->GetArg(0).GetA32ExtRegRef();
++        ASSERT(A32::IsDoubleExtReg(er1) && A32::IsDoubleExtReg(er2));
++        const size_t i1 = static_cast<size_t>(er1) - static_cast<size_t>(A32::ExtReg::D0);
++        const size_t i2 = static_cast<size_t>(er2) - static_cast<size_t>(A32::ExtReg::D0);
++        if (i1 + 1 != i2 && i2 + 1 != i1) {
++            return false;
++        }
++        const bool swapped = i1 > i2;
++        const size_t low_offset = offsetof(A32JitState, ext_regs) + 2 * sizeof(u32) * (swapped ? i2 : i1);
++        if (low_offset > 504) {
++            return false;
++        }
++        const IR::Value v1 = first->GetArg(1);
++        const IR::Value v2 = second->GetArg(1);
++        const bool z1 = v1.IsImmediate() && v1.GetImmediateAsU64() == 0;
++        const bool z2 = v2.IsImmediate() && v2.GetImmediateAsU64() == 0;
++        if (z1 && z2) {
++            code.STP(XZR, XZR, Xstate, low_offset);
++            return true;
++        }
++        const bool gpr1 = v1.IsImmediate() || ctx.reg_alloc.PeekLocationKind(v1) == HostLoc::Kind::Gpr;
++        const bool gpr2 = v2.IsImmediate() || ctx.reg_alloc.PeekLocationKind(v2) == HostLoc::Kind::Gpr;
++        if (gpr1 != gpr2) {
++            return false;
++        }
++        auto args1 = ctx.reg_alloc.GetArgumentInfo(first);
++        auto args2 = ctx.reg_alloc.GetArgumentInfo(second);
++        if (!gpr1) {
++            auto D1 = ctx.reg_alloc.ReadD(args1[1]);
++            auto D2 = ctx.reg_alloc.ReadD(args2[1]);
++            RegAlloc::Realize(D1, D2);
++            code.STP(swapped ? *D2 : *D1, swapped ? *D1 : *D2, Xstate, low_offset);
++        } else if (z1) {
++            auto X2 = ctx.reg_alloc.ReadX(args2[1]);
++            RegAlloc::Realize(X2);
++            if (swapped) {
++                code.STP(*X2, XZR, Xstate, low_offset);
++            } else {
++                code.STP(XZR, *X2, Xstate, low_offset);
++            }
++        } else if (z2) {
++            auto X1 = ctx.reg_alloc.ReadX(args1[1]);
++            RegAlloc::Realize(X1);
++            if (swapped) {
++                code.STP(XZR, *X1, Xstate, low_offset);
++            } else {
++                code.STP(*X1, XZR, Xstate, low_offset);
++            }
++        } else {
++            auto X1 = ctx.reg_alloc.ReadX(args1[1]);
++            auto X2 = ctx.reg_alloc.ReadX(args2[1]);
++            RegAlloc::Realize(X1, X2);
++            code.STP(swapped ? *X2 : *X1, swapped ? *X1 : *X2, Xstate, low_offset);
++        }
++        return true;
++    }
++    default:
++        return false;
++    }
  }
  
  template<>
-@@ -258,15 +390,23 @@ void EmitIR<IR::Opcode::A32GetExtendedRegister64>(oaknut::CodeGenerator& code, E
+@@ -258,15 +645,23 @@ void EmitIR<IR::Opcode::A32GetExtendedRegister64>(oaknut::CodeGenerator& code, E
  template<>
  void EmitIR<IR::Opcode::A32SetRegister>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
      const A32::Reg reg = inst->GetArg(0).GetA32RegRef();
@@ -1285,7 +1912,7 @@ index 909dde7..cd762b0 100644
  }
  
  template<>
-@@ -274,14 +414,23 @@ void EmitIR<IR::Opcode::A32SetExtendedRegister32>(oaknut::CodeGenerator& code, E
+@@ -274,14 +669,23 @@ void EmitIR<IR::Opcode::A32SetExtendedRegister32>(oaknut::CodeGenerator& code, E
      const A32::ExtReg reg = inst->GetArg(0).GetA32ExtRegRef();
      ASSERT(A32::IsSingleExtReg(reg));
      const size_t index = static_cast<size_t>(reg) - static_cast<size_t>(A32::ExtReg::S0);
@@ -1313,7 +1940,7 @@ index 909dde7..cd762b0 100644
  }
  
  template<>
-@@ -289,14 +438,23 @@ void EmitIR<IR::Opcode::A32SetExtendedRegister64>(oaknut::CodeGenerator& code, E
+@@ -289,14 +693,23 @@ void EmitIR<IR::Opcode::A32SetExtendedRegister64>(oaknut::CodeGenerator& code, E
      const A32::ExtReg reg = inst->GetArg(0).GetA32ExtRegRef();
      ASSERT(A32::IsDoubleExtReg(reg));
      const size_t index = static_cast<size_t>(reg) - static_cast<size_t>(A32::ExtReg::D0);
@@ -1341,7 +1968,7 @@ index 909dde7..cd762b0 100644
  }
  
  template<>
-@@ -399,19 +557,42 @@ void EmitIR<IR::Opcode::A32SetCpsr>(oaknut::CodeGenerator& code, EmitContext& ct
+@@ -399,19 +812,42 @@ void EmitIR<IR::Opcode::A32SetCpsr>(oaknut::CodeGenerator& code, EmitContext& ct
  template<>
  void EmitIR<IR::Opcode::A32SetCpsrNZCV>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
      auto args = ctx.reg_alloc.GetArgumentInfo(inst);
@@ -1384,7 +2011,7 @@ index 909dde7..cd762b0 100644
  }
  
  template<>
-@@ -430,6 +611,19 @@ void EmitIR<IR::Opcode::A32SetCpsrNZCVQ>(oaknut::CodeGenerator& code, EmitContex
+@@ -430,6 +866,19 @@ void EmitIR<IR::Opcode::A32SetCpsrNZCVQ>(oaknut::CodeGenerator& code, EmitContex
  template<>
  void EmitIR<IR::Opcode::A32SetCpsrNZ>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
      auto args = ctx.reg_alloc.GetArgumentInfo(inst);
@@ -1404,7 +2031,7 @@ index 909dde7..cd762b0 100644
  
      auto Wnz = ctx.reg_alloc.ReadW(args[0]);
      RegAlloc::Realize(Wnz);
-@@ -440,11 +634,15 @@ void EmitIR<IR::Opcode::A32SetCpsrNZ>(oaknut::CodeGenerator& code, EmitContext&
+@@ -440,11 +889,15 @@ void EmitIR<IR::Opcode::A32SetCpsrNZ>(oaknut::CodeGenerator& code, EmitContext&
      code.AND(Wscratch0, Wscratch0, 0x30000000);
      code.ORR(Wscratch0, Wscratch0, Wnz);
      code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
@@ -1420,7 +2047,7 @@ index 909dde7..cd762b0 100644
  
      // TODO: Track latent value
  
-@@ -467,6 +665,27 @@ void EmitIR<IR::Opcode::A32SetCpsrNZC>(oaknut::CodeGenerator& code, EmitContext&
+@@ -467,6 +920,27 @@ void EmitIR<IR::Opcode::A32SetCpsrNZC>(oaknut::CodeGenerator& code, EmitContext&
              code.ORR(Wscratch0, Wscratch0, Wc);
              code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
          }
@@ -1448,7 +2075,7 @@ index 909dde7..cd762b0 100644
      } else {
          if (args[1].IsImmediate()) {
              const u32 carry = args[1].GetImmediateU1() ? 0x2000'0000 : 0;
-@@ -492,6 +711,8 @@ void EmitIR<IR::Opcode::A32SetCpsrNZC>(oaknut::CodeGenerator& code, EmitContext&
+@@ -492,6 +966,8 @@ void EmitIR<IR::Opcode::A32SetCpsrNZC>(oaknut::CodeGenerator& code, EmitContext&
              code.STR(Wscratch0, Xstate, offsetof(A32JitState, cpsr_nzcv));
          }
      }
@@ -1457,7 +2084,7 @@ index 909dde7..cd762b0 100644
  }
  
  template<>
-@@ -554,6 +775,7 @@ void EmitIR<IR::Opcode::A32BXWritePC>(oaknut::CodeGenerator& code, EmitContext&
+@@ -554,6 +1030,7 @@ void EmitIR<IR::Opcode::A32BXWritePC>(oaknut::CodeGenerator& code, EmitContext&
      const u32 upper_without_t = (A32::LocationDescriptor{ctx.block.EndLocation()}.SetSingleStepping(false).UniqueHash() >> 32) & 0xFFFFFFFE;
  
      static_assert(offsetof(A32JitState, regs) + 16 * sizeof(u32) == offsetof(A32JitState, upper_location_descriptor));
@@ -1465,7 +2092,7 @@ index 909dde7..cd762b0 100644
  
      if (args[0].IsImmediate()) {
          const u32 new_pc = args[0].GetImmediateU32();
-@@ -561,7 +783,7 @@ void EmitIR<IR::Opcode::A32BXWritePC>(oaknut::CodeGenerator& code, EmitContext&
+@@ -561,7 +1038,7 @@ void EmitIR<IR::Opcode::A32BXWritePC>(oaknut::CodeGenerator& code, EmitContext&
          const u32 new_upper = upper_without_t | (mcl::bit::get_bit<0>(new_pc) ? 1 : 0);
  
          code.MOV(Xscratch0, (u64{new_upper} << 32) | (new_pc & mask));
@@ -1474,7 +2101,7 @@ index 909dde7..cd762b0 100644
      } else {
          auto Wpc = ctx.reg_alloc.ReadW(args[0]);
          RegAlloc::Realize(Wpc);
-@@ -573,7 +795,10 @@ void EmitIR<IR::Opcode::A32BXWritePC>(oaknut::CodeGenerator& code, EmitContext&
+@@ -573,7 +1050,10 @@ void EmitIR<IR::Opcode::A32BXWritePC>(oaknut::CodeGenerator& code, EmitContext&
          code.BIC(Wscratch1, Wpc, Wscratch1);
          code.MOV(Wscratch0, upper_without_t);
          code.CINC(Wscratch0, Wscratch0, NE);
@@ -1486,7 +2113,7 @@ index 909dde7..cd762b0 100644
      }
  }
  
-@@ -632,12 +857,13 @@ void EmitIR<IR::Opcode::A32ExceptionRaised>(oaknut::CodeGenerator& code, EmitCon
+@@ -632,12 +1112,13 @@ void EmitIR<IR::Opcode::A32ExceptionRaised>(oaknut::CodeGenerator& code, EmitCon
  
  template<>
  void EmitIR<IR::Opcode::A32DataSynchronizationBarrier>(oaknut::CodeGenerator& code, EmitContext&, IR::Inst*) {
@@ -1502,7 +2129,7 @@ index 909dde7..cd762b0 100644
  }
  
  template<>
-@@ -698,6 +924,11 @@ void EmitIR<IR::Opcode::A32GetFpscrNZCV>(oaknut::CodeGenerator& code, EmitContex
+@@ -698,6 +1179,11 @@ void EmitIR<IR::Opcode::A32GetFpscrNZCV>(oaknut::CodeGenerator& code, EmitContex
  template<>
  void EmitIR<IR::Opcode::A32SetFpscrNZCV>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
      auto args = ctx.reg_alloc.GetArgumentInfo(inst);
@@ -3551,11 +4178,400 @@ index 9e5d68b..e66d458 100644
      void GetFpsr(oaknut::WReg);
  
 diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/reg_alloc.cpp b/externals/dynarmic/src/dynarmic/backend/arm64/reg_alloc.cpp
-index 90befad..58c0009 100644
+index 90befad..25d560a 100644
 --- a/externals/dynarmic/src/dynarmic/backend/arm64/reg_alloc.cpp
 +++ b/externals/dynarmic/src/dynarmic/backend/arm64/reg_alloc.cpp
-@@ -433,13 +433,18 @@ int RegAlloc::AllocateRegister(const std::array<HostLocInfo, 32>& regs, const st
-         return *empty;
+@@ -86,7 +86,7 @@ HostLoc::Kind Argument::CurrentLocationKind() const {
+ }
+ 
+ bool HostLocInfo::Contains(const IR::Inst* value) const {
+-    return std::find(values.begin(), values.end(), value) != values.end();
++    return values.contains(value);
+ }
+ 
+ void HostLocInfo::SetupScratchLocation() {
+@@ -94,11 +94,11 @@ void HostLocInfo::SetupScratchLocation() {
+     realized = true;
+ }
+ 
+-void HostLocInfo::SetupLocation(const IR::Inst* value) {
++void HostLocInfo::SetupLocation(const IR::Inst* value, bool mark_realized) {
+     ASSERT(IsCompletelyEmpty());
+     values.clear();
+     values.push_back(value);
+-    realized = true;
++    realized = mark_realized;
+     uses_this_inst = 0;
+     accumulated_uses = 0;
+     expected_uses = value->UseCount();
+@@ -116,7 +116,7 @@ bool HostLocInfo::IsOneRemainingUse() const {
+     return accumulated_uses + 1 == expected_uses && uses_this_inst == 1;
+ }
+ 
+-void HostLocInfo::UpdateUses() {
++bool HostLocInfo::UpdateUses() {
+     accumulated_uses += uses_this_inst;
+     uses_this_inst = 0;
+ 
+@@ -124,24 +124,108 @@ void HostLocInfo::UpdateUses() {
+         values.clear();
+         accumulated_uses = 0;
+         expected_uses = 0;
++        return false;
++    }
++    return true;
++}
++
++void RegAlloc::SetActive(HostLoc loc) noexcept {
++    switch (loc.kind) {
++    case HostLoc::Kind::Gpr:
++        gpr_active_mask |= u32{1} << loc.index;
++        break;
++    case HostLoc::Kind::Fpr:
++        fpr_active_mask |= u32{1} << loc.index;
++        break;
++    case HostLoc::Kind::Flags:
++        flags_active = true;
++        break;
++    case HostLoc::Kind::Spill:
++        spill_active_mask |= u64{1} << loc.index;
++        break;
++    }
++}
++
++void RegAlloc::ClearActive(HostLoc loc) noexcept {
++    switch (loc.kind) {
++    case HostLoc::Kind::Gpr:
++        gpr_active_mask &= ~(u32{1} << loc.index);
++        break;
++    case HostLoc::Kind::Fpr:
++        fpr_active_mask &= ~(u32{1} << loc.index);
++        break;
++    case HostLoc::Kind::Flags:
++        flags_active = false;
++        break;
++    case HostLoc::Kind::Spill:
++        spill_active_mask &= ~(u64{1} << loc.index);
++        break;
++    }
++}
++
++void RegAlloc::SetRealized(HostLoc loc) noexcept {
++    switch (loc.kind) {
++    case HostLoc::Kind::Gpr:
++        gprs[static_cast<size_t>(loc.index)].realized = true;
++        gpr_realized_mask |= u32{1} << loc.index;
++        break;
++    case HostLoc::Kind::Fpr:
++        fprs[static_cast<size_t>(loc.index)].realized = true;
++        fpr_realized_mask |= u32{1} << loc.index;
++        break;
++    case HostLoc::Kind::Flags:
++        flags.realized = true;
++        flags_realized = true;
++        break;
++    case HostLoc::Kind::Spill:
++        spills[static_cast<size_t>(loc.index)].realized = true;
++        break;
++    }
++}
++
++void RegAlloc::ClearRealized(HostLoc loc) noexcept {
++    switch (loc.kind) {
++    case HostLoc::Kind::Gpr:
++        gprs[static_cast<size_t>(loc.index)].realized = false;
++        gpr_realized_mask &= ~(u32{1} << loc.index);
++        break;
++    case HostLoc::Kind::Fpr:
++        fprs[static_cast<size_t>(loc.index)].realized = false;
++        fpr_realized_mask &= ~(u32{1} << loc.index);
++        break;
++    case HostLoc::Kind::Flags:
++        flags.realized = false;
++        flags_realized = false;
++        break;
++    case HostLoc::Kind::Spill:
++        spills[static_cast<size_t>(loc.index)].realized = false;
++        break;
++    }
++}
++
++void RegAlloc::RecordDefined(const IR::Inst* inst) {
++    if (inst && inst->IsAPseudoOperation() && !defined_pseudo_ops.contains(inst)) {
++        defined_pseudo_ops.push_back(inst);
+     }
+ }
+ 
+ RegAlloc::ArgumentInfo RegAlloc::GetArgumentInfo(IR::Inst* inst) {
+     ArgumentInfo ret = {Argument{*this}, Argument{*this}, Argument{*this}, Argument{*this}};
+-    for (size_t i = 0; i < inst->NumArgs(); i++) {
++    const size_t num_args = inst->NumArgs();
++    for (size_t i = 0; i < num_args; i++) {
+         const IR::Value arg = inst->GetArg(i);
+         ret[i].value = arg;
+         if (!arg.IsImmediate() && !IsValuelessType(arg.GetType())) {
+-            ASSERT_MSG(ValueLocation(arg.GetInst()), "argument must already been defined");
+-            ValueInfo(arg.GetInst()).uses_this_inst++;
++            const auto loc = ValueLocation(arg.GetInst());
++            ASSERT_MSG(loc, "argument must already been defined");
++            ValueInfo(*loc).uses_this_inst++;
+         }
+     }
+     return ret;
+ }
+ 
+ bool RegAlloc::WasValueDefined(IR::Inst* inst) const {
+-    return defined_insts.count(inst) > 0;
++    return defined_pseudo_ops.contains(inst);
+ }
+ 
+ void RegAlloc::PrepareForCall(std::optional<Argument::copyable_reference> arg0, std::optional<Argument::copyable_reference> arg1, std::optional<Argument::copyable_reference> arg2, std::optional<Argument::copyable_reference> arg3) {
+@@ -150,16 +234,12 @@ void RegAlloc::PrepareForCall(std::optional<Argument::copyable_reference> arg0,
+ 
+     // TODO: Spill into callee-save registers
+ 
+-    for (int i = 0; i < 32; i++) {
+-        if (mcl::bit::get_bit(i, static_cast<u32>(ABI_CALLER_SAVE))) {
+-            SpillGpr(i);
+-        }
++    for (u32 m = gpr_active_mask & static_cast<u32>(ABI_CALLER_SAVE); m != 0; m &= m - 1) {
++        SpillGpr(std::countr_zero(m));
+     }
+ 
+-    for (int i = 0; i < 32; i++) {
+-        if (mcl::bit::get_bit(i, static_cast<u32>(ABI_CALLER_SAVE >> 32))) {
+-            SpillFpr(i);
+-        }
++    for (u32 m = fpr_active_mask & static_cast<u32>(ABI_CALLER_SAVE >> 32); m != 0; m &= m - 1) {
++        SpillFpr(std::countr_zero(m));
+     }
+ 
+     const std::array<std::optional<Argument::copyable_reference>, 4> args{arg0, arg1, arg2, arg3};
+@@ -189,7 +269,7 @@ void RegAlloc::PrepareForCall(std::optional<Argument::copyable_reference> arg0,
+ }
+ 
+ void RegAlloc::DefineAsExisting(IR::Inst* inst, Argument& arg) {
+-    defined_insts.insert(inst);
++    RecordDefined(inst);
+ 
+     ASSERT(!ValueLocation(inst));
+ 
+@@ -204,42 +284,50 @@ void RegAlloc::DefineAsExisting(IR::Inst* inst, Argument& arg) {
+ }
+ 
+ void RegAlloc::DefineAsRegister(IR::Inst* inst, oaknut::Reg reg) {
+-    defined_insts.insert(inst);
++    RecordDefined(inst);
+ 
+     ASSERT(!ValueLocation(inst));
++    const HostLoc loc{reg.is_vector() ? HostLoc::Kind::Fpr : HostLoc::Kind::Gpr, reg.index()};
+     auto& info = reg.is_vector() ? fprs[reg.index()] : gprs[reg.index()];
+     ASSERT(info.IsCompletelyEmpty());
+     info.values.push_back(inst);
+     info.expected_uses += inst->UseCount();
++    SetActive(loc);
+ }
+ 
+ void RegAlloc::UpdateAllUses() {
+-    for (auto& gpr : gprs) {
+-        gpr.UpdateUses();
++    for (u32 m = gpr_active_mask; m != 0; m &= m - 1) {
++        const int i = std::countr_zero(m);
++        if (!gprs[static_cast<size_t>(i)].UpdateUses()) {
++            gpr_active_mask &= ~(u32{1} << i);
++        }
+     }
+-    for (auto& fpr : fprs) {
+-        fpr.UpdateUses();
++    for (u32 m = fpr_active_mask; m != 0; m &= m - 1) {
++        const int i = std::countr_zero(m);
++        if (!fprs[static_cast<size_t>(i)].UpdateUses()) {
++            fpr_active_mask &= ~(u32{1} << i);
++        }
+     }
+-    flags.UpdateUses();
+-    for (auto& spill : spills) {
+-        spill.UpdateUses();
++    if (flags_active) {
++        if (!flags.UpdateUses()) {
++            flags_active = false;
++        }
++    }
++    for (u64 m = spill_active_mask; m != 0; m &= m - 1) {
++        const int i = std::countr_zero(m);
++        if (!spills[static_cast<size_t>(i)].UpdateUses()) {
++            spill_active_mask &= ~(u64{1} << i);
++        }
+     }
+ }
+ 
+ void RegAlloc::AssertAllUnlocked() const {
+-    const auto is_unlocked = [](const auto& i) { return !i.locked && !i.realized; };
+-    ASSERT(std::all_of(gprs.begin(), gprs.end(), is_unlocked));
+-    ASSERT(std::all_of(fprs.begin(), fprs.end(), is_unlocked));
+-    ASSERT(is_unlocked(flags));
+-    ASSERT(std::all_of(spills.begin(), spills.end(), is_unlocked));
++    ASSERT(locked_count == 0 && gpr_realized_mask == 0 && fpr_realized_mask == 0 && !flags_realized);
+ }
+ 
+ void RegAlloc::AssertNoMoreUses() const {
+-    const auto is_empty = [](const auto& i) { return i.IsCompletelyEmpty(); };
+-    ASSERT(std::all_of(gprs.begin(), gprs.end(), is_empty));
+-    ASSERT(std::all_of(fprs.begin(), fprs.end(), is_empty));
+-    ASSERT(is_empty(flags));
+-    ASSERT(std::all_of(spills.begin(), spills.end(), is_empty));
++    ASSERT(gpr_active_mask == 0 && fpr_active_mask == 0 && !flags_active && spill_active_mask == 0 &&
++           locked_count == 0 && gpr_realized_mask == 0 && fpr_realized_mask == 0 && !flags_realized);
+ }
+ 
+ void RegAlloc::EmitVerboseDebuggingOutput() {
+@@ -247,14 +335,14 @@ void RegAlloc::EmitVerboseDebuggingOutput() {
+ 
+     const auto do_location = [&](HostLocInfo& info, HostLocType type, size_t index) {
+         using namespace oaknut::util;
+-        for (const IR::Inst* value : info.values) {
++        info.values.ForEach([&](const IR::Inst* value) {
+             code.MOV(X0, SP);
+             code.MOV(X1, static_cast<u64>(type));
+             code.MOV(X2, index);
+             code.MOV(X3, value->GetName());
+             code.MOV(X4, static_cast<u64>(value->GetType()));
+             code.BLR(X19);
+-        }
++        });
+     };
+ 
+     for (size_t i = 0; i < gprs.size(); i++) {
+@@ -273,17 +361,19 @@ template<HostLoc::Kind kind>
+ int RegAlloc::GenerateImmediate(const IR::Value& value) {
+     ASSERT(value.GetType() != IR::Type::U1);
+     if constexpr (kind == HostLoc::Kind::Gpr) {
+-        const int new_location_index = AllocateRegister(gprs, gpr_order);
++        const int new_location_index = AllocateRegister(gprs, gpr_order, gpr_active_mask, gpr_realized_mask);
+         SpillGpr(new_location_index);
+         gprs[new_location_index].SetupScratchLocation();
++        gpr_realized_mask |= u32{1} << new_location_index;
+ 
+         code.MOV(oaknut::XReg{new_location_index}, value.GetImmediateAsU64());
+ 
+         return new_location_index;
+     } else if constexpr (kind == HostLoc::Kind::Fpr) {
+-        const int new_location_index = AllocateRegister(fprs, fpr_order);
++        const int new_location_index = AllocateRegister(fprs, fpr_order, fpr_active_mask, fpr_realized_mask);
+         SpillFpr(new_location_index);
+         fprs[new_location_index].SetupScratchLocation();
++        fpr_realized_mask |= u32{1} << new_location_index;
+ 
+         code.MOV(Xscratch0, value.GetImmediateAsU64());
+         code.FMOV(oaknut::DReg{new_location_index}, Xscratch0);
+@@ -292,6 +382,7 @@ int RegAlloc::GenerateImmediate(const IR::Value& value) {
+     } else if constexpr (kind == HostLoc::Kind::Flags) {
+         SpillFlags();
+         flags.SetupScratchLocation();
++        flags_realized = true;
+ 
+         code.MOV(Xscratch0, value.GetImmediateAsU64());
+         code.MSR(oaknut::SystemReg::NZCV, Xscratch0);
+@@ -312,7 +403,7 @@ int RegAlloc::RealizeReadImpl(const IR::Value& value) {
+     ASSERT(current_location);
+ 
+     if (current_location->kind == required_kind) {
+-        ValueInfo(*current_location).realized = true;
++        SetRealized(*current_location);
+         return current_location->index;
+     }
+ 
+@@ -320,7 +411,7 @@ int RegAlloc::RealizeReadImpl(const IR::Value& value) {
+     ASSERT(ValueInfo(*current_location).locked);
+ 
+     if constexpr (required_kind == HostLoc::Kind::Gpr) {
+-        const int new_location_index = AllocateRegister(gprs, gpr_order);
++        const int new_location_index = AllocateRegister(gprs, gpr_order, gpr_active_mask, gpr_realized_mask);
+         SpillGpr(new_location_index);
+ 
+         switch (current_location->kind) {
+@@ -340,10 +431,12 @@ int RegAlloc::RealizeReadImpl(const IR::Value& value) {
+         }
+ 
+         gprs[new_location_index] = std::exchange(ValueInfo(*current_location), {});
+-        gprs[new_location_index].realized = true;
++        ClearActive(*current_location);
++        gpr_active_mask |= u32{1} << new_location_index;
++        SetRealized(HostLoc{HostLoc::Kind::Gpr, new_location_index});
+         return new_location_index;
+     } else if constexpr (required_kind == HostLoc::Kind::Fpr) {
+-        const int new_location_index = AllocateRegister(fprs, fpr_order);
++        const int new_location_index = AllocateRegister(fprs, fpr_order, fpr_active_mask, fpr_realized_mask);
+         SpillFpr(new_location_index);
+ 
+         switch (current_location->kind) {
+@@ -362,7 +455,9 @@ int RegAlloc::RealizeReadImpl(const IR::Value& value) {
+         }
+ 
+         fprs[new_location_index] = std::exchange(ValueInfo(*current_location), {});
+-        fprs[new_location_index].realized = true;
++        ClearActive(*current_location);
++        fpr_active_mask |= u32{1} << new_location_index;
++        SetRealized(HostLoc{HostLoc::Kind::Fpr, new_location_index});
+         return new_location_index;
+     } else if constexpr (required_kind == HostLoc::Kind::Flags) {
+         ASSERT_FALSE("A simple read from flags is likely a logic error.");
+@@ -373,23 +468,29 @@ int RegAlloc::RealizeReadImpl(const IR::Value& value) {
+ 
+ template<HostLoc::Kind kind>
+ int RegAlloc::RealizeWriteImpl(const IR::Inst* value) {
+-    defined_insts.insert(value);
++    RecordDefined(value);
+ 
+     ASSERT(!ValueLocation(value));
+ 
+     if constexpr (kind == HostLoc::Kind::Gpr) {
+-        const int new_location_index = AllocateRegister(gprs, gpr_order);
++        const int new_location_index = AllocateRegister(gprs, gpr_order, gpr_active_mask, gpr_realized_mask);
+         SpillGpr(new_location_index);
+         gprs[new_location_index].SetupLocation(value);
++        gpr_active_mask |= u32{1} << new_location_index;
++        gpr_realized_mask |= u32{1} << new_location_index;
+         return new_location_index;
+     } else if constexpr (kind == HostLoc::Kind::Fpr) {
+-        const int new_location_index = AllocateRegister(fprs, fpr_order);
++        const int new_location_index = AllocateRegister(fprs, fpr_order, fpr_active_mask, fpr_realized_mask);
+         SpillFpr(new_location_index);
+         fprs[new_location_index].SetupLocation(value);
++        fpr_active_mask |= u32{1} << new_location_index;
++        fpr_realized_mask |= u32{1} << new_location_index;
+         return new_location_index;
+     } else if constexpr (kind == HostLoc::Kind::Flags) {
+         SpillFlags();
+         flags.SetupLocation(value);
++        flags_active = true;
++        flags_realized = true;
+         return 0;
+     } else {
+         static_assert(Common::always_false_v<mcl::mp::lift_value<kind>>);
+@@ -398,7 +499,7 @@ int RegAlloc::RealizeWriteImpl(const IR::Inst* value) {
+ 
+ template<HostLoc::Kind kind>
+ int RegAlloc::RealizeReadWriteImpl(const IR::Value& read_value, const IR::Inst* write_value) {
+-    defined_insts.insert(write_value);
++    RecordDefined(write_value);
+ 
+     // TODO: Move elimination
+ 
+@@ -427,43 +528,54 @@ template int RegAlloc::RealizeReadWriteImpl<HostLoc::Kind::Gpr>(const IR::Value&
+ template int RegAlloc::RealizeReadWriteImpl<HostLoc::Kind::Fpr>(const IR::Value&, const IR::Inst*);
+ template int RegAlloc::RealizeReadWriteImpl<HostLoc::Kind::Flags>(const IR::Value&, const IR::Inst*);
+ 
+-int RegAlloc::AllocateRegister(const std::array<HostLocInfo, 32>& regs, const std::vector<int>& order) const {
+-    const auto empty = std::find_if(order.begin(), order.end(), [&](int i) { return regs[i].IsCompletelyEmpty(); });
+-    if (empty != order.end()) {
+-        return *empty;
++int RegAlloc::AllocateRegister(const std::array<HostLocInfo, 32>& regs, std::span<const int> order, u32 active_mask, u32 realized_mask) const {
++    const u32 occupied_mask = active_mask | realized_mask;
++    for (int i : order) {
++        if ((occupied_mask & (u32{1} << i)) == 0) {
++            return i;
++        }
      }
  
 -    std::vector<int> candidates;
@@ -3563,7 +4579,7 @@ index 90befad..58c0009 100644
 +    std::array<int, 32> candidates{};
 +    size_t candidate_count = 0;
 +    for (int i : order) {
-+        if (regs[i].MaybeAllocatable()) {
++        if (regs[static_cast<size_t>(i)].MaybeAllocatable()) {
 +            candidates[candidate_count++] = i;
 +        }
 +    }
@@ -3576,6 +4592,496 @@ index 90befad..58c0009 100644
  }
  
  void RegAlloc::SpillGpr(int index) {
+     ASSERT(!gprs[index].locked && !gprs[index].realized);
+-    if (gprs[index].values.empty()) {
++    if ((gpr_active_mask & (u32{1} << index)) == 0) {
+         return;
+     }
+     const int new_location_index = FindFreeSpill();
+     code.STR(oaknut::XReg{index}, SP, spill_offset + new_location_index * spill_slot_size);
+     spills[new_location_index] = std::exchange(gprs[index], {});
++    gpr_active_mask &= ~(u32{1} << index);
++    spill_active_mask |= u64{1} << new_location_index;
+ }
+ 
+ void RegAlloc::SpillFpr(int index) {
+     ASSERT(!fprs[index].locked && !fprs[index].realized);
+-    if (fprs[index].values.empty()) {
++    if ((fpr_active_mask & (u32{1} << index)) == 0) {
+         return;
+     }
+     const int new_location_index = FindFreeSpill();
+     code.STR(oaknut::QReg{index}, SP, spill_offset + new_location_index * spill_slot_size);
+     spills[new_location_index] = std::exchange(fprs[index], {});
++    fpr_active_mask &= ~(u32{1} << index);
++    spill_active_mask |= u64{1} << new_location_index;
+ }
+ 
+ void RegAlloc::ReadWriteFlags(Argument& read, IR::Inst* write) {
+-    defined_insts.insert(write);
++    RecordDefined(write);
+ 
+     const auto current_location = ValueLocation(read.value.GetInst());
+     ASSERT(current_location);
+@@ -473,12 +585,12 @@ void RegAlloc::ReadWriteFlags(Argument& read, IR::Inst* write) {
+             SpillFlags();
+         }
+     } else if (current_location->kind == HostLoc::Kind::Gpr) {
+-        if (!flags.values.empty()) {
++        if (flags_active) {
+             SpillFlags();
+         }
+         code.MSR(oaknut::SystemReg::NZCV, oaknut::XReg{current_location->index});
+     } else if (current_location->kind == HostLoc::Kind::Spill) {
+-        if (!flags.values.empty()) {
++        if (flags_active) {
+             SpillFlags();
+         }
+         code.LDR(Wscratch0, SP, spill_offset + current_location->index * spill_slot_size);
+@@ -488,26 +600,29 @@ void RegAlloc::ReadWriteFlags(Argument& read, IR::Inst* write) {
+     }
+ 
+     if (write) {
+-        flags.SetupLocation(write);
+-        flags.realized = false;
++        flags.SetupLocation(write, false);
++        flags_active = true;
+     }
+ }
+ 
+ void RegAlloc::SpillFlags() {
+     ASSERT(!flags.locked && !flags.realized);
+-    if (flags.values.empty()) {
++    if (!flags_active) {
+         return;
+     }
+-    const int new_location_index = AllocateRegister(gprs, gpr_order);
++    const int new_location_index = AllocateRegister(gprs, gpr_order, gpr_active_mask, gpr_realized_mask);
+     SpillGpr(new_location_index);
+     code.MRS(oaknut::XReg{new_location_index}, oaknut::SystemReg::NZCV);
+     gprs[new_location_index] = std::exchange(flags, {});
++    flags_active = false;
++    gpr_active_mask |= u32{1} << new_location_index;
+ }
+ 
+ int RegAlloc::FindFreeSpill() const {
+-    const auto iter = std::find_if(spills.begin(), spills.end(), [](const HostLocInfo& info) { return info.values.empty(); });
+-    ASSERT_MSG(iter != spills.end(), "All spill locations are full");
+-    return static_cast<int>(iter - spills.begin());
++    static_assert(SpillCount == 64);
++    const u64 free_mask = ~spill_active_mask;
++    ASSERT_MSG(free_mask != 0, "All spill locations are full");
++    return std::countr_zero(free_mask);
+ }
+ 
+ void RegAlloc::LoadCopyInto(const IR::Value& value, oaknut::XReg reg) {
+@@ -562,19 +677,26 @@ void RegAlloc::LoadCopyInto(const IR::Value& value, oaknut::QReg reg) {
+ }
+ 
+ std::optional<HostLoc> RegAlloc::ValueLocation(const IR::Inst* value) const {
+-    const auto contains_value = [value](const HostLocInfo& info) { return info.Contains(value); };
+-
+-    if (const auto iter = std::find_if(gprs.begin(), gprs.end(), contains_value); iter != gprs.end()) {
+-        return HostLoc{HostLoc::Kind::Gpr, static_cast<int>(iter - gprs.begin())};
++    for (u32 m = gpr_active_mask; m != 0; m &= m - 1) {
++        const int i = std::countr_zero(m);
++        if (gprs[static_cast<size_t>(i)].Contains(value)) {
++            return HostLoc{HostLoc::Kind::Gpr, i};
++        }
+     }
+-    if (const auto iter = std::find_if(fprs.begin(), fprs.end(), contains_value); iter != fprs.end()) {
+-        return HostLoc{HostLoc::Kind::Fpr, static_cast<int>(iter - fprs.begin())};
++    for (u32 m = fpr_active_mask; m != 0; m &= m - 1) {
++        const int i = std::countr_zero(m);
++        if (fprs[static_cast<size_t>(i)].Contains(value)) {
++            return HostLoc{HostLoc::Kind::Fpr, i};
++        }
+     }
+-    if (contains_value(flags)) {
++    if (flags_active && flags.Contains(value)) {
+         return HostLoc{HostLoc::Kind::Flags, 0};
+     }
+-    if (const auto iter = std::find_if(spills.begin(), spills.end(), contains_value); iter != spills.end()) {
+-        return HostLoc{HostLoc::Kind::Spill, static_cast<int>(iter - spills.begin())};
++    for (u64 m = spill_active_mask; m != 0; m &= m - 1) {
++        const int i = std::countr_zero(m);
++        if (spills[static_cast<size_t>(i)].Contains(value)) {
++            return HostLoc{HostLoc::Kind::Spill, i};
++        }
+     }
+     return std::nullopt;
+ }
+@@ -594,19 +716,26 @@ HostLocInfo& RegAlloc::ValueInfo(HostLoc host_loc) {
+ }
+ 
+ HostLocInfo& RegAlloc::ValueInfo(const IR::Inst* value) {
+-    const auto contains_value = [value](const HostLocInfo& info) { return info.Contains(value); };
+-
+-    if (const auto iter = std::find_if(gprs.begin(), gprs.end(), contains_value); iter != gprs.end()) {
+-        return *iter;
++    for (u32 m = gpr_active_mask; m != 0; m &= m - 1) {
++        const int i = std::countr_zero(m);
++        if (gprs[static_cast<size_t>(i)].Contains(value)) {
++            return gprs[static_cast<size_t>(i)];
++        }
+     }
+-    if (const auto iter = std::find_if(fprs.begin(), fprs.end(), contains_value); iter != fprs.end()) {
+-        return *iter;
++    for (u32 m = fpr_active_mask; m != 0; m &= m - 1) {
++        const int i = std::countr_zero(m);
++        if (fprs[static_cast<size_t>(i)].Contains(value)) {
++            return fprs[static_cast<size_t>(i)];
++        }
+     }
+-    if (contains_value(flags)) {
++    if (flags_active && flags.Contains(value)) {
+         return flags;
+     }
+-    if (const auto iter = std::find_if(spills.begin(), spills.end(), contains_value); iter != spills.end()) {
+-        return *iter;
++    for (u64 m = spill_active_mask; m != 0; m &= m - 1) {
++        const int i = std::countr_zero(m);
++        if (spills[static_cast<size_t>(i)].Contains(value)) {
++            return spills[static_cast<size_t>(i)];
++        }
+     }
+     ASSERT_FALSE("RegAlloc::ValueInfo: Value not found");
+ }
+diff --git a/externals/dynarmic/src/dynarmic/backend/arm64/reg_alloc.h b/externals/dynarmic/src/dynarmic/backend/arm64/reg_alloc.h
+index 96801d4..8db50c7 100644
+--- a/externals/dynarmic/src/dynarmic/backend/arm64/reg_alloc.h
++++ b/externals/dynarmic/src/dynarmic/backend/arm64/reg_alloc.h
+@@ -6,8 +6,10 @@
+ #pragma once
+ 
+ #include <array>
++#include <bit>
++#include <memory>
+ #include <optional>
+-#include <random>
++#include <span>
+ #include <utility>
+ #include <vector>
+ 
+@@ -15,7 +17,6 @@
+ #include <mcl/stdint.hpp>
+ #include <mcl/type_traits/is_instance_of_template.hpp>
+ #include <oaknut/oaknut.hpp>
+-#include <tsl/robin_set.h>
+ 
+ #include "dynarmic/backend/arm64/stack_layout.h"
+ #include "dynarmic/ir/cond.h"
+@@ -136,8 +137,81 @@ private:
+     std::optional<T> reg;
+ };
+ 
++template<typename T, size_t InlineCap>
++class SmallInlineList final {
++public:
++    SmallInlineList() = default;
++    SmallInlineList(SmallInlineList&& other) noexcept
++            : inline_data{other.inline_data}
++            , inline_count{std::exchange(other.inline_count, 0)}
++            , overflow{std::move(other.overflow)} {}
++    SmallInlineList& operator=(SmallInlineList&& other) noexcept {
++        if (this != &other) {
++            inline_data = other.inline_data;
++            inline_count = std::exchange(other.inline_count, 0);
++            overflow = std::move(other.overflow);
++        }
++        return *this;
++    }
++    SmallInlineList(const SmallInlineList&) = delete;
++    SmallInlineList& operator=(const SmallInlineList&) = delete;
++
++    bool empty() const noexcept { return inline_count == 0; }
++
++    void clear() noexcept {
++        inline_count = 0;
++        if (overflow) [[unlikely]] {
++            overflow->clear();
++        }
++    }
++
++    void push_back(T value) {
++        if (inline_count < InlineCap) [[likely]] {
++            inline_data[inline_count++] = value;
++            return;
++        }
++        if (!overflow) [[unlikely]] {
++            overflow = std::make_unique<std::vector<T>>();
++        }
++        overflow->push_back(value);
++    }
++
++    bool contains(T value) const noexcept {
++        for (size_t i = 0; i < inline_count; ++i) {
++            if (inline_data[i] == value) {
++                return true;
++            }
++        }
++        if (overflow) [[unlikely]] {
++            for (const T& v : *overflow) {
++                if (v == value) {
++                    return true;
++                }
++            }
++        }
++        return false;
++    }
++
++    template<typename Fn>
++    void ForEach(Fn&& fn) const {
++        for (size_t i = 0; i < inline_count; ++i) {
++            fn(inline_data[i]);
++        }
++        if (overflow) [[unlikely]] {
++            for (const T& v : *overflow) {
++                fn(v);
++            }
++        }
++    }
++
++private:
++    std::array<T, InlineCap> inline_data{};
++    size_t inline_count = 0;
++    std::unique_ptr<std::vector<T>> overflow;
++};
++
+ struct HostLocInfo final {
+-    std::vector<const IR::Inst*> values;
++    SmallInlineList<const IR::Inst*, 4> values;
+     size_t locked = 0;
+     bool realized = false;
+     size_t uses_this_inst = 0;
+@@ -146,22 +220,29 @@ struct HostLocInfo final {
+ 
+     bool Contains(const IR::Inst*) const;
+     void SetupScratchLocation();
+-    void SetupLocation(const IR::Inst*);
++    void SetupLocation(const IR::Inst*, bool mark_realized = true);
+     bool IsCompletelyEmpty() const;
+     bool MaybeAllocatable() const;
+     bool IsOneRemainingUse() const;
+-    void UpdateUses();
++    bool UpdateUses();
+ };
+ 
+ class RegAlloc final {
+ public:
+     using ArgumentInfo = std::array<Argument, IR::max_arg_count>;
+ 
+-    explicit RegAlloc(oaknut::CodeGenerator& code, FpsrManager& fpsr_manager, std::vector<int> gpr_order, std::vector<int> fpr_order)
++    explicit RegAlloc(oaknut::CodeGenerator& code, FpsrManager& fpsr_manager, std::span<const int> gpr_order, std::span<const int> fpr_order)
+             : code{code}, fpsr_manager{fpsr_manager}, gpr_order{gpr_order}, fpr_order{fpr_order} {}
+ 
+     ArgumentInfo GetArgumentInfo(IR::Inst* inst);
+     bool WasValueDefined(IR::Inst* inst) const;
++    std::optional<HostLoc::Kind> PeekLocationKind(const IR::Value& value) const {
++        if (value.IsImmediate()) {
++            return std::nullopt;
++        }
++        const auto loc = ValueLocation(value.GetInst());
++        return loc ? std::optional<HostLoc::Kind>{loc->kind} : std::nullopt;
++    }
+ 
+     auto ReadX(Argument& arg) { return RAReg<oaknut::XReg>{*this, RWType::Read, arg.value, nullptr}; }
+     auto ReadW(Argument& arg) { return RAReg<oaknut::WReg>{*this, RWType::Read, arg.value, nullptr}; }
+@@ -311,7 +392,7 @@ private:
+     template<HostLoc::Kind kind>
+     int RealizeReadWriteImpl(const IR::Value& read_value, const IR::Inst* write_value);
+ 
+-    int AllocateRegister(const std::array<HostLocInfo, 32>& regs, const std::vector<int>& order) const;
++    int AllocateRegister(const std::array<HostLocInfo, 32>& regs, std::span<const int> order, u32 active_mask, u32 realized_mask) const;
+     void SpillGpr(int index);
+     void SpillFpr(int index);
+     int FindFreeSpill() const;
+@@ -323,19 +404,35 @@ private:
+     HostLocInfo& ValueInfo(HostLoc host_loc);
+     HostLocInfo& ValueInfo(const IR::Inst* value);
+ 
++    void SetActive(HostLoc loc) noexcept;
++    void ClearActive(HostLoc loc) noexcept;
++    void SetRealized(HostLoc loc) noexcept;
++    void ClearRealized(HostLoc loc) noexcept;
++    void RecordDefined(const IR::Inst* inst);
++
+     oaknut::CodeGenerator& code;
+     FpsrManager& fpsr_manager;
+-    std::vector<int> gpr_order;
+-    std::vector<int> fpr_order;
++    std::span<const int> gpr_order;
++    std::span<const int> fpr_order;
+ 
+     std::array<HostLocInfo, 32> gprs;
+     std::array<HostLocInfo, 32> fprs;
+     HostLocInfo flags;
+     std::array<HostLocInfo, SpillCount> spills;
+ 
++    u32 gpr_active_mask = 0;
++    u32 fpr_active_mask = 0;
++    u64 spill_active_mask = 0;
++    bool flags_active = false;
++
++    u32 gpr_realized_mask = 0;
++    u32 fpr_realized_mask = 0;
++    bool flags_realized = false;
++    size_t locked_count = 0;
++
+     mutable size_t alloc_candidate_index{};
+ 
+-    tsl::robin_set<const IR::Inst*> defined_insts;
++    SmallInlineList<const IR::Inst*, 8> defined_pseudo_ops;
+ };
+ 
+ template<typename T>
+@@ -343,6 +440,7 @@ RAReg<T>::RAReg(RegAlloc& reg_alloc, RWType rw, const IR::Value& read_value, con
+         : reg_alloc{reg_alloc}, rw{rw}, read_value{read_value}, write_value{write_value} {
+     if (rw != RWType::Write && !read_value.IsImmediate()) {
+         reg_alloc.ValueInfo(read_value.GetInst()).locked++;
++        reg_alloc.locked_count++;
+     }
+ }
+ 
+@@ -350,9 +448,10 @@ template<typename T>
+ RAReg<T>::~RAReg() {
+     if (rw != RWType::Write && !read_value.IsImmediate()) {
+         reg_alloc.ValueInfo(read_value.GetInst()).locked--;
++        reg_alloc.locked_count--;
+     }
+     if (reg) {
+-        reg_alloc.ValueInfo(HostLoc{kind, reg->index()}).realized = false;
++        reg_alloc.ClearRealized(HostLoc{kind, reg->index()});
+     }
+ }
+ 
+diff --git a/externals/dynarmic/src/dynarmic/backend/block_range_information.cpp b/externals/dynarmic/src/dynarmic/backend/block_range_information.cpp
+index 47e512f..d25665f 100644
+--- a/externals/dynarmic/src/dynarmic/backend/block_range_information.cpp
++++ b/externals/dynarmic/src/dynarmic/backend/block_range_information.cpp
+@@ -5,7 +5,7 @@
+ 
+ #include "dynarmic/backend/block_range_information.h"
+ 
+-#include <boost/icl/interval_map.hpp>
++#include <boost/icl/discrete_interval.hpp>
+ #include <boost/icl/interval_set.hpp>
+ #include <mcl/stdint.hpp>
+ #include <tsl/robin_set.h>
+@@ -14,26 +14,71 @@ namespace Dynarmic::Backend {
+ 
+ template<typename ProgramCounterType>
+ void BlockRangeInformation<ProgramCounterType>::AddRange(boost::icl::discrete_interval<ProgramCounterType> range, IR::LocationDescriptor location) {
+-    block_ranges.add(std::make_pair(range, std::set<IR::LocationDescriptor>{location}));
++    if (boost::icl::is_empty(range)) {
++        return;
++    }
++    const ProgramCounterType lo = boost::icl::first(range);
++    const ProgramCounterType hi = boost::icl::last(range);
++    const ProgramCounterType p_start = lo >> page_shift;
++    const ProgramCounterType p_end = hi >> page_shift;
++    const RangeEntry entry{lo, hi, location};
++    ProgramCounterType p = p_start;
++    for (;;) {
++        page_buckets[p].push_back(entry);
++        if (p == p_end) {
++            break;
++        }
++        ++p;
++    }
+ }
+ 
+ template<typename ProgramCounterType>
+ void BlockRangeInformation<ProgramCounterType>::ClearCache() {
+-    block_ranges.clear();
++    page_buckets.clear();
+ }
+ 
+ template<typename ProgramCounterType>
+ tsl::robin_set<IR::LocationDescriptor> BlockRangeInformation<ProgramCounterType>::InvalidateRanges(const boost::icl::interval_set<ProgramCounterType>& ranges) {
+     tsl::robin_set<IR::LocationDescriptor> erase_locations;
+-    for (auto invalidate_interval : ranges) {
+-        auto pair = block_ranges.equal_range(invalidate_interval);
+-        for (auto it = pair.first; it != pair.second; ++it) {
+-            for (const auto& descriptor : it->second) {
+-                erase_locations.insert(descriptor);
++    if (page_buckets.empty()) {
++        return erase_locations;
++    }
++    for (const auto& invalidate_interval : ranges) {
++        if (boost::icl::is_empty(invalidate_interval)) {
++            continue;
++        }
++        const ProgramCounterType lo = boost::icl::first(invalidate_interval);
++        const ProgramCounterType hi = boost::icl::last(invalidate_interval);
++        const ProgramCounterType p_start = lo >> page_shift;
++        const ProgramCounterType p_end = hi >> page_shift;
++        if (static_cast<size_t>(p_end - p_start) >= page_buckets.size()) {
++            for (const auto& [page_key, entries] : page_buckets) {
++                if (page_key < p_start || page_key > p_end) {
++                    continue;
++                }
++                for (const auto& entry : entries) {
++                    if (entry.lo <= hi && entry.hi >= lo) {
++                        erase_locations.insert(entry.location);
++                    }
++                }
++            }
++        } else {
++            ProgramCounterType p = p_start;
++            for (;;) {
++                if (const auto it = page_buckets.find(p); it != page_buckets.end()) {
++                    for (const auto& entry : it->second) {
++                        if (entry.lo <= hi && entry.hi >= lo) {
++                            erase_locations.insert(entry.location);
++                        }
++                    }
++                }
++                if (p == p_end) {
++                    break;
++                }
++                ++p;
+             }
+         }
+     }
+-    // TODO: EFFICIENCY: Remove ranges that are to be erased.
+     return erase_locations;
+ }
+ 
+diff --git a/externals/dynarmic/src/dynarmic/backend/block_range_information.h b/externals/dynarmic/src/dynarmic/backend/block_range_information.h
+index 3402b15..2826e60 100644
+--- a/externals/dynarmic/src/dynarmic/backend/block_range_information.h
++++ b/externals/dynarmic/src/dynarmic/backend/block_range_information.h
+@@ -5,10 +5,11 @@
+ 
+ #pragma once
+ 
+-#include <set>
++#include <vector>
+ 
+-#include <boost/icl/interval_map.hpp>
++#include <boost/icl/discrete_interval.hpp>
+ #include <boost/icl/interval_set.hpp>
++#include <tsl/robin_map.h>
+ #include <tsl/robin_set.h>
+ 
+ #include "dynarmic/ir/location_descriptor.h"
+@@ -23,7 +24,14 @@ public:
+     tsl::robin_set<IR::LocationDescriptor> InvalidateRanges(const boost::icl::interval_set<ProgramCounterType>& ranges);
+ 
+ private:
+-    boost::icl::interval_map<ProgramCounterType, std::set<IR::LocationDescriptor>> block_ranges;
++    struct RangeEntry {
++        ProgramCounterType lo;
++        ProgramCounterType hi;
++        IR::LocationDescriptor location;
++    };
++
++    static constexpr unsigned page_shift = 12;
++    tsl::robin_map<ProgramCounterType, std::vector<RangeEntry>> page_buckets;
+ };
+ 
+ }  // namespace Dynarmic::Backend
 diff --git a/externals/dynarmic/src/dynarmic/backend/x64/a32_interface.cpp b/externals/dynarmic/src/dynarmic/backend/x64/a32_interface.cpp
 index d690aad..6d27e92 100644
 --- a/externals/dynarmic/src/dynarmic/backend/x64/a32_interface.cpp
@@ -6538,7 +8044,7 @@ index 606bb5f..78ae1de 100644
  
  namespace FileUtil {
 diff --git a/src/core/arm/dynarmic/arm_dynarmic.cpp b/src/core/arm/dynarmic/arm_dynarmic.cpp
-index 216b409..99dcf3b 100644
+index 216b409..20ccd4f 100644
 --- a/src/core/arm/dynarmic/arm_dynarmic.cpp
 +++ b/src/core/arm/dynarmic/arm_dynarmic.cpp
 @@ -2,23 +2,31 @@
@@ -6573,7 +8079,7 @@ index 216b409..99dcf3b 100644
  #include "core/memory.h"
  
  #ifndef SIGILL
-@@ -37,6 +45,49 @@ public:
+@@ -37,6 +45,60 @@ public:
          : parent(parent), svc_context(parent.system), memory(parent.memory) {}
      ~DynarmicUserCallbacks() = default;
  
@@ -6586,20 +8092,27 @@ index 216b409..99dcf3b 100644
 +            return false;
 +        }
 +#endif
-+        if (parent.system.CheatEngine().HasCheats()) {
++        if (parent.system.CheatEngine().HasCheats()) [[unlikely]] {
 +            return false;
 +        }
-+        if (const auto plgldr = Service::PLGLDR::GetService(parent.system);
-+            plgldr && (plgldr->GetEnabled() || plgldr->GetPluginLoaderContext().plugin_loaded)) {
++        if (const auto* plgldr = parent.system.GetPlgLdrRaw();
++            plgldr && (plgldr->GetEnabled() || plgldr->GetPluginLoaderContext().plugin_loaded))
++            [[unlikely]] {
 +            return false;
 +        }
 +        const auto* process = parent.system.Kernel().GetCurrentProcessRaw();
-+        if (!process) {
++        if (!process) [[unlikely]] {
 +            return false;
 +        }
 +        const auto& vm = process->vm_manager;
-+        if (vm.page_table != parent.current_page_table) {
++        if (vm.page_table != parent.current_page_table) [[unlikely]] {
 +            return false;
++        }
++        const u64 vm_gen = vm.GetGeneration();
++        const u64 access_end = static_cast<u64>(vaddr) + 8ULL;
++        if (vm.page_table.get() == ro_vma_page_table && vm_gen == ro_vma_generation &&
++            vaddr >= ro_vma_base && access_end <= ro_vma_end) [[likely]] {
++            return true;
 +        }
 +        const auto vma_it = vm.FindVMA(vaddr);
 +        if (vma_it == vm.vma_map.end()) {
@@ -6616,14 +8129,29 @@ index 216b409..99dcf3b 100644
 +        if (vma.meminfo_state != Kernel::MemoryState::Code) {
 +            return false;
 +        }
-+        return static_cast<u64>(vaddr) + 8ULL <=
-+               static_cast<u64>(vma.base) + static_cast<u64>(vma.size);
++        const u64 vma_end = static_cast<u64>(vma.base) + static_cast<u64>(vma.size);
++        ro_vma_page_table = vm.page_table.get();
++        ro_vma_generation = vm_gen;
++        ro_vma_base = vma.base;
++        ro_vma_end = vma_end;
++        return access_end <= vma_end;
 +    }
 +
      std::optional<std::uint32_t> MemoryReadCode(VAddr vaddr) override {
          return memory.Read32OrNullopt(vaddr);
      }
-@@ -196,7 +247,81 @@ void ARM_Dynarmic::Run() {
+@@ -174,6 +236,10 @@ public:
+     ARM_Dynarmic& parent;
+     Kernel::SVCContext svc_context;
+     Memory::MemorySystem& memory;
++    const Memory::PageTable* ro_vma_page_table = nullptr;
++    u64 ro_vma_generation = 0;
++    VAddr ro_vma_base = 0;
++    u64 ro_vma_end = 0;
+ };
+ 
+ ARM_Dynarmic::ARM_Dynarmic(Core::System& system_, Memory::MemorySystem& memory_, u32 core_id_,
+@@ -196,7 +262,81 @@ void ARM_Dynarmic::Run() {
          return;
      }
  
@@ -6705,7 +8233,7 @@ index 216b409..99dcf3b 100644
  }
  
  void ARM_Dynarmic::Step() {
-@@ -338,6 +463,14 @@ void ARM_Dynarmic::SetPageTable(const std::shared_ptr<Memory::PageTable>& page_t
+@@ -338,6 +478,14 @@ void ARM_Dynarmic::SetPageTable(const std::shared_ptr<Memory::PageTable>& page_t
          SaveContext(ctx);
      }
  
@@ -6720,7 +8248,7 @@ index 216b409..99dcf3b 100644
      auto iter = jits.find(current_page_table);
      if (iter != jits.end()) {
          jit = iter->second.get();
-@@ -362,6 +495,7 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
+@@ -362,6 +510,7 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
      config.callbacks = cb.get();
      if (current_page_table) {
          config.page_table = &current_page_table->GetPointerArray();
@@ -6728,7 +8256,7 @@ index 216b409..99dcf3b 100644
      }
      config.coprocessors[15] = std::make_shared<DynarmicCP15>(cp15_state);
      config.define_unpredictable_behaviour = true;
-@@ -370,7 +504,25 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
+@@ -370,7 +519,25 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
      config.processor_id = GetID();
      config.global_monitor = &exclusive_monitor.monitor;
  
@@ -7108,7 +8636,7 @@ index 1b577ea..6cad9df 100644
              }
          }
 diff --git a/src/core/cheats/cheats.cpp b/src/core/cheats/cheats.cpp
-index 0c1d994..51777f2 100644
+index 0c1d994..c9d778f 100644
 --- a/src/core/cheats/cheats.cpp
 +++ b/src/core/cheats/cheats.cpp
 @@ -38,9 +38,19 @@ std::span<const std::shared_ptr<CheatBase>> CheatEngine::GetCheats() const {
@@ -7116,8 +8644,7 @@ index 0c1d994..51777f2 100644
  }
  
 +bool CheatEngine::HasCheats() const {
-+    std::shared_lock lock{cheats_list_mutex};
-+    return !cheats_list.empty();
++    return has_cheats.load(std::memory_order_acquire);
 +}
 +
  void CheatEngine::AddCheat(std::shared_ptr<CheatBase>&& cheat) {
@@ -7126,6 +8653,7 @@ index 0c1d994..51777f2 100644
 +    {
 +        std::unique_lock lock{cheats_list_mutex};
 +        cheats_list.push_back(std::move(cheat));
++        has_cheats.store(true, std::memory_order_release);
 +    }
 +    if (system.IsPoweredOn()) {
 +        system.RequestInstructionCacheClear();
@@ -7133,7 +8661,11 @@ index 0c1d994..51777f2 100644
  }
  
  void CheatEngine::RemoveCheat(std::size_t index) {
-@@ -53,12 +63,17 @@ void CheatEngine::RemoveCheat(std::size_t index) {
+@@ -50,15 +60,21 @@ void CheatEngine::RemoveCheat(std::size_t index) {
+         return;
+     }
+     cheats_list.erase(cheats_list.begin() + index);
++    has_cheats.store(!cheats_list.empty(), std::memory_order_release);
  }
  
  void CheatEngine::UpdateCheat(std::size_t index, std::shared_ptr<CheatBase>&& new_cheat) {
@@ -7156,7 +8688,7 @@ index 0c1d994..51777f2 100644
  }
  
  void CheatEngine::SaveCheatFile(u64 title_id) const {
-@@ -96,10 +111,15 @@ void CheatEngine::LoadCheatFile(u64 title_id) {
+@@ -96,15 +112,21 @@ void CheatEngine::LoadCheatFile(u64 title_id) {
      }
  
      auto gateway_cheats = GatewayCheat::LoadFile(filepath);
@@ -7166,17 +8698,32 @@ index 0c1d994..51777f2 100644
          loaded_title_id = title_id;
          cheats_list = std::move(gateway_cheats);
 +        has_loaded = !cheats_list.empty();
++        has_cheats.store(has_loaded, std::memory_order_release);
 +    }
 +    if (has_loaded && system.IsPoweredOn()) {
 +        system.RequestInstructionCacheClear();
      }
  }
  
+ void CheatEngine::RunCallback([[maybe_unused]] std::uintptr_t user_data, s64 cycles_late) {
+-    {
++    if (has_cheats.load(std::memory_order_acquire)) [[unlikely]] {
+         std::shared_lock lock{cheats_list_mutex};
+         for (const auto& cheat : cheats_list) {
+             if (cheat->IsEnabled()) {
 diff --git a/src/core/cheats/cheats.h b/src/core/cheats/cheats.h
-index cbd083b..3f5b6c1 100644
+index cbd083b..4e6a661 100644
 --- a/src/core/cheats/cheats.h
 +++ b/src/core/cheats/cheats.h
-@@ -35,6 +35,9 @@ public:
+@@ -4,6 +4,7 @@
+ 
+ #pragma once
+ 
++#include <atomic>
+ #include <memory>
+ #include <optional>
+ #include <shared_mutex>
+@@ -35,6 +36,9 @@ public:
      /// Returns a span of the currently active cheats.
      std::span<const std::shared_ptr<CheatBase>> GetCheats() const;
  
@@ -7186,6 +8733,13 @@ index cbd083b..3f5b6c1 100644
      /// Adds a cheat to the cheat engine.
      void AddCheat(std::shared_ptr<CheatBase>&& cheat);
  
+@@ -65,5 +69,6 @@ private:
+     u32 process_id = 0xFFFFFFFF;
+     std::vector<std::shared_ptr<CheatBase>> cheats_list;
+     mutable std::shared_mutex cheats_list_mutex;
++    std::atomic<bool> has_cheats{false};
+ };
+ } // namespace Cheats
 diff --git a/src/core/core.cpp b/src/core/core.cpp
 index f55b92a..67633da 100644
 --- a/src/core/core.cpp
@@ -7230,7 +8784,7 @@ index f55b92a..67633da 100644
      return status;
  }
 diff --git a/src/core/core.h b/src/core/core.h
-index d412e8d..4e99a76 100644
+index d412e8d..76f34e6 100644
 --- a/src/core/core.h
 +++ b/src/core/core.h
 @@ -8,6 +8,7 @@
@@ -7271,7 +8825,40 @@ index d412e8d..4e99a76 100644
  
      /// Applies any changes to settings to this core instance.
      void ApplySettings();
-@@ -542,6 +557,7 @@ private:
+@@ -461,6 +476,24 @@ public:
+         return core_loop_thread_id;
+     }
+ 
++    void SetPlgLdrRaw(Service::PLGLDR::PLG_LDR* plg_ldr) noexcept {
++        plg_ldr_raw = plg_ldr;
++    }
++
++    void ClearPlgLdrRaw(const Service::PLGLDR::PLG_LDR* plg_ldr) noexcept {
++        if (plg_ldr_raw == plg_ldr) {
++            plg_ldr_raw = nullptr;
++        }
++    }
++
++    [[nodiscard]] Service::PLGLDR::PLG_LDR* GetPlgLdrRaw() noexcept {
++        return kernel ? plg_ldr_raw : nullptr;
++    }
++
++    [[nodiscard]] const Service::PLGLDR::PLG_LDR* GetPlgLdrRaw() const noexcept {
++        return kernel ? plg_ldr_raw : nullptr;
++    }
++
+ private:
+     /**
+      * Initialize the emulated system.
+@@ -533,6 +566,7 @@ private:
+     std::unique_ptr<Memory::MemorySystem> memory;
+     std::unique_ptr<Kernel::KernelSystem> kernel;
+     std::unique_ptr<Timing> timing;
++    Service::PLGLDR::PLG_LDR* plg_ldr_raw = nullptr;
+ 
+     std::unique_ptr<Core::ExclusiveMonitor> exclusive_monitor;
+ 
+@@ -542,6 +576,7 @@ private:
      Common::Event pending_work_event;
  
      std::atomic_bool is_powered_on{};
@@ -7279,7 +8866,7 @@ index d412e8d..4e99a76 100644
  
      SaveStateStatus save_state_status = SaveStateStatus::NONE;
      SaveStateStatus save_state_request_status = SaveStateStatus::NONE;
-@@ -559,8 +575,9 @@ private:
+@@ -559,8 +594,9 @@ private:
      u64 title_id;
  
      std::mutex signal_mutex;
@@ -8229,10 +9816,26 @@ index 5bd73ec..6c6deb1 100644
      ThreadManager& thread_manager;
  
 diff --git a/src/core/hle/kernel/vm_manager.cpp b/src/core/hle/kernel/vm_manager.cpp
-index 6e79801..a839d6b 100644
+index 6e79801..f890ae4 100644
 --- a/src/core/hle/kernel/vm_manager.cpp
 +++ b/src/core/hle/kernel/vm_manager.cpp
-@@ -158,15 +158,27 @@ Result VMManager::ChangeMemoryState(VAddr target, u32 size, MemoryState expected
+@@ -71,6 +71,7 @@ void VMManager::Reset() {
+ 
+     page_table->Clear();
+ 
++    ++vma_generation;
+     UpdatePageTableForVMA(initial_vma);
+ }
+ 
+@@ -126,6 +127,7 @@ ResultVal<VMManager::VMAHandle> VMManager::MapBackingMemory(VAddr target, Memory
+     final_vma.permissions = VMAPermission::ReadWrite;
+     final_vma.meminfo_state = state;
+     final_vma.backing_memory = memory;
++    ++vma_generation;
+     UpdatePageTableForVMA(final_vma);
+ 
+     return MergeAdjacent(vma_handle);
+@@ -158,15 +160,28 @@ Result VMManager::ChangeMemoryState(VAddr target, u32 size, MemoryState expected
  
      CASCADE_RESULT(auto vma, CarveVMARange(target, size));
  
@@ -8254,13 +9857,14 @@ index 6e79801..a839d6b 100644
          UpdatePageTableForVMA(vma->second);
          vma = std::next(MergeAdjacent(vma));
      }
++    ++vma_generation;
 +    if (invalidate_ro_cache && Core::System::GetInstance().IsPoweredOn()) {
 +        Core::System::GetInstance().ClearInstructionCache();
 +    }
  
      return ResultSuccess;
  }
-@@ -175,12 +187,19 @@ VMManager::VMAIter VMManager::Unmap(VMAIter vma_handle) {
+@@ -175,12 +190,20 @@ VMManager::VMAIter VMManager::Unmap(VMAIter vma_handle) {
      ASSERT(!is_locked);
  
      VirtualMemoryArea& vma = vma_handle->second;
@@ -8273,6 +9877,7 @@ index 6e79801..a839d6b 100644
      vma.meminfo_state = MemoryState::Free;
      vma.backing_memory = nullptr;
  
++    ++vma_generation;
      UpdatePageTableForVMA(vma);
 +    if (was_ro_code && Core::System::GetInstance().IsPoweredOn()) {
 +        Core::System::GetInstance().ClearInstructionCache();
@@ -8280,7 +9885,7 @@ index 6e79801..a839d6b 100644
  
      return MergeAdjacent(vma_handle);
  }
-@@ -208,8 +227,16 @@ VMManager::VMAHandle VMManager::Reprotect(VMAHandle vma_handle, VMAPermission ne
+@@ -208,8 +231,17 @@ VMManager::VMAHandle VMManager::Reprotect(VMAHandle vma_handle, VMAPermission ne
      VMAIter iter = StripIterConstness(vma_handle);
  
      VirtualMemoryArea& vma = iter->second;
@@ -8290,6 +9895,7 @@ index 6e79801..a839d6b 100644
 +                             vma.meminfo_state == MemoryState::Code;
 +    const bool perms_changed = vma.permissions != new_perms;
      vma.permissions = new_perms;
++    ++vma_generation;
      UpdatePageTableForVMA(vma);
 +    if (was_ro_code && perms_changed && Core::System::GetInstance().IsPoweredOn()) {
 +        Core::System::GetInstance().ClearInstructionCache();
@@ -8297,6 +9903,48 @@ index 6e79801..a839d6b 100644
  
      return MergeAdjacent(iter);
  }
+@@ -371,8 +403,7 @@ void VMManager::UpdatePageTableForVMA(const VirtualMemoryArea& vma) {
+         break;
+     }
+ 
+-    auto plgldr = Service::PLGLDR::GetService(Core::System::GetInstance());
+-    if (plgldr)
++    if (auto* plgldr = Core::System::GetInstance().GetPlgLdrRaw())
+         plgldr->OnMemoryChanged(process, Core::System::GetInstance().Kernel());
+ }
+ 
+@@ -403,6 +434,7 @@ void VMManager::serialize(Archive& ar, const unsigned int) {
+     ar & page_table;
+     if (Archive::is_loading::value) {
+         is_locked = true;
++        ++vma_generation;
+     }
+ }
+ SERIALIZE_IMPL(VMManager)
+diff --git a/src/core/hle/kernel/vm_manager.h b/src/core/hle/kernel/vm_manager.h
+index fbed138..d0eae5e 100644
+--- a/src/core/hle/kernel/vm_manager.h
++++ b/src/core/hle/kernel/vm_manager.h
+@@ -185,6 +185,11 @@ public:
+      */
+     void Unlock();
+ 
++    /// RewindBox: monotonically bumped on every VMA map/unmap/reprotect/state mutation.
++    [[nodiscard]] u64 GetGeneration() const noexcept {
++        return vma_generation;
++    }
++
+ private:
+     using VMAIter = decltype(vma_map)::iterator;
+ 
+@@ -227,6 +232,7 @@ private:
+     // When locked, ChangeMemoryState calls will be ignored, other modification calls will hit an
+     // assert. VMManager locks itself after deserialization.
+     bool is_locked{};
++    u64 vma_generation{1};
+ 
+     template <class Archive>
+     void serialize(Archive& ar, const unsigned int);
 diff --git a/src/core/hle/kernel/wait_object.h b/src/core/hle/kernel/wait_object.h
 index 95e804f..f5b9e22 100644
 --- a/src/core/hle/kernel/wait_object.h
@@ -8366,6 +10014,53 @@ index 88a2cd7..455535c 100644
      slot->loaded_crs = 0;
      rb.Push(result);
  }
+diff --git a/src/core/hle/service/plgldr/plgldr.cpp b/src/core/hle/service/plgldr/plgldr.cpp
+index 6a915e8..00f68b2 100644
+--- a/src/core/hle/service/plgldr/plgldr.cpp
++++ b/src/core/hle/service/plgldr/plgldr.cpp
+@@ -63,6 +63,11 @@ PLG_LDR::PLG_LDR(Core::System& system_) : ServiceFramework{"plg:ldr", 1}, system
+     RegisterHandlers(functions);
+     plgldr_context.memory_changed_handle = 0;
+     plgldr_context.plugin_loaded = false;
++    system.SetPlgLdrRaw(this);
++}
++
++PLG_LDR::~PLG_LDR() {
++    system.ClearPlgLdrRaw(this);
+ }
+ 
+ template <class Archive>
+diff --git a/src/core/hle/service/plgldr/plgldr.h b/src/core/hle/service/plgldr/plgldr.h
+index 1bccf81..213790c 100644
+--- a/src/core/hle/service/plgldr/plgldr.h
++++ b/src/core/hle/service/plgldr/plgldr.h
+@@ -87,7 +87,7 @@ public:
+     };
+ 
+     PLG_LDR(Core::System& system_);
+-    ~PLG_LDR() {}
++    ~PLG_LDR();
+ 
+     void OnProcessRun(Kernel::Process& process, Kernel::KernelSystem& kernel);
+     void OnProcessExit(Kernel::Process& process, Kernel::KernelSystem& kernel);
+@@ -100,13 +100,16 @@ public:
+     PluginLoaderContext& GetPluginLoaderContext() {
+         return plgldr_context;
+     }
++    const PluginLoaderContext& GetPluginLoaderContext() const {
++        return plgldr_context;
++    }
+     void SetPluginLoaderContext(PluginLoaderContext& context) {
+         plgldr_context = context;
+     }
+     void SetEnabled(bool enabled) {
+         plgldr_context.is_enabled = enabled;
+     }
+-    bool GetEnabled() {
++    bool GetEnabled() const {
+         return plgldr_context.is_enabled;
+     }
+     void SetAllowGameChangeState(bool allow) {
 diff --git a/src/core/hw/y2r.cpp b/src/core/hw/y2r.cpp
 index 5e77bf5..1b86cc3 100644
 --- a/src/core/hw/y2r.cpp
