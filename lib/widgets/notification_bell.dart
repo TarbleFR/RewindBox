@@ -103,8 +103,15 @@ class _NotificationBellState extends State<NotificationBell>
               alignment: Alignment.center,
               children: [
                 hasNotifications
-                    ? FadeTransition(opacity: _pulseAnimation, child: bellIcon)
-                    : bellIcon,
+                    ? AnimatedBuilder(
+                        animation: _pulseAnimation,
+                        child: bellIcon,
+                        builder: (context, child) => Opacity(
+                          opacity: _pulseAnimation.value,
+                          child: child,
+                        ),
+                      )
+                    : Opacity(opacity: 1.0, child: bellIcon),
               if (hasNotifications)
                 Positioned(
                   top: 0,
