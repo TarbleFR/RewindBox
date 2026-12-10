@@ -289,6 +289,17 @@ static NSString *LibretroLogField(NSString *line, NSString *key) {
     if (engine.length == 0) return;
     _jitReportedEngine = [engine copy];
     _jitReportedActive = [engine isEqualToString:@"dynarec"];
+  } else if ([line rangeOfString:@"[rb-jit] ppsspp installed="].location != NSNotFound) {
+    NSString *engine = LibretroLogField(line, @"engine=");
+    if (engine.length == 0) {
+      NSString *cpu = LibretroLogField(line, @"cpu=");
+      if ([cpu isEqualToString:@"1"] || [cpu isEqualToString:@"3"]) engine = @"jit";
+      else if ([cpu isEqualToString:@"2"]) engine = @"ir_interpreter";
+      else if ([cpu isEqualToString:@"0"]) engine = @"interpreter";
+    }
+    if (engine.length == 0) return;
+    _jitReportedEngine = [engine copy];
+    _jitReportedActive = [engine isEqualToString:@"jit"];
   } else if ([line rangeOfString:@"[rb-jit] installed="].location != NSNotFound) {
     NSString *cpu = LibretroLogField(line, @"cpu=");
     if (cpu.length == 0) return;
