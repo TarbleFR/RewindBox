@@ -20,6 +20,7 @@
       "ext/libchdr": "47d794151b2b64f6aba60304e6480f4f5a2bc24b",
       "ext/lua": "7648485f14e8e5ee45e8e39b1eb4d3206dbd405a",
       "ext/miniupnp": "27d13ca9beeb5541f5fbf11959dced03dac39972",
+      "ext/rapidjson": "73063f5002612c6bf64fe24f851cd5cc0d83eef9",
       "ext/rcheevos": "eea6461f172d37d36b0d56568f13a505e0a9fd86",
       "ext/zstd": "916e8e70b33317d469a41ee837e47317807815c8",
       "libretro/libretro-common": "4ed412f88fedd38750c898f75178b4f7d15274fb"
