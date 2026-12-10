@@ -549,10 +549,13 @@ class _MainMenuTabStripState extends State<MainMenuTabStrip>
             : BumperGlyph(isLeft: left, size: cell * .75),
       ),
     );
-    return Row(
-      key: const ValueKey('main-menu-tab-bumpers'),
-      mainAxisSize: MainAxisSize.min,
-      children: [bumper(true), strip, bumper(false)],
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        key: const ValueKey('main-menu-tab-bumpers'),
+        mainAxisSize: MainAxisSize.min,
+        children: [bumper(true), strip, bumper(false)],
+      ),
     );
   }
 }
