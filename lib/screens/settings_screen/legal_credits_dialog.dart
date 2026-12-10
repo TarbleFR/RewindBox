@@ -225,6 +225,36 @@ class LegalCreditsDialog {
       'https://github.com/azahar-emu/azahar',
       'assets/legal/libretro/azahar-LICENSE.txt',
     ),
+    _LegalEntry(
+      'Cartouche (inspiration)',
+      'Hakimba; concept for original physical media display and console launch transitions (RewindBox uses its own original procedural models and does not reuse non-GPL N64 cartridge meshes)',
+      'GPL-3.0-or-later',
+      'https://github.com/Hakimba/cartouche',
+    ),
+    _LegalEntry(
+      'libretro-database (No-Intro & Redump)',
+      'libretro, No-Intro and Redump contributors; game identification rules (serials, titles, checksums)',
+      'CC BY-SA 4.0',
+      'https://github.com/libretro/libretro-database',
+    ),
+    _LegalEntry(
+      'LaunchBox Games Database',
+      'Unbroken Software / LaunchBox community; on-device disc and cartridge artwork reference',
+      'Public database; artwork remains copyright of original owners (on-device download only)',
+      'https://gamesdb.launchbox-app.com',
+    ),
+    _LegalEntry(
+      'ScreenScraper',
+      'ScreenScraper community; on-device metadata and support-2D scans via user credentials',
+      'Data CC BY-NC-SA 4.0; images remain copyright of original owners (on-device download only)',
+      'https://www.screenscraper.fr',
+    ),
+    _LegalEntry(
+      'PlayStation DataCenter',
+      'PlayStation DataCenter; on-device PS1/PS2 disc scan lookup by serial',
+      'Images remain copyright of original owners (on-device lookup only)',
+      'https://psxdatacenter.com',
+    ),
   ];
 
   static Future<void> show(BuildContext context) {

@@ -480,6 +480,21 @@ class MySystems extends StatelessWidget {
           onLaunchFailed: (ctx, r) async {
             achievementsController.stop(hidePanel: true);
             MySystems.gridLaunchNotifier.value = false;
+            if (ctx.mounted && !r.cancelled) {
+              final detail = (r.errorMessage ?? '').trim();
+              AppNotification.showNotification(
+                ctx,
+                AppLocale.errorLaunchingGame
+                    .getString(ctx)
+                    .replaceFirst(
+                      '{error}',
+                      detail.isEmpty
+                          ? AppLocale.unknownError.getString(ctx)
+                          : detail,
+                    ),
+                type: NotificationType.error,
+              );
+            }
             GamepadNavigationManager.reactivate();
           },
         );

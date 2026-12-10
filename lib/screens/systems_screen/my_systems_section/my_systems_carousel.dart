@@ -362,6 +362,21 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
           onLaunchFailed: (ctx, r) async {
             _achievementsController.stop(hidePanel: true);
             if (mounted) setState(() => _isGameLaunching = false);
+            if (mounted && !r.cancelled) {
+              final detail = (r.errorMessage ?? '').trim();
+              AppNotification.showNotification(
+                context,
+                AppLocale.errorLaunchingGame
+                    .getString(context)
+                    .replaceFirst(
+                      '{error}',
+                      detail.isEmpty
+                          ? AppLocale.unknownError.getString(context)
+                          : detail,
+                    ),
+                type: NotificationType.error,
+              );
+            }
             _gamepadNav.activate();
           },
         );

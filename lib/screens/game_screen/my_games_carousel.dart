@@ -31,7 +31,10 @@ import 'package:neostation/services/retro_achievements_helper.dart';
 import 'package:neostation/screens/game_screen/game_details_card/dialogs/game_achievements_dialog.dart';
 import 'package:neostation/screens/game_box/game_box_inspector.dart';
 import 'package:neostation/services/game_box/game_box_preferences.dart';
+import 'package:neostation/services/physical_media/physical_media_resolver.dart';
 import 'package:neostation/widgets/game_box/game_box_card.dart';
+import 'package:neostation/widgets/physical_media/physical_media_provenance_sheet.dart';
+import 'package:neostation/widgets/physical_media/physical_media_widget.dart';
 import 'package:neostation/l10n/game_box_locale.dart';
 
 class GamesCarousel extends StatefulWidget {
@@ -53,6 +56,7 @@ class GamesCarousel extends StatefulWidget {
   /// Clears artwork dimension caches after files are added or overwritten.
   static void evictArtworkCaches(Iterable<String> paths) {
     FileProvider.invalidateAllMediaCaches();
+    PhysicalMediaResolver.evictAll();
     if (paths.isEmpty) {
       _GamesCarouselState._imgSizeCache.clear();
       return;
@@ -1116,7 +1120,89 @@ class _GamesCarouselState extends State<GamesCarousel> {
   }
 
   Widget _buildBoxFallback(GameModel game, ThemeData theme) {
-    return _buildFallbackCard(game, theme);
+    final identity = PhysicalMediaResolver.resolve(
+      game: game,
+      system: widget.system,
+      systemId: _boxSystemId(game),
+      systemFolder: _folderForGame(game),
+      fileProvider: widget.fileProvider,
+      artworkVersion: widget.artworkVersion,
+    );
+    final title = game.name.isNotEmpty ? game.name : game.realname;
+    return PhysicalMediaCard(
+      identity: identity,
+      title: title,
+      isFavorite: false,
+      decodeWidth: 512,
+      onShowProvenance: () => PhysicalMediaProvenanceSheet.show(
+        context,
+        identity: identity,
+        title: title,
+      ),
+    );
+  }
+
+  Widget _buildSupportCard(GameModel game, bool isSelected) {
+    final identity = PhysicalMediaResolver.resolve(
+      game: game,
+      system: widget.system,
+      systemId: _boxSystemId(game),
+      systemFolder: _folderForGame(game),
+      fileProvider: widget.fileProvider,
+      artworkVersion: widget.artworkVersion,
+    );
+    final title = game.name.isNotEmpty ? game.name : game.realname;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final ratio = identity.mediumShape.aspectRatio.clamp(0.62, 1.55);
+        final maxW = constraints.maxWidth * 0.88;
+        final maxH = constraints.maxHeight * 0.88;
+        double cardW;
+        double cardH;
+        if (maxW / ratio <= maxH) {
+          cardW = maxW;
+          cardH = maxW / ratio;
+        } else {
+          cardH = maxH;
+          cardW = maxH * ratio;
+        }
+        return Center(
+          child: SizedBox(
+            width: cardW + 12.r,
+            height: cardH + 12.r,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned.fill(
+                  child: PhysicalMediaCard(
+                    key: ValueKey('support_${game.romname}_${widget.artworkVersion}'),
+                    identity: identity,
+                    title: title,
+                    isSelected: isSelected,
+                    isFavorite: game.isFavorite == true,
+                    decodeWidth: 512,
+                    onShowProvenance: isSelected
+                        ? () => PhysicalMediaProvenanceSheet.show(
+                              context,
+                              identity: identity,
+                              title: title,
+                            )
+                        : null,
+                  ),
+                ),
+                if (widget.scrapingGameRomnames.contains(game.romname))
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: _buildScrapeProgress(game),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   // 3D box ------------------------------------------------------------------
@@ -1219,7 +1305,10 @@ class _GamesCarouselState extends State<GamesCarousel> {
     }
 
     final config = context.watch<SqliteConfigProvider>().config;
-    final isFanart = config.gameCarouselCardStyle != 'box';
+    final cardStyle = config.gameCarouselCardStyle;
+    final isBox = cardStyle == 'box';
+    final isSupport = cardStyle == 'support';
+    final isFanart = !isBox && !isSupport;
     final theme = Theme.of(context);
     final currentGame =
         widget.games[_currentIndex.clamp(0, widget.games.length - 1)];
@@ -1263,7 +1352,7 @@ class _GamesCarouselState extends State<GamesCarousel> {
               // tapping the centred one plays it, so touch users
               // never need the footer's A button.
               onTap: () {
-                if (isCentred && !isFanart && _hasBoxFront(game)) {
+                if (isCentred && isBox && _hasBoxFront(game)) {
                   // The box view examines the box; "Play" opens it.
                   SfxService().playEnterSound();
                   _inspect(game);
@@ -1275,9 +1364,11 @@ class _GamesCarouselState extends State<GamesCarousel> {
                   _carouselKey.currentState?.animateToPage(index);
                 }
               },
-              child: isFanart
-                  ? _buildFanartCard(game, isCentred)
-                  : _buildBoxCard(game, isCentred),
+              child: isSupport
+                  ? _buildSupportCard(game, isCentred)
+                  : isFanart
+                      ? _buildFanartCard(game, isCentred)
+                      : _buildBoxCard(game, isCentred),
             ),
           );
         },

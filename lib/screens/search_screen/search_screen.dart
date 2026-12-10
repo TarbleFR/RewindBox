@@ -734,11 +734,17 @@ class _SearchScreenState extends State<SearchScreen> {
         // Build 557: a launch the user cancelled (RPCS3's installation of a
         // library-folder disc declined) is not an error.
         if (mounted && !result.cancelled) {
+          final detail = (result.errorMessage ?? '').trim();
           AppNotification.showNotification(
             context,
             AppLocale.errorLaunchingGame
                 .getString(context)
-                .replaceFirst('{error}', ''),
+                .replaceFirst(
+                  '{error}',
+                  detail.isEmpty
+                      ? AppLocale.unknownError.getString(context)
+                      : detail,
+                ),
             type: NotificationType.error,
           );
         }
