@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "review_date": "2026-12-10",
+  "scope": "RetroArch-compatible Libretro Netplay (334307c4a): add the LibretroNetplayAssets resource bundle (Resources/Netplay/*) to packages/libretro_internal_bridge/ios/libretro_internal_bridge.podspec. No external packages, system frameworks, vendored third-party libraries or license changes.",
+  "baseline_inventory": "docs/evidence/wiimmfi-playlist-declarations-2026-11-27.json",
+  "baseline_inventory_sha256": "6ae4f03fa3ef861f37262a3bcd948fbf8becae907ee05e1444957519975f9a01",
+  "pubspec_lock_sha256": "6ceb0c3787c1c35c844950338e99e408ff548dbc4aacfff0270c5b1ddd285a8e",
+  "declarations": {
+    "packages/libretro_internal_bridge/ios/libretro_internal_bridge.podspec": {
+      "before": "14977385adb8e2b404bf7ffe3e3cf86120ceaa25be0855fa2224f496951c0c4d",
+      "after": "9b6d27e64d46333bde949c7e81781ce9b0c07335335a56fa48a75c31d3bb12bc"
+    }
+  },
+  "dependency_changes": {
+    "external_packages_added": [],
+    "external_packages_removed": [],
+    "resource_bundles_added": {
+      "packages/libretro_internal_bridge/ios/libretro_internal_bridge.podspec": [
+        "LibretroNetplayAssets"
+      ]
+    }
+  },
+  "host_license": "GPL-3.0; podspec license declaration unchanged.",
+  "complete_corresponding_source_attested": false
+}

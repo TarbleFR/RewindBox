@@ -59,6 +59,7 @@ APP_VERSION_CHANGE = {"from": "0.0.8", "to": "0.0.12"}
 LIBRETRO_PODSPEC = "packages/libretro_internal_bridge/ios/libretro_internal_bridge.podspec"
 DOLPHIN_PODSPEC = "packages/dolphin_internal_bridge/ios/dolphin_internal_bridge.podspec"
 WIIMMFI_DECLARATIONS_REVIEW = "docs/evidence/wiimmfi-playlist-declarations-2026-11-27.json"
+LIBRETRO_NETPLAY_DECLARATIONS_REVIEW = "docs/evidence/libretro-netplay-declarations-2026-12-10.json"
 XENIOS_CORE_PIN = "build-utils/xenia/core-pin.json"
 XENIOS_CORE_RECIPE = (
     "build-utils/xenia/build_core.sh",
@@ -137,9 +138,35 @@ def check_wiimmfi_declarations(root: Path, pubspec_lock_sha256: str, declaration
             # Wiimmfi retired: dolphin_internal_bridge.podspec returns to the exact
             # reviewed RetroAchievements session declaration (no DOLWiimmfi.h, no Network).
             continue
+        if name == LIBRETRO_PODSPEC and (root / LIBRETRO_NETPLAY_DECLARATIONS_REVIEW).is_file():
+            # The Libretro Netplay declaration review overlay moves libretro_internal_bridge.podspec on.
+            declarations[name] = update["after"]
+            continue
         if update.get("after") != current:
             raise SystemExit(f"Wiimmfi/playlist source/license declaration changed since review: {name}")
         declarations[name] = update["after"]
+
+
+def check_libretro_netplay_declarations(root: Path, pubspec_lock_sha256: str, declarations: dict) -> None:
+    """Libretro Netplay resource bundle podspec change, chained after the Wiimmfi/playlist declaration review."""
+    review = json.loads(read_input(root, root / LIBRETRO_NETPLAY_DECLARATIONS_REVIEW))
+    if (review.get("schema") != 1 or review.get("baseline_inventory") != WIIMMFI_DECLARATIONS_REVIEW or
+            review.get("baseline_inventory_sha256") != sha256(read_input(root, root / WIIMMFI_DECLARATIONS_REVIEW)) or
+            review.get("pubspec_lock_sha256") != pubspec_lock_sha256 or
+            review.get("complete_corresponding_source_attested") is not False or
+            review.get("dependency_changes") != {"external_packages_added": [], "external_packages_removed": [],
+                                                   "resource_bundles_added": {LIBRETRO_PODSPEC: ["LibretroNetplayAssets"]}}):
+        raise SystemExit("Libretro Netplay declaration review has a different baseline or dependency scope")
+    updates = review.get("declarations", {})
+    if set(updates) != {LIBRETRO_PODSPEC}:
+        raise SystemExit("Libretro Netplay declaration review scope changed")
+    update = updates[LIBRETRO_PODSPEC]
+    if update.get("before") != declarations.get(LIBRETRO_PODSPEC):
+        raise SystemExit(f"Wrong previous declaration identity: {LIBRETRO_PODSPEC}")
+    current = sha256(read_input(root, root / LIBRETRO_PODSPEC))
+    if update.get("after") != current:
+        raise SystemExit(f"Libretro Netplay source/license declaration changed since review: {LIBRETRO_PODSPEC}")
+    declarations[LIBRETRO_PODSPEC] = update["after"]
 
 
 def check_ra_disc_reader(root: Path, pubspec_lock_sha256: str, declarations: dict) -> None:
@@ -170,7 +197,12 @@ def check_ra_disc_reader(root: Path, pubspec_lock_sha256: str, declarations: dic
     forwarded = {}
     if (root / WIIMMFI_DECLARATIONS_REVIEW).is_file():
         forwarded = json.loads(read_input(root, root / WIIMMFI_DECLARATIONS_REVIEW)).get("declarations", {}).get(LIBRETRO_PODSPEC, {})
-    if update.get("after") != current and not (forwarded.get("before") == update.get("after") and forwarded.get("after") == current):
+    netplay = {}
+    if (root / LIBRETRO_NETPLAY_DECLARATIONS_REVIEW).is_file():
+        netplay = json.loads(read_input(root, root / LIBRETRO_NETPLAY_DECLARATIONS_REVIEW)).get("declarations", {}).get(LIBRETRO_PODSPEC, {})
+    forwarded_ok = (forwarded.get("before") == update.get("after") and forwarded.get("after") == current)
+    netplay_ok = (forwarded.get("before") == update.get("after") and netplay.get("before") == forwarded.get("after") and netplay.get("after") == current)
+    if update.get("after") != current and not forwarded_ok and not netplay_ok:
         raise SystemExit(f"Disc reader source/license declaration changed since review: {LIBRETRO_PODSPEC}")
     declarations[LIBRETRO_PODSPEC] = update["after"]
     vendored_root = vendored.get("path", "")
@@ -331,6 +363,8 @@ def check_review_chain(root: Path, package_audit: dict, declarations: dict) -> N
         check_ra_disc_reader(root, package_audit["pubspec_lock_sha256"], declarations)
     if later_wiimmfi:
         check_wiimmfi_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
+    if (root / LIBRETRO_NETPLAY_DECLARATIONS_REVIEW).is_file():
+        check_libretro_netplay_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
     # Build611: PS3 RetroAchievements through RPCS3. The RPCS3 bridge compiles a
     # vendored rcheevos copy, byte-identical to the declared libretro copy. This
     # overlay starts at the session review's exact postimage and may change only
