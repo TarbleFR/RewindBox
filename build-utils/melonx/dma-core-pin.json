@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "a7d8410484fea2ff203e10902d0bfe2696b8e99f",
-  "run": 48462116035,
-  "job": 148864801083,
+  "source": "2e83e4686bb9ddfbfe111e7f916788ac5310bc0e",
+  "run": 48550582665,
+  "job": 149166207494,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16362087628,
-  "name": "MeloNX-engine-a7d8410484fea2ff203e10902d0bfe2696b8e99f",
-  "bytes": 102504230,
-  "sha256": "33f62c173ab078d338af9254f8adcdb197de4d60899424009ce841829f7890dc",
-  "expiresAt": "2027-03-10T03:09:11Z",
+  "artifact": 16409005704,
+  "name": "MeloNX-engine-2e83e4686bb9ddfbfe111e7f916788ac5310bc0e",
+  "bytes": 102505338,
+  "sha256": "e54309584c895d3a4d23ea0ab8bb39871da9b1a32d3d29dc740145d266390ecf",
+  "expiresAt": "2027-03-10T12:55:02Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "36ef8b5726b235a773c73527ae94c626b5dafbd2f5e5fc97cc55c3b34375aadb",
+      "sha256": "13a5793093c8bd7885cb96839b83bbb5af39a60965db61bec80e910c8aa71a94",
       "bytes": 39918728
     },
     "iossimulator-arm64": {
-      "sha256": "a2c65569024f44df5a98c769e862bb0cf2ec2578322eb289289d0f5314f59e51",
-      "bytes": 40263704
+      "sha256": "dc9edb8b48e3cffa1fbda397725d470ddd770c039df90d6685eb75686b5d04df",
+      "bytes": 40263720
     }
   },
   "identities": {
-    "ios-arm64": "ac8eda2998d8230f1797a614664ea372fbeac2e638fe28dfc5491ef38eeda548",
-    "iossimulator-arm64": "a80fb9b75ebde688fc68d9d5a59fc5951b606330b8e87cc48aef9cd7bfb5fc3a"
+    "ios-arm64": "5342f0c52964a1fa9e97dd659b5abed0c9b3c6da8ffeb60791ed4171451020c3",
+    "iossimulator-arm64": "70d3c3d0944739a0ab9d81347bbd1b36e4a70ab5c4db4ae68ef224a44ae1a532"
   },
-  "contractSha256": "62763c392493433c5cd8bae564be479df0cd8c16387541c3f1bae3e6aa4170f9",
-  "resultSha256": "adcdf7d33d61e4ab19df61680d353beaa12d34519feb71253d70d051993e666b",
-  "packagedFingerprint": "b85ace65524d0f1abb5f14824c05ec5f23d0dd96c33ea8e2b3a633f33fa1f754",
+  "contractSha256": "0380197ed099b38f8ffeeb89113e4725b1feb6f72ce75890119687544213ed1e",
+  "resultSha256": "4a7c9f151ced62e4eee2023bd1a8c80341b5e1ec8b21f33ff18e586a1987a5a7",
+  "packagedFingerprint": "b095d762b74d3dbed7bd49ab5a34f1a1be98dbcd5908086a4f3b4ed8f3fa84be",
   "replaces": {
-    "source": "4b5ccf7d3db19fd3436f5e86f248f70c831eaeca",
-    "run": 48412573351,
-    "artifact": 16340301433,
-    "packagedFingerprint": "c3e0958528c6ab764bbd25fbcf03af2b1bd6cdec40efa0e8a8a6f2e1fd7d7fe5",
-    "reason": "Lot 40 (verified build-smoke on a7d841048, replacing Lot 39 4b5ccf7d3 / IPA 907): adapt_unblock_replay_cache_persist_uniform_pools_and_barrier_fastpath (6 already-tracked files, 0 new upstream files, ORDER=230, 607 contract checks): (Axis C15) BackgroundCompilationScheduler.cs: gate IsSpeculativeLowMemorySuspended() behind _thermalThrottleSpeculative so CPU-only _shaderQueue never freezes at Hogwarts' permanent 4-8% device RAM (unblocking OfferRecordedVariants() and 574 trapped graphics replays behind 69 late on-draw stalls / 28.4 s in Segment 13) and align _pipelineQueue low-RAM speculative pause to severe pressure only (<= 3% device RAM or < 768 MiB headroom, unblocking cached compute warm-ups behind 9 sync 1.1-2.1 s freezes / 14.3 s while preserving DemandCooldownMs=250, PrebuildBurst=8, heldForDraw, and single background worker); (Axis C16) PipelineCacheManager.cs: scale MainGrowthWorthWriting growth thresholds to key-stripped cache size (<= 256 MiB: 2 MiB, <= 512 MiB: 4 MiB, > 512 MiB: 8 MiB), stale flush at 240 s (>= 512 KiB), and smallPauseGrowth up to 320 MiB (>= 512 KiB after 120 s) so ~204 MiB caches persist new pipelines off the render thread via _sideCache (Seg 13 skipped +5.68 MiB / 73 pipelines 4x up to 550 s -> 30 recompiled in 70.75 s); (Axis B12 & D16) ShaderCollection.cs, PipelineLayoutCacheEntry.cs & DescriptorSetUpdater.cs: per-set PersistentSetSlotCapacity (Uniform <= 8 / 4 KiB, Storage <= 16 / 8 KiB, Texture/Image <= 32 / 16-32 KiB) and <= 8 KiB WrittenSetSlotCapacity (16 max) reversing Lot 39's 3,283 live Metal descriptor pools (108 MiB) & +135 MiB Gen2 byte[] growth, lazy-allocate PersistentSetCache.Data and null it in ReleaseAll(), evict zero-hit Uniform caches via LastHitEpoch after idleEpochs, and bypass Set 0 PersistentSetCache (skipping BucketBit loop + persistent probe) for 256 writes after 16 consecutive misses with trim hysteresis (zero alloc/free oscillation); (Axis D16) TextureStorage.cs: split QueueWriteToReadBarrier into [AggressiveInlining] 4-op hot check + [NoInlining] QueueWriteToReadBarrierSlow with identical barrier/hazard semantics across ~1M+ calls/5 s (944,803 SetTextureAndSampler calls / 234.3 ms). Checked: _reverse round-trip parity (6 files), ORDER (230), contract checks (607), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48462116035). Not yet delivered in a new IPA or measured on physical iPhone."
+    "source": "a7d8410484fea2ff203e10902d0bfe2696b8e99f",
+    "run": 48462116035,
+    "artifact": 16362087628,
+    "packagedFingerprint": "b85ace65524d0f1abb5f14824c05ec5f23d0dd96c33ea8e2b3a633f33fa1f754",
+    "reason": "Lot 41 (verified build-smoke on 2e83e4686, replacing Lot 40 a7d841048 / IPA 908): adapt_replay_warmup_promote_pool_churn_and_streaming_written_bypass (5 already-tracked files, 0 new upstream files, ORDER=231, 607 contract checks): (Axis C17) BackgroundCompilationScheduler.cs & ShaderCollection.cs: add PromotePipelineCompileToPrebuild (moves only _lowPriorityQueue -> _prebuildQueue, keeping demanded/highPriority and cancellation intact) and _promoteInitialWarmUpToPrebuild so when PipelineVariantJournal.Schedule matches a cached program's already-queued _initialGraphicsWarmUpTask (Seg 14 / IPA 908: 1,359 of 1,383 offered records ReplaySkipped, 46 LatePlanned = 28.0 s + 25 JoinedOther = 22.7 s = 50.7 s gameplay stalls, workers still compiling cold warm-ups at minute 17), its initial warm-up promotes to _prebuildQueue in journal playback order with zero extra compiles or RAM; (Axis D18) BackgroundCompilationScheduler.cs: set SkippableDrawWait.CapMs = 0 to eliminate 100%-timeout task.Wait(1) OS sleep stalls on Metal compiles (Seg 14: 0/200+ obtained in time, 83-146 ms/5s wasted) while preserving critical offscreen waits and counters; (Axis B13) PipelineLayoutCache.cs & PipelineLayoutCacheEntry.cs: align severePressure to AdaptiveCompileWorker (<= 3% device RAM or < 768 MiB headroom vs Hogwarts' normal 4-5% / 2.1 GiB band) and pace active-layout _slotPeak decay to every 4 s (2 s under severe pressure) instead of every 1 s, eliminating active descriptor pool sawtooth churn (Seg 14: 7,347 created / 6,337 expanded / 4,990 destroyed in 19 min, 2,633-3,403 sets released/reallocated per 30 s) while preserving immediate 100% idle layout reclamation and RetireCurrentPools(); (Axis D17) ShaderCollection.cs & DescriptorSetUpdater.cs: lazy-allocate WrittenSetCache.Data and add adaptive streaming Uniform Set 0 bypass (32 consecutive misses -> 256-write bypass skipping HashDescriptorData, lookup, and CopyTo while releasing WrittenSetCache.Data, auto-reprobing every 256 draws; Seg 14: descriptors 974-1,339 ms/5s, 97k-140k Uniform sets/5s). Checked: _reverse round-trip parity (5 files), ORDER (231), contract checks (607), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48550582665), and melonx_dma_core_component.py authentication. Not yet delivered in a new IPA or measured on physical iPhone."
   }
 }
