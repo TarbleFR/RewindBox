@@ -1,5 +1,4 @@
 import '../../../widgets/console_bubble_transition.dart';
-import '../../../widgets/neo_glass_bubble.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -789,7 +788,7 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
             fontWeight: FontWeight.normal,
           );
           final selectedTextStyle = textStyle.copyWith(
-            color: theme.colorScheme.onSurface,
+            color: theme.colorScheme.onPrimary,
             fontWeight: FontWeight.bold,
           );
 
@@ -950,10 +949,7 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
                             height: 32.r,
                             margin: EdgeInsets.only(right: 4.r),
                             decoration: BoxDecoration(
-                              color: NeoBubbleStyle.fill(
-                                context,
-                                selected: false,
-                              ),
+                              color: Theme.of(context).colorScheme.surface,
                               borderRadius:
                                   Theme.of(
                                     context,
@@ -966,11 +962,20 @@ class _MySystemsCarouselState extends State<MySystemsCarousel> {
 
                       // Focused item sliding indicator. Painted between the
                       // backgrounds and the text so the selected label gets a
-                      // solid fill while the text stays perfectly readable.
+                      // primary fill and onPrimary text.
                       Positioned.fill(
                         child: ValueListenableBuilder<double>(
                           valueListenable: _pageOffsetNotifier,
-                          child: const NeoGlassBubble(child: SizedBox.expand()),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: theme.colorScheme.primary,
+                              borderRadius:
+                                  Theme.of(
+                                    context,
+                                  ).extension<CornerRadii>()?.radiusExternal ??
+                                  BorderRadius.circular(14.r),
+                            ),
+                          ),
                           builder: (context, page, indicatorChild) {
                             final (left, width) = _cursorRect(page, widths);
                             return Stack(

@@ -7,7 +7,7 @@ import 'package:neostation/repositories/scraper_repository.dart';
 import 'package:neostation/services/sfx_service.dart';
 import 'package:neostation/services/screenscraper/scrape_choices.dart';
 import '../../settings_screen/new_settings_options/settings_title.dart';
-import '../../../widgets/glass/glass_surface.dart';
+import '../../../widgets/neo_glass.dart';
 
 class RegionContent extends StatefulWidget {
   final bool isContentFocused;
@@ -275,8 +275,13 @@ class RegionContentState extends State<RegionContent> {
   }) {
     final regionName = _regionNames[regionCode] ?? regionCode.toUpperCase();
     final priority = index + 1;
+    final highlighted = isMovingItem || isFocused;
+    final foreground = highlighted
+        ? theme.colorScheme.surface
+        : theme.colorScheme.onSurface;
+    final rimWidth = NeoGlass.borderWidthOf(context);
 
-    return Material(
+    final card = Material(
       color: Colors.transparent,
       child: InkWell(
         canRequestFocus: false,
@@ -310,28 +315,21 @@ class RegionContentState extends State<RegionContent> {
             bottom: 6.r,
           ),
           decoration: BoxDecoration(
-            color: isMovingItem
-                ? theme.colorScheme.primary.withValues(alpha: 0.2)
-                : LiquidGlassTheme.of(context).fill(context, GlassRole.bubble),
+            color: highlighted
+                ? theme.colorScheme.onSurface
+                : theme.colorScheme.surface.withValues(alpha: 0.5),
             borderRadius: BorderRadius.circular(8.r),
-            border: Border.all(
-              color: isMovingItem
-                  ? theme.colorScheme.primary
-                  : (isFocused
-                        ? theme.colorScheme.primary
-                        : Colors.transparent),
-              width: 2,
-            ),
+            border: Border.all(color: Colors.transparent),
           ),
           child: Row(
             children: [
               Container(
-                width: 28.r,
-                height: 28.r,
+                width: 24.r,
+                height: 24.r,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: isMovingItem
-                      ? theme.colorScheme.primary
+                  color: highlighted
+                      ? theme.colorScheme.surface
                       : theme.colorScheme.onSurface.withValues(alpha: 0.1),
                 ),
                 child: Center(
@@ -340,8 +338,8 @@ class RegionContentState extends State<RegionContent> {
                     style: theme.textTheme.labelSmall?.copyWith(
                       fontSize: 10.r,
                       fontWeight: FontWeight.bold,
-                      color: isMovingItem
-                          ? theme.colorScheme.onPrimary
+                      color: highlighted
+                          ? theme.colorScheme.onSurface
                           : theme.colorScheme.onSurface.withValues(alpha: 0.6),
                     ),
                   ),
@@ -358,9 +356,7 @@ class RegionContentState extends State<RegionContent> {
                       style: theme.textTheme.bodyLarge?.copyWith(
                         fontWeight: FontWeight.w500,
                         fontSize: 12.r,
-                        color: isFocused
-                            ? theme.colorScheme.primary
-                            : theme.colorScheme.onSurface,
+                        color: foreground,
                       ),
                     ),
                     SizedBox(height: 4.r),
@@ -368,9 +364,11 @@ class RegionContentState extends State<RegionContent> {
                       regionCode.toUpperCase(),
                       style: theme.textTheme.bodyMedium?.copyWith(
                         fontSize: 9.r,
-                        color: theme.colorScheme.onSurface.withValues(
-                          alpha: 0.4,
-                        ),
+                        color: highlighted
+                            ? theme.colorScheme.surface.withValues(alpha: 0.7)
+                            : theme.colorScheme.onSurface.withValues(
+                                alpha: 0.4,
+                              ),
                       ),
                     ),
                   ],
@@ -391,14 +389,14 @@ class RegionContentState extends State<RegionContent> {
                               Icon(
                                 Symbols.swap_vert_rounded,
                                 size: 20.r,
-                                color: theme.colorScheme.primary,
+                                color: theme.colorScheme.surface,
                               ),
                               SizedBox(width: 4.r),
                               Text(
                                 '$priority/${_orderedRegions.length}',
                                 style: theme.textTheme.labelSmall?.copyWith(
                                   fontSize: 10.r,
-                                  color: theme.colorScheme.primary,
+                                  color: theme.colorScheme.surface,
                                   fontWeight: FontWeight.bold,
                                 ),
                               ),
@@ -407,10 +405,8 @@ class RegionContentState extends State<RegionContent> {
                         : Icon(
                             Symbols.drag_indicator_rounded,
                             size: 20.r,
-                            color: isFocused
-                                ? theme.colorScheme.onSurface.withValues(
-                                    alpha: 0.5,
-                                  )
+                            color: highlighted
+                                ? theme.colorScheme.surface
                                 : theme.colorScheme.onSurface.withValues(
                                     alpha: 0.2,
                                   ),
@@ -423,5 +419,14 @@ class RegionContentState extends State<RegionContent> {
         ),
       ),
     );
+
+    if (rimWidth > 0) {
+      return NeoGlassRim(
+        cornerRadius: 8.r,
+        borderWidth: rimWidth,
+        child: card,
+      );
+    }
+    return card;
   }
 }

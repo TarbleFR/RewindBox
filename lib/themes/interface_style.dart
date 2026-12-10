@@ -58,22 +58,22 @@ enum FocusIndicatorStyle { ring, glow, ringGlow }
 @immutable
 class InterfaceStyleSettings {
   const InterfaceStyleSettings({
-    this.style = InterfaceStyle.liquidGlass,
-    this.tabBarStyle = TabBarStyle.floating,
-    this.tabIndicator = TabIndicatorStyle.lens,
+    this.style = InterfaceStyle.neoStation,
+    this.tabBarStyle = TabBarStyle.classic,
+    this.tabIndicator = TabIndicatorStyle.solid,
     this.tabIconSize = TabIconSize.medium,
     this.tabLabels = TabLabelMode.hidden,
     this.tabEffectIntensity = 0.5,
-    this.glassIntensity = 0.5,
-    this.transparency = 0.5,
-    this.blur = 0.5,
+    this.glassIntensity = 0.35,
+    this.transparency = 0.3,
+    this.blur = 0.0,
     this.tint = GlassTint.neutral,
-    this.contrast = 0.5,
+    this.contrast = 0.55,
     this.cornerRadius = 0.5,
     this.density = InterfaceDensity.regular,
-    this.depth = 0.5,
+    this.depth = 0.3,
     this.motion = MotionLevel.full,
-    this.showTabBumpers = false,
+    this.showTabBumpers = true,
     this.showClock = true,
     this.showNotifications = true,
     this.showDeviceBattery = true,
@@ -84,7 +84,7 @@ class InterfaceStyleSettings {
     this.showSystemBubbles = true,
   });
 
-  static const int schemaVersion = 2;
+  static const int schemaVersion = 3;
   static const InterfaceStyleSettings defaults = InterfaceStyleSettings();
 
   final InterfaceStyle style;
@@ -334,27 +334,56 @@ class InterfaceStyleSettings {
     }
 
     const d = defaults;
+    final rawVersion = json['v'];
+    final version = rawVersion is int ? rawVersion : 0;
+    final parsedStyle = pick('style', InterfaceStyle.values, d.style);
+    final parsedTabBarStyle = pick(
+      'tabBarStyle',
+      TabBarStyle.values,
+      d.tabBarStyle,
+    );
+    final parsedTabIndicator = pick(
+      'tabIndicator',
+      TabIndicatorStyle.values,
+      d.tabIndicator,
+    );
+    final parsedBumpers = flag('showTabBumpers', d.showTabBumpers);
+    // Migrate untouched pre-v3 default Liquid Glass HUD preferences to the
+    // restored classic RewindBox HUD while preserving every user toggle
+    // (clock, batteries, accent, labels, density, bubbles, side panel…).
+    final migrateLegacyDefaultHud =
+        version < schemaVersion &&
+        parsedStyle == InterfaceStyle.liquidGlass &&
+        parsedTabBarStyle == TabBarStyle.floating &&
+        parsedTabIndicator == TabIndicatorStyle.lens &&
+        !parsedBumpers;
     return InterfaceStyleSettings(
-      style: pick('style', InterfaceStyle.values, d.style),
-      tabBarStyle: pick('tabBarStyle', TabBarStyle.values, d.tabBarStyle),
-      tabIndicator: pick(
-        'tabIndicator',
-        TabIndicatorStyle.values,
-        d.tabIndicator,
-      ),
+      style: migrateLegacyDefaultHud ? d.style : parsedStyle,
+      tabBarStyle: migrateLegacyDefaultHud ? d.tabBarStyle : parsedTabBarStyle,
+      tabIndicator: migrateLegacyDefaultHud
+          ? d.tabIndicator
+          : parsedTabIndicator,
       tabIconSize: pick('tabIconSize', TabIconSize.values, d.tabIconSize),
       tabLabels: pick('tabLabels', TabLabelMode.values, d.tabLabels),
       tabEffectIntensity: fraction('tabEffectIntensity', d.tabEffectIntensity),
-      glassIntensity: fraction('glassIntensity', d.glassIntensity),
-      transparency: fraction('transparency', d.transparency),
-      blur: fraction('blur', d.blur),
+      glassIntensity: migrateLegacyDefaultHud
+          ? d.glassIntensity
+          : fraction('glassIntensity', d.glassIntensity),
+      transparency: migrateLegacyDefaultHud
+          ? d.transparency
+          : fraction('transparency', d.transparency),
+      blur: migrateLegacyDefaultHud ? d.blur : fraction('blur', d.blur),
       tint: pick('tint', GlassTint.values, d.tint),
-      contrast: fraction('contrast', d.contrast),
+      contrast: migrateLegacyDefaultHud
+          ? d.contrast
+          : fraction('contrast', d.contrast),
       cornerRadius: fraction('cornerRadius', d.cornerRadius),
       density: pick('density', InterfaceDensity.values, d.density),
-      depth: fraction('depth', d.depth),
+      depth: migrateLegacyDefaultHud ? d.depth : fraction('depth', d.depth),
       motion: pick('motion', MotionLevel.values, d.motion),
-      showTabBumpers: flag('showTabBumpers', d.showTabBumpers),
+      showTabBumpers: migrateLegacyDefaultHud
+          ? d.showTabBumpers
+          : parsedBumpers,
       showClock: flag('showClock', d.showClock),
       showNotifications: flag('showNotifications', d.showNotifications),
       showDeviceBattery: flag('showDeviceBattery', d.showDeviceBattery),

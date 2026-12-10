@@ -503,7 +503,7 @@ void main() {
       });
       await tester.pump();
       expect(theme.currentThemeName, 'dark');
-      expect(theme.interfaceStyle.style, InterfaceStyle.liquidGlass);
+      expect(theme.interfaceStyle.style, InterfaceStyleSettings.defaults.style);
       expect(GlacierPreset.isActive(theme, assets), isFalse);
       expect(await GlacierPreset.previousLook(), isNull);
       expect(tester.takeException(), isNull);

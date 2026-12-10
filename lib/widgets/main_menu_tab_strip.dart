@@ -321,8 +321,18 @@ class _MainMenuTabStripState extends State<MainMenuTabStrip>
         : classic
         ? glass.rim(context, GlassRole.chrome)
         : Colors.white.withValues(alpha: (.23 * effect).clamp(0.0, 0.6));
-    final shadows = classic || glass.depthScale <= 0
+    final shadows = glass.depthScale <= 0
         ? const <BoxShadow>[]
+        : classic
+        ? [
+            BoxShadow(
+              color: theme.colorScheme.shadow.withValues(
+                alpha: (0.10 * glass.depthScale).clamp(0.0, 0.35),
+              ),
+              blurRadius: 4.r,
+              offset: Offset(2.0.r, 2.0.r),
+            ),
+          ]
         : [
             BoxShadow(
               color: Colors.black.withValues(

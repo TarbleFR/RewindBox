@@ -10,6 +10,7 @@ import 'package:neostation/services/game_box/game_box_media_check.dart';
 import 'package:neostation/services/game_box/game_box_profile.dart';
 import 'package:neostation/services/game_box/game_box_regions.dart';
 import 'package:neostation/services/game_box/game_box_enhance.dart';
+import 'package:neostation/services/physical_media/physical_media_resolver.dart';
 import 'package:neostation/widgets/game_box/game_box_scene.dart';
 import 'package:neostation/widgets/game_box/game_box_surfaces.dart';
 
@@ -134,6 +135,7 @@ class GameBoxArtSet {
     String composedBackLabel = '',
     String? gameLogoPath,
     Size? frontSizeHint,
+    PhysicalMediaIdentity? physicalMedia,
   }) {
     final compact = compactWidth != null && !detailed;
     final frontPath = _usable(media.front, checks) ? media.front : null;
@@ -290,6 +292,7 @@ class GameBoxArtSet {
       spineFit: wrap?.spineFit ?? GameBoxSpineFit.trimFold,
       // The game's logo, for a spine drawn from its template (§ 27).
       gameLogo: compact || gameLogoPath == null ? null : _fileProvider(gameLogoPath, width: 800),
+      physicalMedia: physicalMedia,
     );
   }
 

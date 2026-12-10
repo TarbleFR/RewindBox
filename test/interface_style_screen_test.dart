@@ -94,7 +94,7 @@ void main() {
     tester,
   ) async {
     final provider = await pumpScreen(tester);
-    expect(previewGlass(tester).style, InterfaceStyle.liquidGlass);
+    expect(previewGlass(tester).style, InterfaceStyle.neoStation);
     expect(find.byKey(const ValueKey('interface-style-unsaved')), findsNothing);
 
     await tester.tap(segment('style', en(InterfaceStyleLocale.styleMinimal)));
@@ -147,7 +147,7 @@ void main() {
     await tester.tap(reset);
     await tester.pumpAndSettle();
     expect(provider.interfaceStyle, InterfaceStyleSettings.defaults);
-    expect(previewGlass(tester).style, InterfaceStyle.liquidGlass);
+    expect(previewGlass(tester).style, InterfaceStyle.neoStation);
     expect(
       InterfaceStyleSettings.decode(
         prefs.getString(ThemeProvider.interfaceStylePreferenceKey),
@@ -189,18 +189,18 @@ void main() {
     expect(
       find.descendant(
         of: chip,
-        matching: find.text(en(InterfaceStyleLocale.styleLiquidGlass)),
+        matching: find.text(en(InterfaceStyleLocale.styleNeoStation)),
       ),
       findsOneWidget,
     );
     // The value chip shows the draft style and switches it when touched.
     await tester.tap(chip);
     await tester.pumpAndSettle();
-    expect(previewGlass(tester).style, InterfaceStyle.classic);
+    expect(previewGlass(tester).style, InterfaceStyle.glacier);
     expect(
       find.descendant(
         of: chip,
-        matching: find.text(en(InterfaceStyleLocale.styleClassic)),
+        matching: find.text(en(InterfaceStyleLocale.styleGlacier)),
       ),
       findsOneWidget,
     );
@@ -211,22 +211,8 @@ void main() {
       find.byKey(const ValueKey('interface-style-preview-revert')),
     );
     await tester.pumpAndSettle();
-    expect(previewGlass(tester).style, InterfaceStyle.liquidGlass);
-    expect(find.byKey(const ValueKey('interface-style-unsaved')), findsNothing);
-
-    // The menu offers every style, NeoStation included.
-    await tester.tap(
-      find.byKey(const ValueKey('interface-style-preview-menu')),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(
-      find.widgetWithText(
-        CheckedPopupMenuItem<InterfaceStyle>,
-        en(InterfaceStyleLocale.styleNeoStation),
-      ),
-    );
-    await tester.pumpAndSettle();
     expect(previewGlass(tester).style, InterfaceStyle.neoStation);
+    expect(find.byKey(const ValueKey('interface-style-unsaved')), findsNothing);
     expect(
       find.descendant(
         of: find.byType(InterfaceStylePreview),
@@ -234,6 +220,20 @@ void main() {
       ),
       findsNWidgets(2),
     );
+
+    // The menu offers every style, Liquid Glass included.
+    await tester.tap(
+      find.byKey(const ValueKey('interface-style-preview-menu')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(
+        CheckedPopupMenuItem<InterfaceStyle>,
+        en(InterfaceStyleLocale.styleLiquidGlass),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(previewGlass(tester).style, InterfaceStyle.liquidGlass);
 
     // The main menu draws no tab names any more (maintainer, 9 Nov): the
     // preview offers no labels switch.
@@ -247,7 +247,7 @@ void main() {
       find.byKey(const ValueKey('interface-style-preview-apply')),
     );
     await tester.pumpAndSettle();
-    expect(provider.interfaceStyle.style, InterfaceStyle.neoStation);
+    expect(provider.interfaceStyle.style, InterfaceStyle.liquidGlass);
     expect(tester.takeException(), isNull);
   });
 
@@ -280,7 +280,7 @@ void main() {
     expect(draft.showClock, isFalse);
     expect(draft.showControllerBattery, isFalse);
     expect(draft.showSideMenuPanel, isTrue);
-    expect(draft.showTabBumpers, isTrue);
+    expect(draft.showTabBumpers, isFalse);
     expect(draft.accent, AccentColor.green);
     expect(draft.focusIndicator, FocusIndicatorStyle.ringGlow);
     // The accent reaches the preview's theme.

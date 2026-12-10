@@ -13,6 +13,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:neostation/l10n/app_locale.dart';
 import 'package:neostation/themes/app_themes.dart';
+import 'package:neostation/themes/liquid_glass_theme.dart';
 import 'package:neostation/providers/sqlite_config_provider.dart';
 import 'package:neostation/providers/theme_provider.dart';
 import 'package:neostation/services/controller_battery_service.dart';
@@ -118,6 +119,10 @@ void main() {
           minTextAdapt: true,
           splitScreenMode: true,
           builder: (_, _) => MaterialApp(
+            theme: applyLiquidGlass(
+              AppThemes.darkTheme,
+              InterfaceStyleSettings.presetFor(InterfaceStyle.liquidGlass),
+            ),
             home: Scaffold(
               body: Center(
                 child: ValueListenableBuilder<NavTab>(
@@ -300,7 +305,7 @@ void main() {
               expect(groups[i].overlaps(groups[j]), isFalse);
             }
           }
-          expect(find.byType(BumperGlyph), findsNothing);
+          expect(find.byType(BumperGlyph), findsNWidgets(2));
           debugPrint('HEADER $size / $scale: $groups extent=$extent');
           if (size.width >= 1000 || (size.width >= 852 && scale == 1)) {
             expect(groups[0].center.dy, closeTo(groups[1].center.dy, .01));
@@ -424,6 +429,10 @@ void main() {
         ScreenUtilInit(
           designSize: const Size(640, 480),
           builder: (_, _) => MaterialApp(
+            theme: applyLiquidGlass(
+              AppThemes.darkTheme,
+              InterfaceStyleSettings.presetFor(InterfaceStyle.liquidGlass),
+            ),
             home: Scaffold(
               body: Center(
                 child: ValueListenableBuilder<NavTab>(

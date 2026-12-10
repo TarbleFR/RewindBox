@@ -1,5 +1,6 @@
 import '../../widgets/glass/glass_surface.dart';
-import '../../widgets/neo_glass_bubble.dart';
+import '../../themes/corner_radii.dart';
+import '../../widgets/neo_glass.dart';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -449,11 +450,12 @@ class _NewSettingsScreenState extends State<NewSettingsScreen> {
 
   Widget _buildLeftMenu(ThemeData theme) {
     final glass = LiquidGlassTheme.of(context);
-    // Category rail: the standard gap between its independent bubbles; its
-    // optional translucent panel never blurs such a large area.
-    final bubbleGap = glass.gap * 0.75;
-    // Floating bubbles by default: the rail's panel is only drawn when the
-    // user asks for it (Settings › Themes › User interface).
+    final radii = theme.extension<CornerRadii>();
+    final radiusPx = radii?.radiusExternalRadius ?? 14.r;
+    final radius = radii?.radiusExternal ?? BorderRadius.circular(14.r);
+    final rimWidth = NeoGlass.borderWidthOf(context);
+    // Floating NeoStation bubbles by default: the rail's panel is only drawn
+    // when the user asks for it (Settings › Themes › User interface).
     final panel = glass.settings.showSideMenuPanel;
     return GlassSurface(
       key: const ValueKey('side-menu-rail'),
@@ -466,24 +468,32 @@ class _NewSettingsScreenState extends State<NewSettingsScreen> {
       shadow: panel ? null : GlassShadow.none,
       width: MediaQuery.sizeOf(context).width * 0.25,
       child: ListView.builder(
-        padding: EdgeInsets.symmetric(
-          horizontal: glass.margin * 0.45,
-          vertical: bubbleGap,
-        ),
+        padding: EdgeInsets.fromLTRB(16.r, 0, 8.r, 24.r),
         itemCount: _menuItems.length,
         itemBuilder: (context, index) {
           final item = _menuItems[index];
           if (!item.isVisible) return const SizedBox.shrink();
 
           final isSelected = _selectedMenuIndex == index;
+          // While focus lives in the content panel, keep the active category
+          // visible but muted so the content's own selection reads as primary.
+          final mutedSelection = Color.alphaBlend(
+            theme.colorScheme.onSurface.withValues(alpha: 0.18),
+            theme.colorScheme.surface,
+          );
+          final background = isSelected
+              ? (_focusOnMenu ? theme.colorScheme.onSurface : mutedSelection)
+              : theme.colorScheme.surface;
+          final contentColor = isSelected && _focusOnMenu
+              ? theme.colorScheme.surface
+              : theme.colorScheme.onSurface;
 
-          return Padding(
-            padding: EdgeInsets.only(
-              bottom: index == _menuItems.length - 1 ? 0 : bubbleGap,
-            ),
+          final button = Container(
+            decoration: BoxDecoration(color: background, borderRadius: radius),
             child: Material(
-              key: isSelected ? _selectedMenuItemKey : null,
               color: Colors.transparent,
+              borderRadius: radius,
+              clipBehavior: Clip.antiAlias,
               child: InkWell(
                 onTap: () {
                   SfxService().playNavSound();
@@ -494,30 +504,25 @@ class _NewSettingsScreenState extends State<NewSettingsScreen> {
                 hoverColor: Colors.transparent,
                 highlightColor: Colors.transparent,
                 splashColor: Colors.transparent,
-                child: NeoGlassBubble(
-                  selected: isSelected,
-                  radius: 22.r,
+                borderRadius: radius,
+                child: Padding(
                   padding: EdgeInsets.symmetric(
                     horizontal: 12.r,
-                    vertical: 12.r,
+                    vertical: 8.r,
                   ),
                   child: Row(
                     children: [
-                      Icon(
-                        item.icon,
-                        color: theme.colorScheme.onSurface,
-                        size: 20.r,
-                      ),
-                      SizedBox(width: 12.r),
+                      Icon(item.icon, color: contentColor, size: 18.r),
+                      SizedBox(width: 10.r),
                       Expanded(
                         child: Text(
                           item.localeKey.getString(context),
                           style: theme.textTheme.bodyLarge?.copyWith(
-                            color: theme.colorScheme.onSurface,
+                            color: contentColor,
                             fontWeight: isSelected
                                 ? FontWeight.w600
                                 : FontWeight.normal,
-                            fontSize: 14.r,
+                            fontSize: 12.r,
                           ),
                         ),
                       ),
@@ -526,6 +531,18 @@ class _NewSettingsScreenState extends State<NewSettingsScreen> {
                 ),
               ),
             ),
+          );
+
+          return Padding(
+            key: isSelected ? _selectedMenuItemKey : null,
+            padding: EdgeInsets.only(bottom: 8.r),
+            child: rimWidth > 0
+                ? NeoGlassRim(
+                    cornerRadius: radiusPx,
+                    borderWidth: rimWidth,
+                    child: button,
+                  )
+                : button,
           );
         },
       ),

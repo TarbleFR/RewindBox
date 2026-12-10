@@ -227,7 +227,7 @@ class LegalCreditsDialog {
     ),
     _LegalEntry(
       'Cartouche (inspiration)',
-      'Hakimba; concept for original physical media display and console launch transitions (RewindBox uses its own original procedural models and does not reuse non-GPL N64 cartridge meshes)',
+      'Hakimba; concept for original physical media display inside game boxes (RewindBox uses its own original procedural models and does not reuse non-GPL N64 cartridge meshes)',
       'GPL-3.0-or-later',
       'https://github.com/Hakimba/cartouche',
     ),

@@ -9,6 +9,7 @@ import 'package:flutter_localization/flutter_localization.dart';
 
 import 'package:neostation/l10n/app_locale.dart';
 import 'package:neostation/l10n/game_box_locale.dart';
+import 'package:neostation/l10n/physical_media_locale.dart';
 import 'package:neostation/models/game_model.dart';
 import 'package:neostation/models/system_model.dart';
 import 'package:neostation/providers/file_provider.dart';
@@ -31,6 +32,7 @@ import 'package:neostation/services/game_box/game_box_preferences.dart';
 import 'package:neostation/services/game_box/game_box_profile.dart';
 import 'package:neostation/services/game_box/game_box_regions.dart';
 import 'package:neostation/services/game_box/game_box_sharp_scan.dart';
+import 'package:neostation/services/physical_media/physical_media_resolver.dart';
 import 'package:neostation/services/game_launch_manager.dart';
 import 'package:neostation/services/game_manual_service.dart';
 import 'package:neostation/services/game_service.dart' show GamepadNavigationManager;
@@ -187,6 +189,7 @@ class GameBoxInspectorState extends State<GameBoxInspector> with TickerProviderS
   late GameBoxLocalMedia _media;
   late GameBoxArtSet _artSet;
   GameBoxProfile? _profile;
+  PhysicalMediaIdentity? _physicalMedia;
   Color? _edge;
   String? _gameLogo;
   Color? _frontBand;
@@ -365,6 +368,15 @@ class GameBoxInspectorState extends State<GameBoxInspector> with TickerProviderS
     final store = GameBoxMediaStore(widget.subject.fileProvider);
     _media = store.read(_game, widget.subject.systemFolder);
     _artSet = GameBoxArtSet(media: _media, title: _game.name);
+    _physicalMedia = PhysicalMediaResolver.resolve(
+      game: _game,
+      system: widget.subject.system,
+      systemId: widget.subject.systemId ?? _game.systemId,
+      systemFolder: widget.subject.systemFolder,
+      fileProvider: widget.subject.fileProvider,
+      localMedia: _media,
+      useCache: false,
+    );
     // The game's logo (scraped "wheel"), for a spine drawn from its
     // platform's template (docs/game-box-3d.md § 27).
     final wheel = _game.getImagePath(widget.subject.systemFolder, 'wheels', widget.subject.fileProvider);
@@ -995,7 +1007,11 @@ class GameBoxInspectorState extends State<GameBoxInspector> with TickerProviderS
     final profile = _profile;
     if (profile == null) return null;
     final booklet = _manualPath == null ? null : GameBoxBooklet(pageAspect: _manualPage?.aspect);
-    return GameBoxModel(profile, booklet: booklet);
+    return GameBoxModel(
+      profile,
+      booklet: booklet,
+      physicalMedia: _physicalMedia,
+    );
   }
 
   BoxProjector? _projector(Size viewport) {
@@ -1700,6 +1716,7 @@ class GameBoxInspectorState extends State<GameBoxInspector> with TickerProviderS
         composedBack: _backDetails,
         composedBackLabel: GameBoxLocale.text(context, GameBoxLocale.reconstructedBack),
         gameLogoPath: _gameLogo,
+        physicalMedia: _physicalMedia,
       );
       // Read straight on, the back is the render made for its size.
       final readingBack =
@@ -1785,8 +1802,30 @@ class GameBoxInspectorState extends State<GameBoxInspector> with TickerProviderS
     );
   }
 
-  /// "Disc — title" while the disc, cartridge or card is held (§ 30).
+  /// "Mini-DVD (80 mm) — title", "GD-ROM — title", "Cartridge — title", etc.
+  /// while the original physical medium is held up to the camera (§ 30).
   String? _heldLabel(BuildContext context) {
+    final media = _physicalMedia;
+    if (media != null && _profile?.support != GameBoxSupportKind.none) {
+      final key = switch (media.mediumKind) {
+        PhysicalMediumKind.cartridge => PhysicalMediaLocale.mediumCartridge,
+        PhysicalMediumKind.gameCard => PhysicalMediaLocale.mediumGameCard,
+        PhysicalMediumKind.cd => PhysicalMediaLocale.mediumCd,
+        PhysicalMediumKind.dvd => PhysicalMediaLocale.mediumDvd,
+        PhysicalMediumKind.miniDvd => PhysicalMediaLocale.mediumMiniDvd,
+        PhysicalMediumKind.gdRom => PhysicalMediaLocale.mediumGdRom,
+        PhysicalMediumKind.bluRay => PhysicalMediaLocale.mediumBluRay,
+        PhysicalMediumKind.umd => PhysicalMediaLocale.mediumUmd,
+        PhysicalMediumKind.huCard => PhysicalMediaLocale.mediumHuCard,
+        PhysicalMediumKind.floppyDisk => PhysicalMediaLocale.mediumFloppy,
+        PhysicalMediumKind.cassette => PhysicalMediaLocale.mediumCassette,
+        PhysicalMediumKind.arcadeBoard => PhysicalMediaLocale.mediumArcadeBoard,
+        PhysicalMediumKind.digital => PhysicalMediaLocale.mediumDigital,
+      };
+      final name = PhysicalMediaLocale.text(context, key);
+      final shown = name.isEmpty ? name : name[0].toUpperCase() + name.substring(1);
+      return '$shown — ${_game.name}';
+    }
     final key = switch (_profile?.support) {
       GameBoxSupportKind.disc || GameBoxSupportKind.miniDisc || GameBoxSupportKind.umd => GameBoxLocale.supportDisc,
       GameBoxSupportKind.card => GameBoxLocale.supportCard,
@@ -2173,6 +2212,10 @@ class GameBoxInspectorState extends State<GameBoxInspector> with TickerProviderS
   /// its own language (never presented as translated), the inside is neutral.
   List<String> _insideLines(BuildContext context) {
     final out = <String>[];
+    final media = _physicalMedia;
+    if (media != null && media.editionLabel.isNotEmpty) {
+      out.add(media.editionLabel);
+    }
     if (_manualPath != null) {
       final pages = _manualPage?.pageCount;
       out.add(pages == null

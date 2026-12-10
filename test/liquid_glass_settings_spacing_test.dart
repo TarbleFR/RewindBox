@@ -125,16 +125,33 @@ void main() {
     expect(regular, lessThan(comfortable));
   });
 
-  testWidgets('a focused bubble draws the accent ring, not a different fill', (
+  testWidgets('focused settings bubbles match NeoStation fill and card ring', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(956, 440));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await pump(tester, const InterfaceStyleSettings(), list());
+    final theme = Theme.of(tester.element(find.byKey(const ValueKey('row-b'))));
+    // Focused SettingRow adopts upstream NeoStation's inverted onSurface fill.
+    final focusedRowBox = tester
+        .widgetList<Container>(
+          find.descendant(
+            of: find.byKey(const ValueKey('row-b')),
+            matching: find.byType(Container),
+          ),
+        )
+        .firstWhere(
+          (c) =>
+              c.decoration is BoxDecoration &&
+              (c.decoration as BoxDecoration).color ==
+                  theme.colorScheme.onSurface,
+        );
+    expect(focusedRowBox, isNotNull);
+    // SettingsCardRow continues to use GlassSurface with its focus flag.
     final surfaces = tester
         .widgetList<GlassSurface>(find.byType(GlassSurface))
         .toList();
-    expect(surfaces.where((s) => s.focused).length, 2);
+    expect(surfaces.where((s) => s.focused).length, 1);
     expect(surfaces.every((s) => s.role == GlassRole.bubble), isTrue);
   });
 }
