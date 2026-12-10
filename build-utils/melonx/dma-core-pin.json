@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "2e83e4686bb9ddfbfe111e7f916788ac5310bc0e",
-  "run": 48550582665,
-  "job": 149166207494,
+  "source": "003bf803fb823c023694183417e4a2d3d232a3ff",
+  "run": 48562851639,
+  "job": 149209592472,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16409005704,
-  "name": "MeloNX-engine-2e83e4686bb9ddfbfe111e7f916788ac5310bc0e",
-  "bytes": 102505338,
-  "sha256": "e54309584c895d3a4d23ea0ab8bb39871da9b1a32d3d29dc740145d266390ecf",
-  "expiresAt": "2027-03-10T12:55:02Z",
+  "artifact": 16414468075,
+  "name": "MeloNX-engine-003bf803fb823c023694183417e4a2d3d232a3ff",
+  "bytes": 102498801,
+  "sha256": "b3b4f4a6f7068db72783dc0798261c6eb63d321158c560a64faf7c1b607cdca6",
+  "expiresAt": "2027-03-10T14:01:27Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "13a5793093c8bd7885cb96839b83bbb5af39a60965db61bec80e910c8aa71a94",
-      "bytes": 39918728
+      "sha256": "793a8e4cfd2abc9d4d9f679f62203368a1c35e8a60e7faff230e1d7bee63998a",
+      "bytes": 39902256
     },
     "iossimulator-arm64": {
-      "sha256": "dc9edb8b48e3cffa1fbda397725d470ddd770c039df90d6685eb75686b5d04df",
-      "bytes": 40263720
+      "sha256": "2cc4ef6d3bdca20169968fa8c6c662f03e43909cd81e6fe4e407305eea666a35",
+      "bytes": 40247112
     }
   },
   "identities": {
-    "ios-arm64": "5342f0c52964a1fa9e97dd659b5abed0c9b3c6da8ffeb60791ed4171451020c3",
-    "iossimulator-arm64": "70d3c3d0944739a0ab9d81347bbd1b36e4a70ab5c4db4ae68ef224a44ae1a532"
+    "ios-arm64": "053e61e7dacd303729c9dd6c2db4fd7a5104efeca1223d65246198452b8bdc08",
+    "iossimulator-arm64": "aa5429cffa8e7536d5eae8f1171d6020169d0d15bdfc1df382d7bfabd303c953"
   },
-  "contractSha256": "0380197ed099b38f8ffeeb89113e4725b1feb6f72ce75890119687544213ed1e",
-  "resultSha256": "4a7c9f151ced62e4eee2023bd1a8c80341b5e1ec8b21f33ff18e586a1987a5a7",
-  "packagedFingerprint": "b095d762b74d3dbed7bd49ab5a34f1a1be98dbcd5908086a4f3b4ed8f3fa84be",
+  "contractSha256": "44bde409e193a9622d40ccd38c48a00312f974a6b00521c5933dad665765dea5",
+  "resultSha256": "7f5b6dafd406febfeb307af1e2dd9669c7fd2cabeb300d1ede6b947c665ae404",
+  "packagedFingerprint": "ef50673b75cf7deb48b5e41a69e9ae4e5bc5a09578d913808e1e55b158f6835e",
   "replaces": {
-    "source": "a7d8410484fea2ff203e10902d0bfe2696b8e99f",
-    "run": 48462116035,
-    "artifact": 16362087628,
-    "packagedFingerprint": "b85ace65524d0f1abb5f14824c05ec5f23d0dd96c33ea8e2b3a633f33fa1f754",
-    "reason": "Lot 41 (verified build-smoke on 2e83e4686, replacing Lot 40 a7d841048 / IPA 908): adapt_replay_warmup_promote_pool_churn_and_streaming_written_bypass (5 already-tracked files, 0 new upstream files, ORDER=231, 607 contract checks): (Axis C17) BackgroundCompilationScheduler.cs & ShaderCollection.cs: add PromotePipelineCompileToPrebuild (moves only _lowPriorityQueue -> _prebuildQueue, keeping demanded/highPriority and cancellation intact) and _promoteInitialWarmUpToPrebuild so when PipelineVariantJournal.Schedule matches a cached program's already-queued _initialGraphicsWarmUpTask (Seg 14 / IPA 908: 1,359 of 1,383 offered records ReplaySkipped, 46 LatePlanned = 28.0 s + 25 JoinedOther = 22.7 s = 50.7 s gameplay stalls, workers still compiling cold warm-ups at minute 17), its initial warm-up promotes to _prebuildQueue in journal playback order with zero extra compiles or RAM; (Axis D18) BackgroundCompilationScheduler.cs: set SkippableDrawWait.CapMs = 0 to eliminate 100%-timeout task.Wait(1) OS sleep stalls on Metal compiles (Seg 14: 0/200+ obtained in time, 83-146 ms/5s wasted) while preserving critical offscreen waits and counters; (Axis B13) PipelineLayoutCache.cs & PipelineLayoutCacheEntry.cs: align severePressure to AdaptiveCompileWorker (<= 3% device RAM or < 768 MiB headroom vs Hogwarts' normal 4-5% / 2.1 GiB band) and pace active-layout _slotPeak decay to every 4 s (2 s under severe pressure) instead of every 1 s, eliminating active descriptor pool sawtooth churn (Seg 14: 7,347 created / 6,337 expanded / 4,990 destroyed in 19 min, 2,633-3,403 sets released/reallocated per 30 s) while preserving immediate 100% idle layout reclamation and RetireCurrentPools(); (Axis D17) ShaderCollection.cs & DescriptorSetUpdater.cs: lazy-allocate WrittenSetCache.Data and add adaptive streaming Uniform Set 0 bypass (32 consecutive misses -> 256-write bypass skipping HashDescriptorData, lookup, and CopyTo while releasing WrittenSetCache.Data, auto-reprobing every 256 draws; Seg 14: descriptors 974-1,339 ms/5s, 97k-140k Uniform sets/5s). Checked: _reverse round-trip parity (5 files), ORDER (231), contract checks (607), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48550582665), and melonx_dma_core_component.py authentication. Not yet delivered in a new IPA or measured on physical iPhone."
+    "source": "2e83e4686bb9ddfbfe111e7f916788ac5310bc0e",
+    "run": 48550582665,
+    "artifact": 16409005704,
+    "packagedFingerprint": "b095d762b74d3dbed7bd49ab5a34f1a1be98dbcd5908086a4f3b4ed8f3fa84be",
+    "reason": "Lot 42 (verified build-smoke on 003bf803f, replacing Lot 41 2e83e4686): adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable (8 files, 2 new upstream Horizon files, ORDER=232, 607 contract checks): (Axis A1 P0 crash fix) PhysicalMemory.cs & Buffer.cs: add TryGetMappedContiguousSpan() backed by TryGetContiguousHostBlock() (checks _pages.IsRangeMapped and catches InvalidMemoryRegionException), fall back to GPU Pipeline.CopyBuffer(oldHandle, newHandle) in Buffer.DemoteFromHostUnified() whenever _unmappedUnified != 0 or guest VA is partially unmapped/non-contiguous, and demote immediately in SynchronizeMemory()/EnsureCpuWriteSafeAndDemote() when _unmappedUnified != 0 \u2014 fixes Segment 15 / IPA 908 SSBU match-end crash (InvalidMemoryRegionException: Not mapped va=0x117A6C0000 -> ThreadedRenderer poison -> MeloNX quarantine); (Axis C18 + B14 launch speed & boot GC) Shader.cs, ShaderCollection.cs & ParallelDiskCacheLoader.cs: compile pre-compiled SPIR-V (BinarySegment.Array != null) inline via vkCreateShaderModule (~0.015 ms avg for 27,030 modules on MoltenVK, eliminating 27k Task allocs, Vulkan_Shader_Demand_Com 55-60% serialization, and 9,416 boot ProgramCheckLink sync waits / 3,708 ms in Seg 15), move OfferRecordedVariants() after RegisterInitialBackgroundPipelineTask() & _detachedWarmUp so Lot 41 C17 prebuild promotion sees initial warm-ups registered, and raise HostCodePool maxArraysPerBucket 6 -> 32 (dropped in finally); (Axis B15 + C19 RAM & codeTable) PartitionHashTable.cs: replace 32 B Bucket + per-collision List<Entry> with flat int[] _buckets + Entry[] _entries chaining (0 List<Entry> allocations, 8x smaller GC-free _buckets, in-place bucket relinking, linear FillPartials; targets Seg 15 shaderCache/codeTable 1,990 ms, .NET_BGC 56%/33%, and +262 MiB boot jump); (Axis D19 boot stderr & CPU) HorizonStatic.cs & PrepoService.cs: add HasPlayReportHandlers short-circuit (skip unused HLE.PlayReportEvent OS thread) and emit a concise 1-line Logger.Info summary (full MessagePack unpack + MessagePackObjectFormatter.Format gated on subscriber or Logger.Debug; targets Seg 15 625 KiB stderr dump = 97.8% of log, 5 MiB rotation, and Freeze #2 143.3 ms RewindBox.MeloNX.Stderr). Checked: _reverse round-trip parity (8 files), ORDER (232), contract checks (607), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48562851639), and melonx_dma_core_component.py authentication. Not yet delivered in a new IPA or measured on physical iPhone."
   }
 }
