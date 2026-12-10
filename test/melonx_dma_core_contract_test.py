@@ -216,6 +216,7 @@ from adapt_query_prereset_tbdr_flush_pooled_hostcode_and_parallel_codetable impo
 from adapt_exact_descriptor_epoch_uniform_persist_workers_and_queries import BASELINE as P905_LOT38  # noqa: E402
 from adapt_demand_compile_relief_pool_hysteresis_and_bindless_sync import BASELINE as P906_LOT39  # noqa: E402
 from adapt_unblock_replay_cache_persist_uniform_pools_and_barrier_fastpath import BASELINE as P907_LOT40  # noqa: E402
+from adapt_replay_warmup_promote_pool_churn_and_streaming_written_bypass import BASELINE as P908_LOT41  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -707,7 +708,14 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # for <=256 MiB key-stripped caches (C16), per-set PersistentSetSlotCapacity + <=8 KiB
            # WrittenSetSlotCapacity + lazy/nulled Data + streaming Uniform bypass & zero-hit eviction
            # (B12), and [AggressiveInlining] TextureStorage.QueueWriteToReadBarrier hot check (D16).
-           set(P907_LOT40))
+           set(P907_LOT40) |
+           # Lot 41 (adapt_replay_warmup_promote_pool_churn_and_streaming_written_bypass):
+           # Promote recorded initial warm-ups from _lowPriorityQueue to _prebuildQueue in journal
+           # playback order when ShaderCollection.Schedule matches _initialGraphicsWarmUpTask (C17),
+           # stop 100%-timeout SkippableDrawWait task.Wait(1) sleep stalls (D18), align descriptor
+           # trim severePressure to <=3% / <768 MiB and pace active _slotPeak decay to every 4s/2s
+           # (B13), and lazy WrittenSetCache.Data + adaptive streaming Uniform bypass (D17).
+           set(P908_LOT41))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1535,7 +1543,12 @@ if not args.helpers_only:
                                                      # main cache checkpoints, Axis B12 per-set PersistentSetSlotCapacity
                                                      # + <=8 KiB WrittenSetSlotCapacity + lazy Data + streaming Uniform
                                                      # bypass, Axis D16 inlined QueueWriteToReadBarrier hot check).
-                                                     'build-utils/melonx/adapt_unblock_replay_cache_persist_uniform_pools_and_barrier_fastpath.py'} and
+                                                     'build-utils/melonx/adapt_unblock_replay_cache_persist_uniform_pools_and_barrier_fastpath.py',
+                                                     # Lot 41 (Axis C17 prebuild promotion of recorded initial warm-ups,
+                                                     # Axis D18 zero-sleep SkippableDrawWait, Axis B13 <=3%/<768 MiB
+                                                     # severePressure & paced active _slotPeak decay, Axis D17 lazy
+                                                     # WrittenSetCache.Data & adaptive streaming Uniform Set 0 bypass).
+                                                     'build-utils/melonx/adapt_replay_warmup_promote_pool_churn_and_streaming_written_bypass.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1726,7 +1739,8 @@ if not args.helpers_only:
     # adapt_exact_descriptor_epoch_uniform_persist_workers_and_queries joins them (365); all ten files are members already (288).
     # adapt_demand_compile_relief_pool_hysteresis_and_bindless_sync joins them (366); all ten files are members already (288).
     # adapt_unblock_replay_cache_persist_uniform_pools_and_barrier_fastpath joins them (367); all six files are members already (288).
-    check(len(frozen['preparationInputs']) == 367 and len(frozen['preparedMembers']) == 288, 'Wrong final composition')
+    # adapt_replay_warmup_promote_pool_churn_and_streaming_written_bypass joins them (368); all five files are members already (288).
+    check(len(frozen['preparationInputs']) == 368 and len(frozen['preparedMembers']) == 288, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
