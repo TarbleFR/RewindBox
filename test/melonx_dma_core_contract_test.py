@@ -223,6 +223,7 @@ from adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable import (  
     NEW_UPSTREAM_HORIZON as P908_LOT42_NEW_UPSTREAM,
 )
 from adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead import BASELINE as P909_LOT43  # noqa: E402
+from adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap import BASELINE as P910_LOT44  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -737,7 +738,15 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # 1024-write Uniform bypass + lazy ComputeBucketMask + direct zero-copy streaming Uniform path + early
            # SetProgram same-program fast path (D20/C22), per-CB-submission VertexBufferUpdater bind elision (D21),
            # and page-hoisted TextureArray.SetRange(ISampler) fast path (D22).
-           set(P909_LOT43))
+           set(P909_LOT43) |
+           # Lot 44 (adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap):
+           # Compact SOH array-sequence keying for Set 2 TextureArrays + 4-way 8..16 KiB capacity (D23),
+           # cross-CB active working-set descriptor trim + 4-slot 2-hit Set 0 Uniform persistent admission
+           # + 4096 streaming bypass + 32-set <=128 / exact 8-set <=512 rollover pools (D24/B17),
+           # lazy draw-time Index/Vertex Rebind + O(1) BufferHolder mirror bounds (D25),
+           # bounded 8-entry TextureBuffer VkBufferView cache + exact StorageVersion dirty elision (D26),
+           # and multi-segment Set 0 stackalloc streaming fast path + waiter-gated SyncMap.AssignSync (D27).
+           set(P910_LOT44))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1138,8 +1147,10 @@ if not args.helpers_only:
     # CachedShaderBindings.cs and ShaderProgramInfo.cs (adapt_shader_spec_lean_bindings_and_buffer_alloc_trims) (205);
     # IExecutable.cs, KipExecutable.cs, NroExecutable.cs, FileSystemExtensions.cs and ProcessLoader.cs
     # (adapt_lifecycle_pause_ram_stability_and_unified_retention) (210);
-    # BufferedQuery.cs and CounterQueue.cs (adapt_query_prereset_tbdr_flush_pooled_hostcode_and_parallel_codetable) (212).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 214 and
+    # BufferedQuery.cs and CounterQueue.cs (adapt_query_prereset_tbdr_flush_pooled_hostcode_and_parallel_codetable) (212);
+    # HorizonStatic.cs and PrepoService.cs (adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable) (214);
+    # TextureBuffer.cs and SyncMap.cs (adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap) (216).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 216 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1581,7 +1592,13 @@ if not args.helpers_only:
                                                      # PersistentSetCache + lazy ComputeBucketMask + direct streaming
                                                      # Uniform + SetProgram fast path, Axis D21 VertexBufferUpdater
                                                      # bind elision, Axis D22 page-hoisted TextureArray.SetRange).
-                                                     'build-utils/melonx/adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead.py'} and
+                                                     'build-utils/melonx/adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead.py',
+                                                     # Lot 44 (Axis D23 compact Set 2 TextureArray keying,
+                                                     # Axis D24/B17 cross-CB working-set trim + 2-hit Set 0 admission
+                                                     # + <=128/<=512 pools, Axis D25 lazy Rebind + O(1) mirror bounds,
+                                                     # Axis D26 TextureBuffer view cache + StorageVersion elision,
+                                                     # Axis D27 multi-segment Set 0 stackalloc + waiter-gated SyncMap).
+                                                     'build-utils/melonx/adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1777,7 +1794,8 @@ if not args.helpers_only:
     # adapt_replay_warmup_promote_pool_churn_and_streaming_written_bypass joins them (368); all five files are members already (288).
     # adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable joins them (369); HorizonStatic.cs and PrepoService.cs join the prepared members (290).
     # adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead joins them (370); all eight files are members already (290).
-    check(len(frozen['preparationInputs']) == 370 and len(frozen['preparedMembers']) == 290, 'Wrong final composition')
+    # adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap joins them (371); all ten files are members already (290).
+    check(len(frozen['preparationInputs']) == 371 and len(frozen['preparedMembers']) == 290, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
