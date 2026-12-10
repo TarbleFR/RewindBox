@@ -1,0 +1,308 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_dlss.inc b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+index ebd01d1bc..b67e445ef 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dlss.inc
++++ b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+@@ -327,6 +327,21 @@ static void dlss_renew(NvDlss *f, const p_dlss *d, id<MTLTexture> c, id<MTLTextu
+     MLOG("DLSS → MetalFX temporal scaler of network %#llx replaced by a %s before frame %llu's evaluation: %.0f ms since its last evaluation (threshold %d ms), took %.1f ms (RewindBox lean 0333, S2A_RB_FX_RENEW_MS=0 keeps the scaler)",
+          (unsigned long long)f->net, from_spare ? "pre-built spare" : "new one", (unsigned long long)atomic_load(&g_cur_frame), (now - last) / 1e6, ms, (bp_now() - now) / 1e6);
+ }
++static int rb_dlss_spatial_default(BOOL m4) {
++    if (!m4) return 0;
++    static _Atomic int v = -1;
++    int x = atomic_load_explicit(&v, memory_order_relaxed);
++    if (x < 0) {
++        const char *e = getenv("S2A_RB_DLSS_TEMPORAL");
++#if TARGET_OS_IOS && !TARGET_OS_SIMULATOR
++        x = !(e && !strcmp(e, "1"));
++#else
++        x = (e && !strcmp(e, "0")) ? 1 : 0;
++#endif
++        atomic_store_explicit(&v, x, memory_order_relaxed);
++    }
++    return x;
++}
+ static NvDlss *dlss_scaler(const p_dlss *d, id<MTLTexture> c, id<MTLTexture> dp, id<MTLTexture> mv, id<MTLTexture> o, NSUInteger cw, NSUInteger ch, BOOL managed) {
+     BOOL m4 = !g_m3; int free_i = -1, hit = -1;
+     for (int i = 0; i < 4; i++) { if (!g_dlss[i]) { if (free_i < 0) free_i = i; continue; } if (g_dlss[i]->net == d->network) hit = i; }
+@@ -336,10 +351,23 @@ static NvDlss *dlss_scaler(const p_dlss *d, id<MTLTexture> c, id<MTLTexture> dp,
+     int slot = hit >= 0 ? hit : free_i >= 0 ? free_i : (int)(g_dlss_evals % 4);
+     Class tc = dlss_class("MTLFXTemporalScalerDescriptor");
+     if (!tc && !managed) { RED_ONCE(143, "DLSS：这台设备没有 MetalFX 时域放大，这一遍不做（场景不会进输出图）"); return nil; }
+-    float maxs = [tc supportedInputContentMaxScaleForDevice:g_dev];
++    float maxs = tc ? [tc supportedInputContentMaxScaleForDevice:g_dev] : 0.0f;
+     double need = MAX((double)o.width / (double)MAX(cw, 1u), (double)o.height / (double)MAX(ch, 1u));
+     id sc = nil; BOOL spatial = NO;
+-    if (tc && need <= maxs + 1e-3) sc = dlss_make_temporal(tc, d, c, dp, mv, o, maxs, m4);   // RewindBox (lean 0333): the construction, unchanged, is dlss_make_temporal
++    // RewindBox (patch 0395): on iOS Metal 4 (A18 Pro, iOS 26/27), MTL4FXTemporalScaler hit
++    // kIOGPUCommandBufferCallbackErrorTimeout (~4 s GPU hang, passes +0, code 86) across
++    // IPA 894, IPA 909 (seg 15 f=1114/1116) and IPA 910 (seg 16 f=517/518), even after
++    // dlss_renew replaced the scaler. Default to MTL4FXSpatialScaler on iOS Metal 4;
++    // S2A_RB_DLSS_TEMPORAL=1 restores MTL4FXTemporalScaler.
++    if (rb_dlss_spatial_default(m4)) {
++        sc = dlss_make_spatial(d, c, o, m4);
++        spatial = sc != nil;
++        if (spatial) {
++            static int logged_sp;
++            if (!logged_sp++) MLOG("DLSS → MetalFX spatial scaler on iOS Metal 4 (RewindBox patch 0395, avoids MTL4FXTemporalScaler 4 s GPU timeout; S2A_RB_DLSS_TEMPORAL=1 restores temporal)");
++        }
++    }
++    if (!sc && tc && need <= maxs + 1e-3) sc = dlss_make_temporal(tc, d, c, dp, mv, o, maxs, m4);   // RewindBox (lean 0333): the construction, unchanged, is dlss_make_temporal
+     if (!sc) {
+         RED_ONCE(144, "DLSS：%lux%lu → %lux%lu 要放大 %.2f 倍，MetalFX 时域放大做不了（上限 %.2f 倍 / 格式 色 %lu 深 %lu 动 %lu 出 %lu），改用 MetalFX 空间放大（没有历史累积，画面更软）",
+                  (unsigned long)cw, (unsigned long)ch, (unsigned long)o.width, (unsigned long)o.height, need, maxs, (unsigned long)c.pixelFormat, (unsigned long)dp.pixelFormat,
+@@ -483,6 +511,8 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+     // 内容尺寸：子矩形大小（0 = 输入图的游戏尺寸），换到存储尺寸（满屏放宽 / 内部分辨率会改存储，与 copy_t2t 同口径）
+     NSUInteger gw = d->in_w > 0 ? (NSUInteger)d->in_w : tc->d.width, gh = d->in_h > 0 ? (NSUInteger)d->in_h : tc->d.height;
+     NSUInteger cw = MIN(c.width, (NSUInteger)llround((double)gw * c.width / MAX(tc->d.width, 1u))), ch = MIN(c.height, (NSUInteger)llround((double)gh * c.height / MAX(tc->d.height, 1u)));
++    if (cw < 1) cw = 1;
++    if (ch < 1) ch = 1;
+     if (d->out_w > 0 && d->out_h > 0 && ((NSUInteger)d->out_w < o.width || (NSUInteger)d->out_h < o.height)) {
+         static int once; if (!once++) MLOG("【红】 DLSS：网络输出 %dx%d 小于输出图 %lux%lu，MetalFX 写满整张输出图", d->out_w, d->out_h, (unsigned long)o.width, (unsigned long)o.height); }
+     NvDlss *f = (prepared || preparedSpatial) ? priorFamily : dlss_scaler(d, c, dp, mv, o, cw, ch, drs || fixed);
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index aa5f81546..c2f91d554 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -13018,6 +13018,10 @@ static int rb_msl_bg_limit(void) {
+         int w = shq_width();
+         return w > 2 ? w : 2;
+     }
++    // RewindBox (patch 0395): during active gameplay (frame >= 30), cap background
++    // MSL compiles to 1 even at Nominal thermal so 2 P-cores are never saturated
++    // by 2 background LLVM jobs alongside nx-83 and dm-encode.
++    if (atomic_load_explicit(&g_cur_frame, memory_order_relaxed) >= 30) return 1;
+     return rb_cached_thermal() >= 1 ? 1 : 2;
+ }
+ static void rb_msl_bg_wake(void) {
+@@ -18111,6 +18115,7 @@ static NSMutableSet<NSString *> *g_shpre_seen;
+ static os_unfair_lock g_shpre_mu = OS_UNFAIR_LOCK_INIT;
+ static _Atomic int g_shpre_stopping;
+ static _Atomic int g_rb_burst_live;
++static _Atomic int g_rb_burst_urgent_live;
+ static _Atomic unsigned g_rb_burst_rr;
+ static NSMutableSet<NSString *> *g_rb_burst_queued; // protected by g_shpre_mu
+ int nvn_be_stopping(void) { return atomic_load(&g_shpre_stopping); }   // RewindBox (patch 0069): dsh_miss.inc's start pass stops at a session stop (dm_shader_retranslate_kept)
+@@ -23814,7 +23819,7 @@ static int rb_cold_stage_guess(const uint8_t *ctl) {
+     unsigned w = ctl[0x56];
+     return w == 0 ? 0 : w == 1 ? 1 : w == 2 ? 2 : w == 5 ? 5 : w == 6 ? 3 : w == 7 ? 4 : -1;
+ }
+-static int rb_burst_kick_stage(NSString *k, int st, int dz, int cap) {
++static int rb_burst_kick_stage(NSString *k, int st, int dz, int cap, int urgent) {
+     if (!k || st < 0 || st > 5) return 0;
+     const int depth = stage_depth_moded(st) && dz;
+     NSString *pc = [k stringByAppendingString:@"_b"];
+@@ -23824,8 +23829,9 @@ static int rb_burst_kick_stage(NSString *k, int st, int dz, int cap) {
+     os_unfair_lock_unlock(&g_shader_lock);
+     if (ready) return 0;
+     os_unfair_lock_lock(&g_shpre_mu);
++    const int live = atomic_load_explicit(urgent ? &g_rb_burst_urgent_live : &g_rb_burst_live, memory_order_relaxed);
+     if (atomic_load(&g_shpre_stopping) ||
+-        atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) >= cap ||
++        live >= cap ||
+         [g_rb_burst_queued containsObject:idn] ||
+         [g_rb_observed_shaders containsObject:idn] ||
+         [g_rb_shurg_queued containsObject:idn] ||
+@@ -23835,26 +23841,41 @@ static int rb_burst_kick_stage(NSString *k, int st, int dz, int cap) {
+     }
+     if (!g_rb_burst_queued) g_rb_burst_queued = [NSMutableSet set];
+     [g_rb_burst_queued addObject:idn];
+-    shq_init(&g_shurg, "dm.nvn.sh-urg", s2a_qos(S2A_QOS_SHADER_URGENT));
+-    int lanes = g_shurg.n;
++    shq_t *pool = urgent ? &g_shurg : &g_shpre;
++    if (urgent) {
++        shq_init(&g_shurg, "dm.nvn.sh-urg", s2a_qos(S2A_QOS_SHADER_URGENT));
++    } else {
++        if (!g_shpre.n) {
++            shq_init(&g_shpre, "dm.nvn.sh-pre", s2a_qos(S2A_QOS_SHADER_PREFETCH));
++            if (!g_shpre_seen) g_shpre_seen = [NSMutableSet set];
++        }
++    }
++    int lanes = pool->n;
+     unsigned slot = lanes > 0 ? (atomic_fetch_add_explicit(&g_rb_burst_rr, 1, memory_order_relaxed) % (unsigned)lanes) : 0;
+-    dispatch_queue_t q = lanes > 0 ? g_shurg.q[slot] : nil;
++    dispatch_queue_t q = lanes > 0 ? pool->q[slot] : nil;
+     if (!q) {
+         [g_rb_burst_queued removeObject:idn];
+         os_unfair_lock_unlock(&g_shpre_mu);
+         return 0;
+     }
+     atomic_fetch_add_explicit(&g_rb_burst_live, 1, memory_order_relaxed);
++    if (urgent) atomic_fetch_add_explicit(&g_rb_burst_urgent_live, 1, memory_order_relaxed);
++    qos_class_t qos = (urgent || !rb_ecore_shaders_on()) ? QOS_CLASS_USER_INITIATED : QOS_CLASS_UTILITY;
+     dispatch_block_t task = dispatch_block_create_with_qos_class(
+-        DISPATCH_BLOCK_ENFORCE_QOS_CLASS, QOS_CLASS_USER_INITIATED, 0, ^{ @autoreleasepool {
++        DISPATCH_BLOCK_ENFORCE_QOS_CLASS, qos, 0, ^{ @autoreleasepool {
+             if (!atomic_load(&g_shpre_stopping) && shader_loadable(pc)) {
+-                int prev_urgent = t_rb_msl_urgent;
+-                t_rb_msl_urgent = 1;
+-                (void)shader_load_depth(pc, st, 0, depth, NULL, NULL);
+-                t_rb_msl_urgent = prev_urgent;
++                if (urgent) {
++                    int prev_urgent = t_rb_msl_urgent;
++                    t_rb_msl_urgent = 1;
++                    (void)shader_load_depth(pc, st, 0, depth, NULL, NULL);
++                    t_rb_msl_urgent = prev_urgent;
++                } else {
++                    (void)shader_load_depth(pc, st, 0, depth, NULL, NULL);
++                }
+             }
+             os_unfair_lock_lock(&g_shpre_mu);
+             [g_rb_burst_queued removeObject:idn];
++            if (urgent) atomic_fetch_sub_explicit(&g_rb_burst_urgent_live, 1, memory_order_relaxed);
+             int rem = atomic_fetch_sub_explicit(&g_rb_burst_live, 1, memory_order_relaxed) - 1;
+             os_unfair_lock_unlock(&g_shpre_mu);
+             if (rem <= 0) RB_OBSERVED_IDLE();
+@@ -23870,14 +23891,17 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+     if (!rb_cold_burst_on() || !shpre_on() || !cp || atomic_load(&g_shpre_stopping)) return;
+     int th = rb_cached_thermal();
+     if (th > 2 || !rb_ios_prewarm_headroom_ok() || !rb_metal_working_room()) return;
+-    const int lanes = shq_width();
+-    const int cap = th <= 1 ? (lanes * 2) : 2;
+-    if (atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) >= cap) return;
++    // RewindBox (patch 0395): avoid 6-way MTLCompilerService thrashing on 2 P-cores
++    // (MKW seg 16 f=4408: 2409 ms for 2 shaders while 7 compiled concurrently).
++    // Step A overlaps at most 1 sibling stage of the active draw on g_shurg (nx-83 + 1 = 2 P-cores).
++    // Step B queues at most 2 upcoming shaders on g_shpre with t_rb_msl_urgent=0 so
++    // rb_msl_bg_enter() yields during g_fu_waiting and wakes immediately on rb_fu_end().
++    const int urgent_cap = 1;
++    const int bg_cap = th <= 1 ? 3 : 1;
+     const int dz = atomic_load(&g_depth_zero);
+-    int kicked = 0;
+-    // Step A: overlap remaining stages of the current cold program (e.g. FS while VS builds).
++    // Step A: overlap at most 1 remaining stage of the current cold program (e.g. FS while VS builds).
+     for (unsigned j = cur_stage + 1; j < cp->nstage && j < 6; ++j) {
+-        if (atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) >= cap) break;
++        if (atomic_load_explicit(&g_rb_burst_urgent_live, memory_order_relaxed) >= urgent_cap) break;
+         uint8_t md[8];
+         if (!prog_key(cp, j, md)) continue;
+         char hx[17];
+@@ -23891,10 +23915,11 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+             if (rb_read_stage_header(&cp->sd[j], ctl, &nctl, &ncode)) st = rb_cold_stage_guess(ctl);
+         }
+         if (st < 0 || st == 5) continue;
+-        if (rb_burst_kick_stage(sk, st, dz, cap)) ++kicked;
++        (void)rb_burst_kick_stage(sk, st, dz, urgent_cap, 1);
+     }
+     // Step B: bounded scan of upcoming cold OP_BIND_PROGRAMs in the active submission.
+     if (g_look || g_fz_checking || g_defer_replaying || g_rc_skip) return;
++    if (atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) >= bg_cap) return;
+     const uint8_t *start = g_exec_next;
+     if (!start && g_exec_cur) {
+         op_hdr ch; memcpy(&ch, g_exec_cur, sizeof ch);
+@@ -23904,12 +23929,12 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+     fz_cursor cur = {.p = start, .ret_n = g_ret_n};
+     memcpy(cur.ret, g_ret, sizeof(*g_ret) * (size_t)g_ret_n);
+     const int max_ops = th <= 1 ? 512 : 128;
+-    const int max_kicks = th <= 1 ? cap : 2;
++    const int max_kicks = th <= 1 ? 2 : 1;
+     const uint64_t deadline = bp_now() + (th <= 1 ? 300000ull : 150000ull);
+     const uint8_t *q; op_hdr h; const void *a;
+-    int ops = 0;
++    int ops = 0, kicked = 0;
+     while (kicked < max_kicks && ops++ < max_ops &&
+-           atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) < cap &&
++           atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) < bg_cap &&
+            fz_next_until(&cur, &q, &h, &a, deadline)) {
+         if (h.op == OP_RENDER_COND) break;
+         if (h.op != OP_BIND_PROGRAM || h.size != 8 + sizeof(p_bind_program_id)) continue;
+@@ -23930,7 +23955,7 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+         }
+         if (!sp || !sp->nstage) continue;
+         for (unsigned j = 0; j < sp->nstage && kicked < max_kicks; ++j) {
+-            if (atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) >= cap) break;
++            if (atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) >= bg_cap) break;
+             @autoreleasepool {
+                 uint8_t md[8];
+                 int st = -1, have_md = 0, safe_compute = 0;
+@@ -23966,7 +23991,7 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+                         if (mapped >= 0) st = mapped;
+                     }
+                     if (st >= 0 && (st != 5 || safe_compute)) {
+-                        if (rb_burst_kick_stage(sk, st, dz, cap)) ++kicked;
++                        if (rb_burst_kick_stage(sk, st, dz, bg_cap, 0)) ++kicked;
+                     }
+                 }
+             }
+diff --git a/graphics/nvn/gfx/nvn/rb_memory_governor.inc b/graphics/nvn/gfx/nvn/rb_memory_governor.inc
+index c721e097c..1bf287574 100644
+--- a/graphics/nvn/gfx/nvn/rb_memory_governor.inc
++++ b/graphics/nvn/gfx/nvn/rb_memory_governor.inc
+@@ -66,30 +66,35 @@ static uint64_t rb_gov_quota(unsigned owner) {
+ #if TARGET_OS_IPHONE
+ static rb_gov_stress_state rb_gov_stress; // guarded by rb_gov_mu
+ static uint64_t rb_gov_next_probe;        // guarded by rb_gov_mu
++static int rb_gov_initial_probed;         // guarded by rb_gov_mu (patch 0395)
+ static _Atomic int rb_gov_probe_pending;
+ static _Atomic uint64_t rb_gov_compressed = UINT64_MAX;
+ 
++static void rb_gov_read_task_vm(void) {
++    task_vm_info_data_t info = {0};
++    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;   // REV1 adds phys_footprint, REV3 the graphics ledger (patch 0621)
++    kern_return_t kr = task_info(mach_task_self(),TASK_VM_INFO,(task_info_t)&info,&count);
++    uint64_t value = kr == KERN_SUCCESS && count >= TASK_VM_INFO_REV0_COUNT ?
++                     (uint64_t)info.compressed : UINT64_MAX;
++    uint64_t footprint = kr == KERN_SUCCESS && count >= TASK_VM_INFO_REV1_COUNT ?
++                         (uint64_t)info.phys_footprint : UINT64_MAX;
++#define RB_GOV_TASK_HAS(field) ((size_t)count * sizeof(natural_t) >= offsetof(task_vm_info_data_t, field) + sizeof(info.field))
++    uint64_t graphics = kr == KERN_SUCCESS && RB_GOV_TASK_HAS(ledger_tag_graphics_footprint_compressed) &&
++                        info.ledger_tag_graphics_footprint >= 0 && info.ledger_tag_graphics_footprint_compressed >= 0 ?
++                        (uint64_t)info.ledger_tag_graphics_footprint + (uint64_t)info.ledger_tag_graphics_footprint_compressed : UINT64_MAX;
++#undef RB_GOV_TASK_HAS
++    atomic_store_explicit(&rb_gov_compressed,value,memory_order_release);
++    atomic_store_explicit(&rb_gov_footprint,footprint,memory_order_release);
++    atomic_store_explicit(&rb_gov_graphics,graphics,memory_order_release);
++}
++
+ // Request VM accounting only while the existing governor is active. One utility
+-// job per second at most, no extra timer and no task_info call on the submit thread.
++// job per second at most, no extra timer and no recurring task_info call on the submit thread.
+ static void rb_gov_probe_compression(uint64_t now) {
+     if (now < rb_gov_next_probe || atomic_exchange(&rb_gov_probe_pending,1)) return;
+     rb_gov_next_probe = now + NSEC_PER_SEC;
+     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+-        task_vm_info_data_t info = {0};
+-        mach_msg_type_number_t count = TASK_VM_INFO_COUNT;   // REV1 adds phys_footprint, REV3 the graphics ledger (patch 0621)
+-        kern_return_t kr = task_info(mach_task_self(),TASK_VM_INFO,(task_info_t)&info,&count);
+-        uint64_t value = kr == KERN_SUCCESS && count >= TASK_VM_INFO_REV0_COUNT ?
+-                         (uint64_t)info.compressed : UINT64_MAX;
+-        uint64_t footprint = kr == KERN_SUCCESS && count >= TASK_VM_INFO_REV1_COUNT ?
+-                             (uint64_t)info.phys_footprint : UINT64_MAX;
+-#define RB_GOV_TASK_HAS(field) ((size_t)count * sizeof(natural_t) >= offsetof(task_vm_info_data_t, field) + sizeof(info.field))
+-        uint64_t graphics = kr == KERN_SUCCESS && RB_GOV_TASK_HAS(ledger_tag_graphics_footprint_compressed) &&
+-                            info.ledger_tag_graphics_footprint >= 0 && info.ledger_tag_graphics_footprint_compressed >= 0 ?
+-                            (uint64_t)info.ledger_tag_graphics_footprint + (uint64_t)info.ledger_tag_graphics_footprint_compressed : UINT64_MAX;
+-#undef RB_GOV_TASK_HAS
+-        atomic_store_explicit(&rb_gov_compressed,value,memory_order_release);
+-        atomic_store_explicit(&rb_gov_footprint,footprint,memory_order_release);
+-        atomic_store_explicit(&rb_gov_graphics,graphics,memory_order_release);
++        rb_gov_read_task_vm();
+         atomic_store(&rb_gov_probe_pending,0);
+     });
+ }
+@@ -109,6 +114,18 @@ static void rb_gov_sample(unsigned long event) {
+     room = rb_ios_headroom();
+ #endif
+     int protect_ws = rb_working_set_on();
++#if TARGET_OS_IPHONE
++    // RewindBox (patch 0395): populate graphics_ledger / phys_footprint once per session
++    // before the first working-set decision so sparse NVN2 pools (currentAllocatedSize)
++    // cannot trigger a false tier=2 CRITICAL before the async utility probe completes
++    // (Zelda seg 16 L621-650: metal_MiB=4859 > 4642 with 5531 MiB headroom killed startup_limit=0).
++    if (protect_ws && !rb_gov_initial_probed &&
++        atomic_load_explicit(&rb_gov_footprint, memory_order_acquire) == UINT64_MAX) {
++        rb_gov_initial_probed = 1;
++        rb_gov_read_task_vm();
++        rb_gov_next_probe = now + NSEC_PER_SEC;
++    }
++#endif
+     id<MTLDevice> device = protect_ws ? g_dev : nil;
+     uint64_t allocated = rb_device_allocated_bytes(device);
+     uint64_t resident = rb_ws_resident(allocated, rb_gov_ws_charge());   // RewindBox (patch 0621): graphics ledger when known
+@@ -190,6 +207,7 @@ static void rb_gov_session_reset(void) {
+ #if TARGET_OS_IPHONE
+     rb_gov_stress = (rb_gov_stress_state){0};
+     rb_gov_next_probe = 0;
++    rb_gov_initial_probed = 0;
+     atomic_store_explicit(&rb_gov_compressed, UINT64_MAX, memory_order_release);
+ #endif
+     atomic_store_explicit(&rb_gov_footprint, UINT64_MAX, memory_order_release);
