@@ -210,7 +210,10 @@ class Recipe(unittest.TestCase):
         # embed step, and copies dist/xenia-side/libmetalirconverter.dylib only when download-engine fetched it (a
         # manifest that names it as a side image, as up to IPA 896); nothing else differs from the workflow of delivery
         # 896 (6d7034853, reduced digest 35dd0999...).
-        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), '453ad5de2ca3b8d3af0c2dd4a73bd2e5ad41a984fd284e1640dc0d5593d6e2bd')
+        # 10 December 2026: removed the optional Nextendo server defines from the application job (the two
+        # NEXTENDO_* secrets in its environment and the ten-line NEXTENDO_DEFINES block in 'Prepare emulator build
+        # definitions' introduced by 1f53f7013); nothing else differs from the 7 December 2026 workflow (453ad5de...).
+        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), 'b64f7535373a76e00f052232e2fc1f1ec01fa1cf0860dac7ec1d696dfaeb6df4')
         self.assertLess(workflow.index(names[3]), workflow.index('    - name: Compile Release device binary'))
         self.assertLess(workflow.index('neostation-fast-xcodebuild.log"\n', workflow.index('    - name: Compile Release device binary')),
                         workflow.index(names[4]))

@@ -11,7 +11,6 @@ import 'package:neostation/l10n/pairing_file_locale.dart';
 import 'config_service.dart';
 import 'pairing_file_service.dart';
 import 'melonx_launch_diagnostics.dart';
-import 'package:neostation/services/nextendo/nextendo_online_play.dart';
 import 'package:neostation/services/enhancements/adapters/melonx_enhancement_adapter.dart';
 import 'package:neostation/services/enhancements/enhancement_service.dart';
 
@@ -91,13 +90,6 @@ abstract final class MelonxInternalService {
       }
       if (call.method == 'launchDiagnostic'  && call.arguments is Map) {
         final event = Map<String, dynamic>.from(call.arguments as Map);
-        // A game's handshake on its NEX host ('smashTls' from a Core of an earlier build).
-        if (event['stage'] == 'nexTls' || event['stage'] == 'smashTls') {
-          final state = event['status'];
-          if (state == 'accepted' || state == 'refused' || state == 'compatibility') {
-            NextendoOnlinePlay.lastGameTls = state as String;
-          }
-        }
         // A retained donor refuses the next Switch session until the native side
         // proves it released (refreshSessionQuarantine retries it).
         if (event['stage'] == 'memory' && event['status'] == 'retained') {
@@ -649,33 +641,11 @@ abstract final class MelonxInternalService {
           };
         }
       }
-      // Online play on Nextendo Network: this launch's game token, when a
-      // player is signed in and this build knows Nextendo's servers. Anything
-      // else (signed out, switched off, no network, a refusal) leaves the game
-      // starting offline exactly as before; the launch is never refused for it.
-      // The title id names the game's Nextendo data: the catalog's exact
-      // versions, its BCAT delivery data, Animal Crossing's account id.
-      NextendoLaunchOnline? authenticated;
-      final online = await NextendoOnlinePlay.forLaunch(
-        gamePath: gamePath,
-        onAuthenticated: (ready) => authenticated = ready,
-        readTitleId: () async => (await content('metadata', filePath: gamePath))['titleId']?.toString(),
-        dataRoot: await rootDirectory(),
-        onSkipped: (reason) => MelonxLaunchDiagnostics.record('online', 'skipped', {'diagnostic': reason}),
-        onDetail: (step, detail) => MelonxLaunchDiagnostics.record('online', step, {'diagnostic': detail}),
-      ).timeout(const Duration(seconds: 20), onTimeout: () {
-        final ready = authenticated;
-        MelonxLaunchDiagnostics.record('online', ready == null ? 'skipped' : 'extrasTimeout', {'diagnostic': 'timeout'});
-        return ready;
-      });
-      if (online != null) MelonxLaunchDiagnostics.record('online', 'requested');
       final response = await channel.invokeMethod<Object?>('launch', {
         'gamePath': gamePath,
         'locale': locale,
         'jitBackend': 'builtin',
         'graphics': await graphicsForGame(gamePath, forLaunch: true),
-        // The game token stays in memory: never a file, never a journal.
-        if (online != null) 'online': online.toEngine(),
       });
       final result = response is Map
           ? Map<String, dynamic>.from(response)
