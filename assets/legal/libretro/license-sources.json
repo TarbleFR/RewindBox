@@ -233,7 +233,7 @@
       "component": "ppsspp",
       "repository": "https://github.com/hrydgard/ppsspp",
       "license_reference_revision": "761cf347e6177770e441eb3ab901033116de6a9b",
-      "binary_source_revision_attested": false,
+      "binary_source_revision_attested": true,
       "files": [
         {
           "path": "ppsspp-LICENSE.TXT",
@@ -244,7 +244,8 @@
       ],
       "cores": [
         "ppsspp"
-      ]
+      ],
+      "source_build": "RewindBox build: hrydgard/ppsspp v2.0 (30ac244e064748164c2ea4a135a597761aa1ab63, 13 pinned submodules, v2.0 assets/ in LibretroSystem/PPSSPP) with ARM64 JIT on the RewindBox JIT interface, native/ppsspp/rewindbox-jit.patch; distributed under GPLv2+ (LICENSE.TXT identical at 761cf347 and 30ac244e)"
     },
     {
       "component": "azahar",

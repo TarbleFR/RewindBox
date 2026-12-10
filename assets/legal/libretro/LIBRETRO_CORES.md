@@ -119,7 +119,14 @@ RewindBox from libretro/mupen64plus-libretro-nx
 RewindBox JIT interface, with ParaLLEl-RSP disabled so HLE and CXD4 RSP are
 kept without GNU Lightning); its upstream `LICENSE` text (GPLv2) is identical
 at `12edd2c74a517ff86dfa8cfc71ad75e4c10486d5` and at
-`8623e490a8773fcb6c10f424cebbdb0ac44e88ea`.
+`8623e490a8773fcb6c10f424cebbdb0ac44e88ea`. PPSSPP is built by RewindBox from
+hrydgard/ppsspp `v2.0` (`30ac244e064748164c2ea4a135a597761aa1ab63`, with its
+13 pinned submodules and `assets/` refreshed into `LibretroSystem/PPSSPP`) with
+`native/ppsspp/rewindbox-jit.patch` (dual-mapped ARM64 CPU and vertex decoder
+JIT on the RewindBox JIT interface and upstream Darwin atomic view reservation);
+its upstream `LICENSE.TXT` text (GPLv2 or later) is identical at
+`761cf347e6177770e441eb3ab901033116de6a9b` and at
+`30ac244e064748164c2ea4a135a597761aa1ab63`.
 
 `Libretro-native-identity.json` in the IPA records the downloaded archives,
 pre-signing binary hashes, retrieval dates and upstream repositories. The

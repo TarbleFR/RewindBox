@@ -230,7 +230,8 @@ typedef struct {
 /// desmume ..." line ("jit", "jit_exact", "jit_fast", "cached" or
 /// "interpreter"; "jit" or "interpreter" from its jit= field before engine=
 /// existed), Mupen64Plus-Next's "[rb-jit] mupen64plus ..." line ("dynarec",
-/// "cached_interpreter" or "pure_interpreter"), Azahar's "[rb-jit]
+/// "cached_interpreter" or "pure_interpreter"), PPSSPP's "[rb-jit] ppsspp ..."
+/// line ("jit", "ir_interpreter" or "interpreter"), Azahar's "[rb-jit]
 /// installed=... cpu=..." line ("dynarmic" or "interpreter"), Beetle PSX's
 /// Lightrec lines ("lightrec" when its code buffer is in the RewindBox arena,
 /// "interpreter" once Lightrec stopped).
