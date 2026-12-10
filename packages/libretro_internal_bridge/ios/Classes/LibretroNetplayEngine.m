@@ -1421,6 +1421,8 @@ typedef struct {
           matchedSpec = LibretroNetplayConstantTimeEqual(payload, expected, LIBRETRO_NETPLAY_PASS_HASH_LEN);
         }
         if (!matchedPlay && !matchedSpec) {
+          [self queueCommand:LibretroNetplayCmdNak payload:NULL length:0u toPeer:peer];
+          (void)[self flushPeer:peer];
           keep = NO;
           break;
         }
@@ -1675,6 +1677,7 @@ typedef struct {
             _needsInitialState = NO;
             // Store synced state in the ring at stateFrame.
             NSUInteger idx = stateFrame % kDeltaRingSize;
+            memset(&_ring[idx], 0, sizeof(_ring[idx]));
             _ring[idx].valid = YES;
             _ring[idx].frame = stateFrame;
             _ringStates[idx] = stateData;

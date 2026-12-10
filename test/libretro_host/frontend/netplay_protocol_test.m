@@ -258,8 +258,9 @@ static void TestLoopbackHostAndClient(void) {
   }
 
   // First test wrong password rejection.
+  MockNetplayCoreAdapter *badAdapter = [MockNetplayCoreAdapter new];
   LibretroNetplayEngine *badClient = [LibretroNetplayEngine new];
-  badClient.coreAdapter = [MockNetplayCoreAdapter new];
+  badClient.coreAdapter = badAdapter;
   LibretroNetplayConfig *badCfg = [LibretroNetplayConfig new];
   badCfg.role = LibretroNetplayRoleClient;
   badCfg.nickname = @"Intruder";

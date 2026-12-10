@@ -735,9 +735,11 @@ class _LibretroNetplayScreenState extends State<LibretroNetplayScreen>
 
   Widget _buildHostTab() {
     final playable = _playableGames;
-    return ListView(
+    return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
-      children: [
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
         _sectionCard(
           child: ListTile(
             contentPadding: EdgeInsets.zero,
@@ -902,15 +904,18 @@ class _LibretroNetplayScreenState extends State<LibretroNetplayScreen>
             minimumSize: const Size.fromHeight(48),
           ),
         ),
-      ],
+        ],
+      ),
     );
   }
 
   Widget _buildJoinTab() {
     final playable = _playableGames;
-    return ListView(
+    return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
-      children: [
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
         _sectionCard(
           child: Column(
             children: [
@@ -988,7 +993,8 @@ class _LibretroNetplayScreenState extends State<LibretroNetplayScreen>
             minimumSize: const Size.fromHeight(48),
           ),
         ),
-      ],
+        ],
+      ),
     );
   }
 
