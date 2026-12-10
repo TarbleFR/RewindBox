@@ -21,7 +21,7 @@ describe how to obtain the corresponding source.
 | S2Arm (Apache-2.0) | S2Arm at `6b6a571553f7a687af46e03e2cdbf8ef4d77f335` | iOS embedding patches `build-utils/s2arm/engine/patches/*.patch` (and the preparation library's series, docs/s2arm-legal-notices.md), `packages/s2arm_engine_bridge`; RewindBox's notice is Legal/S2Arm/RewindBox-S2Arm-NOTICE.txt |
 | StikJIT (MPL-2.0 for its own files) | https://github.com/StikDebug/StikJIT.git 1.9.0 at `32287268fa5824f9edce4cb359f5833ce0cf7b00` | Full-width JIT address transport and compatibility changes: `build-utils/patch_stikjit_rpcs3.py`, `build-utils/patch_stikjit_compat.py` |
 | Nestopia (libretro, GPL-2.0-or-later) | https://github.com/libretro/nestopia at `135dfa6dfda5e7603d61e751b9ddd0cc42546bc3` | `native/nestopia` |
-| PPSSPP (libretro, GPL-2.0-or-later) | https://github.com/hrydgard/ppsspp at `1bd28b0d634d4ec31acb7092563f3e1e247d1e9c` | `native/ppsspp` |
+| PPSSPP (libretro, GPL-2.0-or-later) | https://github.com/hrydgard/ppsspp at `30ac244e064748164c2ea4a135a597761aa1ab63` (v2.0) | `native/ppsspp` |
 
 Engines and libraries not listed here ship unmodified, as their notices in
 this directory state. The revisions above are those of the engines in the

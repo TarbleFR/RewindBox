@@ -1,14 +1,131 @@
 {
+  "schema": 1,
+  "core": "ppsspp",
+  "framework": "ppsspp_libretro",
   "upstream": "https://github.com/hrydgard/ppsspp",
-  "revision": "1bd28b0d634d4ec31acb7092563f3e1e247d1e9c",
-  "baseHostCommit": "4c2186204ce06b50b989689a9c2322068f523a58",
-  "baseRun": 39366986940,
-  "basePspSHA256": "40d3b6f81a726ff82a89f87df5332f20a5dcdecd9f6473fcae7cade60bcb0cf0",
-  "patchSHA256": "c273728f2a30ed8d3cddcc83e2731db5877d15f71030632c09dbf8967f40cb75",
-  "abiHeaderSHA256": "98fa6a6e0472dd71d1c114bcef98caf007128585ec07ea8f1e3979bacd568aaf",
+  "tag": "v2.0",
+  "version": "2.0",
+  "revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+  "sourceGit": {
+    "url": "https://github.com/hrydgard/ppsspp.git",
+    "revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+    "root": "ppsspp",
+    "submodules": {
+      "ext/OpenXR-SDK": "be392bf6949adeeabad5082aa79d12aacbda781f",
+      "ext/SPIRV-Cross": "f11ba9f0b21ba8fc15153d50a2a1ae31ab1cf8f7",
+      "ext/aemu_postoffice": "5605688fa5b5c8d44934b726a01e0a4cb938bb50",
+      "ext/armips": "62adab4ef30da765f5cf22a451eb08a59c54dc8b",
+      "ext/cpu_features": "fd4ffc1632db7b4e763bd28ffa6fc9d761cf3587",
+      "ext/glslang": "50e0708ec3a5c16020c4f845c654b80b8edb80bd",
+      "ext/libchdr": "47d794151b2b64f6aba60304e6480f4f5a2bc24b",
+      "ext/lua": "7648485f14e8e5ee45e8e39b1eb4d3206dbd405a",
+      "ext/miniupnp": "27d13ca9beeb5541f5fbf11959dced03dac39972",
+      "ext/rcheevos": "eea6461f172d37d36b0d56568f13a505e0a9fd86",
+      "ext/zstd": "916e8e70b33317d469a41ee837e47317807815c8",
+      "libretro/libretro-common": "4ed412f88fedd38750c898f75178b4f7d15274fb"
+    }
+  },
+  "patch": "native/ppsspp/rewindbox-jit.patch",
+  "patchSHA256": "0231fa4bd1ff708656f70147c7cd0f75ae24e579393ff158f7c9d1c859ab94dc",
+  "abiHeader": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
+  "abiHeaderSHA256": "84c59f2484336fa3c64bc68b51177211094083fd411f0b488fee6b79bda6bc22",
+  "abiHeaderInTree": "Common/RewindBoxLibretroJit.h",
+  "abiHeaderCopied": true,
   "originalFilesSHA256": {
-    "Common/MemArenaDarwin.cpp": "02cbd4c0b3874d17298825ad4382f2df51b10d6111d2220641a0ff73aa276e28",
-    "Core/MemMap.cpp": "cb86740fafee2c4b0ba4a20cf20aabbe38d73b12750642fc0b0f0e540556ae50",
-    "libretro/Makefile.common": "fa6e729229a78c7521c273b97bbe93f68a3fed162bcf52e4c0b868bbc52819ad"
+    "Common/Arm64Emitter.cpp": "39739917344278e7a98d804993eecbe344c763e94a78b29cf35478f0a2c51506",
+    "Common/CodeBlock.h": "8c4ebc5b2eab2c8243874ffe10a2a6a954283ef494f2658c3c2059bd8dd2036c",
+    "Common/MemoryUtil.cpp": "98bb10bbcf1e9d80dd2baf3fa1791d53afbd5f69b6ce0d20dd5c5c734a6a37a7",
+    "Common/MemoryUtil.h": "20eb46f2fcc4ebbaaeb17694111bfca51da4a48b7fbab2a6057e62e62a289e60",
+    "Core/MemMap.cpp": "9f6702cb5e16c83bad3c82eabd936f491f18fae6206cee7001bd096827983998",
+    "libretro/Makefile": "8b30a4425dff6bf7284951786e5ebefe0ef0e8913c9ea47fc954700abe0514fb",
+    "libretro/Makefile.common": "2a7cb127e0667e4b52f6d67cb95ff37255b11e3d205aa34d41e66c958d675924",
+    "libretro/libretro.cpp": "2b60d28044274b086138a9654d868ec2f956cb568d0e02a47689df638461e352",
+    "libretro/libretro.osx.def": "23f37b001ed8be25d59b5c4d68cf4344a624d56b39a11d2a72d349b40f3e48db"
+  },
+  "sourceDateEpoch": 1796824593,
+  "build": {
+    "kind": "make",
+    "directory": "libretro",
+    "make": [
+      "platform=ios-arm64",
+      "DEBUG=0",
+      "IOSMINVER=14.0",
+      "GIT_VERSION=v2.0"
+    ],
+    "output": "libretro/ppsspp_libretro_ios.dylib",
+    "strip": [
+      "-x"
+    ]
+  },
+  "expectedExports": [
+    "_rewindbox_libretro_jit_install",
+    "_retro_api_version",
+    "_retro_cheat_reset",
+    "_retro_cheat_set",
+    "_retro_deinit",
+    "_retro_get_memory_data",
+    "_retro_get_memory_size",
+    "_retro_get_region",
+    "_retro_get_system_av_info",
+    "_retro_get_system_info",
+    "_retro_init",
+    "_retro_load_game",
+    "_retro_load_game_special",
+    "_retro_reset",
+    "_retro_run",
+    "_retro_serialize",
+    "_retro_serialize_size",
+    "_retro_set_audio_sample",
+    "_retro_set_audio_sample_batch",
+    "_retro_set_controller_port_device",
+    "_retro_set_environment",
+    "_retro_set_input_poll",
+    "_retro_set_input_state",
+    "_retro_set_video_refresh",
+    "_retro_unload_game",
+    "_retro_unserialize"
+  ],
+  "expectedStrings": [
+    "v2.0",
+    "ppsspp_cpu_core",
+    "ppsspp_internal_resolution",
+    "ppsspp_backend",
+    "[rb-jit] ppsspp installed=%d"
+  ],
+  "forbiddenImports": [
+    "_vm_protect",
+    "_mach_vm_protect",
+    "_pthread_jit_write_protect_np",
+    "_task_set_exception_ports",
+    "_mach_msg",
+    "_sys_icache_invalidate",
+    "_sys_cache_control",
+    "___clear_cache"
+  ],
+  "jitArenaBytes": 67108864,
+  "systemAssets": {
+    "name": "PPSSPP",
+    "targetDir": "LibretroSystem/PPSSPP",
+    "sourceDir": "assets",
+    "excludeDirs": [
+      "debugger"
+    ],
+    "extraFiles": {
+      "LICENSE.TXT": "LICENSE.TXT"
+    },
+    "requiredFiles": [
+      "LICENSE.TXT",
+      "ppge_atlas.zim",
+      "compat.ini",
+      "compatvr.ini",
+      "flash0/font/ltn0.pgf"
+    ]
+  },
+  "license": "GPL-2.0-or-later (PPSSPP); vendored FFmpeg LGPL-2.1-or-later, glslang/SPIRV-Cross/zstd/libchdr/rcheevos/lua/miniupnp/armips/aemu_postoffice/cpu_features per upstream LICENSE.TXT; ABI header MIT; RewindBox changes in native/ppsspp/rewindbox-jit.patch",
+  "noticeLicense": "GPLv2+",
+  "noticeLines": {
+    "- PPSSPP system assets - https://github.com/hrydgard/ppsspp": "- PPSSPP system assets (v2.0) - https://github.com/hrydgard/ppsspp/tree/30ac244e064748164c2ea4a135a597761aa1ab63",
+    "PPSSPP only: NeoStation managed Darwin backing arena": "PPSSPP 2.0 (v2.0): upstream Darwin atomic view reservation and RewindBox dual-mapped ARM64 JIT.",
+    "https://github.com/hrydgard/ppsspp/tree/1bd28b0d634d4ec31acb7092563f3e1e247d1e9c": "https://github.com/hrydgard/ppsspp/tree/30ac244e064748164c2ea4a135a597761aa1ab63 (GPL-2.0-or-later); modification sources: TarbleFR/RewindBox native/ppsspp/rewindbox-jit.patch and packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h."
   }
 }
