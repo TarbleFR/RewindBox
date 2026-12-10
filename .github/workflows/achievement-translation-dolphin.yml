@@ -62,6 +62,10 @@ jobs:
           python3 test/dolphin_memory_permissions_test.py
           python3 test/dolphin_netplay_contract_test.py
           python3 test/dolphin_process_lifecycle_test.py
+          xcrun clang++ -std=c++20 -fobjc-arc -fblocks -fsyntax-only -x objective-c++ \
+            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -target arm64-apple-ios18.0 \
+            -Ipackages/dolphin_internal_bridge/ios/Classes \
+            packages/dolphin_internal_bridge/ios/Classes/DolphinNetPlaySheet.mm
 
       - name: Prepare native toolchain
         shell: bash
