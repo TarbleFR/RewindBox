@@ -970,6 +970,23 @@ COLLECTIONS = {
                       name='LibretroCores-0507d37fb00d511672cc1d7688efdf502112d345', bytes=56903088,
                       sha256='54aefbe5c454f5ad56ba51692842922884d1a869f3ab56918deee5ca557426c0',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # PPSSPP 2.0 (v2.0, hrydgard/ppsspp 30ac244e064748164c2ea4a135a597761aa1ab63, 13 pinned submodules,
+    # native/ppsspp/rewindbox-jit.patch 0231fa4b, 64 MiB dual-mapped ARM64 CPU + vertex decoder JIT,
+    # upstream Darwin atomic ReserveViewSpace, LibretroSystem/PPSSPP refreshed to v2.0 assets/ + LICENSE.TXT:
+    # 171 files, 101 unchanged / 65 updated / 5 added / 1 removed) + Mupen64Plus-Next ARM64 dynarec
+    # (8623e490, 32 MiB arena, native/mupen64plus-next at 2d3c5470b) + Beetle PSX HW/SW lot 29
+    # (native/beetle-psx at 59223725d) + Azahar lot 18 (806cc3ad..., preserved byte-identical) +
+    # DeSmuME (d466d7e5..., preserved byte-identical): ppsspp_libretro (66995927..., 13 548 280 B, iOS 14.0.0,
+    # 26 exports incl. _rewindbox_libretro_jit_install, 0 forbidden imports, 5/5 expected strings, 0 warnings
+    # in patched files/linker, reproduced bit-for-bit across runs 48601563269/48608782032/48613300603/48618889984),
+    # mupen64plus_next_libretro (bef2a5d0..., 5 984 272 B), mednafen_psx_hw_libretro (12bb419e..., 14 484 064 B),
+    # mednafen_psx_libretro (0cd5cd95..., 9 806 680 B); compared member by member with 16359364349, all 31 other
+    # cores (incl. azahar and desmume) and MoltenVK are byte for byte identical, and core options (35 binaries)
+    # and BIOS requirements (95 names + bundled PPSSPP files) pass.
+    16445285398: dict(run=48618889984, source='2d3c5470b754bc2043c931381e4b1341ee2f7290',
+                      name='LibretroCores-2d3c5470b754bc2043c931381e4b1341ee2f7290', bytes=56602614,
+                      sha256='4df9b357112876c0909b6427887423ddc09f9c8a18bcf39b42a290eb942583ed',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw', 'mupen64plus_next', 'ppsspp')),
 }
 
 
