@@ -268,6 +268,12 @@ abstract final class LibretroCoreCatalog {
       displayName: 'Mupen64Plus-Next',
       extensions: {'n64', 'v64', 'z64', 'ndd', 'bin', 'u1'},
       preferredHardwareContext: LibretroHardwareContext.openGLES3,
+      // RewindBox builds Mupen64Plus-Next from source with its ARM64 dynarec
+      // on the RewindBox JIT interface (native/mupen64plus-next): the dynarec
+      // is the default when the JIT arena is prepared and installed; without
+      // it the session falls back to the cached interpreter (both via
+      // noJitOverrides and inside the core's run_r4300 guard).
+      optionDefaults: {'mupen64plus-cpucore': 'dynamic_recompiler'},
       noJitOverrides: {'mupen64plus-cpucore': 'cached_interpreter'},
       // GLideN64's 4:3 viewport, read when the game starts. Build 455: the
       // "Resolution and picture" page replaces the curated setting.

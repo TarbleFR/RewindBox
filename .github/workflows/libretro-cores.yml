@@ -10,6 +10,7 @@ name: Libretro cores for RewindBox
     - native/azahar/**
     - native/beetle-psx/**
     - native/desmume/**
+    - native/mupen64plus-next/**
     - native/ppsspp/**
   workflow_dispatch:
 permissions:
@@ -82,7 +83,7 @@ jobs:
     - name: Build the pinned source cores
       # The bundle holds original.zip (the producer archive 825.json retains) and republication.json; the script
       # checks both against the manifest's pin before it unpacks the base collection.
-      run: python3 build-utils/libretro_source_cores.py --base-bundle dist/libretro-base --manifest build-utils/delivery/825.json --output dist/libretro --work "$RUNNER_TEMP/source-cores" --cores azahar,mednafen_psx_hw,mednafen_psx,desmume,ppsspp
+      run: python3 build-utils/libretro_source_cores.py --base-bundle dist/libretro-base --manifest build-utils/delivery/825.json --output dist/libretro --work "$RUNNER_TEMP/source-cores" --cores azahar,mednafen_psx_hw,mednafen_psx,desmume,ppsspp,mupen64plus_next
     - name: Show the packaged identity
       run: |
         python3 - <<'PY'

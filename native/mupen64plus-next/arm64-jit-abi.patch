@@ -1,0 +1,1344 @@
+diff --git a/Makefile b/Makefile
+index 2443f80..9284788 100644
+--- a/Makefile
++++ b/Makefile
+@@ -436,27 +436,34 @@ else ifneq (,$(findstring ios,$(platform)))
+    DEFINES += -DIOS
+    GLES = 1
+ 	ifeq ($(platform),ios-arm64)
+-		HAVE_PARALLEL_RSP = 1
++		ifeq ($(REWINDBOX_LIBRETRO_JIT),1)
++			HAVE_PARALLEL_RSP = 0
++			WITH_DYNAREC = aarch64
++			PLATCFLAGS += -DREWINDBOX_LIBRETRO_JIT -I$(ROOT_DIR)/rewindbox
++		else
++			HAVE_PARALLEL_RSP = 1
++			WITH_DYNAREC=
++			PLATCFLAGS += -DNO_ASM
++			COREFLAGS  += -DNO_ASM
++			CPUFLAGS   += -DNO_ASM
++		endif
+ 		HAVE_PARALLEL_RDP = 1
+ 		HAVE_THR_AL = 1
+ 		LLE = 1
+-		WITH_DYNAREC=
+ 		GLES=1
+ 		GLES3=1
+ 		FORCE_GLES3=1
+ 		EGL := 0
+-		HAVE_PARALLEL_RDP = 1
++		IPHONEMINVER ?= -miphoneos-version-min=8.0
+ 		PLATCFLAGS += -DHAVE_POSIX_MEMALIGN -DIOS -DOS_IOS
+-		PLATCFLAGS += -Ofast -ffast-math -funsafe-math-optimizations -DNO_ASM
+-		COREFLAGS  += -Ofast -ffast-math -funsafe-math-optimizations -DNO_ASM
+-		CPUFLAGS   += -Ofast -ffast-math -funsafe-math-optimizations -DNO_ASM
++		PLATCFLAGS += -O3 -ffast-math -funsafe-math-optimizations
++		COREFLAGS  += -O3 -ffast-math -funsafe-math-optimizations
++		CPUFLAGS   += -O3 -ffast-math -funsafe-math-optimizations
+ 		HAVE_NEON=1
+-		CC         += -miphoneos-version-min=8.0
+-		CC_AS      += -miphoneos-version-min=8.0
+-		CXX        += -miphoneos-version-min=8.0
+-		PLATCFLAGS += -miphoneos-version-min=8.0 -Wno-error=implicit-function-declaration
+-		CC = clang -arch arm64 -isysroot $(IOSSDK)
+-		CXX = clang++ -arch arm64 -isysroot $(IOSSDK)
++		PLATCFLAGS += $(IPHONEMINVER) -Wno-error=implicit-function-declaration
++		CC = clang -arch arm64 -isysroot $(IOSSDK) $(IPHONEMINVER)
++		CC_AS = $(CC)
++		CXX = clang++ -arch arm64 -isysroot $(IOSSDK) $(IPHONEMINVER)
+ 	else
+ 		PLATCFLAGS += -DOS_MAC_OS_X
+ 		PLATCFLAGS += -DHAVE_POSIX_MEMALIGN -DNO_ASM
+@@ -705,7 +712,7 @@ endif
+ # Script hackery fll or generating ASM include files for the new dynarec assembly code
+ $(AWK_DEST_DIR)/asm_defines_gas.h: $(AWK_DEST_DIR)/asm_defines_nasm.h
+ $(AWK_DEST_DIR)/asm_defines_nasm.h: $(ASM_DEFINES_OBJ)
+-	$(STRINGS) "$<" | $(TR) -d '\r' | $(AWK) -v dest_dir="$(AWK_DEST_DIR)" -f $(CORE_DIR)/tools/gen_asm_defines.awk
++	$(STRINGS) -a "$<" | $(TR) -d '\r' | $(AWK) -v dest_dir="$(AWK_DEST_DIR)" -f $(CORE_DIR)/tools/gen_asm_defines.awk
+ 
+ %.o: %.asm $(AWK_DEST_DIR)/asm_defines_gas.h
+ 	$(NASM) -i$(AWK_DEST_DIR)/ $(ASFLAGS) $< -o $@
+diff --git a/Makefile.common b/Makefile.common
+index 72aef3a..7e502b2 100644
+--- a/Makefile.common
++++ b/Makefile.common
+@@ -486,7 +486,7 @@ endif
+ 
+ ifneq ($(platform), $(filter $(platform), ios-arm64 tvos-arm64))
+ 	EGL_LIB ?= -lEGL
+-else
++else ifneq ($(REWINDBOX_LIBRETRO_JIT),1)
+ 	SOURCES_C += $(ROOT_DIR)/custom/ios/compat.c
+ endif
+ 
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index 4a9f129..f1a60b3 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -747,6 +747,9 @@ void retro_deinit(void)
+     }
+ 
+     CoreShutdown();
++#if defined(NEW_DYNAREC) && defined(REWINDBOX_LIBRETRO_JIT)
++    rb_jit_session_reset();
++#endif
+     deinit_audio_libretro();
+ 
+     if (perf_cb.perf_log)
+@@ -977,7 +980,15 @@ static void update_variables(bool startup)
+           }
+           else if (!strcmp(var.value, "parallel"))
+           {
++#if defined(HAVE_PARALLEL_RSP)
+              plugin_connect_rsp_api(RSP_PLUGIN_PARALLEL);
++#elif defined(HAVE_LLE)
++             plugin_connect_rsp_api(RSP_PLUGIN_CXD4);
++             if (log_cb)
++                log_cb(RETRO_LOG_INFO, "Parallel RSP unavailable, falling back to CXD4!\n");
++#else
++             plugin_connect_rsp_api(RSP_PLUGIN_HLE);
++#endif
+           }
+        }
+        else
+@@ -1401,6 +1412,14 @@ static void update_variables(bool startup)
+           else if (!strcmp(var.value, "dynamic_recompiler"))
+              r4300_emumode = EMUMODE_DYNAREC;
+        }
++       else
++       {
++#ifdef DYNAREC
++          r4300_emumode = EMUMODE_DYNAREC;
++#else
++          r4300_emumode = EMUMODE_INTERPRETER;
++#endif
++       }
+ 
+        var.key = CORE_NAME "-aspect";
+        var.value = NULL;
+diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.c b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.c
+index 98dea54..439c5d1 100644
+--- a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.c
++++ b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.c
+@@ -101,8 +101,13 @@ static const uintptr_t jump_vaddr_reg[32] = {
+   (intptr_t)jump_vaddr_x14,
+   (intptr_t)jump_vaddr_x15,
+   (intptr_t)jump_vaddr_x16,
++#if defined(__APPLE__) || defined(REWINDBOX_LIBRETRO_JIT)
++  (intptr_t)breakpoint,     /*trampoline jumps use x17 on Apple ARM64*/
++  (intptr_t)breakpoint,     /*x18 is reserved on Apple ARM64*/
++#else
+   (intptr_t)jump_vaddr_x17,
+   (intptr_t)breakpoint,     /*trampoline jumps uses x18*/
++#endif
+   (intptr_t)jump_vaddr_x19,
+   (intptr_t)breakpoint,     /*cycle count*/
+   (intptr_t)jump_vaddr_x21,
+@@ -263,7 +268,10 @@ static uintptr_t jump_table_symbols[] = {
+ 
+ static void cache_flush(char* start, char* end)
+ {
+-#ifndef WIN32
++#if defined(REWINDBOX_LIBRETRO_JIT)
++    if (end > start)
++        rb_jit_flush((uintptr_t)start, (size_t)(end - start));
++#elif !defined(WIN32)
+     // Don't rely on GCC's __clear_cache implementation, as it caches
+     // icache/dcache cache line sizes, that can vary between cores on
+     // big.LITTLE architectures.
+@@ -440,7 +448,7 @@ static void alloc_reg(struct regstat *cur,int i,signed char tr)
+   // registers that have not been used recently.
+   if(i>0) {
+     for(hr=0;hr<HOST_REGS;hr++) {
+-      if(hr!=EXCLUDE_REG&&cur->regmap[hr]==-1) {
++      if(!IS_EXCLUDED_REG(hr)&&cur->regmap[hr]==-1) {
+         if(regs[i-1].regmap[hr]!=rs1[i-1]&&regs[i-1].regmap[hr]!=rs2[i-1]&&regs[i-1].regmap[hr]!=rt1[i-1]&&regs[i-1].regmap[hr]!=rt2[i-1]) {
+           cur->regmap[hr]=tr;
+           cur->dirty&=~(1<<hr);
+@@ -452,7 +460,7 @@ static void alloc_reg(struct regstat *cur,int i,signed char tr)
+   }
+   // Try to allocate any available register
+   for(hr=0;hr<HOST_REGS;hr++) {
+-    if(hr!=EXCLUDE_REG&&cur->regmap[hr]==-1) {
++    if(!IS_EXCLUDED_REG(hr)&&cur->regmap[hr]==-1) {
+       cur->regmap[hr]=tr;
+       cur->dirty&=~(1<<hr);
+       cur->isconst&=~(1<<hr);
+@@ -604,7 +612,7 @@ static void alloc_reg64(struct regstat *cur,int i,signed char tr)
+   // registers that have not been used recently.
+   if(i>0) {
+     for(hr=0;hr<HOST_REGS;hr++) {
+-      if(hr!=EXCLUDE_REG&&cur->regmap[hr]==-1) {
++      if(!IS_EXCLUDED_REG(hr)&&cur->regmap[hr]==-1) {
+         if(regs[i-1].regmap[hr]!=rs1[i-1]&&regs[i-1].regmap[hr]!=rs2[i-1]&&regs[i-1].regmap[hr]!=rt1[i-1]&&regs[i-1].regmap[hr]!=rt2[i-1]) {
+           cur->regmap[hr]=tr|64;
+           cur->dirty&=~(1<<hr);
+@@ -616,7 +624,7 @@ static void alloc_reg64(struct regstat *cur,int i,signed char tr)
+   }
+   // Try to allocate any available register
+   for(hr=0;hr<HOST_REGS;hr++) {
+-    if(hr!=EXCLUDE_REG&&cur->regmap[hr]==-1) {
++    if(!IS_EXCLUDED_REG(hr)&&cur->regmap[hr]==-1) {
+       cur->regmap[hr]=tr|64;
+       cur->dirty&=~(1<<hr);
+       cur->isconst&=~(1<<hr);
+@@ -715,12 +723,12 @@ static void alloc_reg_temp(struct regstat *cur,int i,signed char tr)
+   // see if it's already allocated
+   for(hr=0;hr<HOST_REGS;hr++)
+   {
+-    if(hr!=EXCLUDE_REG&&cur->regmap[hr]==tr) return;
++    if(!IS_EXCLUDED_REG(hr)&&cur->regmap[hr]==tr) return;
+   }
+ 
+   // Try to allocate any available register
+   for(hr=HOST_REGS-1;hr>=0;hr--) {
+-    if(hr!=EXCLUDE_REG&&cur->regmap[hr]==-1) {
++    if(!IS_EXCLUDED_REG(hr)&&cur->regmap[hr]==-1) {
+       cur->regmap[hr]=tr;
+       cur->dirty&=~(1<<hr);
+       cur->isconst&=~(1<<hr);
+@@ -834,7 +842,7 @@ static void alloc_arm64_reg(struct regstat *cur,int i,signed char tr,int hr)
+   // see if it's already allocated (and dealloc it)
+   for(n=0;n<HOST_REGS;n++)
+   {
+-    if(n!=EXCLUDE_REG&&cur->regmap[n]==tr) {
++    if(!IS_EXCLUDED_REG(n)&&cur->regmap[n]==tr) {
+       dirty=(cur->dirty>>n)&1;
+       cur->regmap[n]=-1;
+     }
+@@ -954,8 +962,8 @@ static u_int genjmp(intptr_t addr)
+   intptr_t offset=addr-out_rx;
+   if(offset<-134217728LL||offset>=134217728LL)
+   {
+-    int n;
+-    for(n=0;n<sizeof(jump_table_symbols)/4;n++)
++    size_t n;
++    for(n=0;n<sizeof(jump_table_symbols)/sizeof(jump_table_symbols[0]);n++)
+     {
+       if(addr==jump_table_symbols[n])
+       {
+@@ -4562,8 +4570,8 @@ static void do_miniht_jump(int rs,int rh,int ht) {
+   emit_cmp(rh,rs);
+   intptr_t jaddr=(intptr_t)out;
+   emit_jeq(0);
+-  if(rs==18) {
+-    // x18 is used for trampoline jumps, move it to another register (x0)
++  if(rs==TRAMPOLINE_REG||rs==EXCLUDE_REG) {
++    // Trampoline/excluded register cannot survive jump_vaddr trampoline, move to x0
+     emit_mov(rs,0);
+     rs=0;
+   }
+@@ -4595,19 +4603,15 @@ static void do_clear_cache(void)
+       uintptr_t start,end;
+       for(j=0;j<32;j++)
+       {
+-        if(bitmap&(1<<j)) {
+-          start=(intptr_t)base_addr_rx+i*131072+j*4096;
+-          end=start+4095;
++        if(bitmap&(1u<<j)) {
++          start=(uintptr_t)base_addr_rx+(uintptr_t)i*131072+(uintptr_t)j*4096;
++          end=start+4096;
+           j++;
+-          while(j<32) {
+-            if(bitmap&(1<<j)) {
+-              end+=4096;
+-              j++;
+-            }else{
+-              cache_flush((char *)start,(char *)end);
+-              break;
+-            }
++          while(j<32 && (bitmap&(1u<<j))) {
++            end+=4096;
++            j++;
+           }
++          cache_flush((char *)start,(char *)end);
+         }
+       }
+       needs_clear_cache[i]=0;
+@@ -4656,8 +4660,8 @@ static void arch_init(void) {
+     if(offset>=-134217728LL&&offset<134217728LL) {
+       *ptr4=0x14000000|((offset>>2)&0x3ffffff); // direct branch
+     }else{
+-      *ptr4=0x58000000|((8>>2)<<5)|18; // ldr x18,[pc,#8]
+-      *(ptr4+1)=0xd61f0000|(18<<5);
++      *ptr4=0x58000000|((8>>2)<<5)|TRAMPOLINE_REG; // ldr x17/x18,[pc,#8]
++      *(ptr4+1)=0xd61f0000|(TRAMPOLINE_REG<<5);
+     }
+     ptr2++;
+     *ptr2=*ptr;
+@@ -4666,5 +4670,5 @@ static void arch_init(void) {
+     ptr3+=2;
+   }
+ 
+-  __clear_cache((char *)base_addr+(1<<TARGET_SIZE_2)-JUMP_TABLE_SIZE,(char *)base_addr+(1<<TARGET_SIZE_2));
++  cache_flush((char *)base_addr_rx+(1<<TARGET_SIZE_2)-JUMP_TABLE_SIZE,(char *)base_addr_rx+(1<<TARGET_SIZE_2));
+ }
+diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.h b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.h
+index 79978d6..e7bdba8 100644
+--- a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.h
++++ b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.h
+@@ -4,7 +4,17 @@
+ #define HOST_REGS 29
+ #define HOST_CCREG 20 /* callee-save */
+ #define HOST_BTREG 19 /* callee-save */
++#if defined(__APPLE__) || defined(REWINDBOX_LIBRETRO_JIT)
++/* Apple ARM64 reserves x18 as the platform register; use x17 (IP1) for jump-table trampolines
++ * and exclude both from register allocation so generated code never touches x18 or clobbers x17. */
++#define EXCLUDE_REG 18
++#define TRAMPOLINE_REG 17
++#define IS_EXCLUDED_REG(hr) ((hr) == EXCLUDE_REG || (hr) == TRAMPOLINE_REG)
++#else
+ #define EXCLUDE_REG 29 /* FP */
++#define TRAMPOLINE_REG 18
++#define IS_EXCLUDED_REG(hr) ((hr) == EXCLUDE_REG)
++#endif
+ 
+ //#define DISABLE_BLOCK_LINKING 1
+ #define NATIVE_64 1
+@@ -36,7 +46,11 @@
+ #define LR 30
+ #define WZR 31
+ #define XZR WZR
++#if defined(__APPLE__) || defined(REWINDBOX_LIBRETRO_JIT)
++#define CALLER_SAVED_REGS 0x1ffff /* x0-x16 (x17 trampoline, x18 reserved) */
++#else
+ #define CALLER_SAVED_REGS 0x7ffff
++#endif
+ #define HOST_TEMPREG 30
+ 
+ // Note: FP is set to &dynarec_local when executing generated code.
+diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/linkage_arm64.S b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/linkage_arm64.S
+index c4e340d..bbd8b93 100644
+--- a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/linkage_arm64.S
++++ b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/linkage_arm64.S
+@@ -18,6 +18,33 @@
+  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.          *
+  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+ 
++#ifdef __APPLE__
++#define CSYM(name) _##name
++
++#define GLOBAL_FUNCTION(name)  \
++    .align 2;                  \
++    .globl _##name;            \
++    .private_extern _##name;   \
++    _##name
++
++#define LOCAL_FUNCTION(name)   \
++    .align 2;                  \
++    .private_extern _##name;   \
++    _##name
++
++#define GLOBAL_VARIABLE(name, size_) \
++    .globl _##name;                  \
++    .private_extern _##name
++
++#define LOCAL_LABEL(name) L_##name
++
++.macro movl Wn, imm
++    movz    \Wn, #((\imm >> 16) & 0xFFFF), lsl #16
++    movk    \Wn, #(\imm & 0xFFFF)
++.endm
++#else
++#define CSYM(name) name
++
+ #define GLOBAL_FUNCTION(name)  \
+     .globl name;               \
+     .hidden name;              \
+@@ -35,10 +62,13 @@
+     .type   name, %object;           \
+     .size   name, size_
+ 
++#define LOCAL_LABEL(name) .##name
++
+ .macro movl Wn, imm
+     movz    \Wn, (\imm >> 16) & 0xFFFF, lsl 16
+     movk    \Wn,  \imm & 0xFFFF
+ .endm
++#endif
+ 
+ #define TEXT_SECTION .text
+ #define END_SECTION
+@@ -57,144 +87,144 @@ fp_stop                = offsetof_struct_new_dynarec_hot_state_stop
+ TEXT_SECTION
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x0):
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x1):
+     mov    w0, w1
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x2):
+     mov    w0, w2
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x3):
+     mov    w0, w3
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x4):
+     mov    w0, w4
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x5):
+     mov    w0, w5
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x6):
+     mov    w0, w6
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x8):
+     mov    w0, w8
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x9):
+     mov    w0, w9
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x10):
+     mov    w0, w10
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x11):
+     mov    w0, w11
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x12):
+     mov    w0, w12
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x13):
+     mov    w0, w13
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x14):
+     mov    w0, w14
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x15):
+     mov    w0, w15
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x16):
+     mov    w0, w16
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x17):
+     mov    w0, w17
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x19):
+     mov    w0, w19
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x21):
+     mov    w0, w21
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x22):
+     mov    w0, w22
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x23):
+     mov    w0, w23
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x24):
+     mov    w0, w24
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x25):
+     mov    w0, w25
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x26):
+     mov    w0, w26
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x27):
+     mov    w0, w27
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x28):
+     mov    w0, w28
+-    b      jump_vaddr
++    b      CSYM(jump_vaddr)
+ 
+ GLOBAL_FUNCTION(jump_vaddr_x7):
+     mov    w0, w7
+ 
+ GLOBAL_FUNCTION(jump_vaddr):
+-    bl     get_addr_ht
++    bl     CSYM(get_addr_ht)
+     br     x0
+ 
+ GLOBAL_FUNCTION(verify_code):
+     /* x0 = head */
+     mov    x21, x30 /* Save link register */
+-    bl     verify_dirty
++    bl     CSYM(verify_dirty)
+     tst    x0, x0
+-    b.ne   .D1
++    b.ne   LOCAL_LABEL(D1)
+     mov    x30, x21 /* Restore link register */
+     ret
+-.D1:
+-    bl     get_addr
++LOCAL_LABEL(D1):
++    bl     CSYM(get_addr)
+     br     x0
+ 
+ GLOBAL_FUNCTION(cc_interrupt):
+     str    w20, [x29, #fp_cycle_count]
+     str    wzr, [x29, #fp_pending_exception]
+     mov    x20, x30 /* Save link register */
+-    bl     dynarec_gen_interrupt
++    bl     CSYM(dynarec_gen_interrupt)
+     mov    x30, x20 /* Restore link register */
+     ldr    w20, [x29, #fp_cycle_count]
+     ldr    w1, [x29, #fp_pending_exception]
+     ldr    w2, [x29, #fp_stop]
+     tst    w2, w2
+-    b.ne   new_dyna_stop
++    b.ne   CSYM(new_dyna_stop)
+     tst    w1, w1
+-    b.ne   .E1
++    b.ne   LOCAL_LABEL(E1)
+     ret
+-.E1:
++LOCAL_LABEL(E1):
+     ldr    w0, [x29, #fp_pcaddr]
+-    bl     get_addr_ht
++    bl     CSYM(get_addr_ht)
+     br     x0
+ 
+ LOCAL_FUNCTION(new_dyna_stop):
+@@ -210,45 +240,54 @@ LOCAL_FUNCTION(new_dyna_stop):
+ GLOBAL_FUNCTION(do_interrupt):
+     ldr    w2, [x29, #fp_stop]
+     tst    w2, w2
+-    b.ne   new_dyna_stop
++    b.ne   CSYM(new_dyna_stop)
+     ldr    w0, [x29, #fp_pcaddr]
+-    bl     get_addr_ht
++    bl     CSYM(get_addr_ht)
+     ldr    w20, [x29, #fp_cycle_count]
+     br     x0
+ 
+ GLOBAL_FUNCTION(fp_exception):
+     str    w0, [x29, #fp_pcaddr]
+-    bl     cop1_unusable
++    bl     CSYM(cop1_unusable)
+     br     x0
+ 
+ GLOBAL_FUNCTION(jump_syscall):
+     str    w0, [x29, #fp_pcaddr]
+-    bl     SYSCALL_new
++    bl     CSYM(SYSCALL_new)
+     br     x0
+ 
+ GLOBAL_FUNCTION(jump_eret):
+     str    w20, [x29, #fp_cycle_count]
+-    bl     ERET_new
++    bl     CSYM(ERET_new)
+     ldr    w20, [x29, #fp_cycle_count]
+     tst    w0, w0
+-    b.eq   new_dyna_stop
++    b.eq   CSYM(new_dyna_stop)
+     br     x0
+ 
+ GLOBAL_FUNCTION(dyna_linker):
+-    bl     dynamic_linker
++    bl     CSYM(dynamic_linker)
+     br     x0
+ 
+ GLOBAL_FUNCTION(dyna_linker_ds):
+-    bl     dynamic_linker_ds
++    bl     CSYM(dynamic_linker_ds)
+     br     x0
+ 
+ GLOBAL_FUNCTION(new_dyna_start):
++#ifdef __APPLE__
++    adrp   x16, CSYM(g_dev)@GOTPAGE
++    ldr    x16, [x16, CSYM(g_dev)@GOTPAGEOFF]
++    movl   x1, (device_r4300_new_dynarec_hot_state_dynarec_local + saved_context)
++    add    x16, x16, x1
++    adrp   x1, CSYM(base_addr_rx)@GOTPAGE
++    ldr    x1, [x1, CSYM(base_addr_rx)@GOTPAGEOFF]
++#else
+     adrp   x16, g_dev
+     add    x16, x16, :lo12:g_dev
+     movl   x1, (device_r4300_new_dynarec_hot_state_dynarec_local + saved_context)
+     add    x16, x16, x1
+     adrp   x1, base_addr_rx
+     add    x1, x1, :lo12:base_addr_rx
++#endif
+     mov    w0, #0xa4000000
+     stp    x19,x20,[x16,#0]
+     stp    x21,x22,[x16,#16]
+@@ -259,7 +298,7 @@ GLOBAL_FUNCTION(new_dyna_start):
+     sub    x29, x16, #saved_context
+     ldr    x19, [x1]
+     add    w0, w0, #0x40
+-    bl     new_recompile_block
++    bl     CSYM(new_recompile_block)
+     ldr    w20, [x29, #fp_cycle_count]
+     br     x19
+ 
+@@ -267,4 +306,4 @@ GLOBAL_FUNCTION(breakpoint):
+     brk 0
+     ret
+ 
+-END_SECTION
+\ No newline at end of file
++END_SECTION
+diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
+index 1e8f261..2fc4b9a 100644
+--- a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
++++ b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
+@@ -86,6 +86,86 @@ void recomp_dbg_block(int addr);
+ #error "NEW_DYNAREC_CACHE_SIZE must match TARGET_SIZE_2"
+ #endif
+ 
++#ifndef IS_EXCLUDED_REG
++#define IS_EXCLUDED_REG(hr) ((hr) == EXCLUDE_REG)
++#endif
++#ifndef TRAMPOLINE_REG
++#define TRAMPOLINE_REG 18
++#endif
++
++#ifdef REWINDBOX_LIBRETRO_JIT
++#include "RewindBoxLibretroJit.h"
++
++static RewindBoxLibretroJitV1 g_rb_jit;
++static int g_rb_jit_installed = 0;
++static uint64_t g_rb_code_rx = 0;
++static uint64_t g_rb_code_rw = 0;
++
++__attribute__((visibility("default")))
++int rewindbox_libretro_jit_install(const RewindBoxLibretroJitV1 *jit)
++{
++  g_rb_jit_installed = 0;
++  memset(&g_rb_jit, 0, sizeof(g_rb_jit));
++  g_rb_code_rx = 0;
++  g_rb_code_rw = 0;
++  if (jit == NULL ||
++      jit->version != REWINDBOX_LIBRETRO_JIT_VERSION ||
++      jit->structBytes < sizeof(RewindBoxLibretroJitV1) ||
++      jit->allocate == NULL ||
++      jit->flush == NULL ||
++      jit->available == NULL ||
++      jit->capacity < (uint64_t)NEW_DYNAREC_CACHE_SIZE)
++    return -1;
++  g_rb_jit = *jit;
++  g_rb_jit_installed = 1;
++  return 0;
++}
++
++int rb_jit_is_installed(void)
++{
++  return g_rb_jit_installed;
++}
++
++int rb_jit_prepare_arena(void)
++{
++  if (!g_rb_jit_installed || g_rb_jit.allocate == NULL)
++    return 0;
++  if (g_rb_code_rx != 0 && g_rb_code_rw != 0)
++    return 1;
++  uint64_t rx = 0, rw = 0;
++  if (g_rb_jit.allocate((uint64_t)NEW_DYNAREC_CACHE_SIZE, &rx, &rw) != 0 || rx == 0 || rw == 0)
++    return 0;
++  g_rb_code_rx = rx;
++  g_rb_code_rw = rw;
++  return 1;
++}
++
++uint64_t rb_jit_code_rx(void)
++{
++  return g_rb_code_rx;
++}
++
++uint64_t rb_jit_code_rw(void)
++{
++  return g_rb_code_rw;
++}
++
++void rb_jit_flush(uintptr_t rx, size_t bytes)
++{
++  if (g_rb_jit_installed && g_rb_jit.flush != NULL && bytes > 0)
++    g_rb_jit.flush((uint64_t)rx, (uint64_t)bytes);
++}
++
++void rb_jit_session_reset(void)
++{
++  g_rb_jit_installed = 0;
++  memset(&g_rb_jit, 0, sizeof(g_rb_jit));
++  g_rb_code_rx = 0;
++  g_rb_code_rw = 0;
++}
++#endif
++
++#ifndef REWINDBOX_LIBRETRO_JIT
+ static size_t dynarec_host_page_size(void)
+ {
+ #if defined(WIN32)
+@@ -131,6 +211,7 @@ static void ensure_dynarec_cache_alignment(void)
+       dynarec_align_cache_buffer(g_dev.r4300.extra_memory_buffer,
+                                  sizeof(g_dev.r4300.extra_memory_buffer));
+ }
++#endif
+ 
+ /* debug */
+ #define ASSEM_DEBUG 0
+@@ -383,7 +464,7 @@ static void clear_all_regs(signed char regmap[])
+ static signed char get_reg(signed char regmap[],int r)
+ {
+   int hr;
+-  for (hr=0;hr<HOST_REGS;hr++) if(hr!=EXCLUDE_REG&&regmap[hr]==r) return hr;
++  for (hr=0;hr<HOST_REGS;hr++) if(!IS_EXCLUDED_REG(hr)&&regmap[hr]==r) return hr;
+   return -1;
+ }
+ 
+@@ -391,7 +472,7 @@ static signed char get_reg(signed char regmap[],int r)
+ static signed char get_reg2(signed char regmap1[],signed char regmap2[],int r)
+ {
+   int hr;
+-  for (hr=0;hr<HOST_REGS;hr++) if(hr!=EXCLUDE_REG&&regmap1[hr]==r&&regmap2[hr]==r) return hr;
++  for (hr=0;hr<HOST_REGS;hr++) if(!IS_EXCLUDED_REG(hr)&&regmap1[hr]==r&&regmap2[hr]==r) return hr;
+   return -1;
+ }
+ 
+@@ -401,7 +482,7 @@ static int count_free_regs(signed char regmap[])
+   int hr;
+   for(hr=0;hr<HOST_REGS;hr++)
+   {
+-    if(hr!=EXCLUDE_REG) {
++    if(!IS_EXCLUDED_REG(hr)) {
+       if(regmap[hr]<0) count++;
+     }
+   }
+@@ -1309,7 +1390,7 @@ static void clean_registers(int istart,int iend,int wr)
+           wont_dirty_i=0;
+           // Merge in delay slot (will dirty)
+           for(r=0;r<HOST_REGS;r++) {
+-            if(r!=EXCLUDE_REG) {
++            if(!IS_EXCLUDED_REG(r)) {
+               if((branch_regs[i].regmap[r]&63)==rt1[i]) will_dirty_i|=1<<r;
+               if((branch_regs[i].regmap[r]&63)==rt2[i]) will_dirty_i|=1<<r;
+               if((branch_regs[i].regmap[r]&63)==rt1[i+1]) will_dirty_i|=1<<r;
+@@ -1334,7 +1415,7 @@ static void clean_registers(int istart,int iend,int wr)
+           wont_dirty_i=wont_dirty_next;
+           // Merge in delay slot (will dirty)
+           for(r=0;r<HOST_REGS;r++) {
+-            if(r!=EXCLUDE_REG) {
++            if(!IS_EXCLUDED_REG(r)) {
+               if(!likely[i]) {
+                 // Might not dirty if likely branch is not taken
+                 if((branch_regs[i].regmap[r]&63)==rt1[i]) will_dirty_i|=1<<r;
+@@ -1357,7 +1438,7 @@ static void clean_registers(int istart,int iend,int wr)
+         }
+         // Merge in delay slot (wont dirty)
+         for(r=0;r<HOST_REGS;r++) {
+-          if(r!=EXCLUDE_REG) {
++          if(!IS_EXCLUDED_REG(r)) {
+             if((regs[i].regmap[r]&63)==rt1[i]) wont_dirty_i|=1<<r;
+             if((regs[i].regmap[r]&63)==rt2[i]) wont_dirty_i|=1<<r;
+             if((regs[i].regmap[r]&63)==rt1[i+1]) wont_dirty_i|=1<<r;
+@@ -1389,7 +1470,7 @@ static void clean_registers(int istart,int iend,int wr)
+             temp_wont_dirty=0;
+             // Merge in delay slot (will dirty)
+             for(r=0;r<HOST_REGS;r++) {
+-              if(r!=EXCLUDE_REG) {
++              if(!IS_EXCLUDED_REG(r)) {
+                 if((branch_regs[i].regmap[r]&63)==rt1[i]) temp_will_dirty|=1<<r;
+                 if((branch_regs[i].regmap[r]&63)==rt2[i]) temp_will_dirty|=1<<r;
+                 if((branch_regs[i].regmap[r]&63)==rt1[i+1]) temp_will_dirty|=1<<r;
+@@ -1412,7 +1493,7 @@ static void clean_registers(int istart,int iend,int wr)
+             temp_wont_dirty=wont_dirty_next;
+             // Merge in delay slot (will dirty)
+             for(r=0;r<HOST_REGS;r++) {
+-              if(r!=EXCLUDE_REG) {
++              if(!IS_EXCLUDED_REG(r)) {
+                 if(!likely[i]) {
+                   // Will not dirty if likely branch is not taken
+                   if((branch_regs[i].regmap[r]&63)==rt1[i]) temp_will_dirty|=1<<r;
+@@ -1435,7 +1516,7 @@ static void clean_registers(int istart,int iend,int wr)
+           }
+           // Merge in delay slot (wont dirty)
+           for(r=0;r<HOST_REGS;r++) {
+-            if(r!=EXCLUDE_REG) {
++            if(!IS_EXCLUDED_REG(r)) {
+               if((regs[i].regmap[r]&63)==rt1[i]) temp_wont_dirty|=1<<r;
+               if((regs[i].regmap[r]&63)==rt2[i]) temp_wont_dirty|=1<<r;
+               if((regs[i].regmap[r]&63)==rt1[i+1]) temp_wont_dirty|=1<<r;
+@@ -1451,7 +1532,7 @@ static void clean_registers(int istart,int iend,int wr)
+           // Deal with changed mappings
+           if(i<iend) {
+             for(r=0;r<HOST_REGS;r++) {
+-              if(r!=EXCLUDE_REG) {
++              if(!IS_EXCLUDED_REG(r)) {
+                 if(regs[i].regmap[r]!=regmap_pre[i][r]) {
+                   temp_will_dirty&=~(1<<r);
+                   temp_wont_dirty&=~(1<<r);
+@@ -1486,7 +1567,7 @@ static void clean_registers(int istart,int iend,int wr)
+             wont_dirty_i=0;
+           //if(ba[i]>start+i*4) { // Disable recursion (for debugging)
+             for(r=0;r<HOST_REGS;r++) {
+-              if(r!=EXCLUDE_REG) {
++              if(!IS_EXCLUDED_REG(r)) {
+                 if(branch_regs[i].regmap[r]==regs[(ba[i]-start)>>2].regmap_entry[r]) {
+                   will_dirty_i|=will_dirty[(ba[i]-start)>>2]&(1<<r);
+                   wont_dirty_i|=wont_dirty[(ba[i]-start)>>2]&(1<<r);
+@@ -1500,7 +1581,7 @@ static void clean_registers(int istart,int iend,int wr)
+           //}
+             // Merge in delay slot
+             for(r=0;r<HOST_REGS;r++) {
+-              if(r!=EXCLUDE_REG) {
++              if(!IS_EXCLUDED_REG(r)) {
+                 if((branch_regs[i].regmap[r]&63)==rt1[i]) will_dirty_i|=1<<r;
+                 if((branch_regs[i].regmap[r]&63)==rt2[i]) will_dirty_i|=1<<r;
+                 if((branch_regs[i].regmap[r]&63)==rt1[i+1]) will_dirty_i|=1<<r;
+@@ -1523,7 +1604,7 @@ static void clean_registers(int istart,int iend,int wr)
+             wont_dirty_i=wont_dirty_next;
+           //if(ba[i]>start+i*4) { // Disable recursion (for debugging)
+             for(r=0;r<HOST_REGS;r++) {
+-              if(r!=EXCLUDE_REG) {
++              if(!IS_EXCLUDED_REG(r)) {
+                 signed char target_reg=branch_regs[i].regmap[r];
+                 if(target_reg==regs[(ba[i]-start)>>2].regmap_entry[r]) {
+                   will_dirty_i&=will_dirty[(ba[i]-start)>>2]&(1<<r);
+@@ -1547,7 +1628,7 @@ static void clean_registers(int istart,int iend,int wr)
+           //}
+             // Merge in delay slot
+             for(r=0;r<HOST_REGS;r++) {
+-              if(r!=EXCLUDE_REG) {
++              if(!IS_EXCLUDED_REG(r)) {
+                 if(!likely[i]) {
+                   // Might not dirty if likely branch is not taken
+                   if((branch_regs[i].regmap[r]&63)==rt1[i]) will_dirty_i|=1<<r;
+@@ -1570,7 +1651,7 @@ static void clean_registers(int istart,int iend,int wr)
+           }
+           // Merge in delay slot (won't dirty)
+           for(r=0;r<HOST_REGS;r++) {
+-            if(r!=EXCLUDE_REG) {
++            if(!IS_EXCLUDED_REG(r)) {
+               if((regs[i].regmap[r]&63)==rt1[i]) wont_dirty_i|=1<<r;
+               if((regs[i].regmap[r]&63)==rt2[i]) wont_dirty_i|=1<<r;
+               if((regs[i].regmap[r]&63)==rt1[i+1]) wont_dirty_i|=1<<r;
+@@ -1607,7 +1688,7 @@ static void clean_registers(int istart,int iend,int wr)
+     will_dirty_next=will_dirty_i;
+     wont_dirty_next=wont_dirty_i;
+     for(r=0;r<HOST_REGS;r++) {
+-      if(r!=EXCLUDE_REG) {
++      if(!IS_EXCLUDED_REG(r)) {
+         if((regs[i].regmap[r]&63)==rt1[i]) will_dirty_i|=1<<r;
+         if((regs[i].regmap[r]&63)==rt2[i]) will_dirty_i|=1<<r;
+         if((regs[i].regmap[r]&63)>33) will_dirty_i&=~(1<<r);
+@@ -1647,7 +1728,7 @@ static void clean_registers(int istart,int iend,int wr)
+         {
+           if(i<iend-1&&itype[i]!=RJUMP&&itype[i]!=UJUMP&&(source[i]>>16)!=0x1000) {
+             for(r=0;r<HOST_REGS;r++) {
+-              if(r!=EXCLUDE_REG) {
++              if(!IS_EXCLUDED_REG(r)) {
+                 if(regs[i].regmap[r]==regmap_pre[i+2][r]) {
+                   regs[i+2].wasdirty&=wont_dirty_i|~(1<<r);
+                 }else {/*DebugMessage(M64MSG_VERBOSE, "i: %x (%d) mismatch(+2): %d",start+i*4,i,r); / *assert(!((wont_dirty_i>>r)&1));*/}
+@@ -1659,7 +1740,7 @@ static void clean_registers(int istart,int iend,int wr)
+         {
+           if(i<iend) {
+             for(r=0;r<HOST_REGS;r++) {
+-              if(r!=EXCLUDE_REG) {
++              if(!IS_EXCLUDED_REG(r)) {
+                 if(regs[i].regmap[r]==regmap_pre[i+1][r]) {
+                   regs[i+1].wasdirty&=wont_dirty_i|~(1<<r);
+                 }else {/*DebugMessage(M64MSG_VERBOSE, "i: %x (%d) mismatch(+1): %d",start+i*4,i,r);/ *assert(!((wont_dirty_i>>r)&1));*/}
+@@ -1674,7 +1755,7 @@ static void clean_registers(int istart,int iend,int wr)
+     temp_will_dirty=will_dirty_i;
+     temp_wont_dirty=wont_dirty_i;
+     for(r=0;r<HOST_REGS;r++) {
+-      if(r!=EXCLUDE_REG) {
++      if(!IS_EXCLUDED_REG(r)) {
+         int nr;
+         if(regs[i].regmap[r]==regmap_pre[i][r]) {
+           if(wr) {
+@@ -1769,7 +1850,7 @@ static int match_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty,int
+     if(regs[t].regmap_entry[HOST_CCREG]!=CCREG) return 0;
+     for(hr=0;hr<HOST_REGS;hr++)
+     {
+-      if(hr!=EXCLUDE_REG)
++      if(!IS_EXCLUDED_REG(hr))
+       {
+         if(i_regmap[hr]!=regs[t].regmap_entry[hr])
+         {
+@@ -1826,7 +1907,7 @@ static int match_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty,int
+     int hr;
+     for(hr=0;hr<HOST_REGS;hr++)
+     {
+-      if(hr!=EXCLUDE_REG)
++      if(!IS_EXCLUDED_REG(hr))
+       {
+         if(i_regmap[hr]>=0)
+         {
+@@ -1850,7 +1931,7 @@ static void alloc_all(struct regstat *cur,int i)
+   int hr;
+ 
+   for(hr=0;hr<HOST_REGS;hr++) {
+-    if(hr!=EXCLUDE_REG) {
++    if(!IS_EXCLUDED_REG(hr)) {
+       if(((cur->regmap[hr]&63)!=rs1[i])&&((cur->regmap[hr]&63)!=rs2[i])&&
+          ((cur->regmap[hr]&63)!=rt1[i])&&((cur->regmap[hr]&63)!=rt2[i]))
+       {
+@@ -3798,7 +3879,7 @@ static void wb_invalidate(signed char pre[],signed char entry[],uint64_t dirty,u
+ {
+   int hr;
+   for(hr=0;hr<HOST_REGS;hr++) {
+-    if(hr!=EXCLUDE_REG) {
++    if(!IS_EXCLUDED_REG(hr)) {
+       if(pre[hr]!=entry[hr]) {
+         if(pre[hr]>=0) {
+           if((dirty>>hr)&1) {
+@@ -3824,7 +3905,7 @@ static void wb_invalidate(signed char pre[],signed char entry[],uint64_t dirty,u
+   }
+   // Move from one register to another (no writeback)
+   for(hr=0;hr<HOST_REGS;hr++) {
+-    if(hr!=EXCLUDE_REG) {
++    if(!IS_EXCLUDED_REG(hr)) {
+       if(pre[hr]!=entry[hr]) {
+         if(pre[hr]>=0&&(pre[hr]&63)<TEMPREG) {
+           int nr;
+@@ -3846,7 +3927,7 @@ static void wb_dirtys(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty)
+ {
+   int hr;
+   for(hr=0;hr<HOST_REGS;hr++) {
+-    if(hr!=EXCLUDE_REG) {
++    if(!IS_EXCLUDED_REG(hr)) {
+       if(((i_regmap[hr]&63)>0)&&((i_regmap[hr]&63)<CSREG)) {
+         if((i_dirty>>hr)&1) {
+           if(i_regmap[hr]<64) {
+@@ -3878,7 +3959,7 @@ static void wb_needed_dirtys(signed char i_regmap[],uint64_t i_is32,uint64_t i_d
+   int hr;
+   int t=(addr-start)>>2;
+   for(hr=0;hr<HOST_REGS;hr++) {
+-    if(hr!=EXCLUDE_REG) {
++    if(!IS_EXCLUDED_REG(hr)) {
+       if(((i_regmap[hr]&63)>0)&&((i_regmap[hr]&63)<CSREG)) {
+         if(i_regmap[hr]==regs[t].regmap_entry[hr] && ((regs[t].dirty>>hr)&1) && !(((i_is32&~regs[t].was32&~unneeded_reg_upper[t])>>(i_regmap[hr]&63))&1)) {
+           if((i_dirty>>hr)&1) {
+@@ -3915,7 +3996,7 @@ static void wb_sx(signed char pre[],signed char entry[],uint64_t dirty,uint64_t
+   if(is32_pre==is32) return;
+   int hr,reg;
+   for(hr=0;hr<HOST_REGS;hr++) {
+-    if(hr!=EXCLUDE_REG) {
++    if(!IS_EXCLUDED_REG(hr)) {
+       //if(pre[hr]==entry[hr]) {
+         if((reg=pre[hr])>=0) {
+           if((dirty>>hr)&1) {
+@@ -3935,7 +4016,7 @@ static void wb_valid(signed char pre[],signed char entry[],u_int dirty_pre,u_int
+   //if(dirty_pre==dirty) return;
+   int hr,reg;
+   for(hr=0;hr<HOST_REGS;hr++) {
+-    if(hr!=EXCLUDE_REG) {
++    if(!IS_EXCLUDED_REG(hr)) {
+       reg=pre[hr];
+       if(((~u)>>(reg&63))&1) {
+         if(((reg&63)>0)&&((reg&63)<CSREG)) {
+@@ -3962,7 +4043,7 @@ static void wb_register(signed char r,signed char regmap[],uint64_t dirty,uint64
+ {
+   int hr;
+   for(hr=0;hr<HOST_REGS;hr++) {
+-    if(hr!=EXCLUDE_REG) {
++    if(!IS_EXCLUDED_REG(hr)) {
+       if((regmap[hr]&63)==r) {
+         if((dirty>>hr)&1) {
+           if(regmap[hr]<64) {
+@@ -3988,7 +4069,7 @@ static void store_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirt
+     int t=(addr-start)>>2;
+     int hr;
+     for(hr=0;hr<HOST_REGS;hr++) {
+-      if(hr!=EXCLUDE_REG) {
++      if(!IS_EXCLUDED_REG(hr)) {
+         if(((i_regmap[hr]&63)>0)&&((i_regmap[hr]&63)<CSREG)) {
+           if(i_regmap[hr]!=regs[t].regmap_entry[hr] || !((regs[t].dirty>>hr)&1) || (((i_is32&~regs[t].was32&~unneeded_reg_upper[t])>>(i_regmap[hr]&63))&1)) {
+             if((i_dirty>>hr)&1) {
+@@ -4040,7 +4121,7 @@ static void load_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty
+     }
+     // Load 32-bit regs
+     for(hr=0;hr<HOST_REGS;hr++) {
+-      if(hr!=EXCLUDE_REG&&regs[t].regmap_entry[hr]>=0&&regs[t].regmap_entry[hr]<TEMPREG) {
++      if(!IS_EXCLUDED_REG(hr)&&regs[t].regmap_entry[hr]>=0&&regs[t].regmap_entry[hr]<TEMPREG) {
+         #ifdef DESTRUCTIVE_WRITEBACK
+         if(i_regmap[hr]!=regs[t].regmap_entry[hr] || ( !((regs[t].dirty>>hr)&1) && ((i_dirty>>hr)&1) && (((i_is32&~unneeded_reg_upper[t])>>i_regmap[hr])&1) ) || (((i_is32&~regs[t].was32&~unneeded_reg_upper[t])>>(i_regmap[hr]&63))&1)) {
+         #else
+@@ -4058,7 +4139,7 @@ static void load_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty
+     }
+     //Load 64-bit regs
+     for(hr=0;hr<HOST_REGS;hr++) {
+-      if(hr!=EXCLUDE_REG&&regs[t].regmap_entry[hr]>=64&&regs[t].regmap_entry[hr]<TEMPREG+64) {
++      if(!IS_EXCLUDED_REG(hr)&&regs[t].regmap_entry[hr]>=64&&regs[t].regmap_entry[hr]<TEMPREG+64) {
+         if(i_regmap[hr]!=regs[t].regmap_entry[hr]) {
+           assert(regs[t].regmap_entry[hr]!=64);
+           if((i_is32>>(regs[t].regmap_entry[hr]&63))&1) {
+@@ -4099,7 +4180,7 @@ static void load_regs(signed char entry[],signed char regmap[],int is32,int rs1,
+   int hr;
+   // Load 32-bit regs
+   for(hr=0;hr<HOST_REGS;hr++) {
+-    if(hr!=EXCLUDE_REG&&regmap[hr]>=0) {
++    if(!IS_EXCLUDED_REG(hr)&&regmap[hr]>=0) {
+       if(entry[hr]!=regmap[hr]) {
+         if(regmap[hr]==rs1||regmap[hr]==rs2)
+         {
+@@ -4116,7 +4197,7 @@ static void load_regs(signed char entry[],signed char regmap[],int is32,int rs1,
+   }
+   //Load 64-bit regs
+   for(hr=0;hr<HOST_REGS;hr++) {
+-    if(hr!=EXCLUDE_REG&&regmap[hr]>=0) {
++    if(!IS_EXCLUDED_REG(hr)&&regmap[hr]>=0) {
+       if(entry[hr]!=regmap[hr]) {
+         if(regmap[hr]-64==rs1||regmap[hr]-64==rs2)
+         {
+@@ -4144,7 +4225,7 @@ static void load_consts(signed char pre[],signed char regmap[],int is32,int i)
+   int hr;
+   // Load 32-bit regs
+   for(hr=0;hr<HOST_REGS;hr++) {
+-    if(hr!=EXCLUDE_REG&&regmap[hr]>=0) {
++    if(!IS_EXCLUDED_REG(hr)&&regmap[hr]>=0) {
+       //if(entry[hr]!=regmap[hr]) {
+       if(i==0||!((regs[i-1].isconst>>hr)&1)||pre[hr]!=regmap[hr]||bt[i]) {
+         if(((regs[i].isconst>>hr)&1)&&regmap[hr]<64&&regmap[hr]>0) {
+@@ -4163,7 +4244,7 @@ static void load_consts(signed char pre[],signed char regmap[],int is32,int i)
+   }
+   // Load 64-bit regs
+   for(hr=0;hr<HOST_REGS;hr++) {
+-    if(hr!=EXCLUDE_REG&&regmap[hr]>=0) {
++    if(!IS_EXCLUDED_REG(hr)&&regmap[hr]>=0) {
+       //if(entry[hr]!=regmap[hr]) {
+       if(i==0||!((regs[i-1].isconst>>hr)&1)||pre[hr]!=regmap[hr]||bt[i]) {
+         if(((regs[i].isconst>>hr)&1)&&regmap[hr]>64) {
+@@ -4195,7 +4276,7 @@ static void load_all_consts(signed char regmap[],int is32,u_int dirty,u_int isco
+   int hr;
+   // Load 32-bit regs
+   for(hr=0;hr<HOST_REGS;hr++) {
+-    if(hr!=EXCLUDE_REG&&regmap[hr]>=0&&((dirty>>hr)&1)) {
++    if(!IS_EXCLUDED_REG(hr)&&regmap[hr]>=0&&((dirty>>hr)&1)) {
+       if(((isconst>>hr)&1)&&regmap[hr]<64&&regmap[hr]>0) {
+         int value=constmap[i][hr];
+         if(value==0) {
+@@ -4209,7 +4290,7 @@ static void load_all_consts(signed char regmap[],int is32,u_int dirty,u_int isco
+   }
+   // Load 64-bit regs
+   for(hr=0;hr<HOST_REGS;hr++) {
+-    if(hr!=EXCLUDE_REG&&regmap[hr]>=0&&((dirty>>hr)&1)) {
++    if(!IS_EXCLUDED_REG(hr)&&regmap[hr]>=0&&((dirty>>hr)&1)) {
+       if(((isconst>>hr)&1)&&regmap[hr]>64) {
+         if((is32>>(regmap[hr]&63))&1) {
+           int lr=get_reg(regmap,regmap[hr]-64);
+@@ -4236,7 +4317,7 @@ static void load_all_regs(signed char i_regmap[])
+ {
+   int hr;
+   for(hr=0;hr<HOST_REGS;hr++) {
+-    if(hr!=EXCLUDE_REG) {
++    if(!IS_EXCLUDED_REG(hr)) {
+       if(i_regmap[hr]==0) {
+         emit_zeroreg(hr);
+       }
+@@ -4254,7 +4335,7 @@ static void load_needed_regs(signed char i_regmap[],signed char next_regmap[])
+ {
+   int hr;
+   for(hr=0;hr<HOST_REGS;hr++) {
+-    if(hr!=EXCLUDE_REG) {
++    if(!IS_EXCLUDED_REG(hr)) {
+       if(get_reg(next_regmap,i_regmap[hr])>=0) {
+         if(i_regmap[hr]==0) {
+           emit_zeroreg(hr);
+@@ -4318,7 +4399,7 @@ static void loop_preload(signed char pre[],signed char entry[])
+ {
+   int hr;
+   for(hr=0;hr<HOST_REGS;hr++) {
+-    if(hr!=EXCLUDE_REG) {
++    if(!IS_EXCLUDED_REG(hr)) {
+       if(pre[hr]!=entry[hr]) {
+         if(entry[hr]>=0) {
+           if(get_reg(pre,entry[hr])<0) {
+@@ -4642,7 +4723,7 @@ static void do_ccstub(int n)
+       int addr=0,alt=0,ntaddr=0;
+       while(hr<HOST_REGS)
+       {
+-        if(hr!=EXCLUDE_REG && hr!=HOST_CCREG &&
++        if(!IS_EXCLUDED_REG(hr) && hr!=HOST_CCREG &&
+            (branch_regs[i].regmap[hr]&63)!=rs1[i] &&
+            (branch_regs[i].regmap[hr]&63)!=rs2[i] )
+         {
+@@ -4652,7 +4733,7 @@ static void do_ccstub(int n)
+       }
+       while(hr<HOST_REGS)
+       {
+-        if(hr!=EXCLUDE_REG && hr!=HOST_CCREG &&
++        if(!IS_EXCLUDED_REG(hr) && hr!=HOST_CCREG &&
+            (branch_regs[i].regmap[hr]&63)!=rs1[i] &&
+            (branch_regs[i].regmap[hr]&63)!=rs2[i] )
+         {
+@@ -4664,7 +4745,7 @@ static void do_ccstub(int n)
+       {
+         while(hr<HOST_REGS)
+         {
+-          if(hr!=EXCLUDE_REG && hr!=HOST_CCREG &&
++          if(!IS_EXCLUDED_REG(hr) && hr!=HOST_CCREG &&
+              (branch_regs[i].regmap[hr]&63)!=rs1[i] &&
+              (branch_regs[i].regmap[hr]&63)!=rs2[i] )
+           {
+@@ -4809,8 +4890,8 @@ static void do_ccstub(int n)
+         r=get_reg(branch_regs[i].regmap,RTEMP);
+       }
+ #if NEW_DYNAREC==NEW_DYNAREC_ARM64
+-      if(r==18) {
+-        // x18 is used for trampoline jumps, move it to another register (x0)
++      if(r==TRAMPOLINE_REG||r==EXCLUDE_REG) {
++        // Trampoline/excluded register cannot survive jump_vaddr trampoline, move to x0
+         emit_mov(r,0);
+         r=0;
+         stubs[n][2]=jump_vaddr_reg[0];
+@@ -7329,8 +7410,8 @@ static void rjump_assemble(int i,struct regstat *i_regs)
+   #endif
+   {
+ #if NEW_DYNAREC==NEW_DYNAREC_ARM64
+-  if(rs==18) {
+-    // x18 is used for trampoline jumps, move it to another register (x0)
++  if(rs==TRAMPOLINE_REG||rs==EXCLUDE_REG) {
++    // Trampoline/excluded register cannot survive jump_vaddr trampoline, move to x0
+     emit_mov(rs,0);
+     rs=0;
+   }
+@@ -8284,7 +8365,7 @@ static void pagespan_assemble(int i,struct regstat *i_regs)
+   else {
+     while(hr<HOST_REGS)
+     {
+-      if(hr!=EXCLUDE_REG && hr!=HOST_CCREG &&
++      if(!IS_EXCLUDED_REG(hr) && hr!=HOST_CCREG &&
+          (i_regs->regmap[hr]&63)!=rs1[i] &&
+          (i_regs->regmap[hr]&63)!=rs2[i] )
+       {
+@@ -8295,7 +8376,7 @@ static void pagespan_assemble(int i,struct regstat *i_regs)
+   }
+   while(hr<HOST_REGS)
+   {
+-    if(hr!=EXCLUDE_REG && hr!=HOST_CCREG && hr!=HOST_BTREG &&
++    if(!IS_EXCLUDED_REG(hr) && hr!=HOST_CCREG && hr!=HOST_BTREG &&
+        (i_regs->regmap[hr]&63)!=rs1[i] &&
+        (i_regs->regmap[hr]&63)!=rs2[i] )
+     {
+@@ -8307,7 +8388,7 @@ static void pagespan_assemble(int i,struct regstat *i_regs)
+   {
+     while(hr<HOST_REGS)
+     {
+-      if(hr!=EXCLUDE_REG && hr!=HOST_CCREG && hr!=HOST_BTREG &&
++      if(!IS_EXCLUDED_REG(hr) && hr!=HOST_CCREG && hr!=HOST_BTREG &&
+          (i_regs->regmap[hr]&63)!=rs1[i] &&
+          (i_regs->regmap[hr]&63)!=rs2[i] )
+       {
+@@ -8690,8 +8771,8 @@ static void pagespan_ds(void)
+   emit_jeq(0);
+   store_regs_bt(regs[0].regmap,regs[0].is32,regs[0].dirty,-1);
+ #if NEW_DYNAREC==NEW_DYNAREC_ARM64
+-  if(btaddr==18) {
+-    // x18 is used for trampoline jumps, move it to another register (x0)
++  if(btaddr==TRAMPOLINE_REG||btaddr==EXCLUDE_REG) {
++    // Trampoline/excluded register cannot survive jump_vaddr trampoline, move to x0
+     emit_mov(btaddr,0);
+     btaddr=0;
+   }
+@@ -8709,14 +8790,21 @@ ALIGN(4096, char jit_memory[33554432]) __attribute__((section(".text")));
+ void new_dynarec_init(void)
+ {
+   DebugMessage(M64MSG_INFO, "Init new dynarec");
++#ifndef REWINDBOX_LIBRETRO_JIT
+   ensure_dynarec_cache_alignment();
++#endif
+ 
+ #if defined(RECOMPILER_DEBUG) && !defined(RECOMP_DBG)
+   recomp_dbg_init();
+ #endif
+ 
+ #if !defined(RECOMP_DBG)
+-#if NEW_DYNAREC == NEW_DYNAREC_ARM64
++#if defined(REWINDBOX_LIBRETRO_JIT) && NEW_DYNAREC == NEW_DYNAREC_ARM64
++  base_addr = (void *)(uintptr_t)rb_jit_code_rw();
++  base_addr_rx = (void *)(uintptr_t)rb_jit_code_rx();
++  g_dev.r4300.extra_memory = (unsigned char *)base_addr;
++  memset(needs_clear_cache, 0, sizeof(needs_clear_cache));
++#elif NEW_DYNAREC == NEW_DYNAREC_ARM64
+ 
+ #define FIXED_CACHE_ADDR 1    // Put the dynarec cache at extra_memory address
+ #define DYNAMIC_CACHE_ADDR 2  // Put the dynarec cache at random address
+@@ -8839,7 +8927,7 @@ void new_dynarec_cleanup(void)
+   for(n=0;n<4096;n++) ll_clear(jump_out+n);
+   for(n=0;n<4096;n++) ll_clear(jump_dirty+n);
+   assert(copy_size==0);
+-#if !defined(RECOMP_DBG)
++#if !defined(RECOMP_DBG) && !defined(REWINDBOX_LIBRETRO_JIT)
+   #if defined(WIN32)
+     VirtualFree(base_addr, 0, MEM_RELEASE);
+   #elif NEW_DYNAREC == NEW_DYNAREC_ARM64 && CACHE_ADDR!=FIXED_CACHE_ADDR
+@@ -10446,7 +10534,7 @@ int new_recompile_block(int addr)
+       memcpy(constmap[i],current.constmap,sizeof(current.constmap));
+     }
+     for(hr=0;hr<HOST_REGS;hr++) {
+-      if(hr!=EXCLUDE_REG&&regs[i].regmap[hr]>=0) {
++      if(!IS_EXCLUDED_REG(hr)&&regs[i].regmap[hr]>=0) {
+         if(regmap_pre[i][hr]!=regs[i].regmap[hr]) {
+           regs[i].wasconst&=~(1<<hr);
+         }
+@@ -11000,7 +11088,7 @@ int new_recompile_block(int addr)
+       // Non branch or undetermined branch target
+       for(hr=0;hr<HOST_REGS;hr++)
+       {
+-        if(hr!=EXCLUDE_REG) {
++        if(!IS_EXCLUDED_REG(hr)) {
+           if(regs[i].regmap[hr]>64) {
+             if(!((regs[i].dirty>>hr)&1))
+               f_regmap[hr]=regs[i].regmap[hr];
+@@ -11155,7 +11243,7 @@ int new_recompile_block(int addr)
+       if(itype[i]==LOAD||itype[i]==LOADLR||
+          itype[i]==STORE||itype[i]==STORELR||itype[i]==C1LS) {
+         for(hr=0;hr<HOST_REGS;hr++) {
+-          if(hr!=EXCLUDE_REG) {
++          if(!IS_EXCLUDED_REG(hr)) {
+             end[hr]=i-1;
+             for(j=i;j<slen-1;j++) {
+               if(regs[j].regmap[hr]>=0) break;
+@@ -11209,7 +11297,7 @@ int new_recompile_block(int addr)
+         // Find highest score and allocate that register
+         int maxscore=0;
+         for(hr=0;hr<HOST_REGS;hr++) {
+-          if(hr!=EXCLUDE_REG) {
++          if(!IS_EXCLUDED_REG(hr)) {
+             if(score[hr]>score[maxscore]) {
+               maxscore=hr;
+               //DebugMessage(M64MSG_VERBOSE, "highest score: %d %d (%x->%x)",score[hr],hr,start+i*4,start+end[hr]*4);
+diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h
+index 44310d7..0bca147 100644
+--- a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h
++++ b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h
+@@ -97,4 +97,13 @@ void new_dynarec_init(void);
+ void new_dyna_start(void);
+ void new_dynarec_cleanup(void);
+ 
++#ifdef REWINDBOX_LIBRETRO_JIT
++int rb_jit_is_installed(void);
++int rb_jit_prepare_arena(void);
++uint64_t rb_jit_code_rx(void);
++uint64_t rb_jit_code_rw(void);
++void rb_jit_flush(uintptr_t rx, size_t bytes);
++void rb_jit_session_reset(void);
++#endif
++
+ #endif /* M64P_DEVICE_R4300_NEW_DYNAREC_H */
+diff --git a/mupen64plus-core/src/device/r4300/r4300_core.c b/mupen64plus-core/src/device/r4300/r4300_core.c
+index 76e9f50..409c7af 100644
+--- a/mupen64plus-core/src/device/r4300/r4300_core.c
++++ b/mupen64plus-core/src/device/r4300/r4300_core.c
+@@ -141,8 +141,34 @@ void run_r4300(struct r4300_core* r4300)
+     memset(instr_count, 0, 131*sizeof(instr_count[0]));
+ #endif
+ 
++#if defined(REWINDBOX_LIBRETRO_JIT)
++    const char* rb_wanted =
++        (r4300->emumode == EMUMODE_PURE_INTERPRETER) ? "pure_interpreter" :
++        (r4300->emumode >= 2) ? "dynamic_recompiler" : "cached_interpreter";
++    const char* rb_fallback = NULL;
++#if defined(DYNAREC) && defined(NEW_DYNAREC)
++    if (r4300->emumode >= 2)
++    {
++        if (!rb_jit_is_installed())
++        {
++            r4300->emumode = EMUMODE_INTERPRETER;
++            rb_fallback = "no_jit";
++        }
++        else if (!rb_jit_prepare_arena())
++        {
++            r4300->emumode = EMUMODE_INTERPRETER;
++            rb_fallback = "arena_alloc";
++        }
++    }
++#endif
++#endif
++
+     if (r4300->emumode == EMUMODE_PURE_INTERPRETER)
+     {
++#if defined(REWINDBOX_LIBRETRO_JIT)
++        DebugMessage(M64MSG_INFO, "[rb-jit] mupen64plus installed=%d wanted=%s engine=pure_interpreter",
++                     rb_jit_is_installed(), rb_wanted);
++#endif
+         DebugMessage(M64MSG_INFO, "Starting R4300 emulator: Pure Interpreter");
+         r4300->emumode = EMUMODE_PURE_INTERPRETER;
+         run_pure_interpreter(r4300);
+@@ -150,6 +176,13 @@ void run_r4300(struct r4300_core* r4300)
+ #if defined(DYNAREC)
+     else if (r4300->emumode >= 2)
+     {
++#if defined(REWINDBOX_LIBRETRO_JIT) && defined(NEW_DYNAREC)
++        DebugMessage(M64MSG_INFO, "[rb-jit] mupen64plus installed=1 wanted=%s engine=dynarec rx=0x%llx rw=0x%llx bytes=%u",
++                     rb_wanted,
++                     (unsigned long long)rb_jit_code_rx(),
++                     (unsigned long long)rb_jit_code_rw(),
++                     (unsigned)NEW_DYNAREC_CACHE_SIZE);
++#endif
+         DebugMessage(M64MSG_INFO, "Starting R4300 emulator: Dynamic Recompiler");
+         r4300->emumode = EMUMODE_DYNAREC;
+         init_blocks(&r4300->cached_interp);
+@@ -177,6 +210,14 @@ void run_r4300(struct r4300_core* r4300)
+ #endif
+     else /* if (r4300->emumode == EMUMODE_INTERPRETER) */
+     {
++#if defined(REWINDBOX_LIBRETRO_JIT)
++        if (rb_fallback != NULL)
++            DebugMessage(M64MSG_INFO, "[rb-jit] mupen64plus installed=%d wanted=%s engine=cached_interpreter fallback=%s",
++                         rb_jit_is_installed(), rb_wanted, rb_fallback);
++        else
++            DebugMessage(M64MSG_INFO, "[rb-jit] mupen64plus installed=%d wanted=%s engine=cached_interpreter",
++                         rb_jit_is_installed(), rb_wanted);
++#endif
+         DebugMessage(M64MSG_INFO, "Starting R4300 emulator: Cached Interpreter");
+         r4300->emumode = EMUMODE_INTERPRETER;
+         r4300->cached_interp.fin_block = cached_interp_FIN_BLOCK;
+diff --git a/mupen64plus-core/src/device/r4300/r4300_core.h b/mupen64plus-core/src/device/r4300/r4300_core.h
+index bce19d2..1665574 100644
+--- a/mupen64plus-core/src/device/r4300/r4300_core.h
++++ b/mupen64plus-core/src/device/r4300/r4300_core.h
+@@ -181,7 +181,9 @@ struct r4300_core
+     /* FIXME: better put that near linkage_arm code
+      * to help generate call beyond the +/-32MB range.
+      */
++#ifndef REWINDBOX_LIBRETRO_JIT
+     ALIGN(4096, unsigned char extra_memory_buffer[NEW_DYNAREC_CACHE_SIZE + NEW_DYNAREC_CACHE_PAGE_PAD]);
++#endif
+     unsigned char* extra_memory;
+     struct new_dynarec_hot_state new_dynarec_hot_state;
+ #endif /* NEW_DYNAREC */

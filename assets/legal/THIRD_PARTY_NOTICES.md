@@ -357,6 +357,20 @@ builds are distributed under **GPLv3**. The texts of Lightrec and GNU Lightning
 are in `Libretro-Licenses/` and `assets/legal/libretro/` (Lightrec's upstream
 `COPYING` holds the LGPL 2.0 text; `LGPL-2.1.txt` is included for its
 LGPL-2.1-or-later source headers).
+
+## Mupen64Plus-Next — embedded Nintendo 64 core, built by RewindBox
+
+RewindBox builds its Nintendo 64 libretro core from
+[libretro/mupen64plus-libretro-nx](https://github.com/libretro/mupen64plus-libretro-nx/tree/8623e490a8773fcb6c10f424cebbdb0ac44e88ea)
+(source revision `8623e490a8773fcb6c10f424cebbdb0ac44e88ea`) with its ARM64
+`new_dynarec` enabled on the RewindBox JIT interface and the modifications in
+`native/mupen64plus-next/arm64-jit-abi.patch` of the RewindBox source
+repository: the JIT writes code into the 32 MiB dual-mapped arena the
+application prepares, runs by default when that interface is installed, and
+falls back to the cached interpreter otherwise; ParaLLEl-RSP (GNU Lightning) is
+disabled while HLE RSP and CXD4 LLE RSP remain enabled. This build is
+distributed under **GPLv2**; the license text is in `Libretro-Licenses/` and
+`assets/legal/libretro/mupen64plus_next-LICENSE`.
 The other embedded libretro cores retain their existing versions and licenses.
 
 

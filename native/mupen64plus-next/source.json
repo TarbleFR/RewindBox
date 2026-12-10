@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "core": "mupen64plus_next",
+  "framework": "mupen64plus_next_libretro",
+  "upstream": "https://github.com/libretro/mupen64plus-libretro-nx",
+  "revision": "8623e490a8773fcb6c10f424cebbdb0ac44e88ea",
+  "sourceGit": {
+    "url": "https://github.com/libretro/mupen64plus-libretro-nx.git",
+    "revision": "8623e490a8773fcb6c10f424cebbdb0ac44e88ea",
+    "root": "mupen64plus-libretro-nx"
+  },
+  "patch": "native/mupen64plus-next/arm64-jit-abi.patch",
+  "patchSHA256": "81bb08aecc14ac0534904306ef716267b685d594e082e9588d2bd3d7c6546e10",
+  "abiHeader": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
+  "abiHeaderSHA256": "84c59f2484336fa3c64bc68b51177211094083fd411f0b488fee6b79bda6bc22",
+  "abiHeaderInTree": "rewindbox/RewindBoxLibretroJit.h",
+  "abiHeaderCopied": true,
+  "originalFilesSHA256": {
+    "Makefile": "75d14a988bffcb9c3923695d168fb5d9b1a8d18098b2376b290c63773b4e356f",
+    "Makefile.common": "e79f798a12bb0f8b4384a487388f523c56ba9e7d477700e4a6d8e5885095ffe7",
+    "libretro/libretro.c": "3f9c9f9c7b7124369a7a71450e20e8b8738920961d1c57bb786194ad30df7499",
+    "mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.c": "8b9df8e61b22e149c7aa1bbb0dd7f9f06b29476b3e556c9305ce31509067ec83",
+    "mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.h": "eba7fc1644676cf7034244ce90c4fd8681e57505a5b5e5821d8881c1a0a7b3a6",
+    "mupen64plus-core/src/device/r4300/new_dynarec/arm64/linkage_arm64.S": "541ad0040f97cd0e61272bf00090a46ec8e5e24811576ed07aa7c0134f7a01f6",
+    "mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c": "13c02b16f8dd5a8cb89049a5642de3d82f77975d0359421750dfce134380227b",
+    "mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h": "c1525b0a9ad69091b22726326ff64d671c26a2c8c3249ed6d0c046f371b09009",
+    "mupen64plus-core/src/device/r4300/r4300_core.c": "9c93c1db00545cad1d6be7c356d15c4f6c86fa207641f89eede27585b7e367e9",
+    "mupen64plus-core/src/device/r4300/r4300_core.h": "a6d0e80d30da0361fa2c5d0e665a614c6709e8b827942a2e031289a20f625bf1"
+  },
+  "sourceDateEpoch": 1795526809,
+  "buildCommands": {
+    "prepare": [
+      "git apply --check native/mupen64plus-next/arm64-jit-abi.patch",
+      "git apply native/mupen64plus-next/arm64-jit-abi.patch",
+      "mkdir -p rewindbox && cp packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h rewindbox/RewindBoxLibretroJit.h"
+    ],
+    "mupen64plus_next": "SOURCE_DATE_EPOCH=1795526809 make -j$(sysctl -n hw.ncpu) platform=ios-arm64 REWINDBOX_LIBRETRO_JIT=1 IPHONEMINVER=-miphoneos-version-min=14.0 && strip -x mupen64plus_next_libretro_ios.dylib",
+    "defines": "platform=ios-arm64 REWINDBOX_LIBRETRO_JIT=1 sets WITH_DYNAREC=aarch64 (-DNEW_DYNAREC=4 -DDYNAREC), -DREWINDBOX_LIBRETRO_JIT -I./rewindbox, HAVE_PARALLEL_RSP=0 (CXD4 LLE RSP + HLE RSP kept; avoids GNU Lightning LGPL-3.0 and mprotect PROT_EXEC), and omits custom/ios/compat.c"
+  },
+  "build": {
+    "kind": "make",
+    "directory": ".",
+    "makefile": "Makefile",
+    "make": [
+      "platform=ios-arm64",
+      "REWINDBOX_LIBRETRO_JIT=1",
+      "IPHONEMINVER=-miphoneos-version-min=14.0"
+    ],
+    "output": "mupen64plus_next_libretro_ios.dylib",
+    "strip": [
+      "-x"
+    ]
+  },
+  "expectedExports": [
+    "_rewindbox_libretro_jit_install",
+    "_retro_api_version",
+    "_retro_cheat_reset",
+    "_retro_cheat_set",
+    "_retro_deinit",
+    "_retro_get_memory_data",
+    "_retro_get_memory_size",
+    "_retro_get_region",
+    "_retro_get_system_av_info",
+    "_retro_get_system_info",
+    "_retro_init",
+    "_retro_load_game",
+    "_retro_load_game_special",
+    "_retro_reset",
+    "_retro_run",
+    "_retro_serialize",
+    "_retro_serialize_size",
+    "_retro_set_audio_sample",
+    "_retro_set_audio_sample_batch",
+    "_retro_set_controller_port_device",
+    "_retro_set_environment",
+    "_retro_set_input_poll",
+    "_retro_set_input_state",
+    "_retro_set_video_refresh",
+    "_retro_unload_game",
+    "_retro_unserialize"
+  ],
+  "expectedStrings": [
+    "mupen64plus-cpucore",
+    "dynamic_recompiler",
+    "cached_interpreter",
+    "pure_interpreter",
+    "[rb-jit] mupen64plus installed=1 wanted=%s engine=dynarec",
+    "[rb-jit] mupen64plus installed=%d wanted=%s engine=cached_interpreter fallback=%s"
+  ],
+  "forbiddenImports": [
+    "_mprotect",
+    "_vm_protect",
+    "_mach_vm_protect",
+    "_pthread_jit_write_protect_np",
+    "_task_set_exception_ports",
+    "_mach_msg",
+    "_sys_icache_invalidate",
+    "___clear_cache"
+  ],
+  "jitArenaBytes": 33554432,
+  "license": "GPL-2.0-or-later (Mupen64Plus-Next, GLideN64, Angrylion, ParaLLEl-RDP, CXD4/HLE RSP; ParaLLEl-RSP/GNU Lightning disabled); ABI header MIT; RewindBox changes in native/mupen64plus-next/arm64-jit-abi.patch",
+  "noticeLicense": "GPLv2",
+  "identityLicense": "GPLv2"
+}

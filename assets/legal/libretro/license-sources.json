@@ -178,7 +178,7 @@
       "component": "mupen64plus_next",
       "repository": "https://github.com/libretro/mupen64plus-libretro-nx",
       "license_reference_revision": "12edd2c74a517ff86dfa8cfc71ad75e4c10486d5",
-      "binary_source_revision_attested": false,
+      "binary_source_revision_attested": true,
       "files": [
         {
           "path": "mupen64plus_next-LICENSE",
@@ -189,7 +189,8 @@
       ],
       "cores": [
         "mupen64plus_next"
-      ]
+      ],
+      "source_build": "RewindBox build: libretro/mupen64plus-libretro-nx 8623e490a8773fcb6c10f424cebbdb0ac44e88ea with ARM64 new_dynarec on the RewindBox JIT interface (HAVE_PARALLEL_RSP=0, HLE/CXD4 RSP kept), native/mupen64plus-next/arm64-jit-abi.patch; distributed under GPLv2 (LICENSE text identical at 12edd2c7 and 8623e490)"
     },
     {
       "component": "beetle_psx",

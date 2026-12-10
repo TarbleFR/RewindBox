@@ -284,6 +284,11 @@ static NSString *LibretroLogField(NSString *line, NSString *key) {
     if (engine.length == 0) engine = [LibretroLogField(line, @"jit=") isEqualToString:@"1"] ? @"jit" : @"interpreter";
     _jitReportedEngine = [engine copy];
     _jitReportedActive = [engine hasPrefix:@"jit"];
+  } else if ([line rangeOfString:@"[rb-jit] mupen64plus installed="].location != NSNotFound) {
+    NSString *engine = LibretroLogField(line, @"engine=");
+    if (engine.length == 0) return;
+    _jitReportedEngine = [engine copy];
+    _jitReportedActive = [engine isEqualToString:@"dynarec"];
   } else if ([line rangeOfString:@"[rb-jit] installed="].location != NSNotFound) {
     NSString *cpu = LibretroLogField(line, @"cpu=");
     if (cpu.length == 0) return;
