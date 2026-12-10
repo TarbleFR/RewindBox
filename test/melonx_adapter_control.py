@@ -114,7 +114,8 @@ ORDER = ('adapt_pipeline_warmup_parity', 'adapt_device_short_trim', 'adapt_molte
          'adapt_unblock_replay_cache_persist_uniform_pools_and_barrier_fastpath',
          'adapt_replay_warmup_promote_pool_churn_and_streaming_written_bypass',
          'adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable',
-         'adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead')
+         'adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead',
+         'adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap')
 
 
 def sha(path: Path) -> str:
