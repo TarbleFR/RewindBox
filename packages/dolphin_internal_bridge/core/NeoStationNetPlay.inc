@@ -1250,6 +1250,8 @@ int32_t neostation_dolphin_netplay_commit_boot(void)
   wsi.render_surface = g_metal_surface;
   wsi.render_surface_scale = g_metal_scale > 0.0 ? g_metal_scale : 1.0;
 
+  DiscIO::Volume* vol_ptr = volume.get();
+  BootSessionData* session_ptr = session_data.get();
   DOLHostQueueRunSync(^{
     auto& system = Core::System::GetInstance();
     if (was_running || !Core::IsUninitialized(system))
@@ -1260,9 +1262,9 @@ int32_t neostation_dolphin_netplay_commit_boot(void)
     DOLClearAchievementSession();
     g_validated_game = boot_path;
     g_validated_system = boot_system;
-    g_game_id = volume->GetGameID();
-    g_gametdb_id = volume->GetGameTDBID();
-    g_game_revision = volume->GetRevision().value_or(0);
+    g_game_id = vol_ptr->GetGameID();
+    g_gametdb_id = vol_ptr->GetGameTDBID();
+    g_game_revision = vol_ptr->GetRevision().value_or(0);
     g_validated_wii_menu = false;
 
     ApplyConsolePreferences();
@@ -1277,7 +1279,7 @@ int32_t neostation_dolphin_netplay_commit_boot(void)
     Config::SetBase(Config::GFX_WAIT_FOR_SHADERS_BEFORE_STARTING, true);
 
     std::unique_ptr<BootParameters> boot =
-        BootParameters::GenerateFromFile(boot_path, std::move(*session_data));
+        BootParameters::GenerateFromFile(boot_path, std::move(*session_ptr));
     if (boot) booted = BootManager::BootCore(system, std::move(boot), wsi);
   });
 
