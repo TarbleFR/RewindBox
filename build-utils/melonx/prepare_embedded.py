@@ -332,6 +332,7 @@ from adapt_demand_compile_relief_pool_hysteresis_and_bindless_sync import apply 
 from adapt_unblock_replay_cache_persist_uniform_pools_and_barrier_fastpath import apply as adapt_unblock_replay_cache_persist_uniform_pools_and_barrier_fastpath
 from adapt_replay_warmup_promote_pool_churn_and_streaming_written_bypass import apply as adapt_replay_warmup_promote_pool_churn_and_streaming_written_bypass
 from adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable import apply as adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable
+from adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead import apply as adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead
 
 
 def replace_once(path, old, new):
@@ -965,6 +966,7 @@ def main():
     adapted += adapt_unblock_replay_cache_persist_uniform_pools_and_barrier_fastpath(source)
     adapted += adapt_replay_warmup_promote_pool_churn_and_streaming_written_bypass(source)
     adapted += adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable(source)
+    adapted += adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1168,7 +1170,8 @@ def main():
                  'adapt_demand_compile_relief_pool_hysteresis_and_bindless_sync.py',
                  'adapt_unblock_replay_cache_persist_uniform_pools_and_barrier_fastpath.py',
                  'adapt_replay_warmup_promote_pool_churn_and_streaming_written_bypass.py',
-                 'adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable.py']:
+                 'adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable.py',
+                 'adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'
