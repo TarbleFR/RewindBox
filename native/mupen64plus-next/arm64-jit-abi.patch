@@ -1,3 +1,1458 @@
+diff --git a/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp b/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp
+index 66c8f62..7b2c505 100644
+--- a/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp
++++ b/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp
+@@ -1,5 +1,8 @@
+ #include <assert.h>
+ #include <algorithm>
++#if defined(__ARM_NEON) || defined(__aarch64__)
++#include <arm_neon.h>
++#endif
+ 
+ #include "ColorBufferToRDRAM.h"
+ #include "WriteToRDRAM.h"
+@@ -184,6 +187,159 @@ u32 ColorBufferToRDRAM::_RGBAtoRGBA32(u32 _c, u32 x, u32 y) {
+ 	return (c.r << 24) | (c.g << 16) | (c.b << 8) | c.a;
+ }
+ 
++namespace {
++
++static inline u16 packRGBA16Scalar(u8 r, u8 g, u8 b, u8 a, bool paperMarioHack)
++{
++	if (paperMarioHack && b > 0x00 && b <= 0xFB)
++		b = static_cast<u8>(b + 0x04);
++	return static_cast<u16>(((r >> 3) << 11) | ((g >> 3) << 6) | ((b >> 3) << 1) | (a == 0 ? 0 : 1));
++}
++
++static inline u8 clampByteS32(s32 v)
++{
++	return static_cast<u8>(v < 0 ? 0 : (v > 255 ? 255 : v));
++}
++
++static void writeRGBA16FullFast(const u32 * src, u16 * dst, u32 width, u32 height,
++	u32 ditheringMode, bool applyDither, bool paperMarioHack, u32 blueNoiseSlot)
++{
++	static const s16 thresholdMapBayer[4][4] = {
++		{ -4, 2, -3, 4 },
++		{ 0, -2, 2, -1 },
++		{ -3, 3, -4, 3 },
++		{ 1, -1, 1, -2 }
++	};
++	static const s16 thresholdMapMagicSquare[4][4] = {
++		{ -4, 2, 2, -1 },
++		{ 3, -2, -3, 1 },
++		{ -3, 0, 4, -2 },
++		{ 3, -1, -4, 1 }
++	};
++
++	const u32 effectiveMode = applyDither ? ditheringMode : Config::BufferDitheringMode::bdmDisable;
++
++	if (effectiveMode == Config::BufferDitheringMode::bdmDisable && !paperMarioHack) {
++		const u32 total = width * height;
++		u32 i = 0;
++#if defined(__ARM_NEON) || defined(__aarch64__)
++		const u8 * src8 = reinterpret_cast<const u8*>(src);
++		for (; i + 8 <= total; i += 8) {
++			uint8x8x4_t rgba = vld4_u8(src8 + (i << 2));
++			uint16x8_t r16 = vshlq_n_u16(vmovl_u8(vshr_n_u8(rgba.val[0], 3)), 11);
++			uint16x8_t g16 = vshlq_n_u16(vmovl_u8(vshr_n_u8(rgba.val[1], 3)), 6);
++			uint16x8_t b16 = vshlq_n_u16(vmovl_u8(vshr_n_u8(rgba.val[2], 3)), 1);
++			uint16x8_t a16 = vmovl_u8(vshr_n_u8(vtst_u8(rgba.val[3], rgba.val[3]), 7));
++			uint16x8_t px = vorrq_u16(vorrq_u16(r16, g16), vorrq_u16(b16, a16));
++			vst1q_u16(dst + i, vrev32q_u16(px));
++		}
++#endif
++		for (; i < total; ++i) {
++			u32 raw = src[i];
++			u8 r = static_cast<u8>(raw & 0xFF);
++			u8 g = static_cast<u8>((raw >> 8) & 0xFF);
++			u8 b = static_cast<u8>((raw >> 16) & 0xFF);
++			u8 a = static_cast<u8>(raw >> 24);
++			dst[i ^ 1] = packRGBA16Scalar(r, g, b, a, false);
++		}
++		return;
++	}
++
++	if ((effectiveMode == Config::BufferDitheringMode::bdmBayer ||
++		 effectiveMode == Config::BufferDitheringMode::bdmMagicSquare) && !paperMarioHack) {
++		const s16 (*table)[4] = (effectiveMode == Config::BufferDitheringMode::bdmBayer)
++			? thresholdMapBayer : thresholdMapMagicSquare;
++		for (u32 y = 0; y < height; ++y) {
++			const u32 * srcRow = src + y * width;
++			u16 * dstRow = dst + y * width;
++			const u32 ym = y & 3u;
++			u32 x = 0;
++#if defined(__ARM_NEON) || defined(__aarch64__)
++			const s16 tArr[8] = {
++				table[0][ym], table[1][ym], table[2][ym], table[3][ym],
++				table[0][ym], table[1][ym], table[2][ym], table[3][ym]
++			};
++			const int16x8_t vt = vld1q_s16(tArr);
++			const u8 * src8 = reinterpret_cast<const u8*>(srcRow);
++			for (; x + 8 <= width; x += 8) {
++				uint8x8x4_t rgba = vld4_u8(src8 + (x << 2));
++				uint8x8_t r8 = vqmovun_s16(vaddq_s16(vreinterpretq_s16_u16(vmovl_u8(rgba.val[0])), vt));
++				uint8x8_t g8 = vqmovun_s16(vaddq_s16(vreinterpretq_s16_u16(vmovl_u8(rgba.val[1])), vt));
++				uint8x8_t b8 = vqmovun_s16(vaddq_s16(vreinterpretq_s16_u16(vmovl_u8(rgba.val[2])), vt));
++				uint16x8_t r16 = vshlq_n_u16(vmovl_u8(vshr_n_u8(r8, 3)), 11);
++				uint16x8_t g16 = vshlq_n_u16(vmovl_u8(vshr_n_u8(g8, 3)), 6);
++				uint16x8_t b16 = vshlq_n_u16(vmovl_u8(vshr_n_u8(b8, 3)), 1);
++				uint16x8_t a16 = vmovl_u8(vshr_n_u8(vtst_u8(rgba.val[3], rgba.val[3]), 7));
++				uint16x8_t px = vorrq_u16(vorrq_u16(r16, g16), vorrq_u16(b16, a16));
++				vst1q_u16(dstRow + x, vrev32q_u16(px));
++			}
++#endif
++			for (; x < width; ++x) {
++				u32 raw = srcRow[x];
++				s32 t = table[x & 3u][ym];
++				u8 r = clampByteS32(static_cast<s32>(raw & 0xFF) + t);
++				u8 g = clampByteS32(static_cast<s32>((raw >> 8) & 0xFF) + t);
++				u8 b = clampByteS32(static_cast<s32>((raw >> 16) & 0xFF) + t);
++				u8 a = static_cast<u8>(raw >> 24);
++				dstRow[x ^ 1] = packRGBA16Scalar(r, g, b, a, false);
++			}
++		}
++		return;
++	}
++
++	if (effectiveMode == Config::BufferDitheringMode::bdmBlueNoise) {
++		const auto & bn = blueNoiseTex[blueNoiseSlot & 7u];
++		for (u32 y = 0; y < height; ++y) {
++			const u32 * srcRow = src + y * width;
++			u16 * dstRow = dst + y * width;
++			const u32 ym = y & 63u;
++			for (u32 x = 0; x < width; ++x) {
++				u32 raw = srcRow[x];
++				const BlueNoiseItem & th = bn[x & 63u][ym];
++				u8 r = clampByteS32(static_cast<s32>(raw & 0xFF) + th.r);
++				u8 g = clampByteS32(static_cast<s32>((raw >> 8) & 0xFF) + th.g);
++				u8 b = clampByteS32(static_cast<s32>((raw >> 16) & 0xFF) + th.b);
++				u8 a = static_cast<u8>(raw >> 24);
++				dstRow[x ^ 1] = packRGBA16Scalar(r, g, b, a, paperMarioHack);
++			}
++		}
++		return;
++	}
++
++	// Remaining case: paperMarioHack with disable/bayer/magicSquare
++	const s16 (*table)[4] = (effectiveMode == Config::BufferDitheringMode::bdmBayer)
++		? thresholdMapBayer : thresholdMapMagicSquare;
++	for (u32 y = 0; y < height; ++y) {
++		const u32 * srcRow = src + y * width;
++		u16 * dstRow = dst + y * width;
++		const u32 ym = y & 3u;
++		for (u32 x = 0; x < width; ++x) {
++			u32 raw = srcRow[x];
++			s32 t = (effectiveMode == Config::BufferDitheringMode::bdmDisable) ? 0 : table[x & 3u][ym];
++			u8 r = clampByteS32(static_cast<s32>(raw & 0xFF) + t);
++			u8 g = clampByteS32(static_cast<s32>((raw >> 8) & 0xFF) + t);
++			u8 b = clampByteS32(static_cast<s32>((raw >> 16) & 0xFF) + t);
++			u8 a = static_cast<u8>(raw >> 24);
++			dstRow[x ^ 1] = packRGBA16Scalar(r, g, b, a, paperMarioHack);
++		}
++	}
++}
++
++static void writeRGBA32FullFast(const u32 * src, u32 * dst, u32 totalPixels)
++{
++	for (u32 i = 0; i < totalPixels; ++i) {
++		u32 raw = src[i];
++		if (raw != 0) {
++			dst[i] = ((raw & 0x000000FFu) << 24) |
++					 ((raw & 0x0000FF00u) << 8) |
++					 ((raw & 0x00FF0000u) >> 8) |
++					 ((raw & 0xFF000000u) >> 24);
++		}
++	}
++}
++
++} // namespace
++
+ void ColorBufferToRDRAM::_copy(u32 _startAddress, u32 _endAddress, bool _sync)
+ {
+ 	const u32 stride = m_pCurFrameBuffer->m_width << m_pCurFrameBuffer->m_size >> 1;
+@@ -206,10 +362,16 @@ void ColorBufferToRDRAM::_copy(u32 _startAddress, u32 _endAddress, bool _sync)
+ 	if (pPixels == nullptr)
+ 		return;
+ 
++	const bool isFullAligned = (_startAddress == m_pCurFrameBuffer->m_startAddress) &&
++		((width & 1u) == 0u) && (numPixels == width * height);
++
+ 	if (m_pCurFrameBuffer->m_size == G_IM_SIZ_32b) {
+ 		u32 *ptr_src = (u32*)pPixels;
+ 		u32 *ptr_dst = (u32*)(RDRAM + _startAddress);
+-		writeToRdram<u32, u32>(ptr_src, ptr_dst, &ColorBufferToRDRAM::_RGBAtoRGBA32, valueTester<u32, 0>, 0, width, height, numPixels, _startAddress, m_pCurFrameBuffer->m_startAddress, m_pCurFrameBuffer->m_size);
++		if (isFullAligned)
++			writeRGBA32FullFast(ptr_src, ptr_dst, numPixels);
++		else
++			writeToRdram<u32, u32>(ptr_src, ptr_dst, &ColorBufferToRDRAM::_RGBAtoRGBA32, valueTester<u32, 0>, 0, width, height, numPixels, _startAddress, m_pCurFrameBuffer->m_startAddress, m_pCurFrameBuffer->m_size);
+ 	} else if (m_pCurFrameBuffer->m_size == G_IM_SIZ_16b) {
+ 		u32 *ptr_src = (u32*)pPixels;
+ 		u16 *ptr_dst = (u16*)(RDRAM + _startAddress);
+@@ -217,8 +379,15 @@ void ColorBufferToRDRAM::_copy(u32 _startAddress, u32 _endAddress, bool _sync)
+ 		if (gDP.m_subscreen) {
+ 			copyWhiteToRDRAM(m_pCurFrameBuffer);
+ 			gDP.m_subscreen = false;
+-		} else
++		} else if (isFullAligned) {
++			const bool applyDither = (config.generalEmulation.enableDitheringPattern == 0 ||
++				config.frameBufferEmulation.nativeResFactor != 1);
++			const bool paperMarioHack = (config.generalEmulation.hacks & hack_paper_mario_subscreen) != 0;
++			writeRGBA16FullFast(ptr_src, ptr_dst, width, height,
++				config.generalEmulation.rdramImageDitheringMode, applyDither, paperMarioHack, m_blueNoiseIdx);
++		} else {
+ 			writeToRdram<u32, u16>(ptr_src, ptr_dst, &ColorBufferToRDRAM::_RGBAtoRGBA16, dummyTester<u32>, 1, width, height, numPixels, _startAddress, m_pCurFrameBuffer->m_startAddress, m_pCurFrameBuffer->m_size);
++		}
+ 	} else if (m_pCurFrameBuffer->m_size == G_IM_SIZ_8b) {
+ 		u8 *ptr_src = (u8*)pPixels;
+ 		u8 *ptr_dst = RDRAM + _startAddress;
+diff --git a/GLideN64/src/DepthBufferRender/DepthBufferRender.cpp b/GLideN64/src/DepthBufferRender/DepthBufferRender.cpp
+index 801193a..5ac66dc 100644
+--- a/GLideN64/src/DepthBufferRender/DepthBufferRender.cpp
++++ b/GLideN64/src/DepthBufferRender/DepthBufferRender.cpp
+@@ -21,146 +21,67 @@
+ #include "DepthBuffer.h"
+ #include "DepthBufferRender.h"
+ 
+-static vertexi * max_vtx;                   // Max y vertex (ending vertex)
+-static vertexi * start_vtx, *end_vtx;      // First and last vertex in array
+-static vertexi * right_vtx, *left_vtx;     // Current right and left vertex
+-
+-static int right_height, left_height;
+-static int right_x, right_dxdy, left_x, left_dxdy;
+-static int left_z, left_dzdy;
+-
+-__inline int imul16(int x, int y)        // (x * y) >> 16
++static inline int imul16(int x, int y)        // (x * y) >> 16
+ {
+ 	return (int)((unsigned long long)(((long long)x) * ((long long)y)) >> 16);
+ }
+ 
+-__inline int imul14(int x, int y)        // (x * y) >> 14
++static inline int imul14(int x, int y)        // (x * y) >> 14
+ {
+ 	return (int)((unsigned long long)(((long long)x) * ((long long)y)) >> 14);
+ }
+ 
+-__inline int idiv16(int x, int y)        // (x << 16) / y
++static inline int idiv16(int x, int y)        // (x << 16) / y
+ {
+ 	return (int)((long long)((((unsigned long long)x) << 16)) / ((long long)y));
+ }
+ 
+-__inline int iceil(int x)
++static inline int iceil(int x)
+ {
+ 	x += 0xffff;
+ 	return x / 0x10000;
+ }
+ 
+-__inline int isub(int x, int y) // safe x - y
++static inline int isub(int x, int y) // safe x - y
+ {
+ 	return (int)((long long)x - (long long)y);
+ }
+ 
+-__inline int isumm(int x, int y) // safe x + y
++static inline int isumm(int x, int y) // safe x + y
+ {
+ 	return (int)((long long)x + (long long)y);
+ }
+ 
+-static
+-void RightSection(void)
++// Bit-exact pure-ALU equivalent of DepthBufferList::m_pzLUT[trueZ] for all 0 <= trueZ <= 0x3FFFF,
++// avoiding 512 KB random LUT lookups that thrash L1 data cache.
++static inline u16 encodeDepth14(u32 trueZ)
+ {
+-	// Walk backwards trough the vertex array
+-
+-	vertexi * v2, *v1 = right_vtx;
+-	if (right_vtx > start_vtx)
+-		v2 = right_vtx - 1;
+-	else
+-		v2 = end_vtx;         // Wrap to end of array
+-	right_vtx = v2;
+-
+-	// v1 = top vertex
+-	// v2 = bottom vertex
+-
+-	// Calculate number of scanlines in this section
+-
+-	right_height = isub(iceil(v2->y), iceil(v1->y));
+-	if (right_height <= 0)
+-		return;
+-
+-	// Guard against possible div overflows
+-
+-	if (right_height > 1) {
+-		// OK, no worries, we have a section that is at least
+-		// one pixel high. Calculate slope as usual.
+-
+-		int height = isub(v2->y, v1->y);
+-		right_dxdy = idiv16(isub(v2->x, v1->x), height);
+-	} else {
+-		// Height is less or equal to one pixel.
+-		// Calculate slope = width * 1/height
+-		// using 18:14 bit precision to avoid overflows.
+-
+-		int inv_height = (0x10000 << 14) / (isub(v2->y, v1->y));
+-		right_dxdy = imul14(isub(v2->x, v1->x), inv_height);
++	if (trueZ > 0x3FFFFu)
++		trueZ = 0x3FFFFu;
++#if defined(__GNUC__) || defined(__clang__)
++	const u32 exponent = static_cast<u32>(__builtin_clz(((~trueZ) << 14) | (1u << 24)));
++#else
++	u32 exponent = 0;
++	u32 testbit = 1u << 17;
++	while ((trueZ & testbit) && (exponent < 7u)) {
++		++exponent;
++		testbit >>= 1;
+ 	}
+-
+-	// Prestep initial values
+-
+-	int prestep = isub((iceil(v1->y) << 16), v1->y);
+-	right_x = isumm(v1->x,  imul16(prestep, right_dxdy));
++#endif
++	const u32 shift = (exponent < 6u) ? (6u - exponent) : 0u;
++	const u32 mantissa = (trueZ >> shift) & 0x7FFu;
++	return static_cast<u16>(((exponent << 11) | mantissa) << 2);
+ }
+ 
+-static
+-void LeftSection(void)
+-{
+-	// Walk forward trough the vertex array
+-
+-	vertexi * v2, *v1 = left_vtx;
+-	if (left_vtx < end_vtx)
+-		v2 = left_vtx + 1;
+-	else
+-		v2 = start_vtx;      // Wrap to start of array
+-	left_vtx = v2;
+-
+-	// v1 = top vertex
+-	// v2 = bottom vertex
+-
+-	// Calculate number of scanlines in this section
+-
+-	left_height = isub(iceil(v2->y), iceil(v1->y));
+-	if (left_height <= 0)
+-		return;
+-
+-	// Guard against possible div overflows
+-
+-	if (left_height > 1) {
+-		// OK, no worries, we have a section that is at least
+-		// one pixel high. Calculate slope as usual.
+-
+-		int height = isub(v2->y, v1->y);
+-		left_dxdy = idiv16(isub(v2->x, v1->x), height);
+-		left_dzdy = idiv16(isub(v2->z, v1->z), height);
+-	} else {
+-		// Height is less or equal to one pixel.
+-		// Calculate slope = width * 1/height
+-		// using 18:14 bit precision to avoid overflows.
+-
+-		int inv_height = (0x10000 << 14) / isub(v2->y, v1->y);
+-		left_dxdy = imul14(isub(v2->x, v1->x), inv_height);
+-		left_dzdy = imul14(isub(v2->z, v1->z), inv_height);
+-	}
+-
+-	// Prestep initial values
+-
+-	int prestep = (iceil(v1->y) << 16) - v1->y;
+-	left_x = isumm(v1->x, imul16(prestep, left_dxdy));
+-	left_z = isumm(v1->z, imul16(prestep, left_dzdy));
+-}
+-
+-
+ void Rasterize(vertexi * vtx, int vertices, int dzdx)
+ {
+-	start_vtx = vtx;        // First vertex in array
++	vertexi * const start_vtx = vtx;        // First vertex in array
+ 
+ 	// Search trough the vtx array to find min y, max y
+ 	// and the location of these structures.
+ 
+ 	vertexi * min_vtx = vtx;
+-	max_vtx = vtx;
++	vertexi * max_vtx = vtx;
+ 
+ 	int min_y = vtx->y;
+ 	int max_y = vtx->y;
+@@ -178,89 +99,155 @@ void Rasterize(vertexi * vtx, int vertices, int dzdx)
+ 		vtx++;
+ 	}
+ 
++	const int scissorUlx = static_cast<int>(gDP.scissor.ulx);
++	const int scissorLrx = static_cast<int>(gDP.scissor.lrx);
++	const int scissorUly = static_cast<int>(gDP.scissor.uly);
++	const int scissorLry = static_cast<int>(gDP.scissor.lry);
++
++	int y1 = iceil(min_y);
++	if (y1 >= scissorLry || iceil(max_y) <= scissorUly)
++		return;
++
+ 	// OK, now we know where in the array we should start and
+ 	// where to end while scanning the edges of the polygon
+ 
+-	left_vtx = min_vtx;    // Left side starting vertex
+-	right_vtx = min_vtx;    // Right side starting vertex
+-	end_vtx = vtx - 1;      // Last vertex in array
++	vertexi * left_vtx = min_vtx;    // Left side starting vertex
++	vertexi * right_vtx = min_vtx;   // Right side starting vertex
++	vertexi * const end_vtx = vtx - 1;      // Last vertex in array
+ 
+-	// Search for the first usable right section
++	int right_height = 0, left_height = 0;
++	int right_x = 0, right_dxdy = 0, left_x = 0, left_dxdy = 0;
++	int left_z = 0, left_dzdy = 0;
++
++	auto rightSection = [&]() {
++		vertexi * v1 = right_vtx;
++		vertexi * v2 = (right_vtx > start_vtx) ? (right_vtx - 1) : end_vtx;
++		right_vtx = v2;
++
++		right_height = isub(iceil(v2->y), iceil(v1->y));
++		if (right_height <= 0)
++			return;
++
++		if (right_height > 1) {
++			int height = isub(v2->y, v1->y);
++			right_dxdy = idiv16(isub(v2->x, v1->x), height);
++		} else {
++			int inv_height = (0x10000 << 14) / (isub(v2->y, v1->y));
++			right_dxdy = imul14(isub(v2->x, v1->x), inv_height);
++		}
++
++		int prestep = isub((iceil(v1->y) << 16), v1->y);
++		right_x = isumm(v1->x, imul16(prestep, right_dxdy));
++	};
++
++	auto leftSection = [&]() {
++		vertexi * v1 = left_vtx;
++		vertexi * v2 = (left_vtx < end_vtx) ? (left_vtx + 1) : start_vtx;
++		left_vtx = v2;
++
++		left_height = isub(iceil(v2->y), iceil(v1->y));
++		if (left_height <= 0)
++			return;
++
++		if (left_height > 1) {
++			int height = isub(v2->y, v1->y);
++			left_dxdy = idiv16(isub(v2->x, v1->x), height);
++			left_dzdy = idiv16(isub(v2->z, v1->z), height);
++		} else {
++			int inv_height = (0x10000 << 14) / isub(v2->y, v1->y);
++			left_dxdy = imul14(isub(v2->x, v1->x), inv_height);
++			left_dzdy = imul14(isub(v2->z, v1->z), inv_height);
++		}
++
++		int prestep = (iceil(v1->y) << 16) - v1->y;
++		left_x = isumm(v1->x, imul16(prestep, left_dxdy));
++		left_z = isumm(v1->z, imul16(prestep, left_dzdy));
++	};
+ 
++	// Search for the first usable right section
+ 	do {
+ 		if (right_vtx == max_vtx)
+ 			return;
+-		RightSection();
++		rightSection();
+ 	} while (right_height <= 0);
+ 
+ 	// Search for the first usable left section
+-
+ 	do {
+ 		if (left_vtx == max_vtx)
+ 			return;
+-		LeftSection();
++		leftSection();
+ 	} while (left_height <= 0);
+ 
+-	u16 * destptr = (u16*)(RDRAM + gDP.depthImageAddress);
+-	int y1 = iceil(min_y);
+-	if (y1 >= (int)gDP.scissor.lry)
+-		return;
+-
+-	const u16 * const zLUT = depthBufferList().getZLUT();
++	u16 * const destptr = (u16*)(RDRAM + gDP.depthImageAddress);
+ 	const s32 depthBufferWidth = static_cast<s32>(depthBufferList().getCurrent()->m_width);
+ 
+ 	for (;;) {
+ 		int x1 = iceil(left_x);
+-		if (x1 < (int)gDP.scissor.ulx)
+-			x1 = (int)gDP.scissor.ulx;
++		if (x1 < scissorUlx)
++			x1 = scissorUlx;
+ 		int width = iceil(right_x) - x1;
+-		if (x1 + width >= (int)gDP.scissor.lrx)
+-			width = (int)(gDP.scissor.lrx - x1 - 1);
+-
+-		if (width > 0 && y1 >= (int)gDP.scissor.uly) {
++		if (x1 + width >= scissorLrx)
++			width = scissorLrx - x1 - 1;
+ 
++		if (width > 0 && y1 >= scissorUly) {
+ 			// Prestep initial z
+-
+ 			int prestep = isub((int)((unsigned int)x1 << 16), left_x);
+ 			int z = isumm(left_z, imul16(prestep, dzdx));
+ 
+-			int shift = x1 + y1*depthBufferWidth;
+-			//draw to depth buffer
+-			for (int x = 0; x < width; x++)	{
+-				int trueZ = z / 8192;
+-				if (trueZ < 0)
+-					trueZ = 0;
+-				u16 encodedZ = zLUT[trueZ];
+-				int idx = (shift + x) ^ 1;
+-				if (encodedZ < destptr[idx])
+-					destptr[idx] = encodedZ;
++			int shift = x1 + y1 * depthBufferWidth;
++			int x = 0;
++			if ((shift & 1) != 0) {
++				const u32 trueZ = (z > 0) ? (static_cast<u32>(z) >> 13) : 0u;
++				const u16 encodedZ = encodeDepth14(trueZ);
++				u16 * p = destptr + (shift ^ 1);
++				if (encodedZ < *p)
++					*p = encodedZ;
++				z = isumm(z, dzdx);
++				x = 1;
++			}
++			u16 * dstPair = destptr + shift + x;
++			for (; x + 1 < width; x += 2) {
++				const u32 trueZ0 = (z > 0) ? (static_cast<u32>(z) >> 13) : 0u;
++				const u16 enc0 = encodeDepth14(trueZ0);
++				z = isumm(z, dzdx);
++				const u32 trueZ1 = (z > 0) ? (static_cast<u32>(z) >> 13) : 0u;
++				const u16 enc1 = encodeDepth14(trueZ1);
+ 				z = isumm(z, dzdx);
++				if (enc0 < dstPair[1])
++					dstPair[1] = enc0;
++				if (enc1 < dstPair[0])
++					dstPair[0] = enc1;
++				dstPair += 2;
++			}
++			if (x < width) {
++				const u32 trueZ = (z > 0) ? (static_cast<u32>(z) >> 13) : 0u;
++				const u16 encodedZ = encodeDepth14(trueZ);
++				u16 * p = destptr + ((shift + x) ^ 1);
++				if (encodedZ < *p)
++					*p = encodedZ;
+ 			}
+ 		}
+ 
+-		//destptr += rdp.zi_width;
+ 		y1++;
+-		if (y1 >= (int)gDP.scissor.lry)
++		if (y1 >= scissorLry)
+ 			return;
+ 
+ 		// Scan the right side
+-
+-		if (--right_height <= 0) {               // End of this section?
++		if (--right_height <= 0) {
+ 			do {
+ 				if (right_vtx == max_vtx)
+ 					return;
+-				RightSection();
++				rightSection();
+ 			} while (right_height <= 0);
+ 		} else
+ 			right_x += right_dxdy;
+ 
+ 		// Scan the left side
+-
+-		if (--left_height <= 0) {                // End of this section?
++		if (--left_height <= 0) {
+ 			do {
+ 				if (left_vtx == max_vtx)
+ 					return;
+-				LeftSection();
++				leftSection();
+ 			} while (left_height <= 0);
+ 		} else {
+ 			left_x = isumm(left_x, left_dxdy);
+diff --git a/GLideN64/src/FrameBuffer.cpp b/GLideN64/src/FrameBuffer.cpp
+index 68cf2bf..eb59f21 100644
+--- a/GLideN64/src/FrameBuffer.cpp
++++ b/GLideN64/src/FrameBuffer.cpp
+@@ -2,6 +2,9 @@
+ #include <math.h>
+ #include <algorithm>
+ #include <vector>
++#if defined(__aarch64__)
++#include <arm_neon.h>
++#endif
+ #include "FrameBuffer.h"
+ #include "DepthBuffer.h"
+ #include "N64.h"
+@@ -291,13 +294,36 @@ bool FrameBuffer::isValid(bool _forceCheck) const
+ 		const u32 * const pCopy = reinterpret_cast<const u32* >(m_RdramCopy.data());
+ 		const u32 size = static_cast<u32>(m_RdramCopy.size());
+ 		const u32 size_dwords = size >> 2;
+-		u32 start = m_startAddress >> 2;
++		const u32 threshold = size / 400; // threshold level 1% of dwords
++		const u32 * const pSrc = pData + (m_startAddress >> 2);
+ 		u32 wrongPixels = 0;
+-		for (u32 i = 0; i < size_dwords; ++i) {
+-			if ((pData[start++] & 0xFFFEFFFE) != (pCopy[i] & 0xFFFEFFFE))
+-				++wrongPixels;
++		u32 i = 0;
++#if defined(__aarch64__)
++		const uint32x4_t vmask = vdupq_n_u32(0xFFFEFFFEu);
++		const uint32x4_t vones = vdupq_n_u32(1u);
++		for (; i + 16 <= size_dwords; i += 16) {
++			uint32x4_t c0 = vceqq_u32(vandq_u32(vld1q_u32(pSrc + i), vmask), vandq_u32(vld1q_u32(pCopy + i), vmask));
++			uint32x4_t c1 = vceqq_u32(vandq_u32(vld1q_u32(pSrc + i + 4), vmask), vandq_u32(vld1q_u32(pCopy + i + 4), vmask));
++			uint32x4_t c2 = vceqq_u32(vandq_u32(vld1q_u32(pSrc + i + 8), vmask), vandq_u32(vld1q_u32(pCopy + i + 8), vmask));
++			uint32x4_t c3 = vceqq_u32(vandq_u32(vld1q_u32(pSrc + i + 12), vmask), vandq_u32(vld1q_u32(pCopy + i + 12), vmask));
++			uint32x4_t allEq = vandq_u32(vandq_u32(c0, c1), vandq_u32(c2, c3));
++			if (vminvq_u32(allEq) == 0) {
++				uint32x4_t diff = vaddq_u32(
++					vaddq_u32(vbicq_u32(vones, c0), vbicq_u32(vones, c1)),
++					vaddq_u32(vbicq_u32(vones, c2), vbicq_u32(vones, c3)));
++				wrongPixels += vaddvq_u32(diff);
++				if (wrongPixels >= threshold)
++					return false;
++			}
++		}
++#endif
++		for (; i < size_dwords; ++i) {
++			if ((pSrc[i] & 0xFFFEFFFEu) != (pCopy[i] & 0xFFFEFFFEu)) {
++				if (++wrongPixels >= threshold)
++					return false;
++			}
+ 		}
+-		return wrongPixels < size / 400; // threshold level 1% of dwords
++		return wrongPixels < threshold;
+ 	}
+ 	return true; // No data to decide
+ }
+@@ -1295,7 +1321,7 @@ bool FrameBufferList::RdpUpdate::update(RdpUpdateResult & _result)
+ 
+ s32 FrameBufferList::OverscanBuffer::getHOffset() const
+ {
+-	if (m_enabled)
++	if (m_active)
+ 		return 0;
+ 
+ 	return m_hOffset;
+@@ -1303,7 +1329,7 @@ s32 FrameBufferList::OverscanBuffer::getHOffset() const
+ 
+ s32 FrameBufferList::OverscanBuffer::getVOffset() const
+ {
+-	if (m_enabled)
++	if (m_active)
+ 		return 0;
+ 
+ 	return m_vOffset;
+@@ -1311,23 +1337,60 @@ s32 FrameBufferList::OverscanBuffer::getVOffset() const
+ 
+ f32 FrameBufferList::OverscanBuffer::getScaleX() const
+ {
+-	if (m_enabled)
++	if (m_active)
+ 		return m_scale;
+ 	return dwnd().getScaleX();
+ }
+ 
+ f32 FrameBufferList::OverscanBuffer::getScaleY(u32 _fullHeight) const
+ {
+-	if (m_enabled)
++	if (m_active)
+ 		return m_scale;
+ 
+ 	return static_cast<f32>(dwnd().getHeight()) / static_cast<f32>(_fullHeight);
+ }
+ 
++u32 FrameBufferList::OverscanBuffer::getDrawingWidth() const
++{
++	if (m_active)
++		return m_drawingWidth;
++	return dwnd().getWidth();
++}
++
++u32 FrameBufferList::OverscanBuffer::getBufferWidth() const
++{
++	if (m_active)
++		return m_bufferWidth;
++	return dwnd().getScreenWidth();
++}
++
++u32 FrameBufferList::OverscanBuffer::getBufferHeight() const
++{
++	if (m_active)
++		return m_bufferHeight;
++	return dwnd().getScreenHeight() + dwnd().getHeightOffset();
++}
++
++void FrameBufferList::OverscanBuffer::setActive(bool _PAL)
++{
++	if (!m_enabled) {
++		m_active = false;
++		return;
++	}
++	const auto & overscan = _PAL ? config.frameBufferEmulation.overscanPAL : config.frameBufferEmulation.overscanNTSC;
++	m_active = (overscan.left | overscan.right | overscan.top | overscan.bottom) != 0;
++	if (m_active && !m_FBO.isNotNull())
++		m_FBO = gfxContext.createFramebuffer();
++}
++
+ void FrameBufferList::OverscanBuffer::init()
+ {
+ 	m_enabled = config.frameBufferEmulation.enableOverscan != 0;
+-	if (m_enabled)
++	const auto & pal = config.frameBufferEmulation.overscanPAL;
++	const auto & ntsc = config.frameBufferEmulation.overscanNTSC;
++	m_active = m_enabled && ((pal.left | pal.right | pal.top | pal.bottom |
++		ntsc.left | ntsc.right | ntsc.top | ntsc.bottom) != 0);
++	if (m_active)
+ 		m_FBO = gfxContext.createFramebuffer();
+ 
+ 	DisplayWindow & wnd = dwnd();
+@@ -1343,6 +1406,7 @@ void FrameBufferList::OverscanBuffer::destroy()
+ {
+ 	gfxContext.deleteFramebuffer(m_FBO);
+ 	m_FBO = graphics::ObjectHandle::null;
++	m_active = false;
+ 	textureCache().removeFrameBufferTexture(m_pTexture);
+ 	m_pTexture = nullptr;
+ 	textureCache().removeFrameBufferTexture(m_pDepthTexture);
+@@ -1355,7 +1419,7 @@ void FrameBufferList::OverscanBuffer::destroy()
+ 
+ void FrameBufferList::OverscanBuffer::setInputBuffer(const FrameBuffer *  _pBuffer)
+ {
+-	if (!m_enabled) {
++	if (!m_active) {
+ 		return;
+ 	}
+ 
+@@ -1399,7 +1463,7 @@ void FrameBufferList::OverscanBuffer::setInputBuffer(const FrameBuffer *  _pBuff
+ 
+ void FrameBufferList::OverscanBuffer::activate()
+ {
+-	if (!m_enabled) {
++	if (!m_active) {
+ 		gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
+ 		return;
+ 	}
+@@ -1409,7 +1473,7 @@ void FrameBufferList::OverscanBuffer::activate()
+ 
+ void FrameBufferList::OverscanBuffer::draw(u32 _fullHeight, bool _PAL)
+ {
+-	if (!m_enabled)
++	if (!m_active)
+ 		return;
+ 
+ 	DisplayWindow & wnd = dwnd();
+@@ -1488,6 +1552,7 @@ void FrameBufferList::renderBuffer()
+ 	if (pBuffer == nullptr)
+ 		return;
+ 	pBuffer->m_isMainBuffer = true;
++	m_overscan.setActive(rdpRes.vi_ispal);
+ 	m_overscan.setInputBuffer(pBuffer);
+ 
+ 	DisplayWindow & wnd = dwnd();
+@@ -1629,7 +1694,7 @@ void FrameBufferList::renderBuffer()
+ 			CombinerInfo::get().getTexrectUpscaleCopyProgram();
+ 	}
+ 	blitParams.readBuffer = readBuffer;
+-	blitParams.invertY = config.frameBufferEmulation.enableOverscan == 0;
++	blitParams.invertY = !m_overscan.isActive();
+ 
+ 	drawer.copyTexturedRect(blitParams);
+ 
+diff --git a/GLideN64/src/FrameBuffer.h b/GLideN64/src/FrameBuffer.h
+index 6e06dae..5789182 100644
+--- a/GLideN64/src/FrameBuffer.h
++++ b/GLideN64/src/FrameBuffer.h
+@@ -160,6 +160,8 @@ private:
+ 		void init();
+ 		void destroy();
+ 
++		void setActive(bool _PAL);
++		bool isActive() const { return m_active; }
+ 		void setInputBuffer(const FrameBuffer *  _pBuffer);
+ 		void activate();
+ 		void draw(u32 _fullHeight, bool _PAL);
+@@ -168,9 +170,9 @@ private:
+ 		s32 getVOffset() const;
+ 		f32 getScaleX() const;
+ 		f32 getScaleY(u32 _fullHeight) const;
+-		u32 getDrawingWidth() const { return m_drawingWidth; }
+-		u32 getBufferWidth() const { return m_bufferWidth; }
+-		u32 getBufferHeight() const { return m_bufferHeight; }
++		u32 getDrawingWidth() const;
++		u32 getBufferWidth() const;
++		u32 getBufferHeight() const;
+ 
+ 	private:
+ 		s32 m_hOffset = 0;
+@@ -180,6 +182,7 @@ private:
+ 		u32 m_bufferWidth = 0U;
+ 		u32 m_bufferHeight = 0U;
+ 		bool m_enabled = false;
++		bool m_active = false;
+ 
+ 		graphics::ObjectHandle m_FBO;
+ 		CachedTexture *m_pTexture = nullptr;
+diff --git a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.h b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.h
+index f433259..82f527f 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.h
++++ b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.h
+@@ -19,6 +19,7 @@ namespace opengl {
+ 	{
+     public:
+ 		static void commandLoop();
++		static bool isThreadedMode() { return m_threaded_wrapper; }
+ 	private:
+ 		static void executeCommand(std::shared_ptr<OpenGlCommand> _command);
+ 
+diff --git a/GLideN64/src/Graphics/OpenGLContext/mupen64plus/mupen64plus_DisplayWindow.cpp b/GLideN64/src/Graphics/OpenGLContext/mupen64plus/mupen64plus_DisplayWindow.cpp
+index c6a41fd..986d48b 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/mupen64plus/mupen64plus_DisplayWindow.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/mupen64plus/mupen64plus_DisplayWindow.cpp
+@@ -101,6 +101,15 @@ void DisplayWindowMupen64plus::_restart()
+ 
+ void DisplayWindowMupen64plus::_swapBuffers()
+ {
++	if (config.frameBufferEmulation.enable != 0 &&
++		config.frameBufferEmulation.copyDepthToMainDepthBuffer == 0 &&
++		ptrInvalidateFramebuffer != nullptr) {
++		const GLuint defFbo = static_cast<GLuint>(_getDefaultFramebuffer());
++		if (defFbo != 0) {
++			static const GLenum kDiscardAttachments[2] = { GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT };
++			glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 2, kDiscardAttachments);
++		}
++	}
+ 	//Don't let the command queue grow too big buy waiting on no more swap buffers being queued
+ 	if(!netplay_lag())
+ 		FunctionWrapper::WaitForSwapBuffersQueued();
+diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_BufferManipulationObjectFactory.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_BufferManipulationObjectFactory.cpp
+index ffbcde6..184e7e9 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_BufferManipulationObjectFactory.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_BufferManipulationObjectFactory.cpp
+@@ -206,7 +206,8 @@ public:
+ 		Renderer _renderer)
+ 		: m_bind(_bind)
+ 		, m_enableScissor(_enableScissor)
+-		, m_renderer(_renderer) {
++		, m_renderer(_renderer)
++		, m_verified(false) {
+ 	}
+ 
+ 	bool blitFramebuffers(const graphics::Context::BlitFramebuffersParams & _params) override
+@@ -225,13 +226,24 @@ public:
+ 		);
+ 		m_enableScissor->enable(true);
+ 
++#ifndef GL_DEBUG
++		if (m_verified)
++			return true;
++		if (!Utils::isGLError()) {
++			m_verified = true;
++			return true;
++		}
++		return false;
++#else
+ 		return !Utils::isGLError();
++#endif
+ 	}
+ 
+ private:
+ 	CachedBindFramebuffer * m_bind;
+ 	CachedEnable * m_enableScissor;
+ 	Renderer m_renderer;
++	bool m_verified;
+ };
+ 
+ class DummyBlitFramebuffers: public BlitFramebuffers
+diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.cpp
+index bf781a2..950f3e4 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.cpp
+@@ -22,25 +22,34 @@ BufferedDrawer::BufferedDrawer(const GLInfo & _glinfo, CachedVertexAttribArray *
+ , m_bindBuffer(_bindBuffer)
+ {
+ 	m_vertices.resize(VERTBUFF_SIZE);
++	const GLuint rectVboSize = m_glInfo.bufferStorage ? m_bufMaxSize : (1024u * 1024u);
++	// Cap streaming triangle VBO to 65000 vertices when drawElementsBaseVertex is unavailable
++	// so rebased GLushort indices stay strictly within [0, 65535].
++	const GLuint triVboSize = m_glInfo.drawElementsBaseVertex
++		? (m_glInfo.bufferStorage ? m_bufMaxSize : (4u * 1024u * 1024u))
++		: static_cast<GLuint>(65000u * sizeof(Vertex));
++	const GLuint triEboSize = m_glInfo.bufferStorage ? m_bufMaxSize : (512u * 1024u);
++
+ 	/* Init buffers for rects */
+ 	glGenVertexArrays(1, &m_rectsBuffers.vao);
+ 	glBindVertexArray(m_rectsBuffers.vao);
+-	_initBuffer(m_rectsBuffers.vbo, m_bufMaxSize);
++	_initBuffer(m_rectsBuffers.vbo, rectVboSize);
+ 	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::position, true);
+ 	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::texcoord0, true);
+ 	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::texcoord1, true);
+-	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::barycoords, true);
+ 	glVertexAttribPointer(rectAttrib::position, 4, GL_FLOAT, GL_FALSE, sizeof(RectVertex), (const GLvoid *)(offsetof(RectVertex, x)));
+ 	glVertexAttribPointer(rectAttrib::texcoord0, 2, GL_FLOAT, GL_FALSE, sizeof(RectVertex), (const GLvoid *)(offsetof(RectVertex, s0)));
+ 	glVertexAttribPointer(rectAttrib::texcoord1, 2, GL_FLOAT, GL_FALSE, sizeof(RectVertex), (const GLvoid *)(offsetof(RectVertex, s1)));
+-	if (_glinfo.coverage)
++	if (_glinfo.coverage) {
++		m_cachedAttribArray->enableVertexAttribArray(rectAttrib::barycoords, true);
+ 		glVertexAttribPointer(rectAttrib::barycoords, 2, GL_FLOAT, GL_FALSE, sizeof(RectVertex), (const GLvoid *)(offsetof(RectVertex, bc0)));
++	}
+ 
+ 	/* Init buffers for triangles */
+ 	glGenVertexArrays(1, &m_trisBuffers.vao);
+ 	glBindVertexArray(m_trisBuffers.vao);
+-	_initBuffer(m_trisBuffers.vbo, m_bufMaxSize);
+-	_initBuffer(m_trisBuffers.ebo, m_bufMaxSize);
++	_initBuffer(m_trisBuffers.vbo, triVboSize);
++	_initBuffer(m_trisBuffers.ebo, triEboSize);
+ 	m_cachedAttribArray->enableVertexAttribArray(triangleAttrib::position, true);
+ 	m_cachedAttribArray->enableVertexAttribArray(triangleAttrib::color, true);
+ 	m_cachedAttribArray->enableVertexAttribArray(triangleAttrib::texcoord, true);
+@@ -49,11 +58,12 @@ BufferedDrawer::BufferedDrawer(const GLInfo & _glinfo, CachedVertexAttribArray *
+ 	glVertexAttribPointer(triangleAttrib::position, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex), (const GLvoid *)(offsetof(Vertex, x)));
+ 	glVertexAttribPointer(triangleAttrib::color, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex), (const GLvoid *)(offsetof(Vertex, r)));
+ 	glVertexAttribPointer(triangleAttrib::texcoord, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), (const GLvoid *)(offsetof(Vertex, s)));
+-	glVertexAttribPointer(triangleAttrib::modify, 4, GL_BYTE, GL_TRUE, sizeof(Vertex), (const GLvoid *)(offsetof(Vertex, modify)));
++	glVertexAttribPointer(triangleAttrib::modify, 4, GL_BYTE, GL_FALSE, sizeof(Vertex), (const GLvoid *)(offsetof(Vertex, modify)));
+ 	if (_glinfo.coverage) {
+ 		m_cachedAttribArray->enableVertexAttribArray(triangleAttrib::barycoords, true);
+ 		glVertexAttribPointer(triangleAttrib::barycoords, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), (const GLvoid*)(offsetof(Vertex, bc0)));
+ 	}
++	m_type = BuffersType::triangles;
+ }
+ 
+ void BufferedDrawer::_initBuffer(Buffer & _buffer, GLuint _bufSize)
+@@ -65,7 +75,7 @@ void BufferedDrawer::_initBuffer(Buffer & _buffer, GLuint _bufSize)
+ 		glBufferStorage(_buffer.type, _bufSize, nullptr, m_bufAccessBits);
+ 		_buffer.data = (GLubyte*)glMapBufferRange(_buffer.type, 0, _bufSize, m_bufMapBits);
+ 	} else {
+-		glBufferData(_buffer.type, _bufSize, nullptr, GL_DYNAMIC_DRAW);
++		glBufferData(_buffer.type, _bufSize, nullptr, GL_STREAM_DRAW);
+ 	}
+ }
+ 
+@@ -82,18 +92,30 @@ BufferedDrawer::~BufferedDrawer()
+ 
+ void BufferedDrawer::_updateBuffer(Buffer & _buffer, u32 _count, u32 _dataSize, const void * _data)
+ {
+-	if (_buffer.offset + _dataSize >= _buffer.size) {
++	if (_dataSize == 0)
++		return;
++	bool wrapped = false;
++	if (_buffer.offset + _dataSize > _buffer.size) {
+ 		_buffer.offset = 0;
+ 		_buffer.pos = 0;
++		wrapped = true;
+ 	}
+ 
+ 	if (m_glInfo.bufferStorage) {
+ 		memcpy(&_buffer.data[_buffer.offset], _data, _dataSize);
+ 	} else {
+ 		m_bindBuffer->bind(Parameter(_buffer.type), ObjectHandle(_buffer.handle));
++		if (wrapped) {
++			// Orphan the buffer on ring wrap so GL_MAP_UNSYNCHRONIZED_BIT never races with in-flight GPU reads.
++			glBufferData(_buffer.type, _buffer.size, nullptr, GL_STREAM_DRAW);
++		}
+ 		void* buffer_pointer = glMapBufferRange(_buffer.type, _buffer.offset, _dataSize, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+-		memcpy(buffer_pointer, _data, _dataSize);
+-		glUnmapBuffer(_buffer.type);
++		if (buffer_pointer != nullptr) {
++			memcpy(buffer_pointer, _data, _dataSize);
++			glUnmapBuffer(_buffer.type);
++		} else {
++			glBufferSubData(_buffer.type, _buffer.offset, _dataSize, _data);
++		}
+ 	}
+ 
+ 	_buffer.offset += _dataSize;
+@@ -110,26 +132,7 @@ void BufferedDrawer::_updateRectBuffer(const graphics::Context::DrawRectParamete
+ 
+ 	Buffer & buffer = m_rectsBuffers.vbo;
+ 	const u32 dataSize = _params.verticesCount * static_cast<u32>(sizeof(RectVertex));
+-
+-	if (m_glInfo.bufferStorage) {
+-		_updateBuffer(buffer, _params.verticesCount, dataSize, _params.vertices);
+-		return;
+-	}
+-
+-	const u64 crc = CRC_Calculate(UINT64_MAX, _params.vertices, dataSize);
+-	auto iter = m_rectBufferOffsets.find(crc);
+-	if (iter != m_rectBufferOffsets.end()) {
+-		buffer.pos = iter->second;
+-		return;
+-	}
+-
+-	const GLintptr prevOffset = buffer.offset;
+ 	_updateBuffer(buffer, _params.verticesCount, dataSize, _params.vertices);
+-	if (buffer.offset < prevOffset)
+-		m_rectBufferOffsets.clear();
+-
+-	buffer.pos = static_cast<GLint>(buffer.offset / sizeof(RectVertex));
+-	m_rectBufferOffsets[crc] = buffer.pos;
+ }
+ 
+ 
+@@ -193,7 +196,16 @@ void BufferedDrawer::_updateTrianglesBuffers(const graphics::Context::DrawTriang
+ 
+ 	const u32 eboDataSize = static_cast<u32>(sizeof(GLushort)) * _params.elementsCount;
+ 	Buffer & eboBuffer = m_trisBuffers.ebo;
+-	_updateBuffer(eboBuffer, _params.elementsCount, eboDataSize, _params.elements);
++	if (m_glInfo.drawElementsBaseVertex) {
++		_updateBuffer(eboBuffer, _params.elementsCount, eboDataSize, _params.elements);
++	} else {
++		if (_params.elementsCount > m_rebasedElements.size())
++			m_rebasedElements.resize(_params.elementsCount);
++		const GLushort baseVertex = static_cast<GLushort>(vboBuffer.pos - _params.verticesCount);
++		for (u32 i = 0; i < _params.elementsCount; ++i)
++			m_rebasedElements[i] = static_cast<GLushort>(_params.elements[i] + baseVertex);
++		_updateBuffer(eboBuffer, _params.elementsCount, eboDataSize, m_rebasedElements.data());
++	}
+ }
+ 
+ void BufferedDrawer::drawTriangles(const graphics::Context::DrawTriangleParameters & _params)
+@@ -209,8 +221,13 @@ void BufferedDrawer::drawTriangles(const graphics::Context::DrawTriangleParamete
+ 			return;
+ 		}
+ 
+-		glDrawRangeElementsBaseVertex(GLenum(_params.mode), 0, _params.verticesCount - 1, _params.elementsCount, GL_UNSIGNED_SHORT,
+-			(u16*)nullptr + m_trisBuffers.ebo.pos - _params.elementsCount, m_trisBuffers.vbo.pos - _params.verticesCount);
++		if (m_glInfo.drawElementsBaseVertex) {
++			glDrawRangeElementsBaseVertex(GLenum(_params.mode), 0, _params.verticesCount - 1, _params.elementsCount, GL_UNSIGNED_SHORT,
++				(u16*)nullptr + m_trisBuffers.ebo.pos - _params.elementsCount, m_trisBuffers.vbo.pos - _params.verticesCount);
++		} else {
++			glDrawElements(GLenum(_params.mode), _params.elementsCount, GL_UNSIGNED_SHORT,
++				(u16*)nullptr + m_trisBuffers.ebo.pos - _params.elementsCount);
++		}
+ 		return;
+ 	}
+ 
+@@ -235,8 +252,13 @@ void BufferedDrawer::drawTriangles(const graphics::Context::DrawTriangleParamete
+ 	const GLint vboStartPos = m_trisBuffers.vbo.pos - _params.verticesCount;
+ 	for (GLint i = 0; i < GLint(_params.elementsCount); i += 3) {
+ 		glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+-		glDrawRangeElementsBaseVertex(GLenum(_params.mode), i, i + 2, 3, GL_UNSIGNED_SHORT,
+-			(u16*)nullptr + eboStartPos + i, vboStartPos);
++		if (m_glInfo.drawElementsBaseVertex) {
++			glDrawRangeElementsBaseVertex(GLenum(_params.mode), i, i + 2, 3, GL_UNSIGNED_SHORT,
++				(u16*)nullptr + eboStartPos + i, vboStartPos);
++		} else {
++			glDrawElements(GLenum(_params.mode), 3, GL_UNSIGNED_SHORT,
++				(u16*)nullptr + eboStartPos + i);
++		}
+ 	}
+ }
+ 
+diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.h b/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.h
+index 0255325..be4de30 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.h
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.h
+@@ -74,6 +74,7 @@ namespace opengl {
+ 		BuffersType m_type = BuffersType::none;
+ 
+ 		std::vector<Vertex> m_vertices;
++		std::vector<GLushort> m_rebasedElements;
+ 
+ 		typedef std::unordered_map<u64, u32> BufferOffsets;
+ 		BufferOffsets m_rectBufferOffsets;
+diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.cpp
+index ac825de..1363ce5 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.cpp
+@@ -1,5 +1,7 @@
+ #include <Config.h>
+ #include <Graphics/Context.h>
++#include "GLFunctions.h"
++#include "ThreadedOpenGl/opengl_Wrapper.h"
+ #include "opengl_ColorBufferReaderWithPixelBuffer.h"
+ 
+ using namespace graphics;
+@@ -9,6 +11,11 @@ ColorBufferReaderWithPixelBuffer::ColorBufferReaderWithPixelBuffer(CachedTexture
+ 																   CachedBindBuffer *_bindBuffer)
+ 	: ColorBufferReader(_pTexture), m_bindBuffer(_bindBuffer)
+ {
++	for (int i = 0; i < _maxPBO; ++i) {
++		m_PBO[i] = 0;
++		m_fences[i] = nullptr;
++		m_populated[i] = false;
++	}
+ 	_initBuffers();
+ }
+ 
+@@ -20,6 +27,15 @@ ColorBufferReaderWithPixelBuffer::~ColorBufferReaderWithPixelBuffer()
+ 
+ void ColorBufferReaderWithPixelBuffer::_destroyBuffers()
+ {
++	for (u32 index = 0; index < m_numPBO; ++index) {
++		if (m_fences[index] != nullptr) {
++			if (!FunctionWrapper::isThreadedMode() && ptrDeleteSync != nullptr)
++				ptrDeleteSync(m_fences[index]);
++			m_fences[index] = nullptr;
++		}
++		m_populated[index] = false;
++	}
++
+ 	glDeleteBuffers(m_numPBO, m_PBO);
+ 
+ 	for (u32 index = 0; index < m_numPBO; ++index)
+@@ -38,6 +54,8 @@ void ColorBufferReaderWithPixelBuffer::_initBuffers()
+ 
+ 	// Initialize Pixel Buffer Objects
+ 	for (u32 i = 0; i < m_numPBO; ++i) {
++		m_fences[i] = nullptr;
++		m_populated[i] = false;
+ 		m_bindBuffer->bind(Parameter(GL_PIXEL_PACK_BUFFER), ObjectHandle(m_PBO[i]));
+ 		glBufferData(GL_PIXEL_PACK_BUFFER, m_pTexture->textureBytes, nullptr, GL_DYNAMIC_READ);
+ 	}
+@@ -49,21 +67,52 @@ const u8 * ColorBufferReaderWithPixelBuffer::_readPixels(const ReadColorBufferPa
+ {
+ 	GLenum format = GLenum(_params.colorFormat);
+ 	GLenum type = GLenum(_params.colorType);
++	const bool useNonBlockingFence = !_params.sync && !FunctionWrapper::isThreadedMode() &&
++		ptrFenceSync != nullptr && ptrClientWaitSync != nullptr && ptrDeleteSync != nullptr;
+ 
+ 	m_bindBuffer->bind(Parameter(GL_PIXEL_PACK_BUFFER), ObjectHandle(m_PBO[m_curIndex]));
+ 	glReadPixels(_params.x0, _params.y0, m_pTexture->width, _params.height, format, type, 0);
++	m_populated[m_curIndex] = true;
++
++	if (useNonBlockingFence) {
++		if (m_fences[m_curIndex] != nullptr)
++			ptrDeleteSync(m_fences[m_curIndex]);
++		m_fences[m_curIndex] = ptrFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
++	}
++
+ 	// If Sync, read pixels from the buffer, copy them to RDRAM.
+ 	// If not Sync, read pixels from the buffer, copy pixels from the previous buffer to RDRAM.
+ 	if (!_params.sync) {
+ 		m_curIndex = (m_curIndex + 1) % m_numPBO;
++		if (useNonBlockingFence) {
++			if (!m_populated[m_curIndex]) {
++				m_bindBuffer->bind(Parameter(GL_PIXEL_PACK_BUFFER), ObjectHandle::null);
++				return nullptr;
++			}
++			if (m_fences[m_curIndex] != nullptr) {
++				GLenum waitStatus = ptrClientWaitSync(m_fences[m_curIndex], 0, 0);
++				if (waitStatus == GL_TIMEOUT_EXPIRED) {
++					m_bindBuffer->bind(Parameter(GL_PIXEL_PACK_BUFFER), ObjectHandle::null);
++					return nullptr;
++				}
++				ptrDeleteSync(m_fences[m_curIndex]);
++				m_fences[m_curIndex] = nullptr;
++			}
++		}
+ 		m_bindBuffer->bind(Parameter(GL_PIXEL_PACK_BUFFER), ObjectHandle(m_PBO[m_curIndex]));
++	} else if (m_fences[m_curIndex] != nullptr && !FunctionWrapper::isThreadedMode() && ptrDeleteSync != nullptr) {
++		ptrDeleteSync(m_fences[m_curIndex]);
++		m_fences[m_curIndex] = nullptr;
+ 	}
+ 
+ 	_heightOffset = 0;
+ 	_stride = m_pTexture->width;
+ 
+-	return reinterpret_cast<u8*>(glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0,
++	const u8 * pData = reinterpret_cast<u8*>(glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0,
+ 		m_pTexture->width * _params.height * _params.colorFormatBytes, GL_MAP_READ_BIT));
++	if (pData == nullptr)
++		m_bindBuffer->bind(Parameter(GL_PIXEL_PACK_BUFFER), ObjectHandle::null);
++	return pData;
+ }
+ 
+ void ColorBufferReaderWithPixelBuffer::cleanUp()
+diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.h b/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.h
+index f2508cd..16abe0d 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.h
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.h
+@@ -24,6 +24,8 @@ private:
+ 	u32 m_numPBO;
+ 	static const int _maxPBO = 3;
+ 	GLuint m_PBO[_maxPBO];
++	GLsync m_fences[_maxPBO];
++	bool m_populated[_maxPBO];
+ 	u32 m_curIndex;
+ };
+ 
+diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp
+index 0d80351..cc8f9ab 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp
+@@ -73,7 +73,7 @@ void ContextImpl::init()
+ 
+ 	{
+ #ifndef FORCE_UNBUFFERED_DRAWER
+-		if (!m_glInfo.isGLESX || (m_glInfo.bufferStorage && m_glInfo.drawElementsBaseVertex))
++		if (!m_glInfo.isGLES2)
+ 			m_graphicsDrawer.reset(new BufferedDrawer(m_glInfo, m_cachedFunctions->getCachedVertexAttribArray(), m_cachedFunctions->getCachedBindBuffer()));
+ 		else
+ #endif
+diff --git a/GLideN64/src/SoftwareRender.cpp b/GLideN64/src/SoftwareRender.cpp
+index ae6ada6..5e3d833 100644
+--- a/GLideN64/src/SoftwareRender.cpp
++++ b/GLideN64/src/SoftwareRender.cpp
+@@ -1,4 +1,5 @@
+ #include <assert.h>
++#include <string.h>
+ #include <algorithm>
+ #include <vector>
+ #include "DepthBufferRender/ClipPolygon.h"
+@@ -9,29 +10,35 @@
+ #include "DepthBuffer.h"
+ #include "Config.h"
+ 
+-static
+-bool calcScreenCoordinates(const SPVertex** _vsrc, vertexclip * _vclip, u32 _numVertex, bool & _clockwise)
++static inline
++void projectVertex(const SPVertex & v, f32 yScaleSigned, vertexclip & out)
+ {
+-	const f32 ySign = GBI.isNegativeY() ? -1.0f : 1.0f;
+-	for (u32 i = 0; i < _numVertex; ++i) {
+-		const SPVertex& v = *_vsrc[i];
+-
+-		if ((v.modify & MODIFY_XY) == 0) {
+-			_vclip[i].x = gSP.viewport.vtrans[0] + (v.x / v.w) * gSP.viewport.vscale[0];
+-			_vclip[i].y = gSP.viewport.vtrans[1] + (v.y / v.w) * gSP.viewport.vscale[1] * ySign;
++	const bool modXY = (v.modify & MODIFY_XY) != 0;
++	const bool modZ = (v.modify & MODIFY_Z) != 0;
++	if (!modXY || !modZ) {
++		const f32 invW = 1.0f / v.w;
++		if (!modXY) {
++			out.x = gSP.viewport.vtrans[0] + (v.x * invW) * gSP.viewport.vscale[0];
++			out.y = gSP.viewport.vtrans[1] + (v.y * invW) * yScaleSigned;
+ 		} else {
+-			_vclip[i].x = v.x;
+-			_vclip[i].y = v.y;
++			out.x = v.x;
++			out.y = v.y;
+ 		}
+-
+-		if ((v.modify & MODIFY_Z) == 0) {
+-			_vclip[i].z = (gSP.viewport.vtrans[2] + (v.z / v.w) * gSP.viewport.vscale[2]) * 32767.0f;
++		if (!modZ) {
++			out.z = (gSP.viewport.vtrans[2] + (v.z * invW) * gSP.viewport.vscale[2]) * 32767.0f;
+ 		} else {
+-			_vclip[i].z = v.z * 32767.0f;
++			out.z = v.z * 32767.0f;
+ 		}
++	} else {
++		out.x = v.x;
++		out.y = v.y;
++		out.z = v.z * 32767.0f;
+ 	}
++}
+ 
+-	// Check culling
++static inline
++bool testTriangleCull(const vertexclip * _vclip, f32 ySign, bool & _clockwise)
++{
+ 	const float x1 = _vclip[0].x - _vclip[1].x;
+ 	const float y1 = _vclip[0].y - _vclip[1].y;
+ 	const float x2 = _vclip[2].x - _vclip[1].x;
+@@ -54,6 +61,17 @@ bool calcScreenCoordinates(const SPVertex** _vsrc, vertexclip * _vclip, u32 _num
+ 	return true;
+ }
+ 
++static
++bool calcScreenCoordinates(const SPVertex** _vsrc, vertexclip * _vclip, u32 _numVertex, bool & _clockwise)
++{
++	const f32 ySign = GBI.isNegativeY() ? -1.0f : 1.0f;
++	const f32 yScaleSigned = gSP.viewport.vscale[1] * ySign;
++	for (u32 i = 0; i < _numVertex; ++i)
++		projectVertex(*_vsrc[i], yScaleSigned, _vclip[i]);
++
++	return testTriangleCull(_vclip, ySign, _clockwise);
++}
++
+ inline
+ void clipTest(vertexclip & _vtx)
+ {
+@@ -73,50 +91,16 @@ void clipTest(vertexclip & _vtx)
+ bool calcScreenCoordinates(const SPVertex * _vsrc, vertexclip * _vclip, size_t _numVertex, bool _cull, bool & _clockwise)
+ {
+ 	const f32 ySign = GBI.isNegativeY() ? -1.0f : 1.0f;
++	const f32 yScaleSigned = gSP.viewport.vscale[1] * ySign;
+ 	for (u32 i = 0; i < _numVertex; ++i) {
+-		const SPVertex & v = _vsrc[i];
+-
+-		if ((v.modify & MODIFY_XY) == 0) {
+-			_vclip[i].x = gSP.viewport.vtrans[0] + (v.x / v.w) * gSP.viewport.vscale[0];
+-			_vclip[i].y = gSP.viewport.vtrans[1] + (v.y / v.w) * gSP.viewport.vscale[1] * ySign;
+-		} else {
+-			_vclip[i].x = v.x;
+-			_vclip[i].y = v.y;
+-		}
+-
+-		if ((v.modify & MODIFY_Z) == 0) {
+-			_vclip[i].z = (gSP.viewport.vtrans[2] + (v.z / v.w) * gSP.viewport.vscale[2]) * 32767.0f;
+-		} else {
+-			_vclip[i].z = v.z * 32767.0f;
+-		}
+-
++		projectVertex(_vsrc[i], yScaleSigned, _vclip[i]);
+ 		clipTest(_vclip[i]);
+ 	}
+ 
+ 	if (!_cull)
+ 		return true;
+ 
+-	// Check culling
+-	const float x1 = _vclip[0].x - _vclip[1].x;
+-	const float y1 = _vclip[0].y - _vclip[1].y;
+-	const float x2 = _vclip[2].x - _vclip[1].x;
+-	const float y2 = _vclip[2].y - _vclip[1].y;
+-
+-	_clockwise = ((x1 * y2 - y1 * x2) * ySign < 0.0f);
+-
+-	const u32 cullMode = (gSP.geometryMode & G_CULL_BOTH);
+-	if (cullMode == G_CULL_BOTH && GBI.isCullBoth()) {
+-		// Cull front and back
+-		return false;
+-	} else if (cullMode == G_CULL_FRONT) {
+-		if (_clockwise) //clockwise, negative
+-			return false;
+-	} else if (cullMode == G_CULL_BACK) {
+-		if (!_clockwise) //counter-clockwise, positive
+-			return false;
+-	}
+-
+-	return true;
++	return testTriangleCull(_vclip, ySign, _clockwise);
+ }
+ 
+ static
+@@ -362,8 +346,20 @@ f32 renderAndDrawTriangles(const SPVertex *_pVertices,
+ 		return 0.0f;
+ 
+ 	f32 maxY = 0.0f;
+-	std::vector<SPVertex> vResult;
+-	vResult.reserve(_numElements * 3);
++	static std::vector<SPVertex> vResult;
++	vResult.clear();
++	if (vResult.capacity() < _numElements * 3)
++		vResult.reserve(_numElements * 3);
++
++	static vertexclip s_screenCache[VERTBUFF_SIZE];
++	static u32 s_screenStamp[VERTBUFF_SIZE];
++	static u32 s_curStamp = 0;
++	if (++s_curStamp == 0) {
++		memset(s_screenStamp, 0, sizeof(s_screenStamp));
++		s_curStamp = 1;
++	}
++	const f32 ySign = GBI.isNegativeY() ? -1.0f : 1.0f;
++	const f32 yScaleSigned = gSP.viewport.vscale[1] * ySign;
+ 
+ 	//Current depth buffer can be null if we are loading from a save state
+ 	const bool needResterise = (depthBufferList().getCurrent() != nullptr &&
+@@ -388,17 +384,45 @@ f32 renderAndDrawTriangles(const SPVertex *_pVertices,
+ 		u32 orbits = 0;
+ 		u32 modify = 0;
+ 		const SPVertex* vsrc[3];
+-		for (u32 j = 0; j < 3; ++j) {
+-			vsrc[j] = _pElements != nullptr ? &_pVertices[_pElements[i + j]] : &_pVertices[i + j];
+-			orbits |= vsrc[j]->clip;
+-			modify |= vsrc[j]->modify & (MODIFY_XY | MODIFY_Z);
++		u16 elemIdx[3] = { 0, 0, 0 };
++		if (_pElements != nullptr) {
++			for (u32 j = 0; j < 3; ++j) {
++				elemIdx[j] = _pElements[i + j];
++				vsrc[j] = &_pVertices[elemIdx[j]];
++				orbits |= vsrc[j]->clip;
++				modify |= vsrc[j]->modify & (MODIFY_XY | MODIFY_Z);
++			}
++		} else {
++			for (u32 j = 0; j < 3; ++j) {
++				vsrc[j] = &_pVertices[i + j];
++				orbits |= vsrc[j]->clip;
++				modify |= vsrc[j]->modify & (MODIFY_XY | MODIFY_Z);
++			}
+ 		}
+ 
+ 		if (orbits == 0) {
+ 			// No clipping is necessary.
+ 			vertexclip vclip[3];
+ 			bool clockwise = true;
+-			if (!calcScreenCoordinates(vsrc, vclip, 3, clockwise)) {
++			if (_pElements != nullptr) {
++				for (u32 j = 0; j < 3; ++j) {
++					const u16 idx = elemIdx[j];
++					if (idx < VERTBUFF_SIZE) {
++						if (s_screenStamp[idx] != s_curStamp) {
++							projectVertex(*vsrc[j], yScaleSigned, s_screenCache[idx]);
++							s_screenStamp[idx] = s_curStamp;
++						}
++						vclip[j] = s_screenCache[idx];
++					} else {
++						projectVertex(*vsrc[j], yScaleSigned, vclip[j]);
++					}
++				}
++				if (!testTriangleCull(vclip, ySign, clockwise)) {
++					_statistics.drawnTris--;
++					_statistics.culledTris++;
++					continue;
++				}
++			} else if (!calcScreenCoordinates(vsrc, vclip, 3, clockwise)) {
+ 				// Culled
+ 				_statistics.drawnTris--;
+ 				_statistics.culledTris++;
+@@ -409,8 +433,8 @@ f32 renderAndDrawTriangles(const SPVertex *_pVertices,
+ 			for (u32 k = 0; k < 3; ++k) {
+ 				vResult.push_back(*vsrc[k]);
+ 				SPVertex& v = vResult.back();
+-				v.bc0 = (k % 3 == 0) ? 1.0f : 0.0f;
+-				v.bc1 = (k % 3 == 1) ? 1.0f : 0.0f;
++				v.bc0 = (k == 0) ? 1.0f : 0.0f;
++				v.bc1 = (k == 1) ? 1.0f : 0.0f;
+ 			}
+ 
+ 			if (needResterise)
+@@ -426,8 +450,8 @@ f32 renderAndDrawTriangles(const SPVertex *_pVertices,
+ 			for (u32 k = 0; k < 3; ++k) {
+ 				SPVertex& v = vCopy[k];
+ 				v = *vsrc[k];
+-				v.bc0 = (k % 3 == 0) ? 1.0f : 0.0f;
+-				v.bc1 = (k % 3 == 1) ? 1.0f : 0.0f;
++				v.bc0 = (k == 0) ? 1.0f : 0.0f;
++				v.bc1 = (k == 1) ? 1.0f : 0.0f;
+ 			}
+ 			auto prevNumVtx = vResult.size();
+ 			clipInHomogeneousSpace(vCopy, vResult);
+@@ -438,10 +462,16 @@ f32 renderAndDrawTriangles(const SPVertex *_pVertices,
+ 				continue;
+ 			}
+ 
+-			std::vector<vertexclip> vclip(numVertex);
++			vertexclip vclipStack[32];
++			std::vector<vertexclip> vclipHeap;
++			vertexclip * vclipPtr = vclipStack;
++			if (numVertex > 32) {
++				vclipHeap.resize(numVertex);
++				vclipPtr = vclipHeap.data();
++			}
+ 			const bool cull = ((orbits & CLIP_W) == 0);
+ 			bool clockwise = true;
+-			if (!calcScreenCoordinates(vResult.data() + prevNumVtx, vclip.data(), numVertex, cull, clockwise)) {
++			if (!calcScreenCoordinates(vResult.data() + prevNumVtx, vclipPtr, numVertex, cull, clockwise)) {
+ 				vResult.resize(prevNumVtx);
+ 				_statistics.drawnTris--;
+ 				_statistics.culledTris++;
+@@ -450,10 +480,10 @@ f32 renderAndDrawTriangles(const SPVertex *_pVertices,
+ 
+ 			if (needResterise) {
+ 				for (size_t l = 0; l < numVertex; l += 3)
+-					rasterise(vclip.data() + l, clockwise);
++					rasterise(vclipPtr + l, clockwise);
+ 			} else {
+-				for (const vertexclip& v : vclip)
+-					maxY = std::max(maxY, v.y);
++				for (size_t l = 0; l < numVertex; ++l)
++					maxY = std::max(maxY, vclipPtr[l].y);
+ 			}
+ 		}
+ 	}
 diff --git a/Makefile b/Makefile
 index 2443f80..9284788 100644
 --- a/Makefile
@@ -100,6 +1555,56 @@ index 24ab06b..bb8b265 100644
  #  define OS_CODE  0x07
  #  ifndef Z_SOLO
  #    if defined(__MWERKS__) && __dest_os != __be_os && __dest_os != __win32_os
+diff --git a/custom/mupen64plus-core/plugin/audio_libretro/audio_backend_libretro.c b/custom/mupen64plus-core/plugin/audio_libretro/audio_backend_libretro.c
+index 15a490f..2c571e5 100644
+--- a/custom/mupen64plus-core/plugin/audio_libretro/audio_backend_libretro.c
++++ b/custom/mupen64plus-core/plugin/audio_libretro/audio_backend_libretro.c
+@@ -275,12 +275,10 @@ static void aiLenChanged(void* user_data, const void* buffer, size_t size)
+    /* Byte swap - handles endianness and channel order from N64 format */
+    for (i = 0; i < size; i += 4)
+    {
+-      p[i ] ^= p[i + 2];
+-      p[i + 2] ^= p[i ];
+-      p[i ] ^= p[i + 2];
+-      p[i + 1] ^= p[i + 3];
+-      p[i + 3] ^= p[i + 1];
+-      p[i + 1] ^= p[i + 3];
++      uint32_t v;
++      memcpy(&v, p + i, sizeof(v));
++      v = (v >> 16) | (v << 16);
++      memcpy(p + i, &v, sizeof(v));
+    }
+ 
+ #ifdef __APPLE__
+diff --git a/libretro-common/glsm/glsm.c b/libretro-common/glsm/glsm.c
+index b3e8c60..b2d0be0 100644
+--- a/libretro-common/glsm/glsm.c
++++ b/libretro-common/glsm/glsm.c
+@@ -2559,7 +2559,7 @@ GLboolean rglUnmapBuffer( 	GLenum target)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUnmapBuffer.\n");
+ #endif
+-#if defined(HAVE_OPENGLES)
++#if defined(HAVE_OPENGLES) && !defined(HAVE_OPENGLES3)
+    return glUnmapBufferOES(target);
+ #else
+    return glUnmapBuffer(target);
+@@ -2714,6 +2714,7 @@ void rglBindVertexArray(GLuint array)
+ #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) && defined(HAVE_OPENGLES3)
+    bindFBO(GL_FRAMEBUFFER);
+    gl_state.bindvertex.array = array;
++   gl_state.index_buffer = 0;
+    glBindVertexArray(array);
+ #endif
+ }
+@@ -3101,6 +3102,7 @@ static void glsm_state_bind(void)
+    if (gl_state.bindvertex.array != 0) {
+       glBindVertexArray(gl_state.bindvertex.array);
+       gl_state.array_buffer = 0;
++      gl_state.index_buffer = 0;
+    } else
+ #endif
+    {
 diff --git a/libretro/libretro.c b/libretro/libretro.c
 index 4a9f129..f1a60b3 100644
 --- a/libretro/libretro.c
@@ -146,7 +1651,7 @@ index 4a9f129..f1a60b3 100644
         var.key = CORE_NAME "-aspect";
         var.value = NULL;
 diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.c b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.c
-index 98dea54..439c5d1 100644
+index 98dea54..15955d5 100644
 --- a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.c
 +++ b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.c
 @@ -101,8 +101,13 @@ static const uintptr_t jump_vaddr_reg[32] = {
@@ -175,7 +1680,65 @@ index 98dea54..439c5d1 100644
      // Don't rely on GCC's __clear_cache implementation, as it caches
      // icache/dcache cache line sizes, that can vary between cores on
      // big.LITTLE architectures.
-@@ -440,7 +448,7 @@ static void alloc_reg(struct regstat *cur,int i,signed char tr)
+@@ -334,11 +342,30 @@ static void add_literal(uintptr_t addr,uintptr_t val)
+   literalcount++;
+ }
+ 
++static int can_link_branch_arm64(const void *src, const void *target)
++{
++  const u_int *ptr=(const u_int *)src;
++  intptr_t offset=(intptr_t)target-(intptr_t)src;
++  if((*ptr&0xFC000000u)==0x14000000u)
++    return offset>=-134217728LL&&offset<134217728LL;
++  if((*ptr&0xFF000010u)==0x54000000u)
++    return offset>=-1048576LL&&offset<1048576LL;
++  return 0;
++}
++
++static int decode_branch_offset_arm64(u_int insn)
++{
++  if((insn&0xFC000000u)==0x14000000u)
++    return ((signed int)(insn<<6)>>6)<<2;
++  assert((insn&0xFF000010u)==0x54000000u);
++  return ((signed int)(insn<<8)>>13)<<2;
++}
++
+ static void *add_pointer(void *src, void* addr)
+ {
+-  int *ptr=(int*)src;
+-  assert((*ptr&0xFC000000)==0x14000000); //b
+-  int offset=((signed int)(*ptr<<6)>>6)<<2;
++  u_int *ptr=(u_int*)src;
++  assert(((*ptr&0xFC000000u)==0x14000000u)||((*ptr&0xFF000010u)==0x54000000u)); //b or b.cond
++  int offset=decode_branch_offset_arm64(*ptr);
+   int *ptr2=(int*)((intptr_t)ptr+offset);
+   assert((ptr2[0]&0xFFE00000)==0x52A00000); //movz
+   assert((ptr2[1]&0xFFE00000)==0x72800000); //movk
+@@ -354,8 +381,8 @@ static void *kill_pointer(void *stub)
+   int *ptr=(int *)((intptr_t)stub+8);
+   assert((*ptr&0x9f000000)==0x10000000); //adr
+   int offset=(((signed int)(*ptr<<8)>>13)<<2)|((*ptr>>29)&0x3);
+-  int *i_ptr=(int*)((intptr_t)ptr+offset);
+-  assert((*i_ptr&0xfc000000)==0x14000000); //b
++  u_int *i_ptr=(u_int*)((intptr_t)ptr+offset);
++  assert(((*i_ptr&0xfc000000u)==0x14000000u)||((*i_ptr&0xff000010u)==0x54000000u)); //b or b.cond
+   set_jump_target((intptr_t)i_ptr,(intptr_t)stub);
+   
+   intptr_t ptr_rx=((intptr_t)i_ptr-(intptr_t)base_addr)+(intptr_t)base_addr_rx;
+@@ -368,9 +395,9 @@ static intptr_t get_pointer(void *stub)
+   int *ptr=(int *)((intptr_t)stub+8);
+   assert((*ptr&0x9f000000)==0x10000000); //adr
+   int offset=(((signed int)(*ptr<<8)>>13)<<2)|((*ptr>>29)&0x3);
+-  int *i_ptr=(int*)((intptr_t)ptr+offset);
+-  assert((*i_ptr&0xfc000000)==0x14000000); //b
+-  return (intptr_t)i_ptr+(((signed int)(*i_ptr<<6)>>6)<<2);
++  u_int *i_ptr=(u_int*)((intptr_t)ptr+offset);
++  assert(((*i_ptr&0xfc000000u)==0x14000000u)||((*i_ptr&0xff000010u)==0x54000000u)); //b or b.cond
++  return (intptr_t)i_ptr+decode_branch_offset_arm64(*i_ptr);
+ }
+ 
+ /* Register allocation */
+@@ -440,7 +467,7 @@ static void alloc_reg(struct regstat *cur,int i,signed char tr)
    // registers that have not been used recently.
    if(i>0) {
      for(hr=0;hr<HOST_REGS;hr++) {
@@ -184,7 +1747,7 @@ index 98dea54..439c5d1 100644
          if(regs[i-1].regmap[hr]!=rs1[i-1]&&regs[i-1].regmap[hr]!=rs2[i-1]&&regs[i-1].regmap[hr]!=rt1[i-1]&&regs[i-1].regmap[hr]!=rt2[i-1]) {
            cur->regmap[hr]=tr;
            cur->dirty&=~(1<<hr);
-@@ -452,7 +460,7 @@ static void alloc_reg(struct regstat *cur,int i,signed char tr)
+@@ -452,7 +479,7 @@ static void alloc_reg(struct regstat *cur,int i,signed char tr)
    }
    // Try to allocate any available register
    for(hr=0;hr<HOST_REGS;hr++) {
@@ -193,7 +1756,7 @@ index 98dea54..439c5d1 100644
        cur->regmap[hr]=tr;
        cur->dirty&=~(1<<hr);
        cur->isconst&=~(1<<hr);
-@@ -604,7 +612,7 @@ static void alloc_reg64(struct regstat *cur,int i,signed char tr)
+@@ -604,7 +631,7 @@ static void alloc_reg64(struct regstat *cur,int i,signed char tr)
    // registers that have not been used recently.
    if(i>0) {
      for(hr=0;hr<HOST_REGS;hr++) {
@@ -202,7 +1765,7 @@ index 98dea54..439c5d1 100644
          if(regs[i-1].regmap[hr]!=rs1[i-1]&&regs[i-1].regmap[hr]!=rs2[i-1]&&regs[i-1].regmap[hr]!=rt1[i-1]&&regs[i-1].regmap[hr]!=rt2[i-1]) {
            cur->regmap[hr]=tr|64;
            cur->dirty&=~(1<<hr);
-@@ -616,7 +624,7 @@ static void alloc_reg64(struct regstat *cur,int i,signed char tr)
+@@ -616,7 +643,7 @@ static void alloc_reg64(struct regstat *cur,int i,signed char tr)
    }
    // Try to allocate any available register
    for(hr=0;hr<HOST_REGS;hr++) {
@@ -211,7 +1774,7 @@ index 98dea54..439c5d1 100644
        cur->regmap[hr]=tr|64;
        cur->dirty&=~(1<<hr);
        cur->isconst&=~(1<<hr);
-@@ -715,12 +723,12 @@ static void alloc_reg_temp(struct regstat *cur,int i,signed char tr)
+@@ -715,12 +742,12 @@ static void alloc_reg_temp(struct regstat *cur,int i,signed char tr)
    // see if it's already allocated
    for(hr=0;hr<HOST_REGS;hr++)
    {
@@ -226,7 +1789,7 @@ index 98dea54..439c5d1 100644
        cur->regmap[hr]=tr;
        cur->dirty&=~(1<<hr);
        cur->isconst&=~(1<<hr);
-@@ -834,7 +842,7 @@ static void alloc_arm64_reg(struct regstat *cur,int i,signed char tr,int hr)
+@@ -834,7 +861,7 @@ static void alloc_arm64_reg(struct regstat *cur,int i,signed char tr,int hr)
    // see if it's already allocated (and dealloc it)
    for(n=0;n<HOST_REGS;n++)
    {
@@ -235,7 +1798,7 @@ index 98dea54..439c5d1 100644
        dirty=(cur->dirty>>n)&1;
        cur->regmap[n]=-1;
      }
-@@ -954,8 +962,8 @@ static u_int genjmp(intptr_t addr)
+@@ -954,8 +981,8 @@ static u_int genjmp(intptr_t addr)
    intptr_t offset=addr-out_rx;
    if(offset<-134217728LL||offset>=134217728LL)
    {
@@ -246,7 +1809,94 @@ index 98dea54..439c5d1 100644
      {
        if(addr==jump_table_symbols[n])
        {
-@@ -4562,8 +4570,8 @@ static void do_miniht_jump(int rs,int rh,int ht) {
+@@ -2835,6 +2862,22 @@ static void emit_fcvt_s_d(int rs,int rd)
+   output_w32(0x1e624000|rs<<5|rd);
+ }
+ 
++static void emit_frinti_s(int rs,int rd)
++{
++  assert(rs==31);
++  assert(rd==31);
++  assem_debug("frinti s%d,s%d",rd,rs);
++  output_w32(0x1e27c000|rs<<5|rd);
++}
++
++static void emit_frinti_d(int rs,int rd)
++{
++  assert(rs==31);
++  assert(rd==31);
++  assem_debug("frinti d%d,d%d",rd,rs);
++  output_w32(0x1e67c000|rs<<5|rd);
++}
++
+ static void emit_fcvtns_l_s(int rs,int rd)
+ {
+   //float -> int64_t round toward nearest
+@@ -3563,12 +3606,26 @@ static void fconv_assemble_arm64(int i,struct regstat *i_regs)
+ #ifndef INTERPRET_FCONV
+   /*Single-precision to Integer*/
+ 
+-  //TOBEDONE
+-  //if(opcode2[i]==0x10&&(source[i]&0x3f)==0x24) { //cvt_w_s
+-  //}
++  if(opcode2[i]==0x10&&(source[i]&0x3f)==0x24) { //cvt_w_s
++    emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_simple[(source[i]>>11)&0x1f],temp);
++    emit_flds(temp,31);
++    emit_frinti_s(31,31);
++    emit_fcvtzs_w_s(31,HOST_TEMPREG);
++    if(((source[i]>>11)&0x1f)!=((source[i]>>6)&0x1f))
++      emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_simple[(source[i]>>6)&0x1f],temp);
++    emit_writeword_indexed(HOST_TEMPREG,0,temp);
++    return;
++  }
+ 
+-  //if(opcode2[i]==0x10&&(source[i]&0x3f)==0x25) { //cvt_l_s
+-  //}
++  if(opcode2[i]==0x10&&(source[i]&0x3f)==0x25) { //cvt_l_s
++    emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_simple[(source[i]>>11)&0x1f],temp);
++    emit_flds(temp,31);
++    emit_frinti_s(31,31);
++    emit_fcvtzs_l_s(31,HOST_TEMPREG);
++    emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_double[(source[i]>>6)&0x1f],temp);
++    emit_writedword_indexed(HOST_TEMPREG,0,temp);
++    return;
++  }
+ 
+   if(opcode2[i]==0x10&&(source[i]&0x3f)==0x08) { //round_l_s
+     emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_simple[(source[i]>>11)&0x1f],temp);
+@@ -3641,12 +3698,26 @@ static void fconv_assemble_arm64(int i,struct regstat *i_regs)
+ 
+   /*Double-precision to Integer*/
+ 
+-  //TOBEDONE
+-  //if(opcode2[i]==0x11&&(source[i]&0x3f)==0x24) { //cvt_w_d
+-  //}
++  if(opcode2[i]==0x11&&(source[i]&0x3f)==0x24) { //cvt_w_d
++    emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_double[(source[i]>>11)&0x1f],temp);
++    emit_fldd(temp,31);
++    emit_frinti_d(31,31);
++    emit_fcvtzs_w_d(31,HOST_TEMPREG);
++    emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_simple[(source[i]>>6)&0x1f],temp);
++    emit_writeword_indexed(HOST_TEMPREG,0,temp);
++    return;
++  }
+ 
+-  //if(opcode2[i]==0x11&&(source[i]&0x3f)==0x25) { //cvt_l_d
+-  //}
++  if(opcode2[i]==0x11&&(source[i]&0x3f)==0x25) { //cvt_l_d
++    emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_double[(source[i]>>11)&0x1f],temp);
++    emit_fldd(temp,31);
++    emit_frinti_d(31,31);
++    emit_fcvtzs_l_d(31,HOST_TEMPREG);
++    if(((source[i]>>11)&0x1f)!=((source[i]>>6)&0x1f))
++      emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_double[(source[i]>>6)&0x1f],temp);
++    emit_writedword_indexed(HOST_TEMPREG,0,temp);
++    return;
++  }
+ 
+   if(opcode2[i]==0x11&&(source[i]&0x3f)==0x08) { //round_l_d
+     emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_double[(source[i]>>11)&0x1f],temp);
+@@ -4562,8 +4633,8 @@ static void do_miniht_jump(int rs,int rh,int ht) {
    emit_cmp(rh,rs);
    intptr_t jaddr=(intptr_t)out;
    emit_jeq(0);
@@ -257,7 +1907,7 @@ index 98dea54..439c5d1 100644
      emit_mov(rs,0);
      rs=0;
    }
-@@ -4595,19 +4603,15 @@ static void do_clear_cache(void)
+@@ -4595,19 +4666,15 @@ static void do_clear_cache(void)
        uintptr_t start,end;
        for(j=0;j<32;j++)
        {
@@ -284,7 +1934,7 @@ index 98dea54..439c5d1 100644
          }
        }
        needs_clear_cache[i]=0;
-@@ -4656,8 +4660,8 @@ static void arch_init(void) {
+@@ -4656,8 +4723,8 @@ static void arch_init(void) {
      if(offset>=-134217728LL&&offset<134217728LL) {
        *ptr4=0x14000000|((offset>>2)&0x3ffffff); // direct branch
      }else{
@@ -295,7 +1945,7 @@ index 98dea54..439c5d1 100644
      }
      ptr2++;
      *ptr2=*ptr;
-@@ -4666,5 +4670,5 @@ static void arch_init(void) {
+@@ -4666,5 +4733,5 @@ static void arch_init(void) {
      ptr3+=2;
    }
  
@@ -714,7 +2364,7 @@ index c4e340d..9e2fffa 100644
 \ No newline at end of file
 +END_SECTION
 diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
-index 1e8f261..2fc4b9a 100644
+index 1e8f261..a3eb930 100644
 --- a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
 +++ b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
 @@ -86,6 +86,86 @@ void recomp_dbg_block(int addr);
@@ -1010,7 +2660,29 @@ index 1e8f261..2fc4b9a 100644
        if(((cur->regmap[hr]&63)!=rs1[i])&&((cur->regmap[hr]&63)!=rs2[i])&&
           ((cur->regmap[hr]&63)!=rt1[i])&&((cur->regmap[hr]&63)!=rt2[i]))
        {
-@@ -3798,7 +3879,7 @@ static void wb_invalidate(signed char pre[],signed char entry[],uint64_t dirty,u
+@@ -2611,9 +2692,7 @@ void *dynamic_linker(void * src, u_int vaddr)
+   if(head!=NULL){
+     void* src_rw=(void*)(((intptr_t)src-(intptr_t)base_addr_rx)+(intptr_t)base_addr);
+ #if NEW_DYNAREC == NEW_DYNAREC_ARM64
+-    //TODO: Avoid disabling link between blocks for conditional branches
+-    int *ptr=(int*)src_rw;
+-    if((*ptr&0xfc000000)==0x14000000) { //b
++    if(can_link_branch_arm64(src_rw,head->addr)) {
+       add_link(vaddr, add_pointer(src_rw,head->addr));
+     }
+ #else
+@@ -2669,9 +2748,7 @@ void *dynamic_linker_ds(void * src, u_int vaddr)
+   if(head!=NULL){
+     void* src_rw=(void*)(((intptr_t)src-(intptr_t)base_addr_rx)+(intptr_t)base_addr);
+ #if NEW_DYNAREC == NEW_DYNAREC_ARM64
+-    //TODO: Avoid disabling link between blocks for conditional branches
+-    int *ptr=(int*)src_rw;
+-    if((*ptr&0xfc000000)==0x14000000) { //b
++    if(can_link_branch_arm64(src_rw,head->addr)) {
+       add_link(vaddr, add_pointer(src_rw,head->addr));
+     }
+ #else
+@@ -3798,7 +3875,7 @@ static void wb_invalidate(signed char pre[],signed char entry[],uint64_t dirty,u
  {
    int hr;
    for(hr=0;hr<HOST_REGS;hr++) {
@@ -1019,7 +2691,7 @@ index 1e8f261..2fc4b9a 100644
        if(pre[hr]!=entry[hr]) {
          if(pre[hr]>=0) {
            if((dirty>>hr)&1) {
-@@ -3824,7 +3905,7 @@ static void wb_invalidate(signed char pre[],signed char entry[],uint64_t dirty,u
+@@ -3824,7 +3901,7 @@ static void wb_invalidate(signed char pre[],signed char entry[],uint64_t dirty,u
    }
    // Move from one register to another (no writeback)
    for(hr=0;hr<HOST_REGS;hr++) {
@@ -1028,7 +2700,7 @@ index 1e8f261..2fc4b9a 100644
        if(pre[hr]!=entry[hr]) {
          if(pre[hr]>=0&&(pre[hr]&63)<TEMPREG) {
            int nr;
-@@ -3846,7 +3927,7 @@ static void wb_dirtys(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty)
+@@ -3846,7 +3923,7 @@ static void wb_dirtys(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty)
  {
    int hr;
    for(hr=0;hr<HOST_REGS;hr++) {
@@ -1037,7 +2709,7 @@ index 1e8f261..2fc4b9a 100644
        if(((i_regmap[hr]&63)>0)&&((i_regmap[hr]&63)<CSREG)) {
          if((i_dirty>>hr)&1) {
            if(i_regmap[hr]<64) {
-@@ -3878,7 +3959,7 @@ static void wb_needed_dirtys(signed char i_regmap[],uint64_t i_is32,uint64_t i_d
+@@ -3878,7 +3955,7 @@ static void wb_needed_dirtys(signed char i_regmap[],uint64_t i_is32,uint64_t i_d
    int hr;
    int t=(addr-start)>>2;
    for(hr=0;hr<HOST_REGS;hr++) {
@@ -1046,7 +2718,7 @@ index 1e8f261..2fc4b9a 100644
        if(((i_regmap[hr]&63)>0)&&((i_regmap[hr]&63)<CSREG)) {
          if(i_regmap[hr]==regs[t].regmap_entry[hr] && ((regs[t].dirty>>hr)&1) && !(((i_is32&~regs[t].was32&~unneeded_reg_upper[t])>>(i_regmap[hr]&63))&1)) {
            if((i_dirty>>hr)&1) {
-@@ -3915,7 +3996,7 @@ static void wb_sx(signed char pre[],signed char entry[],uint64_t dirty,uint64_t
+@@ -3915,7 +3992,7 @@ static void wb_sx(signed char pre[],signed char entry[],uint64_t dirty,uint64_t
    if(is32_pre==is32) return;
    int hr,reg;
    for(hr=0;hr<HOST_REGS;hr++) {
@@ -1055,7 +2727,7 @@ index 1e8f261..2fc4b9a 100644
        //if(pre[hr]==entry[hr]) {
          if((reg=pre[hr])>=0) {
            if((dirty>>hr)&1) {
-@@ -3935,7 +4016,7 @@ static void wb_valid(signed char pre[],signed char entry[],u_int dirty_pre,u_int
+@@ -3935,7 +4012,7 @@ static void wb_valid(signed char pre[],signed char entry[],u_int dirty_pre,u_int
    //if(dirty_pre==dirty) return;
    int hr,reg;
    for(hr=0;hr<HOST_REGS;hr++) {
@@ -1064,7 +2736,7 @@ index 1e8f261..2fc4b9a 100644
        reg=pre[hr];
        if(((~u)>>(reg&63))&1) {
          if(((reg&63)>0)&&((reg&63)<CSREG)) {
-@@ -3962,7 +4043,7 @@ static void wb_register(signed char r,signed char regmap[],uint64_t dirty,uint64
+@@ -3962,7 +4039,7 @@ static void wb_register(signed char r,signed char regmap[],uint64_t dirty,uint64
  {
    int hr;
    for(hr=0;hr<HOST_REGS;hr++) {
@@ -1073,7 +2745,7 @@ index 1e8f261..2fc4b9a 100644
        if((regmap[hr]&63)==r) {
          if((dirty>>hr)&1) {
            if(regmap[hr]<64) {
-@@ -3988,7 +4069,7 @@ static void store_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirt
+@@ -3988,7 +4065,7 @@ static void store_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirt
      int t=(addr-start)>>2;
      int hr;
      for(hr=0;hr<HOST_REGS;hr++) {
@@ -1082,7 +2754,7 @@ index 1e8f261..2fc4b9a 100644
          if(((i_regmap[hr]&63)>0)&&((i_regmap[hr]&63)<CSREG)) {
            if(i_regmap[hr]!=regs[t].regmap_entry[hr] || !((regs[t].dirty>>hr)&1) || (((i_is32&~regs[t].was32&~unneeded_reg_upper[t])>>(i_regmap[hr]&63))&1)) {
              if((i_dirty>>hr)&1) {
-@@ -4040,7 +4121,7 @@ static void load_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty
+@@ -4040,7 +4117,7 @@ static void load_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty
      }
      // Load 32-bit regs
      for(hr=0;hr<HOST_REGS;hr++) {
@@ -1091,7 +2763,7 @@ index 1e8f261..2fc4b9a 100644
          #ifdef DESTRUCTIVE_WRITEBACK
          if(i_regmap[hr]!=regs[t].regmap_entry[hr] || ( !((regs[t].dirty>>hr)&1) && ((i_dirty>>hr)&1) && (((i_is32&~unneeded_reg_upper[t])>>i_regmap[hr])&1) ) || (((i_is32&~regs[t].was32&~unneeded_reg_upper[t])>>(i_regmap[hr]&63))&1)) {
          #else
-@@ -4058,7 +4139,7 @@ static void load_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty
+@@ -4058,7 +4135,7 @@ static void load_regs_bt(signed char i_regmap[],uint64_t i_is32,uint64_t i_dirty
      }
      //Load 64-bit regs
      for(hr=0;hr<HOST_REGS;hr++) {
@@ -1100,7 +2772,7 @@ index 1e8f261..2fc4b9a 100644
          if(i_regmap[hr]!=regs[t].regmap_entry[hr]) {
            assert(regs[t].regmap_entry[hr]!=64);
            if((i_is32>>(regs[t].regmap_entry[hr]&63))&1) {
-@@ -4099,7 +4180,7 @@ static void load_regs(signed char entry[],signed char regmap[],int is32,int rs1,
+@@ -4099,7 +4176,7 @@ static void load_regs(signed char entry[],signed char regmap[],int is32,int rs1,
    int hr;
    // Load 32-bit regs
    for(hr=0;hr<HOST_REGS;hr++) {
@@ -1109,7 +2781,7 @@ index 1e8f261..2fc4b9a 100644
        if(entry[hr]!=regmap[hr]) {
          if(regmap[hr]==rs1||regmap[hr]==rs2)
          {
-@@ -4116,7 +4197,7 @@ static void load_regs(signed char entry[],signed char regmap[],int is32,int rs1,
+@@ -4116,7 +4193,7 @@ static void load_regs(signed char entry[],signed char regmap[],int is32,int rs1,
    }
    //Load 64-bit regs
    for(hr=0;hr<HOST_REGS;hr++) {
@@ -1118,7 +2790,7 @@ index 1e8f261..2fc4b9a 100644
        if(entry[hr]!=regmap[hr]) {
          if(regmap[hr]-64==rs1||regmap[hr]-64==rs2)
          {
-@@ -4144,7 +4225,7 @@ static void load_consts(signed char pre[],signed char regmap[],int is32,int i)
+@@ -4144,7 +4221,7 @@ static void load_consts(signed char pre[],signed char regmap[],int is32,int i)
    int hr;
    // Load 32-bit regs
    for(hr=0;hr<HOST_REGS;hr++) {
@@ -1127,7 +2799,7 @@ index 1e8f261..2fc4b9a 100644
        //if(entry[hr]!=regmap[hr]) {
        if(i==0||!((regs[i-1].isconst>>hr)&1)||pre[hr]!=regmap[hr]||bt[i]) {
          if(((regs[i].isconst>>hr)&1)&&regmap[hr]<64&&regmap[hr]>0) {
-@@ -4163,7 +4244,7 @@ static void load_consts(signed char pre[],signed char regmap[],int is32,int i)
+@@ -4163,7 +4240,7 @@ static void load_consts(signed char pre[],signed char regmap[],int is32,int i)
    }
    // Load 64-bit regs
    for(hr=0;hr<HOST_REGS;hr++) {
@@ -1136,7 +2808,7 @@ index 1e8f261..2fc4b9a 100644
        //if(entry[hr]!=regmap[hr]) {
        if(i==0||!((regs[i-1].isconst>>hr)&1)||pre[hr]!=regmap[hr]||bt[i]) {
          if(((regs[i].isconst>>hr)&1)&&regmap[hr]>64) {
-@@ -4195,7 +4276,7 @@ static void load_all_consts(signed char regmap[],int is32,u_int dirty,u_int isco
+@@ -4195,7 +4272,7 @@ static void load_all_consts(signed char regmap[],int is32,u_int dirty,u_int isco
    int hr;
    // Load 32-bit regs
    for(hr=0;hr<HOST_REGS;hr++) {
@@ -1145,7 +2817,7 @@ index 1e8f261..2fc4b9a 100644
        if(((isconst>>hr)&1)&&regmap[hr]<64&&regmap[hr]>0) {
          int value=constmap[i][hr];
          if(value==0) {
-@@ -4209,7 +4290,7 @@ static void load_all_consts(signed char regmap[],int is32,u_int dirty,u_int isco
+@@ -4209,7 +4286,7 @@ static void load_all_consts(signed char regmap[],int is32,u_int dirty,u_int isco
    }
    // Load 64-bit regs
    for(hr=0;hr<HOST_REGS;hr++) {
@@ -1154,7 +2826,7 @@ index 1e8f261..2fc4b9a 100644
        if(((isconst>>hr)&1)&&regmap[hr]>64) {
          if((is32>>(regmap[hr]&63))&1) {
            int lr=get_reg(regmap,regmap[hr]-64);
-@@ -4236,7 +4317,7 @@ static void load_all_regs(signed char i_regmap[])
+@@ -4236,7 +4313,7 @@ static void load_all_regs(signed char i_regmap[])
  {
    int hr;
    for(hr=0;hr<HOST_REGS;hr++) {
@@ -1163,7 +2835,7 @@ index 1e8f261..2fc4b9a 100644
        if(i_regmap[hr]==0) {
          emit_zeroreg(hr);
        }
-@@ -4254,7 +4335,7 @@ static void load_needed_regs(signed char i_regmap[],signed char next_regmap[])
+@@ -4254,7 +4331,7 @@ static void load_needed_regs(signed char i_regmap[],signed char next_regmap[])
  {
    int hr;
    for(hr=0;hr<HOST_REGS;hr++) {
@@ -1172,7 +2844,7 @@ index 1e8f261..2fc4b9a 100644
        if(get_reg(next_regmap,i_regmap[hr])>=0) {
          if(i_regmap[hr]==0) {
            emit_zeroreg(hr);
-@@ -4318,7 +4399,7 @@ static void loop_preload(signed char pre[],signed char entry[])
+@@ -4318,7 +4395,7 @@ static void loop_preload(signed char pre[],signed char entry[])
  {
    int hr;
    for(hr=0;hr<HOST_REGS;hr++) {
@@ -1181,7 +2853,7 @@ index 1e8f261..2fc4b9a 100644
        if(pre[hr]!=entry[hr]) {
          if(entry[hr]>=0) {
            if(get_reg(pre,entry[hr])<0) {
-@@ -4642,7 +4723,7 @@ static void do_ccstub(int n)
+@@ -4642,7 +4719,7 @@ static void do_ccstub(int n)
        int addr=0,alt=0,ntaddr=0;
        while(hr<HOST_REGS)
        {
@@ -1190,7 +2862,7 @@ index 1e8f261..2fc4b9a 100644
             (branch_regs[i].regmap[hr]&63)!=rs1[i] &&
             (branch_regs[i].regmap[hr]&63)!=rs2[i] )
          {
-@@ -4652,7 +4733,7 @@ static void do_ccstub(int n)
+@@ -4652,7 +4729,7 @@ static void do_ccstub(int n)
        }
        while(hr<HOST_REGS)
        {
@@ -1199,7 +2871,7 @@ index 1e8f261..2fc4b9a 100644
             (branch_regs[i].regmap[hr]&63)!=rs1[i] &&
             (branch_regs[i].regmap[hr]&63)!=rs2[i] )
          {
-@@ -4664,7 +4745,7 @@ static void do_ccstub(int n)
+@@ -4664,7 +4741,7 @@ static void do_ccstub(int n)
        {
          while(hr<HOST_REGS)
          {
@@ -1208,7 +2880,7 @@ index 1e8f261..2fc4b9a 100644
               (branch_regs[i].regmap[hr]&63)!=rs1[i] &&
               (branch_regs[i].regmap[hr]&63)!=rs2[i] )
            {
-@@ -4809,8 +4890,8 @@ static void do_ccstub(int n)
+@@ -4809,8 +4886,8 @@ static void do_ccstub(int n)
          r=get_reg(branch_regs[i].regmap,RTEMP);
        }
  #if NEW_DYNAREC==NEW_DYNAREC_ARM64
@@ -1219,7 +2891,7 @@ index 1e8f261..2fc4b9a 100644
          emit_mov(r,0);
          r=0;
          stubs[n][2]=jump_vaddr_reg[0];
-@@ -7329,8 +7410,8 @@ static void rjump_assemble(int i,struct regstat *i_regs)
+@@ -7329,8 +7406,8 @@ static void rjump_assemble(int i,struct regstat *i_regs)
    #endif
    {
  #if NEW_DYNAREC==NEW_DYNAREC_ARM64
@@ -1230,7 +2902,7 @@ index 1e8f261..2fc4b9a 100644
      emit_mov(rs,0);
      rs=0;
    }
-@@ -8284,7 +8365,7 @@ static void pagespan_assemble(int i,struct regstat *i_regs)
+@@ -8284,7 +8361,7 @@ static void pagespan_assemble(int i,struct regstat *i_regs)
    else {
      while(hr<HOST_REGS)
      {
@@ -1239,7 +2911,7 @@ index 1e8f261..2fc4b9a 100644
           (i_regs->regmap[hr]&63)!=rs1[i] &&
           (i_regs->regmap[hr]&63)!=rs2[i] )
        {
-@@ -8295,7 +8376,7 @@ static void pagespan_assemble(int i,struct regstat *i_regs)
+@@ -8295,7 +8372,7 @@ static void pagespan_assemble(int i,struct regstat *i_regs)
    }
    while(hr<HOST_REGS)
    {
@@ -1248,7 +2920,7 @@ index 1e8f261..2fc4b9a 100644
         (i_regs->regmap[hr]&63)!=rs1[i] &&
         (i_regs->regmap[hr]&63)!=rs2[i] )
      {
-@@ -8307,7 +8388,7 @@ static void pagespan_assemble(int i,struct regstat *i_regs)
+@@ -8307,7 +8384,7 @@ static void pagespan_assemble(int i,struct regstat *i_regs)
    {
      while(hr<HOST_REGS)
      {
@@ -1257,7 +2929,7 @@ index 1e8f261..2fc4b9a 100644
           (i_regs->regmap[hr]&63)!=rs1[i] &&
           (i_regs->regmap[hr]&63)!=rs2[i] )
        {
-@@ -8690,8 +8771,8 @@ static void pagespan_ds(void)
+@@ -8690,8 +8767,8 @@ static void pagespan_ds(void)
    emit_jeq(0);
    store_regs_bt(regs[0].regmap,regs[0].is32,regs[0].dirty,-1);
  #if NEW_DYNAREC==NEW_DYNAREC_ARM64
@@ -1268,7 +2940,7 @@ index 1e8f261..2fc4b9a 100644
      emit_mov(btaddr,0);
      btaddr=0;
    }
-@@ -8709,14 +8790,21 @@ ALIGN(4096, char jit_memory[33554432]) __attribute__((section(".text")));
+@@ -8709,14 +8786,21 @@ ALIGN(4096, char jit_memory[33554432]) __attribute__((section(".text")));
  void new_dynarec_init(void)
  {
    DebugMessage(M64MSG_INFO, "Init new dynarec");
@@ -1291,7 +2963,7 @@ index 1e8f261..2fc4b9a 100644
  
  #define FIXED_CACHE_ADDR 1    // Put the dynarec cache at extra_memory address
  #define DYNAMIC_CACHE_ADDR 2  // Put the dynarec cache at random address
-@@ -8839,7 +8927,7 @@ void new_dynarec_cleanup(void)
+@@ -8839,7 +8923,7 @@ void new_dynarec_cleanup(void)
    for(n=0;n<4096;n++) ll_clear(jump_out+n);
    for(n=0;n<4096;n++) ll_clear(jump_dirty+n);
    assert(copy_size==0);
@@ -1300,7 +2972,7 @@ index 1e8f261..2fc4b9a 100644
    #if defined(WIN32)
      VirtualFree(base_addr, 0, MEM_RELEASE);
    #elif NEW_DYNAREC == NEW_DYNAREC_ARM64 && CACHE_ADDR!=FIXED_CACHE_ADDR
-@@ -10446,7 +10534,7 @@ int new_recompile_block(int addr)
+@@ -10446,7 +10530,7 @@ int new_recompile_block(int addr)
        memcpy(constmap[i],current.constmap,sizeof(current.constmap));
      }
      for(hr=0;hr<HOST_REGS;hr++) {
@@ -1309,7 +2981,7 @@ index 1e8f261..2fc4b9a 100644
          if(regmap_pre[i][hr]!=regs[i].regmap[hr]) {
            regs[i].wasconst&=~(1<<hr);
          }
-@@ -11000,7 +11088,7 @@ int new_recompile_block(int addr)
+@@ -11000,7 +11084,7 @@ int new_recompile_block(int addr)
        // Non branch or undetermined branch target
        for(hr=0;hr<HOST_REGS;hr++)
        {
@@ -1318,7 +2990,7 @@ index 1e8f261..2fc4b9a 100644
            if(regs[i].regmap[hr]>64) {
              if(!((regs[i].dirty>>hr)&1))
                f_regmap[hr]=regs[i].regmap[hr];
-@@ -11155,7 +11243,7 @@ int new_recompile_block(int addr)
+@@ -11155,7 +11239,7 @@ int new_recompile_block(int addr)
        if(itype[i]==LOAD||itype[i]==LOADLR||
           itype[i]==STORE||itype[i]==STORELR||itype[i]==C1LS) {
          for(hr=0;hr<HOST_REGS;hr++) {
@@ -1327,7 +2999,7 @@ index 1e8f261..2fc4b9a 100644
              end[hr]=i-1;
              for(j=i;j<slen-1;j++) {
                if(regs[j].regmap[hr]>=0) break;
-@@ -11209,7 +11297,7 @@ int new_recompile_block(int addr)
+@@ -11209,7 +11293,7 @@ int new_recompile_block(int addr)
          // Find highest score and allocate that register
          int maxscore=0;
          for(hr=0;hr<HOST_REGS;hr++) {
@@ -1336,6 +3008,17 @@ index 1e8f261..2fc4b9a 100644
              if(score[hr]>score[maxscore]) {
                maxscore=hr;
                //DebugMessage(M64MSG_VERBOSE, "highest score: %d %d (%x->%x)",score[hr],hr,start+i*4,start+end[hr]*4);
+@@ -11811,9 +11895,7 @@ int new_recompile_block(int addr)
+       emit_extjump(link_addr[i][0],link_addr[i][1]);
+ #ifndef DISABLE_BLOCK_LINKING
+ #if NEW_DYNAREC==NEW_DYNAREC_ARM64
+-      //TODO: Avoid disabling link between blocks for conditional branches
+-      u_char *ptr=(u_char *)link_addr[i][0];
+-      if(addr&&((ptr[3]&0xfc)==0x14)) {
++      if(addr&&can_link_branch_arm64((const void *)link_addr[i][0],addr)) {
+ #else
+       if(addr) {
+ #endif
 diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h
 index 44310d7..0bca147 100644
 --- a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.h
