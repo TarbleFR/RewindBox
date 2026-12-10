@@ -10,7 +10,7 @@
     "root": "mupen64plus-libretro-nx"
   },
   "patch": "native/mupen64plus-next/arm64-jit-abi.patch",
-  "patchSHA256": "bdc6462f801cfd0f3bb80833c364fa35a237d68c43e5f5bf51136afb76a020dc",
+  "patchSHA256": "ac4494e4dbda86a196dbbd83b0cacfe22f482cf4846cbbe76a51e87babae7441",
   "abiHeader": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
   "abiHeaderSHA256": "84c59f2484336fa3c64bc68b51177211094083fd411f0b488fee6b79bda6bc22",
   "abiHeaderInTree": "rewindbox/RewindBoxLibretroJit.h",
