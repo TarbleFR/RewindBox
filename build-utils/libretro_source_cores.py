@@ -50,6 +50,7 @@ PINS = {
     'mednafen_psx': ROOT / 'native/beetle-psx/source.json',
     'desmume': ROOT / 'native/desmume/source.json',
     'ppsspp': ROOT / 'native/ppsspp/source.json',
+    'mupen64plus_next': ROOT / 'native/mupen64plus-next/source.json',
 }
 BUILDBOT_LINE = 'other cores retain their buildbot identity.'
 

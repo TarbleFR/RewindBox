@@ -265,11 +265,14 @@ def main():
             'FastInterp must default on without locking the user choice')
     require(cores['azahar']['noJit'] == {'citra_use_cpu_jit': 'disabled', 'citra_use_shader_jit': 'disabled'},
             "RewindBox's Azahar build declares both JIT options: forced off without the JIT interface")
-    # RewindBox's DeSmuME (AArch64 JIT) and Beetle PSX (Lightrec) builds: generated code by default with the JIT
-    # interface, an interpreter without it (DeSmuME's cached interpreter, the interpreter's results).
+    # RewindBox's DeSmuME (AArch64 JIT), Mupen64Plus-Next (ARM64 new_dynarec) and Beetle PSX (Lightrec) builds:
+    # generated code by default with the JIT interface, an interpreter without it.
     require(cores['desmume']['noJit'] == {'desmume_cpu_mode': 'cached', 'desmume_jit_block_size': '12'}
             and cores['desmume']['defaults'].get('desmume_cpu_mode') == 'jit',
             "RewindBox's DeSmuME build: JIT by default, the cached interpreter without the JIT interface")
+    require(cores['mupen64plus_next']['noJit'] == {'mupen64plus-cpucore': 'cached_interpreter'}
+            and cores['mupen64plus_next']['defaults'].get('mupen64plus-cpucore') == 'dynamic_recompiler',
+            "RewindBox's Mupen64Plus-Next build: dynarec by default, cached interpreter without the JIT interface")
     for core_id, prefix in (('mednafen_psx_hw', 'beetle_psx_hw'), ('mednafen_psx', 'beetle_psx')):
         require(cores[core_id]['noJit'].get(prefix + '_cpu_dynarec') == 'disabled'
                 and cores[core_id]['defaults'].get(prefix + '_cpu_dynarec') == 'execute',

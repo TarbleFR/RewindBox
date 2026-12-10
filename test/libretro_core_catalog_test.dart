@@ -406,6 +406,8 @@ void main() {
     expect(cores['azahar']!.lockedOptions.containsKey(fast.key), isFalse);
     expect(cores['mupen64plus_next']!.noJitOverrides,
         <String, String>{'mupen64plus-cpucore': 'cached_interpreter'});
+    expect(cores['mupen64plus_next']!.optionDefaults['mupen64plus-cpucore'],
+        'dynamic_recompiler');
     expect(cores['ppsspp']!.noJitOverrides, <String, String>{'ppsspp_cpu_core': 'IR JIT'});
     // RewindBox's DeSmuME and Beetle PSX builds generate code only with the
     // JIT interface, and then by default; without it an interpreter runs

@@ -1,0 +1,37 @@
+# Mupen64Plus-Next (8623e490) : dynarec ARM64 avec l'interface JIT de RewindBox
+
+Cœur libretro [libretro/mupen64plus-libretro-nx@8623e490](https://github.com/libretro/mupen64plus-libretro-nx/tree/8623e490a8773fcb6c10f424cebbdb0ac44e88ea)
+compilé depuis les sources pour iOS ARM64 avec son recompilateur dynamique ARM64 (`new_dynarec`) branché sur
+l'interface JIT versionnée de RewindBox (`packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h`),
+avec **dynarec activé par défaut** lorsque l'arène exécutable est prête et **repli automatique sur l'interpréteur en cache**
+(`cached_interpreter`) dans le cas contraire.
+
+## Ce que la compilation assemble
+
+1. **Sources amont** (`source.json`) : `libretro/mupen64plus-libretro-nx` à la révision épinglée
+   `8623e490a8773fcb6c10f424cebbdb0ac44e88ea`, vérifiée par SHA-256 pour chaque fichier modifié.
+2. **Correctif** `arm64-jit-abi.patch` (10 fichiers), un `git diff` contre l'arbre amont.
+3. **En-tête ABI** hors du correctif, copié par la compilation dans `rewindbox/RewindBoxLibretroJit.h`.
+
+## Modes de CPU
+
+| `mupen64plus-cpucore` | Moteur | Comportement RewindBox |
+|---|---|---|
+| `dynamic_recompiler` | `new_dynarec` ARM64 (arène 32 Mio double-mappée RX/RW) | **Par défaut** si l'interface JIT est installée et l'arène prête |
+| `cached_interpreter` | Interpréteur en cache | **Secours automatique** sans interface JIT ou si l'allocation échoue |
+| `pure_interpreter` | Interpréteur pur | Choix manuel utilisateur |
+
+- Sans interface JIT (ou si l'allocation d'arène échoue), le catalogue impose `cached_interpreter` (`noJitOverrides`) **et** le cœur lui-même rétrograde `EMUMODE_DYNAREC` vers `EMUMODE_INTERPRETER` dans `run_r4300()` avant d'entrer dans `new_dynarec`.
+- Journal au démarrage : `[rb-jit] mupen64plus installed=… wanted=… engine=…` (`dynarec`, `cached_interpreter` ou `pure_interpreter`, plus `fallback=no_jit|arena_alloc` en cas de repli interne).
+- L'option est lue au démarrage du jeu (`update_variables(true)`).
+
+## Ce que change le correctif
+
+| Partie | Changement |
+|---|---|
+| ABI JIT & mémoire (`new_dynarec.c`, `new_dynarec.h`, `r4300_core.h`) | Exporte `rewindbox_libretro_jit_install` (vérifie version 1, `structBytes`, callbacks et capacité ≥ 32 Mio). Alloue un bloc unique de 32 Mio `(rx, rw)` conservé à travers les resets matériels (`new_dynarec_cleanup` ne fait ni `munmap` ni `mprotect`) et réinitialisé dans `retro_deinit()` (`rb_jit_session_reset`) pour éviter toute réutilisation d'arène d'une session précédente. Omet les ~34 Mio statiques de `extra_memory_buffer` en BSS. |
+| Repli sécurisé (`r4300_core.c`, `libretro.c`) | Double ceinture de sécurité : `run_r4300()` vérifie `rb_jit_is_installed()` et `rb_jit_prepare_arena()` avant `new_dynarec_init()`/`new_dyna_start()`, rétrograde proprement en `EMUMODE_INTERPRETER` sinon, et émet `[rb-jit] mupen64plus …`. `mupen64plus-cpucore` vaut `EMUMODE_DYNAREC` par défaut si la variable est absente. Si l'utilisateur avait choisi `parallel` RSP dans une version antérieure, repli propre vers `cxd4` (LLE) ou `hle`. |
+| ABI ARM64 Apple (`assem_arm64.h`, `assem_arm64.c`, `new_dynarec.c`) | Exclut `x18` (registre réservé plateforme Apple) et `x17` (scratch IP1 réservé aux trampolines de table de sauts) de tous les allocateurs (`IS_EXCLUDED_REG`, `CALLER_SAVED_REGS = 0x1ffff`, 27 registres généraux disponibles). Corrige le dépassement de boucle dans `genjmp()` (`sizeof(jump_table_symbols)/sizeof(jump_table_symbols[0])`). |
+| Cache d'instructions RX (`assem_arm64.c`, `new_dynarec.c`) | Route `cache_flush()` vers `g_rb_jit.flush(rx, bytes)` (aucun `mrs ctr_el0`, `dc civac`, `ic ivau` ni `sys_icache_invalidate`). Corrige `do_clear_cache()` (vidage du bit 31 et borne `start + 4096`) et remet `needs_clear_cache` à zéro dans `new_dynarec_init()`. Corrige `arch_init()` pour vider la table de sauts via son adresse **RX** (`base_addr_rx`) au lieu de `__clear_cache(base_addr, …)`. |
+| Assembleur Mach-O (`linkage_arm64.S`) | Adapte symboles (`_`), `.private_extern`, étiquettes locales (`L_D1`, `L_E1`), macro `movl` et chargements GOT (`@GOTPAGE`/`@GOTPAGEOFF`) de `_g_dev` et `_base_addr_rx` pour Clang Darwin ARM64. |
+| Compilation iOS (`Makefile`, `Makefile.common`) | `platform=ios-arm64 REWINDBOX_LIBRETRO_JIT=1` active `WITH_DYNAREC=aarch64` (sans `-DNO_ASM`), corrige `CC`/`CXX`/`CC_AS` avec `IPHONEMINVER=-miphoneos-version-min=14.0`, utilise `strings -a` pour `asm_defines`, désactive `HAVE_PARALLEL_RSP` (qui utilise GNU Lightning LGPL-3.0 et `mprotect PROT_EXEC`, tout en conservant GLideN64, Angrylion, ParaLLEl-RDP, HLE RSP et CXD4 LLE RSP), et n'embarque pas `custom/ios/compat.c`. Licence conservée en **GPLv2**. |

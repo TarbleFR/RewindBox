@@ -112,7 +112,14 @@ GPLv3. Beetle PSX and Beetle PSX HW are built by RewindBox from
 with `native/beetle-psx/lightrec-jit-abi.patch` (Lightrec on the RewindBox JIT
 interface), distributed under GPLv3 with GNU Lightning; Lightrec's source files
 are LGPL-2.1-or-later (SPDX) while its upstream `COPYING` holds the LGPL 2.0
-text, so `LGPL-2.1.txt` is included as well.
+text, so `LGPL-2.1.txt` is included as well. Mupen64Plus-Next is built by
+RewindBox from libretro/mupen64plus-libretro-nx
+`8623e490a8773fcb6c10f424cebbdb0ac44e88ea` with
+`native/mupen64plus-next/arm64-jit-abi.patch` (its ARM64 `new_dynarec` on the
+RewindBox JIT interface, with ParaLLEl-RSP disabled so HLE and CXD4 RSP are
+kept without GNU Lightning); its upstream `LICENSE` text (GPLv2) is identical
+at `12edd2c74a517ff86dfa8cfc71ad75e4c10486d5` and at
+`8623e490a8773fcb6c10f424cebbdb0ac44e88ea`.
 
 `Libretro-native-identity.json` in the IPA records the downloaded archives,
 pre-signing binary hashes, retrieval dates and upstream repositories. The

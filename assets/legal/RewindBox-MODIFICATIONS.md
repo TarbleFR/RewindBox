@@ -22,6 +22,7 @@ describe how to obtain the corresponding source.
 | StikJIT (MPL-2.0 for its own files) | https://github.com/StikDebug/StikJIT.git 1.9.0 at `32287268fa5824f9edce4cb359f5833ce0cf7b00` | Full-width JIT address transport and compatibility changes: `build-utils/patch_stikjit_rpcs3.py`, `build-utils/patch_stikjit_compat.py` |
 | Nestopia (libretro, GPL-2.0-or-later) | https://github.com/libretro/nestopia at `135dfa6dfda5e7603d61e751b9ddd0cc42546bc3` | `native/nestopia` |
 | PPSSPP (libretro, GPL-2.0-or-later) | https://github.com/hrydgard/ppsspp at `30ac244e064748164c2ea4a135a597761aa1ab63` (v2.0) | `native/ppsspp` |
+| Mupen64Plus-Next (libretro, GPL-2.0-or-later) | https://github.com/libretro/mupen64plus-libretro-nx at `8623e490a8773fcb6c10f424cebbdb0ac44e88ea` | `native/mupen64plus-next` |
 
 Engines and libraries not listed here ship unmodified, as their notices in
 this directory state. The revisions above are those of the engines in the
