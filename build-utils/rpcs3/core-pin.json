@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 964,
- "note": "RPCS3 Core 964 = Core 963 + four-axis optimization and visual fidelity fix lot (19 files, no new header) from LiveDebug capture 8a4a426d/seg1 of IPA 909 / Core 963 on GTA V (BLES01807, iPhone 16 Pro Max, A18 Pro). (1) Visual fidelity & TBDR render-pass consolidation: reverts REWINDBOX_DIRECT_COLOR_FEEDBACK_963 (which caused severe 32x32 px TBDR tile-grid skin/face artifacts observed in Clip 5 00:20-00:30 and Clip 10 00:20-00:34) back to exact snapshot_color_feedback() (body byte-identical for the color-feedback harness) with same-draw snapshot reuse across slots, exact per-surface MRT write-reachability rewindbox_color_surface_read_only_964(), iOS fragment-load cyclic barrier skip keeping writable single-sampled color RTTs in COLOR_ATTACHMENT_OPTIMAL (preserving TBDR compression and avoiding spurious post_texture_barrier), and redundant TRANSFER_WRITE upload barrier elision. (2) ZCULL pacing: enables REWINDBOX_ZCULL_COND_PREVIOUS_624 (conservative-visible skip when previous report != 0; value == 0 still waits; no_wait stays gated) whenever zcull_on_demand != disabled and raises critical_age_delay_us from 200 us to 1000 us so IOSZcullEdgeFlush954 submits at natural pass boundaries (4 KiB Sony EDGE alignment kept). (3) Texture validation & epoch horizon: adds 8-lane ARMv8 hardware AES texture hashing (preserving XXH3 texture_hash_hybrid for tests), bypasses 0-hit global_dedup, adds prehash_active guard and raw-PUT zero-validation coalescing, and absorbs already-visible PUT into m_epoch_horizon on put_patched and semaphore_acquire. (4) WFE & thermal governor: makes WFE self-test median/p95 preemption-resilient (fixing one 3.588 ms boot preemption that permanently latched wfe_verdict=2), forbids thermal::event_waits()/event_waits_window() when wfe_verdict == 2 (eliminating 17M+/5s serious no-op spin storms), and caps thermal_state == 2 (serious) at governor tier 2 (reserving tier 3 for critical to avoid W112 -53% UTILITY duty-cycle collapse). No new counter. Request 2 (run 48613633282) fixed REWINDBOX_TARGET_AES __attribute__((noinline)) and <16 B tail coverage in IOSTextureHash.cpp after request 1 (run 48608836026) stopped at the iOS syntax gate. Compilation-only route: Apple host harnesses were not run. Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Not run on an iPhone.",
+ "build": 965,
+ "note": "RPCS3 Core 965 = Core 964 + four-axis optimization lot (18 files, 0 new files) from LiveDebug capture 8a4a426d/seg2 of IPA 910 / Core 964 on GTA V (BLES01807, iPhone 16 Pro Max, A18 Pro; 70 gameplay windows W16-W85 confirmed Core 963 32x32 TBDR tile-grid skin defect 100% fixed, WFEPROBE939 wfe_verdict=1 at 1.333 us, 70/70 thermal fair). (1) TBDR depth-RO pass consolidation & texture/epoch hygiene: adds exact conservative backward NV40 fragment channel-liveness analyse_fragment_texture_used_channels_965() (R[k]<->H[2k/2k+1] aliasing, cc0/cc1, abs_pc IFE/LOOP/REP handling) to skip stencil-write depth-RO breaks in rewindbox_may_sample_stencil_962() whenever channel B (stencil in convert_z24x8_to_rgba8) is unobservable after remap/ALPHAKILL; treats wrap_mode::clamp as edge_clamped matching VKFormats.cpp; elides redundant TRANSFER->TRANSFER post-init barrier in generate_2d_mipmaps_from_images when fully overwritten; coalesces zero-validation semaphore-acquire epochs (fast & waited paths, monotonic m_epoch_gen preserved). (2) ZCULL pass-aware pacing & submitted-query retirement: immediately advances m_sync_tag and falls through to poll/retire ready queries when ios_open_cb_serial(front.query) == 0, and splits critical_age into 200 us (pass closed, zero TBDR split) vs 2000 us (pass open, via VKGSRender::ios_is_renderpass_open()), preserving Sony EDGE 4 KiB lpar_reports alignment. (3) SPU writer_lock & PPU scheduler contention: expands vm::g_locks to a 16-slot single 128 B cache line with monotonic scan HWM and spare-slot guard (>= 2*ppu_threads free) unlocking waiting_suspend944/REAP for passive holders; replaces un-woken grace_window Mach timer sleeps and 20 us spin loops with clock-gated 1.33 us WFE (when wfe_verdict==1 && event_waits()), eliminating ~6x XNU E-core Mach timer overshoot on PPUGRACE664 and wl_store128; pipelines relaxed DMA range-slot scanning with one acquire fence on the >99.9% empty fast path; alternates immediate thread_switch with clock-gated WFE in the >8 us writer-park tail. (4) Thermal governor & P-core protection: adds 6 s post-promotion validation + 2 s self-verifying demotion check (+5% recovery required, else cancel holdoff and re-anchor m_ref_fps) eliminating false-positive scene-drop tier 0 traps, and fixes spu_slot_prefers_ecore XOR mod-6 bug to sequential (thread_id & 0xFFFFu) for exact 3/6 (tier 1) and 5/6 (tier 2) SPU E-core confinement. No new counter. Request 1 (run 48657471880) compiled green. Compilation-only route: Apple host harnesses were not run. Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Not run on an iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -15,41 +15,41 @@
     "Read the declared Core build",
     "Select the retained Core toolchain",
     "Restore compiler objects of the same frozen recipe",
-    "Authenticate the Core 964 source closure and the native dependency",
+    "Authenticate the Core 965 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 964",
-    "Verify the actual binary and write its Core 964 identity",
+    "Compile and link the actual iPhone Core 965",
+    "Verify the actual binary and write its Core 965 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 964 without an application delivery",
+    "Upload the verified Core 965 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Preserve real diagnostics including partial failures"
    ],
-   "source": "069557f1fb33564ec593226fa10bbc283a51821c",
-   "run": 48613633282,
+   "source": "4ac46457a650b55f4b66633b7131c8483ae72387",
+   "run": 48657471880,
    "attempt": 1,
-   "job": 149392421375,
-   "artifact": 16439243279,
-   "name": "RPCS3Core-964-069557f1fb33564ec593226fa10bbc283a51821c",
-   "bytes": 30677075,
-   "sha256": "f90ddf5b266aa39e2f18eb5604d4791b03b5d31f2adc097334b5992574897eae",
-   "expiresAt": "2027-01-09T18:33:35Z"
+   "job": 149549104551,
+   "artifact": 16462529185,
+   "name": "RPCS3Core-965-4ac46457a650b55f4b66633b7131c8483ae72387",
+   "bytes": 30680267,
+   "sha256": "628fec2595505fbbd0c6e0cae759814cc559fa2ac6d2ed4ec2ae33d91942f327",
+   "expiresAt": "2027-01-09T22:20:16Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core964",
-  "dylibBytes": 81330680,
-  "dylibSha256": "7b4ef694bc5065263863a94d29f84438347a7aa4e5736bc09f6a0d01b8838753",
-  "identitySha256": "896c2154f82d8c3fcd9448450ea9296742fbc12e53ccdfbf902efa23e5367b19",
+  "type": "rpcs3-ios-core965",
+  "dylibBytes": 81347408,
+  "dylibSha256": "634ba9159369727d0e6e1cf9c294a8ef9486f36b4596fbb79b6d93fa957802f5",
+  "identitySha256": "42363dea5e6d3f631f0340e188359aa00c1f84179e366c323338fb5f266c869e",
   "proofMember": "core610-proof.json",
-  "proofSha256": "bb096311dd4f1db412adf96095b4c08b805d9dfa30f41c2a9b06d24e6a37f67b",
-  "payloadFingerprint": "b8bed1f36a1e17a20eee1e5705229e7e959c191710716483b7020f21e11989e4"
+  "proofSha256": "5d21d3806fa80ca53b5ab77bb8d5fc8f35c5ee0434927246b2f09f4b3798e410",
+  "payloadFingerprint": "f2a32736c290333c0381b832fc358c12573b59cdfd11de85fa71753f5be54bb3"
  },
  "canonical": {
-  "patchSha256": "2998fc7260a97f560e56634fdff259dc1e7331871c825e5d675cb0a536c4e921",
+  "patchSha256": "156aa6388b3bf0da74a789abbd7409083e9a2ef35dfd2b496cb31b4738d921d2",
   "postimages": 537,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -309,9 +309,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "5b89fb229c416d2b432261cb198b312c82759383",
-  "run": 47889956845,
-  "artifact": 16093111283,
-  "payloadFingerprint": "57a7bf681ea0740a9f9464d13a048d99239a900427112f84c426851e921b988e"
+  "source": "069557f1fb33564ec593226fa10bbc283a51821c",
+  "run": 48613633282,
+  "artifact": 16439243279,
+  "payloadFingerprint": "b8bed1f36a1e17a20eee1e5705229e7e959c191710716483b7020f21e11989e4"
  }
 }
