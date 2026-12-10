@@ -987,6 +987,27 @@ COLLECTIONS = {
                       name='LibretroCores-2d3c5470b754bc2043c931381e4b1341ee2f7290', bytes=56602614,
                       sha256='4df9b357112876c0909b6427887423ddc09f9c8a18bcf39b42a290eb942583ed',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw', 'mupen64plus_next', 'ppsspp')),
+    # Beetle PSX HW lot 30 (Axes 1-4 deep optimization from IPA 910 segment 14 Crash Bandicoot PAL x16 capture,
+    # native/beetle-psx at bb04fcdc0, patch 1e0e31d2) + all 5 other source-built cores preserved byte-identical
+    # to 16445285398 (azahar 806cc3ad..., desmume d466d7e5..., mednafen_psx 0cd5cd95..., mupen64plus_next
+    # bef2a5d0..., ppsspp 66995927...): drops unneeded BLIT_DST from a1r5g5b5_renderable probe (matching
+    # LibretroSession.m:1259), unlocks can_borrow_ring zero-copy on PAL/letterbox cur_disp.x/y >= 0 with signed
+    # RedirectSlot origin_x/y, replaces slot->dithered scaled_framebuffer materialization traps with direct
+    # SpecId 18 resolve_to_scaled_frag_spv + in-place A1R5G5B5->RGBA8 upgrade (3-miss/180-frame cooldown) +
+    # format-preserving GP0(80h) blit, restores hardware MTLLoadActionClear + pass_clear_z_strict on non-black
+    # GP0(02h) clears (with top/left black bar preservation), adds 12 verified slim SPIR-V 1.0 SDR shaders
+    # (fixing lot 29's 1/31->8/255 raw texture scale and feedback_unscaled_sdr mix() semantics; adding lazy
+    # Bilinear/3-Point/5-tap SABR regular + EarlyFragmentTests nodiscard with 4/8bpp word reuse), adds provable
+    # no-op mask_test elision after GP0(02h) clear, clamped-filter HSR promotion/empty skip, vram.h 5-tap SABR &
+    # fast is_transparent, and avoids non-compute fbatlas_pipeline_barrier render-pass splits; 0 compiler warnings
+    # in rhi_lib_vulkan.c/vram.h; mednafen_psx_hw_libretro (65b6e630..., 14 549 608 B, arm64, iOS 14.0.0, 26/26
+    # exports incl. _rewindbox_libretro_jit_install, 0 forbidden imports, +0/-0 undefined symbols); compared
+    # member by member with 16445285398, 248/251 files are byte for byte identical (only mednafen_psx_hw_libretro,
+    # identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ).
+    16459159825: dict(run=48651089513, source='bb04fcdc0b2305d54fa77194048d56a95510e4dd',
+                      name='LibretroCores-bb04fcdc0b2305d54fa77194048d56a95510e4dd', bytes=56618993,
+                      sha256='67d211d9d079332ce0b106832b4a30922437a62757bef4cd05355fdee419fe38',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw', 'mupen64plus_next', 'ppsspp')),
 }
 
 
