@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "d9156f8e6c0dba82e4d9ff91dd9665f4c6032b463b59250863763f23b68f01dd",
+  "packagedFingerprint": "0f1204a33d15a33b316ae61e2b8d5486c14750daa02a60a91b2742a96920b73c",
   "producers": {
     "engine": {
-      "run": 48412363010,
+      "run": 48465057096,
       "attempt": 1,
-      "artifact": 16340135580,
-      "name": "s2arm-engine-framework-97d0204dd0626d6533f29cd90b919752e2e5b9b8",
-      "bytes": 25784177,
-      "sha256": "b57ede774744cba5f9d562afb1f828e959136f778fe481e2941275d4c697d56e",
-      "headSha": "97d0204dd0626d6533f29cd90b919752e2e5b9b8",
+      "artifact": 16364086077,
+      "name": "s2arm-engine-framework-7010bab52c4d0dee9f2d4ed7b76ba9ac921b7847",
+      "bytes": 25782150,
+      "sha256": "34bc7faaa7e1a69cfa29a09baabccc6a84588ea2f9efa07df62772630e5f7fba",
+      "headSha": "7010bab52c4d0dee9f2d4ed7b76ba9ac921b7847",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-08T21:54:36Z",
+      "expiresAt": "2027-01-09T03:43:40Z",
       "members": {
-        "S2ArmEngine.framework.zip": "c67511474cb254083260b502f848c31e938b194ff703a412e6cbf69e68f2fdd3",
-        "NS2Pro.framework.zip": "a4dee581dbcb83a9ad96fb094270f89c20ab361561f3235adb8d04730bc81da2"
+        "S2ArmEngine.framework.zip": "afba2217de19fb78f83842267166dc09f5f55a8ecaa1d0c5ba17f51670bc8482",
+        "NS2Pro.framework.zip": "28ba862670abcae76cae083a3ef2124d20631651f4260cfa1d410db01eda31e2"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "b57ede774744cba5f9d562afb1f828e959136f778fe481e2941275d4c697d56e",
+    "engine": "34bc7faaa7e1a69cfa29a09baabccc6a84588ea2f9efa07df62772630e5f7fba",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "067ed9e07cf4c8d8476237fc1584194ed599a94c40d0d238e35adf364ecec71c",
-      "bytes": 117015816,
-      "fingerprint": "d9156f8e6c0dba82e4d9ff91dd9665f4c6032b463b59250863763f23b68f01dd"
+      "sha256": "096511be9c076e25c71bf9fd78cc1826ad50d4d6d3e669ee05d67b96a11bdb48",
+      "bytes": 117016008,
+      "fingerprint": "0f1204a33d15a33b316ae61e2b8d5486c14750daa02a60a91b2742a96920b73c"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 48412363010,
+      "run": 48465057096,
       "attempt": 1,
-      "head_sha": "97d0204dd0626d6533f29cd90b919752e2e5b9b8",
+      "head_sha": "7010bab52c4d0dee9f2d4ed7b76ba9ac921b7847",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -1702,11 +1702,15 @@
         {
           "name": "0390-fallback-metallib-cleanup-urgent-qos-and-upload-slot-reuse.patch",
           "sha256": "e40263a3dce97d35d2e8c7560187c58d0d039f09b1422bba7aea9462d15f9bfa"
+        },
+        {
+          "name": "0391-shader-qos-unpoison-warm-bg-and-adaptive-acquire-rt.patch",
+          "sha256": "9abf42193475c9bec8334ddf346bb7af4a5bb2a0b3c745148719d4e751089648"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "c67511474cb254083260b502f848c31e938b194ff703a412e6cbf69e68f2fdd3",
-        "NS2Pro.framework.zip": "a4dee581dbcb83a9ad96fb094270f89c20ab361561f3235adb8d04730bc81da2"
+        "S2ArmEngine.framework.zip": "afba2217de19fb78f83842267166dc09f5f55a8ecaa1d0c5ba17f51670bc8482",
+        "NS2Pro.framework.zip": "28ba862670abcae76cae083a3ef2124d20631651f4260cfa1d410db01eda31e2"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
