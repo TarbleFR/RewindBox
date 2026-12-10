@@ -34,6 +34,9 @@ ENGINE_REVIEW = 'docs/evidence/s2arm-engine-declarations-2026-11-11.json'
 LEGAL_ASSETS_REVIEW = 'docs/evidence/legal-assets-declarations-2026-11-12.json'
 LEGAL_ASSET_LINES = (b'    # Notices the Legal and credits dialog opens offline (MeloNX, engines, XeniOS).\n'
                      b'    - assets/legal/engines/\n    - assets/legal/melonx/\n    - assets/legal/xenios/\n',)
+APP_VERSION_REVIEW = 'docs/evidence/version-0-0-12-declarations-2026-12-10.json'
+APP_VERSION_BEFORE = b'version: 0.0.8+480\n'
+APP_VERSION_AFTER = b'version: 0.0.12+480\n'
 ENGINE_PACKAGE = ('packages/s2arm_engine_bridge/pubspec.yaml', 'packages/s2arm_engine_bridge/ios/s2arm_engine_bridge.podspec')
 ENGINE_PODSPEC = ENGINE_PACKAGE[1]
 VENDORED = 'packages/s2arm_engine_bridge/ios/Frameworks/S2ArmPrepare.xcframework'
@@ -60,9 +63,19 @@ def without(data, lines, what):
     return data
 
 
+def legal_assets_pubspec():
+    """pubspec.yaml as the legal assets review left it: before the marketing version bump."""
+    data = (ROOT / 'pubspec.yaml').read_bytes()
+    if (ROOT / APP_VERSION_REVIEW).is_file():
+        if data.count(APP_VERSION_AFTER) != 1:
+            raise AssertionError(f'pubspec.yaml does not carry {APP_VERSION_AFTER!r} exactly once')
+        data = data.replace(APP_VERSION_AFTER, APP_VERSION_BEFORE, 1)
+    return data
+
+
 def engine_pubspec():
     """pubspec.yaml as the engine review left it: the checked-out file without the legal assets lines."""
-    data = (ROOT / 'pubspec.yaml').read_bytes()
+    data = legal_assets_pubspec()
     return without(data, LEGAL_ASSET_LINES, 'legal assets') if (ROOT / LEGAL_ASSETS_REVIEW).is_file() else data
 
 
@@ -144,8 +157,14 @@ class EngineReview(Gate, unittest.TestCase):
             assets = json.loads((ROOT / LEGAL_ASSETS_REVIEW).read_bytes())
             self.assertEqual(assets['baseline_inventory'], ENGINE_REVIEW)
             self.assertEqual(assets['declarations']['pubspec.yaml'],
-                             dict(before=sha(engine_pubspec()), after=sha((ROOT / 'pubspec.yaml').read_bytes())),
-                             'the legal assets review starts where the engine review ended and ends the chain')
+                             dict(before=sha(engine_pubspec()), after=sha(legal_assets_pubspec())),
+                             'the legal assets review starts where the engine review ended')
+        if (ROOT / APP_VERSION_REVIEW).is_file():
+            version = json.loads((ROOT / APP_VERSION_REVIEW).read_bytes())
+            self.assertEqual(version['baseline_inventory'], LEGAL_ASSETS_REVIEW)
+            self.assertEqual(version['declarations']['pubspec.yaml'],
+                             dict(before=sha(legal_assets_pubspec()), after=sha((ROOT / 'pubspec.yaml').read_bytes())),
+                             'the app version review starts where the legal assets review ended and ends the chain')
         for name in ENGINE_PACKAGE:
             self.assertEqual(engine['declarations'][name], dict(before=None, after=sha((ROOT / name).read_bytes())))
         self.assertEqual(engine['pubspec_lock_sha256'], sha((ROOT / 'pubspec.lock').read_bytes()),
@@ -178,16 +197,20 @@ class EngineReview(Gate, unittest.TestCase):
         self.assertNotIn('S2ARM_PROBE', text, 'the probe review is gone from the gate')
 
     def test_pubspec_changed_after_the_engine_review_is_refused(self):
-        # Without the later legal assets review, the engine review's own check refuses a moved pubspec.yaml.
+        # Without the later reviews, the engine review's own check refuses a moved pubspec.yaml.
         self.refused({'pubspec.yaml': engine_pubspec() + b'# changed after the review\n'},
                      'S2Arm engine source/license declaration changed since review: pubspec.yaml',
-                     hidden=[LEGAL_ASSETS_REVIEW])
+                     hidden=[LEGAL_ASSETS_REVIEW, APP_VERSION_REVIEW])
         if (ROOT / LEGAL_ASSETS_REVIEW).is_file():
+            self.refused({'pubspec.yaml': legal_assets_pubspec() + b'# changed after the review\n'},
+                         'Legal assets source/license declaration changed since review: pubspec.yaml',
+                         hidden=[APP_VERSION_REVIEW])
+        if (ROOT / APP_VERSION_REVIEW).is_file():
             self.refused({'pubspec.yaml': (ROOT / 'pubspec.yaml').read_bytes() + b'# changed after the review\n'},
-                         'Legal assets source/license declaration changed since review: pubspec.yaml')
+                         'App version source/license declaration changed since review: pubspec.yaml')
 
     def test_the_engine_review_postimage_is_accepted_without_the_legal_assets_review(self):
-        declarations = self.run_with({'pubspec.yaml': engine_pubspec()}, hidden=[LEGAL_ASSETS_REVIEW])
+        declarations = self.run_with({'pubspec.yaml': engine_pubspec()}, hidden=[LEGAL_ASSETS_REVIEW, APP_VERSION_REVIEW])
         self.assertIsInstance(declarations, dict)
 
     def test_bridge_declarations_changed_after_the_review_are_refused(self):
@@ -242,7 +265,7 @@ class EngineReview(Gate, unittest.TestCase):
 
     def test_the_tree_before_the_engine_review_is_still_accepted(self):
         # The engine review absent and pubspec.yaml without its two lines: the XeniOS playlist review's chain as it was.
-        declarations = self.run_with({'pubspec.yaml': prior_pubspec()}, hidden=[ENGINE_REVIEW, LEGAL_ASSETS_REVIEW])
+        declarations = self.run_with({'pubspec.yaml': prior_pubspec()}, hidden=[ENGINE_REVIEW, LEGAL_ASSETS_REVIEW, APP_VERSION_REVIEW])
         self.assertIsInstance(declarations, dict)
 
 

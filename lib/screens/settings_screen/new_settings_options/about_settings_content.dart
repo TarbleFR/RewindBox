@@ -8,7 +8,6 @@ import 'package:neostation/l10n/fork_about_locale.dart';
 import 'package:neostation/l10n/legal_credits_locale.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:neostation/services/sfx_service.dart';
-import 'package:neostation/data/datasources/sqlite_service.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'settings_title.dart';
 import '../legal_credits_dialog.dart';
@@ -31,13 +30,11 @@ class AboutSettingsContent extends StatefulWidget {
 class AboutSettingsContentState extends State<AboutSettingsContent> {
   final ScrollController _scrollController = ScrollController();
   String _appVersion = '';
-  String _systemsVersion = '';
 
   @override
   void initState() {
     super.initState();
     _loadAppVersion();
-    _loadSystemsVersion();
   }
 
   @override
@@ -55,17 +52,6 @@ class AboutSettingsContentState extends State<AboutSettingsContent> {
     );
   }
 
-  Future<void> _loadSystemsVersion() async {
-    try {
-      final version = await SqliteService.getSystemsVersion();
-      if (mounted) {
-        setState(() {
-          _systemsVersion = version.isNotEmpty ? version : 'bundled';
-        });
-      }
-    } catch (_) {}
-  }
-
   Future<void> _loadAppVersion() async {
     try {
       final packageInfo = await PackageInfo.fromPlatform();
@@ -77,7 +63,7 @@ class AboutSettingsContentState extends State<AboutSettingsContent> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _appVersion = 'v0.9.9';
+          _appVersion = 'v0.0.12';
         });
       }
     }
@@ -157,22 +143,12 @@ class AboutSettingsContentState extends State<AboutSettingsContent> {
                     ),
                     SizedBox(height: 1.h),
                     Text(
-                      'Beta ${_appVersion.isNotEmpty ? _appVersion : 'v0.9.9'}',
+                      'Beta ${_appVersion.isNotEmpty ? _appVersion : 'v0.0.12'}',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: theme.colorScheme.onSurface.withValues(
                           alpha: 0.6,
                         ),
                         fontSize: 9.r,
-                      ),
-                    ),
-                    SizedBox(height: 1.h),
-                    Text(
-                      'Systems v$_systemsVersion',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurface.withValues(
-                          alpha: 0.4,
-                        ),
-                        fontSize: 8.r,
                       ),
                     ),
                   ],

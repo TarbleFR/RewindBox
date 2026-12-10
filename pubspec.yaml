@@ -29,7 +29,7 @@ workspace:
   - packages/neo_box_reader
   - packages/s2arm_engine_bridge
 
-version: 0.0.8+480
+version: 0.0.12+480
 environment:
   sdk: '>=3.9.2'
 
