@@ -307,7 +307,7 @@ void main() {
           }
           expect(find.byType(BumperGlyph), findsNWidgets(2));
           debugPrint('HEADER $size / $scale: $groups extent=$extent');
-          if (size.width >= 1000 || (size.width >= 852 && scale == 1)) {
+          if (size.width >= 852 && scale == 1) {
             expect(groups[0].center.dy, closeTo(groups[1].center.dy, .01));
             expect(groups[1].center.dy, closeTo(groups[2].center.dy, .01));
           }

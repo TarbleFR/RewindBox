@@ -141,7 +141,7 @@ void main() {
     ).normalized();
     expect(wild.transparency, 1);
     expect(wild.blur, 0);
-    expect(wild.depth, defaults.depth);
+    expect(wild.depth, 0.5);
   });
 
   test('a general style sets its surfaces, bar and motion, keeps the rest', () {
