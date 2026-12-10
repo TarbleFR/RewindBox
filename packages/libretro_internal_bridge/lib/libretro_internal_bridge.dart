@@ -230,4 +230,52 @@ class LibretroInternalBridge {
       'cacheDirectory': cacheDirectory,
     });
   }
+
+  /// Discovers RetroArch-compatible Netplay hosts on the local network (LAN
+  /// UDP 55435 `RANQ`/`RANS`). Returns an empty list on unsupported platforms.
+  static Future<List<Map<String, dynamic>>> netplayDiscoverLan({
+    double timeoutSeconds = 1.0,
+  }) async {
+    try {
+      final raw = await _channel.invokeListMethod<Object?>(
+        'netplayDiscoverLan',
+        <String, Object?>{'timeoutSeconds': timeoutSeconds},
+      );
+      if (raw == null) return const <Map<String, dynamic>>[];
+      return raw
+          .whereType<Map>()
+          .map((entry) => Map<String, dynamic>.from(entry))
+          .toList(growable: false);
+    } on MissingPluginException {
+      return const <Map<String, dynamic>>[];
+    } on PlatformException {
+      return const <Map<String, dynamic>>[];
+    }
+  }
+
+  /// Reads whether the user chose to hide the in-game Netplay shortcut button.
+  static Future<bool> netplayGetButtonHidden() async {
+    try {
+      final value = await _channel.invokeMethod<Object?>('netplayGetButtonHidden');
+      return value is bool ? value : false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Persists whether the in-game Netplay shortcut button is hidden.
+  static Future<void> netplaySetButtonHidden(bool hidden) async {
+    try {
+      await _channel.invokeMethod<Object?>(
+        'netplaySetButtonHidden',
+        <String, Object?>{'hidden': hidden},
+      );
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
+  }
 }

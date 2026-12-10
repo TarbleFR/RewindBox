@@ -18,6 +18,7 @@ import 'config_service.dart';
 import 'libretro_3ds_containers.dart';
 import 'libretro_3ds_language.dart';
 import 'libretro_core_catalog.dart';
+import 'libretro_netplay_service.dart';
 import 'libretro_resolution.dart';
 import 'local_dev_vpn_route_service.dart';
 import 'neostation_rom_library.dart';
@@ -435,6 +436,7 @@ abstract final class LibretroInternalService {
     required SystemModel system,
     required GameModel game,
     required Locale locale,
+    LibretroNetplayLaunchConfig? netplay,
   }) async {
     final key = systemKey(system);
     final binding = LibretroCoreCatalog.bindingFor(key);
@@ -444,7 +446,11 @@ abstract final class LibretroInternalService {
       return const LibretroLaunchOutcome(success: false, errorCode: 'LIBRETRO_INVALID_REQUEST');
     }
     final choice = await coreChoiceFor(key, game.romname);
-    final coreId = _resolveCoreId(key, choice)!;
+    final overrideCore = netplay?.coreIdOverride;
+    final coreId = (overrideCore != null &&
+            LibretroCoreCatalog.cores.containsKey(overrideCore))
+        ? overrideCore
+        : _resolveCoreId(key, choice)!;
     final core = LibretroCoreCatalog.cores[coreId]!;
     await ensureLayout();
     final biosDirectory = await systemDirectory();
@@ -530,6 +536,8 @@ abstract final class LibretroInternalService {
       'achievementsAllowed': raLaunch['enabled'] == true,
       'achievementsConsoleId': binding.achievementsConsoleId,
       'preferredHardwareContext': core.preferredHardwareContext,
+      'netplayButtonHidden': await LibretroNetplayService.loadButtonHidden(),
+      if (netplay != null) 'netplay': netplay.toNativeMap(),
     };
     try {
       var result = await LibretroInternalBridge.launch(request);

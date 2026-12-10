@@ -61,6 +61,33 @@ FOUNDATION_EXPORT const double LibretroChromeButtonGap;  // 8
                                       menuFrame:(LibretroRect)menuFrame
                                     menuVisible:(BOOL)menuVisible;
 
+/// Frame of the Netplay multiplayer button (LibretroMenuButtonSize), placed
+/// right beside the menu button: immediately to its right when inside the safe
+/// area and free (landscape centred menu), else immediately to its left
+/// (portrait top-right menu), else the closest free frame avoiding the menu
+/// button, touch screens and shown controls. When `menuVisible` is NO, the
+/// performance button uses `menuFrame`, so the Netplay button still avoids
+/// `menuFrame` and sits right beside it.
++ (LibretroRect)netplayButtonFrameForLayout:(nullable LibretroSkinLayoutResult *)layout
+                                   viewSize:(LibretroSize)viewSize
+                                 safeInsets:(LibretroInsets)safeInsets
+                            controlsVisible:(BOOL)controlsVisible
+                                  menuFrame:(LibretroRect)menuFrame
+                                menuVisible:(BOOL)menuVisible;
+
+/// Frame of the performance button when the Netplay button may also be shown.
+/// Avoids both `menuFrame` (when `menuVisible`) and `netplayFrame` (when
+/// `netplayVisible`); matches `performanceButtonFrameForLayout:...` identically
+/// when `netplayVisible` is NO.
++ (LibretroRect)performanceButtonFrameForLayout:(nullable LibretroSkinLayoutResult *)layout
+                                       viewSize:(LibretroSize)viewSize
+                                     safeInsets:(LibretroInsets)safeInsets
+                                controlsVisible:(BOOL)controlsVisible
+                                      menuFrame:(LibretroRect)menuFrame
+                                    menuVisible:(BOOL)menuVisible
+                                   netplayFrame:(LibretroRect)netplayFrame
+                                 netplayVisible:(BOOL)netplayVisible;
+
 /// "Commandes › Déplacer et redimensionner": the overrides the editor starts
 /// from, and comes back to after "Reset", for `layoutKey`
 /// (controls.layout.<skin>.<orientation>), as the menu pages edit

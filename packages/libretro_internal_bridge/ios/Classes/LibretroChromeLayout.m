@@ -170,6 +170,59 @@ static BOOL InsideSearchArea(LibretroRect frame, LibretroSize viewSize, Libretro
                                 controlsVisible:(BOOL)controlsVisible
                                       menuFrame:(LibretroRect)menuFrame
                                     menuVisible:(BOOL)menuVisible {
+  return [self performanceButtonFrameForLayout:layout
+                                      viewSize:viewSize
+                                    safeInsets:safeInsets
+                               controlsVisible:controlsVisible
+                                     menuFrame:menuFrame
+                                   menuVisible:menuVisible
+                                  netplayFrame:LibretroRectMake(0, 0, 0, 0)
+                                netplayVisible:NO];
+}
+
++ (LibretroRect)netplayButtonFrameForLayout:(LibretroSkinLayoutResult *)layout
+                                   viewSize:(LibretroSize)viewSize
+                                 safeInsets:(LibretroInsets)safeInsets
+                            controlsVisible:(BOOL)controlsVisible
+                                  menuFrame:(LibretroRect)menuFrame
+                                menuVisible:(BOOL)menuVisible {
+  (void)menuVisible;
+  LibretroSize button = LibretroMenuButtonSize;
+  LibretroRect preferredRight =
+      LibretroRectMake(menuFrame.x + menuFrame.w + LibretroChromeButtonGap, menuFrame.y, button.w, button.h);
+  LibretroRect preferredLeft =
+      LibretroRectMake(menuFrame.x - LibretroChromeButtonGap - button.w, menuFrame.y, button.w, button.h);
+  NSMutableData *touch = [NSMutableData data];
+  NSMutableData *controls = [NSMutableData data];
+  if (layout != nil) CollectObstacles(layout, controlsVisible, touch, controls);
+  // Always keep clear of the menu button (or the performance button taking its
+  // slot when the skin draws its own menu control).
+  AppendObstacle(touch, menuFrame);
+  NSMutableData *everything = [touch mutableCopy];
+  [everything appendData:controls];
+  const LibretroRect *allRects = (const LibretroRect *)everything.bytes;
+  NSUInteger allCount = everything.length / sizeof(LibretroRect);
+  if (InsideSearchArea(preferredRight, viewSize, safeInsets) && IsFree(preferredRight, allRects, allCount)) {
+    return preferredRight;
+  }
+  if (InsideSearchArea(preferredLeft, viewSize, safeInsets) && IsFree(preferredLeft, allRects, allCount)) {
+    return preferredLeft;
+  }
+  LibretroRect preferred = InsideSearchArea(preferredRight, viewSize, safeInsets) ? preferredRight : preferredLeft;
+  LibretroRect frame = preferred;
+  if (ClosestFreeFrame(preferred, everything, viewSize, safeInsets, &frame)) return frame;
+  if (controls.length > 0 && ClosestFreeFrame(preferred, touch, viewSize, safeInsets, &frame)) return frame;
+  return preferred;
+}
+
++ (LibretroRect)performanceButtonFrameForLayout:(LibretroSkinLayoutResult *)layout
+                                       viewSize:(LibretroSize)viewSize
+                                     safeInsets:(LibretroInsets)safeInsets
+                                controlsVisible:(BOOL)controlsVisible
+                                      menuFrame:(LibretroRect)menuFrame
+                                    menuVisible:(BOOL)menuVisible
+                                   netplayFrame:(LibretroRect)netplayFrame
+                                 netplayVisible:(BOOL)netplayVisible {
   LibretroSize button = LibretroMenuButtonSize;
   // The skin draws its own menu control: our menu button's place is free.
   if (!menuVisible) return LibretroRectMake(menuFrame.x, menuFrame.y, button.w, button.h);
@@ -178,13 +231,26 @@ static BOOL InsideSearchArea(LibretroRect frame, LibretroSize viewSize, Libretro
   NSMutableData *touch = [NSMutableData data];
   NSMutableData *controls = [NSMutableData data];
   if (layout != nil) CollectObstacles(layout, controlsVisible, touch, controls);
-  // Never over the menu button, even where the controls have to be covered.
+  // Never over the menu button or Netplay button, even where controls must be covered.
   AppendObstacle(touch, menuFrame);
+  if (netplayVisible) AppendObstacle(touch, netplayFrame);
   NSMutableData *everything = [touch mutableCopy];
   [everything appendData:controls];
   if (InsideSearchArea(preferred, viewSize, safeInsets) &&
       IsFree(preferred, (const LibretroRect *)everything.bytes, everything.length / sizeof(LibretroRect))) {
     return preferred;
+  }
+  // When the Netplay button took the slot immediately left of the menu button
+  // (portrait top-right), prefer the slot directly to its left so the three
+  // buttons form a neat top-right row.
+  if (netplayVisible) {
+    LibretroRect leftOfNetplay =
+        LibretroRectMake(netplayFrame.x - LibretroChromeButtonGap - button.w, netplayFrame.y, button.w, button.h);
+    if (InsideSearchArea(leftOfNetplay, viewSize, safeInsets) &&
+        IsFree(leftOfNetplay, (const LibretroRect *)everything.bytes, everything.length / sizeof(LibretroRect))) {
+      return leftOfNetplay;
+    }
+    preferred = leftOfNetplay;
   }
   LibretroRect frame = preferred;
   if (ClosestFreeFrame(preferred, everything, viewSize, safeInsets, &frame)) return frame;

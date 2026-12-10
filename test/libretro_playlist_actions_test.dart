@@ -63,6 +63,7 @@ void main() {
     List<String> Function()? libraryFolders,
     Future<LibretroRetroArchCopy?> Function()? copyRetroArch,
     Future<void> Function(BuildContext context)? open3dsImport,
+    Future<void> Function(BuildContext context)? openNetplay,
   }) async {
     await tester.pumpWidget(
       ScreenUtilInit(
@@ -78,6 +79,7 @@ void main() {
                 libraryFolders: libraryFolders,
                 copyRetroArch: copyRetroArch,
                 open3dsImport: open3dsImport,
+                openNetplay: openNetplay,
               ),
             ),
           ),
@@ -136,6 +138,17 @@ void main() {
     await openMenu(tester);
     expect(find.text(english['importGames']!), findsOneWidget);
     expect(find.text(english['skins']!), findsNothing);
+    expect(find.text(english['netplay']!), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('Libretro playlists expose Multiplayer (Netplay) in the dropdown menu', (tester) async {
+    var opened = 0;
+    await pumpActions(tester, _n3ds, openNetplay: (_) async => opened++);
+    await openMenu(tester);
+    expect(find.text(english['netplay']!), findsOneWidget);
+    await tester.tap(find.text(english['netplay']!));
+    await tester.pumpAndSettle();
+    expect(opened, 1);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   // Build 452: the 3DS BIOS and system files were looked for in this menu,

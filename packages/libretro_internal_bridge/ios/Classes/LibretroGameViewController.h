@@ -104,10 +104,19 @@ typedef NSDictionary<NSString *, NSDictionary *> * (^LibretroControlsOverridesPr
 @property(nonatomic, copy, nullable) NSArray<NSString *> * (^performanceLinesProvider)(void);
 /// Performance button pressed: the session turns the overlay on or off.
 @property(nonatomic, copy, nullable) void (^performanceHandler)(void);
+/// Netplay multiplayer button beside the menu button: opens the Netplay room
+/// sheet directly. Hidden when `netplayButtonHidden` is YES (the user can
+/// still open Netplay from the in-game menu). Tinted green while hosting or
+/// connected (`netplayActive`).
+@property(nonatomic, copy, nullable) void (^netplayHandler)(void);
+@property(nonatomic, assign) BOOL netplayButtonHidden;
+@property(nonatomic, assign) BOOL netplayActive;
 @property(nonatomic, assign) CGFloat controlsOpacity;
 @property(nonatomic, copy) NSString *menuAccessibilityLabel;
 /// Translated label of the performance button (VoiceOver).
 @property(nonatomic, copy) NSString *performanceAccessibilityLabel;
+/// Translated label of the Netplay button (VoiceOver).
+@property(nonatomic, copy) NSString *netplayAccessibilityLabel;
 /// Orientations allowed while the game is shown.
 @property(nonatomic, assign) UIInterfaceOrientationMask allowedOrientations;
 

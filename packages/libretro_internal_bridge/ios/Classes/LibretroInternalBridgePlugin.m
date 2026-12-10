@@ -8,6 +8,7 @@
 #import "LibretroJit.h"
 #import "LibretroJitArena.h"
 #import "LibretroJitBridge.h"
+#import "LibretroNetplayEngine.h"
 #import "LibretroOrientation.h"
 #import "LibretroSession.h"
 #import "LibretroSkin.h"
@@ -90,6 +91,18 @@ static NSArray<NSString *> *LibretroRequiredUIText(void) {
     @"resolutionFilteringFooter", @"metalFXUpscaling", @"metalFXFooter", @"metalFXUnavailable",
     @"metalFXShaderActive", @"metalFXPaused", @"jitInterpreterNotice", @"jitStatusActive", @"jitStatusInactive",
     @"jitStatusGranted", @"jitStatusNone", @"performanceOverlay", @"performanceOverlayFooter",
+    @"netplay", @"netplayButton", @"netplayButtonFooter", @"netplayHostRoom", @"netplayActiveRooms",
+    @"netplayJoinCodeOrIp", @"netplayNickname", @"netplayPublicRoom", @"netplayUseRelay", @"netplayRelayRegion",
+    @"netplayRelayMadrid", @"netplayRelayNyc", @"netplayRelaySaoPaulo", @"netplayRelaySingapore",
+    @"netplayRelayCustom", @"netplayPassword", @"netplayMaxPlayers", @"netplayInputLatency", @"netplayStartRoom",
+    @"netplayStatusHosting", @"netplayStatusConnected", @"netplayStatusConnecting", @"netplayStatusDisconnected",
+    @"netplayCopyInvite", @"netplayShareInvite", @"netplayInviteCopied", @"netplayPlayers", @"netplayPlayerRole",
+    @"netplaySpectatorRole", @"netplaySwitchToSpectate", @"netplaySwitchToPlay", @"netplayKickPlayer", @"netplayChat",
+    @"netplaySendMessage", @"netplayMessagePlaceholder", @"netplayLeaveRoom", @"netplayCloseRoom", @"netplayRefresh",
+    @"netplayNoRooms", @"netplayCompatibleRooms", @"netplayLanRooms", @"netplayOtherRooms", @"netplayJoinAsPlayer",
+    @"netplayJoinAsSpectator", @"netplayAddressPlaceholder", @"netplayJoinedNotice", @"netplayLeftNotice",
+    @"netplayConnectedNotice", @"netplayDisconnectedNotice", @"netplaySpectatorOnlyNotice",
+    @"netplayRelayFallbackNotice", @"netplayErrorInvalidTarget",
   ];
 }
 
@@ -454,6 +467,32 @@ static NSDictionary<NSString *, id> *Failure(NSString *code, NSString *message) 
     [self forgetSkinWithArguments:arguments result:result];
     return;
   }
+  if ([call.method isEqualToString:@"netplayDiscoverLan"]) {
+    double timeout = NumberArgument(arguments, @"timeoutSeconds");
+    if (!isfinite(timeout) || timeout <= 0) timeout = 1.0;
+    [LibretroNetplayEngine discoverLanRoomsWithTimeout:timeout
+                                            completion:^(NSArray<LibretroNetplayRoom *> *rooms) {
+                                              NSMutableArray<NSDictionary *> *out =
+                                                  [NSMutableArray arrayWithCapacity:rooms.count];
+                                              for (LibretroNetplayRoom *room in rooms) {
+                                                [out addObject:[room toDictionary]];
+                                              }
+                                              result(out);
+                                            }];
+    return;
+  }
+  if ([call.method isEqualToString:@"netplayGetButtonHidden"]) {
+    BOOL hidden = [NSUserDefaults.standardUserDefaults boolForKey:@"libretro.netplayButtonHidden"];
+    result(hidden ? @YES : @NO);
+    return;
+  }
+  if ([call.method isEqualToString:@"netplaySetButtonHidden"]) {
+    id value = arguments[@"hidden"];
+    BOOL hidden = [value isKindOfClass:NSNumber.class] && [value boolValue];
+    [NSUserDefaults.standardUserDefaults setBool:hidden forKey:@"libretro.netplayButtonHidden"];
+    result(@YES);
+    return;
+  }
   if (![call.method isEqualToString:@"launch"]) {
     result(FlutterMethodNotImplemented);
     return;
@@ -780,6 +819,12 @@ static NSDictionary<NSString *, id> *Failure(NSString *code, NSString *message) 
   configuration.coreId = coreId;
   configuration.resolutionRules =
       [arguments[@"resolution"] isKindOfClass:NSDictionary.class] ? arguments[@"resolution"] : @{};
+  configuration.netplayConfig =
+      [arguments[@"netplay"] isKindOfClass:NSDictionary.class] ? arguments[@"netplay"] : nil;
+  if ([arguments[@"netplayButtonHidden"] isKindOfClass:NSNumber.class]) {
+    configuration.hasNetplayButtonHiddenPreference = YES;
+    configuration.netplayButtonHidden = [arguments[@"netplayButtonHidden"] boolValue];
+  }
 
   LibretroSession *session = [[LibretroSession alloc] initWithConfiguration:configuration];
   __weak LibretroInternalBridgePlugin *weakSelf = self;
