@@ -639,8 +639,11 @@ class GameBoxMediaStore {
 
   /// Canonical path of [folder] for [game] with [extension]: the reader's
   /// own lookup (see [GameModel.getImagePath]) so writer and reader agree.
+  /// Clears any negative cache entry left by the lookup before callers write
+  /// a new file to the returned path.
   String canonicalPath(GameModel game, String system, String folder, String extension) {
     final png = game.getImagePath(system, folder, fileProvider);
+    fileProvider.invalidateMediaCache();
     return '${p.withoutExtension(png)}.$extension';
   }
 
@@ -703,6 +706,7 @@ class GameBoxMediaStore {
         manual: true,
       );
     await writeManifest(game, system, current.copyWith(faces: faces));
+    fileProvider.invalidateMediaCache();
   }
 
   /// Writes [manifest] atomically.
