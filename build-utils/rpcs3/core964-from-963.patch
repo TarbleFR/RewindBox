@@ -1020,7 +1020,7 @@ index cc87b7c..bbfa5bd 100644
  
  	inline tracker& global_tracker() noexcept
 diff --git a/rpcs3/ios/IOSTextureHash.cpp b/rpcs3/ios/IOSTextureHash.cpp
-index 4119c3b..2435327 100644
+index 4119c3b..28c9d12 100644
 --- a/rpcs3/ios/IOSTextureHash.cpp
 +++ b/rpcs3/ios/IOSTextureHash.cpp
 @@ -1,4 +1,5 @@
@@ -1029,7 +1029,7 @@ index 4119c3b..2435327 100644
  #include "Utilities/JITMemoryProfile.h"
  #include "util/tsc.hpp"
  #include <algorithm>
-@@ -689,4 +690,194 @@ bool texture_hash_hybrid_cancellable(const void* src, std::size_t size,
+@@ -689,4 +690,200 @@ bool texture_hash_hybrid_cancellable(const void* src, std::size_t size,
  	hash = result;
  	return true;
  }
@@ -1050,7 +1050,7 @@ index 4119c3b..2435327 100644
 +	{ 0x08, 0x01, 0xF2, 0xE2, 0x85, 0x8E, 0xFC, 0x16, 0x63, 0x69, 0x20, 0xD8, 0x71, 0x57, 0x4E, 0x69 },
 +};
 +
-+REWINDBOX_TARGET_AES [[gnu::noinline]]
++REWINDBOX_TARGET_AES __attribute__((noinline))
 +void aes128_process_blocks(uint8x16_t* XXH_RESTRICT lanes, const std::uint8_t* XXH_RESTRICT cur, std::size_t blocks) noexcept
 +{
 +	uint8x16_t s0 = lanes[0], s1 = lanes[1], s2 = lanes[2], s3 = lanes[3];
@@ -1073,7 +1073,7 @@ index 4119c3b..2435327 100644
 +	lanes[4] = s4; lanes[5] = s5; lanes[6] = s6; lanes[7] = s7;
 +}
 +
-+REWINDBOX_TARGET_AES [[gnu::noinline]]
++REWINDBOX_TARGET_AES __attribute__((noinline))
 +std::uint64_t aes128_finalize_tail(uint8x16_t* XXH_RESTRICT lanes, const std::uint8_t* XXH_RESTRICT input, std::size_t size) noexcept
 +{
 +	uint8x16_t s0 = lanes[0], s1 = lanes[1], s2 = lanes[2], s3 = lanes[3];
@@ -1091,6 +1091,12 @@ index 4119c3b..2435327 100644
 +	if ((rem & 15u) != 0 && size >= 16)
 +	{
 +		s7 = vaesmcq_u8(vaeseq_u8(s7, vld1q_u8(input + size - 16)));
++	}
++	else if (size > 0 && size < 16)
++	{
++		alignas(16) std::uint8_t pad[16]{};
++		std::memcpy(pad, input, size);
++		s7 = vaesmcq_u8(vaeseq_u8(s7, vld1q_u8(pad)));
 +	}
 +
 +	s0 = vaesmcq_u8(vaeseq_u8(s0, s1));
@@ -1112,7 +1118,7 @@ index 4119c3b..2435327 100644
 +	return vgetq_lane_u64(out, 0) ^ vgetq_lane_u64(out, 1);
 +}
 +
-+REWINDBOX_TARGET_AES [[gnu::noinline]]
++REWINDBOX_TARGET_AES __attribute__((noinline))
 +std::uint64_t hash_aes128_full(const void* XXH_RESTRICT src, std::size_t size) noexcept
 +{
 +	const auto* input = static_cast<const std::uint8_t*>(src);

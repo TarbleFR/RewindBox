@@ -5,7 +5,7 @@
   "upstream_commit": "22f1152783cef1f7e04af7b1c895173e28fd5b03",
   "base_canonical_patch_sha256": "a63b964354acb157f99fa9ba4787e18e19faf2473eb90b5710134bf9a88cdaaf",
   "patch": "build-utils/rpcs3/core964-delta.patch",
-  "patch_sha256": "4f2b97bf434793c1a2d54403d7c63d1074757747d0c67601e0f1e092d3007d2c",
+  "patch_sha256": "521156cded5402887f79a5aaa131b7177e724f500a7d7ff29502fdee50e0aff2",
   "abi_version": 30,
   "abi_version_changed": false,
   "exports_added": [
@@ -394,7 +394,7 @@
     "rpcs3/ios/IOSStaleTextureSweep.h": "26605054bb31812dabe9bca9e42c8beee20bdbe2cbfe0f8d7351626f0c2b42b4",
     "rpcs3/ios/IOSTextureCacheProfile.h": "48e32750b5f4ba05dd593bc3e027a387a18b6f635ca81e4bc2ff9ec1b15c3c86",
     "rpcs3/ios/IOSTextureEpochFilter955.h": "f106e7dd90b2c28c6c8d772bb343f96885b30d58e6c6ee1c228b7eca9fb12196",
-    "rpcs3/ios/IOSTextureHash.cpp": "d621e3b22fd36be2027781b40ee59e6666a1745d6137dbef971b77db3e1463e7",
+    "rpcs3/ios/IOSTextureHash.cpp": "980eacbcbe1a577f4ec9888a992679a7745cda7b5e46d26e4c8a82c9f424ba13",
     "rpcs3/ios/IOSTextureHash.h": "56e37128d936ecc54bc9a4f52a8d10d6d408a119999cc05848611bad0771cf5c",
     "rpcs3/ios/IOSTextureLookupMemo.h": "8f3330cb94e87235441e4c9da03e617154b10249f8b20e18b7f8aa14b471a06c",
     "rpcs3/ios/IOSTexturePrehash.h": "1dffc71da8e18b4d5441501d3f3253f1c7c5bbea2957201f85c4ae1cf2bb7301",
@@ -1009,8 +1009,8 @@
   "iphone_validation_run": false,
   "increment_from_core963": {
     "patch": "build-utils/rpcs3/core964-from-963.patch",
-    "patch_sha256": "1e1a6dad460c657c8ed8e466058da52ccd8ac3e7a3dc2d6402f6a69bda043c92",
-    "review": "Line-by-line self-audit across all 19 modified files and 6 axes from LiveDebug capture 8a4a426d/seg1 (IPA 909 / Core 963, GTA V BLES01807 on iPhone 16 Pro Max): verified snapshot_color_feedback byte-identical (reuse audit color-feedback harness unchanged), added public RSXThread::ios_framebuffer_layout(), verified regs.color_write_enabled(i) indexing against rsx_methods.h:404 and surface_color_target_mask(), guarded same-draw snapshot census count, verified ios_absorb_put_epoch wrap safety with !m_epoch_horizon.deferred, aligned event_waits_window() with event_waits() on wfe_verdict==2 while preserving verdict==0 harness tests, and verified zero codegen inputs modified in JITCacheCompatibility.cmake. Host checks: regenerate_canonical_delta.py + materialize_rpcs3_core.py pristine clone verification, rpcs3_preprocessor_balance_test.py (477 files), rpcs3_thermal931_test.source_errors() (0 new errors), rpcs3_core610.py source_closure & reused_modes checks. No device measurement on Core 964.",
+    "patch_sha256": "6ff98a0ed9d21c2d673205e1bde71b8e44bf43cffb0a322f559e7aacda7ee61c",
+    "review": "Line-by-line self-audit across all 19 modified files and 6 axes from LiveDebug capture 8a4a426d/seg1 (IPA 909 / Core 963, GTA V BLES01807 on iPhone 16 Pro Max): verified snapshot_color_feedback byte-identical (reuse audit color-feedback harness unchanged), added public RSXThread::ios_framebuffer_layout(), verified regs.color_write_enabled(i) indexing against rsx_methods.h:404 and surface_color_target_mask(), guarded same-draw snapshot census count, verified ios_absorb_put_epoch wrap safety with !m_epoch_horizon.deferred, aligned event_waits_window() with event_waits() on wfe_verdict==2 while preserving verdict==0 harness tests, and verified zero codegen inputs modified in JITCacheCompatibility.cmake. Host checks: regenerate_canonical_delta.py + materialize_rpcs3_core.py pristine clone verification, rpcs3_preprocessor_balance_test.py (477 files), rpcs3_thermal931_test.source_errors() (0 new errors), rpcs3_core610.py source_closure & reused_modes checks. No device measurement on Core 964. Request 2 fix (after run 48608836026 iOS syntax gate passed 18/19 files and caught REWINDBOX_TARGET_AES [[gnu::noinline]] attribute mixing in IOSTextureHash.cpp): switched to REWINDBOX_TARGET_AES __attribute__((noinline)) and added padded <16 B tail coverage in aes128_finalize_tail.",
     "files_modified": [
       "rpcs3/Emu/RSX/Common/texture_cache.cpp",
       "rpcs3/Emu/RSX/Common/texture_cache.h",
@@ -1047,7 +1047,7 @@
       "rpcs3/Emu/RSX/VK/VKTextureCache.h": "6786690c8eb90965bf61e50b60b3ecfddf166b547fb373a0dcea35eca9b132a3",
       "rpcs3/ios/IOSEventWait931.h": "554dad118f55ff7eb7a2d48f878620122b59183dbadc848f350db616661e5aed",
       "rpcs3/ios/IOSTextureEpochFilter955.h": "f106e7dd90b2c28c6c8d772bb343f96885b30d58e6c6ee1c228b7eca9fb12196",
-      "rpcs3/ios/IOSTextureHash.cpp": "d621e3b22fd36be2027781b40ee59e6666a1745d6137dbef971b77db3e1463e7",
+      "rpcs3/ios/IOSTextureHash.cpp": "980eacbcbe1a577f4ec9888a992679a7745cda7b5e46d26e4c8a82c9f424ba13",
       "rpcs3/ios/IOSTextureHash.h": "56e37128d936ecc54bc9a4f52a8d10d6d408a119999cc05848611bad0771cf5c",
       "rpcs3/ios/IOSThermalGovernor955.h": "3ef1975f01e25c5c771ff2270dc1e62b73cb171c8b024e74d2f9517d9af693ee",
       "rpcs3/ios/IOSThermalPolicy931.h": "1fc271d653f2c1c33aa402edd022d7baea8a78b723781bc8d4c8830192e7c609",
