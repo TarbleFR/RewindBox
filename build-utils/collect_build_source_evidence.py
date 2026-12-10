@@ -53,6 +53,9 @@ XENIA_BRIDGE_PODSPEC = "packages/xenia_internal_bridge/ios/xenia_internal_bridge
 # engine review, whose pubspec.yaml postimage it moves on.
 LEGAL_ASSETS_REVIEW = "docs/evidence/legal-assets-declarations-2026-11-12.json"
 LEGAL_ASSETS_ADDED = ["assets/legal/engines/", "assets/legal/melonx/", "assets/legal/xenios/"]
+# Marketing version bump in pubspec.yaml (0.0.8 -> 0.0.12) for the next IPA. Chained on the legal assets review.
+APP_VERSION_REVIEW = "docs/evidence/version-0-0-12-declarations-2026-12-10.json"
+APP_VERSION_CHANGE = {"from": "0.0.8", "to": "0.0.12"}
 LIBRETRO_PODSPEC = "packages/libretro_internal_bridge/ios/libretro_internal_bridge.podspec"
 DOLPHIN_PODSPEC = "packages/dolphin_internal_bridge/ios/dolphin_internal_bridge.podspec"
 WIIMMFI_DECLARATIONS_REVIEW = "docs/evidence/wiimmfi-playlist-declarations-2026-11-27.json"
@@ -718,8 +721,29 @@ def check_review_chain(root: Path, package_audit: dict, declarations: dict) -> N
         update = updates["pubspec.yaml"]
         if update.get("before") != declarations.get("pubspec.yaml"):
             raise SystemExit("Wrong previous declaration identity: pubspec.yaml")
-        if update.get("after") != sha256(read_input(root, root / "pubspec.yaml")):
+        # The marketing version review overlay may move pubspec.yaml on.
+        if not (root / APP_VERSION_REVIEW).is_file() and \
+                update.get("after") != sha256(read_input(root, root / "pubspec.yaml")):
             raise SystemExit("Legal assets source/license declaration changed since review: pubspec.yaml")
+        declarations["pubspec.yaml"] = update["after"]
+    app_version_path = root / APP_VERSION_REVIEW
+    if app_version_path.is_file():
+        app_version = json.loads(read_input(root, app_version_path))
+        if (app_version.get("schema") != 1 or app_version.get("baseline_inventory") != LEGAL_ASSETS_REVIEW or
+                app_version.get("baseline_inventory_sha256") != sha256(read_input(root, root / LEGAL_ASSETS_REVIEW)) or
+                app_version.get("pubspec_lock_sha256") != package_audit["pubspec_lock_sha256"] or
+                app_version.get("complete_corresponding_source_attested") is not False or
+                app_version.get("dependency_changes") != {"external_packages_added": [], "external_packages_removed": [],
+                                                          "marketing_version": APP_VERSION_CHANGE}):
+            raise SystemExit("App version review has a different baseline or dependency scope")
+        updates = app_version.get("declarations", {})
+        if set(updates) != {"pubspec.yaml"}:
+            raise SystemExit("App version declaration review scope changed")
+        update = updates["pubspec.yaml"]
+        if update.get("before") != declarations.get("pubspec.yaml"):
+            raise SystemExit("Wrong previous declaration identity: pubspec.yaml")
+        if update.get("after") != sha256(read_input(root, root / "pubspec.yaml")):
+            raise SystemExit("App version source/license declaration changed since review: pubspec.yaml")
         declarations["pubspec.yaml"] = update["after"]
     haptics_path = root / XENIOS_HAPTICS_REVIEW
     if haptics_path.is_file():
