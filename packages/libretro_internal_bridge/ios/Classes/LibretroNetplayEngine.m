@@ -17,7 +17,7 @@ static NSString *const kDefaultLobbyBaseURL = @"http://lobby.libretro.com/";
 static NSString *const kCompatRetroArchVersion = @"1.22.2";
 static NSString *const kFrontendIdent = @"RewindBox iOS";
 
-static const NSUInteger kDeltaRingSize = 64;
+enum { kDeltaRingSize = 64 };
 static const uint32_t kMaxStallFrames = 60;
 static const NSUInteger kMaxChatHistory = 24;
 static const NSUInteger kMaxPeerSlots = 8;
