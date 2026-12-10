@@ -10,7 +10,7 @@
     "root": "mupen64plus-libretro-nx"
   },
   "patch": "native/mupen64plus-next/arm64-jit-abi.patch",
-  "patchSHA256": "81bb08aecc14ac0534904306ef716267b685d594e082e9588d2bd3d7c6546e10",
+  "patchSHA256": "aa961bb7791e843fbacc02d8e73813046e4003c768411f3a04b989a6a6691696",
   "abiHeader": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
   "abiHeaderSHA256": "84c59f2484336fa3c64bc68b51177211094083fd411f0b488fee6b79bda6bc22",
   "abiHeaderInTree": "rewindbox/RewindBoxLibretroJit.h",
@@ -18,6 +18,8 @@
   "originalFilesSHA256": {
     "Makefile": "75d14a988bffcb9c3923695d168fb5d9b1a8d18098b2376b290c63773b4e356f",
     "Makefile.common": "e79f798a12bb0f8b4384a487388f523c56ba9e7d477700e4a6d8e5885095ffe7",
+    "custom/dependencies/libpng/pngpriv.h": "8958c91c3f7a2ae4009ffb41b3d497700f8a876c3a26aba9a30fd691b265dfff",
+    "custom/dependencies/libzlib/zutil.h": "91cce8e78e83bcdb8c6acb98d4f0686dbdc81ca97d4a36a60c0b48f7ef78f1af",
     "libretro/libretro.c": "3f9c9f9c7b7124369a7a71450e20e8b8738920961d1c57bb786194ad30df7499",
     "mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.c": "8b9df8e61b22e149c7aa1bbb0dd7f9f06b29476b3e556c9305ce31509067ec83",
     "mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.h": "eba7fc1644676cf7034244ce90c4fd8681e57505a5b5e5821d8881c1a0a7b3a6",
