@@ -78,10 +78,14 @@ class PhysicalMediaResolver {
   static final Map<String, PhysicalMediaIdentity> _cache =
       <String, PhysicalMediaIdentity>{};
 
-  static void evictAll() => _cache.clear();
+  static void evictAll() {
+    _cache.clear();
+    FileProvider.invalidateAllMediaCaches();
+  }
 
   static void evictForGame(String romname) {
     _cache.removeWhere((key, _) => key.contains('|$romname|'));
+    FileProvider.invalidateAllMediaCaches();
   }
 
   /// Resolves [game] synchronously for smooth 120 Hz library rendering and
@@ -131,12 +135,18 @@ class PhysicalMediaResolver {
     } else if (supportPath == null &&
         fileProvider != null &&
         resolvedFolder.isNotEmpty) {
+      if (!useCache) {
+        fileProvider.invalidateMediaCache();
+      }
       final candidate = game.getImagePath(
         resolvedFolder,
         GameBoxMediaFolders.support,
         fileProvider,
       );
-      if (fileProvider.cachedFileExists(candidate)) {
+      final exists = useCache
+          ? fileProvider.cachedFileExists(candidate)
+          : File(candidate).existsSync();
+      if (exists) {
         supportPath = candidate;
         media = GameBoxMediaStore(fileProvider).read(game, resolvedFolder);
       }

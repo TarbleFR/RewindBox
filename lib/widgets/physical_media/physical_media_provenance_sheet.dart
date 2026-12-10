@@ -182,8 +182,8 @@ class _InfoRow extends StatelessWidget {
     final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
-      child: RichText(
-        text: TextSpan(
+      child: Text.rich(
+        TextSpan(
           style: theme.textTheme.bodySmall?.copyWith(
             color: theme.colorScheme.onSurface,
             height: 1.35,
