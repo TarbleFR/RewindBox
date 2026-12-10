@@ -543,11 +543,23 @@ class DolphinInternalV2Service {
     )['wiiMenuTitle'],
   );
 
+  static Future<DolphinLaunchReport> launchNetPlay({
+    required String folderName,
+    required String gamePath,
+    String? gameTitle,
+  }) => _launchSession(
+    folderName: folderName,
+    gamePath: gamePath,
+    gameTitle: gameTitle,
+    netplayBoot: true,
+  );
+
   static Future<DolphinLaunchReport> _launchSession({
     required String folderName,
     String? gamePath,
     String? gameTitle,
     bool wiiSystemMenu = false,
+    bool netplayBoot = false,
   }) async {
     if (_systemImportBusy || _launchInProgress) {
       throw const DolphinSystemFilesException('busy');
@@ -563,6 +575,7 @@ class DolphinInternalV2Service {
         gamePath: gamePath,
         gameTitle: gameTitle,
         wiiSystemMenu: wiiSystemMenu,
+        netplayBoot: netplayBoot,
       );
     } catch (_) {
       rethrow;
@@ -576,6 +589,7 @@ class DolphinInternalV2Service {
     String? gamePath,
     String? gameTitle,
     required bool wiiSystemMenu,
+    bool netplayBoot = false,
   }) async {
     final system = _normalizeSystem(folderName);
     await ensureLayout();
@@ -697,7 +711,7 @@ class DolphinInternalV2Service {
     final raService = RetroAchievementsSessionService.shared;
     Map<String, Object?> raLaunch = const {};
     try {
-      if (Platform.isIOS) {
+      if (Platform.isIOS && !netplayBoot) {
         raLaunch = await raService.prepareLaunch(engine: 'dolphin', system: system,
           systemMenu: wiiSystemMenu,
           language: FlutterLocalization.instance.currentLocale?.toLanguageTag() ?? 'en');
@@ -707,6 +721,7 @@ class DolphinInternalV2Service {
         {
           'system': system,
           'bootKind': wiiSystemMenu ? 'wiiSystemMenu' : 'game',
+          if (netplayBoot) 'netplayBoot': true,
           'menuLabels': DolphinImportLocale.labelsFor(
             FlutterLocalization.instance.currentLocale,
           ),

@@ -12,10 +12,11 @@
 #include "DOLTextureLabels.h"
 #include "DOLShaderLabels.h"
 #include "DolphinPhoneShakePreferences.h"
+#import "DOLNetPlayIcon.h"
 
 typedef NS_ENUM(NSInteger, DOLMenuPage) {
   DOLMenuRoot, DOLMenuGraphics, DOLMenuHacks, DOLMenuCheats, DOLMenuControls = 5, DOLMenuChoices, DOLMenuDevices, DOLMenuInputs, DOLMenuConsole, DOLMenuSaveStates, DOLMenuLoadStates, DOLMenuRecording,
-  DOLMenuTouchControls
+  DOLMenuTouchControls, DOLMenuNetPlay
 };
 
 static void DOLMenuOnMain(dispatch_block_t block) {
@@ -52,6 +53,7 @@ static void DOLMenuOnMain(dispatch_block_t block) {
   NSMutableArray* keys = [NSMutableArray arrayWithArray:@[@"graphics", @"hacks", @"cheats", @"controls", @"console"]];
   // Build 484: the touch controls page follows Controls when the session offers the editor.
   if (self.openTouchEditor) [keys insertObject:@"touchControls" atIndex:[keys indexOfObject:@"controls"] + 1];
+  if (self.openNetPlay) [keys insertObject:@"netplay" atIndex:[keys indexOfObject:@"console"] + 1];
   if (self.stateActionsAvailable) [keys addObjectsFromArray:@[@"saveState", @"loadState"]];
   if (self.readRecording) [keys addObject:@"recording"];
   [keys addObjectsFromArray:@[@"resume", @"quit"]];
@@ -62,6 +64,7 @@ static void DOLMenuOnMain(dispatch_block_t block) {
   if ([key isEqual:@"downloadGecko"]) return NeoCheatText(@"downloadCatalogs",self.labels[@"__locale"]);
   // Build 484 texts come from TouchLayoutLocale (Dart), prefixed "touch.".
   if ([key isEqual:@"touchControls"]) return self.labels[@"touch.touchControls"] ?: @"Touch controls";
+  if ([key isEqual:@"netplay"]) return self.labels[@"netplay.title"] ?: @"Netplay";
   return self.labels[key] ?: key;
 }
 
@@ -500,6 +503,9 @@ static void DOLMenuOnMain(dispatch_block_t block) {
   child.openTouchEditor = self.openTouchEditor;
   child.readTouchHideWithController = self.readTouchHideWithController;
   child.setTouchHideWithController = self.setTouchHideWithController;
+  child.openNetPlay = self.openNetPlay;
+  child.readNetPlayButtonHidden = self.readNetPlayButtonHidden;
+  child.setNetPlayButtonHidden = self.setNetPlayButtonHidden;
   child.readStates = self.readStates;
   child.performStateOperation = self.performStateOperation;
   child.readCheats = self.readCheats;
@@ -526,6 +532,7 @@ static void DOLMenuOnMain(dispatch_block_t block) {
     case DOLMenuRoot: return self.rootKeys.count;
     case DOLMenuRecording: return 2;
     case DOLMenuTouchControls: return 2;
+    case DOLMenuNetPlay: return 2;
     case DOLMenuSaveStates:
     case DOLMenuLoadStates: return [self.snapshot[@"slots"] count];
     case DOLMenuConsole: return self.snapshot ? 2 : 0;
@@ -578,6 +585,8 @@ static void DOLMenuOnMain(dispatch_block_t block) {
   if (self.page == DOLMenuTouchControls)
     return [NSString stringWithFormat:@"%@\n\n%@", self.labels[@"touch.hideWithControllerHelp"] ?: @"",
         self.labels[@"touch.dolphinPlayerOneNote"] ?: @""];
+  if (self.page == DOLMenuNetPlay)
+    return self.labels[@"netplay.menuHelp"] ?: @"Browse live public Netplay parties, create a room, or hide the floating multiplayer button while keeping Netplay accessible here.";
   if (self.page == DOLMenuControls && section == 0 && self.wii)
     return [NSString stringWithFormat:@"%@\n\n%@", DOLPhoneShakeText(@"help",self.labels[@"__locale"]),
             [self text:@"shakeSensitivityHelp"]];
@@ -635,12 +644,34 @@ static void DOLMenuOnMain(dispatch_block_t block) {
       @"resume": @"play.fill",
       @"quit": @"xmark.circle",
     };
-    cell.imageView.image = [UIImage systemImageNamed:symbols[key] ?: @"circle"];
-    cell.imageView.tintColor = [key isEqual:@"quit"] ? UIColor.systemRedColor : UIColor.systemIndigoColor;
+    cell.imageView.image = [key isEqual:@"netplay"]
+        ? DOLNetPlayIconImage(CGSizeMake(24, 24))
+        : [UIImage systemImageNamed:symbols[key] ?: @"circle"];
+    cell.imageView.tintColor = [key isEqual:@"quit"] ? UIColor.systemRedColor
+        : ([key isEqual:@"netplay"] ? UIColor.systemTealColor : UIColor.systemIndigoColor);
     if ([key isEqual:@"quit"]) cell.textLabel.textColor = UIColor.systemRedColor;
+    if ([key isEqual:@"netplay"] && self.readNetPlayButtonHidden && self.readNetPlayButtonHidden()) {
+      cell.detailTextLabel.text = self.labels[@"netplay.hudButtonHiddenShort"] ?: @"Button hidden";
+    }
     if ([key isEqual:@"touchControls"]) {
       cell.detailTextLabel.text = self.labels[@"touch.touchControlsDetail"];
       cell.accessibilityIdentifier = @"dolphin.menu.touchControls";
+    }
+  } else if (self.page == DOLMenuNetPlay) {
+    if (row == 0) {
+      cell.textLabel.text = self.labels[@"netplay.openSheet"] ?: @"Open Netplay";
+      cell.detailTextLabel.text = self.labels[@"netplay.openSheetDetail"] ?: @"Live parties, join or host a room";
+      cell.imageView.image = DOLNetPlayIconImage(CGSizeMake(24, 24));
+      cell.imageView.tintColor = UIColor.systemTealColor;
+      cell.accessibilityIdentifier = @"dolphin.menu.openNetPlay";
+    } else {
+      const BOOL hidden = self.readNetPlayButtonHidden ? self.readNetPlayButtonHidden() : NO;
+      cell.textLabel.text = self.labels[@"netplay.hudButtonToggle"] ?: @"In-game Netplay button";
+      cell.detailTextLabel.text = hidden
+          ? (self.labels[@"netplay.hudButtonHiddenShort"] ?: @"Hidden")
+          : (self.labels[@"netplay.hudButtonShownShort"] ?: @"Visible");
+      cell.accessoryType = UITableViewCellAccessoryNone;
+      cell.accessibilityIdentifier = @"dolphin.menu.toggleNetPlayButton";
     }
   } else if (self.page == DOLMenuTouchControls) {
     if (row == 0) {
@@ -889,6 +920,10 @@ static void DOLMenuOnMain(dispatch_block_t block) {
       [self.navigationController pushViewController:[self child:DOLMenuTouchControls title:[self text:key]] animated:YES];
       return;
     }
+    if ([key isEqual:@"netplay"]) {
+      [self.navigationController pushViewController:[self child:DOLMenuNetPlay title:[self text:key]] animated:YES];
+      return;
+    }
     DOLMenuPage page = [key isEqual:@"graphics"] ? DOLMenuGraphics :
         [key isEqual:@"hacks"] ? DOLMenuHacks :
         [key isEqual:@"cheats"] ? DOLMenuCheats :
@@ -898,6 +933,14 @@ static void DOLMenuOnMain(dispatch_block_t block) {
         [key isEqual:@"loadState"] ? DOLMenuLoadStates : DOLMenuRecording;
     [self.navigationController pushViewController:[self child:page
         title:[self text:key]] animated:YES];
+  } else if (self.page == DOLMenuNetPlay) {
+    if (row == 0) {
+      if (self.openNetPlay) self.openNetPlay();
+    } else if (self.setNetPlayButtonHidden) {
+      const BOOL hidden = self.readNetPlayButtonHidden ? self.readNetPlayButtonHidden() : NO;
+      self.setNetPlayButtonHidden(!hidden);
+      [tableView reloadData];
+    }
   } else if (self.page == DOLMenuTouchControls) {
     if (row == 0) {
       if (self.openTouchEditor) self.openTouchEditor();
