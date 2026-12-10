@@ -5,7 +5,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/config_model.dart';
 import '../providers/neo_assets_provider.dart';
 import '../providers/theme_provider.dart';
-import '../repositories/config_repository.dart';
 import '../themes/interface_style.dart';
 import 'logger_service.dart';
 import 'system_art/bundled_system_art.dart';
