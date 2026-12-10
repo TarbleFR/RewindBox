@@ -70,7 +70,7 @@ physical memory or circumvent Apple's resource enforcement.
 | --- | --- | --- |
 | **Embedded Libretro cores** | Libretro/RetroArch and the individual emulator authors in [the core inventory](../assets/legal/libretro/LIBRETRO_CORES.md) | All 35 Libretro cores in Build 530 keep their own license; public 0.0.8 / Build 480 contained 34. Mesen is the optional additional NES engine, licensed under GPLv3. |
 | **Dolphin / DolphiniOS** | Dolphin Emulator contributors; OatmealDome and DolphiniOS contributors | Most original Dolphin code is GPL-2.0-or-later. The exact fork states the aggregate repository is GPLv3-compatible; per-file SPDX and `LICENSES/` remain authoritative. |
-| **Wiimms SZS Tools (wstrt), Mario Kart Wii Wiimmfi patch data** | Dirk Clemens (Wiimm) and contributors; Wiimm/wiimms-szs-tools `246fdb38d7c2fb3054b8f8528e11dc8f17691750` (SZS 2.42a) | GPL-2.0-or-later. Since 30 November 2026 (Wiimmfi ABI 8), `packages/dolphin_internal_bridge/core/NeoStationWiimmfiPatch.inc` carries data derived from `project/src/lib-staticr.c`: server URL offsets, original DOL layout and section SHA-1, second NAS host, patcher field and Wiimm's per-region Wiimmfi update code (64 PowerPC instructions). RewindBox applies them in memory to the player's own Mario Kart Wii at an online launch; the update the Wiimmfi server sends is neither stored nor redistributed. |
+| **Wiimms SZS Tools (wstrt), Mario Kart Wii Wiimmfi patch data** (earlier builds only) | Dirk Clemens (Wiimm) and contributors; Wiimm/wiimms-szs-tools `246fdb38d7c2fb3054b8f8528e11dc8f17691750` (SZS 2.42a) | GPL-2.0-or-later. Used in earlier builds carrying Dolphin Wiimmfi ABI 8 (`NeoStationWiimmfiPatch.inc`, derived from `project/src/lib-staticr.c`). Wiimmfi integration and its patcher were removed from DolphiniOS on 10 December 2026; credit kept for the earlier builds that embedded it. |
 | **RPCS3 / XITRIX iOS fork** | RPCS3 contributors; XITRIX; upstream work credited by XITRIX including ARMSX3 and the iOS JIT community | The pinned XITRIX/rpcs3 source contains the RPCS3 GPL-2.0-only `LICENSE`. No relicensing by RewindBox is claimed. Preserve file-specific notices and third-party licenses. |
 | **ARMSX2 / PCSX2** | ARMSX2 team and contributors; PCSX2 contributors | ARMSX2 distributes GPLv3 material and derives from PCSX2. Preserve the exact upstream notices and per-component licenses. |
 | **ARMSX2 texture pack readers** | ARMSX2 team and contributors | Since Build 485, `IOS/TexturePackPaths.h` and `IOS/TexturePackTar.h` of the ARMSX2 tag `iOSv2.6.0` (`9d989ca9`) are copied unmodified into `packages/armsx2_internal_bridge/ios/Classes/upstream/` (GPL-3.0-or-later, SPDX headers kept; SHA-256 pinned in `build-utils/armsx2/upstream-files.json`) so HD texture packs install to the same paths as in ARMSX2. |
@@ -84,18 +84,12 @@ physical memory or circumvent Apple's resource enforcement.
 | **StikJIT** | StikDebug / StikJIT contributors | MPL-2.0. Recipients of executable form must be informed how to obtain the covered source. |
 | **Dawn, SDL, Aurora, Borealis** (earlier builds only) | Their respective projects and contributors | Runtime dependencies of the removed Dusklight and KartPad ports; their individual license files and notices apply to the earlier builds that embedded them. |
 
-Wiimmfi integration (27 November 2026): the BootMii reader remains Dolphin's
-`DiscIO/NANDImporter` at DolphiniOS `7cac54161659421ed95c2cd1c0b0746539a4cd38`,
-with RewindBox bounds, cancellation, staging and session policy under
-GPL-2.0-or-later. Dolphin/OatmealDome notices remain intact. No console NAND,
-credential, game or payload sent by the Wiimmfi server is bundled. Until
-Wiimmfi ABI 8 the player supplied an image prepared with the official tool;
-since 30 November 2026 RewindBox can also apply, in memory at an online launch,
-the Mario Kart Wii patch of `wstrt patch --wiimmfi` to an original image, from
-the GPL-2.0-or-later data of Wiimms SZS Tools listed above. Its addresses were
-cross-checked against the Priiloader Wiimmfi patch by Leseratte10; no code of
-that repository is copied. Wiimmfi is an independent service; no endorsement or
-multiplayer certification is claimed.
+Wiimmfi integration (27 November 2026 — retired from DolphiniOS on 10 December 2026):
+earlier builds added a bounded BootMii reader (`DiscIO/NANDImporter`), session
+controls and (from 30 November 2026, ABI 8) an in-memory Mario Kart Wii patch
+derived from the GPL-2.0-or-later data of Wiimms SZS Tools listed above. All
+Wiimmfi code, symbols and UI were removed from DolphiniOS on 10 December 2026;
+Dolphin/OatmealDome notices and credits for earlier builds remain intact.
 
 ### Historical source identities used by the 0.0.1 binary
 

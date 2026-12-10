@@ -35,8 +35,6 @@ import '../../l10n/switch2_library_locale.dart';
 import '../../widgets/s2arm_internal_playlist_actions.dart';
 // DOLPHIN_ISOLATION_BEGIN: launcher_import
 import '../dolphin_internal_v2_service.dart';
-import '../wiimmfi/wiimmfi_service.dart' show WiimmfiException;
-import '../../l10n/wiimmfi_locale.dart';
 // DOLPHIN_ISOLATION_END: launcher_import
 import 'package:neostation/services/launch_prerequisites.dart';
 import 'package:neostation/services/logger_service.dart';
@@ -117,9 +115,8 @@ class GameLaunchService {
   static Future<GameLaunchResult> launchGame(
     BuildContext context,
     SystemModel system,
-    GameModel game, {
-    bool? dolphinWiimmfi,
-  }) async {
+    GameModel game,
+  ) async {
     if (Platform.isIOS && MelonxInternalService.nativeQuarantined) {
       // Before any launch, of any engine: what the last Switch session kept is
       // given back now if it can be, and only its native proof clears it.
@@ -145,7 +142,7 @@ class GameLaunchService {
       await stopMedia;
       await FrontendMediaGate.instance.quiet;
       if (!context.mounted) return GameLaunchResult.failure('', '');
-      final result = await _launchGameImpl(context, system, game, dolphinWiimmfi: dolphinWiimmfi);
+      final result = await _launchGameImpl(context, system, game);
       if (Platform.isIOS && system.folderName.toLowerCase() == 'switch' && !result.success) {
         GameLaunchManager().markInitializationFailed(nativeStillActive: MelonxInternalService.nativeQuarantined);
         MelonxLaunchDiagnostics.record('dispatch', 'failed', {
@@ -185,9 +182,8 @@ class GameLaunchService {
   static Future<GameLaunchResult> _launchGameImpl(
     BuildContext context,
     SystemModel system,
-    GameModel game, {
-    bool? dolphinWiimmfi,
-  }) async {
+    GameModel game,
+  ) async {
     try {
       if (Platform.isAndroid && (system.folderName == 'android')) {
         if (game.romPath == null) {
@@ -358,26 +354,11 @@ class GameLaunchService {
             system.folderName,
           );
         }
-        // Wiimmfi asks nothing at launch: with the console imported and
-        // online services on, a game RewindBox can take online is prepared
-        // by the launch plan itself; any other game starts offline and the
-        // session says why when it asks for the Wii network.
-        final wiimmfi = dolphinWiimmfi;
-        final DolphinLaunchReport report;
-        try {
-          report = await DolphinInternalV2Service.launch(
-            folderName: system.folderName,
-            gamePath: gamePath,
-            gameTitle: game.name,
-            wiimmfi: wiimmfi,
-          );
-        } on WiimmfiException catch (error) {
-          GamepadNavigationManager.reactivate();
-          if (!context.mounted) return GameLaunchResult.failure('', '');
-          return GameLaunchResult.failure(
-            WiimmfiLocale.text(context, error.code), error.code,
-          );
-        }
+        final report = await DolphinInternalV2Service.launch(
+          folderName: system.folderName,
+          gamePath: gamePath,
+          gameTitle: game.name,
+        );
         if (!context.mounted) return GameLaunchResult.failure('', '');
         if (!report.ready) {
           // LocalDevVPN off, no pairing file, an installation without JIT…:
@@ -389,11 +370,6 @@ class GameLaunchService {
           return GameLaunchResult.failure(
             prerequisite != null
                 ? LaunchPrerequisiteLocale.text(context, prerequisite.key)
-                : report.failedStage == 'wiimmfi.identity_not_loaded'
-                ? WiimmfiLocale.text(context, 'identityNotLoaded')
-                : report.failedStage == 'wiimmfi.patch_refused' ||
-                      report.failedStage == 'wiimmfi.patch_unavailable'
-                ? WiimmfiLocale.text(context, 'patchRefused')
                 : DolphinImportLocale.text(context, 'launchFailed'),
             'Dolphin stage: ${report.failedStage ?? "unknown"}\n'
             'Runtime message: ${report.message}\n'

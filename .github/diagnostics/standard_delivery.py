@@ -553,8 +553,9 @@ def manifest_errors(value):
     if dolphin.get('origin', {}).get('workflow') == '.github/workflows/achievement-translation-dolphin.yml':
         import dolphin_core_component as component
         mode = dolphin.get('mode')
+        allowed_inputs = (component.INPUTS, component.HISTORICAL_INPUTS) if value.get('status') == 'frozen' else (component.INPUTS,)
         check(mode in ('retain', 'replace') and dolphin.get('image') == component.IMAGE and
-              tuple(dolphin.get('inputs', ())) == component.INPUTS and
+              tuple(dolphin.get('inputs', ())) in allowed_inputs and
               HEX40.fullmatch(str(dolphin.get('upstreamRevision'))) and
               HEX64.fullmatch(str(dolphin.get('payloadFingerprint'))), 'Invalid Dolphin producer pin')
         replaced = value['images'].get('replaced', {}).get('dolphin')
@@ -2827,9 +2828,9 @@ def validate(ipa):
                         'Retained patched native source notice differs: ' + path)
             if kind == 'dolphin' and native_producer(kind, spec):
                 producer = native_producer(kind, spec)
-                abi, wiimmfi_exports = producer.wiimmfi_bridge_contract()
-                require(receipt['components'][kind]['identity']['wiimmfi_abi'] == abi and wiimmfi_exports <= exports,
-                        f'Packaged Dolphin differs from the bridge requirements for Wiimmfi ABI {abi}')
+                require('wiimmfi_abi' not in receipt['components'][kind]['identity'] and
+                        not any(symbol.startswith('_neostation_dolphin_wiimmfi_') for symbol in exports),
+                        'Packaged Dolphin must not carry retired Wiimmfi ABI or exports')
                 producer.verify_notices(archive, root + folder, receipt['components'][kind])
         plugin = archive.read(root + 'Frameworks/achievement_translation.framework/achievement_translation')
         translation = macho(plugin)

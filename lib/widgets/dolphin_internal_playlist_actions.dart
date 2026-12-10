@@ -17,7 +17,6 @@ import '../services/home_music_service.dart';
 import '../services/texture_catalog_service.dart';
 import '../services/logger_service.dart';
 import 'playlist_import_button.dart';
-import 'wiimmfi_panel.dart';
 
 /// An action inside the existing media tab pill, never a positioned overlay.
 class DolphinInternalPlaylistActions extends StatefulWidget {
@@ -175,13 +174,6 @@ class _DolphinInternalPlaylistActionsState
     }
     setState(() => _busy = true);
     try {
-      if (action == 'wiimmfi') {
-        if (widget.systemFolder.toLowerCase() == 'wii') {
-          _interaction(true);
-          await WiimmfiPanel.open(context);
-        }
-        return;
-      }
       int? count;
       if (action == 'wiiMenu' && !_isGameCube) {
         // Build 448: Dolphin switched off for the Wii (Consoles tab or
@@ -332,18 +324,6 @@ class _DolphinInternalPlaylistActionsState
           value: 'skins',
           child: Text(LibretroLocale.text(context, 'skins')),
         ),
-        if (!_isGameCube)
-          const PopupMenuItem(
-            key: ValueKey('dolphin-wiimmfi'),
-            value: 'wiimmfi',
-            child: Row(
-              children: [
-                Icon(Icons.public, size: 20),
-                SizedBox(width: 12),
-                Expanded(child: Text('Wiimmfi')),
-              ],
-            ),
-          ),
         if (TextureCatalogService.supports(widget.systemFolder))
           PopupMenuItem(
             value: 'textures',

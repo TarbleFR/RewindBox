@@ -7,9 +7,7 @@
 #import "DolphinSessionMenu.h"
 #import "DolphinRetroAchievementsAccount.h"
 #include "DOLCheatCatalogue.h"
-#include "DOLWiimmfi.h"
 #include <cmath>
-#import <Network/Network.h>
 #include "NeoUnifiedNativeImport.h"
 #import "DolphinFramePacing.h"
 #include "DolphinDisplayTrial.h"
@@ -1110,19 +1108,6 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
 @property(nonatomic, strong, nullable) UINavigationController* sessionMenu;
 @property(nonatomic, assign) BOOL menuOpening;
 @property(nonatomic, assign) BOOL wiiSession;
-@property(atomic, assign) BOOL wiimmfiSession;
-@property(atomic, assign) BOOL wiimmfiInterrupted;
-@property(atomic, assign) BOOL wiimmfiImportActive;
-@property(nonatomic, copy) NSDictionary<NSString*, id>* wiimmfiLastGame;
-@property(nonatomic, assign) BOOL wiimmfiLastCoreConfigured;
-@property(nonatomic, strong) nw_path_monitor_t wiimmfiNetworkMonitor;
-@property(nonatomic, strong) UILabel* wiimmfiSpeedLabel;
-// An offline Wii session says why the Wii network is refused, instead of a
-// bare game error (Mario Kart Wii: 50130): at once for an undeclared copy of
-// a declared game, otherwise when the game first asks for the network.
-@property(atomic, assign) BOOL wiimmfiOfflineNotice;
-@property(nonatomic, assign) int32_t wiimmfiOfflineRefusals;
-@property(nonatomic, assign) CFTimeInterval wiimmfiOfflineShownAt;
 @property(nonatomic, assign) BOOL systemMenuSession;
 @property(nonatomic, copy, nullable) NSString* saveSessionToken;
 @property(nonatomic, copy) NSDictionary<NSString*, NSString*>* menuLabels;
@@ -1310,17 +1295,6 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
 }
 
 - (void)recordingDidEnterBackground {
-  DOLDolphinViewController* owner = self.dolphinController;
-  if (self.wiimmfiSession && (self.launchInProgress || owner)) {
-    // The runtime queue can be blocked in boot/shader preparation. Publish the
-    // interruption now so that it cannot release the paused online guest later.
-    self.wiimmfiInterrupted = YES;
-    DOLWiimmfiInterruptBoot();
-    if (owner) dispatch_async(_runtimeQueue, ^{
-      if (self.wiimmfiSession && self.dolphinController == owner && !self.stopInProgress)
-        [self stopRuntimeWithReason:@"wiimmfi_background"];
-    });
-  }
   // The permission sheet resigns active too; only a real background transition
   // ends capture. Finalization stays asynchronous and never waits on the core.
   if (self.recorder.active && !self.recordingOperation)
@@ -1328,98 +1302,6 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
 }
 
 - (void)handleMethodCall:(FlutterMethodCall*)call result:(FlutterResult)result {
-  if ([call.method isEqualToString:@"wiimmfiCancelImport"]) {
-    auto cancel = reinterpret_cast<void (*)()>(dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_cancel_import"));
-    if (self.wiimmfiImportActive && cancel) cancel();
-    result(nil); return;
-  }
-  if ([call.method isEqualToString:@"wiimmfiImportProgress"]) {
-    auto progress = reinterpret_cast<int32_t (*)()>(dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_import_progress"));
-    const int32_t raw = progress ? progress() : 0;
-    result(@{@"phase": raw >= 1000 ? @"extracting" : @"reading", @"percent": @(raw >= 1000 ? raw - 1000 : raw)});
-    return;
-  }
-  if ([call.method isEqualToString:@"wiimmfiStatus"] ||
-      [call.method isEqualToString:@"wiimmfiImport"] ||
-      [call.method isEqualToString:@"wiimmfiProtectNand"]) {
-    NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
-    dispatch_async(_runtimeQueue, ^{
-      const BOOL supported = DOLWiimmfiSupported();
-      if ([call.method isEqualToString:@"wiimmfiStatus"]) {
-        NSString* nand = [args[@"nandDirectory"] isKindOfClass:NSString.class] ? args[@"nandDirectory"] : @"";
-        auto ready = reinterpret_cast<int32_t (*)(const char*)>(dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_nand_ready"));
-        auto tls = reinterpret_cast<int32_t (*)(const char*)>(dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_tls_ready"));
-        const BOOL recognized = ready && DOLWiimmfiPrivateDirectory(nand, false) && ready(nand.fileSystemRepresentation) == 1;
-        NSMutableDictionary* status = [@{@"supported": @(supported), @"abi": @(DOLWiimmfiABI()),
-          @"nandRecognized": @(recognized), @"bootNand": @(self.wiimmfiLastCoreConfigured ? DOLWiimmfiDiagnostic(-1) : 0)} mutableCopy];
-        if (tls && recognized) status[@"tlsFilesValid"] = @(tls(nand.fileSystemRepresentation) == 1);
-        auto revision = reinterpret_cast<const char* (*)()>(dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_core_revision"));
-        if (revision && revision()) status[@"coreRevision"] = [NSString stringWithUTF8String:revision()];
-        if (self.wiimmfiLastGame) status[@"lastGame"] = self.wiimmfiLastGame;
-        if (supported && self.wiimmfiLastCoreConfigured) {
-          NSArray<NSString*>* fields = @[@"dnsResolved", @"dnsFailed", @"socketsOpened", @"socketErrors",
-            @"tlsHandshakes", @"tlsCertificateErrors", @"tlsOtherErrors", @"timeouts", @"networkProfiles"];
-          NSMutableDictionary* events = [NSMutableDictionary dictionaryWithCapacity:fields.count + 4];
-          for (NSUInteger index = 0; index < fields.count; index++)
-            events[fields[index]] = @(DOLWiimmfiDiagnostic(static_cast<int32_t>(index)));
-          // Steps and coarse counters only: never names, addresses or payloads.
-          events[@"steps"] = DOLWiimmfiSteps();
-          events[@"wiimmfiLookups"] = @(DOLWiimmfiDiagnostic(24));
-          events[@"wiimmfiLookupFailures"] = @(DOLWiimmfiDiagnostic(25));
-          events[@"originalDomainLookups"] = @(DOLWiimmfiOriginalDomainLookups());
-          status[@"gameNetwork"] = events;
-        }
-        // Wii network requests the Core refused because the last launch was
-        // offline: the usual meaning of the game's error 50130. A count only.
-        if (supported) status[@"offlineNetworkRefusals"] = @(DOLWiimmfiDiagnostic(12));
-        // RewindBox's patch at the last online launch: 3 applied, negative refused.
-        if (supported && self.wiimmfiLastCoreConfigured) status[@"patchState"] = @(DOLWiimmfiDiagnostic(13));
-        // The iPhone's own Internet path, distinct from the service and the
-        // game: the Wii stack needs IPv4. Coarse booleans only, on request.
-        if ([args[@"includeNetworkPath"] boolValue]) status[@"networkPath"] = DOLWiimmfiNetworkPath();
-        dispatch_async(dispatch_get_main_queue(), ^{ result(status); });
-        return;
-      }
-      if (self.launchInProgress || self.stopInProgress || self.dolphinController || !supported) {
-        dispatch_async(dispatch_get_main_queue(), ^{ result([FlutterError errorWithCode:@"wiimmfi_busy_or_unsupported" message:nil details:nil]); });
-        return;
-      }
-      if ([call.method isEqualToString:@"wiimmfiProtectNand"]) {
-        NSString* directory = [args[@"directory"] isKindOfClass:NSString.class] ? args[@"directory"] : @"";
-        const BOOL success = DOLWiimmfiProtectDirectory(directory);
-        dispatch_async(dispatch_get_main_queue(), ^{ result(success ? nil : [FlutterError errorWithCode:@"wiimmfi_protection_failed" message:nil details:nil]); });
-        return;
-      }
-      NSString* stage = [args[@"stageDirectory"] isKindOfClass:NSString.class] ? args[@"stageDirectory"] : @"";
-      NSString* image = [args[@"imagePath"] isKindOfClass:NSString.class] ? args[@"imagePath"] : @"";
-      NSString* keys = [args[@"keysPath"] isKindOfClass:NSString.class] ? args[@"keysPath"] : @"";
-      int32_t outcome = 3;
-      if ([stage.lastPathComponent isEqual:@"Wii.incoming"] && DOLWiimmfiPrivateDirectory(stage, true) &&
-          DOLWiimmfiProtectDirectory(stage)) {
-        self.wiimmfiImportActive = YES;
-        auto importNand = reinterpret_cast<int32_t (*)(const char*, const char*, const char*)>(dlsym(RTLD_DEFAULT, "neostation_dolphin_wiimmfi_import"));
-        outcome = importNand(image.fileSystemRepresentation, keys.fileSystemRepresentation, stage.fileSystemRepresentation);
-        self.wiimmfiImportActive = NO;
-        if (outcome == 0) {
-          // A new console import must not inherit the former console's boot proof.
-          self.wiimmfiLastGame = nil;
-          self.wiimmfiLastCoreConfigured = NO;
-        }
-      }
-      dispatch_async(dispatch_get_main_queue(), ^{ result(@(outcome)); });
-    });
-    return;
-  }
-  if ([call.method isEqualToString:@"wiimmfiPatchProbe"]) {
-    NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
-    NSString* gamePath = [args[@"gamePath"] isKindOfClass:NSString.class] ? args[@"gamePath"] : @"";
-    // Serial with launches: the image is read while no game owns the Core.
-    dispatch_async(_runtimeQueue, ^{
-      NSNumber* outcome = DOLWiimmfiSupported() && !self.dolphinController ? @(DOLWiimmfiPatchProbe(gamePath)) : nil;
-      dispatch_async(dispatch_get_main_queue(), ^{ result(outcome); });
-    });
-    return;
-  }
   if ([call.method isEqualToString:@"saveIdentity"]) {
     NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
     NSString* gamePath = [args[@"gamePath"] isKindOfClass:NSString.class] ? args[@"gamePath"] : @"";
@@ -1513,14 +1395,6 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   NSString* bootKind = [arguments[@"bootKind"] isKindOfClass:NSString.class] ? arguments[@"bootKind"] : @"game";
   const BOOL wiiMenu = [bootKind isEqualToString:@"wiiSystemMenu"];
   self.systemMenuSession = wiiMenu;
-  self.wiimmfiInterrupted = NO;
-  self.wiimmfiSession = [arguments[@"wiimmfi"] boolValue] && [system isEqual:@"wii"] && !wiiMenu;
-  self.wiimmfiOfflineNotice = !self.wiimmfiSession && [system isEqual:@"wii"] && !wiiMenu &&
-      [arguments[@"wiimmfiNotice"] isEqual:@"undeclaredCopy"];
-  if (self.wiimmfiSession) {
-    self.wiimmfiLastGame = nil;
-    self.wiimmfiLastCoreConfigured = NO;
-  }
   self.activeGameTitle = [arguments[@"gameTitle"] isKindOfClass:NSString.class] ? arguments[@"gameTitle"] : @"";
   self.activeGameTitle = [self.activeGameTitle stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
   if (!self.activeGameTitle.length) self.activeGameTitle = gamePath.lastPathComponent.stringByDeletingPathExtension;
@@ -1539,7 +1413,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   self.lastAchievementState = nil;
   self.achievementIdlePolls = 0;
   const BOOL raEnabled = [raConfiguration[@"enabled"] boolValue] &&
-      [raConfiguration[@"supported"] boolValue] && !wiiMenu && !self.wiimmfiSession;
+      [raConfiguration[@"supported"] boolValue] && !wiiMenu;
   NSString* raUsername = raEnabled && [raConfiguration[@"username"] isKindOfClass:NSString.class]
       ? raConfiguration[@"username"] : @"";
   NSString* raApiToken = raEnabled && [raConfiguration[@"token"] isKindOfClass:NSString.class]
@@ -1555,10 +1429,6 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   };
 
   @try {
-    if (self.wiimmfiSession && !DOLWiimmfiSupported()) {
-      fail(@"wiimmfi.engine_unsupported", @"The retained Dolphin Core does not expose Wiimmfi session protection.");
-      return [self finishFailedLaunch:state];
-    }
     if (![system isEqualToString:@"gc"] && ![system isEqualToString:@"wii"]) {
       fail(@"route.rejected", @"The internal Dolphin engine is restricted to GameCube and Wii.");
       return [self finishFailedLaunch:state];
@@ -1597,12 +1467,6 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         id identity=[NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil];
         if([identity isKindOfClass:NSDictionary.class] && [identity[@"gameId"] isKindOfClass:NSString.class])
           self.activeDisplayGameId=identity[@"gameId"];
-        if (self.wiimmfiSession && [identity isKindOfClass:NSDictionary.class] &&
-            [identity[@"gameId"] isKindOfClass:NSString.class] &&
-            [identity[@"revision"] isKindOfClass:NSNumber.class] &&
-            [identity[@"region"] isKindOfClass:NSString.class])
-          self.wiimmfiLastGame = @{@"gameId": identity[@"gameId"], @"revision": identity[@"revision"],
-            @"region": identity[@"region"]};
       }
     }
     self.activeDisplayProfile=DOLFrameProfile();
@@ -1628,17 +1492,6 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       return [self finishFailedLaunch:state];
     }
     // The core receives explicit policy before boot. Its native token login,
-    if (self.wiimmfiSession) self.wiimmfiLastCoreConfigured = YES;
-    if (DOLWiimmfiConfigure(self.wiimmfiSession) != 1) {
-      fail(@"wiimmfi.configuration_failed", @"Wiimmfi requires a recognized console NAND and an idle compatible Core.");
-      return [self finishFailedLaunch:state];
-    }
-    // An image registered for RewindBox's patch: the Core patches main.dol and
-    // StaticR.rel in a virtual disc, or refuses the online boot.
-    if (self.wiimmfiSession && [arguments[@"wiimmfiPatch"] boolValue] && DOLWiimmfiRequestPatch(true) != 1) {
-      fail(@"wiimmfi.patch_unavailable", @"The Dolphin Core could not prepare RewindBox's Wiimmfi patch.");
-      return [self finishFailedLaunch:state];
-    }
     // Wii/GameCube hash selection and award callbacks remain the authority.
     const BOOL raConfigured = neostation_dolphin_configure_achievements_session(
         raEnabled ? 1 : 0, raEnabled && [raConfiguration[@"hardcore"] boolValue] ? 1 : 0,
@@ -1828,34 +1681,10 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     // Controller skins (docs/dolphin-skins.md): the core reads the render
     // surface now; from here on a skin moves it by a transform only.
     dispatch_sync(dispatch_get_main_queue(), ^{ [controller lockRenderSurface]; });
-    __block BOOL applicationActive = YES;
-    if (self.wiimmfiSession) dispatch_sync(dispatch_get_main_queue(), ^{
-      applicationActive = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
-    });
-    if (!applicationActive || (self.wiimmfiSession && self.wiimmfiInterrupted)) {
-      fail(@"wiimmfi.interrupted", @"Return to RewindBox before starting an online session.");
-      return [self finishFailedLaunch:state];
-    }
     int32_t launchFlags = wiiMenu
         ? neostation_dolphin_launch_wii_menu((__bridge void*)layer, metalScale, logPath.fileSystemRepresentation)
         : neostation_dolphin_launch(gamePath.fileSystemRepresentation, system.UTF8String,
                                     (__bridge void*)layer, metalScale, logPath.fileSystemRepresentation);
-    if (self.wiimmfiSession) dispatch_sync(dispatch_get_main_queue(), ^{
-      applicationActive = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
-    });
-    if ((launchFlags & 0x8) != 0 ||
-        (self.wiimmfiSession && (self.wiimmfiInterrupted || !applicationActive))) {
-      fail(@"wiimmfi.interrupted", @"The online launch was interrupted; return to RewindBox and try again.");
-      return [self finishFailedLaunch:state];
-    }
-    if ((launchFlags & 0x10) != 0) {
-      fail(@"wiimmfi.identity_not_loaded", @"Dolphin did not load the imported console identity in the Wii session.");
-      return [self finishFailedLaunch:state];
-    }
-    if ((launchFlags & 0x20) != 0) {
-      fail(@"wiimmfi.patch_refused", @"RewindBox's Wiimmfi patch does not match this image; the online launch did not start.");
-      return [self finishFailedLaunch:state];
-    }
     if ((launchFlags & 0x1) != 0) state[@"jitArm64Initialized"] = @YES;
     if ((launchFlags & 0x2) != 0) state[@"metalInitialized"] = @YES;
     if ((launchFlags & 0x4) != 0) state[@"gameSubmitted"] = @YES;
@@ -1917,23 +1746,6 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
 - (void)presentSessionMenu {
   if (self.launchInProgress || self.stopInProgress || self.menuOpening || self.sessionMenu || !self.dolphinController) return;
   if (self.dolphinController.touchEditing) return;
-  if (self.wiimmfiSession) {
-    // Do not pause an online guest or expose cheats/states/clock controls.
-    neostation_dolphin_release_touches();
-    DOLDolphinViewController* owner = self.dolphinController;
-    UIAlertController* online = [UIAlertController alertControllerWithTitle:@"Wiimmfi"
-        message:self.menuLabels[@"wiimmfiMenuHelp"] preferredStyle:UIAlertControllerStyleAlert];
-    [online addAction:[UIAlertAction actionWithTitle:self.menuLabels[@"resume"] ?: @"Resume"
-        style:UIAlertActionStyleCancel handler:nil]];
-    [online addAction:[UIAlertAction actionWithTitle:self.menuLabels[@"quit"] ?: @"Quit"
-        style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action) {
-      dispatch_async(self->_runtimeQueue, ^{
-        if (self.dolphinController == owner && !self.stopInProgress) [self stopRuntimeWithReason:@"wiimmfi_user_quit"];
-      });
-    }]];
-    [owner presentViewController:online animated:YES completion:nil];
-    return;
-  }
   self.menuOpening = YES;
   neostation_dolphin_release_touches();
   self.dolphinController.touchOverlay.userInteractionEnabled = NO;
@@ -2158,7 +1970,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       };
       menu.readCheats = ^(void (^completion)(NSDictionary*)) {
         DolphinInternalBridgePlugin* bridge = weakSelf;
-        if (!bridge || bridge.stopInProgress || bridge.wiimmfiSession || bridge.dolphinController != owner) {
+        if (!bridge || bridge.stopInProgress || bridge.dolphinController != owner) {
           completion(nil);
           return;
         }
@@ -2182,7 +1994,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       menu.performCheatCommand = ^(NSDictionary* request,
                                    void (^completion)(BOOL success, NSDictionary* result)) {
         DolphinInternalBridgePlugin* bridge = weakSelf;
-        if (!bridge || bridge.stopInProgress || bridge.wiimmfiSession || bridge.dolphinController != owner) {
+        if (!bridge || bridge.stopInProgress || bridge.dolphinController != owner) {
           completion(NO, nil);
           return;
         }
@@ -2404,99 +2216,8 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   return state;
 }
 
-// The session's single Wiimmfi line, above the game and any controller skin.
-- (void)showWiimmfiLine:(NSString*)text {
-  DOLDolphinViewController* owner = self.dolphinController;
-  if (!owner) return;
-  UILabel* label = self.wiimmfiSpeedLabel;
-  if (!label) {
-    label = [UILabel new];
-    label.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightSemibold];
-    label.adjustsFontSizeToFitWidth = YES;
-    label.minimumScaleFactor = 0.6;
-    label.numberOfLines = 2;
-    label.textAlignment = NSTextAlignmentCenter;
-    label.textColor = UIColor.whiteColor;
-    label.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.6];
-    label.layer.cornerRadius = 6;
-    label.clipsToBounds = YES;
-    label.translatesAutoresizingMaskIntoConstraints = NO;
-    [owner.view addSubview:label];
-    [NSLayoutConstraint activateConstraints:@[
-      [label.topAnchor constraintEqualToAnchor:owner.view.safeAreaLayoutGuide.topAnchor constant:6],
-      [label.centerXAnchor constraintEqualToAnchor:owner.view.centerXAnchor],
-      [label.widthAnchor constraintLessThanOrEqualToAnchor:owner.view.safeAreaLayoutGuide.widthAnchor
-                                                  constant:-16],
-    ]];
-    self.wiimmfiSpeedLabel = label;
-  }
-  label.text = text;
-  label.hidden = NO;
-  [owner.view bringSubviewToFront:label];
-}
-
-- (NSString*)wiimmfiOfflineReason {
-  return self.menuLabels[@"wiimmfiOfflineReason"] ?: @"Offline: the Wii network is blocked in this session";
-}
-
-// Offline Wii session: when the game asks for the Wii network, the Core
-// refuses and counts. Show why for as long as it keeps asking, then 20 s.
-- (void)refreshWiimmfiOfflineLine {
-  if (self.wiimmfiSession || !self.wiiSession) return;
-  const int32_t refused = DOLWiimmfiDiagnostic(12);
-  const CFTimeInterval now = CACurrentMediaTime();
-  if (refused > self.wiimmfiOfflineRefusals) {
-    self.wiimmfiOfflineRefusals = refused;
-    self.wiimmfiOfflineShownAt = now;
-    [self showWiimmfiLine:[self wiimmfiOfflineReason]];
-  } else if (self.wiimmfiSpeedLabel && !self.wiimmfiSpeedLabel.hidden &&
-             now - self.wiimmfiOfflineShownAt > 20.0) {
-    self.wiimmfiSpeedLabel.hidden = YES;
-  }
-}
-
 - (void)startRunningMonitor {
   dispatch_async(dispatch_get_main_queue(), ^{
-    self.wiimmfiOfflineRefusals = 0;
-    self.wiimmfiOfflineShownAt = 0;
-    // Online: the game's own observed steps. Offline notice: this copy is not
-    // the declared one, so Nintendo WFC cannot connect in this session.
-    if (self.wiimmfiSession) {
-      [self showWiimmfiLine:[@"Wiimmfi · " stringByAppendingString:DOLWiimmfiStageLine(self.menuLabels)]];
-    } else if (self.wiimmfiOfflineNotice) {
-      [self showWiimmfiLine:[self wiimmfiOfflineReason]];
-      self.wiimmfiOfflineShownAt = CACurrentMediaTime();
-    }
-    if (self.wiimmfiSession) {
-      DOLDolphinViewController* owner = self.dolphinController;
-      nw_path_monitor_t network = nw_path_monitor_create();
-      self.wiimmfiNetworkMonitor = network;
-      __weak DolphinInternalBridgePlugin* weakNetworkOwner = self;
-      __block int previousRoute = -1;
-      nw_path_monitor_set_queue(network, self->_runtimeQueue);
-      nw_path_monitor_set_update_handler(network, ^(nw_path_t path) {
-        DolphinInternalBridgePlugin* bridge = weakNetworkOwner;
-        if (!bridge || !bridge.wiimmfiSession || bridge.dolphinController != owner || bridge.stopInProgress) return;
-        // iOS updates the path while the game connects (a VPN such as
-        // LocalDevVPN, Wi-Fi assist, interface churn). Stopping Dolphin then
-        // waited on an emulation thread blocked in a network call and the app
-        // was terminated on entering Nintendo WFC. The game reports a lost
-        // connection itself; the session only records coarse route states.
-        const BOOL satisfied = nw_path_get_status(path) == nw_path_status_satisfied;
-        const int route = satisfied ?
-            1 + (nw_path_uses_interface_type(path, nw_interface_type_wifi) ? 2 : 0) +
-            (nw_path_uses_interface_type(path, nw_interface_type_cellular) ? 4 : 0) +
-            (nw_path_uses_interface_type(path, nw_interface_type_other) ? 8 : 0) +
-            (nw_path_uses_interface_type(path, nw_interface_type_wired) ? 16 : 0) : 0;
-        if (route == previousRoute) return;
-        DOLAppendJSONLog(bridge.activeLogPath ?: @"", @"wiimmfi.network_path",
-            satisfied ? @"Network path updated during the online session; the game keeps running."
-                      : @"No network path during the online session; the game keeps running.",
-            @{ @"route" : @(route), @"previousRoute" : @(previousRoute) });
-        previousRoute = route;
-      });
-      nw_path_monitor_start(network);
-    }
     if (self.runningTimer != nil) {
       dispatch_source_cancel(self.runningTimer);
       self.runningTimer = nil;
@@ -2515,13 +2236,11 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       DolphinInternalBridgePlugin* strongSelf = weakSelf;
       if (!strongSelf || strongSelf.launchInProgress || strongSelf.stopInProgress ||
           !strongSelf.dolphinController) return;
-      // One atomic read; independent of the runtime-queue poll below.
-      [strongSelf refreshWiimmfiOfflineLine];
       if (strongSelf.monitorPollInProgress) return;
       strongSelf.monitorPollInProgress = YES;
       DOLDolphinViewController* owner = strongSelf.dolphinController;
       const NSUInteger performanceGeneration = owner.performanceGeneration;
-      const BOOL samplePerformance = (strongSelf.wiimmfiSession || owner.showingPerformance || owner.framePacing.traceEnabled) && !strongSelf.sessionMenu && !strongSelf.menuOpening;
+      const BOOL samplePerformance = (owner.showingPerformance || owner.framePacing.traceEnabled) && !strongSelf.sessionMenu && !strongSelf.menuOpening;
       // The upstream input scanner already signals hotplug. Avoid taking the
       // host/input locks every 500 ms when no controller/configuration changed.
       const BOOL controllersChanged = strongSelf.lastControllerGeneration != owner.controllerGeneration;
@@ -2560,14 +2279,6 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           if (strongSelf.dolphinController != owner) return;
           strongSelf.monitorPollInProgress = NO;
           if (strongSelf.stopInProgress) return;
-          if (strongSelf.wiimmfiSession && performance) {
-            const double speed = [performance[@"speedPercent"] respondsToSelector:@selector(doubleValue)] ? [performance[@"speedPercent"] doubleValue] : NAN;
-            NSString* observed = std::isfinite(speed) ? [NSString stringWithFormat:@"%.0f%%", speed] : @"?";
-            // Steps the Core observed in the game's own traffic, then speed.
-            strongSelf.wiimmfiSpeedLabel.text = [NSString stringWithFormat:@"Wiimmfi · %@ · %@%@",
-                DOLWiimmfiStageLine(strongSelf.menuLabels), observed,
-                std::isfinite(speed) && speed < 98 ? [@" · " stringByAppendingString:(strongSelf.menuLabels[@"wiimmfiSlow"] ?: @"Slow emulation")] : @""];
-          }
           if (layout && strongSelf.wiiSession) {
             [owner.touchOverlay updateExtension:layout == 2 ? @"Classic" : @"Nunchuk"];
             // Legacy pacing polls every 500 ms. Only the controller-change
@@ -2711,14 +2422,6 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       self.runningTimer = nil;
     }
     [self stopFrameSampler];
-    if (self.wiimmfiNetworkMonitor) nw_path_monitor_cancel(self.wiimmfiNetworkMonitor);
-    self.wiimmfiNetworkMonitor = nil;
-    self.wiimmfiSession = NO;
-    self.wiimmfiOfflineNotice = NO;
-    self.wiimmfiOfflineRefusals = 0;
-    self.wiimmfiOfflineShownAt = 0;
-    [self.wiimmfiSpeedLabel removeFromSuperview];
-    self.wiimmfiSpeedLabel = nil;
     DOLDolphinViewController* controller = self.dolphinController;
     [controller.externalDisplay stop];
     controller.externalDisplay = nil;

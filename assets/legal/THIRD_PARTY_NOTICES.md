@@ -52,15 +52,14 @@ Nestopia and PPSSPP libretro cores. RewindBox's own local packages carry their
 licence in `packages/<name>/LICENSE` (GPL-3.0-or-later; xenia_internal_bridge
 BSD-3-Clause); third-party files inside them keep their own notices.
 
-## Mario Kart Wii Wiimmfi patch data (Wiimms SZS Tools)
+## Mario Kart Wii Wiimmfi patch data (Wiimms SZS Tools — earlier builds only)
 
-The Dolphin core's built-in Wiimmfi patcher (Wiimmfi ABI 8) uses data derived
-from Wiimms SZS Tools 2.42a by Dirk Clemens (Wiimm),
+Earlier builds carrying Dolphin Wiimmfi ABI 8 used data derived from Wiimms
+SZS Tools 2.42a by Dirk Clemens (Wiimm),
 https://github.com/Wiimm/wiimms-szs-tools, `project/src/lib-staticr.c` at
-`246fdb38d7c2fb3054b8f8528e11dc8f17691750`, GPL-2.0-or-later: the server URL
-offsets, original main.dol layout and hashes, and Wiimm's per-region Wiimmfi
-update code. It is applied in memory to the player's own game at an online
-launch; no game data or update sent by the Wiimmfi server is included.
+`246fdb38d7c2fb3054b8f8528e11dc8f17691750`, GPL-2.0-or-later. Wiimmfi and its
+patcher were removed from DolphiniOS on 10 December 2026; this notice is kept
+for the earlier builds that embedded it.
 
 ## RetroAchievements disc reader (libchdr)
 

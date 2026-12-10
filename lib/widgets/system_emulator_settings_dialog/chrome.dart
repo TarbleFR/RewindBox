@@ -197,7 +197,6 @@ extension _Chrome on _SystemEmulatorSettingsDialogState {
       onTap: () {
         SfxService().playNavSound();
         rebuild(() => _currentTab = index);
-        if (_isWiiEmulatorsTab) _scrollToWiimmfi();
       },
       child: Container(
         padding: EdgeInsets.symmetric(vertical: 8.r),

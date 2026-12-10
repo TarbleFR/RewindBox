@@ -171,12 +171,10 @@ class GameService {
   static Future<GameLaunchResult> launchGame(
     BuildContext context,
     SystemModel system,
-    GameModel game, {
-    bool? dolphinWiimmfi,
-  }) => GameLaunchService.launchGame(
+    GameModel game,
+  ) => GameLaunchService.launchGame(
     context,
     system,
     game,
-    dolphinWiimmfi: dolphinWiimmfi,
   );
 }
