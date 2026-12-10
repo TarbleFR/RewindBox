@@ -320,7 +320,8 @@ static NSString *const kDefaultsInputLatency = @"libretro.netplayInputLatency";
   LibretroMenuRow *modeRow =
       [LibretroMenuRow rowWithTitle:[self t:currentlySpectating ? @"netplaySwitchToPlay" : @"netplaySwitchToSpectate"]
                              action:^(__unused LibretroMenuPage *page) {
-                               [weakSelf->_engine requestSpectate:!currentlySpectating];
+                               LibretroNetplayMenu *menu = weakSelf;
+                               if (menu != nil) [menu->_engine requestSpectate:!currentlySpectating];
                              }];
   modeRow.identifier = @"libretro-netplay-toggle-spectate";
   [actionRows addObject:modeRow];
