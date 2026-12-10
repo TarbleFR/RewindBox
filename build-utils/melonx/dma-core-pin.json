@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "401383056aa781080c6d66f7d9e9550c938d78db",
-  "run": 48591740064,
-  "job": 149313218313,
+  "source": "aba3a456e8ec24e11863ba8f55f39a4f5767947c",
+  "run": 48650749350,
+  "job": 149525169731,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16428596255,
-  "name": "MeloNX-engine-401383056aa781080c6d66f7d9e9550c938d78db",
-  "bytes": 102537452,
-  "sha256": "c72ab7c93aad663b20277d59a55fac1cd8aeec2d4a98705532b1e490ba9852bc",
-  "expiresAt": "2027-03-10T16:21:37Z",
+  "artifact": 16461340138,
+  "name": "MeloNX-engine-aba3a456e8ec24e11863ba8f55f39a4f5767947c",
+  "bytes": 102568401,
+  "sha256": "d117ae3c282808fe4d5c173e56d3345edaa8683b3581f076b3d2ccf01e60caff",
+  "expiresAt": "2027-03-10T21:23:15Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "4bd9e64e22e24c73707cdc03427fc3a2400147b4941e6c1c87d2721fad657686",
-      "bytes": 39935192
+      "sha256": "5466aa2325e12dc1c75f9e6ae95f1d3b960ace71534222ab8b4a13a20975987e",
+      "bytes": 39967992
     },
     "iossimulator-arm64": {
-      "sha256": "f8ac47e4dfa659d48b1f8bfeaa812caffa246f0b40f0eac2eabb0edf51253832",
-      "bytes": 40280312
+      "sha256": "0c44c8a84af02f23be1ef141f9733bc9fbfa130adeef3d762c1c82515a64bdcc",
+      "bytes": 40296840
     }
   },
   "identities": {
-    "ios-arm64": "41c13c920af5b8e3059e06f3d89932a017e943bd61c5a39354ef38ae5a0a2762",
-    "iossimulator-arm64": "dfe3a5ee2ebccf56b97b40a076088cffa297ae1b1d8292cf7a01c7c90314b886"
+    "ios-arm64": "88499495071449cca3d343c255c5a600a51b5af51f0afe55086bb543abfeee39",
+    "iossimulator-arm64": "77a664299d1caeae605b61979549918a7bdb45974206dbf4c835dec19a347ac3"
   },
-  "contractSha256": "223ba800fbec5bafd8f2f621d68008eaab6d37b124dffae29115acdf254a56d5",
-  "resultSha256": "dd3d78ec66932866ce49e74fe23530434f22e11a1831c63c0af2c81d525d0430",
-  "packagedFingerprint": "9ac8b7802d93d7fea3849022cacf88c4d635185db5734f928382e6bd461a5b63",
+  "contractSha256": "62480f4d9cbbd2737a75606252eb473f8952e00bdc7c89ccf275e31535fe13c2",
+  "resultSha256": "747e57a1a186a574586e8280496ac9124dbbebf2d1922d9c7d43bf7d09a10b11",
+  "packagedFingerprint": "874e866919daa59895b61aaaf3ce67b830d93ae16c1035c621e640a32a92fb59",
   "replaces": {
-    "source": "003bf803fb823c023694183417e4a2d3d232a3ff",
-    "run": 48562851639,
-    "artifact": 16414468075,
-    "packagedFingerprint": "ef50673b75cf7deb48b5e41a69e9ae4e5bc5a09578d913808e1e55b158f6835e",
-    "reason": "Lot 43 (verified build-smoke on 401383056, replacing Lot 42 003bf803f / IPA 909): adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead (8 already-prepared files, 0 new upstream files, ORDER=233, 607 contract checks): (Axis C20/B16 boot CreateProgram & MoltenVK RAM) PipelineLayoutCache.cs, PipelineLayoutCacheEntry.cs, ShaderCollection.cs, DescriptorSetUpdater.cs, TextureArray.cs & ImageArray.cs: move DescriptorSetTemplate ownership to PipelineLayoutCacheEntry._dsTemplates (lazily populated on first draw via ShaderCollection.GetTemplate, deduplicated by (BindPoint, SetIndex, (Binding, Count, Type)[]), and destroyed cleanly before DestroyPipelineLayout), add PipelineLayoutCache.GetOrCreate TryGetValue fast path (no closure allocation on 99%+ hits), and return Array.Empty<ResourceBindingSegment>() for empty sets in BuildClearSegments/BuildBindingSegments (targets Seg 16 ~35k eager VkDescriptorUpdateTemplate objects / 3,338 ms SSBU & 1,621 ms Hogwarts CreateProgram); (Axis C21 boot shaderCache/read) DiskCacheHostStorage.cs: raise ReadAheadThreadCount from 2 -> 3 on 6+ cores (iPhone A18 Pro) and Window 8 -> 16 (targets Seg 16 shaderCache/read 3,630 ms SSBU & 1,660 ms Hogwarts); (Axis D20/C22 Hogwarts steady-scene drawDesc #1 RenderThread bottleneck) ShaderCollection.cs, PipelineLayoutCacheEntry.cs & DescriptorSetUpdater.cs: upgrade PersistentSetCache from 2-way to 4-way set-associative with expanded SOH capacities for Set 1 Storage (32/16/8/4/1 <= 16 KiB) and Set 2/3 Texture/Image (64/32/16/8/1 <= 64 KiB, strictly < 85 KiB LOH), raise streaming Uniform Set 0 bypass 256 -> 1024, move DescriptorResourceEpoch.BucketBit computation out of all 6 hot gather loops into lazy ComputeBucketMask() called only on persistent cache miss commits, add direct zero-copy single-segment streaming Uniform Set 0 UpdateDescriptorSetWithTemplate fast path, and check ReferenceEquals(program, _program) before layout comparison in SetProgram (targets Seg 16 Clip 10 static Viaduc drawDesc 1,050-1,197 ms / 5 s, 174k sets written / 5 s, GPU busy 37% at 17-20 FPS); (Axis D21 vertex buffer CPU overhead) VertexBufferUpdater.cs: add per-CB-submission redundant vertex buffer bind elision keyed by (cbHandle, cbIndex, submissionCount) (targets Seg 16 SetVertexBuffers 97k-109k calls / 160-180 ms per 5 s, including inline HelperShader restores); (Axis D22 sampler pool update) TextureArray.cs: hoist bounds/null checks and 1024-element page lookups out of TextureArray.SetRange(int, ReadOnlySpan<ISampler>) and remove dead try/catch around `as` (targets Seg 16 TextureArraySetSamplers 746 calls / 152.9 ms = 205 us/call). Checked: _reverse round-trip parity (8 files), ORDER (233), contract checks (607), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48591740064), and melonx_dma_core_component.py authentication. Not yet delivered in a new IPA or measured on physical iPhone."
+    "source": "401383056aa781080c6d66f7d9e9550c938d78db",
+    "run": 48591740064,
+    "artifact": 16428596255,
+    "packagedFingerprint": "9ac8b7802d93d7fea3849022cacf88c4d635185db5734f928382e6bd461a5b63",
+    "reason": "Lot 44 (verified build-smoke on aba3a456e, replacing Lot 43 401383056 / IPA 910): adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap (10 files: 8 already in productionChanges + TextureBuffer.cs & SyncMap.cs already in baselinePreparedMembers, ORDER=234, 609 contract checks): (Axis D23 Set 2 TextureArray compact persistence & SOH sizing) TextureArray.cs, ShaderCollection.cs & DescriptorSetUpdater.cs: key PersistentSetCache/WrittenSetCache for Set 2 shaders containing incremental non-buffer TextureArrays on compact SOH scalar handles + (ArrayId, ChangeSequence) instead of copying 12-98 KiB payloads or bypassing caches (>16 KiB MaxWrittenDescriptorData); on hit skips GetImageInfos, MaterializePagedImageInfos (zero LOH alloc), _setData copy, and vkUpdateDescriptorSetWithTemplate; on miss streams paged arrays straight into _setData via CopyImageInfosTo without LOH flat allocation (verifies ta.Length == count and runs Initialize on isNew/persistentIsNew); also raises scalar Set 2/3 PersistentSetSlotCapacity for 8-16 KiB from 1 to 4 ways (<= 64 KiB SOH) (targets Seg 17 IPA 910 #1 RenderThread bottleneck: drawDesc 785.4 ms p50 / 1,353 ms max + computeDesc 129.7 ms, 3.83M-6.40M descriptors/5 s, GPU busy 43%); (Axis D24/B17 descriptor pool stability & Uniform Set 0 admission) PipelineLayoutCacheEntry.cs, PipelineLayoutCache.cs, DescriptorSetManager.cs & ShaderCollection.cs: replace per-CB-slot active trim with cross-CB working-set tracking (_cachedSetsPerSet, _setTotalPeak, _setWindowPeak, O(log N) in-flight demand scan on window reset, never trimming rented sets on active layouts; idle layouts still release 100% at 40/15 epochs), add 4-slot 2-hit admission filter + ReleasePersistentCache + 4096-draw bypass on Set 0 Uniform PersistentSetCache, extend 32-set rollover pools to <= 128 descriptors (all normal VS+FS Set 2 layouts) and exact 8-set pools to <= 512 descriptors (targets Seg 17 churn: 7,060 sets released & 604 pools created / 30 s while cached total stayed flat at 21.6k, 4,016 pools created / 3,462 expanded / 2,491 destroyed); (Axis D25 lazy draw-time VB/IB Rebind & O(1) mirror bounds) PipelineBase.cs & BufferHolder.cs: defer Index/Vertex Rebind to draw time with _boundVertexBuffersMask bitmask and post-descriptor recheck for shared mega-buffers, plus O(1) [_mirrorsMinOffset, _mirrorsMaxEnd) bounds & settled-buffer fast paths (targets Seg 17 BufferSetData 191.4 ms/5 s & 5,127 sameFB_after=BufferSetData pass breaks); (Axis D26 TextureBuffer VkBufferView reuse & exact StorageVersion) TextureBuffer.cs & DescriptorSetUpdater.cs: bounded 8-entry per-TextureBuffer VkBufferView cache on same BufferHolder + monotonic StorageVersion / GlobalStorageVersion dirty elision (targets Seg 17 TextureSetStorage 70,547 calls / 242.3 ms spikes and eliminates DescriptorResourceEpoch._imageRing invalidation storms on repeating dynamic slices); (Axis D27 multi-segment streaming Uniform & waiter-gated SyncMap) DescriptorSetUpdater.cs & SyncMap.cs: stackalloc <= 36 UBO fast path for multi-segment bypassed Set 0 graphics shaders and waiter-gated AutoResetEvent.Set() in SyncMap.AssignSync (eliminates ~2,400/5 s unawaited kernel wakeups). Checked: _reverse round-trip parity (10 files), ORDER (234), contract checks (609), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48650749350), and melonx_dma_core_component.py authentication. Not yet delivered in a new IPA or measured on physical iPhone."
   }
 }
