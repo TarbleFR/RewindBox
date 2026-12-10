@@ -106,6 +106,8 @@ struct StateManager {
 };
 }
 void ApplyConsolePreferences() { assert(host_depth); }
+int netplay_prestops=0;
+void DOLNetPlayBeforeCoreStop() { assert(!host_depth); ++netplay_prestops; }
 // The RA implementation is exercised separately by dolphin_ra_session_test.
 // This lifecycle boundary proves it runs on the host queue after the VM join,
 // including a launch that obtained credentials but never started a game.
@@ -156,6 +158,7 @@ int main() {
    assert(g_metal_surface==nullptr && g_validated_game.empty());
    assert(current_scale==0 && !g_capture_previous_scale);
    assert(joins==cycle+1);
+   assert(netplay_prestops==cycle+1);
    assert(achievement_clears==cycle+1 && !achievement_configuration_active);
  }
  // An aborted launch has no running core. Cleanup remains safe and permits
