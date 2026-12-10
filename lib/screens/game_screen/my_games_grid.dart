@@ -30,8 +30,11 @@ import 'package:neostation/services/retro_achievements_helper.dart';
 import 'package:neostation/screens/game_screen/game_details_card/dialogs/game_achievements_dialog.dart';
 import 'package:neostation/l10n/game_box_locale.dart';
 import 'package:neostation/services/game_box/game_box_media.dart';
+import 'package:neostation/services/physical_media/physical_media_resolver.dart';
 import 'package:neostation/widgets/game_box/game_box_card.dart';
 import 'package:neostation/widgets/game_box/game_box_library.dart';
+import 'package:neostation/widgets/physical_media/physical_media_provenance_sheet.dart';
+import 'package:neostation/widgets/physical_media/physical_media_widget.dart';
 
 class GamesGrid extends StatefulWidget {
   final SystemModel system;
@@ -53,6 +56,7 @@ class GamesGrid extends StatefulWidget {
   static void evictArtworkCaches(Iterable<String> paths) {
     // The 3D boxes resolve their scans through the same shared cache.
     GameBoxLibrary.evictAll();
+    PhysicalMediaResolver.evictAll();
     FileProvider.invalidateAllMediaCaches();
     if (paths.isEmpty) {
       _GamesGridState._imageSizeCache.clear();
@@ -160,7 +164,7 @@ class _GamesGridState extends State<GamesGrid> {
   double _spY = 0;
   double? _lastLayoutWidth;
   int? _lastLayoutCols;
-  bool? _lastIsFanart;
+  String? _lastCardStyle;
   // Exact laid-out height of all rows (set by _positionCards). See its use in
   // _centerTargetFor for why we don't trust the SliverList's own estimate.
   double _contentHeight = 0;
@@ -319,9 +323,12 @@ class _GamesGridState extends State<GamesGrid> {
     return game.getScreenshotPath(_folderForGame(game), widget.fileProvider);
   }
 
-  bool get _isFanart =>
-      context.read<SqliteConfigProvider>().config.gameCarouselCardStyle ==
-      'fanart';
+  String get _cardStyle =>
+      context.read<SqliteConfigProvider>().config.gameCarouselCardStyle;
+
+  bool get _isFanart => _cardStyle == 'fanart';
+
+  bool get _isSupport => _cardStyle == 'support';
 
   final Set<String> _pendingSaves = {};
   void _scheduleAspectRatioSave(GameModel game, String ratio) {
@@ -350,6 +357,22 @@ class _GamesGridState extends State<GamesGrid> {
     if (_isFanart) return 1.0;
 
     final game = widget.games[index];
+    if (_isSupport) {
+      final identity = PhysicalMediaResolver.resolve(
+        game: game,
+        system: widget.system,
+        systemId: GameBoxLibrary.systemIdFor(
+          game,
+          widget.system,
+          isAllMode: _isAllMode,
+        ),
+        systemFolder: _folderForGame(game),
+        fileProvider: widget.fileProvider,
+        artworkVersion: widget.artworkVersion,
+      );
+      return 1.0 / identity.mediumShape.aspectRatio.clamp(0.65, 1.55);
+    }
+
     // 1. From DB
     if (game.box2dAspectRatio != null && game.box2dAspectRatio!.isNotEmpty) {
       final parts = game.box2dAspectRatio!.split('/');
@@ -377,7 +400,12 @@ class _GamesGridState extends State<GamesGrid> {
     final n = widget.games.length;
     _cardHOverW = List<double>.filled(n, 1.0);
     _loadedDims.clear();
-    if (!_isFanart) {
+    if (_isSupport) {
+      for (int i = 0; i < n; i++) {
+        _cardHOverW[i] = _heightRatioFor(i);
+        _loadedDims.add(i);
+      }
+    } else if (!_isFanart) {
       for (int i = 0; i < n; i++) {
         final game = widget.games[i];
         _cardHOverW[i] = _heightRatioFor(i);
@@ -396,10 +424,11 @@ class _GamesGridState extends State<GamesGrid> {
   // for a given width is cheap arithmetic so it can run every animation frame.
 
   void _computeLayout(double availableWidth) {
+    final style = _cardStyle;
     final measureChanged =
         _needsMeasure ||
         _cardHOverW.length != widget.games.length ||
-        _lastIsFanart != _isFanart ||
+        _lastCardStyle != style ||
         _needsDimReload;
 
     if (!measureChanged &&
@@ -408,10 +437,10 @@ class _GamesGridState extends State<GamesGrid> {
       return;
     }
 
-    // A fanart↔box2d switch is only observable here (card style is read from
-    // the config provider, not passed as a prop) — recentre on the selected card
-    // once relaid. Never on the first layout (_lastIsFanart == null).
-    if (_lastIsFanart != null && _lastIsFanart != _isFanart) {
+    // A fanart↔box↔support switch is only observable here (card style is read
+    // from the config provider, not passed as a prop) — recentre on the
+    // selected card once relaid. Never on the first layout.
+    if (_lastCardStyle != null && _lastCardStyle != style) {
       _recenterAfterLayout = true;
     }
 
@@ -422,7 +451,7 @@ class _GamesGridState extends State<GamesGrid> {
 
     _lastLayoutWidth = availableWidth;
     _lastLayoutCols = _cols;
-    _lastIsFanart = _isFanart;
+    _lastCardStyle = style;
 
     _positionCards(availableWidth);
   }
@@ -499,7 +528,7 @@ class _GamesGridState extends State<GamesGrid> {
 
   // Lazy dimension loading for newly visible cards
   void _ensureDims(int index) {
-    if (_isFanart) return;
+    if (_isFanart || _isSupport) return;
     if (_loadedDims.contains(index)) return;
     final game = widget.games[index];
     final path = _box2dPath(index);
@@ -1392,6 +1421,10 @@ class _GamesGridState extends State<GamesGrid> {
       return _buildFanartGridCard(index, rect, game, theme);
     }
 
+    if (_isSupport) {
+      return _buildSupportGridCard(index, game, fp, targetWidth);
+    }
+
     final box2dPath = game.getImagePath(_folderForGame(game), 'box2d', fp);
     final boxFront = _boxFront(game);
 
@@ -1540,9 +1573,94 @@ class _GamesGridState extends State<GamesGrid> {
     return id;
   }
 
+  Widget _buildSupportGridCard(
+    int index,
+    GameModel game,
+    FileProvider fp,
+    int targetWidth,
+  ) {
+    final identity = PhysicalMediaResolver.resolve(
+      game: game,
+      system: widget.system,
+      systemId: _boxSystemId(game),
+      systemFolder: _folderForGame(game),
+      fileProvider: fp,
+      artworkVersion: widget.artworkVersion,
+    );
+    final title = game.name.isNotEmpty ? game.name : game.romname;
+    return GestureDetector(
+      key: ValueKey('game_support_${game.romname}'),
+      onTap: () {
+        if (index == _selectedIndex) {
+          SfxService().playEnterSound();
+          widget.onPlay();
+          return;
+        }
+        setState(() {
+          _selectedIndex = index;
+          _settledIndex = index;
+        });
+        _settleTimer?.cancel();
+        widget.onGameSelected(game);
+        _scheduleAchievementsLoad();
+        SfxService().playNavSound();
+      },
+      child: RepaintBoundary(
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: PhysicalMediaCard(
+                key: ValueKey(
+                  'support_grid_${game.romname}_${widget.artworkVersion}',
+                ),
+                identity: identity,
+                title: title,
+                isSelected: index == _selectedIndex,
+                isFavorite: game.isFavorite == true,
+                decodeWidth: targetWidth,
+                compact: true,
+              ),
+            ),
+            if (index == _selectedIndex)
+              Positioned(
+                left: 4.r,
+                bottom: 4.r,
+                child: GestureDetector(
+                  onTap: () => PhysicalMediaProvenanceSheet.show(
+                    context,
+                    identity: identity,
+                    title: title,
+                  ),
+                  child: Container(
+                    padding: EdgeInsets.all(4.r),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.56),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      Icons.info_outline_rounded,
+                      size: 13.r,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+            if (widget.scrapingGameRomnames.contains(game.romname))
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: _buildScrapeProgress(game),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   /// Front scan of [game] when the Box style draws it as a 3D box.
   String? _boxFront(GameModel game) {
-    if (_isFanart) return null;
+    if (_isFanart || _isSupport) return null;
     return GameBoxLibrary.mediaPath(
       game,
       _folderForGame(game),

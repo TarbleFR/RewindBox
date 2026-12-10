@@ -8,6 +8,7 @@ import 'package:neostation/services/sfx_service.dart';
 import 'package:neostation/utils/gamepad_nav.dart';
 import 'package:neostation/services/game_service.dart';
 import 'package:neostation/l10n/app_locale.dart';
+import 'package:neostation/l10n/physical_media_locale.dart';
 import 'package:flutter_localization/flutter_localization.dart';
 import 'glass/glass_surface.dart';
 import 'package:neostation/services/carousel_video_background.dart';
@@ -47,7 +48,7 @@ class GameViewModeDropdownState extends State<GameViewModeDropdown> {
           opacity: animation,
           child: GameViewModeOverlay(
             offset: offset + Offset(0, size.height + 6.r),
-            width: 170.r,
+            width: 218.r,
           ),
         );
       },
@@ -137,7 +138,7 @@ class _GameViewModeOverlayState extends State<GameViewModeOverlay> {
     final idx = sizes.indexOf(config.gameGridColumns);
     _cardSizeIndex = idx >= 0 ? idx : 1;
 
-    final cardStyles = ['fanart', 'box'];
+    final cardStyles = ['fanart', 'box', 'support'];
     final styleIdx = cardStyles.indexOf(config.gameCarouselCardStyle);
     _cardStyleIndex = styleIdx >= 0 ? styleIdx : 0;
 
@@ -221,7 +222,7 @@ class _GameViewModeOverlayState extends State<GameViewModeOverlay> {
       _applyCardSize();
     } else if (opt.isCardStyle) {
       setState(() {
-        _cardStyleIndex = (_cardStyleIndex - 1 + 2) % 2;
+        _cardStyleIndex = (_cardStyleIndex - 1 + 3) % 3;
       });
       SfxService().playNavSound();
       _applyCardStyle();
@@ -246,7 +247,7 @@ class _GameViewModeOverlayState extends State<GameViewModeOverlay> {
       _applyCardSize();
     } else if (opt.isCardStyle) {
       setState(() {
-        _cardStyleIndex = (_cardStyleIndex + 1) % 2;
+        _cardStyleIndex = (_cardStyleIndex + 1) % 3;
       });
       SfxService().playNavSound();
       _applyCardStyle();
@@ -267,7 +268,7 @@ class _GameViewModeOverlayState extends State<GameViewModeOverlay> {
   }
 
   void _applyCardStyle() {
-    final styles = ['fanart', 'box'];
+    final styles = ['fanart', 'box', 'support'];
     final style = styles[_cardStyleIndex];
     final configProvider = context.read<SqliteConfigProvider>();
     configProvider.updateGameCarouselCardStyle(style);
@@ -300,7 +301,7 @@ class _GameViewModeOverlayState extends State<GameViewModeOverlay> {
       _applyCardStyle();
       Navigator.pop(
         context,
-        'card_style_${['fanart', 'box'][_cardStyleIndex]}',
+        'card_style_${['fanart', 'box', 'support'][_cardStyleIndex]}',
       );
       return;
     }
@@ -456,10 +457,11 @@ class _GameViewModeOverlayState extends State<GameViewModeOverlay> {
         final isSize = opt.isCardSize;
         final isBackground = opt.isVideoBackground;
         final sizes = ['S', 'M', 'L', 'XL'];
-        final styles = ['fanart', 'box'];
+        final styles = ['fanart', 'box', 'support'];
         final styleLabels = [
           AppLocale.fanartCard.getString(context),
           AppLocale.boxCard.getString(context),
+          PhysicalMediaLocale.text(context, PhysicalMediaLocale.supportCard),
         ];
         final backgroundLabels = [
           AppLocale.carouselBackgroundVideo.getString(context),

@@ -23,9 +23,12 @@ import '../../widgets/system_logo_fallback.dart';
 import '../../widgets/rainbow_selection_border.dart';
 import '../../providers/file_provider.dart';
 import '../../services/game_box/game_box_media.dart';
+import '../../services/physical_media/physical_media_resolver.dart';
 import '../../widgets/game_box/game_box_card.dart';
 import '../../widgets/game_box/game_box_geometry.dart';
 import '../../widgets/game_box/game_box_library.dart';
+import '../../widgets/physical_media/physical_media_provenance_sheet.dart';
+import '../../widgets/physical_media/physical_media_widget.dart';
 
 /// A high-performance list view specialized for game browsing with gamepad support.
 ///
@@ -446,9 +449,20 @@ class GameListViewState extends State<GameListView>
 
   // 3D boxes ----------------------------------------------------------------
 
-  /// The game's box, small and slightly turned, left of its title. A tap on
-  /// it opens the box viewer; a game without a front scan keeps a blank slot
-  /// so that every title starts at the same place.
+  String _effectiveCardStyle() {
+    try {
+      return Provider.of<SqliteConfigProvider>(context, listen: false)
+          .config
+          .gameCarouselCardStyle;
+    } catch (_) {
+      return 'box';
+    }
+  }
+
+  /// The game's box or original physical medium, small and slightly turned,
+  /// left of its title. A tap on a 3D box opens the box viewer; in Support
+  /// style (or when a game has no front box scan) the game's original physical
+  /// medium is shown instead.
   Widget _boxThumbnail(
     GameModel game,
     double itemHeight,
@@ -457,30 +471,57 @@ class GameListViewState extends State<GameListView>
   ) {
     final fp = widget.fileProvider!;
     final folder = GameBoxLibrary.folderFor(game, widget.system, isAllMode: widget.isAllMode);
-    final front = GameBoxLibrary.mediaPath(
-      game,
-      folder,
-      GameBoxMediaKind.front.folder,
-      fp,
-      artworkVersion: widget.artworkVersion,
-    );
+    final systemId = GameBoxLibrary.systemIdFor(game, widget.system, isAllMode: widget.isAllMode);
+    final decode = (((_thumbWidth * dpr * 1.5) / 32).ceil() * 32).clamp(64, 256).toInt();
+    final preferSupport = _effectiveCardStyle() == 'support';
+    final front = preferSupport
+        ? null
+        : GameBoxLibrary.mediaPath(
+            game,
+            folder,
+            GameBoxMediaKind.front.folder,
+            fp,
+            artworkVersion: widget.artworkVersion,
+          );
     if (front == null) {
-      return SizedBox(
-        width: _thumbWidth,
-        height: itemHeight - 4.r,
-        child: Icon(
-          Symbols.videogame_asset_rounded,
-          size: 14.r,
-          color: theme.colorScheme.onSurface.withValues(alpha: 0.25),
+      final identity = PhysicalMediaResolver.resolve(
+        game: game,
+        system: widget.system,
+        systemId: systemId,
+        systemFolder: folder,
+        fileProvider: fp,
+        artworkVersion: widget.artworkVersion,
+      );
+      final title = game.name.isNotEmpty ? game.name : game.romname;
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: preferSupport
+            ? () => PhysicalMediaProvenanceSheet.show(
+                  context,
+                  identity: identity,
+                  title: title,
+                )
+            : null,
+        child: SizedBox(
+          width: _thumbWidth,
+          height: itemHeight - 4.r,
+          child: Center(
+            child: PhysicalMediaWidget(
+              key: ValueKey('listsupport_${game.romname}_${widget.artworkVersion}'),
+              identity: identity,
+              title: title,
+              decodeWidth: decode,
+              compact: true,
+              showShadow: false,
+            ),
+          ),
         ),
       );
     }
-    final systemId = GameBoxLibrary.systemIdFor(game, widget.system, isAllMode: widget.isAllMode);
     GameBoxLibrary.ensureProfile(systemId, () {
       if (mounted) setState(() => _boxProfileGen++);
     });
     // Decoded at the thumbnail's own size, in 32 px steps.
-    final decode = (((_thumbWidth * dpr * 1.5) / 32).ceil() * 32).clamp(64, 256).toInt();
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: widget.onInspectBox == null ? null : () => widget.onInspectBox!(game),
