@@ -337,33 +337,43 @@ index 79978d6..e7bdba8 100644
  
  // Note: FP is set to &dynarec_local when executing generated code.
 diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/linkage_arm64.S b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/linkage_arm64.S
-index c4e340d..2369e92 100644
+index c4e340d..9e2fffa 100644
 --- a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/linkage_arm64.S
 +++ b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/linkage_arm64.S
-@@ -18,6 +18,34 @@
+@@ -18,27 +18,48 @@
   *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.          *
   * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
  
+-#define GLOBAL_FUNCTION(name)  \
+-    .globl name;               \
+-    .hidden name;              \
+-    .type name, %function;     \
+-    name
+-
+-#define LOCAL_FUNCTION(name)  \
+-    .hidden name;             \
+-    .type name, %function;    \
+-    name
+-
+-#define GLOBAL_VARIABLE(name, size_) \
+-    .global name;                    \
+-    .hidden name;                    \
+-    .type   name, %object;           \
+-    .size   name, size_
 +#ifdef __APPLE__
 +#define CSYM(name) _##name
-+
-+#define GLOBAL_FUNCTION(name)  \
-+    .align 2;                  \
-+    .globl _##name;            \
-+    .private_extern _##name;   \
-+    _##name
-+
-+#define LOCAL_FUNCTION(name)   \
-+    .align 2;                  \
-+    L_##name
-+
 +#define LSYM(name) L_##name
-+
-+#define GLOBAL_VARIABLE(name, size_) \
-+    .globl _##name;                  \
-+    .private_extern _##name
-+
 +#define LOCAL_LABEL(name) L_##name
++
++.macro global_function name
++    .globl _\name
++    .private_extern _\name
++_\name:
++.endm
++
++.macro local_function name
++L_\name:
++.endm
 +
 +.macro movl Wn, imm
 +    movz    \Wn, #((\imm >> 16) & 0xFFFF), lsl #16
@@ -371,24 +381,22 @@ index c4e340d..2369e92 100644
 +.endm
 +#else
 +#define CSYM(name) name
-+
- #define GLOBAL_FUNCTION(name)  \
-     .globl name;               \
-     .hidden name;              \
-@@ -29,16 +57,21 @@
-     .type name, %function;    \
-     name
- 
 +#define LSYM(name) name
-+
- #define GLOBAL_VARIABLE(name, size_) \
-     .global name;                    \
-     .hidden name;                    \
-     .type   name, %object;           \
-     .size   name, size_
- 
 +#define LOCAL_LABEL(name) .##name
 +
++.macro global_function name
++    .globl \name
++    .hidden \name
++    .type \name, %function
++\name:
++.endm
++
++.macro local_function name
++    .hidden \name
++    .type \name, %function
++\name:
++.endm
+ 
  .macro movl Wn, imm
      movz    \Wn, (\imm >> 16) & 0xFFFF, lsl 16
      movk    \Wn,  \imm & 0xFFFF
@@ -397,147 +405,179 @@ index c4e340d..2369e92 100644
  
  #define TEXT_SECTION .text
  #define END_SECTION
-@@ -57,144 +90,144 @@ fp_stop                = offsetof_struct_new_dynarec_hot_state_stop
- TEXT_SECTION
+@@ -55,149 +76,150 @@ fp_pcaddr              = offsetof_struct_new_dynarec_hot_state_pcaddr
+ fp_stop                = offsetof_struct_new_dynarec_hot_state_stop
  
- GLOBAL_FUNCTION(jump_vaddr_x0):
+ TEXT_SECTION
++.p2align 2
+ 
+-GLOBAL_FUNCTION(jump_vaddr_x0):
 -    b      jump_vaddr
++global_function jump_vaddr_x0
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x1):
+-GLOBAL_FUNCTION(jump_vaddr_x1):
++global_function jump_vaddr_x1
      mov    w0, w1
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x2):
+-GLOBAL_FUNCTION(jump_vaddr_x2):
++global_function jump_vaddr_x2
      mov    w0, w2
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x3):
+-GLOBAL_FUNCTION(jump_vaddr_x3):
++global_function jump_vaddr_x3
      mov    w0, w3
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x4):
+-GLOBAL_FUNCTION(jump_vaddr_x4):
++global_function jump_vaddr_x4
      mov    w0, w4
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x5):
+-GLOBAL_FUNCTION(jump_vaddr_x5):
++global_function jump_vaddr_x5
      mov    w0, w5
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x6):
+-GLOBAL_FUNCTION(jump_vaddr_x6):
++global_function jump_vaddr_x6
      mov    w0, w6
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x8):
+-GLOBAL_FUNCTION(jump_vaddr_x8):
++global_function jump_vaddr_x8
      mov    w0, w8
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x9):
+-GLOBAL_FUNCTION(jump_vaddr_x9):
++global_function jump_vaddr_x9
      mov    w0, w9
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x10):
+-GLOBAL_FUNCTION(jump_vaddr_x10):
++global_function jump_vaddr_x10
      mov    w0, w10
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x11):
+-GLOBAL_FUNCTION(jump_vaddr_x11):
++global_function jump_vaddr_x11
      mov    w0, w11
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x12):
+-GLOBAL_FUNCTION(jump_vaddr_x12):
++global_function jump_vaddr_x12
      mov    w0, w12
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x13):
+-GLOBAL_FUNCTION(jump_vaddr_x13):
++global_function jump_vaddr_x13
      mov    w0, w13
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x14):
+-GLOBAL_FUNCTION(jump_vaddr_x14):
++global_function jump_vaddr_x14
      mov    w0, w14
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x15):
+-GLOBAL_FUNCTION(jump_vaddr_x15):
++global_function jump_vaddr_x15
      mov    w0, w15
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x16):
+-GLOBAL_FUNCTION(jump_vaddr_x16):
++global_function jump_vaddr_x16
      mov    w0, w16
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x17):
+-GLOBAL_FUNCTION(jump_vaddr_x17):
++global_function jump_vaddr_x17
      mov    w0, w17
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x19):
+-GLOBAL_FUNCTION(jump_vaddr_x19):
++global_function jump_vaddr_x19
      mov    w0, w19
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x21):
+-GLOBAL_FUNCTION(jump_vaddr_x21):
++global_function jump_vaddr_x21
      mov    w0, w21
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x22):
+-GLOBAL_FUNCTION(jump_vaddr_x22):
++global_function jump_vaddr_x22
      mov    w0, w22
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x23):
+-GLOBAL_FUNCTION(jump_vaddr_x23):
++global_function jump_vaddr_x23
      mov    w0, w23
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x24):
+-GLOBAL_FUNCTION(jump_vaddr_x24):
++global_function jump_vaddr_x24
      mov    w0, w24
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x25):
+-GLOBAL_FUNCTION(jump_vaddr_x25):
++global_function jump_vaddr_x25
      mov    w0, w25
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x26):
+-GLOBAL_FUNCTION(jump_vaddr_x26):
++global_function jump_vaddr_x26
      mov    w0, w26
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x27):
+-GLOBAL_FUNCTION(jump_vaddr_x27):
++global_function jump_vaddr_x27
      mov    w0, w27
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x28):
+-GLOBAL_FUNCTION(jump_vaddr_x28):
++global_function jump_vaddr_x28
      mov    w0, w28
 -    b      jump_vaddr
 +    b      CSYM(jump_vaddr)
  
- GLOBAL_FUNCTION(jump_vaddr_x7):
+-GLOBAL_FUNCTION(jump_vaddr_x7):
++global_function jump_vaddr_x7
      mov    w0, w7
  
- GLOBAL_FUNCTION(jump_vaddr):
+-GLOBAL_FUNCTION(jump_vaddr):
 -    bl     get_addr_ht
++global_function jump_vaddr
 +    bl     CSYM(get_addr_ht)
      br     x0
  
- GLOBAL_FUNCTION(verify_code):
+-GLOBAL_FUNCTION(verify_code):
++global_function verify_code
      /* x0 = head */
      mov    x21, x30 /* Save link register */
 -    bl     verify_dirty
@@ -553,7 +593,8 @@ index c4e340d..2369e92 100644
 +    bl     CSYM(get_addr)
      br     x0
  
- GLOBAL_FUNCTION(cc_interrupt):
+-GLOBAL_FUNCTION(cc_interrupt):
++global_function cc_interrupt
      str    w20, [x29, #fp_cycle_count]
      str    wzr, [x29, #fp_pending_exception]
      mov    x20, x30 /* Save link register */
@@ -577,9 +618,17 @@ index c4e340d..2369e92 100644
 +    bl     CSYM(get_addr_ht)
      br     x0
  
- LOCAL_FUNCTION(new_dyna_stop):
-@@ -210,45 +243,54 @@ LOCAL_FUNCTION(new_dyna_stop):
- GLOBAL_FUNCTION(do_interrupt):
+-LOCAL_FUNCTION(new_dyna_stop):
++local_function new_dyna_stop
+     add    x16, x29, #saved_context
+     ldp    x19,x20,[x16,#0]
+     ldp    x21,x22,[x16,#16]
+@@ -207,48 +229,57 @@ LOCAL_FUNCTION(new_dyna_stop):
+     ldp    x29,x30,[x16,#80]
+     ret
+ 
+-GLOBAL_FUNCTION(do_interrupt):
++global_function do_interrupt
      ldr    w2, [x29, #fp_stop]
      tst    w2, w2
 -    b.ne   new_dyna_stop
@@ -590,19 +639,22 @@ index c4e340d..2369e92 100644
      ldr    w20, [x29, #fp_cycle_count]
      br     x0
  
- GLOBAL_FUNCTION(fp_exception):
+-GLOBAL_FUNCTION(fp_exception):
++global_function fp_exception
      str    w0, [x29, #fp_pcaddr]
 -    bl     cop1_unusable
 +    bl     CSYM(cop1_unusable)
      br     x0
  
- GLOBAL_FUNCTION(jump_syscall):
+-GLOBAL_FUNCTION(jump_syscall):
++global_function jump_syscall
      str    w0, [x29, #fp_pcaddr]
 -    bl     SYSCALL_new
 +    bl     CSYM(SYSCALL_new)
      br     x0
  
- GLOBAL_FUNCTION(jump_eret):
+-GLOBAL_FUNCTION(jump_eret):
++global_function jump_eret
      str    w20, [x29, #fp_cycle_count]
 -    bl     ERET_new
 +    bl     CSYM(ERET_new)
@@ -612,17 +664,20 @@ index c4e340d..2369e92 100644
 +    b.eq   LSYM(new_dyna_stop)
      br     x0
  
- GLOBAL_FUNCTION(dyna_linker):
+-GLOBAL_FUNCTION(dyna_linker):
 -    bl     dynamic_linker
++global_function dyna_linker
 +    bl     CSYM(dynamic_linker)
      br     x0
  
- GLOBAL_FUNCTION(dyna_linker_ds):
+-GLOBAL_FUNCTION(dyna_linker_ds):
 -    bl     dynamic_linker_ds
++global_function dyna_linker_ds
 +    bl     CSYM(dynamic_linker_ds)
      br     x0
  
- GLOBAL_FUNCTION(new_dyna_start):
+-GLOBAL_FUNCTION(new_dyna_start):
++global_function new_dyna_start
 +#ifdef __APPLE__
 +    adrp   x16, CSYM(g_dev)@GOTPAGE
 +    ldr    x16, [x16, CSYM(g_dev)@GOTPAGEOFF]
@@ -641,7 +696,7 @@ index c4e340d..2369e92 100644
      mov    w0, #0xa4000000
      stp    x19,x20,[x16,#0]
      stp    x21,x22,[x16,#16]
-@@ -259,7 +301,7 @@ GLOBAL_FUNCTION(new_dyna_start):
+@@ -259,12 +290,12 @@ GLOBAL_FUNCTION(new_dyna_start):
      sub    x29, x16, #saved_context
      ldr    x19, [x1]
      add    w0, w0, #0x40
@@ -650,7 +705,8 @@ index c4e340d..2369e92 100644
      ldr    w20, [x29, #fp_cycle_count]
      br     x19
  
-@@ -267,4 +309,4 @@ GLOBAL_FUNCTION(breakpoint):
+-GLOBAL_FUNCTION(breakpoint):
++global_function breakpoint
      brk 0
      ret
  
