@@ -206,6 +206,31 @@ index 66c8f62..7b2c505 100644
  	} else if (m_pCurFrameBuffer->m_size == G_IM_SIZ_8b) {
  		u8 *ptr_src = (u8*)pPixels;
  		u8 *ptr_dst = RDRAM + _startAddress;
+diff --git a/GLideN64/src/CRC_OPT.cpp b/GLideN64/src/CRC_OPT.cpp
+index 05a62e5..0a78163 100644
+--- a/GLideN64/src/CRC_OPT.cpp
++++ b/GLideN64/src/CRC_OPT.cpp
+@@ -53,10 +53,16 @@ u64 CRC_Calculate( u64 crc, const void * buffer, u32 count )
+ 
+ u64 CRC_CalculatePalette( u64 crc, const void * buffer, u32 count )
+ {
+-	u8 *p = (u8*) buffer;
+-	while (count--) {
+-		crc = XXH3_64bits_withSeed(p, 2, crc);
+-		p += 8;
++	const u8 *p = static_cast<const u8*>(buffer);
++	u16 packed[256];
++	while (count > 0) {
++		const u32 chunk = count > 256u ? 256u : count;
++		for (u32 i = 0; i < chunk; ++i) {
++			packed[i] = static_cast<u16>(p[0]) | (static_cast<u16>(p[1]) << 8);
++			p += 8;
++		}
++		crc = XXH3_64bits_withSeed(packed, chunk * 2u, crc);
++		count -= chunk;
+ 	}
+ 	return crc;
+ }
 diff --git a/GLideN64/src/DepthBufferRender/DepthBufferRender.cpp b/GLideN64/src/DepthBufferRender/DepthBufferRender.cpp
 index 801193a..5ac66dc 100644
 --- a/GLideN64/src/DepthBufferRender/DepthBufferRender.cpp
@@ -577,7 +602,7 @@ index 801193a..5ac66dc 100644
  		} else {
  			left_x = isumm(left_x, left_dxdy);
 diff --git a/GLideN64/src/FrameBuffer.cpp b/GLideN64/src/FrameBuffer.cpp
-index 68cf2bf..eb59f21 100644
+index 68cf2bf..1d2d64e 100644
 --- a/GLideN64/src/FrameBuffer.cpp
 +++ b/GLideN64/src/FrameBuffer.cpp
 @@ -2,6 +2,9 @@
@@ -590,7 +615,29 @@ index 68cf2bf..eb59f21 100644
  #include "FrameBuffer.h"
  #include "DepthBuffer.h"
  #include "N64.h"
-@@ -291,13 +294,36 @@ bool FrameBuffer::isValid(bool _forceCheck) const
+@@ -271,15 +274,18 @@ bool FrameBuffer::isValid(bool _forceCheck) const
+ 		const u32 ci_width_in_dwords = m_width >> (3 - m_size);
+ 		const u32 start = (m_startAddress >> 2) + static_cast<u32>(m_clearParams.uly) * ci_width_in_dwords;
+ 		const u32 * dst = pData + start;
++		const u32 threshold = (m_endAddress - m_startAddress) / 400; // threshold level 1% of dwords
+ 		u32 wrongPixels = 0;
+ 		for (s32 y = m_clearParams.uly; y < lry; ++y) {
+ 			for (s32 x = m_clearParams.ulx; x < m_clearParams.lrx; ++x) {
+-				if ((dst[x] & 0xFFFEFFFE) != testColor)
+-					++wrongPixels;
++				if ((dst[x] & 0xFFFEFFFE) != testColor) {
++					if (++wrongPixels >= threshold)
++						return false;
++				}
+ 			}
+ 			dst += ci_width_in_dwords;
+ 		}
+-		return wrongPixels < (m_endAddress - m_startAddress) / 400; // threshold level 1% of dwords
++		return wrongPixels < threshold;
+ 	} else if (m_fingerprint) {
+ 			//check if our fingerprint is still there
+ 			u32 start = m_startAddress >> 2;
+@@ -291,13 +297,36 @@ bool FrameBuffer::isValid(bool _forceCheck) const
  		const u32 * const pCopy = reinterpret_cast<const u32* >(m_RdramCopy.data());
  		const u32 size = static_cast<u32>(m_RdramCopy.size());
  		const u32 size_dwords = size >> 2;
@@ -619,20 +666,20 @@ index 68cf2bf..eb59f21 100644
 +				if (wrongPixels >= threshold)
 +					return false;
 +			}
-+		}
+ 		}
+-		return wrongPixels < size / 400; // threshold level 1% of dwords
 +#endif
 +		for (; i < size_dwords; ++i) {
 +			if ((pSrc[i] & 0xFFFEFFFEu) != (pCopy[i] & 0xFFFEFFFEu)) {
 +				if (++wrongPixels >= threshold)
 +					return false;
 +			}
- 		}
--		return wrongPixels < size / 400; // threshold level 1% of dwords
++		}
 +		return wrongPixels < threshold;
  	}
  	return true; // No data to decide
  }
-@@ -1295,7 +1321,7 @@ bool FrameBufferList::RdpUpdate::update(RdpUpdateResult & _result)
+@@ -1295,7 +1324,7 @@ bool FrameBufferList::RdpUpdate::update(RdpUpdateResult & _result)
  
  s32 FrameBufferList::OverscanBuffer::getHOffset() const
  {
@@ -641,7 +688,7 @@ index 68cf2bf..eb59f21 100644
  		return 0;
  
  	return m_hOffset;
-@@ -1303,7 +1329,7 @@ s32 FrameBufferList::OverscanBuffer::getHOffset() const
+@@ -1303,7 +1332,7 @@ s32 FrameBufferList::OverscanBuffer::getHOffset() const
  
  s32 FrameBufferList::OverscanBuffer::getVOffset() const
  {
@@ -650,7 +697,7 @@ index 68cf2bf..eb59f21 100644
  		return 0;
  
  	return m_vOffset;
-@@ -1311,23 +1337,60 @@ s32 FrameBufferList::OverscanBuffer::getVOffset() const
+@@ -1311,23 +1340,60 @@ s32 FrameBufferList::OverscanBuffer::getVOffset() const
  
  f32 FrameBufferList::OverscanBuffer::getScaleX() const
  {
@@ -714,7 +761,7 @@ index 68cf2bf..eb59f21 100644
  		m_FBO = gfxContext.createFramebuffer();
  
  	DisplayWindow & wnd = dwnd();
-@@ -1343,6 +1406,7 @@ void FrameBufferList::OverscanBuffer::destroy()
+@@ -1343,6 +1409,7 @@ void FrameBufferList::OverscanBuffer::destroy()
  {
  	gfxContext.deleteFramebuffer(m_FBO);
  	m_FBO = graphics::ObjectHandle::null;
@@ -722,7 +769,7 @@ index 68cf2bf..eb59f21 100644
  	textureCache().removeFrameBufferTexture(m_pTexture);
  	m_pTexture = nullptr;
  	textureCache().removeFrameBufferTexture(m_pDepthTexture);
-@@ -1355,7 +1419,7 @@ void FrameBufferList::OverscanBuffer::destroy()
+@@ -1355,7 +1422,7 @@ void FrameBufferList::OverscanBuffer::destroy()
  
  void FrameBufferList::OverscanBuffer::setInputBuffer(const FrameBuffer *  _pBuffer)
  {
@@ -731,7 +778,7 @@ index 68cf2bf..eb59f21 100644
  		return;
  	}
  
-@@ -1399,7 +1463,7 @@ void FrameBufferList::OverscanBuffer::setInputBuffer(const FrameBuffer *  _pBuff
+@@ -1399,7 +1466,7 @@ void FrameBufferList::OverscanBuffer::setInputBuffer(const FrameBuffer *  _pBuff
  
  void FrameBufferList::OverscanBuffer::activate()
  {
@@ -740,7 +787,7 @@ index 68cf2bf..eb59f21 100644
  		gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
  		return;
  	}
-@@ -1409,7 +1473,7 @@ void FrameBufferList::OverscanBuffer::activate()
+@@ -1409,7 +1476,7 @@ void FrameBufferList::OverscanBuffer::activate()
  
  void FrameBufferList::OverscanBuffer::draw(u32 _fullHeight, bool _PAL)
  {
@@ -749,7 +796,7 @@ index 68cf2bf..eb59f21 100644
  		return;
  
  	DisplayWindow & wnd = dwnd();
-@@ -1488,6 +1552,7 @@ void FrameBufferList::renderBuffer()
+@@ -1488,6 +1555,7 @@ void FrameBufferList::renderBuffer()
  	if (pBuffer == nullptr)
  		return;
  	pBuffer->m_isMainBuffer = true;
@@ -757,7 +804,42 @@ index 68cf2bf..eb59f21 100644
  	m_overscan.setInputBuffer(pBuffer);
  
  	DisplayWindow & wnd = dwnd();
-@@ -1629,7 +1694,7 @@ void FrameBufferList::renderBuffer()
+@@ -1548,9 +1616,23 @@ void FrameBufferList::renderBuffer()
+ 		srcY1 = srcY0 + srcHeight;
+ 	}
+ 	PostProcessor & postProcessor = PostProcessor::get();
++	const bool willDownscale = pBuffer->m_pTexture->width >= m_overscan.getBufferWidth() ||
++		pBuffer->m_pTexture->height >= m_overscan.getBufferHeight();
++	const bool nextCanFuse = (pNextBuffer == nullptr) ||
++		(config.generalEmulation.enableHybridFilter == 0) ||
++		(pNextBuffer->m_pTexture->width >= m_overscan.getBufferWidth() ||
++		 pNextBuffer->m_pTexture->height >= m_overscan.getBufferHeight());
++	const bool fuseGamma = (config.video.fxaa == 0) &&
++		(config.frameBufferEmulation.copyDepthToMainDepthBuffer == 0) &&
++		postProcessor.isGammaCorrectionEnabled() &&
++		(willDownscale || config.generalEmulation.enableHybridFilter == 0) &&
++		nextCanFuse;
++
+ 	FrameBuffer * pFilteredBuffer = pBuffer;
+-	for (const auto & f : postProcessor.getPostprocessingList())
+-		pFilteredBuffer = f(postProcessor, pFilteredBuffer);
++	if (!fuseGamma) {
++		for (const auto & f : postProcessor.getPostprocessingList())
++			pFilteredBuffer = f(postProcessor, pFilteredBuffer);
++	}
+ 
+ 	const f32 viScaleX = _FIXED2FLOAT(_SHIFTR(*REG.VI_X_SCALE, 0, 12), 10);
+ 	const f32 srcScaleX = pFilteredBuffer->m_scale;
+@@ -1623,21 +1705,25 @@ void FrameBufferList::renderBuffer()
+ 		blitParams.combiner = downscale ? CombinerInfo::get().getTexrectColorAndDepthDownscaleCopyProgram() :
+ 			CombinerInfo::get().getTexrectColorAndDepthUpscaleCopyProgram();
+ 	}
+-	if (blitParams.combiner == nullptr) {
++	if (fuseGamma) {
++		blitParams.combiner = postProcessor.getGammaCorrectionProgram();
++	} else if (blitParams.combiner == nullptr) {
+ 		// copyDepthToMainDepthBuffer not set or not supported
+ 		blitParams.combiner = downscale ? CombinerInfo::get().getTexrectDownscaleCopyProgram() :
  			CombinerInfo::get().getTexrectUpscaleCopyProgram();
  	}
  	blitParams.readBuffer = readBuffer;
@@ -766,6 +848,18 @@ index 68cf2bf..eb59f21 100644
  
  	drawer.copyTexturedRect(blitParams);
  
+ 	if (pNextBuffer != nullptr) {
+ 		pNextBuffer->m_isMainBuffer = true;
+ 		pFilteredBuffer = pNextBuffer;
+-		for (const auto & f : postProcessor.getPostprocessingList())
+-			pFilteredBuffer = f(postProcessor, pFilteredBuffer);
++		if (!fuseGamma) {
++			for (const auto & f : postProcessor.getPostprocessingList())
++				pFilteredBuffer = f(postProcessor, pFilteredBuffer);
++		}
+ 		srcY1 = srcPartHeight;
+ 		dstY0 = dstY1;
+ 		dstY1 = dstY0 + dstPartHeight;
 diff --git a/GLideN64/src/FrameBuffer.h b/GLideN64/src/FrameBuffer.h
 index 6e06dae..5789182 100644
 --- a/GLideN64/src/FrameBuffer.h
@@ -800,6 +894,25 @@ index 6e06dae..5789182 100644
  
  		graphics::ObjectHandle m_FBO;
  		CachedTexture *m_pTexture = nullptr;
+diff --git a/GLideN64/src/Graphics/ColorBufferReader.cpp b/GLideN64/src/Graphics/ColorBufferReader.cpp
+index 372b242..a09b86d 100644
+--- a/GLideN64/src/Graphics/ColorBufferReader.cpp
++++ b/GLideN64/src/Graphics/ColorBufferReader.cpp
+@@ -51,8 +51,12 @@ namespace graphics {
+ 		if (_height * widthBytes  > m_pixelData.size())
+ 			_height = static_cast<u32>(m_pixelData.size()) / widthBytes;
+ 
+-		for (u32 index = 0; index < _height; ++index) {
+-			memcpy(pixelDataAlloc + index * widthBytes, _gpuData + ((index + _heightOffset) * strideBytes), widthBytes);
++		if (_heightOffset == 0 && widthBytes == strideBytes) {
++			memcpy(pixelDataAlloc, _gpuData, static_cast<size_t>(_height) * widthBytes);
++		} else {
++			for (u32 index = 0; index < _height; ++index) {
++				memcpy(pixelDataAlloc + index * widthBytes, _gpuData + ((index + _heightOffset) * strideBytes), widthBytes);
++			}
+ 		}
+ 
+ 		return pixelDataAlloc;
 diff --git a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.h b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.h
 index f433259..82f527f 100644
 --- a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.h
@@ -872,7 +985,7 @@ index ffbcde6..184e7e9 100644
  
  class DummyBlitFramebuffers: public BlitFramebuffers
 diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.cpp
-index bf781a2..950f3e4 100644
+index bf781a2..9369610 100644
 --- a/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.cpp
 +++ b/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.cpp
 @@ -22,25 +22,34 @@ BufferedDrawer::BufferedDrawer(const GLInfo & _glinfo, CachedVertexAttribArray *
@@ -999,7 +1112,7 @@ index bf781a2..950f3e4 100644
  }
  
  
-@@ -193,7 +196,16 @@ void BufferedDrawer::_updateTrianglesBuffers(const graphics::Context::DrawTriang
+@@ -193,7 +196,17 @@ void BufferedDrawer::_updateTrianglesBuffers(const graphics::Context::DrawTriang
  
  	const u32 eboDataSize = static_cast<u32>(sizeof(GLushort)) * _params.elementsCount;
  	Buffer & eboBuffer = m_trisBuffers.ebo;
@@ -1010,14 +1123,15 @@ index bf781a2..950f3e4 100644
 +		if (_params.elementsCount > m_rebasedElements.size())
 +			m_rebasedElements.resize(_params.elementsCount);
 +		const GLushort baseVertex = static_cast<GLushort>(vboBuffer.pos - _params.verticesCount);
++		const GLushort * srcElements = static_cast<const GLushort*>(_params.elements);
 +		for (u32 i = 0; i < _params.elementsCount; ++i)
-+			m_rebasedElements[i] = static_cast<GLushort>(_params.elements[i] + baseVertex);
++			m_rebasedElements[i] = static_cast<GLushort>(srcElements[i] + baseVertex);
 +		_updateBuffer(eboBuffer, _params.elementsCount, eboDataSize, m_rebasedElements.data());
 +	}
  }
  
  void BufferedDrawer::drawTriangles(const graphics::Context::DrawTriangleParameters & _params)
-@@ -209,8 +221,13 @@ void BufferedDrawer::drawTriangles(const graphics::Context::DrawTriangleParamete
+@@ -209,8 +222,13 @@ void BufferedDrawer::drawTriangles(const graphics::Context::DrawTriangleParamete
  			return;
  		}
  
@@ -1033,7 +1147,7 @@ index bf781a2..950f3e4 100644
  		return;
  	}
  
-@@ -235,8 +252,13 @@ void BufferedDrawer::drawTriangles(const graphics::Context::DrawTriangleParamete
+@@ -235,8 +253,13 @@ void BufferedDrawer::drawTriangles(const graphics::Context::DrawTriangleParamete
  	const GLint vboStartPos = m_trisBuffers.vbo.pos - _params.verticesCount;
  	for (GLint i = 0; i < GLint(_params.elementsCount); i += 3) {
  		glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
@@ -1190,6 +1304,44 @@ index 0d80351..cc8f9ab 100644
  			m_graphicsDrawer.reset(new BufferedDrawer(m_glInfo, m_cachedFunctions->getCachedVertexAttribArray(), m_cachedFunctions->getCachedBindBuffer()));
  		else
  #endif
+diff --git a/GLideN64/src/PostProcessor.cpp b/GLideN64/src/PostProcessor.cpp
+index d625d76..4c36195 100644
+--- a/GLideN64/src/PostProcessor.cpp
++++ b/GLideN64/src/PostProcessor.cpp
+@@ -148,12 +148,18 @@ FrameBuffer * PostProcessor::_doPostProcessing(FrameBuffer * _pBuffer, graphics:
+ 	return m_pResultBuffer.get();
+ }
+ 
++bool PostProcessor::isGammaCorrectionEnabled() const
++{
++	return (((*REG.VI_STATUS & VI_STATUS_GAMMA_ENABLED) | config.gammaCorrection.force) != 0) &&
++		(m_gammaCorrectionProgram != nullptr);
++}
++
+ FrameBuffer * PostProcessor::_doGammaCorrection(FrameBuffer * _pBuffer)
+ {
+ 	if (_pBuffer == nullptr)
+ 		return nullptr;
+ 
+-	if (((*REG.VI_STATUS & VI_STATUS_GAMMA_ENABLED) | config.gammaCorrection.force) == 0)
++	if (!isGammaCorrectionEnabled())
+ 		return _pBuffer;
+ 
+ 	return _doPostProcessing(_pBuffer, m_gammaCorrectionProgram.get());
+diff --git a/GLideN64/src/PostProcessor.h b/GLideN64/src/PostProcessor.h
+index 2f344f7..ea036cf 100644
+--- a/GLideN64/src/PostProcessor.h
++++ b/GLideN64/src/PostProcessor.h
+@@ -23,6 +23,9 @@ public:
+ 	using PostprocessingList = std::list<PostprocessingFunc>;
+ 	const PostprocessingList & getPostprocessingList() const;
+ 
++	bool isGammaCorrectionEnabled() const;
++	graphics::ShaderProgram * getGammaCorrectionProgram() const { return m_gammaCorrectionProgram.get(); }
++
+ 	static PostProcessor & get();
+ 
+ private:
 diff --git a/GLideN64/src/SoftwareRender.cpp b/GLideN64/src/SoftwareRender.cpp
 index ae6ada6..5e3d833 100644
 --- a/GLideN64/src/SoftwareRender.cpp
@@ -1577,10 +1729,539 @@ index 15a490f..2c571e5 100644
  
  #ifdef __APPLE__
 diff --git a/libretro-common/glsm/glsm.c b/libretro-common/glsm/glsm.c
-index b3e8c60..b2d0be0 100644
+index b3e8c60..4e4acbc 100644
 --- a/libretro-common/glsm/glsm.c
 +++ b/libretro-common/glsm/glsm.c
-@@ -2559,7 +2559,7 @@ GLboolean rglUnmapBuffer( 	GLenum target)
+@@ -51,8 +51,9 @@ PFNGLCOPYIMAGESUBDATAPROC m_glCopyImageSubData;
+ #define GL_SAMPLE_MASK                    0x8E51
+ #endif
+ 
+-#define MAX_FRAMEBUFFERS 128000
+-#define MAX_UNIFORMS 1024
++#define MAX_FRAMEBUFFERS 4096
++#define MAX_UNIFORM_PROGRAMS 2048
++#define MAX_UNIFORM_LOCS 64
+ 
+ #if 0
+ extern retro_log_printf_t log_cb;
+@@ -241,16 +242,31 @@ struct gl_cached_state
+    int cap_translate[SGL_CAP_MAX];
+ };
+ 
+-struct gl_program_uniforms
++enum glsm_uniform_type
+ {
+-   GLfloat uniform1f;
+-   GLfloat uniform2f[2];
+-   GLfloat uniform3f[3];
+-   GLfloat uniform4f[4];
+-   GLint uniform1i;
+-   GLint uniform2i[2];
+-   GLint uniform3i[3];
+-   GLint uniform4i[4];
++   GLSM_UNIFORM_NONE = 0,
++   GLSM_UNIFORM_1F,
++   GLSM_UNIFORM_2F,
++   GLSM_UNIFORM_3F,
++   GLSM_UNIFORM_4F,
++   GLSM_UNIFORM_1I,
++   GLSM_UNIFORM_2I,
++   GLSM_UNIFORM_4I
++};
++
++struct gl_uniform_slot
++{
++   unsigned char type;
++   union
++   {
++      GLfloat f[4];
++      GLint i[4];
++   } v;
++};
++
++struct gl_program_uniform_cache
++{
++   struct gl_uniform_slot slots[MAX_UNIFORM_LOCS];
+ };
+ 
+ struct gl_framebuffers
+@@ -267,8 +283,36 @@ struct retro_hw_render_callback hw_render;
+ static struct gl_cached_state gl_state;
+ 
+ static bool copy_image_support = 0;
+-static struct gl_program_uniforms program_uniforms[MAX_UNIFORMS][MAX_UNIFORMS];
++static struct gl_program_uniform_cache *program_uniforms[MAX_UNIFORM_PROGRAMS];
+ static struct gl_framebuffers* framebuffers[MAX_FRAMEBUFFERS];
++static GLuint max_framebuffer_id = 0;
++
++static inline struct gl_uniform_slot *glsm_get_uniform_slot(GLint location)
++{
++   GLuint prog = gl_state.program;
++   if (location < 0 || location >= MAX_UNIFORM_LOCS || prog >= MAX_UNIFORM_PROGRAMS)
++      return NULL;
++   if (!program_uniforms[prog])
++      program_uniforms[prog] = (struct gl_program_uniform_cache*)calloc(1, sizeof(struct gl_program_uniform_cache));
++   return program_uniforms[prog] ? &program_uniforms[prog]->slots[location] : NULL;
++}
++
++static inline void glsm_invalidate_uniform_range(GLint location, GLsizei count)
++{
++   GLuint prog = gl_state.program;
++   struct gl_program_uniform_cache *cache;
++   GLint i, end;
++   if (location < 0 || count <= 0 || prog >= MAX_UNIFORM_PROGRAMS)
++      return;
++   cache = program_uniforms[prog];
++   if (!cache)
++      return;
++   end = location + count;
++   if (end > MAX_UNIFORM_LOCS)
++      end = MAX_UNIFORM_LOCS;
++   for (i = location; i < end; ++i)
++      cache->slots[i].type = GLSM_UNIFORM_NONE;
++}
+ 
+ static GLenum active_texture;
+ static int window_first = 0;
+@@ -961,6 +1005,8 @@ void rglLinkProgram(GLuint program)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glLinkProgram.\n");
+ #endif
++   if (program < MAX_UNIFORM_PROGRAMS && program_uniforms[program] != NULL)
++      memset(program_uniforms[program], 0, sizeof(struct gl_program_uniform_cache));
+    glLinkProgram(program);
+ }
+ 
+@@ -986,22 +1032,28 @@ void rglFramebufferTexture2D(GLenum target, GLenum attachment,
+    else if (target == GL_READ_FRAMEBUFFER)
+       type = 1;
+ #endif
+-   if (gl_state.framebuf[type].desired_location < MAX_FRAMEBUFFERS) {
+-      framebuffers[gl_state.framebuf[type].desired_location]->target = textarget;
++   if (gl_state.framebuf[type].desired_location < MAX_FRAMEBUFFERS &&
++       framebuffers[gl_state.framebuf[type].desired_location] != NULL) {
++      struct gl_framebuffers *fb = framebuffers[gl_state.framebuf[type].desired_location];
++      fb->target = textarget;
+       if (attachment == GL_COLOR_ATTACHMENT0) {
+-         if (framebuffers[gl_state.framebuf[type].desired_location]->color_attachment != texture) {
++         if (fb->color_attachment != texture) {
+             bindFBO(target);
+             glFramebufferTexture2D(target, attachment, textarget, texture, level);
+-            framebuffers[gl_state.framebuf[type].location]->color_attachment = texture;
++            fb->color_attachment = texture;
+          }
+       }
+       else if (attachment == GL_DEPTH_ATTACHMENT) {
+-         if (framebuffers[gl_state.framebuf[type].desired_location]->depth_attachment != texture) {
++         if (fb->depth_attachment != texture) {
+             bindFBO(target);
+             glFramebufferTexture2D(target, attachment, textarget, texture, level);
+-            framebuffers[gl_state.framebuf[type].location]->depth_attachment = texture;
++            fb->depth_attachment = texture;
+          }
+       }
++      else {
++         bindFBO(target);
++         glFramebufferTexture2D(target, attachment, textarget, texture, level);
++      }
+    } else {
+       bindFBO(target);
+       glFramebufferTexture2D(target, attachment, textarget, texture, level);
+@@ -1091,13 +1143,14 @@ void rglDeleteTextures(GLsizei n, const GLuint *textures)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glDeleteTextures.\n");
+ #endif
+-   int i, p;
++   int i;
++   GLuint p;
+    for (i = 0; i < n; ++i) {
+       if (textures[i] == gl_state.bind_textures.ids[active_texture]) {
+          gl_state.bind_textures.ids[active_texture] = 0;
+          gl_state.bind_textures.target[active_texture] = GL_TEXTURE_2D;
+       }
+-      for (p = 0; p < MAX_FRAMEBUFFERS; ++p) {
++      for (p = 0; p <= max_framebuffer_id && p < MAX_FRAMEBUFFERS; ++p) {
+          if (framebuffers[p] != NULL) {
+             if (framebuffers[p]->color_attachment == textures[i])
+                framebuffers[p]->color_attachment = 0;
+@@ -1219,22 +1272,28 @@ void rglFramebufferRenderbuffer(GLenum target, GLenum attachment,
+    else if (target == GL_READ_FRAMEBUFFER)
+       type = 1;
+ #endif
+-   if (gl_state.framebuf[type].desired_location < MAX_FRAMEBUFFERS) {
+-      framebuffers[gl_state.framebuf[type].desired_location]->target = renderbuffertarget;
++   if (gl_state.framebuf[type].desired_location < MAX_FRAMEBUFFERS &&
++       framebuffers[gl_state.framebuf[type].desired_location] != NULL) {
++      struct gl_framebuffers *fb = framebuffers[gl_state.framebuf[type].desired_location];
++      fb->target = renderbuffertarget;
+       if (attachment == GL_COLOR_ATTACHMENT0) {
+-         if (framebuffers[gl_state.framebuf[type].desired_location]->color_attachment != renderbuffer) {
++         if (fb->color_attachment != renderbuffer) {
+             bindFBO(target);
+             glFramebufferRenderbuffer(target, attachment, renderbuffertarget, renderbuffer);
+-            framebuffers[gl_state.framebuf[type].location]->color_attachment = renderbuffer;
++            fb->color_attachment = renderbuffer;
+          }
+       }
+       else if (attachment == GL_DEPTH_ATTACHMENT) {
+-         if (framebuffers[gl_state.framebuf[type].desired_location]->depth_attachment != renderbuffer) {
++         if (fb->depth_attachment != renderbuffer) {
+             bindFBO(target);
+             glFramebufferRenderbuffer(target, attachment, renderbuffertarget, renderbuffer);
+-            framebuffers[gl_state.framebuf[type].location]->depth_attachment = renderbuffer;
++            fb->depth_attachment = renderbuffer;
+          }
+       }
++      else {
++         bindFBO(target);
++         glFramebufferRenderbuffer(target, attachment, renderbuffertarget, renderbuffer);
++      }
+    } else {
+       bindFBO(target);
+       glFramebufferRenderbuffer(target, attachment, renderbuffertarget, renderbuffer);
+@@ -1666,9 +1725,8 @@ GLuint rglCreateProgram(void)
+    log_cb(RETRO_LOG_INFO, "glCreateProgram.\n");
+ #endif
+    GLuint temp = glCreateProgram();
+-   int i;
+-   for (i = 0; i < MAX_UNIFORMS; ++i)
+-      memset(&program_uniforms[temp][i], 0, sizeof(struct gl_program_uniforms));
++   if (temp < MAX_UNIFORM_PROGRAMS && program_uniforms[temp] != NULL)
++      memset(program_uniforms[temp], 0, sizeof(struct gl_program_uniform_cache));
+    return temp;
+ }
+ 
+@@ -1893,6 +1951,10 @@ void rglDeleteProgram(GLuint program)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glDeleteProgram.\n");
+ #endif
++   if (program < MAX_UNIFORM_PROGRAMS && program_uniforms[program] != NULL) {
++      free(program_uniforms[program]);
++      program_uniforms[program] = NULL;
++   }
+    if (!resetting_context)
+       glDeleteProgram(program);
+ }
+@@ -1965,9 +2027,13 @@ void rglUniform1f(GLint location, GLfloat v0)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform1f.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform1f != v0) {
++   struct gl_uniform_slot *slot = glsm_get_uniform_slot(location);
++   if (!slot || slot->type != GLSM_UNIFORM_1F || slot->v.f[0] != v0) {
+       glUniform1f(location, v0);
+-      program_uniforms[gl_state.program][location].uniform1f = v0;
++      if (slot) {
++         slot->type = GLSM_UNIFORM_1F;
++         slot->v.f[0] = v0;
++      }
+    }
+ }
+ 
+@@ -1982,10 +2048,19 @@ void rglUniform1fv(GLint location,  GLsizei count,  const GLfloat *value)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform1fv.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform1f != value[0]) {
+-      glUniform1fv(location, count, value);
+-      program_uniforms[gl_state.program][location].uniform1f = value[0];
++   if (count == 1) {
++      struct gl_uniform_slot *slot = glsm_get_uniform_slot(location);
++      if (!slot || slot->type != GLSM_UNIFORM_1F || slot->v.f[0] != value[0]) {
++         glUniform1fv(location, count, value);
++         if (slot) {
++            slot->type = GLSM_UNIFORM_1F;
++            slot->v.f[0] = value[0];
++         }
++      }
++      return;
+    }
++   glsm_invalidate_uniform_range(location, count);
++   glUniform1fv(location, count, value);
+ }
+ 
+ /*
+@@ -1999,10 +2074,19 @@ void rglUniform1iv(GLint location,  GLsizei count,  const GLint *value)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform1iv.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform1i != value[0]) {
+-      glUniform1iv(location, count, value);
+-      program_uniforms[gl_state.program][location].uniform1i = value[0];
++   if (count == 1) {
++      struct gl_uniform_slot *slot = glsm_get_uniform_slot(location);
++      if (!slot || slot->type != GLSM_UNIFORM_1I || slot->v.i[0] != value[0]) {
++         glUniform1iv(location, count, value);
++         if (slot) {
++            slot->type = GLSM_UNIFORM_1I;
++            slot->v.i[0] = value[0];
++         }
++      }
++      return;
+    }
++   glsm_invalidate_uniform_range(location, count);
++   glUniform1iv(location, count, value);
+ }
+ 
+ void rglClearBufferfv( 	GLenum buffer,
+@@ -2013,7 +2097,7 @@ void rglClearBufferfv( 	GLenum buffer,
+    log_cb(RETRO_LOG_INFO, "glClearBufferfv.\n");
+ #endif
+    bindFBO(GL_FRAMEBUFFER);
+-#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) && defined(HAVE_OPENGLES_3)
++#if defined(HAVE_OPENGL) || (defined(HAVE_OPENGLES) && (defined(HAVE_OPENGLES3) || defined(HAVE_OPENGLES_3)))
+    glClearBufferfv(buffer, drawBuffer, value);
+ #endif
+ }
+@@ -2039,7 +2123,7 @@ const GLubyte* rglGetStringi(GLenum name, GLuint index)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glGetString.\n");
+ #endif
+-#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) && defined(HAVE_OPENGLES_3)
++#if defined(HAVE_OPENGL) || (defined(HAVE_OPENGLES) && (defined(HAVE_OPENGLES3) || defined(HAVE_OPENGLES_3)))
+    return glGetStringi(name, index);
+ #else
+    return NULL;
+@@ -2054,7 +2138,7 @@ void rglClearBufferfi( 	GLenum buffer,
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glClearBufferfi.\n");
+ #endif
+-#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) && defined(HAVE_OPENGLES_3)
++#if defined(HAVE_OPENGL) || (defined(HAVE_OPENGLES) && (defined(HAVE_OPENGLES3) || defined(HAVE_OPENGLES_3)))
+    glClearBufferfi(buffer, drawBuffer, depth, stencil);
+ #endif
+ }
+@@ -2074,7 +2158,7 @@ void rglRenderbufferStorageMultisample( 	GLenum target,
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glRenderbufferStorageMultisample.\n");
+ #endif
+-#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) && defined(HAVE_OPENGLES_3)
++#if defined(HAVE_OPENGL) || (defined(HAVE_OPENGLES) && (defined(HAVE_OPENGLES3) || defined(HAVE_OPENGLES_3)))
+    glRenderbufferStorageMultisample(target, samples, internalformat, width, height);
+ #endif
+ }
+@@ -2090,9 +2174,13 @@ void rglUniform1i(GLint location, GLint v0)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform1i.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform1i != v0) {
++   struct gl_uniform_slot *slot = glsm_get_uniform_slot(location);
++   if (!slot || slot->type != GLSM_UNIFORM_1I || slot->v.i[0] != v0) {
+       glUniform1i(location, v0);
+-      program_uniforms[gl_state.program][location].uniform1i = v0;
++      if (slot) {
++         slot->type = GLSM_UNIFORM_1I;
++         slot->v.i[0] = v0;
++      }
+    }
+ }
+ 
+@@ -2107,10 +2195,14 @@ void rglUniform2f(GLint location, GLfloat v0, GLfloat v1)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform2f.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform2f[0] != v0 || program_uniforms[gl_state.program][location].uniform2f[1] != v1) {
++   struct gl_uniform_slot *slot = glsm_get_uniform_slot(location);
++   if (!slot || slot->type != GLSM_UNIFORM_2F || slot->v.f[0] != v0 || slot->v.f[1] != v1) {
+       glUniform2f(location, v0, v1);
+-      program_uniforms[gl_state.program][location].uniform2f[0] = v0;
+-      program_uniforms[gl_state.program][location].uniform2f[1] = v1;
++      if (slot) {
++         slot->type = GLSM_UNIFORM_2F;
++         slot->v.f[0] = v0;
++         slot->v.f[1] = v1;
++      }
+    }
+ }
+ 
+@@ -2125,10 +2217,14 @@ void rglUniform2i(GLint location, GLint v0, GLint v1)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform2i.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform2i[0] != v0 || program_uniforms[gl_state.program][location].uniform2i[1] != v1) {
++   struct gl_uniform_slot *slot = glsm_get_uniform_slot(location);
++   if (!slot || slot->type != GLSM_UNIFORM_2I || slot->v.i[0] != v0 || slot->v.i[1] != v1) {
+       glUniform2i(location, v0, v1);
+-      program_uniforms[gl_state.program][location].uniform2i[0] = v0;
+-      program_uniforms[gl_state.program][location].uniform2i[1] = v1;
++      if (slot) {
++         slot->type = GLSM_UNIFORM_2I;
++         slot->v.i[0] = v0;
++         slot->v.i[1] = v1;
++      }
+    }
+ }
+ 
+@@ -2143,11 +2239,20 @@ void rglUniform2fv(GLint location, GLsizei count, const GLfloat *value)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform2fv.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform2f[0] != value[0] || program_uniforms[gl_state.program][location].uniform2f[1] != value[1]) {
+-      glUniform2fv(location, count, value);
+-      program_uniforms[gl_state.program][location].uniform2f[0] = value[0];
+-      program_uniforms[gl_state.program][location].uniform2f[1] = value[1];
++   if (count == 1) {
++      struct gl_uniform_slot *slot = glsm_get_uniform_slot(location);
++      if (!slot || slot->type != GLSM_UNIFORM_2F || slot->v.f[0] != value[0] || slot->v.f[1] != value[1]) {
++         glUniform2fv(location, count, value);
++         if (slot) {
++            slot->type = GLSM_UNIFORM_2F;
++            slot->v.f[0] = value[0];
++            slot->v.f[1] = value[1];
++         }
++      }
++      return;
+    }
++   glsm_invalidate_uniform_range(location, count);
++   glUniform2fv(location, count, value);
+ }
+ 
+ /*
+@@ -2161,11 +2266,15 @@ void rglUniform3f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform3f.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform3f[0] != v0 || program_uniforms[gl_state.program][location].uniform3f[1] != v1 || program_uniforms[gl_state.program][location].uniform3f[2] != v2) {
++   struct gl_uniform_slot *slot = glsm_get_uniform_slot(location);
++   if (!slot || slot->type != GLSM_UNIFORM_3F || slot->v.f[0] != v0 || slot->v.f[1] != v1 || slot->v.f[2] != v2) {
+       glUniform3f(location, v0, v1, v2);
+-      program_uniforms[gl_state.program][location].uniform3f[0] = v0;
+-      program_uniforms[gl_state.program][location].uniform3f[1] = v1;
+-      program_uniforms[gl_state.program][location].uniform3f[2] = v2;
++      if (slot) {
++         slot->type = GLSM_UNIFORM_3F;
++         slot->v.f[0] = v0;
++         slot->v.f[1] = v1;
++         slot->v.f[2] = v2;
++      }
+    }
+ }
+ 
+@@ -2180,12 +2289,21 @@ void rglUniform3fv(GLint location, GLsizei count, const GLfloat *value)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform3fv.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform3f[0] != value[0] || program_uniforms[gl_state.program][location].uniform3f[1] != value[1] || program_uniforms[gl_state.program][location].uniform3f[2] != value[2]) {
+-      glUniform3fv(location, count, value);
+-      program_uniforms[gl_state.program][location].uniform3f[0] = value[0];
+-      program_uniforms[gl_state.program][location].uniform3f[1] = value[1];
+-      program_uniforms[gl_state.program][location].uniform3f[2] = value[2];
++   if (count == 1) {
++      struct gl_uniform_slot *slot = glsm_get_uniform_slot(location);
++      if (!slot || slot->type != GLSM_UNIFORM_3F || slot->v.f[0] != value[0] || slot->v.f[1] != value[1] || slot->v.f[2] != value[2]) {
++         glUniform3fv(location, count, value);
++         if (slot) {
++            slot->type = GLSM_UNIFORM_3F;
++            slot->v.f[0] = value[0];
++            slot->v.f[1] = value[1];
++            slot->v.f[2] = value[2];
++         }
++      }
++      return;
+    }
++   glsm_invalidate_uniform_range(location, count);
++   glUniform3fv(location, count, value);
+ }
+ 
+ /*
+@@ -2199,12 +2317,16 @@ void rglUniform4i(GLint location, GLint v0, GLint v1, GLint v2, GLint v3)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform4i.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform4i[0] != v0 || program_uniforms[gl_state.program][location].uniform4i[1] != v1 || program_uniforms[gl_state.program][location].uniform4i[2] != v2 || program_uniforms[gl_state.program][location].uniform4i[3] != v3) {
++   struct gl_uniform_slot *slot = glsm_get_uniform_slot(location);
++   if (!slot || slot->type != GLSM_UNIFORM_4I || slot->v.i[0] != v0 || slot->v.i[1] != v1 || slot->v.i[2] != v2 || slot->v.i[3] != v3) {
+       glUniform4i(location, v0, v1, v2, v3);
+-      program_uniforms[gl_state.program][location].uniform4i[0] = v0;
+-      program_uniforms[gl_state.program][location].uniform4i[1] = v1;
+-      program_uniforms[gl_state.program][location].uniform4i[2] = v2;
+-      program_uniforms[gl_state.program][location].uniform4i[3] = v3;
++      if (slot) {
++         slot->type = GLSM_UNIFORM_4I;
++         slot->v.i[0] = v0;
++         slot->v.i[1] = v1;
++         slot->v.i[2] = v2;
++         slot->v.i[3] = v3;
++      }
+    }
+ }
+ 
+@@ -2219,12 +2341,16 @@ void rglUniform4f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform4f.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform4f[0] != v0 || program_uniforms[gl_state.program][location].uniform4f[1] != v1 || program_uniforms[gl_state.program][location].uniform4f[2] != v2 || program_uniforms[gl_state.program][location].uniform4f[3] != v3) {
++   struct gl_uniform_slot *slot = glsm_get_uniform_slot(location);
++   if (!slot || slot->type != GLSM_UNIFORM_4F || slot->v.f[0] != v0 || slot->v.f[1] != v1 || slot->v.f[2] != v2 || slot->v.f[3] != v3) {
+       glUniform4f(location, v0, v1, v2, v3);
+-      program_uniforms[gl_state.program][location].uniform4f[0] = v0;
+-      program_uniforms[gl_state.program][location].uniform4f[1] = v1;
+-      program_uniforms[gl_state.program][location].uniform4f[2] = v2;
+-      program_uniforms[gl_state.program][location].uniform4f[3] = v3;
++      if (slot) {
++         slot->type = GLSM_UNIFORM_4F;
++         slot->v.f[0] = v0;
++         slot->v.f[1] = v1;
++         slot->v.f[2] = v2;
++         slot->v.f[3] = v3;
++      }
+    }
+ }
+ 
+@@ -2239,13 +2365,22 @@ void rglUniform4fv(GLint location, GLsizei count, const GLfloat *value)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform4fv.\n");
+ #endif
+-   if (program_uniforms[gl_state.program][location].uniform4f[0] != value[0] || program_uniforms[gl_state.program][location].uniform4f[1] != value[1] || program_uniforms[gl_state.program][location].uniform4f[2] != value[2] || program_uniforms[gl_state.program][location].uniform4f[3] != value[3]) {
+-      glUniform4fv(location, count, value);
+-      program_uniforms[gl_state.program][location].uniform4f[0] = value[0];
+-      program_uniforms[gl_state.program][location].uniform4f[1] = value[1];
+-      program_uniforms[gl_state.program][location].uniform4f[2] = value[2];
+-      program_uniforms[gl_state.program][location].uniform4f[3] = value[3];
++   if (count == 1) {
++      struct gl_uniform_slot *slot = glsm_get_uniform_slot(location);
++      if (!slot || slot->type != GLSM_UNIFORM_4F || slot->v.f[0] != value[0] || slot->v.f[1] != value[1] || slot->v.f[2] != value[2] || slot->v.f[3] != value[3]) {
++         glUniform4fv(location, count, value);
++         if (slot) {
++            slot->type = GLSM_UNIFORM_4F;
++            slot->v.f[0] = value[0];
++            slot->v.f[1] = value[1];
++            slot->v.f[2] = value[2];
++            slot->v.f[3] = value[3];
++         }
++      }
++      return;
+    }
++   glsm_invalidate_uniform_range(location, count);
++   glUniform4fv(location, count, value);
+ }
+ 
+ /*
+@@ -2279,8 +2414,12 @@ void rglGenFramebuffers(GLsizei n, GLuint *ids)
+    glGenFramebuffers(n, ids);
+    int i;
+    for (i = 0; i < n; ++i) {
+-      if (ids[i] < MAX_FRAMEBUFFERS)
++      if (ids[i] < MAX_FRAMEBUFFERS) {
++         free(framebuffers[ids[i]]);
+          framebuffers[ids[i]] = (struct gl_framebuffers*)calloc(1, sizeof(struct gl_framebuffers));
++         if (ids[i] > max_framebuffer_id)
++            max_framebuffer_id = ids[i];
++      }
+    }
+ }
+ 
+@@ -2322,7 +2461,8 @@ void rglDrawBuffers(GLsizei n, const GLenum *bufs)
+    log_cb(RETRO_LOG_INFO, "glDrawBuffers.\n");
+ #endif
+ #ifndef HAVE_OPENGLES2
+-   if (gl_state.framebuf[0].desired_location < MAX_FRAMEBUFFERS) {
++   if (gl_state.framebuf[0].desired_location < MAX_FRAMEBUFFERS &&
++       framebuffers[gl_state.framebuf[0].desired_location] != NULL) {
+       if (framebuffers[gl_state.framebuf[0].desired_location]->draw_buf_set == 0)
+       {
+          bindFBO(GL_DRAW_FRAMEBUFFER);
+@@ -2559,7 +2699,7 @@ GLboolean rglUnmapBuffer( 	GLenum target)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUnmapBuffer.\n");
  #endif
@@ -1589,7 +2270,23 @@ index b3e8c60..b2d0be0 100644
     return glUnmapBufferOES(target);
  #else
     return glUnmapBuffer(target);
-@@ -2714,6 +2714,7 @@ void rglBindVertexArray(GLuint array)
+@@ -2676,8 +2816,13 @@ void rglBlitFramebuffer(
+ #ifndef HAVE_OPENGLES2
+    GLuint src_attachment;
+    GLuint dst_attachment;
+-   const bool good_pointer = gl_state.framebuf[0].desired_location < MAX_FRAMEBUFFERS && gl_state.framebuf[1].desired_location < MAX_FRAMEBUFFERS;
+-   const bool good_target = framebuffers[gl_state.framebuf[0].desired_location]->target == framebuffers[gl_state.framebuf[1].desired_location]->target;
++   const bool good_pointer = gl_state.framebuf[0].desired_location < MAX_FRAMEBUFFERS &&
++      gl_state.framebuf[1].desired_location < MAX_FRAMEBUFFERS &&
++      framebuffers[gl_state.framebuf[0].desired_location] != NULL &&
++      framebuffers[gl_state.framebuf[1].desired_location] != NULL;
++   const bool good_target = good_pointer &&
++      (framebuffers[gl_state.framebuf[0].desired_location]->target ==
++       framebuffers[gl_state.framebuf[1].desired_location]->target);
+    const bool sameSize = dstX1 - dstX0 == srcX1 - srcX0 && dstY1 - dstY0 == srcY1 - srcY0;
+    if (sameSize && copy_image_support && good_pointer && good_target) {
+       if (mask == GL_COLOR_BUFFER_BIT) {
+@@ -2714,6 +2859,7 @@ void rglBindVertexArray(GLuint array)
  #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) && defined(HAVE_OPENGLES3)
     bindFBO(GL_FRAMEBUFFER);
     gl_state.bindvertex.array = array;
@@ -1597,7 +2294,35 @@ index b3e8c60..b2d0be0 100644
     glBindVertexArray(array);
  #endif
  }
-@@ -3101,6 +3102,7 @@ static void glsm_state_bind(void)
+@@ -3055,14 +3201,19 @@ static void glsm_state_setup(void)
+ 
+    glBindFramebuffer(GL_FRAMEBUFFER, default_framebuffer);
+    GLint params;
+-   if (!resetting_context)
+-      framebuffers[default_framebuffer] = (struct gl_framebuffers*)calloc(1, sizeof(struct gl_framebuffers));
+-
+-   glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &params);
+-   framebuffers[default_framebuffer]->color_attachment = params;
+-   glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &params);
+-   framebuffers[default_framebuffer]->depth_attachment = params;
+-   framebuffers[default_framebuffer]->target = GL_TEXTURE_2D;
++   if (default_framebuffer < MAX_FRAMEBUFFERS) {
++      if (!framebuffers[default_framebuffer])
++         framebuffers[default_framebuffer] = (struct gl_framebuffers*)calloc(1, sizeof(struct gl_framebuffers));
++      if (default_framebuffer > max_framebuffer_id)
++         max_framebuffer_id = default_framebuffer;
++      if (framebuffers[default_framebuffer]) {
++         glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &params);
++         framebuffers[default_framebuffer]->color_attachment = params;
++         glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &params);
++         framebuffers[default_framebuffer]->depth_attachment = params;
++         framebuffers[default_framebuffer]->target = GL_TEXTURE_2D;
++      }
++   }
+ 
+    gl_state.cullface.mode               = GL_BACK;
+    gl_state.frontface.mode              = GL_CCW;
+@@ -3101,6 +3252,7 @@ static void glsm_state_bind(void)
     if (gl_state.bindvertex.array != 0) {
        glBindVertexArray(gl_state.bindvertex.array);
        gl_state.array_buffer = 0;
