@@ -1,0 +1,352 @@
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 48570a48b..5adac6807 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -3374,11 +3374,15 @@ static __thread struct {
+     unsigned generation;
+     rb_rt_gate gate;
+     rb_rt_fallback fallback;
+-    uint64_t cpu_last, legacy_period, next_policy_check;
++    uint64_t cpu_last, legacy_period, next_policy_check, target_comp_ns;
+     int recovered_revocation;
+     double cpu_samples[120];
+-    unsigned cpu_count;
++    unsigned cpu_count, over_streak;
+ } t_rb_rt;
++static _Atomic int g_rb_acquire_adaptive_rt;
++static int rb_acquire_adaptive_rt(void) {
++    return rb_pacing_setting(&g_rb_acquire_adaptive_rt, "S2A_RB_ACQUIRE_ADAPTIVE_RT");
++}
+ // Unlinked/alternative backend, simulator and non-hosted sessions keep the
+ // historical scheduling policy. The production Metal backend verifies scope.
+ __attribute__((weak)) int nvn_rb_thermal_scope(void) { return 0; }
+@@ -3562,7 +3566,21 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
+             memset(&t_rb_rt, 0, sizeof t_rb_rt); t_rb_rt.generation = generation;
+         }
+         if (debounced) {
+-            if (rtp) set_time_constraint_comp(rtp, RB_PRESENT_COMP_NS);
++            if (rtp) {
++                if (rb_acquire_adaptive_rt()) {
++                    uint64_t comp = t_rb_rt.target_comp_ns;
++                    if (!comp) {
++                        comp = rtp / 2;
++                        if (comp > 8000000ull) comp = 8000000ull;
++                        if (comp < RB_PRESENT_COMP_NS) comp = RB_PRESENT_COMP_NS;
++                        t_rb_rt.target_comp_ns = comp;
++                    }
++                    set_time_constraint_comp(rtp, comp);
++                    rt_comp_tick(rtp);
++                } else {
++                    set_time_constraint_comp(rtp, RB_PRESENT_COMP_NS);
++                }
++            }
+         } else {
+             if (rtp && t_rb_rt.legacy_period != rtp) { t_rb_rt.legacy_period = rtp; set_time_constraint(rtp); }
+             rt_comp_tick(rtp);
+@@ -4221,10 +4239,24 @@ static void rb_release_acquire_rt(void) {
+ #endif
+ static void set_time_constraint_comp(uint64_t period_ns, uint64_t comp_ns) {
+     if (!rt_on()) return;
+-    // The host's acquire thread also runs guest work. Its measured frame CPU
+-    // time is not a reservation for the act of presentation.
++    // The host's acquire thread also runs guest logic and NVN command replay
++    // (17-25 M cycles/frame in 3D races). Clamping it to display_link's 2 ms / 4 ms
++    // tuple caused continuous XNU RT overrun demotions and a 1.26 GHz P-core floor
++    // (Segment 13, IPA 907). Keep display_link at 2 ms / 4 ms and give acquire a
++    // bounded adaptive budget (2-10 ms, constraint = min(period, 2*comp)) so
++    // comp >= constraint/2 always holds without XNU inflation or 30 ms spikes.
+     int gated = nvn_rb_thermal_scope();
+-    comp_ns = rb_present_budget(gated, comp_ns);
++    int adaptive_rt = gated && rb_acquire_adaptive_rt();
++    if (!adaptive_rt) comp_ns = rb_present_budget(gated, comp_ns);
++    else {
++        int hot = dm_thermal_now() >= 2;
++        uint64_t cap = hot ? 8333333ull : 10000000ull;
++        uint64_t p_cap = hot ? (period_ns / 2) : (period_ns * 3 / 5);
++        if (cap > p_cap) cap = p_cap;
++        if (comp_ns < RB_PRESENT_COMP_NS) comp_ns = RB_PRESENT_COMP_NS;
++        if (comp_ns > cap) comp_ns = cap;
++        if (comp_ns > period_ns) comp_ns = period_ns;
++    }
+     static __thread mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);
+     if (comp_ns < 1000000ull) comp_ns = 1000000ull; if (comp_ns > period_ns * 9 / 10) comp_ns = period_ns * 9 / 10;
+     thread_time_constraint_policy_data_t p = {
+@@ -4233,8 +4265,18 @@ static void set_time_constraint_comp(uint64_t period_ns, uint64_t comp_ns) {
+ #if defined(__APPLE__)
+     if (gated) {
+         if (t_rb_rt.fallback.blocked) { rb_release_acquire_rt(); return; }
+-        p = rb_mach_present_tuple(period_ns, tb);
+-        comp_ns = period_ns < RB_PRESENT_COMP_NS ? period_ns : RB_PRESENT_COMP_NS;
++        if (adaptive_rt) {
++            uint64_t deadline = comp_ns <= period_ns / 2 ? comp_ns * 2 : period_ns;
++            p = (thread_time_constraint_policy_data_t){
++                .period = rb_mach_ticks(period_ns, tb),
++                .computation = rb_mach_ticks(comp_ns, tb),
++                .constraint = rb_mach_ticks(deadline, tb),
++                .preemptible = TRUE
++            };
++        } else {
++            p = rb_mach_present_tuple(period_ns, tb);
++            comp_ns = period_ns < RB_PRESENT_COMP_NS ? period_ns : RB_PRESENT_COMP_NS;
++        }
+     }
+ #endif
+     rb_rt_tuple request = {p.period, p.computation};
+@@ -4275,7 +4317,9 @@ static void set_time_constraint_comp(uint64_t period_ns, uint64_t comp_ns) {
+     if (kr != KERN_SUCCESS) atomic_fetch_add_explicit(&rb_rt_failures,1,memory_order_relaxed);
+ #if defined(__APPLE__)
+     if (gated) {
+-        int verified = rb_mach_verified(kr == KERN_SUCCESS, got, p, g, tb, rb_strict_present_budget());
++        int verified = adaptive_rt
++            ? (kr == KERN_SUCCESS && got && g.computation > 0 && g.computation <= p.constraint && g.constraint <= p.period)
++            : rb_mach_verified(kr == KERN_SUCCESS, got, p, g, tb, rb_strict_present_budget());
+         if (verified) rb_rt_accepted(&t_rb_rt.gate,request,(rb_rt_tuple){g.period,g.computation});
+         else t_rb_rt.fallback.blocked = 1;
+         LOG("[rb-rt] owner=acquire requested_constraint_ms=%.3f effective_budget_verified=%d set_kr=%d read_kr=%d",
+@@ -4307,7 +4351,25 @@ static void rt_comp_tick(uint64_t period_ns) {
+     uint64_t c = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+     uint64_t last = t_rb_rt.cpu_last; t_rb_rt.cpu_last = c;
+     if (!last || c < last) return;
+-    t_rb_rt.cpu_samples[t_rb_rt.cpu_count++] = (double)(c - last) / 1e6;
++    double sample_ms = (double)(c - last) / 1e6;
++    int adaptive_rt = nvn_rb_thermal_scope() && rb_acquire_adaptive_rt();
++    if (adaptive_rt) {
++        int hot = dm_thermal_now() >= 2;
++        double cap_ms = fmin(hot ? 8.333 : 10.0, period_ns * (hot ? 0.5 : 0.6) / 1e6);
++        if (sample_ms > g_rt_comp_ms * 1.15 && g_rt_comp_ms < cap_ms * 0.95) {
++            if (++t_rb_rt.over_streak >= 8) {
++                double bumped = fmin(cap_ms, fmax(g_rt_comp_ms * 2.0, sample_ms * 1.25));
++                bumped = ceil(bumped * 2.0) * 0.5;
++                if (bumped > cap_ms) bumped = cap_ms;
++                if (bumped < 2.0) bumped = 2.0;
++                t_rb_rt.target_comp_ns = (uint64_t)(bumped * 1e6);
++                t_rb_rt.over_streak = 0;
++            }
++        } else {
++            t_rb_rt.over_streak = 0;
++        }
++    }
++    t_rb_rt.cpu_samples[t_rb_rt.cpu_count++] = sample_ms;
+     if (t_rb_rt.cpu_count < 120) return;
+     double v[120]; memcpy(v, t_rb_rt.cpu_samples, sizeof v);
+     t_rb_rt.cpu_count = 0; qsort(v, 120, sizeof *v, dcmp);
+@@ -4317,6 +4379,19 @@ static void rt_comp_tick(uint64_t period_ns) {
+     double bound = fmax(p90 * 1.25, fmin(v[119] * 1.1, period_ns * 0.5 / 1e6)); if (bound > cap) bound = cap; if (bound < 1) bound = 1;   // RewindBox (patch 0068)
+     int over = 0, over_b = 0; for (int i = 0; i < 120; i++) { over += v[i] > g_rt_comp_ms; over_b += v[i] > bound; }
+     g_rt_over = over; g_rt_over_bound = over_b; g_rt_bound_ms = bound;
++    if (adaptive_rt) {
++        int hot = dm_thermal_now() >= 2;
++        double cap_ms = fmin(hot ? 8.333 : 10.0, period_ns * (hot ? 0.5 : 0.6) / 1e6);
++        double want = bound;
++        if (want > cap_ms) want = cap_ms;
++        if (want < 2.0) want = 2.0;
++        want = ceil(want * 2.0) * 0.5;
++        if (want > cap_ms) want = cap_ms;
++        if (want > g_rt_comp_ms * 1.15 || want < g_rt_comp_ms * 0.85) {
++            t_rb_rt.target_comp_ns = (uint64_t)(want * 1e6);
++        }
++        return;
++    }
+     if (rb_rt_bound()) comp = bound;
+     if (comp > g_rt_comp_ms * 1.15 || comp < g_rt_comp_ms * 0.85) {
+         set_time_constraint_comp(period_ns, (uint64_t)(comp * 1e6));
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 954ff58b1..5c717e135 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -12910,17 +12910,18 @@ static int rb_archive_preopen_on(void) {
+ #endif
+ #ifndef RB_ECORE_SHADERS_DEFINED
+ #define RB_ECORE_SHADERS_DEFINED 1
+-// RewindBox (patch 0388): route background shader/archive preparation onto iOS
+-// Efficiency cores (QOS_CLASS_UTILITY) so the 2 Performance cores stay dedicated
+-// to the guest CPU and submit thread, while flight_wait_locked / par_fl_enter
+-// still boost any in-flight build via priority donation if submit waits on it.
++// RewindBox (patch 0391): default off (opt-in via S2A_RB_ECORE_SHADERS=1).
++// Segment 13 (IPA 907, A18 Pro) proved that QOS_CLASS_UTILITY attaches an
++// immutable utility XPC voucher to MTLCompilerService that flight_wait_locked
++// cannot boost retroactively, causing 44.2 s total / 21.2 s gameplay
++// submit_shared_wait stalls and starving tier=hot startup (54 rows by f=300).
+ static int rb_ecore_shaders_on(void) {
+ #if TARGET_OS_IOS
+     static _Atomic int flag = -1;
+     int v = atomic_load_explicit(&flag, memory_order_relaxed);
+     if (v < 0) {
+         const char *e = getenv("S2A_RB_ECORE_SHADERS");
+-        v = !(e && !strcmp(e, "0"));
++        v = (e && !strcmp(e, "1"));
+         atomic_store_explicit(&flag, v, memory_order_relaxed);
+     }
+     return v;
+@@ -17765,7 +17766,7 @@ static _Atomic uint64_t g_shpre_n, g_shpre_ns;
+ //   behind a backlog of thousands; Super Mario Party's prefetch 0.5-0.7 s a library. Width: half the cores, at most what the device compiles at once
+ //   (maximumConcurrentCompilationTaskCount, 18 on an M5 Max), 2..SHQ_MAX
+ enum { SHQ_MAX = 8 };
+-typedef struct { dispatch_queue_t q[SHQ_MAX]; int n; } shq_t;
++typedef struct { dispatch_queue_t q[SHQ_MAX]; int n; qos_class_t qos; } shq_t;
+ static int shq_width(void) {
+     static int w; if (!w) { NSUInteger c = NSProcessInfo.processInfo.activeProcessorCount / 2, m = 2;
+         if (@available(macOS 13.3, iOS 26.0, *)) { if (g_dev && [g_dev respondsToSelector:@selector(maximumConcurrentCompilationTaskCount)]) m = g_dev.maximumConcurrentCompilationTaskCount; }   // iOS 26.0 真机上系统版本判断为真、方法却不存在，直接调用抛 NSInvalidArgumentException 闪退（#85）
+@@ -17775,13 +17776,22 @@ static int shq_width(void) {
+ }
+ static void shq_init(shq_t *s, const char *name, qos_class_t qos) {
+     if (s->n) return;
++    s->qos = qos;
+     for (int i = 0; i < shq_width(); i++) s->q[i] = dispatch_queue_create(name, dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, qos, 0));
+     s->n = shq_width();
+ }
++// RewindBox (patch 0391): never downgrade g_shurg (USER_INITIATED) or g_shpre (DEFAULT)
++// to QOS_CLASS_UTILITY unless S2A_RB_ECORE_SHADERS=1 is explicitly requested, avoiding
++// immutable utility XPC vouchers on MTLCompilerService that stall submit_shared_wait.
+ static void shq_async(shq_t *s, NSString *k, dispatch_block_t b) {
+-    dispatch_block_t task = rb_kart_thermal_workers() ?
+-        dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS,QOS_CLASS_UTILITY,0,b) : b;
+-    dispatch_async(s->q[(NSUInteger)k.hash % (NSUInteger)s->n],task);
++    qos_class_t qos = (s->qos == QOS_CLASS_USER_INITIATED || !rb_ecore_shaders_on())
++        ? s->qos : QOS_CLASS_UTILITY;
++    dispatch_block_t task = dispatch_block_create_with_qos_class(
++        DISPATCH_BLOCK_ENFORCE_QOS_CLASS, qos, 0, b);
++    dispatch_async(s->q[(NSUInteger)k.hash % (NSUInteger)s->n], task);
++#if !__has_feature(objc_arc)
++    Block_release(task);
++#endif
+ }
+ // A marker on every lane into group g: once g is empty, everything queued on the lanes before the marking has run. Callers that must order it after enqueues mark under g_shpre_mu
+ static void shq_mark(shq_t *s, dispatch_group_t g) { for (int i = 0; i < s->n; i++) dispatch_group_async(g, s->q[i], ^{}); }
+@@ -17999,6 +18009,8 @@ static void shader_prefetch(NSString *k, int stage_hint, int depth) {
+             st = stage ? stage_of(stage) : -1;
+         }
+         if (st < 0) return;
++        if (fu_yield_on() && atomic_load(&g_fu_waiting)) fu_yield_wait();
++        if (atomic_load(&g_shpre_stopping)) return;
+         int lease = 0, fair_slot = 0;
+         if (!rb_session_try_worker(&lease, &fair_slot, 1)) {
+             os_unfair_lock_lock(&g_shpre_mu);
+@@ -18805,7 +18817,10 @@ static void warm_task_(WarmTask *t) {
+         skipPso = YES;
+     }
+     if (skipPso) {
+-        if (atomic_load(&g_wp_phase) == WARM_FRONT) {
++        BOOL warmStages = atomic_load(&g_wp_phase) == WARM_FRONT ||
++            (rb_ios_prewarm_headroom_ok() && rb_metal_working_room() &&
++             rb_cached_thermal() <= 1 && !atomic_load(&g_fu_waiting));
++        if (warmStages) {
+             @autoreleasepool {
+                 if (t->kind == 2 && t->key.length) (void)warm_shader(t->key, 5);
+                 else if (t->kind == 4) {
+@@ -18977,7 +18992,7 @@ static _Atomic long g_warm_bg_after_cap;   // 到点放行后由后台 utility 
+ //   11-06 卡顿线 iPhone 旷野之息冷装同包三臂（b1fd0aa24）：2 路 utility 编完 4819 条 179.7 s、头 2 分钟 3 路 utility 4512 条 159.4 s、
+ //   2 路 default 5143 条 45.6 s（系统缓存命中三臂相近 1721 / 1635 / 1589）——utility 被排到能效核是慢的主因，加线程几乎不帮；
+ //   同停菜单同时长（约 554 s）的整局整机 3 路 utility 2.35 W / 2 路 default 2.37 W，能耗差 1% 内。首遇现建（user-initiated）仍排在它前面
+-#define WARM_BG_QOS (rb_kart_option(RB_KART_WORKERS) ? QOS_CLASS_UTILITY : QOS_CLASS_DEFAULT)
++#define WARM_BG_QOS (rb_ecore_shaders_on() ? QOS_CLASS_UTILITY : QOS_CLASS_DEFAULT)
+ static void warm_background_rows(NSArray<WarmTask *> *tasks, _Atomic long *next, int worker, int after_cap) {
+     for (;;) {
+ #ifdef RB_TEST_BEFORE_WARM_PICK
+@@ -19289,16 +19304,18 @@ static void rb_warm_complete_hot(BOOL fg_completed) {
+         warm_urgent_index(coldTasks);
+         atomic_fetch_add(&g_wp_total, coldCount);
+         atomic_store(&rb_tier_cold_active, 1);
+-        MLOG("[rb-prewarm] tier=cold rows=%ld qos=utility workers=2", coldCount);
++        const qos_class_t coldQos = rb_ecore_shaders_on() ? QOS_CLASS_UTILITY : QOS_CLASS_DEFAULT;
++        MLOG("[rb-prewarm] tier=cold rows=%ld qos=%s workers=2", coldCount,
++            coldQos == QOS_CLASS_UTILITY ? "utility" : "default");
+         __block _Atomic long next = 0;
+         dispatch_group_t cg = dispatch_group_create();
+         for (int w = 0; w < 2; ++w) {
+-            dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, QOS_CLASS_UTILITY, 0, ^{
++            dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, coldQos, 0, ^{
+                 rb_startup_worker = 0; rb_cold_worker = 1; rb_warm_fair_floor = 0;
+                 warm_background_rows(coldTasks, &next, w, 0);
+                 rb_cold_worker = 0;
+             });
+-            dispatch_group_async(cg, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), work);
++            dispatch_group_async(cg, dispatch_get_global_queue(coldQos, 0), work);
+ #if !__has_feature(objc_arc)
+             Block_release(work);
+ #endif
+@@ -19330,9 +19347,9 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+         const int ecore = rb_ecore_shaders_on();
+         int workers = (phase || ecore) ? 2 : 4;
+         atomic_store(&rb_tier_cold_active,phase!=0);
+-        qos_class_t qos = (phase || ecore) ? QOS_CLASS_UTILITY : QOS_CLASS_USER_INITIATED;
++        qos_class_t qos = ecore ? QOS_CLASS_UTILITY : (phase ? QOS_CLASS_DEFAULT : QOS_CLASS_USER_INITIATED);
+         MLOG("[rb-prewarm] tier=%s rows=%ld qos=%s workers=%d",phase ? "cold":"hot",count,
+-            qos == QOS_CLASS_UTILITY ? "utility":"userInitiated",workers);
++            qos == QOS_CLASS_UTILITY ? "utility" : qos == QOS_CLASS_DEFAULT ? "default" : "userInitiated",workers);
+         __block _Atomic long next=0;
+         dispatch_group_t group=dispatch_group_create();
+         for (int w=0;w<workers;++w) {
+@@ -19352,14 +19369,15 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+         if (!phase && !ecore && !nvn_be_stopping() && !dm_gfx_session_stopping() && !rb_ref_path() &&
+             atomic_load_explicit(&g_cur_frame, memory_order_relaxed) >= 30 &&
+             (atomic_load(&next) < (long)tasks.count || atomic_load(&g_wu_remaining) > 0)) {
++            const qos_class_t bgQos = QOS_CLASS_DEFAULT;
+             dispatch_group_t ug = dispatch_group_create();
+             for (int w = 0; w < 2; ++w) {
+-                dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, QOS_CLASS_UTILITY, 0, ^{
++                dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, bgQos, 0, ^{
+                     rb_startup_worker = 0; rb_cold_worker = 0; rb_warm_fair_floor = (w == 0);
+                     warm_background_rows(tasks, &next, w, 0);
+                     rb_warm_fair_floor = 0;
+                 });
+-                dispatch_group_async(ug, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), work);
++                dispatch_group_async(ug, dispatch_get_global_queue(bgQos, 0), work);
+ #if !__has_feature(objc_arc)
+                 Block_release(work);
+ #endif
+diff --git a/graphics/nvn/gfx/nvn/nvn_rec.h b/graphics/nvn/gfx/nvn/nvn_rec.h
+index d3b1d3542..268811ce6 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rec.h
++++ b/graphics/nvn/gfx/nvn/nvn_rec.h
+@@ -29,7 +29,7 @@ static int ubc_on(void) { static int v = -1; if (v < 0) { const char *e = getenv
+ //   the submit thread waited for it in rec_drain 0.75-1.8 ms a frame; QoS alone leaves it on the efficiency cores. The declaration is the display link thread's (link_rt_declare): period one
+ //   frame of the target rate, computation S2A_RB_ENC_RT microseconds (default 3000, about what the encode thread does a frame; 0 = QoS only, as before), constraint one frame. Each thread
+ //   looks twice a second whether the policy still holds (the kernel can take it back) and declares again at a new target rate; the "thread cores" line says what holds (dm_rb_rt_stats)
+-static int rb_rt_us(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ENC_RT"); v = e && *e ? atoi(e) : 3000; if (v < 0) v = 0; if (v > 20000) v = 20000; } return v; }
++static int rb_rt_us(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ENC_RT"); v = e && *e ? atoi(e) : 5000; if (v < 0) v = 0; if (v > 20000) v = 20000; } return v; }
+ __attribute__((weak)) int s2a_wg_join_thread(const char *who) { (void)who; return 0; }   // runtime/src/thread.c: 1 when this thread joined the frame workgroup (on only with S2A_WORKGROUP)
+ int nvn_be_fps_target(void);
+ static _Atomic int g_rb_rt_st[2], g_rb_rt_pri[2], g_rb_rt_hz[2];   // [0 encode, 1 uniform copy] st: 0 not started, 1 real-time in effect, 2 not in effect, 3 frame workgroup, 4 off
+diff --git a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+index 459592c34..f49f86524 100644
+--- a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
++++ b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+@@ -24,7 +24,7 @@ static dispatch_queue_t rb_archive_io(void) {
+     static dispatch_once_t once;
+     dispatch_once(&once, ^{
+         queue = dispatch_queue_create("s2a.archive.open",
+-            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, rb_ecore_shader_qos(), 0));
++            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+     });
+     return queue;
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_stage_disk.inc b/graphics/nvn/gfx/nvn/rb_stage_disk.inc
+index 8034d307b..2effcd84c 100644
+--- a/graphics/nvn/gfx/nvn/rb_stage_disk.inc
++++ b/graphics/nvn/gfx/nvn/rb_stage_disk.inc
+@@ -67,7 +67,8 @@ static void rb_disk_launch(NSArray<WarmTask *> *tasks, BOOL prime) {
+     os_unfair_lock_lock(&g_shpre_mu);
+     if (atomic_load(&g_shpre_stopping)) { os_unfair_lock_unlock(&g_shpre_mu); return; }
+     if (!g_rb_disk_q) g_rb_disk_q = dispatch_queue_create("s2a.stage-disk",
+-            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0));
++            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
++                rb_ecore_shaders_on() ? QOS_CLASS_UTILITY : QOS_CLASS_DEFAULT, 0));
+     __block NSArray<WarmTask *> *recipes = tasks;
+     dispatch_async(g_rb_disk_q, ^{ @autoreleasepool {
+         if (nvn_be_stopping()) return;
+@@ -120,10 +121,13 @@ static void rb_disk_launch(NSArray<WarmTask *> *tasks, BOOL prime) {
+             if (!rb_ios_prewarm_headroom_ok()) break;
+             int lease = 0;
+             while (!nvn_be_stopping() && !dm_gfx_session_stopping()) {
++                if (fu_yield_on() && atomic_load(&g_fu_waiting)) fu_yield_wait();
+                 if (!rb_ios_prewarm_headroom_ok()) break;
+                 uint64_t ticket = atomic_load(&g_spec_gate.epoch);
+                 if (atomic_load(&g_wp_phase) != WARM_FRONT &&
+-                    (!listed || !rb_disk_observed_busy()) &&
++                    !atomic_load(&g_fu_waiting) &&
++                    (!listed || (!rb_disk_observed_busy() &&
++                                 !atomic_load_explicit(&g_rb_registration_count, memory_order_relaxed))) &&
+                     NSProcessInfo.processInfo.thermalState == NSProcessInfoThermalStateNominal &&
+                     (!rb_gov_on() || rb_gov_quota(RB_GOV_PREFETCH)) && rb_spec_take(1,&lease)) break;
+                 rb_spec_park_worker(ticket,1);
