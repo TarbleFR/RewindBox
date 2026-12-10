@@ -1,0 +1,406 @@
+From: RewindBox <rewindbox@local>
+Subject: [PATCH] 0393: unify off-submit shader compile gate & QoS, close low-VA startup floor loophole, scale 30 Hz acquire RT cap, and guard non-finite DLSS scalars
+
+Segment 15 physical analysis (IPA 909 / S2Arm 0392, A18 Pro):
+1. MKW accumulated ~101.6 s of submit_shared_wait stalls (89.5% of shader stall time, up to 4.14-6.21 s/frame) and Zelda hit 1.20-1.77 s shared waits even with S2A_RB_ECORE_SHADERS=0: residual QOS_CLASS_UTILITY (ppq_pump_locked on MKW, warm_start_mode async, warm_prepare Fair tail) and QOS_CLASS_DEFAULT (g_shpre, post-f30 tier=hot, tier=cold, g_rb_disk_q) workers created unboostable lower-QoS XPC vouchers inside MTLCompilerService while 15+ uncoordinated workers oversubscribed the 4-slot compiler without yielding to g_fu_waiting. Add a deadlock-free pre-flight off-submit compile gate (rb_msl_bg_enter/leave, 2 slots Nominal / 1 Fair+, yielding to g_fu_waiting while keeping submit thread & current-submission cold burst ungated; opt-out S2A_RB_MSL_GATE=0), align all shader-flight workers on rb_ecore_shader_qos(), and enable MTLDevice.shouldMaximizeConcurrentCompilation adaptively when thermal < 2 via runtime selector dispatch (opt-out S2A_RB_MAX_CONCURRENT_COMPILE=0).
+2. Fire Emblem logged [RB-PSO-WORKERS] thermal=0 startup_limit=1 speculative_limit=0 under low-VA pressure because rb_spec_level() and warm_pick_row() granted startupFloor/startupPrimary without checking why != RB_SPEC_LOW_MEMORY / rb_lowva_spec_ok(0). Close both loopholes.
+3. MKW Lap 3 (period=33.33 ms, thermal=1, 0 shader waits) dropped from 2.15 GHz (CPU 7.83 ms <= 10.0 ms) to 1.53-1.55 GHz / 37% P-cores whenever submit CPU exceeded the hard-coded 10.0 ms adaptive RT cap (11.2-15.4 ms > 10.0 ms). Raise the adaptive acquire RT ceiling from 10.0/8.333 ms to 18.0/12.0 ms while keeping period_ns * 0.6 / 0.5 clamping identical (10.0/8.333 ms) at 60 Hz (16.67 ms).
+4. Guard non-finite jitter/mv_scale and negative/non-finite pre_exposure in nvn_dlss.inc before MetalFX temporal evaluation with a clean history reset.
+
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 5adac6807..93bfa31c1 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -4250,7 +4250,7 @@ static void set_time_constraint_comp(uint64_t period_ns, uint64_t comp_ns) {
+     if (!adaptive_rt) comp_ns = rb_present_budget(gated, comp_ns);
+     else {
+         int hot = dm_thermal_now() >= 2;
+-        uint64_t cap = hot ? 8333333ull : 10000000ull;
++        uint64_t cap = hot ? 12000000ull : 18000000ull;
+         uint64_t p_cap = hot ? (period_ns / 2) : (period_ns * 3 / 5);
+         if (cap > p_cap) cap = p_cap;
+         if (comp_ns < RB_PRESENT_COMP_NS) comp_ns = RB_PRESENT_COMP_NS;
+@@ -4355,7 +4355,7 @@ static void rt_comp_tick(uint64_t period_ns) {
+     int adaptive_rt = nvn_rb_thermal_scope() && rb_acquire_adaptive_rt();
+     if (adaptive_rt) {
+         int hot = dm_thermal_now() >= 2;
+-        double cap_ms = fmin(hot ? 8.333 : 10.0, period_ns * (hot ? 0.5 : 0.6) / 1e6);
++        double cap_ms = fmin(hot ? 12.0 : 18.0, period_ns * (hot ? 0.5 : 0.6) / 1e6);
+         if (sample_ms > g_rt_comp_ms * 1.15 && g_rt_comp_ms < cap_ms * 0.95) {
+             if (++t_rb_rt.over_streak >= 8) {
+                 double bumped = fmin(cap_ms, fmax(g_rt_comp_ms * 2.0, sample_ms * 1.25));
+@@ -4381,7 +4381,7 @@ static void rt_comp_tick(uint64_t period_ns) {
+     g_rt_over = over; g_rt_over_bound = over_b; g_rt_bound_ms = bound;
+     if (adaptive_rt) {
+         int hot = dm_thermal_now() >= 2;
+-        double cap_ms = fmin(hot ? 8.333 : 10.0, period_ns * (hot ? 0.5 : 0.6) / 1e6);
++        double cap_ms = fmin(hot ? 12.0 : 18.0, period_ns * (hot ? 0.5 : 0.6) / 1e6);
+         double want = bound;
+         if (want > cap_ms) want = cap_ms;
+         if (want < 2.0) want = 2.0;
+diff --git a/graphics/nvn/gfx/nvn/nvn_dlss.inc b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+index 3a6c44487..ebd01d1bc 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dlss.inc
++++ b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+@@ -622,8 +622,16 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+         mvx = rb_fx_physical_pixels(d->mv_scale[0], (unsigned)mv.width, (unsigned)tm->d.width);
+         mvy = rb_fx_physical_pixels(d->mv_scale[1], (unsigned)mv.height, (unsigned)tm->d.height);
+     }
+-    // MetalFX temporal scaler divides scene color by preExposure; guard against 0 / negative / non-finite values.
++    // MetalFX temporal scaler divides scene color by preExposure and reprojects with jitter/mv_scale;
++    // guard against non-finite inputs and force a clean history reset if any scalar was invalid.
++    BOOL bad_vec = !isfinite(jx) || !isfinite(jy) || !isfinite(mvx) || !isfinite(mvy);
++    BOOL bad_exp = !isfinite(d->pre_exposure) || d->pre_exposure < 0.0f;
++    if (!isfinite(jx)) jx = 0.0f;
++    if (!isfinite(jy)) jy = 0.0f;
++    if (!isfinite(mvx)) mvx = 0.0f;
++    if (!isfinite(mvy)) mvy = 0.0f;
+     float pre_exp = (d->pre_exposure > 0.0f && isfinite(d->pre_exposure)) ? d->pre_exposure : 1.0f;
++    if (bad_vec || bad_exp) reset = YES;
+     a[6] = rec_f(jx) | (rec_f(jy) << 32);
+     a[7] = rec_f(mvx) | (rec_f(mvy) << 32);
+     a[8] = rec_f(pre_exp);
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 5b1663415..3bbc480ac 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -8,6 +8,7 @@
+ #include <uuid/uuid.h>
+ #include <sys/sysctl.h>
+ #include <objc/runtime.h>   // objc_*AssociatedObject: the integer storage an RGBA8 atomic image is a view of (tex_upgrade, defer_drain)
++#include <objc/message.h>   // objc_msgSend: dynamic selector check for MTLDevice.shouldMaximizeConcurrentCompilation
+ #include <mach/mach_time.h>
+ #include <mach/mach.h>
+ #include <dlfcn.h>
+@@ -1108,6 +1109,35 @@ static void rb_guest_heat_monitor(void) {
+     atomic_store_explicit(&rb_heat_installed,1,memory_order_release);
+ }
+ #endif
++static int rb_cached_thermal(void);
++// RewindBox (patch 0393): enable Apple's MTLDevice.shouldMaximizeConcurrentCompilation
++// at Nominal/Fair (thermal <= 1) when the OS/device exposes the selector so
++// MTLCompilerService actually uses maximumConcurrentCompilationTaskCount (4 on A18 Pro);
++// drop back to NO at Serious/Critical (thermal >= 2). S2A_RB_MAX_CONCURRENT_COMPILE=0 disables.
++static int rb_max_compile_on(void) {
++    static _Atomic int v = -1;
++    int x = atomic_load_explicit(&v, memory_order_relaxed);
++    if (x < 0) {
++        const char *e = getenv("S2A_RB_MAX_CONCURRENT_COMPILE");
++        x = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, x, memory_order_relaxed);
++    }
++    return x;
++}
++static void rb_dev_compile_concurrency(int thermal) {
++    if (!g_dev || !rb_max_compile_on()) return;
++    static _Atomic int last = -1;
++    int want = thermal < 2 ? 1 : 0;
++    if (atomic_load_explicit(&last, memory_order_relaxed) == want) return;
++    SEL sel = @selector(setShouldMaximizeConcurrentCompilation:);
++    if (![g_dev respondsToSelector:sel]) {
++        atomic_store_explicit(&last, want, memory_order_relaxed);
++        return;
++    }
++    if (atomic_exchange_explicit(&last, want, memory_order_relaxed) != want) {
++        ((void (*)(id, SEL, BOOL))objc_msgSend)(g_dev, sel, want ? YES : NO);
++    }
++}
+ void mtl_init(void) {
+     if (g_dev) return;
+     const char *vbc = getenv("DM_NVN_VBUF_CACHE"); g_vbuf_cache = !(vbc && !strcmp(vbc, "0"));
+@@ -1131,6 +1161,7 @@ void mtl_init(void) {
+     rb_guest_heat_monitor();
+ #endif
+     MLOG("direct backend: Metal %d (%s)", g_m3 ? 3 : 4, be_why);
++    rb_dev_compile_concurrency(rb_cached_thermal());
+     g_mesh_ok = [g_dev supportsFamily:MTLGPUFamilyMetal3];   // object / mesh functions (NVN2 DrawMeshTasks): Apple7+ / Mac2, every Metal 4 GPU; an older GPU on the Metal 3 path has none
+     g_red_emu = !s2a_reduce_native(g_dev); g_lb_emu = !s2a_lodbias_native_using(g_dev,rb_compile_auxiliary);
+     g_red_emu_why = s2a_samp_emu_forced() ? "forced by S2A_SAMP_EMU=1" : !os26 ? "macOS / iOS before 26" : "the GPU is not Apple10";
+@@ -7707,8 +7738,9 @@ static int rb_spec_level(void) {
+         why = rb_spec_recovery(why, now, atomic_load_explicit(&g_spec_last_hot, memory_order_relaxed));
+         int level = rb_spec_thermal_tier(why, th, strict);
+         atomic_store_explicit(&g_spec_why, why, memory_order_relaxed);
++        rb_dev_compile_concurrency(th);
+         int startupFloor = RB_FLOOR_NONE;
+-        if (rb_spec_nominal_startup(th, av)) startupFloor = RB_FLOOR_NOMINAL;
++        if (why != RB_SPEC_LOW_MEMORY && rb_spec_nominal_startup(th, av)) startupFloor = RB_FLOOR_NOMINAL;
+         else if (adaptive && th == 1 && why == RB_SPEC_FAIR && !low) startupFloor = RB_FLOOR_HOT_TIER;
+         int was = rb_spec_publish_plan(&g_spec_gate, level, strict ? 2 : 0, startupFloor);
+         if (strict) {
+@@ -12957,13 +12989,88 @@ static _Atomic int g_fu_waiting;   // RewindBox (patch 0094): also observed by t
+ static pthread_mutex_t g_fu_mu = PTHREAD_MUTEX_INITIALIZER;
+ static pthread_cond_t g_fu_cv = PTHREAD_COND_INITIALIZER;
+ static _Atomic unsigned g_fu_waiters;
++enum { FU_YIELD_MAX_MS = 3000 };
++// RewindBox (patch 0393): unified off-submit shader-library concurrency & first-use
++// preemption gate. Placed BEFORE g_shader_flights publication in shader_load_depth
++// so a parked background worker never owns a flight the submit thread could wait on
++// (deadlock-free). Reserves 2 of A18 Pro's 4 MTLCompilerService slots at Nominal
++// (3 at Fair+) for submit-thread and active-submission cold-burst builds.
++// S2A_RB_MSL_GATE=0 disables.
++static pthread_mutex_t g_msl_bg_mu = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t g_msl_bg_cv = PTHREAD_COND_INITIALIZER;
++static int g_msl_bg_active;
++static _Atomic unsigned g_msl_bg_waiters;
++static _Thread_local int t_rb_msl_urgent;
++static int shq_width(void);
++static int fu_yield_on(void);
++static int rb_msl_gate_on(void) {
++    static _Atomic int v = -1;
++    int x = atomic_load_explicit(&v, memory_order_relaxed);
++    if (x < 0) {
++        const char *e = getenv("S2A_RB_MSL_GATE");
++        x = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, x, memory_order_relaxed);
++    }
++    return x;
++}
++static int rb_msl_bg_limit(void) {
++    if (atomic_load_explicit(&g_wp_phase, memory_order_relaxed) == WARM_FRONT) {
++        int w = shq_width();
++        return w > 2 ? w : 2;
++    }
++    return rb_cached_thermal() >= 1 ? 1 : 2;
++}
++static void rb_msl_bg_wake(void) {
++    pthread_mutex_lock(&g_msl_bg_mu);
++    pthread_cond_broadcast(&g_msl_bg_cv);
++    pthread_mutex_unlock(&g_msl_bg_mu);
++}
++static int rb_msl_bg_enter(void) {
++    if (!rb_msl_gate_on()) return 1;
++    const uint64_t yield_deadline = bp_now() + FU_YIELD_MAX_MS * 1000000ull;
++    pthread_mutex_lock(&g_msl_bg_mu);
++    atomic_fetch_add_explicit(&g_msl_bg_waiters, 1, memory_order_relaxed);
++    for (;;) {
++        if (nvn_be_stopping() || dm_gfx_session_stopping()) {
++            atomic_fetch_sub_explicit(&g_msl_bg_waiters, 1, memory_order_relaxed);
++            pthread_mutex_unlock(&g_msl_bg_mu);
++            return 0;
++        }
++        int front = atomic_load_explicit(&g_wp_phase, memory_order_relaxed) == WARM_FRONT;
++        uint64_t now = bp_now();
++        int yield = !front && fu_yield_on() &&
++                    atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) > 0 &&
++                    now < yield_deadline;
++        int lim = rb_msl_bg_limit();
++        if (!yield && g_msl_bg_active < lim) {
++            g_msl_bg_active++;
++            atomic_fetch_sub_explicit(&g_msl_bg_waiters, 1, memory_order_relaxed);
++            pthread_mutex_unlock(&g_msl_bg_mu);
++            return 1;
++        }
++        uint64_t wait_ns = yield ? (yield_deadline - now) : 50000000ull;
++        if (wait_ns > 50000000ull) wait_ns = 50000000ull;
++        rb_cond_wait_for(&g_msl_bg_cv, &g_msl_bg_mu, wait_ns);
++    }
++}
++static void rb_msl_bg_leave(void) {
++    if (!rb_msl_gate_on()) return;
++    pthread_mutex_lock(&g_msl_bg_mu);
++    if (g_msl_bg_active > 0) g_msl_bg_active--;
++    pthread_cond_broadcast(&g_msl_bg_cv);
++    pthread_mutex_unlock(&g_msl_bg_mu);
++}
+ static void rb_fu_wake(void) {
+     pthread_mutex_lock(&g_fu_mu);
+     pthread_cond_broadcast(&g_fu_cv);
+     pthread_mutex_unlock(&g_fu_mu);
++    rb_msl_bg_wake();
+ }
+ static void rb_fu_end(void) {
+-    if (atomic_fetch_sub(&g_fu_waiting, 1) == 1 && atomic_load(&g_fu_waiters)) rb_fu_wake();
++    if (atomic_fetch_sub(&g_fu_waiting, 1) == 1) {
++        if (atomic_load(&g_fu_waiters)) rb_fu_wake();
++        else if (atomic_load(&g_msl_bg_waiters)) rb_msl_bg_wake();
++    }
+ }
+ #include "rb_pso_lifetime.inc"
+ static const char *rb_par_game_build(void);
+@@ -13851,6 +13958,28 @@ static NvShader *shader_load_depth(NSString *pc, int stage, int layer, int depth
+         if (wait_ns) *wait_ns = elapsed;
+         return flight->shader;
+     }
++    int bg_gated = !on_sub_thread() && !t_rb_msl_urgent;
++    if (bg_gated) {
++        os_unfair_lock_unlock(&g_shader_lock);
++        if (!rb_msl_bg_enter()) return nil;
++        os_unfair_lock_lock(&g_shader_lock);
++        cached = g_shcache[identity];
++        if (cached) {
++            atomic_fetch_add_explicit(&g_shader_hits, 1, memory_order_relaxed);
++            os_unfair_lock_unlock(&g_shader_lock);
++            rb_msl_bg_leave();
++            return cached;
++        }
++        flight = g_shader_flights[identity];
++        if (flight) {
++            atomic_fetch_add_explicit(&g_shader_waits, 1, memory_order_relaxed);
++            rb_msl_bg_leave();
++            uint64_t elapsed = flight_wait_locked(flight);
++            atomic_fetch_add_explicit(&g_shader_wait_ns, elapsed, memory_order_relaxed);
++            if (wait_ns) *wait_ns = elapsed;
++            return flight->shader;
++        }
++    }
+     flight = [ShaderFlight new]; flight->done = dispatch_group_create(); dispatch_group_enter(flight->done); flight->builder = pthread_self();
+     if (!g_shader_flights) g_shader_flights = [NSMutableDictionary dictionary];
+     g_shader_flights[identity] = flight;
+@@ -13869,6 +13998,7 @@ static NvShader *shader_load_depth(NSString *pc, int stage, int layer, int depth
+     [g_shader_flights removeObjectForKey:identity];
+     dispatch_group_leave(flight->done);
+     os_unfair_lock_unlock(&g_shader_lock);
++    if (bg_gated) rb_msl_bg_leave();
+     return shader;
+ }
+ static NvShader *shader_load(NSString *pc, int stage, int layer) {
+@@ -13889,7 +14019,10 @@ static NvShader *shader_load_submit(NSString *pc, int stage, int layer, int dept
+     // resolves a missing shader library so background warm/registration workers
+     // yield MTLCompilerService instead of competing with the active frame.
+     atomic_fetch_add(&g_fu_waiting, 1);
++    int prev_urgent = t_rb_msl_urgent;
++    t_rb_msl_urgent = 1;
+     NvShader *shader = shader_load_depth(pc, stage, layer, depth_zero, &built, &wait_ns);
++    t_rb_msl_urgent = prev_urgent;
+     rb_fu_end();
+     // A shared load can block this frame even when another thread constructs
+     // it, and a failed attempt still consumed time. Never count a waiter as a
+@@ -17068,7 +17201,8 @@ static void ppq_lane(void) {   // a lane: the oldest waiting build, until none i
+ }
+ static void ppq_pump_locked(void) {   // caller holds g_pp_mu: one lane per waiting build, up to rb_pso_lanes()
+     int w = 0; for (int i = 0; i < PSO_PEND_MAX; i++) w += ppq_waiting(i);
+-    for (; w > 0 && g_ppq_lanes < rb_pso_lanes(); w--) { g_ppq_lanes++; dispatch_async(dispatch_get_global_queue(rb_kart_option(RB_KART_WORKERS) ? QOS_CLASS_UTILITY : QOS_CLASS_USER_INITIATED, 0), ^{ ppq_lane(); }); }
++    const qos_class_t pqos = rb_ecore_shader_qos();
++    for (; w > 0 && g_ppq_lanes < rb_pso_lanes(); w--) { g_ppq_lanes++; dispatch_async(dispatch_get_global_queue(pqos, 0), ^{ ppq_lane(); }); }
+ }
+ static void pso_predict_rest(const pso_key *current);
+ static void rb_look_at_miss(const pso_key *current);   // RewindBox (patch 0085): defined after the lookahead (pso_predict_rest_)
+@@ -17248,7 +17382,7 @@ static void rb_late_skip_note(void) {
+ // 首遇让路（11-07 卡顿线，异度3 冷装读档第 888 帧 2380.7 ms：那条管线在清单里还没轮到，提交线程等它时后台预热 2 个工人照领新行、跟它抢系统编译服务）：
+ //   提交线程在等一条首遇管线（g_fu_waiting > 0）期间，预热工人不领新行（warm_pick 里等，每次最多 FU_YIELD_MAX_MS，防饿死），已在编的编完。
+ //   g_warm_busy = 正在编的预热行数，首遇等待行里报「开始等时几个在编」，好分清等的是排队还是编译本身。DM_PSO_FU_YIELD=0 关（A/B 用）
+-enum { FU_YIELD_MAX_MS = 3000 };
++// FU_YIELD_MAX_MS defined above beside g_fu_waiting (patch 0393)
+ static _Atomic int g_warm_busy;
+ static _Atomic uint64_t g_fu_yield_n, g_fu_yield_ns;
+ static int fu_yield_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_PSO_FU_YIELD"); v = !(e && !strcmp(e, "0")); } return v; }
+@@ -17891,15 +18025,17 @@ static int shq_width(void) {
+ static void shq_init(shq_t *s, const char *name, qos_class_t qos) {
+     if (s->n) return;
+     s->qos = qos;
+-    for (int i = 0; i < shq_width(); i++) s->q[i] = dispatch_queue_create(name, dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, qos, 0));
++    qos_class_t qqos = rb_ecore_shaders_on() ? qos : (qos == QOS_CLASS_USER_INTERACTIVE ? qos : QOS_CLASS_USER_INITIATED);
++    for (int i = 0; i < shq_width(); i++) s->q[i] = dispatch_queue_create(name, dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, qqos, 0));
+     s->n = shq_width();
+ }
+-// RewindBox (patch 0391): never downgrade g_shurg (USER_INITIATED) or g_shpre (DEFAULT)
+-// to QOS_CLASS_UTILITY unless S2A_RB_ECORE_SHADERS=1 is explicitly requested, avoiding
+-// immutable utility XPC vouchers on MTLCompilerService that stall submit_shared_wait.
++// RewindBox (patch 0391 / 0393): run all shader-flight lanes at USER_INITIATED by default
++// (unless S2A_RB_ECORE_SHADERS=1) while rb_msl_bg_enter bounds concurrency to 2 (Nominal) /
++// 1 (Fair+) and yields to g_fu_waiting, preventing DEFAULT/UTILITY XPC voucher inversion.
+ static void shq_async(shq_t *s, NSString *k, dispatch_block_t b) {
+-    qos_class_t qos = (s->qos == QOS_CLASS_USER_INITIATED || !rb_ecore_shaders_on())
+-        ? s->qos : QOS_CLASS_UTILITY;
++    qos_class_t qos = rb_ecore_shaders_on()
++        ? (s->qos == QOS_CLASS_USER_INITIATED ? s->qos : QOS_CLASS_UTILITY)
++        : QOS_CLASS_USER_INITIATED;
+     dispatch_block_t task = dispatch_block_create_with_qos_class(
+         DISPATCH_BLOCK_ENFORCE_QOS_CLASS, qos, 0, b);
+     dispatch_async(s->q[(NSUInteger)k.hash % (NSUInteger)s->n], task);
+@@ -18720,6 +18856,7 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         // Even if a promoted row is over the optional cache quota, allow the
+         // primary nominal startup worker to claim it through its normal lease.
+         BOOL startupPrimary = !capacity && rb_startup_worker && w == 0 &&
++                              rb_lowva_spec_ok(0) && rb_metal_working_room() &&
+                               rb_spec_nominal_startup(rb_cached_thermal(), atomic_load(&rb_gov_room));
+         BOOL specYield = rb_cold_worker;
+         BOOL observedBusy = specYield && (rb_disk_observed_busy() ||
+@@ -19111,7 +19248,7 @@ static _Atomic long g_warm_bg_after_cap;   // 到点放行后由后台 utility 
+ //   11-06 卡顿线 iPhone 旷野之息冷装同包三臂（b1fd0aa24）：2 路 utility 编完 4819 条 179.7 s、头 2 分钟 3 路 utility 4512 条 159.4 s、
+ //   2 路 default 5143 条 45.6 s（系统缓存命中三臂相近 1721 / 1635 / 1589）——utility 被排到能效核是慢的主因，加线程几乎不帮；
+ //   同停菜单同时长（约 554 s）的整局整机 3 路 utility 2.35 W / 2 路 default 2.37 W，能耗差 1% 内。首遇现建（user-initiated）仍排在它前面
+-#define WARM_BG_QOS (rb_ecore_shaders_on() ? QOS_CLASS_UTILITY : QOS_CLASS_DEFAULT)
++#define WARM_BG_QOS rb_ecore_shader_qos()
+ static void warm_background_rows(NSArray<WarmTask *> *tasks, _Atomic long *next, int worker, int after_cap) {
+     for (;;) {
+ #ifdef RB_TEST_BEFORE_WARM_PICK
+@@ -19226,7 +19363,7 @@ static int warm_prepare(NSArray<WarmTask *> *tasks, long lines, BOOL referencePr
+         atomic_store(&stop, 1);   // 满核的准备工人做完手上这行就退；剩下的从同一位置交给后台 DM_PSO_BG_THREADS 路（Nominal 走 DEFAULT，Fair+ 降 1 路 UTILITY）
+         rb_spec_wake(&g_spec_gate);
+         { const char *e = getenv("DM_PSO_BG_THREADS"); int bw = e && atoi(e) > 0 ? atoi(e) : 2; if (thermal) bw=MIN(bw,2); workers = bw;
+-          qos_class_t bgQos = (thermal && rb_cached_thermal() >= 1) ? QOS_CLASS_UTILITY : QOS_CLASS_DEFAULT;
++          qos_class_t bgQos = rb_ecore_shader_qos();
+           for (int w = 0; w < bw; w++) {
+               dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, bgQos, 0, ^{
+                   rb_warm_fair_floor = (!migration && w == 0) ? 1 : 0;
+@@ -19423,9 +19560,9 @@ static void rb_warm_complete_hot(BOOL fg_completed) {
+         warm_urgent_index(coldTasks);
+         atomic_fetch_add(&g_wp_total, coldCount);
+         atomic_store(&rb_tier_cold_active, 1);
+-        const qos_class_t coldQos = rb_ecore_shaders_on() ? QOS_CLASS_UTILITY : QOS_CLASS_DEFAULT;
++        const qos_class_t coldQos = rb_ecore_shader_qos();
+         MLOG("[rb-prewarm] tier=cold rows=%ld qos=%s workers=2", coldCount,
+-            coldQos == QOS_CLASS_UTILITY ? "utility" : "default");
++            coldQos == QOS_CLASS_UTILITY ? "utility" : coldQos == QOS_CLASS_DEFAULT ? "default" : "userInitiated");
+         __block _Atomic long next = 0;
+         dispatch_group_t cg = dispatch_group_create();
+         for (int w = 0; w < 2; ++w) {
+@@ -19466,7 +19603,7 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+         const int ecore = rb_ecore_shaders_on();
+         int workers = (phase || ecore) ? 2 : 4;
+         atomic_store(&rb_tier_cold_active,phase!=0);
+-        qos_class_t qos = ecore ? QOS_CLASS_UTILITY : (phase ? QOS_CLASS_DEFAULT : QOS_CLASS_USER_INITIATED);
++        qos_class_t qos = rb_ecore_shader_qos();
+         MLOG("[rb-prewarm] tier=%s rows=%ld qos=%s workers=%d",phase ? "cold":"hot",count,
+             qos == QOS_CLASS_UTILITY ? "utility" : qos == QOS_CLASS_DEFAULT ? "default" : "userInitiated",workers);
+         __block _Atomic long next=0;
+@@ -19488,7 +19625,7 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+         if (!phase && !ecore && !nvn_be_stopping() && !dm_gfx_session_stopping() && !rb_ref_path() &&
+             atomic_load_explicit(&g_cur_frame, memory_order_relaxed) >= 30 &&
+             (atomic_load(&next) < (long)tasks.count || atomic_load(&g_wu_remaining) > 0)) {
+-            const qos_class_t bgQos = QOS_CLASS_DEFAULT;
++            const qos_class_t bgQos = rb_ecore_shader_qos();
+             dispatch_group_t ug = dispatch_group_create();
+             for (int w = 0; w < 2; ++w) {
+                 dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, bgQos, 0, ^{
+@@ -19588,13 +19725,13 @@ static void warm_start_mode(int resumed) {
+     // warm_bg: DM_PSO_BG_THREADS workers (default 2) at WARM_BG_QOS while the game plays: first uses (pso_pend, user-initiated) go ahead of them at the compiler service, and two
+     //   workers keep the compile load off the cores the game and the system need (six at user-initiated were the heat above)
+     const int async = rb_async_pso();
+-    const qos_class_t qos = async ? QOS_CLASS_UTILITY : WARM_BG_QOS;
++    const qos_class_t qos = WARM_BG_QOS;
+     dispatch_async(dispatch_get_global_queue(qos, 0), ^{ @autoreleasepool { long lines = 0; NSArray<WarmTask *> *ts = warm_parse(paths, &lines); warm_urgent_index(ts); rb_disk_launch(ts, NO);
+         atomic_store(&g_wp_total, lines); atomic_store(&g_wp_why, WARM_WHY_CONFIG); atomic_store(&g_wp_phase, WARM_BG);
+         const char *e = getenv("DM_PSO_BG_THREADS"); int workers = e && atoi(e) > 0 ? atoi(e) : 2;
+         if ((async || rb_kart_thermal_workers()) && workers > 2) workers = 2;
+         MLOG("pipeline prewarm: %ld lines in the background on %d workers at %s QoS, the game does not wait for it",
+-             lines, workers, qos == QOS_CLASS_UTILITY ? "utility" : "default");
++             lines, workers, qos == QOS_CLASS_UTILITY ? "utility" : qos == QOS_CLASS_DEFAULT ? "default" : "userInitiated");
+         __block _Atomic long next = 0; dispatch_group_t g = dispatch_group_create();
+         for (int w = 0; w < workers; w++) dispatch_group_async(g, dispatch_get_global_queue(qos, 0), ^{
+             warm_background_rows(ts, &next, w, 0);
+@@ -23650,7 +23787,10 @@ static int rb_burst_kick_stage(NSString *k, int st, int dz, int cap) {
+     dispatch_block_t task = dispatch_block_create_with_qos_class(
+         DISPATCH_BLOCK_ENFORCE_QOS_CLASS, QOS_CLASS_USER_INITIATED, 0, ^{ @autoreleasepool {
+             if (!atomic_load(&g_shpre_stopping) && shader_loadable(pc)) {
++                int prev_urgent = t_rb_msl_urgent;
++                t_rb_msl_urgent = 1;
+                 (void)shader_load_depth(pc, st, 0, depth, NULL, NULL);
++                t_rb_msl_urgent = prev_urgent;
+             }
+             os_unfair_lock_lock(&g_shpre_mu);
+             [g_rb_burst_queued removeObject:idn];
+diff --git a/graphics/nvn/gfx/nvn/rb_stage_disk.inc b/graphics/nvn/gfx/nvn/rb_stage_disk.inc
+index 2effcd84c..41cbb51b6 100644
+--- a/graphics/nvn/gfx/nvn/rb_stage_disk.inc
++++ b/graphics/nvn/gfx/nvn/rb_stage_disk.inc
+@@ -68,7 +68,7 @@ static void rb_disk_launch(NSArray<WarmTask *> *tasks, BOOL prime) {
+     if (atomic_load(&g_shpre_stopping)) { os_unfair_lock_unlock(&g_shpre_mu); return; }
+     if (!g_rb_disk_q) g_rb_disk_q = dispatch_queue_create("s2a.stage-disk",
+             dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
+-                rb_ecore_shaders_on() ? QOS_CLASS_UTILITY : QOS_CLASS_DEFAULT, 0));
++                rb_ecore_shader_qos(), 0));
+     __block NSArray<WarmTask *> *recipes = tasks;
+     dispatch_async(g_rb_disk_q, ^{ @autoreleasepool {
+         if (nvn_be_stopping()) return;
