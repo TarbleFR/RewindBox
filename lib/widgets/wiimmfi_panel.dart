@@ -480,7 +480,7 @@ class _WiimmfiPanelState extends State<WiimmfiPanel>
       if (_status?['supported'] != true) {
         throw const WiimmfiException('engineUnavailable');
       }
-      // Like Nextendo's switch, complete the missing preparation first.
+      // Complete the missing preparation first.
       if (!_nandReady && !await _importConsole()) return;
       if (!mounted) return;
       final readiness = await WiimmfiService.status();

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as path;
 
@@ -8,7 +9,6 @@ import '../../../models/game_model.dart';
 import '../../logger_service.dart';
 import '../../melonx_internal_service.dart';
 import '../../melonx_mods_service.dart';
-import '../../nextendo/nextendo_engine_support.dart';
 import '../enhancement_adapter.dart';
 import '../enhancement_catalog.dart';
 import '../enhancement_models.dart';
@@ -119,7 +119,44 @@ class MelonxEnhancementAdapter extends EnhancementAdapter {
 
   /// Whether the Core of the application bundle at [bundle] takes `vsyncFps`.
   static bool refreshSupportedIn(String bundle) =>
-      NextendoEngineSupport.containsAny('$bundle/Frameworks/MeloNXCore.framework/MeloNXCore', const [refreshMarker]);
+      _containsUtf16Le('$bundle/Frameworks/MeloNXCore.framework/MeloNXCore', refreshMarker);
+
+  static bool _containsUtf16Le(String filePath, String text) {
+    final file = File(filePath);
+    if (!file.existsSync() || text.isEmpty) return false;
+    final needle = Uint8List.fromList([for (final unit in text.codeUnits) ...[unit & 0xFF, unit >> 8]]);
+    final reader = file.openSync();
+    try {
+      const chunk = 4 << 20;
+      final buffer = Uint8List(chunk + needle.length);
+      var carried = 0;
+      while (true) {
+        final read = reader.readIntoSync(buffer, carried, carried + chunk);
+        if (read == 0) return false;
+        final end = carried + read;
+        if (_indexOfBytes(buffer, end, needle) >= 0) return true;
+        final keep = needle.length - 1 < end ? needle.length - 1 : end;
+        buffer.setRange(0, keep, buffer, end - keep);
+        carried = keep;
+      }
+    } finally {
+      reader.closeSync();
+    }
+  }
+
+  static int _indexOfBytes(Uint8List haystack, int length, Uint8List needle) {
+    final first = needle[0];
+    final last = length - needle.length;
+    outer:
+    for (var i = 0; i <= last; i++) {
+      if (haystack[i] != first) continue;
+      for (var j = 1; j < needle.length; j++) {
+        if (haystack[i + j] != needle[j]) continue outer;
+      }
+      return i;
+    }
+    return -1;
+  }
 
   /// A Build ID in the cheat files' form (16 upper-case hex digits), or null.
   static String? buildIdOf(Object? value) {

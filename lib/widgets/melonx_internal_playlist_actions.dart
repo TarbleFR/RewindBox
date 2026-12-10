@@ -5,7 +5,6 @@ import 'playlist_import_button.dart';
 import 'melonx_hogwarts_graphics_options.dart';
 import 'melonx_unreal_profile_dialog.dart';
 import 'melonx_profiles_dialog.dart';
-import 'nextendo_dialog.dart';
 import 'melonx_mods_dialog.dart';
 
 import 'dart:io';
@@ -258,14 +257,14 @@ class _MelonxInternalPlaylistActionsState
       }
       return;
     }
-    // Switch profiles and the Nextendo account are their own dialogs: each
-    // takes the launch gate itself for the writes it makes.
-    if (action == 'profiles' || action == 'nextendo') {
+    // Switch profiles are their own dialog, which takes the launch gate itself
+    // for the writes it makes.
+    if (action == 'profiles') {
       _interaction(true);
       try {
         await showDialog<void>(
           context: context,
-          builder: (_) => action == 'profiles' ? const MelonxProfilesDialog() : const NextendoDialog(),
+          builder: (_) => const MelonxProfilesDialog(),
         );
       } finally {
         if (mounted) _interaction(false);
@@ -576,7 +575,6 @@ class _MelonxInternalPlaylistActionsState
         _entry('skins', Icons.gamepad_outlined, LibretroLocale.text(context, 'skins'), key: const ValueKey('melonx-skins')),
         _entry('profiles', Icons.person_outline, SwitchOnlineLocale.text(context, 'profilesTitle'),
             key: const ValueKey('melonx-profiles')),
-        _entry('nextendo', Icons.public, 'Nextendo Network', key: const ValueKey('melonx-nextendo')),
         _entry('discover', Icons.refresh, MelonxTransferLocale.text(context, 'rescan')),
         _entry('status', Icons.info_outline, _text('Engine status')),
         if (widget.onDelete != null)
