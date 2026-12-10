@@ -222,6 +222,7 @@ from adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable import (  
     HORIZON_POSTIMAGES as P908_LOT42_HORIZON_POSTIMAGES,
     NEW_UPSTREAM_HORIZON as P908_LOT42_NEW_UPSTREAM,
 )
+from adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead import BASELINE as P909_LOT43  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -728,7 +729,15 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # OfferRecordedVariants ordering + HostCodePool maxArraysPerBucket=32 (C18/B14), flat
            # int[]/Entry[] chaining in PartitionHashTable<T> eliminating Gen2 List<Entry> churn
            # (B15/C19), and HorizonStatic/PrepoService PlayReport thread & 625 KiB stderr trim (D19).
-           set(P908_LOT42))
+           set(P908_LOT42) |
+           # Lot 43 (adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead):
+           # Lazy deduplicated DescriptorSetTemplate ownership in PipelineLayoutCacheEntry + PipelineLayoutCache
+           # TryGetValue fast path + empty-segment Array.Empty (C20/B16), DiskCacheHostStorage 3 read-ahead threads
+           # on 6+ cores & Window=16 (C21), 4-way PersistentSetCache with expanded SOH Set 1/Set 2 capacities &
+           # 1024-write Uniform bypass + lazy ComputeBucketMask + direct zero-copy streaming Uniform path + early
+           # SetProgram same-program fast path (D20/C22), per-CB-submission VertexBufferUpdater bind elision (D21),
+           # and page-hoisted TextureArray.SetRange(ISampler) fast path (D22).
+           set(P909_LOT43))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1566,7 +1575,13 @@ if not args.helpers_only:
                                                      # Axis C18/B14 inline pre-compiled SPIR-V + HostCodePool=32,
                                                      # Axis B15/C19 flat-chained PartitionHashTable<T>, Axis D19
                                                      # HorizonStatic/PrepoService PlayReport stderr/thread trim).
-                                                     'build-utils/melonx/adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable.py'} and
+                                                     'build-utils/melonx/adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable.py',
+                                                     # Lot 43 (Axis C20/B16 lazy deduplicated DescriptorSetTemplate,
+                                                     # Axis C21 3 read-ahead threads & Window=16, Axis D20/C22 4-way
+                                                     # PersistentSetCache + lazy ComputeBucketMask + direct streaming
+                                                     # Uniform + SetProgram fast path, Axis D21 VertexBufferUpdater
+                                                     # bind elision, Axis D22 page-hoisted TextureArray.SetRange).
+                                                     'build-utils/melonx/adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1761,7 +1776,8 @@ if not args.helpers_only:
     # adapt_unblock_replay_cache_persist_uniform_pools_and_barrier_fastpath joins them (367); all six files are members already (288).
     # adapt_replay_warmup_promote_pool_churn_and_streaming_written_bypass joins them (368); all five files are members already (288).
     # adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable joins them (369); HorizonStatic.cs and PrepoService.cs join the prepared members (290).
-    check(len(frozen['preparationInputs']) == 369 and len(frozen['preparedMembers']) == 290, 'Wrong final composition')
+    # adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead joins them (370); all eight files are members already (290).
+    check(len(frozen['preparationInputs']) == 370 and len(frozen['preparedMembers']) == 290, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
