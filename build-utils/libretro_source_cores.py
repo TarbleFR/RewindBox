@@ -49,6 +49,7 @@ PINS = {
     'mednafen_psx_hw': ROOT / 'native/beetle-psx/source.json',
     'mednafen_psx': ROOT / 'native/beetle-psx/source.json',
     'desmume': ROOT / 'native/desmume/source.json',
+    'ppsspp': ROOT / 'native/ppsspp/source.json',
 }
 BUILDBOT_LINE = 'other cores retain their buildbot identity.'
 
@@ -153,11 +154,18 @@ def fetch_git(spec: dict, work: Path) -> Path:
     """A shallow checkout of exactly the pinned commit (fetched by its id, which GitHub serves for any reachable
     commit); the id authenticates the tree."""
     target = work / spec['root']
+    submodules = spec.get('submodules') or {}
     if not target.exists():
         work.mkdir(parents=True, exist_ok=True)
         run(['git', 'init', '-q', target])
         run(['git', '-C', target, 'fetch', '-q', '--depth', '1', spec['url'], spec['revision']])
         run(['git', '-C', target, '-c', 'advice.detachedHead=false', 'checkout', '-q', 'FETCH_HEAD'])
+        if submodules:
+            run(['git', '-C', target, 'submodule', 'update', '--init', '--depth', '1', '--', *submodules])
+    for sub_path, expected in submodules.items():
+        got = subprocess.check_output(['git', '-C', str(target / sub_path), 'rev-parse', 'HEAD'], text=True).strip()
+        if got != expected:
+            raise SystemExit(f'submodule {sub_path} revision {got} differs from the pin {expected}')
     return target
 
 
@@ -338,7 +346,58 @@ def install(pin: dict, binary: Path, info: dict, identity: dict, output: Path, s
             raise SystemExit('another text already has the name ' + entry['to'])
         shutil.copy2(source / entry['from'], target_text)
         changed.add(entry['to'])
+    changed |= install_system_assets(pin, identity, output, source)
     return changed
+
+
+def install_system_assets(pin: dict, identity: dict, output: Path, source: Path) -> set[str]:
+    """Refresh a core's LibretroSystem/<name> directory from its pinned source tree when the pin declares systemAssets."""
+    spec = pin.get('systemAssets')
+    if not spec:
+        return set()
+    target_dir = (output / spec['targetDir']).resolve()
+    system_root = (output / 'LibretroSystem').resolve()
+    if target_dir.parent != system_root or not target_dir.is_dir():
+        raise SystemExit('system assets must replace an existing LibretroSystem/<name> directory: ' + spec['targetDir'])
+    old_files = {p.relative_to(output).as_posix() for p in target_dir.rglob('*') if p.is_file()}
+    src_dir = (source / spec['sourceDir']).resolve()
+    if not src_dir.is_dir():
+        raise SystemExit('missing system assets source directory: ' + spec['sourceDir'])
+    exclude = set(spec.get('excludeDirs', []))
+    shutil.rmtree(target_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for item in sorted(src_dir.rglob('*')):
+        rel = item.relative_to(src_dir)
+        if rel.parts and rel.parts[0] in exclude:
+            continue
+        if item.is_symlink():
+            raise SystemExit('symlink in system assets: ' + rel.as_posix())
+        if item.is_file():
+            dst = target_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(item, dst)
+    for dst_rel, src_rel in spec.get('extraFiles', {}).items():
+        src_file = source / src_rel
+        if not src_file.is_file():
+            raise SystemExit('missing system asset extra file: ' + src_rel)
+        dst = target_dir / dst_rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_file, dst)
+    for req in spec.get('requiredFiles', []):
+        if not (target_dir / req).is_file():
+            raise SystemExit('missing required system asset: ' + req)
+    new_files = {p.relative_to(output).as_posix() for p in target_dir.rglob('*') if p.is_file()}
+    for entry in identity.get('systemAssets', []):
+        if entry.get('name') == spec['name']:
+            for key in ('archiveSha256', 'lastModified', 'etag'):
+                entry.pop(key, None)
+            entry.update(
+                url=pin['upstream'] + '/tree/' + pin['revision'] + '/' + spec['sourceDir'],
+                sourceRevision=pin['revision'],
+                fileCount=len(new_files),
+            )
+            break
+    return old_files | new_files
 
 
 def note_rebuilt(output: Path, names: list[str]) -> None:
@@ -405,7 +464,7 @@ def main(argv=None) -> int:
     identity['files'] = {p.relative_to(output).as_posix(): digest(p) for p in sorted(output.rglob('*'))
                          if p.is_file() and p.name != 'identity.json'}
     (output / 'identity.json').write_text(json.dumps(identity, indent=2) + '\n')
-    print(f'Rebuilt {", ".join(names)} from source; {len(before) - len(changed)} other files unchanged.', flush=True)
+    print(f'Rebuilt {", ".join(names)} from source; {len(set(before) - changed)} other files unchanged.', flush=True)
     return 0
 
 

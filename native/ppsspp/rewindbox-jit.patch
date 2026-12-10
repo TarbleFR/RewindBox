@@ -1,0 +1,456 @@
+diff --git a/Common/Arm64Emitter.cpp b/Common/Arm64Emitter.cpp
+index 307965c..468cd51 100644
+--- a/Common/Arm64Emitter.cpp
++++ b/Common/Arm64Emitter.cpp
+@@ -20,7 +20,9 @@
+ #include "Common/CPUDetect.h"
+ #include "Common/Log.h"
+ 
+-#if PPSSPP_PLATFORM(IOS) || PPSSPP_PLATFORM(MAC)
++#if defined(REWINDBOX_LIBRETRO_JIT)
++#include "Common/MemoryUtil.h"
++#elif PPSSPP_PLATFORM(IOS) || PPSSPP_PLATFORM(MAC)
+ #include <libkern/OSCacheControl.h>
+ #endif
+ 
+@@ -332,7 +334,9 @@ void ARM64XEmitter::FlushIcacheSection(const u8 *start, const u8 *end) {
+ 
+ void ARM64XEmitter::FlushIcacheSections(const u8 *const *starts, const u8 *const *ends, int count)
+ {
+-#if PPSSPP_PLATFORM(IOS) || PPSSPP_PLATFORM(MAC)
++#if defined(REWINDBOX_LIBRETRO_JIT)
++	RewindBoxPpssppJitFlush(starts, ends, count);
++#elif PPSSPP_PLATFORM(IOS) || PPSSPP_PLATFORM(MAC)
+ 	// Header file says this is equivalent to: sys_icache_invalidate(start, end - start);
+ 	for (int i = 0; i < count; i++)
+ 		sys_cache_control(kCacheFunctionPrepareForExecution, (void *)starts[i], ends[i] - starts[i]);
+diff --git a/Common/CodeBlock.h b/Common/CodeBlock.h
+index 7a6ad86..9a4a879 100644
+--- a/Common/CodeBlock.h
++++ b/Common/CodeBlock.h
+@@ -95,6 +95,17 @@ template<class T> class CodeBlock : public CodeBlockCommon, public T {
+ 
+ 		region = (u8 *)jitController.rx_addr;
+ 		writableRegion = (u8 *)jitController.rw_addr;
++#elif defined(REWINDBOX_LIBRETRO_JIT)
++		void *rx = nullptr;
++		void *rw = nullptr;
++		if (RewindBoxPpssppJitAlloc(region_size, &rx, &rw)) {
++			region = (u8 *)rx;
++			writableRegion = (u8 *)rw;
++		} else {
++			region = nullptr;
++			writableRegion = nullptr;
++			region_size = 0;
++		}
+ #else // PPSSPP_PLATFORM(SWITCH)
+ 		// The protection will be set to RW if PlatformIsWXExclusive.
+ 		region = (u8 *)AllocateExecutableMemory(region_size);
+@@ -176,7 +187,11 @@ template<class T> class CodeBlock : public CodeBlockCommon, public T {
+ 
+ 	// Call this when shutting down. Don't rely on the destructor, even though it'll do the job.
+ 	void FreeCodeSpace() {
+-#if !PPSSPP_PLATFORM(SWITCH)
++#if defined(REWINDBOX_LIBRETRO_JIT)
++		if (region) {
++			RewindBoxPpssppJitFree(region, writableRegion, region_size);
++		}
++#elif !PPSSPP_PLATFORM(SWITCH)
+ 		ProtectMemoryPages(region, region_size, MEM_PROT_READ | MEM_PROT_WRITE);
+ 		FreeExecutableMemory(region, region_size);
+ #else // !PPSSPP_PLATFORM(SWITCH)
+diff --git a/Common/MemoryUtil.cpp b/Common/MemoryUtil.cpp
+index 335a280..f0971f0 100644
+--- a/Common/MemoryUtil.cpp
++++ b/Common/MemoryUtil.cpp
+@@ -41,7 +41,14 @@
+ #include <mach/vm_param.h>
+ #endif
+ 
+-#if PPSSPP_PLATFORM(MAC) && PPSSPP_ARCH(ARM64)
++#ifdef REWINDBOX_LIBRETRO_JIT
++#include <atomic>
++#include <mutex>
++#include <vector>
++#include "Common/RewindBoxLibretroJit.h"
++#endif
++
++#if PPSSPP_PLATFORM(MAC) && PPSSPP_ARCH(ARM64) && !defined(REWINDBOX_LIBRETRO_JIT)
+ #include <mutex>
+ #include <utility>
+ #include <vector>
+@@ -209,7 +216,139 @@ static bool IsMapJitMemory(const void *ptr) {
+ }
+ #endif
+ 
++#ifdef REWINDBOX_LIBRETRO_JIT
++namespace {
++struct RbJitSlot {
++	uint8_t *rx;
++	uint8_t *rw;
++	size_t size;
++	bool inUse;
++};
++
++static std::mutex g_rbJitMutex;
++static RewindBoxLibretroJitV1 g_rbJit{};
++static bool g_rbJitInstalled = false;
++static std::vector<RbJitSlot> g_rbJitSlots;
++static std::atomic<void (*)(uint64_t, uint64_t)> g_rbJitFlushFn{nullptr};
++
++// Minimum capacity required to host the main CPU ARM64 JIT (24 MiB) + vertex decoder JIT (256 KiB).
++static constexpr uint64_t kRbJitMinCapacityBytes = 25ULL * 1024ULL * 1024ULL;
++
++static bool RewindBoxPpssppJitContains(const void *ptr) {
++	if (!ptr)
++		return false;
++	const uintptr_t addr = (uintptr_t)ptr;
++	std::lock_guard<std::mutex> lock(g_rbJitMutex);
++	for (const auto &slot : g_rbJitSlots) {
++		const uintptr_t rx = (uintptr_t)slot.rx;
++		const uintptr_t rw = (uintptr_t)slot.rw;
++		if ((addr >= rx && addr < rx + slot.size) || (addr >= rw && addr < rw + slot.size))
++			return true;
++	}
++	return false;
++}
++}  // namespace
++
++extern "C" __attribute__((visibility("default")))
++int rewindbox_libretro_jit_install(const RewindBoxLibretroJitV1 *jit) {
++	std::lock_guard<std::mutex> lock(g_rbJitMutex);
++	if (!jit ||
++		jit->version != REWINDBOX_LIBRETRO_JIT_VERSION ||
++		jit->structBytes < sizeof(RewindBoxLibretroJitV1) ||
++		!jit->allocate || !jit->flush || !jit->available ||
++		jit->pageBytes == 0 || jit->capacity == 0) {
++		return -1;
++	}
++	g_rbJit = *jit;
++	g_rbJitInstalled = true;
++	g_rbJitSlots.clear();
++	g_rbJitFlushFn.store(jit->flush, std::memory_order_release);
++	return 0;
++}
++
++bool RewindBoxPpssppJitAvailable() {
++	std::lock_guard<std::mutex> lock(g_rbJitMutex);
++	return g_rbJitInstalled && g_rbJit.capacity >= kRbJitMinCapacityBytes;
++}
++
++uint64_t RewindBoxPpssppJitCapacity() {
++	std::lock_guard<std::mutex> lock(g_rbJitMutex);
++	return g_rbJitInstalled ? g_rbJit.capacity : 0;
++}
++
++uint64_t RewindBoxPpssppJitAvailableBytes() {
++	std::lock_guard<std::mutex> lock(g_rbJitMutex);
++	return (g_rbJitInstalled && g_rbJit.available) ? g_rbJit.available() : 0;
++}
++
++bool RewindBoxPpssppJitAlloc(size_t size, void **rxOut, void **rwOut) {
++	if (!rxOut || !rwOut || size == 0)
++		return false;
++	std::lock_guard<std::mutex> lock(g_rbJitMutex);
++	if (!g_rbJitInstalled || !g_rbJit.allocate) {
++		ERROR_LOG(Log::MemMap, "RewindBoxPpssppJitAlloc(%zu) called without an installed JIT arena", size);
++		return false;
++	}
++	const uint64_t granule = g_rbJit.pageBytes;
++	const size_t aligned = (size_t)(((uint64_t)size + granule - 1) / granule * granule);
++	// Best-fit reuse of previously freed code blocks across reset / Memory::Reinit().
++	int best = -1;
++	for (size_t i = 0; i < g_rbJitSlots.size(); i++) {
++		const auto &slot = g_rbJitSlots[i];
++		if (!slot.inUse && slot.size >= aligned) {
++			if (best < 0 || slot.size < g_rbJitSlots[best].size)
++				best = (int)i;
++		}
++	}
++	if (best >= 0) {
++		g_rbJitSlots[best].inUse = true;
++		*rxOut = g_rbJitSlots[best].rx;
++		*rwOut = g_rbJitSlots[best].rw;
++		return true;
++	}
++	uint64_t rx = 0;
++	uint64_t rw = 0;
++	if (g_rbJit.allocate(aligned, &rx, &rw) != 0 || rx == 0 || rw == 0) {
++		ERROR_LOG(Log::MemMap, "RewindBoxPpssppJitAlloc(%zu) failed (available=%llu)",
++			aligned, (unsigned long long)(g_rbJit.available ? g_rbJit.available() : 0));
++		return false;
++	}
++	g_rbJitSlots.push_back(RbJitSlot{(uint8_t *)(uintptr_t)rx, (uint8_t *)(uintptr_t)rw, aligned, true});
++	*rxOut = (void *)(uintptr_t)rx;
++	*rwOut = (void *)(uintptr_t)rw;
++	return true;
++}
++
++void RewindBoxPpssppJitFree(void *rx, void *rw, size_t size) {
++	(void)size;
++	if (!rx)
++		return;
++	std::lock_guard<std::mutex> lock(g_rbJitMutex);
++	for (auto &slot : g_rbJitSlots) {
++		if (slot.rx == (uint8_t *)rx && slot.rw == (uint8_t *)rw) {
++			slot.inUse = false;
++			return;
++		}
++	}
++}
++
++void RewindBoxPpssppJitFlush(const uint8_t *const *starts, const uint8_t *const *ends, int count) {
++	auto flush = g_rbJitFlushFn.load(std::memory_order_acquire);
++	if (!flush || !starts || !ends)
++		return;
++	for (int i = 0; i < count; i++) {
++		if (ends[i] > starts[i]) {
++			flush((uint64_t)(uintptr_t)starts[i], (uint64_t)(ends[i] - starts[i]));
++		}
++	}
++}
++#endif
++
+ void *AllocateExecutableMemory(size_t size) {
++#ifdef REWINDBOX_LIBRETRO_JIT
++	ERROR_LOG(Log::MemMap, "AllocateExecutableMemory(%zu) refused under REWINDBOX_LIBRETRO_JIT", size);
++	return nullptr;
++#else
+ #ifdef USE_MAP_JIT
+ 	{
+ 		std::lock_guard<std::mutex> guard(g_mapJitLock);
+@@ -269,6 +408,7 @@ void *AllocateExecutableMemory(size_t size) {
+ #endif
+ 
+ 	return ptr;
++#endif  // REWINDBOX_LIBRETRO_JIT
+ }
+ 
+ #endif  // non-windows
+@@ -383,6 +523,10 @@ void FreeMemoryPages(void *ptr, size_t size) {
+ }
+ 
+ void FreeExecutableMemory(void *ptr, size_t size) {
++#ifdef REWINDBOX_LIBRETRO_JIT
++	(void)ptr;
++	(void)size;
++#else
+ #ifdef USE_MAP_JIT
+ 	if (IsMapJitMemory(ptr)) {
+ 		std::lock_guard<std::mutex> guard(g_mapJitLock);
+@@ -397,6 +541,7 @@ void FreeExecutableMemory(void *ptr, size_t size) {
+ 	}
+ #endif
+ 	FreeMemoryPages(ptr, size);
++#endif
+ }
+ 
+ void FreeAlignedMemory(void* ptr) {
+@@ -412,7 +557,10 @@ void FreeAlignedMemory(void* ptr) {
+ bool PlatformIsWXExclusive() {
+ 	// Needed on platforms that disable W^X pages for security. Even without block linking, still should be much faster than IR JIT.
+ 	// This might also come in useful for UWP (Universal Windows Platform) if I'm understanding things correctly.
+-#if PPSSPP_PLATFORM(IOS) || PPSSPP_PLATFORM(UWP) || defined(__OpenBSD__)
++#ifdef REWINDBOX_LIBRETRO_JIT
++	// Dual-mapped RX/RW pages from RewindBoxLibretroJitV1 never toggle W^X page protections.
++	return false;
++#elif PPSSPP_PLATFORM(IOS) || PPSSPP_PLATFORM(UWP) || defined(__OpenBSD__)
+ 	return true;
+ #elif PPSSPP_PLATFORM(MAC) && PPSSPP_ARCH(ARM64)
+ 	return true;
+@@ -425,6 +573,15 @@ bool PlatformIsWXExclusive() {
+ bool ProtectMemoryPages(const void* ptr, size_t size, uint32_t memProtFlags) {
+ 	VERBOSE_LOG(Log::JIT, "ProtectMemoryPages: %p (%d) : r%d w%d x%d", ptr, (int)size,
+ 			(memProtFlags & MEM_PROT_READ) != 0, (memProtFlags & MEM_PROT_WRITE) != 0, (memProtFlags & MEM_PROT_EXEC) != 0);
++#ifdef REWINDBOX_LIBRETRO_JIT
++	if (memProtFlags & MEM_PROT_EXEC) {
++		ERROR_LOG(Log::MemMap, "ProtectMemoryPages(EXEC) refused under REWINDBOX_LIBRETRO_JIT");
++		return false;
++	}
++	if (RewindBoxPpssppJitContains(ptr)) {
++		return true;
++	}
++#endif
+ 
+ 	if (PlatformIsWXExclusive()) {
+ 		if ((memProtFlags & (MEM_PROT_WRITE | MEM_PROT_EXEC)) == (MEM_PROT_WRITE | MEM_PROT_EXEC)) {
+diff --git a/Common/MemoryUtil.h b/Common/MemoryUtil.h
+index 0440996..fcdd1ee 100644
+--- a/Common/MemoryUtil.h
++++ b/Common/MemoryUtil.h
+@@ -57,6 +57,15 @@ void FreeAlignedMemory(void* ptr);
+ 
+ int GetMemoryProtectPageSize();
+ 
++#ifdef REWINDBOX_LIBRETRO_JIT
++bool RewindBoxPpssppJitAvailable();
++bool RewindBoxPpssppJitAlloc(size_t size, void **rxOut, void **rwOut);
++void RewindBoxPpssppJitFree(void *rx, void *rw, size_t size);
++void RewindBoxPpssppJitFlush(const uint8_t *const *starts, const uint8_t *const *ends, int count);
++uint64_t RewindBoxPpssppJitCapacity();
++uint64_t RewindBoxPpssppJitAvailableBytes();
++#endif
++
+ // A buffer that uses aligned memory. Can be useful for image processing.
+ template <typename T, size_t A>
+ class AlignedVector {
+diff --git a/Core/MemMap.cpp b/Core/MemMap.cpp
+index 4f306ee..fcc9bd9 100644
+--- a/Core/MemMap.cpp
++++ b/Core/MemMap.cpp
+@@ -382,6 +382,8 @@ bool MemoryMap_Setup(MemMapSetupFlags flags) {
+ 		uintptr_t min_base_addr = 0;
+ 		uintptr_t stride = 0;
+ 		ERROR_LOG(Log::MemMap, "MemoryMap_Setup: Hit a wrong path, should not be needed on this platform.");
++		g_arena.ReleaseSpace();
++		base = nullptr;
+ 		return false;
+ #endif
+ 		for (uintptr_t base_addr = min_base_addr; base_addr < max_base_addr; base_addr += stride) {
+@@ -393,6 +395,8 @@ bool MemoryMap_Setup(MemMapSetupFlags flags) {
+ 			}
+ 		}
+ 		ERROR_LOG(Log::MemMap, "MemoryMap_Setup: Failed finding a memory base.");
++		g_arena.ReleaseSpace();
++		base = nullptr;
+ 		return false;
+ 	}
+ 	else
+@@ -401,13 +405,21 @@ bool MemoryMap_Setup(MemMapSetupFlags flags) {
+ #if !PPSSPP_PLATFORM(UWP)
+ 		base = g_arena.Find4GBBase();
+ 		if (!base) {
++			g_arena.ReleaseSpace();
+ 			return false;
+ 		}
+ #endif
+ 	}
+ 
+ 	// Should return true...
+-	return Memory_TryBase(flags);
++	if (!Memory_TryBase(flags)) {
++#if !PPSSPP_PLATFORM(UWP)
++		g_arena.ReleaseSpace();
++#endif
++		base = nullptr;
++		return false;
++	}
++	return true;
+ }
+ 
+ void MemoryMap_Shutdown() {
+diff --git a/libretro/Makefile b/libretro/Makefile
+index 3a88e72..436e120 100644
+--- a/libretro/Makefile
++++ b/libretro/Makefile
+@@ -84,6 +84,27 @@ else ifneq (,$(findstring rpi,$(platform)))
+ 	TARGET_ARCH = arm
+ 	LDFLAGS += -lrt -ldl
+ 
++# iOS arm64 (RewindBox)
++else ifeq ($(platform), ios-arm64)
++	TARGET := $(TARGET_NAME)_libretro_ios.dylib
++	fpic := -fPIC
++	GLES := 1
++	GL_LIB := -framework OpenGLES
++	HAVE_NEON := 1
++	PLATFORM_EXT := darwin
++	TARGET_ARCH := arm64
++	ifeq ($(IOSSDK),)
++		IOSSDK := $(shell xcrun --sdk iphoneos --show-sdk-path)
++	endif
++	IOSMINVER ?= 14.0
++	CC := $(shell xcrun --sdk iphoneos --find clang)
++	CXX := $(shell xcrun --sdk iphoneos --find clang++)
++	AR := $(shell xcrun --sdk iphoneos --find ar)
++	TARGET_FLAGS := -target arm64-apple-ios$(IOSMINVER) -isysroot $(IOSSDK)
++	PLATCFLAGS += $(TARGET_FLAGS) -DHAVE_POSIX_MEMALIGN -DMOBILE_DEVICE -DLUA_USE_IOS -DREWINDBOX_LIBRETRO_JIT
++	CPUFLAGS += -DARM64
++	LDFLAGS += -dynamiclib $(TARGET_FLAGS) -Wl,-install_name,@rpath/$(TARGET_NAME)_libretro.framework/$(TARGET_NAME)_libretro -Wl,-exported_symbols_list,libretro.osx.def -Wl,-dead_strip
++
+ # ARM64
+ else ifneq (,$(findstring arm64,$(platform)))
+ 	TARGET := $(TARGET_NAME)_libretro.so
+@@ -530,7 +551,7 @@ ifneq (,$(findstring msvc,$(platform)))
+ 	OBJOUT = -Fo
+ 	LINKOUT = -out:
+ 	LD = link.exe
+-else ifneq (,$(findstring osx,$(platform)))
++else ifneq (,$(findstring osx,$(platform))$(findstring ios,$(platform)))
+ 	LD = $(CXX)
+ else
+ 	LD = $(CXX)
+diff --git a/libretro/Makefile.common b/libretro/Makefile.common
+index c9133f9..f6ec1a3 100644
+--- a/libretro/Makefile.common
++++ b/libretro/Makefile.common
+@@ -385,7 +385,7 @@ SOURCES_CXX += \
+ ifeq ($(PLATFORM_EXT), android)
+ COREFLAGS += -DHAVE_DLFCN_H
+ # newlib has no <sys/auxv.h>, so cpu_features must not go looking for getauxval.
+-else ifneq (,$(filter libnx libounce,$(platform)))
++else ifneq (,$(filter libnx libounce,$(platform))$(filter darwin,$(PLATFORM_EXT)))
+ else ifneq ($(PLATFORM_EXT), win32)
+ COREFLAGS += -DHAVE_STRONG_GETAUXVAL
+ endif
+@@ -414,7 +414,7 @@ SOURCES_C += \
+ # it has neither - which is the Switch. cpu_features' own CMakeLists only builds
+ # it `if(UNIX)` for the same reason, and nothing references it there: the aarch64
+ # implementation that calls into it compiles away without CPU_FEATURES_OS_LINUX.
+-ifeq (,$(filter libnx libounce,$(platform))$(filter win32,$(PLATFORM_EXT)))
++ifeq (,$(filter libnx libounce,$(platform))$(filter win32 darwin,$(PLATFORM_EXT)))
+ SOURCES_C += \
+ 	$(EXTDIR)/cpu_features/src/hwcaps.c
+ endif
+diff --git a/libretro/libretro.cpp b/libretro/libretro.cpp
+index 3cab2da..ac4d402 100644
+--- a/libretro/libretro.cpp
++++ b/libretro/libretro.cpp
+@@ -1,4 +1,4 @@
+-#ifdef __SWITCH2__
++#if defined(__SWITCH2__) || defined(REWINDBOX_LIBRETRO_JIT)
+ #include "Common/CodeBlock.h"
+ #endif
+ #include "ppsspp_config.h"
+@@ -1627,11 +1627,20 @@ bool retro_load_game(const struct retro_game_info *game) {
+    // set cpuCore from libretro setting variable
+    coreParam.cpuCore         =  (CPUCore)g_Config.iCpuCore;
+    coreParam.bUseVertexDecoderJit = System_GetPropertyBool(SYSPROP_CAN_JIT);
+-#if PPSSPP_PLATFORM(SWITCH)
++#if PPSSPP_PLATFORM(SWITCH) || defined(REWINDBOX_LIBRETRO_JIT)
+    // Only use the vertex decoder JIT together with the CPU JIT.
+    if (coreParam.cpuCore != CPUCore::JIT)
+       coreParam.bUseVertexDecoderJit = false;
+ #endif
++#if defined(REWINDBOX_LIBRETRO_JIT)
++   INFO_LOG(Log::System, "[rb-jit] ppsspp installed=%d capacity=%llu avail=%llu cpu=%d vdec=%d version=%s",
++            RewindBoxPpssppJitAvailable() ? 1 : 0,
++            (unsigned long long)RewindBoxPpssppJitCapacity(),
++            (unsigned long long)RewindBoxPpssppJitAvailableBytes(),
++            (int)coreParam.cpuCore,
++            coreParam.bUseVertexDecoderJit ? 1 : 0,
++            PPSSPP_GIT_VERSION);
++#endif
+ 
+    g_pendingBoot = true;
+ 
+@@ -2119,7 +2128,9 @@ float System_GetPropertyFloat(SystemProperty prop) {
+ bool System_GetPropertyBool(SystemProperty prop) {
+    switch (prop) {
+    case SYSPROP_CAN_JIT:
+-#if PPSSPP_PLATFORM(IOS)
++#if defined(REWINDBOX_LIBRETRO_JIT)
++      return RewindBoxPpssppJitAvailable();
++#elif PPSSPP_PLATFORM(IOS)
+       bool can_jit;
+       return (environ_cb(RETRO_ENVIRONMENT_GET_JIT_CAPABLE, &can_jit) && can_jit);
+ #elif defined(__SWITCH2__)
+diff --git a/libretro/libretro.osx.def b/libretro/libretro.osx.def
+index 53a556a..c8efb3d 100644
+--- a/libretro/libretro.osx.def
++++ b/libretro/libretro.osx.def
+@@ -25,3 +25,4 @@ _retro_unload_game
+ _retro_get_region
+ _retro_get_memory_data
+ _retro_get_memory_size
++_rewindbox_libretro_jit_install
