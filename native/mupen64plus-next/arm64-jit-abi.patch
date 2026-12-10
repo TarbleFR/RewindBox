@@ -337,10 +337,10 @@ index 79978d6..e7bdba8 100644
  
  // Note: FP is set to &dynarec_local when executing generated code.
 diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/linkage_arm64.S b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/linkage_arm64.S
-index c4e340d..bbd8b93 100644
+index c4e340d..2369e92 100644
 --- a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/linkage_arm64.S
 +++ b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/linkage_arm64.S
-@@ -18,6 +18,33 @@
+@@ -18,6 +18,34 @@
   *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.          *
   * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
  
@@ -355,8 +355,9 @@ index c4e340d..bbd8b93 100644
 +
 +#define LOCAL_FUNCTION(name)   \
 +    .align 2;                  \
-+    .private_extern _##name;   \
-+    _##name
++    L_##name
++
++#define LSYM(name) L_##name
 +
 +#define GLOBAL_VARIABLE(name, size_) \
 +    .globl _##name;                  \
@@ -374,7 +375,15 @@ index c4e340d..bbd8b93 100644
  #define GLOBAL_FUNCTION(name)  \
      .globl name;               \
      .hidden name;              \
-@@ -35,10 +62,13 @@
+@@ -29,16 +57,21 @@
+     .type name, %function;    \
+     name
+ 
++#define LSYM(name) name
++
+ #define GLOBAL_VARIABLE(name, size_) \
+     .global name;                    \
+     .hidden name;                    \
      .type   name, %object;           \
      .size   name, size_
  
@@ -388,7 +397,7 @@ index c4e340d..bbd8b93 100644
  
  #define TEXT_SECTION .text
  #define END_SECTION
-@@ -57,144 +87,144 @@ fp_stop                = offsetof_struct_new_dynarec_hot_state_stop
+@@ -57,144 +90,144 @@ fp_stop                = offsetof_struct_new_dynarec_hot_state_stop
  TEXT_SECTION
  
  GLOBAL_FUNCTION(jump_vaddr_x0):
@@ -556,7 +565,7 @@ index c4e340d..bbd8b93 100644
      ldr    w2, [x29, #fp_stop]
      tst    w2, w2
 -    b.ne   new_dyna_stop
-+    b.ne   CSYM(new_dyna_stop)
++    b.ne   LSYM(new_dyna_stop)
      tst    w1, w1
 -    b.ne   .E1
 +    b.ne   LOCAL_LABEL(E1)
@@ -569,12 +578,12 @@ index c4e340d..bbd8b93 100644
      br     x0
  
  LOCAL_FUNCTION(new_dyna_stop):
-@@ -210,45 +240,54 @@ LOCAL_FUNCTION(new_dyna_stop):
+@@ -210,45 +243,54 @@ LOCAL_FUNCTION(new_dyna_stop):
  GLOBAL_FUNCTION(do_interrupt):
      ldr    w2, [x29, #fp_stop]
      tst    w2, w2
 -    b.ne   new_dyna_stop
-+    b.ne   CSYM(new_dyna_stop)
++    b.ne   LSYM(new_dyna_stop)
      ldr    w0, [x29, #fp_pcaddr]
 -    bl     get_addr_ht
 +    bl     CSYM(get_addr_ht)
@@ -600,7 +609,7 @@ index c4e340d..bbd8b93 100644
      ldr    w20, [x29, #fp_cycle_count]
      tst    w0, w0
 -    b.eq   new_dyna_stop
-+    b.eq   CSYM(new_dyna_stop)
++    b.eq   LSYM(new_dyna_stop)
      br     x0
  
  GLOBAL_FUNCTION(dyna_linker):
@@ -632,7 +641,7 @@ index c4e340d..bbd8b93 100644
      mov    w0, #0xa4000000
      stp    x19,x20,[x16,#0]
      stp    x21,x22,[x16,#16]
-@@ -259,7 +298,7 @@ GLOBAL_FUNCTION(new_dyna_start):
+@@ -259,7 +301,7 @@ GLOBAL_FUNCTION(new_dyna_start):
      sub    x29, x16, #saved_context
      ldr    x19, [x1]
      add    w0, w0, #0x40
@@ -641,7 +650,7 @@ index c4e340d..bbd8b93 100644
      ldr    w20, [x29, #fp_cycle_count]
      br     x19
  
-@@ -267,4 +306,4 @@ GLOBAL_FUNCTION(breakpoint):
+@@ -267,4 +309,4 @@ GLOBAL_FUNCTION(breakpoint):
      brk 0
      ret
  
