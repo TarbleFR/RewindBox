@@ -1,0 +1,159 @@
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 93bfa31c1..7de8cbba5 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -4303,7 +4303,10 @@ static void set_time_constraint_comp(uint64_t period_ns, uint64_t comp_ns) {
+             }
+         }
+ #endif
+-        enum rb_rt_decision d = rb_rt_consider(&t_rb_rt.gate, request, now, atomic_load_explicit(&g_frame, memory_order_relaxed));
++        uint64_t fnow = atomic_load_explicit(&g_frame, memory_order_relaxed);
++        enum rb_rt_decision d = adaptive_rt
++            ? rb_rt_consider_adaptive(&t_rb_rt.gate, request, now, fnow)
++            : rb_rt_consider(&t_rb_rt.gate, request, now, fnow);
+         if (d == RB_RT_SAME) { atomic_fetch_add_explicit(&rb_rt_same,1,memory_order_relaxed); return; }
+         if (d == RB_RT_WAIT) { atomic_fetch_add_explicit(&rb_rt_deferred,1,memory_order_relaxed); return; }
+     }
+@@ -4353,9 +4356,11 @@ static void rt_comp_tick(uint64_t period_ns) {
+     if (!last || c < last) return;
+     double sample_ms = (double)(c - last) / 1e6;
+     int adaptive_rt = nvn_rb_thermal_scope() && rb_acquire_adaptive_rt();
++    double active_p = adaptive_rt ? g_rt_period_ms : 0.0;
++    uint64_t eval_period_ns = active_p > 0.0 ? (uint64_t)(active_p * 1e6 + 0.5) : period_ns;
+     if (adaptive_rt) {
+         int hot = dm_thermal_now() >= 2;
+-        double cap_ms = fmin(hot ? 12.0 : 18.0, period_ns * (hot ? 0.5 : 0.6) / 1e6);
++        double cap_ms = fmin(hot ? 12.0 : 18.0, eval_period_ns * (hot ? 0.5 : 0.6) / 1e6);
+         if (sample_ms > g_rt_comp_ms * 1.15 && g_rt_comp_ms < cap_ms * 0.95) {
+             if (++t_rb_rt.over_streak >= 8) {
+                 double bumped = fmin(cap_ms, fmax(g_rt_comp_ms * 2.0, sample_ms * 1.25));
+@@ -4381,8 +4386,8 @@ static void rt_comp_tick(uint64_t period_ns) {
+     g_rt_over = over; g_rt_over_bound = over_b; g_rt_bound_ms = bound;
+     if (adaptive_rt) {
+         int hot = dm_thermal_now() >= 2;
+-        double cap_ms = fmin(hot ? 12.0 : 18.0, period_ns * (hot ? 0.5 : 0.6) / 1e6);
+-        double want = bound;
++        double cap_ms = fmin(hot ? 12.0 : 18.0, eval_period_ns * (hot ? 0.5 : 0.6) / 1e6);
++        double want = fmax(p90 * 1.25, fmin(v[119] * 1.1, eval_period_ns * 0.5 / 1e6));
+         if (want > cap_ms) want = cap_ms;
+         if (want < 2.0) want = 2.0;
+         want = ceil(want * 2.0) * 0.5;
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 3bbc480ac..aa5f81546 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -13471,15 +13471,76 @@ static id<MTLLibrary> rb_disk_library(NSString *src) {
+     else atomic_fetch_add(&g_rb_air_misses, 1);
+     return lib;
+ }
++static int rb_submit_msl_qos_on(void) {
++    static int v = -1;
++    if (v < 0) { const char *e = getenv("S2A_RB_SUBMIT_MSL_QOS"); v = !(e && !strcmp(e, "0")); }
++    return v;
++}
++static id<MTLLibrary> rb_submit_msl_compile(id<MTLDevice> device, NSString *src,
++                                            MTLCompileOptions *options, NSError **error) {
++    qos_class_t qc = QOS_CLASS_UNSPECIFIED;
++    int rp = 0;
++    pthread_get_qos_class_np(pthread_self(), &qc, &rp);
++    if (qc == QOS_CLASS_USER_INTERACTIVE) return s2a_mtl_source(device, src, options, error);
++    static dispatch_queue_t q;
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        q = dispatch_queue_create("rb.submit.msl",
++            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
++    });
++    if (!q) return s2a_mtl_source(device, src, options, error);
++    dispatch_semaphore_t done = dispatch_semaphore_create(0);
++    if (!done) return s2a_mtl_source(device, src, options, error);
++    __block id<MTLLibrary> out = nil;
++    __block NSError *outErr = nil;
++    dispatch_block_t work = dispatch_block_create_with_qos_class(
++        DISPATCH_BLOCK_ENFORCE_QOS_CLASS, QOS_CLASS_USER_INTERACTIVE, 0, ^{
++            @autoreleasepool {
++                NSError *e = nil;
++                id<MTLLibrary> lib = s2a_mtl_source(device, src, options, &e);
++#if !__has_feature(objc_arc)
++                out = lib;
++                outErr = [e retain];
++#else
++                out = lib;
++                outErr = e;
++#endif
++            }
++            dispatch_semaphore_signal(done);
++        });
++    if (!work) {
++#if !__has_feature(objc_arc)
++        dispatch_release(done);
++#endif
++        return s2a_mtl_source(device, src, options, error);
++    }
++    dispatch_async(q, work);
++#if !__has_feature(objc_arc)
++    Block_release(work);
++#endif
++    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
++#if !__has_feature(objc_arc)
++    dispatch_release(done);
++    if (error) *error = [outErr autorelease];
++    else [outErr release];
++    return [out autorelease];
++#else
++    if (error) *error = outErr;
++    return out;
++#endif
++}
+ static id<MTLLibrary> rb_measure_source(id<MTLDevice> device,NSString *src,MTLCompileOptions *options,
+                                        NSError **error,int guest) {
+     uint64_t start=bp_now();
+-    id<MTLLibrary> lib=s2a_mtl_source(device,src,options,error);
++    int on_sub=on_sub_thread();
++    id<MTLLibrary> lib=(on_sub && rb_submit_msl_qos_on())
++        ? rb_submit_msl_compile(device,src,options,error)
++        : s2a_mtl_source(device,src,options,error);
+     uint64_t elapsed=bp_now()-start;
+     atomic_fetch_add_explicit(guest ? &g_rb_msl_n : &g_rb_aux_msl_n,1,memory_order_relaxed);
+     atomic_fetch_add_explicit(guest ? &g_rb_msl_ns : &g_rb_aux_msl_ns,elapsed,memory_order_relaxed);
+     if (guest) t_rb_msl_n++;
+-    if (on_sub_thread()) {
++    if (on_sub) {
+         atomic_fetch_add_explicit(guest ? &g_bp_msl_n : &g_rb_submit_aux_msl_n,1,memory_order_relaxed);
+         atomic_fetch_add_explicit(guest ? &g_bp_msl_ns : &g_rb_submit_aux_msl_ns,elapsed,memory_order_relaxed);
+     }
+@@ -14300,7 +14361,7 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only
+             NSString *pc = [k stringByAppendingString:@"_b"];
+             NSString *idn = shader_identity(pc, st, 0, dz);
+             os_unfair_lock_lock(&g_shader_lock);
+-            BOOL cold = g_shcache[idn] == nil && g_shader_flights[idn] == nil;
++            BOOL cold = g_shcache[idn] == nil;
+             os_unfair_lock_unlock(&g_shader_lock);
+             if (cold) {
+                 rb_burst_done = 1;
+diff --git a/graphics/nvn/gfx/nvn/rb_thermal_pacing.h b/graphics/nvn/gfx/nvn/rb_thermal_pacing.h
+index 136a9a3a9..82f6971c2 100644
+--- a/graphics/nvn/gfx/nvn/rb_thermal_pacing.h
++++ b/graphics/nvn/gfx/nvn/rb_thermal_pacing.h
+@@ -148,6 +148,22 @@ static inline enum rb_rt_decision rb_rt_consider(rb_rt_gate *s, rb_rt_tuple p, u
+     s->attempted = now;
+     return RB_RT_SET;
+ }
++// Adaptive computation updates on the already-active kernel period are already
++// debounced by rt_comp_tick (8 overruns or 120-frame p90); do not let brief
++// 16.67 <-> 33.33 ms period blips reset their stability counter.
++static inline enum rb_rt_decision rb_rt_consider_adaptive(rb_rt_gate *s, rb_rt_tuple p, uint64_t now, uint64_t frame) {
++    if (rb_rt_equal(s->requested, p) || rb_rt_equal(s->applied, p)) {
++        s->pending.frames = 0;
++        return RB_RT_SAME;
++    }
++    if (s->requested.period && s->requested.period == p.period) {
++        s->pending.frames = 0;
++        if (s->attempted && now >= s->attempted && now - s->attempted < RB_CADENCE_DWELL_NS) return RB_RT_WAIT;
++        s->attempted = now;
++        return RB_RT_SET;
++    }
++    return rb_rt_consider(s, p, now, frame);
++}
+ static inline void rb_rt_accepted(rb_rt_gate *s, rb_rt_tuple requested, rb_rt_tuple effective) {
+     s->requested = requested; s->applied = effective; s->pending.frames = 0;
+ }
